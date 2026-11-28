@@ -15,14 +15,18 @@
  *     圆角矩形边缘无白边 halo）
  *
  * 用法（apps/electron 目录下执行）：
- *   pnpm generate:ico   （= node scripts/generate-ico.mjs）
+ *   pnpm generate:ico   （= node scripts/generate-ico.mjs，生成并写盘）
+ *   node scripts/generate-ico.mjs --check
+ *     （不写盘：从 icon-1024.png 重算期望产物，与仓库 icon.ico 字节比对，
+ *     不一致 exit 非 0；scripts/postbuild-validate.sh 以此作派生一致性闸门，
+ *     防「改了源图忘重新生成」的产物静默漂移）
  *
  * 断言（任一失败 throw，exit 非 0）：
- *   1. 源 PNG 是 8bit RGBA 方形图，四角 alpha=0
+ *   1. 源 PNG 是 8bit RGBA 非隔行（Adam7 拒绝）方形图，四角 alpha=0
  *   2. 生成产物读回自检：每尺寸 bpp=32、四角 alpha < 32（小尺寸抗锯齿残影容差，
  *      见 CORNER_ALPHA_TOLERANCE）、中心 alpha>0
  *
- * 函数粒度约定：本脚本是纯手动维护工具（不在任何测试管线内，fallow 按零覆盖
+ * 函数粒度约定：本脚本生成入口纯手动维护（不在任何测试管线内，fallow 按零覆盖
  * 估算 CRAP = comp² + comp），每个函数保持 ≤4 个分支点，复杂逻辑全部下沉为
  * 表驱动 / 单职责小函数。
  */
@@ -35,6 +39,8 @@ import { fileURLToPath } from 'node:url'
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const SOURCE_PNG = path.join(SCRIPT_DIR, '..', 'build', 'icon-1024.png')
 const TARGET_ICO = path.join(SCRIPT_DIR, '..', 'build', 'icon.ico')
+/** --check：不落盘，只校验仓库 icon.ico 与源图重算结果字节一致（派生一致性闸门） */
+const CHECK_MODE = process.argv.includes('--check')
 
 /** ico 覆盖的尺寸集（Windows 桌面/任务栏/资源管理器消费面全覆盖，含小图标档 24/64） */
 const SIZES = [16, 24, 32, 48, 64, 128, 256]
@@ -66,10 +72,10 @@ function* iterPngChunks(data) {
  * 收集 PNG 元信息与压缩像素流。
  *
  * @param {Buffer} data PNG 文件字节
- * @returns {{ width: number, height: number, bitDepth: number, colorType: number, idat: Buffer }}
+ * @returns {{ width: number, height: number, bitDepth: number, colorType: number, interlace: number, idat: Buffer }}
  */
 function parsePngChunks(data) {
-  const header = { width: 0, height: 0, bitDepth: 0, colorType: -1 }
+  const header = { width: 0, height: 0, bitDepth: 0, colorType: -1, interlace: -1 }
   const idatChunks = []
   const chunkHandlers = {
     IHDR: (body) => Object.assign(header, {
@@ -77,6 +83,7 @@ function parsePngChunks(data) {
       height: body.readUInt32BE(4),
       bitDepth: body[8],
       colorType: body[9],
+      interlace: body[12],
     }),
     IDAT: (body) => idatChunks.push(body),
   }
@@ -87,10 +94,13 @@ function parsePngChunks(data) {
   return { ...header, idat: Buffer.concat(idatChunks) }
 }
 
-/** 源图格式门禁：8bit RGBA 方形，其余输入一律拒绝（防错图静默产出坏 ico） */
+/** 源图格式门禁：8bit RGBA 方形且非隔行，其余输入一律拒绝（防错图静默产出坏 ico） */
 function assertPngFormat(header) {
   if (header.bitDepth !== 8 || header.colorType !== 6) {
     throw new Error(`source PNG must be 8-bit RGBA (got bitDepth=${header.bitDepth} colorType=${header.colorType})`)
+  }
+  if (header.interlace !== 0) {
+    throw new Error(`source PNG must not be interlaced (got interlace=${header.interlace}; Adam7 interleave breaks sequential row decoding and would corrupt every pixel silently)`)
   }
   if (header.width !== header.height) {
     throw new Error(`source PNG must be square (got ${header.width}x${header.height})`)
@@ -110,7 +120,8 @@ function paethPredictor(left, above, upperLeft) {
 
 /**
  * PNG filter 还原算子表（0-4）。签名统一为 (value, left, above, upperLeft)，
- * filter 0 = 无滤波直通；未知 filterType 走直通（与规范外的宽容处理一致）。
+ * filter 0 = 无滤波直通；表外 filterType 由 unfilterRow fail-fast（错表还原 =
+ * 像素静默错乱，宁可拒绝不可猜）。
  */
 const PNG_FILTERS = {
   0: (value) => value,
@@ -132,7 +143,10 @@ const leftAt = (row, i) => (i >= 4 ? row[i - 4] : 0)
  * @returns {Uint8Array} row 本身
  */
 function unfilterRow(row, previousRow, filterType) {
-  const restore = PNG_FILTERS[filterType] ?? PNG_FILTERS[0]
+  const restore = PNG_FILTERS[filterType]
+  if (restore === undefined) {
+    throw new Error(`unsupported PNG filter type ${filterType} (valid: 0-4)`)
+  }
   for (let i = 0; i < row.length; i++) {
     row[i] = restore(row[i], leftAt(row, i), previousRow[i], leftAt(previousRow, i))
   }
@@ -395,6 +409,28 @@ function assertIcoCornersTransparent(ico, expectedSizes) {
 
 // ── 主流程 ──────────────────────────────────────────────────────────
 
+/**
+ * --check 模式收尾：与仓库已提交 icon.ico 字节比对，不一致 / 缺失 exit 非 0，
+ * 全程不写盘（闸门只判定，不修复——修复动作是重跑生成并提交产物）。
+ *
+ * @param {Buffer} expected 从当前源图重算的期望 ico 字节
+ */
+function checkCommittedIco(expected) {
+  let committed
+  try {
+    committed = readFileSync(TARGET_ICO)
+  } catch {
+    console.error(`[generate-ico] --check failed: ${TARGET_ICO} missing (run "pnpm generate:ico" and commit the artifact)`)
+    process.exit(1)
+  }
+  if (!committed.equals(expected)) {
+    console.error(`[generate-ico] --check failed: committed icon.ico (${committed.length} bytes) differs from rebuilt expectation (${expected.length} bytes)`)
+    console.error('[generate-ico] icon-1024.png changed without regenerating icon.ico — run "pnpm generate:ico" and commit both files')
+    process.exit(1)
+  }
+  console.log(`[generate-ico] --check passed: icon.ico in sync with icon-1024.png (${expected.length} bytes)`)
+}
+
 const source = decodePng(readFileSync(SOURCE_PNG))
 
 function alphaAtRoot(x, y) {
@@ -413,6 +449,11 @@ const ico = buildIco(images)
 
 // 断言在写盘前执行：产物不合格不落盘，旧文件保持原样
 assertIcoCornersTransparent(ico, SIZES)
+
+if (CHECK_MODE) {
+  checkCommittedIco(ico)
+  process.exit(0)
+}
 
 writeFileSync(TARGET_ICO, ico)
 console.log(`[generate-ico] wrote ${TARGET_ICO} (${ico.length} bytes, sizes: ${SIZES.join('/')})`)
