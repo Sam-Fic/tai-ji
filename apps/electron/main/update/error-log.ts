@@ -80,6 +80,8 @@ export interface DownloadSuccessLogInput {
   engine: 'undici' | 'curl'
   /** 下载成功所在源（可选；release.source undefined 的旧落盘文件场景缺省） */
   releaseSource?: UpdateSource
+  /** 目标版本号（可选；事后把某次成功下载与某版本对上，2026-11-29 排障补记） */
+  version?: string
 }
 
 /** 单条错误日志条目 */
@@ -134,6 +136,8 @@ export interface UpdateErrorEntry {
   manifestFrom?: UpdateSource
   /** [download-success] 多段下载是否生效（probe 判定结果） */
   multiPart?: boolean
+  /** [download-success] 目标版本号（把成功下载与版本对上，排障对账用） */
+  version?: string
 }
 
 /** 1KB 的字节数。 */
@@ -253,5 +257,6 @@ export function logDownloadSuccess(input: DownloadSuccessLogInput): void {
     multiPart: input.multiPart,
     engine: input.engine,
     releaseSource: input.releaseSource,
+    version: input.version,
   })
 }
