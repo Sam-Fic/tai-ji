@@ -9,7 +9,7 @@
   展开态由卡持有（AggregateTape 的展开集合，经 AggregateExpandedBody 透传）：卡头的活动 chip
   也能点开同一段思考，状态只能有一个来源。
   流式判定沿用 isThinkingStreaming（有 start 无 end）；落成后的段即使某块缺 endTime 也按已结束显示。
-  GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转与光标闪烁只动
+  GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转（挂 HTML 包装 span，SVG 根 transform 不被合成）与光标闪烁只动
   transform / opacity，正文入场只动 opacity，无 box-shadow 动画、无 height 过渡。
 -->
 <template>
@@ -19,7 +19,7 @@
     data-testid="agg-thinking-row"
   >
     <div
-      class="agg-think-head -mx-2 flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-xs)] bg-[color:var(--row-hover)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-[color:var(--focus-ring)]"
+      class="agg-think-head -mx-2 flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-xs)] bg-[color:var(--row-hover)] transition-colors duration-[var(--duration-fast)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-[color:var(--focus-ring)]"
       role="button"
       tabindex="0"
       :aria-expanded="expanded"

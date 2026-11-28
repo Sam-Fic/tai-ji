@@ -31,7 +31,7 @@
 <template>
   <div v-if="tool" class="flex h-full min-h-0 flex-col" data-testid="tool-call-detail">
     <!-- 头行：步进 + 序号 + 复制 -->
-    <div class="flex flex-shrink-0 items-center gap-1 border-b border-hairline px-3.5 pb-1.5 pt-2">
+    <div class="flex flex-shrink-0 items-center gap-1.5 border-b border-hairline px-3.5 pb-1.5 pt-2">
       <Button
         variant="ghost"
         size="sm"
@@ -55,7 +55,7 @@
         <ChevronRight class="size-3" />
       </Button>
       <span
-        class="ml-1 shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
+        class="ml-1.5 shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
         data-testid="tool-call-detail-count"
       >{{ index + 1 }} / {{ siblings.length }}</span>
       <Button
@@ -72,7 +72,7 @@
     </div>
 
     <!-- 正文：整面板滚动 -->
-    <div class="min-h-0 flex-1 select-text overflow-y-auto px-3.5 pb-4 pt-3" data-testid="tool-call-detail-body-scroll">
+    <div class="min-h-0 flex-1 select-text overflow-y-auto px-3.5 pb-5 pt-3" data-testid="tool-call-detail-body-scroll">
       <!-- 身份条：图标 + 工具名 + 状态点 + 右侧统计（±统计降中性 §5.6；完成态无状态词，异常优先） -->
       <div class="flex min-w-0 items-center gap-2" data-testid="tool-call-detail-meta">
         <component
@@ -155,7 +155,7 @@
       </div>
 
       <!-- 结果块：bg-input 凹槽无 border，全展开 -->
-      <section v-if="body" class="mt-4">
+      <section v-if="body" class="mt-3">
         <div class="mb-1.5 flex items-center gap-2 text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-neutral-dim">
           <span>{{ body.label }}</span>
           <span v-if="body.meta" class="font-mono [font-weight:var(--fw-text)] text-neutral-faint">{{ body.meta }}</span>
@@ -198,7 +198,7 @@
             :start-line="codeBody.startLine ?? 1"
             data-testid="tool-call-detail-code"
           />
-          <pre v-else class="m-0 whitespace-pre-wrap break-all p-2.5 font-mono text-[length:var(--text-xs)] leading-[1.65] text-neutral-mid" data-testid="tool-call-detail-output"><AnsiText v-if="tool.outputRaw" :content="tool.outputRaw" /><template v-else>{{ body.text }}</template></pre>
+          <pre v-else class="m-0 whitespace-pre-wrap break-all p-2.5 font-mono text-[length:var(--text-2xs)] leading-[1.65] text-neutral-mid" data-testid="tool-call-detail-output"><AnsiText v-if="tool.outputRaw" :content="tool.outputRaw" /><template v-else>{{ body.text }}</template><span v-if="isRunning" class="ml-0.5 inline-block h-[13px] w-[7px] animate-[blink_1s_steps(2)_infinite] bg-accent" aria-hidden="true" /></pre>
           <!-- read 截断脚注保留在块尾（「还有更多行」信号不丢；富渲染通道由 ToolDetailRenderer 内部收尾行承担） -->
           <div
             v-if="body.footer"
@@ -247,7 +247,6 @@ import {
   MarkdownRenderer,
   formatDuration,
   getBlockIcon,
-  toolArgFieldText,
 } from '@taiji/ui'
 import { AnsiText, GuiComponentRenderer } from '@taiji/ui/rendering-protocol'
 import { Button } from '@/components/ui/button'
@@ -348,7 +347,7 @@ const paramsJson = computed(() => {
   return JSON.stringify(obj, null, JSON_PRINT_INDENT)
 })
 
-const copyText = computed(() => toolArgFieldText(tool.value?.input) ?? JSON.stringify(tool.value?.input ?? {}))
+const copyText = computed(() => target.value?.text ?? JSON.stringify(tool.value?.input ?? {}))
 
 /** 路径点击 → detail tab 文件预览（与对话流文件 chip 同通道） */
 function openFile(path: string): void {

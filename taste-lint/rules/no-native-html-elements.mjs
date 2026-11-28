@@ -60,13 +60,25 @@ export default {
 
     const issues = []
 
+    /** 行级豁免标记：`taste:allow-native-button <理由>`（与违规同行或上一行）——
+     *  合法例外 = HTML 禁 button 嵌套场景（如 PopoverListItem 行内悬浮 icon 钮，
+     *  入 Button 内层会产出嵌套 button）。标记登记于 AGENTS.md 豁免标记盘点表。 */
+    function hasAllowMarker(offset) {
+      const lineStart = offsetToLine(offset) - 1
+      const prev = lineStart > 0 ? text.slice(lineStarts[lineStart - 1], lineStarts[lineStart]) : ''
+      const current = text.slice(lineStarts[lineStart], lineStarts[lineStart + 1] ?? text.length)
+      return /taste:allow-native-button/.test(prev) || /taste:allow-native-button/.test(current)
+    }
+
     // 检测原生 HTML 元素（小写标签名），跳过 PascalCase Vue 组件
     for (const [element, replacement] of Object.entries(BANNED_ELEMENTS)) {
       // 不用 i 标志，只匹配小写（原生元素），PascalCase（如 <Button>）不会匹配
       const re = new RegExp(`<(${element})(?![a-z])`, 'g')
       let m
       while ((m = re.exec(templateContent)) !== null) {
-        issues.push({ element, replacement, offset: templateOffset + m.index })
+        const offset = templateOffset + m.index
+        if (hasAllowMarker(offset)) continue
+        issues.push({ element, replacement, offset })
       }
     }
 

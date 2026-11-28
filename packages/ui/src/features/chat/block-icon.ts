@@ -161,7 +161,7 @@ export const RUNNING_LOADER_SVG: string =
  * 「uppercase + tracking-wider 装饰文字」。层级由色彩承担而非缩到小字。
  */
 export const BLOCK_ICON_CLASS =
-  'size-[15px] shrink-0 text-neutral-dim [stroke-width:1.6]'
+  'size-3.5 shrink-0 text-neutral-dim [stroke-width:1.6]'
 /** 动作词 label（思考 / 执行工具 / WORKFLOW. / SUBAGENT. 前缀）：字重走 --fw-mid；
  *  颜色落行层级灰 --neutral-mid。字号不在此定档——label 是行主体文字，随 trace 容器
  *  （Turn.vue .trace 的 text-md = 15px）继承，与所在行头其余文字同档。 */

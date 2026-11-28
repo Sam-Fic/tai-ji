@@ -256,6 +256,7 @@ const { activeIndex, onKeydown, isActiveItem } = useFlatListNav({
           </PopoverListItem>
           <!-- 悬停 pin/unpin（绝对定位覆盖行尾，不入 Button 内层——HTML 禁 button 嵌套；
                键盘焦点行同显 group-focus-within）。点击 stop 防触发行选择。 -->
+          <!-- taste:allow-native-button HTML 禁 button 嵌套（PopoverListItem 本身是 button，行内悬浮 icon 钮不可入其内层） -->
           <button
             type="button"
             :data-testid="`workspace-pin-${ws.pinned ? 'off' : 'on'}`"

@@ -23,13 +23,13 @@
     @keydown.enter.stop.prevent="onRowClick"
     @keydown.space.stop.prevent="onRowClick"
   >
-    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标染 danger。
+    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标保持中性（§5.6 通用：失败信号 = 失败 badge + 左缘微光，不染图标）。
          命令类工具执行中保持静态箭头：进度信号在行尾的输出与光标 -->
     <RunningBlockIcon v-if="isRunning && !isCommandLine" kind="tool-other" />
     <component
       :is="headerIcon"
       v-else
-      :class="[BLOCK_ICON_CLASS, isFailed ? 'text-danger' : '', 'shrink-0']"
+      :class="BLOCK_ICON_CLASS + ' shrink-0'"
     />
     <span v-if="!isCommandLine" class="shrink-0 text-neutral-mid">{{ tool.toolName }}</span>
     <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走浮层/抽屉） -->
