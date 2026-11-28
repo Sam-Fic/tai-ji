@@ -15,12 +15,16 @@
  *     圆角矩形边缘无白边 halo）
  *
  * 用法（apps/electron 目录下执行）：
- *   node scripts/generate-ico.mjs
+ *   pnpm generate:ico   （= node scripts/generate-ico.mjs）
  *
  * 断言（任一失败 throw，exit 非 0）：
  *   1. 源 PNG 是 8bit RGBA 方形图，四角 alpha=0
  *   2. 生成产物读回自检：每尺寸 bpp=32、四角 alpha < 32（小尺寸抗锯齿残影容差，
  *      见 CORNER_ALPHA_TOLERANCE）、中心 alpha>0
+ *
+ * 函数粒度约定：本脚本是纯手动维护工具（不在任何测试管线内，fallow 按零覆盖
+ * 估算 CRAP = comp² + comp），每个函数保持 ≤4 个分支点，复杂逻辑全部下沉为
+ * 表驱动 / 单职责小函数。
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -37,86 +41,188 @@ const SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 // ── PNG 解码（仅支持 8bit RGBA 方形，其余 fail-fast）────────────────
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+function assertPngSignature(data) {
+  if (!data.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error('source is not a PNG file')
+  }
+}
+
+/** 逐个产出 PNG chunk（type + body），遍历到文件尾为止 */
+function* iterPngChunks(data) {
+  let pos = 8
+  while (pos < data.length) {
+    const chunkLength = data.readUInt32BE(pos)
+    yield {
+      type: data.subarray(pos + 4, pos + 8).toString('ascii'),
+      body: data.subarray(pos + 8, pos + 8 + chunkLength),
+    }
+    pos += 12 + chunkLength
+  }
+}
+
+/**
+ * 收集 PNG 元信息与压缩像素流。
+ *
+ * @param {Buffer} data PNG 文件字节
+ * @returns {{ width: number, height: number, bitDepth: number, colorType: number, idat: Buffer }}
+ */
+function parsePngChunks(data) {
+  const header = { width: 0, height: 0, bitDepth: 0, colorType: -1 }
+  const idatChunks = []
+  const chunkHandlers = {
+    IHDR: (body) => Object.assign(header, {
+      width: body.readUInt32BE(0),
+      height: body.readUInt32BE(4),
+      bitDepth: body[8],
+      colorType: body[9],
+    }),
+    IDAT: (body) => idatChunks.push(body),
+  }
+  for (const chunk of iterPngChunks(data)) {
+    if (chunk.type === 'IEND') break
+    chunkHandlers[chunk.type]?.(chunk.body)
+  }
+  return { ...header, idat: Buffer.concat(idatChunks) }
+}
+
+/** 源图格式门禁：8bit RGBA 方形，其余输入一律拒绝（防错图静默产出坏 ico） */
+function assertPngFormat(header) {
+  if (header.bitDepth !== 8 || header.colorType !== 6) {
+    throw new Error(`source PNG must be 8-bit RGBA (got bitDepth=${header.bitDepth} colorType=${header.colorType})`)
+  }
+  if (header.width !== header.height) {
+    throw new Error(`source PNG must be square (got ${header.width}x${header.height})`)
+  }
+}
+
+/** Paeth 预测器（PNG filter 4）：取与 p 距离最近的邻像素 */
+function paethPredictor(left, above, upperLeft) {
+  const p = left + above - upperLeft
+  const pa = Math.abs(p - left)
+  const pb = Math.abs(p - above)
+  const pc = Math.abs(p - upperLeft)
+  if (pa <= pb && pa <= pc) return left
+  if (pb <= pc) return above
+  return upperLeft
+}
+
+/**
+ * PNG filter 还原算子表（0-4）。签名统一为 (value, left, above, upperLeft)，
+ * filter 0 = 无滤波直通；未知 filterType 走直通（与规范外的宽容处理一致）。
+ */
+const PNG_FILTERS = {
+  0: (value) => value,
+  1: (value, left) => (value + left) & 0xff,
+  2: (value, _left, above) => (value + above) & 0xff,
+  3: (value, left, above) => (value + ((left + above) >> 1)) & 0xff,
+  4: (value, left, above, upperLeft) => (value + paethPredictor(left, above, upperLeft)) & 0xff,
+}
+
+/** 取「左侧 4 字节」像素分量；行首（i<4）左邻不存在取 0 */
+const leftAt = (row, i) => (i >= 4 ? row[i - 4] : 0)
+
+/**
+ * 单行 filter 还原（原地）：current 是本行还原结果，处理完充当下一行的 previousRow。
+ *
+ * @param {Uint8Array} row 本行压缩字节（原地改写为还原结果）
+ * @param {Uint8Array} previousRow 上一行还原结果
+ * @param {number} filterType PNG filter 类型（0-4）
+ * @returns {Uint8Array} row 本身
+ */
+function unfilterRow(row, previousRow, filterType) {
+  const restore = PNG_FILTERS[filterType] ?? PNG_FILTERS[0]
+  for (let i = 0; i < row.length; i++) {
+    row[i] = restore(row[i], leftAt(row, i), previousRow[i], leftAt(previousRow, i))
+  }
+  return row
+}
+
+/**
+ * 全图 filter 还原（PNG 逐行依赖：每行还原依赖上一行）。
+ *
+ * @returns {Uint8Array} RGBA 像素（顶行在前）
+ */
+function unfilterRows(raw, width, height) {
+  const bytesPerRow = width * 4
+  const pixels = new Uint8Array(width * height * 4)
+  let previousRow = new Uint8Array(bytesPerRow)
+  let cursor = 0
+  for (let y = 0; y < height; y++) {
+    const filterType = raw[cursor]
+    cursor += 1
+    const current = unfilterRow(raw.subarray(cursor, cursor + bytesPerRow), previousRow, filterType)
+    cursor += bytesPerRow
+    pixels.set(current, y * bytesPerRow)
+    previousRow = current
+  }
+  return pixels
+}
+
 /**
  * @param {Buffer} data PNG 文件字节
  * @returns {{ width: number, height: number, pixels: Uint8Array }} RGBA 顶行在前的像素数组
  */
 function decodePng(data) {
-  if (!data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    throw new Error('source is not a PNG file')
+  assertPngSignature(data)
+  const header = parsePngChunks(data)
+  assertPngFormat(header)
+  return {
+    width: header.width,
+    height: header.height,
+    pixels: unfilterRows(inflateSync(header.idat), header.width, header.height),
   }
-  let pos = 8
-  let width = 0
-  let height = 0
-  let bitDepth = 0
-  let colorType = -1
-  const idatChunks = []
-  while (pos < data.length) {
-    const chunkLength = data.readUInt32BE(pos)
-    const chunkType = data.subarray(pos + 4, pos + 8).toString('ascii')
-    const chunkBody = data.subarray(pos + 8, pos + 8 + chunkLength)
-    if (chunkType === 'IHDR') {
-      width = chunkBody.readUInt32BE(0)
-      height = chunkBody.readUInt32BE(4)
-      bitDepth = chunkBody[8]
-      colorType = chunkBody[9]
-    } else if (chunkType === 'IDAT') {
-      idatChunks.push(chunkBody)
-    } else if (chunkType === 'IEND') {
-      break
-    }
-    pos += 12 + chunkLength
-  }
-  if (bitDepth !== 8 || colorType !== 6) {
-    throw new Error(`source PNG must be 8-bit RGBA (got bitDepth=${bitDepth} colorType=${colorType})`)
-  }
-  if (width !== height) {
-    throw new Error(`source PNG must be square (got ${width}x${height})`)
-  }
-  const raw = inflateSync(Buffer.concat(idatChunks))
-  const bytesPerRow = width * 4
-  const pixels = new Uint8Array(width * height * 4)
-  const previousRow = new Uint8Array(bytesPerRow)
-  let cursor = 0
-  for (let y = 0; y < height; y++) {
-    const filterType = raw[cursor]
-    cursor += 1
-    const row = raw.subarray(cursor, cursor + bytesPerRow)
-    cursor += bytesPerRow
-    const current = new Uint8Array(bytesPerRow)
-    // PNG filter 还原（0-4）；current 是本行还原结果，处理完并入 previousRow
-    for (let i = 0; i < bytesPerRow; i++) {
-      const left = i >= 4 ? current[i - 4] : 0
-      const above = previousRow[i]
-      const upperLeft = i >= 4 ? previousRow[i - 4] : 0
-      let value = row[i]
-      if (filterType === 1) {
-        value = (value + left) & 0xff
-      } else if (filterType === 2) {
-        value = (value + above) & 0xff
-      } else if (filterType === 3) {
-        value = (value + ((left + above) >> 1)) & 0xff
-      } else if (filterType === 4) {
-        const p = left + above - upperLeft
-        const pa = Math.abs(p - left)
-        const pb = Math.abs(p - above)
-        const pc = Math.abs(p - upperLeft)
-        const predictor = pa <= pb && pa <= pc ? left : pb <= pc ? above : upperLeft
-        value = (value + predictor) & 0xff
-      }
-      current[i] = value
-    }
-    pixels.set(current, y * bytesPerRow)
-    previousRow.set(current)
-  }
-  return { width, height, pixels }
 }
 
 // ── premultiplied alpha 面积加权缩放 ────────────────────────────────
 
+/** 单个源像素按权重累入加权桶（premultiplied：RGB 先乘 alpha 再加权） */
+function accumulateCell(src, sw, sy, sx, cellWeight, acc) {
+  const i = (sy * sw + sx) * 4
+  const alpha = src[i + 3]
+  acc.weight += cellWeight
+  acc.alpha += alpha * cellWeight
+  acc.r += src[i] * alpha * cellWeight
+  acc.g += src[i + 1] * alpha * cellWeight
+  acc.b += src[i + 2] * alpha * cellWeight
+}
+
+/** 目标像素覆盖到的源图单行：对每个源像素按列权重累加 */
+function accumulateRow(src, sw, sy, x0, x1, y0, y1, rowWeight, acc) {
+  const xEnd = Math.min(Math.ceil(x1), sw)
+  for (let sx = Math.floor(x0); sx < xEnd; sx++) {
+    accumulateCell(src, sw, sy, sx, rowWeight * (Math.min(x1, sx + 1) - Math.max(x0, sx)), acc)
+  }
+}
+
+/**
+ * 目标像素对应的源图覆盖区域的加权累计。
+ * 循环边界内 cellWeight 恒 > 0（sy < ceil(y1) 保证 sy < y1，floor(y0) 行覆盖
+ * [y0, sy+1) 非空），无需零权重剪枝。
+ */
+function sampleArea(src, sw, sh, x0, x1, y0, y1) {
+  const acc = { weight: 0, alpha: 0, r: 0, g: 0, b: 0 }
+  const yEnd = Math.min(Math.ceil(y1), sh)
+  for (let sy = Math.floor(y0); sy < yEnd; sy++) {
+    const rowWeight = Math.min(y1, sy + 1) - Math.max(y0, sy)
+    accumulateRow(src, sw, sy, x0, x1, y0, y1, rowWeight, acc)
+  }
+  return acc
+}
+
+/** 加权结果写回目标像素；全透明覆盖保持透明黑（避免 premultiply 反解除零，Buffer 初值即 0） */
+function writeAveragedPixel(out, offset, acc) {
+  if (acc.alpha === 0) return
+  out[offset] = Math.round(acc.r / acc.alpha)
+  out[offset + 1] = Math.round(acc.g / acc.alpha)
+  out[offset + 2] = Math.round(acc.b / acc.alpha)
+  out[offset + 3] = Math.round(acc.alpha / acc.weight)
+}
+
 /**
  * 任意倍率缩小 RGBA 图（面积加权 + premultiplied 反解）。
- * 全透明覆盖区域输出透明黑（避免 premultiply 反解除零）。
+ * 全透明覆盖区域输出透明黑。
  *
  * @param {Uint8Array} src 源像素（RGBA）
  * @param {number} sw 源宽
@@ -133,34 +239,7 @@ function resizeRgba(src, sw, sh, tw, th) {
     for (let tx = 0; tx < tw; tx++) {
       const x0 = (tx * sw) / tw
       const x1 = ((tx + 1) * sw) / tw
-      let weightSum = 0
-      let alphaSum = 0
-      let rSum = 0
-      let gSum = 0
-      let bSum = 0
-      for (let sy = Math.floor(y0); sy < Math.ceil(y1) && sy < sh; sy++) {
-        const rowWeight = Math.min(y1, sy + 1) - Math.max(y0, sy)
-        if (rowWeight <= 0) continue
-        for (let sx = Math.floor(x0); sx < Math.ceil(x1) && sx < sw; sx++) {
-          const cellWeight = rowWeight * (Math.min(x1, sx + 1) - Math.max(x0, sx))
-          if (cellWeight <= 0) continue
-          const i = (sy * sw + sx) * 4
-          const alpha = src[i + 3]
-          weightSum += cellWeight
-          alphaSum += alpha * cellWeight
-          rSum += src[i] * alpha * cellWeight
-          gSum += src[i + 1] * alpha * cellWeight
-          bSum += src[i + 2] * alpha * cellWeight
-        }
-      }
-      const o = (ty * tw + tx) * 4
-      if (alphaSum === 0) {
-        continue // 全透明覆盖 → 保持透明黑（Buffer 初值即 0）
-      }
-      out[o] = Math.round(rSum / alphaSum)
-      out[o + 1] = Math.round(gSum / alphaSum)
-      out[o + 2] = Math.round(bSum / alphaSum)
-      out[o + 3] = Math.round(alphaSum / weightSum)
+      writeAveragedPixel(out, (ty * tw + tx) * 4, sampleArea(src, sw, sh, x0, x1, y0, y1))
     }
   }
   return out
@@ -168,27 +247,19 @@ function resizeRgba(src, sw, sh, tw, th) {
 
 // ── ICO BMP 编码（32bpp bottom-up + alpha 派生 AND mask）─────────────
 
-/**
- * 单尺寸编码为 ICO 内嵌 BMP（BITMAPINFOHEADER + XOR 区 + AND mask）。
- *
- * @param {Uint8Array} pixels RGBA 像素（顶行在前）
- * @param {number} size 边长（正方形）
- * @returns {Buffer}
- */
-function encodeIcoImage(pixels, size) {
-  const xorRowBytes = size * 4
-  const maskRowBytes = ((size + 31) >> 5) << 2
-  const imageSize = 40 + xorRowBytes * size + maskRowBytes * size
-  const buffer = Buffer.alloc(imageSize)
-  // BITMAPINFOHEADER：biHeight = 2*h（XOR + AND 两区），BI_RGB 无压缩
+/** BITMAPINFOHEADER：biHeight = 2*h（XOR + AND 两区），BI_RGB 无压缩 */
+function writeBitmapInfoHeader(buffer, size, pixelDataBytes) {
   buffer.writeUInt32LE(40, 0)
   buffer.writeInt32LE(size, 4)
   buffer.writeInt32LE(size * 2, 8)
   buffer.writeUInt16LE(1, 12) // biPlanes
   buffer.writeUInt16LE(32, 14) // biBitCount
   buffer.writeUInt32LE(0, 16) // biCompression = BI_RGB
-  buffer.writeUInt32LE(xorRowBytes * size + maskRowBytes * size, 20)
-  // XOR 区：bottom-up，RGBA → BGRA
+  buffer.writeUInt32LE(pixelDataBytes, 20)
+}
+
+/** XOR 区：bottom-up，RGBA → BGRA */
+function writeXorPixels(buffer, pixels, size, xorRowBytes) {
   for (let y = 0; y < size; y++) {
     const sourceRow = (size - 1 - y) * size * 4
     const targetRow = 40 + y * xorRowBytes
@@ -201,8 +272,10 @@ function encodeIcoImage(pixels, size) {
       buffer[t + 3] = pixels[s + 3]
     }
   }
-  // AND mask：bottom-up，alpha<128 → bit=1（透明）；行内 MSB 对应 x=0
-  const maskStart = 40 + xorRowBytes * size
+}
+
+/** AND mask：bottom-up，alpha<128 → bit=1（透明）；行内 MSB 对应 x=0 */
+function writeAndMask(buffer, pixels, size, maskRowBytes, maskStart) {
   for (let y = 0; y < size; y++) {
     const sourceRow = (size - 1 - y) * size * 4
     const rowStart = maskStart + y * maskRowBytes
@@ -212,6 +285,23 @@ function encodeIcoImage(pixels, size) {
       }
     }
   }
+}
+
+/**
+ * 单尺寸编码为 ICO 内嵌 BMP（BITMAPINFOHEADER + XOR 区 + AND mask）。
+ *
+ * @param {Uint8Array} pixels RGBA 像素（顶行在前）
+ * @param {number} size 边长（正方形）
+ * @returns {Buffer}
+ */
+function encodeIcoImage(pixels, size) {
+  const xorRowBytes = size * 4
+  const maskRowBytes = ((size + 31) >> 5) << 2
+  const maskAndXorBytes = xorRowBytes * size + maskRowBytes * size
+  const buffer = Buffer.alloc(40 + maskAndXorBytes)
+  writeBitmapInfoHeader(buffer, size, maskAndXorBytes)
+  writeXorPixels(buffer, pixels, size, xorRowBytes)
+  writeAndMask(buffer, pixels, size, maskRowBytes, 40 + xorRowBytes * size)
   return buffer
 }
 
@@ -247,6 +337,45 @@ function buildIco(images) {
  */
 const CORNER_ALPHA_TOLERANCE = 32
 
+/** 目录项边长：256 按规范写 0（读回对称还原）；宽高不一致 = 非方形，fail-fast */
+function icoEntrySize(widthByte, heightByte, index) {
+  const size = widthByte === 0 ? 256 : widthByte
+  if ((heightByte === 0 ? 256 : heightByte) !== size) {
+    throw new Error(`self-check: image ${index} is not square (${widthByte}/${heightByte})`)
+  }
+  return size
+}
+
+/** 顶行四角（bottom-up 布局文件内最后一行 = 图像顶行）透明断言 */
+function assertTopRowCornersTransparent(ico, size, topRowStart) {
+  const corners = [0, size - 1].map((x) => ico[topRowStart + x * 4 + 3])
+  if (corners.some((alpha) => alpha >= CORNER_ALPHA_TOLERANCE)) {
+    throw new Error(`self-check: image ${size} top-row corners opaque (alphas: ${corners.join(',')}, tolerance ${CORNER_ALPHA_TOLERANCE})`)
+  }
+}
+
+/** 中心可见断言：全透明中心 = 源图损坏（角落断言拦不住的错图兜底） */
+function assertIcoCenterVisible(ico, dataOffset, rowBytes, size) {
+  const centerAlpha = ico[dataOffset + 40 + rowBytes * Math.floor(size / 2) + Math.floor(size / 2) * 4 + 3]
+  if (centerAlpha === 0) {
+    throw new Error(`self-check: image ${size} center is fully transparent, source artwork broken`)
+  }
+}
+
+/** 单尺寸读回断言：bpp=32 + 四角透明 + 中心可见 */
+function assertIcoImageSelfCheck(ico, index) {
+  const entry = 6 + index * 16
+  const size = icoEntrySize(ico.readUInt8(entry), ico.readUInt8(entry + 1), index)
+  const bitCount = ico.readUInt16LE(entry + 6)
+  if (bitCount !== 32) {
+    throw new Error(`self-check: image ${size} has bpp=${bitCount}, expected 32`)
+  }
+  const dataOffset = ico.readUInt32LE(entry + 12)
+  const rowBytes = size * 4
+  assertTopRowCornersTransparent(ico, size, dataOffset + 40 + rowBytes * (size - 1))
+  assertIcoCenterVisible(ico, dataOffset, rowBytes, size)
+}
+
 /**
  * 解析 ico 产物并断言：每尺寸 bpp=32、四角 alpha < {@link CORNER_ALPHA_TOLERANCE}、
  * 中心 alpha>0。
@@ -260,30 +389,7 @@ function assertIcoCornersTransparent(ico, expectedSizes) {
     throw new Error(`self-check: image count ${count} != expected ${expectedSizes.length}`)
   }
   for (let index = 0; index < count; index++) {
-    const entry = 6 + index * 16
-    const widthByte = ico.readUInt8(entry)
-    const heightByte = ico.readUInt8(entry + 1)
-    const bitCount = ico.readUInt16LE(entry + 6)
-    const dataOffset = ico.readUInt32LE(entry + 12)
-    const size = widthByte === 0 ? 256 : widthByte
-    if ((heightByte === 0 ? 256 : heightByte) !== size) {
-      throw new Error(`self-check: image ${index} is not square (${widthByte}/${heightByte})`)
-    }
-    if (bitCount !== 32) {
-      throw new Error(`self-check: image ${size} has bpp=${bitCount}, expected 32`)
-    }
-    const rowBytes = size * 4
-    // bottom-up：文件内最后一行像素 = 图像顶行
-    const topRowStart = dataOffset + 40 + rowBytes * (size - 1)
-    const alphaAt = (x) => ico[topRowStart + x * 4 + 3]
-    const corners = [0, size - 1].flatMap((x) => [alphaAt(x)])
-    if (corners.some((alpha) => alpha >= CORNER_ALPHA_TOLERANCE)) {
-      throw new Error(`self-check: image ${size} top-row corners opaque (alphas: ${corners.join(',')}, tolerance ${CORNER_ALPHA_TOLERANCE})`)
-    }
-    const centerAlpha = ico[dataOffset + 40 + rowBytes * Math.floor(size / 2) + Math.floor(size / 2) * 4 + 3]
-    if (centerAlpha === 0) {
-      throw new Error(`self-check: image ${size} center is fully transparent, source artwork broken`)
-    }
+    assertIcoImageSelfCheck(ico, index)
   }
 }
 

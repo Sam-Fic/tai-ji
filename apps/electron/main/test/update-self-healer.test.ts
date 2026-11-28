@@ -626,6 +626,28 @@ describe('cleanupCompletedUpdate', () => {
     for (const f of extra) expect(existsSync(f)).toBe(false)
   }
 
+  /**
+   * no-op 契约保留侧断言（2026-11-29）：preloaded 登记 + 安装包 + pending 提醒
+   * 保留——下次启动经 update:getPreloaded 恢复 downloaded 态，侧栏常驻按钮即重试入口。
+   * 用例 2（假 done 不清理）复用同一断言：终态处理不改产物。
+   */
+  function expectDownloadsRetained(): void {
+    expect(existsSync(preloadedFile)).toBe(true)
+    expect(existsSync(zipFile)).toBe(true)
+    expect(existsSync(pendingFile)).toBe(true)
+  }
+
+  /** no-op 契约清理主断言：返回 null（不通知）+ result 清理 + 保留侧（见 expectDownloadsRetained） */
+  async function runCleanupExpectNoop(): Promise<void> {
+    writeResult({ status: 'no-op', version: '0.9.0', at: '2025-12-01T00:00:00Z' })
+    const { cleanupCompletedUpdate } = await loadModule()
+    // W4: no-op 返回 null（不通知用户）
+    expect(await cleanupCompletedUpdate()).toBeNull()
+    // result 自身已清理（in-flight defer 保证走到这里 wrapper 必死，脚本无用）
+    expect(existsSync(resultFile)).toBe(false)
+    expectDownloadsRetained()
+  }
+
   it('A1-cleanup-returns-status-vitest: done + version <= current → 清全部 + 返回 LaunchResult', async () => {
     seedArtifacts()
     writeResult({ status: 'done', version: '0.8.49', at: '2025-12-01T00:00:00Z' })
@@ -663,9 +685,7 @@ describe('cleanupCompletedUpdate', () => {
     expect(result).toBeNull()
     // 全部产物仍在（未清理）
     expect(existsSync(resultFile)).toBe(true)
-    expect(existsSync(preloadedFile)).toBe(true)
-    expect(existsSync(zipFile)).toBe(true)
-    expect(existsSync(pendingFile)).toBe(true)
+    expectDownloadsRetained()
   })
 
   it('3. failed → 清全部含 result + 返回 LaunchResult（error 原因码透传，A-D1）', async () => {
@@ -722,21 +742,10 @@ describe('cleanupCompletedUpdate', () => {
     const downloading2 = path.join(updateDir, 'other.downloading')
     writeFileSync(downloading1, 'partial')
     writeFileSync(downloading2, 'partial')
-    writeResult({ status: 'no-op', version: '0.9.0', at: '2025-12-01T00:00:00Z' })
-    const { cleanupCompletedUpdate } = await loadModule()
-    const result = await cleanupCompletedUpdate()
-    // W4: no-op 返回 null（不通知用户）
-    expect(result).toBeNull()
-    // result 自身与 updater 脚本清理（in-flight defer 保证走到这里 wrapper 必死，脚本无用）
-    expect(existsSync(resultFile)).toBe(false)
+    await runCleanupExpectNoop()
     expect(existsSync(updaterScript)).toBe(false)
     expect(existsSync(linuxUpdaterScript)).toBe(false)
     expect(existsSync(winUpdaterScript)).toBe(false)
-    // 2026-11-29 no-op 契约：preloaded 登记 + 安装包 + pending 提醒保留——
-    // 下次启动经 update:getPreloaded 恢复 downloaded 态，侧栏常驻按钮即重试入口
-    expect(existsSync(preloadedFile)).toBe(true)
-    expect(existsSync(zipFile)).toBe(true)
-    expect(existsSync(pendingFile)).toBe(true)
     // .downloading 半截残留照清
     expect(existsSync(downloading1)).toBe(false)
     expect(existsSync(downloading2)).toBe(false)
@@ -755,17 +764,8 @@ describe('cleanupCompletedUpdate', () => {
     writeFileSync(resultTmp, '{"status":"repl')
     writeFileSync(resumeTmp, '{"downloadedBytes":')
     writeFileSync(genericTmp, 'partial')
-    writeResult({ status: 'no-op', version: '0.9.0', at: '2025-12-01T00:00:00Z' })
-
-    const { cleanupCompletedUpdate } = await loadModule()
-    const result = await cleanupCompletedUpdate()
-
-    expect(result).toBeNull()
-    // no-op 契约：result + 孤儿 tmp 清理；preloaded/zip/pending 保留（2026-11-29）
-    expect(existsSync(resultFile)).toBe(false)
-    expect(existsSync(preloadedFile)).toBe(true)
-    expect(existsSync(zipFile)).toBe(true)
-    expect(existsSync(pendingFile)).toBe(true)
+    // no-op 契约：result + 孤儿 tmp 清理；保留侧断言见 runCleanupExpectNoop（2026-11-29）
+    await runCleanupExpectNoop()
     expect(existsSync(resultTmp)).toBe(false)
     expect(existsSync(resumeTmp)).toBe(false)
     expect(existsSync(genericTmp)).toBe(false)
