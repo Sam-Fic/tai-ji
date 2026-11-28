@@ -360,11 +360,16 @@ function icoEntrySize(widthByte, heightByte, index) {
   return size
 }
 
-/** 顶行四角（bottom-up 布局文件内最后一行 = 图像顶行）透明断言 */
-function assertTopRowCornersTransparent(ico, size, topRowStart) {
-  const corners = [0, size - 1].map((x) => ico[topRowStart + x * 4 + 3])
+/** 图像四角（bottom-up 布局：文件内最后一行像素 = 顶行，第一行像素 = 底行）透明断言 */
+function assertAllCornersTransparent(ico, size, dataOffset, rowBytes) {
+  const topRowStart = dataOffset + 40 + rowBytes * (size - 1)
+  const bottomRowStart = dataOffset + 40
+  const corners = [0, size - 1].flatMap((x) => [
+    ico[topRowStart + x * 4 + 3],
+    ico[bottomRowStart + x * 4 + 3],
+  ])
   if (corners.some((alpha) => alpha >= CORNER_ALPHA_TOLERANCE)) {
-    throw new Error(`self-check: image ${size} top-row corners opaque (alphas: ${corners.join(',')}, tolerance ${CORNER_ALPHA_TOLERANCE})`)
+    throw new Error(`self-check: image ${size} corners opaque (alphas: ${corners.join(',')}, tolerance ${CORNER_ALPHA_TOLERANCE})`)
   }
 }
 
@@ -386,7 +391,7 @@ function assertIcoImageSelfCheck(ico, index) {
   }
   const dataOffset = ico.readUInt32LE(entry + 12)
   const rowBytes = size * 4
-  assertTopRowCornersTransparent(ico, size, dataOffset + 40 + rowBytes * (size - 1))
+  assertAllCornersTransparent(ico, size, dataOffset, rowBytes)
   assertIcoCenterVisible(ico, dataOffset, rowBytes, size)
 }
 
