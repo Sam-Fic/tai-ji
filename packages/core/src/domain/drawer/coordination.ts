@@ -23,6 +23,7 @@ import { subagentVirtualId } from '@taiji/shared'
 import { drawerControl, getBoundSessionId, getDrawerControlState, _resetDrawerControlForTest } from './control'
 import { setSubagentView, clearSubagentView, clearSubagentViewFor } from './selection/subagent'
 import { setBackgroundTaskView } from './selection/bash-task'
+import { setToolCallView } from './selection/tool-call'
 import { selectedCommandName, detailFilePath } from './selection/transient'
 import { _resetSelectionForTest } from './selection'
 import type { RightDrawerTab, OpenDrawerOptions, OpenSubagentOptions } from './types'
@@ -39,6 +40,10 @@ export function openDrawerTab(tab?: RightDrawerTab, opts?: OpenDrawerOptions): v
   if (opts?.filePath !== undefined) detailFilePath.value = opts.filePath
   if (tab === 'subagent' && opts?.recordId !== undefined) {
     locateSubagentByRecordId(opts.recordId)
+    return
+  }
+  if (tab === 'toolCall' && opts?.toolCallId !== undefined) {
+    selectToolCall(opts.toolCallId, opts.toolCallSiblingIds)
     return
   }
   drawerControl.open(tab)
@@ -126,6 +131,16 @@ export function clearSubagentSelection(sid?: string): void {
 export function selectBackgroundTask(taskId: string | undefined): void {
   setBackgroundTaskView(taskId)
   drawerControl.open('bashTask')
+}
+
+/**
+ * 设置 toolCall tab 当前工具调用 + 切 tab + 开 drawer（过程卡成员行点击归宿，2026-11-28
+ * 用户裁决：进右抽屉 tab 不走浮层）。选中态落 toolCall 内容域分区（selection/tool-call.ts）；
+ * siblingIds = 过程卡窗口内工具步 id 序（头行 ‹ › 步进依据，undefined 保留已有快照）。
+ */
+export function selectToolCall(toolCallId: string, siblingIds?: readonly string[]): void {
+  setToolCallView(toolCallId, siblingIds)
+  drawerControl.open('toolCall')
 }
 
 // ── workflow overlay 桥接（workflow-visualization U6/D1 入口语义分立）──────────

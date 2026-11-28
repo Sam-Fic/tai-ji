@@ -1,53 +1,67 @@
 <!--
-  过程卡 · 思考行（chat-flow-v2）：一个思考块一行，三种形态。
-    已结束、未点开：一行标签 = 灯泡 +「思考」+ 该次时长 + 行尾箭头，不带正文。
-    进行中、未点开：只露最新一行文字（行尾光标），不显示标签——标签与计时在卡头的活动 chip。
-    点开：标签行 + 全文（最高 240px，内滚动）；进行中全文跟着最新一行走。
+  过程卡 · 思考行（chat-flow-v2 → 2026-11-28 用户裁决方案 A「分节头」）：思考是「关于下一步动作的
+  说明」，不是动作——形态与工具行拉开（面 + 字重 + 首句预览三种手段同用），不再只靠灯泡图标区分。
+    头行（恒渲染，28px，3% 中性底 = 小节头）：灯泡 + 「思考」fg-2 中档字重 + 耗时（进行中 =
+      accent「进行中」）+ 首句预览（1 行省略；进行中 = 最新一行 + 光标；点开时隐藏，正文紧随其下）
+      + 箭头（点开旋转 90°）。
+    点开：头行之下全文（MarkdownRenderer thinking 变体；进行中为纯文本 + 末尾光标），不设内滚——
+      过程卡窗口自身滚动（与右抽屉工具详情「默认展开、整面板滚动」同一裁决）。
   展开态由卡持有（AggregateTape 的展开集合，经 AggregateExpandedBody 透传）：卡头的活动 chip
   也能点开同一段思考，状态只能有一个来源。
   流式判定沿用 isThinkingStreaming（有 start 无 end）；落成后的段即使某块缺 endTime 也按已结束显示。
-  行高固定取 --proc-tape-row-h，未点开时恒为一行。
+  GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转与光标闪烁只动
+  transform / opacity，正文入场只动 opacity，无 box-shadow 动画、无 height 过渡。
 -->
 <template>
   <div
-    class="agg-think"
+    class="agg-think my-[3px]"
     :class="{ 'is-open': expanded }"
     data-testid="agg-thinking-row"
   >
-    <Button
-      v-if="!tailOnly"
-      variant="ghost"
-      class="-mx-2 w-[calc(100%+16px)] justify-start gap-2 rounded-[var(--radius-xs)] px-2 py-0 text-[length:var(--text-sm)] text-neutral-mid [font-weight:var(--fw-mid)] hover:bg-[color:var(--hover-tint)] hover:text-neutral-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-[color:var(--focus-ring)] agg-think-btn"
+    <div
+      class="agg-think-head -mx-2 flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-xs)] bg-[color:var(--row-hover)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-[color:var(--focus-ring)]"
+      role="button"
+      tabindex="0"
       :aria-expanded="expanded"
       data-testid="agg-thinking-toggle"
       @click="emit('toggle')"
+      @keydown.enter.stop.prevent="emit('toggle')"
+      @keydown.space.stop.prevent="emit('toggle')"
     >
-      <Lightbulb class="size-[15px] shrink-0 text-neutral-ico [stroke-width:1.6]" aria-hidden="true" />
-      <span class="shrink-0">{{ t('panel.message.thinkingBlock') }}</span>
+      <Lightbulb class="size-3.5 shrink-0 text-neutral-ico [stroke-width:1.6]" aria-hidden="true" />
+      <span class="shrink-0 text-neutral-fg-2 [font-weight:var(--fw-mid)]">{{ t('panel.message.thinkingBlock') }}</span>
       <span
         v-if="streaming"
-        class="shrink-0 font-mono text-[length:var(--text-xs)] [font-weight:var(--fw-text)]"
+        class="shrink-0 text-accent"
         data-testid="agg-thinking-running"
       >{{ t('panel.message.aggGroupRunning') }}</span>
       <span
         v-else-if="duration"
-        class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums [font-weight:var(--fw-text)]"
+        class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-dim [font-weight:var(--fw-text)]"
         data-testid="agg-thinking-duration"
       >{{ duration }}</span>
+      <!-- 首句预览（点开时让位给正文）：已结束 = 首个非空行；进行中 = 最新一行 + 光标。
+           文本与光标分两个 flex 子项：truncate 只作用于文本，光标不被省略号裁掉 -->
+      <span
+        v-if="!expanded"
+        class="flex min-w-0 flex-1 items-center gap-1 text-[length:var(--text-xs)] text-neutral-dim"
+        data-testid="agg-thinking-preview"
+      >
+        <span class="min-w-0 truncate">{{ streaming ? tailText : previewText }}</span>
+        <span v-if="streaming" class="agg-cursor" aria-hidden="true" />
+      </span>
+      <span v-else class="flex-1" />
       <ChevronRight
-        class="ml-auto size-[15px] shrink-0 text-neutral-dim transition-[color,transform] duration-[var(--duration-fast)] ease-[var(--ease)]"
+        class="size-3.5 shrink-0 text-neutral-dim transition-[color,transform] duration-[var(--duration-fast)] ease-[var(--ease)]"
         :class="expanded ? 'rotate-90 text-accent' : ''"
         aria-hidden="true"
       />
-    </Button>
-    <!-- 正文：未点开时不渲染（进行中除外——进行中只露最新一行）；进行中的全文跟着最新一行走 -->
+    </div>
+    <!-- 正文：点开才渲染；进行中为纯文本 + 光标（流式期间不走 markdown 渲染） -->
     <div
-      v-if="tailOnly || expanded"
-      ref="textRef"
+      v-if="expanded"
       class="agg-think-tx"
-      :class="{ 'is-tail': tailOnly }"
       data-testid="agg-thinking-text"
-      @click="onTextClick"
     >
       <MarkdownRenderer
         v-if="!streaming"
@@ -55,24 +69,19 @@
         :session-id="sessionId ?? undefined"
         variant="thinking"
       />
-      <!-- 光标放在文字末尾、同一行内：作为容器的并列子元素它会被块化成单独一行，
-           把最新一行文字挤出可视范围 -->
-      <span v-else class="agg-think-in">{{ shownText }}<span v-if="tailOnly" class="agg-cursor" aria-hidden="true" /></span>
+      <span v-else class="agg-think-live">{{ thinking.content }}<span class="agg-cursor" aria-hidden="true" /></span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Lightbulb } from '@lucide/vue'
 import type { ThinkingBlock } from '@taiji/shared'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
 import './aggregate-motion.css'
 import { isThinkingStreaming } from '../composables/useProcessAggregate'
-// primitives 直接路径（不经 @taiji/ui 顶层 barrel）：chat 组件被 barrel 再导出，
-// barrel 自引用会闭合一族循环依赖环（详见 BashOutputBlock.vue 同款注释）
-import { Button } from '../../../primitives/button'
 import { formatDuration } from '../format-utils'
 
 const props = defineProps<{
@@ -95,15 +104,25 @@ const { t } = useI18n()
 /** 本块流式中（有 start 无 end；完成段恒 false） */
 const streaming = computed(() => props.live === true && isThinkingStreaming(props.thinking))
 
-/** 只露最新一行：进行中且未点开 */
-const tailOnly = computed(() => streaming.value && !props.expanded)
+/** 首句预览：首个非空行，去掉 markdown 标题 / 列表标记（预览是给人扫读的句子，不是源码） */
+const previewText = computed(() => {
+  for (const raw of props.thinking.content.split('\n')) {
+    const line = raw.trim().replace(/^#+\s+/, '').replace(/^[-*+]\s+/, '').replace(/^>\s?/, '')
+    if (line) return line
+  }
+  return ''
+})
 
-/**
- * 只露最新一行时只渲染末尾一段文字：容器贴底对齐、裁成一行高，末尾一行自然露出。
- * 截掉前面的部分让流式期间每次重排的文本量恒定（长思考不至于每个增量重排全文）。
- */
-const TAIL_CHARS = 240
-const shownText = computed(() => (tailOnly.value ? (props.thinking.content ?? '').slice(-TAIL_CHARS) : (props.thinking.content ?? '')))
+/** 最新一行（进行中预览）：只看末尾一小段，流式每增量重算的文本量恒定 */
+const TAIL_CHARS = 400
+const tailText = computed(() => {
+  const lines = props.thinking.content.slice(-TAIL_CHARS).split('\n')
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim()
+    if (line) return line
+  }
+  return ''
+})
 
 const duration = computed(() => {
   const start = props.thinking.startTime
@@ -111,61 +130,34 @@ const duration = computed(() => {
   if (typeof start !== 'number' || typeof end !== 'number' || end <= start) return ''
   return formatDuration(end - start)
 })
-
-const textRef = ref<HTMLElement | null>(null)
-
-/** 进行中的全文区跟着最新一行走 */
-watch(
-  () => [props.thinking.content, tailOnly.value] as const,
-  () => {
-    if (!streaming.value || tailOnly.value) return
-    void nextTick(() => {
-      const el = textRef.value
-      if (el) el.scrollTop = el.scrollHeight
-    })
-  },
-)
-
-function onTextClick(): void {
-  if (tailOnly.value) emit('toggle')
-}
 </script>
 
 <style scoped>
-/* 未点开时恒为一行高；点开放开上限 */
-.agg-think {
-  max-height: var(--proc-tape-row-h);
-  overflow: hidden;
-}
-.agg-think.is-open {
-  max-height: none;
-}
-.agg-think-btn {
-  height: var(--proc-tape-row-h);
-}
-/* 正文：左缘与标签文字对齐 */
+/* 正文：左缘与头行「思考」文字对齐（-mx-2 + px-2 + 图标 14 + gap 8 = 22px），不设限高（窗口自身滚动） */
 .agg-think-tx {
-  margin: 2px 0 2px 31px;
-  max-height: 240px;
-  overflow: auto;
+  margin: 4px 8px 8px 22px;
   color: var(--neutral-mid);
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   line-height: 1.7;
   overflow-wrap: anywhere;
+  animation: agg-think-in var(--duration) var(--ease-out-soft);
+}
+
+/* 进行中全文：纯文本 + 末尾光标 */
+.agg-think-live {
   white-space: pre-wrap;
 }
-/* 只露最新一行：贴底对齐、裁成一行高、可点开 */
-.agg-think-tx.is-tail {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  height: var(--proc-tape-row-h);
-  margin: 0 0 0 31px;
-  overflow: hidden;
-  cursor: pointer;
+
+/* 正文入场只动 opacity（位移会临时改变窗口内容高度，见 AggregateExpandedBody 同款注记） */
+@keyframes agg-think-in {
+  from {
+    opacity: 0;
+  }
 }
-/* 文字块不参与弹性收缩：保持内容高度，容器贴底对齐并裁成一行，露出的就是最新一行
-   （默认的收缩会把它压成一行高，多出的内容直接消失） */
-.agg-think-in {
-  flex: none;
-}</style>
+
+@media (prefers-reduced-motion: reduce) {
+  .agg-think-tx {
+    animation: none;
+  }
+}
+</style>

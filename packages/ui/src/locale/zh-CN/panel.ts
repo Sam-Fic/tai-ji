@@ -235,6 +235,17 @@ export default {
     aggDetailStillRunning: '仍在执行',
     aggDetailParams: '参数',
     aggDetailOutput: '输出',
+    // toolCall tab 面板（renderer ToolCallDetailPanel，方案 A 检视器；2026-11-28 过程卡单步详情进右抽屉）
+    aggDetailDiff: '差异',
+    aggDetailContent: '内容',
+    aggDetailResult: '结果',
+    aggDetailRendered: '渲染',
+    aggDetailSource: '源码',
+    aggDetailLines: '{count} 行',
+    aggDetailPrev: '上一步',
+    aggDetailNext: '下一步',
+    aggDetailMissing: '未找到该工具调用',
+    aggDetailMissingHint: '会话已重载，或该步骤不在当前消息里；回到过程卡重新点击',
     // [tool-detail-rich] 工具展开富渲染标签（renderer ToolDetailRenderer 消费）：
     // write 懒加载 git diff 后的二分标注——空 patch = untracked = 新文件；非空 = 相对 HEAD 的累计差异。
     toolDetailNewFile: '新文件',
@@ -507,6 +518,10 @@ export default {
     tabTrace: 'Trace',
     noTraceEntry: '未选中条目',
     traceHint: '切换到 Trace 视图后点击条目查看详情',
+    // toolCall tab（过程卡单步详情载体，2026-11-28 用户裁决：进右抽屉 tab 不走浮层；未选中走空态 fallback）
+    tabToolCall: '工具调用',
+    noToolCall: '未选中工具调用',
+    toolCallHint: '在对话流的过程卡中点击某个步骤查看详情',
   },
   browserPane: {
     overlayTitle: '浏览器',

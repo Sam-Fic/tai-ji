@@ -19,12 +19,16 @@ import type { Component } from 'vue'
 import type { FileNode, Message, Segment, ChangeSetStatus, ToolCall } from '@taiji/shared'
 import type { IncrementalMarkdownCache, IncrementalMarkdownResult, MarkdownSegment } from './markdown-types'
 
-/** drawer 打开参数（按 tab 携带不同上下文） */
+/** drawer 打开参数（按 tab 携带不同上下文；键集与 core OpenDrawerOptions 同构——renderer 壳原样转发） */
 export interface DrawerOpenOptions {
   /** detail tab：指定文件路径（ChangeSetCard 点击文件行） */
   filePath?: string
   /** doc tab：指定命令名（UserBubble 点击 skill chip） */
   commandName?: string
+  /** toolCall tab：过程卡成员行点击的工具调用 id（pi toolCallId；面板按 id 从 chat store 现查） */
+  toolCallId?: string
+  /** toolCall tab：打开时刻过程卡窗口内的工具步 id 序（面板头行 ‹ › 步进依据） */
+  toolCallSiblingIds?: readonly string[]
 }
 
 /** 朗读按钮三态（ai-voice-tts 设计 §5.1 状态机数据范围；数据源 = renderer useTtsPlayer

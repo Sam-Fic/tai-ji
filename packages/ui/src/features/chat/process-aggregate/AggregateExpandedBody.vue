@@ -6,7 +6,10 @@
   行高 24px、行间无间隙（12 行窗口 = 288px 整）。
   行入场动效只用透明度、不用位移：位移会临时增大窗口的内容高度，把贴底的窗口判成未贴底
   （机制探针 scripts/acceptance/motion-overflow.mjs）。
-  单步详情抽屉接线（U4）：成员行 open-detail 事件在本组件本地消费，挂 AggregateToolDetailDrawer。
+  单步详情通道（2026-11-28 用户裁决，取代原 420px 浮层）：成员行 open-detail 在本组件终结，
+  经壳注入的 chatViewDeps.openDrawer('toolCall', { toolCallId, toolCallSiblingIds }) 打开右抽屉
+  「工具调用」tab——面板按 id 从 chat store 现查，兄弟序 = 本窗口工具行 id 序（‹ › 步进依据）。
+  开合态/选中态全在 core drawer 域，本组件不再持有任何抽屉状态（原 AggregateToolDetailDrawer 退役）。
 -->
 <template>
   <div
@@ -36,13 +39,6 @@
         @open-detail="openDetail"
       />
     </div>
-    <!-- 单步详情抽屉（U4 接线）：点击成员行打开；Esc/关闭钮经壳 update:open 归位 -->
-    <AggregateToolDetailDrawer
-      :tool="detailTool"
-      :open="detailOpen"
-      :session-id="sessionId"
-      @update:open="setDetailOpen"
-    />
   </div>
 </template>
 
@@ -53,7 +49,7 @@ import type { ThinkingBlock, ToolCall } from '@taiji/shared'
 import { AGG_ROW_ANCHOR } from '../composables/useProcessAggregate'
 import SegmentThinkingRow from './SegmentThinkingRow.vue'
 import SegmentToolRow from './SegmentToolRow.vue'
-import AggregateToolDetailDrawer from './AggregateToolDetailDrawer.vue'
+import { useChatViewDeps } from '../chat-view-deps'
 
 /** 行锚点属性绑定（属性名取自双端共享常量，v-bind 对象形态挂动态名 data 属性；空串 = 存在性语义） */
 const rowAnchorAttrs = { [AGG_ROW_ANCHOR]: '' }
@@ -76,6 +72,9 @@ const emit = defineEmits<{
   /** 点思考行 → 请求翻转该块的展开态（状态在卡上） */
   (e: 'toggle-thinking', id: string): void
 }>()
+
+/** 壳注入依赖（MessageStream provide）：openDrawer 是过程卡打开右抽屉 tab 的唯一通道 */
+const chatViewDeps = useChatViewDeps()
 
 type TapeRow =
   | { key: string; kind: 'thinking'; block: FlatBlock }
@@ -120,32 +119,17 @@ function rowDelayMs(index: number): number {
   return Math.min(ROW_DELAY_BASE_MS + index * ROW_DELAY_STEP_MS, ROW_DELAY_MAX_MS)
 }
 
-/* ── 单步详情抽屉接线（U4）：开合态与锚定工具 id 都是本组件本地 ref（D6 同款瞬态，
-      不落 store、不持久化）。锚定 id 而非对象引用：core applyEntry 是「新数组 + 新对象」的
-      不可变替换形态——工具完成时块对象整体替换、旧引用不更新；按 id 从段 units 现查
-      （id 是 pi 工具调用 id，跨对象替换稳定），运行中步骤的状态翻转在抽屉内容里实时跟随。 ── */
-const detailToolId = ref<string | null>(null)
-const detailOpen = ref(false)
-
+/**
+ * 成员行点击 → 右抽屉 toolCall tab。锚定 id（pi toolCallId，跨对象替换稳定）而非对象引用：
+ * core applyEntry 是不可变替换形态，面板按 id 现查拿到最新对象，running → completed 翻转
+ * 在面板里实时跟随。兄弟序 = 本窗口全部工具行的 id 序（含进行中的行），头行 ‹ › 只在序内移动。
+ */
 function openDetail(tool: ToolCall): void {
-  detailToolId.value = tool.id
-  detailOpen.value = true
+  const siblingIds = rows.value
+    .filter((row): row is Extract<TapeRow, { kind: 'tool' }> => row.kind === 'tool')
+    .map((row) => (row.block.block.ref as ToolCall).id)
+  chatViewDeps.openDrawer('toolCall', { toolCallId: tool.id, toolCallSiblingIds: siblingIds })
 }
-
-function setDetailOpen(value: boolean): void {
-  detailOpen.value = value
-  if (!value) detailToolId.value = null
-}
-
-/** 抽屉锚定的当前工具调用：按 id 从窗口行序列现查（找不到 = 锚定成员已不在段内，抽屉内容位随之清空） */
-const detailTool = computed<ToolCall | null>(() => {
-  const id = detailToolId.value
-  if (!id) return null
-  for (const row of rows.value) {
-    if (row.kind === 'tool' && (row.block.block.ref as ToolCall).id === id) return row.block.block.ref as ToolCall
-  }
-  return null
-})
 </script>
 
 <style scoped>

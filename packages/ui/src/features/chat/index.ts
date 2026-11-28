@@ -20,10 +20,11 @@ export { default as TruncatedHistoryBar } from './TruncatedHistoryBar.vue'
 // 回归结构上不可能）。
 export { ChatViewDepsKey, useChatViewDeps, useChatDensity } from './chat-view-deps'
 export type { ChatViewDeps, ChatDensity, DrawerOpenOptions, EditComposerProps } from './chat-view-deps'
-// 纯函数（图标决策 + 耗时格式化）
+// 纯函数（图标决策 + 耗时格式化 + 工具参数摘要字段序）
 export * from './block-icon'
 export * from './format-utils'
 export * from './slash-icons'
+export { toolArgFieldText, toolArgSummaryText } from './process-aggregate/tool-arg-summary'
 // rail 节点摘要 memo（TurnRail 渲染与 useMessageStreamRail 派生视图恒等判定共用的单一 WeakMap）
 export { railMemoFor, resetRailFreezeSlot } from './rail-turn-memo'
 // 类型
