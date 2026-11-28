@@ -625,7 +625,7 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 | block header / header | 14px |
 | 操作按钮 | 16px |
 
-lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写；RUNNING_LOADER_SVG=1.7、分隔行族=2.2；特殊图标如 checkbox 勾/install icon 可加粗到 2-3）。block icon：thinking=Lightbulb（染 `--neutral-ico`，2026-10-15 去紫裁决）/ tool-read=BookOpen / tool-cmd=ChevronRight（bash 成员/单行静态字形，2026-10-15 裁决）/ tool-bash=SquareTerminal（exec 组头）/ tool-edit=Pencil / tool-grep=Search / tool 兜底=SquareFunction / subagent=Users / workflow=Workflow；run 组头图标 = 组类别语义图标（探索→tool-read / 改动→tool-edit / 执行命令→tool-bash，RUN_GROUP_ICON）。
+lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写；RUNNING_LOADER_SVG=1.7、分隔行族=2.2；特殊图标如 checkbox 勾/install icon 可加粗到 2-3）。block icon：thinking=Lightbulb（染 `--neutral-ico`，2026-10-15 去紫裁决）/ tool-read=BookOpen / tool-cmd=ChevronRight（bash 成员/单行静态字形，2026-10-15 裁决）/ tool-bash=SquareTerminal（exec 组头）/ tool-edit=Pencil / tool-grep=Search / tool 兜底=SquareFunction / subagent=Users / workflow=Workflow / tool-web=Globe（web_fetch，2026-11-28）；run 组头图标 = 组类别语义图标（探索→tool-read / 改动→tool-edit / 执行命令→tool-bash，RUN_GROUP_ICON）。
 
 ### 5.8 GroupCard（设置分组卡片）
 
@@ -768,7 +768,6 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
   - btw：旁路线列表 + 当前线对话（组件内部导航，可开多条线）
   - trace：pi session entry 级条目详情（TraceInspector，未选中走空态）
   - toolCall：过程卡单步详情（ToolCallDetailPanel，检视器形态；未选中走空态）——过程卡成员行点击的唯一载体（2026-11-28 用户裁决：进右抽屉 tab，取代 420px 浮层；详情面板 = 头行 ‹ › 步进/序号/复制 + 身份条 + 目标行 + 结果块 + 参数折叠，内容块默认全展开、整面板滚动不设收起；markdown 正文复用 MarkdownRenderer，「渲染/源码」可切）
-  - workflow：phase 分组 + agent call 列表——**回落载体**（主入口浮层，L1 常驻图标；浮层装载失败回落本 tab）
 - **tasks tab 移除**（D3）：goal/todo 回归对话流
 - **GitPanel MVP 三功能**（v6-design 决策 #16 授权，2026-09-13 自 v6-design.md 并入）：per-file stage/unstage toggle / BranchSelectPopover 分支切换 / CreateBranchModal 新建分支 / commit 快捷键 `⌘/Ctrl+Enter`（见 §5.12 快捷键表）；零后端改动的纯前端能力
 - **L1 icon 栏结构**：`surface` 同色（无 border-bottom，与卡内壁靠留白分隔）+ icon 30×30（active = §3.4 标准 tab 型）+ spacer + unread badge（accent 胶囊 + 6px `accent-fg` 脉动点 + mono 计数）+ close 按钮（右簇最右）

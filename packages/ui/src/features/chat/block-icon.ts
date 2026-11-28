@@ -7,6 +7,7 @@ import {
   Pencil,
   SquareFunction,
   Search,
+  Globe,
   Users,
   Workflow,
   ArrowRight,
@@ -32,7 +33,7 @@ import type { ToolCallStatus } from '@taiji/shared'
  * 其余用 BLOCK_ICON_LUCIDE[kind]。
  */
 export type BlockIconKind =
-  | 'thinking' | 'tool-read' | 'tool-bash' | 'tool-cmd' | 'tool-edit' | 'tool-grep' | 'tool-other'
+  | 'thinking' | 'tool-read' | 'tool-bash' | 'tool-cmd' | 'tool-edit' | 'tool-grep' | 'tool-web' | 'tool-other'
   | 'subagent' | 'workflow' | 'running' | 'text'
 
 /**
@@ -58,6 +59,7 @@ const TOOL_ICON_MAP: Record<string, BlockIconKind> = {
   write: 'tool-edit',
   grep: 'tool-grep',
   find: 'tool-grep',
+  web_fetch: 'tool-web',
 }
 
 /**
@@ -101,6 +103,7 @@ export const BLOCK_ICON_LUCIDE: Record<Exclude<BlockIconKind, 'running'>, Compon
   'tool-cmd': ChevronRight,
   'tool-edit': Pencil,
   'tool-grep': Search,
+  'tool-web': Globe,
   'tool-other': SquareFunction,
   subagent: Users,
   workflow: Workflow,

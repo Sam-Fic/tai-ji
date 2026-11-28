@@ -30,7 +30,7 @@ vi.mock('@/stores/chat', () => ({
 }))
 
 // ── 壳依赖 mock：面板只消费 onFileClick（路径点击 → detail tab）──
-const deps = { onFileClick: vi.fn(), sessionCwdOf: () => '/tmp/proj' }
+const deps = { onFileClick: vi.fn(), openBrowser: vi.fn(), sessionCwdOf: () => '/tmp/proj' }
 vi.mock('@/composables/panel/useChatViewDeps', () => ({
   useChatViewDeps: () => deps,
 }))
@@ -49,7 +49,7 @@ const RichStub = defineComponent({
 const CodeStub = defineComponent({
   name: 'ReadFileCode',
   props: { content: { type: String, default: '' }, path: { type: String, default: '' }, startLine: { type: Number, default: 1 } },
-  setup: (p) => () => h('div', { class: 'stub-code', 'data-content': p.content, 'data-path': p.path }),
+  setup: (p) => () => h('div', { class: 'stub-code', 'data-content': p.content, 'data-path': p.path, 'data-start-line': String(p.startLine) }),
 })
 const AnsiStub = defineComponent({
   name: 'AnsiText',
@@ -90,6 +90,7 @@ afterEach(() => {
   _resetDrawerForTest()
   document.body.innerHTML = ''
   deps.onFileClick.mockClear()
+  deps.openBrowser.mockClear()
 })
 
 describe('ToolCallDetailPanel：头行与身份条', () => {
@@ -140,6 +141,22 @@ describe('ToolCallDetailPanel：头行与身份条', () => {
     const wrapper = await mountPanel()
     expect(wrapper.find('[data-testid="tool-call-detail-dot"]').classes()).toContain('bg-danger')
     expect(wrapper.find('[data-testid="tool-call-detail-error"]').text()).toContain('Command failed with exit code 1')
+    // §5.6 通用：失败态身份条字形不切不染（信号 = danger 点 + 提示条）
+    expect(wrapper.find('[data-testid="tool-call-detail-meta"] svg').classes()).not.toContain('text-danger')
+  })
+
+  it('grep：目标行 = pattern + in + 路径（路径可点）；标签「匹配」（无计数——pi 无数据管道）；pattern/path 不进参数折叠', async () => {
+    setFixture([{ toolCalls: [tc({ toolName: 'grep', input: { pattern: 'open-detail', path: 'packages/ui', output_mode: 'content' }, output: 'a:1:hit\nb:2:hit' })] }])
+    setToolCallView('tc-x', ['tc-x'])
+    const wrapper = await mountPanel()
+    expect(wrapper.find('[data-testid="tool-call-detail-target"]').text()).toContain('open-detail')
+    expect(wrapper.find('[data-testid="tool-call-detail-target"]').text()).toContain('packages/ui')
+    await wrapper.find('[data-testid="tool-call-detail-pattern-path"]').trigger('click')
+    expect(deps.onFileClick).toHaveBeenCalledWith('packages/ui')
+    expect(wrapper.find('section').text()).toContain('匹配')
+    const params = wrapper.find('[data-testid="tool-call-detail-params"]').text()
+    expect(params).toContain('output_mode')
+    expect(params).not.toContain('open-detail')
   })
 })
 
@@ -185,15 +202,22 @@ describe('ToolCallDetailPanel：结果块渲染通道', () => {
     expect(wrapper.find('[data-testid="tool-call-detail-md-toggle"]').exists()).toBe(false)
   })
 
-  it('read .md：输出剥截断脚注后走 markdown；非 .md 走富渲染（ReadFileCode）', async () => {
+  it('read .md：剥脚注走 markdown（脚注保留块尾、meta 标行段、源码档行号续 offset）；非 .md 走富渲染', async () => {
     setFixture([
-      { toolCalls: [tc({ id: 'md', toolName: 'read', input: { path: '/tmp/notes.md', offset: 1 }, output: '# 标题\n\n[Showing lines 1-2 of 9. Use offset=3 to continue.]' })] },
+      { toolCalls: [tc({ id: 'md', toolName: 'read', input: { path: '/tmp/notes.md', offset: 45 }, output: '# 标题\n\n[Showing lines 45-46 of 9. Use offset=47 to continue.]' })] },
     ])
     setToolCallView('md', ['md'])
     let wrapper = await mountPanel()
     expect(wrapper.find('.stub-md').exists()).toBe(true)
-    // 脚注剥干净：markdown 内容不含「Showing lines」
     expect(wrapper.find('.stub-md').attributes('data-content')).not.toContain('Showing lines')
+    // meta 行段 = offset 起算；截断脚注保留在块尾（「还有更多行」信号不丢）
+    expect(wrapper.find('section').text()).toContain('L45–45')
+    expect(wrapper.find('[data-testid="tool-call-detail-footer"]').text()).toContain('Showing lines 45-46')
+
+    await wrapper.find('[data-testid="tool-call-detail-md-source"]').trigger('click')
+    const code = wrapper.find('.stub-code')
+    expect(code.exists()).toBe(true)
+    expect(code.attributes('data-start-line')).toBe('45')
 
     setFixture([{ toolCalls: [tc({ id: 'go', toolName: 'read', input: { path: '/tmp/a.go', offset: 5 }, output: 'package main' })] }])
     setToolCallView('go', ['go'])
@@ -202,10 +226,15 @@ describe('ToolCallDetailPanel：结果块渲染通道', () => {
     expect(wrapper.find('.stub-md').exists()).toBe(false)
   })
 
-  it('web_fetch：output 走 markdown 渲染通道（结果标签）', async () => {
-    setFixture([{ toolCalls: [tc({ toolName: 'web_fetch', input: { url: 'https://example.com' }, output: '## Pricing\n\n- $3 / MTok' })] }])
+  it('web_fetch：目标行 = URL（host + 路径，点击 → openBrowser）；结果走 markdown 渲染通道', async () => {
+    setFixture([{ toolCalls: [tc({ toolName: 'web_fetch', input: { url: 'https://example.com/en/docs', prompt: 'extract pricing tiers' }, output: '## Pricing\n\n- $3 / MTok' })] }])
     setToolCallView('tc-x', ['tc-x'])
     const wrapper = await mountPanel()
+    expect(wrapper.find('[data-testid="tool-call-detail-target"]').text()).toContain('example.com')
+    await wrapper.find('[data-testid="tool-call-detail-url"]').trigger('click')
+    expect(deps.openBrowser).toHaveBeenCalledWith('https://example.com/en/docs', SESSION)
+    // url 由目标行承载：参数折叠只剩 prompt
+    expect(wrapper.find('[data-testid="tool-call-detail-params"]').text()).not.toContain('url')
     expect(wrapper.find('.stub-md').exists()).toBe(true)
     // MdStub 只透出 data-content（不渲染子文本）：内容经属性断言
     expect(wrapper.find('.stub-md').attributes('data-content')).toContain('Pricing')

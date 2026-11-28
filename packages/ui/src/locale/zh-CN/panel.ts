@@ -235,6 +235,7 @@ export default {
     aggDetailStillRunning: '仍在执行',
     aggDetailParams: '参数',
     aggDetailOutput: '输出',
+    aggDetailMatches: '匹配',
     // toolCall tab 面板（renderer ToolCallDetailPanel，方案 A 检视器；2026-11-28 过程卡单步详情进右抽屉）
     aggDetailDiff: '差异',
     aggDetailContent: '内容',

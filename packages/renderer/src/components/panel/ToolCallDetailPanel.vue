@@ -11,16 +11,22 @@
   过程卡窗口内工具步 id 序（selection 快照），头行 ‹ › 只在序内移动。
 
   结果块渲染通道（优先级降序）：
-  ① __gui__ 结构化组件（tool_call_end details 优先，streaming 态 fallback 仅 running）→ GuiComponentRenderer；
-  ② edit（details.patch）/ read 非 markdown → ToolDetailRenderer（DiffView / ReadFileCode 行号代码块，对话流
+  (1) __gui__ 结构化组件（tool_call_end details 优先，streaming 态 fallback 仅 running）→ GuiComponentRenderer；
+  (2) edit（details.patch）/ read 非 markdown → ToolDetailRenderer（DiffView / ReadFileCode 行号代码块，对话流
      ToolRow 展开区同一富渲染器）；
-  ③ markdown 正文 → MarkdownRenderer（write 的 .md 内容 / read 的 .md 输出 / web_fetch 结果）——复用对话流
+  (3) markdown 正文 → MarkdownRenderer（write 的 .md 内容 / read 的 .md 输出 / web_fetch 结果）——复用对话流
      渲染管线（sanitize 唯一出口 + 自带排版），「渲染 / 源码」可切，源码档走 ReadFileCode / 纯文本；
-  ④ write 非 markdown → ReadFileCode（写入内容带行号，不走 git diff：新建文件不显示 + 号）；
-  ⑤ 其余 → AnsiText（outputRaw）/ 纯文本 output。
+  (4) write 非 markdown → ReadFileCode（写入内容带行号，不走 git diff：新建文件不显示 + 号）；
+  (5) 其余 → AnsiText（outputRaw）/ 纯文本 output。
   无内滚：限高/渐隐由抽屉内容区承担（DrawerPanel overflow-auto），本面板不接 BlockScrollBox。
   GPU 约束（2026-11 性能线）：running 状态点脉动用 pulse-dot（opacity，可合成），不用 pulse-accent
-  （box-shadow 扩散逐帧重绘）；面板本体无入场动画（DrawerPanel 已有 tab 切换滑入，不叠层）。
+  （box-shadow 扩散逐帧重绘）；面板本体无入场动画（DrawerPanel 已有 tab 切换滑入，不叠层）；箭头旋转
+  过渡挂 HTML 包装 span（PERFORMANCE §1-1：SVG 根 transform 不被合成）。
+  对抗式审查登记（2026-11-28）：(1) 命令提示符字形用 ChevronRight（demo 的提示符字符被 taste/no-emoji 禁止）；
+  (2) write meta 不标「新建」（不走 git diff 无 diffStat 管道，标注会成猜测）；(3) 失败 edit（有 patch）
+  落纯文本通道显 error（富渲染对失败态短路）；(4) grep 不渲染匹配计数（pi ToolCall 无该数据管道，
+  拒绝造数）；(5) read 截断脚注保留块尾（信号不丢）；(6) 身份条字形失败态不染 danger（§5.6 通用，
+  demo 同）；(7) bash 身份条用组头级 SquareTerminal（demo 定稿，tool-cmd 是成员/单行抽象）。
 -->
 <template>
   <div v-if="tool" class="flex h-full min-h-0 flex-col" data-testid="tool-call-detail">
@@ -71,7 +77,7 @@
       <div class="flex min-w-0 items-center gap-2" data-testid="tool-call-detail-meta">
         <component
           :is="headerIcon"
-          :class="[BLOCK_ICON_CLASS, isFailed ? 'text-danger' : isRunning ? 'text-accent' : 'text-neutral-ico']"
+          :class="BLOCK_ICON_CLASS"
           aria-hidden="true"
         />
         <span class="shrink-0 text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg">{{ tool.toolName }}</span>
@@ -94,9 +100,38 @@
           <ChevronRight class="size-3 shrink-0 text-neutral-dim" aria-hidden="true" />
           <span class="min-w-0 whitespace-pre-wrap break-all font-mono text-[length:var(--text-xs)] text-neutral-fg-2">{{ target.text }}</span>
         </template>
-        <button
+        <Button
+          v-else-if="target.kind === 'url'"
+          class="group flex min-w-0 max-w-full items-center gap-0.5 rounded-[var(--radius-xs)] font-mono text-[length:var(--text-xs)] text-neutral-fg-2 hover:text-neutral-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-[color:var(--focus-ring)]"
+          :title="target.text"
+          data-testid="tool-call-detail-url"
+          @click="openBrowserUrl(target.text)"
+        >
+          <span class="shrink-0 whitespace-nowrap [font-weight:var(--fw-mid)]">{{ target.host }}</span>
+          <span class="min-w-0 truncate text-neutral-dim">{{ target.rest }}</span>
+          <Globe class="size-3 shrink-0 text-neutral-dim opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
+        </Button>
+        <span
+          v-else-if="target.kind === 'pattern'"
+          class="flex min-w-0 flex-1 items-center gap-1.5"
+          data-testid="tool-call-detail-pattern"
+        >
+          <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] text-neutral-fg-2">{{ target.text }}</span>
+          <template v-if="target.pathTarget">
+            <span class="shrink-0 text-[length:var(--text-2xs)] text-neutral-dim">in</span>
+            <Button
+              class="group flex min-w-0 items-center gap-0.5 rounded-[var(--radius-xs)] font-mono text-[length:var(--text-xs)] text-neutral-fg-2 hover:text-neutral-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-[color:var(--focus-ring)]"
+              :title="target.pathTarget.text"
+              data-testid="tool-call-detail-pattern-path"
+              @click="openFile(target.pathTarget.text)"
+            >
+              <span class="truncate text-neutral-dim">{{ target.pathTarget.dir }}</span>
+              <span class="shrink-0 whitespace-nowrap [font-weight:var(--fw-mid)]">{{ target.pathTarget.base }}</span>
+            </Button>
+          </template>
+        </span>
+        <Button
           v-else-if="target.kind === 'path'"
-          type="button"
           class="group flex min-w-0 max-w-full items-center gap-0.5 rounded-[var(--radius-xs)] font-mono text-[length:var(--text-xs)] text-neutral-fg-2 hover:text-neutral-fg focus-visible:outline focus-visible:outline-1 focus-visible:outline-[color:var(--focus-ring)]"
           :title="target.text"
           data-testid="tool-call-detail-path"
@@ -105,7 +140,7 @@
           <span class="truncate text-neutral-dim">{{ target.dir }}</span>
           <span class="shrink-0 whitespace-nowrap [font-weight:var(--fw-mid)]">{{ target.base }}</span>
           <FileText class="size-3 shrink-0 text-neutral-dim opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-        </button>
+        </Button>
         <span v-else class="min-w-0 whitespace-pre-wrap break-all font-mono text-[length:var(--text-xs)] text-neutral-fg-2">{{ target.text }}</span>
       </div>
 
@@ -131,17 +166,18 @@
             role="tablist"
             data-testid="tool-call-detail-md-toggle"
           >
-            <button
+            <Button
               v-for="mode in ['rendered', 'source'] as const"
               :key="mode"
-              type="button"
+              variant="ghost"
+              size="sm"
               role="tab"
-              class="h-4 rounded-[2px] px-1.5 text-[length:var(--text-3xs)] [font-weight:var(--fw-text)]"
-              :class="mdMode === mode ? 'bg-surface-hover text-neutral-fg' : 'text-neutral-mid hover:text-neutral-fg'"
+              class="h-4 rounded-[var(--radius-xs)] px-1.5 text-[length:var(--text-3xs)] [font-weight:var(--fw-text)]"
+              :class="mdMode === mode ? 'bg-bg-elevated text-neutral-fg' : 'text-neutral-mid hover:text-neutral-fg'"
               :aria-selected="mdMode === mode"
               :data-testid="`tool-call-detail-md-${mode}`"
               @click="mdMode = mode"
-            >{{ t(mode === 'rendered' ? 'panel.message.aggDetailRendered' : 'panel.message.aggDetailSource') }}</button>
+            >{{ t(mode === 'rendered' ? 'panel.message.aggDetailRendered' : 'panel.message.aggDetailSource') }}</Button>
           </div>
         </div>
         <div class="overflow-hidden rounded-[var(--radius-sm)] bg-bg-input" data-testid="tool-call-detail-body">
@@ -159,10 +195,16 @@
             v-else-if="codeBody"
             :content="codeBody.content"
             :path="codeBody.path"
-            :start-line="1"
+            :start-line="codeBody.startLine ?? 1"
             data-testid="tool-call-detail-code"
           />
           <pre v-else class="m-0 whitespace-pre-wrap break-all p-2.5 font-mono text-[length:var(--text-xs)] leading-[1.65] text-neutral-mid" data-testid="tool-call-detail-output"><AnsiText v-if="tool.outputRaw" :content="tool.outputRaw" /><template v-else>{{ body.text }}</template></pre>
+          <!-- read 截断脚注保留在块尾（「还有更多行」信号不丢；富渲染通道由 ToolDetailRenderer 内部收尾行承担） -->
+          <div
+            v-if="body.footer"
+            class="border-t border-hairline px-2.5 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim"
+            data-testid="tool-call-detail-footer"
+          >{{ body.footer }}</div>
         </div>
       </section>
 
@@ -172,7 +214,7 @@
           class="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-neutral-dim hover:text-neutral-fg [&::-webkit-details-marker]:hidden"
           data-testid="tool-call-detail-params-toggle"
         >
-          <ChevronRight class="size-2.5 transition-transform duration-[var(--duration-fast)] group-open:rotate-90" aria-hidden="true" />
+          <span class="transition-transform duration-[var(--duration-fast)] group-open:rotate-90"><ChevronRight class="size-2.5" aria-hidden="true" /></span>
           {{ t('panel.message.aggDetailParams') }}
           <span class="font-mono text-neutral-faint [font-weight:var(--fw-text)]">{{ paramKeys.join(' · ') }}</span>
         </summary>
@@ -192,7 +234,7 @@
 <script setup lang="ts">
 import { computed, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, ChevronLeft, ChevronRight, Copy, FileText, SquareFunction, TriangleAlert } from '@lucide/vue'
+import { Check, ChevronLeft, ChevronRight, Copy, FileText, Globe, SquareFunction, TriangleAlert } from '@lucide/vue'
 import type { Component } from 'vue'
 import type { GuiComponent } from '@zhushanwen/extension-protocol'
 import { extractGui } from '@zhushanwen/extension-protocol'
@@ -214,6 +256,15 @@ import ReadFileCode from '@/components/panel/detail-renderers/ReadFileCode.vue'
 import { useChatStore } from '@/stores/chat'
 import { useCopy } from '@/composables/useCopy'
 import { useChatViewDeps as useChatViewDepsFactory } from '@/composables/panel/useChatViewDeps'
+import {
+  buildToolCallTarget,
+  JSON_PRINT_INDENT,
+  PARAM_TEXT_MAX,
+  paramKeysOf,
+  readRangeMeta,
+  stripReadFooter,
+  type ToolCallTarget,
+} from './tool-call-detail-target'
 import { detectFileKind } from '@/composables/logic/file-type'
 
 const props = defineProps<{
@@ -262,10 +313,14 @@ function step(delta: number): void {
 const isRunning = computed(() => tool.value?.status === 'running')
 const isFailed = computed(() => tool.value?.status === 'error')
 
-/** 静态字形（与过程卡成员行同一映射）；running 染 accent（状态点承担脉动） */
+/** 静态字形（过程卡成员行同一映射）+ 检视器身份条特例：bash 用组头级 SquareTerminal
+ *  （demo 定稿；tool-cmd 的裸箭头是成员/单行抽象，身份条是「头」）。失败态不切字形不染 danger
+ *  ——失败信号 = danger 状态点 + 提示条（§5.6 通用，demo 同）；running 恒传 completed
+ *  （形态不随状态切换，脉动点承担运行信号）。 */
 const headerIcon = computed<Component>(() => {
   const kind = getBlockIcon(tool.value?.toolName ?? '', 'completed', false, false)
-  return kind === 'running' ? BLOCK_ICON_LUCIDE['tool-other'] : BLOCK_ICON_LUCIDE[kind]
+  const resolved = kind === 'tool-cmd' ? 'tool-bash' : kind
+  return resolved === 'running' ? BLOCK_ICON_LUCIDE['tool-other'] : BLOCK_ICON_LUCIDE[resolved]
 })
 
 const duration = computed(() => {
@@ -280,52 +335,10 @@ const inputObj = computed<Record<string, unknown>>(() => {
   return input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
 })
 const inputPath = computed(() => (typeof inputObj.value.path === 'string' ? inputObj.value.path : ''))
+const target = computed<ToolCallTarget | null>(() => buildToolCallTarget(inputObj.value, tool.value))
+const paramKeys = computed<string[]>(() => paramKeysOf(inputObj.value))
 
-/** 视觉长度（CJK 算 2）：目录段按此选档，保证目录 + 文件名在一行内 */
-function vlen(s: string): number {
-  return [...s].reduce((n, c) => n + (c.charCodeAt(0) > CJK_CODEPOINT_MAX ? CJK_CHAR_LEN : 1), 0)
-}
-/** 目录段候选：全路径 → 末 3 段 → 末 2 段 → 末 1 段，取首个与文件名合长在预算内的 */
-function shortDir(path: string): string {
-  const i = path.lastIndexOf('/')
-  const base = path.slice(i + 1)
-  const segs = path.slice(0, i).split('/').filter(Boolean)
-  const cands = [path.slice(0, i + 1)]
-  for (let keep = DIR_KEEP_MAX; keep >= DIR_KEEP_MIN; keep -= 1) {
-    cands.push(`…/${segs.slice(-keep).join('/')}/`)
-  }
-  return cands.find((d) => vlen(d) + vlen(base) <= PATH_LEN_BUDGET) ?? cands[cands.length - 1]
-}
 
-type Target = { kind: 'command'; text: string } | { kind: 'path'; text: string; dir: string; base: string } | { kind: 'text'; text: string }
-const target = computed<Target | null>(() => {
-  const text = toolArgFieldText(tool.value?.input)
-  if (text === undefined || text === '') return null
-  if (typeof inputObj.value.command === 'string') return { kind: 'command', text }
-  if (inputPath.value !== '') {
-    const i = text.lastIndexOf('/')
-    return { kind: 'path', text, dir: i > 0 ? shortDir(text) : '', base: i > 0 ? text.slice(i + 1) : text }
-  }
-  return { kind: 'text', text }
-})
-
-/** 目标行已承载的参数键（参数折叠不重复列） */
-const PRIMARY_KEYS = ['command', 'path', 'pattern', 'query', 'code'] as const
-const paramKeys = computed<string[]>(() => {
-  const primary = PRIMARY_KEYS.find((k) => typeof inputObj.value[k] === 'string' && inputObj.value[k] !== '')
-  return Object.keys(inputObj.value).filter((k) => k !== primary)
-})
-const PARAM_TEXT_MAX = 240
-
-/** 视觉长度常数：CJK 码点上限与宽度（CJK 算 2、其余算 1） */
-const CJK_CODEPOINT_MAX = 0x2e7f
-const CJK_CHAR_LEN = 2
-/** 目录段候选：全路径 → 末 3 段 → 末 2 段 → 末 1 段；与文件名合长的视觉宽度预算 */
-const DIR_KEEP_MAX = 3
-const DIR_KEEP_MIN = 1
-const PATH_LEN_BUDGET = 52
-/** 参数折叠 JSON 缩进 */
-const JSON_PRINT_INDENT = 2
 const paramsJson = computed(() => {
   const obj: Record<string, unknown> = {}
   for (const k of paramKeys.value) {
@@ -342,7 +355,12 @@ function openFile(path: string): void {
   chatViewDeps.onFileClick(path)
 }
 
-/* ── 结果块 ─────────────────────────────────────────────────────────── */
+/** URL 点击 → 浏览器浮层（与对话流链接同通道） */
+function openBrowserUrl(url: string): void {
+  chatViewDeps.openBrowser(url, props.sessionId)
+}
+
+/* ── 结果块 ─────────────────────────────────────────────────────── */
 /** __gui__ 结构化组件（tool_call_end details 优先；streaming 态 fallback 仅 running 有效） */
 const guiComponent = computed<GuiComponent | undefined>(() => {
   const fromEnd = extractGui(tool.value?.details)?.component
@@ -363,30 +381,13 @@ const richRenderer = computed(() => {
   return false
 })
 
-/** pi read 输出尾部截断脚注（ToolDetailRenderer 同款三形态） */
-const FOOTER_RES: readonly RegExp[] = [
-  /\n?\[Showing lines \d+-\d+ of \d+(?: \([^)]*\))?\.[^\]]*\]\s*$/,
-  /\n?\[\d+ more lines in file\.[^\]]*\]\s*$/,
-  /\n?\[Line \d+ is [^\]]*exceeds[^\]]*\]\s*$/,
-]
-function stripReadFooter(raw: string): string {
-  let content = raw
-  for (const re of FOOTER_RES) {
-    const m = content.match(re)
-    if (m?.index !== undefined) {
-      content = content.slice(0, m.index)
-      break
-    }
-  }
-  return content.replace(/\n+$/, '')
-}
-
-type Body = { label: string; meta?: string; markdown?: string; text: string; code?: { content: string; path: string } }
+type Body = { label: string; meta?: string; markdown?: string; text: string; footer?: string; code?: { content: string; path: string; startLine?: number } }
 const body = computed<Body | null>(() => {
   const tc = tool.value
   if (!tc) return null
   const name = tc.toolName
-  // write：写入内容（.md 渲染 markdown，其余带行号代码块）；不走 git diff
+  // write：写入内容（.md 渲染 markdown，其余带行号代码块）；不走 git diff——meta 不标「新建」
+  // （无 diffStat 管道，标注会成猜测，对抗式审查登记(2)）
   if (name === 'write') {
     const content = inputObj.value.content
     if (typeof content !== 'string' || content === '') return null
@@ -405,16 +406,23 @@ const body = computed<Body | null>(() => {
     const out = tc.output ?? ''
     return out === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailResult'), markdown: out, text: out }
   }
-  // read .md：输出剥脚注后渲染 markdown（源码档走纯文本）
+  // read .md：输出剥脚注后渲染 markdown（脚注保留块尾；源码档 = 行号代码块，起始行续 offset）
   if (name === 'read' && detectFileKind(inputPath.value) === 'markdown') {
-    const out = stripReadFooter(tc.output ?? '')
-    return out === '' ? null : { label: t('panel.message.aggDetailContent'), markdown: out, text: out }
+    const { content, footer } = stripReadFooter(tc.output ?? '')
+    if (content === '') return null
+    return { label: t('panel.message.aggDetailContent'), meta: readRangeMeta(inputObj.value, content), markdown: content, text: content, footer }
+  }
+  // grep：结果即匹配行（标签用「匹配」；pi ToolCall 无匹配数管道，拒绝造数——对抗式审查登记(4)）
+  if (name === 'grep') {
+    const text = tc.output || tc.error || ''
+    return text === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailMatches'), text }
   }
   // 其余：__gui__ / 富渲染（edit·read）在此前分流到各自渲染器，标签按通道命名；
-  // bash / grep 等走纯文本 / ANSI
+  // bash 等走纯文本 / ANSI。失败 edit（有 patch）落纯文本显 error（富渲染对失败态短路）
   if (guiComponent.value) return { label: t('panel.message.aggDetailOutput'), text: '' }
   if (richRenderer.value) {
-    return { label: t(name === 'edit' ? 'panel.message.aggDetailDiff' : 'panel.message.aggDetailContent'), text: '' }
+    const readMeta = name === 'read' ? readRangeMeta(inputObj.value, stripReadFooter(tc.output ?? '').content) : undefined
+    return { label: t(name === 'edit' ? 'panel.message.aggDetailDiff' : 'panel.message.aggDetailContent'), meta: readMeta, text: '' }
   }
   const text = tc.output || tc.error || ''
   return text === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailOutput'), text }
@@ -424,11 +432,16 @@ const body = computed<Body | null>(() => {
 const mdMode = ref<'rendered' | 'source'>('rendered')
 watch(selectedToolCallId, () => { mdMode.value = 'rendered' })
 
-/** 源码档的带行号代码块（有路径走 ReadFileCode 高亮；无路径纯文本） */
+/** 源码档的带行号代码块（有路径走 ReadFileCode 高亮；无路径纯文本）；read 源码档行号续 offset */
 const codeBody = computed(() => {
   if (body.value?.code) return body.value.code
   if (body.value?.markdown && mdMode.value === 'source' && inputPath.value !== '') {
-    return { content: body.value.markdown, path: inputPath.value }
+    const offset = inputObj.value.offset
+    return {
+      content: body.value.markdown,
+      path: inputPath.value,
+      startLine: typeof offset === 'number' && offset > 0 ? offset : 1,
+    }
   }
   return undefined
 })

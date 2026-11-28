@@ -34,13 +34,15 @@ export default {
     const sourceCode = context.sourceCode || context.getSourceCode()
     const text = sourceCode.getText()
 
-    // 只扫描 <template> 部分
-    const templateMatch = text.match(/<template[^>]*>([\s\S]*?)<\/template>/)
-    if (!templateMatch) return {}
-
-    const templateContent = templateMatch[1]
-    // 计算 template 内容在源文件中的偏移量
-    const templateOffset = templateMatch.index + templateMatch[0].indexOf('>') + 1
+    // 只扫描 <template> 部分。配对取「首个 <template…> 到最后一个 </template>」——非贪婪
+    // 正则会在第一个内层 </template>（如 <template v-if> 局部闭合）处截断，盲区漏检
+    // （2026-11-28 对抗式审查 D1：ToolCallDetailPanel 原生 button 因内层 template 漏检）
+    const firstOpen = text.search(/<template[^>]*>/)
+    if (firstOpen < 0) return {}
+    const lastClose = text.lastIndexOf('</template>')
+    if (lastClose < firstOpen) return {}
+    const templateOffset = text.indexOf('>', firstOpen) + 1
+    const templateContent = text.slice(templateOffset, lastClose)
 
     // 收集行号映射（偏移量 -> 行号）
     const lines = text.split('\n')

@@ -374,7 +374,7 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
     const toggle = () => row().find('[data-testid="agg-thinking-toggle"]');
     expect(toggle().attributes('aria-expanded')).toBe('false');
     expect(toggle().find('svg.lucide-lightbulb').exists()).toBe(true);
-    expect(toggle().find('svg.lucide-chevron-right').classes()).not.toContain('rotate-90');
+    expect(toggle().find('.agg-think-chev').classes()).not.toContain('rotate-90');
     expect(row().find('[data-testid="agg-thinking-duration"]').text()).not.toBe('');
     // 首句预览常显（首个非空行），正文不渲染——不点开也知道在想什么
     expect(row().find('[data-testid="agg-thinking-preview"]').text()).toBe('先想后做');
@@ -382,7 +382,7 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
 
     await toggle().trigger('click');
     expect(toggle().attributes('aria-expanded')).toBe('true');
-    expect(toggle().find('svg.lucide-chevron-right').classes()).toContain('rotate-90');
+    expect(toggle().find('.agg-think-chev').classes()).toContain('rotate-90');
     expect(row().classes()).toContain('is-open');
     // 点开：正文走 MarkdownRenderer thinking 变体，首句预览让位（不重复）
     expect(row().find('[data-testid="agg-thinking-text"]').find('.stub-md').exists()).toBe(true);

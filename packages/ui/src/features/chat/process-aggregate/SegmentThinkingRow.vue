@@ -51,11 +51,11 @@
         <span v-if="streaming" class="agg-cursor" aria-hidden="true" />
       </span>
       <span v-else class="flex-1" />
-      <ChevronRight
-        class="size-3.5 shrink-0 text-neutral-dim transition-[color,transform] duration-[var(--duration-fast)] ease-[var(--ease)]"
-        :class="expanded ? 'rotate-90 text-accent' : ''"
+      <span
+        class="agg-think-chev shrink-0 transition-transform duration-[var(--duration-fast)] ease-[var(--ease)]"
+        :class="expanded ? 'rotate-90' : ''"
         aria-hidden="true"
-      />
+      ><ChevronRight class="size-3.5" :class="expanded ? 'text-accent' : 'text-neutral-dim'" /></span>
     </div>
     <!-- 正文：点开才渲染；进行中为纯文本 + 光标（流式期间不走 markdown 渲染） -->
     <div

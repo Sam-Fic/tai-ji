@@ -241,6 +241,7 @@ export default {
     aggDetailStillRunning: 'Still running',
     aggDetailParams: 'Parameters',
     aggDetailOutput: 'Output',
+    aggDetailMatches: 'Matches',
     aggDetailDiff: 'Diff',
     aggDetailContent: 'Content',
     aggDetailResult: 'Result',
