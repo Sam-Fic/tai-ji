@@ -595,7 +595,7 @@ pin:        不设（2026-10-04 用户裁决全链移除）
 
 | 状态 | badge 形态 | 颜色 | 动画 |
 |---|---|---|---|
-| running | 脉动小条 `▎` + 耗时 | `--accent` / `--accent-soft` 底 | 脉动（`pulse-accent` 1.8s） |
+| running | 脉动小条 `▎` + 耗时 | `--accent` / `--accent-soft` 底 | 无动画（[perf:animation] 2026-11 常驻动画静态化；原 `pulse-accent` 已随消费方归零退役） |
 | waiting | `…` 胶囊 | `--warn` / `--warn-soft` 底 | 无 |
 | error | `!` 胶囊 | `--danger` / `--danger-soft` 底 | 无 |
 | done | **无 badge**（仅耗时文字） | — | — |
@@ -636,7 +636,7 @@ lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写�
 
 ### 5.9 动效（全局 keyframes）
 
-`spin` / `pulse-accent`（1.8s **box-shadow 扩散涟漪**：`0%` accent-ring 实色 → `70%` 扩散至 5px 透明 → `100%` 收回）/ `pulse-dot` / `blink` / `shimmer`（骨架屏）。`@media (prefers-reduced-motion: reduce)` 把所有 animation/transition 压到 `0.01ms !important`。
+`spin` / `pulse-dot` / `blink` / `shimmer`（骨架屏）等全局动画原语（白名单登记见 `check_css_tokens.py`）。`pulse-accent`（box-shadow 扩散涟漪）已退役（[perf:animation] 2026-11：box-shadow 不可合成逐帧重绘，消费方归零后从 keyframes SSOT 删除；状态脉动统一 `pulse-dot` 的 opacity 形态）。`@media (prefers-reduced-motion: reduce)` 把所有 animation/transition 压到 `0.01ms !important`。
 
 **SSOT 约束**：keyframes 只在 `base.css` 定义一次。组件通过 `animation-name` 引用，**禁止在 scoped style 里重复 `@keyframes` 定义**。已清理（2026-08-04 修复批次：scoped 重复定义删除，组件改引全局 pulse-dot/spin；通用名 keyframes 仅 base.css 定义一次，组件仅保留带前缀私有动画）。
 

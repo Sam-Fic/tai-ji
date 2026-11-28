@@ -23,6 +23,7 @@ Electron + Vue 3 + Node.js Runtime 的 AI Agent 桌面工作台。架构分层�
 | [docs/TEST-STRATEGY.md](docs/TEST-STRATEGY.md) | 测试策略 | dev-flow 验收计划 + 写测试前 | 回归基线/测试分层/已知坑变化 |
 | [docs/FEATURE-PRIORITIES.md](docs/FEATURE-PRIORITIES.md) | 功能分级 P0-P3 | tech-design 风险打分 + dev-flow 收尾 | 功能增删/挂掉后果变化 [MANDATORY] |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 问题排查 | 排障时 | 新排障规则/日志路径/常见问题 |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | 前端性能裁决 SSOT 导航（硬规则/防线/范式/度量纪律；数字与实验引用 docs/perf/ 全族） | 写渲染链/动画/高频状态代码前 + 性能审查与优化评估时 | 新增性能裁决、退役动效、防线脚本增删判据 |
 | [docs/todo/](docs/todo/) | 未解决缺陷与待裁决项登记（一文件一主题，状态行承载） | 收尾盘点 / 裁决时 | 新增登记或状态变化同 commit 更新 |
 | [docs/CODE-DUPLICATION-BASELINE.md](docs/CODE-DUPLICATION-BASELINE.md) | 代码重复度口径 SSOT + 健康基线（jscpd 生产口径 / 一键重跑 `scripts/measure-code-duplication.mjs`） | 重复度审计执行前（保证度量可比） | jscpd 版本 / 口径参数 / 扫描范围任一变更 |
 | [.agents/skills/verify-taiji/SKILL.md](.agents/skills/verify-taiji/SKILL.md) | AI 真机验收技能（能力原语 / scenario 剧本 / runner；`capabilities/P0-P1-COVERAGE.md` 覆盖矩阵 = 验收项↔剧本对账入口） | dev-flow-wf T3 验收计划期（查矩阵标 verifyAsset）+ D3 验收期（verify/inspect 节点消费）+ D4 收尾（同步检查） | 交付触达覆盖矩阵登记的功能面（dev-flow-wf D4 第 5 步承接；技能实体经 `.agents` symlink 共享不入 git，本行登记其入口与触发） |

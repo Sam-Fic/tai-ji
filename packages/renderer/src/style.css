@@ -745,14 +745,10 @@ textarea {
 /* ============================================================
    动画 keyframes SSOT（v6 §5.9：只在全局定义一次）
    消费方用 animation-name 引用（Tailwind animate-* 工具类 / 内联 animation）。
-   pulse-accent 用 CSS 变量派生，跟随主题（不再硬编码 rgba）。
+   pulse-accent（box-shadow 扩散涟漪）已退役（[perf:animation] 2026-11：不可合成逐帧重绘，
+   消费方归零后删除；状态脉动统一用 pulse-dot 的 opacity 形态）。
    ============================================================ */
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes pulse-accent {
-  0% { box-shadow: 0 0 0 0 var(--accent-ring); }
-  70% { box-shadow: 0 0 0 5px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
-}
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
