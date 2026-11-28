@@ -425,7 +425,11 @@ function cleanupExpiredLogArchives(): void {
  * 清理矩阵（终态简化为「全部清含 result 自身」，仅 done 做版本校验）：
  * - done + app.getVersion() >= data.version（真 done，已升级到目标版本）→ 清全部含 result
  * - done + app.getVersion() < data.version（假 done，app 仍旧版）→ 不清（result 未生效/过期）
- * - failed / rolled-back / no-op → 清全部含 result
+ * - failed / rolled-back → 清全部含 result（failed 可能是坏产物，保留会反复失败；重下走完整校验）
+ * - no-op → 清 result，但**保留 preloaded 登记 + 安装包 + pending 提醒**（2026-11-29：
+ *   no-op = wrapper 断在交接窗口——spawn 后父进程退出前死掉/被打断，下载产物本身完好，
+ *   删除会强迫重下 ~231MB 且抹掉「已下载可安装」态；保留后下次启动经 update:getPreloaded
+ *   恢复 downloaded 态，侧栏常驻「重启」按钮（UpdateButton downloaded 分支）即是重试入口）
  * - replacing → 不归本函数（maybeRollbackInterruptedUpdate 处理）
  *
  * 路径注入防护：删除 preloaded 记录的下载 zip 前，校验其 path.resolve 结果在
@@ -456,8 +460,16 @@ export async function cleanupCompletedUpdate(): Promise<LaunchResult | null> {
     const launchResult = buildLaunchResult(terminal.status, terminal.data)
 
     // ── 清理产物（顺序保持：preloaded → 固定产物 → 残留矩阵 → 日志 → updateDir 残留 → result）──
-    cleanupPreloadedUpdateArtifacts()
-    cleanupFixedUpdateArtifacts()
+    // no-op 例外：preloaded 登记/安装包/pending 保留（见上方清理矩阵 no-op 行）；
+    // updater 脚本类残留照清——in-flight defer 已保证走到这里时 wrapper 必死，脚本无用。
+    if (terminal.status === 'no-op') {
+      ignoreENOENT(getUpdaterScriptPath())
+      ignoreENOENT(getLinuxUpdaterScriptPath())
+      ignoreENOENT(getWinUpdaterScriptPath())
+    } else {
+      cleanupPreloadedUpdateArtifacts()
+      cleanupFixedUpdateArtifacts()
+    }
     cleanupUpdaterLogs(terminal.status)
     cleanupUpdateDirResidues()
 

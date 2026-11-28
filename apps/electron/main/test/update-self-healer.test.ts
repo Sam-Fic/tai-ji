@@ -716,7 +716,7 @@ describe('cleanupCompletedUpdate', () => {
     expect(result).toEqual({ status: 'rolled-back', version: '0.9.0' })
   })
 
-  it('5. no-op → 清全部含 result + 返回 null（不通知）；日志保留（m14）', async () => {
+  it('5. no-op → 清 result/脚本/半截残留 + 返回 null（不通知）；保留 preloaded/安装包/pending（2026-11-29 重试入口）；日志保留（m14）', async () => {
     seedArtifacts()
     const downloading1 = path.join(updateDir, 'asset.zip.downloading')
     const downloading2 = path.join(updateDir, 'other.downloading')
@@ -727,13 +727,25 @@ describe('cleanupCompletedUpdate', () => {
     const result = await cleanupCompletedUpdate()
     // W4: no-op 返回 null（不通知用户）
     expect(result).toBeNull()
-    expectAllCleaned([downloading1, downloading2], { keepLogs: true })
+    // result 自身与 updater 脚本清理（in-flight defer 保证走到这里 wrapper 必死，脚本无用）
+    expect(existsSync(resultFile)).toBe(false)
+    expect(existsSync(updaterScript)).toBe(false)
+    expect(existsSync(linuxUpdaterScript)).toBe(false)
+    expect(existsSync(winUpdaterScript)).toBe(false)
+    // 2026-11-29 no-op 契约：preloaded 登记 + 安装包 + pending 提醒保留——
+    // 下次启动经 update:getPreloaded 恢复 downloaded 态，侧栏常驻按钮即重试入口
+    expect(existsSync(preloadedFile)).toBe(true)
+    expect(existsSync(zipFile)).toBe(true)
+    expect(existsSync(pendingFile)).toBe(true)
+    // .downloading 半截残留照清
+    expect(existsSync(downloading1)).toBe(false)
+    expect(existsSync(downloading2)).toBe(false)
     // m14：no-op 无实质事件 → 日志保留原样（不删不归档）
     expect(existsSync(updaterLog)).toBe(true)
     expect(existsSync(linuxUpdaterLog)).toBe(true)
   })
 
-  it('[A-G2] 原子写孤儿 tmp（update-result / resume-state 的 pid+seq tmp）→ 终态清理一并删除', async () => {
+  it('[A-G2] 原子写孤儿 tmp（update-result / resume-state 的 pid+seq tmp）→ 终态清理一并删除（no-op 保留 preloaded 侧）', async () => {
     seedArtifacts()
     // 实际原子写实现（atomicWriteJsonFile）的两类孤儿 tmp（写崩残留，半截 JSON，
     // tmp 名含 pid+序号）+ 一个通用 .tmp（模式覆盖固定名与未来新原子写点）
@@ -749,7 +761,14 @@ describe('cleanupCompletedUpdate', () => {
     const result = await cleanupCompletedUpdate()
 
     expect(result).toBeNull()
-    expectAllCleaned([resultTmp, resumeTmp, genericTmp], { keepLogs: true })
+    // no-op 契约：result + 孤儿 tmp 清理；preloaded/zip/pending 保留（2026-11-29）
+    expect(existsSync(resultFile)).toBe(false)
+    expect(existsSync(preloadedFile)).toBe(true)
+    expect(existsSync(zipFile)).toBe(true)
+    expect(existsSync(pendingFile)).toBe(true)
+    expect(existsSync(resultTmp)).toBe(false)
+    expect(existsSync(resumeTmp)).toBe(false)
+    expect(existsSync(genericTmp)).toBe(false)
     // 自身回滚路径（writeResultFileAtomic）正常完成后也不应留 tmp 中间产物
     const leftoverTmp = readdirSync(updateDir).filter((f) => f.endsWith('.tmp'))
     expect(leftoverTmp).toEqual([])
