@@ -79,24 +79,44 @@ function providerSegmentOf(modelId: string): string | undefined {
  * @param messageId 去重键来源；缺席 = interpreter 未持有 currentMessageId 的帧
  */
 export function recordProviderCall(sessionId: string, messageId?: string): void {
+  const dbg = (reason: string): void => {
+    // 决策留痕（debug 级，默认不输出；TAIJI_AGENT_DEBUG 场景排障「为什么不刷新」用）
+    console.debug('[quota-call-monitor] skip', { sessionId, reason })
+  }
+
   // ① 去重：同一 JS 上下文内的重复投递（ring 回放）不双计。缺席 messageId 按
   // 「无可去重键」处理——退化为 `${sid}:undefined` 同键，至多漏去重一帧。
-  if (!markSeenCallKey(`${sessionId}:${messageId ?? 'undefined'}`)) return
+  if (!markSeenCallKey(`${sessionId}:${messageId ?? 'undefined'}`)) {
+    dbg('dedup')
+    return
+  }
 
   // ② live state 读模型。undefined = 显式未知（该会话从未回执/冷读未完成）→ 跳过：
   // 禁止回退其他会话的值，也禁止归因到主 agent 当前模型（裁决③）。
   const modelId = useSessionLiveStateStore().liveStateOf(sessionId)?.modelId
-  if (modelId === undefined) return
+  if (modelId === undefined) {
+    dbg('live-state-unknown')
+    return
+  }
   // 聚合路由虚拟键（aggregation/<routeId>）不归属任何 settings provider 条目——
   // 显式跳过（v1 不展开路由成员；member 的调用由各自的 message_end 单独计数）。
-  if (isAggregationModelRef(modelId)) return
+  if (isAggregationModelRef(modelId)) {
+    dbg('aggregation-virtual-key')
+    return
+  }
   const providerId = providerSegmentOf(modelId)
-  if (providerId === undefined) return
+  if (providerId === undefined) {
+    dbg('model-ref-malformed')
+    return
+  }
 
   // ③ quota.enabled 过滤：未启用额度的 provider 不计数也不触发——不过滤会向 store 写
   // 失败态甚至发真实 HTTP（T2 零触发、store 无失败态）。
   const enabled = getSettingsStore().providers.value.some((p) => p.id === providerId && p.quota?.enabled)
-  if (!enabled) return
+  if (!enabled) {
+    dbg('quota-not-enabled')
+    return
+  }
 
   // ④ 计数 + 阈值判定。阈值现读（无缓存副本）：配置变更本身不发起 provider 请求，
   // 新阈值对下一次计数事件生效（裁决④ 过渡语义）。
@@ -109,10 +129,14 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
 
   // ⑤ 过阈触发。门 = pending 槽：markPending false = 已有查询在途 → 保留计数，等在途
   // 查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）。
-  if (!useQuotaStore().markPending(providerId)) return
+  if (!useQuotaStore().markPending(providerId)) {
+    dbg('pending-held')
+    return
+  }
   // 槽位已由本次触发占用（pendingHeld=true 交给执行体，避免同一槽被双 claim 后执行体
   // 被自己的并发保护挡掉而永不发请求）；释放仍由执行体 finally 承担。
   callCounts.delete(providerId)
+  console.debug('[quota-call-monitor] trigger', { providerId, count, threshold })
   void fetchProviderQuota(providerId, true).catch((e) => {
     // fire-and-forget 触发链的兜底留痕：查询失败已由执行体写 store error（保留旧 data），
     // 此处只防未消费 rejection 噪音
