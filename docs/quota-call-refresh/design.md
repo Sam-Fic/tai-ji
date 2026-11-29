@@ -6,12 +6,12 @@
 
 | 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |
 |---|---|---|---|---|---|
-| G1 | 高频调用的 provider 每 N 次调用触发一次额度查询更新（N 缺省 50，settings 可配） | 「如果某个 provider 被频繁调用，那么每 50 次调用provider，就进行一次额度查询更新，看看这个能否实现？」 | 机制：renderer monitor 计 assistant `message.message_end`，距上次刷新计数达到阈值即调 `fetchProviderQuota`；「触发还是可以经过的」= 复用 hover 既有链（pending 并发保护、10s 节流、unauthorized 续链表全部继承） | T1,T5 | 来源原句（requirements.md 第一节第 1 轮） |
-| G2 | workflow 与 subagent 里的调用也计数 | 「需要注意，workflow 和 subagent 里面的调用也算」 | 机制：`session.subagentEntriesAppended` 帧 additive `model` + monitor 第二入口 `recordEngineCall`；挂既有镜像通路，不新增帧类型 | T3 | 来源原句（requirements.md 第一节第 2 轮） |
-| G3 | 引擎调用归因到引擎自身生效模型，禁止归因到主 agent 当前模型 | 「默认 model 为什么不计？直接用当前主 agent 的 model 不行吗？」（用户问句）；裁决③ 裁定「禁止『归因到当前主 agent 模型』的方案（语义错：孙进程默认模型 ≠ 主 agent 当前模型，用户切模型后更错）」 | 机制：get_state 握手提取 + setModel 热切回读更新，数据源 = 孙进程自报生效模型；「归因到主 agent 模型」与「pi extension 转发 model」两案进方案对比表（后者按裁决③ 要求评估，不预设结论）。pi 路由 spawn 恒带 `--model`（三层解析：显式 > agent frontmatter > 主 agent 当时模型），「引擎缺省」是非 pi 引擎语义——get_state 提取的价值 = ① pi pattern 解析可能静默换同族条目（先例 session-model-control.ts readEffectiveModelId）② setModel 热切回读更新 stamp ③ 对宿主/引擎解析链的前向兼容防御 | T4,B2 | requirements.md 第三节裁决③ |
-| G4 | 阈值在 settings 可配、实际读某个文件，且计数随配置值变化正确过渡 | 「阈值可以在 settings 进行配置，实际是读某个文件」；「计数随配置值变化正确过渡（如从 50 改到 20 时已计 30 次的行为要有定义）」 | 机制：独立 JSON `quota-call-refresh.json`（照 terminal.json 范式：reply/broadcast 同 payload + renderer store + lifecycle 订阅）+ UsagePage 输入框；过渡语义定义见下方「计数口径」节 | T5,T6,B5 | requirements.md 第三节裁决④ |
-| G5 | 主监控 renderer 即可实现，不经底层 runtime 新增帧 | 「这个监控应该renderer 就可以实现，不用到底层 runtime 吧？」 | 简化实现+代价：主路径 renderer-only 成立；引擎路径按裁决① 接受三处 additive 小改（raw-mirror `m` + runtime mirror/tee 透传 + protocol additive 字段），runtime 仍零新增帧类型、零计数状态 | B4 | 来源原句 + requirements.md 第一节裁决① |
-| G6 | 改动与派发链解耦 | 「这条通路能不能让这些改动解耦」 | 机制：extension 派发/执行/记录零改动（禁改路径 `extensions/` 机器看护）；引擎执行逻辑零改动（raw-mirror 是纯 IO 通道加字段）；计数与阈值判定 100% renderer | B4 | 来源原句（requirements.md 第一节第 2 轮） |
+| G1 | 高频调用的 provider 每 N 次调用触发一次额度查询更新（N 缺省 50，settings 可配） | 「如果某个 provider 被频繁调用，那么每 50 次调用provider，就进行一次额度查询更新，看看这个能否实现？」 | 机制：renderer monitor 计 assistant `message.message_end`，距上次刷新计数达到阈值即调 `fetchProviderQuota`；「触发还是可以经过的」= 复用 hover 既有链（pending 并发保护、10s 节流、unauthorized 续链表全部继承） | T1,T5 | .run/tree-plant/quota-call-refresh/requirements.md 第一节（来源原句）第 1 轮） |
+| G2 | workflow 与 subagent 里的调用也计数 | 「需要注意，workflow 和 subagent 里面的调用也算」 | 机制：`session.subagentEntriesAppended` 帧 additive `model` + monitor 第二入口 `recordEngineCall`；挂既有镜像通路，不新增帧类型 | T3 | .run/tree-plant/quota-call-refresh/requirements.md 第一节（来源原句）第 2 轮） |
+| G3 | 引擎调用归因到引擎自身生效模型，禁止归因到主 agent 当前模型 | 「默认 model 为什么不计？直接用当前主 agent 的 model 不行吗？」（用户问句）；裁决③ 裁定「禁止『归因到当前主 agent 模型』的方案（语义错：孙进程默认模型 ≠ 主 agent 当前模型，用户切模型后更错）」 | 机制：get_state 握手提取 + setModel 热切回读更新，数据源 = 孙进程自报生效模型；「归因到主 agent 模型」与「pi extension 转发 model」两案进方案对比表（后者按裁决③ 要求评估，不预设结论）。pi 路由 spawn 恒带 `--model`（三层解析：显式 > agent frontmatter > 主 agent 当时模型），「引擎缺省」是非 pi 引擎语义——get_state 提取的价值 = ① pi pattern 解析可能静默换同族条目（先例 session-model-control.ts readEffectiveModelId）② setModel 热切回读更新 stamp ③ 对宿主/引擎解析链的前向兼容防御 | T4,B2 | .run/tree-plant/quota-call-refresh/requirements.md 第三节裁决③（来源原句见该文件） |
+| G4 | 阈值在 settings 可配、实际读某个文件，且计数随配置值变化正确过渡 | 「阈值可以在 settings 进行配置，实际是读某个文件」；「计数随配置值变化正确过渡（如从 50 改到 20 时已计 30 次的行为要有定义）」 | 机制：独立 JSON `quota-call-refresh.json`（照 terminal.json 范式：reply/broadcast 同 payload + renderer store + lifecycle 订阅）+ UsagePage 输入框；过渡语义定义见下方「计数口径」节 | T5,T6,B5 | .run/tree-plant/quota-call-refresh/requirements.md 第三节裁决④（来源原句见该文件） |
+| G5 | 主监控 renderer 即可实现，不经底层 runtime 新增帧 | 「这个监控应该renderer 就可以实现，不用到底层 runtime 吧？」 | 简化实现+代价：主路径 renderer-only 成立；引擎路径按裁决① 接受三处 additive 小改（raw-mirror `m` + runtime mirror/tee 透传 + protocol additive 字段），runtime 仍零新增帧类型、零计数状态 | B4 | 来源原句 + .run/tree-plant/quota-call-refresh/requirements.md 第一节裁决① |
+| G6 | 改动与派发链解耦 | 「这条通路能不能让这些改动解耦」 | 机制：extension 派发/执行/记录零改动（禁改路径 `extensions/` 机器看护）；引擎执行逻辑零改动（raw-mirror 是纯 IO 通道加字段）；计数与阈值判定 100% renderer | B4 | .run/tree-plant/quota-call-refresh/requirements.md 第一节（来源原句）第 2 轮） |
 
 ### 计数口径（契约定义）
 
@@ -27,7 +27,7 @@
 
 | 问 | 答 | 证据 |
 |---|---|---|
-| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有——`setQuotaCallRefresh` 整文件原子写覆盖用户既有阈值配置；阈值命中会发起真实 HTTP 查询（网络出口，只读远端额度端点） | `packages/runtime/src/services/terminal-config-helper.ts` setTerminalConfig atomicWrite；requirements.md 第三节裁决④ |
+| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有——`setQuotaCallRefresh` 整文件原子写覆盖用户既有阈值配置；阈值命中会发起真实 HTTP 查询（网络出口，只读远端额度端点） | `packages/runtime/src/services/terminal-config-helper.ts` setTerminalConfig atomicWrite；.run/tree-plant/quota-call-refresh/requirements.md 第三节裁决④（来源原句见该文件） |
 | ② 有没有并发或共享状态？ | 有——模块级计数 Map 多会话共享；`fetchProviderQuota` pending 复用；去重集合有界 FIFO；并发会话 / 并发帧（同一 provider 多会话同时计数，或连续帧跨越 fetch 在途期） | `useQuotaQuery.ts` markPending；`.run/tree-plant/quota-call-refresh/analysis-v2.md` §5 |
 | ③ 有没有不可信输入或外部进程输出？ | 有——raw mirror wire 帧 `m` 字段（孙进程 stdout 镜像）、get_state 应答 `data`（孙进程自报）、阈值配置文件（用户可手改，可损坏/越界） | `packages/pi-subagent-cli/src/raw-mirror.ts`；`control-responses.ts` extractPiStateSnapshot；terminal-config-helper corrupted 分支 |
 
@@ -35,7 +35,7 @@
 
 | 可见结果 | 形态 | case/人工验收点 |
 |---|---|---|
-| 套餐浮层额度在高频调用中自动更新（无需 hover，展开即新数据） | 浮层 DOM（PlanQuotaItem 数据/lastFetchAt 变化） | T1（CDP DOM + mock 端点计数双通道断言） |
+| 套餐浮层额度在高频调用中自动更新（无需 hover，展开即新数据） | 浮层 DOM（PlanQuotaItem 数据/lastFetchAt 变化）+ mock 端点计数，双通道断言 | T1 |
 | 设置页用量区新增「额度刷新阈值」输入框，修改即生效 | UsagePage DOM 输入框 | T6 |
 | 阈值配置落盘 `quota-call-refresh.json`，重连后仍生效 | 磁盘文件 + renderer 重载后生效 | T6,B5 |
 
@@ -44,7 +44,7 @@
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
 | A. 镜像通路 additive model + renderer monitor（采用） | get_state 握手提取孙进程生效模型 → per-record stamp → raw-mirror 帧 `m` → runtime mirror/tee 透传 → 帧 `model` → monitor 双入口计数 | 计数口径由 shared protocol 类型（编译期锁定帧形状）+ 容错解析规则 + monitor 单测承载；vp/mock-http 探针只驱动真实进程观察外部可观察事实（端点计数、DOM、磁盘），改写不了协议类型与解析规则 | 采用：唯一非 renderer 改动 = 三处 additive 透传（裁决① 已接受）；归因准确且无竞态（引擎 run 启动即持有生效模型，不等 runtime 扫描派生）；「引擎缺省」场景生产不可达（pi 路由恒带 model，非 pi 引擎不写 raw mirror 不在计数面），get_state 提取的价值 = pi pattern 静默换同族条目的防御 + setModel 热切回写 stamp + 解析链前向兼容；zcode 不覆盖（裁决②） |
-| B. pi extension 在孙进程侧转发 model | 孙进程装载扩展读 `getModel()`，经隐藏 custom message 回传，runtime 诊断成帧 | 扩展装载面 = 主进程 `--extension` 受管三根白名单 − denylist（`extensions/universal/subagent-workflow/src/host/pi-host.ts`）；该集合可被启动参数/env 改写——mock-http 装配本身就在改 models.json 改变孙进程行为面 | 不采用：① 要改派发链核心（白名单/denylist 归属 host/pi-host.ts）；② 转发通道 = 新自定义消息 + runtime 新解析面（host-internals `taiji:model-select` 先例可仿，仍是新协议面）；③ pi 不发射「初始模型」事件（`_emitModelSelect` 同模型 early-return，session_start 拿不到默认模型），只能每轮 `getModel()` 转发（每轮一条自定义消息的噪音）或漏掉初始值；④ 与 get_state 方案对比：B 动白名单 + 建新转发通道 + 每轮转发，A 零新 round-trip、零白名单改动、零新消息类型——成本全面更低 |
+| B. pi extension 在孙进程侧转发 model | 孙进程装载扩展读 `getModel()`，经隐藏 custom message 回传，runtime 诊断成帧 | 扩展装载面 = 主进程 `--extension` 受管三根白名单 − denylist（`extensions/universal/subagent-workflow/src/host/pi-host.ts`）；该集合可被启动参数/env 改写——mock-http 装配本身就在写实例 agent 目录的模型清单改变孙进程行为面 | 不采用：① 要改派发链核心（白名单/denylist 归属 host/pi-host.ts）；② 转发通道 = 新自定义消息 + runtime 新解析面（host-internals `taiji:model-select` 先例可仿，仍是新协议面）；③ pi 不发射「初始模型」事件（`_emitModelSelect` 同模型 early-return，session_start 拿不到默认模型），只能每轮 `getModel()` 转发（每轮一条自定义消息的噪音）或漏掉初始值；④ 与 get_state 方案对比：B 动白名单 + 建新转发通道 + 每轮转发，A 零新 round-trip、零白名单改动、零新消息类型——成本全面更低 |
 | C. runtime 新帧 `session.providerCall` | runtime 从 record 扫描派生 model 后发新帧，renderer 消费新帧 | 同 A（protocol 类型） | 不采用：新帧类型 + 新消费者契约；record 的 model 是扫描派生缓存，tee 发帧时可能未扫到 → 竞态少计；信息与 tee 帧重复 |
 | D. 归因到主 agent 当前模型 | 帧到达时读主会话 live state modelId | 归属来源 = live state，可被 `model.switch`/用户切模型随时改写——实验命令（vp `model.switch`）即可改写归属 | 不采用：裁决③ 明文禁止。孙进程生效模型在 spawn 时冻结（= 派发时三层解析产物，无显式声明时即主 agent 当时模型），用户事后切主 agent 即错配——按帧到达时会话 live state 归因在切换后把 A 的调用计到 B 上（verified-findings E1） |
 
@@ -110,6 +110,7 @@
 | monitor 触发失败统一走 `fetchProviderQuota` 失败态契约（store setError 保留旧 data），不另建 try/catch 第二套口径 | 可靠性 | 两套失败口径 → store error 形态漂移、浮层与容量卡展示不一致 | 首次触发失败即出 |
 | 计数 Map 按 provider 维度（非全局单计数） | 业务安全 | 全局计数会把低调用 provider 的额度也刷掉 → 无效 HTTP 与失败态污染 | 首次多 provider 使用即出 |
 | 阈值读取每次计数事件现读 store（无缓存副本） | 可靠性 | 缓存副本使热变更过渡语义与定义漂移 | 首次改阈值即出 |
+| 阈值配置文件的格式演进（v1 仅 `threshold` 单字段） | 兼容性 | 不迁移：读侧缺字段/类型不符/损坏一律回落缺省 50 + corrupted 标记（照 terminal 范式），代价 = 未来增字段时旧版文件按缺省生效、需用户在设置页重存一次（v1 无存量旧版，零迁移成本） | 用户首次手改文件或未来增字段时 |
 
 ### 显式不做
 
