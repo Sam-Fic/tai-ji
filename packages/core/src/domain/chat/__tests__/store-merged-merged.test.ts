@@ -1721,15 +1721,17 @@ describe("useChat", () => {
 
       f.emit('s-join', msg('s-join', 'message.message_start', { messageId: 'a-join' }))
 
-      // 过渡态收尾（同步于 enqueue 前——流式帧处理前 T4 条已在流内，先于 assistant 气泡）
+      // 过渡态收尾（同步于 enqueue 前——流式帧处理前恢复横幅已在流内，先于 assistant 气泡）
       expect(f.chatStore.isRespawnPending('s-join')).toBe(false)
       expect(f.sessionStore.revive).toHaveBeenCalledWith('s-join')
-      const notice = f.chatStore
-        .getMessages('s-join')
-        .find((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored')
-      expect(notice).toBeDefined()
-      // fallbackText 经 deps.t（fixture 返回 key 本身）
-      expect(notice!.content).toBe('panel.message.respawnRestored')
+      // [chat-log T-b2] 恢复横幅由 runtime notice 记录承载（pi-respawn 发布点随
+      // session.restored 同发 message.notice{kind:'pi-respawn'}），本地 liveOnly 直插已删。
+      // 投影语义（customType + variant + display）见 chat-log-notice-record.test.ts。
+      expect(
+        f.chatStore
+          .getMessages('s-join')
+          .some((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored'),
+      ).toBe(false)
       f.dispose()
     })
 

@@ -189,8 +189,9 @@ export function rebuildAssistantOnFinalize(
   if (idx < 0) {
     // [chat-log T-a2] 锚点未命中且无末条 streaming 兜底 = message_start 记录丢失
     // （seq-gap / 断连窗口）：message_end 记录是权威全量体，fold 必须物化该消息——
-    // 按 key（live key）新建气泡；legacy 无 key 帧维持 no-op（位置兜底语义，
-    // [过渡期 chat-log T-a2] T-b 落地记录帧 key 全覆盖后此兜底分支可删）。
+    // 按 key（live key）新建气泡。anchorMessageId 缺省 = 帧未携带 live key（畸形帧 /
+    // legacy 形态），无从定位归属消息，维持 no-op——这是永久防御语义（防畸形帧把
+    // 权威体挂到错误气泡），不是过渡期规则，不随记录帧 key 覆盖率变化而删。
     if (anchorMessageId === undefined) return
     const entryMs = toMs(entry.timestamp)
     const materialized = buildRebuiltMessage(

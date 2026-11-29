@@ -6,7 +6,8 @@
  * 块闭合全量体记录（api.md 协议帧表）：text → 权威正文覆写 + 消息级闭合标记
  * （textFinalized，text delta 门控据此丢弃晚到帧）；thinking → 权威全文 + endTime 闭合
  * 标记（thinking delta 门控据此丢弃晚到帧）。定位：key（live key）锚定优先，缺省回退
- * 末条 assistant（[过渡期 chat-log T-a2] 记录帧恒带 key，此回退仅防御畸形帧）。
+ * 末条 assistant（永久防御语义：帧未携带 key = 畸形帧，回退保证权威全量体不丢；
+ * 不是过渡期规则，不随记录帧 key 覆盖率变化而删）。
  * 重复应用幂等（同值覆写）。
  */
 import type { Message } from '@taiji/shared'

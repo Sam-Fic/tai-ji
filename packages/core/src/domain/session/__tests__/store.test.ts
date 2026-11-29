@@ -958,7 +958,9 @@ describe("use-session-refresh-history", () => {
       getHistory: (sid) => getHistory(sid),
       isHydrated: (sid) => chatStore.isHydrated(sid),
       hydrate: (sid, messages) => chatStore.hydrate(sid, messages),
-      reconcileHistory: (sid, messages, window) => chatStore.reconcileHistory(sid, messages, window),
+      // [chat-log T-b2] meta（epoch/watermark/anchorEntryId/inflight/prepend）透传：锚由
+      // 生产侧给出，fixture 不传 = 锚恒缺 → 整体替换（T-a1 的回退已删）。
+      reconcileHistory: (sid, messages, window, meta) => chatStore.reconcileHistory(sid, messages, window, meta),
       clearHistoryError: (sid) => chatStore.clearHistoryError(sid),
       markHistoryFailed: (sid) => chatStore.markHistoryFailed(sid),
     }
@@ -1036,6 +1038,9 @@ describe("use-session-refresh-history", () => {
       f.getHistory.mockResolvedValue({
         messages: [msg('m-w1b', 'pi-w1'), msg('m-w2b', 'pi-w2'), msg('m-w3', 'pi-w3')],
         truncated: true, loadedTurns: 3, totalTurnsEstimate: 6,
+        // [chat-log T-b2] 锚由生产侧给出（core 只读 anchorEntryId，T-a1 的「无锚回退窗口
+        // 首条身份」已删——runtime 文件直读路径 truncated=true 时以窗口首条文件侧身份作锚）
+        anchorEntryId: 'pi-w1',
       })
 
       await f.session.refreshHistory(SID)

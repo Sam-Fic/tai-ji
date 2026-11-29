@@ -747,19 +747,21 @@ function handleSessionThinkingLevelSet(
  *
  * 收尾信号 = 恢复窗口内该 session 的 message.message_start 到达：新 pi 已在处理用户
  * 消息，「恢复完成」事实成立（恢复窗口订阅自 exited 时建立，恢复后的帧必经本 handler）。
- * 执行与 useMessageEffects.handleSessionRestored 同构的收尾：清过渡态 + T4 恢复提示条
- * （复用 respawnRestored 文案）+ dead 复位。无超时兜底（时间机制删除裁决），本 gate
- * 即用户操作侧的收尾出口之一。
+ * 执行与 useMessageEffects.handleSessionRestored 同构的收尾：清过渡态 + dead 复位。恢复横幅
+ * 由 runtime notice 记录承载（chat-log T-b2），本 gate 不再产提示行。无超时兜底（时间机制
+ * 删除裁决），本 gate 即用户操作侧的收尾出口之一。
  */
 function consumeRespawnWindowOnTurnStart(
   sid: string,
   chat: ChatStoreInstance,
   sessionStore: SessionStoreLike,
-  deps: EnsureStreamSubDeps,
 ): void {
   if (!chat.isRespawnPending(sid)) return
   chat.clearRespawnPending(sid)
-  chat.appendRespawnNotice(sid, 'restored', deps.t('panel.message.respawnRestored'))
+  // [chat-log T-b2] 恢复横幅（restored 形态）由 runtime notice 记录承载（pi-respawn 发布点
+  // 随 session.restored 同发 message.notice{kind:'pi-respawn'}），本处不再 liveOnly 直插
+  // ——直插与记录投影双通道会产生两行。restoreFailed 形态无 runtime 生产点（A#4），
+  // 仍走 lifecycle-effects 的壳侧直插。
   sessionStore.revive(sid)
 }
 
@@ -876,7 +878,7 @@ export function ensureStreamSubscription(
       // [crash-resilience T4 回流修复] 恢复窗口收尾 gate（dispatch 前——同步于流式帧处理
       // 之前插 T4 提示条，保证条目在 assistant 气泡之前；非 message_start 帧 no-op）
       if (msg.type === 'message.message_start') {
-        consumeRespawnWindowOnTurnStart(sid, chat, sessionStore, deps)
+        consumeRespawnWindowOnTurnStart(sid, chat, sessionStore)
       }
       try {
         // [chat-log T-a1] message.* 帧统一经 store.applyRecord（记录顺序门控）——live push 与

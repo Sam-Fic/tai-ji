@@ -429,29 +429,37 @@ describe("effects", () => {
     })
   })
 
-  describe('dispatchMessageEvent message.stream_warn（W2 liveOnly 标记）', () => {
+  // [chat-log T-b2] stream_warn 的 liveOnly 直插点已删除：runtime 在单帧翻译失败点同时产
+  // message.stream_warn 帧（本段保留至后续枝退役）与 message.notice{kind:'stream-warn'} 记录帧，
+  // 投影归 effects/notice-record.ts。本 describe 只保留「非终结」语义断言。
+  describe('dispatchMessageEvent message.stream_warn（非终结提示通道）', () => {
     beforeEach(() => setActivePinia(createPinia()))
 
-    it('stream_warn → system 提示行入消息流 + liveOnly:true（pi 无 entry、重开即消失）', () => {
+    it('stream_warn → 不投影 system 行（投影归 notice 记录）、不 finalizeSession', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg('message.stream_warn', { content: 'pi 静默卡死预警' }))
+      expect(getMsgs(ctx)).toHaveLength(0)
+      expect(ctx.finalizeSession).not.toHaveBeenCalled()
+    })
+
+    it('对应 notice{stream-warn} 记录 → system 提示行入消息流（text 透传）', () => {
+      const ctx = makeCtx()
+      dispatchMessageEvent(ctx, SID, msg('message.notice', { key: 'n-w1', kind: 'stream-warn', text: 'pi 静默卡死预警' }))
       const list = getMsgs(ctx)
       expect(list).toHaveLength(1)
       expect(list[0].role).toBe('system')
       expect(list[0].content).toBe('pi 静默卡死预警')
       expect(list[0].status).toBe('complete')
-      // liveOnly（全仓唯一写入点）：分组层据此归 turn 内 notice（W3 消费），不参与
-      // live≡reload 等价性断言——pi 无对应 entry，直插即本类消息的正确入流路径
-      expect(list[0].liveOnly).toBe(true)
+      // 记录化后不再需要 liveOnly 标记：提示行随 records 回放可达（快照整体替换不抹掉）
+      expect(list[0].liveOnly).toBeUndefined()
     })
 
-    it('payload 无 content → 兜底文案；liveOnly 仍置位', () => {
+    it('notice{stream-warn} 无 text → 兜底文案', () => {
       const ctx = makeCtx()
-      dispatchMessageEvent(ctx, SID, msg('message.stream_warn'))
+      dispatchMessageEvent(ctx, SID, msg('message.notice', { key: 'n-w2', kind: 'stream-warn' }))
       const list = getMsgs(ctx)
       expect(list).toHaveLength(1)
       expect(list[0].content).toBe('长时间无响应')
-      expect(list[0].liveOnly).toBe(true)
     })
 
     it('[MF-1-13] streaming 期到达 → 不 finalizeSession，assistant 保持 streaming，turn 可被后续 complete 正常收尾', () => {

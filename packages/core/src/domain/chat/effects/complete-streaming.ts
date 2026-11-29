@@ -6,7 +6,7 @@
  * 内容五组：
  *  1. 自然终态标记（complete{stop|error} 置位 / message_start / message_end 复位 /
  *     dispose 清理 / 测试复位）——complete{aborted} 提示行竞态守卫的判定源；
- *  2. appendFallbackErrorBubble / appendTurnNoticeLine——秒败兜底与提示行的单点写入口；
+ *  2. appendFallbackErrorBubble——秒败兜底气泡的单点写入口；
  *  3. finalizeCompleteStreamingBubbles——message.complete 的 streaming 气泡终态段
  *     （收尾全部 streaming 气泡 + 秒败兜底 + 停止/截断提示行）；
  *  4. [chat-log T-a2] deriveTerminalFrameParams / finalizeAttemptAssistant /
@@ -26,7 +26,6 @@ import type { FinalizeReason } from '../store-types'
 import { findLastAssistantIndex } from '../chunk-processor'
 import { readBool, readString } from '../readers'
 import { commitMessages, REASON_FALLBACK_ERROR_TEXT, terminalMessagePatch } from '../mutations'
-import { chatNoticeText, TRUNCATED_STOP_REASONS, type ChatNoticeKey } from './notice-text'
 import { randomUuid } from '../../../utils/random-uuid'
 
 /**
@@ -116,34 +115,13 @@ export function appendFallbackErrorBubble(
 }
 
 /**
- * liveOnly 提示行（停止/截断，id `s-<uuid>`，分组归 turn 内 notice 不切断回合——W3
- * 消费；pi 无对应 entry、重开即消失——live ≠ reload 差异与 stream_warn 同型，W2 已
- * 裁决豁免等价性断言）。幂等：末位消息已是 liveOnly 行且携带同一文案时跳过——
- * complete{aborted} 双通道到达（缺陷 9：runtime 必达广播 + pi 自发翻译帧，消费方
- * 幂等契约）防重复追加两行。
- */
-export function appendTurnNoticeLine(
-  messages: MessageEffectContext['messages'],
-  sid: string,
-  key: ChatNoticeKey,
-): void {
-  const prev = messages.value.get(sid)?.value ?? []
-  const last = prev[prev.length - 1]
-  if (last?.role === 'system' && last.liveOnly === true && last.content === chatNoticeText(key)) return
-  commitMessages(messages, sid, [
-    ...prev,
-    { id: `s-${randomUuid()}`, role: 'system', content: chatNoticeText(key), status: 'complete', timestamp: Date.now(), liveOnly: true },
-  ])
-}
-
-/**
  * [chat-log T-a2] 本回合是否已产出 assistant 气泡（从尾部扫：跳过 system 提示行，首个
  * assistant 命中 → true；首个 user 锚命中 → false——回合边界以 user 气泡为锚）。
  * 规则 2 退役（[chat-log T-a2]，design.md 改源表第 9 行）后 mid-turn 气泡在 message_end
  * 即落终态，旧「有无 streaming 气泡被收尾」判据（changed）不再能区分「本回合无实体」与
  * 「实体已定稿」两形态；本扫描承接秒败兑底与「已停止：回复尚未开始」提示行的实体判定。
  */
-function turnHasAssistantBubble(prev: Message[]): boolean {
+export function turnHasAssistantBubble(prev: Message[]): boolean {
   for (let i = prev.length - 1; i >= 0; i--) {
     const m = prev[i]!
     if (m.role === 'assistant') return true
@@ -227,8 +205,7 @@ export const finalizeTurnEffect: MessageEffectHandler = (ctx, sid, payload) => {
   // willRetry 早退在上面，不置位）。
   if (reason !== 'aborted') markNaturalTurnEnd(sid)
   // streaming 气泡终态 patch + 秒败兜底 + 提示行（见 finalizeCompleteStreamingBubbles）
-  finalizeCompleteStreamingBubbles(ctx, sid, payload, prev, {
-    reason,
+  finalizeCompleteStreamingBubbles(ctx, sid, prev, {
     isErrorStop,
     errorMessage,
     finalContent: readString(payload, 'content'),
@@ -278,17 +255,15 @@ export const turnCompleteEffect: MessageEffectHandler = (ctx, sid, payload) => {
 export function finalizeCompleteStreamingBubbles(
   ctx: MessageEffectContext,
   sid: string,
-  payload: Record<string, unknown>,
   prev: Message[],
   opts: {
-    reason: string
     isErrorStop: boolean
     errorMessage: string | undefined
     finalContent: string | undefined
   },
 ): void {
   const { messages } = ctx
-  const { reason, isErrorStop, errorMessage, finalContent } = opts
+  const { isErrorStop, errorMessage, finalContent } = opts
   const lastAssistantIdx = findLastAssistantIndex(prev)
   let changed = false
   const next = prev.map((m, i) => {
@@ -310,21 +285,13 @@ export function finalizeCompleteStreamingBubbles(
     // [M2 形态统一] 错误文本只住 error 字段，content 空（无崩溃前正文）
     appendFallbackErrorBubble(messages, sid, prev, errorMessage || REASON_FALLBACK_ERROR_TEXT.error)
   }
-  // [chat-flow-consistency 缺陷 3] dispatching 窗口点停止：complete{aborted} 无实体可收尾
-  // （changed=false，用户消息可能已入 pi transcript 但无任何 streaming 实体）→ 追加 liveOnly
-  // 停止提示行（「已停止：回复尚未开始」），消除「乐观气泡孤挂、无回复无说明」的静默形态。
-  // 幂等防双通道重复（缺陷 9：runtime 必达广播 + pi 自发翻译帧，末位已是本提示则跳过）。
-  // [fix-chat-flow-stuck C-3] 竞态守卫：本回合已见非 abort 终态（complete{stop/error} 先到，
-  // 回复已完整生成/已错误收尾）→ 迟到的 aborted 帧不追加提示行（提示与事实相反）。
-  if (reason === 'aborted' && !changed && !hasNaturalTurnEnd(sid) && !turnHasAssistantBubble(prev)) {
-    appendTurnNoticeLine(messages, sid, 'stoppedBeforeStart')
-  }
-  // [chat-flow-consistency 缺陷 7] 终态截断提示：max_tokens（输出半截）/content_filter
-  // （内容被安全过滤拒绝）按正常完成收尾但实为异常截断——追加 liveOnly 截断提示行
-  // （白名单不含 end_turn/tool_use，零行为变化）。apply-entry 重放链不消费 stopReason
-  // 字段，entry 化升级随跨单元裁决另行处理（本期维持 liveOnly 最简档）。
-  const finalStopReason = readString(payload, 'stopReason')
-  if (finalStopReason !== undefined && TRUNCATED_STOP_REASONS.has(finalStopReason)) {
-    appendTurnNoticeLine(messages, sid, finalStopReason === 'max_tokens' ? 'truncatedMaxTokens' : 'truncatedContentFilter')
-  }
+  // [chat-log T-b2] 停止 / 截断提示行的本地插入点已删除：runtime 在 agent_end 翻译点产
+  // `message.notice{kind:'turn-stopped' | 'turn-truncated'}` 记录帧（api.md 登记表 notice 行），
+  // 投影归 effects/notice-record.ts（含「本回合有无 assistant 气泡」的实体守卫）——随
+  // records 回放可达，切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内
+  // message.complete 帧本身不再追加提示行（防同一提示两行）。
+  //
+  // [HISTORICAL] 原两处插入（缺陷 3 dispatching 窗口停止 / 缺陷 7 终态截断）与它们的幂等 /
+  // 竞态守卫随记录化一并迁移：幂等由 notice 记录的 key 承担（notice-record.ts），竞态守卫
+  // （已见非 abort 终态 → 迟到 aborted 不投影）同迁该处。
 }

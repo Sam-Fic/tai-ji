@@ -100,26 +100,14 @@ function fileSideId(m: Message): string {
 }
 
 /**
- * [chat-log T-a1] 快照锚点解析（applySnapshot 规则④）：reply.anchorEntryId 优先；过渡期
- * （旧 runtime 无该字段）回退「窗口首条消息的文件侧身份」——窗口响应的切分锚语义由同一
- * 锚点拼接规则承载。
- * [过渡期 chat-log T-a1] runtime 快照恒携带 anchorEntryId（log-runtime 枝落地）后，本回退
- * 分支与本注释一并删除。
+ * [chat-log T-a1] 快照锚点解析（applySnapshot 规则④）：reply.anchorEntryId 是唯一锚源。
+ *
+ * [HISTORICAL] 过渡期的「无 anchorEntryId 回退窗口首条身份」与「整体替换时保留 liveOnly
+ * system 消息」两条规则已随 T-b2 删除：runtime 快照恒携带 anchorEntryId（log-runtime 枝），
+ * taiji 自产提示行改为 runtime `notice` 记录随 records 回放承载（不再需要 liveOnly 保留）。
  */
-function snapshotAnchor(snapshot: HistorySnapshot, window?: HistoryWindow): string | null | undefined {
-  if (snapshot.anchorEntryId !== undefined) return snapshot.anchorEntryId
-  if (window?.truncated === true && snapshot.messages.length > 0) return fileSideId(snapshot.messages[0]!)
-  return undefined
-}
-
-/**
- * [过渡期 chat-log T-a1] 整体替换时保留 liveOnly === true 的 system 消息（崩溃恢复横幅等
- * taiji 自产一次性提示行，pi 会话文件无对应 entry）。新设计中它们将改为 runtime `notice`
- * 记录（log-runtime 枝落地后由记录随快照 / records 回放承载，本规则与本注释一并删除）。
- */
-function preserveLiveOnlyNotices(removed: Message[], fresh: Message[]): Message[] {
-  const freshIds = new Set(fresh.map((m) => m.id))
-  return removed.filter((m) => m.liveOnly === true && m.role === 'system' && !freshIds.has(m.id))
+function snapshotAnchor(snapshot: HistorySnapshot): string | null | undefined {
+  return snapshot.anchorEntryId
 }
 
 /**
@@ -530,12 +518,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * ② reply.epoch !== local.epoch → 整体替换并置 epoch（旧 epoch 记录缓冲作废）；
    * ③ reply.watermark < local.watermark → 拒绝（warn 一条，不记正文；投影与状态不变）；
    * ④ reply.anchorEntryId 在本地分区命中 → 锚前缀（文件侧身份严格早于锚的已加载页）保留、
-   *    锚后整体替换；未命中 → 整体替换（过渡期旧 runtime 无锚字段时回退窗口首条身份，
-   *    见 snapshotAnchor）；
+   *    锚后整体替换；未命中 → 整体替换；
    * ⑤ 替换后把本地 seq > W 的保留记录按 seq 升序重放（它们是日志的一部分）。
-   *
-   * [过渡期 chat-log T-a1] 整体替换时保留 liveOnly === true 的 system 消息（preserveLiveOnly
-   * Notices——runtime notice 记录化落地后删除）。
    */
   function applySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const st = getFoldState(sessionId)
@@ -570,13 +554,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       setTurnInFlight(sessionId, false)
     }
     // 规则④ 锚点拼接：锚命中 → 锚前缀保留（同引用，已加载页不动）、锚后整体替换；未命中 → 整体替换
-    const anchor = snapshotAnchor(snapshot, window)
+    const anchor = snapshotAnchor(snapshot)
     const anchorIdx = anchor ? cur.findIndex((m) => fileSideId(m) === anchor) : -1
     const splice = anchorIdx > 0
     const fresh = truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m })))
-    const removed = splice ? cur.slice(anchorIdx) : cur
     const prefix = splice ? cur.slice(0, anchorIdx) : []
-    const next = [...prefix, ...fresh, ...preserveLiveOnlyNotices(removed, fresh)]
+    const next = [...prefix, ...fresh]
     commitMessages(messages, sessionId, next)
     // 状态簿记（规则①：epoch 0 = 文件直读快照，不推进 W、不建立水位语义）
     if (replyEpoch !== 0) {
@@ -1009,10 +992,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 清 pendingSend（bash 消息不经此收尾：finalizeMessages 跳过 bash，
     // 其生命周期由 bashResultEffect/markBashError 独立管理，不应被 assistant 收尾误清）。
     clearPendingSend(sessionId)
-    // [chat-log T-a2] 回合在途复位（单一出口）：turn_complete 记录与本设计前的旧
-    // message.complete 帧过渡期兼容收尾（[过渡期 chat-log T-a2]，T-b 落地 turn_complete
-    // 后语义不变——turn_complete handler 也走本出口）都在此复位；willRetry=true 的
-    // attempt 级终态不经本函数（registry 提前分支），回合在途保持 true。
+    // [chat-log T-a2] 回合在途复位（单一出口）：turn_complete 记录与 message.complete 帧
+    // 共用本出口（双发期兼容：T-b2 起 runtime 在 agent_end 翻译点同时发两帧，二者语义同源，
+    // finalizeSession 幂等——turnInFlight 已 false 时 no-op）；message.complete 的真正退役
+    // （mock / route-inbound / 全部消费方迁移）归后续枝。willRetry=true 的 attempt 级终态
+    // 不经本函数（registry 提前分支），回合在途保持 true。
     setTurnInFlight(sessionId, false)
     // 收尾日志（D5）：异常 reason 维持 dev 门（dev 留痕）；normal/aborted 正常路径不打
     //（去长对话噪音）。（原 reason === 'timeout' 常驻 warn 分支随 pendingSend 30s 空窗

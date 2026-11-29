@@ -8,7 +8,6 @@
  * ④ reply.anchorEntryId 在本地分区命中 → 锚前缀保留、锚后整体替换；未命中 → 整体替换
  * ⑤ 替换后把本地 seq > W 的记录按 seq 升序重放
  *
- * 过渡期保留规则（[过渡期 chat-log T-a1]）：整体替换时保留 liveOnly === true 的 system 消息。
  *
  * 运行：cd packages/core && npx vitest run src/domain/chat/__tests__/chat-log-snapshot.test.ts
  */
@@ -73,21 +72,21 @@ function foldOf(store: ChatStoreInstance, sid: string) {
 // ── 规则① ──────────────────────────────────────────────────────────
 
 describe('applySnapshot 规则①：epoch 缺省或 0 = 文件直读快照', () => {
-  it('整体替换分区、保留 liveOnly system 消息（[过渡期 chat-log T-a1]）、不推进 W', () => {
+  // [chat-log T-b2] 原「整体替换保留 liveOnly system」过渡期规则已删除：taiji 自产提示行改为
+  // runtime notice 记录，快照整体替换后由记录重放收敛（preserveLiveOnlyNotices 退役）。
+  it('整体替换分区（liveOnly 保留规则已退役，提示行由 notice 记录重放收敛）、不推进 W', () => {
     const { store, dispose } = makeStore()
     cleanup = dispose
-    // 预置 live 实体：streaming assistant + 乐观 user + liveOnly 提示条
+    // 预置 live 实体：streaming assistant + 乐观 user
     store.applyRecord('s1', msg('s1', 'message.message_start', { messageId: 'a-live-1' }))
     store.appendUser('s1', textToSegments('正在输入') satisfies Segment[])
-    store.appendRespawnNotice('s1', 'restored', 'pi 已恢复')
     const baseline = [fileUser('f-u1', '历史一'), fileAssistant('f-a2', '历史二', 5)]
 
     store.applySnapshot('s1', { messages: baseline })
 
-    // 整体替换：live streaming 气泡与乐观气泡被快照取代；liveOnly system 保留（追加在尾部）
+    // 整体替换：live streaming 气泡与乐观气泡被快照取代，无任何 liveOnly 保留
     const out = store.getMessages('s1')
-    expect(out.map((m) => m.id)).toEqual(['f-u1', 'f-a2', ...out.filter((m) => m.liveOnly === true).map((m) => m.id)])
-    expect(out.filter((m) => m.liveOnly === true)).toHaveLength(1)
+    expect(out.map((m) => m.id)).toEqual(['f-u1', 'f-a2'])
     expect(out.some((m) => m.id === 'a-live-1')).toBe(false)
     // 不推进 W、不建立水位语义：appliedSeq/watermark 保持 0
     const st = foldOf(store, 's1')

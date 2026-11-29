@@ -8,8 +8,9 @@
  * - 工具：tool_call_update 按 toolCallId 锚定；该工具 tool_call_end（或 message_end{toolResult}）
  *   已应用（状态非 running）→ update no-op；tool_call_start 不受「块闭合即拒」约束（C#9）。
  * - 回合级在途：turnInFlight = 首个 message_start 之后尚无 turn_complete——工具执行窗口
- *   （所有 mid-turn 气泡已 complete）内 isGenerating 保持 true；旧 message.complete 帧为
- *   过渡期兼容收尾（[过渡期 chat-log T-a2]，T-b 落地 turn_complete 后删除）。
+ *   （所有 mid-turn 气泡已 complete）内 isGenerating 保持 true；message.complete 帧与
+ *   turn_complete 记录在双发期经 finalizeSession 同一出口复位（T-b2 托管定稿，见
+ *   data-source-registry #99 注记）。
  * - 消息级 status：message_end 应用后该消息 complete（规则 2 退役）；stopReason:'error' →
  *   error 气泡；isInterrupted 由 turn_complete{reason:'aborted'} 派生。
  * - 快照 inflight 非空 → turnInFlight 恢复 true（整体替换时按快照重算，无定时器）。

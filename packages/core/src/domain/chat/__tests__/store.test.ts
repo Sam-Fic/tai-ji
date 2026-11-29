@@ -149,7 +149,9 @@ describe('createChatStore factory', () => {
         // 3. 切走切回：reconcile 窗口响应（truncated=true）→ [u6] 仅合并覆盖最近窗口，
         //    已加载的更早历史保留（设计 A5b：翻页 → 切出 → 切回更早历史仍在——
         //    [HISTORICAL] 旧行为「整量替换抹掉 m0」已随 u6 合并语义改造废除）
-        sut.store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
+        // [chat-log T-b2] 锚由生产侧给出（runtime 文件直读路径 truncated=true 时以窗口首条
+        // 文件侧身份作锚；core 的「无锚回退窗口首条身份」已随 T-a1 过渡期规则删除）
+        sut.store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { anchorEntryId: 'm1' })
         expect(sut.store.getMessages(sid)).toHaveLength(3)
         expect(sut.store.getMessages(sid).map((m) => m.id)).toEqual(['m0', 'm1', 'm2'])
         expect(sut.store.getMessages(sid)[0]!.content).toBe('更早')
@@ -179,7 +181,8 @@ describe('createChatStore factory', () => {
           expect(sut.store.getBaselinePrependTick(sid)).toBe(0)
           // ② 翻页前插后窗口 reconcile（truncated=true，keptEarlier 保留路径）：头部原样保留
           sut.store.prependHistory(sid, [baselineUser('e0')])
-          sut.store.reconcileHistory(sid, [baselineUser('e1'), baselineUser('e2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
+          // [chat-log T-b2] 锚由生产侧给出（core 只读 anchorEntryId，见 store.ts snapshotAnchor）
+          sut.store.reconcileHistory(sid, [baselineUser('e1'), baselineUser('e2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { anchorEntryId: 'e1' })
           expect(sut.store.getBaselinePrependTick(sid)).toBe(0)
           // ③ 等长刷新（重连对账形态：同基线整体合并，长度不变）
           sut.store.reconcileHistory(sid, [baselineUser('e0'), baselineUser('e1'), baselineUser('e2')])
@@ -317,8 +320,10 @@ describe('createChatStore factory', () => {
       // 已 hydrate + 翻页加载了更早历史（m-early）；分区含更早段 + 旧窗口段
       sut.store.hydrate(sid, [userMsg('m1', '窗口一'), userMsg('m2', '窗口二')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
       sut.store.prependHistory(sid, [userMsg('m-early', '更早')])
-      // 窗口响应：新窗口 m1'（内容刷新）/m2，首条身份 = m1
-      sut.store.reconcileHistory(sid, [userMsg('m1', '窗口一刷新'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
+      // 窗口响应：新窗口 m1'（内容刷新）/m2；[chat-log T-b2] 锚由生产侧给出（core 的
+      // snapshotAnchor 只读 anchorEntryId，T-a1 的「无锚回退窗口首条身份」已删——runtime
+      // 文件直读路径在 truncated=true 时以窗口首条文件侧身份作锚）
+      sut.store.reconcileHistory(sid, [userMsg('m1', '窗口一刷新'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 }, { anchorEntryId: 'm1' })
       const msgs = sut.store.getMessages(sid)
       // 更早历史保留 + 窗口段刷新（禁止整体替换）
       expect(msgs.map((m) => m.id)).toEqual(['m-early', 'm1', 'm2'])
@@ -837,71 +842,77 @@ describe('createChatStore factory', () => {
     })
   })
 
-  describe('[fix-chat-flow-stuck C-3] complete{aborted} 提示行的自然终态竞态守卫', () => {
+  // [chat-log T-b2] 停止提示行的本地插入点已删除：runtime 在 agent_end 翻译点产
+  // `message.notice{kind:'turn-stopped'}` 记录帧，投影（含实体守卫与自然终态竞态守卫）归
+  // effects/notice-record.ts。本 describe 断言守卫语义在记录投影侧的等价行为。
+  describe('[fix-chat-flow-stuck C-3] notice{turn-stopped} 的自然终态竞态守卫', () => {
     // 标记宿主是 effects/registry 模块级 Set（跨 store 实例存活），逐用例复位防先导用例
     // 置位泄漏进后续用例（sut = makeStore() 重建实例不清模块态）
     beforeEach(() => {
       resetNaturalTurnEndSeenForTest()
     })
 
-    /** 分区中 stoppedBeforeStart 提示行的条数（未注入 translator 时文案回退键名原文）。 */
+    /** 分区中 turn-stopped 提示行的条数（未注入 translator 时文案回退键名原文）。 */
     function stoppedNoticeCount(sid: string): number {
       return sut.store.getMessages(sid).filter(
-        (m) => m.role === 'system' && m.liveOnly === true && typeof m.content === 'string' && m.content.includes('stoppedBeforeStart'),
+        (m) => m.role === 'system' && typeof m.content === 'string' && m.content.includes('stoppedBeforeStart'),
       ).length
     }
 
-    it('自然完成后迟到的 complete{aborted} 帧不追加提示行（回复已完整生成，提示与事实相反）', () => {
+    /** runtime 产的停止提示记录帧（key = n-<uuid>，投影按 key 幂等）。 */
+    const stoppedNotice = (sid: string, key = 'n-stop-1') => msg(sid, 'message.notice', { key, kind: 'turn-stopped' })
+
+    it('自然完成后迟到的 turn-stopped 记录不投影（回复已完整生成，提示与事实相反）', () => {
       const sid = 's1'
-      // complete{stop} 先到：无 streaming 实体（changed=false）——自然终态置位标记
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'end_turn' }))
-      // 迟到的 complete{aborted}：中止与自然完成竞态，跳过「已停止：回复尚未开始」提示行
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      // turn_complete{stop} 先到：自然终态置位标记（记录顺序派生，非本地帧）
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'stop', stopReason: 'end_turn' }))
+      // 迟到的 turn-stopped：中止与自然完成竞态，跳过「已停止：回复尚未开始」提示行
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(0)
     })
 
-    it('无先导自然终态的 dispatching 窗口停止照常追加提示行（正当场景回归保护）', () => {
+    it('无先导自然终态的 dispatching 窗口停止照常投影提示行（正当场景回归保护）', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
 
-    it('error 终态同样置位：error 完成后迟到的 aborted 帧不追加提示行', () => {
+    it('error 终态同样置位：error 完成后迟到的 turn-stopped 不投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'error', errorMessage: 'boom' }))
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'error', stopReason: 'error' }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(0)
     })
 
-    it('willRetry 中间失败不置位（attempt 级终态非回合终态）：其后的 aborted 仍追加提示行', () => {
+    it('willRetry 中间失败不置位（attempt 级终态非回合终态）：其后的 turn-stopped 仍投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'error', willRetry: true }))
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'error', stopReason: 'error', willRetry: true }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
 
-    it('新回合帧复位标记：complete{stop} 后 message_end(user)（新回合最早帧）到达，随后的 aborted 恢复追加提示行', () => {
+    it('新回合帧复位标记：turn_complete{stop} 后 message_end(user)（新回合最早帧）到达，随后的 turn-stopped 恢复投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'end_turn' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'stop', stopReason: 'end_turn' }))
       // 新回合 user 送达回执（无 inflight 记账、无内核标记 → ③ 外来直发入流）——复位标记
       sut.store.applyMessageEvent(sid, msg(sid, 'message.message_end', {
         entry: { type: 'message', id: 'e-user-1', parentId: null, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'next question', timestamp: 1 } },
       }))
-      // 新回合的 aborted（dispatching 窗口停止形态）：正当提示不得被残留标记吞掉
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      // 新回合的 turn-stopped（dispatching 窗口停止形态）：正当提示不得被残留标记吞掉
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
 
-    it('disposeSession 清理标记：清除后再来 aborted（changed=false）恢复追加提示行', () => {
+    it('disposeSession 清理标记：清除后再来 turn-stopped 恢复投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'end_turn' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'stop', stopReason: 'end_turn' }))
       sut.store.disposeSession(sid)
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })

@@ -285,7 +285,10 @@ describe("mock-domains", () => {
     })
 
     it('subscribe/unsubscribe（空快照）+ trace / systemPrompt 失败路径 + ipc-converge 写 stub', async () => {
-      expect(await session.subscribe('s1')).toEqual({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+      // [chat-log T-b2] 日志侧字段显式补齐（与 real reply 逐字段对齐）
+      expect(await session.subscribe('s1')).toEqual({
+        snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], epoch: 0, watermark: 0, inflight: { blocks: [], tools: [] },
+      })
       await expect(session.unsubscribe('s1')).resolves.toBeUndefined()
       const trace = await session.getTraceEntries('s1')
       expect(trace.source).toBe('empty')
@@ -353,7 +356,11 @@ describe("mock-domains", () => {
   // ── mock chat domain ────────────────────────────────────────────────────────
   describe('mock chat domain', () => {
     it('getHistory（[u6] 窗口契约三字段，getFullHistory 已退役）：未知 session 空数组；abort 推 complete(aborted)', async () => {
-      expect(await chat.getHistory('no-such')).toEqual({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+      // [chat-log T-b2] 快照元数据显式补齐（托管定稿：epoch 0 = 文件直读快照语义）
+      expect(await chat.getHistory('no-such')).toEqual({
+        messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0,
+        epoch: 0, watermark: 0, anchorEntryId: null, inflight: { blocks: [], tools: [] },
+      })
       const got: string[] = []
       const un = chat.streamSubscribe('s-abort', (m) => got.push(m.type))
       await chat.abort('s-abort')

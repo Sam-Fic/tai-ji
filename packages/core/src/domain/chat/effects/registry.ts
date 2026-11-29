@@ -80,6 +80,8 @@ import { commitMessages } from '../mutations'
 import { truncateToolCall } from '../truncate-tool-output'
 import { bashStartEffect, bashResultEffect, bashAbortedEffect } from '../bash-effects'
 import { blockEndEffect } from './block-close'
+// [chat-log T-b2] notice 记录帧投影（taiji 自产提示行记录化）
+import { noticeRecordEffect } from './notice-record'
 import { randomUuid } from '../../../utils/random-uuid'
 import { applyEntryFrameWithOverlay } from './entry-overlay'
 import { isDevMode } from '../../../platform/dev-mode'
@@ -422,6 +424,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   //（registry 只留接线，complete-streaming / finalized-rebuild 同款拆出先例——max-lines 红线）。
   'message.block_end': blockEndEffect,
 
+  // [chat-log T-b2] taiji 自产提示行记录（api.md 协议帧表 message.notice 行）：实现体归位
+  // effects/notice-record.ts（notice 记录的投影单点——kind → systemNotice 映射 + key 幂等）。
+  'message.notice': noticeRecordEffect,
+
 
 
   // [b05 候选1 收敛] error / stream_error 原 19 行/个的近似复制 handler 收敛为
@@ -430,23 +436,16 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
 
   'message.stream_error': terminalErrorEffect('message.stream_error', 'Stream error'),
 
-  // B1（PR#86 review）：非终结性提示通道，与 stream_error 物理隔离——仅追加 system
+  // B1（PR#86 review）：非终结性提示通道，与 stream_error 物理隔离——只追加 system
   // 提示消息，不调 finalizeSession，session 保持 streaming 态。两个生产者：ping 探测
   // 的 pi 静默卡死 WARN（120s 无活动，pi 可能只是慢，130s 后恢复产出）与 EventAdapter
   // 的单帧翻译失败提示（MF-1-13：pi 流继续、turn 可能照常成功，失败帧不可终结 turn）。
-  // [W2 fix-chat-flow-order D4] liveOnly 标记（stream_warn 的写入点；另一 liveOnly 写点
-  // = store.appendRespawnNotice 恢复提示条）：stream_warn 是 taiji runtime
-  // 自产提示，pi 无对应 entry、重开即消失——无 entry 可构故不 entry 化（直插即本类
-  // 消息的正确入流路径），分组层据此归 turn 内 notice（不切断 turn，W3 消费），不参与
-  // 「live ≡ reload」等价性断言。
-  'message.stream_warn': (ctx, sid, payload) => {
-    const { messages } = ctx
-    const warnContent = readString(payload, 'content') ?? '长时间无响应'
-    const prev = messages.value.get(sid)?.value ?? []
-    commitMessages(messages, sid, [
-      ...prev,
-      { id: `s-${randomUuid()}`, role: 'system', content: warnContent, status: 'complete', timestamp: Date.now(), liveOnly: true },
-    ])
+  // [chat-log T-b2] liveOnly 直插点已删除：stream_warn 是 taiji runtime 自产提示，新设计
+  // 由 runtime 同时产 `message.notice{kind:'stream-warn'}` 记录帧（T-b2 双发期），投影归
+  // effects/notice-record.ts——随 records 回放可达，切回 / 重连后仍在（原 liveOnly 行
+  // 重开即消失）。本帧保留至 perf-batch / 后续枝退役（托管定稿双发期同款处理）。
+  'message.stream_warn': () => {
+    // 投影由 notice 记录承担；本帧在双发期内不再直插（防同一提示两行）。
   },
 
   // ── 文本流（纯 chunk 更新，不翻 lifecycle flag）──

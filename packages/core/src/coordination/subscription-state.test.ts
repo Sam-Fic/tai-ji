@@ -1528,7 +1528,11 @@ describe("respawn-notice", () => {
     })
   })
 
-  describe('chat store respawn 提示条快照保留（[chat-log T-a1] 过渡期规则：整体替换保留 liveOnly system，原 mergeBaselineWithLive 拣回重插已退役）', () => {
+  // [chat-log T-b2] 原「整体替换保留 liveOnly system」过渡期规则（preserveLiveOnlyNotices）已
+  // 删除：taiji 自产提示行改为 runtime `message.notice` 记录，随 records 回放承载——快照整体
+  // 替换后由记录重放收敛（见 domain/chat/__tests__/chat-log-notice-record.test.ts）。本 describe
+  // 保留 respawnPending 生命周期断言（过渡态分区与 notice 记录正交）。
+  describe('chat store respawnPending 生命周期（notice 记录化后与提示条投影正交）', () => {
     /** store 实例（effectScope 包裹，上方 describe 同款） */
     let store: ChatStoreInstance
     let dispose: () => void
@@ -1543,93 +1547,50 @@ describe("respawn-notice", () => {
       dispose()
     })
 
-    /** 构造 complete user / assistant 消息（store.test.ts 同款形态，无 piEntryId） */
     const userMsg = (id: string, content = 'hi'): Message => ({ id, role: 'user', content, status: 'complete', timestamp: 1 })
     const completeAssistant = (id: string, content = '回复'): Message => ({ id, role: 'assistant', content, status: 'complete', timestamp: 1 })
 
-    it('插入提示条 → 模拟切入 reconcile（truncated=true 窗口合并）→ 提示条仍在（锚定前驱消息之后）', () => {
+    it('notice{pi-respawn} 记录经 applyRecord 投影为恢复横幅；快照整体替换后由记录重放收敛', () => {
       const sid = 's1'
       store.hydrate(sid, [userMsg('m1'), completeAssistant('a1')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      store.appendRespawnNotice(sid, 'restored', '会话引擎已从崩溃中恢复')
-      expect(store.getMessages(sid)).toHaveLength(3)
-
-      // 切入 reconcile：窗口响应覆盖全部分区（windowFirstId=m1 命中分区首位 → 整体合并路径）
-      store.reconcileHistory(sid, [userMsg('m1', 'q'), completeAssistant('a1')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
+      store.applyMessageEvent(sid, {
+        type: 'message.notice',
+        payload: { sessionId: sid, key: 'n-respawn', kind: 'pi-respawn', variant: 'restored' },
+      } as unknown as ServerMessage)
       const msgs = store.getMessages(sid)
       expect(msgs).toHaveLength(3)
-      expect(msgs[2]!.id.startsWith('sys-')).toBe(true)
-      expect(msgs[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
-      expect(msgs[2]!.liveOnly).toBe(true)
-      expect(msgs[2]!.content).toBe('会话引擎已从崩溃中恢复')
+      expect(msgs[2]).toMatchObject({
+        id: 'n-respawn',
+        role: 'system',
+        customType: PI_RESPAWN_NOTICE_CUSTOM_TYPE,
+        details: { variant: 'restored' },
+      })
 
-      // 再次切入 reconcile：仍恰好一条（拣回幂等，不产生副本）
+      // 快照整体替换（锚未命中 → 全量替换）：liveOnly 保留规则已删，横幅由记录重放收敛
       store.reconcileHistory(sid, [userMsg('m1', 'q'), completeAssistant('a1')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      expect(store.getMessages(sid).map((m) => m.id)).toEqual(msgs.map((m) => m.id))
+      expect(store.getMessages(sid).map((m) => m.id)).toEqual(['m1', 'a1'])
+      store.applyMessageEvent(sid, {
+        type: 'message.notice',
+        payload: { sessionId: sid, key: 'n-respawn', kind: 'pi-respawn', variant: 'restored' },
+      } as unknown as ServerMessage)
+      const after = store.getMessages(sid)
+      expect(after).toHaveLength(3)
+      expect(after[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
     })
 
-    it('truncated=true 且分区有更早历史（keptEarlier 分支）：提示条在窗口段被拣回，更早历史保留不动', () => {
+    it('notice 记录 key 幂等：重复投影不产生第二条横幅', () => {
       const sid = 's2'
-      store.hydrate(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
-      store.prependHistory(sid, [userMsg('m-early', '更早')])
-      store.appendRespawnNotice(sid, 'restoreFailed', '引擎恢复失败')
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
-      const msgs = store.getMessages(sid)
-      expect(msgs).toHaveLength(4)
-      expect(msgs[0]!.id).toBe('m-early')
-      expect(msgs[0]!.content).toBe('更早')
-      expect(msgs[3]!.content).toBe('引擎恢复失败')
-    })
-
-    it('提示条插入后有新消息（切走再切回、新消息已落盘进基线）：提示条仍在（[chat-log T-a1] 追加尾部，原时序位锚定随拣回重插退役）', () => {
-      const sid = 's3'
-      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 2 })
-      store.appendRespawnNotice(sid, 'restored', '恢复横幅')
-      // 提示条之后用户继续对话（live overlay），随后落盘、切入 reconcile 时已在基线内
-      store.setMessages(sid, [...store.getMessages(sid), userMsg('u-1', '继续')])
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      const msgs = store.getMessages(sid)
-      // [chat-log T-a1] 锚后整体替换：u-1 overlay 由基线副本 pi-u1 取代（合并文本判据已删）；
-      // 横幅作为 liveOnly system 保留（追加尾部，位置精度让位于可见性——同旧拣回回退路径取舍）
-      expect(msgs.map((m) => m.id)).toEqual(['m1', 'pi-u1', msgs[2]!.id])
-      expect(msgs[2]!.content).toBe('恢复横幅')
-      expect(msgs[2]!.liveOnly).toBe(true)
-    })
-
-    it('前驱为 live-only overlay（reconcile 后由基线副本取代）：提示条仍恰好一条（不产生副本）', () => {
-      const sid = 's6'
-      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 2 })
-      // 崩溃前用户已发消息（live overlay，尚未落盘），恢复横幅在其后追加（真实时序：overlay → notice）
-      store.setMessages(sid, [userMsg('m1'), userMsg('u-1', '继续')])
-      store.appendRespawnNotice(sid, 'restored', '恢复横幅')
-      // reconcile：u-1 已落盘进基线（pi-u1）→ 锚后整体替换（合并去重已删，id 切基线副本）；
-      // 横幅保留且恰好一条
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      const msgs = store.getMessages(sid)
-      expect(msgs).toHaveLength(3)
-      expect(msgs.map((m) => m.id)).toEqual(['m1', 'pi-u1', msgs[2]!.id])
-      expect(msgs[2]!.id.startsWith('sys-')).toBe(true)
-      expect(msgs[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
-      expect(msgs[2]!.liveOnly).toBe(true)
-      expect(msgs[2]!.content).toBe('恢复横幅')
-      // 再次 reconcile：仍恰好一条（保留幂等，不产生副本）
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
+      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
+      const frame = {
+        type: 'message.notice',
+        payload: { sessionId: sid, key: 'n-dup', kind: 'pi-respawn', variant: 'restored' },
+      } as unknown as ServerMessage
+      store.applyMessageEvent(sid, frame)
+      store.applyMessageEvent(sid, frame)
       expect(store.getMessages(sid).filter((m) => m.customType === PI_RESPAWN_NOTICE_CUSTOM_TYPE)).toHaveLength(1)
     })
-
-    it('[chat-log T-a1] 保留范围 = liveOnly system 全集：非 respawn 的 liveOnly 消息（stream_warn 形态）快照替换后仍在（notice 记录化落地前）', () => {
-      const sid = 's5'
-      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      store.setMessages(sid, [
-        userMsg('m1'),
-        { id: 'sys-warn', role: 'system', content: 'stream 超时', status: 'complete', timestamp: Date.now(), liveOnly: true },
-      ])
-      store.reconcileHistory(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      // 过渡期规则：liveOnly === true 的 system 消息整体替换时保留（它们将改为 runtime notice
-      // 记录；log-runtime 落地后本规则与断言随 preserveLiveOnlyNotices 一并删除）
-      expect(store.getMessages(sid).map((m) => m.id)).toEqual(['m1', 'sys-warn'])
-    })
   })
-});
+})
 
 // ======== 来源：use-connection-seq-gap.test.ts ========
 describe("use-connection-seq-gap", () => {
@@ -1675,7 +1636,7 @@ describe("use-connection-seq-gap", () => {
     vi.clearAllMocks()
     mockStateRef = ref('disconnected')
     subscribeMock.subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
-  })
+});
 
   /** 构造带 seq 的 server-push 消息（无 id，live 通道） */
   function liveMsg(seq: number, type = 'message.chunk', sid = 's1'): ServerMessage {
