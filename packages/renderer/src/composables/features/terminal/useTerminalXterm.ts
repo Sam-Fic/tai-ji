@@ -133,7 +133,6 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
     term.unicode.activeVersion = '11'
     term.open(opts.container.value)
 
-    // 用户输入 → 写入 PTY
     term.onData((data) => {
       opts.onData(data)
     })
@@ -160,7 +159,6 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
       }
     })
 
-    // 容器尺寸变化 → fit
     resizeObserver = new ResizeObserver(() => {
       try {
         fit.fit()

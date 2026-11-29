@@ -52,7 +52,6 @@
           </Button>
         </CollapsibleTrigger>
         <div class="flex items-center gap-1">
-          <!-- 设为默认 -->
           <Button
             v-if="p.id !== defaultPresetId"
             variant="ghost"
@@ -63,7 +62,6 @@
             <Star class="size-3.5" />
             {{ t('settings.preset.setDefault') }}
           </Button>
-          <!-- 恢复默认（仅内置） -->
           <Button
             v-if="p.builtin"
             variant="ghost"
@@ -75,7 +73,6 @@
             <RotateCcw class="size-3.5" />
             {{ t('settings.preset.restore') }}
           </Button>
-          <!-- 删除（仅自定义） -->
           <Button
             v-if="!p.builtin"
             variant="ghost"

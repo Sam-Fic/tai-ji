@@ -43,7 +43,6 @@ export function onShortcut(cb: (type: string) => void): () => void {
   return api?.onShortcut(cb) ?? (() => {})
 }
 
-/** 监听 runtime 启动失败事件，返回取消函数 */
 export function onRuntimeError(cb: (error: { message: string }) => void): () => void {
   return api?.onRuntimeError(cb) ?? (() => {})
 }

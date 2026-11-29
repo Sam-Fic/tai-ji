@@ -453,7 +453,6 @@ const FAILURE_KINDS: Record<QuotaFetchFailureReason, QuotaFailureKind> = {
       credentialSource: resolveQuotaCredentialSource(p.quota),
       params: savedParams,
     }
-    // 如果已启用，尝试读缓存
     if (p.quota.enabled) {
       loadCached()
     }
@@ -499,7 +498,6 @@ const FAILURE_KINDS: Record<QuotaFetchFailureReason, QuotaFailureKind> = {
     onRefreshed: testQuery,
   })
 
-  // provider 变化时同步状态
   watch(() => providerRef.value, syncFromProvider, { immediate: true })
   // preset 变化时：若用户未手动指定 fetcherId，跟随自动匹配值更新默认。
   // 不再 reset 全部状态——用户可能已手动选了 fetcher 或填了 cookie。
@@ -507,7 +505,6 @@ const FAILURE_KINDS: Record<QuotaFetchFailureReason, QuotaFailureKind> = {
     const p = providerRef.value
     const manualFetcher = p?.quota?.fetcher
     if (manualFetcher) {
-      // 已手动指定，保留
       applyFetcherId(manualFetcher)
     } else {
       applyFetcherId(newPreset?.fetcher)

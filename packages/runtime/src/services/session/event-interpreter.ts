@@ -1173,10 +1173,8 @@ export class EventInterpreter {
 
   /** turn-end（agent_end）：转发 message.complete + context.update 回写 + onTurnFinalize（副作用）+ 观测 hook + file_changes ready diff + 清空态。 */
   private handleTurnEnd(ev: PiTranslatedEvent & { kind: 'turn-end' }): void {
-    // 转发 message.complete WS 帧
     this.opts.send(ev.message)
 
-    // context.update 回写（inputTokens > 0 时）
     if (ev.inputTokens) {
       this.opts.onContextUpdate?.(this.sessionId, { inputTokens: ev.inputTokens, totalTokens: ev.totalTokens ?? 0 })
     }

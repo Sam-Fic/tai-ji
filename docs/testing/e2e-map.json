@@ -1236,7 +1236,7 @@
     },
     {
       "id": "E2E-PIPE-01",
-      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测",
+      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测；含注释卫生扫描器 scan-what-comments（what 型注释候选圈定，判定权在人工/worker）",
       "scope": [
         "scripts/quality-gates.mjs",
         "scripts/changeset-check.mjs",
@@ -1250,7 +1250,8 @@
         "scripts/test-suites.mjs",
         "scripts/check-test-suite-wiring.mjs",
         "scripts/lib/ci-yaml-runs.mjs",
-        "scripts/__tests__/check-test-suite-wiring.test.mjs"
+        "scripts/__tests__/check-test-suite-wiring.test.mjs",
+        "scripts/scan-what-comments.mjs"
       ],
       "layer": "L1",
       "assets": [
@@ -1309,6 +1310,10 @@
         {
           "kind": "spec",
           "ref": "scripts/__tests__/check-test-suite-wiring.test.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/scan-what-comments.mjs"
         }
       ],
       "trigger": "on-diff",

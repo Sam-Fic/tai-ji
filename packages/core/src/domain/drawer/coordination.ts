@@ -73,7 +73,6 @@ function locateSubagentByRecordId(recordId: unknown): void {
   drawerControl.open('subagent')
 }
 
-/** 关闭抽屉 */
 export function closeDrawer(): void {
   drawerControl.close()
 }

@@ -113,17 +113,14 @@ test.describe('GUI 组件渲染 E2E', () => {
     // card 存在（递归渲染导致 gui-component-renderer 有多个，直接断言 gui-card 更精确）
     const card = page.getByTestId('gui-card')
     await expect(card).toBeVisible({ timeout: 5_000 })
-    // header 文本
     await expect(card).toContainText('CI Pipeline')
 
-    // 内嵌 progress-bar
     const progressBar = page.getByTestId('gui-progress-bar')
     await expect(progressBar).toBeVisible()
     await expect(progressBar).toContainText('build')
     await expect(progressBar).toContainText('7')
     await expect(progressBar).toContainText('8')
 
-    // 内嵌 stats-line
     const statsLine = page.getByTestId('gui-stats-line')
     await expect(statsLine).toBeVisible()
     await expect(statsLine).toContainText('turns')

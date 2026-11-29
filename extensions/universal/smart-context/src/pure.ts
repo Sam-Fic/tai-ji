@@ -215,7 +215,6 @@ export interface FileOpsLike {
 
 /**
  * 计算文件清单（对齐 pi computeFileLists 语义：只读 = read − modified；modified = edited ∪ written）。
- * 返回排序后的两个列表。
  */
 export function computeFileListsLike(fileOps: FileOpsLike): { readFiles: string[]; modifiedFiles: string[] } {
 	const modified = new Set<string>([...fileOps.edited, ...fileOps.written]);

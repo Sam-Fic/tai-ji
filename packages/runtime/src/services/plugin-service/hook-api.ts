@@ -159,11 +159,9 @@ export function registerHookRpcHandlers(
     const hookType = asString(params.hookType, 'hookType')
     const handlerId = asSafeKey(params.handlerId, 'handlerId')
 
-    // 获取插件描述符以计算优先级
     const descriptor = service.getDescriptor(pluginId)
     const priority = descriptor ? computePriority(descriptor) : PRIORITY_SANDBOX
 
-    // 存储到 hookRegistry
     let entries = service.hookRegistry.get(hookType)
     if (!entries) {
       entries = []
