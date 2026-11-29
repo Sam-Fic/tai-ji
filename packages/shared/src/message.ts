@@ -47,7 +47,14 @@ export function resolveNoticeDisplay(
   persisted: boolean | undefined,
   details?: unknown,
 ): boolean | undefined {
-  const entry = systemNoticeOf(customType)
+  // 登记键是 (customType, source) 二元组：smart-context 一个 customType 承载用户行 / agent
+  // 注入 / 结果回执 / 落盘信号四类，必须按 details.source 定位，否则查不到 → 退回持久化值
+  // （真实缺口：agent 行若被持久化成 display:true 就会漏进对话流，登记表的 display:false
+  // 形同虚设）。source 取不出（畸形 details）时按「无 source」查，未命中仍回退持久化值。
+  const source = typeof details === 'object' && details !== null && !Array.isArray(details)
+    ? (details as Record<string, unknown>).source
+    : undefined
+  const entry = systemNoticeOf(customType, typeof source === 'string' ? source : undefined)
   if (!entry) return persisted
   // 结果语义：用户可见形态由 core 折叠聚合行承担，原始行恒隐藏
   if (entry.audience === 'result') return false

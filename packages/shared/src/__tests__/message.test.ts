@@ -19,6 +19,7 @@ import {
   decodeNewlineEscapes,
   parseRespawnNoticeVariant,
   parseSubagentDirective,
+  resolveNoticeDisplay,
 } from '../message'
 
 describe('COMPLETE_NOTIFY_CUSTOM_TYPES SSOT', () => {
@@ -221,5 +222,37 @@ describe('decodeNewlineEscapes（与 runtime encodeDirectiveText 互逆）', () 
     for (const s of samples) {
       expect(decodeNewlineEscapes(encodeDirectiveText(s))).toBe(s)
     }
+  })
+})
+
+describe('resolveNoticeDisplay（系统消息可见性唯一判别点）', () => {
+  /**
+   * 这三组用例守的是「三处各自覆写」被收敛成一个函数后的行为，
+   * 判据来源 = extension-protocol system-notices 登记表。
+   */
+  it('结果语义（audience=result）恒隐藏：pi 持久化了 display:true 也判 false', () => {
+    // subagent-bg-notify 的用户可见形态是 core 折叠聚合行，原始行必须退场
+    expect(resolveNoticeDisplay('subagent-bg-notify', true)).toBe(false)
+    expect(resolveNoticeDisplay('workflow-result', true)).toBe(false)
+    expect(resolveNoticeDisplay('managed-session-notify', undefined)).toBe(false)
+  })
+
+  it('user 行按登记值可见；agent 行按登记值隐藏（不随持久化值翻转）', () => {
+    expect(resolveNoticeDisplay('smart-context', false, { source: 'threshold-reminder' })).toBe(true)
+    expect(resolveNoticeDisplay('background-bash', false)).toBe(true)
+    expect(resolveNoticeDisplay('smart-context', true, { source: 'agent-threshold-reminder' })).toBe(false)
+  })
+
+  it('subagent-directive 需要 details 可解析才可见（畸形载荷降级隐藏，与 live 侧解析失败不广播对称）', () => {
+    const ok = { subagentId: 'rec-1', slug: 'build', direction: 'user' }
+    expect(resolveNoticeDisplay('subagent-directive', false, ok)).toBe(true)
+    expect(resolveNoticeDisplay('subagent-directive', false, { slug: 'build' })).toBe(false)
+    expect(resolveNoticeDisplay('subagent-directive', false, undefined)).toBe(false)
+  })
+
+  it('未登记 customType 回退持久化值（第三方扩展不被强行改写可见性）', () => {
+    expect(resolveNoticeDisplay('third-party-notice', true)).toBe(true)
+    expect(resolveNoticeDisplay('third-party-notice', false)).toBe(false)
+    expect(resolveNoticeDisplay('third-party-notice', undefined)).toBeUndefined()
   })
 })
