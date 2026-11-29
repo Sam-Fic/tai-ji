@@ -2,6 +2,9 @@ export type {
   ClientMessageType, ClientMessage, ClientMessageMap,
   SetProviderData,
   ServerMessageType, ServerMessage, ServerMessageMap, ServerMessageMapBase, ServerMessageUnion,
+  // chat-log 方案 A（log-core 契约前移）：快照在飞块 / 拍批 delta 类型（core 折叠器与
+  // renderer 消费方跨包具名消费）
+  InflightBlock, InflightTool, InflightSnapshot, Delta, Progress,
   ReplyPayloadMap,
   BashDispatchReceipt,
   BatchDeleteResult,
