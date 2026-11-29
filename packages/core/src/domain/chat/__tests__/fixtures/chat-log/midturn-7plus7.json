@@ -1,0 +1,48 @@
+{
+  "case": "midturn-7plus7",
+  "incidentSession": "01a22231-d95f-761c-9fd3-248b30b31dd7",
+  "sanitized": "脱敏 fixture：只留 role / usage / 块长度 / 事件序 / 文件侧身份；正文以等长占位在测试内构造（'x'.repeat(textLen)）",
+  "signature": {
+    "accident": 8604,
+    "expected": 4471,
+    "note": "事故 = 轮头 usage 双计：2x4133(A187 双份) + 338(A204 在飞)；修复后 = 4133(A187 单份) + 338(A204)"
+  },
+  "snapshot": {
+    "epoch": 1,
+    "watermark": 1870,
+    "anchorEntryId": "f-u101",
+    "note": "快照自 runtime 日志切：messages = fold(log[anchor..W]) + inflight（A204 在飞块全量体随快照携带）"
+  },
+  "finalized": [
+    { "turn": 1, "fileId": "f-u101", "role": "user", "textLen": 24 },
+    { "turn": 1, "fileId": "f-a102", "role": "assistant", "outputTokens": 11, "textLen": 40 },
+    { "turn": 2, "fileId": "f-u201", "role": "user", "textLen": 18 },
+    { "turn": 2, "fileId": "f-a202", "role": "assistant", "outputTokens": 13, "textLen": 44 },
+    { "turn": 3, "fileId": "f-u301", "role": "user", "textLen": 30 },
+    { "turn": 3, "fileId": "f-a302", "role": "assistant", "outputTokens": 17, "textLen": 52 },
+    { "turn": 4, "fileId": "f-u401", "role": "user", "textLen": 16 },
+    { "turn": 4, "fileId": "f-a402", "role": "assistant", "outputTokens": 19, "textLen": 36 },
+    { "turn": 5, "fileId": "f-u501", "role": "user", "textLen": 22 },
+    { "turn": 5, "fileId": "f-a502", "role": "assistant", "outputTokens": 23, "textLen": 48 },
+    { "turn": 6, "fileId": "f-u601", "role": "user", "textLen": 20 },
+    { "turn": 6, "fileId": "f-a602", "role": "assistant", "outputTokens": 29, "textLen": 56 },
+    { "turn": 7, "fileId": "f-u701", "role": "user", "textLen": 28 },
+    { "turn": 7, "fileId": "f-a702", "role": "assistant", "outputTokens": 4133, "textLen": 4200, "note": "事故中被双计的那条（文件副本 + live streaming 副本）" }
+  ],
+  "inflight": {
+    "liveKey": "a-live-703",
+    "role": "assistant",
+    "outputTokens": 338,
+    "textLen": 340,
+    "note": "A204 在飞：快照时点未 message_end，全量体经 inflight 随快照携带（事故值中的 +338）"
+  },
+  "eventOrder": [
+    "message_end(user f-u701)",
+    "message_start(a702)",
+    "text_delta*",
+    "message_end(a702, usage 4133)",
+    "message_start(a-live-703)",
+    "text_delta*（在飞）",
+    "→ 用户切走再切回：session.history 快照到达（本 fixture.snapshot）"
+  ]
+}

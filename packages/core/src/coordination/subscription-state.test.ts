@@ -1528,7 +1528,7 @@ describe("respawn-notice", () => {
     })
   })
 
-  describe('chat store respawn 提示条 reconcile 保留（crash-resilience D7 修复：mergeBaselineWithLive 拣回重插）', () => {
+  describe('chat store respawn 提示条快照保留（[chat-log T-a1] 过渡期规则：整体替换保留 liveOnly system，原 mergeBaselineWithLive 拣回重插已退役）', () => {
     /** store 实例（effectScope 包裹，上方 describe 同款） */
     let store: ChatStoreInstance
     let dispose: () => void
@@ -1580,7 +1580,7 @@ describe("respawn-notice", () => {
       expect(msgs[3]!.content).toBe('引擎恢复失败')
     })
 
-    it('提示条插入后有新消息（切走再切回、新消息已落盘进基线）：提示条仍锚在原时序位（前驱之后、新消息之前）', () => {
+    it('提示条插入后有新消息（切走再切回、新消息已落盘进基线）：提示条仍在（[chat-log T-a1] 追加尾部，原时序位锚定随拣回重插退役）', () => {
       const sid = 's3'
       store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 2 })
       store.appendRespawnNotice(sid, 'restored', '恢复横幅')
@@ -1588,35 +1588,35 @@ describe("respawn-notice", () => {
       store.setMessages(sid, [...store.getMessages(sid), userMsg('u-1', '继续')])
       store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
       const msgs = store.getMessages(sid)
-      // u-1 overlay 与基线 pi-u1 文本同源被去重（内容随基线权威）；[turn-key 身份保留]
-      // 分区已建立 id（u-1）带到合并结果；横幅锚定 m1 之后、该消息之前（真实时序）
-      expect(msgs.map((m) => m.id)).toEqual(['m1', msgs[1]!.id, 'u-1'])
-      expect(msgs[1]!.content).toBe('恢复横幅')
+      // [chat-log T-a1] 锚后整体替换：u-1 overlay 由基线副本 pi-u1 取代（合并文本判据已删）；
+      // 横幅作为 liveOnly system 保留（追加尾部，位置精度让位于可见性——同旧拣回回退路径取舍）
+      expect(msgs.map((m) => m.id)).toEqual(['m1', 'pi-u1', msgs[2]!.id])
+      expect(msgs[2]!.content).toBe('恢复横幅')
+      expect(msgs[2]!.liveOnly).toBe(true)
     })
 
-    it('前驱为 live-only overlay（reconcile 后被基线去重，id 保留）：锚命中 → 原时序位锚定，仍恰好一条', () => {
+    it('前驱为 live-only overlay（reconcile 后由基线副本取代）：提示条仍恰好一条（不产生副本）', () => {
       const sid = 's6'
       store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 2 })
       // 崩溃前用户已发消息（live overlay，尚未落盘），恢复横幅在其后追加（真实时序：overlay → notice）
       store.setMessages(sid, [userMsg('m1'), userMsg('u-1', '继续')])
       store.appendRespawnNotice(sid, 'restored', '恢复横幅')
-      // reconcile：u-1 已落盘进基线（pi-u1 同文本）→ overlay 被文本判据去重（内容随基线权威）；
-      // [turn-key 身份保留] 合并结果沿用分区已建立 id（u-1）→ 提示条前驱锚命中 → 原时序位锚定
+      // reconcile：u-1 已落盘进基线（pi-u1）→ 锚后整体替换（合并去重已删，id 切基线副本）；
+      // 横幅保留且恰好一条
       store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
       const msgs = store.getMessages(sid)
       expect(msgs).toHaveLength(3)
-      // id 序列锚定：u-1 的 id 在结果中保留（去重只换内容不换身份），提示条锚其之后
-      expect(msgs.map((m) => m.id)).toEqual(['m1', 'u-1', msgs[2]!.id])
+      expect(msgs.map((m) => m.id)).toEqual(['m1', 'pi-u1', msgs[2]!.id])
       expect(msgs[2]!.id.startsWith('sys-')).toBe(true)
       expect(msgs[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
       expect(msgs[2]!.liveOnly).toBe(true)
       expect(msgs[2]!.content).toBe('恢复横幅')
-      // 再次 reconcile：仍恰好一条（拣回幂等，不产生副本）
+      // 再次 reconcile：仍恰好一条（保留幂等，不产生副本）
       store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
       expect(store.getMessages(sid).filter((m) => m.customType === PI_RESPAWN_NOTICE_CUSTOM_TYPE)).toHaveLength(1)
     })
 
-    it('保留范围收窄：非 respawn 的 liveOnly system 消息（stream_warn 形态）切入 reconcile 后仍消失', () => {
+    it('[chat-log T-a1] 保留范围 = liveOnly system 全集：非 respawn 的 liveOnly 消息（stream_warn 形态）快照替换后仍在（notice 记录化落地前）', () => {
       const sid = 's5'
       store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
       store.setMessages(sid, [
@@ -1624,7 +1624,9 @@ describe("respawn-notice", () => {
         { id: 'sys-warn', role: 'system', content: 'stream 超时', status: 'complete', timestamp: Date.now(), liveOnly: true },
       ])
       store.reconcileHistory(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      expect(store.getMessages(sid).map((m) => m.id)).toEqual(['m1'])
+      // 过渡期规则：liveOnly === true 的 system 消息整体替换时保留（它们将改为 runtime notice
+      // 记录；log-runtime 落地后本规则与断言随 preserveLiveOnlyNotices 一并删除）
+      expect(store.getMessages(sid).map((m) => m.id)).toEqual(['m1', 'sys-warn'])
     })
   })
 });

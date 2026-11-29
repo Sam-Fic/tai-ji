@@ -1030,7 +1030,7 @@ describe("use-session-refresh-history", () => {
       f.dispose()
     })
 
-    it('窗口参数不丢：已加载更早历史在重连对账后保留（走窗口合并切分，非整体替换）', async () => {
+    it('窗口参数不丢：已加载更早历史在重连对账后保留（快照锚点拼接：窗口首条文件侧身份作锚，[chat-log T-a1]）', async () => {
       seedPartitionWithEarlierHistory(f)
       // 窗口响应：首条与分区窗口段首条同文件侧身份（pi-w1）→ 切分锚命中，更早历史保留
       f.getHistory.mockResolvedValue({
@@ -1042,15 +1042,13 @@ describe("use-session-refresh-history", () => {
 
       const msgs = f.chatStore.getMessages(SID)
       const ids = msgs.map((m) => m.id)
-      // 更早历史 m-e1 保留（负面场景①的终端效果：裸 reconcileHistory 无 window 时整体
-      // 合并，m-e1 被基线清掉）；窗口段被响应刷新 + 新增 w3。[turn-key 身份保留
-      // 2026-10-24（store.ts mergeBaselineWithLive）] 已确认消息跨 reconcile 保留分区已
-      // 建立 id（重连对账正是该修复点名场景——turnStableId/展开态跨对账稳定），窗口段
-      // 同 piEntryId 命中 → id 取分区版本 m-w1/m-w2 而非响应的 m-w1b/m-w2b。
-      expect(ids).toEqual(['m-e1', 'm-w1', 'm-w2', 'm-w3'])
-      // 内容权威仍在基线副本：id 保留 ≠ 分区原样保留——窗口段内容已被响应刷新
-      // （m-w1 的 content 来自响应副本 m-w1b），证明窗口合并非 no-op
-      const w1 = msgs.find((m) => m.id === 'm-w1')!
+      // 更早历史 m-e1 保留（锚点拼接：锚前缀同引用不动）；锚及之后被响应整体替换——
+      // [chat-log T-a1] 合并启发式（含 [turn-key 身份保留] id 采纳）已退役：替换段 id 空间
+      // 切到快照副本（展开态按新 key 重置，design.md 显式不做表「跨重启 live key 稳定」同款
+      // 登记取舍）。
+      expect(ids).toEqual(['m-e1', 'm-w1b', 'm-w2b', 'm-w3'])
+      // 内容权威在快照副本：锚后整体替换非 no-op
+      const w1 = msgs.find((m) => m.id === 'm-w1b')!
       expect(w1.content).toBe('msg-m-w1b')
       expect(w1.piEntryId).toBe('pi-w1')
       expect(msgs.find((m) => m.id === 'm-w3')!.content).toBe('msg-m-w3')
