@@ -381,50 +381,71 @@ const richRenderer = computed(() => {
 })
 
 type Body = { label: string; meta?: string; markdown?: string; text: string; footer?: string; code?: { content: string; path: string; startLine?: number } }
-const body = computed<Body | null>(() => {
-  const tc = tool.value
-  if (!tc) return null
-  const name = tc.toolName
-  // write：写入内容（.md 渲染 markdown，其余带行号代码块）；不走 git diff——meta 不标「新建」
-  // （无 diffStat 管道，标注会成猜测，对抗式审查登记(2)）
-  if (name === 'write') {
-    const content = inputObj.value.content
-    if (typeof content !== 'string' || content === '') return null
-    const lines = content.split('\n').length
-    const md = detectFileKind(inputPath.value) === 'markdown'
-    return {
-      label: t('panel.message.aggDetailContent'),
-      meta: t('panel.message.aggDetailLines', { count: lines }),
-      markdown: md ? content : undefined,
-      text: content,
-      code: md ? undefined : { content, path: inputPath.value },
-    }
+
+/** write：写入内容（.md 渲染 markdown，其余带行号代码块）；不走 git diff——meta 不标「新建」
+ *  （无 diffStat 管道，标注会成猜测，对抗式审查登记(2)） */
+function writeBody(): Body | null {
+  const content = inputObj.value.content
+  if (typeof content !== 'string' || content === '') return null
+  const lines = content.split('\n').length
+  const md = detectFileKind(inputPath.value) === 'markdown'
+  return {
+    label: t('panel.message.aggDetailContent'),
+    meta: t('panel.message.aggDetailLines', { count: lines }),
+    markdown: md ? content : undefined,
+    text: content,
+    code: md ? undefined : { content, path: inputPath.value },
   }
-  // web_fetch：结果按 markdown 渲染（全仓首个消费点；相对链接经 sessionCwdOf）
-  if (name === 'web_fetch') {
-    const out = tc.output ?? ''
-    return out === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailResult'), markdown: out, text: out }
-  }
-  // read .md：输出剥脚注后渲染 markdown（脚注保留块尾；源码档 = 行号代码块，起始行续 offset）
-  if (name === 'read' && detectFileKind(inputPath.value) === 'markdown') {
-    const { content, footer } = stripReadFooter(tc.output ?? '')
-    if (content === '') return null
-    return { label: t('panel.message.aggDetailContent'), meta: readRangeMeta(inputObj.value, content), markdown: content, text: content, footer }
-  }
-  // grep：结果即匹配行（标签用「匹配」；pi ToolCall 无匹配数管道，拒绝造数——对抗式审查登记(4)）
-  if (name === 'grep') {
-    const text = tc.output || tc.error || ''
-    return text === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailMatches'), text }
-  }
-  // 其余：__gui__ / 富渲染（edit·read）在此前分流到各自渲染器，标签按通道命名；
-  // bash 等走纯文本 / ANSI。失败 edit（有 patch）落纯文本显 error（富渲染对失败态短路）
+}
+
+/** web_fetch：结果按 markdown 渲染（全仓首个消费点；相对链接经 sessionCwdOf） */
+function webFetchBody(tc: ToolCall): Body | null {
+  const out = tc.output ?? ''
+  return out === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailResult'), markdown: out, text: out }
+}
+
+/** read .md：输出剥脚注后渲染 markdown（脚注保留块尾；源码档 = 行号代码块，起始行续 offset） */
+function readMarkdownBody(tc: ToolCall): Body | null {
+  const { content, footer } = stripReadFooter(tc.output ?? '')
+  if (content === '') return null
+  return { label: t('panel.message.aggDetailContent'), meta: readRangeMeta(inputObj.value, content), markdown: content, text: content, footer }
+}
+
+/** grep：结果即匹配行（标签用「匹配」；pi ToolCall 无匹配数管道，拒绝造数——对抗式审查登记(4)） */
+function grepBody(tc: ToolCall): Body | null {
+  const text = tc.output || tc.error || ''
+  return text === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailMatches'), text }
+}
+
+/** 通用尾段（write / web_fetch / read·md / grep 之外的通道选择）：__gui__ / 富渲染
+ *  （edit·read）在此前分流到各自渲染器，标签按通道命名；bash 等走纯文本 / ANSI。
+ *  失败 edit（有 patch）落纯文本显 error（富渲染对失败态短路）。 */
+function tailBody(tc: ToolCall): Body | null {
   if (guiComponent.value) return { label: t('panel.message.aggDetailOutput'), text: '' }
   if (richRenderer.value) {
-    const readMeta = name === 'read' ? readRangeMeta(inputObj.value, stripReadFooter(tc.output ?? '').content) : undefined
-    return { label: t(name === 'edit' ? 'panel.message.aggDetailDiff' : 'panel.message.aggDetailContent'), meta: readMeta, text: '' }
+    const readMeta = tc.toolName === 'read' ? readRangeMeta(inputObj.value, stripReadFooter(tc.output ?? '').content) : undefined
+    return { label: t(tc.toolName === 'edit' ? 'panel.message.aggDetailDiff' : 'panel.message.aggDetailContent'), meta: readMeta, text: '' }
   }
   const text = tc.output || tc.error || ''
   return text === '' && !tc.outputRaw ? null : { label: t('panel.message.aggDetailOutput'), text }
+}
+
+const body = computed<Body | null>(() => {
+  const tc = tool.value
+  if (!tc) return null
+  switch (tc.toolName) {
+    case 'write':
+      return writeBody()
+    case 'web_fetch':
+      return webFetchBody(tc)
+    case 'read':
+      // markdown 输出走专属通道；非 markdown read 与其余工具同走通用尾段（富渲染/纯文本）
+      return detectFileKind(inputPath.value) === 'markdown' ? readMarkdownBody(tc) : tailBody(tc)
+    case 'grep':
+      return grepBody(tc)
+    default:
+      return tailBody(tc)
+  }
 })
 
 /** 「渲染 / 源码」切换：换步骤即回「渲染」（状态随锚定步骤，不跨步骤记忆） */

@@ -302,67 +302,97 @@ function resolveNotice(message: Message): NoticeView {
  * 形态裁决（demo A 案「短语 + 占比」）：主体恒为一句有界短语，数字进 mono meta，细则
  * （建议动作、失败原因、触发时刻）进悬停详情。为什么不用扩展侧的原文：nextTurn 时代的
  * 长文案含 2~3 行三条件自查（那是给模型读的），用户只需知道「接近上限 / 压缩没成」。
+ *
+ * 按 source 分派到三个行构造函数（各 source 的短语/meta/详情形态独立演化），共用派生量
+ * （用量 meta / 详情用量行 / 触发时刻 fact）由 smartContextCommon 单点产出。
  */
 function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
+  if (d.source === 'threshold-reminder') return thresholdReminderNotice(d)
+  if (d.source === 'compact-failed') return compactFailedNotice(d)
+  return compactPendingNotice(d)
+}
+
+/** smart-context 各 source 共用的派生量：钉右 meta（「用量 · 占比」）、详情正文的用量
+ *  行、触发时刻 fact。四类 source 各取其中一部分，集中单点避免同一组可选字段三元链
+ *  复制四份（缺字段即降级：ui 只渲染拿得到的部分，不猜）。 */
+interface SmartContextCommon {
+  /** 「用量 · 占比」mono meta（两项皆缺 = undefined，不渲染 meta 槽） */
+  meta: string | undefined
+  /** 详情正文用量行（tokens 与 contextWindow 齐备才有内容，否则空串由调用方过滤） */
+  usageLine: string
+  /** 触发时刻 fact（未记录触发时刻 = undefined，不挂 facts 槽） */
+  firedAtFact: string[] | undefined
+}
+
+function smartContextCommon(d: SmartContextNoticeDetails): SmartContextCommon {
   const usage = d.tokens !== undefined && d.contextWindow !== undefined
     ? `${formatTokens(d.tokens)} / ${formatTokens(d.contextWindow)}`
     : undefined
   const percent = d.percent !== undefined ? `${d.percent}%` : undefined
   const metaParts = [usage, percent].filter((part): part is string => part !== undefined)
   const firedAtText = d.firedAt !== undefined ? `${new Date(d.firedAt).toLocaleTimeString()}` : undefined
-
-  if (d.source === 'threshold-reminder') {
-    // 档位文案：优先用写侧给的绝对序号（第 3 档就是第 3 档）；序号缺失时只报「有几档」
-    const tierText = d.crossedTierOrdinals && d.crossedTierOrdinals.length > 0
-      ? t('panel.message.smartContextTierOrdinal', {
-        ordinals: d.crossedTierOrdinals.join('–'),
-        total: d.tierCount ?? '?',
-        // 阈值是配置常量（不随用量漂移），写进详情便于用户对照自己的设置
-        thresholds: d.crossedTiers?.map((tier) => formatTokens(tier)).join(' / ') ?? '?',
-      })
-      : undefined
-    return {
-      icon: Info,
-      iconClass: ICON_NEUTRAL_CLASS,
-      text: t('panel.message.smartContextThreshold'),
-      meta: metaParts.length > 0 ? metaParts.join(' · ') : undefined,
-      detail: {
-        label: t('panel.message.smartContextThresholdLabel'),
-        body: [
-          d.tokens !== undefined && d.contextWindow !== undefined
-            ? t('panel.message.smartContextUsage', { usage, percent: percent ?? '?' })
-            : '',
-          // tierText 已是完整短语（「已越过第 3 档（共 3 档）」），不再套一层模板
-          tierText ?? '',
-          d.advice ?? '',
-        ]
-          .filter((line) => line !== '')
-          .join('\n'),
-        // facts 只放「正文没说过的」事实：档位已在正文里（重复一次违反本行族的长度纪律），
-        // 这里只补触发时刻——用户看到数字时最想知道的就是「这是刚才那一刻吗」。
-        facts: firedAtText
-          ? [t('panel.message.smartContextFiredAt', { time: firedAtText })]
-          : undefined,
-      },
-    }
+  return {
+    meta: metaParts.length > 0 ? metaParts.join(' · ') : undefined,
+    usageLine: usage !== undefined
+      ? t('panel.message.smartContextUsage', { usage, percent: percent ?? '?' })
+      : '',
+    firedAtFact: firedAtText ? [t('panel.message.smartContextFiredAt', { time: firedAtText })] : undefined,
   }
+}
 
-  if (d.source === 'compact-failed') {
-    const circuitOpen = d.circuitBreakerOpen === true
-    return {
-      icon: SquareTerminal,
-      iconClass: ICON_NEUTRAL_CLASS,
-      text: t(circuitOpen ? 'panel.message.smartContextCompactionPaused' : 'panel.message.smartContextCompactionFailed'),
-      meta: circuitOpen ? t('panel.message.smartContextHalted') : undefined,
-      metaClass: circuitOpen ? META_WARN_CLASS : undefined,
-      detail: {
-        label: t('panel.message.smartContextFailureLabel'),
-        body: [d.reason ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n'),
-      },
-    }
+/** threshold-reminder 行：短语「上下文接近上限」+ 用量/占比 meta + 详情（用量/档位/建议）。 */
+function thresholdReminderNotice(d: SmartContextNoticeDetails): NoticeView {
+  const common = smartContextCommon(d)
+  return {
+    icon: Info,
+    iconClass: ICON_NEUTRAL_CLASS,
+    text: t('panel.message.smartContextThreshold'),
+    meta: common.meta,
+    detail: {
+      label: t('panel.message.smartContextThresholdLabel'),
+      body: [
+        common.usageLine,
+        // tierText 已是完整短语（「已越过第 3 档（共 3 档）」），不再套一层模板
+        tierText(d) ?? '',
+        d.advice ?? '',
+      ]
+        .filter((line) => line !== '')
+        .join('\n'),
+      // facts 只放「正文没说过的」事实：档位已在正文里（重复一次违反本行族的长度纪律），
+      // 这里只补触发时刻——用户看到数字时最想知道的就是「这是刚才那一刻吗」。
+      facts: common.firedAtFact,
+    },
   }
+}
 
-  // compact-busy / compact-start-failed：主体短语 + 详情（原因与恢复动作）
+/** 档位短语：优先用写侧给的绝对序号（第 3 档就是第 3 档）；序号缺失时只报「有几档」——
+ *  序号缺失（配置刚改过）整句不渲染，详情里仍留阈值绝对值。 */
+function tierText(d: SmartContextNoticeDetails): string | undefined {
+  if (!d.crossedTierOrdinals || d.crossedTierOrdinals.length === 0) return undefined
+  return t('panel.message.smartContextTierOrdinal', {
+    ordinals: d.crossedTierOrdinals.join('–'),
+    total: d.tierCount ?? '?',
+    // 阈值是配置常量（不随用量漂移），写进详情便于用户对照自己的设置
+    thresholds: d.crossedTiers?.map((tier) => formatTokens(tier)).join(' / ') ?? '?',
+  })
+}
+
+/** compact-failed 行：终局结论短语 + 熔断时 meta 走 warn 档；原因/建议进详情。 */
+function compactFailedNotice(d: SmartContextNoticeDetails): NoticeView {
+  const circuitOpen = d.circuitBreakerOpen === true
+  return {
+    icon: SquareTerminal,
+    iconClass: ICON_NEUTRAL_CLASS,
+    text: t(circuitOpen ? 'panel.message.smartContextCompactionPaused' : 'panel.message.smartContextCompactionFailed'),
+    meta: circuitOpen ? t('panel.message.smartContextHalted') : undefined,
+    metaClass: circuitOpen ? META_WARN_CLASS : undefined,
+    detail: failureDetail(d),
+  }
+}
+
+/** compact-busy / compact-start-failed 行：各自短语 + 详情（原因与恢复动作）。未知 source
+ *  同走本档（不静默丢消息——短语取 start-failed 形态，detail 有则挂）。 */
+function compactPendingNotice(d: SmartContextNoticeDetails): NoticeView {
   const text = d.source === 'compact-busy'
     ? t('panel.message.smartContextCompactionBusy')
     : t('panel.message.smartContextCompactionNotStarted')
@@ -370,14 +400,16 @@ function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
     icon: SquareTerminal,
     iconClass: ICON_NEUTRAL_CLASS,
     text,
-    ...(d.reason || d.advice
-      ? {
-        detail: {
-          label: t('panel.message.smartContextFailureLabel'),
-          body: [d.reason ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n'),
-        },
-      }
-      : {}),
+    // 无原因无建议时不挂详情（行内已完整呈现，悬停无增益）
+    ...(d.reason || d.advice ? { detail: failureDetail(d) } : {}),
+  }
+}
+
+/** 失败族行的悬停详情：原因 + 建议（空行过滤）。 */
+function failureDetail(d: SmartContextNoticeDetails): NoticeDetail {
+  return {
+    label: t('panel.message.smartContextFailureLabel'),
+    body: [d.reason ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n'),
   }
 }
 

@@ -33,7 +33,7 @@ function vlen(s: string): number {
 }
 
 /** 目录段候选：全路径 → 末 3 段 → 末 2 段 → 末 1 段，取首个与文件名合长在预算内的 */
-export function shortDir(path: string): string {
+function shortDir(path: string): string {
   const i = path.lastIndexOf('/')
   const base = path.slice(i + 1)
   const segs = path.slice(0, i).split('/').filter(Boolean)
@@ -44,7 +44,7 @@ export function shortDir(path: string): string {
   return cands.find((d) => vlen(d) + vlen(base) <= PATH_LEN_BUDGET) ?? cands[cands.length - 1]
 }
 
-export function pathParts(p: string): TargetPathParts {
+function pathParts(p: string): TargetPathParts {
   const i = p.lastIndexOf('/')
   return { text: p, dir: i > 0 ? shortDir(p) : '', base: i > 0 ? p.slice(i + 1) : p }
 }
@@ -52,20 +52,31 @@ export function pathParts(p: string): TargetPathParts {
 /** 目标行形态（分支序 = demo）：命令 → URL → grep（pattern + in + path）→ 路径 → 其余字段摘要 */
 export function buildToolCallTarget(input: Record<string, unknown>, tool: ToolCall | null): ToolCallTarget | null {
   if (typeof input.command === 'string' && input.command !== '') return { kind: 'command', text: input.command }
-  if (typeof input.url === 'string' && input.url !== '') {
-    const withoutScheme = input.url.replace(/^https?:\/\//, '')
-    const slash = withoutScheme.indexOf('/')
-    return {
-      kind: 'url',
-      text: input.url,
-      host: slash > 0 ? withoutScheme.slice(0, slash) : withoutScheme,
-      rest: slash > 0 ? withoutScheme.slice(slash) : '/',
-    }
+  if (typeof input.url === 'string' && input.url !== '') return urlTarget(input.url)
+  if (typeof input.pattern === 'string' && input.pattern !== '') return patternTarget(input.pattern, input)
+  return textTarget(input, tool)
+}
+
+/** URL → host / rest：剥离 scheme 后按首个 `/` 切；无 path 段时 rest 归 '/'（根路径） */
+function urlTarget(url: string): ToolCallTarget {
+  const withoutScheme = url.replace(/^https?:\/\//, '')
+  const slash = withoutScheme.indexOf('/')
+  return {
+    kind: 'url',
+    text: url,
+    host: slash > 0 ? withoutScheme.slice(0, slash) : withoutScheme,
+    rest: slash > 0 ? withoutScheme.slice(slash) : '/',
   }
-  if (typeof input.pattern === 'string' && input.pattern !== '') {
-    const path = typeof input.path === 'string' ? input.path : ''
-    return { kind: 'pattern', text: input.pattern, pathTarget: path !== '' ? pathParts(path) : undefined }
-  }
+}
+
+/** grep：pattern 主体 + in path（path 缺失或空串时只显 pattern） */
+function patternTarget(pattern: string, input: Record<string, unknown>): ToolCallTarget {
+  const path = typeof input.path === 'string' ? input.path : ''
+  return { kind: 'pattern', text: pattern, pathTarget: path !== '' ? pathParts(path) : undefined }
+}
+
+/** 尾段：路径类 → path 目标行；其余 → toolArgFieldText 摘要（无摘要 = 不渲染目标行） */
+function textTarget(input: Record<string, unknown>, tool: ToolCall | null): ToolCallTarget | null {
   const text = toolArgFieldText(tool?.input)
   if (text === undefined || text === '') return null
   const path = typeof input.path === 'string' ? input.path : ''
@@ -75,7 +86,7 @@ export function buildToolCallTarget(input: Record<string, unknown>, tool: ToolCa
 
 /** 目标行已承载的参数键（命令→command、web_fetch→url、路径类→path、grep→pattern+path、
  *  tool_search/codemode→query/code）。键集与 buildToolCallTarget 分支一一对应。 */
-export function carriedKeysOf(input: Record<string, unknown>): string[] {
+function carriedKeysOf(input: Record<string, unknown>): string[] {
   const keys: string[] = []
   if (typeof input.command === 'string' && input.command !== '') keys.push('command')
   if (typeof input.url === 'string' && input.url !== '') keys.push('url')
@@ -95,7 +106,7 @@ export function paramKeysOf(input: Record<string, unknown>): string[] {
 }
 
 /** pi read 输出尾部截断脚注（ToolDetailRenderer 同款三形态）；脚注保留返回（信号不丢） */
-export const FOOTER_RES: readonly RegExp[] = [
+const FOOTER_RES: readonly RegExp[] = [
   /\n?\[Showing lines \d+-\d+ of \d+(?: \([^)]*\))?\.[^\]]*\]\s*$/,
   /\n?\[\d+ more lines in file\.[^\]]*\]\s*$/,
   /\n?\[Line \d+ is [^\]]*exceeds[^\]]*\]\s*$/,
