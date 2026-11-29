@@ -165,10 +165,11 @@
 
 ## 五、输入
 
-### 5.1 IME 组合态（converged → 公共 hook）
+### 5.1 IME 组合态（converged，2026-11-29 实施）
 
-- **差异**（收敛前）：IME 双保险（compositionstart/end + isComposing）只覆盖 composer 与命令浮层；设置页输入、TraceToolbar 搜索、PlanCommentPopover 划选未覆盖；Linux FCITX/IBus 乱序面比 Windows 更严重。
-- **判定**：已提公共 `useCompositionGuard()` 概念——双保险保留（引擎乱序面真实存在），新增输入区经基座默认挂载。
+- **差异**（收敛前）：IME 双保险（compositionstart/end + isComposing）只覆盖 composer 与命令浮层，且两条链各自手拼判据；设置页输入、TraceToolbar 搜索、PlanCommentPopover 划选未覆盖；Linux FCITX/IBus 乱序面比 Windows 更严重。
+- **判定**：已收敛至单一 `useCompositionGuard()`（`composables/panel/composition-flag.ts`：窗口 capture 双保险合成 `shouldSwallow(e)` 合一判据），composer 与命令浮层两链已迁移；单测锁死双保险语义。
+- **待办**（不阻塞）：设置页输入 / TraceToolbar 搜索 / PlanCommentPopover 划选三条链采用（入口已就绪，逐链迁移即可）。
 - **退役条件**：无（持续义务：新输入区必须挂 hook）。
 
 ### 5.2 快捷键符号（os-convention）

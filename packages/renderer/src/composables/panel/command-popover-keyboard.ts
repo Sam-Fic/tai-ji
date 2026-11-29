@@ -35,7 +35,7 @@
  */
 import { onBeforeUnmount, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { useCompositionFlag } from './composition-flag'
+import { useCompositionGuard } from './composition-flag'
 import { normalizedSlashName } from '@/components/panel/command-popover-symbols'
 import type { ShellInputInstance } from './composer-shell'
 
@@ -98,7 +98,7 @@ export function useCommandPopoverKeyboard<T extends KeyboardItem>(
 ): CommandPopoverKeyboard {
   const activeIndex = ref(0)
   /** IME 组合态双保险的事件侧面（window capture compositionstart/end 维护，详见 composition-flag.ts） */
-  const { composing: composingRef } = useCompositionFlag()
+  const { shouldSwallow } = useCompositionGuard()
 
   // 唯一收敛点：候选列表长度变化的同一拍（sync）夹住 activeIndex，杜绝「越界窗口」。
   // 长度未变即不动（watch 的 Object.is 比较），保住用户当前高亮位置。
@@ -182,7 +182,7 @@ export function useCommandPopoverKeyboard<T extends KeyboardItem>(
    *  恒单 panel，见 stores/panel.ts 头注），双浮层场景不复存在；泛化命题（同节点其他 listener
    *  不受 stopPropagation 影响）仍成立。 */
   function handleEnterOrTab(e: KeyboardEvent, list: readonly T[]): boolean {
-    if (composingRef.value || e.isComposing) return false // IME 双保险：组合中 Enter 是确认候选词，放行
+    if (shouldSwallow(e)) return false // IME 双保险（ADR-0200 合一判据）：组合中 Enter 是确认候选词，放行
     e.preventDefault()
     e.stopPropagation()
     // 空候选（空态行）：无项可选中，仅消费事件终止链路；**不**顺带关闭浮层（不改变 open
