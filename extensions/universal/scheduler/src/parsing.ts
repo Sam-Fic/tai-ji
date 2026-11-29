@@ -80,12 +80,10 @@ export function normalizeCronExpression(input: string): string | undefined {
 
   const parts = trimmed.split(/\s+/)
 
-  // 6 字段原样返回
   if (parts.length === CRON_FIELD_COUNT_WITH_SECONDS) {
     return trimmed
   }
 
-  // 5 字段补秒字段
   if (parts.length === CRON_FIELD_COUNT) {
     return `0 ${trimmed}`
   }
@@ -155,7 +153,6 @@ export function parseSchedule(input: string): ScheduleSpec | undefined {
   const trimmed = input.trim()
   if (!trimmed) return undefined
 
-  // 不含空格 → 尝试 duration
   if (!trimmed.includes(' ')) {
     const ms = parseDuration(trimmed)
     if (ms !== undefined) {
@@ -164,10 +161,8 @@ export function parseSchedule(input: string): ScheduleSpec | undefined {
     return undefined
   }
 
-  // 含空格 → 尝试 cron
   const normalized = normalizeCronExpression(trimmed)
   if (normalized) {
-    // 验证 cron 表达式有效
     const nextRun = computeNextCronRunAt(trimmed)
     if (nextRun !== undefined) {
       return { mode: 'cron', cronExpression: normalized }

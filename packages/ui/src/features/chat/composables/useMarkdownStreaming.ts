@@ -104,7 +104,6 @@ export function useMarkdownStreaming(
     }
   }
 
-  /** 空文本重置：清段 + 作废增量缓存 */
   function resetForEmptyText(): void {
     segments.value = []
     incrementalCache = null
@@ -149,7 +148,6 @@ export function useMarkdownStreaming(
     void doRender(pendingContent)
   }
 
-  /** 调度一次渲染（存 pending → 若无挂起 rAF 则 requestAnimationFrame） */
   function scheduleRender(text: string): void {
     pendingContent = text
     if (rafId === null) rafId = requestAnimationFrame(flushRender)

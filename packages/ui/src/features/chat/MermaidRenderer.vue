@@ -210,6 +210,5 @@ onUnmounted(() => {
   renderObserver?.disconnect()
 })
 
-// source 变化（流式增量）→ 重新渲染
 watch(() => props.source, () => doRender())
 </script>

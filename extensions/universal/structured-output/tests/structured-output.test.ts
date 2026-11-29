@@ -164,7 +164,6 @@ describe("Tool execute behavior simulation", () => {
     const valid = validate(params);
 
     expect(valid).toBe(true);
-    // Simulated tool result
     const result = {
       content: [{ type: "text" as const, text: "Structured output recorded successfully." }],
       details: params,
@@ -189,7 +188,6 @@ describe("Tool execute behavior simulation", () => {
     expect(valid).toBe(false);
     expect(validate.errors).toBeDefined();
 
-    // Simulated tool error
     const errors = validate.errors!.map((e) => `${e.instancePath} ${e.message}`).join("; ");
     const errorMsg = `Schema validation failed: ${errors}`;
     expect(errorMsg).toContain("must be");
@@ -1009,7 +1007,6 @@ describe("index assembly fork (D1)", () => {
     // 日常 description 保留 envelope 教学（G4），workflow 语句已移除（D5）
     expect(toolDef.description).toContain("Correct (full call)");
     expect(toolDef.description).not.toMatch(/pass ONLY/i);
-    // 无 hook
     expect(pi.on).not.toHaveBeenCalled();
   });
 

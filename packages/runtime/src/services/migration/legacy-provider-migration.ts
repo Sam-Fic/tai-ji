@@ -85,7 +85,6 @@ async function migrateSingleProviderEntry(
   providerId: string,
   config: ConfigProviderConfig,
 ): Promise<void> {
-  // 只处理 catalog provider
   if (!isCatalogProvider(providerId)) {
     report.kept.push(providerId)
     return
@@ -97,7 +96,6 @@ async function migrateSingleProviderEntry(
     return
   }
 
-  // OAuth 冲突检查
   try {
     const existing = await authStorage.get(providerId)
     if (existing?.type === 'oauth') {

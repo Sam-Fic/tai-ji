@@ -186,7 +186,6 @@ const store = usePresetStore()
 const { presets, defaultPresetId, loadError } = storeToRefs(store)
 const { loadPresets, setDefault, create, update, remove } = usePiPresets()
 
-// 删除确认
 const confirmDeleteId = ref('')
 const deleting = ref(false)
 const deleteDialogOpen = computed({
@@ -199,7 +198,6 @@ const deleteTargetName = computed(() =>
   presets.value.find((p) => p.id === confirmDeleteId.value)?.name ?? '',
 )
 
-// 恢复中集合
 const restoring = ref<Set<string>>(new Set())
 
 // ── 模式提示词两卡（替换 / 追加）──
@@ -363,7 +361,6 @@ async function retryLoad() {
   }
 }
 
-/** 设为默认预设 */
 async function onSetDefault(presetId: string) {
   try {
     await setDefault(presetId)
@@ -373,7 +370,6 @@ async function onSetDefault(presetId: string) {
   }
 }
 
-/** 新建自定义预设 */
 async function onCreate() {
   // core randomUuid 单源：内部已兜底非 secure context（LAN http）下原生 Web API 不可用的场景
   const id = `custom:${randomUuid()}`
@@ -402,7 +398,6 @@ async function onUpdateField(preset: PiLaunchPreset) {
   }
 }
 
-/** 恢复内置预设到出厂设置 */
 async function onRestore(preset: PiLaunchPreset) {
   const original = DEFAULT_PRESETS.find((d) => d.id === preset.id)
   if (!original) return
@@ -421,7 +416,6 @@ async function onRestore(preset: PiLaunchPreset) {
   }
 }
 
-/** 删除自定义预设 */
 async function onConfirmDelete() {
   if (!confirmDeleteId.value || deleting.value) return
   deleting.value = true

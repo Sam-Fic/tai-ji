@@ -202,7 +202,6 @@ export function buildDoneNotifyContent(
   const reason = runSettledOutcomeToDoneReason(settlement.outcome, settlement.errorCode);
   const status = `done (${reason})`;
 
-  // 构建消息内容
   const parts: string[] = [];
   parts.push(`Workflow '${name}' done: ${status}`);
 
