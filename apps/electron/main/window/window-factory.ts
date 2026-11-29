@@ -219,6 +219,17 @@ function showStaticErrorPage(
 }
 
 /** 重试目标的 URL（dev: Vite 源；prod/E2E: file:// 构建产物），均过 isAllowedAppNavigation 白名单。 */
+/** ⌘W / Ctrl+W 关窗（窗口级，非 globalShortcut 系统级） */
+const isCloseShortcut = (key: string, mod: boolean): boolean => key === 'w' && mod
+/** ⌃` 底抽屉开关：Control+Backquote 严格匹配（无 shift/alt/meta 附加，跨平台一致） */
+const isBottomDrawerShortcut = (input: Electron.Input): boolean =>
+  input.key === '`' && input.control && !input.meta && !input.alt && !input.shift
+/** ADR-0200 接管清单：reload / zoom / 全系 accelerator 统一吞掉（防误触毁会话状态） */
+const isAdr0200Takeover = (key: string, mod: boolean): boolean =>
+  mod && ['r', '=', '+', '-', '0'].includes(key)
+/** ⌘/Ctrl+Shift+I devtools 仅 dev 经菜单显式开启，渲染层快捷键不接管 */
+const isDevtoolsShortcut = (key: string, mod: boolean, shift: boolean): boolean => mod && shift && key === 'i'
+
 function buildRetryUrl(windowId: string, sessionId: string | undefined, isDev: boolean): string {
   const query = buildAppQuery(windowId, sessionId)
   const isE2E = process.env.TAIJI_E2E === '1'
@@ -442,25 +453,21 @@ export async function createWindow(
   //   字号档接管、devtools 仅 dev 经菜单显式开启）。
   //   - ⌘/Ctrl+Q（quit）/ ⌘N（new window）不在清单：默认菜单行为即期望行为，保持 OS 原生。
   win.webContents.on('before-input-event', (event, input) => {
+    if (win.isDestroyed()) return
     const key = input.key.toLowerCase()
     const mod = input.control || input.meta
-    if (key === 'w' && mod) {
+    if (isCloseShortcut(key, mod)) {
       event.preventDefault()
-      if (!win.isDestroyed()) {
-        win.webContents.send(SHORTCUT, 'close')
-      }
+      win.webContents.send(SHORTCUT, 'close')
+      return
     }
-    if (input.key === '`' && input.control && !input.meta && !input.alt && !input.shift) {
+    if (isBottomDrawerShortcut(input)) {
       event.preventDefault()
-      if (!win.isDestroyed()) {
-        win.webContents.send(SHORTCUT, 'toggle-bottom-drawer')
-      }
+      win.webContents.send(SHORTCUT, 'toggle-bottom-drawer')
+      return
     }
     // ADR-0200 接管清单：防误触毁状态（三系同一判定，不分平台）
-    if (mod && (key === 'r' || key === '=' || key === '+' || key === '-' || key === '0')) {
-      event.preventDefault()
-    }
-    if (mod && input.shift && key === 'i') {
+    if (isAdr0200Takeover(key, mod) || isDevtoolsShortcut(key, mod, input.shift)) {
       event.preventDefault()
     }
   })
