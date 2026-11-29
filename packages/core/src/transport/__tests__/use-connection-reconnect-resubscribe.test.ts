@@ -41,6 +41,7 @@ import {
   resetSubscriptionStates,
   getSubscriptionState,
 } from '../../coordination/subscription-state'
+import { resetResyncTrigger } from '../../coordination/resync-trigger'
 
 // ── ws-client mock：捕获 onMessage 注册的 dispatcher + 可控连接状态 ref ──
 // mockStateRef 必须是单一 const 实例：use-connection 的 connected 迁移 watch 在 beforeAll
@@ -138,6 +139,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   resetSubscriptionStates()
+  // [chat-log T-c] 重同步 reason 的模块级单值复位（跨用例不泄漏上一次掉线原因）
+  resetResyncTrigger()
   vi.clearAllMocks()
   mockStateRef.value = 'connected'
   subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
@@ -174,7 +177,8 @@ describe('M1: WS 重连后订阅恢复', () => {
     await flushAsync()
 
     // 重连 → 增量重订阅（fromSeq=5：回放断线期间 seq>5 的消息）
-    expect(subscribeFake).toHaveBeenCalledWith('s1', 5)
+    // [chat-log T-c] reason=reconnect（同进程 WS 断连，连接状态机记的原因透传进请求体）
+    expect(subscribeFake).toHaveBeenCalledWith('s1', 5, 'reconnect')
   })
 
   it('TC-R2: 断线期间 stream 消息经 snapshot 增量回放恢复，无重复 dispatch', async () => {
@@ -275,7 +279,7 @@ describe('M1: WS 重连后订阅恢复', () => {
     await simulateReconnect()
     await flushAsync()
 
-    expect(subscribeFake).toHaveBeenCalledWith('s-new', undefined)
+    expect(subscribeFake).toHaveBeenCalledWith('s-new', undefined, 'reconnect')
     expect(getSubscriptionState('s-new')).toEqual({ lastSeenSeq: 0, subscribed: true })
   })
 
@@ -307,5 +311,51 @@ describe('M1: WS 重连后订阅恢复', () => {
     await flushAsync()
 
     expect(subscribeFake).not.toHaveBeenCalled()
+  })
+
+  it('TC-R9: runtime 重启（restarting→connecting→connected）重订阅带 reason=runtime-restart', async () => {
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 500 })
+    await subscribeSession('s1')
+    vi.clearAllMocks()
+
+    // runtime 换代：restarting（主进程拉起新实例）→ connecting → connected
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+    mockStateRef.value = 'restarting'
+    await nextTick()
+    mockStateRef.value = 'connecting'
+    await nextTick()
+    mockStateRef.value = 'connected'
+    await nextTick()
+    await flushAsync()
+
+    // [chat-log T-c] reason=runtime-restart（区别于同进程 WS 重连的 reconnect）——诊断日志
+    // 据此区分「新 epoch 快照整体替换」与「增量回放」两条触发路径
+    expect(subscribeFake).toHaveBeenCalledWith('s1', 500, 'runtime-restart')
+  })
+
+  it('TC-R10: 重启后首轮重订阅的 reason 由 restarting 迁移记录（非上一次同进程重连的 reconnect）', async () => {
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    await subscribeSession('s1')
+    vi.clearAllMocks()
+
+    // 先经历一次同进程重连（reason 会被记成 reconnect）
+    mockStateRef.value = 'disconnected'
+    await nextTick()
+    mockStateRef.value = 'connected'
+    await nextTick()
+    await flushAsync()
+    vi.clearAllMocks()
+
+    // 再经历 runtime 重启：重启迁移覆盖原因记录
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+    mockStateRef.value = 'restarting'
+    await nextTick()
+    mockStateRef.value = 'connecting'
+    await nextTick()
+    mockStateRef.value = 'connected'
+    await nextTick()
+    await flushAsync()
+
+    expect(subscribeFake).toHaveBeenCalledWith('s1', 5, 'runtime-restart')
   })
 })

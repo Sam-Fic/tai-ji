@@ -17,6 +17,7 @@ import type {
   InflightSnapshot,
   Message,
   Segment,
+  ResyncReason,
   ServerMessageUnion,
   BashDispatchReceipt,
 } from '@taiji/shared'
@@ -53,11 +54,16 @@ export interface HistoryResult {
  * session.history 可选查询参数（[u6] crash-resilience §3.3 D4 中期分页协议）。
  * cursor = turn 边界锚点 entryId（renderer 当前窗口最早消息的 piEntryId），带 cursor 返回
  * 锚点之前的最近窗口（活跃/离线两路径共用语义）；limitTurns/maxBytes 覆盖默认预算。
+ *
+ * [chat-log T-c] reason = 本次拉取的重同步触发路径（可选，透传请求体；runtime 写进
+ * 「重同步诊断记录」日志，缺省 'unspecified'）——调用点在最靠近事实处标注，core 不读
+ * reply 侧变化（纯诊断字段）。
  */
 export interface HistoryQuery {
   cursor?: string
   limitTurns?: number
   maxBytes?: number
+  reason?: ResyncReason
 }
 
 /**
@@ -71,7 +77,13 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
   const reply = await sendCommand(
     'session.history',
     query
-      ? { sessionId, ...(query.cursor !== undefined && { cursor: query.cursor }), ...(query.limitTurns !== undefined && { limitTurns: query.limitTurns }), ...(query.maxBytes !== undefined && { maxBytes: query.maxBytes }) }
+      ? {
+        sessionId,
+        ...(query.cursor !== undefined && { cursor: query.cursor }),
+        ...(query.limitTurns !== undefined && { limitTurns: query.limitTurns }),
+        ...(query.maxBytes !== undefined && { maxBytes: query.maxBytes }),
+        ...(query.reason !== undefined && { reason: query.reason }),
+      }
       : { sessionId },
   )
   return {

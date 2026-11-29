@@ -3,10 +3,10 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ResyncReason } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
-import { MESSAGE_BLOCKED_CODE, buildNoticeFrame } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -197,7 +197,8 @@ type SessionCaseRoutes = {
  * 重同步诊断记录（chat-log T-b1，api.md「配置」节「重同步诊断记录」行：恒开、无开关）。
  *
  * 每个重同步入口（session.history / session.subscribe 回复）一条 info 级结构化日志：
- * callsite + sid + epoch / watermark / anchorEntryId + 记录数 / 消息数 / 在飞计数 / gap。
+ * callsite + reason（T-c：触发路径，请求体可选字段，缺省归一 'unspecified'）+ sid +
+ * epoch / watermark / anchorEntryId + 记录数 / 消息数 / 在飞计数 / gap。
  * 不记正文与图片（同一行内恒无 message 体）。
  *
  * 出口 = console.info：infra/logger 的 console monkey-patch 把它 tee 到同一份落盘日志
@@ -206,6 +207,7 @@ type SessionCaseRoutes = {
 function logChatLogResync(
   callsite: 'session.history' | 'session.subscribe',
   facts: {
+    reason: ResyncReason
     sid: string
     epoch: number
     watermark: number
@@ -219,6 +221,14 @@ function logChatLogResync(
   },
 ): void {
   console.info(`[chat-log] resync ${callsite}`, facts)
+}
+
+/**
+ * 请求体 reason → 诊断日志 reason（chat-log T-c）：值域成员原样落，词表外 / 缺省归一
+ * 'unspecified'——调用点不标注是合法形态（存量调用方），标注错值不拒帧（传输层不做语义裁决）。
+ */
+function resyncReasonOf(value: unknown): ResyncReason {
+  return isResyncReason(value) ? value : 'unspecified'
 }
 
 export class SessionMessageHandler {
@@ -827,6 +837,8 @@ export class SessionMessageHandler {
     // cursor 未命中 → 空页 + truncated=false（翻页到头，不报错）。
     // [u6] legacy historyTruncated 字段退役（偏差表 D7 关闭：与 truncated 同值并存的双轨收敛）。
     const { sessionId, cursor, limitTurns, maxBytes } = msg.payload
+    // [chat-log T-c] 触发路径（诊断日志 reason 字段）：请求体可选，缺省 'unspecified'
+    const reason = resyncReasonOf(msg.payload.reason)
     // ── chat-log T-b1（api.md 挂点「快照切 W」）：已种子化 session 的快照只从日志切
     // （W 捕获与 fold 在 chatLog.snapshot() 的同一同步段内完成——P13，本分支自切源到
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
@@ -837,6 +849,7 @@ export class SessionMessageHandler {
         // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
         // 消息数与在飞计数。
         logChatLogResync('session.history', {
+          reason,
           sid: sessionId,
           epoch: cut.epoch,
           watermark: cut.watermark,
@@ -860,6 +873,7 @@ export class SessionMessageHandler {
     }
     const { messages, truncated, loadedTurns, totalTurnsEstimate } = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
     logChatLogResync('session.history', {
+      reason,
       sid: sessionId,
       epoch: 0,
       watermark: 0,
@@ -1094,6 +1108,8 @@ export class SessionMessageHandler {
     // 该判定语义自洽：state 消息不入 ring 不产生「假最旧 seq」，混合 session 正常重连
     // （fromSeq ≥ ring 最旧）不误报 gap；只有 ring 真实溢出（长断线）才 gap=true 全量重新拉取。
     const { sessionId, fromSeq } = msg.payload
+    // [chat-log T-c] 触发路径（诊断日志 reason 字段）：同 session.history
+    const reason = resyncReasonOf(msg.payload.reason)
     const bus = this.ctx.messageBus
     if (!bus) {
       // messageBus 未注入（理论不可达——组合根保证），防御性报错。
@@ -1135,6 +1151,7 @@ export class SessionMessageHandler {
     }
     const records = gap ? [] : (chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? [])
     logChatLogResync('session.subscribe', {
+      reason,
       sid: sessionId,
       epoch: cut?.epoch ?? 0,
       watermark: cut?.watermark ?? 0,

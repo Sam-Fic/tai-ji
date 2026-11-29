@@ -520,7 +520,7 @@ describe("lifecycle-effects", () => {
       f.effects.openRestoreWindow('s1')
 
       expect(f.subscribeRpc).toHaveBeenCalledTimes(1)
-      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined)
+      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined, undefined)
       await flushSubscribes(f.subscribeRpc)
       expect(getSubscriptionState('s1')?.subscribed).toBe(true)
     })
@@ -603,7 +603,7 @@ describe("lifecycle-effects", () => {
       f.effects.onSessionRestored('s1', { attempts: 1 })
 
       expect(f.subscribeRpc).toHaveBeenCalledTimes(1)
-      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined)
+      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined, undefined)
       await flushSubscribes(f.subscribeRpc)
       expect(getSubscriptionState('s1')?.subscribed).toBe(true)
     })

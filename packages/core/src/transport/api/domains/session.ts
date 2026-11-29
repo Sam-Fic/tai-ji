@@ -7,7 +7,7 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessage, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessage, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, ResyncReason } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 
@@ -458,13 +458,18 @@ export function revokeMessage(sessionId: string, targetId: string): Promise<Sess
  * fromSeq：可选，指定起始 seq 回拉（gap 检测触发 reconcile 时传当前缺失的 seq）。
  * 首次订阅不传（runtime 从 ring 末尾开始）。
  *
+ * [chat-log T-c] reason：本次订阅的重同步触发路径（可选，透传请求体；runtime 写进
+ * 「重同步诊断记录」日志，缺省 'unspecified'）——重连 / runtime 重启由 resubscribeAll
+ * 标注，首次订阅与 seq 回拉不标注（无触发路径信息的内部回拉）。
+ *
  * 返回类型由 ReplyPayloadMap['session.subscribe'] 自动推导（payload 消费型）。
  */
 export async function subscribe(
   sessionId: string,
   fromSeq?: number,
+  reason?: ResyncReason,
 ): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean }> {
-  return command('session.subscribe', { sessionId, fromSeq })
+  return command('session.subscribe', { sessionId, fromSeq, reason })
 }
 
 /**

@@ -36,7 +36,7 @@
  * TransportPorts 仅作 core 内部测试 seam（测试注入 fake，不出现在壳装配侧）。
  * effect 兜底经 InboundEffects 注入（undefined 跳过）。
  */
-import type { PiEntry, PiToolCallEntryForm, ServerMessage, ServerMessageMap, SubagentRecord } from '@taiji/shared'
+import type { PiEntry, PiToolCallEntryForm, ServerMessage, ServerMessageMap, SubagentRecord, ResyncReason } from '@taiji/shared'
 import {
   seqGate,
   subscribeSession,
@@ -85,6 +85,7 @@ export interface TransportPorts {
   subscribe(
     sessionId: string,
     fromSeq?: number,
+    reason?: ResyncReason,
   ): Promise<ServerMessageMap['session.subscribe']>
 }
 
@@ -411,8 +412,8 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
 const defaultPorts: TransportPorts = {
   pending: pendingApi,
   events: eventsApi,
-  subscribe: (sessionId, fromSeq) =>
-    import('../transport/api/domains/session').then((m) => m.subscribe(sessionId, fromSeq)),
+  subscribe: (sessionId, fromSeq, reason) =>
+    import('../transport/api/domains/session').then((m) => m.subscribe(sessionId, fromSeq, reason)),
 }
 
 /**

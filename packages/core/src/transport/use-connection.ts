@@ -53,6 +53,7 @@ import {
   type InboundEffects,
 } from '../coordination/route-inbound'
 import { resubscribeAll } from '../coordination/subscription-state'
+import { lastUnavailableReason, noteConnectionUnavailable } from '../coordination/resync-trigger'
 import * as pendingApi from './api/pending'
 import { transportUnavailableError, notDeliveredError } from './errors'
 
@@ -558,6 +559,10 @@ export function useConnection() {
             ports.t(newState === 'restarting' ? 'connection.runtimeRestarting' : 'connection.runtimeUnavailable'),
           ),
         )
+        // [chat-log T-c] 记录掉线原因（重同步诊断 reason 的事实源）：restarting = runtime
+        // 换代（主进程正在拉起新实例，重连后 epoch 翻转）；failed = 连接关闭 / 重启用尽
+        // （同进程链路断开）。读点 = connected 边沿的 resubscribeAll / refreshHistory。
+        noteConnectionUnavailable(newState === 'restarting' ? 'runtime-restart' : 'reconnect')
         ports.onRuntimeUnavailable(newState === 'restarting' ? 'restart' : 'disconnect')
         return
       }
@@ -566,11 +571,16 @@ export function useConnection() {
         // runtime 已换代，旧连接的在途流不可能恢复，直接收尾。code='disconnected' 供调用方
         // （useFileTree catch 等）识别传输断开类失败——构造统一走 transport/errors 工厂单点
         // （与 request.ts send-fail reject 同源，D10①）。
+        // [chat-log T-c] 同进程拆连（旧 runtime 已被新实例取代但链路未经历 restarting）——
+        // 重同步 reason 记 'reconnect'。
+        noteConnectionUnavailable('reconnect')
         pendingApi.rejectAll(transportUnavailableError(ports.t('connection.disconnectedError')))
         ports.onRuntimeUnavailable('disconnect')
       }
       if (newState === 'connected' && oldState !== 'connected') {
-        resubscribeAll()
+        // [chat-log T-c] reason = 本次掉线原因（runtime 重启 / 同进程重连），透传给
+        // session.subscribe 请求体供 runtime 写重同步诊断日志。
+        resubscribeAll(lastUnavailableReason())
       }
     })
     removeStateWatch = stopStateWatch

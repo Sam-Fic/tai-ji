@@ -13,8 +13,9 @@
 import { describe, it, expect, vi, beforeEach, type Mock, afterEach, beforeAll } from 'vitest'
 import { configureRouteInbound, ROUTE_TABLE, type TransportPorts, type InboundEffects } from './route-inbound'
 import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, type SubscriptionState } from './subscription-state'
+import { noteConnectionUnavailable, resetResyncTrigger } from './resync-trigger'
 import { type ServerMessage, PI_RESPAWN_NOTICE_CUSTOM_TYPE, type Message } from '@taiji/shared'
-import { effectScope, ref, type Ref } from 'vue'
+import { effectScope, ref, nextTick, type Ref } from 'vue'
 import { createChatStore, type ChatStoreInstance } from '../domain/chat/store'
 import { type ConnectionState } from '../transport/ws-client'
 import { useConnection, setConnectionPorts, type ConnectionPorts } from '../transport/use-connection'
@@ -271,7 +272,7 @@ describe("route-inbound", () => {
       dispatcher(sessionMsg('session.ping', {}, { seq: 13 }))
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1) // 当前消息仍 dispatch
       expect(ports.subscribe).toHaveBeenCalledTimes(2) // 第二次 = reconcile 回拉
-      expect(ports.subscribe).toHaveBeenLastCalledWith('s1', 10) // fromSeq = lastSeenSeq（排他下界，非 seq-1；MF-1）
+      expect(ports.subscribe).toHaveBeenLastCalledWith('s1', 10, undefined) // fromSeq = lastSeenSeq（排他下界，非 seq-1；MF-1）；reason 缺省 = 内部 seq 回拉无触发路径
       // MF-3：reconcile 未 resolve 前基线不推进到 13（gap 路径不 updateLastSeenSeq）
       expect(getSubscriptionState('s1')?.lastSeenSeq).toBe(10)
       // reconcile resolve 后 subscribeImpl 的 max() 收敛推进基线到 reply.lastSeq
@@ -1040,6 +1041,55 @@ describe("subscription-state-seq-gate", () => {
     expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 10, subscribed: true })
   }
 
+  describe('resubscribeAll — 重同步 reason 透传（chat-log T-c）', () => {
+    beforeEach(() => {
+      resetSubscriptionStates()
+      resetResyncTrigger()
+      vi.restoreAllMocks()
+    })
+
+    afterEach(() => {
+      resetResyncTrigger()
+    })
+
+    it('缺省读连接状态机：runtime-restart / reconnect 分别透传进 subscribe 请求体', async () => {
+      const { subscribe } = setup()
+      await seedBaseline10(subscribe)
+
+      noteConnectionUnavailable('runtime-restart')
+      // 重启形态：新 bus 的 seqCounter 归零，reply.lastSeq=1 → 基线收敛到 1
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+      resubscribeAll()
+      await vi.waitFor(() => expect(getSubscriptionState('s1')?.subscribed).toBe(true))
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 10, 'runtime-restart')
+
+      noteConnectionUnavailable('reconnect')
+      // 同进程重连：基线已收敛到 1，本次捕获 fromSeq=1
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+      resubscribeAll()
+      await vi.waitFor(() => expect(getSubscriptionState('s1')?.subscribed).toBe(true))
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 1, 'reconnect')
+    })
+
+    it('显式 reason 优先于连接状态机值', async () => {
+      const { subscribe } = setup()
+      await seedBaseline10(subscribe)
+      noteConnectionUnavailable('reconnect')
+
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+      resubscribeAll('runtime-restart')
+      await vi.waitFor(() => expect(getSubscriptionState('s1')?.subscribed).toBe(true))
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 10, 'runtime-restart')
+    })
+
+    it('首次订阅（无 fromSeq）不标 reason——内部回拉无触发路径信息', async () => {
+      const { subscribe } = setup()
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+      await subscribeSession('s1')
+      expect(subscribe).toHaveBeenCalledWith('s1', undefined, undefined)
+    })
+  })
+
   describe('seqGate — MF-3 接口级钉住（判定 + 簿记 + 基线配对）', () => {
     beforeEach(() => {
       resetSubscriptionStates()
@@ -1190,7 +1240,7 @@ describe("subscription-state", () => {
       await subscribeSession('s1') // 首次订阅
       await subscribeSession('s1', 7) // gap reconcile：即使已 subscribed 也发 RPC
       expect(subscribe).toHaveBeenCalledTimes(2)
-      expect(subscribe).toHaveBeenLastCalledWith('s1', 7)
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 7, undefined)
     })
 
     it('③ snapshot/stateSnapshot 依次回放 replay 端口', async () => {
@@ -1699,7 +1749,7 @@ describe("use-connection-seq-gap", () => {
       // defaultPorts.subscribe 经动态 import 解析（route-inbound 顶部注释），fire-and-forget 的
       // reconcile RPC 晚 1 个微任务到达——waitFor 等待而非同步断言（断言语义不变）
       await vi.waitFor(() => {
-        expect(subscribeMock.subscribe).toHaveBeenCalledWith('s1', 5)
+        expect(subscribeMock.subscribe).toHaveBeenCalledWith('s1', 5, undefined)
       })
     })
   })

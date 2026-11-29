@@ -130,7 +130,7 @@ describe('切入链并行切口（session-cold-switch-perf §3.3-4）', () => {
     // 并行发出：两个请求都已发出；switch 未 resolve 时数据已落库（「查看数据获取」与
     //「执行就绪」解耦——冷切首屏不等 spawn/全量重建）
     expect(f.api.switchSession).toHaveBeenCalledWith('sid-1')
-    expect(f.chat.getHistory).toHaveBeenCalledWith('sid-1')
+    expect(f.chat.getHistory).toHaveBeenCalledWith('sid-1', { reason: 'switch-in' })
     expect(f.chat.reconcileHistory).toHaveBeenCalledTimes(1)
     expect(f.chat.reconcileHistory).toHaveBeenCalledWith(
       'sid-1',

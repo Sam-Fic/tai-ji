@@ -31,9 +31,10 @@
  * 依赖方向：subscription-state → 注入端口（subscribe RPC + replay 回放 dispatcher，
  * 均由 configureRouteInbound 注入）。不依赖任何 store / renderer 模块。
  */
-import type { ServerMessage, ServerMessageMap } from '@taiji/shared'
+import type { ServerMessage, ServerMessageMap, ResyncReason } from '@taiji/shared'
 import type * as sessionDomain from '../transport/api/domains/session'
 import { createInflightDedup } from '../foundation/create-inflight-dedup'
+import { lastUnavailableReason } from './resync-trigger'
 
 /**
  * per-session 订阅状态。
@@ -274,12 +275,14 @@ export function seqGate(sessionId: string, msg: { seq?: number }): SeqGateResult
  *
  * @param sessionId 目标 session
  * @param fromSeq 可选，gap reconcile 时指定起始 seq 回拉缺失段（首次订阅不传）
+ * @param reason 可选（[chat-log T-c]），本次订阅的重同步触发路径——透传请求体供 runtime
+ *   写诊断日志；缺省 'unspecified'（首次订阅 / seq 回拉无触发路径信息）
  *
  * 失败处理（ES2）：subscribe RPC 失败时 console.warn，不标记 subscribed（下次可重试）。
  * 调用方（routeInbound gap reconcile / renderer ensureStreamSubscription）fire-and-forget
  * 不 await，失败属连接级故障，WS 重连后重建。不抛——抛出变 unhandled rejection。
  */
-export async function subscribeSession(sessionId: string, fromSeq?: number): Promise<void> {
+export async function subscribeSession(sessionId: string, fromSeq?: number, reason?: ResyncReason): Promise<void> {
   // 端口捕获为局部 const（非空检查的 narrowing 跨 run 回调闭包保留；模块级 let 的收窄
   // 在传参回调内失效）。fn 于 run() 调用的同一同步帧执行到首个 await，捕获值与实时读取恒等。
   const subscribe = subscribeImpl
@@ -312,7 +315,7 @@ export async function subscribeSession(sessionId: string, fromSeq?: number): Pro
     // records/epoch/watermark/inflight——用 ServerMessageMap 引用避免第三份手写形状漂移）
     let reply: ServerMessageMap['session.subscribe']
     try {
-      reply = await subscribe(sessionId, fromSeq)
+      reply = await subscribe(sessionId, fromSeq, reason)
     } catch (e) {
       // subscribe 失败：不标记 subscribed（下次可重试）。不抛——调用方 fire-and-forget。
       console.warn(`[core/subscription-state] subscribe failed for session ${sessionId}:`, e)
@@ -479,17 +482,22 @@ export function updateLastSeenSeq(sessionId: string, seq: number): void {
  *
  * fire-and-forget（对齐 subscribeSession 调用约定）：失败由 subscribeSession 内部 console.warn
  * 消化，条目保持 subscribed=false，下次重连或 gap 消息可再触发。
+ *
+ * [chat-log T-c] reason：重同步诊断日志的触发路径。缺省读 lastUnavailableReason()（连接
+ * 状态机记的最近一次掉线原因：'runtime-restart' = 重启后重连，'reconnect' = 同进程 WS
+ * 断连）——renderer 的 connected 边沿调用点不传参（禁改壳层），事实源在连接状态机。
  */
-export function resubscribeAll(): void {
+export function resubscribeAll(reason?: ResyncReason): void {
+  const trigger = reason ?? lastUnavailableReason()
   for (const [sessionId, state] of subscriptionStates) {
     if (state.subscribed) {
       const fromSeq = state.lastSeenSeq
       subscriptionStates.set(sessionId, { lastSeenSeq: 0, subscribed: false })
-      void subscribeSession(sessionId, fromSeq).catch((e) =>
+      void subscribeSession(sessionId, fromSeq, trigger).catch((e) =>
         console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
       )
     } else {
-      void subscribeSession(sessionId).catch((e) =>
+      void subscribeSession(sessionId, undefined, trigger).catch((e) =>
         console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
       )
     }

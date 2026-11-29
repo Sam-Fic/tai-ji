@@ -97,6 +97,10 @@ export type { SubagentSetModelKnownFailureReason } from './protocol'
 // hook 否决类分类码值常量（msg-pipeline-debloat D4-2 同族）：runtime 落码点 +
 // core useChat 判别点统一引用，跨包禁止手抄字面量。
 export { MESSAGE_BLOCKED_CODE } from './protocol'
+// 重同步触发路径词表（chat-log T-c）：session.history / session.subscribe 请求体可选 reason 的
+// 值域 SSOT + runtime 归一判别，core 调用点与 runtime handler 统一引用，禁手抄字面量。
+export { RESYNC_REASONS, isResyncReason } from './protocol'
+export type { ResyncReason } from './protocol'
 // worktree 默认基线哨兵 'auto'（C-comm-22）：renderer Settings 缺省值 + runtime
 // DefaultBaseResolver 判别点统一引用，跨包禁止手抄字面量。
 export { WORKTREE_AUTO_BASE_BRANCH } from './protocol'

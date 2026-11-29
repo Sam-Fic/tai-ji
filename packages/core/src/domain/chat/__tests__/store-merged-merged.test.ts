@@ -314,7 +314,7 @@ describe("truncated-window", () => {
       // 「加载更早」→ session.history 带 cursor（游标 = 分区最旧消息 m1 的 id）
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [makeMsg('m0')], truncated: false, loadedTurns: 10, totalTurnsEstimate: 30 })
       await f.useChat.loadMoreHistory('s1')
-      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s1', { cursor: 'm1' })
+      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s1', { cursor: 'm1', reason: 'load-more' })
       // 翻页到头 → truncated=false → 顶部条消失（需求③收敛态）
       expect(f.useChat.hasMoreHistory('s1')).toBe(false)
       expect(f.chatStore.getHistoryWindow('s1')!.truncated).toBe(false)
@@ -1086,7 +1086,7 @@ describe("useChat", () => {
       // 游标翻页走 getHistory（带 cursor = 分区最旧消息 m1 的 id）；空页（翻页到头）收敛
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
       await f.useChat.loadMoreHistory('s11')
-      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s11', { cursor: 'm1' })
+      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s11', { cursor: 'm1', reason: 'load-more' })
       expect(f.useChat.hasMoreHistory('s11')).toBe(false)
       f.dispose()
     })
@@ -1932,7 +1932,8 @@ describe("useChat", () => {
       expect(f.chatApi.revokeMessage).toHaveBeenCalledWith('sr3', 'entry-1')
       expect(f.chatApi.cancelDelivery).not.toHaveBeenCalled()
       // 重新拉取经 reconcileHistory 写入分区（live ≡ reload 汇合点）
-      expect(f.chatApi.getHistory).toHaveBeenCalledWith('sr3')
+      // [chat-log T-c] reason=revoke（撤回后刷新的触发路径标注，供 runtime 诊断日志区分）
+      expect(f.chatApi.getHistory).toHaveBeenCalledWith('sr3', { reason: 'revoke' })
       expect(f.chatStore.getMessages('sr3').map((m) => m.id)).toEqual(['m1'])
       // 草稿回填：content 剥标记后送 composer（D7）
       expect(f.restoreDraft).toHaveBeenCalledWith('sr3', { text: '原文内容' })

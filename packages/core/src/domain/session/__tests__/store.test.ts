@@ -20,6 +20,7 @@ import { type SessionEntryPort } from '../api-port'
 import { createSessionLiveState, type SessionLiveStateStore } from '../live-state'
 import { createChatStore } from '../../chat/store'
 import { setImageCacheWritePort, _resetImageCacheForTest } from '../../chat/image-cache'
+import { noteConnectionUnavailable, resetResyncTrigger } from '../../../coordination/resync-trigger'
 
 // ======== 来源：create-session-flow.test.ts ========
 describe("create-session-flow", () => {
@@ -952,10 +953,10 @@ describe("use-session-refresh-history", () => {
     const scope = effectScope(true)
     const chatStore = scope.run(() => createChatStore())!
     const sessionStore = scope.run(() => createSessionStore())!
-    const getHistory = vi.fn<(sid: string) => Promise<HistoryReply>>()
+    const getHistory = vi.fn<(sid: string, query?: { reason?: import('@taiji/shared').ResyncReason }) => Promise<HistoryReply>>()
     // chat 端口：getHistory mock（RPC 边界），其余成员透传真实 store（断言落到合并/窗口终端效果）
     const chat: UseSessionDeps['chat'] = {
-      getHistory: (sid) => getHistory(sid),
+      getHistory: (sid, query) => getHistory(sid, query),
       isHydrated: (sid) => chatStore.isHydrated(sid),
       hydrate: (sid, messages) => chatStore.hydrate(sid, messages),
       // [chat-log T-b2] meta（epoch/watermark/anchorEntryId/inflight/prepend）透传：锚由
@@ -1171,6 +1172,57 @@ describe("use-session-refresh-history", () => {
 
       expect(afterSelect).toEqual(afterRefresh)
       f2.dispose()
+    })
+  })
+
+  describe('重同步 reason 透传（chat-log T-c：请求体可选 reason → runtime 诊断日志）', () => {
+    beforeEach(() => {
+      resetSessionListSubForTest()
+      _resetImageCacheForTest()
+      resetResyncTrigger()
+    })
+
+    afterEach(() => {
+      resetResyncTrigger()
+    })
+
+    it('切入链步 9′：分区未 hydrate = switch-in；已 hydrate = switch-back', async () => {
+      const f = makeFixture()
+      f.getHistory.mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+
+      await f.session.selectSession(SID)
+      expect(f.getHistory.mock.calls[0]?.[1]).toEqual({ reason: 'switch-in' })
+
+      // 同一会话第二次切入（分区已 hydrate）→ 切回
+      await f.session.selectSession(SID)
+      expect(f.getHistory.mock.calls[1]?.[1]).toEqual({ reason: 'switch-back' })
+      f.dispose()
+    })
+
+    it('refreshHistory：缺省读连接状态机的掉线原因（runtime-restart / reconnect）', async () => {
+      const f = makeFixture()
+      seedPartitionWithEarlierHistory(f)
+      f.getHistory.mockResolvedValue({ messages: [msg('m-w1b', 'pi-w1')], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+
+      noteConnectionUnavailable('runtime-restart')
+      await f.session.refreshHistory(SID)
+      expect(f.getHistory.mock.calls[0]?.[1]).toEqual({ reason: 'runtime-restart' })
+
+      noteConnectionUnavailable('reconnect')
+      await f.session.refreshHistory(SID)
+      expect(f.getHistory.mock.calls[1]?.[1]).toEqual({ reason: 'reconnect' })
+      f.dispose()
+    })
+
+    it('refreshHistory：显式 reason 优先于连接状态机值', async () => {
+      const f = makeFixture()
+      seedPartitionWithEarlierHistory(f)
+      f.getHistory.mockResolvedValue({ messages: [msg('m-w1b', 'pi-w1')], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+      noteConnectionUnavailable('reconnect')
+
+      await f.session.refreshHistory(SID, 'revoke')
+      expect(f.getHistory.mock.calls[0]?.[1]).toEqual({ reason: 'revoke' })
+      f.dispose()
     })
   })
 });
@@ -1828,7 +1880,7 @@ describe("use-session", () => {
       f.chat.getHistory.mockResolvedValue({ messages: msgs, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
       await f.session.retryHistory('s1')
       expect(f.chat.clearHistoryError).toHaveBeenCalledWith('s1')
-      expect(f.chat.getHistory).toHaveBeenCalledWith('s1')
+      expect(f.chat.getHistory).toHaveBeenCalledWith('s1', { reason: 'switch-in' })
       expect(f.chat.reconcileHistory).toHaveBeenCalledWith('s1', msgs, { truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
       expect(f.chat.markHistoryFailed).not.toHaveBeenCalled()
       f.dispose()

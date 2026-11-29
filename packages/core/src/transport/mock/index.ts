@@ -967,7 +967,7 @@ const sessionImpl = {
    * （applyRecord / applySnapshot）不因缺字段走兼容分支。
    * 不抛错——保持与 real domain 签名同构（facade 三元要求），renderer 的 reconcile 路径在 mock 下走空 snapshot + stateSnapshot。
    */
-  async subscribe(_sessionId: string, _fromSeq?: number): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: { blocks: unknown[]; tools: unknown[] } }> {
+  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: { blocks: unknown[]; tools: unknown[] } }> {
     await sleep(TIMING.ack)
     return { snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], epoch: 0, watermark: 0, inflight: { blocks: [], tools: [] } }
   },

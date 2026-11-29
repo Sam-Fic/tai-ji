@@ -27,7 +27,7 @@
  * （createSessionStore/createChatStore/createUseChat 先例），故命名 createUseSession。
  */
 import { computed, onScopeDispose } from 'vue'
-import type { BatchDeleteResult, InflightSnapshot, Message, SessionGroup, SessionSummary } from '@taiji/shared'
+import type { BatchDeleteResult, InflightSnapshot, Message, ResyncReason, SessionGroup, SessionSummary } from '@taiji/shared'
 import { triggerSessionCleanups } from '../../foundation/use-session-scoped-state'
 // [W2 权威拉取与冷读] 状态层契约（读口 liveStateOf + 唯一写口 applyLiveState）。core 侧
 // 拉取对账经此把 session.getState 的 reply 落进状态层——与状态消息（state_changed /
@@ -43,6 +43,9 @@ import { collectImagesFromMessages, persistImagesNewestFirst } from '@taiji/core
 import type { SessionApiPort, PanelOrchestrationPort, SessionEntryPort } from './api-port'
 import type { createSessionStore } from './store'
 import { toErrorMessage } from '../../utils/error-message'
+// [chat-log T-c] 连接掉线原因（refreshHistory 的重同步 reason 缺省值来源）——写点 =
+// transport 的连接状态迁移汇合点，本模块是读点之一（另一个 = resubscribeAll）。
+import { lastUnavailableReason } from '../../coordination/resync-trigger'
 
 /**
  * 导航端口（壳注入 useNavigationStore().push 适配）。
@@ -72,7 +75,7 @@ export interface ChatHydratePort {
    * [chat-log T-a1] 快照元数据可选透传（epoch/watermark/anchorEntryId/inflight/prepend；
    * 旧 runtime reply 缺省 = epoch 0 文件直读快照语义）。
    */
-  getHistory(sessionId: string): Promise<{
+  getHistory(sessionId: string, query?: { reason?: ResyncReason }): Promise<{
     messages: Message[]
     truncated: boolean
     loadedTurns: number
@@ -362,10 +365,13 @@ export function createUseSession(deps: UseSessionDeps) {
    * 已 hydrate 分支语义——旧数据仍在，下次切入/重连重试），不 markHistoryFailed
    * （失败态语义属未 hydrate 通路的 landing 重试出口）。
    */
-  async function refreshHistory(sessionId: string): Promise<void> {
+  async function refreshHistory(sessionId: string, reason?: ResyncReason): Promise<void> {
     if (!chat.isHydrated(sessionId)) return
     try {
-      const reply = await chat.getHistory(sessionId)
+      // [chat-log T-c] reason 缺省读连接状态机记的最近一次掉线原因（本方法的两个生产调用点
+      // 都是 connected 边沿：桌面 registerAuxiliaryRefresh('focused-history') 与 mobile
+      // App.vue connected watch——壳不传参，禁改壳层；runtime 重启与同进程重连由此区分）。
+      const reply = await chat.getHistory(sessionId, { reason: reason ?? lastUnavailableReason() })
       reconcileFromReply(sessionId, reply)
     } catch (e) {
       // 已 hydrate 对账失败不阻断——旧数据仍在，下次切入/重连重试；warn 留排查痕迹
@@ -421,7 +427,10 @@ export function createUseSession(deps: UseSessionDeps) {
    * 失败 warn 不抛——失败态语义属未 hydrate 通路的 landing 重试出口）。
    */
   function startEntryHistoryPull(id: string): Promise<void> {
-    return chat.getHistory(id).then(
+    // [chat-log T-c] 切入链的触发路径标注：分区已 hydrate = 切回（switch-back，本地有投影
+    // 待对账）；未 hydrate = 切入（switch-in，首次回填）。
+    const reason: ResyncReason = chat.isHydrated(id) ? 'switch-back' : 'switch-in'
+    return chat.getHistory(id, { reason }).then(
       (reply) => {
         const wasHydrated = chat.isHydrated(id)
         reconcileFromReply(id, reply)
@@ -510,7 +519,7 @@ export function createUseSession(deps: UseSessionDeps) {
   async function retryHistory(sessionId: string): Promise<void> {
     chat.clearHistoryError(sessionId)
     try {
-      const reply = await chat.getHistory(sessionId)
+      const reply = await chat.getHistory(sessionId, { reason: 'switch-in' })
       // [u4d] 窗口状态随 reconcile 写入 + 图片落盘编排（同 runEntryChain 收敛）
       reconcileFromReply(sessionId, reply)
     } catch {

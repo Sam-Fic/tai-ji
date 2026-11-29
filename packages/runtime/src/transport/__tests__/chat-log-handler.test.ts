@@ -157,6 +157,60 @@ describe('session.history 从日志切', () => {
   })
 })
 
+describe('重同步诊断记录的 reason 字段（chat-log T-c）', () => {
+  /** 抓 console.info 的结构化事实（transport 出口 = console.info，logger tee 落盘）。 */
+  function captureResyncFacts(): { lines: Array<Record<string, unknown>>; restore: () => void } {
+    const lines: Array<Record<string, unknown>> = []
+    const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      const first = args[0]
+      if (typeof first === 'string' && first.startsWith('[chat-log] resync')) {
+        lines.push((args[1] ?? {}) as Record<string, unknown>)
+      }
+    })
+    return { lines, restore: () => spy.mockRestore() }
+  }
+
+  it('session.history：请求体 reason 原样进诊断日志', async () => {
+    const h = makeHarness()
+    const cap = captureResyncFacts()
+    try {
+      await h.handler.handleSessionMessage(msg('session.history', { sessionId: SID, reason: 'switch-back' }), WS)
+    } finally {
+      cap.restore()
+    }
+    expect(cap.lines).toHaveLength(1)
+    expect(cap.lines[0]).toMatchObject({ reason: 'switch-back', sid: SID, epoch: 1, watermark: 2 })
+  })
+
+  it('session.history：reason 缺省 = unspecified；词表外值归一 unspecified（不拒帧）', async () => {
+    const h = makeHarness({ seeded: false })
+    const cap = captureResyncFacts()
+    try {
+      await h.handler.handleSessionMessage(msg('session.history', { sessionId: SID }), WS)
+      await h.handler.handleSessionMessage(msg('session.history', { sessionId: SID, reason: 'not-a-reason' }), WS)
+    } finally {
+      cap.restore()
+    }
+    expect(cap.lines.map((l) => l['reason'])).toEqual(['unspecified', 'unspecified'])
+    // 归一不影响 reply：文件直读快照仍正常回
+    expect(h.replyOf('session.history')!['epoch']).toBe(0)
+    expect(h.errors).toEqual([])
+  })
+
+  it('session.subscribe：请求体 reason 原样进诊断日志', async () => {
+    const h = makeHarness()
+    const client = h.attachSubscriber()
+    const cap = captureResyncFacts()
+    try {
+      await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID, fromSeq: 2, reason: 'runtime-restart' }), client as never)
+    } finally {
+      cap.restore()
+    }
+    expect(cap.lines).toHaveLength(1)
+    expect(cap.lines[0]).toMatchObject({ reason: 'runtime-restart', sid: SID })
+  })
+})
+
 describe('session.subscribe 记录回放', () => {
   it('reply 增 records / epoch / watermark / inflight；records 只含 seq > fromSeq', async () => {
     const h = makeHarness()

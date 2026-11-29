@@ -531,7 +531,7 @@ async function handleRevokeMessage(
   // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
   // [chat-log T-a1] 快照元数据随 reply 透传（无任一字段时不传 meta，旧 reply 调用形态不变）。
   try {
-    const history = await deps.chatApi.getHistory(sid)
+    const history = await deps.chatApi.getHistory(sid, { reason: 'revoke' })
     const meta = {
       ...(history.epoch !== undefined && { epoch: history.epoch }),
       ...(history.watermark !== undefined && { watermark: history.watermark }),
@@ -1498,7 +1498,7 @@ export function createUseChat(deps: UseChatDeps) {
         console.warn(`[useChat] loadMoreHistory skipped for session ${sessionId}: empty partition (no cursor anchor)`)
         return false
       }
-      const reply = await deps.chatApi.getHistory(sessionId, { cursor })
+      const reply = await deps.chatApi.getHistory(sessionId, { cursor, reason: 'load-more' })
       // 空页（翻页到头）短路：分区不变，仅窗口状态收敛（下方统一写）
       if (reply.messages.length > 0) {
         chat.prependHistory(sessionId, reply.messages)

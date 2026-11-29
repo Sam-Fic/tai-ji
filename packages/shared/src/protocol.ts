@@ -1141,7 +1141,9 @@ export interface ClientMessageMap {
   // - cursor 指向的消息已不存在（被清理 / 超出预算扫描域）→ 返回空页 + truncated=false
   //   （翻页到头语义，不报错）。
   // limitTurns/maxBytes 缺省回落 HISTORY_BUDGET.RECENT_TURNS / HISTORY_BUDGET.MAX_BYTES。
-  'session.history': { sessionId: string; cursor?: string; limitTurns?: number; maxBytes?: number }
+  // [chat-log T-c] reason：重同步触发路径（可选，缺省 'unspecified'）——runtime 写进
+  // 「重同步诊断记录」日志（api.md「配置」节），core 消费方不读 reply 侧变化。
+  'session.history': { sessionId: string; cursor?: string; limitTurns?: number; maxBytes?: number; reason?: ResyncReason }
   'session.getCommands': { sessionId: string }
   'session.getContext': { sessionId: string }
   // session.getMessageCount（悬停详情卡消息计数，通道 2）：reply 同名 { sessionId, count }。
@@ -1257,7 +1259,8 @@ export interface ClientMessageMap {
   // fromSeq 可选：重连场景带 lastSeenSeq，bus 返回 seq > fromSeq 的增量
   // （若 ring 内已淘汰 fromSeq 之前的消息则返回全量 snapshot + reply 标记 gap=true）。
   // reply 'session.subscribe' { snapshot: ServerMessage[]; lastSeq: number; gap?: boolean }。
-  'session.subscribe': { sessionId: string; fromSeq?: number }
+  // [chat-log T-c] reason：同 session.history（重连 / runtime 重启 / seq 回拉的路径标注）。
+  'session.subscribe': { sessionId: string; fromSeq?: number; reason?: ResyncReason }
   // session.unsubscribe（runtime-message-bus wave:runtime-wiring 补登记，对应 IF7 契约）：
   // renderer 切走 session 时调用（可选），触发 bus.unsubscribe 减少不活跃 session 的 live push 开销。
   // 不调也安全——ws 断开时 ConnectionManager.onClose → bus.unsubscribeAll 兜底。
@@ -2735,6 +2738,33 @@ export interface InflightTool {
 export interface InflightSnapshot {
   blocks: InflightBlock[]
   tools: InflightTool[]
+}
+
+/**
+ * 重同步触发路径（chat-log T-c；请求体可选字段，runtime 写进「重同步诊断记录」日志）。
+ *
+ * 存在的理由：诊断日志原先只有 callsite（session.history / session.subscribe），同一 callsite
+ * 覆盖多条触发路径（切回 / 切入 / 重连 / runtime 重启 / 翻页 / 撤回后刷新），下一次重复事故的
+ * 归因仍需人猜触发器。请求方在最靠近事实的点标注路径，runtime 原样落日志（值域外归一
+ * 'unspecified'，不猜、不拒）。
+ *
+ * 值域是闭集：core 侧调用点各传一个成员，runtime 侧 isResyncReason 判非成员即归一。
+ * 'unspecified' = 调用点未标注（存量调用方 / 无触发路径信息的内部回拉）。
+ */
+export const RESYNC_REASONS = [
+  'switch-back',
+  'switch-in',
+  'reconnect',
+  'runtime-restart',
+  'load-more',
+  'revoke',
+  'unspecified',
+] as const
+export type ResyncReason = (typeof RESYNC_REASONS)[number]
+
+/** 值域判别（runtime 侧归一入口；词表外值按 'unspecified' 处理，不透传不拒帧）。 */
+export function isResyncReason(value: unknown): value is ResyncReason {
+  return typeof value === 'string' && (RESYNC_REASONS as readonly string[]).includes(value)
 }
 /** delta_batch 内的单块增量（偏移门控：block.len === from 才追加，否则丢弃等权威体）。 */
 export interface Delta {

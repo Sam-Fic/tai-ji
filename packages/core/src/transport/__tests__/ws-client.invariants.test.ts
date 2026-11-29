@@ -320,7 +320,7 @@ describe('ws-client 不变量 ④ seq 回放', () => {
 
     // 预置 subscribed state：经真实 subscribeSession（spy reply lastSeq=10 → state={10, true}）
     await subscribeSession('s1')
-    expect(subscribeSpy).toHaveBeenCalledWith('s1', undefined)
+    expect(subscribeSpy).toHaveBeenCalledWith('s1', undefined, undefined)
 
     // fake WS push seq=13 的 session 通道消息：s1 已 subscribed（lastSeenSeq=10），
     // 13 > 10+1 → gap，reconcileFromSeq = lastSeenSeq = 10（排他下界，覆盖缺失段 {11,12}；
@@ -333,7 +333,7 @@ describe('ws-client 不变量 ④ seq 回放', () => {
     await Promise.resolve()
 
     expect(subscribeSpy).toHaveBeenCalledTimes(2)
-    expect(subscribeSpy).toHaveBeenLastCalledWith('s1', 10)
+    expect(subscribeSpy).toHaveBeenLastCalledWith('s1', 10, undefined) // reason 缺省 = seq 回拉无触发路径
   })
 
   // [漂移修正] 原稿描述「reconcile 响应后服务端发 seqReset → reload 会话历史（重载前静默
