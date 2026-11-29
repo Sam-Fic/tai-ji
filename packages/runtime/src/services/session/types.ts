@@ -329,6 +329,13 @@ export type PiTranslatedEvent =
    * 前端按 contentIndex 有序插入 contentBlocks（§11 检查点 3：两条填充路径统一顺序语义）。
    */
   | { kind: 'tool-call-index'; toolCallId: string; contentIndex: number }
+  /**
+   * 内容块闭合（chat-log T-b1，api.md「协议帧」表 message.block_end）：pi `text_end` /
+   * `thinking_end` 时点。adapter 只带块类型与 contentIndex（pi thinking_end 事件不带
+   * contentIndex——wire payload 仅 { sessionId }），全量体由 interpreter 从本 turn 的 delta
+   * 累积缓存取出后合成 block_end 记录帧（W 定义里的权威全量体之一）。
+   */
+  | { kind: 'block-end'; blockType: 'text' | 'thinking'; contentIndex: number | undefined }
   /** 工具调用结束 —— interpreter 跑 onAfterToolResult hook（改写 output）+ 触发 file_changes diff。 */
   | {
       kind: 'tool-call-end'

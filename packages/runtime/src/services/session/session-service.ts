@@ -51,6 +51,9 @@ import { SessionModelControl } from './session-model-control.js'
 import { isModelInRegistry, providerHasCredential } from './session-model-guards.js'
 import { SessionHistoryReader } from './history-reader.js'
 import type { HistoryFileReadResult, HistoryWindowResult } from '../session-history.js'
+// chat-log 会话日志绑定（T-b1）：service 生命周期 + 端口暴露 + 种子/销毁转发的协作者。
+import { SessionChatLogBinding, type ChatLogBindingDeps } from './chat-log-binding.js'
+import type { SessionChatLogPort } from '../ports/session-chat-log.js'
 import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, resolveLaunchPresetOptions } from './launch-params.js'
 // 行为保持抽取的实现体外移（max-lines 门禁）：summary 派生视图 / projection bus 视图构建，
 // Facade 保留一行委托，语义注释见各新模块。
@@ -249,6 +252,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 汇聚触发，同步销毁该 session 绑定的 PTY。
    */
   private onSessionDelete: ((sessionId: string) => void) | null = null
+  /** chat-log 会话日志绑定（T-b1，setChatLog 晚绑定注入；未注入 = 全部能力按「无日志」降级）。 */
+  private readonly chatLogBinding = new SessionChatLogBinding()
+
+  /** chat-log 端口（transport handler 经 ctx.sessionService.chatLog 消费；未注入 = 文件直读降级）。 */
+  get chatLog(): SessionChatLogPort | undefined { return this.chatLogBinding.port }
   /**
    * S3-W2：session 创建回调（PluginService 注入——session 事件注册表定向投递）。
    * 全部创建入口（lifecycle create/restoreSession/forkSession）经
@@ -641,6 +649,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       disposeProjection: (sessionId) => this.projection.onSessionDisposed(sessionId),
       disposeRecords: (sessionId) => this.records.onSessionDisposed(sessionId),
       clearMessageBusSession: (sessionId) => this.messageBus?.clearSession(sessionId),
+      disposeSessionLog: (sessionId) => this.chatLogBinding.dispose(sessionId),
     })
 
   }
@@ -815,6 +824,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.onSessionDelete = handler
   }
 
+  /** 注入 chat-log 绑定（T-b1）：扫描 port 绑本 Facade 的 historyReader（同窗读链），seq port 绑 message-bus。 */
+  setChatLog(deps: Omit<ChatLogBindingDeps, 'scanner'>): void {
+    this.chatLogBinding.bind({ ...deps, scanner: { readSeedEntries: (sid, q) => this.historyReader.readSeedEntries(sid, q) } })
+  }
+
   /** S3-W2：注入 session 创建回调（PluginService 绑 session 事件注册表投递）。 */
   setOnSessionCreated(handler: (summary: SessionSummary) => void): void {
     this.onSessionCreated = handler
@@ -987,6 +1001,10 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     if (!summary) {
       throw new Error(`Session ${sessionId} restored but summary unavailable`)
     }
+    // chat-log 冷启动种子（T-b1，api.md 挂点「冷启动种子」）：激活 / reattach 路径的成功尾部
+    // ——全部恢复入口经本 facade 收敛，种子时点单点。fire-and-forget：失败只让该 session 的
+    // history 继续文件直读（epoch 0），下次激活重新种子收敛（显式降级，ADR-0190 无时间性重试）。
+    void this.chatLogBinding.seed(sessionId)
     return summary
   }
 
@@ -1224,7 +1242,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * [u6] query 透传游标翻页参数（cursor/limitTurns/maxBytes，crash-resilience §3.3 D4 中期）。
    * [u6] getFullHistory 全量通路已退役（「加载更早」改走本方法的游标翻页，游标翻页完全替代）。
    */
-  async getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number }): Promise<HistoryWindowResult> { return this.historyReader.getHistory(sessionId, query) }
+  async getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number }): Promise<HistoryWindowResult> {
+    // chat-log 兜底懒种子（T-b1）：create / fork 等不经 restoreSession 的激活形态，日志在首次
+    // history 时种子化（await——本次请求即切日志，避免「已激活却回 epoch 0」的半态窗口）。
+    if (this.lifecycle.get(sessionId) !== undefined) await this.chatLogBinding.seed(sessionId)
+    return this.historyReader.getHistory(sessionId, query)
+  }
 
   /**
    * 真删除专属挂点（turn-boundary-index D5）：转发 historyReader.onSessionDeleted 到

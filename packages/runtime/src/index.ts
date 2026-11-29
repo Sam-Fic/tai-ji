@@ -10,6 +10,8 @@ import { readRemoteAccessToken } from './infra/remote-access.js'
 // 防护（E4）在 infra/mobile-static.ts。
 import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobile-static.js'
 import { SessionService } from './services/session/session-service.js'
+// chat-log T-b1：per-session 会话日志注册表（record 帧记录化 + 种子 + 快照切源的共享实例）。
+import { SessionLogRegistry } from './services/session-log/session-log.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
 import { BtwService } from './services/session/btw-service.js'
@@ -468,8 +470,13 @@ async function main(): Promise<void> {
     sessionService.getSession(sessionId)?.sessionFilePath ?? sessionService.findScannedSession(sessionId)?.filePath
   // 首参缺省 = DEFAULT_RING_CAPACITY（1000）。D1（u8）：resolver 见上方 const（两通路共用）；
   // resolver 抛错被 resolvePathSafe 吞掉退化为「（见 runtime 日志）」占位，不打断消息流转。
+  //
+  // chat-log T-b1（docs/chat-log/api.md「存储」节）：per-session 会话日志注册表在 bus 之前
+  // 构造、经第五参注入——record 类帧的 publish 同步段记录化与 hint/transient 的在飞观测都
+  // 经此落点；同一实例随后经 sessionService.setChatLog 交给种子编排（两方共享一份 Map）。
+  const sessionLogRegistry = new SessionLogRegistry()
   const messageBus = new MessageBus(undefined, { ...DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
-    resolveSessionFilePath })
+    resolveSessionFilePath }, undefined, sessionLogRegistry)
   server.setMessageBus(messageBus)
 
   // ── Phase 1: create all service instances (no cross-service deps at construction time) ──
@@ -1072,8 +1079,7 @@ async function main(): Promise<void> {
     } satisfies ITurnIndexScanner,
   )
 
-  // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。
-  // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
+  // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。  // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
   // subscribeSettled 经上方 agentSettledListeners 多播（interpreter onAgentSettled 注入点的
   // 分发路径）；onSettledMessage = notify-once D2 受理回执锚（delivered → markInjected /
   // rejected → 投递失败路径 disarm，claimLedger 消费）；port.send 的 ensureActive →
@@ -1112,6 +1118,10 @@ async function main(): Promise<void> {
   // 编排 getter）——原 getActiveDeliveryRegistry 进程内活动槽已删除，装配经本调用显式流转
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
   sessionService.setDeliveryRegistry(sessionDelivery)
+  // chat-log T-b1：会话日志门面装配（registry 与上方 messageBus 同一实例；seq port 绑 bus
+  // 的 reserveSeq / currentSeq——种子段与 live 帧共用同一 seqCounter 空间，不另起计数器）。
+  // 扫描 port 在 Facade 内绑 historyReader.readSeedEntries（同窗读链）。
+  sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus })
 
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
   // 与 sessionService.compact 实例装饰不并入：dev 线 [C2 /compact 后台化]（155e7cde9）已删除

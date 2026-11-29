@@ -12,6 +12,9 @@ import { MESSAGE_BLOCKED_CODE } from '@taiji/shared'
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import type { ISessionService } from '../interfaces.js'
+// chat-log 会话日志端口（T-b1）：transport 只经类型消费（实例由 SessionService 门面持有，
+// 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由，不 value import services 实现」。
+import type { SessionChatLogPort } from '../services/ports/session-chat-log.js'
 import type { HandoffService } from '../services/handoff-service.js'
 import type { ImportService } from '../services/session/import-service.js'
 // zcode 会话库白名单（MF-3-1 wire 帧加固）：值 import——校验在 transport 边界执行，
@@ -124,6 +127,13 @@ export interface SessionHandlerContext extends MessageHandlerContext {
      * 测试最小 mock 中，case 内判空走 session_list_unsupported 防御分支）。
      */
     listSessions?(query: { surface?: SessionSurface; mainSessionId?: string }): SessionGroup[]
+    /**
+     * chat-log 会话日志端口（T-b1，docs/chat-log/api.md）：快照切源 / 记录回放 /
+     * session.logDump 导出的转发侧。可选成员形态对齐 listSessions 先例——缺省仅出现在
+     * 测试最小 mock 中，此时全部 chat-log 字段按「无日志」降级（history epoch 0 文件
+     * 直读、subscribe records 空、logDump 空记录）。
+     */
+    readonly chatLog?: SessionChatLogPort
   }
   /** fast-handoff 编排层（session.handoff 路由用）。可选：未注入时该 case 报 unsupported。 */
   handoffService?: HandoffService
@@ -137,6 +147,13 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * 可选：未注入时 subscribe/unsubscribe case 报 unsupported（组合根保证注入）。
    */
   messageBus?: IMessageBus
+  /**
+   * chat-log 会话日志端口（T-b1，docs/chat-log/api.md）：快照切源 / 记录回放 / logDump
+   * 导出的消费侧。可选成员（与 backgroundTasks / getPlanState 同族）——组合根保证注入，
+   * 缺省仅出现在测试最小 mock 中，此时全部 chat-log 字段按「无日志」降级
+   * （history epoch 0 文件直读、subscribe records 空）。
+   */
+  chatLog?: SessionChatLogPort
   /**
    * 生成指标服务（composer-gen-stats u3）：session.getGenStats 恢复路径 RPC 用。
    * 可选：未注入时该 case 报 unsupported（组合根保证注入）。
@@ -173,6 +190,34 @@ export interface SessionHandlerContext extends MessageHandlerContext {
  */
 type SessionCaseRoutes = {
   [K in ClientMessageType]?: (msg: Extract<ClientMessage, { type: K }>, ws: WsType) => Promise<void>
+}
+
+/**
+ * 重同步诊断记录（chat-log T-b1，api.md「配置」节「重同步诊断记录」行：恒开、无开关）。
+ *
+ * 每个重同步入口（session.history / session.subscribe 回复）一条 info 级结构化日志：
+ * callsite + sid + epoch / watermark / anchorEntryId + 记录数 / 消息数 / 在飞计数 / gap。
+ * 不记正文与图片（同一行内恒无 message 体）。
+ *
+ * 出口 = console.info：infra/logger 的 console monkey-patch 把它 tee 到同一份落盘日志
+ * （同文件 / 同级别 / 同轮转），transport 层因此不 value import infra（runtime-layering §2）。
+ */
+function logChatLogResync(
+  callsite: 'session.history' | 'session.subscribe',
+  facts: {
+    sid: string
+    epoch: number
+    watermark: number
+    anchorEntryId: string | null
+    inflightBlocks: number
+    inflightTools: number
+    messages?: number
+    records?: number
+    gap?: boolean
+    prepend?: boolean
+  },
+): void {
+  console.info(`[chat-log] resync ${callsite}`, facts)
 }
 
 export class SessionMessageHandler {
@@ -216,6 +261,8 @@ export class SessionMessageHandler {
     'config.sessions': (msg, ws) => this.handleConfigSessions(msg, ws),
     'session.switch': (msg, ws) => this.handleSessionSwitch(msg, ws),
     'session.history': (msg, ws) => this.handleSessionHistory(msg, ws),
+    // chat-log T-b1 验收 / 诊断 RPC：只读导出会话日志有序段（reply 同名）。
+    'session.logDump': (msg, ws) => this.handleSessionLogDump(msg, ws),
     'session.getSubagents': (msg, ws) => this.handleSessionGetSubagents(msg, ws),
     'session.getPlanState': (msg, ws) => this.handleSessionGetPlanState(msg, ws),
     'session.abortPlan': (msg, ws) => this.handleSessionAbortPlan(msg, ws),
@@ -235,6 +282,8 @@ export class SessionMessageHandler {
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
     'session.writeSegments': (msg, ws) => this.handleSessionWriteSegments(msg, ws),
     'session.subscribe': (msg, ws) => this.handleSessionSubscribe(msg, ws),
+    // chat-log T-b1：消费方回水位（无 reply；出站合并消费归 perf-batch 枝）。
+    'client.ack': (msg) => this.handleClientAck(msg),
     'session.unsubscribe': (msg, ws) => this.handleSessionUnsubscribe(msg, ws),
     'session.getTraceEntries': (msg, ws) => this.handleSessionGetTraceEntries(msg, ws),
     'session.fetchCurrentSystemPrompt': (msg, ws) => this.handleSessionFetchCurrentSystemPrompt(msg, ws),
@@ -766,13 +815,59 @@ export class SessionMessageHandler {
     // cursor 未命中 → 空页 + truncated=false（翻页到头，不报错）。
     // [u6] legacy historyTruncated 字段退役（偏差表 D7 关闭：与 truncated 同值并存的双轨收敛）。
     const { sessionId, cursor, limitTurns, maxBytes } = msg.payload
+    // ── chat-log T-b1（api.md 挂点「快照切 W」）：已种子化 session 的快照只从日志切
+    // （W 捕获与 fold 在 chatLog.snapshot() 的同一同步段内完成——P13，本分支自切源到
+    // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
+    // 未种子化（未激活 / 种子失败 / create·fork 尚未首次 history）= epoch 0 文件直读。
+    if (cursor === undefined) {
+      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId)
+      if (cut !== undefined) {
+        // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
+        // 消息数与在飞计数。
+        logChatLogResync('session.history', {
+          sid: sessionId,
+          epoch: cut.epoch,
+          watermark: cut.watermark,
+          anchorEntryId: cut.anchorEntryId,
+          messages: cut.messages.length,
+          inflightBlocks: cut.inflight.blocks.length,
+          inflightTools: cut.inflight.tools.length,
+        })
+        return this.ctx.reply(ws, msg.id, 'session.history', {
+          sessionId,
+          messages: cut.messages,
+          truncated: cut.truncated,
+          loadedTurns: cut.loadedTurns,
+          totalTurnsEstimate: cut.totalTurnsEstimate,
+          epoch: cut.epoch,
+          watermark: cut.watermark,
+          anchorEntryId: cut.anchorEntryId,
+          inflight: cut.inflight,
+        })
+      }
+    }
     const { messages, truncated, loadedTurns, totalTurnsEstimate } = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
+    logChatLogResync('session.history', {
+      sid: sessionId,
+      epoch: 0,
+      watermark: 0,
+      anchorEntryId: null,
+      messages: messages.length,
+      inflightBlocks: 0,
+      inflightTools: 0,
+      ...(cursor !== undefined ? { prepend: true } : {}),
+    })
     return this.ctx.reply(ws, msg.id, 'session.history', {
       sessionId,
       messages,
       truncated,
       loadedTurns,
       totalTurnsEstimate,
+      // 文件直读快照（未激活 session / 前缀翻页段）：无日志、无水位语义。
+      epoch: 0,
+      anchorEntryId: null,
+      inflight: { blocks: [], tools: [] },
+      ...(cursor !== undefined ? { prepend: true } : {}),
     })
   }
 
@@ -1010,11 +1105,62 @@ export class SessionMessageHandler {
         snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
       }
     }
+    // ── chat-log T-b1（api.md「命令」节 session.subscribe 行）：records = 日志中
+    // seq > fromSeq 的记录帧，替代 ring 作为 chat 事实记录的回放源。与 bus.subscribe 同在
+    // 一个同步段内完成（P13——注册与切取之间不可能插入事件循环轮次；本方法体自此至
+    // reply 全程无 await）。
+    // 日志侧 gap 判据 = fromSeq < anchorSeq（缺段早于日志锚：种子窗之前的记录已不在驻留
+    // 段，只能整张快照替换）。gap=true 时 records 为空（api.md 契约）。
+    const chatLog = this.ctx.sessionService.chatLog
+    const cut = chatLog?.snapshot(sessionId)
+    if (cut !== undefined && fromSeq !== undefined && fromSeq < cut.anchorSeq) {
+      gap = true
+    }
+    const records = gap ? [] : (chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? [])
+    logChatLogResync('session.subscribe', {
+      sid: sessionId,
+      epoch: cut?.epoch ?? 0,
+      watermark: cut?.watermark ?? 0,
+      anchorEntryId: cut?.anchorEntryId ?? null,
+      records: records.length,
+      inflightBlocks: cut?.inflight.blocks.length ?? 0,
+      inflightTools: cut?.inflight.tools.length ?? 0,
+      ...(gap ? { gap: true } : {}),
+    })
     return this.ctx.reply(ws, msg.id, 'session.subscribe', {
       snapshot,
       stateSnapshot: result.stateSnapshot,
       lastSeq: result.lastSeq,
       gap,
+      records,
+      epoch: cut?.epoch ?? 0,
+      watermark: cut?.watermark ?? 0,
+      inflight: cut?.inflight ?? { blocks: [], tools: [] },
+    })
+  }
+
+  /**
+   * session.logDump（chat-log T-b1，api.md「命令」节）：只读导出日志有序段全部记录
+   * （含 seq / epoch / kind / key），供 export(log) ≡ 文件重放对照与 bind 核对。
+   * 未种子化 session = epoch 0 空记录（现状语义，不报错）。
+   */
+  private async handleSessionLogDump(msg: Extract<ClientMessage, { type: 'session.logDump' }>, ws: WsType): Promise<void> {
+    const { sessionId } = msg.payload
+    const dump = this.ctx.sessionService.chatLog?.dump(sessionId)
+      ?? { sessionId, epoch: 0, watermark: 0, anchorEntryId: null, anchorSeq: 0, records: [] }
+    return this.ctx.reply(ws, msg.id, 'session.logDump', dump)
+  }
+
+  /**
+   * client.ack（chat-log T-b1，api.md「命令」节）：消费方回水位（无 reply）。本段只登记
+   * 路由并记 debug 日志——出站层据此合并同块 delta 的消费归 perf-batch 枝。
+   */
+  private async handleClientAck(msg: Extract<ClientMessage, { type: 'client.ack' }>): Promise<void> {
+    // console.debug 经 infra/logger 的 console monkey-patch tee 落盘（与显式 logger 同文件 /
+    // 同级别 / 同轮转；transport 层不 value import infra，console 即其横切入口）。
+    console.debug('[chat-log] client.ack', {
+      sid: msg.payload.sessionId,
+      watermark: msg.payload.watermark,
     })
   }
 

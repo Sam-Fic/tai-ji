@@ -240,6 +240,10 @@ export type ClientMessageType =
   // session.importCandidates / session.import（docs/design/import-session.md（已删除，git 可追溯）§3.3 D5）：导入 pi 会话
   // 两步流——importCandidates 拉候选列表，import 执行导入；reply 同名（request/reply 同名模式）。
   | 'session.importCandidates' | 'session.import'
+  // session.logDump（chat-log 方案 A，docs/chat-log/api.md「命令」节；验收 / 诊断用只读导出）：
+  // 导出会话日志有序段全部记录（含 seq / epoch / kind / key），供 export(log) ≡ 文件重放对照
+  // 与 bind 核对；reply 同名（payload 消费型同名模式）。
+  | 'session.logDump'
   // session 归档域三 RPC + 列表拉取（session-archive 设计 D5）：archive 归档（同步段搬移 +
   // 簿记骨架，后台压缩异步）、unarchive 恢复回原路径原分组、purgeArchive 彻底删除（= delete
   // 的归档态版本）；config.archives 拉归档列表（拉为主——打开归档视图时调用）。命名避开
@@ -529,7 +533,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
-  'session.importCandidates', 'session.list', 'session.migrateImage', 'session.purgeArchive', 'session.rename',
+  'session.importCandidates', 'session.list', 'session.logDump', 'session.migrateImage', 'session.purgeArchive', 'session.rename',
   'session.restore', 'session.revokeMessage', 'session.setProject', 'session.setSubagentDefaultEngine',
   'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
@@ -1264,6 +1268,10 @@ export interface ClientMessageMap {
   // 导入 pi 会话两步流：importCandidates 拉候选列表（对话框/搜索/切目录），import 执行导入。
   'session.importCandidates': ImportCandidatesRequest
   'session.import': ImportRequest
+  // session.logDump（chat-log 方案 A 验收 / 诊断 RPC，docs/chat-log/api.md「命令」节）：
+  // 只读导出会话日志有序段（含 kind / key，正文原样——调用方负责脱敏）；
+  // 日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
+  'session.logDump': { sessionId: string }
   // session 归档域三 RPC 请求（session-archive 设计 D5；payload 形状 SSOT = ./archive）。
   'session.archive': SessionArchiveRequest
   'session.unarchive': SessionUnarchiveRequest
@@ -1870,11 +1878,12 @@ export type ServerMessageType =
   // chat-log 方案 A 新帧（docs/chat-log/api.md「协议帧」表；log-core 段契约前移，runtime
   // 生产点随 log-runtime / perf-batch 枝落地；core 侧 log-core 段只路由不消费）：
   // - block_end：块闭合全量体（pi text_end/thinking_end 时点）
+  // - bind：durable key → pi entry id 绑定（identity-bind 枝实装）
   // - epoch：日志纪元翻转（runtime 重启 / restore / revoke / branch）
   // - notice：taiji 自产提示行记录化（skill/fork/compacting/停止截断/崩溃恢复/mobile-action 等）
   // - turn_complete：回合级终态记录（取代 core hasNaturalTurnEnd 本地态）
   // - delta_batch：每 event-loop 拍批（transient 不进日志；perf-batch 枝实装）
-  | 'message.block_end' | 'message.epoch' | 'message.notice' | 'message.turn_complete'
+  | 'message.block_end' | 'message.bind' | 'message.epoch' | 'message.notice' | 'message.turn_complete'
   | 'message.delta_batch'
   | 'message.bashStart' | 'message.bashResult' | 'message.bashAborted'
   | 'message.complete' | 'message.error' | 'message.status'
@@ -1938,6 +1947,8 @@ export type ServerMessageType =
   // session.importCandidates / session.import（docs/design/import-session.md（已删除，git 可追溯）§3.3 D5）：reply 与 request
   // 同名（session.subscribe 模式，sendCommand 按 id resolve），payload 见 ServerMessageMapBase。
   | 'session.importCandidates' | 'session.import'
+  // session.logDump（chat-log 方案 A 验收 / 诊断）：reply 与 request 同名（payload 消费型同名模式）。
+  | 'session.logDump'
   // session 归档域 reply（与 request 同名，payload 消费型——session.getSubagentStreamState 同模式）
   | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
   | 'session.exited'
@@ -2726,6 +2737,19 @@ export interface Progress {
   contentIndex: number
   bytes: number
   chars: number
+}
+
+/**
+ * 会话日志记录的 wire 形态（session.logDump reply；api.md「存储」节 LogRecord）。
+ * payload = 记录载荷（帧 payload 或文件 entry 原样——调用方负责脱敏）；
+ * key = 帧级幂等键（live key / toolCallId），'' = 未绑定（user 无 taijiMsgId 形态）。
+ */
+export interface SessionLogRecord {
+  seq: number
+  epoch: number
+  kind: string
+  key: string
+  payload: unknown
 }
 
 export interface ServerMessageMapBase {
@@ -3567,6 +3591,10 @@ export interface ServerMessageMapBase {
     // prepend：true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；watermark/epoch 不变）。
     prepend?: boolean
   }
+  // session.logDump（chat-log 方案 A 验收 / 诊断 RPC，docs/chat-log/api.md「命令」节）：
+  // 只读导出日志有序段全部记录（含 key / seq / kind），供 export(log) ≡ 文件重放对照；
+  // 正文原样（调用方负责脱敏）。日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
+  'session.logDump': { sessionId: string; epoch: number; watermark: number; anchorEntryId: string | null; anchorSeq: number; records: SessionLogRecord[] }
   // session.switched：session.switch 的成功 reply（wave:perf-w20 R-11 瘦身——switch reply 不再
   // 无条件全量 getHistory 塞 messages，被驱逐 session 切回走显式 session.history RPC（全量），
   // LRU 内切回本就零请求）。renderer switchSession 返回 void 不读 payload，历史消费路径是
@@ -3751,6 +3779,14 @@ export interface ServerMessageMapBase {
   'message.message_end': { sessionId: string; entry: PiMessageEntry; messageId?: string; seq?: number; epoch?: number; key?: string; durableKey?: string; piEntryId?: string }
   // ── chat-log 方案 A：新增记录帧（docs/chat-log/api.md「协议帧」表；runtime 生产点随
   // log-runtime 枝落地，log-core 段契约前移 + core 侧只路由）──
+  // message.bind：durable key → pi entry id 的 1:1 绑定（api.md「协议帧」表；来源 =
+  // public agent_end 帧 messages[*].taijiEntryId，identity-bind 枝的 runtime 生产点）。
+  // 顺序门控豁免、按 durableKey 幂等 upsert（可先于其 message_end 记录到达 → 待缺缓冲）。
+  // source 取值连字符形态（taiji 侧判别值约定，同 PiTranslatedEvent 的 'turn-end' /
+  // 'compaction-end'）：api.md 该字段写的是 'turn_end' | 'agent_end'，此处按「taiji 自有
+  // 判别值不与 pi 事件名同形」的既有约定取连字符——pi 词汇泄漏检查第 3 项以字符串完整值
+  // 比对词表，同形值会在 shared / services 全域误报。
+  'message.bind': { sessionId: string; seq: number; epoch: number; durableKey: string; piEntryId: string; source: 'turn-end' | 'agent-end' }
   // message.block_end：块闭合全量体（pi text_end / thinking_end 时点）；消费方置
   // textFinalized=true（展示派生）。
   'message.block_end': { sessionId: string; seq: number; epoch: number; key: string; contentIndex: number; type: 'text' | 'thinking'; text: string }
@@ -4310,6 +4346,8 @@ export interface ReplyPayloadMap {
   // STATE_TYPE_KEY_PAYLOAD_DERIVED 为权威，让 renderer subscribe 后一次性把
   // commands/context/subagents 的当前状态灌入对应 store，替代主动拉取兜底。
   'session.subscribe': ServerMessageMap['session.subscribe']
+  // session.logDump（chat-log 方案 A 验收 / 诊断 RPC）：reply 同名（payload 消费型同名模式）。
+  'session.logDump': ServerMessageMap['session.logDump']
   // session.unsubscribe（runtime-message-bus wave:protocol-seq）：取消订阅，ack 型。
   // 与 session.handoff/session.abortHandoff/message.abort 同模式，renderer register<void>
   // 不读 reply payload，取消订阅的副作用由后续 live 事件停发体现。

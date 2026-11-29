@@ -1,0 +1,50 @@
+/**
+ * chat-log 端口（services 定义、infra 无关；transport 经 SessionService 门面消费）。
+ *
+ * 存在理由：transport 层不许 value import services 实现（runtime-layering §2「transport =
+ * 纯路由」），会话日志的切源 / 回放 / 导出能力以窄端口形态经 SessionService 门面暴露，
+ * 与 backgroundTasks / getPlanState 等同族可选成员一致。
+ */
+import type { InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
+
+/** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */
+export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+  epoch: number
+  /** W = 最后一条权威全量体记录的 seq */
+  watermark: number
+  anchorEntryId: string | null
+  anchorSeq: number
+  /** 种子窗翻页语义（reply 的 truncated / loadedTurns / totalTurnsEstimate） */
+  truncated: boolean
+  loadedTurns: number
+  totalTurnsEstimate: number
+  /** fold(records[anchor..W]) ⊕ inflight 物化后的消息页 */
+  messages: Message[]
+  inflight: InflightSnapshot
+}
+
+/** session.logDump reply 的日志侧字段（records = 驻留记录原样，含 key / seq / kind）。 */
+export interface ChatLogDumpView { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+  sessionId: string
+  epoch: number
+  watermark: number
+  anchorEntryId: string | null
+  anchorSeq: number
+  records: SessionLogRecord[]
+}
+
+export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+  /**
+   * 快照切 W。undefined = 该 session 未种子化（未激活 / 种子未就绪）——调用方走
+   * 文件直读、reply `epoch: 0`（api.md「命令」节）。
+   */
+  snapshot(sessionId: string): ChatLogSnapshotView | undefined
+  /** 回放帧：日志中 seq > fromSeq 的记录帧（恒 seq 升序；未种子化 = 空）。 */
+  recordsSince(sessionId: string, fromSeq: number): ServerMessage[]
+  /** 只读导出（session.logDump；未种子化 = epoch 0 空记录）。 */
+  dump(sessionId: string): ChatLogDumpView
+  /** 种子（已种子化则 no-op 返 true）；失败 / 序号空间被并发推进返 false。 */
+  seed(sessionId: string): Promise<boolean>
+  /** 会话销毁清理（entry-removal 编排挂点，与 bus.clearSession 同点）。 */
+  dispose(sessionId: string): void
+}

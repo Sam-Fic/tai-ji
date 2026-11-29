@@ -5,6 +5,9 @@ export type {
   // chat-log 方案 A（log-core 契约前移）：快照在飞块 / 拍批 delta 类型（core 折叠器与
   // renderer 消费方跨包具名消费）
   InflightBlock, InflightTool, InflightSnapshot, Delta, Progress,
+  // chat-log 方案 A：会话日志记录 wire 形态（session.logDump reply；runtime SessionLog
+  // 与 transport handler 跨包具名消费）
+  SessionLogRecord,
   ReplyPayloadMap,
   BashDispatchReceipt,
   BatchDeleteResult,

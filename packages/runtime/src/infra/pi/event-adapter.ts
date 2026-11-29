@@ -203,7 +203,14 @@ function handleMessageUpdate(event: PiMessageUpdateEvent, sid: string): PiTransl
       // DeltaBuffer 合帧）保住 thinking 块的有序插入锚点；renderer 现状 handler 未消费该字段，多余字段无害。
       return deltaUpdateMessage('message.thinking_delta', sid, sub.delta, sub.contentIndex)
     case 'thinking_end':
-      return [{ kind: 'message', message: { type: 'message.thinking_end', payload: { sessionId: sid } } }]
+      // [过渡期] legacy 帧保持双发（message.thinking_end 携带 endTime，core 侧闭合标记与
+      // 时长派生的现状来源；退役随 perf-batch 枝的 TAIJI_CHAT_LOG_DELTA_MODE 收口）。
+      // chat-log T-b1 追加 block-end 中间事件：思考块闭合全量体 → message.block_end 记录帧
+      // （pi thinking_end 无 contentIndex——interpreter 按 FIFO 取本回合最早未闭合的思考块）。
+      return [
+        { kind: 'message', message: { type: 'message.thinking_end', payload: { sessionId: sid } } },
+        { kind: 'block-end', blockType: 'thinking', contentIndex: undefined },
+      ]
     case 'toolcall_end':
       return handleToolcallEnd(sub)
     case 'text_start':
@@ -214,7 +221,9 @@ function handleMessageUpdate(event: PiMessageUpdateEvent, sid: string): PiTransl
       // delta 必先产对应 *_start，interpreter 侧无兜底钩，PS-47 探针检查）。
       return [{ kind: 'noop' }, { kind: 'llm-first-output', sessionId: sid }]
     case 'toolcall_delta': case 'text_end':
-      return [{ kind: 'noop' }]
+      // chat-log T-b1：文本块闭合（pi text_end 带 contentIndex）→ block-end 中间事件，
+      // interpreter 合成 message.block_end 记录帧（权威全量体）。
+      return [{ kind: 'block-end', blockType: 'text', contentIndex: sub.contentIndex }]
     case 'error':
       return handleStreamErrorSub(sub, sid)
     default:
@@ -1098,7 +1107,9 @@ function assistantTurnStart(sid: string): PiTranslatedEvent[] {
   const messageId = `a-${randomUUID()}`
   return [
     { kind: 'turn-start', messageId },
-    { kind: 'message', message: { type: 'message.message_start', payload: { sessionId: sid, messageId } } },
+    // chat-log T-b1：message_start 占位记录帧携带 live key（api.md「协议帧」表：
+    // `key` = runtime 分配的 a-<uuid>，messageId 旧名保留一版兼容期）。
+    { kind: 'message', message: { type: 'message.message_start', payload: { sessionId: sid, messageId, key: messageId } } },
   ]
 }
 

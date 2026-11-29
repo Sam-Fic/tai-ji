@@ -46,6 +46,8 @@ import { defineStateMachine } from '@zhushanwen/state-machine'
 import { CompactionNotifier, pickCompactionEntryForSignal } from './event-interpreter-compaction.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
+// [chat-log T-b1] 内容块全量体簿记（块闭合记录帧的来源，抽取自本文件）
+import { BlockTextTracker } from './event-interpreter-block-tracker.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -578,6 +580,7 @@ const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
   'turn-start': true,
   'tool-call-start': true,
   'tool-call-index': true,
+  'block-end': true,
   'tool-call-end': true,
   'turn-end': true,
   'turn-usage': true,
@@ -632,6 +635,11 @@ export class EventInterpreter {
    * 前端按 contentIndex 有序插入 contentBlocks（§11 检查点 3 两条路径顺序语义统一）。
    */
   private toolCallContentIndex: Map<string, number> = new Map()
+  /**
+   * [chat-log T-b1] 内容块 delta 累积与闭合查找（message.block_end 记录帧的全量体来源）；
+   * 形态与零定时器约束见该模块头注释。turn-start 随 currentMessageId 换代。
+   */
+  private readonly blockTracker = new BlockTextTracker()
 
   /**
    * 会话销毁清理（组合根经 EventAdapter.detach 转调）：清在途 settling 延迟 timer + 置
@@ -692,6 +700,13 @@ export class EventInterpreter {
           const t = ev.message.type
           if ((t === 'message.text_delta' || t === 'message.thinking_delta')
             && !('customType' in (ev.message.payload ?? {}))) {
+            // [chat-log T-b1] 块 delta 累积（message.block_end 记录帧的全量体来源）必须落在
+            // 快速路径上——否则高频 delta 绕过 handle，块闭合时拿不到全量体。
+            this.blockTracker.accumulate(
+              t === 'message.text_delta' ? 'text' : 'thinking',
+              (ev.message.payload as { contentIndex?: unknown }).contentIndex as number | undefined,
+              (ev.message.payload as { delta?: unknown }).delta as string,
+            )
             this.opts.send(ev.message)
             continue
           }
@@ -775,6 +790,9 @@ export class EventInterpreter {
         // 缓存 toolCall 产出顺序锚点（pi toolcall_start），tool-call-start 到达时附到 WS 帧
         this.toolCallContentIndex.set(ev.toolCallId, ev.contentIndex)
         return
+      case 'block-end':
+        this.handleBlockEnd(ev)
+        return
       case 'tool-call-end':
         void this.handleToolCallEnd(ev)
         return
@@ -857,6 +875,26 @@ export class EventInterpreter {
     }
   }
 
+  /**
+   * [chat-log T-b1] 内容块闭合 → message.block_end 记录帧（api.md「协议帧」表：块闭合
+   * 全量体，W 定义里的权威记录之一）。全量体取自本回合 delta 累积；无归属消息 / 无累积
+   * 文本时丢弃该记录帧（不产空块闭合——消费方按块长度门控，空闭合无信息量）。
+   */
+  private handleBlockEnd(ev: PiTranslatedEvent & { kind: 'block-end' }): void {
+    const closed = this.blockTracker.close(ev.blockType, ev.contentIndex)
+    if (closed === null) return
+    this.opts.send({
+      type: 'message.block_end',
+      payload: {
+        sessionId: this.sessionId,
+        key: this.blockTracker.owner,
+        contentIndex: closed.contentIndex,
+        type: ev.blockType,
+        text: closed.text,
+      },
+    })
+  }
+
   /** turn 生命周期事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
   private handleTurnLifecycleEvent(ev: PiTranslatedEvent): boolean {
     switch (ev.kind) {
@@ -877,6 +915,8 @@ export class EventInterpreter {
         // 替换新 Map（非原地 clear）：上一 turn 排在 diff 链上的 ready 计算闭包仍持有旧引用，
         // 原地清空会让 untracked 行数回退拿不到 content。
         this.writeContents = new Map()
+        // [chat-log T-b1] 块全量体簿记随回合换代（上回合的 block_end 已在闭合时点产出）。
+        this.blockTracker.reset(ev.messageId)
         return true
       case 'turn-end':
         this.handleTurnEnd(ev)
@@ -1098,6 +1138,11 @@ export class EventInterpreter {
       payload: {
         sessionId: this.sessionId,
         entry: ev.entry,
+        // [chat-log T-b1] 工具记录帧的 key / hostKey（api.md「协议帧」表）：key = pi
+        // toolCallId（tool_call_start / end 同 key，按 toolCallId 幂等 upsert），
+        // hostKey = 所属 assistant 的 live key。
+        key: toolCallId,
+        ...(messageIdAtEvent !== undefined ? { hostKey: messageIdAtEvent } : {}),
       },
     })
     // 锚点已消费，清除缓存（防 Map 无限增长；同 id 重复 start 无意义）
@@ -1108,6 +1153,10 @@ export class EventInterpreter {
   private async handleToolCallEnd(ev: PiTranslatedEvent & { kind: 'tool-call-end' }): Promise<void> {
     const { toolCallId, toolName, isError } = ev
     let output = ev.output
+    // [chat-flow-consistency C1] 锚点捕获前移：hook 与 diff 链都是异步的，迟到形态下
+    // （帧后置于下一回合 message_start）await 期间 currentMessageId 会被改写；hostKey 必须
+    // 取事件到达时刻的归属 assistant live key。
+    const messageIdAtEvent = this.currentMessageId
     const { details, images } = ev
 
     if (this.opts.executeHooks) {
@@ -1157,6 +1206,10 @@ export class EventInterpreter {
         // [W21] entry：toolResult message entry 形态（hook 改写时 content 已同步，
         // 见上方 hook 分支注释），前端直接喂 applyEntry 回填。
         entry: ev.entry,
+        // [chat-log T-b1] key / hostKey（api.md「协议帧」表）：key = pi toolCallId，
+        // hostKey = 所属 assistant 的 live key（tool_call_start 同值）。
+        key: toolCallId,
+        ...(messageIdAtEvent !== undefined ? { hostKey: messageIdAtEvent } : {}),
       },
     })
 

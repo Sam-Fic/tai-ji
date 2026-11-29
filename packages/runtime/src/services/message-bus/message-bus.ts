@@ -37,6 +37,9 @@
  * - ES5：forgetSession 对无高水位登记的 sid no-op（幂等，Map.delete 语义）。
  */
 import type { ServerMessage } from '@taiji/shared'
+import { SessionLogRegistry, type SessionLog } from '../session-log/session-log.js'
+// chat-log 帧分类与记录构造（T-b1 抽取：总线本体只留 publish 同步段接线）
+import { chatLogFrameClassOf, chatLogRecordKey, buildChatLogRecord, type ChatLogFrameClass } from './chat-log-frames.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
 import {
   type OutboundFrameGuardOptions,
@@ -460,6 +463,8 @@ export class MessageBus implements IMessageBus {
     ringCapacity: number = DEFAULT_RING_CAPACITY,
     private readonly guardOptions: OutboundFrameGuardOptions = DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
     ringBudgetBytes: number = RING_BUDGET_BYTES,
+    /** chat-log 会话日志注册表（T-b1 可选注入；record 帧记录化 / hint·transient 在飞观测的落点）。 */
+    private readonly sessionLogRegistry?: SessionLogRegistry,
   ) {
     this.ringCapacity = ringCapacity
     this.ringBudgetBytes = ringBudgetBytes
@@ -505,6 +510,26 @@ export class MessageBus implements IMessageBus {
     if (!isTransient) {
       state.seqCounter += 1
       message.seq = state.seqCounter
+    }
+    // ── chat-log T-b1：record 帧补 key/epoch（序列化前——wire 帧携带）；hint/transient 只
+    // 观测。日志追加 / 在飞观测在出站守卫裁决之后（guard 丢弃 = seq 回滚 = 该帧从未占位，
+    // 日志不同步收；构造失败走 buildChatLogRecord 单一降级出口）。recordize 在本同步段内
+    // 完成（fact-check P1a：publish 与追加日志同一同步段）。
+    //
+    // 取用只读 get 不 ensure：日志由 SessionLogSeeder 在 session 激活 / reattach 时创建
+    // （api.md 挂点「冷启动种子」），种子未就绪 = 该 session 尚不切日志快照（session.history
+    // 走 epoch 0 文件直读）。此处惰性建实例会让「未种子化日志」被误当已激活，且种子段
+    // 整体替换会把窗口内追加的记录连 seq 空间一起冲掉。
+    const chatLogClass = chatLogFrameClassOf(message.type)
+    const chatLog = chatLogClass !== undefined && this.sessionLogRegistry !== undefined
+      ? this.sessionLogRegistry.get(sessionId)
+      : undefined
+    if (chatLog !== undefined && chatLogClass === 'record') {
+      const chatPayload = message.payload as Record<string, unknown>
+      if (typeof chatPayload['key'] !== 'string' || chatPayload['key'] === '') {
+        const extracted = chatLogRecordKey(message.type, chatPayload)
+        if (extracted !== '') chatPayload['key'] = extracted
+      }      chatPayload['epoch'] = chatLog.epoch
     }
     let payload: string
     try {
@@ -558,6 +583,7 @@ export class MessageBus implements IMessageBus {
         // 截断版替代原消息占位：stream 入 ring、state 写快照——回放/重订阅拿到同一份截断版。
         this.persistFrame(state, topic, truncated, truncatedBytes, sessionId)
       }
+      this.recordizeToChatLog(chatLog, chatLogClass, truncated)
       this.broadcastText(sessionId, truncated.type, topic, startedAt, state.subscribers, truncatedJson)
       return
     }
@@ -575,11 +601,57 @@ export class MessageBus implements IMessageBus {
     if (isTransient) {
       // transient：不占 seq、不进 ring、不写快照——高频流直传，丢失可接受
       // （routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）。
+      this.recordizeToChatLog(chatLog, chatLogClass, message)
       this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
       return
     }
+    this.recordizeToChatLog(chatLog, chatLogClass, message)
     this.persistFrame(state, topic, message, bytes, sessionId)
     this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
+  }
+
+  /**
+   * chat-log 记录追加 / 在飞观测（recordize；guard 非丢弃双路径与 transient 直传路径共用。
+   * finalFrame = 实际入 ring / 广播那份——截断档帧入日志也是截断版，与 wire/ring 同一份）。
+   */
+  private recordizeToChatLog(
+    chatLog: SessionLog | undefined,
+    chatLogClass: ChatLogFrameClass | undefined,
+    finalFrame: ServerMessage,
+  ): void {
+    if (chatLog === undefined || chatLogClass === undefined) return
+    if (chatLogClass === 'record') {
+      const seq = typeof finalFrame.seq === 'number' ? finalFrame.seq : 0
+      const record = buildChatLogRecord(finalFrame, seq, chatLog.epoch)
+      if (record !== null) chatLog.append(record)
+      return
+    }
+    chatLog.observe(finalFrame)
+  }
+
+  /**
+   * chat-log 种子段 seq 预留（SessionLogSeeder 消费）：预留 count 个 seq，返回基线
+   * （预留前计数值；种子段 seq = 基线+1 .. 基线+count）。与 publish 共用同一 seqCounter
+   * ——种子段与 live 帧同一全序空间，不另起计数器。
+   */
+  reserveSeq(sessionId: string, count: number): number {
+    const state = this.getOrCreateSession(sessionId)
+    const base = state.seqCounter
+    state.seqCounter += count
+    return base
+  }
+
+  /** 已分配最高 seq（种子扫描窗口并发追加的对账观测源；无 bus 状态 = 0）。 */
+  lastSeq(sessionId: string): number {
+    return this.sessions.get(sessionId)?.seqCounter ?? 0
+  }
+
+  /**
+   * 当前 seq 计数（不推进）：SessionLogSeeder 的扫描前快照源。与 lastSeq 同值，两名并存是
+   * 为让调用点语义自明（种子读「起点」、对账读「高点」）。
+   */
+  currentSeq(sessionId: string): number {
+    return this.lastSeq(sessionId)
   }
 
   /**

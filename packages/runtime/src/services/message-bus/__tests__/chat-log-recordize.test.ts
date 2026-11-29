@@ -1,0 +1,163 @@
+/**
+ * chat-log 记录化集成测试（T-b1）：message-bus publish → SessionLog 的帧序 / seq / key 契约。
+ *
+ * 覆盖（api.md「协议帧」表 + 「存储」节 + fact-check L01 / P1a）：
+ * - record 类帧（message_start / block_end / message_end / tool_call_start / tool_call_end）
+ *   统一附 seq / epoch / key 并入日志，日志 records 与帧序一致；
+ * - hint 类（tool_call_update）与 transient 类（delta / thinking 族）不进日志（L01），
+ *   transient 也不占 seq；
+ * - record 帧的 seq 与 ring 中同帧 seq 相等（同一 seqCounter 空间，不另起计数器）；
+ * - 日志未种子化时 publish 不惰性建实例（种子才是日志创建者）。
+ */
+import { describe, it, expect } from 'vitest'
+import { MessageBus } from '../message-bus.js'
+import { SessionLogRegistry } from '../../session-log/session-log.js'
+import type { BusClient } from '../types.js'
+import type { ServerMessage } from '@taiji/shared'
+
+function mockClient(): BusClient & { sent: string[] } {
+  const sent: string[] = []
+  return {
+    readyState: 1,
+    send: (data: string) => {
+      sent.push(data)
+      return true
+    },
+    sent,
+  } as unknown as BusClient & { sent: string[] }
+}
+
+function frame(type: string, payload: Record<string, unknown>): ServerMessage {
+  return { type, payload } as unknown as ServerMessage
+}
+
+/** 取某连接收到的全部帧（parse 后）。 */
+function receivedFrames(client: BusClient & { sent: string[] }): Array<{ type: string; seq?: number; payload: Record<string, unknown> }> {
+  return client.sent.map((raw) => JSON.parse(raw) as { type: string; seq?: number; payload: Record<string, unknown> })
+}
+
+/** 日志记录序（seq + kind + key）。 */
+function recordSeqKindKey(registry: SessionLogRegistry, sid: string): Array<[number, string, string]> {
+  const log = registry.get(sid)
+  if (log === undefined) return []
+  return log.recordsSnapshot.map((r) => [r.seq, r.kind, r.key] as [number, string, string])
+}
+
+/** 助手回合全帧序（task book 集成单测要求的形状）。 */
+const TURN_FRAMES: Array<{ type: string; payload: Record<string, unknown> }> = [
+  { type: 'message.message_start', payload: { key: 'a-1' } },
+  { type: 'message.block_end', payload: { key: 'a-1', contentIndex: 0, type: 'text', text: 'hello' } },
+  {
+    type: 'message.message_end',
+    payload: {
+      key: 'a-1',
+      entry: { type: 'message', id: 'e1', parentId: null, timestamp: 't', message: { role: 'assistant', content: 'hello' } },
+    },
+  },
+  { type: 'message.tool_call_start', payload: { entry: { type: 'toolCall', toolCallId: 'tc1', toolName: 'bash', arguments: {} }, key: 'tc1', hostKey: 'a-1' } },
+  {
+    type: 'message.tool_call_end',
+    payload: {
+      key: 'tc1',
+      hostKey: 'a-1',
+      entry: { type: 'message', id: 'tr1', parentId: null, timestamp: 't', message: { role: 'toolResult', toolCallId: 'tc1', content: [] } },
+    },
+  },
+]
+
+describe('message-bus chat-log 记录化', () => {
+  it('record 类帧全程带 seq/epoch/key，日志 records 与帧序一致', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-1'
+    registry.seed(sid, [], { anchorEntryId: null, baseSeq: 0, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    const client = mockClient()
+    bus.subscribe(sid, client)
+
+    for (const f of TURN_FRAMES) {
+      bus.publish(sid, frame(f.type, { sessionId: sid, ...f.payload }))
+    }
+
+    expect(recordSeqKindKey(registry, sid)).toEqual([
+      [1, 'message_start', 'a-1'],
+      [2, 'block_end', 'a-1'],
+      [3, 'message_end', 'a-1'],
+      [4, 'tool_call_start', 'tc1'],
+      [5, 'tool_call_end', 'tc1'],
+    ])
+    // wire 帧序与日志序逐条同序，且每帧都带 seq / epoch / key
+    const wire = receivedFrames(client).filter((m) => m.type.startsWith('message.'))
+    expect(wire.map((m) => m.type)).toEqual(TURN_FRAMES.map((f) => f.type))
+    expect(wire.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5])
+    expect(wire.every((m) => m.payload['epoch'] === 1)).toBe(true)
+    expect(wire.map((m) => m.payload['key'])).toEqual(['a-1', 'a-1', 'a-1', 'tc1', 'tc1'])
+  })
+
+  it('message_end 的 seq 与 ring 中同帧 seq 相等（同一 seqCounter 空间）', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-2'
+    registry.seed(sid, [], { anchorEntryId: null, baseSeq: 0, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    const client = mockClient()
+    bus.subscribe(sid, client)
+    bus.publish(sid, frame('message.message_end', {
+      sessionId: sid,
+      key: 'a-2',
+      entry: { type: 'message', id: 'e1', parentId: null, timestamp: 't', message: { role: 'assistant', content: 'x' } },
+    }))
+    const wire = receivedFrames(client)[0]!
+    expect(wire.seq).toBe(1)
+    const ring = bus.subscribe(sid, mockClient()).snapshot.find((m) => m.type === 'message.message_end')
+    expect(ring?.seq).toBe(wire.seq)
+  })
+
+  it('hint（tool_call_update）与 transient（delta/thinking 族）不进日志、不占 seq', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-3'
+    registry.seed(sid, [], { anchorEntryId: null, baseSeq: 0, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    const client = mockClient()
+    bus.subscribe(sid, client)
+
+    bus.publish(sid, frame('message.message_start', { sessionId: sid, key: 'a-3' }))
+    bus.publish(sid, frame('message.text_delta', { sessionId: sid, delta: 'a', contentIndex: 0 }))
+    bus.publish(sid, frame('message.thinking_delta', { sessionId: sid, delta: 't', contentIndex: 0 }))
+    bus.publish(sid, frame('message.thinking_start', { sessionId: sid, contentIndex: 0 }))
+    bus.publish(sid, frame('message.thinking_end', { sessionId: sid }))
+    bus.publish(sid, frame('message.tool_call_update', { sessionId: sid, toolCallId: 'tc1', output: 'tail' }))
+
+    expect(recordSeqKindKey(registry, sid)).toEqual([[1, 'message_start', 'a-3']])
+    // transient 不占 seq（现状不变）；hint（tool_call_update）是 stream topic 仍占 seq——
+    // 差别在「入不入日志」而不在「占不占号」（api.md「Client → Runtime 的出站约束」节）。
+    bus.publish(sid, frame('message.block_end', { sessionId: sid, key: 'a-3', contentIndex: 0, type: 'text', text: 'a' }))
+    expect(recordSeqKindKey(registry, sid)).toEqual([
+      [1, 'message_start', 'a-3'],
+      [3, 'block_end', 'a-3'],
+    ])
+  })
+
+  it('日志未种子化时 publish 不惰性建实例（种子段才是日志创建者）', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-4'
+    bus.publish(sid, frame('message.message_end', {
+      sessionId: sid,
+      key: 'a-1',
+      entry: { type: 'message', id: 'e', parentId: null, timestamp: 't', message: { role: 'assistant', content: 'x' } },
+    }))
+    expect(registry.get(sid)).toBeUndefined()
+  })
+
+  it('assistant message_end 无 key 时由 messageId 兼容回退取键', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-5'
+    registry.seed(sid, [], { anchorEntryId: null, baseSeq: 0, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    bus.publish(sid, frame('message.message_end', {
+      sessionId: sid,
+      messageId: 'a-legacy',
+      entry: { type: 'message', id: 'e', parentId: null, timestamp: 't', message: { role: 'assistant', content: 'x' } },
+    }))
+    expect(recordSeqKindKey(registry, sid)).toEqual([[1, 'message_end', 'a-legacy']])
+  })
+})
