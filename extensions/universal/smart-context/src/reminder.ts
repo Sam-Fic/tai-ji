@@ -1,8 +1,12 @@
 /**
  * 提醒与通知文案构造（D3/D4/D5/D13-12）。
  *
- * 全部为纯函数：文案 + 越档判定。注入由 src/index.ts / src/tool.ts 经 notices.ts 的
- * sendSmartContextNotice（nextTurn 投递路径，D4①）执行。
+ * 全部为纯函数：文案 + 越档判定。注入由 src/index.ts 分两处执行（本文件不投递）：
+ * - 常驻类（buildThresholdReminder / buildSwitchNotice / buildDownshiftNotice）由
+ *   `before_agent_start` handler 在**投递那一刻复核后**注入（触发时只记 pending，见该 handler）；
+ * - 一次性事实回执（压缩完成）经 notices.ts 的 sendSmartContextAgentNotice（nextTurn）。
+ * 文案本身不得含会过期的用量数字——`buildThresholdReminder` 的 tokens/contextWindow 入参只
+ * 用于降智提示判据与旧签名兼容，正文只写档位这类配置常量。
  * 措辞原则（目标 3）：提醒是数据投递不是指令——给三条件自查清单 + 明确的"可忽略"出口，
  * 避免 agent 见提醒就压缩。
  */
@@ -15,14 +19,16 @@ import {
 } from "./pure.js";
 
 /**
- * 阈值提醒 —— **agent 通道**文案（nextTurn + display:false，只有模型看得到）。
+ * 阈值提醒 —— **agent 通道**文案（display:false，只有模型看得到；投递点 =
+ * `before_agent_start`，投递时用实时用量复核后再注入）。
  *
  * 为什么与用户行分开：这条内容是给模型的操作指引（三条件自查 + 可忽略出口），用户读它
  * 只会觉得长。用户行（notices.ts buildUserThresholdNotice）只报「接近上限 + 用量」。
  *
- * 为什么不再带 tokens/percent 数字：nextTurn 挂到下一条用户消息才注入，注入时刻的用量
- * 早已变化——带数字 = 投递过期事实。档位是**配置常量**（400K/500K/600K），不随用量漂移，
- * 可以安全携带；用量留给用户行（触发即达，数字就是那一刻的真值）。
+ * 为什么不再带 tokens/percent 数字：本条只有在下一次 prompt 才会被模型读到（且要过
+ * 投递点复核），注入时刻的用量早已与触发时不同——带数字 = 送过期事实。档位是**配置常量**
+ * （400K/500K/600K），不随用量漂移，可以安全携带；用量留给用户行（触发即达，数字就是
+ * 那一刻的真值）。
  *
  * 长度纪律：两行（降智提示另加一行），三条件压成一行序号列表——这条消息每次请求都进
  * 上下文，长度是账单。
@@ -52,11 +58,12 @@ export function buildDegradationHintLine(): string {
 }
 
 /**
- * 切换跨界通知（D5）：进入排除 / 恢复可用 两态（**agent 通道**，nextTurn + display:false）。
+ * 切换跨界通知（D5）：进入排除 / 恢复可用 两态（**agent 通道**，display:false；投递点 =
+ * `before_agent_start`，谓词「投递时当前模型仍是触发时那个」）。
  *
  * 措辞只描述「当前模型与配置的关系」这种稳定事实，不断言「本会话将使用 pi 原生压缩」——
- * nextTurn 延迟注入期间模型可能已再切一次，断言会与现状相反（2026-11-29 用户报的过期
- * 文案类问题之一）。可用性以「当前」为限定词，语义天然对注入时刻成立。
+ * 从触发到投递之间模型可能已再切一次，断言会与现状相反（2026-11-29 用户报的过期文案
+ * 类问题之一）。可用性以「当前」为限定词，语义天然对投递时刻成立。
  */
 export function buildSwitchNotice(kind: "unavailable" | "available", modelId: string): string {
 	if (kind === "unavailable") {

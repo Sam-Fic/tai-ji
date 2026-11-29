@@ -20,9 +20,9 @@
  * - 后台压缩落盘段 stale ctx 防线（C-pi-17）：manager 的 isCtxStale 注入位由本文件的
  *   稳定间接层供给，经续段钩子转交 persistBackgroundCompaction——落盘段跨 await 持有
  *   ctx，session 替换窗口内放弃落盘回报 dropped（会话态失效类放弃，不递增熔断计数）
- * - 后台任务终局：完成/失败通知经 nextTurn 投递（U5/D6——validated 完成、失败不静默，
- *   熔断达到阈值并入该条通知；cancelled 事件取消不发）；通知投递失败由 compact-handler
- *   的 settle 内吞留痕，不改写压缩成败事实
+ * - 后台任务终局：分通道投递（U5/D6——validated 完成走 nextTurn 的模型侧回执（用户侧由
+ *   分界行承担）、失败走 user 通道即时行不静默，熔断达到阈值并入该条通知；cancelled 事件
+ *   取消不发）；通知投递失败由 compact-handler 的 settle 内吞留痕，不改写压缩成败事实
  * - 后台压缩落盘信号（C1 分界行实时化）：persistBackgroundCompaction 成功的事实点
  *   （onPersisted 回调）经 sendCompactionPersistSignal 发 custom message（display:false、
  *   {triggerTurn:false} 无 deliverAs，空闲时立即 append）——taiji runtime 分诊命中后取
@@ -419,7 +419,8 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	// ── 阈值提醒（D3/D4）：agent_settled 越档检查 + marker 持久化 + nextTurn 一次性投递 ──
+	// ── 阈值提醒（D3/D4）：agent_settled 越档检查 + marker 持久化 + 双通道投放（user 即时行 /
+	//    agent 记 pending 待 before_agent_start 复核投递）──
 	pi.on("agent_settled", (_event, ctx) => {
 		// 后台压缩自动触发（D4）：门控/互斥/独立熔断/触发线/准备数据组装判定全部内聚
 		// maybeStart，与下方提醒链路相互独立（触发即后台执行，不阻塞本回调）
