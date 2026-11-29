@@ -11,6 +11,12 @@
  * 故由 transport 的状态迁移点（唯一能区分两者的地方）写原因，domain/session 的 refreshHistory
  * 与 coordination 的 resubscribeAll 读它——单一写点 + 两个读点，不建第二份判定。
  *
+ * [T-f F8 补充写点] runtime-failed IPC 广播（supervisor 上报 runtime 进程意外退出）在
+ * setFailed 之后经微任务补写 'runtime-restart'：ws onclose 的「链路断开」归 ('reconnect')
+ * 由 stateWatch 的 failed 分支先记（Vue flush 微任务），本写点是同一事实的权威覆盖——进程
+ * 换代与链路闪断在 renderer 侧都表现为「进 failed」，只有 supervisor 的退出上报能区分。
+ * 两种到达序（IPC 先 / ws 先）都收敛到 'runtime-restart'。
+ *
  * 生命周期：模块级单值（非 per-session）。值在下次「链路不可用」迁移时被覆盖，读取点
  * （connected 边沿的同步段内）恒读到「本次掉线的原因」。测试隔离走 resetResyncTrigger。
  */

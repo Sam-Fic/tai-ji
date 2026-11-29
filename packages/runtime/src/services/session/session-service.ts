@@ -545,13 +545,24 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // session.restore RPC / startup-reattach）经 facade.restoreSession（ensureRestored join
     // 包装）收敛到本内核 [switch-race-window 修复]：原 reattach 与手动 RPC 直连 facade 绕过
     // 注册表，恢复窗口内并发的 ensureActive 快路径拿到半成品 client 误报切换失败。
+    //
+    // [chat-log T-f F6] 内核内顺序契约（自 tail 至 head）：lifecycle 恢复（pi 已起、会话
+    // 文件可读）→ **await 种子**（chatLogBinding.seed(sid, flip)——恢复成功尾部单点，全部
+    // 恢复入口经 facade 传入各自翻转原因）→ onRestoreSuccess（发布 session.restored +
+    // notice{pi-respawn}）。种子先于 notice 发布：恢复窗口内的提示记录才进得了新纪元的
+    // 日志（旧实现里种子挂在 facade 尾部、惰性 ensureActive 直连 ensureRestored 绕过 facade
+    // → 该路径永不种子，notice 被 recordize 的「未建日志即 no-op」门丢弃，横幅只以 live
+    // 投影存在，任何快照替换都抹掉它——T2 段 3.5「notice{skill} 0 条」的根因）。种子失败
+    // 不阻断恢复（显式降级：history 继续文件直读，下次激活重新种子收敛，ADR-0190 无时间性
+    // 重试），故 await 结果只作顺序保证、不作恢复成败判据。
     this.respawn = new RespawnOrchestrator({
       // isActive 检查走可选调用：挂点在崩溃收敛链（onSessionExit）内，任何异常都会打断
       // exitCallbacks 多播——检查是 best-effort 优化（attemptRespawn 触发时还有复查 +
       // restore 失败链兜底），port 缺失时按「不活跃」继续，不让检查本身成为新故障源。
       isActive: (sessionId) => this.pm.hasClient?.(sessionId) ?? false,
-      restore: async (sessionId) => {
+      restore: async (sessionId, flip) => {
         const summary = await this.lifecycle.restoreSession(sessionId)
+        await this.chatLogBinding.seed(sessionId, flip)
         this.onRestoreSuccess(sessionId)
         return summary
       },
@@ -996,19 +1007,17 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * ensureActive 对任意来源的在途恢复 join。
    */
   async restoreSession(sessionId: string, opts?: { epochFlip?: 'runtime-restart' | 'restore' }): Promise<SessionSummary> {
-    await this.respawn.ensureRestored(sessionId)
+    await this.respawn.ensureRestored(sessionId, opts?.epochFlip ?? 'restore')
     const summary = this.getSummary(sessionId)
     if (!summary) {
       throw new Error(`Session ${sessionId} restored but summary unavailable`)
     }
-    // chat-log 冷启动种子（T-b1，api.md 挂点「冷启动种子」）：激活 / reattach 路径的成功尾部
-    // ——全部恢复入口经本 facade 收敛，种子时点单点。fire-and-forget：失败只让该 session 的
-    // history 继续文件直读（epoch 0），下次激活重新种子收敛（显式降级，ADR-0190 无时间性重试）。
-    // [chat-log T-b2 纪元翻转] 已种子化的 session 重种子 = 纪元事件（旧日志整体废弃 +
-    // epoch+1 + 广播 message.epoch 记录帧）；未种子化（首激活 / 重启后新进程）退化为普通
-    // 首种子（epoch 1，无 epoch 记录）。reattach 入口显式传 'runtime-restart'，其余恢复
-    // （手动 RPC / 惰性 ensureActive）为 'restore'。
-    void this.chatLogBinding.seed(sessionId, opts?.epochFlip ?? 'restore')
+    // [chat-log T-f F6] chat-log 冷启动种子的唯一挂点 = 恢复内核的成功尾部（respawn 的
+    // restore 闭包内，lifecycle 恢复之后、onRestoreSuccess 之前），翻转原因由本方法经
+    // ensureRestored 透传——reattach 入口显式传 'runtime-restart'，其余恢复（手动 RPC /
+    // 惰性 ensureActive）为 'restore'。本方法不再自行调种子（双调会让翻转原因在 facade 与
+    // 内核间分家、且惰性路径本就绕过 facade——见闭包处顺序契约注释）。create / fork 等不经
+    // restore 的激活形态由 getHistory 的懒种子覆盖，revoke 由撤回编排的种子覆盖。
     return summary
   }
 
@@ -1209,6 +1218,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * （T4：恢复进行中用户发消息 → 等待恢复完成后继续，不报错不双跑）。现改为 join：
    * 并发调用等待同一 in-flight Promise（只 spawn 一个 pi）；实现随 in-flight 注册表
    * 迁入 pi-respawn 编排器（ensureRestored，join 状态单一所有者）。
+   *
+   * [chat-log T-f F6] 慢路径经 facade.restoreSession 而非直连 ensureRestored：facade 是恢复
+   * 入口的收敛点（本 docstring 既定契约），chat-log 种子挂在恢复内核成功尾部、翻转原因经
+   * facade 透传——直连 ensureRestored 会绕过翻转原因传参，惰性恢复路径因此永不种子
+   * （T2 段 3.5「notice{skill} 0 条」的根因）。
    */
   async ensureActive(sessionId: string): Promise<IPiEngine> {
     // [btw-question B3 裁决] btw 线的 ensure 链走自建附着编排：alive → ensureProcess 直返；
@@ -1230,10 +1244,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     //
     // 快路径前提 = 完整注册态（client 存活 + sessions Map 条目在）[switch-race-window 修复]：
     // 只看进程存活会在恢复窗口内直返半成品 client——「切换失败但实际能进」竞态的根因。
-    // 条目缺失 → 下方 ensureRestored join 在途恢复（restoreSession 全入口已收进注册表）；
-    // 无在途（异常残留半成品）→ 全量恢复自愈（restore 内核清场重开）。
+    // 条目缺失 → 下方经 facade.restoreSession 收敛（ensureRestored join 在途恢复，
+    // restoreSession 全入口已收进注册表）；无在途（异常残留半成品）→ 全量恢复自愈
+    // （restore 内核清场重开）。
     if (existing && !existing.exited && this.lifecycle.get(sessionId)) return existing
-    await this.respawn.ensureRestored(sessionId)
+    await this.restoreSession(sessionId)
     const client = this.pm.getClient(sessionId)
     if (!client) throw new Error('Restore succeeded but client not available')
     return client

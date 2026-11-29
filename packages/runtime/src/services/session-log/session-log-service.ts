@@ -44,6 +44,13 @@ export class SessionLogService implements SessionChatLogPort {
     const meta = log.seedWindowMeta
     const base = foldLogRecords(cut.records, cut.watermark)
     const messages = materializeInflightMessages(base, cut.inflight, openStartOrder(cut.records))
+    // notice 记录段（T-f F7）：notice 不产 entry（fold 只折叠 entry 体），快照整体替换会抹掉
+    // 投影里的提示行——切快照时按 seq ≤ W 原样带出（notice 是权威全量体种类，其 seq 恒 ≤ W），
+    // 消费方在替换后按序重投影（core applySnapshot → notice-record 单源投影）。驻留记录恒按
+    // seq 升序，过滤不改变次序。
+    const notices = cut.records
+      .filter((r) => r.kind === 'notice' && r.seq <= cut.watermark)
+      .map((r) => ({ seq: r.seq, epoch: r.epoch, kind: r.kind, key: r.key, payload: r.payload }))
     // 空种子补锚（docs/chat-log/api.md「冷启动种子」降级条款）：种子时点早于 pi 首次落盘
     // （首条 user/assistant 消息前文件不存在）→ 空种子，登记的 anchorEntryId 恒 null。锚的
     // 定义本就是「快照首条消息的文件侧身份」，种子时没的可由切快照时补派生——同一纯函数
@@ -61,6 +68,7 @@ export class SessionLogService implements SessionChatLogPort {
       totalTurnsEstimate: meta.totalTurnsEstimate,
       messages,
       inflight: cut.inflight,
+      notices,
     }
   }
 

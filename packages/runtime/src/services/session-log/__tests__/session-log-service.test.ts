@@ -33,7 +33,6 @@ function seqStub(): SeedSeqPort & { seq: number } {
       stub.seq += count
       return base
     },
-    currentSeq: () => stub.seq,
   }
   return stub
 }

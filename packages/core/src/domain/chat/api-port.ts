@@ -11,7 +11,7 @@
  * getHistory 返回类型用内联结构（{ messages; truncated; loadedTurns; totalTurnsEstimate }），
  * 不依赖 chat 域的 HistoryResult（保持 core 平台无关）。
  */
-import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, InflightSnapshot, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionRevokeMessageReply, BashDispatchReceipt, ResyncReason } from '@taiji/shared'
+import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, InflightSnapshot, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionLogRecord, SessionRevokeMessageReply, BashDispatchReceipt, ResyncReason } from '@taiji/shared'
 
 // delivery DTO 具名类型（投递所有权内核 D5，u-contracts 契约）：shared 根入口已收编
 // （u3a 落地），本文件 re-export 供域内消费方沿用既有 import 路径（./api-port）。
@@ -113,6 +113,8 @@ export interface ChatApiPort {
     watermark?: number
     anchorEntryId?: string | null
     inflight?: InflightSnapshot
+    /** [chat-log T-f F7] notice 记录段（seq ≤ W 升序；applySnapshot 替换后按序重投影） */
+    notices?: SessionLogRecord[]
     prepend?: boolean
   }>
   /** 订阅指定 session 的流式消息事件，返回取消函数。

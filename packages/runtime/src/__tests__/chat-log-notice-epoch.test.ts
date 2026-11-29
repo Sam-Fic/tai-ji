@@ -217,7 +217,20 @@ describe('chat-log message.epoch 翻转（SessionLogRegistry.flipAndSeed）', ()
     expect(log.anchorSeq).toBe(baseSeq + 1)
   })
 
-  it('未种子化的 session 走 flipAndSeed = 普通首种子（无旧纪元可废弃）', () => {
+  it('未种子化的 session 走 flipAndSeed（restore/revoke）= 普通首种子（无旧纪元可废弃）', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const epochSeq = bus.reserveSeq(SID, 1) + 1
+    const baseSeq = bus.reserveSeq(SID, 1)
+    registry.flipAndSeed(SID, [
+      { type: 'message', id: 'e1', parentId: null, timestamp: 't', message: { role: 'user', content: 'hi' } },
+    ], { anchorEntryId: 'e1', baseSeq, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }, 'restore', epochSeq)
+    const log = registry.get(SID)!
+    expect(log.epoch).toBe(1)
+    expect(log.recordsSnapshot.map((r) => r.kind)).toEqual(['entry'])
+  })
+
+  it('未种子化的 session 走 flipAndSeed（runtime-restart）仍写 epoch 记录（T-f：消费方投影来自旧进程）', () => {
     const registry = new SessionLogRegistry()
     const bus = new MessageBus(undefined, undefined, undefined, registry)
     const epochSeq = bus.reserveSeq(SID, 1) + 1
@@ -226,8 +239,15 @@ describe('chat-log message.epoch 翻转（SessionLogRegistry.flipAndSeed）', ()
       { type: 'message', id: 'e1', parentId: null, timestamp: 't', message: { role: 'user', content: 'hi' } },
     ], { anchorEntryId: 'e1', baseSeq, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }, 'runtime-restart', epochSeq)
     const log = registry.get(SID)!
-    expect(log.epoch).toBe(1)
-    expect(log.recordsSnapshot.map((r) => r.kind)).toEqual(['entry'])
+    // 新进程首种子也翻转：epoch 1 → 2，驻留窗 = [epoch 记录, 种子段]
+    expect(log.epoch).toBe(2)
+    expect(log.recordsSnapshot.map((r) => [r.seq, r.kind, r.epoch])).toEqual([
+      [epochSeq, 'epoch', 2],
+      [baseSeq + 1, 'entry', 2],
+    ])
+    expect(log.recordsSnapshot[0]!.payload).toEqual({ sessionId: SID, reason: 'runtime-restart' })
+    expect(log.anchorEntryId).toBe('e1')
+    expect(log.anchorSeq).toBe(baseSeq + 1)
   })
 
   it('epochFrame：翻转后的 epoch 记录可重建为 wire 帧（广播源，不分配 seq）', () => {

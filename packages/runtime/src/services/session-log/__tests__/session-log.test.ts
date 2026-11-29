@@ -11,7 +11,8 @@
  *   InflightSnapshot 携带；message_end / tool_call_end 闭合即清。
  * - epoch：flipEpoch(reason, seq) 翻转整体替换为单条 epoch 记录（seq 由调用方从 bus 预留
  *   号段传入——不用「末条记录 seq+1」猜，hint/transient 帧同样占号），reseed 把种子段接在
- *   epoch 记录之后；flipAndSeed 未种子化时退化为普通 seed。
+ *   epoch 记录之后；flipAndSeed 未种子化时 restore/revoke 退化为普通 seed，'runtime-restart'
+ *   仍写 epoch 记录（消费方投影来自旧进程，T-f）。
  * - 降级：append 对非法记录（seq/epoch 缺失）拒绝并回 warn 计数，不中断流。
  * - Registry：ensure/get/dispose 语义；dispose 后 get 落空。
  */

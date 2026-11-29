@@ -341,28 +341,49 @@ switch (kind) {
 
 落地位置 = 同剧本 `locateSessionPiProcess(dataDir, sessionCwd)`（三锚定合取：① `ppid === runtimePidOf(dataDir)` 的 runtime 直系子进程；② command 含 `--mode rpc`；③ `lsof -a -p <pid> -d cwd -F n` 读出的实际 cwd 与会话 cwd 相等——`samePath` 先字面比再 realpath 比，macOS `/var` → `/private/var` 链接形态）+ 候选 pid 清单报错（零命中/多命中都抛，禁取第一个、禁按顺序猜）+ 段 3 的 `ev.assert` 把「定位唯一 + ppid + cwd」落证据（替代原先只报 `matched` 的写法）。
 
-### F6（P0，runtime）崩溃恢复的 restore 路径不给 chat 日志种子 —— **未实施（超出本段范围，需宿主裁决）**
+### F6（P0，runtime）崩溃恢复的 restore 路径不给 chat 日志种子 —— **已实施（T-f，宿主裁决「种子移到恢复内核成功尾部」）**
 
-现场（T2 续跑 `runId=20261130-002001`）：`restoreSession` facade 成功尾部 `void this.chatLogBinding.seed(sessionId, 'restore')`（ packages/runtime/src/services/session/session-service.ts:1011）在惰性恢复路径上**没有产出种子**——runtime 日志里 restore 完成（16:20:27.114）之后没有任何 `[session-log] seeded` 行，首条种子来自 11 秒后 `getHistory` 的懒种子（16:20:38.842，`entries:13`）。后果链：
+状态：已实施（2026-11-30）。落地位置：
+- 种子单点 = 恢复内核成功尾部：`packages/runtime/src/services/session/session-service.ts:553-562` 的 respawn `restore` 闭包（`lifecycle.restoreSession` → **await `chatLogBinding.seed(sid, flip)`** → `onRestoreSuccess`），翻转原因经 `RespawnOrchestrator.ensureRestored(sid, flip)`（`pi-respawn.ts:148-170`）由 facade 透传（reattach = 'runtime-restart'，其余 = 'restore'）；
+- `facade.restoreSession` 不再自行调种子（`session-service.ts:1009-1022`，双调会让翻转原因在 facade 与内核间分家）；
+- 惰性 `ensureActive` 慢路径改走 `facade.restoreSession` 而非直连 `ensureRestored`（`session-service.ts:1245`）——facade 是恢复入口收敛点的既定契约，直连是「该路径永不种子」的根因；
+- 单测 = `packages/runtime/src/services/session/__tests__/chat-log-restore-seed.test.ts`（惰性恢复路径有种子段 / notice{pi-respawn} 入日志且 seq 高于种子段 / 手动 RPC 同入口种子 / 种子失败不阻断恢复）。
+
+顺序契约（本修复的核心）：种子**先于**恢复成功出口的 notice 发布——崩溃恢复横幅等恢复窗口内发布的记录才进得了新纪元的日志（旧形态种子挂 facade 尾部且惰性恢复绕过 facade，notice 被 `ChatLogRecordSink.recordize` 的「未建日志即 no-op」门丢弃）。种子失败 = 显式降级（history 继续文件直读，下次激活重新种子收敛，ADR-0190 无时间性重试），不阻断恢复本身。
+
+根因确认（任务书「根因待你确认」项）：`ensureActive` 慢路径**直连** `respawn.ensureRestored`（旧 `session-service.ts:1236`）绕过 facade，而种子挂在 facade 成功尾部——惰性恢复路径上种子永不执行（现场：T2 续跑 `runId=20261130-002001`，restore 完成于 16:20:27.114，其后无 `[session-log] seeded` 行；首条种子来自 11 秒后 `getHistory` 的懒种子 16:20:38.842，`entries:13`）。后果链（修复前）：
 
 1. 恢复窗口内发布的 live 记录（`notice{pi-respawn}` / `notice{skill}`）被 `ChatLogRecordSink.recordize` 的「未建日志即 no-op」门丢弃（ packages/runtime/src/services/message-bus/chat-log-record-sink.ts:66-72）——与 §2 Q1 的次生缺口同一门；
 2. 因此 `session.logDump` 在恢复后仍回 `epoch:0 / records:0`（证据附件 `before-sever-logDump-summary`），T2 的「失效 skill 注入提示 notice{skill} 记录」断言恒 0 条；
 3. 崩溃恢复横幅只以 live 投影存在（未经日志），后续任何快照替换都会抹掉它（见 F7）。
 
-修法方向（未实施）：查清 restore 路径上 `chatLogBinding.seed` 为何未执行（fire-and-forget 的 await 缺失 / 绑定在该路径未接线 / doSeed 早退），使恢复完成即种子化——恢复与种子同点完成，「live ≡ 日志」才对 notice 记录成立。属 runtime 装配缺陷，需独立段交付。
+### F7（P0，runtime + core）`notice` 记录不进快照折叠，快照整体替换即抹掉提示行 —— **已实施（T-f，宿主裁决取方案 A：reply 增 notices 段）**
 
-### F7（P0，runtime + core）`notice` 记录不进快照折叠，快照整体替换即抹掉提示行 —— **未实施（超出本段范围，需宿主裁决）**
+状态：已实施（2026-11-30，取任务书推荐方案 A）。落地位置：
+- runtime：`SessionLogService.snapshot()` 计算 notices 段（`session-log-service.ts:46-56`，`seq ≤ W` 的 notice 记录、按 seq 升序；notice 是权威全量体种类故 seq 恒 ≤ W），`ChatLogSnapshotView` 增 `notices` 字段（`services/ports/session-chat-log.ts`）；
+- 协议：`session.history` / `session.subscribe` reply 增 `notices?: SessionLogRecord[]`（`packages/shared/src/protocol.ts`，api.md「命令」节两行同步）；
+- transport：两个 handler 的 reply 携带 `cut.notices`，重同步诊断日志增 `notices` 计数（`session-message-handler.ts` history / subscribe 两处）；
+- core：`SnapshotMeta.notices`（`store-types.ts`）→ `applySnapshotTo` 在整体替换后、规则⑤ 重放前按序应用（`store.ts` 的 `applySnapshotNotices`：经 `dispatchMessageEventTo` 复用 `effects/notice-record.ts` 单源投影，seq 计入 `appliedSeq` 基线防随后的 records 回放二次投影），reply 侧透传 = `use-session.ts reconcileFromReply` / `useChat.ts` 撤回后刷新 / `transport/api/domains/chat.ts` / `domain/chat/api-port.ts`；
+- 帧重建单点 = shared `noticeRecordFrame`（`chat-notice.ts`，runtime `recordToFrame` 的 notice 分支同源改用，禁手抄）；
+- 单测 = `packages/core/src/domain/chat/__tests__/chat-log-record-gate.test.ts` 新增 describe（快照 notices 按序投影 / 快照 + records 各一次不产生两条 / seq 计入基线 / 未登记投影 kind 只记录不投影 / 旧 reply 无 notices 向后兼容）。
 
-纯函数级证据（本轮探针实测，探针已删）：core store 先应用 `message.notice{pi-respawn}` 记录（投影出 system 行，id = 记录 key），再 `applySnapshot` 一张不含该行的快照 → 投影里该行消失。根因两处：
+不新增折叠入口、不复制投影实现、不动 entry fold（任务书约束）；方案 B（notice 物化为 system 消息进 fold）未采用——会绕过 core 投影单源且分裂 message 身份与 notice key 语义。
+
+根因两处（纯函数级证据，本轮探针实测，探针已删）：
 
 1. `packages/runtime/src/services/session-log/fold.ts:46-53` 的 `foldLogRecords` 只取携 entry 体的记录（entry / message_end / tool_call_end），`notice` 不产出 entry（该模块头注已明文「提示行与终态记录由消费方记录 case 承载」）；
-2. `packages/core/src/domain/chat/store.ts:679-680` 的 no-op 门 `seq <= st.watermark` 前提是「快照已承载」，对 notice 记录该前提不成立 → 重连时 `session.subscribe` 回放的 notice 记录（seq ≤ W）被门丢弃。
+2. `packages/core/src/domain/chat/store.ts` 的 no-op 门 `seq <= st.watermark` 前提是「快照已承载」，对 notice 记录该前提不成立 → 重连时 `session.subscribe` 回放的 notice 记录（seq ≤ W）被门丢弃。
 
-合起来 = api.md `message.notice` 行承诺的「随快照与 `records` 回放……切回 / 重连可得」对快照通路不成立。T2 实测：崩溃恢复横幅在 sever 前计数 = 1，WS 重连（`refreshHistory` → `session.history` → `reconcileHistory` → `applySnapshotTo` 规则④ 未命中分支整体替换）后计数 = 0。
+合起来 = api.md `message.notice` 行承诺的「随快照与 `records` 回放……切回 / 重连可得」对快照通路不成立。T2 实测（修复前）：崩溃恢复横幅在 sever 前计数 = 1，WS 重连（`refreshHistory` → `session.history` → `reconcileHistory` → `applySnapshotTo` 规则④ 未命中分支整体替换）后计数 = 0。
 
-修法方向（未实施，需先定契约）：要么 runtime 快照折叠把 `notice` 记录物化为 system 消息（投影逻辑须与 core `effects/notice-record.ts` 单源，禁第二套派生），要么 `session.history` / `session.subscribe` 的 reply 增列 notice 记录段由 core 在替换后重投影（协议变更）。两者都要同步 api.md 的 notice 行与 fold.ts 头注。
+### F8（P0，验收口径）T2 形态 ①「runtime 自动重启」测的是 ADR-0190 已退役行为 —— **已实施（T-f，宿主裁决「改测现行契约」）**
 
-### F8（P0，验收口径）T2 形态 ①「runtime 自动重启」测的是 ADR-0190 已退役行为 —— **待宿主裁决**
+状态：已实施（2026-11-30，宿主裁决照办）。落地位置：
+- 剧本 `.agents/skills/verify-taiji/scenarios/chat-log-reconnect-restart.mjs` 段 6 改测现行契约：SIGKILL runtime → 等 launch 日志 `Process exited unexpectedly (code N) — broadcasting runtime-failed, waiting for manual retry` 落盘并断**无** `Restart succeeded on port`（无自动重启）→ 页面切 failed 屏（`data-testid="runtime-retry-btn"` 计数 = 1）→ 剧本代用户点该钮（IPC `runtime-restart` → `supervisor.restartRuntime`）→ `instance.waitReady` + `composer-box` 回场（connected）→ 等新进程 reattach 重种子（runtime 日志 `"epochFlip":"runtime-restart"`）→ 新协议连接断 `session.logDump`：epoch 记录 `reason='runtime-restart'`、`epoch>=2`、`records[0].seq === 1`、诊断行 `reason=runtime-restart`、投影整体替换零重复（已落盘回合哨兵恰一份）、一次性通知不复活（横幅 0）、快照 `notices` 段为空；
+- 在飞回合的正确终态：pi 随 runtime 死亡，assistant entry 在 message_end 才 append → 该回合正文从未落盘，重启后投影 = 文件真值，其哨兵计数 0（不断言复活）；
+- 配套产品侧归因修复（core，任务书范围）：`use-connection.ts` 的 `runtime-failed` IPC 监听在 `setFailed` 之后经微任务补写 `noteConnectionUnavailable('runtime-restart')`——手动重试形态的恢复入口不再是 `restarting` 迁移（`restartRuntime` 不广播 `runtime-restarting`），不补写则 connected 边沿的 resubscribeAll / refreshHistory 记的是 'reconnect'，「runtime 换代」与「同进程链路闪断」两种重同步不可区分。两种到达序（IPC 先 / ws onclose 先）都收敛到 'runtime-restart'（单测 TC-R11/R12/R13）；
+- 配套 runtime 侧（T-f 同批）：新进程首种子的 `'runtime-restart'` 翻转也写 epoch 记录 + 广播（`flipWritesEpochRecord`，`session-log.ts` / `session-log-seeder.ts`）——消费方投影来自旧进程，epoch 1 与陈旧本地纪元可能相等，不翻转则新记录被 `applyRecord` 旧纪元门整体忽略；
+- `docs/chat-log/acceptance.md` T2 行按现行契约改写（形态 ① = 手动重试，「runtime 自动重启」字样删除）；段 5 的哨兵口径修正（只断已产出哨兵——step 3 的哨兵在段 6 才产生，对未产出哨兵断 1 是口径错）。
 
 T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 的输出是
 
@@ -371,9 +392,7 @@ T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 
 [runtime] Process exited unexpectedly (code 137) — broadcasting runtime-failed, waiting for manual retry
 ```
 
-没有任何 `Restart succeeded on port` 行——AGENTS.md 关键规则 21 已登记「看门狗/滚动重启已整体退役（2026-11-04 ADR-0190）：runtime 崩溃后广播 runtime-failed 由用户手动重试，不再有任何自动重启/自动降级路径」。剧本段 6 与 acceptance.md T2 行的「① faux 流式中重启 runtime（a3-runtime-restart 形态）……重启后日志重新种子且 seq 从 1 起」因此按已退役形态立断言。
-
-待裁决（二选一或多选）：① 段 6 改测现行契约 = SIGKILL → `runtime-failed` 广播 + 无自动重启（新进程不出现）+ 用户手动重试后的重种子/epoch 翻转（需先确认手动重试的驱动入口，renderer 的 runtime-failed 重试按钮是否可 CDP 驱动）；② 保留自动重启形态但降级为「登记不做」并在 acceptance T2 行显式标注该形态已随 ADR-0190 退役；③ 维持现状挂红直到宿主定稿。
+没有任何 `Restart succeeded on port` 行——AGENTS.md 关键规则 21 已登记「看门狗/滚动重启已整体退役（2026-11-04 ADR-0190）：runtime 崩溃后广播 runtime-failed 由用户手动重试，不再有任何自动重启/自动降级路径」。宿主裁决（2026-11-30）：取待裁决项 ①（改测现行契约），renderer 的 runtime-failed 重试按钮经验证可 CDP 驱动（`App.vue:59` 的 `runtime-retry-btn` → `onRetry` → IPC `runtime-restart` → supervisor `restartRuntime`）。
 
 ### 明确不做（宿主裁决维持，2026-11-29）
 

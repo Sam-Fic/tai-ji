@@ -1127,7 +1127,7 @@ async function main(): Promise<void> {
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
   sessionService.setDeliveryRegistry(sessionDelivery)
   // chat-log T-b1：会话日志门面装配（registry 与上方 messageBus 同一实例；seq port 绑 bus
-  // 的 reserveSeq / currentSeq——种子段与 live 帧共用同一 seqCounter 空间，不另起计数器）。
+  // 的 reserveSeq——种子段与 live 帧共用同一 seqCounter 空间，不另起计数器）。
   // 扫描 port 在 Facade 内绑 historyReader.readSeedEntries（同窗读链）。
   sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus, epochBroadcast: { broadcastEpochFrame: (sid) => {
     const frame = sessionLogRegistry.epochFrame(sid)

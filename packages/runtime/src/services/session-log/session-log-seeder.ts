@@ -1,22 +1,29 @@
 /**
  * 会话日志种子编排（chat-log T-b1，api.md 挂点「冷启动种子」）：
  *
- * 种子时点 = session 激活 / reattach 路径（SessionService.restoreSession facade 成功尾部——
- * 惰性 ensureActive / 手动 session.restore RPC / startup-reattach 三入口经该 facade 收敛）
+ * 种子时点 = session 激活 / reattach 路径的**恢复内核成功尾部**（respawn 的 restore 闭包：
+ * lifecycle.restoreSession 之后、onRestoreSuccess 之前——全部恢复入口（惰性 ensureActive /
+ * 手动 session.restore RPC / startup-reattach）经 SessionService facade.restoreSession 收敛到
+ * 该内核，翻转原因随入口透传：reattach = 'runtime-restart'，其余 = 'restore'）
  * + 已注册活跃 session 的首次 history 兜底懒种子（create / fork 等不经 restore 的激活形态，
- * 由 session-service getHistory 在无种子日志时 await 本入口）。
+ * 由 session-service getHistory 在无种子日志时 await 本入口）+ revokeMessage 成功尾部。
+ *
+ * 种子先于恢复成功出口的 notice 发布（F6 顺序契约）：崩溃恢复横幅等恢复窗口内发布的记录
+ * 才进得了新纪元的日志，随快照与 records 回放可得（旧形态种子挂 facade 尾部、惰性恢复
+ * 绕过 facade → 该路径永不种子，notice 被 recordize 的 no-op 门丢弃）。
  *
  * seq 契约：种子段 seq 与 message-bus seqCounter 同一空间（bus.reserveSeq 预留基线，
- * 不另起计数器）。预留必须在「扫描前快照的计数器未被并发推进」这一前提下才成立——
- * 扫描窗口内若有 record 帧抢先取得 seq，种子段的号段会整体晚于那些帧，日志数组的
- * seq 升序不变式被打破（旧内容号段高于新内容）。该形态不修补（ADR-0122 ⑦ 不做自动
- * 修复）：放弃本轮种子、warn 显形，该 session 的 history 继续走 epoch 0 文件直读，
- * 下次激活 / 下次 history 重新种子即收敛。
+ * 不另起计数器）。快照与预留在扫描之后的同一同步段完成（彼此无 await）——扫描窗口内
+ * 抢先发布的帧取得低于种子段的 seq，其中 record 类被 recordize 丢弃（日志未建）是既有
+ * 接受形态（文件侧事实由种子段从文件读回），日志数组 seq 升序不变式保持。旧形态的
+ * 「扫描前快照 + 扫描后对账（不等即放弃本轮）」已随 T-f F6 删除：恢复成功尾部的种子与
+ * 恢复自身的尾部发布结构性并发，对账恒误判会使恢复路径永不种子。
  *
  * in-flight join：并发 seed 复用同一 Promise（ensureRestored 同款形态）。
  */
 import { logger } from '../../infra/logger.js'
 import { firstMessageAnchorId, foldSeedEntries } from './fold.js'
+import { flipWritesEpochRecord } from './session-log.js'
 import { chatLogConfig } from './config.js'
 import type { SessionLogEpochReason, SessionLogRegistry } from './session-log.js'
 
@@ -33,12 +40,16 @@ export interface SeedScanPort { // oe-exempt:20261129:framework:ports/DI 契约�
   readSeedEntries(sessionId: string, query?: { limitTurns?: number; maxBytes?: number }): Promise<SeedScanResult>
 }
 
-/** seq 预留 port（message-bus 侧同计数器空间的三个原语）。 */
+/**
+ * seq 预留 port（message-bus 侧同计数器空间的唯一原语）。
+ *
+ * 只留 reserveSeq：种子段号段在扫描之后的同步段一次取定（T-f F6）——「扫描前快照 + 扫描后
+ * 对账」的旧形态需要 currentSeq 观测窗口内是否被推进，随对账删除一并退役（窗口帧取得低于
+ * 种子段的 seq，record 类被 recordize 丢弃是既有接受形态，文件侧事实由种子段读回）。
+ */
 export interface SeedSeqPort { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   /** 预留 count 个 seq，返回基线（种子段 seq = 基线+1 .. 基线+count）。 */
   reserveSeq(sessionId: string, count: number): number
-  /** 当前 seq 计数（不推进）。 */
-  currentSeq(sessionId: string): number
 }
 
 /**
@@ -70,7 +81,9 @@ export class SessionLogSeeder {
    *
    * flip（T-b2）：传入纪元翻转原因时走「旧日志整体废弃 + 重种子 + epoch+1 + 广播 epoch
    * 记录帧」路径（restore / reattach / revoke 三触发点，api.md 挂点「epoch 翻转」）；
-   * 未种子化的 session 无旧纪元可废弃，退化为普通首种子（epoch 1，无 epoch 记录）。
+   * 未种子化的 session 无旧纪元可废弃，'restore' / 'revoke' 退化为普通首种子（epoch 1，
+   * 无 epoch 记录），'runtime-restart' 仍写 epoch 记录（消费方投影来自旧进程，判据见
+   * flipWritesEpochRecord 注释）。
    */
   seed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> {
     const pending = this.inflight.get(sessionId)
@@ -89,9 +102,6 @@ export class SessionLogSeeder {
     const seeded = this.deps.registry.get(sessionId)?.seeded === true
     if (seeded && flip === undefined) return true
     const { anchorTurns } = chatLogConfig()
-    // 序号空间静默快照（扫描前）：扫描窗口内若有 record 帧抢先取得 seq，种子段号段会整体
-    // 晚于那些帧，日志数组的 seq 升序不变式被打破。
-    const preScanSeq = this.deps.seq.currentSeq(sessionId)
     let scan: SeedScanResult
     try {
       scan = await this.deps.scanner.readSeedEntries(sessionId, { limitTurns: anchorTurns })
@@ -103,18 +113,23 @@ export class SessionLogSeeder {
     }
     // 锚推导 = 同一折叠派生（种子窗 fold 的首条消息文件侧身份）
     const anchorEntryId = firstMessageAnchorId(foldSeedEntries(scan.entries))
-    // 翻转：epoch 记录占种子号段首位的 1 个 seq（预留在种子段之前，回放顺序 = 翻转公告先于投影）
-    const epochSeq = seeded && flip !== undefined ? this.deps.seq.reserveSeq(sessionId, 1) + 1 : 0
+    // 翻转：epoch 记录占种子号段首位的 1 个 seq（预留在种子段之前，回放顺序 = 翻转公告先于投影）。
+    // 判据 = flipWritesEpochRecord（session-log.ts 单一定义）：已种子化的重恢复恒写；未种子化时
+    // 仅 'runtime-restart' 写（新进程的消费方投影来自旧进程，epoch 1 可能与陈旧本地纪元相等，
+    // 翻转信令必须产出——T2 形态 ① 重连后对话不更新的根因）。
+    const writesEpochRecord = flipWritesEpochRecord(seeded, flip)
+    // 序号快照与预留在**同一同步段**（扫描之后、彼此之间无 await 插入）：扫描窗口内抢先发布的
+    // 帧（pi 启动事件 / RPC 回执等——恢复路径的常态）取得**低于**种子段的 seq；其中 record 类
+    // 在「日志未建」窗口被 recordize 丢弃是既有接受形态（其文件侧事实由种子段从文件读回，
+    // t1-rootcause §2 Q1 次生缺口：均为 reducer no-op），种子段整体高于它们、日志数组 seq
+    // 升序不变式保持。
+    // [T-f F6] 旧形态把快照取在扫描前、扫描后再对账（不等即放弃本轮）：恢复成功尾部的种子与
+    // 恢复自身的尾部发布（spawn 后的 get_state / 启动 entry 等）结构性并发，对账恒误判 →
+    // 恢复路径永不种子 → 恢复窗口内的 notice 记录被 recordize 的 no-op 门丢弃（T2 段 3.5 红的
+    // 根因）。快照后移使「扫描 → 写日志」之间不存在可插入帧的 await，对账失去存在理由，故删除
+    // （序号空间仍由 reserveSeq 同一计数器空间保证，见 SeedSeqPort 注释）。
+    const epochSeq = writesEpochRecord ? this.deps.seq.reserveSeq(sessionId, 1) + 1 : 0
     const baseSeq = this.deps.seq.reserveSeq(sessionId, scan.entries.length)
-    // 序号空间对账：预留基线须等于「扫描前快照 + 翻转公告占位」——不等说明扫描窗口内有
-    // 帧抢先取得 seq，种子段号段会晚于它，升序不变式被打破（旧内容号段高于新内容）。
-    if (baseSeq !== preScanSeq + (epochSeq !== 0 ? 1 : 0)) {
-      logger.warn(
-        `[session-log] seed aborted — seq space moved during scan sid=${sessionId} ` +
-          `(preScan=${preScanSeq} reserved=${baseSeq}); history stays file-direct (epoch 0) until the next seed`,
-      )
-      return false
-    }
     const log = flip !== undefined
       ? this.deps.registry.flipAndSeed(sessionId, scan.entries, {
         anchorEntryId,
@@ -132,7 +147,8 @@ export class SessionLogSeeder {
       })
     // 翻转公告广播（记录已随 flipAndSeed 入日志，此处只送出入站批；消费方据此丢弃本地
     // 投影等待随后的快照整体替换）。广播失败不影响种子结果——快照 epoch 变化同样收敛。
-    if (seeded && flip !== undefined) this.deps.epochBroadcast?.broadcastEpochFrame(sessionId)
+    // 判据同 epochSeq 预留（写了 epoch 记录才广播；未种子化的普通首种子无公告可发）。
+    if (writesEpochRecord) this.deps.epochBroadcast?.broadcastEpochFrame(sessionId)
     logger.info('[session-log] seeded', {
       sid: sessionId,
       epoch: log.epoch,
@@ -140,7 +156,9 @@ export class SessionLogSeeder {
       anchorSeq: log.anchorSeq,
       entries: scan.entries.length,
       truncated: scan.truncated,
-      ...(seeded && flip !== undefined ? { epochFlip: flip } : {}),
+      // 写了 epoch 记录才带 epochFlip（含新进程首种子的 runtime-restart 翻转——消费方投影
+      // 来自旧进程，判据见 flipWritesEpochRecord 注释）。
+      ...(writesEpochRecord && flip !== undefined ? { epochFlip: flip } : {}),
     })
     return true
   }

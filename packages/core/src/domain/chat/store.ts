@@ -34,10 +34,11 @@ import type {
   Segment,
   ServerMessage,
   ServerMessageMap,
+  SessionLogRecord,
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, noticeRecordFrame } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
 import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
@@ -521,6 +522,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * ④ reply.anchorEntryId 在本地分区命中 → 锚前缀（文件侧身份严格早于锚的已加载页）保留、
    *    锚后整体替换；未命中 → 整体替换；
    * ⑤ 替换后把本地 seq > W 的保留记录按 seq 升序重放（它们是日志的一部分）。
+   *
+   * [chat-log T-f F7] notice 记录段（reply.notices）：整体替换后、规则⑤重放前按 seq 升序
+   * 应用（复用 effects/notice-record 单源投影，不新增折叠入口 / 不复制投影实现）——notice
+   * 不产 entry，fold 出的 messages 不含提示行，无本段则任何快照替换都抹掉它（T2 段 5「崩溃
+   * 恢复横幅同进程重连后仍在」断言红的根因）。seq 计入 appliedSeq 基线：随后的 records
+   * 回放里 seq ≤ W 的 notice 记录被 no-op 门挡下，不二次投影。
    */
   function applySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const st = getFoldState(sessionId)
@@ -573,6 +580,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 快照 inflight 非空（在飞块 / 运行中工具尾窗）或本地保留记录（seq > W）中存在
     // 「其后尚无 turn_complete 的 message_start」→ true；否则 false（离线快照 / 已收尾窗口）。
     setTurnInFlight(sessionId, snapshotSaysTurnInFlight(snapshot, st))
+    // [chat-log T-f F7] notice 记录段应用：整体替换后按 seq 升序过 notice-record 投影
+    // （单源：经 dispatchMessageEventTo 走 effects 注册表，与 live / records 回放同一投影）。
+    // 先于规则⑤重放——notice 的 seq 恒 ≤ W（权威全量体种类），重放段是 seq > W 的记录，
+    // 次序上提示行在前；key 幂等由投影自身承担（锚前缀保留段已含同 key 行 → no-op）。
+    if (snapshot.notices !== undefined && snapshot.notices.length > 0) {
+      applySnapshotNotices(sessionId, st, snapshot.notices)
+    }
     // 规则⑤ 重放本地 seq > W 的保留记录（按 seq 升序；appliedSeq 随重放推进）
     if (replyEpoch !== 0) {
       for (const seq of [...st.records.keys()]) {
@@ -591,6 +605,27 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /** applySnapshot 公共入口（重同步快照直送；窗口状态随响应编排时经 reconcileHistory / hydrate）。 */
   function applySnapshot(sessionId: string, snapshot: HistorySnapshot): void {
     applySnapshotTo(sessionId, snapshot)
+  }
+
+  /**
+   * [chat-log T-f F7] 快照 notice 记录段应用（applySnapshot 整体替换后调用）。
+   *
+   * 按 seq 升序逐条经 dispatchMessageEventTo 过 effects 注册表——notice 记录的投影单点
+   * （effects/notice-record.ts）与 live / records 回放同一实现，不在本处复制第二套。帧重建
+   * 用 shared noticeRecordFrame（生产侧 buildNoticeFrame 与 runtime recordToFrame 的同一
+   * 映射单点）。
+   *
+   * seq 计入 appliedSeq 基线（任务书 F7 契约）：notice 是权威全量体种类、seq 恒 ≤ W，而
+   * 快照簿记已把 appliedSeq 推到 ≥ W——此处取 max 是显式契约（含 epoch 0 文件直读快照
+   * 携带 notices 的兼容形态：簿记不推进 W 时由本行兜底），随后的 records 回放与 live
+   * 记录都被 no-op 门挡下，不二次投影。
+   */
+  function applySnapshotNotices(sessionId: string, st: SessionFoldState, notices: readonly SessionLogRecord[]): void {
+    const ordered = [...notices].sort((a, b) => a.seq - b.seq)
+    for (const record of ordered) {
+      dispatchMessageEventTo(sessionId, noticeRecordFrame(record))
+      st.appliedSeq = Math.max(st.appliedSeq, record.seq)
+    }
   }
 
   /**

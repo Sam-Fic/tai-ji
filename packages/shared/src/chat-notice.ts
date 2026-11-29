@@ -20,7 +20,7 @@
  */
 export const TRUNCATED_STOP_REASONS: ReadonlySet<string> = new Set(['max_tokens', 'content_filter'])
 
-import type { ServerMessage } from './protocol.js'
+import type { ServerMessage, SessionLogRecord } from './protocol.js'
 
 /**
  * notice 记录帧的载荷（protocol.ts 'message.notice' 的构造侧；seq / epoch 由 bus publish 补）。
@@ -113,5 +113,22 @@ export function buildNoticeFrame(
       ...(payload.variant !== undefined ? { variant: payload.variant } : {}),
       ...(payload.details !== undefined ? { details: payload.details } : {}),
     },
+  } as ServerMessage
+}
+
+/**
+ * notice 记录 → wire 帧（chat-log T-f F7：快照 `notices` 段的应用入口）。
+ *
+ * 快照 notices 段携带的是 LogRecord（seq/epoch/kind/key/payload），消费方整体替换投影后按序
+ * 应用它们——重建帧的映射与本模块的 buildNoticeFrame（生产侧）及 runtime
+ * `SessionLog.recordToFrame` 的 notice 分支（回放侧）必须同一形态，故收敛为本模块单点，
+ * 两侧共用（禁手抄：payload 字段增删时三处漂移 = 投影与记录错位）。
+ */
+export function noticeRecordFrame(record: SessionLogRecord): ServerMessage {
+  const payload = (record.payload ?? {}) as Record<string, unknown>
+  return {
+    type: 'message.notice',
+    seq: record.seq,
+    payload: { ...payload, seq: record.seq, epoch: record.epoch },
   } as ServerMessage
 }

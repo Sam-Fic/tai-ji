@@ -1,7 +1,7 @@
 /**
  * chat store 共享类型（从 chat.ts 提取，供 chunk-processor 等模块引用，避免循环依赖）。
  */
-import type { InflightSnapshot, Message, ServerMessage } from '@taiji/shared'
+import type { InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
 
 /**
  * [chat-log T-a1] session.history 快照的折叠元数据（docs/chat-log/api.md「命令」节；全部可选
@@ -16,6 +16,13 @@ export interface SnapshotMeta {
   anchorEntryId?: string | null
   /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
   inflight?: InflightSnapshot
+  /**
+   * notice 记录段（chat-log T-f F7）：`seq ≤ W` 的 notice 记录（按 seq 升序）。notice 不产
+   * entry（fold 只折叠 entry 体），快照整体替换会抹掉投影里的提示行——applySnapshot 在
+   * 替换后按序应用这些记录（复用 effects/notice-record 单源投影，seq 计入已应用基线，
+   * 随后的 records 回放不二次投影）。
+   */
+  notices?: readonly SessionLogRecord[]
   /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；水位语义不动） */
   prepend?: boolean
 }

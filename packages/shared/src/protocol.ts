@@ -3085,7 +3085,10 @@ export interface ServerMessageMapBase {
   // 替代 ring 作为 chat 事实记录的回放源；snapshot 保留 ring 内非 chat 生命周期帧。
   // epoch/watermark/inflight：订阅时点的日志纪元 / 水位 / 在飞块（消费方据此建立折叠基线；
   // gap=true 时 records 为空、必须以整张快照（session.history）替换）。
-  'session.subscribe': { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: InflightSnapshot }
+  // notices（chat-log T-f F7）：驻留窗内 seq ≤ W 的 notice 记录（按 seq 升序），与
+  // session.history reply 同字段同语义（投影收敛入口 = history 快照；records 回放里 seq ≤ W
+  // 的 notice 记录被消费方 no-op 门挡下，不二次投影）。
+  'session.subscribe': { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: InflightSnapshot; notices?: SessionLogRecord[] }
   // session.commands：pi 扩展命令列表（fetchAndBroadcastCommands 广播）
   // sourceInfo 透传自 pi get_commands 的 RpcSlashCommand（SKILL.md / extension 文件路径等），可选（旧消费方向后兼容）
   'session.commands': { sessionId: string; commands: Array<{ name: string; description?: string; source: string; sourceInfo?: CommandSourceInfo }> }
@@ -3631,6 +3634,11 @@ export interface ServerMessageMapBase {
     // inflight：W 时刻在飞块全量体 + 运行中工具输出尾窗（runtime 已 ⊕ 进 messages，本字段
     // 供消费方辨识在飞块 / 工具尾窗门控）。
     inflight?: InflightSnapshot
+    // notices（chat-log T-f F7）：驻留窗内 `seq ≤ W` 的 notice 记录（按 seq 升序）。notice
+    // 不产 entry（fold 只折叠 entry 体），快照整体替换会抹掉投影里的提示行——消费方在替换
+    // 后按序应用这些 notice（core applySnapshot 复用 notice-record 单源投影，seq 计入已应用
+    // 基线，随后的 records 回放不二次投影）。缺省 / 空数组 = 无提示记录。
+    notices?: SessionLogRecord[]
     // prepend：true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；watermark/epoch 不变）。
     prepend?: boolean
   }

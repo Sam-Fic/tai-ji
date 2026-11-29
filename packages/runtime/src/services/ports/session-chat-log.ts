@@ -22,6 +22,13 @@ export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 
   /** fold(records[anchor..W]) ⊕ inflight 物化后的消息页 */
   messages: Message[]
   inflight: InflightSnapshot
+  /**
+   * notice 记录段（T-f F7，api.md「命令」节）：驻留窗内 `seq ≤ W` 的 notice 记录，按 seq
+   * 升序。notice 不产 entry（foldLogRecords 只折叠 entry 体），快照整体替换会抹掉投影里的
+   * 提示行——本段让消费方在替换后按序重投影（core applySnapshot 复用 notice-record 单源
+   * 投影，seq 计入已应用基线，随后的 records 回放不二次投影）。
+   */
+  notices: SessionLogRecord[]
 }
 
 /** session.logDump reply 的日志侧字段（records = 驻留记录原样，含 key / seq / kind）。 */

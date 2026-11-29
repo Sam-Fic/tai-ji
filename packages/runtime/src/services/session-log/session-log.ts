@@ -21,6 +21,7 @@
  * 见 SessionLogSeeder）；本模块不自建计数器。
  */
 import type { InflightSnapshot, ServerMessage, ServerMessageType } from '@taiji/shared'
+import { noticeRecordFrame } from '@taiji/shared'
 
 /**
  * wire 帧类型 → 记录 kind 的尾段派生（api.md「存储」节记录种类登记表与帧类型同尾段命名）。
@@ -480,12 +481,30 @@ export class SessionLog {
    */
   recordToFrame(record: LogRecord): ServerMessage | null {
     if (record.kind === 'entry') return null
+    // notice 的映射收敛 shared 单点（chat-notice.ts noticeRecordFrame）——生产侧
+    // buildNoticeFrame、回放侧本函数、core 快照 notices 应用三处同一形态，禁手抄。
+    if (record.kind === 'notice') return noticeRecordFrame(record)
     const payload = (record.payload ?? {}) as Record<string, unknown>
     const frameType = KIND_FRAME_TYPES.get(record.kind)
     if (frameType === undefined) return null
     const body = { ...payload, seq: record.seq, epoch: record.epoch }
     return { type: frameType, seq: record.seq, payload: body } as ServerMessage
   }
+}
+
+/**
+ * 纪元翻转是否写 `epoch` 记录（种子编排与 registry.flipAndSeed 的共同判据，单一定义）。
+ *
+ * 已种子化（同进程重恢复 / revoke）→ 旧日志整体废弃，epoch 记录是翻转公告，必写。
+ * 未种子化时默认退化为普通首种子（epoch 1，无 epoch 记录——本进程没有旧纪元可废弃）。
+ * **'runtime-restart' 例外**：runtime 换代后新进程的日志虽未种子化，消费方投影却来自已
+ * 消亡的旧进程（本地纪元 / 水位都是旧 seq 空间的值）——翻转信令仍须产出：epoch 记录 +
+ * 广播让消费方丢弃本地记录缓冲、把本地纪元改到新纪元，否则新进程的记录（epoch 1）与
+ * 消费方陈旧本地纪元（同进程翻转过则 ≥ 2）不相等，被 applyRecord 的旧纪元门整体忽略
+ * （T2 形态 ① 重连后对话不更新的根因）。
+ */
+export function flipWritesEpochRecord(seeded: boolean, reason: SessionLogEpochReason | undefined): boolean {
+  return reason !== undefined && (seeded || reason === 'runtime-restart')
 }
 
 /**
@@ -526,6 +545,9 @@ export class SessionLogRegistry {
    * 故 `fromSeq < anchorSeq` 的 gap 判定与 subscribe 回放都能先拿到 epoch 帧）。
    * 未种子化的 session 走普通 seed（无旧纪元可废弃——首种子即 epoch 1）。
    *
+   * 'runtime-restart' 例外（T-f）：未种子化也翻转——判据见 flipWritesEpochRecord 注释
+   * （新进程的消费方投影来自旧进程，epoch 1 与陈旧本地纪元可能相等，翻转信令必须产出）。
+   *
    * epochSeq 由调用方从 bus 同一 seqCounter 空间预留（flipEpoch 的 seq 契约见其注释）。
    */
   flipAndSeed(
@@ -536,12 +558,14 @@ export class SessionLogRegistry {
     epochSeq: number,
   ): SessionLog {
     const existing = this.logs.get(sessionId)
-    if (existing === undefined || !existing.seeded) {
+    if (!flipWritesEpochRecord(existing?.seeded === true, reason)) {
+      // 未种子化且非 runtime-restart：无旧纪元可废弃——普通首种子（epoch 1，无 epoch 记录）
       return this.seed(sessionId, entries, input)
     }
-    existing.flipEpoch(reason, epochSeq)
-    existing.reseed(entries, input)
-    return existing
+    const log = this.ensure(sessionId)
+    log.flipEpoch(reason, epochSeq)
+    log.reseed(entries, input)
+    return log
   }
 
   /**

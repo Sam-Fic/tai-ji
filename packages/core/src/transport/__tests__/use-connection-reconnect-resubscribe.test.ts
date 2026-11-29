@@ -47,14 +47,17 @@ import { resetResyncTrigger } from '../../coordination/resync-trigger'
 // mockStateRef 必须是单一 const 实例：use-connection 的 connected 迁移 watch 在 beforeAll
 // init() 时捕获 getState() 返回的 ref，重新赋值变量会让 watch 失联（只允许 .value 变更）。
 // ws-client 是 use-connection 顶层依赖（D9：mock 不可消也不必消）。
+// setRestarting / setFailed 驱动 mockStateRef（生产语义：置态即迁移，watch 同步跟随）——
+// T-f F8 的 runtime-failed 归因用例依赖「handler 内 setFailed 的状态迁移先于 reason 补写」
+// 这一真实次序。
 const mockStateRef = ref<ConnectionState>('disconnected')
 let inboundHandler: ((msg: ServerMessage) => void) | null = null
 vi.mock('../ws-client', () => ({
   connect: vi.fn(),
   disconnect: vi.fn(),
   getState: () => mockStateRef,
-  setRestarting: vi.fn(),
-  setFailed: vi.fn(),
+  setRestarting: vi.fn(() => { mockStateRef.value = 'restarting' }),
+  setFailed: vi.fn(() => { mockStateRef.value = 'failed' }),
   onMessage: (cb: (msg: ServerMessage) => void) => {
     inboundHandler = cb
     return () => {
@@ -106,7 +109,12 @@ function makePorts(): ConnectionPorts {
       getRuntimeTargetSnapshot: vi.fn().mockResolvedValue(null),
       onRuntimePort: vi.fn().mockReturnValue(() => {}),
       onRuntimeRestarting: vi.fn().mockReturnValue(() => {}),
-      onRuntimeFailed: vi.fn().mockReturnValue(() => {}),
+      // [chat-log T-f F8] 捕获 use-connection 注册的真实 handler 供用例显式触发
+      // 「supervisor 上报 runtime 进程退出」广播
+      onRuntimeFailed: vi.fn((cb: () => void) => {
+        runtimeFailedHandler = cb
+        return () => { runtimeFailedHandler = null }
+      }),
       // RD-3#2：启动失败真因消费端口（推送置 failed 短路徒劳重连 + init 拉取兜底）
       onRuntimeError: () => () => {},
       getRuntimeStartError: async () => null,
@@ -116,12 +124,15 @@ function makePorts(): ConnectionPorts {
       isVisible: () => true,
       onVisibilityChange: () => () => {},
     },
-    env: { isMock: true, isDev: false },
+    env: { isMock: false, isDev: false },
     effects: {},
     t: vi.fn((key: string) => `[${key}]`),
     onRuntimeUnavailable: vi.fn(),
   }
 }
+
+/** runtime-failed IPC 广播的注册 handler（T-f F8：手动重试形态的 reason 归因写点）。 */
+let runtimeFailedHandler: (() => void) | null = null
 
 let pushInbound: (msg: ServerMessage) => void
 
@@ -357,5 +368,58 @@ describe('M1: WS 重连后订阅恢复', () => {
     await flushAsync()
 
     expect(subscribeFake).toHaveBeenCalledWith('s1', 5, 'runtime-restart')
+  })
+})
+
+describe('runtime-failed IPC 的 reason 归因（chat-log T-f F8：手动重试形态 = runtime-restart）', () => {
+  it('TC-R11: IPC runtime-failed（ws 未先关闭）→ failed → 手动重试重连后 subscribe 带 reason=runtime-restart', async () => {
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 500 })
+    await subscribeSession('s1')
+    vi.clearAllMocks()
+
+    // supervisor 上报 runtime 进程意外退出（ADR-0190 后无自动重启）：IPC 到达即置 failed
+    // （handler 内 setFailed 的状态迁移先于 reason 补写，与生产次序一致）。
+    runtimeFailedHandler?.()
+    await nextTick()
+    expect(mockStateRef.value).toBe('failed')
+    // 用户点连接屏重试 → supervisor spawn 新 runtime → runtime-port → 重连
+    mockStateRef.value = 'connecting'
+    await nextTick()
+    mockStateRef.value = 'connected'
+    await nextTick()
+    await flushAsync()
+
+    // runtime 换代形态：诊断 reason=runtime-restart（新 epoch 快照整体替换的触发路径）
+    expect(subscribeFake).toHaveBeenCalledWith('s1', 500, 'runtime-restart')
+  })
+
+  it('TC-R12: ws onclose 先记 reconnect、IPC runtime-failed 后到 → 权威覆盖仍收敛 runtime-restart', async () => {
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 500 })
+    await subscribeSession('s1')
+    vi.clearAllMocks()
+
+    // ws 先关闭（链路断开归因）→ IPC 后到（进程退出的权威归因，覆盖之）
+    mockStateRef.value = 'failed'
+    await nextTick()
+    runtimeFailedHandler?.()
+    await nextTick()
+    mockStateRef.value = 'connecting'
+    await nextTick()
+    mockStateRef.value = 'connected'
+    await nextTick()
+    await flushAsync()
+
+    expect(subscribeFake).toHaveBeenCalledWith('s1', 500, 'runtime-restart')
+  })
+
+  it('TC-R13: 同进程链路闪断（无 runtime-failed IPC）→ reason 保持 reconnect（两种形态可区分）', async () => {
+    subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 500 })
+    await subscribeSession('s1')
+    vi.clearAllMocks()
+
+    await simulateReconnect()
+    await flushAsync()
+
+    expect(subscribeFake).toHaveBeenCalledWith('s1', 500, 'reconnect')
   })
 })

@@ -19,6 +19,7 @@ import type {
   Segment,
   ResyncReason,
   ServerMessageUnion,
+  SessionLogRecord,
   BashDispatchReceipt,
 } from '@taiji/shared'
 import { isNotDeliveredError } from '../../errors'
@@ -46,6 +47,12 @@ export interface HistoryResult {
   anchorEntryId?: string | null
   /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
   inflight?: InflightSnapshot
+  /**
+   * [chat-log T-f F7] notice 记录段（`seq ≤ W` 升序）：notice 不产 entry（fold 只折叠
+   * entry 体），快照整体替换会抹掉投影里的提示行——applySnapshot 在替换后按序应用
+   * （复用 notice-record 单源投影，seq 计入已应用基线，records 回放不二次投影）。
+   */
+  notices?: SessionLogRecord[]
   /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间） */
   prepend?: boolean
 }
@@ -95,6 +102,9 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
     ...(reply.watermark !== undefined && { watermark: reply.watermark }),
     ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
     ...(reply.inflight !== undefined && { inflight: reply.inflight }),
+    // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）随 reply 透传——applySnapshot 整体
+    // 替换后按序重投影，提示行不被替换抹掉。
+    ...(reply.notices !== undefined && { notices: reply.notices }),
     ...(reply.prepend !== undefined && { prepend: reply.prepend }),
   }
 }

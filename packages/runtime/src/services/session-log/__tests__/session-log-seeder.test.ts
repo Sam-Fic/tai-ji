@@ -30,7 +30,6 @@ function seqStub(start = 0): SeqStub {
       stub.seq += count
       return base
     },
-    currentSeq: () => stub.seq,
   }
   return stub
 }
@@ -61,23 +60,24 @@ describe('SessionLogSeeder', () => {
     expect(log.seedWindowMeta).toEqual({ truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
   })
 
-  it('扫描窗口内序号空间被推进 → 放弃本轮种子（warn + false），不产出记录', async () => {
+  it('扫描窗口内序号空间被推进 → 种子段号段高于窗口帧，仍成功（T-f F6：无对账放弃）', async () => {
     const registry = new SessionLogRegistry()
     const seq = seqStub(7)
     const seeder = new SessionLogSeeder({
       registry,
       scanner: {
         readSeedEntries: async () => {
-          // 扫描期间一条 record 帧抢先取得 seq（并发 live 发布）
+          // 扫描期间一条 live 帧抢先取得 seq（恢复路径常态：pi 启动事件 / RPC 回执）
           seq.seq += 1
           return { entries: [USER_ENTRY], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }
         },
       },
       seq,
     })
-    await expect(seeder.seed('s2')).resolves.toBe(false)
-    expect(registry.get('s2')).toBeUndefined()
-  })
+    await expect(seeder.seed('s2')).resolves.toBe(true)
+    // 窗口帧占 8，种子段从 9 起——高于窗口帧，日志 seq 升序保持
+    expect(registry.get('s2')!.recordsSnapshot.map((r) => r.seq)).toEqual([9])
+ })
 
   it('已种子化日志不重种子（恢复入口的重复调用不是纪元事件）', async () => {
     const registry = new SessionLogRegistry()
@@ -202,7 +202,7 @@ describe('SessionLogSeeder 纪元翻转路径（T-b2，api.md 挂点「epoch 翻
     expect(broadcast).toEqual(['s1'])
   })
 
-  it('未种子化 + flip 原因 → 退化为普通首种子（无旧纪元可废弃，无 epoch 记录）', async () => {
+  it('未种子化 + flip 原因（runtime-restart）→ 仍写 epoch 记录 + 广播（T-f：新进程的消费方投影来自旧进程）', async () => {
     const registry = new SessionLogRegistry()
     const broadcast: string[] = []
     const seeder = new SessionLogSeeder({
@@ -212,6 +212,28 @@ describe('SessionLogSeeder 纪元翻转路径（T-b2，api.md 挂点「epoch 翻
       epochBroadcast: { broadcastEpochFrame: (sid) => broadcast.push(sid) },
     })
     await expect(seeder.seed('s2', 'runtime-restart')).resolves.toBe(true)
+    const log = registry.get('s2')!
+    expect(log.epoch).toBe(2)
+    // 驻留窗 = [epoch 记录@1, 种子段 2..3]——records[0].seq === 1（重启后重种子的验收面）
+    expect(log.recordsSnapshot.map((r) => [r.seq, r.kind, r.epoch])).toEqual([
+      [1, 'epoch', 2],
+      [2, 'entry', 2],
+      [3, 'entry', 2],
+    ])
+    expect(log.recordsSnapshot[0]!.payload).toEqual({ sessionId: 's2', reason: 'runtime-restart' })
+    expect(broadcast).toEqual(['s2'])
+  })
+
+  it('未种子化 + flip 原因（restore/revoke）→ 退化为普通首种子（无旧纪元可废弃，无 epoch 记录）', async () => {
+    const registry = new SessionLogRegistry()
+    const broadcast: string[] = []
+    const seeder = new SessionLogSeeder({
+      registry,
+      scanner: { readSeedEntries: async () => ({ entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }) },
+      seq: seqStub(),
+      epochBroadcast: { broadcastEpochFrame: (sid) => broadcast.push(sid) },
+    })
+    await expect(seeder.seed('s2', 'restore')).resolves.toBe(true)
     const log = registry.get('s2')!
     expect(log.epoch).toBe(1)
     expect(log.recordsSnapshot.every((r) => r.kind === 'entry')).toBe(true)
@@ -233,7 +255,7 @@ describe('SessionLogSeeder 纪元翻转路径（T-b2，api.md 挂点「epoch 翻
     expect(registry.get('s3')!.epoch).toBe(1)
   })
 
-  it('翻转路径的序号空间对账含 epoch 占位（扫描窗口内帧抢先 → 放弃本轮，epoch 记录仍在日志）', async () => {
+  it('扫描窗口内帧抢先 → 种子段仍成功且号段高于窗口帧（T-f F6：快照后移，无对账放弃）', async () => {
     const registry = new SessionLogRegistry()
     const seq = seqStub()
     const seeder = new SessionLogSeeder({
@@ -241,10 +263,11 @@ describe('SessionLogSeeder 纪元翻转路径（T-b2，api.md 挂点「epoch 翻
       scanner: { readSeedEntries: async () => ({ entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }) },
       seq,
     })
-    // 首轮种子：扫描窗口内无帧抢先（干净起点）
+    // 首轮种子（干净起点）
     await expect(seeder.seed('s4')).resolves.toBe(true)
-    const before = registry.get('s4')!.recordsSnapshot.map((r) => r.seq)
-    expect(before).toEqual([1, 2])
+    expect(registry.get('s4')!.recordsSnapshot.map((r) => r.seq)).toEqual([1, 2])
+    // 翻转路径：扫描窗口内一帧抢先（seq 3 被窗口帧占用）——快照与预留在扫描后的同一同步段，
+    // 种子段号段从 4 起（高于窗口帧），不放弃本轮
     const flip = new SessionLogSeeder({
       registry,
       scanner: {
@@ -255,9 +278,28 @@ describe('SessionLogSeeder 纪元翻转路径（T-b2，api.md 挂点「epoch 翻
       },
       seq,
     })
-    await expect(flip.seed('s4', 'restore')).resolves.toBe(false)
-    // 放弃本轮：不重种子、不写 epoch 记录（旧驻留段原样）
-    expect(registry.get('s4')!.recordsSnapshot.map((r) => r.seq)).toEqual(before)
-    expect(registry.get('s4')!.epoch).toBe(1)
+    await expect(flip.seed('s4', 'restore')).resolves.toBe(true)
+    const log = registry.get('s4')!
+    expect(log.epoch).toBe(2)
+    // 驻留窗 = [epoch 记录@4, 种子段 5..6]——窗口帧的 3 低于种子段，日志数组 seq 升序保持
+    expect(log.recordsSnapshot.map((r) => [r.seq, r.kind, r.epoch])).toEqual([
+      [4, 'epoch', 2],
+      [5, 'entry', 2],
+      [6, 'entry', 2],
+    ])
+    expect(log.recordsSnapshot[0]!.payload).toEqual({ sessionId: 's4', reason: 'restore' })
+  })
+
+  it('扫描失败（scanner 抛错）→ 显式降级不种子（序号空间不被占用）', async () => {
+    const registry = new SessionLogRegistry()
+    const seq = seqStub()
+    const seeder = new SessionLogSeeder({
+      registry,
+      scanner: { readSeedEntries: async () => { throw new Error('scan boom') } },
+      seq,
+    })
+    await expect(seeder.seed('s4')).resolves.toBe(false)
+    expect(registry.get('s4')).toBeUndefined()
+    expect(seq.seq).toBe(0)
   })
 })

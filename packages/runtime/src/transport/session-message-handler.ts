@@ -198,7 +198,7 @@ type SessionCaseRoutes = {
  *
  * 每个重同步入口（session.history / session.subscribe 回复）一条 info 级结构化日志：
  * callsite + reason（T-c：触发路径，请求体可选字段，缺省归一 'unspecified'）+ sid +
- * epoch / watermark / anchorEntryId + 记录数 / 消息数 / 在飞计数 / gap。
+ * epoch / watermark / anchorEntryId + 记录数 / notice 数 / 消息数 / 在飞计数 / gap。
  * 不记正文与图片（同一行内恒无 message 体）。
  *
  * 出口 = console.info：infra/logger 的 console monkey-patch 把它 tee 到同一份落盘日志
@@ -216,6 +216,7 @@ function logChatLogResync(
     inflightTools: number
     messages?: number
     records?: number
+    notices?: number
     gap?: boolean
     prepend?: boolean
   },
@@ -868,6 +869,9 @@ export class SessionMessageHandler {
           watermark: cut.watermark,
           anchorEntryId: cut.anchorEntryId,
           inflight: cut.inflight,
+          // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——快照整体替换后由消费方按序
+          // 重投影，提示行不再被替换抹掉（core applySnapshot 复用 notice-record 单源投影）。
+          notices: cut.notices,
         })
       }
     }
@@ -1157,6 +1161,7 @@ export class SessionMessageHandler {
       watermark: cut?.watermark ?? 0,
       anchorEntryId: cut?.anchorEntryId ?? null,
       records: records.length,
+      notices: cut?.notices.length ?? 0,
       inflightBlocks: cut?.inflight.blocks.length ?? 0,
       inflightTools: cut?.inflight.tools.length ?? 0,
       ...(gap ? { gap: true } : {}),
@@ -1170,6 +1175,9 @@ export class SessionMessageHandler {
       epoch: cut?.epoch ?? 0,
       watermark: cut?.watermark ?? 0,
       inflight: cut?.inflight ?? { blocks: [], tools: [] },
+      // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——与 session.history reply 同字段同
+      // 语义；桌面投影收敛入口是 history 快照，本字段供契约完备与按 reply 重建的消费方。
+      notices: cut?.notices ?? [],
     })
   }
 

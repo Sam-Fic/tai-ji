@@ -3554,7 +3554,7 @@
     },
     {
       "id": "C-state-23",
-      "summary": "chat 事实记录单一有序日志 + 同源切快照（chat-log 方案 A 契约要点 1～3 / api.md「存储」节）：record 类帧（message_start / block_end / message_end / tool_call_start / tool_call_end / bind / epoch / notice / turn_complete / file_changes / bashStart / bashAborted）必带 seq/epoch/key 且与 bus.publish 同一同步段入 SessionLog（seq 沿用 seqCounter 不另起计数器）；hint（tool_call_update）与 transient（delta_batch / legacy delta / thinking 族）不进日志；快照只从日志切（session.history 已种子化 session：W 捕获与 fold 在同一同步段，未种子化 = epoch 0 文件直读），session.subscribe 的 bus.subscribe 注册与 records 切取同一同步段；不得写第二套折叠派生（复用 core apply-entry 群）",
+      "summary": "chat 事实记录单一有序日志 + 同源切快照（chat-log 方案 A 契约要点 1～3 / api.md「存储」节）：record 类帧（message_start / block_end / message_end / tool_call_start / tool_call_end / bind / epoch / notice / turn_complete / file_changes / bashStart / bashAborted）必带 seq/epoch/key 且与 bus.publish 同一同步段入 SessionLog（seq 沿用 seqCounter 不另起计数器）；hint（tool_call_update）与 transient（delta_batch / legacy delta / thinking 族）不进日志；快照只从日志切（session.history 已种子化 session：W 捕获与 fold 在同一同步段，未种子化 = epoch 0 文件直读）；session.subscribe 的 bus.subscribe 注册与 records 切取同一同步段；不得写第二套折叠派生（复用 core apply-entry 群）。【T-f F7】notice 不产 entry（fold 只折叠 entry 体）——session.history / session.subscribe reply 的 notices 段携带 seq ≤ W 的 notice 记录（按 seq 升序），core applySnapshot 在整体替换后按序应用并复用 effects/notice-record 单源投影（seq 计入已应用基线，禁第二套 notice 投影派生、禁把 notice 物化进 fold）。【T-f F6】种子唯一挂点 = 恢复内核成功尾部（lifecycle 恢复之后、onRestoreSuccess 之前，先于 notice 发布），全部恢复入口经 facade.restoreSession 收敛传翻转原因。",
       "scope": [
         "packages/runtime/src/services/session-log/**",
         "packages/runtime/src/services/message-bus/**",

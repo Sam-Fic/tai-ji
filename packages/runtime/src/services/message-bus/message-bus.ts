@@ -659,14 +659,6 @@ export class MessageBus implements IMessageBus {
   }
 
   /**
-   * 当前 seq 计数（不推进）：SessionLogSeeder 的扫描前快照源。与 lastSeq 同值，两名并存是
-   * 为让调用点语义自明（种子读「起点」、对账读「高点」）。
-   */
-  currentSeq(sessionId: string): number {
-    return this.lastSeq(sessionId)
-  }
-
-  /**
    * state/stream 持久化分流单点（截断与正常双路径共用，两处仅帧对象/字节数不同）：
    * state → 写快照（同 typeKey 覆盖；typeKey 缺映射 → 快照跳写 + warn-once 显形）；
    * stream → ringPush（覆盖写 + B7 字节记账/超预算加速淘汰）。transient 不进本方法

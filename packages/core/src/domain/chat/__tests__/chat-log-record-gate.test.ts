@@ -17,7 +17,8 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { effectScope } from 'vue'
 import { createChatStore } from '../store'
 import type { ChatStoreInstance } from '../store'
-import type { Message, PiMessageEntry, ServerMessage } from '@taiji/shared'
+import type { Message, PiMessageEntry, ServerMessage, SessionLogRecord } from '@taiji/shared'
+import { PI_RESPAWN_NOTICE_CUSTOM_TYPE } from '@taiji/shared'
 import { msg } from './helpers/fixtures'
 
 function makeStore(): { store: ChatStoreInstance; dispose: () => void } {
@@ -291,5 +292,90 @@ describe('applyRecord：epoch 0 快照后的首条带 epoch 记录建立基线�
 
     expect(ids(store)).toEqual(['u-live'])
     expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBe(14)
+  })
+})
+
+describe('applySnapshot 的 notice 记录段（chat-log T-f F7：快照整体替换不抹提示行）', () => {
+  /** notice 帧载荷（record.payload 原样；单测直供）。 */
+  function noticePayload(key: string, kind = 'pi-respawn'): Record<string, unknown> {
+    return { sessionId: SID, key, kind, ...(kind === 'pi-respawn' ? { variant: 'restored' } : {}) }
+  }
+
+  /** notice 记录（LogRecord 形态；payload = notice 帧载荷原样）。 */
+  function noticeRecord(seq: number, key: string, kind = 'pi-respawn'): SessionLogRecord {
+    return { seq, epoch: 1, kind: 'notice', key, payload: noticePayload(key, kind) }
+  }
+
+  it('快照 notices 段在整体替换后按序投影（seq 升序；提示行不再被替换抹掉）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    // 旧投影：live 期投影出的崩溃恢复横幅（notice 记录 live 应用）
+    store.applyRecord(SID, rec('message.notice', 20, noticePayload('n-1')))
+    expect(ids(store)).toEqual(['n-1'])
+
+    // 重连快照（epoch 1 / W=30）：fold 出的 messages 不含提示行（notice 不产 entry），
+    // notices 段携带 seq ≤ W 的 notice 记录 → 替换后按序重投影。
+    store.applySnapshot(SID, {
+      messages: [partitionUser('f-u1'), { id: 'f-a1', role: 'assistant', content: '回答', status: 'complete', timestamp: 1 }],
+      epoch: 1,
+      watermark: 30,
+      notices: [noticeRecord(20, 'n-1')],
+    })
+
+    expect(ids(store)).toEqual(['f-u1', 'f-a1', 'n-1'])
+    const notice = store.getMessages(SID)[2]!
+    expect(notice.role).toBe('system')
+    expect(notice.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
+  })
+
+  it('幂等：快照 notices + records 回放各一次不产生两条（seq ≤ W 的 notice 被 no-op 门挡下）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot(SID, {
+      messages: [partitionUser('f-u1')],
+      epoch: 1,
+      watermark: 30,
+      notices: [noticeRecord(20, 'n-1')],
+    })
+    // records 回放（首订 fromSeq=0 形态）：notice 记录 seq=20 ≤ W=30 → no-op 门挡下
+    store.applyRecord(SID, rec('message.notice', 20, noticePayload('n-1')))
+    // live 重复投递（seq-gap 回放重叠段）同样被门挡下
+    store.applyRecord(SID, rec('message.notice', 20, noticePayload('n-1')))
+
+    expect(ids(store)).toEqual(['f-u1', 'n-1'])
+  })
+
+  it('notices 的 seq 计入已应用基线（appliedSeq ≥ notice seq，防 records 回放二次投影）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot(SID, {
+      messages: [partitionUser('f-u1')],
+      epoch: 1,
+      watermark: 30,
+      notices: [noticeRecord(20, 'n-1'), noticeRecord(25, 'n-2')],
+    })
+    expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBeGreaterThanOrEqual(25)
+    expect(ids(store)).toEqual(['f-u1', 'n-1', 'n-2'])
+  })
+
+  it('未登记投影的 notice kind（skill）只入日志不投影（单源投影的 kind 白名单不变）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot(SID, {
+      messages: [partitionUser('f-u1')],
+      epoch: 1,
+      watermark: 30,
+      notices: [noticeRecord(20, 'n-skill', 'skill')],
+    })
+    expect(ids(store)).toEqual(['f-u1'])
+    // 基线仍推进（记录已消费，不回放二次判定）
+    expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBeGreaterThanOrEqual(20)
+  })
+
+  it('旧 runtime reply 无 notices 字段 = 零提示段（向后兼容，行为与改造前一致）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot(SID, { messages: [partitionUser('f-u1')], epoch: 1, watermark: 30 })
+    expect(ids(store)).toEqual(['f-u1'])
   })
 })

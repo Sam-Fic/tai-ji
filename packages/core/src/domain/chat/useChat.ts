@@ -537,6 +537,8 @@ async function handleRevokeMessage(
       ...(history.watermark !== undefined && { watermark: history.watermark }),
       ...(history.anchorEntryId !== undefined && { anchorEntryId: history.anchorEntryId }),
       ...(history.inflight !== undefined && { inflight: history.inflight }),
+      // [chat-log T-f F7] notice 记录段随 reply 透传（撤回翻转后的新纪元快照同样携带）
+      ...(history.notices !== undefined && { notices: history.notices }),
       ...(history.prepend !== undefined && { prepend: history.prepend }),
     }
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), meta)

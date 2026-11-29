@@ -21,6 +21,7 @@
  */
 import type { ServerMessage } from '@taiji/shared'
 import { buildNoticeFrame } from '@taiji/shared'
+import type { SessionLogEpochReason } from '../session-log/session-log.js'
 
 /** 恢复编排依赖（窄接口注入，SessionService 组装——与 traceSync/records 的 deps 形态一致）。 */
 export interface RespawnDeps {
@@ -28,11 +29,15 @@ export interface RespawnDeps {
    *  可选调用语义由组装方保证（port 缺失按 false 继续，检查不得成为崩溃链新故障源）。 */
   isActive: (sessionId: string) => boolean
   /**
-   * 恢复执行内核（lifecycle.restoreSession 全流程 + onRestoreSuccess 成功出口——恢复全程
-   * 的唯一执行点，每次真实执行恰运行一次）。仅 ensureRestored 消费；join 方等待同一
-   * Promise，不经此内核、不重复发布。
+   * 恢复执行内核（lifecycle.restoreSession 全流程 + chat-log 种子 + onRestoreSuccess 成功
+   * 出口——恢复全程的唯一执行点，每次真实执行恰运行一次）。仅 ensureRestored 消费；join 方
+   * 等待同一 Promise，不经此内核、不重复发布。
+   *
+   * flip（chat-log T-f F6）：本次恢复的纪元翻转原因，由入口经 facade.restoreSession 的
+   * opts.epochFlip 透传（reattach = 'runtime-restart'，其余恢复 = 'restore'）——种子在
+   * 内核内、notice 发布之前执行，崩溃恢复横幅等恢复窗口内的记录才进得了新纪元的日志。
    */
-  restore: (sessionId: string) => Promise<unknown>
+  restore: (sessionId: string, flip?: SessionLogEpochReason) => Promise<unknown>
   /** session 级消息发布（sessionId 必带，规则 7；bus 未注入时由组装方 no-op）。 */
   publish: (sessionId: string, msg: ServerMessage) => void
 }
@@ -142,10 +147,14 @@ export class RespawnOrchestrator {
    * 不报错不双跑——恢复进行中用户发消息，等恢复完成后继续）；原恢复失败则 join 方得到
    * 同一失败（不吞错）。
    *
+   * flip：本次恢复的纪元翻转原因（chat-log T-f F6）——透传给恢复内核的种子挂点。已有
+   * in-flight 时 join 方不改内核已定的翻转原因（在途恢复的种子先发起，其翻转原因即本次
+   * 恢复的事实归因）；未在途时以本次调用方的原因为准。
+   *
    * 是否有活进程（exited client 纵深防御）仍归 SessionService.ensureActive 前置判定——
    * 本方法只负责「恢复执行 + in-flight 簿记」。
    */
-  async ensureRestored(sessionId: string): Promise<void> {
+  async ensureRestored(sessionId: string, flip?: SessionLogEpochReason): Promise<void> {
     const inFlight = this.restoringSessions.get(sessionId)
     if (inFlight) {
       console.log(`[pi-respawn] ensureRestored: joining in-flight restore for ${sessionId}`)
@@ -153,7 +162,7 @@ export class RespawnOrchestrator {
     }
     const restorePromise: Promise<void> = (async () => {
       console.log(`[pi-respawn] ensureRestored: restoring ${sessionId}...`)
-      await this.deps.restore(sessionId)
+      await this.deps.restore(sessionId, flip)
     })()
     this.restoringSessions.set(sessionId, restorePromise)
     try {
