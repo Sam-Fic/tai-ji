@@ -35,6 +35,17 @@ vi.mock('vue-i18n', async () => {
     'panel.message.bashTimeout': '已超时',
     'panel.message.bashCommandLabel': '完整命令',
     'panel.message.noticeDetailLabel': '通知全文',
+    'panel.message.smartContextThreshold': '上下文接近上限',
+    'panel.message.smartContextThresholdLabel': '用量与建议',
+    'panel.message.smartContextUsage': '触发时刻已用 {usage}（{percent}）',
+    'panel.message.smartContextTier': '已越过提醒档位 {tier}',
+    'panel.message.smartContextFiredAt': '触发 {time}',
+    'panel.message.smartContextCompactionFailed': '压缩未完成',
+    'panel.message.smartContextCompactionPaused': '压缩未完成，自动压缩已暂停',
+    'panel.message.smartContextHalted': '已暂停',
+    'panel.message.smartContextFailureLabel': '失败原因与恢复',
+    'panel.message.smartContextCompactionBusy': '压缩进行中',
+    'panel.message.smartContextCompactionNotStarted': '压缩未启动',
     'panel.message.compactionSummaryLabel': '压缩摘要',
     'common.copy': '复制',
     'common.copied': '已复制',
@@ -595,5 +606,97 @@ describe('SystemNotice 模型切换行长 meta（G2-4 回归）', () => {
   it('常规长度 meta 同样带 title（原文即全文，无害）', () => {
     const wrapper = mount(SystemNotice, { props: { message: switchMessage() } })
     expect(wrapper.find('[data-testid="system-notice-meta"]').attributes()['title']).toBe('faux-1 → faux-1-b')
+  })
+})
+
+describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29）', () => {
+  /** 构造扩展投递的结构化用户行（content 空 + details 事实，display:true 即时可见） */
+  function scMessage(details: Record<string, unknown>): Message {
+    return {
+      id: 'sc-1',
+      role: 'system',
+      customType: 'smart-context',
+      content: '',
+      details,
+      display: true,
+      status: 'complete',
+      timestamp: NOW,
+    } as unknown as Message
+  }
+
+  it('threshold-reminder → 主体恒为有界短语，用量与占比进 mono meta', () => {
+    const wrapper = mount(SystemNotice, {
+      props: {
+        message: scMessage({
+          source: 'threshold-reminder',
+          tokens: 613_523,
+          contextWindow: 1_000_000,
+          percent: 61.4,
+          crossedTiers: [600_000],
+          tierCount: 3,
+          firedAt: NOW,
+          advice: '达成阶段边界后压缩上下文。',
+        }),
+      },
+    })
+    const text = wrapper.get('[data-testid="system-notice-text"]').text()
+    expect(text).toBe('上下文接近上限') // 主体短语（不是扩展侧长文案）
+    expect(text).not.toContain('compact_context') // 三条件自查不外露给用户
+    const meta = wrapper.get('[data-testid="system-notice-meta"]').text()
+    expect(meta).toContain('613.5K / 1M')
+    expect(meta).toContain('61.4%')
+    wrapper.unmount()
+  })
+
+  it('threshold-reminder 详情含用量/档位/建议（悬停可读全文，主体不承载）', () => {
+    const wrapper = mount(SystemNotice, {
+      props: {
+        message: scMessage({
+          source: 'threshold-reminder',
+          tokens: 613_523,
+          contextWindow: 1_000_000,
+          percent: 61.4,
+          crossedTiers: [600_000],
+          tierCount: 3,
+          advice: '达成阶段边界后压缩上下文。',
+        }),
+      },
+    })
+    // 主体带点状下划线（方案 A 可发现性暗示），详情通过 HoverCard portal 挂 body
+    expect(wrapper.get('[data-testid="system-notice-text"]').classes().join(' ')).toContain('decoration-dotted')
+    wrapper.unmount()
+  })
+
+  it('compact-failed → 短语「压缩未完成」，熔断时主体带暂停语义且 meta 走 warn 档', () => {
+    const wrapper = mount(SystemNotice, {
+      props: {
+        message: scMessage({ source: 'compact-failed', reason: '摘要生成未返回结果。', circuitBreakerOpen: true }),
+      },
+    })
+    expect(wrapper.get('[data-testid="system-notice-text"]').text()).toBe('压缩未完成，自动压缩已暂停')
+    expect(wrapper.get('[data-testid="system-notice-meta"]').classes().join(' ')).toContain('text-warn')
+    wrapper.unmount()
+  })
+
+  it('compact-busy / compact-start-failed → 各自短语（不含原因原文）', () => {
+    const busy = mount(SystemNotice, {
+      props: { message: scMessage({ source: 'compact-busy', advice: '已并入该任务。' }) },
+    })
+    expect(busy.get('[data-testid="system-notice-text"]').text()).toBe('压缩进行中')
+    busy.unmount()
+
+    const failed = mount(SystemNotice, {
+      props: { message: scMessage({ source: 'compact-start-failed', reason: '门控拒绝' }) },
+    })
+    expect(failed.get('[data-testid="system-notice-text"]').text()).toBe('压缩未启动')
+    failed.unmount()
+  })
+
+  it('details 畸形（无 source）→ 落兜底原文行（不静默丢消息）', () => {
+    const wrapper = mount(SystemNotice, {
+      props: { message: scMessage({ reason: '没有 source 字段' }) },
+    })
+    expect(wrapper.find('[data-testid="system-notice-text"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

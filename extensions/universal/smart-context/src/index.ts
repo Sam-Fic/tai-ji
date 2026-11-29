@@ -12,7 +12,7 @@
  * - session_shutdown：后台任务取消（D3 第一层）
  * - session_tree：仅观测告警（D3 rejected：会话内回退不破坏压缩正确性，不取消）
  * - agent_settled：后台压缩自动触发（D4：触发线/互斥/门控/独立熔断判定内聚 manager）
- *   + 越档检查 + marker 持久化（D15）+ nextTurn 投递一次性提醒（D3/D4①）
+ *   + 越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 / agent nextTurn）
  * - registerCompactContextTool：注入 background 契约（U5——工具路径与自动触发共享
  *   互斥容器；工具纯触发化后无异步回调，isCtxStale 过渡字段退役）
  * - 后台压缩落盘段 stale ctx 防线（C-pi-17）：manager 的 isCtxStale 注入位由本文件的
@@ -27,11 +27,17 @@
  *   compaction entry 合成对话流分界行帧，分界行不再只能重开可见
  * - model_select：跨界通知 + downshift 提醒（D5/D4①）
  *
- * 通知投递路径（D4①，delivery-ownership-kernel）：四类通知全部经 notices.ts 的
- * sendSmartContextNotice 走 nextTurn（随下一次 prompt 注入、不自起 run）——通知 run 不再
- * 抢占用户消息投递跑道。手动触发失败回执（start-failed/busy）走即时投递（见 notices.ts
- * sendSmartContextImmediateNotice）。后台压缩全程不掐 turn（C2 后手动压缩不经 pi 同步
- * compact 链，进行中回合不受影响），无「被压缩掐断的 turn」需续跑兜底。
+ * 通知投递路径（D4①，delivery-ownership-kernel，2026-11-29 通道三分重构）：
+ *   - **user 通道**（sendSmartContextUserNotice / …UserText）：触发即达（无 deliverAs 的
+ *     即时形态），对话流立刻出现；只交结构化事实或短语，细则由 ui 组装进悬停详情。
+ *     覆盖：阈值提醒、压缩失败、/compact 回执（busy / start-failed）。
+ *   - **agent 通道**（sendSmartContextAgentNotice）：nextTurn + display:false，随下一次
+ *     prompt 作为上下文注入，不进对话流。覆盖：同一阈值事实的三条件自查、模型跨界、
+ *     downshift、压缩完成回执（用户侧由分界行承担，见 notices.ts 头注 C 条）。
+ * 历史形态是「四类全走 nextTurn + display:true」，导致用户在压缩完成后才收到「到阈值了」
+ * 的过期判断并与分界行重复——通道按受众拆开即结构性消除。后台压缩全程不掐 turn
+ * （C2 后手动压缩不经 pi 同步 compact 链，进行中回合不受影响），无「被压缩掐断的 turn」
+ * 需续跑兜底。
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -50,12 +56,16 @@ import {
 	type TakeoverState,
 } from "./compact-handler.js";
 import {
-	sendSmartContextImmediateNotice,
-	sendSmartContextNotice,
+	sendSmartContextAgentNotice,
+	sendSmartContextUserNotice,
+	sendSmartContextUserText,
 	buildCompactBusyNotice,
+	buildCompactBusyDetails,
 	buildCompactCompleteNotice,
+	buildCompactFailureDetails,
 	buildCompactFailureNotice,
 	buildCompactStartFailureNotice,
+	buildUserThresholdNotice,
 	sendCompactionPersistSignal,
 } from "./notices.js";
 import { buildDownshiftNotice, buildSwitchNotice, buildThresholdReminder } from "./reminder.js";
@@ -221,9 +231,11 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 				tokensBefore: result.tokensBefore,
 				tokensAfter,
 			});
-			debugLog(`compact complete notice queued (sessionId=${settlement.sessionId} tokens=${result.tokensBefore}->${tokensAfter})`);
+			debugLog(`compact complete receipt queued (sessionId=${settlement.sessionId} tokens=${result.tokensBefore}->${tokensAfter})`);
 			guardStaleCtx(() => {
-				sendSmartContextNotice(pi, text, "compact-complete");
+				// 结果语义：用户侧的可见形态由 runtime 合成的分界行承担（compactionSummary
+				// entry → ui「已压缩上下文」）。本条只留模型侧事实回执，display:false。
+				sendSmartContextAgentNotice(pi, text, "compact-complete");
 			}, {
 				isCtxStale,
 				label: "smart-context:compact-complete-notice",
@@ -231,16 +243,18 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			});
 			return;
 		}
-		const text = buildCompactFailureNotice({
+		const failureInput = {
 			outcome: settlement.outcome,
 			droppedReason: settlement.droppedReason,
 			error: settlement.error,
 			failureStreak: settlement.failureStreak,
 			circuitBreakerOpen: settlement.circuitBreakerOpen,
-		});
+		} as const;
+		const text = buildCompactFailureNotice(failureInput);
+		const details = buildCompactFailureDetails(failureInput);
 		debugLog(`compact failure notice queued (sessionId=${settlement.sessionId} outcome=${settlement.outcome})`);
 		guardStaleCtx(() => {
-			sendSmartContextNotice(pi, text, "compact-failed");
+			sendSmartContextUserText(pi, text, "compact-failed", details);
 		}, {
 			isCtxStale,
 			label: "smart-context:compact-failed-notice",
@@ -331,7 +345,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	// 工具 busy 回执一致）；抛错 = 非互斥失败（门控拒绝/探测失败/无可压内容），失败文案经
 	// 即时通知通道投递后不再重抛——重抛只进 pi emitError 日志、用户不可见，通知才是用户
 	// 可达的失败呈现（发送失败由投递函数内吞留痕，与其他通知同语义）。两条回执走即时
-	// 形态（sendSmartContextImmediateNotice）：承载的是用户刚敲的 /compact 的即时失败
+	// 形态（sendSmartContextUserText）：承载的是用户刚敲的 /compact 的即时失败
 	// 事实，nextTurn 的 pending 队列会把它推迟到用户下一条消息后才可见——失败提示与
 	// 触发动作脱钩，且 renderer 受理 toast（「后台压缩已启动」）已先行，延迟到达 = 假成功
 	// 观感；即时形态空闲即达，与受理 toast 形成「受理≠成功、失败独立可见」的完整回执链。
@@ -345,10 +359,11 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 					customInstructions = decodeURIComponent(args.trim());
 				} catch (error) {
 					debugLog(`__taiji_compact__ args decode failed: ${toErrorMessage(error)}`);
-					sendSmartContextImmediateNotice(
+					sendSmartContextUserText(
 						pi,
-						buildCompactStartFailureNotice(`压缩指引参数解码失败（预期百分号编码）：${toErrorMessage(error)}`),
+						buildCompactStartFailureNotice(),
 						"compact-start-failed",
+						{ reason: `压缩指引参数解码失败（预期百分号编码）：${toErrorMessage(error)}` },
 					);
 					return;
 				}
@@ -358,12 +373,14 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 				started = background.startForTool(_ctx, customInstructions, "manual");
 			} catch (error) {
 				debugLog(`__taiji_compact__ start failed: ${toErrorMessage(error)}`);
-				sendSmartContextImmediateNotice(pi, buildCompactStartFailureNotice(toErrorMessage(error)), "compact-start-failed");
+				sendSmartContextUserText(pi, buildCompactStartFailureNotice(), "compact-start-failed", {
+					reason: toErrorMessage(error),
+				});
 				return;
 			}
 			if (!started) {
 				debugLog("__taiji_compact__ busy: background compaction already running (idempotent receipt)");
-				sendSmartContextImmediateNotice(pi, buildCompactBusyNotice(), "compact-busy");
+				sendSmartContextUserText(pi, buildCompactBusyNotice(), "compact-busy", buildCompactBusyDetails());
 			}
 		},
 	});
@@ -388,7 +405,6 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 
 		for (const t of crossed) state.firedThresholds.add(t);
 		const compactionCount = readCompactionCount(ctx);
-		const message = buildThresholdReminder(crossed, usage.tokens ?? 0, usage.contextWindow, compactionCount);
 		debugLog(`reminder fired: tiers=${crossed.join(",")} tokens=${usage.tokens}`);
 		// D15：marker 落 session entries（先写，fire-once 语义优先于投递）——下次
 		// reload/进程重启从这里重建 fired，同一档不再重复提醒。
@@ -399,17 +415,41 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			label: "smart-context:fired-marker",
 			onStale: (error) => debugLog(`fired marker skipped (stale ctx): ${toErrorMessage(error)}`),
 		});
-		// D4①：nextTurn（随下一次 prompt 作为 custom role 上下文注入，不自起 run）——原 followUp
-		// 会在 agent 空闲后自起一个提醒 run，与用户消息同抢 prompt 跑道（故事 C 的三重放大器之一）。
+		// 同一越档事实投两条，受众不同（登记表 system-notices/registry.ts 的 smart-context 两行）：
+		//
+		// ① user 通道（触发即达）：走无 deliverAs 的即时形态，pi 空闲时同帧 append + emit，
+		//    对话流立刻出现；只交结构化事实（tokens/percent/档位/触发时刻），短语与 meta 由 ui
+		//    组装。**为什么不再走 nextTurn**：队列要等用户下一条消息才 drain（2026-11-29 实测
+		//    23:10 的提醒 04:25 才送达，携带的 613.5K 早已被压缩成 235.9K——用户看到的是一条
+		//    过期判断，且与被压缩的事实重复）。
+		//
+		// ② agent 通道（nextTurn + display:false）：三条件自查清单随下一次 prompt 作为 custom
+		//    role 上下文注入，不进对话流；文案不含会过期的用量数字（档位是配置常量）。
+		//
 		// 防循环：crossed 全部已标记 fired，marker 与提醒触发的 settled 不会重复发。
 		// 事件回调内直接调用捕获的 pi——session 替换窗口可能 stale（crash-resilience D1
 		// 普查接入点），检查 stale 静默降级（不杀 pi 进程），非 stale 错误原样上抛。
+		const userDetails = buildUserThresholdNotice({
+			tokens: usage.tokens ?? 0,
+			contextWindow: usage.contextWindow,
+			crossedTiers: crossed,
+			tierCount: config.reminderThresholds.length,
+			firedAt: Date.now(),
+		});
 		guardStaleCtx(() => {
-			sendSmartContextNotice(pi, message, "threshold-reminder");
+			sendSmartContextUserNotice(pi, userDetails, "threshold-reminder");
 		}, {
 			isCtxStale,
-			label: "smart-context:threshold-reminder",
-			onStale: (error) => debugLog(`threshold reminder delivery skipped (stale ctx): ${toErrorMessage(error)}`),
+			label: "smart-context:threshold-reminder-user",
+			onStale: (error) => debugLog(`threshold reminder (user) delivery skipped (stale ctx): ${toErrorMessage(error)}`),
+		});
+		const agentMessage = buildThresholdReminder(crossed, usage.tokens ?? 0, usage.contextWindow, compactionCount);
+		guardStaleCtx(() => {
+			sendSmartContextAgentNotice(pi, agentMessage, "agent-threshold-reminder");
+		}, {
+			isCtxStale,
+			label: "smart-context:threshold-reminder-agent",
+			onStale: (error) => debugLog(`threshold reminder (agent) delivery skipped (stale ctx): ${toErrorMessage(error)}`),
 		});
 	});
 
@@ -432,7 +472,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			// 调整（compact 工具 execute 有运行时门控校验兜底），不为通知烧一整轮全量上下文。
 			// session 替换窗口可能 stale（D1 普查接入点）——检查 stale 静默降级
 			guardStaleCtx(() => {
-				sendSmartContextNotice(pi, notice, "model-switch");
+				sendSmartContextAgentNotice(pi, notice, "model-switch");
 			}, {
 				isCtxStale,
 				label: "smart-context:switch-notice",
@@ -453,7 +493,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			// "建议"非紧急（同 S1 裁决）：triggerTurn:false 不唤醒轮次，用户继续对话时
 			// LLM 自行决策是否先压缩。session 替换窗口可能 stale（D1 普查接入点）——检查 stale 静默降级
 			guardStaleCtx(() => {
-				sendSmartContextNotice(pi, downshift, "model-downshift");
+				sendSmartContextAgentNotice(pi, downshift, "model-downshift");
 			}, {
 				isCtxStale,
 				label: "smart-context:downshift-notice",

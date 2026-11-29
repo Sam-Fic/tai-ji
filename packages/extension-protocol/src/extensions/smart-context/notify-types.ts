@@ -34,3 +34,78 @@ export function parseCompactionPersistSignal(details: unknown): CompactionPersis
   if (d.source !== COMPACTION_ENTRY_APPENDED_SOURCE) return null
   return { compactionId: typeof d.compactionId === 'string' ? d.compactionId : undefined }
 }
+
+// ── 用户可见行的结构化载荷（写侧扩展 / 读侧 ui SystemNotice 共用）────────────────
+//
+// 为什么载荷要结构化而不是只给一段文本：user 可见行必须是有界短语 + mono meta + 悬停详情
+// （DESIGN §6.1 方案 A）。短语与 meta 由 ui 按 i18n 组装，扩展只交付**事实**
+// （数字、档位、建议动作），否则同一行会出现「扩展文案 vs ui 文案」两份措辞。
+//
+// 四类 source（与系统消息登记表 packages/extension-protocol/src/system-notices/registry.ts
+// 的 smart-context 行逐条对应）：
+//   - threshold-reminder   用户可见的档位提醒（扩展触发时刻的用量快照）
+//   - compact-failed       压缩失败（终局事实 + 恢复动作）
+//   - compact-busy         后台压缩进行中的幂等回执
+//   - compact-start-failed 手动压缩启动失败（含原因）
+export type SmartContextUserNoticeSource =
+  | "threshold-reminder"
+  | "compact-failed"
+  | "compact-busy"
+  | "compact-start-failed"
+
+/** 用户行载荷（缺字段即降级：ui 只渲染拿得到的部分，不猜）。 */
+export interface SmartContextNoticeDetails {
+  /** 用途判别（决定 ui 走哪条短语分支）。 */
+  source: SmartContextUserNoticeSource | string
+  /** 触发时刻的上下文用量（token 数；压缩刚完成时可能缺失）。 */
+  tokens?: number
+  /** 模型窗口（token 数）。 */
+  contextWindow?: number
+  /** 用量百分比（0~100，一位小数由写侧 round）。 */
+  percent?: number
+  /** 本次越过的档位（token 绝对值数组，配置常量不是用量）。 */
+  crossedTiers?: number[]
+  /** 配置档位总数（用于「第 N 档 / 共 M 档」）。 */
+  tierCount?: number
+  /** 触发时刻（epoch ms，用户行详情里显示，便于用户识别「这是刚才那一刻」）。 */
+  firedAt?: number
+  /** 建议动作（自然语言；进悬停详情，不进主体）。 */
+  advice?: string
+  /** 失败原因 / 启动失败原因（进悬停详情）。 */
+  reason?: string
+  /** 是否已触发自动压缩熔断（失败行 meta 用）。 */
+  circuitBreakerOpen?: boolean
+}
+
+/** details 收窄为 Record（防御解析单点，与 parseBgNotifyDetails 同款）。 */
+function asRecord(details: unknown): Record<string, unknown> | null {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return null
+  return details as Record<string, unknown>
+}
+
+/**
+ * 防御性解析用户行载荷：非对象 / source 缺失或非串 → null（消费方走普通文本兜底，
+ * 不静默丢消息）。其余字段逐个校验，畸形字段该项降级为 undefined（不整条丢弃——
+ * 一个坏字段不该让整行消失）。
+ */
+export function parseSmartContextNoticeDetails(details: unknown): SmartContextNoticeDetails | null {
+  const d = asRecord(details)
+  if (!d || typeof d.source !== "string") return null
+  const num = (key: string): number | undefined => (typeof d[key] === "number" && Number.isFinite(d[key] as number) ? (d[key] as number) : undefined)
+  const str = (key: string): string | undefined => (typeof d[key] === "string" && d[key] !== "" ? (d[key] as string) : undefined)
+  const crossed = Array.isArray(d.crossedTiers)
+    ? (d.crossedTiers as unknown[]).filter((t): t is number => typeof t === "number" && Number.isFinite(t))
+    : undefined
+  return {
+    source: d.source,
+    tokens: num("tokens"),
+    contextWindow: num("contextWindow"),
+    percent: num("percent"),
+    ...(crossed && crossed.length > 0 && { crossedTiers: crossed }),
+    tierCount: num("tierCount"),
+    firedAt: num("firedAt"),
+    advice: str("advice"),
+    reason: str("reason"),
+    ...(typeof d.circuitBreakerOpen === "boolean" && { circuitBreakerOpen: d.circuitBreakerOpen }),
+  }
+}

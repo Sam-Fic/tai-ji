@@ -274,6 +274,21 @@ export default {
     // [notice-family-phrase-detail] hover-detail panel titles (shared by SystemNotice rows + ActivityStrip bash row)
     bashCommandLabel: 'Command',
     noticeDetailLabel: 'Full notice',
+    // [system-notice-polish 2026-11-29] smart-context user rows (structured details → ui assembly):
+    // bounded phrase body, mono meta for numbers, details in the hover card. Why in ui: the
+    // extension only ships facts (tokens/percent/tier/firedAt/reason) and phrases need i18n —
+    // two copy sources would drift.
+    smartContextThreshold: 'Context nearing the limit',
+    smartContextThresholdLabel: 'Usage and advice',
+    smartContextUsage: 'At trigger time: {usage} used ({percent})',
+    smartContextTier: 'Reminder tier crossed: {tier}',
+    smartContextFiredAt: 'Fired {time}',
+    smartContextCompactionFailed: 'Compaction did not finish',
+    smartContextCompactionPaused: 'Compaction did not finish; auto-compaction paused',
+    smartContextHalted: 'Paused',
+    smartContextFailureLabel: 'Cause and recovery',
+    smartContextCompactionBusy: 'Compaction in progress',
+    smartContextCompactionNotStarted: 'Compaction did not start',
     // [system-notice-rendering-upgrade U3] boundary row splits into main/sub copies (D5, consumed by
     // U6): count main copy + "resumed" sub copy. No leading dot in the value — the separator is
     // rendered conditionally by the consumer (design D5: "no leading dot when there is no main copy")

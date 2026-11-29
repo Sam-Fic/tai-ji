@@ -4,37 +4,61 @@ import type { Segment } from './segments'
 import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
-import {
-  SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
-  WORKFLOW_RESULT_CUSTOM_TYPE,
-} from '@zhushanwen/extension-protocol'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf, systemNoticesOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
 /**
- * 完成通知类 customType SSOT（conversation-renderer-model-unification §3.3.2：
- * 黑名单已删，收敛为 display 单一判别）。
+ * 完成通知类 customType（派生自系统消息登记表，不再手写集合）。
  *
- * 这些 custom_message 触发 pi triggerTurn 唤醒 agent 在后续 turn 处理结果——对用户是噪声，
- * 结果由 agent 后续 turn 体现。两条消费通路共用此 SSOT，避免字面量漂移：
- * - core apply-entry custom_message case：完成通知类覆写 display:false（实时 customStart
- *   喂 entry 与重开 replay 同一个 reducer 覆写点，2026-08-19 custom 双管线收敛；实时侧
- *   registry customStart 只构造 entry，不再独立覆写）
- * - runtime mapSessionEntries / entry-tree-builder：对称覆写 display:false（历史链路，方案 Z）
+ * 判据 = 登记表里 `audience === 'result'` 且 `display === true` 的消息：这些 custom_message
+ * 由扩展经 delivery-port 送达并唤醒 agent 在后续 turn 处理结果——对用户是「已处理」的聚合
+ * 行（core 按 details 折叠成一条边界行），原始 custom_message 行本身必须隐藏，否则同一事实
+ * 两行可见。判定与登记表同步，新增结果类通知只登记不改本集合。
  *
- * `managed-session-notify`：managed session 完成/死亡通知（notify-once D9）——
- * session-manager extension 经 B-ledger 送达的 custom message，与 extension 端
- * MANAGED_SESSION_NOTIFY_CUSTOM_TYPE、core extractNotifyRecords 分支三处同值。
+ * 两条消费通路共用此判别（避免字面量漂移）：
+ * - core apply-entry custom_message case：覆写 display:false（实时 customStart 喂 entry 与
+ *   重开 replay 同一个 reducer 覆写点，2026-08-19 custom 双管线收敛）；
+ * - runtime mapSessionEntries / entry-tree-builder：对称覆写 display:false（历史链路，方案 Z）。
  */
 // 显式 Set<string>：保持既有类型范围（成员常量是 as const 字面量类型，缺省推断会
 // 收窄成联合字面量 Set，令消费方 .has(entry.customType: string) 编译期红）
-// 'managed-session-notify' 暂未入 extension-protocol 词表（常量在 session-manager
-// 扩展内部），单源化跟进项
-export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set([
-  SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
-  WORKFLOW_RESULT_CUSTOM_TYPE,
-  'managed-session-notify',
-])
+export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set(
+  systemNoticesOf('result')
+    .filter((entry) => entry.display)
+    .map((entry) => entry.customType),
+)
+
+/**
+ * 对话流可见性判别（登记表唯一判据）：consumer（core reducer / runtime mapper）在
+ * custom_message 派生段调本函数，不各自维护 customType 集合。
+ *
+ * 语义：登记表的 `display` 是**作者意图**（该通道是否把握手权交给用户视野）；持久化 entry
+ * 里的 display 是 pi TUI 语义的历史值，可能与之不符。真实可见性 = 登记值（未登记 →
+ * 退回 entry 原值，兼容第三方扩展）。`undefined` 表示「按 entry 原值」。
+ *
+ * 完成通知类（audience='result'）额外恒判 false 的原因：它们的用户可见形态由 core 折叠
+ * 聚合行承担，原始行必须退场（与 COMPLETE_NOTIFY_CUSTOM_TYPES 同一事实的两个视角）。
+ * `details` 只被 subagent-directive 分支消费（定向气泡要求载荷可解析才可见）。两条规则按
+ * customType 先后短路，不会叠加。
+ */
+export function resolveNoticeDisplay(
+  customType: string,
+  persisted: boolean | undefined,
+  details?: unknown,
+): boolean | undefined {
+  const entry = systemNoticeOf(customType)
+  if (!entry) return persisted
+  // 结果语义：用户可见形态由 core 折叠聚合行承担，原始行恒隐藏
+  if (entry.audience === 'result') return false
+  // 定向消息：写侧落 display:false（pi TUI 语义），taiji 要求「重开后仍在」——登记表声明
+  // display:true，但只有 details 可解析时才放行（畸形载荷降级隐藏，与 live 侧解析失败
+  // 不广播对称）。该判定需要 details，故本函数是 details 敏感的单一判别点。
+  if (customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
+    return parseSubagentDirective('', details) !== null
+  }
+  return entry.display
+}
 
 // subagent-directive customType SSOT：经 extension-protocol 单源 re-export（生产侧
 // = 壳 /subagents message 留痕写点，消费侧 = parseSubagentDirective 判型 / runtime
@@ -45,7 +69,7 @@ export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set([
 // customType 即本常量，content=定向文本原文，details={subagentId, slug, direction:'user'}，
 // display:false（false 是 pi TUI 渲染语义；taiji 消费侧另行决定显隐，见
 // parseSubagentDirective 消费点）。留痕进主 agent 上下文但不 triggerTurn（留痕 ≠ 处理）。
-export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE }
 
 /**
  * 定向消息数据——live 广播（subagent.directive payload 去掉 sessionId）与 reload 聊天流

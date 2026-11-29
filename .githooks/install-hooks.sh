@@ -2347,6 +2347,32 @@ else
     echo -e "${GREEN}[OK] 无 record 写点载体变更，跳过 record 持久化写点检查${NC}"
 fi
 
+# ============================================================================
+# 系统消息接入契约检查（scripts/check-system-notice-contract.mjs）
+#   触发范围：extensions/**（含 shared）/ packages/subagent-core/src 与登记表本体
+#   （packages/extension-protocol/src/system-notices/registry.ts）的 staged 变更。
+#   规则本体不在文档里：登记表文件头 + 每项字段注释即规范（写侧通道三分、可见性、
+#   长度纪律、新增步骤）；本门只把「没按规范接」变红（未登记 customType / user 行走
+#   延迟通道 / agent 通道漏成可见 / 结果语义双重可见 / 登记表自身重复键与字段缺失）。
+#   不设独立 SKIP_* 开关（R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
+# ============================================================================
+SYSTEM_NOTICE_STAGED=$(git diff --cached --name-only -- ':(glob)extensions/**' ':(glob)packages/subagent-core/src/**' ':(glob)packages/extension-protocol/src/system-notices/**' scripts/check-system-notice-contract.mjs)
+if echo "$SYSTEM_NOTICE_STAGED" | grep -qE "^extensions/|^packages/subagent-core/src/|^packages/extension-protocol/src/system-notices/|^scripts/check-system-notice-contract\.mjs$"; then
+    print_section "[系统消息接入契约检查]"
+    if [ ! -f "scripts/check-system-notice-contract.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-system-notice-contract.mjs（契约门缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-system-notice-contract.mjs; then
+        echo -e "${RED}[ERROR] 系统消息接入契约检查未通过——按上方 ✗ 明细与 Recovery 指引改${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 系统消息接入契约检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无系统消息载体变更，跳过系统消息接入契约检查${NC}"
+fi
+
 # 文档-代码符号漂移检查（C-proc-10）
 #   触发范围：映射设计文档（docs/design/）/ update 源码模块 / 检查脚本及其单测 /
 #   TEST-STRATEGY.md / docs/testing/，加任意源码文件（.ts/.tsx/.mts/.cts/.mjs/

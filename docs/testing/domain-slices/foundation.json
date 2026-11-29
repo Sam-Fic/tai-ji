@@ -25,10 +25,11 @@
     ],
     "protocol": [
       "packages/extension-protocol/src/core/**",
+      "packages/extension-protocol/src/extensions/ui-form/**",
       "packages/extension-protocol/src/index.ts",
       "packages/extension-protocol/src/output-tail.ts",
       "packages/extension-protocol/src/pending-entries.ts",
-      "packages/extension-protocol/src/extensions/ui-form/**"
+      "packages/extension-protocol/src/system-notices/**"
     ],
     "core": [
       "packages/core/src/foundation/**",

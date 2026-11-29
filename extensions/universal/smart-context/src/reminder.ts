@@ -14,17 +14,18 @@ import {
 	formatK,
 } from "./pure.js";
 
-/** 百分比换算基数（tokens/contextWindow 比例 → 百分数显示）。 */
-const PERCENT_SCALE = 100;
-
 /**
- * 阈值提醒消息（D3/D4/D4'）：越档信息 + 工具名 + 三条件自查 + 可忽略出口。
- * 多档同时越过合并为一条（D3 去重规则）。
+ * 阈值提醒 —— **agent 通道**文案（nextTurn + display:false，只有模型看得到）。
  *
- * D4' 短文约束：提醒是静默注入（不触发 turn、不进对话流），长度直接计入每次请求的
- * 上下文——固定两行（降智提示另加一行），三条件压进一行序号列表，不再分点铺开。
- * 语义不减：三条件、工具名、「可忽略」出口与「同档只提醒一次」全部保留（措辞仍是
- * 数据投递不是指令——避免 agent 见提醒就压缩）。
+ * 为什么与用户行分开：这条内容是给模型的操作指引（三条件自查 + 可忽略出口），用户读它
+ * 只会觉得长。用户行（notices.ts buildUserThresholdNotice）只报「接近上限 + 用量」。
+ *
+ * 为什么不再带 tokens/percent 数字：nextTurn 挂到下一条用户消息才注入，注入时刻的用量
+ * 早已变化——带数字 = 投递过期事实。档位是**配置常量**（400K/500K/600K），不随用量漂移，
+ * 可以安全携带；用量留给用户行（触发即达，数字就是那一刻的真值）。
+ *
+ * 长度纪律：两行（降智提示另加一行），三条件压成一行序号列表——这条消息每次请求都进
+ * 上下文，长度是账单。
  */
 export function buildThresholdReminder(
 	crossedThresholds: readonly number[],
@@ -32,12 +33,11 @@ export function buildThresholdReminder(
 	contextWindow: number,
 	compactionCount: number,
 ): string {
-	const percent = contextWindow > 0 ? ((tokens / contextWindow) * PERCENT_SCALE).toFixed(1) : "?";
 	const tiers = crossedThresholds
 		.map((t, index) => `${formatK(t)}（第 ${index + 1} 档）`)
 		.join("、");
 	const lines = [
-		`[smart-context] 上下文 ${formatK(tokens)} / ${formatK(contextWindow)}（${percent}%），已越提醒阈值 ${tiers}。`,
+		`[smart-context] 上下文已越过提醒档位 ${tiers}（档位是配置常量；当前用量以界面提示与 compact_context 的实时读数为准）。`,
 		`达阶段边界且后续不依赖早期细节时才调用 compact_context（三条件同时满足：①当前任务的一个阶段已完成并验证 ②后续工作不再依赖将被压缩的早期细节 ③上下文已超阈值）；否则忽略本提示继续工作（同档只提醒一次，压缩后重置）。`,
 	];
 	if (compactionCount >= DEGRADATION_HINT_MIN_COMPACTIONS) {
@@ -51,12 +51,18 @@ export function buildDegradationHintLine(): string {
 	return `Note: this session has been compacted multiple times; fine-grained details may be lost. If the task allows, consider starting a new session.`;
 }
 
-/** 切换跨界通知（D5）：进入排除 / 恢复可用 两态。 */
+/**
+ * 切换跨界通知（D5）：进入排除 / 恢复可用 两态（**agent 通道**，nextTurn + display:false）。
+ *
+ * 措辞只描述「当前模型与配置的关系」这种稳定事实，不断言「本会话将使用 pi 原生压缩」——
+ * nextTurn 延迟注入期间模型可能已再切一次，断言会与现状相反（2026-11-29 用户报的过期
+ * 文案类问题之一）。可用性以「当前」为限定词，语义天然对注入时刻成立。
+ */
 export function buildSwitchNotice(kind: "unavailable" | "available", modelId: string): string {
 	if (kind === "unavailable") {
-		return `[smart-context] 压缩工具暂时不可用：当前模型 ${modelId} 已配置为排除（smart-context excludedModels），本会话将使用 pi 原生压缩行为。`;
+		return `[smart-context] 压缩工具当前不可用：当前模型 ${modelId} 已配置为排除（smart-context excludedModels），压缩由 pi 原生行为承担。`;
 	}
-	return `[smart-context] 压缩工具恢复可用：当前模型 ${modelId} 支持压缩（不在排除列表）。超阈值时将收到提醒。`;
+	return `[smart-context] 压缩工具当前可用：当前模型 ${modelId} 支持压缩（不在排除列表）。超阈值时将收到提醒。`;
 }
 
 /**
@@ -75,5 +81,7 @@ export function buildDownshiftNotice(
 	// pi 内建自动压缩触发线（window − reserveTokens 默认值，权威值经 pi 包导出直读）
 	const triggerLine = newWindow - DEFAULT_COMPACTION_SETTINGS.reserveTokens;
 	if (tokens < triggerLine) return null;
-	return `[smart-context] 当前上下文 ${formatK(tokens)} tokens，已接近新模型窗口上限（${formatK(newWindow)}）。建议尽快压缩（调用 compact_context 或 /compact），否则内建自动压缩将在触线时强制执行。`;
+	// 窗口大小（newWindow）是模型常量、此刻起稳定，可携带；当前 tokens 会漂移，故不写死——
+	// 改为「已越过你当前模型窗口的触线」这种对注入时刻仍成立的事实陈述。
+	return `[smart-context] 已越过当前模型窗口（${formatK(newWindow)}）的自动压缩触线。建议尽快压缩（调用 compact_context 或 /compact），否则内建自动压缩将在触线时强制执行。`;
 }

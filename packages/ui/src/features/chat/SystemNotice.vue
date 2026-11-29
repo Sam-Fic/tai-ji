@@ -122,12 +122,14 @@ import {
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
   parseRespawnNoticeVariant,
   parseBackgroundBashDetails,
+  parseSmartContextNoticeDetails,
 } from '@taiji/shared'
 import type {
   Message,
   SubagentDirectiveData,
   PiRespawnNoticeVariant,
   BackgroundBashDetails,
+  SmartContextNoticeDetails,
 } from '@taiji/shared'
 import RespawnNoticeBar from './RespawnNoticeBar.vue'
 import { Button } from '../../primitives/button'
@@ -241,6 +243,12 @@ function resolveNotice(message: Message): NoticeView {
   // details / 第三方写入畸形载荷）→ 落下方兜底原文行（content 原文含全部信息，无需恢复动作）。
   const bash = parseBackgroundBashDetails(message.details)
   if (bash) return bashNotice(bash)
+  // [system-notice-polish 2026-11-29] smart-context 用户行：扩展只交结构化事实
+  // （tokens/percent/档位/触发时刻/建议），短语与 meta 在 ui 侧按 i18n 组装——同一行不会
+  // 出现「扩展文案 vs ui 文案」两份措辞。解析命中即接管；失败落下方兜底原文行（旧 session
+  // 的纯文本 content 仍可见，不静默丢消息）。
+  const sc = parseSmartContextNoticeDetails(message.details)
+  if (sc) return smartContextNotice(sc)
   if (message.compactionSummary) {
     const tokens = message.compactionSummary.tokensBefore
     // tokens 从主文案拆出为钉右 meta（D3）：主文案只留短语，数字进等宽 meta 供扫读对齐
@@ -285,7 +293,98 @@ function resolveNotice(message: Message): NoticeView {
 }
 
 /**
- * 自然语言行的悬停详情兜底（方案 A 规则 3）：主体文本超阈值（截断大概率发生）→ 悬停
+ * smart-context 用户行（system-notice-polish 2026-11-29）。
+ *
+ * 四类 source（登记表 SSOT = extension-protocol system-notices/registry.ts 的
+ * smart-context 行）：threshold-reminder（档位提醒）/ compact-failed（压缩失败）/
+ * compact-busy（幂等回执）/ compact-start-failed（启动失败）。
+ *
+ * 形态裁决（demo A 案「短语 + 占比」）：主体恒为一句有界短语，数字进 mono meta，细则
+ * （建议动作、失败原因、触发时刻）进悬停详情。为什么不用扩展侧的原文：nextTurn 时代的
+ * 长文案含 2~3 行三条件自查（那是给模型读的），用户只需知道「接近上限 / 压缩没成」。
+ */
+function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
+  const usage = d.tokens !== undefined && d.contextWindow !== undefined
+    ? `${formatTokens(d.tokens)} / ${formatTokens(d.contextWindow)}`
+    : undefined
+  const percent = d.percent !== undefined ? `${d.percent}%` : undefined
+  const metaParts = [usage, percent].filter((part): part is string => part !== undefined)
+  const firedAtText = d.firedAt !== undefined ? `${new Date(d.firedAt).toLocaleTimeString()}` : undefined
+
+  if (d.source === 'threshold-reminder') {
+    const tierText =
+      d.crossedTiers && d.crossedTiers.length > 0
+        ? `第 ${tierIndexText(d.crossedTiers, d.tierCount)} 档`
+        : undefined
+    return {
+      icon: Info,
+      iconClass: ICON_NEUTRAL_CLASS,
+      text: t('panel.message.smartContextThreshold'),
+      meta: metaParts.length > 0 ? metaParts.join(' · ') : undefined,
+      detail: {
+        label: t('panel.message.smartContextThresholdLabel'),
+        body: [
+          d.tokens !== undefined && d.contextWindow !== undefined
+            ? t('panel.message.smartContextUsage', { usage, percent: percent ?? '?' })
+            : '',
+          tierText ? t('panel.message.smartContextTier', { tier: tierText }) : '',
+          d.advice ?? '',
+        ]
+          .filter((line) => line !== '')
+          .join('\n'),
+        facts: [tierText, firedAtText ? t('panel.message.smartContextFiredAt', { time: firedAtText }) : undefined]
+          .filter((fact): fact is string => fact !== undefined),
+      },
+    }
+  }
+
+  if (d.source === 'compact-failed') {
+    const circuitOpen = d.circuitBreakerOpen === true
+    return {
+      icon: SquareTerminal,
+      iconClass: ICON_NEUTRAL_CLASS,
+      text: t(circuitOpen ? 'panel.message.smartContextCompactionPaused' : 'panel.message.smartContextCompactionFailed'),
+      meta: circuitOpen ? t('panel.message.smartContextHalted') : undefined,
+      metaClass: circuitOpen ? META_WARN_CLASS : undefined,
+      detail: {
+        label: t('panel.message.smartContextFailureLabel'),
+        body: [d.reason ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n'),
+      },
+    }
+  }
+
+  // compact-busy / compact-start-failed：主体短语 + 详情（原因与恢复动作）
+  const text = d.source === 'compact-busy'
+    ? t('panel.message.smartContextCompactionBusy')
+    : t('panel.message.smartContextCompactionNotStarted')
+  return {
+    icon: SquareTerminal,
+    iconClass: ICON_NEUTRAL_CLASS,
+    text,
+    ...(d.reason || d.advice
+      ? {
+        detail: {
+          label: t('panel.message.smartContextFailureLabel'),
+          body: [d.reason ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n'),
+        },
+      }
+      : {}),
+  }
+}
+
+/**
+ * 越过档位 → 「第 N 档」文案（跨多档时给区间「第 1–2 档」）。
+ *
+ * 档位序号由**配置值在 crossedTiers 里的相对位置**决定：crossedTiers 是本次新增的档位，
+ * 表内序号需要 tierCount + 升序位置推断——只表达「越过了」而不猜绝对序号（配置可自定义），
+ * 因此跨多档用「第 1–2 档」形态（按本次列表长度 1..N）。
+ */
+function tierIndexText(crossed: readonly number[], tierCount?: number): string {
+  if (crossed.length <= 1) return String(tierCount !== undefined ? `${crossed.length}` : crossed.length)
+  return `1–${crossed.length}`
+}
+
+/** 自然语言行的悬停详情兜底（方案 A 规则 3）：主体文本超阈值（截断大概率发生）→ 悬停
  * 可看全文；短文本不挂详情（行内已完整呈现，悬停无增益）。阈值按字符数近似（CJK 与
  * ASCII 视宽差异不区分——判定的是「是否需要详情」而非「是否截断」，宁多挂不漏挂）。
  * 结构化行自带 detail（命令），不经过本兜底。
@@ -388,10 +487,15 @@ onUnmounted(() => {
 
 /** K 格式阈值（>= 此值显示 K，如 237186 → 237.2K，< 此值显原数） */
 const K_THRESHOLD = 1000
+/** M 档阈值（整百万窗口用 M 而非 1000K：1000K → 1M 更短也更好扫读） */
+const M_THRESHOLD = 1_000_000
 
 /** token 数 → K 格式：237186 → 237.2K，13400 → 13.4K，<1000 原数 */
 function formatTokens(n: number): string {
   if (n < K_THRESHOLD) return String(n)
+  // 整百万窗口用 M 档（1000K → 1M，2000K → 2M）：浏览器与 TUI 界面的窗口值普遍是整百万，
+  // 「1M」比「1000K」更短也更好扫读；非整百万仍留 K 档（1234.5K 这类）。
+  if (n % M_THRESHOLD === 0) return `${n / M_THRESHOLD}M`
   const k = n / K_THRESHOLD
   return `${k.toFixed(1).replace(/\.0$/, '')}K`
 }

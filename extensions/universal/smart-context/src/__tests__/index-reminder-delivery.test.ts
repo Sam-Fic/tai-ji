@@ -7,10 +7,10 @@
 // 补发的 session_start reason 是 `startup`（区分不了重载与新会话）→ 同一档被提醒两次；同时
 // sendUserMessage(followUp) 恒触发一轮（pi 语义），用户收工后仍被唤醒烧掉一整轮全量上下文。
 //
-// 本文件锁两件事：
-//   ① 投递形态 = notices.ts 的 sendSmartContextNotice（customType "smart-context" + display:true，
-//      {triggerTurn:false, deliverAs:"nextTurn"}——随下一次 prompt 注入，不自起 run），且不再用
-//      sendUserMessage；
+// 本文件锁两件事（2026-11-29 通道三分后口径更新）：
+//   ① 投递形态 = **user 行即时送达**（sendSmartContextUserNotice：无 deliverAs，空闲同帧 append，
+//      只交结构化 details）+ **agent 行 nextTurn 静默**（sendSmartContextAgentNotice：
+//      display:false，随下一次 prompt 注入）；不再用 sendUserMessage；
 //   ② fired 档位写入 session entries（appendEntry marker），工厂重跑（reload 等价拓扑）后
 //      从 entries 重建 → 同档不重复、跨档照常提醒。
 
@@ -99,22 +99,42 @@ function fireSessionStart(pi: MockPi, ctx: ExtensionContext): void {
 }
 
 describe("D4①: 越档提醒 nextTurn 投递（不自起 run，随下次 prompt 注入）", () => {
-	it("命中档位 → sendMessage(customType smart-context + display:true + source) + {triggerTurn:false, deliverAs:'nextTurn'}；不再 sendUserMessage", () => {
+	it("命中档位 → 两条受众不同的消息：user 行即时可见（结构化 details）+ agent 行 nextTurn 静默", () => {
 		const mock = createMockPi();
 		smartContextExtension(mock.pi);
 		fireSessionStart(mock, makeCtx(0));
 		settle(mock, makeCtx(250_000));
 
 		expect(mock.sendUserMessage).not.toHaveBeenCalled();
-		expect(mock.sendMessage).toHaveBeenCalledTimes(1);
-		const [message, options] = mock.sendMessage.mock.calls[0]!;
-		expect(message).toMatchObject({
+		expect(mock.sendMessage).toHaveBeenCalledTimes(2);
+
+		// ① user 行：触发即达（无 deliverAs）、可见、只交事实字段（content 空，ui 组装短语）
+		const [userMessage, userOptions] = mock.sendMessage.mock.calls[0]!;
+		expect(userOptions).toEqual({ triggerTurn: false });
+		expect(userMessage).toMatchObject({
 			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
 			display: true,
-			details: { source: "threshold-reminder" },
+			content: "",
+			details: {
+				source: "threshold-reminder",
+				tokens: 250_000,
+				contextWindow: 1_000_000,
+				percent: 25,
+				crossedTiers: [200_000],
+				tierCount: 3,
+			},
 		});
-		expect(String(message.content)).toContain("[smart-context]");
-		expect(options).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
+
+		// ② agent 行：nextTurn 静默（随下一次 prompt 注入，不进对话流），不含会过期的用量数字
+		const [agentMessage, agentOptions] = mock.sendMessage.mock.calls[1]!;
+		expect(agentOptions).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
+		expect(agentMessage).toMatchObject({
+			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
+			display: false,
+			details: { source: "agent-threshold-reminder" },
+		});
+		expect(String(agentMessage.content)).toContain("[smart-context]");
+		expect(String(agentMessage.content)).not.toContain("250K");
 	});
 
 	it("命中档位 → 先写 fired marker（session entries 持久化）", () => {
@@ -145,10 +165,10 @@ describe("D4①: 越档提醒 nextTurn 投递（不自起 run，随下次 prompt
 
 		settle(mock, makeCtx(250_000));
 		settle(mock, makeCtx(260_000)); // 同档 → 静默
-		expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+		expect(mock.sendMessage).toHaveBeenCalledTimes(2); // 每条事实 = user + agent 两行
 
 		settle(mock, makeCtx(450_000)); // 跨 400K → 只报新档
-		expect(mock.sendMessage).toHaveBeenCalledTimes(2);
+		expect(mock.sendMessage).toHaveBeenCalledTimes(4);
 		expect(mock.appendEntry.mock.calls[1]![1]).toEqual({ tiers: [400_000], tokens: 450_000 });
 	});
 });
@@ -160,7 +180,7 @@ describe("D15: 档位持久化跨 factory 重跑（reload 等价拓扑）", () =
 		smartContextExtension(first.pi);
 		fireSessionStart(first, makeCtx(0));
 		settle(first, makeCtx(250_000));
-		expect(first.sendMessage).toHaveBeenCalledTimes(1);
+		expect(first.sendMessage).toHaveBeenCalledTimes(2);
 
 		// 第二代（reload 等价：factory 重跑 + 新模块态 + session_start）——entries 里带着 marker
 		const entries = [markerEntry([200_000], 250_000)];
@@ -173,7 +193,7 @@ describe("D15: 档位持久化跨 factory 重跑（reload 等价拓扑）", () =
 		expect(second.appendEntry).not.toHaveBeenCalled();
 
 		settle(second, makeCtx(450_000, entries)); // 跨 400K → 照常提醒
-		expect(second.sendMessage).toHaveBeenCalledTimes(1);
+		expect(second.sendMessage).toHaveBeenCalledTimes(2);
 		expect(second.appendEntry.mock.calls[0]![1]).toEqual({ tiers: [400_000], tokens: 450_000 });
 	});
 
@@ -193,7 +213,7 @@ describe("D15: 档位持久化跨 factory 重跑（reload 等价拓扑）", () =
 		fireSessionStart(mock, makeCtx(0, entries));
 		settle(mock, makeCtx(250_000, entries));
 
-		expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+		expect(mock.sendMessage).toHaveBeenCalledTimes(2);
 		expect(mock.appendEntry.mock.calls[0]![1]).toEqual({ tiers: [200_000], tokens: 250_000 });
 	});
 
@@ -202,11 +222,11 @@ describe("D15: 档位持久化跨 factory 重跑（reload 等价拓扑）", () =
 		smartContextExtension(mock.pi);
 		fireSessionStart(mock, makeCtx(0));
 		settle(mock, makeCtx(250_000));
-		expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+		expect(mock.sendMessage).toHaveBeenCalledTimes(2);
 
 		mock.events.get("session_compact")!({ type: "session_compact" }, makeCtx(250_000));
 		settle(mock, makeCtx(255_000));
-		expect(mock.sendMessage).toHaveBeenCalledTimes(2);
+		expect(mock.sendMessage).toHaveBeenCalledTimes(4);
 	});
 });
 
@@ -233,13 +253,14 @@ describe("D5/D4①: 模型切换通知 nextTurn 投递（跨界 switch + downshi
 
 		expect(mock.sendUserMessage).not.toHaveBeenCalled();
 		expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+		// agent 通道：display:false（不进对话流——模型可用性是给模型的上下文提示）
 		const [message, options] = mock.sendMessage.mock.calls[0]!;
 		expect(message).toMatchObject({
 			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
-			display: true,
+			display: false,
 			details: { source: "model-switch" },
 		});
-		expect(String(message.content)).toContain("暂时不可用");
+		expect(String(message.content)).toContain("当前不可用");
 		expect(options).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
 	});
 
@@ -271,10 +292,10 @@ describe("D5/D4①: 模型切换通知 nextTurn 投递（跨界 switch + downshi
 		const [message, options] = mock.sendMessage.mock.calls[0]!;
 		expect(message).toMatchObject({
 			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
-			display: true,
+			display: false,
 			details: { source: "model-downshift" },
 		});
-		expect(String(message.content)).toContain("接近新模型窗口上限");
+		expect(String(message.content)).toContain("自动压缩触线");
 		expect(options).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
 	});
 });
@@ -300,6 +321,6 @@ describe("D15: entries 读取异常降级（不阻断提醒链路）", () => {
 		fireSessionStart(mock, brokenCtx);
 		settle(mock, brokenCtx);
 
-		expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+		expect(mock.sendMessage).toHaveBeenCalledTimes(2);
 	});
 });

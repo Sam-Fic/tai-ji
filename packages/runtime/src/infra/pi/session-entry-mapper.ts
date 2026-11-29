@@ -21,7 +21,7 @@
 import type { Message } from '@taiji/shared'
 import type { PiSessionEntry, PiSessionCustomEntry } from './pi-protocol.js'
 import type { PiSessionCustomMessageEntry } from './pi-session-data.js'
-import { COMPLETE_NOTIFY_CUSTOM_TYPES, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective } from '@taiji/shared'
+import { resolveNoticeDisplay } from '@taiji/shared'
 
 /** 单条映射落点：伪消息 + 来源 entry id 平行入列（messages[i] ↔ entryIds[i] 不错位）。 */
 function pushMapped(messages: unknown[], entryIds: string[], id: string, message: unknown): void {
@@ -42,22 +42,14 @@ function pushCustomMessageEntry(
   entry: PiSessionCustomMessageEntry,
   entryTs: (timestamp: unknown) => number | undefined,
 ): void {
-  // 完成通知类 customType：display 覆写为 false（pi 可能持久化 true，taiji 统一隐藏）
-  const isCompleteNotify = COMPLETE_NOTIFY_CUSTOM_TYPES.has(entry.customType)
-  // subagent-directive：display 覆写为 true（composer-symbol-system §3.3.3a reload 链路）。
-  // 为什么覆写：extension 落 display:false 是 pi TUI 渲染语义；taiji 聊天流的定向
-  // 气泡必须「重开后仍在」（关键规则 9），display:false 会被前端 display 过滤隐藏。
-  // 仅 details 可解析时覆写（parse 与 live 广播同一解析器）——畸形时保持透传
-  //（false → 隐藏），与 live 侧 parse 失败不广播的降级行为对称。
-  // 本 mapper 是 RPC（entry-tree-builder）与文件（session-history）两条 reload 路径的
-  // 共享单点，覆写在此做即覆盖全部 reload 链路。
-  const isDirectiveVisible = entry.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE
-    && parseSubagentDirective(entry.content, entry.details) !== null
-  // display 覆写优先级：完成通知 → 隐藏（false）；subagent-directive → 显示（true）；
-  // 其余透传持久化值
-  let display = entry.display
-  if (isCompleteNotify) display = false
-  else if (isDirectiveVisible) display = true
+  // display 归 shared 单点判别（判据 = extension-protocol 系统消息登记表）：
+  //   完成通知类（audience='result'）→ 恒隐藏（用户可见形态由 core 折叠聚合行承担）；
+  //   subagent-directive → 解析成功才显示（畸形降级隐藏，与 live 侧解析失败不广播对称）；
+  //   其余按登记值 / 持久化值透传。
+  // 本 mapper 是 RPC（entry-tree-builder）与文件（session-history）两条 reload 路径的共享
+  // 单点，覆写在此做即覆盖全部 reload 链路；历史缺陷是三处各写一套覆写且语义相反，
+  // 现已收敛到 shared（apply-entry 与 store overlay 同源）。
+  const display = resolveNoticeDisplay(entry.customType, entry.display, entry.details)
   pushMapped(messages, entryIds, entry.id, {
     role: 'custom',
     customType: entry.customType,

@@ -268,6 +268,20 @@ export default {
     // [notice-family-phrase-detail] 悬停详情面板标题（SystemNotice 结构化行 + ActivityStrip 执行行共用）
     bashCommandLabel: '完整命令',
     noticeDetailLabel: '通知全文',
+    // [system-notice-polish 2026-11-29] smart-context 用户行（结构化 details → ui 组装）：
+    // 主体恒为有界短语，数字进 mono meta，细则进悬停详情。为什么在 ui 侧：扩展只交事实
+    // （tokens/percent/档位/触发时刻/原因），短语需要 i18n，两条文案源会产生漂移。
+    smartContextThreshold: '上下文接近上限',
+    smartContextThresholdLabel: '用量与建议',
+    smartContextUsage: '触发时刻已用 {usage}（{percent}）',
+    smartContextTier: '已越过提醒档位 {tier}',
+    smartContextFiredAt: '触发 {time}',
+    smartContextCompactionFailed: '压缩未完成',
+    smartContextCompactionPaused: '压缩未完成，自动压缩已暂停',
+    smartContextHalted: '已暂停',
+    smartContextFailureLabel: '失败原因与恢复',
+    smartContextCompactionBusy: '压缩进行中',
+    smartContextCompactionNotStarted: '压缩未启动',
     // [system-notice-rendering-upgrade U3] 边界行拆主/从两段（D5，U6 消费）：计数主文案 +
     // 「已继续处理」从文案。值不带前导点——点号由消费侧按「有主文案才加」条件渲染
     // （设计 D5「无主文案时不带前导点」，分离号与文案两段）
