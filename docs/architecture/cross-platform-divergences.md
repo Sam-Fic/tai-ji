@@ -41,12 +41,22 @@
   绿 #2bc14e），符号色 50% 黑，圆点中心距 22（gap 8，原生 16 物理 px）。
 - **退役条件**：无（已终结）。
 
-### 1.3 全屏 hover 重现（os-capability）
+### 1.3 全屏 hover 重现（converged，2026-11-29 用户裁决）
 
-- **差异**：收敛前 mac 全屏 hover 时系统重现红黄绿，win/linux 无。
-- **根因**：该行为由 macOS 窗口服务器提供。
-- **判定**：全自绘档后 mac 亦无（应用不渲染）——三平台一致 = 无。显式不做 hover 重现（浮层接管全屏 chrome 属独立交互设计）。
-- **退役条件**：全屏 chrome 交互立项时统一设计（三平台同一方案）。
+- **差异**（收敛前）：mac 全屏时鼠标到顶、菜单栏下拉，系统重现红黄绿（可点绿钮回窗口化）；win/linux 无。
+- **根因**：该行为由 macOS 窗口服务器 + AppKit 标准 titlebar 层提供；frameless（`frame:false`）窗口
+  无此层，且 macOS 不向 frameless 窗口发菜单栏 reveal 事件，Electron 42 亦无对应 API。
+- **判定**：全自绘档三平台统一实现「全屏 + 鼠标到顶 → 灯组重现」。实现 = AppShell 全屏态顶部触发条
+  （`top-0 h-[44px]`，mouseenter/mouseleave 事件驱动零轮询——ADR-0190 禁轮询，鼠标到顶 = 用户
+  意图，与原生语义一致）驱动 `isTopEdgeHovered` 单例；TrafficLight 全屏态迁入触发条内（后代关系保
+  mouseleave 语义：鼠标从触发条移到灯组不触发离开），重现时黄钮置灰 `#4a4948` + 点击守卫（原生语义：
+  全屏下最小化不可用），红关闭 / 绿退出全屏（1.4 能力位）；AppNavControls 同步让位（opacity-0 +
+  pointer-events-none 成对，MF-1）。灯心两态恒 y25（触发条贴窗口顶 y0，全屏态 `top-[18px]` 补回
+  常态 aside 的 4px 基准差）。配套 `WINDOW_IS_FULLSCREEN` 查询：renderer reload 时窗口可能已全屏而
+  `FULLSCREEN_CHANGED` 不重发，启动经同步查询对齐真实态（ADR-0122）。
+  与原生差异（接受）：原生是「菜单栏下拉才显示」，本实现是「鼠标到顶即显示」——frameless 下无法
+  感知菜单栏，鼠标到顶是同一意图的最早可观测信号。
+- **退役条件**：无（已终结）。
 
 ### 1.4 绿钮语义（os-convention，2026-11-29 裁决）
 

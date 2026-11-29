@@ -6,6 +6,8 @@
  *   （mac 系统画红黄绿 / win·linux 自绘圆点）
  * - 暴露 module-level 单例 isFullscreen ref：全屏态全局共享
  *   （TrafficLight opacity / AppNavControls left 两态变换消费它，spec §二）
+ * - 暴露 isTopEdgeHovered 单例：全屏态鼠标到顶标记（mac 原生菜单栏下拉重现红黄绿的
+ *   frameless 等价物，分歧登记 1.3），TrafficLight / AppNavControls 消费
  * - `getChromeCaps()`：窗口外壳能力单一出口（ADR-0200）——组件消费能力位，
  *   不判断平台；能力由 detectPlatform 经 shared `deriveChromeCapabilities` 派生
  *
@@ -20,7 +22,7 @@
 import { onMounted, ref } from 'vue'
 import type { Ref } from 'vue'
 import { deriveChromeCapabilities, type ChromeCapabilities } from '@taiji/shared'
-import { onFullscreenChanged } from '@/lib/ipc'
+import { onFullscreenChanged, windowIsFullscreen } from '@/lib/ipc'
 
 export type Platform = 'mac' | 'win' | 'linux'
 
@@ -57,6 +59,25 @@ export function __resetChromeCapsMemoForTest(): void {
 const isFullscreen = ref(false)
 let listening = false
 
+// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，12 类未覆盖存量，登记草稿）：全屏态顶部 hover 标记 renderer 镜像（鼠标事件回写，12 类未覆盖）
+const isTopEdgeHovered = ref(false)
+
+/**
+ * 全屏态顶部边缘 hover 标记（mac 原生「菜单栏下拉重现红黄绿」的 frameless 等价物）。
+ * 由 AppShell 层的全屏态顶部触发条 mouseenter/mouseleave 驱动（事件驱动，零轮询——
+ * macOS 不向 frameless 窗口发菜单栏 reveal 事件，Electron 42 亦无对应 API；鼠标到顶 =
+ * 用户意图显示控制钮，与原生交互语义一致）。TrafficLight / AppNavControls 消费它决定
+ * 全屏态显隐；退出全屏时由 usePlatformChrome 的 fullscreen 监听归零。
+ */
+export function useTopEdgeHover(): { isTopEdgeHovered: Ref<boolean>; setTopEdgeHovered: (v: boolean) => void } {
+  return { isTopEdgeHovered, setTopEdgeHovered: (v) => { isTopEdgeHovered.value = v } }
+}
+
+/** 测试专用：归零顶部 hover 标记（测试隔离用）。 */
+export function __resetTopEdgeHoverForTest(): void {
+  isTopEdgeHovered.value = false
+}
+
 /**
  * 在组件 setup 中调用：注入 data-platform + 绑定全屏监听（单例保护），返回 isFullscreen ref。
  * 必须在带生命周期的组件（AppShell / TrafficLight / AppNavControls）setup 同步调用。
@@ -68,6 +89,13 @@ export function usePlatformChrome(): { isFullscreen: Ref<boolean> } {
       listening = true
       onFullscreenChanged((v) => {
         isFullscreen.value = v
+        if (!v) isTopEdgeHovered.value = false
+      })
+      // 启动同步真实态：reload 时窗口可能已全屏而 FULLSCREEN_CHANGED 不重发，事件镜像会停在 false
+      // （ADR-0122 状态判定锚定同步查询）。到达后若与事件态冲突以查询为准（查询是当前真值）。
+      void windowIsFullscreen().then((v) => {
+        isFullscreen.value = v
+        if (!v) isTopEdgeHovered.value = false
       })
     }
   })

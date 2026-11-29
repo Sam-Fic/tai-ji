@@ -9,7 +9,8 @@
     = 首钮盒左缘，盒距 6px = demo 实测 6.00，减基准 8）。ADR-0200 全自绘档后灯组右缘三平台统一为 68
     （14px 圆点 / 中心距 22px 照 mac 原生截图实测，灯组右缘 66）→ 平移恒 66
     （首钮盒左缘 74、图标左缘 82.5 = 真机实测值；灯右缘→盒 8 盒距 ≈ 原生 8.5）。
-    全屏态无平移类即归零（按钮占红黄绿位 x=8）。
+    全屏态无平移类即归零（按钮占红黄绿位 x=8）；全屏 + 鼠标到顶（isTopEdgeHovered，TrafficLight
+    重现）时整组 opacity-0 + pointer-events-none 让位灯组（MF-1 成对），鼠标离开顶部即恢复。
     用 transform 替代 left 动画：left 是 layout 属性，动画时触发整个窗口重排；transform 走 GPU 合成，零重排。
     条件类单向覆盖（常态显式平移 / 全屏态无类归零），无特异性冲突，不需 !important。
     320ms 平移与 traffic-light opacity 同步。
@@ -24,7 +25,7 @@
   <div
     v-if="!sidebar.collapsed"
     class="app-nav-controls absolute top-[9px] left-[8px] z-10 flex gap-[2px] transition-transform duration-[var(--duration-slow)] ease-[var(--ease)]"
-    :class="{ 'translate-x-[66px]': !isFullscreen }"
+    :class="{ 'translate-x-[66px]': !isFullscreen, 'opacity-0 pointer-events-none': isFullscreen && isTopEdgeHovered }"
   >
     <Button
       variant="ghost"
@@ -73,7 +74,7 @@
 import { ArrowLeft, ArrowRight, PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
-import { usePlatformChrome } from '@/composables/effects/usePlatformChrome'
+import { usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSidebarStore } from '@/stores/sidebar'
 
@@ -81,4 +82,5 @@ const { t } = useI18n()
 const navigation = useNavigationStore()
 const sidebar = useSidebarStore()
 const { isFullscreen } = usePlatformChrome()
+const { isTopEdgeHovered } = useTopEdgeHover()
 </script>

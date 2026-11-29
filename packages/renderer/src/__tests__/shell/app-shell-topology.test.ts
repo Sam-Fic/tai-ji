@@ -27,7 +27,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { platformChromeMock, expectFullscreenChromePairing } from '@/__tests__/helpers/platform-chrome-mock'
+import { platformChromeMock } from '@/__tests__/helpers/platform-chrome-mock'
 
 vi.mock('@/composables/shell/useSettingsShell', () => ({
   useSettingsShell: () => {},
@@ -58,6 +58,7 @@ import { useSidebarStore } from '@/stores/sidebar'
 beforeEach(() => {
   setActivePinia(createPinia())
   platformChromeMock.isFullscreen.value = false
+  platformChromeMock.isTopEdgeHovered.value = false
   platformChromeMock.detectPlatform.mockReturnValue('mac')
   // 折叠态/宽度持久化跨测试隔离：上一用例写入的持久化值不得泄漏进下一用例的 store 初始化
   localStorage.removeItem('taiji:side-collapsed')
@@ -125,10 +126,69 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
   it('TrafficLight 全屏态 opacity-0 + pointer-events-none 成对（review MF-1）', async () => {
     const wrapper = mount(AppShell)
     expect(wrapper.find('.traffic-light').exists()).toBe(true)
-    await expectFullscreenChromePairing(wrapper.find('.traffic-light'), async (v) => {
-      platformChromeMock.isFullscreen.value = v
-      await nextTick()
-    })
+    // 全屏态灯组迁入顶部触发条 = DOM 换实例，expectFullscreenChromePairing 持首帧 DOMWrapper 不适用；
+    // 每次态切换后按选择器重 find 校验成对（opacity-0 ⇔ pointer-events-none ⇔ 全屏且未到顶）
+    const tlNow = () => wrapper.find('.traffic-light')
+    expect(tlNow().classes()).not.toContain('opacity-0')
+
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    expect(tlNow().classes()).toContain('opacity-0')
+    expect(tlNow().classes()).toContain('pointer-events-none')
+
+    platformChromeMock.isFullscreen.value = false
+    await nextTick()
+    expect(tlNow().classes()).not.toContain('opacity-0')
+    expect(tlNow().classes()).not.toContain('pointer-events-none')
+  })
+
+  it('全屏态：灯组迁入顶部触发条内（分歧登记 1.3；后代关系保 mouseleave 语义），常态在 aside', async () => {
+    const wrapper = mount(AppShell)
+    // 常态：灯组在 aside，无触发条
+    expect(wrapper.find('.traffic-light').element.parentElement).toBe(
+      wrapper.find('[data-testid="app-shell-aside"]').element,
+    )
+    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(false)
+
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    // 全屏：触发条出现，灯组唯一实例且是触发条后代（不重复渲染）
+    const trigger = wrapper.find('[data-testid="fullscreen-top-trigger"]')
+    expect(trigger.exists()).toBe(true)
+    expect(trigger.classes()).toContain('top-0')
+    expect(trigger.classes()).toContain('h-[44px]')
+    expect(trigger.classes()).toContain('[-webkit-app-region:no-drag]')
+    const tls = wrapper.findAll('.traffic-light')
+    expect(tls).toHaveLength(1)
+    expect(tls[0].element.parentElement).toBe(trigger.element)
+    // 灯组全屏态 top-[18px]：触发条贴窗口顶 y0（常态 aside 在 y4），补回 4px 基准差，灯心恒 y25
+    expect(tls[0].classes()).toContain('top-[18px]')
+    expect(tls[0].classes()).not.toContain('top-[14px]')
+
+    // 触发条 mouseenter → isTopEdgeHovered 置真（灯组重现）；mouseleave → 归零
+    await trigger.trigger('mouseenter')
+    expect(platformChromeMock.isTopEdgeHovered.value).toBe(true)
+    expect(tls[0].classes()).not.toContain('opacity-0')
+    await trigger.trigger('mouseleave')
+    expect(platformChromeMock.isTopEdgeHovered.value).toBe(false)
+    expect(tls[0].classes()).toContain('opacity-0')
+  })
+
+  it('退出全屏：触发条卸载、灯组回 aside、顶部 hover 标记归零', async () => {
+    const wrapper = mount(AppShell)
+    platformChromeMock.isFullscreen.value = true
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(true)
+
+    platformChromeMock.isFullscreen.value = false
+    await nextTick()
+    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(false)
+    expect(wrapper.find('.traffic-light').element.parentElement).toBe(
+      wrapper.find('[data-testid="app-shell-aside"]').element,
+    )
+    // 退出全屏时 hover 标记归零（触发条已卸载，mouseleave 不保证触发）——由 usePlatformChrome
+    // 监听器负责；此处 mock 不走真实监听，锁死「归零」语义落在真实模块的 onFullscreenChanged
   })
 })
 

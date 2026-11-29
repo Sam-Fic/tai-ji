@@ -269,9 +269,18 @@ describe('窗口控制 IPC（ADR-0200 自绘红黄绿：toggle-maximize 与 togg
     expect(win.setFullScreen).toHaveBeenCalledWith(false)
   })
 
-  it('无窗口（fromWebContents 返回 null）→ 两 handler 均静默不抛', () => {
+  it('is-fullscreen 查询：返回窗口真实态（renderer reload 启动同步用，事件镜像不重发）', () => {
+    const win = installWin({ maximized: false, fullscreen: true })
+    expect(handlers.get('window-is-fullscreen')!({ sender: {} })).toBe(true)
+    expect(win.setFullScreen).not.toHaveBeenCalled() // 查询不改状态
+    installWin({ maximized: false, fullscreen: false })
+    expect(handlers.get('window-is-fullscreen')!({ sender: {} })).toBe(false)
+  })
+
+  it('无窗口（fromWebContents 返回 null）→ 两 handler 均静默不抛、查询返回 false', () => {
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null as never)
     expect(() => handlers.get('window-toggle-maximize')!({ sender: {} })).not.toThrow()
     expect(() => handlers.get('window-toggle-fullscreen')!({ sender: {} })).not.toThrow()
+    expect(handlers.get('window-is-fullscreen')!({ sender: {} })).toBe(false)
   })
 })

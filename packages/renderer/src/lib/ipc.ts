@@ -126,6 +126,11 @@ export function windowToggleMaximize(): Promise<void> {
   return api?.windowToggleMaximize() ?? Promise.resolve()
 }
 
+/** 查询当前窗口全屏态（启动同步：reload 时窗口可能已全屏，事件不重发） */
+export function windowIsFullscreen(): Promise<boolean> {
+  return api?.windowIsFullscreen() ?? Promise.resolve(false)
+}
+
 /** 自绘 traffic light 点击：切换全屏（mac 绿钮原生语义 = toggleFullScreen；greenButtonAction='fullscreen'） */
 export function windowToggleFullscreen(): Promise<void> {
   return api?.windowToggleFullscreen() ?? Promise.resolve()

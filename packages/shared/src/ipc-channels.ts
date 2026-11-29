@@ -168,6 +168,8 @@ export const WINDOW_MINIMIZE = 'window-minimize' as const
 export const WINDOW_TOGGLE_MAXIMIZE = 'window-toggle-maximize' as const
 /** 全屏/还原切换（invoke；mac 绿钮语义 = 原生 toggleFullScreen；由 ChromeCapabilities.greenButtonAction 分流）。 */
 export const WINDOW_TOGGLE_FULLSCREEN = 'window-toggle-fullscreen' as const
+/** 查询当前窗口全屏态（invoke → boolean；renderer 启动时同步真实态——reload 时窗口可能已全屏，FULLSCREEN_CHANGED 不会重发）。 */
+export const WINDOW_IS_FULLSCREEN = 'window-is-fullscreen' as const
 /** 关闭当前窗口（invoke）。 */
 export const WINDOW_CLOSE = 'window-close' as const
 /** 全屏状态变化推送（main → renderer；payload { isFullscreen }；三系均触发：macOS 系统全屏 / Windows F11 / Linux WM 全屏）。 */

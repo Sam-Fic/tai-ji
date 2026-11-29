@@ -406,18 +406,21 @@ const ipcMock = vi.hoisted(() => ({
   windowMinimize: vi.fn(),
   windowToggleMaximize: vi.fn(),
   windowToggleFullscreen: vi.fn(),
+  windowIsFullscreen: vi.fn(async () => false),
 }))
 vi.mock('@/lib/ipc', () => ({
   windowClose: ipcMock.windowClose,
   windowMinimize: ipcMock.windowMinimize,
   windowToggleMaximize: ipcMock.windowToggleMaximize,
   windowToggleFullscreen: ipcMock.windowToggleFullscreen,
+  windowIsFullscreen: ipcMock.windowIsFullscreen,
 }))
 
 
 beforeEach(() => {
   vi.clearAllMocks()
   platformChromeMock.isFullscreen.value = false
+  platformChromeMock.isTopEdgeHovered.value = false
   platformChromeMock.detectPlatform.mockReturnValue('win')
 })
 
@@ -512,6 +515,55 @@ describe('TrafficLight 自绘交互路径（ADR-0200 全自绘档：三平台同
       platformChromeMock.isFullscreen.value = v
       await nextTick()
     })
+  })
+
+  it('全屏 + 鼠标到顶：灯组重现（分歧登记 1.3，mac 菜单栏下拉重现的 frameless 等价物），黄钮置灰且点击被守卫', async () => {
+    const wrapper = mount(TrafficLight)
+    const tl = wrapper.find('.traffic-light')
+    const dots = wrapper.findAll('.tl-dot')
+
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    expect(tl.classes()).toContain('opacity-0') // 全屏默认隐藏
+
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(tl.classes()).not.toContain('opacity-0')
+    expect(tl.classes()).not.toContain('pointer-events-none')
+    // 黄钮：原生语义全屏下最小化不可用——灰底（mac 失活灯实测 #4a4948）+ aria-disabled + 点击守卫
+    expect(dots[1].classes()).toContain('bg-[#4a4948]')
+    expect(dots[1].classes()).not.toContain('bg-[#fac800]')
+    expect(dots[1].attributes('aria-disabled')).toBe('true')
+    await dots[1].trigger('click')
+    expect(ipcMock.windowMinimize).not.toHaveBeenCalled()
+    // 红 / 绿不受影响
+    expect(dots[0].classes()).toContain('bg-[#f55056]')
+    expect(dots[2].classes()).toContain('bg-[#2bc14e]')
+    await dots[2].trigger('click')
+    expect(ipcMock.windowToggleMaximize).toHaveBeenCalledTimes(1) // 本文件默认平台 win
+  })
+
+  it('全屏重现态鼠标离开顶部：灯组回到隐藏，黄钮恢复黄色', async () => {
+    const wrapper = mount(TrafficLight)
+    const dots = wrapper.findAll('.tl-dot')
+    platformChromeMock.isFullscreen.value = true
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(dots[1].classes()).toContain('bg-[#4a4948]')
+
+    platformChromeMock.isTopEdgeHovered.value = false
+    await nextTick()
+    expect(wrapper.find('.traffic-light').classes()).toContain('opacity-0')
+    expect(dots[1].classes()).toContain('bg-[#fac800]')
+    expect(dots[1].attributes('aria-disabled')).toBe('false')
+  })
+
+  it('非全屏时顶部 hover 不改变任何形态（触发条仅全屏态存在，此处锁死判据为「全屏 && 到顶」的合取）', async () => {
+    const wrapper = mount(TrafficLight)
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(wrapper.find('.traffic-light').classes()).not.toContain('opacity-0')
+    expect(wrapper.findAll('.tl-dot')[1].classes()).toContain('bg-[#fac800]')
   })
 })
 

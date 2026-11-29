@@ -10,9 +10,11 @@ import type { DOMWrapper } from '@vue/test-utils'
 
 export type DetectPlatform = 'mac' | 'win' | 'linux'
 
-/** 共享 mock 态（单例；isFullscreen 由 install 换装为真 ref，测试经同一引用改值）。 */
+/** 共享 mock 态（单例；isFullscreen / isTopEdgeHovered 由 install 换装为真 ref，测试经同一引用改值）。 */
 export const platformChromeMock = {
   isFullscreen: { value: false } as { value: boolean },
+  /** 全屏态鼠标到顶标记（分歧登记 1.3：TrafficLight 重现 / AppNavControls 让位的驱动量） */
+  isTopEdgeHovered: { value: false } as { value: boolean },
   detectPlatform: vi.fn<() => DetectPlatform>(() => 'mac'),
 }
 
@@ -23,10 +25,13 @@ export async function installPlatformChromeMock(detectDefault: DetectPlatform): 
   const { ref } = await import('vue')
   const { deriveChromeCapabilities } = await import('@taiji/shared')
   const isFullscreen = ref(false)
+  const isTopEdgeHovered = ref(false)
   platformChromeMock.isFullscreen = isFullscreen
+  platformChromeMock.isTopEdgeHovered = isTopEdgeHovered
   platformChromeMock.detectPlatform.mockReturnValue(detectDefault)
   return {
     usePlatformChrome: () => ({ isFullscreen }),
+    useTopEdgeHover: () => ({ isTopEdgeHovered, setTopEdgeHovered: (v: boolean) => { isTopEdgeHovered.value = v } }),
     detectPlatform: platformChromeMock.detectPlatform,
     getChromeCaps: () => deriveChromeCapabilities(platformChromeMock.detectPlatform()),
   }

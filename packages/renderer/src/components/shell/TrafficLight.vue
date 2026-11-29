@@ -5,7 +5,9 @@
       几何（与 chrome 行 / 40px 卡头中线严格共线，余量归零——原 mac 原生灯中心 ≈23.75
       与 chrome 行 25 有约 1-2px 校准余量）：
         直径 14px（h-[14px]）/ 中心距 22px（gap-[8px]，mac 原生实测 16 物理 px）/ 左缘 x8（left-[8px]）/
-        中心 y25 = top-[14px]（窗口 inset 4px + 14 + 半径 7）。
+        中心 y25 = top-[14px]（常态 offset parent = aside，aside 顶在窗口 y4：4 + 14 + 半径 7）。
+        全屏态挂 AppShell 顶部触发条内（触发条 -top-[4px] 贴窗口顶 y0 以捕获到顶鼠标），
+        基准差 4px → 全屏态 top-[18px]（isFullscreen 判），灯心恒 y25 不随挂载点漂移。
       全部 px 定值（禁 rem 类）：app 根字号 14px，rem 类实际 = 名义 × 0.875
       （h-3.5 实测 12.25px、left-2 实测 7px——历史几何文档与实现的漂移根因），
       chrome 几何不随根字号缩放（既有纪律，见 AppNavControls 头注）。
@@ -14,8 +16,11 @@
       0.83px、黄杠宽 5.8px，与原生 stroke 1.5-2 / 杠宽 8 差一倍——真机对照用户截图抓出）；
       绿钮 = 两个实心三角（NW/SE 斜带）+ 细对角线，非线箭头。
       点击 IPC 控窗口（mac 亦走此路径——原系统按钮不再存在）。
-    - 全屏态 isFullscreen=true 时 opacity→0 + pointer-events-none（自绘档全平台一致；
-      mac 原「系统 hover 重现」行为随自绘消失，登记见分歧文档）。
+    - 全屏态（isFullscreen）默认 opacity→0 + pointer-events-none；鼠标移到窗口顶部
+      （isTopEdgeHovered，AppShell 全屏态顶部触发条驱动）重现灯组——mac 原生「菜单栏下拉
+      重现红黄绿」的 frameless 等价物（macOS 不向 frameless 窗口发菜单栏 reveal 事件，
+      Electron 42 无对应 API；事件驱动零轮询）。重现时黄钮置灰禁用（原生语义：全屏下最小化
+      不可用），红 = 关闭、绿 = 退出全屏（greenButtonAction）。
     [review MF-1] pointer-events-none 必须与 opacity-0 成对：仅隐藏视觉时，隐形圆点组
     （absolute z-10）仍可被点击（折叠+全屏下悬浮在 PanelHeader chrome 之上），点击静默触发
     最小化/最大化。opacity 只管视觉，pointer-events 管命中。
@@ -29,8 +34,9 @@
     已零特异性，不与使用方类竞争）。14px 圆点 × 70% ≈ 9.8px，取 10px。
   -->
   <div
-    class="traffic-light absolute left-[8px] top-[14px] flex gap-[8px] z-10 transition-opacity duration-[var(--duration-slow)] ease-[var(--ease)] group [-webkit-app-region:no-drag]"
-    :class="{ 'opacity-0 pointer-events-none': isFullscreen }"
+    class="traffic-light absolute left-[8px] flex gap-[8px] z-10 transition-opacity duration-[var(--duration-slow)] ease-[var(--ease)] group [-webkit-app-region:no-drag]"
+    :class="[isFullscreen ? 'top-[18px]' : 'top-[14px]', { 'opacity-0 pointer-events-none': hidden }]"
+    data-testid="traffic-light"
   >
     <Button
       v-for="dot in dots"
@@ -39,7 +45,8 @@
       :aria-label="dot.label"
       :title="dot.label"
       class="tl-dot h-[14px] w-[14px] grid place-items-center rounded-full p-0"
-      :class="[dot.bgClass, dot.hoverBgClass]"
+      :class="dotClass(dot)"
+      :aria-disabled="dot.action === 'minimize' && fullscreenRevealed"
       @click="onAction(dot.action)"
     >
       <component
@@ -57,10 +64,10 @@
  * 全屏态：usePlatformChrome 单例 isFullscreen ref（onMounted 注册 IPC 监听）。
  * 窗口控制：close / minimize / toggleMaximize 三 IPC（privileged-handlers，平台中立）。
  */
-import { h, type FunctionalComponent, type VNode } from 'vue'
+import { computed, h, type FunctionalComponent, type VNode } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
-import { getChromeCaps, usePlatformChrome } from '@/composables/effects/usePlatformChrome'
+import { getChromeCaps, usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { windowClose, windowMinimize, windowToggleFullscreen, windowToggleMaximize } from '@/lib/ipc'
 
 type WinAction = 'minimize' | 'zoom' | 'close'
@@ -122,6 +129,11 @@ const IconZoom: FunctionalComponent = () =>
 
 const { t } = useI18n()
 const { isFullscreen } = usePlatformChrome()
+const { isTopEdgeHovered } = useTopEdgeHover()
+/** 全屏重现态：全屏 + 鼠标在顶部（黄钮置灰禁用，原生语义） */
+const fullscreenRevealed = computed(() => isFullscreen.value && isTopEdgeHovered.value)
+/** 隐藏 = 全屏且顶部未 hover（MF-1：与 pointer-events-none 成对） */
+const hidden = computed(() => isFullscreen.value && !isTopEdgeHovered.value)
 
 // 红=close / 黄=minimize / 绿=zoom。色值 = mac 原生 2× 截图圆心实测（yellow 旧值 #febc2e 偏橙）
 const dots: DotDef[] = [
@@ -130,8 +142,21 @@ const dots: DotDef[] = [
   { bgClass: 'bg-[#2bc14e]', hoverBgClass: 'hover:!bg-[#2bc14e]', action: 'zoom', label: t('shell.maximize'), icon: IconZoom },
 ]
 
+/** 全屏重现态黄钮置灰（原生语义：全屏下最小化不可用；灰 = mac 原生失活灯色 (74,73,72) 截图实测） */
+const MINIMIZE_DISABLED_BG = ['bg-[#4a4948]', 'hover:!bg-[#4a4948]']
+
+function dotClass(dot: DotDef): string[] {
+  if (dot.action === 'minimize' && fullscreenRevealed.value) return MINIMIZE_DISABLED_BG
+  return [dot.bgClass, dot.hoverBgClass]
+}
+
 function onAction(action: WinAction): void {
-  if (action === 'minimize') void windowMinimize()
+  // 全屏重现态黄钮置灰：aria-disabled + 此守卫（不用 disabled 属性——Button 基类 disabled:opacity-50
+  // 会把灰底透明化到与背景同色，原生是实色失活灯）
+  if (action === 'minimize') {
+    if (fullscreenRevealed.value) return
+    void windowMinimize()
+  }
   else if (action === 'zoom') {
     // 绿钮语义按能力位分流：mac = 全屏（原生 toggleFullScreen，独立 Space）；win/linux = 最大化。
     // 真变异平台约定，不可统一（分歧登记 os-convention）。

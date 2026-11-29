@@ -22,6 +22,7 @@ import {
   WINDOW_MINIMIZE,
   WINDOW_TOGGLE_MAXIMIZE,
   WINDOW_TOGGLE_FULLSCREEN,
+  WINDOW_IS_FULLSCREEN,
   WINDOW_CLOSE,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
@@ -162,6 +163,11 @@ export function registerPrivilegedHandlers(deps: IpcHandlerDeps): void {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return
     win.setFullScreen(!win.isFullScreen())
+  })
+  // 全屏态查询：renderer 启动/reload 时同步真实态（reload 不重发 FULLSCREEN_CHANGED，
+  // 单靠事件推送 renderer 镜像会停在 false——ADR-0122 状态判定锚定同步查询）
+  ipcMain.handle(WINDOW_IS_FULLSCREEN, (event) => {
+    return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false
   })
   ipcMain.handle(WINDOW_CLOSE, (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close()

@@ -20,6 +20,7 @@ import AppNavControls from '@/components/shell/AppNavControls.vue'
 beforeEach(() => {
   setActivePinia(createPinia())
   platformChromeMock.isFullscreen.value = false
+  platformChromeMock.isTopEdgeHovered.value = false
   platformChromeMock.detectPlatform.mockReturnValue('mac')
 })
 
@@ -42,6 +43,31 @@ describe('AppNavControls：chrome 行统一几何（ADR-0200）', () => {
     const row = wrapper.find('.app-nav-controls')
     expect(row.classes()).not.toContain('translate-x-[66px]')
     expect(row.classes()).not.toContain('translate-x-[58px]')
+  })
+
+  it('全屏 + 鼠标到顶：整组 opacity-0 + pointer-events-none 让位重现的灯组（MF-1 成对），离开顶部恢复', async () => {
+    const wrapper = mount(AppNavControls)
+    const row = wrapper.find('.app-nav-controls')
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    expect(row.classes()).not.toContain('opacity-0')
+
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(row.classes()).toContain('opacity-0')
+    expect(row.classes()).toContain('pointer-events-none')
+
+    platformChromeMock.isTopEdgeHovered.value = false
+    await nextTick()
+    expect(row.classes()).not.toContain('opacity-0')
+    expect(row.classes()).not.toContain('pointer-events-none')
+  })
+
+  it('非全屏时顶部 hover 不触发让位（判据为「全屏 && 到顶」合取）', async () => {
+    const wrapper = mount(AppNavControls)
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(wrapper.find('.app-nav-controls').classes()).not.toContain('opacity-0')
   })
 
   it('三钮齐备：收起侧栏 / 后退 / 前进（32×32 定高，防折叠态灯中线塌缩）', () => {

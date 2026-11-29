@@ -14,6 +14,25 @@
     class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-[4px] pr-[4px]"
     data-testid="app-shell"
   >
+    <!-- 全屏态顶部触发条（ADR-0200 分歧登记 1.3）：mac 原生「菜单栏下拉重现红黄绿」的 frameless
+         等价物——macOS 不向 frameless 窗口发菜单栏 reveal 事件，Electron 42 亦无对应 API，故以鼠标到顶
+         （mouseenter/mouseleave，事件驱动零轮询）为显示意图。44px = 常态拖拽条带高，几何同源。
+         z-[5]：高于普通流卡头内容，低于灯组/导航钮（z-10）——鼠标从触发条移到灯组上时仍在
+         触发条几何范围内，mouseleave 不触发；no-drag——drag 区会与 macOS 菜单栏 reveal 的
+         系统拖拽语义冲突。仅全屏态渲染（v-if），常态不存在。 -->
+    <div
+      v-if="isFullscreen"
+      data-testid="fullscreen-top-trigger"
+      class="absolute inset-x-0 top-0 z-[5] h-[44px] [-webkit-app-region:no-drag]"
+      @mouseenter="setTopEdgeHovered(true)"
+      @mouseleave="setTopEdgeHovered(false)"
+    >
+      <!-- 全屏态灯组挂触发条内（后代关系保 mouseleave 语义）。absolute 以 AppShell 根 padding box
+           外缘为基准 = 窗口顶 y0（真机 CDP 实测 trigger.getBoundingClientRect().y），触发条
+           top-0 h-[44px] 与常态条带同高；TrafficLight 以触发条为 offset parent（常态在 aside
+           y4），全屏态用 top-[18px] 补回 4px 基准差（组件内按 isFullscreen 判），灯心恒 y25 -->
+      <TrafficLight />
+    </div>
     <AsideRegion />
     <SidebarResizeHandle v-if="!sidebar.collapsed" />
     <AppNavControls />
@@ -34,12 +53,13 @@ import { defineAsyncComponent, defineComponent, h, provide, ref, watch } from 'v
 import { useKeyOrchestrator } from '@/composables/features/app/key-orchestrator'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSessionStore } from '@/stores/session'
-import { usePlatformChrome } from '@/composables/effects/usePlatformChrome'
+import { usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { useSettingsShell } from '@/composables/shell/useSettingsShell'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 import { useSettingsErrorEsc } from '@/composables/shell/useSettingsErrorEsc'
 import AppNavControls from './AppNavControls.vue'
+import TrafficLight from './TrafficLight.vue'
 import AsideRegion from './AsideRegion.vue'
 import SidebarResizeHandle from './SidebarResizeHandle.vue'
 import MainPanel from './MainPanel.vue'
@@ -103,7 +123,8 @@ useSettingsErrorEsc(
 )
 
 // 平台 + 全屏态：data-platform 注入 <html>（usePlatformChrome）；全屏态经 isFullscreen ref 响应式通路消费（TrafficLight opacity / AppNavControls left），不设 data-fullscreen 属性。
-usePlatformChrome()
+const { isFullscreen } = usePlatformChrome()
+const { setTopEdgeHovered } = useTopEdgeHover()
 
 // Settings 域壳接入（W4）：providePlatform + provideSettingsTransport + core useSettings().init
 // （挂常驻订阅 + 同步 system 偏好）+ provide 3 个 ui 注入 key + watch system.theme 挂/卸 matchMedia。
