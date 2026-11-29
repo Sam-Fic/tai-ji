@@ -1247,14 +1247,21 @@ describe('subagentAction：skill 注入挂载（A2 MF-B）', () => {
       expect(parsed![1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
       expect(parsed![2]).toBe(encodeDirectiveText('<<injected:原始文本>>'))
       // ③ 顺序：prompt 先于 notice（发送成功后才发布）
-      expect(calls).toHaveLength(2)
+      // [chat-log T-b2] 双发：session.skillNotice 帧 + message.notice{kind:'skill'} 记录帧
+      expect(calls).toHaveLength(3)
       expect(calls[0]).toBe(`prompt:/subagents message sa-1 --req=${parsed![1]} ${encodeDirectiveText('<<injected:原始文本>>')}`)
       expect(calls[1]).toBe('publish:session.skillNotice')
+      expect(calls[2]).toBe('publish:message.notice')
       const noticeMsg = publish.mock.calls.find(([, msg]) => (msg as { type: string }).type === 'session.skillNotice')
       expect(noticeMsg).toBeDefined()
       expect(noticeMsg![0]).toBe('s1')
       expect((noticeMsg![1] as { payload: { reason: string; skills: string[] } }).payload)
         .toEqual({ sessionId: 's1', reason: 'skill_missing', skills: ['ghost'] })
+      const recordMsg = publish.mock.calls.find(([, msg]) => (msg as { type: string }).type === 'message.notice')
+      expect(recordMsg![0]).toBe('s1')
+      expect((recordMsg![1] as { payload: Record<string, unknown> }).payload).toMatchObject({
+        sessionId: 's1', kind: 'skill', details: { reason: 'skill_missing', skills: ['ghost'] },
+      })
     } finally {
       channel.dispose()
     }

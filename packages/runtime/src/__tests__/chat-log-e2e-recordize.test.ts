@@ -73,6 +73,9 @@ describe('chat-log 记录化端到端（pi 事件流 → 日志）', () => {
     const records = registry.get(SID)!.recordsSnapshot
     // 注意 seq 7 被 hint 帧（tool_execution_update → message.tool_call_update）占用：hint 是
     // stream topic 仍占号，只是不入日志（api.md「Client → Runtime 的出站约束」节）。
+    // [chat-log T-b2] agent_end 翻译点双发（托管定稿）：message.complete（legacy 帧，seq 9）
+    // + message.turn_complete 记录帧（seq 10，入日志）。stopReason 'stop' → reason 'stop'，
+    // 不产 turn-stopped / turn-truncated notice（白名单不含正常业务终止）。
     expect(records.map((r) => [r.seq, r.kind])).toEqual([
       [1, 'entry'],
       [2, 'message_start'],
@@ -81,10 +84,12 @@ describe('chat-log 记录化端到端（pi 事件流 → 日志）', () => {
       [5, 'message_end'],
       [6, 'tool_call_start'],
       [8, 'tool_call_end'],
+      [10, 'turn_complete'],
     ])
     const liveKey = records[1]!.key
     expect(liveKey).toMatch(LIVE_KEY)
-    expect(records.slice(1).map((r) => r.key)).toEqual([liveKey, liveKey, liveKey, liveKey, 'tc1', 'tc1'])
+    // [chat-log T-b2] turn_complete 记录的 key = turnKey（本回合首个 assistant message_start 的 key）
+    expect(records.slice(1).map((r) => r.key)).toEqual([liveKey, liveKey, liveKey, liveKey, 'tc1', 'tc1', liveKey])
 
     // wire 侧：全程记录帧都带 seq / epoch / key，且与日志序逐条同序
     const wireRecords = sent.filter((m) =>
@@ -116,8 +121,12 @@ describe('chat-log 记录化端到端（pi 事件流 → 日志）', () => {
 
     // hint / transient 帧确实出站但未入日志（tool_execution_update → message.tool_call_update）
     expect(sent.some((m) => m.type === 'message.tool_call_update')).toBe(true)
-    expect(records.some((r) => r.seq > 8)).toBe(false)
     expect(records.some((r) => r.kind === 'tool_call_start' && r.seq === 7)).toBe(false)
+    // message.complete（seq 9）非记录帧：不在日志（其记录化载体是 message.turn_complete）
+    expect(records.some((r) => r.seq === 9)).toBe(false)
+    // turn_complete 记录的 key = turnKey = 本回合首个 assistant message_start 的 live key
+    const turnComplete = records.find((r) => r.kind === 'turn_complete')!
+    expect(turnComplete.key).toBe(liveKey)
   })
 
   it('message_start 前到达的 delta 不产块闭合记录（无归属消息 → 丢弃）', async () => {

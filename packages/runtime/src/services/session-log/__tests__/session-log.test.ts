@@ -9,7 +9,9 @@
  *   message_start / tool_call_start / bind 占位不推进 W。
  * - inflight：W 之后的在飞块（delta 累积全量体）与运行中工具尾窗按
  *   InflightSnapshot 携带；message_end / tool_call_end 闭合即清。
- * - epoch：再种子（重恢复）与 flipEpoch 翻转整体替换，旧纪元记录不驻留。
+ * - epoch：flipEpoch(reason, seq) 翻转整体替换为单条 epoch 记录（seq 由调用方从 bus 预留
+ *   号段传入——不用「末条记录 seq+1」猜，hint/transient 帧同样占号），reseed 把种子段接在
+ *   epoch 记录之后；flipAndSeed 未种子化时退化为普通 seed。
  * - 降级：append 对非法记录（seq/epoch 缺失）拒绝并回 warn 计数，不中断流。
  * - Registry：ensure/get/dispose 语义；dispose 后 get 落空。
  */
@@ -165,7 +167,7 @@ describe('SessionLog inflight（在飞块与工具尾窗）', () => {
     const log = new SessionLog('f3')
     log.append(rec(1, 1, 'message_start', 'a-1', { sessionId: 'f3', key: 'a-1' }))
     log.observe({ type: 'message.text_delta', payload: { sessionId: 'f3', delta: 'x' } } as never)
-    log.flipEpoch('revoke')
+    log.flipEpoch('revoke', 2)
     const cut = log.cutWatermark()
     expect(cut.inflight.blocks).toEqual([])
     expect(cut.inflight.tools).toEqual([])

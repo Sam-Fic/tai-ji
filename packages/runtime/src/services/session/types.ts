@@ -97,6 +97,15 @@ export interface IManagedSessionView {
    */
   bashRunToken: string | undefined
   /**
+   * [chat-log T-b2] 在跑 bash 的记录级幂等键（与 message.bashStart / bash_execution entry
+   * 记录同 key；纯运行时态不进 toSummary）。
+   *
+   * sendBash 占用 slot 时写入，终态（bashResult / flush）与 abortBash 兜底帧读取——abort 的
+   * bash_aborted 记录据此与 bash_start 记录配对（「有 bash_start 记录而无同键终态记录」即
+   * 执行中，api.md 帧表折叠派生语义）。releaseBashReservation 清 undefined。
+   */
+  bashKey?: string
+  /**
    * bash 结果待落列（W1 fix-chat-flow-order，D2 双分支镜像 pi）。
    *
    * session 处于 streaming（活跃 run）时，sendBash 收到的 pi bash RPC 结果压入此列
@@ -272,6 +281,12 @@ export interface SessionOccupancyStateStore {
  * recordBashResult 落盘时刻），不取 flush 时刻——保证 entry timestamp 两侧一致。
  */
 export interface PendingBashResultData {
+  /**
+   * [chat-log T-b2] 本次 bash 执行的记录级幂等键（与 message.bashStart 记录的 key 同值）：
+   * flush 时随终态一起入日志的 bash_execution entry 记录用它做 key——「有 bash_start 记录
+   * 而无同键终态记录」即执行中（api.md 帧表 bash_start / bash_aborted 的折叠派生语义）。
+   */
+  bashKey?: string
   command: string
   output: string
   exitCode: number | null
@@ -482,6 +497,22 @@ export type PiTranslatedEvent =
    * 孤儿 end 容错：overflow 早退路径无 preceding start，end handler 复位对「本来就 false 的 occupancy.compacting」幂等无害。
    */
   | { kind: 'compaction-end'; reason: string; result?: unknown; aborted: boolean; errorMessage?: string }
+  /**
+   * chat-log 记录追加（只入日志、无 live 帧；T-b2，api.md 记录种类登记表 `entry` 行）。
+   *
+   * 服务对象 = 「文件侧有 entry、live 侧无专任记录帧」的事实源：pi `entry_appended`
+   * （extension appendEntry / virtual model state / boundary draft / _omitRecoveryAttempt /
+   * cache warmer 五处来源）、`message_end{system}`（工具集变更消息，reducer no-op 不显示）、
+   * `compaction_end` 的 compaction entry、`thinking_level_changed` / `session_info_changed`。
+   * entry 即文件 entry 原文形态（{ type, parentId, timestamp, ... }）——快照 fold 与
+   * `recordsSince` 回放都以它为准，export(log) ≡ 文件重放由此成立。
+   *
+   * 不入驻 bus 广播：该类记录的文件侧事实在 live 侧各有专任帧承载显示
+   * （custom_message → message.customStart、compaction → message.compactionSummary、
+   * bash_execution → message.bashResult），广播即双入流；投影经「快照 fold + 记录回放」
+   * 单通路交付（拉为主，ADR-0097）。
+   */
+  | { kind: 'chat-log-entry'; entry: unknown; key?: string }
   /**
    * session-trace 增量路径触发信号（design D4 / A33）—— pi 无「每次 append 都广播」的 entry
    * 事件，改用现存事件作触发：message_end / agent_settled / entry_appended（pi 原始事件名）

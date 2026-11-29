@@ -48,6 +48,8 @@ import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
 // [chat-log T-b1] 内容块全量体簿记（块闭合记录帧的来源，抽取自本文件）
 import { BlockTextTracker } from './event-interpreter-block-tracker.js'
+// [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
+import { buildTurnCompleteFrame } from './event-interpreter-turn-complete.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -557,6 +559,15 @@ export interface EventInterpreterOptions {
    * 不发帧（warn 留痕），重开会话仍可见分界行（reload 通路无依赖）。
    */
   getPiEntries?: () => Promise<readonly unknown[] | undefined>
+  /**
+   * chat-log 记录追加（T-b2；组合根注入 messageBus.appendChatLogRecord 的 per-session 包装）。
+   *
+   * 服务对象 = 「文件侧有 entry、live 侧无专任记录帧」的事实源（entry_appended 全类型 /
+   * message_end{system} / compaction_end / thinking_level_changed / session_info_changed）——
+   * 经 bus 的 appendChatLogRecord 在同一同步段分配 seq 并入 SessionLog（kind 'entry'），
+   * 不广播（该类记录的 live 显示各有专任帧，广播即双入流）。
+   */
+  appendChatLogEntry?: (entry: unknown, key?: string) => void
 }
 
 /** 可能改文件的工具（baseline diff 触发判定，与原 event-adapter 一致）。 */
@@ -599,6 +610,7 @@ const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
   'compaction-end': true,
   'trace-trigger': true,
   'record-reconcile-trigger': true,
+  'chat-log-entry': true,
 }
 
 function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
@@ -869,6 +881,13 @@ export class EventInterpreter {
         // 事件 payload 不进数据缓存——数据写路径唯一 = journal 派生视图重算（[W1 / D6]，
         // 上方 onRecordEntriesInvalidated JSDoc 同口径）。
         this.opts.onRecordEntriesInvalidated?.(this.sessionId, ev.customType)
+        return true
+      case 'chat-log-entry':
+        // [chat-log T-b2] 只入日志的记录追加（entry_appended 全类型 / message_end{system} /
+        // compaction_end / thinking_level_changed / session_info_changed）：经 bus 的
+        // appendChatLogRecord 同步段入 SessionLog（kind 'entry'），不广播——该类记录的 live
+        // 显示各有专任帧（见 types.ts 该 kind 注释）。未注入回调 = 无日志装配，静默 no-op。
+        this.opts.appendChatLogEntry?.(ev.entry, ev.key)
         return true
       default:
         return false
@@ -1228,6 +1247,11 @@ export class EventInterpreter {
   private handleTurnEnd(ev: PiTranslatedEvent & { kind: 'turn-end' }): void {
     // 转发 message.complete WS 帧
     this.opts.send(ev.message)
+
+    // [chat-log T-b2] message.turn_complete 记录帧双发（托管定稿：message.complete 的真正
+    // 退役归后续枝，本段在 agent_end 翻译点同时发既有帧与新记录帧——同 seq 段、记录帧入日志）。
+    // 构造单点在 event-interpreter-turn-complete.ts（reason 映射 + turnKey 取用）。
+    this.opts.send(buildTurnCompleteFrame(this.sessionId, this.currentMessageId, ev.message.payload))
 
     // context.update 回写（inputTokens > 0 时）
     if (ev.inputTokens) {

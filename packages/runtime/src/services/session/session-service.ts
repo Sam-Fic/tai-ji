@@ -995,7 +995,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 误报「切换失败但实际能进」；窗口内手动 restore 还会清场杀掉在途 pi 重开。收进注册表后
    * ensureActive 对任意来源的在途恢复 join。
    */
-  async restoreSession(sessionId: string): Promise<SessionSummary> {
+  async restoreSession(sessionId: string, opts?: { epochFlip?: 'runtime-restart' | 'restore' }): Promise<SessionSummary> {
     await this.respawn.ensureRestored(sessionId)
     const summary = this.getSummary(sessionId)
     if (!summary) {
@@ -1004,7 +1004,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // chat-log 冷启动种子（T-b1，api.md 挂点「冷启动种子」）：激活 / reattach 路径的成功尾部
     // ——全部恢复入口经本 facade 收敛，种子时点单点。fire-and-forget：失败只让该 session 的
     // history 继续文件直读（epoch 0），下次激活重新种子收敛（显式降级，ADR-0190 无时间性重试）。
-    void this.chatLogBinding.seed(sessionId)
+    // [chat-log T-b2 纪元翻转] 已种子化的 session 重种子 = 纪元事件（旧日志整体废弃 +
+    // epoch+1 + 广播 message.epoch 记录帧）；未种子化（首激活 / 重启后新进程）退化为普通
+    // 首种子（epoch 1，无 epoch 记录）。reattach 入口显式传 'runtime-restart'，其余恢复
+    // （手动 RPC / 惰性 ensureActive）为 'restore'。
+    void this.chatLogBinding.seed(sessionId, opts?.epochFlip ?? 'restore')
     return summary
   }
 
@@ -1265,8 +1269,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 形状见 shared SessionRevokeMessageReply（D8 错误规格表 SSOT）。领域回执（六码）不走
    * error envelope；编排 throw（装配缺失类）由 transport handler 收尾。
    */
-  revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
-    return this.revokeOrchestrator.revokeMessage(sessionId, targetId)
+  async revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
+    const reply = await this.revokeOrchestrator.revokeMessage(sessionId, targetId)
+    // [chat-log T-b2 纪元翻转] 撤回成功 = 活跃路径改变（树回退 + label entry 落文件尾）→
+    // 旧日志整体废弃 + 重种子 + epoch+1 + 广播 message.epoch 记录帧（api.md 挂点「epoch 翻转」）。
+    // await 后再回执：renderer 的撤回后刷新（useChat.ts:531-534）紧随 reply 到达，先让新纪元
+    // 快照就绪，避免它取到旧纪元快照再被下一张替换（多一次无谓投影抖动）。失败（扫描 /
+    // 序号空间）不阻塞撤回回执——日志保持旧纪元，下次激活重新种子收敛。
+    if (reply.revoked === true) await this.chatLogBinding.seed(sessionId, 'revoke')
+    return reply
   }
 
   // ── subagent/workflow 记录域（S6 迁出至 session-records.ts；磁盘扫描/引擎配置/动作详见该模块）──

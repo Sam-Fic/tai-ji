@@ -6,6 +6,7 @@
  * 与 backgroundTasks / getPlanState 等同族可选成员一致。
  */
 import type { InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
+import type { SessionLogEpochReason } from '../session-log/session-log.js'
 
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */
 export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -45,6 +46,11 @@ export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI �
   dump(sessionId: string): ChatLogDumpView
   /** 种子（已种子化则 no-op 返 true）；失败 / 序号空间被并发推进返 false。 */
   seed(sessionId: string): Promise<boolean>
+  /**
+   * 纪元翻转 + 重种子（T-b2，api.md 挂点「epoch 翻转」）：旧日志整体废弃、epoch+1、
+   * 广播 `message.epoch` 记录帧。未种子化的 session 退化为普通首种子。
+   */
+  seed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean>
   /** 会话销毁清理（entry-removal 编排挂点，与 bus.clearSession 同点）。 */
   dispose(sessionId: string): void
 }

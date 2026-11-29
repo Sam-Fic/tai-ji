@@ -58,6 +58,16 @@ export type SessionLogRecordKind =
 /** message_start 记录 kind 的运行时值（FrameTailKind 的常量侧；全部消费方经此引用，不写裸字面量）。 */
 export const MESSAGE_START_KIND = 'message.message_start'.slice('message.'.length) as SessionLogRecordKind
 
+/**
+ * 纪元翻转原因（api.md「协议帧」表 message.epoch 的 reason 值域）。
+ *
+ * 生产接线（T-b2，api.md 挂点「epoch 翻转」）：'runtime-restart' = 重启后 reattach 重种子；
+ * 'restore' = session.restore（含惰性 ensureActive 的恢复成功尾部）；'revoke' = 撤回 /
+ * 树导航改变活跃路径。'branch' = 分支操作（fork 出新 session 新日志，源 session 活跃路径
+ * 不变）——wire 契约值域成员，生产点随分支导航路径落地，当前不产（登记，不静默缺）。
+ */
+export type SessionLogEpochReason = 'runtime-restart' | 'restore' | 'revoke' | 'branch'
+
 const KNOWN_KINDS: ReadonlySet<string> = new Set<SessionLogRecordKind>([
   'entry',
   MESSAGE_START_KIND,
@@ -341,6 +351,39 @@ export class SessionLog {
   }
 
   /**
+   * 纪元翻转（T-b2 生产接线：restore / reattach / revoke 三触发点经
+   * SessionLogRegistry.flipAndSeed 调用，是「旧日志整体废弃 + 重种子 + epoch+1」的前半段）：
+   * epoch+1，旧纪元驻留记录整体废弃，驻留窗替换为单条 epoch 记录。
+   *
+   * seq 由调用方从 bus 同一 seqCounter 空间预留后传入——不得用「末条记录 seq+1」猜：
+   * hint / transient 帧同样占号（api.md「出站约束」节），猜出的 seq 会与已占号段碰撞，\   * 消费方的 seq 门控随之错乱。
+   */
+  flipEpoch(reason: SessionLogEpochReason, seq: number): void {
+    this.epochValue += 1
+    this.records.length = 0
+    this.tracker.reset()
+    this.anchorEntryIdValue = null
+    this.anchorSeqValue = seq
+    this.records.push({ seq, epoch: this.epochValue, kind: 'epoch', key: '', payload: { sessionId: this.sessionId, reason } })
+  }
+
+  /**
+   * 纪元翻转后的重种子（flipEpoch 的续段）：保留 flipEpoch 写入的 epoch 记录（翻转公告先于
+   * 投影到达——消费方经 `recordsSince` 先拿到 epoch 帧再拿到种子段），种子段接在其后。
+   */
+  reseed(entries: readonly unknown[], input: SeedInput): void {
+    this.seededValue = true
+    this.seedMeta = { truncated: input.truncated, loadedTurns: input.loadedTurns, totalTurnsEstimate: input.totalTurnsEstimate }
+    this.anchorEntryIdValue = input.anchorEntryId
+    let seq = this.anchorSeqValue
+    for (const entry of entries) {
+      seq += 1
+      this.records.push({ seq, epoch: this.epochValue, kind: 'entry', key: '', payload: entry })
+    }
+    this.anchorSeqValue = seq
+  }
+
+  /**
    * 追加一条记录（bus publish 同一同步段调用）。非法记录 = 单一降级出口：
    * warn + 丢弃该条（droppedCount 计数），不中断流。
    */
@@ -369,20 +412,6 @@ export class SessionLog {
   }
 
   /**
-   * 纪元翻转（runtime 重启 / revoke / restore 语义承载；生产接线随 log-runtime 枝）：
-   * epoch+1，记录整体替换为单条 epoch 记录，在飞状态与锚清空。
-   */
-  flipEpoch(reason: 'runtime-restart' | 'restore' | 'revoke' | 'branch'): void {
-    this.epochValue += 1
-    const seq = (this.records[this.records.length - 1]?.seq ?? this.anchorSeqValue) + 1
-    this.records.length = 0
-    this.tracker.reset()
-    this.anchorEntryIdValue = null
-    this.anchorSeqValue = seq
-    this.records.push({ seq, epoch: this.epochValue, kind: 'epoch', key: '', payload: { sessionId: this.sessionId, reason } })
-  }
-
-  /**
    * 快照切 W（P13：调用方保证处于最后一个 await 之后的同步段）。
    * records = 驻留窗全量（fold 侧按 seq ≤ watermark 取边界）；inflight = W 时刻在飞块
    * 全量体 + 运行中工具尾窗。
@@ -406,8 +435,8 @@ export class SessionLog {
   }
 
   /**
- * 订阅回放：seq > fromSeq 的记录帧（ServerMessage 形态）。entry 记录合成
- * message.message_end 帧消费（reducer 按 entry.type 分派，与文件重放同一条通路）。
+ * 订阅回放：seq > fromSeq 的记录帧（ServerMessage 形态）。entry 记录不重建帧（该类记录的
+ * 文件侧事实在 live 侧各有专任帧承载，回放侧再合成会双入流——见 recordToFrame 注释）。
  * 返回恒按 seq 升序（日志数组不变式）。
  */
   recordsSince(fromSeq: number): ServerMessage[] {
@@ -434,17 +463,27 @@ export class SessionLog {
    * 记录 → wire 帧重建（kind ↔ 帧类型单点映射表；entry 记录的载荷即文件 entry 原文，合成
    * message_end 帧形态——reducer 按 entry.type 分派，与文件重放同一条通路）。
    *
-   * 返回 null = kind 不在映射表（不可达：append 的 KNOWN_KINDS 已拒未知 kind）——兜底防
-   * 未来扩 kind 漏改本表时静默产出畸形帧，与 append 的单一降级出口同取向（不抛、不中断流）。
+   * `entry` 记录不重建帧（返 null）：该类记录的文件侧事实在 live 侧各有专任帧承载
+   * （custom_message → message.customStart、compaction → message.compactionSummary、
+   * bash_execution → message.bashResult），若在 `recordsSince` 回放里再合成一条
+   * message_end，已应用过专任帧的消费方会二次入流（双行）；快照 fold 直接读记录载荷
+   * （foldLogRecords 不经本函数），export(log) ≡ 文件重放也不经本函数（logDump 读原始
+   * 记录），故回放侧无需它——投影仍由「快照整体替换 + 记录帧」单通路收敛。
+   *
+   * 其余 kind 返回 null = kind 不在映射表（不可达：append 的 KNOWN_KINDS 已拒未知 kind）
+   * ——兜底防未来扩 kind 漏改本表时静默产出畸形帧，与 append 的单一降级出口同取向
+   * （不抛、不中断流）。
    */
-  private recordToFrame(record: LogRecord): ServerMessage | null {
+  /**
+   * 记录 → wire 帧重建（kind ↔ 帧类型单点映射表；entry 记录不重建帧——见方法内注释）。
+   * 公开成员：SessionLogRegistry.epochFrame 消费（纪元翻转公告的广播源）。
+   */
+  recordToFrame(record: LogRecord): ServerMessage | null {
+    if (record.kind === 'entry') return null
     const payload = (record.payload ?? {}) as Record<string, unknown>
-    const isEntry = record.kind === 'entry'
-    const frameType = isEntry ? 'message.message_end' : KIND_FRAME_TYPES.get(record.kind)
+    const frameType = KIND_FRAME_TYPES.get(record.kind)
     if (frameType === undefined) return null
-    const body = isEntry
-      ? { sessionId: this.sessionId, entry: payload, epoch: record.epoch }
-      : { ...payload, seq: record.seq, epoch: record.epoch }
+    const body = { ...payload, seq: record.seq, epoch: record.epoch }
     return { type: frameType, seq: record.seq, payload: body } as ServerMessage
   }
 }
@@ -479,6 +518,44 @@ export class SessionLogRegistry {
     const log = this.ensure(sessionId)
     log.seed(entries, input)
     return log
+  }
+
+  /**
+   * 纪元翻转 + 重种子（T-b2 生产接线：restore / reattach / revoke 三触发点）。旧纪元记录
+   * 整体废弃，驻留窗 = [epoch 记录, 种子段]，anchorSeq = 种子段末条 seq（epoch 记录 seq 在其前，
+   * 故 `fromSeq < anchorSeq` 的 gap 判定与 subscribe 回放都能先拿到 epoch 帧）。
+   * 未种子化的 session 走普通 seed（无旧纪元可废弃——首种子即 epoch 1）。
+   *
+   * epochSeq 由调用方从 bus 同一 seqCounter 空间预留（flipEpoch 的 seq 契约见其注释）。
+   */
+  flipAndSeed(
+    sessionId: string,
+    entries: readonly unknown[],
+    input: SeedInput,
+    reason: SessionLogEpochReason,
+    epochSeq: number,
+  ): SessionLog {
+    const existing = this.logs.get(sessionId)
+    if (existing === undefined || !existing.seeded) {
+      return this.seed(sessionId, entries, input)
+    }
+    existing.flipEpoch(reason, epochSeq)
+    existing.reseed(entries, input)
+    return existing
+  }
+
+  /**
+   * 最新 epoch 记录的 wire 帧（纪元翻转公告的广播源；不分配 seq、不入日志——记录已由
+   * flipAndSeed 写入，广播只走出站批）。无 epoch 记录 = undefined（未翻转过的 session）。
+   */
+  epochFrame(sessionId: string): ServerMessage | undefined {
+    const log = this.logs.get(sessionId)
+    if (log === undefined) return undefined
+    for (let i = log.recordsSnapshot.length - 1; i >= 0; i -= 1) {
+      const record = log.recordsSnapshot[i]!
+      if (record.kind === 'epoch') return log.recordToFrame(record) ?? undefined
+    }
+    return undefined
   }
 
   /** 会话销毁 / 重恢复清场清理（session-entry-removal 编排调用，幂等）。 */

@@ -271,6 +271,13 @@ export {
   validateRetryRuleFields,
   validateRetryRuleList,
 } from './retry-rules'
+// 对话流提示行共享词表（chat-log T-b2：runtime notice 生产点与 core 投影规则同一份事实）
+export {
+  TRUNCATED_STOP_REASONS,
+  buildNoticeFrame,
+  nextNoticeKey,
+  type ChatNoticeRecordPayload,
+} from './chat-notice'
 // LLM 网络代理域（llm-network-proxy 设计 §5 U1：类型 + 校验 + 匹配语义纯函数，SSOT；
 // extension 侧 bundle 隔离复制同语义实现时以本出口为准）
 export type {

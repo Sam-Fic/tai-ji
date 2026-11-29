@@ -68,9 +68,13 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
 
     interp.interpret([{ kind: 'compaction-start', reason }])
 
-    expect(sent).toHaveLength(1)
+    // [chat-log T-b2] 压缩原因提示行记录化双发：session.compacting 帧（ActivityStrip 的
+    // occupancy / reason 消费）+ message.notice{kind:'compacting-reason'} 记录帧（重同步可得）
+    expect(sent).toHaveLength(2)
     expect(sent[0].type).toBe('session.compacting')
     expect(sent[0].payload).toMatchObject({ sessionId: 's1', status: 'compacting', reason })
+    expect(sent[1].type).toBe('message.notice')
+    expect(sent[1].payload).toMatchObject({ sessionId: 's1', kind: 'compacting-reason', details: { reason } })
     expect(onCompactingStateChange).toHaveBeenCalledWith('s1', true)
   })
 

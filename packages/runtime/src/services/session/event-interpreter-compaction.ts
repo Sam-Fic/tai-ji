@@ -8,6 +8,7 @@
  * 本对象不持有 interpreter 主引用（send 与四个回调经窄依赖注入）。
  */
 import type { ServerMessage } from '@taiji/shared'
+import { buildNoticeFrame } from '@taiji/shared'
 import type { SessionOccupancyTransition } from './types.js'
 
 /** CompactionNotifier 窄依赖（EventInterpreterOptions 的结构化视图）。 */
@@ -104,6 +105,11 @@ export class CompactionNotifier {
       type: 'session.compacting',
       payload: { sessionId, status: 'compacting', reason },
     })
+    // [chat-log T-b2] 压缩原因提示行记录化（api.md 登记表 notice 行 / 对账表
+    // 「压缩中 / settling / thinking 活动条与压缩原因文案」行）：原 compacting 文案只住
+    // session.compacting 帧（stream topic 不入快照），记录化后随 records 回放可得。
+    // 原帧保留（ActivityStrip 的 occupancy / reason 消费方归后续枝收敛）。
+    send(buildNoticeFrame(sessionId, { kind: 'compacting-reason', details: { reason } }))
     this.deps.onCompactingStateChange?.(sessionId, true)
     // occupancy #5（D2 迁移）：compaction_start → 'compacting-start'。原语派生 isCompacting=true
     // + 合并 compacting=true（与 turn 维度正交：threshold 模式 turn 内压缩 = generating+compacting

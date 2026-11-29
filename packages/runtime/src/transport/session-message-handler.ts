@@ -6,7 +6,7 @@ import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
-import { MESSAGE_BLOCKED_CODE } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, buildNoticeFrame } from '@taiji/shared'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -33,6 +33,7 @@ import type { IMessageBus } from '../services/message-bus/message-bus.js'
 // + 快照构造（写 3 回填在 getSnapshotForSession 内部完成）。可选注入：未注入时该 case 报
 // unsupported（组合根保证注入；importService 同款模式）。
 import type { GenStatsService } from '../services/session/gen-stats-service.js'
+// notice 记录帧构造单点（chat-log T-b2）：fork 成功反馈行等 taiji 自产提示的记录化出口。
 // ArchiveService（session-archive 设计 D5，u-rpc-wiring）：归档域三 RPC + config.archives 的
 // 服务核心。type-only：实例由组合根构造（deps 全量注入 delete 活跃分支原语），经
 // server.setServices optional.archive 注入——与 importService 同款可选形态。
@@ -263,6 +264,9 @@ export class SessionMessageHandler {
     'session.history': (msg, ws) => this.handleSessionHistory(msg, ws),
     // chat-log T-b1 验收 / 诊断 RPC：只读导出会话日志有序段（reply 同名）。
     'session.logDump': (msg, ws) => this.handleSessionLogDump(msg, ws),
+    // chat-log T-b2：客户端发起的对话流提示行（mobile 壳 appendActionNotice 六类动作通知）
+    // → runtime 产 notice 记录并发布（reply 携带分配的 seq / epoch / key）。
+    'notice.append': (msg, ws) => this.handleNoticeAppend(msg, ws),
     'session.getSubagents': (msg, ws) => this.handleSessionGetSubagents(msg, ws),
     'session.getPlanState': (msg, ws) => this.handleSessionGetPlanState(msg, ws),
     'session.abortPlan': (msg, ws) => this.handleSessionAbortPlan(msg, ws),
@@ -485,11 +489,19 @@ export class SessionMessageHandler {
     // [W2 FR-12] fork 成功后广播 session.forkNotice：通知 srcSession 所在 panel
     // 在对话流插一条 ForkNotice 反馈行（spec §3）。广播在 reply + broadcastSessionList 之后，
     // 确保新 session 已入列表 + reply 已发出（前端可据 newSessionId 跳转）。
+    // [chat-log T-b2] fork 成功反馈行记录化（api.md 登记表 notice 行 / 对账表
+    // ForkNotice 行）：发布从全局 broadcast 改为 bus.publish(srcSessionId)——提示行归属源
+    // session 日志，随其快照与 records 回放（原全局广播无 session 归属，重同步靠碰运气）。
+    // 原帧保留（renderer useForkNoticeFeed 的 transient feed 消费方归后续枝迁移）。
     this.ctx.broadcast({
       type: 'session.forkNotice',
       id: this.ctx.nextPushId(),
       payload: { srcSessionId, newSessionId: session.id, branchName: label },
     })
+    this.ctx.messageBus?.publish(srcSessionId, buildNoticeFrame(srcSessionId, {
+      kind: 'fork',
+      details: { newSessionId: session.id, branchName: label },
+    }))
     this.ctx.broadcastSessionList()
   }
 
@@ -865,7 +877,12 @@ export class SessionMessageHandler {
       totalTurnsEstimate,
       // 文件直读快照（未激活 session / 前缀翻页段）：无日志、无水位语义。
       epoch: 0,
-      anchorEntryId: null,
+      // [chat-log T-b2] 锚点由生产侧给出（core 的 snapshotAnchor 只读本字段，T-a1 的
+      // 「无锚回退窗口首条身份」已删）：窗口被截断（truncated=true）时锚 = 窗口首条消息的
+      // 文件侧身份，消费方据此保留锚前已加载页；未截断 / 翻页前缀段无锚（整体替换语义）。
+      anchorEntryId: cursor === undefined && truncated && messages.length > 0
+        ? (messages[0]!.piEntryId ?? messages[0]!.id)
+        : null,
       inflight: { blocks: [], tools: [] },
       ...(cursor !== undefined ? { prepend: true } : {}),
     })
@@ -1149,6 +1166,38 @@ export class SessionMessageHandler {
     const dump = this.ctx.sessionService.chatLog?.dump(sessionId)
       ?? { sessionId, epoch: 0, watermark: 0, anchorEntryId: null, anchorSeq: 0, records: [] }
     return this.ctx.reply(ws, msg.id, 'session.logDump', dump)
+  }
+
+  /**
+   * notice.append（chat-log T-b2，api.md「命令」节）：客户端发起的对话流提示行 → runtime
+   * 产 notice 记录并发布。只允许 kind 'mobile-action'（taiji 自产提示由 runtime 自己产，
+   * 不经本 RPC）；其余 kind 显式拒绝（invalid_payload），不静默接受越权帧。
+   *
+   * 语义保持（api.md）：同 runtime 生命周期内可得（记录进 SessionLog，随 records 回放），
+   * runtime 重启后随文件重种子消失（pi 无对应 entry，一次性通知语义，U10）。
+   *
+   * mobile 壳接线归 resync-entries 枝——本段只落 RPC 与 runtime 侧记录化。
+   */
+  private async handleNoticeAppend(msg: Extract<ClientMessage, { type: 'notice.append' }>, ws: WsType): Promise<void> {
+    const { sessionId, kind, text, details } = msg.payload
+    if (kind !== 'mobile-action') {
+      return this.ctx.sendError(ws, 'invalid_payload', 'notice.append only accepts kind "mobile-action"', msg.id, { sessionId })
+    }
+    const bus = this.ctx.messageBus
+    if (!bus) {
+      // messageBus 未注入（理论不可达——组合根保证）：显式失败不留静默（失败要出声）。
+      return this.ctx.sendError(ws, 'notice_append_unsupported', 'message bus not available', msg.id, { sessionId })
+    }
+    const frame = buildNoticeFrame(sessionId, { kind: 'mobile-action', text, ...(details !== undefined ? { details } : {}) })
+    bus.publish(sessionId, frame)
+    // reply = 记录身份三件套（api.md「命令」节）：调用方据此把本地直插行按 key 幂等收敛。
+    const payload = frame.payload as { key?: unknown; epoch?: unknown }
+    return this.ctx.reply(ws, msg.id, 'notice.append', {
+      sessionId,
+      seq: frame.seq ?? 0,
+      epoch: typeof payload.epoch === 'number' ? payload.epoch : 0,
+      key: typeof payload.key === 'string' ? payload.key : '',
+    })
   }
 
   /**

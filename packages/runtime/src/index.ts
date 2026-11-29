@@ -933,6 +933,14 @@ async function main(): Promise<void> {
       // EventInterpreterOptions.onCompactionContextRewritten）。与 onGenStats 同模式：
       // 闭包引用下方声明的 genStatsService，createAdapter 仅在 session 创建后调用，引用恒就绪。
       onCompactionContextRewritten: (sid) => genStatsService.markContextRewritten(sid),
+      // [chat-log T-b2] 只入日志的记录追加（entry_appended 全类型 / message_end{system} /
+      // compaction_end / thinking_level_changed / session_info_changed）：经 bus 的
+      // appendChatLogRecord 在同一同步段分配 seq 并入 SessionLog（kind 'entry'），不广播
+      // （该类记录的 live 显示各有专任帧，广播即双入流——api.md 记录种类登记表 `entry` 行）。
+      // messageBus 后置注入，闭包动态读（未注入 = 无日志装配，no-op）。
+      appendChatLogEntry: (entry, key) => {
+        messageBus.appendChatLogRecord(sessionId, { kind: 'entry', key: key ?? '', payload: entry })
+      },
       // W3：agent_end 副作用——occupancy 'settling' 转移（W1 后 label 直写兜底已随机制删除）。
       // 原 attachUsageListener agent_end 分支迁移至此。
       // W4：转发 stopReason 用于 session_end 终态判定（'error'→error，其余→done）。
@@ -1121,7 +1129,10 @@ async function main(): Promise<void> {
   // chat-log T-b1：会话日志门面装配（registry 与上方 messageBus 同一实例；seq port 绑 bus
   // 的 reserveSeq / currentSeq——种子段与 live 帧共用同一 seqCounter 空间，不另起计数器）。
   // 扫描 port 在 Facade 内绑 historyReader.readSeedEntries（同窗读链）。
-  sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus })
+  sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus, epochBroadcast: { broadcastEpochFrame: (sid) => {
+    const frame = sessionLogRegistry.epochFrame(sid)
+    if (frame !== undefined) messageBus.broadcastChatLogRecord(sid, frame)
+  } } })
 
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
   // 与 sessionService.compact 实例装饰不并入：dev 线 [C2 /compact 后台化]（155e7cde9）已删除
@@ -1886,7 +1897,10 @@ async function main(): Promise<void> {
     //（reconcile 无运行时即 no-op → runtime 重启后无提交活动时槽位滞留永不收养）。实现与
     // 顺序论证见 services/session/reattach-delivery-trigger.ts。
     restore: createReattachRestore({
-      restore: (sessionId) => sessionService.restoreSession(sessionId),
+      // [chat-log T-b2 纪元翻转] runtime 重启后的 reattach = 重启形态的翻转原因：已种子化的
+      // session 重种子并广播 message.epoch（重启后新进程的日志本就是从文件重种子，旧进程的
+      // 驻留记录随进程消亡——此处的翻转承载「消费方丢弃本地投影等新纪元快照」的信令）。
+      restore: (sessionId) => sessionService.restoreSession(sessionId, { epochFlip: 'runtime-restart' }),
       ensureDeliveryRuntime: (sessionId) => { sessionDelivery.getOrCreateDelivery(sessionId) },
       reconcile: (sessionId) => sessionDelivery.reconcile(sessionId, 'pi-restored'),
       log: (message) => console.warn('[reattach]', message),

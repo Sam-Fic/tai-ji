@@ -1,0 +1,145 @@
+{
+  "$comment": "chat-log 记录种类登记表的机器可读副本（SSOT = docs/chat-log/api.md「存储」节「记录种类登记表」；机检 = scripts/check-chat-log-completeness.mjs）。本文件与 api.md 表格逐行对应：kind 值域、来源、文件侧对应 entry 类型、显式排除项、不消费类目。新增 / 改动记录种类必须先改 api.md 再改本文件（两处不一致时机检红）。",
+  "kinds": {
+    "entry": {
+      "summary": "文件侧 entry 原文记录（冷启动种子 + entry_appended 全类型 + message_end{system} + compaction_end + thinking_level_changed + session_info_changed + bash_execution）",
+      "producers": [
+        "SessionLog.seed（session 激活 / reattach 路径的冷启动种子）",
+        "MessageBus.appendChatLogRecord ← EventInterpreter.appendChatLogEntry ← EventAdapter chat-log-entry（entry_appended 五处来源 / message_end{system} / compaction_end / thinking_level_changed / session_info_changed）",
+        "MessageBus.appendChatLogRecord ← BashDispatcher（bash_execution，随 flush / 空闲终态）"
+      ],
+      "fileEntryTypes": [
+        "message",
+        "custom",
+        "custom_message",
+        "context_edit",
+        "compaction",
+        "branch_summary",
+        "bash_execution",
+        "model_change",
+        "thinking_level_change",
+        "session_info",
+        "label",
+        "usage"
+      ]
+    },
+    "message_start": {
+      "summary": "assistant 回合起始占位记录（key = runtime live key a-<uuid>）",
+      "producers": ["EventAdapter.assistantTurnStart → EventInterpreter send"],
+      "fileEntryTypes": []
+    },
+    "message_end": {
+      "summary": "权威全量体记录（user / assistant / toolResult / custom；system 不走本 kind——见 entry）",
+      "producers": ["EventAdapter.handleMessageEnd → EventInterpreter send"],
+      "fileEntryTypes": ["message"]
+    },
+    "block_end": {
+      "summary": "块闭合全量体记录（pi text_end / thinking_end 时点）",
+      "producers": ["EventInterpreter.handleBlockEnd"],
+      "fileEntryTypes": []
+    },
+    "tool_call_start": {
+      "summary": "工具运行态起始记录（key = pi toolCallId，hostKey = 所属 assistant live key）",
+      "producers": ["EventInterpreter.handleToolCallStart"],
+      "fileEntryTypes": []
+    },
+    "tool_call_end": {
+      "summary": "工具运行态终态记录（载荷 = toolResult message entry）",
+      "producers": ["EventInterpreter.handleToolCallEnd"],
+      "fileEntryTypes": ["message"]
+    },
+    "bind": {
+      "summary": "durable key → pi entry id 的 1:1 绑定（identity-bind 枝生产点；source 取连字符形态 turn-end / agent-end）",
+      "producers": ["identity-bind 枝（本段未接线）"],
+      "fileEntryTypes": []
+    },
+    "epoch": {
+      "summary": "纪元翻转记录（runtime 重启 / restore / revoke / branch）；旧日志整体废弃 + 重种子 + epoch+1 + 广播",
+      "producers": ["SessionLogRegistry.flipAndSeed ← SessionLogSeeder.seed(flip)"],
+      "fileEntryTypes": [],
+      "reasons": ["runtime-restart", "restore", "revoke", "branch"],
+      "note": "'branch' 是 wire 契约值域成员；fork 出新 session 新日志（源 session 活跃路径不变），生产点随分支导航路径落地，当前不产（登记，不静默缺）。"
+    },
+    "notice": {
+      "summary": "taiji 自产提示行记录（key = n-<uuid>；投影按 seq 折叠、key 幂等）",
+      "producers": [
+        "pi-respawn onRestoreSuccess → pi-respawn",
+        "EventAdapter translate catch → stream-warn",
+        "EventAdapter handleStreamErrorSub → stream-error",
+        "EventAdapter agentEndNoticeFrames → turn-stopped / turn-truncated",
+        "publishSkillNotices → skill",
+        "session-message-handler handleSessionFork → fork（发布到源 session）",
+        "CompactionNotifier.onCompactionStart → compacting-reason",
+        "session-message-handler handleNoticeAppend（notice.append RPC）→ mobile-action"
+      ],
+      "kinds": [
+        "pi-respawn",
+        "stream-warn",
+        "stream-error",
+        "turn-stopped",
+        "turn-truncated",
+        "skill",
+        "fork",
+        "compacting-reason",
+        "mobile-action"
+      ],
+      "fileEntryTypes": []
+    },
+    "turn_complete": {
+      "summary": "回合级终态记录（agent_end 翻译点与 message.complete 双发；key = turnKey = 本回合首个 assistant message_start 的 live key）",
+      "producers": ["EventInterpreter.handleTurnEnd → buildTurnCompleteFrame"],
+      "fileEntryTypes": [],
+      "reasons": ["stop", "aborted", "error"]
+    },
+    "file_changes": {
+      "summary": "变更集卡数据记录（key = hostKey；changeSetInvalidated 与 file_changes 同 kind 族——同 key status 翻转）",
+      "producers": ["EventInterpreter.sendDiffFileChanges → message.file_changes / message.changeSetInvalidated"],
+      "fileEntryTypes": []
+    },
+    "bash_start": {
+      "summary": "composer 直接执行 bash 的执行中行记录（key = bashKey）",
+      "producers": ["BashDispatcher.sendBash → message.bashStart"],
+      "fileEntryTypes": []
+    },
+    "bash_aborted": {
+      "summary": "bash 中止兜底终态记录（key = 在跑 bashKey）",
+      "producers": ["BashDispatcher.abortBash → message.bashAborted"],
+      "fileEntryTypes": []
+    }
+  },
+  "exportExcluded": {
+    "$comment": "export(log) ≡ 文件重放对照时按 entry 类型显式跳过（api.md 登记表「显式排除项」）。列在此处的类型不进对照集，但记录本身仍在日志（防漂移）。",
+    "entryTypes": [
+      {
+        "type": "custom",
+        "reason": "纯数据 entry（taiji.client-msg-id 旧文件 / pending:* / plan-state / taiji:current-system-prompt 等），reducer no-op"
+      },
+      {
+        "type": "label",
+        "reason": "用户书签 / 标记，reducer no-op 不显示"
+      },
+      {
+        "type": "usage",
+        "reason": "pi 用量记录（cache_warm 等），reducer no-op；用量统计由 runtime usage-stats-service 扫描计入"
+      },
+      {
+        "type": "context_edit",
+        "reason": "只改未来模型上下文，原始历史 / UI / 导出不变（pi 官方语义），reducer no-op"
+      },
+      {
+        "type": "model_change",
+        "condition": "_recordSelection 路径（virtual model 会话每次提示，不发 model_select）",
+        "reason": "激活后 live 不可得（登记取舍 C#4）；model_select 路径的 model_change 仍在对照集内"
+      }
+    ]
+  },
+  "notConsumed": {
+    "$comment": "pi 恒发但 taiji 零消费的事件（event-adapter DISPATCHER 无注册，translate 走 Unhandled warn）：不显示、不入日志。机检按「映射到记录 / 显式排除 / 不消费」三类判定。",
+    "piEvents": [
+      "summarization_retry_scheduled",
+      "summarization_retry_attempt_start",
+      "summarization_retry_finished",
+      "queue_update"
+    ]
+  }
+}

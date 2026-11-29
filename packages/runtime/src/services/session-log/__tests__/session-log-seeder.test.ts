@@ -166,3 +166,98 @@ describe('history-reader.readSeedEntries 真实文件扫描', () => {
   })
 })
 
+
+describe('SessionLogSeeder 纪元翻转路径（T-b2，api.md 挂点「epoch 翻转」）', () => {
+  const FLIP_ENTRIES = [
+    { type: 'custom', id: 'c0', parentId: null, timestamp: 't', customType: 'pending:x', data: {} },
+    USER_ENTRY,
+  ]
+
+  it('已种子化 + flip 原因 → 旧记录整体废弃 + epoch+1 + epoch 记录驻留窗首条 + 重种子', async () => {
+    const registry = new SessionLogRegistry()
+    const seq = seqStub()
+    const broadcast: string[] = []
+    const makeSeeder = () => new SessionLogSeeder({
+      registry,
+      scanner: { readSeedEntries: async () => ({ entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }) },
+      seq,
+      epochBroadcast: { broadcastEpochFrame: (sid) => broadcast.push(sid) },
+    })
+    await expect(makeSeeder().seed('s1')).resolves.toBe(true)
+    expect(registry.get('s1')!.epoch).toBe(1)
+
+    await expect(makeSeeder().seed('s1', 'revoke')).resolves.toBe(true)
+    const log = registry.get('s1')!
+    expect(log.epoch).toBe(2)
+    // 驻留窗 = [epoch 记录, 种子段]；epoch 记录占预留号段首位（seq 3），种子段 4..5
+    expect(log.recordsSnapshot.map((r) => [r.seq, r.kind, r.epoch])).toEqual([
+      [3, 'epoch', 2],
+      [4, 'entry', 2],
+      [5, 'entry', 2],
+    ])
+    expect(log.recordsSnapshot[0]!.payload).toEqual({ sessionId: 's1', reason: 'revoke' })
+    expect(log.anchorSeq).toBe(5)
+    expect(log.anchorEntryId).toBe('e1')
+    // 翻转公告广播一次（记录帧已随 flipAndSeed 入日志，广播只走出站批）
+    expect(broadcast).toEqual(['s1'])
+  })
+
+  it('未种子化 + flip 原因 → 退化为普通首种子（无旧纪元可废弃，无 epoch 记录）', async () => {
+    const registry = new SessionLogRegistry()
+    const broadcast: string[] = []
+    const seeder = new SessionLogSeeder({
+      registry,
+      scanner: { readSeedEntries: async () => ({ entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }) },
+      seq: seqStub(),
+      epochBroadcast: { broadcastEpochFrame: (sid) => broadcast.push(sid) },
+    })
+    await expect(seeder.seed('s2', 'runtime-restart')).resolves.toBe(true)
+    const log = registry.get('s2')!
+    expect(log.epoch).toBe(1)
+    expect(log.recordsSnapshot.every((r) => r.kind === 'entry')).toBe(true)
+    expect(broadcast).toEqual([])
+  })
+
+  it('已种子化 + 无 flip 原因 → 仍是不重种子 no-op（恢复重复调用不是纪元事件）', async () => {
+    const registry = new SessionLogRegistry()
+    const seq = seqStub()
+    const makeSeeder = () => new SessionLogSeeder({
+      registry,
+      scanner: { readSeedEntries: async () => ({ entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }) },
+      seq,
+    })
+    await expect(makeSeeder().seed('s3')).resolves.toBe(true)
+    const before = registry.get('s3')!.recordsSnapshot.length
+    await expect(makeSeeder().seed('s3')).resolves.toBe(true)
+    expect(registry.get('s3')!.recordsSnapshot.length).toBe(before)
+    expect(registry.get('s3')!.epoch).toBe(1)
+  })
+
+  it('翻转路径的序号空间对账含 epoch 占位（扫描窗口内帧抢先 → 放弃本轮，epoch 记录仍在日志）', async () => {
+    const registry = new SessionLogRegistry()
+    const seq = seqStub()
+    const seeder = new SessionLogSeeder({
+      registry,
+      scanner: { readSeedEntries: async () => ({ entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }) },
+      seq,
+    })
+    // 首轮种子：扫描窗口内无帧抢先（干净起点）
+    await expect(seeder.seed('s4')).resolves.toBe(true)
+    const before = registry.get('s4')!.recordsSnapshot.map((r) => r.seq)
+    expect(before).toEqual([1, 2])
+    const flip = new SessionLogSeeder({
+      registry,
+      scanner: {
+        readSeedEntries: async () => {
+          seq.seq += 1
+          return { entries: FLIP_ENTRIES, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }
+        },
+      },
+      seq,
+    })
+    await expect(flip.seed('s4', 'restore')).resolves.toBe(false)
+    // 放弃本轮：不重种子、不写 epoch 记录（旧驻留段原样）
+    expect(registry.get('s4')!.recordsSnapshot.map((r) => r.seq)).toEqual(before)
+    expect(registry.get('s4')!.epoch).toBe(1)
+  })
+})

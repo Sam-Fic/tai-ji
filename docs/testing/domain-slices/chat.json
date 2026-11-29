@@ -14,9 +14,10 @@
       "packages/core/src/domain/session/**"
     ],
     "shared": [
-      "packages/shared/src/session.ts",
+      "packages/shared/src/chat-notice.ts",
+      "packages/shared/src/revoke-restore.ts",
       "packages/shared/src/session-occupancy.ts",
-      "packages/shared/src/revoke-restore.ts"
+      "packages/shared/src/session.ts"
     ],
     "runtime": [
       "packages/runtime/src/infra/pi/session-file-locator.ts",
@@ -36,6 +37,7 @@
       "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
       "packages/runtime/src/services/session/event-interpreter-compaction.ts",
       "packages/runtime/src/services/session/event-interpreter-settled-delay.ts",
+      "packages/runtime/src/services/session/event-interpreter-turn-complete.ts",
       "packages/runtime/src/services/session/event-interpreter.ts",
       "packages/runtime/src/services/session/events-projection-last-round.ts",
       "packages/runtime/src/services/session/events-projection-run-line.ts",
@@ -117,6 +119,8 @@
     "packages/renderer/src/composables/panel/__tests__/use-message-stream-rail-freeze-reset.test.ts",
     "packages/renderer/src/composables/panel/__tests__/useChatViewDeps.test.ts",
     "packages/runtime/src/__tests__/chat-log-e2e-recordize.test.ts",
+    "packages/runtime/src/__tests__/chat-log-notice-epoch.test.ts",
+    "packages/runtime/src/__tests__/chat-log-record-completeness.test.ts",
     "packages/runtime/src/__tests__/event-interpreter-compaction-signal.test.ts",
     "packages/runtime/src/__tests__/event-interpreter.test.ts",
     "packages/runtime/src/__tests__/message-dispatcher-send-rejection.test.ts",
@@ -136,6 +140,7 @@
     "packages/runtime/src/services/session-log/**",
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
     "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
+    "packages/runtime/src/services/session/__tests__/chat-log-notice-producers.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
     "packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts",
     "packages/runtime/src/services/session/__tests__/history-bundle.test.ts",

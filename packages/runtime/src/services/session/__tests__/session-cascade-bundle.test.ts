@@ -392,11 +392,21 @@ describe('A2-MF-C：deliverText 挂 skill 注入', () => {
     // 顺序：ensureActive → occupancy 'dispatching' 置位帧（[RT-4#10] 前移至 prompt 之前，
     // RPC 往返窗内预检/回收豁免不再呈 idle）→ prompt → notice（发送成功后才发布）。
     // prompt 后的置位重复调用被原语全等去重（不再广播第二帧）。
-    expect(h.calls).toEqual(['ensureActive:s1', 'publish:session.occupancy', 'prompt', 'publish:session.skillNotice'])
+    // [chat-log T-b2] skill 注入提示行记录化双发：session.skillNotice 帧（renderer 会话内存态
+    // 消费方归后续枝迁移）+ message.notice{kind:'skill'} 记录帧（重同步可得）
+    expect(h.calls).toEqual([
+      'ensureActive:s1', 'publish:session.occupancy', 'prompt',
+      'publish:session.skillNotice', 'publish:message.notice',
+    ])
     const noticeMsg = h.publish.mock.calls.find(([, msg]) => (msg as { type: string }).type === 'session.skillNotice')
     expect(noticeMsg![0]).toBe('s1')
     expect((noticeMsg![1] as unknown as { payload: { reason: string; skills: string[] } }).payload)
       .toEqual({ sessionId: 's1', reason: 'skill_missing', skills: ['ghost'] })
+    const recordMsg = h.publish.mock.calls.find(([, msg]) => (msg as { type: string }).type === 'message.notice')
+    expect(recordMsg![0]).toBe('s1')
+    expect((recordMsg![1] as unknown as { payload: Record<string, unknown> }).payload).toMatchObject({
+      sessionId: 's1', kind: 'skill', details: { reason: 'skill_missing', skills: ['ghost'] },
+    })
   })
 
   it('[RT-4#10] 置位先于 prompt：prompt 执行时点 occupancy 已 dispatching（RPC 往返窗内状态不再回退）', async () => {

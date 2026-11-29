@@ -185,12 +185,20 @@ describe('session.subscribe 记录回放', () => {
     expect(reply['inflight']).toEqual({ blocks: [], tools: [] })
   })
 
-  it('首订（无 fromSeq）：records = 日志全量（seq > 0）', async () => {
+  // [chat-log T-b2] entry 记录不重建回放帧：种子段（kind 'entry'）的文件侧事实在 live 侧
+  // 各有专任帧承载（custom_message → customStart / compaction → compactionSummary /
+  // bash_execution → bashResult），回放里再合成 message_end 会让已应用过专任帧的消费方
+  // 二次入流（双行）；投影经「快照 fold（foldLogRecords 直读记录载荷）+ 记录帧」单通路收敛。
+  it('首订（无 fromSeq）：records 不含 entry 记录（种子段只在快照 fold 里投影）', async () => {
     const h = makeHarness()
     const client = h.attachSubscriber()
     await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), client as never)
     const reply = h.replyOf('session.subscribe')!
-    expect((reply['records'] as Array<{ seq: number }>).map((r) => r.seq)).toEqual([1, 2])
+    expect((reply['records'] as Array<{ seq: number }>).map((r) => r.seq)).toEqual([])
+    // 快照侧仍含种子段投影（fold 不经 recordToFrame）
+    const history = await h.handler.handleSessionMessage(msg('session.history', { sessionId: SID }), client as never)
+    expect(history).toBeUndefined()
+    expect((h.replyOf('session.history')!['messages'] as Array<{ role: string }>).map((m) => m.role)).toEqual(['user', 'assistant'])
   })
 
   it('fromSeq < anchorSeq → gap=true 且 records 空（缺段早于日志锚）', async () => {
@@ -245,5 +253,50 @@ describe('session.logDump / client.ack', () => {
     expect(h.replies.filter((r) => r.type === 'client.ack')).toEqual([])
     expect(h.errors).toEqual([])
     expect(h.handler.handles).toEqual(expect.arrayContaining(['client.ack', 'session.logDump']))
+  })
+})
+
+describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
+  it('mobile-action → 产 notice 记录并入日志 + reply 携带 seq/epoch/key', async () => {
+    const h = makeHarness()
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: '已复制到剪贴板' }),
+      WS,
+    )
+    const reply = h.replyOf('notice.append')!
+    expect(reply['sessionId']).toBe(SID)
+    expect(reply['epoch']).toBe(1)
+    expect(typeof reply['seq']).toBe('number')
+    expect(String(reply['key'])).toMatch(/^n-[0-9a-f-]{36}$/)
+    // 记录入日志（kind notice、key = reply key）
+    const records = h.chatLog.dump(SID).records.filter((r) => r.kind === 'notice')
+    expect(records).toHaveLength(1)
+    expect(records[0]!.key).toBe(reply['key'])
+    expect(records[0]!.payload).toMatchObject({ sessionId: SID, kind: 'mobile-action', text: '已复制到剪贴板' })
+    expect(h.errors).toHaveLength(0)
+  })
+
+  it('非 mobile-action kind → invalid_payload 显式拒绝（不静默接受越权帧）', async () => {
+    const h = makeHarness()
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'skill', text: 'x' } as unknown as Record<string, unknown>),
+      WS,
+    )
+    expect(h.replyOf('notice.append')).toBeUndefined()
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0]!.code).toBe('invalid_payload')
+    expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
+  })
+
+  it('details 透传（移动壳动作通知的结构化补充）', async () => {
+    const h = makeHarness()
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: '已撤回', details: { action: 'revoke' } }),
+      WS,
+    )
+    const reply = h.replyOf('notice.append')!
+    const record = h.chatLog.dump(SID).records.find((r) => r.kind === 'notice')!
+    expect(record.payload).toMatchObject({ details: { action: 'revoke' } })
+    expect(reply['key']).toBe(record.key)
   })
 })

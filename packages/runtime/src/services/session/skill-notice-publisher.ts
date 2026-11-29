@@ -10,7 +10,7 @@
  * 之后才调用——提示描述的注入形态此时才成立；发送失败路径不发（用户可见错误已由
  * 各自的错误通路覆盖）。
  */
-import { MSG_ID_UUID_SEGMENT } from '@taiji/shared'
+import { MSG_ID_UUID_SEGMENT, buildNoticeFrame } from '@taiji/shared'
 import type { SkillNotice } from './skill-injector.js'
 import type { IMessageBus } from '../message-bus/message-bus.js'
 
@@ -48,5 +48,17 @@ export function publishSkillNotices(
         skills: notice.skills,
       },
     })
+    // [chat-log T-b2] skill 注入提示行记录化（api.md 登记表 notice 行 / 对账表
+    // SkillNoticeInline 行）：原 renderer 会话内存态（useSkillNoticeStream）随 records 回放
+    // 才能收敛，记录化后切回 / 重连可得且 key 幂等。原 session.skillNotice 帧保留
+    // （renderer 内存态消费方归后续枝迁移，本段双发不破现状）。
+    bus?.publish(sessionId, buildNoticeFrame(sessionId, {
+      kind: 'skill',
+      details: {
+        reason: notice.reason,
+        skills: notice.skills,
+        ...(clientUuid !== undefined ? { clientUuid } : {}),
+      },
+    }))
   }
 }

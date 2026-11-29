@@ -37,9 +37,13 @@
  * - ES5：forgetSession 对无高水位登记的 sid no-op（幂等，Map.delete 语义）。
  */
 import type { ServerMessage } from '@taiji/shared'
-import { SessionLogRegistry, type SessionLog } from '../session-log/session-log.js'
+import { SessionLogRegistry, type SessionLogRecordKind } from '../session-log/session-log.js'
+// MessageBus 窄接口（本文件只持实现；接口契约与 re-export 在 message-bus-interface.ts）
+export type { IMessageBus } from './message-bus-interface.js'
+import type { IMessageBus } from './message-bus-interface.js'
 // chat-log 帧分类与记录构造（T-b1 抽取：总线本体只留 publish 同步段接线）
-import { chatLogFrameClassOf, chatLogRecordKey, buildChatLogRecord, type ChatLogFrameClass } from './chat-log-frames.js'
+// chat-log 记录追加 / 公告广播落点（T-b2 抽取：总线本体只留薄委托）
+import { ChatLogRecordSink } from './chat-log-record-sink.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
 import {
   type OutboundFrameGuardOptions,
@@ -382,36 +386,6 @@ function stateTypeKey(message: ServerMessage): string | null {
   return null
 }
 
-/**
- * IMessageBus —— session 级发布抽象（wave:perf-w09，02 文档 D1-2 / ADR-0055 7d 接口收敛）。
- *
- * 与 IMessageBroker 构成两个正交的发布通道（「同一发布抽象」的对偶面）：
- * - IMessageBus.publish(sessionId, msg)：**定向**通道——seq/ring/snapshot + 只推订阅该 sid 的连接。
- *   所有 session 级 push 型消息（payload 带 sessionId）的唯一出口。
- * - IMessageBroker.broadcast(msg)：**全局**通道——盲推所有连接，只服务无 sessionId 的全局消息
- *   （config.*、app.info、plugin:crashed 等，见 02 文档 D5-1 排除清单）。
- *
- * 消费方（SessionService / MessageDispatcher / PluginService / handlers）依赖本接口而非
- * MessageBus 具体类，与 IMessageBroker 的注入模式对齐。
- */
-export interface IMessageBus {
-  /** 发布 session 级消息（topic 三分类分流，见实现注释）。 */
-  publish(sessionId: string, message: ServerMessage): void
-  /** 订阅 session（返回 ring/state 快照 + lastSeq，gap 判定在 handler）。 */
-  subscribe(sessionId: string, ws: BusClient): { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }
-  /** 取消单个 session 订阅（幂等）。 */
-  unsubscribe(sessionId: string, ws: BusClient): void
-  /** 取消该 ws 的所有 session 订阅（连接断开时调用，幂等）。 */
-  unsubscribeAll(ws: BusClient): void
-  /** 清除整个 session 状态（session 销毁时调用，幂等）。 */
-  clearSession(sessionId: string): void
-  /**
-   * 永久删除回收（幂等）：丢弃该 session 的 seq 高水位登记——session id 不再复用
-   * （真删除）时调用；同 id 会重建的销毁（pi 崩溃 / forceQuit / restore 清场 / 归档）
-   * 必须走 clearSession 保留高水位（两种销毁语义的区分见实现注释）。
-   */
-  forgetSession(sessionId: string): void
-}
 
 /**
  * per-session 消息广播核心。
@@ -425,6 +399,8 @@ export interface IMessageBus {
 export class MessageBus implements IMessageBus {
   /** sessionId → SessionBusState。 */
   private readonly sessions = new Map<string, SessionBusState>()
+  /** chat-log 记录追加 / 公告广播落点（T-b2；registry 未注入 = undefined，两原语 no-op）。 */
+  private readonly chatLogSink?: ChatLogRecordSink
   /**
    * 已清除 entry 的 seq 高水位（sessionId → 该 session 历史最高 seqCounter）。
    *
@@ -468,6 +444,31 @@ export class MessageBus implements IMessageBus {
   ) {
     this.ringCapacity = ringCapacity
     this.ringBudgetBytes = ringBudgetBytes
+    // chat-log 记录追加 / 公告广播落点（T-b2 抽取：总线本体只留薄委托）
+    if (sessionLogRegistry !== undefined) {
+      this.chatLogSink = new ChatLogRecordSink(
+        {
+          sessionStateOf: (sid) => this.sessions.get(sid),
+          ensureSessionState: (sid) => this.getOrCreateSession(sid),
+          broadcast: (sid, frame) => this.broadcastLoggedRecord(sid, frame),
+        },
+        (sid) => sessionLogRegistry.get(sid),
+      )
+    }
+  }
+
+  /** 已入账记录帧的广播段（序列化 + 逐订阅者 send；不分配 seq、不入 ring）。 */
+  private broadcastLoggedRecord(sessionId: string, frame: ServerMessage): void {
+    const state = this.sessions.get(sessionId)
+    if (state === undefined) return
+    let payload: string
+    try {
+      payload = JSON.stringify(frame)
+    } catch (e) {
+      console.error('[message-bus] chat-log record broadcast serialization failed — frame dropped:', e)
+      return
+    }
+    this.broadcastText(sessionId, frame.type, 'stream', Date.now(), state.subscribers, payload)
   }
 
   /**
@@ -511,26 +512,10 @@ export class MessageBus implements IMessageBus {
       state.seqCounter += 1
       message.seq = state.seqCounter
     }
-    // ── chat-log T-b1：record 帧补 key/epoch（序列化前——wire 帧携带）；hint/transient 只
-    // 观测。日志追加 / 在飞观测在出站守卫裁决之后（guard 丢弃 = seq 回滚 = 该帧从未占位，
-    // 日志不同步收；构造失败走 buildChatLogRecord 单一降级出口）。recordize 在本同步段内
-    // 完成（fact-check P1a：publish 与追加日志同一同步段）。
-    //
-    // 取用只读 get 不 ensure：日志由 SessionLogSeeder 在 session 激活 / reattach 时创建
-    // （api.md 挂点「冷启动种子」），种子未就绪 = 该 session 尚不切日志快照（session.history
-    // 走 epoch 0 文件直读）。此处惰性建实例会让「未种子化日志」被误当已激活，且种子段
-    // 整体替换会把窗口内追加的记录连 seq 空间一起冲掉。
-    const chatLogClass = chatLogFrameClassOf(message.type)
-    const chatLog = chatLogClass !== undefined && this.sessionLogRegistry !== undefined
-      ? this.sessionLogRegistry.get(sessionId)
-      : undefined
-    if (chatLog !== undefined && chatLogClass === 'record') {
-      const chatPayload = message.payload as Record<string, unknown>
-      if (typeof chatPayload['key'] !== 'string' || chatPayload['key'] === '') {
-        const extracted = chatLogRecordKey(message.type, chatPayload)
-        if (extracted !== '') chatPayload['key'] = extracted
-      }      chatPayload['epoch'] = chatLog.epoch
-    }
+    // ── chat-log T-b1/T-b2：record 帧补 key/epoch（序列化前——wire 帧携带）。取用只读 get
+    // 不 ensure（日志由 SessionLogSeeder 在 session 激活 / reattach 时创建，惰性建实例会让
+    // 「未种子化日志」被误当已激活）。落点与契约见 ChatLogRecordSink.enrichRecordFrame。
+    this.chatLogSink?.enrichRecordFrame(sessionId, message)
     let payload: string
     try {
       payload = JSON.stringify(message)
@@ -583,7 +568,7 @@ export class MessageBus implements IMessageBus {
         // 截断版替代原消息占位：stream 入 ring、state 写快照——回放/重订阅拿到同一份截断版。
         this.persistFrame(state, topic, truncated, truncatedBytes, sessionId)
       }
-      this.recordizeToChatLog(chatLog, chatLogClass, truncated)
+      this.chatLogSink?.recordize(sessionId, truncated)
       this.broadcastText(sessionId, truncated.type, topic, startedAt, state.subscribers, truncatedJson)
       return
     }
@@ -601,11 +586,11 @@ export class MessageBus implements IMessageBus {
     if (isTransient) {
       // transient：不占 seq、不进 ring、不写快照——高频流直传，丢失可接受
       // （routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）。
-      this.recordizeToChatLog(chatLog, chatLogClass, message)
+      this.chatLogSink?.recordize(sessionId, message)
       this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
       return
     }
-    this.recordizeToChatLog(chatLog, chatLogClass, message)
+    this.chatLogSink?.recordize(sessionId, message)
     this.persistFrame(state, topic, message, bytes, sessionId)
     this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
   }
@@ -614,21 +599,6 @@ export class MessageBus implements IMessageBus {
    * chat-log 记录追加 / 在飞观测（recordize；guard 非丢弃双路径与 transient 直传路径共用。
    * finalFrame = 实际入 ring / 广播那份——截断档帧入日志也是截断版，与 wire/ring 同一份）。
    */
-  private recordizeToChatLog(
-    chatLog: SessionLog | undefined,
-    chatLogClass: ChatLogFrameClass | undefined,
-    finalFrame: ServerMessage,
-  ): void {
-    if (chatLog === undefined || chatLogClass === undefined) return
-    if (chatLogClass === 'record') {
-      const seq = typeof finalFrame.seq === 'number' ? finalFrame.seq : 0
-      const record = buildChatLogRecord(finalFrame, seq, chatLog.epoch)
-      if (record !== null) chatLog.append(record)
-      return
-    }
-    chatLog.observe(finalFrame)
-  }
-
   /**
    * chat-log 种子段 seq 预留（SessionLogSeeder 消费）：预留 count 个 seq，返回基线
    * （预留前计数值；种子段 seq = 基线+1 .. 基线+count）。与 publish 共用同一 seqCounter
@@ -639,6 +609,48 @@ export class MessageBus implements IMessageBus {
     const base = state.seqCounter
     state.seqCounter += count
     return base
+  }
+
+  /**
+   * chat-log 记录追加（只入日志、无 live 帧；T-b2，api.md 记录种类登记表 `entry` 行）。
+   *
+   * 服务对象 = 「文件侧有 entry、live 侧无专任记录帧」的事实源：pi `entry_appended`
+   * （extension appendEntry / boundary draft / cache warmer 五处来源）、
+   * `message_end{system}`（工具集变更消息，reducer no-op 不显示）、`compaction_end` 的
+   * compaction entry、`thinking_level_changed` / `session_info_changed`、bash_execution。
+   * 该类记录经快照 fold 与 `recordsSince` 回放投影（拉为主，ADR-0097）；live 侧各有专任帧
+   * 承载显示（customStart / compactionSummary / bashResult），故不广播——广播即双入流。
+   *
+   * seq 取自同一 seqCounter 空间（记录序 = runtime 发布序），与 append 在同一同步段完成
+   * （fact-check P1a）。未种子化的 session 不建日志（与 publish 同口径：种子是唯一创建者）。
+   */
+  appendChatLogRecord(sessionId: string, record: { kind: SessionLogRecordKind; key: string; payload: unknown }): void {
+    const log = this.sessionLogRegistry?.get(sessionId)
+    if (log === undefined) return
+    const state = this.getOrCreateSession(sessionId)
+    state.seqCounter += 1
+    log.append({ seq: state.seqCounter, epoch: log.epoch, kind: record.kind, key: record.key, payload: record.payload })
+  }
+
+  /**
+   * 广播一条已在日志中的记录帧（T-b2 纪元翻转公告；api.md 挂点「epoch 翻转」）。
+   *
+   * 为什么不走 publish：publish 会再分配一个 seq 并对 record 帧二次记录化——epoch 记录由
+   * SessionLogRegistry.flipAndSeed 随种子段一并写入（seq 取自 bus 预留号段），经 publish
+   * 广播会产生第二条 epoch 记录（回放方翻转两次）。本方法只走既有出站批与广播段：不碰
+   * seq 计数器、不碰日志、不写 ring（记录已在日志，ring 是旧回放源）。
+   */
+  broadcastChatLogRecord(sessionId: string, frame: ServerMessage): void {
+    const state = this.sessions.get(sessionId)
+    if (state === undefined) return
+    let payload: string
+    try {
+      payload = JSON.stringify(frame)
+    } catch (e) {
+      console.error('[message-bus] chat-log record broadcast serialization failed — frame dropped:', e)
+      return
+    }
+    this.broadcastText(sessionId, frame.type, 'stream', Date.now(), state.subscribers, payload)
   }
 
   /** 已分配最高 seq（种子扫描窗口并发追加的对账观测源；无 bus 状态 = 0）。 */

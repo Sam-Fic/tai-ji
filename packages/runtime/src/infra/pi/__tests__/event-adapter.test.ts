@@ -769,7 +769,10 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { type: 'entry_appended', entry: { type: 'custom', customType: 'subagent-record' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
+    // [chat-log T-b2] main 路径 = chat-log-entry（记录化，全 entry 类型）+ record-entry-appended
+    // （custom 的失效信号）——记录化先于失效信号，两者互不取代
     expect(appended).toEqual([
+      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'subagent-record' } },
       { kind: 'record-entry-appended', customType: 'subagent-record' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -785,6 +788,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       SID_TRACE,
     )
     expect(events).toEqual([
+      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'demo:other' } },
       { kind: 'record-entry-appended', customType: 'demo:other' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -795,7 +799,8 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { type: 'entry_appended', entry: { type: 'custom', customType: 'pi-scheduler:task' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
-    expect(events[0]).toEqual({ kind: 'record-entry-appended', customType: 'pi-scheduler:task' })
+    expect(events[0]).toEqual({ kind: 'chat-log-entry', entry: { type: 'custom', customType: 'pi-scheduler:task' } })
+    expect(events[1]).toEqual({ kind: 'record-entry-appended', customType: 'pi-scheduler:task' })
   })
 
   it('放宽边界：customType 非 string（extension 第三方脏数据）→ main 走 noop，trace-trigger 仍追加', () => {
@@ -803,7 +808,12 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { type: 'entry_appended', entry: { type: 'custom', customType: 42 } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
-    expect(events).toEqual([{ kind: 'noop' }, { kind: 'trace-trigger', trigger: 'entry_appended' }])
+    // [chat-log T-b2] customType 非 string = 第三方脏数据：不产失效信号（W18 收窄保留），
+    // 但记录化不看 customType——entry 形态完好即入日志
+    expect(events).toEqual([
+      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 42 } },
+      { kind: 'trace-trigger', trigger: 'entry_appended' },
+    ])
   })
 
   it('非触发事件不追加 trace-trigger（组合点只注册三事件，检查不扩大）', () => {
@@ -826,6 +836,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       SID_TRACE,
     )
     expect(events).toEqual([
+      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'workflow-record' } },
       { kind: 'record-entry-appended', customType: 'workflow-record' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -837,6 +848,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       SID_TRACE,
     )
     expect(events).toEqual([
+      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'plan-state' } },
       { kind: 'record-entry-appended', customType: 'plan-state' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -908,10 +920,18 @@ describe('EventAdapter TTFT 锚点翻译（composer-genstats-ttft U2）', () => 
   it('E3: error 子类型产 message.stream_error 不产 llm-first-output（错误流非输出信号）', () => {
     // wire 真实字段 = {reason, error:{errorMessage}}（PiErrorSubEvent，dev RT-2#2 修复后的读取路径）
     const events = translate(messageUpdate({ type: 'error', reason: 'error', error: { errorMessage: 'boom' } }), 's1')
-    expect(events).toEqual([{
+    // [chat-log T-b2] stream-error 提示行记录化双发：message.stream_error 帧（错误气泡呈现）
+    // + message.notice{kind:'stream-error'} 记录帧（该事实的日志载体，重同步可达）
+    expect(events).toHaveLength(2)
+    expect(events[0]).toEqual({
       kind: 'message',
       message: { type: 'message.stream_error', payload: { sessionId: 's1', content: 'boom', kind: 'error' } },
-    }])
+    })
+    expect(events[1]!.kind).toBe('message')
+    expect((events[1] as { message: { type: string; payload: Record<string, unknown> } }).message.type).toBe('message.notice')
+    expect((events[1] as { message: { payload: Record<string, unknown> } }).message.payload).toMatchObject({
+      sessionId: 's1', kind: 'stream-error', text: 'boom',
+    })
   })
 
   it('E4 回归：message_update 子事件缺 assistantMessageEvent 仍 noop（防御分支不变）', () => {

@@ -244,6 +244,10 @@ export type ClientMessageType =
   // 导出会话日志有序段全部记录（含 seq / epoch / kind / key），供 export(log) ≡ 文件重放对照
   // 与 bind 核对；reply 同名（payload 消费型同名模式）。
   | 'session.logDump'
+  // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 携带 runtime 为该
+  // notice 记录分配的 seq / epoch / key（n-<uuid>）——调用方据此把本地已直插的行改按记录 key
+  // 幂等（mobile 壳接线归 resync-entries 枝）。
+  | 'notice.append'
   // session 归档域三 RPC + 列表拉取（session-archive 设计 D5）：archive 归档（同步段搬移 +
   // 簿记骨架，后台压缩异步）、unarchive 恢复回原路径原分组、purgeArchive 彻底删除（= delete
   // 的归档态版本）；config.archives 拉归档列表（拉为主——打开归档视图时调用）。命名避开
@@ -533,7 +537,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
-  'session.importCandidates', 'session.list', 'session.logDump', 'session.migrateImage', 'session.purgeArchive', 'session.rename',
+  'session.importCandidates', 'session.list', 'session.logDump', 'session.migrateImage', 'notice.append', 'session.purgeArchive', 'session.rename',
   'session.restore', 'session.revokeMessage', 'session.setProject', 'session.setSubagentDefaultEngine',
   'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
@@ -1272,6 +1276,12 @@ export interface ClientMessageMap {
   // 只读导出会话日志有序段（含 kind / key，正文原样——调用方负责脱敏）；
   // 日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
   'session.logDump': { sessionId: string }
+  // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：客户端发起的对话流提示行
+  // （mobile 壳 appendActionNotice 六类动作通知）→ runtime 产 notice 记录并发布（分配 seq、
+  // 入日志），替代 store 直插 system 行；现状「断线重连保留、重开消失」语义保持（同 runtime
+  // 生命周期内可得）。只允许 mobile-action 一种 kind——taiji 自产提示由 runtime 自己产，
+  // 不经本 RPC。
+  'notice.append': { sessionId: string; kind: 'mobile-action'; text: string; details?: Record<string, unknown> }
   // session 归档域三 RPC 请求（session-archive 设计 D5；payload 形状 SSOT = ./archive）。
   'session.archive': SessionArchiveRequest
   'session.unarchive': SessionUnarchiveRequest
@@ -1949,6 +1959,9 @@ export type ServerMessageType =
   | 'session.importCandidates' | 'session.import'
   // session.logDump（chat-log 方案 A 验收 / 诊断）：reply 与 request 同名（payload 消费型同名模式）。
   | 'session.logDump'
+  // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
+  // （request = 发起记录，reply = 记录身份三件套 {seq, epoch, key}）。
+  | 'notice.append'
   // session 归档域 reply（与 request 同名，payload 消费型——session.getSubagentStreamState 同模式）
   | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
   | 'session.exited'
@@ -3595,6 +3608,9 @@ export interface ServerMessageMapBase {
   // 只读导出日志有序段全部记录（含 key / seq / kind），供 export(log) ≡ 文件重放对照；
   // 正文原样（调用方负责脱敏）。日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
   'session.logDump': { sessionId: string; epoch: number; watermark: number; anchorEntryId: string | null; anchorSeq: number; records: SessionLogRecord[] }
+  // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
+  // （request 是「发起记录」、reply 是「记录身份三件套」，供调用方按 key 幂等收敛本地行）。
+  'notice.append': { sessionId: string; seq: number; epoch: number; key: string }
   // session.switched：session.switch 的成功 reply（wave:perf-w20 R-11 瘦身——switch reply 不再
   // 无条件全量 getHistory 塞 messages，被驱逐 session 切回走显式 session.history RPC（全量），
   // LRU 内切回本就零请求）。renderer switchSession 返回 void 不读 payload，历史消费路径是
@@ -4348,6 +4364,9 @@ export interface ReplyPayloadMap {
   'session.subscribe': ServerMessageMap['session.subscribe']
   // session.logDump（chat-log 方案 A 验收 / 诊断 RPC）：reply 同名（payload 消费型同名模式）。
   'session.logDump': ServerMessageMap['session.logDump']
+  // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
+  // （payload 消费型——renderer 读 seq / epoch / key 把本地直插行收敛到记录 key 幂等）。
+  'notice.append': ServerMessageMap['notice.append']
   // session.unsubscribe（runtime-message-bus wave:protocol-seq）：取消订阅，ack 型。
   // 与 session.handoff/session.abortHandoff/message.abort 同模式，renderer register<void>
   // 不读 reply payload，取消订阅的副作用由后续 live 事件停发体现。

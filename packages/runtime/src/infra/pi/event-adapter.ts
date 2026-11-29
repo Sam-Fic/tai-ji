@@ -23,7 +23,7 @@
  * 产出一组中间事件），可变态由 EventInterpreter 持有。
  */
 import type { ServerMessage, ServerMessageType, ExtensionInteractMethod, PiMessageEntry, PiToolCallEntryForm } from '@taiji/shared'
-import { EXTENSION_EVENTS, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, formatTurnErrorPresentation } from '@taiji/shared'
+import { EXTENSION_EVENTS, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, formatTurnErrorPresentation, TRUNCATED_STOP_REASONS, buildNoticeFrame } from '@taiji/shared'
 import { GUI_WIDGET_MARKER, ASK_USER_MARKER, SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS, SCHEDULE_CREATE_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER, SUBAGENT_JOURNAL_MARKER, JOURNAL_REPORT_ACK, CANVAS_MARKER, PERMISSION_APPROVAL_TITLE, isCanvasMarkerRequest, isGuiComponent, isGuiRenderResult, isScheduleDraft, isFormQuestion, isSubagentJournalReport } from '@zhushanwen/extension-protocol'
 import type { SessionManagerAction } from '@zhushanwen/extension-protocol'
 import type { PiEventListener } from '../../services/ports/pi-engine.js'
@@ -175,7 +175,14 @@ function handleStreamErrorSub(sub: PiErrorSubEvent, sid: string): PiTranslatedEv
   // 与 message.complete errorMessage 出口及重放链 reducer 同实现）。
   const rawStreamError = sub.error?.errorMessage ?? sub.reason
   const content = formatTurnErrorPresentation(rawStreamError)
-  return [{ kind: 'message', message: { type: 'message.stream_error', payload: { sessionId: sid, content, kind: sub.reason } } }]
+  return [
+    { kind: 'message', message: { type: 'message.stream_error', payload: { sessionId: sid, content, kind: sub.reason } } },
+    // [chat-log T-b2] stream-error 提示行记录化双发（api.md 登记表 notice 行 / 对账表
+    // 「错误气泡与错误文本」行）：错误气泡由 core 的 stream_error handler 承担呈现
+    // （无 pi 体的传输层错误 → notice{stream-error} + turn_complete{error}），记录帧是
+    // 该事实的日志载体（重同步可得）。投影归 core notice handler 的 kind 映射。
+    { kind: 'message', message: buildNoticeFrame(sid, { kind: 'stream-error', text: content }) },
+  ]
 }
 
 /** message_update — streaming text/thinking deltas and stream errors */
@@ -386,6 +393,42 @@ function emptyMessagesDegradedTurnEnd(sid: string, willRetry: boolean): PiTransl
 }
 
 /**
+ * agent_end 的回合级提示 notice 记录帧（T-b2，api.md 登记表 notice 行 / 对账表
+ * 「停止 / 截断提示行」行）：原 core `complete-streaming.ts` 的本地派生插入点
+ * （appendTurnNoticeLine）迁为 runtime 产记录——随快照与 records 回放，切回 / 重连可得。
+ *
+ * - `turn-truncated`：stopReason ∈ {max_tokens, content_filter}（长度上限 / 内容过滤）。
+ *   runtime 是 stopReason 的唯一权威源（pi agent_end 帧直传），无条件产。
+ * - `turn-stopped`：stopReason === 'aborted'（用户主动停止）。「回复尚未开始」的实体判定
+ *   （本回合有无 assistant 气泡）保留在 core 的 notice 投影规则里——那是消费方分区事实，
+ *   runtime 无从判定；记录本身无条件产（「本回合被停止」是事实），投影按规则显隐。
+ *
+ * willRetry=true（attempt 级中间失败）不产任何提示——回合未结束（托管定稿同款分层）。
+ */
+function agentEndNoticeFrames(
+  sid: string,
+  stopReason: string | undefined,
+  willRetry: boolean,
+): PiTranslatedEvent[] {
+  if (willRetry) return []
+  if (stopReason === 'aborted') {
+    return [{ kind: 'message', message: buildNoticeFrame(sid, { kind: 'turn-stopped' }) }]
+  }
+  if (stopReason !== undefined && TRUNCATED_STOP_REASONS.has(stopReason)) {
+    return [{
+      kind: 'message',
+      message: buildNoticeFrame(sid, {
+        kind: 'turn-truncated',
+        // details.stopReason 携带具体截断原因（max_tokens / content_filter）——消费方据此映射
+        // 提示行文案键（core notice 投影规则）；kind 只到 turn-truncated 一档（api.md 帧表 kind 全集）。
+        details: { stopReason },
+      }),
+    }]
+  }
+  return []
+}
+
+/**
  * 从 lastMsg 提取 stopReason / usage / responseModel / diagnostics / errorMessage。
  * errorMessage 仅在 error / tool_use 两种 stopReason 下透出（pi 契约，其余为 undefined）。
  * errorMessage 出站前经 formatTurnErrorPresentation 结构化映射（U3/AX5）：凭据
@@ -473,16 +516,21 @@ function handleAgentEnd(event: PiAgentEndEvent, sid: string): PiTranslatedEvent[
     },
   }
 
-  return [{
-    kind: 'turn-end',
-    message,
-    // context 占用 = totalTokens（input+output+cacheRead+cacheWrite），与 pi calculateContextTokens 同源。
-    // 不能用 usage.input——那是单 turn 增量 input（不含 cacheRead 的 context 大头），值很小。
-    inputTokens: usage?.totalTokens,
-    totalTokens: usage?.totalTokens ?? 0,
-    stopReason,
-    usage,
-  }]
+  return [
+    {
+      kind: 'turn-end',
+      message,
+      // context 占用 = totalTokens（input+output+cacheRead+cacheWrite），与 pi calculateContextTokens 同源。
+      // 不能用 usage.input——那是单 turn 增量 input（不含 cacheRead 的 context 大头），值很小。
+      inputTokens: usage?.totalTokens,
+      totalTokens: usage?.totalTokens ?? 0,
+      stopReason,
+      usage,
+    },
+    // [chat-log T-b2] 回合级提示 notice 记录帧（停止 / 截断）——排在 turn-end 之后，
+    // interpreter 先发 message.complete + message.turn_complete 再发本帧，记录序与呈现序一致。
+    ...agentEndNoticeFrames(sid, stopReason, willRetry),
+  ]
 }
 
 /**
@@ -1200,16 +1248,14 @@ function handleMessageStart(event: PiMessageStartEvent, sid: string): PiTranslat
  *
  * custom 判定对齐 handleMessageStart（msg.customType 存在而非 role === 'custom'——pi custom
  * message 的权威标识是 customType 字段）。
+ *
+ * [chat-log T-b2] system role 从本文件的「静默跳过集」迁出：pi 1.0.0 起 system 是已建模的
+ * 合法 role（系统提示词与工具集变更的持久化消息，预期会出现在 message_end，B2），新设计
+ * 「message_end{system} 不跳过、入日志为 entry 记录（reducer case 'system' no-op 不显示）」
+ * ——export(log) ≡ 文件重放含 system（api.md 记录种类登记表 / C#5）。原
+ * MESSAGE_END_SILENT_SKIP_ROLES 常量随之退役（C5 静态扫描断言其不再含 system）。
  */
-const MESSAGE_END_ALLOWED_ROLES = new Set(['user', 'assistant', 'toolResult'])
-
-/**
- * message_end 静默跳过的已知 role（pi 1.0.0 起出现）：system = 系统提示词与工具集变更的
- * 持久化消息。持久化侧由 reload 链路（JSONL entry → apply-entry）处理，live 链路跳过
- * 下发（对话流不显示）。与上方白名单防线的区别：system 是 pi 已建模的合法 role、
- * 预期会出现在 message_end（B2），跳过是有意行为而非漂移信号——静默不 warn。
- */
-const MESSAGE_END_SILENT_SKIP_ROLES = new Set(['system'])
+const MESSAGE_END_ALLOWED_ROLES = new Set(['user', 'assistant', 'toolResult', 'system'])
 
 /**
  * message_end — 重构 message entry 作为实时 feed 载体（W21，D5 单一 reducer 双路喂入的实时侧）。
@@ -1245,10 +1291,6 @@ function handleMessageEnd(event: PiMessageEndEvent, sid: string): PiTranslatedEv
     return [{ kind: 'noop' }]
   }
   const isCustom = typeof msg.customType === 'string'
-  if (!isCustom && MESSAGE_END_SILENT_SKIP_ROLES.has(msg.role)) {
-    // pi 1.0.0 system role：已知合法、有意跳过（见 MESSAGE_END_SILENT_SKIP_ROLES 注释）
-    return [{ kind: 'noop' }]
-  }
   if (!isCustom && !MESSAGE_END_ALLOWED_ROLES.has(msg.role)) {
     // 未建模 role 防线：pi 当前不经 message_end 发这些 role，命中说明 pi 行为漂移——
     // warn 可观测 + 跳过（防 registry 端与既有 effect 双计），不中断事件流。
@@ -1256,6 +1298,17 @@ function handleMessageEnd(event: PiMessageEndEvent, sid: string): PiTranslatedEv
       `[EventAdapter] message_end with unmodeled role '${msg.role}', skipping (dual-count guard, sid=${sid})`,
     )
     return [{ kind: 'noop' }]
+  }
+  // [chat-log T-b2] pi 1.0.0 system role（系统提示词 / 工具集变更的持久化消息）：入日志为
+  // entry 记录，不下发 live 帧（reducer case 'system' no-op，对话流不显示；下发只会让消费方
+  // 多走一次空派发）。export(log) ≡ 文件重放由此含 system（api.md 登记表 / C#5）。
+  const isSystemSilent = !isCustom && msg.role === 'system'
+  if (isSystemSilent) {
+    const tsMs = Date.now()
+    return [{
+      kind: 'chat-log-entry',
+      entry: { type: 'message', parentId: null, timestamp: new Date(tsMs).toISOString(), message: msg },
+    }]
   }
   // [chat-flow-consistency D3 修正] 合成 entry.timestamp = 到达时刻（≈ pi appendMessage 落盘
   // 时刻），不用 msg.timestamp——pi 的 message 级 timestamp 是消息开始时刻（faux 更早：播种
@@ -1471,7 +1524,8 @@ function handleAutoRetryEnd(event: PiAutoRetryEndEvent, sid: string): PiTranslat
   }]
 }
 
-/** session_info_changed → session.renamed + 内存态 label 回写（interpreter 编排） */
+/** session_info_changed → session.renamed + 内存态 label 回写（interpreter 编排）
+ * + chat-log `entry` 记录（T-b2，api.md 登记表 session_info 行：reducer no-op，登记防漂移） */
 function handleSessionInfoChanged(event: PiSessionInfoChangedEvent, sid: string): PiTranslatedEvent[] {
   return [
     // 回写 session.label 内存态（interpreter 调 sessionService.setLabelCache——事件路径
@@ -1484,10 +1538,14 @@ function handleSessionInfoChanged(event: PiSessionInfoChangedEvent, sid: string)
         payload: { sessionId: sid, name: event.name },
       },
     },
+    // 记录形态镜像 pi 落盘的 session_info entry（session-manager appendSessionInfo：
+    // {type:'session_info', id, parentId, timestamp, name}）——reducer default no-op 不显示。
+    { kind: 'chat-log-entry', entry: { type: 'session_info', parentId: null, timestamp: new Date().toISOString(), name: event.name } },
   ]
 }
 
-/** thinking_level_changed → session.thinkingLevelSet + thinkingLevel 实例失效（interpreter 编排） */
+/** thinking_level_changed → session.thinkingLevelSet + thinkingLevel 实例失效（interpreter 编排）
+ * + chat-log `entry` 记录（T-b2，api.md 登记表 thinking_level_change 行：reducer no-op，登记防漂移） */
 function handleThinkingLevelChanged(event: PiThinkingLevelChangedEvent, sid: string): PiTranslatedEvent[] {
   const level = event.level
   return [
@@ -1496,6 +1554,9 @@ function handleThinkingLevelChanged(event: PiThinkingLevelChangedEvent, sid: str
     // 事件路径不触碰该缓存；前端即时更新走下方 session.thinkingLevelSet 帧
     { kind: 'thinking-level', level },
     { kind: 'message', message: { type: 'session.thinkingLevelSet', payload: { sessionId: sid, level } } },
+    // 记录形态镜像 pi 落盘的 thinking_level_change entry（agent-session.js:2026-2028 仅在
+    // 变化时 append + emit）——reducer default no-op 不显示。
+    { kind: 'chat-log-entry', entry: { type: 'thinking_level_change', parentId: null, timestamp: new Date().toISOString(), level } },
   ]
 }
 
@@ -1540,6 +1601,7 @@ function handleCompactionStart(event: PiCompactionStartEvent, _sid: string): PiT
  * result 类型已收紧为 PiCompactionResult（M5，S5），interpreter 运行时读 summary/tokensBefore/estimatedTokensAfter。
  */
 function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTranslatedEvent[] {
+  const result = event.result
   return [
     {
       kind: 'compaction-end',
@@ -1547,6 +1609,18 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
       result: event.result,
       aborted: event.aborted,
       ...(event.errorMessage !== undefined ? { errorMessage: event.errorMessage } : {}),
+    },
+    {
+      kind: 'chat-log-entry',
+      entry: {
+        type: 'compaction',
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        ...(result?.summary !== undefined ? { summary: result.summary } : {}),
+        ...(result?.firstKeptEntryId !== undefined ? { firstKeptEntryId: result.firstKeptEntryId } : {}),
+        ...(result?.tokensBefore !== undefined ? { tokensBefore: result.tokensBefore } : {}),
+        ...(result?.details !== undefined ? { details: result.details } : {}),
+      },
     },
   ]
 }
@@ -1567,9 +1641,14 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
  */
 function handleEntryAppended(event: PiEntryAppendedEvent, _sid: string): PiTranslatedEvent[] {
   const entry = event.entry as { type?: unknown; customType?: unknown } | null
-  // customType typeof 收窄：来源是 extension 第三方代码（对齐 handleMessageStart 先例）
-  if (!entry || entry.type !== 'custom' || typeof entry.customType !== 'string') return [{ kind: 'noop' }]
-  return [{ kind: 'record-entry-appended', customType: entry.customType }]
+  // 记录化先于 customType 收窄：任何形态完好的 entry 都入日志（customType typeof 收窄只
+  // 约束下方失效信号——来源是 extension 第三方代码，对齐 handleMessageStart 先例）。
+  const events: PiTranslatedEvent[] = entry === null || typeof entry !== 'object'
+    ? []
+    : [{ kind: 'chat-log-entry', entry }]
+  if (!entry || entry.type !== 'custom' || typeof entry.customType !== 'string') return events.length > 0 ? events : [{ kind: 'noop' }]
+  events.push({ kind: 'record-entry-appended', customType: entry.customType })
+  return events
 }
 
 /**
@@ -1916,16 +1995,26 @@ export class EventAdapter {
           events = []
         } else {
           this.notifiedTranslateFailures.add(reason)
-          events = [{
-            kind: 'message',
-            message: {
-              type: 'message.stream_warn',
-              payload: {
-                sessionId: this.sessionId,
-                content: `事件翻译失败，本帧已跳过：${reason}`,
+          // [chat-log T-b2] stream_warn 的 notice 记录化双发（api.md 登记表 notice 行）：
+          // 原 message.stream_warn 帧（core liveOnly system 直插）与 message.notice{stream-warn}
+          // 记录帧同发——前者随 perf-batch / 后续枝退役，后者是提示行的持久载体（随快照与
+          // records 回放，切回 / 重连可得）。同 seq 段、同一失败原因只提示一次（去重不变）。
+          events = [
+            {
+              kind: 'message',
+              message: {
+                type: 'message.stream_warn',
+                payload: {
+                  sessionId: this.sessionId,
+                  content: `事件翻译失败，本帧已跳过：${reason}`,
+                },
               },
             },
-          }]
+            {
+              kind: 'message',
+              message: buildNoticeFrame(this.sessionId, { kind: 'stream-warn', text: `事件翻译失败，本帧已跳过：${reason}` }),
+            },
+          ]
         }
       }
       if (events.length === 0) return

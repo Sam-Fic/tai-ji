@@ -7,8 +7,8 @@
  * 未绑定时全部能力按「无日志」降级：history 走文件直读、发布不记录化、销毁不清理。
  */
 import { SessionLogService } from '../session-log/session-log-service.js'
-import type { SessionLogRegistry } from '../session-log/session-log.js'
-import type { SeedSeqPort } from '../session-log/session-log-seeder.js'
+import type { SessionLogEpochReason, SessionLogRegistry } from '../session-log/session-log.js'
+import type { SeedEpochBroadcastPort, SeedSeqPort } from '../session-log/session-log-seeder.js'
 import type { SessionChatLogPort } from '../ports/session-chat-log.js'
 
 /** 种子扫描 port（history-reader 同窗读链；宽入参避免 services 直引 infra/pi 协议类型）。 */
@@ -25,6 +25,8 @@ export interface ChatLogBindingDeps { // oe-exempt:20261129:framework:ports/DI �
   registry?: SessionLogRegistry
   seq: SeedSeqPort
   scanner: ChatLogSeedScanPort
+  /** 纪元翻转公告广播（message-bus 侧；翻转路径才调）。 */
+  epochBroadcast?: SeedEpochBroadcastPort
 }
 
 export class SessionChatLogBinding {
@@ -41,8 +43,8 @@ export class SessionChatLogBinding {
   }
 
   /** 种子一个 session（已种子化则 no-op；失败返 false，调用方按文件直读降级）。 */
-  seed(sessionId: string): Promise<boolean> | undefined {
-    return this.service?.seed(sessionId)
+  seed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> | undefined {
+    return this.service?.seed(sessionId, flip)
   }
 
   /** 会话销毁清理（entry-removal 汇聚链挂点；幂等）。 */

@@ -11,15 +11,21 @@
  */
 import type { ServerMessage, SessionLogRecord } from '@taiji/shared'
 import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView } from '../ports/session-chat-log.js'
-import type { SeedScanPort, SeedSeqPort } from './session-log-seeder.js'
+import type { SeedScanPort, SeedSeqPort, SeedEpochBroadcastPort } from './session-log-seeder.js'
+import type { SessionLogEpochReason } from './session-log.js'
 import { SessionLogRegistry } from './session-log.js'
 import { SessionLogSeeder } from './session-log-seeder.js'
 import { foldLogRecords, materializeInflightMessages, openStartOrder } from './fold.js'
+
+/** 端口面的纪元翻转原因别名（services 层不裸传 infra 类型；值域见 SessionLogEpochReason）。 */
+export type EpochFlipReason = SessionLogEpochReason
 
 export interface SessionLogServiceDeps { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   registry?: SessionLogRegistry
   scanner: SeedScanPort
   seq: SeedSeqPort
+  /** 纪元翻转公告广播（message-bus 侧；翻转路径才调）。 */
+  epochBroadcast?: SeedEpochBroadcastPort
 }
 
 export class SessionLogService implements SessionChatLogPort {
@@ -28,7 +34,7 @@ export class SessionLogService implements SessionChatLogPort {
 
   constructor(private readonly deps: SessionLogServiceDeps) {
     this.registry = deps.registry ?? new SessionLogRegistry()
-    this.seeder = new SessionLogSeeder({ registry: this.registry, scanner: deps.scanner, seq: deps.seq })
+    this.seeder = new SessionLogSeeder({ registry: this.registry, scanner: deps.scanner, seq: deps.seq, epochBroadcast: deps.epochBroadcast })
   }
 
   snapshot(sessionId: string): ChatLogSnapshotView | undefined {
@@ -81,8 +87,8 @@ export class SessionLogService implements SessionChatLogPort {
     }
   }
 
-  seed(sessionId: string): Promise<boolean> {
-    return this.seeder.seed(sessionId)
+  seed(sessionId: string, flip?: EpochFlipReason): Promise<boolean> {
+    return this.seeder.seed(sessionId, flip)
   }
 
   dispose(sessionId: string): void {

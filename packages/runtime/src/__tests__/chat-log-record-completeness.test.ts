@@ -1,0 +1,174 @@
+/**
+ * chat-log 记录完备性（T-b2，docs/chat-log/api.md 记录种类登记表 → 实现）：
+ *
+ * pi 事件流 → EventAdapter 翻译 → EventInterpreter 编排 → MessageBus，断言登记表各
+ * 「文件侧有 entry」的事实源都进了 SessionLog（kind 'entry'），且 live 侧帧维持不变：
+ * - `entry_appended` 全类型（custom / custom_message / context_edit / compaction / label /
+ *   usage / 未建模）：不再对 `entry.type !== 'custom'` 早退；
+ * - `message_end{system}`（工具集变更消息）：不再跳过，入日志为 entry 记录（reducer no-op
+ *   不显示），MESSAGE_END_SILENT_SKIP_ROLES 跳过集退役；
+ * - `compaction_end` → compaction entry 记录；
+ * - `thinking_level_changed` / `session_info_changed` → 同名 entry 记录；
+ * - bash_execution 随 flush 追加 entry 记录（live 侧 bashStart/bashResult 帧不变）。
+ *
+ * Mock 边界：真实 EventAdapter + EventInterpreter + MessageBus + SessionLogRegistry（与
+ * chat-log-e2e-recordize.test.ts 同构装配）；pi 事件为手造流，不拉真 pi、不触真实数据目录。
+ */
+import { describe, it, expect, vi } from 'vitest'
+import { EventAdapter } from '../infra/pi/event-adapter.js'
+import { EventInterpreter } from '../services/session/event-interpreter.js'
+import { MessageBus } from '../services/message-bus/message-bus.js'
+import { SessionLogRegistry } from '../services/session-log/session-log.js'
+import type { ServerMessage } from '@taiji/shared'
+
+const SID = 'sess-chatlog-b2'
+
+interface Chain { // oe-exempt:20261129:test:测试替身形状（单测试文件内单实例）
+  emit: (event: unknown) => void
+  sent: ServerMessage[]
+  registry: SessionLogRegistry
+  bus: MessageBus
+}
+
+/** 装配真实链（记录追加经 bus.appendChatLogRecord——interpreter 的 appendChatLogEntry 槽）。 */
+function buildChain(): Chain {
+  const registry = new SessionLogRegistry()
+  const bus = new MessageBus(undefined, undefined, undefined, registry)
+  const sent: ServerMessage[] = []
+  const interp = new EventInterpreter(SID, {
+    send: (m) => { sent.push(m); bus.publish(SID, m) },
+    appendChatLogEntry: (entry, key) => bus.appendChatLogRecord(SID, { kind: 'entry', key: key ?? '', payload: entry }),
+  })
+  const adapter = new EventAdapter(SID, (events) => interp.interpret(events))
+  let listener: ((event: unknown) => void) | undefined
+  adapter.attach({ onEvent: (cb: (event: unknown) => void) => { listener = cb; return () => {} } } as never)
+  return { emit: (event) => listener?.(event), sent, registry, bus }
+}
+
+/** 种子一个 session（与生产同构：seq 经 bus.reserveSeq 预留）。 */
+function seed(registry: SessionLogRegistry, bus: MessageBus, entries: unknown[]): void {
+  const base = bus.reserveSeq(SID, entries.length)
+  registry.seed(SID, entries, { anchorEntryId: null, baseSeq: base, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 50; i += 1) await Promise.resolve()
+}
+
+function entryKinds(registry: SessionLogRegistry): Array<{ seq: number; type: unknown; kind: string; payload: unknown }> {
+  return registry.get(SID)!.recordsSnapshot.map((r) => ({
+    seq: r.seq,
+    kind: r.kind,
+    type: (r.payload as { type?: unknown } | undefined)?.type,
+    payload: r.payload,
+  }))
+}
+
+describe('chat-log 记录完备性：entry_appended 全类型入日志', () => {
+  it('custom / custom_message / context_edit / compaction / label / usage / 未建模 全部入 kind entry 记录', async () => {
+    const { emit, registry, bus } = buildChain()
+    seed(registry, bus, [{ type: 'message', id: 'e1', parentId: null, timestamp: 't', message: { role: 'user', content: 'hi' } }])
+    const before = entryKinds(registry).length
+
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['extension appendEntry', { type: 'custom', id: 'c1', parentId: null, timestamp: 't', customType: 'plan-state', data: {} }],
+      ['boundary draft custom_message', { type: 'custom_message', id: 'cm1', parentId: null, timestamp: 't', customType: 'subagent-bg-notify', content: 'done', display: false }],
+      ['boundary draft context_edit', { type: 'context_edit', id: 'ce1', parentId: null, timestamp: 't', targetId: 'x', replacement: 'y' }],
+      ['boundary draft compaction', { type: 'compaction', id: 'cp1', parentId: null, timestamp: 't', summary: '摘要' }],
+      ['setLabel', { type: 'label', id: 'lb1', parentId: null, timestamp: 't', entryId: 'e1', label: 'taiji:revoked' }],
+      ['usage', { type: 'usage', id: 'us1', parentId: null, timestamp: 't', input: 1, output: 2 }],
+      ['未建模类型', { type: 'thinking_level_change', id: 'tl1', parentId: null, timestamp: 't', level: 'high' }],
+    ]
+    for (const [, entry] of cases) {
+      emit({ type: 'entry_appended', entry })
+    }
+    await flush()
+
+    const records = entryKinds(registry).slice(before)
+    expect(records.map((r) => r.kind)).toEqual(cases.map(() => 'entry'))
+    expect(records.map((r) => r.type)).toEqual(cases.map(([, e]) => e.type))
+    // seq 严格升序（日志数组不变式）且都在种子段之后
+    expect(records.every((r, i) => i === 0 || r.seq > records[i - 1]!.seq)).toBe(true)
+    expect(records.every((r) => r.seq > before)).toBe(true)
+  })
+
+  it('custom entry 仍产 record-entry-appended 失效信号（W18 行为不变）', async () => {
+    const { emit, sent, registry, bus } = buildChain()
+    seed(registry, bus, [])
+    let invalidated: string | undefined
+    const interp = new EventInterpreter(SID, {
+      send: (m) => { sent.push(m); bus.publish(SID, m) },
+      onRecordEntriesInvalidated: (_sid, customType) => { invalidated = customType },
+      appendChatLogEntry: (entry, key) => bus.appendChatLogRecord(SID, { kind: 'entry', key: key ?? '', payload: entry }),
+    })
+    const adapter = new EventAdapter(SID, (events) => interp.interpret(events))
+    let listener: ((event: unknown) => void) | undefined
+    adapter.attach({ onEvent: (cb: (event: unknown) => void) => { listener = cb; return () => {} } } as never)
+    listener?.({ type: 'entry_appended', entry: { type: 'custom', id: 'c9', parentId: null, timestamp: 't', customType: 'workflow-record', data: {} } })
+    await flush()
+    expect(invalidated).toBe('workflow-record')
+    expect(entryKinds(registry).some((r) => r.type === 'custom')).toBe(true)
+  })
+})
+
+describe('chat-log 记录完备性：message_end{system} 入日志不跳过', () => {
+  it('system role → kind entry 记录；不下发 live message_end 帧', async () => {
+    const { emit, sent, registry, bus } = buildChain()
+    seed(registry, bus, [])
+    emit({ type: 'message_end', message: { role: 'system', content: '工具集已变更', timestamp: 1 } })
+    await flush()
+    const records = entryKinds(registry)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.kind).toBe('entry')
+    expect(records[0]!.type).toBe('message')
+    // live 侧无帧（对话流不显示 system；reducer case 'system' no-op 同语义）
+    expect(sent.some((m) => m.type === 'message.message_end')).toBe(false)
+  })
+
+  it('未建模 role（非白名单）仍走 warn + 跳过防线（双计防线不回归）', async () => {
+    const { emit, registry, bus } = buildChain()
+    seed(registry, bus, [])
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    emit({ type: 'message_end', message: { role: 'compactionSummary', content: 'x', timestamp: 1 } })
+    await flush()
+    expect(entryKinds(registry)).toHaveLength(0)
+    expect(warnSpy).toHaveBeenCalled()
+    warnSpy.mockRestore()
+  })
+})
+
+describe('chat-log 记录完备性：compaction / thinking_level / session_info', () => {
+  it('compaction_end → compaction entry 记录（summary/tokensBefore 随记录携带）', async () => {
+    const { emit, registry, bus } = buildChain()
+    seed(registry, bus, [])
+    emit({ type: 'compaction_end', reason: 'manual', result: { summary: '压缩摘要', tokensBefore: 1234 }, aborted: false, willRetry: false })
+    await flush()
+    const records = entryKinds(registry)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.kind).toBe('entry')
+    expect(records[0]!.type).toBe('compaction')
+    expect((records[0] as unknown as { payload: { summary?: string; tokensBefore?: number } }).payload.summary).toBe('压缩摘要')
+    expect((records[0] as unknown as { payload: { tokensBefore?: number } }).payload.tokensBefore).toBe(1234)
+    // live 帧（session.compacting / compactionSummary）仍由 interpreter 编排，不受影响
+  })
+
+  it('thinking_level_changed → thinking_level_change entry 记录（reducer no-op）', async () => {
+    const { emit, registry, bus } = buildChain()
+    seed(registry, bus, [])
+    emit({ type: 'thinking_level_changed', level: 'high' })
+    await flush()
+    const records = entryKinds(registry)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.type).toBe('thinking_level_change')
+  })
+
+  it('session_info_changed → session_info entry 记录（reducer no-op）', async () => {
+    const { emit, registry, bus } = buildChain()
+    seed(registry, bus, [])
+    emit({ type: 'session_info_changed', name: '新名字' })
+    await flush()
+    const records = entryKinds(registry)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.type).toBe('session_info')
+  })
+})

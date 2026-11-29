@@ -18,7 +18,7 @@
 import { logger } from '../../infra/logger.js'
 import { firstMessageAnchorId, foldSeedEntries } from './fold.js'
 import { chatLogConfig } from './config.js'
-import type { SessionLogRegistry } from './session-log.js'
+import type { SessionLogEpochReason, SessionLogRegistry } from './session-log.js'
 
 /** 种子扫描产物（history-reader 同窗读出的透传；entries = 活跃路径文件 entry）。 */
 export interface SeedScanResult { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -41,10 +41,21 @@ export interface SeedSeqPort { // oe-exempt:20261129:framework:ports/DI 契约�
   currentSeq(sessionId: string): number
 }
 
+/**
+ * 纪元翻转公告广播 port（message-bus 侧）：把 flipAndSeed 写入日志的 epoch 记录帧送出入站
+ * 批——只广播，不分配 seq、不重复入日志（publish 会二次记录化，见 MessageBus
+ * .broadcastChatLogRecord 注释）。
+ */
+export interface SeedEpochBroadcastPort { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+  broadcastEpochFrame(sessionId: string): void
+}
+
 export interface SessionLogSeederDeps { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   registry: SessionLogRegistry
   scanner: SeedScanPort
   seq: SeedSeqPort
+  /** 纪元翻转公告广播（翻转路径才调；未注入 = 只翻日志不广播，消费方靠快照 epoch 变化收敛）。 */
+  epochBroadcast?: SeedEpochBroadcastPort
 }
 
 export class SessionLogSeeder {
@@ -56,21 +67,27 @@ export class SessionLogSeeder {
    * 种子一个 session（in-flight join；扫描 → 锚推导 → seq 预留 → registry.seed）。
    * 返回是否种子成功：false = 扫描失败 / 序号空间被并发推进（放弃本轮，history 继续走
    * 文件直读）。不抛——种子失败不是请求失败，是「本次不切日志」的显式降级。
+   *
+   * flip（T-b2）：传入纪元翻转原因时走「旧日志整体废弃 + 重种子 + epoch+1 + 广播 epoch
+   * 记录帧」路径（restore / reattach / revoke 三触发点，api.md 挂点「epoch 翻转」）；
+   * 未种子化的 session 无旧纪元可废弃，退化为普通首种子（epoch 1，无 epoch 记录）。
    */
-  seed(sessionId: string): Promise<boolean> {
+  seed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> {
     const pending = this.inflight.get(sessionId)
     if (pending !== undefined) return pending
-    const promise = this.doSeed(sessionId).finally(() => {
+    const promise = this.doSeed(sessionId, flip).finally(() => {
       if (this.inflight.get(sessionId) === promise) this.inflight.delete(sessionId)
     })
     this.inflight.set(sessionId, promise)
     return promise
   }
 
-  private async doSeed(sessionId: string): Promise<boolean> {
+  private async doSeed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> {
     // 已种子化的日志不重种子：重种子会 epoch+1 整体替换（翻转语义），而 restore 的重复
     // 调用（手动 RPC + 惰性 ensureActive）不是纪元事件。新日志只来自 dispose 后的重建。
-    if (this.deps.registry.get(sessionId)?.seeded === true) return true
+    // flip 路径例外：调用方显式声明这是纪元事件（树变更 / 恢复重挂），重种子即预期语义。
+    const seeded = this.deps.registry.get(sessionId)?.seeded === true
+    if (seeded && flip === undefined) return true
     const { anchorTurns } = chatLogConfig()
     // 序号空间静默快照（扫描前）：扫描窗口内若有 record 帧抢先取得 seq，种子段号段会整体
     // 晚于那些帧，日志数组的 seq 升序不变式被打破。
@@ -86,21 +103,36 @@ export class SessionLogSeeder {
     }
     // 锚推导 = 同一折叠派生（种子窗 fold 的首条消息文件侧身份）
     const anchorEntryId = firstMessageAnchorId(foldSeedEntries(scan.entries))
+    // 翻转：epoch 记录占种子号段首位的 1 个 seq（预留在种子段之前，回放顺序 = 翻转公告先于投影）
+    const epochSeq = seeded && flip !== undefined ? this.deps.seq.reserveSeq(sessionId, 1) + 1 : 0
     const baseSeq = this.deps.seq.reserveSeq(sessionId, scan.entries.length)
-    if (baseSeq !== preScanSeq) {
+    // 序号空间对账：预留基线须等于「扫描前快照 + 翻转公告占位」——不等说明扫描窗口内有
+    // 帧抢先取得 seq，种子段号段会晚于它，升序不变式被打破（旧内容号段高于新内容）。
+    if (baseSeq !== preScanSeq + (epochSeq !== 0 ? 1 : 0)) {
       logger.warn(
         `[session-log] seed aborted — seq space moved during scan sid=${sessionId} ` +
           `(preScan=${preScanSeq} reserved=${baseSeq}); history stays file-direct (epoch 0) until the next seed`,
       )
       return false
     }
-    const log = this.deps.registry.seed(sessionId, scan.entries, {
-      anchorEntryId,
-      baseSeq,
-      truncated: scan.truncated,
-      loadedTurns: scan.loadedTurns,
-      totalTurnsEstimate: scan.totalTurnsEstimate,
-    })
+    const log = flip !== undefined
+      ? this.deps.registry.flipAndSeed(sessionId, scan.entries, {
+        anchorEntryId,
+        baseSeq,
+        truncated: scan.truncated,
+        loadedTurns: scan.loadedTurns,
+        totalTurnsEstimate: scan.totalTurnsEstimate,
+      }, flip, epochSeq)
+      : this.deps.registry.seed(sessionId, scan.entries, {
+        anchorEntryId,
+        baseSeq,
+        truncated: scan.truncated,
+        loadedTurns: scan.loadedTurns,
+        totalTurnsEstimate: scan.totalTurnsEstimate,
+      })
+    // 翻转公告广播（记录已随 flipAndSeed 入日志，此处只送出入站批；消费方据此丢弃本地
+    // 投影等待随后的快照整体替换）。广播失败不影响种子结果——快照 epoch 变化同样收敛。
+    if (seeded && flip !== undefined) this.deps.epochBroadcast?.broadcastEpochFrame(sessionId)
     logger.info('[session-log] seeded', {
       sid: sessionId,
       epoch: log.epoch,
@@ -108,6 +140,7 @@ export class SessionLogSeeder {
       anchorSeq: log.anchorSeq,
       entries: scan.entries.length,
       truncated: scan.truncated,
+      ...(seeded && flip !== undefined ? { epochFlip: flip } : {}),
     })
     return true
   }
