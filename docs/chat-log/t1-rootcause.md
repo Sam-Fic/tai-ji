@@ -442,3 +442,32 @@ T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 
 ### 附：C1 断言口径说明（非缺陷）
 
 acceptance C1 的「outputTokens = 4471（非 8604）」在探针中按**回合收敛值**断言：快照时刻轮头 = 4133（A187 恰一份，事故签名 8604 不出现），A204 的 `message_end` 记录（seq > W）到达后收敛到 4471（4133 + 338，A204 恰一份）。依据：现行契约不承载在飞 usage——`InflightBlock` 无 usage 字段（`packages/shared/src/protocol.ts:2718-2726`）、runtime 丢弃 `message_update.usage`（`event-adapter.ts:188-240` 只译子事件）、core 不再向 streaming 气泡回填 usage（D3 规则 5）。T1 真机口径（「轮头 tokens = 各 step 之和，非 2 倍」）同样在回合末度量，与此一致。
+
+## 新增发现（2026-11-30，T-e2 轻量探针段 C9 / S2–S5 / G2 交付轮；追加不改原文）
+
+探针本体 = `packages/core/probes/chat-log/{offline-snapshot,lru-resubscribe,epoch-flip,shell-entries}.mts`、`packages/runtime/probes/chat-log/resync-diagnostics.mts`、`packages/core/probes/chat-log/gpu-static-scan.mjs`，登记见 `docs/testing/e2e-map.json` E2E-CHATLOG-03。六条 case 全部 exit 0 且标记命中，证据落 `.run/tree-plant/chat-log/exec/T-e2/<case>.log`。本轮探针暴露的缺口均为**对应枝的生产改动尚未随本 worktree 落地**（不是本次引入的缺陷），逐条列现象、证据与探针侧处置（witness 或范围声明），交宿主与对应枝裁决。
+
+### F-2026-11-30-6（S4）btw-replay.ts 头注仍写已退役的 `mergeBaselineWithLive`
+
+- **现象**：`packages/renderer/src/stores/btw-replay.ts` 文件头注释仍称「store.hydrate，内部 `mergeBaselineWithLive` 保尾部 live 实体」——该合并函数已随 T-a1 整体退役，头注与实现相反（B#1 登记的 resync-entries 枝顺手修复项）。
+- **证据**：`packages/renderer/src/stores/btw-replay.ts:7`（`mergeBaselineWithLive` 字样）；`packages/core/src/domain/chat/store.ts` 全文件零 `mergeBaselineWithLive` 定义（C5 静态扫描①零命中）。
+- **根因**：B#1 顺手修复挂在 resync-entries 枝目标内，该枝生产改动未合入本 worktree。
+- **影响面**：纯注释漂移，无行为影响（`hydrate` 现行语义 = `applySnapshotTo` 五规则，与头注描述相反）。
+- **探针处置**：S4 对该条立 WITNESS（打 file:line + finding id，不判红、不改语义）；文件直读消费链本身（`chatApi.getHistory(线 sessionId)` → `store.hydrate`）照常断言为 PASS。
+
+### F-2026-11-30-7（S5）重同步诊断行的计数族按 callsite 分流，api.md「替换前后消息数」的「前」侧未实现
+
+- **现象**：`logChatLogResync` 的计数字段在两条 callsite 上不对称——`session.history` 行带 `messages`（替换后消息数），`session.subscribe` 行带 `records` + `notices`（回放记录数 / 提示行身份数）；两行都不带「替换前」计数。
+- **证据**：`packages/runtime/src/transport/session-message-handler.ts:852-861`（history 行：`messages: cut.messages.length`）；`:1157-1168`（subscribe 行：`records` / `notices`，无 `messages`）；api.md「配置」节「重同步诊断记录」行措辞 = 「替换前后消息数与身份计数」。
+- **根因**：subscribe 路径本身不折叠投影（投影由消费方持有），runtime 侧拿不到「替换前」计数；history 路径也只记切快照后的计数。
+- **影响面**：诊断可归因性不受损（callsite + reason + sid + W + epoch + 计数足以定位触发器）；「前后对比」类问题需另拉消费方投影。
+- **探针处置**：S5 按 callsite 分流断言（history 断言 `messages`，subscribe 断言 `records` + `notices`），并打 NOTE 说明该分流与 api.md 措辞的差异；不判红、不改语义。
+
+### F-2026-11-30-8（G2）gpu-compositor 枝三项 GPU 减负改动未落地，G2 按 WITNESS 立
+
+- **现象**：`packages/ui/src/features/chat/` 仍有三条 acceptance G2 场景列要求的形态不存在：① AggregateTape 窗口两侧渐隐仍用 `mask-image`；② `agg-fail-glow` 关键帧动画 `box-shadow`（非合成器-only 属性）；③ 屏外动画暂停路径（`animation-play-state: paused`）在目录内零书写。
+- **证据**：`packages/ui/src/features/chat/process-aggregate/AggregateTape.vue:132,135,138`（`mask-image`）；`packages/ui/src/features/chat/process-aggregate/SegmentToolRow.vue:182-190`（`@keyframes agg-fail-glow` 动 `box-shadow`）；目录内 `animation-play-state` 零命中（G2 探针扫描输出）。
+- **根因**：三项均为 design.md §6「GPU 减负（待真机采样验证）」条目，属 gpu-compositor 枝（依赖 perf-batch），该枝生产改动未合入本 worktree。
+- **影响面**：G1 / G3 两条真机 case 同受阻塞（G1 基线对照需要改造后的覆盖层形态，G3 需要 `content-visibility` + 暂停路径）；G2 作为机器检查先落地。
+- **探针处置**：G2 探针设 `WITNESSES` 登记集（逐条带本 finding id），命中落在集内 → 打 WITNESS 行 + NOTE 后仍出 `GPU_STATIC_OK`；集外命中 → FAIL。gpu-compositor 落地后违规项消失，探针自然全 PASS；新增未登记违规即红。
+- **附（G2 读数说明，非缺陷）**：acceptance G2 场景列字面写「`@keyframes` 与 `transition` 只含 transform / opacity」。探针按 design.md §6.2 的「连续动画只允许合成器-only 属性」读：`@keyframes` 体内只允许 transform / opacity；`transition` 声明只禁布局触发属性（width / height / top / left / margin* / padding* / font-size 等），Paint-only 属性（color / background，如 `MarkdownRenderer.vue:449`）不算违规——transition 是事件驱动的一次性补间，不构成合成层常驻成本，照字面判红会把颜色过渡误报为 GPU 缺陷。

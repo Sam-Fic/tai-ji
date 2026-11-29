@@ -6400,16 +6400,41 @@
     },
     {
       "id": "E2E-CHATLOG-03",
-      "summary": "chat-log 轻量探针簇 C1–C8 的脱敏 fixture（midturn-7plus7 事故会话：只留 role / usage / 块长度 / 事件序 / 文件侧身份，正文以等长占位在探针内构造）——C1 midturn-reconcile 探针的快照输入；探针本体在 packages/core/probes/chat-log/（以包目录为 cwd 的 node --import tsx 进程内探针，非 playwright 资产，故本 rule 只登记 fixture 数据资产）",
+      "summary": "chat-log 轻量探针簇 C1–C9 / S2–S5 / G2 的脱敏 fixture（midturn-7plus7 事故会话：只留 role / usage / 块长度 / 事件序 / 文件侧身份，正文以等长占位在探针内构造）——C1 midturn-reconcile 探针的快照输入；探针本体在 packages/core/probes/chat-log/ 与 packages/runtime/probes/chat-log/（以包目录为 cwd 的 node --import tsx 进程内探针，非 playwright 资产，故本 rule 只登记 fixture 数据资产）",
       "scope": [
         "e2e/fixtures/chat-log/**",
-        "packages/core/probes/chat-log/**"
+        "packages/core/probes/chat-log/**",
+        "packages/runtime/probes/chat-log/**"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "harness",
           "ref": "e2e/fixtures/chat-log/midturn-7plus7.json"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log/offline-snapshot.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log/lru-resubscribe.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log/epoch-flip.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log/shell-entries.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log/resync-diagnostics.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "packages/core/probes/chat-log/gpu-static-scan.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -6417,7 +6442,7 @@
       "serial": false,
       "ci": {
         "runnable": false,
-        "skipReason": "进程内轻量探针（node --import tsx，零 Electron / 零 token），由 acceptance.md C1–C8 行按需执行，不进 playwright CI job"
+        "skipReason": "进程内轻量探针（node --import tsx，零 Electron / 零 token），由 acceptance.md C1–C9 / S2–S5 / G2 行按需执行，不进 playwright CI job"
       },
       "run": "cd packages/core && node --import tsx probes/chat-log/midturn-reconcile.mts",
       "owner": "chat-log"
