@@ -15,7 +15,7 @@ import type { SeedScanPort, SeedSeqPort, SeedEpochBroadcastPort } from './sessio
 import type { SessionLogEpochReason } from './session-log.js'
 import { SessionLogRegistry } from './session-log.js'
 import { SessionLogSeeder } from './session-log-seeder.js'
-import { foldLogRecords, materializeInflightMessages, openStartOrder } from './fold.js'
+import { foldLogRecords, firstMessageAnchorId, materializeInflightMessages, openStartOrder } from './fold.js'
 
 /** 端口面的纪元翻转原因别名（services 层不裸传 infra 类型；值域见 SessionLogEpochReason）。 */
 export type EpochFlipReason = SessionLogEpochReason
@@ -44,10 +44,17 @@ export class SessionLogService implements SessionChatLogPort {
     const meta = log.seedWindowMeta
     const base = foldLogRecords(cut.records, cut.watermark)
     const messages = materializeInflightMessages(base, cut.inflight, openStartOrder(cut.records))
+    // 空种子补锚（docs/chat-log/api.md「冷启动种子」降级条款）：种子时点早于 pi 首次落盘
+    // （首条 user/assistant 消息前文件不存在）→ 空种子，登记的 anchorEntryId 恒 null。锚的
+    // 定义本就是「快照首条消息的文件侧身份」，种子时没的可由切快照时补派生——同一纯函数
+    // （firstMessageAnchorId）的另一求值点，零状态改动、不动在飞态、不改 anchorSeq。
+    // 派生结果为空种子窗口内首条消息的身份：命中本地分区首条时 anchorIdx=0 → 规则④
+    // splice=false，与补锚前逐字等价；命中更早已加载页时前缀保留不再丢页。
+    const anchorEntryId = cut.anchorEntryId ?? firstMessageAnchorId(base)
     return {
       epoch: cut.epoch,
       watermark: cut.watermark,
-      anchorEntryId: cut.anchorEntryId,
+      anchorEntryId,
       anchorSeq: cut.anchorSeq,
       truncated: meta.truncated,
       loadedTurns: meta.loadedTurns,

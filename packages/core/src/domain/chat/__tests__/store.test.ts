@@ -605,6 +605,56 @@ describe('createChatStore factory', () => {
     })
   })
 
+  describe('[chat-log T-d] applySnapshot 规则④ 锚点拼接（runtime 空种子补锚的消费侧语义）', () => {
+    it('锚命中分区首条（anchorIdx=0）→ splice=false 整体替换（与补锚前无锚逐字等价）', () => {
+      const sid = 's1'
+      sut.store.setMessages(sid, [userMsg('e0', '旧'), completeAssistant('a1', '旧回复')])
+      // F4 派生锚恒等于快照首条消息自身身份（firstMessageAnchorId(base)）——命中分区首条
+      // 时 anchorIdx=0，规则④ 的 splice 条件是 anchorIdx > 0 → false → 整体替换。
+      sut.store.applySnapshot(sid, {
+        messages: [userMsg('e0', '新'), completeAssistant('a2', '新回复')],
+        epoch: 1,
+        watermark: 5,
+        anchorEntryId: 'e0',
+        inflight: { blocks: [], tools: [] },
+      })
+      expect(sut.store.getMessages(sid).map((m) => [m.id, m.content])).toEqual([
+        ['e0', '新'],
+        ['a2', '新回复'],
+      ])
+    })
+
+    it('锚命中更早已加载页（anchorIdx>0）→ 锚前缀保留、锚后整体替换（补锚的收益面）', () => {
+      const sid = 's1'
+      sut.store.setMessages(sid, [userMsg('m-early', '更早'), userMsg('e0'), completeAssistant('a1', '旧回复')])
+      sut.store.applySnapshot(sid, {
+        messages: [userMsg('e0', '刷新'), completeAssistant('a2', '新回复')],
+        epoch: 1,
+        watermark: 5,
+        anchorEntryId: 'e0',
+        inflight: { blocks: [], tools: [] },
+      })
+      expect(sut.store.getMessages(sid).map((m) => [m.id, m.content])).toEqual([
+        ['m-early', '更早'],
+        ['e0', '刷新'],
+        ['a2', '新回复'],
+      ])
+    })
+
+    it('锚未命中（分区无该文件侧身份）→ 整体替换（与补锚前同分支）', () => {
+      const sid = 's1'
+      sut.store.setMessages(sid, [userMsg('u-live', '旧'), completeAssistant('a-live', '旧回复')])
+      sut.store.applySnapshot(sid, {
+        messages: [userMsg('e0', '新'), completeAssistant('a2', '新回复')],
+        epoch: 1,
+        watermark: 5,
+        anchorEntryId: 'e0',
+        inflight: { blocks: [], tools: [] },
+      })
+      expect(sut.store.getMessages(sid).map((m) => m.id)).toEqual(['e0', 'a2'])
+    })
+  })
+
   describe('finalizeSession reason→终态映射', () => {
     it('normal → status=complete', () => {
       const sid = 's1'
