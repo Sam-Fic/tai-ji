@@ -1,0 +1,20 @@
+{
+  "docsDir": "docs/quota-call-refresh",
+  "testCommand": "pnpm --filter @taiji/shared --filter @taiji/core --filter @zhushanwen/pi-subagent-cli exec vitest run && pnpm --filter @taiji/runtime exec vitest run && pnpm --filter @taiji/frontend exec vitest run",
+  "typecheckCommand": "pnpm --filter @taiji/shared --filter @taiji/core --filter @taiji/runtime --filter @zhushanwen/pi-subagent-cli --filter @taiji/frontend typecheck",
+  "subagentRoles": {
+    "deepReview": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/planner.md",
+    "points": {
+      "D2": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/doc-reviewer.md",
+      "D3": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/reviewer.md",
+      "D4": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/reviewer.md",
+      "D5": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/doc-reviewer.md"
+    },
+    "executor": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/coder.md"
+  },
+  "chain": "full",
+  "caseConcurrency": 1,
+  "evidenceRoots": {
+    "repo": "."
+  }
+}
