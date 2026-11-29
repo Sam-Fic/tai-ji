@@ -86,13 +86,13 @@
 
 | 枝名 | 目标 | 依赖 | case |
 |---|---|---|---|
-| leaf-protocol | 协议 additive 字段与挂点新面：`session.subagentEntriesAppended` payload 加 `model?: string`；core ROUTE_TABLE 新增 `message.message_end` 条目（payloadGuard = assistant message entry）；`InboundEffects` 加 `onAssistantMessageEnd`、`onSubagentEntries` 加第 4 可选参 `model` | — | T1,T3,T7 |
-| leaf-mirror | 引擎侧生效模型 stamp：`get-state-handshake` 扩展提取 model（复用 control-responses 提取规则）；stamp 播种双写——spawn 握手结果 `.then` + identity 同步监听路径（后者不依赖 sessionFile 在手，取先生效者）；setModel 回读更新 stamp（仅 switched 结局）；`raw-mirror` 帧加 `m?: string`（每帧带 stamp 当前值）；runtime `mirror.ts` 容错解析 + last-seen model；`subagent-tee.ts` publish payload 加 `model`（opts getModel thunk） | leaf-protocol | T3,T4,B2 |
-| leaf-monitor | renderer 计数与触发：`useQuotaQuery` 抽出模块级 `fetchProviderQuota(pid)`；新模块 `quota-call-monitor.ts`（计数 Map + 有界去重集合 + quota.enabled 过滤 + 阈值判定 + 双入口）；`useMessageEffects` 接线两个 effect；VITE_MOCK 路径不发帧，该分支由 monitor 单测覆盖（真机不可构造） | leaf-protocol | T1,T5,T7,B3 |
-| leaf-config | 阈值配置四件套：runtime `quota-call-refresh-config-helper.ts`（照 terminal-config-helper）+ ConfigService 委托 + protocol `config.quotaCallRefresh` 三用（reply/broadcast/get/set）；core settings store 字段 + lifecycle 常驻订阅；UsagePage 阈值输入 + i18n 双侧 key | — | T5,T6,B5 |
-| leaf-probes | 验收探针 `scripts/verify-quota-call-refresh.mjs`（11 个 scenario，自建 mock-http 实例 + 自建 quota 计数 HTTP 面 + 多 provider 二次装配 + fetcher 配置预置 remote-config 缓存注入，直写阈值配置，CDP DOM + 端点计数 + 磁盘三通道断言，自毁收尾）+ 阴性静态扫描 `scripts/check-quota-call-refresh-static.mjs` | leaf-monitor,leaf-mirror,leaf-config | T1,T2,T3,T4,T5,T6,T7,B1,B2,B3,B4,B5 |
+| trunk | 主路径端到端（第一条真实宿主路径）：core ROUTE_TABLE 新增 `message.message_end` 条目（payloadGuard = assistant message entry）+ `InboundEffects.onAssistantMessageEnd`；`useQuotaQuery` 抽出模块级 `fetchProviderQuota(pid)`；新模块 `quota-call-monitor.ts`（计数 Map + 有界去重集合 + quota.enabled 过滤 + 阈值判定 + 主入口）；`useMessageEffects` 接线主路径 effect；阈值配置读写通路（runtime helper + `config.quotaCallRefresh` RPC 三用 + settings store 字段 + lifecycle 订阅，**无 UI**——T1/T2/T7 靠探针直写配置文件设小阈值）；探针最小集（main-path / main-path-disabled-provider / replay-dedup 三 scenario） | — | T1,T2,T7 |
+| leaf-mirror | 引擎路径归因：`session.subagentEntriesAppended` payload additive `model?: string` + effect 第 4 可选参；`get-state-handshake` 扩展提取 model（复用 control-responses 提取规则，双写播种）；spawn 握手结果与 setModel 回读写 per-record stamp；`raw-mirror` 帧加 `m?: string`（每帧带 stamp 当前值）；runtime `mirror.ts` 容错解析 + last-seen model；`subagent-tee.ts` publish payload 加 `model`（opts getModel thunk）；monitor 第二入口 `recordEngineCall`；探针 engine-path / engine-attribution / engine-hot-switch-attribution 三 scenario | trunk | T3,T4,B2 |
+| leaf-monitor | 并发边界：同 provider 多会话同时过阈值的 pending 复用 + 连续帧跨越 fetch 在途期不重查；monitor 单测覆盖 VITE_MOCK 不发帧分支（真机不可构造）；探针 concurrent-dedup scenario | trunk | B3 |
+| leaf-config | 阈值配置 UI 面与过渡场景：UsagePage 阈值输入（`v-model` 绑 store，写路径 `config.setQuotaCallRefresh`）+ i18n 双侧 key；helper/RPC/store 读写通路已在 trunk 交付，本枝只补设置页；探针 threshold-transition / threshold-persistence / threshold-file-edit 三 scenario | trunk | T5,T6,B5 |
+| leaf-probes | 收尾探针与阴性扫描：aggregation-skip scenario（聚合虚拟键跳过）+ `scripts/check-quota-call-refresh-static.mjs`（runtime 无新增帧类型 / protocol 仅 additive / 禁改路径零改动 / 探针已登记 e2e-map） | leaf-mirror,leaf-config,leaf-monitor | B1,B4 |
 
-顺序：契约新面与高风险枝在前——leaf-protocol → leaf-mirror → leaf-monitor → leaf-config → leaf-probes。
+顺序：契约新面与高风险枝在前——trunk（主路径 + 协议主路径挂点）→ leaf-mirror（引擎 additive 归因）→ leaf-config（阈值配置）→ leaf-monitor（并发边界）→ leaf-probes（收尾）。
 
 配套义务（不占枝）：
 - 新增 monitor 单测文件按 TEST-STRATEGY 登记义务导航登记 `docs/testing/domain-slices/` owner 域；
