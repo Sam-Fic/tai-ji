@@ -72,6 +72,34 @@
         :metric="filter.metric"
       />
 
+      <!-- 额度刷新阈值（quota-call-refresh §G4）：调用计数驱动的浮层刷新节拍，独立于用量数据 -->
+      <GroupCard class="mt-[16px]">
+        <template #head>
+          <div class="gc-head-text">
+            <h3 class="gc-title">{{ t('settings.usage.quotaRefreshTitle') }}</h3>
+          </div>
+        </template>
+        <template #actions>
+          <span class="text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]">{{ t('settings.usage.quotaRefreshMeta') }}</span>
+        </template>
+        <div class="px-[10px] pb-[8px] pt-[4px]">
+          <SettingRow :label="t('settings.usage.quotaRefreshLabel')" :desc="t('settings.usage.quotaRefreshDesc')">
+            <Input
+              v-model.number="thresholdInput"
+              type="number"
+              :min="QUOTA_CALL_REFRESH_THRESHOLD_MIN"
+              :max="QUOTA_CALL_REFRESH_THRESHOLD_MAX"
+              :step="1"
+              :disabled="thresholdBusy"
+              data-testid="setting-quota-refresh-threshold"
+              :aria-label="t('settings.usage.quotaRefreshLabel')"
+              class="w-[96px]"
+              @change="onThresholdSave"
+            />
+          </SettingRow>
+        </div>
+      </GroupCard>
+
       <!-- 工具栏：图例 + 指标/范围切换（gap 10px = demo 工具栏 flex gap） -->
       <div class="flex flex-wrap items-center gap-[10px]">
         <!-- 图例 chips（数据源 = perProvFull 全量聚合恒显；关闭仅置灰保留原位）。
@@ -282,12 +310,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, reactive } from 'vue'
+import { ref, computed, onMounted, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loader2, BarChart3 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { GroupCard } from '@taiji/ui/features/settings'
-import { getSettingsTransport } from '@taiji/core'
+import { getSettingsTransport, getSettingsStore } from '@taiji/core'
+import {
+  QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
+  QUOTA_CALL_REFRESH_THRESHOLD_MAX,
+  QUOTA_CALL_REFRESH_THRESHOLD_MIN,
+} from '@taiji/shared'
+import SettingRow from '../SettingRow.vue'
+import { Input } from '@/components/ui/input'
+import { useToast } from '@/composables/useToast'
 import type { UsageStatsResult } from '@taiji/shared'
 
 import UsageLedger from './UsageLedger.vue'
@@ -312,6 +348,46 @@ import {
 } from '@taiji/core'
 
 const { t } = useI18n()
+
+// ── 额度刷新阈值（quota-call-refresh §G4）────────────────────────────────
+// 数据源 = settings store 的常驻订阅字段（config.quotaCallRefresh 广播同步）；
+// 本地编辑态 + 失焦保存，成功后广播回写 store（watch 同步本地值），失败回滚 + toast。
+const settingsStore = getSettingsStore()
+const { info: toastInfo, error: toastError } = useToast()
+const thresholdInput = ref(
+  settingsStore.quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
+)
+const thresholdBusy = ref(false)
+
+// 外部变更（广播 / 其它窗口写盘）同步本地编辑态。
+watch(
+  () => settingsStore.quotaCallRefresh.value?.config.threshold,
+  (v) => {
+    if (typeof v === 'number') thresholdInput.value = v
+  },
+)
+
+/** 失焦/回车保存：整数 1–10000（越界 runtime 亦拒，前端先挡一刀给即时反馈）。 */
+async function onThresholdSave(): Promise<void> {
+  const raw = Number(thresholdInput.value)
+  if (!Number.isInteger(raw) || raw < QUOTA_CALL_REFRESH_THRESHOLD_MIN || raw > QUOTA_CALL_REFRESH_THRESHOLD_MAX) {
+    thresholdInput.value =
+      settingsStore.quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+    toastError(t('settings.usage.quotaRefreshInvalid'))
+    return
+  }
+  thresholdBusy.value = true
+  try {
+    await getSettingsTransport().setQuotaCallRefresh({ threshold: raw })
+    toastInfo(t('settings.usage.quotaRefreshSaved'))
+  } catch (e) {
+    thresholdInput.value =
+      settingsStore.quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+    toastError(e instanceof Error ? e.message : String(e))
+  } finally {
+    thresholdBusy.value = false
+  }
+}
 
 /* ── 范围选项 ── */
 // eslint-disable-next-line no-magic-numbers -- UI 时间范围档位（近 7/30/90 天 + 全部），产品设计对齐
