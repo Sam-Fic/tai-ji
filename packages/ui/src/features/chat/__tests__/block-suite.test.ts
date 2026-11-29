@@ -139,12 +139,14 @@ describe('error-visibility M2: Block text 分支 error 形态判定（TC1/TC3）
  * stub / makeToolCall / mountToolRow 经 ./helpers 共享（与 BlockWorkflow.test.ts 公共样板提取） */
 
 describe('error-visibility M1: failed tool header danger + 终态展开（TC1-3）', () => {
-  it('TC1: failed(error) 行文字恒中性 text-neutral-mid，失败色常驻落在图标 text-danger（M3b demo 形态：.tool .t-name 恒 mid + .line.subagent.failed .sicon）', () => {
+  it('TC1: failed(error) 行文字与图标都保持中性（§5.6 / §6.1：失败信号 = 失败 badge / 提示条，不染图标）', () => {
     const wrapper = mountToolRow(makeToolCall({ status: 'error', output: 'ENOENT: no such file' }))
-    // 行文字保持工具行档 mid（失败色不传染文字，demo 权威形态）
+    // 行文字保持工具行档 mid（失败色不传染文字）
     const header = expectToolHeaderNeutral(wrapper)
-    // 失败色常驻在图标（非 hover 变体）
-    expect(header.find('svg').classes()).toContain('text-danger')
+    // 图标不染 danger：2026-11-28 对抗审查把两处（ToolRow / SegmentToolRow）的 failed 染红
+    // 一起退休——DESIGN §5.6「图标统一 --neutral-ico」+ §6.1「failed 统一不切 icon」双规范，
+    // 失败语义由行尾 badge / 状态点承担（染图标在同屏多失败行时只会变成红色噪声）。
+    expect(header.find('svg').classes()).not.toContain('text-danger')
   })
 
   it('TC2: failed(error) tool 终态挂载默认展开（错误输出可见，无需点击）', () => {
@@ -1085,10 +1087,10 @@ describe('block-icon.ts', () => {
     expect(BLOCK_ICON_LUCIDE.text).toBe(ArrowRight)
     // run 组块不占独立档：组头图标 = 组类型的语义图标（SegmentToolGroup.vue RUN_GROUP_ICON：
     // 探索→tool-read / 改动→tool-edit / 执行命令→tool-bash），组内含 running 成员时
-    // 图标位由渲染层 RunningBlockIcon 动效款顶替——档位数恒 10（不含 running；
-    // tool-grep 探索档 + workflow 统一到 composer Workflow 字形 + tool-cmd bash
-    // 静态抽象档为历批新增）
-    expect(Object.keys(BLOCK_ICON_LUCIDE)).toHaveLength(10)
+    // 图标位由渲染层 RunningBlockIcon 动效款顶替——档位数恒 11（不含 running；历批新增 =
+    // tool-grep 探索档、workflow 统一到 composer Workflow 字形、tool-cmd bash 静态抽象档、
+    // tool-web（web_fetch → Globe，2026-11-28 工具详情面板目标行引入））
+    expect(Object.keys(BLOCK_ICON_LUCIDE)).toHaveLength(11)
   })
 
   it('RUNNING_LOADER_SVG: 呼吸弧 loader（浅色轨道整圈 .ld-track + accent 弧段 .ld-arc pathLength=100，r=10）', () => {
