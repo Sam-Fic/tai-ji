@@ -106,7 +106,15 @@ export interface SystemNoticeRegistration { // oe-exempt:20261231:framework:跨�
   readonly channel: SystemNoticeChannel
   /** 对话流可见性（user 行恒 true；agent 上下文恒 false）。 */
   readonly display: boolean
-  /** 主体形态（user 可见行恒 'phrase'）。 */
+  /**
+   * **用户看到的形态**（不是 content 的长度）：
+   * - `phrase`：用户看到一句有界短语（user 行由 content/details 组装；result 行的短语由
+   *   core 从 details 折叠派生，其 content 本体可以很长——那是给模型的报告正文，
+   *   `display:false` 之后用户看不到它）。
+   * - `payload`：用户会看到原文（当前无此形态的登记项，保留给「用户确实要读全文」的场合）。
+   *
+   * 所以 result 类登记项填 `phrase` 是准确的：长 content 不违背它，因为可见形态不是它。
+   */
   readonly body: SystemNoticeBody
   /** 去重机制。 */
   readonly dedupe: SystemNoticeDedupe
