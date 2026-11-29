@@ -53,6 +53,8 @@ PLATFORM_SITE_ALLOWLIST = {
         "诊断 bundle 的平台字段归集",
     ("apps/electron/main/gateway/sound-handlers.ts", "process-platform"):
         "提示音三通道（afplay/paplay/renderer-Audio），登记 os-capability",
+    ("apps/electron/main/gateway/sound-handlers.ts", "sound-platform"):
+        "SoundPlatform 收窄（toSoundPlatform）与精选清单校验（isKnownSound）导出面，纯函数单测消费；语义见分歧文档 6.1/6.2",
     ("apps/electron/main/gateway/browser-handlers.ts", "process-platform"):
         "浏览器 view 的平台分支（既有域）",
     ("apps/electron/main/utils/*", "process-platform"):
@@ -107,6 +109,10 @@ SCAN_EXCLUDE = re.compile(
     r"(^|/)(__tests__|test|tests)(/|\.)|\.test\.|\.spec\.|/dist/|/node_modules/|^docs/|^\.tmp/|^\.agents/"
 )
 
+# 自排除：本脚本的 PLATFORM_SITE_ALLOWLIST 登记数据（理由串含模式字面量）属登记数据
+# 非平台分支（check_path_ref_drift 的 self_check 同款语义）。
+SELF_PATH = ".githooks/check_platform_divergences.py"
+
 
 def staged_added_lines() -> list[tuple[str, str]]:
     """staged 新增行（file, line）二元组。"""
@@ -140,6 +146,8 @@ def matches_allowlist(file: str, mode: str) -> bool:
 def main():
     hits = []
     for file, line in staged_added_lines():
+        if file == SELF_PATH:
+            continue
         if SCAN_EXCLUDE.search(f"/{file}") or SCAN_EXCLUDE.search(file):
             continue
         for mode, pattern in PATTERNS.items():

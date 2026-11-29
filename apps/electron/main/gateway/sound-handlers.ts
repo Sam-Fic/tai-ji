@@ -137,8 +137,8 @@ function listLinuxSounds(): SoundInfo[] {
     .map((id) => ({ id, name: id }))
 }
 
-/** 按当前平台列举可用声音 */
-function listForPlatform(platform: string): SoundListResult {
+/** 按当前平台列举可用声音（导出供单测：未知平台分支无 IO） */
+export function listForPlatform(platform: string): SoundListResult {
   switch (platform) {
     case 'darwin': return { platform, sounds: listMacSounds() }
     case 'win32': return { platform, sounds: listWinSounds() }
@@ -159,13 +159,13 @@ const SOUND_LIST_BY_PLATFORM: Record<string, readonly string[]> = {
 /** 受支持的平台（用于把 Node 的 Platform 收窄为 SoundPlatform） */
 const KNOWN_PLATFORMS: readonly SoundPlatform[] = ['darwin', 'win32', 'linux']
 
-/** 收窄 process.platform 为 SoundPlatform，未知平台返回 null */
-function toSoundPlatform(p: string): SoundPlatform | null {
+/** 收窄 process.platform 为 SoundPlatform，未知平台返回 null（导出供单测） */
+export function toSoundPlatform(p: string): SoundPlatform | null {
   return (KNOWN_PLATFORMS as readonly string[]).includes(p) ? (p as SoundPlatform) : null
 }
 
-/** 校验 name 在当前平台精选清单内（防借道） */
-function isKnownSound(name: string, platform: SoundPlatform): boolean {
+/** 校验 name 在当前平台精选清单内（防借道；导出供单测——跨平台音名拒绝是安全边界） */
+export function isKnownSound(name: string, platform: SoundPlatform): boolean {
   return SOUND_LIST_BY_PLATFORM[platform].includes(name)
 }
 
