@@ -11,9 +11,14 @@
  *     不成立）。文案只交**事实字段**（tokens / contextWindow / percent / crossedTiers /
  *     firedAt / advice），短语与 meta 由 ui `SystemNotice` 按 i18n 组装——扩展不写用户文案。
  *
- *  B. **agent 通道**（sendSmartContextAgentNotice）：给模型的上下文注入，走 nextTurn +
- *     display:false，不进对话流。文案是操作指引（三条件自查 + 可忽略出口），不含会过期的
- *     用量数字（档位是配置常量，可带）。
+ *  B. **agent 通道**：给模型的上下文注入，display:false，不进对话流。分两条路径：
+ *     - 常驻内容（三条件自查 / 模型可用性 / 窗口触线）**本文件不提供入口**——
+ *       它们由 index.ts 在触发时记 pending、`before_agent_start` 投递点用实时事实复核后
+ *       返回 message（见 index.ts 该 handler 注释）。理由同 A：队列会等下一次 prompt，
+ *       中间发生的压缩/再切模型会让句子变假（2026-11-29 二次收紧）。
+ *     - 一次性事实回执（压缩完成）→ sendSmartContextAgentNotice（nextTurn：已发生的事实，
+ *       不随后续状态失真；用户侧由分界行承担）。
+ *     文案一律不含会过期的用量数字（档位是配置常量，可带）。
  *
  *  C. **result 回执**（sendCompactionPersistSignal / buildCompactCompleteNotice）：终局事实。
  *     压缩完成对用户只演一次——分界行（compactionSummary entry → ui 那行）是唯一可见形态，
@@ -68,7 +73,11 @@ export type SmartContextNoticeSource =
 	| "model-downshift";
 
 /**
- * 注入一条 **agent 通道** 通知（nextTurn 投递，不自起 run，不进对话流）。
+ * 注入一条 **agent 通道** 一次性事实回执（nextTurn 投递，不自起 run，不进对话流）。
+ *
+ * 适用范围仅限「已发生、不随后续状态失真」的事实（当下唯一消费方 = 压缩完成回执）。
+ * 常驻状态类内容（阈值自查 / 模型可用性 / 窗口触线）**必须**走 index.ts 的
+ * `before_agent_start` 复核投递点，不得调用本函数——否则队列 drain 时句子可能已假。
  *
  * `deliverAs:'nextTurn'` 是投递路径之一（pi 实装分支序：nextTurn 分支先命中，`triggerTurn`
  * 不再参与判定）；`triggerTurn:false` 是意图的显式声明（双写防未来实现分支序漂移）。
