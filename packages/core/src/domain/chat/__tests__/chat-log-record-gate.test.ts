@@ -102,54 +102,49 @@ describe('applyRecord 门控：no-op', () => {
 
 // ── 待缺缓冲 ────────────────────────────────────────────────────────
 
-describe('applyRecord 门控：待缺缓冲（无定时器）', () => {
-  it('seq > appliedSeq + 1 缓冲不应用；缺段补齐后依序应用', () => {
+describe('applyRecord 门控：断档容忍（记录 seq 与 bus 全序计数器同一空间，T-c）', () => {
+  it('seq > appliedSeq + 1 的断档记录到达即应用（号段断档属别的 topic，不会被回拉补齐）', () => {
     const { store, dispose } = makeStore()
     cleanup = dispose
     store.applySnapshot(SID, { messages: [], epoch: 1, watermark: 10 })
-    // 12 先到（缺 11）→ 只缓冲，不应用、不推进
+    // 12 先到（11 属于 state / stream 帧的占号）→ 立即应用并推进基线
     store.applyRecord(SID, endUser(12, 'u-12', '第二条'))
-    expect(ids(store)).toEqual([])
+    expect(ids(store)).toEqual(['u-12'])
     const st = store.testInternals._foldStatesForTest.get(SID)!
-    expect(st.pendingRecords.get(12)).toBeDefined()
-    expect(st.appliedSeq).toBe(10)
-    // 11 补齐 → 11、12 依序应用
-    store.applyRecord(SID, endUser(11, 'u-11', '第一条'))
-    expect(ids(store)).toEqual(['u-11', 'u-12'])
     expect(st.appliedSeq).toBe(12)
-    expect(st.pendingRecords.size).toBe(0)
+    expect(st.records.has(12)).toBe(true)
+    // 补投的 11（seq-gap 回拉重叠段）→ no-op，不重复入流
+    store.applyRecord(SID, endUser(11, 'u-11', '第一条'))
+    expect(ids(store)).toEqual(['u-12'])
+    expect(st.appliedSeq).toBe(12)
   })
 
-  it('连续超前帧全部缓冲，逐段补齐依序排空', () => {
+  it('记录重复到达（回放 / 回拉重叠）幂等：同一 seq 只入流一次', () => {
     const { store, dispose } = makeStore()
     cleanup = dispose
     store.applySnapshot(SID, { messages: [], epoch: 1, watermark: 10 })
-    store.applyRecord(SID, endUser(14, 'u-14', '四'))
-    store.applyRecord(SID, endUser(13, 'u-13', '三'))
-    expect(ids(store)).toEqual([])
-    store.applyRecord(SID, endUser(11, 'u-11', '一'))
-    // 11 应用后拉 12？12 缺失 → 停在 11（13/14 继续缓冲）
-    expect(ids(store)).toEqual(['u-11'])
-    store.applyRecord(SID, endUser(12, 'u-12', '二'))
-    expect(ids(store)).toEqual(['u-11', 'u-12', 'u-13', 'u-14'])
-    expect(store.testInternals._foldStatesForTest.get(SID)!.appliedSeq).toBe(14)
+    store.applyRecord(SID, endUser(11, 'u-11', '第一条'))
+    store.applyRecord(SID, endUser(11, 'u-11', '第一条'))
+    store.applyRecord(SID, endUser(12, 'u-12', '第二条'))
+    store.applyRecord(SID, endUser(12, 'u-12', '第二条'))
+    expect(ids(store)).toEqual(['u-11', 'u-12'])
+    expect(store.testInternals._foldStatesForTest.get(SID)!.appliedSeq).toBe(12)
   })
 
-  it('下一张快照替换时释放待缺缓冲（无定时器；由快照收敛）', () => {
+  it('快照水位推进后已应用记录不再补投（无缓冲可释放：收敛由 no-op 门承担）', () => {
     const { store, dispose } = makeStore()
     cleanup = dispose
     store.applySnapshot(SID, { messages: [], epoch: 1, watermark: 10 })
     store.applyRecord(SID, endUser(13, 'u-13', '三'))
-    expect(store.testInternals._foldStatesForTest.get(SID)!.pendingRecords.size).toBe(1)
-    // 快照整体替换（快照承载 11..13 的效果）→ 缓冲释放，记录不再补投
+    expect(ids(store)).toEqual(['u-13'])
+    // 快照整体替换（快照承载 11..13 的效果）→ 水位覆盖，补投记录走 no-op 门
     store.applySnapshot(SID, { messages: [], epoch: 1, watermark: 13 })
     const st = store.testInternals._foldStatesForTest.get(SID)!
-    expect(st.pendingRecords.size).toBe(0)
     expect(st.appliedSeq).toBe(13)
+    store.applyRecord(SID, endUser(13, 'u-13', '三'))
+    expect(ids(store)).toEqual([])
   })
 })
-
-// ── 顺序门控豁免（tool / file_changes / bind）───────────────────────
 
 describe('applyRecord 门控豁免：tool 记录按发布序幂等 upsert', () => {
   it('tool_call_start seq 跳跃（hook 链 await 后发布）立即应用：不缓冲、不推进 appliedSeq', () => {
@@ -167,10 +162,9 @@ describe('applyRecord 门控豁免：tool 记录按发布序幂等 upsert', () =
     const assistant = store.getMessages(SID)[0]!
     expect(assistant.toolCalls?.map((t) => t.id)).toEqual(['call-1'])
     expect(assistant.toolCalls?.[0]).toMatchObject({ status: 'running' })
-    // 不推进 appliedSeq、不进缓冲
+    // 不推进 appliedSeq（跳空：其 seq 是 hook 链 await 后的发布序，可晚于其后 pi 事件）
     const st = store.testInternals._foldStatesForTest.get(SID)!
     expect(st.appliedSeq).toBe(10)
-    expect(st.pendingRecords.size).toBe(0)
     // 缺口记录照常按序门控（11 是下一序）
     store.applyRecord(SID, endUser(11, 'u-11', '一'))
     expect(ids(store)).toEqual(['a-live-1', 'u-11'])
@@ -217,7 +211,6 @@ describe('applyRecord 门控豁免：tool 记录按发布序幂等 upsert', () =
     }))
     expect(store.getChangeSetStatus(SID, 'a-host-1')).toBe('accumulating')
     const st = store.testInternals._foldStatesForTest.get(SID)!
-    expect(st.pendingRecords.size).toBe(0)
     // 豁免类不推进 appliedSeq（缺口 6..8 仍待补）
     expect(st.appliedSeq).toBe(5)
   })
@@ -237,15 +230,14 @@ describe('applyRecord：message.epoch 翻转', () => {
     const st = store.testInternals._foldStatesForTest.get(SID)!
     expect(st.epoch).toBe(2)
     expect(st.records.size).toBe(0)
-    expect(st.pendingRecords.size).toBe(0)
 
     // 旧 epoch 帧忽略
     store.applyRecord(SID, endUser(13, 'u-old', '旧帧', 1))
     expect(ids(store)).toEqual(['u-11'])
     // 新 epoch 记录（快照尚未到）：appliedSeq 仍是 10（翻转不清 appliedSeq——快照重置它），
-    // 13 > 11 → 待缺缓冲（待快照收敛）
+    // 13 > 10 → 直接应用（无待缺缓冲；快照到达后整体替换收敛）
     store.applyRecord(SID, endUser(13, 'u-new', '新帧', 2))
-    expect(st.pendingRecords.has(13)).toBe(true)
+    expect(ids(store)).toEqual(['u-11', 'u-new'])
 
     // 新 epoch 快照整体替换
     store.applySnapshot(SID, { messages: [partitionUser('f-new', '新纪元')], epoch: 2, watermark: 20 })
@@ -271,5 +263,33 @@ describe('applyRecord：无 seq 帧（旧 runtime）直接按现有 effects 应�
     store.applySnapshot(SID, { messages: [partitionUser('f-u1')], epoch: 1, watermark: 5 })
     store.applyRecord(SID, msg(SID, 'message.message_end', { entry: userEntry('u-legacy', '旧帧') }))
     expect(ids(store)).toEqual(['f-u1', 'u-legacy'])
+  })
+})
+
+describe('applyRecord：epoch 0 快照后的首条带 epoch 记录建立基线（T-c 真机回归）', () => {
+  it('epoch 0 文件直读快照 → 后续 live 记录（seq 从 14 起）依序应用，不滞留待缺缓冲', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    // 切入链步 9′ 与 switchSession 并行：冷会话的 history 先于日志种子完成 → epoch 0 文件直读
+    store.applySnapshot(SID, { messages: [], epoch: 0, watermark: 0 })
+
+    store.applyRecord(SID, endUser(14, 'u-live', '实时问题', 1))
+    store.applyRecord(SID, rec('message.message_start', 16, { key: 'a-live', role: 'assistant' }, 1))
+    store.applyRecord(SID, rec('message.message_end', 18, { key: 'a-live', entry: { type: 'message', id: 'e-a', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '实时回答' }], timestamp: 1 } } }, 1))
+
+    expect(ids(store)).toEqual(['u-live', 'a-live'])
+    expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBe(18)
+  })
+
+  it('豁免类 tool 记录先行到达也不破坏基线建立（真机形态：工具在动、正文不动的撕裂修复）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot(SID, { messages: [], epoch: 0, watermark: 0 })
+
+    store.applyRecord(SID, rec('message.tool_call_start', 25, { key: 'tool-1', toolCallId: 'tool-1', hostKey: 'a-live', entry: { type: 'toolCall', toolCallId: 'tool-1', toolName: 'ls', arguments: {} } }, 1))
+    store.applyRecord(SID, endUser(14, 'u-live', '实时问题', 1))
+
+    expect(ids(store)).toEqual(['u-live'])
+    expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBe(14)
   })
 })

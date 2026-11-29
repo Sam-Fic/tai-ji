@@ -170,7 +170,9 @@ export function useSidebar() {
   }
 
   const chatPort: ChatHydratePort = {
-    getHistory: (sid) => chatApi.getHistory(sid),
+    // [chat-log T-c] query 透传（reason：重同步触发路径标注，runtime 写进诊断日志）——
+    // use-session 的切入链 / refreshHistory / retryHistory 经本端口发 session.history
+    getHistory: (sid, query) => chatApi.getHistory(sid, query),
     isHydrated: (sid) => chat.isHydrated(sid),
     hydrate: (sid, messages) => chat.hydrate(sid, messages),
     // [u4d] window 透传 store reconcile——截断窗口状态 SSOT 在 chat store（N1 setHistoryTruncated 退役）

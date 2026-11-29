@@ -146,7 +146,6 @@ describe('applySnapshot 规则②：epoch 变化 → 整体替换并置 epoch', 
     store.applySnapshot('s1', { messages: [fileUser('f-u9')], epoch: 2, watermark: 3 })
     const st = foldOf(store, 's1')
     expect(st.records.size).toBe(0)
-    expect(st.pendingRecords.size).toBe(0)
   })
 })
 

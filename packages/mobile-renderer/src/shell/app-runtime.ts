@@ -257,7 +257,9 @@ const useSessionInstance = createUseSession({
   },
   navigation: { push: noop },
   chat: {
-    getHistory: (sid) => chatApiPort.getHistory(sid),
+    // [chat-log T-c] query 透传（reason：重同步触发路径标注）——与桌面壳 useSidebar
+    // 的 chatPort 同款（use-session 的切入链 / refreshHistory 经本端口发 session.history）
+    getHistory: (sid, query) => chatApiPort.getHistory(sid, query),
     isHydrated: (sid) => chatStore.isHydrated(sid),
     hydrate: (sid, messages) => chatStore.hydrate(sid, messages),
     reconcileHistory: (sid, messages, window) => {

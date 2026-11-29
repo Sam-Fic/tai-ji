@@ -492,7 +492,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   /**
    * // @data-owner #98 —— per-session 会话日志折叠状态（消费方状态 = {epoch, watermark,
-   * appliedSeq, anchorEntryId, records, pendingRecords}，docs/chat-log/design.md 契约要点 2/4）。
+   * appliedSeq, anchorEntryId, records}，docs/chat-log/design.md 契约要点 2/4；T-c 起
+   * pendingRecords 待缺缓冲已删，理由见 store-types.ts 该字段注释）。
    * 权威源 = runtime 会话日志（session.history 快照元数据 + 记录帧 seq），本 Map 是消费方
    * 折叠基线：唯一写方 = applySnapshotTo（快照五规则）/ applyRecord（记录门控）；唯一读方 =
    * 两者自身 + 测试逃生舱。非 Vue ref（[ADR-0049 例外]：factory 单例 Map，存纯折叠簿记
@@ -504,7 +505,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function getFoldState(sessionId: string): SessionFoldState {
     let st = foldStates.get(sessionId)
     if (st === undefined) {
-      st = { epoch: 0, watermark: 0, appliedSeq: 0, anchorEntryId: null, inflight: undefined, records: new Map(), pendingRecords: new Map() }
+      st = { epoch: 0, watermark: 0, appliedSeq: 0, anchorEntryId: null, inflight: undefined, records: new Map() }
       foldStates.set(sessionId, st)
     }
     return st
@@ -550,7 +551,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const epochChanged = replyEpoch !== 0 && replyEpoch !== st.epoch
     if (epochChanged) {
       st.records.clear()
-      st.pendingRecords.clear()
       setTurnInFlight(sessionId, false)
     }
     // 规则④ 锚点拼接：锚命中 → 锚前缀保留（同引用，已加载页不动）、锚后整体替换；未命中 → 整体替换
@@ -567,11 +567,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       st.watermark = typeof snapshot.watermark === 'number' && Number.isFinite(snapshot.watermark) ? snapshot.watermark : 0
       st.appliedSeq = epochChanged ? st.watermark : Math.max(st.appliedSeq, st.watermark)
       st.anchorEntryId = anchor ?? null
-      // 待缺缓冲释放（无定时器）：快照已承载的段（seq ≤ W）直接丢弃；seq > W 的段保留
-      // （快照未覆盖，后续缺段补齐路径仍可依序应用）
-      for (const seq of [...st.pendingRecords.keys()]) {
-        if (seq <= st.watermark) st.pendingRecords.delete(seq)
-      }
     }
     st.inflight = snapshot.inflight
     // [chat-log T-a2] 回合在途按快照重算（无定时器；整体替换时重算，设计契约要点 2）：
@@ -650,7 +645,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (frame.type === 'message.epoch') {
       st.epoch = frameEpoch ?? st.epoch + 1
       st.records.clear()
-      st.pendingRecords.clear()
       // [chat-log T-a2] 回合在途复位（重算源 = 随后的新纪元快照 inflight，整体替换时重算）
       setTurnInFlight(sessionId, false)
       return
@@ -664,39 +658,41 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (SEQ_GATE_EXEMPT_TYPES.has(frame.type)) {
       dispatchMessageEventTo(sessionId, frame)
       if (seq > st.watermark) st.records.set(seq, frame)
-      if (seq === st.appliedSeq + 1) {
-        st.appliedSeq = seq
-        drainPendingAfter(sessionId, st, seq)
-      }
+      // 恰好落在下一序位时同占序位推进基线（豁免记录已应用即连续前缀的一部分，不推进会
+      // 让后续非豁免记录的基线判断滞后）；跳空不推进——C#10：其 seq 是 hook / diff 链
+      // await 之后的发布序，可晚于其后 pi 事件的记录，推进会把后者误判为「已应用」。
+      if (seq === st.appliedSeq + 1) st.appliedSeq = seq
       return
+    }
+    // [chat-log T-c] 本地水位语义未建立（epoch 0 = 文件直读快照）时的基线建立：
+    // 切入链步 9′ 与 switchSession 并行发出，冷会话的 history 常先于日志种子完成而落
+    // 文件直读分支（epoch 0 = 按普通 hydrate 处理、不推进 W）；若不建基线，本条及其后
+    // 全部记录都会因 appliedSeq=0 被判「缺段」永久滞留待缺缓冲——真机形态 = 豁免类 tool
+    // 记录照常上屏、用户消息与 assistant 正文不动（「工具在动、正文不动」的撕裂）。
+    // 首条非豁免的带 epoch 记录即新纪元的连续序起点：采用其 epoch、基线设到它前一位。
+    // 置于豁免分支之后：豁免记录（tool 发布序）可能先于基线到达且 seq 更大，若由它建
+    // 基线会把其后到达的低 seq 记录误判为「已应用」而丢弃。
+    if (st.epoch === 0 && frameEpoch !== undefined && frameEpoch > 0) {
+      st.epoch = frameEpoch
+      st.appliedSeq = seq - 1
     }
     // no-op 门：快照已承载（seq ≤ W）或已按序应用（seq ≤ appliedSeq）
     if (seq <= st.watermark || seq <= st.appliedSeq) return
-    // 待缺缓冲：缺段补齐前只缓冲（无定时器；由 seq-gap 回拉补齐或下一张快照替换释放）
-    if (seq > st.appliedSeq + 1) {
-      st.pendingRecords.set(seq, frame)
-      return
-    }
+    // [chat-log T-c] 记录 seq 与 bus 全序计数器同一空间（api.md「出站约束」节：state /
+    // stream 类帧同样占号，只是 record 类才入日志），故日志记录的 seq 之间天然存在号段
+    // 断档——断档号属于别的 topic、永远不会被 seq-gap 回拉补齐。以「seq > appliedSeq+1
+    // 即缺段」作缓冲判据会把断档后的全部记录永久滞留待缺缓冲（真机形态：用户消息与
+    // assistant 正文不上屏，而豁免类 tool 记录照常上屏——「工具在动、正文不动」）。
+    // WS 有序投递 + runtime 单线程发布保证记录按 seq 升序到达，去重由上一行门承担；
+    // 真正丢帧的恢复走 seq-gap 回拉（回拉段 seq 同样 > appliedSeq，到达即应用）。
     applyRecordAt(sessionId, st, seq, frame)
   }
 
-  /** 应用一条已过门的记录：派发 + 保留 + 推进 appliedSeq + 排空待缺缓冲连续段。 */
+  /** 应用一条已过门的记录：派发 + 保留 + 推进 appliedSeq。 */
   function applyRecordAt(sessionId: string, st: SessionFoldState, seq: number, frame: ServerMessage): void {
     dispatchMessageEventTo(sessionId, frame)
     st.records.set(seq, frame)
     st.appliedSeq = seq
-    drainPendingAfter(sessionId, st, seq)
-  }
-
-  /** 排空待缺缓冲中自 seq+1 起已连续的后续段（依序派发 + 推进 appliedSeq）。 */
-  function drainPendingAfter(sessionId: string, st: SessionFoldState, seq: number): void {
-    for (let next = seq + 1; st.pendingRecords.has(next); next++) {
-      const buffered = st.pendingRecords.get(next)!
-      st.pendingRecords.delete(next)
-      dispatchMessageEventTo(sessionId, buffered)
-      st.records.set(next, buffered)
-      st.appliedSeq = next
-    }
   }
 
   /** message.* 帧单一出口：经 dispatchMessageEvent 查 effects/registry 执行全部副作用。 */

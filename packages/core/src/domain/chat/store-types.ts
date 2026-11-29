@@ -33,7 +33,12 @@ export interface HistorySnapshot extends SnapshotMeta {
  * - appliedSeq：已按序应用的记录最高 seq（顺序门控基线；快照应用后 ≥ W）。
  * - anchorEntryId：最近一次快照的锚（文件侧身份）。
  * - records：已应用且 seq > W 的保留记录（规则⑤「快照替换后按序重放」的重放源）。
- * - pendingRecords：待缺缓冲（seq > appliedSeq+1，无定时器；缺段补齐依序应用，快照替换释放）。
+ *
+ * [chat-log T-c] 原「pendingRecords 待缺缓冲」已删除：记录 seq 与 bus 全序计数器同一空间
+ * （state / stream 帧同样占号），记录 seq 之间天然有号段断档，「seq > appliedSeq+1 即缺段」
+ * 的判据不成立——按它缓冲会把断档后全部记录永久滞留（真机回归见 chat-log-record-gate.test
+ * 「epoch 0 快照后的首条带 epoch 记录建立基线」组）。去重由 appliedSeq 门承担，丢帧恢复走
+ * seq-gap 回拉（回拉段 seq 同样 > appliedSeq，到达即应用）。
  */
 export interface SessionFoldState {
   epoch: number
@@ -42,7 +47,6 @@ export interface SessionFoldState {
   anchorEntryId: string | null
   inflight: InflightSnapshot | undefined
   records: Map<number, ServerMessage>
-  pendingRecords: Map<number, ServerMessage>
 }
 
 /**
