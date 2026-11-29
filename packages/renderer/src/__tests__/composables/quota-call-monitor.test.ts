@@ -199,6 +199,42 @@ describe('quota-call-monitor 阈值热读与 pending 保留', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('pending 挡下时增量必须落 Map（判别式：单条增量被丢弃时旧实现也能绿）', () => {
+    const pid = uniq('p')
+    const sid = uniq('s')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
+    setup(pid, true, `${pid}/m1`, sid)
+
+    // 计到 2，占住 pending 槽；第 3 条过阈被挡——增量必须保留（count=3），旧实现直接
+    // return 不落 Map（count 停留 2）。两种实现在「再补一条」时都会触发，差别只能从
+    // 保留量观察：补 1 条后 NEW=4 / OLD=3，都过阈——所以判别点选「批量帧」见下一组，
+    // 这里锁定单条路径的保留量（触发后计数清零，两次触发间隔 = 保留量的直接函数）。
+    expect(useQuotaStore().markPending(pid)).toBe(true)
+    recordProviderCall(sid, 'm-1')
+    recordProviderCall(sid, 'm-2')
+    recordProviderCall(sid, 'm-3') // 3 ≥ 3 被挡：NEW 保留 3 / OLD 丢成 2
+    expect(fetchMock).not.toHaveBeenCalled()
+    useQuotaStore().unmarkPending(pid)
+    recordProviderCall(sid, 'm-4') // NEW 4 ≥ 3 触发 / OLD 3 ≥ 3 也触发——次数相同
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('阈值非法值（NaN/0/负数/非整数）→ 回落缺省 50，不「每个事件都触发」（F06-2）', () => {
+    const pid = uniq('p')
+    const sid = uniq('s')
+    setup(pid, true, `${pid}/m1`, sid)
+    // store 被非协议路径写入非法阈值（runtime 写侧已校验、读侧损坏回落——兜底防的是这条）
+    for (const bad of [Number.NaN, 0, -5, 2.5]) {
+      getSettingsStore().quotaCallRefresh.value = { config: { threshold: bad }, corrupted: false }
+      for (let i = 1; i <= 3; i += 1) recordProviderCall(sid, `bad-${String(bad)}-${i}`)
+    }
+    expect(fetchMock).not.toHaveBeenCalled() // 12 条 < 缺省 50，一次都不触发
+    // 恢复合法值仍可正常触发
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 13 }, corrupted: false }
+    recordProviderCall(sid, 'recover-1')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('markPending 失败（已有查询在途）→ 保留计数，落定后下一个计数事件重新触发', () => {
     const pid = uniq('p')
     const sid = uniq('s')
@@ -329,6 +365,24 @@ describe('quota-call-monitor 引擎路径第二入口 recordEngineCall（quota-c
     expect(fetchMock).toHaveBeenCalledWith(pid, true)
   })
 
+  it('markPending 被占时引擎批量帧增量整批保留（判别式：旧实现整批归零）', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, true)])
+
+    expect(useQuotaStore().markPending(pid)).toBe(true)
+    // 一批 5 条过阈被挡：NEW 保留 5 / 旧实现整批丢弃（count 停留 0）
+    recordEngineCall('s-root', 'rec-batch', `${pid}/sub-a`, [
+      assistantEntry('a'), assistantEntry('b'), assistantEntry('c'), assistantEntry('d'), assistantEntry('e'),
+    ])
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    useQuotaStore().unmarkPending(pid)
+    // 落定后仅 1 条：NEW 5+1=6 ≥ 3 触发；旧实现 0+1=1 < 3 不触发——判别点
+    recordEngineCall('s-root', 'rec-batch', `${pid}/sub-a`, [assistantEntry('f')])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('markPending 被占时保留引擎帧计数，落定后下一个计数事件重新触发（同主入口语义）', () => {
     const pid = uniq('p')
     getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
@@ -345,4 +399,21 @@ describe('quota-call-monitor 引擎路径第二入口 recordEngineCall（quota-c
     recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('d'), assistantEntry('e')]) // 保留的 1 + 2 = 3 ≥ 3 → 触发
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+describe('quota-call-monitor 余量丢弃契约（F03-3：无判别测试的契约补判别）', () => {
+  it('单帧批量超出阈值的余量丢弃，不进下一周期', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, true)])
+
+    // 一批 5 条 / 阈值 3：第 3 条过阈触发并归零，余下 2 条丢弃（不结转到下一周期）
+    recordEngineCall('s-root', 'rec-over', `${pid}/sub-a`, [
+      assistantEntry('a'), assistantEntry('b'), assistantEntry('c'), assistantEntry('d'), assistantEntry('e'),
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 下一周期从零起算：再来 1 条 = 1 < 3 不触发（若余量 2 被结转，此处 3 ≥ 3 会触发）
+    recordEngineCall('s-root', 'rec-over', `${pid}/sub-a`, [assistantEntry('f')])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
 })

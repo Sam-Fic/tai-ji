@@ -103,6 +103,21 @@ describe('mirror 帧解析与 seq 判定（纯函数）', () => {
     expect(isMirrorSeqContinuous(5, 5)).toBe(false)
     expect(isMirrorSeqContinuous(5, 4)).toBe(false)
   })
+
+  it('parseRawMirrorLine：m 超长（> RAW_MIRROR_MODEL_MAX_LEN）视为缺席——帧保留、字段丢弃（F04-2）', () => {
+    const oversized = `p/${'x'.repeat(257)}`
+    const frame = parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: oversized }))
+    expect(frame).not.toBeNull()
+    expect('m' in (frame as object)).toBe(false)
+    // 边界内（恰 256 含）仍放行
+    const atBoundary = `p/${'x'.repeat(254)}`
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: atBoundary }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+      m: atBoundary,
+    })
+  })
   // ── [quota-call-refresh §G2] wire 帧 `m` 容错解析 ──
 
   it('parseRawMirrorLine：合法 m 透传；畸形 m（非字符串/空串/无斜杠段）一律视为缺席（不带字段）', () => {

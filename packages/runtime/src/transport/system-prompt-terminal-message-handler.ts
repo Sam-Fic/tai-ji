@@ -89,11 +89,14 @@ export class SystemPromptTerminalMessageHandler {
           this.ctx.sendError(ws, 'set_quota_call_refresh_failed', result.error ?? 'unknown error', msg.id)
           return true
         }
-        this.ctx.reply(ws, msg.id, 'config.quotaCallRefresh', { config, corrupted: false })
+        // 回写落盘的规范化值（{threshold} 单字段）而非客户端原样回显：客户端夹带额外
+        // 字段时，原样回显会让广播消费者拿到与磁盘不一致的形状（F04-3）。
+        const persisted = { threshold: config.threshold }
+        this.ctx.reply(ws, msg.id, 'config.quotaCallRefresh', { config: persisted, corrupted: false })
         this.ctx.broadcast({
           type: 'config.quotaCallRefresh',
           id: this.ctx.nextPushId(),
-          payload: { config, corrupted: false },
+          payload: { config: persisted, corrupted: false },
         })
         return true
       }

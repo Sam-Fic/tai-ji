@@ -148,6 +148,16 @@ export async function fetchProviderQuota(providerId: string, pendingHeld = false
       quotaApi.fetchQuota(providerId),
     ])
 
+    // 在途期间被显式关闭额度（useQuotaConfigure 关闭链 → quotaStore.clearCache）后，本次
+    // RPC 的迟到结果不得写回 store——否则已清的缓存被复活（F01-1）。判据 = quota 配置在册
+    // 且 enabled 非 true（显式关闭）；「从未配置 quota」的 provider（无 quota 字段）不在此列
+    // ——hover 链对它们保持既有行为（monitor 的触发路径另有 quota.enabled 过滤把关）。
+    const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
+    if (entry?.quota !== undefined && entry.quota.enabled !== true) {
+      console.debug('[quota] skip late write — quota disabled while fetch in flight:', providerId)
+      return
+    }
+
     // getCached 的结果：成功且 store 尚无数据时先用 cached 填充（避免 fetch 耗时期间空白）；
     // cached 带 reason（runtime 内存中有失败标记）时同步写 error（§3.4 失败态优先展示，旧 data 留 store）
     if (cachedResult.status === 'fulfilled') {

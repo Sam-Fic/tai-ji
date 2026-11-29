@@ -38,6 +38,10 @@ export type MirrorLogSink = {
 }
 
 /** fd3 镜像帧 wire 形状（引擎侧 RawMirrorFrame 对偶；v 容错读取，不入返回值）。 */
+/** raw mirror 帧 `m`（孙进程自报生效模型）的长度上界：合法 "provider/id" ref 的量级
+ *  在百字节内；上界防不可信输入的无界字符串随帧透传（F04-2）。 */
+const RAW_MIRROR_MODEL_MAX_LEN = 256
+
 export type RawMirrorWireFrame = {
   recordId: string
   seq: number
@@ -108,7 +112,12 @@ export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
   if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) return null
   if (typeof raw.b64 !== 'string') return null
   const frame: RawMirrorWireFrame = { recordId: raw.recordId, seq: raw.seq, b64: raw.b64 }
-  if (typeof raw.m === 'string' && raw.m.length > 0 && raw.m.indexOf('/') > 0) {
+  // m（孙进程自报生效模型）= 不可信输入：字符串 + 非空 + 含 provider/id 两段 + 长度上界。
+  // 上界防的是无界字符串随每帧透传放大出站体量（F04-2）；合法 model ref 远小于此。
+  if (typeof raw.m === 'string'
+    && raw.m.length > 0
+    && raw.m.length <= RAW_MIRROR_MODEL_MAX_LEN
+    && raw.m.indexOf('/') > 0) {
     frame.m = raw.m
   }
   return frame

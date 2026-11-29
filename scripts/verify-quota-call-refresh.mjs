@@ -353,7 +353,12 @@ function reservePort() {
  * subagent_start 等派发工具 → 派发恒失败于 "Tool subagent_start not found"。
  * TAIJI_SUBAGENT_CONTROL_SOCKET 同族：泄漏会让实例内引擎连宿主 runtime 的控制通道。
  */
+// 宿主（subagent 会话）向子进程注入的身份/上下文键全表（QCR-C08-01 补全）：探针自建的
+// mock-http 实例若继承这些键，实例主 pi 的 isDispatchedChildProcess() 判真 → 只装 identity
+// 写入、不装派发工具（Tool subagent_start not found），且控制通道键会让实例内引擎连宿主
+// runtime。真实用户场景不可达（不在 subagent 内跑验收），剥离开是探针自含性要求。
 const LEAKED_IDENTITY_ENV_KEYS = [
+  // 身份族（判别门 = SELF_RECORD_ID，其余为同族一致性）
   'PI_SUBAGENT_SELF_RECORD_ID',
   'PI_SUBAGENT_MODE',
   'PI_SUBAGENT_DEPTH',
@@ -361,6 +366,12 @@ const LEAKED_IDENTITY_ENV_KEYS = [
   'PI_SUBAGENT_ROOT_SESSION_ID',
   'PI_SUBAGENT_ROOT_CWD',
   'PI_SUBAGENT_TASK',
+  'PI_SUBAGENT_SLUG',
+  'PI_SUBAGENT_STARTED_AT',
+  'PI_SUBAGENT_PARENT_RECORD_ID',
+  'PI_SUBAGENT_WORKTREE',
+  'PI_SUBAGENT_FORK_DEPTH',
+  // taiji 侧上下文
   'TAIJI_AGENT_SUBAGENT',
   'TAIJI_AGENT_DATA_DIR',
   'TAIJI_AGENT_PACKAGED',

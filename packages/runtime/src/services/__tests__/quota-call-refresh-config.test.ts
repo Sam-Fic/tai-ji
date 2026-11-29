@@ -14,7 +14,7 @@
  * 运行：cd packages/runtime && npx vitest run src/services/__tests__/quota-call-refresh-config.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
@@ -102,10 +102,25 @@ describe('quota-call-refresh-config-helper 写侧', () => {
       const result = setQuotaCallRefreshConfig(dir, { threshold: bad })
       expect(result.ok).toBe(false)
       expect(result.error).toMatch(/threshold out of range/)
+      // F05-4：越界文案带恢复指引（缺它用户只知道被拒、不知道去哪改）
+      expect(result.error).toContain('Settings > Usage')
     }
     // 越界拒写不落盘：目录里既无配置文件也无 tmp 残留
     expect(existsSync(join(dir, CONFIG_FILE))).toBe(false)
     expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('QCR-10: 只读目录写入 → ok:false + error（不裸抛——F05-2）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qcr-readonly-'))
+    chmodSync(dir, 0o555)
+    try {
+      const r = setQuotaCallRefreshConfig(dir, { threshold: 7 })
+      expect(r.ok).toBe(false)
+      expect(r.error).toContain('write quota-call-refresh.json failed')
+    } finally {
+      chmodSync(dir, 0o755)
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 
   it('QCR-8: 合法值原子落盘（tmp + rename，2 空格缩进，无 tmp 残留）+ 回读一致', () => {

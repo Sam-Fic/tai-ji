@@ -30,14 +30,26 @@
  * 计数逻辑打断。
  */
 import type { PiEntry, PiToolCallEntryForm } from '@taiji/shared'
-import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT, isAggregationModelRef } from '@taiji/shared'
+import {
+  QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
+  QUOTA_CALL_REFRESH_THRESHOLD_MAX,
+  QUOTA_CALL_REFRESH_THRESHOLD_MIN,
+  isAggregationModelRef,
+} from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import { useSessionLiveStateStore } from '@/stores/session-live-state'
 import { useQuotaStore } from '@/stores/quota'
 import { fetchProviderQuota } from './useQuotaQuery'
 
-/** 去重集合容量上限（超限按插入序 FIFO 淘汰最旧键——长会话帧数线性增长的防泄漏闸）。 */
-const DEDUP_CAPACITY = 256
+/**
+ * 去重集合容量上限（超限按插入序 FIFO 淘汰最旧键——长会话帧数线性增长的防泄漏闸）。
+ *
+ * 必须 ≥ MessageBus stream ring 容量（DEFAULT_RING_CAPACITY = 1000）：message_end 走
+ * TOPIC_TABLE fallback = stream 入 ring，重订阅全量回放的帧数上界 = ring 容量；去重集合
+ * 小于它时，被淘汰最旧键的重复投递会漏拦截 → 双计 → 伪触发（多发一次真实 HTTP，
+ * F03-1/F06-1）。1024 = ring 容量 + 余量。
+ */
+const DEDUP_CAPACITY = 1024
 
 /**
  * 距上次刷新以来的调用计数（providerId → count）。
@@ -74,6 +86,24 @@ function providerSegmentOf(modelId: string): string | undefined {
   const slash = modelId.indexOf('/')
   if (slash <= 0) return undefined
   return modelId.slice(0, slash)
+}
+
+/**
+ * 阈值读取（每次计数事件现读，无缓存副本——热变更对下一次计数事件生效）。
+ *
+ * 合法性兜底：store 值非正整数 1–10000（NaN/0/负数/非整数——理论不可达，runtime 写侧已
+ * 校验、读侧损坏回落缺省；兜底防的是「store 被非协议路径写入」的形态）时回落缺省 50。
+ * 没有兜底时 NaN 阈值令 `count < threshold` 恒 false → 每个计数事件都触发（F06-2）。
+ */
+function readThreshold(): number {
+  const raw = getSettingsStore().quotaCallRefresh.value?.config.threshold
+  if (typeof raw === 'number'
+    && Number.isInteger(raw)
+    && raw >= QUOTA_CALL_REFRESH_THRESHOLD_MIN
+    && raw <= QUOTA_CALL_REFRESH_THRESHOLD_MAX) {
+    return raw
+  }
+  return QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
 }
 
 /**
@@ -128,15 +158,18 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
   // ④ 计数 + 阈值判定。阈值现读（无缓存副本）：配置变更本身不发起 provider 请求，
   // 新阈值对下一次计数事件生效（裁决④ 过渡语义）。
   const count = (callCounts.get(providerId) ?? 0) + 1
-  const threshold = getSettingsStore().quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+  const threshold = readThreshold()
   if (count < threshold) {
     callCounts.set(providerId, count)
     return
   }
 
-  // ⑤ 过阈触发。门 = pending 槽：markPending false = 已有查询在途 → 保留计数，等在途
+  // ⑤ 过阈触发。门 = pending 槽：markPending false = 已有查询在途 → **保留计数**，等在途
   // 查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）。
+  // 计数保留 = 本次增量必须先落 Map 再返回：直接 return 会把整批增量丢弃（F03-2/QCR-C07-01，
+  // 违反 design.md 计数口径与 api.md 挂点表共同声明的语义）。
   if (!useQuotaStore().markPending(providerId)) {
+    callCounts.set(providerId, count) // pending-held-retain: 保留增量（F03-2/QCR-C07-01）
     dbg('pending-held')
     return
   }
@@ -219,14 +252,16 @@ export function recordEngineCall(
   // ④ 计数 + 阈值判定（与主入口同一 Map、同一阈值读取、同一归零语义：markPending 成功
   // 才消费计数；pending 复用返回 false 时计数保留，等在途落定后的下一个计数事件）。
   const count = (callCounts.get(providerId) ?? 0) + calls
-  const threshold = getSettingsStore().quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+  const threshold = readThreshold()
   if (count < threshold) {
     callCounts.set(providerId, count)
     return
   }
 
-  // ⑤ 过阈触发。门 = pending 槽（与主入口完全一致）。
+  // ⑤ 过阈触发。门 = pending 槽（与主入口完全一致——含 pending 挡下时保留计数：
+  // 批量增量先落 Map 再返回，F03-2/QCR-C07-01）。
   if (!useQuotaStore().markPending(providerId)) {
+    callCounts.set(providerId, count) // pending-held-retain: 保留增量（F03-2/QCR-C07-01）
     dbg('pending-held')
     return
   }

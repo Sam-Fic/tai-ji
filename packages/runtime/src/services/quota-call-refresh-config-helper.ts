@@ -15,7 +15,7 @@
  * 「域模块自持读写 + ConfigService 单行委托」拆分；本模块同款，纯函数经 configDir
  * 参数注入，可独立单测。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
@@ -51,11 +51,16 @@ function isValidThreshold(value: unknown): value is number {
  */
 export function getQuotaCallRefreshConfig(configDir: string): { config: QuotaCallRefreshConfig; corrupted: boolean } {
   const cp = quotaCallRefreshPath(configDir)
+  // 不存在 = 缺省（非损坏）；存在但非常规文件（FIFO / 设备节点 / 目录）= 损坏回落——
+  // readFileSync 对 FIFO 会无限阻塞（无超时读），lstat 前置只放行常规文件（F05-1）。
   if (!existsSync(cp)) {
     return { config: defaultQuotaCallRefreshConfig(), corrupted: false }
   }
   let raw: unknown
   try {
+    if (!lstatSync(cp).isFile()) {
+      return { config: defaultQuotaCallRefreshConfig(), corrupted: true }
+    }
     raw = JSON.parse(readFileSync(cp, 'utf-8'))
   } catch {
     return { config: defaultQuotaCallRefreshConfig(), corrupted: true }
@@ -79,15 +84,21 @@ export function setQuotaCallRefreshConfig(configDir: string, config: QuotaCallRe
   if (!isValidThreshold(config.threshold)) {
     return {
       ok: false,
-      error: `threshold out of range (${QUOTA_CALL_REFRESH_THRESHOLD_MIN}-${QUOTA_CALL_REFRESH_THRESHOLD_MAX} positive integer): ${config.threshold}`,
+      error: `threshold out of range (${QUOTA_CALL_REFRESH_THRESHOLD_MIN}-${QUOTA_CALL_REFRESH_THRESHOLD_MAX} positive integer), got: ${JSON.stringify(config.threshold)} — fix the value in Settings > Usage, or edit <configDir>/quota-call-refresh.json directly`,
     }
   }
   if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
 
-  atomicWrite(
-    quotaCallRefreshPath(configDir),
-    JSON.stringify({ threshold: config.threshold }, null, JSON_INDENT),
-    uniqueTmpSuffix(),
-  )
+  try {
+    atomicWrite(
+      quotaCallRefreshPath(configDir),
+      JSON.stringify({ threshold: config.threshold }, null, JSON_INDENT),
+      uniqueTmpSuffix(),
+    )
+  } catch (e) {
+    // 只读目录 / 磁盘满 / 权限不足：atomicWrite 的 writeFileSync 裸抛会沿 RPC 变成未处理
+    // 异常（F05-2）——归一为 ok:false + error，与越界拒写同一回执形态。
+    return { ok: false, error: `write quota-call-refresh.json failed: ${e instanceof Error ? e.message : String(e)}` }
+  }
   return { ok: true }
 }
