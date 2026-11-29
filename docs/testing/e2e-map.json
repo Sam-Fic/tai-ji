@@ -6321,7 +6321,7 @@
     },
     {
       "id": "E2E-QUOTACALL-01",
-      "summary": "quota-call-refresh 真机链：provider 调用量驱动套餐浮层刷新（真实 dev 实例 + mock-http 零 token + 自建 quota 计数端点；主路径计数触发/未启用零触发/回放不双计 + 引擎路径归因/阈值配置，trunk 三 scenario 已过，枝叶 scenario 随枝交付）",
+      "summary": "quota-call-refresh 真机链：provider 调用量驱动套餐浮层刷新（真实 dev 实例 + mock-http 零 token + 自建 quota 计数端点；主路径计数触发/未启用零触发/回放不双计 + 引擎路径归因/阈值配置，trunk 三 scenario 已过，枝叶 scenario 随枝交付；阴性静态扫描 check-quota-call-refresh-static.mjs 同族资产）",
       "scope": [
         "packages/renderer/src/composables/features/model/quota-call-monitor.ts",
         "packages/renderer/src/composables/features/model/useQuotaQuery.ts",
@@ -6335,6 +6335,10 @@
         {
           "kind": "script",
           "ref": "scripts/verify-quota-call-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-quota-call-refresh-static.mjs"
         }
       ],
       "trigger": "on-diff",
