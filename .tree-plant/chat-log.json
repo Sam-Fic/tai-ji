@@ -1,0 +1,14 @@
+{
+  "docsDir": "docs/chat-log",
+  "testCommand": "pnpm --filter @taiji/shared exec vitest run src && pnpm --filter @taiji/core exec vitest run src && pnpm --filter @taiji/runtime exec vitest run src/infra/pi src/services/session && pnpm --filter @taiji/ui exec vitest run src",
+  "typecheckCommand": "pnpm --filter @taiji/shared --filter @taiji/core --filter @taiji/runtime --filter @taiji/ui typecheck",
+  "subagentRoles": {
+    "deepReview": "inherit",
+    "executor": "zai-coding-cn/glm-5.3-flash"
+  },
+  "caseConcurrency": "auto",
+  "caseTimeoutMs": 300000,
+  "testTimeoutMs": 900000,
+  "upstream": "main",
+  "chain": "full"
+}
