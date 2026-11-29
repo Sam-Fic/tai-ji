@@ -691,6 +691,30 @@ describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29
     wrapper.unmount()
   })
 
+  it('详情 facts 只放触发时刻（档位已进正文，不在 facts 里重复）', async () => {
+    const wrapper = mount(SystemNotice, {
+      props: {
+        message: scMessage({
+          source: 'threshold-reminder',
+          tokens: 613_523,
+          contextWindow: 1_000_000,
+          percent: 61.4,
+          crossedTiers: [600_000],
+          crossedTierOrdinals: [3],
+          tierCount: 3,
+          firedAt: NOW,
+        }),
+      },
+    })
+    const detail = await openDetailAndQuery(wrapper)
+    const body = detail?.querySelector('[data-testid="system-notice-detail-body"]')?.textContent ?? ''
+    const facts = detail?.querySelector('[data-testid="system-notice-detail-facts"]')?.textContent ?? ''
+    expect(body).toContain('已越过第 3 档')
+    expect(facts).not.toContain('第 3 档') // 同一句出现在两处 = 重复
+    expect(facts).toContain('触发')
+    wrapper.unmount()
+  })
+
   it('compact-failed → 短语「压缩未完成」，熔断时主体带暂停语义且 meta 走 warn 档', () => {
     const wrapper = mount(SystemNotice, {
       props: {

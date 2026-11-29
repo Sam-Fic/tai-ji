@@ -338,8 +338,11 @@ function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
         ]
           .filter((line) => line !== '')
           .join('\n'),
-        facts: [tierText, firedAtText ? t('panel.message.smartContextFiredAt', { time: firedAtText }) : undefined]
-          .filter((fact): fact is string => fact !== undefined),
+        // facts 只放「正文没说过的」事实：档位已在正文里（重复一次违反本行族的长度纪律），
+        // 这里只补触发时刻——用户看到数字时最想知道的就是「这是刚才那一刻吗」。
+        facts: firedAtText
+          ? [t('panel.message.smartContextFiredAt', { time: firedAtText })]
+          : undefined,
       },
     }
   }
