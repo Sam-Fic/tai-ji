@@ -281,7 +281,7 @@ export default {
     smartContextThreshold: 'Context nearing the limit',
     smartContextThresholdLabel: 'Usage and advice',
     smartContextUsage: 'At trigger time: {usage} used ({percent})',
-    smartContextTier: 'Reminder tier crossed: {tier}',
+    smartContextTierOrdinal: 'Crossed tier {ordinals} of {total} · threshold {thresholds}',
     smartContextFiredAt: 'Fired {time}',
     smartContextCompactionFailed: 'Compaction did not finish',
     smartContextCompactionPaused: 'Compaction did not finish; auto-compaction paused',

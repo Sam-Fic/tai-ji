@@ -50,7 +50,7 @@ import type {
 
 import { debugLog } from "./compact-handler.js";
 import type { DroppedReason } from "./compact-handler.js";
-import { formatK } from "./pure.js";
+import { formatK, tierOrdinals } from "./pure.js";
 
 // customType 单源在 extension-protocol（runtime 分诊同源消费），此处 re-export 保持既有
 // import 路径（本扩展历史消费方）不变
@@ -190,7 +190,8 @@ export function buildUserThresholdNotice(input: {
 	tokens: number
 	contextWindow: number
 	crossedTiers: readonly number[]
-	tierCount: number
+	/** 用户配置的完整档位表（用于算出「第几档」的绝对序号，见下方注释）。 */
+	allThresholds: readonly number[]
 	firedAt: number
 }): SmartContextNoticeDetails {
 	// 百分比换算基数（比例 → 百分数），命名常量避免魔法数字告警
@@ -204,7 +205,13 @@ export function buildUserThresholdNotice(input: {
 		contextWindow: input.contextWindow,
 		...(percent !== undefined && { percent }),
 		crossedTiers: [...input.crossedTiers],
-		tierCount: input.tierCount,
+		// 绝对序号必须写侧算：ui 只知道「越过了哪几个值」，不知道它们在用户配置里排第几。
+		// 单独越过 600K 是第 3 档（不是第 1 档）——用列表下标推断曾在提示条里输出
+		// 「600K（第 1 档）」（2026-11-29 用户实际看到）。
+		...(tierOrdinals(input.allThresholds, input.crossedTiers).length > 0 && {
+			crossedTierOrdinals: tierOrdinals(input.allThresholds, input.crossedTiers),
+		}),
+		tierCount: input.allThresholds.length,
 		firedAt: input.firedAt,
 		advice: "达成阶段边界后压缩上下文；正在推进的工作可直接继续。",
 	};

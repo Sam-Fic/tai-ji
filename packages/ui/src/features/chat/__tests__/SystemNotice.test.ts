@@ -38,7 +38,7 @@ vi.mock('vue-i18n', async () => {
     'panel.message.smartContextThreshold': '上下文接近上限',
     'panel.message.smartContextThresholdLabel': '用量与建议',
     'panel.message.smartContextUsage': '触发时刻已用 {usage}（{percent}）',
-    'panel.message.smartContextTier': '已越过提醒档位 {tier}',
+    'panel.message.smartContextTierOrdinal': '已越过第 {ordinals} 档（共 {total} 档）· 阈值 {thresholds}',
     'panel.message.smartContextFiredAt': '触发 {time}',
     'panel.message.smartContextCompactionFailed': '压缩未完成',
     'panel.message.smartContextCompactionPaused': '压缩未完成，自动压缩已暂停',
@@ -633,6 +633,7 @@ describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29
           contextWindow: 1_000_000,
           percent: 61.4,
           crossedTiers: [600_000],
+          crossedTierOrdinals: [3],
           tierCount: 3,
           firedAt: NOW,
           advice: '达成阶段边界后压缩上下文。',
@@ -648,6 +649,28 @@ describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29
     wrapper.unmount()
   })
 
+  it('档位序号用绝对位置：单独越过 600K 报「第 3 档」而不是「第 1 档」（2026-11-29 实报缺陷）', async () => {
+    const wrapper = mount(SystemNotice, {
+      props: {
+        message: scMessage({
+          source: 'threshold-reminder',
+          tokens: 613_523,
+          contextWindow: 1_000_000,
+          percent: 46.4,
+          crossedTiers: [600_000],
+          crossedTierOrdinals: [3],
+          tierCount: 3,
+          advice: '达成阶段边界后压缩上下文。',
+        }),
+      },
+    })
+    const detail = await openDetailAndQuery(wrapper)
+    const body = detail?.querySelector('[data-testid="system-notice-detail-body"]')?.textContent ?? ''
+    expect(body).toContain('已越过第 3 档（共 3 档）· 阈值 600K')
+    expect(body).not.toContain('第 1 档') // 旧实现用列表下标当序号，会输出「第 1 档」
+    wrapper.unmount()
+  })
+
   it('threshold-reminder 详情含用量/档位/建议（悬停可读全文，主体不承载）', () => {
     const wrapper = mount(SystemNotice, {
       props: {
@@ -657,6 +680,7 @@ describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29
           contextWindow: 1_000_000,
           percent: 61.4,
           crossedTiers: [600_000],
+          crossedTierOrdinals: [3],
           tierCount: 3,
           advice: '达成阶段边界后压缩上下文。',
         }),

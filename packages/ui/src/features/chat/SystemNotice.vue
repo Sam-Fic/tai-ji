@@ -312,10 +312,15 @@ function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
   const firedAtText = d.firedAt !== undefined ? `${new Date(d.firedAt).toLocaleTimeString()}` : undefined
 
   if (d.source === 'threshold-reminder') {
-    const tierText =
-      d.crossedTiers && d.crossedTiers.length > 0
-        ? `第 ${tierIndexText(d.crossedTiers, d.tierCount)} 档`
-        : undefined
+    // 档位文案：优先用写侧给的绝对序号（第 3 档就是第 3 档）；序号缺失时只报「有几档」
+    const tierText = d.crossedTierOrdinals && d.crossedTierOrdinals.length > 0
+      ? t('panel.message.smartContextTierOrdinal', {
+        ordinals: d.crossedTierOrdinals.join('–'),
+        total: d.tierCount ?? '?',
+        // 阈值是配置常量（不随用量漂移），写进详情便于用户对照自己的设置
+        thresholds: d.crossedTiers?.map((tier) => formatTokens(tier)).join(' / ') ?? '?',
+      })
+      : undefined
     return {
       icon: Info,
       iconClass: ICON_NEUTRAL_CLASS,
@@ -327,7 +332,8 @@ function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
           d.tokens !== undefined && d.contextWindow !== undefined
             ? t('panel.message.smartContextUsage', { usage, percent: percent ?? '?' })
             : '',
-          tierText ? t('panel.message.smartContextTier', { tier: tierText }) : '',
+          // tierText 已是完整短语（「已越过第 3 档（共 3 档）」），不再套一层模板
+          tierText ?? '',
           d.advice ?? '',
         ]
           .filter((line) => line !== '')
@@ -370,18 +376,6 @@ function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
       }
       : {}),
   }
-}
-
-/**
- * 越过档位 → 「第 N 档」文案（跨多档时给区间「第 1–2 档」）。
- *
- * 档位序号由**配置值在 crossedTiers 里的相对位置**决定：crossedTiers 是本次新增的档位，
- * 表内序号需要 tierCount + 升序位置推断——只表达「越过了」而不猜绝对序号（配置可自定义），
- * 因此跨多档用「第 1–2 档」形态（按本次列表长度 1..N）。
- */
-function tierIndexText(crossed: readonly number[], tierCount?: number): string {
-  if (crossed.length <= 1) return String(tierCount !== undefined ? `${crossed.length}` : crossed.length)
-  return `1–${crossed.length}`
 }
 
 /** 自然语言行的悬停详情兜底（方案 A 规则 3）：主体文本超阈值（截断大概率发生）→ 悬停

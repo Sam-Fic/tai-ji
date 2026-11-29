@@ -16,6 +16,7 @@ import { DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
 import {
 	DEGRADATION_HINT_MIN_COMPACTIONS,
 	formatK,
+	tierOrdinals,
 } from "./pure.js";
 
 /**
@@ -38,9 +39,15 @@ export function buildThresholdReminder(
 	tokens: number,
 	contextWindow: number,
 	compactionCount: number,
+	allThresholds: readonly number[] = crossedThresholds,
 ): string {
+	// 档位序号 = 配置表里的绝对位置（不是本次列表下标）：单独越过第 3 档时不能说「第 1 档」
 	const tiers = crossedThresholds
-		.map((t, index) => `${formatK(t)}（第 ${index + 1} 档）`)
+		.map((t) => {
+			const ordinal = tierOrdinals(allThresholds, [t])[0];
+			// 配置里查不到该值（配置刚改过）→ 只报数值，不猜序号
+			return ordinal === undefined ? formatK(t) : `${formatK(t)}（第 ${ordinal} 档）`;
+		})
 		.join("、");
 	const lines = [
 		`[smart-context] 上下文已越过提醒档位 ${tiers}（档位是配置常量；当前用量以界面提示与 compact_context 的实时读数为准）。`,

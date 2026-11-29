@@ -65,7 +65,15 @@ export interface SmartContextNoticeDetails {
   percent?: number
   /** 本次越过的档位（token 绝对值数组，配置常量不是用量）。 */
   crossedTiers?: number[]
-  /** 配置档位总数（用于「第 N 档 / 共 M 档」）。 */
+  /**
+   * 越过的档位**在配置表里的绝对序号**（1-based，与 crossedTiers 同序）。
+   *
+   * 必须由写侧给出：ui 只知道「越过了哪几个值」，不知道这些值在用户配置里排第几——
+   * 单独越过 600K 时它是第 3 档而不是第 1 档（用列表下标推断曾在提示条里输出
+   * 「600K（第 1 档）」）。查不到序号（配置刚改过）时该项缺省，ui 只显示数值。
+   */
+  crossedTierOrdinals?: number[]
+  /** 配置档位总数（用于「已越过 N / 共 M 档」）。 */
   tierCount?: number
   /** 触发时刻（epoch ms，用户行详情里显示，便于用户识别「这是刚才那一刻」）。 */
   firedAt?: number
@@ -96,12 +104,18 @@ export function parseSmartContextNoticeDetails(details: unknown): SmartContextNo
   const crossed = Array.isArray(d.crossedTiers)
     ? (d.crossedTiers as unknown[]).filter((t): t is number => typeof t === "number" && Number.isFinite(t))
     : undefined
+  const ordinals = Array.isArray(d.crossedTierOrdinals)
+    ? (d.crossedTierOrdinals as unknown[]).filter(
+        (t): t is number => typeof t === "number" && Number.isInteger(t) && t > 0,
+      )
+    : undefined
   return {
     source: d.source,
     tokens: num("tokens"),
     contextWindow: num("contextWindow"),
     percent: num("percent"),
     ...(crossed && crossed.length > 0 && { crossedTiers: crossed }),
+    ...(ordinals && ordinals.length > 0 && { crossedTierOrdinals: ordinals }),
     tierCount: num("tierCount"),
     firedAt: num("firedAt"),
     advice: str("advice"),

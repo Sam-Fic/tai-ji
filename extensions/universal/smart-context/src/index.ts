@@ -134,6 +134,82 @@ function createSessionState(): SessionState {
 	};
 }
 
+/**
+ * agent 通道投递点的装配逻辑（before_agent_start 用，见调用处注释里的复核三规则）。
+ *
+ * 为什么抽到工厂外：它是「读待投集合 → 复核 → 拼文案」的纯装配，不含 session 状态所有权
+ * （state 由调用方传入并被本函数就地消费）；留一行 `pi.on(...)` 反应在工厂里，工厂主体
+ * 也就守住了行数上限。
+ */
+function collectAgentNotices(
+	_pi: ExtensionAPI,
+	state: SessionState,
+	ctx: ExtensionContext,
+	readCompactionCount: (ctx: ExtensionContext) => number,
+): { message: { customType: string; content: string; display: boolean; details: unknown } } | undefined {
+	const hasTiers = state.agentPendingTiers.size > 0;
+	if (!hasTiers && state.agentPendingNotices.length === 0) return undefined;
+	const config = loadSmartContextConfig();
+	const modelId = getCurrentModelId(ctx.model);
+	const usage = ctx.getContextUsage();
+	const usageView = { tokens: usage?.tokens ?? null, contextWindow: usage?.contextWindow ?? 0 };
+	const pendingTiers = hasTiers ? [...state.agentPendingTiers] : [];
+	const pendingNotices = state.agentPendingNotices;
+	// 先清两组待投（本次处理即消费；复核不通过的项也一起丢，避免无限累积）
+	state.agentPendingTiers.clear();
+	state.agentPendingNotices = [];
+	// 门控只约束「阈值提醒」（它劝人调 compact_context，工具不可用时这句是误导）。
+	// 模型切换 / downshift 通知**描述的正是门控状态与窗口大小**：当前模型被排除、
+	// 正因为被排除才要告诉模型。用门控拦它们会把这两条永远卡死（被排除的模型永远
+	// gating-inactive ⇒ 永远投不出「当前不可用」）。
+	const gatingActive = isGatingActive(config, modelId);
+	if (!gatingActive && pendingTiers.length > 0) {
+		debugLog("agent threshold reminder dropped at delivery: gating inactive");
+	}
+	const lines: string[] = [];
+	let detailSource: "agent-threshold-reminder" | "model-switch" | "model-downshift" | undefined;
+	if (pendingTiers.length > 0 && gatingActive) {
+		if (typeof usageView.tokens === "number") {
+			const stillTrue = pendingTiers.filter((tier) => usageView.tokens! >= tier).sort((a, b) => a - b);
+			if (stillTrue.length > 0) {
+				lines.push(
+					buildThresholdReminder(
+						stillTrue,
+						usageView.tokens,
+						usageView.contextWindow,
+						readCompactionCount(ctx),
+						config.reminderThresholds,
+					),
+				);
+				detailSource = "agent-threshold-reminder";
+				debugLog(`agent reminder delivered at turn start: tiers=${stillTrue.join(",")} tokens=${usageView.tokens}`);
+			} else {
+				debugLog(`agent reminder dropped at delivery: tokens=${usageView.tokens} below pending tiers=${pendingTiers.join(",")}`);
+			}
+		} else {
+			debugLog("agent reminder dropped at delivery: usage unknown");
+		}
+	}
+	for (const notice of pendingNotices) {
+		if (!notice.stillTrue(usageView, modelId)) {
+			debugLog(`agent notice dropped at delivery: ${notice.kinds.join("/")}`);
+			continue;
+		}
+		lines.push(notice.content);
+		detailSource = detailSource ?? (notice.kinds[0] === "model-switch" ? "model-switch" : "model-downshift");
+		debugLog(`agent notice delivered at turn start: ${notice.kinds.join("/")}`);
+	}
+	if (lines.length === 0) return undefined;
+	return {
+		message: {
+			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
+			content: lines.join("\n"),
+			display: false,
+			details: { source: detailSource },
+		},
+	};
+}
+
 // G1 代际检测（crash-resilience D1，同 scheduler/src/index.ts 的模块级代数计数器范式）：
 // 必须声明在模块级而非 factory 体内——pi 每次 session 替换（newSession/fork/switchSession）
 // 都重跑 extension factory 函数体（extensionCache 只缓存 factory 函数对象），闭包级声明
@@ -472,7 +548,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			tokens: usage.tokens ?? 0,
 			contextWindow: usage.contextWindow,
 			crossedTiers: crossed,
-			tierCount: config.reminderThresholds.length,
+			allThresholds: config.reminderThresholds,
 			firedAt: Date.now(),
 		});
 		guardStaleCtx(() => {
@@ -497,62 +573,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	// 投递形态：before_agent_start 返回 { message } —— pi 把它作为 custom role 消息挂在本轮
 	// prompt 之后（agent-session.js 的 before_agent_start 分支），display:false 使对话流不渲染，
 	// 与 todo-context 同款范式；不走 nextTurn 队列，因此不存在「排队期间事实已变」的窗口。
-	pi.on("before_agent_start", (_event, ctx) => {
-		const hasTiers = state.agentPendingTiers.size > 0;
-		if (!hasTiers && state.agentPendingNotices.length === 0) return undefined;
-		const config = loadSmartContextConfig();
-		const modelId = getCurrentModelId(ctx.model);
-		const usage = ctx.getContextUsage();
-		const usageView = { tokens: usage?.tokens ?? null, contextWindow: usage?.contextWindow ?? 0 };
-		const pendingTiers = hasTiers ? [...state.agentPendingTiers] : [];
-		const pendingNotices = state.agentPendingNotices;
-		// 先清两组待投（本次处理即消费；复核不通过的项也一起丢，避免无限累积）
-		state.agentPendingTiers.clear();
-		state.agentPendingNotices = [];
-		// 门控只约束「阈值提醒」（它劝人调 compact_context，工具不可用时这句是误导）。
-		// 模型切换 / downshift 通知**描述的正是门控状态与窗口大小**：当前模型被排除、
-		// 正因为被排除才要告诉模型。用门控拦它们会把这两条永远卡死（被排除的模型永远
-		// gating-inactive ⇒ 永远投不出「当前不可用」）。
-		const gatingActive = isGatingActive(config, modelId);
-		// gating 不活跃时阈值提醒作废（其余照投）
-		if (!gatingActive && pendingTiers.length > 0) {
-			debugLog("agent threshold reminder dropped at delivery: gating inactive");
-		}
-		const lines: string[] = [];
-		let detailSource: "agent-threshold-reminder" | "model-switch" | "model-downshift" | undefined;
-		if (pendingTiers.length > 0 && gatingActive) {
-			if (typeof usageView.tokens === "number") {
-				const stillTrue = pendingTiers.filter((tier) => usageView.tokens! >= tier).sort((a, b) => a - b);
-				if (stillTrue.length > 0) {
-					lines.push(buildThresholdReminder(stillTrue, usageView.tokens, usageView.contextWindow, readCompactionCount(ctx)));
-					detailSource = "agent-threshold-reminder";
-					debugLog(`agent reminder delivered at turn start: tiers=${stillTrue.join(",")} tokens=${usageView.tokens}`);
-				} else {
-					debugLog(`agent reminder dropped at delivery: tokens=${usageView.tokens} below pending tiers=${pendingTiers.join(",")}`);
-				}
-			} else {
-				debugLog("agent reminder dropped at delivery: usage unknown");
-			}
-		}
-		for (const notice of pendingNotices) {
-			if (!notice.stillTrue(usageView, modelId)) {
-				debugLog(`agent notice dropped at delivery: ${notice.kinds.join("/")}`);
-				continue;
-			}
-			lines.push(notice.content);
-			detailSource = detailSource ?? (notice.kinds[0] === "model-switch" ? "model-switch" : "model-downshift");
-			debugLog(`agent notice delivered at turn start: ${notice.kinds.join("/")}`);
-		}
-		if (lines.length === 0) return undefined;
-		return {
-			message: {
-				customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
-				content: lines.join("\n"),
-				display: false,
-				details: { source: detailSource },
-			},
-		};
-	});
+	pi.on("before_agent_start", (_event, ctx) => collectAgentNotices(pi, state, ctx, readCompactionCount));
 
 	// ── 模型切换：跨界通知 + downshift 提醒（D5，仅跨界时注入一次）──
 	// event 类型由 on() 重载上下文推导为 SDK ModelSelectEvent（不在包根导出，省略标注）

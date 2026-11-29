@@ -274,7 +274,7 @@ export default {
     smartContextThreshold: '上下文接近上限',
     smartContextThresholdLabel: '用量与建议',
     smartContextUsage: '触发时刻已用 {usage}（{percent}）',
-    smartContextTier: '已越过提醒档位 {tier}',
+    smartContextTierOrdinal: '已越过第 {ordinals} 档（共 {total} 档）· 阈值 {thresholds}',
     smartContextFiredAt: '触发 {time}',
     smartContextCompactionFailed: '压缩未完成',
     smartContextCompactionPaused: '压缩未完成，自动压缩已暂停',
