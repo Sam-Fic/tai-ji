@@ -20,6 +20,7 @@ import type {
   SkillDirConfig,
   SystemPromptConfig,
   TerminalConfig,
+  QuotaCallRefreshConfig,
   LlmRetryConfig,
   NetworkProxyConfig,
   NetworkProxyStatsRange,
@@ -383,6 +384,29 @@ export async function setTerminalConfig(config: TerminalConfig): Promise<{ confi
 /** 订阅终端配置广播（多 panel 同步）。 */
 export function onTerminalConfig(handler: (config: TerminalConfig, corrupted: boolean) => void): () => void {
   return events.onGlobalType('config.terminalConfig', (msg) => {
+    handler(msg.payload.config, msg.payload.corrupted ?? false)
+  })
+}
+
+// ── 调用计数刷新阈值（quota-call-refresh §G4，复刻 TerminalConfig 范式）──
+// settings-handler reply config.quotaCallRefresh 形状 `{ config, corrupted? }`；
+// setQuotaCallRefresh 失败时走 sendError，command reject（前端 catch 提示）。
+
+/** 读取调用计数刷新阈值。corrupted=true 表示磁盘文件损坏/越界已回落缺省。 */
+export async function getQuotaCallRefresh(): Promise<{ config: QuotaCallRefreshConfig; corrupted: boolean }> {
+  const reply = await command('config.getQuotaCallRefresh', {})
+  return toCorruptedConfig(reply)
+}
+
+/** 保存调用计数刷新阈值（threshold 正整数 1–10000）。越界时 runtime 返回 error envelope，command 会 reject。 */
+export async function setQuotaCallRefresh(config: QuotaCallRefreshConfig): Promise<{ config: QuotaCallRefreshConfig; corrupted: boolean }> {
+  const reply = await command('config.setQuotaCallRefresh', { config })
+  return toCorruptedConfig(reply)
+}
+
+/** 订阅调用计数刷新阈值广播（多 panel 同步）。 */
+export function onQuotaCallRefresh(handler: (config: QuotaCallRefreshConfig, corrupted: boolean) => void): () => void {
+  return events.onGlobalType('config.quotaCallRefresh', (msg) => {
     handler(msg.payload.config, msg.payload.corrupted ?? false)
   })
 }

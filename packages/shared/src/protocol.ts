@@ -37,6 +37,9 @@ import type {
   NetworkProxyStatsRange,
   NetworkProxyTestResult,
 } from './network-proxy'
+// 套餐额度调用计数刷新阈值域（quota-call-refresh 设计 §G4）：形状 SSOT 在
+// ./quota-call-refresh，本文件仅登记 type→payload 映射
+import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { SubagentRecord } from './subagent'
 import type { WorkflowDag, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
@@ -334,6 +337,9 @@ export type ClientMessageType =
   | 'terminal.spawn' | 'terminal.write' | 'terminal.resize' | 'terminal.kill' | 'terminal.attach'
   | 'terminal.list'
   | 'config.getTerminalConfig' | 'config.setTerminalConfig'
+  // 套餐额度调用计数刷新阈值（quota-call-refresh §G4）：reply/broadcast 键见
+  // config.quotaCallRefresh（独立文件 quota-call-refresh.json，照 terminal 范式）。
+  | 'config.getQuotaCallRefresh' | 'config.setQuotaCallRefresh'
   | 'config.getRetryConfig' | 'config.setRetryConfig'
   // 重试规则域（subagent-observability §3.3.12）：读 = 合并视图（内置层 + 用户自定义层）；
   // 写 = 仅 customRules 段（内置预设本体走 remote-config 热更新，不经 settings 写）。
@@ -465,7 +471,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.deleteProvider', 'config.deleteSkill', 'config.detectSources', 'config.discoverModels',
   'config.getAutoRenameEnabled', 'config.getBareSetupScript', 'config.getCodemodeEnabled',
   'config.getDefaultBaseBranch', 'config.getGlobalSkills', 'config.getNetworkProxy',
-  'config.getNetworkProxyStats', 'config.getProjectSkills', 'config.getProviders', 'config.getRenameMaxLength',
+  'config.getNetworkProxyStats', 'config.getProjectSkills', 'config.getProviders',
+  'config.getQuotaCallRefresh', 'config.getRenameMaxLength',
   'config.getRenameMode', 'config.getRenameModel', 'config.getRenamePrompt', 'config.getRetryConfig',
   'config.getRetryRules', 'config.getSetupScript', 'config.getSmartContextConfig', 'config.getSystemPrompt',
   'config.getTerminalConfig', 'config.getTimeout', 'config.getWorktreeRootDir', 'config.hasOAuth',
@@ -475,7 +482,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.scanAgents', 'config.scanSessionSkills', 'config.scanSkills', 'config.sessions', 'config.setAgent',
   'config.setAgentDirs', 'config.setAutoRenameEnabled', 'config.setBareSetupScript', 'config.setCodemodeEnabled',
   'config.setDefaultBaseBranch', 'config.setDefaultModel', 'config.setExtensionDirs', 'config.setNetworkProxy',
-  'config.setProvider', 'config.setRenameMaxLength', 'config.setRenameMode', 'config.setRenameModel',
+  'config.setProvider', 'config.setQuotaCallRefresh', 'config.setRenameMaxLength', 'config.setRenameMode', 'config.setRenameModel',
   'config.setRenamePrompt', 'config.setRetryConfig', 'config.setRetryRules', 'config.setScopedModels',
   'config.setSetupScript', 'config.setSkill', 'config.setSkillDirs',
   'config.setSmartContextAutoCompactThresholdRatio', 'config.setSmartContextCompactModel',
@@ -1509,6 +1516,9 @@ export interface ClientMessageMap {
   'terminal.list': { sessionId: string }
   'config.getTerminalConfig': Record<string, never>
   'config.setTerminalConfig': { config: TerminalConfig }
+  // 调用计数刷新阈值：读无参；写只传 config 段（越界 runtime 拒写不落盘）。
+  'config.getQuotaCallRefresh': Record<string, never>
+  'config.setQuotaCallRefresh': { config: QuotaCallRefreshConfig }
   'config.getRetryConfig': Record<string, never>
   'config.setRetryConfig': { config: LlmRetryConfig }
   // 重试规则域（subagent-observability §3.3.12）：读 = 合并视图（内置层 + 用户自定义层）；
@@ -1994,6 +2004,9 @@ export type ServerMessageType =
   | 'worktree.created'
   | 'terminal.data' | 'terminal.exit' | 'terminal.alive' | 'terminal.ack' | 'terminal.writeFailed'
   | 'config.terminalConfig'
+  // 调用计数刷新阈值（quota-call-refresh §G4）：reply + broadcast + sendInitialState 三用
+  // （terminal 范式，renderer monitor 计数热读）。
+  | 'config.quotaCallRefresh'
   | 'config.retryConfig'
   // 重试规则域（subagent-observability §3.3.12）：配置 reply/broadcast 多窗口同步（retry 范式）。
   | 'config.retryRules'
@@ -3316,6 +3329,10 @@ export interface ServerMessageMapBase {
   'terminal.ack': { terminalId?: string; instances?: TerminalInstanceSummary[] }
   // config.terminalConfig：reply + broadcast + sendInitialState 三用（复刻 config.systemPrompt 范式）。
   'config.terminalConfig': { config: TerminalConfig; corrupted?: boolean }
+  // config.quotaCallRefresh：reply + broadcast + sendInitialState 三用（复刻 config.terminalConfig 范式）。
+  // threshold = 每 N 次 provider 调用触发一次额度查询；corrupted 仅在读取时文件损坏/越界为 true
+  //（此时 config 为缺省值，renderer monitor 计数热读该阈值）。
+  'config.quotaCallRefresh': { config: QuotaCallRefreshConfig; corrupted?: boolean }
   // config.retryConfig：reply + broadcast 多窗口同步（同 terminal 范式）；configured 区分「显式配置」与「未配置（显示默认）」。
   'config.retryConfig': { config: LlmRetryConfig; configured: boolean }
   // config.retryRules：reply + broadcast 同形（retry 范式）；形状 RetryRulesView（§3.3.12）。
@@ -4043,6 +4060,8 @@ export interface ReplyPayloadMap {
   'worktree.create': ServerMessageMap['worktree.created']
   'config.getTerminalConfig': ServerMessageMap['config.terminalConfig']
   'config.setTerminalConfig': ServerMessageMap['config.terminalConfig']
+  'config.getQuotaCallRefresh': ServerMessageMap['config.quotaCallRefresh']
+  'config.setQuotaCallRefresh': ServerMessageMap['config.quotaCallRefresh']
   'config.getRetryConfig': ServerMessageMap['config.retryConfig']
   'config.setRetryConfig': ServerMessageMap['config.retryConfig']
   // 重试规则域（subagent-observability §3.3.12）：get/set reply 走 config.retryRules（set 后

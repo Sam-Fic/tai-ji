@@ -284,6 +284,14 @@ export {
   normalizeHostname,
   validateNetworkProxyConfig,
 } from './network-proxy'
+// 套餐额度调用计数刷新阈值域（quota-call-refresh §G4：类型 + 边界常量，runtime 落盘校验与
+// renderer monitor 计数热读同一份默认值，两侧不各自硬编码）
+export type { QuotaCallRefreshConfig } from './quota-call-refresh'
+export {
+  QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
+  QUOTA_CALL_REFRESH_THRESHOLD_MIN,
+  QUOTA_CALL_REFRESH_THRESHOLD_MAX,
+} from './quota-call-refresh'
 // codemode 域 WS 协议契约（codemode 设计 D1/A1：开关命令对请求响应 + settings.json 损坏错误态形状，renderer 与 runtime 共用）
 export type {
   CodemodeSettingsCorruption,

@@ -1,0 +1,121 @@
+/**
+ * quota-call-monitor —— 调用计数驱动的额度刷新判定（quota-call-refresh §G1 主路径）。
+ *
+ * 背景：额度浮层原有四条刷新触发（挂载首查 / 配置变更清缓存 / 10 分钟定时 / hover），
+ * 高频调用时两次刷新之间最多隔 10 分钟。本模块把「每 N 次 provider 调用刷一次」的
+ * 计数与阈值判定落在 renderer：信号源 = assistant `message.message_end`（一条 = 一次
+ * provider 往返，含 aborted/error 轮——它们确实打了 provider），归属 = 帧到达时会话
+ * live state 的 modelId（assistant entry 不自带 model，无自归因数据源）。
+ *
+ * 计数口径（design.md「计数口径」节，逐条对应）：
+ * - 计数器按 provider 维度维护「距上次刷新以来的调用数」，非全局单计数（全局计数会把
+ *   低调用 provider 的额度也刷掉 → 无效 HTTP 与失败态污染）；
+ * - 去重键 = `${sessionId}:${messageId}`，有界 256 条 FIFO——同一 JS 上下文内的重复
+ *   投递（ring 回放）不双计；跨重载不去重（计数器与集合同被清零），可能立即触发一次
+ *   刷新，属可接受方向（刷新尽力而为，10 分钟定时兜底）；
+ * - messageId 缺席 = 键 `${sid}:undefined`（interpreter 未见过 message_start 时帧不带
+ *   messageId），同键碰撞至多漏去重一帧，方向安全；
+ * - 阈值每次计数事件现读 settings store（无缓存副本）——热变更对下一次计数事件生效；
+ * - 归零时机 = markPending 返回 true 时（触发被接受才消费计数）；pending 复用返回
+ *   false 时计数保留，在途查询落定后的下一个计数事件重新触发（无紧循环）；
+ * - 单帧批量超出阈值的余量丢弃，不进下一周期（刷新尽力而为，不做历史追补）。
+ *
+ * 全部跳过型过滤、不抛错：任一环节不满足即静默返回（少计方向安全），帧处理链不被
+ * 计数逻辑打断。
+ */
+import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT, isAggregationModelRef } from '@taiji/shared'
+import { getSettingsStore } from '@taiji/core'
+import { useSessionLiveStateStore } from '@/stores/session-live-state'
+import { useQuotaStore } from '@/stores/quota'
+import { fetchProviderQuota } from './useQuotaQuery'
+
+/** 去重集合容量上限（超限按插入序 FIFO 淘汰最旧键——长会话帧数线性增长的防泄漏闸）。 */
+const DEDUP_CAPACITY = 256
+
+/**
+ * 距上次刷新以来的调用计数（providerId → count）。
+ *
+ * taste:allow-no-data-owner W24-EX-C 非 GUI 数据技术结构：调用计数是刷新触发的判定
+ * 簿记（阈值达到即归零），不呈现、不落盘、无消费方读取本体——额度数据本体在主表 #72
+ * （runtime QuotaService 单写方 + renderer stores/quota.ts）。登记见
+ * docs/architecture/data-source-registry.md #72 例外列。
+ */
+const callCounts = new Map<string, number>()
+
+/**
+ * 有界去重集合（键 `${sessionId}:${messageId}`）。
+ *
+ * taste:allow-no-data-owner W24-EX-C 非 GUI 数据技术结构：重复投递去重簿记，条目为
+ * 会话 id + 消息 id 拼接串，非 GUI 数据本体；容量 256 FIFO 淘汰，进程重载清零。登记见
+ * docs/architecture/data-source-registry.md #72 例外列。
+ */
+const seenCallKeys = new Set<string>()
+
+/** 记录键入去重集合（超容量淘汰最旧键；已存在的键不改变插入序）。 */
+function markSeenCallKey(key: string): boolean {
+  if (seenCallKeys.has(key)) return false
+  seenCallKeys.add(key)
+  if (seenCallKeys.size > DEDUP_CAPACITY) {
+    const oldest = seenCallKeys.values().next().value
+    if (oldest !== undefined) seenCallKeys.delete(oldest)
+  }
+  return true
+}
+
+/** 从 live state 复合 modelId（"provider/modelId"）取 provider 段；非法形态返回 undefined。 */
+function providerSegmentOf(modelId: string): string | undefined {
+  const slash = modelId.indexOf('/')
+  if (slash <= 0) return undefined
+  return modelId.slice(0, slash)
+}
+
+/**
+ * 主路径计数入口：一条 assistant message_end = 一次 provider 调用。
+ *
+ * 由 core ROUTE_TABLE 'message.message_end' 条目的 sessionEffect 经
+ * useMessageEffects.createInboundEffects 的 onAssistantMessageEnd 调用。
+ *
+ * @param sessionId 帧归属会话（live state 读模型的键）
+ * @param messageId 去重键来源；缺席 = interpreter 未持有 currentMessageId 的帧
+ */
+export function recordProviderCall(sessionId: string, messageId?: string): void {
+  // ① 去重：同一 JS 上下文内的重复投递（ring 回放）不双计。缺席 messageId 按
+  // 「无可去重键」处理——退化为 `${sid}:undefined` 同键，至多漏去重一帧。
+  if (!markSeenCallKey(`${sessionId}:${messageId ?? 'undefined'}`)) return
+
+  // ② live state 读模型。undefined = 显式未知（该会话从未回执/冷读未完成）→ 跳过：
+  // 禁止回退其他会话的值，也禁止归因到主 agent 当前模型（裁决③）。
+  const modelId = useSessionLiveStateStore().liveStateOf(sessionId)?.modelId
+  if (modelId === undefined) return
+  // 聚合路由虚拟键（aggregation/<routeId>）不归属任何 settings provider 条目——
+  // 显式跳过（v1 不展开路由成员；member 的调用由各自的 message_end 单独计数）。
+  if (isAggregationModelRef(modelId)) return
+  const providerId = providerSegmentOf(modelId)
+  if (providerId === undefined) return
+
+  // ③ quota.enabled 过滤：未启用额度的 provider 不计数也不触发——不过滤会向 store 写
+  // 失败态甚至发真实 HTTP（T2 零触发、store 无失败态）。
+  const enabled = getSettingsStore().providers.value.some((p) => p.id === providerId && p.quota?.enabled)
+  if (!enabled) return
+
+  // ④ 计数 + 阈值判定。阈值现读（无缓存副本）：配置变更本身不发起 provider 请求，
+  // 新阈值对下一次计数事件生效（裁决④ 过渡语义）。
+  const count = (callCounts.get(providerId) ?? 0) + 1
+  const threshold = getSettingsStore().quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+  if (count < threshold) {
+    callCounts.set(providerId, count)
+    return
+  }
+
+  // ⑤ 过阈触发。门 = pending 槽：markPending false = 已有查询在途 → 保留计数，等在途
+  // 查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）。
+  if (!useQuotaStore().markPending(providerId)) return
+  // 槽位已由本次触发占用（pendingHeld=true 交给执行体，避免同一槽被双 claim 后执行体
+  // 被自己的并发保护挡掉而永不发请求）；释放仍由执行体 finally 承担。
+  callCounts.delete(providerId)
+  void fetchProviderQuota(providerId, true).catch((e) => {
+    // fire-and-forget 触发链的兜底留痕：查询失败已由执行体写 store error（保留旧 data），
+    // 此处只防未消费 rejection 噪音
+    console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
+  })
+}

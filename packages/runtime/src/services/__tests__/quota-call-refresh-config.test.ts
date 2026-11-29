@@ -1,0 +1,135 @@
+/**
+ * quota-call-refresh 阈值配置 helper 单元测试（quota-call-refresh §G4）。
+ *
+ * 覆盖 getQuotaCallRefreshConfig / setQuotaCallRefreshConfig 的读写语义：
+ * - 读：文件不存在 → 缺省 50 + corrupted:false；坏 JSON / 顶层非对象 / threshold 缺字段 /
+ *   类型不符 / 越界 → 缺省 50 + corrupted:true（不隔离不覆写，下次 set 即修复）；
+ * - 写：threshold 非正整数或越界 → ok:false + error 且不落盘；合法值原子落盘
+ *   （tmp + rename，唯一 tmp 后缀，落盘后无 tmp 残留）。
+ *
+ * 策略：真实 tmpdir（mkdtempSync，fs-guard 白名单内）+ 纯函数 configDir 参数注入，
+ * 不 mock fs、不碰真实数据目录。与 terminal-config 的 ConfigService 层测试互补——
+ * 本文件直测域模块（读侧判定谓词与写侧校验是同一函数，两侧行为在此同文件锁定）。
+ *
+ * 运行：cd packages/runtime && npx vitest run src/services/__tests__/quota-call-refresh-config.test.ts
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
+import { getQuotaCallRefreshConfig, setQuotaCallRefreshConfig } from '../quota-call-refresh-config-helper.js'
+
+const CONFIG_FILE = 'quota-call-refresh.json'
+
+describe('quota-call-refresh-config-helper 读侧', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'quota-call-refresh-cfg-'))
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('QCR-1: 文件不存在 → 缺省阈值 + corrupted:false', () => {
+    const { config, corrupted } = getQuotaCallRefreshConfig(dir)
+    expect(corrupted).toBe(false)
+    expect(config).toEqual({ threshold: QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT })
+    expect(config.threshold).toBe(50)
+  })
+
+  it('QCR-2: 完整合法文件 → 原样返回 + corrupted:false', () => {
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ threshold: 7 }), 'utf-8')
+    const { config, corrupted } = getQuotaCallRefreshConfig(dir)
+    expect(corrupted).toBe(false)
+    expect(config).toEqual({ threshold: 7 })
+  })
+
+  it('QCR-3: 坏 JSON → 缺省阈值 + corrupted:true（不覆写用户文件）', () => {
+    writeFileSync(join(dir, CONFIG_FILE), '{ not valid json,,,', 'utf-8')
+    const { config, corrupted } = getQuotaCallRefreshConfig(dir)
+    expect(corrupted).toBe(true)
+    expect(config.threshold).toBe(QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT)
+    // 读侧不修复：原样保留损坏内容，等用户下次 set 覆盖
+    expect(readFileSync(join(dir, CONFIG_FILE), 'utf-8')).toBe('{ not valid json,,,')
+  })
+
+  it('QCR-4: 顶层非对象（数组 / 标量）→ 缺省 + corrupted:true', () => {
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify([1, 2]), 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir)).toEqual({
+      config: { threshold: QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT },
+      corrupted: true,
+    })
+    writeFileSync(join(dir, CONFIG_FILE), '50', 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir).corrupted).toBe(true)
+  })
+
+  it('QCR-5: threshold 缺字段 / 类型不符 → 缺省 + corrupted:true', () => {
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({}), 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir).corrupted).toBe(true)
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ threshold: '50' }), 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir).corrupted).toBe(true)
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ threshold: 12.5 }), 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir).corrupted).toBe(true)
+  })
+
+  it('QCR-6: threshold 越界（0 / 10001）→ 缺省 + corrupted:true', () => {
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ threshold: 0 }), 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir)).toEqual({
+      config: { threshold: QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT },
+      corrupted: true,
+    })
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ threshold: 10001 }), 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir).corrupted).toBe(true)
+  })
+})
+
+describe('quota-call-refresh-config-helper 写侧', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'quota-call-refresh-cfg-'))
+  })
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('QCR-7: 阈值越界（0 / 10001 / 非整数 / 非数字）→ ok:false + error 且不落盘', () => {
+    for (const bad of [0, 10001, 12.5, Number.NaN]) {
+      const result = setQuotaCallRefreshConfig(dir, { threshold: bad })
+      expect(result.ok).toBe(false)
+      expect(result.error).toMatch(/threshold out of range/)
+    }
+    // 越界拒写不落盘：目录里既无配置文件也无 tmp 残留
+    expect(existsSync(join(dir, CONFIG_FILE))).toBe(false)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('QCR-8: 合法值原子落盘（tmp + rename，2 空格缩进，无 tmp 残留）+ 回读一致', () => {
+    const result = setQuotaCallRefreshConfig(dir, { threshold: 20 })
+    expect(result.ok).toBe(true)
+    expect(result.error).toBeUndefined()
+
+    // 落盘内容 = 规范化后的单字段 JSON（2 空格缩进，照 terminal.json 范式）
+    expect(readFileSync(join(dir, CONFIG_FILE), 'utf-8')).toBe('{\n  "threshold": 20\n}')
+    // 原子写清理：目录里只剩目标文件，无 .tmp_ 残留
+    expect(readdirSync(dir)).toEqual([CONFIG_FILE])
+
+    const { config, corrupted } = getQuotaCallRefreshConfig(dir)
+    expect(corrupted).toBe(false)
+    expect(config).toEqual({ threshold: 20 })
+  })
+
+  it('QCR-9: 覆盖写修复损坏文件（坏文件 → set 成功 → corrupted 归 false）', () => {
+    writeFileSync(join(dir, CONFIG_FILE), 'not json at all', 'utf-8')
+    expect(getQuotaCallRefreshConfig(dir).corrupted).toBe(true)
+
+    expect(setQuotaCallRefreshConfig(dir, { threshold: 3 }).ok).toBe(true)
+    const { config, corrupted } = getQuotaCallRefreshConfig(dir)
+    expect(corrupted).toBe(false)
+    expect(config).toEqual({ threshold: 3 })
+  })
+})

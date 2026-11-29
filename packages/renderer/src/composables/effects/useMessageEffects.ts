@@ -34,6 +34,7 @@ import type { LifecycleEffects, InboundEffects } from '@taiji/core'
 import { subagentVirtualId } from '@taiji/shared'
 import type { PiEntry, PiToolCallEntryForm, ServerMessageMap, SubagentRecord } from '@taiji/shared'
 import { ensureStreamSubscription } from '@/composables/features/chat/useChat'
+import * as monitor from '@/composables/features/model/quota-call-monitor'
 
 const t = i18n.global.t
 
@@ -220,6 +221,17 @@ function handleSubagentEntries(
   useChatStore().applySubagentEntries(subagentVirtualId(sessionId, subagentId), entries)
 }
 
+/**
+ * 处理 assistant message_end 事件（quota-call-refresh §G1 主路径计数信号兜底）。
+ *
+ * 一条 assistant message_end = 一次 provider 调用（含 aborted/error 轮）。归属 provider
+ * 与阈值判定全在 monitor 内部（live state modelId → provider 段 → quota.enabled 过滤 →
+ * 计数 → 阈值），本层只做转发；payload 类型锚 protocol SSOT（MF-4）。
+ */
+function handleAssistantMessageEnd(sessionId: string, payload: ServerMessageMap['message.message_end']): void {
+  monitor.recordProviderCall(sessionId, payload.messageId)
+}
+
 /** 处理 session.workflowUpdate 事件（workflow 增量信号兜底）。update 锚定 protocol SSOT（MF-4）。 */
 function handleWorkflowUpdate(sessionId: string, update: ServerMessageMap['session.workflowUpdate']['update']): void {
   useWorkflowStore().triggerWorkflowReload(sessionId, update.status ?? 'unknown')
@@ -256,6 +268,7 @@ export function createInboundEffects(): InboundEffects {
     onMessageComplete: handleMessageComplete,
     onSubagents: handleSubagents,
     onSubagentEntries: handleSubagentEntries,
+    onAssistantMessageEnd: handleAssistantMessageEnd,
     onWorkflowUpdate: handleWorkflowUpdate,
     onGlobalError: handleGlobalError,
     onSessionError: handleSessionError,

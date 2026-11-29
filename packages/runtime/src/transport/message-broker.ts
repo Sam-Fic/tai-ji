@@ -440,6 +440,15 @@ export class ServerMessageBroker implements IMessageBroker {
         },
       },
       {
+        // config.quotaCallRefresh（quota-call-refresh §G4）：复刻 config.terminalConfig 范式，
+        // 初始推送调用计数刷新阈值——renderer monitor 每次计数事件现读该值，重连即拉新值。
+        label: 'config.quotaCallRefresh',
+        run: () => {
+          const r = configService.getQuotaCallRefreshConfig()
+          this.send(ws, { type: 'config.quotaCallRefresh', id: this.nextPushId(), payload: { config: r.config, corrupted: r.corrupted } })
+        },
+      },
+      {
         label: 'config.plugins',
         run: () => {
           if (pluginService) {
