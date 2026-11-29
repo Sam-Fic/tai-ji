@@ -15,9 +15,15 @@
  *           drain，届时事实已变，读者看到的是过去的判断。禁止把操作指引（给 agent 的
  *           自查清单、命令原文）写进 user 主体——那不是用户要读的东西。
  *
- *  `agent`  给模型看的上下文注入。走 `{deliverAs:'nextTurn', display:false}`：随下一次
- *           prompt 作为 custom role 上下文注入，不进对话流。文案里的数字会随注入时刻
- *           过期，所以 **要么不带数字，要么显式标注为触发时刻快照**。
+ *  `agent`  给模型看的上下文注入，`display:false`：作为 custom role 上下文注入本轮上下文，
+ *           不进对话流。两条投递路径，判据是「内容会不会随时间失真」：
+ *           - **常驻类型**（阈值自查 / 模型可用性 / 窗口触线）→ 投递点 = `before_agent_start`，
+ *             触发时只记 pending，**投递那一刻用实时事实复核**，不成立即丢弃。禁止走
+ *             `nextTurn` 队列：队列要等下一次 prompt 才 drain，中间发生的压缩 / 再切模型
+ *             会让句子变成假话（2026-11-29 实测一次压缩后仍投「已越阈值」）。
+ *           - **一次性事实**（压缩完成回执这类终局记录）→ 可走 `nextTurn`，因为它的内容
+ *             是已发生的事实，不随后续状态变化而失真。
+ *           文案里的用量数字一律**不写**（留配置常量与对投递时刻仍成立的关系陈述）。
  *
  *  `result` 结果语义（完成 / 失败 / 终局）。走即时送达 + `display` 按读者定：用户可见的
  *           结果行保留；同一事实已有结构化呈现（压缩分界行）时不再重复可见。去重靠
@@ -34,8 +40,9 @@
  *
  * ── 新增一条系统消息的步骤 ──────────────────────────────────────────────
  *
- *  1. 在下方 SYSTEM_NOTICES 加一项，填完六个字段（customType / audience / channel /
- *     display / body / dedupe）；
+ *  1. 在下方 SYSTEM_NOTICES 加一项，填完七字段（customType（必要时带 source）/ audience /
+ *     channel / display / body / dedupe / owner / trigger）；channel 按上面 agent 段的
+ *     判据选（会随时间失真的内容不要填 nextTurn，改在 before_agent_start 里复核后投）；
  *  2. 写侧（扩展或 subagent-core）只 import 本表的 customType 常量，不写裸字面量；
  *  3. 读侧需要的判别（display 覆写、ui 分诊）用 `systemNoticeOf()` 查表，不各自维护集合；
  *  4. 跑 `node scripts/check-system-notice-contract.mjs` 与
@@ -47,8 +54,16 @@
 /** 受众/通道三分（语义见文件头；`entry` = 状态留痕，不产生用户可见消息）。 */
 export type SystemNoticeAudience = 'user' | 'agent' | 'result' | 'entry'
 
-/** 投递形态：immediate = 空闲同帧 append；nextTurn = 挂到下一条用户消息，不触发 turn。 */
-export type SystemNoticeChannel = 'immediate' | 'nextTurn'
+/**
+ * 投递形态（三种，判据 = 内容会不会随时间失真）：
+ * - `immediate`：空闲同帧 append（触发即达）。用户行与一次性结果回执的标准形态。
+ * - `nextTurn`：挂到下一条用户消息，不触发 turn。**只允许承载已发生、不会因后续状态
+ *   变化而失真的一次性事实**（例：压缩完成回执）。
+ * - `beforeAgentStart`：触发时只记 pending，投递点 = 下一次 `before_agent_start`，投递那
+ *   一刻用实时事实（用量 / 当前模型）复核，不成立即丢弃。常驻状态类内容必须用这个——
+ *   它的句子在两次投递之间可能变假（2026-11-29 实测一次压缩后仍投「已越阈值」）。
+ */
+export type SystemNoticeChannel = 'immediate' | 'nextTurn' | 'beforeAgentStart'
 
 /** 主体形态：phrase = 有界短语（user 可见行唯一合法值）；payload = 原文/长文。 */
 export type SystemNoticeBody = 'phrase' | 'payload'
@@ -201,7 +216,7 @@ export const SYSTEM_NOTICES = [
     customType: 'smart-context',
     source: 'compact-complete',
     audience: 'agent',
-    channel: 'immediate',
+    channel: 'nextTurn',
     display: false,
     body: 'payload',
     dedupe: 'entry-marker',
@@ -225,7 +240,7 @@ export const SYSTEM_NOTICES = [
     customType: 'smart-context',
     source: 'agent-threshold-reminder',
     audience: 'agent',
-    channel: 'nextTurn',
+    channel: 'beforeAgentStart',
     display: false,
     body: 'payload',
     dedupe: 'entry-marker',
@@ -236,7 +251,7 @@ export const SYSTEM_NOTICES = [
     customType: 'smart-context',
     source: 'model-switch',
     audience: 'agent',
-    channel: 'nextTurn',
+    channel: 'beforeAgentStart',
     display: false,
     body: 'payload',
     dedupe: 'none',
@@ -247,7 +262,7 @@ export const SYSTEM_NOTICES = [
     customType: 'smart-context',
     source: 'model-downshift',
     audience: 'agent',
-    channel: 'nextTurn',
+    channel: 'beforeAgentStart',
     display: false,
     body: 'payload',
     dedupe: 'none',

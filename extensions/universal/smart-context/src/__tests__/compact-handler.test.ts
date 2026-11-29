@@ -888,7 +888,7 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		const gen = holdGeneration();
 		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
 		expect(mockedCall).toHaveBeenCalledTimes(1);
-		expect(sendMessage).toHaveBeenCalledTimes(2); // 第一档提醒：user 行 + agent 行
+		expect(sendMessage).toHaveBeenCalledTimes(1); // 第一档提醒：user 行（agent 侧记账，投递在下次 prompt）
 		gen.release(true);
 		// 落盘链路全微任务：drain 到 appendCompaction 被调，再 drain 续段尾部（onPersisted 回流
 		// 与 U5 终局通知）
@@ -899,16 +899,16 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		// U5/D6 完成通知：落盘成功 → compact-complete 经 nextTurn 投递（不自起回合），
 		// 含压缩前后 token 数与模式（D6）。C1 落盘信号在 onPersisted 事实点先行投递
 		//（display:false 机器信号，分界行数据源），完成通知随后，两条互不替代
-		// 调用序：①user 提醒 ②agent 提醒 ③落盘信号 ④完成回执（模型侧）
-		expect(sendMessage).toHaveBeenCalledTimes(4);
-		const [signalMessage, signalOptions] = sendMessage.mock.calls[2]!;
+		// 调用序：①user 提醒 ②落盘信号 ③完成回执（模型侧；agent 回顾推迟到下次 prompt）
+		expect(sendMessage).toHaveBeenCalledTimes(3);
+		const [signalMessage, signalOptions] = sendMessage.mock.calls[1]!;
 		expect(signalMessage).toMatchObject({
 			customType: "smart-context",
 			display: false,
 			details: { source: "compaction-entry-appended", compactionId: "entry-persisted" },
 		});
 		expect(signalOptions).toEqual({ triggerTurn: false }); // 空闲投递：无 deliverAs，pi 立即 append
-		const [completeMessage, completeOptions] = sendMessage.mock.calls[3]!;
+		const [completeMessage, completeOptions] = sendMessage.mock.calls[2]!;
 		// 完成回执 = 模型侧事实记录（display:false）：用户侧的可见形态是分界行，
 		// 同一事实不再出现第二行用户文案（2026-11-29 用户报的重复问题）
 		expect(completeMessage).toMatchObject({
@@ -926,9 +926,8 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 			{ type: "agent_settled" },
 			makeBgCtx(sampleEntriesNoCompaction(), { tokens: 420_000, contextWindow: 500_000 }),
 		);
-		expect(sendMessage).toHaveBeenCalledTimes(6); // +2（user+agent 各一条，firedThresholds 清空的直接证据）
-		expect(sendMessage.mock.calls[4]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
-		expect(sendMessage.mock.calls[5]![0]).toMatchObject({ details: { source: "agent-threshold-reminder" } });
+		expect(sendMessage).toHaveBeenCalledTimes(4); // +1（user 行；firedThresholds 清空的直接证据）
+		expect(sendMessage.mock.calls[3]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
 		expect(mockedCall).toHaveBeenCalledTimes(1); // 未越触发线，不重复启动任务
 	});
 });

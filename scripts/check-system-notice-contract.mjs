@@ -89,7 +89,7 @@ export function parseRegistry(source) {
       source: body.match(/source:\s*'([^']+)'/)?.[1],
       audience,
       display: display === 'true',
-      channel: body.match(/channel:\s*'(immediate|nextTurn)'/)?.[1],
+      channel: body.match(/channel:\s*'(immediate|nextTurn|beforeAgentStart)'/)?.[1],
       body: body.match(/body:\s*'(phrase|payload)'/)?.[1],
       dedupe: body.match(/dedupe:\s*'([a-z-]+)'/)?.[1],
       owner: body.match(/owner:\s*'([^']+)'/)?.[1],

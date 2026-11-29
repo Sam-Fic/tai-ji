@@ -178,6 +178,32 @@ describe('常量 + source 形态（更规范的写法同样受约束）', () => 
   })
 })
 
+describe('beforeAgentStart 通道（投递时复核）', () => {
+  it('channel:beforeAgentStart + agent + display:false → 合法，不报通道冲突', async () => {
+    const reg = REGISTRY_SOURCE.replace(
+      "    channel: 'nextTurn',",
+      "    channel: 'beforeAgentStart',",
+    )
+    const { violations } = await runCheck({
+      registry: reg,
+      sourceFile: `pi.on('before_agent_start', () => ({ message: { customType: 'demo-agent', content: 'x', display: false } }))`,
+    })
+    expect(violations).toEqual([])
+  })
+
+  it('该通道仍受「agent 不得可见」约束：display:true → 红', async () => {
+    const reg = REGISTRY_SOURCE.replace(
+      "    channel: 'nextTurn',",
+      "    channel: 'beforeAgentStart',",
+    )
+    const { violations } = await runCheck({
+      registry: reg,
+      sourceFile: `pi.on('before_agent_start', () => ({ message: { customType: 'demo-agent', content: 'x', display: true } }))`,
+    })
+    expect(violations.some((v) => v.includes('display:true'))).toBe(true)
+  })
+})
+
 describe('R3 登记表自身完整性', () => {
   it('重复键 → 红（两个用途争一个 customType/source）', async () => {
     const dup = REGISTRY_SOURCE.replace(
