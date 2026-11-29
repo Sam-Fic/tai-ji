@@ -129,6 +129,8 @@
 | card-02/任务线索：fetch 双 RPC 不传 AbortSignal | ADR-0190 禁取消语义的时间化改造；用户停止会话后在途 RPC 落定写 store 由「在途关闭额度」守卫（F01-1 修复）兜底误显示 | 否 | ADR-0190 白名单调整或用户要求停止即取消在途查询 |
 | card-03/判别判据：两进程并发 set 的终态语义 | 单用户单窗口场景不可达（实测后写覆盖 last-writer-wins，值与任一写入方一致） | 否 | 多窗口/多实例并发编辑阈值成为真实场景 |
 | card-04/重点：remote-config 缓存 envelope 伪造 fetcher | envelope 经 isQuotaFetchersRemoteConfig 强校验（version===1 + 逐 fetcher guard）；伪造缓存 = 已持本机写权限的攻击者自伤场景 | 否 | 威胁模型扩展到「本机不可信写方」 |
+| card-05/4a：依据建立后被合法通道改写 | 本任务的「安全依据」= 阈值配置（非开关/非锁）；读取-判定在单次计数事件内同步完成，无「依据建立→动作」跨窗口；唯一跨窗口形态 = 阈值热变更，由「新阈值对下一次计数事件生效」契约覆盖（T5） | 否 | 计数判定被拆成跨帧的多步依据链 |
+| card-05/5：路径别名形态矩阵 | 本任务无「路径参与键推导/去重」的形态（键 = providerId + sessionId + messageId 拼接，均非文件路径）；存储路径由 getConfigDir() 单点推导，无别名参与 | 否 | 计数键引入文件路径分量 |
 | card-05/6：存储根锚定环境变量的重定向后果 | getDataDir() 缺省 ~/.taiji-dev、prod 仅 PACKAGED 显式触达（C-proc-26）；vitest guard 固定 tmp | 否 | 数据目录布局再变更（新 C-proc 条目） |
 
 ### 编号对照
