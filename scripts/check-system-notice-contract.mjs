@@ -177,23 +177,126 @@ function declaredDisplay(body) {
   return m ? m[1] === 'true' : undefined
 }
 
+/** 登记表缺失/损坏时的空结果（stats 全零，violations 只带一条原因）。 */
+function registryFailure(message) {
+  return { violations: [message], stats: { files: 0, entries: 0, sites: 0, exemptFiles: [] } }
+}
+
+/**
+ * R2 常量形态：customType 写成常量（值不可逐字判定，R1 跳过），靠同语句的 source
+ * 字面量定位登记项后仍受可见性约束。source 必须是字面量才能定位登记项；缺失时不能拿
+ * 「表里无 source 的项」当命中（否则任意常量写点都会被动匹配到第一条类项，产生假违规）。
+ */
+function checkConstantSite(rel, site, entries, violations) {
+  const entry = typeof site.source === 'string' ? entries.find((e) => e.source === site.source) : undefined
+  if (!entry) return
+  if (entry.audience === 'user' && declaresNextTurn(site.body)) {
+    violations.push(
+      `${rel}:${site.line} 用户可见行（source='${site.source}'）声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
+        `判断与数字届时过期）——改即时形态`,
+    )
+  }
+  if (entry.audience === 'agent' && declaredDisplay(site.body) === true) {
+    violations.push(`${rel}:${site.line} agent 通道（source='${site.source}'）声明 display:true（会漏进用户视野）`)
+  }
+}
+
+/** R2 字面量形态的通道/可见性判定（写点就近可见的声明 vs 登记 audience）。 */
+function checkSiteVisibility(rel, site, reg, violations) {
+  const display = declaredDisplay(site.body)
+  if (reg.audience === 'user' && declaresNextTurn(site.body)) {
+    violations.push(
+      `${rel}:${site.line} 用户可见行 '${site.customType}' 声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
+        `判断与数字届时过期）——改即时形态（{triggerTurn:false} 无 deliverAs，见 registry 文件头 user 通道段）`,
+    )
+  }
+  if (reg.audience === 'agent' && display === true) {
+    violations.push(
+      `${rel}:${site.line} agent 通道 '${site.customType}' 声明 display:true（内部上下文注入会漏进用户视野；登记表要求 false）`,
+    )
+  }
+  if (reg.audience === 'user' && display === false) {
+    violations.push(`${rel}:${site.line} 用户可见行 '${site.customType}' 声明 display:false（用户看不到 = 通道空转）`)
+  }
+  if (reg.audience === 'result' && display === true) {
+    violations.push(
+      `${rel}:${site.line} 结果语义 '${site.customType}' 声明 display:true（用户侧可见形态由折叠聚合行/分界行承担，` +
+        `原始行必须隐藏，否则同一事实两行可见）`,
+    )
+  }
+}
+
+/**
+ * R1 + R2 字面量形态：先查登记（customType 单值，或 customType + source 二元组），
+ * 未登记 / source 不在表内 → 红并跳过后续判定；命中登记项后走 R2 可见性判定。
+ * 未按 source 判别的项缺省按 agent 通道约束（display:true 会漏进用户视野）。
+ */
+function checkLiteralSite(rel, site, index, violations) {
+  if (!index.customTypeValues.has(site.customType)) {
+    violations.push(
+      `${rel}:${site.line} 未登记 customType '${site.customType}'——先加到 ${index.registryPath} 的 SYSTEM_NOTICES（` +
+        `文件头 Step 1-3 是步骤说明），再实现写侧`,
+    )
+    return
+  }
+  const key = `${site.customType}${site.source ? `#${site.source}` : ''}`
+  const entry = index.byKey.get(key)
+  if (!entry) {
+    const requiring = index.sourceRequiring.filter((e) => e.customType === site.customType)
+    if (requiring.length > 0) {
+      violations.push(
+        `${rel}:${site.line} customType '${site.customType}' 在登记表按 source 判别（${requiring
+          .map((e) => e.source)
+          .join(' / ')}），此处 source=${site.source ? `'${site.source}'` : '缺失'} 不在表内`,
+      )
+      return
+    }
+  }
+  const reg = entry ?? { customType: site.customType, audience: 'agent', display: false }
+  checkSiteVisibility(rel, site, reg, violations)
+}
+
+/** R3 七项必填字段（与 registry.ts 字段注释同源）。 */
+const REQUIRED_REGISTRY_FIELDS = ['audience', 'channel', 'display', 'body', 'dedupe', 'owner', 'trigger']
+
+/** R3：登记表自身完整性（表腐化的两类可判定形态：键唯一 + 字段齐全且自洽）。 */
+function checkRegistryIntegrity(entries, registryPath, violations) {
+  const keys = new Set()
+  for (const entry of entries) {
+    const key = keyOf(entry)
+    if (keys.has(key)) violations.push(`登记表 ${registryPath} 存在重复键 '${key}'（两个用途争一个 customType/source）`)
+    keys.add(key)
+    for (const field of REQUIRED_REGISTRY_FIELDS) {
+      if (entry[field] === undefined) violations.push(`登记项 '${key}' 缺字段 ${field}（七项必填，见字段注释）`)
+    }
+    if (entry.audience === 'user' && (!entry.display || entry.body !== 'phrase')) {
+      violations.push(`登记项 '${key}' audience='user' 必须 display:true 且 body:'phrase'（用户行恒为可见的有界短语）`)
+    }
+    if (entry.audience === 'agent' && entry.display) {
+      violations.push(`登记项 '${key}' audience='agent' 必须 display:false（内部上下文注入不进对话流）`)
+    }
+  }
+}
+
 export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
-  const violations = []
   const registryAbs = resolve(ROOT, registryPath)
   if (!existsSync(registryAbs)) {
-    return { violations: [`找不到系统消息登记表 ${registryPath}（契约 SSOT 缺失）`], stats: { files: 0, entries: 0, sites: 0, exemptFiles: [] } }
+    return registryFailure(`找不到系统消息登记表 ${registryPath}（契约 SSOT 缺失）`)
   }
   const entries = parseRegistry(readFileSync(registryAbs, 'utf8'))
   if (entries.length === 0) {
-    return { violations: [`${registryPath} 解析出 0 条登记（登记表被写坏，脚本无法判定）`], stats: { files: 0, entries: 0, sites: 0, exemptFiles: [] } }
+    return registryFailure(`${registryPath} 解析出 0 条登记（登记表被写坏，脚本无法判定）`)
   }
-  const byKey = new Map(entries.map((e) => [keyOf(e), e]))
-  const customTypeValues = new Set(entries.map((e) => e.customType))
-  const sourceRequiring = entries.filter((e) => e.source)
+  const index = {
+    registryPath,
+    byKey: new Map(entries.map((e) => [keyOf(e), e])),
+    customTypeValues: new Set(entries.map((e) => e.customType)),
+    sourceRequiring: entries.filter((e) => e.source),
+  }
 
   const files = roots.flatMap(listSourceFiles)
+  const violations = []
   const exemptFiles = []
-  const seenValues = new Set()
   let sites = 0
 
   for (const file of files) {
@@ -209,84 +312,14 @@ export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
       // 走 R2 可见性判定；未带 source 无从定位，交由「文件是否引用登记表」的软约束负责
       //（R1 只拦裸字面量，登记表的类型/常量写法本来就合规）。
       if (site.customType === null) {
-        // source 必须是字面量才能定位登记项；缺失时不能拿「表里无 source 的项」当命中
-        //（否则任意常量写点都会被动匹配到第一条类项，产生假违规）
-        const entry = typeof site.source === 'string' ? entries.find((e) => e.source === site.source) : undefined
-        if (!entry) continue
-        const display = declaredDisplay(site.body)
-        if (entry.audience === 'user' && declaresNextTurn(site.body)) {
-          violations.push(
-            `${rel}:${site.line} 用户可见行（source='${site.source}'）声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
-              `判断与数字届时过期）——改即时形态`,
-          )
-        }
-        if (entry.audience === 'agent' && display === true) {
-          violations.push(`${rel}:${site.line} agent 通道（source='${site.source}'）声明 display:true（会漏进用户视野）`)
-        }
+        checkConstantSite(rel, site, entries, violations)
         continue
       }
-      seenValues.add(site.customType)
-      if (!customTypeValues.has(site.customType)) {
-        violations.push(
-          `${rel}:${site.line} 未登记 customType '${site.customType}'——先加到 ${registryPath} 的 SYSTEM_NOTICES（` +
-            `文件头 Step 1-3 是步骤说明），再实现写侧`,
-        )
-        continue
-      }
-      const key = `${site.customType}${site.source ? `#${site.source}` : ''}`
-      const entry = byKey.get(key)
-      if (!entry) {
-        const requiring = sourceRequiring.filter((e) => e.customType === site.customType)
-        if (requiring.length > 0) {
-          violations.push(
-            `${rel}:${site.line} customType '${site.customType}' 在登记表按 source 判别（${requiring
-              .map((e) => e.source)
-              .join(' / ')}），此处 source=${site.source ? `'${site.source}'` : '缺失'} 不在表内`,
-          )
-          continue
-        }
-      }
-      const reg = entry ?? { customType: site.customType, audience: 'agent', display: false }
-      const display = declaredDisplay(site.body)
-      if (reg.audience === 'user' && declaresNextTurn(site.body)) {
-        violations.push(
-          `${rel}:${site.line} 用户可见行 '${site.customType}' 声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
-            `判断与数字届时过期）——改即时形态（{triggerTurn:false} 无 deliverAs，见 registry 文件头 user 通道段）`,
-        )
-      }
-      if (reg.audience === 'agent' && display === true) {
-        violations.push(
-          `${rel}:${site.line} agent 通道 '${site.customType}' 声明 display:true（内部上下文注入会漏进用户视野；登记表要求 false）`,
-        )
-      }
-      if (reg.audience === 'user' && display === false) {
-        violations.push(`${rel}:${site.line} 用户可见行 '${site.customType}' 声明 display:false（用户看不到 = 通道空转）`)
-      }
-      if (reg.audience === 'result' && display === true) {
-        violations.push(
-          `${rel}:${site.line} 结果语义 '${site.customType}' 声明 display:true（用户侧可见形态由折叠聚合行/分界行承担，` +
-            `原始行必须隐藏，否则同一事实两行可见）`,
-        )
-      }
+      checkLiteralSite(rel, site, index, violations)
     }
   }
 
-  // R3：登记表自身完整性
-  const keys = new Set()
-  for (const entry of entries) {
-    const key = keyOf(entry)
-    if (keys.has(key)) violations.push(`登记表 ${registryPath} 存在重复键 '${key}'（两个用途争一个 customType/source）`)
-    keys.add(key)
-    for (const field of ['audience', 'channel', 'display', 'body', 'dedupe', 'owner', 'trigger']) {
-      if (entry[field] === undefined) violations.push(`登记项 '${key}' 缺字段 ${field}（七项必填，见字段注释）`)
-    }
-    if (entry.audience === 'user' && (!entry.display || entry.body !== 'phrase')) {
-      violations.push(`登记项 '${key}' audience='user' 必须 display:true 且 body:'phrase'（用户行恒为可见的有界短语）`)
-    }
-    if (entry.audience === 'agent' && entry.display) {
-      violations.push(`登记项 '${key}' audience='agent' 必须 display:false（内部上下文注入不进对话流）`)
-    }
-  }
+  checkRegistryIntegrity(entries, registryPath, violations)
 
   return { violations, stats: { files: files.length, entries: entries.length, sites, exemptFiles } }
 }

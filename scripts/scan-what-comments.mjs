@@ -79,31 +79,41 @@ function* walk(dir) {
   }
 }
 
+/** 块注释边界跟踪（斜杠星开闭与 HTML 注释开闭）：返回处理该行后的块内状态。 */
+function advanceBlockState(trimmed, inBlock) {
+  if (trimmed.startsWith('/**') || trimmed.startsWith('/*')) return !trimmed.endsWith('*/') || trimmed === '*/'
+  if (inBlock && trimmed.endsWith('*/')) return false
+  if (trimmed.startsWith('<!--') && !trimmed.endsWith('-->')) return true
+  if (inBlock && trimmed.endsWith('-->')) return false
+  return inBlock
+}
+
+/** 该行是否注释行（行注释 / 块注释行 / 块内行）。 */
+function isCommentLine(trimmed, inBlock) {
+  return trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('<!--') || inBlock
+}
+
+/** 命中判定：去标记前缀后，保留词未命中且 what 动词开头（长度门槛同原口径）。 */
+function isWhatComment(trimmed) {
+  if (trimmed.length < 4) return false
+  const content = trimmed.replace(/^(\/\/+|\*+|<!--|-->|\*)\s*/, '')
+  if (content.length < 3) return false
+  // 保留词命中 = why / 协议 / 工具消费，不标记
+  if (KEEP_RE.test(content) || KEEP_RE.test(trimmed)) return false
+  // what 动词开头才标记
+  return WHAT_RE.test(content)
+}
+
 function scanFile(file) {
   const text = readFileSync(file, 'utf8')
   const lines = text.split('\n')
   const hits = []
   let inBlock = false
   for (let i = 0; i < lines.length; i += 1) {
-    const raw = lines[i]
-    const trimmed = raw.trim()
-
-    // 块注释边界跟踪（/** ... */ 与 <!-- ... -->）
-    if (trimmed.startsWith('/**') || trimmed.startsWith('/*')) inBlock = !trimmed.endsWith('*/') || trimmed === '*/'
-    else if (inBlock && trimmed.endsWith('*/')) inBlock = false
-    else if (trimmed.startsWith('<!--') && !trimmed.endsWith('-->')) inBlock = true
-    else if (inBlock && trimmed.endsWith('-->')) inBlock = false
-
-    if (!trimmed.startsWith('//') && !trimmed.startsWith('*') && !trimmed.startsWith('<!--') && !inBlock) continue
-    if (trimmed.length < 4) continue
-
-    const content = trimmed.replace(/^(\/\/+|\*+|<!--|-->|\*)\s*/, '')
-    if (content.length < 3) continue
-    // 保留词命中 = why / 协议 / 工具消费，不标记
-    if (KEEP_RE.test(content) || KEEP_RE.test(trimmed)) continue
-    // what 动词开头才标记
-    if (!WHAT_RE.test(content)) continue
-
+    const trimmed = lines[i].trim()
+    inBlock = advanceBlockState(trimmed, inBlock)
+    if (!isCommentLine(trimmed, inBlock)) continue
+    if (!isWhatComment(trimmed)) continue
     hits.push({ line: i + 1, text: trimmed.slice(0, 80) })
   }
   return { file: relative(ROOT, file), lines: lines.length, hits }
