@@ -21,7 +21,9 @@
       "packages/shared/src/extension.ts",
       "packages/shared/src/pi-default-prompt.ts",
       "packages/shared/src/spawn-env-contract.ts",
-      "packages/shared/src/crash-journal-schema.ts"
+      "packages/shared/src/crash-journal-schema.ts",
+      "packages/shared/src/platform-capabilities.ts",
+      "packages/shared/src/platform-kind.ts"
     ],
     "protocol": [
       "packages/extension-protocol/src/core/**",
@@ -158,7 +160,9 @@
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
     "packages/ui/src/primitives/__tests__/Tooltip.test.ts",
     "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
-    "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts"
+    "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts",
+    "packages/shared/src/__tests__/platform-capabilities.test.ts",
+    "apps/electron/main/test/sound-handlers.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/__tests__/rpc-client-bundle.test.ts": [

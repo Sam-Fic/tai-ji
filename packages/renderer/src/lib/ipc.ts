@@ -116,17 +116,33 @@ export async function readFontBytes(path: string): Promise<ReadFontBytesResult> 
   return api.readFontBytes(path)
 }
 
-/** win/linux 自绘 traffic light 点击：最小化窗口（mac 系统圆点不走此处） */
+/** 自绘 traffic light 点击：最小化窗口（三平台同一通道，ADR-0200） */
 export function windowMinimize(): Promise<void> {
   return api?.windowMinimize() ?? Promise.resolve()
 }
 
-/** win/linux 自绘 traffic light 点击：切换最大化（mac 系统圆点不走此处） */
+/** 自绘 traffic light 点击：切换最大化（win/linux 绿钮语义，ChromeCapabilities.greenButtonAction='maximize'） */
 export function windowToggleMaximize(): Promise<void> {
   return api?.windowToggleMaximize() ?? Promise.resolve()
 }
 
-/** win/linux 自绘 traffic light 点击：关闭窗口（mac 系统圆点不走此处） */
+/** 查询当前窗口全屏态（启动同步：reload 时窗口可能已全屏，事件不重发） */
+export function windowIsFullscreen(): Promise<boolean> {
+  return api?.windowIsFullscreen() ?? Promise.resolve(false)
+}
+
+/** 终端焦点上报（fire-and-forget）：xterm focus/blur 驱动，main 侧维护窗口级聚焦态
+ * 供 ADR-0200 接管清单焦点判定（终端聚焦时 Ctrl+R 等 shell 语义不吞）。 */
+export function terminalFocusChanged(focused: boolean): void {
+  api?.terminalFocusChanged(focused)
+}
+
+/** 自绘 traffic light 点击：切换全屏（mac 绿钮原生语义 = toggleFullScreen；greenButtonAction='fullscreen'） */
+export function windowToggleFullscreen(): Promise<void> {
+  return api?.windowToggleFullscreen() ?? Promise.resolve()
+}
+
+/** 自绘 traffic light 点击：关闭窗口（三平台同一通道，ADR-0200） */
 export function windowClose(): Promise<void> {
   return api?.windowClose() ?? Promise.resolve()
 }

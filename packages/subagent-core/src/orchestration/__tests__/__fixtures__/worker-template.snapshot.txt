@@ -54,7 +54,6 @@ function _safePost(msg, context) {
 
   // ── Injected globals ──
   const $ARGS = (workerData.args && typeof workerData.args === "object") ? workerData.args : {};
-  const args = $ARGS;
   const $WORKSPACE = typeof workerData.workspace === "string" ? workerData.workspace : "";
   const _budgetData = {
     total: (workerData.budget && workerData.budget.maxTokens) || 0,

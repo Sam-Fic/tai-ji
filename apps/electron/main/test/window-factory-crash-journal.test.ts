@@ -71,6 +71,8 @@ class FakeBrowserWindow {
   destroy = vi.fn()
   show = vi.fn()
   showInactive = vi.fn()
+  // darwin-only API：window-factory mac 分支常态隐藏系统窗口按钮（分歧登记 1.3）
+  setWindowButtonVisibility = vi.fn()
 
   constructor() {
     FakeBrowserWindow.instances.push(this)

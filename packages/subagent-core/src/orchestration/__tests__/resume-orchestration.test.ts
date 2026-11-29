@@ -573,7 +573,7 @@ describe("resumeRun — 资格校验（错了明说）", () => {
   // resume 必须在段 4/5/6 的任何写动作之前干净拒绝（否则 Worker 启动后必然异步语法错）。
   it("派发前语法闸：脚本文本不可编译 → 干净拒绝（worker 未启动、无 run-resumed 写入）", async () => {
     await seedInterruptedRecord("wf-bad-script", {
-      scriptSource: "const args = { a: 1 };\nasync function execute() {}",
+      scriptSource: "const agent = { a: 1 };\nasync function execute() {}",
     });
     const { deps, runs, workerStarts } = makeDeps();
 

@@ -35,6 +35,7 @@ const modelValue = useVModel(props, 'modelValue', emits, {
 <template>
   <textarea
     v-model="modelValue"
+    spellcheck="false"
     :aria-invalid="error ? 'true' : undefined"
     :class="
       cn(

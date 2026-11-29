@@ -21,12 +21,10 @@
       <!-- 左上 chrome 按钮组（demo .chrome：fixed top 9px / left 8px / gap 2px，钮 32x32 r-sm、icon 15px；
            顺序 = 后退（可用）· 收起侧栏 · 前进，与主应用 win-chrome 同位接管形态。
            浮在 overlay 层（非 nav 内），确保按钮组定位对齐窗口左上且不受 nav 布局影响。
-           平移按平台（推导同 AppNavControls / DESIGN.md §11）：基准 left 8 + 平移 = 灯组右缘 + 6px 盒距
-           （demo .lights margin-right 4 + 行 gap 2，实测 6.00）- 8；mac 灯组 OS 绘制（macOS 26 实测右缘 x≈68）
-           → 66，win/linux 自绘灯组右缘 60 → 58。 -->
+           平移恒 66（ADR-0200 全自绘档：灯组右缘三平台统一 66 = 8 + 3×14 + 2×8，照 mac 原生截图实测）。 -->
       <div
         class="absolute top-[9px] left-[8px] z-10 flex gap-[2px] [-webkit-app-region:no-drag]"
-        :class="isMac ? 'translate-x-[66px]' : 'translate-x-[58px]'"
+        :class="'translate-x-[66px]'"
       >
         <Button
           variant="ghost"
@@ -208,7 +206,6 @@ import { useI18n } from 'vue-i18n'
 import { X, ArrowLeft, ArrowRight, PanelLeftClose } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { registerModalSurface, otherSurfaceYieldsEsc } from '@/composables/features/app/modal-surface-registry'
-import { detectPlatform } from '@/composables/effects/usePlatformChrome'
 import { cycleTabFocus, getFocusableElements } from '@/composables/logic/focus-trap'
 import { getSettingsStore, useSettings, type SystemSettings, type ContentSlotView } from '@taiji/core'
 import { ModelRoutePage } from '@taiji/ui/features/settings'
@@ -246,9 +243,6 @@ import RemoteAccessPage from './remote-access/RemoteAccessPage.vue'
 import UsagePage from './usage/UsagePage.vue'
 import AppearancePage from './appearance/AppearancePage.vue'
 import NetworkPage from './network/NetworkPage.vue'
-
-// mac 灯组为 OS 绘制，几何随系统版本 → 左上 chrome 组平移按平台分叉（推导见 template 内注释）
-const isMac = detectPlatform() === 'mac'
 
 /**
  * nav 分组数据源（容器扩展点统一 §6.1/U8）：容器位注册表派生（内置 19 项为注册表初始项，

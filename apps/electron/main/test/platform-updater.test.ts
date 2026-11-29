@@ -206,7 +206,9 @@ describe('W3: platform-updater (W3TC5-7)', () => {
   it('W3TC6: WinUpdater.prepareUpdate → 写盘 updater.cmd + cmd /c detached spawn + 返回 detached-script', async () => {
     // 注意：测试在 mac/linux 上跑，path.dirname 用 POSIX 分隔符；故 execPath 用正斜杠模拟。
     // 实际 win 上 path.dirname 会用 win32 分隔符（\\），不影响生产正确性。
-    setPlatform('win32', 'C:/Program Files/taiji/TaiJi.exe')
+    // ADR-0200 可写预检：installDir 必须真实可写，故落临时目录（mkdtemp）而非假路径。
+    const installDir = mkdtempSync(path.join(tmpdir(), 'w3tc6-install-'))
+    setPlatform('win32', path.join(installDir, 'TaiJi.exe'))
     const { WinUpdater } = await loadModule()
     const updater = new WinUpdater()
 
@@ -229,9 +231,23 @@ describe('W3: platform-updater (W3TC5-7)', () => {
     expect(scriptContent, 'win 脚本应注入 PARENT_PID（u1b 同契约）').toContain(`set "PARENT_PID=${process.pid}"`)
     expect(scriptContent, 'win 脚本应注入 sha256（certutil 复验用）').toContain('c'.repeat(64))
     expect(scriptContent, 'version 注入').toContain('set "VERSION=0.9.0"')
-    expect(scriptContent, 'installDir 注入').toContain('set "INSTALL_DIR=C:/Program Files/taiji"')
+    expect(scriptContent, 'installDir 注入').toContain(`set "INSTALL_DIR=${installDir}"`)
     expect(scriptContent, '/D= 值不加引号（NSIS 约定，m16）').toContain('/D=%INSTALL_DIR%')
     expect(scriptContent, '/D= 值不得加引号').not.toContain('/D="')
+    rmSync(installDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('W3TC6c: installDir 不可写（需提权目录，如 C:\\Program Files）→ 抛 UPDATE_PERMISSION_DENIED（ADR-0200）', async () => {
+    // 静默失败改显式上报：/S 静默安装提权失败无检测无上报，是最隐蔽的跨 OS 更新分叉
+    setPlatform('win32', 'C:/Program Files/taiji/TaiJi.exe')
+    const { WinUpdater } = await loadModule()
+    const updater = new WinUpdater()
+
+    expect(() => updater.prepareUpdate('C:/tmp/downloaded.exe', WIN_RELEASE as never)).toThrow(
+      /not writable/,
+    )
+    // 预检在 spawn 前：不得起 wrapper
+    expect(childProcessMocks.spawn).not.toHaveBeenCalled()
   })
 
   it('W3TC6b: win asset 缺 sha256 → 抛 UpdateError（RM4/m5 强制，对齐 mac/linux）', async () => {

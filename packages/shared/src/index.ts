@@ -337,7 +337,7 @@ export {
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   // 连接目标快照读口（connection-datasync-ssot §6.1，u1 同批接线 preload / renderer ipc）
   GET_RUNTIME_TARGET_SNAPSHOT,
-  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_CLOSE, FULLSCREEN_CHANGED,
+  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
@@ -733,3 +733,10 @@ export type {
   SessionsRecoveryProgressPayload,
 } from './readiness'
 export { READINESS_CAPABILITY_ENTRY_FIELDS, READINESS_SNAPSHOT_FIELDS } from './readiness'
+// 平台能力契约域（多 OS 体验统一，ADR-0200）：平台词表 + 窗口外壳能力派生——
+// renderer usePlatformChrome.getChromeCaps 与 main 窗口分支的共同契约；常量字段
+// （nativeTrafficLights/inAppCornerRadius/dragStripRequired）承载裁决后的事实，
+// 消费方禁写平台 if（门禁见 docs/architecture/cross-platform-divergences.md）。
+export type { PlatformKind } from './platform-kind'
+export type { ChromeCapabilities } from './platform-capabilities'
+export { deriveChromeCapabilities } from './platform-capabilities'

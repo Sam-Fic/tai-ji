@@ -51,6 +51,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatShortcut as formatShortcutGlyphs } from '@/lib/shortcut-glyphs'
 import { Button } from '@/components/ui/button'
 import { GroupCard } from '@taiji/ui/features/settings'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
@@ -77,21 +78,9 @@ const DEFAULT_KEYS: Record<string, string> = {
 }
 
 const recordingId = ref<string | null>(null)
-const isMac = typeof navigator !== 'undefined' && navigator.platform.includes('Mac')
 
 function formatShortcut(key: string): string {
-  const parts = key.split('+')
-  const result: string[] = []
-  for (const p of parts) {
-    if (p === 'mod') result.push(isMac ? '⌘' : 'Ctrl')
-    else if (p === 'shift') result.push(isMac ? '⇧' : 'Shift')
-    else if (p === 'alt') result.push(isMac ? '⌥' : 'Alt')
-    else if (p === 'enter') result.push('↵')
-    else if (p === 'escape') result.push('Esc')
-    else if (p === ' ') result.push('Space')
-    else result.push(p.toUpperCase())
-  }
-  return isMac ? result.join('') : result.join('+')
+  return formatShortcutGlyphs(key)
 }
 
 function displayShortcut(cmdId: string): string {
@@ -99,7 +88,7 @@ function displayShortcut(cmdId: string): string {
   if (override) return formatShortcut(override)
   const defaultKey = DEFAULT_KEYS[cmdId]
   if (!defaultKey) return ''
-  return isMac ? `⌘${defaultKey.toUpperCase()}` : `Ctrl+${defaultKey.toUpperCase()}`
+  return formatShortcutGlyphs(`mod+${defaultKey}`)
 }
 
 const shortcutRows = computed(() =>
@@ -153,7 +142,7 @@ function resetShortcut(cmdId: string): void {
     const updated = [...appCommands.value]
     updated[idx] = {
       ...updated[idx],
-      shortcut: isMac ? `⌘${defaultKey.toUpperCase()}` : `Ctrl+${defaultKey.toUpperCase()}`,
+      shortcut: formatShortcutGlyphs(`mod+${defaultKey}`),
     }
     commandStore.registerApp(updated)
   }
