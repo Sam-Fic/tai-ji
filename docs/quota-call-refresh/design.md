@@ -6,12 +6,12 @@
 
 | 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |
 |---|---|---|---|---|---|
-| G1 | 高频调用的 provider 每 N 次调用触发一次额度查询更新（N 缺省 50，settings 可配） | 「如果某个 provider 被频繁调用，那么每 50 次调用provider，就进行一次额度查询更新，看看这个能否实现？」 | 机制：renderer monitor 计 assistant `message.message_end`，距上次刷新计数达到阈值即调 `fetchProviderQuota`；「触发还是可以经过的」= 复用 hover 既有链（pending 并发保护、10s 节流、unauthorized 续链表全部继承） | T1,T5 | .run/tree-plant/quota-call-refresh/requirements.md 第一节（来源原句）第 1 轮） |
-| G2 | workflow 与 subagent 里的调用也计数 | 「需要注意，workflow 和 subagent 里面的调用也算」 | 机制：`session.subagentEntriesAppended` 帧 additive `model` + monitor 第二入口 `recordEngineCall`；挂既有镜像通路，不新增帧类型 | T3 | .run/tree-plant/quota-call-refresh/requirements.md 第一节（来源原句）第 2 轮） |
-| G3 | 引擎调用归因到引擎自身生效模型，禁止归因到主 agent 当前模型 | 「默认 model 为什么不计？直接用当前主 agent 的 model 不行吗？」（用户问句）；裁决③ 裁定「禁止『归因到当前主 agent 模型』的方案（语义错：孙进程默认模型 ≠ 主 agent 当前模型，用户切模型后更错）」 | 机制：get_state 握手提取 + setModel 热切回读更新，数据源 = 孙进程自报生效模型；「归因到主 agent 模型」与「pi extension 转发 model」两案进方案对比表（后者按裁决③ 要求评估，不预设结论）。pi 路由 spawn 恒带 `--model`（三层解析：显式 > agent frontmatter > 主 agent 当时模型），「引擎缺省」是非 pi 引擎语义——get_state 提取的价值 = ① pi pattern 解析可能静默换同族条目（先例 session-model-control.ts readEffectiveModelId）② setModel 热切回读更新 stamp ③ 对宿主/引擎解析链的前向兼容防御 | T4,B2 | .run/tree-plant/quota-call-refresh/requirements.md 第三节裁决③（来源原句见该文件） |
-| G4 | 阈值在 settings 可配、实际读某个文件，且计数随配置值变化正确过渡 | 「阈值可以在 settings 进行配置，实际是读某个文件」；「计数随配置值变化正确过渡（如从 50 改到 20 时已计 30 次的行为要有定义）」 | 机制：独立 JSON `quota-call-refresh.json`（照 terminal.json 范式：reply/broadcast 同 payload + renderer store + lifecycle 订阅）+ UsagePage 输入框；过渡语义定义见下方「计数口径」节 | T5,T6,B5 | .run/tree-plant/quota-call-refresh/requirements.md 第三节裁决④（来源原句见该文件） |
-| G5 | 主监控 renderer 即可实现，不经底层 runtime 新增帧 | 「这个监控应该renderer 就可以实现，不用到底层 runtime 吧？」 | 简化实现+代价：主路径 renderer-only 成立；引擎路径按裁决① 接受三处 additive 小改（raw-mirror `m` + runtime mirror/tee 透传 + protocol additive 字段），runtime 仍零新增帧类型、零计数状态 | B4 | 来源原句 + .run/tree-plant/quota-call-refresh/requirements.md 第一节裁决① |
-| G6 | 改动与派发链解耦 | 「这条通路能不能让这些改动解耦」 | 机制：extension 派发/执行/记录零改动（禁改路径 `extensions/` 机器看护）；引擎执行逻辑零改动（raw-mirror 是纯 IO 通道加字段）；计数与阈值判定 100% renderer | B4 | .run/tree-plant/quota-call-refresh/requirements.md 第一节（来源原句）第 2 轮） |
+| G1 | 高频调用的 provider 每 N 次调用触发一次额度查询更新（N 缺省 50，settings 可配） | 「如果某个 provider 被频繁调用，那么每 50 次调用provider，就进行一次额度查询更新，看看这个能否实现？」 | 机制：renderer monitor 计 assistant `message.message_end`，距上次刷新计数达到阈值即调 `fetchProviderQuota`；「触发还是可以经过的」= 复用 hover 既有链（pending 并发保护、10s 节流、unauthorized 续链表全部继承） | T1,T5 | 需求记录（主持方运行目录，未入库）第一节（来源原句）第 1 轮） |
+| G2 | workflow 与 subagent 里的调用也计数 | 「需要注意，workflow 和 subagent 里面的调用也算」 | 机制：`session.subagentEntriesAppended` 帧 additive `model` + monitor 第二入口 `recordEngineCall`；挂既有镜像通路，不新增帧类型 | T3 | 需求记录（主持方运行目录，未入库）第一节（来源原句）第 2 轮） |
+| G3 | 引擎调用归因到引擎自身生效模型，禁止归因到主 agent 当前模型 | 「默认 model 为什么不计？直接用当前主 agent 的 model 不行吗？」（用户问句）；裁决③ 裁定「禁止『归因到当前主 agent 模型』的方案（语义错：孙进程默认模型 ≠ 主 agent 当前模型，用户切模型后更错）」 | 机制：get_state 握手提取 + setModel 热切回读更新，数据源 = 孙进程自报生效模型；「归因到主 agent 模型」与「pi extension 转发 model」两案进方案对比表（后者按裁决③ 要求评估，不预设结论）。pi 路由 spawn 恒带 `--model`（三层解析：显式 > agent frontmatter > 主 agent 当时模型），「引擎缺省」是非 pi 引擎语义——get_state 提取的价值 = ① pi pattern 解析可能静默换同族条目（先例 session-model-control.ts readEffectiveModelId）② setModel 热切回读更新 stamp ③ 对宿主/引擎解析链的前向兼容防御 | T4,B2 | 需求记录（主持方运行目录，未入库）第三节裁决③（来源原句见该文件） |
+| G4 | 阈值在 settings 可配、实际读某个文件，且计数随配置值变化正确过渡 | 「阈值可以在 settings 进行配置，实际是读某个文件」；「计数随配置值变化正确过渡（如从 50 改到 20 时已计 30 次的行为要有定义）」 | 机制：独立 JSON `quota-call-refresh.json`（照 terminal.json 范式：reply/broadcast 同 payload + renderer store + lifecycle 订阅）+ UsagePage 输入框；过渡语义定义见下方「计数口径」节 | T5,T6,B5 | 需求记录（主持方运行目录，未入库）第三节裁决④（来源原句见该文件） |
+| G5 | 主监控 renderer 即可实现，不经底层 runtime 新增帧 | 「这个监控应该renderer 就可以实现，不用到底层 runtime 吧？」 | 简化实现+代价：主路径 renderer-only 成立；引擎路径按裁决① 接受三处 additive 小改（raw-mirror `m` + runtime mirror/tee 透传 + protocol additive 字段），runtime 仍零新增帧类型、零计数状态 | B4 | 来源原句 + 需求记录（主持方运行目录，未入库）第一节裁决① |
+| G6 | 改动与派发链解耦 | 「这条通路能不能让这些改动解耦」 | 机制：extension 派发/执行/记录零改动（禁改路径 `extensions/` 机器看护）；引擎执行逻辑零改动（raw-mirror 是纯 IO 通道加字段）；计数与阈值判定 100% renderer | B4 | 需求记录（主持方运行目录，未入库）第一节（来源原句）第 2 轮） |
 
 ### 计数口径（契约定义）
 
@@ -19,7 +19,7 @@
 - **引擎路径**：tee 帧 `entries` 中 `type==='message' && message.role==='assistant'` 的条数，每条 = 一次 provider 调用。归属 = 帧 `model` 字段的 `/` 前段；`model` 缺席或形态非法（非字符串、无 `/` 段）→ 跳过该帧计数（少计方向安全，10 分钟定时兜底）。
 - **回放计数口径**：renderer 重载/重连后，ring 回放的历史帧计入全新计数器（计数器随重载清零；去重集合为模块级按会话分区，重载同样清零——跨重载不回放拦载，可能立即触发一次刷新，属可接受方向）——可能立即触发一次刷新，属可接受方向（刷新尽力而为，10 分钟定时兜底）；同一 JS 上下文内的重复投递由 messageId 去重集合拦截（单测覆盖，acceptance 不构造该路径——gap reconcile 不可从探针稳定构造）。
 - **累计与触发**：计数器按 provider 维度维护「距上次刷新以来的调用数」；`count += 本次条数`，`count >= threshold` 即触发一次 `fetchProviderQuota(pid)` 并把计数归零；单帧批量超出阈值的余量丢弃，不进下一周期（刷新是尽力而为，不做历史追补——面向未来的契约：当前 translator 每帧至多 1 条 assistant entry，tee handleLine 一行一事件、consumeEvent 每事件恰 1 条 message entry）。归零时机 = markPending 返回 true 时（触发被接受才消费计数）；pending 复用返回 false 时计数保留，在途查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）；节流窗（runtime 10s）内重复触发只刷新一次、计数已归零——继承 hover 链既有语义。
-- **messageId 边缘**：`event-interpreter.ts:812-817` 仅当 interpreter 持有 currentMessageId（message_start 已见）时 assistant 帧才带 messageId；缺席帧按「无可去重键」处理（同键 `${sid}:undefined` 碰撞至多漏去重一帧，方向安全）。
+- **messageId 边缘**：XXX 仅当 interpreter 持有 currentMessageId（message_start 已见）时 assistant 帧才带 messageId；缺席帧按「无可去重键」处理（同键 `${sid}:undefined` 碰撞至多漏去重一帧，方向安全）。
 - **阈值热变更过渡语义**（裁决④ 要求的定义）：新阈值对**下一次计数事件**生效，配置变更本身不发起 provider 请求。阈值 50→20 且已计 30：下一次计数事件到达即触发并归零（30 已满足 20）。阈值 20→100 且已计 30：继续累积至 100 触发。计数器纯内存，不跨重启。
 - **契约累计字段前后对比**：quota 端点命中次数（mock-http 计数）在 acceptance T1/T5 中取同一对象前后值（后 > 前），不只断言标记位。
 
@@ -27,7 +27,7 @@
 
 | 问 | 答 | 证据 |
 |---|---|---|
-| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有——`setQuotaCallRefresh` 整文件原子写覆盖用户既有阈值配置；阈值命中会发起真实 HTTP 查询（网络出口，只读远端额度端点） | `packages/runtime/src/services/terminal-config-helper.ts` setTerminalConfig atomicWrite；.run/tree-plant/quota-call-refresh/requirements.md 第三节裁决④（来源原句见该文件） |
+| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有——`setQuotaCallRefresh` 整文件原子写覆盖用户既有阈值配置；阈值命中会发起真实 HTTP 查询（网络出口，只读远端额度端点） | `packages/runtime/src/services/terminal-config-helper.ts` setTerminalConfig atomicWrite；需求记录（主持方运行目录，未入库）第三节裁决④（来源原句见该文件） |
 | ② 有没有并发或共享状态？ | 有——模块级计数 Map 多会话共享；`fetchProviderQuota` pending 复用；去重集合有界 FIFO；并发会话 / 并发帧（同一 provider 多会话同时计数，或连续帧跨越 fetch 在途期） | `useQuotaQuery.ts` markPending；`.run/tree-plant/quota-call-refresh/analysis-v2.md` §5 |
 | ③ 有没有不可信输入或外部进程输出？ | 有——raw mirror wire 帧 `m` 字段（孙进程 stdout 镜像）、get_state 应答 `data`（孙进程自报）、阈值配置文件（用户可手改，可损坏/越界） | `packages/pi-subagent-cli/src/raw-mirror.ts`；`control-responses.ts` extractPiStateSnapshot；terminal-config-helper corrupted 分支 |
 
