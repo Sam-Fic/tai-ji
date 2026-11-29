@@ -7,10 +7,15 @@
  * 配置预置 + 阈值直写，doctor 就绪后经 CDP + WS RPC 驱动，断言读 mock 端点计数 / 浮层
  * DOM / 磁盘 / runtime 日志四类对外可观察事实；退出码 0 = 通过，非 0 = 失败并打印期望 vs 实际。
  *
- * scenario（本棒交付 trunk 三个，其余由后续枝补——分发表在文件尾部 SCENARIOS）：
+ * scenario（分发表在文件尾部 SCENARIOS）：
  *   main-path                  T1：3 条消息过阈值 3 → 端点命中 0→1 + 浮层条目数据刷新
  *   main-path-disabled-provider T2：provider 不开 quota.enabled，5 条消息 → 零命中零 store 写
  *   replay-dedup               T7：阈值 10000/2 两阶段 + CDP 重载触发 ring 回放 → 增量 0 / ≤1
+ *   threshold-transition       T5：50→3 已计 2 条再发 1 条触发归零；3→100 已计 5 条再发 10 条不触发
+ *   threshold-persistence      T6：RPC 设 7 → 落盘内容 + UsagePage 输入框 + 重载后仍 7
+ *   threshold-file-edit        B5：外部手改 9 → 重载生效 9；写坏文件 → 回落 50 + corrupted
+ *   concurrent-dedup           B3：两会话同 provider 同时过阈值 + 连续帧跨越 fetch 在途期 → 端点 1 次
+ *   aggregation-skip           B1：装配 providers.json routes，会话走虚拟键 aggregation/<routeId> → 零命中
  *
  * 装配三步（skill 库不提供，探针自建；依据 = d2-cluster2 环境核实报告）：
  *   ① quota 计数端点不搭在 mock LLM server 上——createMockLlm 只服务 /chat/completions，
@@ -71,6 +76,14 @@ const fetcherIdFor = (providerId) => `verify-quota-counter-${providerId}`
 const QUOTA_PCT = 42
 /** mock 端点返回的重置剩余秒数（epochSecOrMs 模式，秒级戳 < 1e11）。 */
 const QUOTA_RESET_SEC = 3600
+/**
+ * 阈值缺省值（B5 损坏回落断言的期望值）。
+ *
+ * SSOT = packages/shared/src/quota-call-refresh.ts 的 QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+ * （shared 出口是 TS 源码，探针是裸 node ESM 无法 import，故本地镜像 + 注释指源；该值是
+ * 「文件缺失/损坏时的对外可观察行为」，探针断言它即守住契约）。
+ */
+const THRESHOLD_DEFAULT = 50
 
 // ── 超时常量 ────────────────────────────────────────────────────────────
 const READY_TIMEOUT_MS = 180_000
@@ -120,8 +133,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  *
  * 分路径计数 = 多 provider 归因断言面（T4 / B2）：三个 provider 各一条 fetcher，url 分别
  * 指向 /quota/<provider>，于是「刷新打到哪个 provider」无需读内部状态、由端点路径直读。
+ *
+ * @param delayMs 响应延迟（B3 用）：把 fetch 的在途窗口拉长到可驱动跨度，使「第二触发点
+ *   落在在途期」成为确定性事实而非竞态赌博。必须 < 8000ms（declarative-fetch 的
+ *   REQUEST_TIMEOUT_MS，超时即 network 失败态）。
  */
-function createQuotaCounter() {
+function createQuotaCounter({ delayMs = 0 } = {}) {
   const hits = []
   const server = http.createServer((req, res) => {
     const url = req.url ?? '/'
@@ -130,13 +147,21 @@ function createQuotaCounter() {
     })
     req.on('end', () => {
       hits.push({ at: Date.now(), url, method: req.method ?? 'GET' })
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(
-        JSON.stringify({
-          pct: QUOTA_PCT,
-          resetSec: Math.floor(Date.now() / 1000) + QUOTA_RESET_SEC,
-        }),
-      )
+      const respond = () => {
+        try {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              pct: QUOTA_PCT,
+              resetSec: Math.floor(Date.now() / 1000) + QUOTA_RESET_SEC,
+            }),
+          )
+        } catch {
+          /* 连接已断（超时/客户端放弃）：计数已记账，补写失败不影响断言 */
+        }
+      }
+      if (delayMs > 0) setTimeout(respond, delayMs)
+      else respond()
     })
     req.resume()
   })
@@ -207,15 +232,25 @@ function writeRemoteFetcherCache(dataDir, fetchers) {
  * quotaByProvider = { providerId: { enabled } }：fetcher id 由 {@link fetcherIdFor} 派生
  * （分路径计数，见 fetcherConfig）。不写 scopedModels——空白名单 = 不过滤（模板自带的
  * scopedModels 会把 mock provider 全部滤出 model.list）。
+ *
+ * routes（B1 用）：providers.json 顶层 routes 键 = 聚合路由配置域（契约 =
+ * packages/extension-protocol/src/aggregation.ts 的 AggregationRoutesFile：外层
+ * `{version:1, routes:[...]}`，与 providers 键平级）。pi-provider-aggregation 扩展是
+ * mandatory builtin（实例恒载），工厂期同步读该段并 registerVirtualModel，于是
+ * `aggregation/<routeId>` 成为可切模型。
+ *
+ * @param routes AggregationRoute[]（省略 = 不写 routes 键）
  */
-function writeProviderExtras(dataDir, quotaByProvider) {
+function writeProviderExtras(dataDir, quotaByProvider, routes) {
   const file = path.join(dataDir, 'agent', 'config', 'providers.json')
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const providers = {}
   for (const [providerId, quota] of Object.entries(quotaByProvider)) {
     providers[providerId] = { quota: { enabled: quota.enabled, fetcher: fetcherIdFor(providerId) } }
   }
-  fs.writeFileSync(file, `${JSON.stringify({ version: 1, providers }, null, 2)}\n`, 'utf-8')
+  const payload = { version: 1, providers }
+  if (routes) payload.routes = { version: 1, routes }
+  fs.writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`, 'utf-8')
   return file
 }
 
@@ -261,6 +296,28 @@ function writeExtraProviders(dataDir, baseUrl, extraProviders) {
   }
   fs.writeFileSync(file, `${JSON.stringify(models, null, 2)}\n`, 'utf-8')
   return file
+}
+
+/**
+ * B1 单成员聚合路由（契约字段全集见 aggregation.ts 的 AggregationRoute）。
+ *
+ * mode='simple' + type='none' = 求值不判任何条件、恒取第一个端点（member 引用真实目录内
+ * provider/模型），于是路由会话的 provider 往返仍由 mockllm/mock-1 承接，但会话的生效模型
+ * 是虚拟键 aggregation/<routeId>——monitor 的 isAggregationModelRef 显式跳过它。
+ * 若虚拟键被错归因到成员 provider，成员的 /quota 端点会命中（反向可判）。
+ */
+const AGGREGATION_ROUTE_ID = 'verify-quota-route'
+const AGGREGATION_REF = `aggregation/${AGGREGATION_ROUTE_ID}`
+function aggregationRoute() {
+  return {
+    id: AGGREGATION_ROUTE_ID,
+    name: 'Verify Quota Route',
+    modelId: AGGREGATION_ROUTE_ID,
+    enabled: true,
+    mode: 'simple',
+    members: [{ id: 'm1', providerId: PROVIDER_ID, modelId: MAIN_MODEL, type: 'none' }],
+    specials: [],
+  }
 }
 
 /** settings.json enabledModels 追加（pi 的模型 scope；缺省空表不过滤，但显式加上更贴近真实装机）。 */
@@ -386,10 +443,12 @@ function subscribeEvidence(logText, sessionId) {
  * @param actors provider A 的模型 id 清单（缺省 = ensureLlm 默认三演员）
  * @param extraProviders [{ id, models }] 二次装配的 provider（launch 前写 models.json）
  * @param tps mock 流式节流（B2 在途热切窗口用）
+ * @param routes 聚合路由定义（B1；写 providers.json 顶层 routes 键）
+ * @param counterDelayMs 计数端点响应延迟 ms（B3 拉长 fetch 在途窗口；须 < 8000）
  */
-async function assemble({ scenario, quotaByProvider, threshold, fetchersUpfront, steps, script, actors, extraProviders, tps }) {
+async function assemble({ scenario, quotaByProvider, threshold, fetchersUpfront, steps, script, actors, extraProviders, tps, routes, counterDelayMs }) {
   const { createInstance, printInstance } = await loadSkillLib()
-  const counter = createQuotaCounter()
+  const counter = createQuotaCounter({ delayMs: counterDelayMs ?? 0 })
   await counter.listen()
   // mock LLM 端口预占：extraProviders 的 baseUrl 要在 launch 前写进 models.json
   const mockPort = await reservePort()
@@ -415,7 +474,7 @@ async function assemble({ scenario, quotaByProvider, threshold, fetchersUpfront,
 
   fs.rmSync(dataDir, { recursive: true, force: true })
   printInstance({ repo: REPO, name: instance.name, dataDir })
-  const extrasFile = writeProviderExtras(dataDir, quotaByProvider)
+  const extrasFile = writeProviderExtras(dataDir, quotaByProvider, routes)
   const thresholdFile = writeThreshold(dataDir, threshold)
   const fetchers = Object.fromEntries(
     Object.keys(quotaByProvider).map((providerId) => [fetcherIdFor(providerId), fetcherConfig(counter, providerId)]),
@@ -425,6 +484,9 @@ async function assemble({ scenario, quotaByProvider, threshold, fetchersUpfront,
     ? writeExtraProviders(dataDir, `http://127.0.0.1:${mockPort}/v1`, extraProviders)
     : null
   if (modelsFile) addEnabledModels(dataDir, extraProviders.flatMap((p) => p.models.map((id) => `${p.id}/${id}`)))
+  // 虚拟键同样进 enabledModels：路由条目与物理模型同在 pi 的 model scope 内，切虚拟键才不会被
+  // scope 过滤挡在可选集外（B1）。
+  if (routes) addEnabledModels(dataDir, routes.map((r) => `aggregation/${r.id}`))
 
   await instance.launch()
   // 端口一致性核对：预占端口被抢时 ensureLlm 会 listen 失败（launch 抛错），此处兜校验
@@ -459,9 +521,20 @@ async function loadSkillLib() {
 }
 
 // ── 驱动原语 ────────────────────────────────────────────────────────────
-/** 建主会话（mockllm/mock-1 为会话模型 = provider 段 mockllm）。 */
-async function createSession(proto, label) {
-  const created = await proto.call('session.create', { cwd: REPO, label }, { timeoutMs: 120_000 })
+/**
+ * 建主会话（mockllm/mock-1 为会话模型 = provider 段 mockllm）。
+ *
+ * @param modelOverride B1 用：session.create 的 modelOverride（协议字段，transport 层透传至
+ *   sessionService.create → pi spawn 的 --model）。聚合虚拟键须在 create 时给定——create 后
+ *   再 model.switch 亦可，但 create 时给定让「会话生效模型 = 虚拟键」从第一帧起成立，
+ *   不存在「切换前几帧归因到物理 provider」的窗口。
+ */
+async function createSession(proto, label, { modelOverride } = {}) {
+  const created = await proto.call(
+    'session.create',
+    { cwd: REPO, label, ...(modelOverride ? { modelOverride } : {}) },
+    { timeoutMs: 120_000 },
+  )
   const sessionId = created.session?.id
   assertThat('session.create 回执带 id', typeof sessionId === 'string' && sessionId.length > 0, 'session.id 非空', JSON.stringify(created.session ?? null).slice(0, 200))
   diag(`session=${sessionId} model=${created.session?.modelId}`)
@@ -500,6 +573,111 @@ async function waitForSessionRow(ui, label) {
   const expanded = await ui.attr('testid=default-project-anchor', 'aria-expanded')
   if (expanded !== 'true') await ui.click('testid=default-project-anchor')
   await ui.expectVisible(`css=.session-item[aria-label="${label}"]`, { timeoutMs: DOM_TIMEOUT_MS })
+}
+
+// ── 阈值配置 RPC + 设置页驱动原语（T5 / T6 / B5）────────────────────────
+
+/**
+ * config.setQuotaCallRefresh（协议客户端直连 runtime，命令通道）。
+ *
+ * 为什么必须走 RPC 而非直写文件：monitor 每次计数事件现读的是 **settings store** 的阈值
+ * （store 由 config.quotaCallRefresh 广播同步），文件只在 renderer 连接建立时经
+ * sendInitialState 读一次。直写文件对已运行的 renderer 零效果（设计「生效方式」节：
+ * 外部手改不热生效，重连/重载后才拉新值）——T5 的热变更过渡语义因此只能由 RPC 驱动，
+ * 而 B5 的文件通道语义只能由「写文件 + 重载」驱动。两条通道各归其位，不混用。
+ */
+async function setQuotaRefreshThreshold(proto, threshold) {
+  const reply = await proto.call('config.setQuotaCallRefresh', { config: { threshold } }, { timeoutMs: 60_000 })
+  assertThat(
+    `config.setQuotaCallRefresh(${threshold}) 回执`,
+    reply?.config?.threshold === threshold && reply?.corrupted === false,
+    `config.threshold=${threshold} 且 corrupted=false`,
+    `reply=${JSON.stringify(reply ?? null).slice(0, 200)}`,
+  )
+  return reply
+}
+
+/** config.getQuotaCallRefresh：读盘回读（损坏时回落缺省 + corrupted:true）。 */
+async function readQuotaRefreshThreshold(proto) {
+  const reply = await proto.call('config.getQuotaCallRefresh', {}, { timeoutMs: 60_000 })
+  return { threshold: reply?.config?.threshold, corrupted: reply?.corrupted === true, raw: reply }
+}
+
+/**
+ * 磁盘 quota-call-refresh.json 原文 + 解析值（T6 落盘内容断言 / B5 外部改写入口）。
+ *
+ * exists 只表达「文件在不在」——解析失败是独立维度（B5 的坏文件必须在盘上且不可解析，
+ * 若把 parse 失败并进 exists=false，「不覆盖用户文件」的断言会自相矛盾地恒假）。
+ */
+function readThresholdFile(dataDir) {
+  const file = path.join(dataDir, 'quota-call-refresh.json')
+  try {
+    const body = fs.readFileSync(file, 'utf-8')
+    let parsed = null
+    let parseError = null
+    try {
+      parsed = JSON.parse(body)
+    } catch (e) {
+      parseError = e instanceof Error ? e.message : String(e)
+    }
+    return { file, exists: true, body, parsed, parseError }
+  } catch {
+    return { file, exists: false, body: '', parsed: null, parseError: 'read-failed' }
+  }
+}
+
+/**
+ * 等 renderer 完成对目标 session 的 WS 订阅（runtime 日志 bus-observe subscribe 行数增长）。
+ *
+ * 为什么必须是显式门而非想当然：主路径计数（recordProviderCall）的挂点在 core ROUTE_TABLE
+ * 的 message.message_end 条目，经 routeInbound 这个**唯一入站漏斗**触发——它只要求
+ * 「renderer 的 WS 订阅了该 session」（session.subscribe），不要求面板打开。但 live state
+ * 的 modelId（归属判据）来自订阅回放的 session.state_changed，未订阅 = 显式未知 =
+ * 静默跳过计数（少计方向安全）。订阅未建立时发消息会得到「零计数」的假阴性，故先等证据。
+ */
+async function waitForRendererSubscribed(dataDir, sessionId, baseline, timeoutMs = REBOOT_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs
+  let latest = subscribeEvidence(readRuntimeLog(dataDir), sessionId).length
+  while (latest <= baseline && Date.now() < deadline) {
+    await sleep(POLL_INTERVAL_MS)
+    latest = subscribeEvidence(readRuntimeLog(dataDir), sessionId).length
+  }
+  diag(`renderer subscribe evidence for ${sessionId}: ${latest} (baseline ${baseline})`)
+  return latest
+}
+
+/** 打开设置页指定分区（sidebar-settings 入口 + settings-nav-<key> 导航；testid 见 SettingsModal）。 */
+async function openSettingsSection(ui, section) {
+  await ui.click('testid=sidebar-settings')
+  await ui.click(`testid=settings-nav-${section}`)
+}
+
+/**
+ * 轮询等数字输入框的 value 达到期望（renderer store 的广播同步是异步的，禁单次读数）。
+ *
+ * 走裸 page（ui 封装无 inputValue 出口；replay-dedup 的 instance.page() 同款先例）。
+ * 输入框 = UsagePage 的 setting-quota-refresh-threshold（v-model.number 绑 store 字段）。
+ */
+async function waitForInputValue(page, testid, expected, timeoutMs = DOM_TIMEOUT_MS) {
+  const loc = page.locator(`[data-testid="${testid}"]`)
+  const deadline = Date.now() + timeoutMs
+  let actual = '<none>'
+  for (;;) {
+    try {
+      actual = await loc.first().inputValue({ timeout: 2_000 })
+    } catch {
+      actual = '<none>'
+    }
+    if (actual === String(expected)) return actual
+    if (Date.now() >= deadline) return actual
+    await sleep(POLL_INTERVAL_MS)
+  }
+}
+
+/** 打开 UsagePage 并等阈值输入框挂载（用量数据 rows 非空时该卡才渲染，见 UsagePage 模板分支）。 */
+async function openUsageThresholdInput(ui) {
+  await openSettingsSection(ui, 'usage')
+  await ui.expectVisible('testid=setting-quota-refresh-threshold', { timeoutMs: DOM_TIMEOUT_MS })
 }
 
 // ── 引擎路径驱动原语（T3 / T4 / B2）─────────────────────────────────────
@@ -571,6 +749,29 @@ async function waitForSubagentTerminal(proto, sessionId, slug) {
   return { record, records: lastList }
 }
 
+/**
+ * 探针订阅面上的 assistant message_end 帧统计（B3 的诊断面）。
+ *
+ * 为什么需要它：主路径计数的去重键 = `${sessionId}:${messageId}`，而 messageId 由 runtime
+ * 的 event-interpreter 从 message_start 派生（interpreter 未持有 currentMessageId 时帧不带
+ * 该字段 → 同键 `${sid}:undefined` 碰撞 → 多帧被去重成 1 次计数）。探针与 renderer 订阅同一个
+ * session，故探针收到的帧集合 = renderer 的计数输入——「帧到没到 / 带不带 messageId」由此
+ * 可直读，排障不必猜。
+ */
+function assistantEndFrameStats(proto, sessionId) {
+  const frames = proto.events.filter(
+    (e) =>
+      e.type === 'message.message_end' &&
+      e.payload?.sessionId === sessionId &&
+      e.payload?.entry?.message?.role === 'assistant',
+  )
+  return {
+    total: frames.length,
+    withMessageId: frames.filter((f) => typeof f.payload?.messageId === 'string' && f.payload.messageId.length > 0).length,
+    ids: frames.map((f) => f.payload?.messageId ?? '<none>'),
+  }
+}
+
 /** 等指定 provider 的 quota 端点命中数达到目标（条件轮询：触发链是异步的，禁单次读数）。 */
 async function waitForQuotaHits(counter, providerId, expected, timeoutMs = QUOTA_SETTLE_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs
@@ -580,6 +781,27 @@ async function waitForQuotaHits(counter, providerId, expected, timeoutMs = QUOTA
     latest = counter.countFor(providerId)
   }
   return latest
+}
+
+/**
+ * 等端点计数进入稳定态（连续多轮读数不变即返回当前值）。
+ *
+ * 用途 = 「不该再触发」类断言的读点判据：末批消息的 sendTurn 只保证该轮 message.complete
+ * 已到（帧已入站），计数 effect 与触发链在同一漏斗里随后执行——直接读会撞读点竞态。稳定
+ * 判据是条件等待（连续 7 轮 ≈2.1s 不变），不是固定 sleep；上限兜底防真触发时无限等。
+ */
+async function waitForCountStable(counter, { stableRounds = 7, timeoutMs = 30_000 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  let last = -1
+  let stable = 0
+  for (;;) {
+    const now = counter.count()
+    stable = now === last ? stable + 1 : 0
+    last = now
+    if (stable >= stableRounds) return now
+    if (Date.now() >= deadline) return now
+    await sleep(POLL_INTERVAL_MS)
+  }
 }
 
 /** mock 服务端已受理的孙进程请求数（B2 在途热切的驱动时点判据：事实而非时间推测）。 */
@@ -835,6 +1057,654 @@ async function runReplayDedup() {
     if (ctx) await teardown(ctx, proto)
   }
 }
+// ── scenario：threshold-transition（T5）───────────────────────────────
+/**
+ * T5 阈值热变更过渡语义（裁决④）：新阈值对**下一次计数事件**生效，配置变更本身不发起
+ * provider 请求。两阶段（acceptance 原文逐条对位）：
+ *
+ *   ① 50→3 且已计 2 条：再发 1 条即触发并归零（2 已满足 3）
+ *   ② 3→100 且已计 5 条：再发 10 条仍不触发（5+10=15 < 100）
+ *
+ * 阈值变更走 config.setQuotaCallRefresh RPC（命令通道）：monitor 现读的是 settings store，
+ * store 由该 RPC 的广播同步——这是热变更唯一生效路径（直写文件对已运行 renderer 无效，
+ * 见 setQuotaRefreshThreshold 注释）。
+ *
+ * 装配取 T1 同款时序：会话先开进 UI（live state 归属判据就位 + 浮层挂载首查），此刻
+ * fetcher 未注册（fetchersUpfront:false）→ 首查走出口①静默返回缓存、**不发 HTTP**；
+ * fetcher 注入后才发消息，于是端点命中只能来自调用计数触发，before=0 可归因。
+ *
+ * 「已计 N 条」的推进全部用同一 provider（mockllm）的同一计数器：计数器按 provider 维度
+ * 维护、跨会话共享，主会话轮次 = 消息条数（mock 剧本纯文本收尾，无工具轮 = 每轮恰一条
+ * assistant message_end = 计数口径的一次调用）。
+ */
+async function runThresholdTransition() {
+  const THRESHOLD_DOWN = 3
+  const THRESHOLD_UP = 100
+  const PRE_COUNT = 2 // 阈值 50（缺省）时先计的条数
+  const REZERO_COUNT = 2 // 触发后同阈值下再发的条数（证明计数已归零）
+  const MID_COUNT = 5 // 改 100 后、末批之前已计的条数
+  const TAIL_COUNT = 10 // 末批条数（5 + 10 = 15 < 100 → 不触发）
+  const label = 'qcr-threshold-transition'
+  const messages = Array.from(
+    { length: PRE_COUNT + 1 + REZERO_COUNT + MID_COUNT + TAIL_COUNT },
+    (_, i) => `threshold turn ${i + 1}`,
+  )
+  let ctx = null
+  let proto = null
+  let ui = null
+  try {
+    ctx = await assemble({
+      scenario: 'threshold-transition',
+      quotaByProvider: { [PROVIDER_ID]: { enabled: true } },
+      threshold: THRESHOLD_DEFAULT,
+      fetchersUpfront: false,
+      steps: messages,
+    })
+    const { instance, counter, dataDir } = ctx
+    proto = await instance.protocol()
+    ui = await instance.ui()
+    const sessionId = await createSession(proto, label)
+    await waitForSessionRow(ui, label)
+    const subBaseline = subscribeEvidence(readRuntimeLog(dataDir), sessionId).length
+    await waitForRendererSubscribed(dataDir, sessionId, subBaseline)
+
+    // 浮层挂载首查（fetcher 未注册 → 出口①静默，零 HTTP）
+    await openSessionInUi(ui, label)
+    await ui.expectVisible('testid=plan-quota-querying', { timeoutMs: DOM_TIMEOUT_MS })
+    assertThat(
+      '浮层条目首查未打端点（fetcher 未注册 → 出口①静默）',
+      counter.count() === 0,
+      'quota_fetches=0',
+      `quota_fetches=${counter.count()}`,
+    )
+
+    // fetcher 注入（mtime 变化 → runtime 读侧重载）
+    writeRemoteFetcherCache(dataDir, { [fetcherIdFor(PROVIDER_ID)]: fetcherConfig(counter, PROVIDER_ID) })
+    diag('fetcher injected into remote-config cache')
+
+    // ── ① 50→3：已计 2 条，再发 1 条触发并归零 ──
+    for (let i = 0; i < PRE_COUNT; i += 1) {
+      await sendTurn(proto, sessionId, messages[i], i + 1)
+    }
+    const countedBeforeDown = counter.count()
+    contract('threshold_before_down', THRESHOLD_DEFAULT)
+    contract('calls_counted_before_down', PRE_COUNT)
+    assertThat(
+      '阈值 50 时已计 2 条未触发（2 < 50）',
+      countedBeforeDown === 0,
+      'quota_fetches=0',
+      `quota_fetches=${countedBeforeDown} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    await setQuotaRefreshThreshold(proto, THRESHOLD_DOWN)
+    contract('threshold_after_down', THRESHOLD_DOWN)
+    // 配置变更本身不发起 provider 请求（design 计数口径）：RPC 前后端点零新增
+    assertThat(
+      '阈值热变更本身不发起 provider 请求',
+      counter.count() === 0,
+      'quota_fetches=0',
+      `quota_fetches=${counter.count()} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    await sendTurn(proto, sessionId, messages[PRE_COUNT], PRE_COUNT + 1)
+    const afterDown = await waitForQuotaHits(counter, PROVIDER_ID, 1)
+    contract('transition_down_triggered', afterDown === 1 ? 1 : 0)
+    contract('quota_fetches_after_down', afterDown)
+    assertThat(
+      '50→3 且已计 2 条：再发 1 条触发恰好一次（0→1）并归零',
+      afterDown === 1,
+      'quota_fetches_after_down=1',
+      `quota_fetches_after_down=${afterDown} hits=${JSON.stringify(counter.hits)}`,
+    )
+    // 归零的可观察证据：触发后同阈值下再发 2 条不触发（计数已从 0 起算）
+    let cursor = PRE_COUNT + 1
+    for (let i = 0; i < REZERO_COUNT; i += 1) {
+      await sendTurn(proto, sessionId, messages[cursor], cursor + 1)
+      cursor += 1
+    }
+    const afterRezero = counter.count()
+    contract('count_reset_after_trigger', afterRezero === 1 ? 1 : 0)
+    assertThat(
+      '触发后计数归零（同阈值 3 下再发 2 条不触发）',
+      afterRezero === 1,
+      'quota_fetches 仍为 1',
+      `quota_fetches=${afterRezero} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    // ── ② 3→100：已计 5 条，再发 10 条不触发 ──
+    await setQuotaRefreshThreshold(proto, THRESHOLD_UP)
+    contract('threshold_after_up', THRESHOLD_UP)
+    for (let i = 0; i < MID_COUNT; i += 1) {
+      await sendTurn(proto, sessionId, messages[cursor], cursor + 1)
+      cursor += 1
+    }
+    contract('calls_counted_before_tail', MID_COUNT)
+    for (let i = 0; i < TAIL_COUNT; i += 1) {
+      await sendTurn(proto, sessionId, messages[cursor], cursor + 1)
+      cursor += 1
+    }
+    // 末批后计数链已全部落定（sendTurn 等 message.complete = 该轮帧已入站），此处再取一个
+    // 稳定读数防「帧已到但 effect 未跑完」的读点竞态（条件稳定判据，禁固定 sleep）。
+    const afterUp = await waitForCountStable(counter)
+    contract('transition_up_suppressed', afterUp === 1 ? 1 : 0)
+    contract('quota_fetches_after_up', afterUp)
+    contract('total_calls_after_up', PRE_COUNT + 1 + REZERO_COUNT + MID_COUNT + TAIL_COUNT)
+    assertThat(
+      '3→100 且已计 5 条：再发 10 条不触发（5+10=15 < 100，端点仍 1 次）',
+      afterUp === 1,
+      'quota_fetches 仍为 1（末批 15 次调用零新增端点命中）',
+      `quota_fetches=${afterUp} hits=${JSON.stringify(counter.hits)}`,
+    )
+    out('RESULT threshold-transition PASS')
+  } finally {
+    if (ctx) await teardown(ctx, proto)
+  }
+}
+
+// ── scenario：threshold-persistence（T6）─────────────────────────────
+/**
+ * T6 阈值配置持久化 + 跨会话生效 + 设置页 UI。三断面（acceptance 原文逐条对位）：
+ *
+ *   ① quota-call-refresh.json 落盘内容 = {"threshold":7}（磁盘）
+ *   ② UsagePage 输入框显示 7（CDP DOM）
+ *   ③ renderer 重载后生效值仍 7（重载后输入框 + RPC 回读双证据）
+ *
+ * ③ 的双证据分工：输入框 = renderer 侧真相（重载 → WS 重连 → sendInitialState 推
+ * config.quotaCallRefresh → store → v-model）；RPC 回读 = runtime 侧真相（读盘）。两侧同为 7
+ * 才证明「持久化 → 重连生效」这条链完整，任一侧单独成立都可能是另一侧的假象。
+ *
+ * 为什么先发 2 条消息：UsagePage 的阈值卡挂在 `data && data.rows.length > 0` 分支内
+ * （空态渲染在它之前），而 rows 来自 runtime 扫描 session JSONL 的 assistant usage——
+ * 探针会话发过消息才有 rows，输入框才挂载。2 条 < 7 不触发，端点保持零命中。
+ */
+async function runThresholdPersistence() {
+  const THRESHOLD = 7
+  const label = 'qcr-threshold-persistence'
+  let ctx = null
+  let proto = null
+  let ui = null
+  try {
+    ctx = await assemble({
+      scenario: 'threshold-persistence',
+      quotaByProvider: { [PROVIDER_ID]: { enabled: true } },
+      threshold: THRESHOLD_DEFAULT,
+      fetchersUpfront: true,
+      steps: ['persistence turn 1', 'persistence turn 2'],
+    })
+    const { instance, dataDir } = ctx
+    proto = await instance.protocol()
+    const page = await instance.page()
+    ui = await instance.ui()
+    const sessionId = await createSession(proto, label)
+    await waitForSessionRow(ui, label)
+    const subBaseline = subscribeEvidence(readRuntimeLog(dataDir), sessionId).length
+    await waitForRendererSubscribed(dataDir, sessionId, subBaseline)
+    for (const [index, text] of ['persistence turn 1', 'persistence turn 2'].entries()) {
+      await sendTurn(proto, sessionId, text, index + 1)
+    }
+
+    // ① RPC 设 7 → 落盘内容
+    await setQuotaRefreshThreshold(proto, THRESHOLD)
+    const file = readThresholdFile(dataDir)
+    contract('config_file_written', path.basename(file.file))
+    contract('config_file_body', JSON.stringify(file.parsed))
+    assertThat(
+      'quota-call-refresh.json 落盘内容 = {"threshold":7}',
+      file.exists === true && file.parsed?.threshold === THRESHOLD,
+      `文件存在且 parsed.threshold=${THRESHOLD}`,
+      `exists=${file.exists} body=${JSON.stringify(file.body.slice(0, 120))}`,
+    )
+
+    // ② UsagePage 输入框显示 7
+    await openUsageThresholdInput(ui)
+    const shown = await waitForInputValue(page, 'setting-quota-refresh-threshold', THRESHOLD)
+    contract('settings_input_value', shown)
+    assertThat(
+      'UsagePage 输入框显示 7（CDP DOM）',
+      shown === String(THRESHOLD),
+      `input value=${THRESHOLD}`,
+      `input value=${shown}`,
+    )
+
+    // ③ renderer 重载后生效值仍 7（输入框 + RPC 回读）
+    await reloadRenderer(page, label)
+    await openUsageThresholdInput(ui)
+    const afterReload = await waitForInputValue(page, 'setting-quota-refresh-threshold', THRESHOLD)
+    const readback = await readQuotaRefreshThreshold(proto)
+    contract('effective_after_reload', afterReload)
+    contract('effective_after_reload_rpc', readback.threshold)
+    contract('corrupted_after_reload', readback.corrupted ? 1 : 0)
+    assertThat(
+      'renderer 重载后生效值仍 7（输入框 + RPC 回读一致）',
+      afterReload === String(THRESHOLD) && readback.threshold === THRESHOLD && readback.corrupted === false,
+      `输入框=${THRESHOLD} 且 RPC 回读 threshold=${THRESHOLD} 且 corrupted=false`,
+      `输入框=${afterReload} RPC=${JSON.stringify(readback.raw ?? null).slice(0, 200)}`,
+    )
+    out('RESULT threshold-persistence PASS')
+  } finally {
+    if (ctx) await teardown(ctx, proto)
+  }
+}
+
+// ── scenario：threshold-file-edit（B5）─────────────────────────────────
+/**
+ * B5 阈值文件外部改写 + 损坏回落。两阶段（acceptance 原文逐条对位）：
+ *
+ *   ① 外部手改 quota-call-refresh.json 为 9 → renderer 重载（重连）→ 生效值 9
+ *   ② 再写坏文件（非法 JSON）→ 重载 → 回落缺省 50 且 corrupted 标记经 RPC 可见
+ *
+ * 与 T6 的分工：T6 走命令通道（RPC 写 + 广播热生效），B5 走文件通道（外部进程手改 +
+ * 「无 watcher、不热生效」→ 重载后才拉新值）。两条通道的生效时机差异正是设计登记的
+ * 「简化实现 + 代价」，本 scenario 守住它。
+ *
+ * 每阶段双证据（输入框 = renderer 侧重载后拉到的值；RPC 回读 = runtime 读盘值）：
+ * 损坏回落时 RPC 的 corrupted:true 是 acceptance 点名的可观察事实。
+ */
+async function runThresholdFileEdit() {
+  const HAND_EDITED = 9
+  const label = 'qcr-threshold-file-edit'
+  let ctx = null
+  let proto = null
+  let ui = null
+  try {
+    ctx = await assemble({
+      scenario: 'threshold-file-edit',
+      quotaByProvider: { [PROVIDER_ID]: { enabled: true } },
+      threshold: THRESHOLD_DEFAULT,
+      fetchersUpfront: true,
+      steps: ['file-edit turn 1', 'file-edit turn 2'],
+    })
+    const { instance, dataDir } = ctx
+    proto = await instance.protocol()
+    const page = await instance.page()
+    ui = await instance.ui()
+    const sessionId = await createSession(proto, label)
+    await waitForSessionRow(ui, label)
+    const subBaseline = subscribeEvidence(readRuntimeLog(dataDir), sessionId).length
+    await waitForRendererSubscribed(dataDir, sessionId, subBaseline)
+    for (const [index, text] of ['file-edit turn 1', 'file-edit turn 2'].entries()) {
+      await sendTurn(proto, sessionId, text, index + 1)
+    }
+
+    // ── ① 外部手改 9 → 重载后生效 ──
+    writeThreshold(dataDir, HAND_EDITED)
+    diag(`hand-edited threshold file to ${HAND_EDITED}`)
+    await reloadRenderer(page, label)
+    await openUsageThresholdInput(ui)
+    const afterReconnect = await waitForInputValue(page, 'setting-quota-refresh-threshold', HAND_EDITED)
+    const readback9 = await readQuotaRefreshThreshold(proto)
+    contract('effective_after_reconnect', afterReconnect)
+    contract('effective_after_reconnect_rpc', readback9.threshold)
+    assertThat(
+      '外部手改 9 → renderer 重载（重连）后生效值 9',
+      afterReconnect === String(HAND_EDITED) && readback9.threshold === HAND_EDITED && readback9.corrupted === false,
+      `输入框=${HAND_EDITED} 且 RPC 回读 threshold=${HAND_EDITED} 且 corrupted=false`,
+      `输入框=${afterReconnect} RPC=${JSON.stringify(readback9.raw ?? null).slice(0, 200)}`,
+    )
+
+    // ── ② 写坏文件 → 重载后回落缺省 50 + corrupted ──
+    const corruptFile = path.join(dataDir, 'quota-call-refresh.json')
+    fs.writeFileSync(corruptFile, '{ "threshold": 9, // 注释不是合法 JSON\n', 'utf-8')
+    diag('corrupted threshold file written')
+    await reloadRenderer(page, label)
+    await openUsageThresholdInput(ui)
+    const afterCorrupt = await waitForInputValue(page, 'setting-quota-refresh-threshold', THRESHOLD_DEFAULT)
+    const readbackCorrupt = await readQuotaRefreshThreshold(proto)
+    contract('corrupted_fallback', readbackCorrupt.threshold)
+    contract('corrupted_flag', readbackCorrupt.corrupted ? 1 : 0)
+    contract('corrupted_fallback_input', afterCorrupt)
+    assertThat(
+      '坏文件 → 回落缺省 50 且 corrupted:true 经 RPC 可见（不覆盖用户文件）',
+      readbackCorrupt.threshold === THRESHOLD_DEFAULT && readbackCorrupt.corrupted === true,
+      `RPC threshold=${THRESHOLD_DEFAULT} 且 corrupted=true`,
+      `RPC=${JSON.stringify(readbackCorrupt.raw ?? null).slice(0, 200)}`,
+    )
+    assertThat(
+      'renderer 侧重载后输入框同为缺省 50',
+      afterCorrupt === String(THRESHOLD_DEFAULT),
+      `input value=${THRESHOLD_DEFAULT}`,
+      `input value=${afterCorrupt}`,
+    )
+    // 不覆盖用户文件：坏文件仍在盘上（下次 set 即修复，读侧不主动改写）
+    const stillThere = readThresholdFile(dataDir)
+    contract('corrupt_file_preserved', stillThere.exists === true && stillThere.parsed === null ? 1 : 0)
+    assertThat(
+      '读侧不覆盖用户坏文件（原样保留，修复走 set 通道）',
+      stillThere.exists === true && stillThere.parsed === null,
+      '坏文件仍在盘上且不可解析',
+      `exists=${stillThere.exists} parseError=${stillThere.parseError ?? '<none>'} body=${JSON.stringify(stillThere.body.slice(0, 80))}`,
+    )
+    out('RESULT threshold-file-edit PASS')
+  } finally {
+    if (ctx) await teardown(ctx, proto)
+  }
+}
+
+// ── scenario：concurrent-dedup（B3）──────────────────────────────────
+/**
+ * B3 并发不重查：两个 mock 会话对同一 provider 同时过阈值 + 连续帧跨越 fetch 在途期，
+ * 断言每 provider quota 端点恰好 1 次（10s 节流 + pending 复用）。
+ *
+ * 机制对位（design「计数口径」+「开关与状态转移」两节）：
+ *   - 计数器按 provider 维度维护、跨会话共享 → 两会话的消息交替推同一个计数；
+ *   - markPending 是触发门：在途期第二触发点返回 false → **计数保留不清零**；
+ *   - 在途查询落定后，下一个计数事件重新触发 → 此时 runtime 10s 节流（lastFetchTime 在
+ *     finishFetch 完成时刻写）直接返回缓存、不发 HTTP。
+ *
+ * 在途窗口的确定性构造：计数端点加 6s 响应延迟（< declarative-fetch 的 8s 请求超时），
+ * 使「会话 B 的阈值跨越落在会话 A 的 fetch 在途期内」成为排程事实而非竞态赌博。时序：
+ *   A 发 3 条 → 触发（fetch 在途，6s 后落定）→ B 发 3 条 → markPending false（计数保留）
+ *   → 等 A 落定 → B 再发 1 条 → 重新触发但命中 10s 节流 → 端点仍 1 次。
+ *
+ * 为什么补 phase ②（B 的正向对照）：本 scenario 的主断言是「端点恰好 1 次」，若会话 B 的
+ * 帧根本没被计数（未订阅 / live state 未知 → monitor 静默跳过，少计方向安全），主断言
+ * 仍会绿——那是假通过。phase ② 在节流窗过期后让 B 单独再过一次阈值：只有 B 的帧真的
+ * 被计数过，才会产生第二次端点命中。据此把「B 确实在计数面内」变成可证事实。
+ *
+ * 装配：两会话都开进 UI（openSessionInUi）——主路径计数的挂点在 routeInbound（唯一入站
+ * 漏斗），只要求 renderer 的 WS 订阅；但归属判据 live state 的 modelId 来自订阅回放的
+ * session.state_changed，打开会话是让它到位的确定路径（T1 同款）。fetcher 后注入，
+ * 故浮层挂载首查零 HTTP，before=0 可归因。
+ */
+async function runConcurrentDedup() {
+  const THRESHOLD = 3
+  const COUNTER_DELAY_MS = 6_000 // fetch 在途窗口（须 < 8000ms 请求超时）
+  const THROTTLE_MS = 10_000 // runtime QuotaService.fetch 的最小间隔（quota-service.ts THROTTLE_MS）
+  const THROTTLE_MARGIN_MS = 1_500 // 节流窗判定的安全余量
+  const labelA = 'qcr-concurrent-a'
+  const labelB = 'qcr-concurrent-b'
+  const turnsA = ['concurrent-a turn 1', 'concurrent-a turn 2', 'concurrent-a turn 3']
+  const turnsB = ['concurrent-b turn 1', 'concurrent-b turn 2', 'concurrent-b turn 3', 'concurrent-b turn 4']
+  const PHYSICAL_TAIL = ['concurrent-b turn 5', 'concurrent-b turn 6', 'concurrent-b turn 7']
+  let ctx = null
+  let proto = null
+  let ui = null
+  try {
+    ctx = await assemble({
+      scenario: 'concurrent-dedup',
+      quotaByProvider: { [PROVIDER_ID]: { enabled: true } },
+      threshold: THRESHOLD,
+      fetchersUpfront: false,
+      counterDelayMs: COUNTER_DELAY_MS,
+      steps: [...turnsA, ...turnsB, ...PHYSICAL_TAIL],
+    })
+    const { instance, counter, dataDir } = ctx
+    proto = await instance.protocol()
+    ui = await instance.ui()
+    const sessionA = await createSession(proto, labelA)
+    const sessionB = await createSession(proto, labelB)
+    await waitForSessionRow(ui, labelA)
+    const subBaselineA = subscribeEvidence(readRuntimeLog(dataDir), sessionA).length
+    await waitForRendererSubscribed(dataDir, sessionA, subBaselineA)
+    await waitForSessionRow(ui, labelB)
+    const subBaselineB = subscribeEvidence(readRuntimeLog(dataDir), sessionB).length
+    await waitForRendererSubscribed(dataDir, sessionB, subBaselineB)
+
+    // 两会话都开进 UI：A 的 live state 先就位，切到 B 时 A 的已缓存条目不清（只有删除会话才
+    // removeLiveState），且 WS 订阅随连接常驻（切会话不退订）——A 的帧继续进计数面。
+    await openSessionInUi(ui, labelA)
+    await ui.expectVisible('testid=plan-quota-querying', { timeoutMs: DOM_TIMEOUT_MS })
+    await openSessionInUi(ui, labelB)
+    assertThat(
+      '两会话浮层挂载首查均未打端点（fetcher 未注册 → 出口①静默）',
+      counter.count() === 0,
+      'quota_fetches=0',
+      `quota_fetches=${counter.count()} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    writeRemoteFetcherCache(dataDir, { [fetcherIdFor(PROVIDER_ID)]: fetcherConfig(counter, PROVIDER_ID) })
+    diag('fetcher injected into remote-config cache')
+
+    // ── phase ①：A 过阈值触发（fetch 在途 6s），B 紧接着过阈值被 pending 挡下 ──
+    const before = counter.count()
+    contract('quota_fetches_before', before)
+    assertThat('触发前端点零命中', before === 0, 'quota_fetches_before=0', `quota_fetches_before=${before}`)
+
+    for (const [index, text] of turnsA.entries()) {
+      await sendTurn(proto, sessionA, text, index + 1)
+      diag(`A turn ${index + 1} done, quota_fetches=${counter.count()}`)
+    }
+    // A 的第 3 条已过阈值 → fetch 已发起。**必须条件轮询**：monitor 的触发链是异步的
+    // （帧 → routeInbound → effect → RPC → runtime → fetcher → HTTP），sendTurn 只保证该轮
+    // message.complete 已到，直接读计数器会撞读点竞态（实测：帧与 messageId 都在、计数已过
+    // 阈值，但读数时 HTTP 尚未发出）。端点请求到达即记账，故计数达标 = 已发起；响应延迟
+    // 6s 未返回 = 仍在途。
+    const inflight = await waitForQuotaHits(counter, PROVIDER_ID, 1)
+    const aFrames = assistantEndFrameStats(proto, sessionA)
+    contract('quota_fetches_inflight', inflight)
+    contract('session_a_end_frames', aFrames.total)
+    contract('session_a_end_frames_with_message_id', aFrames.withMessageId)
+    diag(`session A assistant end frames: ${JSON.stringify(aFrames)}`)
+    assertThat(
+      'A 过阈值 3 触发一次查询（端点已记账、响应在途）',
+      inflight === 1,
+      'quota_fetches_inflight=1',
+      `quota_fetches_inflight=${inflight} frames=${JSON.stringify(aFrames)} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    for (const [index, text] of turnsB.slice(0, 3).entries()) {
+      await sendTurn(proto, sessionB, text, index + 1)
+      diag(`B turn ${index + 1} done, quota_fetches=${counter.count()}`)
+    }
+    const bFrames = assistantEndFrameStats(proto, sessionB)
+    contract('session_b_end_frames', bFrames.total)
+    contract('session_b_end_frames_with_message_id', bFrames.withMessageId)
+    diag(`session B assistant end frames: ${JSON.stringify(bFrames)}`)
+    // 「无新增」同样取条件稳定读数：B 的触发若发生，其 HTTP 记账也是异步的——直接读会
+    // 把「还没发出去」误判成「被挡下了」。
+    const duringInflight = await waitForCountStable(counter)
+    contract('quota_fetches_during_inflight', duringInflight)
+    assertThat(
+      'B 在 A 的 fetch 在途期过阈值：pending 复用挡下第二次触发（端点不新增）',
+      duringInflight === 1,
+      'quota_fetches_during_inflight=1',
+      `quota_fetches_during_inflight=${duringInflight} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    // A 的 fetch 落定（条件轮询：端点计数先于响应记账，落定判据见 waitForQuotaLanding）
+    const landedAt = await waitForQuotaLanding(counter, PROVIDER_ID, 1, COUNTER_DELAY_MS)
+    contract('quota_fetch_landed', 1)
+
+    // B 的下一条消息：计数保留值（3）已过阈值 → 重新触发 → 命中 10s 节流返回缓存
+    await sendTurn(proto, sessionB, turnsB[3], 4)
+    const windowTotal = await waitForCountStable(counter)
+    contract('quota_fetches_per_provider', windowTotal)
+    assertThat(
+      '并发窗口内每 provider 端点恰好 1 次（pending 复用 + 10s 节流）',
+      windowTotal === 1,
+      'quota_fetches_per_provider=1',
+      `quota_fetches_per_provider=${windowTotal} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    // ── phase ②：节流窗过期后 B 单独再过阈值（B 在计数面内的正向对照）──
+    await waitForThrottleWindow(landedAt, THROTTLE_MS + THROTTLE_MARGIN_MS)
+    for (const [index, text] of PHYSICAL_TAIL.entries()) {
+      await sendTurn(proto, sessionB, text, 5 + index)
+    }
+    const bFramesAfter = assistantEndFrameStats(proto, sessionB)
+    contract('session_b_end_frames_total', bFramesAfter.total)
+    contract('session_b_end_frames_with_message_id', bFramesAfter.withMessageId)
+    diag(`session B assistant end frames (after window): ${JSON.stringify(bFramesAfter)}`)
+    const afterWindow = await waitForQuotaHits(counter, PROVIDER_ID, 2)
+    contract('session_b_recount_triggered', afterWindow === 2 ? 1 : 0)
+    contract('quota_fetches_total_after_window', afterWindow)
+    assertThat(
+      '正向对照：节流窗过期后 B 的后续调用再次触发（证明 B 的帧自始在计数面内）',
+      afterWindow === 2,
+      'quota_fetches_total_after_window=2',
+      `quota_fetches_total_after_window=${afterWindow} hits=${JSON.stringify(counter.hits)}`,
+    )
+    out('RESULT concurrent-dedup PASS')
+  } finally {
+    if (ctx) await teardown(ctx, proto)
+  }
+}
+
+/**
+ * 等「计数达标且响应已落定」，返回**响应落定时刻**（= 请求记账时刻 + 端点延迟）。
+ *
+ * 为什么返回落定时刻而非记账时刻：runtime 的 10s 节流锚点 lastFetchTime 写在
+ * finishFetch（响应落定）处，不在请求发起处。B3 phase ② 要等节流窗过期，起点必须取落定
+ * 时刻——取记账时刻会少等一个端点延迟量，phase ② 的触发被节流吞掉（实测形态：正向对照
+ * 恒不触发，被误读成「会话 B 不在计数面内」）。
+ *
+ * 落定判据 = 计数稳定 + 已跨过该 scenario 的端点延迟量级（条件判据，非固定 sleep）。
+ *
+ * @param counterDelayMs 该 scenario 装配的端点响应延迟（与 assemble 的 counterDelayMs 同值）
+ */
+async function waitForQuotaLanding(counter, providerId, expected, counterDelayMs, timeoutMs = QUOTA_SETTLE_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs
+  let stable = 0
+  let lastAt = 0
+  for (;;) {
+    if (counter.countFor(providerId) >= expected) {
+      const at = counter.hitsFor(providerId).at(-1)?.at ?? 0
+      stable = at === lastAt ? stable + 1 : 0
+      lastAt = at
+      if (stable >= 3 && Date.now() - at > counterDelayMs) return at + counterDelayMs
+    }
+    if (Date.now() >= deadline) return (counter.hitsFor(providerId).at(-1)?.at ?? Date.now()) + counterDelayMs
+    await sleep(POLL_INTERVAL_MS)
+  }
+}
+
+/**
+ * 等 runtime 10s 节流窗过期（以 fetch **落定**时刻为起点；等待一个已登记的窗，非判死机制）。
+ *
+ * @param landedAt 响应落定时刻（waitForQuotaLanding 的返回值）
+ */
+async function waitForThrottleWindow(landedAt, waitMs) {
+  const deadline = landedAt + waitMs
+  while (Date.now() < deadline) {
+    await sleep(POLL_INTERVAL_MS)
+  }
+}
+
+// ── scenario：aggregation-skip（B1）────────────────────────────────────
+/**
+ * B1 聚合路由虚拟键跳过：实例装配 providers.json 顶层 routes（聚合路由），会话走虚拟键
+ * aggregation/<routeId>，发超过阈值条数；断言该 provider 的 /quota 端点零命中。
+ *
+ * 反向可判性：虚拟键若被错归因到成员 provider（mockllm，已开 quota.enabled），成员的
+ * 端点会命中——零命中因此同时证明「跳过」与「未错归因」两件事。
+ *
+ * 装配要点（契约以源码为准）：
+ *   - routes 段 schema = packages/extension-protocol/src/aggregation.ts 的
+ *     AggregationRoutesFile（外层 `{version:1, routes:[...]}`，与 providers 键平级写在
+ *     同一个 agent/config/providers.json）；pi-provider-aggregation 是 mandatory builtin
+ *     （实例恒载），工厂期同步读该段并 registerVirtualModel；
+ *   - 会话模型在 create 时经 modelOverride 给定虚拟键（协议字段，transport 透传至
+ *     sessionService.create）——create 时给定让「生效模型 = 虚拟键」从第一帧起成立，
+ *     不存在切换前几帧归因到物理 provider 的窗口；
+ *   - monitor 侧判据 = isAggregationModelRef(modelId)（shared aggregation.ts 单点）：
+ *     v1 不展开路由成员，member 的调用由各自的帧单独计数。
+ *
+ * 降级登记（fact-check 未核实风险节的退路）：若路由装配后会话切虚拟键不可驱（create
+ * 回执的 session.modelId 不是虚拟键），则不虚构零命中——改断言装配自检失败并明示
+ * 「虚拟键不可驱，B1 退交 monitor 单测（isAggregationModelRef 跳过）覆盖」。
+ */
+async function runAggregationSkip() {
+  const THRESHOLD = 3
+  const MESSAGES = ['aggregation turn 1', 'aggregation turn 2', 'aggregation turn 3', 'aggregation turn 4', 'aggregation turn 5']
+  const PHYSICAL_MESSAGES = ['aggregation physical 1', 'aggregation physical 2', 'aggregation physical 3']
+  const label = 'qcr-aggregation-skip'
+  let ctx = null
+  let proto = null
+  let ui = null
+  try {
+    ctx = await assemble({
+      scenario: 'aggregation-skip',
+      quotaByProvider: { [PROVIDER_ID]: { enabled: true } },
+      threshold: THRESHOLD,
+      fetchersUpfront: true,
+      steps: [...MESSAGES, ...PHYSICAL_MESSAGES],
+      routes: [aggregationRoute()],
+    })
+    const { instance, counter, dataDir } = ctx
+    proto = await instance.protocol()
+    ui = await instance.ui()
+    const sessionId = await createSession(proto, label, { modelOverride: AGGREGATION_REF })
+    await waitForSessionRow(ui, label)
+    const subBaseline = subscribeEvidence(readRuntimeLog(dataDir), sessionId).length
+    await waitForRendererSubscribed(dataDir, sessionId, subBaseline)
+
+    // 装配自检：会话生效模型确为虚拟键（不可驱则明示降级，不虚构零命中）
+    const state = await proto.call('session.getState', { sessionId }, { timeoutMs: 60_000 })
+    contract('effective_model', state?.modelId ?? '<none>')
+    assertThat(
+      '会话生效模型 = 聚合虚拟键 aggregation/<routeId>',
+      state?.modelId === AGGREGATION_REF,
+      `session.getState.modelId=${AGGREGATION_REF}`,
+      `modelId=${state?.modelId ?? '<none>'}（虚拟键不可驱 → B1 退交 monitor 单测覆盖，不虚构命中）`,
+    )
+
+    // 会话不进 UI：避免浮层挂载首查把成员 provider 的端点打出来（fetcher 已注册），
+    // 零命中才可单独归因于「计数面跳过虚拟键」。WS 订阅 + live state 已由上面的门保证。
+    const before = counter.countFor(PROVIDER_ID)
+    contract('aggregation_quota_fetches_before', before)
+    assertThat(
+      '触发前成员 provider 端点零命中',
+      before === 0,
+      'aggregation_quota_fetches_before=0',
+      `before=${before} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    for (const [index, text] of MESSAGES.entries()) {
+      await sendTurn(proto, sessionId, text, index + 1)
+      diag(`turn ${index + 1} done, quota_fetches=${counter.count()}`)
+    }
+    // 计数链落定窗口（sendTurn 已等 message.complete，稳定读数防 effect 未跑完的读点竞态）
+    const memberHits = await waitForCountStable(counter)
+    const allHits = counter.count()
+    const mainRequests = (instance.mockLlm?.requests ?? []).filter((r) => r.status === 200).length
+    contract('aggregation_quota_fetches', memberHits)
+    contract('mock_requests', mainRequests)
+    contract('threshold', THRESHOLD)
+    assertThat(
+      'mock 服务端确实受理了超过阈值条数的请求（路由可驱 + 轮次真实发生）',
+      mainRequests >= MESSAGES.length,
+      `mock_requests >= ${MESSAGES.length}`,
+      `mock_requests=${mainRequests}`,
+    )
+    assertThat(
+      '虚拟 provider 无 quota 端点命中（5 > 阈值 3 仍零命中：虚拟键被显式跳过，未错归因到成员）',
+      memberHits === 0 && allHits === 0,
+      'aggregation_quota_fetches=0',
+      `aggregation_quota_fetches=${memberHits} all_hits=${allHits} hits=${JSON.stringify(counter.hits)}`,
+    )
+
+    // ── phase ②：同会话切物理键 = 正向对照（证明零命中源于虚拟键跳过，而非计数面失效）──
+    // 若 renderer 未对该会话建订阅 / live state 未知，monitor 会静默跳过计数（少计方向安全）
+    // ——那会让 phase ① 的「零命中」变成假通过。同实例同 provider 切回物理键再过阈值：
+    // 只有计数面真的在工作，才会产生端点命中。
+    const switched = await proto.call(
+      'model.switch',
+      { sessionId, provider: PROVIDER_ID, modelId: MAIN_MODEL },
+      { replyType: 'model.switched', timeoutMs: 120_000 },
+    )
+    contract('physical_switch_model', `${switched?.provider}/${switched?.modelId}`)
+    // 等 state_changed 落到位（live state 的归属判据随之更新；帧序保证：广播先于后续消息帧）
+    await proto.waitFor(
+      (e) => e.type === 'session.state_changed' && e.payload?.sessionId === sessionId && e.payload?.modelId === MODEL_REF,
+      { timeoutMs: 60_000 },
+    )
+    for (const [index, text] of PHYSICAL_MESSAGES.entries()) {
+      await sendTurn(proto, sessionId, text, MESSAGES.length + index + 1)
+    }
+    const physicalHits = await waitForQuotaHits(counter, PROVIDER_ID, 1)
+    contract('physical_key_quota_fetches', physicalHits)
+    assertThat(
+      '正向对照：同实例切物理键后过阈值触发恰好一次（计数面工作正常，零命中可归因于虚拟键跳过）',
+      physicalHits === 1,
+      'physical_key_quota_fetches=1',
+      `physical_key_quota_fetches=${physicalHits} hits=${JSON.stringify(counter.hits)}`,
+    )
+    out('RESULT aggregation-skip PASS')
+  } finally {
+    if (ctx) await teardown(ctx, proto)
+  }
+}
+
 // ── scenario：engine-path（T3）──────────────────────────────────────────
 /**
  * T3 引擎路径触发：孙进程多轮 assistant 过阈值 → 端点命中 0→1。
@@ -1297,6 +2167,11 @@ const SCENARIOS = {
   'engine-path': runEnginePath,
   'engine-attribution': runEngineAttribution,
   'engine-hot-switch-attribution': runEngineHotSwitchAttribution,
+  'threshold-transition': runThresholdTransition,
+  'threshold-persistence': runThresholdPersistence,
+  'threshold-file-edit': runThresholdFileEdit,
+  'concurrent-dedup': runConcurrentDedup,
+  'aggregation-skip': runAggregationSkip,
 }
 
 async function main() {
