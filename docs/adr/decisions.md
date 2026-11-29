@@ -1419,3 +1419,11 @@ x64 dmg 自 v0.13.1 起双架构发布（build.yml mac 矩阵交叉构建 + mani
 ### ADR-0199 perf 线历史粒度损失接受与 tree-plant 测试基建口径（2026-11-24 事故处置决策）
 
 原主仓 `.git` 被外部进程删除（非本仓任何流程所为，恢复手段已穷尽：废纸篓/本地快照/全盘对象搜索/远端核对均零命中），perf 批1/批2 的 8 个本地 commit 细粒度历史不可复原，代码内容零丢失。现行决策两条：① 接受现状，唯一备份锚点 = 远端保护分支 `perf-batch-rescue-20261124`（单 commit `3dc7ae791`，承载批1/批2 全部交付），该分支不得清理；不重建细粒度历史。② tree-plant 测试基建口径——`.tree-plant.json`（入库文件）每例 `--testTimeout=30000` 与 tree-plant gate `CASE_TIMEOUT_MS=900s`：治共享机 CPU 争抢下默认 5s 每例超时与 3 包 suite 总时长 300s 的误杀，属测试基建调整、非被测代码缺陷，不得以「恢复默认值」名义回退。事故叙事不回填不新建（本条为该事件决策的现行登记处，原叙事档案已移出库归档）。
+
+### ADR-0200 对话流投影 = 单一有序日志折叠：快照 + 水位 + 记录门控取代合并启发式（2026-11-29 用户裁决，chat-log 方案 A）
+
+**决策**：对话流投影的唯一来源 =「runtime 会话日志切出的快照（session.history reply 增 epoch / watermark / anchorEntryId / inflight / prepend）+ 本地 seq 大于快照水位 W 的记录帧折叠」，任何「基线 × live 分区合并」路径结构性删除——`mergeBaselineWithLive`（身份集 / user 文本多重集 / 尾部保护段）、`restoreRespawnNotices` 拣回重插、`windowedBaselineSplitIdx` 切分（其锚语义由快照 `anchorEntryId` 锚点拼接承载）整体退役。消费方折叠器两条入口：`applySnapshot`（五规则：① epoch 缺省或 0 = 文件直读快照整体替换不推进 W；② epoch 翻转整体替换；③ 水位回退拒绝；④ `anchorEntryId` 分区命中 → 锚前缀保留、锚后整体替换，未命中整体替换；⑤ 替换后按序重放本地 seq > W 的保留记录）与 `applyRecord`（顺序门控：seq ≤ W / ≤ appliedSeq no-op；seq > appliedSeq+1 进 per-session 待缺缓冲，无定时器——缺段补齐依序应用、快照替换释放；tool 记录 / file_changes / bind 豁免门控按 key 幂等 upsert）。`hydrate` / `reconcileHistory` 保留函数名作为 `applySnapshot` 薄壳（renderer / mobile / btw 调用方零 churn）。事故（`01a22231`，签名 `2×4133+338=8604`）的根因即双表示无共享身份与水位只能靠启发式拼接——本裁决后「正文整段重放 / 轮头 token 翻倍」类症状由构造性消除（快照与帧同源，永不合并）。
+
+**不采用**：`textFinalized` 作 live-only 判据（对抗审查三反证，用户否决）；双日志补身份（B 族，两条日志一致性窗口结构性存在）；独立 journal 落盘（pi 会话文件是唯一持久化，taiji 不写）。合并语义的删除而非换判据由 C-state-21 锁定；`textFinalized` 降级为展示派生字段。过渡期保留规则（log-runtime 枝落地后删除）：`applySnapshot` 整体替换时保留 `liveOnly === true` 的 system 消息——它们将改为 runtime `notice` 记录，记录化前替换会抹掉崩溃恢复横幅等 taiji 自产提示行。
+
+**依据**：design.md 契约要点 2～6 与「开关与状态转移」表；fact-check L01～L03（bus seq 分配 / subscribe reply / message_end 帧 entry 形态）；事故复现 fixture `packages/core/src/domain/chat/__tests__/fixtures/chat-log/midturn-7plus7.json`（8604 → 4471）与快照五规则 / 记录门控 / 折叠等价单测（`chat-log-snapshot.test.ts` / `chat-log-record-gate.test.ts` / `chat-log-fold-equivalence.test.ts`）。协议字段登记见 `docs/chat-log/api.md`（`session.history` / `session.subscribe` reply 扩展、record 帧字段、`message.block_end` / `message.epoch` / `message.notice` / `message.turn_complete` / `message.delta_batch` / `client.ack`）。

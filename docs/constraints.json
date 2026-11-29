@@ -3504,6 +3504,29 @@
           "hook": "check-session-hidden-surface.mjs"
         }
       ]
+    },
+    {
+      "id": "C-state-21",
+      "summary": "对话流投影只能由「快照 + 记录折叠」得到，禁止合并启发式（chat-log 方案 A，docs/chat-log/design.md 契约要点 3/4）：mergeBaselineWithLive / user 文本多重集（userMessageText / consumeBaselineUserText）/ 尾部保护段（protectedSeg）/ restoreRespawnNotices 整体退役；hydrate / reconcileHistory 退化为 applySnapshot（快照五规则：epoch 缺省或 0 整体替换不推进 W / epoch 翻转整体替换 / 水位回退拒绝 / 锚点拼接 / 替换后重放本地 seq>W 记录），记录应用唯一入口 applyRecord（顺序门控 + 待缺缓冲；tool 记录 / file_changes / bind 顺序门控豁免按 key 幂等 upsert）；textFinalized 不参与任何身份或合并判定（仅展示派生字段）",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/core/src/coordination/**",
+        "packages/core/src/domain/session/**",
+        "packages/core/src/transport/**"
+      ],
+      "authority": [
+        "chat-log/design.md",
+        "adr/decisions.md"
+      ],
+      "dimensions": [
+        "state-isolation"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
     }
   ]
 }
