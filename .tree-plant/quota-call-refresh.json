@@ -15,5 +15,6 @@
   "caseConcurrency": 1,
   "evidenceRoots": {
     "repo": "."
-  }
+  },
+  "testTimeoutMs": 900000
 }
