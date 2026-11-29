@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createFd3RawMirrorWriter, createRawMirrorSeqRegistry, createRawMirrorWriter, createSharedFd3Sink, isRawMirrorActive, RAW_MIRROR_ENV_VAR, RAW_MIRROR_MAX_QUEUE_BYTES, type RawMirrorFrame, type RawMirrorSink, type RawMirrorWriter } from '../raw-mirror.ts'
+import { createFd3RawMirrorWriter, createRawMirrorModelRegistry, createRawMirrorSeqRegistry, createRawMirrorWriter, createSharedFd3Sink, getRecordModel, isRawMirrorActive, setRecordModel, RAW_MIRROR_ENV_VAR, RAW_MIRROR_MAX_QUEUE_BYTES, type RawMirrorFrame, type RawMirrorSink, type RawMirrorWriter } from '../raw-mirror.ts'
 import { createSessionIdentityTracker, wireChildStdoutPump, type RunEndState, type StdoutPumpDeps, createPromptRunCounters, type PromptRunCounters, type SessionIdentityTracker } from '../spawn-run-pump.ts'
 import { type SpawnRunCallbacks, killAllActiveChildren, getActiveChild, runSpawnOnce, type SpawnRunParams, type SpawnRunResult } from '../spawn-runner.ts'
 import { createPromptAckTracker, type PromptAckResult } from '../prompt-ack.ts'
@@ -126,6 +126,89 @@ describe("raw-mirror", () => {
       const writer = createRawMirrorWriter({ recordId: "rec-crlf", sink });
       writer.tap(Buffer.from("a\r\nb\n", "utf8"));
       expect(decodeFrames(frames)).toEqual(["a\r", "b"]);
+    });
+  });
+
+  // ── [quota-call-refresh §G2/G3] 生效模型 stamp → 帧 `m` ──
+
+  describe("raw mirror 生效模型 stamp（per-record 注册表 + 帧 m）", () => {
+    it("getModel 注入 → 每帧带当前 stamp 值 m（v/recordId/seq/b64 原契约不变）", () => {
+      const { sink, frames } = collectingSink();
+      const writer = createRawMirrorWriter({
+        recordId: "rec-model",
+        sink,
+        getModel: () => "mockllm/mock-sub-a",
+      });
+      writer.tap(Buffer.from("line-1\nline-2\n", "utf8"));
+
+      expect(frames).toHaveLength(2);
+      expect(frames.every((f) => f.m === "mockllm/mock-sub-a")).toBe(true);
+      expect(frames.map((f) => f.seq)).toEqual([0, 1]);
+      expect(decodeFrames(frames)).toEqual(["line-1", "line-2"]);
+    });
+
+    it("stamp 变更 → 下一帧起带新值（setModel 热切即时生效，不等下一 run）", () => {
+      const { sink, frames } = collectingSink();
+      let current: string | undefined = "prov-a/m1";
+      const writer = createRawMirrorWriter({ recordId: "rec-swap", sink, getModel: () => current });
+      writer.tap(Buffer.from("before\n", "utf8"));
+      current = "prov-b/m2";
+      writer.tap(Buffer.from("after\n", "utf8"));
+
+      expect(frames.map((f) => f.m)).toEqual(["prov-a/m1", "prov-b/m2"]);
+    });
+
+    it("stamp 缺席（thunk 返回 undefined / 未注入）→ 帧不带 m 字段（旧形态帧）", () => {
+      const { sink, frames } = collectingSink();
+      const absent = createRawMirrorWriter({ recordId: "rec-no-model", sink, getModel: () => undefined });
+      absent.tap(Buffer.from("x\n", "utf8"));
+      const noThunk = createRawMirrorWriter({ recordId: "rec-no-thunk", sink });
+      noThunk.tap(Buffer.from("y\n", "utf8"));
+
+      expect(frames).toHaveLength(2);
+      expect(frames.every((f) => !("m" in f))).toBe(true);
+    });
+
+    it("per-record stamp 注册表：同 recordId 恒同一实例 + 跨 writer 接续（run 边界不重置）", () => {
+      const registry = createRawMirrorModelRegistry();
+      const { sink, frames } = collectingSink();
+      const read = () => registry.stampFor("rec-reuse-model").ref;
+
+      const run1 = createRawMirrorWriter({ recordId: "rec-reuse-model", sink, getModel: read });
+      run1.tap(Buffer.from("a\n", "utf8")); // stamp 未播种 → 无 m
+      registry.stampFor("rec-reuse-model").ref = "prov-a/m1";
+      run1.tap(Buffer.from("b\n", "utf8"));
+      run1.dispose();
+
+      // 第二轮 run：writer 重建，同一 recordId 的 stamp 接续
+      const run2 = createRawMirrorWriter({ recordId: "rec-reuse-model", sink, getModel: read });
+      run2.tap(Buffer.from("c\n", "utf8"));
+      run2.dispose();
+
+      expect(frames.map((f) => f.m)).toEqual([undefined, "prov-a/m1", "prov-a/m1"]);
+    });
+
+    it("进程级 setRecordModel/getRecordModel：按 recordId 分区互不串写，未播种 = undefined", () => {
+      setRecordModel("rec-global-a", "prov-a/m1");
+      setRecordModel("rec-global-b", "prov-b/m2");
+
+      expect(getRecordModel("rec-global-a")).toBe("prov-a/m1");
+      expect(getRecordModel("rec-global-b")).toBe("prov-b/m2");
+      expect(getRecordModel("rec-never-seeded")).toBeUndefined();
+
+      // 覆写 = 热切语义（后来者生效）
+      setRecordModel("rec-global-a", "prov-c/m3");
+      expect(getRecordModel("rec-global-a")).toBe("prov-c/m3");
+    });
+
+    it("生产工厂 stamp thunk 接线：帧 m ≡ 进程级 stamp 当前值", () => {
+      const recordId = "rec-factory-model";
+      setRecordModel(recordId, "prov-a/m1");
+      const { sink, frames } = collectingSink();
+      const wired = createRawMirrorWriter({ recordId, sink, getModel: () => getRecordModel(recordId) });
+      wired.tap(Buffer.from("line\n", "utf8"));
+      wired.dispose();
+      expect(frames[0]?.m).toBe("prov-a/m1");
     });
   });
 

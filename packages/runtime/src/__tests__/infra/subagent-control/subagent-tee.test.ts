@@ -53,7 +53,7 @@ describe('subagent-tee', () => {
   function entryFrames(published: Array<{ sid: string; msg: ServerMessage }>) {
     return published
       .filter((p) => p.msg.type === 'session.subagentEntriesAppended')
-      .map((p) => p.msg.payload as { sessionId: string; subagentId: string; entries: Array<{ type: string; [k: string]: unknown }> })
+      .map((p) => p.msg.payload as { sessionId: string; subagentId: string; model?: string; entries: Array<{ type: string; [k: string]: unknown }> })
   }
 
   /** stream_delta 帧 payload（R 路径现只产清除形态：lines undefined + additive msgSeq）。 */
@@ -84,6 +84,49 @@ describe('subagent-tee', () => {
       expect(frames[0].entries[0].type).toBe('message')
       // publish 的第一参数（bus 路由 key）是主 session id
       expect(published.find((p) => p.msg.type === 'session.subagentEntriesAppended')?.sid).toBe('main-1')
+    })
+
+    it('[quota-call-refresh §G2] getModel thunk → entry 帧 payload 带 model；thunk 缺席 → 帧不带该字段', () => {
+      const published: Array<{ sid: string; msg: ServerMessage }> = []
+      const publish = vi.fn((sid: string, msg: ServerMessage) => {
+        published.push({ sid, msg })
+      })
+      let current: string | undefined = 'mockllm/mock-sub-a'
+      const tee = new SubagentTee({ mainSessionId: 'main-1', recordId: 'rec-1', publish, getModel: () => current })
+      feedLines(tee, [
+        { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], timestamp: 1 } },
+      ])
+      const frames = entryFrames(published)
+      expect(frames).toHaveLength(1)
+      expect(frames[0].model).toBe('mockllm/mock-sub-a')
+
+      // 热切后下一帧带新值
+      current = 'prov-c/model-c'
+      feedLines(tee, [
+        { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ho' }], timestamp: 2 } },
+      ])
+      expect(entryFrames(published)[1].model).toBe('prov-c/model-c')
+
+      // stamp 缺席 → 帧不带 model 字段（旧形态帧）
+      current = undefined
+      feedLines(tee, [
+        { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'yo' }], timestamp: 3 } },
+      ])
+      expect('model' in entryFrames(published)[2]).toBe(false)
+    })
+
+    it('[quota-call-refresh §G2] 未注入 getModel（既有构造形态）→ entry 帧形状零变化', () => {
+      const { tee, published } = createTee()
+      feedLines(tee, [
+        { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], timestamp: 1 } },
+      ])
+      const frames = entryFrames(published)
+      expect(frames).toHaveLength(1)
+      expect(frames[0]).toEqual({
+        sessionId: 'main-1',
+        subagentId: 'rec-1',
+        entries: frames[0].entries,
+      })
     })
 
     it('tool_execution_start/end → toolCall overlay + toolResult entry，contentIndex/messageId 锚点补齐', () => {

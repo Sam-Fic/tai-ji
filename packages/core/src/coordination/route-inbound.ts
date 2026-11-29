@@ -131,6 +131,12 @@ export interface InboundEffects {
     sessionId: string,
     subagentId: string,
     entries: Array<PiEntry | PiToolCallEntryForm>,
+    /**
+     * [quota-call-refresh §G2] 孙进程自报生效模型 canonical 词形 "provider/id"（additive
+     * 可选；payload.model 缺席 = 旧形态帧，undefined）。归属来源 = 引擎侧 per-record stamp
+     * （get_state 握手播种 + setModel 回读更新），**不**是主 agent 当前模型（裁决③）。
+     */
+    model?: string,
   ): void
   /**
    * [quota-call-refresh] assistant message_end 帧兜底消费（message.message_end）。
@@ -333,8 +339,10 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
       return typeof p.subagentId === 'string' && p.subagentId !== '' && Array.isArray(p.entries)
     },
     sessionEffect(sid, payload, effects) {
-      const p = payload as { subagentId: string; entries: Array<PiEntry | PiToolCallEntryForm> }
-      effects.onSubagentEntries?.(sid, p.subagentId, p.entries)
+      const p = payload as { subagentId: string; entries: Array<PiEntry | PiToolCallEntryForm>; model?: string }
+      // [quota-call-refresh §G2] 第 4 参 model 透传（additive）：payload 形状锚
+      // ServerMessageMap——runtime 改帧形状此处编译红。缺席 = undefined（旧形态帧）。
+      effects.onSubagentEntries?.(sid, p.subagentId, p.entries, p.model)
     },
   },
   'message.message_end': {

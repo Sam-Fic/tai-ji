@@ -3062,10 +3062,16 @@ export interface ServerMessageMapBase {
   // message/自定义 entry（PiEntry，前端喂 applyEntry）与 toolCall overlay 形态
   // （PiToolCallEntryForm，前端挂 running toolCall，同 message.tool_call_start 载体）。
   // 帧间可能交错 stream_delta（中间态），reducer 按 entry 幂等去重（entry 帧是终态权威）。
+  // [quota-call-refresh §G2] `model`（additive 可选）：孙进程自报的生效模型 canonical
+  // 词形 "provider/id"，由引擎侧 per-record stamp 经 raw-mirror 帧 `m` → runtime mirror →
+  // tee 透传。缺席 = 旧形态帧（stamp 未播种 / 非 pi 引擎），消费方按「无自归因数据」跳过
+  // 计数（少计方向安全，10 分钟定时兜底）。归属语义 = 孙进程自身生效模型而非主 agent 当前
+  // 模型（裁决③：用户切主 agent 模型后孙进程在跑模型不变）。
   'session.subagentEntriesAppended': {
     sessionId: string
     subagentId: string
     entries: Array<import('./pi-entry').PiEntry | import('./pi-entry').PiToolCallEntryForm>
+    model?: string
   }
   // session.subagentStreamDegraded（DC-8，subagent-control-delivery-residue）：raw mirror
   // seq 空洞 → runtime 停止 live 发布时的一次性广播信号（非 last-value 快照，幂等消费）。

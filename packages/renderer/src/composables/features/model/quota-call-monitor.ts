@@ -1,11 +1,17 @@
 /**
- * quota-call-monitor —— 调用计数驱动的额度刷新判定（quota-call-refresh §G1 主路径）。
+ * quota-call-monitor —— 调用计数驱动的额度刷新判定（quota-call-refresh §G1/G2）。
  *
  * 背景：额度浮层原有四条刷新触发（挂载首查 / 配置变更清缓存 / 10 分钟定时 / hover），
  * 高频调用时两次刷新之间最多隔 10 分钟。本模块把「每 N 次 provider 调用刷一次」的
- * 计数与阈值判定落在 renderer：信号源 = assistant `message.message_end`（一条 = 一次
- * provider 往返，含 aborted/error 轮——它们确实打了 provider），归属 = 帧到达时会话
- * live state 的 modelId（assistant entry 不自带 model，无自归因数据源）。
+ * 计数与阈值判定落在 renderer。两个入口共用同一计数器 Map、同一 quota.enabled 过滤、
+ * 同一阈值读取与同一触发链（`fetchProviderQuota`）：
+ *
+ * - 主入口 {@link recordProviderCall}：信号源 = 主会话 assistant `message.message_end`
+ *   （一条 = 一次 provider 往返，含 aborted/error 轮），归属 = 帧到达时会话 live state
+ *   的 modelId（assistant entry 不自带 model，无自归因数据源）；
+ * - 引擎入口 {@link recordEngineCall}：信号源 = subagent/workflow 的
+ *   `session.subagentEntriesAppended` 帧 entries 中 assistant message 条数，归属 = 帧
+ *   `model`（孙进程自报生效模型，裁决③：禁归因到主 agent 当前模型）。
  *
  * 计数口径（design.md「计数口径」节，逐条对应）：
  * - 计数器按 provider 维度维护「距上次刷新以来的调用数」，非全局单计数（全局计数会把
@@ -23,6 +29,7 @@
  * 全部跳过型过滤、不抛错：任一环节不满足即静默返回（少计方向安全），帧处理链不被
  * 计数逻辑打断。
  */
+import type { PiEntry, PiToolCallEntryForm } from '@taiji/shared'
 import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT, isAggregationModelRef } from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import { useSessionLiveStateStore } from '@/stores/session-live-state'
@@ -143,3 +150,90 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
     console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
   })
 }
+
+/**
+ * 引擎路径计数入口（quota-call-refresh §G2/G3）：subagent/workflow 的 provider 调用。
+ *
+ * 信号源 = runtime SubagentTee 发布的 `session.subagentEntriesAppended` 帧（经 core
+ * ROUTE_TABLE 条目 → useMessageEffects.handleSubagentEntries 并行调本入口）。计数口径 =
+ * 帧 `entries` 中 `type==='message' && message.role==='assistant'` 的条数，每条 = 一次
+ * provider 调用（与主路径「一条 assistant message_end = 一次调用」同口径）。
+ *
+ * 归属 = 帧 `model` 字段（孙进程自报生效模型 canonical "provider/id"，由引擎侧
+ * per-record stamp 经 raw-mirror 帧 `m` → runtime mirror → tee 透传）——**不**是主 agent
+ * 当前模型（裁决③：孙进程生效模型在 spawn 时冻结，用户事后切主 agent 即错配）。
+ * `model` 缺席（stamp 未播种 / 旧形态帧）或形态非法（无 `/` 段）→ 整帧跳过：少计方向
+ * 安全，10 分钟定时兜底。
+ *
+ * 无需去重：该帧是 state-no-key topic（不入 ring、无回放，A4 已核实）。
+ *
+ * @param rootSessionId 帧归属主会话（仅调试留痕，不参与归属判定）
+ * @param subagentId record id（仅调试留痕）
+ * @param model 帧 model 字段（可缺席）
+ * @param entries 帧 entries
+ */
+export function recordEngineCall(
+  rootSessionId: string,
+  subagentId: string,
+  model: string | undefined,
+  entries: Array<PiEntry | PiToolCallEntryForm>,
+): void {
+  const dbg = (reason: string): void => {
+    console.debug('[quota-call-monitor] engine skip', { rootSessionId, subagentId, reason })
+  }
+
+  // ① 批量计数：一帧 N 条 assistant message entry = N 次 provider 调用。非 assistant
+  // message entry（user/toolResult）与 toolCall overlay 形态不计。
+  let calls = 0
+  for (const entry of entries) {
+    const e = entry as { type?: unknown; message?: { role?: unknown } }
+    if (e.type === 'message' && e.message?.role === 'assistant') calls += 1
+  }
+  if (calls === 0) {
+    dbg('no-assistant-entry')
+    return
+  }
+
+  // ② 归属 = 帧 model 的 provider 段。缺席 / 非法（无斜杠段）→ 整帧跳过（不虚构归属，
+  // 也不回退到主 agent 当前模型——裁决③）。
+  const providerId = typeof model === 'string' ? providerSegmentOf(model) : undefined
+  if (providerId === undefined) {
+    dbg('model-missing-or-malformed')
+    return
+  }
+  // 聚合路由虚拟键（aggregation/<routeId>）同主入口显式跳过：v1 不展开路由成员，member 的
+  // 调用由各自的帧单独计数（settings 中无该 provider 条目，quota.enabled 亦会自然过滤——
+  // 双判据是为与主入口口径一致）。
+  if (typeof model === 'string' && isAggregationModelRef(model)) {
+    dbg('aggregation-virtual-key')
+    return
+  }
+
+  // ③ quota.enabled 过滤（同主入口）：未启用额度不计数也不触发。
+  const enabled = getSettingsStore().providers.value.some((p) => p.id === providerId && p.quota?.enabled)
+  if (!enabled) {
+    dbg('quota-not-enabled')
+    return
+  }
+
+  // ④ 计数 + 阈值判定（与主入口同一 Map、同一阈值读取、同一归零语义：markPending 成功
+  // 才消费计数；pending 复用返回 false 时计数保留，等在途落定后的下一个计数事件）。
+  const count = (callCounts.get(providerId) ?? 0) + calls
+  const threshold = getSettingsStore().quotaCallRefresh.value?.config.threshold ?? QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT
+  if (count < threshold) {
+    callCounts.set(providerId, count)
+    return
+  }
+
+  // ⑤ 过阈触发。门 = pending 槽（与主入口完全一致）。
+  if (!useQuotaStore().markPending(providerId)) {
+    dbg('pending-held')
+    return
+  }
+  callCounts.delete(providerId)
+  console.debug('[quota-call-monitor] engine trigger', { rootSessionId, subagentId, providerId, calls, threshold })
+  void fetchProviderQuota(providerId, true).catch((e) => {
+    console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
+  })
+}
+

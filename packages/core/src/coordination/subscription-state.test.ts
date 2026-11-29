@@ -388,13 +388,28 @@ describe("route-inbound", () => {
       const entry = { type: 'message', parentId: null, timestamp: '2026-08-25T00:00:00.000Z', message: { role: 'user', content: [] } }
       dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-1', entries: [entry] }))
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
-      expect(effects.onSubagentEntries).toHaveBeenCalledWith('s1', 'rec-1', [entry])
+      expect(effects.onSubagentEntries).toHaveBeenCalledWith('s1', 'rec-1', [entry], undefined)
 
       // 坏形状（subagentId 空 / entries 非数组）→ 跳过回调，dispatch 照常
       dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: '', entries: [entry] }))
       dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-1', entries: 'not-array' }))
       expect(effects.onSubagentEntries).toHaveBeenCalledTimes(1)
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(3)
+    })
+
+    it('⑦-b session.subagentEntriesAppended 条目：payload.model 透给 effect 第 4 参（quota-call-refresh §G2 引擎路径归因）', () => {
+      const ports = makePorts()
+      const effects = makeEffects()
+      const dispatcher = configureRouteInbound(ports, effects)
+      const entry = { type: 'message', parentId: null, timestamp: '2026-08-25T00:00:00.000Z', message: { role: 'assistant', content: [] } }
+      dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-1', entries: [entry], model: 'mockllm/mock-sub-a' }))
+      // 第 4 参 = 孙进程自报生效模型（provider/id 词形）；既有前三参不变
+      expect(effects.onSubagentEntries).toHaveBeenCalledWith('s1', 'rec-1', [entry], 'mockllm/mock-sub-a')
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
+
+      // 缺席 model = 旧形态帧：第 4 参 undefined（消费方逐字段兼容）
+      dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-2', entries: [entry] }))
+      expect(effects.onSubagentEntries).toHaveBeenLastCalledWith('s1', 'rec-2', [entry], undefined)
     })
 
     it('⑦ session.workflowUpdate 条目：dispatchSession 后 onWorkflowUpdate 回调（payload 锚定 protocol SSOT）', () => {

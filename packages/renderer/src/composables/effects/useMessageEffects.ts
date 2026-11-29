@@ -208,17 +208,22 @@ function handleSubagents(sessionId: string, subagents: SubagentRecord[]): void {
  * 帧先于 drawer 打开到达时也写分区（分区惰性创建，§6.1）——消费不依赖 drawer 生命周期，
  * virtualId 经 shared 工厂构造（INVAR-1.1），写入 chatStore 虚拟分区（store 不互 import：
  * 本层是既有跨 store 协调层，同 handleSessionExited 先例）。
+ *
+ * [quota-call-refresh §G2] 并行调 monitor 引擎路径计数入口：归属 = 帧 `model`（孙进程
+ * 自报生效模型，禁归因到主 agent 当前模型——裁决③），计数与阈值判定全在 monitor 内部。
  */
 function handleSubagentEntries(
   sessionId: string,
   subagentId: string,
   entries: Array<PiEntry | PiToolCallEntryForm>,
+  model?: string,
 ): void {
   // [btw-question D9③ / M1-a 键中段位约定] 虚拟键中段 = owner 会话的 piSessionId。
   // W4a 键统一：帧 sessionId（bus 路由键）对 btw 线就是 pi 真实会话 id——旧「vid 先
   // extract 再入键」翻译层删除，直接传参（设计 §3.3.6 迁移表；工厂对冒号中段 fail-fast，
   // pi id 恒过）。
   useChatStore().applySubagentEntries(subagentVirtualId(sessionId, subagentId), entries)
+  monitor.recordEngineCall(sessionId, subagentId, model, entries)
 }
 
 /**

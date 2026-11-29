@@ -8,6 +8,8 @@
  * - 聚合路由虚拟键（aggregation/<routeId>）显式跳过
  * - 阈值热读（改 store 值对下一次计数事件立即生效）+ store 未加载回落缺省 50
  * - markPending 失败（已有查询在途）保留计数，落定后下一个计数事件重新触发
+ * - 引擎路径第二入口 recordEngineCall：批量计数 / model 归属与非法跳过 / quota.enabled
+ *   过滤 / 与主入口共用同一计数 Map（§G2/G3）
  *
  * mock 策略：`fetchProviderQuota` 以 vi.mock 替身观测触发（不发真实 RPC——查询链本身
  * 由 quota-cookie-auto-refresh.test.ts 覆盖）；pending 槽用真实 pinia quota store
@@ -23,7 +25,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type { ProviderId, ProviderInfo } from '@taiji/shared'
+import type { PiEntry, ProviderId, ProviderInfo } from '@taiji/shared'
 import { createSettingsStore, getSettingsStore, provideSettingsStore } from '@taiji/core'
 import { useQuotaStore } from '@/stores/quota'
 import { useSessionLiveStateStore } from '@/stores/session-live-state'
@@ -34,7 +36,7 @@ vi.mock('@/composables/features/model/useQuotaQuery', () => ({
   fetchProviderQuota: fetchMock,
 }))
 
-import { recordProviderCall } from '@/composables/features/model/quota-call-monitor'
+import { recordProviderCall, recordEngineCall } from '@/composables/features/model/quota-call-monitor'
 
 /** 用例内唯一 id 生成（隔离模块级计数/去重状态）。 */
 let seq = 0
@@ -212,6 +214,135 @@ describe('quota-call-monitor 阈值热读与 pending 保留', () => {
     // 在途查询落定（执行体 finally 释放槽位）
     useQuotaStore().unmarkPending(pid)
     recordProviderCall(sid, 'm-3') // 计数续上（2 + 1 = 3 ≥ 2）→ 触发
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('quota-call-monitor 引擎路径第二入口 recordEngineCall（quota-call-refresh §G2/G3）', () => {
+  /** assistant message entry（引擎帧 entries 元素；一条 = 一次 provider 调用）。 */
+  function assistantEntry(text: string): PiEntry {
+    return {
+      type: 'message',
+      parentId: null,
+      timestamp: '2026-11-25T00:00:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text }], timestamp: 1 },
+    } as PiEntry
+  }
+
+  /** 非 assistant message entry（user / toolResult）不计入调用数。 */
+  function userEntry(): PiEntry {
+    return {
+      type: 'message',
+      parentId: null,
+      timestamp: '2026-11-25T00:00:00.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: 'q' }], timestamp: 1 },
+    } as PiEntry
+  }
+
+  it('批量计数：一帧 N 条 assistant entry = N 次调用（含非 assistant entry 不计数）', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, true)])
+
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [
+      userEntry(),
+      assistantEntry('a'),
+      assistantEntry('b'),
+      assistantEntry('c'),
+    ])
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(pid, true)
+  })
+
+  it('model 归属：不同 model 的 provider 分别计数（互不挤占同一计数器）', () => {
+    const pidA = uniq('p')
+    const pidB = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 2 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pidA, true), providerInfo(pidB, true)])
+
+    recordEngineCall('s-root', 'rec-a', `${pidA}/sub-a`, [assistantEntry('a1')])
+    recordEngineCall('s-root', 'rec-b', `${pidB}/sub-b`, [assistantEntry('b1')])
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    recordEngineCall('s-root', 'rec-a', `${pidA}/sub-a`, [assistantEntry('a2')])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(pidA, true)
+  })
+
+  it('model 缺席 / 形态非法 → 整帧跳过（少计方向安全），不污染已有计数', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 1 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, true)])
+
+    // 缺席（旧形态帧）
+    recordEngineCall('s-root', 'rec-1', undefined, [assistantEntry('a')])
+    // 非法（无斜杠段）
+    recordEngineCall('s-root', 'rec-1', 'noslash', [assistantEntry('b')])
+    // 非法（provider 段为空）
+    recordEngineCall('s-root', 'rec-1', '/only-id', [assistantEntry('c')])
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // 合法帧照常计数（前面的跳过未留下任何痕迹）
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('d')])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('零 assistant entry 的帧（纯 user / toolCall）不计数不触发', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 1 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, true)])
+
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [userEntry()])
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('quota.enabled 过滤同主入口：未启用 provider 的引擎帧零触发', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 1 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, false)])
+
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('a')])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('聚合路由虚拟键（aggregation/<routeId>）同主入口跳过，即使 settings 有同名 provider 条目', () => {
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 1 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo('aggregation', true)])
+    recordEngineCall('s-root', 'rec-1', `aggregation/route-${seq}`, [assistantEntry('a')])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('与主入口共用同一计数 Map：引擎帧与主路径帧累计到同一 provider 计数器', () => {
+    const pid = uniq('p')
+    const sid = uniq('s')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
+    setup(pid, true, `${pid}/m1`, sid)
+
+    recordProviderCall(sid, 'm-1') // 主路径 1 次
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('a')]) // 引擎 1 次
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('b')]) // 引擎第 2 次
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(pid, true)
+  })
+
+  it('markPending 被占时保留引擎帧计数，落定后下一个计数事件重新触发（同主入口语义）', () => {
+    const pid = uniq('p')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
+    getSettingsStore().setProviders([providerInfo(pid, true)])
+
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('a')]) // 计到 1
+
+    expect(useQuotaStore().markPending(pid)).toBe(true)
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('b'), assistantEntry('c')]) // 3 ≥ 3 但槽位被占 → 不触发
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // 在途查询落定（执行体 finally 释放槽位）
+    useQuotaStore().unmarkPending(pid)
+    recordEngineCall('s-root', 'rec-1', `${pid}/sub-a`, [assistantEntry('d'), assistantEntry('e')]) // 保留的 1 + 2 = 3 ≥ 3 → 触发
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

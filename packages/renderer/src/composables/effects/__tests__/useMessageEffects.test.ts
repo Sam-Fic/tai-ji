@@ -43,6 +43,8 @@ const storeMocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   handleCompletion: vi.fn(),
   ensureStreamSubscription: vi.fn(),
+  recordProviderCall: vi.fn(),
+  recordEngineCall: vi.fn(),
 }))
 
 vi.mock('@/stores/chat', () => ({
@@ -83,6 +85,14 @@ vi.mock('@/composables/effects/useCompletionNotify', () => ({
 // （events handler 重挂 + subscribe RPC）归 session-exited.test.ts 全链路覆盖。
 vi.mock('@/composables/features/chat/useChat', () => ({
   ensureStreamSubscription: (...args: unknown[]) => storeMocks.ensureStreamSubscription(...args),
+}))
+
+// [quota-call-refresh §G2] monitor 引擎路径计数入口 mock：本文件 node 环境无 active pinia，
+// 真实 monitor 内部读 pinia store 会炸——本层只验证「onSubagentEntries 并行调 recordEngineCall」
+// 的接线事实（计数/归属/阈值判定归 quota-call-monitor.test.ts）。
+vi.mock('@/composables/features/model/quota-call-monitor', () => ({
+  recordProviderCall: storeMocks.recordProviderCall,
+  recordEngineCall: storeMocks.recordEngineCall,
 }))
 
 import { createInboundEffects, handleRuntimeUnavailable } from '../useMessageEffects'
@@ -233,6 +243,26 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
     effects.onSubagentEntries!('s-main', 'rec-9', entries)
 
     expect(storeMocks.applySubagentEntries).toHaveBeenCalledWith('subagent:s-main:rec-9', entries)
+  })
+
+  it('onSubagentEntries → 并行调 monitor.recordEngineCall(sid, subagentId, model, entries)（quota-call-refresh §G2 引擎路径）', () => {
+    const entries: PiEntry[] = [
+      {
+        type: 'message',
+        parentId: null,
+        timestamp: '2026-11-25T00:00:00.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'done' }], timestamp: 1 },
+      },
+    ]
+
+    // 带 model 的帧（孙进程自报生效模型）→ 第 3 参透传
+    effects.onSubagentEntries!('s-main', 'rec-9', entries, 'mockllm/mock-sub-a')
+    expect(storeMocks.recordEngineCall).toHaveBeenCalledWith('s-main', 'rec-9', 'mockllm/mock-sub-a', entries)
+
+    // 旧形态帧（无 model）→ 第 3 参 undefined（additive 兼容）
+    storeMocks.recordEngineCall.mockClear()
+    effects.onSubagentEntries!('s-main', 'rec-9', entries)
+    expect(storeMocks.recordEngineCall).toHaveBeenCalledWith('s-main', 'rec-9', undefined, entries)
   })
 
   it('onWorkflowUpdate → triggerWorkflowReload(sid, status)；status 缺省按 "unknown"（防御运行时坏形状）', () => {
