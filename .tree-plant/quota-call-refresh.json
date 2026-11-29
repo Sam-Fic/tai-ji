@@ -12,7 +12,6 @@
     },
     "executor": "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/coder.md"
   },
-  "chain": "full",
   "caseConcurrency": 1,
   "evidenceRoots": {
     "repo": "."
