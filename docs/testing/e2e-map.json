@@ -6318,6 +6318,29 @@
       "owner": "packages/renderer",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-78 的登记形态）：用例体全确定性 mock（懒加载失败注入），但 mount PanelContainer 全树 + defineAsyncComponent 的 vite 按需编译链——组件图重评估成本随宿主负载波动、无确定上界（孤跑 2.06s / 满载 2.22s，超慢用例 2s 判据），语义同 E2E-INTEG-78 先例（非用例本身慢），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。"
+    },
+    {
+      "id": "E2E-CHATOPS-02",
+      "summary": "chat-log 完备性机检（record-kinds.json ↔ api.md 登记表 / 对账表行映射 / pi 事件三分）：对话流可显示内容全部经日志记录承载的可机器执行对账，缺登记或无映射即红",
+      "scope": [
+        "scripts/check-chat-log-completeness.mjs",
+        "packages/runtime/src/services/session-log/record-kinds.json",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "docs/chat-log/api.md"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-chat-log-completeness.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-chat-log-completeness.mjs && node scripts/check-chat-log-completeness.mjs --display-surface",
+      "owner": "packages/runtime",
+      "authority": "docs/chat-log/api.md",
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（scripts/check-chat-log-completeness.mjs + record-kinds.json + event-adapter.ts + api.md 四文件任一 diff 命中）；本表 run = 自含冒烟（三档全绿形态，与 pre-commit 同一命令）。约束登记 C-state-24（machine enforcement 指向本脚本），ADR-0202。看护对象 = api.md 两表与 record-kinds.json 的逐行一致 + event-adapter 的 DISPATCHER 归属声明；对账表「UI 本地态」行是显式豁免（不进日志是裁决非缺口）。"
     }
   ]
 }

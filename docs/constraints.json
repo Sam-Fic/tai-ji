@@ -3575,6 +3575,29 @@
           "agent": "review-arch-boundary"
         }
       ]
+    },
+    {
+      "id": "C-state-24",
+      "summary": "对话流可显示内容全部经日志记录承载 + 记录种类完备性可机检（chat-log G6/G9 / api.md「存储」节两表）：记录种类登记表有机器副本 packages/runtime/src/services/session-log/record-kinds.json（与 api.md 表格逐行一致），机检 scripts/check-chat-log-completeness.mjs 三档全绿——① kind 值域 / 显式排除项 / 不消费类目与 api.md 对拍；② 对账表每个「记录」归类行的产出物映射到已登记 kind 或状态主题；③ event-adapter 每个 DISPATCHER 注册的 pi 事件落在「映射到记录 / 显式排除 / 不消费」三类之一；pi 升级新增或漂移的事件不入日志、对账表新增显示内容无记录承载即红",
+      "scope": [
+        "packages/runtime/src/services/session-log/**",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "docs/chat-log/api.md",
+        "scripts/check-chat-log-completeness.mjs"
+      ],
+      "authority": [
+        "chat-log/api.md",
+        "chat-log/design.md"
+      ],
+      "dimensions": [
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "scripts/check-chat-log-completeness.mjs"
+        }
+      ]
     }
   ]
 }
