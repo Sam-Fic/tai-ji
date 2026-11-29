@@ -75,7 +75,7 @@
 - packages/runtime/src/
 - packages/pi-subagent-cli/src/
 - packages/renderer/src/
-- packages/ui/src/locale/（设置页文案的 i18n 键落点——项目 i18n 约定，renderer 设置文案在 ui 包 locale）
+- packages/ui/src/locale/ 设置页文案的 i18n 键落点（项目 i18n 约定，renderer 设置文案在 ui 包 locale）
 - scripts/
 - docs/
 
