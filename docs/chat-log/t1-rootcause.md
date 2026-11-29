@@ -293,15 +293,19 @@ switch (kind) {
 
 ## §4 修复方案（按根因分可独立提交的修复项）
 
-### F1（P0，场景/验收口径）T1 的 DOM 断言对齐折叠形态
+### F1（P0，场景/验收口径）T1 的 DOM 断言对齐折叠形态 —— **已实施**
+
+状态：已实施（2026-11-29，宿主裁决「折叠态 + 展开态两步」）。落地位置 = `.agents/skills/verify-taiji/scenarios/chat-log-switch-back.mjs` 段 7（折叠态：末位正文在场且各一次、`agg-summary-row` = 0）+ 段 7b（展开态：剧本自己点开末位回合 `button.turn-meta` chevron 后断 5 个正文各一次、过程卡 = 脚本步数、哨兵序 = 脚本序）+ `docs/chat-log/acceptance.md` T1 行措辞。剧本实体住 `.agents`（workspace 级共享、未入 git），故无 commit hash；仓内可见痕迹 = acceptance.md T1 行与 `e2e/chat-log/switch-back.mjs` 薄壳。验证 = 真机 T1 40/40 断言通过（`.run/chat-log-artifacts/switch-back/20261129-223123/`）。
 
 - **改哪**：`.agents/skills/verify-taiji/scenarios/chat-log-switch-back.mjs` 段 7/8 的三类断言（正文出现次数、过程卡计数、哨兵序）+ `docs/chat-log/acceptance.md` T1 行措辞。
 - **改法**：二选一，推荐前者——① 断言前先把末位回合展开（TurnMeta chevron / rail toggle，`Turn.vue:122` 的折叠开关与 `TurnRail.vue:113` 的 `rail-toggle` 都是现成入口），在展开态断言「5 个正文各一次 + 5 个过程卡」；② 或改断言折叠后的投影（末位正文唯一 + `agg-summary-row` 计 0），另加一条独立的「展开后过程卡 = 步数」。
 - **为什么不是改产品折叠行为**：折叠是 2026-11-08 用户裁决的现行形态（`bda17fdc6`），chat-log 波次无权回退；且折叠是渲染期纯派生，live 与 reload 同构，回退它会破坏的是另一批已验收用例。
-- **验证**：重跑 `node e2e/chat-log/switch-back.mjs --repo . --artifacts-dir .run/chat-log-artifacts/switch-back`，30 断言全绿。
+- **验证**：重跑 `node e2e/chat-log/switch-back.mjs --repo . --artifacts-dir .run/chat-log-artifacts/switch-back`，断言全绿（40/40，见上方状态行）。
 - **风险**：低（只动断言与文档，不动产品代码）。
 
-### F2（P0，场景口径）哨兵收集与 bash 计数收敛到消息流投影
+### F2（P0，场景口径）哨兵收集与 bash 计数收敛到消息流投影 —— **已实施**
+
+状态：已实施（2026-11-29，同 F1 同批）。落地位置 = 同剧本的 `countOwnText` / `orderedSentinels` / `streamSentinelHits` / `textLenOf` 四个 evaluate 的收集根改为 `[data-testid="message-stream"]`，bash 计数改为容器级 `countBashRows`（`[data-testid="turn-inline-bash"]` 行数 + 含哨兵行数）；`chat-log-reconnect-restart.mjs`（T2）的 `countOwnText` 同款收敛。验证 = T1 重跑 40/40 通过。
 
 - **改哪**：同剧本的 `orderedSentinels` / `countOwnText`。
 - **改法**：`orderedSentinels` 的 TreeWalker 根从 `document.body` 改为 `[data-testid="message-stream"]`（排除 TurnRail 浮层、sidebar hover 卡等常驻 DOM 表面）；bash 行计数从「含哨兵的元素数」改为 `[data-testid="turn-inline-bash"]` 或 `bash-output-block` 的块数。
@@ -309,7 +313,9 @@ switch (kind) {
 - **验证**：T1 重跑；另跑 R3（`display-surface-resync`）确认其 testid 命中式断言不受影响。
 - **风险**：低。
 
-### F3（P1，runtime 契约，需 §5 裁决后实施）skill 注入提示行补齐或改触发面
+### F3（P1，runtime 契约，需 §5 裁决后实施）skill 注入提示行补齐或改触发面 —— **已实施（取 F3-a）**
+
+状态：已实施（2026-11-29，宿主裁决「成功静默，不改产品侧」，取 (a) 场景侧）。落地位置 = 两剧本的 prompt 文本把 skill name 换成不存在的 `chat-log-probe-missing`（`chat-log-switch-back.mjs` 段 2 与 段 6.5/9、`chat-log-reconnect-restart.mjs` 段 2 与 段 3.5/5），断言 `notice{kind:'skill'}` 记录在场、`reason === 'skill_missing'`、切回/重连后条数不变；`meta.provable` / `meta.notProvable` / Gotchas 与 `docs/chat-log/acceptance.md` T1/T2 行同步更新。(b) 产品侧三件套**不做**（宿主裁决：成功注入加提示行会显著加噪，属产品决策非技术决策）。
 
 - **改哪**：二选一——
   - (a) 场景侧：T1 把 `<taiji-skill name="chat-log-probe"/>` 换成一个不存在的 name，走 `skill_missing` 失效分支（R3 的「多 skill 注入剧本」即是这个形态），断言立即有面可断；
@@ -318,7 +324,9 @@ switch (kind) {
 - **验证**：(a) T1/R3 的 skill 提示行断言 + logDump 出现 `notice` 记录；(b) 同左 + 新增 core 单测（`notice{kind:'skill'}` 投影幂等）。
 - **风险**：(a) 近零；(b) 中——新增一种成功路径提示行会影响所有多 skill 注入会话的对话流外观，需产品确认「成功也要响」。
 
-### F4（P1，runtime 架构完备性）空种子会话的锚改由快照侧派生
+### F4（P1，runtime 架构完备性）空种子会话的锚改由快照侧派生 —— **已实施（commit `4a92af5d8`）**
+
+状态：已实施。落地位置 = `packages/runtime/src/services/session-log/session-log-service.ts:41-63` 的 `snapshot()` 出口（`const anchorEntryId = cut.anchorEntryId ?? firstMessageAnchorId(base)`，单处实现，不动 `SessionLog.cutWatermark`）；单测 = `packages/runtime/src/services/session-log/__tests__/session-log-service.test.ts`（空种子 → 快照锚 = fold 首条消息文件侧身份）+ `packages/core/src/domain/chat/__tests__/store.test.ts`（锚 = 首条消息时规则④ `splice=false`，与现状等价）。契约侧同步：`docs/chat-log/api.md`「冷启动种子」挂点降级行为行补「空种子条款（现状即契约）」。真机观测面 = T1 证据附件 `anchor-probe`（`snapshotAnchorEntryId` 非空、`logDumpAnchorEntryId` 仍 null、两者一致指向首条消息文件侧身份）。
 
 - **改哪**：`packages/runtime/src/services/session-log/session-log-service.ts` 的 `snapshot()`（或 `SessionLog.cutWatermark` 出口）。
 - **改法**：`anchorEntryId` 为空且 fold 产出首条消息时，用已有的纯函数 `firstMessageAnchorId(base)`（`fold.ts:115-120`）补锚后随快照下发；`anchorSeq` 语义不动（仍是种子末条 seq，subscribe 的 gap 判定不受影响）。
@@ -327,7 +335,47 @@ switch (kind) {
 - **验证**：runtime 单测（空种子 → `snapshot().anchorEntryId === fold 首条消息的 `piEntryId ?? id``）；真机 T1 的 resync 诊断行 `anchorEntryId` 非空、C7（anchor-splice 探针）补一个空种子用例。
 - **风险**：低-中。锚 = 首条消息时 `anchorIdx=0` → `splice=false` → 与现状逐字等价（无行为变化）；收益在「已加载更早页 + 锚命中中间页」时前缀保留不再丢页。需同步复核 core 规则④ 与 `bumpBaselinePrependTickIfNeeded` 的联动。
 
-### 明确不做（登记）
+### F5（P0，剧本）T2「杀 pi」改精确定位 —— **已实施**
+
+状态：已实施（2026-11-29）。根因不是本文件 §2 任何一问，而是 T2 首跑新暴露的**剧本缺陷**：`chat-log-reconnect-restart.mjs` 段 3 的 `listInstancePiProcesses(repo)` 用「command 含 `--mode rpc` && 含 repo 路径」匹配，再 `signalPid(piRows[0].pid)` 取第一个。pi 的 argv 本身不含 repo 路径，命中来自 `--extension <repo>/apps/electron/resources/extensions/...` 这类值 → 该匹配器对本 worktree 的**全部** pi 进程（本实例其它 session 的 pi、subagent 的 pi）一律命中。首跑实测 `matched: 5`，杀到的不是被测 session 的 pi；`failure-runtime-log-tail.txt` 里零 `[pi-respawn] … pi process died unexpectedly` 行（`packages/runtime/src/services/session/pi-respawn.ts` `crashExit` 的唯一 warn）→ runtime 从未感知被测 session 的 pi 死亡 → `notice{pi-respawn}` 不产生 → 「崩溃恢复横幅在场」断言轮询超时（120s）。**不是实现缺陷**，故不改 runtime 的 notice 生产链、不放宽横幅断言。
+
+落地位置 = 同剧本 `locateSessionPiProcess(dataDir, sessionCwd)`（三锚定合取：① `ppid === runtimePidOf(dataDir)` 的 runtime 直系子进程；② command 含 `--mode rpc`；③ `lsof -a -p <pid> -d cwd -F n` 读出的实际 cwd 与会话 cwd 相等——`samePath` 先字面比再 realpath 比，macOS `/var` → `/private/var` 链接形态）+ 候选 pid 清单报错（零命中/多命中都抛，禁取第一个、禁按顺序猜）+ 段 3 的 `ev.assert` 把「定位唯一 + ppid + cwd」落证据（替代原先只报 `matched` 的写法）。
+
+### F6（P0，runtime）崩溃恢复的 restore 路径不给 chat 日志种子 —— **未实施（超出本段范围，需宿主裁决）**
+
+现场（T2 续跑 `runId=20261130-002001`）：`restoreSession` facade 成功尾部 `void this.chatLogBinding.seed(sessionId, 'restore')`（ packages/runtime/src/services/session/session-service.ts:1011）在惰性恢复路径上**没有产出种子**——runtime 日志里 restore 完成（16:20:27.114）之后没有任何 `[session-log] seeded` 行，首条种子来自 11 秒后 `getHistory` 的懒种子（16:20:38.842，`entries:13`）。后果链：
+
+1. 恢复窗口内发布的 live 记录（`notice{pi-respawn}` / `notice{skill}`）被 `ChatLogRecordSink.recordize` 的「未建日志即 no-op」门丢弃（ packages/runtime/src/services/message-bus/chat-log-record-sink.ts:66-72）——与 §2 Q1 的次生缺口同一门；
+2. 因此 `session.logDump` 在恢复后仍回 `epoch:0 / records:0`（证据附件 `before-sever-logDump-summary`），T2 的「失效 skill 注入提示 notice{skill} 记录」断言恒 0 条；
+3. 崩溃恢复横幅只以 live 投影存在（未经日志），后续任何快照替换都会抹掉它（见 F7）。
+
+修法方向（未实施）：查清 restore 路径上 `chatLogBinding.seed` 为何未执行（fire-and-forget 的 await 缺失 / 绑定在该路径未接线 / doSeed 早退），使恢复完成即种子化——恢复与种子同点完成，「live ≡ 日志」才对 notice 记录成立。属 runtime 装配缺陷，需独立段交付。
+
+### F7（P0，runtime + core）`notice` 记录不进快照折叠，快照整体替换即抹掉提示行 —— **未实施（超出本段范围，需宿主裁决）**
+
+纯函数级证据（本轮探针实测，探针已删）：core store 先应用 `message.notice{pi-respawn}` 记录（投影出 system 行，id = 记录 key），再 `applySnapshot` 一张不含该行的快照 → 投影里该行消失。根因两处：
+
+1. `packages/runtime/src/services/session-log/fold.ts:46-53` 的 `foldLogRecords` 只取携 entry 体的记录（entry / message_end / tool_call_end），`notice` 不产出 entry（该模块头注已明文「提示行与终态记录由消费方记录 case 承载」）；
+2. `packages/core/src/domain/chat/store.ts:679-680` 的 no-op 门 `seq <= st.watermark` 前提是「快照已承载」，对 notice 记录该前提不成立 → 重连时 `session.subscribe` 回放的 notice 记录（seq ≤ W）被门丢弃。
+
+合起来 = api.md `message.notice` 行承诺的「随快照与 `records` 回放……切回 / 重连可得」对快照通路不成立。T2 实测：崩溃恢复横幅在 sever 前计数 = 1，WS 重连（`refreshHistory` → `session.history` → `reconcileHistory` → `applySnapshotTo` 规则④ 未命中分支整体替换）后计数 = 0。
+
+修法方向（未实施，需先定契约）：要么 runtime 快照折叠把 `notice` 记录物化为 system 消息（投影逻辑须与 core `effects/notice-record.ts` 单源，禁第二套派生），要么 `session.history` / `session.subscribe` 的 reply 增列 notice 记录段由 core 在替换后重投影（协议变更）。两者都要同步 api.md 的 notice 行与 fold.ts 头注。
+
+### F8（P0，验收口径）T2 形态 ①「runtime 自动重启」测的是 ADR-0190 已退役行为 —— **待宿主裁决**
+
+T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 的输出是
+
+```
+[runtime] Process exited with code 137
+[runtime] Process exited unexpectedly (code 137) — broadcasting runtime-failed, waiting for manual retry
+```
+
+没有任何 `Restart succeeded on port` 行——AGENTS.md 关键规则 21 已登记「看门狗/滚动重启已整体退役（2026-11-04 ADR-0190）：runtime 崩溃后广播 runtime-failed 由用户手动重试，不再有任何自动重启/自动降级路径」。剧本段 6 与 acceptance.md T2 行的「① faux 流式中重启 runtime（a3-runtime-restart 形态）……重启后日志重新种子且 seq 从 1 起」因此按已退役形态立断言。
+
+待裁决（二选一或多选）：① 段 6 改测现行契约 = SIGKILL → `runtime-failed` 广播 + 无自动重启（新进程不出现）+ 用户手动重试后的重种子/epoch 翻转（需先确认手动重试的驱动入口，renderer 的 runtime-failed 重试按钮是否可 CDP 驱动）；② 保留自动重启形态但降级为「登记不做」并在 acceptance T2 行显式标注该形态已随 ADR-0190 退役；③ 维持现状挂红直到宿主定稿。
+
+### 明确不做（宿主裁决维持，2026-11-29）
 
 - 不给 `recordize`/`appendChatLogEntry` 加「未种子化时缓冲、种子后补写」：那是补偿性缓冲（ADR-0122 ⑦ 不做自动修复），且会与种子段 seq 预留冲突。空种子丢失的 2 条 entry 记录均为 reducer no-op（不显示），影响限于 R1 只比消息序列的这一不变式，随 F4 一并评估即可。
 - 不给 live/bash 两套 id 做「文本/时间戳配对」：属启发式拼接，正是本次重构消灭的对象；要修就只能走 F4 同源的「记录 key 单一身份」路线（`bash_start` 记录的 bashKey 与 `entry(bash_execution)` 的 pi entry id 绑定），本轮不实施。
