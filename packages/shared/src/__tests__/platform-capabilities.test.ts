@@ -31,4 +31,12 @@ describe('deriveChromeCapabilities（三平台）', () => {
     expect(deriveChromeCapabilities('win').soundProfile).toBe('win32')
     expect(deriveChromeCapabilities('linux').soundProfile).toBe('linux')
   })
+
+  it('greenButtonAction：mac 绿钮 = 全屏（原生 toggleFullScreen 语义），win/linux = 最大化（标题栏钮约定）', () => {
+    // 真变异平台约定：mac 用户点绿钮期待独立 Space 全屏，win/linux 期待最大化——
+    // 语义不同不可统一（用户真机抓出「点绿钮只变大不全屏」后立此能力位）
+    expect(deriveChromeCapabilities('mac').greenButtonAction).toBe('fullscreen')
+    expect(deriveChromeCapabilities('win').greenButtonAction).toBe('maximize')
+    expect(deriveChromeCapabilities('linux').greenButtonAction).toBe('maximize')
+  })
 })

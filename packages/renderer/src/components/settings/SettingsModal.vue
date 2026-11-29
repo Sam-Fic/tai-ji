@@ -21,7 +21,7 @@
       <!-- 左上 chrome 按钮组（demo .chrome：fixed top 9px / left 8px / gap 2px，钮 32x32 r-sm、icon 15px；
            顺序 = 后退（可用）· 收起侧栏 · 前进，与主应用 win-chrome 同位接管形态。
            浮在 overlay 层（非 nav 内），确保按钮组定位对齐窗口左上且不受 nav 布局影响。
-           平移恒 66（ADR-0200 全自绘档：灯组右缘三平台统一 68，原 mac 66 / 其余 58 双值收敛）。 -->
+           平移恒 66（ADR-0200 全自绘档：灯组右缘三平台统一 66 = 8 + 3×14 + 2×8，照 mac 原生截图实测）。 -->
       <div
         class="absolute top-[9px] left-[8px] z-10 flex gap-[2px] [-webkit-app-region:no-drag]"
         :class="'translate-x-[66px]'"

@@ -28,11 +28,17 @@
 - **判定**：接受（轮廓 A）。`transparent:true` + 自绘圆角方案（轮廓 B）被 ADR-0116 否决的理由仍然成立（丢贴边吸附与阴影、部分 Linux 合成器失效、P0 级窗口行为风险）；本次不重开。应用内卡片 12px 圆角不受影响。
 - **退役条件**：轮廓 B 立项（需 transparent 窗专项真机核验：最大化/全屏/resize 命中/阴影）。
 
-### 1.2 红黄绿悬停符号（converged）
+### 1.2 红黄绿悬停符号（converged，2026-11-29 二次校准）
 
 - **差异**（收敛前）：mac 原生灯 hover 显示 × − ⤢（OS 绘制）；win/linux 自绘显示 × − +（lucide Plus）。
 - **根因**：mimic_mac 时期自绘方没有 mac 的全屏箭头字形。
-- **判定**：已收敛——全自绘档三平台统一自绘，绿钮符号统一为照 mac 原生实测重绘的 ⤢（16 viewBox / stroke 1.9 / 随圆点 70% 缩放），红 × / 黄 − 维持。实装 = `TrafficLight.vue` 内联 `IconFullscreen`。
+- **判定**：已收敛——全自绘档三平台统一自绘。三字形全部为内联 SVG（14 viewBox，1 单位 = 1 CSS px），
+  几何照 mac 原生 2× Retina 截图逐像素实测：红 × 对角臂粗 1.5 / 黄 − 总宽 8 粗 2（60/60 像素一致）/
+  绿 ⤢ 两个等腰直角三角（直角在左上/右下，斜边斜率 1）+ 0.5 细对角线。**不用 lucide**：lucide 24
+  viewBox 图标缩到 10px 后 stroke 仅 0.83px、黄杠 5.8 宽——与原生差一倍（用户真机截图对照抓出，
+  首轮按旧截图重绘的「线箭头」亦错，原生实为实心三角）。实装 = `TrafficLight.vue` 内联
+  `IconClose` / `IconMinimize` / `IconZoom`。色值同轮改原生圆心实测（红 #f55056 / 黄 #fac800 /
+  绿 #2bc14e），符号色 50% 黑，圆点中心距 22（gap 8，原生 16 物理 px）。
 - **退役条件**：无（已终结）。
 
 ### 1.3 全屏 hover 重现（os-capability）
@@ -42,12 +48,17 @@
 - **判定**：全自绘档后 mac 亦无（应用不渲染）——三平台一致 = 无。显式不做 hover 重现（浮层接管全屏 chrome 属独立交互设计）。
 - **退役条件**：全屏 chrome 交互立项时统一设计（三平台同一方案）。
 
-### 1.4 绿钮语义（pending）
+### 1.4 绿钮语义（os-convention，2026-11-29 裁决）
 
-- **差异**：`windowToggleMaximize` 在 mac 上是 zoom（填满工作区、保留菜单栏），非原生绿钮的 fullscreen 语义；win/linux 是标准 maximize。
-- **根因**：IPC 实现是 `isMaximized() ? unmaximize() : maximize()`（平台中立）。
-- **判定**：暂维持现状（mac = zoom）。三平台同一 IPC 同一语义 = 行为一致；与 mac 原生绿钮的语义差登记在此。
-- **退役条件**：用户反馈要求 mac 绿钮 = 全屏时，改 mac 分支为 `setFullScreen(!isFullScreen())` 并补全屏态灯组显隐策略。
+- **差异**：mac 原生绿钮 = `toggleFullScreen`（进入独立 Space 的全屏 + 系统动画）；win/linux 标题栏
+  绿钮 = 最大化（`maximize`，占满工作区）。mac 上 `maximize()` 是 option+click 的「缩放」行为，
+  与全屏是两件事（用户真机抓出「点绿钮只变大不全屏」）。
+- **根因**：真变异平台约定，不是漂移——mac 用户点绿钮期待全屏、win 用户期待最大化，语义不同。
+- **判定**：按能力位分流，不统一。`ChromeCapabilities.greenButtonAction: 'fullscreen' | 'maximize'`
+  （mac = fullscreen / win·linux = maximize），TrafficLight 绿钮读能力位分发到 `windowToggleFullscreen`
+  （main `setFullScreen(!isFullScreen())`）或 `windowToggleMaximize`。全屏态灯组隐藏沿用既有
+  `FULLSCREEN_CHANGED` → `isFullscreen` 链（1.3）。
+- **退役条件**：无（持续约定：绿钮语义随平台，新增平台按能力表登记）。
 
 ### 1.5 窗口阴影观感（os-capability）
 

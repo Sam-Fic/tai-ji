@@ -13,6 +13,9 @@
  *   （Win11 系统圆角、mac/Win10/Linux 方角）后恒 false——mac 改 frame:false 失系统圆角，
  *   应用内圆角会在方角窗口里产生四角色差块，故三平台均不渲染根圆角（卡片自带圆角不受影响）。
  * - dragStripRequired：应用是否必须自绘拖拽区。全自绘档后恒 true（mac 亦自理，替代原系统拖拽）。
+ * - greenButtonAction：绿钮点击语义。mac 原生 = 全屏（toggleFullScreen，独立 Space + 动画）；
+ *   win/linux 标题栏钮 = 最大化（maximize）。真变异平台约定（os-convention），
+ *   不能统一——mac 用户点绿钮期待全屏、win 用户期待最大化，语义不同。
  * - shortcutGlyphs / soundProfile：真变异字段（平台约定差异，登记为 os-convention）。
  *
  * 常量字段保留字面类型（false/true）而非 boolean：让「不再变异」成为机器可断言的事实，
@@ -30,6 +33,8 @@ export interface ChromeCapabilities { // oe-exempt:20261129:framework:跨进程�
   readonly inAppCornerRadius: false
   /** 应用是否必须自绘拖拽区（全自绘档：恒 true） */
   readonly dragStripRequired: true
+  /** 绿钮点击语义：mac = 全屏（原生绿钮 = toggleFullScreen）；win/linux = 最大化（标题栏钮约定） */
+  readonly greenButtonAction: 'fullscreen' | 'maximize'
   /** 快捷键显示符号风格：mac = ⌘⇧⌥ 无分隔符；win/linux = Ctrl+Shift+Alt */
   readonly shortcutGlyphs: 'mac' | 'win'
   /** 系统提示音默认表 key（对齐 shared/sound-defaults 的 SoundPlatform） */
@@ -43,6 +48,7 @@ export function deriveChromeCapabilities(platform: PlatformKind): ChromeCapabili
     nativeTrafficLights: false,
     inAppCornerRadius: false,
     dragStripRequired: true,
+    greenButtonAction: platform === 'mac' ? 'fullscreen' : 'maximize',
     shortcutGlyphs: platform === 'mac' ? 'mac' : 'win',
     soundProfile: platform === 'mac' ? 'darwin' : platform === 'win' ? 'win32' : 'linux',
   }

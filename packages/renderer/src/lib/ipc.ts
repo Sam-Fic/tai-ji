@@ -116,17 +116,22 @@ export async function readFontBytes(path: string): Promise<ReadFontBytesResult> 
   return api.readFontBytes(path)
 }
 
-/** win/linux 自绘 traffic light 点击：最小化窗口（mac 系统圆点不走此处） */
+/** 自绘 traffic light 点击：最小化窗口（三平台同一通道，ADR-0200） */
 export function windowMinimize(): Promise<void> {
   return api?.windowMinimize() ?? Promise.resolve()
 }
 
-/** win/linux 自绘 traffic light 点击：切换最大化（mac 系统圆点不走此处） */
+/** 自绘 traffic light 点击：切换最大化（win/linux 绿钮语义，ChromeCapabilities.greenButtonAction='maximize'） */
 export function windowToggleMaximize(): Promise<void> {
   return api?.windowToggleMaximize() ?? Promise.resolve()
 }
 
-/** win/linux 自绘 traffic light 点击：关闭窗口（mac 系统圆点不走此处） */
+/** 自绘 traffic light 点击：切换全屏（mac 绿钮原生语义 = toggleFullScreen；greenButtonAction='fullscreen'） */
+export function windowToggleFullscreen(): Promise<void> {
+  return api?.windowToggleFullscreen() ?? Promise.resolve()
+}
+
+/** 自绘 traffic light 点击：关闭窗口（三平台同一通道，ADR-0200） */
 export function windowClose(): Promise<void> {
   return api?.windowClose() ?? Promise.resolve()
 }

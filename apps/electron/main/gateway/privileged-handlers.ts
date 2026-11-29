@@ -21,6 +21,7 @@ import {
   PICK_FILE,
   WINDOW_MINIMIZE,
   WINDOW_TOGGLE_MAXIMIZE,
+  WINDOW_TOGGLE_FULLSCREEN,
   WINDOW_CLOSE,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
@@ -154,6 +155,13 @@ export function registerPrivilegedHandlers(deps: IpcHandlerDeps): void {
     if (!win) return
     if (win.isMaximized()) win.unmaximize()
     else win.maximize()
+  })
+  // 全屏切换：mac 绿钮原生语义（独立 Space 全屏 + 系统动画），与 maximize（缩放占满可用区）
+  // 是两件事——分流由 renderer 按 ChromeCapabilities.greenButtonAction 决定，本处平台中立。
+  ipcMain.handle(WINDOW_TOGGLE_FULLSCREEN, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    win.setFullScreen(!win.isFullScreen())
   })
   ipcMain.handle(WINDOW_CLOSE, (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close()

@@ -39,6 +39,8 @@ PLATFORM_SITE_ALLOWLIST = {
         "快捷键符号单一出口（消费 caps.shortcutGlyphs）",
     ("packages/renderer/src/composables/sound-platform.ts", "caps-consume"):
         "提示音平台档经 caps.soundProfile 派生（原第 3 套判定的收敛点）",
+    ("packages/renderer/src/components/shell/TrafficLight.vue", "caps-consume"):
+        "绿钮语义分流：caps.greenButtonAction fullscreen/maximize（os-convention，分歧登记 1.4）",
     ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "caps-export"):
         "getChromeCaps 出口（memo + 测试重置钩）",
     # ── 测试基建：平台 stub / 能力 mock ──

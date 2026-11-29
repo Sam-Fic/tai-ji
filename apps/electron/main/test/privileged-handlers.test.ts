@@ -226,3 +226,52 @@ describe('C2 reveal-in-folder IPC（trace MALFORMED 行「打开所在目录」�
     }
   })
 })
+
+describe('窗口控制 IPC（ADR-0200 自绘红黄绿：toggle-maximize 与 toggle-fullscreen 是两个语义）', () => {
+  /** 每用例独立窗口桩：记录 maximize / unmaximize / setFullScreen / isFullScreen 调用 */
+  function installWin(opts: { maximized: boolean; fullscreen: boolean }) {
+    const win = {
+      isMaximized: vi.fn(() => opts.maximized),
+      maximize: vi.fn(),
+      unmaximize: vi.fn(),
+      isFullScreen: vi.fn(() => opts.fullscreen),
+      setFullScreen: vi.fn(),
+    }
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(win as never)
+    return win
+  }
+
+  it('toggle-maximize：未最大化 → maximize（win/linux 绿钮语义）', () => {
+    const win = installWin({ maximized: false, fullscreen: false })
+    handlers.get('window-toggle-maximize')!({ sender: {} })
+    expect(win.maximize).toHaveBeenCalledTimes(1)
+    expect(win.unmaximize).not.toHaveBeenCalled()
+    expect(win.setFullScreen).not.toHaveBeenCalled()
+  })
+
+  it('toggle-maximize：已最大化 → unmaximize', () => {
+    const win = installWin({ maximized: true, fullscreen: false })
+    handlers.get('window-toggle-maximize')!({ sender: {} })
+    expect(win.unmaximize).toHaveBeenCalledTimes(1)
+    expect(win.maximize).not.toHaveBeenCalled()
+  })
+
+  it('toggle-fullscreen：非全屏 → setFullScreen(true)（mac 绿钮语义，不碰 maximize）', () => {
+    const win = installWin({ maximized: false, fullscreen: false })
+    handlers.get('window-toggle-fullscreen')!({ sender: {} })
+    expect(win.setFullScreen).toHaveBeenCalledWith(true)
+    expect(win.maximize).not.toHaveBeenCalled()
+  })
+
+  it('toggle-fullscreen：全屏 → setFullScreen(false) 还原', () => {
+    const win = installWin({ maximized: false, fullscreen: true })
+    handlers.get('window-toggle-fullscreen')!({ sender: {} })
+    expect(win.setFullScreen).toHaveBeenCalledWith(false)
+  })
+
+  it('无窗口（fromWebContents 返回 null）→ 两 handler 均静默不抛', () => {
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null as never)
+    expect(() => handlers.get('window-toggle-maximize')!({ sender: {} })).not.toThrow()
+    expect(() => handlers.get('window-toggle-fullscreen')!({ sender: {} })).not.toThrow()
+  })
+})

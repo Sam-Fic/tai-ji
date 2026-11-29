@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult } from '@taiji/shared'
 import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
-  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_CLOSE, FULLSCREEN_CHANGED,
+  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED,
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
@@ -100,6 +100,8 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   windowMinimize(): Promise<void>
   /** 最大化/还原切换 */
   windowToggleMaximize(): Promise<void>
+  /** 全屏/还原切换（mac 绿钮语义；ChromeCapabilities.greenButtonAction='fullscreen' 时绿钮走此通道） */
+  windowToggleFullscreen(): Promise<void>
   /** 关闭当前窗口 */
   windowClose(): Promise<void>
   // ── Browser drawer（嵌入式浏览器）─────────────────────────────
@@ -370,6 +372,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
   windowMinimize: () => ipcRenderer.invoke(WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.invoke(WINDOW_TOGGLE_MAXIMIZE),
+  /** 全屏切换（mac 绿钮语义；ChromeCapabilities.greenButtonAction='fullscreen' 时绿钮走此通道） */
+  windowToggleFullscreen: () => ipcRenderer.invoke(WINDOW_TOGGLE_FULLSCREEN),
   windowClose: () => ipcRenderer.invoke(WINDOW_CLOSE),
   // ── Browser drawer（嵌入式浏览器）─────────────────────────────
   browserCreate: (sessionId: string, windowId: string) => ipcRenderer.invoke(BROWSER_CREATE, { sessionId, windowId }),
