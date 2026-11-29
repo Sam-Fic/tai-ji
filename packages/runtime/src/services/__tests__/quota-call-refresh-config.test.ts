@@ -126,6 +126,18 @@ describe('quota-call-refresh-config-helper 写侧', () => {
     }
   })
 
+  it('QCR-13: configDir 不存在但父目录可写 → set 自动建目录并落盘（D4-3：mkdir 在 try 内）', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'qcr-mkdir-'))
+    const dir = join(parent, 'nested', 'config') // 两层均不存在
+    try {
+      const w = setQuotaCallRefreshConfig(dir, { threshold: 7 })
+      expect(w.ok).toBe(true)
+      expect(getQuotaCallRefreshConfig(dir).config.threshold).toBe(7)
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
   it('QCR-12: symlink → 常规文件按目标内容读（D4-5：stat 跟随，FIFO 仍拒）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'qcr-symlink-'))
     const target = join(dir, 'real.json')
