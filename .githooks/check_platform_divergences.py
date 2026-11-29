@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# 平台分歧门禁（ADR-0200 多 OS 体验统一）：staged 新增/修改行出现平台分支构造时，
+# 必须已在分歧登记文档挂条目——未登记的平台分支 = 新的跨 OS 差异静默进入代码库
+# （历史教训：renderer 侧曾同时存在 7 处平台判定、3 套 API、2 种兜底，CSS 侧
+# data-platform 属性建了却零消费，全靠后人记性）。
+#
+# 扫描口径（staged diff 新增行，unified=0）：
+#   R1 renderer/ui/shared 侧（严格）：detectPlatform / isMac / navigator.platform /
+#      navigator.userAgent / data-platform / isMacPlatform / shortcutGlyphs 消费外的
+#      平台布尔构造
+#   R2 main 侧（按目录允许清单）：process.platform / darwin / win32 / linux 分支——
+#      窗口创建、更新容器、进程树等域天然需要平台分支，按域允许；窗口装饰域
+#      （window-factory）已收敛为三平台统一，新分支视为回归
+#   R3 测试文件（test/__tests__/*.test.ts）豁免：平台 stub 是测试基建
+#      （process.platform / navigator defineProperty 先例在先）
+#
+# 豁免：PLATFORM_SITE_ALLOWLIST（下方登记表，唯一机器登记处，逐条附理由）——语义
+# 登记（差异是什么、为什么接受、退役条件）在 docs/architecture/cross-platform-divergences.md，
+# 本表只做「文件 × 模式」的机器对账。新站点先登记后加白，禁止改扫描逻辑绕过。
+#
+# 用法：pre-commit 自动跑；手动 `python3 .githooks/check_platform_divergences.py`；
+# staged 无相关新增行时零成本放行。SKIP_PLATFORM_DIVERGENCE_CHECK=1 仅限线上热修复。
+
+from __future__ import annotations
+import re
+import subprocess
+import sys
+
+# (文件相对路径或 glob, 模式名) → 理由。模式名见 PATTERNS。
+PLATFORM_SITE_ALLOWLIST = {
+    # ── 单一事实源（收敛后的合法实现，ADR-0200）──
+    ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "detect-platform"):
+        "全仓唯一平台判定实现（UA），能力经 shared deriveChromeCapabilities 派生",
+    ("packages/shared/src/platform-capabilities.ts", "platform-kind"):
+        "能力契约与派生纯函数本体",
+    ("packages/shared/src/platform-kind.ts", "platform-kind"):
+        "平台词表本体",
+    ("packages/renderer/src/lib/shortcut-glyphs.ts", "shortcut-glyphs"):
+        "快捷键符号单一出口（消费 caps.shortcutGlyphs）",
+    ("packages/renderer/src/composables/sound-platform.ts", "caps-consume"):
+        "提示音平台档经 caps.soundProfile 派生（原第 3 套判定的收敛点）",
+    ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "caps-export"):
+        "getChromeCaps 出口（memo + 测试重置钩）",
+    # ── 测试基建：平台 stub / 能力 mock ──
+    ("packages/renderer/src/__tests__/helpers/platform-chrome-mock.ts", "detect-platform"):
+        "平台 chrome mock 基建（三态 detectPlatform + 能力派生）",
+    # ── main 侧天然平台域（按域允许，语义见登记文档）──
+    ("apps/electron/main/update/*", "process-platform"):
+        "更新容器三系异构（dmg/exe/AppImage + 三套替换机制），登记 os-capability",
+    ("apps/electron/main/supervisor/*", "process-platform"):
+        "进程树/端口/env 的 OS 机制差异（taskkill/pgrep/lsof），登记 os-capability",
+    ("apps/electron/main/diagnostics/*", "process-platform"):
+        "诊断 bundle 的平台字段归集",
+    ("apps/electron/main/gateway/sound-handlers.ts", "process-platform"):
+        "提示音三通道（afplay/paplay/renderer-Audio），登记 os-capability",
+    ("apps/electron/main/gateway/browser-handlers.ts", "process-platform"):
+        "浏览器 view 的平台分支（既有域）",
+    ("apps/electron/main/utils/*", "process-platform"):
+        "路径分隔符/数据目录的平台适配（既有域）",
+    ("apps/electron/main/logs/*", "process-platform"):
+        "日志目录平台适配（既有域）",
+    ("apps/electron/main/browser/*", "process-platform"):
+        "嵌入浏览器 view 平台适配（既有域）",
+    ("apps/electron/main/remote-access/*", "process-platform"):
+        "远程访问文件权限位（0600 在 win 是 no-op），登记 os-capability",
+    ("apps/electron/main/sessions/*", "process-platform"):
+        "session 导出对话框平台适配（既有域）",
+    ("packages/shared/src/sound-defaults.ts", "sound-platform"):
+        "三平台提示音默认表 SSOT（登记 os-convention）",
+    ("packages/shared/src/paths.ts", "process-platform"):
+        "路径推导平台适配（既有域）",
+    ("packages/extension-protocol/src/background-task-process.ts", "process-platform"):
+        "后台任务进程管理平台分支（既有域）",
+    ("packages/subagent-core/src/execution/engine/client/*", "process-platform"):
+        "引擎进程管理平台分支（既有域）",
+    ("packages/zcode-subagent-cli/src/*", "process-platform"):
+        "zcode 引擎 spawn 平台分支（既有域）",
+    ("packages/subagent-engine-sdk/src/*", "process-platform"):
+        "引擎 SDK spawn 平台分支（既有域）",
+    ("packages/runtime/src/services/background-task/*", "process-platform"):
+        "runtime 后台任务平台分支（既有域）",
+}
+
+# 模式名 → 正则（只匹配「分支构造」语义，不匹配纯词表/注释引用）
+PATTERNS = {
+    "detect-platform": re.compile(r"\bdetectPlatform\s*\("),
+    "is-mac": re.compile(r"\bisMac\b|\bisMacPlatform\b"),
+    "navigator-probe": re.compile(r"navigator\.(platform|userAgent)"),
+    "data-platform": re.compile(r"data-platform"),
+    "process-platform": re.compile(r"process\.platform"),
+    "platform-literal": re.compile(r"['\"](darwin|win32|linux)['\"]"),
+    "window-decoration": re.compile(r"titleBarStyle|trafficLightPosition|frame:\s*false|roundedCorners|transparent:\s*true"),
+    "caps-consume": re.compile(r"getChromeCaps\s*\("),
+    "caps-export": re.compile(r"deriveChromeCapabilities|__resetChromeCapsMemoForTest"),
+    "shortcut-glyphs": re.compile(r"formatShortcut\s*\("),
+    "platform-kind": re.compile(r"PlatformKind"),
+    "sound-platform": re.compile(r"SoundPlatform"),
+}
+
+# 窗口装饰域：三平台统一后的回归防线——window-factory 新增长台分支构造即红
+# （frame:false 统一实现在此文件，允许清单只认既有条目）。
+STRICT_FILES = [
+    "apps/electron/main/window/window-factory.ts",
+]
+
+SCAN_EXCLUDE = re.compile(
+    r"(^|/)(__tests__|test|tests)(/|\.)|\.test\.|\.spec\.|/dist/|/node_modules/|^docs/|^\.tmp/|^\.agents/"
+)
+
+
+def staged_added_lines() -> list[tuple[str, str]]:
+    """staged 新增行（file, line）二元组。"""
+    out = subprocess.run(
+        ["git", "diff", "--cached", "--unified=0", "--no-color", "-U0"],
+        capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        print(f"[platform-divergence] git diff 失败：{out.stderr.strip()}")
+        sys.exit(2)
+    results: list[tuple[str, str]] = []
+    current_file = None
+    for raw in out.stdout.splitlines():
+        if raw.startswith("+++ b/"):
+            current_file = raw[len("+++ b/"):]
+        elif raw.startswith("+") and not raw.startswith("+++") and current_file:
+            results.append((current_file, raw[1:].strip()))
+    return results
+
+
+def matches_allowlist(file: str, mode: str) -> bool:
+    import fnmatch
+    for (f, m), reason in PLATFORM_SITE_ALLOWLIST.items():
+        if m != mode:
+            continue
+        if fnmatch.fnmatch(file, f) or file == f:
+            return True
+    return False
+
+
+def main():
+    hits = []
+    for file, line in staged_added_lines():
+        if SCAN_EXCLUDE.search(f"/{file}") or SCAN_EXCLUDE.search(file):
+            continue
+        for mode, pattern in PATTERNS.items():
+            if not pattern.search(line):
+                continue
+            if matches_allowlist(file, mode):
+                continue
+            hits.append((file, mode, line))
+
+    if hits:
+        print("[platform-divergence] 失败：staged 出现未登记的跨 OS 平台分支构造")
+        for file, mode, line in hits:
+            print(f"  ✗ {file} [{mode}]")
+            print(f"    {line}")
+        print("[FIX] 二选一：① 该分歧确需接受——先在 docs/architecture/cross-platform-divergences.md")
+        print("      登记（差异/根因/判定/退役条件四段），再在 .githooks/check_platform_divergences.py")
+        print("      的 PLATFORM_SITE_ALLOWLIST 加『文件 × 模式』条目并附理由；")
+        print("      ② 能收敛——改用 ChromeCapabilities 能力位（packages/shared/src/platform-capabilities.ts），")
+        print("      组件只消费能力不判断平台（ADR-0200）。")
+        sys.exit(1)
+    print("[platform-divergence] OK：staged 无未登记平台分支")
+
+
+if __name__ == "__main__":
+    main()

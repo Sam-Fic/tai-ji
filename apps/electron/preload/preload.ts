@@ -95,7 +95,7 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   localFileRead(absPath: string): Promise<LocalFileReadResult>
   /** 监听 macOS 全屏状态变化 */
   onFullscreenChanged(callback: (payload: { isFullscreen: boolean }) => void): () => void
-  // ── 窗口控制（win/linux 自绘圆点点击）─────────────────────────
+  // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
   /** 最小化当前窗口 */
   windowMinimize(): Promise<void>
   /** 最大化/还原切换 */
@@ -367,7 +367,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on(FULLSCREEN_CHANGED, handler)
     return () => ipcRenderer.removeListener(FULLSCREEN_CHANGED, handler)
   },
-  // ── 窗口控制（win/linux 自绘圆点点击）─────────────────────────
+  // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
   windowMinimize: () => ipcRenderer.invoke(WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.invoke(WINDOW_TOGGLE_MAXIMIZE),
   windowClose: () => ipcRenderer.invoke(WINDOW_CLOSE),

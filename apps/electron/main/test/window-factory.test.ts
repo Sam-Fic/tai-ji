@@ -1,16 +1,22 @@
 /**
- * window-factory 窗口级拓扑配置源码断言（review MF-5）。
+ * window-factory 窗口级拓扑配置断言（review MF-5；ADR-0200 全自绘档改版）。
  *
  * D-6 拓扑回填的窗口级配置（BrowserWindow options）零单测，且创建 BrowserWindow
- * 需要 electron 运行时（vitest 无法实例化）。改用源码断言（fork-keymap.test.ts 同款
- * readFileSync 模式）：断言配置常量存在且数值正确，防止回填被后续改动静默退化。
+ * 需要 electron 运行时（vitest 无法实例化）。本文件用 electron mock 捕获构造参数，
+ * 以「平台 stub × 行为断言」验证（替代改版前的源码字符串对账——字符串对账在
+ * 全自绘档把 mac 也改成 frame:false 时会以「字符串消失」的形式假绿，不断言任何
+ * 真实平台行为）。
  *
  * 覆盖：
- *  - title：prod 'TaiJi' / dev 'TaiJi dev'（dev 实例区分，见 window-factory createWindow）
- *  - mac titleBarStyle 'hidden' + trafficLightPosition {x:8,y:16}（ui-replica M2 demo 40px 卡头档：
- *    窗口上边距 4 + 卡头半高 20 = 中线 y24，扣 macOS 渲染偏置 ~1.75pt 推导 y≈16，与 AppNavControls
- *    top9 + 32/2 中线 y25 共线；真机校准项）
- *  - win/linux frame:false（renderer TrafficLight 自绘圆点 mimic mac，left-2 = x8 与 mac 同位）
+ *  - title：prod 'TaiJi' / dev 'TaiJi dev'（dev 实例区分）
+ *  - 三平台统一 frame:false 且无 titleBarStyle/trafficLightPosition（全自绘档：
+ *    红黄绿/拖拽/圆角策略全部应用自理，圆角轮廓 A 不加深显式配置键）
+ *  - 三平台统一尺寸：工作区比例取值（ADR-0117 语义扩展为全平台，mac 恒 1200×800
+ *    特例与「仅非 mac 持久化」裁剪已删）
+ *  - 持久化挂点仅主窗口（isMainWindow 门），三平台一致
+ *
+ * 平台 stub：Object.defineProperty(process, 'platform')（先例：
+ * packages/extension-protocol background-task-process.test.ts），afterEach 还原。
  *
  * 运行：cd apps/electron/main && npx vitest run test/window-factory.test.ts
  */
@@ -21,20 +27,31 @@ import { readFileSync } from 'node:fs'
 // （tsconfig 未开 allowImportingTsExtensions），静态 import 无需该开关
 import { createWindow } from '../window/window-factory.js'
 
+// 源码读取（仅用于纯字面量断言：dev title 变体走 Vite dev server 路径，
+// 测试环境无 dev server，行为断言不可达）
+const source = readFileSync(new URL('../window/window-factory.ts', import.meta.url), 'utf-8')
+
 // ── showInactive env 矩阵（S10：mock BrowserWindow 运行时行为断言）────────
-// 源码断言（下方）验证配置文本存在；本组用 runtime mock 验证行为：
-// TAIJI_E2E=1 / TAIJI_DEV_BACKGROUND=1 → showInactive（不抢前台焦点）；均未置 → show。
-const { showSpy, showInactiveSpy, captureOnce } = vi.hoisted(() => ({
+// 本组用 runtime mock 验证行为：TAIJI_E2E=1 / TAIJI_DEV_BACKGROUND=1 → showInactive
+// （不抢前台焦点）；均未置 → show。
+const { showSpy, showInactiveSpy, captureOnce, ctorOptions, attachSpy } = vi.hoisted(() => ({
   showSpy: vi.fn(),
   showInactiveSpy: vi.fn(),
   // 按事件名捕获：merge 后 window-factory 还有 once('closed')（windows Map 清理钩）
   // 注册在 ready-to-show 之后，单一 cb 槽会被覆盖——S10 必须取
   // ready-to-show 自己的回调，不能拿“最后一个 once”。
   captureOnce: { cbs: {} as Record<string, () => void> },
+  // BrowserWindow 构造参数捕获（替代源码字符串对账）
+  ctorOptions: { current: null as Record<string, unknown> | null },
+  // window-state 持久化 attach spy（验证仅主窗口挂载）
+  attachSpy: vi.fn(),
 }))
 
 vi.mock('electron', () => {
   class MockBrowserWindow {
+    constructor(options: Record<string, unknown>) {
+      ctorOptions.current = options
+    }
     show = showSpy
     showInactive = showInactiveSpy
     maximize = vi.fn()
@@ -42,9 +59,8 @@ vi.mock('electron', () => {
     once = (event: string, cb: () => void) => { captureOnce.cbs[event] = cb }
     isDestroyed = () => false
     destroy = vi.fn()
-    // 以下四员是 window-state 持久化挂点的结构依赖（非 mac 分支才触达；mac 跑测零调用，
-    // 备齐是为跨平台跑测保险——非 mac 机器上 createWindow 会走非 mac 分支）
-    getBounds = () => ({ width: 1200, height: 800 })
+    // window-state 持久化挂点的结构依赖（三平台统一后都触达）
+    getBounds = () => ({ width: 1190, height: 780 })
     isMaximized = () => false
     isFullScreen = () => false
     loadFile = vi.fn().mockResolvedValue(undefined)
@@ -55,57 +71,103 @@ vi.mock('electron', () => {
   return {
     app: { getAppPath: () => '/mock-app-root' },
     shell: { openExternal: vi.fn() },
-    // 非 mac 分支取主屏工作区算默认尺寸（mac 跑测不触达，同上为跨平台保险）
     screen: { getPrimaryDisplay: () => ({ workArea: { width: 1920, height: 1040 } }) },
     BrowserWindow: MockBrowserWindow,
   }
 })
 
-const sourcePath = new URL('../window/window-factory.ts', import.meta.url)
-const source = readFileSync(sourcePath, 'utf-8')
+// window-state 持久化 stub：隔离 IO（load 恒 null → 走默认比例尺寸），attach 计数。
+// window-state.ts 自身有完整单测（公式/clamp/防抖），此处只验证 factory 的挂载门。
+vi.mock('../window/window-state.js', () => ({
+  createMainWindowStatePersistence: () => ({ load: () => null, attach: attachSpy }),
+  pickInitialSize: (_workArea: unknown, persisted: unknown) =>
+    persisted ? { width: 1000, height: 700 } : { width: 1190, height: 780 },
+}))
+
+/** 平台 stub（保存/还原 descriptor，防跨用例污染）。 */
+function stubPlatform(value: string): () => void {
+  const own = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value, configurable: true })
+  return () => {
+    if (own) Object.defineProperty(process, 'platform', own)
+    else delete (process as { platform?: string }).platform
+  }
+}
+
+const DEPS = { isDev: false, generateId: () => 'w-test' }
 
 describe('window-factory: D-6 窗口级拓扑配置', () => {
-  it('title：prod 为 TaiJi，dev 为 TaiJi dev（dev 实例区分）', () => {
+  it('title：prod 为 TaiJi（行为断言）；dev 变体为纯字面量三元（源码断言）', async () => {
+    await createWindow(undefined, DEPS)
+    expect(ctorOptions.current?.title).toBe('TaiJi')
+    // dev 变体（'TaiJi dev'）触发 Vite dev server 加载路径，测试环境不可达——
+    // 纯字面量三元用源码断言覆盖，其余窗口配置全部走上方行为断言
     expect(source).toContain("title: deps.isDev ? 'TaiJi dev' : 'TaiJi'")
-  })
-
-  it('mac：titleBarStyle hidden + trafficLightPosition {x:8,y:16}（demo 40px 卡头档，与 chrome 行中线共线）', () => {
-    expect(source).toContain("titleBarStyle: 'hidden' as const")
-    expect(source).toContain('trafficLightPosition: { x: 8, y: 16 }')
-  })
-
-  it('win/linux：frame:false（renderer TrafficLight 自绘圆点 mimic mac）', () => {
-    expect(source).toContain(': { frame: false }')
   })
 })
 
-describe('window-factory: 跨平台窗口外壳 u-window-state 源码断言（§6.4）', () => {
-  it('darwin 分支创建参数逐字不动：恒 1200×800（mac 首启/重启尺寸行为与现状一致）', () => {
-    expect(source).toContain('...(isMac ? { width: 1200, height: 800 } : initialSize)')
-    // darwin 分支零计算零 IO：isMac 短路在先，screen/持久化只进非 mac 分支
-    expect(source).toContain("if (!isMac) {")
+describe('window-factory: 跨平台窗口装饰（ADR-0200 全自绘档 + 圆角轮廓 A）', () => {
+  afterEach(() => {
+    ctorOptions.current = null
+    attachSpy.mockClear()
   })
 
-  it('darwin 分支无新增窗口键（§6.2：roundedCorners 默认即 true 显式化已否决；不采透明窗口方案丙）', () => {
-    expect(source).not.toContain('roundedCorners')
-    expect(source).not.toContain('transparent')
-    expect(source).not.toContain('fullscreenable')
-    expect(source).not.toContain('backgroundMaterial')
-  })
+  it.each(['darwin', 'win32', 'linux'] as const)(
+    '%s：frame:false 且无 titleBarStyle/trafficLightPosition（三平台统一自绘 chrome）',
+    async (platform) => {
+      const restore = stubPlatform(platform)
+      try {
+        await createWindow(undefined, DEPS)
+        const opts = ctorOptions.current!
+        expect(opts.frame).toBe(false)
+        // 全自绘档：OS 绘制通道关闭（mac 原 titleBarStyle:'hidden' + trafficLightPosition 已删）
+        expect(opts).not.toHaveProperty('titleBarStyle')
+        expect(opts).not.toHaveProperty('trafficLightPosition')
+        // 圆角轮廓 A：不加深显式配置键（ADR-0116 防复发——显式 roundedCorners:true 是 no-op；
+        // transparent 统一圆角丢贴边吸附与阴影，P0 级风险）
+        expect(opts).not.toHaveProperty('roundedCorners')
+        expect(opts).not.toHaveProperty('transparent')
+        expect(opts).not.toHaveProperty('backgroundMaterial')
+      } finally {
+        restore()
+      }
+    },
+  )
 
-  it('非 mac 分支含工作区比例取值调用（defaultSizeFor/pickInitialSize 纯函数在 window-state.ts）', () => {
-    expect(source).toContain('screen.getPrimaryDisplay().workArea')
-    expect(source).toContain('pickInitialSize(workArea, restoredWindowState)')
-  })
+  it.each(['darwin', 'win32', 'linux'] as const)(
+    '%s：尺寸走工作区比例取值 1190×780（mac 恒 1200×800 特例已删，ADR-0117 扩展全平台）',
+    async (platform) => {
+      const restore = stubPlatform(platform)
+      try {
+        await createWindow(undefined, DEPS)
+        const opts = ctorOptions.current!
+        // mock workArea 1920×1040：round(1920×0.62)=1190 / round(1040×0.75)=780
+        expect(opts.width).toBe(1190)
+        expect(opts.height).toBe(780)
+        expect(opts.minWidth).toBe(800)
+        expect(opts.minHeight).toBe(600)
+      } finally {
+        restore()
+      }
+    },
+  )
 
-  it('持久化挂点：仅主窗口门（isMainWindow）+ attach + show 后按恢复态 maximize', () => {
-    // 迁移窗口（create-window IPC）不读不挂——window-state.json 单写者结构性保证
-    expect(source).toContain('options?.isMainWindow === true')
-    expect(source).toContain('if (windowStatePersistence) {')
-    expect(source).toContain('windowStatePersistence.attach(win)')
-    expect(source).toContain('if (restoredWindowState?.isMaximized) {')
-    expect(source).toContain('win.maximize()')
-  })
+  it.each(['darwin', 'win32', 'linux'] as const)(
+    '%s：持久化仅挂主窗口（isMainWindow 门），迁移窗口不读不挂',
+    async (platform) => {
+      const restore = stubPlatform(platform)
+      try {
+        await createWindow({ isMainWindow: true }, DEPS)
+        expect(attachSpy).toHaveBeenCalledTimes(1)
+        attachSpy.mockClear()
+        // 迁移窗口（create-window IPC）：不挂——window-state.json 单写者结构性保证
+        await createWindow({ windowId: 'w-migrated' }, DEPS)
+        expect(attachSpy).not.toHaveBeenCalled()
+      } finally {
+        restore()
+      }
+    },
+  )
 })
 
 describe('window-factory: ready-to-show 焦点策略 env 矩阵（S10）', () => {
@@ -119,7 +181,7 @@ describe('window-factory: ready-to-show 焦点策略 env 矩阵（S10）', () =>
   })
 
   async function createAndFireReadyToShow() {
-    const { win } = await createWindow(undefined, { isDev: false, generateId: () => 'w-test' })
+    const { win } = await createWindow(undefined, DEPS)
     const readyToShow = captureOnce.cbs['ready-to-show']
     expect(readyToShow).toBeTypeOf('function')
     readyToShow!()

@@ -419,8 +419,22 @@ beforeEach(() => {
   platformChromeMock.detectPlatform.mockReturnValue('win')
 })
 
-describe('TrafficLight win/linux 交互路径', () => {
-  it('win 态渲染 3 个自绘圆点（红 close / 黄 minimize / 绿 maximize）', () => {
+describe('TrafficLight 自绘交互路径（ADR-0200 全自绘档：三平台同一渲染）', () => {
+  it('渲染 3 个自绘圆点（红 close / 黄 minimize / 绿 zoom，全平台同一几何 14px/中心距23）', () => {
+    const wrapper = mount(TrafficLight)
+    // 几何（严格共线规格）：14px 圆点（h-3.5 w-3.5）+ 中心距 23px（gap-[9px]）+ 容器 top-[14px]
+    const dots = wrapper.findAll('.tl-dot')
+    expect(dots).toHaveLength(3)
+    for (const d of dots) {
+      expect(d.classes()).toContain('h-3.5')
+      expect(d.classes()).toContain('w-3.5')
+    }
+    const tl = wrapper.find('.traffic-light')
+    expect(tl.classes()).toContain('top-[14px]')
+    expect(tl.classes()).toContain('gap-[9px]')
+  })
+
+  it('aria-label 映射 close / minimize / maximize（i18n zh-CN）', () => {
     const wrapper = mount(TrafficLight)
     const dots = wrapper.findAll('.tl-dot')
     expect(dots).toHaveLength(3)
@@ -448,19 +462,26 @@ describe('TrafficLight win/linux 交互路径', () => {
     expect(ipcMock.windowToggleMaximize).toHaveBeenCalledTimes(1)
   })
 
-  it('mac 态不渲染自绘圆点（红黄绿由 OS 绘制），IPC 不可达', async () => {
+  it('mac 态同样渲染自绘圆点（全自绘档：原 OS 绘制路径已删），IPC 可达', async () => {
     platformChromeMock.detectPlatform.mockReturnValue('mac')
     const wrapper = mount(TrafficLight)
 
-    // 模板 v-if !isMac：无任何按钮/圆点可点击
-    expect(wrapper.findAll('.tl-dot')).toHaveLength(0)
-    expect(wrapper.findAll('button')).toHaveLength(0)
+    // 自绘档 mac 不再有空占位分支：三平台同一渲染、同一 IPC 路径
+    const dots = wrapper.findAll('.tl-dot')
+    expect(dots).toHaveLength(3)
+    await dots[2].trigger('click')
+    expect(ipcMock.windowToggleMaximize).toHaveBeenCalledTimes(1)
+  })
 
-    // 空占位 div 上点击不触发任何窗口控制 IPC
-    await wrapper.find('.traffic-light').trigger('click')
-    expect(ipcMock.windowClose).not.toHaveBeenCalled()
-    expect(ipcMock.windowMinimize).not.toHaveBeenCalled()
-    expect(ipcMock.windowToggleMaximize).not.toHaveBeenCalled()
+  it('绿钮悬停符号为 ⤢ 全屏箭头字形（16 viewBox 内联 SVG，替换原 lucide Plus）', () => {
+    const wrapper = mount(TrafficLight)
+    const green = wrapper.findAll('.tl-dot')[2]
+    const sym = green.find('svg')
+    expect(sym.exists()).toBe(true)
+    expect(sym.attributes('viewBox')).toBe('0 0 16 16')
+    expect(sym.attributes('stroke-width')).toBe('1.9')
+    // 符号锁 size-2.5（14px 圆点 × 70% ≈ 9.8px；Button 基类 [&_svg]:size-4 被使用方类压住）
+    expect(sym.classes()).toContain('size-2.5')
   })
 
   it('全屏态根 div opacity-0 + pointer-events-none 成对（review MF-1 防隐形劫持）', async () => {

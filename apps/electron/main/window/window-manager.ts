@@ -51,7 +51,9 @@ export class WindowManager implements IWindowManager {
   register(windowId: string, win: BrowserWindow): void {
     this.windows.set(windowId, { windowId, win, state: this.createInitialState(windowId) })
 
-    // Notify renderer when macOS fullscreen state changes
+    // 全屏态变化推送 renderer（三系均触发：macOS 系统全屏 / Windows F11 / Linux WM 全屏；
+    // ADR-0200 注释修正——原注释按 mac 专属描述，win/linux 路径实际同样可达，
+    // renderer 消费（preload 隐藏 browser view）在三系都生效）
     win.on('enter-full-screen', () => {
       win.webContents.send(FULLSCREEN_CHANGED, { isFullscreen: true })
     })

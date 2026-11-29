@@ -72,10 +72,12 @@ export function registerPrivilegedHandlers(deps: IpcHandlerDeps): void {
   // 而非依赖 ipcMain.handle 的 invoke rejection 兜底。降级目标对称：无聚焦窗口 / dialog 崩溃都返回 canceled。
   //
   // [HISTORICAL] defaultPath 兜底到 homedir：
-  // 省略 defaultPath 时 macOS 原生目录选择器会用 OS 记忆的上次位置；若该位置已被删除，
-  // Finder 会回退到 Documents（非预期，用户期望回退到 ~）。由渲染端传入候选 defaultPath
-  //（通常是 currentCwd），主进程 existsSync 检查——存在则用，否则降级 homedir。
-  // 不能把"已删除目录"原样传给 dialog：否则又触发 OS 的 Documents 回退，丢失意义。
+  // 省略 defaultPath 时原生目录选择器会用 OS 记忆的上次位置；若该位置已被删除，
+  // 各 OS 回退目标不同（ADR-0200 注释补全）：macOS Finder 回退 Documents、
+  // Windows IFileDialog 回退「快速访问」、Linux GTK/Qt 回退行为依 DE 而异——
+  // 均非预期的 ~ 。由渲染端传入候选 defaultPath（通常是 currentCwd），主进程
+  // existsSync 检查——存在则用，否则降级 homedir（三系统一语义）。
+  // 不能把"已删除目录"原样传给 dialog：否则又触发 OS 的上述回退，丢失意义。
   ipcMain.handle(
     PICK_DIRECTORY,
     async (_event, options?: { title?: string; defaultPath?: string }) => {

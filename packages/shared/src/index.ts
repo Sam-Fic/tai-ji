@@ -733,3 +733,10 @@ export type {
   SessionsRecoveryProgressPayload,
 } from './readiness'
 export { READINESS_CAPABILITY_ENTRY_FIELDS, READINESS_SNAPSHOT_FIELDS } from './readiness'
+// 平台能力契约域（多 OS 体验统一，ADR-0200）：平台词表 + 窗口外壳能力派生——
+// renderer usePlatformChrome.getChromeCaps 与 main 窗口分支的共同契约；常量字段
+// （nativeTrafficLights/inAppCornerRadius/dragStripRequired）承载裁决后的事实，
+// 消费方禁写平台 if（门禁见 docs/architecture/cross-platform-divergences.md）。
+export type { PlatformKind } from './platform-kind'
+export type { ChromeCapabilities } from './platform-capabilities'
+export { deriveChromeCapabilities } from './platform-capabilities'

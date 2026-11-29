@@ -666,6 +666,19 @@ textarea {
   background: var(--accent-ring);
 }
 
+/* 输入光标色（ADR-0200 原生面统一）：零声明时光标色隐式等于文字色——亮色主题下
+   深色光标落在浅底上近乎不可见。显式跟随主前景（继承属性，:root 一处声明全覆盖）。
+   caret 宽度/闪烁节奏随 OS（ClearType 面），登记接受。 */
+:root { caret-color: var(--neutral-fg); }
+
+/* autofill 保险（ADR-0200 原生面统一）：Chromium autofill 黄底会漏进暗色应用
+   （NetworkServerCard 的 new-password 是触发面）。color-scheme 声明不覆盖 autofill
+   背景，须显式压：inset 大阴影盖 UA 黄底 + text-fill-color 保文字可读。 */
+:-webkit-autofill {
+  box-shadow: 0 0 0 100px var(--bg-input) inset;
+  -webkit-text-fill-color: var(--neutral-fg);
+}
+
 /* 隐蔽 overlay 滚动条（对齐 TurnRail 窄条风格：细 / 透明 track / thumb 默认弱、hover 亮） */
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }

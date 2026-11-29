@@ -4,15 +4,14 @@
     base 平铺（bg-bg）+ aside 透明融合 + main 三卡浮起。
     padding 对齐 demo .app { padding: 4px 4px 4px 0 }：上/右/下 4px，左 0（aside 透明融合直接贴窗口左缘，
     侧栏内容边距由 Sidebar 自持）。traffic light 安全区在 AsideRegion 内（padding-top:44px 恒定）。
+    根圆角：ADR-0200 全自绘档 + 圆角轮廓 A 后三平台均不渲染——mac 改 frame:false 失系统圆角，
+    应用内圆角会在方角窗口里产生四角色差块（Win11 系统圆角 / mac·Win10·Linux 方角 =
+    接受 OS 能力，登记见分歧文档）；卡片自带 12px 圆角不受影响。
   -->
   <!-- 侧栏-main 卡缝 = SidebarResizeHandle 本体（4px，侧栏-main 缝 4px 节奏不变）：根容器无 gap——
-       缝由 handle 元素承载（可拖动调侧栏宽度），折叠态 handle 与 aside 一起消失，main 自然贴左。
-       圆角：rounded-[10px] 仅 mac（三平台圆角策略，跨平台窗口外壳设计 §6.2）——mac 系统圆角 + 应用内圆角共线保留；
-       win/linux 是不透明方形窗口，应用内圆角只会产生四角色差小方块，故非 mac 不渲染该类（类绑定，拓扑测试两态断言）。
-       窗口侧不加任何圆角配置键（roundedCorners 默认即 true 是 no-op，已否决）。 -->
+       缝由 handle 元素承载（可拖动调侧栏宽度），折叠态 handle 与 aside 一起消失，main 自然贴左。 -->
   <div
     class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-1 pr-1"
-    :class="[isMac ? 'rounded-[10px]' : '']"
     data-testid="app-shell"
   >
     <AsideRegion />
@@ -35,7 +34,7 @@ import { defineAsyncComponent, defineComponent, h, provide, ref, watch } from 'v
 import { useKeyOrchestrator } from '@/composables/features/app/key-orchestrator'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSessionStore } from '@/stores/session'
-import { detectPlatform, usePlatformChrome } from '@/composables/effects/usePlatformChrome'
+import { usePlatformChrome } from '@/composables/effects/usePlatformChrome'
 import { useSettingsShell } from '@/composables/shell/useSettingsShell'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
@@ -83,10 +82,6 @@ const navigation = useNavigationStore()
 const session = useSessionStore()
 const sidebar = useSidebarStore()
 const { syncSessionToPanel } = useSidebar()
-
-// 圆角平台分支（设计 §6.2）：与 TrafficLight 同源判定（usePlatformChrome 的 detectPlatform），
-// 驱动根节点 rounded-[10px] 仅 mac 渲染；jsdom/真实模块回退 'mac'，mac 行为零变化。
-const isMac = detectPlatform() === 'mac'
 
 /** Settings modal 开关（⌘, / sidebar 用户区触发；带分区参数 = 直达对应 nav 分区，
  *  侧栏底部「远程连接」钮经此开到 remote-access——demo 独立远程 modal 的真实功能等价接线） */

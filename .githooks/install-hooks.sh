@@ -1839,6 +1839,27 @@ else
 fi
 
 # ============================================================================
+# 平台分歧门禁（ADR-0199）：staged 新增行出现未登记的平台分支构造即红
+#   场景：跨 OS 差异静默增长——renderer 曾 7 处平台判定并存、data-platform 零消费。
+#   语义登记处 = docs/architecture/cross-platform-divergences.md；
+#   机器豁免登记处 = .githooks/check_platform_divergences.py 的 PLATFORM_SITE_ALLOWLIST。
+#   不设独立 SKIP_* 开关（R1 惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+# ============================================================================
+
+PLATFORM_DIVERGENCE_CHECKER=".githooks/check_platform_divergences.py"
+
+if [ ! -f "$PLATFORM_DIVERGENCE_CHECKER" ]; then
+    echo -e "${YELLOW}[WARN] 找不到检查脚本 $PLATFORM_DIVERGENCE_CHECKER${NC}"
+elif python3 "$PLATFORM_DIVERGENCE_CHECKER"; then
+    :
+else
+    echo ""
+    echo -e "${RED}[ERROR] 平台分歧门禁失败：存在未登记的跨 OS 平台分支${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+
+# ============================================================================
 # i18n CJK 残留检测（.vue 模板不得含硬编码中文）
 # ============================================================================
 

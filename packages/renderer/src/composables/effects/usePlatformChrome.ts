@@ -6,14 +6,20 @@
  *   （mac 系统画红黄绿 / win·linux 自绘圆点）
  * - 暴露 module-level 单例 isFullscreen ref：全屏态全局共享
  *   （TrafficLight opacity / AppNavControls left 两态变换消费它，spec §二）
+ * - `getChromeCaps()`：窗口外壳能力单一出口（ADR-0200）——组件消费能力位，
+ *   不判断平台；能力由 detectPlatform 经 shared `deriveChromeCapabilities` 派生
  *
  * 平台判定：navigator.userAgent 字符串匹配（不新增 IPC，减少 main 改动）。
+ * Electron renderer 的 UA 由 Electron 按 OS 设置、不可被应用伪造，与 main
+ * `process.platform` 同源；这是全仓唯一平台判定实现（原 7 处已收敛，见
+ * docs/architecture/cross-platform-divergences.md 平台判定条目）。
  * web/mock 环境无 electronAPI 时全屏监听优雅降级（isFullscreen 恒 false）。
  *
  * 依赖方向：读全局 window.electronAPI（lib/ipc 同源），无下游。
  */
 import { onMounted, ref } from 'vue'
 import type { Ref } from 'vue'
+import { deriveChromeCapabilities, type ChromeCapabilities } from '@taiji/shared'
 import { onFullscreenChanged } from '@/lib/ipc'
 
 export type Platform = 'mac' | 'win' | 'linux'
@@ -25,6 +31,22 @@ export function detectPlatform(): Platform {
   if (ua.includes('Win')) return 'win'
   if (ua.includes('Linux')) return 'linux'
   return 'mac' // fallback：开发机 mac
+}
+
+/**
+ * 窗口外壳能力（模块级 memo：平台运行期不变）。
+ * 消费范式：`const caps = getChromeCaps()` 后读能力位；禁止 `detectPlatform() === 'mac'` 式分支
+ * （新增分支须先在分歧登记文档挂条目，pre-commit 门禁拦截未登记项）。
+ */
+let capsMemo: ChromeCapabilities | undefined
+export function getChromeCaps(): ChromeCapabilities {
+  if (!capsMemo) capsMemo = deriveChromeCapabilities(detectPlatform())
+  return capsMemo
+}
+
+/** 测试专用：清空能力 memo（navigator 桩变更后重新派生，测试隔离用）。 */
+export function __resetChromeCapsMemoForTest(): void {
+  capsMemo = undefined
 }
 
 /**

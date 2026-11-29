@@ -34,5 +34,5 @@ const modelValue = useVModel(props, "modelValue", emits, {
 </script>
 
 <template>
-  <input v-model="modelValue" :aria-invalid="error ? 'true' : undefined" :class="cn('flex h-[32px] w-full rounded-md border border-input bg-bg-input px-[12px] text-[length:var(--text-sm)] file:border-0 file:bg-transparent file:text-neutral-fg file:text-sm file:font-medium placeholder:text-neutral-mid outline-none focus-visible:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring)] focus-visible:-outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50', error && 'border-danger', props.class)">
+  <input v-model="modelValue" spellcheck="false" :aria-invalid="error ? 'true' : undefined" :class="cn('flex h-[32px] w-full rounded-md border border-input bg-bg-input px-[12px] text-[length:var(--text-sm)] file:border-0 file:bg-transparent file:text-neutral-fg file:text-sm file:font-medium placeholder:text-neutral-mid outline-none focus-visible:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--focus-ring)] focus-visible:-outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50', error && 'border-danger', props.class)">
 </template>

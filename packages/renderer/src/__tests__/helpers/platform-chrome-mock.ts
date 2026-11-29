@@ -16,15 +16,19 @@ export const platformChromeMock = {
   detectPlatform: vi.fn<() => DetectPlatform>(() => 'mac'),
 }
 
-/** vi.mock factory：用共享态装配被 mock 模块（detectDefault = 该测试文件的默认平台）。 */
+/** vi.mock factory：用共享态装配被 mock 模块（detectDefault = 该测试文件的默认平台）。
+ *  getChromeCaps 与真实模块同构：经 shared deriveChromeCapabilities 派生（随 mock 的
+ *  detectPlatform 切换），保证能力消费方在测试里读到与生产一致的派生结果。 */
 export async function installPlatformChromeMock(detectDefault: DetectPlatform): Promise<Record<string, unknown>> {
   const { ref } = await import('vue')
+  const { deriveChromeCapabilities } = await import('@taiji/shared')
   const isFullscreen = ref(false)
   platformChromeMock.isFullscreen = isFullscreen
   platformChromeMock.detectPlatform.mockReturnValue(detectDefault)
   return {
     usePlatformChrome: () => ({ isFullscreen }),
     detectPlatform: platformChromeMock.detectPlatform,
+    getChromeCaps: () => deriveChromeCapabilities(platformChromeMock.detectPlatform()),
   }
 }
 

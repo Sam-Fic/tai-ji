@@ -162,13 +162,13 @@ export const GET_WINDOWS = 'get-windows' as const
 export const FOCUS_WINDOW = 'focus-window' as const
 /** 窗口列表变化推送（main → renderer；创建/关闭/更新）。 */
 export const WINDOW_LIST_UPDATED = 'window-list-updated' as const
-/** 最小化当前窗口（invoke；win/linux 自绘圆点点击）。 */
+/** 最小化当前窗口（invoke；三平台自绘红黄绿点击，ADR-0200）。 */
 export const WINDOW_MINIMIZE = 'window-minimize' as const
 /** 最大化/还原切换（invoke）。 */
 export const WINDOW_TOGGLE_MAXIMIZE = 'window-toggle-maximize' as const
 /** 关闭当前窗口（invoke）。 */
 export const WINDOW_CLOSE = 'window-close' as const
-/** macOS 全屏状态变化推送（main → renderer；payload { isFullscreen }）。 */
+/** 全屏状态变化推送（main → renderer；payload { isFullscreen }；三系均触发：macOS 系统全屏 / Windows F11 / Linux WM 全屏）。 */
 export const FULLSCREEN_CHANGED = 'fullscreen-changed' as const
 /** 打开目录选择对话框（invoke）。 */
 export const PICK_DIRECTORY = 'pick-directory' as const

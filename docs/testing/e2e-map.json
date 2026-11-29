@@ -6318,6 +6318,26 @@
       "owner": "packages/renderer",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-78 的登记形态）：用例体全确定性 mock（懒加载失败注入），但 mount PanelContainer 全树 + defineAsyncComponent 的 vite 按需编译链——组件图重评估成本随宿主负载波动、无确定上界（孤跑 2.06s / 满载 2.22s，超慢用例 2s 判据），语义同 E2E-INTEG-78 先例（非用例本身慢），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。"
+    },
+    {
+      "id": "E2E-PLATDIV-01",
+      "summary": "平台分歧门禁脚本（ADR-0200 / 约束 C-ui-01）：staged 新增行出现未登记的跨 OS 平台分支构造（process.platform / detectPlatform / isMac / navigator 探测 / data-platform / 窗口装饰键）即红——防跨 OS 差异静默增长（renderer 曾 7 处平台判定并存、data-platform 零消费）",
+      "scope": [
+        ".githooks/check_platform_divergences.py"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": ".githooks/check_platform_divergences.py"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "python3 .githooks/check_platform_divergences.py",
+      "owner": "packages/renderer/src/composables/effects",
+      "authority": "docs/architecture/cross-platform-divergences.md",
+      "note": "R2 态：真实运行形态 = pre-commit 平台分歧段（staged 即跑，无 SKIP 独立开关，总开关 SKIP_ALL_CHECKS 兜底）；语义登记 SSOT = cross-platform-divergences.md，机器豁免 = 脚本内 PLATFORM_SITE_ALLOWLIST（文件×模式，逐条附理由），新增合法站点先登记后加白；零第三方依赖"
     }
   ]
 }

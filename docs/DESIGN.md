@@ -1003,9 +1003,11 @@ style.css（packages/renderer/src/style.css :root，值真值，运行时唯一�
 
 ---
 
-## §11 窗口顶部 Traffic Light 布局
+## §11 窗口顶部布局（跨平台统一几何 SSOT，ADR-0200）
 
 > 权威源 = Open Design demo `Workbench.vue`（.win-chrome / .panelhead 40px 档）。本节是窗口顶部布局数值的唯一载体——新增或修改任何窗口顶部区域 UI 时，先对照本节数值（ui-replica M2 已按 demo 40px 卡头档对齐）。
+>
+> **ADR-0200 全自绘档（2026-11-29）后三平台同一套几何**：红黄绿全平台自绘（原 mac OS 绘制 / 其余自绘的双轨终止），垂直中心与 chrome 行、卡头中线严格共线（原 mac 原生 ~1-2px 亚像素余量归零）。平台差异只存在于圆角轮廓（Win11 系统圆角 / 其余方角，登记接受）——全部登记见 [cross-platform-divergences.md](./architecture/cross-platform-divergences.md)。
 
 拓扑：base 平铺全屏（bg-bg）→ sidebar 透明融合 → main 三卡浮起（对话卡 / 右抽屉卡 / 底抽屉卡，12px 圆角）。traffic light 靠 aside-region 顶部留白兼容。
 
@@ -1014,24 +1016,24 @@ style.css（packages/renderer/src/style.css :root，值真值，运行时唯一�
 - AppShell padding = demo `.app { padding: 4px 4px 4px 0 }`：上/右/下 4px、**左 0**（aside 透明融合直接贴窗口左缘，侧栏内容边距由 Sidebar 自持）；`gap-1`(4px) = demo aside 与主面板卡缝（2026-10-11 用户裁决自 gap-2 收窄：侧栏列表容器右侧 padding 同步归零，视觉右边距对齐左边距，缝 4px 与窗口右缘 pr-1 同节奏）；折叠态 `!gap-0`（aside 归零，padding 不变，主面板左缘 = gap 4px）
 - `.aside-region` 恒定 `padding-top: 44px`(pt-11)（安全区 + 拉开 chrome 行与 LOGO 行间距），**三平台统一，全屏也保留**（mac 全屏 hover 时系统下拉覆盖层会落进这块留白）。AppShell py-1 使 aside 顶在窗口 y=4，安全区让出
 - mac 红黄绿位置由主进程 `titleBarStyle:'hidden'` + `trafficLightPosition:{x:8,y:16}`（**不用 hiddenInset**——inset 模式强制水平内缩，`trafficLightPosition.x` 被系统忽略）。y=16 推导：窗口上边距 4 + chat 卡 1px 上边框 + 卡头半高 20 = 卡头几何中心 y25，扣除 macOS 渲染亚像素偏置 ~1.75pt（{8,8} 时代实测：理论中线 y14 → 实测 y15.75）→ y≈16（demo 注释同源推导，真机校准项）。x=8：AppShell 左边距 0 后与 win/linux 自绘圆点完全同位。灯组自身几何由 OS 决定、随系统版本：macOS 26 实测（半高交越法）单颗 ~14px、中心距 23px、灯组右缘 x≈68、中线 y≈22.75；win/linux 自绘圆点与 demo 同几何（12px / 中心距 20px / 右缘 60）
-- win/linux 自绘圆点 `left-2 top-[12px]`（TrafficLight.vue 挂载于 AsideRegion 内，aside 左缘 x0 / 顶 y4 → 窗口 (8,16)，x/y 与 mac `trafficLightPosition:{x:8,y:16}` 同位）。圆点 12px / gap 8px（demo .lights）
-- 窗口 chrome 行（AppNavControls：收起/←/→）浮在 AppShell 层（aside 外，避免折叠态 overflow-hidden 裁剪），钮 32×32（demo `--hb-chrome-btn`，行定高防塌缩）、图标 15px（stroke 折叠 1.6 / 导航 1.8）、行 gap 2px、`top:9px`（中线 y = 9+16 = 25）。**非全屏** transform 平移按平台，平移 = 灯组右缘 + demo .lights margin-right 4 + 行 gap 2（盒距 6px，demo 实测 6.00）− 基准 left 8：mac（灯组右缘 68，OS 实测）→ `translate-x-[66px]`（首钮盒左缘 74）；win/linux（灯组右缘 60）→ `translate-x-[58px]`（首钮盒左缘 66 = demo）；**全屏**无平移（占红黄绿位 x=8，320ms 与 traffic-light opacity 同步）
+- 自绘圆点挂载于 AsideRegion 内（aside 左缘 x0 / 顶 y4）：`left-2` = 窗口 x8；`top-[14px]` = 窗口 y18（含 4px 窗口内 inset），14px 圆点中心 = y25（历史 `top-[12px]` = y16 中心 22 的双轨几何已统一）
+- 窗口 chrome 行（AppNavControls：收起/←/→）浮在 AppShell 层（aside 外，避免折叠态 overflow-hidden 裁剪），钮 32×32（demo `--hb-chrome-btn`，行定高防塌缩）、图标 15px（stroke 折叠 1.6 / 导航 1.8）、行 gap 2px、`top:9px`（中线 y = 9+16 = 25 = 红黄绿中心 = 卡头中线，**三者严格共线**）。**非全屏** transform 平移按平台，平移 = 灯组右缘 + demo .lights margin-right 4 + 行 gap 2（盒距 6px，demo 实测 6.00）− 基准 left 8：mac（灯组右缘 68，OS 实测）→ `translate-x-[66px]`（首钮盒左缘 74）；win/linux（灯组右缘 60）→ `translate-x-[58px]`（首钮盒左缘 66 = demo）；**全屏**无平移（占红黄绿位 x=8，320ms 与 traffic-light opacity 同步）
 - **PanelHeader `h-[40px]`**（demo 40px 卡头单档终态）：main-panel 顶 y4 + chat 卡 1px 上边框 = 卡头顶 y5，40/2 → **中线 y25 = chrome 行中线 = 红黄绿实测中线（16+6+1.75≈23.75，~1px 亚像素余量）三者共线**。内边距 0 14px、行 gap 8px、基色 --mid、字号 14px、底边框 1px --hairline 与对话流分隔（bg-surface 沉底连体）。卡头钮两档：chrome 槽位钮 34×30（demo .pch）+ 新建任务钮 30×30（demo .hdr-fold，仅折叠态）；右簇钮 30×30（demo `--hb-btn`）、图标 17px（`--hb-icon`）。「对话|Trace」分段控件（TraceViewToggle）= demo .seg：凹陷槽 bg-input + 6px 圆角 + 2px 内衬，按钮 26px 高 / 13px 字 / 15px 图标 / 4px 圆角，激活 = sel-bg tint 底 + inset sel-edge 1px 描边 + 600 字重（总高 30px 内收于卡头）
 - **折叠态** chrome 迁入 PanelHeader 头部槽位（header `pl-[88px]` 让位红黄绿灯组，右缘 mac 68 / win-linux 60 见上；全屏态红黄绿 OS 隐藏，pl-3.5（14px））；AppShell 折叠态 `!gap-0`（强制覆盖 gap-1）
 - 三卡缝：卡间缝（对话卡↔右抽屉、split 行↔底抽屉）统一 4px = 窗口边距同值（demo 三卡化裁决），4px 缝即 split-handle 拖拽区，缝内 1px 视觉线 hover/键盘焦点显、drag 染 accent
-- 全屏两态：非全屏（traffic light opacity 1，chrome 行平台平移 mac 66 / 非 mac 58）/ 全屏（opacity 0，行归位 x=8）。**无第三态**，mac 全屏 hover 红黄绿由系统提供，应用不渲染。全屏态 TrafficLight 圆点 `opacity-0 pointer-events-none` 成对（隐形圆点仍可命中会劫持 header chrome 点击）
-- win/linux 走 mimic_mac：自绘彩色圆点放左侧模拟 mac，三平台左上视觉统一（裁决登记 [ADR-0115](./adr/decisions.md)，自绘路径数值见下方「win/linux 自绘窗口外壳」）
+- 全屏两态：非全屏（traffic light opacity 1，chrome 行平移 66）/ 全屏（opacity 0，行归位 x=8）。**无第三态**，全自绘档后全平台无 hover 重现（原 mac 系统 hover 重现随自绘消失，登记接受）。全屏态 TrafficLight 圆点 `opacity-0 pointer-events-none` 成对（隐形圆点仍可命中会劫持 header chrome 点击）
+- 三平台走全自绘：同一套自绘圆点、同一几何、同一悬停符号、同一拖拽条带（裁决登记 [ADR-0200](./adr/decisions.md)；原 mimic_mac 双轨已终止，[ADR-0115](./adr/decisions.md) 标记 SUPERSEDED）
 - 唤回侧栏：⌘B + header chrome 按钮
 
-### win/linux 自绘窗口外壳（frame:false 路径，mac 不适用）
+### 三平台自绘窗口外壳（frame:false 路径，ADR-0200）
 
-win/linux 是无边框窗口（`frame: false`），系统不提供任何窗口装饰，以下均为应用自理数值；mac 各项由系统绘制或提供，不适用本小节（mac 默认尺寸恒 1200×800，darwin 分支创建参数除 trafficLightPosition 外零改动）。
+三平台统一无边框窗口（`frame: false`），系统不提供任何窗口装饰，以下均为应用自理数值；圆角轮廓 A（Win11 系统默认圆角 / mac·Win10·Linux 方角）与阴影观感差异登记接受（见 cross-platform-divergences.md 1.1/1.5）。
 
 - **自绘圆点交互态**：悬停 = 逐点同色 important 覆盖（红/黄/绿分别为 `hover:!bg-[#ff5f57]` / `hover:!bg-[#febc2e]` / `hover:!bg-[#28c840]`——Button ghost 变体的悬停灰底与覆盖类同特异性，Tailwind 生成顺序不可靠，必须 `!`），悬停浮出的 ×/−/+ 符号由 `[&_svg]:!size-2` 锁定 8px（Button 基础样式 `[&_svg]:size-4` 为 16px，画进 12px 圆点会溢出），字形色 `text-black/55`（demo 同值，TrafficLight.vue 符号 svg 类）；`.traffic-light` 容器声明 `[-webkit-app-region:no-drag]`，叠在拖拽条带之上保住点击命中（圆点组与导航按钮父链均无 drag 声明，点击不受条带影响）
 - **顶部拖拽条带**：`AsideRegion` 内 `absolute inset-x-0 top-0 h-11` + `[-webkit-app-region:drag]`，仅非 mac 渲染（`data-testid="aside-drag-strip"`；mac 顶部拖拽由系统提供，渲染 app-region 会重定义系统拖拽区）。双击条带空白处 = 最大化/还原（drag 区平台原生行为，无需代码）。折叠态分叉（已接受）：aside 折叠 = `flexBasis: 0` + `overflow-hidden`，条带随折叠被裁剪隐藏（与圆点组折叠态隐藏一致），此时拖拽区域缩回主面板 PanelHeader 的 40px 标题栏（不随折叠消失），与 mac「系统拖拽不随折叠消失」形成平台分叉
-- **窗口圆角策略**：应用内圆角仅 mac——AppShell 根节点 `rounded-[10px]` 经 setup 期 `detectPlatform()` 类绑定仅 mac 渲染（非 CSS 选择器分支，避免非 mac 首次渲染 rounded 闪现，且组件测试可断言）；Windows 11 = 无边框窗口系统默认圆角（Electron `roundedCorners` 默认值即 `true`）；Windows 10 与 Linux = 方角（OS 能力边界），四角与窗口内容同色、无色差方块。窗口创建**不加任何圆角配置键**——显式 `roundedCorners: true` 是 no-op（默认值即 `true`，行为增量为零：Win11 本就圆角、Win10 键无效果、Linux 键不适用），已否决防复发（[ADR-0116](./adr/decisions.md)）
-- **默认尺寸与持久化**（仅非 mac）：默认尺寸按主屏工作区比例取值 `width = min(1440, round(workArea.width × 0.62))`、`height = min(960, round(workArea.height × 0.75))`，下限 800×600（minWidth/minHeight）；cap 1440×960 取值依据 = 固定侧栏的密度底线（1440 时侧栏占比约 20.8%，超宽默认窗会加重侧栏占比失衡）。尺寸持久化 `<getDataDir()>/window-state.json` 字段恰 `{width, height, isMaximized}`（位置不记忆，Electron 默认居中放置），仅主窗口写入与恢复（create-window IPC 迁移窗口不参与），恢复尺寸 clamp 到当前工作区；语义裁决见 [ADR-0117](./adr/decisions.md)
+- **窗口圆角策略（轮廓 A）**：应用内根圆角三平台均不渲染（mac 改 `frame:false` 失系统圆角后，应用内圆角会在方角窗口产生四角色差块；卡片自带 12px 圆角不受影响）；Windows 11 = 无边框窗口系统默认圆角（`roundedCorners` 默认 `true`）；mac / Windows 10 / Linux = 方角（OS 能力边界）。窗口创建**不加任何圆角配置键**——显式 `roundedCorners: true` 是 no-op；`transparent` 统一圆角方案维持否决（[ADR-0116](./adr/decisions.md)：丢贴边吸附与阴影、部分 Linux 合成器失效，P0 级风险），[ADR-0200](./adr/decisions.md) 未重开
+- **默认尺寸与持久化（三平台统一，ADR-0200）**：默认尺寸按主屏工作区比例取值 `width = min(1440, round(workArea.width × 0.62))`、`height = min(960, round(workArea.height × 0.75))`，下限 800×600（minWidth/minHeight）；cap 1440×960 取值依据 = 固定侧栏的密度底线（1440 时侧栏占比约 20.8%，超宽默认窗会加重侧栏占比失衡）。尺寸持久化 `<getDataDir()>/window-state.json` 字段恰 `{width, height, isMaximized}`（位置不记忆，Electron 默认居中放置），仅主窗口写入与恢复（create-window IPC 迁移窗口不参与），恢复尺寸 clamp 到当前工作区；原「仅非 mac」裁剪与 mac 恒 1200×800 特例已删（[ADR-0117](./adr/decisions.md) EXTENDED-by-0200）
 
 ### 相关
 
-- 窗口外壳跨平台决策登记（mimic_mac 维持 / 圆角策略 / 尺寸持久化三字段）：[ADR-0115/0116/0117](./adr/decisions.md)
+- 窗口外壳跨平台决策登记：全自绘档 + 轮廓 A + 能力层 = [ADR-0200](./adr/decisions.md)；历史决策（mimic_mac SUPERSEDED / 圆角策略 EXTENDED / 尺寸持久化 EXTENDED）= [ADR-0115/0116/0117](./adr/decisions.md)；全部现存平台差异 = [cross-platform-divergences.md](./architecture/cross-platform-divergences.md)

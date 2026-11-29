@@ -34,7 +34,6 @@ import { SHORTCUT } from '@taiji/shared'
 import {
   createMainWindowStatePersistence,
   pickInitialSize,
-  type Size,
   type WindowState,
   type WindowStatePersistence,
 } from './window-state.js'
@@ -243,52 +242,43 @@ export async function createWindow(
 ): Promise<{ win: BrowserWindow; windowId: string }> {
   const windowId = options?.windowId ?? deps.generateId()
 
-  // ── u-window-state §6.4：默认尺寸取值 + 持久化恢复（仅非 mac 平台有计算面）────
-  // darwin 分支零计算零 IO：恒 1200×800，创建参数逐字不动（mac 首启/重启尺寸行为与
-  // 现状一致，§2 目标 5）。非 mac：有合法持久化态（仅主窗口读）→ clamp 后恢复；
-  // 无 → 主屏工作区比例取值（62%/75%，cap 1440×960，纯函数见 window-state.ts）。
+  // ── u-window-state §6.4（ADR-0200 全自绘档后三平台统一，原「仅非 mac」裁剪撤销）──
+  // 默认尺寸按主屏工作区比例取值（62%/75%，cap 1440×960，纯函数见 window-state.ts）+
+  // window-state.json 持久化恢复。全自绘档前 mac 恒 1200×800 且零持久化（重启丢尺寸
+  // 是被统一掉的真实不一致，ADR-0117 语义扩展为全平台）。
   // 持久化/恢复仅主窗口（options.isMainWindow 门）：create-window IPC 迁移窗口不读
   // 不挂——window-state.json 全局单写者，last-writer-wins 互踩被结构性消除。
-  const isMac = process.platform === 'darwin'
   const isMainWindow = options?.isMainWindow === true
   let restoredWindowState: WindowState | null = null
   let windowStatePersistence: WindowStatePersistence | null = null
-  let initialSize: Size = { width: 1200, height: 800 }
-  if (!isMac) {
-    const workArea = screen.getPrimaryDisplay().workArea
-    if (isMainWindow) {
-      windowStatePersistence = createMainWindowStatePersistence()
-      restoredWindowState = windowStatePersistence.load()
-    }
-    initialSize = pickInitialSize(workArea, restoredWindowState)
+  const workArea = screen.getPrimaryDisplay().workArea
+  if (isMainWindow) {
+    windowStatePersistence = createMainWindowStatePersistence()
+    restoredWindowState = windowStatePersistence.load()
   }
+  const initialSize = pickInitialSize(workArea, restoredWindowState)
 
   const win = new BrowserWindow({
-    // u-window-state §6.4：darwin 分支恒 1200×800（逐字不动）；非 mac = 比例取值或
-    // clamp 后的持久化尺寸，下限由 minWidth/minHeight 兜底
-    ...(isMac ? { width: 1200, height: 800 } : initialSize),
+    // 三平台统一：比例取值或 clamp 后的持久化尺寸，下限由 minWidth/minHeight 兜底
+    width: initialSize.width,
+    height: initialSize.height,
     minWidth: 800,
     minHeight: 600,
     show: false,
     title: deps.isDev ? 'TaiJi dev' : 'TaiJi',
-    // 跨平台窗口装饰（shell spec §五方案 X）。
-    // mac：hidden + trafficLightPosition 把红黄绿放到 40px 卡头行（ui-replica M2，demo 40 档裁决）。
-    //   不用 hiddenInset：inset 模式强制红黄绿水平内缩，trafficLightPosition.x 被系统忽略。
-    //   hidden 模式下红黄绿仍由 OS 绘制（点击/全屏 hover 行为不变），位置可控。
-    //   y=16：窗口上内边距 4 + 卡头半高 20 = 卡头几何中心 y24，扣除 macOS 渲染亚像素偏置 ~1.75pt
-    //   （{8,8} 时代实测：理论中线 y14 → 实测 y15.75）→ 推导 y≈16（demo 注释同源推导，真机校准项）。
-    //   x=8 保持：AppShell 左内边距 0 → aside 左缘 x0，win/linux 自绘圆点 left-2 = x8 与 mac 完全同位。
-    //   共线几何：卡头顶 y5（4 + chat 卡 1px 上边框）+ 40/2 = 中线 y25 = AppNavControls（top 9 + 32/2）
-    //   = 灯实测中线（16 + 6 + 1.75 ≈ 23.75，与 25 差 ~1px 属亚像素校准余量）。
-    // win/linux：frame:false 应用自绘圆点 mimic mac（renderer TrafficLight.vue left-2/top-[12px]：
-    //   aside 左缘 x0 → left-2 = 窗口 x8 与 mac 同位；aside 顶 y4 → top-12px = 窗口 y16 与 mac
-    //   trafficLightPosition.y=16 同位）。
-    ...(process.platform === 'darwin'
-      ? {
-        titleBarStyle: 'hidden' as const,
-        trafficLightPosition: { x: 8, y: 16 },
-      }
-      : { frame: false }),
+    // 跨平台窗口装饰（ADR-0200 全自绘档 + 圆角轮廓 A）：三平台统一 frame:false 无边框，
+    // 窗口 chrome 全部由应用自理——
+    //   - 红黄绿：renderer TrafficLight.vue 自绘（14px / 中心距 23px / 左缘 x8 /
+    //     中心 y25 与 chrome 行严格共线；hover 显 × − ⤢ 符号；点击走窗口控制 IPC）
+    //   - 拖拽条带：AsideRegion 顶部 44px drag 区，三平台渲染（替代 mac 原系统拖拽）
+    //   - 圆角：轮廓 A（接受 OS 能力）——Win11 无边框窗系统默认圆角（roundedCorners
+    //     默认即 true）；mac / Win10 / Linux 方角（OS 能力边界）。应用内不渲染根圆角：
+    //     方角窗口里应用内圆角会产生四角色差块，卡片自带 12px 圆角不受影响
+    //   - 显式 roundedCorners / transparent / backgroundMaterial 配置键不加
+    //     （ADR-0116 防复发：显式 true 是 no-op；transparent 统一圆角丢贴边吸附与阴影、
+    //     部分 Linux 合成器失效，P0 级窗口行为风险）
+    //   - 阴影：mac frame:false 保留系统阴影；win/linux Chromium 默认绘制
+    frame: false,
     webPreferences: {
       preload: path.join(app.getAppPath(), 'dist/preload/preload.cjs'),
       contextIsolation: true,
@@ -337,15 +327,14 @@ export async function createWindow(
       win.show()
     }
     // u-window-state §6.4：持久化态 isMaximized:true → show 后恢复最大化（位置不
-    // 持久化，Electron 默认居中 show）。mac / 迁移窗口 restoredWindowState 恒 null → no-op。
+    // 持久化，Electron 默认居中 show）。迁移窗口 restoredWindowState 恒 null → no-op。
     if (restoredWindowState?.isMaximized) {
       win.maximize()
     }
   })
 
-  // u-window-state §6.4：尺寸持久化仅挂主窗口（isMainWindow 门已过滤迁移窗口；darwin
-  // 平台 windowStatePersistence 恒 null——持久化仅非 mac 生效）。resize/move 防抖写、
-  // 最大化/全屏跳过、close 同步 flush 语义见 window-state.ts。
+  // u-window-state §6.4：尺寸持久化仅挂主窗口（isMainWindow 门已过滤迁移窗口）。
+  // resize/move 防抖写、最大化/全屏跳过、close 同步 flush 语义见 window-state.ts。
   if (windowStatePersistence) {
     windowStatePersistence.attach(win)
   }
@@ -414,20 +403,29 @@ export async function createWindow(
     unresponsiveJournaled = false
   })
 
-  // 容器快捷键窗口级拦截（display-containers §7.5）：⌘/Ctrl+W 与 ⌃` 转发 renderer 编排器决策。
-  // before-input-event 在 Electron 默认菜单 accelerator（role:'close'）之前触发，
-  // event.preventDefault() 可阻止默认的关窗口行为；before-input-event 是同步的、无法等
+  // 容器快捷键窗口级拦截（display-containers §7.5 + ADR-0200 默认菜单 accelerator 接管清单）：
+  // before-input-event 在 Electron 默认菜单 accelerator（role:'close' 等）之前触发，
+  // event.preventDefault() 可阻止默认行为；before-input-event 是同步的、无法等
   // renderer 异步回传，故此处统一 preventDefault，由 renderer 编排器（key-orchestrator）决定：
   //   - ⌘W（type='close'）→ 沿层级序逐层关容器（浮层 → 底抽屉 → 右抽屉），全关后
   //     renderer 调 windowClose() IPC 主动关窗口（yields⌘W 模态开着则无动作）
   //   - ⌃`（type='toggle-bottom-drawer'）→ 底抽屉开关
+  // ⌘W 判定 = CommandOrControl+W 手动判断（event.input.modifiers 含 'control' 或 'meta'）：
+  // mac=metaKey(w)，win/linux=controlKey(w)。
   // ⌃` 判定 = Control+Backquote 严格匹配（跨平台一致、无 shift/alt/meta 附加）：窗口级拦截
   // 不经 shortcut-registry（那是 globalShortcut 系统级注册表，会从 VS Code 等其它应用抢键）；
   // taiji 失焦时 before-input-event 不触发 = 无动作。
-  // 跨平台 ⌘W：mac=metaKey(w)，win/linux=controlKey(w)。CmdOrCtrl 在 before-input-event 里
-  // 需手动判断（event.input.modifiers 含 'control' 或 'meta'）。
+  //
+  // ADR-0200 接管清单（默认菜单三系都在跑且零接管，reload/zoom/devtools 三系 accelerator
+  // 与 renderer 自绘快捷键三层重叠——误触即毁会话状态）：
+  //   - ⌘/Ctrl+R（reload）、⌘/Ctrl+Plus/Minus/0（zoom）、⌘/Ctrl+Shift+I（devtools）
+  //   统一 preventDefault 且不转发（taiji 无对应意图：reload 由连接层自管、缩放由设置页
+  //   字号档接管、devtools 仅 dev 经菜单显式开启）。
+  //   - ⌘/Ctrl+Q（quit）/ ⌘N（new window）不在清单：默认菜单行为即期望行为，保持 OS 原生。
   win.webContents.on('before-input-event', (event, input) => {
-    if (input.key.toLowerCase() === 'w' && (input.control || input.meta)) {
+    const key = input.key.toLowerCase()
+    const mod = input.control || input.meta
+    if (key === 'w' && mod) {
       event.preventDefault()
       if (!win.isDestroyed()) {
         win.webContents.send(SHORTCUT, 'close')
@@ -438,6 +436,13 @@ export async function createWindow(
       if (!win.isDestroyed()) {
         win.webContents.send(SHORTCUT, 'toggle-bottom-drawer')
       }
+    }
+    // ADR-0200 接管清单：防误触毁状态（三系同一判定，不分平台）
+    if (mod && (key === 'r' || key === '=' || key === '+' || key === '-' || key === '0')) {
+      event.preventDefault()
+    }
+    if (mod && input.shift && key === 'i') {
+      event.preventDefault()
     }
   })
 
