@@ -1,6 +1,6 @@
 # 设计文档：自动升级兼容性判定机制（独立升级）
 
-> 状态：D1 设计草稿（深评角色产出，待 D2 论据核实后定稿）。本任务止于设计完成（U9）：acceptance 表定义完整，case 在执行阶段才跑；本文不实现、不派生执行。
+> 状态：D1 设计草稿经 D2 三簇核实回写（接口表 28 行 / 环境盘点与论据 / 方案前提 45 条，宿主亲核一致），待用户裁决 P1–P9 后定稿。本任务止于设计完成（U9）：acceptance 表定义完整，case 在执行阶段才跑；本文不实现、不派生执行。
 
 ## 背景与目标
 
@@ -8,16 +8,16 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 
 本设计范围 = 判定机制：契约面登记 + 检测层（L0–L5）+ 五档判定（T0–T4）+ manifest `compat` 字段 + 升级时分档处置 + 版本化解释器纪律。pi 存活的执行层（stdin 持有者、资源快照、接回协议）另立项；本设计只写「判定结果 → 执行层行为」的契约约束（见「对下游执行层的契约约束」节），不设计执行层内部。
 
-本文编号：目标 G1–G8；用户原句 U1–U9（来源 01 文件，逐字引用）；宿主已核实事实 A1–A12 / B1–B7 / C1–C15 / D1–D10 / E1–E4（来源 02 文件）；本草稿新引入论据 X1–X12（事实核查文档）；契约面 F1–F5、检测层 L0–L5、档位 T0–T4、题目「明确不做」N1–N3（来源 03 文件）。术语首现：契约面（contract face，升级前后两侧必须保持一致的对象类别）、检测层（detection layer，一类改动的机器检测手段）、判定档位（verdict tier，判定结论的五档之一）、语料回放（corpus replay，旧写侧产出的历史样本喂给新读侧逐字段比对）、版本化解释器（versioned interpreter，按 `details.$v` 分派到对应版本读侧函数的机制）、保护范围（protection scope，判定所依据、被判定改动不得改写的输入集合）。
+本文编号：目标 G1–G8；用户原句 U1–U9（来源 01 文件，逐字引用）；宿主已核实事实 A1–A12 / B1–B7 / C1–C15 / D1–D10 / E1–E4（来源 02 文件）；本草稿新引入论据 X1–X13（事实核查文档；X3 被 D2 证据否定，已转锚定处置）；契约面 F1–F5、检测层 L0–L5、档位 T0–T4、题目「明确不做」N1–N3（来源 03 文件）。术语首现：契约面（contract face，升级前后两侧必须保持一致的对象类别）、检测层（detection layer，一类改动的机器检测手段）、判定档位（verdict tier，判定结论的五档之一）、语料回放（corpus replay，旧写侧产出的历史样本喂给新读侧逐字段比对）、版本化解释器（versioned interpreter，按 `details.$v` 分派到对应版本读侧函数的机制）、保护范围（protection scope，判定所依据、被判定改动不得改写的输入集合）。
 
 | 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |
 |---|---|---|---|---|---|
 | G1 | 上层 taiji 与底层 pi 解耦：升级只重启 runtime 与 renderer、pi 保持运行——本设计交付判定机制与对执行层的契约约束 | 「我期望是可以关闭 taiji runtime 和 renderer 进行升级，但是底层 pi 可以仍然保持运行，升级也就是一瞬间退出重启，不会影响 pi 的任务继续。」 | 显式取舍：分层另立项——本设计交付判定 + manifest 字段 + 分档处置 + 对执行层的接口约束；执行层（stdin 持有者 / 资源快照 / 接回协议）不在本设计内。兼容支接缝默认绑定现状全量重启，代价 = 执行层落地前「pi 保持运行」不成立，兼容升级与现状同形，用户只感知到非兼容弹框 | B-D3,B-D6 | 来源原句 U1；边界 = 来源 03 文件 §二「兼容升级时 pi 进程存活」处置方向 |
 | G2 | 新老版本 extension 与 runtime 的隐式交互兼容性可机器判定，含单源外的裸字面量 | 「pi 进程里各种 extension 和上层 runtime 有各种隐式交互，会不会受到影响？新老版本 extension 会不会导致和 runtime 兼容性问题？」 | 机制：契约面五分法 F1–F5 登记为判定输入；L0 指纹取全量 AST 字面量（不限于 extension-protocol 单源——事实 C4 的裸字面量实证会漏）；判定双向：新读侧对旧写侧 = 语料回放，旧读侧对新写侧 = 指纹对账 | T4,T5,T10,T12 | 来源原句 U3；样例输入输出 = 来源 03 文件 §四 第 4 行（裸字面量改名仅全量 AST 可抓） |
 | G3 | 升级 UX 二分：兼容升级直接重启，非兼容升级弹框告知只能完全退出 | 「如果是兼容性的升级，那么直接重启，顺带不影响 pi 进程即可。如果是非兼容性的升级，需要弹框告知用户只能完全退出进行完整升级。」 | 机制：升级时读 manifest `compat` 按档位选分支；简化实现：兼容支保留现有单击确认对话框（文案不变，直至执行层落地），代价 = 执行层落地前兼容升级与现状同形；非兼容支对话框换警告文案与「退出并升级」按钮 | B-D1,B-D2,B-D3,B-D6 | 来源原句 U4；对照物 = 现有确认对话框（接口文档「挂点」节 renderer 行） |
-| G4 | manifest 字段由机器推断填值：准确推断（有影响 / 无影响）与不准确推断（可能有影响 / 可能无影响）分流，后者转人工或 agent 介入，判定方式明确可证明 | 「字段按什么口径填值，这里需要更进一步的推断方式，可以通过机器方式推断我们的变更对字段的影响，进一步推断是否需要升级。机器方式可以给出：准确推断（有影响、无影响），和不准确推断（可能有影响、可能无影响），此时再人工或者 agent 介入。最好有一些非常明确可证明的方式。」 | 机制：可证明档 = T0（契约面快照哈希相等）/ T1（破坏性规则命中）；推定档 = T2 / T3（必须附有效复核记录才定档）；未知档 = T4（登记缺口，CI 红不放行）；每个档位附理由与证据引用 | T1,T2,T3,T6,B-C1,B-C2 | 来源原句 U5；规格 = 接口文档「配置」节五档规则表与「存储」节复核记录格式 |
-| G5 | 协议未变但业务语义变化可识别（纯解释规则变更） | 「能否进一步优化，比如某个消息发送，里面的内容的变更可能影响解析消息的地方，这种导致的不兼容。底层基础设施协议没有变，但是业务语义可能有变化，这种能否识别出来？」 | 机制：L1 语料回放（旧语料 → 新读侧，逐字段对比 golden）+ L1′ 渲染派生快照（computed 输出）+ L3 解释器门禁（解释器文件 diff ⇒ `$v` 必须 bump）；分水岭用例 = 来源 03 文件 §四 第 5 行 | B-R1,B-R2,B-R3 | 来源原句 U6；样例输入输出 = 来源 03 文件 §四 第 2、5、6 行 |
-| G6 | 把不能判断的变成可以判断的 | 「继续分析，能不能更进一步，把不能判断的变成可以判断的」 | 机制：版本化解释器把「兼容 = 语义相同」改写为「兼容 = 旧解释器仍在 ∧ 行为未变」（注册表 key 集合包含 + 语料回放）；L4 性质测试登记补齐写侧盲区（来源 03 文件 §四 第 7、8、10 行）。代价：L4 只覆盖登记过的写侧，未登记写侧恒判推定不兼容 | B-R4,B-R5,B-R6,B-P1,B-P2 | 来源原句 U7；样例输入输出 = 来源 03 文件 §四 第 5 行带 bump 变体、第 7、10 行 |
+| G4 | manifest 字段由机器推断填值：准确推断（有影响 / 无影响）与不准确推断（可能有影响 / 可能无影响）分流，后者转人工或 agent 介入，判定方式明确可证明 | 「字段按什么口径填值，这里需要更进一步的推断方式，可以通过机器方式推断我们的变更对字段的影响，进一步推断是否需要升级。机器方式可以给出：准确推断（有影响、无影响），和不准确推断（可能有影响、可能无影响），此时再人工或者 agent 介入。最好有一些非常明确可证明的方式。」 | 机制：可证明档 = T0（契约面快照哈希相等）/ T1（破坏性规则命中）；推定档 = T2 / T3（必须附有效复核记录才定档）；未知档 = T4（登记缺口，CI 红不放行）；每个档位附理由与证据引用；写入 manifest 的 compat 不会自动到达 main——release-checker 的 manifest 拉取是惰性的（目标资产 sha256 齐全即跳过）、`parseManifestAssets` 只取 assets、`buildLatestReleaseInfo` 显式字段表构造，三处须显式接入（事实 X6；接口表第 29–31 行；B-C6 / B-C7） | T1,T2,T3,T6,B-C1,B-C2,B-C6,B-C7,B-C8,B-C9 | 来源原句 U5；规格 = 接口文档「配置」节五档规则表与「存储」节复核记录格式 |
+| G5 | 协议未变但业务语义变化可识别（纯解释规则变更） | 「能否进一步优化，比如某个消息发送，里面的内容的变更可能影响解析消息的地方，这种导致的不兼容。底层基础设施协议没有变，但是业务语义可能有变化，这种能否识别出来？」 | 机制：L1 语料回放（旧语料 → 新读侧，逐字段对比 golden）+ L1′ 渲染派生快照（computed 输出）+ L3 解释器门禁（解释器文件 diff ⇒ `$v` 必须 bump）；分水岭用例 = 来源 03 文件 §四 第 5 行；旧读侧容忍边界（事实 X12）：bg-notify 读侧对未知可选键 = 忽略未知键、不拒绝（剥离，非透传），仅此形态可归 T2；status 枚举增值使旧读侧整条返回 null，归 T3 非 T2（规则 `validation.required-enum-extended`，B-C10） | B-R1,B-R2,B-R3,B-C10 | 来源原句 U6；样例输入输出 = 来源 03 文件 §四 第 2、5、6 行 |
+| G6 | 把不能判断的变成可以判断的 | 「继续分析，能不能更进一步，把不能判断的变成可以判断的」 | 机制：版本化解释器把「兼容 = 语义相同」改写为「兼容 = 旧解释器仍在 ∧ 行为未变」（注册表 key 集合包含 + 语料回放）；L4 性质测试登记补齐写侧盲区（来源 03 文件 §四 第 7、8、10 行）。代价：L4 只覆盖登记过的写侧，未登记写侧恒判推定不兼容。T2「旧读侧容忍」的指纹判据 = 忽略未知键、不拒绝（事实 X12），不扩展到必需字段枚举增值（旧读侧整条返回 null，归 T3 非 T2，B-C10） | B-R4,B-R5,B-R6,B-P1,B-P2,B-C10 | 来源原句 U7；样例输入输出 = 来源 03 文件 §四 第 5 行带 bump 变体、第 7、10 行 |
 | G7 | 最复杂 case（bg-notify 一个 PR 改 10 处）逐条成为验收用例，可检 / 不可检边界明确 | 「列举一个最复杂最深入的case，告诉我，比如修改了什么东西，哪些是可以检查出来的，哪些是不能检查出来的」 | 机制：10 处改动各建一对模拟改动集（before / after 迷你源码树 + 语料 + 登记表），断言判定档位与来源 03 文件 §四 预期一致；不可检 = 来源 03 文件 §3.6 硬底（用户意图 / 外部世界残余 / 无性质测试覆盖的写侧），保守判不兼容 | T3,T4,T5,T6,T7,T8,T9,B-R1,B-R2,B-R5,B-P1,B-P2,B-P3,B-P4 | 来源原句 U8；样例输入输出 = 来源 03 文件 §四 对照表 10 行与结论「该 PR 应判 T1 证明不兼容」 |
 | G8 | 本任务止于设计完成，不实现、不派生执行 | 「可以，先这么做。走 <tree-plant> 进行设计，只做到设计完成即可」 | 显式取舍：止于 tree-plant root 通过；acceptance 表定义完整、执行阶段才跑；不实现、不派生 | 不可机验：流程边界由 tree-plant 的 root / finish 门禁承载（文档在场 + 任务根范围核对），不是交付物行为 | 来源原句 U9 |
 
@@ -25,9 +25,9 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 
 | 问 | 答 | 证据 |
 |---|---|---|
-| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 无 | 判定机制的写面只有三类：release 阶段向 manifest 追加 `compat` 字段（生成文件，不覆盖调用方对象）、仓内复核记录与语料样本（追加写）、CI 判定报告（artifact）。升级时处置只读 manifest 并在两个既有路径间选择（现状全量退出 / 兼容支接缝），不删除、不覆盖用户对象；现状退出点为既有行为（`apps/electron/main/gateway/update-handlers.ts:520`），非本设计新增 |
+| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 无 | 判定机制的写面只有三类：release 阶段向 manifest 追加 `compat` 字段与顶层 `commit` 字段（生成文件，不覆盖调用方对象）、仓内复核记录与语料样本（追加写）、CI 判定报告（artifact）。升级时处置只读 manifest 并在两个既有路径间选择（现状全量退出 / 兼容支接缝），不删除、不覆盖用户对象；现状退出点为既有行为（`apps/electron/main/gateway/update-handlers.ts:520`），非本设计新增 |
 | ② 有没有并发或共享状态？ | 无 | 运行时无共享可变状态：判定输入（git 对象、登记表、语料、golden）只读；升级时分支选择只读 manifest 与当前版本号；单实例锁（事实 B7，`apps/electron/main/main.ts:216`）保证升级处置单写者。风险方向：manifest 网络拉取与读取的既有竞态不属本设计（事实 B5 的 latest 前移竞态已由 by-tag 直链处置） |
-| ③ 有没有不可信输入或外部进程输出？ | 有 | 判定消费三类外部输入：git diff 与源码（PR 作者可写——保护范围须取自不可变对象，见方案对比「保护范围来源」列）、语料样本（session jsonl，含模型输出与工具结果文本）、agent 复核记录（外部进程输出，须经格式与报告哈希校验）。风险方向：伪造复核记录、语料投毒、登记表收窄——各有一条保护行（开关与状态转移表第 10、11、15 行） |
+| ③ 有没有不可信输入或外部进程输出？ | 有 | 判定消费三类外部输入：git diff 与源码（PR 作者可写——保护范围须过锚定校验——tag 解析后的 commit SHA + Release 资产 sha256，GitHub 侧零保护（事实 X3 否定），见方案对比「保护范围来源」列）、语料样本（session jsonl，含模型输出与工具结果文本）、agent 复核记录（外部进程输出，须经格式与报告哈希校验）。风险方向：伪造复核记录、语料投毒、登记表收窄——各有一条保护行（开关与状态转移表第 10、11、17 行） |
 
 三问结论：①无 ②无 ③有，按三问规则为 core 流程；宿主已按 full 流程派发四文档（deepReview 已配置），流程档位由宿主裁决。本表只提示风险方向：第 ③ 问的三类输入各由一条保护行覆盖。
 
@@ -35,7 +35,7 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 
 | 可见结果 | 形态 | case/人工验收点 |
 |---|---|---|
-| 非兼容升级确认对话框：警告文案（进行中的后台任务将被中断，只能完全退出完成升级）+「退出并升级」按钮 +「稍后」按钮 | renderer 对话框（zh-CN / en-US 双语文案） | B-D1,B-D2,B-D7；人工验收点：真机点击侧栏「重启安装」，核对对话框标题、正文与两个按钮的文案，点「稍后」应用不退出 |
+| 非兼容升级确认对话框：警告文案（进行中的后台任务将被中断，只能完全退出完成升级）+「退出并升级」按钮 +「稍后」按钮 | renderer 对话框（zh-CN / en-US 双语文案） | B-D1,B-D2,B-D7；人工验收点：真机分别点击侧栏「重启安装」与设置页「重启安装」两处入口（同构 Dialog，事实 X13），核对对话框标题、正文与两个按钮的文案，点「稍后」应用不退出 |
 | 兼容升级确认对话框（执行层落地前文案与现状一致，无警告） | renderer 对话框 | B-D3；人工验收点：真机在 compat 判定为兼容的 release 上点击「重启安装」，核对无警告文案 |
 | 判定脚本终端输出：档位、理由、证据引用、未登记契约面清单 | CLI stdout（JSON 与人读两种形态） | T6,T10 |
 | manifest.json 新增 `compat` 字段（GitHub Release 资产） | 生成文件 | B-C2,T15 |
@@ -50,23 +50,23 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
 | A 人工声明 + 机器校验 | PR 作者在声明文件填写 compat 档位与理由；机器只校验 schema 与登记完整性；release 取各 PR 最高不兼容档写入 manifest | 声明文件与评审意见——二者都在 PR 内，作者（被委托执行改动的一方）可改写；没有不可改写屏障 | 实现最小（一个 schema + 一个校验脚本）；不满足 U5「机器方式推断」与 U6 / U7；事实 C8 的绿勾类静默降级机器发现不了，全靠评审兜底。否决 |
-| B 登记表驱动的检测层管线（选定） | 契约面登记表 F1–F5 + 七层检测（L0 全量 AST 字面量、L0′ 校验形态、L1 语料回放、L1′ 渲染派生快照、L2 字段对账、L3 解释器门禁、L4 性质测试登记、L5 wire-field-locks 证据）+ 规则引擎 → 五档；release 阶段对窗口内每个 from-tag 判定并写 manifest；PR 阶段只承担两条硬门禁（写侧改动 ⇒ 语料追加、解释器改动 ⇒ `$v` bump） | from 侧全部输入取自上一发布 tag 的 git 对象：登记表、语料、golden、解释器注册表均按 `git show <tag>:<path>` 读取，不读工作区；to 侧登记表与 from 侧做差集，删条目或收窄路径判证明不兼容（T12）——实验命令（PR 改动）改写不到已打 tag 的对象，to 侧改写被规则拒绝。同类先例 = pi 语义门禁读登记表做版本比对而非读代码（见 scripts/check-pi-semantics.mjs:13 与 docs/pi-semantics.json:23）。前提「release tag 不可被 PR 改写」登记为论据 X3（推断，待 D2 核实） | 覆盖来源 03 文件 §四 的 10/10（含分水岭第 5 行与最后一公里第 7、8、10 行）；代价 = 登记表与语料是持续维护义务（写侧改动不追加样本即 PR 红），release 阶段增加判定耗时；「旧读侧 × 新写侧」方向只做指纹对账，不真实执行旧代码（候选 C 的增量）。选定 |
+| B 登记表驱动的检测层管线（选定） | 契约面登记表 F1–F5 + 七层检测（L0 全量 AST 字面量、L0′ 校验形态、L1 语料回放、L1′ 渲染派生快照、L2 字段对账、L3 解释器门禁、L4 性质测试登记、L5 wire-field-locks 证据）+ 规则引擎 → 五档；release 阶段对窗口内每个 from-tag 判定并写 manifest；PR 阶段只承担两条硬门禁（写侧改动 ⇒ 语料追加、解释器改动 ⇒ `$v` bump） | from 侧全部输入按 `git show <tag>:<path>` 读取，不读工作区；to 侧登记表与 from 侧做差集，删条目或收窄路径判证明不兼容（T12），to 侧改写被规则拒绝。保护范围锚定 = tag 解析后的 commit SHA + Release 资产 sha256 内容锚定：判定器读取 from 侧输入前先校验 `git rev-parse <tag>^{commit}` 与 from 版本 Release 的 `manifest.json` 资产 sha256 均与锚定记录一致，不一致即拒绝（`COMPAT_ANCHOR_MISMATCH`，不读输入、不写 compat），缺锚记录的 from 版本不入 entries（显式记 `anchor-missing`）。GitHub 侧零保护（rulesets 0 / Release immutable false / lightweight tag），不可改写性由 ① 本地 merge skill 发布纪律 + ② 锚定内容哈希二次校验 共同成立，缺 ② 则只是纪律承诺（论据 X3 被 D2 证据否定）。同类先例 = pi 语义门禁读登记表做版本比对而非读代码（见 scripts/check-pi-semantics.mjs:13 与 docs/pi-semantics.json:23） | 覆盖来源 03 文件 §四 的 10/10（含分水岭第 5 行与最后一公里第 7、8、10 行）；代价 = 登记表与语料是持续维护义务（写侧改动不追加样本即 PR 红），release 阶段增加判定耗时；锚定校验要求 manifest 顶层写构建 commit（旧 manifest 无该字段 = 缺锚 → 该 from 版本按未知档处置，与非功能表「格式演进」行一致），资产被整体替换且与改写后 tag 一致的协同改写不可检出、靠 ① 兑底；「旧读侧 × 新写侧」方向只做指纹对账，不真实执行旧代码（候选 C 的增量）。选定 |
 | C 全量双版本真实回放（B + 两侧代码真实执行） | 在 B 之上，CI 检出 from-tag 与 to-tag 两棵工作树，旧语料 → 新读侧、新语料 → 旧读侧都真实执行，并加进程级接回演练（起旧 pi + 旧 runtime，切到新 runtime 观察帧） | 同 B；额外依赖 CI runner 能拉全历史 tag 并建 worktree（论据 X10，推断）；接回演练依赖尚不存在的执行层 | 覆盖最强（「旧读侧 × 新写侧」也有执行证据）；代价 = 每次 release 双检出 + 进程编排，与「e2e 只按改动范围跑、PR / merge / CI 门禁不跑真实进程」的仓内纪律冲突，且执行层落地前接回演练无法实现。本设计取 B；C 的双向回放登记为待裁决升级项 |
 
 **层归属取舍（判定器落在哪一层）**：
 
 | 落点 | 职责 | 理由 |
 |---|---|---|
-| `scripts/compat/`（选定） | 判定 CLI、七层检测实现、登记表校验、fixture | 只在 PR CI 与 release 阶段运行，不进 runtime bundle（不触发 tsup noExternal 与 ADR-0126 pi 词汇持有范围）；同类先例 = `scripts/check-pi-semantics.mjs`、`scripts/merge/`（AGENTS.md「发布与 CI 验证」段登记的判定脚本族）；零新依赖（`typescript` 编译器 API、`@vue/compiler-sfc`、`tsx`、`fast-check` 均已在根 node_modules，论据 X1 待核） |
+| `scripts/compat/`（选定） | 判定 CLI、七层检测实现、登记表校验、fixture | 只在 PR CI 与 release 阶段运行，不进 runtime bundle（不触发 tsup noExternal 与 ADR-0126 pi 词汇持有范围）；同类先例 = `scripts/check-pi-semantics.mjs`、`scripts/merge/`（AGENTS.md「发布与 CI 验证」段登记的判定脚本族）；零新依赖（`typescript` 编译器 API、`@vue/compiler-sfc`、`tsx`、`fast-check` 均已在根 node_modules，事实 X1；后三者对仓根是 phantom dep，用到须在仓根 package.json 声明，见接口文档「配置」节） |
 | 新 workspace 包（如 `packages/compat-judge/`） | 同上，外加包边界与构建产物 | 判定器没有运行时消费者，建包只增加 tsup / vitest 配置与发布面（changeset 判定），无收益 |
-| `packages/shared/` 内 | 判定逻辑与 schema 同包 | shared 被 renderer / runtime / main 三端打包，判定器会被带进 bundle；只有 `compat` 字段的类型定义属于 shared（main 侧消费，`apps/electron` 已依赖 `@taiji/shared`，论据 X2 待核） |
+| `packages/shared/` 内 | 判定逻辑与 schema 同包 | shared 被 renderer / runtime / main 三端打包，判定器会被带进 bundle；只有 `compat` 字段的类型定义属于 shared（main 侧消费，`apps/electron` 已依赖 `@taiji/shared`，事实 X2） |
 
-**选定方案的判定管线（一段话）**：release 阶段对窗口内每个 from-tag 执行 `judge.mjs judge --from <tag> --to <release-tag>`：七层检测各自产出带标签的差异集（如 `literal.renamed`、`validation.domain-narrowed`、`replay.field-dropped`、`writer.uncovered`），规则引擎按「先证伪、再证真、再推定、剩余归未知」的顺序归档：任一破坏性规则命中即 T1；五面快照哈希相等即 T0；只剩 additive 差异且旧读侧容忍有指纹证据即 T2；仍有未归类差异或写侧无性质测试登记即 T3；改动落在无条目覆盖的契约面路径或 wire 证据缺失即 T4。T2 / T3 必须附带引用报告哈希的复核记录才定档，T4 只能靠补登记表消解。定档结果写入 manifest `compat.entries[]`，升级时 main 按当前运行版本取条目选分支，缺字段、缺条目、格式损坏一律按 T4 走不兼容支。五档规则表、登记表 schema、证据文件与复核记录格式见接口文档「配置」「存储」节。
+**选定方案的判定管线（一段话）**：release 阶段对窗口内每个 from-tag 先过 `anchor-verify` 锚定校验（tag 解析 commit SHA + from 版本 Release 的 manifest 资产 sha256，不一致即拒绝、缺锚即跳过该 from），再执行 `judge.mjs judge --from <tag> --to <release-tag>`：七层检测各自产出带标签的差异集（如 `literal.renamed`、`validation.domain-narrowed`、`replay.field-dropped`、`writer.uncovered`），规则引擎按「先证伪、再证真、再推定、剩余归未知」的顺序归档：任一破坏性规则命中即 T1；五面快照哈希相等即 T0；只剩 additive 差异且旧读侧容忍有指纹证据即 T2（容忍 = 旧读侧忽略未知键、不拒绝；必需字段枚举增值使旧读侧整条返回 null，不在容忍内，归 T3）；仍有未归类差异或写侧无性质测试登记即 T3；改动落在无条目覆盖的契约面路径或 wire 证据缺失即 T4。T2 / T3 必须附带引用报告哈希的复核记录才定档，T4 只能靠补登记表消解。定档结果写入 manifest `compat.entries[]`，升级时 main 按当前运行版本取条目选分支，缺字段、缺条目、格式损坏一律按 T4 走不兼容支。五档规则表、登记表 schema、证据文件与复核记录格式见接口文档「配置」「存储」节。
 
 **对下游执行层的契约约束**（本设计只约束、不实现）：
 
 1. 判定语义边界：`decision = compatible` 只对「from 版本 bundle 内的 pi 二进制 + 其已加载的 builtin extensions」（事实 B3）成立；执行层接回的 pi 必须是 from 版本的进程，不得用其他版本的 pi 冒充。
-2. 资源可读性是执行层义务：旧 pi 进程已加载代码与惰性读取资源（事实 A5：theme / export-html 同目录惰性读）在重启期间必须可读——mac 靠 `.old` 整包换名保留（事实 B1），Windows 运行中 exe 被锁定（论据 A12，推断）；执行层落地前能力表全平台为 false，兼容支接缝默认回落现状全量重启（B-D6）。
+2. 资源可读性是执行层义务：旧 pi 进程已加载代码与惰性读取资源（事实 A5：theme / export-html 同目录惰性读）在重启期间必须可读——mac 靠 `.old` 整包换名保留（事实 B1），Windows 运行中 exe 被锁定（论据 A12，推断）；执行层落地前能力表全平台为 false，兼容支接缝默认回落现状全量重启（B-D6）；且 `installUpdate` 返回前替换脚本已 detached spawn、等父 PID 退出才换装（事实 X5 / B2），兼容支只重启 runtime 与 renderer 时脚本不会换装，执行层须重定义脚本的等待对象，本设计不改脚本。
 3. 执行层不得二次判定：不改写 manifest `compat`，不在升级时自行推断兼容性；接回失败（stdin 持有者丢失、接回协议握手失败）= 失败显式上报 + 走现状全量退出，不得静默。
 4. 孤儿收割边界不变：接回期间 pi 的 ppid 变化由执行层处理，本设计不改收割判据（事实 A7：`--mode rpc` + `--no-extensions` + markers + ppid 为 1 合取）；执行层须保证接回窗口内不满足收割合取。
 5. 无墙钟：判定等待复核、执行层等待接回都不设超时（ADR-0190），由人工或用户手动停止收终。
@@ -102,6 +102,7 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 | 契约面登记表 | 被本次改动删除或收窄条目（PR 改写保护范围） | 判定 | 自动路径 | 跨会话 | 是 | T12（判证明不兼容：契约面差集只允许新增） |
 | 契约面登记表 | 改动落在 F3 / F5 根目录下但无条目覆盖 | 判定 | 自动路径 | 跨会话 | 是 | T10（未知档 + 报未登记契约面）、B-C1（未定档 CI 红） |
 | 判定输入（登记表 / 语料 / golden） | 取自 from-tag 的 git 对象，不读工作区 | 判定 | 自动路径 | 跨会话 | 是 | T1（from 与 to 零差异即证明兼容，哈希相等）、T12（to 侧契约面条目被删时拒绝） |
+| 保护范围锚定（from 侧 commit SHA / 资产 sha256） | 被改写或与 Release 资产不一致 | 判定器读取 from 侧输入 | 自动路径 | 跨会话 | 是 | B-C8（锚定不一致 → `COMPAT_ANCHOR_MISMATCH`，拒绝读取 from 侧输入、manifest 不写 compat、release 步骤红）、B-C9（锚定一致 → 放行，解除形态） |
 | 解释器版本号 `details.$v` | 解释器文件有 diff 但 `$v` 未 bump | PR 提交与 release 判定 | 自动路径 | 跨会话 | 是 | B-R6（CI 红；同 case 内 bump 后转绿为解除） |
 | 解释器注册表 | 旧版本标记退役但语料仍有该版本样本 | 开发者改注册表退役 | 命令通道 | 跨会话 | 是 | B-R7（退役被拒；同 case 内样本清零后退役成功为解除） |
 | 语料库 | 写侧文件有 diff 但语料无该写侧新增样本 | PR 提交 | 自动路径 | 跨会话 | 是 | B-C3（PR 门禁红；同 case 内追加样本后转绿为解除） |
@@ -117,7 +118,7 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 
 ## 验收是什么
 
-本次验收的重点：对 bg-notify 10 处模拟改动集的判定档位与来源 03 文件 §四 逐行一致（含「该 PR 应判 T1」的组合用例）；非兼容判定下拒绝走兼容支的正反双向（拒绝 + 解除后恢复）；manifest 缺 `compat` 的向后兼容处置；保护范围（登记表 / 语料 / golden）取自不可变对象、被判定的改动改写不到。验收判据 = acceptance.md 的实机 case 全绿。
+本次验收的重点：对 bg-notify 10 处模拟改动集的判定档位与来源 03 文件 §四 逐行一致（含「该 PR 应判 T1」的组合用例）；非兼容判定下拒绝走兼容支的正反双向（拒绝 + 解除后恢复）；manifest 缺 `compat` 的向后兼容处置；保护范围（登记表 / 语料 / golden）取自锚定校验后的 from 侧 tag 解析 commit、被判定的改动改写不到或改写即被锚定校验拒绝（B-C8 / B-C9）。验收判据 = acceptance.md 的实机 case 全绿。
 
 ## 树形拆分
 
@@ -126,10 +127,12 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 - compat/
 - packages/shared/src/
 - apps/electron/main/update/
+- apps/electron/main/release-checker.ts
 - apps/electron/main/gateway/update-handlers.ts
 - apps/electron/main/test/
 - apps/electron/preload/
 - packages/renderer/src/components/sidebar/UpdateButton.vue
+- packages/renderer/src/components/settings/UpdateCheckCard.vue
 - packages/renderer/src/composables/features/settings/
 - packages/renderer/src/i18n/locales/
 - packages/runtime/src/__tests__/
@@ -151,16 +154,16 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 - packages/runtime/src/infra/pi/（pi spawn 与 RPC 客户端，属执行层）
 - packages/runtime/src/services/startup-reattach.ts（现有 reattach 全是 spawn 新 pi，属执行层）
 - packages/runtime/src/services/reap-orphan-pi.ts（孤儿收割判据，本设计只约束不改）
-- packages/pi-rpc/src/（F1 词表来源：判定器只读不写）
+- packages/pi-rpc/src/（pi 词汇合法持有点：判定器只读不写；F1 词表来源是 packages/runtime/src/infra/pi/pi-protocol.ts 的 `PI_EVENT_NAMES`，同属只读）
 - docs/pi-semantics.json（F4 判定输入，判定机制不得改写输入）
-- pnpm-lock.yaml（零新依赖）
+- pnpm-lock.yaml（不新增依赖版本；判定器用到的既有依赖须在落位包 package.json 声明，lock 只随 importer 段变化）
 
 | 枝名 | 目标 | 依赖 | case |
 |---|---|---|---|
 | replay | L1 语料回放（旧语料 → 新读侧逐字段对比 golden）+ L1′ 渲染派生快照 + L3 解释器门禁与 `details.$v` 约定；bg-notify 解释器 v1 首次登记；语料与 golden 的按版本冻结布局 | trunk | B-R1,B-R2,B-R3,B-R4,B-R5,B-R6,B-R7 |
 | property | L4 性质测试登记表与证据消费；为 W18 失效触发集合、outbox ack 判重键、notifier 合批规则补 fast-check 性质测试（来源 03 文件 §四 第 7、8、10 行「需专门写」）；L5 wire-field-locks 证据消费 | trunk | B-P1,B-P2,B-P3,B-P4 |
-| pipeline | release 阶段判定步骤（多 from-tag 窗口、写 compat、未定档红）；PR 门禁（写侧改动 ⇒ 语料追加、解释器改动 ⇒ bump）；复核记录格式与校验；e2e-map / constraints 登记 | trunk, replay, property | B-C1,B-C2,B-C3,B-C4,B-C5 |
-| disposition | 升级时消费：`LatestReleaseInfo.compat` 类型、main 分支选择与兼容支接缝、renderer 对话框分支文案（zh-CN / en-US） | trunk, pipeline | B-D1,B-D2,B-D3,B-D4,B-D5,B-D6,B-D7 |
+| pipeline | release 阶段判定步骤（多 from-tag 窗口、锚定校验、写 compat、未定档红）；PR 门禁（写侧改动 ⇒ 语料追加、解释器改动 ⇒ bump）；复核记录格式与校验；compat 到达 main 的三处接入（release-checker 惰性条件 / manifest 解析 / `buildLatestReleaseInfo` 显式字段表）；必需字段枚举增值归 T3 规则；e2e-map / constraints 登记 | trunk, replay, property | B-C1,B-C2,B-C3,B-C4,B-C5,B-C6,B-C7,B-C8,B-C9,B-C10 |
+| disposition | 升级时消费：`LatestReleaseInfo.compat` 类型、main 分支选择与兼容支接缝、renderer 两处确认对话框（侧栏 `UpdateButton.vue` + 设置页 `UpdateCheckCard.vue`）分支文案（zh-CN / en-US，非兼容变体两处同改） | trunk, pipeline | B-D1,B-D2,B-D3,B-D4,B-D5,B-D6,B-D7 |
 
 ## 非功能设计
 
@@ -202,5 +205,6 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 | P6 | 首个登记的版本化解释器 | bg-notify（`parseBgNotifyDetails`）：来源 03 文件 §四 案例全围绕它且事实 C8 有历史静默 bug；其他解释器（canvas、background-task registry）后续按同机制接入 | bg-notify |
 | P7 | 兼容支能力表初值 | 全平台 false（执行层未落地）；mac 为 true（提前开兼容支但接缝无执行层，只能回落） | 全平台 false |
 | P8 | 判定器落点 | `scripts/compat/`；新 workspace 包；shared 内 | `scripts/compat/`（理由见层归属表） |
+| P9 | 保护范围锚定方式 | 双锚（tag 解析后的 commit SHA + from 版本 Release 的 manifest 资产 sha256）：tag 被改写（commit 不等）与资产内容损坏（sha256 不等）都可检出，代价 = manifest 顶层须写构建 commit、旧 manifest 缺锚的 from 版本按未知档处置、资产被整体替换且与改写后 tag 一致的协同改写不可检出（靠发布纪律）；单锚（只校验 commit SHA）：资产被替换漏检；GitHub 服务端保护（Release immutable + rulesets）：硬保护但需仓库设置权限，与本仓治理靠本地 pre-commit 与 merge skill 的现状不符 | 双锚（理由 = 论据 X3 被 D2 证据否定：lightweight tag 且 GitHub 侧零保护，单靠「tag 不可改写」只是纪律承诺） |
 
 
