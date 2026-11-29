@@ -125,6 +125,11 @@
 | 收起态跳过触发（与 10 分钟定时「收起跳过」对齐） | 收起也触发：代价至多每 N 次调用一次 HTTP，收益是展开即新数据 | 否 | 浮层收起态仍收到刷新请求造成干扰 |
 | 计数跨重启/HMR 持久化 | 纯内存计数器，重载清零后由挂载首查兜底 | 否 | 用户要求重启后立即按历史量触发 |
 | 阈值做 pi ext-config 化（与 network-proxy 等同文件） | 题目要求 settings + 读某个文件；ext-config 是第二套配置面，不做 | 否 | 用户要求阈值与其它扩展配置同文件管理 |
+| card-01/任务线索：provider 删除后计数器残留 | 计数 Map 无 reset 钩子（不引入测试专用导出面）；残留键 = 出现过的 provider id 小整数，provider 重建后自然复用 | 否 | 用户要求会话删除后立即释放全部计数态 |
+| card-02/任务线索：fetch 双 RPC 不传 AbortSignal | ADR-0190 禁取消语义的时间化改造；用户停止会话后在途 RPC 落定写 store 由「在途关闭额度」守卫（F01-1 修复）兜底误显示 | 否 | ADR-0190 白名单调整或用户要求停止即取消在途查询 |
+| card-03/判别判据：两进程并发 set 的终态语义 | 单用户单窗口场景不可达（实测后写覆盖 last-writer-wins，值与任一写入方一致） | 否 | 多窗口/多实例并发编辑阈值成为真实场景 |
+| card-04/重点：remote-config 缓存 envelope 伪造 fetcher | envelope 经 isQuotaFetchersRemoteConfig 强校验（version===1 + 逐 fetcher guard）；伪造缓存 = 已持本机写权限的攻击者自伤场景 | 否 | 威胁模型扩展到「本机不可信写方」 |
+| card-05/6：存储根锚定环境变量的重定向后果 | getDataDir() 缺省 ~/.taiji-dev、prod 仅 PACKAGED 显式触达（C-proc-26）；vitest guard 固定 tmp | 否 | 数据目录布局再变更（新 C-proc 条目） |
 
 ### 编号对照
 
