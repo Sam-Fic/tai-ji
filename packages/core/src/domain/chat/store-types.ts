@@ -1,6 +1,49 @@
 /**
  * chat store 共享类型（从 chat.ts 提取，供 chunk-processor 等模块引用，避免循环依赖）。
  */
+import type { InflightSnapshot, Message, ServerMessage } from '@taiji/shared'
+
+/**
+ * [chat-log T-a1] session.history 快照的折叠元数据（docs/chat-log/api.md「命令」节；全部可选
+ * 以兼容旧 runtime reply——缺省按 epoch 0 文件直读快照处理：整体替换、不推进水位）。
+ */
+export interface SnapshotMeta {
+  /** 日志纪元：0/缺省 = 文件直读快照（无水位语义）；≥1 = runtime 日志切出的快照 */
+  epoch?: number
+  /** 快照水位 W（bus seq 空间）：seq > W 的事实由本地记录承载 */
+  watermark?: number
+  /** 快照首条消息的文件侧身份（锚，piEntryId）；null = 无锚。消费方锚点拼接用 */
+  anchorEntryId?: string | null
+  /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
+  inflight?: InflightSnapshot
+  /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；水位语义不动） */
+  prepend?: boolean
+}
+
+/** applySnapshot 的快照入参（meta + messages）。 */
+export interface HistorySnapshot extends SnapshotMeta {
+  messages: Message[]
+}
+
+/**
+ * [chat-log T-a1] per-session 会话日志折叠状态（消费方状态 = 快照 + 水位 + 记录，
+ * docs/chat-log/design.md 契约要点 2/4）。
+ *
+ * - epoch/watermark：当前日志纪元与快照水位 W（epoch 0 = 未建立水位语义）。
+ * - appliedSeq：已按序应用的记录最高 seq（顺序门控基线；快照应用后 ≥ W）。
+ * - anchorEntryId：最近一次快照的锚（文件侧身份）。
+ * - records：已应用且 seq > W 的保留记录（规则⑤「快照替换后按序重放」的重放源）。
+ * - pendingRecords：待缺缓冲（seq > appliedSeq+1，无定时器；缺段补齐依序应用，快照替换释放）。
+ */
+export interface SessionFoldState {
+  epoch: number
+  watermark: number
+  appliedSeq: number
+  anchorEntryId: string | null
+  inflight: InflightSnapshot | undefined
+  records: Map<number, ServerMessage>
+  pendingRecords: Map<number, ServerMessage>
+}
 
 /**
  * 自动重试运行态（W06-B）。auto_retry_start 设置，auto_retry_end 清空。

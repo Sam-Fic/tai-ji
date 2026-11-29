@@ -37,9 +37,10 @@ import type {
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { segmentsToText, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
+import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
 import { isDevMode } from '../../platform/dev-mode'
 import { randomUuid } from '../../utils/random-uuid'
 // [btw-question D5/AU1] 查看态豁免源：drawer 域公开 barrel（AC10 包名单层放行；drawer
@@ -91,257 +92,51 @@ function attachRunningToolCall(prev: Message[], form: PiToolCallEntryForm): Mess
 }
 
 /**
- * [steer-bubble u3 / D3]
- * 基线（服务端 getHistory 快照）与 live 分区的两步合并——reconcileHistory 与 hydrate
- * 共用同一函数（设计 U3：live ≡ reload，两条历史刷新入口语义同源）。
- *
- * 背景（F2）：切入 session 的 getHistory 存在一次本地 RPC 往返窗口——快照取得时消息
- * 未投递、返回前 pi 恰好投递（drain 帧 → appendUser 入流），旧快照整量替换会抹掉已
- * 显示的用户气泡（G4 违背）。
- *
- * 步骤① 尾部保护段收集：从分区尾向前收集「streaming assistant（pi 无对应 entry 的
- * 进行中实体，直接替换会让后续 text_delta 被检查丢弃、流永久停滞）或 user
- * （piEntryId 缺失或不在基线 id 集——live overlay 的结构性特征：appendUser 剥除
- * piEntryId 且 id 为客户端 u-<uuid>，与基线 entry 派生 uuidv7 永不相等）」的连续段，
- * 遇其他已确认消息即停——已确认部分由基线接管（基线是准确相）。
- *
- * 步骤② user 正序-尾窗对齐去重：a = min(保护段 user 数 n, 基线尾部连续 user 数 k)，
- * 保护段**正数**第 1..a 条 ↔ 基线尾部正数第 k−a+1..k 条逐位对齐，对齐上的保护段
- * user 剔除（基线版本已含该消息），其余 n−a 条保留。方向依据：投递序 = 落盘序
- * （pi session 文件 appendFileSync 按投递序追加），基线滞后时缺的是尾部新消息
- * （后缀），对齐必然从保护段头部（先投递）对起。**不能倒序**：k < n 时倒序会把
- * 保护段最新条（基线没有）错配到基线最新条（较旧）——剔掉基线没有的、留下基线
- * 已有的，恰好双计反转（设计 D3 不采用项）。
- *
- * 已知边界（设计 D3，可接受）：跨 turn 重发相同文本时数量对齐可能误剔新 overlay——
- * 表现为该消息暂以基线旧版本显示（位置在历史区），不丢消息不重复，新 entry 落盘后
- * 下一轮 reconcile 自然收敛。
- *
- * 步骤③ [crash-resilience D7 reconcile 修复] respawn 提示条拣回：appendRespawnNotice 的
- * liveOnly system 提示条（u8，T4 崩溃恢复横幅）无 piEntryId、也不满足尾部保护段条件
- * （system 非 streaming/user）——不拣回则任何切入 reconcile 都会清掉已插入的提示条，
- * 重显只能依赖 ring 回放重触发 session.restored（时序未声明）。合并结果产出后从旧分区
- * 拣回提示条重插（restoreRespawnNotices），范围严格收窄
- * customType=PI_RESPAWN_NOTICE_CUSTOM_TYPE（stream_warn 等其他 liveOnly 消息保持
- * 一次性语义不受影响）。无 TTL（ADR-0190）：提示条不再按龄消退，驻留至 session 删除
- * / 分区清理。
+ * 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——快照锚点拼接（applySnapshot 规则④）
+ * 与头部前置 tick 判定的共同读法。
  */
-/**
- * user 消息文本派生视图（mergeBaselineWithLive 文本多重集判据用）。比较是**派生视图级**而非
- * 「pi 文本 ≡ 提交文本」字节恒等（composer-multi-skill-injection §3.5-① R4 修正，
- * 过时前提实施期同批更正）：两侧经本函数同规则转换——sidecar 命中消息的基线 content
- * 已被 runtime backfillSegments 换回原始 Segment[]，与 live overlay（原始 segments）
- * 同源命中（不双计）；真实失配域仅 sidecar 丢失的兜底反解析路径（剥块残留分隔空白
- * 等字节差，含 skill chip 消息）。
- */
-/** 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——窗口切分锚与基线前置判定的共同读法。 */
 function fileSideId(m: Message): string {
   return m.piEntryId ?? m.id
 }
 
 /**
- * [u6] 窗口合并切分锚（reconcileHistory 消费）：window.truncated（窗口响应）时，窗口基线
- * 首条的文件侧身份在分区中的下标——锚之前的分区消息属「已加载的更早历史」，保留不动，
- * 仅锚及之后被响应刷新。返回 ≤0 = 无更早历史可保留（0 = 分区无更早历史；-1 = 窗口首条
- * 不在分区——异常改写，或非窗口响应/空基线）→ 调用方退化为整体合并。
+ * [chat-log T-a1] 快照锚点解析（applySnapshot 规则④）：reply.anchorEntryId 优先；过渡期
+ * （旧 runtime 无该字段）回退「窗口首条消息的文件侧身份」——窗口响应的切分锚语义由同一
+ * 锚点拼接规则承载。
+ * [过渡期 chat-log T-a1] runtime 快照恒携带 anchorEntryId（log-runtime 枝落地）后，本回退
+ * 分支与本注释一并删除。
  */
-function windowedBaselineSplitIdx(cur: Message[], history: Message[], window?: HistoryWindow): number {
-  if (!window?.truncated || history.length === 0) return -1
-  const windowFirstId = fileSideId(history[0]!)
-  return cur.findIndex((m) => fileSideId(m) === windowFirstId)
-}
-
-function userMessageText(m: Message): string {
-  const c = m.content
-  if (typeof c === 'string') return c
-  if (Array.isArray(c)) return segmentsToText(c as Segment[])
-  return ''
-}
-
-function mergeBaselineWithLive(baseline: Message[], partition: Message[]): Message[] {
-  // 基线身份集：piEntryId 与 id 双收（user/assistant 消息带 piEntryId；system 族无
-  // piEntryId 字段但 id 即 entry 派生 uuidv7——与 hydrate 锚取值 `piEntryId ?? id` 对称）。
-  // 分区 user 的已确认判据 = 身份任一命中：piEntryId 命中覆盖真实基线派生视图（前轮
-  // reconcile/hydrate 注入的消息），id 命中兜底同 id 形态；live overlay 的 u-<uuid> id
-  // 与基线 uuidv7 是两个永不相等的 id 空间（mutations.ts prependHistory 同款论证），
-  // 不会被误判已确认。
-  // [turn-key 身份保留 2026-10-24] 基线下标反查表（首次出现优先——entry id/id 在基线内唯一，
-  // 防御性取首）：供命中分区消息回查自己对应的基线副本下标，见函数尾「身份保留」。
-  // 键集即基线身份集（piEntryId 与 id 双收——user/assistant 消息带 piEntryId；system 族无
-  // piEntryId 字段但 id 即 entry 派生 uuidv7——与 hydrate 锚取值 `piEntryId ?? id` 对称）：
-  // 分区 user 的已确认判据 = 身份任一命中（identityConfirmed 读两表 has）：piEntryId 命中
-  // 覆盖真实基线派生视图（前轮 reconcile/hydrate 注入的消息），id 命中兑底同 id 形态；live
-  // overlay 的 u-<uuid> id 与基线 uuidv7 是两个永不相等的 id 空间（mutations.ts
-  // prependHistory 同款论证），不会被误判已确认。
-  const baselineIdxByEntryId = new Map<string, number>()
-  const baselineIdxById = new Map<string, number>()
-  baseline.forEach((m, i) => {
-    if (m.piEntryId !== undefined && !baselineIdxByEntryId.has(m.piEntryId)) {
-      baselineIdxByEntryId.set(m.piEntryId, i)
-    }
-    if (!baselineIdxById.has(m.id)) baselineIdxById.set(m.id, i)
-  })
-  // [steer-bubble Gate B 修复 2026-08-30] user 文本多重集判据（第三判据）：
-  // AC-2 实跑暴露的结构性竞态——pi 文件（基线源）对「message_end(user) 帧已落盘但帧
-  // 仍在途」的消息领先于 live 帧流，此时 overlay（乐观/路径 1 投递插入，身份判据结构性
-  // 永假：piEntryId 剥除 + id 空间不相交）会被当 live-only 保护保留，与基线权威副本
-  // 双计（实测 R3-PROMPT 前端 2 条 / pi 1 条；触发形态 = 基线尾部为 assistant（k=0）
-  // 时数量尾窗对齐 a=0 失去去重能力）。文本判据是**派生视图级比较**（composer-multi-skill-
-  // injection §3.5-① R4 修正，早期注释「pi 文本 ≡ 提交文本」为过时前提）：比较域 =
-  // userMessageText 两侧派生视图（基线 Array content 经 segmentsToText 序列化），非 pi
-  // 落盘字节。sidecar 命中消息的基线 content 经 runtime backfillSegments 换回原始
-  // Segment[]，与 live 侧（原始 segments）同源 → 文本命中不双计；真实失配域 = sidecar
-  // 丢失的兜底反解析路径——反解析产物与提交文本存在剥块残留分隔空白等字节差（含
-  // skill chip 消息），判据在该域失配落回身份+数量对齐现状（同类失配先例 = 行首
-  // skill 展开消息）。多重集按分区正序（= 投递序 = pi 落盘序）消费，
-  // 每条基线副本至多抵消一条 overlay；被消费的基线副本同步从步骤②的尾窗 k 中排除
-  // （消费按序 = 基线 user 序前缀，尾部遇 consumed 即止），防同文本双投递场景
-  // （AC-2b：[T,T] overlay、基线只含 1×T）被数量对齐二次错剔未落盘副本。
-  const baselineUserIdxByText = new Map<string, number[]>()
-  baseline.forEach((m, i) => {
-    if (m.role !== 'user') return
-    const t = userMessageText(m)
-    if (!t) return
-    const q = baselineUserIdxByText.get(t)
-    if (q) q.push(i)
-    else baselineUserIdxByText.set(t, [i])
-  })
-  const consumedBaselineIdx = new Set<number>()
-  // 返回值从 boolean 改为「被消费的基线副本下标 | null」（[turn-key 身份保留]：调用方
-  // 据此把分区已建立的消息 id 带到合并结果，见函数尾）。
-  const consumeBaselineUserText = (t: string): number | null => {
-    if (!t) return null
-    const q = baselineUserIdxByText.get(t)
-    if (!q || q.length === 0) return null
-    const idx = q.shift()!
-    consumedBaselineIdx.add(idx)
-    return idx
-  }
-  const identityConfirmed = (m: Message): boolean =>
-    (m.piEntryId !== undefined && baselineIdxByEntryId.has(m.piEntryId)) || baselineIdxById.has(m.id)
-  // 预计算整分区三态确认标记（正序消费多重集——尾部 walk 的逆序调用序会把同文本
-  // 新 overlay 错配到基线旧副本上，AC-2b 同文本双投递场景实测暴露）：
-  // 'identity' = 前轮合并注入的基线派生视图；'text' = 与基线副本文本同源的 dup overlay；
-  // false = 未确认（live-only 候选）。
-  // matchedBaselineIdx[i] = 分区第 i 条消息对应的基线副本下标（identity/text 命中才有值），
-  // 与 confirmKinds 同一次正序遍历产出（文本多重集消费序不变）。
-  type ConfirmKind = 'identity' | 'text' | false
-  const matchedBaselineIdx: Array<number | undefined> = []
-  const confirmKinds: ConfirmKind[] = partition.map((m, i) => {
-    if (identityConfirmed(m)) {
-      matchedBaselineIdx[i] =
-        (m.piEntryId !== undefined ? baselineIdxByEntryId.get(m.piEntryId) : undefined)
-        ?? baselineIdxById.get(m.id)
-      return 'identity'
-    }
-    if (m.role === 'user') {
-      const idx = consumeBaselineUserText(userMessageText(m))
-      if (idx !== null) {
-        matchedBaselineIdx[i] = idx
-        return 'text'
-      }
-    }
-    return false
-  })
-
-  // 步骤①：尾部保护段。'text' 确认的 dup overlay **透明跳过**（丢弃但不停止 walk——
-  // 它前面的 streaming assistant 仍可能 live-only，F2 组合形态 [streaming, dup-overlay]
-  // 若在 dup 处停止会把 streaming 实体踢出保护、流被基线替换后 delta 检查丢弃）；
-  // 'identity' 确认或 complete assistant（非 streaming 的已定稿消息）才停止。
-  const protectedSeg: Message[] = []
-  for (let i = partition.length - 1; i >= 0; i--) {
-    const kind = confirmKinds[i]!
-    if (kind === 'text') continue
-    const m = partition[i]!
-    if (kind === 'identity') break
-    const isLiveStreaming = m.role === 'assistant' && m.status === 'streaming'
-    const isUnconfirmedUser = m.role === 'user'
-    if (!isLiveStreaming && !isUnconfirmedUser) break
-    protectedSeg.unshift(m)
-  }
-
-  // 步骤②：user 正序-尾窗对齐去重（剔除保护段头部 a 条 user——它们已被基线尾部覆盖）
-  let k = 0
-  while (k < baseline.length) {
-    const idx = baseline.length - 1 - k
-    if (baseline[idx]!.role !== 'user') break
-    if (consumedBaselineIdx.has(idx)) break
-    k++
-  }
-  const protectedUserIdx: number[] = []
-  for (let i = 0; i < protectedSeg.length; i++) {
-    if (protectedSeg[i]!.role === 'user') protectedUserIdx.push(i)
-  }
-  const a = Math.min(protectedUserIdx.length, k)
-  const alignedIdx = new Set(protectedUserIdx.slice(0, a))
-  const keptTail = protectedSeg.filter((_, i) => !alignedIdx.has(i))
-  // [turn-key 身份保留 2026-10-24] 命中分区消息的已建立 id 带到合并结果：基线副本内容权威
-  // 不变，id 改用分区版本（identity 命中 = piEntryId/id 对应；text 命中 = 文本多重集配对，
-  // 配对序与上方去重消费完全一致，不引入第二套配对）。
-  //
-  // 为什么（缺陷背景，A8 三次复现）：分区 live 消息 id（user = 投递标记 clientUuid、
-  // assistant = a-<uuid>）与盘上 entry 派生 id（uuidv7 截短形态）是两个不相交空间
-  // （turn-expansion.ts 头注释同款论证）。本函数原实现一律以基线副本替换已确认消息，
-  // 任何 hydrated reconcile（重连对账 refreshHistory /
-  // 撤回后刷新）都会把整个分区换成 entry id 空间——turnStableId（M5 stable-key = 首条
-  // 消息 id）随之全变，turn-expansion 展开分区按旧 id 记录的展开态被静默挂空（C4 两段式
-  // 契约的「驻留期 turn 稳定 id 不变，手动展开保持」对 live-id 消息失守）：已展开回合
-  // 折叠、展开点击写旧 key 读新 key 恒 false。身份保留后，驻留期 reconcile 不再换 id，
-  // 展开态跨 reconcile 稳定；走盘重载（分区已空、无对应可保留）id 空间切换与 C4 显式
-  // 重置语义不受影响。
-  const adoptIdByBaselineIdx = new Map<number, string>()
-  partition.forEach((m, i) => {
-    const idx = matchedBaselineIdx[i]
-    if (idx !== undefined) adoptIdByBaselineIdx.set(idx, m.id)
-  })
-  // 步骤③：respawn 提示条拣回重插（见函数头注释与 restoreRespawnNotices——不拣回则
-  // 任何切入 reconcile 都会清掉 liveOnly 提示条）
-  return restoreRespawnNotices(
-    partition,
-    [
-      ...baseline.map((m, i) => {
-        const pid = adoptIdByBaselineIdx.get(i)
-        return pid !== undefined && pid !== m.id ? { ...m, id: pid } : { ...m }
-      }),
-      ...keptTail,
-    ],
-  )
-}
-
-/** respawn 提示条判定（appendRespawnNotice u8 唯一写入点的消息形态）。 */
-function isRespawnNotice(m: Message): boolean {
-  return m.role === 'system' && m.liveOnly === true && m.customType === PI_RESPAWN_NOTICE_CUSTOM_TYPE
+function snapshotAnchor(snapshot: HistorySnapshot, window?: HistoryWindow): string | null | undefined {
+  if (snapshot.anchorEntryId !== undefined) return snapshot.anchorEntryId
+  if (window?.truncated === true && snapshot.messages.length > 0) return fileSideId(snapshot.messages[0]!)
+  return undefined
 }
 
 /**
- * 从旧分区拣回 respawn 提示条重插进合并结果（mergeBaselineWithLive 尾段调用）。
- *
- * 位置锚定：提示条在分区中的前驱消息文件侧身份（piEntryId ?? id）——基线克隆保留
- * piEntryId，跨 reconcile 锚位稳定；前驱不存在（提示条是分区首条）或锚未命中合并结果
- * （前驱是已被基线去重/窗口截掉的 live overlay）→ 退化为尾部追加（提示条是横幅，
- * 时序精度次要于可见性）。连续提示条（restored 后紧跟 restoreFailed）按分区序依次
- * 插入，前一条插入后即成为后一条的可命中锚。
- *
- * 幂等：提示条恒不在基线（无 pi entry）、也恒不进尾部保护段（步骤① walk 在 system
- * complete 处 break），重插不会产生副本。
+ * [过渡期 chat-log T-a1] 整体替换时保留 liveOnly === true 的 system 消息（崩溃恢复横幅等
+ * taiji 自产一次性提示行，pi 会话文件无对应 entry）。新设计中它们将改为 runtime `notice`
+ * 记录（log-runtime 枝落地后由记录随快照 / records 回放承载，本规则与本注释一并删除）。
  */
-function restoreRespawnNotices(partition: Message[], merged: Message[]): Message[] {
-  let result = merged
-  const mergedIds = new Set(result.map((m) => m.piEntryId ?? m.id))
-  for (let i = 0; i < partition.length; i++) {
-    const notice = partition[i]!
-    if (!isRespawnNotice(notice)) continue
-    if (mergedIds.has(notice.id)) continue
-    const anchor = i > 0 ? partition[i - 1] : undefined
-    const anchorId = anchor !== undefined ? (anchor.piEntryId ?? anchor.id) : undefined
-    const aIdx = anchorId !== undefined ? result.findIndex((m) => (m.piEntryId ?? m.id) === anchorId) : -1
-    result = aIdx >= 0
-      ? [...result.slice(0, aIdx + 1), notice, ...result.slice(aIdx + 1)]
-      : [...result, notice]
-    mergedIds.add(notice.id)
-  }
-  return result
+function preserveLiveOnlyNotices(removed: Message[], fresh: Message[]): Message[] {
+  const freshIds = new Set(fresh.map((m) => m.id))
+  return removed.filter((m) => m.liveOnly === true && m.role === 'system' && !freshIds.has(m.id))
 }
+
+/**
+ * [chat-log T-a1] 顺序门控豁免类帧类型（design.md 契约要点 4）：tool 记录（tool_call_start /
+ * tool_call_end / file_changes / changeSetInvalidated）与 bind 的 seq 是 runtime 发布序——
+ * 在 hook / diff 链 await 之后分配，可晚于其后 pi 事件的记录到达——不参与「appliedSeq+1」
+ * 顺序门控：按 key 幂等 upsert（应用走现有 effects 的 id / toolCallId 锚定幂等路径）、不进
+ * 待缺缓冲、不推进 appliedSeq。message.bind 帧类型随 identity-bind 枝登记协议帧（本集合先按
+ * 字面量豁免，帧类型登记后收窄为 ServerMessageType 集合）。
+ */
+const SEQ_GATE_EXEMPT_TYPES: ReadonlySet<string> = new Set<string>([
+  'message.tool_call_start',
+  'message.tool_call_end',
+  'message.file_changes',
+  'message.changeSetInvalidated',
+  'message.bind',
+])
 
 /**
  * 构造 chat 域全部 state + actions。factory 模式与归位历史见 ./README.md。
@@ -617,6 +412,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     (sid) => {
       deleteChangeSetStatusesFor(sid)
       entryStates.delete(sid)
+      // [chat-log T-a1] 折叠状态同点清理（重建型簿记，驱逐重进后由新快照重建）
+      foldStates.delete(sid)
       // [u4d] 截断窗口状态同点清理（重建型，驱逐重进后重 hydrate 重建）
       clearHistoryWindow(sid)
       // [session-cold-switch-perf §3.3-3] 基线前置 tick 分区同点清理（重建型事件计数，
@@ -687,63 +484,239 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return baselinePrependTicks.value.get(sessionId) ?? 0
   }
 
+  // ── 会话日志折叠（[chat-log T-a1] 快照 + 水位 + 记录，唯一投影来源）──
+
   /**
-   * 注入历史（首入 session）。W2 H3 截断回流（AC-10），W3 touchLru。
-   *
-   * [steer-bubble u3/D3] 未 hydrate 的分区也可能持有 live 实体（send 乐观插入 /
-   * steer 投递 overlay 先于 hydrate 到达）——快照不含它们时整量替换会抹掉已显示
-   * 气泡（F2 的首入窗口，G4）。与 reconcileHistory 走同一合并函数（设计 U3：
-   * live ≡ reload，两条历史刷新入口语义同源）。分区为空时合并结果 = 基线本身，
-   * 与旧的整量替换行为逐字等价。
-   *
-   * [u4d] window（u4b session.history 窗口契约，可选）随注入写入截断窗口状态：
-   * hydrate 路径是窗口状态的唯一写点之一（reconcileHistory 对称），缺省不写——消费方
-   * 按「无截断」处理。
-   *
-   * [u6] hydrate 尾窗锚（hydrateAnchors，W5 D5）已退役：「加载更早」改走游标翻页，
-   * 游标取分区当前最旧消息的文件侧身份（useChat.loadMoreHistory），不再依赖 hydrate
-   * 一次性写入的静态锚。
+   * // @data-owner #98 —— per-session 会话日志折叠状态（消费方状态 = {epoch, watermark,
+   * appliedSeq, anchorEntryId, records, pendingRecords}，docs/chat-log/design.md 契约要点 2/4）。
+   * 权威源 = runtime 会话日志（session.history 快照元数据 + 记录帧 seq），本 Map 是消费方
+   * 折叠基线：唯一写方 = applySnapshotTo（快照五规则）/ applyRecord（记录门控）；唯一读方 =
+   * 两者自身 + 测试逃生舱。非 Vue ref（[ADR-0049 例外]：factory 单例 Map，存纯折叠簿记
+   * 非响应式业务状态——投影响应式由 messages 分区承载）。disposeSession / LRU 驱逐同点清理。
    */
-  function hydrate(sessionId: string, history: Message[], window?: HistoryWindow): void {
-    if (hydrated.value.has(sessionId)) return
+  const foldStates = new Map<string, SessionFoldState>()
+
+  /** 取（惰性建）指定 session 的折叠状态分区。 */
+  function getFoldState(sessionId: string): SessionFoldState {
+    let st = foldStates.get(sessionId)
+    if (st === undefined) {
+      st = { epoch: 0, watermark: 0, appliedSeq: 0, anchorEntryId: null, inflight: undefined, records: new Map(), pendingRecords: new Map() }
+      foldStates.set(sessionId, st)
+    }
+    return st
+  }
+
+  /**
+   * [chat-log T-a1] applySnapshot：快照应用（锚点拼接，不是合并）——对话流投影的唯一快照
+   * 入口（design.md 契约要点 3，五规则）：
+   *
+   * ① reply.epoch 缺省或为 0 → 整体替换（文件直读快照，不推进 W、不建立水位语义）；
+   * ② reply.epoch !== local.epoch → 整体替换并置 epoch（旧 epoch 记录缓冲作废）；
+   * ③ reply.watermark < local.watermark → 拒绝（warn 一条，不记正文；投影与状态不变）；
+   * ④ reply.anchorEntryId 在本地分区命中 → 锚前缀（文件侧身份严格早于锚的已加载页）保留、
+   *    锚后整体替换；未命中 → 整体替换（过渡期旧 runtime 无锚字段时回退窗口首条身份，
+   *    见 snapshotAnchor）；
+   * ⑤ 替换后把本地 seq > W 的保留记录按 seq 升序重放（它们是日志的一部分）。
+   *
+   * [过渡期 chat-log T-a1] 整体替换时保留 liveOnly === true 的 system 消息（preserveLiveOnly
+   * Notices——runtime notice 记录化落地后删除）。
+   */
+  function applySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    const st = getFoldState(sessionId)
     const cur = messages.value.get(sessionId)?.value ?? []
-    commitMessages(messages, sessionId, truncateToolOutputBatch(mergeBaselineWithLive(history, cur)))
-    // [u4d] 窗口状态随 hydrate 写入（每次 hydrate 都是 fresh getHistory 响应，覆盖语义正确）
+    // prepend 页（cursor 前缀段，不进 seq 空间）：前插去重，水位语义不动（「加载更早」通路
+    // 在 useChat.loadMoreHistory，不经本入口；本分支承接直接带 prepend 的快照调用）
+    if (snapshot.prepend === true) {
+      prependHistoryMut(messages, sessionId, truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m }))))
+      if (window) setHistoryWindow(sessionId, window)
+      lruTouch(sessionId)
+      return
+    }
+    // 规则③ 水位回退拒绝（同纪元且两侧水位已建立才可比；epoch 0 无水位语义不参与）。
+    // 拒绝 = 整张快照丢弃（warn 一条，不记正文），投影与状态不变，本地 seq > W 记录不丢。
+    const replyEpoch = typeof snapshot.epoch === 'number' && Number.isFinite(snapshot.epoch) && snapshot.epoch > 0 ? Math.floor(snapshot.epoch) : 0
+    if (
+      replyEpoch !== 0 && st.epoch !== 0 && replyEpoch === st.epoch &&
+      typeof snapshot.watermark === 'number' && Number.isFinite(snapshot.watermark) && snapshot.watermark < st.watermark
+    ) {
+      console.warn(
+        `[chat] applySnapshot rejected stale snapshot sid=${sessionId} epoch=${replyEpoch} ` +
+          `watermark=${snapshot.watermark}<local=${st.watermark}`,
+      )
+      return
+    }
+    // 规则② 纪元翻转：本地保留记录与待缺缓冲全部作废（旧 epoch 帧不跨纪元重放）
+    const epochChanged = replyEpoch !== 0 && replyEpoch !== st.epoch
+    if (epochChanged) {
+      st.records.clear()
+      st.pendingRecords.clear()
+    }
+    // 规则④ 锚点拼接：锚命中 → 锚前缀保留（同引用，已加载页不动）、锚后整体替换；未命中 → 整体替换
+    const anchor = snapshotAnchor(snapshot, window)
+    const anchorIdx = anchor ? cur.findIndex((m) => fileSideId(m) === anchor) : -1
+    const splice = anchorIdx > 0
+    const fresh = truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m })))
+    const removed = splice ? cur.slice(anchorIdx) : cur
+    const prefix = splice ? cur.slice(0, anchorIdx) : []
+    const next = [...prefix, ...fresh, ...preserveLiveOnlyNotices(removed, fresh)]
+    commitMessages(messages, sessionId, next)
+    // 状态簿记（规则①：epoch 0 = 文件直读快照，不推进 W、不建立水位语义）
+    if (replyEpoch !== 0) {
+      st.epoch = replyEpoch
+      st.watermark = typeof snapshot.watermark === 'number' && Number.isFinite(snapshot.watermark) ? snapshot.watermark : 0
+      st.appliedSeq = epochChanged ? st.watermark : Math.max(st.appliedSeq, st.watermark)
+      st.anchorEntryId = anchor ?? null
+      // 待缺缓冲释放（无定时器）：快照已承载的段（seq ≤ W）直接丢弃；seq > W 的段保留
+      // （快照未覆盖，后续缺段补齐路径仍可依序应用）
+      for (const seq of [...st.pendingRecords.keys()]) {
+        if (seq <= st.watermark) st.pendingRecords.delete(seq)
+      }
+    }
+    st.inflight = snapshot.inflight
+    // 规则⑤ 重放本地 seq > W 的保留记录（按 seq 升序；appliedSeq 随重放推进）
+    if (replyEpoch !== 0) {
+      for (const seq of [...st.records.keys()]) {
+        if (seq <= st.watermark) st.records.delete(seq)
+      }
+      const replay = [...st.records.entries()].sort((a, b) => a[0] - b[0])
+      for (const [seq, rec] of replay) {
+        dispatchMessageEventTo(sessionId, rec)
+        st.appliedSeq = Math.max(st.appliedSeq, seq)
+      }
+    }
+    if (window) setHistoryWindow(sessionId, window)
+    lruTouch(sessionId)
+  }
+
+  /** applySnapshot 公共入口（重同步快照直送；窗口状态随响应编排时经 reconcileHistory / hydrate）。 */
+  function applySnapshot(sessionId: string, snapshot: HistorySnapshot): void {
+    applySnapshotTo(sessionId, snapshot)
+  }
+
+  /**
+   * [chat-log T-a1] applyRecord：记录应用（顺序门控，design.md 契约要点 4）：
+   * - 无 seq 帧（旧 runtime / 非 record 形态）→ 兼容路径，直接按现有 effects 应用，不建水位；
+   * - 旧 epoch 帧（payload.epoch ≠ 本地 epoch）→ 一律忽略；
+   * - message.epoch → 翻转（丢弃记录缓冲与待缺缓冲；投影以随后的快照整体替换）；
+   * - 顺序门控豁免类（tool 记录 / file_changes / bind）→ 按 key 幂等 upsert，不缓冲、不推进
+   *   appliedSeq；seq > W 时保留进 records（快照替换后按序重放）；
+   * - seq ≤ W 或 seq ≤ appliedSeq → no-op；
+   * - seq > appliedSeq + 1 → 进 per-session 待缺缓冲（Map<seq, frame>，无定时器；缺段补齐
+   *   即依序应用；下一张快照替换时释放）；
+   * - 否则依序应用并推进 appliedSeq，随后排空缓冲中已连续的段。
+   *
+   * 记录应用复用现有 apply-entry reducer（message_end 的 entry 载荷）与现有 effects（单一
+   * 派生实现，不复制第二套）。
+   */
+  function applyRecord(sessionId: string, frame: ServerMessage): void {
+    const payload = frame.payload as Record<string, unknown>
+    const seq = typeof frame.seq === 'number'
+      ? frame.seq
+      : typeof payload['seq'] === 'number'
+        ? payload['seq']
+        : undefined
+    if (typeof seq !== 'number' || !Number.isFinite(seq)) {
+      dispatchMessageEventTo(sessionId, frame)
+      return
+    }
+    const st = getFoldState(sessionId)
+    const frameEpoch = typeof payload['epoch'] === 'number' ? payload['epoch'] : undefined
+    // message.epoch 翻转：丢弃本地记录缓冲与待缺缓冲（随后的快照按规则②整体替换）。
+    // 本判定先于旧 epoch 忽略——epoch 帧自身就是纪元权威（携带新 epoch，不属「旧 epoch 帧」）。
+    if (frame.type === 'message.epoch') {
+      st.epoch = frameEpoch ?? st.epoch + 1
+      st.records.clear()
+      st.pendingRecords.clear()
+      return
+    }
+    // 旧 epoch 帧一律忽略（纪元已翻转）
+    if (frameEpoch !== undefined && st.epoch !== 0 && frameEpoch !== st.epoch) return
+    // 顺序门控豁免类：恒即时应用（按 key 幂等 upsert，不缓冲）；恰好落在连续位
+    // （seq = appliedSeq+1）时同占序位推进 appliedSeq 并排空缓冲——豁免记录已应用即连续
+    // 前缀的一部分，不推进会卡住后续非豁免记录；缺口到达（发布序晚于其后 pi 事件，
+    // C#10）不推进——非豁免记录的连续性不被跳空破坏。
+    if (SEQ_GATE_EXEMPT_TYPES.has(frame.type)) {
+      dispatchMessageEventTo(sessionId, frame)
+      if (seq > st.watermark) st.records.set(seq, frame)
+      if (seq === st.appliedSeq + 1) {
+        st.appliedSeq = seq
+        drainPendingAfter(sessionId, st, seq)
+      }
+      return
+    }
+    // no-op 门：快照已承载（seq ≤ W）或已按序应用（seq ≤ appliedSeq）
+    if (seq <= st.watermark || seq <= st.appliedSeq) return
+    // 待缺缓冲：缺段补齐前只缓冲（无定时器；由 seq-gap 回拉补齐或下一张快照替换释放）
+    if (seq > st.appliedSeq + 1) {
+      st.pendingRecords.set(seq, frame)
+      return
+    }
+    applyRecordAt(sessionId, st, seq, frame)
+  }
+
+  /** 应用一条已过门的记录：派发 + 保留 + 推进 appliedSeq + 排空待缺缓冲连续段。 */
+  function applyRecordAt(sessionId: string, st: SessionFoldState, seq: number, frame: ServerMessage): void {
+    dispatchMessageEventTo(sessionId, frame)
+    st.records.set(seq, frame)
+    st.appliedSeq = seq
+    drainPendingAfter(sessionId, st, seq)
+  }
+
+  /** 排空待缺缓冲中自 seq+1 起已连续的后续段（依序派发 + 推进 appliedSeq）。 */
+  function drainPendingAfter(sessionId: string, st: SessionFoldState, seq: number): void {
+    for (let next = seq + 1; st.pendingRecords.has(next); next++) {
+      const buffered = st.pendingRecords.get(next)!
+      st.pendingRecords.delete(next)
+      dispatchMessageEventTo(sessionId, buffered)
+      st.records.set(next, buffered)
+      st.appliedSeq = next
+    }
+  }
+
+  /** message.* 帧单一出口：经 dispatchMessageEvent 查 effects/registry 执行全部副作用。 */
+  function dispatchMessageEventTo(sessionId: string, msg: ServerMessage): void {
+    dispatchMessageEvent(
+      {
+        messages,
+        retryStates,
+        applyFileChanges,
+        markChangeSetsSuperseded,
+        finalizeSession,
+        clearPendingSend,
+        sealStreamingAssistants,
+        appendUser,
+        applyEntryFrame,
+        getLastModel,
+        getInflight,
+        decrementInflight,
+        clearInflight,
+      },
+      sessionId,
+      msg,
+    )
+  }
+
+  /**
+   * 注入历史（首入 session）——applySnapshot 薄壳（[chat-log T-a1]：合并启发式退役，首入 =
+   * 快照五规则，分区为空时与旧整量替换行为逐字等价）。一次性守卫保留（重复 hydrate no-op）。
+   *
+   * [u4d] window（u4b session.history 窗口契约，可选）随注入写入截断窗口状态；meta（chat-log
+   * 快照元数据，可选）透传 applySnapshotTo——旧 runtime reply 缺省 = epoch 0 文件直读快照
+   * 语义（整体替换、不推进 W）。
+   */
+  function hydrate(sessionId: string, history: Message[], window?: HistoryWindow, meta?: SnapshotMeta): void {
+    if (hydrated.value.has(sessionId)) return
+    applySnapshotTo(sessionId, { messages: history, ...meta }, window)
     if (window) setHistoryWindow(sessionId, window)
     hydrated.value = new Set(hydrated.value).add(sessionId)
     lruTouch(sessionId) // W3: LRU recency
   }
 
   /**
-   * 切入 reconcile：entry 历史（服务端 getHistory 快照）与 live 分区合并。
-   *
-   * [背景 session-reconcile 2026-08-22] 后台 session（agent-managed 子 session）在
- * 前端不在场时推进/完成 turn——hydrate 的一次性检查会让切入后的新 entry 永不出现
- * （最后输出看不到）；且 pi entries 不含进行中消息（entry 完成才 append），直接
- * 替换会抹掉 live streaming 实体 → 后续 text_delta 被 isLastAssistantStreaming
- * 检查丢弃 → 流永久停滞。合并方向（登记表 #7 切入 reconcile 规则）：
-   * **entry 历史为基线，分区尾部 streaming 实体追加其后**（live 真相优先于 entry 快照）。
-   *
-   * - 未 hydrate → 等价 hydrate（原语义：合并注入 + 标记 + [u4d] 窗口状态）
-   * - 已 hydrate + window.truncated=false（全量响应）→ 基线替换 + 保留尾部保护段
-   *   （streaming assistant + 未确认 user，[steer-bubble u3/D3] 两步合并，见
-   *   mergeBaselineWithLive——快照滞后窗口不丢已投递气泡、不双计）
-   * - 已 hydrate + window.truncated=true（[u6] 窗口响应，crash-resilience §3.3 D4 合并
-   *   语义改造）：**仅合并覆盖最近窗口，已加载的更早历史保留，禁止整体替换**（否则
-   *   「加载更早」翻到的历史会在下次切入时被静默清掉——设计 A5b 负面场景）。切分锚 =
-   *   窗口首条消息的文件侧身份（piEntryId ?? id）在分区中的位置：锚之前的段原样保留，
-   *   锚及之后走 mergeBaselineWithLive（尾部保护段语义不丢）；锚未命中（窗口首条不在
-   *   分区——分区无更早历史 / 异常改写）→ 退化为整体合并（现状语义，窗口覆盖全部分区）。
-   *
-   * [u4d] window（可选）随切入刷新覆盖窗口状态（窗口响应 truncated=true 时顶部条保持
-   * 「加载更早」入口；全量响应 false 时消失）。
-   */
-  /**
-   * [session-cold-switch-perf §3.3-3 滚动位置保持] 基线在分区头部插入更早历史（reconcile
-   * 整体合并的头部前置形态：当前窗口首条被更早首条替换）→ tick +1 通知 renderer 喂
-   * virtua :shift 保位。判定 = 分区非空 + 变长 + 首条文件侧身份变化：keptEarlier 路径
-   * （窗口合并）头部原样保留天然不触发；hydrate 首次填充（分区空）与等长刷新（重连对账）
-   * 不触发。
+   * [session-cold-switch-perf §3.3-3 滚动位置保持] 基线在分区头部插入更早历史（快照替换的
+   * 头部前置形态：当前窗口首条被更早首条替换）→ tick +1 通知 renderer 喂 virtua :shift 保位。
+   * 判定 = 分区非空 + 变长 + 首条文件侧身份变化：锚点拼接路径头部原样保留天然不触发；
+   * 首次填充（分区空）与等长刷新（重连对账）不触发。
    */
   function bumpBaselinePrependTickIfNeeded(sessionId: string, cur: Message[], next: Message[]): void {
     if (
@@ -758,32 +731,25 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
   }
 
-  function reconcileHistory(sessionId: string, history: Message[], window?: HistoryWindow): void {
+  /**
+   * 切入 reconcile / 重连对账 / 撤回后刷新——applySnapshot 薄壳（[chat-log T-a1]：合并启发式
+   * 整体退役，历史刷新入口只剩「按水位替换」一条路径，锚点拼接语义见 applySnapshotTo 规则④）。
+   *
+   * - 未 hydrate → 等价 hydrate（快照注入 + 标记 + [u4d] 窗口状态）
+   * - 已 hydrate → 快照五规则（锚点拼接 / 整体替换 / 水位回退拒绝）+ 头部前置 tick 判定
+   *
+   * [u4d] window（可选）随刷新覆盖窗口状态；meta（chat-log 快照元数据，可选）透传。
+   */
+  function reconcileHistory(sessionId: string, history: Message[], window?: HistoryWindow, meta?: SnapshotMeta): void {
     if (!hydrated.value.has(sessionId)) {
-      hydrate(sessionId, history, window)
+      hydrate(sessionId, history, window, meta)
       return
     }
     const cur = messages.value.get(sessionId)?.value ?? []
-    // [u6] 窗口合并切分：切分锚之前的分区消息属「已加载的更早历史」——保留不动，仅锚及
-    // 之后被响应刷新。锚 ≤0（分区无更早历史 / 窗口首条不在分区 / 非窗口响应）→ 走整体
-    // 合并：窗口已覆盖分区全部文件侧内容，无更早历史可保留。
-    const splitIdx = windowedBaselineSplitIdx(cur, history, window)
-    if (splitIdx > 0) {
-      const merged = mergeBaselineWithLive(history, cur.slice(splitIdx))
-      commitMessages(messages, sessionId, [
-        ...cur.slice(0, splitIdx),
-        ...truncateToolOutputBatch(merged),
-      ])
-      if (window) setHistoryWindow(sessionId, window)
-      lruTouch(sessionId)
-      return
-    }
-    const merged = mergeBaselineWithLive(history, cur)
-    const next = truncateToolOutputBatch(merged)
-    bumpBaselinePrependTickIfNeeded(sessionId, cur, next)
-    commitMessages(messages, sessionId, next)
+    applySnapshotTo(sessionId, { messages: history, ...meta }, window)
     if (window) setHistoryWindow(sessionId, window)
     lruTouch(sessionId) // W3: LRU recency（切入刷新视同活跃访问）
+    bumpBaselinePrependTickIfNeeded(sessionId, cur, messages.value.get(sessionId)?.value ?? [])
   }
 
   /** 直接覆盖某 session 的消息（subagent 虚拟 session 用，不受 hydrated 检查；回流路径截断 AC-10/D9）。 */
@@ -982,25 +948,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * message.* 事件单一入口（F2 消除 double-dispatch）：经 dispatchMessageEvent 查 effects/registry.ts 执行全部副作用。非 message.* / 未注册 type no-op。重构等价性见 ./README.md。
    */
   function applyMessageEvent(sessionId: string, msg: ServerMessage): void {
-    dispatchMessageEvent(
-      {
-        messages,
-        retryStates,
-        applyFileChanges,
-        markChangeSetsSuperseded,
-        finalizeSession,
-        clearPendingSend,
-        sealStreamingAssistants,
-        appendUser,
-        applyEntryFrame,
-        getLastModel,
-        getInflight,
-        decrementInflight,
-        clearInflight,
-      },
-      sessionId,
-      msg,
-    )
+    // [chat-log T-a1] 统一经 applyRecord（记录门控）：无 seq 帧走兼容路径行为不变，
+    // 带 seq 记录帧统一过顺序门控——live push 与订阅回放同一入口（F2 单一入口不变）。
+    applyRecord(sessionId, msg)
   }
 
   // ── 收尾出口（唯一，D-007 真收尾非翻 flag）──
@@ -1315,6 +1265,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     deleteChangeSetStatusesFor(sessionId)
     // [W21] reducer 累积态分区同点清理（与 LRU 驱逐的 deleteMessageKey 内联清理同语义）
     entryStates.delete(sessionId)
+    // [chat-log T-a1] 会话日志折叠状态同点清理（快照/记录簿记随分区销毁；重进由新快照重建）
+    foldStates.delete(sessionId)
     // [D3 closure] executingBash ephemeral 分区同点清理（bash-effects 模块级 Map 挂接本
     // 编排——session 删除无残留；形态定案理由见 bash-effects.ts 文件头注释）
     clearExecutingBash(sessionId)
@@ -1353,6 +1305,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     isHydrated, markHistoryFailed, clearHistoryError,
     getBaselinePrependTick,
     hydrate, setMessages, reconcileHistory,
+    // [chat-log T-a1] 会话日志折叠入口（快照五规则 + 记录顺序门控；applyMessageEvent 已内部
+    // 委托 applyRecord，两入口并存供调用方按语义显式选择）
+    applySnapshot, applyRecord,
     // [u4d] 历史预算截断窗口状态（ref + 读/写/清，SSOT 见 truncated-window.ts）
     historyWindows, getHistoryWindow, setHistoryWindow, clearHistoryWindow,
     prependHistory,
@@ -1426,6 +1381,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       _sessionStreamingFlagsForTest: sessionStreamingFlags,
       /** [W21] per-session reducer 累积态（buffer 活容器，断言 applyEntryFrame 喂入/清理语义用，生产代码勿读；读值形态经 `.state` 访问）。 */
       _entryStatesForTest: entryStates,
+      /** [chat-log T-a1] per-session 折叠状态（快照/门控簿记断言用，生产代码勿读）。 */
+      _foldStatesForTest: foldStates,
     },
   }
 }
@@ -1478,6 +1435,7 @@ export type ChatStoreOps = Pick<
   ChatStoreInstance,
   | 'setChangeSetStatus' | 'markChangeSetsSuperseded' | 'markHistoryFailed'
   | 'clearHistoryError' | 'hydrate' | 'setMessages' | 'reconcileHistory'
+  | 'applySnapshot' | 'applyRecord'
   | 'prependHistory' | 'applySubagentStreamDelta' | 'finalizeSubagentStream'
   | 'applySubagentStreamChunk' | 'applySubagentStreamState' | 'requestSubagentStreamState'
   | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'

@@ -85,7 +85,7 @@ export interface TransportPorts {
   subscribe(
     sessionId: string,
     fromSeq?: number,
-  ): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean }>
+  ): Promise<ServerMessageMap['session.subscribe']>
 }
 
 /**

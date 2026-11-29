@@ -440,7 +440,9 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // 不再是任何机制的工作前提。store 侧 queueStates 分区与其清理方法已随 u5a 退役（删除）
     // （store.ts 不在 u3b 领地）。
     const prev = messages.value.get(sid)?.value ?? []
-    const messageId = readString(payload, 'messageId') ?? `a-${randomUuid()}`
+    // [chat-log T-a1] key = runtime 分配的 live key（新契约）；messageId = 旧字段名（interpreter
+    // currentMessageId，兼容期保留——同值双发或旧 runtime 单发，两者读序不敏感）。
+    const messageId = readString(payload, 'key') ?? readString(payload, 'messageId') ?? `a-${randomUuid()}`
     // [D1 回放重复防御] 同 id 气泡已存在 → 复用该气泡不 append（同源重复帧：订阅失败
     // 重订的全量回放 / 重连回拉重叠段——两次投递都来自 runtime 消息流，messageId 相同）。
     // 查重命中仅跳过 append：不改已有气泡 status（已终结保持终态——sealed guard 使后续
@@ -727,7 +729,8 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // status（streaming 保持到回合级 message.complete 统一收尾——sealed guard 与后续消息
     // 定位依赖 streaming 态）。
     if ((entry as PiMessageEntry).message?.role === 'assistant') {
-      rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'messageId'))
+      // [chat-log T-a1] 锚点读序同 message_start：key（新契约）优先，messageId（旧名）兼容。
+      rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'key') ?? readString(payload, 'messageId'))
     }
     // [steer-bubble u1 / D1+D2] 路径 2：user role 的投递确认/兜底消费（reducer 喂入无条件
     // 保留在前——路径 2 只是 overlay 显示侧的补充裁决，异常路径不阻断权威喂入）。确认命中

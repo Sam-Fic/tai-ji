@@ -14,6 +14,7 @@ import type {
   DeliveryPeekReply,
   DeliveryResyncReply,
   DeliverySubmitReply,
+  InflightSnapshot,
   Message,
   Segment,
   ServerMessageUnion,
@@ -35,6 +36,17 @@ export interface HistoryResult {
   loadedTurns: number
   /** [u4b] session 的 turn 总数估计（读到头为精确值，窗口截断时为下界） */
   totalTurnsEstimate: number
+  // ── chat-log 方案 A 快照元数据（可选，旧 runtime reply 缺省 = epoch 0 文件直读快照）──
+  /** 日志纪元：0/缺省 = 未激活 session 的文件直读快照；≥1 = runtime 日志切出的快照 */
+  epoch?: number
+  /** 快照水位 W（bus seq 空间） */
+  watermark?: number
+  /** 快照首条消息的文件侧身份（锚）；null = 无锚 */
+  anchorEntryId?: string | null
+  /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
+  inflight?: InflightSnapshot
+  /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间） */
+  prepend?: boolean
 }
 
 /**
@@ -67,6 +79,11 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
     truncated: reply.truncated,
     loadedTurns: reply.loadedTurns,
     totalTurnsEstimate: reply.totalTurnsEstimate,
+    ...(reply.epoch !== undefined && { epoch: reply.epoch }),
+    ...(reply.watermark !== undefined && { watermark: reply.watermark }),
+    ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
+    ...(reply.inflight !== undefined && { inflight: reply.inflight }),
+    ...(reply.prepend !== undefined && { prepend: reply.prepend }),
   }
 }
 

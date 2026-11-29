@@ -528,10 +528,19 @@ async function handleRevokeMessage(
     deps.toast.error(deps.t(REVOKE_ERROR_TOAST_KEYS[reply.error]))
     return
   }
-  // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，reconcileHistory 是汇合点）。
+  // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
+  // [chat-log T-a1] 快照元数据随 reply 透传（无任一字段时不传 meta，旧 reply 调用形态不变）。
   try {
     const history = await deps.chatApi.getHistory(sid)
-    chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
+    const meta = {
+      ...(history.epoch !== undefined && { epoch: history.epoch }),
+      ...(history.watermark !== undefined && { watermark: history.watermark }),
+      ...(history.anchorEntryId !== undefined && { anchorEntryId: history.anchorEntryId }),
+      ...(history.inflight !== undefined && { inflight: history.inflight }),
+      ...(history.prepend !== undefined && { prepend: history.prepend }),
+    }
+    if (Object.keys(meta).length > 0) chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), meta)
+    else chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
   } catch (e) {
     // best-effort 降级：撤回已生效（runtime ⑥校验过才 reply），重新拉取失败只 stale 不失真——
     // warn 留痕，对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏 fire-and-forget 契约。
@@ -870,7 +879,10 @@ export function ensureStreamSubscription(
         consumeRespawnWindowOnTurnStart(sid, chat, sessionStore, deps)
       }
       try {
-        chat.applyMessageEvent(sid, msg)
+        // [chat-log T-a1] message.* 帧统一经 store.applyRecord（记录顺序门控）——live push 与
+        // 订阅回放（subscribeSession records → routeInbound → 本 handler）同一入口；无 seq 帧
+        // 走兼容路径行为不变。applyMessageEvent 已内部委托 applyRecord（别名保留）。
+        chat.applyRecord(sid, msg)
       } catch (e) {
         // best-effort 降级策略：单帧副作用失败仅 warn 落盘，不逆传中断订阅回调——
         // 后续流式帧继续消费（对齐 useChat 其余 best-effort catch 同一取舍）。

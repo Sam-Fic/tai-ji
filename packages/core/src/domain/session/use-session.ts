@@ -27,7 +27,7 @@
  * （createSessionStore/createChatStore/createUseChat 先例），故命名 createUseSession。
  */
 import { computed, onScopeDispose } from 'vue'
-import type { BatchDeleteResult, Message, SessionGroup, SessionSummary } from '@taiji/shared'
+import type { BatchDeleteResult, InflightSnapshot, Message, SessionGroup, SessionSummary } from '@taiji/shared'
 import { triggerSessionCleanups } from '../../foundation/use-session-scoped-state'
 // [W2 权威拉取与冷读] 状态层契约（读口 liveStateOf + 唯一写口 applyLiveState）。core 侧
 // 拉取对账经此把 session.getState 的 reply 落进状态层——与状态消息（state_changed /
@@ -38,7 +38,7 @@ import type { SessionLiveStateStore } from './live-state.js'
 // [D6-⑨ 缺陷#2] toolResult 图片落盘编排（hydrate 通路统一收敛，见 reconcileFromReply）。
 // session→chat 单向依赖（chat 域不 import session 域，无环；truncated-window 同先例）；
 // AC10：跨域经 '@taiji/core/domain/chat' 公开 index API 消费（self-reference）。
-import { historyWindowFromReply } from '@taiji/core/domain/chat'
+import { historyWindowFromReply, type SnapshotMeta } from '@taiji/core/domain/chat'
 import { collectImagesFromMessages, persistImagesNewestFirst } from '@taiji/core/domain/chat'
 import type { SessionApiPort, PanelOrchestrationPort, SessionEntryPort } from './api-port'
 import type { createSessionStore } from './store'
@@ -69,24 +69,37 @@ export interface ChatHydratePort {
    * 拉取 session 历史（session.history RPC；u4b 双预算窗口可能截断）。
    * [u6] 窗口契约字段必填（legacy historyTruncated 退役，偏差表 D7 双轨收敛），
    * 经 historyWindowFromReply 归一后随 reconcileHistory 写入 chat store 截断窗口状态。
+   * [chat-log T-a1] 快照元数据可选透传（epoch/watermark/anchorEntryId/inflight/prepend；
+   * 旧 runtime reply 缺省 = epoch 0 文件直读快照语义）。
    */
   getHistory(sessionId: string): Promise<{
     messages: Message[]
     truncated: boolean
     loadedTurns: number
     totalTurnsEstimate: number
+    epoch?: number
+    watermark?: number
+    anchorEntryId?: string | null
+    inflight?: InflightSnapshot
+    prepend?: boolean
   }>
   /** 该 session 是否已 hydrate（幂等检查：已回填不重复拉取） */
   isHydrated(sessionId: string): boolean
   /** 注入历史消息（chat store hydrate） */
   hydrate(sessionId: string, messages: Message[]): void
   /**
-   * 切入 reconcile：entry 历史为基线 + 分区尾部 streaming 实体保留（后台 session 切入刷新，
-   * 防 pi entries 不含进行中消息导致的 delta 断链——见 chat store reconcileHistory 注释）。
+   * 切入 reconcile：快照五规则（[chat-log T-a1] 锚点拼接 / 整体替换 / 水位回退拒绝；
+   * 原合并启发式已退役）。在飞消息不丢的保证 = 快照携带 inflight（新 runtime 日志切快照）。
    * [u4d] window（可选）随刷新写入截断窗口状态——truncated 必须与分区当前内容同步
    * （窗口响应把分区截回尾窗时 truncated=true，「加载更早」顶部条重显）。
+   * [chat-log T-a1] meta（可选）= session.history reply 的快照元数据透传。
    */
-  reconcileHistory(sessionId: string, messages: Message[], window?: { truncated: boolean; loadedTurns: number; totalTurnsEstimate: number }): void
+  reconcileHistory(
+    sessionId: string,
+    messages: Message[],
+    window?: { truncated: boolean; loadedTurns: number; totalTurnsEstimate: number },
+    meta?: SnapshotMeta,
+  ): void
   /** 清历史加载失败态（retryHistory 先清再拉） */
   clearHistoryError(sessionId: string): void
   /** 标记历史加载失败（landing 显重试出口，不永久卡住） */
@@ -324,7 +337,18 @@ export function createUseSession(deps: UseSessionDeps) {
     // [u4d] 窗口状态随 reconcile 一并写入 chat store（truncated/loadedTurns/totalTurnsEstimate
     // 单点存截断窗口状态；合并语义见 store.reconcileHistory——truncated=true 窗口段覆盖、
     // 更早历史保留，false 收敛顶部条）
-    chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply))
+    // [chat-log T-a1] 快照元数据（epoch/watermark/anchorEntryId/inflight/prepend）随 reply
+    // 透传 applySnapshot（旧 runtime reply 缺省 = epoch 0 文件直读快照语义；无任一字段时
+    // 不传 meta，调用形态与旧 reply 完全一致）。
+    const meta = {
+      ...(reply.epoch !== undefined && { epoch: reply.epoch }),
+      ...(reply.watermark !== undefined && { watermark: reply.watermark }),
+      ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
+      ...(reply.inflight !== undefined && { inflight: reply.inflight }),
+      ...(reply.prepend !== undefined && { prepend: reply.prepend }),
+    }
+    if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)
+    else chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply))
     void persistImagesNewestFirst(sessionId, collectImagesFromMessages(reply.messages))
   }
 
