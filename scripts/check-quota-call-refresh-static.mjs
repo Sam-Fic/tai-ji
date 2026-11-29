@@ -268,6 +268,11 @@ console.log(
     `e2e_map_registered=${checks.find((c) => c.id === 'A4_e2e_map_registered')?.ok ? 1 : 0} ` +
     `probe_identity_env_superset=${checks.find((c) => c.id === 'A5_probe_identity_env_superset')?.ok ? 1 : 0}`,
 )
+// A5 对账必须在场（D4-10 变异判别）：被摘除时汇总缺项即红——防「删除对账」静默存活
+if (!checks.some((c) => c.id === 'A5_probe_identity_env_superset')) {
+  console.log('result: FAIL（A5_probe_identity_env_superset 对账缺失——摘除对账即红）')
+  process.exit(1)
+}
 if (failed) {
   console.log('result: FAIL（期望 vs 实际见上方 FAIL 行）')
   process.exit(1)
