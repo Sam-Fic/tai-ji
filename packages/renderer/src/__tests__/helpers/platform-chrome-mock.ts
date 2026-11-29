@@ -31,7 +31,7 @@ export async function installPlatformChromeMock(detectDefault: DetectPlatform): 
   platformChromeMock.detectPlatform.mockReturnValue(detectDefault)
   return {
     usePlatformChrome: () => ({ isFullscreen }),
-    useTopEdgeHover: () => ({ isTopEdgeHovered, setTopEdgeHovered: (v: boolean) => { isTopEdgeHovered.value = v } }),
+    useTopEdgeHover: () => ({ isTopEdgeHovered }),
     detectPlatform: platformChromeMock.detectPlatform,
     getChromeCaps: () => deriveChromeCapabilities(platformChromeMock.detectPlatform()),
   }

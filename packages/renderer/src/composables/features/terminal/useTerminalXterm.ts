@@ -29,6 +29,7 @@ import {
 } from '@/composables/features/terminal/useTerminal'
 
 import '@xterm/xterm/css/xterm.css'
+import { terminalFocusChanged } from '@/lib/ipc'
 
 export type UseTerminalXtermOptions = {
   /** xterm 挂载点。 */
@@ -137,7 +138,14 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
     term.unicode.activeVersion = '11'
     term.open(opts.container.value)
 
-    // 用户输入 → 写入 PTY
+    // 焦点上报：main 侧维护窗口级终端聚焦态（ADR-0200 接管清单焦点判定——
+    // 终端聚焦时 Ctrl+R 等 shell 内建语义不吞）。xterm Terminal 无 focus 事件 API，
+    // 走容器 DOM focusin/focusout 冒泡（xterm 内部 helper textarea 获/失焦即触发）。
+    {
+      const el = opts.container.value
+      el?.addEventListener('focusin', () => terminalFocusChanged(true))
+      el?.addEventListener('focusout', () => terminalFocusChanged(false))
+    }
     term.onData((data) => {
       opts.onData(data)
     })

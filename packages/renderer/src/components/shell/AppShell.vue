@@ -14,35 +14,26 @@
     class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-[4px] pr-[4px]"
     data-testid="app-shell"
   >
-    <!-- 全屏态顶部触发条（分歧登记 1.3，custom 分支）：win/linux 无系统菜单栏概念，全屏态
-         灯组重现走自绘——鼠标到顶（mouseenter/mouseleave，事件驱动零轮询）为显示意图。
-         mac 不渲染此条（fullscreenReveal='native'）：titleBarStyle:'hidden' 窗口全屏时系统
-         菜单栏 + titlebar 条下拉自带灯组（OS 级行为，层级高于窗口内容，自绘必然被覆盖），
-         系统按钮可见性由 main 在 enter/leave-full-screen 切换。44px = 常态拖拽条带高，几何同源。
-         z-[5]：高于普通流卡头内容，低于灯组/导航钮（z-10）——鼠标从触发条移到灯组上时仍在
-         触发条几何范围内，mouseleave 不触发；no-drag——drag 区会与系统拖拽语义冲突。
+    <!-- 全屏态菜单栏横条（分歧登记 1.3，custom 分支）：win/linux 无系统菜单栏概念，全屏态
+         灯组重现走自绘——鼠标到顶由 usePlatformChrome 的 window mousemove 监听驱动
+         isTopEdgeHovered（y<=4 捕获 / y>44 释放；不用全宽触发条元素——absolute 捕获区
+         会压住卡头控件点击，branch-review must-fix）。mac 不渲染（fullscreenReveal='native'）：
+         titleBarStyle:'hidden' 窗口全屏时系统菜单栏 + titlebar 条下拉自带灯组（OS 级行为，
+         层级高于窗口内容），系统按钮可见性由 main 在 enter/leave-full-screen 切换。
+         初始 -translate-y-full 整体藏在窗口上缘外（窗口裁剪不可见，常态零遮挡），hover 时
+         translate-y-0 滑下（transform 走 GPU 合成零重排，与 AppNavControls 平移同一范式）；
+         滑下时的覆盖即菜单栏语义（与原生一致，导航钮同时让位）。h-[24px] = macOS 菜单栏
+         标准高（真机截屏实测），bg-surface-2（header 浮起分层档）+ border-b border-hairline
+         底部分界线。灯组挂横条内随其滑下（子元素继承横条堆叠上下文，稳定可点），
+         TrafficLight 全屏态 top-[5px] = 横条内垂直居中（灯心 y12 = 24px 横条中线）。
          仅「全屏 && custom 平台」渲染（v-if），常态与 mac 全屏均不存在。 -->
     <div
       v-if="isFullscreen && chromeCaps.fullscreenReveal === 'custom'"
-      data-testid="fullscreen-top-trigger"
-      class="absolute inset-x-0 top-0 z-[5] h-[44px] [-webkit-app-region:no-drag]"
-      @mouseenter="setTopEdgeHovered(true)"
-      @mouseleave="setTopEdgeHovered(false)"
+      data-testid="fullscreen-menubar"
+      class="absolute inset-x-0 top-0 z-[5] flex h-[24px] items-center border-b border-hairline bg-surface-2 transition-transform duration-[var(--duration-slow)] ease-[var(--ease)] -translate-y-full"
+      :class="{ 'translate-y-0': isTopEdgeHovered }"
     >
-      <!-- 菜单栏横条（原生「下拉出一道横着的东西」的等价物）：初始 -translate-y-full 整体藏在
-           窗口上缘外（窗口裁剪不可见），isTopEdgeHovered 时 translate-y-0 滑下（transform 走 GPU
-           合成零重排，与 AppNavControls 平移同一范式）。h-[24px] = macOS 菜单栏标准高（真机截屏
-           实测），bg-surface-2（header 浮起分层档——比全屏背景 bg-bg 亮一档，横条滑下有分层感）
-           + border-b border-hairline 底部分界线。灯组挂横条内随其滑下（后代关系保 mouseleave
-           语义），TrafficLight 全屏态 top-[5px] = 横条内垂直居中（5 + 半径 7 → 灯心 y12 =
-           24px 横条中线，原生菜单栏灯组即居中位）。 -->
-      <div
-        data-testid="fullscreen-menubar"
-        class="absolute inset-x-0 top-0 flex h-[24px] items-center border-b border-hairline bg-surface-2 transition-transform duration-[var(--duration-slow)] ease-[var(--ease)] -translate-y-full"
-        :class="{ 'translate-y-0': isTopEdgeHovered }"
-      >
-        <TrafficLight />
-      </div>
+      <TrafficLight />
     </div>
     <AsideRegion />
     <SidebarResizeHandle v-if="!sidebar.collapsed" />
@@ -135,7 +126,7 @@ useSettingsErrorEsc(
 
 // 平台 + 全屏态：data-platform 注入 <html>（usePlatformChrome）；全屏态经 isFullscreen ref 响应式通路消费（TrafficLight opacity / AppNavControls left），不设 data-fullscreen 属性。
 const { isFullscreen } = usePlatformChrome()
-const { setTopEdgeHovered, isTopEdgeHovered } = useTopEdgeHover()
+const { isTopEdgeHovered } = useTopEdgeHover()
 const chromeCaps = getChromeCaps()
 
 // Settings 域壳接入（W4）：providePlatform + provideSettingsTransport + core useSettings().init

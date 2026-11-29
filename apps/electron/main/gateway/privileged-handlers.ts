@@ -23,8 +23,8 @@ import {
   WINDOW_TOGGLE_MAXIMIZE,
   WINDOW_TOGGLE_FULLSCREEN,
   WINDOW_IS_FULLSCREEN,
-  WINDOW_CLOSE,
-} from '@taiji/shared'
+  WINDOW_CLOSE, TERMINAL_FOCUS_CHANGED } from '@taiji/shared'
+import { setTerminalFocused } from '../window/terminal-focus.js'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { isValidAbsolutePath, isValidExternalUrl } from './input-validators.js'
 
@@ -168,6 +168,14 @@ export function registerPrivilegedHandlers(deps: IpcHandlerDeps): void {
   // 单靠事件推送 renderer 镜像会停在 false——ADR-0122 状态判定锚定同步查询）
   ipcMain.handle(WINDOW_IS_FULLSCREEN, (event) => {
     return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false
+  })
+  // 终端焦点上报（renderer → main）：窗口级终端聚焦态存 window/terminal-focus
+  // （消费方 = window-factory before-input-event 接管清单焦点判定——终端聚焦时
+  // Ctrl+R 等是 shell 语义，不吞）。fire-and-forget：无窗口即丢弃。
+  ipcMain.handle(TERMINAL_FOCUS_CHANGED, (event, payload: { focused: boolean }) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    setTerminalFocused(win, payload.focused === true)
   })
   ipcMain.handle(WINDOW_CLOSE, (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close()

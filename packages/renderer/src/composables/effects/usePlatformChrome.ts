@@ -62,19 +62,56 @@ let listening = false
 // taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，12 类未覆盖存量，登记草稿）：全屏态顶部 hover 标记 renderer 镜像（鼠标事件回写，12 类未覆盖）
 const isTopEdgeHovered = ref(false)
 
+// 顶部捕获阈值：y<=4（窗口顶 padding 档）= 到顶意图；y>44（常态条带高）= 离开。
+// 中间区间保持当前态（迟滞带，防边界抖动反复横跳）。
+const TOP_EDGE_ON_Y = 4
+const TOP_EDGE_OFF_Y = 44
+
+let topEdgeMoveHandler: ((e: MouseEvent) => void) | null = null
+
 /**
- * 全屏态顶部边缘 hover 标记（mac 原生「菜单栏下拉重现红黄绿」的 frameless 等价物）。
- * 由 AppShell 层的全屏态顶部触发条 mouseenter/mouseleave 驱动（事件驱动，零轮询——
- * macOS 不向 frameless 窗口发菜单栏 reveal 事件，Electron 42 亦无对应 API；鼠标到顶 =
- * 用户意图显示控制钮，与原生交互语义一致）。TrafficLight / AppNavControls 消费它决定
- * 全屏态显隐；退出全屏时由 usePlatformChrome 的 fullscreen 监听归零。
+ * 按全屏态 × 平台能力位挂/摘 window mousemove 监听（顶边 hover 捕获）。
+ * 仅 custom 分支（win/linux）需要：mac native 由系统菜单栏联动，不捕获。
+ * 用 mousemove 而非触发条元素 mouseenter——触发条全宽 absolute 会压住卡头控件
+ * 点击（branch-review must-fix）；mousemove 只读 clientY，零遮挡、事件驱动零轮询。
  */
-export function useTopEdgeHover(): { isTopEdgeHovered: Ref<boolean>; setTopEdgeHovered: (v: boolean) => void } {
-  return { isTopEdgeHovered, setTopEdgeHovered: (v) => { isTopEdgeHovered.value = v } }
+function syncTopEdgeListener(fs: boolean): void {
+  const need = fs && getChromeCaps().fullscreenReveal === 'custom'
+  if (need && !topEdgeMoveHandler) {
+    topEdgeMoveHandler = (e: MouseEvent) => {
+      if (e.clientY <= TOP_EDGE_ON_Y) isTopEdgeHovered.value = true
+      else if (e.clientY > TOP_EDGE_OFF_Y) isTopEdgeHovered.value = false
+    }
+    window.addEventListener('mousemove', topEdgeMoveHandler)
+  } else if (!need && topEdgeMoveHandler) {
+    window.removeEventListener('mousemove', topEdgeMoveHandler)
+    topEdgeMoveHandler = null
+    isTopEdgeHovered.value = false
+  }
+}
+
+/**
+ * 全屏态顶部边缘 hover 标记（分歧登记 1.3：win/linux 全屏灯组重现的显示意图）。
+ * 由 usePlatformChrome 的 window mousemove 监听驱动（仅 custom 分支全屏态挂载）；
+ * TrafficLight 横条滑下 / AppNavControls 让位消费它；退出全屏或 mac 平台随监听
+ * 摘除归零。
+ */
+export function useTopEdgeHover(): { isTopEdgeHovered: Ref<boolean> } {
+  return { isTopEdgeHovered }
 }
 
 /** 测试专用：归零顶部 hover 标记（测试隔离用）。 */
 export function __resetTopEdgeHoverForTest(): void {
+  isTopEdgeHovered.value = false
+}
+
+/** 测试专用：重置监听注册态（listening 标志 + 摘除已挂 mousemove），测试隔离用。 */
+export function __resetPlatformChromeListenerForTest(): void {
+  listening = false
+  if (topEdgeMoveHandler) {
+    window.removeEventListener('mousemove', topEdgeMoveHandler)
+    topEdgeMoveHandler = null
+  }
   isTopEdgeHovered.value = false
 }
 
@@ -89,13 +126,13 @@ export function usePlatformChrome(): { isFullscreen: Ref<boolean> } {
       listening = true
       onFullscreenChanged((v) => {
         isFullscreen.value = v
-        if (!v) isTopEdgeHovered.value = false
+        syncTopEdgeListener(v)
       })
       // 启动同步真实态：reload 时窗口可能已全屏而 FULLSCREEN_CHANGED 不重发，事件镜像会停在 false
       // （ADR-0122 状态判定锚定同步查询）。到达后若与事件态冲突以查询为准（查询是当前真值）。
       void windowIsFullscreen().then((v) => {
         isFullscreen.value = v
-        if (!v) isTopEdgeHovered.value = false
+        syncTopEdgeListener(v)
       })
     }
   })

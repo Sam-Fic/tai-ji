@@ -47,6 +47,8 @@ PLATFORM_SITE_ALLOWLIST = {
         "注释提及 mac titleBarStyle:'hidden'（native 分支原理说明，无分支构造）",
     ("packages/renderer/src/components/shell/AsideRegion.vue", "caps-consume"):
         "全屏灯组挂点分流：custom 全屏迁横条 / native 保留恒 hidden（分歧登记 1.3）",
+    ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "caps-consume"):
+        "顶边 hover mousemove 监听挂载分流：仅 custom 分支全屏态挂载（native 由系统菜单栏接管，分歧登记 1.3）",
     ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "caps-export"):
         "getChromeCaps 出口（memo + 测试重置钩）",
     # ── main 侧窗口装饰分流域（分歧登记 1.3，fullscreenReveal 实现侧）──

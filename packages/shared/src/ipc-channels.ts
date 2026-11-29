@@ -170,6 +170,8 @@ export const WINDOW_TOGGLE_MAXIMIZE = 'window-toggle-maximize' as const
 export const WINDOW_TOGGLE_FULLSCREEN = 'window-toggle-fullscreen' as const
 /** 查询当前窗口全屏态（invoke → boolean；renderer 启动时同步真实态——reload 时窗口可能已全屏，FULLSCREEN_CHANGED 不会重发）。 */
 export const WINDOW_IS_FULLSCREEN = 'window-is-fullscreen' as const
+/** 终端焦点上报（renderer → main fire-and-forget）：xterm focus/blur 驱动，main 侧维护窗口级终端聚焦态——ADR-0200 快捷键接管清单的焦点判定依据（终端聚焦时 Ctrl+R 等属 shell 语义，不吞）。 */
+export const TERMINAL_FOCUS_CHANGED = 'terminal-focus-changed' as const
 /** 关闭当前窗口（invoke）。 */
 export const WINDOW_CLOSE = 'window-close' as const
 /** 全屏状态变化推送（main → renderer；payload { isFullscreen }；三系均触发：macOS 系统全屏 / Windows F11 / Linux WM 全屏）。 */

@@ -131,6 +131,12 @@ export function windowIsFullscreen(): Promise<boolean> {
   return api?.windowIsFullscreen() ?? Promise.resolve(false)
 }
 
+/** 终端焦点上报（fire-and-forget）：xterm focus/blur 驱动，main 侧维护窗口级聚焦态
+ * 供 ADR-0200 接管清单焦点判定（终端聚焦时 Ctrl+R 等 shell 语义不吞）。 */
+export function terminalFocusChanged(focused: boolean): void {
+  api?.terminalFocusChanged(focused)
+}
+
 /** 自绘 traffic light 点击：切换全屏（mac 绿钮原生语义 = toggleFullScreen；greenButtonAction='fullscreen'） */
 export function windowToggleFullscreen(): Promise<void> {
   return api?.windowToggleFullscreen() ?? Promise.resolve()

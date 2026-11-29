@@ -19,6 +19,7 @@
     "packages/renderer/src/__tests__/App.test.ts",
     "packages/renderer/src/__tests__/boot/**",
     "packages/renderer/src/__tests__/composables/fork-keymap.test.ts",
+    "packages/renderer/src/__tests__/composables/effects/**",
     "packages/renderer/src/__tests__/composables/modal-surface-registry/local-esc-two-tier.test.ts",
     "packages/renderer/src/__tests__/composables/key-orchestrator/is-composing.test.ts",
     "packages/renderer/src/__tests__/shell/app-shell-topology.test.ts",

@@ -31,6 +31,7 @@ import { crashJournal } from '../logs/crash-journal.js'
 import { handleRendererConsoleMessage, isRendererConsoleDisabled } from '../logs/renderer-console-handler.js'
 import { getDataDir } from '@taiji/shared/paths'
 import { SHORTCUT } from '@taiji/shared'
+import { isTerminalFocused } from './terminal-focus.js'
 import {
   createMainWindowStatePersistence,
   pickInitialSize,
@@ -195,6 +196,11 @@ async function loadWindowContent(
  * 的导航回应用自身源（will-navigate 白名单放行），did-navigate 监听确认导航成功后
  * 记日志（用户手动重试是唯一恢复通道，无自动重试）。
  */
+// 错误页态窗口集：renderer 已死、自绘 chrome 不可用——mac 恢复系统窗口按钮兜底
+// （branch-review must-fix：setWindowButtonVisibility(false) 后错误页失去全部窗口控制），
+// ⌘W 等按键放行默认菜单行为（role:close 关窗）而非转发给已死 renderer。
+const errorPageWindows = new WeakSet<BrowserWindow>()
+
 function showStaticErrorPage(
   win: BrowserWindow,
   windowId: string,
@@ -207,11 +213,17 @@ function showStaticErrorPage(
     windowId,
     logsDir,
   })
+  errorPageWindows.add(win)
+  if (process.platform === 'darwin') win.setWindowButtonVisibility(true)
+
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildStaticErrorPageHtml(logsDir, retryUrl))}`)
 
   const onDidNavigate = (_e: unknown, url: string): void => {
     // data: URL 是错误页自身的程序化加载，非重试导航
     if (url.startsWith('data:')) return
+    // 重试导航 = renderer 恢复，回自绘 chrome 接管（mac 系统按钮重新隐藏）
+    errorPageWindows.delete(win)
+    if (process.platform === 'darwin') win.setWindowButtonVisibility(false)
     mainLogger.info('[window] renderer recovery manual retry accepted', { windowId, url })
     win.webContents.removeListener('did-navigate', onDidNavigate)
   }
@@ -454,6 +466,9 @@ export async function createWindow(
   //   - ⌘/Ctrl+Q（quit）/ ⌘N（new window）不在清单：默认菜单行为即期望行为，保持 OS 原生。
   win.webContents.on('before-input-event', (event, input) => {
     if (win.isDestroyed()) return
+    // 错误页态全放行：renderer 已死，转发无意义（⌘W 落默认菜单 role:close 关窗），
+    // mac 系统按钮已恢复（showStaticErrorPage），此处不再劫持任何键
+    if (errorPageWindows.has(win)) return
     const key = input.key.toLowerCase()
     const mod = input.control || input.meta
     if (isCloseShortcut(key, mod)) {
@@ -466,8 +481,10 @@ export async function createWindow(
       win.webContents.send(SHORTCUT, 'toggle-bottom-drawer')
       return
     }
-    // ADR-0200 接管清单：防误触毁状态（三系同一判定，不分平台）
-    if (isAdr0200Takeover(key, mod) || isDevtoolsShortcut(key, mod, input.shift)) {
+    // ADR-0200 接管清单：防误触毁状态（三系同一判定，不分平台）。
+    // 焦点判定：终端聚焦时 Ctrl+R 等是 shell 内建语义（反向历史搜索等），不吞——
+    // 焦点态由 renderer xterm focus/blur 经 TERMINAL_FOCUS_CHANGED 上报（terminal-focus.ts）
+    if (!isTerminalFocused(win) && (isAdr0200Takeover(key, mod) || isDevtoolsShortcut(key, mod, input.shift))) {
       event.preventDefault()
     }
   })

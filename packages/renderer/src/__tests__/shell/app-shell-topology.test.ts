@@ -142,21 +142,20 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     expect(tlNow().classes()).not.toContain('pointer-events-none')
   })
 
-  it('全屏态（win，custom 分支）：灯组迁入菜单栏横条（分歧登记 1.3；后代关系保 mouseleave 语义），常态在 aside', async () => {
+  it('全屏态（win，custom 分支）：菜单栏横条 mousemove 驱动滑下（分歧登记 1.3），常态在 aside', async () => {
     platformChromeMock.detectPlatform.mockReturnValue('win')
     const wrapper = mount(AppShell)
-    // 常态：灯组在 aside，无触发条
+    // 常态：灯组在 aside，无横条
     expect(wrapper.find('.traffic-light').element.parentElement).toBe(
       wrapper.find('[data-testid="app-shell-aside"]').element,
     )
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(false)
+    // 触发条 DOM 不存在（hover 由 window mousemove 驱动，无全宽捕获元素遮挡卡头控件）
     expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(false)
 
     platformChromeMock.isFullscreen.value = true
     await nextTick()
-    // 全屏：触发条（鼠标捕获区 44px）出现，内含菜单栏横条；灯组唯一实例且是横条后代（不重复渲染）
-    const trigger = wrapper.find('[data-testid="fullscreen-top-trigger"]')
-    expect(trigger.exists()).toBe(true)
-    expect(trigger.classes()).toContain('h-[44px]')
+    // 全屏：横条出现（初始藏窗口上缘外）；灯组唯一实例且是横条后代
     const menubar = wrapper.find('[data-testid="fullscreen-menubar"]')
     expect(menubar.exists()).toBe(true)
     expect(menubar.classes()).toContain('h-[24px]')
@@ -165,19 +164,17 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     const tls = wrapper.findAll('.traffic-light')
     expect(tls).toHaveLength(1)
     expect(tls[0].element.parentElement).toBe(menubar.element)
-    // 灯组全屏态 top-[5px] = 24px 横条内垂直居中（灯心 y12 = 横条中线，原生菜单栏灯组位）
     expect(tls[0].classes()).toContain('top-[5px]')
-    expect(tls[0].classes()).not.toContain('top-[14px]')
-    // 横条初始藏窗口上缘外（-translate-y-full），鼠标到顶滑下（translate-y-0），离开缩回
     expect(menubar.classes()).toContain('-translate-y-full')
-    expect(menubar.classes()).not.toContain('translate-y-0')
 
-    await trigger.trigger('mouseenter')
-    expect(platformChromeMock.isTopEdgeHovered.value).toBe(true)
+    // hover 翻转驱动横条滑下/缩回（阈值逻辑归 usePlatformChrome 真实模块单测；
+    // 此处 mock 翻共享 ref，锁死消费侧联动：横条 class / 灯组 opacity / 让位成对）
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
     expect(menubar.classes()).toContain('translate-y-0')
     expect(tls[0].classes()).not.toContain('opacity-0')
-    await trigger.trigger('mouseleave')
-    expect(platformChromeMock.isTopEdgeHovered.value).toBe(false)
+    platformChromeMock.isTopEdgeHovered.value = false
+    await nextTick()
     expect(menubar.classes()).toContain('-translate-y-full')
     expect(tls[0].classes()).toContain('opacity-0')
   })
@@ -187,32 +184,32 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     const wrapper = mount(AppShell)
     platformChromeMock.isFullscreen.value = true
     await nextTick()
-    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(false)
-    // 自绘灯组全屏恒 hidden（结构性保证：mac 不渲染触发条 → isTopEdgeHovered 恒 false →
-    // hidden = isFullscreen && !hover 恒真），mac 全屏由系统菜单栏下拉自带灯组（分歧登记 1.3）
+    // 自绘灯组全屏恒 hidden（结构性保证：mac 不渲染横条且 mousemove 监听不挂载 →
+    // isTopEdgeHovered 恒 false → hidden = isFullscreen && !hover 恒真），mac 全屏由
+    // 系统菜单栏下拉自带灯组（分歧登记 1.3）
     const tl = wrapper.find('.traffic-light')
     expect(tl.element.parentElement).toBe(wrapper.find('[data-testid="app-shell-aside"]').element)
     expect(tl.classes()).toContain('opacity-0')
     expect(tl.classes()).toContain('pointer-events-none')
   })
 
-  it('退出全屏：触发条卸载、灯组回 aside、顶部 hover 标记归零', async () => {
+  it('退出全屏：横条卸载、mousemove 监听摘除、灯组回 aside、顶部 hover 标记归零', async () => {
     platformChromeMock.detectPlatform.mockReturnValue('win')
     const wrapper = mount(AppShell)
     platformChromeMock.isFullscreen.value = true
     platformChromeMock.isTopEdgeHovered.value = true
     await nextTick()
-    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(true)
 
     platformChromeMock.isFullscreen.value = false
     await nextTick()
-    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(false)
     expect(wrapper.find('.traffic-light').element.parentElement).toBe(
       wrapper.find('[data-testid="app-shell-aside"]').element,
     )
-    // 退出全屏时 hover 标记归零（触发条已卸载，mouseleave 不保证触发）——由 usePlatformChrome
-    // 监听器负责；此处 mock 不走真实监听，锁死「归零」语义落在真实模块的 onFullscreenChanged
+    // 退出全屏时 hover 标记归零（mousemove 监听摘除）——由 usePlatformChrome 的
+    // syncTopEdgeListener 负责；此处 mock 不走真实监听，锁死「归零」语义落在真实模块
   })
 })
 
