@@ -1,0 +1,351 @@
+# T1 真机失败根因定位（chat-log 切回零重复）
+
+- 分支 `fix-chat-duplicate-msg`，HEAD `704a94661`
+- 证据轮次：`runId=20261129-174740`，证据目录 `.run/chat-log-artifacts/switch-back/20261129-174740/chat-log-switch-back/`
+- 结论一句话：**9 条失败断言里 0 条由 chat-log 折叠机制造成；runtime 日志在每一个时刻都是正确的**。失败来自四件互不相关的事：回合落成后 trace 区按现行折叠形态只显末位正文（3 条）、断言把 TurnRail 摘要与 bash 块内 command/output 当正文计（2 条）、skill 成功注入按 D8 契约不产提示行（2 条）、bash 行本身只有一份（1 条，与上条计数口径同源）。真正与 chat-log 有关的缺陷只有一个，且它没有导致任何断言失败：**激活早于 pi 首次落盘 → 空种子 → 之后永不补种**。
+
+---
+
+## §1 失败现象与证据
+
+### 1.1 现场事实链（先立时间轴，后面全部结论都挂在这条轴上）
+
+| 时刻（runtime 日志） | 事实 | 证据 |
+|---|---|---|
+| 09:47:43.989 | pi 建 session 进程，setup entries（`session` / `model_change` / `thinking_level_change` / `custom{subagent-identity}`）**只进 pi 内存缓冲，不落盘** | pi 实装 `node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:791-800`：`_hasConversation()` 为 false 时 `_persist` 直接 return |
+| 09:47:56.896 | 切入 A：`session.history{reason:switch-in}` → `chatLog.snapshot()` 返回 undefined（未种子化）→ 走 `getHistory` 惰性种子 → **扫描时文件不存在 → 空种子** | runtime 日志 L82 `[session-log] seeded {"sid":"01a226b4…","epoch":1,"anchorEntryId":null,"anchorSeq":8,"entries":0,"truncated":false}`；同毫秒 L83 `resync session.history {"reason":"switch-in",…,"epoch":0,…,"messages":0}` |
+| 09:47:56.901 | 发送 prompt（`[rpc] send: type=prompt`） | runtime 日志 L84-86 |
+| 09:47:56.905～907 | pi 首个 user 消息触发首次 flush，缓冲的 entry 0..6 **一次性**落盘 | 会话文件 `2026-11-29T09-47-43-989Z_01a226b4-….jsonl` 第 0-6 行的 entry 级 timestamp 早于落盘时刻（4 行 09:47:56.905、2 行 09:47:56.907） |
+| 09:47:59.613 | 切回快照：`epoch=1, watermark=22, anchorEntryId=null, messages=2, inflightBlocks=2` | `switch-back-window-log.txt` 第 1 行 |
+| 09:47:59.613 时刻的磁盘真值 | 文件只有 user 消息，**没有任何 assistant 消息**（第 1 条 assistant entry 的时间戳是 09:48:01.429） | 会话文件第 7 行 `message(assistant)` timestamp `2026-11-29T09:48:01.429Z` |
+| 09:48:00.660 | `session.logDump`：`records=5`，kinds = `entry:2, message_end:1, message_start:1, block_end:1` | `logDump-summary.txt` |
+| 09:48:01.431 / 05.306 / 09.356 / 13.394 | 渲染进程 4 条 `[effects] D3 rebuild backfilled 1 payload item(s) without live counterpart (msg=a-…)` —— TEXT-1..4 的 `message_end` 记录**都到达了前端并被应用** | `logs/renderer-console-2026-11-29.log` |
+| 09:48:15.091 | 回合结束，快照 `epoch=1, watermark=72, messages=6`，哨兵序完整 | runtime 日志 L132 |
+| 09:48:15.081 | DOM 断言时刻：SWB-TEXT-1 计 1、TEXT-2/3/4 计 0、FINAL 计 1、`agg-summary-row` 计 0、轮头 `113 tokens · 思考 ×4 · 工具 ×4` | `assertions.jsonl` + 截图 `t1-final.png` |
+| 09:48:15.687 | `orderedSentinels` = `[SWB-FINAL, SWB-TEXT-1]` | `assertions.jsonl` |
+
+### 1.2 断言 → 实际 → 归因 → 证据
+
+| # | 断言 | 期望 | 实际 | 归因 | 证据（文件:行号） |
+|---|---|---|---|---|---|
+| 1 | 正文 SWB-TEXT-2/3/4 出现次数 = 1 | 1 | 0 | **回合落成后 trace 区折叠**：非工作回合只渲染末位正文块，中间正文块不产出渲染单元 | `packages/ui/src/features/chat/Turn.vue:498-500`（`isWorkingTurn`）、`packages/ui/src/features/chat/composables/use-turn-trace.ts:192`（`folded = !isWorkingTurn() && !turnExpanded()`）、`use-turn-trace.ts:95-104`（`foldToLastText`）；轮头「已工作 16s」= 非工作态标签 `packages/ui/src/features/chat/TurnMeta.vue:202` |
+| 2 | 过程卡计数 = 脚本步数 | 5 | 0 | 同上：折叠态下 `buildTraceUnits` 不再 push 聚合段单元 | `use-turn-trace.ts:186-190`（`if (seg && !folded) units.push(...)`） |
+| 3 | 重开 session 对话流一致（哨兵序不变、各一次） | 5 个哨兵 | `SWB-FINAL → SWB-TEXT-1` | FINAL 来自消息流 trace 区（折叠后唯一正文）；TEXT-1 来自 **TurnRail 节点的 agent 摘要**（常驻 DOM、`opacity-0`） | `packages/core/src/domain/chat/summarize-turn.ts:139-146`（取第一条非空 assistant 正文）、`packages/renderer/src/components/panel/MessageStream.vue:234`（TurnRail 在 Virtualizer 之后）、`packages/ui/src/features/chat/TurnRail.vue:52`（浮层常驻） |
+| 4 | live ≡ reload（DOM 哨兵序 ≡ 快照序） | 5 个 | fail（期望/实际打印同串） | 与 #3 同源：DOM 序 = 折叠投影 ∪ rail 摘要，快照序 = fold 全量；两者的「期望/实际」打印列都显示全 5 是因为 `expected` 是常量、`actual` 是 `reloadOrder`（快照侧确实全） | `.agents/skills/verify-taiji/scenarios/chat-log-switch-back.mjs:371-377` |
+| 5 | skill 注入提示行在场（首轮发送即注入） | ≥1 | 0 | **成功注入不产 notice**（D8 只对失效/降级产）；零帧 → 零记录 → 零投影 | `packages/runtime/src/services/session/skill-injector.ts:415`（`return { text: hypothetical, notices: invalidAndMalformed }`）、`skill-notice-publisher.ts:38`（`if (notices.length === 0) return`）；user entry 里已有 `<taiji-skill-data>` 展开块 = 注入成功 |
+| 6 | bash 执行行切回后仍在且次数 = 1 | 1 | 2（切回前 2） | **一个块里两个元素都含哨兵**：command `<span>` + output `<pre>`；且切回前就是 2，与切回无关 | `packages/ui/src/features/chat/BashOutputBlock.vue:34`（command span）、`:93`（output pre）；`dom-shape.txt` testids 中 `turn-inline-bash`×1、`bash-output-block`×1 |
+| 7 | skill 注入提示行切回后仍在且次数 = 1 | 1 | 0 | 同 #5（从未产生，谈不上切回丢失） | 同上 |
+
+> 30 条断言中 21 条通过，其中关键几条恰好反证了 runtime 侧的正确性：切回期间 `get_entries` 调用 = 0、切回快照来自日志（epoch≥1 / W>0）、`logDump` 非空、轮头 tokens = 各 step 之和 113（非 2 倍）、切回后回合仍在生成且正文继续增长。
+
+---
+
+## §2 根因链（按任务书 6 问逐条）
+
+### Q1 日志为什么缺 7 条 message
+
+**结论：日志不缺 message——它缺的是「种子段的文件侧 entry」。种子在 pi 首次落盘之前跑了，读到 0 条 entry，种了个空；而 `SessionLogSeeder` 的幂等判据让这个空种子成为终态，之后永不补种。**
+
+种子时点与分支（确定结论）：
+
+- 两个入口都可能触发，且经 `SessionLogSeeder.inflight` 的 in-flight join 收敛为一次执行：
+  - 激活路径：`SessionService.restoreSession` 成功尾部 `void this.chatLogBinding.seed(sessionId, opts?.epochFlip ?? 'restore')`（`packages/runtime/src/services/session/session-service.ts:1011`，fire-and-forget）；
+  - 懒种子路径：`getHistory` 首行 `if (this.lifecycle.get(sessionId) !== undefined) await this.chatLogBinding.seed(sessionId)`（`session-service.ts:1250-1252`）。
+- 本场景走的是**懒种子分支**，判据是同一毫秒的两条日志：`session.history` 的 resync 行打印 `epoch:0`（说明 handler 入口处 `chatLog.snapshot()` 还是 undefined，即种子尚未完成），紧接着才打出 `seeded` 行（种子在 `getHistory` 的 await 内完成）。`packages/runtime/src/transport/session-message-handler.ts:843-847` 先查快照、失败才落 `getHistory`。
+- `Inferred:` `restoreSession` 的 fire-and-forget 种子大概率也在同一毫秒发出，但被 in-flight join 合并，无法从日志区分两者谁先——不影响结论（首种子两种入口行为逐字等价）。
+
+读的是全量活跃路径，只是文件不存在：
+
+```ts
+// packages/runtime/src/services/session/history-reader.ts:364-368
+const empty = emptySeedScan()
+const btwFile = this.deps.resolveBtwThreadFile?.(sessionId)
+const filePath = btwFile ?? this.locateMainSessionFile(sessionId)
+if (filePath === undefined) return empty
+```
+
+`locateMainSessionFile` = `sessionStore.scanSessions({ force: true }).find(...)`（`history-reader.ts:400-402`），force 旁路 TTL；文件不存在即 `emptySeedScan()`（零 entry / 零轮次，与日志行 `entries:0` 逐字对应）。pi 侧不落盘的条件：
+
+```js
+// node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:791-800
+_hasConversation() {
+  return this.fileEntries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
+}
+_persist(entry) { ... if (!this.flushed) { if (!this._hasConversation()) return; const fd = openSync(this.sessionFile, "wx"); ...
+```
+
+种子扫描（09:47:56.896）比首次 flush（09:47:56.905）早约 9ms，输了竞速。api.md「冷启动种子」挂点的降级行为原文即「文件不存在（首条消息前）→ 空种子，不报错」——本场景正中该行。
+
+`entry:2` 是哪两条：**都不是种子段**（种子写了 0 条）。它们是种子之后经 `kind:'chat-log-entry'` 追加的两条：
+
+- `custom{taiji:system-prompt}`（`handleEntryAppended` → `event-adapter.ts:1646-1648`， interpreter 落点 `event-interpreter.ts:885-889` → `appendChatLogEntry`）；
+- `message{system}`（`handleMessageEnd` 的 `isSystemSilent` 分支 → `event-adapter.ts:1305-1311`）。
+
+幂等判据（在哪个函数）：
+
+```ts
+// packages/runtime/src/services/session-log/session-log-seeder.ts:85-90
+private async doSeed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> {
+  // 已种子化的日志不重种子：重种子会 epoch+1 整体替换（翻转语义）……
+  const seeded = this.deps.registry.get(sessionId)?.seeded === true
+  if (seeded && flip === undefined) return true
+```
+
+`SessionLog.seed` 无条件置 `seededValue = true`（`session-log.ts:377-390`），于是空种子也被记成「已种子化」；后续每次 `session.history` 的懒种子都在第 90 行早退。切换回 A 不再触发补种，因为 `ensureActive` 的快路径（进程存活 + lifecycle 条目在）直接返回，不经 `restoreSession`（`session-service.ts:1225-1238`）——整轮运行只有 2 条 `seeded` 日志行（A 09:47:56.896 / B 09:47:59.329），无 epoch 翻转。
+
+次生缺口（同一根因）：发表于种子之前的两条 entry 记录被静默丢弃——`thinking_level_change`（09:47:45.168）与 `custom{subagent-identity}`（09:47:45.168），因为 `ChatLogRecordSink.recordize` 对未建日志的 session 直接 no-op：
+
+```ts
+// packages/runtime/src/services/message-bus/chat-log-record-sink.ts:66-72
+recordize(sessionId: string, finalFrame: ServerMessage): void {
+  const chatLogClass = chatLogFrameClassOf(finalFrame.type)
+  const log = chatLogClass !== undefined ? this.lookup(sessionId) : undefined
+  if (log === undefined || chatLogClass === undefined) return
+```
+
+这两条都是 reducer no-op（不显示），所以对投影无影响；影响限于「日志驻留内容 ≡ 文件」这条不变式（R1 只比消息序列，故未红）。
+
+### Q2 `watermark=22` 是怎么算出来的
+
+**结论：W = 驻留记录里最后一条「权威全量体」记录的 seq。本场景 5 条记录中排在最后的是 TEXT-1 的 `block_end`，其 seq = 22。`anchorEntryId=null` 不是「非 truncated 路径漏了锚」，而是空种子的直接后果。**
+
+```ts
+// packages/runtime/src/services/session-log/session-log.ts:419-428
+cutWatermark(): CutWatermarkResult {
+  let watermark = this.anchorSeqValue
+  for (let i = this.records.length - 1; i >= 0; i -= 1) {
+    if (AUTHORITATIVE_KINDS.has(this.records[i]!.kind)) { watermark = this.records[i]!.seq; break }
+  }
+```
+
+`AUTHORITATIVE_KINDS` = `{message_end, block_end, tool_call_end, entry, notice, turn_complete}`（`session-log.ts:107-114`）；无权威记录时回退 `anchorSeqValue`。空种子下 `anchorSeqValue = baseSeq = preScanSeq = 8`（`session-log.ts:381-390` + seeder `reserveSeq(sessionId, 0)`），所以「无记录时 W=8」这条兜底本场景没走到。
+
+`records=5` 按 seq 升序的实际构成（与 logDump kinds 逐字对应）：
+
+| 序 | kind | 来源 | 说明 |
+|---|---|---|---|
+| 1 | `entry` | `custom{taiji:system-prompt}` | 种子后经 `chat-log-entry` |
+| 2 | `entry` | `message{system}` | `message_end{system}` 静默入日志 |
+| 3 | `message_end` | **user 消息**（`SWB-PROMPT`） | pi 在 agent loop 入口发 `message_end{user}`；`message_start{user}` 被 event-adapter 过滤为 noop，故无对应 start 记录 |
+| 4 | `message_start` | assistant TEXT-1（key `a-<uuid>`） | `assistantTurnStart`（`event-adapter.ts:1155-1162`） |
+| 5 | `block_end` | TEXT-1 的 thinking 块 | W 权威体，**seq=22** |
+
+seq 与 `message_bus.seqCounter` 同一空间，`transient` 帧（delta_batch 等）也占号，所以 22 远大于记录条数 5——这是契约设计（api.md「出站约束」节），不是异常。
+
+锚为何为空：
+
+```ts
+// packages/runtime/src/services/session-log/session-log-seeder.ts:104-105
+// 锚推导 = 同一折叠派生（种子窗 fold 的首条消息文件侧身份）
+const anchorEntryId = firstMessageAnchorId(foldSeedEntries(scan.entries))
+```
+
+`scan.entries` 为空 → `foldSeedEntries([]).messages[0]` 为 undefined → `firstMessageAnchorId` 返回 null（`fold.ts:115-120`）→ `SessionLog.seed` 把 `anchorEntryIdValue` 置 null。
+
+任务书问的「`session-message-handler.ts` 里那段 truncated=true 时以窗口首条文件侧身份作锚是否在非 truncated 路径漏了锚」——**没有漏，那是另一条分支**：该推导只在 epoch 0 文件直读分支（`session-message-handler.ts:893-899`），且条件是 `truncated === true`；日志快照分支的锚唯一来源就是种子登记的 `anchorEntryId`（core 侧 `snapshotAnchor` 只读该字段，`store.ts:106-110`）。空种子会话因此恒无锚。
+
+### Q3 `messages=2` 与 DOM 只有 1 个 trace 块
+
+**结论：fold 出的 2 条 = user（`message_end` 记录的 entry）+ 物化在飞的 TEXT-1（`inflight ⊕`），是该时刻的正确值；TEXT-2/3/4 当时在磁盘和日志里都不存在。后续 `message_end` 记录全都到了前端并被应用（4 条 D3 rebuild 警告为证），屏上没有是因为折叠，不是记录丢失。**
+
+fold 侧：
+
+```ts
+// packages/runtime/src/services/session-log/fold.ts:46-53
+export function foldLogRecords(records: readonly FoldableRecord[], watermark: number): Message[] {
+  const entries: unknown[] = []
+  for (const record of records) {
+    if (record.seq > watermark) continue
+    const entry = entryPayloadOf(record)   // entry / message_end / tool_call_end 三类携 entry 体
+    if (entry !== undefined) entries.push(entry)
+  }
+  return replayEntries(entries as never[]).messages
+```
+
+2 条 `entry` 记录不产消息（custom 与 system 都是 reducer no-op），唯一的 `message_end` 记录携 user entry → base = `[user]`；在飞 TEXT-1 由 `materializeInflightMessages` 物化（`fold.ts:75-105`，id = live key `a-<uuid>`）→ `messages=2`。`inflightBlocks=2` 对应 TEXT-1 的 thinking + text 两个开块（`InflightTracker`，`session-log.ts:180-230`）。
+
+快照应用走哪条分支：
+
+```ts
+// packages/core/src/domain/chat/store.ts:556-560
+// 规则④ 锚点拼接：锚命中 → 锚前缀保留（同引用，已加载页不动）、锚后整体替换；未命中 → 整体替换
+const anchor = snapshotAnchor(snapshot)                       // anchorEntryId = null → null
+const anchorIdx = anchor ? cur.findIndex((m) => fileSideId(m) === anchor) : -1
+const splice = anchorIdx > 0                                  // false
+const fresh = truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m })))
+const prefix = splice ? cur.slice(0, anchorIdx) : []
+const next = [...prefix, ...fresh]
+```
+
+`anchorEntryId=null` → `anchor=null` → `anchorIdx=-1` → `splice=false` → **规则④ 的「未命中」分支 = 整体替换**（规则①/② 不适用：epoch=1 且与本地 epoch 相同；规则③ 不触发：22 > 本地 W=0）。替换后 `st.watermark=22`、`st.appliedSeq=max(prev,22)`，本地 `seq ≤ 22` 的保留记录被清、`seq > 22` 的按序重放（`store.ts:575-585`）——当时无 `seq > 22` 的记录，故无重放。
+
+后续记录为什么「没把 TEXT-2/3/4 补上屏」：**补了，屏没收**。证据链：
+
+1. 日志侧持续追加：09:48:01.447 subscribe 回放 `records=3`、09:48:05.334 `records=3`、09:48:13.403 `records=4`（runtime 日志 L121/124/128）；
+2. 前端侧逐条应用：renderer console 4 条 `[effects] D3 rebuild backfilled 1 payload item(s) without live counterpart (msg=a-b67a7ff6 / a-432ba4b9 / a-d9dbaebb / a-85460439)`，时刻 09:48:01.431 / 05.306 / 09.356 / 13.394 与 TEXT-1..4 的 `message_end` 落盘时刻（09:48:01.429 / 05.304 / 09.354 / 13.394）逐条对齐——该 warn 的唯一产点是 `rebuildAssistantOnFinalize`（`finalized-rebuild.ts:118-124`），它只可能经 `message.message_end` handler → `dispatchMessageEventTo` → `applyRecordAt` 到达；
+3. 分区数据完备：轮头 `113 tokens · 思考 ×4 · 工具 ×4`（`deriveTurnAggregates` 逐条求和，`turn-aggregates.ts:63-73`）证明 turn 内 5 条 assistant 全在分区里；
+4. 屏上只有末位正文：回合落成后 `isWorkingTurn = sessionActive ∧ (isLastTurn ∨ isStreaming)` 翻 false（`Turn.vue:498-500`，`sessionActive` 由 `derive-status` 的终态 done 供值，`useSessionActive.ts:44-52`），`folded = !isWorkingTurn() && !turnExpanded()` 为真（`use-turn-trace.ts:192`），`foldToLastText` 只留末位 text 单元（`use-turn-trace.ts:95-104`）；`dom-shape.txt` 的 `units` 恰为 1 个 `.trace-blk`（文本 = SWB-FINAL）、`agg-summary-row` 计 0，与折叠态推导逐字一致。
+
+`applyRecord` 的 no-op 门（`store.ts:679-680`）没有误杀：这些记录的 seq 均 > 22（W）且 > `appliedSeq`，且 epoch 一致（`store.ts:653`）。`chatLogRecordKey` 对 assistant 取 `payload.key`（live key `a-<uuid>`，`chat-log-frames.ts:87-95`），与 `message_start` 占位同 key、与物化在飞消息同 id，因此既没有双气泡也没有定位失败。
+
+### Q4 bash 行为何 2 份
+
+**结论：只有一份。`countOwnText=2` 是同一个 bash 块内两个元素都含哨兵——command 行与 output 行。且「切回前 2」证明它与切回/快照无关。**
+
+- `dom-shape.txt` 的 testids：`turn-inline-bash` ×1、`bash-output-block` ×1、`bash-status-tag` ×1、`bash-output` ×1 → 一个块；
+- 该块内两个直接文本子节点宿主：
+
+```html
+<!-- packages/ui/src/features/chat/BashOutputBlock.vue:34 -->
+<span class="min-w-0 flex-1 truncate font-mono …">{{ bash?.command || t('panel.message.bashUnknownCommand') }}</span>
+<!-- packages/ui/src/features/chat/BashOutputBlock.vue:93 -->
+<pre class="whitespace-pre font-mono">{{ bash?.output }}</pre>
+```
+
+`echo SWB-BASH-LINE-OK` 与输出 `SWB-BASH-LINE-OK\n` 各命中一次 → `countOwnText` = 2。
+
+两处写点与去重身份（现状盘点）：
+
+| 写点 | 消息 id 来源 | 证据 |
+|---|---|---|
+| live `message.bashResult` effect | 客户端生成 `bash-${randomUuid()}` | `packages/core/src/domain/chat/bash-effects.ts` `bashResultEffect`：`id: \`bash-${randomUuid()}\`` |
+| 快照/重放 `entry(bash_execution)` | pi entry id（`id: baseId`） | `packages/core/src/domain/chat/apply-entry.ts:437-438` `id: baseId` |
+
+两者**刻意异源**（bash-effects.ts 注释：「id 客户端生成……重开侧为 pi uuidv7 entry id——id 值异源属 W21 已裁决的 live/reload 差异类」）。因此今天防重的唯一机制是快照的**整体替换**（规则④ 未命中分支把整个分区换掉），不是 id 幂等。`message.bashStart` 只写 ephemeral `executingBash`、不建消息项（`bash-effects.ts` `bashStartEffect`），不构成第二个写点。
+
+`Inferred:` 一旦某条路径让 live 行进入「锚前缀保留」段而快照又携同一 bash entry（例如锚命中更晚消息且已加载「更早」页），就会真的出现两份——现行实现没有 id 层面的防线。本场景未触发（锚恒 null → 恒整体替换）。
+
+### Q5 顺序反转 `SWB-FINAL → SWB-TEXT-1`
+
+**结论：FINAL 来自消息流 trace 区（折叠后唯一正文单元），TEXT-1 来自 TurnRail 节点的 agent 摘要；拼接顺序由 DOM 结构决定——Virtualizer 在前、TurnRail 在后，且 rail 浮层常驻 DOM（`opacity-0` 也参与文本遍历）。**
+
+```ts
+// packages/core/src/domain/chat/summarize-turn.ts:139-146
+export function summarizeAssistantForRailWithSource(turn: MessageTurn): { text: string; sourceId: string | null } {
+  for (const m of turn.assistants) {
+    const text = normalizeContent(m.content).trim()
+    if (text) { return { text: truncate(stripMarkdown(text), MAX_CHARS), sourceId: m.id } }
+  }
+```
+
+取**第一条非空 assistant 正文**并截断 20 码点 → `SWB-TEXT-1 开场结论：先读目录…`（含哨兵）。不是 `fold` 的 slice 段，也不是 `applySnapshot` 规则④ 的锚前缀（锚为 null，无前缀）。渲染位置：
+
+```html
+<!-- packages/renderer/src/components/panel/MessageStream.vue:231-241 -->
+<!-- TurnRail（w4 wave IF4）：右侧导航 rail，hover 弹出 turn 列表 + viewport indicator。… -->
+<TurnRail :turns="railTurns" :active-turn-index="activeTurnIndex" … />
+```
+
+位于 `<Virtualizer>`（消息流）之后同一容器内；`TurnRail.vue:52` 的浮层注释写明「常驻 DOM，靠 group-hover 切换可见性」——所以 `orderedSentinels` 的 TreeWalker 能取到它。`countOwnText(SWB-TEXT-1)=1` 也只有这一处（消息流里的 TEXT-1 正文块已被折叠收起）。
+
+### Q6 skill 注入提示行
+
+**结论：runtime 一次都没产 notice——成功注入按 D8 契约不产；且即使产了，core 投影也不覆盖 `skill` kind，唯一投影路径是 renderer 的会话内存态（live-only）。**
+
+注入确实成功了（磁盘真值）：user entry 的 content 尾部带 `<taiji-skill-data><skill name="chat-log-probe" location="…/.taiji/skills/chat-log-probe/SKILL.md">…</skill></taiji-skill-data>`。而正常形态的返回：
+
+```ts
+// packages/runtime/src/services/session/skill-injector.ts:397-415
+if (validSkills.length === 0) { return { text, notices: invalidAndMalformed } }   // 全失效
+…
+return { text: hypothetical, notices: invalidAndMalformed }                      // 正常形态： notices 只含失效/残缺
+```
+
+发布侧的早退：
+
+```ts
+// packages/runtime/src/services/session/skill-notice-publisher.ts:32-60
+export function publishSkillNotices(bus, sessionId, sentText, notices) {
+  if (notices.length === 0) return
+  …
+  bus?.publish(sessionId, { type: 'session.skillNotice', payload: {…} })   // liveOnly 帧
+  bus?.publish(sessionId, buildNoticeFrame(sessionId, { kind: 'skill', details: {…} }))  // chat-log 记录帧
+```
+
+`notices` 为空 → 两帧都不发。旁证：`logDump` 的 kinds 里没有任何 `notice` 记录（若发过，种子化后的日志必收一条）。
+
+投影侧即使有帧也上不了屏：
+
+```ts
+// packages/core/src/domain/chat/effects/notice-record.ts:53, 81-90
+switch (kind) {
+  case 'pi-respawn': … case 'turn-stopped': case 'turn-truncated': … case 'stream-warn': …
+  default: return undefined      // skill / fork / compacting-reason / stream-error / mobile-action 只记录不投影
+}
+```
+
+文件头原文：「其余 kind（stream-error / skill / fork / compacting-reason / mobile-action）本段只记录不投影——它们的消费方在 renderer / mobile 壳」。renderer 侧唯一投影 = `useSkillNoticeStream` 的 per-session 内存分区（`useSkillNoticeStream.ts:120` `onMessage('session.skillNotice', …)`），其持久性声明写明「提示是会话内存态（不写 sidecar / 不落盘）……renderer 刷新后提示消失是接受的行为」（`useSkillNoticeStream.ts:19-21`），且渲染项要靠 `clientUuid` 锚定到 user 消息 id（`interleaveSkillNoticeItems`）。所以「切回后仍在」这条性质在当前契约下对 skill 行不成立——与 T-b2 报告「未登记投影的 notice kind 只记录不投影」一致。
+
+---
+
+## §3 根因归并
+
+| 根因 | 涉及问 | 覆盖断言 | 定性 |
+|---|---|---|---|
+| **A. 空种子 + 幂等不补种**（激活早于 pi 首次落盘约 9ms；`doSeed` 把空种子记成终态） | Q1、Q2 | 0 条（未导致任何断言失败） | **契约合理但实现有洞**：api.md 只规定「文件不存在 → 空种子，不报错」，没规定空种子之后锚/补种语义；实现选了「永不补种」，于是这类会话整个生命周期 `anchorEntryId` 恒 null、日志无文件侧 entry、丢失 2 条 entry 记录。架构后果（无文件侧恢复源、锚拼接路径从不生效）比本轮可见症状严重 |
+| **B. 回合落成后 trace 区折叠**（`chat-turn-fold-redesign`，2026-11-08 已在 main；剧本 2026-11-29 才写） | Q3（屏侧）、Q5（FINAL 侧） | #1 #2 #3 #4 | **设计文档契约不清**：acceptance.md T1 行与剧本的 DOM 断言按展开态立，写在折叠形态落地三周之后；折叠对 live/reload 同构，不破坏 live≡reload 性质，是断言口径未对齐 |
+| **C. 断言把非消息流表面当正文计**（TurnRail 的 agent 摘要 = 第一条非空 assistant 正文；bash 块 command+output 双元素） | Q4、Q5 | #3 #4 #6 #7 | **断言口径错**（实现无缺陷） |
+| **D. skill 成功注入不产提示行**（D8 只对失效/降级产 notice；`skill` kind 无 core 投影） | Q6 | #5 #7 | **契约不清/未接线**：api.md 对账表把 SkillNoticeInline 归为「记录（新）……可得」，但 runtime 生产侧与 core 投影侧都没接线到「成功注入」这个面 |
+
+归并结论：**Q1/Q2 是同一个根因（空种子）；Q3/Q5 是同一个根因（折叠）+ 一个测量面（rail 摘要）；Q4/Q6 各自独立。chat-log 的折叠/快照/记录链在本轮没有产生错误数据**——快照在每一时刻都等于「fold(记录≤W) ⊕ 在飞」，终态快照 6 条消息顺序完整，轮头 tokens 113 非 2 倍。T1 当前是红在**验收口径**，不是红在机制。
+
+---
+
+## §4 修复方案（按根因分可独立提交的修复项）
+
+### F1（P0，场景/验收口径）T1 的 DOM 断言对齐折叠形态
+
+- **改哪**：`.agents/skills/verify-taiji/scenarios/chat-log-switch-back.mjs` 段 7/8 的三类断言（正文出现次数、过程卡计数、哨兵序）+ `docs/chat-log/acceptance.md` T1 行措辞。
+- **改法**：二选一，推荐前者——① 断言前先把末位回合展开（TurnMeta chevron / rail toggle，`Turn.vue:122` 的折叠开关与 `TurnRail.vue:113` 的 `rail-toggle` 都是现成入口），在展开态断言「5 个正文各一次 + 5 个过程卡」；② 或改断言折叠后的投影（末位正文唯一 + `agg-summary-row` 计 0），另加一条独立的「展开后过程卡 = 步数」。
+- **为什么不是改产品折叠行为**：折叠是 2026-11-08 用户裁决的现行形态（`bda17fdc6`），chat-log 波次无权回退；且折叠是渲染期纯派生，live 与 reload 同构，回退它会破坏的是另一批已验收用例。
+- **验证**：重跑 `node e2e/chat-log/switch-back.mjs --repo . --artifacts-dir .run/chat-log-artifacts/switch-back`，30 断言全绿。
+- **风险**：低（只动断言与文档，不动产品代码）。
+
+### F2（P0，场景口径）哨兵收集与 bash 计数收敛到消息流投影
+
+- **改哪**：同剧本的 `orderedSentinels` / `countOwnText`。
+- **改法**：`orderedSentinels` 的 TreeWalker 根从 `document.body` 改为 `[data-testid="message-stream"]`（排除 TurnRail 浮层、sidebar hover 卡等常驻 DOM 表面）；bash 行计数从「含哨兵的元素数」改为 `[data-testid="turn-inline-bash"]` 或 `bash-output-block` 的块数。
+- **为什么**：rail 摘要是合法产品表面（`summarize-turn.ts:139` 第一条非空 assistant 正文），bash 块的 command/output 是同一行的两个元素；用元素级文本包含判定「出现次数」在结构上会把二者算成消息重复。这不是产品 bug，是判据选错。
+- **验证**：T1 重跑；另跑 R3（`display-surface-resync`）确认其 testid 命中式断言不受影响。
+- **风险**：低。
+
+### F3（P1，runtime 契约，需 §5 裁决后实施）skill 注入提示行补齐或改触发面
+
+- **改哪**：二选一——
+  - (a) 场景侧：T1 把 `<taiji-skill name="chat-log-probe"/>` 换成一个不存在的 name，走 `skill_missing` 失效分支（R3 的「多 skill 注入剧本」即是这个形态），断言立即有面可断；
+  - (b) 产品侧：`skill-injector.ts:415` 的正常形态也产一条 `{reason:'injected', skills:[…]}` notice → `skill-notice-publisher.ts` 双发 → `notice-record.ts` 的 switch 补 `case 'skill'` 投影 → `useSkillNoticeStream` 退化为记录消费（api.md 对账表已登记该升级方向）。
+- **为什么不是「让 renderer 内存态多活一会」**：那正是本次重构要消灭的 liveOnly 形态（api.md「退役」行明文）。
+- **验证**：(a) T1/R3 的 skill 提示行断言 + logDump 出现 `notice` 记录；(b) 同左 + 新增 core 单测（`notice{kind:'skill'}` 投影幂等）。
+- **风险**：(a) 近零；(b) 中——新增一种成功路径提示行会影响所有多 skill 注入会话的对话流外观，需产品确认「成功也要响」。
+
+### F4（P1，runtime 架构完备性）空种子会话的锚改由快照侧派生
+
+- **改哪**：`packages/runtime/src/services/session-log/session-log-service.ts` 的 `snapshot()`（或 `SessionLog.cutWatermark` 出口）。
+- **改法**：`anchorEntryId` 为空且 fold 产出首条消息时，用已有的纯函数 `firstMessageAnchorId(base)`（`fold.ts:115-120`）补锚后随快照下发；`anchorSeq` 语义不动（仍是种子末条 seq，subscribe 的 gap 判定不受影响）。
+- **为什么这样改而不是「补种/重试种子」**：补种要整体替换驻留记录并 `tracker.reset()`（`session-log.ts:377-390`），会把 W 时刻的在飞块全量体与已入账的 `notice` 记录一起抹掉——正是 T1「切回瞬间在飞消息仍在」要保的东西；且补种段只能从 bus 取到比 live 记录更高的号段，entry 段会排到 live 记录之后，fold 顺序被打破。以「重试次数/时间窗」触发更是仓库硬规则禁的形态。锚补派生是纯读取派生，零状态改动、不动在飞态。
+- **为什么这是契约内行为而非新机制**：api.md 对 `anchorEntryId` 的定义原文就是「快照首条消息的文件侧身份（锚）」；种子时派生只是实现 shortcut，空种子时改在切快照时派生是同一定义的另一个求值点。
+- **验证**：runtime 单测（空种子 → `snapshot().anchorEntryId === fold 首条消息的 `piEntryId ?? id``）；真机 T1 的 resync 诊断行 `anchorEntryId` 非空、C7（anchor-splice 探针）补一个空种子用例。
+- **风险**：低-中。锚 = 首条消息时 `anchorIdx=0` → `splice=false` → 与现状逐字等价（无行为变化）；收益在「已加载更早页 + 锚命中中间页」时前缀保留不再丢页。需同步复核 core 规则④ 与 `bumpBaselinePrependTickIfNeeded` 的联动。
+
+### 明确不做（登记）
+
+- 不给 `recordize`/`appendChatLogEntry` 加「未种子化时缓冲、种子后补写」：那是补偿性缓冲（ADR-0122 ⑦ 不做自动修复），且会与种子段 seq 预留冲突。空种子丢失的 2 条 entry 记录均为 reducer no-op（不显示），影响限于 R1 只比消息序列的这一不变式，随 F4 一并评估即可。
+- 不给 live/bash 两套 id 做「文本/时间戳配对」：属启发式拼接，正是本次重构消灭的对象；要修就只能走 F4 同源的「记录 key 单一身份」路线（`bash_start` 记录的 bashKey 与 `entry(bash_execution)` 的 pi entry id 绑定），本轮不实施。
+
+---
+
+## §5 需要宿主裁决的取舍
+
+1. **T1 的 DOM 断言按哪个形态立？**（F1 的前提）
+   结论（可直接判）：按**折叠态 + 展开态两步**立——折叠是现行裁决形态， acceptance 应登记「回合落成后 trace 区只显末位正文」，过程卡/中间正文的计数断言放展开态。不建议为绿灯回退折叠。
+   仍需宿主确认的只有一点：展开态断言是「剧本自己点开」（推荐，不依赖用户手势历史）还是「core 侧提供受控展开入口」。
+
+2. **skill 注入提示行：成功注入要不要有反馈？**
+   结论（可直接判）：**不要**——D8「失效降级必须可见」的补集就是「成功静默」，给成功路径加提示行会显著加噪（每个多 skill 会话首轮都多一行）。因此 T1/R3 的 skill 覆盖面应改用失效 skill 触发（F3-a）。
+   若宿主认为「注入了什么」对用户可见是必要反馈，则必须走 F3-b 三件套（runtime 产记录 + core 投影 + renderer 迁移），并接受所有多 skill 会话的外观变化——这是产品决策，不是技术决策。
+
+3. **api.md 要不要补「空种子」语义条款？**
+   结论（可直接判）：**要补，且补成「现状即契约」**——在「冷启动种子」挂点降级行为那一行后加一句：「激活早于首条 user/assistant 消息落盘的空种子，其 `anchorEntryId` 恒空、日志无文件侧 entry，直至下一次纪元事件（restore / reattach / revoke）重种子；该窗口内 chat 事实全部由 live 记录承载」。写清楚是为了后人不当成 bug 修，也为了 F4 有契约依据。
+
+4. **F4 现在做还是登记待办？**
+   结论（可直接判）：**现在做**。它不碰在飞态、不改记录内容，只补一个契约本就定义的字段；空种子窗口在本仓是常态（任何「建会话即切入」的自动化路径都会复现），锚拼接路径（C7）因此从未在真机跑过，属于「已实现未验证」的风险面。
