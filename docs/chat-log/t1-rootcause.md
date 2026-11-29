@@ -397,3 +397,48 @@ T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 
 
 4. **F4 现在做还是登记待办？**
    结论（可直接判）：**现在做**。它不碰在飞态、不改记录内容，只补一个契约本就定义的字段；空种子窗口在本仓是常态（任何「建会话即切入」的自动化路径都会复现），锚拼接路径（C7）因此从未在真机跑过，属于「已实现未验证」的风险面。
+
+---
+
+## 新增发现（2026-11-30，T-e 轻量探针簇 C1–C8 交付轮；追加不改原文）
+
+探针本体 = `packages/core/probes/chat-log/{midturn-reconcile,seq-gap-abc,disk-ahead-of-live,property-fold,static-scan,provider-identity-gap,anchor-splice,tool-record-gate}.*`（C5 为 .mjs），fixture = `e2e/fixtures/chat-log/midturn-7plus7.json`（与 core 单测 fixture 逐字等价）。8 条 case 全部 exit 0，证据落 `.run/tree-plant/chat-log/exec/T-e/<case>.log`。本轮探针在跑通过程中暴露下列实现缺口/契约模糊点，均**未改 `src/`**，逐条列现象、证据、根因与探针侧的处置（替代断言或范围声明），交宿主裁决。
+
+### F-2026-11-30-1（C3）legacy `text_delta` 无偏移锚：陈旧 delta 瞬态错落到末位 assistant
+
+- **现象**：快照（W）已含某条已定稿 assistant 后，属于它的陈旧 delta 到达时不被任何门控丢弃，而是追加到分区末位 assistant（在飞消息）的正文上；直到该在飞消息的 `message_end` 权威体重建才自愈。
+- **证据**：`packages/runtime/src/infra/pi/event-adapter.ts:143-154`（`deltaUpdateMessage` 的 payload 只有 `{delta, contentIndex}`，无 `from`）；`packages/core/src/domain/chat/effects/registry.ts:452-462`（text_delta handler 的门控只有 `textFinalized !== true`，无偏移比较）；`packages/core/src/domain/chat/apply-entry-convert.ts:375-399`（重放侧 `buildMessage` 不设 `textFinalized`，故快照重放消息的块闭合标记缺失，门控对它们不生效）。
+- **根因**：design.md 契约要点 5 的偏移门控（`block.len === from` 才追加）依赖 `delta_batch` 的 `from` 字段（perf-batch 枝），legacy 帧没有该字段可门控；单 WS 有序投递使「切前发布、切后送达」在正常路径不出现，故缺口窄但真实存在（切快照与 delta 交付竞态即复现）。
+- **探针处置**：C3 不断言瞬态错落（实现现状下会红），改断言持久不变式——陈旧 delta 不复制到原消息自身、收敛投影不被污染（`A204 权威正文恒等`），并在输出打印 NOTE 说明瞬态形态与偏移门控的落地枝。
+
+### F-2026-11-30-2（C4 范围声明）runtime 快照对「零块在飞消息」不物化
+
+- **现象**：`message_start` 已入日志但首个 delta 尚未到达（或纯工具回合的生成窗）时切快照，在飞气泡不出现在快照 messages 里；消费方投影丢失该气泡（其 message_start 记录 seq ≤ W 又被 no-op 门拒收），直到 `message_end` 到来自愈。
+- **证据**：`packages/runtime/src/services/session-log/fold.ts:88-105`（`blocks === undefined → continue`）；`packages/runtime/src/services/session-log/session-log.ts:262-278`（`InflightTracker.snapshot()` 只产非空槽位）。
+- **根因**：物化条件只认「有累积块」的在飞消息；零块窗口（TTFT 窗 / 纯工具回合）内气泡无内容可展示，实现选择丢弃。
+- **探针处置**：C4 生成器只在「每个在飞消息都已累积 ≥1 个块」时切快照（core 探针的性质范围 = runtime 物化完整的契约）；该窗口的投影缺口属 runtime fold.ts 侧，不在本 core 探针判据内。
+
+### F-2026-11-30-3（C4 witness）notice 记录 seq ≤ W 时，快照后从投影消失
+
+- **现象**：快照发布前已入日志的 `notice` 记录，在随后到达的快照后从投影消失，且 ring 回放重投同记录也无法恢复（witness 实测 `afterRecord=1 afterSnapshot=0 afterReplay=0`）。
+- **证据**：`packages/runtime/src/services/session-log/fold.ts:46-53`（`foldLogRecords` 只取携 entry 体的记录，notice 不产 entry）；`packages/core/src/domain/chat/store.ts:679-680`（no-op 门：`seq ≤ W` 拒收，重投被门控拦截）。
+- **根因**：api.md 对账表要求提示行「随快照与 records 回放可得」，但快照 fold 不投影 notice、消费方门控又拒收 seq ≤ W 的记录，两条回放通路都够不着它。
+- **影响面**：直接关系 T2「崩溃恢复横幅同进程重连后仍在且恰好一份」（`notice{pi-respawn}` 在快照前发布即命中）与 R3 的提示行重同步断言。
+- **旁证**：`docs/testing/e2e-map.json` E2E-CHATLOG-02 的 note 已把「notice 记录不进快照折叠致快照替换抹掉提示行」登记为 T2 未过断言的根因之一（与本条同一缺陷的两个观测面）。
+- **修复方向候选**（供宿主裁决）：① notice 记录纳入 `SEQ_GATE_EXEMPT_TYPES`（按 key 幂等，`effects/notice-record.ts` 已有 key 查重，重投/回放即恢复）；② 或 fold 侧把 notice 投影进快照 messages（需在 runtime 复刻 core 的 notice→Message 派生，有双派生味道，不推荐）。
+
+### F-2026-11-30-4（C4 范围声明）`message_end` 前已发布 `tool_call_end` 的窗口内切快照 → 在飞工具行丢失
+
+- **现象**：工具执行完毕（`tool_call_end` 已发布、seq ≤ W）而 assistant `message_end` 未到时切快照，在飞气泡的工具行消失。
+- **证据**：`fold.ts:46-53` 对 `tool_call_end` 载荷的 toolResult entry 走 `replayEntries` 折叠时无匹配 toolCall（工具调用来自 `tool_call_start` 记录而非 entry）→ `apply-entry.ts` 的 `commitToolResultMessage` warn + 丢弃；tool 记录 seq ≤ W 亦不进规则⑤ 重放集。
+- **探针处置**：C4 生成器不产 tool 记录族（acceptance C4 动作清单「帧 × 任意 W 重同步 × ring 回放 × epoch 翻转 × 批/合并/丢提示 × 乐观 user 投递」不含 tool 记录；tool 记录族的顺序门控豁免由 C8 专职覆盖）。
+
+### F-2026-11-30-5（分析推断，未实证）runtime 重启形态下 epoch 记录先到会被规则③ 拒绝
+
+- **现象（推断）**：runtime 重启后新进程 seq 空间归零、重种子 W 远低于消费方旧水位；若消费方先收到 `message.epoch` 记录（`st.epoch` 翻到新值、watermark 不复位）再收同 epoch 低 W 快照，规则③ 会拒收该快照 → 投影不整体替换；若重启首种子不产 epoch 记录（新进程 registry 未种子化 → 不走 flip 路径），则新旧 epoch 同为 1，同样命中规则③。
+- **证据**：`packages/core/src/domain/chat/store.ts:645-652`（epoch 分支清 records 但不动 watermark）；`store.ts:539-548`（规则③ 拒绝对同 epoch 低 W 快照）；`packages/runtime/src/services/session-log/session-log-seeder.ts:85-90`（flip 仅在已种子化时发生）。
+- **现状**：T2 仍在收敛（最近一次运行红在「runtime 自动重启」轮询超时，未推进到 epoch 断言），本条为探针设计分析中识别的最坏形态，**未经真机实证**，交宿主与 T2 一并裁决（若证实，候选修法 = epoch 记录分支同步复位 watermark/appliedSeq，或规则③ 对「本地 epoch 由 epoch 记录置位」的情形放行）。
+
+### 附：C1 断言口径说明（非缺陷）
+
+acceptance C1 的「outputTokens = 4471（非 8604）」在探针中按**回合收敛值**断言：快照时刻轮头 = 4133（A187 恰一份，事故签名 8604 不出现），A204 的 `message_end` 记录（seq > W）到达后收敛到 4471（4133 + 338，A204 恰一份）。依据：现行契约不承载在飞 usage——`InflightBlock` 无 usage 字段（`packages/shared/src/protocol.ts:2718-2726`）、runtime 丢弃 `message_update.usage`（`event-adapter.ts:188-240` 只译子事件）、core 不再向 streaming 气泡回填 usage（D3 规则 5）。T1 真机口径（「轮头 tokens = 各 step 之和，非 2 倍」）同样在回合末度量，与此一致。

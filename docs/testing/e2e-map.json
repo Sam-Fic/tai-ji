@@ -6397,6 +6397,30 @@
       "owner": "packages/runtime/src/services/session-log",
       "authority": "docs/chat-log/acceptance.md",
       "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（两 case 同一实例资源 app-instance，同 worktree 同时只能跑一个实例，故串行、不可与 01 并发）；PR / merge / CI 门禁不跑。杀 pi 的精确定位（崩溃触发手段）= runtime 直系子进程（ppid = runtimePidOf）∩ command 含 --mode rpc ∩ 实际 cwd（lsof -d cwd）= 会话 cwd，三锚定合取、恰好一个命中才采用，零命中或多命中都抛错并列候选清单——禁「command 含 repo 路径 + 取第一个」（该匹配式命中本 worktree 全部 pi 进程，首跑实测杀错进程、runtime 无 [pi-respawn] 行致横幅断言超时，属剧本缺陷非实现缺陷）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-reconnect-restart.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/reconnect-restart.mjs 同为 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 状态] 25 断言 21 过；未过 4 条的根因已登记 docs/chat-log/t1-rootcause.md §4 F6/F7/F8（restore 路径不种子化致 notice 记录不入日志；notice 记录不进快照折叠致快照替换抹掉提示行；形态 ① 的 runtime 自动重启已随 ADR-0190 退役），均需宿主裁决后独立段交付，非本 rule 的口径问题。"
+    },
+    {
+      "id": "E2E-CHATLOG-03",
+      "summary": "chat-log 轻量探针簇 C1–C8 的脱敏 fixture（midturn-7plus7 事故会话：只留 role / usage / 块长度 / 事件序 / 文件侧身份，正文以等长占位在探针内构造）——C1 midturn-reconcile 探针的快照输入；探针本体在 packages/core/probes/chat-log/（以包目录为 cwd 的 node --import tsx 进程内探针，非 playwright 资产，故本 rule 只登记 fixture 数据资产）",
+      "scope": [
+        "e2e/fixtures/chat-log/**",
+        "packages/core/probes/chat-log/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "harness",
+          "ref": "e2e/fixtures/chat-log/midturn-7plus7.json"
+        }
+      ],
+      "trigger": "on-diff",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "serial": false,
+      "ci": {
+        "runnable": false,
+        "skipReason": "进程内轻量探针（node --import tsx，零 Electron / 零 token），由 acceptance.md C1–C8 行按需执行，不进 playwright CI job"
+      },
+      "run": "cd packages/core && node --import tsx probes/chat-log/midturn-reconcile.mts",
+      "owner": "chat-log"
     }
   ]
 }
