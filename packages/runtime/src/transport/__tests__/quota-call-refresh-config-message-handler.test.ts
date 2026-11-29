@@ -22,9 +22,9 @@ function mockCtx() {
   const stored = { threshold: 50 }
   const configService = {
     getQuotaCallRefreshConfig: vi.fn(() => ({ config: { ...stored }, corrupted: false })),
-    setQuotaCallRefreshConfig: vi.fn((config: { threshold: number }) => {
+    setQuotaCallRefreshConfig: vi.fn((config: { threshold: number }): { ok: boolean; error?: string } => {
       stored.threshold = config.threshold
-      return { ok: true as const }
+      return { ok: true }
     }),
   }
   const ctx = {

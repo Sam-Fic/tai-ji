@@ -17,7 +17,7 @@
 
 - **主路径**：一条 assistant `message.message_end` = 一次 provider 调用计数单位（含 aborted/error 轮——它们确实打了 provider）。归属 provider = 帧到达时会话 live state `modelId` 的 `/` 前段。切换时刻在途回合收尾的 message_end 按帧到达口径归入新模型（assistant entry 不自带 model，无自归因数据源）；错配只影响刷新归属 provider，不产生错误刷新，10 分钟定时兜底。
 - **引擎路径**：tee 帧 `entries` 中 `type==='message' && message.role==='assistant'` 的条数，每条 = 一次 provider 调用。归属 = 帧 `model` 字段的 `/` 前段；`model` 缺席或形态非法（非字符串、无 `/` 段）→ 跳过该帧计数（少计方向安全，10 分钟定时兜底）。
-- **回放计数口径**：renderer 重载/重连后，ring 回放的历史帧计入全新计数器（去重集合同被清零，跨重载不去重）——可能立即触发一次刷新，属可接受方向（刷新尽力而为，10 分钟定时兜底）；同一 JS 上下文内的重复投递由 messageId 去重集合拦截（单测覆盖，acceptance 不构造该路径——gap reconcile 不可从探针稳定构造）。
+- **回放计数口径**：renderer 重载/重连后，ring 回放的历史帧计入全新计数器（计数器随重载清零；去重集合为模块级按会话分区，重载同样清零——跨重载不回放拦载，可能立即触发一次刷新，属可接受方向）——可能立即触发一次刷新，属可接受方向（刷新尽力而为，10 分钟定时兜底）；同一 JS 上下文内的重复投递由 messageId 去重集合拦截（单测覆盖，acceptance 不构造该路径——gap reconcile 不可从探针稳定构造）。
 - **累计与触发**：计数器按 provider 维度维护「距上次刷新以来的调用数」；`count += 本次条数`，`count >= threshold` 即触发一次 `fetchProviderQuota(pid)` 并把计数归零；单帧批量超出阈值的余量丢弃，不进下一周期（刷新是尽力而为，不做历史追补——面向未来的契约：当前 translator 每帧至多 1 条 assistant entry，tee handleLine 一行一事件、consumeEvent 每事件恰 1 条 message entry）。归零时机 = markPending 返回 true 时（触发被接受才消费计数）；pending 复用返回 false 时计数保留，在途查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）；节流窗（runtime 10s）内重复触发只刷新一次、计数已归零——继承 hover 链既有语义。
 - **messageId 边缘**：`event-interpreter.ts:812-817` 仅当 interpreter 持有 currentMessageId（message_start 已见）时 assistant 帧才带 messageId；缺席帧按「无可去重键」处理（同键 `${sid}:undefined` 碰撞至多漏去重一帧，方向安全）。
 - **阈值热变更过渡语义**（裁决④ 要求的定义）：新阈值对**下一次计数事件**生效，配置变更本身不发起 provider 请求。阈值 50→20 且已计 30：下一次计数事件到达即触发并归零（30 已满足 20）。阈值 20→100 且已计 30：继续累积至 100 触发。计数器纯内存，不跨重启。
@@ -105,7 +105,7 @@
 
 | 项 | 类别 | 不做会怎样 | 预计多久出问题 |
 |---|---|---|---|
-| 去重集合有界（256 条 FIFO，`${sid}:${messageId}`） | 容量 | 无界 Set 随长会话帧数线性增长，renderer 内存泄漏 | 数天高频使用即出 |
+| 去重集合有界（按会话分区，每会话 1024 条 FIFO——≥ MessageBus ring 容量 1000，回放不双计；D4-2 分区防跨会话噪声挤键） | 容量 | 无界集合随帧数线性增长，renderer 内存泄漏；容量不足则回放双计伪触发 | 数天高频使用即出 |
 | wire `m` 字段与 get_state data 容错解析（非字符串/空/无 `/` 段 → 视为缺席） | 可靠性 | 坏形状帧令 tee 或 renderer effect 链抛错 → 镜像通路 degraded、计数链断 | 首次遇到非规范孙进程输出即出 |
 | 阈值配置越界校验（正整数 1–10000，越界拒写不落盘）+ 损坏回落缺省 + corrupted 标记 | 可靠性 | 手改坏文件令阈值取 NaN → 计数永不触发或每次都触发 | 用户首次手改即出 |
 | monitor 触发失败统一走 `fetchProviderQuota` 失败态契约（store setError 保留旧 data），不另建 try/catch 第二套口径 | 可靠性 | 两套失败口径 → store error 形态漂移、浮层与容量卡展示不一致 | 首次触发失败即出 |

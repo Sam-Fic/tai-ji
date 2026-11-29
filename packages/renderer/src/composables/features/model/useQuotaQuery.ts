@@ -138,6 +138,20 @@ export interface UseQuotaQueryResult {
  *   本函数再 claim 同一槽必被自己的并发保护挡掉而永不发请求，故跳过内部 claim。槽的
  *   释放仍由本函数 finally 承担（两条触发路径的占用/释放严格配对）。
  */
+/**
+ * 迟到写门禁（F01-1 / D4-1 / D4-9）：查询结果写回 store 前复核 provider 仍处于
+ * 「在册且 quota.enabled」态。
+ *
+ * 关闭为什么需要门禁：enabled 过滤（调用前）与结果写回（RPC 落定后）之间隔着整个查询
+ * 窗口；窗口内用户关额度 / 删 provider → clearCache 已执行 → 迟到写会把清掉的缓存复活
+ * （僵尸条目）。两条查询路径（fetchProviderQuota 主链 + runCookieRefresh 续期 force
+ * 重查）共用本谓词——消除「主路径修了、姊妹路径漏掉」的同构漏口（D4-1）。
+ */
+function quotaWriteAllowed(providerId: string): boolean {
+  const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
+  return entry !== undefined && entry.quota?.enabled === true
+}
+
 export async function fetchProviderQuota(providerId: string, pendingHeld = false): Promise<void> {
   const store = useQuotaStore()
   if (!pendingHeld && !store.markPending(providerId)) return // 并发保护：已在查询中
@@ -148,13 +162,13 @@ export async function fetchProviderQuota(providerId: string, pendingHeld = false
       quotaApi.fetchQuota(providerId),
     ])
 
-    // 在途期间被显式关闭额度（useQuotaConfigure 关闭链 → quotaStore.clearCache）后，本次
-    // RPC 的迟到结果不得写回 store——否则已清的缓存被复活（F01-1）。判据 = quota 配置在册
-    // 且 enabled 非 true（显式关闭）；「从未配置 quota」的 provider（无 quota 字段）不在此列
-    // ——hover 链对它们保持既有行为（monitor 的触发路径另有 quota.enabled 过滤把关）。
-    const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
-    if (entry?.quota !== undefined && entry.quota.enabled !== true) {
-      console.debug('[quota] skip late write — quota disabled while fetch in flight:', providerId)
+    // 在途期间额度被关闭或 provider 被删除（useQuotaConfigure 两条链都调
+    // quotaStore.clearCache）后，本次 RPC 的迟到结果不得写回 store——否则已清的缓存被
+    // 复活（F01-1 / D4-9）。判据 = provider 在册且 quota.enabled 为 true 才放行写回；
+    // 生产消费方（浮层 / 容量卡 / monitor）全部只对 quota.enabled 的 provider 发起查询，
+    // 收紧不改变任何生产路径行为。
+    if (!quotaWriteAllowed(providerId)) {
+      console.debug('[quota] skip late write — quota disabled or provider removed while fetch in flight:', providerId)
       return
     }
 
@@ -241,7 +255,13 @@ async function runCookieRefresh(pid: string, enabled: boolean, fetcherId: string
       // lastFetchTime（runtime finishFetch 在非 force 路径的 unauthorized 失败出口
       // 也写时间戳），非 force 重查必然命中节流读回过期失败态
       const refetched = await quotaApi.refreshQuota(pid)
-      applyFetchResult(store, pid, refetched)
+      // 迟到写门禁（D4-1）：续期窗口（隐藏窗口 SSO 探测，秒级）内关额度/删 provider
+      // 时，续期结果不得复活已清的缓存——与主链同一谓词。
+      if (quotaWriteAllowed(pid)) {
+        applyFetchResult(store, pid, refetched)
+      } else {
+        console.debug('[quota] skip late write after cookie refresh — quota disabled or provider removed:', pid)
+      }
     } catch (e) {
       store.setError(pid, e instanceof Error ? e.message : String(e ?? 'unknown error'))
     } finally {

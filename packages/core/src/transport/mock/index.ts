@@ -1780,7 +1780,8 @@ const configImpl = {
   },
   async setQuotaCallRefresh(cfg: QuotaCallRefreshConfig) {
     await sleep(TIMING.ack)
-    const next = { config: cfg, corrupted: false }
+    // 与 runtime 一致（D4-8）：回写落盘规范化形状 {threshold}，不透传客户端额外字段
+    const next = { config: { threshold: cfg.threshold }, corrupted: false }
     quotaCallRefreshSub.broadcast(next)
     return next
   },

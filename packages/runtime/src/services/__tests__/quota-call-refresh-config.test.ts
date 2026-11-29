@@ -14,7 +14,9 @@
  * 运行：cd packages/runtime && npx vitest run src/services/__tests__/quota-call-refresh-config.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+// execSync 走 child_process（fs-guard 的 node:fs mock 不透出它；mkfifo 只能用子进程）
+import { execSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
@@ -108,6 +110,35 @@ describe('quota-call-refresh-config-helper 写侧', () => {
     // 越界拒写不落盘：目录里既无配置文件也无 tmp 残留
     expect(existsSync(join(dir, CONFIG_FILE))).toBe(false)
     expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('QCR-11: FIFO 置位配置路径 → 立即 corrupted 回落（不挂起——F05-1 升格）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qcr-fifo-'))
+    const fifo = join(dir, CONFIG_FILE)
+    execSync(`mkfifo ${fifo}`)
+    try {
+      // 无 isFile 门禁时 readFileSync 对 FIFO 无限阻塞 → 用例级超时即红
+      const r = getQuotaCallRefreshConfig(dir)
+      expect(r.corrupted).toBe(true)
+      expect(r.config.threshold).toBe(QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('QCR-12: symlink → 常规文件按目标内容读（D4-5：stat 跟随，FIFO 仍拒）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qcr-symlink-'))
+    const target = join(dir, 'real.json')
+    writeFileSync(target, JSON.stringify({ threshold: 9 }))
+    const link = join(dir, CONFIG_FILE)
+    symlinkSync(target, link)
+    try {
+      const r = getQuotaCallRefreshConfig(dir)
+      expect(r.corrupted).toBe(false)
+      expect(r.config.threshold).toBe(9)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 
   it('QCR-10: 只读目录写入 → ok:false + error（不裸抛——F05-2）', () => {

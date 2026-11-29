@@ -241,6 +241,23 @@ report('baseline_ref', true, `基线 ${BASELINE_REF} @ ${baseline.out.trim().sli
   report('A4_e2e_map_registered', ok, detail)
 }
 
+// ── A5：探针身份 env 剥离清单 ⊇ SDK SUBAGENT_IDENTITY_ENV（D4-10 机器对账）──
+// 清单是 SSOT 手抄副本——无对账则 SDK 新增身份键时探针静默漏剥（今日中性、潜伏脆弱）。
+try {
+  const sdk = readFileSync(join(process.cwd(), 'packages/subagent-engine-sdk/src/identity-env.ts'), 'utf8')
+  const probe = readFileSync(join(process.cwd(), 'scripts/verify-quota-call-refresh.mjs'), 'utf8')
+  const need = [...sdk.matchAll(/"PI_SUBAGENT_[A-Z_]+"/g)].map((m) => m[0].slice(1, -1))
+  const miss = need.filter((k) => !probe.includes(`'${k}'`))
+  report(
+    'A5_probe_identity_env_superset',
+    miss.length === 0,
+    `SDK 身份键 ${need.length} 个，探针${miss.length === 0 ? '全覆盖' : '缺失 [' + miss.join(', ') + ']'}（probe_identity_env_superset=${miss.length === 0 ? 1 : 0}）`,
+  )
+} catch (err) {
+  report('A5_probe_identity_env_superset', false, `读取 SDK/探针异常：${String(err && err.message ? err.message : err)}`)
+}
+
+
 // ── 汇总 ──────────────────────────────────────────────────────────────────
 const passed = checks.filter((c) => c.ok).length
 console.log(
@@ -248,7 +265,8 @@ console.log(
     `server_message_types_no_new=${checks.find((c) => c.id === 'A1_server_message_types_no_new')?.ok ? 1 : 0} ` +
     `protocol_additive_only=${checks.find((c) => c.id === 'A2_protocol_additive_optional_only')?.ok ? 1 : 0} ` +
     `forbidden_paths_unchanged=${checks.find((c) => c.id === 'A3_forbidden_paths_unchanged')?.ok ? 1 : 0} ` +
-    `e2e_map_registered=${checks.find((c) => c.id === 'A4_e2e_map_registered')?.ok ? 1 : 0}`,
+    `e2e_map_registered=${checks.find((c) => c.id === 'A4_e2e_map_registered')?.ok ? 1 : 0} ` +
+    `probe_identity_env_superset=${checks.find((c) => c.id === 'A5_probe_identity_env_superset')?.ok ? 1 : 0}`,
 )
 if (failed) {
   console.log('result: FAIL（期望 vs 实际见上方 FAIL 行）')

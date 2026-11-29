@@ -16,7 +16,7 @@
  * 计数口径（design.md「计数口径」节，逐条对应）：
  * - 计数器按 provider 维度维护「距上次刷新以来的调用数」，非全局单计数（全局计数会把
  *   低调用 provider 的额度也刷掉 → 无效 HTTP 与失败态污染）；
- * - 去重键 = `${sessionId}:${messageId}`，有界 256 条 FIFO——同一 JS 上下文内的重复
+ * - 去重键 = messageId（按会话分区的有界集合，每会话 1024 条 FIFO）——同一 JS 上下文内的重复
  *   投递（ring 回放）不双计；跨重载不去重（计数器与集合同被清零），可能立即触发一次
  *   刷新，属可接受方向（刷新尽力而为，10 分钟定时兜底）；
  * - messageId 缺席 = 键 `${sid}:undefined`（interpreter 未见过 message_start 时帧不带
@@ -42,12 +42,16 @@ import { useQuotaStore } from '@/stores/quota'
 import { fetchProviderQuota } from './useQuotaQuery'
 
 /**
- * 去重集合容量上限（超限按插入序 FIFO 淘汰最旧键——长会话帧数线性增长的防泄漏闸）。
+ * 去重集合容量上限（**每会话**的 FIFO 键数上界——长会话帧数线性增长的防泄漏闸）。
  *
  * 必须 ≥ MessageBus stream ring 容量（DEFAULT_RING_CAPACITY = 1000）：message_end 走
- * TOPIC_TABLE fallback = stream 入 ring，重订阅全量回放的帧数上界 = ring 容量；去重集合
- * 小于它时，被淘汰最旧键的重复投递会漏拦截 → 双计 → 伪触发（多发一次真实 HTTP，
- * F03-1/F06-1）。1024 = ring 容量 + 余量。
+ * TOPIC_TABLE fallback = stream 入 ring，重订阅全量回放的帧数上界 = ring 容量；单会话
+ * 去重容量小于它时，被淘汰最旧键的重复投递会漏拦截 → 双计 → 伪触发（多发一次真实
+ * HTTP，F03-1/F06-1）。1024 = ring 容量 + 余量。
+ *
+ * 按会话分区（D4-2）：全局单集合时「1024 ≥ 1000」不成立——跨会话噪声同样占键，被回放
+ * 会话的键可能被别的会话的噪声挤掉。分区后每个会话独立持有 ring 容量级的键空间，
+ * 淘汰只影响本会话更早的键。
  */
 const DEDUP_CAPACITY = 1024
 
@@ -62,21 +66,27 @@ const DEDUP_CAPACITY = 1024
 const callCounts = new Map<string, number>()
 
 /**
- * 有界去重集合（键 `${sessionId}:${messageId}`）。
+ * 有界去重集合（sessionId → 该会话的 messageId 集合；每会话 FIFO 淘汰）。
  *
  * taste:allow-no-data-owner W24-EX-C 非 GUI 数据技术结构：重复投递去重簿记，条目为
- * 会话 id + 消息 id 拼接串，非 GUI 数据本体；容量 256 FIFO 淘汰，进程重载清零。登记见
+ * 消息 id 串，非 GUI 数据本体；每会话容量 1024 FIFO 淘汰，进程重载清零。分区键 =
+ * 会话 id（D4-2）：全局单集合会被跨会话噪声挤爆。登记见
  * docs/architecture/data-source-registry.md #72 例外列。
  */
-const seenCallKeys = new Set<string>()
+const seenCallKeysBySession = new Map<string, Set<string>>()
 
-/** 记录键入去重集合（超容量淘汰最旧键；已存在的键不改变插入序）。 */
-function markSeenCallKey(key: string): boolean {
-  if (seenCallKeys.has(key)) return false
-  seenCallKeys.add(key)
-  if (seenCallKeys.size > DEDUP_CAPACITY) {
-    const oldest = seenCallKeys.values().next().value
-    if (oldest !== undefined) seenCallKeys.delete(oldest)
+/** 记录 messageId 进所属会话的去重集合（超容量淘汰本会话最旧键；已存在不改变插入序）。 */
+function markSeenCallKey(sessionId: string, messageId: string): boolean {
+  let keys = seenCallKeysBySession.get(sessionId)
+  if (keys === undefined) {
+    keys = new Set<string>()
+    seenCallKeysBySession.set(sessionId, keys)
+  }
+  if (keys.has(messageId)) return false
+  keys.add(messageId)
+  if (keys.size > DEDUP_CAPACITY) {
+    const oldest = keys.values().next().value
+    if (oldest !== undefined) keys.delete(oldest)
   }
   return true
 }
@@ -123,7 +133,7 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
 
   // ① 去重：同一 JS 上下文内的重复投递（ring 回放）不双计。缺席 messageId 按
   // 「无可去重键」处理——退化为 `${sid}:undefined` 同键，至多漏去重一帧。
-  if (!markSeenCallKey(`${sessionId}:${messageId ?? 'undefined'}`)) {
+  if (!markSeenCallKey(sessionId, messageId ?? 'undefined')) {
     dbg('dedup')
     return
   }

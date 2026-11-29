@@ -149,6 +149,43 @@ describe('quota-call-monitor 计数与触发', () => {
   })
 })
 
+describe('quota-call-monitor 去重淘汰边（F03-1/F06-1 升格：容量 ≥ 单会话 ring 回放量）', () => {
+  it('单会话 1024 条唯一键填充分区后，重投最旧 messageId 仍被拦（不双计伪触发）', () => {
+    const pid = uniq('p')
+    const sid = uniq('s')
+    // 阈值 = 1025：填满 1024 条不触发；若最旧键被淘汰导致重投双计，第 1025 次计数即触发
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 1025 }, corrupted: false }
+    setup(pid, true, `${pid}/m1`, sid)
+    for (let i = 1; i <= 1024; i += 1) recordProviderCall(sid, `noise-${i}`)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // 重投最旧键（ring 回放形态）：正确去重 → 仍 1024 < 1025 不触发；淘汰 bug → 双计触发
+    recordProviderCall(sid, 'noise-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('跨会话噪声不挤占目标会话键空间（D4-2 分区：目标键更旧也不被淘汰）', () => {
+    const pid = uniq('p')
+    const noisePid = uniq('np') // 未启用额度的 provider——其调用仍占去重键（过滤前）
+    const sid = uniq('s')
+    const noiseSid = uniq('n')
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 6 }, corrupted: false }
+    setup(pid, true, `${pid}/m1`, sid)
+    setup(noisePid, false, `${noisePid}/m1`, noiseSid)
+
+    // 目标会话先记 5 条（计数 5 < 6）；噪声会话随后 1200 条（占键不计数——未启用）
+    for (let i = 1; i <= 5; i += 1) recordProviderCall(sid, `real-${i}`)
+    for (let i = 1; i <= 1200; i += 1) recordProviderCall(noiseSid, `noise-${i}`)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // 重投目标最旧键：分区形态 → 本会话键空间未满，拦下（计数仍 5 < 6 不触发）；
+    // 全局单集合形态 → 目标早键已被 1200 噪声淘汰，双计（6 ≥ 6 触发）——判别点
+    recordProviderCall(sid, 'real-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+})
+
 describe('quota-call-monitor 去重', () => {
   it('同 messageId 重复投递只计一次（ring 回放不双计）', () => {
     const pid = uniq('p')
@@ -199,23 +236,23 @@ describe('quota-call-monitor 阈值热读与 pending 保留', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('pending 挡下时增量必须落 Map（判别式：单条增量被丢弃时旧实现也能绿）', () => {
+  it('pending 挡下时增量必须落 Map（判别式：阈值热变更放大保留量差——D4-6 重写）', () => {
     const pid = uniq('p')
     const sid = uniq('s')
     getSettingsStore().quotaCallRefresh.value = { config: { threshold: 3 }, corrupted: false }
     setup(pid, true, `${pid}/m1`, sid)
 
-    // 计到 2，占住 pending 槽；第 3 条过阈被挡——增量必须保留（count=3），旧实现直接
-    // return 不落 Map（count 停留 2）。两种实现在「再补一条」时都会触发，差别只能从
-    // 保留量观察：补 1 条后 NEW=4 / OLD=3，都过阈——所以判别点选「批量帧」见下一组，
-    // 这里锁定单条路径的保留量（触发后计数清零，两次触发间隔 = 保留量的直接函数）。
+    // 计到 2，占住 pending 槽；第 3 条过阈被挡——NEW 保留 3 / 旧实现丢成 2。
+    // 判别手法 = 挡下期间把阈值热改大到 10：旧实现需再 8 条（2+8=10），新实现只需 7 条
+    // （3+7=10）。补 7 条：NEW 必触发、旧实现差一条不触发——单条路径的保留量因此可判。
     expect(useQuotaStore().markPending(pid)).toBe(true)
     recordProviderCall(sid, 'm-1')
     recordProviderCall(sid, 'm-2')
-    recordProviderCall(sid, 'm-3') // 3 ≥ 3 被挡：NEW 保留 3 / OLD 丢成 2
+    recordProviderCall(sid, 'm-3') // 3 ≥ 3 被挡
     expect(fetchMock).not.toHaveBeenCalled()
+    getSettingsStore().quotaCallRefresh.value = { config: { threshold: 10 }, corrupted: false }
     useQuotaStore().unmarkPending(pid)
-    recordProviderCall(sid, 'm-4') // NEW 4 ≥ 3 触发 / OLD 3 ≥ 3 也触发——次数相同
+    for (let i = 4; i <= 10; i += 1) recordProviderCall(sid, `m-${i}`) // 7 条：NEW 3+7=10 触发 / OLD 2+7=9 不触发
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 

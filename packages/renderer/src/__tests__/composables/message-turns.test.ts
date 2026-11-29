@@ -656,6 +656,11 @@ describe('use-quota-query', () => {
     setActivePinia(createPinia())
     provideSettingsStore(createSettingsStore())
     vi.clearAllMocks()
+    // 迟到写门禁（F01-1/D4-9）要求 provider 在册且 quota.enabled——生产查询链的全部
+    // 调用方都满足（浮层/容量卡/monitor 均按 enabled 过滤），测试桩同构装配。
+    getSettingsStore().setProviders([
+      { id: 'zhipu', name: 'zhipu', apiKeySet: true, status: 'connected', models: [], quota: { enabled: true } },
+    ] as never)
   })
 
   const mockRow: NormalizedQuotaRow = {

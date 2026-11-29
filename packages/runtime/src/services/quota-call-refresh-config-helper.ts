@@ -15,7 +15,7 @@
  * 「域模块自持读写 + ConfigService 单行委托」拆分；本模块同款，纯函数经 configDir
  * 参数注入，可独立单测。
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
@@ -51,14 +51,16 @@ function isValidThreshold(value: unknown): value is number {
  */
 export function getQuotaCallRefreshConfig(configDir: string): { config: QuotaCallRefreshConfig; corrupted: boolean } {
   const cp = quotaCallRefreshPath(configDir)
-  // 不存在 = 缺省（非损坏）；存在但非常规文件（FIFO / 设备节点 / 目录）= 损坏回落——
-  // readFileSync 对 FIFO 会无限阻塞（无超时读），lstat 前置只放行常规文件（F05-1）。
+  // 不存在 = 缺省（非损坏）；存在但解析后不是常规文件（FIFO / 设备节点 / 目录）= 损坏
+  // 回落——readFileSync 对 FIFO 会无限阻塞（无超时读），stat 前置只放行常规文件（F05-1）。
+  // stat（非 lstat）跟随 symlink：symlink→常规文件按「目标内容」读（与 F05-5 登记的读侧
+  // 语义一致），symlink→FIFO 仍被拒（D4-5）。
   if (!existsSync(cp)) {
     return { config: defaultQuotaCallRefreshConfig(), corrupted: false }
   }
   let raw: unknown
   try {
-    if (!lstatSync(cp).isFile()) {
+    if (!statSync(cp).isFile()) {
       return { config: defaultQuotaCallRefreshConfig(), corrupted: true }
     }
     raw = JSON.parse(readFileSync(cp, 'utf-8'))
@@ -87,9 +89,8 @@ export function setQuotaCallRefreshConfig(configDir: string, config: QuotaCallRe
       error: `threshold out of range (${QUOTA_CALL_REFRESH_THRESHOLD_MIN}-${QUOTA_CALL_REFRESH_THRESHOLD_MAX} positive integer), got: ${JSON.stringify(config.threshold)} — fix the value in Settings > Usage, or edit <configDir>/quota-call-refresh.json directly`,
     }
   }
-  if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
-
   try {
+    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
     atomicWrite(
       quotaCallRefreshPath(configDir),
       JSON.stringify({ threshold: config.threshold }, null, JSON_INDENT),

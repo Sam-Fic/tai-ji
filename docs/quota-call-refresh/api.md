@@ -28,7 +28,7 @@
 ## 存储
 
 - 阈值配置：`<configDir>/quota-call-refresh.json`；JSON 格式；原子写（唯一 tmp 后缀 + rename，照 terminal-config-helper）；损坏行为 = 读回落缺省 50 并置 `corrupted:true`（不覆盖用户文件，下次 `set` 即修复）。
-- 计数器与去重集合：renderer 内存态，不落盘。模块级 `Map<providerId, number>`（距上次刷新计数）+ 有界 `Set<string>`（`${sid}:${messageId}`，256 条 FIFO 淘汰）。进程重载/HMR 清零，由挂载首查兜底。
+- 计数器与去重集合：renderer 内存态，不落盘。模块级 `Map<providerId, number>`（距上次刷新计数）+ 按会话分区的有界集合（每会话 1024 条 FIFO 淘汰——≥ ring 容量 1000，单会话回放量内不淘汰；跨会话不互挤）。进程重载/HMR 清零，由挂载首查兜底。
 - 引擎侧 stamp：`pi-subagent-cli` 进程内 per-record 生效模型 stamp（`provider/id` 字符串；缺席 = undefined），由 get_state 握手播种（握手结果 `.then` + identity 同步监听路径双写，取先生效者）、setModel 回读更新（仅 switched 结局）；不落盘（引擎进程生命周期内有效）。
 
 ## 挂点
