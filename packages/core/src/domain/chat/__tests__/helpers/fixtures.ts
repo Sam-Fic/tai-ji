@@ -54,6 +54,8 @@ export function makeCtx(initial: Message[] = [], sid = 's-test'): MessageEffectC
     getInflight: vi.fn(() => 0),
     decrementInflight: vi.fn(),
     clearInflight: vi.fn(),
+    // [chat-log T-a2] 回合级在途置位（message_start 消费；mock 断言调用即可）
+    setTurnInFlight: vi.fn(),
   }
 }
 

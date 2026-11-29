@@ -366,7 +366,7 @@ export function usageField(body: PiMessageBody): { usage?: { inputTokens: number
  * ASSISTANT_ERROR_FALLBACK_TEXT——M2 不变量「status:'error' 则 error 必非空」，空串
  * 会让 TextRow 的 error 独立行判据（status==='error' && !!error）静默漏渲染。
  */
-function assistantReplayError(body: PiMessageBody): { error?: string } {
+export function assistantReplayError(body: PiMessageBody): { error?: string } {
   if (body.stopReason !== 'error') return {}
   const raw = typeof body.errorMessage === 'string' && body.errorMessage.length > 0 ? body.errorMessage : undefined
   return { error: raw !== undefined ? formatTurnErrorPresentation(raw) : ASSISTANT_ERROR_FALLBACK_TEXT }

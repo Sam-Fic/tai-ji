@@ -48,8 +48,9 @@
  * 隐藏非完成通知消息（如 todo-context，display:false）透明：不参与边界、不产出渲染项
  * （现状 = 分组前被过滤；消息仍在 store——渲染过滤不丢消息，AGENTS.md 规则 9）。
  *
- * - streaming 中的 turn（回合内末位 assistant status==='streaming'，[chat-flow-consistency D2]
- *   后不再限末位回合）→ working 态，默认展开 trace
+ * - streaming 中的 turn（[chat-log T-a2] 改源：turnInFlight（末位回合）∨ 末位 assistant
+ *   仍处消息级流式相位（message_end 应用前，末块未闭合）——computeIsStreaming 单点判定）
+ *   → working 态，默认展开 trace
  *
  * 归属：chat 域纯函数（零 Vue/renderer 依赖），对齐 w1-w5 chat 域绞杀模式（core SSOT）。
  * ui 包经 @taiji/core/domain/chat 子路径 import（仅类型/纯函数，非 store/composable 运行时）。
@@ -673,19 +674,20 @@ function reuseOrRebuildTurn(
   abs: number,
   isLastTurn: boolean,
   forceWorking: boolean,
+  turnInFlight: boolean,
 ): MessageTurn {
   const prevSig = abs < cache.turnSignatures.length ? cache.turnSignatures[abs] : undefined
   const prevTurn = abs < cache.turnObjects.length ? cache.turnObjects[abs] : undefined
   if (prevTurn && prevSig && signatureEquals(sig, prevSig)) {
-    const expected = computeIsStreaming(g.assistants, isLastTurn, forceWorking)
+    const expected = computeIsStreaming(g.assistants, isLastTurn, forceWorking, turnInFlight)
     return prevTurn.isStreaming === expected ? prevTurn : { ...prevTurn, isStreaming: expected }
   }
-  return turnFromGroup(g, abs + 1, isLastTurn, forceWorking)
+  return turnFromGroup(g, abs + 1, isLastTurn, forceWorking, turnInFlight)
 }
 
 /** TurnGroup → MessageTurn 唯一构造工厂（全量版与增量重建两个构造点共用，字段清单单点）。
  *  index = 1 起算的回合序号（两调用点各自 +1 传入）。 */
-function turnFromGroup(g: TurnGroup, index: number, isLastTurn: boolean, forceWorking: boolean): MessageTurn {
+function turnFromGroup(g: TurnGroup, index: number, isLastTurn: boolean, forceWorking: boolean, turnInFlight: boolean): MessageTurn {
   return {
     index,
     user: g.user,
@@ -695,7 +697,7 @@ function turnFromGroup(g: TurnGroup, index: number, isLastTurn: boolean, forceWo
     trigger: g.trigger,
     notifySummary: g.notifySummary,
     foldedNotices: g.foldedNotices,
-    isStreaming: computeIsStreaming(g.assistants, isLastTurn, forceWorking),
+    isStreaming: computeIsStreaming(g.assistants, isLastTurn, forceWorking, turnInFlight),
     hasFoldable: computeHasFoldable(g.assistants, g.foldedNotices),
   }
 }
@@ -707,13 +709,13 @@ function turnFromGroup(g: TurnGroup, index: number, isLastTurn: boolean, forceWo
  * 期望值未变 → cachedItems 引用恒等返回（零重算）；变化 → 不可变替换末位 turn 对象
  * （不原地改，历史 turn 与其余项全部复用）并同步缓存自洽。
  */
-function redriveLastTurnStreaming(cache: TurnRenderCache, forceWorking: boolean): RenderItem[] {
+function redriveLastTurnStreaming(cache: TurnRenderCache, forceWorking: boolean, turnInFlight: boolean): RenderItem[] {
   const items = cache.cachedItems
   const lastTurnItemIdx = lastTurnItemIndexOf(items)
   const lastTurnItem = lastTurnItemIdx >= 0 ? items[lastTurnItemIdx] : null
   // 无 turn（cachedItems 空或全 static 项）：static 项不依赖 forceWorking，恒等复用
   if (!lastTurnItem || lastTurnItem.kind !== 'turn') return items
-  const expected = computeIsStreaming(lastTurnItem.turn.assistants, true, forceWorking)
+  const expected = computeIsStreaming(lastTurnItem.turn.assistants, true, forceWorking, turnInFlight)
   if (lastTurnItem.turn.isStreaming === expected) return items
   const replacement: MessageTurn = { ...lastTurnItem.turn, isStreaming: expected }
   const nextItems = items.slice()
@@ -811,6 +813,7 @@ function rebuildTailFromLastTurn(
   cache: TurnRenderCache,
   sourceMessages: Message[],
   forceWorking: boolean,
+  turnInFlight: boolean,
 ): RenderItem[] {
   const oldItems = cache.cachedItems
   const { baseTurnIdx, from, tailStart, expectedGroupCount } = tailRebuildOrigin(cache)
@@ -834,7 +837,7 @@ function rebuildTailFromLastTurn(
       const g = tailGroups[s.group]
       const abs = baseTurnIdx + s.group
       const sig = turnSignature(g)
-      const turn = reuseOrRebuildTurn(cache, sig, g, abs, abs === absLastTurn, forceWorking)
+      const turn = reuseOrRebuildTurn(cache, sig, g, abs, abs === absLastTurn, forceWorking, turnInFlight)
       newSigs.push(sig)
       newTurns.push(turn)
       newStarts.push(tailStarts[s.group])
@@ -894,6 +897,7 @@ function fullRescan(
   cache: TurnRenderCache,
   sourceMessages: Message[],
   forceWorking: boolean,
+  turnInFlight: boolean,
 ): RenderItem[] {
   const { slots, groups, starts } = groupRenderInput(sourceMessages)
   const lastGroupIdx = groups.length - 1
@@ -904,7 +908,7 @@ function fullRescan(
     const g = groups[i]
     const sig = turnSignature(g)
     signatures[i] = sig
-    turnObjects[i] = reuseOrRebuildTurn(cache, sig, g, i, i === lastGroupIdx, forceWorking)
+    turnObjects[i] = reuseOrRebuildTurn(cache, sig, g, i, i === lastGroupIdx, forceWorking, turnInFlight)
   }
 
   const items: RenderItem[] = slots.map((s) =>
@@ -933,30 +937,34 @@ function fullRescan(
  * @param sourceMessages 源消息数组（per-sid 分区数组，全量含 display:false）
  * @param forceWorking subagent 虚拟 session 强制 streaming
  * @param cache 增量缓存；undefined 时退化为全量版（等价现状 toRenderItems）
+ * @param turnInFlight 回合级在途（[chat-log T-a2] chat.isGenerating 改源值；仅作用于末位
+ *   回合——工具执行窗口内保持 turn 工作态；缺省 false 兼容无 store 消费方）
  */
 export function toRenderItemsIncremental(
   sourceMessages: Message[],
   forceWorking: boolean,
   cache: TurnRenderCache | undefined,
+  turnInFlight = false,
 ): RenderItem[] {
   if (!cache) {
-    return toRenderItems(sourceMessages, forceWorking)
+    return toRenderItems(sourceMessages, forceWorking, turnInFlight)
   }
   if (cache.lastSourceRef === sourceMessages) {
-    return redriveLastTurnStreaming(cache, forceWorking)
+    return redriveLastTurnStreaming(cache, forceWorking, turnInFlight)
   }
   if (isTailAppendOrReplace(cache.lastSourceRef, sourceMessages)) {
-    return rebuildTailFromLastTurn(cache, sourceMessages, forceWorking)
+    return rebuildTailFromLastTurn(cache, sourceMessages, forceWorking, turnInFlight)
   }
-  return fullRescan(cache, sourceMessages, forceWorking)
+  return fullRescan(cache, sourceMessages, forceWorking, turnInFlight)
 }
 
 export function toRenderItems(
   messages: Message[],
   forceWorking = false,
+  turnInFlight = false,
 ): RenderItem[] {
   const { slots, groups } = groupRenderInput(messages)
-  const turns: MessageTurn[] = groups.map((g, i) => turnFromGroup(g, i + 1, i === groups.length - 1, forceWorking))
+  const turns: MessageTurn[] = groups.map((g, i) => turnFromGroup(g, i + 1, i === groups.length - 1, forceWorking, turnInFlight))
   return slots.map((s): RenderItem =>
     s.slot === 'turn' ? { kind: 'turn', turn: turns[s.group] } : s.item,
   )

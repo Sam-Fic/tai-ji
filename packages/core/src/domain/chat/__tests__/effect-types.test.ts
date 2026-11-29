@@ -236,6 +236,7 @@ describe("effects-delivery-receipt", () => {
       clearInflight: (sid: string) => {
         inflight.delete(sid)
       },
+      setTurnInFlight: vi.fn(),
       inflightOf: () => inflight.get(SID) ?? 0,
       addInflight: (n = 1) => {
         inflight.set(SID, (inflight.get(SID) ?? 0) + n)
@@ -678,6 +679,7 @@ describe("user-delivery", () => {
       clearInflight: (sid: string) => {
         inflight.delete(sid)
       },
+      setTurnInFlight: vi.fn(),
       inflightOf: () => inflight.get(SID) ?? 0,
       addInflight: (n = 1) => {
         inflight.set(SID, (inflight.get(SID) ?? 0) + n)

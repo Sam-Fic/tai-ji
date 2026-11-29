@@ -237,15 +237,17 @@ describe("effects", () => {
       expect('diffStat' in tc).toBe(false)
     })
 
-    it('sealed 检查：finalizeSession 收尾后 text_delta 幂等丢弃（D-010）', () => {
+    it('块闭合检查：message_end 应用（textFinalized）后 text_delta 幂等丢弃（[chat-log T-a2] 换源）', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg('message.message_start', { messageId: 'a1' }))
       dispatchMessageEvent(ctx, SID, msg('message.text_delta', { delta: 'before' }))
-      // 模拟 finalizeSession 把 assistant 改为 complete（sealed）——同 sid 走内层 ref 数组替换
-      const list = getMsgs(ctx)
-      ctx.messages.value.get(SID)!.value = list.map(m => m.role === 'assistant' ? { ...m, status: 'complete' as const } : m)
+      // 权威体应用（块闭合 = textFinalized，见 finalizeRebuiltMessage 规则 2 退役）
+      dispatchMessageEvent(ctx, SID, msg('message.message_end', {
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'before' }], timestamp: 1 } },
+      }))
       dispatchMessageEvent(ctx, SID, msg('message.text_delta', { delta: 'AFTER' }))
-      // 收尾后 delta 被丢弃，content 不变
+      // 闭合后 delta 被丢弃，content 不变（ABC→ABCABC 结构性无效）
       expect(lastAssistant(ctx).content).toBe('before')
     })
 
@@ -1124,7 +1126,7 @@ describe("finalized-rebuild", () => {
   })
 
   describe('message_end(assistant) 定稿权威重建（D3）', () => {
-    it('R1: 基础重建——载荷全文/usage/endedAt 覆写 delta 累积，status 保持 streaming，textFinalized 打标', () => {
+    it('R1: 基础重建——载荷全文/usage/endedAt 覆写 delta 累积，status 按记录派生 complete，textFinalized 打标', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg(SID, 'message.message_start', { messageId: 'a-1' }))
       // delta 累积不完整（模拟丢 delta——权威载荷随后校正）
@@ -1142,8 +1144,9 @@ describe("finalized-rebuild", () => {
       expect(m.usage).toEqual({ inputTokens: 400, outputTokens: 500 })
       expect(m.endedAt).toBe(T_LOAD)
       expect(m.textFinalized).toBe(true)
-      // status 不动（规则 2）：sealed guard 与后续消息定位依赖 streaming 态
-      expect(m.status).toBe('streaming')
+      // [chat-log T-a2] status 按记录派生（规则 2 退役）：message_end 应用即终态，与重放侧
+      // buildMessage 同口径；回合级在途由 turnInFlight 承载，不再保持 streaming 到回合级
+      expect(m.status).toBe('complete')
     })
 
     it('R2: 交错多段块序按 parts 下标重建（probe-P2 F5 形态）', () => {
@@ -1436,27 +1439,27 @@ describe("text-finalized", () => {
   }
 
   describe('message_end 文本定稿标记（chat-flow-text-color D1）', () => {
-    it('AC1: assistant end 打标末条 streaming 气泡，status 保持 streaming（sealed guard 依赖）', () => {
+    it('AC1: assistant end 打标定稿气泡，status 按记录派生 complete（[chat-log T-a2] 规则 2 退役）', () => {
       const ctx = makeCtx([streamingBubble('m-1', { content: '已写完的分析' })])
       dispatchMessageEvent(ctx, SID, endFrame('assistant', '已写完的分析'))
       const list = listOf(ctx)
       expect(list).toHaveLength(1)
       expect(list[0].textFinalized).toBe(true)
-      expect(list[0].status).toBe('streaming')
+      expect(list[0].status).toBe('complete')
     })
 
     it('AC2: 两条消息序列——各自在自己的 end 时刻被打标', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg(SID, 'message.message_start', { messageId: 'm-1' }))
       dispatchMessageEvent(ctx, SID, endFrame('assistant', '第一段'))
-      expect(listOf(ctx)[0]).toMatchObject({ id: 'm-1', textFinalized: true, status: 'streaming' })
+      expect(listOf(ctx)[0]).toMatchObject({ id: 'm-1', textFinalized: true, status: 'complete' })
 
       dispatchMessageEvent(ctx, SID, msg(SID, 'message.message_start', { messageId: 'm-2' }))
       // m-2 start 后、m-2 end 前：m-1 已定稿，m-2 未定稿（无 textFinalized 键）
       expect(listOf(ctx)[1].id).toBe('m-2')
       expect(listOf(ctx)[1]).not.toHaveProperty('textFinalized')
       dispatchMessageEvent(ctx, SID, endFrame('assistant', '第二段'))
-      expect(listOf(ctx)[1]).toMatchObject({ id: 'm-2', textFinalized: true, status: 'streaming' })
+      expect(listOf(ctx)[1]).toMatchObject({ id: 'm-2', textFinalized: true, status: 'complete' })
     })
 
     it('AC3: user role end 不打标', () => {

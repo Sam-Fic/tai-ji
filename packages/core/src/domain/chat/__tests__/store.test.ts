@@ -490,7 +490,7 @@ describe('createChatStore factory', () => {
     })
   })
 
-  describe('isGenerating 派生（D-3 per-session 惰性派生，判定与旧全 Map scan 等价）', () => {
+  describe('isGenerating 派生（[chat-log T-a2] 回合级在途改源：turnInFlight SSOT）', () => {
     it('空 session isGenerating=false', () => {
       expect(sut.store.isGenerating('empty')).toBe(false)
     })
@@ -502,6 +502,18 @@ describe('createChatStore factory', () => {
       const m = sut.store.getMessages(sid)[0]
       expect(m.role).toBe('assistant')
       expect(m.status).toBe('streaming')
+    })
+
+    it('消息级定稿（message_end 权威体）后 isGenerating 仍 true——工具执行窗口回合在途', () => {
+      const sid = 's1'
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.message_start', { messageId: 'a1' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.message_end', {
+        key: 'a1',
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'AB' }], timestamp: 1 } },
+      }))
+      expect(sut.store.getMessages(sid)[0].status).toBe('complete')
+      expect(sut.store.isGenerating(sid)).toBe(true)
     })
 
     it('message.complete → isGenerating=false + status=complete', () => {
@@ -520,72 +532,71 @@ describe('createChatStore factory', () => {
       expect(sut.store.isGenerating(sid)).toBe(false)
     })
 
-    it('P3: A session 同 sid commit 不重算 B 的 isGenerating 派生（失效收敛）', () => {
-      sut.store.setMessages('A', [streamingAssistant('a1')])
-      sut.store.setMessages('B', [userMsg('b1')])
+    it('P3: A session 置位/复位 turnInFlight 不触发 B 的 isGenerating 派生重算（失效收敛）', () => {
+      sut.store.applyMessageEvent('A', msg('A', 'message.message_start', { messageId: 'a1' }))
       expect(sut.store.isGenerating('A')).toBe(true)
       expect(sut.store.isGenerating('B')).toBe(false)
 
-      // effect 订阅 isGenerating('B')：其依赖只有 B 分区内层 ref + 外层 Map
+      // effect 订阅 isGenerating('B')：其依赖只有 B 的 turnInFlight Set 分区值
       const spy = vi.fn(() => { sut.store.isGenerating('B') })
       const scope = effectScope(true)
       scope.run(() => { effect(spy) })
       expect(spy).toHaveBeenCalledTimes(1)
 
-      // A 的 token commit（同 sid：内层 ref 替换新数组，外层 Map 恒等）→ B 派生不重算
-      sut.store.setMessages('A', [streamingAssistant('a1'), streamingAssistant('a2')])
+      // A 的回合置位/收尾（Set 不可变替换）→ B 派生不重算
+      sut.store.applyMessageEvent('A', msg('A', 'message.complete', { stopReason: 'end_turn' }))
+      sut.store.applyMessageEvent('A', msg('A', 'message.message_start', { messageId: 'a2' }))
       expect(spy).toHaveBeenCalledTimes(1)
 
-      // B 自己更新（B 分区内层 ref 替换为含 streaming）→ B 派生重算翻 true
-      sut.store.setMessages('B', [userMsg('b1'), streamingAssistant('b2')])
+      // B 自己的回合置位 → B 派生重算翻 true
+      sut.store.applyMessageEvent('B', msg('B', 'message.message_start', { messageId: 'b1' }))
       expect(spy).toHaveBeenCalledTimes(2)
       expect(sut.store.isGenerating('B')).toBe(true)
       scope.stop()
     })
   })
 
-  describe('D-3 生命周期：sessionStreamingFlags 与 messages 分区同生共死', () => {
-    it('LRU 显式驱逐（evictSessionWithVirtual）后 flags 同步清理，其他 session 不受影响', () => {
+  describe('[chat-log T-a2] turnInFlight 分区生命周期（与 pendingSend 同范式：dispose/LRU 同点清理）', () => {
+    it('LRU 显式驱逐（evictSessionWithVirtual）后在途标记同步清理，其他 session 不受影响', () => {
       sut.store.setMessages('s1', [userMsg('m1')])
       sut.store.setMessages('s2', [userMsg('m2')])
-      sut.store.isGenerating('s1') // 惰性建 flag（false，非豁免）
-      sut.store.isGenerating('s2')
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(true)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s2')).toBe(true)
+      sut.store.applyMessageEvent('s1', msg('s1', 'message.message_start', { messageId: 'a1' }))
+      sut.store.applyMessageEvent('s2', msg('s2', 'message.message_start', { messageId: 'a2' }))
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(true)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s2')).toBe(true)
 
-      sut.store.evictSessionWithVirtual('s1') // 非豁免（无 streaming）→ 驱逐
+      // s1 finalize 收尾（复位）→ 不再豁免 → 可驱逐；s2 保持
+      sut.store.finalizeSession('s1', 'normal')
+      sut.store.evictSessionWithVirtual('s1')
       expect(sut.store.getMessages('s1')).toHaveLength(0)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(false)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s2')).toBe(true)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(false)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s2')).toBe(true)
+
+      // s2 在途 → LRU 豁免（isLruExempt 改源生效）；消息 = user + message_start 气泡
+      sut.store.touchLru('s2')
+      sut.store.evictIfNeeded()
+      expect(sut.store.getMessages('s2')).toHaveLength(2)
     })
 
-    it('evictVirtualKey 清虚拟 key 的 flags（subagent 分区驱逐泄漏防护）', () => {
-      const virtualId = 'subagent:s1:c1'
-      sut.store.setMessages(virtualId, [userMsg('m1')])
-      sut.store.isGenerating(virtualId)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has(virtualId)).toBe(true)
-
-      sut.store.evictVirtualKey(virtualId)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has(virtualId)).toBe(false)
-    })
-
-    it('disposeSession 清 flags', () => {
+    it('disposeSession 清在途标记', () => {
       sut.store.setMessages('s1', [userMsg('m1')])
-      sut.store.isGenerating('s1')
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(true)
+      sut.store.applyMessageEvent('s1', msg('s1', 'message.message_start', { messageId: 'a1' }))
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(true)
 
       sut.store.disposeSession('s1')
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(false)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(false)
     })
 
-    it('驱逐后再次 isGenerating 重建 flag 且行为正确（复访兜底）', () => {
-      sut.store.setMessages('s1', [userMsg('m1')])
-      sut.store.isGenerating('s1')
-      sut.store.evictSessionWithVirtual('s1')
-      // 驱逐后 flag 已清；重新写入消息后再问 → 重建 flag，派生值正确
-      sut.store.setMessages('s1', [streamingAssistant('a1')])
-      expect(sut.store.isGenerating('s1')).toBe(true)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(true)
+    it('快照 inflight 非空恢复在途标记；epoch 翻转复位（重算源 = 随后快照）', () => {
+      sut.store.applySnapshot('s1', {
+        messages: [],
+        epoch: 1,
+        watermark: 0,
+        inflight: { blocks: [{ key: 'a1', contentIndex: 0, type: 'text', text: '在飞' }], tools: [] },
+      })
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(true)
+      sut.store.applyRecord('s1', { type: 'message.epoch', payload: { sessionId: 's1', epoch: 2 }, seq: 99 } as ServerMessage)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(false)
     })
   })
 
@@ -755,8 +766,10 @@ describe('createChatStore factory', () => {
     it('disconnect → 全部候选 session 的 streaming 复位（isGenerating false）+ 消息 error 收尾 + 独立瞬态清空', () => {
       const s1 = 's1'
       const s2 = 's2'
-      // s1：streaming assistant（messages 分区来源的候选）
-      sut.store.setMessages(s1, [userMsg('u1'), streamingAssistant('a1', { content: '生成中' })])
+      // s1：回合在途（[chat-log T-a2] isGenerating 改源后候选/守卫同源 turnInFlight；
+      // message_start 置位 + streaming 气泡在流）
+      sut.store.applyMessageEvent(s1, msg(s1, 'message.message_start', { messageId: 'a1' }))
+      sut.store.setMessages(s1, [userMsg('u1'), ...sut.store.getMessages(s1)])
       // s2：无消息实体、仅 retry/compacting 瞬态（瞬态 Map 来源的候选——只遍历 messages 会漏）
       sut.store.applyMessageEvent(s2, msg(s2, 'message.auto_retry_start', { attempt: 1 }))
       // [u3b/D7] 原 queue_update 写 queueStates 的候选来源已退役（handler 删除，无生产写方）——
@@ -779,7 +792,7 @@ describe('createChatStore factory', () => {
 
     it('幂等：已收尾 session 二次调用 no-op（重连成功后 ring 回放已收尾的场景）', () => {
       const sid = 's1'
-      sut.store.setMessages(sid, [streamingAssistant('a1', { content: '生成中' })])
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.message_start', { messageId: 'a1' }))
       sut.store.finalizeAllStreaming('disconnect')
       expect(sut.store.getMessages(sid)[0].status).toBe('error')
       // 二次调用（如 grace 到期与 IPC 崩溃路径竞态双触发）：sealed 不再改状态
@@ -1105,9 +1118,10 @@ describe('createChatStore factory', () => {
       expect(sut.store.getBaselinePrependTick('s8')).toBe(0)
     })
 
-    it('streaming session 豁免驱逐（isLruExempt）', () => {
+    it('streaming session 豁免驱逐（isLruExempt；[chat-log T-a2] 改源后豁免源 = turnInFlight）', () => {
       const streaming = 's-streaming'
       sut.store.setMessages(streaming, [streamingAssistant('a1')])
+      sut.store.applyMessageEvent(streaming, msg(streaming, 'message.message_start', { messageId: 'a1' }))
       sut.store.touchLru(streaming)
       // 再填 8 个 complete session（均比 streaming 更新）
       for (let i = 0; i < 8; i++) {

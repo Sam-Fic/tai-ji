@@ -51,10 +51,13 @@ const props = withDefaults(
     sessionId: string
     /** session 是否进行中（透传给 Turn 控制 streaming 态） */
     isSessionActive?: boolean
+    /** [chat-log T-a2] 回合级在途（chat.isGenerating 改源值；桌面壳传入，缺省 false 兼容
+     *  未接线壳——mobile 壳工具执行窗口内 turn 不保持工作态，与桌面差异登记在案） */
+    turnInFlight?: boolean
   }>(),
   { isSessionActive: false },
 )
 
-/** 扁平 messages → RenderItem 列表（turn + system 穿插），core 纯函数分组 */
-const renderItems = computed(() => toRenderItems(props.messages))
+/** 扁平 messages → RenderItem 列表（turn + system 穿插），core 纯函数分组；[chat-log T-a2] 回合级在途透传 computeIsStreaming（末位回合工具窗口保工作态）。 */
+const renderItems = computed(() => toRenderItems(props.messages, false, props.turnInFlight ?? false))
 </script>

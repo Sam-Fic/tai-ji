@@ -15,17 +15,21 @@ import type { MessageTurn } from './message-turns'
 import { expandAssistantBlocks } from './assistant-blocks'
 
 /**
- * turn 派生字段：isStreaming（「回合内末位 assistant 是否 streaming」）。
- * [chat-flow-consistency D2] 不再以末位回合短路：插话回流开出新回合后，旧回合的 assistant
- * 仍 streaming（到回合级 message.complete 才收尾）→ 保持 true，双工作态并存是期望形态。
+ * turn 派生字段：isStreaming（「回合是否仍在途产出」）。
+ * [chat-log T-a2] 改源（design.md「回合级在途派生点改源」表第 5 行）：新来源 =
+ * `turnInFlight`（仅末位回合——回合级在途，工具执行窗口内保持 true）∨ 末位 assistant
+ * 仍处消息级流式相位（message_end 应用前——末块未闭合）。
+ * [HISTORICAL] [chat-flow-consistency D2] 双工作态并存语义随规则 2 退役自然消失：旧回合
+ * 的 assistant 在各自 message_end 即落终态，不再保持 streaming 到回合级收尾。
  * forceWorking 仍只作用于末位回合（虚拟会话历史回合无 streaming assistant 天然 false）。
  */
 export function computeIsStreaming(
   assistants: Message[],
   isLastTurn: boolean,
   forceWorking: boolean,
+  turnInFlight = false,
 ): boolean {
-  if (isLastTurn && forceWorking) return true
+  if (isLastTurn && (forceWorking || turnInFlight)) return true
   const last = assistants[assistants.length - 1]
   return last?.status === 'streaming'
 }

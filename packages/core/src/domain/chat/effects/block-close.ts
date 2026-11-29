@@ -1,0 +1,45 @@
+/**
+ * message.block_end 块闭合全量体消费（chat-log T-a2，registry.ts 拆出——max-lines 红线与
+ * 按职责聚合的平衡点：registry 只留接线，complete-streaming.ts / finalized-rebuild.ts
+ * 同款先例）。
+ *
+ * 块闭合全量体记录（api.md 协议帧表）：text → 权威正文覆写 + 消息级闭合标记
+ * （textFinalized，text delta 门控据此丢弃晚到帧）；thinking → 权威全文 + endTime 闭合
+ * 标记（thinking delta 门控据此丢弃晚到帧）。定位：key（live key）锚定优先，缺省回退
+ * 末条 assistant（[过渡期 chat-log T-a2] 记录帧恒带 key，此回退仅防御畸形帧）。
+ * 重复应用幂等（同值覆写）。
+ */
+import type { Message } from '@taiji/shared'
+import { findLastAssistantMessage } from '../chunk-processor'
+import type { MessageEffectHandler } from '../effect-types'
+import { commitMessages } from '../mutations'
+import { readNumber, readString } from '../readers'
+
+export const blockEndEffect: MessageEffectHandler = (ctx, sid, payload) => {
+  const key = readString(payload, 'key')
+  const blockType = readString(payload, 'type')
+  const text = readString(payload, 'text')
+  const contentIndex = readNumber(payload, 'contentIndex')
+  const prev = ctx.messages.value.get(sid)?.value ?? []
+  const idx = key !== undefined
+    ? prev.findIndex((m) => m.id === key && m.role === 'assistant')
+    : -1
+  const target = idx >= 0 ? prev[idx] : findLastAssistantMessage(prev)
+  if (!target || target.role !== 'assistant') return
+  let updated: Message
+  if (blockType === 'thinking') {
+    const thinking = [...(target.thinking ?? [])]
+    const blocks = target.contentBlocks ?? []
+    const anchor = blocks.find((b) => b.type === 'thinking' && b.contentIndex === contentIndex)
+    const bi = anchor ? thinking.findIndex((t) => t.id === anchor.refId) : thinking.length - 1
+    if (bi < 0 || bi >= thinking.length) return
+    thinking[bi] = { ...thinking[bi]!, ...(text !== undefined && { content: text }), endTime: Date.now() }
+    updated = { ...target, thinking }
+  } else {
+    // text 块（单消息单正文块，正文住 Message.content）：权威全文覆写 + 消息级闭合标记
+    updated = { ...target, ...(text !== undefined && { content: text }), textFinalized: true }
+  }
+  const next = idx >= 0 ? [...prev] : [...prev, updated]
+  if (idx >= 0) next[idx] = updated
+  commitMessages(ctx.messages, sid, next)
+}

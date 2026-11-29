@@ -4,7 +4,7 @@
  * FileChanges 通道 / 收尾出口设计 / 子域控制器委托）见 ./README.md。
  * 本文件仅保留与代码行为直接绑定的短契约注释。
  */
-import { computed, ref, shallowRef, type ComputedRef, type ShallowRef } from 'vue'
+import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
 import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
@@ -179,6 +179,23 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    */
   const pendingSend = ref<Set<string>>(new Set())
   /**
+   * [chat-log T-a2] 回合级在途分区（session id Set）：本回合首个 message_start 记录之后
+   * 尚无 turn_complete 记录 = 在途。设计依据：docs/chat-log/design.md「回合级在途派生点
+   * 改源」表——isGenerating 族今天以「∃ assistant.status==='streaming'」为源，消息级
+   * complete 后的工具执行窗口内会翻 false；改源后 isGenerating = 本 Set 成员判定，工具
+   * 执行窗口（所有 mid-turn 气泡已 complete）内保持 true。
+   *
+   * 写点：message_start 置位（effects/registry 经 ctx.setTurnInFlight）/ finalizeSession
+   * 复位（旧 message.complete 帧过渡期兼容收尾同点生效）/ message.epoch 翻转与快照整体
+   * 替换时按快照重算（无定时器）/ disposeSession 与 LRU 驱逐同点清理（生命周期随分区销毁）。
+   * Map（非 Set）+ 就地 set/delete（不做不可变整体替换）：读方 isGenerating(sid) 以
+   * `.get(sid)` 建立单 key 响应式依赖——A session 的置位/复位不触发 B session 的派生重算
+   * （旧 sessionStreamingFlags per-session computed 的失效收敛语义在此保持，见 D-3 R2）。
+   *
+   * // @data-owner #99 —— per-session 回合级在途标记（chat-log T-a2；登记表 #99）
+   */
+  const turnInFlight = ref<Map<string, boolean>>(new Map())
+  /**
    * [session-occupancy u5b / D1] occupancy 派生视图分区（session.occupancy state topic 驱动，
    * per-session 三维 {turn, compacting, bash}）。occupancy 权威在 runtime（D3 状态机），本
    * Map 是表现派生视图：isCompacting 由 compacting 维度派生（单一来源，[HISTORICAL] compactingSessions
@@ -323,38 +340,35 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     subagentStreamPull: options.subagentStreamPull,
   })
 
-  // ── 派生态（D-3 per-session 惰性派生，D-005 语义保留）──
+  // ── 派生态 ──
+
+  // [chat-log T-a2] 旧 per-session streaming flag 惰性派生缓存（D-3，SSOT = 消息数组扫
+  // status==='streaming'）随回合级在途改源整体退役：消息级 status 不再保持 streaming 到
+  // 回合末尾（message_end 应用即 complete，规则 2 退役），消息数组不再是回合级在途的事实源。
 
   /**
-   * per-session streaming flag 惰性派生缓存（D-3，07 文档 §3.3.1(4)）。
-   *
-   * 取代旧 `streamingSessionIds` 全 Map 重扫 computed（R2：状态未变也 O(Σ消息) 重算的
-   * 长对话卡顿放大器）。SSOT 仍是消息数组——每个 flag 是定义在其 sid 分区 ref 上的
-   * computed（零 drift），惰性创建（没人问过的 session 不建不算），A session 的 token
-   * 提交只失效 A 的 flag，B 的 flag 不重算。
-   *
-   * [生命周期] 本 Map 与 messages Map 同生共死：`disposeSession` 与 LRU 驱逐
-   * （lru.deleteMessageKey）都删对应条目——这是 D-3 引入的唯一新增生命周期状态，
-   * 漏删即慢泄漏（07 文档 §3.3.2 cleanup 契约）。
+   * [chat-log T-a2] turnInFlight Set 写入（不可变替换，与 pendingSend 同范式）。写点：
+   * - 置位：message.message_start 记录（回合首气泡占位，effects/registry 经 ctx）。
+   * - 复位：finalizeSession（turn_complete / 旧 message.complete 过渡期兼容收尾统一出口）
+   *   / message.epoch 翻转 / 快照整体替换（按快照重算）/ disposeSession + LRU 驱逐清理。
    */
-  const sessionStreamingFlags = new Map<string, ComputedRef<boolean>>()
+  function setTurnInFlight(sessionId: string, inFlight: boolean): void {
+    // 就地 set/delete（响应式 Map 单 key 依赖，见分区声明）；同值 no-op 防无谓触发
+    if ((turnInFlight.value.get(sessionId) ?? false) === inFlight) return
+    if (inFlight) turnInFlight.value.set(sessionId, true)
+    else turnInFlight.value.delete(sessionId)
+  }
 
   /**
-   * 指定 session 是否有 streaming assistant 实体（惰性派生，无 setter）。
-   * 不变式：`isGenerating(sid) ≡ ∃ m ∈ messages[sid], m.role === 'assistant' && m.status === 'streaming'`。
-   * 仅反映 assistant streaming——bash 消息（role:'system'）不计入（B1，见 ./README.md）。
-   * 判定与旧 streamingSessionIds 逐字等价（仅扫 assistant + status==='streaming'）。
+   * 指定 session 是否有回合在途（[chat-log T-a2] 改源：回合级在途派生点 SSOT）。
+   * 不变式：`isGenerating(sid) ≡ turnInFlight.has(sid)` —— 首个 message_start 记录置位、
+   * turn_complete 记录（或旧 message.complete 帧过渡期兼容收尾）复位；工具执行窗口
+   * （所有 mid-turn 气泡已 complete、turn_complete 未到）内保持 true。occupancy.turn
+   * （dispatching/generating/settling）是交叉校验源，不是主源。
+   * bash 消息（role:'system'）不计入（B1 语义随改源自然保留——bashStart 不置位本 Set）。
    */
   function isGenerating(sessionId: string): boolean {
-    let flag = sessionStreamingFlags.get(sessionId)
-    if (!flag) {
-      flag = computed(() => {
-        const arr = messages.value.get(sessionId)?.value ?? []
-        return arr.some((m) => m.role === 'assistant' && m.status === 'streaming')
-      })
-      sessionStreamingFlags.set(sessionId, flag)
-    }
-    return flag.value
+    return turnInFlight.value.get(sessionId) === true
   }
 
   /** 活跃（派生）：`isActive(sid) ≡ isGenerating(sid) ∨ pendingSend.has(sid)`。现仅作乐观窗并集成分（停止按钮判定已迁 composer-shell effectivePhase——occupancy 投影 ∨ isActive 并集）；另驱动 steer guard / B 策略路由。 */
@@ -393,7 +407,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (changed) changeSetStatuses.value = next
   }
   /** LRU 驱逐依赖（setup 时构造一次复用，闭包经 getter 延迟读取无快照陈旧，详见 ./README.md）。
-   *  D-3：deleteStreamingFlag 注入——deleteMessageKey 删 key 时同步清 streaming flag 派生缓存。
+   *  D-3：deleteStreamingFlag 注入——deleteMessageKey 删 key 时同步清 streaming 派生状态
+   *  （[chat-log T-a2] 改源后该回调清 turnInFlight 分区——回合在途标记随分区销毁，残留
+   *  即该 session 永久 LRU 豁免 + 永久 generating 呈现）。
    *  W19 review Fix-2：deleteChangeSetStatusesFor 注入——删 messages 分区时同步清该 sid 的
    *  changeSetStatuses 前缀条目（此前仅 disposeSession 清理，LRU 驱逐不清 → map 泄漏）。
    *  W21：同回调内联清 entryStates 分区（reducer 累积态随 messages 分区同生共死——驱逐重进后
@@ -408,7 +424,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     messages,
     hydrated,
     isLruExempt,
-    (sid) => sessionStreamingFlags.delete(sid),
+    (sid) => setTurnInFlight(sid, false),
     (sid) => {
       deleteChangeSetStatusesFor(sid)
       entryStates.delete(sid)
@@ -545,11 +561,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       )
       return
     }
-    // 规则② 纪元翻转：本地保留记录与待缺缓冲全部作废（旧 epoch 帧不跨纪元重放）
+    // 规则② 纪元翻转：本地保留记录与待缺缓冲全部作废（旧 epoch 帧不跨纪元重放）；
+    // 回合在途标记一并复位（翻转后的重算源 = 随后的新纪元快照 inflight，整体替换时重算）
     const epochChanged = replyEpoch !== 0 && replyEpoch !== st.epoch
     if (epochChanged) {
       st.records.clear()
       st.pendingRecords.clear()
+      setTurnInFlight(sessionId, false)
     }
     // 规则④ 锚点拼接：锚命中 → 锚前缀保留（同引用，已加载页不动）、锚后整体替换；未命中 → 整体替换
     const anchor = snapshotAnchor(snapshot, window)
@@ -573,6 +591,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       }
     }
     st.inflight = snapshot.inflight
+    // [chat-log T-a2] 回合在途按快照重算（无定时器；整体替换时重算，设计契约要点 2）：
+    // 快照 inflight 非空（在飞块 / 运行中工具尾窗）或本地保留记录（seq > W）中存在
+    // 「其后尚无 turn_complete 的 message_start」→ true；否则 false（离线快照 / 已收尾窗口）。
+    setTurnInFlight(sessionId, snapshotSaysTurnInFlight(snapshot, st))
     // 规则⑤ 重放本地 seq > W 的保留记录（按 seq 升序；appliedSeq 随重放推进）
     if (replyEpoch !== 0) {
       for (const seq of [...st.records.keys()]) {
@@ -591,6 +613,25 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /** applySnapshot 公共入口（重同步快照直送；窗口状态随响应编排时经 reconcileHistory / hydrate）。 */
   function applySnapshot(sessionId: string, snapshot: HistorySnapshot): void {
     applySnapshotTo(sessionId, snapshot)
+  }
+
+  /**
+   * [chat-log T-a2] 快照侧回合在途重算（纯读取）：inflight 非空（blocks/tools 任一非空）
+   * 或本地保留记录（seq > W）中存在其后尚无 turn_complete 的 message_start → true。
+   * epoch 0 快照（文件直读）无 inflight、保留记录不参与（水位语义未建立）→ false。
+   */
+  function snapshotSaysTurnInFlight(snapshot: HistorySnapshot, st: SessionFoldState): boolean {
+    const inflight = snapshot.inflight
+    if (inflight && ((inflight.blocks?.length ?? 0) > 0 || (inflight.tools?.length ?? 0) > 0)) return true
+    if (st.epoch === 0) return false
+    let open = false
+    for (const seq of [...st.records.keys()].sort((a, b) => a - b)) {
+      if (seq <= st.watermark) continue
+      const type = st.records.get(seq)?.type
+      if (type === 'message.message_start') open = true
+      else if (type === 'message.turn_complete') open = false
+    }
+    return open
   }
 
   /**
@@ -627,6 +668,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       st.epoch = frameEpoch ?? st.epoch + 1
       st.records.clear()
       st.pendingRecords.clear()
+      // [chat-log T-a2] 回合在途复位（重算源 = 随后的新纪元快照 inflight，整体替换时重算）
+      setTurnInFlight(sessionId, false)
       return
     }
     // 旧 epoch 帧一律忽略（纪元已翻转）
@@ -690,6 +733,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         getInflight,
         decrementInflight,
         clearInflight,
+        // [chat-log T-a2] 回合级在途置位（message_start）——复位统一走 finalizeSession
+        setTurnInFlight,
       },
       sessionId,
       msg,
@@ -964,6 +1009,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 清 pendingSend（bash 消息不经此收尾：finalizeMessages 跳过 bash，
     // 其生命周期由 bashResultEffect/markBashError 独立管理，不应被 assistant 收尾误清）。
     clearPendingSend(sessionId)
+    // [chat-log T-a2] 回合在途复位（单一出口）：turn_complete 记录与本设计前的旧
+    // message.complete 帧过渡期兼容收尾（[过渡期 chat-log T-a2]，T-b 落地 turn_complete
+    // 后语义不变——turn_complete handler 也走本出口）都在此复位；willRetry=true 的
+    // attempt 级终态不经本函数（registry 提前分支），回合在途保持 true。
+    setTurnInFlight(sessionId, false)
     // 收尾日志（D5）：异常 reason 维持 dev 门（dev 留痕）；normal/aborted 正常路径不打
     //（去长对话噪音）。（原 reason === 'timeout' 常驻 warn 分支随 pendingSend 30s 空窗
     // timer 退役——ADR-0122 时间平抑红线，收尾全事件驱动。）
@@ -1243,7 +1293,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 避免 TS 将不同 Map 元素推断为具体联合类型导致 new Map(ref.value) 不兼容。
     // inflightCounts（[steer-bubble D4]）：disposeSession 同步清 inflight——确认基线随分区
     // 销毁作废（与 LRU 驱逐的刻意豁免不同，见 lruEvictDeps 处声明注释）。
-    const mapRefs: { value: Map<string, unknown> }[] = [messages, retryStates, inflightCounts, compactingReasons, occupancies, historyWindows, submitSeqs, baselinePrependTicks]
+    const mapRefs: { value: Map<string, unknown> }[] = [messages, retryStates, inflightCounts, compactingReasons, occupancies, historyWindows, submitSeqs, baselinePrependTicks, turnInFlight]
     const setRefs: { value: Set<string> }[] = [hydrated, pendingSend, failedHistory, respawnPending]
     for (const ref of mapRefs) {
       if (ref.value.has(sessionId)) {
@@ -1273,9 +1323,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [fix-chat-flow-stuck C-3] 回合终态竞态标记同点清理（effects/registry 模块级 Set，
     // 与 executingBash 同编排清理范式）
     clearNaturalTurnEndSeen(sessionId)
-    // D-3 生命周期：streaming flag 惰性派生缓存随 messages 分区同点清理（漏删即慢泄漏，
-    // 07 文档 §3.3.2 cleanup 契约）。
-    sessionStreamingFlags.delete(sessionId)
+    // [chat-log T-a2] turnInFlight 随 setRefs 分区销毁（回合在途标记随会话删除同点清理，
+    // 旧 sessionStreamingFlags D-3 同语义；回合重建由快照/记录重放恢复）
     // [B2 subagent-stream-chunk §4.3] subagent chunk 分区状态机随 session 销毁清除——本方法
     // 是双壳删除编排链成员（useSidebar.deleteSession / app-runtime.deleteSession →
     // triggerSessionCleanups → hooks.disposeChat → useChat.disposeSession → 此处），session
@@ -1377,8 +1426,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
      * 将 testInternals 归入 ops 面拦截组件访问。
      */
     testInternals: {
-      /** D-3 streaming flag 惰性派生缓存（断言 disposeSession/LRU 驱逐清理语义用，生产代码勿读）。 */
-      _sessionStreamingFlagsForTest: sessionStreamingFlags,
+      /** [chat-log T-a2] turnInFlight 分区（回合级在途标记；断言置位/复位/清理语义用，生产代码勿读）。 */
+      _turnInFlightForTest: turnInFlight,
       /** [W21] per-session reducer 累积态（buffer 活容器，断言 applyEntryFrame 喂入/清理语义用，生产代码勿读；读值形态经 `.state` 访问）。 */
       _entryStatesForTest: entryStates,
       /** [chat-log T-a1] per-session 折叠状态（快照/门控簿记断言用，生产代码勿读）。 */

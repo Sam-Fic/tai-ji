@@ -3527,6 +3527,30 @@
           "agent": "review-arch-boundary"
         }
       ]
+    },
+    {
+      "id": "C-state-22",
+      "summary": "delta 门控 = 块闭合，不以 assistant status 为判据（chat-log 方案 A 契约要点 5 / 改源表第 8 行）：text / thinking 块门控 = 该块闭合（block_end 记录已应用，或所属消息 message_end 已应用 = textFinalized；thinking 块自身闭合 = endTime）；tool_call_update 门控 = toolCallId 锚定 + 该工具 tool_call_end（或 message_end{toolResult}）已应用（toolCall 状态非 running）；tool_call_start 不受「块闭合即拒」约束（工具执行晚于 assistant message_end，C#9）——旧 sealed guard isLastAssistantStreaming（∃ status==='streaming' 扫描）整体退役；回合级在途（isGenerating 族）改源 turnInFlight 记录派生（message_start 置位 / turn_complete 复位 / 快照 inflight 重算，无定时器），消息级 status 按记录派生（message_end 应用即终态，规则 2 退役）",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/core/src/coordination/**",
+        "packages/ui/src/features/chat/**",
+        "packages/renderer/src/components/panel/**",
+        "packages/renderer/src/composables/**"
+      ],
+      "authority": [
+        "chat-log/design.md",
+        "chat-log/api.md"
+      ],
+      "dimensions": [
+        "state-isolation"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
     }
   ]
 }

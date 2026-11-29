@@ -343,6 +343,7 @@ const renderItems = computed(() =>
     currentMessages.value,
     forceWorking.value, // useSubagentThinking 返回（声明在下方）——computed getter 惰性求值，安全前向引用
     turnCacheState.current.value.value, // 双层 .value：分区 shallowRef → TurnRenderCache
+    chat.isGenerating(props.sessionId), // [chat-log T-a2] 回合级在途穿透（工具窗口保工作态）
   ),
 )
 

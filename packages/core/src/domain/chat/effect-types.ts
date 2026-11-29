@@ -96,6 +96,13 @@ export interface MessageEffectContext {
   decrementInflight: (sessionId: string, n?: number) => void
   /** inflight 清零（abort（message.complete{aborted}）挂点，D4：确认基线随队列作废）。幂等。 */
   clearInflight: (sessionId: string) => void
+  /**
+   * [chat-log T-a2] 回合级在途置位（design.md「回合级在途派生点改源」表）：
+   * message.message_start（assistant 占位）→ true；复位统一走 finalizeSession（
+   * turn_complete / 旧 message.complete 过渡期兼容收尾出口），不经本回调（防双写漂移）。
+   * 实现在 store.setTurnInFlight。
+   */
+  setTurnInFlight: (sessionId: string, inFlight: boolean) => void
 }
 
 /**

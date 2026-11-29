@@ -79,6 +79,7 @@ import { findLastAssistantIndex, findToolCallOwner } from '../chunk-processor'
 import { commitMessages } from '../mutations'
 import { truncateToolCall } from '../truncate-tool-output'
 import { bashStartEffect, bashResultEffect, bashAbortedEffect } from '../bash-effects'
+import { blockEndEffect } from './block-close'
 import { randomUuid } from '../../../utils/random-uuid'
 import { applyEntryFrameWithOverlay } from './entry-overlay'
 import { isDevMode } from '../../../platform/dev-mode'
@@ -95,9 +96,10 @@ import {
 // 注释在 complete-streaming.ts 文件头）
 import {
   appendFallbackErrorBubble,
-  finalizeCompleteStreamingBubbles,
-  markNaturalTurnEnd,
+  deriveTerminalFrameParams,
+  finalizeTurnEffect,
   resetNaturalTurnEnd,
+  turnCompleteEffect,
 } from './complete-streaming'
 // 既有 import 路径保持（store.ts / store.test.ts 经 './effects/registry' 引用）
 export {
@@ -172,53 +174,38 @@ function logDeliveryCountingFallback(sid: string): void {
  * 新增 message.* type 只在此表加一行，无需在两个 switch 同步改（消除 double-dispatch）。
  * 表内顺序仅作可读性，与执行顺序无关（每次 dispatch 单 case）。
  */
-/**
- * 最后一条 assistant 是否仍 streaming（sealed guard helper，D-010）。
- * finalizeSession 后实体已终态 → 此函数返回 false → delta handler 早 return。
- */
-function isLastAssistantStreaming(
-  messages: Pick<MessageEffectContext, 'messages'>['messages'],
-  sid: string,
-): boolean {
-  const list = messages.value.get(sid)?.value
-  if (!list || list.length === 0) return false
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === 'assistant') return list[i].status === 'streaming'
-  }
-  return false
-}
 
 /**
- * [u6.2 D13 联动] sealed-guard + 定位 + commit 骨架（原 6 处 streaming 类 effect 内联
- * 重复：text_delta / thinking_start / thinking_end / thinking_delta / tool_call_start /
- * tool_call_update，行为逐字等价收敛）：
+ * [chat-log T-a2] 块级门控 + 定位 + commit 骨架（原 sealed-guard 骨架整体换源，docs/chat-log/
+ * design.md 契约要点 5 / 「回合级在途派生点改源」表第 8 行——门控判据不再是任何
+ * status==='streaming' 读点，旧 isLastAssistantStreaming helper 已删除）：
  *
- * 1. sealed 检查（D-010）：最后一条 assistant 非 streaming（finalizeSession 已收尾）→
- *    早 return，晚到的 delta/更新幂等丢弃。
- * 2. 定位：locate 在 prev 上找目标 assistant 下标（多数用 findLastAssistantIndex；
- *    tool_call_update 用 findToolCallOwner 按 toolCallId ID 锚定——见其调用点注释），
- *    无命中（idx < 0）→ return。
+ * 1. 门控（block-closed gate，逐 handler 以 gate 谓词表达）：gate(target) 返回 false →
+ *    早 return，晚到的 delta/更新幂等丢弃（ABC→ABCABC 结构性无效）。
+ *    - text / thinking 块：闭合 = 所属消息 message_end 已应用（textFinalized）或该块
+ *      block_end 已应用；thinking 块自身闭合（endTime，thinking_end / block_end{thinking}
+ *      写入）在 update 内 no-op 兜底。
+ *    - tool_call_update：闭合 = 该工具 tool_call_end（或 message_end{toolResult}）已应用
+ *      （toolCall 状态非 running，C#9 工具尾窗门控）。
+ *    - tool_call_start：不受「块闭合即拒」约束（工具执行晚于 assistant message_end，C#9）
+ *      ——不调本骨架的 gate（既有终态幂等/锚点防复活约束保留在 handler 内）。
+ * 2. 定位：locate 在 prev 上找目标 assistant 下标，无命中（idx < 0）→ return。
  * 3. 更新 + commit：update 返回新 message（copy-on-write）落盘；返回 undefined 表示
- *    本次不落盘（thinking_end 的空 thinking 分支——原实现该处直接 return 不 commit）。
- *
- * 副作用顺序说明：6 处调用点中 5 处（text_delta / thinking_start / thinking_delta /
- * tool_call_start / tool_call_update）的 payload 读取与派生构造（含 randomUuid 兜底 id、
- * Date.now 生成）整体前移到 guard 之前，与原内联顺序（guard → 定位 → 读 payload → 更新）
- * 相比是顺序前移而非一致——纯读取、无观察点调用，故与基线行为等价；留在 update 闭包内
- * 的读取仅 tool_call_update 的 readDetail（thinking_end 无 payload 读取）。约束：前移段
- * 不得加入有观察点的调用（console/log/事件 emit），否则破坏与基线的顺序等价。
+ *    本次不落盘（thinking_end 空 thinking / thinking_delta 块已闭合等分支不 commit）。
  */
-function updateStreamingAssistant(
+function updateAssistantBlock(
   ctx: Pick<MessageEffectContext, 'messages'>,
   sid: string,
   locate: (prev: Message[]) => number,
+  gate: (target: Message) => boolean,
   update: (msg: Message) => Message | undefined,
 ): void {
-  if (!isLastAssistantStreaming(ctx.messages, sid)) return
   const prev = ctx.messages.value.get(sid)?.value ?? []
   const idx = locate(prev)
   if (idx < 0) return
-  const updated = update(prev[idx])
+  const target = prev[idx]!
+  if (!gate(target)) return
+  const updated = update(target)
   if (updated === undefined) return
   const next = [...prev]
   next[idx] = updated
@@ -244,67 +231,7 @@ function insertContentBlockByIndex(blocks: ContentBlock[], block: ContentBlock):
   return next
 }
 
-/**
- * [b05 候选1 收敛] 终态错误帧「帧语义 → (FinalizeReason, errorText)」唯一映射（纯函数）。
- *
- * 原先 handler 内与 dispatchMessageEvent 安全网各自持有一套映射（complete 的
- * stopReason→reason、error/stream_error 的错误字段来源），收敛为本函数；两处消费侧差异
- * 保留为显式语义，不在映射内吞掉：
- * - handler 对 error/stream_error 的 errorText 补字面量兜底（错误不得静默）；安全网透传
- *   undefined（兜底文案由 finalizeSession 出口的 REASON_FALLBACK_ERROR_TEXT 统一承担）。
- * - 安全网对 complete 把 'normal' 保守映射为 'error'（handler 中途抛错的正常完成帧
- *   不按干净完成收尾）。
- */
-function deriveTerminalFrameParams(
-  type: string,
-  payload: Record<string, unknown>,
-): { reason: FinalizeReason; errorText: string | undefined } {
-  if (type === 'message.complete') {
-    const stopReason = readString(payload, 'stopReason')
-    return {
-      reason: stopReason === 'aborted' ? 'aborted' : stopReason === 'error' ? 'error' : 'normal',
-      errorText: readString(payload, 'errorMessage'),
-    }
-  }
-  if (type === 'message.stream_error') {
-    return { reason: 'stream_error', errorText: readString(payload, 'content') }
-  }
-  return { reason: 'error', errorText: readString(payload, 'message') }
-}
 
-/**
- * [chat-flow-consistency 缺陷 1 方案 B] attempt 级收尾（消息级局部定格）。
- *
- * willRetry=true 的 message.complete 是「attempt 级终态」而非「回合级终态」——当前
- * streaming assistant 消息级定格为中性中断态（非红条、非错误呈现），但**不经
- * finalizeSession**（不清 pendingSend、不清 retryStates、不动 timer——回合仍在重试，
- * 回合保持「进行中」呈现，RetryIndicator 横幅是中间失败唯一提示点）。
- *
- * 定格语义（复用 finalizeMessages 非 error 收尾口径）：content 保留、endedAt 补写、
- * running toolCall → 'end_not_received'（attempt 已死不会再有内容；不保留 streaming 态
- * ——「最后一条 streaming assistant」定位会被旧气泡抢占）。status 落 'complete'（中性，
- * 错误文案只住 retryStates 横幅，不双显）。
- */
-function finalizeAttemptAssistant(messages: MessageEffectContext['messages'], sid: string): boolean {
-  const prev = messages.value.get(sid)?.value ?? []
-  const lastIdx = findLastAssistantIndex(prev)
-  if (lastIdx < 0 || prev[lastIdx].status !== 'streaming') return false
-  const now = Date.now()
-  const next = prev.map((m) => {
-    if (m.role !== 'assistant' || m.status !== 'streaming') return m
-    return {
-      ...m,
-      status: 'complete' as const,
-      toolCalls: m.toolCalls?.map((tc) =>
-        tc.status !== 'running' ? tc : { ...tc, status: 'end_not_received' as const, endTime: now },
-      ),
-      // 产出结束时刻补写（与 finalizeStreamingMessage 的非 error 分支对齐；已写过则幂等不动）
-      ...(m.endedAt === undefined ? { endedAt: now } : {}),
-    }
-  })
-  commitMessages(messages, sid, next)
-  return true
-}
 
 /**
  * [b05 候选1 收敛] error / stream_error 终态 handler 骨架（原两 handler 逐行近似复制，
@@ -427,6 +354,7 @@ function modelSwitchInsertIndex(messages: Message[]): number {
   return messages.length
 }
 
+
 const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> = {
   // ── 主流式生命周期（chunk 创建/收尾 + isGenerating 派生）──
   'message.message_start': (ctx, sid, payload) => {
@@ -466,6 +394,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     }
     // 空窗结束：clearPendingSend（接管 dispatching 语义）
     clearPendingSend(sid)
+    // [chat-log T-a2] 回合级在途置位（design.md「回合级在途派生点改源」表第 1 行）：首个
+    // message_start（assistant 占位）= 本回合开始产出；复位统一走 finalizeSession
+    // （turn_complete 记录 / 旧 message.complete 过渡期兼容收尾的单一出口）
+    ctx.setTurnInFlight(sid, true)
     // 重试指示提前终结：pi 的 auto_retry_end(success) 在 assistant message_end 才发
     // （agent-session.js message_end 分支），若只等它，重试横幅会挂满整个新流的输出期。
     // 「重试后的新 assistant 流已开始产出」是重试请求成功的确定性事实，此处即清
@@ -479,44 +411,18 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     }
   },
 
-  'message.complete': (ctx, sid, payload) => {
-    const { messages, finalizeSession } = ctx
-    const prev = messages.value.get(sid)?.value ?? []
-    // [b05 候选1 收敛] stopReason→reason 与 errorMessage 提取走 deriveTerminalFrameParams
-    // 单映射（与 dispatch 安全网共用；原先 handler 内独立推导一套）。
-    const { reason, errorText: errorMessage } = deriveTerminalFrameParams('message.complete', payload)
-    const isErrorStop = reason === 'error'
-    // [chat-flow-consistency 缺陷 1 方案 B] willRetry=true = pi 自动重试的中间失败、回合并
-    // 未结束（attempt 级终态）：走「attempt 收尾」路径——消息级定格、**不调** finalizeSession、
-    // 不追加 error 气泡、不把 streaming 气泡 error 化（错误文案只住 RetryIndicator 横幅，
-    // 单点分工不双显）。截断提示（缺陷 7）同样不触发——中间失败无终态呈现。
-    if (isErrorStop && readBool(payload, 'willRetry')) {
-      finalizeAttemptAssistant(messages, sid)
-      return
-    }
-    // [fix-chat-flow-stuck C-3] 非 abort 回合终态置位「已见自然终态」标记（normal/error 均
-    // 是回合终态——error 后迟到的 aborted 同样不该追加「回复尚未开始」提示；attempt 级
-    // willRetry 早退在上面，不置位）。
-    if (reason !== 'aborted') markNaturalTurnEnd(sid)
-    // streaming 气泡终态 patch + 秒败兜底 + 提示行（见 finalizeCompleteStreamingBubbles）
-    finalizeCompleteStreamingBubbles(ctx, sid, payload, prev, {
-      reason,
-      isErrorStop,
-      errorMessage,
-      finalContent: readString(payload, 'content'),
-    })
-    // 统一收尾（finalizeSession 幂等：entity 已改则 no-op，只清 pendingSend + timer）
-    // 此处 message status 已改终态 → finalizeSession 内走「只补 toolCall 收尾」分支。
-    // [steer-bubble u2 / D4 → u3b/D10 修订] abort 只清 inflight（在 finalizeSession 之外显式
-    // 做——finalizeSession 是通用收尾，normal/error 不清）。D10：abort 不取消未送达消息——
-    // 内核 queued/in-flight 条目按原 lane 规则继续投递（对账器/回执驱动），本清零只是确认
-    // 基线复位：已显示未确认条目的 message_end 仍会到达，送达回执（① 标记匹配）按派生视图
-    // 命中消费，② 纯计数兜底见 0 钳制 no-op，不会吞掉后续投递的确认。
-    if (reason === 'aborted') {
-      ctx.clearInflight(sid)
-    }
-    finalizeSession(sid, reason)
-  },
+  'message.complete': finalizeTurnEffect,
+
+  // [chat-log T-a2] 回合级终态记录（design.md 改源表第 9 行 / api.md 协议帧表）：实现体
+  // 归位 effects/complete-streaming.ts（回合终态段同职责聚合——reason 映射 / willRetry
+  // 分流 / isInterrupted 派生 / finalizeTurnEffect 复用）。
+  'message.turn_complete': turnCompleteEffect,
+
+  // [chat-log T-a2] 块闭合全量体记录（api.md 协议帧表）：实现体归位 effects/block-close.ts
+  //（registry 只留接线，complete-streaming / finalized-rebuild 同款拆出先例——max-lines 红线）。
+  'message.block_end': blockEndEffect,
+
+
 
   // [b05 候选1 收敛] error / stream_error 原 19 行/个的近似复制 handler 收敛为
   // terminalErrorEffect 参数化骨架；错误字段来源与字面量兜底差异由参数表达。
@@ -545,10 +451,11 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
 
   // ── 文本流（纯 chunk 更新，不翻 lifecycle flag）──
   'message.text_delta': (ctx, sid, payload) => {
-    // [D-010 sealed] finalizeSession 后晚到 delta 幂等丢弃（guard 在骨架 helper 内）
+    // [chat-log T-a2] 块级门控：text 块闭合（所属消息 message_end 已应用 = textFinalized，
+    // 或该块 block_end 已应用）→ 晚到 delta 幂等丢弃（gate 在骨架 helper 内）
     const delta = readString(payload, 'delta') ?? ''
     const contentIndex = readNumber(payload, 'contentIndex')
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       // 首个 text_delta push text 块到 contentBlocks（幂等：已含 text 块则不重复 push）。
       // 插入位置按 contentIndex 有序插入（§11 检查点 3），无 index 时退化为 append。
       const prevBlocks = m.contentBlocks ?? []
@@ -561,10 +468,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
 
   // ── thinking 流（折进 trace，W05 endTime）──
   'message.thinking_start': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 块级门控：所属消息已定稿（message_end 应用）→ 晚到 start 丢弃
     const blockId = readString(payload, 'thinkingId') ?? `th-${randomUuid()}`
     const contentIndex = readNumber(payload, 'contentIndex')
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       // [chat-flow-consistency D3 规则 6] 同 thinkingId 幂等：重复 start 不重复建块
       // （生产实例 P3a 重复思考的伴随防御——重复投递的 start 造出第二段逐字相同思考；
       // GLM 空思考条目轮的定稿前可见窗口由定稿重建收敛，本条只缩小窗口，正确性不依赖它）。
@@ -580,10 +487,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   },
 
   'message.thinking_end': (ctx, sid) => {
-    // [D-010 sealed]
-    // W05-A：给最后 ThinkingBlock 设 endTime（字段已存在 message.ts:30）。
+    // [chat-log T-a2] 块级门控：所属消息已定稿 → 晚到 end 丢弃（闭合标记由 block_end /
+    // message_end 权威体承载）； endTime 写入即本块闭合标记（thinking_delta 据此门控）。
     // payload 仅 {sessionId}（event-adapter thinking_end 不带额外字段）。
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = m.thinking
       if (!thinking || thinking.length === 0) return undefined // 空 thinking：不落盘（原 return 语义）
       const nextThinking = [...thinking]
@@ -593,20 +500,23 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   },
 
   'message.thinking_delta': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 块级门控：所属消息已定稿 → 丢弃（gate）；目标块自身已闭合
+    //（endTime，thinking_end / block_end{thinking} 写入）或不存在 → no-op 不 commit
     const delta = readString(payload, 'delta') ?? ''
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = [...(m.thinking ?? [])]
       const last = thinking[thinking.length - 1]
-      if (last) thinking[thinking.length - 1] = { ...last, content: last.content + delta }
-      // last 不存在时仍写回 thinking（可能 undefined → []）——原实现同语义（无条件 commit）
+      if (!last || typeof last.endTime === 'number') return undefined
+      thinking[thinking.length - 1] = { ...last, content: last.content + delta }
       return { ...m, thinking }
     })
   },
 
   // ── tool_call 流（ID 锚定，W05 detail；[W21] 输入换 entry 形态）──
   'message.tool_call_start': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 不受块闭合门控（C#9：工具执行晚于 assistant message_end——规则 2
+    // 退役后属主气泡在 start 到达时通常已 complete）；防复活约束保留：已终态条目不倒退
+    //（update 内幂等）+ 锚点终态防复活（locateToolCallHost ②）。
     // [W21] 输入从直译平铺 payload 改为 toolCall entry 形态（event-adapter 翻译时重构，
     // interpreter 补 contentIndex/messageId 锚点）。
     // [坏 entry 静默丢弃 → 见文件头「行为等价性」设计裁决；构造点 = event-adapter tool-call-start]
@@ -629,7 +539,7 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // 权威 input/toolName——hook 改写后值）；已终态（end 已回填）不倒退（attachRunningToolCall
     // 同款判定先例：有 output 或 status error 即终态保持）。
     const anchorMessageId = typeof entry.messageId === 'string' ? entry.messageId : undefined
-    updateStreamingAssistant(ctx, sid, (prev) => locateToolCallHost(prev, callId, anchorMessageId), (m) => {
+    updateAssistantBlock(ctx, sid, (prev) => locateToolCallHost(prev, callId, anchorMessageId), () => true, (m) => {
       const existingCalls = m.toolCalls ?? []
       const existing = existingCalls.find((c) => c.id === callId)
       if (existing && (existing.output !== undefined || existing.status === 'error')) return undefined
@@ -757,25 +667,33 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   },
 
   'message.tool_call_update': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 工具尾窗门控（C#9）：该工具 tool_call_end（或所属
+    // message_end{toolResult} reducer 回填）已应用（toolCall 状态非 running）→ 晚到
+    // update 幂等丢弃；工具执行晚于 assistant message_end，不受「块闭合即拒」约束。
     // W05-A：Extension 工具调用进度更新。event-adapter tool_execution_update
     // 生产端只发 detail（string | object），消费对齐生产端（不臆造 progress）。
     const callId = readString(payload, 'toolCallId')
     if (!callId) return
     // ID 锚定（见 tool_call_end 注释），避免乱序命中错误 message。
-    updateStreamingAssistant(ctx, sid, (prev) => findToolCallOwner(prev, callId), (m) => {
-      const detail = readDetail(payload, 'detail')
-      // [bash-running-stream-output U2] running 态流式输出复用 ToolCall.output/outputRaw：
-      // 条件写入（字段缺省不触碰既有值）；readString 对非字符串返回 undefined 天然降级。
-      const output = readString(payload, 'output')
-      const outputRaw = readString(payload, 'outputRaw')
-      const toolCalls = (m.toolCalls ?? []).map((c) =>
-        c.id === callId
-          ? { ...c, detail, ...(output !== undefined && { output }), ...(outputRaw !== undefined && { outputRaw }) }
-          : c,
-      )
-      return { ...m, toolCalls }
-    })
+    updateAssistantBlock(
+      ctx,
+      sid,
+      (prev) => findToolCallOwner(prev, callId),
+      (target) => target.toolCalls?.find((c) => c.id === callId)?.status === 'running',
+      (m) => {
+        const detail = readDetail(payload, 'detail')
+        // [bash-running-stream-output U2] running 态流式输出复用 ToolCall.output/outputRaw：
+        // 条件写入（字段缺省不触碰既有值）；readString 对非字符串返回 undefined 天然降级。
+        const output = readString(payload, 'output')
+        const outputRaw = readString(payload, 'outputRaw')
+        const toolCalls = (m.toolCalls ?? []).map((c) =>
+          c.id === callId
+            ? { ...c, detail, ...(output !== undefined && { output }), ...(outputRaw !== undefined && { outputRaw }) }
+            : c,
+        )
+        return { ...m, toolCalls }
+      },
+    )
   },
 
   // ── Bash 执行（W1 fix-chat-flow-order：bashStart 写 ephemeral executingBash 不建消息项；
