@@ -14,24 +14,35 @@
     class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-[4px] pr-[4px]"
     data-testid="app-shell"
   >
-    <!-- 全屏态顶部触发条（ADR-0200 分歧登记 1.3）：mac 原生「菜单栏下拉重现红黄绿」的 frameless
-         等价物——macOS 不向 frameless 窗口发菜单栏 reveal 事件，Electron 42 亦无对应 API，故以鼠标到顶
-         （mouseenter/mouseleave，事件驱动零轮询）为显示意图。44px = 常态拖拽条带高，几何同源。
+    <!-- 全屏态顶部触发条（分歧登记 1.3，custom 分支）：win/linux 无系统菜单栏概念，全屏态
+         灯组重现走自绘——鼠标到顶（mouseenter/mouseleave，事件驱动零轮询）为显示意图。
+         mac 不渲染此条（fullscreenReveal='native'）：titleBarStyle:'hidden' 窗口全屏时系统
+         菜单栏 + titlebar 条下拉自带灯组（OS 级行为，层级高于窗口内容，自绘必然被覆盖），
+         系统按钮可见性由 main 在 enter/leave-full-screen 切换。44px = 常态拖拽条带高，几何同源。
          z-[5]：高于普通流卡头内容，低于灯组/导航钮（z-10）——鼠标从触发条移到灯组上时仍在
-         触发条几何范围内，mouseleave 不触发；no-drag——drag 区会与 macOS 菜单栏 reveal 的
-         系统拖拽语义冲突。仅全屏态渲染（v-if），常态不存在。 -->
+         触发条几何范围内，mouseleave 不触发；no-drag——drag 区会与系统拖拽语义冲突。
+         仅「全屏 && custom 平台」渲染（v-if），常态与 mac 全屏均不存在。 -->
     <div
-      v-if="isFullscreen"
+      v-if="isFullscreen && chromeCaps.fullscreenReveal === 'custom'"
       data-testid="fullscreen-top-trigger"
       class="absolute inset-x-0 top-0 z-[5] h-[44px] [-webkit-app-region:no-drag]"
       @mouseenter="setTopEdgeHovered(true)"
       @mouseleave="setTopEdgeHovered(false)"
     >
-      <!-- 全屏态灯组挂触发条内（后代关系保 mouseleave 语义）。absolute 以 AppShell 根 padding box
-           外缘为基准 = 窗口顶 y0（真机 CDP 实测 trigger.getBoundingClientRect().y），触发条
-           top-0 h-[44px] 与常态条带同高；TrafficLight 以触发条为 offset parent（常态在 aside
-           y4），全屏态用 top-[18px] 补回 4px 基准差（组件内按 isFullscreen 判），灯心恒 y25 -->
-      <TrafficLight />
+      <!-- 菜单栏横条（原生「下拉出一道横着的东西」的等价物）：初始 -translate-y-full 整体藏在
+           窗口上缘外（窗口裁剪不可见），isTopEdgeHovered 时 translate-y-0 滑下（transform 走 GPU
+           合成零重排，与 AppNavControls 平移同一范式）。h-[24px] = macOS 菜单栏标准高（真机截屏
+           实测），bg-surface-2（header 浮起分层档——比全屏背景 bg-bg 亮一档，横条滑下有分层感）
+           + border-b border-hairline 底部分界线。灯组挂横条内随其滑下（后代关系保 mouseleave
+           语义），TrafficLight 全屏态 top-[5px] = 横条内垂直居中（5 + 半径 7 → 灯心 y12 =
+           24px 横条中线，原生菜单栏灯组即居中位）。 -->
+      <div
+        data-testid="fullscreen-menubar"
+        class="absolute inset-x-0 top-0 flex h-[24px] items-center border-b border-hairline bg-surface-2 transition-transform duration-[var(--duration-slow)] ease-[var(--ease)] -translate-y-full"
+        :class="{ 'translate-y-0': isTopEdgeHovered }"
+      >
+        <TrafficLight />
+      </div>
     </div>
     <AsideRegion />
     <SidebarResizeHandle v-if="!sidebar.collapsed" />
@@ -53,7 +64,7 @@ import { defineAsyncComponent, defineComponent, h, provide, ref, watch } from 'v
 import { useKeyOrchestrator } from '@/composables/features/app/key-orchestrator'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSessionStore } from '@/stores/session'
-import { usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
+import { getChromeCaps, usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { useSettingsShell } from '@/composables/shell/useSettingsShell'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
@@ -124,7 +135,8 @@ useSettingsErrorEsc(
 
 // 平台 + 全屏态：data-platform 注入 <html>（usePlatformChrome）；全屏态经 isFullscreen ref 响应式通路消费（TrafficLight opacity / AppNavControls left），不设 data-fullscreen 属性。
 const { isFullscreen } = usePlatformChrome()
-const { setTopEdgeHovered } = useTopEdgeHover()
+const { setTopEdgeHovered, isTopEdgeHovered } = useTopEdgeHover()
+const chromeCaps = getChromeCaps()
 
 // Settings 域壳接入（W4）：providePlatform + provideSettingsTransport + core useSettings().init
 // （挂常驻订阅 + 同步 system 偏好）+ provide 3 个 ui 注入 key + watch system.theme 挂/卸 matchMedia。

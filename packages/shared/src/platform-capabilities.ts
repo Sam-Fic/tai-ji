@@ -7,12 +7,18 @@
  * `platform` 字段仅服务诊断与分歧登记引用，**禁止用于条件分支**
  * （pre-commit 门禁扫描范围含它，见 docs/architecture/cross-platform-divergences.md）。
  *
- * 字段语义（2026-11-29 全自绘档 + 圆角轮廓 A 裁决后的现行值）：
- * - nativeTrafficLights：红黄绿是否由 OS 绘制。全自绘档后恒 false（三平台同一套自绘灯组）。
- * - inAppCornerRadius：应用内根圆角是否渲染（与系统窗口圆角的共线补偿）。圆角轮廓 A
- *   （Win11 系统圆角、mac/Win10/Linux 方角）后恒 false——mac 改 frame:false 失系统圆角，
- *   应用内圆角会在方角窗口里产生四角色差块，故三平台均不渲染根圆角（卡片自带圆角不受影响）。
- * - dragStripRequired：应用是否必须自绘拖拽区。全自绘档后恒 true（mac 亦自理，替代原系统拖拽）。
+ * 字段语义（2026-11-29 全屏原生/自绘分流裁决后的现行值；初版全自绘档的演变见
+ * docs/architecture/cross-platform-divergences.md 1.3）：
+ * - nativeTrafficLights：红黄绿是否由 OS 绘制（常态）。恒 false（三平台常态同一套自绘灯组；
+ *   mac 系统按钮常态 setWindowButtonVisibility(false) 隐藏，仅全屏 reveal 时由系统显示）。
+ * - inAppCornerRadius：应用内根圆角是否渲染（与系统窗口圆角的共线补偿）。恒 false——
+ *   mac 窗口 titleBarStyle:'hidden' 恢复系统圆角（用户 2026-11-29 批准），Win11 无边框窗
+ *   系统圆角，应用内圆角均不渲染（卡片自带圆角不受影响）。
+ * - dragStripRequired：应用是否必须自绘拖拽区。恒 true（mac 亦自理，替代原系统拖拽）。
+ * - fullscreenReveal：全屏态灯组重现机制（分歧登记 1.3）。mac = native——系统菜单栏 +
+ *   titlebar 条下拉自带灯组（titleBarStyle:'hidden' 窗口全屏时系统原生联动，绿钮退出全屏
+ *   亦原生；窗口内自绘必然被系统层覆盖，不可自绘）；win/linux = custom——自绘触发条 +
+ *   菜单栏横条下拉（无系统菜单栏概念，自绘是唯一等价物）。
  * - greenButtonAction：绿钮点击语义。mac 原生 = 全屏（toggleFullScreen，独立 Space + 动画）；
  *   win/linux 标题栏钮 = 最大化（maximize）。真变异平台约定（os-convention），
  *   不能统一——mac 用户点绿钮期待全屏、win 用户期待最大化，语义不同。
@@ -35,6 +41,8 @@ export interface ChromeCapabilities { // oe-exempt:20261129:framework:跨进程�
   readonly dragStripRequired: true
   /** 绿钮点击语义：mac = 全屏（原生绿钮 = toggleFullScreen）；win/linux = 最大化（标题栏钮约定） */
   readonly greenButtonAction: 'fullscreen' | 'maximize'
+  /** 全屏态灯组重现机制：mac = native（系统菜单栏联动）；win/linux = custom（自绘横条下拉） */
+  readonly fullscreenReveal: 'native' | 'custom'
   /** 快捷键显示符号风格：mac = ⌘⇧⌥ 无分隔符；win/linux = Ctrl+Shift+Alt */
   readonly shortcutGlyphs: 'mac' | 'win'
   /** 系统提示音默认表 key（对齐 shared/sound-defaults 的 SoundPlatform） */
@@ -49,6 +57,7 @@ export function deriveChromeCapabilities(platform: PlatformKind): ChromeCapabili
     inAppCornerRadius: false,
     dragStripRequired: true,
     greenButtonAction: platform === 'mac' ? 'fullscreen' : 'maximize',
+    fullscreenReveal: platform === 'mac' ? 'native' : 'custom',
     shortcutGlyphs: platform === 'mac' ? 'mac' : 'win',
     soundProfile: platform === 'mac' ? 'darwin' : platform === 'win' ? 'win32' : 'linux',
   }

@@ -9,8 +9,10 @@
  *
  * 覆盖：
  *  - title：prod 'TaiJi' / dev 'TaiJi dev'（dev 实例区分）
- *  - 三平台统一 frame:false 且无 titleBarStyle/trafficLightPosition（全自绘档：
- *    红黄绿/拖拽/圆角策略全部应用自理，圆角轮廓 A 不加深显式配置键）
+ *  - 窗口装饰平台分流（分歧登记 1.3，fullscreenReveal 实现侧）：darwin = titleBarStyle:'hidden'
+ *    + trafficLightPosition {x:8,y:18}（系统按钮实体保留，常态 main 隐藏，全屏菜单栏联动自带灯组）；
+ *    win32/linux = frame:false（无系统菜单栏概念，全自绘；全屏走 renderer 自绘横条）
+ *  - 三平台均不加深显式配置键（roundedCorners/transparent/backgroundMaterial，ADR-0116）
  *  - 三平台统一尺寸：工作区比例取值（ADR-0117 语义扩展为全平台，mac 恒 1200×800
  *    特例与「仅非 mac 持久化」裁剪已删）
  *  - 持久化挂点仅主窗口（isMainWindow 门），三平台一致
@@ -66,6 +68,8 @@ vi.mock('electron', () => {
     loadFile = vi.fn().mockResolvedValue(undefined)
     loadURL = vi.fn()
     setWindowOpenHandler = vi.fn()
+    // darwin-only API：window-factory mac 分支常态隐藏系统窗口按钮（分歧登记 1.3）
+    setWindowButtonVisibility = vi.fn()
     webContents = { on: vi.fn(), send: vi.fn(), openDevTools: vi.fn(), setWindowOpenHandler: vi.fn() }
   }
   return {
@@ -106,25 +110,43 @@ describe('window-factory: D-6 窗口级拓扑配置', () => {
   })
 })
 
-describe('window-factory: 跨平台窗口装饰（ADR-0200 全自绘档 + 圆角轮廓 A）', () => {
+describe('window-factory: 跨平台窗口装饰（全屏原生/自绘分流，分歧登记 1.3）', () => {
   afterEach(() => {
     ctorOptions.current = null
     attachSpy.mockClear()
   })
 
-  it.each(['darwin', 'win32', 'linux'] as const)(
-    '%s：frame:false 且无 titleBarStyle/trafficLightPosition（三平台统一自绘 chrome）',
+  it('darwin：titleBarStyle hidden + trafficLightPosition 同位自绘灯组（全屏菜单栏联动，分歧登记 1.3）', async () => {
+    const restore = stubPlatform('darwin')
+    try {
+      await createWindow(undefined, DEPS)
+      const opts = ctorOptions.current!
+      // 保留系统按钮实体：常态 window-factory 调 setWindowButtonVisibility(false) 隐藏（自绘接管），
+      // enter/leave-full-screen 切换（window-manager）——mac 全屏鼠标到顶系统菜单栏下拉自带灯组
+      expect(opts.frame).toBeUndefined()
+      expect(opts.titleBarStyle).toBe('hidden')
+      // {x:8,y:18} = 按钮区左上角 → 灯心 (15,25) 与自绘灯组（aside left-8 top-14 + 窗口 y4 基准）严格同位
+      expect(opts.trafficLightPosition).toEqual({ x: 8, y: 18 })
+      // 不加深显式配置键（ADR-0116 防复发——显式 roundedCorners:true 是 no-op；
+      // transparent 统一圆角丢贴边吸附与阴影，P0 级风险）
+      expect(opts).not.toHaveProperty('roundedCorners')
+      expect(opts).not.toHaveProperty('transparent')
+      expect(opts).not.toHaveProperty('backgroundMaterial')
+    } finally {
+      restore()
+    }
+  })
+
+  it.each(['win32', 'linux'] as const)(
+    '%s：frame:false 且无 titleBarStyle/trafficLightPosition（无系统菜单栏概念，全自绘）',
     async (platform) => {
       const restore = stubPlatform(platform)
       try {
         await createWindow(undefined, DEPS)
         const opts = ctorOptions.current!
         expect(opts.frame).toBe(false)
-        // 全自绘档：OS 绘制通道关闭（mac 原 titleBarStyle:'hidden' + trafficLightPosition 已删）
         expect(opts).not.toHaveProperty('titleBarStyle')
         expect(opts).not.toHaveProperty('trafficLightPosition')
-        // 圆角轮廓 A：不加深显式配置键（ADR-0116 防复发——显式 roundedCorners:true 是 no-op；
-        // transparent 统一圆角丢贴边吸附与阴影，P0 级风险）
         expect(opts).not.toHaveProperty('roundedCorners')
         expect(opts).not.toHaveProperty('transparent')
         expect(opts).not.toHaveProperty('backgroundMaterial')

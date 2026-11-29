@@ -7,7 +7,9 @@
         直径 14px（h-[14px]）/ 中心距 22px（gap-[8px]，mac 原生实测 16 物理 px）/ 左缘 x8（left-[8px]）/
         中心 y25 = top-[14px]（常态 offset parent = aside，aside 顶在窗口 y4：4 + 14 + 半径 7）。
         全屏态挂 AppShell 顶部触发条内（触发条 -top-[4px] 贴窗口顶 y0 以捕获到顶鼠标），
-        基准差 4px → 全屏态 top-[18px]（isFullscreen 判），灯心恒 y25 不随挂载点漂移。
+        全屏态分平台（caps.fullscreenReveal）：custom（win/linux）挂 AppShell 菜单栏横条内
+        （24px 横条随下拉滑出）→ top-[5px]（灯心 y12 = 横条中线）；native（mac）自绘灯组
+        恒隐藏（mac 无触发条 isTopEdgeHovered 恒 false → hidden），系统菜单栏下拉自带灯组。
       全部 px 定值（禁 rem 类）：app 根字号 14px，rem 类实际 = 名义 × 0.875
       （h-3.5 实测 12.25px、left-2 实测 7px——历史几何文档与实现的漂移根因），
       chrome 几何不随根字号缩放（既有纪律，见 AppNavControls 头注）。
@@ -35,7 +37,7 @@
   -->
   <div
     class="traffic-light absolute left-[8px] flex gap-[8px] z-10 transition-opacity duration-[var(--duration-slow)] ease-[var(--ease)] group [-webkit-app-region:no-drag]"
-    :class="[isFullscreen ? 'top-[18px]' : 'top-[14px]', { 'opacity-0 pointer-events-none': hidden }]"
+    :class="[isFullscreen ? 'top-[5px]' : 'top-[14px]', { 'opacity-0 pointer-events-none': hidden }]"
     data-testid="traffic-light"
   >
     <Button

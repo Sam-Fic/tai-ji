@@ -266,19 +266,30 @@ export async function createWindow(
     minHeight: 600,
     show: false,
     title: deps.isDev ? 'TaiJi dev' : 'TaiJi',
-    // 跨平台窗口装饰（ADR-0200 全自绘档 + 圆角轮廓 A）：三平台统一 frame:false 无边框，
-    // 窗口 chrome 全部由应用自理——
-    //   - 红黄绿：renderer TrafficLight.vue 自绘（14px / 中心距 23px / 左缘 x8 /
+    // 跨平台窗口装饰（ADR-0200；mac 全屏原生 reveal 用户裁决 2026-11-29，分歧登记 1.3）：
+    // 窗口 chrome 常态全部由应用自理——
+    //   - 红黄绿：renderer TrafficLight.vue 自绘（14px / 中心距 22px / 左缘 x8 /
     //     中心 y25 与 chrome 行严格共线；hover 显 × − ⤢ 符号；点击走窗口控制 IPC）
     //   - 拖拽条带：AsideRegion 顶部 44px drag 区，三平台渲染（替代 mac 原系统拖拽）
-    //   - 圆角：轮廓 A（接受 OS 能力）——Win11 无边框窗系统默认圆角（roundedCorners
-    //     默认即 true）；mac / Win10 / Linux 方角（OS 能力边界）。应用内不渲染根圆角：
-    //     方角窗口里应用内圆角会产生四角色差块，卡片自带 12px 圆角不受影响
+    //   - 圆角：接受 OS 能力——Win11 无边框窗系统默认圆角；mac titleBarStyle:'hidden'
+    //     恢复系统圆角（用户批准，推翻原 frame:false 方角判定）；Linux 方角。
+    //     应用内不渲染根圆角（卡片自带 12px 圆角不受影响）
     //   - 显式 roundedCorners / transparent / backgroundMaterial 配置键不加
     //     （ADR-0116 防复发：显式 true 是 no-op；transparent 统一圆角丢贴边吸附与阴影、
     //     部分 Linux 合成器失效，P0 级窗口行为风险）
-    //   - 阴影：mac frame:false 保留系统阴影；win/linux Chromium 默认绘制
-    frame: false,
+    //   - 阴影：mac 系统阴影保留；win/linux Chromium 默认绘制
+    // 平台分流（能力位 fullscreenReveal 的实现侧，deriveChromeCapabilities 为 renderer 契约）：
+    //   mac 用 titleBarStyle:'hidden' + trafficLightPosition（保留系统窗口按钮实体，常态经
+    //   setWindowButtonVisibility(false) 隐藏由自绘接管；进入全屏时切换可见——macOS 全屏鼠标
+    //   到顶时系统菜单栏 + titlebar 条下拉**自带灯组**（OS 级行为，层级高于一切窗口内容，
+    //   窗口内自绘必然被覆盖；frame:false 下系统按钮不存在，下拉条无灯组可显示——这是
+    //   原全自绘档在 mac 全屏态的不可逾越边界）。trafficLightPosition {x:8,y:18} = 按钮区
+    //   左上角，灯心 (15,25) 与自绘灯组严格同位（aside 常态位）；双击顶部 drag 区 = 系统
+    //   zoom（差异登记接受）。win/linux 无系统菜单栏概念，frame:false 全自绘不变，
+    //   全屏态灯组重现走 renderer 自绘触发条 + 横条下拉（fullscreenReveal='custom'）
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hidden' as const, trafficLightPosition: { x: 8, y: 18 } }
+      : { frame: false as const }),
     webPreferences: {
       preload: path.join(app.getAppPath(), 'dist/preload/preload.cjs'),
       contextIsolation: true,
@@ -313,6 +324,14 @@ export async function createWindow(
     }
     return { action: 'deny' }
   })
+
+  // mac 常态隐藏系统窗口按钮（分歧登记 1.3）：titleBarStyle:'hidden' 保留按钮实体，
+  // 常态由自绘灯组接管（像素级视觉 + 窗口控制 IPC）；visibility 在 enter/leave-full-screen
+  // 时切换（window-manager.register）——全屏鼠标到顶时系统菜单栏 + titlebar 条下拉自带灯组。
+  // darwin-only API，与窗口装饰的平台分流同守卫。
+  if (process.platform === 'darwin') {
+    win.setWindowButtonVisibility(false)
+  }
 
   win.once('ready-to-show', () => {
     // 不抢前台焦点的两类场景都走 showInactive（窗口渲染但不激活，macOS 下 Playwright

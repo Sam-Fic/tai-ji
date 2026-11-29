@@ -41,8 +41,31 @@ PLATFORM_SITE_ALLOWLIST = {
         "提示音平台档经 caps.soundProfile 派生（原第 3 套判定的收敛点）",
     ("packages/renderer/src/components/shell/TrafficLight.vue", "caps-consume"):
         "绿钮语义分流：caps.greenButtonAction fullscreen/maximize（os-convention，分歧登记 1.4）",
+    ("packages/renderer/src/components/shell/AppShell.vue", "caps-consume"):
+        "全屏灯组重现分流：caps.fullscreenReveal native/custom（分歧登记 1.3，2026-11-29 裁决）",
+    ("packages/renderer/src/components/shell/AppShell.vue", "window-decoration"):
+        "注释提及 mac titleBarStyle:'hidden'（native 分支原理说明，无分支构造）",
+    ("packages/renderer/src/components/shell/AsideRegion.vue", "caps-consume"):
+        "全屏灯组挂点分流：custom 全屏迁横条 / native 保留恒 hidden（分歧登记 1.3）",
     ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "caps-export"):
         "getChromeCaps 出口（memo + 测试重置钩）",
+    # ── main 侧窗口装饰分流域（分歧登记 1.3，fullscreenReveal 实现侧）──
+    ("apps/electron/main/window/window-factory.ts", "window-decoration"):
+        "窗口装饰平台分流本体：mac titleBarStyle:'hidden'+trafficLightPosition（系统按钮实体，全屏菜单栏联动）/ win·linux frame:false 全自绘（分歧登记 1.3，2026-11-29 裁决）",
+    ("apps/electron/main/window/window-factory.ts", "process-platform"):
+        "窗口装饰 darwin 分流守卫（分歧登记 1.3）",
+    ("apps/electron/main/window/window-factory.ts", "platform-literal"):
+        "窗口装饰 darwin 分流守卫（分歧登记 1.3）",
+    ("apps/electron/main/window/window-factory.ts", "caps-export"):
+        "注释提及 deriveChromeCapabilities（renderer 契约对齐说明，无构造）",
+    ("apps/electron/main/window/window-manager.ts", "process-platform"):
+        "enter/leave-full-screen 切 setWindowButtonVisibility 的 darwin 守卫（分歧登记 1.3）",
+    ("apps/electron/main/window/window-manager.ts", "platform-literal"):
+        "enter/leave-full-screen 切 setWindowButtonVisibility 的 darwin 守卫（分歧登记 1.3）",
+    ("apps/electron/main/window/window-manager.ts", "window-decoration"):
+        "注释提及 setWindowButtonVisibility 原理（无分支构造）",
+    ("packages/shared/src/platform-capabilities.ts", "window-decoration"):
+        "能力契约字段语义注释提及 titleBarStyle:'hidden'（无分支构造）",
     # ── 测试基建：平台 stub / 能力 mock ──
     ("packages/renderer/src/__tests__/helpers/platform-chrome-mock.ts", "detect-platform"):
         "平台 chrome mock 基建（三态 detectPlatform + 能力派生）",

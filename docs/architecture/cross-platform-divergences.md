@@ -23,9 +23,9 @@
 
 ### 1.1 窗口圆角（os-capability）
 
-- **差异**：Win11 无边框窗有系统默认圆角（`roundedCorners` 默认 true）；mac 改 `frame:false` 后失系统圆角；Win10 / Linux 方角。应用内不渲染根圆角（三平台均不）。
-- **根因**：窗口轮廓绘制权在 OS/DWM。mac 原生圆角随 `titleBarStyle:'hidden'` 提供，全自绘档改 `frame:false` 后不再有；Win11 的圆角是 DWM 对无边框窗的默认行为。
-- **判定**：接受（轮廓 A）。`transparent:true` + 自绘圆角方案（轮廓 B）被 ADR-0116 否决的理由仍然成立（丢贴边吸附与阴影、部分 Linux 合成器失效、P0 级窗口行为风险）；本次不重开。应用内卡片 12px 圆角不受影响。
+- **差异**：Win11 无边框窗有系统默认圆角（`roundedCorners` 默认 true）；mac 窗口 `titleBarStyle:'hidden'` 恢复系统圆角（2026-11-29 用户批准，推翻原 `frame:false` 方角判定——1.3 全屏原生 reveal 需要保留系统按钮实体）；Win10 / Linux（`frame:false`）方角。应用内不渲染根圆角（三平台均不）。
+- **根因**：窗口轮廓绘制权在 OS/DWM。mac 系统圆角随 `titleBarStyle:'hidden'` 提供（原全自绘档 `frame:false` 不再有）；Win11 的圆角是 DWM 对无边框窗的默认行为。
+- **判定**：接受 OS 能力（轮廓 A 精神不变）。`transparent:true` + 自绘圆角方案（轮廓 B）被 ADR-0116 否决的理由仍然成立（丢贴边吸附与阴影、部分 Linux 合成器失效、P0 级窗口行为风险）；本次不重开。应用内卡片 12px 圆角不受影响。
 - **退役条件**：轮廓 B 立项（需 transparent 窗专项真机核验：最大化/全屏/resize 命中/阴影）。
 
 ### 1.2 红黄绿悬停符号（converged，2026-11-29 二次校准）
@@ -41,21 +41,31 @@
   绿 #2bc14e），符号色 50% 黑，圆点中心距 22（gap 8，原生 16 物理 px）。
 - **退役条件**：无（已终结）。
 
-### 1.3 全屏 hover 重现（converged，2026-11-29 用户裁决）
+### 1.3 全屏灯组重现（converged，2026-11-29 用户裁决两轮演进）
 
-- **差异**（收敛前）：mac 全屏时鼠标到顶、菜单栏下拉，系统重现红黄绿（可点绿钮回窗口化）；win/linux 无。
-- **根因**：该行为由 macOS 窗口服务器 + AppKit 标准 titlebar 层提供；frameless（`frame:false`）窗口
-  无此层，且 macOS 不向 frameless 窗口发菜单栏 reveal 事件，Electron 42 亦无对应 API。
-- **判定**：全自绘档三平台统一实现「全屏 + 鼠标到顶 → 灯组重现」。实现 = AppShell 全屏态顶部触发条
-  （`top-0 h-[44px]`，mouseenter/mouseleave 事件驱动零轮询——ADR-0190 禁轮询，鼠标到顶 = 用户
-  意图，与原生语义一致）驱动 `isTopEdgeHovered` 单例；TrafficLight 全屏态迁入触发条内（后代关系保
-  mouseleave 语义：鼠标从触发条移到灯组不触发离开），重现时黄钮置灰 `#4a4948` + 点击守卫（原生语义：
-  全屏下最小化不可用），红关闭 / 绿退出全屏（1.4 能力位）；AppNavControls 同步让位（opacity-0 +
-  pointer-events-none 成对，MF-1）。灯心两态恒 y25（触发条贴窗口顶 y0，全屏态 `top-[18px]` 补回
-  常态 aside 的 4px 基准差）。配套 `WINDOW_IS_FULLSCREEN` 查询：renderer reload 时窗口可能已全屏而
-  `FULLSCREEN_CHANGED` 不重发，启动经同步查询对齐真实态（ADR-0122）。
-  与原生差异（接受）：原生是「菜单栏下拉才显示」，本实现是「鼠标到顶即显示」——frameless 下无法
-  感知菜单栏，鼠标到顶是同一意图的最早可观测信号。
+- **差异**：mac 全屏时鼠标到顶、系统菜单栏 + titlebar 条下拉，原生 app 自带红黄绿（点绿钮回
+  窗口化）；win/linux 无对应系统机制。
+- **根因**：该行为由 macOS 窗口服务器提供，层级高于一切窗口内容——**窗口内自绘必然被系统
+  下拉条覆盖，mac 上不可自绘**。系统下拉条带灯组的前提是窗口保留系统按钮实体：`frame:false`
+  （初版全自绘档）按钮不存在 → 下拉条无灯组（初版裁决「三平台一致 = 无」的不可行根源）；
+  `titleBarStyle:'hidden'` 按钮存在（常态 `setWindowButtonVisibility(false)` 隐藏由自绘接管）。
+- **判定**（用户两轮裁决：①全屏用系统原生、窗口化自绘；②win/linux 自绘横条保留）：
+  能力位 `fullscreenReveal` 双路径——
+  - **mac = native**：`titleBarStyle:'hidden'` + `trafficLightPosition {x:8,y:18}`（按钮区左上角
+    → 灯心 (15,25) 与自绘灯组严格同位）；window-factory 创建后即 `setWindowButtonVisibility(false)`，
+    window-manager 在 enter/leave-full-screen 切换 true/false。全屏鼠标到顶系统菜单栏下拉自带灯组
+    （真机验证：黄钮原生置灰语义、标题显示、绿钮退出全屏全原生）。附加原生行为差异（接受）：
+    ①灯组随窗口焦点呈色（非 key 灰点——原生语义）；②双击顶部 drag 区 = 系统 zoom；③全屏
+    titlebar 条显示窗口标题。
+  - **win/linux = custom**：AppShell 全屏态顶部触发条（`top-0 h-[44px]`，mouseenter/mouseleave
+    事件驱动零轮询——ADR-0190）驱动 `isTopEdgeHovered` 单例；内部菜单栏横条（`h-[24px]` =
+    macOS 菜单栏标准高、bg-surface-2、border-hairline 底线）初始 `-translate-y-full` 藏窗口上缘外，
+    hover 时 `translate-y-0` 滑下（transform 动画零重排）；TrafficLight 迁入横条内（后代关系保
+    mouseleave 语义；`top-[5px]` 灯心 y12 = 横条中线），黄钮置灰 `#4a4948` + 点击守卫；自绘灯组
+    在 AsideRegion 卸载（v-if 按 caps 分流），mac 上则保留原位恒 hidden。mac 不渲染触发条
+    （AppShell v-if 按 caps 分流——系统下拉条存在时窗口内自绘横条是纯重复）。
+  - 配套 `WINDOW_IS_FULLSCREEN` 查询：renderer reload 时窗口可能已全屏而 `FULLSCREEN_CHANGED`
+    不重发，启动经同步查询对齐真实态（ADR-0122）。
 - **退役条件**：无（已终结）。
 
 ### 1.4 绿钮语义（os-convention，2026-11-29 裁决）
