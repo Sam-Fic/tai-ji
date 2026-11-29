@@ -58,14 +58,40 @@ export function nextNoticeKey(): string {
   return `n-${uuid}`
 }
 
+/** §4.1.2 canonical 分组的 hex 字符数（8-4-4-4-12）。 */
+const UUID_HASH_CHARS_8 = 8
+const UUID_HASH_CHARS_4 = 4
+const UUID_HASH_CHARS_12 = 12
+
+/** RFC 4122 §4.1：uuid 由 16 字节（128 位）构成。 */
+const UUID_BYTE_COUNT = 16
+/** hex 编码进制与每字节字符数（§4.1.2 字段 hex 边界）。 */
+const HEX_RADIX = 16
+const HEX_CHARS_PER_BYTE = 2
+/** RFC 4122 §4.1.2 位值：version 占 time_hi_and_version（第 7 字节）高 4 位，v4 = 0100。 */
+const VERSION_LOW_NIBBLE_MASK = 0x0f
+const VERSION_4_BITS = 0x40
+/** RFC 4122 §4.1.2 位值：variant 占 clock_seq（第 9 字节）高 2 位，RFC 4122 形态 = 10。 */
+const VARIANT_LOW_BITS_MASK = 0x3f
+const VARIANT_RFC4122_BITS = 0x80
+/** §4.1.2 canonical 8-4-4-4-12 分组长度（hex 边界）。 */
+const UUID_GROUP_LENGTHS = [
+  UUID_HASH_CHARS_8,
+  UUID_HASH_CHARS_4,
+  UUID_HASH_CHARS_4,
+  UUID_HASH_CHARS_4,
+  UUID_HASH_CHARS_12,
+] as const
+
 /** RFC 4122 v4 fallback（crypto.randomUUID 缺失时；core utils/random-uuid.ts 同款最小形态）。 */
 function fallbackUuidV4(): string {
-  const bytes = new Uint8Array(16)
+  const bytes = new Uint8Array(UUID_BYTE_COUNT)
   globalThis.crypto.getRandomValues(bytes)
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+  bytes[6] = (bytes[6]! & VERSION_LOW_NIBBLE_MASK) | VERSION_4_BITS
+  bytes[8] = (bytes[8]! & VARIANT_LOW_BITS_MASK) | VARIANT_RFC4122_BITS
+  const hex = Array.from(bytes, (b) => b.toString(HEX_RADIX).padStart(HEX_CHARS_PER_BYTE, '0')).join('')
+  let offset = 0
+  return UUID_GROUP_LENGTHS.map((len) => hex.slice(offset, (offset += len))).join('-')
 }
 
 /**
