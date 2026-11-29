@@ -11,6 +11,7 @@
       "packages/renderer/src/composables/features/app/**",
       "packages/renderer/src/lib/ipc.ts",
       "packages/renderer/src/lib/shortcut-glyphs.ts",
+      "packages/renderer/src/styles/bundled-fonts.ts",
       "packages/renderer/src/components/ui/**"
     ]
   },

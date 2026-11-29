@@ -11,7 +11,7 @@
   <!-- 侧栏-main 卡缝 = SidebarResizeHandle 本体（4px，侧栏-main 缝 4px 节奏不变）：根容器无 gap——
        缝由 handle 元素承载（可拖动调侧栏宽度），折叠态 handle 与 aside 一起消失，main 自然贴左。 -->
   <div
-    class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-1 pr-1"
+    class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-[4px] pr-[4px]"
     data-testid="app-shell"
   >
     <AsideRegion />

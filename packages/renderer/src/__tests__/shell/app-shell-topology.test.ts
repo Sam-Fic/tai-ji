@@ -3,14 +3,14 @@
  *
  * 覆盖（ui-replica M2：demo Workbench.vue .app 为窗口 frame 视觉权威）：
  *  - 三个拓扑 testid 存在：app-shell / app-shell-aside / app-shell-main
- *  - 关键类：AppShell py-1 pr-1（demo .app padding 4px 4px 4px 0：上/右/下 4、左 0 透明融合）、
+ *  - 关键类：AppShell py-[4px] pr-[4px]（demo .app padding 4px 4px 4px 0：上/右/下 4、左 0 透明融合）、
  *    根容器无 gap（侧栏-main 缝由 SidebarResizeHandle 元素承载，缝宽恒 4px，
- *    2026-10-11 用户裁决「侧栏-main 缝 4px」的现行承载形态）、aside pt-11（44px traffic-light 安全区，恒定）、
+ *    2026-10-11 用户裁决「侧栏-main 缝 4px」的现行承载形态）、aside pt-[44px]（44px traffic-light 安全区，恒定；px 定值）、
  *    MainPanel 为透明布局容器（三卡化 2026-10-04：float-panel 壳下沉到三块内容卡）
  *  - 侧栏-main 卡缝 handle 两态成对：展开态渲染 sidebar-resize-handle（可拖动调侧栏宽度）、
  *    折叠态消失（main 贴左无缝）
  *  - TrafficLight 挂载在 AsideRegion 内（ui-replica M2：AppShell 左边距 0 后 aside 左缘 = 窗口 x0，
- *    left-2/top-[12px] = 窗口 (8,16)，x/y 与 mac trafficLightPosition {8,16} 完全同位）
+ *    left-[8px]/top-[14px] = 窗口 (8,18)，14px 圆点中心 y25 与 chrome 行严格共线（ADR-0200））
  *  - 三平台统一态（ADR-0200 全自绘档 + 圆角轮廓 A）：根节点三平台均无 rounded-[10px]、
  *    aside-drag-strip 三平台均渲染、TrafficLight 自绘圆点三平台均渲染——原「平台两态」
  *    （mac 根圆角 + 无条带 / 其余无圆角 + 有条带）的 renderer 侧分支已归零
@@ -65,14 +65,14 @@ beforeEach(() => {
 })
 
 describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () => {
-  it('展开态：三个拓扑 testid 存在 + 关键类（py-1 pr-1 / 根无 gap / 卡缝 handle / aside pt-11 / main 透明布局容器）', () => {
+  it('展开态：三个拓扑 testid 存在 + 关键类（py-[4px] pr-[4px] / 根无 gap / 卡缝 handle / aside pt-[44px] / main 透明布局容器）', () => {
     const wrapper = mount(AppShell)
 
-    // ① app-shell 根容器：demo .app padding 4px 4px 4px 0（py-1 pr-1，左 0 侧栏透明融合贴边）+ relative 定位基准
+    // ① app-shell 根容器：demo .app padding 4px 4px 4px 0（py-[4px] pr-[4px]，左 0 侧栏透明融合贴边）+ relative 定位基准
     const shell = wrapper.find('[data-testid="app-shell"]')
     expect(shell.exists()).toBe(true)
-    expect(shell.classes()).toContain('py-1')
-    expect(shell.classes()).toContain('pr-1')
+    expect(shell.classes()).toContain('py-[4px]')
+    expect(shell.classes()).toContain('pr-[4px]')
     expect(shell.classes()).toContain('relative')
     // 根容器无 gap 类：侧栏-main 缝由 SidebarResizeHandle 元素承载（可拖动调宽），不走 flex gap
     expect(shell.classes().some((c) => c.startsWith('gap-'))).toBe(false)
@@ -83,10 +83,10 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     expect(handle.classes()).toContain('w-1')
     expect(handle.attributes('role')).toBe('separator')
 
-    // ③ aside：pt-11(44px) traffic-light 安全区恒定
+    // ③ aside：pt-[44px](44px) traffic-light 安全区恒定（px 定值）
     const aside = wrapper.find('[data-testid="app-shell-aside"]')
     expect(aside.exists()).toBe(true)
-    expect(aside.classes()).toContain('pt-11')
+    expect(aside.classes()).toContain('pt-[44px]')
 
     // ④ main 布局容器：三卡化后壳样式（rounded/border/bg）下沉到内容卡，本体透明
     const main = wrapper.find('[data-testid="app-shell-main"]')
@@ -110,13 +110,13 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     expect(wrapper.find('[data-testid="sidebar-resize-handle"]').exists()).toBe(true)
   })
 
-  it('TrafficLight 挂载在 AsideRegion 内：left-2/top-[12px] 相对 aside 左缘 x0/顶 y4 = 窗口 (8,16)，x/y 与 mac 同位（ui-replica M2）', () => {
+  it('TrafficLight 挂载在 AsideRegion 内：left-[8px]/top-[14px] = 窗口 (8,18)，圆点中心 y25 与 chrome 行共线（ADR-0200）', () => {
     const wrapper = mount(AppShell)
 
-    // traffic-light 在 aside 内（aside 左缘 x0 后 left-2 → 窗口 x8 = mac trafficLightPosition.x）
+    // traffic-light 在 aside 内（aside 左缘 x0 后 left-[8px] → 窗口 x8；top-[14px] + inset 4px + 半径 7 → 中心 y25）
     const tl = wrapper.find('.traffic-light')
     expect(tl.exists()).toBe(true)
-    expect(tl.classes()).toContain('left-2')
+    expect(tl.classes()).toContain('left-[8px]')
     expect(tl.element.parentElement).toBe(
       wrapper.find('[data-testid="app-shell-aside"]').element,
     )
@@ -144,9 +144,9 @@ describe('AppShell 三平台统一态（ADR-0200 全自绘档 + 圆角轮廓 A�
 
       const shell = wrapper.find('[data-testid="app-shell"]')
       expect(shell.classes()).not.toContain('rounded-[10px]')
-      expect(shell.classes()).toContain('py-1')
-      expect(shell.classes()).toContain('pr-1')
-      expect(wrapper.find('[data-testid="app-shell-aside"]').classes()).toContain('pt-11')
+      expect(shell.classes()).toContain('py-[4px]')
+      expect(shell.classes()).toContain('pr-[4px]')
+      expect(wrapper.find('[data-testid="app-shell-aside"]').classes()).toContain('pt-[44px]')
     },
   )
 
@@ -158,7 +158,7 @@ describe('AppShell 三平台统一态（ADR-0200 全自绘档 + 圆角轮廓 A�
 
       const strip = wrapper.find('[data-testid="aside-drag-strip"]')
       expect(strip.exists()).toBe(true)
-      expect(strip.classes()).toContain('h-11')
+      expect(strip.classes()).toContain('h-[44px]')
       expect(strip.classes()).toContain('[-webkit-app-region:drag]')
     },
   )

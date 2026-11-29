@@ -2,6 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
+
 /* ============================================================
    taiji Design Tokens · v6 太极（2026-08-02 定稿反写）
    ────────────────────────────────────────────────────────────
@@ -112,8 +113,11 @@
      [HISTORICAL] 槽位必须「不声明」——绝不写成 `--font-ui: ;`：已声明但值为空 token 流的
      自定义属性不触发 var() 的缺省参数，会代入空 token（mono 侧前导逗号让整条声明非法），
      默认态就击穿全站字体栈（实测）。未声明时 var() 取缺省参数，回落链完整。） */
-  --font-sans: var(--font-ui, system-ui, 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei'), 'Noto Sans CJK SC', sans-serif;
-  --font-mono: var(--font-mono-ui, 'JetBrains Mono', 'IBM Plex Mono'), ui-monospace, Menlo, monospace;
+  /* 默认栈（ADR-0200 字体内置化）：Inter Variable（拉丁）+ Noto Sans SC Variable（CJK）
+     按字形逐字符回落——拉丁走 Inter、汉字走 Noto，中英混排同一度量同一字重面。
+     用户槽位 --font-ui / --font-mono-ui 经 var() 第一参数覆盖（ADR-0191）。 */
+  --font-sans: var(--font-ui, 'Inter Variable', 'Noto Sans SC Variable'), system-ui, 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei', sans-serif;
+  --font-mono: var(--font-mono-ui, 'JetBrains Mono Variable'), ui-monospace, Menlo, monospace;
   /* 字重三档（2026-10-06 对话流视觉裁决）：正文 / 中档 / 粗体唯一来源，
      消费方用 Tailwind 任意值类 [font-weight:var(--fw-*)] 引用 */
   --fw-text: 500;               /* 日常文字 */
@@ -190,8 +194,9 @@
   --bash-output-max-height: 240px;
   /* 展开块统一限高（消费域 = BlockScrollBox：thinking 展开区 / bash 凹槽输出区 / 非 bash
      工具输出区；与 --bash-output-max-height 同量级、消费域独立互不替代）。
-     240px ≈ mono 14 行（行高 16.98px）/ markdown 11 行（行高 21.0px）——dev 真机实测校准
-     （faux 轨 80 行 bash / 40 行 thinking，2026-09-16） */
+     240px ≈ mono 14 行 / markdown 11 行——ADR-0200 起等宽默认字体固定为 JetBrains Mono
+     Variable（三系统一），行容量成为契约而非按字体浮动的估值；用户换等宽字体时容器
+     限高不变、可见行数随该字体行高变化（登记接受，见分歧文档 2.5）。 */
   --block-scroll-max-height: 240px;
   /* 过程卡窗口：行数上限与单行高度（tree-plant chat-flow-v2：窗口 12 行、一个 block 一行） */
   --proc-tape-rows: 12;

@@ -66,23 +66,31 @@
 
 ## 二、字体与文字（ADR-0200 字体内置化）
 
-### 2.1 默认字体栈（converged）
+### 2.1 默认字体栈（converged，2026-11-29 实施）
 
 - **差异**（收敛前）：构建期系统栈三系命中三个字体（mac PingFang SC + SF / win 微软雅黑 + Segoe UI / linux Noto Sans CJK SC），字形宽度与行高不同。
-- **判定**：已收敛——默认栈改「内置字体优先、系统栈回落」，内置 Noto Sans SC Variable（400/500/600/700）+ JetBrains Mono Variable（等宽）；用户槽位（`--font-ui` / `--font-mono-ui`）覆盖语义不变。
+- **判定**：已收敛——默认栈改「内置优先、系统回落」：Inter Variable（拉丁）+ Noto Sans SC Variable（CJK）+ JetBrains Mono Variable（等宽），`src/styles/bundled-fonts.ts` JS import（CSS @import bare specifier 被 rolldown-vite 丢弃）；用户槽位（`--font-ui` / `--font-mono-ui`）覆盖语义不变；fontsource 精确版本。真机（Electron file:// + CSP `font-src 'self'`）三族加载验证通过；DMG +5.1MB woff2（unicode-range 子集运行时按需）。
 - **退役条件**：无（已终结）。
 
 ### 2.2 字重三档可达性（converged）
 
 - **差异**（收敛前）：`--fw-*` 500/600/700 + 约 269 处 Tailwind 中档字重，在微软雅黑（仅 400/700）上被吸附或合成，在发行版 Noto（常仅 2 字重）上部分不可达。
 - **判定**：已收敛——可变字体提供连续字重。Latin 必须与 CJK 同批内置（否则中英混排出现「中文三档、英文两档」分裂）。
-- **退役条件**：无（已终结）。
+- **待办**：三系字重复测（采样页方法复用 font-weight-dual-cjk-verification）——需 Win/Linux 真机，归验收矩阵。
+- **退役条件**：无（已终结；复测待办不阻塞）。
 
 ### 2.3 等宽度量契约（converged）
 
 - **差异**（收敛前）：240px 容器「mono 14 行 / 行高 16.98px」的容量承诺按特定等宽字体实测；终端浮动按钮定位用硬编码 cell 16×8——用户换等宽字体即错位（跨 OS 只是其一个切面）。
-- **判定**：已收敛——固定默认等宽字体使度量成为契约；cell 尺寸改实测（xterm onRender/proposeDimensions），用户换字体自动重算。
+- **判定**：已收敛——固定默认等宽字体（JetBrains Mono Variable）使度量成为契约；cell 尺寸改 canvas measureText 实测（`measureTerminalCell`，替换 useTerminalXterm 硬编码 16×8；`document.fonts` 缺席环境回落派生估值），用户换字体/字号自动重算、字体就绪后重测。
 - **退役条件**：无（已终结）。
+
+### 2.3.1 外壳几何 rem 漂移（converged，2026-11-29 实施期发现）
+
+- **差异**（收敛前）：app 根字号恒 14px（用户字号档只驱动 `--text-*` calc 链），rem 类 Tailwind 几何值 = 名义 × 0.875。DESIGN.md §11 历史数值按 16px 根推导，与实装系统性偏差 12.5%（旧自绘圆点实际 10.5px/中心距 17.5px/右缘 52.5，文档所述 12/20/60）。
+- **根因**：几何文档推导假定 16px 根；实装随设计系统改 14px 根后无人重推。
+- **判定**：已收敛——窗口外壳几何全面 px 化（`h-[14px]` / `left-[8px]` / `py-[4px]` / `pt-[44px]` / `h-[44px]` / `gap-[9px]` 等），文档推导与实装同源；真机 CDP 复验灯组中心与 chrome 行中心 0.00px 误差。
+- **退役条件**：无（已终结）。**防复发**：新增外壳几何一律 px 定值，门禁扫描范围含 rem 几何类新增（评审维度）。
 
 ### 2.4 文字光栅化（rasterization）
 

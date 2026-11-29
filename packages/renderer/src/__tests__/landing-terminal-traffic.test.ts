@@ -422,14 +422,16 @@ beforeEach(() => {
 describe('TrafficLight 自绘交互路径（ADR-0200 全自绘档：三平台同一渲染）', () => {
   it('渲染 3 个自绘圆点（红 close / 黄 minimize / 绿 zoom，全平台同一几何 14px/中心距23）', () => {
     const wrapper = mount(TrafficLight)
-    // 几何（严格共线规格）：14px 圆点（h-3.5 w-3.5）+ 中心距 23px（gap-[9px]）+ 容器 top-[14px]
+    // 几何（严格共线规格，px 定值）：14px 圆点（h-[14px] w-[14px]）+ 中心距 23px（gap-[9px]）
+    // + 左缘 x8（left-[8px]）+ 容器 top-[14px]（窗口 inset 4px → 圆点中心 y25 = chrome 行中心）
     const dots = wrapper.findAll('.tl-dot')
     expect(dots).toHaveLength(3)
     for (const d of dots) {
-      expect(d.classes()).toContain('h-3.5')
-      expect(d.classes()).toContain('w-3.5')
+      expect(d.classes()).toContain('h-[14px]')
+      expect(d.classes()).toContain('w-[14px]')
     }
     const tl = wrapper.find('.traffic-light')
+    expect(tl.classes()).toContain('left-[8px]')
     expect(tl.classes()).toContain('top-[14px]')
     expect(tl.classes()).toContain('gap-[9px]')
   })
@@ -480,8 +482,8 @@ describe('TrafficLight 自绘交互路径（ADR-0200 全自绘档：三平台同
     expect(sym.exists()).toBe(true)
     expect(sym.attributes('viewBox')).toBe('0 0 16 16')
     expect(sym.attributes('stroke-width')).toBe('1.9')
-    // 符号锁 size-2.5（14px 圆点 × 70% ≈ 9.8px；Button 基类 [&_svg]:size-4 被使用方类压住）
-    expect(sym.classes()).toContain('size-2.5')
+    // 符号锁 size-[10px]（14px 圆点 × 70% ≈ 9.8px；Button 基类 [&_svg]:size-4 被使用方类压住）
+    expect(sym.classes()).toContain('size-[10px]')
   })
 
   it('全屏态根 div opacity-0 + pointer-events-none 成对（review MF-1 防隐形劫持）', async () => {

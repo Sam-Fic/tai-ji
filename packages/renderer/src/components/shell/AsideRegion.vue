@@ -7,7 +7,7 @@
     Wave 3：在此挂载 Sidebar 容器（FG3），padding-top:44px(pt-11) 安全区让出 traffic light（红黄绿原生 y=8~20），并拉开 trafficlight 行（nav 按钮 bottom y27）与 LOGO 行视觉间距（约 12px）。
   -->
   <aside
-    class="relative flex flex-col overflow-hidden pt-11"
+    class="relative flex flex-col overflow-hidden pt-[44px]"
     :style="{
       flexBasis: sidebar.collapsed ? '0px' : `${sidebar.widthPx}px`,
       flexGrow: '0',
@@ -27,7 +27,7 @@
          留档，S2 真机验收判定折叠态拖拽面不足用时随该项重开。 -->
     <div
       data-testid="aside-drag-strip"
-      class="absolute inset-x-0 top-0 h-11 [-webkit-app-region:drag]"
+      class="absolute inset-x-0 top-0 h-[44px] [-webkit-app-region:drag]"
     />
     <TrafficLight />
     <Sidebar />

@@ -17,6 +17,7 @@ import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-
 import { getImageCacheWritePort } from './lib/ipc'
 import { registerVidOwnerResolver } from '@taiji/shared'
 import { useWorkflowStore } from './stores/workflow'
+import './styles/bundled-fonts'
 import './style.css'
 
 // dev 模式注入（core headless 化，audit §15.6）：core 不能读 import.meta.env，
