@@ -54,7 +54,6 @@ function turnsLabel(turns: number[]): string {
 
 /**
  * 计算工具分布（按出现次数降序），用于 F8 提示 + details.toolDistribution。
- * 遍历 assistant entry 的 toolCall，复用 extractToolCalls。
  */
 function computeToolDistribution(
   turns: Turn[],

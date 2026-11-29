@@ -24,7 +24,6 @@ export default function planExtension(pi: ExtensionAPI) {
   // 即弃）两表收敛 + dissolveAll 解散方法（exitPlanMode 入口经它打 'self' 标）
   const planCtx = createPlanCtx();
 
-  // Register tool and command
   registerPlanTool(pi, planCtx);
   registerPlanCommand(pi, planCtx);
 

@@ -39,7 +39,6 @@
     >
       {{ t(viewLabelKey) }}
     </span>
-    <!-- 关闭 × -->
     <Button
       variant="ghost"
       size="icon"

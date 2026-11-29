@@ -96,7 +96,6 @@ describe('W3: platform-updater (W3TC5-7)', () => {
   let originalAppImage: string | undefined
 
   beforeEach(async () => {
-    // 保存 process.platform / arch / execPath / APPIMAGE 原值
     originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
     originalArch = Object.getOwnPropertyDescriptor(process, 'arch')
     // darwin 用例锁定 arch=arm64（mac 资产选择已 arch 感知，ADR-0198；不锁定则
