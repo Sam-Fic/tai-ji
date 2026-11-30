@@ -53,6 +53,12 @@ export interface HistoryResult {
    * （复用 notice-record 单源投影，seq 计入已应用基线，records 回放不二次投影）。
    */
   notices?: SessionLogRecord[]
+  /**
+   * [chat-log T-i R3] file_changes 记录段（`seq ≤ W` 升序）：变更集卡是该记录的派生态，
+   * 快照整体替换抹挂载、records 回放被 fromSeq 门挡下——applySnapshot 在替换后按序应用
+   * （复用 file_changes effect 单点，seq 计入已应用基线）。
+   */
+  fileChanges?: SessionLogRecord[]
   /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间） */
   prepend?: boolean
 }
@@ -105,6 +111,9 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
     // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）随 reply 透传——applySnapshot 整体
     // 替换后按序重投影，提示行不被替换抹掉。
     ...(reply.notices !== undefined && { notices: reply.notices }),
+    // [chat-log T-i R3] file_changes 记录段（seq ≤ W 升序）随 reply 透传——变更集卡不被
+    // 整体替换抹掉（同 notices 范式）。
+    ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
     ...(reply.prepend !== undefined && { prepend: reply.prepend }),
   }
 }

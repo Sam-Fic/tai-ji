@@ -51,6 +51,11 @@ export class SessionLogService implements SessionChatLogPort {
     const notices = cut.records
       .filter((r) => r.kind === 'notice' && r.seq <= cut.watermark)
       .map((r) => ({ seq: r.seq, epoch: r.epoch, kind: r.kind, key: r.key, payload: r.payload }))
+    // file_changes 记录段（T-i R3）：与 notices 同构同判据（seq ≤ W、权威全量体种类），
+    // 供消费方在整体替换后重放——否则变更集卡在切回 / 重连后永久丢失（记录派生态无 entry 承载）。
+    const fileChanges = cut.records
+      .filter((r) => r.kind === 'file_changes' && r.seq <= cut.watermark)
+      .map((r) => ({ seq: r.seq, epoch: r.epoch, kind: r.kind, key: r.key, payload: r.payload }))
     // 空种子补锚（docs/chat-log/api.md「冷启动种子」降级条款）：种子时点早于 pi 首次落盘
     // （首条 user/assistant 消息前文件不存在）→ 空种子，登记的 anchorEntryId 恒 null。锚的
     // 定义本就是「快照首条消息的文件侧身份」，种子时没的可由切快照时补派生——同一纯函数
@@ -69,6 +74,7 @@ export class SessionLogService implements SessionChatLogPort {
       messages,
       inflight: cut.inflight,
       notices,
+      fileChanges,
     }
   }
 

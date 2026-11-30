@@ -132,3 +132,22 @@ export function noticeRecordFrame(record: SessionLogRecord): ServerMessage {
     payload: { ...payload, seq: record.seq, epoch: record.epoch },
   } as ServerMessage
 }
+
+/**
+ * file_changes 记录 → wire 帧（chat-log T-i R3：快照 `fileChanges` 段的应用入口）。
+ *
+ * 与 noticeRecordFrame 同一范式：变更集卡是 `message.file_changes` **记录**的派生态（按
+ * messageId/hostKey 挂到 assistant 消息上），快照整体替换会抹掉挂载，records 回放又被
+ * fromSeq 门挡下（重连后 fromSeq ≥ W → recordsSince 恒空）——快照须像 notices 段一样把
+ * `seq ≤ W` 的 file_changes 记录带出，消费方替换后按序重放。帧形状与 runtime
+ * `SessionLog.recordToFrame` 的通用映射（KIND_FRAME_TYPES + `{...payload, seq, epoch}`）
+ * 逐字段一致，故本函数即该 kind 的单点（禁手抄）。
+ */
+export function fileChangeRecordFrame(record: SessionLogRecord): ServerMessage {
+  const payload = (record.payload ?? {}) as Record<string, unknown>
+  return {
+    type: 'message.file_changes',
+    seq: record.seq,
+    payload: { ...payload, seq: record.seq, epoch: record.epoch },
+  } as ServerMessage
+}

@@ -115,6 +115,8 @@ export interface ChatApiPort {
     inflight?: InflightSnapshot
     /** [chat-log T-f F7] notice 记录段（seq ≤ W 升序；applySnapshot 替换后按序重投影） */
     notices?: SessionLogRecord[]
+    /** [chat-log T-i R3] file_changes 记录段（seq ≤ W 升序；applySnapshot 替换后按序重放） */
+    fileChanges?: SessionLogRecord[]
     prepend?: boolean
   }>
   /** 订阅指定 session 的流式消息事件，返回取消函数。

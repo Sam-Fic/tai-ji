@@ -217,6 +217,7 @@ function logChatLogResync(
     messages?: number
     records?: number
     notices?: number
+    fileChanges?: number
     gap?: boolean
     prepend?: boolean
   },
@@ -872,6 +873,9 @@ export class SessionMessageHandler {
           // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——快照整体替换后由消费方按序
           // 重投影，提示行不再被替换抹掉（core applySnapshot 复用 notice-record 单源投影）。
           notices: cut.notices,
+          // [chat-log T-i R3] file_changes 记录段（seq ≤ W 升序）——同 notices 范式：变更集卡
+          // 是该记录的派生态，整体替换抹挂载、records 回放被 fromSeq 门挡下，须由快照带出重放。
+          fileChanges: cut.fileChanges,
         })
       }
     }
@@ -1162,6 +1166,7 @@ export class SessionMessageHandler {
       anchorEntryId: cut?.anchorEntryId ?? null,
       records: records.length,
       notices: cut?.notices.length ?? 0,
+      fileChanges: cut?.fileChanges.length ?? 0,
       inflightBlocks: cut?.inflight.blocks.length ?? 0,
       inflightTools: cut?.inflight.tools.length ?? 0,
       ...(gap ? { gap: true } : {}),
@@ -1178,6 +1183,8 @@ export class SessionMessageHandler {
       // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——与 session.history reply 同字段同
       // 语义；桌面投影收敛入口是 history 快照，本字段供契约完备与按 reply 重建的消费方。
       notices: cut?.notices ?? [],
+      // [chat-log T-i R3] file_changes 记录段——同 notices 语义（history reply 同字段）。
+      fileChanges: cut?.fileChanges ?? [],
     })
   }
 

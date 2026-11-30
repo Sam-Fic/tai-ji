@@ -29,6 +29,13 @@ export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 
    * 投影，seq 计入已应用基线，随后的 records 回放不二次投影）。
    */
   notices: SessionLogRecord[]
+  /**
+   * file_changes 记录段（T-i R3，api.md「命令」节）：驻留窗内 `seq ≤ W` 的 file_changes
+   * 记录，按 seq 升序。变更集卡是该记录的派生态（按 messageId/hostKey 挂到 assistant 消息），
+   * 快照整体替换抹掉挂载、records 回放又被 fromSeq 门挡下（重连后 fromSeq ≥ W → 恒空）——
+   * 本段让消费方在替换后按序重放（core applySnapshot → file_changes effect 单点）。
+   */
+  fileChanges: SessionLogRecord[]
 }
 
 /** session.logDump reply 的日志侧字段（records = 驻留记录原样，含 key / seq / kind）。 */

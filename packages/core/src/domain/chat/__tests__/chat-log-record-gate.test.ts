@@ -372,6 +372,34 @@ describe('applySnapshot 的 notice 记录段（chat-log T-f F7：快照整体替
     expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBeGreaterThanOrEqual(20)
   })
 
+  it('快照 fileChanges 段在整体替换后按序重放（变更集卡不被替换抹掉）', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    // 旧投影：先建宿主 assistant 消息，再经 live 期 file_changes 记录挂上变更集卡
+    store.applySnapshot(SID, { messages: [partitionUser('u-live'), { id: 'a-live', role: 'assistant', content: '旧回答', status: 'complete', timestamp: 1 }], epoch: 1, watermark: 10 })
+    store.applyRecord(SID, rec('message.file_changes', 20, {
+      key: 'a-live', messageId: 'a-live', changeSetStatus: 'ready', isFullSet: true,
+      fileChanges: [{ filePath: '.x.txt', status: 'added' }],
+    }, 1))
+    expect(store.getChangeSetStatus(SID, 'a-live')).toBe('ready')
+
+    // 重连 / 切回快照（epoch 1 / W=30）：fold 出的 messages 不含 file_changes 派生态，
+    // fileChanges 段携带 seq ≤ W 的 file_changes 记录 → 替换后按序重放。
+    store.applySnapshot(SID, {
+      messages: [partitionUser('f-u1'), { id: 'a-live', role: 'assistant', content: '回答', status: 'complete', timestamp: 1 }],
+      epoch: 1,
+      watermark: 30,
+      fileChanges: [{
+        seq: 20, epoch: 1, kind: 'file_changes', key: 'a-live',
+        payload: { sessionId: SID, key: 'a-live', messageId: 'a-live', changeSetStatus: 'ready', isFullSet: true, fileChanges: [{ filePath: '.x.txt', status: 'added' }] },
+      }],
+    })
+
+    expect(store.getChangeSetStatus(SID, 'a-live')).toBe('ready')
+    // seq 计入已应用基线（防随后的 records 回放二次投影——effect 侧另有 hostKey 幂等双保险）
+    expect(store.testInternals._foldStatesForTest.get(SID)?.appliedSeq).toBeGreaterThanOrEqual(20)
+  })
+
   it('旧 runtime reply 无 notices 字段 = 零提示段（向后兼容，行为与改造前一致）', () => {
     const { store, dispose } = makeStore()
     cleanup = dispose

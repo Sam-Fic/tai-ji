@@ -280,6 +280,7 @@ export {
   TRUNCATED_STOP_REASONS,
   buildNoticeFrame,
   noticeRecordFrame,
+  fileChangeRecordFrame,
   nextNoticeKey,
   type ChatNoticeRecordPayload,
 } from './chat-notice'

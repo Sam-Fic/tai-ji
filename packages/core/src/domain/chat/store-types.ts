@@ -23,6 +23,13 @@ export interface SnapshotMeta {
    * 随后的 records 回放不二次投影）。
    */
   notices?: readonly SessionLogRecord[]
+  /**
+   * file_changes 记录段（chat-log T-i R3）：`seq ≤ W` 的 file_changes 记录（按 seq 升序）。
+   * 变更集卡是该记录的派生态（按 messageId/hostKey 挂到 assistant 消息），快照整体替换会
+   * 抹掉挂载且 records 回放被 fromSeq 门挡下——applySnapshot 在替换后按序应用这些记录
+   * （复用 effects file_changes 单点，seq 计入已应用基线）。
+   */
+  fileChanges?: readonly SessionLogRecord[]
   /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；水位语义不动） */
   prepend?: boolean
 }

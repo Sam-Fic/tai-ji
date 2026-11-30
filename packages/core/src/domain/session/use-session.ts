@@ -85,6 +85,7 @@ export interface ChatHydratePort {
     anchorEntryId?: string | null
     inflight?: InflightSnapshot
     notices?: SessionLogRecord[]
+    fileChanges?: SessionLogRecord[]
     prepend?: boolean
   }>
   /** 该 session 是否已 hydrate（幂等检查：已回填不重复拉取） */
@@ -341,7 +342,7 @@ export function createUseSession(deps: UseSessionDeps) {
     // [u4d] 窗口状态随 reconcile 一并写入 chat store（truncated/loadedTurns/totalTurnsEstimate
     // 单点存截断窗口状态；合并语义见 store.reconcileHistory——truncated=true 窗口段覆盖、
     // 更早历史保留，false 收敛顶部条）
-    // [chat-log T-a1] 快照元数据（epoch/watermark/anchorEntryId/inflight/notices/prepend）
+    // [chat-log T-a1] 快照元数据（epoch/watermark/anchorEntryId/inflight/notices/fileChanges/prepend）
     // 随 reply 透传 applySnapshot（旧 runtime reply 缺省 = epoch 0 文件直读快照语义；无任一
     // 字段时不传 meta，调用形态与旧 reply 完全一致）。
     // [chat-log T-f F7] notices = seq ≤ W 的 notice 记录段——applySnapshot 整体替换后按序
@@ -352,6 +353,7 @@ export function createUseSession(deps: UseSessionDeps) {
       ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
       ...(reply.inflight !== undefined && { inflight: reply.inflight }),
       ...(reply.notices !== undefined && { notices: reply.notices }),
+      ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
       ...(reply.prepend !== undefined && { prepend: reply.prepend }),
     }
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)

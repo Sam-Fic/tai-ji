@@ -38,7 +38,7 @@ import type {
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, noticeRecordFrame } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, noticeRecordFrame, fileChangeRecordFrame } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
 import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
@@ -580,6 +580,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 快照 inflight 非空（在飞块 / 运行中工具尾窗）或本地保留记录（seq > W）中存在
     // 「其后尚无 turn_complete 的 message_start」→ true；否则 false（离线快照 / 已收尾窗口）。
     setTurnInFlight(sessionId, snapshotSaysTurnInFlight(snapshot, st))
+    // [chat-log T-i R3] file_changes 记录段应用：整体替换后按 seq 升序过 file_changes effect
+    // （单源：经 dispatchMessageEventTo 走 effects 注册表，与 live / records 回放同一投影）——
+    // 先于 notices 段：变更集卡挂到 assistant 消息上，提示行是独立 static 项，两者互不依赖，
+    // 但记录段统一按 seq 升序应用（file_changes 的 seq 恒 ≤ W，同 notice）。
+    if (snapshot.fileChanges !== undefined && snapshot.fileChanges.length > 0) {
+      applySnapshotFileChanges(sessionId, st, snapshot.fileChanges)
+    }
     // [chat-log T-f F7] notice 记录段应用：整体替换后按 seq 升序过 notice-record 投影
     // （单源：经 dispatchMessageEventTo 走 effects 注册表，与 live / records 回放同一投影）。
     // 先于规则⑤重放——notice 的 seq 恒 ≤ W（权威全量体种类），重放段是 seq > W 的记录，
@@ -620,6 +627,23 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 携带 notices 的兼容形态：簿记不推进 W 时由本行兜底），随后的 records 回放与 live
    * 记录都被 no-op 门挡下，不二次投影。
    */
+  /**
+   * [chat-log T-i R3] 快照 file_changes 记录段应用（applySnapshot 整体替换后、notices 段之前
+   * 调用）：按 seq 升序逐条经 dispatchMessageEventTo 过 effects 注册表——file_changes 记录的
+   * 投影单点（effects/registry 的 message.file_changes handler）与 live / records 回放同一实现。
+   * 帧重建用 shared fileChangeRecordFrame（runtime recordToFrame 通用映射的同形态单点）。
+   * seq 计入 appliedSeq 基线：同 notices 契约（file_changes 是权威全量体种类、seq 恒 ≤ W），
+   * 随后的 records 回放里 seq ≤ W 的同类记录被 no-op 门挡下，不二次投影；effect 侧另有
+   * messageId/hostKey 幂等 upsert 双保险。
+   */
+  function applySnapshotFileChanges(sessionId: string, st: SessionFoldState, records: readonly SessionLogRecord[]): void {
+    const ordered = [...records].sort((a, b) => a.seq - b.seq)
+    for (const record of ordered) {
+      dispatchMessageEventTo(sessionId, fileChangeRecordFrame(record))
+      st.appliedSeq = Math.max(st.appliedSeq, record.seq)
+    }
+  }
+
   function applySnapshotNotices(sessionId: string, st: SessionFoldState, notices: readonly SessionLogRecord[]): void {
     const ordered = [...notices].sort((a, b) => a.seq - b.seq)
     for (const record of ordered) {

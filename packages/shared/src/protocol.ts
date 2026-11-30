@@ -3088,7 +3088,7 @@ export interface ServerMessageMapBase {
   // notices（chat-log T-f F7）：驻留窗内 seq ≤ W 的 notice 记录（按 seq 升序），与
   // session.history reply 同字段同语义（投影收敛入口 = history 快照；records 回放里 seq ≤ W
   // 的 notice 记录被消费方 no-op 门挡下，不二次投影）。
-  'session.subscribe': { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: InflightSnapshot; notices?: SessionLogRecord[] }
+  'session.subscribe': { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: InflightSnapshot; notices?: SessionLogRecord[]; fileChanges?: SessionLogRecord[] }
   // session.commands：pi 扩展命令列表（fetchAndBroadcastCommands 广播）
   // sourceInfo 透传自 pi get_commands 的 RpcSlashCommand（SKILL.md / extension 文件路径等），可选（旧消费方向后兼容）
   'session.commands': { sessionId: string; commands: Array<{ name: string; description?: string; source: string; sourceInfo?: CommandSourceInfo }> }
@@ -3639,6 +3639,11 @@ export interface ServerMessageMapBase {
     // 后按序应用这些 notice（core applySnapshot 复用 notice-record 单源投影，seq 计入已应用
     // 基线，随后的 records 回放不二次投影）。缺省 / 空数组 = 无提示记录。
     notices?: SessionLogRecord[]
+    // fileChanges（chat-log T-i R3）：驻留窗内 `seq ≤ W` 的 file_changes 记录（按 seq 升序）。
+    // 变更集卡是该记录的派生态（按 messageId/hostKey 挂载），快照整体替换会抹掉挂载、records
+    // 回放又被 fromSeq 门挡下（重连后 fromSeq ≥ W）——消费方在替换后按序应用这些记录（core
+    // applySnapshot 复用 file_changes effect 单点，seq 计入已应用基线）。缺省 / 空数组 = 无。
+    fileChanges?: SessionLogRecord[]
     // prepend：true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；watermark/epoch 不变）。
     prepend?: boolean
   }
