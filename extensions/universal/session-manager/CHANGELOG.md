@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-manager
 
+## 0.8.2
+
+### Patch Changes
+
+- df5ae796f: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.32.0 → @zhushanwen/extension-protocol@0.33.0, @zhushanwen/pi-delivery-port@0.4.5 → @zhushanwen/pi-delivery-port@0.4.6)
+
 ## 0.8.1
 
 ### Patch Changes
