@@ -9,7 +9,7 @@
 //
 // 本文件锁两件事（2026-11-29 通道三分后口径更新）：
 //   ① 投递形态 = **user 行即时送达**（sendSmartContextUserNotice：无 deliverAs，空闲同帧 append，
-//      只交结构化 details）+ **agent 行在 before_agent_start 实时复核后注入**（display:false，
+//      只交结构化 details + 一句原生 TUI 兜底正文）+ **agent 行在 before_agent_start 实时复核后注入**（display:false，
 //      返回 { message } 挂本轮 prompt；投递那一刻重读用量，压缩过的档位不再说）——
 //      不再用 sendUserMessage，也不再走 nextTurn 队列（2026-11-29 二次收紧：队列本身
 //      就是「投递时事实已变」的温床）；
@@ -131,7 +131,9 @@ describe("D4①: 越档提醒 nextTurn 投递（不自起 run，随下次 prompt
 		expect(userMessage).toMatchObject({
 			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
 			display: true,
-			content: "",
+			// content 是独立 pi TUI 的兜底正文（S-22：原生 TUI 不读 details，空串会渲染空框）；
+			// taiji 侧 details 命中即忽略它，短语由 ui 按 i18n 组装
+			content: "上下文接近上限",
 			details: {
 				source: "threshold-reminder",
 				tokens: 250_000,

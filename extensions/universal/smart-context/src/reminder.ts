@@ -5,8 +5,8 @@
  * - 常驻类（buildThresholdReminder / buildSwitchNotice / buildDownshiftNotice）由
  *   `before_agent_start` handler 在**投递那一刻复核后**注入（触发时只记 pending，见该 handler）；
  * - 一次性事实回执（压缩完成）经 notices.ts 的 sendSmartContextAgentNotice（nextTurn）。
- * 文案本身不得含会过期的用量数字——`buildThresholdReminder` 的 tokens/contextWindow 入参只
- * 用于降智提示判据与旧签名兼容，正文只写档位这类配置常量。
+ * 档位是配置常量，可携带；用量数字不进 agent 文案（buildThresholdReminder 的签名里
+ * 根本没有用量参数，想带也无处可带）。
  * 措辞原则（目标 3）：提醒是数据投递不是指令——给三条件自查清单 + 明确的"可忽略"出口，
  * 避免 agent 见提醒就压缩。
  */
@@ -36,8 +36,6 @@ import {
  */
 export function buildThresholdReminder(
 	crossedThresholds: readonly number[],
-	tokens: number,
-	contextWindow: number,
 	compactionCount: number,
 	allThresholds: readonly number[] = crossedThresholds,
 ): string {
@@ -62,6 +60,16 @@ export function buildThresholdReminder(
 /** 降智提示单行（D13-12，工具结果复用）。 */
 export function buildDegradationHintLine(): string {
 	return `Note: this session has been compacted multiple times; fine-grained details may be lost. If the task allows, consider starting a new session.`;
+}
+
+/**
+ * pi 内建自动压缩触发线（window − reserveTokens 默认值，权威值经 pi 包导出直读）。
+ *
+ * 单点化（S-4）：downshift 检测与待投复核谓词（index.ts 入队点）都要用这条线，两处各算
+ * 一遍就会漂移；算式只在这里出现一次。
+ */
+export function compactionTriggerLine(contextWindow: number): number {
+	return contextWindow - DEFAULT_COMPACTION_SETTINGS.reserveTokens;
 }
 
 /**
@@ -92,8 +100,7 @@ export function buildDownshiftNotice(
 		return null;
 	}
 	if (newWindow >= previousWindow) return null;
-	// pi 内建自动压缩触发线（window − reserveTokens 默认值，权威值经 pi 包导出直读）
-	const triggerLine = newWindow - DEFAULT_COMPACTION_SETTINGS.reserveTokens;
+	const triggerLine = compactionTriggerLine(newWindow);
 	if (tokens < triggerLine) return null;
 	// 窗口大小（newWindow）是模型常量、此刻起稳定，可携带；当前 tokens 会漂移，故不写死——
 	// 改为「已越过你当前模型窗口的触线」这种对注入时刻仍成立的事实陈述。

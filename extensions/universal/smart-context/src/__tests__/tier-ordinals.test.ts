@@ -13,7 +13,7 @@ describe("档位绝对序号（2026-11-29 实报缺陷回归）", () => {
     expect(tierOrdinals([400_000, 500_000, 600_000], [350_000])).toEqual([]);
   });
   it("agent 文案输出「600K（第 3 档）」", () => {
-    const msg = buildThresholdReminder([600_000], 613_523, 1_000_000, 0, [400_000, 500_000, 600_000]);
+    const msg = buildThresholdReminder([600_000], 0, [400_000, 500_000, 600_000]);
     expect(msg.split("\n")[0]).toContain("600K（第 3 档）");
     expect(msg).not.toContain("（第 1 档）");
   });

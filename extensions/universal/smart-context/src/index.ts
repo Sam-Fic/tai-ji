@@ -31,7 +31,8 @@
  *
  * 通知投递路径（D4①，delivery-ownership-kernel，2026-11-29 通道三分重构）：
  *   - **user 通道**（sendSmartContextUserNotice / …UserText）：触发即达（无 deliverAs 的
- *     即时形态），对话流立刻出现；只交结构化事实或短语，细则由 ui 组装进悬停详情。
+ *     即时形态），对话流立刻出现；只交结构化事实或短语，细则由 ui 组装进悬停详情
+ *     （另有一句独立 pi TUI 兜底正文，见 notices.ts 的 STANDALONE_FALLBACK_TEXT）。
  *     覆盖：阈值提醒、压缩失败、/compact 回执（busy / start-failed）。
  *   - **agent 通道**：display:false，不进对话流。两条投递路径按内容性质分：
  *     ① 常驻上下文注入（三条件自查 / 模型跨界 / downshift）→ **投递点 = before_agent_start**
@@ -45,7 +46,6 @@
  * 需续跑兜底。
  */
 
-import { DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { setPiHandle } from "@zhushanwen/pi-extension-logger";
@@ -75,7 +75,7 @@ import {
 	sendCompactionPersistSignal,
 	SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
 } from "./notices.js";
-import { buildDownshiftNotice, buildSwitchNotice, buildThresholdReminder } from "./reminder.js";
+import { buildDownshiftNotice, buildSwitchNotice, buildThresholdReminder, compactionTriggerLine } from "./reminder.js";
 import { registerCompactContextTool } from "./tool.js";
 import {
 	countCompactions,
@@ -176,8 +176,6 @@ function buildTierReminderLine(params: {
 	}
 	const line = buildThresholdReminder(
 		stillTrue,
-		usageView.tokens,
-		usageView.contextWindow,
 		readCompactionCount(ctx),
 		config.reminderThresholds,
 	);
@@ -214,7 +212,6 @@ function collectDeliveredNotices(
  * 也就守住了行数上限。
  */
 function collectAgentNotices(
-	_pi: ExtensionAPI,
 	state: SessionState,
 	ctx: ExtensionContext,
 	readCompactionCount: (ctx: ExtensionContext) => number,
@@ -233,6 +230,11 @@ function collectAgentNotices(
 
 	const lines: string[] = [];
 	let detailSource: "agent-threshold-reminder" | "model-switch" | "model-downshift" | undefined;
+	// 多行合并时 details.source 只记首条（排障定位取舍，S-5）：本条是 display:false 的
+	// agent 上下文注入，details.source 不进用户视野、也不参与任何分诊判定（runtime 分诊
+	// 只认落盘信号词 compaction-entry-appended），它唯一的用途是排障时定位「这行长自哪类
+	// 触发」。合并行本身已在 content 里逐行可读，source 记首条即可定位主因；为每行各记一个
+	// source 要么把字段改成数组（读侧全部要跟着改），要么丢信息——两者都不值。
 	const tierLine = buildTierReminderLine({
 		pendingTiers,
 		gatingActive: isGatingActive(config, modelId),
@@ -269,12 +271,12 @@ function collectAgentNotices(
  */
 function queueSwitchNotice(state: SessionState, unavailable: boolean, modelId: string): void {
 	const notice = buildSwitchNotice(unavailable ? "unavailable" : "available", modelId);
-	debugLog(`switch notice: ${unavailable ? "unavailable" : "available"} (${modelId})`);
 	state.agentPendingNotices.push({
 		kinds: ["model-switch"],
 		content: notice,
 		stillTrue: (_usage, currentModelId) => currentModelId === modelId,
 	});
+	// 入队后只留一条日志：记「已入队」这一事实（上面那条同语义的先行日志是重复的，S-12）
 	debugLog(`switch notice pending: ${unavailable ? "unavailable" : "available"} (${modelId})`);
 }
 
@@ -658,7 +660,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	// 投递形态：before_agent_start 返回 { message } —— pi 把它作为 custom role 消息挂在本轮
 	// prompt 之后（agent-session.js 的 before_agent_start 分支），display:false 使对话流不渲染，
 	// 与 todo-context 同款范式；不走 nextTurn 队列，因此不存在「排队期间事实已变」的窗口。
-	pi.on("before_agent_start", (_event, ctx) => collectAgentNotices(pi, state, ctx, readCompactionCount));
+	pi.on("before_agent_start", (_event, ctx) => collectAgentNotices(state, ctx, readCompactionCount));
 
 	// ── 模型切换：跨界通知 + downshift 提醒（D5，仅跨界时注入一次）──
 	// event 类型由 on() 重载上下文推导为 SDK ModelSelectEvent（不在包根导出，省略标注）
@@ -684,8 +686,12 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			event.previousModel?.contextWindow,
 			event.model?.contextWindow,
 		);
-		if (downshift && isGatingActive(config, modelId)) {
-			queueDownshiftNotice(state, modelId, downshift, (event.model?.contextWindow ?? 0) - DEFAULT_COMPACTION_SETTINGS.reserveTokens);
+		// 入队判据 = buildDownshiftNotice 的输出本身：它非 null 就已证明新窗口是 number
+		// （非 number 的 newWindow 在它首行就 return null），因此这里不需要
+		// `event.model?.contextWindow ?? 0` 这类必然落不到的死兜底（S-4）
+		const newWindow = event.model?.contextWindow;
+		if (downshift !== null && newWindow !== undefined && isGatingActive(config, modelId)) {
+			queueDownshiftNotice(state, modelId, downshift, compactionTriggerLine(newWindow));
 		}
 	});
 }

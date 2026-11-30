@@ -10,8 +10,9 @@ import { buildSameModelInstruction, buildTranscriptPointer, CHECKPOINT_PREAMBLE 
 
 describe("buildThresholdReminder（D3/D4：数据投递不强制）", () => {
 	it("agent 通道：只带档位（配置常量），不含会过期的用量数字；三条件自查与可忽略出口保留", () => {
-		const msg = buildThresholdReminder([200_000], 215_000, 1_000_000, 0);
-		// 用量数字不进 agent 文案：nextTurn 延迟注入时它们已过期（2026-11-29 用户报）
+		// 签名里没有用量参数（S-11 删死参）：想带过期数字也无处可带。下面两条 not.toContain
+		// 是「文案不许出现用量形态」的回归断言（防止有人把数字拼回正文）
+		const msg = buildThresholdReminder([200_000], 0);
 		expect(msg).not.toContain("215K");
 		expect(msg).not.toContain("21.5%");
 		expect(msg).toContain("200K");
@@ -25,13 +26,13 @@ describe("buildThresholdReminder（D3/D4：数据投递不强制）", () => {
 	});
 
 	it("多档合并为一条消息", () => {
-		const msg = buildThresholdReminder([200_000, 400_000], 430_000, 1_000_000, 0);
+		const msg = buildThresholdReminder([200_000, 400_000], 0);
 		expect(msg).toContain("200K（第 1 档）、400K（第 2 档）");
 	});
 
 	it("累计压缩 ≥2 次附降智提示（D13-12）", () => {
-		const without = buildThresholdReminder([200_000], 215_000, 1_000_000, 1);
-		const with_ = buildThresholdReminder([200_000], 215_000, 1_000_000, 2);
+		const without = buildThresholdReminder([200_000], 1);
+		const with_ = buildThresholdReminder([200_000], 2);
 		expect(without).not.toContain("compacted multiple times");
 		expect(with_).toContain("compacted multiple times");
 		expect(with_.split("\n")).toHaveLength(3);

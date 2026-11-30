@@ -9,7 +9,8 @@
  *     挂回合尾（秒级）。**禁止**挂 nextTurn：队列要等用户下一条消息才 drain，届时用量/事实
  *     已变，用户看到的是过去的判断（2026-11-29 实测：23:10 的提醒 04:25 才送达，数字早已
  *     不成立）。文案只交**事实字段**（tokens / contextWindow / percent / crossedTiers /
- *     firedAt / advice），短语与 meta 由 ui `SystemNotice` 按 i18n 组装——扩展不写用户文案。
+ *     firedAt / advice），短语与 meta 由 ui `SystemNotice` 按 i18n 组装——扩展不写用户文案
+ *     （content 只放一句独立 pi TUI 的兜底正文，见 sendSmartContextUserNotice 头注）。
  *
  *  B. **agent 通道**：给模型的上下文注入，display:false，不进对话流。分两条路径：
  *     - 常驻内容（三条件自查 / 模型可用性 / 窗口触线）**本文件不提供入口**——
@@ -101,6 +102,20 @@ export function sendSmartContextAgentNotice(
 }
 
 /**
+ * user 通道通知的独立宿主兜底正文（S-22）。
+ *
+ * 本扩展在 extensions/universal/，独立 pi 用户可以单独安装：pi 原生 TUI 不读 details，
+ * content 空串会渲染成一个空的自定义消息框（用户看到一坨空白）。taiji 侧不受影响——
+ * `SystemNotice` 的结构化分支命中后主体由 ui 按 i18n 组装，content 从不参与渲染
+ * （`resolveNotice` 的 smart-context 分支不读 message.content）。
+ *
+ * 取值与 ui 短语 `panel.message.smartContextThreshold` 等价（同一句话，两份措辞源是既有
+ * 裁决：ui 要 i18n、这里只服务无 i18n 的原生 TUI）。**新增 user source 走本函数时必须
+ * 同步核对这句话是否仍等价**——它是兜底不是第二文案源，不该长成独立措辞。
+ */
+const STANDALONE_FALLBACK_TEXT = "上下文接近上限";
+
+/**
  * 注入一条 **user 通道** 通知（触发即达，对话流立刻可见）。
  *
  * 形态 = 无 deliverAs + `{triggerTurn:false}`：pi `sendCustomMessage` 该形态空闲时直接
@@ -120,9 +135,9 @@ export function sendSmartContextUserNotice(
 	pi.sendMessage(
 		{
 			customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
-		// content 留空：用户行文案由 ui 从 details 组装（同一入口也服务仅文本兜底的旧路径，
-		// 那里 content 非空——见 sendSmartContextUserText）
-			content: "",
+		// content 放兜底正文（独立 pi TUI 用，理由见 STANDALONE_FALLBACK_TEXT）；taiji 侧
+		// details 解析命中即忽略它
+			content: STANDALONE_FALLBACK_TEXT,
 			display: true,
 			details: { ...details, source },
 		},
@@ -133,9 +148,9 @@ export function sendSmartContextUserNotice(
 /**
  * 纯文本 user 行（失败回执类：原因文案本身即事实，无结构化字段可拆）。
  *
- * 为什么不复用 sendSmartContextUserNotice：那一条的 content 恒空、靠 details 组装；失败回执
- * 的主体就是一句人话（含模型/原因），直接给 content 更省一次映射，ui 走兜底分支
- * （单行短语，超阈值的部分进悬停详情）。
+ * 为什么不复用 sendSmartContextUserNotice：那一条只交 details、content 是给原生 TUI 的
+ * 兜底正文；失败回执的主体就是一句人话（含原因），直接给 content 更省一次映射，ui 走
+ * 兜底分支（单行短语，超阈值的部分进悬停详情）。
  */
 export function sendSmartContextUserText(
 	pi: Pick<ExtensionAPI, "sendMessage">,
@@ -199,18 +214,18 @@ export function buildUserThresholdNotice(input: {
 		input.contextWindow > 0
 			? Number(((input.tokens / input.contextWindow) * PERCENT_SCALE).toFixed(PERCENT_DECIMALS))
 			: undefined;
+	// 绝对序号必须写侧算：ui 只知道「越过了哪几个值」，不知道它们在用户配置里排第几。
+	// 单独越过 600K 是第 3 档（不是第 1 档）——用列表下标推断曾在提示条里输出
+	// 「600K（第 1 档）」（2026-11-29 用户实际看到）。
+	// 同一个算式原先后求值两次（序号数组本身 + 它的 length 判空），提为局部变量单点求值（S-12）
+	const ordinals = tierOrdinals(input.allThresholds, input.crossedTiers);
 	return {
 		source: "threshold-reminder",
 		tokens: input.tokens,
 		contextWindow: input.contextWindow,
 		...(percent !== undefined && { percent }),
 		crossedTiers: [...input.crossedTiers],
-		// 绝对序号必须写侧算：ui 只知道「越过了哪几个值」，不知道它们在用户配置里排第几。
-		// 单独越过 600K 是第 3 档（不是第 1 档）——用列表下标推断曾在提示条里输出
-		// 「600K（第 1 档）」（2026-11-29 用户实际看到）。
-		...(tierOrdinals(input.allThresholds, input.crossedTiers).length > 0 && {
-			crossedTierOrdinals: tierOrdinals(input.allThresholds, input.crossedTiers),
-		}),
+		...(ordinals.length > 0 && { crossedTierOrdinals: ordinals }),
 		tierCount: input.allThresholds.length,
 		firedAt: input.firedAt,
 		advice: "达成阶段边界后压缩上下文；正在推进的工作可直接继续。",
