@@ -123,6 +123,21 @@ export interface UseQuotaQueryResult {
 }
 
 /**
+ * 迟到写门禁（F01-1 / D4-1 / D4-9）：查询结果写回 store 前复核 provider 仍处于
+ * 「在册且 quota.enabled」态。
+ *
+ * 关闭为什么需要门禁：enabled 过滤（调用前）与结果写回（RPC 落定后）之间隔着整个查询
+ * 窗口；窗口内用户关额度 / 删 provider → clearCache 已执行 → 迟到写会把清掉的缓存复活
+ * （僵尸条目）。三条写路径共用本谓词——fetchProviderQuota 主链（成功/失败/reject 三支）
+ * + runCookieRefresh 续期 force 重查（成功/reject 两支）——消除「主路径修了、姊妹路径
+ * 漏掉」的同构漏口（D4-1：reject 支也曾漏挡，2026-11-30 终局核验补上）。
+ */
+export function quotaWriteAllowed(providerId: string): boolean {
+  const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
+  return entry !== undefined && entry.quota?.enabled === true
+}
+
+/**
  * 单 provider 额度查询执行体（hover 与调用计数触发共用的唯一路径，quota-call-refresh §G1）。
  *
  * 从 useQuotaQuery.onHoverEnter 原样抽出（行为零变化）：markPending 并发保护 →
@@ -138,21 +153,6 @@ export interface UseQuotaQueryResult {
  *   本函数再 claim 同一槽必被自己的并发保护挡掉而永不发请求，故跳过内部 claim。槽的
  *   释放仍由本函数 finally 承担（两条触发路径的占用/释放严格配对）。
  */
-/**
- * 迟到写门禁（F01-1 / D4-1 / D4-9）：查询结果写回 store 前复核 provider 仍处于
- * 「在册且 quota.enabled」态。
- *
- * 关闭为什么需要门禁：enabled 过滤（调用前）与结果写回（RPC 落定后）之间隔着整个查询
- * 窗口；窗口内用户关额度 / 删 provider → clearCache 已执行 → 迟到写会把清掉的缓存复活
- * （僵尸条目）。三条写路径共用本谓词——fetchProviderQuota 主链（成功/失败/reject 三支）
- * + runCookieRefresh 续期 force 重查（成功/reject 两支）——消除「主路径修了、姊妹路径
- * 漏掉」的同构漏口（D4-1：reject 支也曾漏挡，2026-11-30 终局核验补上）。
- */
-export function quotaWriteAllowed(providerId: string): boolean {
-  const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
-  return entry !== undefined && entry.quota?.enabled === true
-}
-
 export async function fetchProviderQuota(providerId: string, pendingHeld = false): Promise<void> {
   const store = useQuotaStore()
   if (!pendingHeld && !store.markPending(providerId)) return // 并发保护：已在查询中
