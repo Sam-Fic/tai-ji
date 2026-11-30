@@ -218,6 +218,8 @@ export default {
     aggProcessLabel: '过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
+    // 无详情宿主（MF-12）：移动壳无右抽屉，过程卡成员行转显式禁用态时的悬停提示
+    aggToolRowNoDetail: '移动端暂无详情入口',
     // 过程卡窗口滚动提示（chat-flow-v2）：进行中贴底时写「更早 N 条」、上滚后写「回到最新」；
     // 落成后从第一条读起时写「下面还有 N 条」、滚到底后写「回到开头」
     procTapeEarlier: '更早 {count} 条',
@@ -282,6 +284,9 @@ export default {
     smartContextFailureLabel: '失败原因与恢复',
     smartContextCompactionBusy: '压缩进行中',
     smartContextCompactionNotStarted: '压缩未启动',
+    // 四类用户 source 之外的中性短语（S-3：agent 注入 / 结果回执 / 落盘信号 / 第三方 source
+    // 不猜语义，只报「这是条上下文通知」）
+    smartContextGeneric: '上下文通知',
     // [system-notice-rendering-upgrade U3] 边界行拆主/从两段（D5，U6 消费）：计数主文案 +
     // 「已继续处理」从文案。值不带前导点——点号由消费侧按「有主文案才加」条件渲染
     // （设计 D5「无主文案时不带前导点」，分离号与文案两段）

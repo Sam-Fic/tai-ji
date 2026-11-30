@@ -123,6 +123,7 @@ import {
   parseRespawnNoticeVariant,
   parseBackgroundBashDetails,
   parseSmartContextNoticeDetails,
+  SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
 } from '@taiji/shared'
 import type {
   Message,
@@ -245,10 +246,18 @@ function resolveNotice(message: Message): NoticeView {
   if (bash) return bashNotice(bash)
   // [system-notice-polish 2026-11-29] smart-context 用户行：扩展只交结构化事实
   // （tokens/percent/档位/触发时刻/建议），短语与 meta 在 ui 侧按 i18n 组装——同一行不会
-  // 出现「扩展文案 vs ui 文案」两份措辞。解析命中即接管；失败落下方兜底原文行（旧 session
-  // 的纯文本 content 仍可见，不静默丢消息）。
-  const sc = parseSmartContextNoticeDetails(message.details)
-  if (sc) return smartContextNotice(sc)
+  // 出现「扩展文案 vs ui 文案」两份措辞。两道准入（缺一不走结构化分支）：
+  //  ① customType 闸门（S-3）：details 带字符串 source 的可见 system 消息有别的来源，
+  //     不能仅凭 source 形状就接管渲染；
+  //  ② 事实字段闸门（MF-11）：details 除 source 外没有任何事实字段 = 基期旧形态
+  //     （content 长文案 + details 仅 source），此时原文在 content 里，结构化分支的
+  //     短语/meta 全由 details 派生会把它丢成空屏——落下方兜底原文行，超 40 字符自动
+  //     挂全文悬停（恢复旧行为）。
+  const sc =
+    message.customType === SMART_CONTEXT_NOTICE_CUSTOM_TYPE
+      ? parseSmartContextNoticeDetails(message.details)
+      : null
+  if (sc && hasStructuredFacts(message.details)) return smartContextNotice(sc)
   if (message.compactionSummary) {
     const tokens = message.compactionSummary.tokensBefore
     // tokens 从主文案拆出为钉右 meta（D3）：主文案只留短语，数字进等宽 meta 供扫读对齐
@@ -293,9 +302,29 @@ function resolveNotice(message: Message): NoticeView {
 }
 
 /**
+ * smart-context 结构化事实准入门（MF-11）。
+ *
+ * 判据 = details 里除 source 外至少有一个已定义字段。source 只是用途判别、不是事实：
+ * 基期（nextTurn 时代）写侧的存量 session 行是 `content:<长文案>` + `details:{source}`，
+ * 结构化分支的短语 / meta / 详情全部由 details 派生，那种载荷进去只会渲染出空主体 +
+ * 空悬停，content 里的原文被静默丢弃。带事实字段 = 新写侧形态（扩展交事实、ui 组装
+ * 短语，content 恒空串），忽略 content 不丢信息。
+ *
+ * 按键判定而非枚举字段清单：SmartContextNoticeDetails 新增事实字段时本函数自动覆盖
+ * （枚举清单会漂移）。现役事实字段 = tokens / contextWindow / percent / crossedTiers /
+ * crossedTierOrdinals / tierCount / firedAt / advice / reason / circuitBreakerOpen。
+ */
+function hasStructuredFacts(details: unknown): boolean {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return false
+  return Object.entries(details as Record<string, unknown>).some(
+    ([key, value]) => key !== 'source' && value !== undefined,
+  )
+}
+
+/**
  * smart-context 用户行（system-notice-polish 2026-11-29）。
  *
- * 四类 source（登记表 SSOT = extension-protocol system-notices/registry.ts 的
+ * 四类用户 source（登记表 SSOT = extension-protocol system-notices/registry.ts 的
  * smart-context 行）：threshold-reminder（档位提醒）/ compact-failed（压缩失败）/
  * compact-busy（幂等回执）/ compact-start-failed（启动失败）。
  *
@@ -305,11 +334,29 @@ function resolveNotice(message: Message): NoticeView {
  *
  * 按 source 分派到三个行构造函数（各 source 的短语/meta/详情形态独立演化），共用派生量
  * （用量 meta / 详情用量行 / 触发时刻 fact）由 smartContextCommon 单点产出。
+ *
+ * 四类之外的 source（agent 上下文注入 / 结果回执 / 落盘信号，或第三方写入）不猜语义：
+ * 走中性短语 + 「有原因或建议才挂详情」——曾经它们一律落进 compactPendingNotice，用户
+ * 会看到一句与事实无关的「压缩未启动」（S-3）。
  */
 function smartContextNotice(d: SmartContextNoticeDetails): NoticeView {
   if (d.source === 'threshold-reminder') return thresholdReminderNotice(d)
   if (d.source === 'compact-failed') return compactFailedNotice(d)
-  return compactPendingNotice(d)
+  if (d.source === 'compact-busy' || d.source === 'compact-start-failed') return compactPendingNotice(d)
+  return genericSmartContextNotice(d)
+}
+
+/** 四类用户 source 之外的中性行（S-3）：只报「这是条上下文通知」，不断言具体发生了什么事。
+ *  详情用通用「通知全文」标签而非失败族标签——这条不一定是失败，套失败标签是把猜测当事实。 */
+function genericSmartContextNotice(d: SmartContextNoticeDetails): NoticeView {
+  const body = [d.reason ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n')
+  return {
+    icon: Info,
+    iconClass: ICON_NEUTRAL_CLASS,
+    text: t('panel.message.smartContextGeneric'),
+    // 无原因无建议时不挂详情（行内已完整呈现，悬停无增益）——与 compactPendingNotice 同判据
+    ...(body !== '' ? { detail: { label: t('panel.message.noticeDetailLabel'), body } } : {}),
+  }
 }
 
 /** smart-context 各 source 共用的派生量：钉右 meta（「用量 · 占比」）、详情正文的用量
@@ -343,21 +390,21 @@ function smartContextCommon(d: SmartContextNoticeDetails): SmartContextCommon {
 /** threshold-reminder 行：短语「上下文接近上限」+ 用量/占比 meta + 详情（用量/档位/建议）。 */
 function thresholdReminderNotice(d: SmartContextNoticeDetails): NoticeView {
   const common = smartContextCommon(d)
-  return {
+  const body = [common.usageLine, tierText(d) ?? '', d.advice ?? ''].filter((line) => line !== '').join('\n')
+  const view: NoticeView = {
     icon: Info,
     iconClass: ICON_NEUTRAL_CLASS,
     text: t('panel.message.smartContextThreshold'),
     meta: common.meta,
+  }
+  // 正文空串（三项全缺：没用量、没档位、没建议）时不挂详情——点状下划线加一个空悬停
+  // 面板比没有下划线更糟（S-10，判据同 compactPendingNotice）。
+  if (body === '') return view
+  return {
+    ...view,
     detail: {
       label: t('panel.message.smartContextThresholdLabel'),
-      body: [
-        common.usageLine,
-        // tierText 已是完整短语（「已越过第 3 档（共 3 档）」），不再套一层模板
-        tierText(d) ?? '',
-        d.advice ?? '',
-      ]
-        .filter((line) => line !== '')
-        .join('\n'),
+      body,
       // facts 只放「正文没说过的」事实：档位已在正文里（重复一次违反本行族的长度纪律），
       // 这里只补触发时刻——用户看到数字时最想知道的就是「这是刚才那一刻吗」。
       facts: common.firedAtFact,
@@ -390,8 +437,7 @@ function compactFailedNotice(d: SmartContextNoticeDetails): NoticeView {
   }
 }
 
-/** compact-busy / compact-start-failed 行：各自短语 + 详情（原因与恢复动作）。未知 source
- *  同走本档（不静默丢消息——短语取 start-failed 形态，detail 有则挂）。 */
+/** compact-busy / compact-start-failed 行：各自短语 + 详情（原因与恢复动作）。 */
 function compactPendingNotice(d: SmartContextNoticeDetails): NoticeView {
   const text = d.source === 'compact-busy'
     ? t('panel.message.smartContextCompactionBusy')

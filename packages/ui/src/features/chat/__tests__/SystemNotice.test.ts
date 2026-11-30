@@ -46,6 +46,7 @@ vi.mock('vue-i18n', async () => {
     'panel.message.smartContextFailureLabel': '失败原因与恢复',
     'panel.message.smartContextCompactionBusy': '压缩进行中',
     'panel.message.smartContextCompactionNotStarted': '压缩未启动',
+    'panel.message.smartContextGeneric': '上下文通知',
     'panel.message.compactionSummaryLabel': '压缩摘要',
     'common.copy': '复制',
     'common.copied': '已复制',
@@ -746,5 +747,117 @@ describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29
     })
     expect(wrapper.find('[data-testid="system-notice-text"]').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  // ── MF-11 旧形态准入 / S-3 customType 闸门 / S-10 空正文不挂详情 ─────────────────
+  //
+  // MF-11：基期（nextTurn 时代）写侧形态 = content 长文案 + details 仅 {source}。details 里
+  // 没有任何事实字段时结构化分支的短语/meta/详情全由 details 派生 → 主体空、悬停空，content
+  // 原文被静默丢弃。准入门把这类行推回兜底原文行（> 40 字符自动挂全文悬停）。
+  // S-3：details 带字符串 source 的可见 system 消息不都属于 smart-context（第三方扩展同样
+  // 会写 {source}），customType 不一致时不接管渲染；已登记但非四类用户 source（agent 注入 /
+  // 结果回执 / 落盘信号）走中性短语，不猜语义。
+  // S-10：详情正文三项全缺时不挂详情（点状下划线 + 空悬停面板比没有下划线更糟）。
+
+  /** 基期旧形态 fixture：details 只有 source，正文在 content（nextTurn 时代的长文案） */
+  function legacyScMessage(over: Partial<Message> = {}): Message {
+    return {
+      id: 'sc-legacy',
+      role: 'system',
+      customType: 'smart-context',
+      content:
+        '[smart-context] 上下文已越过提醒档位 600K（第 3 档）（档位是配置常量；当前用量以界面提示与 compact_context 的实时读数为准）。\n' +
+        '达阶段边界且后续不依赖早期细节时才调用 compact_context（三条件同时满足）；否则忽略本提示继续工作。',
+      details: { source: 'threshold-reminder' },
+      display: true,
+      status: 'complete',
+      timestamp: NOW,
+      ...over,
+    } as unknown as Message
+  }
+
+  it('MF-11: 旧形态（details 仅 source、原文在 content）→ 落兜底原文行，content 不丢', () => {
+    const wrapper = mount(SystemNotice, { props: { message: legacyScMessage() } })
+    const text = wrapper.get('[data-testid="system-notice-text"]')
+    // 原文可见（不是结构化短语，也不是空串）
+    expect(text.text()).toContain('[smart-context]')
+    expect(text.text()).toContain('compact_context')
+    expect(text.text()).not.toBe('上下文接近上限')
+    // 无 meta（结构化分支才产用量 meta）
+    expect(wrapper.find('[data-testid="system-notice-meta"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('MF-11: 旧形态长文案 → 悬停全文详情自动挂上（> 40 字符阈值，恢复旧行为）', async () => {
+    const wrapper = mount(SystemNotice, { props: { message: legacyScMessage() } })
+    const detail = await openDetailAndQuery(wrapper)
+    expect(detail?.querySelector('[data-testid="system-notice-detail-body"]')?.textContent).toContain('[smart-context]')
+    expect(detail?.textContent).toContain('通知全文')
+    wrapper.unmount()
+  })
+
+  it('S-3: customType 不是 smart-context → 不接管渲染（details 形状再像也只是普通 system 行）', () => {
+    const wrapper = mount(SystemNotice, {
+      props: {
+        message: {
+          id: 'sc-other',
+          role: 'system',
+          customType: 'third-party-notice',
+          content: '第三方扩展的原文',
+          details: { source: 'threshold-reminder', tokens: 613_523, percent: 61.4 },
+          display: true,
+          status: 'complete',
+          timestamp: NOW,
+        } as unknown as Message,
+      },
+    })
+    const text = wrapper.get('[data-testid="system-notice-text"]')
+    expect(text.text()).toBe('第三方扩展的原文')
+    expect(text.text()).not.toBe('上下文接近上限')
+    wrapper.unmount()
+  })
+
+  it('S-3: 已登记但非四类用户 source（agent 注入）→ 中性短语「上下文通知」，不猜成「压缩未启动」', () => {
+    const wrapper = mount(SystemNotice, {
+      props: { message: scMessage({ source: 'agent-threshold-reminder', advice: '三条件自查清单' }) },
+    })
+    expect(wrapper.get('[data-testid="system-notice-text"]').text()).toBe('上下文通知')
+    wrapper.unmount()
+  })
+
+  it('S-10: threshold-reminder 正文三项全缺（无用量/无序号/无建议）→ 不挂详情，无点状下划线', async () => {
+    // crossedTiers 让准入门成立（确实带了事实字段），但序号缺失（配置刚改过）+ 无用量 +
+    // 无建议 → 详情正文三项全空
+    const wrapper = mount(SystemNotice, {
+      props: { message: scMessage({ source: 'threshold-reminder', crossedTiers: [600_000] }) },
+    })
+    expect(wrapper.get('[data-testid="system-notice-text"]').text()).toBe('上下文接近上限')
+    expect(wrapper.get('[data-testid="system-notice-text"]').classes().join(' ')).not.toContain('decoration-dotted')
+    const detail = await openDetailAndQuery(wrapper)
+    expect(detail).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('MF-11: 只带 source 的 threshold-reminder（无任何事实字段）→ 内容在 content 里时才看得到', () => {
+    const withContent = mount(SystemNotice, {
+      props: {
+        message: {
+          id: 'sc-legacy-2',
+          role: 'system',
+          customType: 'smart-context',
+          content: '旧版提醒原文',
+          details: { source: 'threshold-reminder' },
+          display: true,
+          status: 'complete',
+          timestamp: NOW,
+        } as unknown as Message,
+      },
+    })
+    expect(withContent.get('[data-testid="system-notice-text"]').text()).toBe('旧版提醒原文')
+    withContent.unmount()
+    // content 也空（纯 source 载荷）→ 空行仍在流里（不静默丢消息），但不出结构化短语
+    const empty = mount(SystemNotice, { props: { message: scMessage({ source: 'threshold-reminder' }) } })
+    expect(empty.find('[data-testid="system-notice-text"]').text()).toBe('')
+    empty.unmount()
   })
 })

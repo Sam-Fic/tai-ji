@@ -224,6 +224,9 @@ export default {
     aggProcessLabel: 'Process',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
+    // No detail host (MF-12): the mobile shell has no right drawer — hover hint shown while
+    // the process-card member row is in its explicit disabled state
+    aggToolRowNoDetail: 'No details on mobile',
     procTapeEarlier: '{count} earlier',
     procTapeBelow: '{count} below',
     procTapeToTop: 'Back to top',
@@ -289,6 +292,10 @@ export default {
     smartContextFailureLabel: 'Cause and recovery',
     smartContextCompactionBusy: 'Compaction in progress',
     smartContextCompactionNotStarted: 'Compaction did not start',
+    // Neutral phrase for sources outside the four user rows (S-3: agent injection / result
+    // receipt / persist signal / third-party sources are not guessed — just report that
+    // this is a context notice)
+    smartContextGeneric: 'Context notice',
     // [system-notice-rendering-upgrade U3] boundary row splits into main/sub copies (D5, consumed by
     // U6): count main copy + "resumed" sub copy. No leading dot in the value — the separator is
     // rendered conditionally by the consumer (design D5: "no leading dot when there is no main copy")
