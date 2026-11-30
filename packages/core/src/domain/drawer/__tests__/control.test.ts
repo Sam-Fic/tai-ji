@@ -20,11 +20,12 @@ import { isVirtualKey, isVirtualKeyOf, _resetLruForTest, _lruSizeForTest } from 
 // [display-containers §6.6①] 选中态迁出后经 selection/（setBtwView）+ coordination（openSubagent 族）驱动。
 import { bindDrawerSessionId, useDrawerControl, getBoundSessionId, getDrawerControlState, _resetDrawerControlForTest } from '../control'
 import { bindViewedVidPanels, getViewedVids, setBtwView, selectedCommandName, detailFilePath, useBashTaskSelection, useSubagentSelection, isViewingBtwSession, useBtwViewKey, useViewedBtwSession, viewedBtwSessionFor, viewedSubagentVidFor } from '../selection'
-import { openDrawerTab, setDrawerTab, _resetDrawerForTest, openSubagent, closeDrawer, bindWorkflowOverlayOpener, bindWorkflowRunLookup, closeDrawerIfTabsEmpty, clearSubagentSelection, lookupWorkflowRun, selectBackgroundTask, openWorkflow, toggleDrawer } from '../coordination'
+import { openDrawerTab, setDrawerTab, _resetDrawerForTest, openSubagent, closeDrawer, bindWorkflowOverlayOpener, bindWorkflowRunLookup, closeDrawerIfTabsEmpty, clearSubagentSelection, lookupWorkflowRun, selectBackgroundTask, selectToolCall, openWorkflow, toggleDrawer } from '../coordination'
 import { readSubagentSelectionFor, setSubagentView, clearSubagentView, clearSubagentViewFor, useSubagentSelection as useSubagentSelectionDeep, _resetSubagentSelectionForTest } from '../selection/subagent'
 import { type RightDrawerTab, type DrawerControlState, RIGHT_DRAWER_TAB_IDS, isKnownRightDrawerTab } from '../types'
 import { type BashTaskSelectionState, useBashTaskSelection as useBashTaskSelectionDeep, setBackgroundTaskView, _resetBashTaskSelectionForTest } from '../selection/bash-task'
 import { type BtwSelectionState, useBtwSelection, setBtwView as setBtwViewDeep, _resetBtwSelectionForTest } from '../selection/btw'
+import { useToolCallSelection as useToolCallSelectionDeep, setToolCallView, _resetToolCallSelectionForTest } from '../selection/tool-call'
 
 // ======== 来源：chat-lru-btw.test.ts ========
 describe("chat-lru-btw", () => {
@@ -731,6 +732,42 @@ describe("coordination", () => {
       expect(selectedBackgroundTaskId.value).toBe(undefined)
       expect(activeTab.value).toBe('bashTask')
     })
+
+    it('selectToolCall 写选中 id + 兄弟序快照 + 切 toolCall tab + 开 drawer；openDrawerTab 携 toolCallId 转发同款编排', () => {
+      focusSession('A')
+      const { isOpen, activeTab } = useDrawerControl()
+      const { selectedToolCallId, siblingToolCallIds } = useToolCallSelectionDeep()
+
+      selectToolCall('tc-2', ['tc-1', 'tc-2', 'tc-3'])
+      expect(isOpen.value).toBe(true)
+      expect(activeTab.value).toBe('toolCall')
+      expect(selectedToolCallId.value).toBe('tc-2')
+      expect(siblingToolCallIds.value).toEqual(['tc-1', 'tc-2', 'tc-3'])
+
+      // 面板头行 ‹ › 步进 = 只换 id 不重传兄弟序（快照保留）
+      setToolCallView('tc-3')
+      expect(selectedToolCallId.value).toBe('tc-3')
+      expect(siblingToolCallIds.value).toEqual(['tc-1', 'tc-2', 'tc-3'])
+
+      // 过程卡成员行入口（openDrawerTab + 定位键）转发同一编排：换 id 且刷新兄弟序快照
+      openDrawerTab('toolCall', { toolCallId: 'tc-1', toolCallSiblingIds: ['tc-1'] })
+      expect(selectedToolCallId.value).toBe('tc-1')
+      expect(siblingToolCallIds.value).toEqual(['tc-1'])
+
+      // 不携定位键 = 仅切 tab，选中态不动（面板内容跟随既有选中）
+      openDrawerTab('toolCall')
+      expect(activeTab.value).toBe('toolCall')
+      expect(selectedToolCallId.value).toBe('tc-1')
+    })
+
+    it('openDrawerTab 无定位参数的 toolCall / 其它 tab 不写 toolCall 选中态', () => {
+      focusSession('A')
+      const { selectedToolCallId } = useToolCallSelectionDeep()
+      openDrawerTab('toolCall')
+      expect(selectedToolCallId.value).toBeUndefined()
+      openDrawerTab('git', { filePath: '/tmp/a.md' })
+      expect(selectedToolCallId.value).toBeUndefined()
+    })
   })
 
   describe('workflow 入口语义分立（workflow-visualization U6/D1）', () => {
@@ -1126,8 +1163,8 @@ describe("types", () => {
   // string 上恒真、失效退役；成员集合校验改由运行时已知值常量 RIGHT_DRAWER_TAB_IDS +
   // isKnownRightDrawerTab 承接（下方运行期断言）。
 
-  // §7.1 终态 8 员逐字成员序（与 RIGHT_DRAWER_TAB_IDS / RIGHT_DRAWER_REGISTRY 对账）
-  const rightDrawerTabs: RightDrawerTab[] = ['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace']
+  // §7.1 终态 9 员逐字成员序（与 RIGHT_DRAWER_TAB_IDS / RIGHT_DRAWER_REGISTRY 对账）
+  const rightDrawerTabs: RightDrawerTab[] = ['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']
 
   // 控制态 activeTab 类型锚（去枚举后 activeTab: string = RightDrawerTab，恒真锚保留作形态记录）
   type ControlTabIsRightDrawer = DrawerControlState['activeTab'] extends RightDrawerTab ? true : false
@@ -1144,9 +1181,9 @@ describe("types", () => {
         : true
   const controlStateSlimAnchor: ParasiteFieldsRemoved = true
 
-  describe('drawer types：右抽屉 8 tab 已知值（display-containers §7.1 + 容器类型去枚举）', () => {
-    it('RightDrawerTab 已知值 = §7.1 终态 8 员（RIGHT_DRAWER_TAB_IDS 逐字对账）', () => {
-      expect([...RIGHT_DRAWER_TAB_IDS]).toEqual(['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace'])
+  describe('drawer types：右抽屉 9 tab 已知值（display-containers §7.1 + 容器类型去枚举）', () => {
+    it('RightDrawerTab 已知值 = §7.1 终态 9 员（RIGHT_DRAWER_TAB_IDS 逐字对账）', () => {
+      expect([...RIGHT_DRAWER_TAB_IDS]).toEqual(['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall'])
       expect(rightDrawerTabs).toEqual([...RIGHT_DRAWER_TAB_IDS])
     })
 

@@ -184,7 +184,7 @@ export const HOST_COMPONENT_WHITELIST = [
   'MessageStream',
   'WorkflowVizDag',
   'WorkflowVizGantt',
-  // 右抽屉既有内置 tab 内容组件（git/doc/detail/subagent/bashTask/plan/btw/trace）
+  // 右抽屉内置 tab 内容组件（git/doc/detail/subagent/bashTask/plan/btw/trace/toolCall）
   'GitPanel',
   'CommandDocPanel',
   'DetailPane',
@@ -193,6 +193,7 @@ export const HOST_COMPONENT_WHITELIST = [
   'PlanDocsPanel',
   'BtwPanel',
   'TraceInspector',
+  'ToolCallDetailPanel',
 ] as const
 
 export type HostComponentName = (typeof HOST_COMPONENT_WHITELIST)[number]
@@ -208,6 +209,7 @@ const BUILTIN_DRAWER_HOST_COMPONENTS: Record<string, HostComponentName> = {
   plan: 'PlanDocsPanel',
   btw: 'BtwPanel',
   trace: 'TraceInspector',
+  toolCall: 'ToolCallDetailPanel',
 }
 
 // ── 内置项转换器（结构类型入参，零 domain import——AC7 信息流向单向）────────

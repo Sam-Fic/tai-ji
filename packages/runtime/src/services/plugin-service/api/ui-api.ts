@@ -42,7 +42,6 @@ import { errorWithCode } from '../../../utils/errors.js'
 import { randomSuffix } from '../../../utils/ids.js'
 import { guardNotifyParams, NotifyRateLimiter } from './notify-api.js'
 
-/** KB → 字节换算 */
 const BYTES_PER_KB = 1024
 /** 对话框 title/message 等短文本上限：8KB（UTF-8 字节），防超长文本撑爆前端弹窗 */
 const UI_TEXT_MAX_KB = 8

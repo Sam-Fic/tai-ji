@@ -126,8 +126,10 @@ const WORKER_TEMPLATE_PRE = [
   '    : new Map(Object.entries(workerData.callCache || {}).map(([k, v]) => [Number(k), v]));',
   '',
   '  // ── Injected globals ──',
-  '  const $ARGS = (workerData.args && typeof workerData.args === "object") ? workerData.args : {};\n' +
-      '  const args = $ARGS;',
+  // $ARGS 是唯一参数契约（SKILL.md 同源）：workerData.args 结构化克隆副本。
+  // 不设 args 别名——别名占用最高频命名直觉（产物模板段本地清洗副本惯用 args），
+  // 同作用域拼接下顶层 const args 即解析期 SyntaxError（2026-11-30 裁决删除；原别名无文档、无消费者）。
+  '  const $ARGS = (workerData.args && typeof workerData.args === "object") ? workerData.args : {};',
   '  const $WORKSPACE = typeof workerData.workspace === "string" ? workerData.workspace : "";',
   '  const _budgetData = {',
   '    total: (workerData.budget && workerData.budget.maxTokens) || 0,',

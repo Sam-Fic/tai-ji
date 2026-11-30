@@ -586,7 +586,6 @@ function genLocalId(): string {
   return `m-${Date.now().toString(LOCAL_ID_TIME_RADIX)}-${localIdSeq}`
 }
 
-/** 出站交接选项。 */
 interface DeliverOptions {
   /** pi streamingBehavior（intent 映射；undefined = 直投，create 首发）。 */
   behavior?: 'steer' | 'followUp'

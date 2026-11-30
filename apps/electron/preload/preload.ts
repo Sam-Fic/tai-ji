@@ -1,9 +1,9 @@
 // apps/electron/preload/preload.ts
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult } from '@taiji/shared'
-import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample } from '@taiji/shared'
+import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
-  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_CLOSE, FULLSCREEN_CHANGED,
+  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
@@ -95,11 +95,16 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   localFileRead(absPath: string): Promise<LocalFileReadResult>
   /** 监听 macOS 全屏状态变化 */
   onFullscreenChanged(callback: (payload: { isFullscreen: boolean }) => void): () => void
-  // ── 窗口控制（win/linux 自绘圆点点击）─────────────────────────
+  // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
   /** 最小化当前窗口 */
   windowMinimize(): Promise<void>
   /** 最大化/还原切换 */
   windowToggleMaximize(): Promise<void>
+  /** 全屏/还原切换（mac 绿钮语义；ChromeCapabilities.greenButtonAction='fullscreen' 时绿钮走此通道） */
+  windowToggleFullscreen(): Promise<void>
+  /** 查询当前窗口全屏态 */
+  windowIsFullscreen(): Promise<boolean>
+  terminalFocusChanged(focused: boolean): void
   /** 关闭当前窗口 */
   windowClose(): Promise<void>
   // ── Browser drawer（嵌入式浏览器）─────────────────────────────
@@ -265,6 +270,14 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
    * 必须静默消化，日志通道故障不得再炸 renderer。
    */
   reportRendererLog(payload: RendererLogPayload): Promise<void>
+  // ── renderer 堆采样上报（fix-renderer-crash-recovery F5）─────────────────
+  /**
+   * 上报一拍 renderer 堆采样（diagnostics:heap-sample；事件边界采样，boot heap-observer
+   * 调用）。main 侧 mainLogger 落盘 + 记 per-webContents 最近一拍（render-process-gone
+   * 崩溃行 lastHeapSample 取证）。失败时不 reject（main handler 零抛错）；
+   * **禁止复用 reportRendererLog 通道**（错误取证通道，不混诊断数据）。
+   */
+  reportHeapSample(payload: RendererHeapSample): Promise<void>
   // ── toolResult 图片落盘（D6-⑨ / u7）─────────────────
   /**
    * 委托 main 落盘 toolResult base64 图片（renderer 无 fs）。images 数组序 = 落盘序
@@ -367,9 +380,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on(FULLSCREEN_CHANGED, handler)
     return () => ipcRenderer.removeListener(FULLSCREEN_CHANGED, handler)
   },
-  // ── 窗口控制（win/linux 自绘圆点点击）─────────────────────────
+  // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
   windowMinimize: () => ipcRenderer.invoke(WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.invoke(WINDOW_TOGGLE_MAXIMIZE),
+  /** 全屏切换（mac 绿钮语义；ChromeCapabilities.greenButtonAction='fullscreen' 时绿钮走此通道） */
+  windowToggleFullscreen: () => ipcRenderer.invoke(WINDOW_TOGGLE_FULLSCREEN),
+  /** 查询当前窗口全屏态（启动同步用） */
+  windowIsFullscreen: () => ipcRenderer.invoke(WINDOW_IS_FULLSCREEN),
+  terminalFocusChanged: (focused: boolean) => { void ipcRenderer.invoke(TERMINAL_FOCUS_CHANGED, { focused }).catch(() => {}) },
   windowClose: () => ipcRenderer.invoke(WINDOW_CLOSE),
   // ── Browser drawer（嵌入式浏览器）─────────────────────────────
   browserCreate: (sessionId: string, windowId: string) => ipcRenderer.invoke(BROWSER_CREATE, { sessionId, windowId }),
@@ -446,6 +464,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   playSystemSound: (name: string, kind?: 'success' | 'error') => ipcRenderer.invoke(SOUND_PLAY, name, kind),
   // ── renderer 错误上报（D2；通道名经 shared SSOT 常量，禁字面量分叉）──
   reportRendererLog: (payload: RendererLogPayload) => ipcRenderer.invoke(RENDERER_LOG, payload),
+  // ── renderer 堆采样上报（fix-renderer-crash-recovery F5；通道名经 shared SSOT 常量）──
+  reportHeapSample: (payload: RendererHeapSample) => ipcRenderer.invoke(DIAGNOSTICS_HEAP_SAMPLE, payload),
   // ── toolResult 图片落盘（D6-⑨；通道名经 shared SSOT 常量）──
   imageCacheWrite: (payload: ImageCacheWritePayload) => ipcRenderer.invoke(IMAGE_CACHE_WRITE, payload),
   // ── 验收调试口（A9②；通道名经 shared SSOT 常量，不进产品 UI）──

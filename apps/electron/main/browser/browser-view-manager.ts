@@ -78,6 +78,7 @@ import {
   type ShieldFace,
 } from './gateway/display-gate.js'
 import { attachForwardKeyBridge } from './gateway/forward-keys.js'
+import { crashJournal } from '../logs/crash-journal.js'
 
 /** 隐藏占位 rect（0,0,0,0） */
 const HIDDEN_RECT: Rectangle = { x: 0, y: 0, width: 0, height: 0 }
@@ -720,6 +721,12 @@ export class BrowserViewManager {
     wc.on('render-process-gone', (_e, details: { reason?: string }) => {
       state.processGone = { reason: typeof details?.reason === 'string' ? details.reason : 'unknown' }
       console.warn(`[browser-view] render-process-gone: sessionId=${sessionId}, reason=${state.processGone.reason}`)
+      // 崩溃登记清单（fix-renderer-crash-recovery F6）：BrowserView 渲染进程崩溃与主窗口
+      // renderer 崩溃同登记进 main.jsonl（此前只有 console.warn 一行，重启即丢）。clean-exit
+      // 是正常退出路径不登记（对齐 window-factory 同名早退）。
+      if (state.processGone.reason !== 'clean-exit') {
+        crashJournal.append({ layer: 'renderer', event: 'crash', sessionId, reason: state.processGone.reason })
+      }
       notify()
       this.applyDisplay()
     })

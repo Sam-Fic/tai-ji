@@ -2,7 +2,7 @@
  * DrawerPanel 测试（W3 · p3-strangler-domains::drawer，AC9/AC12 冒烟载体）。
  *
  * 三视角：
- * - 使用者（黑盒）：mount DrawerPanel（isOpen:true）断言注册表派生视图的 8 个 L1 tab 按钮 + 展开态内容区
+ * - 使用者（黑盒）：mount DrawerPanel（isOpen:true）断言注册表派生视图的 9 个 L1 tab 按钮 + 展开态内容区
  *   在 DOM 中存在；点关闭按钮触发 close emit（父组件消费 → isOpen=false → 收起）
  * - 构建者（白盒）：无内容面板 slot → 空态占位（icon + emptyText/emptyHint）；
  *   内容面板 slot 注入替换（无 fallback 双渲染）
@@ -36,21 +36,21 @@ function baseProps<T extends object>(overrides: T = {} as T) {
   }
 }
 
-/** L1 tab 注册断言面（display-containers §7.2 单一权威）：8 个注册 tab 全在 DOM；
- * terminal（迁底抽屉）/ browser / workflow（浮层）三个迁出位不在、总数恰 8。 */
+/** L1 tab 注册断言面（display-containers §7.2 单一权威）：9 个注册 tab 全在 DOM；
+ * terminal（迁底抽屉）/ browser / workflow（浮层）三个迁出位不在、总数恰 9（toolCall 2026-11-28 追加）。 */
 function expectL1DrawerTabs(wrapper: VueWrapper): void {
-  for (const key of ['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace']) {
+  for (const key of ['git', 'doc', 'detail', 'subagent', 'bashTask', 'plan', 'btw', 'trace', 'toolCall']) {
     expect(wrapper.find(`[data-testid="drawer-tab-${key}"]`).exists()).toBe(true)
   }
   // 迁出位逐枚举断言不在（terminal 底抽屉 / browser、workflow 浮层）
   for (const retired of ['terminal', 'browser', 'workflow'] as const) {
     expect(wrapper.find(`[data-testid="drawer-tab-${retired}"]`).exists()).toBe(false)
   }
-  expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(8)
+  expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(9)
 }
 
 describe('DrawerPanel (AC9/AC12 首屏冒烟)', () => {
-  it('展开态：注册表派生视图的 8 个 L1 tab 按钮（terminal 迁底抽屉、browser 走浮层、workflow 走浮层主入口）+ 展开态内容区 DOM 存在', () => {
+  it('展开态：注册表派生视图的 9 个 L1 tab 按钮（terminal 迁底抽屉、browser 走浮层、workflow 走浮层主入口）+ 展开态内容区 DOM 存在', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps() })
     expectL1DrawerTabs(wrapper)
     expect(wrapper.find('[data-testid="drawer-content"]').exists()).toBe(true)

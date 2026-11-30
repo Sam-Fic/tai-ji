@@ -81,7 +81,6 @@ export async function handleCompletion(
   //    检查命中时上面已提前 return——此时 session 尚未真正完成，pi 会重触发 message.complete，故不标未读。
   markUnread(sessionId)
 
-  // 5. 读取设置开关
   const settingsStore = getSettingsStore()
   if (settingsStore.system.value.completionSound === false) return
 

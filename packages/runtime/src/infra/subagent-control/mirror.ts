@@ -38,10 +38,20 @@ export type MirrorLogSink = {
 }
 
 /** fd3 镜像帧 wire 形状（引擎侧 RawMirrorFrame 对偶；v 容错读取，不入返回值）。 */
+/** raw mirror 帧 `m`（孙进程自报生效模型）的长度上界：合法 "provider/id" ref 的量级
+ *  在百字节内；上界防不可信输入的无界字符串随帧透传（F04-2）。 */
+const RAW_MIRROR_MODEL_MAX_LEN = 256
+
 export type RawMirrorWireFrame = {
   recordId: string
   seq: number
   b64: string
+  /**
+   * [quota-call-refresh §G2] 孙进程自报生效模型 canonical 词形 "provider/id"（additive
+   * 可选；引擎侧 raw-mirror 帧 `m` 对偶）。容错解析：非字符串 / 空串 / 无 `/` 段一律
+   * 视为缺席（帧不带本字段），不抛错不断链。
+   */
+  m?: string
 }
 
 export type SubagentMirrorHubOptions = {
@@ -63,6 +73,12 @@ type RecordMirror = {
   /** 已处理帧的最大 seq（首个帧登记；其后必须 +1 连续）。跨 run 保留：写侧 seq 按
    * recordId 进程级单调，record 复用（workflow 成员第二轮）时必须接续而非重置。 */
   lastSeq: number | undefined
+  /**
+   * [quota-call-refresh §G2] per-record last-seen 生效模型（引擎侧 per-record stamp 的
+   * 读取侧镜像）：每个带 `m` 的帧刷新，tees 组帧时经 getModel thunk 现读。无 `m` 帧
+   * 保持 last-known（不因缺字段回退）。
+   */
+  lastModel: string | undefined
   degraded: boolean
 }
 
@@ -76,7 +92,13 @@ export function isMirrorSeqContinuous(previous: number | undefined, next: number
   return previous === undefined ? next === 0 : next === previous + 1
 }
 
-/** 帧行解析（容错：任何形状问题 → null，调用方计数丢弃）。 */
+/**
+ * 帧行解析（容错：任何形状问题 → null，调用方计数丢弃）。
+ *
+ * [quota-call-refresh §G2] `m` 字段容错取用：非字符串 / 空串 / 无 `/` 段一律视为缺席
+ * （返回帧不带该字段）——畸形 `m` 与「引擎未播种 stamp」同形态，消费方按无自归因数据
+ * 跳过计数（少计方向安全）。不得因 `m` 畸形丢弃整帧（entries 仍要送达）。
+ */
 export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
   let parsed: unknown
   try {
@@ -89,7 +111,16 @@ export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
   if (typeof raw.recordId !== 'string' || raw.recordId.length === 0) return null
   if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) return null
   if (typeof raw.b64 !== 'string') return null
-  return { recordId: raw.recordId, seq: raw.seq, b64: raw.b64 }
+  const frame: RawMirrorWireFrame = { recordId: raw.recordId, seq: raw.seq, b64: raw.b64 }
+  // m（孙进程自报生效模型）= 不可信输入：字符串 + 非空 + 含 provider/id 两段 + 长度上界。
+  // 上界防的是无界字符串随每帧透传放大出站体量（F04-2）；合法 model ref 远小于此。
+  if (typeof raw.m === 'string'
+    && raw.m.length > 0
+    && raw.m.length <= RAW_MIRROR_MODEL_MAX_LEN
+    && raw.m.indexOf('/') > 0) {
+    frame.m = raw.m
+  }
+  return frame
 }
 
 /**
@@ -238,9 +269,17 @@ export class SubagentMirrorHub {
         rootSessionId,
         recordId: frame.recordId,
         channelId,
-        tee: new SubagentTee({ mainSessionId: rootSessionId, recordId: frame.recordId, publish: this.publish }),
+        tee: new SubagentTee({
+          mainSessionId: rootSessionId,
+          recordId: frame.recordId,
+          publish: this.publish,
+          // [quota-call-refresh §G2] 帧 model 来源 = per-record last-seen thunk（每帧现读，
+          // 热切后下一帧即带新生效模型）。
+          getModel: () => rec?.lastModel,
+        }),
         log: this.createLog(frame.recordId),
         lastSeq: undefined,
+        lastModel: frame.m,
         degraded: false,
       }
       this.records.set(key, rec)
@@ -252,6 +291,8 @@ export class SubagentMirrorHub {
       keys.add(key)
     }
     const bytes = Buffer.from(frame.b64, 'base64')
+    // [quota-call-refresh §G2] last-seen 生效模型刷新（带 m 的帧才更新；缺席保持 last-known）。
+    if (frame.m !== undefined) rec.lastModel = frame.m
     const continuous = isMirrorSeqContinuous(rec.lastSeq, frame.seq)
     const previous = rec.lastSeq
     rec.lastSeq = frame.seq

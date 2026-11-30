@@ -7,6 +7,7 @@
 # 3. asar 内容正确性
 # 4. renderer/mobile WASM chunk 检查（CSP 能力防线：产物级拦截依赖暗藏的可执行 WASM）
 # 5. 产物大小合理性
+# 6. icon 派生一致性（build/icon.ico == build/icon-1024.png 重算结果，防手工产物漂移）
 #
 # 用法: ./scripts/postbuild-validate.sh [--ci] [--dir-only]（参数顺序无关）
 
@@ -208,7 +209,7 @@ FAILED=0
 
 # ── 1. 产物存在性 ──────────────────────────────────────────────────
 echo ""
-echo -e "${BLUE}[1/6] Build artifacts...${NC}"
+echo -e "${BLUE}[1/7] Build artifacts...${NC}"
 
 if [ "$DIR_ONLY" = true ]; then
     # dir-only 模式：跳过安装器产物检查，只验证 unpacked 目录存在
@@ -246,7 +247,7 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
     MAC_ARCH="arm64"
     [ "$MAC_UNPACKED_DIR" = "mac" ] && MAC_ARCH="x64"
     echo ""
-    echo -e "${BLUE}[2/6] macOS app structure (${MAC_ARCH}, ${MAC_UNPACKED_DIR})...${NC}"
+    echo -e "${BLUE}[2/7] macOS app structure (${MAC_ARCH}, ${MAC_UNPACKED_DIR})...${NC}"
 
     # 期望 dmg 文件名（非 dir-only）：TaiJi-<v>-mac-<arch>.dmg。交叉构建链路里若 CLI
     # dmg:x64 被静默忽略（回退成 arm64 构建），产物名会变成 -mac-arm64.dmg，此处
@@ -543,13 +544,13 @@ done
 # 两类 mac unpacked 目录都不在（win/linux 构建，或 dir-only 缺产物）→ 跳过提示
 if [ "$MAC_UNPACKED_SEEN" -eq 0 ]; then
     echo ""
-    echo -e "${YELLOW}[2/6] macOS 结构跳过（非 macOS 构建）${NC}"
+    echo -e "${YELLOW}[2/7] macOS 结构跳过（非 macOS 构建）${NC}"
 fi
 
 # ── Windows unpacked app structure ───────────────────────────────────
 if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
     echo ""
-    echo -e "${BLUE}[2/6] Windows unpacked app structure...${NC}"
+    echo -e "${BLUE}[2/7] Windows unpacked app structure...${NC}"
     WIN_ROOT="$OUTPUT_DIR/win-unpacked"
     WIN_RESOURCES="$WIN_ROOT/resources"
     WIN_UNPACKED="$WIN_RESOURCES/app.asar.unpacked"
@@ -641,7 +642,7 @@ fi
 # BINARY_NAME="pi-linux-${PI_ARCH}"（linux target arch x64）。
 if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
     echo ""
-    echo -e "${BLUE}[2/6] Linux unpacked app structure...${NC}"
+    echo -e "${BLUE}[2/7] Linux unpacked app structure...${NC}"
     LINUX_ROOT="$OUTPUT_DIR/linux-unpacked"
     LINUX_RESOURCES="$LINUX_ROOT/resources"
     LINUX_UNPACKED="$LINUX_RESOURCES/app.asar.unpacked"
@@ -702,11 +703,11 @@ fi
 # dead loader）才可加入；真正需要 WASM 时改对应 index.html CSP（加 'wasm-unsafe-eval'）并
 # 同步本检查与 .githooks/check_csp_compatibility.py（源码级防线）。
 echo ""
-echo -e "${BLUE}[3/6] renderer/mobile WASM chunk check (CSP guard)...${NC}"
+echo -e "${BLUE}[3/7] renderer/mobile WASM chunk check (CSP guard)...${NC}"
 # 桌面产物 = apps/electron/renderer/dist（electron 加载链源头）；移动壳产物源头 =
 # packages/mobile-renderer/dist（vite outDir）＝ Resources/mobile-dist 的
 # extraResources 复制源（electron-builder.yml from: ../../packages/mobile-renderer/dist），
-# 扫描源头即覆盖打包产物内容；mobile-dist 落位存在性已在 [2/6] 平台段校验。
+# 扫描源头即覆盖打包产物内容；mobile-dist 落位存在性已在 [2/7] 平台段校验。
 if ! check_wasm_chunks \
     "$PROJECT_ROOT/apps/electron/renderer/dist/assets" \
     "$PROJECT_ROOT/packages/renderer/index.html" \
@@ -722,7 +723,7 @@ if ! check_wasm_chunks \
     FAILED=1
 fi
 
-echo -e "${BLUE}[4/6] Artifact sizes...${NC}"
+echo -e "${BLUE}[4/7] Artifact sizes...${NC}"
 
 for f in "$OUTPUT_DIR"/*.dmg "$OUTPUT_DIR"/*.exe "$OUTPUT_DIR"/*.AppImage; do
     if [ -f "$f" ]; then
@@ -737,7 +738,7 @@ done
 
 # ── 4. Smoke test ──────────────────────────────────────────────────
 echo ""
-echo -e "${BLUE}[5/6] Smoke test (optional)...${NC}"
+echo -e "${BLUE}[5/7] Smoke test (optional)...${NC}"
 
 if [ "$(uname)" = "Darwin" ]; then
     # 双架构目录逐一探测（find 对不存在目录返回非零，set -e 下会炸——不能两个目录
@@ -755,7 +756,7 @@ fi
 
 # ── 5. 代码签名状态 ────────────────────────────────────────────────
 echo ""
-echo -e "${BLUE}[6/6] Code signature...${NC}"
+echo -e "${BLUE}[6/7] Code signature...${NC}"
 
 if [ "$(uname)" = "Darwin" ] && [ -n "${APP_BUNDLE:-}" ]; then
     if command -v codesign &>/dev/null; then
@@ -767,6 +768,20 @@ if [ "$(uname)" = "Darwin" ] && [ -n "${APP_BUNDLE:-}" ]; then
     else
         echo -e "  ${YELLOW}⚠ codesign 不可用${NC}"
     fi
+fi
+
+# ── 6. icon 派生一致性 ─────────────────────────────────────────────
+# build/icon.ico 是 build/icon-1024.png 的派生产物（generate-ico.mjs 单一数据源）。
+# 源图改动而忘重跑生成时仓库 icon.ico 静默漂移——本分支修复的正是手工产物漂移
+# 事故，此处把防回归闸门放进管线：--check 不写盘，从源图重算期望产物与仓库
+# icon.ico 字节比对（脚本无三方依赖，纯 node builtin）。
+echo ""
+echo -e "${BLUE}[7/7] icon artifact derivation check (icon.ico vs icon-1024.png)...${NC}"
+if node apps/electron/scripts/generate-ico.mjs --check; then
+    echo -e "  ${GREEN}✓${NC} icon.ico 与源图 icon-1024.png 派生一致"
+else
+    echo -e "  ${RED}✗${NC} icon.ico 与 icon-1024.png 派生不一致（在 apps/electron 下跑 pnpm generate:ico 并一并提交产物）"
+    FAILED=1
 fi
 
 # ── 结果 ───────────────────────────────────────────────────────────

@@ -152,6 +152,8 @@ export const CONTRIBUTION_ICON_KEYS: readonly string[] = [
   'messages-square',
   'workflow',
   'list-tree',
+  // 右抽屉 toolCall tab（过程卡单步详情，2026-11-28）
+  'square-function',
   'list-checks',
   'list-todo',
   'circle-check',

@@ -69,7 +69,7 @@
           data-testid="network-password-input"
           type="password"
           class="max-w-[360px]"
-          autocomplete="new-password"
+          autocomplete="off"
         />
       </SettingRow>
       <SettingRow :label="t('settings.network.noProxy')" :desc="t('settings.network.noProxyHint')">

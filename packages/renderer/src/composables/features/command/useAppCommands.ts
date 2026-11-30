@@ -19,6 +19,7 @@
  * 不依赖 api，不依赖 useCommandRegistry（本模块直接调 commandStore.registerApp，无需 session 上下文），不依赖 useSidebar（actions 注入破环）。
  */
 import type { AppCommand } from '@taiji/core'
+import { formatShortcut } from '@/lib/shortcut-glyphs'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
 import { useSidebarStore } from '@/stores/sidebar'
 import { usePresetStore } from '@/stores/preset'
@@ -41,18 +42,9 @@ export function registerAppCommands(actions: AppCommandActions): void {
   const commandStore = useCommandStore()
   const presetStore = usePresetStore()
 
-  /** 将存储的 key（如 'n' / 'shift+n'）转为显示用的修饰键符号 */
+  /** 将存储的 key（如 'n' / 'shift+n'）转为显示用的修饰键符号（单一出口：lib/shortcut-glyphs） */
   function displayShortcut(key: string): string {
-    const isMac = navigator.platform.includes('Mac')
-    const parts = key.split('+')
-    const result: string[] = []
-    for (const p of parts) {
-      if (p === 'mod') result.push(isMac ? '⌘' : 'Ctrl')
-      else if (p === 'shift') result.push(isMac ? '⇧' : 'Shift')
-      else if (p === 'alt') result.push(isMac ? '⌥' : 'Alt')
-      else result.push(p.toUpperCase())
-    }
-    return result.join(isMac ? '' : '+')
+    return formatShortcut(key)
   }
 
   /** 构建快捷键显示文本：有 override 用 override，否则用默认修饰键 */
@@ -60,8 +52,7 @@ export function registerAppCommands(actions: AppCommandActions): void {
     const override = commandStore.shortcutOverrides.value[cmdId]
     if (override) return displayShortcut(override)
     // 默认格式：⌘+Key
-    const isMac = navigator.platform.includes('Mac')
-    return `${isMac ? '⌘' : 'Ctrl+'}${defaultKey.toUpperCase()}`
+    return formatShortcut(`mod+${defaultKey}`)
   }
 
   const appCommands: AppCommand[] = [

@@ -259,7 +259,6 @@ export async function createSessionFlow(
     return null
   }
 
-  // 2. cwd 兜底
   const cwd = input.cwd ?? ctx.defaultCwd
 
   // 3. label 派生（bash 首发用 command，否则首条 text；trim 空回退首个 slash 段）
@@ -280,6 +279,5 @@ export async function createSessionFlow(
   // 7. migrateImages（needsMigrate image 段经 api.migrateImage 迁移）
   const migratedSegments = await migrateSegments(input.segments, created.id, ctx.api)
 
-  // 8. 返回创建结果
   return { session: created, migratedSegments }
 }

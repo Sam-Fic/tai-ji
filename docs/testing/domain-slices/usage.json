@@ -1,6 +1,6 @@
 {
   "name": "usage",
-  "summary": "用量/配额/统计三合一（runtime services/usage + quota-* 服务与 quota-providers + session 内 gen-stats 三文件 + transport usage/quota handler + core domain/usage + renderer 量卡（GenStats/ContextUsageRing/PlanQuotaFloatPanel，Plan=套餐配额非 plan mode）+ shared 契约）",
+  "summary": "用量/配额/统计三合一（runtime services/usage + quota-* 服务与 quota-providers + session 内 gen-stats 三文件 + transport usage/quota handler + core domain/usage + renderer 量卡（GenStats/ContextUsageRing/PlanQuotaFloatPanel，Plan=套餐配额非 plan mode）+ shared 契约 + 调用计数刷新（quota-call-monitor / quota-call-refresh 配置））",
   "layers": [
     "runtime",
     "core",
@@ -22,7 +22,8 @@
       "packages/runtime/src/services/session/gen-stats-model-keys.ts",
       "packages/runtime/src/services/session/event-interpreter-gen-stats.ts",
       "packages/runtime/src/transport/usage-message-handler.ts",
-      "packages/runtime/src/transport/quota-message-handler.ts"
+      "packages/runtime/src/transport/quota-message-handler.ts",
+      "packages/runtime/src/services/quota-call-refresh-config-helper.ts"
     ],
     "core": [
       "packages/core/src/domain/usage/**"
@@ -31,14 +32,16 @@
       "packages/renderer/src/composables/features/model/useGenStats.ts",
       "packages/renderer/src/components/panel/ComposerMetricsAggregate.vue",
       "packages/renderer/src/components/panel/ContextUsageRing.vue",
-      "packages/renderer/src/components/panel/PlanQuotaFloatPanel.vue"
+      "packages/renderer/src/components/panel/PlanQuotaFloatPanel.vue",
+      "packages/renderer/src/composables/features/model/quota-call-monitor.ts"
     ],
     "shared": [
       "packages/shared/src/gen-stats.ts",
       "packages/shared/src/usage-stats.ts",
       "packages/shared/src/quota-presets.ts",
       "packages/shared/src/quota-types.ts",
-      "packages/shared/src/quota-refresh-targets.ts"
+      "packages/shared/src/quota-refresh-targets.ts",
+      "packages/shared/src/quota-call-refresh.ts"
     ]
   },
   "tests": [
@@ -64,7 +67,10 @@
     "packages/shared/src/__tests__/quota-presets.test.ts",
     "packages/shared/src/__tests__/quota-refresh-targets.test.ts",
     "packages/shared/src/__tests__/quota-workspace.test.ts",
-    "packages/runtime/src/services/session/__tests__/gen-stats-service-member-read.test.ts"
+    "packages/runtime/src/services/session/__tests__/gen-stats-service-member-read.test.ts",
+    "packages/runtime/src/services/__tests__/quota-call-refresh-config.test.ts",
+    "packages/renderer/src/__tests__/composables/quota-call-monitor.test.ts",
+    "packages/runtime/src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

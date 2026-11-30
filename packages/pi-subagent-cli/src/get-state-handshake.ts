@@ -20,14 +20,23 @@ import type { ChildProcess } from "node:child_process";
 import { getLogger } from "@zhushanwen/subagent-engine-sdk";
 
 import { toErrorMessage } from "./error-message.ts";
+import { extractPiStateSnapshot } from "./get-state-snapshot.ts";
 import { sendGetStateCommand } from "./stdin-writer.ts";
 
 const logger = getLogger("subagents");
 
-/** get_state 握手结果。 */
+/**
+ * get_state 握手结果。
+ *
+ * [quota-call-refresh §G2] `modelProvider` / `modelId` 为 additive 提取项：孙进程自报
+ * 生效模型（raw-mirror 帧 `m` 的 stamp 播种数据源）。缺席 = 应答不带 model 字段
+ * （不影响 settle——settle 判据恒为 sessionFile 在场）。
+ */
 export interface GetStateResult {
   sessionFile?: string;
   sessionId?: string;
+  modelProvider?: string;
+  modelId?: string;
 }
 
 /** get_state response 监听器注册函数形态（stdout pump / 测试注入）。 */
@@ -36,7 +45,13 @@ export type AddGetStateResponseListener = (
   resolver: (data: unknown) => void,
 ) => void | (() => void);
 
-/** 从 get_state response data 提取 sessionFile/sessionId（提取规则单一来源）。 */
+/**
+ * 从 get_state response data 提取 sessionFile/sessionId/model（提取规则单一来源）。
+ *
+ * [quota-call-refresh §G2] model 提取复用 {@link extractPiStateSnapshot}（与
+ * control-responses 的 setModel 回读同一份实现，禁两份漂移）；additive——不提/提不
+ * 全都不改变既有行为，settle 判据恒为 sessionFile 在场。
+ */
 export function extractGetStateFields(data: unknown, into: GetStateResult): void {
   if (data && typeof data === "object") {
     const d = data as Record<string, unknown>;
@@ -46,6 +61,9 @@ export function extractGetStateFields(data: unknown, into: GetStateResult): void
     if (typeof d.sessionId === "string" && d.sessionId.length > 0) {
       into.sessionId = d.sessionId;
     }
+    const snapshot = extractPiStateSnapshot(data);
+    if (snapshot.modelProvider !== undefined) into.modelProvider = snapshot.modelProvider;
+    if (snapshot.modelId !== undefined) into.modelId = snapshot.modelId;
   }
 }
 

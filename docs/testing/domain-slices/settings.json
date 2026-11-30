@@ -42,7 +42,9 @@
     "packages/renderer/src/composables/shell/__tests__/useSettingsShell.test.ts",
     "packages/renderer/src/composables/features/settings/__tests__/use-route-page-orchestration.test.ts",
     "packages/ui/src/features/settings/**",
-    "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts"
+    "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
+    "packages/core/src/transport/api/__tests__/config-quota-call-refresh-domain.test.ts",
+    "packages/renderer/src/__tests__/components/settings/UsagePage-quota-threshold.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

@@ -52,7 +52,9 @@ export function validateAuthorityPath(ref, errors) {
 }
 
 export function validateId(c, seenIds, at, errors) {
-  const idRe = /^C-(pi|data|comm|state|ext|build|proc|sw)-\d{2}$/;
+  // 前缀词表：pi（pi 边界）/ data（数据）/ comm（协议）/ state（状态机）/ ext（extension）/
+  // build（构建打包）/ proc（进程）/ sw（软件工程）/ ui（UI 与跨平台一致性，ADR-0199 新增）
+  const idRe = /^C-(pi|data|comm|state|ext|build|proc|sw|ui)-\d{2}$/;
   if (!c.id || !idRe.test(c.id)) errors.push(`id 格式非法: ${at}`);
   if (seenIds.has(c.id)) errors.push(`id 重复: ${c.id}`);
   seenIds.add(c.id);

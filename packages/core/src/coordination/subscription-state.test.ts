@@ -134,6 +134,7 @@ describe("route-inbound", () => {
       onMessageComplete: vi.fn(),
       onSubagents: vi.fn(),
       onSubagentEntries: vi.fn(),
+      onAssistantMessageEnd: vi.fn(),
       onWorkflowUpdate: vi.fn(),
       onGlobalError: vi.fn(),
       onSessionError: vi.fn(),
@@ -387,13 +388,28 @@ describe("route-inbound", () => {
       const entry = { type: 'message', parentId: null, timestamp: '2026-08-25T00:00:00.000Z', message: { role: 'user', content: [] } }
       dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-1', entries: [entry] }))
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
-      expect(effects.onSubagentEntries).toHaveBeenCalledWith('s1', 'rec-1', [entry])
+      expect(effects.onSubagentEntries).toHaveBeenCalledWith('s1', 'rec-1', [entry], undefined)
 
       // 坏形状（subagentId 空 / entries 非数组）→ 跳过回调，dispatch 照常
       dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: '', entries: [entry] }))
       dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-1', entries: 'not-array' }))
       expect(effects.onSubagentEntries).toHaveBeenCalledTimes(1)
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(3)
+    })
+
+    it('⑦-b session.subagentEntriesAppended 条目：payload.model 透给 effect 第 4 参（quota-call-refresh §G2 引擎路径归因）', () => {
+      const ports = makePorts()
+      const effects = makeEffects()
+      const dispatcher = configureRouteInbound(ports, effects)
+      const entry = { type: 'message', parentId: null, timestamp: '2026-08-25T00:00:00.000Z', message: { role: 'assistant', content: [] } }
+      dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-1', entries: [entry], model: 'mockllm/mock-sub-a' }))
+      // 第 4 参 = 孙进程自报生效模型（provider/id 词形）；既有前三参不变
+      expect(effects.onSubagentEntries).toHaveBeenCalledWith('s1', 'rec-1', [entry], 'mockllm/mock-sub-a')
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
+
+      // 缺席 model = 旧形态帧：第 4 参 undefined（消费方逐字段兼容）
+      dispatcher(sessionMsg('session.subagentEntriesAppended', { subagentId: 'rec-2', entries: [entry] }))
+      expect(effects.onSubagentEntries).toHaveBeenLastCalledWith('s1', 'rec-2', [entry], undefined)
     })
 
     it('⑦ session.workflowUpdate 条目：dispatchSession 后 onWorkflowUpdate 回调（payload 锚定 protocol SSOT）', () => {
@@ -754,6 +770,66 @@ describe("route-inbound", () => {
       expect(effects.onGlobalError).not.toHaveBeenCalled()
       expect(effects.onSessionError).not.toHaveBeenCalled()
       warnSpy.mockRestore()
+    })
+  })
+
+  describe('configureRouteInbound — message.message_end 计数兜底条目（quota-call-refresh §G1）', () => {
+    beforeEach(() => {
+      resetSubscriptionStates()
+    })
+
+    /** assistant message entry 帧（主路径计数信号）。 */
+    function assistantEnd(extra: Record<string, unknown> = {}): ServerMessage {
+      return sessionMsg('message.message_end', {
+        entry: { type: 'message', message: { role: 'assistant', content: 'hi' } },
+        ...extra,
+      })
+    }
+
+    it('QCR-a assistant entry → onAssistantMessageEnd 以（sid, payload）触发', () => {
+      const ports = makePorts()
+      const effects = makeEffects()
+      const dispatcher = configureRouteInbound(ports, effects)
+      const msg = assistantEnd({ messageId: 'msg-1' })
+      dispatcher(msg)
+      expect(effects.onAssistantMessageEnd).toHaveBeenCalledTimes(1)
+      expect(effects.onAssistantMessageEnd).toHaveBeenCalledWith('s1', msg.payload)
+      // 只加 effect，不改分发：session 通道照常
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('QCR-b 非 assistant role（user / toolResult / custom）→ 不触发 effect，dispatch 照常', () => {
+      const ports = makePorts()
+      const effects = makeEffects()
+      const dispatcher = configureRouteInbound(ports, effects)
+      dispatcher(sessionMsg('message.message_end', {
+        entry: { type: 'message', message: { role: 'user', content: 'q' } },
+      }))
+      dispatcher(sessionMsg('message.message_end', {
+        entry: { type: 'toolResult', toolCallId: 'tc-1', result: 'ok' },
+      }))
+      expect(effects.onAssistantMessageEnd).not.toHaveBeenCalled()
+      // 跳过型检查只门控 effect：两条帧都照常进 session 通道（对话流 reducer 自消费）
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(2)
+    })
+
+    it('QCR-c 坏形状（entry 缺失 / type 非 message / message 非对象）→ 跳过 effect 且 dispatch 照常', () => {
+      const ports = makePorts()
+      const effects = makeEffects()
+      const dispatcher = configureRouteInbound(ports, effects)
+      dispatcher(sessionMsg('message.message_end', {}))
+      dispatcher(sessionMsg('message.message_end', { entry: { type: 'compaction' } }))
+      dispatcher(sessionMsg('message.message_end', { entry: { type: 'message', message: 'oops' } }))
+      dispatcher(sessionMsg('message.message_end', { entry: null }))
+      expect(effects.onAssistantMessageEnd).not.toHaveBeenCalled()
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(4)
+    })
+
+    it('QCR-d 声明形状锁定：payloadGuard + sessionEffect 两字段（对齐 session.subagents 条目）', () => {
+      expect(ROUTE_TABLE['message.message_end']).toEqual({
+        payloadGuard: expect.any(Function),
+        sessionEffect: expect.any(Function),
+      })
     })
   })
 

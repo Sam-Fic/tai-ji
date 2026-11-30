@@ -1357,6 +1357,13 @@ export default {
     loading: '加载用量数据…',
     retry: '重试',
     scannedAt: '数据截至',
+    // ── 额度刷新阈值（quota-call-refresh）──
+    quotaRefreshTitle: '套餐额度刷新',
+    quotaRefreshMeta: '按调用量驱动',
+    quotaRefreshLabel: '刷新阈值（次）',
+    quotaRefreshDesc: '同一 provider 每累计这么多次调用，自动查询一次套餐额度；范围 1–10000。',
+    quotaRefreshInvalid: '阈值须为 1–10000 的整数',
+    quotaRefreshSaved: '阈值已保存',
     // ── 摘要条目清单行 ──
     totalTokens: '总 Token',
     recentDays: '近 {n} 天',

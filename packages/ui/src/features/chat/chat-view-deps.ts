@@ -19,12 +19,16 @@ import type { Component } from 'vue'
 import type { FileNode, Message, Segment, ChangeSetStatus, ToolCall } from '@taiji/shared'
 import type { IncrementalMarkdownCache, IncrementalMarkdownResult, MarkdownSegment } from './markdown-types'
 
-/** drawer 打开参数（按 tab 携带不同上下文） */
+/** drawer 打开参数（按 tab 携带不同上下文；键集与 core OpenDrawerOptions 同构——renderer 壳原样转发） */
 export interface DrawerOpenOptions {
   /** detail tab：指定文件路径（ChangeSetCard 点击文件行） */
   filePath?: string
   /** doc tab：指定命令名（UserBubble 点击 skill chip） */
   commandName?: string
+  /** toolCall tab：过程卡成员行点击的工具调用 id（pi toolCallId；面板按 id 从 chat store 现查） */
+  toolCallId?: string
+  /** toolCall tab：打开时刻过程卡窗口内的工具步 id 序（面板头行 ‹ › 步进依据） */
+  toolCallSiblingIds?: readonly string[]
 }
 
 /** 朗读按钮三态（ai-voice-tts 设计 §5.1 状态机数据范围；数据源 = renderer useTtsPlayer
@@ -122,6 +126,17 @@ export interface ChatViewDeps {
   onSpeak?: (sessionId: string, message: Message) => void
   /** 打开 drawer tab（useSideDrawer.open 经壳桥接，opts 携带 filePath/commandName） */
   openDrawer: (tab: string, opts?: DrawerOpenOptions) => void
+  /**
+   * 过程卡单步详情能力（MF-12）：宿主是否提供 toolCall 详情载体（右抽屉「工具调用」tab）。
+   *
+   * `false` = 宿主没有该载体（移动壳无右抽屉，`openDrawer` 注入为 no-op）→ 过程卡成员行
+   * 渲染显式禁用态（禁用光标 + title 提示），点击不再静默无反馈。
+   *
+   * 为什么是宿主的声明性能力标志而不是运行时检测 openDrawer 是否为 no-op：no-op 与真实现
+   * 同为函数，运行时无法区分；能力是宿主对自己提供了什么的事实声明，与注入的实现解耦。
+   * optional，缺省 = 有能力：桌面壳与既有测试 mock 壳零改动（桌面渲染路径字节不变）。
+   */
+  supportsToolDetail?: boolean
   /**
    * 打开浮层浏览器页（display-containers §7.4 URL 注入链）：MarkdownRenderer ⑤路判定
    * http(s) localhost/127.0.0.1 链接命中后调用（其余链接维持系统浏览器）。

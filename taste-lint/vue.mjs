@@ -55,7 +55,7 @@ export default [
 
   // 设计系统 token 规则 — 仅作用于前端源码
   {
-    files: ['frontend/src/**/*.vue'],
+    files: ['packages/renderer/src/**/*.vue', 'packages/ui/src/**/*.vue'],
     plugins: {
       taste: tastePlugin,
     },

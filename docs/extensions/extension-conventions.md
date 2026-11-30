@@ -172,6 +172,8 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 `"nextTurn"`（队列到下一个用户 prompt）只属于 `pi.sendMessage()` 的 `deliverAs`，`sendUserMessage` 不支持。
 
+**`nextTurn` 只允许承载「已发生、不会因后续状态变化而失真」的一次性事实**[MANDATORY]——队列要等用户下一条 prompt 才 drain，中间可能隔着压缩、模型切换、上下文回退，触发时成立的判断到投递时可能已经是假话（2026-11-29 实测：23:10 触发的「已越阈值」在 04:25 才送达，而期间的手动压缩早已把用量从 613.5K 降到 235.9K）。常驻状态类内容（「到阈值了」「当前模型不可用」「已越过窗口触线」这类）的正确形态是**触发时只记 pending、在 `before_agent_start` 投递点用实时事实复核，不成立即丢弃**（`pi.on('before_agent_start', () => ({ message: {...} }))` 返回的 message 挂本轮 prompt，display:false 不进对话流；同款先例 = @zhushanwen/pi-todo 的 todo-context）。给**用户**看的状态播报则必须触发即达（`{triggerTurn:false}` 无 deliverAs），不得进任何队列。判据与登记处见 [system-notices 登记表](../../packages/extension-protocol/src/system-notices/registry.ts) 文件头（`scripts/check-system-notice-contract.mjs` 在 pre-commit 拦违规）。
+
 **静默注入（注入但不唤醒）**：`pi.sendMessage({ customType, content, display: false }, { triggerTurn: false })` —— agent 空闲时只 append 到会话态（进下一轮 LLM 上下文）而**不触发新 turn**；`display:false` 使其不进对话流（`custom_message` entry 由前端 display 过滤隐藏）。适用「信息应进上下文但不该打断、也不该自己产生一轮 LLM 请求」的场景。注意 `sendUserMessage` **恒触发一轮**（pi 语义：Always triggers a turn）——挂在 `agent_settled`（agent 已空闲）上的提醒类注入若用它，等于用户收工后还被强行唤醒烧一整轮全量上下文（先例事故：@zhushanwen/pi-smart-context 越档提醒，2026-09-19 修复改用本形态）。
 
 **消息注入不触发 skill 命令**：`pi.sendUserMessage("/skill-name")` 只是普通用户消息文本，不会触发 skill 机制（skill 由命令系统解析）。正确做法：把期望行为直接写进消息内容（如 `Run fix_whitespace.py --fix <file>, then retry the edit`），不依赖 skill 命令。

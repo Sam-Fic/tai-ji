@@ -149,6 +149,16 @@ describe('settings-store 乐观 toggle', () => {
   })
 })
 
+describe('settings-store 配置域字段初值', () => {
+  it('systemPromptConfig / terminalConfig / quotaCallRefresh 初值均为 null（尚未加载）', () => {
+    const store = createSettingsStore()
+    expect(store.systemPromptConfig.value).toBeNull()
+    expect(store.terminalConfig.value).toBeNull()
+    // 调用计数刷新阈值（quota-call-refresh §G4）：monitor 读侧对 null 回落 shared 缺省常量
+    expect(store.quotaCallRefresh.value).toBeNull()
+  })
+})
+
 describe('getSettingsStore 惰性单例 + 注入优先', () => {
   it('两次调用返回同一实例；provideSettingsStore 注入后返回注入实例', () => {
     const a = getSettingsStore()

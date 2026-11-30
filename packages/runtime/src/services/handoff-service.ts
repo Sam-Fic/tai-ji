@@ -164,7 +164,6 @@ export class HandoffService {
       throw new Error('handoff: no history to handoff')
     }
 
-    // 3. 取源 session 信息
     const srcSession = this.opts.sessionService.getSession(srcSessionId)
     if (!srcSession) {
       throw new Error('handoff: source session not found')

@@ -1190,6 +1190,31 @@
       "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（record-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 RecordStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
     },
     {
+      "id": "E2E-PIPE-32",
+      "summary": "对话流系统消息接入契约检查（登记表 SSOT + R1 未登记 customType / R2 通道可见性错配 / R3 登记表完整性）",
+      "scope": [
+        "scripts/check-system-notice-contract.mjs",
+        "scripts/__tests__/check-system-notice-contract.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-system-notice-contract.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-system-notice-contract.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-system-notice-contract.mjs",
+      "owner": "packages/extension-protocol",
+      "authority": "packages/extension-protocol/src/system-notices/registry.ts",
+      "note": "R1 态（CI scripts-guards 固定环节 + pre-commit 按路径双接线——SSOT = ci.yml Test - scripts guards 步与 install-hooks.sh SYSTEM_NOTICE 段，触发范围 extensions/**、packages/subagent-core/src、登记表本体、脚本自身）。规则本体不在文档里：登记表文件头 + 每项字段注释即规范（通道三分 user/agent/result/entry、可见性、长度纪律、新增步骤），本门只把「没按规范接」变红"
+    },
+    {
       "id": "E2E-THIRDHOST-01",
       "summary": "第三宿主模拟探针（subagent-core 包抽取 G3 契约）：仅凭 dist barrel 导出范围消费——S5 列 agents/run workflow/崩溃恢复 + S1 资产一致性 + S2 预算 floor + S6 原子写 kill -9 零损坏",
       "scope": [
@@ -1211,7 +1236,7 @@
     },
     {
       "id": "E2E-PIPE-01",
-      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测",
+      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测；含注释卫生扫描器 scan-what-comments（what 型注释候选圈定，判定权在人工/worker）",
       "scope": [
         "scripts/quality-gates.mjs",
         "scripts/changeset-check.mjs",
@@ -1225,7 +1250,8 @@
         "scripts/test-suites.mjs",
         "scripts/check-test-suite-wiring.mjs",
         "scripts/lib/ci-yaml-runs.mjs",
-        "scripts/__tests__/check-test-suite-wiring.test.mjs"
+        "scripts/__tests__/check-test-suite-wiring.test.mjs",
+        "scripts/scan-what-comments.mjs"
       ],
       "layer": "L1",
       "assets": [
@@ -1284,6 +1310,10 @@
         {
           "kind": "spec",
           "ref": "scripts/__tests__/check-test-suite-wiring.test.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/scan-what-comments.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -6318,6 +6348,58 @@
       "owner": "packages/renderer",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-78 的登记形态）：用例体全确定性 mock（懒加载失败注入），但 mount PanelContainer 全树 + defineAsyncComponent 的 vite 按需编译链——组件图重评估成本随宿主负载波动、无确定上界（孤跑 2.06s / 满载 2.22s，超慢用例 2s 判据），语义同 E2E-INTEG-78 先例（非用例本身慢），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。"
+    },
+    {
+      "id": "E2E-PLATDIV-01",
+      "summary": "平台分歧门禁脚本（ADR-0200 / 约束 C-ui-01）：staged 新增行出现未登记的跨 OS 平台分支构造（process.platform / detectPlatform / isMac / navigator 探测 / data-platform / 窗口装饰键）即红——防跨 OS 差异静默增长（renderer 曾 7 处平台判定并存、data-platform 零消费）",
+      "scope": [
+        ".githooks/check_platform_divergences.py"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": ".githooks/check_platform_divergences.py"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "python3 .githooks/check_platform_divergences.py",
+      "owner": "packages/renderer/src/composables/effects",
+      "authority": "docs/architecture/cross-platform-divergences.md",
+      "note": "R2 态：真实运行形态 = pre-commit 平台分歧段（staged 即跑，无 SKIP 独立开关，总开关 SKIP_ALL_CHECKS 兜底）；语义登记 SSOT = cross-platform-divergences.md，机器豁免 = 脚本内 PLATFORM_SITE_ALLOWLIST（文件×模式，逐条附理由），新增合法站点先登记后加白；零第三方依赖"
+    },
+    {
+      "id": "E2E-QUOTACALL-01",
+      "summary": "quota-call-refresh 真机链：provider 调用量驱动套餐浮层刷新（真实 dev 实例 + mock-http 零 token + 自建 quota 计数端点；主路径计数触发/未启用零触发/回放不双计 + 引擎路径归因/阈值配置，trunk 三 scenario 已过，枝叶 scenario 随枝交付；阴性静态扫描 check-quota-call-refresh-static.mjs 同族资产）",
+      "scope": [
+        "packages/renderer/src/composables/features/model/quota-call-monitor.ts",
+        "packages/renderer/src/composables/features/model/useQuotaQuery.ts",
+        "packages/core/src/coordination/route-inbound.ts",
+        "packages/shared/src/quota-call-refresh.ts",
+        "packages/runtime/src/services/quota-call-refresh-config-helper.ts",
+        "scripts/verify-quota-call-refresh.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/verify-quota-call-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-quota-call-refresh-static.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/verify-quota-call-refresh.mjs main-path",
+      "owner": "packages/renderer/src/composables/features/model",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "ci": {
+        "runnable": false,
+        "skipReason": "真机验收资产：每条 case 起独立 dev 实例（mock-http + CDP），分钟级耗时与独占资源，按改动范围触发（on-diff），不进 CI 固定环节——R2 登记"
+      }
     }
   ]
 }

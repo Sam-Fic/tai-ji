@@ -569,7 +569,6 @@ describe('D7: getOutputTail', () => {
     expect(service.getOutputTail(SID, TASK_ID)).toEqual({ text: 'hello tail', truncated: false })
     expect(service.getOutputTail(SID, 'bt-missing')).toBeUndefined()
     expect(service.getOutputTail(SID, TASK_ID)).toBeDefined()
-    // 文件被清理
     rmSync(logPath)
     expect(service.getOutputTail(SID, TASK_ID)).toBeUndefined()
   })

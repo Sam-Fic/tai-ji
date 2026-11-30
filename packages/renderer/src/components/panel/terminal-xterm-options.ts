@@ -6,11 +6,14 @@
  */
 
 /**
- * 终端默认等宽栈（独立常量，刻意不与 style.css 强行统一——同一串 mmmmmmmmmm @100px
- * 实测本栈与 style.css 构建期栈均为 602.05px，均命中 Menlo；改默认栈会改变既有终端渲染，
- * font-system D7）。用户字体非空时仍把本栈拼在后面，因为 xterm canvas 不吃 CSS 回落链。
+ * 终端默认等宽栈（ADR-0200 起与产品等宽默认对齐：JetBrains Mono Variable 优先）。
+ * 历史注释记录的「与 style.css 构建期栈实测等价（均命中 Menlo）」前提随字体内置化消失——
+ * 现产品默认等宽 = JetBrains Mono Variable（三系统一），终端栈同步以它打底，
+ * 后接 Menlo/Monaco/Courier New 系统回落。xterm canvas 不吃 CSS var() 回落链，
+ * 故此处必须把完整栈拼出来（style.css 的 --font-mono 对 canvas 不可见）。
+ * 用户字体非空时拼在本栈前（resolveXtermFontOptions），原因同上。
  */
-export const DEFAULT_FONT_FAMILY = 'Menlo, Monaco, "Courier New", monospace'
+export const DEFAULT_FONT_FAMILY = '"JetBrains Mono Variable", Menlo, Monaco, "Courier New", monospace'
 export const DEFAULT_FONT_SIZE = 13
 export const DEFAULT_SCROLLBACK = 5000
 
@@ -45,5 +48,44 @@ export function resolveXtermFontOptions(cfg: TerminalFontConfigSource | undefine
     fontSize: cfg?.fontSize ?? DEFAULT_FONT_SIZE,
     scrollback: cfg?.scrollback ?? DEFAULT_SCROLLBACK,
     cursorStyle: cfg?.cursorStyle ?? 'bar',
+  }
+}
+
+/** xterm 默认行高倍率（cell 高 = fontSize × 本值）；与 xterm 内部默认 lineHeight 对齐。 */
+const XTERM_LINE_HEIGHT_RATIO = 1.2
+/** 无 canvas/advance 异常时的 cell 宽估值倍率（等宽字体典型步进 ≈ 0.6 em）。 */
+const CELL_WIDTH_FALLBACK_RATIO = 0.6
+
+/**
+ * 实测终端 cell 尺寸（ADR-0200 等宽度量契约）：替换原硬编码 cell 16×8 估算。
+ *
+ * 原实现（useTerminalXterm 选区浮动按钮定位）写死 cellHeight=16 / cellWidth=8——
+ * 用户换任何非默认等宽字体即错位（跨 OS 只是其一个切面）。现按实际字体实测：
+ *   宽 = canvas measureText 的 advance width（等宽字体字符步进 = cell 宽）
+ *   高 = fontSize × 1.2（xterm 默认 lineHeight）
+ * 字体加载异步（webfont 首帧后 ready）——调用方在字体就绪后重测（document.fonts.ready
+ * 或 xterm 首 render），本函数自身不持有缓存。
+ *
+ * SSR / 无 canvas 环境（测试）回落 fontSize 派生估值，不抛错。
+ */
+export function measureTerminalCell(
+  fontFamily: string,
+  fontSize: number,
+): { cellWidth: number; cellHeight: number } {
+  const cellHeight = Math.round(fontSize * XTERM_LINE_HEIGHT_RATIO)
+  const fallbackWidth = Math.round(fontSize * CELL_WIDTH_FALLBACK_RATIO)
+  if (typeof document === 'undefined') {
+    return { cellWidth: fallbackWidth, cellHeight }
+  }
+  try {
+    const ctx = document.createElement('canvas').getContext('2d')
+    if (!ctx) return { cellWidth: fallbackWidth, cellHeight }
+    ctx.font = `${fontSize}px ${fontFamily}`
+    const advance = ctx.measureText('M').width
+    // advance 非正数（字体栈非法/未加载）时回落估值，防 NaN 传播进定位计算
+    const cellWidth = advance > 0 ? advance : fallbackWidth
+    return { cellWidth, cellHeight }
+  } catch {
+    return { cellWidth: fallbackWidth, cellHeight }
   }
 }

@@ -131,9 +131,7 @@ const MIN_SHORT_FLAG_CLUSTER_LENGTH = 2;
  * @returns 短 flag 簇中任意位置出现该字符 → true
  */
 function shortFlagClusterHasChar(arg: string, flagChar: string): boolean {
-	// 只处理短 flag 簇：单个 - 开头，非 --，长度 ≥ 2
 	if (!arg.startsWith("-") || arg.startsWith("--") || arg.length < MIN_SHORT_FLAG_CLUSTER_LENGTH) return false;
-	// arg 去掉开头的 -，检查剩余字符
 	return arg.slice(1).includes(flagChar);
 }
 
@@ -423,7 +421,6 @@ function isValidSedNArg(arg: string | undefined): boolean {
 }
 
 function isSafeSed(command: string[]): boolean {
-	// command.len() <= SED_MAX_ARGV_LENGTH && command[1]=='-n' && is_valid_sed_n_arg(command[2])
 	return (
 		command.length <= SED_MAX_ARGV_LENGTH &&
 		command[1] === "-n" &&

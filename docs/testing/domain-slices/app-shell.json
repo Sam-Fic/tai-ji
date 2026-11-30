@@ -10,6 +10,8 @@
       "packages/renderer/src/boot/**",
       "packages/renderer/src/composables/features/app/**",
       "packages/renderer/src/lib/ipc.ts",
+      "packages/renderer/src/lib/shortcut-glyphs.ts",
+      "packages/renderer/src/styles/bundled-fonts.ts",
       "packages/renderer/src/components/ui/**"
     ]
   },
@@ -17,11 +19,14 @@
     "packages/renderer/src/__tests__/App.test.ts",
     "packages/renderer/src/__tests__/boot/**",
     "packages/renderer/src/__tests__/composables/fork-keymap.test.ts",
+    "packages/renderer/src/__tests__/composables/effects/**",
     "packages/renderer/src/__tests__/composables/modal-surface-registry/local-esc-two-tier.test.ts",
     "packages/renderer/src/__tests__/composables/key-orchestrator/is-composing.test.ts",
     "packages/renderer/src/__tests__/shell/app-shell-topology.test.ts",
+    "packages/renderer/src/__tests__/shell/app-nav-controls.test.ts",
     "packages/renderer/src/__tests__/shell/useGlobalShortcuts-forward-keys.test.ts",
     "packages/renderer/src/__tests__/lib/ipc.test.ts",
+    "packages/renderer/src/lib/__tests__/shortcut-glyphs.test.ts",
     "packages/renderer/src/components/ui/__tests__/**"
   ],
   "sharedBy": {},

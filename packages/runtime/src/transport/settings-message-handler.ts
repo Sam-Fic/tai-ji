@@ -218,11 +218,13 @@ export class SettingsMessageHandler {
     'config.setScopedModels': (msg, ws) => this.modelHandler.handle(msg, ws),
     // ── 工具权限域（tool-permissions-message-handler.ts）──
     'config.setToolPermissions': (msg, ws) => this.toolPermissionsHandler.handle(msg, ws),
-    // ── system prompt / terminal 域（system-prompt-terminal-message-handler.ts）──
+    // ── system prompt / terminal / 调用计数刷新阈值 域（system-prompt-terminal-message-handler.ts）──
     'config.getSystemPrompt': (msg, ws) => this.systemPromptTerminalHandler.handle(msg, ws),
     'config.setSystemPrompt': (msg, ws) => this.systemPromptTerminalHandler.handle(msg, ws),
     'config.getTerminalConfig': (msg, ws) => this.systemPromptTerminalHandler.handle(msg, ws),
     'config.setTerminalConfig': (msg, ws) => this.systemPromptTerminalHandler.handle(msg, ws),
+    'config.getQuotaCallRefresh': (msg, ws) => this.systemPromptTerminalHandler.handle(msg, ws),
+    'config.setQuotaCallRefresh': (msg, ws) => this.systemPromptTerminalHandler.handle(msg, ws),
     // ── LLM retry 域（retry-config-message-handler.ts）──
     'config.getRetryConfig': (msg, ws) => this.retryConfigHandler.handle(msg, ws),
     'config.setRetryConfig': (msg, ws) => this.retryConfigHandler.handle(msg, ws),

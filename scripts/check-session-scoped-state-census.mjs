@@ -55,6 +55,7 @@ export const CENSUS_SNAPSHOT = {
   'packages/core/src/domain/drawer/selection/bash-task.ts': 1,
   'packages/core/src/domain/drawer/selection/btw.ts': 1,
   'packages/core/src/domain/drawer/selection/subagent.ts': 1,
+  'packages/core/src/domain/drawer/selection/tool-call.ts': 1,
   'packages/core/src/domain/drawer/selection/transient.ts': 1,
   'packages/dom-core/src/composer/input/history.ts': 1,
   'packages/renderer/src/components/panel/MessageStream.vue': 1,

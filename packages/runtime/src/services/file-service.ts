@@ -390,7 +390,6 @@ export class FileService implements IFileService {
 
         result.push(node)
 
-        // 目录：深度未达上限才下钻
         if (e.type === 'dir' && depth < MAX_SEARCH_DEPTH) {
           childWalks.push(walk(join(absPath, e.name), node.path, depth + 1))
         }

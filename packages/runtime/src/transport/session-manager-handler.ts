@@ -554,7 +554,6 @@ export class SessionManagerHandler {
       await this.injectInitialPrompt(parentSessionId, session.id, prompt, claimArmed, params.notifyId, lifetimeNotifyId)
     }
 
-    // 4. respond
     return {
       sessionId: session.id,
       status: 'created',
@@ -714,7 +713,6 @@ export class SessionManagerHandler {
 
     // tailTurns 截断：从末尾保留指定 turn 数
     if (tailTurns && tailTurns > 0 && messages.length > 0) {
-      // 找到倒数第 tailTurns 个 user message 的位置
       let userCount = 0
       let cutIndex = messages.length
       for (let i = messages.length - 1; i >= 0; i--) {
@@ -774,10 +772,8 @@ export class SessionManagerHandler {
     const wantParent = parentSessionId
     const groups = this.opts.sessionService.listPersistedSessions()
 
-    // 展平 groups 为 sessions 数组
     const allSessions = groups.flatMap((g) => g.sessions)
 
-    // 过滤
     const filtered = allSessions.filter((s) => {
       if (s.spawnSource !== wantSpawn) return false
       if (s.parentAgentSessionId !== wantParent) return false

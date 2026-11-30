@@ -213,6 +213,8 @@ win:
   # 加载路径按 process.platform 拼接，darwin 目录在 win 上永不命中，排除是纯减重。
   files:
     - "!node_modules/node-pty/prebuilds/darwin-*"
+  # 32bpp 透明底，由 scripts/generate-ico.mjs 从 build/icon-1024.png 生成（勿手改；
+  # 2026-11-28 之前的手工转换产物四角白色不透明，Windows 图标显示白角）
   icon: build/icon.ico
   # release asset 文件名带版本号（同 mac 注释，release-checker pattern 匹配）。
   # nsis target 的 ${ext} 解析为 exe。

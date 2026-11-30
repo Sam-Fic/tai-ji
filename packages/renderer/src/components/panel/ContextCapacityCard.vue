@@ -54,7 +54,6 @@
   <template v-if="matchedProviderId">
     <div class="mx-2.5 h-px bg-border" />
     <div class="px-2.5 pt-2">
-      <!-- section label + provider tag -->
       <div class="flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-[0.06em] text-neutral-dim">
         <span>Coding Plan</span>
         <span
@@ -107,7 +106,6 @@
     </div>
   </template>
 
-  <!-- footer -->
   <div class="flex items-center justify-between border-t border-hairline px-2.5 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim">
     <span v-if="matchedProviderId && lastFetchAt">
       {{ formatLastFetch(lastFetchAt) }}

@@ -42,7 +42,6 @@ export function resolvePreviewPath(cwd: string, path: string): ResolvePreviewPat
     const relative = normalizedPath.startsWith(prefix) ? normalizedPath.slice(prefix.length) : null
     return { absolute: path, relative }
   }
-  // 相对路径
   const absolute = normalizedCwd.endsWith('/') ? `${normalizedCwd}${path}` : `${normalizedCwd}/${path}`
   return { absolute, relative: path }
 }

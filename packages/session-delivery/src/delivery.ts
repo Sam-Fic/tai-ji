@@ -455,7 +455,6 @@ export function createDelivery(
   port: DeliveryPort,
   config?: DeliveryConfigWithWarn,
 ): DeliveryHandleV2 {
-  // 合并配置
   const cfg = {
     ...DEFAULT_CONFIG,
     ...config,

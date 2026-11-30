@@ -121,7 +121,13 @@ export function applySystemToDom(
  *   mobile-renderer 当前只有 OS prefers-reduced-motion 一条通道，不对齐时无需改本函数）
  */
 function writeDataAttrs(root: HTMLElement, s: SystemSettings): void {
-  root.setAttribute('data-theme', resolveTheme(s.theme))
+  const theme = resolveTheme(s.theme)
+  root.setAttribute('data-theme', theme)
+  // color-scheme（ADR-0200 原生面统一）：Chromium UA 原生样式面（表单控件默认底/边框、
+  // 滚动条、spellcheck 下划线、autofill、UA 焦点环）跟随应用主题而非 OS——全仓改前零
+  // 声明，亮色 OS 下暗色应用漏进亮色原生件。与 data-theme 同点写入（单一事实源，
+  // 不在 CSS 各 theme 块重复声明）。
+  root.style.colorScheme = theme
   root.setAttribute('data-theme-preset', s.themePreset ?? '')
   root.dataset.fontSize = s.fontSize ?? 'medium'
   root.dataset.fsSidebar = s.fontScales?.sidebar ?? DEFAULT_FONT_SCALES.sidebar

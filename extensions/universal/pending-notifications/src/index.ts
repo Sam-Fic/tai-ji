@@ -603,7 +603,6 @@ function mapReasonToStatus(reason: string): PendingStatus {
 	return mapReasonToStatusImpl(reason);
 }
 
-/** 格式化 active 列表为可读文本 */
 function formatList(active: PendingEntry[]): string {
 	if (active.length === 0) return "No pending operations";
 	const lines = active.map((op) => `- [${op.type}] ${op.name} (id=${op.id})`);
