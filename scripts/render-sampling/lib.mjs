@@ -141,7 +141,7 @@ export async function waitForRenderSettled(page, { timeout = 15000, settleMs = 6
  * animation-play-state / mask-image 判读按属性名声明，不在库里写死属性清单。
  */
 export async function sampleDomShape(page, { rootSelector = 'body', textLimit = 60, styleProbeSelectors = [], styleProbeProps = [] } = {}) {
-  return page.evaluate(({ rootSelector, textLimit, styleProbeSelectors }) => {
+  return page.evaluate(({ rootSelector, textLimit, styleProbeSelectors, styleProbeProps }) => {
     const root = document.querySelector(rootSelector)
     if (!root) return null
     const nodes = [...root.querySelectorAll('*')].map((el) => {

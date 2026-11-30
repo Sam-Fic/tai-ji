@@ -6620,6 +6620,34 @@
       "owner": "packages/runtime/src/services/session-log",
       "authority": "docs/chat-log/acceptance.md",
       "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07/08 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT（AI agent 驱动的验收进程树继承该标记会让 pi 判为 subagent，bash 工具 background:true 分支按 D14 降级走前台，custom_message 通知族不可达——剧本开头有守卫）。**两侧派生都是 SSOT 函数**：日志侧 foldLogRecords 与 session.history 快照同一函数（packages/runtime/src/services/session-log/fold.ts），文件侧 replayEntries 与冷启动 hydrate 同一函数（packages/core/src/domain/chat/apply-entry.ts）——剧本经 jiti 从仓库 TS 源码加载两者，不复制第二套派生。**显式排除以 record-kinds.json 的 exportExcluded 为唯一权威**（剧本读它不写死）：无条件四条（custom / label / usage / context_edit）按 type 排除；带条件一条（model_change 的 _recordSelection 路径）按登记条件原文求值——「virtual model 会话每次提示、不发 model_select」即「同 (provider, modelId) 无配对的 taiji:model-select custom_message」，本剧本非 virtual model 会话、切换必经 model_select，故该 model_change 留在对照集内。被排除 entry 逐条记账进 excluded-entries 附件，不静默忽略。**两侧定义性差异不参与逐字对照**（均为身份 / 墙钟语义而非内容语义，剧本头注逐条列理由）：id / piEntryId（日志侧 message_end 合成 entry 无 id——pi 在 emit 之后才分配 uuidv7；身份一致性由 durableKey = 文件侧 entry.message.taijiMsgId 承担，归 identity-bind I1）；timestamp / startTime / endTime（runtime 到达时刻 vs pi 落盘时刻）；contentBlocks[].refId / thinking[].id（由 baseId 派生，e<N> vs uuid）。对照字段 = role / status / content / thinking 序 / toolCalls / contentBlocks 序 / usage / error / bashExecution / compactionSummary / customType / details / display / modelSwitch / handoffInstruction / durableKey。差异经「最长公共前缀 + 后缀」定位分歧窗后逐条 deepDiff 打印（哪条消息 / 哪个字段 / 日志侧值 / 文件侧值），禁只打一句 mismatch。**faux 队列争抢防护**：扩展内 LLM 调用（rename-session 首轮命名、smart-context 压缩生成）与 agent 轮次吃同一条队列，故每阶段之间都等该阶段的确定性记录（session_info / compaction entry 记录）到位再发下一个 prompt。message:system 覆盖面 = 首个 assistant 轮前的 toolsAdded 系统消息（pi declareToolChanges 只在工具集真实变化时发；reducer case system no-op，两侧同为零消息，恒等）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-export-equiv.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/export-equiv.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
+    },
+    {
+      "id": "E2E-CHATLOG-10",
+      "summary": "chat-log G1 GPU 对照：真实 toolUse→text 回合流式期采样过程卡 computed mask-image 与 LayerTree 合成层数，尾段固定 reduced-motion 截取 12 行窗口，与改造前同扩展版 lib 采集的基线做像素对照",
+      "scope": ["packages/ui/src/features/chat/**", "scripts/render-sampling/**", "docs/chat-log/baseline/**", "e2e/chat-log/**"],
+      "layer": "L2.5",
+      "assets": [{"kind": "script", "ref": "e2e/chat-log/gpu-compare.mjs"}],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {"runnable": false, "skipReason": "真 Electron + 真 pi + CDP LayerTree，CI 无图形会话；R2 按改动范围触发"},
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/gpu-compare.mjs --repo . --baseline docs/chat-log/baseline/gpu-before-dom.json --out .run/chat-log-artifacts/gpu-after-dom.json",
+      "owner": "packages/ui/src/features/chat",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线 = commit 68d17e4e0 的改造前 mask-image 形态，同一扩展版 lib、同一 faux 剧本、同一窗口几何；截图固定 reduced-motion 且只取过程卡窗口，排除动态图标/计时抖动。判据 = 流式期 mask-image 为空、末端层数不增、窗口截图像素差 ≤0.5%。LayerTree 流式事件不携带 layers，层数只取 forceCompositingCommit 后的末端提交。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-11",
+      "summary": "chat-log G3 屏外暂停：两轮真实对话后上滚，使 keepMounted 的流式末回合离开视口；断言其 content-visibility=auto、后代 running 动画 paused，视口内回合保持 visible",
+      "scope": ["packages/ui/src/features/chat/**", "e2e/chat-log/**"],
+      "layer": "L2.5",
+      "assets": [{"kind": "script", "ref": "e2e/chat-log/offscreen-turns.mjs"}],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {"runnable": false, "skipReason": "真 Electron + 真 pi + 长会话滚动，CI 无图形会话；R2 按改动范围触发"},
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/offscreen-turns.mjs --repo . --artifacts-dir .run/chat-log-artifacts/offscreen-turns",
+      "owner": "packages/ui/src/features/chat",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。状态源只有 IntersectionObserver 的 isIntersecting；生产路径零定时器。屏外类移除即恢复，视口内 computed content-visibility 必须为 visible。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
     }
   ]
 }

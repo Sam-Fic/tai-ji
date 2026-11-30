@@ -1,0 +1,45 @@
+{
+  "schema": "chat-log/gpu-sample@1",
+  "collectedAt": "2026-11-30T11:50:29.386Z",
+  "commit": "68d17e4e0",
+  "mode": "before",
+  "flow": {
+    "rows": 18,
+    "maskImage": "linear-gradient(rgba(0, 0, 0, 0), rgb(0, 0, 0) 16px)",
+    "contentVisibility": "visible",
+    "animationPlayState": "running",
+    "scrollTop": 144,
+    "scrollHeight": 432,
+    "clientHeight": 288,
+    "classes": "agg-tape-win max-h-[calc(var(--proc-tape-rows)*var(--proc-tape-row-h))] overflow-y-auto is-over-top",
+    "rect": {
+      "x": 373,
+      "y": 242.4921875,
+      "width": 736,
+      "height": 288
+    }
+  },
+  "settled": {
+    "rows": 18,
+    "maskImage": "linear-gradient(to top, rgba(0, 0, 0, 0), rgb(0, 0, 0) 16px)",
+    "contentVisibility": "visible",
+    "animationPlayState": "running",
+    "scrollTop": 0,
+    "scrollHeight": 432,
+    "clientHeight": 288,
+    "classes": "agg-tape-win max-h-[calc(var(--proc-tape-rows)*var(--proc-tape-row-h))] overflow-y-auto is-over-bottom",
+    "rect": {
+      "x": 373,
+      "y": 242.4921875,
+      "width": 736,
+      "height": 288
+    }
+  },
+  "metrics": {
+    "layerLast": 18,
+    "layerPeak": 27,
+    "layerCommits": 219,
+    "longTasks": 0
+  },
+  "screenshot": "gpu-before-dom-tape.png"
+}
