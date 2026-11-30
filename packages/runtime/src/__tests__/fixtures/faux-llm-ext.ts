@@ -43,11 +43,13 @@ import { readFileSync } from 'node:fs'
 import {
   createFauxCore,
   createProvider,
+  createAssistantMessageEventStream,
   fauxAssistantMessage,
   fauxToolCall,
   fauxThinking,
   type Provider,
   type AssistantMessage,
+  type AssistantMessageEventStream,
   type ToolCall,
 } from '@earendil-works/pi-ai'
 import { registerApiProvider } from '@earendil-works/pi-ai/compat'
@@ -206,13 +208,43 @@ export default function fauxLlmExtension(pi: unknown, _context: unknown): void {
     Reflect.set(globalThis, SEEDED_KEY, true)
   }
   // 与 fauxProvider() 等价的 provider 组装（auth 形态照抄 pi-ai dist/providers/faux.js）
+  // 可选首包延迟（TAIJI_FAUX_TTFT_MS）：模拟真实 LLM 的 time-to-first-token。faux 的流
+  // 'start' 事件即时推送，message_start{assistant} 在投递后 ~16ms 即达，而 renderer 的停止
+  // 位要等 submit reply（穿 BeforeSend hook 管线）+ Vue flush（实测 ~27ms）才上场——
+  // 「dispatching 窗口点停止」面（R3：notice{kind:'turn-stopped'} 的「已停止：回复尚未开始」
+  // 行）要求 abort 早于首个 assistant 实体，即时响应下该窗口结构性为负。env 门控（缺省 0 =
+  // 零影响），仅供需要该窗口的验收剧本开启。
+  const ttftRaw = Number(process.env['TAIJI_FAUX_TTFT_MS'] ?? '0')
+  const ttftMs = Number.isFinite(ttftRaw) && ttftRaw > 0 ? ttftRaw : 0
+  /**
+   * TTFT 延迟流（惰性创建）：先等 delayMs 再创建真实流——producer 未启动，abort 信号可在
+   * 窗口内落入（真实流的首个动作就是 signal.aborted 检查，命中即走 error 路径、不产
+   * 'start' 事件）。仅推迟「流的创建」这一件事，流的全部事件与终态 result 原样转发。
+   * （若只推迟首个事件的转发，producer 已全速跑完、delta 在队列里排队，延迟后一次性
+   * 倾泻——达不到「回复尚未开始」的窗口效果。）
+   */
+  function streamSimpleWithTtft(model: Parameters<typeof core.streamSimple>[0], context: Parameters<typeof core.streamSimple>[1], options: Parameters<typeof core.streamSimple>[2]): AssistantMessageEventStream {
+    const wrapped = createAssistantMessageEventStream()
+    void (async () => {
+      await new Promise((resolve) => setTimeout(resolve, ttftMs))
+      const real = core.streamSimple(model, context, options)
+      try {
+        for await (const event of real) wrapped.push(event)
+        wrapped.end(await real.result())
+      } catch {
+        wrapped.end(await real.result().catch(() => undefined))
+      }
+    })()
+    return wrapped
+  }
+  const streamSimple: typeof core.streamSimple = ttftMs > 0 ? streamSimpleWithTtft : core.streamSimple
   const provider: Provider = createProvider({
     id: core.provider,
     auth: { apiKey: { name: 'Faux', resolve: async () => ({ auth: {} }) } },
     models: core.models,
     api: {
       stream: core.stream,
-      streamSimple: core.streamSimple,
+      streamSimple,
       fetchDeferred: core.fetchDeferred,
       cancelDeferred: core.cancelDeferred,
     },
