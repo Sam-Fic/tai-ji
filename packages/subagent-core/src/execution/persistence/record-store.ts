@@ -1082,7 +1082,6 @@ export class RecordStore {
   ): SubagentRecord[] {
     let result = [...this.mergedRecords(rootSessionFilter).values()];
 
-    // 3. statusFilter。
     if (statusFilter === "running") {
       result = result.filter((r) => r.status === "running");
     }
@@ -1093,7 +1092,6 @@ export class RecordStore {
       result = result.filter((r) => r.origin !== "workflow");
     }
 
-    // 4-5. 排序 + slice。
     return result
       .sort(compareRecords)
       .slice(0, limit);

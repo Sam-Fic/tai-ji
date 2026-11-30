@@ -10,7 +10,7 @@
  * 同一词表——渲染端以本表为对账契约）。表项 = 该宿主组件在本容器的绑定：props（焦点会话
  * 透传；DetailPane 的 key = 懒加载重试重挂键，v-bind 对象内的 key 是 Vue 保留 prop 作
  * vnode key）+ inject（内容注入条件，false = 本帧不注入 → slot 空 → DrawerPanel 空态
- * fallback，bashTask/trace「未选中不注入」语义与旧 v-if chain 相同）。Partial：白名单含
+ * fallback，bashTask/trace/toolCall「未选中不注入」语义与旧 v-if chain 相同）。Partial：白名单含
  * 三类重可视化宿主组件（MessageStream/WorkflowVizDag/WorkflowVizGantt，§6.5——归宿主渲染器
  * 但其容器位是浮层族，不在抽屉），未入表项的 host 声明按无内容处理 → 空态，可观测不崩溃。
  */
@@ -19,6 +19,7 @@ import type { Component, ComputedRef } from 'vue'
 import type { PluginViewScope } from '@taiji/shared'
 import {
   useBashTaskSelection,
+  useToolCallSelection,
   findDrawerTabView,
   effectiveDrawerTab,
   type DrawerTabView,
@@ -35,6 +36,7 @@ import BackgroundTaskDetailPanel from '@/components/extension/BackgroundTaskDeta
 import PlanDocsPanel from '@/components/panel/plan/PlanDocsPanel.vue'
 import BtwPanel from '@/components/panel/BtwPanel.vue'
 import TraceInspector from '@/components/panel/trace/TraceInspector.vue'
+import ToolCallDetailPanel from '@/components/panel/ToolCallDetailPanel.vue'
 
 // DetailPane 懒加载（D-8 §3.3 边界判据：重依赖 DiffView 等专属依赖，首次激活才拉 chunk）。
 // 错误兜底（§3.5）：装载失败直接进错误态（createLazyChunkRetry 薄层；自动重试已删：
@@ -89,6 +91,9 @@ export function useDrawerContentDispatch(deps: {
   /** trace 一级 tab 内容注入条件（A44：选中 trace 条目时注入，未选中走空态 fallback） */
   const { partition: tracePartition } = useSessionTrace()
   const traceSelected = computed(() => tracePartition.value.selectedKey !== null)
+  /** toolCall 一级 tab 内容注入条件（过程卡成员行点击写选中态；未选中走空态 fallback） */
+  const { selectedToolCallId } = useToolCallSelection()
+  const toolCallSelected = computed(() => selectedToolCallId.value !== undefined)
 
   const HOST_TAB_PANEL_TABLE: Partial<
     Record<HostComponentName, (sessionId: string | null) => HostTabPanelBinding>
@@ -112,6 +117,11 @@ export function useDrawerContentDispatch(deps: {
       component: TraceInspector,
       props: { sessionId: sessionId ?? '' },
       inject: traceSelected.value,
+    }),
+    ToolCallDetailPanel: (sessionId) => ({
+      component: ToolCallDetailPanel,
+      props: { sessionId: sessionId ?? '' },
+      inject: toolCallSelected.value,
     }),
   }
 

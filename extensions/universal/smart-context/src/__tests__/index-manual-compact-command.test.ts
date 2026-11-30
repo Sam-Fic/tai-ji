@@ -8,11 +8,11 @@
 //      runtime reply → renderer toast 承载，不双投）；
 //   ② customInstructions percent 编码可逆：args = encodeURIComponent 原文（含空格/引号），
 //      解码后透传给压缩生成（input.customInstructions）；
-//   ③ busy 幂等：后台任务进行中再触发 → 即时通知通道投递「进行中已并入」回执（口径与
+//   ③ busy 幂等：后台任务进行中再触发 → user 通道即时回执「压缩进行中」（口径与
 //      compact_context 工具 busy 回执一致），不重复启动；
 //   ④ 启动失败（门控拒绝 / args 解码失败）：即时通知通道投递失败文案（含原因），不上抛
 //      （重抛只进 pi emitError 日志，通知才是用户可达呈现）。③④ 走即时投递形态
-//      （sendSmartContextImmediateNotice，无 deliverAs）：回执承载用户刚敲的 /compact 的
+//      （sendSmartContextUserText / UserNotice，无 deliverAs）：回执承载用户刚敲的 /compact 的
 //      即时失败事实，nextTurn pending 队列会推迟到下一条用户消息后才可见——失败提示与
 //      触发动作脱钩（renderer 受理 toast 已先行，延迟到达 = 假成功观感）。
 //
@@ -232,8 +232,8 @@ describe("__taiji_compact__ 命令（C2 手动触发入口）", () => {
 		await handler("", makeCtx(makeCompressibleEntries()));
 		const notices = noticeCalls(sendMessage);
 		expect(notices).toHaveLength(1);
-		expect(notices[0]).toContain("后台压缩进行中");
-		expect(notices[0]).toContain("已并入该任务");
+		// 短语化（2026-11-29）：主体只报「压缩进行中」，细则进 details（ui 悬停详情）
+		expect(notices[0]).toBe("压缩进行中");
 		// busy 回执走即时投递（无 deliverAs，空闲即达不进 nextTurn pending 队列）
 		expect(noticeOptions(sendMessage)[0]).toEqual({ triggerTurn: false });
 		expect(callSameModelCompactionMock).toHaveBeenCalledTimes(1); // 未重复启动
@@ -254,8 +254,10 @@ describe("__taiji_compact__ 命令（C2 手动触发入口）", () => {
 		await handler("%zz-not-percent", makeCtx(makeCompressibleEntries()));
 		const notices = noticeCalls(sendMessage);
 		expect(notices).toHaveLength(1);
-		expect(notices[0]).toContain("后台压缩未启动");
-		expect(notices[0]).toContain("解码失败");
+		expect(notices[0]).toBe("压缩未启动");
+		const details = (sendMessage.mock.calls.find((c) => (c[0] as { content: string }).content === "压缩未启动"))![0]
+			.details as { reason?: string };
+		expect(details.reason).toContain("解码失败");
 		expect(noticeOptions(sendMessage)[0]).toEqual({ triggerTurn: false });
 		expect(callSameModelCompactionMock).not.toHaveBeenCalled();
 	});

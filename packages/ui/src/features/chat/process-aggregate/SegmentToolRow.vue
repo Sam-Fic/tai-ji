@@ -8,14 +8,22 @@
   详情通道分工（D4）：悬停 → 浮层摘要；点击 / Enter / Space → emit open-detail
   （右侧抽屉由 AggregateExpandedBody 接线；点击同时收浮层）。行内不展开输出。
   浮层传送到页面层、固定定位：行在限高滚动的窗口里，挂在行内的浮层会被窗口裁掉。
+  无详情宿主（MF-12）：壳未声明 supportsToolDetail（移动壳无右抽屉，openDrawer 是 no-op）时
+  行转显式禁用态——禁用光标 + title「移动端暂无详情入口」+ aria-disabled，点击不再静默
+  吞掉。桌面壳（缺省即有能力）路径字节不变：类名 / 属性 / 事件全部与既有形态一致。
 -->
 <template>
   <div
     ref="rowRef"
-    class="agg-tool-row group/aggrow relative -mx-2 flex h-[length:var(--proc-tape-row-h)] min-w-0 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]"
-    :class="isFailed ? 'agg-tool-row--failed' : ''"
+    class="agg-tool-row group/aggrow relative -mx-2 flex h-[length:var(--proc-tape-row-h)] min-w-0 select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]"
+    :class="[
+      isFailed ? 'agg-tool-row--failed' : '',
+      detailAvailable ? 'cursor-pointer' : 'cursor-default agg-tool-row--no-detail',
+    ]"
     role="button"
     tabindex="0"
+    :aria-disabled="detailAvailable ? undefined : 'true'"
+    :title="detailAvailable ? undefined : t('panel.message.aggToolRowNoDetail')"
     data-testid="agg-tool-row"
     @mouseenter="showCard"
     @mouseleave="hideCard"
@@ -23,16 +31,16 @@
     @keydown.enter.stop.prevent="onRowClick"
     @keydown.space.stop.prevent="onRowClick"
   >
-    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标染 danger。
+    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标保持中性（§5.6 通用：失败信号 = 失败 badge + 左缘微光，不染图标）。
          命令类工具执行中保持静态箭头：进度信号在行尾的输出与光标 -->
     <RunningBlockIcon v-if="isRunning && !isCommandLine" kind="tool-other" />
     <component
       :is="headerIcon"
       v-else
-      :class="[BLOCK_ICON_CLASS, isFailed ? 'text-danger' : '', 'shrink-0']"
+      :class="BLOCK_ICON_CLASS + ' shrink-0'"
     />
     <span v-if="!isCommandLine" class="shrink-0 text-neutral-mid">{{ tool.toolName }}</span>
-    <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走浮层/抽屉） -->
+    <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走右抽屉 toolCall tab） -->
     <span
       v-if="paramText"
       class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
@@ -84,6 +92,7 @@ import './aggregate-motion.css'
 import { BLOCK_ICON_CLASS, BLOCK_ICON_LUCIDE, getBlockIcon } from '../block-icon'
 import { formatDuration } from '../format-utils'
 import { toolArgFieldText } from './tool-arg-summary'
+import { useChatViewDeps } from '../chat-view-deps'
 
 const props = defineProps<{
   /** 工具调用（段成员 FlatBlock.block.ref 的 ToolCall 形态；agentgraph 同构） */
@@ -96,6 +105,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/** 宿主是否提供单步详情载体（MF-12）。缺省（未声明）= 有能力——桌面壳与测试 mock 壳零改动 */
+const detailAvailable = useChatViewDeps().supportsToolDetail !== false
 
 const isRunning = computed(() => props.tool.status === 'running')
 const isFailed = computed(() => props.tool.status === 'error')
@@ -162,6 +174,8 @@ function onKeydown(e: KeyboardEvent): void {
 
 function onRowClick(): void {
   hideCard()
+  // 无详情宿主：禁用态已由 title/aria-disabled 明示，不再发事件（发了也只会到 no-op dep）
+  if (!detailAvailable) return
   emit('open-detail', props.tool)
 }
 
@@ -177,6 +191,12 @@ onBeforeUnmount(() => {
 .agg-tool-row--failed {
   border-left: 2px solid var(--danger);
   animation: agg-fail-glow 1.6s ease-in-out infinite;
+}
+
+/* 无详情宿主（MF-12）：去掉悬停底色（模板层 hover:bg-[color:var(--hover-tint)] 的覆盖）
+   ——「没有可点的东西」不该有可点的视觉反馈。光标与提示在模板层（cursor-default + title）。 */
+.agg-tool-row--no-detail:hover {
+  background-color: transparent;
 }
 
 @keyframes agg-fail-glow {

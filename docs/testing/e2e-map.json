@@ -1190,6 +1190,31 @@
       "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（record-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 RecordStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
     },
     {
+      "id": "E2E-PIPE-32",
+      "summary": "对话流系统消息接入契约检查（登记表 SSOT + R1 未登记 customType / R2 通道可见性错配 / R3 登记表完整性）",
+      "scope": [
+        "scripts/check-system-notice-contract.mjs",
+        "scripts/__tests__/check-system-notice-contract.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-system-notice-contract.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-system-notice-contract.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-system-notice-contract.mjs",
+      "owner": "packages/extension-protocol",
+      "authority": "packages/extension-protocol/src/system-notices/registry.ts",
+      "note": "R1 态（CI scripts-guards 固定环节 + pre-commit 按路径双接线——SSOT = ci.yml Test - scripts guards 步与 install-hooks.sh SYSTEM_NOTICE 段，触发范围 extensions/**、packages/subagent-core/src、登记表本体、脚本自身）。规则本体不在文档里：登记表文件头 + 每项字段注释即规范（通道三分 user/agent/result/entry、可见性、长度纪律、新增步骤），本门只把「没按规范接」变红"
+    },
+    {
       "id": "E2E-THIRDHOST-01",
       "summary": "第三宿主模拟探针（subagent-core 包抽取 G3 契约）：仅凭 dist barrel 导出范围消费——S5 列 agents/run workflow/崩溃恢复 + S1 资产一致性 + S2 预算 floor + S6 原子写 kill -9 零损坏",
       "scope": [
@@ -1211,7 +1236,7 @@
     },
     {
       "id": "E2E-PIPE-01",
-      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测",
+      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测；含注释卫生扫描器 scan-what-comments（what 型注释候选圈定，判定权在人工/worker）",
       "scope": [
         "scripts/quality-gates.mjs",
         "scripts/changeset-check.mjs",
@@ -1225,7 +1250,8 @@
         "scripts/test-suites.mjs",
         "scripts/check-test-suite-wiring.mjs",
         "scripts/lib/ci-yaml-runs.mjs",
-        "scripts/__tests__/check-test-suite-wiring.test.mjs"
+        "scripts/__tests__/check-test-suite-wiring.test.mjs",
+        "scripts/scan-what-comments.mjs"
       ],
       "layer": "L1",
       "assets": [
@@ -1284,6 +1310,10 @@
         {
           "kind": "spec",
           "ref": "scripts/__tests__/check-test-suite-wiring.test.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/scan-what-comments.mjs"
         }
       ],
       "trigger": "on-diff",

@@ -2192,7 +2192,6 @@ const mockSmartContextPrefs = {
 const mockCodemodePrefs = { enabled: true }
 
 export const settings = {
-  // 订阅（转发到 mock sub）
   onProviders: config.onProviders,
   onSkills: config.onSkills,
   onAgents: config.onAgents,

@@ -243,10 +243,31 @@ export {
   parseCompactionPersistSignal,
 } from './extensions/smart-context/notify-types'
 export type { CompactionPersistSignal } from './extensions/smart-context/notify-types'
+export { parseSmartContextNoticeDetails } from './extensions/smart-context/notify-types'
+export type {
+  SmartContextNoticeDetails,
+  SmartContextUserNoticeSource,
+} from './extensions/smart-context/notify-types'
 
 // ── ./extensions/model-select：模型切换信号词表（customType 单源：写侧 = host-internals 转发，
 // 读侧 = runtime event-interpreter 分诊）──
 export { MODEL_SELECT_CUSTOM_TYPE } from './extensions/model-select'
+
+// ── ./system-notices：对话流系统消息登记表（规则即代码）──
+// 写侧（各扩展 sendMessage / appendEntry）与读侧（runtime 分诊 / core 覆写 / ui 渲染）共用
+// 同一张表：新增一条系统消息先登记，未登记的 customType 由
+// scripts/check-system-notice-contract.mjs 在 pre-commit 拦截。字段语义与通道三分见
+// registry.ts 文件头（代码即规范，无平行文档）。
+export { SYSTEM_NOTICES, systemNoticeOf, systemNoticesOf, isDualReaderNotice } from './system-notices/registry'
+export type {
+  SystemNoticeRegistration,
+  SystemNoticeEntry,
+  SystemNoticeCustomType,
+  SystemNoticeAudience,
+  SystemNoticeChannel,
+  SystemNoticeBody,
+  SystemNoticeDedupe,
+} from './system-notices/registry'
 
 // [pi1-disposition-chat-flow D7①] plugin-bridge 协议段（marker/types/guards + 桶导出）
 // 随 plugin-bridge 整体退役删除；select 通道原语（core/select-rpc.ts）为公共层保留。

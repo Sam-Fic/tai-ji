@@ -386,9 +386,7 @@ useEventListener(
 
 function select(id: MenuId): void {
   activeMenu.value = id
-  // 切 nav 时内容列滚动回顶部
   contentEl.value?.scrollTo({ top: 0 })
-  // 离开 extension 域时还原子视图（重进默认扩展管理页）
   if (id !== 'extension') extensionView.value = 'main'
 }
 

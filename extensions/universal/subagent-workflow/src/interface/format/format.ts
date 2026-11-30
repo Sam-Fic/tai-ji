@@ -265,7 +265,6 @@ export function formatEventLine(entry: AgentEventLogEntry, theme: ThemeLike): st
     }
 
     case "error":
-      // 错误条目:标签 + label + ✗
       return `tool: ${label} ${theme.fg("error", "✗")}`;
 
     default:

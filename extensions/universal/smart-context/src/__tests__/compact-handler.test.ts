@@ -888,7 +888,7 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		const gen = holdGeneration();
 		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
 		expect(mockedCall).toHaveBeenCalledTimes(1);
-		expect(sendMessage).toHaveBeenCalledTimes(1); // 第一档提醒投递
+		expect(sendMessage).toHaveBeenCalledTimes(1); // 第一档提醒：user 行（agent 侧记账，投递在下次 prompt）
 		gen.release(true);
 		// 落盘链路全微任务：drain 到 appendCompaction 被调，再 drain 续段尾部（onPersisted 回流
 		// 与 U5 终局通知）
@@ -899,6 +899,7 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		// U5/D6 完成通知：落盘成功 → compact-complete 经 nextTurn 投递（不自起回合），
 		// 含压缩前后 token 数与模式（D6）。C1 落盘信号在 onPersisted 事实点先行投递
 		//（display:false 机器信号，分界行数据源），完成通知随后，两条互不替代
+		// 调用序：①user 提醒 ②落盘信号 ③完成回执（模型侧；agent 回顾推迟到下次 prompt）
 		expect(sendMessage).toHaveBeenCalledTimes(3);
 		const [signalMessage, signalOptions] = sendMessage.mock.calls[1]!;
 		expect(signalMessage).toMatchObject({
@@ -908,9 +909,11 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		});
 		expect(signalOptions).toEqual({ triggerTurn: false }); // 空闲投递：无 deliverAs，pi 立即 append
 		const [completeMessage, completeOptions] = sendMessage.mock.calls[2]!;
+		// 完成回执 = 模型侧事实记录（display:false）：用户侧的可见形态是分界行，
+		// 同一事实不再出现第二行用户文案（2026-11-29 用户报的重复问题）
 		expect(completeMessage).toMatchObject({
 			customType: "smart-context",
-			display: true,
+			display: false,
 			details: { source: "compact-complete" },
 		});
 		expect(String(completeMessage.content)).toContain("后台压缩完成");
@@ -923,7 +926,7 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 			{ type: "agent_settled" },
 			makeBgCtx(sampleEntriesNoCompaction(), { tokens: 420_000, contextWindow: 500_000 }),
 		);
-		expect(sendMessage).toHaveBeenCalledTimes(4); // +1 提醒（firedThresholds 清空的直接行为证据）
+		expect(sendMessage).toHaveBeenCalledTimes(4); // +1（user 行；firedThresholds 清空的直接证据）
 		expect(sendMessage.mock.calls[3]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
 		expect(mockedCall).toHaveBeenCalledTimes(1); // 未越触发线，不重复启动任务
 	});
@@ -1169,7 +1172,7 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 		expect(onSettled).not.toHaveBeenCalled();
 	});
 
-	it("index.ts 全接线：生成失败 → compact-failed 通知经 nextTurn 投递（不自起回合）", async () => {
+	it("index.ts 全接线：生成失败 → compact-failed 用户行触发即达（短语 + 详情）", async () => {
 		const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
 		const sendMessage = vi.fn();
 		const hookPi = {
@@ -1197,8 +1200,11 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 			display: true,
 			details: { source: "compact-failed" },
 		});
-		expect(String(message.content)).toContain("后台压缩失败");
-		expect(options).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
+		expect(String(message.content)).toBe("压缩未完成");
+		// 触发即达（无 deliverAs）：失败提示与触发动作不脱钩
+		expect(options).toEqual({ triggerTurn: false });
+		// 原因进 details（ui 悬停详情），不塞进主体
+		expect((message.details as { reason?: string }).reason).toContain("未返回结果");
 	});
 
 	it("index.ts 全接线：连续失败 3 次 → 第 3 条通知含熔断语义（各失败恰一条不重复）", async () => {
@@ -1223,10 +1229,12 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 			for (let j = 0; j < 50; j++) await Promise.resolve();
 		}
 		expect(sendMessage).toHaveBeenCalledTimes(3); // 每次失败一条，不重复不静默
-		expect(String(sendMessage.mock.calls[0]![0].content)).not.toContain("自动触发压缩已暂停");
-		expect(String(sendMessage.mock.calls[1]![0].content)).not.toContain("自动触发压缩已暂停");
-		expect(String(sendMessage.mock.calls[2]![0].content)).toContain("自动触发压缩已暂停"); // 熔断并入第 3 条
-		expect(String(sendMessage.mock.calls[2]![0].content)).toContain("compact_context 工具仍可手动调用");
+		expect(String(sendMessage.mock.calls[0]![0].content)).not.toContain("自动压缩已暂停");
+		expect(String(sendMessage.mock.calls[1]![0].content)).not.toContain("自动压缩已暂停");
+		expect(String(sendMessage.mock.calls[2]![0].content)).toContain("自动压缩已暂停"); // 熔断并入第 3 条
+		expect(String((sendMessage.mock.calls[2]![0].details as { advice?: string }).advice)).toContain(
+			"compact_context 工具仍可手动调用",
+		);
 	});
 });
 

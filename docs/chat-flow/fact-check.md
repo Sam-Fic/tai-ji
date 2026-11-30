@@ -60,7 +60,7 @@
 | 切换行 trace 插入 | `TraceUnit` 第三型 `notice`：`buildTraceUnits` 按序锚交错——锚 = 规则 4c 附着时点组内 assistant 数（`MessageTurn.switchAfter`），行插在首个「所属 assistant 序号 ≥ 锚」的块之前，实时与回放同一数组序同一锚；折叠态正文收敛末位一条而切换单元保持原位恒显；单元 testid `turn-switch-notice` | packages/ui/src/features/chat/composables/use-turn-trace.ts:37; packages/ui/src/features/chat/composables/use-turn-trace.ts:60 | AC-MSW-MID |
 | 切换行渲染分支 | `resolveNotice` 的 modelSwitch 分支：lucide Box 图标 + `t('panel.message.modelSwitchRow')` 主体短语 + 钉右 mono meta「前 → 后」模型 id（防御形态无前值时只显新模型） | packages/ui/src/features/chat/SystemNotice.vue:267; packages/ui/src/features/chat/SystemNotice.vue:270 | AC-MSW-ICON |
 | 过程卡 props/段契约 | `segment` / `turnWorking` / `turnStreaming`；段含 members/units/counts/followedByText | packages/ui/src/features/chat/ProcessAggregateBlock.vue:32; packages/core/src/domain/chat/process-segment.ts:103 | AC-H12 |
-| 详情抽屉 | `AggregateToolDetailDrawer`（dialog 壳、420px 右贴边、Esc/焦点归还） | packages/ui/src/features/chat/process-aggregate/AggregateToolDetailDrawer.vue:1 | AC-DETAIL |
+| 详情载体 | 右抽屉 toolCall tab 面板 `ToolCallDetailPanel`（成员行点击 → `chatViewDeps.openDrawer('toolCall')` → core `selectToolCall`：写选中态 + 开抽屉；Esc/焦点归还由抽屉壳 `DrawerPanel` 承担） | packages/renderer/src/components/panel/ToolCallDetailPanel.vue | AC-DETAIL |
 | 计时 tick | `setInterval(1s)` + visibilitychange 停表/补算 | packages/ui/src/features/chat/composables/useTurnElapsed.ts:109 | AC-CHIP |
 | 执行中的命令输出 | `ToolCall.output` 在 running 态流式回填（尾窗 8KB） | packages/runtime/src/infra/pi/event-adapter.ts:1402; packages/core/src/domain/chat/effects/registry.ts:698 | AC-RUN |
 | 滚动窗口贴底判据 | `scrollHeight − clientHeight − scrollTop > 1` 即未贴底 | packages/ui/src/features/chat/composables/useProcessAggregate.ts:142 | AC-LIVE |

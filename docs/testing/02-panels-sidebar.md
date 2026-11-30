@@ -804,7 +804,7 @@ pnpm dev    # 非 MOCK 层，起 runtime + pi
 
 两条渲染路径都收敛到 `GuiComponentRenderer` 按 `BUILTIN_MAP[type]` 路由到具体 primitive 组件：
 
-- **路径 B（消息流）**：extension tool 返回 `details.__gui__` → runtime event-adapter 随 `message.tool_call_end` 下发 → 前端把 details 存入 toolCall → 对话流过程段收进聚合块，工具详情抽屉 `process-aggregate/AggregateToolDetailDrawer.vue` 经 GuiComponentRenderer 富渲染（chat-flow-process-aggregate D4，`Block.vue` 已退役删除）；`ToolRow.vue` 已无活跃消费方（休眠：生产链零 import，对话流仅经聚合块路径富渲染，无 ToolRow 渲染分支）。
+- **路径 B（消息流）**：extension tool 返回 `details.__gui__` → runtime event-adapter 随 `message.tool_call_end` 下发 → 前端把 details 存入 toolCall → 对话流过程段收进聚合块，右抽屉 toolCall tab 面板 `packages/renderer/src/components/panel/ToolCallDetailPanel.vue` 经 GuiComponentRenderer 富渲染（chat-flow-process-aggregate D4，`Block.vue` 已退役删除）；`ToolRow.vue` 已无活跃消费方（休眠：生产链零 import，对话流仅经聚合块路径富渲染，无 ToolRow 渲染分支）。
 - **路径 A（SideDrawer widget）[已退役 2026-09-16]**：extension 调 `ctx.ui.setWidget(key, [NUL_MARKER + JSON])` → runtime event-adapter 检测 marker、JSON.parse 并 isGuiComponent 校验 → 以 `extension:widgetGui` 帧下发 → 前端 dispatchSession 后由抽屉容器消费，按 widgetKey 挂到对应 tab → GuiComponentRenderer 渲染。**消费端已迁 composer 任务托盘 widget 区**（现行 = `TrayWidgetButton`/`TrayWidgetPanel` 经 ViewHostStore `getViewIds`/`getView` 消费；SideDrawer 不再挂 widget，上述抽屉消费形态为历史描述，git 可追溯）。
 
 Mock 模式跳过 runtime event-adapter：`run-send-stream.ts` 直接 `pushSession` 推已解码的 `extension:widgetGui`。

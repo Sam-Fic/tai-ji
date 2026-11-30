@@ -73,6 +73,9 @@ const deps: ChatViewDeps = {
   onHandoffAsk: () => {},
   openDrawer: () => {},
   onFileClick: () => {},
+  // [MF-12] 单步详情能力：移动壳无右抽屉（上面的 openDrawer 是 no-op）→ 显式声明无能力，
+  // 过程卡成员行转禁用态 + title 提示，不再静默吞点击（docs/todo/mobile-tool-call-detail-carrier.md）
+  supportsToolDetail: false,
   // 浮层浏览器为桌面壳能力（display-containers §7.4）；移动壳无浮层容器，降级系统浏览器
   openBrowser: (url) => {
     window.open(url, '_blank', 'noopener')

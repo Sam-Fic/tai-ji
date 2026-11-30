@@ -157,28 +157,31 @@ describe('子进程命令构建（py 参数侧锚点）', () => {
       'c0ffee0',
     ])
   })
-  it('typecheck 四处：命令与 cwd 与 pr-pre-merge.sh 同款（mobile-renderer 为 renderer 同构消费包）', () => {
+  it('typecheck 五处：命令与 cwd 与 pr-pre-merge.sh 同款（mobile-renderer 为 renderer 同构消费包）', () => {
     const steps = buildTypecheckSteps()
     expect(steps.map((s) => s.name)).toEqual([
       'typecheck:extensions',
+      'typecheck:extension-protocol',
       'typecheck:runtime',
       'typecheck:renderer',
       'typecheck:mobile-renderer',
     ])
     expect(steps[0]).toMatchObject({ cmd: 'npx', args: ['tsc', '--noEmit'], cwd: 'extensions' })
-    expect(steps[1]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/runtime' })
-    expect(steps[2]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/renderer' })
-    expect(steps[3]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/mobile-renderer' })
+    expect(steps[1]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/extension-protocol' })
+    expect(steps[2]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/runtime' })
+    expect(steps[3]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/renderer' })
+    expect(steps[4]).toMatchObject({ cmd: 'pnpm', cwd: 'packages/mobile-renderer' })
   })
 })
 
 describe('runGates 聚合编排（fake 子进程，不真跑重型命令）', () => {
-  it('全绿 → exitCode 0，全部 gate PASS（typecheck×4 + coverage/blindspot/metrics + 快速守卫族×4）', async () => {
+  it('全绿 → exitCode 0，全部 gate PASS（typecheck×5 + coverage/blindspot/metrics + 快速守卫族×4）', async () => {
     const { exitCode, result } = await runGates(makeDeps(), { side: 'pr-cr-fix', base: null })
     expect(exitCode).toBe(0)
     expect(result.verdict).toBe('pass')
     expect(result.gates.map((g) => g.name)).toEqual([
       'typecheck:extensions',
+      'typecheck:extension-protocol',
       'typecheck:runtime',
       'typecheck:renderer',
       'typecheck:mobile-renderer',
@@ -200,6 +203,7 @@ describe('runGates 聚合编排（fake 子进程，不真跑重型命令）', ()
     expect(result.base).toBeNull()
     expect(result.gates.map((g) => g.name)).toEqual([
       'typecheck:extensions',
+      'typecheck:extension-protocol',
       'typecheck:runtime',
       'typecheck:renderer',
       'typecheck:mobile-renderer',

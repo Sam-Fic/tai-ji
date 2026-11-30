@@ -274,12 +274,10 @@ async function handleTuiCommand(
     await resumeTuiVerb(rest, ctx, deps);
     return;
   }
-  // 直接按 runId / 前缀匹配打开
   if (trimmedArgs) {
     await openByRunId(trimmedArgs, getRuns, ctx, deps);
     return;
   }
-  // 无参——列表选择
   await openFromList(getRuns, ctx, deps);
 }
 
@@ -335,13 +333,11 @@ async function openByRunId(
   deps: LauncherDeps,
 ): Promise<void> {
   const all = sortedRuns(getRuns());
-  // 精确匹配优先
   const exact = all.find((r) => r.runId === directRunId);
   if (exact) {
     await openView(exact, ctx.ui.theme, ctx, deps);
     return;
   }
-  // 前缀匹配
   const matched = all.filter((r) => r.runId.startsWith(directRunId));
   if (matched.length === 1) {
     await openView(matched[0], ctx.ui.theme, ctx, deps);
@@ -364,13 +360,11 @@ async function openFromList(
     return;
   }
 
-  // 单 run 直开
   if (all.length === 1) {
     await openView(all[0], ctx.ui.theme, ctx, deps);
     return;
   }
 
-  // 多 run——select 选择
   const entries = all.map(
     (r) => `${r.spec.scriptName} [${displayStatusOf(r)}] (${r.runId.slice(0, ID_PREVIEW_LENGTH)})`,
   );

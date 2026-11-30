@@ -36,8 +36,9 @@
  * - 工具路径启动（U5 接线残项）：startForTool = compact_context 显式请求（互斥 + 门控前置，
  *   跳过触发线与独立熔断——SI5 两者仅约束自动触发；非互斥失败抛错不谎报幂等）。
  * - 终局通知（U5/D6 呈现半边）：runBackgroundTask 各终局回调 onSettled 恰一次
- *   （cancelled 不回调），接线层（index.ts）组装完成/失败文案经 nextTurn 投递；通知投递
- *   失败只留痕（settle 内吞），不改写压缩成败事实与熔断计数。
+ *   （cancelled 不回调），接线层（index.ts）分通道投递——**完成**走 nextTurn 的模型侧回执
+ *   （用户侧由分界行承担），**失败**走 user 通道即时可见（见 notices.ts 通道三分段）；
+ *   通知投递失败只留痕（settle 内吞），不改写压缩成败事实与熔断计数。
  *
  * 输出 CompactionResult.details 携带 {engine:"smart-context", mode, model} 标记（接管设计 D1：entry 标记）。
  * model = `${model.provider}/${model.id}`（执行压缩的实际模型）——用量页 compaction 归属数据源
@@ -217,7 +218,8 @@ export type AfterGenerationHook = (
  * 后台任务终局描述（U5 通知接线点：D6 补偿的呈现半边）。
  * runBackgroundTask 在每个终局点回调 onSettled 恰一次（cancelled 事件取消除外——
  * D3：取消非失败，且 session_compact 抢先场景用户刚完成一次手动压缩，再弹通知是噪音）。
- * 接线层（index.ts）据此组装完成/失败文案经 nextTurn 投递；每次任务至多一条通知（不重复）。
+ * 接线层（index.ts）据此组装文案：完成 → nextTurn 模型侧回执，失败 → user 通道即时行；
+ * 每次任务至多一条通知（不重复）。
  */
 export interface BackgroundTaskSettlement {
 	/** 任务触发时刻的 sessionId（stale 分诊与排障）。 */

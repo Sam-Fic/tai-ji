@@ -19,6 +19,7 @@ import { createChatStore, type ChatStoreInstance } from '../store'
 import { captureMorphSegments, replaceDeliveryProjection, resetDeliveryProjectionForTest } from '../effects/user-delivery'
 import { type Message, type Segment, type ServerMessage, type SubagentRecord, type PiBranchSummaryEntry, type PiCustomMessageEntry } from '@taiji/shared'
 import { convertPiHistory, liftHistoryToEntries } from '../../../../../runtime/src/infra/pi/message-converter'
+import { mapSessionEntries } from '../../../../../runtime/src/infra/pi/session-entry-mapper'
 // [u6 re-scope → turn-boundary-index] 窗口派生视图的生产实现（设计 §5.2：不再 import 已
 // 退役的缓存辅助函数，改指新生产读取链的窗口选择单点 selectIndexWindow——索引快照上选
 // turn 窗口，live/reload 等价性命题不变）。跨包 import 先例 = 上方 message-converter
@@ -299,6 +300,12 @@ describe("apply-entry-equivalence", () => {
       { type: 'custom_message', id: 'cm-00000003-0000-4000-8000-000000000003', parentId: null, timestamp: ts(6000), customType: 'subagent-bg-notify', content: 'Subagent "coder" completed.', details: { id: 'job-1', status: 'done' } },
       { type: 'message', id: undefined, parentId: null, timestamp: ts(7000), message: { role: 'assistant', content: [{ type: 'text', text: '收到后台结果，继续处理' }], timestamp: 7000 } },
       { type: 'compaction', id: 'cmp-00000004-0000-4000-8000-000000000004', parentId: null, timestamp: ts(8000), summary: '压缩摘要', tokensBefore: 12345 },
+      // smart-context 用户行（system-notice-polish 2026-11-29）：扩展只交结构化事实，
+      // content 是给独立 pi TUI 的兜底正文（taiji 侧不渲染它），details 是 ui 组装短语的
+      // 唯一数据源。落位选在压缩之后、下一条 user 之前——那是 agent_settled 越档提醒的
+      // 真实时序窗口，且处于无开放 turn 的边界位（规则 6 独立 systemNotice 项，不改动
+      // 本组既有的 turn 结构断言）。
+      { type: 'custom_message', id: 'cm-00000006-0000-4000-8000-000000000006', parentId: null, timestamp: ts(8500), customType: 'smart-context', content: '上下文接近上限', display: true, details: { source: 'threshold-reminder', tokens: 613523, contextWindow: 1000000, percent: 61.4, crossedTiers: [600000], crossedTierOrdinals: [3], tierCount: 3, firedAt: 8500, advice: '达成阶段边界后压缩上下文；正在推进的工作可直接继续。' } },
       { type: 'message', id: 'u-00000005-0000-4000-8000-000000000005', parentId: null, timestamp: ts(9000), message: { role: 'user', content: [{ type: 'text', text: '继续' }], timestamp: 9000 } },
     ]
 
@@ -312,6 +319,9 @@ describe("apply-entry-equivalence", () => {
       { type: 'custom_message', id: piId(6), parentId: piId(5), timestamp: ts(6000), customType: 'subagent-bg-notify', content: 'Subagent "coder" completed.', details: { id: 'job-1', status: 'done' } },
       { type: 'message', id: piId(7), parentId: piId(6), timestamp: ts(7000), message: { role: 'assistant', content: [{ type: 'text', text: '收到后台结果，继续处理' }], timestamp: 7000 } },
       { type: 'compaction', id: piId(8), parentId: piId(7), timestamp: ts(8000), summary: '压缩摘要', tokensBefore: 12345 },
+      // smart-context 用户行（同 live 侧那条：同 customType / 同 details 事实字段；id 与
+      // timestamp 两侧异源属已裁决差异类，归一只剥 id）
+      { type: 'custom_message', id: piId(10), parentId: piId(8), timestamp: ts(8500), customType: 'smart-context', content: '上下文接近上限', display: true, details: { source: 'threshold-reminder', tokens: 613523, contextWindow: 1000000, percent: 61.4, crossedTiers: [600000], crossedTierOrdinals: [3], tierCount: 3, firedAt: 8500, advice: '达成阶段边界后压缩上下文；正在推进的工作可直接继续。' } },
       { type: 'message', id: piId(9), parentId: piId(8), timestamp: ts(9000), message: { role: 'user', content: [{ type: 'text', text: '继续' }], timestamp: 9000 } },
     ]
 
@@ -321,12 +331,34 @@ describe("apply-entry-equivalence", () => {
       // 全量 state（messages + orphanToolResults + 配对锚点）非消息级抽样
       expect(liveState).toEqual(replayState)
       // 用户可见内容非空检查（防两侧同归于空 / 静默 no-op 造成假等价）：
-      // user×2 / assistant×3 / bash notice / 隐藏完成通知 / 压缩行，全类型各就各位
+      // user×2 / assistant×3 / bash notice / 隐藏完成通知 / smart-context 用户行 / 压缩行，全类型各就各位
       expect(liveState.messages.filter((m) => m.role === 'user')).toHaveLength(2)
       expect(liveState.messages.filter((m) => m.role === 'assistant')).toHaveLength(3)
       expect(liveState.messages.filter((m) => m.bashExecution !== undefined)).toHaveLength(1)
       expect(liveState.messages.filter((m) => m.customType === 'subagent-bg-notify' && m.display === false)).toHaveLength(1)
       expect(liveState.messages.filter((m) => m.compactionSummary !== undefined)).toHaveLength(1)
+      // smart-context 用户行（S-14 新入矩阵的形态）：登记表 audience='user' / display=true →
+      // 持久化 entry 的 display 原样透传（不被覆写成 false，那只是结果回执类的待遇）
+      const scLive = liveState.messages.filter((m) => m.customType === 'smart-context')
+      const scReplay = replayState.messages.filter((m) => m.customType === 'smart-context')
+      expect(scLive).toHaveLength(1)
+      expect(scLive[0]!.display).toBe(true)
+      // 事实字段逐字段落地（ui 组装短语的唯一数据源；content 只是独立 pi TUI 的兜底正文）
+      expect(scLive[0]!.details).toEqual({
+        source: 'threshold-reminder',
+        tokens: 613523,
+        contextWindow: 1000000,
+        percent: 61.4,
+        crossedTiers: [600000],
+        crossedTierOrdinals: [3],
+        tierCount: 3,
+        firedAt: 8500,
+        advice: '达成阶段边界后压缩上下文；正在推进的工作可直接继续。',
+      })
+      // 两侧同形态（归一后 deep-equal 已由上面的全量断言覆盖，此处直断可读性）
+      expect(scReplay).toHaveLength(1)
+      expect(scReplay[0]!.display).toBe(true)
+      expect(scReplay[0]!.details).toEqual(scLive[0]!.details)
     })
 
     it('E2: 分组等价——同一序列 live 构造与文件重放的 toRenderItems 输出 deep-equal（turn 数 / trigger / notices / 边界行一致）', () => {
@@ -349,6 +381,9 @@ describe("apply-entry-equivalence", () => {
       expect(liveTurns[1]!.assistants.map((a) => a.content)).toEqual(['收到后台结果，继续处理'])
       // compaction：独立 systemNotice 边界行（关闭 turn，W3 规则 5 boundary）
       expect(liveItems.some((i) => i.kind === 'systemNotice' && i.message.compactionSummary !== undefined)).toBe(true)
+      // smart-context 用户行：可见 system → 规则 6 独立 systemNotice 项（不归 turn 内 notices、
+      // 不静默消失；落位在压缩与下一条 user 之间的无开放 turn 窗口，turn 计数不变）
+      expect(liveItems.filter((i) => i.kind === 'systemNotice' && i.message.customType === 'smart-context')).toHaveLength(1)
       // 末 turn：压缩后新 user 开新组
       expect(liveTurns[2]!.user?.content).toEqual([{ type: 'text', text: '继续' }])
     })
@@ -1937,6 +1972,65 @@ describe("custom-start-equivalence", () => {
       expect(ids.size).toBe(3)
       // ref 与 reducer 逐条同 id 同内容
       for (let i = 0; i < 3; i++) expect(refMsgs[i]).toEqual(reducerMsgs[i])
+      s.dispose()
+    })
+
+    // MF-6 回归锁：subagent-directive 在 live 有两条入流（customStart generic 前置帧 +
+    // message_end 锚定的 subagent.directive 广播），可见性覆写只能落在其中一条上。
+    // 修前：reducer 侧也覆写为可见 → live 同时产出两个 systemNotice，而 reload 只有一个
+    // （live ≠ reload）。修后：live 的 entry 派生消息保持写侧 display:false（分组管线透明），
+    // 可见气泡唯一来源是广播 overlay；reload 无广播可消费，由覆写放行。
+    /** 渲染层可见定向气泡（systemNotice 项）——「双气泡」缺陷的判据面 */
+    function directiveBubbles(messages: Message[]): RenderItem[] {
+      return toRenderItems(messages).filter(
+        (i) => i.kind === 'systemNotice' && i.message.customType === 'subagent-directive',
+      )
+    }
+
+    it('subagent-directive：live 双入流只产一条可见定向气泡（generic 通路透明 + 广播 overlay 唯一可见）', () => {
+      const s = makeStore()
+      const sid = 's-custom-directive'
+      const entry = persistedCustomEntry({
+        customType: 'subagent-directive',
+        content: '汇报进度',
+        // 写侧（extension emitSubagentDirective）落 display:false——pi TUI 语义
+        display: false,
+        details: { subagentId: 'rec-1', slug: 'build-api', direction: 'user' },
+      })
+
+      // 通路 1（live generic）：event-adapter 透传 payload → customStart effect 构造 entry 喂 reducer
+      s.store.applyMessageEvent(sid, customStartMsg(sid, customStartPayload(entry)))
+      const liveReducer = s.store.testInternals._entryStatesForTest.get(sid)!.state.messages
+      expect(liveReducer).toHaveLength(1)
+      // 覆写不发生在 live：写侧 display:false 原样保持（U2c 契约——generic 通路不可见）
+      expect(liveReducer[0].display).toBe(false)
+      expect(liveReducer[0].customType).toBe('subagent-directive')
+
+      // 通路 2（live 广播 overlay）：renderer 消费 subagent.directive 后插入可见气泡
+      s.store.appendSubagentDirective(sid, {
+        subagentId: 'rec-1', slug: 'build-api', direction: 'user', text: '汇报进度',
+      })
+
+      // 渲染层只产出一条定向气泡（修前此处为 2 条 → 红）
+      expect(directiveBubbles(s.store.getMessages(sid))).toHaveLength(1)
+
+      // reload 侧：真实历史链 = runtime mapSessionEntries（覆写单点，channel 'reload'）→
+      // convertPiHistory → core reducer（透传已覆写的 display，不再二次判定）
+      const mapped = mapSessionEntries([{
+        type: 'custom_message',
+        id: '0199aaaa-bbbb-7ccc-dddd-eeeeffff0001',
+        parentId: null,
+        timestamp: new Date(1724066400000).toISOString(),
+        customType: entry.customType,
+        content: '汇报进度',
+        display: false,
+        details: { subagentId: 'rec-1', slug: 'build-api', direction: 'user' },
+      }])
+      const reload = replayEntries(liftHistoryToEntries(mapped.messages, mapped.entryIds))
+      expect(reload.messages).toHaveLength(1)
+      expect(reload.messages[0].display).toBe(true)
+      // 重开侧同样只产出一条（live 与 reload 的可见条数一致——live ≡ reload）
+      expect(directiveBubbles(reload.messages)).toHaveLength(1)
       s.dispose()
     })
   })

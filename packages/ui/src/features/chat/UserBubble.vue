@@ -354,7 +354,6 @@ function boundarySpaceBefore(i: number): boolean {
   return needsBoundarySpace(prev, seg)
 }
 
-/** 复制反馈 */
 const { copied, copy } = useCopy()
 const userCopyKey = computed(() => `user-${props.user.id}`)
 

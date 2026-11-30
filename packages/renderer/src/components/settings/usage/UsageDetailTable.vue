@@ -18,13 +18,11 @@
 
     <!-- 分组行 + 模型行（分组折叠钮 = demo 明细登记清单 fold：padding 8px 4px / chevron 12px / 无底色） -->
     <template v-for="group in groups" :key="group.pid">
-      <!-- 分组头 -->
       <div class="grid cursor-pointer select-none grid-cols-[minmax(180px,1fr)_84px_84px_84px_84px_104px_76px_108px] items-center gap-1 border-t border-hairline px-[4px] py-[8px]" @click="toggle(group.pid)">
         <span class="flex min-w-0 items-center gap-1.5">
           <span class="inline-block size-2 shrink-0 rounded-[2px]" :style="{ background: getProviderColor(providerColors, group.pid) }" />
           <span class="truncate text-[length:var(--text-xs)] text-neutral-fg">{{ group.pid }}</span>
           <span class="shrink-0 text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]">{{ group.models.length }} {{ t('settings.usage.modelsLabel') }}</span>
-          <!-- 展开/收起箭头 -->
           <svg
             class="size-3 shrink-0 text-[var(--neutral-dim)] transition-transform"
             :class="{ '-rotate-90': !expandedGroups.has(group.pid) }"

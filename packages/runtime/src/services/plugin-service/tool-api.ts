@@ -44,7 +44,6 @@ export function registerToolRpcHandlers(
 
     const toolKey = `${pluginId}:${name}`
 
-    // 验证 name 不重复
     if (service.toolRegistry.has(toolKey)) {
       throw Object.assign(
         new Error(`Tool already registered: ${toolKey}`),
@@ -101,7 +100,6 @@ export function createToolApi(
      */
     register: async (registration: ToolRegistration): Promise<string> => {
       const toolKey = `${pluginId}:${registration.name}`
-      // 先通过 RPC 注册 schema 到主线程，成功后再存本地 handler
       const result = await rpcClient.request('plugin.tools.register', {
         pluginId,
         name: registration.name,
@@ -121,7 +119,6 @@ export function createToolApi(
      */
     unregister: async (toolKey: string): Promise<void> => {
       await rpcClient.request('plugin.tools.unregister', { pluginId, toolKey })
-      // 清理本地 handler
       const { unregisterToolHandler } = await import('./plugin-bootstrap.js')
       unregisterToolHandler(toolKey)
     },

@@ -595,7 +595,7 @@ pin:        不设（2026-10-04 用户裁决全链移除）
 
 | 状态 | badge 形态 | 颜色 | 动画 |
 |---|---|---|---|
-| running | 脉动小条 `▎` + 耗时 | `--accent` / `--accent-soft` 底 | 脉动（`pulse-accent` 1.8s） |
+| running | 脉动小条 `▎` + 耗时 | `--accent` / `--accent-soft` 底 | 无动画（[perf:animation] 2026-11 常驻动画静态化；原 `pulse-accent` 已随消费方归零退役） |
 | waiting | `…` 胶囊 | `--warn` / `--warn-soft` 底 | 无 |
 | error | `!` 胶囊 | `--danger` / `--danger-soft` 底 | 无 |
 | done | **无 badge**（仅耗时文字） | — | — |
@@ -612,7 +612,7 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 单行 = 序号 pill（`--reasoning` 紫）+ 标题 + 时间。状态归主 session 行，分支行只表达「有分支」（§3.5.4）。
 
 **通用（全场景）**：
-- **工具失败**（exit≠0）：图标统一 `--neutral-ico`，行尾加 mono `exit N` 中性标签（`bg-bg-elevated` 胶囊）
+- **工具失败**（exit≠0）：图标统一 `--neutral-ico`（不染 danger；失败信号 = 状态点 / 失败 badge / 提示条），行尾加 mono `exit N` 中性标签（`bg-bg-elevated` 胶囊）——限定有 exit 数据的面（composer `!` bash 的 BashOutputBlock；pi tool call 的 ToolCall 无 exit 字段，不造数，2026-11-28）
 - **彩色边界**：保留 = 真 failure danger / 待行动 accent / git 语义色（降极小圆点）；降中性 = workflow done / GoalCard badge / ±stats / 目录改动数。**workflow DAG 画布节点不在本降中性清单**——画布是过程主视图，done = success 绿供进展扫读（「哪些绿了、哪个还在跑」），列表 badge 场景「done 是多数派稳态故降中性」的逻辑不适用于画布（workflow-overlay-refine D9 裁决）
 - **GitPanel 行级 badge 中性化**：M/A/D 统一 `neutral-dim`，仅 U（冲突）染 `danger + font-weight 700`
   > **场景区分**：GitPanel 行级 badge 因信息密度高需中性化降噪；**ChangeSetCard 文件 badge 保留彩色**（M=info / A=success / D=danger），因对话流场景信息密度低，彩色辅助辨识收益大于降噪收益。两条不矛盾，是同一原则在不同信息密度场景的取舍。
@@ -625,7 +625,7 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 | block header / header | 14px |
 | 操作按钮 | 16px |
 
-lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写；RUNNING_LOADER_SVG=1.7、分隔行族=2.2；特殊图标如 checkbox 勾/install icon 可加粗到 2-3）。block icon：thinking=Lightbulb（染 `--neutral-ico`，2026-10-15 去紫裁决）/ tool-read=BookOpen / tool-cmd=ChevronRight（bash 成员/单行静态字形，2026-10-15 裁决）/ tool-bash=SquareTerminal（exec 组头）/ tool-edit=Pencil / tool-grep=Search / tool 兜底=SquareFunction / subagent=Users / workflow=Workflow；run 组头图标 = 组类别语义图标（探索→tool-read / 改动→tool-edit / 执行命令→tool-bash，RUN_GROUP_ICON）。
+lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写；RUNNING_LOADER_SVG=1.7、分隔行族=2.2；特殊图标如 checkbox 勾/install icon 可加粗到 2-3）。block icon：thinking=Lightbulb（染 `--neutral-ico`，2026-10-15 去紫裁决）/ tool-read=BookOpen / tool-cmd=ChevronRight（bash 成员/单行静态字形，2026-10-15 裁决）/ tool-bash=SquareTerminal（exec 组头）/ tool-edit=Pencil / tool-grep=Search / tool 兜底=SquareFunction / subagent=Users / workflow=Workflow / tool-web=Globe（web_fetch，2026-11-28）；run 组头图标 = 组类别语义图标（探索→tool-read / 改动→tool-edit / 执行命令→tool-bash，RUN_GROUP_ICON）。
 
 ### 5.8 GroupCard（设置分组卡片）
 
@@ -636,7 +636,7 @@ lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写�
 
 ### 5.9 动效（全局 keyframes）
 
-`spin` / `pulse-accent`（1.8s **box-shadow 扩散涟漪**：`0%` accent-ring 实色 → `70%` 扩散至 5px 透明 → `100%` 收回）/ `pulse-dot` / `blink` / `shimmer`（骨架屏）。`@media (prefers-reduced-motion: reduce)` 把所有 animation/transition 压到 `0.01ms !important`。
+`spin` / `pulse-dot` / `blink` / `shimmer`（骨架屏）等全局动画原语（白名单登记见 `check_css_tokens.py`）。`pulse-accent`（box-shadow 扩散涟漪）已退役（[perf:animation] 2026-11：box-shadow 不可合成逐帧重绘，消费方归零后从 keyframes SSOT 删除；状态脉动统一 `pulse-dot` 的 opacity 形态）。`@media (prefers-reduced-motion: reduce)` 把所有 animation/transition 压到 `0.01ms !important`。
 
 **SSOT 约束**：keyframes 只在 `base.css` 定义一次。组件通过 `animation-name` 引用，**禁止在 scoped style 里重复 `@keyframes` 定义**。已清理（2026-08-04 修复批次：scoped 重复定义删除，组件改引全局 pulse-dot/spin；通用名 keyframes 仅 base.css 定义一次，组件仅保留带前缀私有动画）。
 
@@ -755,18 +755,19 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
 - **NavItem**：primary(accent 实色 32px) / ghost(透明) 双层级 + `<kbd>` 快捷键标签（`border-strong` 例外保留，物理按键语义）
 - **UserArea**（footer 钉底）：`margin-top:auto` + 20px accent 纯色头像（去装饰渐变）+ 用户名 + 设置齿轮(24px)
 
-### 6.3 右侧 Drawer（三卡化 + 8 tab）
+### 6.3 右侧 Drawer（三卡化 + 9 tab）
 
 - **三卡化**（2026-10-04 用户裁决，推翻 D2 一体化生长）：右抽屉是独立内容卡（`--surface` + border + `--radius-card` 12px 圆角 + shadow-1），与对话流卡、底抽屉卡并列，卡间缝 = a = 窗口边距 p-1 的 4px（2026-10-04 三轮裁决：横缝/纵缝/状态条间距统一 4px 实际边距，非叠加值）；**对话流卡默认撑满公共容器**（主区除侧栏外全部空间；二轮裁决——原「无 drawer 限宽 75% 居中」行为随卡片化退役，拉开 drawer 才让位）；**PanelHeader 是对话流卡的卡头**（二轮裁决：header 只与对话流构成整体——右抽屉卡有自己的 L1 栏、底抽屉卡有自己的实例切换条）；L1 栏选中态回归标准 tab 型（§3.4，原「bg-surface-hover 例外」随同 surface 前提消失退役）；关闭控件（X）居 L1 栏右簇最右。主面板:drawer 默认宽度比 1:1，可拖拽调整〔2026-09-13 自 v6-design.md 并入〕；宽度拖拽 handle = 卡缝本体（4px 缝内 1px 视觉线，hover `border-strong` / drag `accent`，`cursor: col-resize`）
 - **容器归属规则**：内容按形状分家——竖长阅读型归右抽屉、横宽输出流归底抽屉（§6.4）、全画布内容（网页/workflow 图）归浮层（§6.5）；归属声明唯一权威 = 容器注册表（`packages/core/src/domain/drawer/registry.ts`，core 纯数据，ui 层映射图标渲染）
-- **形态 B**：icon 一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，8 条）
+- **形态 B**：icon 一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，9 条）
   - git/doc：无二级 tab
   - detail：文件详情/diff，面板内顶部多文件实例 tab 条（命中未开 = 新增并激活、已开 = 仅激活、不设打开上限；keep-alive 多实例语义——切换不丢滚动位置与 diff/preview 模式）
   - subagent：嵌套只读对话流（无 composer）；详情页顶部实例 tab 条（打开序排列，× 关闭，激活者关闭时激活右邻/左邻；**恒渲染**——单 tab/空态不隐藏，布局稳定不跳变，2026-10-17 裁决；多 subagent 详情并行保留）
   - bashTask：后台命令详情（无二级 tab）
   - plan：计划文档阅读器（面板内文档切换条 = 组件内部导航）
   - btw：旁路线列表 + 当前线对话（组件内部导航，可开多条线）
-  - workflow：phase 分组 + agent call 列表——**回落载体**（主入口浮层，L1 常驻第 8 图标；浮层装载失败回落本 tab）
+  - trace：pi session entry 级条目详情（TraceInspector，未选中走空态）
+  - toolCall：过程卡单步详情（ToolCallDetailPanel，检视器形态；未选中走空态）——过程卡成员行点击的唯一载体（2026-11-28 用户裁决：进右抽屉 tab，取代 420px 浮层；详情面板 = 头行 ‹ › 步进/序号/复制 + 身份条 + 目标行 + 结果块 + 参数折叠，内容块默认全展开、整面板滚动不设收起；markdown 正文复用 MarkdownRenderer，「渲染/源码」可切）
 - **tasks tab 移除**（D3）：goal/todo 回归对话流
 - **GitPanel MVP 三功能**（v6-design 决策 #16 授权，2026-09-13 自 v6-design.md 并入）：per-file stage/unstage toggle / BranchSelectPopover 分支切换 / CreateBranchModal 新建分支 / commit 快捷键 `⌘/Ctrl+Enter`（见 §5.12 快捷键表）；零后端改动的纯前端能力
 - **L1 icon 栏结构**：`surface` 同色（无 border-bottom，与卡内壁靠留白分隔）+ icon 30×30（active = §3.4 标准 tab 型）+ spacer + unread badge（accent 胶囊 + 6px `accent-fg` 脉动点 + mono 计数）+ close 按钮（右簇最右）

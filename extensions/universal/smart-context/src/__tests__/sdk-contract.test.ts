@@ -54,16 +54,19 @@ describe("pi SDK 契约（compact 接管路径依赖的导出形状）", () => {
 	});
 
 	/**
-	 * D4① 通知注入通道契约：notices.ts 的 sendSmartContextNotice 形态必须与 SDK
+	 * D4① 通知注入通道契约：notices.ts 的 sendSmartContextAgentNotice 形态必须与 SDK
 	 * ExtensionAPI.sendMessage 参数类型完全对齐（customType/content/display/details +
 	 * {triggerTurn, deliverAs:'nextTurn'}）——SDK 形状漂移时本用例编译期红。
+	 *
+	 * 夹具取 agent 通道的一次性事实回执（compact-complete）：display:false 是它的登记语义
+	 * （system-notices/registry 里 audience='agent'），写 true 会漏进对话流与分界行重复。
 	 */
 	it("sendMessage(nextTurn) 通知形态符合 SDK 参数契约", () => {
 		type SendMessageParams = Parameters<ExtensionAPI["sendMessage"]>;
 		const message: SendMessageParams[0] = {
 			customType: "smart-context",
 			content: "[smart-context] 压缩完成。",
-			display: true,
+			display: false,
 			details: { source: "compact-complete" },
 		};
 		const options: SendMessageParams[1] = { triggerTurn: false, deliverAs: "nextTurn" };

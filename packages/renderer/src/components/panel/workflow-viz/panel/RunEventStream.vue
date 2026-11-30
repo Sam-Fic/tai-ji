@@ -8,7 +8,6 @@
   （store 内聚合 force 重新拉取），本组件零订阅。
   -->
   <div class="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="wf-viz-event-stream">
-    <!-- 加载态 -->
     <div v-if="entry?.status === 'loading'" class="flex flex-1 items-center justify-center" data-testid="wf-viz-events-loading">
       <Loader2 class="size-5 animate-spin text-neutral-dim opacity-60" />
     </div>

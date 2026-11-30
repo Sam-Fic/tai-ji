@@ -3,8 +3,9 @@
  * quality-gates.mjs —— 质量门聚合出口（review-pipeline-redesign 设计 §5-U1 / §3.3 决策 4）。
  *
  * 聚合（统一出口，编排层一次调用）：
- *   1. typecheck 四处（自跑）：extensions `npx tsc --noEmit` / runtime `pnpm run typecheck` /
- *      renderer `pnpm run typecheck` / mobile-renderer `pnpm run typecheck`——命令与 cwd
+ *   1. typecheck 五处（自跑）：extensions `npx tsc --noEmit` / runtime `pnpm run typecheck` /
+ *      renderer `pnpm run typecheck` / mobile-renderer `pnpm run typecheck` /
+ *      extension-protocol `pnpm run typecheck`——命令与 cwd
  *      与 scripts/pr-pre-merge.sh 同款。
  *      （根 package.json 无 typecheck:extensions 等聚合 script，故按目标包实际 script 直跑。）
  *   2. coverage-gate：子进程调用 .agents/skills/pr-cr-fix/scripts/coverage-gate.py（既有实现，
@@ -35,7 +36,7 @@
  * 退出码：0 = 全绿；1 = 有 FAIL（typecheck / coverage / 盲区判定 / metrics fail 档）；
  *         2 = 用法/环境错误（py 实体缺失、base 无法解析、py 工具错误）
  *
- * 门清单：1 typecheck×4 / 2 coverage-gate / 3 机器盲区 / 4 metrics-gate /
+ * 门清单：1 typecheck×5 / 2 coverage-gate / 3 机器盲区 / 4 metrics-gate /
  * 5 test-suite（快速守卫测试族，scripts/test-suites.mjs 单一登记，恒跑不分 side）
  *
  * --only <组,组>：只跑指定门组（typecheck / coverage / metrics / test；缺省全跑）。
@@ -148,12 +149,16 @@ export function buildMetricsCommand(pyPath, base) {
   return ['python3', pyPath, '--base', base]
 }
 
-/** typecheck 四处（自跑）。命令与 cwd 与 pr-pre-merge.sh 的 typecheck 步骤同款。
+/** typecheck 五处（自跑）。命令与 cwd 与 pr-pre-merge.sh 的 typecheck 步骤同款。
  *  mobile-renderer 在列的根据：它是 renderer 的同构消费包（桥接 core 词表/类型），
- *  不在列时其类型破坏要到构建步骤才暴露（v0.10.14 轮 U4 词表改名实例）。 */
+ *  不在列时其类型破坏要到构建步骤才暴露（v0.10.14 轮 U4 词表改名实例）。
+ *  extension-protocol 在列的根据：它是跨层契约包（system-notices 登记表等被 20+ 扩展与
+ *  runtime 三层 import），`as const` 联合的类型破坏此前在任何门里都没有编译期信号。
+ *  其 tsconfig 不 exclude 测试文件，故本门同时覆盖包内 .test.ts 的类型。 */
 export function buildTypecheckSteps() {
   return [
     { name: 'typecheck:extensions', cmd: 'npx', args: ['tsc', '--noEmit'], cwd: 'extensions' },
+    { name: 'typecheck:extension-protocol', cmd: 'pnpm', args: ['run', 'typecheck'], cwd: 'packages/extension-protocol' },
     { name: 'typecheck:runtime', cmd: 'pnpm', args: ['run', 'typecheck'], cwd: 'packages/runtime' },
     { name: 'typecheck:renderer', cmd: 'pnpm', args: ['run', 'typecheck'], cwd: 'packages/renderer' },
     { name: 'typecheck:mobile-renderer', cmd: 'pnpm', args: ['run', 'typecheck'], cwd: 'packages/mobile-renderer' },
@@ -306,7 +311,7 @@ export function judgeNoLcov(report, readHead, exemptFiles = new Map()) {
 /**
  * 门禁子进程 PATH 自举（node 版本管理器环境兜底）。quality-gates 常被非交互宿主
  * （workflow / 编辑器任务面板）spawn，其 PATH 可能缺 nvm/volta 等版本管理器的 bin
- * 目录——pnpm/npx/fallow 全部 spawnSync ENOENT，typecheck 四门 + coverage/metrics
+ * 目录——pnpm/npx/fallow 全部 spawnSync ENOENT，typecheck 五门 + coverage/metrics
  * 门齐挂（2026-10-12 dev-merge gates round 2 实例）。自举依据：本脚本能跑起来 =
  * process.execPath 的 node 一定存在，其 symlink 解析后的真实 bin 目录（nvm 形态）
  * 就是全套 node 工具链所在；另补 pnpm 官方默认安装位。
@@ -714,7 +719,7 @@ export async function runGates(deps, args) {
   const { base, source, release } = prep
 
   try {
-    // 1. typecheck 四处（自跑）
+    // 1. typecheck 五处（自跑）
     if (on('typecheck')) runTypecheckGates(deps, gates)
 
     // 2. coverage-gate（py）+ 3. 机器盲区判定（消费 coverage.json；py fail 时产物仍在，判定照跑并叠加明细）
@@ -750,7 +755,7 @@ function missingPythonEntities(deps) {
     .filter((rel) => !deps.exists(rel))
 }
 
-/** [runGates 拆分] gate 1：typecheck 四处（命令/cwd 与 pr-pre-merge.sh 同款）。 */
+/** [runGates 拆分] gate 1：typecheck 五处（命令/cwd 与 pr-pre-merge.sh 同款）。 */
 function runTypecheckGates(deps, gates) {
   for (const step of buildTypecheckSteps()) {
     const r = deps.exec(step.cmd, step.args, step.cwd)

@@ -275,7 +275,6 @@ export class PresetService {
       // 命中：返回深拷贝（调用方会 mutate file 对象，不能返回缓存引用）
       return clonePresetsFile(cached.file)
     }
-    // miss：读盘 + 解析 + 更新缓存
     const file = this.parsePresetsFileFromDisk(path)
     this.presetFileCache = { mtimeMs: stat.mtimeMs, size: stat.size, file }
     return clonePresetsFile(file)

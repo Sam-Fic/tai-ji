@@ -25,7 +25,7 @@ import type {
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { readGlobalConfig, type GlobalConfigReadResult } from "@zhushanwen/subagent-core";
-import { DEFAULT_ENGINE_ID, normalizeEngineId } from "@zhushanwen/subagent-core";
+import { normalizeEngineId } from "@zhushanwen/subagent-core";
 import { buildEngineModelsPromptAppend, buildSubagentEngineSection } from "@zhushanwen/subagent-core";
 import { getModelConfigService } from "@zhushanwen/subagent-core";
 
@@ -35,21 +35,26 @@ const logger = getLogger("subagents");
 export const ENGINE_CHANGE_CUSTOM_TYPE = "subagent-engine-changed";
 
 /**
- * 引擎变更通知文案（设计 §3.1 英文基准，三行结构逐字骨架；D4：不含任何模型清单，
- * 清单只活在 system prompt 现值一份）。指路段按目标引擎参数化，与
- * <current_subagent_engine> 恒在段的分界语义一致：目标 pi → 指向核心段
- * <available_provider_models>；非 pi → 指向该引擎清单段 <available_<engine>_models>。
+ * 引擎变更通知 customType 下的用途分类（登记键的第二元，registry.ts 的 source）。
+ *
+ * 为什么带 source：`resolveNoticeDisplay` 按 (customType, source) 二元组查登记表，写侧
+ * details.source 与表项逐字相等才命中——该通知的可见性（display:true）从此由登记表声明，
+ * 不再靠持久化 entry 的历史值透传。
+ */
+export const ENGINE_CHANGE_NOTICE_SOURCE = "engine-change";
+
+/**
+ * 引擎变更通知正文（设计 §3.1 英文基准；D4：不含任何模型清单）。
+ *
+ * 形态 = 有界短语（`<主体>: <from> → <to>`）：该行已按登记表登记为 user 可见行
+ * （registry.ts 的 subagent-engine-changed 项），用户行主体必须 ≤ 40 字符、无界载荷进
+ * details。原三行结构里的模型清单指路（「Use ids from <available_<engine>_models>…」）
+ * 是给模型的操作指引、不是用户要读的东西，且本模块同一 handler 已把
+ * <current_subagent_engine> / <available_<engine>_models> 段渲染进 system prompt——
+ * 删掉不丢信息（D4 的「清单只活在 system prompt 现值一份」原样成立）。
  */
 export function buildEngineChangeNotice(from: string, to: string): string {
-  const modelsLine =
-    to === DEFAULT_ENGINE_ID
-      ? "Use pi-registry ids from <available_provider_models> for explicit models;"
-      : `Use ids from <available_${to}_models> for explicit models;`;
-  return [
-    `Subagent default engine changed: ${from} → ${to} (effective this turn).`,
-    modelsLine,
-    "omit `model` to inherit. The <current_subagent_engine> section reflects the current state.",
-  ].join("\n");
+  return `Subagent engine changed: ${from} → ${to}`;
 }
 
 /** 检测编排依赖（注入式）。生产装配在 index.ts engine handler；测试用 stub。 */
@@ -120,7 +125,9 @@ export function runEngineAwarenessTurn(deps: EngineAwarenessDeps): EngineAwarene
     customType: ENGINE_CHANGE_CUSTOM_TYPE,
     content: buildEngineChangeNotice(last, target),
     display: true,
-    details: { from: last, to: target },
+    // details = 结构化事实（登记键第二元 + from/to）；短语由正文承载，ui 无该 customType
+    // 专属渲染分支时走 SystemNotice 兜底行（同族同规格），不另加分支。
+    details: { source: ENGINE_CHANGE_NOTICE_SOURCE, from: last, to: target },
   });
   deps.setLastEngine(target);
   logger.debug(

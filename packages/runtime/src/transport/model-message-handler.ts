@@ -137,7 +137,6 @@ export class ModelMessageHandler {
     // 写入（IConfigService.modifyScopedModels → TaijiProviderStore RMW）
     const result = await this.ctx.configService.modifyScopedModels(() => deduped)
     const defaultSynced = this.syncDefaultToScopedModels(result)
-    // 广播
     this.ctx.broadcastProviderList()
     if (defaultSynced) {
       this.ctx.broadcast({

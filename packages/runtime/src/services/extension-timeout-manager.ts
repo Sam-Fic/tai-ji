@@ -74,7 +74,6 @@ export class ExtensionTimeoutManager {
     return this.requests.get(sessionId)?.size ?? 0
   }
 
-  /** Clear all pending request tracking for a session */
   clearForSession(sessionId: string): void {
     this.requests.delete(sessionId)
   }

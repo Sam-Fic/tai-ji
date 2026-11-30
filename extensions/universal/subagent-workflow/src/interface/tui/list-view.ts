@@ -110,7 +110,6 @@ export async function createSubagentsView(
 
   const notify: NotifyFn = (msg, type) => ctx.ui.notify(msg, type);
 
-  // directId 提示
   if (directId) {
     const all = service.queries.collectRecords(LIST_LIMIT);
     if (!all.some((r) => r.id === directId)) {

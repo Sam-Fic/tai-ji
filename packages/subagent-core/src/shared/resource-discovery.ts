@@ -176,7 +176,6 @@ function piToManifest(pi: Record<string, unknown> | undefined, kind: ResourceKin
   if (!pi) return undefined;
   const entries = pi[kind];
   if (!Array.isArray(entries)) return undefined;
-  // 过滤非字符串元素
   return entries.filter((p): p is string => typeof p === "string");
 }
 
@@ -331,7 +330,6 @@ export function isTargetFile(name: string, kind: ResourceKind): boolean {
   if (kind === "agents") {
     return name.endsWith(".md") && !name.endsWith(".chain.md");
   }
-  // workflows
   return name.endsWith(".js") || name.endsWith(".mjs");
 }
 

@@ -22,7 +22,6 @@
       </div>
     </div>
 
-    <!-- 加载态 -->
     <div v-if="loading" class="flex items-center gap-2 py-8 text-[length:var(--text-sm)] text-[var(--neutral-mid)]">
       <Loader2 class="size-4 animate-spin" />
       <span>{{ t('settings.usage.loading') }}</span>

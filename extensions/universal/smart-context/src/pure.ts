@@ -146,6 +146,22 @@ export function findCrossedThresholds(
 }
 
 /**
+ * 档位绝对序号（1-based）：把本次越过的档位映射回**配置表里的位置**。
+ *
+ * 为什么必须用绝对序号：`crossed` 是「本次新增的档位」，它在列表里的下标与配置表里的
+ * 档位序号无关——单独越过 600K 时下标是 0，但它是第 3 档。用下标当序号会输出
+ * 「600K（第 1 档）」这种自相矛盾的话（2026-11-29 用户在提示条里实际看到）。
+ *
+ * 配置值不在表内（配置刚被改过 / crossed 来自旧配置）→ 该项跳过，不猜序号。
+ */
+export function tierOrdinals(allThresholds: readonly number[], crossed: readonly number[]): number[] {
+	return crossed
+		.map((t) => allThresholds.indexOf(t) + 1)
+		.filter((ordinal) => ordinal > 0)
+		.sort((a, b) => a - b);
+}
+
+/**
  * 工具最低阈值保护（D6）：返回 null = 放行；返回字符串 = 拒绝原因（含当前用量数据）。
  * tokens 为 null → 拒绝（"用量未知"，null 窗口期紧随压缩完成，不应再压）。
  */
@@ -199,7 +215,6 @@ export interface FileOpsLike {
 
 /**
  * 计算文件清单（对齐 pi computeFileLists 语义：只读 = read − modified；modified = edited ∪ written）。
- * 返回排序后的两个列表。
  */
 export function computeFileListsLike(fileOps: FileOpsLike): { readFiles: string[]; modifiedFiles: string[] } {
 	const modified = new Set<string>([...fileOps.edited, ...fileOps.written]);

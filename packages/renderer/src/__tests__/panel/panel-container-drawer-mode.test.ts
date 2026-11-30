@@ -220,7 +220,7 @@ async function mountContainer(stubOverrides: Record<string, Component> = {}) {
 }
 
 /** L1 tab 注册断言面（display-containers §7.2）：注册 tab 全在 DOM、三个迁出位
- *  （terminal 底抽屉 / browser、workflow 浮层）不在、总数恰 8。 */
+ *  （terminal 底抽屉 / browser、workflow 浮层）不在、总数恰 9。 */
 function expectL1DrawerTabsRendered(wrapper: Awaited<ReturnType<typeof mountContainer>>): void {
   for (const key of L1_DRAWER_TABS) {
     expect(wrapper.find(`[data-testid="drawer-tab-${key}"]`).exists(), `drawer-tab-${key} 应存在`).toBe(true)
@@ -228,7 +228,7 @@ function expectL1DrawerTabsRendered(wrapper: Awaited<ReturnType<typeof mountCont
   expect(wrapper.find('[data-testid="drawer-tab-terminal"]').exists()).toBe(false)
   expect(wrapper.find('[data-testid="drawer-tab-browser"]').exists()).toBe(false)
   expect(wrapper.find('[data-testid="drawer-tab-workflow"]').exists()).toBe(false)
-  expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(8)
+  expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(9)
 }
 
 beforeEach(() => {
@@ -255,22 +255,23 @@ enableAutoUnmount(afterEach)
 describe('drawer-tab 注册表契约（L1 全量收敛点，display-containers §7.2）', () => {
   // 形状契约 = 纯数据断言（注册表 import 自 core/domain/drawer + helpers 常量，无 mount）：
   // 注册表派生数据本身的机器锚，与渲染断言分离后零渲染成本。
-  it('注册表形状：L1 8 成员（terminal/browser/workflow 均不在）；右 8/底 1/浮 4 + 底抽屉首内容 = terminal', () => {
+  it('注册表形状：L1 9 成员（terminal/browser/workflow 均不在）；右 9/底 1/浮 4 + 底抽屉首内容 = terminal', () => {
     // terminal 迁出 L1（用户可见：右抽屉不再有终端图标——入口改底抽屉 ⌃` / 顶栏终端开关按钮）；
     // browser 迁出 L1（用户可见：右抽屉不再有浏览器图标——能力在浮层复活，点 localhost 链接进入）
-    expect(L1_DRAWER_TABS).toHaveLength(8)
+    expect(L1_DRAWER_TABS).toHaveLength(9)
     expect(L1_DRAWER_TABS).not.toContain('terminal')
     expect(L1_DRAWER_TABS).not.toContain('browser')
     expect(L1_DRAWER_TABS).not.toContain('workflow')
     // 注册表形状机器锚（§8.2：右 8/底 1/浮 4——迁移源侧清空；[2026-10-19] workflow tab 删除 + trace 一级 tab 追加；
-    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致——容器扩展点统一设计 §6.11 阶段 0）
-    expect(RIGHT_DRAWER_REGISTRY).toHaveLength(8)
+    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致——容器扩展点统一设计 §6.11 阶段 0；
+    // [2026-11-28] toolCall 一级 tab 追加（过程卡单步详情进右抽屉），右 9）
+    expect(RIGHT_DRAWER_REGISTRY).toHaveLength(9)
     expect(BOTTOM_DRAWER_REGISTRY).toHaveLength(1)
     expect(OVERLAY_REGISTRY).toHaveLength(4)
     expect(CONTAINER_REGISTRY['bottom-drawer'][0]?.content).toBe('terminal')
   })
 
-  it('drawer 打开态渲染注册表派生视图的全部 L1 tab 按钮（8 个，terminal/browser/workflow 按钮不在）', async () => {
+  it('drawer 打开态渲染注册表派生视图的全部 L1 tab 按钮（9 个，terminal/browser/workflow 按钮不在）', async () => {
     const panel = usePanelStore()
     panel.loadSession(ROOT_PANEL_ID, 's-tab-registry')
     openDrawerTab('git')
@@ -802,7 +803,7 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
     if (probeTab.exists()) expect(probeTab.classes()).not.toContain('bg-surface-hover')
   }
 
-  it('插件声明 drawer.tab → 标签条派生出新 tab（排内置 8 项之后，§6.16 未声明 order 排后）', async () => {
+  it('插件声明 drawer.tab → 标签条派生出新 tab（排内置 9 项之后，§6.16 未声明 order 排后）', async () => {
     const panel = usePanelStore()
     panel.loadSession(ROOT_PANEL_ID, 's-u6-derive')
     openDrawerTab('git')
@@ -812,9 +813,9 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
     await nextTick()
 
     const tabIds = wrapper.findAll('[data-testid^="drawer-tab-"]').map((w) => w.attributes('data-testid'))
-    expect(tabIds).toHaveLength(9)
+    expect(tabIds).toHaveLength(10)
     // 未声明 order 的插件项排内置项之后（§6.16②）：末位 = 探针 tab
-    expect(tabIds[8]).toBe(`drawer-tab-${PROBE_TAB_ID}`)
+    expect(tabIds[9]).toBe(`drawer-tab-${PROBE_TAB_ID}`)
     // 插件项文案 = 声明原文 label（§6.16④ 有 label 用原文）
     expect(wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`).attributes('title')).toBe('探针面板')
   })
@@ -832,7 +833,7 @@ describe('抽屉改派生视图（容器扩展点统一 U6）', () => {
     contentSlotRegistry.clearForPlugin(PROBE_PLUGIN_ID)
     await nextTick()
     expect(wrapper.find(`[data-testid="drawer-tab-${PROBE_TAB_ID}"]`).exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(8)
+    expect(wrapper.findAll('[data-testid^="drawer-tab-"]')).toHaveLength(9)
   })
 
   it('renderer.kind=\'view\' → 内容走 ViewHost（插件推树），内置面板不渲染', async () => {

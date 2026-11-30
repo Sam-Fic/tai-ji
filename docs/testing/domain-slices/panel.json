@@ -50,6 +50,7 @@
     "packages/renderer/src/__tests__/panel/landing-bash-integration.test.ts",
     "packages/renderer/src/__tests__/panel/model-picker-aggregation.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-drawer-mode.test.ts",
+    "packages/renderer/src/__tests__/panel/tool-call-detail-panel.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-lazy-retry-detail.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-lazy-retry.test.ts",
     "packages/renderer/src/__tests__/panel/panel-view.test.ts",
