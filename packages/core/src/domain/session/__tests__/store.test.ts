@@ -1108,6 +1108,26 @@ describe("use-session-refresh-history", () => {
       expect(f.chatStore.getHistoryWindow(SID)).toEqual(windowBefore)
     })
 
+    it('快照 notices 段经端口透传进 store：重连对账后提示行不因整体替换消失（T-f F7；壳层漏转 meta 曾致横幅被抹——T2 实测红）', async () => {
+      seedPartitionWithEarlierHistory(f)
+      f.getHistory.mockResolvedValue({
+        messages: [msg('m-w1b', 'pi-w1'), msg('m-w2b', 'pi-w2')],
+        truncated: false, loadedTurns: 2, totalTurnsEstimate: 6,
+        epoch: 1, watermark: 30,
+        notices: [{
+          seq: 20, epoch: 1, kind: 'notice', key: 'n-banner',
+          payload: { sessionId: SID, key: 'n-banner', kind: 'pi-respawn', variant: 'restored' },
+        }],
+      })
+
+      await f.session.refreshHistory(SID)
+
+      const ids = f.chatStore.getMessages(SID).map((m) => m.id)
+      // 整体替换（无锚）后 notices 段按序重投影：提示行在分区尾部且恰一条
+      expect(ids).toEqual(['m-w1b', 'm-w2b', 'n-banner'])
+      expect(f.chatStore.getMessages(SID)[2]!.customType).toBe('pi-respawn-notice')
+    })
+
     it('图片落盘随行：对账拉回的 toolResult 图经 persistImagesNewestFirst 落盘（负面场景②旁路防御）；重复对账幂等不双写', async () => {
       const calls: Array<{ sessionId: string; order: string[] }> = []
       setImageCacheWritePort(

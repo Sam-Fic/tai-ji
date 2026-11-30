@@ -176,7 +176,12 @@ export function useSidebar() {
     isHydrated: (sid) => chat.isHydrated(sid),
     hydrate: (sid, messages) => chat.hydrate(sid, messages),
     // [u4d] window 透传 store reconcile——截断窗口状态 SSOT 在 chat store（N1 setHistoryTruncated 退役）
-    reconcileHistory: (sid, messages, window) => {
+    // [chat-log T-a1/T-f F7] meta（快照元数据 epoch/watermark/anchorEntryId/inflight/notices）必须
+    // 原样转发：use-session 的 reconcileFromReply 随 reply 组好 meta 传进来，壳层只做展开分区重置
+    // 的编排、不做字段筛选——少转一个字段 = 该字段的设计语义静默失效（F7 实测：漏转 meta 使
+    // 快照 notices 段到不了 applySnapshot，重连后崩溃恢复横幅被整体替换抹掉且不重投影）。
+    // TS 结构类型允许「实现形参少于接口形参」，漏转不报错——故此处显式签全四参并注释锚定。
+    reconcileHistory: (sid, messages, window, meta) => {
       // [chat-flow-consistency C4 两段式契约] 磁盘重载基线接管点清展开分区：本映射是
       // use-session 全部「history 写入 store」通路的编排单点（切入链步 9 / refreshHistory /
       // retryHistory），其中走盘重载形态 = 未 hydrate（首次切入 / LRU 驱逐后切回——store.
@@ -185,7 +190,7 @@ export function useSidebar() {
       // 失配」变「可断言重置」（内存卫生）。驻留期切回（已 hydrate → 增量 reconcile）不清，
       // 手动展开保持——「内存驻留期间保持、磁盘重载后重置」两段契约的重置侧落点。
       if (!chat.isHydrated(sid)) useTurnExpansionStore().clearSession(sid)
-      chat.reconcileHistory(sid, messages, window)
+      chat.reconcileHistory(sid, messages, window, meta)
     },
     clearHistoryError: (sid) => chat.clearHistoryError(sid),
     markHistoryFailed: (sid) => chat.markHistoryFailed(sid),

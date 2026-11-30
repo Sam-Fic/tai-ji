@@ -262,7 +262,7 @@ const useSessionInstance = createUseSession({
     getHistory: (sid, query) => chatApiPort.getHistory(sid, query),
     isHydrated: (sid) => chatStore.isHydrated(sid),
     hydrate: (sid, messages) => chatStore.hydrate(sid, messages),
-    reconcileHistory: (sid, messages, window) => {
+    reconcileHistory: (sid, messages, window, meta) => {
       // [chat-flow-consistency C4 两段式契约] 磁盘重载基线接管点重置 turn 展开分区（移动壳
       // turnExpansionMap 同构桌面 turn-expansion store 的重置侧——走 resetExpansionPartition
       // 单点两段语义，与销毁注册表路径同写法）：本映射是切入链全部 history 写入通路的单点，
@@ -270,7 +270,9 @@ const useSessionInstance = createUseSession({
       // 静默键失配；已 hydrate（驻留期切回 reconcile 刷新）不清，展开保持。门与
       // store.reconcileHistory 内部的 hydrate 分支同源。
       if (!chatStore.isHydrated(sid)) resetExpansionPartition(sid)
-      chatStore.reconcileHistory(sid, messages, window)
+      // [chat-log T-a1/T-f F7] meta 原样转发（同桌面壳 useSidebar 的 chatPort）：壳层不做
+      // 字段筛选，漏转 = 快照元数据语义静默失效（notices 段到不了 applySnapshot）。
+      chatStore.reconcileHistory(sid, messages, window, meta)
     },
     clearHistoryError: (sid) => chatStore.clearHistoryError(sid),
     markHistoryFailed: (sid) => chatStore.markHistoryFailed(sid),
