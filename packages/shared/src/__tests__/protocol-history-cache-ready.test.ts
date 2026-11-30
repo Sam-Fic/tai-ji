@@ -59,6 +59,7 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
       anchorEntryId?: string | null
       inflight?: InflightSnapshot
       notices?: SessionLogRecord[]
+      fileChanges?: SessionLogRecord[]
       prepend?: boolean
     }>()
     // 最小合法响应（最近窗口空页形态——零 turn 兼容分支的协议承载）
