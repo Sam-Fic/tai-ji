@@ -6591,7 +6591,35 @@
       "run": "node e2e/chat-log/thinking-on-demand.mjs --repo . --artifacts-dir .run/chat-log-artifacts/thinking-on-demand",
       "owner": "packages/ui/src/features/chat",
       "authority": "docs/chat-log/acceptance.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT。低速流式经 meta.env 开 TAIJI_FAUX_TPS=40（把长思考的流式窗口稳定拉开）。**流式期未点开时 DOM 无思考正文**——原「只露最新一行」的尾行视口已随按需拉取退役（正文进 DOM 就会进 markdown 管线，那是流式期思考链最大的隐性成本，streaming-perf-design §1）；进度 chip（agg-thinking-progress）是那段时间里思考块唯一的可见反馈。**持续增长的判据取协议侧而非 DOM**：思考卡的展开态由 AggregateTape 本地持有，段封闭 / 工作态回落都会把窗口收成一行（agg-thinking-row 离场），DOM 读数被卡片折叠搅乱（首跑实测 30s 零增长但通道侧增量正常）；协议侧读「body.subscribe 的 from:0 全量体 + 该连接后续收到的同块 delta」，剧本自己也发一次 body.subscribe 把自己登记成订阅者——否则出站过滤只给未订阅连接发 text delta + progress，基准永远不动。**重开 session 的断言走 session.history 快照**（切回 / 重连 / 重载的投影收敛入口恒为 applySnapshot，快照 messages 里断思考全文在场 + inflight 为空）；UI 侧切走切回的投影一致性由 T1 专职覆盖，不重复立。多窗口各开各的思考卡的逐连接出站过滤形态本剧本不可证（只驱动单窗口），由单测 delta-batch-coalescer.test.ts 覆盖。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-thinking-on-demand.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/thinking-on-demand.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 perf-batch 状态] 真机 exit 0 / verdict=pass（20/20 断言，标记 THINKING_ON_DEMAND_OK；证据 .run/tree-plant/chat-log/exec/perf-batch/）。"
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT。低速流式经 meta.env 开 TAIJI_FAUX_TPS=40（把长思考的流式窗口稳定拉开）。**流式期未点开时 DOM 无思考正文**——原「只露最新一行」的尾行视口已随按需拉取退役（正文进 DOM 就会进 markdown 管线，那是流式期思考链最大的隐性成本，streaming-perf-design §1）；进度 chip（agg-thinking-progress）是那段时间里思考块唯一的可见反馈。**持续增长的判据取协议侧而非 DOM**：思考卡的展开态由 AggregateTape 本地持有，段封闭 / 工作态回落都会把窗口收成一行（agg-thinking-row 离场），DOM 读数被卡片折叠搅乱（首跑实测 30s 零增长但通道侧增量正常）；协议侧读「body.subscribe 的 from:0 全量体 + 该连接后续收到的同块 delta」，剧本自己也发一次 body.subscribe 把自己登记成订阅者——否则出站过滤只给未订阅连接发 text delta + progress，基准永远不动。**重开 session 的断言走 session.history 快照**（切回 / 重连 / 重载 的投影收敛入口恒为 applySnapshot，快照 messages 里断思考全文在场 + inflight 为空）；UI 侧切走切回的投影一致性由 T1 专职覆盖，不重复立。多窗口各开各的思考卡的逐连接出站过滤形态本剧本不可证（只驱动单窗口），由单测 delta-batch-coalescer.test.ts 覆盖。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-thinking-on-demand.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/thinking-on-demand.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 perf-batch 状态] 真机 exit 0 / verdict=pass（20/20 断言，标记 THINKING_ON_DEMAND_OK；证据 .run/tree-plant/chat-log/exec/perf-batch/）。"
+    },
+    {
+      "id": "E2E-CHATLOG-09",
+      "summary": "chat-log R1 export(log) ≡ 文件重放：faux 实例跑脚本化多轮（thinking + toolUse + text + steer + 失效 skill custom notice + 模型切换 + custom_message 通知族 + bash_execution + model_change + compaction + message:system 工具集声明 + 交接指令行 + 错误 assistant），回合全部结束后 session.logDump 记录经 foldLogRecords 折叠得日志侧序列，与 pi 会话文件 entries（剥 header + 活跃路径裁剪 + exportExcluded 剔除）经 replayEntries 重放得的文件侧序列逐字对照消息序列 / role / 块序 / usage（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/export-equiv.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/export-equiv.mjs --repo . --artifacts-dir .run/chat-log-artifacts/export-equiv",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07/08 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT（AI agent 驱动的验收进程树继承该标记会让 pi 判为 subagent，bash 工具 background:true 分支按 D14 降级走前台，custom_message 通知族不可达——剧本开头有守卫）。**两侧派生都是 SSOT 函数**：日志侧 foldLogRecords 与 session.history 快照同一函数（packages/runtime/src/services/session-log/fold.ts），文件侧 replayEntries 与冷启动 hydrate 同一函数（packages/core/src/domain/chat/apply-entry.ts）——剧本经 jiti 从仓库 TS 源码加载两者，不复制第二套派生。**显式排除以 record-kinds.json 的 exportExcluded 为唯一权威**（剧本读它不写死）：无条件四条（custom / label / usage / context_edit）按 type 排除；带条件一条（model_change 的 _recordSelection 路径）按登记条件原文求值——「virtual model 会话每次提示、不发 model_select」即「同 (provider, modelId) 无配对的 taiji:model-select custom_message」，本剧本非 virtual model 会话、切换必经 model_select，故该 model_change 留在对照集内。被排除 entry 逐条记账进 excluded-entries 附件，不静默忽略。**两侧定义性差异不参与逐字对照**（均为身份 / 墙钟语义而非内容语义，剧本头注逐条列理由）：id / piEntryId（日志侧 message_end 合成 entry 无 id——pi 在 emit 之后才分配 uuidv7；身份一致性由 durableKey = 文件侧 entry.message.taijiMsgId 承担，归 identity-bind I1）；timestamp / startTime / endTime（runtime 到达时刻 vs pi 落盘时刻）；contentBlocks[].refId / thinking[].id（由 baseId 派生，e<N> vs uuid）。对照字段 = role / status / content / thinking 序 / toolCalls / contentBlocks 序 / usage / error / bashExecution / compactionSummary / customType / details / display / modelSwitch / handoffInstruction / durableKey。差异经「最长公共前缀 + 后缀」定位分歧窗后逐条 deepDiff 打印（哪条消息 / 哪个字段 / 日志侧值 / 文件侧值），禁只打一句 mismatch。**faux 队列争抢防护**：扩展内 LLM 调用（rename-session 首轮命名、smart-context 压缩生成）与 agent 轮次吃同一条队列，故每阶段之间都等该阶段的确定性记录（session_info / compaction entry 记录）到位再发下一个 prompt。message:system 覆盖面 = 首个 assistant 轮前的 toolsAdded 系统消息（pi declareToolChanges 只在工具集真实变化时发；reducer case system no-op，两侧同为零消息，恒等）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-export-equiv.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/export-equiv.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
     }
   ]
 }

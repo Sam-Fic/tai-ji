@@ -568,3 +568,29 @@ R3 / S1 两剧本首次真机暴露的缺口（机制侧均已修，T1/T2/R3/S1 
 - **修复落点**：`event-interpreter.ts` 的 message_end 分支按 api.md「协议帧」表把 `key` 复位为 live key（`currentMessageId`），`durableKey` 字段原样保留（bind 记录的锚）。一行改动，恢复「key = live key」的契约。
 - **影响面**：identity-bind 枝合入后**未经真机复跑**的四条（T1/T2/R3/S1）本都可能红；perf-batch 轮复跑四条的结论是全绿（T1 40/40、T2 36/36、R3 42/42、S1 22/22），即该破除被 P4 的快照断言抓到外没有其他可观测症状。
 - **教训登记**：记录帧的 `key` 是跨记录闭合的簿记键（message_start ↔ message_end ↔ block_end ↔ InflightTracker 四方共用），任何「往 key 里塞另一个身份字段」的改动都会静默打破闭合簿记；新身份字段必须另起字段名（本条即 `durableKey`）。
+
+## 新增发现（2026-11-30，log-runtime 枝 R1 真机 export(log) ≡ 文件重放交付轮；对应修复已随本轮落地）
+
+R1 剧本（`.agents/skills/verify-taiji/scenarios/chat-log-export-equiv.mjs`，仓内薄壳 `e2e/chat-log/export-equiv.mjs`，e2e-map 登记 `E2E-CHATLOG-09`）首次把「日志折叠序列」与「pi 会话文件重放序列」逐字对照，暴露两处**记录生产点缺失**——机制侧（core reducer / fold / 快照五规则）全部就位，断在「runtime 没把某类 entry 写进日志」。两处本轮已修，R1 复跑 exit 0 / verdict=pass（24/24 断言，标记 `EXPORT_EQUIV_OK`；消息数两侧各 37、记录 125、文件 entry 47、显式排除 6）。
+
+### F-2026-11-30-16（R1）model_select 路径的 `model_change` 零记录：切快照后模型切换行消失
+
+- **现象**：R1 逐字对照在模型切换处差一条——文件侧多一条 `modelSwitch` system 消息（`faux-1 → faux-1-reasoning`），日志侧零对应（`entry{type:model_change}` 记录数为 0）。
+- **根因**：host-internals 在 pi `setModel` 后发隐藏 custom message（customType `taiji:model-select`）→ runtime `handleModelSelectSignal` 分诊广播 `message.modelSwitch` 帧，core 侧**合成** model_change entry 喂同一 reducer 出切换行；而 pi 同刻已 `appendModelChange` 把 model_change entry 写进会话文件。日志侧只落了这条 custom_message 的 `message_end` 记录、**零 model_change 记录**——切快照（switch-back / 断连重连 / 重开 session，投影源 = runtime 日志）后切换行从投影消失，live ≡ reload 破绽。api.md 记录种类登记表 `entry`(model_change) 行声明来源是「`_emitModelSelect` 路径 → … → 记录」，该记录生产点从未实现。
+- **修复落点**：`event-interpreter.ts` 新增 `appendModelChangeRecords`，在 `taiji:model-select` 的 message_end **发送前**补登两条 `model_change` entry 记录——① 切换前模型（基线，reducer 的 `dispatchModelChangeEntry` 对首条只记 `lastModel` 不出行，缺它则切换后那条也因 `previous` 为空被跳过）、② 切换后模型。两条都必须早于同条 custom_message 的 message_end 记录（消息序判据，文件侧 pi 的 `appendModelChange` 先于 `appendCustomMessageEntry`）。
+- **已知取舍**：基线记录的 seq 位置晚于会话创建时 pi 落盘的首条 model_change（那时日志尚未种子化、亦无事件可依托）；该条不出消息，位置对消息序无影响。
+- **单测**：`packages/runtime/src/__tests__/chat-log-model-change-record.test.ts`（4 例：两条记录的次序与先后于 custom_message / 无 previous 时只登一条 / 其他 customType 不误伤 / 折叠侧与文件侧重放出同一条切换行）。
+
+### F-2026-11-30-17（R1）smart-context 后台压缩的 `compaction` 零记录：切快照后压缩提示行消失
+
+- **现象**：R1 逐字对照在压缩处差两条且次序相反——文件侧是「压缩提示行 → notice 行」，日志侧只有 notice 行（`entry{type:compaction}` 记录数为 0）。
+- **根因**：现行压缩所有权在 smart-context，后台落盘直调 `sessionManager.appendCompaction`，**不发 `compaction_end`**（UD6：appendCompaction 纯追加无事件）；runtime 侧只经落盘信号（smart-context notice）拉 entry 合成 live 分界行帧，零 `entry{type:compaction}` 记录。api.md 记录种类登记表 `entry`(compaction) 行声明来源是 `compaction_end` → `handleCompactionEnd`，该来源在现行所有权下已不可达。切快照后压缩提示行从投影消失。
+- **修复落点**：`event-interpreter.ts` 把落盘信号帧（`message.customStart` 载体）的 send 移入异步续段 `flushCompactionPersistSignal`：① 经 `getPiEntries` 拉取 compaction entry（新增 `pickCompactionEntryForRecord` 返回 pi 权威 entry 原对象，含 `firstKeptEntryId` 等折叠输入）→ ② 落 `entry{type:compaction}` 记录 → ③ 发 customStart 帧 → ④ 发 `message.compactionSummary` 分界行帧。同时 notice 的 message_end 挂等该续段（`compactionFlush` 字段）——pi 对同一 custom message 双发 start + end（可同批也可跨批），不挂等则 notice 记录先入日志、compaction 记录后落，两条提示行的相对次序即与文件侧重放相反。
+- **降级契约**：拉取失败 / 未注入 / 目标缺失 → 只跳记录（notice 帧与分界行帧照旧），warn 留痕；信号畸形 → 按原行为直接转发帧。不新增故障面。
+- **单测**：`packages/runtime/src/__tests__/event-interpreter-compaction-signal.test.ts` 新增 3 例（生产形态单批 start+end → compaction 记录早于 notice 的 message_end 记录且载荷是 pi 权威 entry / 拉取失败不落记录但帧照旧 / 折叠侧与文件侧重放出同一条压缩提示行）。
+
+### 附：R1 剧本侧三条口径修正（非实现缺陷）
+
+1. **faux 步序确定性**：steer 在 pi one-at-a-time 投递语义下于回合边界终结当前回合，主回合轮数随 steer 到达时机浮动（2 或 3 轮）——任何「第 N 步属于第 M 回合」的断言都会漂移（首跑实测：background-bash 回合吃到上一步的中性文本）。剧本把两个需要特定 faux 步骤的形态（错误 assistant、background-bash）放在脚本最前面的固定位（第一 / 第二个回合），其余回合吃形态相同的中性步骤、只按语义等待（waitTurnEnd + 记录在场）。
+2. **clientUuid 必须是协议合法 uuid 形态**：首跑用 `u-<ts>-steer` 自造 id，投递标记 `<!--taiji:msg:...-->` 的身份段按 `MSG_ID_TAG_RE`（8-4-4-4-12 hex）提取，非 uuid 形态让送达回执（`confirmByMessageEnd`）永远匹配不上、条目卡在投递队列挡住后续全部投递（现象：后续 prompt 全部 park 在 pi 队列、`clear_queue` 收回后也不重投）。与 `scripts/lib/protocol.mjs` 的 `randomUuid` 同口径，剧本加断言「steer 条目离开投递队列」看守。
+3. **压缩覆盖面需先养上下文**：pi 的 `findCutPoint` / smart-context 的 `buildBackgroundPreparation` 都以 `DEFAULT_COMPACTION_SETTINGS.keepRecentTokens = 20000` tokens（≈80000 字符）为保留预算，低于它时压缩以「没有可压缩内容」拒绝（首跑实测）。faux 的 usage 是脚本化小值、帮不上忙，故剧本以 8 条 12KB prompt（协议直发，不经 composer 逐字输入）把估算字符量抬过阈值。另：pi 原生 `/compact` 在 RPC prompt 通道不可达——`_tryExecuteExtensionCommand` 只认**扩展**注册的命令，内置 compact 是 TUI 命令（实测 `/compact` 当普通 prompt 发给 LLM、零 compaction entry），故触发取 `session.compactBackground`。
