@@ -145,6 +145,15 @@ jobs:
         continue-on-error: true
         run: pnpm --filter @zhushanwen/state-machine run typecheck
 
+      # 跨层契约包（system-notices 登记表 / 会话协议等，被 20+ 扩展与 runtime 三层 import）：
+      # 它不在任何包的 tsconfig include 里，缺本步则包内类型破坏（含 `as const` 联合
+      # 访问不存在的成员）在 CI 零编译期信号。tsconfig 不 exclude 测试文件，故本步
+      # 同时覆盖包内 .test.ts。
+      - name: TypeCheck - extension-protocol
+        id: typecheck-extension-protocol
+        continue-on-error: true
+        run: pnpm --filter @zhushanwen/extension-protocol run typecheck
+
       # 协议演进宪法 D11 机器锁执行点：C3 事件词表 / C4 双写禁令 / C2 能力位必填
       # 全部是 SDK 包内编译期断言，缺本步则锁为纸面（与 pre-commit SDK typecheck 段同口径）。
       - name: TypeCheck - subagent-engine-sdk
@@ -191,6 +200,7 @@ jobs:
           if [ "${{ steps.typecheck-shared.outcome }}" != "success" ]; then echo "::error title=TypeCheck-shared::failed"; failed=1; fi
           if [ "${{ steps.typecheck-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-core::failed"; failed=1; fi
           if [ "${{ steps.typecheck-state-machine.outcome }}" != "success" ]; then echo "::error title=TypeCheck-state-machine::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-extension-protocol.outcome }}" != "success" ]; then echo "::error title=TypeCheck-extension-protocol::failed"; failed=1; fi
           if [ "${{ steps.typecheck-sdk.outcome }}" != "success" ]; then echo "::error title=TypeCheck-sdk::failed"; failed=1; fi
           if [ "${{ steps.typecheck-subagent-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-subagent-core::failed"; failed=1; fi
           if [ "${{ steps.typecheck-pi-extensions.outcome }}" != "success" ]; then echo "::error title=TypeCheck-pi-extensions::failed"; failed=1; fi
