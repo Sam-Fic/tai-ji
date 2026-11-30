@@ -151,6 +151,29 @@ function keyOf(item) {
   return `${item.customType}${item.source ? `#${item.source}` : ''}`
 }
 
+/** 开括号集合（闭括号减法对称，净增量即深度变化）。 */
+const OPEN_BRACKETS = new Set(['(', '[', '{'])
+const CLOSE_BRACKETS = new Set([')', ']', '}'])
+
+/**
+ * 跳过字符串体（含反斜杠转义），返回闭引号之后的位置；未闭合 = 行尾。
+ *
+ * 单独成函数的原因：字符串里的括号（`'a (b'`）不是结构括号，裸数会把深度算歪；
+ * 转义与闭引号判定是自包含的小状态机，抽走后主循环只余「跳过区选择 + 计数」。
+ */
+function skipStringBody(line, start, quote) {
+  let i = start + 1
+  while (i < line.length) {
+    if (line[i] === '\\') {
+      i += 2
+      continue
+    }
+    if (line[i] === quote) return i + 1
+    i += 1
+  }
+  return i
+}
+
 /**
  * 逐字符数一行的括号净增量，跳过字符串体（' " `）与注释（// 行注释、跨行块注释）。
  *
@@ -161,41 +184,37 @@ function keyOf(item) {
 function countBrackets(line, inBlockComment) {
   let delta = 0
   let opened = false
-  let quote = null
   let inBlock = inBlockComment
-  for (let i = 0; i < line.length; i += 1) {
+  let i = 0
+  while (i < line.length) {
     const ch = line[i]
+    const next = line[i + 1]
     if (inBlock) {
-      if (ch === '*' && line[i + 1] === '/') {
+      if (ch === '*' && next === '/') {
         inBlock = false
-        i += 1
-      }
-      continue
-    }
-    if (quote !== null) {
-      if (ch === '\\') {
-        i += 1
+        i += 2
         continue
       }
-      if (ch === quote) quote = null
-      continue
-    }
-    if (ch === '/' && line[i + 1] === '/') break // 行注释：本行余下不计括号
-    if (ch === '/' && line[i + 1] === '*') {
-      inBlock = true
       i += 1
       continue
     }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      quote = ch
+    if (ch === '/' && next === '/') break // 行注释：本行余下不计括号
+    if (ch === '/' && next === '*') {
+      inBlock = true
+      i += 2
       continue
     }
-    if (ch === '(' || ch === '[' || ch === '{') {
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipStringBody(line, i, ch)
+      continue
+    }
+    if (OPEN_BRACKETS.has(ch)) {
       delta += 1
       opened = true
-    } else if (ch === ')' || ch === ']' || ch === '}') {
+    } else if (CLOSE_BRACKETS.has(ch)) {
       delta -= 1
     }
+    i += 1
   }
   return { delta, opened, inBlockComment: inBlock }
 }
@@ -261,53 +280,62 @@ function evaluateTemplate(templateBody, consts) {
 }
 
 /**
+ * 写点形态识别（单行）：字面量 / 可求值模板 / 常量三选一，注释行与无关行 → null。
+ *
+ * 形态分工（判据见 collectLiteralSites 头注）：字面量与可求值模板进 R1 + R2；常量形态
+ * 值不可逐字判定 → R1 不拦，只带同文件可求值结果供 R2 定位登记项。isEntry 标出
+ * appendEntry 首位形态 = custom entry（纯数据留痕），非对话流通道范围按它判。
+ */
+function matchWriteForm(line) {
+  const trimmed = line.trimStart()
+  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return null
+  const literal =
+    line.match(/customType:\s*'([^']+)'/) ||
+    line.match(/customType:\s*"([^"]+)"/) ||
+    line.match(/appendEntry\(\s*'([^']+)'/) ||
+    line.match(/appendEntry\(\s*"([^"]+)"/)
+  if (literal) return { kind: 'literal', value: literal[1], isEntry: literal[0].startsWith('appendEntry(') }
+  const tpl = line.match(/customType:\s*`([^`]*)`/)
+  if (tpl) return { kind: 'template', value: tpl[1], isEntry: /appendEntry\(\s*`/.test(line) }
+  const constant = line.match(/customType:\s*([A-Za-z_$][A-Za-z0-9_$.:]*)/)
+  if (constant) return { kind: 'constant', value: constant[1], isEntry: false }
+  return null
+}
+
+/**
  * 收集文件内所有 customType 写点（字面量 / 可求值模板 / 常量三种形态，带行号与语句切片）。
  *
- * 形态分工：字面量与可求值模板进 R1（未登记即红）+ R2；常量形态值不可逐字判定 → R1 不拦，
- * 但带上同文件可求值的结果（constantValue）供 R2 定位登记项。
+ * 常量形态也收：R1 无法逐字判定值，但同文件可求值的常量能定位登记项走 R2（求值不到才
+ * 退回同语句 source 字面量）——用常量写的写点同样受「user 行不得 nextTurn / agent 行不得
+ * 可见」约束，不会因为写法更规范反而躲过检查。
  */
 function collectLiteralSites(text) {
   const lines = text.split('\n')
   const consts = collectStringConstants(lines)
   const sites = []
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]
-    // `customType: 'x'` / `customType:"x"` / `appendEntry('x', ...)` / `appendEntry("x", ...)`
-    // 注释行（// 或 /* 段内的 *）里的 customType 只是文字描述，不是通道声明 → 跳过
-    const trimmed = line.trimStart()
-    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
-    const literal =
-      line.match(/customType:\s*'([^']+)'/) ||
-      line.match(/customType:\s*"([^"]+)"/) ||
-      line.match(/appendEntry\(\s*'([^']+)'/) ||
-      line.match(/appendEntry\(\s*"([^"]+)"/)
-    const tpl = !literal && line.match(/customType:\s*`([^`]*)`/)
-    // 常量形态（customType: SOME_CONST）也收——R1 无法逐字判定值，但同文件可求值的常量
-    // 能定位登记项走 R2（求值不到才退回同语句 source 字面量）。这样用常量写的写点同样受
-    // 「user 行不得 nextTurn / agent 行不得可见」约束，不会因为写法更规范反而躲过检查。
-    const constant = !literal && !tpl && line.match(/customType:\s*([A-Za-z_$][A-Za-z0-9_$.:]*)/)
-    if (!literal && !tpl && !constant) continue
+    const form = matchWriteForm(lines[i])
+    if (!form) continue
     const { text: body, truncated } = sliceStatement(lines, i)
     const site = {
-      customType: literal ? literal[1] : null,
-      constantName: literal || tpl ? null : constant[1],
+      customType: form.kind === 'literal' ? form.value : null,
+      constantName: form.kind === 'constant' ? form.value : null,
       constantValue: undefined,
-      templateText: tpl ? tpl[1] : null,
+      templateText: form.kind === 'template' ? form.value : null,
       templateUnresolvable: false,
-      // appendEntry 首位字面量 = custom entry（纯数据留痕），非对话流通道的范围按它判
-      isEntry: literal ? literal[0].startsWith('appendEntry(') : Boolean(tpl && /appendEntry\(\s*`/.test(line)),
+      isEntry: form.isEntry,
       line: i + 1,
       body,
       truncated,
       // source：同一邻域（写点与 details 常在同一个对象字面量里）
       source: (body.match(/source:\s*'([^']+)'/) || body.match(/source:\s*"([^"]+)"/))?.[1],
     }
-    if (tpl) {
-      const value = evaluateTemplate(tpl[1], consts)
+    if (form.kind === 'template') {
+      const value = evaluateTemplate(form.value, consts)
       if (value === undefined) site.templateUnresolvable = true
       else site.customType = value // 求值结果即字面量：R1 + R2 全流程
-    } else if (constant) {
-      site.constantValue = consts.get(constant[1])
+    } else if (form.kind === 'constant') {
+      site.constantValue = consts.get(form.value)
     }
     sites.push(site)
   }
@@ -437,6 +465,44 @@ function checkLiteralSite(rel, site, index, violations) {
 /** R3 七项必填字段（与 registry.ts 字段注释同源）。 */
 const REQUIRED_REGISTRY_FIELDS = ['audience', 'channel', 'display', 'body', 'dedupe', 'owner', 'trigger']
 
+/**
+ * 单条登记项的 audience/display/body/channel 自洽规则（R3 后半）。
+ *
+ * 拆出主循环的原因：规则条数与键唯一/字段齐全的收集逻辑混在一个循环里，每加一条不变量
+ * 就把整个函数推过复杂度阈值；规则族独立演化，单独成函数后新增不变量不再动收集逻辑。
+ */
+function checkEntryInvariants(entry, key, violations) {
+  if (entry.audience === 'user' && !entry.display) {
+    violations.push(`登记项 '${key}' audience='user' 必须 display:true（用户看不到 = 通道空转）`)
+  }
+  // user + payload 的唯一合法形 = steer 到期派发行（载荷 = 用户自己写的 task prompt）；
+  // 其余 user 行必须是有界短语（无界载荷进行内会把渐隐横线挤成 0，DESIGN §6.1 方案 A）。
+  if (entry.audience === 'user' && entry.body === 'payload' && entry.channel !== 'steer') {
+    violations.push(
+      `登记项 '${key}' audience='user' 且 body:'payload' 必须配 channel:'steer'（载荷即消息本体的到期派发行）；` +
+        `其余用户行必须 body:'phrase'（有界短语，无界载荷进 details）`,
+    )
+  }
+  if (entry.audience === 'agent' && entry.display && !entry.dualReader) {
+    violations.push(
+      `登记项 '${key}' audience='agent' 却 display:true 且未声明 dualReader:true` +
+        `（内部上下文注入漏进用户视野；确需双读者请在表内显式登记，例外清单不放在检查脚本里）`,
+    )
+  }
+  if (entry.dualReader && (entry.audience !== 'agent' || !entry.display)) {
+    violations.push(`登记项 '${key}' 声明 dualReader 但 audience/display 不是 agent+true（字段自相矛盾）`)
+  }
+  // result⇒display:true（S-25）：display:true 是折叠聚合行收录判据（COMPLETE_NOTIFY_
+  // CUSTOM_TYPES 按 result + display 派生），而读侧 resolveNoticeDisplay 对 result 恒返回
+  // false（隐藏判据）——表内落 false 时收录与隐藏两个判据同时失效，通知整体消失。
+  if (entry.audience === 'result' && !entry.display) {
+    violations.push(
+      `登记项 '${key}' audience='result' 必须 display:true（折叠聚合行收录判据；落 false 时聚合行不收、` +
+        `读侧又恒隐藏，通知整体消失）`,
+    )
+  }
+}
+
 /** R3：登记表自身完整性（表腐化的可判定形态：键唯一 + 字段齐全且自洽）。 */
 function checkRegistryIntegrity(entries, registryPath, violations) {
   const keys = new Set()
@@ -447,35 +513,7 @@ function checkRegistryIntegrity(entries, registryPath, violations) {
     for (const field of REQUIRED_REGISTRY_FIELDS) {
       if (entry[field] === undefined) violations.push(`登记项 '${key}' 缺字段 ${field}（七项必填，见字段注释）`)
     }
-    if (entry.audience === 'user' && !entry.display) {
-      violations.push(`登记项 '${key}' audience='user' 必须 display:true（用户看不到 = 通道空转）`)
-    }
-    // user + payload 的唯一合法形 = steer 到期派发行（载荷 = 用户自己写的 task prompt）；
-    // 其余 user 行必须是有界短语（无界载荷进行内会把渐隐横线挤成 0，DESIGN §6.1 方案 A）。
-    if (entry.audience === 'user' && entry.body === 'payload' && entry.channel !== 'steer') {
-      violations.push(
-        `登记项 '${key}' audience='user' 且 body:'payload' 必须配 channel:'steer'（载荷即消息本体的到期派发行）；` +
-          `其余用户行必须 body:'phrase'（有界短语，无界载荷进 details）`,
-      )
-    }
-    if (entry.audience === 'agent' && entry.display && !entry.dualReader) {
-      violations.push(
-        `登记项 '${key}' audience='agent' 却 display:true 且未声明 dualReader:true` +
-          `（内部上下文注入漏进用户视野；确需双读者请在表内显式登记，例外清单不放在检查脚本里）`,
-      )
-    }
-    if (entry.dualReader && (entry.audience !== 'agent' || !entry.display)) {
-      violations.push(`登记项 '${key}' 声明 dualReader 但 audience/display 不是 agent+true（字段自相矛盾）`)
-    }
-    // result⇒display:true（S-25）：display:true 是折叠聚合行收录判据（COMPLETE_NOTIFY_
-    // CUSTOM_TYPES 按 result + display 派生），而读侧 resolveNoticeDisplay 对 result 恒返回
-    // false（隐藏判据）——表内落 false 时收录与隐藏两个判据同时失效，通知整体消失。
-    if (entry.audience === 'result' && !entry.display) {
-      violations.push(
-        `登记项 '${key}' audience='result' 必须 display:true（折叠聚合行收录判据；落 false 时聚合行不收、` +
-          `读侧又恒隐藏，通知整体消失）`,
-      )
-    }
+    checkEntryInvariants(entry, key, violations)
   }
 }
 
