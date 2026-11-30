@@ -17,6 +17,7 @@ import { registerRendererLogHandler } from '../logs/renderer-log-handler.js'
 import { registerImageCacheHandlers } from '../images/image-cache-ipc.js'
 import { registerLogRetentionDebugHandler } from '../logs/log-retention-ipc.js'
 import { registerDiagnosticsExportHandler } from '../diagnostics/diagnostics-export-ipc.js'
+import { registerHeapSampleHandler } from '../diagnostics/heap-sample-ipc.js'
 import { registerSessionExportHandler } from '../sessions/session-export-ipc.js'
 import { registerQuotaCookieRefreshHandler } from '../quota/quota-cookie-ipc.js'
 import { registerFontHandlers } from './font-handlers.js'
@@ -44,6 +45,8 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   registerLogRetentionDebugHandler()
   // [crash-forensics D6 u3a] 诊断包导出（设置页/死态页入口，保存对话框由 main 弹出）
   registerDiagnosticsExportHandler()
+  // [fix-renderer-crash-recovery F5] renderer 堆采样上报（事件边界取证，mainLogger 落盘）
+  registerHeapSampleHandler()
   // 会话 JSONL 导出（右键菜单入口，源路径三树校验 +
   // 保存对话框由 main 弹出，fs.promises.copyFile 直复制）
   registerSessionExportHandler()

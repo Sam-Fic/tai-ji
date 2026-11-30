@@ -69,6 +69,20 @@ export const DEBUG_RUN_LOG_RETENTION = 'debug:run-log-retention' as const
 export const DIAGNOSTICS_EXPORT_BUNDLE = 'diagnostics:export-bundle' as const
 
 /**
+ * renderer 堆采样上报通道 [fix-renderer-crash-recovery F5：事件边界堆可观测]。
+ *
+ * invoke 通道：renderer boot 层 heap-observer 在事件边界（session 切换完成 /
+ * session.history 加载完成 / 窗口重新聚焦）采一拍 V8 堆水位 + 状态画像上报，main 侧
+ * 落 mainLogger + 记入 per-webContents 最近一拍（render-process-gone 取证消费：
+ * crashJournal lastHeapSample 回答「崩之前堆水位多少」）。零定时器零轮询（ADR-0190）。
+ *
+ * **禁止复用 RENDERER_LOG 通道**——renderer-log 是错误取证通道（handler 头注释），
+ * 堆采样是周期性诊断数据，混入会污染错误通道的限流语义与 source 枚举。
+ * 选冒号式 `diagnostics:*`：对齐 DIAGNOSTICS_EXPORT_BUNDLE 领域族惯例。
+ */
+export const DIAGNOSTICS_HEAP_SAMPLE = 'diagnostics:heap-sample' as const
+
+/**
  * 会话 JSONL 导出通道（2026-10-12 立项）。
  *
  * invoke 通道：renderer（SessionItemContextMenu 右键菜单「导出 JSONL」）经此委托 main 把

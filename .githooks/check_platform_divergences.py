@@ -78,6 +78,8 @@ PLATFORM_SITE_ALLOWLIST = {
         "进程树/端口/env 的 OS 机制差异（taskkill/pgrep/lsof），登记 os-capability",
     ("apps/electron/main/diagnostics/*", "process-platform"):
         "诊断 bundle 的平台字段归集",
+    ("apps/electron/main/diagnostics/*", "platform-literal"):
+        ".ips 崩溃报告查找 darwin 守卫（DiagnosticReports 为 macOS 专属数据源，非 win/linux 等价物可收敛；分歧登记 os-capability，fix-renderer-crash-recovery F3）",
     ("apps/electron/main/gateway/sound-handlers.ts", "process-platform"):
         "提示音三通道（afplay/paplay/renderer-Audio），登记 os-capability",
     ("apps/electron/main/gateway/sound-handlers.ts", "sound-platform"):

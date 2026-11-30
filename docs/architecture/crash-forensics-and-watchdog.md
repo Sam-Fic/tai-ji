@@ -21,9 +21,9 @@
 
 | 层 | 进程 | 已交付的死亡/自愈防线 | 已交付的取证生产端 |
 |---|---|---|---|
-| main | Electron 主进程 | render-process-gone 自动 reload（60s 滑窗 ≤3 次熔断，C-proc-16）；runtime supervisor 崩溃自动重启（1s-16s 退避，MAX 5）+ liveness 假死探针 | main-logger（含 stderr rotation）+ renderer-error-*.log（IPC 落盘）+ 重启决策日志（trigger: process_exit / liveness_unhealthy / restart_failure） |
+| main | Electron 主进程 | render-process-gone 一次崩溃即静态错误页，手动重试是唯一恢复通道（ADR-0122，C-proc-16）；runtime supervisor 崩溃自动重启（1s-16s 退避，MAX 5）+ liveness 假死探针 | main-logger（含 stderr rotation）+ renderer-error-*.log（IPC 落盘）+ 重启决策日志（trigger: process_exit / liveness_unhealthy / restart_failure） + crashReporter minidump（fix-renderer-crash-recovery F4，`<dataDir>/crash-dumps/`） + renderer 堆采样（diagnostics:heap-sample，事件边界） |
 | runtime | Node WS 服务，托管全部 session | pi respawn（5s 延迟 + 连续 2 次熔断 + join）；空闲回收（2h idle 且 30min 未查看，最小摘除）；孤儿收割（启动 5s 后 spawn marker 清单 + argv + ppid=1 判据，v2 marker 化） | runtime-*.log（date+size 轮转）+ 水位行（5min）+ 杀链决策日志 |
-| renderer | Vue GUI | 错误捕获三件套 + 恢复提示条 | （经 IPC 落 main） |
+| renderer | Vue GUI | 错误捕获三件套（主窗口崩溃无自动 reload，见 main 行） | （经 IPC 落 main） |
 | pi | 每 session 一个 | guardStaleCtx 检查（C-pi-17，2026-09-13 合并改号——原 C-pi-16 与 dev-0.9.19 重排撞车）；SIGTERM 优雅退出（P1 实测 flush 完整） | pi-crash-*.log（崩溃上下文 + stderr 尾）+ pi-*.jsonl tee（无 size 轮转——本设计 D7 补课） |
 
 关键既有设施（本设计复用不重造）：`restart-policy.ts` 纯逻辑状态机（idle→counting→exhausted，稳定 10s 清零）；`reap-orphan-pi.ts`（误杀防线：spawn marker 清单 + argv + ppid=1 判据【v2 marker 化】+ 单实例锁分工）；respawn 抑制（destroy 先删 `clientToId`/`processes` Map，exit handler 反查无条目即静默——process-manager.ts 源码实证）；`startup-background-init` 编排启动期后台任务；完整 shutdown 序（index.ts，现行 15 步打点序见 rolling-restart.ts `SHUTDOWN_STEP_SEQUENCE`：cancel-rolling-restart → 停水位定时器 → 停 watchdog → 取消 pending respawn → store flushAll → skillRegistry.dispose → dispose-git-head-watcher → dispose-claim-ledger（notify 债权账本 dispose + 未清偿 warn）→ dispose-terminal-ptys（孤儿 shell 加固：kill → 5s → SIGKILL 升级链显式销毁终端 PTY，先收受托资源再关门）→ control server 关停 → server.stop → dispose-terminal-pties（terminal-multi-instance u4：注册表冻结后 `destroyAllPties` 幂等全量清理，防新建实例回填）→ 引擎池 dispose → close-crash-journal → closeLogger 尾部 flush）。
@@ -113,13 +113,15 @@ pi 崩溃（exit 1）
 
   ```json
   { "ts": "2026-09-12T02:57:03Z", "layer": "pi|runtime|renderer|main|plugin-worker",
-    "event": "crash|unresponsive|auto-respawn|auto-respawn-failed|reload|rolling-restart|rolling-restart-deferred|rolling-restart-forced|shutdown|deleted|reclaimed|memory-relief|reattach-skipped|checkpoint-corrupt|reaped|reap-failed|inbound-frame-dropped|frame-truncated|registry-miss|watermark-daily|trigger-review",
-    "sessionId": "01a06a87-…", "reason": "extension-stale-ctx|sigterm|planned|unclean-exit|warn-tier|trunc-tier|…",
+    "event": "crash|unresponsive|auto-respawn|auto-respawn-failed|reload|rolling-restart|rolling-restart-deferred|rolling-restart-forced|shutdown|deleted|reclaimed|memory-relief|reattach-skipped|checkpoint-corrupt|reaped|reap-failed|inbound-frame-dropped|frame-truncated|registry-miss|watermark-daily|trigger-review|error-page-entered|recovered",
+    "sessionId": "01a06a87-…", "reason": "extension-stale-ctx|sigterm|planned|unclean-exit|warn-tier|trunc-tier|manual-retry|…",
     "exitCode": 1, "rss": 402653184, "heapUsed": 301989888,
     "uptimeSec": 86400, "appVersion": "0.9.16", "piVersion": "0.84.4",
     "memPressure": { "swapUsedMB": 11004, "freeMB": 170 },
     "detailDigest": "末 10 行 stderr 摘要内嵌（≤2KB）", "detailPath": "logs/pi-crash-….log" }
   ```
+
+  **renderer 恢复链事件（fix-renderer-crash-recovery F2，SSOT = packages/shared/src/crash-journal-schema.ts）**：`error-page-entered`（一次崩溃即静态错误页进入，C-proc-16）与 `recovered`（错误页手动重试导航成功，reason=manual-retry）两值——同一窗口的「crash → error-page-entered → recovered」三行在 main.jsonl 单文件内回答「崩了 / 停了多久 / 怎么恢复」。renderer crash 行另携带扩展字段：`webContentsProcessId`（渲染进程 OS pid）、`rendererProcUptimeMs`（main 侧 processId→firstSeenAt 表推算）、`exitCodeHint`（退出码语义提示，提示非诊断）、`systemReport`（macOS .ips 报告指针 {path, incident}，崩溃时单次查找不重试）、`lastHeapSample`（崩溃前最近一拍 renderer 堆采样，diagnostics:heap-sample 事件边界采样链供数）。扩展字段以 crash-journal-schema 接口的扩展字段登记区为登记 SSOT。
 
   字段全可空（对齐 pi-crash 上下文的「不知道 ≠ 没打点」原则）。**写入点矩阵**（与已交付形态的咬合是本决策的核心增量；**deleted 行的挂点是抑制语义下的特殊路径，不能挂在 onSessionExit 链**——用户删除走 lifecycle.delete → destroySession 先删 `clientToId`/`processes` Map → pi exit handler 反查无条目静默返回，不经 onSessionExit，挂错点事件永不产生）：
 
@@ -132,7 +134,7 @@ pi 崩溃（exit 1）
   | reap-failed | reap-orphan-pi 杀链的 failed 分支（判据命中但信号处置失败——非 ESRCH 错误；与 reaped 行同 schema 同扩展字段 pid/ppid，处置失败率可机器对账） | runtime.jsonl |
   | plugin-worker crash | plugin-host worker 退出计数器（既有日志点补登记行） | runtime.jsonl |
   | runtime crash / rolling-restart | **main 侧 supervisor** `onRuntimeExit`（含 trigger/退出码/重启决策）——runtime 被 SIGKILL 时自己写不了，supervisor 是唯一在场者；计划内退出码见 D5 | main.jsonl |
-  | renderer crash / reload / unresponsive | main 侧 render-process-gone 处理器（C-proc-16 链路）+ 熔断转静态页事件 | main.jsonl |
+  | renderer crash / error-page-entered / recovered / unresponsive | main 侧 render-process-gone 处理器（C-proc-16 链路）+ 静态错误页进入（showStaticErrorPage）+ 错误页手动重试导航成功（did-navigate 非错误页 URL）+ webContents unresponsive/responsive 翻转 | main.jsonl |
   | memory-relief / rolling-restart-deferred / rolling-restart-forced / checkpoint-corrupt | D4/D5/D3 各自动作点 | runtime.jsonl |
   | reattach-skipped | **双落点**：runtime 侧 = reattach 编排的三类异常跳过（staleness guard 命中 / restore 失败 / 收割超上界，逐 session 一条；过滤排除路径不落行——Gate B A3 已观察确认，是否补行待裁决）；main 侧 = 冷启动 checkpoint 残留隔离（clean exit 但残留 → 忽略 + 隔离留痕） | runtime.jsonl / main.jsonl |
   | main 自身 crash | **clean-exit marker**（`run/main-running.marker`：启动写【单实例锁判定后——第二实例的 quit 链亦无害】、will-quit 清、下次启动发现残留补记 `layer=main, event=crash, reason=unclean-exit`） | main.jsonl（下次启动补记） |
@@ -366,7 +368,7 @@ pi 崩溃（exit 1）
 | 防线 | 原决策 | 消灭的崩溃侧 | 现役锚点 |
 |---|---|---|---|
 | ① extension 异步回调检查 | D1 | stale ctx 异步回调炸死 pi 进程（9/3 实锤） | `extensions/shared/ext-guards` guardStaleCtx（接入终态 SSOT = stale-ctx-audit.md §2；C-pi-17） |
-| ② renderer 错误边界 + 自动恢复 | D2 | renderer 白屏无痕、崩溃 reload 循环 | `window-factory.ts` render-process-gone 链 + `recovery-policy.ts` 熔断（C-proc-16）+ renderer-log 落盘 |
+| ② renderer 错误边界 + 显式失败 | D2 | renderer 白屏无痕、崩溃 reload 循环 | `window-factory.ts` render-process-gone 链（ADR-0122：一次崩溃即静态错误页，原 recovery-policy 熔断已删；C-proc-16）+ renderer-log 落盘 |
 | ③ server→client 传输预算（含历史治理侧） | D3/D4/D5 | 出站巨帧打穿 renderer；大历史加载/传输/附着无界（字节预算、分页协议、全量读预检） | `outbound-frame-registry.ts` 穷举表（SSOT）+ guardOutboundPushFrame（C-comm-14）；预算化读取与游标分页在 runtime session 链 |
 | ④ 内存观测与取证打点 | D6 | 崩溃取证盲区、内存无水位、日志清理只在启动跑一次 | main/runtime 水位 5min 打点 + `log-retention.ts` 每日复扫 + pi-crash 上下文头 + 杀链决策日志 |
 | ⑤ pi 崩溃自动恢复 | D7 | session 无声死亡、恢复不可见 | `pi-respawn.ts`（5s 延迟 + 连续 2 次熔断 + join 语义）；本文 D1 登记承接其事件 |
@@ -380,7 +382,7 @@ pi 崩溃（exit 1）
 | extension 回调 stale ctx | ext-guards 检查 catch | 无感知（对话照常） | 无需恢复；debug 日志供排查 |
 | extension 回调非 stale 错误 | 检查原样上抛 → pi 崩溃链路 | T4 恢复提示条 | 自动 respawn；反复失败 → 提示重试/新建会话 |
 | renderer JS 渲染错误 | errorHandler/onerror | 不白屏；错误现场自动落盘（renderer-error log），App 其余功能可用 | 日志自动落盘；影响持续 → 重启窗口 |
-| renderer 进程死亡 | main render-process-gone | 1s 内自动 reload + 恢复提示条 | 60s 滑窗内前 3 次自动 reload、第 4 次熔断 → 静态错误页：「请重启应用，日志在 ~/.taiji/logs/」 |
+| renderer 进程死亡 | main render-process-gone | 一次崩溃即静态错误页（crash.html，手动重试按钮是唯一恢复通道，ADR-0122） | 重试导航回应用源；登记链 crash → error-page-entered → recovered（main.jsonl）；崩溃详情含 sessionId/进程 pid/存活时长/exitCodeHint/.ips 指针/最近堆采样；crashReporter minidump 落 `<dataDir>/crash-dumps/` |
 | 出站 reply 超 32MB | 出站帧检查（reply 通路=message-broker.reply 内联） | 错误提示「内容过大无法传输」 | 提示含「加载更早」分页入口与 session 文件路径 |
 | 出站 push 超 32MB | 出站帧检查（push 通路=guardOutboundPushFrame@publish 入口，契约保持式截断；实现为 seq 预写 + drop 时 rollbackSeq，可观察等价于 seq 分配前判定——见 impl-plan 偏差 D2） | 该条消息显示占位文案，其余消息照常 | 占位文案含 session 文件路径 |
 | push 注册表 miss / 截断后仍超限（病态兜底） | publish 入口兜底整条丢弃 + rollbackSeq 回滚（**miss 不占 seq**，等价于 seq 分配前丢弃） | 该条消息不出现 | error 日志含消息类型与体积 → 补注册表后同类消息恢复；8MB 告警档前置暴露 miss |

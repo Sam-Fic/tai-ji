@@ -12,6 +12,7 @@ import { initPermissionRequest } from './composables/shell/usePermissionRequest'
 import { installRendererErrorReporting } from './boot/error-reporter'
 import { installResizeObserverProbe } from './boot/resize-observer-probe'
 import { installHiddenAnimationPause } from './boot/hidden-animation-pause'
+import { installHeapObserver } from './boot/heap-observer'
 import { registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
 import { getImageCacheWritePort } from './lib/ipc'
@@ -76,6 +77,12 @@ initExtensionHostBridge(app)
 initPermissionRequest(app, getExtensionBus())
 app.use(createPinia())
 app.use(i18n)
+
+// renderer 堆可观测（fix-renderer-crash-recovery F5）：事件边界（session 切换完成 /
+// session.history 加载完成 / 窗口重新聚焦）采一拍 V8 堆水位 + 状态画像，经
+// diagnostics:heap-sample 上报，main 侧落 mainLogger + 供 render-process-gone 崩溃行
+// lastHeapSample 取证。零定时器零轮询（ADR-0190）；须在 pinia 安装后调用（store 读取）。
+installHeapObserver()
 
 // vid RPC 门 owner 注入（shared vid-rpc-gate）：agentcall 两段式 vid 无归属命名空间，
 // 门在 command 入口解析时经此反查归属主会话（workflow store 的 mainSessionId → vid 映射）。

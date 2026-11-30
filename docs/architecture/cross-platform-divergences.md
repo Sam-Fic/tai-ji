@@ -294,6 +294,16 @@
 - **判定**：接受（dev 实例数据目录已隔离，区分手段足够）。
 - **退役条件**：dev/prod 实例混淆反馈。
 
+### 7.10 renderer 崩溃行 .ips 指针仅 darwin（os-capability）
+
+- **差异**：macOS 崩溃报告由系统落盘 `~/Library/Logs/DiagnosticReports`（含 `Retired/`），
+  main 侧崩溃行可单次查找最新 `.ips` 回填指针（path + incident）；win（WER/EventLog）与
+  linux（systemd-coredump/coredumpctl）的报告机制完全异构，无等价实现。
+- **判定**：接受。`crash-forensics-annotations.ts` 的 `findLatestSystemReport` 非 darwin
+  直接返回 null（「不知道 ≠ 没打点」字段原则），win/linux 崩溃归因走主日志 + crashReporter
+  minidump（`<dataDir>/crash-dumps/`，三平台都有）。
+- **退役条件**：win/linux 崩溃归因需结构化报告指针的用户反馈（届时按各平台机制另立项）。
+
 ---
 
 ## 八、路径与文件系统

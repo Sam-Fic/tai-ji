@@ -22,6 +22,7 @@
  *   + logs/renderer-console-handler（console-message 落盘监听，renderer-console-persist U2）
  */
 import path from 'node:path'
+import { existsSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, screen, shell } from 'electron'
 import type { WindowOptions } from '../interfaces.js'
@@ -32,6 +33,15 @@ import { handleRendererConsoleMessage, isRendererConsoleDisabled } from '../logs
 import { getDataDir } from '@taiji/shared/paths'
 import { SHORTCUT } from '@taiji/shared'
 import { isTerminalFocused } from './terminal-focus.js'
+import {
+  noteRendererProcessForWebContents,
+  readLastKnownRendererPid,
+  readLastRendererHeapSample,
+  readLastRendererSessionId,
+  readRendererProcUptimeMs,
+  forgetWebContents,
+} from '../diagnostics/renderer-forensics-registry.js'
+import { describeExitCodeHint, findLatestSystemReport } from '../diagnostics/crash-forensics-annotations.js'
 import {
   createMainWindowStatePersistence,
   pickInitialSize,
@@ -61,68 +71,58 @@ export function buildAppQuery(windowId: string, sessionId?: string): URLSearchPa
   return params
 }
 
-/** 静态错误页日志目录占位符（buildStaticErrorPageHtml 模板替换点）。 */
-const LOGS_DIR_PLACEHOLDER = '{{LOGS_DIR}}'
-/** 静态错误页重试目标 URL 占位符（script 内 JSON 字符串字面量替换点）。 */
-const RETRY_URL_PLACEHOLDER = '{{RETRY_URL}}'
+/**
+ * 静态错误页（crash.html）路径与 query（fix-renderer-crash-recovery F1）。
+ *
+ * [HISTORICAL] 原 buildStaticErrorPageHtml 内联 HTML + data: URL 加载已退役：data: URL
+ * 是 opaque origin，页面 JS `location.href = file://…` 的重试导航被 Blink 发起方源检查
+ * 拦截（Chromium「Not allowed to load local resource」，Electron 层收不到任何事件，
+ * will-navigate 放行无效）——prod 崩溃后重试按钮全部失效、界面死锁。现行形态：
+ * crash.html 是 packages/renderer/public/ 下的静态文件（vite 拷入 renderer/dist，
+ * electron-builder files 已含该目录，零打包白名单改动），各形态均经 loadFile 从
+ * file: 静态文件加载（候选解析见 pickExistingCrashPageFile：prod/E2E 用产物、dev 用
+ * 源文件）——dev 不走 vite http 伺服，因崩溃同拍向 http URL 发起 loadURL 会撞
+ * Chromium 内部 CHECK（SIGTRAP 杀 main，2026-11-30 真机实测，file: 同拍安全）。
+ * 页面与重试目标同属应用源，同源导航放行，重试链路成立。
+ * logsDir / retryUrl 经 query 传入，页面 JS 从 location.search 读取（见 crash.html）。
+ */
+/** 错误页在构建产物内的相对路径（packages/renderer/public/crash.html → renderer/dist/crash.html）。 */
+const CRASH_PAGE_RELATIVE_PATH = path.join('renderer', 'dist', 'crash.html')
 
-/** HTML 文本转义（logsDir 等注入模板的动态文本统一过此函数，防标记注入）。 */
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
+/** 错误页 query：logsDir（诊断日志目录，展示用）+ retryUrl（重试目标）。 */
+function buildErrorPageQuery(logsDir: string, retryUrl: string): Record<string, string> {
+  return { logsDir, retryUrl }
 }
 
+/** 错误页自身 URL 的识别片段（did-navigate 监听区分「错误页自身加载」与「重试导航」）。 */
+const CRASH_PAGE_URL_MARK = '/crash.html'
+
 /**
- * 静态错误页 HTML（ADR-0122 失败路径：渲染进程崩溃一次即显式失败展示）。
- *
- * 内联 HTML + data: URL 加载（选型理由：静态 .html 文件需进 electron-builder files
- * 白名单——打包面改动属 AGENTS.md 规则 12 事故最高发区；data: URL 零文件依赖、
- * prod/dev 行为一致）。logsDir 由 getDataDir() 动态推导注入（AGENTS.md 规则：路径
- * 白名单禁止硬编码）。「重试」按钮经注入的 retryUrl 导航回应用自身源（will-navigate
- * 白名单放行），main 侧 did-navigate 监听据此记手动重试成功日志。
+ * 极端兑底错误页（两候选文件全缺失）：纯文本 data: 提示，静态常量无插值（无注入面）。
+ * 兑底场景无重试按钮（指引重启）；data: 同拍加载安全（见 showStaticErrorPage 注）。
  */
-export function buildStaticErrorPageHtml(logsDir: string, retryUrl: string): string {
-  // script 内 URL 用 JSON 字符串字面量注入，'<' 全部转义防 </script> 提前结束
-  const retryUrlLiteral = JSON.stringify(retryUrl).replaceAll('<', '\\u003c')
-  return [
-    '<!doctype html>',
-    '<html lang="zh-CN">',
-    '<head>',
-    '<meta charset="utf-8">',
-    '<title>TaiJi</title>',
-    '<style>',
-    'body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#fafafa;color:#1a1a1a;',
-    'display:flex;align-items:center;justify-content:center;min-height:100vh;}',
-    'main{max-width:480px;padding:32px;text-align:center;}',
-    'h1{font-size:18px;font-weight:600;margin:0 0 12px;}',
-    'p{font-size:14px;line-height:1.6;margin:0 0 8px;}',
-    'code{font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;}',
-    'button{margin-top:20px;padding:8px 24px;font-size:14px;cursor:pointer;background:#1a1a1a;',
-    'color:#fff;border:none;border-radius:3px;}',
-    '</style>',
-    '</head>',
-    '<body>',
-    '<main>',
-    '<h1>界面已崩溃</h1>',
-    '<p>应用界面发生崩溃，点击重试恢复；若反复出现，请重启应用。</p>',
-    `<p>诊断日志位于 <code>${LOGS_DIR_PLACEHOLDER}</code></p>`,
-    '<button type="button" id="retry">重试</button>',
-    '</main>',
-    '<script>',
-    'document.getElementById("retry").addEventListener("click", function () {',
-    `  window.location.href = ${RETRY_URL_PLACEHOLDER};`,
-    '});',
-    '</script>',
-    '</body>',
-    '</html>',
-  ]
-    .join('\n')
-    .replaceAll(LOGS_DIR_PLACEHOLDER, escapeHtml(logsDir))
-    .replaceAll(RETRY_URL_PLACEHOLDER, retryUrlLiteral)
+const CRASH_FALLBACK_DATA_URL = `data:text/plain;charset=utf-8,${encodeURIComponent(
+  'TaiJi 界面进程已崩溃，请重启应用。（错误页静态文件缺失，请完整重装或反馈维护者）',
+)}`
+
+/**
+ * 静态错误页文件候选解析：首个真实存在的 file: 路径。
+ *
+ * - prod / E2E：构建产物 renderer/dist/crash.html（打包内必在，loadFile 走 asar）。
+ * - dev：优先 monorepo 源文件 packages/renderer/public/crash.html（始终最新、随检出存在），
+ *   已构建产物兜底；dev 不再从 vite dev server 伺服（崩溃同拍 http loadURL 的上游
+ *   竞态见 showStaticErrorPage 注释），除非两处都不存在（极端兑底分支）。
+ *
+ * 全部缺失返回 null（调用方走 vite 兑底分支）。纯 fs 存在性检查（一次 existsSync/候选），
+ * 非轮询非时间窗（ADR-0190）。
+ */
+function pickExistingCrashPageFile(isE2E: boolean, isDev: boolean): string | null {
+  const distPage = path.join(app.getAppPath(), CRASH_PAGE_RELATIVE_PATH)
+  const candidates = isE2E || !isDev
+    ? [distPage]
+    // dev：appPath = apps/electron，monorepo 根 = appPath/../..（相对推导，禁硬编码绝对路径）
+    : [path.resolve(app.getAppPath(), '..', '..', 'packages', 'renderer', 'public', 'crash.html'), distPage]
+  return candidates.find((candidate) => existsSync(candidate)) ?? null
 }
 
 /**
@@ -191,10 +191,14 @@ async function loadWindowContent(
 /**
  * 展示静态错误页（ADR-0122：渲染进程崩溃一次即显式失败）+ 挂手动重试导航监听。
  *
- * 错误页经 data: URL 加载（选型见 buildStaticErrorPageHtml）；logsDir 从 getDataDir()
- * 动态推导（与 main-logger 的 logs 目录同一推导，禁止硬编码）。重试按钮触发页面发起
- * 的导航回应用自身源（will-navigate 白名单放行），did-navigate 监听确认导航成功后
- * 记日志（用户手动重试是唯一恢复通道，无自动重试）。
+ * 错误页 = crash.html 静态文件，各形态均走 loadFile（file: 源，选型与 data: URL 退役
+ * 理由见 CRASH_PAGE_RELATIVE_PATH 注释块）：logsDir 从 getDataDir() 动态推导（与
+ * main-logger 的 logs 目录同一推导，禁止硬编码）。文件候选按运行形态分流
+ * （pickExistingCrashPageFile）：prod/E2E 用构建产物；dev 用 monorepo 源文件（产物兜底）。
+ * 重试导航：prod/E2E file: → file:（构建产物 index.html）同源放行；dev file: → Vite
+ * http（用户点击时刻距崩溃已定性，无崩溃同拍竞态），均过 will-navigate 白名单。
+ * did-navigate 监听确认导航成功后记日志 + 登记清单 recovered 行（用户手动重试是唯一
+ * 恢复通道，无自动重试）。
  */
 // 错误页态窗口集：renderer 已死、自绘 chrome 不可用——mac 恢复系统窗口按钮兜底
 // （branch-review must-fix：setWindowButtonVisibility(false) 后错误页失去全部窗口控制），
@@ -204,9 +208,12 @@ const errorPageWindows = new WeakSet<BrowserWindow>()
 function showStaticErrorPage(
   win: BrowserWindow,
   windowId: string,
-  sessionId: string | undefined,
+  sessionId: string | null,
   isDev: boolean,
 ): void {
+  // sessionId 语义 = 崩溃行确认的活跃 session（registry 命中优先、窗口初始 session 兑底），
+  // 与 crash 行同源——三行链（crash → error-page-entered → recovered）按 sessionId 关联，
+  // 双源（此处取窗口初始 session）会把切过 session 的窗口链条拆成两段
   const logsDir = path.join(getDataDir(), 'logs')
   const retryUrl = buildRetryUrl(windowId, sessionId, isDev)
   mainLogger.warn('[window] renderer crashed, showing static error page (manual retry required)', {
@@ -216,18 +223,111 @@ function showStaticErrorPage(
   errorPageWindows.add(win)
   if (process.platform === 'darwin') win.setWindowButtonVisibility(true)
 
-  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildStaticErrorPageHtml(logsDir, retryUrl))}`)
+  // 崩溃登记：错误页进入（事件链「crash → error-page-entered → (用户点重试) recovered」
+  // 在 main.jsonl 单文件内回答「崩了 / 停了多久 / 怎么恢复」，fix-renderer-crash-recovery F2）
+  crashJournal.append({ layer: 'renderer', event: 'error-page-entered', sessionId, reason: null })
+
+  const isE2E = process.env.TAIJI_E2E === '1'
+  const query = buildErrorPageQuery(logsDir, retryUrl)
+  const crashPageFile = pickExistingCrashPageFile(isE2E, isDev)
+  if (crashPageFile) {
+    // 静态文件形态（file: 源；与重试目标同属应用源，重试导航同源放行）。
+    // dev 也走 file:——崩溃同拍向 http URL 发起 loadURL 会撞 Chromium 内部 CHECK
+    // （SIGTRAP 杀 main，2026-11-30 真机实测 dev-only：file: 同拍安全、延迟 http 安全），
+    // 故 dev 不再从 vite dev server 伺服错误页。
+    void win
+      .loadFile(crashPageFile, { query })
+      .catch((err: unknown) => {
+        mainLogger.warn('[window] failed to load static error page file', {
+          windowId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+  } else {
+    // 极端兑底（两个候选文件全缺失——常规检出不可达，prod 形态即产物损坏）：
+    // **不向 http URL 加载**——崩溃同拍 http loadURL 会撞 Chromium 内部 CHECK
+    // （SIGTRAP 杀 main，见上注），错误页链自身把 main 杀掉比白屏严重得多。
+    // 退化为一页纯文本 data: 提示（data: 同拍加载安全——本改造前的旧形态即 data:；
+    // 兑底场景无重试按钮，指引重启）。失败只 warn 留痕，无任何自动重试（ADR-0122）。
+    void win
+      .loadURL(CRASH_FALLBACK_DATA_URL)
+      .catch((err: unknown) => {
+        mainLogger.warn('[window] failed to load fallback data-url error page', {
+          windowId,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
+  }
 
   const onDidNavigate = (_e: unknown, url: string): void => {
-    // data: URL 是错误页自身的程序化加载，非重试导航
-    if (url.startsWith('data:')) return
+    // 错误页自身的程序化加载（file: 静态页含 /crash.html 标记；兑底 data: 页以 data: 前缀
+    // 识别——main 侧唯一 data: 加载点）非重试导航
+    if (url.includes(CRASH_PAGE_URL_MARK) || url.startsWith('data:')) return
     // 重试导航 = renderer 恢复，回自绘 chrome 接管（mac 系统按钮重新隐藏）
     errorPageWindows.delete(win)
     if (process.platform === 'darwin') win.setWindowButtonVisibility(false)
+    crashJournal.append({
+      layer: 'renderer',
+      event: 'recovered',
+      sessionId,
+      reason: 'manual-retry',
+    })
     mainLogger.info('[window] renderer recovery manual retry accepted', { windowId, url })
     win.webContents.removeListener('did-navigate', onDidNavigate)
   }
+  // 单次语义假设：监听在重试导航成功后移除；若错误页自身进程再崩（静态 crash.html 无
+  // 内存增长点，近乎不可达），旧监听未移除会致 recovered 行重复——评估器计数 +1 可接受，
+  // 不为不可达路径加防护（ADR-0122 不加防御性复杂度）
   win.webContents.on('did-navigate', onDidNavigate)
+}
+
+/**
+ * 渲染进程崩溃取证行组装（fix-renderer-crash-recovery F3 字段补全；从 render-process-gone
+ * 回调拆出的命名函数——回调节本身只剩分派，复杂度门禁可读）。
+ *
+ * windowId/reason/exitCode/detectedAt 既有四字段之外补——崩溃时活跃 session（renderer-log /
+ * heap-sample 两条入站通道登记的最近上报，进程死后 main 侧唯一的在场事实；registry 未命中
+ * 才兑底窗口初始 options.sessionId）、渲染进程 OS pid 与存活时长、退出码语义提示（提示非
+ * 诊断）、macOS .ips 指针（单次查找）、崩溃前最近一拍堆采样。
+ */
+function buildRendererCrashForensics(
+  windowId: string,
+  webContentsId: number,
+  win: BrowserWindow,
+  options: WindowOptions | undefined,
+  details: Electron.RenderProcessGoneDetails | undefined,
+) {
+  // OS pid：崩溃后 getOSProcessId() 返 0，优先回查加载完成时登记的在场 pid
+  const webContentsProcessId = readLastKnownRendererPid(webContentsId) ?? safeGetProcessId(win.webContents)
+  return {
+    windowId,
+    sessionId: readLastRendererSessionId(webContentsId) ?? options?.sessionId ?? null,
+    reason: details?.reason ?? null,
+    exitCode: details?.exitCode ?? null,
+    webContentsProcessId,
+    rendererProcUptimeMs: readRendererProcUptimeMs(webContentsId),
+    exitCodeHint: describeExitCodeHint(details?.exitCode),
+    systemReport: findLatestSystemReport(webContentsProcessId),
+    lastHeapSample: readLastRendererHeapSample(webContentsId),
+    detectedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * webContents 渲染进程的 **OS pid**（崩溃行 webContentsProcessId / .ips 查找判据用；
+ * 注意 getProcessId() 返回的是 Chromium 内部 child-process id，非 OS pid，不可用于
+ * DiagnosticReports 匹配）。进程已死 / webContents 销毁竞态下访问可抛，败者 null
+ * （「不知道 ≠ 没打点」）。
+ */
+function safeGetProcessId(wc: Electron.WebContents): number | null {
+  try {
+    const pid = wc.getOSProcessId()
+    // pid > 0 与 registry 同判据：崩溃后 getOSProcessId() 返 0，0 是哨兵值不是事实——
+    // 写进取证行会把「不知道」伪装成「pid=0」污染归因（「不知道 → null」）
+    return typeof pid === 'number' && Number.isFinite(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
 }
 
 /** 重试目标的 URL（dev: Vite 源；prod/E2E: file:// 构建产物），均过 isAllowedAppNavigation 白名单。 */
@@ -242,8 +342,8 @@ const isAdr0200Takeover = (key: string, mod: boolean): boolean =>
 /** ⌘/Ctrl+Shift+I devtools 仅 dev 经菜单显式开启，渲染层快捷键不接管 */
 const isDevtoolsShortcut = (key: string, mod: boolean, shift: boolean): boolean => mod && shift && key === 'i'
 
-function buildRetryUrl(windowId: string, sessionId: string | undefined, isDev: boolean): string {
-  const query = buildAppQuery(windowId, sessionId)
+function buildRetryUrl(windowId: string, sessionId: string | null | undefined, isDev: boolean): string {
+  const query = buildAppQuery(windowId, sessionId ?? undefined)
   const isE2E = process.env.TAIJI_E2E === '1'
   if (!isE2E && isDev) {
     return `${VITE_DEV_URL}?${query.toString()}`
@@ -394,23 +494,46 @@ export async function createWindow(
         `code=${errorCode} desc=${errorDescription}`,
     )
   })
+  // 渲染进程首现登记（fix-renderer-crash-recovery F3）：加载完成时记 OS pid→首现时刻，
+  // 崩溃行 rendererProcUptimeMs 据此推算（同 pid reload 幂等不覆盖）。窗口关闭时清
+  // 该 webContents 的取证上下文表（防 Map 无界增长）。
+  // webContentsId 在创建作用域先捕获：closed 事件触发时窗口已销毁，回调内访问
+  // win.webContents 会抛 "Object has been destroyed"（Electron 42.3.3 真机探针实证）——
+  // 不仅清理失效，还会进 uncaughtException 兜底（dev 下 process.exit(1) 杀 main）。
+  const webContentsId = win.webContents.id
+  win.webContents.on('did-finish-load', () => {
+    noteRendererProcessForWebContents(webContentsId, win.webContents.getOSProcessId())
+  })
+  win.once('closed', () => {
+    forgetWebContents(webContentsId)
+  })
   win.webContents.on('render-process-gone', (_e, details) => {
     // clean-exit = 正常退出路径（非崩溃，如 window.close 流程）：不写登记清单、不进错误页
     // ——否则污染评估器条件 #9（崩溃计数）且与关窗流程存在竞态窗口
     if (details?.reason === 'clean-exit') return
+    const crashMeta = buildRendererCrashForensics(windowId, webContentsId, win, options, details)
     // 详情落盘（u5a main-logger writer；E3 取证缺口修复：崩溃详情不再只有 dev console 一行）
-    mainLogger.error('[window] render-process-gone', {
-      windowId,
-      reason: details?.reason,
-      exitCode: details?.exitCode,
-      detectedAt: new Date().toISOString(),
-    })
+    mainLogger.error('[window] render-process-gone', crashMeta)
     if (win.isDestroyed()) return
     // 崩溃登记清单（crash-forensics D1 renderer 行）：reason 透传 Electron
     // RenderProcessGoneDetails 枚举（'oom' 真实存在——renderer OOM 可与普通崩溃
     // 'crashed' 在登记清单区分；评估器 #9 数 crash、#10 按 reason 分类）。
-    crashJournal.append({ layer: 'renderer', event: 'crash', reason: details?.reason ?? null })
-    showStaticErrorPage(win, windowId, options?.sessionId, deps.isDev)
+    // 字段显式挑选（不 spread crashMeta——windowId/detectedAt 只属 mainLogger 行，
+    // journal 行字段集以 shared schema 登记为准）。扩展字段在 shared
+    // crash-journal-schema 扩展字段登记区登记。
+    crashJournal.append({
+      layer: 'renderer',
+      event: 'crash',
+      sessionId: crashMeta.sessionId,
+      reason: crashMeta.reason,
+      exitCode: crashMeta.exitCode,
+      webContentsProcessId: crashMeta.webContentsProcessId,
+      rendererProcUptimeMs: crashMeta.rendererProcUptimeMs,
+      exitCodeHint: crashMeta.exitCodeHint,
+      systemReport: crashMeta.systemReport,
+      lastHeapSample: crashMeta.lastHeapSample,
+    })
+    showStaticErrorPage(win, windowId, crashMeta.sessionId, deps.isDev)
   })
 
   // renderer console 落盘监听（renderer-console-persist 设计 D1/U2）：被动收集逻辑挂
