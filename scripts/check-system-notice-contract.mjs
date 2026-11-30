@@ -6,19 +6,37 @@
 // 就是规范全文；本脚本只负责把「没按规范接」变红。
 //
 // 三族规则：
-//   R1 未登记 customType：扫描范围内任何 customType 字面量（`customType: 'x'` 形态，
-//      含 `appendEntry('x', ...)` 首位字面量）必须命中登记表（customType 单值，或
-//      customType + source 二元组）。字面量 = 通道身份的显式声明，命中即要登记。
-//   R2 通道/可见性错配（只看「写点就近可见」的字面量声明，跳过转发式 helper）：
+//   R1 未登记 customType：扫描范围内任何 customType 字面量（`customType: 'x'` /
+//      `customType: "x"` / `appendEntry('x', ...)` / `appendEntry("x", ...)` 首位字面量）
+//      必须命中登记表（customType 单值，或 customType + source 二元组）。字面量 = 通道
+//      身份的显式声明，命中即要登记。两种延伸形态：
+//        · 模板字符串（`customType: \`${PREFIX}x\``）：同文件字符串常量可静态求值的按求值
+//          结果查表（求值即字面量，R1 + R2 全流程）；不可求值 = 通道身份不可静态判定 → 红
+//          （改为常量 import 登记表导出，或加豁免标记）。
+//        · 常量形态（customType: SOME_CONST）：契约推荐的写法（写侧永不持有裸字面量），
+//          值不可逐字判定 → R1 不拦；但同文件 `const X = 'value'` 可求值的常量仍参与 R2
+//          （不会因为写法更规范反而躲过可见性约束），求值不到才退回 source 定位。
+//      非对话流通道的 custom entry 不在本表范围：判据与逐条理由见
+//      NON_CHAT_STREAM_ENTRY_TYPES（日志 / 审计 / 协议簿记 / trace 检视——消费者在对话流
+//      消息通道之外，apply-entry 对 type='custom' 显式 no-op），显式登记后跳过，避免补采
+//      双引号形态时把既有的非通道 entry 误红。
+//   R2 通道/可见性错配（只看「写点就近可见」的声明，跳过转发式 helper）：
 //        · audience='user' 且切片带 `deliverAs:'nextTurn'` → 红（nextTurn 挂到下一条用户
 //          消息，携带的判断与数字届时已过期；2026-11-29 实测 17 小时延迟送达过期用量）；
-//        · audience='agent' 且同切片声明 `display: true` → 红（内部上下文注入漏进用户视野）；
+//        · audience='agent' 且同切片声明 `display: true` → 红（内部上下文注入漏进用户视野；
+//          双读者例外须在表内登记 dualReader，见 R3）；
 //        · audience='user' 且同切片声明 `display: false` → 红（用户行恒不可见 = 通道空转）。
-//   R3 登记表自身完整性（表腐化的两类可判定形态）：
+//       result 不在此列：写侧 display:true 即权威（折叠聚合行收录判据，COMPLETE_NOTIFY_
+//          CUSTOM_TYPES 按它派生），原始行的隐藏由读侧 shared/message.ts 单点承担
+//          （resolveNoticeDisplay 对 result 恒返回 false）——同一事实的隐藏判据只归一处，
+//          写侧再判一次就是双判源，故本脚本不重复判。
+//   R3 登记表自身完整性（表腐化的可判定形态）：
 //        · 键唯一（customType + source 二元组不得重复——重复登记 = 两个用途争一个名字）；
 //        · 字段齐全且自洽（audience/channel/display/body/dedupe/owner/trigger 七项必填；
 //          user→display:true、user+body:'payload'→必须 channel:'steer'（到期派发行的载荷形）；
-//          agent→display:false，唯一例外 = 表内显式 dualReader:true；channel 与 audience 不冲突）。
+//          agent→display:false，唯一例外 = 表内显式 dualReader:true；
+//          result→display:true（与读侧隐藏判据同时失效 = 折叠聚合行不收原始行也不收聚合行，
+//          通知整体消失）；channel 与 audience 不冲突）。
 //      为什么不做「登记项必须在扫描范围内出现」：常量形态（import 自 extension-protocol）
 //      是契约推荐的写法，字面量才需登记检查——用「值必须出现」会逼所有包退回裸字面量，
 //      与本契约的单一来源目标相反。
@@ -49,6 +67,25 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', '__tests__', 'coverage', 'moc
 const EXEMPT_MARKER = 'system-notice-contract:exempt'
 /** 切片兜底上限（括号配对失败时的最大行数）。 */
 const SITE_WINDOW = 24
+
+/**
+ * 非对话流通道的 custom entry（appendEntry 纯数据留痕）——不在本表范围，R1/R2 显式跳过。
+ *
+ * 判据 = 消费者在对话流消息通道之外：这些 entry 不经 pi custom_message、不进 LLM 上下文、
+ * 不进对话流消息派生（core apply-entry 对 type='custom' 显式 no-op），`resolveNoticeDisplay`
+ * 结构性看不到它们；身份契约归各自协议（如 pending:register/unregister 的 SSOT 在
+ * extension-protocol 的 pending-entries.ts）或纯本地日志。R1 的「appendEntry 首位字面量
+ * 必须登记」只约束对话流通道的 custom entry；此处逐条登记既有值，避免补采双引号形态时
+ * 把非通道 entry 误红（新增同类请附带同样的判据说明，不要静默追加）。
+ */
+const NON_CHAT_STREAM_ENTRY_TYPES = new Set([
+  'goal:log', // goal 扩展调试日志（level/component/message 形，无读侧）
+  'workflow:log', // subagent-workflow 调试日志（同形，无读侧）
+  'unified-hooks:tool-error', // 工具报错审计留痕（无代码消费方，人工检视）
+  'rename-session', // 重命名 LLM 调用的用量记账（读侧 = runtime usage-stats，非对话流）
+  'pending:unregister', // 后台任务注销协议帧（SSOT = extension-protocol pending-entries.ts）
+  'taiji:current-system-prompt', // system prompt 现取全文（读侧 = trace 检视 DATA 行）
+])
 
 function listSourceFiles(root) {
   // resolve 而非 join：调用方可传绝对路径（单测在临时目录里铺最小仓库），相对路径按仓库根解析
@@ -115,62 +152,163 @@ function keyOf(item) {
 }
 
 /**
+ * 逐字符数一行的括号净增量，跳过字符串体（' " `）与注释（// 行注释、跨行块注释）。
+ *
+ * 为什么不能裸数：字符串里的括号（`'a (b'`、注释里的 `// 见 foo(x)`）会把深度算歪——
+ * 提前归零截断语句（漏判 deliverAs/display）或永不归零吃到 24 行封顶（把下一条语句的
+ * 字段算进本条）。块注释跨行状态由调用方在行间接力。
+ */
+function countBrackets(line, inBlockComment) {
+  let delta = 0
+  let opened = false
+  let quote = null
+  let inBlock = inBlockComment
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (inBlock) {
+      if (ch === '*' && line[i + 1] === '/') {
+        inBlock = false
+        i += 1
+      }
+      continue
+    }
+    if (quote !== null) {
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '/' && line[i + 1] === '/') break // 行注释：本行余下不计括号
+    if (ch === '/' && line[i + 1] === '*') {
+      inBlock = true
+      i += 1
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+      continue
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      delta += 1
+      opened = true
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      delta -= 1
+    }
+  }
+  return { delta, opened, inBlockComment: inBlock }
+}
+
+/**
  * 从起点行往下切出「这一条语句」的文本：按括号配对直到深度归零。
  *
  * 为什么不用固定 24 行窗口：多行代码里相邻两条 sendMessage 只隔一两行，固定窗口会把
  * 下一条语句的 deliverAs/display 算进本条（单测实测误报：user 行被下一条 agent 行的
- * `deliverAs:'nextTurn'` 判红）。括号配对是语句边界的事实来源。
+ * `deliverAs:'nextTurn'` 判红）。括号配对是语句边界的事实来源（字符串/注释内的括号不计数，
+ * 见 countBrackets）。起点行的开括号在之前行时（属性首行形态），首个净负行即语句结尾。
+ *
+ * 返回 truncated = 触到 SITE_WINDOW 封顶或文件尾仍未闭合：此时切片可能截断，R2 判定基于
+ * 不完整语句，调用方须 warn 提示人工复核（宁可漏判提示，不静默）。
  */
 function sliceStatement(lines, startIndex) {
   let depth = 0
   let started = false
+  let inBlockComment = false
+  let closed = false
   const out = []
   for (let i = startIndex; i < lines.length && i < startIndex + SITE_WINDOW; i += 1) {
     const line = lines[i]
     out.push(line)
-    for (const ch of line) {
-      if (ch === '(' || ch === '[' || ch === '{') {
-        depth += 1
-        started = true
-      } else if (ch === ')' || ch === ']' || ch === '}') {
-        depth -= 1
-      }
+    const counted = countBrackets(line, inBlockComment)
+    inBlockComment = counted.inBlockComment
+    depth += counted.delta
+    if (counted.opened) started = true
+    // 正常闭合（depth 归零）；起点前已开括号的形态（属性首行）遇净负即语句结尾
+    if ((started && depth <= 0) || depth < 0) {
+      closed = true
+      break
     }
-    if (started && depth <= 0) break
-    // 单行形态（无括号，如 appendEntry 对象字面量已闭合）也到此为止
   }
-  return out.join('\n')
+  return { text: out.join('\n'), truncated: !closed }
 }
 
-/** 收集文件内所有 customType 字面量（带行号与语句切片）。 */
+/** 同文件 `const X = 'value'` 映射（模板求值与常量定位用；只认整行字符串字面量，拼接/别名不猜）。 */
+function collectStringConstants(lines) {
+  const consts = new Map()
+  for (const line of lines) {
+    const m = line.match(/(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+?)?=\s*['"]([^'"]+)['"]\s*(?:as\s+const\s*)?[;,]?\s*$/)
+    if (m) consts.set(m[1], m[2])
+  }
+  return consts
+}
+
+/**
+ * 模板字符串静态求值：`${PREFIX}dispatched` 形态（同文件字符串常量 + 字面量拼接，一次求值）。
+ * 全部 hole 能在同文件 const 表里取值才返回拼接结果；任一不可求值 → undefined（通道身份
+ * 不可静态判定，调用方报违规而不是猜一个值）。
+ */
+function evaluateTemplate(templateBody, consts) {
+  let value = ''
+  let cursor = 0
+  for (const m of templateBody.matchAll(/\$\{([A-Za-z_$][\w$]*)\}/g)) {
+    const resolved = consts.get(m[1])
+    if (resolved === undefined) return undefined
+    value += templateBody.slice(cursor, m.index) + resolved
+    cursor = m.index + m[0].length
+  }
+  return value + templateBody.slice(cursor)
+}
+
+/**
+ * 收集文件内所有 customType 写点（字面量 / 可求值模板 / 常量三种形态，带行号与语句切片）。
+ *
+ * 形态分工：字面量与可求值模板进 R1（未登记即红）+ R2；常量形态值不可逐字判定 → R1 不拦，
+ * 但带上同文件可求值的结果（constantValue）供 R2 定位登记项。
+ */
 function collectLiteralSites(text) {
   const lines = text.split('\n')
+  const consts = collectStringConstants(lines)
   const sites = []
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
-    // `customType: 'x'` / `customType:"x"` / `appendEntry('x', ...)`
+    // `customType: 'x'` / `customType:"x"` / `appendEntry('x', ...)` / `appendEntry("x", ...)`
     // 注释行（// 或 /* 段内的 *）里的 customType 只是文字描述，不是通道声明 → 跳过
     const trimmed = line.trimStart()
     if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue
     const literal =
       line.match(/customType:\s*'([^']+)'/) ||
       line.match(/customType:\s*"([^"]+)"/) ||
-      line.match(/appendEntry\(\s*'([^']+)'/)
-    // 常量形态（customType: SOME_CONSTANT）也收——R1 无法逐字判定值，但 R2 可以靠同
-    // 语句里的 source 字面量定位登记项（source 在表内唯一）。这样用常量写的写点同样受
+      line.match(/appendEntry\(\s*'([^']+)'/) ||
+      line.match(/appendEntry\(\s*"([^"]+)"/)
+    const tpl = !literal && line.match(/customType:\s*`([^`]*)`/)
+    // 常量形态（customType: SOME_CONST）也收——R1 无法逐字判定值，但同文件可求值的常量
+    // 能定位登记项走 R2（求值不到才退回同语句 source 字面量）。这样用常量写的写点同样受
     // 「user 行不得 nextTurn / agent 行不得可见」约束，不会因为写法更规范反而躲过检查。
-    const constant = !literal && line.match(/customType:\s*[A-Za-z_$][A-Za-z0-9_$.:]*/)
-    if (!literal && !constant) continue
-    const m = literal
+    const constant = !literal && !tpl && line.match(/customType:\s*([A-Za-z_$][A-Za-z0-9_$.:]*)/)
+    if (!literal && !tpl && !constant) continue
+    const { text: body, truncated } = sliceStatement(lines, i)
     const site = {
-      customType: m ? m[1] : null,
-      constantName: m ? null : constant[0].split(':')[1].trim(),
+      customType: literal ? literal[1] : null,
+      constantName: literal || tpl ? null : constant[1],
+      constantValue: undefined,
+      templateText: tpl ? tpl[1] : null,
+      templateUnresolvable: false,
+      // appendEntry 首位字面量 = custom entry（纯数据留痕），非对话流通道的范围按它判
+      isEntry: literal ? literal[0].startsWith('appendEntry(') : Boolean(tpl && /appendEntry\(\s*`/.test(line)),
       line: i + 1,
-      body: sliceStatement(lines, i),
+      body,
+      truncated,
+      // source：同一邻域（写点与 details 常在同一个对象字面量里）
+      source: (body.match(/source:\s*'([^']+)'/) || body.match(/source:\s*"([^"]+)"/))?.[1],
     }
-    // source：同一邻域（写点与 details 常在同一个对象字面量里）
-    const src = site.body.match(/source:\s*'([^']+)'/) || site.body.match(/source:\s*"([^"]+)"/)
-    site.source = src?.[1]
+    if (tpl) {
+      const value = evaluateTemplate(tpl[1], consts)
+      if (value === undefined) site.templateUnresolvable = true
+      else site.customType = value // 求值结果即字面量：R1 + R2 全流程
+    } else if (constant) {
+      site.constantValue = consts.get(constant[1])
+    }
     sites.push(site)
   }
   return sites
@@ -189,51 +327,81 @@ function declaredDisplay(body) {
 
 /** 登记表缺失/损坏时的空结果（stats 全零，violations 只带一条原因）。 */
 function registryFailure(message) {
-  return { violations: [message], stats: { files: 0, entries: 0, sites: 0, exemptFiles: [] } }
+  return { violations: [message], stats: { files: 0, entries: 0, sites: 0, exemptFiles: [], warnings: [] } }
 }
 
 /**
- * R2 常量形态：customType 写成常量（值不可逐字判定，R1 跳过），靠同语句的 source
- * 字面量定位登记项后仍受可见性约束。source 必须是字面量才能定位登记项；缺失时不能拿
- * 「表里无 source 的项」当命中（否则任意常量写点都会被动匹配到第一条类项，产生假违规）。
+ * R2 三项通道/可见性规则（字面量与可求值常量两条路径共用）。
+ *
+ * result 不在此列（MF-5 删分支的理由）：写侧 display:true 即权威 = 折叠聚合行收录判据
+ * （COMPLETE_NOTIFY_CUSTOM_TYPES 按 result + display 派生），原始行的隐藏由读侧 shared/
+ * message.ts 单点承担（resolveNoticeDisplay 对 result 恒返回 false）。写侧再判一次
+ * display 就是同一事实两个判据源，故此处不判；表内 result⇒display:true 的不变量归 R3。
  */
-function checkConstantSite(rel, site, entries, violations) {
-  const entry = typeof site.source === 'string' ? entries.find((e) => e.source === site.source) : undefined
-  if (!entry) return
-  if (entry.audience === 'user' && declaresNextTurn(site.body)) {
-    violations.push(
-      `${rel}:${site.line} 用户可见行（source='${site.source}'）声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
-        `判断与数字届时过期）——改即时形态`,
-    )
-  }
-  if (entry.audience === 'agent' && declaredDisplay(site.body) === true) {
-    violations.push(`${rel}:${site.line} agent 通道（source='${site.source}'）声明 display:true（会漏进用户视野）`)
-  }
-}
-
-/** R2 字面量形态的通道/可见性判定（写点就近可见的声明 vs 登记 audience）。 */
-function checkSiteVisibility(rel, site, reg, violations) {
+function checkChannelRules(rel, site, reg, violations) {
+  const label = site.customType ?? `${site.constantName}(常量)`
   const display = declaredDisplay(site.body)
   if (reg.audience === 'user' && declaresNextTurn(site.body)) {
     violations.push(
-      `${rel}:${site.line} 用户可见行 '${site.customType}' 声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
+      `${rel}:${site.line} 用户可见行 '${label}' 声明 deliverAs:'nextTurn'（挂到下一条用户消息才送达，` +
         `判断与数字届时过期）——改即时形态（{triggerTurn:false} 无 deliverAs，见 registry 文件头 user 通道段）`,
     )
   }
   if (reg.audience === 'agent' && display === true) {
     violations.push(
-      `${rel}:${site.line} agent 通道 '${site.customType}' 声明 display:true（内部上下文注入会漏进用户视野；登记表要求 false）`,
+      `${rel}:${site.line} agent 通道 '${label}' 声明 display:true（内部上下文注入会漏进用户视野；` +
+        `登记表要求 false，双读者例外须在表内登记 dualReader）`,
     )
   }
   if (reg.audience === 'user' && display === false) {
-    violations.push(`${rel}:${site.line} 用户可见行 '${site.customType}' 声明 display:false（用户看不到 = 通道空转）`)
+    violations.push(`${rel}:${site.line} 用户可见行 '${label}' 声明 display:false（用户看不到 = 通道空转）`)
   }
-  if (reg.audience === 'result' && display === true) {
-    violations.push(
-      `${rel}:${site.line} 结果语义 '${site.customType}' 声明 display:true（用户侧可见形态由折叠聚合行/分界行承担，` +
-        `原始行必须隐藏，否则同一事实两行可见）`,
-    )
+}
+
+/**
+ * R2 常量/模板形态：customType 值不可逐字判定（R1 跳过），靠求值结果或同语句 source
+ * 字面量定位登记项后仍受可见性约束。
+ *
+ * 定位优先序（S-7）：① 同文件可求值的常量值 → 先按 customType 过滤表项；唯一命中即用，
+ * 多项命中须切片内 source 字面量按二元组判别（systemNoticeOf 同语义），拿不到 → 跳过并
+ * warn（不猜）。② 求值不到 → 退回 source 定位，且 source 必须在表内唯一（表内 source
+ * 全局唯一是现状不是保证）；缺失/多命中都不能拿「表里无 source 的项」当命中（否则任意
+ * 常量写点都会被动匹配到第一条类项，产生假违规）。
+ */
+function checkConstantSite(rel, site, entries, violations, warnings) {
+  let entry
+  if (typeof site.constantValue === 'string') {
+    const matches = entries.filter((e) => e.customType === site.constantValue)
+    if (matches.length === 0) return // 常量值未登记：R1 不拦常量形态（契约推荐写法）
+    if (matches.length === 1) {
+      const only = matches[0]
+      // 切片带 source 字面量时按二元组判：表项声明了 source 而查询值不同 = 查不到（读侧同语义）
+      if (site.source !== undefined && (only.source ?? undefined) !== site.source) return
+      entry = only
+    } else {
+      entry = site.source
+        ? entries.find((e) => e.customType === site.constantValue && (e.source ?? undefined) === site.source)
+        : undefined
+      if (!entry) {
+        warnings.push(
+          `${rel}:${site.line} 常量 customType '${site.constantValue}' 在登记表有 ${matches.length} 项（按 source 判别）` +
+            `且切片无 source 字面量——无法定位登记项，R2 跳过（请人工复核该写点可见性）`,
+        )
+        return
+      }
+    }
+  } else {
+    if (typeof site.source !== 'string') return
+    const bySource = entries.filter((e) => e.source === site.source)
+    if (bySource.length !== 1) {
+      if (bySource.length > 1) {
+        warnings.push(`${rel}:${site.line} source='${site.source}' 在登记表命中 ${bySource.length} 项——无法定位登记项，R2 跳过`)
+      }
+      return
+    }
+    entry = bySource[0]
   }
+  checkChannelRules(rel, site, entry, violations)
 }
 
 /**
@@ -263,13 +431,13 @@ function checkLiteralSite(rel, site, index, violations) {
     }
   }
   const reg = entry ?? { customType: site.customType, audience: 'agent', display: false }
-  checkSiteVisibility(rel, site, reg, violations)
+  checkChannelRules(rel, site, reg, violations)
 }
 
 /** R3 七项必填字段（与 registry.ts 字段注释同源）。 */
 const REQUIRED_REGISTRY_FIELDS = ['audience', 'channel', 'display', 'body', 'dedupe', 'owner', 'trigger']
 
-/** R3：登记表自身完整性（表腐化的两类可判定形态：键唯一 + 字段齐全且自洽）。 */
+/** R3：登记表自身完整性（表腐化的可判定形态：键唯一 + 字段齐全且自洽）。 */
 function checkRegistryIntegrity(entries, registryPath, violations) {
   const keys = new Set()
   for (const entry of entries) {
@@ -299,6 +467,15 @@ function checkRegistryIntegrity(entries, registryPath, violations) {
     if (entry.dualReader && (entry.audience !== 'agent' || !entry.display)) {
       violations.push(`登记项 '${key}' 声明 dualReader 但 audience/display 不是 agent+true（字段自相矛盾）`)
     }
+    // result⇒display:true（S-25）：display:true 是折叠聚合行收录判据（COMPLETE_NOTIFY_
+    // CUSTOM_TYPES 按 result + display 派生），而读侧 resolveNoticeDisplay 对 result 恒返回
+    // false（隐藏判据）——表内落 false 时收录与隐藏两个判据同时失效，通知整体消失。
+    if (entry.audience === 'result' && !entry.display) {
+      violations.push(
+        `登记项 '${key}' audience='result' 必须 display:true（折叠聚合行收录判据；落 false 时聚合行不收、` +
+          `读侧又恒隐藏，通知整体消失）`,
+      )
+    }
   }
 }
 
@@ -320,6 +497,7 @@ export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
 
   const files = roots.flatMap(listSourceFiles)
   const violations = []
+  const warnings = []
   const exemptFiles = []
   let sites = 0
 
@@ -332,11 +510,26 @@ export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
     }
     for (const site of collectLiteralSites(text)) {
       sites += 1
-      // 常量形态：值不可逐字判定（R1 跳过），但若同语句带 source 字面量可定位登记项 → 继续
-      // 走 R2 可见性判定；未带 source 无从定位，交由「文件是否引用登记表」的软约束负责
-      //（R1 只拦裸字面量，登记表的类型/常量写法本来就合规）。
+      if (site.truncated) {
+        warnings.push(
+          `${rel}:${site.line} 语句切片达到 ${SITE_WINDOW} 行上限（括号未配对或超长语句）——R2 基于截断切片判定，` +
+            `可能漏判，请人工复核`,
+        )
+      }
+      // 非对话流通道的 custom entry（日志/审计/协议簿记/trace 检视）不在本表范围，见
+      // NON_CHAT_STREAM_ENTRY_TYPES 判据——收集（可见性统计）但不判定。
+      if (site.isEntry && site.customType !== null && NON_CHAT_STREAM_ENTRY_TYPES.has(site.customType)) continue
+      if (site.templateUnresolvable) {
+        violations.push(
+          `${rel}:${site.line} 模板字符串 customType 不可静态判定（\`${site.templateText}\`）——改为常量` +
+            `（import 登记表导出的 customType）或加 ${EXEMPT_MARKER} 豁免标记`,
+        )
+        continue
+      }
+      // 常量/模板未定值形态：值不可逐字判定（R1 跳过），求值结果或同语句 source 可定位登记项
+      // → 继续走 R2 可见性判定；定位不到不猜（warn 或静默跳过，不产生假违规）。
       if (site.customType === null) {
-        checkConstantSite(rel, site, entries, violations)
+        checkConstantSite(rel, site, entries, violations, warnings)
         continue
       }
       checkLiteralSite(rel, site, index, violations)
@@ -345,14 +538,19 @@ export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
 
   checkRegistryIntegrity(entries, registryPath, violations)
 
-  return { violations, stats: { files: files.length, entries: entries.length, sites, exemptFiles } }
+  return { violations, stats: { files: files.length, entries: entries.length, sites, exemptFiles, warnings } }
 }
 
 function main() {
   const { violations, stats } = check()
+  const warnLines =
+    stats.warnings.length > 0
+      ? [`  警告（${stats.warnings.length} 处切片/定位不确定，R2 可能漏判，建议人工复核）：`, ...stats.warnings.map((w) => `    - ${w}`)]
+      : []
   if (violations.length > 0) {
     console.error(`[system-notice-contract] FAIL：${violations.length} 处违规`)
     for (const v of violations) console.error(`  ✗ ${v}`)
+    for (const w of warnLines) console.error(w)
     console.error('')
     console.error(`  权威源：${REGISTRY}（文件头 + 每项字段注释；规则即代码，无平行文档）`)
     console.error('  Recovery：按括号里的动作改；改完重跑 node scripts/check-system-notice-contract.mjs')
@@ -360,9 +558,10 @@ function main() {
     return 1
   }
   console.log(
-    `[system-notice-contract] OK：${stats.files} 个源文件 / ${stats.sites} 处 customType 字面量 / ` +
+    `[system-notice-contract] OK：${stats.files} 个源文件 / ${stats.sites} 处 customType 写点 / ` +
       `${stats.entries} 条登记（R1 未登记 + R2 通道可见性错配 + R3 登记-实现脱节）`,
   )
+  for (const w of warnLines) console.log(w)
   if (stats.exemptFiles.length > 0) console.log(`  豁免文件（${stats.exemptFiles.length}）：${stats.exemptFiles.join(', ')}`)
   return 0
 }

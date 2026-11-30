@@ -104,6 +104,19 @@ pi.sendMessage(msg, { triggerTurn: false })
     expect(violations[0]).toContain('demo-unregistered')
   })
 
+  it('appendEntry 双引号首位字面量同样纳入检查（S-9：补采前 6 处双引号写点全盲）', async () => {
+    const { violations } = await runCheck({ sourceFile: `pi.appendEntry("demo-unregistered", { a: 1 })` })
+    expect(violations).toHaveLength(1)
+    expect(violations[0]).toContain('demo-unregistered')
+  })
+
+  it('非对话流通道的 custom entry（日志/协议簿记/trace 检视）不在本表范围——双引号形态不误红', async () => {
+    // 判据 = 消费者在对话流消息通道之外（apply-entry 对 type='custom' 显式 no-op），
+    // 逐条理由见脚本内 NON_CHAT_STREAM_ENTRY_TYPES；新增同类必须附带同样判据。
+    const { violations } = await runCheck({ sourceFile: `pi.appendEntry("goal:log", { level: "debug" })` })
+    expect(violations).toEqual([])
+  })
+
   it('注释里的 customType 不算通道声明（文档描述不触发）', async () => {
     const { violations } = await runCheck({
       sourceFile: `
@@ -140,12 +153,14 @@ describe('R2 通道与可见性错配', () => {
     expect(violations[0]).toContain('display:true')
   })
 
-  it('result 语义声明 display:true → 红（用户侧形态由折叠行承担，原始行必须隐藏）', async () => {
+  // MF-5：result 的 display 判定已从 R2 删除——写侧 display:true 即权威（折叠聚合行收录判据），
+  // 原始行的隐藏由读侧 shared/message.ts 单点承担（resolveNoticeDisplay 对 result 恒返回 false）。
+  // 写侧再判一次 = 同一事实两个判据源；表内不变量（result⇒display:true）归 R3，见下方 S-25 用例。
+  it('result 语义声明 display:true → 合法（写侧即权威；隐藏由读侧单点承担）', async () => {
     const { violations } = await runCheck({
       sourceFile: `pi.sendMessage({ customType: 'demo-result', content: 'x', display: true }, { triggerTurn: true })`,
     })
-    expect(violations).toHaveLength(1)
-    expect(violations[0]).toContain('结果语义')
+    expect(violations).toEqual([])
   })
 
   it('合规组合（user 即时可见 / agent nextTurn 隐藏）零违规', async () => {
@@ -175,6 +190,96 @@ describe('常量 + source 形态（更规范的写法同样受约束）', () => 
   it('常量 customType 无 source 字面量 → 不产生假违规（值不可判定不猜）', async () => {
     const { violations } = await runCheck({ sourceFile: `pi.sendMessage({ customType: SOME_CONST, display: true }, {})` })
     expect(violations).toEqual([])
+  })
+})
+
+describe('模板字符串 customType 形态（MF-3：补采前首字符反引号全不命中）', () => {
+  it('可静态求值（同文件前缀常量 + 字面量拼接）→ 按求值结果查表，agent 行 display:true 报红', async () => {
+    const { violations } = await runCheck({
+      sourceFile: [
+        "const PREFIX = 'demo-'",
+        'pi.sendMessage({ customType: `${PREFIX}agent`, content: \'x\', display: true }, {})',
+      ].join('\n'),
+    })
+    expect(violations).toHaveLength(1)
+    expect(violations[0]).toContain('demo-agent')
+    expect(violations[0]).toContain('display:true')
+  })
+
+  it('可静态求值且命中登记 → 合规组合零违规（scheduler 的 ${PREFIX}dispatched 即在案）', async () => {
+    const { violations } = await runCheck({
+      sourceFile: [
+        "const PREFIX = 'demo-'",
+        'pi.sendMessage({ customType: `${PREFIX}user`, content: \'\', display: true }, { triggerTurn: false })',
+      ].join('\n'),
+    })
+    expect(violations).toEqual([])
+  })
+
+  it('不可静态求值 → 红（通道身份不可判定，改常量或加豁免，不猜值）', async () => {
+    const { violations } = await runCheck({
+      sourceFile: 'pi.sendMessage({ customType: `${UNKNOWN_PREFIX}agent`, display: false }, {})',
+    })
+    expect(violations).toHaveLength(1)
+    expect(violations[0]).toContain('不可静态判定')
+  })
+})
+
+describe('同文件常量求值定位（MF-3 / S-7：不依赖同行 source 也能定位登记项）', () => {
+  it('常量同文件可求值 → 按求值结果定位登记项，agent 行 display:true 报红', async () => {
+    const { violations } = await runCheck({
+      sourceFile: ["const SOME_CONST = 'demo-agent'", 'pi.sendMessage({ customType: SOME_CONST, display: true }, {})'].join('\n'),
+    })
+    expect(violations).toHaveLength(1)
+    expect(violations[0]).toContain('display:true')
+  })
+
+  it('常量求值结果表内多项且切片无 source → 不猜不红，warn 提示人工复核（S-7）', async () => {
+    const reg = REGISTRY_SOURCE.replace(
+      "    customType: 'demo-agent',",
+      "    customType: 'demo-agent',\n    source: 'first',",
+    ).replace(
+      "    trigger: 'before_agent_start',\n  },",
+      "    trigger: 'before_agent_start',\n  },\n  {\n    customType: 'demo-agent',\n    source: 'second',\n    audience: 'agent',\n    channel: 'nextTurn',\n    display: false,\n    body: 'payload',\n    dedupe: 'none',\n    owner: '@demo/pkg',\n    trigger: 'second use',\n  },",
+    )
+    const { violations, stats } = await runCheck({
+      registry: reg,
+      sourceFile: ["const SOME_CONST = 'demo-agent'", 'pi.sendMessage({ customType: SOME_CONST, display: true }, {})'].join('\n'),
+    })
+    expect(violations).toEqual([])
+    expect(stats.warnings.some((w) => w.includes('无法定位登记项'))).toBe(true)
+  })
+})
+
+describe('语句切片健壮性（S-8：字符串/注释内的括号不参与计数）', () => {
+  it('字符串内的闭括号不会让切片越界吃到下一条语句（不产生假红）', async () => {
+    // 旧实现裸数字括号：属性首行形态（开括号在 customType 行之前）下，`'a )b'` 的 `)`
+    // 把深度算成负却因 started=false 不收敛，切片一路吞掉下一条 agent 行的
+    // `deliverAs:'nextTurn'` → user 行被误判延迟播报。字符串体跳过 + 净负即语句结尾后收敛。
+    const { violations } = await runCheck({
+      sourceFile: [
+        'pi.sendMessage({',
+        "  customType: 'demo-user',",
+        "  content: 'a )b',",
+        '  display: true,',
+        '})',
+        "pi.sendMessage({ customType: 'demo-agent', content: 'x', display: false }, { deliverAs: 'nextTurn' })",
+      ].join('\n'),
+    })
+    expect(violations).toEqual([])
+  })
+
+  it('语句切片触到 SITE_WINDOW 封顶 → warn 提示人工复核（不静默漏判）', async () => {
+    const long = [
+      'pi.sendMessage({',
+      "  customType: 'demo-user',",
+      ...Array.from({ length: 30 }, (_, i) => `  f${i}: ${i},`),
+      '  display: true,',
+      '}, { triggerTurn: false })',
+    ].join('\n')
+    const { violations, stats } = await runCheck({ sourceFile: long })
+    expect(violations).toEqual([])
+    expect(stats.warnings.some((w) => w.includes('行上限'))).toBe(true)
   })
 })
 
@@ -224,6 +329,15 @@ describe('R3 登记表自身完整性', () => {
     const bad = REGISTRY_SOURCE.replace("    display: false,\n    body: 'payload',", "    display: true,\n    body: 'payload',")
     const { violations } = await runCheck({ registry: bad, sourceFile: `const x = { customType: 'demo-agent' }` })
     expect(violations.some((v) => v.includes("audience='agent'"))).toBe(true)
+  })
+
+  it('S-25：result 项声明 display:false → 红（折叠聚合行收录判据失效，通知整体消失）', async () => {
+    const bad = REGISTRY_SOURCE.replace(
+      "    customType: 'demo-result',\n    audience: 'result',\n    channel: 'immediate',\n    display: true,",
+      "    customType: 'demo-result',\n    audience: 'result',\n    channel: 'immediate',\n    display: false,",
+    )
+    const { violations } = await runCheck({ registry: bad, sourceFile: `const x = { customType: 'demo-result' }` })
+    expect(violations.some((v) => v.includes("audience='result'"))).toBe(true)
   })
 })
 
