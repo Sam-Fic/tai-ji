@@ -12,7 +12,7 @@
  * stores 与 lib/ipc 全 mock（registry 范式：boot 模块只测自身接线与组装，不拖真实
  * store 链）。运行：cd packages/renderer && npx vitest run src/__tests__/boot/heap-observer.test.ts
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { ref, nextTick } from 'vue'
 import type { RendererHeapSample } from '@taiji/shared'
 
@@ -67,6 +67,14 @@ vi.mock('@/stores/panel', () => ({
 async function loadObserver() {
   return await import('@/boot/heap-observer')
 }
+
+// 冷启动预热（慢用例门禁）：首用例内动态 import 承担被测模块链的首次 transform 会把
+// 秒级编译记进用例计时（实测 2.4s）。beforeAll 耗时不计入用例 duration，先加载一遍，
+// 用例内 resetModules 后重 import 命中热的 transform 缓存；执行缓存仍随 resetModules
+// 清空，installed 标志的单例隔离语义不变。
+beforeAll(async () => {
+  await loadObserver()
+})
 
 /** 注 performance.memory（happy-dom 无此 API；每次用例自管，afterEach 清）。 */
 function stubMemory(mem: unknown): void {

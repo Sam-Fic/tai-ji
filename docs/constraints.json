@@ -2261,7 +2261,18 @@
         "apps/electron/main/logs/main-logger.ts",
         "apps/electron/main/logs/crash-journal.ts",
         "apps/electron/main/logs/renderer-log-handler.ts",
-        "packages/renderer/src/boot/error-reporter.ts"
+        "packages/renderer/src/boot/error-reporter.ts",
+        "apps/electron/main/diagnostics/renderer-forensics-registry.ts",
+        "apps/electron/main/diagnostics/crash-forensics-annotations.ts",
+        "apps/electron/main/diagnostics/heap-sample-ipc.ts",
+        "apps/electron/main/browser/browser-view-manager.ts",
+        "apps/electron/main/main.ts",
+        "apps/electron/preload/preload.ts",
+        "packages/renderer/src/boot/heap-observer.ts",
+        "packages/renderer/public/crash.html",
+        "packages/shared/src/crash-journal-schema.ts",
+        "packages/shared/src/ipc-channels.ts",
+        "packages/shared/src/ipc-payloads.ts"
       ],
       "authority": [
         "architecture/crash-forensics-and-watchdog.md"

@@ -15,7 +15,17 @@
  * 文件系统）。纯逻辑零 fs 写。
  * 运行：cd apps/electron/main && npx vitest run test/window-factory-crash-recovery.test.ts
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+
+// 冷启动预热（慢用例门禁）：首用例内动态 import 承担 window-factory 全依赖链的首次
+// transform 会把秒级编译记进用例计时（实测 2.8-2.9s）。beforeAll（suite 级 hook，耗时
+// 不计入用例 duration）先完整 import 一遍，用例内 vi.resetModules() 后的重 import 命中
+// 已热的 transform 缓存回到毫秒级；模块执行缓存仍随 resetModules 清空，单例隔离语义
+// 不变。放 beforeAll 而非文件顶层：vi.mock 工厂 hoisted 但其引用的 Fake* 类此时未求值，
+// 顶层 import 会 TDZ 崩（实测 Cannot access 'FakeBrowserWindow' before initialization）。
+beforeAll(async () => {
+  await import("../window/window-factory.js")
+})
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'

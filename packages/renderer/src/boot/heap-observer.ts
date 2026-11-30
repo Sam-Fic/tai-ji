@@ -56,7 +56,11 @@ export function installHeapObserver(): () => void {
         },
       ),
     )
-    // session.history 加载完成：hydrated 集合整体替换（hydrate / 驱逐）即边沿
+    // session.history 加载完成：hydrated 集合整体替换即边沿——含两个方向：hydrate 加载
+    // 完成（内存应上升）与 LRU 驱逐（分区被摘除、内存应下降）。两方向共用 trigger 值
+    // 'history-loaded'（共型语义：分区集变更边界）；取证读侧归因时按 hydratedCount 与
+    // partitionCount 的变化方向判断，不在标签层区分（枚举双倍只为归因提示方向，
+    // 不值得 shared 枚举扩展面）
     unwatchers.push(
       watch(
         () => useChatStore().hydrated,

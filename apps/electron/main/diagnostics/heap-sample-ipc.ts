@@ -80,25 +80,44 @@ export function handleHeapSampleReport(event: { sender?: { id?: unknown } } | un
 }
 
 // ── payload 运行时校验（不可信输入，对齐 renderer-log-handler 同款形态）────────
+//
+// 无限流是有意取舍（C-proc-21 静默裁决登记）：堆采样只在事件边界上报（focus / store
+// 边沿，零定时器——ADR-0190），触发频率由 renderer 侧物理上界封顶，无需时间窗口限流；
+// 字段级校验 + 长度帽已拦畸形 payload 的日志膨胀面。
 
 const VALID_TRIGGERS: ReadonlySet<string> = new Set(['session-switch', 'history-loaded', 'window-focus'])
+
+/** 字符串字段长度帽（对齐 renderer-log-handler 的 MAX_URL_LENGTH 量级；超帽拒收不截断——校验语义拒收，不静默改写）。 */
+const MAX_STRING_FIELD_LENGTH = 512
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v)
+}
+
+function isNonEmptyStringWithin(v: unknown, max: number): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= max
+}
+
+/** 字段若在场必须是有限数值（undefined = 合法缺席，「不知道 ≠ 没打点」）。 */
+function allFiniteNumbersWhenPresent(v: Record<string, unknown>, keys: readonly string[]): boolean {
+  return keys.every((k) => v[k] === undefined || isFiniteNumber(v[k]))
+}
+
+function isValidCountEntries(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false
+  const counts = Object.entries(v as Record<string, unknown>)
+  if (counts.length > MAX_SESSION_COUNT_ENTRIES) return false
+  return counts.every(([sid, count]) => isNonEmptyStringWithin(sid, MAX_STRING_FIELD_LENGTH) && isFiniteNumber(count))
+}
 
 function isHeapSamplePayload(v: unknown): v is RendererHeapSample {
   if (typeof v !== 'object' || v === null) return false
   const p = v as Record<string, unknown>
   if (!VALID_TRIGGERS.has(p.trigger as string)) return false
-  if (typeof p.at !== 'string' || p.at.length === 0) return false
-  for (const key of ['usedJSHeapSize', 'totalJSHeapSize', 'jsHeapSizeLimit'] as const) {
-    if (p[key] !== undefined && typeof p[key] !== 'number') return false
-  }
-  if (p.activeSessionId !== undefined && typeof p.activeSessionId !== 'string') return false
-  if (p.messageEntryCounts !== undefined) {
-    if (typeof p.messageEntryCounts !== 'object' || p.messageEntryCounts === null) return false
-    const counts = Object.entries(p.messageEntryCounts as Record<string, unknown>)
-    if (counts.length > MAX_SESSION_COUNT_ENTRIES) return false
-    for (const [sid, count] of counts) {
-      if (typeof sid !== 'string' || typeof count !== 'number') return false
-    }
-  }
+  if (!isNonEmptyStringWithin(p.at, MAX_STRING_FIELD_LENGTH)) return false
+  if (!allFiniteNumbersWhenPresent(p, ['usedJSHeapSize', 'totalJSHeapSize', 'jsHeapSizeLimit'])) return false
+  if (p.activeSessionId !== undefined && !isNonEmptyStringWithin(p.activeSessionId, MAX_STRING_FIELD_LENGTH)) return false
+  if (!allFiniteNumbersWhenPresent(p, ['sessionCount', 'partitionCount', 'hydratedCount', 'lruMaxSessions'])) return false
+  if (p.messageEntryCounts !== undefined && !isValidCountEntries(p.messageEntryCounts)) return false
   return true
 }

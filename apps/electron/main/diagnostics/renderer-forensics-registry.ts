@@ -15,6 +15,8 @@
  * 表规模有界：webContents id ≤ 窗口数 + browser drawer 视图数；processId ≤ renderer
  * 进程重建次数；堆采样每 webContents 只留一拍（last-writer-wins，无历史累积）。
  * 条目清理挂 webContents 'closed'（window-factory forget 调用），防多窗口反复开关泄漏。
+ * firstSeenAtByProcessId **不在清理范围**（有意取舍）：首现条目存续到进程结束，量级 =
+ * 渲染进程重建次数（每次崩溃 +1 条 number→number），无界增长不成立，不建反向索引回收。
  */
 import type { RendererHeapSample } from '@taiji/shared'
 

@@ -14,7 +14,17 @@
  * 覆盖）。纯逻辑零 fs 写。
  * 运行：cd apps/electron/main && npx vitest run test/window-factory-crash-journal.test.ts
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+
+// 冷启动预热（慢用例门禁）：首用例内动态 import 承担 window-factory 全依赖链的首次
+// transform 会把秒级编译记进用例计时（实测 2.8-2.9s）。beforeAll（suite 级 hook，耗时
+// 不计入用例 duration）先完整 import 一遍，用例内 vi.resetModules() 后的重 import 命中
+// 已热的 transform 缓存回到毫秒级；模块执行缓存仍随 resetModules 清空，单例隔离语义
+// 不变。放 beforeAll 而非文件顶层：vi.mock 工厂 hoisted 但其引用的 Fake* 类此时未求值，
+// 顶层 import 会 TDZ 崩（实测 Cannot access 'FakeBrowserWindow' before initialization）。
+beforeAll(async () => {
+  await import("../window/window-factory.js")
+})
 
 // ── electron mock（形态复刻 window-factory-crash-recovery.test.ts）────────────
 
@@ -24,6 +34,8 @@ interface FakeListener {
 }
 
 class FakeWebContents {
+  /** window-factory 创建作用域捕获 webContents.id（closed 后不可回访），fake 对齐真实形态 */
+  readonly id = 7
   listeners = new Map<string, FakeListener[]>()
   openDevTools = vi.fn()
   send = vi.fn()
@@ -210,6 +222,17 @@ describe('render-process-gone 登记清单接线（crash-forensics D1 renderer �
     crash(win, 'oom')
     const events = journalEvents()
     expect(events).toEqual([crashRow('oom'), errorPageRow, crashRow('oom'), errorPageRow])
+  })
+
+  it('sessionId 三行同源：registry 命中的活跃 session 贯穿 crash + error-page-entered 行（非窗口初始 session 缺省）', async () => {
+    const factory = await loadFactory()
+    const { noteRendererSessionId } = await import('../diagnostics/renderer-forensics-registry.js')
+    const win = await createProdWindow(factory, 'win-sid')
+    noteRendererSessionId(win.webContents.id, 'sid-active')
+    crash(win, 'oom')
+    const events = journalEvents()
+    expect(events[0]).toEqual({ ...crashRow('oom'), sessionId: 'sid-active' })
+    expect(events[1]).toEqual({ ...errorPageRow, sessionId: 'sid-active' })
   })
 
   it('destroyed 窗口 → 无登记清单行（恢复链与登记清单同在 isDestroyed 检查之后）', async () => {
