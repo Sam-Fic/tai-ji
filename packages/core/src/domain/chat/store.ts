@@ -8,6 +8,7 @@ import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
 import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
+import { applyThinkingBodySnapshot } from './effects/delta-batch'
 import { clearBindRecordState } from './effects/bind-record'
 import {
   applyEntry,
@@ -616,6 +617,28 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /** applySnapshot 公共入口（重同步快照直送；窗口状态随响应编排时经 reconcileHistory / hydrate）。 */
   function applySnapshot(sessionId: string, snapshot: HistorySnapshot): void {
     applySnapshotTo(sessionId, snapshot)
+  }
+
+  /**
+   * [chat-log perf-batch P4] 应用 `body.subscribe` 的 reply（按需拉取的块正文，from:0 全量体）。
+   *
+   * 落点与 delta_batch 的 thinking 推入同一套簿记（分块链表 + 单点 join），使随后到达的
+   * 增量能按 `from` 偏移无缝续写。定位：key（live key）锚定优先，缺省回退末位 assistant
+   * （与 block-close 的永久防御同口径）。
+   *
+   * 为什么不经 effects 注册表：本帧是 RPC **reply**（按 msg.id 路由），不是 push 帧——没有
+   * seq、不经 route-inbound。store 方法是它在投影侧的唯一入口。
+   */
+  function applyBodySnapshot(sessionId: string, key: string, contentIndex: number, text: string): void {
+    const prev = messages.value.get(sessionId)?.value ?? []
+    const idx = key === '' ? -1 : prev.findIndex((m) => m.id === key && m.role === 'assistant')
+    const at = idx >= 0 ? idx : findLastAssistantIndex(prev)
+    if (at < 0) return
+    const updated = applyThinkingBodySnapshot(prev[at]!, contentIndex, text)
+    if (updated === prev[at]) return
+    const next = [...prev]
+    next[at] = updated
+    commitMessages(messages, sessionId, next)
   }
 
   /**
@@ -1406,6 +1429,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [chat-log T-a1] 会话日志折叠入口（快照五规则 + 记录顺序门控；applyMessageEvent 已内部
     // 委托 applyRecord，两入口并存供调用方按语义显式选择）
     applySnapshot, applyRecord,
+    // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
+    applyBodySnapshot,
     // [u4d] 历史预算截断窗口状态（ref + 读/写/清，SSOT 见 truncated-window.ts）
     historyWindows, getHistoryWindow, setHistoryWindow, clearHistoryWindow,
     prependHistory,
@@ -1534,6 +1559,8 @@ export type ChatStoreOps = Pick<
   | 'setChangeSetStatus' | 'markChangeSetsSuperseded' | 'markHistoryFailed'
   | 'clearHistoryError' | 'hydrate' | 'setMessages' | 'reconcileHistory'
   | 'applySnapshot' | 'applyRecord'
+  // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
+  | 'applyBodySnapshot'
   | 'prependHistory' | 'applySubagentStreamDelta' | 'finalizeSubagentStream'
   | 'applySubagentStreamChunk' | 'applySubagentStreamState' | 'requestSubagentStreamState'
   | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'

@@ -43,7 +43,10 @@ export type { IMessageBus } from './message-bus-interface.js'
 import type { IMessageBus } from './message-bus-interface.js'
 // chat-log 帧分类与记录构造（T-b1 抽取：总线本体只留 publish 同步段接线）
 // chat-log 记录追加 / 公告广播落点（T-b2 抽取：总线本体只留薄委托）
-import { ChatLogRecordSink } from './chat-log-record-sink.js'
+import { ChatLogBusSink } from './chat-log-record-sink.js'
+import type { ChatLogRecordSink } from './chat-log-record-sink.js'
+// [chat-log perf-batch] delta 同拍合并器的 bus 侧装配（合并器 + 出站分化 + 订阅簿记）
+import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
 import {
   type OutboundFrameGuardOptions,
@@ -401,6 +404,8 @@ export class MessageBus implements IMessageBus {
   private readonly sessions = new Map<string, SessionBusState>()
   /** chat-log 记录追加 / 公告广播落点（T-b2；registry 未注入 = undefined，两原语 no-op）。 */
   private readonly chatLogSink?: ChatLogRecordSink
+  /** [chat-log] 记录追加 / 公告广播 + 已入账记录帧广播段的 bus 侧装配（恒建）。 */
+  private readonly chatLog: ChatLogBusSink
   /**
    * 已清除 entry 的 seq 高水位（sessionId → 该 session 历史最高 seqCounter）。
    *
@@ -425,6 +430,8 @@ export class MessageBus implements IMessageBus {
   private readonly ringCapacity: number
   /** ring 字节预算（B7，构造时固定；超预算从最旧加速淘汰）。 */
   private readonly ringBudgetBytes: number
+  /** [chat-log perf-batch] delta 同拍合并器的 bus 侧装配（模式 / 合并 / 出站分化 / 订阅簿记）。 */
+  private readonly deltaBatch: DeltaBatchBusAdapter
 
   /**
    * @param ringCapacity streamRing 容量上限，默认 1000。满时 publish 覆盖写最旧槽位（O(1)）。
@@ -444,31 +451,41 @@ export class MessageBus implements IMessageBus {
   ) {
     this.ringCapacity = ringCapacity
     this.ringBudgetBytes = ringBudgetBytes
-    // chat-log 记录追加 / 公告广播落点（T-b2 抽取：总线本体只留薄委托）
-    if (sessionLogRegistry !== undefined) {
-      this.chatLogSink = new ChatLogRecordSink(
-        {
-          sessionStateOf: (sid) => this.sessions.get(sid),
-          ensureSessionState: (sid) => this.getOrCreateSession(sid),
-          broadcast: (sid, frame) => this.broadcastLoggedRecord(sid, frame),
-        },
-        (sid) => sessionLogRegistry.get(sid),
-      )
-    }
+    // chat-log 一族（sink 构造 + 记录追加 / 公告广播 + 已入账记录帧的广播段）实体在
+    // chat-log-record-sink.ts。本类恒建（它的广播段是 delta_batch 的出站通道，与有没有日志
+    // 正交）；`chatLogSink` 仍只在 registry 注入时置位——「无日志 = 不记录化」的语义不变。
+    this.chatLog = new ChatLogBusSink(
+      {
+        sessionStateOf: (sid) => this.sessions.get(sid),
+        ensureSessionState: (sid) => this.getOrCreateSession(sid),
+        broadcastLoggedRecord: (sid, frame) => this.chatLog!.broadcastLoggedRecord(sid, frame),
+        broadcastText: (sid, type, topic, at, subs, payload) =>
+          this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
+      },
+      sessionLogRegistry,
+    )
+    if (sessionLogRegistry !== undefined) this.chatLogSink = this.chatLog.sink
+    this.deltaBatch = new DeltaBatchBusAdapter(
+      {
+        sessions: this.sessions,
+        broadcastLoggedRecord: (sid, frame) => this.chatLog?.broadcastLoggedRecord(sid, frame),
+        broadcastText: (sid, type, topic, at, subs, payload) =>
+          this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
+        recordize: (sid, frame) => this.chatLogSink?.recordize(sid, frame),
+        epochOf: (sid) => sessionLogRegistry?.get(sid)?.epoch ?? 0,
+      },
+      sessionLogRegistry,
+    )
   }
 
-  /** 已入账记录帧的广播段（序列化 + 逐订阅者 send；不分配 seq、不入 ring）。 */
-  private broadcastLoggedRecord(sessionId: string, frame: ServerMessage): void {
-    const state = this.sessions.get(sessionId)
-    if (state === undefined) return
-    let payload: string
-    try {
-      payload = JSON.stringify(frame)
-    } catch (e) {
-      console.error('[message-bus] chat-log record broadcast serialization failed — frame dropped:', e)
-      return
-    }
-    this.broadcastText(sessionId, frame.type, 'stream', Date.now(), state.subscribers, payload)
+  /** [chat-log perf-batch] body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
+  subscribeBody(sessionId: string, ws: BusClient, contentIndex: number): void {
+    this.deltaBatch.subscribeBody(sessionId, ws, contentIndex)
+  }
+
+  /** [chat-log perf-batch] body.unsubscribe：注销思考正文订阅（思考卡收起）。幂等。 */
+  unsubscribeBody(sessionId: string, ws: BusClient, contentIndex: number): void {
+    this.deltaBatch.unsubscribeBody(sessionId, ws, contentIndex)
   }
 
   /**
@@ -503,6 +520,14 @@ export class MessageBus implements IMessageBus {
   publish(sessionId: string, message: ServerMessage): void {
     // W0 观测口径：publish 全程耗时（投递失败事件携带——pull-push S5「域键+原因+耗时」）。
     const startedAt = Date.now()
+    // ── chat-log perf-batch：delta 同拍合并（batch / both 模式）────────────────
+    // 逐条 delta 帧折算进待发批、延迟到拍尾；任何其他帧先把待发批冲刷掉再走原路径，
+    // 保证「delta 不晚于其后同拍发布的 record / hint」跨过消费方。
+    if (this.deltaBatch.isCoalescedDelta(message.type)) {
+      this.deltaBatch.offer(sessionId, message)
+      return
+    }
+    this.deltaBatch.flushBefore(sessionId)
     const state = this.getOrCreateSession(sessionId)
     const topic = topicOf(message.type)
     const isTransient = topic === 'transient'
@@ -625,11 +650,7 @@ export class MessageBus implements IMessageBus {
    * （fact-check P1a）。未种子化的 session 不建日志（与 publish 同口径：种子是唯一创建者）。
    */
   appendChatLogRecord(sessionId: string, record: { kind: SessionLogRecordKind; key: string; payload: unknown }): void {
-    const log = this.sessionLogRegistry?.get(sessionId)
-    if (log === undefined) return
-    const state = this.getOrCreateSession(sessionId)
-    state.seqCounter += 1
-    log.append({ seq: state.seqCounter, epoch: log.epoch, kind: record.kind, key: record.key, payload: record.payload })
+    this.chatLog.appendChatLogRecord(sessionId, record)
   }
 
   /**
@@ -637,20 +658,10 @@ export class MessageBus implements IMessageBus {
    *
    * 为什么不走 publish：publish 会再分配一个 seq 并对 record 帧二次记录化——epoch 记录由
    * SessionLogRegistry.flipAndSeed 随种子段一并写入（seq 取自 bus 预留号段），经 publish
-   * 广播会产生第二条 epoch 记录（回放方翻转两次）。本方法只走既有出站批与广播段：不碰
-   * seq 计数器、不碰日志、不写 ring（记录已在日志，ring 是旧回放源）。
+   * 广播会产生第二条 epoch 记录（回放方翻转两次）。
    */
   broadcastChatLogRecord(sessionId: string, frame: ServerMessage): void {
-    const state = this.sessions.get(sessionId)
-    if (state === undefined) return
-    let payload: string
-    try {
-      payload = JSON.stringify(frame)
-    } catch (e) {
-      console.error('[message-bus] chat-log record broadcast serialization failed — frame dropped:', e)
-      return
-    }
-    this.broadcastText(sessionId, frame.type, 'stream', Date.now(), state.subscribers, payload)
+    this.chatLog.broadcastChatLogRecord(sessionId, frame)
   }
 
   /** 已分配最高 seq（种子扫描窗口并发追加的对账观测源；无 bus 状态 = 0）。 */
@@ -776,6 +787,8 @@ export class MessageBus implements IMessageBus {
   clearSession(sessionId: string): void {
     const state = this.sessions.get(sessionId)
     if (!state) return
+    // [chat-log perf-batch] 待发批随 session 状态一并清场（提示可丢，事实记录不受影响）
+    this.deltaBatch.dispose(sessionId)
     this.seqHighWater.set(sessionId, Math.max(this.seqHighWater.get(sessionId) ?? 0, state.seqCounter))
     for (const ws of state.subscribers) {
       const subs = this.wsSubscriptions.get(ws)
@@ -961,13 +974,16 @@ export class MessageBus implements IMessageBus {
     topic: TopicKind,
     startedAt: number,
     subscribers: Set<BusClient>,
-    payload: string,
+    payload: string | ((ws: BusClient) => string),
   ): void {
     let delivered = 0
     for (const ws of subscribers) {
       if (ws.readyState !== 1) continue
+      // payload 为函数 = 按连接挑帧（chat-log perf-batch 的 body.subscribe 出站过滤）；
+      // 每种帧由调用方 memo 序列化，本方法不额外 stringify（w09 TC-V1 契约不变）。
+      const text = typeof payload === 'function' ? payload(ws) : payload
       try {
-        ws.send(payload)
+        ws.send(text)
         delivered += 1
         // RT-1#7：发送侧背压观测（ws.send 后 bufferedAmount 已计入本帧；bufferedAmount
         // 是 BusClient 的可选成员，mock 实现缺省时 helper 内部 no-op）。

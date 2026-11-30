@@ -168,12 +168,15 @@ describe('SessionLogService 空种子补锚（api.md「冷启动种子」降级�
 
   it('空种子且 fold 无消息（纯记录无 entry 体）→ 锚仍为 null（不造锚）', () => {
     const { svc, bus } = emptySeeded()
+    // F-2026-11-30-2：零块在飞消息（message_start 已到、无任何块）也要物化成流式占位
+    // （content:'' / status:'streaming'）——否则切快照后气泡消失，直到 message_end 才自愈。
     bus.publish('s1', {
       type: 'message.message_start',
       payload: { sessionId: 's1', key: 'a-1', role: 'assistant' },
     } as unknown as ServerMessage)
     const cut = svc.snapshot('s1')!
-    expect(cut.messages).toHaveLength(0)
+    expect(cut.messages).toHaveLength(1)
+    expect(cut.messages[0]).toMatchObject({ id: 'a-1', role: 'assistant', content: '', status: 'streaming' })
     expect(cut.anchorEntryId).toBeNull()
   })
 

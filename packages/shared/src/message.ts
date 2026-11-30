@@ -292,6 +292,50 @@ export interface ThinkingBlock {
   startTime?: number
   /** Thinking 结束的毫秒时间戳（由后端 thinking_end 事件提供） */
   endTime?: number
+  /**
+   * pi content array 中的产出顺序索引（chat-log perf-batch 枝）。
+   *
+   * 存在的理由：`message.delta_batch` 的偏移门控按 `(key, contentIndex)` 定位块，而 thinking
+   * 块在投影侧的锚点是 `contentBlocks` 里 `type==='thinking'` 且 `contentIndex` 相等的条目。
+   * 建块时点把索引写进块本体，UI 侧才能用同一个三元组发 `body.subscribe`（点开思考卡才拉正文），
+   * 不必反查 contentBlocks。
+   */
+  contentIndex?: number
+  /**
+   * 分块链表（chat-log perf-batch 枝，design.md 契约要点 5）：流式期 delta 按偏移推入，
+   * 每批只 join 一次（`joinBlockChunks` 单点）。`block_end{thinking}` / `message_end` 权威体
+   * 落位后清除（闭合块无分块链表，正文住 content）。
+   */
+  chunks?: BlockChunks
+  /**
+   * 流式进度提示（`message.delta_batch` 的 progress 段）：只喂进度 chip，不参与正文。
+   * 按需订阅思考正文时（用户未点开）它是唯一可见反馈——正文不进 DOM。
+   */
+  progress?: { bytes: number; chars: number }
+}
+
+/**
+ * 内容块分块链表（chat-log perf-batch 枝，design.md 契约要点 5 / streaming-perf-design §3.2）。
+ *
+ * 形态：`chunks` 是增量段数组，`len` 是块内绝对长度（各段长度之和）。delta 的 `from` 必须
+ * 等于 `len` 才推入，否则丢弃并等 `block_end` / `message_end` 权威全量体（偏移幂等）。
+ *
+ * 为什么不是「每 delta 一次字符串拼接」：批处理下一帧含 N 条 delta，拼 N 次 cons string 再被
+ * 每帧读取反复 flatten 是 O(n²) 风险；推入数组 + 每批 join 一次是 O(n)/批。
+ */
+export interface BlockChunks {
+  chunks: string[]
+  len: number
+}
+
+/**
+ * 分块链表 → 全文（唯一 join 出口；禁散落 `.join('')`）。
+ *
+ * `undefined` = 无分块链表（闭合块 / 权威体直写形态）→ 空串：调用方在那些形态下读
+ * `Message.content` / `ThinkingBlock.content`，不走本函数。
+ */
+export function joinBlockChunks(block: BlockChunks | undefined): string {
+  return block === undefined ? '' : block.chunks.join('')
 }
 
 /** 有序内容块类型，保证流式消息各 block 按到达顺序渲染 */
@@ -718,6 +762,12 @@ export interface Message {
   thinking?: ThinkingBlock[]
   /** 有序内容块，记录 thinking/toolCall/text 的实际到达顺序 */
   contentBlocks?: ContentBlock[]
+  /**
+   * 正文块分块链表（chat-log perf-batch 枝）：单消息单正文块（正文住 `content`），流式期
+   * delta 按偏移推入本链表、每批经 `joinBlockChunks` 单点 join 回写 `content`；`block_end` /
+   * `message_end` 权威体落位后清除（正文直写，无链表）。
+   */
+  textChunks?: BlockChunks
   usage?: Usage
   timestamp: number
   /**

@@ -279,6 +279,9 @@ export class SessionMessageHandler {
     // chat-log T-b2：客户端发起的对话流提示行（mobile 壳 appendActionNotice 六类动作通知）
     // → runtime 产 notice 记录并发布（reply 携带分配的 seq / epoch / key）。
     'notice.append': (msg, ws) => this.handleNoticeAppend(msg, ws),
+    // chat-log perf-batch（P4）：思考链按需拉正文——reply 为 from:0 全量体，并把该连接的
+    // 后续 message.delta_batch 标记为携带该块 delta（出站过滤，见 bus.subscribeBody）。
+    'body.subscribe': (msg, ws) => this.handleBodySubscribe(msg, ws),
     'session.getSubagents': (msg, ws) => this.handleSessionGetSubagents(msg, ws),
     'session.getPlanState': (msg, ws) => this.handleSessionGetPlanState(msg, ws),
     'session.abortPlan': (msg, ws) => this.handleSessionAbortPlan(msg, ws),
@@ -1242,6 +1245,29 @@ export class SessionMessageHandler {
     console.debug('[chat-log] client.ack', {
       sid: msg.payload.sessionId,
       watermark: msg.payload.watermark,
+    })
+  }
+
+  /**
+   * body.subscribe（chat-log perf-batch 枝 P4，api.md「命令」节）：按需拉取某块正文
+   * （思考链点开）。reply = `{ from: 0, text, closed }` 全量体；此后该连接的
+   * `message.delta_batch` 携带该块 delta（出站过滤，bus.subscribeBody）。
+   *
+   * 读侧 = SessionLog 的 W 时刻在飞块全量体（InflightTracker）。无日志 / 块不在场（已定稿
+   * 清理）→ `closed: true` + 空 text：调用方以 block_end / message_end 记录为准。
+   */
+  private async handleBodySubscribe(msg: Extract<ClientMessage, { type: 'body.subscribe' }>, ws: WsType): Promise<void> {
+    const { sessionId, key, contentIndex } = msg.payload
+    const block = this.ctx.sessionService.chatLog?.blockText?.(sessionId, key, contentIndex)
+    this.ctx.messageBus?.subscribeBody?.(sessionId, ws as unknown as BusClient, contentIndex)
+    return this.ctx.reply(ws, msg.id, 'body.subscribe', {
+      sessionId,
+      key,
+      contentIndex,
+      type: block?.type ?? 'thinking',
+      from: 0,
+      text: block?.text ?? '',
+      closed: block?.closed ?? true,
     })
   }
 

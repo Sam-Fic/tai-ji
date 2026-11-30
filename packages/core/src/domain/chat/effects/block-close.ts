@@ -34,11 +34,15 @@ export const blockEndEffect: MessageEffectHandler = (ctx, sid, payload) => {
     const anchor = blocks.find((b) => b.type === 'thinking' && b.contentIndex === contentIndex)
     const bi = anchor ? thinking.findIndex((t) => t.id === anchor.refId) : thinking.length - 1
     if (bi < 0 || bi >= thinking.length) return
-    thinking[bi] = { ...thinking[bi]!, ...(text !== undefined && { content: text }), endTime: Date.now() }
+    // [chat-log perf-batch] 闭合 = 权威全量体：清掉 delta 阶段的分块链表与进度 chip
+    // （正文由本帧的 text 整条覆写，瞬态簿记不得存活过闭合）。
+    const { chunks: _chunks, progress: _progress, ...rest } = thinking[bi]!
+    thinking[bi] = { ...rest, ...(text !== undefined && { content: text }), endTime: Date.now() }
     updated = { ...target, thinking }
   } else {
     // text 块（单消息单正文块，正文住 Message.content）：权威全文覆写 + 消息级闭合标记
-    updated = { ...target, ...(text !== undefined && { content: text }), textFinalized: true }
+    // [chat-log perf-batch] 同款清除：分块链表是流式期簿记，闭合后正文直写。
+    updated = { ...target, ...(text !== undefined && { content: text }), textFinalized: true, textChunks: undefined }
   }
   const next = idx >= 0 ? [...prev] : [...prev, updated]
   if (idx >= 0) next[idx] = updated

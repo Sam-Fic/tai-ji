@@ -714,11 +714,19 @@ export class EventInterpreter {
             && !('customType' in (ev.message.payload ?? {}))) {
             // [chat-log T-b1] 块 delta 累积（message.block_end 记录帧的全量体来源）必须落在
             // 快速路径上——否则高频 delta 绕过 handle，块闭合时拿不到全量体。
-            this.blockTracker.accumulate(
+            // [chat-log perf-batch] 累积的返回值是该 delta 的块内绝对偏移锚（key + from），
+            // 写进帧 payload：legacy 逐条帧由此获得偏移锚（F-2026-11-30-1），批帧的 from
+            // 也由同一簿记推导（bus 侧 toPendingDelta 直读）。
+            const anchor = this.blockTracker.accumulate(
               t === 'message.text_delta' ? 'text' : 'thinking',
               (ev.message.payload as { contentIndex?: unknown }).contentIndex as number | undefined,
               (ev.message.payload as { delta?: unknown }).delta as string,
             )
+            if (anchor !== undefined) {
+              const payload = ev.message.payload as Record<string, unknown>
+              payload['key'] = anchor.key
+              payload['from'] = anchor.from
+            }
             this.opts.send(ev.message)
             continue
           }
@@ -840,10 +848,21 @@ export class EventInterpreter {
         // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
         // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
         if (ev.message.type === 'message.message_end') {
-          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string }
+          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string; key?: string; durableKey?: string }
           const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown } } | undefined
           if (anchorEntry?.message?.role === 'assistant' && this.currentMessageId !== undefined) {
             anchorPayload.messageId = this.currentMessageId
+            // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为
+            // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键），durableKey 是
+            // 另一字段。翻译层（event-adapter）把 host-internals 写进消息体的 taijiMsgId 同时塞
+            // 进了 key——两者对 assistant 是不同 uuid，后果是日志记录的 key 与 message_start
+            // 记录对不上：openStartOrder 与 InflightTracker 永远看不到该消息闭合 → 每张落成后
+            // 的快照都多物化一条 streaming 占位（投影重复）+ inflight 恒非空（回合被判永久在途，
+            // TurnMeta chevron 置 disabled）。本行按契约把 key 改回 live key，durableKey 原样
+            // 保留（bind 记录的锚；core 侧 rebuildAssistantOnFinalize 的锚点也随之回到 id 空间）。
+            if (typeof anchorPayload.key === 'string' && anchorPayload.key !== this.currentMessageId) {
+              anchorPayload.key = this.currentMessageId
+            }
           }
         }
         this.opts.send(ev.message)

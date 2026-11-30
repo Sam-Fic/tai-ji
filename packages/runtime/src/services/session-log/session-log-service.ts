@@ -84,6 +84,19 @@ export class SessionLogService implements SessionChatLogPort {
     return log.recordsSince(fromSeq)
   }
 
+  /**
+   * 按需拉取某块正文（chat-log perf-batch 枝 P4，api.md「命令」节 `body.subscribe`）。
+   *
+   * 读侧 = InflightTracker 的 W 时刻在飞块全量体（`message.text_delta` / `message.thinking_delta`
+   * 观测的累积；`block_end` 记录落位后保留至 `message_end` 才清）。返回 undefined = 无日志 /
+   * 块不在场（已闭合且消息已定稿）——调用方按 `closed` 语义回。
+   */
+  blockText(sessionId: string, key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
+    const log = this.registry.get(sessionId)
+    if (log === undefined) return undefined
+    return log.blockText(key, contentIndex)
+  }
+
   dump(sessionId: string): ChatLogDumpView {
     const log = this.registry.get(sessionId)
     if (log === undefined || !log.seeded) {

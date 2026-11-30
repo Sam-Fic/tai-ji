@@ -66,6 +66,8 @@ describe("live-state-write-paths", () => {
       compactBackground: vi.fn(),
       bash: vi.fn(),
       abortBash: vi.fn(),
+      // [chat-log perf-batch P4] body.subscribe（本套件不触达思考链按需拉取）
+      subscribeBody: vi.fn(),
       getHistory: vi.fn(),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
@@ -220,6 +222,7 @@ describe("truncated-window", () => {
       compactBackground: vi.fn().mockResolvedValue(undefined),
       bash: vi.fn().mockResolvedValue(undefined),
       abortBash: vi.fn().mockResolvedValue(undefined),
+      subscribeBody: vi.fn().mockResolvedValue({ from: 0, text: '', closed: true, type: 'thinking' }),
       getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
       streamSubscribe: vi.fn(() => vi.fn()),
       // [U5 消息撤回] ChatApiPort 新增必选成员（revokeMessage/cancelDelivery）——本套件不触达
@@ -816,6 +819,7 @@ describe("useChat", () => {
       // bash 回执契约（dmg-r1-2）：默认 = 已执行并收尾（BashDispatchReceipt settled）
       bash: vi.fn().mockResolvedValue({ status: 'settled' }),
       abortBash: vi.fn().mockResolvedValue(undefined),
+      subscribeBody: vi.fn().mockResolvedValue({ from: 0, text: '', closed: true, type: 'thinking' }),
       getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)

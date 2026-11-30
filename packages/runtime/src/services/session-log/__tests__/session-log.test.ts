@@ -159,7 +159,9 @@ describe('SessionLog inflight（在飞块与工具尾窗）', () => {
     const log = new SessionLog('f2')
     log.append(rec(1, 1, 'tool_call_start', 'tc1', { sessionId: 'f2', key: 'tc1', hostKey: 'a-1' }))
     log.observe({ type: 'message.tool_call_update', payload: { sessionId: 'f2', toolCallId: 'tc1', output: 'tail...' } } as never)
-    expect(log.cutWatermark().inflight.tools).toEqual([{ key: 'tc1', toolCallId: 'tc1', outputTail: 'tail...' }])
+    // hostKey 随 tool_call_start 记录携带（F-2026-11-30-4：快照 fold 要靠它把在飞工具行
+    // 挂回所属 assistant）
+    expect(log.cutWatermark().inflight.tools).toEqual([{ key: 'tc1', toolCallId: 'tc1', outputTail: 'tail...', hostKey: 'a-1' }])
     log.append(rec(2, 1, 'tool_call_end', 'tc1', { sessionId: 'f2', entry: { type: 'message', id: 'tr1', parentId: null, timestamp: 't', message: { role: 'toolResult', toolCallId: 'tc1', content: [] } } }))
     expect(log.cutWatermark().inflight.tools).toEqual([])
   })

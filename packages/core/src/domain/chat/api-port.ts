@@ -97,6 +97,14 @@ export interface ChatApiPort {
   /** 取消进行中的 bash（message.abortBash）*/
   abortBash(sessionId: string): Promise<void>
   /**
+   * [chat-log perf-batch P4] 按需拉取某块正文（`body.subscribe`，api.md「命令」节）。
+   *
+   * 语义两段：runtime 把该连接的后续 `message.delta_batch` 标记为携带该块 delta（点开前
+   * 只收 progress），reply 携 from:0 全量体（块不在场 / 已定稿时 text 为空、closed=true）。
+   * 失败不 reject——权威体在 block_end / message_end 记录里，本 RPC 是流式期增量入口。
+   */
+  subscribeBody(sessionId: string, key: string, contentIndex: number): Promise<{ from: 0; text: string; closed: boolean; type: 'text' | 'thinking' }>
+  /**
    * 拉取 session 历史（session.history，u4b 双预算窗口可能截断）。
    * [u6] query 可选（crash-resilience §3.3 D4 中期分页协议）：带 cursor 时为「加载更早」
    * 游标翻页（返回锚点之前的最近窗口；cursor 未命中返回空页 + truncated=false）；

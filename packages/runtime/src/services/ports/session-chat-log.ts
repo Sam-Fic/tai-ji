@@ -58,6 +58,12 @@ export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI �
   recordsSince(sessionId: string, fromSeq: number): ServerMessage[]
   /** 只读导出（session.logDump；未种子化 = epoch 0 空记录）。 */
   dump(sessionId: string): ChatLogDumpView
+  /**
+   * [chat-log perf-batch P4] 按需拉取某块正文（`body.subscribe` 的读侧）。
+   *
+   * 返回 undefined = 无日志 / 块不在场（消息已定稿清理）——调用方按 `closed` 语义回。
+   */
+  blockText?(sessionId: string, key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined
   /** 种子（已种子化则 no-op 返 true）；失败 / 序号空间被并发推进返 false。 */
   seed(sessionId: string): Promise<boolean>
   /**

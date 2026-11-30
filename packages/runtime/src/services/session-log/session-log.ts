@@ -171,7 +171,12 @@ export interface ObservedFrame { // oe-exempt:20261129:framework:ports/DI 契约
 class InflightTracker {
   /** live key → 按 contentIndex 的在飞块表（块 = 类型 + 累积全量体；W 时刻全量体来源）。 */
   private readonly openMessages = new Map<string, Map<number, { type: 'text' | 'thinking'; text: string }>>()
-  private readonly openTools = new Map<string, string>()
+  /** 运行中工具（toolCallId → 输出尾窗 + 所属 assistant 的 live key；F-2026-11-30-4）。 */
+  private readonly openTools = new Map<string, { outputTail: string; hostKey: string | undefined }>()
+  /** [chat-log perf-batch P4] 已闭合块索引（`<key>:<contentIndex>` → true；block_end 落位）。 */
+  private readonly closedBlocks = new Set<string>()
+  /** [chat-log perf-batch P4] 已定稿消息（message_end 落位；其全部块恒 closed）。 */
+  private readonly finalizedKeys = new Set<string>()
   /** 当前在飞 assistant 的 live key（legacy delta 无消息锚点，按最后一条 message_start 定位——P3 单在飞串行前提）。 */
   private currentKey: string | undefined
 
@@ -205,7 +210,11 @@ class InflightTracker {
       case 'message.tool_call_update': {
         const toolCallId = payload['toolCallId']
         if (typeof toolCallId !== 'string' || toolCallId === '') return
-        this.openTools.set(toolCallId, typeof payload['output'] === 'string' ? (payload['output'] as string) : '')
+        const prev = this.openTools.get(toolCallId)
+        this.openTools.set(toolCallId, {
+          outputTail: typeof payload['output'] === 'string' ? (payload['output'] as string) : '',
+          hostKey: prev?.hostKey,
+        })
         return
       }
       default:
@@ -228,11 +237,16 @@ class InflightTracker {
         const slot = typeof payload['contentIndex'] === 'number' ? (payload['contentIndex'] as number) : 0
         const type = payload['type'] === 'thinking' ? 'thinking' : 'text'
         msg.set(slot, { type, text: typeof payload['text'] === 'string' ? (payload['text'] as string) : '' })
+        // [chat-log perf-batch P4] 闭合索引：body.subscribe 的 closed 判据（闭合后 runtime
+        // 不再产该块 delta，正文以权威记录为准）。
+        this.closedBlocks.add(`${record.key}:${slot}`)
         return
       }
       case 'message_end': {
         if (this.currentKey === record.key) this.currentKey = undefined
         this.openMessages.delete(record.key)
+        // [chat-log perf-batch P4] 定稿索引（消息级 closed；块表已删，blockText 依它判 closed）
+        this.finalizedKeys.add(record.key)
         // toolResult 权威体闭合运行中工具尾窗
         const entry = payload?.['entry'] as { message?: { role?: unknown; toolCallId?: unknown } } | undefined
         if (entry?.message?.role === 'toolResult' && typeof entry.message.toolCallId === 'string') {
@@ -241,7 +255,15 @@ class InflightTracker {
         return
       }
       case 'tool_call_start': {
-        if (record.key !== '') this.openTools.set(record.key, '')
+        // hostKey 随记录携带（tool_call_start 帧的 payload.hostKey = 所属 assistant live key）：
+        // W 时刻在飞工具行要能挂回那条消息，否则快照 fold 无法物化它（F-2026-11-30-4）。
+        if (record.key !== '') {
+          const hostKey = payload?.['hostKey']
+          this.openTools.set(record.key, {
+            outputTail: '',
+            hostKey: typeof hostKey === 'string' && hostKey !== '' ? hostKey : undefined,
+          })
+        }
         return
       }
       case 'tool_call_end': {
@@ -260,6 +282,8 @@ class InflightTracker {
   reset(): void {
     this.openMessages.clear()
     this.openTools.clear()
+    this.closedBlocks.clear()
+    this.finalizedKeys.clear()
     this.currentKey = undefined
   }
 
@@ -272,12 +296,29 @@ class InflightTracker {
         blocks.push({ key, contentIndex: slot, type: block.type, text: block.text })
       }
     }
-    const tools: InflightSnapshot['tools'] = [...this.openTools.entries()].map(([toolCallId, outputTail]) => ({
+    const tools: InflightSnapshot['tools'] = [...this.openTools.entries()].map(([toolCallId, tool]) => ({
       key: toolCallId,
       toolCallId,
-      outputTail,
+      outputTail: tool.outputTail,
+      ...(tool.hostKey !== undefined ? { hostKey: tool.hostKey } : {}),
     }))
     return { blocks, tools }
+  }
+
+  /**
+   * 按需拉取某块正文（chat-log perf-batch P4 `body.subscribe` 的读侧）。
+   *
+   * `closed` = 该块已闭合（`block_end` 记录已落位）或所属消息已定稿——此时 runtime 不再产
+   * 该块 delta，消费方以 `block_end` / `message_end` 记录的权威体为准，回复只作确认。
+   * 块不在场（从未有 delta / 消息已定稿清理）→ undefined，调用方按 closed 语义回。
+   */
+  blockText(key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
+    const msg = this.openMessages.get(key)
+    if (msg === undefined) return undefined
+    const block = msg.get(contentIndex)
+    if (block === undefined) return undefined
+    const closed = this.closedBlocks.has(`${key}:${contentIndex}`) || this.finalizedKeys.has(key)
+    return { type: block.type, text: block.text, closed }
   }
 }
 
@@ -410,6 +451,11 @@ export class SessionLog {
    */
   observe(frame: ObservedFrame): void {
     this.tracker.observe(frame)
+  }
+
+  /** [chat-log perf-batch P4] 按需拉取某块正文（`body.subscribe` 的读侧）。 */
+  blockText(key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
+    return this.tracker.blockText(key, contentIndex)
   }
 
   /**

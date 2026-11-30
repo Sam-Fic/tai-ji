@@ -218,6 +218,9 @@ export default {
     aggProcessLabel: '过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
+    // [chat-log perf-batch P4] 思考块流式期进度 chip 的字符数后缀（正文按需拉取，未点开时
+    // 它是思考块唯一的可见反馈）
+    thinkingProgressChars: '字',
     // 过程卡窗口滚动提示（chat-flow-v2）：进行中贴底时写「更早 N 条」、上滚后写「回到最新」；
     // 落成后从第一条读起时写「下面还有 N 条」、滚到底后写「回到开头」
     procTapeEarlier: '更早 {count} 条',

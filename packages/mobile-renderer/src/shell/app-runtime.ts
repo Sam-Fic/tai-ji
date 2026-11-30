@@ -73,6 +73,8 @@ const chatApiPort: ChatApiPort = {
   compactBackground: chatApi.compactBackground,
   bash: chatApi.bash,
   abortBash: chatApi.abortBash,
+  // [chat-log perf-batch P4] 思考链按需拉正文（body.subscribe；壳层端口 → core useChat）
+  subscribeBody: (sid, key, contentIndex) => chatApi.subscribeBody(sid, key, contentIndex),
   getHistory: chatApi.getHistory,
   streamSubscribe: chatApi.streamSubscribe,
 }

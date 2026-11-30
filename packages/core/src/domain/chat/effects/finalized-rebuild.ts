@@ -148,6 +148,10 @@ function finalizeRebuiltMessage(
     thinking: rebuiltThinking.length > 0 ? rebuiltThinking : undefined,
     toolCalls: rebuiltToolCalls.length > 0 ? rebuiltToolCalls : undefined,
     usage: usageField(entry.message).usage,
+    // [chat-log perf-batch] 定稿 = 权威全量体整条覆写：delta 阶段的分块链表与进度 chip 是
+    // 瞬态簿记，不得存活过定稿（与「delta 阶段残留的 thinking/toolCalls 块不得存活」同取向）。
+    // 缺省即清除（spread 后的显式 undefined，toEqual 语义下 ≡ 字段缺失）。
+    textChunks: undefined,
     // [chat-log identity-bind] durable key 与 reload 侧 buildMessage 同源同点派生
     // （消息体 taijiMsgId）——live ≡ reload 对该字段构造性成立；缺省（旧版 / 扩展未装）
     // 不写（未绑定消息按 live key 处理，bind 记录无从命中即不回填）。
@@ -176,7 +180,12 @@ function buildRebuiltMessage(
   const prevThinking = target.thinking ?? []
   const rebuiltThinking: ThinkingBlock[] = acc.thinking.map((derived, i) => {
     const existing = prevThinking[i]
-    return existing ? { ...existing, id: derived.id, content: derived.content } : derived
+    // [chat-log perf-batch] 保 live 折叠态 / 起止时刻，但清掉 delta 阶段的瞬态簿记
+    // （分块链表 + 进度 chip + contentIndex 锚点）——正文由载荷权威体整条覆写，contentBlocks
+    // 的 contentIndex 由 collectContentParts 重新派生，live 锚点字段不得存活过定稿。
+    if (existing === undefined) return derived
+    const { chunks: _chunks, progress: _progress, contentIndex: _contentIndex, ...rest } = existing
+    return { ...rest, id: derived.id, content: derived.content }
   })
   const rebuiltToolCalls = joinToolCalls(target.toolCalls ?? [], acc.toolCalls, sid, target.id)
   return finalizeRebuiltMessage(target, entry, acc, rebuiltThinking, rebuiltToolCalls)

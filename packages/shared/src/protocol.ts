@@ -244,6 +244,11 @@ export type ClientMessageType =
   // 导出会话日志有序段全部记录（含 seq / epoch / kind / key），供 export(log) ≡ 文件重放对照
   // 与 bind 核对；reply 同名（payload 消费型同名模式）。
   | 'session.logDump'
+  // body.subscribe（chat-log 方案 A，docs/chat-log/api.md「命令」节）：思考链按需拉正文
+  // （streaming-perf-design §3.1）——用户点开流式中的思考卡时由 renderer 发起，runtime 回
+  // from:0 全量体并把该连接的后续 message.delta_batch 携带该块 delta（点开前只收 progress）。
+  // reply 与 request 同名（payload 消费型同名模式）。
+  | 'body.subscribe'
   // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 携带 runtime 为该
   // notice 记录分配的 seq / epoch / key（n-<uuid>）——调用方据此把本地已直插的行改按记录 key
   // 幂等（mobile 壳接线归 resync-entries 枝）。
@@ -538,6 +543,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
   'session.importCandidates', 'session.list', 'session.logDump', 'session.migrateImage', 'notice.append', 'session.purgeArchive', 'session.rename',
+  'body.subscribe',
   'session.restore', 'session.revokeMessage', 'session.setProject', 'session.setSubagentDefaultEngine',
   'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
@@ -1279,6 +1285,11 @@ export interface ClientMessageMap {
   // 只读导出会话日志有序段（含 kind / key，正文原样——调用方负责脱敏）；
   // 日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
   'session.logDump': { sessionId: string }
+  // body.subscribe（chat-log 方案 A，docs/chat-log/api.md「命令」节）：按需拉取某块正文
+  // （思考链点开）。key = 所属 assistant 的 live key，contentIndex = 块在 pi content array
+  // 中的索引。reply 为 from:0 全量体；closed=true 表示块已闭合（后续无 delta，权威体以
+  // block_end 记录为准）。
+  'body.subscribe': { sessionId: string; key: string; contentIndex: number }
   // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：客户端发起的对话流提示行
   // （mobile 壳 appendActionNotice 六类动作通知）→ runtime 产 notice 记录并发布（分配 seq、
   // 入日志），替代 store 直插 system 行；现状「断线重连保留、重开消失」语义保持（同 runtime
@@ -1886,6 +1897,11 @@ export type ServerMessageType =
   // payload = SubagentSetModelReply 应答三形态判别联合，见具名类型段）。
   | 'subagent.modelSet'
   | 'message.message_start' | 'message.text_delta' | 'message.thinking_delta'
+  // [chat-log perf-batch] text_delta / thinking_delta 的 payload 在 perf-batch 枝起追加两个
+  // 可选字段（由 event-interpreter 的块簿记推导，见 BlockTextTracker.accumulate）：
+  //   key  = 所属 assistant 的 live key（块归属锚；缺省 = message_start 未到）
+  //   from = 该 delta 在块内的绝对偏移（偏移幂等门控的锚；F-2026-11-30-1）
+  // 两字段 additive：旧消费方忽略即退化为原行为。`message.delta_batch` 的 Delta 是同族形态。
   | 'message.thinking_start' | 'message.thinking_end'
   | 'message.tool_call_start' | 'message.tool_call_end'
   // chat-log 方案 A 新帧（docs/chat-log/api.md「协议帧」表；log-core 段契约前移，runtime
@@ -1962,6 +1978,8 @@ export type ServerMessageType =
   | 'session.importCandidates' | 'session.import'
   // session.logDump（chat-log 方案 A 验收 / 诊断）：reply 与 request 同名（payload 消费型同名模式）。
   | 'session.logDump'
+  // body.subscribe reply（chat-log 方案 A）：request/reply 同名，payload 消费型。
+  | 'body.subscribe'
   // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
   // （request = 发起记录，reply = 记录身份三件套 {seq, epoch, key}）。
   | 'notice.append'
@@ -2728,11 +2746,18 @@ export interface InflightBlock {
   type: 'text' | 'thinking'
   text: string
 }
-/** 运行中工具输出尾窗（有界，沿 STREAM_OUTPUT_CAP_BYTES；闭合后以 message_end{toolResult} 为准）。 */
+/** 运行中工具输出尾窗（有界，沿 STREAM_OUTPUT_CAP_BYTES；闭合后以 message_end{toolResult} 为准）。
+ *
+ * [chat-log perf-batch / F-2026-11-30-4] `hostKey` = 所属 assistant 的 live key。存在的理由：
+ * 快照 fold 的 entry 体里没有「运行中工具」这一形态（工具调用来自 `tool_call_start` 记录而
+ * 非 entry），W 时刻在飞工具行只能由 inflight.tools 携带——而携带它就需要知道挂到哪条
+ * assistant 消息上，否则切快照后该行从投影里消失（`tool_call_end` 到达才自愈）。
+ */
 export interface InflightTool {
   key: string
   toolCallId: string
   outputTail: string
+  hostKey?: string
 }
 /** session.history / session.subscribe reply 的 inflight 结构（blocks + tools 两族）。 */
 export interface InflightSnapshot {
@@ -3651,6 +3676,8 @@ export interface ServerMessageMapBase {
   // 只读导出日志有序段全部记录（含 key / seq / kind），供 export(log) ≡ 文件重放对照；
   // 正文原样（调用方负责脱敏）。日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
   'session.logDump': { sessionId: string; epoch: number; watermark: number; anchorEntryId: string | null; anchorSeq: number; records: SessionLogRecord[] }
+  // body.subscribe reply：按需拉取的块正文（from 恒 0 = 全量体；closed = 块已闭合）。
+  'body.subscribe': { sessionId: string; key: string; contentIndex: number; type: 'text' | 'thinking'; from: 0; text: string; closed: boolean }
   // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
   // （request 是「发起记录」、reply 是「记录身份三件套」，供调用方按 key 幂等收敛本地行）。
   'notice.append': { sessionId: string; seq: number; epoch: number; key: string }
@@ -4407,6 +4434,8 @@ export interface ReplyPayloadMap {
   'session.subscribe': ServerMessageMap['session.subscribe']
   // session.logDump（chat-log 方案 A 验收 / 诊断 RPC）：reply 同名（payload 消费型同名模式）。
   'session.logDump': ServerMessageMap['session.logDump']
+  // body.subscribe（chat-log 方案 A）：reply 同名（payload 消费型——读 from:0 全量体）。
+  'body.subscribe': ServerMessageMap['body.subscribe']
   // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
   // （payload 消费型——renderer 读 seq / epoch / key 把本地直插行收敛到记录 key 幂等）。
   'notice.append': ServerMessageMap['notice.append']

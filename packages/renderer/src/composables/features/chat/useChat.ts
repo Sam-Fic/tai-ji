@@ -65,6 +65,8 @@ const chatApiPort: ChatApiPort = {
   compactBackground: chatApi.compactBackground,
   bash: chatApi.bash,
   abortBash: chatApi.abortBash,
+  // [chat-log perf-batch P4] 思考链按需拉正文（body.subscribe；壳层端口 → core useChat）
+  subscribeBody: (sid, key, contentIndex) => chatApi.subscribeBody(sid, key, contentIndex),
   getHistory: chatApi.getHistory,
   streamSubscribe: chatApi.streamSubscribe,
   // [U5 消息撤回 D6] 统一撤回入口的两条 RPC 路径（实现在 session / chat 域，经端口暴露给

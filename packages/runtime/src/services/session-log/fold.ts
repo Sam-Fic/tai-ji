@@ -71,29 +71,59 @@ export function openStartOrder(records: readonly FoldableRecord[]): InflightOpen
     .sort((a, b) => a.seq - b.seq)
 }
 
-/** 在飞 assistant 消息物化：按累积块构造流式 Message（id = live key，消费方同 id 幂等去重锚）。 */
+/** 在飞 assistant 消息物化：按累积块构造流式 Message（id = live key，消费方同 id 幂等去重锚）。
+ *
+ * [chat-log perf-batch] 物化块带**分块链表**（`textChunks` / `ThinkingBlock.chunks`，单 chunk =
+ * W 时刻全量体、len = 其长度）：快照整体替换后到达的 delta 按 `from` 偏移续写，链表缺省会让
+ * `block.len` 归零、后续 delta 全部被偏移门丢弃（流式气泡在 message_end 前冻结）。瞬态簿记
+ * 与投影内 delta 累积形态逐字同构，消费方无需区分「快照来的」与「delta 攒的」。
+ */
 export function materializeInflightMessages(base: Message[], inflight: InflightSnapshot, openOrder: readonly InflightOpenMessage[]): Message[] {
-  if (inflight.blocks.length === 0 || openOrder.length === 0) return base
+  if (openOrder.length === 0) return base
   const blocksByKey = new Map<string, InflightSnapshot['blocks']>()
   for (const block of inflight.blocks) {
     const list = blocksByKey.get(block.key) ?? []
     list.push(block)
     blocksByKey.set(block.key, list)
   }
+  // F-2026-11-30-4：W 时刻在飞工具按 hostKey 归组（tool_call_start 已入日志、tool_call_end
+  // 未到的窗口）。该形态无 entry 体可折叠（工具调用来自记录而非 entry），只能由 inflight.tools
+  // 携带；不物化则切快照后运行中工具行从投影消失。hostKey 缺失（旧 runtime / 畸形帧）的
+  // 工具无处安放——显式丢弃比挂到错误消息上好。
+  const toolsByHost = new Map<string, InflightSnapshot['tools']>()
+  for (const tool of inflight.tools) {
+    if (tool.hostKey === undefined || tool.hostKey === '') continue
+    const list = toolsByHost.get(tool.hostKey) ?? []
+    list.push(tool)
+    toolsByHost.set(tool.hostKey, list)
+  }
   const next = [...base]
   for (const open of openOrder) {
-    const blocks = blocksByKey.get(open.key)
-    if (blocks === undefined) continue
+    const blocks = (blocksByKey.get(open.key) ?? []).sort((a, b) => a.contentIndex - b.contentIndex)
     if (next.some((m) => m.id === open.key)) continue
-    const sorted = [...blocks].sort((a, b) => a.contentIndex - b.contentIndex)
-    const text = sorted
+    const inflightTools = (toolsByHost.get(open.key) ?? []).map((t) => ({
+      id: t.toolCallId,
+      toolName: 'tool',
+      input: {},
+      status: 'running' as const,
+      startTime: Date.now(),
+      ...(t.outputTail === '' ? {} : { output: t.outputTail }),
+    }))
+    const text = blocks
       .filter((b) => b.type === 'text')
       .map((b) => b.text)
       .join('')
-    const thinking = sorted
+    const thinking = blocks
       .filter((b) => b.type === 'thinking')
-      .map((b) => ({ id: `th-${open.key}-${b.contentIndex}`, content: b.text, collapsed: false, startTime: Date.now() }))
-    const contentBlocks = sorted.map((b) =>
+      .map((b) => ({
+        id: `th-${open.key}-${b.contentIndex}`,
+        content: b.text,
+        collapsed: false,
+        startTime: Date.now(),
+        contentIndex: b.contentIndex,
+        ...(b.text === '' ? {} : { chunks: { chunks: [b.text], len: b.text.length } }),
+      }))
+    const contentBlocks = blocks.map((b) =>
       b.type === 'text'
         ? { type: 'text' as const, refId: 'text', contentIndex: b.contentIndex }
         : { type: 'thinking' as const, refId: `th-${open.key}-${b.contentIndex}`, contentIndex: b.contentIndex },
@@ -104,8 +134,13 @@ export function materializeInflightMessages(base: Message[], inflight: InflightS
       content: text,
       status: 'streaming',
       timestamp: Date.now(),
+      // F-2026-11-30-2：零块在飞消息（message_start 已到、无任何块——TTFT 窗 / 纯工具回合）
+      // 也要物化成流式占位，否则切快照后气泡消失（其 message_start 记录 seq ≤ W 又被 no-op
+      // 门拒收），直到 message_end 才自愈。
+      ...(text === '' ? {} : { textChunks: { chunks: [text], len: text.length } }),
       ...(thinking.length > 0 ? { thinking } : {}),
       ...(contentBlocks.length > 0 ? { contentBlocks } : {}),
+      ...(inflightTools.length > 0 ? { toolCalls: inflightTools } : {}),
     })
   }
   return next

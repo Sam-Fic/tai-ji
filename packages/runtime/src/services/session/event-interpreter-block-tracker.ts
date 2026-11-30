@@ -30,19 +30,30 @@ export class BlockTextTracker {
     return this.messageId
   }
 
-  /** delta 累积（高频路径：text_delta / thinking_delta 每帧一次 Map 查改）。 */
-  accumulate(blockType: 'text' | 'thinking', contentIndex: number | undefined, delta: string): void {
+  /**
+   * delta 累积（高频路径：text_delta / thinking_delta 每帧一次 Map 查改）。
+   *
+   * [chat-log perf-batch] 返回值 = 该 delta 在块内的**绝对偏移锚** `{ key, from }`：调用方
+   * （解释器快速路径）把它写进帧 payload，legacy 逐条帧因此也带上偏移锚——F-2026-11-30-1
+   * 「legacy delta 无偏移锚 → 陈旧 delta 瞬态错落到末位 assistant」的根治点。`both` 双发期
+   * 与批帧携带同一串 (from, text)，消费方按 `block.len === from` 门控，同一条 delta 恒只
+   * 落地一次（无需额外去重状态）。
+   *
+   * @returns undefined = 无归属消息（message_start 未到）——调用方按缺省形态发帧，不写锚点。
+   */
+  accumulate(blockType: 'text' | 'thinking', contentIndex: number | undefined, delta: string): { key: string; from: number } | undefined {
     const messageId = this.messageId
-    if (messageId === undefined) return
+    if (messageId === undefined) return undefined
     const slot = contentIndex ?? 0
     const key = `${messageId}:${slot}`
     const prev = this.blocks.get(key)
     if (prev === undefined) {
       this.blocks.set(key, delta)
       if (blockType === 'thinking') this.openThinking.push(slot)
-      return
+      return { key: messageId, from: 0 }
     }
     this.blocks.set(key, prev + delta)
+    return { key: messageId, from: prev.length }
   }
 
   /**

@@ -164,6 +164,11 @@ export interface ProbeInflightBlock {
  * 快照 messages = fold(entries) ⊕ 物化在飞 assistant（镜像 session-log-service.snapshot：
  * foldLogRecords(records ≤ W) + materializeInflightMessages(openStartOrder)）。在飞消息
  * id = live key、status streaming（消费方同 id 幂等锚）。
+ *
+ * [chat-log perf-batch] 物化块带分块链表（`textChunks` / `ThinkingBlock.chunks`，单 chunk =
+ * W 时刻全量体）——与 runtime fold.ts 的物化逐字同构，快照替换后到达的 delta 才能按
+ * `from` 偏移续写（链表缺省 → block.len 归零 → 后续 delta 全被偏移门丢弃）。
+ * F-2026-11-30-2：零块在飞消息也物化成流式占位（content:'' / status:'streaming'）。
  */
 export function foldSnapshotMessages(entries: readonly PiEntry[], inflight: readonly ProbeInflightBlock[]): Message[] {
   const base = replayEntries([...entries]).messages
@@ -181,7 +186,14 @@ export function foldSnapshotMessages(entries: readonly PiEntry[], inflight: read
     const text = sorted.filter((b) => b.type === 'text').map((b) => b.text).join('')
     const thinking = sorted
       .filter((b) => b.type === 'thinking')
-      .map((b) => ({ id: `th-${key}-${b.contentIndex}`, content: b.text, collapsed: false, startTime: 1_700_000_003_000 }))
+      .map((b) => ({
+        id: `th-${key}-${b.contentIndex}`,
+        content: b.text,
+        collapsed: false,
+        startTime: 1_700_000_003_000,
+        contentIndex: b.contentIndex,
+        ...(b.text === '' ? {} : { chunks: { chunks: [b.text], len: b.text.length } }),
+      }))
     const contentBlocks = sorted.map((b) =>
       b.type === 'text'
         ? { type: 'text' as const, refId: 'text', contentIndex: b.contentIndex }
@@ -193,6 +205,7 @@ export function foldSnapshotMessages(entries: readonly PiEntry[], inflight: read
       content: text,
       status: 'streaming',
       timestamp: 1_700_000_003_000,
+      ...(text === '' ? {} : { textChunks: { chunks: [text], len: text.length } }),
       ...(thinking.length > 0 ? { thinking } : {}),
       ...(contentBlocks.length > 0 ? { contentBlocks } : {}),
     })

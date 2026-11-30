@@ -389,22 +389,42 @@ describe('process-aggregate-block thinking row: three states', () => {
     expect(row().find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
   });
 
-  it('进行中的思考：不显示标签，只露最新一行（只渲染末尾一段文字）带光标；点它才展开全文并出现标签', async () => {
+  // [chat-log perf-batch P4] 流式期未点开：header（标签 + 「进行中」）+ 进度 chip，**DOM 无正文**。
+  // 原「只露最新一行」的尾行视口已随按需拉取退役——正文进 DOM 就会进 markdown 管线，
+  // 那是流式期思考链最大的隐性成本（streaming-perf-design §1）。
+  it('进行中的思考·未点开：header + 进度 chip，DOM 无思考正文', async () => {
     const long = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行推理。`).join('\n');
-    const wrapper = mountAgg(makeSegment([makeThinkingFlat(long, { endTime: undefined })], { followedByText: false }), true);
+    const wrapper = mountAgg(
+      makeSegment([makeThinkingFlat(long, { endTime: undefined, progress: { bytes: 320, chars: 320 } })], { followedByText: false }),
+      true,
+    );
     const row = wrapper.find('[data-testid="agg-thinking-row"]');
-    expect(row.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(false);
-    const text = row.find('[data-testid="agg-thinking-text"]');
-    expect(text.classes()).toContain('is-tail');
-    expect(text.find('.agg-cursor').exists()).toBe(true);
-    expect(text.text()).toContain('第 40 行推理');
-    expect(text.text()).not.toContain('第 1 行推理');
-
-    await text.trigger('click');
-    const toggle = row.find('[data-testid="agg-thinking-toggle"]');
-    expect(toggle.exists()).toBe(true);
+    // header 常驻（可点开）
+    expect(row.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(true);
     expect(row.find('[data-testid="agg-thinking-running"]').text()).toBe('进行中');
-    expect(row.find('[data-testid="agg-thinking-text"]').classes()).not.toContain('is-tail');
+    // 进度 chip：字符数是这段时间里思考块唯一的可见反馈
+    const progress = row.find('[data-testid="agg-thinking-progress"]');
+    expect(progress.exists()).toBe(true);
+    expect(progress.text()).toContain('320');
+    // 正文不在 DOM（未点开 = 不收流式正文）
+    expect(row.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
+    expect(row.text()).not.toContain('第 1 行推理');
+    expect(row.text()).not.toContain('第 40 行推理');
+  });
+
+  it('进行中的思考·点开后：正文进场（点开才拉全文）', async () => {
+    const long = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行推理。`).join('\n');
+    const wrapper = mountAgg(
+      makeSegment([makeThinkingFlat(long, { endTime: undefined, progress: { bytes: 320, chars: 320 } })], { followedByText: false }),
+      true,
+    );
+    const row = wrapper.find('[data-testid="agg-thinking-row"]');
+    await row.find('[data-testid="agg-thinking-toggle"]').trigger('click');
+    const text = row.find('[data-testid="agg-thinking-text"]');
+    expect(text.exists()).toBe(true);
+    expect(text.classes()).not.toContain('is-tail');
+    expect(text.text()).toContain('第 1 行推理');
+    expect(text.text()).toContain('第 40 行推理');
   });
 
   it('落成后的段：缺 endTime 的思考也按已结束显示一行标签（无时长、无「进行中」、无正文）', async () => {
@@ -433,9 +453,12 @@ describe('process-aggregate-block live activity chip', () => {
     expect(chip.find('[data-testid="agg-activity-duration"]').text()).toBe('3s');
     // 卡内没有第二个实时计时：流式中的思考行不带时长
     expect(wrapper.find('[data-testid="agg-expanded"]').find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(false);
+    // [chat-log perf-batch P4] 流式期未点开：思考行只有 header + 进度 chip，无正文；
+    // 点卡头活动 chip 点开同一段思考（展开态由卡持有，两个入口同一份状态）。
+    expect(wrapper.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
     await chip.trigger('click');
     expect(wrapper.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="agg-thinking-text"]').exists()).toBe(true);
   });
 
   it('执行中的命令：chip =「执行命令」+ 计时；窗口里的命令行不显示耗时', () => {

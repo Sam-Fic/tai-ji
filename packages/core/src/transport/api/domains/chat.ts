@@ -298,6 +298,24 @@ export function abortBash(sessionId: string): Promise<void> {
 }
 
 /**
+ * [chat-log perf-batch P4] 按需拉取某块正文（思考链点开，api.md「命令」节 `body.subscribe`）。
+ *
+ * reply = `{ from: 0, text, closed }` 全量体；副作用 = runtime 把该连接的后续
+ * `message.delta_batch` 标记为携带该块 delta（点开前只收 progress）。
+ *
+ * 失败（无日志 / 块不在场）不 reject：runtime 恒回 `closed: true` + 空 text，调用方按
+ * 「本地已有正文」呈现——权威体在 block_end / message_end 记录里，本 RPC 只是流式期的
+ * 增量入口，不是正确性前提。
+ */
+export async function subscribeBody(
+  sessionId: string,
+  key: string,
+  contentIndex: number,
+): Promise<{ from: 0; text: string; closed: boolean; type: 'text' | 'thinking' }> {
+  return sendCommand('body.subscribe', { sessionId, key, contentIndex })
+}
+
+/**
  * 订阅指定 session 的流式消息事件，返回取消函数。
  * handler 收到分发联合形态的 ServerMessageUnion（type↔payload 配对由 ServerMessageMap 契约保证），
  * 调用方 switch on msg.type 即自动收窄 payload，无需 `as`。

@@ -45,6 +45,7 @@
  * 无法表达，D5：partial content 不进 reducer，entry 提交时以 reducer 为权威）。
  */
 import type {
+  BlockChunks,
   ContentBlock,
   Message,
   PiBranchSummaryEntry,
@@ -58,6 +59,8 @@ import type {
   ServerMessageType,
   ToolCall,
 } from '@taiji/shared'
+// [chat-log perf-batch] 分块链路的单点 join（块内容读出口；禁散落 .join('')）
+import { joinBlockChunks } from '@taiji/shared'
 import { applyEntry, createInitialChatViewState } from '../apply-entry'
 import { deriveToolResultOutputs, isPlainRecord, parseDiffStat } from '../apply-entry-utils'
 // [chat-flow-consistency D3/C1] 定稿重建与迟到帧定位实现体（独立模块，先例 entry-overlay）
@@ -80,6 +83,8 @@ import { commitMessages } from '../mutations'
 import { truncateToolCall } from '../truncate-tool-output'
 import { bashStartEffect, bashResultEffect, bashAbortedEffect } from '../bash-effects'
 import { blockEndEffect } from './block-close'
+// [chat-log perf-batch] message.delta_batch 消费（批内偏移幂等 + 分块链表 + 一批一次 ref 赋值）
+import { deltaBatchEffect } from './delta-batch'
 // [chat-log T-b2] notice 记录帧投影（taiji 自产提示行记录化）
 import { noticeRecordEffect } from './notice-record'
 // [chat-log identity-bind] bind 记录消费侧（durableKey → piEntryId 回填 + 冲突守卫）
@@ -233,6 +238,16 @@ function insertContentBlockByIndex(blocks: ContentBlock[], block: ContentBlock):
   const next = [...blocks]
   next.splice(insertAt, 0, block)
   return next
+}
+
+/**
+ * 块链表缺省初值（chat-log perf-batch）：无链表时以既有正文为首 chunk。
+ *
+ * 与 effects/delta-batch.ts 的 `initialChunks` 同规则——批路径与逐条路径必须共用同一初值，
+ * 否则「快照物化 / 旧 runtime 带正文而无链表」的气泡在两条通道下偏移基准不同。
+ */
+function initialChunks(existing: string): BlockChunks {
+  return existing === '' ? { chunks: [], len: 0 } : { chunks: [existing], len: existing.length }
 }
 
 
@@ -437,6 +452,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // [chat-log T-a2] 块闭合全量体记录（api.md 协议帧表）：实现体归位 effects/block-close.ts
   //（registry 只留接线，complete-streaming / finalized-rebuild 同款拆出先例——max-lines 红线）。
   'message.block_end': blockEndEffect,
+  // [chat-log perf-batch] 每 event-loop 拍一帧的增量批（transient 不进日志；records 段由
+  // runtime 侧另走 record 通道，本帧只承载 deltas / progress）。实现体归位
+  // effects/delta-batch.ts（偏移门控 + chunks 链表 + 单次 commit 的单点）。
+  'message.delta_batch': deltaBatchEffect,
 
   // [chat-log T-b2] taiji 自产提示行记录（api.md 协议帧表 message.notice 行）：实现体归位
   // effects/notice-record.ts（notice 记录的投影单点——kind → systemNotice 映射 + key 幂等）。
@@ -472,8 +491,12 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   'message.text_delta': (ctx, sid, payload) => {
     // [chat-log T-a2] 块级门控：text 块闭合（所属消息 message_end 已应用 = textFinalized，
     // 或该块 block_end 已应用）→ 晚到 delta 幂等丢弃（gate 在骨架 helper 内）
+    // [chat-log perf-batch] 逐条路径与批路径共用同一分块链表（textChunks + len），偏移锚
+    // 由 runtime 的 `from` 提供——legacy 帧补上该字段后同样可按 `block.len === from` 门控
+    // （F-2026-11-30-1 的根治点：陈旧 delta 不再错落到末位 assistant）。
     const delta = readString(payload, 'delta') ?? ''
     const contentIndex = readNumber(payload, 'contentIndex')
+    const from = readNumber(payload, 'from')
     updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       // 首个 text_delta push text 块到 contentBlocks（幂等：已含 text 块则不重复 push）。
       // 插入位置按 contentIndex 有序插入（§11 检查点 3），无 index 时退化为 append。
@@ -481,7 +504,13 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
       const contentBlocks = prevBlocks.some((b) => b.type === 'text')
         ? prevBlocks
         : insertContentBlockByIndex(prevBlocks, { type: 'text', refId: 'text', ...(contentIndex !== undefined ? { contentIndex } : {}) } satisfies ContentBlock)
-      return { ...m, content: m.content + delta, contentBlocks }
+      // 偏移门控：runtime 带了 from 才启用（旧 runtime 无该字段 → 缺省 append，保持现状）。
+      const existing = typeof m.content === 'string' ? m.content : ''
+      const block = m.textChunks ?? initialChunks(existing)
+      if (from !== undefined && block.len !== from) return undefined
+      const chunks = [...block.chunks, delta]
+      const textChunks = { chunks, len: block.len + delta.length }
+      return { ...m, content: joinBlockChunks(textChunks), contentBlocks, textChunks }
     })
   },
 
@@ -497,7 +526,9 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
       // fallback 随机 id 恒不在场，查重天然不影响缺省分支。
       const prevThinking = m.thinking ?? []
       if (prevThinking.some((t) => t.id === blockId)) return undefined
-      const thinking = [...prevThinking, { id: blockId, content: '', collapsed: true, startTime: Date.now() }]
+      // [chat-log perf-batch] contentIndex 写进块本体：delta_batch 按 (key, contentIndex)
+      // 定位块，UI 侧才能用同一个三元组发 body.subscribe（P4 思考链按需拉正文）。
+      const thinking = [...prevThinking, { id: blockId, content: '', collapsed: true, startTime: Date.now(), ...(contentIndex !== undefined ? { contentIndex } : {}) }]
       // push 到 contentBlocks（refId 复用 blockId，防两处分别 randomUUID 断链）。
       // 按 contentIndex 有序插入（§11 检查点 3），无 index 时退化为 append。
       const contentBlocks = insertContentBlockByIndex(m.contentBlocks ?? [], { type: 'thinking', refId: blockId, ...(contentIndex !== undefined ? { contentIndex } : {}) } satisfies ContentBlock)
@@ -521,12 +552,26 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   'message.thinking_delta': (ctx, sid, payload) => {
     // [chat-log T-a2] 块级门控：所属消息已定稿 → 丢弃（gate）；目标块自身已闭合
     //（endTime，thinking_end / block_end{thinking} 写入）或不存在 → no-op 不 commit
+    // [chat-log perf-batch] 与批路径共用分块链表（chunks + len + 单点 join）；偏移锚由
+    // runtime 的 `from` 提供（F-2026-11-30-1）。
     const delta = readString(payload, 'delta') ?? ''
+    const from = readNumber(payload, 'from')
+    const contentIndex = readNumber(payload, 'contentIndex')
     updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = [...(m.thinking ?? [])]
-      const last = thinking[thinking.length - 1]
+      let at = -1
+      if (contentIndex !== undefined) {
+        const anchor = (m.contentBlocks ?? []).find((b) => b.type === 'thinking' && b.contentIndex === contentIndex)
+        if (anchor !== undefined) at = thinking.findIndex((t) => t.id === anchor.refId)
+      }
+      if (at < 0) at = thinking.length - 1
+      const last = thinking[at]
       if (!last || typeof last.endTime === 'number') return undefined
-      thinking[thinking.length - 1] = { ...last, content: last.content + delta }
+      const block = last.chunks ?? initialChunks(last.content)
+      if (from !== undefined && block.len !== from) return undefined
+      const chunks = [...block.chunks, delta]
+      const nextBlock = { chunks, len: block.len + delta.length }
+      thinking[at] = { ...last, chunks: nextBlock, content: joinBlockChunks(nextBlock) }
       return { ...m, thinking }
     })
   },

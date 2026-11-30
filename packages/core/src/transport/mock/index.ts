@@ -1233,6 +1233,16 @@ const chatImpl = {
   },
 
   /**
+   * [chat-log perf-batch P4] body.subscribe mock：mock 无 runtime 日志，按「块不在场」回
+   * （closed: true + 空 text）——与 runtime 对未种子化 session 的回包同形，调用方按本地
+   * 已有正文呈现。
+   */
+  async subscribeBody(_sessionId: string, _key: string, _contentIndex: number): Promise<{ from: 0; text: string; closed: boolean; type: 'text' | 'thinking' }> {
+    await sleep(TIMING.ack)
+    return { from: 0, text: '', closed: true, type: 'thinking' }
+  },
+
+  /**
    * [投递所有权内核 u3b] 统一提交 mock：与 send 同流（ack + 流式序列），并广播一条
    * session.delivery 快照帧（direct/in-flight）供前端派生视图/morph 链路在 mock 模式可见。
    * 内核状态机不在 mock 层复刻（真实形态由 runtime 侧 u2/u3a 提供）——mock 只保证

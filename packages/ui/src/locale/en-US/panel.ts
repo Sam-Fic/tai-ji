@@ -224,6 +224,8 @@ export default {
     aggProcessLabel: 'Process',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
+    // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip
+    thinkingProgressChars: 'chars',
     procTapeEarlier: '{count} earlier',
     procTapeBelow: '{count} below',
     procTapeToTop: 'Back to top',

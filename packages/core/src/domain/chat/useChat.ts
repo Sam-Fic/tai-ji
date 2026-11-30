@@ -1369,6 +1369,28 @@ export function createUseChat(deps: UseChatDeps) {
   }
 
   /**
+   * [chat-log perf-batch P4] 按需拉取某块正文（思考链点开，api.md「命令」节 body.subscribe）。
+   *
+   * 两段：① 发 RPC 让 runtime 把该连接的后续 `message.delta_batch` 标记为携带该块 delta
+   * （出站过滤，点开前只收 progress）；② 把 reply 的 from:0 全量体写进投影——否则从点开到
+   * 下一个增量到达之间正文是空的（首拍可能隔一个事件循环）。
+   *
+   * 失败不 throw：RPC 失败时本地已有正文（快照 / block_end 权威体）照常显示，流式增量缺失
+   * 由 block_end 收敛（提示可丢、事实记录不受影响）。
+   */
+  async function subscribeBody(sessionId: string, key: string, contentIndex: number): Promise<void> {
+    try {
+      const reply = await deps.chatApi.subscribeBody(sessionId, key, contentIndex)
+      chat.applyBodySnapshot(sessionId, key, contentIndex, reply.text)
+    } catch (e) {
+      // best-effort 降级（非静默）：失败已显式 warn。投影不回流式增量，但正文的权威来源是
+      // block_end / message_end 记录（提示可丢、事实记录不受影响，design.md 契约要点 1），
+      // 故不 throw、不 toast——用户侧无恢复动作可做。
+      console.warn(`[useChat] body.subscribe failed sid=${sessionId} key=${key} idx=${contentIndex}:`, e)
+    }
+  }
+
+  /**
    * 手动触发后台压缩（C2 /compact 后台化）：确保会话级订阅（消费 session.compacting/
    * compacted 生命周期广播）→ 调 api.compactBackground（触发即回执，不等待压缩全程）。
    *
@@ -1569,6 +1591,8 @@ export function createUseChat(deps: UseChatDeps) {
     disposeSession,
     sendBash,
     abortBash,
+    // [chat-log perf-batch P4] 思考链按需拉正文（ChatViewDeps.subscribeBody 的壳侧装配源）
+    subscribeBody,
     // [u5a 退役] 前身 clearQueueState 转发（forceQuit 清 pi queue_update 快照）已删：
     // queueStates 分区及其读侧与写侧随本单元退役，pi 槽位回收由 delivery.drain 承担（u3c）。
     // 队列区数据源 = session.delivery 派生视图（disposeSession → clearDeliveryProjection 清理）。

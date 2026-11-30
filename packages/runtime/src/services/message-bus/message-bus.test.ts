@@ -573,7 +573,10 @@ describe('MessageBus', () => {
   })
 
   // ── D5-1：transient 消息无 seq、不入 ring、不推进 seq 计数 ──────────────────────
-  it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', () => {
+  // [chat-log perf-batch] delta 类 transient（text_delta / thinking_delta）在缺省 batch 模式下
+  // 被同拍合并成一条 message.delta_batch（拍尾 flush）；其余 transient（terminal.data /
+  // plugin:viewUpdate）仍逐条直传。transient 语义（无 seq / 不入 ring / 不推进计数器）不变。
+  it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', async () => {
     const bus = new MessageBus(10)
     const sid = 's1'
     const ws = createMockClient()
@@ -583,20 +586,22 @@ describe('MessageBus', () => {
     bus.publish(sid, createMockMessage('message.message_start', { n: 'base' }))
     expect(JSON.parse(ws.sent[0]).seq).toBe(1)
 
-    // transient：直传订阅者但无 seq 字段
+    // transient：直传订阅者但无 seq 字段。delta 类被同拍合并——下一条非 delta 帧发布前
+    // 先冲刷待发批（顺序保证），故批帧落在 terminal.data 之前。
     bus.publish(sid, createMockMessage('message.text_delta', { delta: 'tok' }))
     bus.publish(sid, createMockMessage('terminal.data', { chunk: 'out' }))
     bus.publish(sid, createMockMessage('plugin:viewUpdate', { view: 'v' }))
 
     expect(ws.sent).toHaveLength(4)
-    const t1 = JSON.parse(ws.sent[1])
+    const batch = JSON.parse(ws.sent[1])
     const t2 = JSON.parse(ws.sent[2])
     const t3 = JSON.parse(ws.sent[3])
     // transient 消息无 seq 字段（routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）
-    expect(t1.seq).toBeUndefined()
+    expect(batch.seq).toBeUndefined()
     expect(t2.seq).toBeUndefined()
     expect(t3.seq).toBeUndefined()
-    expect(t1.type).toBe('message.text_delta')
+    expect(batch.type).toBe('message.delta_batch')
+    expect(t2.type).toBe('terminal.data')
 
     // ring 长度不变（transient 不入 ring）、seq 计数不变（transient 不分配）
     const { snapshot, lastSeq } = bus.subscribe(sid, createMockClient())
