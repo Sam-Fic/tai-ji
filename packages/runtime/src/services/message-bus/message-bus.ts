@@ -83,7 +83,10 @@ function appendFrameJournal(
   })
 }
 
-/** streamRing 默认容量（O(1) 覆盖写环形缓冲）。 */
+/** streamRing 默认容量（O(1) 覆盖写环形缓冲）。
+ *  联动不变式：renderer quota-call-monitor 的去重分区容量 DEDUP_CAPACITY=1024 ≥ 本值
+ *  （回放不双计的前提，见 quota-call-monitor.ts 与 docs/quota-call-refresh/design.md）——
+ *  调大本值时必须同步调大该容量，否则 ring 回放的键会被去重集合淘汰 → 伪触发。 */
 const DEFAULT_RING_CAPACITY = 1000
 
 /**

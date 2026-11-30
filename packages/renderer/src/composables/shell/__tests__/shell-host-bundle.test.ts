@@ -72,6 +72,7 @@ import type {
   SkillDirConfig,
   SystemPromptConfig,
   TerminalConfig,
+  QuotaCallRefreshConfig,
 } from '@taiji/shared'
 import { apiConfigDomainMock } from '@/__tests__/helpers/api-facade-mock'
 import { useSessionStore } from '@/stores/session'
@@ -1556,6 +1557,7 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     cursorStyle: 'block',
     bell: false,
   }
+  const PROBE_QUOTA_CALL_REFRESH: QuotaCallRefreshConfig = { threshold: 7 }
   const PROBE_RETRY: LlmRetryConfig = { enabled: true, maxRetries: 1, baseDelayMs: 2 }
   const PROBE_RETRY_RULES: RetryableErrorRule[] = [
     {
@@ -1649,6 +1651,7 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     revealProviderApiKey: fwd('config', 'revealProviderApiKey', [PROBE_PID], (t, providerId) => t.revealProviderApiKey(providerId)),
     getSystemPrompt: fwd('config', 'getSystemPrompt', [], (t) => t.getSystemPrompt()),
     getTerminalConfig: fwd('config', 'getTerminalConfig', [], (t) => t.getTerminalConfig()),
+    getQuotaCallRefresh: fwd('config', 'getQuotaCallRefresh', [], (t) => t.getQuotaCallRefresh()),
     getRetryConfig: fwd('config', 'getRetryConfig', [], (t) => t.getRetryConfig()),
     getRetryRules: fwd('config', 'getRetryRules', [], (t) => t.getRetryRules()),
     getNetworkProxyConfig: fwd('config', 'getNetworkProxyConfig', [], (t) => t.getNetworkProxyConfig()),
@@ -1738,6 +1741,7 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     ),
     setSystemPrompt: fwd('config', 'setSystemPrompt', [PROBE_SYSTEM_PROMPT], (t, cfg) => t.setSystemPrompt(cfg)),
     setTerminalConfig: fwd('config', 'setTerminalConfig', [PROBE_TERMINAL], (t, cfg) => t.setTerminalConfig(cfg)),
+    setQuotaCallRefresh: fwd('config', 'setQuotaCallRefresh', [PROBE_QUOTA_CALL_REFRESH], (t, cfg) => t.setQuotaCallRefresh(cfg)),
     setRetryConfig: fwd('config', 'setRetryConfig', [PROBE_RETRY], (t, cfg) => t.setRetryConfig(cfg)),
     setRetryRules: fwd('config', 'setRetryRules', [PROBE_RETRY_RULES], (t, rules) => t.setRetryRules(rules)),
     setNetworkProxyConfig: fwd('config', 'setNetworkProxyConfig', [PROBE_NETWORK_PROXY], (t, cfg) =>
@@ -1833,6 +1837,7 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     ),
     onSystemPrompt: fwd('config', 'onSystemPrompt', [probeHandler], (t, h) => t.onSystemPrompt(h)),
     onTerminalConfig: fwd('config', 'onTerminalConfig', [probeHandler], (t, h) => t.onTerminalConfig(h)),
+    onQuotaCallRefresh: fwd('config', 'onQuotaCallRefresh', [probeHandler], (t, h) => t.onQuotaCallRefresh(h)),
     onRetryConfig: fwd('config', 'onRetryConfig', [probeHandler], (t, h) => t.onRetryConfig(h)),
     onRetryRules: fwd('config', 'onRetryRules', [probeHandler], (t, h) => t.onRetryRules(h)),
     onAuthDeviceCode: fwd('config', 'onAuthDeviceCode', [probeHandler], (t, h) => t.onAuthDeviceCode(h)),

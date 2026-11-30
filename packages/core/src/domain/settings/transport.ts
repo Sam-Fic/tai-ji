@@ -37,6 +37,7 @@ import type {
   SkillDirConfig,
   SystemPromptConfig,
   TerminalConfig,
+  QuotaCallRefreshConfig,
   SetProviderData,
   ConnectionTestResultRow,
   CodemodeEnabledResult,
@@ -219,6 +220,8 @@ export interface SettingsTransport {
   getSystemPrompt(): Promise<{ config: SystemPromptConfig; corrupted: boolean }>
   /** 读取终端配置（corrupted 语义同 getSystemPrompt） */
   getTerminalConfig(): Promise<{ config: TerminalConfig; corrupted: boolean }>
+  /** 读取调用计数刷新阈值（corrupted=true：磁盘文件损坏/越界已回落缺省 50） */
+  getQuotaCallRefresh(): Promise<{ config: QuotaCallRefreshConfig; corrupted: boolean }>
   /** 读取 LLM 重试配置（configured=false：无显式 retry 配置，config 为合并 pi 默认后的值） */
   getRetryConfig(): Promise<{ config: LlmRetryConfig; configured: boolean }>
   /** 读取重试规则合并视图（内置层基线⊕远程 + 用户自定义层，subagent-observability §3.3.12） */
@@ -299,6 +302,8 @@ export interface SettingsTransport {
   setSystemPrompt(config: SystemPromptConfig): Promise<{ config: SystemPromptConfig; corrupted: boolean }>
   /** 保存终端配置（失败 reject） */
   setTerminalConfig(config: TerminalConfig): Promise<{ config: TerminalConfig; corrupted: boolean }>
+  /** 保存调用计数刷新阈值（threshold 非正整数或越界 reject） */
+  setQuotaCallRefresh(config: QuotaCallRefreshConfig): Promise<{ config: QuotaCallRefreshConfig; corrupted: boolean }>
   /** 保存 LLM 重试配置（整体保存；越界 reject） */
   setRetryConfig(config: LlmRetryConfig): Promise<{ config: LlmRetryConfig; configured: boolean }>
   /** 保存重试规则用户自定义层（校验失败 reject；reply = 服务端读回终态） */
@@ -462,6 +467,8 @@ export interface SettingsTransport {
   // ── system 设置项 ──
   onSystemPrompt(h: (cfg: SystemPromptConfig, corrupted: boolean) => void): () => void
   onTerminalConfig(h: (cfg: TerminalConfig, corrupted: boolean) => void): () => void
+  /** 调用计数刷新阈值广播（多窗口同步，terminal 范式） */
+  onQuotaCallRefresh(h: (cfg: QuotaCallRefreshConfig, corrupted: boolean) => void): () => void
   /** LLM 重试配置广播（多窗口同步） */
   onRetryConfig(h: (payload: { config: LlmRetryConfig; configured: boolean }) => void): () => void
   /** 重试规则视图广播（保存成功后推回，多窗口同步） */

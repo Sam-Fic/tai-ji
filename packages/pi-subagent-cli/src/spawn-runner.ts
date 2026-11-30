@@ -53,7 +53,7 @@ import {
   type CollectResultArgs,
 } from "./output-collector.ts";
 import { createPromptAckTracker, type PromptAckResult, type PromptAckTracker } from "./prompt-ack.ts";
-import { createFd3RawMirrorWriter, type RawMirrorWriter } from "./raw-mirror.ts";
+import { createFd3RawMirrorWriter, setRecordModel, type RawMirrorWriter } from "./raw-mirror.ts";
 import { toErrorMessage } from "./error-message.ts";
 import {
   buildEnvBlock,
@@ -76,6 +76,7 @@ import {
   type SessionIdentityTracker,
 } from "./spawn-run-pump.ts";
 import { performGetStateHandshake } from "./get-state-handshake.ts";
+import { modelRefOfSnapshot } from "./get-state-snapshot.ts";
 import { sendPromptCommand } from "./stdin-writer.ts";
 import { cleanupTempPrompt, writePromptToTempFile } from "./temp-prompt.ts";
 import { WRAP_UP_HINT } from "./turn-limiter.ts";
@@ -746,6 +747,11 @@ export async function runSpawnOnce(
   const record = createReplayRecord();
   const startTime = Date.now();
   const modelRef = requireCanonicalModelRef(params.model);
+  // [quota-call-refresh §G2] 生效模型 stamp 播种（双写之一，另一处 = identity 同步监听
+  // 路径的 get_state 应答，取先生效者）：值 = 本 run 的 canonical 请求模型
+  // （pi 路由恒有值，见 requireCanonicalModelRef）——run 启动即持有，不等握手回包。
+  // 注册表条目跨 run 保留（record 复用时接续，不在此处重置）。
+  setRecordModel(params.recordId, `${modelRef.provider}/${modelRef.id}`);
   // [M2 D3] prompt 回执 tracker（spawn 成功后装配；finally 必达 dispose——正常
   // 完成 / 异常 / 取消三路都经过）。
   let ackTracker: PromptAckTracker | undefined;
@@ -834,7 +840,12 @@ export async function runSpawnOnce(
     // 异步到达，无空窗）。
     const runEnd: RunEndState = { endedCleanly: false };
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
-    const identity = createSessionIdentityTracker(params.sessionDir, callbacks);
+    // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
+    // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。
+    const identity = createSessionIdentityTracker(params.sessionDir, callbacks, (fields) => {
+      const ref = modelRefOfSnapshot(fields)
+      if (ref !== undefined) setRecordModel(params.recordId, ref);
+    });
     // [M2 D3] prompt 送达回执 tracker + 诊断计数器：prompt response 是唯一成功
     // 回执；onFailure = 记录 runEnd.promptAckFailure + 杀链（SIGKILL 直杀，run 以
     // 失败 outcome 收尾，终态文案带诊断快照）。（原零输出看门狗已随时间机制删除。）
@@ -912,6 +923,10 @@ export async function runSpawnOnce(
     //    身份回填主体在 identity 的响应行同步路径（见 spawn-run-pump.ts 头注），此处
     //    仅兜底超时重试轮次拿到的新值（同值去重，不重发 handleReady）。
     void performGetStateHandshake(child, identity.addStateListener).then((r) => {
+      // [quota-call-refresh §G2] stamp 播种的握手腿：applyGetStateFields 内含 stamp 写点
+      // （createSessionIdentityTracker 的 onStateAnswer 单点）——握手 `.then` 与 stdout
+      // 响应行的同步路径共用同一写点，取先生效者；同步路径不依赖 sessionFile 在手，故
+      // 应答缺 sessionFile（握手 promise 不 settle）时 stamp 也已播种。
       identity.applyGetStateFields(r);
     });
 

@@ -6368,6 +6368,38 @@
       "owner": "packages/renderer/src/composables/effects",
       "authority": "docs/architecture/cross-platform-divergences.md",
       "note": "R2 态：真实运行形态 = pre-commit 平台分歧段（staged 即跑，无 SKIP 独立开关，总开关 SKIP_ALL_CHECKS 兜底）；语义登记 SSOT = cross-platform-divergences.md，机器豁免 = 脚本内 PLATFORM_SITE_ALLOWLIST（文件×模式，逐条附理由），新增合法站点先登记后加白；零第三方依赖"
+    },
+    {
+      "id": "E2E-QUOTACALL-01",
+      "summary": "quota-call-refresh 真机链：provider 调用量驱动套餐浮层刷新（真实 dev 实例 + mock-http 零 token + 自建 quota 计数端点；主路径计数触发/未启用零触发/回放不双计 + 引擎路径归因/阈值配置，trunk 三 scenario 已过，枝叶 scenario 随枝交付；阴性静态扫描 check-quota-call-refresh-static.mjs 同族资产）",
+      "scope": [
+        "packages/renderer/src/composables/features/model/quota-call-monitor.ts",
+        "packages/renderer/src/composables/features/model/useQuotaQuery.ts",
+        "packages/core/src/coordination/route-inbound.ts",
+        "packages/shared/src/quota-call-refresh.ts",
+        "packages/runtime/src/services/quota-call-refresh-config-helper.ts",
+        "scripts/verify-quota-call-refresh.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/verify-quota-call-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-quota-call-refresh-static.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/verify-quota-call-refresh.mjs main-path",
+      "owner": "packages/renderer/src/composables/features/model",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "ci": {
+        "runnable": false,
+        "skipReason": "真机验收资产：每条 case 起独立 dev 实例（mock-http + CDP），分钟级耗时与独占资源，按改动范围触发（on-diff），不进 CI 固定环节——R2 登记"
+      }
     }
   ]
 }
