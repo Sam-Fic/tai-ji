@@ -740,6 +740,20 @@ function mainDispatchScript({ modelRef, task, slug, notifyText }) {
 }
 
 /** 等孙进程 record 离开 running（终态判定走 subagent.list，禁固定 sleep 后断言）。 */
+/** 单条 subagent 记录是否已到终态（status 非 running / 带 stopReason / 带 outcome 任一）。 */
+function isSubagentRecordTerminal(record) {
+  return (record && record.status !== 'running') || record?.stopReason !== undefined || record?.outcome !== undefined
+}
+
+/** diag 用的记录字段行（缺席字段统一 <none> 占位）。 */
+function subagentRecordDiagText(record) {
+  const f = (v) => v ?? '<none>'
+  return (
+    `slug=${f(record?.slug)} status=${f(record?.status)} ` +
+    `stopReason=${f(record?.stopReason)} model=${f(record?.model)} turns=${f(record?.turns)}`
+  )
+}
+
 async function waitForSubagentTerminal(proto, sessionId, slug) {
   const deadline = Date.now() + SUBAGENT_TERMINAL_TIMEOUT_MS
   let record = null
@@ -748,15 +762,10 @@ async function waitForSubagentTerminal(proto, sessionId, slug) {
     const reply = await proto.call('session.getSubagents', { sessionId }, { timeoutMs: 60_000 })
     lastList = reply.subagents ?? []
     record = lastList.find((r) => r.slug === slug) ?? lastList[0] ?? null
-    const terminal =
-      (record && record.status !== 'running') || record?.stopReason !== undefined || record?.outcome !== undefined
-    if (terminal) break
+    if (isSubagentRecordTerminal(record)) break
     await sleep(POLL_INTERVAL_MS)
   }
-  diag(
-    `subagent record: slug=${record?.slug ?? '<none>'} status=${record?.status ?? '<none>'} ` +
-      `stopReason=${record?.stopReason ?? '<none>'} model=${record?.model ?? '<none>'} turns=${record?.turns ?? '<none>'}`,
-  )
+  diag(`subagent record: ${subagentRecordDiagText(record)}`)
   return { record, records: lastList }
 }
 
@@ -1929,6 +1938,98 @@ async function runEngineAttribution() {
  * 引擎不支持热切 = 在途热切不可驱），则不虚构 C 命中——改断言 spawn 时归因即正确
  * （B 端点恰好 1 次）+ 热切通道可达（RPC 有回执不报错），并落 hot_switch_in_flight=0。
  */
+/** 热切 RPC 回执契约登记（kind 分支 + effective 模型串 / 降级 note）。 */
+function contractHotSwitchReply(reply) {
+  contract('hot_switch_reply_kind', reply?.kind ?? '<none>')
+  if (reply?.kind === 'effective') {
+    contract('hot_switch_effective_model', `${reply.effectiveModel?.provider}/${reply.effectiveModel?.modelId}`)
+    contract('hot_switch_in_flight', 1)
+  } else {
+    contract('hot_switch_in_flight', 0)
+    contract('hot_switch_note', reply?.note ?? '<none>')
+  }
+}
+
+/** 等子进程对目标模型的请求计数达到 min（在途热切的机器判据；条件轮询）。 */
+async function waitForSubagentRequestsAtLeast(instance, model, min) {
+  const deadline = Date.now() + SUBAGENT_TERMINAL_TIMEOUT_MS
+  while (subagentRequestCount(instance, model) < min && Date.now() < deadline) {
+    await sleep(POLL_INTERVAL_MS)
+  }
+}
+
+/** record 终态收敛断言 + 双端点计数契约登记（B/C 请求总数）。 */
+async function assertSubagentTerminalAndCounts(proto, instance, sessionId, slug) {
+  const { record } = await waitForSubagentTerminal(proto, sessionId, slug)
+  assertThat(
+    '孙进程 record 收敛到终态',
+    record !== null && record.status !== 'running',
+    `record.status != running（slug=${slug}）`,
+    `record=${JSON.stringify(record ?? null).slice(0, 300)}`,
+  )
+  contract('sub_b_requests', subagentRequestCount(instance, SUB_MODEL_B))
+  contract('sub_c_requests', subagentRequestCount(instance, SUB_MODEL_C))
+}
+
+/** effective 分支断言：热切后 C 恰 1 命中（stamp 随 setModel 回写更新），B/A 零新增。 */
+async function assertEngineHotSwitchEffective(counter, before) {
+  const cAfter = await waitForQuotaHits(counter, PROVIDER_ID_C, 1)
+  const bAfter = counter.countFor(PROVIDER_ID_B)
+  const aAfter = counter.countFor(PROVIDER_ID)
+  contract('provider_c_quota_fetches_after', cAfter)
+  contract('provider_b_quota_fetches_delta', bAfter - before.bBefore)
+  contract('provider_a_quota_fetches_delta', aAfter - before.aBefore)
+  assertThat(
+    '热切后 C 的 quota 端点恰好命中 1 次（stamp 随 setModel 回写更新）',
+    cAfter === 1,
+    'provider_c_quota_fetches_after=1',
+    `provider_c_quota_fetches_after=${cAfter} hits=${JSON.stringify(counter.hits)}`,
+  )
+  assertThat(
+    '热切后 B 的 quota 端点无新增（切换前的累计未过阈值）',
+    bAfter - before.bBefore === 0,
+    'provider_b_quota_fetches_delta=0',
+    `provider_b_quota_fetches_delta=${bAfter - before.bBefore} hits=${JSON.stringify(counter.hits)}`,
+  )
+  assertThat(
+    'A 的 quota 端点零新增（未错归因到主 agent 模型）',
+    aAfter - before.aBefore === 0,
+    'provider_a_quota_fetches_delta=0',
+    `provider_a_quota_fetches_delta=${aAfter - before.aBefore} hits=${JSON.stringify(counter.hits)}`,
+  )
+}
+
+/** 降级分支断言：在途热切不可驱——spawn 归因即正确（B 恰 1、C 零、A 零新增），不虚构 C 命中。 */
+async function assertEngineHotSwitchDegraded(counter, before, kind) {
+  // 降级路径（fact-check 未核实风险节）：在途热切不可驱——不虚构 C 命中，改断言
+  // spawn 时归因即正确（全部帧带 B → B 端点恰好 1 次）+ 通道可达（回执在场）。
+  diag(`hot switch not in-flight (kind=${kind ?? '<none>'}) — degraded assertions`)
+  const bAfter = await waitForQuotaHits(counter, PROVIDER_ID_B, 1)
+  const cAfter = counter.countFor(PROVIDER_ID_C)
+  const aAfter = counter.countFor(PROVIDER_ID)
+  contract('provider_b_quota_fetches', bAfter)
+  contract('provider_c_quota_fetches', cAfter)
+  contract('provider_a_quota_fetches_delta', aAfter - before.aBefore)
+  assertThat(
+    '降级：spawn 时归因即正确（未热切，全部帧归因到 B → B 端点恰好 1 次）',
+    bAfter === 1,
+    'provider_b_quota_fetches=1',
+    `provider_b_quota_fetches=${bAfter} hits=${JSON.stringify(counter.hits)}`,
+  )
+  assertThat(
+    '降级：C 端点零命中（热切未在途生效，不虚构命中）',
+    cAfter === 0,
+    'provider_c_quota_fetches=0',
+    `provider_c_quota_fetches=${cAfter} hits=${JSON.stringify(counter.hits)}`,
+  )
+  assertThat(
+    '降级：A 端点零新增（未错归因到主 agent 模型）',
+    aAfter - before.aBefore === 0,
+    'provider_a_quota_fetches_delta=0',
+    `provider_a_quota_fetches_delta=${aAfter - before.aBefore} hits=${JSON.stringify(counter.hits)}`,
+  )
+}
+
 async function runEngineHotSwitchAttribution() {
   const THRESHOLD = 10
   const SUB_ROUNDS = 18
@@ -1997,86 +2098,17 @@ async function runEngineHotSwitchAttribution() {
     diag(`subagent recordId=${recordId}`)
 
     // 在途热切：孙进程确定在跑（mock 已受理 N 次子演员请求）才发 RPC
-    const switchDeadline = Date.now() + SUBAGENT_TERMINAL_TIMEOUT_MS
-    while (subagentRequestCount(instance, SUB_MODEL_B) < HOT_SWITCH_AFTER_REQUESTS && Date.now() < switchDeadline) {
-      await sleep(POLL_INTERVAL_MS)
-    }
-    const observedBeforeSwitch = subagentRequestCount(instance, SUB_MODEL_B)
-    diag(`sub-b requests before switch=${observedBeforeSwitch}`)
+    await waitForSubagentRequestsAtLeast(instance, SUB_MODEL_B, HOT_SWITCH_AFTER_REQUESTS)
+    diag(`sub-b requests before switch=${subagentRequestCount(instance, SUB_MODEL_B)}`)
 
     const reply = await hotSwitchModel(proto, recordId, PROVIDER_ID_C, SUB_MODEL_C)
-    contract('hot_switch_reply_kind', reply?.kind ?? '<none>')
-    if (reply?.kind === 'effective') {
-      contract('hot_switch_effective_model', `${reply.effectiveModel?.provider}/${reply.effectiveModel?.modelId}`)
-      contract('hot_switch_in_flight', 1)
-    } else {
-      contract('hot_switch_in_flight', 0)
-      contract('hot_switch_note', reply?.note ?? '<none>')
-    }
-
-    const { record } = await waitForSubagentTerminal(proto, sessionId, slug)
-    assertThat(
-      '孙进程 record 收敛到终态',
-      record !== null && record.status !== 'running',
-      `record.status != running（slug=${slug}）`,
-      `record=${JSON.stringify(record ?? null).slice(0, 300)}`,
-    )
-    contract('sub_b_requests', subagentRequestCount(instance, SUB_MODEL_B))
-    contract('sub_c_requests', subagentRequestCount(instance, SUB_MODEL_C))
+    contractHotSwitchReply(reply)
+    await assertSubagentTerminalAndCounts(proto, instance, sessionId, slug)
 
     if (reply?.kind === 'effective') {
-      const cAfter = await waitForQuotaHits(counter, PROVIDER_ID_C, 1)
-      const bAfter = counter.countFor(PROVIDER_ID_B)
-      const aAfter = counter.countFor(PROVIDER_ID)
-      contract('provider_c_quota_fetches_after', cAfter)
-      contract('provider_b_quota_fetches_delta', bAfter - bBefore)
-      contract('provider_a_quota_fetches_delta', aAfter - aBefore)
-      assertThat(
-        '热切后 C 的 quota 端点恰好命中 1 次（stamp 随 setModel 回写更新）',
-        cAfter === 1,
-        'provider_c_quota_fetches_after=1',
-        `provider_c_quota_fetches_after=${cAfter} hits=${JSON.stringify(counter.hits)}`,
-      )
-      assertThat(
-        '热切后 B 的 quota 端点无新增（切换前的累计未过阈值）',
-        bAfter - bBefore === 0,
-        'provider_b_quota_fetches_delta=0',
-        `provider_b_quota_fetches_delta=${bAfter - bBefore} hits=${JSON.stringify(counter.hits)}`,
-      )
-      assertThat(
-        'A 的 quota 端点零新增（未错归因到主 agent 模型）',
-        aAfter - aBefore === 0,
-        'provider_a_quota_fetches_delta=0',
-        `provider_a_quota_fetches_delta=${aAfter - aBefore} hits=${JSON.stringify(counter.hits)}`,
-      )
+      await assertEngineHotSwitchEffective(counter, { aBefore, bBefore })
     } else {
-      // 降级路径（fact-check 未核实风险节）：在途热切不可驱——不虚构 C 命中，改断言
-      // spawn 时归因即正确（全部帧带 B → B 端点恰好 1 次）+ 通道可达（回执在场）。
-      diag(`hot switch not in-flight (kind=${reply?.kind ?? '<none>'}) — degraded assertions`)
-      const bAfter = await waitForQuotaHits(counter, PROVIDER_ID_B, 1)
-      const cAfter = counter.countFor(PROVIDER_ID_C)
-      const aAfter = counter.countFor(PROVIDER_ID)
-      contract('provider_b_quota_fetches', bAfter)
-      contract('provider_c_quota_fetches', cAfter)
-      contract('provider_a_quota_fetches_delta', aAfter - aBefore)
-      assertThat(
-        '降级：spawn 时归因即正确（未热切，全部帧归因到 B → B 端点恰好 1 次）',
-        bAfter === 1,
-        'provider_b_quota_fetches=1',
-        `provider_b_quota_fetches=${bAfter} hits=${JSON.stringify(counter.hits)}`,
-      )
-      assertThat(
-        '降级：C 端点零命中（热切未在途生效，不虚构命中）',
-        cAfter === 0,
-        'provider_c_quota_fetches=0',
-        `provider_c_quota_fetches=${cAfter} hits=${JSON.stringify(counter.hits)}`,
-      )
-      assertThat(
-        '降级：A 端点零新增（未错归因到主 agent 模型）',
-        aAfter - aBefore === 0,
-        'provider_a_quota_fetches_delta=0',
-        `provider_a_quota_fetches_delta=${aAfter - aBefore} hits=${JSON.stringify(counter.hits)}`,
-      )
+      await assertEngineHotSwitchDegraded(counter, { aBefore, bBefore }, reply?.kind)
     }
     out('RESULT engine-hot-switch-attribution PASS')
   } finally {

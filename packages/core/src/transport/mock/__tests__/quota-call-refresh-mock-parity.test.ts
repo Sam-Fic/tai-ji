@@ -12,4 +12,23 @@ describe('mock config.setQuotaCallRefresh 规范化对偶（D4-8）', () => {
     const reply = await configMock.setQuotaCallRefresh({ threshold: 5, extra: 'x' } as never)
     expect(reply).toEqual({ config: { threshold: 5 }, corrupted: false })
   })
+
+  it('get 返回缺省阈值 50（corrupted=false），与 runtime 读侧同形', async () => {
+    const reply = await configMock.getQuotaCallRefresh()
+    expect(reply).toEqual({ config: { threshold: 50 }, corrupted: false })
+  })
+
+  it('set 后广播规范化 config（订阅面 = 初推当前值 + set 广播，与 runtime 订阅语义一致）', async () => {
+    const seen: Array<{ cfg: { threshold: number }; corrupted: boolean }> = []
+    const off = configMock.onQuotaCallRefresh((cfg, corrupted) => seen.push({ cfg, corrupted }))
+    // 订阅即微任务初推当前快照（模拟 runtime sendInitialState，工厂 queueMicrotask 语义）
+    await Promise.resolve()
+    expect(seen).toEqual([{ cfg: { threshold: 50 }, corrupted: false }])
+    await configMock.setQuotaCallRefresh({ threshold: 9, extra: 'x' } as never)
+    expect(seen).toEqual([
+      { cfg: { threshold: 50 }, corrupted: false },
+      { cfg: { threshold: 9 }, corrupted: false },
+    ])
+    off()
+  })
 })
