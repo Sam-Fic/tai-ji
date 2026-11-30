@@ -82,6 +82,8 @@ import { bashStartEffect, bashResultEffect, bashAbortedEffect } from '../bash-ef
 import { blockEndEffect } from './block-close'
 // [chat-log T-b2] notice 记录帧投影（taiji 自产提示行记录化）
 import { noticeRecordEffect } from './notice-record'
+// [chat-log identity-bind] bind 记录消费侧（durableKey → piEntryId 回填 + 冲突守卫）
+import { bindRecordEffect, settleBindOnMessageEnd } from './bind-record'
 import { randomUuid } from '../../../utils/random-uuid'
 import { applyEntryFrameWithOverlay } from './entry-overlay'
 import { isDevMode } from '../../../platform/dev-mode'
@@ -357,6 +359,18 @@ function modelSwitchInsertIndex(messages: Message[]): number {
 }
 
 
+/**
+ * [chat-log identity-bind] message_end 帧的 durableKey（api.md「协议帧」表该帧字段）：
+ * 顶层冗余字段优先，缺省回退 entry 消息体的 `taijiMsgId`（钩子写入、随 entry 持久化）——
+ * 旧 runtime 只带 entry 不带顶层字段时仍可取到。两者皆无 = 该消息未绑定。
+ */
+function messageEndDurableKeyOf(payload: Record<string, unknown>, entry: unknown): string | undefined {
+  const fromFrame = readString(payload, 'durableKey')
+  if (fromFrame !== undefined) return fromFrame
+  const v = (entry as { message?: { taijiMsgId?: unknown } } | undefined)?.message?.taijiMsgId
+  return typeof v === 'string' && v !== '' ? v : undefined
+}
+
 const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> = {
   // ── 主流式生命周期（chunk 创建/收尾 + isGenerating 派生）──
   'message.message_start': (ctx, sid, payload) => {
@@ -427,6 +441,12 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // [chat-log T-b2] taiji 自产提示行记录（api.md 协议帧表 message.notice 行）：实现体归位
   // effects/notice-record.ts（notice 记录的投影单点——kind → systemNotice 映射 + key 幂等）。
   'message.notice': noticeRecordEffect,
+
+  // [chat-log identity-bind] durable key → pi entry id 绑定记录（api.md 协议帧表 message.bind
+  // 行）：实现体归位 effects/bind-record.ts（按 durableKey 回填 piEntryId + 冲突守卫 +
+  // 先于 message_end 到达的待缺索引）。顺序门控豁免类帧，见 core store
+  // SEQ_GATE_EXEMPT_TYPES。
+  'message.bind': bindRecordEffect,
 
 
 
@@ -637,6 +657,7 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // 锚定优先、位置兜底（帧级 messageId 锚点，interpreter 附加；缺失回退位置）。重建不改
     // status（streaming 保持到回合级 message.complete 统一收尾——sealed guard 与后续消息
     // 定位依赖 streaming 态）。
+    const messageEndDurableKey = messageEndDurableKeyOf(payload, entry)
     if ((entry as PiMessageEntry).message?.role === 'assistant') {
       // [chat-log T-a1] 锚点读序同 message_start：key（新契约）优先，messageId（旧名）兼容。
       rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'key') ?? readString(payload, 'messageId'))
@@ -663,6 +684,12 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     } else {
       ctx.applyEntryFrame(sid, entry as PiEntry)
     }
+    // [chat-log identity-bind] bind 收敛：durableKey 缺省（旧版 runtime / 扩展未装）→
+    // warn 一次不猜；先于本记录到达的 bind（待缺索引）此刻应用并清理。只在承载 durable
+    // 身份的 role（user / assistant）上做——toolResult / custom / system 结构上无
+    // taijiMsgId（其文件侧身份走种子路径的 entry.id），不参与 bind。
+    const role = (entry as { message?: { role?: unknown } }).message?.role
+    if (role === 'user' || role === 'assistant') settleBindOnMessageEnd(ctx, sid, messageEndDurableKey)
   },
 
   'message.tool_call_update': (ctx, sid, payload) => {

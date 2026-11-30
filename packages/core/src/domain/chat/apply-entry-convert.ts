@@ -372,6 +372,19 @@ export function assistantReplayError(body: PiMessageBody): { error?: string } {
   return { error: raw !== undefined ? formatTurnErrorPresentation(raw) : ASSISTANT_ERROR_FALLBACK_TEXT }
 }
 
+/**
+ * durable key 派生（chat-log identity-bind 枝，design.md 契约要点 6）：pi 消息体的
+ * `taijiMsgId`（host-internals `message_end` 替换钩子写入、随 entry 持久化）。
+ *
+ * live 与 reload 两路经同一点派生（message_end 帧的 entry 载荷与文件 entry 同构）→
+ * 「live ≡ reload」对 durableKey 构造性成立，`message.bind` 记录按它 1:1 回填 piEntryId。
+ * 缺省（旧文件 / 扩展未装）= 该消息未绑定，消费方按 live key 处理，不报错不猜。
+ */
+export function durableKeyField(body: PiMessageBody): { durableKey?: string } {
+  const v = body.taijiMsgId
+  return typeof v === 'string' && v !== '' ? { durableKey: v } : {}
+}
+
 function buildMessage(
   body: PiMessageBody,
   entryId: string | undefined,
@@ -396,6 +409,7 @@ function buildMessage(
     ...fileChangesField(body, acc.toolCalls),
     ...usageField(body),
     ...assistantReplayError(body),
+    ...durableKeyField(body),
   }
 }
 
@@ -431,6 +445,7 @@ function deriveHandoffInstructionMessage(
     timestamp: body.timestamp ?? fallbackTs,
     // piEntryId 语义与 buildMessage 一致（fork 定位截断点用；交接指令行同样可作 fork 锚）
     ...(entryId !== undefined && { piEntryId: entryId }),
+    ...durableKeyField(body),
     handoffInstruction: { text },
   }
 }

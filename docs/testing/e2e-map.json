@@ -6502,6 +6502,35 @@
       "owner": "packages/runtime/src/services/session-log",
       "authority": "docs/chat-log/acceptance.md",
       "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04 串行、不可并发）；PR / merge / CI 门禁不跑。撤回经产品 UI 路径驱动（hover user 气泡 → user-bubble-actions 槽内 msg-revoke-button；动作钮默认 opacity-0 + pointer-events-none，须先 hover）；turn 定位用精确 testid turn-<index>（`turn-` 前缀选择器会误命中 turn-meta-* 等同前缀元素，.last() 取到的可能不含 user 气泡——实测 hover 超时）。撤回后 history 重拉是主路径（session_tree 无事件可订阅）；「模型上下文是否不再引用被撤内容」faux 下不可证（notProvable）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-revoke-refresh.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/revoke-refresh.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
+    },
+    {
+      "id": "E2E-CHATLOG-06",
+      "summary": "chat-log I1 身份绑定回填：faux 一轮含 toolUse + text 的回合（composer 真实路径下发带哨兵 prompt，投递内核自动附 clientUuid 标记）→ session.logDump 有 bind 记录且 durableKey 与 UI 用户气泡 key 同值、piEntryId 与 pi 会话文件 user entry id 一致；每个 assistant message_end 记录带 durableKey = pi 文件 entry.message.taijiMsgId 且有 bind；分区内 durableKey 唯一；pi 文件零 taiji.client-msg-id / 零 taiji:assistant-entry-id custom entry（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "extensions/taiji/host-internals/src/**",
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/identity-bind.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/identity-bind.mjs --repo . --artifacts-dir .run/chat-log-artifacts/identity-bind",
+      "owner": "extensions/taiji/host-internals/src",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT（AI agent 驱动的验收进程树继承该标记会让 pi 判为 subagent，background bash 等分支降级——剧本开头有守卫）。durableKey 来源 = host-internals pi message_end 替换钩子写进消息体的 taijiMsgId（随 entry 持久化），piEntryId 来源 = agent_end 钩子按对象身份在 ctx.sessionManager.getBranch() 查到的 entry id；「durableKey 与 UI 用户气泡 key 同值」经 session.history 快照消息 durableKey（快照即 UI 渲染源）+ clientUuid 形态两条协议级证据合取（DOM 不暴露消息 id，不做 DOM id 注入）。bind 先于 message_end 到达的时序边界由轻量探针 I2（packages/core/probes/chat-log/bind-conflict.mts）覆盖，不进本真机。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/identity-bind.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
     }
   ]
 }

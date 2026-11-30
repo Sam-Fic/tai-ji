@@ -8,6 +8,7 @@ import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
 import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
+import { clearBindRecordState } from './effects/bind-record'
 import {
   applyEntry,
   createChatViewStateBuffer,
@@ -34,6 +35,7 @@ import type {
   Segment,
   ServerMessage,
   ServerMessageMap,
+  ServerMessageType,
   SessionLogRecord,
   SubagentDirectiveData,
   ToolCall,
@@ -116,10 +118,10 @@ function snapshotAnchor(snapshot: HistorySnapshot): string | null | undefined {
  * tool_call_end / file_changes / changeSetInvalidated）与 bind 的 seq 是 runtime 发布序——
  * 在 hook / diff 链 await 之后分配，可晚于其后 pi 事件的记录到达——不参与「appliedSeq+1」
  * 顺序门控：按 key 幂等 upsert（应用走现有 effects 的 id / toolCallId 锚定幂等路径）、不进
- * 待缺缓冲、不推进 appliedSeq。message.bind 帧类型随 identity-bind 枝登记协议帧（本集合先按
- * 字面量豁免，帧类型登记后收窄为 ServerMessageType 集合）。
+ * 待缺缓冲、不推进 appliedSeq。message.bind 帧类型随 identity-bind 枝登记协议帧，本集合
+ * 收窄为 ServerMessageType 正式成员（T-a1 遗留的过渡期字面量集合）。
  */
-const SEQ_GATE_EXEMPT_TYPES: ReadonlySet<string> = new Set<string>([
+const SEQ_GATE_EXEMPT_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMessageType>([
   'message.tool_call_start',
   'message.tool_call_end',
   'message.file_changes',
@@ -419,6 +421,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       entryStates.delete(sid)
       // [chat-log T-a1] 折叠状态同点清理（重建型簿记，驱逐重进后由新快照重建）
       foldStates.delete(sid)
+      // [chat-log identity-bind] bind 待缺索引同点清理（重建型簿记，同上）
+      clearBindRecordState(sid)
       // [u4d] 截断窗口状态同点清理（重建型，驱逐重进后重 hydrate 重建）
       clearHistoryWindow(sid)
       // [session-cold-switch-perf §3.3-3] 基线前置 tick 分区同点清理（重建型事件计数，
@@ -706,6 +710,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       st.records.clear()
       // [chat-log T-a2] 回合在途复位（重算源 = 随后的新纪元快照 inflight，整体替换时重算）
       setTurnInFlight(sessionId, false)
+      // [chat-log identity-bind] 待缺 bind 索引同点作废（旧纪元帧不跨纪元重放；新纪元的
+      // bind 由重种子后的 live 帧重新到达）
+      clearBindRecordState(sessionId)
       return
     }
     // 旧 epoch 帧一律忽略（纪元已翻转）
@@ -1356,6 +1363,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     entryStates.delete(sessionId)
     // [chat-log T-a1] 会话日志折叠状态同点清理（快照/记录簿记随分区销毁；重进由新快照重建）
     foldStates.delete(sessionId)
+    // [chat-log identity-bind] bind 待缺索引与 warn 去重簿记同点清理（随分区销毁，重进由
+    // 新快照与 live 帧重建）
+    clearBindRecordState(sessionId)
     // [D3 closure] executingBash ephemeral 分区同点清理（bash-effects 模块级 Map 挂接本
     // 编排——session 删除无残留；形态定案理由见 bash-effects.ts 文件头注释）
     clearExecutingBash(sessionId)

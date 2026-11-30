@@ -27,6 +27,7 @@ export const CHAT_LOG_FRAME_CLASSES: Readonly<Record<string, ChatLogFrameClass>>
   'message.tool_call_start': 'record',
   'message.tool_call_end': 'record',
   // 以下 record 类生产点随 log-runtime / perf-batch 枝落地（分类先行，生产即入日志）
+  // identity-bind 枝已接线 message.bind 的生产点（event-adapter handleAgentEnd → bindFrames）
   'message.bind': 'record',
   'message.epoch': 'record',
   'message.notice': 'record',
@@ -80,9 +81,10 @@ function frameEntryMessageField(payload: unknown, field: string): string | undef
 /**
  * 帧级幂等键提取（design.md 契约要点 6）：assistant = runtime live key `a-<uuid>`
  * （payload.key 优先、messageId 兼容回退——message_start 占位与 message_end 同 key）；
- * user = `u-<clientUuid>`（本段 host-internals 替换钩子未接线，无 taijiMsgId → ''，core 侧
- * 按 warn 处理）；toolResult / tool 帧 = pi toolCallId；其余 record 帧 = payload.key。
- * `''` = 未绑定。
+ * user = `u-<clientUuid>`（= host-internals 替换钩子写的 durableKey，runtime 已把它落进
+ * payload.key；缺省 = 钩子未接线，core 侧按 warn 处理）；toolResult / tool 帧 = pi toolCallId；
+ * `message.bind` = payload.durableKey（api.md 协议帧表该帧的字段名；记录键即 durable key）；
+ * 其余 record 帧 = payload.key。`''` = 未绑定。
  */
 export function chatLogRecordKey(type: string, payload: unknown): string {
   switch (type) {
@@ -97,6 +99,9 @@ export function chatLogRecordKey(type: string, payload: unknown): string {
     case 'message.tool_call_start':
     case 'message.tool_call_end':
       return readFrameString(payload, 'key') ?? frameEntryMessageField(payload, 'toolCallId') ?? ''
+    case 'message.bind':
+      // durableKey 是该帧的权威字段（api.md）；key 回退供「已按记录键补写过」的形态
+      return readFrameString(payload, 'durableKey') ?? readFrameString(payload, 'key') ?? ''
     default:
       return readFrameString(payload, 'key') ?? ''
   }

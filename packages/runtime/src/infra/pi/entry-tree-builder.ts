@@ -80,6 +80,11 @@ const DEFER_MARKER_RE = MSG_ID_TAG_BARE_RE
  * 冲突 warn 防御保留（extension 重试/重发场景，同一 userEntryId 多条 custom entry，
  * 后写覆盖前写；概率低但冲突时 warn 让问题可见，不阻断——错配只会导致 badge 回填到错误
  * user message，非崩溃）。
+ *
+ * [chat-log identity-bind] 旧文件兼容读：新形态由 host-internals 的 message_end 替换钩子把
+ * clientUuid 写进 user 消息体 `taijiMsgId`（零 custom entry），本映射对**新文件**的主读法改
+ * 为消息体字段（见 buildClientUuidMapFromMessages）；本函数只承接旧版扩展写下的 custom entry
+ * （identity-bind 枝退役了写入路径，读路径保留到旧文件自然淘汰）。
  */
 function buildClientUuidMap(customDataEntries: PiSessionCustomEntry[]): Map<string, string> {
   const clientUuidMap = new Map<string, string>()
@@ -98,6 +103,39 @@ function buildClientUuidMap(customDataEntries: PiSessionCustomEntry[]): Map<stri
     }
   }
   return clientUuidMap
+}
+
+/**
+ * [chat-log identity-bind] 新形态主读法：从 user 消息体 `taijiMsgId` 建
+ * entryId → clientUuid 映射（host-internals 替换钩子写入，随 entry 持久化，零 custom entry）。
+ *
+ * 与旧 custom entry 读法的关系（design.md L46）：新文件走本函数、旧文件走
+ * buildClientUuidMap，两者键空间同为 entryId → clientUuid，合并时**新字段优先**（同
+ * entryId 双形态并存只可能是旧文件被新版本扩展追加过——消息体的 taijiMsgId 是该条消息
+ * 的权威 durable key）。
+ */
+function buildClientUuidMapFromMessages(entries: PiSessionEntry[]): Map<string, string> {
+  const clientUuidMap = new Map<string, string>()
+  for (const entry of entries) {
+    if (entry.type !== 'message') continue
+    if (entry.message?.role !== 'user') continue
+    const taijiMsgId = (entry.message as { taijiMsgId?: unknown }).taijiMsgId
+    if (typeof taijiMsgId !== 'string' || taijiMsgId === '') continue
+    clientUuidMap.set(entry.id, taijiMsgId)
+  }
+  return clientUuidMap
+}
+
+/**
+ * 合并新旧两读法：**后者覆盖前者**——调用方按优先级从低到高传（旧 custom entry 先、
+ * 新消息体 taijiMsgId 后），故同 entryId 双形态并存时新字段优先。
+ */
+function mergeClientUuidMaps(...maps: Map<string, string>[]): Map<string, string> {
+  const merged = new Map<string, string>()
+  for (const map of maps) {
+    for (const [k, v] of map) merged.set(k, v)
+  }
+  return merged
 }
 
 /**
@@ -194,11 +232,15 @@ function backfillSegments(
  * 回填一步——复用同一私有三件（buildClientUuidMap / buildDeferEntryIdMap /
  * backfillSegments），保证尾读与全量两条路径的消息内容判定链单源（防双轨实现漂移）。
  *
+ * [chat-log identity-bind] clientUuidMap 改两读法合并（新 = 消息体 taijiMsgId，旧 =
+ * `taiji.client-msg-id` custom entry），新字段优先。
+ *
  * @param converted convertHistory 产出的 Message[]（就地回填）
- * @param customDataEntries mapSessionEntries 返回的 custom entry 集（clientUuid 映射源）
- * @param scopedEntries 剥 session header 后的窗口 entries（defer 裸标记提取源；与
- * rebuildHistoryFromEntries 传裁剪后 scoped 不同，此处传未裁剪窗口——多出的被撤分支
- * 映射无消费方（backfill 按 msg.piEntryId 查，被撤消息不在 converted），无害）
+ * @param customDataEntries mapSessionEntries 返回的 custom entry 集（旧 clientUuid 映射源）
+ * @param scopedEntries 剥 session header 后的窗口 entries（defer 裸标记提取源 + 新
+ * clientUuid 映射源；与 rebuildHistoryFromEntries 传裁剪后 scoped 不同，此处传未裁剪
+ * 窗口——多出的被撤分支映射无消费方（backfill 按 msg.piEntryId 查，被撤消息不在
+ * converted），无害）
  * @param segmentsMetadata segments.json sidecar（null = 无 sidecar，全降级不回填）
  */
 export function backfillConvertedSegments(
@@ -207,7 +249,15 @@ export function backfillConvertedSegments(
   scopedEntries: PiSessionEntry[],
   segmentsMetadata: SegmentsMetadataFile | null,
 ): void {
-  backfillSegments(converted, buildClientUuidMap(customDataEntries), segmentsMetadata, buildDeferEntryIdMap(scopedEntries))
+  backfillSegments(
+    converted,
+    mergeClientUuidMaps(
+      buildClientUuidMap(customDataEntries),
+      buildClientUuidMapFromMessages(scopedEntries),
+    ),
+    segmentsMetadata,
+    buildDeferEntryIdMap(scopedEntries),
+  )
 }
 
 /**
@@ -222,7 +272,8 @@ export function backfillConvertedSegments(
  *    替代旧手写两遍扫（旧实现只提取 message entry，丢弃 compaction/branch/custom_message，
  *    导致活跃 session 重开时这三类记录消失——违反 AGENTS.md 关键规则 9「可重开恢复」）。
  *
- * 2. buildClientUuidMap 从 customDataEntries 建 userEntryId → clientUuid 映射。
+ * 2. clientUuidMap 从 customDataEntries 建 userEntryId → clientUuid 映射（旧文件兼容读；
+ *    新文件走消息体 taijiMsgId，两读法合并、新字段优先）。
  *
  * 3. 整个 message 列表走 convertPiHistory（复用 toolResult 合并 + compactionSummary /
  *    custom / branchSummary 系统消息处理），产出 Message[]。entryIds 平行传入，使产出的
@@ -261,8 +312,12 @@ export function rebuildHistoryFromEntries(
   //    custom → customDataEntries；entryIds 与 messages 平行对齐（AGENTS.md 关键规则 9）。
   const { messages, entryIds, customDataEntries } = mapSessionEntries(scoped)
 
-  // 2. clientUuidMap 从 customDataEntries 建（扫 taiji.client-msg-id custom entry）。
-  const clientUuidMap = buildClientUuidMap(customDataEntries)
+  // 2. clientUuidMap 两读法合并（新 = 消息体 taijiMsgId，旧 = taiji.client-msg-id custom entry；
+  //    后者优先，故同 entryId 双形态并存时取新字段）
+  const clientUuidMap = mergeClientUuidMaps(
+    buildClientUuidMap(customDataEntries),
+    buildClientUuidMapFromMessages(scoped),
+  )
 
   // [defer segments 化 / D-A1-2 ③] defer 裸标记 id 提取在 convert 之前（原始 entries 的
   // user message 文本含裸标记；converted 文本已被 convertMessageBody 剥标记，backfill 内

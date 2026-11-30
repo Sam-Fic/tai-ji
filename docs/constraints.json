@@ -3598,6 +3598,32 @@
           "hook": "scripts/check-chat-log-completeness.mjs"
         }
       ]
+    },
+    {
+      "id": "C-data-30",
+      "summary": "消息唯一 durable 身份由 pi 消息体字段承载 + bind 记录单向绑定（chat-log identity-bind 枝 / design.md 契约要点 6 / api.md「消息体字段」节）：durable key = host-internals pi message_end 替换钩子写进消息体的 taijiMsgId（user = msg-id-mapper input 钩子提取的 clientUuid 或 m-<uuid>，assistant = a-<uuid>），随 pi 落盘的 entry 持久化；piEntryId = host-internals agent_end 钩子按对象身份在 ctx.sessionManager.getBranch() 查到的 entry id，只随 public agent_end 帧到达、不持久化；runtime 只透传（message_end 帧带 durableKey、agent_end 翻译点产 message.bind 记录帧），不做任何按 timestamp / responseId / 正文的 join；core 消费侧按 durableKey 回填 Message.piEntryId（不改 Message.id），同 durableKey 第二个不同 piEntryId 拒绝后者 + warn、同值重复 no-op、bind 先于 message_end 到达进 per-session 待缺索引（无定时器）；durableKey 缺省（旧文件 / 扩展未装）= 该消息未绑定，warn 一次后按 live key 处理，不猜；零 custom entry——taiji.client-msg-id 的写入路径已退役，旧文件兼容读只留在 runtime entry-tree-builder 的 clientUuidMap 构建处",
+      "scope": [
+        "extensions/taiji/host-internals/src/**",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/entry-tree-builder.ts",
+        "packages/runtime/src/services/message-bus/chat-log-frames.ts",
+        "packages/core/src/domain/chat/**",
+        "packages/shared/src/pi-entry.ts",
+        "packages/shared/src/message.ts"
+      ],
+      "authority": [
+        "chat-log/design.md",
+        "chat-log/api.md"
+      ],
+      "dimensions": [
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
     }
   ]
 }

@@ -49,8 +49,10 @@
       "fileEntryTypes": ["message"]
     },
     "bind": {
-      "summary": "durable key → pi entry id 的 1:1 绑定（identity-bind 枝生产点；source 取连字符形态 turn-end / agent-end）",
-      "producers": ["identity-bind 枝（本段未接线）"],
+      "summary": "durable key → pi entry id 的 1:1 绑定（source 取连字符形态 agent-end；identity-bind 枝生产点）",
+      "producers": [
+        "EventAdapter.handleAgentEnd → bindFrames（public agent_end 帧 messages[*].taijiMsgId + taijiEntryId 双字段齐备才产；零命中不产 + warn）"
+      ],
       "fileEntryTypes": []
     },
     "epoch": {

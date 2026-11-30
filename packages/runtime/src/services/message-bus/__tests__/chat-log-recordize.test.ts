@@ -160,4 +160,49 @@ describe('message-bus chat-log 记录化', () => {
     }))
     expect(recordSeqKindKey(registry, sid)).toEqual([[1, 'message_end', 'a-legacy']])
   })
+
+  // [chat-log identity-bind] bind 记录的记录化：帧载荷 durableKey 即记录 key（api.md
+  // 「协议帧」表 message.bind 行），wire 帧由 enrichRecordFrame 补 key / epoch / seq。
+  it('message.bind 记录以 durableKey 为键入日志并附 seq/epoch/key', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-bind'
+    registry.seed(sid, [], { anchorEntryId: null, baseSeq: 0, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    const client = mockClient()
+    bus.subscribe(sid, client)
+
+    bus.publish(sid, frame('message.bind', {
+      sessionId: sid,
+      durableKey: 'u-11111111-2222-3333-4444-555555555555',
+      piEntryId: 'e-user-1',
+      source: 'agent-end',
+    }))
+
+    expect(recordSeqKindKey(registry, sid)).toEqual([[1, 'bind', 'u-11111111-2222-3333-4444-555555555555']])
+    const wire = receivedFrames(client)[0]!
+    expect(wire.type).toBe('message.bind')
+    expect(wire.seq).toBe(1)
+    expect(wire.payload['epoch']).toBe(1)
+    // enrichRecordFrame 把提取到的 durableKey 写回 payload.key（记录键与帧字段同源）
+    expect(wire.payload['key']).toBe('u-11111111-2222-3333-4444-555555555555')
+    expect(wire.payload['durableKey']).toBe('u-11111111-2222-3333-4444-555555555555')
+    expect(wire.payload['piEntryId']).toBe('e-user-1')
+    expect(wire.payload['source']).toBe('agent-end')
+  })
+
+  // [chat-log identity-bind] bind 不推进 W（非权威全量体种类）：其后消息的 W 仍由
+  // message_end 决定——bind 只是身份绑定，不是内容权威体。
+  it('message.bind 不推进 watermark', () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sid = 's-rec-bind-w'
+    registry.seed(sid, [], { anchorEntryId: null, baseSeq: 0, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    bus.publish(sid, frame('message.bind', {
+      sessionId: sid,
+      durableKey: 'u-1',
+      piEntryId: 'e-1',
+      source: 'agent-end',
+    }))
+    expect(registry.get(sid)!.cutWatermark().watermark).toBe(0)
+  })
 })

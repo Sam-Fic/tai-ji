@@ -76,6 +76,16 @@ export interface PiMessageBody {
    * event-adapter 出口同函数同文本。
    */
   errorMessage?: unknown
+  /**
+   * host-internals identity-bind 钩子写入的 durable key（design.md 契约要点 6）：
+ * user = msg-id-mapper input 钩子提取的 clientUuid（`u-<36hex>`，与乐观气泡 key 同值）
+   * 或 `m-<uuid>`（无标记的工具直发 / 外来直发）；assistant = `a-<uuid>`。随 pi 落盘的
+   * entry 持久化，live 与 reload 两路经本字段派生 `Message.durableKey`（bind 记录的 join 键）。
+   *
+   * 旧文件 / 扩展未装时无该字段 = 该消息未绑定（durableKey 缺省，消费方 warn 一次后按
+   * live key 处理，不按 timestamp / responseId / 正文猜——字段只增不改，不做回填迁移）。
+   */
+  taijiMsgId?: unknown
 }
 
 export interface PiMessageEntry extends PiEntryBase {

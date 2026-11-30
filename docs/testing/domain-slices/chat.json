@@ -141,6 +141,7 @@
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
     "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
     "packages/runtime/src/services/session/__tests__/chat-log-notice-producers.test.ts",
+    "packages/runtime/src/services/session/__tests__/chat-log-restore-seed.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
     "packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts",
     "packages/runtime/src/services/session/__tests__/history-bundle.test.ts",

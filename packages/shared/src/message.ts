@@ -821,6 +821,18 @@ export interface Message {
    */
   piEntryId?: string
   /**
+   * durable key（chat-log identity-bind 枝，design.md 契约要点 6）：pi 会话文件消息体的
+   * `taijiMsgId`（host-internals `message_end` 替换钩子写入、随 entry 持久化）。
+   *
+   * 与 `id`（live key，runtime 分配）的分工：id 是投影内幂等键，durableKey 是跨
+   * live / reload / 重启稳定的文件侧身份——`message.bind` 记录按它 1:1 回填 piEntryId
+   * （同 durableKey 第二个不同 piEntryId 被拒绝）。user 消息带标记时与 id 同值
+   * （`u-<clientUuid>`），assistant 恒不同源（live key 是 runtime 的 a-uuid）。
+   *
+   * 旧文件 / 扩展未装 = 缺省（该消息未绑定，消费方按 live key 处理不报错）。
+   */
+  durableKey?: string
+  /**
    * live-only 消息标记（conversation-turn-attribution D4）：该消息在 pi session 文件中
    * 无对应 entry（如 stream_warn 非终结提示——pi 静默卡死健康警告 / busy 拒绝等，见
    * ADR-0078），重开 session 后不存在。写入点两处 = core effects registry 的

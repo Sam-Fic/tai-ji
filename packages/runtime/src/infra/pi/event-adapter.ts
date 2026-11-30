@@ -371,6 +371,49 @@ interface AgentEndRuntimeExtras {
   diagnostics?: Record<string, unknown>
   errorMessage?: string
   content?: unknown
+  /** host-internals identity-bind 的 message_end 替换钩子写入消息体的 durable key（user / assistant）。 */
+  taijiMsgId?: string
+  /** host-internals identity-bind 的 agent_end 钩子按对象身份补齐的 pi entry id（user / assistant / toolResult）。 */
+  taijiEntryId?: string
+}
+
+/** 读消息体上的非空字符串字段（host-internals identity-bind 钩子产物）。 */
+function readIdentityField(message: unknown, field: 'taijiMsgId' | 'taijiEntryId'): string | undefined {
+  const v = (message as Record<string, unknown> | undefined)?.[field]
+  return typeof v === 'string' && v !== '' ? v : undefined
+}
+
+/**
+ * `message.bind` 记录帧构造（chat-log identity-bind 枝，api.md「协议帧」表）。
+ *
+ * 来源 = public `agent_end` 帧 `messages[*]`：host-internals 的 message_end 替换钩子写
+ * `taijiMsgId`（durable key）、agent_end 钩子按对象身份补 `taijiEntryId`（pi entry id）。
+ * 两者齐备才产一条 bind（key = durableKey，分区内至多一次）。
+ *
+ * 零命中（有 taijiMsgId 无 taijiEntryId = 身份查找未命中 / 扩展旧版）→ 不产 bind + warn：
+ piEntryId 留空到重启前，不按 timestamp / responseId / 正文猜（design.md 契约要点 6）。
+ */
+function bindFrames(event: PiAgentEndEvent, sid: string): PiTranslatedEvent[] {
+  const frames: PiTranslatedEvent[] = []
+  for (const message of event.messages) {
+    const durableKey = readIdentityField(message, 'taijiMsgId')
+    if (durableKey === undefined) continue
+    const piEntryId = readIdentityField(message, 'taijiEntryId')
+    if (piEntryId === undefined) {
+      console.warn(
+        `[EventAdapter] agent_end message without taijiEntryId — bind skipped (identity lookup miss) sid=${sid} durableKey=${durableKey}`,
+      )
+      continue
+    }
+    frames.push({
+      kind: 'message',
+      message: {
+        type: 'message.bind' as ServerMessageType,
+        payload: { sessionId: sid, durableKey, piEntryId, source: 'agent-end' },
+      },
+    })
+  }
+  return frames
 }
 
 /**
@@ -530,6 +573,9 @@ function handleAgentEnd(event: PiAgentEndEvent, sid: string): PiTranslatedEvent[
     // [chat-log T-b2] 回合级提示 notice 记录帧（停止 / 截断）——排在 turn-end 之后，
     // interpreter 先发 message.complete + message.turn_complete 再发本帧，记录序与呈现序一致。
     ...agentEndNoticeFrames(sid, stopReason, willRetry),
+    // [chat-log identity-bind] durable key → pi entry id 绑定记录帧（排在 notice 之后：
+    // bind 是顺序门控豁免类、按 durableKey 幂等 upsert，可先于其 message_end 记录到达）
+    ...bindFrames(event, sid),
   ]
 }
 
@@ -1323,11 +1369,22 @@ function handleMessageEnd(event: PiMessageEndEvent, sid: string): PiTranslatedEv
     timestamp: new Date(tsMs).toISOString(),
     message: msg as PiMessageEntry['message'],
   }
+  // [chat-log identity-bind] durable key = host-internals message_end 替换钩子写进消息体的
+  // `taijiMsgId`（随 entry 持久化，api.md「消息体字段」节）：user = clientUuid（`u-<36hex>`
+  // 带标记 / `m-<uuid>` 无标记）、assistant = `a-<uuid>`。顶层冗余字段便于消费方读取
+  // （core bind 分支按它回填 piEntryId），同时作为 user 记录的 key（live key 同值——
+  // user 帧原本不带 key，记录键为空；assistant 的 live key 由 interpreter 的 messageId 携带）。
+  // 缺省（旧版 / 扩展未装）= 该消息未绑定，消费方 warn 一次后按 live key 处理，不猜。
+  const durableKey = readIdentityField(msg, 'taijiMsgId')
   const events: PiTranslatedEvent[] = [{
     kind: 'message',
     message: {
       type: 'message.message_end' as ServerMessageType,
-      payload: { sessionId: sid, entry },
+      payload: {
+        sessionId: sid,
+        entry,
+        ...(durableKey !== undefined ? { key: durableKey, durableKey } : {}),
+      },
     },
   }]
   // subagent-directive：附加定向广播（renderer U2b 聊天流插定向气泡的 live 信号）。
