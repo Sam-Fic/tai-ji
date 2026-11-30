@@ -43,7 +43,14 @@ import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
 import { SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
-import { CompactionNotifier, pickCompactionEntryForSignal } from './event-interpreter-compaction.js'
+import { CompactionNotifier } from './event-interpreter-compaction.js'
+import { appendModelChangeRecords } from './event-interpreter-model-change-record.js'
+import {
+  flushCompactionPersistSignal,
+  isCompactionPersistSignalFrame,
+  isSmartContextNoticeEndFrame,
+  type CompactionRecordFlushDeps,
+} from './event-interpreter-compaction-record.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
 // [chat-log T-b1] 内容块全量体簿记（块闭合记录帧的来源，抽取自本文件）
@@ -59,8 +66,6 @@ import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/exten
 // 词表与 details 判读同源（C1 分界行实时化，扩展写侧同源消费）
 import {
   MODEL_SELECT_CUSTOM_TYPE,
-  parseCompactionPersistSignal,
-  SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
   SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
   WORKFLOW_RESULT_CUSTOM_TYPE,
 } from '@zhushanwen/extension-protocol'
@@ -622,6 +627,8 @@ function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
 export class EventInterpreter {
   /** 当前 assistant message 的 id（message_start 设置，file_changes 挂载目标，跨事件保持） */
   private currentMessageId: string | undefined
+  /** [chat-log R1] 进行中的 compaction 落账续段（notice 的 message_end 挂等它，见调用点长注）。 */
+  private compactionFlush: Promise<void> | undefined
   /** 本 turn write 工具写入的 content（untracked 行数回退用，message_start 重置换新）。 */
   private writeContents: Map<string, string> = new Map()
   /**
@@ -836,12 +843,42 @@ export class EventInterpreter {
     )
   }
 
+  /**
+   * [chat-log R1] model_select 信号的持久侧落账（实现见 event-interpreter-model-change-record.ts：
+   * 补登「切换前基线 + 切换后值」两条 model_change entry 记录，必须早于同条 custom_message 的
+   * message_end 记录——消息序判据见该模块头注）。
+   */
+  private appendModelChangeRecords(frame: ServerMessage): void {
+    appendModelChangeRecords(frame, this.opts.appendChatLogEntry)
+  }
+
+
   /** 对话内容流事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
   private handleConversationEvent(ev: PiTranslatedEvent): boolean {
     switch (ev.kind) {
       case 'noop':
         return true
       case 'message':
+        // [chat-log R1] smart-context 落盘信号（message.customStart 载体）→ 启动续段并记住它：
+        // 续段经 getPiEntries 拉取 compaction entry 后才落账（见 flushCompactionPersistSignal）。
+        if (ev.message.type === 'message.customStart' && isCompactionPersistSignalFrame(ev.message)) {
+          this.compactionFlush = this.flushCompactionPersistSignal(ev.message)
+          return true
+        }
+        // [chat-log R1] notice 的 message_end 挂在续段之后：pi 对同一 custom message 双发
+        // start + end（可能同批也可能跨批），而文件侧落盘序是 appendCompaction 先于
+        // appendCustomMessageEntry——不挂等则 notice 的 message_end 记录先入日志、compaction
+        // 记录后落，折叠出的「压缩提示行 / notice 行」相对次序即与文件侧重放相反。
+        if (ev.message.type === 'message.message_end' && this.compactionFlush !== undefined
+          && isSmartContextNoticeEndFrame(ev.message)) {
+          const pending = this.compactionFlush
+          this.compactionFlush = undefined
+          void pending.then(
+            () => this.handleConversationEvent(ev),
+            () => this.handleConversationEvent(ev),
+          )
+          return true
+        }
         // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
         // 改写 payload（后写则帧已发出、前端收不到锚点）。翻译层同步附加：message 帧无 hook
         // 延迟、捕获时机无竞态；currentMessageId = message_start 翻译产物（assistantTurnStart
@@ -864,6 +901,15 @@ export class EventInterpreter {
               anchorPayload.key = this.currentMessageId
             }
           }
+          // [chat-log R1] model_select 信号的持久侧落账：host-internals 在 pi setModel 后发隐藏
+          // custom message（customType taiji:model-select），pi 同刻已 appendModelChange 把
+          // model_change entry 写进会话文件。live 侧模型切换行由 message.modelSwitch 帧派生
+          // （core 合成 model_change entry 喂同一 reducer），而日志侧此前只落这条 custom_message
+          // 的 message_end 记录、**零 model_change 记录**——切快照（switch-back / 断连重连 /
+          // 重开 session）后模型切换行从投影消失，live ≡ reload 破绽（R1 真机实测：文件侧
+          // 多一条 modelSwitch system 消息）。此处按 pi 落盘次序补登两条 model_change entry
+          // 记录，且必须早于同条 custom_message 的 message_end 记录（消息序判据）。
+          this.appendModelChangeRecords(ev.message)
         }
         this.opts.send(ev.message)
         // pi1-disposition-chat-flow U4⑤（D7③ stdout 单一通路）：message_end 的 onPiEvent
@@ -883,8 +929,6 @@ export class EventInterpreter {
         this.handleSubagentBgNotify(ev.message)
         // workflow-result（run 完成）：广播 session.workflows 增量信号
         this.handleWorkflowResult(ev.message)
-        // smart-context 落盘信号（C1）：命中后取 compaction entry 合成对话流分界行帧
-        this.handleCompactionPersistSignal(ev.message)
         // 模型切换信号（chat-flow-v2 msw-live）：命中后广播 message.modelSwitch 帧
         this.handleModelSelectSignal(ev.message)
         return true
@@ -1408,35 +1452,6 @@ export class EventInterpreter {
   }
 
   /**
-   * smart-context 后台压缩落盘信号分诊（C1 分界行实时化，handleSubagentBgNotify 先例同款
-   * customType 分诊位）。双判据命中（customType + details.source）→ 异步取 compaction entry
-   * 合成 message.compactionSummary 帧。
-   *
-   * 为什么在这里合成：后台压缩按设计不伪造 pi 事件（UD6：appendCompaction 纯追加无事件），
-   * 分界行的 live 帧原本唯一来源是 pi compaction_end 事件——后台路径落盘后分界行只在重开
-   * 翻译时出现。本方法补 live 帧，字段口径与 compaction_end 通路（CompactionNotifier
-   * onCompactionEnd 成功分支）一致，消费侧 core registry 既有 handler 喂同一 reducer
-   * （live ≡ reload 构造性成立）。
-   *
-   * customStart 帧本身照常转发前端（display:false 消息在 core message-turns 分组管线透明
-   * 跳过，对话流不渲染——信号不是给用户看的）；分界行帧在其后追加，顺序即信号到达序。
-   */
-  private handleCompactionPersistSignal(msg: ServerMessage): void {
-    const payload = msg.payload as { customType?: string; details?: Record<string, unknown> } | undefined
-    if (payload?.customType !== SMART_CONTEXT_NOTICE_CUSTOM_TYPE) return
-    const signal = parseCompactionPersistSignal(payload.details)
-    if (!signal) return
-    void this.emitCompactionSummaryForPersistSignal(signal.compactionId)
-  }
-
-  /**
-   * 落盘信号 → compaction entry 拉取 → 合成 message.compactionSummary 帧（fire-and-forget：
-   * get_entries 是异步 RPC，不阻塞 interpret 批次——handleToolCallStart 异步 handler 同款）。
-   *
-   * 降级契约（信号通道不产生新故障面）：entry 拉取失败 / 未注入 / 目标缺失 → 不发帧、
-   * 不抛错、warn 留痕——最坏结果 = 分界行退回「重开会话才可见」原状，不阻断事件流。
-   */
-  /**
    * 模型切换信号分诊（chat-flow-v2 msw-live）：host-internals 在 pi `model_select` 后发隐藏的
    * custom message（customType `taiji:model-select`）。本方法按 customType 分诊，广播
    * message.modelSwitch 帧——带切换后的 provider/modelId 与切换前的 previous*（pi 事件的
@@ -1448,7 +1463,7 @@ export class EventInterpreter {
     const payload = msg.payload as { customType?: string; details?: Record<string, unknown> } | undefined
     if (payload?.customType !== MODEL_SELECT_CUSTOM_TYPE) return
     const details = payload.details
-    if (!details) return
+    if (details === undefined) return
     const provider = typeof details.provider === 'string' ? details.provider : ''
     const modelId = typeof details.modelId === 'string' ? details.modelId : ''
     if (modelId === '') return
@@ -1460,41 +1475,26 @@ export class EventInterpreter {
         sessionId: this.sessionId,
         ...(provider !== '' && { provider }),
         modelId,
-        ...(previousModelId !== '' && { previousProvider: previousProvider, previousModelId }),
+        ...(previousModelId !== '' ? { previousProvider: previousProvider, previousModelId } : {}),
         timestamp: Date.now(),
       },
     })
   }
 
-  private async emitCompactionSummaryForPersistSignal(compactionId?: string): Promise<void> {
-    try {
-      const entries = await this.opts.getPiEntries?.()
-      const entry = pickCompactionEntryForSignal(entries, compactionId)
-      if (!entry) {
-        console.warn(
-          `[event-interpreter] compaction persist signal: no compaction entry found (id=${compactionId ?? 'none'}), divider frame dropped, sid=${this.sessionId}`,
-        )
-        return
-      }
-      // 帧字段口径与 CompactionNotifier.onCompactionEnd 成功分支一致（timestamp 客户端时钟
-      // 为既有 live/reload 异源差异，registry 端 id 客户端生成 cmp-<uuid> 照旧）
-      this.opts.send({
-        type: 'message.compactionSummary',
-        payload: {
-          sessionId: this.sessionId,
-          summary: entry.summary,
-          tokensBefore: entry.tokensBefore,
-          timestamp: Date.now(),
-        },
-      })
-    } catch (err: unknown) {
-      // 降级策略（best-effort）：信号链路只承载「分界行提前出现」，失败不阻断 interpret
-      // 批次与事件流，最坏结果 = 分界行退回重开可见原状——warn 留痕后吞掉，不上抛。
-      console.warn(
-        `[event-interpreter] compaction persist signal handling failed (divider frame dropped): ${toErrorMessage(err)}`,
-      )
+  /**
+   * [chat-log R1] smart-context 落盘信号的完整续段（实现见 event-interpreter-compaction-record.ts：
+   * 拉取 compaction entry → 落 entry{type:compaction} 记录 → 发 notice 帧 → 发分界行帧）。
+   */
+  private flushCompactionPersistSignal(frame: ServerMessage): Promise<void> {
+    const deps: CompactionRecordFlushDeps = {
+      sessionId: this.sessionId,
+      send: (m) => this.opts.send(m),
+      appendChatLogEntry: this.opts.appendChatLogEntry,
+      getPiEntries: this.opts.getPiEntries,
     }
+    return flushCompactionPersistSignal(frame, deps)
   }
+
 
   // ── compaction 生命周期编排已迁 CompactionNotifier（event-interpreter-compaction.ts，T4）──
 
