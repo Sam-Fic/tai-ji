@@ -27,7 +27,8 @@
  * 控制态经 core drawer 域直连（PanelContainer 自持 bindDrawerSessionId，不消费 useSideDrawer
  * 兼容层——C1）：测试同样直连 core（bindDrawerSessionId + openDrawerTab + _resetDrawerForTest）。
  * 静态依赖隔离：重面板（GitPanel/CommandDocPanel/BackgroundTaskDetailPanel/PlanDocsPanel/
- * BtwPanel）与壳层组件（Panel/PanelHeader/ToastContainer/TraceInspector/SubagentTab/
+ * BtwPanel/ToolCallDetailPanel——清单跟随 useDrawerContentDispatch 内置组件表的静态导入项，
+ * 表项扩员须同步补 mock）与壳层组件（Panel/PanelHeader/ToastContainer/TraceInspector/SubagentTab/
  * SubagentTab）vi.mock 占位组件（import 期替换——global.stubs 只在渲染期替换，
  * import 期仍加载原模块触发 PanelContainer 整棵依赖图 transform，四个 PanelContainer 测试
  * 文件的用例时间合计被该 transform 主导；壳层组件零 DOM 断言，占位只保挂载点）。懒加载
@@ -93,6 +94,12 @@ vi.mock('@/components/panel/plan/PlanDocsPanel.vue', () => ({
 }))
 vi.mock('@/components/panel/BtwPanel.vue', () => ({
   default: { name: 'BtwPanel', template: '<div data-testid="btw-panel" />' },
+}))
+// ToolCallDetailPanel 在本文件零 DOM 断言（toolCall tab 未选中 → 不注入，走空态 fallback）；
+// 不 mock 则其静态图（ToolDetailRenderer/ReadFileCode 等）整棵进 PanelContainer 的 beforeAll
+// 动态 import，冷缓存下 hook 耗时随装载成本上涨。
+vi.mock('@/components/panel/ToolCallDetailPanel.vue', () => ({
+  default: { name: 'ToolCallDetailPanel', template: '<div data-testid="tool-call-detail" />' },
 }))
 
 // ── 壳层组件 vi.mock（import 期替换，同上砍整图 transform；七个组件在本文件零 DOM 断言，
@@ -200,7 +207,8 @@ async function mountOpenAndCloseDrawer(sid: string, stubOverrides: Record<string
 
 // 模块图文件级预热（vi.mock 工厂经 hoisting 先于本 import 注册，mock 语义不变）：
 // PanelContainer 整图 transform 集中在此一次，全部用例只付 mount 成本（此前首个
-// 动态 import 落在首个用例内，3.11s 一条的主因）。
+// 动态 import 落在首个用例内，3.11s 一条的主因）。hook 预算保持 vitest 默认值：装载成本
+// 靠上方 import 期 vi.mock 砍图控制，不靠抬预算（判据 = docs/TEST-STRATEGY.md「新写测试判据」）。
 let PanelContainer: (typeof import('@/components/workspace/PanelContainer.vue'))['default']
 
 beforeAll(async () => {

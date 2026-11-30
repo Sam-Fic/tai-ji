@@ -67,6 +67,10 @@ vi.mock('@/components/panel/plan/PlanDocsPanel.vue', () => ({
 vi.mock('@/components/panel/BtwPanel.vue', () => ({
   default: { name: 'BtwPanel', template: '<div data-testid="btw-panel" />' },
 }))
+// 同为 useDrawerContentDispatch 内置组件表的静态导入项；本文件不打开 toolCall tab，占位只砍 import 期装载
+vi.mock('@/components/panel/ToolCallDetailPanel.vue', () => ({
+  default: { name: 'ToolCallDetailPanel', template: '<div data-testid="tool-call-detail" />' },
+}))
 vi.mock('@/components/panel/Panel.vue', () => ({
   default: {
     name: 'Panel',
