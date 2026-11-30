@@ -299,6 +299,12 @@ describe("apply-entry-equivalence", () => {
       { type: 'custom_message', id: 'cm-00000003-0000-4000-8000-000000000003', parentId: null, timestamp: ts(6000), customType: 'subagent-bg-notify', content: 'Subagent "coder" completed.', details: { id: 'job-1', status: 'done' } },
       { type: 'message', id: undefined, parentId: null, timestamp: ts(7000), message: { role: 'assistant', content: [{ type: 'text', text: '收到后台结果，继续处理' }], timestamp: 7000 } },
       { type: 'compaction', id: 'cmp-00000004-0000-4000-8000-000000000004', parentId: null, timestamp: ts(8000), summary: '压缩摘要', tokensBefore: 12345 },
+      // smart-context 用户行（system-notice-polish 2026-11-29）：扩展只交结构化事实，
+      // content 是给独立 pi TUI 的兜底正文（taiji 侧不渲染它），details 是 ui 组装短语的
+      // 唯一数据源。落位选在压缩之后、下一条 user 之前——那是 agent_settled 越档提醒的
+      // 真实时序窗口，且处于无开放 turn 的边界位（规则 6 独立 systemNotice 项，不改动
+      // 本组既有的 turn 结构断言）。
+      { type: 'custom_message', id: 'cm-00000006-0000-4000-8000-000000000006', parentId: null, timestamp: ts(8500), customType: 'smart-context', content: '上下文接近上限', display: true, details: { source: 'threshold-reminder', tokens: 613523, contextWindow: 1000000, percent: 61.4, crossedTiers: [600000], crossedTierOrdinals: [3], tierCount: 3, firedAt: 8500, advice: '达成阶段边界后压缩上下文；正在推进的工作可直接继续。' } },
       { type: 'message', id: 'u-00000005-0000-4000-8000-000000000005', parentId: null, timestamp: ts(9000), message: { role: 'user', content: [{ type: 'text', text: '继续' }], timestamp: 9000 } },
     ]
 
@@ -312,6 +318,9 @@ describe("apply-entry-equivalence", () => {
       { type: 'custom_message', id: piId(6), parentId: piId(5), timestamp: ts(6000), customType: 'subagent-bg-notify', content: 'Subagent "coder" completed.', details: { id: 'job-1', status: 'done' } },
       { type: 'message', id: piId(7), parentId: piId(6), timestamp: ts(7000), message: { role: 'assistant', content: [{ type: 'text', text: '收到后台结果，继续处理' }], timestamp: 7000 } },
       { type: 'compaction', id: piId(8), parentId: piId(7), timestamp: ts(8000), summary: '压缩摘要', tokensBefore: 12345 },
+      // smart-context 用户行（同 live 侧那条：同 customType / 同 details 事实字段；id 与
+      // timestamp 两侧异源属已裁决差异类，归一只剥 id）
+      { type: 'custom_message', id: piId(10), parentId: piId(8), timestamp: ts(8500), customType: 'smart-context', content: '上下文接近上限', display: true, details: { source: 'threshold-reminder', tokens: 613523, contextWindow: 1000000, percent: 61.4, crossedTiers: [600000], crossedTierOrdinals: [3], tierCount: 3, firedAt: 8500, advice: '达成阶段边界后压缩上下文；正在推进的工作可直接继续。' } },
       { type: 'message', id: piId(9), parentId: piId(8), timestamp: ts(9000), message: { role: 'user', content: [{ type: 'text', text: '继续' }], timestamp: 9000 } },
     ]
 
@@ -321,12 +330,34 @@ describe("apply-entry-equivalence", () => {
       // 全量 state（messages + orphanToolResults + 配对锚点）非消息级抽样
       expect(liveState).toEqual(replayState)
       // 用户可见内容非空检查（防两侧同归于空 / 静默 no-op 造成假等价）：
-      // user×2 / assistant×3 / bash notice / 隐藏完成通知 / 压缩行，全类型各就各位
+      // user×2 / assistant×3 / bash notice / 隐藏完成通知 / smart-context 用户行 / 压缩行，全类型各就各位
       expect(liveState.messages.filter((m) => m.role === 'user')).toHaveLength(2)
       expect(liveState.messages.filter((m) => m.role === 'assistant')).toHaveLength(3)
       expect(liveState.messages.filter((m) => m.bashExecution !== undefined)).toHaveLength(1)
       expect(liveState.messages.filter((m) => m.customType === 'subagent-bg-notify' && m.display === false)).toHaveLength(1)
       expect(liveState.messages.filter((m) => m.compactionSummary !== undefined)).toHaveLength(1)
+      // smart-context 用户行（S-14 新入矩阵的形态）：登记表 audience='user' / display=true →
+      // 持久化 entry 的 display 原样透传（不被覆写成 false，那只是结果回执类的待遇）
+      const scLive = liveState.messages.filter((m) => m.customType === 'smart-context')
+      const scReplay = replayState.messages.filter((m) => m.customType === 'smart-context')
+      expect(scLive).toHaveLength(1)
+      expect(scLive[0]!.display).toBe(true)
+      // 事实字段逐字段落地（ui 组装短语的唯一数据源；content 只是独立 pi TUI 的兜底正文）
+      expect(scLive[0]!.details).toEqual({
+        source: 'threshold-reminder',
+        tokens: 613523,
+        contextWindow: 1000000,
+        percent: 61.4,
+        crossedTiers: [600000],
+        crossedTierOrdinals: [3],
+        tierCount: 3,
+        firedAt: 8500,
+        advice: '达成阶段边界后压缩上下文；正在推进的工作可直接继续。',
+      })
+      // 两侧同形态（归一后 deep-equal 已由上面的全量断言覆盖，此处直断可读性）
+      expect(scReplay).toHaveLength(1)
+      expect(scReplay[0]!.display).toBe(true)
+      expect(scReplay[0]!.details).toEqual(scLive[0]!.details)
     })
 
     it('E2: 分组等价——同一序列 live 构造与文件重放的 toRenderItems 输出 deep-equal（turn 数 / trigger / notices / 边界行一致）', () => {
@@ -349,6 +380,9 @@ describe("apply-entry-equivalence", () => {
       expect(liveTurns[1]!.assistants.map((a) => a.content)).toEqual(['收到后台结果，继续处理'])
       // compaction：独立 systemNotice 边界行（关闭 turn，W3 规则 5 boundary）
       expect(liveItems.some((i) => i.kind === 'systemNotice' && i.message.compactionSummary !== undefined)).toBe(true)
+      // smart-context 用户行：可见 system → 规则 6 独立 systemNotice 项（不归 turn 内 notices、
+      // 不静默消失；落位在压缩与下一条 user 之间的无开放 turn 窗口，turn 计数不变）
+      expect(liveItems.filter((i) => i.kind === 'systemNotice' && i.message.customType === 'smart-context')).toHaveLength(1)
       // 末 turn：压缩后新 user 开新组
       expect(liveTurns[2]!.user?.content).toEqual([{ type: 'text', text: '继续' }])
     })
