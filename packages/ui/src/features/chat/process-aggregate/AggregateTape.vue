@@ -33,22 +33,31 @@
         >{{ hint }}</Button>
       </template>
     </AggregateSummaryRow>
-    <div
-      v-if="open"
-      ref="windowRef"
-      class="agg-tape-win max-h-[calc(var(--proc-tape-rows)*var(--proc-tape-row-h))] overflow-y-auto"
-      :class="{ 'is-over-top': overTop, 'is-over-bottom': overBottom }"
-      data-testid="agg-tape-scroll"
-      @scroll="onScroll"
-      @scrollend="onScrollEnd"
-      @wheel="onWheel"
-    >
-      <AggregateExpandedBody
-        :segment="segment"
-        :session-id="sessionId"
-        :live="live"
-        :expanded-thinking="openThinking"
-        @toggle-thinking="toggleThinking"
+    <div class="agg-tape-win-wrap relative">
+      <div
+        v-if="open"
+        ref="windowRef"
+        class="agg-tape-win max-h-[calc(var(--proc-tape-rows)*var(--proc-tape-row-h))] overflow-y-auto"
+        :class="{ 'is-over-top': overTop, 'is-over-bottom': overBottom }"
+        data-testid="agg-tape-scroll"
+        @scroll="onScroll"
+        @scrollend="onScrollEnd"
+        @wheel="onWheel"
+      >
+        <AggregateExpandedBody
+          :segment="segment"
+          :session-id="sessionId"
+          :live="live"
+          :expanded-thinking="openThinking"
+          @toggle-thinking="toggleThinking"
+        />
+      </div>
+      <div
+        v-if="open && (overTop || overBottom)"
+        class="agg-tape-fade pointer-events-none absolute inset-0"
+        :class="[{ 'is-over-top': overTop, 'is-over-bottom': overBottom }]"
+        aria-hidden="true"
+        data-testid="agg-tape-fade"
       />
     </div>
   </div>
@@ -118,23 +127,28 @@ watch(windowRef, attach, { immediate: true })
   --agg-row-out: 8px;
   padding: 2px var(--agg-card-px);
 }
-/* 窗口：左右外扩到卡片内边距之外，行悬停底色落在窗口内边距里不被裁切；滚动条隐藏 */
-.agg-tape-win {
+/* 窗口外扩由 wrapper 承担，渐隐覆盖层不随内容滚动 */
+.agg-tape-win-wrap {
   margin: 0 calc(-1 * (var(--agg-card-px) + var(--agg-row-out)));
   padding: 0 calc(var(--agg-card-px) + var(--agg-row-out));
+}
+.agg-tape-win {
   scrollbar-width: none;
 }
 .agg-tape-win::-webkit-scrollbar {
   display: none;
 }
-/* 两侧渐隐：内容滚出窗口的一侧 16px 由透明到不透明，提示那一侧还有内容 */
-.agg-tape-win.is-over-top {
-  mask-image: linear-gradient(to bottom, transparent, #000 16px);
+/* 以卡片底色覆盖被裁内容，等效于原 mask 的透明渐隐；覆盖层不参与命中 */
+.agg-tape-fade {
+  background: var(--bg-input);
 }
-.agg-tape-win.is-over-bottom {
-  mask-image: linear-gradient(to top, transparent, #000 16px);
+.agg-tape-fade.is-over-top {
+  background: linear-gradient(to bottom, var(--bg-input), transparent 16px);
 }
-.agg-tape-win.is-over-top.is-over-bottom {
-  mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+.agg-tape-fade.is-over-bottom {
+  background: linear-gradient(to top, var(--bg-input), transparent 16px);
+}
+.agg-tape-fade.is-over-top.is-over-bottom {
+  background: linear-gradient(to bottom, var(--bg-input), transparent 16px, transparent calc(100% - 16px), var(--bg-input));
 }
 </style>

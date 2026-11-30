@@ -20,8 +20,9 @@
        悬挂时间戳（DOM scrollIntoView 通路生效；virtua scrollToIndex 不读 scroll-margin，
        其落点补偿归 virtua API 侧）。 -->
   <div
+    ref="rootRef"
     class="content-col flex flex-col gap-[12px] [scroll-margin-top:8px]"
-    :class="isLastTurn ? '' : 'pb-5'"
+    :class="[isLastTurn ? '' : 'pb-5', offscreen ? 'turn-offscreen' : '']"
     :data-testid="`turn-${turn.index}`"
   >
     <!-- 收纳完成通知的临时外部行：工作态按
@@ -300,7 +301,8 @@ import { useTurnElapsed } from './composables/useTurnElapsed'
 import { formatDurationHms } from './format-utils'
 import { useChatViewDeps, useChatDensity } from './chat-view-deps'
 import { useTurnTrace } from './composables/use-turn-trace'
-
+import { useTurnViewport } from './composables/useTurnViewport'
+const { root: rootRef, offscreen } = useTurnViewport()
 const props = withDefaults(
   defineProps<{
     turn: MessageTurn

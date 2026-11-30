@@ -23,6 +23,12 @@
     @keydown.enter.stop.prevent="onRowClick"
     @keydown.space.stop.prevent="onRowClick"
   >
+    <span
+      v-if="isFailed"
+      class="agg-tool-row-glow pointer-events-none absolute top-0 bottom-0 left-0 w-3 rounded-l-[var(--radius-xs)] bg-[linear-gradient(to_right,color-mix(in_oklch,var(--danger)_60%,transparent),transparent)]"
+      aria-hidden="true"
+      data-testid="agg-tool-row-glow"
+    />
     <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标染 danger。
          命令类工具执行中保持静态箭头：进度信号在行尾的输出与光标 -->
     <RunningBlockIcon v-if="isRunning && !isCommandLine" kind="tool-other" />
@@ -173,24 +179,26 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* 失败行呼吸微光（1.6s，仅左缘红渐隐——D10 动效清单）。悬停底色走模板层 --hover-tint */
+/* 失败行左缘微光：装饰层只动画 opacity，不触发 paint 级 box-shadow 重绘 */
 .agg-tool-row--failed {
   border-left: 2px solid var(--danger);
+}
+.agg-tool-row-glow {
   animation: agg-fail-glow 1.6s ease-in-out infinite;
 }
 
 @keyframes agg-fail-glow {
   0%,
   100% {
-    box-shadow: -2px 0 6px -2px color-mix(in oklch, var(--danger) 35%, transparent);
+    opacity: 0.35;
   }
   50% {
-    box-shadow: -2px 0 10px -1px color-mix(in oklch, var(--danger) 60%, transparent);
+    opacity: 0.75;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agg-tool-row--failed {
+  .agg-tool-row-glow {
     animation: none;
   }
 }
