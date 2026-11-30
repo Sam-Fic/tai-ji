@@ -2,8 +2,8 @@
  * crash-journal-schema 单测（crash-forensics-and-watchdog.impl-plan.md u1a）。
  *
  * 守护三条验收线：
- * 1. 枚举与设计 §3.3 D1 schema JSON 块对齐——event = 设计行 20 值逐字转录 + 实装扩展
- *    frame-unserializable 恰 1 值（message-bus 序列化失败丢帧，与 registry-miss 同为核心
+ * 1. 枚举与设计 §3.3 D1 schema JSON 块对齐——event = 设计行 + 实装扩展
+ *    frame-unserializable（message-bus 序列化失败丢帧，与 registry-miss 同为核心
  *    链整帧丢弃的条目清单对称收尾）/ layer 5 值 /
  *    reason 已知值分层登记（下方 DESIGN_REASON_LINE = 设计 reason 行 6 值逐字转录，
  *    IMPLEMENTED_KNOWN_REASONS = 设计行 ∪ 实装 append 调用点静态可枚举值全集；
@@ -49,6 +49,8 @@ const DESIGN_EVENT_LINE = [
   'registry-miss',
   'watermark-daily',
   'trigger-review',
+  'error-page-entered',
+  'recovered',
 ]
 // 设计行之外的实装扩展 event 值全集（来源见逐值注释；差集锁空范式同 KNOWN_REASONS）
 const IMPLEMENTED_EXTRA_EVENTS = [
@@ -108,6 +110,8 @@ const IMPLEMENTED_KNOWN_REASONS = [
   'destroy-chain-step-failed',
   // checkpoint 持续写失败达连续阈值（runtime-checkpoint.ts，code-harden RT-4#6）
   'checkpoint-write-failed',
+  // renderer 错误页手动重试成功（window-factory recovered 行，fix-renderer-crash-recovery）
+  'manual-retry',
 ]
 // schema JSON 块顶层字段集（14 个，与 CrashJournalEvent 字段一一对应）
 const DESIGN_TOP_LEVEL_FIELDS = [
@@ -128,11 +132,11 @@ const DESIGN_TOP_LEVEL_FIELDS = [
 ]
 
 describe('CRASH_JOURNAL_EVENTS（D1 schema event 行 + 实装扩展）', () => {
-  it(`恰 ${20 + IMPLEMENTED_EXTRA_EVENTS.length} 值（设计 schema event 行 20 值 + 实装扩展）`, () => {
+  it(`恰 ${DESIGN_EVENT_LINE.length + IMPLEMENTED_EXTRA_EVENTS.length} 值（设计 schema event 行 + 实装扩展）`, () => {
     expect(CRASH_JOURNAL_EVENTS).toHaveLength(DESIGN_EVENT_LINE.length + IMPLEMENTED_EXTRA_EVENTS.length)
   })
 
-  it('设计 event 行 20 值全部在内（逐字对齐部分）', () => {
+  it('设计 event 行全部在内（逐字对齐部分）', () => {
     for (const name of DESIGN_EVENT_LINE) {
       expect(CRASH_JOURNAL_EVENTS).toContain(name)
     }

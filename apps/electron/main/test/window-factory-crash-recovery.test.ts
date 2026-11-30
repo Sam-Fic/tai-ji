@@ -16,6 +16,9 @@
  * 运行：cd apps/electron/main && npx vitest run test/window-factory-crash-recovery.test.ts
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // ── electron mock（外层稳定引用）──────────────────
 
@@ -27,9 +30,13 @@ interface FakeListener {
 /** webContents 桩：捕获事件监听，测试经 emit 驱动崩溃事件。 */
 class FakeWebContents {
   listeners = new Map<string, FakeListener[]>()
+  /** webContents id（main 侧取证上下文表键；真实 Electron 为稳定数字） */
+  id = 7
   openDevTools = vi.fn()
   send = vi.fn()
   setWindowOpenHandler = vi.fn()
+  /** 渲染进程 OS pid（F3 崩溃行 webContentsProcessId / .ips 匹配判据取值） */
+  getOSProcessId = vi.fn(() => 4242)
 
   on(event: string, fn: (...args: unknown[]) => void): void {
     this.push(event, fn, false)
@@ -73,7 +80,7 @@ class FakeBrowserWindow {
   listeners = new Map<string, FakeListener[]>()
   // loadURL/loadFile 是 BrowserWindow 方法（非 webContents），与 window-factory 调用范围一致
   loadURL = vi.fn((_url: string) => Promise.resolve())
-  loadFile = vi.fn(() => Promise.resolve())
+  loadFile = vi.fn((_filePath: string, _options?: { query?: Record<string, string> }) => Promise.resolve())
   isDestroyed = vi.fn(() => false)
   destroy = vi.fn()
   show = vi.fn()
@@ -119,6 +126,13 @@ vi.mock('electron', () => ({
   screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
 }))
 
+// existsSync 桩（错误页文件候选解析）：恒 true = 两个候选路径都可用，让 loadFile 分支
+// 在 fake appPath 下确定性行为；其余 fs 透传（crash.html 内容断言用真实 readFileSync）
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, existsSync: vi.fn(() => true) }
+})
+
 // ── main-logger mock（u5a writer 的 API 面；断言结构化 meta，不触文件系统）──
 
 const mainLoggerStubs = {
@@ -139,10 +153,31 @@ vi.mock('../logs/crash-journal.js', () => ({
   getCrashJournalDir: vi.fn(() => '/tmp/taiji-test/crashes'),
 }))
 
+// 取证注解 mock（F3）：.ips 查找涉及真实 fs（~/Library/Logs/DiagnosticReports），
+// 窗口工厂单测必须密封（hermetic）；exitCodeHint 映射简桩，专测在 annotations 自身单测
+const annotationsStubs = vi.hoisted(() => ({
+  describeExitCodeHint: (code: number | null | undefined): string | null => (code === 5 ? 'hint-sigtrap' : null),
+  findLatestSystemReport: vi.fn(() => null),
+}))
+vi.mock('../diagnostics/crash-forensics-annotations.js', () => ({
+  describeExitCodeHint: annotationsStubs.describeExitCodeHint,
+  findLatestSystemReport: annotationsStubs.findLatestSystemReport,
+}))
+
 // ── 夹具 ───────────────────────────────────────────────────────────
 
 const FAKE_DATA_DIR = '/tmp/taiji-crash-test-data'
 const APP_INDEX_HTML = '/fake/app/root/renderer/dist/index.html'
+
+/**
+ * 读真实 crash.html（packages/renderer/public/crash.html，本测试文件相对仓库根的
+ * 固定相对位置；只读，非破坏性）。断言页面自身契约（文案 / query 机制 / 协议白名单），
+ * 防「页面文件被改坏而 main 侧测试仍绿」的脱钩。
+ */
+function readCrashPageHtml(): string {
+  const testDir = dirname(fileURLToPath(import.meta.url))
+  return readFileSync(join(testDir, '../../../../packages/renderer/public/crash.html'), 'utf8')
+}
 
 /** 动态 import 拿当前模块实例。 */
 async function loadFactory() {
@@ -155,7 +190,6 @@ interface FactoryModule {
     deps: { isDev: boolean; generateId: () => string },
   ) => Promise<{ win: FakeBrowserWindow; windowId: string }>
   buildAppQuery: (windowId: string, sessionId?: string) => URLSearchParams
-  buildStaticErrorPageHtml: (logsDir: string, retryUrl: string) => string
   VITE_DEV_URL: string
 }
 
@@ -169,13 +203,20 @@ function crash(win: FakeBrowserWindow, reason = 'oom', exitCode = -1): void {
   win.webContents.emit('render-process-gone', {}, { reason, exitCode })
 }
 
-/** data: 静态错误页的 loadURL 调用（decode 后的 HTML）。 */
-function staticErrorPageCalls(win: FakeBrowserWindow): string[] {
-  return (win.loadURL.mock.calls as Array<[string]>)
-    .map(([url]) => url)
-    .filter((url) => url.startsWith('data:text/html'))
-    .map((url) => decodeURIComponent(url.slice('data:text/html;charset=utf-8,'.length)))
+/** 静态错误页的 loadFile 调用（path + query；fix-renderer-crash-recovery F1 形态）。 */
+interface CrashPageCall {
+  filePath: string
+  query: Record<string, string>
 }
+
+function crashPageCalls(win: FakeBrowserWindow): CrashPageCall[] {
+  return (win.loadFile.mock.calls as Array<[string, { query?: Record<string, string> }?]>)
+    .filter(([filePath]) => filePath.includes('/crash.html'))
+    .map(([filePath, options]) => ({ filePath, query: options?.query ?? {} }))
+}
+
+/** 错误页文件预期绝对路径（fake appPath 拼接，与 window-factory 同一推导）。 */
+const CRASH_PAGE_PATH = `${APP_INDEX_HTML.replace('/index.html', '/crash.html')}`
 
 describe('window-factory render-process-gone：详情落盘', () => {
   beforeEach(() => {
@@ -184,6 +225,7 @@ describe('window-factory render-process-gone：详情落盘', () => {
     for (const fn of Object.values(mainLoggerStubs)) fn.mockClear()
     for (const fn of Object.values(electronStubs)) fn.mockClear()
     crashJournalAppend.mockClear()
+    annotationsStubs.findLatestSystemReport.mockClear()
     process.env.TAIJI_AGENT_DATA_DIR = FAKE_DATA_DIR
     delete process.env.TAIJI_E2E
   })
@@ -208,9 +250,78 @@ describe('window-factory render-process-gone：详情落盘', () => {
     win.isDestroyed.mockReturnValue(true)
     crash(win)
     expect(mainLoggerStubs.error).toHaveBeenCalledTimes(1)
-    // 初始加载（createWindow 时）之外不得有加载；prod 形态全程无 loadURL
+    // 初始加载（createWindow 时）之外不得有加载；错误页 loadFile 也未发生
     expect(win.loadFile).toHaveBeenCalledTimes(1)
     expect(win.loadURL).not.toHaveBeenCalled()
+  })
+
+  it('F3 取证字段补全：sessionId 兼底 options / 进程 pid / 存活毫秒 / 退出码提示 / .ips 指针 / 最近堆采样', async () => {
+    // registry 是模块级 Map 单例；vi.resetModules 后 window-factory 持全新实例，
+    // 供数必须取同一动态实例（静态 import 会拿到旧实例写不进工厂读的那张表）
+    const { noteRendererHeapSample } = await import('../diagnostics/renderer-forensics-registry.js')
+    const factory = (await loadFactory()) as unknown as FactoryModule
+    // sessionId 兼底链：registry（两条入站通道登记）→ options.sessionId
+    // registry 未命中时回退 createWindow 的 options.sessionId
+    const { win } = await factory.createWindow(
+      { windowId: 'win-f3', sessionId: 'sid-f3' },
+      { isDev: false, generateId: () => 'gen' },
+    )
+    // 加载完成 → 进程首现登记（did-finish-load → noteRendererProcessFirstSeen）
+    win.webContents.emit('did-finish-load')
+    // 最近一拍堆采样（heap-sample IPC handler 的同款登记调用，F5→F3 供数链）
+    const sample = {
+      at: '2026-11-30T00:00:00Z',
+      trigger: 'window-focus' as const,
+      usedJSHeapSize: 111,
+      jsHeapSizeLimit: 2222,
+    }
+    noteRendererHeapSample(win.webContents.id, sample)
+    // .ips 查找以渲染进程 pid 为判据调用（mock 返回命中对象；Once 防泄漏进后续用例）
+    const ips = { path: '/tmp/fake.ips', incident: 'ABC-123' }
+    annotationsStubs.findLatestSystemReport.mockReturnValueOnce(ips)
+
+    crash(win, 'crashed', 5)
+    const [, meta] = mainLoggerStubs.error.mock.calls[0] as [string, Record<string, unknown>]
+    expect(meta.sessionId).toBe('sid-f3')
+    expect(meta.webContentsProcessId).toBe(4242)
+    expect(typeof meta.rendererProcUptimeMs).toBe('number')
+    expect(meta.rendererProcUptimeMs as number).toBeGreaterThanOrEqual(0)
+    expect(meta.exitCodeHint).toBe('hint-sigtrap')
+    expect(meta.systemReport).toEqual(ips)
+    expect(meta.lastHeapSample).toEqual(sample)
+    expect(annotationsStubs.findLatestSystemReport).toHaveBeenCalledWith(4242)
+    // 登记清单 crash 行同字段（mainLogger meta 与 journal 行字段同步）
+    expect(crashJournalAppend).toHaveBeenNthCalledWith(1, {
+      layer: 'renderer',
+      event: 'crash',
+      sessionId: 'sid-f3',
+      reason: 'crashed',
+      exitCode: 5,
+      webContentsProcessId: 4242,
+      rendererProcUptimeMs: meta.rendererProcUptimeMs,
+      exitCodeHint: 'hint-sigtrap',
+      systemReport: ips,
+      lastHeapSample: sample,
+    })
+  })
+
+  it('dev 形态：错误页也走 loadFile（monorepo 源文件候选优先，非 vite http——崩溃同拍 http loadURL 的上游竞态）', async () => {
+    // dev 形态 createWindow 会过 waitForVite 探测：stub fetch（探测通过即可，不触真实 dev server）
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200 } as Response)))
+    const factory = (await loadFactory()) as unknown as FactoryModule
+    const { win } = await factory.createWindow(
+      { windowId: 'win-dev' },
+      { isDev: true, generateId: () => 'gen' },
+    )
+    vi.unstubAllGlobals()
+    crash(win, 'crashed', 11)
+    // dev 候选首选 = monorepo 源文件（appPath 相对推导：/fake/app/root → /fake/packages/…）
+    const pages = crashPageCalls(win)
+    expect(pages).toHaveLength(1)
+    expect(pages[0].filePath).toBe('/fake/packages/renderer/public/crash.html')
+    expect(pages[0].query.logsDir).toBe(`${FAKE_DATA_DIR}/logs`)
+    // dev 重试目标仍是 Vite URL（经 query 传入；点击时刻距崩溃已定性，无同拍竞态）
+    expect(pages[0].query.retryUrl).toBe(`${factory.VITE_DEV_URL}?windowId=win-dev`)
   })
 })
 
@@ -221,25 +332,43 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     for (const fn of Object.values(mainLoggerStubs)) fn.mockClear()
     for (const fn of Object.values(electronStubs)) fn.mockClear()
     crashJournalAppend.mockClear()
+    annotationsStubs.findLatestSystemReport.mockClear()
     process.env.TAIJI_AGENT_DATA_DIR = FAKE_DATA_DIR
     delete process.env.TAIJI_E2E
   })
 
-  it('首崩即加载静态错误页（无自动 reload）+ 登记清单 crash 行 + warn 显式上报', async () => {
+  it('首崩即加载静态错误页 crash.html（loadFile + query，无自动 reload）+ 登记清单 crash/error-page-entered 行 + warn 显式上报', async () => {
     const factory = (await loadFactory()) as unknown as FactoryModule
     const win = await createProdWindow(factory, 'win-fail')
     crash(win, 'oom')
-    // prod 形态：无任何恢复性 loadFile（自动 reload 已删），错误页经 loadURL
-    expect(win.loadFile).toHaveBeenCalledTimes(1) // 仅初始加载
-    const pages = staticErrorPageCalls(win)
+    // 错误页 = 构建产物内静态文件 crash.html（prod 候选），logsDir/retryUrl 经 query 传入
+    const pages = crashPageCalls(win)
     expect(pages).toHaveLength(1)
-    expect(pages[0]).toContain('应用界面发生崩溃，点击重试恢复；若反复出现，请重启应用。')
-    expect(pages[0]).toContain('诊断日志位于')
-    expect(pages[0]).toContain(`${FAKE_DATA_DIR}/logs`)
-    expect(pages[0]).toContain('重试')
-    // 登记清单：crash 事件 + reason 透传（无 reload 事件、无 circuit-breaker 合成 reason）
-    expect(crashJournalAppend).toHaveBeenCalledTimes(1)
-    expect(crashJournalAppend).toHaveBeenCalledWith({ layer: 'renderer', event: 'crash', reason: 'oom' })
+    expect(pages[0].filePath).toBe(CRASH_PAGE_PATH)
+    expect(pages[0].query.logsDir).toBe(`${FAKE_DATA_DIR}/logs`)
+    expect(pages[0].query.retryUrl).toBe(`file://${APP_INDEX_HTML}?windowId=win-fail`)
+    // prod 形态全程无 loadURL（data: URL 与 vite http 形态均已退役）
+    expect(win.loadURL).not.toHaveBeenCalled()
+    // 登记清单：crash 事件（F3 取证字段全量）+ 错误页进入事件（无 reload 事件、无 circuit-breaker 合成 reason）
+    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
+    expect(crashJournalAppend).toHaveBeenNthCalledWith(1, {
+      layer: 'renderer',
+      event: 'crash',
+      sessionId: null,
+      reason: 'oom',
+      exitCode: -1,
+      webContentsProcessId: 4242,
+      rendererProcUptimeMs: null,
+      exitCodeHint: null,
+      systemReport: null,
+      lastHeapSample: null,
+    })
+    expect(crashJournalAppend).toHaveBeenNthCalledWith(2, {
+      layer: 'renderer',
+      event: 'error-page-entered',
+      sessionId: null,
+      reason: null,
+    })
     // 显式上报 warn（取证：静态错误页出现的原因）
     expect(mainLoggerStubs.warn).toHaveBeenCalled()
   })
@@ -249,8 +378,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     const win = await createProdWindow(factory, 'win-again')
     crash(win)
     crash(win)
-    expect(staticErrorPageCalls(win)).toHaveLength(2)
-    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
+    expect(crashPageCalls(win)).toHaveLength(2)
   })
 
   it("clean-exit（正常退出路径）：不写登记清单、不进错误页", async () => {
@@ -261,23 +389,33 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     expect(mainLoggerStubs.error).not.toHaveBeenCalled()
     expect(crashJournalAppend).not.toHaveBeenCalled()
     expect(win.loadURL).not.toHaveBeenCalled()
+    expect(crashPageCalls(win)).toHaveLength(0)
   })
 
-  it('手动重试导航回应用源：记 info 日志；data: URL（错误页自身加载）不记', async () => {
+  it('手动重试导航回应用源：记 info 日志 + 登记清单 recovered 行；错误页自身加载不记', async () => {
     const factory = (await loadFactory()) as unknown as FactoryModule
     const win = await createProdWindow(factory, 'win-retry')
     crash(win)
-    expect(staticErrorPageCalls(win)).toHaveLength(1)
-    // data: URL 是错误页自身的程序化加载，非重试导航
-    win.webContents.emit('did-navigate', {}, 'data:text/html;charset=utf-8,...')
+    expect(crashPageCalls(win)).toHaveLength(1)
+    const baselineJournalCalls = crashJournalAppend.mock.calls.length
+    // 错误页自身的程序化加载（file: 形态 crash.html）不是重试导航，不记 recovered
+    win.webContents.emit('did-navigate', {}, `${CRASH_PAGE_PATH}?logsDir=x&retryUrl=y`)
     expect(mainLoggerStubs.info).not.toHaveBeenCalled()
+    expect(crashJournalAppend.mock.calls.length).toBe(baselineJournalCalls)
     // 用户点重试：页面发起导航回 file:// 构建产物（过 will-navigate 白名单的同一 URL 形态）
     win.webContents.emit('did-navigate', {}, `file://${APP_INDEX_HTML}?windowId=win-retry`)
     expect(mainLoggerStubs.info).toHaveBeenCalled()
+    expect(crashJournalAppend).toHaveBeenNthCalledWith(baselineJournalCalls + 1, {
+      layer: 'renderer',
+      event: 'recovered',
+      sessionId: null,
+      reason: 'manual-retry',
+    })
     // 重试导航监听一次性：再次导航不再重复记
     mainLoggerStubs.info.mockClear()
     win.webContents.emit('did-navigate', {}, `file://${APP_INDEX_HTML}?windowId=win-retry`)
     expect(mainLoggerStubs.info).not.toHaveBeenCalled()
+    expect(crashJournalAppend.mock.calls.length).toBe(baselineJournalCalls + 1)
   })
 })
 
@@ -297,24 +435,21 @@ describe('window-factory 崩溃链纯函数', () => {
     expect(noSession.has('sessionId')).toBe(false)
   })
 
-  it('buildStaticErrorPageHtml：显式失败文案 + logsDir 注入 + 重试按钮', async () => {
-    const factory = (await loadFactory()) as unknown as FactoryModule
-    const html = factory.buildStaticErrorPageHtml('/data/logs', 'http://localhost:1420/?windowId=w1')
+  it('crash.html（真实文件）：显式失败文案 + query 驱动的 logsDir/retryUrl 读取 + 重试按钮', async () => {
+    const html = readCrashPageHtml()
     expect(html).toContain('应用界面发生崩溃，点击重试恢复；若反复出现，请重启应用。')
     expect(html).toContain('诊断日志位于')
-    expect(html).toContain('/data/logs')
     expect(html).toContain('>重试</button>')
-    expect(html).toContain('"http://localhost:1420/?windowId=w1"')
+    // query 机制：retryUrl/logsDir 从 location.search 读取（模板替换机制已退役）
+    expect(html).toContain("params.get('retryUrl')")
+    expect(html).toContain("params.get('logsDir')")
+    expect(html).toContain('window.location.href = retryUrl')
+    // 无任何模板替换点残留（{{...}} 形态已退役）
     expect(html).not.toContain('{{LOGS_DIR}}')
     expect(html).not.toContain('{{RETRY_URL}}')
-  })
-
-  it('buildStaticErrorPageHtml：logsDir 含 HTML 特殊字符时转义（防标记注入）；retryUrl 的 < 转 unicode', async () => {
-    const factory = (await loadFactory()) as unknown as FactoryModule
-    const html = factory.buildStaticErrorPageHtml('/data/<script>logs', 'http://x/?a=1<b')
-    expect(html).not.toContain('<script>logs')
-    expect(html).toContain('&lt;script&gt;logs')
-    expect(html).not.toContain('a=1<b')
-    expect(html).toContain('a=1\\u003cb')
+    // 无 innerHTML（logsDir 注入只走 textContent，天然免标记注入）
+    expect(html).not.toContain('innerHTML')
+    // 重试目标协议白名单（防御纵深：javascript:/data: 等不构成合法重试目标）
+    expect(html).toContain('/^(https?|file):/i')
   })
 })

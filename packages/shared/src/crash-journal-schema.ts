@@ -23,14 +23,15 @@
  *
  * 纯类型/常量模块（无 node 依赖、无 process 访问），renderer barrel 安全。
  */
+import type { RendererHeapSample } from './ipc-payloads.js'
 
 /** 事件产生层（schema layer 行，5 值）。 */
 export type CrashJournalLayer = 'pi' | 'runtime' | 'renderer' | 'main' | 'plugin-worker'
 
 /**
- * 事件名（封闭枚举：设计 D1 schema event 行 20 值 + 实装扩展 frame-unserializable
- * / signal-forensics，共 22 值；设计行内顺序保持逐字一致，扩展值随 frame-truncated
- * 同族紧随其位）。
+ * 事件名（封闭枚举：设计 D1 schema event 行 21 值 + 实装扩展 frame-unserializable
+ * / signal-forensics / error-page-entered / recovered，共 25 值；设计行内顺序保持逐字一致，
+ * 扩展值随 frame-truncated 同族紧随其位）。
  */
 export type CrashJournalEventName =
   | 'crash'
@@ -56,6 +57,9 @@ export type CrashJournalEventName =
   | 'registry-miss'
   | 'watermark-daily'
   | 'trigger-review'
+  // renderer 崩溃恢复链（window-factory showStaticErrorPage / 重试导航成功，fix-renderer-crash-recovery）
+  | 'error-page-entered'
+  | 'recovered'
 
 /**
  * 归因原因。开放式枚举（schema reason 行 `…` 语义）：已知值见
@@ -112,18 +116,33 @@ export const CRASH_JOURNAL_KNOWN_REASONS = [
   'defer-limit',
   'inflight',
   'absent-report',
+  // renderer 错误页手动重试成功（window-factory recovered 行，fix-renderer-crash-recovery）
+  'manual-retry',
   // runtime destroy 收敛链单步失败（session-entry-removal.ts，code-harden RT-4#1）
   'destroy-chain-step-failed',
   // checkpoint 持续写失败达连续阈值（runtime-checkpoint.ts，code-harden RT-4#6）
   'checkpoint-write-failed',
 ] as const satisfies readonly CrashJournalReason[]
 
-/** 系统级内存压力子对象（schema memPressure 行，值单位 MB）。 */
+/**
+ * 系统级内存压力子对象（schema memPressure 行，值单位 MB）。 */
 export interface CrashJournalMemPressure {
   /** 已用 swap（MB）。 */
   swapUsedMB?: number | null
   /** 物理空闲内存（MB）。 */
   freeMB?: number | null
+}
+
+/**
+ * [renderer crash] macOS 崩溃报告（.ips）指针：崩溃时刻单次查找
+ * `~/Library/Logs/DiagnosticReports`（含 `Retired/`）得到的最新命中；非 darwin /
+ * 未找到 / 查找失败均为 null（单次读不重试，ADR-0190 白名单外的等待类机制禁建）。
+ */
+export interface CrashJournalSystemReport {
+  /** .ips 文件绝对路径（运行时动态推导，本字段只存运行时事实）。 */
+  path: string
+  /** .ips 文件头（首行 JSON）解析出的 incident 标识；解析失败 null。 */
+  incident?: string | null
 }
 
 /**
@@ -189,6 +208,16 @@ export interface CrashJournalEvent {
    * 「不知道 ≠ 没打点」）。
    */
   machinePiDigest?: string | null
+  /** [renderer crash] 崩溃 webContents 的渲染进程 OS pid（webContents.getProcessId()）。 */
+  webContentsProcessId?: number | null
+  /** [renderer crash] 渲染进程存活毫秒（main 侧 processId→firstSeenAt 表推算；未知 null）。 */
+  rendererProcUptimeMs?: number | null
+  /** [renderer crash] 退出码语义提示（常量表映射，提示非诊断；无匹配 null）。 */
+  exitCodeHint?: string | null
+  /** [renderer crash] macOS 崩溃报告（.ips）指针（单次查找；未找到 null）。 */
+  systemReport?: CrashJournalSystemReport | null
+  /** [renderer crash] 崩溃前最近一拍 renderer 堆采样（diagnostics:heap-sample 事件边界采样）；从未上报 null。 */
+  lastHeapSample?: RendererHeapSample | null
 }
 
 /** 条目清单文件角色：main writer 写 main.jsonl，runtime writer 写 runtime.jsonl（D1 双文件）。 */
@@ -246,6 +275,8 @@ export const CRASH_JOURNAL_EVENTS = [
   'registry-miss',
   'watermark-daily',
   'trigger-review',
+  'error-page-entered',
+  'recovered',
 ] as const satisfies readonly CrashJournalEventName[]
 
 /**

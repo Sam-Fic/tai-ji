@@ -154,6 +154,30 @@ function journalEvents(): Array<Record<string, unknown>> {
   return crashJournalAppend.mock.calls.map((c) => c[0] as Record<string, unknown>)
 }
 
+/** crash 行全字段（fix-renderer-crash-recovery F3：FakeWebContents 无 getProcessId → pid null，注册表无登记 → 其余 null） */
+function crashRow(reason: string): Record<string, unknown> {
+  return {
+    layer: 'renderer',
+    event: 'crash',
+    sessionId: null,
+    reason,
+    exitCode: -1,
+    webContentsProcessId: null,
+    rendererProcUptimeMs: null,
+    exitCodeHint: null,
+    systemReport: null,
+    lastHeapSample: null,
+  }
+}
+
+/** 错误页进入行（fix-renderer-crash-recovery F2：崩溃一次即静态错误页） */
+const errorPageRow: Record<string, unknown> = {
+  layer: 'renderer',
+  event: 'error-page-entered',
+  sessionId: null,
+  reason: null,
+}
+
 describe('render-process-gone 登记清单接线（crash-forensics D1 renderer 行）', () => {
   beforeEach(() => {
     vi.resetModules()
@@ -164,22 +188,18 @@ describe('render-process-gone 登记清单接线（crash-forensics D1 renderer �
     delete process.env.TAIJI_E2E
   })
 
-  it('首崩 reason=oom → crash 行（renderer OOM 与普通崩溃在登记清单可区分，评估器 #9/#10 数据源）', async () => {
+  it('首崩 reason=oom → crash 行（renderer OOM 与普通崩溃在登记清单可区分，评估器 #9/#10 数据源）+ error-page-entered 行', async () => {
     const factory = await loadFactory()
     const win = await createProdWindow(factory, 'win-oom')
     crash(win, 'oom')
-    expect(journalEvents()).toEqual([
-      { layer: 'renderer', event: 'crash', reason: 'oom' },
-    ])
+    expect(journalEvents()).toEqual([crashRow('oom'), errorPageRow])
   })
 
   it('首崩 reason=crashed → crash 行 reason=crashed（与 oom 行 reason 可区分）', async () => {
     const factory = await loadFactory()
     const win = await createProdWindow(factory, 'win-crashed')
     crash(win, 'crashed')
-    expect(journalEvents()).toEqual([
-      { layer: 'renderer', event: 'crash', reason: 'crashed' },
-    ])
+    expect(journalEvents()).toEqual([crashRow('crashed'), errorPageRow])
     expect(journalEvents()[0].reason).not.toBe('oom')
   })
 
@@ -189,10 +209,7 @@ describe('render-process-gone 登记清单接线（crash-forensics D1 renderer �
     crash(win, 'oom')
     crash(win, 'oom')
     const events = journalEvents()
-    expect(events).toEqual([
-      { layer: 'renderer', event: 'crash', reason: 'oom' },
-      { layer: 'renderer', event: 'crash', reason: 'oom' },
-    ])
+    expect(events).toEqual([crashRow('oom'), errorPageRow, crashRow('oom'), errorPageRow])
   })
 
   it('destroyed 窗口 → 无登记清单行（恢复链与登记清单同在 isDestroyed 检查之后）', async () => {

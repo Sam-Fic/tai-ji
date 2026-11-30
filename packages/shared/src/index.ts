@@ -336,7 +336,7 @@ export { RUNTIME_ID_ENV } from './constants'
 // Electron IPC 通道名 SSOT（u-foundation：全量 invoke / 推送通道常量——preload 与
 // main 两侧注册 import 消费，renderer 经 preload electronAPI 方法面间接使用）。
 export {
-  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ,
+  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   // 连接目标快照读口（connection-datasync-ssot §6.1，u1 同批接线 preload / renderer ipc）
   GET_RUNTIME_TARGET_SNAPSHOT,
@@ -408,6 +408,9 @@ export type { QuotaRefreshCookiePayload, QuotaRefreshCookieResult } from './ipc-
 export type { ReadFontBytesPayload, ReadFontBytesResult } from './ipc-payloads'
 // font:read-bytes 重放失效 reason 字面量（font-system：main REASON_* 与 UI statusFor 映射的双侧同源常量）。
 export { FONT_READ_REASON_NOT_FOUND, FONT_READ_REASON_UNREADABLE } from './ipc-payloads'
+// renderer 堆采样上报（diagnostics:heap-sample 通道 payload：preload 签名 / main handler
+// 运行时校验 / renderer heap-observer 三方共用，防漂移）。
+export type { RendererHeapSample, RendererHeapSampleTrigger } from './ipc-payloads'
 // 崩溃条目清单事件 Schema SSOT（docs/architecture/crash-forensics-and-watchdog.md §3.3 D1，
 // 实施计划 u1a：layer/event/reason 枚举 + 字段集 + writer 接口——u1b runtime 与
 // u1c main 两 writer 共用，禁止复制定义；纯类型/常量无 node 依赖，barrel 安全）。
@@ -416,6 +419,7 @@ export type {
   CrashJournalEventName,
   CrashJournalReason,
   CrashJournalMemPressure,
+  CrashJournalSystemReport,
   CrashJournalEvent,
   CrashJournalFileRole,
   CrashJournalWriterOptions,
