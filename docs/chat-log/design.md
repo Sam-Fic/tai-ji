@@ -165,6 +165,8 @@ A 内部的两个层归属子取舍：
 - docs/architecture/data-source-registry.md
 - docs/constraints.json
 - docs/testing/e2e-map.json
+- docs/testing/domain-slices/
+- scripts/check-cross-process-literals.mjs
 - docs/testing/render-sampling.md
 
 禁改路径：
