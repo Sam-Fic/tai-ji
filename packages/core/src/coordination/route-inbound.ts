@@ -41,6 +41,8 @@ import {
   seqGate,
   subscribeSession,
   setSubscriptionPorts,
+  setWatermarkAckPort,
+  reportAppliedWatermark,
 } from './subscription-state'
 import * as pendingApi from '../transport/api/pending'
 import * as eventsApi from '../transport/api/events'
@@ -413,7 +415,14 @@ const defaultPorts: TransportPorts = {
   pending: pendingApi,
   events: eventsApi,
   subscribe: (sessionId, fromSeq, reason) =>
-    import('../transport/api/domains/session').then((m) => m.subscribe(sessionId, fromSeq, reason)),
+    import('../transport/api/domains/session').then((m) => {
+      // [chat-log conflation-ack] 同一动态 import 顺带装配回水位端口（client.ack 的发送实现）——
+      // 复用既有 import 而非新增一个：静态值使用会把 ws-client 拉进本模块静态图，破坏 renderer
+      // api 层测试的 mock 拦截（[HISTORICAL] D9）。装配点选在首次 subscribe（连接建立后、任何
+      // 记录流之前）；端口未就绪时回报 no-op，下一次水位前进补报（自愈，不猜不等）。
+      setWatermarkAckPort((sid, watermark) => { m.ackWatermark(sid, watermark) })
+      return m.subscribe(sessionId, fromSeq, reason)
+    }),
 }
 
 /**
@@ -450,11 +459,12 @@ export function configureRouteInbound(
   const resolved: TransportPorts = ports ?? defaultPorts
   const effectsCtx: InboundEffects = effects ?? {}
 
-  // 共享路由核心（步骤 2+3）：live 与回放同一条路径，行为差异只在 sid 来源与 pending 分流。
+  // 共享路由核心（步骤 2+3）：live 与回放同一条路径，行为差异只在 sid 来源、pending 分流与
+  // 回水位回报三处（replay=true 的回放路径不逐帧 ack，见 setSubscriptionPorts 处注释）。
   // D2：dispatchRouted 是唯一路由序言，条目只声明副作用（error 单条目阶段 B 已合并）——
   //   有 sid → seqGate → dispatchSession → crossSession? → payloadGuard 过 → sessionEffect?.()
   //   无 sid → dispatchGlobal → globalEffect?.() → L9 前缀 warn（默认路径纯兜底，零特判）
-  function dispatchRouted(msg: ServerMessage, sid: string | undefined): void {
+  function dispatchRouted(msg: ServerMessage, sid: string | undefined, replay = false): void {
     // [Q1-4] Record 直查（O(1)）。hasOwnProperty.call 检查原型成员名（'constructor' 等），
     // 语义与旧数组 .find 严格等价（只匹配自有 type 键）。不用 Object.hasOwn：renderer
     // vue-tsc 的 lib 不含 ES2022（TS2550）。「type ∧ 有 sid」合取在此判定——条目查表
@@ -465,17 +475,22 @@ export function configureRouteInbound(
 
     if (typeof sid === 'string' && sid) {
       dispatchSessionRouted(entry, msg, sid, resolved.events, effectsCtx)
+      // [chat-log conflation-ack] live 路径回报已应用水位：runtime 出站层据此判定消费方滞后
+      // 并合并同块 delta（判据 = ack 事实）。只在带 seq 的帧后判——无 seq 帧不可能推进水位。
+      if (!replay && typeof msg.seq === 'number') reportAppliedWatermark(sid)
       return
     }
     dispatchGlobalRouted(entry, msg, resolved.events, effectsCtx)
   }
 
   // 回放 dispatcher：subscription-state 的 subscribeSession 回放入口（C1 注入）。
-  // 与 live dispatcher 的差异仅两点（见上方注释），其余（seq gap 去重 + ROUTE_TABLE
-  // effects + crossSession 分发）完全共享。
+  // 与 live dispatcher 的差异仅三点（见上方注释），其余（seq gap 去重 + ROUTE_TABLE
+  // effects + crossSession 分发）完全共享。第三点（回水位）：回放是快照重建而非 live 消费，
+  // ack 由 subscribeSession 的收敛点统一报一次——逐帧回报只是 burst，对 runtime 的合并判定
+  // 无增益。
   setSubscriptionPorts({
     subscribe: resolved.subscribe,
-    replay: (sid, msg) => dispatchRouted(msg, sid),
+    replay: (sid, msg) => dispatchRouted(msg, sid, true),
   })
 
   return function routeInbound(msg: ServerMessage): void {

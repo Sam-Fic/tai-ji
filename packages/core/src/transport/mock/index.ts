@@ -977,6 +977,16 @@ const sessionImpl = {
     await sleep(TIMING.ack)
   },
 
+  /**
+   * [chat-log conflation-ack] Mock client.ack（fire-and-forget stub）。
+   *
+   * mock 模式没有 runtime 出站层可回报——ack 的语义（消费方把已应用水位告诉 runtime）在 mock
+   * 下无接收方，故为 no-op。签名与 real 域全等（G4 锚定 SessionDomain）。
+   */
+  ackWatermark(_sessionId: string, _watermark: number): boolean {
+    return true
+  },
+
   // ── wave:runtime-patch ipc-converge-a3 W2：业务持久化写 stub（与 real domain 同接口）──
   /** Mock writeImage：返伪造落地结果（path/fileName/displayName/id/persisted）。 */
   async writeImage(payload: { sessionId: string; base64: string; mimeType: string; name: string }): Promise<{ path: string; fileName: string; displayName: string; id: string; persisted: boolean }> {

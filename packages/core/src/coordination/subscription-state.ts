@@ -58,6 +58,15 @@ export interface SubscriptionState {
    * 清理 <= 基线的条目（已被常规去重覆盖，无独立价值）；未发生 gap 时恒 undefined。
    */
   gapDispatchedSeqs?: Set<number>
+  /**
+   * [chat-log conflation-ack] 已回报给 runtime 的水位（`client.ack` 的 watermark）。
+   *
+   * 与 lastSeenSeq 的分工：lastSeenSeq 是「已看见并分发」的 seq 基线（seq 协议侧），本字段是
+   * 「已告诉 runtime」的水位（回水位协议侧）——两者之间只差一次回报，故每前进一格才发一条
+   * ack（纯文本流式期无新记录 → 水位不变 → 零额外帧，delta 批也就不被无依据地扣留）。
+   * 缺省 = 0（从未回报）。
+   */
+  ackedWatermark?: number
 }
 
 /**
@@ -126,6 +135,39 @@ type SubscriptionPorts = {
  */
 let subscribeImpl: SubscribeRpc | undefined
 let replayImpl: SubscriptionPorts['replay'] | undefined
+/**
+ * [chat-log conflation-ack] 回水位发送端口（`client.ack`，fire-and-forget）。
+ *
+ * 为什么经端口注入而非静态 import：静态值使用会把 ws-client 拉进本模块静态图，破坏 renderer
+ * api 层测试对 ws-client 的 vi.mock 拦截（route-inbound 的 [HISTORICAL] D9 同款教训——无论
+ * mock 说明符用包子路径还是跨包相对路径均失效）。装配点 = configureRouteInbound（core
+ * transport 层持 ws-client，动态 import 与 defaultPorts.subscribe 同形态）。
+ */
+let watermarkAckImpl: ((sessionId: string, watermark: number) => void) | undefined
+
+export function setWatermarkAckPort(send: (sessionId: string, watermark: number) => void): void {
+  watermarkAckImpl = send
+}
+
+/**
+ * [chat-log conflation-ack] 回报已应用水位（api.md「命令」节 `client.ack`）。
+ *
+ * runtime 出站层据此判定消费方滞后并合并同块 delta（判据 = ack 事实，零定时器）。仅在水位前进时
+ * 发送——重复回报同一水位对合并判定无新信息，纯增帧。端口未装配（configureRouteInbound 未跑）
+ * 时 no-op：无分发器即无入站流，也就没有需要回报的水位。
+ */
+export function reportAppliedWatermark(sessionId: string): void {
+  const state = subscriptionStates.get(sessionId)
+  if (state === undefined) return
+  if (state.lastSeenSeq <= (state.ackedWatermark ?? 0)) return
+  state.ackedWatermark = state.lastSeenSeq
+  try {
+    watermarkAckImpl?.(sessionId, state.ackedWatermark)
+  } catch (e) {
+    // best-effort：回报失败不影响入站分发主链（下一次水位前进会再报一次）
+    console.warn(`[core/subscription-state] client.ack failed for session ${sessionId}:`, e)
+  }
+}
 
 export function setSubscriptionPorts(ports: SubscriptionPorts): void {
   subscribeImpl = ports.subscribe
@@ -391,6 +433,9 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
         ? { lastSeenSeq, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
         : { lastSeenSeq, subscribed: true },
     )
+    // [chat-log conflation-ack] 基线建立后回报一次水位：runtime 出站层据此知道消费方已追平
+    // 到 lastSeenSeq，随后到达的 delta 批不被无依据地扣留（首订快照回放路径的收敛点）。
+    reportAppliedWatermark(sessionId)
   }).promise
 }
 
@@ -492,7 +537,9 @@ export function resubscribeAll(reason?: ResyncReason): void {
   for (const [sessionId, state] of subscriptionStates) {
     if (state.subscribed) {
       const fromSeq = state.lastSeenSeq
-      subscriptionStates.set(sessionId, { lastSeenSeq: 0, subscribed: false })
+      // ackedWatermark 一并清零：断线期间消费方投影可能已被快照整体替换，旧水位对新 seq 空间
+      // 无意义（留着会让 runtime 误判「已追平」而跳过合并——那是优化不是正确性，但零依据）。
+      subscriptionStates.set(sessionId, { lastSeenSeq: 0, subscribed: false, ackedWatermark: 0 })
       void subscribeSession(sessionId, fromSeq, trigger).catch((e) =>
         console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
       )
