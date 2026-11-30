@@ -5,9 +5,10 @@
  *
  * 路径 B（tool result __gui__）:
  *   mock tool_call_end 携带 details.__gui__ → 回合 chevron 展开后聚合块摘要行（折叠态聚合块
- *   不渲染，chat-turn-fold-redesign）→ 工具单步行 → 工具详情抽屉
- *   AggregateToolDetailDrawer extractGui 提取（原 Block.vue 挂点已随 chat-flow-process-aggregate
- *   D1 退役，提取链由抽屉承接）→ GuiComponentRenderer 路由 → card 嵌套 progress-bar + stats-line 渲染
+ *   不渲染，chat-turn-fold-redesign）→ 工具单步行 → 进右抽屉 toolCall tab
+ *   ToolCallDetailPanel extractGui 提取（原 Block.vue 挂点已随 chat-flow-process-aggregate
+ *   D1 退役、420px 浮层 AggregateToolDetailDrawer 已随 2026-11-28 右抽屉 tab 裁决退役删除，
+ *   提取链由右抽屉 toolCall tab 面板承接）→ GuiComponentRenderer 路由 → card 嵌套 progress-bar + stats-line 渲染
  *
  * [R3 退役 2026-09-15] 路径 A ×2（extension:widgetGui → SideDrawer terminal/browser
  * tab 渲染）已删除：SideDrawer 内 gui-stats-line / gui-list-tree testid 已不存在
@@ -87,7 +88,7 @@ test.describe('GUI 组件渲染 E2E', () => {
     await expect(page.getByTestId('app-shell')).toBeVisible({ timeout: 10_000 })
   })
 
-  test('路径 B: tool result __gui__ → 聚合块成员行 → 抽屉富渲染 card（chat-flow-process-aggregate D1/D4 形态适配：Block.vue 退役，__gui__ card 经聚合块单步行 → 工具详情抽屉富渲染通道渲染）', async ({ page }) => {
+  test('路径 B: tool result __gui__ → 聚合块成员行 → 右抽屉 toolCall tab 富渲染 card（chat-flow-process-aggregate D1/D4 形态适配：Block.vue 退役，420px 浮层 AggregateToolDetailDrawer 已随 2026-11-28 右抽屉 tab 裁决退役删除，__gui__ card 经聚合块单步行 → ToolCallDetailPanel 富渲染通道渲染）', async ({ page }) => {
     await activateSession(page)
     await sendMessageAndWaitComplete(page)
 
@@ -103,11 +104,13 @@ test.describe('GUI 组件渲染 E2E', () => {
     await summaryRow.click()
     await expect(page.locator('[data-testid="agg-expanded"]').first()).toBeVisible({ timeout: 10_000 })
 
-    // 点首个单步行（mock 推了 toolName='read'）→ 打开工具详情抽屉（D4 富渲染通道）
+    // 点首个单步行（mock 推了 toolName='read'）→ 进右抽屉 toolCall tab（成员行 open-detail →
+    // chatViewDeps.openDrawer('toolCall') → core selectToolCall：写选中态 + drawerControl.open，
+    // 一步到位开抽屉并切 tab，无需再点 tab 图标；面板根 testid = tool-call-detail）
     const toolRow = page.getByTestId('agg-tool-row').first()
     await expect(toolRow).toBeVisible({ timeout: 10_000 })
     await toolRow.click()
-    await expect(page.getByTestId('tool-detail-drawer')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('tool-call-detail')).toBeVisible({ timeout: 10_000 })
 
     // 展开后 guiComponent 渲染出 card（mock details.__gui__ = card 嵌套 progress-bar + stats-line）
     // card 存在（递归渲染导致 gui-component-renderer 有多个，直接断言 gui-card 更精确）
