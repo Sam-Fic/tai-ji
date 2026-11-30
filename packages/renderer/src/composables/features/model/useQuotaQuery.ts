@@ -144,8 +144,9 @@ export interface UseQuotaQueryResult {
  *
  * 关闭为什么需要门禁：enabled 过滤（调用前）与结果写回（RPC 落定后）之间隔着整个查询
  * 窗口；窗口内用户关额度 / 删 provider → clearCache 已执行 → 迟到写会把清掉的缓存复活
- * （僵尸条目）。两条查询路径（fetchProviderQuota 主链 + runCookieRefresh 续期 force
- * 重查）共用本谓词——消除「主路径修了、姊妹路径漏掉」的同构漏口（D4-1）。
+ * （僵尸条目）。三条写路径共用本谓词——fetchProviderQuota 主链（成功/失败/reject 三支）
+ * + runCookieRefresh 续期 force 重查（成功/reject 两支）——消除「主路径修了、姊妹路径
+ * 漏掉」的同构漏口（D4-1：reject 支也曾漏挡，2026-11-30 终局核验补上）。
  */
 function quotaWriteAllowed(providerId: string): boolean {
   const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
@@ -218,26 +219,33 @@ async function attemptCookieRefresh(pid: string): Promise<void> {
   const fetcherId = resolveCookieRefreshFetcherId(provider)
   if (!fetcherId) return
   if (cookieRefreshDedup.has(pid)) return
-  void cookieRefreshDedup
-    .run(pid, () => runCookieRefresh(pid, provider.quota?.enabled ?? false, fetcherId))
-    .promise
+  void cookieRefreshDedup.run(pid, () => runCookieRefresh(pid, fetcherId)).promise
 }
 
 /**
  * 续期执行体（dedup 首轮发起时执行，永不 reject——异常归一进 catch 面的 debug 留痕，
  * 在途去重由 dedup 承担）。
  */
-async function runCookieRefresh(pid: string, enabled: boolean, fetcherId: string): Promise<void> {
+async function runCookieRefresh(pid: string, fetcherId: string): Promise<void> {
   const store = useQuotaStore()
   try {
     const result = await refreshQuotaCookie({ fetcherId, providerId: pid })
     if (!(result.ok && result.cookie)) return
+    // 写盘前现读（事实驱动，D4-9 同族）：续期窗口（隐藏窗口 SSO 探测，秒级）内用户
+    // 可能已关额度 / 删 provider——窗口前捕获的 enabled 是 stale 源，回写会把设置侧
+    // 标志复活（main 存量形态，2026-11-30 终局核验收窄）；provider 已删除则整体跳过
+    // （configure 无从落盘）。
+    const current = getSettingsStore().providers.value.find((p) => p.id === pid)
+    if (!current) {
+      console.debug('[quota] skip cookie refresh save — provider removed during refresh window:', pid)
+      return
+    }
     // 单写方落盘（data-source-registry #66）：main 只导出串，保存走 quota.configure
     // 保存链——secrets 文件由 runtime QuotaService 进程内写入（权限 / 顺序与用户
     // 手贴保存同一条链），configure 成功即 cookieSet 落盘
     const saved = await getSettingsTransport().configureQuota({
       providerId: pid,
-      enabled,
+      enabled: current.quota?.enabled ?? false,
       cookie: result.cookie,
     })
     if (!saved.ok) {
@@ -263,7 +271,13 @@ async function runCookieRefresh(pid: string, enabled: boolean, fetcherId: string
         console.debug('[quota] skip late write after cookie refresh — quota disabled or provider removed:', pid)
       }
     } catch (e) {
-      store.setError(pid, e instanceof Error ? e.message : String(e ?? 'unknown error'))
+      // reject 支同受迟到写门禁（D4-1）：续期窗口内关额度/删 provider 时不得写 error
+      // （setError 对不存在条目会新建僵尸条目，重新启用 provider 后先显陈旧失败态）
+      if (quotaWriteAllowed(pid)) {
+        store.setError(pid, e instanceof Error ? e.message : String(e ?? 'unknown error'))
+      } else {
+        console.debug('[quota] skip late error write after cookie refresh — quota disabled or provider removed:', pid)
+      }
     } finally {
       store.unmarkPending(pid)
     }

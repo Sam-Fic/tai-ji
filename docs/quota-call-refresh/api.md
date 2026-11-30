@@ -29,7 +29,10 @@
 
 - 阈值配置：`<configDir>/quota-call-refresh.json`；JSON 格式；原子写（唯一 tmp 后缀 + rename，照 terminal-config-helper）；损坏行为 = 读回落缺省 50 并置 `corrupted:true`（不覆盖用户文件，下次 `set` 即修复）。
 - 计数器与去重集合：renderer 内存态，不落盘。模块级 `Map<providerId, number>`（距上次刷新计数）+ 按会话分区的有界集合（每会话 1024 条 FIFO 淘汰——≥ ring 容量 1000，单会话回放量内不淘汰；跨会话不互挤）。进程重载/HMR 清零，由挂载首查兜底。
-- 引擎侧 stamp：`pi-subagent-cli` 进程内 per-record 生效模型 stamp（`provider/id` 字符串；缺席 = undefined），由 get_state 握手播种（握手结果 `.then` + identity 同步监听路径双写，取先生效者）、setModel 回读更新（仅 switched 结局）；不落盘（引擎进程生命周期内有效）。
+- 引擎侧 stamp：`pi-subagent-cli` 进程内 per-record 生效模型 stamp（`provider/id` 字符串；缺席 = undefined），三个来源——① spawn 期播种（派发 `params.model` 经三层解析恒有值，请求发出前即 stamp，覆盖「get_state 应答前就有帧出」的窗口）；② get_state 握手播种（握手结果 `.then` + identity 同步监听路径双写，取先生效者）；③ setModel 回读更新（仅 switched 结局）——不落盘（引擎进程生命周期内有效）。
+- 阈值读侧兜底（D4-4 补记）：renderer `readThreshold` 与 runtime `isValidThreshold` 同谓词——非整数 / 越界（1–10000 外）/ store 未加载（null）一律回落缺省 50，不会退化成「每个计数事件都触发」或「永不触发」。
+- 配置读侧非常规文件拒读（D4-4 补记）：`statSync().isFile()` 判定，FIFO / 目录 / 设备等非常规形态按 corrupted 处理（readFileSync 直读 FIFO 会无限阻塞，无超时读）；symlink → 常规文件按目标内容读（stat 跟随链接）。
+- wire `m` 字段长度上界（D4-4 补记）：runtime `RAW_MIRROR_MODEL_MAX_LEN = 256`——超长 / 非字符串 / 无 `/` 段一律视为缺席，不可信输入的无界字符串不随帧透传。
 
 ## 挂点
 
