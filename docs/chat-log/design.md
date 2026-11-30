@@ -89,43 +89,43 @@ A 内部的两个层归属子取舍：
 
 ### 开关与状态转移
 
-| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |
-|---|---|---|---|---|---|
-| 切回 session（切入链步 9′ `startEntryHistoryPull`，分区已 hydrate、回合生成中） | 本地 W 旧、在途 live 记录与 delta 仍在到达 | `session.history` 返回快照 W_new ≥ W_old | 自动路径 | 同会话 | T1, C1（锚后整体替换 + inflight 在飞体覆盖 + seq 大于 W_new 的本地记录重放；无合并路径） |
-| 切回 session | RPC 回复晚到，快照 W_new 小于本地 W | `session.history` 返回旧快照 | 自动路径 | 同会话 | C4（拒绝：旧快照不覆盖新日志） |
-| 切回 session | 本地 W 已推进到 W_new 之后 | 新快照 W ≥ W_old 到达 | 自动路径 | 同会话 | C4（接受并替换，解除上一行的拒绝态） |
-| 重连（WS 断开期间帧丢失） | 本地 W 落后于 runtime | `useSidebar.onConnected` → `registerAuxiliaryRefresh('focused-history')` → `core.refreshHistory` 快照 + `subscribeSession(sid, W)` 回放记录（ packages/renderer/src/composables/features/sidebar/useSidebar.ts:587-591） | 自动路径 | 同会话 | T2, C4 |
-| 重连 | 回放记录乱序（seq 大于 appliedSeq+1） | 待缺缓冲，不应用 | 自动路径 | 同会话 | C2, C4 |
-| 撤回后刷新（ packages/core/src/domain/chat/useChat.ts:531-534） | 活跃分支改变、epoch+1 | 撤回编排成功 → `session.history` 新 epoch 快照 | 命令通道（撤回按钮 → RPC） | 同会话 | S1, S3 |
-| LRU 驱逐后重订阅 | 分区已清、W 与记录缓冲随之销毁 | 驱逐 → `session.unsubscribe`；重进 → `hydrate` ← 快照（ packages/core/src/domain/chat/useChat.ts:1587-1642、 packages/core/src/domain/chat/store.ts:575-580） | 自动路径 | 同会话（跨驱逐） | S2 |
-| seq-gap 回拉（ packages/core/src/coordination/route-inbound.ts:189-197 → packages/core/src/coordination/subscription-state.ts:233） | 记录 seq 大于 appliedSeq+1 | `subscribeSession(sid, appliedSeq)` 返回 runtime 日志中 seq 大于 appliedSeq 的记录；缺段补齐前后续记录只缓冲 | 自动路径 | 同会话 | C2, C4 |
-| seq-gap 回拉 | 缺段早于日志锚（W_old 小于锚） | subscribe 返回 `gap:true` + 整张快照 | 自动路径 | 同会话 | C7（整体替换） |
-| runtime 重启 | 新 bus、seq 从 1 重新分配、epoch 翻转 | `resubscribeAll` 重置基线（ packages/core/src/coordination/subscription-state.ts:470）+ `refreshHistory` 新 epoch 快照 | 自动路径 | 跨会话（重启后） | T2, S3 |
-| 分支操作（revoke 树导航、fork） | 活跃路径改变 | runtime 追加 `epoch` 记录 + 快照（fork = 新 session 新日志） | 命令通道 | 同会话 | S3, S1 |
-| mobile 壳重连对账 | WS 断开期间帧丢失 | packages/mobile-renderer/src/App.vue:217-224 connected watch 直调 `refreshHistory(activeSessionId)`（经 packages/mobile-renderer/src/shell/app-runtime.ts:545-547 转发 core），不经 `registerAuxiliaryRefresh` | 自动路径 | 同会话 | S4（核对直调入口走同一快照路径；resync-entries 枝覆盖 mobile 直调） |
-| btw 线回放 | 线 session 独立日志；runtime 侧对 btw 线是注册表取线文件 → 文件直读（ packages/runtime/src/services/session/history-reader.ts:304-305，与主会话同一转换链，不经 `ensureProcess`） | `btw-replay.ts` 的 `hydrate` ← 线 sessionId 的 `session.history` 快照（未激活线 = epoch 0 文件直读快照） | 自动路径 | 同会话（线） | S4（含 packages/renderer/src/stores/btw-replay.ts:5-6 头注漂移顺手修复） |
-| 首次 hydrate（分区为空或只有乐观气泡） | `send` 乐观气泡（key `u-<clientUuid>`）先于快照到达 | `hydrate` ← 快照；随后 `message_end(user)` 记录按 key upsert 乐观气泡，`bind` 回填 `piEntryId` | 自动路径 | 同会话 | C4, I3 |
-| 首次 hydrate | `message_end(user)` 记录无 clientUuid 标记（agent 工具直发：session-manager `send_to_session`、画布回推） | host-internals 替换钩子生成 `m-<uuid>` 写入 `taijiMsgId`；记录 key = durableKey 同值；`agent_end` 后 `piEntryId` 回填 | 工具通道 | 同会话 | I3 |
-| 加载更早（`useChat.loadMoreHistory`） | 本地锚前缀已加载若干页 | `session.history{cursor}` 返回前缀段一页（不进 seq 空间），按文件侧身份头部去重后前插 | 命令通道（「加载更早」按钮 → RPC） | 同会话 | C7 |
-| 快照锚点拼接 | `anchorEntryId` 在本地分区命中 | 本地锚前缀保留、锚后整体替换 | 自动路径 | 同会话 | C7 |
-| 快照锚点拼接 | 锚未命中（锚前未加载、epoch 翻转） | 整体替换 | 自动路径、命令通道 | 同会话 | C7, S3 |
-| 分区投影（无条件保护：永不合并） | 状态可能被改写者：在途帧（并发进程 pi）、RPC 回复晚到、被委托执行的命令经 CDP 改写 renderer 内存、并发 runtime 实例 | 快照到达 | 自动路径 | 同会话 | C1, C3, C4（断言替换后 `投影 ≡ fold`，无第二条拼接路径）；登记取舍：renderer 内存可被实验命令改写，但投影不是保护对象——保护对象是「投影只能由快照 + 记录折叠得到」，由 C5 静态扫描（合并函数零命中）与 C4 性质测试共同锁定 |
-| durable key `taijiMsgId`（无条件保护：分区内至多一次） | 已存在 durableKey=X 的消息 | 另一 `bind` 记录把不同 `piEntryId` 绑到 X | 自动路径 | 同会话 | I2（拒绝后者并 warn） |
-| durable key `taijiMsgId` | 同 durableKey 重复 `bind` 且 piEntryId 同值 | 记录到达 | 自动路径 | 同会话 | I2（幂等 no-op，解除上一行拒绝态不影响已绑定消息） |
-| durable key `taijiMsgId` | `message_end` 帧无 `taijiMsgId`（host-internals 未装 / 旧版） | 记录到达 | 自动路径 | 同会话 | I2（durableKey 缺省 + warn 一次，不按 timestamp / responseId / 正文猜） |
-| durable key `taijiMsgId` | `bind` 先于其 `message_end` 记录到达 | 记录到达 | 自动路径 | 同会话 | I2（进待缺缓冲，新快照释放；无定时器） |
-| tool 记录（`tool_start` / `tool_end` / `file_changes` / `bind`） | seq = runtime 发布序，可晚于其后 pi 事件（hook / diff 链 await 之后） | 记录到达 | 自动路径 | 同会话 | C8（顺序门控豁免：按 key 幂等 upsert，不进待缺缓冲；`turn_complete` 恒在其后作回合锚） |
-| 运行中工具块（`tool_start` 已应用、`tool_end` 未到） | `tool_call_update` 提示到达；assistant `message_end` 已先到 | 到达 | 自动路径 | 同会话 | C8（toolCallId 锚定仍应用；`tool_end` 后到达的 update 丢弃） |
-| 查看离线会话（未激活、无日志） | 切入链步 9′ 历史拉取先于 switch 返回 | `session.history` 返回 epoch 0 文件直读快照（无水位语义） | 自动路径 | 同会话 | C9（消费方普通 hydrate、不推进 W；激活后首张 epoch ≥ 1 快照整体替换） |
-| system 消息（B2 工具集变更，`message_end{system}`） | 现被 adapter 跳过（ packages/runtime/src/infra/pi/event-adapter.ts:1237-1241），文件侧有 entry | 新设计不跳过：入日志为 `entry` 记录（reducer no-op，不显示） | 自动路径 | 同会话 | R1（export(log) ≡ 文件重放含 system）、R2（登记表按不跳过对账） |
-| `_recordSelection` 静默追加的 model_change（virtual model 会话每次提示， node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:284-295） | 无 RPC 事件、不经 `taiji:model-select` | 激活后 live 不可得，reload 出现切换行 | 自动路径 | 同会话 | 登记取舍：不新增观察钩子（重审触发见显式不做表）；R1 对照时按显式排除项跳过该 entry |
-| 已闭合块（`block_end` / `message_end` 已应用，len 固定） | 旧 delta（from 小于 len）到达，含 seq-gap 回放场景 | 到达 | 自动路径 | 同会话 | C2（丢弃，`ABC` 保持 `ABC`） |
-| 本地记录缓冲中 seq 大于 W 的记录 | 新快照 W 小于本地 W | 到达 | 自动路径 | 同会话 | C4（拒绝快照，记录不丢） |
-| pi 会话文件（无条件保护：runtime 不写） | 改写者枚举：runtime 进程（本任务新增代码）、被委托执行的命令、子代理、并发进程 pi（合法唯一写方） | 任何路径写入 `agent/sessions/**` | 自动路径、命令通道、工具通道 | 跨会话 | C5（静态扫描：runtime 对会话文件零写点，沿用 C-data-12 既有检查）；登记取舍：被委托命令 / 子代理若直接写文件属越权，由既有 R1 allowlist 空集检查拦截，不在本任务新增机制 |
-| 节拍（无条件保护：零定时器） | 改写者枚举：本任务新增代码、后续 PR | 新增 `setTimeout` / `setInterval` / 判死等待 | 自动路径、命令通道、工具通道 | 跨会话 | C5（静态扫描零命中）；登记取舍：rAF 帧时钟（ packages/ui/src/features/chat/composables/useMarkdownStreaming.ts:146-155 已用）与 pipe 分块是事件节拍，不属定时器（ADR-0190 白名单外无等待） |
-| 实例与数据目录（验收独占资源） | 改写者枚举：并发 case、被委托执行的命令（误杀实例）、子代理 | 真机 case 启动 / 清理 dev 实例 | 自动路径 | 跨会话 | T1, T2, R1, I1, P1, P4, S1, G1, G3（资源列 `app-instance` 串行 + 按 PID 清理，verify-taiji §5） |
-| taiji 自产提示行（`notice` 记录） | 同 runtime 生命周期内已发出；runtime 重启后日志从文件重种子（pi 无对应 entry） | 切回 / 重连 / seq 回拉 → 快照与 `records` 带回 | 自动路径、命令通道（停止按钮 / fork / 撤回触发的提示）、工具通道 | 同会话（重启后不保留，一次性语义） | R3, T2（重启形态：横幅随新 epoch 快照不复活 = 现状） |
-| 对话流可显示内容（无条件保护：全部纳入） | 改写者枚举：新增组件 / 新帧类型 / 新 customType 未登记、被委托执行的命令与子代理新增显示面、后续 PR | 新增或改动对话流显示内容 | 自动路径、命令通道、工具通道 | 跨会话 | R2（对账表机检：ui 组件数据来源 → 记录种类 / 状态主题映射缺失即红）；登记取舍：UI 本地态（展开 / 滚动 / 动作 / 失败行）与 fork 分支状态翻转行不进日志，由对账表显式登记行锁定 |
+| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |
+|---|---|---|---|---|---|---|
+|  切回 session（切入链步 9′ `startEntryHistoryPull`，分区已 hydrate、回合生成中）  |  本地 W 旧、在途 live 记录与 delta 仍在到达  |  `session.history` 返回快照 W_new ≥ W_old  |  自动路径  |  同会话  |  否  |  T1, C1（锚后整体替换 + inflight 在飞体覆盖 + seq 大于 W_new 的本地记录重放；无合并路径）  |
+|  切回 session  |  RPC 回复晚到，快照 W_new 小于本地 W  |  `session.history` 返回旧快照  |  自动路径  |  同会话  |  否  |  C4（拒绝：旧快照不覆盖新日志）  |
+|  切回 session  |  本地 W 已推进到 W_new 之后  |  新快照 W ≥ W_old 到达  |  自动路径  |  同会话  |  否  |  C4（接受并替换，解除上一行的拒绝态）  |
+|  重连（WS 断开期间帧丢失）  |  本地 W 落后于 runtime  |  `useSidebar.onConnected` → `registerAuxiliaryRefresh('focused-history')` → `core.refreshHistory` 快照 + `subscribeSession(sid, W)` 回放记录（ packages/renderer/src/composables/features/sidebar/useSidebar.ts:587-591）  |  自动路径  |  同会话  |  否  |  T2, C4  |
+|  重连  |  回放记录乱序（seq 大于 appliedSeq+1）  |  待缺缓冲，不应用  |  自动路径  |  同会话  |  否  |  C2, C4  |
+|  撤回后刷新（ packages/core/src/domain/chat/useChat.ts:531-534）  |  活跃分支改变、epoch+1  |  撤回编排成功 → `session.history` 新 epoch 快照  |  命令通道（撤回按钮 → RPC）  |  同会话  |  否  |  S1, S3  |
+|  LRU 驱逐后重订阅  |  分区已清、W 与记录缓冲随之销毁  |  驱逐 → `session.unsubscribe`；重进 → `hydrate` ← 快照（ packages/core/src/domain/chat/useChat.ts:1587-1642、 packages/core/src/domain/chat/store.ts:575-580）  |  自动路径  |  同会话（跨驱逐）  |  否  |  S2  |
+|  seq-gap 回拉（ packages/core/src/coordination/route-inbound.ts:189-197 → packages/core/src/coordination/subscription-state.ts:233）  |  记录 seq 大于 appliedSeq+1  |  `subscribeSession(sid, appliedSeq)` 返回 runtime 日志中 seq 大于 appliedSeq 的记录；缺段补齐前后续记录只缓冲  |  自动路径  |  同会话  |  否  |  C2, C4  |
+|  seq-gap 回拉  |  缺段早于日志锚（W_old 小于锚）  |  subscribe 返回 `gap:true` + 整张快照  |  自动路径  |  同会话  |  否  |  C7（整体替换）  |
+|  runtime 重启  |  新 bus、seq 从 1 重新分配、epoch 翻转  |  `resubscribeAll` 重置基线（ packages/core/src/coordination/subscription-state.ts:470）+ `refreshHistory` 新 epoch 快照  |  自动路径  |  跨会话（重启后）  |  否  |  T2, S3  |
+|  分支操作（revoke 树导航、fork）  |  活跃路径改变  |  runtime 追加 `epoch` 记录 + 快照（fork = 新 session 新日志）  |  命令通道  |  同会话  |  否  |  S3, S1  |
+|  mobile 壳重连对账  |  WS 断开期间帧丢失  |  packages/mobile-renderer/src/App.vue:217-224 connected watch 直调 `refreshHistory(activeSessionId)`（经 packages/mobile-renderer/src/shell/app-runtime.ts:545-547 转发 core），不经 `registerAuxiliaryRefresh`  |  自动路径  |  同会话  |  否  |  S4（核对直调入口走同一快照路径；resync-entries 枝覆盖 mobile 直调）  |
+|  btw 线回放  |  线 session 独立日志；runtime 侧对 btw 线是注册表取线文件 → 文件直读（ packages/runtime/src/services/session/history-reader.ts:304-305，与主会话同一转换链，不经 `ensureProcess`）  |  `btw-replay.ts` 的 `hydrate` ← 线 sessionId 的 `session.history` 快照（未激活线 = epoch 0 文件直读快照）  |  自动路径  |  同会话（线）  |  否  |  S4（含 packages/renderer/src/stores/btw-replay.ts:5-6 头注漂移顺手修复）  |
+|  首次 hydrate（分区为空或只有乐观气泡）  |  `send` 乐观气泡（key `u-<clientUuid>`）先于快照到达  |  `hydrate` ← 快照；随后 `message_end(user)` 记录按 key upsert 乐观气泡，`bind` 回填 `piEntryId`  |  自动路径  |  同会话  |  否  |  C4, I3  |
+|  首次 hydrate  |  `message_end(user)` 记录无 clientUuid 标记（agent 工具直发：session-manager `send_to_session`、画布回推）  |  host-internals 替换钩子生成 `m-<uuid>` 写入 `taijiMsgId`；记录 key = durableKey 同值；`agent_end` 后 `piEntryId` 回填  |  工具通道  |  同会话  |  否  |  I3  |
+|  加载更早（`useChat.loadMoreHistory`）  |  本地锚前缀已加载若干页  |  `session.history{cursor}` 返回前缀段一页（不进 seq 空间），按文件侧身份头部去重后前插  |  命令通道（「加载更早」按钮 → RPC）  |  同会话  |  否  |  C7  |
+|  快照锚点拼接  |  `anchorEntryId` 在本地分区命中  |  本地锚前缀保留、锚后整体替换  |  自动路径  |  同会话  |  否  |  C7  |
+|  快照锚点拼接  |  锚未命中（锚前未加载、epoch 翻转）  |  整体替换  |  自动路径、命令通道  |  同会话  |  否  |  C7, S3  |
+| 分区投影（无条件保护：永不合并） | 状态可能被改写者：在途帧（并发进程 pi）、RPC 回复晚到、被委托执行的命令经 CDP 改写 renderer 内存、并发 runtime 实例 | 快照到达 | 自动路径 | 同会话 | 是 | C1, C3, C4（断言替换后 `投影 ≡ fold`，无第二条拼接路径） |
+|  durable key `taijiMsgId`（无条件保护：分区内至多一次）  |  已存在 durableKey=X 的消息  |  另一 `bind` 记录把不同 `piEntryId` 绑到 X  |  自动路径  |  同会话  |  是  |  I2（拒绝后者并 warn）  |
+|  durable key `taijiMsgId`  |  同 durableKey 重复 `bind` 且 piEntryId 同值  |  记录到达  |  自动路径  |  同会话  |  否  |  I2（幂等 no-op，解除上一行拒绝态不影响已绑定消息）  |
+|  durable key `taijiMsgId`  |  `message_end` 帧无 `taijiMsgId`（host-internals 未装 / 旧版）  |  记录到达  |  自动路径  |  同会话  |  否  |  I2（durableKey 缺省 + warn 一次，不按 timestamp / responseId / 正文猜）  |
+|  durable key `taijiMsgId`  |  `bind` 先于其 `message_end` 记录到达  |  记录到达  |  自动路径  |  同会话  |  否  |  I2（进待缺缓冲，新快照释放；无定时器）  |
+|  tool 记录（`tool_start` / `tool_end` / `file_changes` / `bind`）  |  seq = runtime 发布序，可晚于其后 pi 事件（hook / diff 链 await 之后）  |  记录到达  |  自动路径  |  同会话  |  否  |  C8（顺序门控豁免：按 key 幂等 upsert，不进待缺缓冲；`turn_complete` 恒在其后作回合锚）  |
+|  运行中工具块（`tool_start` 已应用、`tool_end` 未到）  |  `tool_call_update` 提示到达；assistant `message_end` 已先到  |  到达  |  自动路径  |  同会话  |  否  |  C8（toolCallId 锚定仍应用；`tool_end` 后到达的 update 丢弃）  |
+|  查看离线会话（未激活、无日志）  |  切入链步 9′ 历史拉取先于 switch 返回  |  `session.history` 返回 epoch 0 文件直读快照（无水位语义）  |  自动路径  |  同会话  |  否  |  C9（消费方普通 hydrate、不推进 W；激活后首张 epoch ≥ 1 快照整体替换）  |
+|  system 消息（B2 工具集变更，`message_end{system}`）  |  现被 adapter 跳过（ packages/runtime/src/infra/pi/event-adapter.ts:1237-1241），文件侧有 entry  |  新设计不跳过：入日志为 `entry` 记录（reducer no-op，不显示）  |  自动路径  |  同会话  |  否  |  R1（export(log) ≡ 文件重放含 system）、R2（登记表按不跳过对账）  |
+|  `_recordSelection` 静默追加的 model_change（virtual model 会话每次提示， node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:284-295）  |  无 RPC 事件、不经 `taiji:model-select`  |  激活后 live 不可得，reload 出现切换行  |  自动路径  |  同会话  |  否  |  登记取舍：不新增观察钩子（重审触发见显式不做表）；R1 对照时按显式排除项跳过该 entry  |
+|  已闭合块（`block_end` / `message_end` 已应用，len 固定）  |  旧 delta（from 小于 len）到达，含 seq-gap 回放场景  |  到达  |  自动路径  |  同会话  |  否  |  C2（丢弃，`ABC` 保持 `ABC`）  |
+|  本地记录缓冲中 seq 大于 W 的记录  |  新快照 W 小于本地 W  |  到达  |  自动路径  |  同会话  |  否  |  C4（拒绝快照，记录不丢）  |
+| pi 会话文件（无条件保护：runtime 不写） | 改写者枚举：runtime 进程（本任务新增代码）、被委托执行的命令、子代理、并发进程 pi（合法唯一写方） | 任何路径写入 `agent/sessions/**` | 自动路径、命令通道、工具通道 | 跨会话 | 是 | C5（静态扫描：runtime 对会话文件零写点，沿用 C-data-12 既有检查） |
+| 节拍（无条件保护：零定时器） | 改写者枚举：本任务新增代码、后续 PR | 新增 `setTimeout` / `setInterval` / 判死等待 | 自动路径、命令通道、工具通道 | 跨会话 | 是 | C5（静态扫描零命中） |
+|  实例与数据目录（验收独占资源）  |  改写者枚举：并发 case、被委托执行的命令（误杀实例）、子代理  |  真机 case 启动 / 清理 dev 实例  |  自动路径  |  跨会话  |  否  |  T1, T2, R1, I1, P1, P4, S1, G1, G3（资源列 `app-instance` 串行 + 按 PID 清理，verify-taiji §5）  |
+|  taiji 自产提示行（`notice` 记录）  |  同 runtime 生命周期内已发出；runtime 重启后日志从文件重种子（pi 无对应 entry）  |  切回 / 重连 / seq 回拉 → 快照与 `records` 带回  |  自动路径、命令通道（停止按钮 / fork / 撤回触发的提示）、工具通道  |  同会话（重启后不保留，一次性语义）  |  否  |  R3, T2（重启形态：横幅随新 epoch 快照不复活 = 现状）  |
+| 对话流可显示内容（无条件保护：全部纳入） | 改写者枚举：新增组件 / 新帧类型 / 新 customType 未登记、被委托执行的命令与子代理新增显示面、后续 PR | 新增或改动对话流显示内容 | 自动路径、命令通道、工具通道 | 跨会话 | 是 | R2（对账表机检：ui 组件数据来源 → 记录种类 / 状态主题映射缺失即红） |
 
 ## 验收是什么
 

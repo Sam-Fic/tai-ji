@@ -1,6 +1,6 @@
 {
   "docsDir": "docs/chat-log",
-  "testCommand": "pnpm --filter @taiji/shared exec vitest run src && pnpm --filter @taiji/core exec vitest run src && pnpm --filter @taiji/runtime exec vitest run src/infra/pi src/services/session src/services/session-log src/services/message-bus && pnpm --filter @taiji/ui exec vitest run src",
+  "testCommand": "set -o pipefail; pnpm --filter @taiji/shared exec vitest run src 2>&1 | tail -n 6 && pnpm --filter @taiji/core exec vitest run src 2>&1 | tail -n 6 && pnpm --filter @taiji/runtime exec vitest run src/infra/pi src/services/session src/services/session-log src/services/message-bus 2>&1 | tail -n 6 && pnpm --filter @taiji/ui exec vitest run src 2>&1 | tail -n 6",
   "typecheckCommand": "pnpm --filter @taiji/shared --filter @taiji/core --filter @taiji/runtime --filter @taiji/ui typecheck",
   "subagentRoles": {
     "deepReview": "inherit",
