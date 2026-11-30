@@ -180,7 +180,7 @@
 | 挂点 | 职责边界 | 降级行为 |
 |---|---|---|
 | release.yml「Merge platform manifests」之后、创建 Release 之前（可插入区间 :169–220，事实 X4） | `manifest` 子命令：支持范围内逐 from-tag 锚定校验 → 链式聚合（现算最后一环 + 读历史环）→ 写 `compat`（含 `chain[]` 与顶层 `fromRange`）；manifest 顶层写 `commit` 字段 | 未定档（含链上缺环）、锚定不一致或输入损坏 → 步骤红，Release 不创建 |
-| PR CI（ci.yml invariants） | `interp-gate` + `corpus-gate` + `registry-validate` | 红 = 阻断合并，与既有 invariants 同口径 |
+| PR CI（ci.yml PR job） | `interp-gate` + `corpus-gate` + `registry-validate` + `judge --pr --base <pr-base-sha>`（与 pr-cr-fix 调同一脚本，不维护两套）；PR job 的 `actions/checkout` 须改 `fetch-depth: 0`（`judge --pr` 要 diff PR base 到 head，浅克隆拿不到 base；事实 X10） | 红 = 阻断合并，与既有 invariants 同口径 |
 | pr-cr-fix skill 终局 gate（P3 裁决②；skill 实体在 workspace `.agents/skills/`，symlink 共享、不入 git——AGENTS.md 规则 14） | 只加一行调用 `node scripts/compat/judge.mjs judge --pr --base <目标分支>`：PR diff 命中 `roots` 下无条目覆盖、无 `tradeoffs` 登记的路径 → 红；检查本体在 `scripts/compat/`（入 git 可 review） | 未经 pr-cr-fix 直接合并的 PR 不经此档，由 release 阶段③兜住（任一 T4 → 红）；本地 commit 与 CI 非 PR job 放行记 `unregistered-face` |
 | main gateway install handler：`triggerRestart` 为 true 之后、`app.quit` 之前（接缝位于替换脚本已 detached spawn 之后——`orchestrator.ts:512` → `platform-updater.ts:125-132`，脚本等父 PID 退出才换装） | `resolveCompatDisposition(manifest.compat, currentVersion)` 选分支：incompatible → 非兼容对话框已确认 → 现状 `app.quit`；compatible → `CompatibleRestartHandler.onCompatibleRestart(context)` | compat 缺失 / 损坏 / 无条目 → 不兼容支（记对应错误码） |
 | main 兼容支接缝 `CompatibleRestartHandler`（接口：`onCompatibleRestart(context: { fromVersion, toVersion, interpreterVersions }): Promise<void>`；默认绑定 = 现状全量重启） | 执行层落地后替换绑定；本设计只定义接口与默认绑定 | 未绑定 → 显式回落全量重启并记 `COMPAT_EXECUTION_LAYER_UNBOUND`，不声称保留任务 |

@@ -46,7 +46,7 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 | 复核记录文件（推定档的 agent / 人工裁决） | 仓内生成文件 | B-C4,B-R4 |
 | 写侧改动未追加语料样本时 PR 门禁红的提示文案 | CI 日志 | B-C3 |
 | manifest.json `compat.entries[].chain[]`：每个 from 到本次 release 的逐环判定明细（哪一环、什么档、理由、来源是现算还是历史 manifest） | 生成文件（GitHub Release 资产） | B-C12,B-C13 |
-| PR diff 命中未登记契约面路径时 pr-cr-fix 终局 gate 红的提示（列出路径，须补登记表条目或登记 `registered-tradeoff`） | CLI stdout（pr-cr-fix 调用 `judge --pr`） | B-C14,B-C15 |
+| PR diff 命中未登记契约面路径时 pr-cr-fix 终局 gate 与 CI PR job 同红的提示（列出路径，须补登记表条目或登记 `registered-tradeoff`） | CLI stdout（pr-cr-fix 调用 `judge --pr`）；CI check 失败（ci.yml PR job 跑同一脚本） | B-C14,B-C15,B-C16 |
 
 ### 方案对比
 
@@ -143,6 +143,7 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 - packages/renderer/src/components/settings/UpdateCheckCard.vue
 - packages/renderer/src/composables/features/settings/
 - packages/renderer/src/i18n/locales/
+- packages/ui/src/locale/
 - packages/runtime/src/__tests__/
 - packages/subagent-engine-sdk/src/__tests__/
 - extensions/universal/subagent-workflow/src/__tests__/
@@ -170,7 +171,7 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 |---|---|---|---|
 | replay | L1 语料回放（旧语料 → 新读侧逐字段对比 golden）+ L1′ 渲染派生快照 + L3 解释器门禁与 `details.$v` 约定；bg-notify 解释器 v1 首次登记；语料与 golden 的按版本冻结布局 | trunk | B-R1,B-R2,B-R3,B-R4,B-R5,B-R6,B-R7 |
 | property | L4 性质测试登记表与证据消费；为 W18 失效触发集合、outbox ack 判重键、notifier 合批规则补 fast-check 性质测试（来源 03 文件 §四 第 7、8、10 行「需专门写」）；L5 wire-field-locks 证据消费 | trunk | B-P1,B-P2,B-P3,B-P4 |
-| pipeline | release 阶段判定步骤（支持范围内多 from-tag、链式聚合 + 支持范围、锚定校验、写 compat 含 `chain[]`、未定档红）；PR 门禁（写侧改动 ⇒ 语料追加、解释器改动 ⇒ bump、PR diff 命中未登记契约面路径 ⇒ 红：`judge --pr` 脚本 + pr-cr-fix 终局 gate 一行调用）；复核记录格式与校验（按环一份）；compat 到达 main 的三处接入（release-checker 惰性条件 / manifest 解析 / `buildLatestReleaseInfo` 显式字段表）；必需字段枚举增值归 T3 规则；e2e-map / constraints 登记 | trunk, replay, property | B-C1,B-C2,B-C3,B-C4,B-C5,B-C6,B-C7,B-C8,B-C9,B-C10,B-C11,B-C12,B-C13,B-C14,B-C15 |
+| pipeline | release 阶段判定步骤（支持范围内多 from-tag、链式聚合 + 支持范围、锚定校验、写 compat 含 `chain[]`、未定档红）；PR 门禁（写侧改动 ⇒ 语料追加、解释器改动 ⇒ bump、PR diff 命中未登记契约面路径 ⇒ 红：`judge --pr` 脚本 + pr-cr-fix 终局 gate 一行调用 + ci.yml PR job 同跑）；复核记录格式与校验（按环一份）；compat 到达 main 的三处接入（release-checker 惰性条件 / manifest 解析 / `buildLatestReleaseInfo` 显式字段表）；必需字段枚举增值归 T3 规则；e2e-map / constraints 登记 | trunk, replay, property | B-C1,B-C2,B-C3,B-C4,B-C5,B-C6,B-C7,B-C8,B-C9,B-C10,B-C11,B-C12,B-C13,B-C14,B-C15 |
 | disposition | 升级时消费：`LatestReleaseInfo.compat` 类型、main 分支选择与兼容支接缝、renderer 两处确认对话框（侧栏 `UpdateButton.vue` + 设置页 `UpdateCheckCard.vue`）分支文案（zh-CN / en-US，非兼容变体两处同改）、「是否中断 pi」三态标注（能力表 ∧ 执行层已绑定 ⇒ keepsPiAlive：shared 纯函数 + preload 只读通道，文案 key 两组同改） | trunk, pipeline | B-D1,B-D2,B-D3,B-D4,B-D5,B-D6,B-D7,B-D8,B-D9,B-D10,B-D11 |
 
 ## 非功能设计
@@ -198,8 +199,6 @@ taiji 由 Electron 主进程、runtime 子进程、pi 子进程三层组成。pi
 | 兼容支在 Windows 的可用性 | Windows 运行中 exe 被锁定（论据 A12，推断）无法原地替换，属执行层问题；本设计判定与平台无关，分支选择按能力表常量（首版全平台 false） | 否 | 执行层立项裁决 Windows 策略时 |
 | 自动建议 `$v` bump（脚本改写写侧代码） | 门禁只红不改码；bump 由作者在同一 PR 完成 | 否 | 解释器门禁红连续 3 个 release 因同一原因重复出现 |
 | 复核等待的自动放行或超时 | ADR-0190 禁令：未定档即 CI 红，等人工或 agent 写复核记录，无墙钟 | 否 | 无重审（白名单外禁令，不允许回潮） |
-| PR 门禁 `judge --pr` 进 ci.yml invariants（GitHub 侧机器强制） | P3 裁决（U12）点名在 pr-cr-fix 流程加一档；进 ci.yml 须给 PR job 配 `fetch-depth: 0`（事实 X10 限定：ci.yml 11 处 checkout 除 :1067 外均 `fetch-depth: 1`），本设计不扩 CI 面；绕过 pr-cr-fix 直接合并的 PR 由 release 阶段③兜住（任一 T4 → 红） | 否（裁决只点名 pr-cr-fix） | 出现绕过 pr-cr-fix 直接合并、带未登记契约面改动、到 release 才红的 PR |
-
 ### 裁决记录
 
 P1–P9 已全部落定，不再是待裁决。裁决原句逐字引自来源 01 文件 U10–U14：P1–P3 改变了草稿默认值，改动已回写本文各节与 acceptance / api / fact-check；P8 / P9 用户明确按推荐；P4–P7 用户只追问了术语、未给裁决原句（U13），按推荐落定并维持草稿默认值，用户可随时推翻。P4–P7 的四个术语已在「背景与目标」术语首现段改为通俗解释。
@@ -208,7 +207,7 @@ P1–P9 已全部落定，不再是待裁决。裁决原句逐字引自来源 01
 |---|---|---|---|
 | P1 | 兼容升级前要不要保留「单击确认重启」弹框；弹框里要不要告诉用户这次重启会不会打断 pi | 保留确认：重启会中断用户正在进行的 UI 操作，让用户选时机；零点击「直接重启」：更贴近 U4 字面，但误触成本高。弹框标注：不标注 = 用户不知道点下去会不会打断后台任务；标注 = 多一行文案，能力表与执行层状态要能传到 renderer | 用户裁决：保留确认弹框，并在弹框里标注本次重启是否中断 pi（U10「P1：重启会中断UI操作是合理的，让用户选，还是点击左上角按钮弹框进行确认重启。弹框里最好能标注好，重启是否会中断pi底层运行。」）。三态文案见「用户可见结果清单」；标注「不中断」须能力表为 true 且执行层已绑定同时成立（B-D8 / B-D9 / B-D10 / B-D11）。执行层落地后重审文案 |
 | P2 | 用户跳版本升级（当前版本不是上一版）时，怎么判「当前版本的 pi 能不能配新版 runtime」 | 旧候选一「只判上一 tag」：跳版本全部落未知档；旧候选二「窗口 N=5 内 from→to 一步直判」：release 阶段要对每个 from 跑全套七层检测，耗时随范围线性增长。两个旧候选作废。链式：release 阶段只现算最后一环，其余环读历史 manifest，耗时与范围无关；保守性 = 中间某版引入过破坏性改动又改回，也按不兼容（旧 pi 其实与末态兼容），用户接受 | 用户裁决：链式聚合——相邻步全兼容才兼容（U11「P2：跳版本难道不能一个个全部判断吗？理论上也可以吧？只有全部兼容才可以吧，有一个不兼容就必须完整重启。」；U14「链式：相邻步全兼容才兼容」）。规则见「选定方案的判定管线」：每相邻版本对取最差档（严重度 T0 < T2 < T3 < T1 < T4）、历史环读中间版本 Release 的 manifest `entries`、支持范围 `supportedFromRange`（初值 = 近 12 个 release）取代窗口；B-C11 / B-C12 / B-C13 |
-| P3 | 改动落在登记表没覆盖的契约面路径上（未知档）时，什么时候拦 | 任何阶段都红：登记表是保护范围，放行 = 保护范围萎缩，但本地提交就被卡住；不红：按不兼容支发布，靠事后补登记，发布时可能带着没人判过的改动。分阶段：开发时放行、合并前拦、发布前必须全定档 | 用户裁决：分三阶段（U12「P3：未知档是否 CI 红，没看懂是什么意思。未知应该是进入人工判断吧，暂时未知是可以的，最终发布是一定要知道的。应该在最终 PR 合并前拦截，其他时候可以放行。同时最终 PR 的 pr-cr-fix 流程里应该要增加一档检查。」）——① 本地 commit / CI 非 PR job：放行，记 `unregistered-face`（暂时未知）；② PR 阶段（pr-cr-fix 终局 gate）：新增一档 `judge --pr`，命中未登记路径 → 红，须补登记表条目或显式 `registered-tradeoff`；③ release：全 from 全链定档，任一 T4 → 红。检查本体 = `scripts/compat/` 内脚本，pr-cr-fix 只加一行调用；B-C14 / B-C15 |
+| P3 | 改动落在登记表没覆盖的契约面路径上（未知档）时，什么时候拦 | 任何阶段都红：登记表是保护范围，放行 = 保护范围萎缩，但本地提交就被卡住；不红：按不兼容支发布，靠事后补登记，发布时可能带着没人判过的改动。分阶段：开发时放行、合并前拦、发布前必须全定档 | 用户裁决：分三阶段（U12「P3：未知档是否 CI 红，没看懂是什么意思。未知应该是进入人工判断吧，暂时未知是可以的，最终发布是一定要知道的。应该在最终 PR 合并前拦截，其他时候可以放行。同时最终 PR 的 pr-cr-fix 流程里应该要增加一档检查。」）——① 本地 commit / CI 非 PR job：放行，记 `unregistered-face`（暂时未知）；② PR 阶段（pr-cr-fix 终局 gate）：新增一档 `judge --pr`，命中未登记路径 → 红，须补登记表条目或显式 `registered-tradeoff`；③ release：全 from 全链定档，任一 T4 → 红。检查本体 = `scripts/compat/` 内脚本，pr-cr-fix 只加一行调用，ci.yml PR job 同跑（用户裁决 U18「加到CI」——GitHub 侧机器强制，绕过 pr-cr-fix 也拦）；B-C14 / B-C15 / B-C16 |
 | P4 | 兼容检查有两个方向：「新读侧读旧写侧写的记录」用回放测试（把历史样本喂给新读侧比对）；「旧读侧读新写侧写的记录」用指纹对账（比对新旧读侧代码内容哈希，不真跑旧代码）。P4 问的是第二个方向要不要真的把旧版本读侧代码跑一遍（双向回放） | 不做：指纹对账为底线，零额外 CI 成本；做：CI 双检出两棵树，覆盖「旧读侧 × 新写侧」的执行证据 | 按推荐落定：不做，候选 C 的双向回放登记为升级项。U13 原句为术语追问（「P4：双向指纹是什么意思，没看懂。」），未含显式裁决；术语已在术语首现段改为通俗解释 |
 | P5 | 回放测试喂给新旧读侧的历史样本（语料）从哪来 | 手工脱敏采样 + 写侧单测 fixture 产出：量小（每写侧每次改动 1–5 条），不碰 prod 数据；自动采集工具：要处理用户 prod 数据隐私边界 | 按推荐落定：手工 + fixture（语料 = 真实 session 记录的脱敏样本，从开发树 pi session jsonl 取 `subagent-bg-notify` 等 custom 消息的 `details` 实际内容，事实 X11 已核实可得性与目录隔离）。U13 原句为术语追问（「P5：语料来源是什么？？？」），未含显式裁决 |
 | P6 | 第一个纳入「版本化解释器」机制的读侧解析函数选谁 | bg-notify（`parseBgNotifyDetails`）：来源 03 文件 §四 案例全围绕它且事实 C8 有历史静默 bug；其他解释器（canvas、background-task registry）后续按同机制接入 | 按推荐落定：bg-notify（解释器 = 读侧解析函数，决定 `details` 字节怎么变成 UI 结构；版本化 = 逻辑一改就 bump `details.$v` 编号，旧版本永久保留）。U13 原句为术语追问（「P6：首个登记的版本化解释器是什么意思？」），未含显式裁决 |
