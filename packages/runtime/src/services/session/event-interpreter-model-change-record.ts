@@ -52,3 +52,37 @@ export function appendModelChangeRecords(msg: ServerMessage, append: AppendChatL
   }
   append({ type: 'model_change', parentId: null, timestamp, provider, modelId })
 }
+
+/**
+ * 模型切换信号分诊（chat-flow-v2 msw-live，自 event-interpreter.ts 迁入）：host-internals 在 pi
+ * `model_select` 后发隐藏 custom message（customType `taiji:model-select`），本函数按 customType
+ * 命中后广播 message.modelSwitch 帧——带切换后的 provider/modelId 与切换前的 previous*。前端合成
+ * model_change entry 喂与重开回放同一个 reducer：有会话基线时按基线派生，没有时（pi 新建会话落盘的
+ * 初始记录不经事件送达）用 previous* 补基线。信号本身照常转发前端（display:false 消息由分组层透明
+ * 跳过，不渲染）。
+ */
+export function dispatchModelSelectSignal(
+  msg: ServerMessage,
+  sessionId: string,
+  send: (m: ServerMessage) => void,
+): void {
+  const payload = msg.payload as { customType?: string; details?: Record<string, unknown> } | undefined
+  if (payload?.customType !== MODEL_SELECT_CUSTOM_TYPE) return
+  const details = payload.details
+  if (details === undefined) return
+  const provider = typeof details.provider === 'string' ? details.provider : ''
+  const modelId = typeof details.modelId === 'string' ? details.modelId : ''
+  if (modelId === '') return
+  const previousProvider = typeof details.previousProvider === 'string' ? details.previousProvider : ''
+  const previousModelId = typeof details.previousModelId === 'string' ? details.previousModelId : ''
+  send({
+    type: 'message.modelSwitch',
+    payload: {
+      sessionId,
+      ...(provider !== '' && { provider }),
+      modelId,
+      ...(previousModelId !== '' ? { previousProvider: previousProvider, previousModelId } : {}),
+      timestamp: Date.now(),
+    },
+  })
+}

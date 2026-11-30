@@ -88,6 +88,26 @@ function isCompactionEntryShape(
   )
 }
 
+/**
+ * [chat-log R1] 落盘信号的 compaction entry **原样**取出（供日志 `entry{type:compaction}` 记录）。
+ *
+ * 与 pickCompactionEntryForSignal 的分界：那个只摘 summary/tokensBefore 两个字段喂 live 分界行
+ * 帧；本函数返回 pi 权威 entry 原对象（含 firstKeptEntryId / details 等），因为日志记录要经
+ * core replayEntries 重放出与文件侧**同一形态**的压缩提示行——重造字段会丢 firstKeptEntryId
+ * 等折叠输入。选择序与上者一致（id 精确定位 → 尾部最近一条）。
+ */
+export function pickCompactionEntryForRecord(
+  entries: readonly unknown[] | undefined,
+  compactionId?: string,
+): Record<string, unknown> | undefined {
+  if (!entries || entries.length === 0) return undefined
+  const compactions = entries.filter(isCompactionEntryShape)
+  if (compactions.length === 0) return undefined
+  const byId = compactionId !== undefined ? compactions.find((e) => e.id === compactionId) : undefined
+  const target = byId ?? compactions[compactions.length - 1]
+  return target as unknown as Record<string, unknown>
+}
+
 export class CompactionNotifier {
   constructor(private readonly deps: CompactionNotifierDeps) {}
 

@@ -16,6 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import type { PiTranslatedEvent } from '../services/session/types.js'
 import { EventInterpreter } from '../services/session/event-interpreter.js'
+import { MessageBus } from '../services/message-bus/message-bus.js'
+import { SessionLogRegistry } from '../services/session-log/session-log.js'
+import { foldLogRecords } from '../services/session-log/fold.js'
+import { replayEntries } from '../../../core/src/domain/chat/apply-entry.js'
 import { COMPACTION_ENTRY_APPENDED_SOURCE, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import { pickCompactionEntryForSignal } from '../services/session/event-interpreter-compaction.js'
 
@@ -170,7 +174,7 @@ describe('C1 落盘信号降级契约（entry 缺失 / 拉取失败：不发帧�
     await flushAsync()
 
     expect(sent.filter((m) => m.type === 'message.compactionSummary')).toHaveLength(0)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('compaction persist signal handling failed'))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('compaction persist signal: entry pull failed'))
   })
 })
 
@@ -192,5 +196,124 @@ describe('pickCompactionEntryForSignal 纯函数（选择序：id 精确 → 尾
     expect(pickCompactionEntryForSignal([messageEntry('m1')], 'c1')).toBeUndefined()
     // summary/tokensBefore 非预期形状 → 字段置 undefined（消费方 readCompactionSummary 缺省透传）
     expect(pickCompactionEntryForSignal([{ type: 'compaction', id: 'c1' }], 'c1')).toEqual({ summary: undefined, tokensBefore: undefined })
+  })
+})
+
+/**
+ * [chat-log R1] 落盘信号的日志记录段：compaction entry 记录必须入日志，且早于同条 notice 的
+ * message_end 记录（文件侧 pi appendCompaction → sendMessage 的落盘序镜像）。
+ *
+ * 背景：smart-context 后台落盘直调 sessionManager.appendCompaction，不发 compaction_end
+ * （UD6），runtime 侧原只合成 live 分界行帧、零 entry{type:compaction} 记录——切快照后
+ * 压缩提示行从投影消失（live ≡ reload 破绽）。
+ */
+describe('C1 落盘信号 → entry{type:compaction} 记录（R1 补缺）', () => {
+  function chain(getPiEntries: () => Promise<readonly unknown[] | undefined>) {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sent: ServerMessage[] = []
+    const appended: unknown[] = []
+    const interp = new EventInterpreter(SID, {
+      send: (m: ServerMessage) => { sent.push(m); bus.publish(SID, m) },
+      getPiEntries,
+      appendChatLogEntry: (entry: unknown) => { appended.push(entry); bus.appendChatLogRecord(SID, { kind: 'entry', key: '', payload: entry }) },
+    })
+    return { registry, bus, interp, sent, appended }
+  }
+
+  it('customStart 信号 → 先 compaction entry 记录、后 notice 的 message_end 记录', async () => {
+    const entries = [messageEntry('m1'), compactionEntry('c1', '本次摘要', 9000)]
+    const { registry, bus, interp, sent, appended } = chain(async () => entries)
+    const base = bus.reserveSeq(SID, 1)
+    registry.seed(SID, [messageEntry('m0')], { anchorEntryId: 'm0', baseSeq: base, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+
+    // 生产形态：pi 对同一 custom message 双发 start + end，两事件同批到达
+    interp.interpret([
+      customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c1')),
+      {
+        kind: 'message',
+        message: {
+          type: 'message.message_end',
+          payload: {
+            sessionId: SID,
+            entry: { type: 'message', parentId: null, timestamp: new Date(0).toISOString(), message: { role: 'custom', customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE, content: '', display: false, timestamp: 0 } },
+          },
+        },
+      } as unknown as PiTranslatedEvent,
+    ])
+    await flushAsync()
+
+    const records = registry.get(SID)!.recordsSnapshot
+    const compactionRecord = records.find((r) => {
+      const e = r.payload as { type?: string } | undefined
+      return r.kind === 'entry' && e?.type === 'compaction'
+    })
+    expect(compactionRecord).toBeDefined()
+    // 记录载荷是 pi 权威 entry 原样（含 firstKeptEntryId，重放折叠要用）
+    expect(appended).toHaveLength(1)
+    expect(appended[0]).toMatchObject({ type: 'compaction', id: 'c1', summary: '本次摘要', tokensBefore: 9000, firstKeptEntryId: 'e1' })
+    const noticeRecord = records.find((r) => {
+      const e = (r.payload as { entry?: { message?: { customType?: string } } } | undefined)?.entry
+      return r.kind === 'message_end' && e?.message?.customType === SMART_CONTEXT_NOTICE_CUSTOM_TYPE
+    })
+    expect(noticeRecord).toBeDefined()
+    expect(compactionRecord!.seq).toBeLessThan(noticeRecord!.seq)
+    // live 分界行帧照旧（行为不回退）
+    expect(sent.filter((m) => m.type === 'message.compactionSummary')).toHaveLength(1)
+  })
+
+  it('拉取失败 → 不落记录但 notice 帧与降级 warn 照旧（不新增故障面）', async () => {
+    const { registry, bus, interp, sent, appended } = chain(async () => { throw new Error('rpc boom') })
+    const base = bus.reserveSeq(SID, 1)
+    registry.seed(SID, [messageEntry('m0')], { anchorEntryId: 'm0', baseSeq: base, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+
+    interp.interpret([customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c1'))])
+    await flushAsync()
+
+    expect(appended).toHaveLength(0)
+    // customStart 帧仍转发（信号本身不是给用户看的，但帧通道不变）
+    expect(sent.filter((m) => m.type === 'message.customStart')).toHaveLength(1)
+    // 种子段自带的 entry 记录仍在（与压缩无关），压缩 entry 记录为零
+    expect(registry.get(SID)!.recordsSnapshot.filter((r) => {
+      const e = r.payload as { type?: string } | undefined
+      return r.kind === 'entry' && e?.type === 'compaction'
+    })).toHaveLength(0)
+  })
+
+  it('日志侧折叠与文件侧重放出同一条压缩提示行（live ≡ reload）', async () => {
+    const entries = [messageEntry('m1'), compactionEntry('c1', '本次摘要', 9000)]
+    const { registry, bus, interp } = chain(async () => entries)
+    const base = bus.reserveSeq(SID, 1)
+    registry.seed(SID, [messageEntry('m0')], { anchorEntryId: 'm0', baseSeq: base, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+    interp.interpret([
+      customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c1')),
+      {
+        kind: 'message',
+        message: {
+          type: 'message.message_end',
+          payload: {
+            sessionId: SID,
+            entry: { type: 'message', parentId: null, timestamp: new Date(0).toISOString(), message: { role: 'custom', customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE, content: '', display: false, timestamp: 0 } },
+          },
+        },
+      } as unknown as PiTranslatedEvent,
+    ])
+    await flushAsync()
+
+    const records = registry.get(SID)!.recordsSnapshot
+    const watermark = records.reduce((max, r) => Math.max(max, r.seq), 0)
+    const logMessages = foldLogRecords(records, watermark)
+    const fileMessages = replayEntries([
+      messageEntry('m0'),
+      compactionEntry('c1', '本次摘要', 9000),
+      { type: 'custom_message', id: 'n1', parentId: null, timestamp: new Date(0).toISOString(), customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE, content: '', display: false, details: { source: COMPACTION_ENTRY_APPENDED_SOURCE, compactionId: 'c1' } },
+    ] as never)
+    const shape = (m: { role: string; compactionSummary?: unknown; customType?: string }) => ({
+      role: m.role,
+      compaction: m.compactionSummary !== undefined,
+      customType: m.customType,
+    })
+    expect(logMessages.map(shape)).toEqual(fileMessages.messages.map(shape))
+    expect(logMessages.filter((m) => m.compactionSummary !== undefined)).toHaveLength(1)
   })
 })

@@ -44,12 +44,11 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhush
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
 import { CompactionNotifier } from './event-interpreter-compaction.js'
-import { appendModelChangeRecords } from './event-interpreter-model-change-record.js'
+import { appendModelChangeRecords, dispatchModelSelectSignal } from './event-interpreter-model-change-record.js'
 import {
   flushCompactionPersistSignal,
   isCompactionPersistSignalFrame,
   isSmartContextNoticeEndFrame,
-  type CompactionRecordFlushDeps,
 } from './event-interpreter-compaction-record.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
@@ -65,7 +64,6 @@ import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/exten
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）；smart-context 落盘信号
 // 词表与 details 判读同源（C1 分界行实时化，扩展写侧同源消费）
 import {
-  MODEL_SELECT_CUSTOM_TYPE,
   SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
   WORKFLOW_RESULT_CUSTOM_TYPE,
 } from '@zhushanwen/extension-protocol'
@@ -859,16 +857,14 @@ export class EventInterpreter {
       case 'noop':
         return true
       case 'message':
-        // [chat-log R1] smart-context 落盘信号（message.customStart 载体）→ 启动续段并记住它：
-        // 续段经 getPiEntries 拉取 compaction entry 后才落账（见 flushCompactionPersistSignal）。
+        // [chat-log R1] smart-context 落盘信号（customStart 载体）→ 启动续段并记住它。
         if (ev.message.type === 'message.customStart' && isCompactionPersistSignalFrame(ev.message)) {
           this.compactionFlush = this.flushCompactionPersistSignal(ev.message)
           return true
         }
         // [chat-log R1] notice 的 message_end 挂在续段之后：pi 对同一 custom message 双发
-        // start + end（可能同批也可能跨批），而文件侧落盘序是 appendCompaction 先于
-        // appendCustomMessageEntry——不挂等则 notice 的 message_end 记录先入日志、compaction
-        // 记录后落，折叠出的「压缩提示行 / notice 行」相对次序即与文件侧重放相反。
+        // start + end（同批或跨批），文件侧落盘序是 appendCompaction 先于 appendCustomMessageEntry
+        // ——不挂等则两条提示行的相对次序与文件侧重放相反。
         if (ev.message.type === 'message.message_end' && this.compactionFlush !== undefined
           && isSmartContextNoticeEndFrame(ev.message)) {
           const pending = this.compactionFlush
@@ -901,14 +897,8 @@ export class EventInterpreter {
               anchorPayload.key = this.currentMessageId
             }
           }
-          // [chat-log R1] model_select 信号的持久侧落账：host-internals 在 pi setModel 后发隐藏
-          // custom message（customType taiji:model-select），pi 同刻已 appendModelChange 把
-          // model_change entry 写进会话文件。live 侧模型切换行由 message.modelSwitch 帧派生
-          // （core 合成 model_change entry 喂同一 reducer），而日志侧此前只落这条 custom_message
-          // 的 message_end 记录、**零 model_change 记录**——切快照（switch-back / 断连重连 /
-          // 重开 session）后模型切换行从投影消失，live ≡ reload 破绽（R1 真机实测：文件侧
-          // 多一条 modelSwitch system 消息）。此处按 pi 落盘次序补登两条 model_change entry
-          // 记录，且必须早于同条 custom_message 的 message_end 记录（消息序判据）。
+          // [chat-log R1] model_select 落账：按 pi 落盘次序补登两条 model_change entry 记录，
+          // 且必须早于同条 custom_message 的 message_end 记录（消息序判据；依据见调用模块）。
           this.appendModelChangeRecords(ev.message)
         }
         this.opts.send(ev.message)
@@ -930,7 +920,7 @@ export class EventInterpreter {
         // workflow-result（run 完成）：广播 session.workflows 增量信号
         this.handleWorkflowResult(ev.message)
         // 模型切换信号（chat-flow-v2 msw-live）：命中后广播 message.modelSwitch 帧
-        this.handleModelSelectSignal(ev.message)
+        dispatchModelSelectSignal(ev.message, this.sessionId, (m) => this.opts.send(m))
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
@@ -1451,42 +1441,18 @@ export class EventInterpreter {
     this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
   }
 
-  /**
-   * 模型切换信号分诊（chat-flow-v2 msw-live）：host-internals 在 pi `model_select` 后发隐藏的
-   * custom message（customType `taiji:model-select`）。本方法按 customType 分诊，广播
-   * message.modelSwitch 帧——带切换后的 provider/modelId 与切换前的 previous*（pi 事件的
-   * previousModel）。前端合成 model_change entry 喂与重开回放同一个 reducer：有会话基线时
-   * 按基线派生，没有时（pi 新建会话落盘的初始记录不经事件送达）用 previous* 补基线。
-   * 信号本身照常转发前端（display:false 消息由分组层透明跳过，不渲染）。
-   */
-  private handleModelSelectSignal(msg: ServerMessage): void {
-    const payload = msg.payload as { customType?: string; details?: Record<string, unknown> } | undefined
-    if (payload?.customType !== MODEL_SELECT_CUSTOM_TYPE) return
-    const details = payload.details
-    if (details === undefined) return
-    const provider = typeof details.provider === 'string' ? details.provider : ''
-    const modelId = typeof details.modelId === 'string' ? details.modelId : ''
-    if (modelId === '') return
-    const previousProvider = typeof details.previousProvider === 'string' ? details.previousProvider : ''
-    const previousModelId = typeof details.previousModelId === 'string' ? details.previousModelId : ''
-    this.opts.send({
-      type: 'message.modelSwitch',
-      payload: {
-        sessionId: this.sessionId,
-        ...(provider !== '' && { provider }),
-        modelId,
-        ...(previousModelId !== '' ? { previousProvider: previousProvider, previousModelId } : {}),
-        timestamp: Date.now(),
-      },
-    })
-  }
 
   /**
    * [chat-log R1] smart-context 落盘信号的完整续段（实现见 event-interpreter-compaction-record.ts：
    * 拉取 compaction entry → 落 entry{type:compaction} 记录 → 发 notice 帧 → 发分界行帧）。
    */
   private flushCompactionPersistSignal(frame: ServerMessage): Promise<void> {
-    const deps: CompactionRecordFlushDeps = {
+    const deps: {
+      sessionId: string
+      send: (m: ServerMessage) => void
+      appendChatLogEntry?: (entry: unknown, key?: string) => void
+      getPiEntries?: () => Promise<readonly unknown[] | undefined>
+    } = {
       sessionId: this.sessionId,
       send: (m) => this.opts.send(m),
       appendChatLogEntry: this.opts.appendChatLogEntry,
