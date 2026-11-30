@@ -3,7 +3,7 @@
  *
  * - kind → systemNotice 投影映射（pi-respawn / turn-stopped / turn-truncated / stream-warn）；
  * - key 幂等（重复投递 / 回放重叠段不产生第二行）；
- * - turn-stopped 的实体守卫（本回合已有 assistant 气泡 / 已见非 abort 终态 → 不投影）；
+ * - turn-stopped 的实体守卫（本回合已有 assistant **产出**——空占位不算，pi 1.0.0 早 abort 恒建占位；/ 已见非 abort 终态 → 不投影）；
  * - turn-truncated 按 details.stopReason 分流文案键；
  * - 未登记投影的 kind（stream-error / skill / fork / compacting-reason / mobile-action）
  *   只入日志不投影（壳侧消费方迁移归后续枝）。
@@ -100,6 +100,22 @@ describe('message.notice 投影（chat-log T-b2）', () => {
   it('turn-stopped：本回合已有 assistant 气泡 → 不投影（回复已开始产出）', () => {
     store.hydrate('s1', [userMsg('u1'), assistantMsg('a1')])
     dispatch('s1', 'message.notice', noticePayload('n-8', 'turn-stopped'))
+    expect(store.getMessages('s1')).toHaveLength(2)
+  })
+
+  it('turn-stopped：pi 1.0.0 早 abort 形态（message_start 已建空占位、无任何产出）→ 投影（「回复尚未开始」语义）', () => {
+    // pi 1.0.0 streamAssistantResponse 的 abort 早于流 start 路径仍 emit message_start{finalMessage}
+    // （addedPartial || emit(message_start)）——占位恒建；旧「有气泡即挡」判据使本行结构性不可达。
+    store.hydrate('s1', [userMsg('u1'), { id: 'a-ph', role: 'assistant' as const, content: '', status: 'complete' as const, timestamp: 1 }])
+    dispatch('s1', 'message.notice', noticePayload('n-8b', 'turn-stopped'))
+    const msgs = store.getMessages('s1')
+    expect(msgs).toHaveLength(3)
+    expect(msgs[2]).toMatchObject({ id: 'n-8b', role: 'system', content: 't(stoppedBeforeStart)' })
+  })
+
+  it('turn-stopped：占位气泡已有 toolCalls / thinking / contentBlocks 任一产出 → 不投影', () => {
+    store.hydrate('s1', [userMsg('u1'), { id: 'a-tc', role: 'assistant' as const, content: '', status: 'complete' as const, timestamp: 1, toolCalls: [{ id: 'tc-1', toolName: 'ls', input: {}, status: 'completed', startTime: 1 }] }])
+    dispatch('s1', 'message.notice', noticePayload('n-8c', 'turn-stopped'))
     expect(store.getMessages('s1')).toHaveLength(2)
   })
 

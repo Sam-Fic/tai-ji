@@ -23,7 +23,7 @@ import type { MessageEffectHandler } from '../effect-types'
 import { readString, readDetail } from '../readers'
 import { commitMessages } from '../mutations'
 import { chatNoticeText, type ChatNoticeKey } from './notice-text'
-import { hasNaturalTurnEnd, turnHasAssistantBubble } from './complete-streaming'
+import { hasNaturalTurnEnd } from './complete-streaming'
 
 /** notice kind → 提示行文案键（turn-truncated 按 details.stopReason 二次分流，见下方）。 */
 const NOTICE_TEXT_KEYS: Partial<Record<string, ChatNoticeKey>> = {
@@ -32,12 +32,39 @@ const NOTICE_TEXT_KEYS: Partial<Record<string, ChatNoticeKey>> = {
 
 /**
  * turn-stopped 的投影守卫（原 complete-streaming 停止提示行的实体判定，随插入点迁移而来）：
- * 本回合已有 assistant 气泡（回复已开始产出）或已见非 abort 终态 → 不投影。
- * 判定读消费方分区事实（runtime 无从判定），故留在投影侧而非记录侧。
+ * 本回合已有 assistant **产出**（占位气泡不算——见 turnHasAssistantOutput）或已见非 abort
+ * 终态 → 不投影。判定读消费方分区事实，故留在投影侧而非记录侧。
+ *
+ * [fix-chat-duplicate-msg 2026-11-30] 判定从「有 assistant 气泡」收紧为「有 assistant 产出」：
+ * pi 1.0.0 的 streamAssistantResponse 在 abort 早于流 start 时仍 emit message_start{finalMessage}
+ * （`addedPartial || emit(message_start)`，dist 实证）——占位气泡恒被创建，旧判据使
+ * 「dispatching 窗口点停止」的「已停止：回复尚未开始」行结构性不可达（R3 真机红）。占位
+ * （content 空 + 无 toolCalls/thinking/contentBlocks）不等于「回复已开始产出」，按提示行
+ * 文案语义不应挡投影。快照 / records 回放两侧同一判据（entry 折叠出的空 assistant 同样放行）。
  */
 function shouldProjectTurnStopped(sid: string, prev: Message[]): boolean {
   if (hasNaturalTurnEnd(sid)) return false
-  return !turnHasAssistantBubble(prev)
+  return !turnHasAssistantOutput(prev)
+}
+
+/**
+ * 本回合（自尾向首扫到最近 user 为止）的 assistant 是否已有**产出**：
+ * content 非空（string 非空 / Segment[] 非空）/ toolCalls 非空 / thinking 非空 /
+ * contentBlocks 非空任一命中即真。纯占位气泡（message_start 建、无任何内容）为假。
+ */
+function turnHasAssistantOutput(prev: Message[]): boolean {
+  for (let i = prev.length - 1; i >= 0; i -= 1) {
+    const m = prev[i]!
+    if (m.role === 'user') return false
+    if (m.role !== 'assistant') continue
+    const content = m.content
+    const hasContent = typeof content === 'string' ? content.length > 0 : Array.isArray(content) && content.length > 0
+    if (hasContent) return true
+    if ((m.toolCalls?.length ?? 0) > 0) return true
+    if ((m.thinking?.length ?? 0) > 0) return true
+    if ((m.contentBlocks?.length ?? 0) > 0) return true
+  }
+  return false
 }
 
 /**
