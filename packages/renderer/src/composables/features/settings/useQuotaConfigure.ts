@@ -42,6 +42,7 @@ import { optimisticUpdate, refCell } from '@taiji/core/foundation/optimistic-upd
 import { useQuotaStore } from '@/stores/quota'
 import { createCookieRefreshController } from './useQuotaConfigureCookieRefresh'
 import { quotaFailReasonText } from '@/composables/features/model/useQuotaQuery'
+import { quotaWriteAllowed } from '@/composables/features/model/useQuotaQuery'
 
 /**
  * 用户维度参数草稿的保存前归一化（模块级辅助，2026-10 泛化，原 normalizeWorkspaceDraft）。
@@ -682,7 +683,10 @@ const FAILURE_KINDS: Record<QuotaFetchFailureReason, QuotaFailureKind> = {
       if (result.data) {
         quotaData.value = result.data
         lastFetchAt.value = result.lastFetchAt
-        quotaStore.setCache(p.id, result.data, result.lastFetchAt)
+        // 迟到写门禁（S-1，与 useQuotaQuery D4-1 同谓词）：测试查询在途窗口内删
+        // provider/关额度 → clearCache 已执行，迟到写不得复活缓存（僵尸条目）。
+        // 页面本地 ref（quotaData/testStatus）照常更新——编辑页自身展示态无僵尸风险。
+        if (quotaWriteAllowed(p.id)) quotaStore.setCache(p.id, result.data, result.lastFetchAt)
         testStatus.value = 'success'
       } else {
         // 失败态（A2-4）：reason 归一给 UI（恢复指引文案按分档渲染）；旧缓存保留在
@@ -691,12 +695,12 @@ const FAILURE_KINDS: Record<QuotaFetchFailureReason, QuotaFailureKind> = {
         testFailReason.value = result.reason ?? null
         lastFetchAt.value = result.lastFetchAt
         testError.value = t('settings.providerEdit.quotaTestFail')
-        if (result.reason) quotaStore.setError(p.id, quotaFailReasonText(result.reason))
+        if (result.reason && quotaWriteAllowed(p.id)) quotaStore.setError(p.id, quotaFailReasonText(result.reason))
       }
     } catch (e) {
       testStatus.value = 'error'
       testError.value = e instanceof Error ? e.message : t('settings.providerEdit.quotaTestFail')
-      quotaStore.setError(p.id, e instanceof Error ? e.message : String(e))
+      if (quotaWriteAllowed(p.id)) quotaStore.setError(p.id, e instanceof Error ? e.message : String(e))
     }
   }
 

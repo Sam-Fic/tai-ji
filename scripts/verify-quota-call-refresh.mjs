@@ -14,6 +14,11 @@
  *   threshold-transition       T5：50→3 已计 2 条再发 1 条触发归零；3→100 已计 5 条再发 10 条不触发
  *   threshold-persistence      T6：RPC 设 7 → 落盘内容 + UsagePage 输入框 + 重载后仍 7
  *   threshold-file-edit        B5：外部手改 9 → 重载生效 9；写坏文件 → 回落 50 + corrupted
+ *   engine-path                T3：孙进程 18 轮子演员请求 → 引擎端点按生效模型命中
+ *   engine-attribution         T4：双 provider 双孙进程 → 各自端点命中互不串
+ *   engine-hot-switch-attribution B2：在途热切后 C 恰 1 命中 / 降级 spawn 归因即正确
+ *   concurrent-dedup           B3：并发重复计数 → 端点不重查（pending 复用）
+ *   aggregation-skip           B1：聚合路由虚拟键显式跳过 → 零命中
  *   concurrent-dedup           B3：两会话同 provider 同时过阈值 + 连续帧跨越 fetch 在途期 → 端点 1 次
  *   aggregation-skip           B1：装配 providers.json routes，会话走虚拟键 aggregation/<routeId> → 零命中
  *

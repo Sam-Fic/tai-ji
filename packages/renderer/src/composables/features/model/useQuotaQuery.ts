@@ -148,7 +148,7 @@ export interface UseQuotaQueryResult {
  * + runCookieRefresh 续期 force 重查（成功/reject 两支）——消除「主路径修了、姊妹路径
  * 漏掉」的同构漏口（D4-1：reject 支也曾漏挡，2026-11-30 终局核验补上）。
  */
-function quotaWriteAllowed(providerId: string): boolean {
+export function quotaWriteAllowed(providerId: string): boolean {
   const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
   return entry !== undefined && entry.quota?.enabled === true
 }

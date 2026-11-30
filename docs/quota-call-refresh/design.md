@@ -19,7 +19,7 @@
 - **引擎路径**：tee 帧 `entries` 中 `type==='message' && message.role==='assistant'` 的条数，每条 = 一次 provider 调用。归属 = 帧 `model` 字段的 `/` 前段；`model` 缺席或形态非法（非字符串、无 `/` 段）→ 跳过该帧计数（少计方向安全，10 分钟定时兜底）。
 - **回放计数口径**：renderer 重载/重连后，ring 回放的历史帧计入全新计数器（计数器随重载清零；去重集合为模块级按会话分区，重载同样清零——跨重载不回放拦载，可能立即触发一次刷新，属可接受方向）——可能立即触发一次刷新，属可接受方向（刷新尽力而为，10 分钟定时兜底）；同一 JS 上下文内的重复投递由 messageId 去重集合拦截（单测覆盖，acceptance 不构造该路径——gap reconcile 不可从探针稳定构造）。
 - **累计与触发**：计数器按 provider 维度维护「距上次刷新以来的调用数」；`count += 本次条数`，`count >= threshold` 即触发一次 `fetchProviderQuota(pid)` 并把计数归零；单帧批量超出阈值的余量丢弃，不进下一周期（刷新是尽力而为，不做历史追补——面向未来的契约：当前 translator 每帧至多 1 条 assistant entry，tee handleLine 一行一事件、consumeEvent 每事件恰 1 条 message entry）。归零时机 = markPending 返回 true 时（触发被接受才消费计数）；pending 复用返回 false 时计数保留，在途查询落定后的下一个计数事件重新触发（触发只由计数事件驱动，无紧循环）；节流窗（runtime 10s）内重复触发只刷新一次、计数已归零——继承 hover 链既有语义。
-- **messageId 边缘**：XXX 仅当 interpreter 持有 currentMessageId（message_start 已见）时 assistant 帧才带 messageId；缺席帧按「无可去重键」处理（同键 `${sid}:undefined` 碰撞至多漏去重一帧，方向安全）。
+- **messageId 边缘**：XXX 仅当 interpreter 持有 currentMessageId（message_start 已见）时 assistant 帧才带 messageId；缺席帧按「无可去重键」处理（连续缺席帧共享同键 `${sid}:undefined`，自第 2 帧起全部被拦——少计 N-1，方向安全；生产缺席帧可达性≈0）。live state 未播种（会话 modelId 尚未写入派生缓存）→ 归属 provider 缺席 → 跳过该帧计数（monitor:143-146，少计方向安全，下一帧自愈）。
 - **阈值热变更过渡语义**（裁决④ 要求的定义）：新阈值对**下一次计数事件**生效，配置变更本身不发起 provider 请求。阈值 50→20 且已计 30：下一次计数事件到达即触发并归零（30 已满足 20）。阈值 20→100 且已计 30：继续累积至 100 触发。计数器纯内存，不跨重启。
 - **契约累计字段前后对比**：quota 端点命中次数（mock-http 计数）在 acceptance T1/T5 中取同一对象前后值（后 > 前），不只断言标记位。
 

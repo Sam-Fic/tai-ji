@@ -42,7 +42,7 @@
 | core ROUTE_TABLE `session.subagentEntriesAppended`（既有条目扩展） | sessionEffect 增传第 4 参 `model?: string` 给 `effects.onSubagentEntries` | `model` 缺席 = 旧形态帧，消费方逐字段兼容 |
 | `InboundEffects.onAssistantMessageEnd`（core 新成员） | 通用 effect 契约，renderer 注册实现 | undefined 跳过（IF2 全可选） |
 | renderer `useMessageEffects` 接线 | `onAssistantMessageEnd` → `monitor.recordProviderCall(sid, messageId)`；`handleSubagentEntries` 内并行调 `monitor.recordEngineCall(sid, subagentId, model, entries)` | monitor 内部全部跳过型过滤，不抛错（帧处理链不被计数逻辑打断） |
-| monitor 入口 `recordProviderCall(sessionId, messageId?)` | messageId 去重（缺席帧按「无可去重键」处理——interpreter 未持有 currentMessageId 时帧不带 messageId（附加点 packages/runtime/src/services/session/event-interpreter.ts:812-817）；同键 `${sid}:undefined` 碰撞至多漏去重一帧，方向安全）→ live state modelId 取 provider 段 → quota.enabled 过滤 → 计数 + 阈值判定 → 触发 | 任一环节不满足即静默跳过（少计方向安全） |
+| monitor 入口 `recordProviderCall(sessionId, messageId?)` | messageId 去重（缺席帧按「无可去重键」处理——interpreter 未持有 currentMessageId 时帧不带 messageId（附加点 packages/runtime/src/services/session/event-interpreter.ts:812-817）；连续缺席帧共享同键 `${sid}:undefined`，自第 2 帧起全部被拦（少计 N-1，方向安全；生产缺席帧可达性≈0））→ live state modelId 取 provider 段 → quota.enabled 过滤 → 计数 + 阈值判定 → 触发 | 任一环节不满足即静默跳过（少计方向安全） |
 | monitor 入口 `recordEngineCall(rootSessionId, subagentId, model, entries)` | 数 entries 中 assistant message 条数 → model 取 provider 段（缺席/非法跳过）→ 同一 Map 与阈值判定 | 同上；无需去重（该帧无回放） |
 | `fetchProviderQuota(providerId)`（useQuotaQuery 模块级导出） | hover 与计数触发共用的唯一执行体：markPending → allSettled[getCached, fetchQuota] → 分流写 store → unauthorized 续链表 → unmarkPending | 失败写 store error（保留旧 data）；pending 复用；10s 节流读缓存 |
 | settings lifecycle 订阅 `config.quotaCallRefresh` | 常驻订阅（不随设置页卸载失效）→ settings store `quotaCallRefresh` 字段；monitor 每次计数事件现读阈值 | store 未加载（null）时回落常量 50 |
