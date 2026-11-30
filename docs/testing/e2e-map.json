@@ -6446,6 +6446,62 @@
       },
       "run": "cd packages/core && node --import tsx probes/chat-log/midturn-reconcile.mts",
       "owner": "chat-log"
+    },
+    {
+      "id": "E2E-CHATLOG-04",
+      "summary": "chat-log R3 六类可显示内容重同步可得性：skill 注入提示（失效 name 走 skill_missing，notice 记录侧）/ composer bash 执行行 / dispatching 窗口点停止的「已停止：回复尚未开始」提示行 / fork 成功反馈行 / 变更集卡（write 工具）/ background-bash 结构化行——每类触发后切走切回（其中一次叠加 WS 断连重连）+ 回合结束后重开 session，断言各行仍在且恰一份（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/display-surface-resync.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/display-surface-resync.mjs --repo . --artifacts-dir .run/chat-log-artifacts/display-surface-resync",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/05 串行、不可并发）；PR / merge / CI 门禁不跑。覆盖面底稿 = docs/chat-log/api.md「对话流可显示内容对账表」30 行；skill 提示行的 DOM 内联面对含 <taiji-skill/> 的发送文本结构性不可达（skill-input-marker-pollution 裁决），覆盖面断在 runtime notice{kind:skill} 记录侧（对账表该行归类「记录（新）」）；background-bash 行 = 回合内收纳通知行（testid=turn-meta-folded-type-bash，显示文案是汇总形态「已处理后台任务 Ns」）。**环境前提**：bash 工具 background:true 分支在 pi 被判 subagent 时按 D14 降级走前台（isSubagentProcess = TAIJI_AGENT_SUBAGENT=1），AI agent 驱动的验收进程树常带该标记——运行须 `env -u TAIJI_AGENT_SUBAGENT`，剧本开头有守卫（标记在场即响亮失败并给该修法）。dispatching 窗口点停止依赖真实 LLM 的首 token 延迟（faux 即时响应下窗口结构性为负）：剧本经 meta.env 开 TAIJI_FAUX_TTFT_MS=600（faux 夹具的 env 门控惰性建流延迟，其他 faux 消费者零影响）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-display-surface-resync.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/display-surface-resync.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
+    },
+    {
+      "id": "E2E-CHATLOG-05",
+      "summary": "chat-log S1 撤回后刷新：UI 驱动 msg-revoke-button 撤回第二回合的 user 消息（targetId 两套空间的 UI 内部选路）——撤回点之后消失、之前零重复、原文回填草稿、runtime 侧重种子（reason=revoke 的 epoch 记录驻留窗首条）+ reason=revoke 重同步诊断 + 撤回后 history 快照 = 回退后真值（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/revoke-refresh.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/revoke-refresh.mjs --repo . --artifacts-dir .run/chat-log-artifacts/revoke-refresh",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04 串行、不可并发）；PR / merge / CI 门禁不跑。撤回经产品 UI 路径驱动（hover user 气泡 → user-bubble-actions 槽内 msg-revoke-button；动作钮默认 opacity-0 + pointer-events-none，须先 hover）；turn 定位用精确 testid turn-<index>（`turn-` 前缀选择器会误命中 turn-meta-* 等同前缀元素，.last() 取到的可能不含 user 气泡——实测 hover 超时）。撤回后 history 重拉是主路径（session_tree 无事件可订阅）；「模型上下文是否不再引用被撤内容」faux 下不可证（notProvable）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-revoke-refresh.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/revoke-refresh.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
     }
   ]
 }

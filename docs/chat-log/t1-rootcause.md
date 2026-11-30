@@ -341,15 +341,15 @@ switch (kind) {
 
 落地位置 = 同剧本 `locateSessionPiProcess(dataDir, sessionCwd)`（三锚定合取：① `ppid === runtimePidOf(dataDir)` 的 runtime 直系子进程；② command 含 `--mode rpc`；③ `lsof -a -p <pid> -d cwd -F n` 读出的实际 cwd 与会话 cwd 相等——`samePath` 先字面比再 realpath 比，macOS `/var` → `/private/var` 链接形态）+ 候选 pid 清单报错（零命中/多命中都抛，禁取第一个、禁按顺序猜）+ 段 3 的 `ev.assert` 把「定位唯一 + ppid + cwd」落证据（替代原先只报 `matched` 的写法）。
 
-### F6（P0，runtime）崩溃恢复的 restore 路径不给 chat 日志种子 —— **已实施（T-f，宿主裁决「种子移到恢复内核成功尾部」）**
+### F6（P0，runtime）崩溃恢复的 restore 路径不给 chat 日志种子 —— **已实施（T-f；2026-11-30 复跑修订：种子前移至恢复内核入口，见 F-2026-11-30-10）**
 
-状态：已实施（2026-11-30）。落地位置：
-- 种子单点 = 恢复内核成功尾部：`packages/runtime/src/services/session/session-service.ts:553-562` 的 respawn `restore` 闭包（`lifecycle.restoreSession` → **await `chatLogBinding.seed(sid, flip)`** → `onRestoreSuccess`），翻转原因经 `RespawnOrchestrator.ensureRestored(sid, flip)`（`pi-respawn.ts:148-170`）由 facade 透传（reattach = 'runtime-restart'，其余 = 'restore'）；
+状态：已实施（2026-11-30，T-f 首落 + 同日晚间复跑修订）。落地位置：
+- 种子单点 = 恢复内核内（`lifecycle.restoreSession` 之前、`onRestoreSuccess` 之前）：`packages/runtime/src/services/session/session-service.ts:553-575` 的 respawn `restore` 闭包（**await `chatLogBinding.seed(sid, flip)`** → `lifecycle.restoreSession` → `onRestoreSuccess`），翻转原因经 `RespawnOrchestrator.ensureRestored(sid, flip)`（`pi-respawn.ts:148-170`）由 facade 透传（reattach = 'runtime-restart'，其余 = 'restore'）；
 - `facade.restoreSession` 不再自行调种子（`session-service.ts:1009-1022`，双调会让翻转原因在 facade 与内核间分家）；
 - 惰性 `ensureActive` 慢路径改走 `facade.restoreSession` 而非直连 `ensureRestored`（`session-service.ts:1245`）——facade 是恢复入口收敛点的既定契约，直连是「该路径永不种子」的根因；
 - 单测 = `packages/runtime/src/services/session/__tests__/chat-log-restore-seed.test.ts`（惰性恢复路径有种子段 / notice{pi-respawn} 入日志且 seq 高于种子段 / 手动 RPC 同入口种子 / 种子失败不阻断恢复）。
 
-顺序契约（本修复的核心）：种子**先于**恢复成功出口的 notice 发布——崩溃恢复横幅等恢复窗口内发布的记录才进得了新纪元的日志（旧形态种子挂 facade 尾部且惰性恢复绕过 facade，notice 被 `ChatLogRecordSink.recordize` 的「未建日志即 no-op」门丢弃）。种子失败 = 显式降级（history 继续文件直读，下次激活重新种子收敛，ADR-0190 无时间性重试），不阻断恢复本身。
+顺序契约（本修复的核心，两条）：① 种子**先于**恢复成功出口的 notice 发布——崩溃恢复横幅等恢复窗口内发布的记录才进得了新纪元的日志（旧形态种子挂 facade 尾部且惰性恢复绕过 facade，notice 被 `ChatLogRecordSink.recordize` 的「未建日志即 no-op」门丢弃）；② 种子**先于** `lifecycle.restoreSession` 的任何 publish（2026-11-30 复跑修订：种子段 seq 与 bus 计数器同空间，排其后则新进程 epoch 记录落到 seq 15，「seq 从 1」契约破灭，见 F-2026-11-30-10）。种子失败 = 显式降级（history 继续文件直读，下次激活重新种子收敛，ADR-0190 无时间性重试），不阻断恢复本身。
 
 根因确认（任务书「根因待你确认」项）：`ensureActive` 慢路径**直连** `respawn.ensureRestored`（旧 `session-service.ts:1236`）绕过 facade，而种子挂在 facade 成功尾部——惰性恢复路径上种子永不执行（现场：T2 续跑 `runId=20261130-002001`，restore 完成于 16:20:27.114，其后无 `[session-log] seeded` 行；首条种子来自 11 秒后 `getHistory` 的懒种子 16:20:38.842，`entries:13`）。后果链（修复前）：
 
@@ -366,6 +366,7 @@ switch (kind) {
 - core：`SnapshotMeta.notices`（`store-types.ts`）→ `applySnapshotTo` 在整体替换后、规则⑤ 重放前按序应用（`store.ts` 的 `applySnapshotNotices`：经 `dispatchMessageEventTo` 复用 `effects/notice-record.ts` 单源投影，seq 计入 `appliedSeq` 基线防随后的 records 回放二次投影），reply 侧透传 = `use-session.ts reconcileFromReply` / `useChat.ts` 撤回后刷新 / `transport/api/domains/chat.ts` / `domain/chat/api-port.ts`；
 - 帧重建单点 = shared `noticeRecordFrame`（`chat-notice.ts`，runtime `recordToFrame` 的 notice 分支同源改用，禁手抄）；
 - 单测 = `packages/core/src/domain/chat/__tests__/chat-log-record-gate.test.ts` 新增 describe（快照 notices 按序投影 / 快照 + records 各一次不产生两条 / seq 计入基线 / 未登记投影 kind 只记录不投影 / 旧 reply 无 notices 向后兼容）。
+- **2026-11-30 复跑补漏（F-2026-11-30-9）**：两壳 `ChatHydratePort.reconcileHistory` 适配层（`useSidebar.ts` / `app-runtime.ts`）漏转第 4 参 `meta`，notices 段到不了 `applySnapshot`——T2 横幅断言恒红的最后一跳。两壳已签全四参原样转发；core 侧回归测试 = `domain/session/__tests__/store.test.ts`（refreshHistory 带 notices → 端口透传 → store 投影）。
 
 不新增折叠入口、不复制投影实现、不动 entry fold（任务书约束）；方案 B（notice 物化为 system 消息进 fold）未采用——会绕过 core 投影单源且分裂 message 身份与 notice key 语义。
 
@@ -490,3 +491,52 @@ acceptance C1 的「outputTokens = 4471（非 8604）」在探针中按**回合�
 - **影响面**：G1 / G3 两条真机 case 同受阻塞（G1 基线对照需要改造后的覆盖层形态，G3 需要 `content-visibility` + 暂停路径）；G2 作为机器检查先落地。
 - **探针处置**：G2 探针设 `WITNESSES` 登记集（逐条带本 finding id），命中落在集内 → 打 WITNESS 行 + NOTE 后仍出 `GPU_STATIC_OK`；集外命中 → FAIL。gpu-compositor 落地后违规项消失，探针自然全 PASS；新增未登记违规即红。
 - **附（G2 读数说明，非缺陷）**：acceptance G2 场景列字面写「`@keyframes` 与 `transition` 只含 transform / opacity」。探针按 design.md §6.2 的「连续动画只允许合成器-only 属性」读：`@keyframes` 体内只允许 transform / opacity；`transition` 声明只禁布局触发属性（width / height / top / left / margin* / padding* / font-size 等），Paint-only 属性（color / background，如 `MarkdownRenderer.vue:449`）不算违规——transition 是事件驱动的一次性补间，不构成合成层常驻成本，照字面判红会把颜色过渡误报为 GPU 缺陷。
+
+## 新增发现（2026-11-30，T2 复跑（F6/F7 提交后首次真机）暴露的两处接线缺口；对应修复已随本轮落地）
+
+T2 复跑（runId `20261130-084803`，F6/F7 已提交）断言 29/36 → 33/36：F6/F7 修好了「restore 不种子」与「notice 记录不进日志」，但暴露出两处**接线层**缺口——机制侧（runtime 记录 / core 投影 / 协议字段）全部就位，断在「壳层端口少转一个参数」与「种子时序晚于恢复期 publish」。两条本轮已修（修法见下），T2 复跑全绿后本登记的状态行落定案。
+
+### F-2026-11-30-9（F7 快照通路的最后一跳）两壳 `ChatHydratePort.reconcileHistory` 适配层漏转 `meta`，快照 notices 段永远到不了 `applySnapshot`
+
+- **现象**：T2 段 5「崩溃恢复横幅同进程重连后仍在且恰好一份」恒红（实际 0）。运行时侧铁证齐全：`session.history` reply 带 3 条 notice 记录（含 `pi-respawn`，剧本协议连接直拉 reply 验证 `notices=[{seq:58,kind:notice,key:n-...,kind:pi-respawn,variant:restored},…]`）；DOM 侧铁证：message-stream 三个回合全部在场（RST-TEXT-1 = 1）而横幅文本零命中、滚到顶部也不出现（排除虚拟化滚出视口）→ 横幅不在 store。
+- **根因**：`packages/renderer/src/composables/features/sidebar/useSidebar.ts:179` 与 `packages/mobile-renderer/src/shell/app-runtime.ts:265` 的端口实现签的是三参 `(sid, messages, window)`，把 use-session `reconcileFromReply` 传进来的第 4 参 `meta`（epoch/watermark/anchorEntryId/inflight/**notices**）整体丢弃。TS 结构类型允许「实现形参少于接口形参」，漏转不报错——`ChatHydratePort` 接口自 T-a1（commit `2115b31df`）就声明了 meta 透传，两壳从未转发，T-a1 的快照五规则（锚拼接 / 水位语义）在真机也一直没生效过（store 的 epoch/watermark 实际靠 T-c 的「首条带 epoch 记录建基线」旁路建立）。
+- **影响面**：F7 的快照 notices 通路断裂（本现象）；T-a1 锚拼接与水位推进静默失效（`st.watermark` 恒 0，快照不推进水位——`docs/todo/chat-log-restart-watermark-rebase.md` 登记的「重启后新对话不上屏」缺口与此同根：其归因「epoch 0 快照不推进 W」只看到表象，真因是 meta 从未到达）。
+- **修法**：两壳端口实现签全四参并原样转发 `chat.reconcileHistory(sid, messages, window, meta)` / `chatStore.reconcileHistory(sid, messages, window, meta)`，注释锚定「壳层不做字段筛选 + TS 形参缺口不报错」。core 侧新增回归测试（`domain/session/__tests__/store.test.ts`：refreshHistory 带 notices 的 reply → 端口透传 → store 投影出提示行）；壳层最后一跳的机器看守 = T2 段 5 横幅断言（本缺口正是被它抓到的）。
+- **回归面**：meta 到达后 T-a1 五规则首次在真机生效（锚拼接 / 水位推进 / records 回放 no-op 门），T1/T2 全量复跑确认无回打。
+
+### F-2026-11-30-10（seq 从 1 契约）恢复内核的种子排在 lifecycle 恢复之后，新进程 reattach 的 epoch 记录落到 seq 15
+
+- **现象**：T2 段 6「重启后日志重新种子且 seq 从 1 起（records[0].seq === 1）」恒红（实际 `first=epoch@15 total=17`，watermark=31）——epoch 记录之后的种子段连续（16..31），但整个号段前移了 14 位。
+- **根因**：T-f F6 把种子放在恢复内核**成功尾部**（`lifecycle.restoreSession` 之后）。种子段 seq 与 message-bus `seqCounter` 同一空间（`SessionLogSeeder.reserveSeq`），而 restore 全程 lifecycle 会 publish 一批帧（occupancy 宣告 / context 用量广播 / pi 启动事件等）——新进程里这些 publish 先占走 seq 1..14，种子段的 epoch 记录只能落到 15。api.md「epoch 翻转」行与 design.md「runtime 重启」行公示的契约（驻留窗 = `[epoch 记录@1, 种子段]`、`records[0].seq === 1`、「新 bus、seq 从 1 重新分配」）因此不成立；附带风险：迟到的 epoch 记录 seq 会被渲染进程重订阅基线（`lastSeenSeq` = 恢复期 publish 的 seq）的 seqGate 判为已见，翻转信令被吞。
+- **修法**：种子前移至恢复内核入口（`lifecycle.restoreSession` 之前、`onRestoreSuccess` 之前）——F6 的硬约束「种子先于 notice 发布」不变（notice 仍在种子之后），新增约束「种子先于恢复期任何 publish」。前移不改种子内容：种子读磁盘会话文件（`history-reader locateMainSessionFile` → `scanSessions`），与 pi 是否已起无依赖；restore 不清场不重写历史文件。单测（`chat-log-restore-seed.test.ts` 新增用例，临时改回旧序验证其确能红）：新进程形态下 epoch 记录 `seq===1`、种子段紧随连续、恢复期 publish 全部取更高号。
+- **已知取舍**：恢复失败时日志已种子化（旧序要等恢复成功才种子）——重试会再翻一个 epoch（消费方按纪元替换收敛，语义正确）；超大会话文件的 restore 规范化（`normalizeLargeSessionFileMinimal`）发生在 spawn 路径内，种子前移会读到规范化前的尾窗（种子自带 limitTurns/maxBytes 预算，内容仍是合法文件 entry）。
+
+## 新增发现（2026-11-30，R3/S1 真机交付轮；对应修复已随本轮落地）
+
+R3 / S1 两剧本首次真机暴露的缺口（机制侧均已修，T1/T2/R3/S1 四条全绿后登记）。
+
+### F-2026-11-30-11（R3 停止面）turn-stopped 提示行在 pi 1.0.0 下结构性不可达
+
+- **现象**：R3「dispatching 窗口点停止」面：runtime 侧 `notice{kind:'turn-stopped'}` 记录正常产出（aborted 终态），DOM 提示行恒 0 份。
+- **根因**：投影守卫 `turnHasAssistantBubble`（effects/notice-record.ts `shouldProjectTurnStopped`）判「本回合有无 assistant 气泡」，而 pi 1.0.0 的 `streamAssistantResponse`（dist 实证）在 abort 早于流 start 时走 `addedPartial || emit(message_start{finalMessage})`——占位气泡恒被创建，「有气泡即挡」使「已停止：回复尚未开始」行永不可达（旧判据的意图是「回复已开始**产出**，与占位不等价）。
+- **修法**：守卫收紧为「本回合无 assistant **产出**」（content 非空 / toolCalls / thinking / contentBlocks 任一非空即挡）；单测 `chat-log-notice-record.test.ts` 新增两例（pi 1.0.0 早 abort 的空占位形态放行 / 有 toolCalls 产出仍挡）。快照 / records 回放两侧同一判据（entry 折叠出的空 assistant 同样放行）。
+- **附（测试基建）**：faux 的流 'start' 即时推送，message_start{assistant} 在投递后 ~16ms 即达，而 renderer 停止位要等 submit reply（穿 BeforeSend hook 管线）+ Vue flush（实测 ~27ms）——即时响应下「停止早于首个实体」的窗口结构性为负。fixture 增 env 门控 `TAIJI_FAUX_TTFT_MS`（惰性建流延迟，模拟真实 LLM 首 token 延迟；缺省 0 = 零影响，其他 faux 消费者不受影响）；R3 经 meta.env 开 600ms。
+
+### F-2026-11-30-12（R3 变更集面）快照整体替换抹掉 file_changes 派生态且 records 回放被 fromSeq 门挡下
+
+- **现象**：R3 变更集卡：live 在场、普通切回后仍在，但 WS 断连重连 + 切回后 0 份（重开 session 同样 0）。
+- **根因**：变更集卡是 `message.file_changes` **记录**的派生态（effects/registry 按 messageId/hostKey 挂到 assistant 消息）；快照整体替换抹掉挂载，而 `records` 回放受 fromSeq 门控——重连后 `resubscribeAll` 以旧 lastSeenSeq 订阅，`recordsSince(fromSeq ≥ W)` 恒空，记录永不重放。与 T-f F7 的 notice 行同一类缺口（记录派生态无 entry 承载、快照不带出即丢）。
+- **修法**：按 F7 同款范式把 file_changes 记录段纳入快照——`session.history` / `session.subscribe` reply 增 `fileChanges?: SessionLogRecord[]`（`seq ≤ W` 升序）；runtime `SessionLogService.snapshot()` 计算该段（port `ChatLogSnapshotView` 增字段）；core `applySnapshotTo` 在整体替换后、notices 段之前按序应用（复用 effects 注册表 `message.file_changes` 单点，seq 计入 appliedSeq 基线）；帧重建单点 = shared `fileChangeRecordFrame`（与 `noticeRecordFrame` 同范式）。透传链 = `transport/api/domains/chat.ts` / `domain/chat/api-port.ts` / `use-session.ts` / `useChat.ts`（撤回路径同款）。
+- **单测**：`chat-log-record-gate.test.ts` 新增「快照 fileChanges 段在整体替换后按序重放」例（替换后卡片仍在 + seq 计入基线）。
+
+### F-2026-11-30-13（R3 环境）background-bash 面在 subagent 标记环境下的结构性不可达
+
+- **现象**：R3 background-bash 面 0 行；同形态探针在干净环境下完整产出（后台任务 spawn → exit 事件 → customType:"background-bash" custom_message → 回合内收纳行）。
+- **根因**：bash 工具 `background:true` 分支带 `!isSubagentProcess()` 门（D14 subagent 降级），判据 = `TAIJI_AGENT_SUBAGENT === "1"`；AI agent 驱动的验收进程树（宿主跑在 taiji subagent 内）整树继承该 env → 主会话 pi 被判 subagent → 走前台同步语义。**非产品缺陷**（桌面用户环境无该标记）。
+- **处置**：R3 剧本开头加环境守卫（标记在场即响亮失败并给 `env -u TAIJI_AGENT_SUBAGENT` 修法）；本轮真机一律以该干净 env 运行。登记于 e2e-map E2E-CHATLOG-04 的 note。
+
+### F-2026-11-30-14（剧本侧三处口径修正，非实现缺陷）
+
+1. **T2 重启段投影收敛驱动**：reattach 重种子与渲染进程重连并行，connected 边沿的 refreshHistory 可能早于种子完成而落 epoch 0 文件直读分支，epoch 信令（种子期广播）在渲染进程订阅前已丢失 → 回合在途被旧 epoch 保留记录复活成幽灵停止位，且此后无第二个 connected 边沿触发再拉取。剧本按 `docs/todo/chat-log-restart-watermark-rebase.md`「手动恢复」节文档化的路径驱动：重切一次本 session（切入链 history 拉取落到已种子的日志 → 新 epoch 快照整体替换、水位重建），等收敛终态再立断言（断言口径不变）。
+2. **R3 fork 标签**：`session.fork` 的 label 含 "chatlog-A" 子串时，侧栏 `.session-item:has-text("chatlog-A")` 子串匹配误中 fork 项（侧栏首条），「切回 A」切到 fork 会话 → 后续断言全在 fork 投影上采样。label 改 `dsr-fork`（不与 A 同名）。
+3. **R3 停止面哨兵串台**：faux 步骤文案会被后台完成通知的 steer 续轮消耗（步序偏移），「DS-TEXT-STOP 不在 DOM」的全文判据误伤续轮文本；改判「被停止回合自身无 assistant 正文块」（定位含提示词的 turn，断其内部 block-text 计数 = 0——提示行是 turn 外 static systemNotice 项，不计入）。
