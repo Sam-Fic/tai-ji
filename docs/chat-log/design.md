@@ -166,6 +166,7 @@ A 内部的两个层归属子取舍：
 - scripts/check-chat-log-completeness.mjs
 - scripts/render-sampling/
 - docs/chat-log/baseline/
+- docs/chat-log/t1-rootcause.md
 - scripts/check-session-hidden-surface.mjs
 - taste-lint/rules/no-chat-ops-in-components.mjs
 - docs/adr/decisions.md
@@ -180,6 +181,8 @@ A 内部的两个层归属子取舍：
 `composables/panel/`（`body.subscribe` 经 useChat 端口与 ChatViewDeps 装配到 UI）、
 `packages/runtime/src/services/ports/`（chat-log 端口面 `SessionChatLogPort` 加 `blockText`）、
 `docs/chat-log/baseline/`（G5 的改造前采样基线文件，design.md 自身在 G5 行引用它）、
+`docs/chat-log/t1-rootcause.md`（新增发现 / 缺陷登记的既有落点，T-e / T-e2 / T-f / T-j 各轮都往
+它追加「新增发现」段；本枝登记 F-2026-11-30-1/-2/-4 的修复落点与新发现的 F-2026-11-30-15）、
 `scripts/check-session-hidden-surface.mjs` 与 `taste-lint/rules/no-chat-ops-in-components.mjs`
 （两者是 pre-commit 强制的「载体 ↔ 清单」同步闸：前者登记 protocol.ts 的 hidden 字段行号、
 后者登记 ChatStoreOps 字段集，本枝改动这两处载体时不同步即红，属机械连带而非范围外扩）。
