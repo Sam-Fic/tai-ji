@@ -3624,6 +3624,44 @@
           "agent": "review-arch-boundary"
         }
       ]
+    },
+    {
+      "id": "C-state-25",
+      "summary": "delta 同拍合并 + 偏移幂等（chat-log perf-batch，ADR-0205 / design.md 契约要点 5 / api.md「协议帧」表 message.delta_batch 行）：① 批的边界 = 事件循环同一拍的同步可读全集，flush = 该拍首条 delta 入队时一次性 queueMicrotask 调度——禁毫秒级 timer / 稳定窗 / 退避 / 任何「等 N 时间看还有没有更多」的判据（ADR-0190；queueMicrotask 是 JS 执行模型的一部分不是计时器）；② 顺序保证：任何非 delta 帧发布前先冲刷待发批（flushBefore），delta 不得晚于其后同拍发布的 record / hint 跨过消费方；③ 偏移幂等：块内容存 chunks + len，block.len === from 才推入、否则丢弃并等 block_end / message_end / 快照的权威全量体；legacy 逐条帧由 runtime 补 from（块簿记推导），both 双发期两条通道自去重（先到者推进 block.len、后到者被门丢弃），禁另建「已见 batch 就抑制 legacy」的标志位；④ 一拍内不合并同块的多条 delta（帧级合批归本约束，同块 concat 归 conflation-ack 枝 K1 的 ack 驱动判据）——提前合并会让「每百条 delta 的分区 ref 赋值次数」失去分母；⑤ 块内容读取统一经 shared joinBlockChunks 单点，禁散落 .join('')；⑥ 记录帧的 key 恒为 live key（message_start / message_end / block_end / tool_* / InflightTracker 四方共用的闭合簿记键）——新身份字段必须另起字段名，禁把 durableKey 之类塞进 key（F-2026-11-30-15：塞了即 message_start 与 message_end 永不配对、快照多物化 streaming 占位 + inflight 恒非空）",
+      "scope": [
+        "packages/runtime/src/services/message-bus/**",
+        "packages/runtime/src/services/session-log/**",
+        "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/core/src/domain/chat/**",
+        "packages/shared/src/message.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/ui/src/features/chat/**"
+      ],
+      "authority": [
+        "adr/decisions.md#adr-0205",
+        "chat-log/design.md",
+        "chat-log/api.md",
+        "chat-log/t1-rootcause.md"
+      ],
+      "dimensions": [
+        "state-isolation",
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "packages/core/probes/chat-log/static-scan.mjs"
+        },
+        {
+          "type": "machine",
+          "hook": "packages/runtime/src/services/message-bus/__tests__/delta-batch-coalescer.test.ts"
+        },
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
     }
   ]
 }

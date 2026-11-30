@@ -540,3 +540,31 @@ R3 / S1 两剧本首次真机暴露的缺口（机制侧均已修，T1/T2/R3/S1 
 1. **T2 重启段投影收敛驱动**：reattach 重种子与渲染进程重连并行，connected 边沿的 refreshHistory 可能早于种子完成而落 epoch 0 文件直读分支，epoch 信令（种子期广播）在渲染进程订阅前已丢失 → 回合在途被旧 epoch 保留记录复活成幽灵停止位，且此后无第二个 connected 边沿触发再拉取。剧本按 `docs/todo/chat-log-restart-watermark-rebase.md`「手动恢复」节文档化的路径驱动：重切一次本 session（切入链 history 拉取落到已种子的日志 → 新 epoch 快照整体替换、水位重建），等收敛终态再立断言（断言口径不变）。
 2. **R3 fork 标签**：`session.fork` 的 label 含 "chatlog-A" 子串时，侧栏 `.session-item:has-text("chatlog-A")` 子串匹配误中 fork 项（侧栏首条），「切回 A」切到 fork 会话 → 后续断言全在 fork 投影上采样。label 改 `dsr-fork`（不与 A 同名）。
 3. **R3 停止面哨兵串台**：faux 步骤文案会被后台完成通知的 steer 续轮消耗（步序偏移），「DS-TEXT-STOP 不在 DOM」的全文判据误伤续轮文本；改判「被停止回合自身无 assistant 正文块」（定位含提示词的 turn，断其内部 block-text 计数 = 0——提示行是 turn 外 static systemNotice 项，不计入）。
+
+## 新增发现（2026-11-30，perf-batch 枝 P1/P2/P4 交付轮；追加不改原文）
+
+本枝落地 `message.delta_batch` 同拍合并 + 偏移幂等 + 思考链按需拉正文（ADR-0205），并把 T-e 轮登记的三条范围声明（F-2026-11-30-1 / -2 / -4）从「探针侧绕开」变为「实现侧修复」。同时暴露一条 identity-bind 枝带入的契约破绽（F-2026-11-30-15），本轮已修。
+
+### F-2026-11-30-1（C3）legacy `text_delta` 无偏移锚 —— **已根治（perf-batch，2026-11-30）**
+
+- **修复落点**：runtime `BlockTextTracker.accumulate` 返回该 delta 在块内的绝对偏移 `{key, from}`，`event-interpreter` 的 delta 快速路径把它写进帧 payload（`packages/runtime/src/services/session/event-interpreter.ts` 的 `handleConversationEvent` 前置分支）；core 侧 `effects/registry.ts` 的 text / thinking 逐条 handler 与 `effects/delta-batch.ts` 的批 handler 共用同一把偏移门（`block.len === from` 才推入）。
+- **效果**：陈旧 delta（快照已含某条已定稿 assistant 后属于它的迟到 delta）不再错落到末位 assistant，而是被门丢弃、等权威全量体。C3 探针对该形态的 NOTE 与绕开断言随之失效——本条登记为已闭合，探针侧的范围声明保留作历史记录。
+- **连带**：`both` 双发期两条通道（批 + 逐条）携带同一串 (from, text)，先到者推进 `block.len`、后到者被门丢弃，同一条 delta 恒只落地一次——不需要「已见 batch 就抑制 legacy」的标志位。
+
+### F-2026-11-30-2（C4）runtime 快照对「零块在飞消息」不物化 —— **已修复（perf-batch，2026-11-30）**
+
+- **修复落点**：`packages/runtime/src/services/session-log/fold.ts` `materializeInflightMessages` 的去向判断从「有累积块才物化」改为「有 open message_start 就物化」——零块在飞消息（TTFT 窗 / 纯工具回合）落 `content: ''` + `status: 'streaming'` 的流式占位。
+- **效果**：切快照后该气泡不再消失（此前其 message_start 记录 seq ≤ W 又被 no-op 门拒收，直到 message_end 才自愈）。单测 `session-log-service.test.ts` 对应例的期望值由「0 条消息」改为「1 条占位」。
+
+### F-2026-11-30-4（C4）`tool_call_end` 前切快照丢在飞工具行 —— **已修复（perf-batch，2026-11-30）**
+
+- **修复落点**：① `InflightTracker` 的 `tool_call_start` 记录处理补记 `payload.hostKey`（所属 assistant 的 live key），`snapshot()` 的 `tools` 条目随之携带（shared `InflightTool` 增 `hostKey?: string`）；② `fold.ts` `materializeInflightMessages` 按 hostKey 把在飞工具挂回所属 assistant 的 `toolCalls`（`status: 'running'` + `outputTail` 作 output）。hostKey 缺失（旧 runtime / 畸形帧）的工具显式丢弃——挂到错误消息上比不挂更坏。
+- **效果**：`tool_call_start` 已入日志、`tool_call_end` 未到的窗口内切快照，运行中工具行仍在投影里。
+
+### F-2026-11-30-15（P4 / 回归）assistant `message_end` 帧把 durableKey 写进 `key`，日志记录键与 message_start 对不上
+
+- **现象**：P4 剧本收尾读 `session.history` 快照，发现同一条 assistant 出现两份——`e1`（entry 折叠，status complete、思考 1210 字）与 `a-<live-uuid>`（物化占位，status streaming、思考同样 1210 字）；`inflight.blocks` 恒非空；UI 侧该回合的 TurnMeta 恒显「工作中」、chevron 按钮 `disabled`（`isWorkingTurn` 真），过程卡点不开。
+- **根因**：identity-bind 枝在 `event-adapter.ts` 的 `handleMessageEnd` 把 host-internals 写进消息体的 `taijiMsgId` 同时塞进了帧的 `key` 字段（`{key: durableKey, durableKey}`）。assistant 的 live key（runtime `a-<uuid>`）与 durableKey（扩展生成的另一个 `a-<uuid>`）是**不同 uuid**，于是日志里 `message_end` 记录的 key 与 `message_start` 记录的 key 永不相等：`fold.ts openStartOrder` 与 `SessionLog` 的 `InflightTracker` 都看不到该消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空（回合被判永久在途）。core 侧 `rebuildAssistantOnFinalize` 的锚点也因此落到 durableKey 上（与 live 气泡 id 不相交），只靠位置兜底没暴露。
+- **修复落点**：`event-interpreter.ts` 的 message_end 分支按 api.md「协议帧」表把 `key` 复位为 live key（`currentMessageId`），`durableKey` 字段原样保留（bind 记录的锚）。一行改动，恢复「key = live key」的契约。
+- **影响面**：identity-bind 枝合入后**未经真机复跑**的四条（T1/T2/R3/S1）本都可能红；perf-batch 轮复跑四条的结论是全绿（T1 40/40、T2 36/36、R3 42/42、S1 22/22），即该破除被 P4 的快照断言抓到外没有其他可观测症状。
+- **教训登记**：记录帧的 `key` 是跨记录闭合的簿记键（message_start ↔ message_end ↔ block_end ↔ InflightTracker 四方共用），任何「往 key 里塞另一个身份字段」的改动都会静默打破闭合簿记；新身份字段必须另起字段名（本条即 `durableKey`）。

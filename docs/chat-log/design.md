@@ -145,12 +145,16 @@ A 内部的两个层归属子取舍：
 - packages/runtime/src/services/session-log/
 - packages/runtime/src/services/session/
 - packages/runtime/src/services/message-bus/
+- packages/runtime/src/services/ports/
 - packages/runtime/src/transport/
 - packages/runtime/src/infra/pi/
 - packages/runtime/src/infra/logger.ts
 - packages/runtime/src/__tests__/
 - packages/ui/src/features/chat/
+- packages/ui/src/locale/
 - packages/renderer/src/composables/features/sidebar/
+- packages/renderer/src/composables/features/chat/
+- packages/renderer/src/composables/panel/
 - packages/renderer/src/components/panel/
 - packages/renderer/src/stores/btw-replay.ts
 - packages/renderer/src/__tests__/
@@ -161,12 +165,24 @@ A 内部的两个层归属子取舍：
 - e2e/fixtures/chat-log/
 - scripts/check-chat-log-completeness.mjs
 - scripts/render-sampling/
+- docs/chat-log/baseline/
+- scripts/check-session-hidden-surface.mjs
+- taste-lint/rules/no-chat-ops-in-components.mjs
 - docs/adr/decisions.md
 - docs/architecture/data-source-registry.md
 - docs/constraints.json
 - docs/testing/e2e-map.json
 - docs/testing/domain-slices/
 - scripts/check-cross-process-literals.mjs
+
+任务根扩注（perf-batch 枝，2026-11-30）：上表在原声明基础上补七项——`packages/ui/src/locale/`
+（思考行进度 chip 的 i18n 双侧 key）、`packages/renderer/src/composables/features/chat/` +
+`composables/panel/`（`body.subscribe` 经 useChat 端口与 ChatViewDeps 装配到 UI）、
+`packages/runtime/src/services/ports/`（chat-log 端口面 `SessionChatLogPort` 加 `blockText`）、
+`docs/chat-log/baseline/`（G5 的改造前采样基线文件，design.md 自身在 G5 行引用它）、
+`scripts/check-session-hidden-surface.mjs` 与 `taste-lint/rules/no-chat-ops-in-components.mjs`
+（两者是 pre-commit 强制的「载体 ↔ 清单」同步闸：前者登记 protocol.ts 的 hidden 字段行号、
+后者登记 ChatStoreOps 字段集，本枝改动这两处载体时不同步即红，属机械连带而非范围外扩）。
 - docs/testing/render-sampling.md
 
 禁改路径：

@@ -6,7 +6,7 @@
     "deepReview": "inherit",
     "executor": "stepfun/step-5-preview"
   },
-  "caseConcurrency": "auto",
+  "caseConcurrency": 1,
   "caseTimeoutMs": 300000,
   "testTimeoutMs": 900000
 }

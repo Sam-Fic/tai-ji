@@ -6531,6 +6531,67 @@
       "owner": "extensions/taiji/host-internals/src",
       "authority": "docs/chat-log/acceptance.md",
       "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT（AI agent 驱动的验收进程树继承该标记会让 pi 判为 subagent，background bash 等分支降级——剧本开头有守卫）。durableKey 来源 = host-internals pi message_end 替换钩子写进消息体的 taijiMsgId（随 entry 持久化），piEntryId 来源 = agent_end 钩子按对象身份在 ctx.sessionManager.getBranch() 查到的 entry id。「durableKey 与 UI 用户气泡 key 同值」取磁盘侧同一事实源——segments.json sidecar 的 clientUuid（renderer 提交时与 appendUser 的乐观气泡 id 同值写入）；DOM 不暴露消息 id，不做 DOM id 注入。**u- 形态标记只由 renderer 的 needsBackfill 分支追加**（消息含非 text/slash segment 时）——纯文本 prompt 只有内核裸标记，durableKey 退化为 m-<uuid>，故剧本用 `$` 文件引用 chip 造出 file segment。bash 工具覆盖面断在 pi 会话文件 toolResult entry 上（折叠态下过程卡收进折叠，工具输出不进 DOM）。bind 先于 message_end 到达的时序边界由轻量探针 I2（packages/core/probes/chat-log/bind-conflict.mts）覆盖，不进本真机。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/identity-bind.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 identity-bind 状态] 真机 exit 0 / verdict=pass（33/33 断言，标记 BIND_OK + ZERO_CUSTOM_ENTRY；证据 .run/tree-plant/chat-log/exec/identity-bind/）。"
+    },
+    {
+      "id": "E2E-CHATLOG-07",
+      "summary": "chat-log P1 性能对照：同一 faux 剧本（长思考 + 长正文，不限速倾泻）改造前后用 scripts/render-sampling 扩展版 lib 采样三项指标（renderer 每秒长任务数 / 每百条 delta 的分区 ref 赋值次数 / GPU 合成层数峰值），与基线 docs/chat-log/baseline/perf-before.json 对照判不回归（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "packages/ui/src/**",
+        "packages/renderer/src/**",
+        "scripts/render-sampling/**",
+        "docs/chat-log/baseline/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/perf-compare.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + 长任务 / LayerTree CDP 采样：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/perf-compare.mjs --repo . --baseline docs/chat-log/baseline/perf-before.json --out .run/chat-log-artifacts/perf-after.json",
+      "owner": "scripts/render-sampling",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/08 串行、不可并发；运行树里 .tree-plant/chat-log.json 的 caseConcurrency 因此固定 1——acceptance 表把 P1/P4 标「独占」，auto 并发度不实现资源键串行，实测三项并跑把 P4 的流式增长断言拖到超时）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT。**三项判读口径**（design.md 未决点 U6，不得只挑一项）：① longTasksPerSecond after ≤ before（faux 环境两侧恒 0 条 >50ms 任务，0/0 判不回归，CPU 侧实质信号由同次采样的 ScriptDuration / TaskDuration / LayoutCount 差分承载）；② refAssignmentsPer100Deltas after ≤ before × 0.1（该指标的实机口径 = 入站 delta 帧数 / delta 条数 ×100——分区 ref 赋值次数不可直接插桩（禁改生产代码），轻量探针 P2 已在进程内用 Proxy 证明「一批 = 一次 ref 赋值」，故帧数就是它的 wire 驱动因子）；③ layerPeak after ≤ before（CDP LayerTree.layerTreeDidChange 的 layers 清单，采样末端由 lib 的 forceCompositingCommit 强制一次合成提交才能稳定拿到——流式期的事件 params 不携带 layers）。**基线补采口径**（基线文件原不存在）：commit 6a43ae8fe（只含 lib 扩展 + 薄壳，delta 路径零改动）上以 TAIJI_CHAT_LOG_DELTA_MODE=legacy 连采三次，samples 数组留三次原始值，「越小越好」的两个噪声指标（layerPeak / layerCommits）取各次最大值作基线——合成器启发式下有 ±1 固有抖动（实测 layerPeak 25/25/26），取最差次是抗噪不是放宽判据。**为什么 faux 不限速**：pi-ai 的 faux provider 用 setTimeout 逐 chunk 投递，限速形态下每个 delta 独占一个 event-loop 拍，同拍合并结构性是恒等变换、机制无法显现；不限速时以 queueMicrotask 全量倾泻，正是「真实 LLM 突发 + runtime 背压」的合并区间，且两次采样内容逐字相同、零定时器抖动。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-perf-compare.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/perf-compare.mjs 是 spawnSync 薄壳（额外把 --baseline/--out/--collect-baseline/--delta-mode 译成 env，runner 的位置参数扫描会把未知 flag 的值当成 scenario 路径），.agents 缺失时 exit 127。采集模式 = 传 --collect-baseline <path>（同一路径重复采集则聚合 samples 封顶 3 次）。[2026-11-30 perf-batch 状态] 真机 exit 0 / verdict=pass（三项全绿：longTasksPerSecond 0→0、refAssignmentsPer100Deltas 100→5.57、layerPeak 26→26；标记 PERF_NOT_REGRESSED；证据 .run/tree-plant/chat-log/exec/perf-batch/）。"
+    },
+    {
+      "id": "E2E-CHATLOG-08",
+      "summary": "chat-log P4 思考链按需：低速长思考流式中思考卡只有 header + 进度 chip（DOM 无思考正文）；点开后 body.subscribe 推来 from:0 全量体且正文随流式持续增长；block_end{thinking} 后折叠卡含全文；重开 session 后全文仍在（快照承载）（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "packages/ui/src/**",
+        "packages/renderer/src/**",
+        "packages/mobile-renderer/src/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/thinking-on-demand.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/thinking-on-demand.mjs --repo . --artifacts-dir .run/chat-log-artifacts/thinking-on-demand",
+      "owner": "packages/ui/src/features/chat",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT。低速流式经 meta.env 开 TAIJI_FAUX_TPS=40（把长思考的流式窗口稳定拉开）。**流式期未点开时 DOM 无思考正文**——原「只露最新一行」的尾行视口已随按需拉取退役（正文进 DOM 就会进 markdown 管线，那是流式期思考链最大的隐性成本，streaming-perf-design §1）；进度 chip（agg-thinking-progress）是那段时间里思考块唯一的可见反馈。**持续增长的判据取协议侧而非 DOM**：思考卡的展开态由 AggregateTape 本地持有，段封闭 / 工作态回落都会把窗口收成一行（agg-thinking-row 离场），DOM 读数被卡片折叠搅乱（首跑实测 30s 零增长但通道侧增量正常）；协议侧读「body.subscribe 的 from:0 全量体 + 该连接后续收到的同块 delta」，剧本自己也发一次 body.subscribe 把自己登记成订阅者——否则出站过滤只给未订阅连接发 text delta + progress，基准永远不动。**重开 session 的断言走 session.history 快照**（切回 / 重连 / 重载的投影收敛入口恒为 applySnapshot，快照 messages 里断思考全文在场 + inflight 为空）；UI 侧切走切回的投影一致性由 T1 专职覆盖，不重复立。多窗口各开各的思考卡的逐连接出站过滤形态本剧本不可证（只驱动单窗口），由单测 delta-batch-coalescer.test.ts 覆盖。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-thinking-on-demand.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/thinking-on-demand.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 perf-batch 状态] 真机 exit 0 / verdict=pass（20/20 断言，标记 THINKING_ON_DEMAND_OK；证据 .run/tree-plant/chat-log/exec/perf-batch/）。"
     }
   ]
 }

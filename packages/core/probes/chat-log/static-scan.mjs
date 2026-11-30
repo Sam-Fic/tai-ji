@@ -183,6 +183,7 @@ function check(label, ok, detail) {
     'packages/core/src/domain/chat/effects/block-close.ts', // 置位（block_end 记录应用）
     'packages/core/src/domain/chat/effects/finalized-rebuild.ts', // 置位（message_end 定稿重建）
     'packages/core/src/domain/chat/effects/registry.ts', // 块闭合门控读（text/thinking delta 门控）
+    'packages/core/src/domain/chat/effects/delta-batch.ts', // 块闭合门控读（delta_batch 批内 text/thinking 门控，perf-batch）
   ])
   const identityPoints = ['packages/core/src/domain/chat/store.ts', 'packages/runtime/src/services/message-bus/chat-log-frames.ts']
   const offenders = []
@@ -248,7 +249,12 @@ function check(label, ok, detail) {
 {
   // ⑥-a `taiji:assistant-entry-id` 全仓零命中（跳过产物目录）
   const hits = []
-  const skipDirs = new Set(['node_modules', '.git', 'dist', 'dist.bundle', '.run', 'test-results', 'coverage'])
+  // `.agents` 跳过：workspace 级共享实体（未入 git，AGENTS.md 登记），其 scenario 剧本的
+  // **断言文案**会字面提及被禁通道名（如「pi 文件零 taiji:assistant-entry-id custom entry」）——
+  // 那是「断言零命中」的文本不是「写入该通道」的代码。repo-wide 不变量扫描的射程是仓内
+  // 跟踪内容，把 workspace 实体的断言文案算进命中会让该不变量永红（identity-bind 枝合入
+  // scenario 后实测）。
+  const skipDirs = new Set(['node_modules', '.git', 'dist', 'dist.bundle', '.run', 'test-results', 'coverage', '.agents'])
   const scan = (absDir, relDir = '') => {
     if (!existsSync(absDir)) return
     let names = []
