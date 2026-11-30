@@ -55,6 +55,19 @@
 - 不修 F06-3：workflow 成员与 subagent 工具派发同走 executeWorkflowAgent → 同一引擎进程 → 同一条 raw mirror→tee→帧 model→recordEngineCall 通路（origin 'tool' | 'workflow' 同 record 同镜像）；subagent 三 scenario 覆盖的正是这条通路本身
 - 不修 QCR-C07-02：纯文档卫生：攻击者已逐行打开全部 90 个依据位置核对，登记的接口形态（函数名/签名/帧形状/常量）全部真实存在、无虚构行；root 门禁的 writtenRefProblems 只核文件存在 + 行号范围，不核内容匹配
 
+## 终局核验波次（finish 后，独立 reviewer 只读审查）
+
+finish 通过后派独立 reviewer 做「声明 ↔ 实现」一致性核验（不重跑已绿门禁），抓 2 must-fix + 4 suggestion + 1 存疑，全部当场处置：
+
+- **must-fix 1（已修）**：data-source-registry ⑧ 豁免登记漂移——仍写 `seenCallKeys` / 容量 256 / 未提分区；实际为 `seenCallKeysBySession` / 每会话 1024 / 按 sid 分区（D4-2 + F06-1 修复后漏回写）。登记三样对齐，并补「分区 Map 无会话级清理」的取舍登记（design.md 非功能表同补一行）。
+- **must-fix 2（已修）**：design.md「配套义务」后半——`docs/architecture/v3-specs/coding-plan-quota/design.md` 补调用计数刷新设计节未执行；补 §6（触发方式 / 计数范围与归因 / 执行体复用 / 阈值配置 / runtime 零新增）。
+- **suggestion（已修）**：续期 force 重查 **reject 支**的 `store.setError` 不过迟到写门禁（D4-1 只覆盖了成功支）——窗口内关额度/删 provider + 重查失败会产生僵尸 error 条目；补门禁 + 注释收窄为「三条写路径共用本谓词」。
+- **存疑（已修）**：续期窗口内 `configureQuota` 以窗口前捕获的 `enabled` 回落 providers.json，可把设置侧标志复活（main 存量形态，与本分支门禁保护同一窗口）——改为写盘前现读事实源（provider 已删除则整体跳过保存链），`runCookieRefresh` 去掉 stale `enabled` 参数。
+- **suggestion（已修）**：`.tree-plant/quota-call-refresh.json`（subagentRoles 含本机绝对路径的机器本地态）被入库——`git rm --cached` + `.gitignore` 补 `/.tree-plant/`（盘上文件保留，技能运行不受影响）。
+- **suggestion（已修）**：D4-4 三项硬补（`m` 长度上界 256 / `isFile` 非常规文件拒读 / `readThreshold` 非法值兜底）与 spawn 期 `params.model` 播种第三源未入 api.md——存储节补记。
+- 新增保护行为的判别测试 2 条（provider 删除跳过保存链 / reject 支迟到写门禁），变异验证双双杀死（摘除对应保护即转红）。
+- 回归：renderer 全量 142 文件 3426 用例绿；vue-tsc 类型检查绿；静态扫描 6 项绿。
+
 ## 编号对照
 
 - F01-1 = card-01 的修剪发现：计数触发查询在途期间关闭 provider 额度，落定后仍把缓存写回 store（clearCache 被迟到写复活）
