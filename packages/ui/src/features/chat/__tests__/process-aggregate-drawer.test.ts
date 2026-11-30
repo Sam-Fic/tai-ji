@@ -83,6 +83,7 @@ vi.mock('vue-i18n', async () => {
     'panel.message.aggDetailStillRunning': '仍在执行',
     'panel.message.aggDetailParams': '参数',
     'panel.message.aggDetailOutput': '输出',
+    'panel.message.aggToolRowNoDetail': '移动端暂无详情入口',
   })
 })
 
@@ -273,5 +274,40 @@ describe('过程卡成员行点击 → 右抽屉 toolCall tab（经壳 openDrawe
     await wrapper.find('[data-testid="agg-tool-row"]').trigger('click')
     // dep 是 mock（不转发 core）→ 控制态保持关闭：证明本组件没有绕过 dep 直写 core 控制态
     expect(useDrawerControl().isOpen.value).toBe(false)
+  })
+
+  // ── MF-12：无详情宿主（移动壳）不再静默吞点击 ──────────────────────────────
+  //
+  // 移动壳无右抽屉，chatViewDeps.openDrawer 注入为 no-op（登记处
+  // docs/todo/mobile-tool-call-detail-carrier.md）。壳经 supportsToolDetail:false 显式声明
+  // 「我没有详情载体」，成员行转禁用态：禁用光标 + title 提示 + aria-disabled，且不再发
+  // open-detail（发了只会抵达 no-op）。桌面壳不声明该字段（缺省 = 有能力），路径字节不变。
+  it('MF-12: 壳声明 supportsToolDetail:false → 成员行显式禁用态（title 提示 + aria-disabled + 禁用光标），点击不再发 open-detail', async () => {
+    const deps = createMockDeps({ supportsToolDetail: false })
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment: nbSegment([nbToolFlat()]), sessionId: 'sess-no-detail' },
+      attachTo: document.body,
+      global: { provide: { [ChatViewDepsKey as symbol]: deps } },
+    })
+    await flushPromises()
+    const row = wrapper.find('[data-testid="agg-tool-row"]')
+    expect(row.attributes('title')).toBe('移动端暂无详情入口')
+    expect(row.attributes('aria-disabled')).toBe('true')
+    expect(row.classes()).toContain('cursor-default')
+    expect(row.classes()).not.toContain('cursor-pointer')
+    await row.trigger('click')
+    expect(deps.openDrawer).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('MF-12: 桌面壳不声明该字段（缺省 = 有能力）→ 光标/提示/事件与既有桌面形态逐字一致', async () => {
+    const { wrapper, deps } = await mountExpandedBody([nbToolFlat()], 'sess-has-detail')
+    const row = wrapper.find('[data-testid="agg-tool-row"]')
+    expect(row.classes()).toContain('cursor-pointer')
+    expect(row.classes()).not.toContain('cursor-default')
+    expect(row.attributes('title')).toBeUndefined()
+    expect(row.attributes('aria-disabled')).toBeUndefined()
+    await row.trigger('click')
+    expect(deps.openDrawer).toHaveBeenCalledTimes(1)
   })
 })

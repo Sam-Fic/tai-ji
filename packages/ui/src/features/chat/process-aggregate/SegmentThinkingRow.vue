@@ -11,6 +11,12 @@
   流式判定沿用 isThinkingStreaming（有 start 无 end）；落成后的段即使某块缺 endTime 也按已结束显示。
   GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转（挂 HTML 包装 span，SVG 根 transform 不被合成）与光标闪烁只动
   transform / opacity，正文入场只动 opacity，无 box-shadow 动画、无 height 过渡。
+  原生 div + role=button（两位 reviewer 结论冲突后的登记项，S-15）：设计系统 Button 无法表达
+  这一行的形态——头行是常驻 3% 中性底 + 28px 固定高的节头，既不是按钮也不是列表项，套
+  Button 会带来自己的 padding / 背景 / focus 环三套既定样式，与「小节头」的视觉判据冲突
+  （20+ 处同类既有形态一致：SegmentToolRow / ToolRow 等同为 div+role=button+tabindex）。
+  可访问性不因此降级：role/tabindex/aria-expanded + Enter/Space 键盘分支齐全，focus-visible
+  环显式声明。
 -->
 <template>
   <div
