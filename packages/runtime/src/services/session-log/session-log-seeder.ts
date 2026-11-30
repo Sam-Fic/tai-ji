@@ -1,22 +1,27 @@
 /**
  * 会话日志种子编排（chat-log T-b1，api.md 挂点「冷启动种子」）：
  *
- * 种子时点 = session 激活 / reattach 路径的**恢复内核成功尾部**（respawn 的 restore 闭包：
- * lifecycle.restoreSession 之后、onRestoreSuccess 之前——全部恢复入口（惰性 ensureActive /
+ * 种子时点 = session 激活 / reattach 路径的**恢复内核入口**（respawn 的 restore 闭包：
+ * lifecycle.restoreSession 之前、onRestoreSuccess 之前——全部恢复入口（惰性 ensureActive /
  * 手动 session.restore RPC / startup-reattach）经 SessionService facade.restoreSession 收敛到
  * 该内核，翻转原因随入口透传：reattach = 'runtime-restart'，其余 = 'restore'）
  * + 已注册活跃 session 的首次 history 兜底懒种子（create / fork 等不经 restore 的激活形态，
  * 由 session-service getHistory 在无种子日志时 await 本入口）+ revokeMessage 成功尾部。
  *
- * 种子先于恢复成功出口的 notice 发布（F6 顺序契约）：崩溃恢复横幅等恢复窗口内发布的记录
- * 才进得了新纪元的日志，随快照与 records 回放可得（旧形态种子挂 facade 尾部、惰性恢复
- * 绕过 facade → 该路径永不种子，notice 被 recordize 的 no-op 门丢弃）。
+ * 顺序契约（T-f F6，2026-11-30 修订）：① 种子先于恢复成功出口的 notice 发布——崩溃恢复
+ * 横幅等恢复窗口内发布的记录才进得了新纪元的日志，随快照与 records 回放可得（旧形态种子挂
+ * facade 尾部、惰性恢复绕过 facade → 该路径永不种子，notice 被 recordize 的 no-op 门丢弃）；
+ * ② 种子先于 lifecycle 恢复的任何 publish——种子段 seq 与 message-bus seqCounter 同一空间，
+ * runtime 重启形态（新进程）的契约是「epoch 记录@1、种子段紧随、records[0].seq === 1」
+ * （api.md「epoch 翻转」行），restore 全程的 publish（occupancy / context / pi 启动事件）
+ * 必须取更高号；排在其后会把 epoch 记录推到 seq 15 量级（T2 实测）并使翻转信令被重订阅
+ * 基线的 seqGate 吞掉。种子读磁盘文件，与 pi 是否已起无依赖，前移不改内容。
  *
  * seq 契约：种子段 seq 与 message-bus seqCounter 同一空间（bus.reserveSeq 预留基线，
  * 不另起计数器）。快照与预留在扫描之后的同一同步段完成（彼此无 await）——扫描窗口内
  * 抢先发布的帧取得低于种子段的 seq，其中 record 类被 recordize 丢弃（日志未建）是既有
  * 接受形态（文件侧事实由种子段从文件读回），日志数组 seq 升序不变式保持。旧形态的
- * 「扫描前快照 + 扫描后对账（不等即放弃本轮）」已随 T-f F6 删除：恢复成功尾部的种子与
+ * 「扫描前快照 + 扫描后对账（不等即放弃本轮）」已随 T-f F6 删除：恢复路径的种子与
  * 恢复自身的尾部发布结构性并发，对账恒误判会使恢复路径永不种子。
  *
  * in-flight join：并发 seed 复用同一 Promise（ensureRestored 同款形态）。

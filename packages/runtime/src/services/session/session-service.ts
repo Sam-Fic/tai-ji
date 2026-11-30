@@ -546,23 +546,43 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // 包装）收敛到本内核 [switch-race-window 修复]：原 reattach 与手动 RPC 直连 facade 绕过
     // 注册表，恢复窗口内并发的 ensureActive 快路径拿到半成品 client 误报切换失败。
     //
-    // [chat-log T-f F6] 内核内顺序契约（自 tail 至 head）：lifecycle 恢复（pi 已起、会话
-    // 文件可读）→ **await 种子**（chatLogBinding.seed(sid, flip)——恢复成功尾部单点，全部
-    // 恢复入口经 facade 传入各自翻转原因）→ onRestoreSuccess（发布 session.restored +
-    // notice{pi-respawn}）。种子先于 notice 发布：恢复窗口内的提示记录才进得了新纪元的
-    // 日志（旧实现里种子挂在 facade 尾部、惰性 ensureActive 直连 ensureRestored 绕过 facade
-    // → 该路径永不种子，notice 被 recordize 的「未建日志即 no-op」门丢弃，横幅只以 live
-    // 投影存在，任何快照替换都抹掉它——T2 段 3.5「notice{skill} 0 条」的根因）。种子失败
-    // 不阻断恢复（显式降级：history 继续文件直读，下次激活重新种子收敛，ADR-0190 无时间性
-    // 重试），故 await 结果只作顺序保证、不作恢复成败判据。
+    // [chat-log T-f F6 顺序契约（2026-11-30 修订，T2 实测证伪「种子排恢复之后」的形态）]
+    // 自 tail 至 head：**await 种子**（chatLogBinding.seed(sid, flip)）→ lifecycle 恢复
+    // （pi 已起、会话文件可读）→ onRestoreSuccess（发布 session.restored +
+    // notice{pi-respawn}）。两条硬约束及其依据：
+    //
+    // ① 种子必须先于 notice 发布（F6 原始契约，不变）：崩溃恢复横幅等恢复窗口内发布的
+    //    记录才进得了新纪元的日志——旧形态种子挂 facade 尾部、惰性 ensureActive 直连
+    //    ensureRestored 绕过 facade → 该路径永不种子，notice 被 recordize 的「未建日志即
+    //    no-op」门丢弃，横幅只以 live 投影存在，任何快照替换都抹掉它（T2 段 3.5
+    //    「notice{skill} 0 条」的根因）。
+    //
+    // ② 种子必须先于 lifecycle 恢复的任何 publish（本轮修订）：种子段 seq 与 message-bus
+    //    seqCounter 同一空间（SessionLogSeeder.reserveSeq），而 restore 全程 lifecycle 会
+    //    publish 一批帧（occupancy 宣告 / context 用量广播 / pi 启动事件等，新进程 reattach
+    //    实测约十余条）。runtime 重启形态（reattach，新进程）的 seq 契约 = api.md「epoch
+    //    翻转」行「驻留窗 = [epoch 记录@1, 种子段]，records[0].seq === 1」与 design.md
+    //    「runtime 重启」行「新 bus、seq 从 1 重新分配」——种子若排在这些 publish 之后，新
+    //    进程的 epoch 记录实测落到 seq 15（T2 2026-11-30 跑证），「seq 从 1 起」契约破灭；
+    //    且迟到的 epoch 记录 seq 会被渲染进程重订阅基线（lastSeenSeq = 恢复期 publish 的
+    //    seq）的 seqGate 判为已见而丢掉翻转信令。种子前移后 epoch 记录恒占新进程首个 seq，
+    //    随后的 publish 取更高号，日志段 [epoch@1, 种子段] 连续无断档。
+    //
+    // 前移不改种子内容：种子读磁盘会话文件（history-reader locateMainSessionFile →
+    //    scanSessions），与 pi 进程是否已起无依赖；restore 不清场不重写历史文件，pi 崩溃
+    //    路径的文件内容 = 最后一次 message_end 落盘的真值（在飞内容本就不在文件里），前移
+    //    后移读到同一份。种子失败不阻断恢复（显式降级：history 继续文件直读，下次激活重新
+    //    种子收敛，ADR-0190 无时间性重试），故 await 结果只作顺序保证、不作恢复成败判据。
     this.respawn = new RespawnOrchestrator({
       // isActive 检查走可选调用：挂点在崩溃收敛链（onSessionExit）内，任何异常都会打断
       // exitCallbacks 多播——检查是 best-effort 优化（attemptRespawn 触发时还有复查 +
       // restore 失败链兜底），port 缺失时按「不活跃」继续，不让检查本身成为新故障源。
       isActive: (sessionId) => this.pm.hasClient?.(sessionId) ?? false,
       restore: async (sessionId, flip) => {
-        const summary = await this.lifecycle.restoreSession(sessionId)
+        // [chat-log T-f F6] 种子前置于 lifecycle 恢复：见上方顺序契约注释（② seq 从 1）。
+        // [chat-log T-f F6] 种子前置于 lifecycle 恢复：见上方顺序契约注释（② seq 从 1）。
         await this.chatLogBinding.seed(sessionId, flip)
+        const summary = await this.lifecycle.restoreSession(sessionId)
         this.onRestoreSuccess(sessionId)
         return summary
       },

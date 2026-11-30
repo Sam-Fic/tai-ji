@@ -1,14 +1,17 @@
 /**
  * chat-log 恢复路径种子（T-f F6，docs/chat-log/t1-rootcause.md §4 F6）：
  *
- * 锁定语义（任务书 F6）：
- * - 种子挂点 = 恢复内核成功尾部（respawn 的 restore 闭包：lifecycle 恢复之后、
- *   onRestoreSuccess 之前）——全部恢复入口（惰性 ensureActive / 手动 session.restore RPC /
+ * 锁定语义（任务书 F6，2026-11-30 修订）：
+ * - 种子挂点 = 恢复内核内、lifecycle 恢复**之前**、onRestoreSuccess 之前（respawn 的 restore
+ *   闭包头部）——全部恢复入口（惰性 ensureActive / 手动 session.restore RPC /
  *   startup-reattach）经 facade.restoreSession 收敛到该内核，翻转原因随入口透传；
  * - 种子先于 notice 发布：崩溃恢复横幅（notice{pi-respawn}）等恢复窗口内发布的记录才进得了
  *   新纪元的日志——旧形态种子挂 facade 尾部、惰性 ensureActive 直连 ensureRestored 绕过
  *   facade，该路径永不种子，notice 被 ChatLogRecordSink.recordize 的「未建日志即 no-op」门
  *   丢弃（T2 段 3.5「notice{skill} 0 条」的根因）；
+ * - 种子先于 lifecycle 恢复的任何 publish：runtime 重启形态（新进程）的 seq 契约 = epoch
+ *   记录占首个 seq、records[0].seq === 1（api.md「epoch 翻转」行）——排在其后实测 epoch 记录
+ *   落到 seq 15（恢复期 publish 占号），契约破灭且翻转信令被重订阅基线 seqGate 吞掉；
  * - 无重试 / 无定时 / 无轮询：种子失败 = 显式降级（history 继续文件直读），恢复本身照常成功。
  *
  * 构造模式 = session-service-w07-bus.test.ts 的集成环境（真实 SessionService + 真实
@@ -205,6 +208,43 @@ describe('chat-log 恢复路径种子（T-f F6：种子在恢复内核成功尾�
     expect(log!.epoch).toBe(1)
     expect(recordsOfKind(registry, 'epoch')).toHaveLength(0)
     expect(recordsOfKind(registry, 'entry')).toHaveLength(SEED_ENTRIES.length)
+    kernelSpy.mockRestore()
+  })
+
+  it('runtime 重启形态（reattach，新进程）：epoch 记录占首个 seq（records[0].seq === 1），恢复期 publish 取更高号', async () => {
+    const { svc, bus, registry } = makeEnv()
+    // 新进程形态：无 initializeManagedSession（无 seqHighWater、无既有日志），总线计数器从 0 起。
+    // 内核替身复刻真实 restore 期间的 publish 批（occupancy 等 state 帧——占 seq、不入日志）。
+    const publishedSeqs: number[] = []
+    const lc = (svc as unknown as { lifecycle: { restoreSession: (sid: string) => Promise<SessionSummary> } }).lifecycle
+    const kernelSpy = vi.spyOn(lc, 'restoreSession').mockImplementation(async () => {
+      for (let i = 0; i < 3; i += 1) {
+        const frame = {
+          type: 'session.occupancy',
+          payload: { sessionId: SID, turn: 'idle', compacting: false, bash: false, handingOff: false },
+        } as unknown as ServerMessage
+        bus.publish(SID, frame)
+        publishedSeqs.push(frame.seq as number)
+      }
+      return { id: SID } as unknown as SessionSummary
+    })
+    await expect(svc.restoreSession(SID, { epochFlip: 'runtime-restart' })).rejects.toThrow('summary unavailable')
+
+    const log = registry.get(SID)
+    expect(log).toBeDefined()
+    // 未种子化 + runtime-restart → 写 epoch 记录（flipWritesEpochRecord），epoch 1 → 翻到 2
+    expect(log!.epoch).toBe(2)
+    const records = [...log!.recordsSnapshot]
+    expect(records[0]!.kind).toBe('epoch')
+    // seq 契约（api.md「epoch 翻转」行）：epoch 记录占新进程首个 seq，种子段紧随、连续无断档
+    expect(records[0]!.seq).toBe(1)
+    expect(records[0]!.payload).toMatchObject({ reason: 'runtime-restart' })
+    const entrySeqs = recordsOfKind(registry, 'entry').map((r) => r.seq)
+    expect(entrySeqs).toEqual(entrySeqs.map((_, i) => i + 2))
+    // 种子先于 lifecycle 恢复：恢复期的 publish 全部取高于种子段末条的 seq
+    const seedLastSeq = records[records.length - 1]!.seq
+    expect(publishedSeqs).toHaveLength(3)
+    for (const s of publishedSeqs) expect(s).toBeGreaterThan(seedLastSeq)
     kernelSpy.mockRestore()
   })
 
