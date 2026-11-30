@@ -789,7 +789,7 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // [custom 双管线收敛（data-source-governance 审计问题 4）] 实时侧不再独立构造 system
     // 消息 + display 覆写：payload 重构为 custom_message entry（与 pi 持久化形态同构），
     // 经 ctx.applyEntryFrame 喂与文件重放（get_entries → replayEntries）同一个 applyEntry
-    // ——display 覆写（完成通知类 COMPLETE_NOTIFY_CUSTOM_TYPES → false）、details/content
+    // ——display 覆写归 shared resolveNoticeDisplay（system-notices 登记表单源，非本处集合）、details/content
     // 窄化全部单点收敛在 reducer 的 custom_message case，实时与重开逐字段一致
     // （等价性断言见 __tests__/custom-start-equivalence.test.ts）。
     //

@@ -87,7 +87,7 @@ export function getBlockIcon(
  * BlockIconKind → lucide 组件映射（不含 running——running 用 RunningBlockIcon 动效组件）。
  * tool-read=book-open / tool-cmd=chevron-right（bash 静态字形，2026-10-15 裁决 ③B）/
  * tool-bash=square-terminal（exec 组头保留方框终端）/ tool-edit=pencil / tool-grep=search /
- * tool-other=square-function / subagent=users / text=arrow-right。
+ * tool-web=globe / tool-other=square-function / subagent=users / text=arrow-right。
  * workflow=workflow（lucide Workflow 双节点连线，与 composer slash 菜单 slash-icons.ts 同款——
  * 原独立档 list-checks 与菜单图标不一致，统一到同源字形）。
  * run 组块（run 类型分组）不占独立档：组头图标 = 组类型的语义图标（探索→tool-read /
@@ -153,8 +153,7 @@ export const RUNNING_LOADER_SVG: string =
  * trace 块 header 的 ICON + 前缀文案统一规格（thinking / tool / subagent / workflow 四块共用）。
  *
  * 图标静态档 = --neutral-dim（demo `.tool .sicon { color: var(--dim) }`，workbench.css:378，
- * --dim 即「工具行/元信息」档）；demo 图标无 hover 变色，故不带 hover 类——failed/thinking/
- * running 三状态分支的显式换色不受影响（消费方 headerIconClass / 行内显式类各自覆盖）。
+ * --dim 即「工具行/元信息」档）；demo 图标无 hover 变色，故不带 hover 类。
  *
  * 前缀单语言化后必须非 mono、非 uppercase、非 letter-spacing：中文 label 走 mono 会掉回 CJK
  * 字体（英文 mono 的等宽观感消失），tracking 撑开汉字间距正是 DESIGN.md:124/:862 禁的

@@ -248,6 +248,7 @@ import {
   formatDuration,
   getBlockIcon,
 } from '@taiji/ui'
+import type { BlockIconKind } from '@taiji/ui'
 import { AnsiText, GuiComponentRenderer } from '@taiji/ui/rendering-protocol'
 import { Button } from '@/components/ui/button'
 import ToolDetailRenderer from '@/components/panel/detail-renderers/ToolDetailRenderer.vue'
@@ -314,12 +315,15 @@ const isFailed = computed(() => tool.value?.status === 'error')
 
 /** 静态字形（过程卡成员行同一映射）+ 检视器身份条特例：bash 用组头级 SquareTerminal
  *  （demo 定稿；tool-cmd 的裸箭头是成员/单行抽象，身份条是「头」）。失败态不切字形不染 danger
- *  ——失败信号 = danger 状态点 + 提示条（§5.6 通用，demo 同）；running 恒传 completed
+ *  ——失败信号 = danger 状态点 + 提示条（§5.6 通用，demo 同）；status 恒传 completed
  *  （形态不随状态切换，脉动点承担运行信号）。 */
 const headerIcon = computed<Component>(() => {
   const kind = getBlockIcon(tool.value?.toolName ?? '', 'completed', false, false)
   const resolved = kind === 'tool-cmd' ? 'tool-bash' : kind
-  return resolved === 'running' ? BLOCK_ICON_LUCIDE['tool-other'] : BLOCK_ICON_LUCIDE[resolved]
+  // status 实参恒 'completed' ⇒ getBlockIcon 不产 'running' 档（该档只由 status==='running'
+  // 触发）；键域收窄到 BLOCK_ICON_LUCIDE 的 Exclude<BlockIconKind,'running'>，不设运行期分支。
+  const staticKind = resolved as Exclude<BlockIconKind, 'running'>
+  return BLOCK_ICON_LUCIDE[staticKind]
 })
 
 const duration = computed(() => {
