@@ -36,6 +36,21 @@
  * 批帧不占 seq、不入 ring、不进日志（chat-log-frames.ts 已登记 `message.delta_batch` 为
  * transient）；在飞块观测（SessionLog 的 InflightTracker）按**未过滤**的整批喂——runtime
  * 内存恒持全文，与「谁订阅了正文」无关。
+ *
+ * ## ack 滞后合并（conflation-ack 枝 K1）：判据是 ack 事实，不是时间
+ *
+ * 同拍合并之上再加一层：消费方还没确认上一条批（回水位没追平上一条批产生时的记录位置）时，
+ * 新批不出站，折入 per-session 扣留批；追平后放行成**一帧**（帧内各条 delta 逐条保留，见
+ * HeldBatch 的「合并粒度」注）。ack 及时（无积压）时逐批发送，与合并前逐字等价。
+ *
+ * 为什么这不是 ADR-0190 禁令的时间窗（与同拍合并同构，区别在裁决事实）：
+ * - 时间窗的边界由墙钟裁决（「等 N 毫秒看还有没有更多」），N 是猜的；
+ * - 本层的边界由**消费方回报的事实**裁决——「上一条批是否已被 ack」是二值判定，不等待任何
+ *   时钟：触发只有两个事件（新批产生 / ack 到达），合并的发起与解除都由它们驱动。
+ *
+ * 安全性：扣留的只是提示（transient），权威体恒由 `block_end` / `message_end` 记录承载且不受
+ * 合并影响（记录类帧顺序不变、不参与合并）。消费方侧按 `from` 偏移门控落地，合并后的帧与逐批
+ * 帧在投影上逐字等价；迟到的帧由块闭合门丢弃，不丢字也不重复。
  */
 import type { Delta, Progress, ServerMessage } from '@taiji/shared'
 
@@ -48,29 +63,87 @@ export interface PendingDelta { // oe-exempt:20261130:framework:ports/DI 契约�
   text: string
 }
 
-/** 单个 session 的待发批（同拍内累积分块链表）。 */
-interface PendingBatch { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
-  /**
-   * 分块累加器：`<key>` → `<blockKind>:<contentIndex>` → 该块在本拍内的 delta 序列。
-   *
-   * 两个设计决定：
-   * ① 内层键带 blockKind：delta 的身份三元组是 (key, blockKind, contentIndex)（api.md），两族
-   *    各成一个槽——thinking 与 text 即使 contentIndex 相同也不可混。
-   * ② **一拍内不合并同块的多条 delta**（保留逐条条目、各带自己的 from）：帧级合批是 perf-batch
-   *    的事，「同块 ≥2 条未发即 concat 成一条」是 conflation-ack 枝（K1）按 ack 滞后做的进一步
-   *    优化。提前合并会让「每百条 delta 的 ref 赋值次数」这个指标失去分母（P1 判读需要），
-   *    也绕过 K1 的 ack 驱动判据。
-   */
+/**
+ * 批累加器（同拍待发批与 ack 扣留批共用的中间形态）。
+ *
+ * 内层键带 blockKind：delta 的身份三元组是 (key, blockKind, contentIndex)（api.md），两族
+ * 各成一个槽——thinking 与 text 即使 contentIndex 相同也不可混。
+ */
+interface BatchAccumulator {
   blocks: Map<string, Map<string, { type: 'text' | 'thinking'; entries: Array<{ from: number; text: string }> }>>
   /** 进度提示（thinking 块的 bytes / chars；同 (key, contentIndex) 后者覆盖前者）。 */
   progress: Map<string, { key: string; contentIndex: number; bytes: number; chars: number }>
   /** 纪元（首条 delta 到达时的 log.epoch；一个批恒属同一纪元）。 */
   epoch: number
+}
+
+/** 单个 session 的待发批（同拍内累积分块链表）。 */
+interface PendingBatch extends BatchAccumulator { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+  /**
+   * 本拍首条 delta 入队时的 record seq 位置（ack 事实锚）。
+   *
+   * [为什么在 offer 时取而不是 flush 时取] flush 发生在拍尾，而拍内后续发布的 record
+   * （block_end / message_end / occupancy…）也会推进 seqCounter——拍尾取到的值包含「delta
+   * 之后才发布的记录」，消费方不可能已经 ack 它，于是每一拍都被判滞后、整回合合成一两条
+   * （P1 真机实测：seqAt=20/21 而 acked=13，1662 条 delta 合 6 条）。offer 时取到的值是
+   * 「该 delta 产生时已存在的全部记录」的位置，才是消费方「本该已经应用过」的那一条。
+   */
+  seqAt: number
   /** 已调度一次性 flush（同一拍重复 offer 不重复调度）。 */
   scheduled: boolean
 }
 
-/** 合并器宿主能力（bus 提供：广播段 + 在飞观测 + 纪元 / 订阅者查询）。 */
+/**
+ * 扣留批（ack 滞后时待发批的合并累积；conflation-ack 枝 K1）。
+ *
+ * `seqAt` = 折入本批的**最新**一条待发批产生时的 record seq 位置（ack 事实锚）：消费方回水位
+ * ≥ seqAt 才放行——即「折进来的每一批都已被 ack」才发，严格遵循「上一条批尚未被 ack → 合并」
+ * 的判据，不引入任何时间量。
+ *
+ * [合并的粒度 = 帧，不是条目] 折入的各拍 delta **保留逐条条目**（各带自己的 from/text），放行
+ * 时成一帧。这与「同块多条 concat 成一条」的差别是刻意的：条目数正是 P1 指标
+ * 「每百条 delta 的分区 ref 赋值次数 = 帧数 / delta 条数 ×100」的分母（ADR-0205 ④：「提前合并
+ * 会让该指标失去分母」）——把条目也合掉，分母随合并塌缩，指标从 1.4 劣化到 28（P1 真机实测：
+ * 消费方饱和时整回合 delta 合 2 条 entry）。帧级合并不动分母，拿到的正是该指标要测的收益
+ * （一次 ref 赋值承载更多 delta）。
+ */
+interface HeldBatch extends BatchAccumulator {
+  seqAt: number
+}
+
+/**
+ * per-session 的 ack 驱动合并簿记（conflation-ack 枝 K1）。
+ *
+ * 传输簿记非事实源：扣留批可整批丢弃（提示可丢，收敛由 block_end / message_end 记录保证）；
+ * `ackedWatermark` 只是消费方上一次的回报值，丢失的最坏后果是「多扣留一批」。
+ */
+interface ConflationState {
+  /** 消费方已回水位（client.ack 的 watermark；0 = 未回过）。 */
+  ackedWatermark: number
+  /**
+   * 是否收到过任何 ack。
+   *
+   * [为什么需要这个引导位] ack 是回路延迟信号：与记录**同拍**产生的批，必然在 ack 回路到达
+   * 之前做出扣留判定——若判据只看 `ackedWatermark < seqAt`，健康消费方（只是还没轮到回报）
+   * 的批也会被扣留，而下一拍又会被同样的理由扣留，整回合的 delta 全被合并成一两条（P1 真机
+   * 实测：1662 条 delta 合 2 条，「每百条 delta 的 ref 赋值次数」从 1.4 劣化到 50）。
+   * 引导位把「从未证明过自己在跟的消费方」与「已证明在跟、只是这一拍没来得及回报」分开：
+   * 前者一律扣留（无证据即按滞后处理，代价 = 首条 ack 前的一拍延迟），后者按精确判据。
+   */
+  everAcked: boolean
+  /**
+   * 最近一个已产生批的 record seq 位置（`seqOf` 在该批首条 delta offer 时读到的值）。
+   *
+   * 精确判据 = 「上一条批尚未被 ack」：`lastBatchSeqAt > ackedWatermark`。它比「当前批的
+   * seqAt > ackedWatermark」晚一拍——正好抵消 ack 的回路延迟，于是健康消费方（上一条批已被
+   * ack）逐批发送，滞后消费方（上一条批未 ack）才触发合并。
+   */
+  lastBatchSeqAt: number
+  /** 因消费方滞后而扣留的待发批（多拍折入、放行时合并成一帧）。 */
+  held: HeldBatch | undefined
+}
+
+/** 合并器宿主能力（bus 提供：广播段 + 在飞观测 + 纪元 / 订阅者 / seq 查询）。 */
 export interface DeltaBatchHost { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   /** 走既有出站批与广播段（序列化一次 + 逐订阅者 send）。 */
   broadcast(sessionId: string, frame: ServerMessage): void
@@ -82,6 +155,13 @@ export interface DeltaBatchHost { // oe-exempt:20261130:framework:ports/DI 契�
   epochOf(sessionId: string): number
   /** 该 session 的订阅连接集合（body 订阅的反查源）。 */
   subscribersOf(sessionId: string): Iterable<object>
+  /**
+   * 该 session 当前的 record seq 计数器（publish 对非 transient 帧分配的最高 seq）。
+   *
+   * ack 事实锚：待发批在**首条 delta offer 时**读它一次（见 PendingBatch.seqAt）——「该 delta
+   * 产生时已存在的全部记录」的位置，即消费方本该已经应用到的位置。
+   */
+  seqOf(sessionId: string): number
 }
 
 export class DeltaBatchCoalescer {
@@ -94,6 +174,14 @@ export class DeltaBatchCoalescer {
    * 窗口的收包。清理挂 bus 的退订 / 断连 / 清场路径（与 subscribers 同生命周期）。
    */
   private readonly bodySubs = new WeakMap<object, Map<string, Set<number>>>()
+  /**
+   * [chat-log conflation-ack] per-session 的 ack 驱动合并簿记（消费方回水位 + 扣留批）。
+   *
+   * 判据 = ack 事实：上一条批产生时的记录位置 > 消费方已回水位（= 上一条批尚未被 ack）即滞后。
+   * 零定时器 / 零延迟窗口 / 零攒批时间（ADR-0190）——合并的触发是「ack 到达」与「新批产生」
+   * 两个事件，不是任何时钟。
+   */
+  private readonly conflation = new Map<string, ConflationState>()
 
   constructor(private readonly host: DeltaBatchHost) {}
 
@@ -138,7 +226,13 @@ export class DeltaBatchCoalescer {
   private ensureBatch(sessionId: string): PendingBatch {
     let batch = this.pending.get(sessionId)
     if (batch === undefined) {
-      batch = { blocks: new Map(), progress: new Map(), epoch: this.host.epochOf(sessionId), scheduled: false }
+      batch = {
+        blocks: new Map(),
+        progress: new Map(),
+        epoch: this.host.epochOf(sessionId),
+        seqAt: this.host.seqOf(sessionId),
+        scheduled: false,
+      }
       this.pending.set(sessionId, batch)
     }
     if (!batch.scheduled) {
@@ -181,67 +275,214 @@ export class DeltaBatchCoalescer {
   /**
    * 冲刷该 session 的待发批（拍尾 / 其他帧发布前的顺序保证，两条路径共用）。
    *
-   * 产物：单条 `message.delta_batch` 帧。有连接订阅思考正文时按连接分化 payload（未订阅者
-   * 的 thinking delta 换成进度 chip）——序列化至多两次，且只在存在订阅时发生。
+   * 产物：单条 `message.delta_batch` 帧，或（消费方滞后时）折入扣留批。有连接订阅思考正文时
+   * 按连接分化 payload（未订阅者的 thinking delta 换成进度 chip）——序列化至多两次，且只在
+   * 存在订阅时发生。
    */
   flush(sessionId: string): void {
     const batch = this.pending.get(sessionId)
     if (batch === undefined) return
     this.pending.delete(sessionId)
-    const deltas: Delta[] = []
-    const progress: Progress[] = [...batch.progress.values()].map((p) => ({ ...p }))
-    for (const [key, perKey] of batch.blocks) {
-      for (const [slotId, slot] of perKey) {
-        // slotId = `<blockKind>:<contentIndex>`（offer 的构造规则）
-        const contentIndex = Number(slotId.slice(slotId.indexOf(':') + 1))
-        // 逐条发射（一拍内不合块）：帧数 = 分区 ref 赋值次数的驱动因子，delta 条数 = 分母。
-        for (const entry of slot.entries) {
-          if (entry.text === '') continue
-          deltas.push({ key, contentIndex, type: slot.type, from: entry.from, text: entry.text })
-        }
-        // 思考块的进度 chip（streaming-perf-design §3.1）：与正文同批捎带，不额外起帧。
-        // 只对 thinking 块产——text 块的 progress 会被消费方误建成 thinking 块。
-        if (slot.type === 'thinking') {
-          const text = slot.entries.map((e) => e.text).join('')
-          if (text !== '') {
-            progress.push({ key, contentIndex, bytes: Buffer.byteLength(text, 'utf8'), chars: text.length })
-          }
-        }
-      }
-    }
-    if (deltas.length === 0 && progress.length === 0) return
-    const full = buildBatchFrame(sessionId, batch.epoch, deltas, progress)
-    // 在飞观测喂未过滤整批（runtime 恒持全文，与订阅无关）
+    const materialized = materializeBatch(batch)
+    if (materialized.deltas.length === 0 && materialized.progress.length === 0) return
+    const full = buildBatchFrame(sessionId, batch.epoch, materialized.deltas, materialized.progress)
+    // 在飞观测喂未过滤整批（runtime 恒持全文，与订阅无关、与是否扣留无关）
     this.host.observe(sessionId, full)
+    this.pruneStaleHeld(sessionId)
+    // ack 事实锚 = 本拍首条 delta 入队时的记录位置（拍尾读会把拍内后发的记录算进来，见 PendingBatch.seqAt）
+    const seqAt = batch.seqAt
+    // 「上一条批的 record 位置」先取后写：判据必须锚在上一条批上——ack 是回路延迟信号，
+    // 用本条批的位置做判据会把「只是还没轮到回报」的健康消费方误判成滞后。
+    const prevBatchSeqAt = this.conflation.get(sessionId)?.lastBatchSeqAt ?? 0
+    this.noteBatchSeq(sessionId, seqAt)
+    if (this.consumerLagging(sessionId, prevBatchSeqAt)) {
+      this.hold(sessionId, seqAt, batch.epoch, materialized.deltas, materialized.progress)
+      return
+    }
+    this.emit(sessionId, batch.epoch, materialized.deltas, materialized.progress)
+  }
+
+  /** 记下本批的 record seq 位置（下一条批的「上一条批是否已被 ack」判据的锚）。 */
+  private noteBatchSeq(sessionId: string, seqAt: number): void {
+    let state = this.conflation.get(sessionId)
+    if (state === undefined) {
+      state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: 0, held: undefined }
+      this.conflation.set(sessionId, state)
+    }
+    state.lastBatchSeqAt = seqAt
+  }
+
+  /**
+   * [chat-log conflation-ack] 消费方是否滞后（ack 事实判据，零时间量）。
+   *
+   * 三条事实按序判定：
+   * ① 无连接在听 → 不扣留（无人回报水位，扣留只会无限堆积；直接出站，广播自然空转）；
+   * ② 从未收到过 ack → 扣留（无证据表明消费方在跟，按滞后处理；首条 ack 到达即放行）；
+   * ③ `prevBatchSeqAt > ackedWatermark` → 扣留（上一条批尚未被 ack = 同
+   *    `(sessionId, key, blockKind, contentIndex)` 的上一条批还没被确认，后续批 concat 进去）。
+   *
+   * 判据只读消费方回报的事实，不读任何时钟：触发事件只有「新批产生」与「ack 到达」。
+   */
+  private consumerLagging(sessionId: string, prevBatchSeqAt: number): boolean {
+    if (!this.hasSubscribers(sessionId)) return false
+    const state = this.conflation.get(sessionId)
+    if (state === undefined || !state.everAcked) return true
+    return prevBatchSeqAt > state.ackedWatermark
+  }
+
+  /** 该 session 是否有连接在听（判据是「有无」不是「多少」——取到第一个元素即真）。 */
+  private hasSubscribers(sessionId: string): boolean {
+    const iterator = this.host.subscribersOf(sessionId)[Symbol.iterator]()
+    return iterator.next().done !== true
+  }
+
+  /**
+   * [chat-log conflation-ack] 折入扣留批：同块 delta 顺序 concat 成一条（`from` 取最早批的，
+   * 消费方按块内绝对偏移门控落地），进度同键覆盖。
+   *
+   * `seqAt` 取折入各批里的最新值——放行条件是「折进来的每一批都已被 ack」。
+   */
+  private hold(sessionId: string, seqAt: number, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
+    let state = this.conflation.get(sessionId)
+    if (state === undefined) {
+      state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: seqAt, held: undefined }
+      this.conflation.set(sessionId, state)
+    }
+    const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), epoch, seqAt }
+    for (const delta of deltas) {
+      let perKey = held.blocks.get(delta.key)
+      if (perKey === undefined) {
+        perKey = new Map()
+        held.blocks.set(delta.key, perKey)
+      }
+      const slotId = `${delta.type}:${delta.contentIndex}`
+      let slot = perKey.get(slotId)
+      if (slot === undefined) {
+        slot = { type: delta.type, entries: [] }
+        perKey.set(slotId, slot)
+      }
+      slot.entries.push({ from: delta.from, text: delta.text })
+    }
+    for (const p of progress) {
+      held.progress.set(`${p.key}:${p.contentIndex}`, { ...p })
+    }
+    held.epoch = epoch
+    held.seqAt = Math.max(held.seqAt, seqAt)
+    state.held = held
+  }
+
+  /**
+   * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：更新已 ack 水位
+   * 并在追平扣留起点时放行——ack 及时（无积压）时逐批发送的形态即由这里恢复。
+   */
+  acknowledge(sessionId: string, watermark: number): void {
+    let state = this.conflation.get(sessionId)
+    if (state === undefined) {
+      // 首次回报即建簿记：水位必须先于任何扣留判定落账（否则「先 ack 后出站」的消费方
+      // 会被当成从未回报过，首批 delta 被无依据地扣留）。
+      state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: 0, held: undefined }
+      this.conflation.set(sessionId, state)
+    }
+    state.everAcked = true
+    if (watermark > state.ackedWatermark) state.ackedWatermark = watermark
+    this.pruneStaleHeld(sessionId)
+    const held = state.held
+    if (held === undefined) return
+    if (state.ackedWatermark < held.seqAt) return
+    state.held = undefined
+    this.emitHeld(sessionId, held)
+  }
+
+  /**
+   * 放行扣留批（同块 concat 成一条后走与同拍批完全相同的出站分化路径，禁第二套发射逻辑）。
+   *
+   * [为什么没有「权威体超前就丢弃」的短路] 曾按「block_end 已在出站路上，同块扣留 delta 恒被
+   * 消费方丢弃」加过该短路，P1 真机红：faux 不限速时整回合的 delta 与 block_end 同拍产生，
+   * 短路在 ack 回路到达前就把批丢光——而 ack 到达时块还没被消费方应用（`ackedWatermark < 
+   * block_end 的 seq`），delta 本该原样放行。结论：**放行只由 ack 驱动**，任何「提前丢」的判据
+   * 都与放行判据不同步，会把健康消费方的一拍合并变成丢帧。迟到的 delta 由消费方的块闭合门
+   * （`block.len === from` + closed）丢弃，不丢字也不重复。
+   */
+  private emitHeld(sessionId: string, held: HeldBatch): void {
+    const materialized = materializeBatch(held)
+    if (materialized.deltas.length === 0 && materialized.progress.length === 0) return
+    this.emit(sessionId, held.epoch, materialized.deltas, materialized.progress)
+  }
+
+  /**
+   * 纪元翻转后旧纪元的扣留批作废（投影被整体替换，旧纪元提示不再有意义）。
+   * 纪元是 flush / ack 时读的当前值——不靠任何通知通道，翻转后的下一次事件自然收敛。
+   */
+  private pruneStaleHeld(sessionId: string): void {
+    const state = this.conflation.get(sessionId)
+    if (state?.held === undefined) return
+    if (state.held.epoch === this.host.epochOf(sessionId)) return
+    state.held = undefined
+  }
+
+  /**
+   * 出站（单点：同拍批与放行的扣留批共用）。
+   *
+   * 有连接订阅思考正文时按连接分化 payload（未订阅者的 thinking delta 换成进度 chip）——
+   * 序列化至多两次，且只在存在订阅时发生。
+   */
+  private emit(sessionId: string, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
+    const full = buildBatchFrame(sessionId, epoch, deltas, progress)
     if (!this.anyBodySubscription(sessionId)) {
       this.host.broadcast(sessionId, full)
       return
     }
     // 未订阅的连接：thinking 正文换成进度 chip（progress 段照发）——「点开才推正文」的
-    // 出站侧形态。订阅者拿全量。
-    const reduced = buildBatchFrame(
-      sessionId,
-      batch.epoch,
-      deltas.filter((d) => d.type === 'text'),
-      progress,
-    )
+    // 出站侧形态。订阅者拿全量。两种帧各只构造一次（broadcastSelective 按对象身份 memo）。
+    const reduced = buildBatchFrame(sessionId, epoch, deltas.filter((d) => d.type === 'text'), progress)
     this.host.broadcastSelective(sessionId, (client) =>
       this.hasBodySubscription(client, sessionId) ? full : reduced,
     )
   }
 
   /**
-   * 顺序保证：任何非 delta 帧发布前调用——待发批先走，保证 delta 不晚于其后同拍发布的
-   * record / hint 跨过消费方。幂等（无待发批即 no-op）。
+   * 顺序保证：任何非 delta 帧发布前调用——待发批先走（或折入扣留批），保证 delta 的出站决策
+   * 不晚于其后同拍发布的 record / hint。幂等（无待发批即 no-op）。
    */
   flushBefore(sessionId: string): void {
     if (this.pending.has(sessionId)) this.flush(sessionId)
   }
 
-  /** session 清场（销毁 / 纪元翻转）：丢弃待发批（提示可丢，事实记录不受影响）。 */
+  /** session 清场（销毁 / 纪元翻转）：丢弃待发批与扣留簿记（提示可丢，事实记录不受影响）。 */
   dispose(sessionId: string): void {
     this.pending.delete(sessionId)
+    this.conflation.delete(sessionId)
   }
+}
+
+/**
+ * 批累加器 → wire 形态（单点：空 text 条目跳过 + thinking 块的进度 chip 派生）。
+ *
+ * 同拍待发批与放行的扣留批共用——两条路径的帧形态必须逐字一致（合并前后对照的前提）。
+ */
+function materializeBatch(batch: BatchAccumulator): { deltas: Delta[]; progress: Progress[] } {
+  const deltas: Delta[] = []
+  const progress: Progress[] = [...batch.progress.values()].map((p) => ({ ...p }))
+  for (const [key, perKey] of batch.blocks) {
+    for (const [slotId, slot] of perKey) {
+      // slotId = `<blockKind>:<contentIndex>`（offer / hold 的构造规则）
+      const contentIndex = Number(slotId.slice(slotId.indexOf(':') + 1))
+      // 逐条发射（一拍内不合块）：帧数 = 分区 ref 赋值次数的驱动因子，delta 条数 = 分母。
+      for (const entry of slot.entries) {
+        if (entry.text === '') continue
+        deltas.push({ key, contentIndex, type: slot.type, from: entry.from, text: entry.text })
+      }
+      // 思考块的进度 chip（streaming-perf-design §3.1）：与正文同批捎带，不额外起帧。
+      // 只对 thinking 块产——text 块的 progress 会被消费方误建成 thinking 块。
+      if (slot.type === 'thinking') {
+        const text = slot.entries.map((e) => e.text).join('')
+        if (text !== '') {
+          progress.push({ key, contentIndex, bytes: Buffer.byteLength(text, 'utf8'), chars: text.length })
+        }
+      }
+    }
+  }
+  return { deltas, progress }
 }
 
 /** 批帧构造（单点：字段缺省规则只此一处）。 */

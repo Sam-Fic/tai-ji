@@ -1236,8 +1236,11 @@ export class SessionMessageHandler {
   }
 
   /**
-   * client.ack（chat-log T-b1，api.md「命令」节）：消费方回水位（无 reply）。本段只登记
-   * 路由并记 debug 日志——出站层据此合并同块 delta 的消费归 perf-batch 枝。
+   * client.ack（chat-log api.md「命令」节）：消费方回水位（无 reply）。
+   *
+   * [chat-log conflation-ack] 路由到 bus 出站合并层：更新 per-session 已 ack 水位，追平扣留
+   * 起点时放行被合并的同块 delta 批。合并判据 = ack 事实（`已 ack 水位 < 该批产生时的 record
+   * seq`），零定时器 / 零延迟窗口（ADR-0190）。
    */
   private async handleClientAck(msg: Extract<ClientMessage, { type: 'client.ack' }>): Promise<void> {
     // console.debug 经 infra/logger 的 console monkey-patch tee 落盘（与显式 logger 同文件 /
@@ -1246,6 +1249,7 @@ export class SessionMessageHandler {
       sid: msg.payload.sessionId,
       watermark: msg.payload.watermark,
     })
+    this.ctx.messageBus?.acknowledge?.(msg.payload.sessionId, msg.payload.watermark)
   }
 
   /**

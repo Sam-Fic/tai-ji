@@ -489,6 +489,14 @@ export class MessageBus implements IMessageBus {
   }
 
   /**
+   * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：transport 层
+   * 路由到出站合并层——更新 per-session 已 ack 水位，追平扣留起点时放行合并批。无 reply。
+   */
+  acknowledge(sessionId: string, watermark: number): void {
+    this.deltaBatch.acknowledge(sessionId, watermark)
+  }
+
+  /**
    * 发布消息到 session：按 topicOf(type) 三分类分流（D5-1），三类都序列化一次并推给订阅者。
    *
    * 出站帧检查（u4a，crash-resilience D3）：超截断档（guardOptions.truncateBytes）的 push
@@ -527,7 +535,10 @@ export class MessageBus implements IMessageBus {
       this.deltaBatch.offer(sessionId, message)
       return
     }
-    this.deltaBatch.flushBefore(sessionId)
+    // ── chat-log perf-batch / conflation-ack：delta 出站决策先于本帧 ────────────
+    // 待发批先冲刷（或折入 ack 扣留批），再按本帧类型作废被权威体取代的扣留批——delta 的
+    // 出站决策不晚于其后同拍发布的 record / hint。
+    this.deltaBatch.beforeFrame(sessionId, message)
     const state = this.getOrCreateSession(sessionId)
     const topic = topicOf(message.type)
     const isTransient = topic === 'transient'
