@@ -258,4 +258,41 @@ describe('useQuotaQuery unauthorized 自动续期', () => {
     expect(ipcRefresh.refreshQuotaCookie).not.toHaveBeenCalled()
     expect(zp.error.value).toBe('panel.context.quotaFailUnauthorized')
   })
+
+  it('续期窗口内 provider 被删除 → 跳过保存链（现读事实源，D4-9 同族）', async () => {
+    quotaApi.fetchQuota.mockResolvedValue(UNAUTHORIZED)
+    // 隐藏窗口 SSO 探测期间用户删掉该 provider：写盘前现读为空 → 整体跳过
+    // （configure 无从落盘；窗口前捕获的 enabled 是 stale 源，回写会复活设置侧形态）
+    ipcRefresh.refreshQuotaCookie.mockImplementation(async () => {
+      getSettingsStore().setProviders([])
+      return { ok: true, cookie: 'sid=refreshed' }
+    })
+    const { q } = setup(providerInfo({ id: 'mimo-removed', quota: { enabled: true, fetcher: 'mimo', cookieSet: true } }))
+
+    await q.onHoverEnter()
+    await flushPromises()
+
+    expect(transportConfigureQuota).not.toHaveBeenCalled()
+    expect(quotaApi.refreshQuota).not.toHaveBeenCalled()
+  })
+
+  it('续期 force 重查 reject + 窗口内关额度 → 迟到 error 写被门禁挡下（D4-1 reject 支）', async () => {
+    quotaApi.fetchQuota.mockResolvedValue(UNAUTHORIZED)
+    // 保存链返回前用户关掉额度开关（设置侧 enabled 现读为 false）
+    transportConfigureQuota.mockImplementation(async () => {
+      const settings = getSettingsStore()
+      const p = settings.providers.value.find((x) => x.id === 'mimo-reject-late')
+      settings.setProviders([{ ...p, quota: { ...p?.quota, enabled: false } } as ProviderInfo])
+      return { ok: true }
+    })
+    quotaApi.refreshQuota.mockRejectedValue(new Error('net down'))
+    const { q, store } = setup(providerInfo({ id: 'mimo-reject-late', quota: { enabled: true, fetcher: 'mimo', cookieSet: true } }))
+
+    await q.onHoverEnter()
+    await flushPromises()
+
+    // 判别式：无门禁时 reject 支会把 unauthorized 文案覆写成 'net down'（僵尸 error 条目）；
+    // 有门禁则停留主链的 unauthorized 展示
+    expect(store.getEntry('mimo-reject-late')?.error).toBe('panel.context.quotaFailUnauthorized')
+  })
 })
