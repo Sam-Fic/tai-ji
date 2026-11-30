@@ -106,6 +106,7 @@ export type {
   BackgroundBashEndReason, BackgroundBashDetails,
   WorkflowResultOutcome, WorkflowResultNotify,
   SubagentDirectiveData,
+  NoticeDisplayChannel,
   PiRespawnNoticeVariant,
   SendPromptReason,
 } from './message'

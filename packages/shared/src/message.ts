@@ -30,6 +30,18 @@ export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set(
 )
 
 /**
+ * 派生链路（可见性判别的必需输入，不是可选装饰参数）：同一条 custom_message entry 有两条
+ * 互斥的派生链路，覆写判定必须知道自己正为哪一条代言——
+ * - `live`：core reducer 的实时入流（message.customStart / message_end 回声构造的 entry）；
+ * - `reload`：runtime mapSessionEntries 的历史映射（session JSONL / get_entries 回放）。
+ *
+ * 目前只有 subagent-directive 分支对链路敏感（两条链路的可见载体不同，见该分支注释）；
+ * 其余分支两链路同值。参数仍强制显式传递：新增链路相关规则时不会漏改调用点，漏改即
+ * 编译期红（共两处生产调用点，无隐式缺省）。
+ */
+export type NoticeDisplayChannel = 'live' | 'reload'
+
+/**
  * 对话流可见性判别（登记表唯一判据）：consumer（core reducer / runtime mapper）在
  * custom_message 派生段调本函数，不各自维护 customType 集合。
  *
@@ -40,12 +52,16 @@ export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set(
  * 完成通知类（audience='result'）额外恒判 false 的原因：它们的用户可见形态由 core 折叠
  * 聚合行承担，原始行必须退场（与 COMPLETE_NOTIFY_CUSTOM_TYPES 同一事实的两个视角）。
  * `details` 只被 subagent-directive 分支消费（定向气泡要求载荷可解析才可见）。两条规则按
- * customType 先后短路，不会叠加。
+ * customType 先后短路，不会叠加。`details` 与 `channel` 都是必填（无隐式缺省）：漏传即编译期红。
+ *
+ * `channel` 区分派生链路：subagent-directive 的可见气泡在 live 与 reload 由不同载体承担
+ * （见分支注释），覆写只发生在 reload；其余分支与链路无关，两链路同值。
  */
 export function resolveNoticeDisplay(
   customType: string,
   persisted: boolean | undefined,
-  details?: unknown,
+  details: unknown,
+  channel: NoticeDisplayChannel,
 ): boolean | undefined {
   // 登记键是 (customType, source) 二元组：smart-context 一个 customType 承载用户行 / agent
   // 注入 / 结果回执 / 落盘信号四类，必须按 details.source 定位，否则查不到 → 退回持久化值
@@ -58,10 +74,17 @@ export function resolveNoticeDisplay(
   if (!entry) return persisted
   // 结果语义：用户可见形态由 core 折叠聚合行承担，原始行恒隐藏
   if (entry.audience === 'result') return false
-  // 定向消息：写侧落 display:false（pi TUI 语义），taiji 要求「重开后仍在」——登记表声明
-  // display:true，但只有 details 可解析时才放行（畸形载荷降级隐藏，与 live 侧解析失败
-  // 不广播对称）。该判定需要 details，故本函数是 details 敏感的单一判别点。
+  // 定向消息（表内 dualReader 例外）：写侧落 display:false（pi TUI 语义），taiji 要求
+  // 「重开后仍在」。可见性覆写**只发生在 reload**——两条链路的可见载体不同：
+  // - live：可见气泡由 renderer 消费 subagent.directive 广播后 overlay 插入（store.
+  //   appendSubagentDirective）。entry 派生消息若在此放行，同一事实就有了第二条可见通路
+  //   （U2c 契约：generic 通路不可见），live 同时产出两个 systemNotice 而 reload 只有一个
+  //   ——live ≠ reload。故原样返回持久化值（写侧恒 false → 分组管线透明跳过，不产出渲染项）。
+  // - reload：无广播可消费，entry 派生消息是唯一载体 → 按登记表覆写为可见，且要求 details
+  //   可解析（畸形载荷降级隐藏，与 live 侧解析失败不广播对称）。
+  // 该判定需要 details，故本函数是 details 敏感的单一判别点。
   if (customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
+    if (channel === 'live') return persisted
     return parseSubagentDirective('', details) !== null
   }
   return entry.display

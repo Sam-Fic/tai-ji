@@ -584,11 +584,16 @@ function deriveBranchSummaryEntryMessage(entry: PiBranchSummaryEntry, baseId: st
  * 完成通知类恒隐藏（用户可见形态由折叠聚合行承担）、agent 通道隐藏、user 通道可见——
  * 本文件不再维护任何 customType 集合（历史缺陷：apply-entry / session-entry-mapper /
  * store overlay 三处各写一套覆写，彼此语义相反）。
+ *
+ * 链路 = 'live'：本 reducer 是实时入流（customStart effect 与 message_end 回声都喂到这里）。
+ * subagent-directive 的可见气泡在 live 侧由 renderer 消费 subagent.directive 广播后 overlay
+ * 插入（store.appendSubagentDirective），本派生段必须保持隐藏，否则同一事实两条可见通路
+ * （U2c 契约）；reload 侧无广播可消费，覆写才生效（见 resolveNoticeDisplay 分支注释）。
  */
 function deriveCustomMessageEntryMessage(entry: PiCustomMessageEntry, baseId: string): Message {
   const ts = toMs(entry.timestamp)
   const persistedDisplay = entry.display === true || entry.display === false ? entry.display : undefined
-  const display = resolveNoticeDisplay(entry.customType, persistedDisplay, entry.details)
+  const display = resolveNoticeDisplay(entry.customType, persistedDisplay, entry.details, 'live')
   return {
     id: baseId,
     role: 'system',

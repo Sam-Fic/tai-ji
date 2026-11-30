@@ -19,6 +19,7 @@ import { createChatStore, type ChatStoreInstance } from '../store'
 import { captureMorphSegments, replaceDeliveryProjection, resetDeliveryProjectionForTest } from '../effects/user-delivery'
 import { type Message, type Segment, type ServerMessage, type SubagentRecord, type PiBranchSummaryEntry, type PiCustomMessageEntry } from '@taiji/shared'
 import { convertPiHistory, liftHistoryToEntries } from '../../../../../runtime/src/infra/pi/message-converter'
+import { mapSessionEntries } from '../../../../../runtime/src/infra/pi/session-entry-mapper'
 // [u6 re-scope → turn-boundary-index] 窗口派生视图的生产实现（设计 §5.2：不再 import 已
 // 退役的缓存辅助函数，改指新生产读取链的窗口选择单点 selectIndexWindow——索引快照上选
 // turn 窗口，live/reload 等价性命题不变）。跨包 import 先例 = 上方 message-converter
@@ -1971,6 +1972,65 @@ describe("custom-start-equivalence", () => {
       expect(ids.size).toBe(3)
       // ref 与 reducer 逐条同 id 同内容
       for (let i = 0; i < 3; i++) expect(refMsgs[i]).toEqual(reducerMsgs[i])
+      s.dispose()
+    })
+
+    // MF-6 回归锁：subagent-directive 在 live 有两条入流（customStart generic 前置帧 +
+    // message_end 锚定的 subagent.directive 广播），可见性覆写只能落在其中一条上。
+    // 修前：reducer 侧也覆写为可见 → live 同时产出两个 systemNotice，而 reload 只有一个
+    // （live ≠ reload）。修后：live 的 entry 派生消息保持写侧 display:false（分组管线透明），
+    // 可见气泡唯一来源是广播 overlay；reload 无广播可消费，由覆写放行。
+    /** 渲染层可见定向气泡（systemNotice 项）——「双气泡」缺陷的判据面 */
+    function directiveBubbles(messages: Message[]): RenderItem[] {
+      return toRenderItems(messages).filter(
+        (i) => i.kind === 'systemNotice' && i.message.customType === 'subagent-directive',
+      )
+    }
+
+    it('subagent-directive：live 双入流只产一条可见定向气泡（generic 通路透明 + 广播 overlay 唯一可见）', () => {
+      const s = makeStore()
+      const sid = 's-custom-directive'
+      const entry = persistedCustomEntry({
+        customType: 'subagent-directive',
+        content: '汇报进度',
+        // 写侧（extension emitSubagentDirective）落 display:false——pi TUI 语义
+        display: false,
+        details: { subagentId: 'rec-1', slug: 'build-api', direction: 'user' },
+      })
+
+      // 通路 1（live generic）：event-adapter 透传 payload → customStart effect 构造 entry 喂 reducer
+      s.store.applyMessageEvent(sid, customStartMsg(sid, customStartPayload(entry)))
+      const liveReducer = s.store.testInternals._entryStatesForTest.get(sid)!.state.messages
+      expect(liveReducer).toHaveLength(1)
+      // 覆写不发生在 live：写侧 display:false 原样保持（U2c 契约——generic 通路不可见）
+      expect(liveReducer[0].display).toBe(false)
+      expect(liveReducer[0].customType).toBe('subagent-directive')
+
+      // 通路 2（live 广播 overlay）：renderer 消费 subagent.directive 后插入可见气泡
+      s.store.appendSubagentDirective(sid, {
+        subagentId: 'rec-1', slug: 'build-api', direction: 'user', text: '汇报进度',
+      })
+
+      // 渲染层只产出一条定向气泡（修前此处为 2 条 → 红）
+      expect(directiveBubbles(s.store.getMessages(sid))).toHaveLength(1)
+
+      // reload 侧：真实历史链 = runtime mapSessionEntries（覆写单点，channel 'reload'）→
+      // convertPiHistory → core reducer（透传已覆写的 display，不再二次判定）
+      const mapped = mapSessionEntries([{
+        type: 'custom_message',
+        id: '0199aaaa-bbbb-7ccc-dddd-eeeeffff0001',
+        parentId: null,
+        timestamp: new Date(1724066400000).toISOString(),
+        customType: entry.customType,
+        content: '汇报进度',
+        display: false,
+        details: { subagentId: 'rec-1', slug: 'build-api', direction: 'user' },
+      }])
+      const reload = replayEntries(liftHistoryToEntries(mapped.messages, mapped.entryIds))
+      expect(reload.messages).toHaveLength(1)
+      expect(reload.messages[0].display).toBe(true)
+      // 重开侧同样只产出一条（live 与 reload 的可见条数一致——live ≡ reload）
+      expect(directiveBubbles(reload.messages)).toHaveLength(1)
       s.dispose()
     })
   })
