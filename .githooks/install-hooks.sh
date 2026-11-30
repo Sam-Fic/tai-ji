@@ -191,7 +191,10 @@ STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR)
 # core 纳入：staged core 文件此前不触发任何门禁段——ESLint 段按根 flat config 的
 # core 规则块直查，vue-tsc 段经 renderer/ui/mobile import 传递覆盖 core 被引用源码
 #（未被引用文件的兜底 = CI typecheck job 的 TypeCheck - core 全量步）。
-FRONTEND_FILES=$(echo "$STAGED_FILES" | grep -E "^packages/(renderer|ui|mobile-renderer|core)/src/" || true)
+# extension-protocol 纳入：跨层契约包（system-notices 登记表等被 20+ 扩展与 runtime 三层
+# import），其 src 的 .ts 此前不在任何 pre-commit 路径集里——ESLint 段的缩进/规则回归
+# 只能在 CI 或全仓 lint 才暴露。
+FRONTEND_FILES=$(echo "$STAGED_FILES" | grep -E "^packages/(renderer|ui|mobile-renderer|core|extension-protocol)/src/" || true)
 EXTENSION_FILES=$(echo "$STAGED_FILES" | grep -E "^extensions/.*\.ts$" | grep -vE "__tests__|\.test\.|/workflows/|/examples/|\.d\.ts$" || true)
 
 # ============================================================================
@@ -320,8 +323,9 @@ if [ -n "$FRONTEND_FILES" ]; then
             fi
 
             # 自动添加修复后的文件（与 FRONTEND_FILES 同域：core 文件同样会被 --fix 改写，
-            # 漏登记会令提交内容停留在修复前版本而检查按修复后版本通过）
-            FIXED_FILES=$(git diff --cached --name-only --diff-filter=M | grep -E "^packages/(renderer|ui|mobile-renderer|core)/src/" || true)
+            # 漏登记会令提交内容停留在修复前版本而检查按修复后版本通过；extension-protocol
+            # 同域同理）
+            FIXED_FILES=$(git diff --cached --name-only --diff-filter=M | grep -E "^packages/(renderer|ui|mobile-renderer|core|extension-protocol)/src/" || true)
             if [ -n "$FIXED_FILES" ]; then
                 echo -e "${BLUE}[INFO] ESLint 自动修复了以下文件:${NC}"
                 echo "$FIXED_FILES" | sed 's/^/  - /'
@@ -2350,14 +2354,16 @@ fi
 # ============================================================================
 # 系统消息接入契约检查（scripts/check-system-notice-contract.mjs）
 #   触发范围：extensions/**（含 shared）/ packages/subagent-core/src 与登记表本体
-#   （packages/extension-protocol/src/system-notices/registry.ts）的 staged 变更。
+#   （packages/extension-protocol/src/system-notices/registry.ts）及其 barrel 再导出
+#   （packages/extension-protocol/src/index.ts——登记表符号的对外出口，漏它则「改导出面
+#   令消费侧 import 断链」不进本门）的 staged 变更。
 #   规则本体不在文档里：登记表文件头 + 每项字段注释即规范（写侧通道三分、可见性、
 #   长度纪律、新增步骤）；本门只把「没按规范接」变红（未登记 customType / user 行走
 #   延迟通道 / agent 通道漏成可见 / 结果语义双重可见 / 登记表自身重复键与字段缺失）。
 #   不设独立 SKIP_* 开关（R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
 # ============================================================================
-SYSTEM_NOTICE_STAGED=$(git diff --cached --name-only -- ':(glob)extensions/**' ':(glob)packages/subagent-core/src/**' ':(glob)packages/extension-protocol/src/system-notices/**' scripts/check-system-notice-contract.mjs)
-if echo "$SYSTEM_NOTICE_STAGED" | grep -qE "^extensions/|^packages/subagent-core/src/|^packages/extension-protocol/src/system-notices/|^scripts/check-system-notice-contract\.mjs$"; then
+SYSTEM_NOTICE_STAGED=$(git diff --cached --name-only -- ':(glob)extensions/**' ':(glob)packages/subagent-core/src/**' ':(glob)packages/extension-protocol/src/system-notices/**' ':(glob)packages/extension-protocol/src/index.ts' scripts/check-system-notice-contract.mjs)
+if echo "$SYSTEM_NOTICE_STAGED" | grep -qE "^extensions/|^packages/subagent-core/src/|^packages/extension-protocol/src/system-notices/|^packages/extension-protocol/src/index\.ts$|^scripts/check-system-notice-contract\.mjs$"; then
     print_section "[系统消息接入契约检查]"
     if [ ! -f "scripts/check-system-notice-contract.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-system-notice-contract.mjs（契约门缺失）${NC}"

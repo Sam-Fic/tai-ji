@@ -106,8 +106,8 @@ export function parseSmartContextNoticeDetails(details: unknown): SmartContextNo
     : undefined
   const ordinals = Array.isArray(d.crossedTierOrdinals)
     ? (d.crossedTierOrdinals as unknown[]).filter(
-        (t): t is number => typeof t === "number" && Number.isInteger(t) && t > 0,
-      )
+      (t): t is number => typeof t === "number" && Number.isInteger(t) && t > 0,
+    )
     : undefined
   return {
     source: d.source,
