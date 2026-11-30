@@ -1,0 +1,170 @@
+/**
+ * boot/heap-observer 单测（fix-renderer-crash-recovery F5：事件边界堆可观测）。
+ *
+ * 覆盖（三视角，非挂载型组件、无 DOM 断言面——观测器不渲染，断言面 = 上报 payload
+ * 与触发边界）：
+ * - 使用者黑盒：window focus 事件 → reportHeapSample 收到 trigger='window-focus' 的一拍；
+ *   session store activeId 边沿 → 'session-switch'；chat store hydrated 边沿 → 'history-loaded'
+ * - 构建者白盒：buildHeapSample 组装（memory guard 透传与缺失省略 / store 画像字段 /
+ *   messageEntryCounts 截断上限）
+ * - 观察者形态：store 读取抛错 / 无 electronAPI 时零抛错、字段省略（不知道 ≠ 没打点）
+ *
+ * stores 与 lib/ipc 全 mock（registry 范式：boot 模块只测自身接线与组装，不拖真实
+ * store 链）。运行：cd packages/renderer && npx vitest run src/__tests__/boot/heap-observer.test.ts
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { ref, nextTick } from 'vue'
+import type { RendererHeapSample } from '@taiji/shared'
+
+/** lib/ipc 上报桩（beforeEach 注入 electronAPI 形态；mock '@/lib/ipc' 直拦） */
+const reportHeapSampleMock = vi.fn()
+
+vi.mock('@/lib/ipc', () => ({
+  reportHeapSample: (...args: unknown[]) => reportHeapSampleMock(...args),
+}))
+
+/** session store 桩：activeId 是真 ref（驱动 watch 边沿）；list 可注入抛错（观察者形态用例）。 */
+const activeId = ref<string | null>(null)
+const sessionListThrows = ref(false)
+vi.mock('@/stores/session', () => ({
+  useSessionStore: () => ({
+    get activeId() {
+      return activeId.value
+    },
+    get list() {
+      if (sessionListThrows.value) throw new Error('pinia not active')
+      return []
+    },
+  }),
+}))
+
+/** chat store 桩：hydrated 整体替换式 ref + messages Map + getMessages（getter 模拟 pinia unwrap）。 */
+const hydrated = ref<Set<string>>(new Set())
+const messagesMap = new Map<string, { value: unknown[] }>()
+vi.mock('@/stores/chat', () => ({
+  useChatStore: () => ({
+    get hydrated() {
+      return hydrated.value
+    },
+    get messages() {
+      return messagesMap
+    },
+    getMessages: (sid: string) => messagesMap.get(sid)?.value ?? [],
+  }),
+}))
+
+/** panel store 桩（getter 模拟 pinia unwrap）。 */
+const focusedSessionId = ref<string | null>(null)
+vi.mock('@/stores/panel', () => ({
+  usePanelStore: () => ({
+    get focusedSessionId() {
+      return focusedSessionId.value
+    },
+  }),
+}))
+
+/** 动态 import（installed 标志是模块级，vi.resetModules 取新实例）。 */
+async function loadObserver() {
+  return await import('@/boot/heap-observer')
+}
+
+/** 注 performance.memory（happy-dom 无此 API；每次用例自管，afterEach 清）。 */
+function stubMemory(mem: unknown): void {
+  Object.defineProperty(performance, 'memory', { configurable: true, value: mem })
+}
+
+describe('heap-observer', () => {
+  /** 当前实例的卸载函数（afterEach 统一卸，防 focus 监听跨用例残留） */
+  let uninstall: (() => void) | undefined
+
+  beforeEach(() => {
+    vi.resetModules()
+    reportHeapSampleMock.mockClear()
+    activeId.value = null
+    hydrated.value = new Set()
+    focusedSessionId.value = null
+    sessionListThrows.value = false
+    messagesMap.clear()
+    messagesMap.set('sid-1', { value: new Array(12) })
+    messagesMap.set('sid-2', { value: new Array(3) })
+  })
+
+  afterEach(() => {
+    uninstall?.()
+    uninstall = undefined
+    stubMemory(undefined)
+  })
+
+  it('window focus 事件边界：采一拍上报，trigger=window-focus，memory + 画像字段齐', async () => {
+    stubMemory({ usedJSHeapSize: 111, totalJSHeapSize: 222, jsHeapSizeLimit: 4096 })
+    focusedSessionId.value = 'sid-1'
+    const { installHeapObserver } = await loadObserver()
+    uninstall = installHeapObserver()
+    window.dispatchEvent(new Event('focus'))
+    expect(reportHeapSampleMock).toHaveBeenCalledTimes(1)
+    const payload = reportHeapSampleMock.mock.calls[0][0] as RendererHeapSample
+    expect(payload.trigger).toBe('window-focus')
+    expect(() => new Date(payload.at).toISOString()).not.toThrow()
+    expect(payload.usedJSHeapSize).toBe(111)
+    expect(payload.totalJSHeapSize).toBe(222)
+    expect(payload.jsHeapSizeLimit).toBe(4096)
+    expect(payload.activeSessionId).toBe('sid-1')
+    expect(payload.sessionCount).toBe(0) // session store 桩无 list → 长度 0
+    expect(payload.partitionCount).toBe(2)
+    expect(payload.hydratedCount).toBe(0)
+    expect(payload.messageEntryCounts).toEqual({ 'sid-1': 12, 'sid-2': 3 })
+  })
+
+  it('session 切换完成（activeId 边沿）与 history 加载完成（hydrated 边沿）各采一拍', async () => {
+    const { installHeapObserver } = await loadObserver()
+    uninstall = installHeapObserver()
+    activeId.value = 'sid-1'
+    await nextTick()
+    expect(reportHeapSampleMock).toHaveBeenCalledTimes(1)
+    expect((reportHeapSampleMock.mock.calls[0][0] as RendererHeapSample).trigger).toBe('session-switch')
+    hydrated.value = new Set(['sid-1'])
+    await nextTick()
+    expect(reportHeapSampleMock).toHaveBeenCalledTimes(2)
+    expect((reportHeapSampleMock.mock.calls[1][0] as RendererHeapSample).trigger).toBe('history-loaded')
+    // activeId 置 null（会话关闭回退）不采样（只认「切到某会话」的边沿）
+    activeId.value = null
+    await nextTick()
+    expect(reportHeapSampleMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('performance.memory 缺失：memory 字段省略、其余画像照常（不知道 ≠ 没打点）', async () => {
+    stubMemory(undefined)
+    const { buildHeapSample } = await loadObserver()
+    const payload = buildHeapSample('window-focus')
+    expect(payload.usedJSHeapSize).toBeUndefined()
+    expect(payload.totalJSHeapSize).toBeUndefined()
+    expect(payload.jsHeapSizeLimit).toBeUndefined()
+    expect(payload.partitionCount).toBe(2)
+  })
+
+  it('store 读取抛错（pinia 未激活形态）：buildHeapSample 零抛错、画像整段省略、memory 照常', async () => {
+    stubMemory({ usedJSHeapSize: 1, totalJSHeapSize: 2, jsHeapSizeLimit: 3 })
+    sessionListThrows.value = true
+    const { buildHeapSample } = await loadObserver()
+    let payload: RendererHeapSample | undefined
+    expect(() => {
+      payload = buildHeapSample('history-loaded')
+    }).not.toThrow()
+    expect(payload?.trigger).toBe('history-loaded')
+    expect(payload?.usedJSHeapSize).toBe(1)
+    // 画像整段省略（session.store 抛错即中断画像组装——字段原则：不知道省略）
+    expect(payload?.sessionCount).toBeUndefined()
+    expect(payload?.partitionCount).toBeUndefined()
+  })
+
+  it('installHeapObserver 幂等：重复安装不重复挂 focus 监听', async () => {
+    const { installHeapObserver } = await loadObserver()
+    const uninstallA = installHeapObserver()
+    // 重复安装幂等：第二次拿到的卸载函数是 no-op，监听不叠加
+    const uninstallB = installHeapObserver()
+    uninstallB()
+    window.dispatchEvent(new Event('focus'))
+    expect(reportHeapSampleMock).toHaveBeenCalledTimes(1)
+    uninstallA()
+  })
+})

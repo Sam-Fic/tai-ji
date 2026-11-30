@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -528,6 +528,24 @@ export function reportRendererLog(payload: RendererLogPayload): Promise<boolean>
   } catch {
     // 发送同步抛错（极端：preload 桥异常）——交付失败转 false，不放大为 renderer 崩溃
     return Promise.resolve(false)
+  }
+}
+
+/**
+ * 上报一拍 renderer 堆采样（diagnostics:heap-sample 通道，fix-renderer-crash-recovery F5）。
+ *
+ * fire-and-forget：无交付信号无回放（堆采样是离散快照，旧一拍过期即弃，与错误记录的
+ * 「不可丢」语义不同域，无需环形缓冲）。自身零抛错，无 IPC（web/mock / 旧 preload）
+ * 静默丢弃。**禁止复用 reportRendererLog**（错误取证通道，见该函数与 heap-observer 注释）。
+ */
+export function reportHeapSample(payload: RendererHeapSample): void {
+  try {
+    void api?.reportHeapSample?.(payload)?.catch(() => {
+      // invoke reject（极端）：采样是可丢弃诊断快照，静默降级
+    })
+  // eslint-disable-next-line taste/no-silent-catch -- 同步抛错（极端：preload 桥异常）——采样是可丢弃诊断快照，不放大为 renderer 崩溃
+  } catch {
+    // no-op
   }
 }
 
