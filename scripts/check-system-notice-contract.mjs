@@ -17,7 +17,8 @@
 //   R3 登记表自身完整性（表腐化的两类可判定形态）：
 //        · 键唯一（customType + source 二元组不得重复——重复登记 = 两个用途争一个名字）；
 //        · 字段齐全且自洽（audience/channel/display/body/dedupe/owner/trigger 七项必填；
-//          user→display:true + body:'phrase'、agent→display:false；channel 与 audience 不冲突）。
+//          user→display:true、user+body:'payload'→必须 channel:'steer'（到期派发行的载荷形）；
+//          agent→display:false，唯一例外 = 表内显式 dualReader:true；channel 与 audience 不冲突）。
 //      为什么不做「登记项必须在扫描范围内出现」：常量形态（import 自 extension-protocol）
 //      是契约推荐的写法，字面量才需登记检查——用「值必须出现」会逼所有包退回裸字面量，
 //      与本契约的单一来源目标相反。
@@ -73,12 +74,20 @@ function listSourceFiles(root) {
 
 /**
  * 解析登记表：直接读源码不 import（脚本要能独立跑，registry 依赖别名解析）。
- * 字段顺序由 authoring 约定固定，正则抽取四项关键字段；解析到 0 项 = 表被写坏 → 报错。
+ * 字段顺序由 authoring 约定固定，正则抽取八项关键字段；解析到 0 项 = 表被写坏 → 报错。
+ *
+ * 注释行先剥掉再抽字段：表项内部的说明注释常含 `display:false` / `channel:'nextTurn'` 这类
+ * 字段形态的文字（subagent-directive 的双读者注释即在案），不剥就会把注释里的值当成字段值
+ * ——该条目曾因此被解析成 display:false，R3 的「agent 不得 display:true」对它静默失效。
  */
 export function parseRegistry(source) {
   const items = []
   for (const block of source.matchAll(/\{\s*\n(?:    [^\n]*\n)+\s*\}/g)) {
+    // 剥注释行（整行 // 或块注释续行 *）；字段行尾的行尾注释不影响字段正则（字段名在前）
     const body = block[0]
+      .split('\n')
+      .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+      .join('\n')
     const customType = body.match(/customType:\s*'([^']+)'/)?.[1]
     if (!customType) continue
     const display = body.match(/display:\s*(true|false)/)?.[1]
@@ -89,7 +98,8 @@ export function parseRegistry(source) {
       source: body.match(/source:\s*'([^']+)'/)?.[1],
       audience,
       display: display === 'true',
-      channel: body.match(/channel:\s*'(immediate|nextTurn|beforeAgentStart)'/)?.[1],
+      dualReader: /dualReader:\s*true/.test(body),
+      channel: body.match(/channel:\s*'(immediate|nextTurn|beforeAgentStart|steer)'/)?.[1],
       body: body.match(/body:\s*'(phrase|payload)'/)?.[1],
       dedupe: body.match(/dedupe:\s*'([a-z-]+)'/)?.[1],
       owner: body.match(/owner:\s*'([^']+)'/)?.[1],
@@ -269,11 +279,25 @@ function checkRegistryIntegrity(entries, registryPath, violations) {
     for (const field of REQUIRED_REGISTRY_FIELDS) {
       if (entry[field] === undefined) violations.push(`登记项 '${key}' 缺字段 ${field}（七项必填，见字段注释）`)
     }
-    if (entry.audience === 'user' && (!entry.display || entry.body !== 'phrase')) {
-      violations.push(`登记项 '${key}' audience='user' 必须 display:true 且 body:'phrase'（用户行恒为可见的有界短语）`)
+    if (entry.audience === 'user' && !entry.display) {
+      violations.push(`登记项 '${key}' audience='user' 必须 display:true（用户看不到 = 通道空转）`)
     }
-    if (entry.audience === 'agent' && entry.display) {
-      violations.push(`登记项 '${key}' audience='agent' 必须 display:false（内部上下文注入不进对话流）`)
+    // user + payload 的唯一合法形 = steer 到期派发行（载荷 = 用户自己写的 task prompt）；
+    // 其余 user 行必须是有界短语（无界载荷进行内会把渐隐横线挤成 0，DESIGN §6.1 方案 A）。
+    if (entry.audience === 'user' && entry.body === 'payload' && entry.channel !== 'steer') {
+      violations.push(
+        `登记项 '${key}' audience='user' 且 body:'payload' 必须配 channel:'steer'（载荷即消息本体的到期派发行）；` +
+          `其余用户行必须 body:'phrase'（有界短语，无界载荷进 details）`,
+      )
+    }
+    if (entry.audience === 'agent' && entry.display && !entry.dualReader) {
+      violations.push(
+        `登记项 '${key}' audience='agent' 却 display:true 且未声明 dualReader:true` +
+          `（内部上下文注入漏进用户视野；确需双读者请在表内显式登记，例外清单不放在检查脚本里）`,
+      )
+    }
+    if (entry.dualReader && (entry.audience !== 'agent' || !entry.display)) {
+      violations.push(`登记项 '${key}' 声明 dualReader 但 audience/display 不是 agent+true（字段自相矛盾）`)
     }
   }
 }

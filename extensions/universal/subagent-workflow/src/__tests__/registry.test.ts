@@ -862,31 +862,23 @@ describe("engine-awareness", () => {
   // ── buildEngineChangeNotice（D4 不含模型清单）────────────
 
   describe("buildEngineChangeNotice", () => {
-  	it("pi 目标：§3.1 文案骨架（zcode → pi），指向 <available_provider_models>", () => {
+  	it("有界短语：主体一行 + from → to（user 可见行长度纪律，登记表 body:'phrase'）", () => {
   		const content = buildEngineChangeNotice("zcode", "pi");
-  		expect(content).toBe(
-  			[
-  				"Subagent default engine changed: zcode → pi (effective this turn).",
-  				"Use pi-registry ids from <available_provider_models> for explicit models;",
-  				"omit `model` to inherit. The <current_subagent_engine> section reflects the current state.",
-  			].join("\n"),
-  		);
+  		expect(content).toBe("Subagent engine changed: zcode → pi");
+  		// ≤ 40 字符（ui SystemNotice 悬停详情阈值同值；超长由兜底行挂悬停，不挤横线）
+  		expect(content.length).toBeLessThanOrEqual(40);
   	});
 
-  	it("非 pi 目标：指向该引擎清单段 <available_<engine>_models>", () => {
-  		const content = buildEngineChangeNotice("pi", "zcode");
-  		expect(content).toContain("Subagent default engine changed: pi → zcode (effective this turn).");
-  		expect(content).toContain("<available_zcode_models>");
-  		expect(content).not.toContain("<available_provider_models>");
-  	});
-
-  	it("不含任何模型清单（无 <model> 标签 / 无 provider id 形态，D4）", () => {
+  	it("不含任何模型清单 / 操作指引（无 <model> 标签 / 无 provider id 形态，D4）", () => {
   		for (const to of ["pi", "zcode"]) {
   			const content = buildEngineChangeNotice("zcode", to);
   			expect(content).not.toContain("<model>");
   			// provider id 形态：zai-coding-cn/glm-5.3、builtin:bigmodel-coding-plan/... 等
   			expect(content).not.toMatch(/[a-z][\w-]*\/[\w.-]+/i);
   			expect(content).not.toContain("builtin:");
+  			// 模型清单指路已移至 system prompt 的 <available_*_models> 段（同一 handler 渲染）
+  			expect(content).not.toContain("<available_");
+  			expect(content).not.toContain("omit");
   		}
   	});
   });
@@ -910,14 +902,16 @@ describe("engine-awareness", () => {
   		expect(sent[0].content).toContain("zcode → pi");
   	});
 
-  	it("通知消息形态对齐 notifier 约定（display:true + details 携带 from/to，D3/D8）", () => {
+  	it("通知消息形态对齐 notifier 约定（display:true + details 携带 source/from/to，D3/D8）", () => {
   		const { deps, sent } = makeDeps({
   			readConfig: () => okRead("zcode"),
   			getLastEngine: () => "pi",
   		});
   		runEngineAwarenessTurn(deps);
   		expect(sent[0].display).toBe(true);
-  		expect(sent[0].details).toEqual({ from: "pi", to: "zcode" });
+  		// source = 登记键第二元（registry.ts 的 subagent-engine-changed#engine-change）：
+  		// resolveNoticeDisplay 按 (customType, source) 查表才命中 user 行的 display:true
+  		expect(sent[0].details).toEqual({ source: "engine-change", from: "pi", to: "zcode" });
   	});
 
   	it("无变更无事：零 apply 零通知零写入", () => {

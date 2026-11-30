@@ -258,7 +258,7 @@ export { MODEL_SELECT_CUSTOM_TYPE } from './extensions/model-select'
 // 同一张表：新增一条系统消息先登记，未登记的 customType 由
 // scripts/check-system-notice-contract.mjs 在 pre-commit 拦截。字段语义与通道三分见
 // registry.ts 文件头（代码即规范，无平行文档）。
-export { SYSTEM_NOTICES, systemNoticeOf, systemNoticesOf } from './system-notices/registry'
+export { SYSTEM_NOTICES, systemNoticeOf, systemNoticesOf, isDualReaderNotice } from './system-notices/registry'
 export type {
   SystemNoticeRegistration,
   SystemNoticeEntry,
