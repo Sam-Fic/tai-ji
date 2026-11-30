@@ -337,8 +337,9 @@ export class DeltaBatchCoalescer {
   }
 
   /**
-   * [chat-log conflation-ack] 折入扣留批：同块 delta 顺序 concat 成一条（`from` 取最早批的，
-   * 消费方按块内绝对偏移门控落地），进度同键覆盖。
+   * [chat-log conflation-ack] 折入扣留批：同块多条 delta 按发布序逐条入列（各带自己的 from，
+   * 消费方按块内绝对偏移门控落地），进度同键覆盖。放行时与同拍批走同一物化，帧内条目逐条
+   * 保留——合并的粒度是帧（见 HeldBatch 的「合并粒度」注）。
    *
    * `seqAt` 取折入各批里的最新值——放行条件是「折进来的每一批都已被 ack」。
    */
@@ -394,7 +395,7 @@ export class DeltaBatchCoalescer {
   }
 
   /**
-   * 放行扣留批（同块 concat 成一条后走与同拍批完全相同的出站分化路径，禁第二套发射逻辑）。
+   * 放行扣留批（走与同拍批完全相同的物化 + 出站分化路径，禁第二套发射逻辑）。
    *
    * [为什么没有「权威体超前就丢弃」的短路] 曾按「block_end 已在出站路上，同块扣留 delta 恒被
    * 消费方丢弃」加过该短路，P1 真机红：faux 不限速时整回合的 delta 与 block_end 同拍产生，

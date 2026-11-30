@@ -9,7 +9,7 @@
  * - body 订阅分化：无订阅 → 单 payload；有订阅 → 订阅者收全量、未订阅者只收 text + progress
  * - 空 delta 不成帧（无内容可送）
  * - dispose 丢弃待发批
- * - [conflation-ack] ack 滞后时同块多批 concat 成一条；ack 追平即放行；ack 及时逐批发送
+ * - [conflation-ack] ack 滞后时同块多批合并为一帧；ack 追平即放行；ack 及时逐批发送
  * - [conflation-ack] 权威体（block_end / message_end）超前时扣留批作废
  *
  * 运行：cd packages/runtime && npx vitest run src/services/message-bus/__tests__/delta-batch-coalescer.test.ts
@@ -188,7 +188,7 @@ function batchDeltas(frames: readonly ServerMessage[]): Array<{ key: string; con
 }
 
 describe('DeltaBatchCoalescer ack 滞后合并', () => {
-  it('ack 滞后：同块 3 批 concat 成一条，from 取最早批、正文顺序拼接', async () => {
+  it('ack 滞后：同块 3 批合并为 1 帧，各条 from 保持、文本顺序拼接', async () => {
     const { host, rec } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
     c.offer('s1', textDelta('a-1', 0, 'he'))
