@@ -1,6 +1,6 @@
 # API 文档：自动升级兼容性判定机制（交付物自身的对外接口）
 
-本文写「本设计提供什么」；宿主给我们的接口长什么样、依据在哪，见事实核查文档「外部接口核实表」；pi 侧契约面清单（有 / 无 schema）见本文「外部接口」节。不适用的小节保留标题并写明理由。路径均为本设计新增（执行阶段落地），行号级依据不在本文。术语沿用设计文档「背景与目标」术语首现段，通俗解释：契约 schema = 用 typebox 写的一份机器可读契约（每个 customType 一份，文件在 `packages/extension-protocol/src/contracts/`）；接受集 = 一份 schema 允许通过的全部取值（产出侧 P = 旧 pi 能写出的全部负载，消费侧 C = 新 runtime 能正确解析的全部负载）；包含判定 = 判 P ⊆ C，不成立时给出具体反例值；规范化哈希 = schema 按固定规则序列化后的 sha1，两树同一面哈希相同即免判；no-schema = 契约面改动但没有 schema 文件；产出点断言 = 产出侧写 custom 负载的唯一入口包一层 `Value.Check`，不满足即 throw；能力表 = 按平台的布尔表（值由执行层设计定）。
+本文写「本设计提供什么」；宿主给我们的接口长什么样、依据在哪，见事实核查文档「外部接口核实表」；pi 侧契约面清单（有 / 无 schema）见本文「外部接口」节。不适用的小节保留标题并写明理由。路径均为本设计新增（执行阶段落地），行号级依据不在本文。术语沿用设计文档「背景与目标」术语首现段，通俗解释：契约 schema = 用 typebox 写的一份机器可读契约（每个 customType 一份，文件在 `packages/extension-protocol/src/contracts/`）；接受集 = 一份 schema 允许通过的全部取值（产出侧 P = 旧 pi 能写出的全部负载，消费侧 C = 新 runtime 能正确解析的全部负载）；包含判定 = 判 P ⊆ C，不成立时给出具体反例值；规范化哈希 = schema 按固定规则序列化后的 sha1，两树同一面哈希相同即免判；no-schema = 契约面改动但没有 schema 文件；产出点断言 = 产出侧写 custom 负载的唯一入口包一层 `Value.Check`，不满足即 throw；能力表 = 按平台的布尔表（值 = 执行层在该平台九项子问题是否全部有解，初值 mac true / win false / linux false）；holder = 替 runtime 持有 pi 三条管道的长生命周期持有者进程（本簇新增「holder 协议」章）。
 
 ## 命令
 
@@ -11,7 +11,7 @@
 | 退出码 | 含义 | 消解动作 |
 |---|---|---|
 | `0` | 定档——compatible 或 incompatible 都是计算结论（incompatible 附反例值），或校验通过 | 无需消解；incompatible 走非兼容支是合法产品结果 |
-| `1` | 未定档——no-schema（to 侧 customType 无 schema / 不在 `CONTRACTS` 索引）或链上缺环 | 写 schema 与索引键（no-schema）；补历史 manifest（缺环） |
+| `1` | 未定档——no-schema（to 侧 customType 无 schema / 不在 `CONTRACTS` 索引），或链上 tag 缺失（`COMPAT_CHAIN_LINK_MISSING`，no-schema 口径：每环 git 现算，tag 不存在或其 contracts 路径在 git 对象中缺失） | 写 schema 与索引键（no-schema）；补 tag / 修复历史提交中的 contracts 路径（链上 tag 缺失） |
 | `2` | 用法错误 | 改命令行 |
 | `3` | 判定器不能判或输入损坏——undecidable（schema 含越界关键词，stdout 列出关键词）、schema 文件不可加载、索引缺键、pi 版本不可读、to 侧工作区与 tag 不一致 | 改写 schema 避开越界关键词或扩展判定器（undecidable）；修文件 / 对齐 tag（损坏） |
 
@@ -22,8 +22,8 @@ no-schema 与 undecidable 分两个退出码的理由：no-schema 有定义的�
 | `faces --tree <git-ref 或目录> [--json]` | 导出契约面哈希表：`git-ref` 形态按 `git show <ref>:packages/extension-protocol/src/contracts/**` 把每个 schema 文件与索引落仓内临时目录 `.run/compat-export/<ref>/`（保持原相对路径，`typebox` 解析到仓根 node_modules；`.run/` 已 gitignore，事实 E4），经 `tsx` 动态 import 加载 `CONTRACTS`；目录形态直接加载目录内索引。对每个面做规范化哈希（算法见「配置」节）。输出 `{ "canonicalVersion": 1, "faces": [ { "id": "<customType>", "payload": "details \| data", "sha1": "<40 hex>" } ] }`（faces 按 id 升序）。索引不可加载 / 导出文件缺 / `CONTRACTS` 非对象 → exit 3 `COMPAT_SCHEMA_UNLOADABLE` |
 | `judge --from <git-ref 或目录> --to <git-ref 或目录> [--out <file>]` | 对一对版本树判定：① pi 版本规则——两树根 `package.json` 的 `@earendil-works/pi-coding-agent` 版本不等 → `decision = incompatible`，`reasons = ["pi-version-changed:<from>-><to>"]`，不进后续步骤；② `faces` 两侧导出哈希表；③ 面集合对账：from 有 to 无 → incompatible `face-removed:<id>`；④ 每面哈希相同 → compatible（`fastPath:true`，不跑判定器）；⑤ 其余面跑包含判定器（规则表见「配置」节）。输出 `{ "decision": "compatible \| incompatible \| undecidable \| no-schema", "reasons": [ "<规则>:<路径>[:<反例值>]" ], "faces": [ { "id", "decision", "fastPath" } ], "fastPath": <全部面走快速通道>, "reportHash": "<sha256>" }`。`--to` 为 git ref 且工作区 `packages/extension-protocol/src/contracts/` 与该 ref 有差异 → exit 3 `COMPAT_SCHEMA_DRIFT`（判定的 to 树必须就是发布的那棵树）；两侧均为 git ref 时全部输入按 `git show` 读取、不读工作区。to 树 `customType: '<literal>'` / `appendEntry('<literal>'` 命名的 customType 不在 `CONTRACTS` → `no-schema`，exit 1 + `COMPAT_NO_SCHEMA`。`--out` 落盘完整报告 |
 | `judge --pr [--base <git-ref>]` | PR 门禁模式（P3 裁决②；pr-cr-fix 终局 gate 与 ci.yml PR job 调同一脚本）：取 `--base` 到 HEAD 的改动路径（`git diff --name-only <base>...HEAD`；`--base` 缺省取 PR 目标分支，无 PR 上下文时须显式给出，否则 exit 2）。步骤：① 面扫描——在 HEAD 树扫 `extensions/`、`packages/`、`apps/` 下 `.ts`（排除 `__tests__/` 与 `*.test.ts`）里 `customType: '<literal>'` 与 `appendEntry('<literal>'` 的字面量，每个 customType 必须是 `CONTRACTS` 的键，缺 → exit 1 + `COMPAT_NO_SCHEMA`，stdout 逐行 `<customType> -> packages/extension-protocol/src/contracts/<customType>.ts`；② 对 diff 命中的 schema 文件与索引跑一次 from=`--base` → to=HEAD 判定并打印三态（供作者参考；incompatible 不拦——是否接受不兼容是产品决定），undecidable → exit 3；全部通过 → exit 0，stdout `faces-ok`。fixture 形态 `--pr --from <dir> --to <dir>`（面扫描只扫 `--to` 目录，`--base` 可省） |
-| `manifest --manifest <manifest.json> --to <release-tag> [--from-range N] [--releases-dir <dir>]` | release 阶段：先核 `git diff --quiet <to> -- packages/extension-protocol/src/contracts/`，不干净 → exit 3 `COMPAT_SCHEMA_DRIFT`；对 to 树跑面扫描，no-schema → exit 1 `COMPAT_NO_SCHEMA`（compat 整份不写）；再对支持范围内每个 from-tag（最近 N 个 release tag，N 缺省 12）取该 from 版本 Release 的 manifest.json 及其资产 digest——无顶层 `commit` 字段 → 该 from 显式跳过（报告 `skipped[].reason=anchor-missing`，不入 entries）；有 → `anchor-verify` 通过后做链式聚合（P2 裁决）：最后一环 to−1→to 用 `judge --from <to−1 tag> --to <to tag>` 现算一次、全部 from 共用；其余环（from→from+1、…、to−2→to−1）从该环 to 版本 Release 的 manifest 资产 `compat.entries` 读取（经 by-tag 直链，事实 B5；读前同样先过 `anchor-verify`），每环抄 `{ fromVersion, toVersion, decision, reasons[], source, fastPath }`，历史环 `source = manifest:<tag>`、现算环 `source = computed`；任一环历史 manifest 缺失 / 损坏 / 缺该环 `entries` → 该 from 非定档（理由 `chain.link-missing` / `chain.link-unreadable` / `chain.link-entry-missing`，exit 1 `COMPAT_UNRESOLVED`）；任一环 undecidable → exit 3 `COMPAT_UNDECIDABLE`；全环齐 → decision = 任一环 incompatible 即 incompatible、否则 compatible，`reasons[]` = incompatible 环的理由。`--releases-dir <dir>`（fixture 与本地调试用）：`<dir>/<tag>/manifest.json` 镜像各 Release 的 manifest 资产，目录集合即 release tag 全集（按 semver 排序），该模式只校验 commit 锚（digest 锚由 B-C8 / B-C9 单独覆盖）；缺省走 GitHub by-tag 直链。任一 from 非定档、锚定不一致或输入损坏 → exit 1 / 3，`compat` 字段整份不写（tmp + rename，不留半份） |
-| `anchor-verify --from <git-ref> --anchor-commit <sha> [--manifest <manifest.json> --anchor-manifest-sha256 <sha256>]` | 锚定校验（`manifest` 子命令对每个 from-tag 与每个历史环先调）：`git rev-parse <from>^{commit}` 必须等于 `--anchor-commit`（from 版本 manifest 顶层 `commit` 字段）；给出 `--manifest` 时其文件 sha256 必须等于 `--anchor-manifest-sha256`（from 版本 Release 资产 digest）。任一不等 → exit 1 + `COMPAT_ANCHOR_MISMATCH`；一致 → exit 0，stdout `anchor-matched`。锚定记录来源与检出口径见「存储」节「锚定记录」 |
+| `manifest --manifest <manifest.json> --to <release-tag> [--from-range N] [--releases-dir <dir>]` | release 阶段：先核 `git diff --quiet <to> -- packages/extension-protocol/src/contracts/`，不干净 → exit 3 `COMPAT_SCHEMA_DRIFT`；对 to 树跑面扫描，no-schema → exit 1 `COMPAT_NO_SCHEMA`（compat 整份不写）；再对支持范围内每个 from-tag（最近 N 个 release tag，N 缺省 12）做链式聚合（P2 裁决，本簇落定 git 重算）：链 = from→from+1→…→to 的每个相邻 tag 对，**每环各跑一次 `judge --from <tag_i> --to <tag_{i+1}>`，两侧 schema 均取 git 对象，不读任何中间版本的 manifest**；每环抄 `{ fromVersion, toVersion, decision, reasons[], source: "computed", fastPath }`；任一 tag 不存在 → 该 from 非定档（理由 `chain.link-tag-missing:<tag>`），tag 存在但其 contracts 路径在 git 对象中缺失 → `chain.link-tree-missing:<tag>`，均 exit 1 `COMPAT_CHAIN_LINK_MISSING`；任一环 undecidable → exit 3 `COMPAT_UNDECIDABLE`；全环齐 → decision = 任一环 incompatible 即 incompatible、否则 compatible，`reasons[]` = incompatible 环的理由。锚定与链解耦（P9）：链上每个 tag 若有该版本 Release manifest 且含 `commit`，须等于 `git rev-parse <tag>^{commit}`，否则 exit 1 `COMPAT_ANCHOR_MISMATCH`；manifest 缺席或缺 `commit` → 该 tag 记入 `anchors[]` 为 `anchor-missing`，链照算。`--releases-dir <dir>`（fixture 与本地调试用，仅提供锚定用的 manifest 镜像）：`<dir>/<tag>/manifest.json`，缺省走 GitHub by-tag 直链取各 tag 的 manifest（只为锚定，不为链数据）。任一 from 非定档、锚定不一致或输入损坏 → exit 1 / 3，`compat` 字段整份不写（tmp + rename，不留半份） |
+| `anchor-verify --from <git-ref> --anchor-commit <sha> [--manifest <manifest.json> --anchor-manifest-sha256 <sha256>]` | 锚定校验（`manifest` 子命令对每个 from-tag 与链上每个有 Release manifest 的中间 tag 调；P9 本簇与链解耦后职责 = manifest 资产完整性，不再是链数据的前置）：`git rev-parse <from>^{commit}` 必须等于 `--anchor-commit`（该版本 manifest 顶层 `commit` 字段）；给出 `--manifest` 时其文件 sha256 必须等于 `--anchor-manifest-sha256`（Release 资产 digest）。任一不等 → exit 1 + `COMPAT_ANCHOR_MISMATCH`；一致 → exit 0，stdout `anchor-matched`。链数据只取 git 对象，锚定失败阻断的是 manifest 写入（不让被改写 tag 的历史混入记录），不是计算本身。锚定记录来源与检出口径见「存储」节「锚定记录」 |
 | `manifest-validate --manifest <manifest.json>` | 升级时同款校验（main 侧复用同一模块的 JS 版）：缺 `compat` → exit 1 + `COMPAT_MANIFEST_MISSING`；`schemaVersion` 不识别或类型错 → exit 1 + `COMPAT_MANIFEST_INVALID`；合法 → exit 0，stdout `manifest-valid` |
 | `selftest --contracts <dir> [--json]` | 判定器自测试（P5 改写：等价类枚举输入）：加载 `<dir>` 下 `CONTRACTS` 全部面，对每面生成变异矩阵——enum 加值 / 删值、const 改值、叶子 type 改写（含 integer ↔ number、unknown 叶子）、required 加 / 减、可选键加 / 删、additionalProperties 切换、union 成员加 / 删——得到 (P, C) 配对；对每对按叶子守卫划分等价类并按字段分解枚举代表值（每次只变异一个字段的等价类、其余字段取合法基线——每个字面量一类 + 「其他」一类；每个 typeof 守卫一类 + 缺失一类；string / number 叶子取「空 / 非空 / 缺失」代表；必需字段缺失组合另枚举；字段间独立性由 schema 内无跨字段约束保证，跨字段约束关键词已列为 undecidable），规模 = 字段数 × 每字段类数（调研报告第 2.4 节的全乘积估算约 2.6×10^7，按字段分解后为数千量级），用 typebox `Value.Check` 得真值：P 接受的代表值全部被 C 接受 ⇒ 真值 compatible；存在 P 接受而 C 拒绝的代表值 ⇒ 真值 incompatible 且该值即反例。断言：判定器结论与真值一致；判 incompatible 时判定器给出的反例经 `Value.Check(P)` 为真且 `Value.Check(C)` 为假。输出 `{ "pairs": <n>, "mismatches": 0, "counterexamplesVerified": <n> }`；mismatches > 0 → exit 1 |
 | `explain <compatible \| incompatible \| undecidable \| no-schema>` | 打印该态定义、成立条件、处置（人读） |
@@ -130,13 +130,14 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
       "reasons": ["enum-value-missing:status:done"],
       "faces": [ { "id": "subagent-bg-notify", "fromHash": "<sha1>", "toHash": "<sha1>", "decision": "incompatible" } ],
       "reportHash": "<sha256>",
-      "chain": [ { "fromVersion": "0.13.6", "toVersion": "0.14.0", "decision": "compatible", "reasons": [], "source": "manifest:v0.14.0", "fastPath": false },
-                 { "fromVersion": "0.14.0", "toVersion": "0.14.1", "decision": "compatible", "reasons": [], "source": "computed", "fastPath": true } ] }
+      "chain": [ { "fromVersion": "0.13.6", "toVersion": "0.14.0", "decision": "incompatible", "reasons": ["enum-value-missing:status:done"], "source": "computed", "fastPath": false },
+                 { "fromVersion": "0.14.0", "toVersion": "0.14.1", "decision": "compatible", "reasons": [], "source": "computed", "fastPath": true } ],
+      "anchors": [ { "tag": "v0.13.6", "status": "matched" }, { "tag": "v0.14.0", "status": "anchor-missing" } ] }
   ]
 }
 ```
 
-字段语义：`fromVersion` 为 strip 前导 v 的纯三位版本号（与 `LatestReleaseInfo.version` 同口径，升级时按当前运行版本精确匹配）；`decision` 为机器结论三态之一（manifest 只写 compatible / incompatible，undecidable 与 no-schema 不进 manifest）；`reasons[]` 为带规则名的反例项，取 incompatible 环的理由；`faces[]` 逐面记录 from / to 规范化哈希与面级结论（复核「为什么 v1→v4 不兼容」时据此定位是哪一面、哪一版变了）；`fastPath` 为真表示全部面走哈希快速通道；`chain[]` 为逐环明细 `{ fromVersion, toVersion, decision, reasons[], source, fastPath }`，`source` 取 `computed`（本次 release 现算的最后一环）或 `manifest:<tag>`（抄自该环 to 版本 Release 的 manifest `entries`）；整条 `decision` = 任一环 incompatible 即 incompatible、否则 compatible；`reportHash` 指向 CI 链式聚合报告；顶层 `fromRange` 记录本次生效的支持范围（超出范围的 from 不在 `entries`）；顶层 `canonicalVersion` 标记 `faces[].*Hash` 的规范化算法版本。顶层新增 `commit` 字段（构建 checkout 的 `git rev-parse HEAD`，由 generate-manifest.sh 与 `version` / `releasedAt` 同级写入）= 锚定记录的 commit 来源。
+字段语义：`fromVersion` 为 strip 前导 v 的纯三位版本号（与 `LatestReleaseInfo.version` 同口径，升级时按当前运行版本精确匹配）；`decision` 为机器结论三态之一（manifest 只写 compatible / incompatible，undecidable 与 no-schema 不进 manifest）；`reasons[]` 为带规则名的反例项，取 incompatible 环的理由；`faces[]` 逐面记录 from / to 规范化哈希与面级结论（复核「为什么 v1→v4 不兼容」时据此定位是哪一面、哪一版变了）；`fastPath` 为真表示全部面走哈希快速通道；`chain[]` 为逐环明细 `{ fromVersion, toVersion, decision, reasons[], source, fastPath }`，`source` 单值 `computed`（每环均由两棵树的 git 对象现算，P2 本簇落定；无其他取值）；整条 `decision` = 任一环 incompatible 即 incompatible、否则 compatible；`anchors[]` 逐 tag 记录锚定结果（`matched` / `anchor-missing`，P9 与链解耦后仅作完整性记录）；`reportHash` 指向 CI 链式聚合报告；顶层 `fromRange` 记录本次生效的支持范围（超出范围的 from 不在 `entries`）；顶层 `canonicalVersion` 标记 `faces[].*Hash` 的规范化算法版本。顶层新增 `commit` 字段（构建 checkout 的 `git rev-parse HEAD`，由 generate-manifest.sh 与 `version` / `releasedAt` 同级写入）= 锚定记录的 commit 来源。
 
 位置与写入：release 阶段由 `manifest` 子命令写入「Merge platform manifests」步骤产出的 manifest.json，随 Release 资产发布；升级时经 by-tag 直链拉取（事实 B5）。原子性：CI 写 tmp + rename；main 侧只读。
 
@@ -144,13 +145,82 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 
 格式演进：字段带 `schemaVersion` 与 `canonicalVersion`，读侧兼容读旧格式（缺字段即走不兼容分支）；不迁移旧 manifest（旧 release 产物不可变），重建代价与处置见设计文档非功能表。
 
-### 锚定记录（from 版本 Release 资产）
+### 锚定记录（链上各版本 Release 资产；P9 与链解耦）
 
-锚定记录不是独立文件：from 版本 Release 的 `manifest.json` 资产本身即记录——其顶层 `commit` 字段 = 该版本发布时 tag 解析的 commit SHA，其 GitHub 资产 digest = 内容 sha256。release 阶段对支持范围内每个 from-tag：取该 from 版本 Release 的 manifest.json 与 digest → `anchor-verify`（commit 与 `git rev-parse <from-tag>^{commit}` 比对、文件 sha256 与 digest 比对）→ 通过才读该 from 的 git 对象与链式聚合；链上每个历史环的来源 manifest 同样先过 `anchor-verify` 再读其 `entries`（P2 链式聚合与 P9 锚定共用同一 by-tag 直链依赖，论据 F-P2）。检出能力：tag 被改写（commit 不等）、资产内容损坏（sha256 不等）；不可检出：资产被整体替换且与新 tag 一致的协同改写（靠发布纪律，GitHub 侧零保护——事实 X3 否定依据，设计文档裁决记录 P9）。缺锚（旧 manifest 无 `commit` 字段）= 该 from 版本不入 entries，升级时走不兼容分支（与设计文档非功能表「格式演进」行一致）。
+锚定记录不是独立文件：某版本 Release 的 `manifest.json` 资产本身即记录——其顶层 `commit` 字段 = 该版本发布时 tag 解析的 commit SHA，其 GitHub 资产 digest = 内容 sha256。release 阶段对链上每个 tag：取该版本 Release 的 manifest.json 与 digest → `anchor-verify`（commit 与 `git rev-parse <tag>^{commit}` 比对、文件 sha256 与 digest 比对）→ 不一致 = tag 被改写或资产损坏，exit 1 `COMPAT_ANCHOR_MISMATCH`，manifest 不写 compat、release 步骤红；一致或 manifest 缺席 / 缺 `commit`（`anchor-missing`，旧 release 产物）→ 链照算（链数据只取 git 对象，P2 本簇落定），entry 的 `anchors[]` 如实记录。检出能力：tag 被改写（commit 不等）、资产内容损坏（sha256 不等）；不可检出：资产被整体替换且与新 tag 一致的协同改写（靠发布纪律，GitHub 侧零保护——事实 X3 否定依据，设计文档裁决记录 P9）。缺锚（旧 manifest 无 `commit` 字段）不再是 from 版本不入 entries 的理由——第一簇「缺锚跳过」随 git 重算退役。
 
 ### 判定报告
 
-`judge --out <file>` 指定路径，CI 落 artifact `compat-report-<from>-<to>.json`；内容 = 两侧哈希表 + 逐面结论 + 反例 + 越界关键词清单（如有）；`reportHash` = 该文件 sha256。链式聚合另落 `compat-report-chain-<from>-<to>.json`（逐环来源与抄录明细 + `skipped[]`），entry 的 `reportHash` 指向它；环级报告哈希记录在该聚合报告内，不进 manifest。无复核记录文件。
+`judge --out <file>` 指定路径，CI 落 artifact `compat-report-<from>-<to>.json`；内容 = 两侧哈希表 + 逐面结论 + 反例 + 越界关键词清单（如有）；`reportHash` = 该文件 sha256。链式聚合另落 `compat-report-chain-<from>-<to>.json`（逐环现算明细 + 每环报告哈希 + `anchors[]`），entry 的 `reportHash` 指向它；环级报告哈希记录在该聚合报告内，不进 manifest。无复核记录文件。
+
+## holder 协议（执行层 E1；实现归 holder 枝）
+
+本章写执行层对外提供的接口：进程拓扑、两条通道、socket 帧表、缓冲与水位、运行态文件、渡口序列要点、路径变更与错误码。机制理由与状态机见设计文档「执行层设计」节；崩溃语义逐进程开关见设计文档表 4。
+
+### 进程与通道
+
+| 项 | 接口 |
+|---|---|
+| holder 进程 | main 以 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 派生 `app.asar.unpacked/dist/pi-holder/index.cjs`（与 runtime 同机制，`apps/electron/main/holder/` 打包产物，electron-builder `asarUnpack` 增加 `dist/pi-holder/**/*`）；argv：`--socket <path> --pid-file <path> --data-dir <dir>`；env 经 `buildSafeEnv`，不注入任何 token（认证靠通道隔离） |
+| stdin（生命线 + main 专属控制） | main 持写端；holder 挂 `data` 监听使流 flowing（否则 Node 不递送 'end'，事实 A14）；控制帧为一行 JSON：`{"type":"enter-ferry","appVersion":"0.14.0","expected":{"toAppVersion":"0.14.1","piBinarySha256":"<64 hex>"},"ackFifo":"<dataDir>/update/pi-holder-ferry.fifo"}`；写端全部关闭 = EOF = 生命线结束；渡口期间升级脚本以 `stdio[3]` 共持写端（`apps/electron/main/update/platform-updater.ts:125` 的 spawn 由 `stdio: 'ignore'` 改为 `['ignore','ignore','ignore', fd]`，fd 提供者由 main 启动时注入，orchestrator 零改动） |
+| stdout / stderr | holder 日志；main 以 runtime stderr sink 同形态落盘 `<dataDir>/logs/pi-holder-stderr.log`（pi stderr 亦经此落盘） |
+| 控制 socket | `<dataDir>/run/pi-holder.sock`（POSIX；win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`），路径固定不含 pid，监听前 `assertSocketPathLength`；协议 = LF 分隔 JSON（与 pi rpc jsonl 同形，`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/jsonl.js:18` 的对端），一行一帧；pi stdout 行作为字符串原样放在帧的 `lines[]` 内，holder 不解析 |
+| 连接角色 | runtime 连接：发协议帧（hello / resume / ack / checkpoint / stdin / spawn / kill）；main 连接（仅启动期）：发 `attach`。`enter-ferry` 不在 socket 协议内（收到即 `HOLDER_UNKNOWN_FRAME`） |
+
+### socket 帧表
+
+| 方向 | 帧 | 语义 |
+|---|---|---|
+| runtime → holder | `hello { runtimeId }` | 握手；holder 回 `hello-ok` |
+| holder → runtime | `hello-ok { holderPid, state, instances: [ { instanceId, sessionId, pid, spawnedAt, checkpoint, head, paused, attached } ] }` | `state` ∈ normal / ferry / shutting-down；`checkpoint` = 当前续读点字节偏移，`head` = 已缓冲末尾；`attached` = 是否已有消费者 |
+| runtime → holder | `spawn { sessionId, cmd, args, cwd, env, sessionLogPath }` | 派生新 pi（env 由 runtime 经 `buildOutboundChildEnv` 组装后序列化传入，C-proc-09 出站契约在 runtime 侧保持）；回 `spawned { instanceId, sessionId, pid }`（instanceId 由 holder 生成，单调） |
+| runtime → holder | `resume { instanceId }` | 接管 / 续读：holder 从 `checkpoint` 起按批发 `frames`，到 `head` 后转 live；一个实例同时只允许一个 attached 消费者，否则 `HOLDER_INSTANCE_BUSY` |
+| holder → runtime | `frames { instanceId, from, to, lines: [ <pi stdout 原行> ] }` | 一批 = 当前可读到 `head` 的全部行（单批 ≤ 1 MiB）；每批之后等 `ack` 才发下一批（credit = 1，流量控制；重放恰好一次的保证） |
+| runtime → holder | `ack { instanceId, offset }` | 已处理到 offset；holder 据此发下一批（非裁剪点） |
+| runtime → holder | `checkpoint { instanceId, offset }` | 安全续读点，必须是 pi 事件边界（runtime 在 `packages/runtime/src/infra/pi/` 内判定，ADR-0126），≤ 已 ack 的 offset；holder 裁剪 offset 之前的缓冲；`paused` 时若裁剪后低于上界一半则 `pi.stdout.resume()` 并回 `resumed { instanceId }` |
+| holder → runtime | `paused { instanceId, bufferedBytes }` / `resumed { instanceId }` | 缓冲上界事件（见下节） |
+| runtime → holder | `stdin { instanceId, data }` / `stdin { instanceId, end: true }` | 写 pi stdin（runtime 的 `sendRaw` / `sendCommand` 出口改写此处）；`end` 仅用于显式关闭（现状无调用方，保留语义位） |
+| runtime → holder | `kill { instanceId }` | SIGKILL pi + 快照后代（与现状 `kill()` 的 `killPiProcess` 等价，rpc-client.ts:1176）；回 `exit` |
+| holder → runtime | `stderr { instanceId, text, truncated }` | pi stderr 镜像（尾部环形，上限沿用 `STDERR_CRASH_MAX_BYTES` = 1 000 000 字节，rpc-client.ts:152） |
+| holder → runtime | `exit { instanceId, code, signal, stderrTail }` | pi 退出；之后实例从实例表移除 |
+| holder → 任意 | `error { code, message, instanceId? }` | 错误码见下表 |
+| main → holder | `attach { appVersion, piBinarySha256 }` | 新 main 接管（仅 state = ferry 且身份与 expected 一致时成功）；回 `attach-ok { instances[] }` / `attach-rejected { reason }` |
+
+错误码：`HOLDER_UNKNOWN_FRAME`（不认识的帧，含 socket 上的 enter-ferry）/ `HOLDER_INSTANCE_BUSY`（第二消费者）/ `HOLDER_INSTANCE_NOT_FOUND` / `HOLDER_SOCKET_UNAVAILABLE`（runtime 侧：socket 文件不存在或 connect 失败，runtime 视为致命）/ `COMPAT_FERRY_REJECTED:<reason>`（main 侧日志：异常渡口，reason ∈ version-mismatch / sha-mismatch / no-update-credential / holder-state）。
+
+### 缓冲与水位（S3）
+
+- 每实例一个字节环形缓冲，保存 stdout 从 `checkpoint` 到 `head` 的原字节（LF 分帧在发送时切）；`HOLDER_BUFFER_MAX_BYTES = 64 MiB`（常量，fixture 可用 env 覆盖以测溢出，B-H4）。
+- 溢出处置：`head - checkpoint > HOLDER_BUFFER_MAX_BYTES` → `pi.stdout.pause()`（holder 停止读 pi 的 stdout 管道）→ 内核管道缓冲满 → pi 的 `writeRawStdout` + `waitForRawStdoutBackpressure`（rpc-mode.js:14 引入）阻塞其输出，pi 不丢数据、不被杀、事件循环在其他路径继续；`paused` 帧上报；消费方 checkpoint 推进使缓冲低于上界一半 → `resume()`。不丢字节、不杀进程、不定时。
+- 恰好一次语义：重放起点 = 消费方最后一次 `checkpoint`，终点 = `head`，每批一确认；runtime 对一个实例的一生只从 checkpoint 起消费一次；runtime 死后其已处理未 checkpoint 的尾部会重放给新 runtime（新 runtime 是新进程，不构成重复）；runtime↔renderer 的推送语义不变（ADR-0097 快照回放 / 重连重放）。
+- pi session 日志 tee（架构约定 4）移到 holder：`spawn` 帧的 `sessionLogPath` 由 runtime 给出（`<sessionTree>/logs/pi-<date>.jsonl`），holder 追加写全部 stdout 原字节与 `_spawn_boundary` 行（含 runtimeId），无消费方窗口也有取证。
+
+### 运行态文件
+
+| 文件 | 写者 | 内容与约定 |
+|---|---|---|
+| `<dataDir>/run/pi-holder.json` | holder（唯一写者，tmp + rename，0600） | `{ holderPid, socketPath, mode: "normal" \| "ferry", appVersion, piBinarySha256, mainPid, expected?: { toAppVersion, piBinarySha256 }, ackFifo?, instances: [ { instanceId, sessionId, pid } ], updatedAt }`；新 main 只当连接提示，处置以 `hello` 自报状态或 `ps` 身份门为准；holder 自退前删除（best-effort） |
+| `<dataDir>/run/pi-holder.sock` | holder（listen 前.unlink 旧文件） | 控制 socket；残留文件 connect 得 ECONNREFUSED → 当无 holder |
+| `<dataDir>/logs/pi-holder-stderr.log` | main（stderr sink） | holder / pi stderr；size 轮转复用 runtime stderr sink 策略 |
+| `<dataDir>/update/pi-holder-ferry.fifo` | 升级脚本（`[ -p ] \|\| mkfifo`） | 渡口 ack FIFO；新 main 以 `O_WRONLY \| O_NONBLOCK` 打开：有读者 → 写 ack；ENXIO → 无读者跳过；残留 FIFO 无害 |
+
+### 渡口序列要点（细节见设计文档「执行层设计」节）
+
+1. install handler 兼容支：`installUpdate` 内 `prepareUpdate` spawn 脚本带 `stdio[3] = holder stdin 写端 fd`；handler 在 `app.quit()` 前向 holder stdin 写 `enter-ferry`。
+2. mac 脚本模板：S5 `open "$APP" 3<&-`；新增 S5b `read -r ack < "$ACK_FIFO"`（阻塞读）；`fail()` 不变。脚本内任何长命子命令 `3<&-`（B-H28 静态断言）。
+3. before-quit：兼容支只 `runtime.stop()`；其他退出 `runtime.stop()` 后 `holder.stdin.end()` + await holder exit。
+4. 新 main 启动早期：pid 文件 mode = ferry → connect → `attach`（身份比对）→ `attach-ok` → 写 ack FIFO → 派生 runtime（env `TAIJI_PI_HOLDER_SOCKET`）→ runtime `hello` / `resume`；`attach-rejected` 或无升级凭 → 杀光重启 + `COMPAT_FERRY_REJECTED`。
+5. 残留 holder（非渡口）：connect → `hello` 自报非 ferry → `ps` 身份门（cmdline 含 `pi-holder/index.cjs`）→ SIGKILL holder 与记录的 pi pid → 等 socket 关 → 新 holder。
+
+### 配套路径变更
+
+| 项 | 变更 |
+|---|---|
+| subagent control socket 路径 | `getControlSocketPath()` 去 pid：`<dataDir>/run/subagent-control.sock`（win32 `\\.\pipe\taiji-subagent-<dataDir 哈希>`）；pi env `TAIJI_SUBAGENT_CONTROL_SOCKET`（`packages/runtime/src/infra/subagent-control/engine-launch-env.ts:67`）值跨 runtime 重启仍有效；重连 = 每通道 connect（现状）+ hello runtimeId 拒旧（事实 A10） |
+| 孤儿收割判据 | 不改（`packages/runtime/src/services/reap-orphan-pi.ts:21` 四条合取）；holder 持有的 pi ppid = holder 不命中；holder 死后 ppid = 1 照收（backstop） |
+| runtime 启动 IPC | `packages/runtime/src/index.ts` 增加 `process.on('disconnect', shutdown)`（先例 `packages/runtime/src/services/plugin-service/plugin-bootstrap-process.ts:56`）：main 崩溃 = IPC 断 = runtime 自退（U20 行 7） |
+| 能力表 | shared 常量 `COMPATIBLE_RESTART_CAPABILITIES = { darwin: true, win32: false, linux: false }`；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变） |
+| runtime ↔ holder 连接语义 | socket close 对 runtime 是致命（广播 runtime-failed 后退出，不重连不定时）；holder 死 ⇒ pi 收 EOF ⇒ reaper 兜底 |
 
 ## 外部接口
 
@@ -168,7 +238,7 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | 工具入参 `ToolDefinition.parameters` | extensions/types.d.ts:451 | `TParams extends TSchema` | **有**：pi-ai validation.js:280 `Compile + Check` | pi 自己的契约，不属本判定；佐证 typebox 在 pi 进程内可用（事实 X17） | A |
 | 工具产出 `ToolDefinition.outputSchema`（可选） | extensions/types.d.ts:462 | `TSchema` | 有则声明；结果侧是否强制校验未核实 | — | A / 未核实 |
 | RPC `get_entries` 响应 `entries: SessionEntry[]` | modes/rpc/rpc-types.d.ts:354 | TS 接口 | 无 | 落盘 custom 负载的读通道，taiji runtime 读到即裸 JSON（事实 C5 消费链） | A |
-| 下行 RPC 命令 payload（taiji → pi） | modes/rpc/rpc-types.d.ts 命令联合 | TS 接口 | 无 | 同一判定器换方向；清单未盘点，归下一簇（显式不做表） | 未核实（清单） |
+| 下行 RPC 命令 payload（taiji → pi） | modes/rpc/rpc-types.d.ts:14（`RpcCommand` 联合，34 种 type）+ :406（`RpcExtensionUIRequest`） | TS 接口 | 无 | 本簇盘点完成：runtime 对 pi 的 17 种在用命令 type 全部落在 pi 自有联合内，taiji 自有下行类型为零；该面由 pi 版本规则（T13：版本不等 ⇒ incompatible）整体覆盖，不建单面 schema（设计文档显式不做表）；runtime 与 pi 之间新增的 holder 转发不改变 payload 内容（holder 不解析） | A（本簇盘点：`packages/runtime/src` 内 sendCommand type 字面量 17 种与 pi 联合逐项对上） |
 
 ## 挂点
 
@@ -180,12 +250,19 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | delivery-port `deliver(envelope)`（`extensions/shared/delivery-port/src/delivery-port.ts:653`，custom 通知唯一执行者） | 构造投递前调用 `assertContractPayload(envelope.payload)`：`Value.Check` 假 → throw，不写投递日志、不发送 | 不降级：失败显式上报（pi 进程日志 + 上层失败回执），ADR-0122 ⑧ |
 | 产出侧 notifier `deliverViaPort` 的 `details`（`packages/subagent-core/src/execution/notify/notifier.ts:532`） | 类型改为 `Static<typeof SubagentBgNotifyDetailsSchema>`（替换 notifier 自有的 `BgNotifyRecord` 与 shared 的镜像接口，事实 C5 / X22），字面量 `satisfies` | 编译期拦住字面量越界；运行期由 delivery-port 断言兜 |
 | 消费侧 `parseBgNotifyDetails`（`packages/shared/src/message.ts:419`）与 `COMPLETE_NOTIFY_CUSTOM_TYPES`（`packages/shared/src/message.ts:36`） | 解析改 schema 驱动（`parseContract`）；派发表从 `Object.keys(CONTRACTS)` 派生，消除单源外裸字面量（事实 C4） | 非法负载 → null（现状一致）；未知键剥离（现状一致，X12） |
-| main gateway install handler：`triggerRestart` 为 true 之后、`app.quit` 之前（接缝位于替换脚本已 detached spawn 之后——`orchestrator.ts:512` → `platform-updater.ts:125-132`，脚本等父 PID 退出才换装） | `resolveCompatDisposition(manifest.compat, currentVersion)` 选分支：incompatible → 非兼容对话框已确认 → 现状 `app.quit`；compatible → `CompatibleRestartHandler.onCompatibleRestart(context)` | compat 缺失 / 损坏 / 无条目 → 不兼容支（记对应错误码） |
+| main gateway install handler：`triggerRestart` 为 true 之后、`app.quit` 之前（接缝位于替换脚本已 detached spawn 之后——`orchestrator.ts:512` → `platform-updater.ts:125-132`，脚本等父 PID 退出才换装） | `resolveCompatDisposition(manifest.compat, currentVersion)` 选分支：incompatible → 非兼容对话框已确认 → 现状 `app.quit`；compatible → `CompatibleRestartHandler.onCompatibleRestart(context)`；兼容支且能力表为 true 时在 `app.quit()` 前向 holder stdin 写 `enter-ferry`（api.md「holder 协议」） | compat 缺失 / 损坏 / 无条目 → 不兼容支（记对应错误码）；能力表 false 平台不写 enter-ferry，走 B-D6 回落 |
 | main 兼容支接缝 `CompatibleRestartHandler`（接口：`onCompatibleRestart(context: { fromVersion, toVersion }): Promise<void>`；默认绑定 = 现状全量重启） | 执行层落地后替换绑定；本设计只定义接口与默认绑定 | 未绑定 → 显式回落全量重启并记 `COMPAT_EXECUTION_LAYER_UNBOUND`，不声称保留任务 |
 | renderer 确认对话框两处入口：侧栏 `UpdateButton.vue:151-168`（`sidebar.update.*`）+ 设置页 `UpdateCheckCard.vue:212-231`（`settings.system.*`），共用 `useUpdateInstallActions` | 按 `latestRelease.compat.decision` 与 `keepsPiAlive`（preload 只读通道，见「preload 只读通道」行）选文案与按钮（P1 裁决）：incompatible 或缺 compat：警告文案 +「退出并升级」+「稍后」，标注「需完全退出」（B-D10）；compatible ∧ keepsPiAlive：现有标题与按钮 + 正文换 `confirmInstallKeptAlive`（去掉「将中断当前所有任务」子句）+ 标注「重启不中断 pi」（B-D8）；compatible ∧ ¬keepsPiAlive：现有文案 + 标注「兼容升级，但本平台暂不支持保活 pi，重启会中断」（B-D9）。标注行 testid 两处各加 `update-confirm-pi-interruption` / `settings-update-confirm-pi-interruption`，文案 key `piInterruptionKeptAlive` / `piInterruptionInterrupted` / `piInterruptionFullExit`（renderer locale 与 ui locale 两组同后缀，`confirmInstallKeptAlive` 同补）；非兼容变体两处同改——testid `update-confirm-incompatible` / `update-postpone`、`settings-update-confirm-incompatible` / `settings-update-confirm-postpone` | compat 缺失 → 非兼容文案；`keepsPiAlive` 取不到（通道未下发）→ 按 false 显示「会中断」，不显示「不中断」 |
-| preload 只读通道 `getCompatibleRestartCapability(): { keepsPiAlive: boolean }`（P1）与 shared 纯函数 `resolvePiInterruptionLabel(decision, keepsPiAlive)` | main 启动时算一次：`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`——能力表是 shared 常量（按平台布尔表，初值由执行层设计定，下一簇），`compatibleRestartHandlerBound` = 兼容支接缝不是默认绑定；改能力表为 true 的前置 = 同一 PR 绑定执行层。renderer 两处弹框据 `decision` 与 `keepsPiAlive` 选标注（`kept-alive` / `interrupted` / `full-exit`） | 两条件缺一 → `keepsPiAlive=false`（B-D11：能力表被误开也不显示「不中断」） |
+| preload 只读通道 `getCompatibleRestartCapability(): { keepsPiAlive: boolean }`（P1）与 shared 纯函数 `resolvePiInterruptionLabel(decision, keepsPiAlive)` | main 启动时算一次：`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`——能力表是 shared 常量（初值 darwin true / win32 false / linux false，P7 本簇落定），`compatibleRestartHandlerBound` = 兼容支接缝不是默认绑定；改能力表为 true 的前置 = 同一 PR 绑定执行层。renderer 两处弹框据 `decision` 与 `keepsPiAlive` 选标注（`kept-alive` / `interrupted` / `full-exit`） | 两条件缺一 → `keepsPiAlive=false`（B-D11：能力表被误开也不显示「不中断」） |
 | shared `LatestReleaseInfo` | 新增可选字段 `compat?: CompatVerdictSummary`（`decision` / `reasons`）；preload 与 renderer `lib/ipc.ts` 全字段直通（事实 X6），类型 SSOT 在 shared；数据层到达 main 须下方三处接入 | 缺字段 = 走不兼容分支 |
 | main `apps/electron/main/release-checker.ts:489-490` manifest 惰性拉取条件 | `needsManifest = targetAssets.some((a) => a.sha256 === undefined)` 须扩为「目标资产缺 sha256 或 `info.compat` 缺失」——GitHub 源由 `asset.digest` 提供 sha256 时现状不拉 manifest，compat 到不了 main | 条件不扩 → compat 恒缺失 → 升级时恒走不兼容支（B-C6） |
 | main `apps/electron/main/release-checker.ts:636-652` `parseManifestAssets` | 现状只提取 `assets[*].{sha256, size}`、顶层其他键丢弃；须并列提取顶层 `compat` 原样对象（校验交给 `manifest-validate`，不在解析层裁剪） | 不接入 → compat 在解析层被丢（B-C6） |
 | main `apps/electron/main/release-checker.ts:187-203` `buildLatestReleaseInfo` | 显式字段表构造 `LatestReleaseInfo`、不 spread 外部对象；须新增 `compat` 显式字段透出解析结果（缺 compat 时为 undefined，不补默认值） | 不接入 → compat 不进 `LatestReleaseInfo`（B-C7） |
-| 孤儿收割判据 | 不改；登记约束：接回窗口内不得满足收割合取（事实 A7） | — |
+| 孤儿收割判据 | 不改；登记约束：holder 持有的 pi ppid = holder ≠ 1，天然不命中四条合取（S4）；holder 死后 pi ppid = 1 照收（backstop）；`reclaimOwnStaleRuntime`（`apps/electron/main/supervisor/port-discoverer.ts:171`）只杀 runtime 子树，残留 holder 由启动期处置（api.md「渡口序列要点」5） | — |
+| main before-quit 链（`apps/electron/main/main.ts:453`；现有 `runtime.stop()` 链 :479） | 在 `runtime.stop()` 之后挂 holder 收尾：非升级退出 → `holder.stdin.end()` + await holder exit（与 await runtime exit 同形）；升级（兼容支已写 enter-ferry）→ 跳过 holder 收尾 | holder 挂起不退 → app 退出挂起，用户强制退出收终（ADR-0190）；下次启动残留处置兼底（表 5） |
+| main 启动期（派生 runtime 之前）holder 处置 | 读 pid 文件 → connect → `hello`：ferry 且有升级凭（`update-result.json` status = done 且 version = 本版本）→ `attach` → ack FIFO → 派生 runtime；否则 stale → `ps` 身份门 → SIGKILL → 等 socket 关 → 新 holder | connect 失败 = 无 holder，全新启动；不等待不定时 |
+| `apps/electron/main/update/platform-updater.ts:125` 脚本 spawn | `stdio: 'ignore'` → `['ignore','ignore','ignore', holderStdinWriteFd]`（fd 提供者由 main 启动时注入 platform-updater 模块，orchestrator 零改动）；仅 mac / linux 脚本（win 不走渡口） | 提供者未注入（holder 未运行）→ 退回 `stdio: 'ignore'`，升级仍可进行但不保 pi |
+| mac 升级脚本模板（`apps/electron/main/update/updater-script.ts:343` `open` 行） | `open "$APP" 3<&-`；新增 S5b FIFO ack（`{{ACK_FIFO}}` 模板变量 = `<dataDir>/update/pi-holder-ferry.fifo`，常量在 `update/constants.ts`） | FIFO 读阻塞 = 事件等待；`fail()` 路径不变 |
+| runtime `packages/runtime/src/infra/pi/rpc-client.ts:397`（spawn）/ `:467`（stdout 行读取）/ `:723`（sendRaw）/ `:1176`（kill） | 改经 holder socket：spawn → `spawn` 帧；行读取 → `frames`；sendRaw → `stdin` 帧；kill → `kill` 帧；`wireProcessHandlers` 的三流 'error' 接线改为 socket 'error' / 'close' 接线（close = 致命） | socket 不可用 → `HOLDER_SOCKET_UNAVAILABLE` 显式失败，不回退直连 spawn（否则两个 pi 父模型并存） |
+| runtime `packages/runtime/src/services/startup-reattach.ts:4` restore 路径 | 先 `hello` 查 holder 已持有实例，有则 `resume`（接管），无则 `spawn`（现状） | — |
+| runtime `packages/runtime/src/index.ts:1735` 信号接线处 | 增加 `process.on('disconnect', () => shutdown('disconnect'))`（U20 行 7：main 崩溃 → runtime 自退） | 无 IPC 通道（CLI / 测试直跑）时事件不触发，行为不变 |
