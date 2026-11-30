@@ -576,6 +576,8 @@ describe('MessageBus', () => {
   // [chat-log perf-batch] delta 类 transient（text_delta / thinking_delta）在缺省 batch 模式下
   // 被同拍合并成一条 message.delta_batch（拍尾 flush）；其余 transient（terminal.data /
   // plugin:viewUpdate）仍逐条直传。transient 语义（无 seq / 不入 ring / 不推进计数器）不变。
+  // [chat-log conflation-ack] 消费方先回水位（client.ack → bus.acknowledge）——未追平记录位置时
+  // 批会被扣留合并，故本例在发 delta 前先 ack，验的正是「ack 及时 = 逐批发送、顺序保证不变」。
   it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', async () => {
     const bus = new MessageBus(10)
     const sid = 's1'
@@ -585,6 +587,8 @@ describe('MessageBus', () => {
     // 先发一条 stream（seq=1）建立基线
     bus.publish(sid, createMockMessage('message.message_start', { n: 'base' }))
     expect(JSON.parse(ws.sent[0]).seq).toBe(1)
+    // 消费方回报水位（client.ack）：追平 seq=1 → 后续 delta 批不扣留
+    bus.acknowledge(sid, 1)
 
     // transient：直传订阅者但无 seq 字段。delta 类被同拍合并——下一条非 delta 帧发布前
     // 先冲刷待发批（顺序保证），故批帧落在 terminal.data 之前。
@@ -607,6 +611,37 @@ describe('MessageBus', () => {
     const { snapshot, lastSeq } = bus.subscribe(sid, createMockClient())
     expect(snapshot).toHaveLength(1) // 仅基线 stream 消息
     expect(lastSeq).toBe(1) // 3 条 transient 未推进计数器
+  })
+
+  // ── [chat-log conflation-ack] ack 滞后时同块 delta 批被扣留合并（K1 的 bus 级形态）──────
+  it('conflation-ack: 消费方未回水位时同块 delta 批扣留合并，ack 到达后放行一条', async () => {
+    const bus = new MessageBus(10)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    // 记录帧建立 seq 锚（消费方尚未 ack → 滞后）
+    bus.publish(sid, createMockMessage('message.message_start', { key: 'a-1' }))
+    const before = ws.sent.length
+    // 三个拍各一条同块 delta（拍界只靠微任务排空，无任何定时器）
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'he' }))
+    await Promise.resolve()
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 2, delta: 'llo' }))
+    await Promise.resolve()
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 5, delta: '!' }))
+    await Promise.resolve()
+    // 三批全部扣留：除基线记录帧外零 delta 出站
+    expect(ws.sent.length).toBe(before)
+    // 消费方追平 → 放行一条，正文 concat
+    bus.acknowledge(sid, 1)
+    expect(ws.sent.length).toBe(before + 1)
+    const frame = JSON.parse(ws.sent[ws.sent.length - 1]!)
+    expect(frame.type).toBe('message.delta_batch')
+    // 合并粒度 = 帧：三条 delta 逐条保留，文本顺序拼接
+    expect(frame.payload.deltas).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'he' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 2, text: 'llo' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 5, text: '!' },
+    ])
   })
 
   // ── D5-3/R-03：state+stream 混合 session 正常重连不误报 gap ──────────────────────

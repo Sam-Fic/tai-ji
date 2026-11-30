@@ -111,6 +111,8 @@ describe('投递失败观测（deliver-dropped）', () => {
     bus.publish('s1', stateMessage('session.planState', { planState: { isActive: false } }))
     bus.publish('s1', stateMessage('session.occupancy'))
     bus.publish('s1', stateMessage('message.text_delta', { delta: 'tok' }))
+    // [chat-log conflation-ack] 消费方先回水位（未追平记录位置时段会被扣留合并）
+    bus.acknowledge('s1', 2)
 
     // [chat-log perf-batch] delta 类 transient 走同拍合并：冲刷在微任务 checkpoint，
     // 同步断言只看到两条 state 帧；排空后批帧到场（仍是 3 帧、零观测事件）。

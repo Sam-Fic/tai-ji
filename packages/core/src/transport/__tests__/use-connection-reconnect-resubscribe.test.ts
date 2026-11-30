@@ -181,7 +181,7 @@ describe('M1: WS 重连后订阅恢复', () => {
     // 断线前已订阅：基线 5
     subscribeFake.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
     await subscribeSession('s1')
-    expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 5, subscribed: true })
+    expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 5, subscribed: true, ackedWatermark: 5 })
     vi.clearAllMocks()
 
     await simulateReconnect()
@@ -212,7 +212,7 @@ describe('M1: WS 重连后订阅恢复', () => {
       .map(([, msg]) => (msg as ServerMessage).seq)
     expect(seqs).toEqual([6, 7])
     // 基线收敛到 7（同一 bus，max 不回退）
-    expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 7, subscribed: true })
+    expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 7, subscribed: true, ackedWatermark: 7 })
   })
 
   it('TC-R3: state 类经 stateSnapshot 恢复（last-value，不受 fromSeq 过滤）', async () => {
