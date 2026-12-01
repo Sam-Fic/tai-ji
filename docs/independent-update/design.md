@@ -270,7 +270,10 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - .changeset/
 - pnpm-lock.yaml
 - docs/testing/domain-slices/
-- scripts/pi-dist/（第四簇 pi 分发解耦：平台包发布脚本（上游 tar.gz 验签 → 重打包 → npm publish）与探针；应用侧幂等下载模块落 apps/electron/main/update/，已在根内）
+- scripts/pi-dist/
+- scripts/generate-manifest.sh
+- scripts/preflight-check.sh
+- scripts/postbuild-validate.sh
 - packages/extension-protocol/src/
 - packages/extension-protocol/package.json
 - packages/shared/src/
@@ -289,6 +292,7 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - apps/electron/main/gateway/update-handlers.ts
 - apps/electron/main/test/
 - apps/electron/preload/
+- apps/electron/package.json
 - apps/electron/electron-builder.yml
 - apps/electron/scripts/bundle-extensions.mjs
 - packages/runtime/src/
