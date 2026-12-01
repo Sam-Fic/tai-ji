@@ -5,12 +5,11 @@
  * import 本模块，禁止本地重抄形状——形状分叉会造成「main 产出、renderer 读缺
  * 字段」或「客户端发帧、server 端不识别」的静默断裂。
  *
- * 帧类型说明：runtime.restart / runtime.restart.ack 是 runtime WS 协议帧（wire 上
- * 走 ClientMessageType 通道），现有帧 type 全集集中在 protocol.ts 的
- * ClientMessageType 联合 + CLIENT_MESSAGE_TYPES 清单（双向锁死），且 runtime 侧
- * 路由对账测试要求「协议全集 vs handler 认领面」差集为空——handler 未实装前把帧
- * type 登记进协议全集会顶红该门禁。因此 M1 骨架期在此以字面量常量承载 wire 值，
- * runtime 开发流实装 handler 时同批迁入 protocol.ts 联合并回收本处常量。
+ * 帧类型说明：runtime.restart / runtime.restart.ack 是 runtime WS 协议帧（request 走
+ * ClientMessageType 通道、ack 走 ServerMessageType 通道），type 字面量已登记进
+ * protocol.ts 两侧联合 + CLIENT_MESSAGE_TYPES 清单（runtime.restart 由 connection-manager
+ * 传输层拦截处理，route-coverage 门禁以豁免登记）。下方常量经 `satisfies` 锁定联合成员
+ * 资格——协议侧删改成员名时本处编译期断裂，帧字面量不会静默漂移。
  *
  * 职责边界：本模块只声明契约（类型 + 常量 + 连接串编解码纯函数），不实现连接
  * 生命周期——WS 客户端、keychain 读写、重连编排归 main 的 RuntimeLink 组件
@@ -21,6 +20,7 @@
 
 import { MAX_PORT } from './constants'
 import { REMOTE_TOKEN_HEX64 } from './remote-access'
+import type { ClientMessageType, ServerMessageType } from './protocol'
 
 /**
  * wire 上的远程互连协议版本。客户端校验 major 相等（当前只有一位版本，即整值
@@ -38,17 +38,18 @@ export const REMOTE_PROTOCOL_VERSION = 1
 export const REMOTE_RESTART_EXIT_CODE = 193
 
 /**
- * 远程重启 RPC 的帧 type 字面量（wire 值，见文件头「帧类型说明」的登记位置约束）。
- * request/reply 同名是本仓 WS 协议惯用模式（reply 经 id 关联，见 protocol.ts
- * ClientMessage 派生注释）。
+ * 远程重启 RPC 的帧 type 字面量（协议登记见 protocol.ts ClientMessageType，成员资格
+ * 由 satisfies 锁定，见文件头「帧类型说明」）。request/reply 同名是本仓 WS 协议惯用
+ * 模式（reply 经 id 关联，见 protocol.ts ClientMessage 派生注释）。
  */
-export const REMOTE_RESTART_FRAME_TYPE = 'runtime.restart' as const
+export const REMOTE_RESTART_FRAME_TYPE = 'runtime.restart' as const satisfies ClientMessageType
 
 /**
- * 远程重启 RPC 的回执帧 type 字面量。ack 只表示「server 已受理重启请求」，不表示
- * 重启完成——重启完成经重连后的 auth 握手 + hostInfo.runtimeId 变化感知。
+ * 远程重启 RPC 的回执帧 type 字面量（协议登记见 protocol.ts ServerMessageType /
+ * ServerMessageMapBase）。ack 只表示「server 已受理重启请求」，不表示重启完成——
+ * 重启完成经重连后的 auth 握手 + hostInfo.runtimeId 变化感知。
  */
-export const REMOTE_RESTART_ACK_FRAME_TYPE = 'runtime.restart.ack' as const
+export const REMOTE_RESTART_ACK_FRAME_TYPE = 'runtime.restart.ack' as const satisfies ServerMessageType
 
 /**
  * 远程 runtime 主机信息（auth ack 扩展载荷，连接确认页与已连接 chip 的数据源）。

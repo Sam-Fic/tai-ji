@@ -10,6 +10,7 @@ import {
   type RemoteHostRecord,
   type RemoteHostView,
 } from '../remote-link'
+import type { ClientMessageType, ServerMessageType } from '../protocol'
 import { REMOTE_TOKEN_HEX64 } from '../remote-access'
 
 const TOKEN = 'a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8'
@@ -32,6 +33,11 @@ describe('常量契约', () => {
     expect(REMOTE_RESTART_ACK_FRAME_TYPE).toBe('runtime.restart.ack')
     expectTypeOf<typeof REMOTE_RESTART_FRAME_TYPE>().toEqualTypeOf<'runtime.restart'>()
     expectTypeOf<typeof REMOTE_RESTART_ACK_FRAME_TYPE>().toEqualTypeOf<'runtime.restart.ack'>()
+  })
+
+  it('restart 帧 type 是协议联合成员（协议侧删改成员名时本断言与 satisfies 双断裂）', () => {
+    expectTypeOf<typeof REMOTE_RESTART_FRAME_TYPE>().toMatchTypeOf<ClientMessageType>()
+    expectTypeOf<typeof REMOTE_RESTART_ACK_FRAME_TYPE>().toMatchTypeOf<ServerMessageType>()
   })
 
   it('RemoteHostView 是 RemoteHostRecord 剥离 token 的视图（token 不离开 main 进程）', () => {

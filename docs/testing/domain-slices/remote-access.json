@@ -26,6 +26,7 @@
   },
   "tests": [
     "apps/electron/main/test/remote-access-handlers.test.ts",
+    "packages/runtime/src/transport/__tests__/connection-manager-remote-link.test.ts",
     "apps/electron/main/test/remote-access-lan-addresses.test.ts",
     "apps/electron/main/test/remote-access-merged.test.ts",
     "apps/electron/main/test/remote-access.test.ts",

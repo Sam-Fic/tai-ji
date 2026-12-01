@@ -448,6 +448,10 @@ async function main(): Promise<void> {
     // 实例标识（connection-datasync-ssot §6.1）：auth 成功应答回传；env 缺失（裸跑）
     // 容忍置 null，不 fail-closed——见 resolveRuntimeId。
     runtimeId: resolveRuntimeId(),
+    // 应用版本（desktop-remote-connect M1，RuntimeHostInfo.appVersion 数据源）：复用
+    // 既有 getAppVersion 解析链（构建期 tsup define env 优先 / dev 回退读 package.json），
+    // 不另造入参通道；fs 回退读留组合根（transport 层零 fs）。
+    appVersion: getAppVersion(),
   })
 
   // MessageBus 单例（wave:runtime-wiring）：per-session 消息广播核心。

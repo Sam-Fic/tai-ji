@@ -453,6 +453,13 @@ export type ClientMessageType =
   // 形状 SSOT 在 ./readiness（ReadinessSnapshot），消息映射登记见 ServerMessageMap /
   // ReplyPayloadMap 对应条目。实装随 M2（U6 其余实装）；M0 契约期先行定形。
   | 'runtime.readiness'
+  // runtime.restart（desktop-remote-connect M1，远程受控重启 RPC）：客户端 main 发起，
+  // server 端 connection-manager 在路由分发之前拦截处理（与 auth 同位——进程退出码语义
+  // 是传输层职责，非业务 handler）：回 ack 帧后以 REMOTE_RESTART_EXIT_CODE 受控退出，
+  // server 侧 supervisor 按退出码分类「请求重启」立即重新拉起。无参帧；reply 见
+  // ServerMessageType 'runtime.restart.ack'。帧字面量常量 SSOT = ./remote-link
+  // REMOTE_RESTART_FRAME_TYPE / REMOTE_RESTART_ACK_FRAME_TYPE。
+  | 'runtime.restart'
 
 // ── ClientMessageType 运行时清单（类型 ↔ 清单双向锁死）──────────────────────
 // 对账消费方：runtime 路由对账测试（全部 handler 认领面 vs 本清单，漏登记差集即红灯）。
@@ -524,7 +531,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── quota 域 ──
   'quota.configure', 'quota.fetch', 'quota.getCached', 'quota.refresh',
   // ── runtime 域 ──
-  'runtime.readiness',
+  'runtime.readiness', 'runtime.restart',
   // ── session 域 ──
   'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.compactBackground', 'session.create',
   'session.delete', 'session.deleteByCwd', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
@@ -1733,6 +1740,9 @@ export interface ClientMessageMap {
   // startup-readiness-and-current-state 设计 §7.1，u-m0 M0 契约期）。reply 同名，
   // 载荷形状 SSOT 在 ./readiness（ReadinessSnapshot）。
   'runtime.readiness': Record<string, never>
+  // runtime.restart：无参（desktop-remote-connect M1 远程受控重启 RPC，登记位置见
+  // ClientMessageType 条目注释）。reply 'runtime.restart.ack'（ack 型，ReplyPayloadMap 登记）。
+  'runtime.restart': Record<string, never>
 }
 
 // ClientMessage 由 ClientMessageMap 直接派生：每个 type 字面量映射到
@@ -1917,6 +1927,11 @@ export type ServerMessageType =
   | 'session.subscribe'
   // auth.result：auth 握手的结果回复（S1-W1，ConnectionManager 传输层生产，见 ClientMessageMap 'auth'）。
   | 'auth.result'
+  // runtime.restart.ack：runtime.restart RPC 的受理回执（desktop-remote-connect M1，
+  // connection-manager 传输层生产）。ack 只表示「server 已受理重启请求」，不表示重启
+  // 完成——重启完成经重连后的 auth 握手 + hostInfo.runtimeId 变化感知（remote-link.ts
+  // REMOTE_RESTART_ACK_FRAME_TYPE 注释同源）。
+  | 'runtime.restart.ack'
   | 'pong' | 'error'
   // extension.dialog：对话框族帧（pi1-disposition-chat-flow D6——按 kind 分发的 WS 消息族之一；
   // 取代原 extension.ui_request，pi 词汇止点于 event-adapter，帧判别字段 dialogKind 为 taiji 自有词表）
@@ -2828,7 +2843,16 @@ export interface ServerMessageMapBase {
   // （supervisor spawn 时经 env 注入，auth 应答是 runtime → 客户端方向唯一回传点），
   // 供连接控制器与目标快照核对「连的是谁」；env 未注入（裸跑形态）时为 null——
   // 运行时侧容忍缺失，fail-closed 只对 token。旧客户端只读 ok 不受影响（P-1）。
-  'auth.result': { ok: boolean; reason?: string; runtimeId?: string | null }
+  // hostInfo（desktop-remote-connect M1，形状 SSOT = ./remote-link RuntimeHostInfo）：
+  // ok=true 时回传 server 主机信息（连接确认页/已连接 chip 数据源 + 版本协商 server 侧
+  // 回答，protocolVersion 供客户端与 REMOTE_PROTOCOL_VERSION 比对）。可选——runtimeId
+  // 是 RuntimeHostInfo 必填字段，裸跑形态（env 未注入）无实例标识即不回传完整 hostInfo；
+  // 存量客户端只读 ok/runtimeId 不受影响（P-1）。
+  'auth.result': { ok: boolean; reason?: string; runtimeId?: string | null; hostInfo?: RuntimeHostInfo }
+  // runtime.restart.ack：runtime.restart RPC 受理回执（desktop-remote-connect M1，
+  // connection-manager 传输层生产）。空载荷——ack 只表示受理，不表示重启完成（完成
+  // 感知 = 重连后 auth 握手的 hostInfo.runtimeId 变化）。
+  'runtime.restart.ack': Record<string, never>
   'error': { code: string; message: string; sessionId?: string; details?: Record<string, unknown> }
   // 流式异步推送失败（server-push 通道，区别于请求级 error envelope；见错误契约文档）
   'message.error': { sessionId: string; message: string }
@@ -4275,6 +4299,10 @@ export interface ReplyPayloadMap {
   // runtime.readiness（startup-readiness-and-current-state 设计 §7.1，u-m0 M0 契约期）：
   // 只读查询 reply（payload 消费型；与 request 同名——backgroundTask.list 同款模式）。
   'runtime.readiness': ServerMessageMap['runtime.readiness']
+  // runtime.restart（desktop-remote-connect M1）：ack 型（reply 'runtime.restart.ack'
+  // 空载荷，消费方只等受理回执到达、不读 payload；重启完成经重连 auth 握手的
+  // hostInfo.runtimeId 变化感知）。失败走统一 error envelope。
+  'runtime.restart': void
 
   // terminal.* 都是 ack 型，统一 reply 'terminal.ack'（前端 command() 按 id 匹配 resolve；
   // spawn 回包携 terminalId、list 回包携 instances，见 ServerMessageMap['terminal.ack']）

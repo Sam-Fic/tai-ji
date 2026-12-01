@@ -87,6 +87,9 @@ const IMPLEMENTED_KNOWN_REASONS = [
   'liveness-zombie',
   'renderer-unresponsive',
   'circuit-breaker',
+  // requested-restart（runtime-supervisor.ts：runtime.restart 受理后的受控重启，
+  // desktop-remote-connect M1 —— 退出码 REMOTE_RESTART_EXIT_CODE 载体）
+  'requested-restart',
   // renderer 入站超界帧丢弃（renderer-log-handler.ts）
   'over-size-limit',
   // reattach-skipped 全集（startup-reattach.ts REATTACH_SKIP_REASONS + main.ts 隔离）
