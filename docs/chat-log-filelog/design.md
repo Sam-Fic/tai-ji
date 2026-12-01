@@ -316,6 +316,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 - packages/runtime/src/services/session-log/
 - packages/runtime/src/services/session/
 - packages/runtime/src/services/message-bus/
+- packages/runtime/src/services/background-task/background-task-bundle.test.ts
 - packages/runtime/src/services/ports/
 - packages/runtime/src/transport/
 - packages/runtime/src/infra/pi/
@@ -361,7 +362,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 - docs/testing/render-sampling.md
 - docs/todo/chat-log-restart-watermark-rebase.md
 
-任务根扩注：`packages/runtime/src/services/session-log/` 在根内是为了拆解退役——`InflightTracker`（定义在 `session-log.ts:172`）与 `chatLogConfig` / `ChatLogDeltaMode`（`session-log/config.ts`，被 `delta-batch-bus.ts:12` 值引用，承载 `TAIJI_CHAT_LOG_DELTA_MODE`）是交互层复用所需的两个居民，先迁出再删日志核心；迁出落点按包内惯例：`InflightTracker` → `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（与 `event-interpreter-block-tracker.ts` 同目录同命名），`ChatLogDeltaMode` / `parseChatLogDeltaMode` → `packages/runtime/src/services/message-bus/delta-batch-config.ts`（与 `delta-batch-bus.ts` / `delta-batch-coalescer.ts` 同前缀；`anchorTurns` 随 `TAIJI_CHAT_LOG_ANCHOR_TURNS` 退役，不迁）。`extensions/taiji/host-internals/src/identity-bind.ts` 在根内是为了删除；`packages/core/probes/chat-log/` 在根内含 `static-scan.mjs`（`:259` / `:300` 两项零写入断言随 U1 改写，见「U1 写入恢复的配套」）；`docs/chat-log/` 在根内是为了把原运行文档标为被替换并留指针；真机剧本实体住 `.agents/skills/verify-taiji/scenarios/chat-log-*.mjs`（workspace 级共享、不入 git，备份 = `refs/skills-snapshot`），经 `e2e/chat-log/*.mjs` 薄壳调用，薄壳与 fixture 在根内。生长期 D-25 扩注：`packages/renderer/src/stores/chat.ts` 承载 core `onNeedsHistoryRefresh` 端口的壳层接线；`packages/runtime/test/` 承载新协议可选字段的 bundle 契约测试；`.agents/skills/verify-taiji/` 承载真机剧本与 runner 的就地维护（含实例清理）。
+任务根扩注：`packages/runtime/src/services/session-log/` 在根内是为了拆解退役——`InflightTracker`（定义在 `session-log.ts:172`）与 `chatLogConfig` / `ChatLogDeltaMode`（`session-log/config.ts`，被 `delta-batch-bus.ts:12` 值引用，承载 `TAIJI_CHAT_LOG_DELTA_MODE`）是交互层复用所需的两个居民，先迁出再删日志核心；迁出落点按包内惯例：`InflightTracker` → `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（与 `event-interpreter-block-tracker.ts` 同目录同命名），`ChatLogDeltaMode` / `parseChatLogDeltaMode` → `packages/runtime/src/services/message-bus/delta-batch-config.ts`（与 `delta-batch-bus.ts` / `delta-batch-coalescer.ts` 同前缀；`anchorTurns` 随 `TAIJI_CHAT_LOG_ANCHOR_TURNS` 退役，不迁）。`extensions/taiji/host-internals/src/identity-bind.ts` 在根内是为了删除；`packages/core/probes/chat-log/` 在根内含 `static-scan.mjs`（`:259` / `:300` 两项零写入断言随 U1 改写，见「U1 写入恢复的配套」）；`docs/chat-log/` 在根内是为了把原运行文档标为被替换并留指针；真机剧本实体住 `.agents/skills/verify-taiji/scenarios/chat-log-*.mjs`（workspace 级共享、不入 git，备份 = `refs/skills-snapshot`），经 `e2e/chat-log/*.mjs` 薄壳调用，薄壳与 fixture 在根内。生长期 D-25 扩注：`packages/renderer/src/stores/chat.ts` 承载 core `onNeedsHistoryRefresh` 端口的壳层接线；`packages/runtime/test/` 承载新协议可选字段的 bundle 契约测试；`packages/runtime/src/services/background-task/background-task-bundle.test.ts` 承载空翻译批次仍触发尾读的调用次数契约；`.agents/skills/verify-taiji/` 承载真机剧本与 runner 的就地维护（含实例清理）。
 
 禁改路径：
 - node_modules/@earendil-works/（pi 实装：不修改、不 fork，`AGENTS.md:50` MANDATORY）
@@ -612,4 +613,4 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | D-22（附带） | 坐标表「日志身份」行；「文件改写识别」 | 首行是 `type:"session"` header，`id` = 会话 id，不是 entry；日志身份定义改为「文件首行 `id`」 | 接口簇 V-45 |
 | D-23（宿主定稿裁决 2026-12-01） | api.md `session.history` 请求与 reply、确认帧行；design 显式不做表；F-R4 | V-43 处置：请求保留可选 `reason`、reply 保留可选 `noticeDiagnostics`（均现状沿用）；超阈值行正文路径闭合（不开单条 RPC，显式不做表登记）；INF-10 采纳（pi-semantics 第五条 + grep 探针，F-R4 五条） | 定稿代理提报的宿主过目项 1～4 |
 | D-24（生长期宿主裁决 2026-12-01） | 「坐标与身份」总线序号段；协议表提示帧行；api.md 协议帧与出站约束 | 对话事实帧（`message.entry_appended` / `message.message_end` / `session.snapshot`）不占总线 seq、不进 ring；提示帧（`delta_batch` / `message_start` / `block_end` / `tool_call_*`）保留传输用 `seq?`，仅供 `client.ack` 与出站合并，core 对话规则不读 | 生长阶段 R-09：ack 合并需要传输序号，删除提示帧 seq 会破坏 ADR-0206；对话事实与传输簿记分轴 |
-| D-25（生长期 D5 范围补核 2026-12-02） | 任务根与任务根扩注 | 增补 `packages/renderer/src/stores/chat.ts`、`packages/runtime/test/`、`.agents/skills/verify-taiji/`：分别承载序号缺口刷新端口接线、bundle 契约测试、真机剧本与 runner 维护 | trunk 门禁范围核对发现两处必要文件在根外；F-T1/F-T2 场景与清理实体按设计维护在 workspace 级技能目录 |
+| D-25（生长期 D5 范围补核 2026-12-02） | 任务根与任务根扩注 | 增补 `packages/renderer/src/stores/chat.ts`、`packages/runtime/test/`、`packages/runtime/src/services/background-task/background-task-bundle.test.ts`、`.agents/skills/verify-taiji/`：分别承载序号缺口刷新端口接线、bundle 契约测试、空批次尾读触发契约、真机剧本与 runner 维护 | trunk 门禁范围核对发现必要文件在根外；F-T1/F-T2 场景与清理实体按设计维护在 workspace 级技能目录 |

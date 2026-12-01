@@ -321,4 +321,4 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | 三簇未覆盖四项（FL-39 / G6 ChatView kind 全集 / 对账表来源列行号 / FL-17 剩余职责清单） | 登记为 D5 生长期条件补核候选（触发即补核并重跑 root） |
 | 定稿代理自定落点（InflightTracker → `services/session/event-interpreter-inflight-tracker.ts`；ChatLogDeltaMode → `services/message-bus/delta-batch-config.ts`；U1 恢复 + static-scan 断言改写同枝 filelog-verify；ConfirmedEntry 补 `type?`） | 采纳 |
 | D-24（生长期宿主裁决 2026-12-01） | 对话事实帧不占总线 seq、不进 ring；提示帧保留传输用 `seq?`，仅供 `client.ack` 与出站合并，core 对话规则不读。F-T1/F-T2 场景实体按 design「任务根扩注」指定的 workspace 级住址就地维护 |
-| D-25（生长期 D5 范围补核 2026-12-02） | 任务根增补 `packages/renderer/src/stores/chat.ts`、`packages/runtime/test/`、`.agents/skills/verify-taiji/`；前三项分别对应刷新端口接线、bundle 契约测试、真机剧本与 runner 维护 |
+| D-25（生长期 D5 范围补核 2026-12-02） | 任务根增补 `packages/renderer/src/stores/chat.ts`、`packages/runtime/test/`、`packages/runtime/src/services/background-task/background-task-bundle.test.ts`、`.agents/skills/verify-taiji/`；分别对应刷新端口接线、bundle 契约测试、空批次尾读触发契约、真机剧本与 runner 维护 |
