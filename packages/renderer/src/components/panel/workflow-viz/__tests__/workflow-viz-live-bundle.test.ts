@@ -1044,6 +1044,37 @@ describe('AgentStreamDrawer · 开合（黑盒 DOM）', () => {
 })
 
 describe('AgentStreamDrawer · 守卫与多 tab（黑盒 + 构建者）', () => {
+  it('tab 短名化 + 悬停完整引用：call.agent 为 .md 路径 → tab 显示 basename，HoverCopy 携带完整 ref', async () => {
+    const agentRef = '/abs/agents/reviewer.md'
+    const call = makeCall({ id: 0, agent: agentRef })
+    const wrapper = await mountDrawer(makeRun({ agentCalls: [call] }))
+    ;(wrapper.vm as unknown as DrawerVM).openAgent(call)
+    await flushPromises()
+    // 主名短名（basename 去扩展名），长路径不进行内 DOM
+    const label = wrapper.find('[data-testid="wf-viz-agent-drawer-tab-label-0"]')
+    expect(label.text()).toBe('reviewer')
+    // 悬停浮层正文 = 完整引用（HoverCopy 的 text prop 即数据源）
+    const hover = wrapper.findAllComponents({ name: 'HoverCopy' })
+    const tabHover = hover.find((h) => h.props('testid') === 'wf-viz-agent-drawer-tab-name-0')
+    expect(tabHover?.props('text')).toBe(agentRef)
+  })
+
+  it('header scriptName 短名 + 悬停脚本绝对路径：run.scriptPath 存在时 HoverCopy 携带完整路径', async () => {
+    const scriptPath = '/abs/workflows/drawer-flow.js'
+    const wrapper = await mountDrawer(makeRun({ scriptPath }))
+    const hover = wrapper.findAllComponents({ name: 'HoverCopy' }).find((h) => h.props('testid') === 'wf-viz-agent-drawer-script')
+    expect(hover?.props('text')).toBe(scriptPath)
+    // 标题文本仍是 scriptName（短名），完整路径只在浮层
+    expect(wrapper.find('[data-testid="wf-viz-agent-drawer-head"]').text()).toContain('drawer-flow')
+    expect(wrapper.find('[data-testid="wf-viz-agent-drawer-head"]').text()).not.toContain('/abs/workflows')
+  })
+
+  it('scriptPath 缺省（旧 run）→ 头部不挂悬停浮层（零交互，旧行为）', async () => {
+    const wrapper = await mountDrawer(makeRun({ scriptPath: undefined }))
+    const hover = wrapper.findAllComponents({ name: 'HoverCopy' }).find((h) => h.props('testid') === 'wf-viz-agent-drawer-script')
+    expect(hover).toBeUndefined()
+  })
+
   it('pending / sessionId 缺失 call：openAgent no-op（零对话可看，对齐 trace 行守卫现状）', async () => {
     const wrapper = await mountDrawer()
     ;(wrapper.vm as unknown as DrawerVM).openAgent(makeCall({ id: 2, status: 'pending', sessionId: undefined }))

@@ -17,5 +17,7 @@ export default {
     subagentLastRoundFailure: '上一轮失败分类：{cause}',
     /** 被接管标注悬停提示（§3.3.1 P6 第三形态：prompt 未启动 run，无停因与成败） */
     subagentHandledPrompt: '本条任务未启动执行（被扩展接管），无停因与结果',
+    /** agent 完整引用悬停浮层标题（tab 条与标题栏短名 hover 出 `.md` 绝对路径 + 复制） */
+    subagentAgentRef: 'agent 引用',
   },
 }

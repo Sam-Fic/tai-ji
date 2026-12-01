@@ -27,6 +27,10 @@
  * - 排版升级（D5）：根类去 font-mono 改无衬线（等宽是 v1 TUI 演化遗留，demo v3 定稿即
  *   无衬线）；numbered 序号保留 mono（编辑器行号范式）；v6 的 done 项 label 弱化与
  *   status 圆点退役——状态强调已由胶囊文字承担，主名恒 neutral-fg（demo .cname 规格）。
+ * - 主名悬停详情（TreeItem.fullLabel，可选）：label 是显示值（常为短名/截断值），
+ *   fullLabel 是数据层原文（如 agent 的 `.md` 绝对路径）。声明时主名外包一层
+ *   HoverCopy——悬停出完整文本 + 复制按钮，缺省行为完全不变（旧推送方零差异）。
+ *   触发元素仍是主名 span（HoverCardTrigger as-child 零额外 DOM）。
  * - 缩进 depth × 16px padding-left、递归 children 自动 depth+1、label 单行截断语义不变。
  * - 行点击动作（容器扩展点统一 §6.4）：action 含 commandId/hostAction 的行渲染为原生
  *   button（键盘可达：Tab 聚焦 + Enter/Space 触发，PB-4 探针的构造性承载），点击经
@@ -46,6 +50,7 @@ import {
 import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Actionbar from './Actionbar.vue'
+import HoverCopy from '../../primitives/hover-card/HoverCopy.vue'
 import { dispatchTreeInteraction } from '../container-navigation-key'
 import { useInteractionExecutors } from '../interaction-executors'
 
@@ -166,8 +171,13 @@ const depthPadding = () => ({ paddingLeft: `${currentDepth() * INDENT_PX}px` })
             class="size-3"
           />
         </span>
-        <!-- 主名（AS7 .cname：fg 色、截断；done 弱化已由胶囊承担，恒 neutral-fg） -->
-        <span class="min-w-0 truncate text-neutral-fg">{{ item.label }}</span>
+        <!-- 主名（AS7 .cname：fg 色、截断；done 弱化已由胶囊承担，恒 neutral-fg）。
+             声明 fullLabel 时整段包进 HoverCopy（悬停显示完整文本 + 复制）——触发元素
+             仍是本 span（as-child 零额外 DOM），行点击语义与 pin 门控不变。 -->
+        <HoverCopy v-if="item.fullLabel" :text="item.fullLabel" :testid="`list-tree-full-${i}`">
+          <span class="min-w-0 truncate text-neutral-fg">{{ item.label }}</span>
+        </HoverCopy>
+        <span v-else class="min-w-0 truncate text-neutral-fg">{{ item.label }}</span>
         <!-- 副文本（AS7 .csub：dim 小字、截断、flex:1；空串 = 无副文本） -->
         <span
           v-if="item.subLabel"
