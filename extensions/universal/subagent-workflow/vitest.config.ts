@@ -31,7 +31,8 @@ export default taijiTestConfig({
       { find: "@earendil-works/pi-coding-agent", replacement: path.resolve(__dirname, "mocks/pi-coding-agent.ts") },
       { find: "@earendil-works/pi-ai", replacement: path.resolve(__dirname, "mocks/pi-ai.ts") },
       { find: "@earendil-works/pi-tui", replacement: path.resolve(__dirname, "mocks/pi-tui.ts") },
-      { find: "typebox", replacement: path.resolve(__dirname, "mocks/typebox.ts") },
+      { find: "typebox/value", replacement: path.resolve(__dirname, "../../../node_modules/typebox/build/value/index.mjs") },
+      { find: "typebox", replacement: path.resolve(__dirname, "../../../node_modules/typebox/build/index.mjs") },
       { find: "@zhushanwen/pi-structured-output", replacement: path.resolve(__dirname, "../structured-output/src/index.ts") },
       // [B-2/D3] 壳测试引 core `__tests__` helpers 走此 alias（绝对路径前缀重写，
       // 不经 package.json exports，删 `./*` 通配后仍可用；helpers 物理零移动——

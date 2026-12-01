@@ -58,6 +58,7 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
+    "typebox": "1.3.27",
     "@zhushanwen/state-machine": "workspace:*"
   },
   "devDependencies": {

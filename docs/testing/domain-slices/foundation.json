@@ -27,6 +27,7 @@
     ],
     "protocol": [
       "packages/extension-protocol/src/core/**",
+      "packages/extension-protocol/src/contracts/**",
       "packages/extension-protocol/src/extensions/ui-form/**",
       "packages/extension-protocol/src/index.ts",
       "packages/extension-protocol/src/output-tail.ts",
@@ -102,6 +103,7 @@
     "packages/core/src/utils/__tests__/**",
     "packages/dom-core/src/**",
     "packages/extension-protocol/src/core/**",
+    "packages/extension-protocol/src/contracts/**",
     "packages/extension-protocol/src/extensions/ui-form/ui-form.test.ts",
     "packages/extension-protocol/src/helpers.test.ts",
     "packages/extension-protocol/src/output-tail.test.ts",

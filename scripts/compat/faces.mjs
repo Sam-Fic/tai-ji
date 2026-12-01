@@ -42,9 +42,9 @@ export async function loadTree(input) {
     const module = await tsImport(pathToFileURL(join(contracts, 'index.ts')).href, import.meta.url)
     if (!isRecord(module.CONTRACTS)) throw new Error('CONTRACTS invalid')
     const ids = Object.keys(module.CONTRACTS).sort()
-    const schemaFiles = files.filter((file) => !file.endsWith('/index.ts'))
+    const schemaFiles = files.filter((file) => !file.endsWith('/index.ts') && !file.endsWith('/assert.ts') && !file.endsWith('.test.ts'))
     const expectedFiles = ids.map((id) => `${id}.ts`).sort()
-    const actualFiles = schemaFiles.map((file) => file.slice(file.lastIndexOf('/') + 1)).sort()
+    const actualFiles = schemaFiles.map((file) => file.slice(contracts.length + 1)).sort()
     if (JSON.stringify(expectedFiles) !== JSON.stringify(actualFiles)) throw new Error('index/files mismatch')
     const faces = ids.map((id) => {
       const contract = module.CONTRACTS[id]

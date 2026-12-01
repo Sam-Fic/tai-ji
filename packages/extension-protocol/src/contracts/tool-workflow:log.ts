@@ -1,0 +1,7 @@
+import { Type, type Static } from 'typebox'
+
+export const ExtensionLogToolWorkflowProducerSchema = Type.Object({timestamp:Type.Number(),level:Type.Union([Type.Literal('debug'),Type.Literal('info'),Type.Literal('warn'),Type.Literal('error')]),message:Type.String(),data:Type.Optional(Type.Object({}, {additionalProperties:true}))}, {additionalProperties:false}) // oe-exempt:20261201:framework:契约索引经 spread 单源消费，导出名由判定器按文件约定加载
+export const ExtensionLogToolWorkflowSchema = ExtensionLogToolWorkflowProducerSchema // oe-exempt:20261201:framework:契约索引经 spread 单源消费，导出名由判定器按文件约定加载
+export type ExtensionLogToolWorkflowProducer = Static<typeof ExtensionLogToolWorkflowProducerSchema>
+export type ExtensionLogToolWorkflow = Static<typeof ExtensionLogToolWorkflowSchema>
+export const ExtensionLogToolWorkflowContract = {customType:'tool-workflow:log',payload:'data',stripUnknown:true,producerSchema:ExtensionLogToolWorkflowProducerSchema,schema:ExtensionLogToolWorkflowSchema} as const

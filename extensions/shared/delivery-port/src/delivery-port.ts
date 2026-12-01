@@ -81,6 +81,7 @@ import {
   type MappedPendingStatus,
   type ResolvedSettlementReason,
 } from "@zhushanwen/extension-protocol";
+import { assertContractPayload } from "@zhushanwen/extension-protocol";
 
 import {
   ACK_CUSTOM_TYPE,
@@ -651,6 +652,7 @@ export function createDeliveryPort(
   // ─── 提交入口 ──────────────────────────────────────────────
 
   function deliver(envelope: DeliveryEnvelope, opts?: DeliveryDeliverOptions): DeliveryDeliverResult {
+    assertContractPayload(envelope.payload);
     if (disposed) {
       warn("deliver ignored: delivery port disposed (caller should re-acquire via getDeliveryPort)");
       return { kind: "rejected", reason: "disposed" };

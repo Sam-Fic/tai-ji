@@ -31,6 +31,7 @@ import {
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
+import type { ManagedSessionNotifyProducer } from "@zhushanwen/extension-protocol";
 import { buildManagedNotifyContent, type ManagedNotifyDetails } from "./notify-content.ts";
 import { recordManagedNotify } from "./notify-delivery.ts";
 
@@ -294,7 +295,7 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 			reason,
 			fulfills,
 			label: first.label,
-		};
+		} satisfies ManagedNotifyDetails & ManagedSessionNotifyProducer;
 		// 默认投递（unified-delivery 波 2：port.deliver）；false（port 缺席 / rejected
 		// 含单次重提链失败——幂等命中 swallowed 按已投递返回 true，不产 false）不改
 		// unregister 语义。collectKeys = 批内全部债权键（result-collect

@@ -36,7 +36,8 @@ import { runSettledOutcomeToDoneReason, type RunSettlementRecord } from "./jsonl
 // 模块级 logger（与 session-lifecycle.ts / index.ts 同 component 名）
 const logger = getLogger("subagents");
 
-import { WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import { assertDetails, WORKFLOW_RESULT_CUSTOM_TYPE, WORKFLOW_RESULT_CONTRACT } from "@zhushanwen/extension-protocol";
+import type { WorkflowResultProducer } from "@zhushanwen/extension-protocol";
 
 // ── 常量 ─────────────────────────────────────────────────────
 
@@ -96,7 +97,7 @@ export const MAX_NOTIFIED_RUN_IDS = 1000;
  * 模块私有（原 export 已删）：无跨文件消费者，测试经 notifyDone 公共入口
  * 观察并内联类型。
  */
-interface WorkflowNotifyDetails { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+interface WorkflowNotifyDetails {
   runId: string;
   name: string;
   status: string;
@@ -293,7 +294,7 @@ export function buildDoneNotifyDetails(
     // 换源后 engine 协议码族与 'unknown' 首次进入通知 errorCode 值域，消费方容忍
     // 已核对：bg-notify-render 不消费 errorCode，真实消费方按扩张值域透传）。
     outcome: settlement.outcome,
-  };
+  } satisfies WorkflowResultProducer;
   if (settlement.errorCode !== undefined) {
     baseDetails.errorCode = settlement.errorCode;
   }
@@ -505,6 +506,7 @@ export function notifyDone(
   if (notifiedRunIds.has(runId)) return true;
   const { content, eventsJournalPath } = buildDoneNotifyContent(run, runId, artifactsDir, settlement);
   const details = buildDoneNotifyDetails(run, runId, artifactsDir, eventsJournalPath, settlement);
+  assertDetails(WORKFLOW_RESULT_CONTRACT.producerSchema, WORKFLOW_RESULT_CUSTOM_TYPE, details);
   return deliverDoneNotify(pi, runId, notifiedRunIds, content, details);
 }
 
