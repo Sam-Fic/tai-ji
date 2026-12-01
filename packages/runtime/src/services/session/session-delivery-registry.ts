@@ -806,9 +806,16 @@ export function createSessionDeliveryRegistry(
    * transcript 比对收尾属时间窗扫描，已随命令终局事件化退役）。
    */
 
-  /** 唤醒该 session 全部持有期等待者（边沿到达；幂等——无等待者 no-op）。 */
+  /**
+   * 唤醒该 session 全部持有期等待者（边沿到达；幂等——无等待者 no-op）。
+   * [A-02-03 wave-2.5] 唤醒后清空集合（快照 → clear → 逐个唤醒）：resolver 已 resolve 即
+   * 不可重挂（waitDeliverable 重新等边沿时 add 新 resolver），持有已 resolve 的引用只会让
+   * Set 随运行时寿命单调增长；clear 后同批唤醒语义不变（唤醒是幂等边沿）。
+   */
   function notifyWaiters(state: RuntimeState): void {
-    for (const wake of [...state.holdWaiters]) wake()
+    const waiters = [...state.holdWaiters]
+    state.holdWaiters.clear()
+    for (const wake of waiters) wake()
   }
 
   /**
@@ -2130,6 +2137,7 @@ export function createSessionDeliveryRegistry(
       if (!rt) return
       rt.disposed = true
       notifyWaiters(rt) // disposed 后等待者不悬挂（B3：唤醒后循环首查 disposed 即返回）
+      rt.holdWaiters.clear() // [A-02-03 wave-2.5] dispose 同清：终态运行时不再持有 resolver 引用
       rt.unsubClient?.()
       rt.unsubSettled?.()
       rt.handle.dispose()
