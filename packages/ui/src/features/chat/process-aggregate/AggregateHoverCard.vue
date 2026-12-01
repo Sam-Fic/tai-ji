@@ -1,5 +1,5 @@
 <!--
-  过程卡 · 悬停浮层（D4 摘要通道）：工具步行悬停显示工具名 / 状态 / 耗时 / 完整参数 / 最多 8 行输出。
+  过程卡 · 悬停浮层（D4 摘要通道）：工具步行悬停显示工具名 / 状态 / 耗时 / 有界参数 / 有界输出。
   定位：传送到页面层、按触发行的视口矩形固定定位（行在限高滚动的窗口里，挂在行内的浮层会被
   窗口裁掉）；缺省弹在行上方，上方放不下（会顶出视口）时翻到行下方；左右不出视口。
   硬约束（可访问性规格）：不拦截鼠标（pointer-events-none——浮层区域内可正常滚动对话流）；
@@ -20,9 +20,9 @@
       <span :class="isFailed ? 'text-danger' : ''">{{ statusLabel }}</span>
       <span v-if="duration">{{ duration }}</span>
     </div>
-    <!-- 完整参数（pre-wrap 原样，与单步行省略相对的「看全」通道） -->
+    <!-- 有界参数预览（与单步行省略相对，不改变完整参数通道） -->
     <pre v-if="paramText" class="agg-hover-param mt-1 max-h-[160px] overflow-y-auto whitespace-pre-wrap break-all font-mono text-[length:var(--text-2xs)] leading-[1.5] text-neutral-mid" data-testid="agg-hover-param">{{ paramText }}</pre>
-    <!-- 输出前 8 行（含失败 error 文本兜底，ToolRow displayContent 同口径） -->
+    <!-- 有界输出预览（含失败 error 文本兜底，ToolRow displayContent 同口径） -->
     <pre v-if="outputPreview" class="agg-hover-output mt-1 whitespace-pre-wrap break-all font-mono text-[length:var(--text-2xs)] leading-[1.5] text-neutral-dim" data-testid="agg-hover-output">{{ outputPreview }}</pre>
   </div>
 </template>
@@ -32,7 +32,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ToolCall } from '@taiji/shared'
 import { formatDuration } from '../format-utils'
-import { toolArgSummaryText } from './tool-arg-summary'
+import { toolArgPreviewText, toolOutputPreviewText } from './tool-arg-summary'
 
 const props = defineProps<{
   /** 悬停锚定的工具调用（完整参数与输出数据源） */
@@ -43,8 +43,6 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-/** 浮层输出行数上限（最多 8 行） */
-const HOVER_OUTPUT_MAX_LINES = 8
 /** 浮层与触发行的间距、距视口边缘的最小留白 */
 const GAP_PX = 4
 const VIEWPORT_MARGIN_PX = 8
@@ -65,17 +63,13 @@ const duration = computed(() => {
   return formatDuration(Math.max(0, endTime - startTime))
 })
 
-/**
- * 参数摘要（字段序单源 tool-arg-summary：command/path/pattern/query/code——展示级提取，
- * 非成员资格判定）；未覆盖形态回退单行 JSON，与「完整参数」的浮层义务一致。
- */
-const paramText = computed(() => toolArgSummaryText(props.tool.input))
+/** 参数与输出均走共享有界预览，悬停不承载无界文本。 */
+const paramText = computed(() => toolArgPreviewText(props.tool.input))
 
-/** 输出前 8 行（「最多 8 行输出」）；output 空时失败 error 文本兜底 */
+/** 输出有界预览；output 空时失败 error 文本兜底 */
 const outputPreview = computed(() => {
   const raw = props.tool.output || (isFailed.value ? (props.tool.error ?? '') : '')
-  if (!raw) return ''
-  return raw.split('\n').slice(0, HOVER_OUTPUT_MAX_LINES).join('\n')
+  return toolOutputPreviewText(raw)
 })
 
 /* ── 定位：挂载后按实际尺寸定左右与上下方向 ── */

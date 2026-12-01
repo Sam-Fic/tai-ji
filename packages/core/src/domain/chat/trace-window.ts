@@ -13,6 +13,8 @@
  *   唯一判定源，splitProcessSegments 复用，不另设第二判定源。
  * - splitProcessSegments（过程段切段，chat-flow-process-aggregate U1）：回合内拍平块序列按
  *   text 边界切成聚合块段（类型族与契约条文在 ./process-segment，本文件只放实现）。
+ * - deriveProcessSegmentsIncremental：复用上次 blocks/segments 的增量切段；尾部追加只重切
+ *   开放尾段，非尾更新只重切所在段，text 内容变化复用全部段，结构漂移回退全量。
  *
  * 归属：chat 域纯函数（零 Vue/renderer 依赖），对齐 w1-w6 chat 域绞杀模式（core SSOT）。
  * ui 包经 @taiji/core/domain/chat 子路径 import。
@@ -288,4 +290,110 @@ export function splitProcessSegments(blocks: FlatBlock[]): ProcessSegment[] {
   flushGroup()
   flushSegment(false)
   return segments
+}
+
+/** 增量切段缓存：同时持上次输入与输出，调用方负责按回合隔离。 */
+export interface ProcessSegmentDerivation {
+  blocks: FlatBlock[]
+  segments: ProcessSegment[]
+}
+
+/**
+ * 复用上次切段结果派生当前过程段；previous 为空时等价于 splitProcessSegments。
+ *
+ * 只接受「前缀稳定 + 尾部追加」或「既有成员原位更新」：块数收缩、flatIndex 不连续、
+ * text/process 种类变化等结构漂移一律回退全量。text 内容变化不改变边界，全部段直接复用；
+ * 尾部追加始终纳入 [旧块数, 新块数) 后缀：与 dirty 开放尾段相邻时合并重切，否则作为独立
+ * range 派生；非尾成员变化只重切所在段，assistantStatus 翻转则重切该 assistant 所在的段。
+ *
+ * 返回新的 blocks/segments 数组但不修改旧缓存；未受影响段的对象引用保持不变。
+ */
+export function deriveProcessSegmentsIncremental(
+  blocks: FlatBlock[],
+  previous?: ProcessSegmentDerivation,
+): ProcessSegmentDerivation {
+  if (previous === undefined) return { blocks, segments: splitProcessSegments(blocks) }
+
+  const oldBlocks = previous.blocks
+  const oldSegments = previous.segments
+  const fallback = (): ProcessSegmentDerivation => ({
+    blocks,
+    segments: splitProcessSegments(blocks),
+  })
+  if (blocks.length < oldBlocks.length) return fallback()
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (blocks[i].flatIndex !== i) return fallback()
+  }
+
+  const segmentAt = new Map<number, number>()
+  const segmentsByAssistant = new Map<string, Set<number>>()
+  oldSegments.forEach((seg, segIndex) => {
+    for (const member of seg.members) {
+      segmentAt.set(member.flatIndex, segIndex)
+      const indexes = segmentsByAssistant.get(member.assistantId) ?? new Set<number>()
+      indexes.add(segIndex)
+      segmentsByAssistant.set(member.assistantId, indexes)
+    }
+  })
+  const dirty = new Set<number>()
+  for (let i = 0; i < oldBlocks.length; i += 1) {
+    const before = oldBlocks[i]
+    const next = blocks[i]
+    if (before.assistantId !== next.assistantId) return fallback()
+    if (before.block.kind !== next.block.kind) return fallback()
+    if (before.assistantStatus !== next.assistantStatus) {
+      // 状态属于 assistant，同一 assistant 跨 text 的多个段必须一起更新；映射只建一次，
+      // 避免每个块都全量扫描段成员。
+      for (const segIndex of segmentsByAssistant.get(next.assistantId) ?? []) dirty.add(segIndex)
+    }
+    // text 只作边界，其内容不参与段派生；其余块按 ref 身份检测不可变替换。
+    if (next.block.kind !== 'text' && before.block.ref !== next.block.ref) {
+      const segIndex = segmentAt.get(i)
+      if (segIndex === undefined) return fallback()
+      dirty.add(segIndex)
+    }
+  }
+
+  // 开放尾段会吸收追加成员（也可能被新 text 封闭），必须从段首重切。
+  if (blocks.length > oldBlocks.length && oldSegments.length > 0 && !oldSegments[oldSegments.length - 1].followedByText) {
+    dirty.add(oldSegments.length - 1)
+  }
+
+  const ordered = [...dirty].sort((a, b) => a - b)
+  const ranges: Array<{ start: number; end: number; firstSegment: number; count: number }> = []
+  for (const segIndex of ordered) {
+    const seg = oldSegments[segIndex]
+    const start = seg.members[0].flatIndex
+    const end = seg.members[seg.members.length - 1].flatIndex + 1
+    const last = ranges[ranges.length - 1]
+    if (last !== undefined && last.firstSegment + last.count === segIndex && last.end === start) {
+      last.end = end
+      last.count += 1
+    } else {
+      ranges.push({ start, end, firstSegment: segIndex, count: 1 })
+    }
+  }
+  // 追加后缀必须始终纳入派生：与 dirty 开放尾段相邻时合并重切，否则独立成段。
+  if (blocks.length > oldBlocks.length) {
+    const suffix = { start: oldBlocks.length, end: blocks.length, firstSegment: oldSegments.length, count: 0 }
+    const last = ranges[ranges.length - 1]
+    if (last !== undefined && last.firstSegment + last.count === suffix.firstSegment && last.end === suffix.start) {
+      last.end = suffix.end
+    } else {
+      ranges.push(suffix)
+    }
+  }
+
+  const result = oldSegments.slice()
+  for (const range of ranges) {
+    let end = range.end
+    if (blocks[end]?.block.kind === 'text') end += 1 // 保留封闭 text，重切后 followedByText 才为 true
+    const replacement = splitProcessSegments(blocks.slice(range.start, end))
+    // 开放尾段吸收追加块后可能新建后续段；其余区间的段数必须保持不变。
+    const growsTail = range.end === blocks.length && range.end > oldBlocks.length
+      && range.firstSegment + range.count === oldSegments.length
+    if (!growsTail && range.count > 0 && replacement.length !== range.count) return fallback()
+    result.splice(range.firstSegment, range.count, ...replacement)
+  }
+  return { blocks, segments: result }
 }
