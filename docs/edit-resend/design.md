@@ -372,6 +372,7 @@
 | runtime 侧「仅最后 user turn」校验 | 与现状截断语义一致（状态转移表第 8 行） | 否 | 用户反馈误删中间对话 |
 | 临界区内下游 await 零上界（hook 悬挂面，A-02-01） | ADR-0190 禁墙钟使预算化不合法；挂死收终归人（用户手动停止）——暴露面由本行显式登记，恢复指引 = 手动停止后重试 | 否 | pi hook 管线引入超时语义，或编排把 hook 移出临界区 |
 | 编辑稿原文多副本落盘不脱敏（P-09-2） | 权威源唯一化（segments 并入 session JSONL、outbox 终局压缩、pi 日志读响应信封化）属持久化单源立项范围（2026-12-01 分析结论，docs/todo/persistence-redundant-copies.md），本交付不修 | 否 | 持久化单源立项落地时 |
+| 内核 outbox 写失败注入形态（card-05/3） | 新增代码无自有写入口（快照走 get_entries RPC）；outbox 写失败的恢复归内核既有崩溃恢复面（reattach 重放），本交付不注入探针 | 否 | 持久化单源立项触碰 outbox 写路径时 |
 | label 值的功能化消费（树可视化区分编辑与撤回） | 生产代码无按 label 值分流的消费方（E-24；`trace-rows.ts` 读 label 值但仅 Trace 展示） | 否 | 出现按 label 值分流的消费方 |
 | VITE_MOCK 门面对 `session.editAndResend` 的完整流式模拟 | 验收禁 mock；门面采最小委托既有 mock `submitDelivery`（Q8 已裁决，mock 层如实回复受理语义），完整流式模拟不做 | 否 | mock 演示需要完整编辑重发流式形态 |
 | 被编辑旧消息的 segments sidecar 条目清理 | 题目「现状已接受」（边界转录 X5），完整清理随 session 删除统一治理 | 否 | session 删除 / 压缩统一治理立项 |
