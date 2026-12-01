@@ -6425,33 +6425,77 @@
           "kind": "probe",
           "ref": "scripts/probes/edit-resend/static-invariants.mjs"
         },
-    {
-      "kind": "probe",
-      "ref": "scripts/probes/edit-resend/real-busy-refusal.mjs"
-    },
-    {
-      "kind": "probe",
-      "ref": "scripts/probes/edit-resend/real-edit-entry-guard.mjs"
-    },
-    {
-      "kind": "probe",
-      "ref": "scripts/probes/edit-resend/orchestrator-paths.mjs"
-    },
-    {
-      "kind": "probe",
-      "ref": "scripts/probes/edit-resend/core-failure-converge.mjs"
-    },
-    {
-      "kind": "probe",
-      "ref": "scripts/probes/edit-resend/core-dual-route.mjs"
-    }
-  ],
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/real-busy-refusal.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/real-edit-entry-guard.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/orchestrator-paths.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/core-failure-converge.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/core-dual-route.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/c04-real-pi-signal.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/c08-real-pi-identity.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/c05-session-file-forms.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/a1-boundary-d.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/c07-core-pending-cancel.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/c04-cancel-sweep-window.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/r1-01-accept-recheck.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/r1-02-cancel-fail-consume.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/r1-03-fifo-session-file.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/r1-04-hook-reason-toast.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/r1-05-bare-uuid-aligned.mjs"
+        }
+      ],
       "trigger": "on-diff",
       "serial": true,
       "run": "node scripts/probes/edit-resend/real-edit-resend-context.mjs",
       "owner": "packages/runtime",
       "authority": "docs/edit-resend/acceptance.md",
-      "note": "Q4 裁决登记：L2 真机层不进 CI（每探针起独立 dev 实例，mock-http 通道记录模型请求体——「上下文不含旧消息」的唯一可观测面；依赖 .agents symlink 的 verify-taiji 装配库，RF-6）；执行口径与哨兵清单 = docs/edit-resend/acceptance.md T1/T2 行（T2 命令 = node scripts/probes/edit-resend/real-reopen-after-edit.mjs；B1 命令 = node scripts/probes/edit-resend/real-busy-refusal.mjs；B2 命令 = node scripts/probes/edit-resend/real-edit-entry-guard.mjs）；host-command-label.mjs 为 B11 轻量探针（真实 registerHostCommands + 记录调用 pi 假体，命令面 = acceptance B11 行，不起 dev 实例）；orchestrator-paths.mjs 为 B3–B9 轻量探针（脚本化 IPiEngine 替身 + 真实 registry/dispatcher/orchestrator，七场景按 --scenario 分跑）；core-failure-converge.mjs 为 B10 轻量探针、core-dual-route.mjs 为 B12 轻量探针（chatApi 端口替身驱动真实 createUseChat 与 chat store）；共享资源键 taiji-dev-instance 空载串行"
+      "note": "Q4 裁决登记：L2 真机层不进 CI（每探针起独立 dev 实例，mock-http 通道记录模型请求体——「上下文不含旧消息」的唯一可观测面；依赖 .agents symlink 的 verify-taiji 装配库，RF-6）；执行口径与哨兵清单 = docs/edit-resend/acceptance.md T1/T2 行（T2 命令 = node scripts/probes/edit-resend/real-reopen-after-edit.mjs；B1 命令 = node scripts/probes/edit-resend/real-busy-refusal.mjs；B2 命令 = node scripts/probes/edit-resend/real-edit-entry-guard.mjs）；host-command-label.mjs 为 B11 轻量探针（真实 registerHostCommands + 记录调用 pi 假体，命令面 = acceptance B11 行，不起 dev 实例）；orchestrator-paths.mjs 为 B3–B9 轻量探针（脚本化 IPiEngine 替身 + 真实 registry/dispatcher/orchestrator，七场景按 --scenario 分跑）；core-failure-converge.mjs 为 B10 轻量探针、core-dual-route.mjs 为 B12 轻量探针（chatApi 端口替身驱动真实 createUseChat 与 chat store）；R1-08 wave-3 升格：B13–B19 七条 case 探针自会话内 .run 产物迁入仓内（c04-real-pi-signal / c08-real-pi-identity / c05-session-file-forms / a1-boundary-d / c07-core-pending-cancel / c04-cancel-sweep-window + 依赖 lib a-lib / _realpi-lib，命令 = acceptance.md B13–B19 行）；r1-01~r1-05 为 wave-3 复审翻转探针（修复语义回归载体，prune-findings R1-* reproCmd 引用）；共享资源键 taiji-dev-instance 空载串行"
     }
   ]
 }

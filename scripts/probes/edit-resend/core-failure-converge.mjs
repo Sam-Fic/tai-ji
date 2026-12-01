@@ -210,9 +210,12 @@ function draftCallsFor(h) {
   const before = h.historyCount()
   const result = await h.submitEdit()
   // 重拉恰一次、旧消息回流（树未动基线恢复）、sendFailed toast 承载 hook 拒绝原因
+  //（R1-04 wave-3：原因 = 重拉前从错误气泡捕获的 hook 真实拒绝原因，不再静态串——
+  // 修复前本断言固化「toast 只含 envelope 静态串」的有损形态，随修复翻转）
   const refetched = h.historyCount() === before + 1
   const baselineRestored = h.partitionText().includes('OLD-MSG-7c1e') && h.partitionText().includes(OLD_ASSISTANT_TEXT)
-  const reasonToasted = h.toastCalls.some((m) => typeof m === 'string' && m.includes('Message blocked by plugin hook'))
+  const reasonToasted = h.toastCalls.some((m) => typeof m === 'string' && m.includes('被插件拦截'))
+    && !h.toastCalls.some((m) => typeof m === 'string' && m.includes('Message blocked by plugin hook'))
   const blockedOk = result === false && refetched && baselineRestored && reasonToasted
     && draftCallsFor(h).length === 1
   info('blocked-partition', h.partitionText())
