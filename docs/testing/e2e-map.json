@@ -6416,6 +6416,10 @@
         {
           "kind": "probe",
           "ref": "scripts/probes/edit-resend/real-reopen-after-edit.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/host-command-label.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -6423,7 +6427,7 @@
       "run": "node scripts/probes/edit-resend/real-edit-resend-context.mjs",
       "owner": "packages/runtime",
       "authority": "docs/edit-resend/acceptance.md",
-      "note": "Q4 裁决登记：L2 真机层不进 CI（每探针起独立 dev 实例，mock-http 通道记录模型请求体——「上下文不含旧消息」的唯一可观测面；依赖 .agents symlink 的 verify-taiji 装配库，RF-6）；执行口径与哨兵清单 = docs/edit-resend/acceptance.md T1/T2 行（T2 命令 = node scripts/probes/edit-resend/real-reopen-after-edit.mjs）；共享资源键 taiji-dev-instance 空载串行"
+      "note": "Q4 裁决登记：L2 真机层不进 CI（每探针起独立 dev 实例，mock-http 通道记录模型请求体——「上下文不含旧消息」的唯一可观测面；依赖 .agents symlink 的 verify-taiji 装配库，RF-6）；执行口径与哨兵清单 = docs/edit-resend/acceptance.md T1/T2 行（T2 命令 = node scripts/probes/edit-resend/real-reopen-after-edit.mjs）；host-command-label.mjs 为 B11 轻量探针（真实 registerHostCommands + 记录调用 pi 假体，命令面 = acceptance B11 行，不起 dev 实例）；共享资源键 taiji-dev-instance 空载串行"
     }
   ]
 }
