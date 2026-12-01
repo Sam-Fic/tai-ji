@@ -523,8 +523,41 @@ describe('process-aggregate-block expanded body (flat units)', () => {
     expect(okRow.find('[data-testid="agg-tool-duration"]').text()).not.toBe('');
     const failRow = wrapper.findAll('[data-testid="agg-tool-row"]')[1];
     expect(failRow.find('[data-testid="agg-tool-failed"]').exists()).toBe(true);
+    expect(failRow.find('[data-testid="agg-tool-exit"]').text()).toBe('exit 1');
+    expect(failRow.find('.bg-danger').exists()).toBe(true);
+    expect(failRow.classes()).not.toContain('agg-tool-row--failed');
+    expect(failRow.attributes('style')).toBeUndefined();
     expect(wrapper.text()).not.toContain('更早');
     expect(wrapper.text()).not.toContain('重试');
+  });
+
+  it('非 bash 失败只显示圆点，不伪造 exit N', async () => {
+    const failed = makeToolFlat({ toolName: 'read', status: 'error', error: 'ENOENT', endTime: 3200 });
+    const wrapper = await mountExpanded(makeSegment([failed], { followedByText: true }));
+    const row = wrapper.find('[data-testid="agg-tool-row"]');
+    expect(row.find('[data-testid="agg-tool-failed"] .bg-danger').exists()).toBe(true);
+    expect(row.find('[data-testid="agg-tool-exit"]').exists()).toBe(false);
+  });
+
+  it('bash 优先使用结构化 exitCode，不从任意输出文本猜退出码', async () => {
+    const structured = makeToolFlat({
+      toolName: 'bash',
+      status: 'error',
+      details: { exitCode: 2 },
+      error: 'command failed',
+      endTime: 3200,
+    });
+    const wrapper = await mountExpanded(makeSegment([structured], { followedByText: true }));
+    expect(wrapper.find('[data-testid="agg-tool-exit"]').text()).toBe('exit 2');
+
+    const noisy = makeToolFlat({
+      toolName: 'bash',
+      status: 'error',
+      error: 'log line: exit 0\nactual failure',
+      endTime: 3200,
+    });
+    const noisyWrapper = await mountExpanded(makeSegment([noisy], { followedByText: true }));
+    expect(noisyWrapper.find('[data-testid="agg-tool-exit"]').exists()).toBe(false);
   });
 
   it('edit 行 diff 摘要（+N −N，core diffStat 口径）', async () => {

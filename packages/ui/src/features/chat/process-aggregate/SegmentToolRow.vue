@@ -1,7 +1,8 @@
 <!--
   聚合块 · 段内单步行（chat-flow-process-aggregate U2）：展开平铺与聚合条共用的工具行。
   形态（任务书硬约束）：工具名 + 参数（超宽 min(420px,52%) 省略；窄屏 11px）+ diff 摘要 + 耗时 +
-  失败标记；失败行在场标红（AX6：失败是段的正式成员，不做可见性剔除）；重试标记不渲染
+  失败标记；失败行不染红、不描边、不动画，仅在行尾显示 7px danger 圆点；bash 可解析退出码时
+  追加中性 exit N 标签（AX6：失败是段的正式成员，不做可见性剔除）；重试标记不渲染
   （无结构判定源，D4 裁决——demo 数据里的重试标记不进生产口径）。
   详情通道分工（D4）：悬停 → 浮层摘要（本组件内显隐）；点击 / Enter / Space → emit
   open-detail（右侧抽屉由 U4 接线；点击同时收浮层 = 「开抽屉时消失」路径之一）。
@@ -13,7 +14,6 @@
 <template>
   <div
     class="agg-tool-row group/aggrow relative -mx-2 flex min-w-0 cursor-pointer select-none items-baseline gap-[8px] rounded-[var(--radius-xs)] px-2 py-0.5 hover:bg-[color:var(--hover-tint)]"
-    :class="isFailed ? 'agg-tool-row--failed' : ''"
     role="button"
     tabindex="0"
     data-testid="agg-tool-row"
@@ -23,10 +23,9 @@
     @keydown.enter.stop.prevent="onRowClick"
     @keydown.space.stop.prevent="onRowClick"
   >
-    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标二选一切换；
-         失败行图标染 danger（状态色只落图标，行文字恒行层级——demo .tool .t-name 同规） -->
+    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败不切 icon、不染红。 -->
     <RunningBlockIcon v-if="isRunning" kind="tool-other" />
-    <component :is="headerIcon" v-else :class="[BLOCK_ICON_CLASS, isFailed ? 'text-danger' : '', 'self-center']" />
+    <component :is="headerIcon" v-else :class="[BLOCK_ICON_CLASS, 'self-center']" />
     <span class="shrink-0 text-neutral-mid">{{ tool.toolName }}</span>
     <!-- 参数摘要：超宽 min(420px,52%) 省略（任务书硬约束；完整参数走浮层/抽屉）；
          窄屏 11px = --text-2xs 令牌（chat 语境 11px 基准，D4 采用栏 demo 规格），判定源 =
@@ -43,18 +42,19 @@
       class="shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
       data-testid="agg-tool-diffstat"
     >+{{ tool.diffStat.additions }} −{{ tool.diffStat.deletions }}</span>
-    <!-- 失败标记（危险色文字；行左缘另有呼吸微光动画，scoped 尾部） -->
-    <span
-      v-if="isFailed"
-      class="shrink-0 rounded-[var(--radius-xs)] bg-danger-soft px-1.5 py-px text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-danger"
-      data-testid="agg-tool-failed"
-    >{{ t('panel.message.aggRowFailed') }}</span>
-    <!-- 耗时（行尾 mono dim；running 无 endTime 不渲染） -->
-    <span
-      v-if="duration"
-      class="ml-auto shrink-0 font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
-      data-testid="agg-tool-duration"
-    >{{ duration }}</span>
+    <!-- 失败只作低显著度扫读锚点：7px danger 圆点；bash 有确定退出码时追加中性 exit N。 -->
+    <span v-if="isFailed || duration" class="ml-auto flex shrink-0 items-center gap-[6px]">
+      <span v-if="isFailed" class="inline-flex items-center gap-[6px]" data-testid="agg-tool-failed">
+        <span class="size-[7px] rounded-full bg-danger" aria-hidden="true" />
+        <span v-if="exitCode !== null" class="rounded-[var(--radius-xs)] bg-bg-elevated px-1.5 py-px font-mono text-[length:var(--text-2xs)] leading-none text-neutral-mid" data-testid="agg-tool-exit">exit {{ exitCode }}</span>
+        <span class="sr-only">{{ t('panel.message.aggRowFailed') }}</span>
+      </span>
+      <span
+        v-if="duration"
+        class="font-mono text-[length:var(--text-2xs)] tabular-nums text-neutral-dim"
+        data-testid="agg-tool-duration"
+      >{{ duration }}</span>
+    </span>
     <!-- 悬停浮层：v-if 挂载（happy-dom 可断言存在性）；显隐归本组件（滚动/缩放/Esc 全局监听） -->
     <AggregateHoverCard v-if="cardVisible" :tool="tool" />
   </div>
@@ -96,6 +96,15 @@ const duration = computed(() => {
   const { startTime, endTime } = props.tool
   if (typeof startTime !== 'number' || typeof endTime !== 'number') return ''
   return formatDuration(Math.max(0, endTime - startTime))
+})
+
+/** bash 退出码：优先结构化 details，其次只接受 error 文本的纯 exit N 形态，避免从任意输出误判。 */
+const exitCode = computed<number | null>(() => {
+  if (props.tool.toolName !== 'bash') return null
+  const structured = props.tool.details?.exitCode
+  if (typeof structured === 'number' && Number.isFinite(structured)) return structured
+  const match = /^exit(?:\s+code)?\s+(-?\d+)$/i.exec(props.tool.error?.trim() ?? '')
+  return match ? Number(match[1]) : null
 })
 
 /**
@@ -140,29 +149,3 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
 })
 </script>
-
-<style scoped>
-/* 失败行呼吸微光（1.6s，仅左缘红渐隐——D10 动效清单；成功重试调用不染红：
-   判定源 = status==='error' 事实，无重试推断）。悬停底色走模板层 --hover-tint
-   任意值类，无 scoped 规则体。 */
-.agg-tool-row--failed {
-  border-left: 2px solid var(--danger);
-  animation: agg-fail-glow 1.6s ease-in-out infinite;
-}
-
-@keyframes agg-fail-glow {
-  0%,
-  100% {
-    box-shadow: -2px 0 6px -2px color-mix(in oklch, var(--danger) 35%, transparent);
-  }
-  50% {
-    box-shadow: -2px 0 10px -1px color-mix(in oklch, var(--danger) 60%, transparent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agg-tool-row--failed {
-    animation: none;
-  }
-}
-</style>
