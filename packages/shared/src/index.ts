@@ -41,6 +41,8 @@ export type {
   DeliveryPeekReply, DeliveryEditReply,
   // 消息撤回（message revoke，U3）：revokeMessage RPC 的错误码闭集 + reply 判别 union
   RevokeMessageErrorCode, SessionRevokeMessageReply,
+  // 编辑重发（edit-resend）：editAndResend RPC 的 reply 判别 union（错误臂复用撤回六码闭集）
+  SessionEditAndResendReply,
   // workflow 可视化（workflow-visualization U2 协议冻结）：两条拉取 RPC 的错误码
   // 闭集 + reply 判别 union（runtime handler 落码 + renderer 错误归一跨包消费）
   WorkflowDagErrorCode, WorkflowDagReply, WorkflowRunEventsErrorCode, WorkflowRunEventsReply,
@@ -74,6 +76,9 @@ export type {
 // 消息撤回（U3）：__taiji_nav__ 信令命令名常量——U4 runtime 编排跨包消费；
 // 本文件对 protocol.ts 是显式 allowlist（非 export *），漏登记会使常量对下游不可达。
 export { TAIJI_NAV_COMMAND } from './protocol'
+// 编辑重发（edit-resend）：__taiji_nav__ label 闭集的「编辑」取值——runtime 编辑重发编排
+// 跨包消费（同一 allowlist 纪律）。
+export { TAIJI_NAV_LABEL_EDITED } from './protocol'
 // plugin 系下行帧类型全集（wire SSOT 运行时可迭代投影，成员类型 PluginDownlinkType
 // 在上方 type 块）——renderer 侧 bridge 对账测试取数源（plugin-downlink-contract）
 export { PLUGIN_DOWNLINK_TYPES } from './protocol'
