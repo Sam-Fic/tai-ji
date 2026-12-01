@@ -13,7 +13,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   MSG_ID_TAG_RE,
-  MESSAGE_CLIENT_UUID_RE,
   isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
@@ -298,9 +297,9 @@ describe('isMessageClientUuid（消息身份谓词，P-06-03 wave-2.5）', () =>
     ]
     for (const v of bad) expect(isMessageClientUuid(v), String(v)).toBe(false)
   })
-  it('正则全串锚定（^…$，无旗标——部分匹配与隐式转换不误放行）', () => {
-    expect(MESSAGE_CLIENT_UUID_RE.test(`x${GOOD}`)).toBe(false)
-    expect(MESSAGE_CLIENT_UUID_RE.test(`${GOOD}x`)).toBe(false)
-    expect(MESSAGE_CLIENT_UUID_RE.test(` ${GOOD} `)).toBe(false)
+  it('正则全串锚定（^…$，无旗标——部分匹配与隐式转换不误放行；经导出谓词验证，正则本体不导出）', () => {
+    expect(isMessageClientUuid(`x${GOOD}`)).toBe(false)
+    expect(isMessageClientUuid(`${GOOD}x`)).toBe(false)
+    expect(isMessageClientUuid(` ${GOOD} `)).toBe(false)
   })
 })

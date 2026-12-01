@@ -203,8 +203,10 @@ export const MSG_ID_UUID_SEGMENT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * 消息身份 clientUuid 全串锚定正则（`u-<uuid>` 严格小写 8-4-4-4-12，不带 i 旗标）。
  * 合法集 = core 发号器输出集（produce = judge 契约对）：uuid 段与 MSG_ID_UUID_SEGMENT
  * 单点同源；大写 hex 不是任何产生方的输出，接受它等于给同一身份开第二种拼写。
+ * 不导出（R1-14 wave-3 卫生，对齐 P-07-5「全仓零外部引用不导出」同一标准）：生产消费面
+ * 全部经下方谓词 isMessageClientUuid（导出单点），正则是谓词私有实现细节。
  */
-export const MESSAGE_CLIENT_UUID_RE = new RegExp(`^u-${MSG_ID_UUID_SEGMENT}$`)
+const MESSAGE_CLIENT_UUID_RE = new RegExp(`^u-${MSG_ID_UUID_SEGMENT}$`)
 
 /**
  * 消息身份 clientUuid 谓词（P-06-03 wave-2.5）：`u-<uuid>` 形态判定单点。消费方 =
