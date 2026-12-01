@@ -368,7 +368,8 @@ testid 以组件 template 内 data-testid 属性为准。
 | `tray-native-panel` | 面板容器（`data-kind` = 面板类型；`data-pinned` = pin 态） |
 | `tray-panel-tabs` / `tray-panel-tab-{running|ended}` / `tray-panel-tab-count-{bucket}` | 分桶筛选槽（进行中 / 已结束两桶） |
 | `tray-bash-row` / `tray-subagent-row` / `tray-workflow-row` | 各面板行（行内操作仅 pin 态） |
-| `tray-widget-button` / `tray-widget-panel` / `tray-widget-panel-progress-fill` | 协议 widget 区条目与面板（todo / goal） |
+| `tray-widget-button` / `tray-widget-panel` / `tray-widget-panel-progress-fill` | 协议 widget 区条目与面板（todo / goal / subagent / workflow） |
+| `list-tree-full-{i}-content` / `-text` / `-copy` | 协议 list-tree 行的悬停浮层（`TreeItem.fullLabel` 声明时：显示完整文本 + 复制按钮；缺省 = 无该浮层） |
 
 **模式可见性（chip + 声明行）**：
 
