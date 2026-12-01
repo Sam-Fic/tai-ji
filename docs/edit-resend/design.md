@@ -90,7 +90,7 @@
 
 **难点**：
 
-1. **回退与投递的原子性**。两段 RPC（先撤回再提交）之间存在窗口，其他提交可先出站挂到新 leaf。解法 = 单 RPC + 临界区内投递：投递内核在 revoking 置位期把新受理条目的出站挂起到 hold 释放边沿（`session-delivery-registry.ts:855-862` currentHold 把 revoking 列为第四判定输入；`:841-852` waitDeliverable 等边沿），而释放边沿由编排的 `finally` 产生。时序（c2 outbox 先行重排，wave-2.5）：受理（内核 persist 落盘 outbox record）在回退信令之前、出站在复核通过之后放行；复核 / 信令失败分支经 `finally` 撤销已受理条目（`registry.cancel`，零出站）——「nav 落盘与内核受理之间」的崩溃窗（A-02-02）由受理先行结构性消除。「新 prompt 是回退后新 leaf 上的第一条」对 cancel 步之后无并发受理成立（E-06，D2 探针 12/12 核实并收窄）：cancel 步之后受理的并发条目与编辑稿在同一释放边沿按受理序出站（并发条目先于编辑稿——破顺序承诺、不破上下文隔离，登记取舍）；`beginRevokeHold` 时已越过 `waitDeliverable`、卡在 `ensureActive`/`inject` 的条目 cancel 后仍出站（内核既有暴露面，撤回同款，登记 docs/todo）。两边界均不破坏 G01（旧消息不回上下文）。
+1. **回退与投递的原子性**。两段 RPC（先撤回再提交）之间存在窗口，其他提交可先出站挂到新 leaf。解法 = 单 RPC + 临界区内投递：投递内核在 revoking 置位期把新受理条目的出站挂起到 hold 释放边沿（`session-delivery-registry.ts:855-862` currentHold 把 revoking 列为第四判定输入；`:841-852` waitDeliverable 等边沿），而释放边沿由编排的 `finally` 产生。时序（c2 outbox 先行重排，wave-2.5）：受理（内核 persist 落盘 outbox record）在回退信令之前、出站在复核通过之后放行；复核 / 信令失败分支经 `finally` 消费 `registry.cancel` 回执撤销已受理条目（撤销成功 = 零出站；撤销未兑现（内核终局记录落盘失败，条目 failed 留守）→ reply 升级 nav-failed 不确定族 + 防御性失效，出站残余归内核 persist 失败期既有暴露面登记——R1-02 wave-3 部分修）——「nav 落盘与内核受理之间」的崩溃窗（A-02-02）由受理先行结构性消除。「新 prompt 是回退后新 leaf 上的第一条」对 cancel 步之后无并发受理成立（E-06，D2 探针 12/12 核实并收窄）：cancel 步之后受理的并发条目与编辑稿在同一释放边沿按受理序出站（并发条目先于编辑稿——破顺序承诺、不破上下文隔离，登记取舍）；`beginRevokeHold` 时已越过 `waitDeliverable`、卡在 `ensureActive`/`inject` 的条目 cancel 后仍出站（内核既有暴露面，撤回同款，登记 docs/todo）。两边界均不破坏 G01（旧消息不回上下文）。
 2. **失败后界面与事实一致**。失败分三类：信令前失败（树未动）、复核不过（不确定态）、回退成功但投递失败（树已回退、消息未发）。界面不能靠本地快照回滚——回退成功后被插件否决时 runtime 已广播错误气泡，快照回滚会把这条气泡抹掉。解法 = 失败后重拉 `session.history` 并经 `reconcileHistory` 合并：合并以服务端基线为准，只保护流式尾部（`store.ts:161-309` mergeBaselineWithLive），树未回退时旧消息由基线补回，树已回退时旧消息自然消失；编辑稿经 `restoreDraft` 回填输入框。
 3. **reply 与 live 事件无顺序契约**。`message_end(user)` 送达回执可能先于 RPC reply 到达（`useChat.ts:1029-1043` 已登记该极端时序）。若把本地截断推迟到 reply 之后，`truncateFrom(含)` 可能切掉已入流的新 user 或流式中的 assistant。解法 = 保留现状的乐观截断（RPC 发出前同步切片），成功路径与现状 `submitNewMessage` 序列逐字节同构，不引入新竞态；失败路径按难点 2 收敛。
 4. **目标 id 两空间与第二次编辑**。目标可能是 `u-<uuid>`（live）或 pi entryId（重开/基线）；第二次编辑时目标的父链上已有一条 label 锚。撤回的 `locateTarget` 与复核谓词（按 entry.id 集合判定，不按字符串包含）已覆盖这两点，直接共享。
@@ -123,7 +123,7 @@
 
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
-| F1（选定）：单 RPC，临界区内投递 | `beginRevokeHold` → 空闲/workflow 检查 → cancel active → 定位 → 信令前校验 → 回退信令 → 复核 → 派生态失效 → `dispatcher.sendMessage`（hook + `submitToKernel`）→ `finally endRevokeHold`；内核因 revoking 持有把该条目出站挂起到释放边沿 | revoking hold = 投递内核私有标志 packages/runtime/src/services/session/session-delivery-registry.ts:504 session 文件同上 | 选定。投递受理与 hold 释放同在一个 try/finally；「新 prompt 必是回退后第一条」对 cancel 步之后无并发受理成立（E-06 已核并收窄，边界 B/D 见难点 1）；受理先于信令（c2，出站挂起到释放边沿、失败撤销受理条目）；reply 一次往返；hold 泄漏防线照搬撤回的 try/finally 硬契约 |
+| F1（选定）：单 RPC，临界区内投递 | `beginRevokeHold` → 空闲/workflow 检查 → 定位 → role/user 校验 → 信令前校验（链完整性预检）→ cancel active → 二次空闲复查 → 受理 `dispatcher.sendMessage`（hook + `submitToKernel`，c2）→ 受理后 occupancy 复查（R1-01 wave-3）→ 回退信令 → 复核 → 盘面验证 → 派生态失效 → `finally`（撤销受理条目 + `endRevokeHold`）；内核因 revoking 持有把该条目出站挂起到释放边沿 | revoking hold = 投递内核私有标志 packages/runtime/src/services/session/session-delivery-registry.ts:504 session 文件同上 | 选定。投递受理与 hold 释放同在一个 try/finally；「新 prompt 必是回退后第一条」对 cancel 步之后无并发受理成立（E-06 已核并收窄，边界 B/D 见难点 1）；受理先于信令（c2，出站挂起到释放边沿、失败撤销受理条目）；reply 一次往返；hold 泄漏防线照搬撤回的 try/finally 硬契约 |
 | F2：先释放 hold 再投递 | 临界区只包回退，`finally` 之后调 `sendMessage` | 同上 | 否决。释放到投递之间无互斥，其他提交可先出站；reply 语义退化为「已回退，投递结果另算」 |
 | F3：两段式 RPC（回退专用 RPC + 既有 `delivery.submit`） | 新 RPC 只做回退，core 再调提交 | 同 A-core | 否决。与 A-core 同样的顺序缺口，只是把回退做成了专用接口 |
 
@@ -238,7 +238,7 @@
 | 内核 revoking hold | 任一失败路径（busy / no-mapping / workflow-running / nav-failed / hook 否决 / 编排抛错） | 编排收尾 | 自动路径 | 同会话 | 是 | B3、B4、B5、B6、B7、B8 |
 | 派生态（SessionRecords 缓存与插件镜像） | 树已回退且复核通过，或复核不确定态 | 失效重建 | 自动路径 | 同会话 | 是 | B5、B9 |
 | renderer 消息分区 | 编辑重发失败且树可能未回退（六码闭集 / 传输级 / 未知） | 回到事实状态 | 自动路径 | 同会话 | 是 | B10 |
-| renderer 消息分区 | 编辑重发失败且树已回退（message_blocked / delivery_unsupported） | 保留错误气泡、回填编辑稿 | 自动路径 | 同会话 | 是 | B10 |
+| renderer 消息分区 | 编辑重发失败（message_blocked / delivery_unsupported——c2 后发生在受理阶段，树未动族） | 重拉 history（气泡被基线抹回，hook 真实拒绝原因重拉前捕获进 toast——R1-04 wave-3）+ 回填编辑稿 | 自动路径 | 同会话 | 是 | B10 |
 | 编辑稿 | 任一失败 | 不丢失（回填输入框） | 自动路径 | 同会话 | 是 | B10 |
 | session 文件集合 | 编辑重发成功 | 写入 | 自动路径 | 跨会话（重启后） | 是 | T1 |
 | session 文件既有字节 | 编辑重发成功 | 写入 | 自动路径 | 跨会话（重启后） | 是 | T1 |
@@ -253,8 +253,8 @@
 | 编辑稿 content | trim 后以 `/` 开头（命令形态） | 提交编辑重发 | 命令通道、自动路径 | 同会话 | 是 | B13（wave-1 / P-04-01）：编排入口进 hold 前拒绝 `content-blocked`，零树操作零投递，不改写用户内容 |
 | 编辑目标 | 非 user entry（assistant / label / custom） | 提交编辑重发 | 命令通道 | 同会话 | 是 | B14（wave-1 / P-07-2 / P-04-03 / A-01-06）：信令前 role=user 校验拒绝 `no-mapping`，零信令零树操作 |
 | 活跃链 | 断裂 / 环（信令前快照判定） | 提交编辑重发 | 命令通道、自动路径 | 同会话 | 是 | B15（wave-1 / P-05-02 / P-05-03）：信令前预检拒绝 `nav-failed`，零信令零树操作（原形态依赖 pi 兜底或回退落盘后复核失败） |
-| session 忙闲 | 入口空闲但信令前转忙（在途窗口绕过） | 发回退信令前 | 自动路径 | 同会话 | 是 | B16（wave-1 / A-01-01）：信令前二次空闲复查拒绝 `busy`，不发信令不投递 |
-| label 持久化锚 | 复核通过但 session 文件尾无锚（落盘失败形态） | 投递前 | 自动路径 | 同会话 | 是 | B17（wave-1 / P-05-01）：盘面验证拒绝 `nav-failed` + 防御性失效，不投递（原形态 edited:true 假成功） |
+| session 忙闲 | 入口空闲但信令前转忙（在途窗口绕过，含 hook 等待窗） | 发回退信令前 | 自动路径 | 同会话 | 是 | B16（wave-1 / A-01-01；R1-01 wave-3 受理后补一次）：入口、受理前与受理后（信令前最后一道）各一次空闲复查拒绝 `busy`，不发信令不投递（受理后拒绝经 finally 撤销已受理条目） |
+| label 持久化锚 | 复核通过但 session 文件尾无锚（落盘失败形态）；session 文件非常规形态（FIFO / 目录占位，R1-03 wave-3） | 投递前 | 自动路径 | 同会话 | 是 | B17（wave-1 / P-05-01）：盘面验证拒绝 `nav-failed` + 防御性失效，不投递（原形态 edited:true 假成功）；尾读窗 64KB（锚行 + 并发追加余量，不全文读）；增信边界 fail-open 出口两处按内存复核放行——sessionFilePath 缺席（替身装配）与读侧故障（文件被删 / 权限）；非常规文件形态不 fail-open（盘面结构性不可证 → nav-failed），lstat 前置在 openSync 之前（FIFO open('r') 同步阻塞主线程） |
 | 未送达目标 delivery.cancel reply | `cancelled:false`（竞态落败 / 拒撤） | 截断 + 重发前 | 自动路径 | 同会话 | 是 | B18（wave-1 / P-07-1 / P-08-1）：不截断不重发 + `editResendCancelRace` toast，零静默 |
 | 内核 active 条目清扫 | 编排前置拒绝（no-mapping / nav-failed / content-blocked） | cancel 步 | 自动路径 | 同会话 | 是 | B19（wave-1 / P-04-04）：清扫置于信令前校验之后、集合冻结在编排入口——前置拒绝零清扫副作用，不扫 hold 后新受理条目 |
 
@@ -289,6 +289,9 @@
 - packages/ui/src/locale/
 - .changeset/
 - scripts/probes/edit-resend/
+- .githooks/check_pi_direct_write.py （wave-3 / R1-08：探针迁入仓内所需的登记例外条目——检查自身设计的豁免闭环，登记表 §4 ㉒）
+- docs/architecture/data-source-registry.md （wave-3 / R1-08：同上 §4 ㉒ 条目——探针 tmp 树 pi 配置装配写点登记）
+- scripts/perf-probes/ （wave-3 / R1-05：clientUuid 谓词收紧后的仓内 WS 客户端对账面——机械替换对齐 wire 文法）
 - scripts/check-cross-process-literals.mjs
 - docs/testing/01-chat-panel-composer.md
 - docs/testing/e2e-map.json
@@ -297,7 +300,7 @@
 - docs/adr/decisions.md
 - docs/todo/ （仅限本交付相关登记文件：崩溃窗 c2、内核 hold 生命周期缺口、prompt 通道收敛、持久化冗余副本）
 - packages/shared/src/message.ts （wave-2.5 / P-06-03：只允许新增 clientUuid 谓词与文法常量，紧邻 MSG_ID_UUID_SEGMENT）
-- packages/runtime/src/services/session/session-delivery-registry.ts （wave-2.5 / A-02-03：只允许 holdWaiters 生命周期清理两处——notifyWaiters 快照→clear→唤醒、dispose 同清；零行为变化）
+- packages/runtime/src/services/session/session-delivery-registry.ts （wave-2.5 / A-02-03：只允许 holdWaiters 生命周期清理——notifyWaiters 快照→clear→唤醒、dispose 同清；R1-14 wave-3：dispose 独立二次 clear 经核实为空操作（notifyWaiters 内 clear 与其之间无可插入等待者的同步点，resolver 续体走微任务）已移除，dispose 路径清空语义由 notifyWaiters 承载，仓内单测 delivery-hold-waiters-lifecycle.test.ts 钉住）
 - packages/mobile-renderer/src/shell/app-runtime.ts
 - scripts/check-session-hidden-surface.mjs
 - docs/testing/domain-slices/chat.json
@@ -330,7 +333,7 @@
 
 ### 选定方案实现要点（给执行者，契约细节见 `api.md`）
 
-1. runtime 新增 `EditResendOrchestrator`（建议新增，`packages/runtime/src/services/session/edit-resend-orchestrator.ts`），步骤（c2 outbox 先行时序，wave-2.5）：`beginRevokeHold` 失败回 busy → 空闲检查 → workflow 检查 → cancel 全部 active 条目 → 拉活 + `get_entries` 快照 → `locateTarget` → 信令前校验（目标不在活跃链 → no-mapping，不发信令）→ 取 expectedParentId → `dispatcher.sendMessage(sessionId, content, images, clientUuid)`（受理，出站被 hold 挂起；hook 否决 / 内核未接线在受理阶段短路）→ `sendSystemCommand('/__taiji_nav__ <entryId> <label>')` → 复核（重取 pi 句柄；读失败 / 链断裂 / 目标仍在链 / 父节点未到达 → 防御性失效后回 nav-failed）→ 派生态失效两路 → 成功放行出站；受理后任何失败分支 / 异常 → `finally` 内 `registry.cancel` 撤销受理条目 + `endRevokeHold`。
+1. runtime 新增 `EditResendOrchestrator`（建议新增，`packages/runtime/src/services/session/edit-resend-orchestrator.ts`），步骤（c2 outbox 先行时序，wave-2.5；R1-01 / R1-03 wave-3 同步）：`beginRevokeHold` 失败回 busy → 空闲检查 → workflow 检查 → 拉活 + `get_entries` 快照 → `locateTarget` → 目标 role=user 校验（非 user → no-mapping）→ 信令前校验（目标不在活跃链 → no-mapping；链断裂 / 环 → nav-failed，均零信令零树操作）→ 取 expectedParentId → cancel 全部 active 条目（集合 = 编排入口快照）→ 二次空闲复查（非空闲 → busy）→ `dispatcher.sendMessage(sessionId, content, clientUuid)`（受理，出站被 hold 挂起；hook 否决 / 内核未接线在受理阶段短路；images 形参已随 P-07-5 wave-1 删除）→ 受理后 occupancy 复查（R1-01，非空闲 → busy + finally 撤销已受理条目）→ `sendSystemCommand('/__taiji_nav__ <entryId> <label>')` → 复核（重取 pi 句柄；读失败 / 链断裂 / 目标仍在链 / 父节点未到达 → 防御性失效后回 nav-failed）→ 盘面验证（session 文件尾 64KB 读 label 锚；缺失 / 文件非常规形态 → 防御性失效 + nav-failed）→ 派生态失效两路 → 成功放行出站；受理后任何失败分支 / 异常 → `finally` 内消费 `registry.cancel` 回执撤销受理条目（未兑现 → 升级 nav-failed + 防御性失效，R1-02 wave-3）+ `endRevokeHold`。
 2. `RevokeOrchestrator` 的纯函数搬到 `session-tree-snapshot.ts`（建议新增）后改为 import，行为逐字节不变。其中复核 `verifyRewind` 原为 private 方法且带 `invalidateDerived` 失效副作用（`revoke-orchestrator.ts:395-432`）：三判定抽成纯函数进共享模块，失效副作用留在撤回 / 编辑两编排各自调用点（C-09）。`REVOKED_SIGNAL_CUSTOM_TYPE` 常量留在 `revoke-orchestrator.ts`（`check-cross-process-literals.mjs:54-60` 钉死双文件，E-24）。
 3. host-internals：`__taiji_nav__` handler 解析 `<entryId> [label]`，label 闭集校验，显式 `await ctx.navigateTree(entryId, { summarize: false, label })`。
 4. core `editAndResend`：空稿/忙早退 → 双态路由（难点 8）：`findDeliveryEntry(sid, userMessageId)` 存在且 `state !== 'delivered'` → `delivery.cancel` + 普通发送（保持现状语义，case B12）；否则乐观 `truncateFrom` → 生成 clientUuid → `chatApi.editAndResend(...)` → 成功：受理后记账（从 `submitNewMessage` 尾段提取为内部函数，send / followUp 共用）；失败：按下表收敛后返回 false。
@@ -372,7 +375,7 @@
 | runtime 侧「仅最后 user turn」校验 | 与现状截断语义一致（状态转移表第 8 行） | 否 | 用户反馈误删中间对话 |
 | 临界区内下游 await 零上界（hook 悬挂面，A-02-01） | ADR-0190 禁墙钟使预算化不合法；挂死收终归人（用户手动停止）——暴露面由本行显式登记，恢复指引 = 手动停止后重试 | 否 | pi hook 管线引入超时语义，或编排把 hook 移出临界区 |
 | 编辑稿原文多副本落盘不脱敏（P-09-2） | 权威源唯一化（segments 并入 session JSONL、outbox 终局压缩、pi 日志读响应信封化）属持久化单源立项范围（2026-12-01 分析结论，docs/todo/persistence-redundant-copies.md），本交付不修 | 否 | 持久化单源立项落地时 |
-| 内核 outbox 写失败注入形态（card-05/3） | 新增代码无自有写入口（快照走 get_entries RPC）；outbox 写失败的恢复归内核既有崩溃恢复面（reattach 重放），本交付不注入探针 | 否 | 持久化单源立项触碰 outbox 写路径时 |
+| 内核 outbox 写失败注入形态（card-05/3） | c2 受理先行后编排自身有 outbox 写依赖（受理 + 撤销终局记录）；撤销终局记录落盘失败的编排侧消费已落地（R1-02 wave-3 部分修：reply 升级 nav-failed + 防御性失效 + 重拉收敛），内核 persist 失败期出站不可阻为既有内核暴露面（同边界 D 族：cancel 步之后已挂起条目在 hold 释放后出站，撤回编排 cancelAllActiveEntries 的 ack 失败同形）——残余属内核写路径，本交付不注入内核内探针 | 否 | 持久化单源立项触碰 outbox 写路径时（残余处置随内核边界 D 族统一裁决） |
 | label 值的功能化消费（树可视化区分编辑与撤回） | 生产代码无按 label 值分流的消费方（E-24；`trace-rows.ts` 读 label 值但仅 Trace 展示） | 否 | 出现按 label 值分流的消费方 |
 | VITE_MOCK 门面对 `session.editAndResend` 的完整流式模拟 | 验收禁 mock；门面采最小委托既有 mock `submitDelivery`（Q8 已裁决，mock 层如实回复受理语义），完整流式模拟不做 | 否 | mock 演示需要完整编辑重发流式形态 |
 | 被编辑旧消息的 segments sidecar 条目清理 | 题目「现状已接受」（边界转录 X5），完整清理随 session 删除统一治理 | 否 | session 删除 / 压缩统一治理立项 |
