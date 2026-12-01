@@ -409,56 +409,56 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
             FAILED=1
         fi
 
-        # extraResources (pi binary)
-        if [ -d "$APP_PATH/Contents/Resources/pi" ]; then
-            echo -e "  ${GREEN}✓${NC} pi binary in Resources"
-
-            # pi 二进制架构断言（双架构 mac 产物）：Resources/pi/pi-darwin-<MAC_ARCH> 必须在位
-            # 且 Mach-O 架构匹配。这是交叉构建链路的硬证据——prepare 脚本 --arch 传错/被
-            # 忽略、或缓存串桶时，Intel dmg 里会只有 arm64 二进制（运行时 find-pi-executable
-            # 按 process.arch 找不到文件，pi 子进程全体哑火），必须在发布前拦住。
-            # `pi` PATH 别名（symlink）指向同目录 staged 二进制，随 staged 架构正确。
-            PI_BIN="$APP_PATH/Contents/Resources/pi/pi-darwin-$MAC_ARCH"
-            if [ -f "$PI_BIN" ]; then
-                PI_BIN_FILE=$(file -b "$PI_BIN" 2>/dev/null || echo "")
-                case "$MAC_ARCH" in
-                    arm64) EXPECTED_PI_MACHO="arm64" ;;
-                    *)      EXPECTED_PI_MACHO="x86_64" ;;
-                esac
-                if echo "$PI_BIN_FILE" | grep -q "$EXPECTED_PI_MACHO"; then
-                    echo -e "  ${GREEN}✓${NC} pi-darwin-$MAC_ARCH 架构匹配（$(echo "$PI_BIN_FILE" | cut -d, -f1)）"
-                else
-                    echo -e "  ${RED}✗${NC} pi-darwin-$MAC_ARCH Mach-O 架构不符（期望含 $EXPECTED_PI_MACHO）: $PI_BIN_FILE"
+        # extraResources: 在线 pi payload 或首启引导状态。预下载失败不阻断产物。
+        PI_INSTALLER="$APP_PATH/Contents/Resources/pi-installer"
+        PI_STATUS="$PI_INSTALLER/status.json"
+        if [ ! -f "$PI_STATUS" ]; then
+            echo -e "  ${RED}✗${NC} pi-installer/status.json 缺失（beforePack 未执行）"
+            FAILED=1
+        else
+            PI_STATE=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(s.state ?? ""))' "$PI_STATUS")
+            case "$PI_STATE" in
+                ready)
+                    PI_VERSION=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!/^\d+\.\d+\.\d+$/.test(s.version ?? "")) process.exit(1); process.stdout.write(s.version)' "$PI_STATUS")
+                    PI_DIR="$PI_INSTALLER/pi-$PI_VERSION"
+                    PI_BIN="$PI_DIR/pi-darwin-$MAC_ARCH"
+                    if [ ! -f "$PI_BIN" ] || [ ! -f "$PI_DIR/.pi-install.json" ] || [ ! -f "$PI_DIR/.pi-package.tgz" ]; then
+                        echo -e "  ${RED}✗${NC} ready pi payload 不完整: $PI_DIR"
+                        FAILED=1
+                    else
+                        PI_BIN_FILE=$(file -b "$PI_BIN" 2>/dev/null || echo "")
+                        case "$MAC_ARCH" in
+                            arm64) EXPECTED_PI_MACHO="arm64" ;;
+                            *)      EXPECTED_PI_MACHO="x86_64" ;;
+                        esac
+                        if echo "$PI_BIN_FILE" | grep -q "$EXPECTED_PI_MACHO"; then
+                            echo -e "  ${GREEN}✓${NC} pi-darwin-$MAC_ARCH 架构匹配（$(echo "$PI_BIN_FILE" | cut -d, -f1)）"
+                        else
+                            echo -e "  ${RED}✗${NC} pi-darwin-$MAC_ARCH Mach-O 架构不符（期望含 $EXPECTED_PI_MACHO）: $PI_BIN_FILE"
+                            FAILED=1
+                        fi
+                        PI_DIR_REAL=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$PI_DIR")
+                        while IFS= read -r PI_LINK; do
+                            [ -z "$PI_LINK" ] && continue
+                            PI_TARGET=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.join(os.path.dirname(sys.argv[1]), sys.argv[2])))' "$PI_LINK" "$(readlink "$PI_LINK")")
+                            case "$PI_TARGET" in
+                                "$PI_DIR_REAL"/*) ;;
+                                *) echo -e "  ${RED}✗${NC} pi payload 存在外部 symlink: $PI_LINK"; FAILED=1; break ;;
+                            esac
+                        done < <(find "$PI_DIR" -type l 2>/dev/null)
+                    fi
+                    ;;
+                pending|not-bundled)
+                    echo -e "  ${GREEN}✓${NC} pi installer state=$PI_STATE（首启引导）"
+                    ;;
+                *)
+                    echo -e "  ${RED}✗${NC} pi installer 状态非法: $PI_STATE"
                     FAILED=1
-                fi
-            else
-                echo -e "  ${RED}✗${NC} pi-darwin-$MAC_ARCH 缺失: $PI_BIN（交叉构建 staged 架构错误？）"
+                    ;;
+            esac
+            if [ -d "$PI_INSTALLER/tmp" ]; then
+                echo -e "  ${RED}✗${NC} pi installer 残留 staging: $PI_INSTALLER/tmp"
                 FAILED=1
-            fi
-
-            # 致命：pi 目录中不能有指向 bundle 外部的 symlink。同目录相对 symlink 合法
-            # （prepare-pi-resources.sh 的 pi PATH 别名 = pi -> pi-darwin-<arch>，拷贝进
-            # bundle 后仍指向同目录二进制，自包含；判定语义与 scripts/check-pi-resources-links.mjs
-            # 构建前检查一致——目标 resolve 后落在 pi 目录内部即放行）。原「find -type l
-            # 全拦」实现比注释意图严，pi 别名引入后误伤 CI（2026-10-22）。
-            PI_EXTERNAL_LINK=""
-            # 前缀双侧归一化：APP_PATH 本身可能含 symlink 段（如 macOS /tmp -> /private/tmp），
-            # 只归一化目标不归一化前缀会前缀失配误拦
-            PI_DIR_REAL=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$APP_PATH/Contents/Resources/pi")
-            while IFS= read -r PI_LINK; do
-                [ -z "$PI_LINK" ] && continue
-                PI_TARGET=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.join(os.path.dirname(sys.argv[1]), sys.argv[2])))' "$PI_LINK" "$(readlink "$PI_LINK")")
-                case "$PI_TARGET" in
-                    "$PI_DIR_REAL"/*) ;; # bundle 内自包含，合法
-                    *) PI_EXTERNAL_LINK="$PI_LINK"; break ;;
-                esac
-            done < <(find "$APP_PATH/Contents/Resources/pi" -maxdepth 1 -type l 2>/dev/null)
-            if [ -n "$PI_EXTERNAL_LINK" ]; then
-                echo -e "  ${RED}✗${NC} Resources/pi 存在指向 bundle 外部的 symlink: $(basename "$PI_EXTERNAL_LINK") -> $(readlink "$PI_EXTERNAL_LINK")"
-                FAILED=1
-            else
-                LINK_COUNT=$(find "$APP_PATH/Contents/Resources/pi" -maxdepth 1 -type l 2>/dev/null | wc -l | tr -d ' ')
-                echo -e "  ${GREEN}✓${NC} Resources/pi symlink 均为 bundle 内相对链接（${LINK_COUNT} 个，含 pi PATH 别名）"
             fi
         fi
 

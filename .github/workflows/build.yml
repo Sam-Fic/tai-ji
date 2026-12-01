@@ -22,6 +22,11 @@ on:
         required: false
         type: boolean
         default: false
+      pi-predownload:
+        description: '在线发布产物预下载 pi 并随包携带；传 1 启用，CI/本地缺省走首启引导'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -82,6 +87,7 @@ jobs:
       # 该值受 scripts/check-pi-sync.mjs S1 检查（pre-commit 按路径触发 + ci.yml invariants），
       # 与根 package.json 声明不一致时会被拦截。
       PI_VERSION: '1.0.0'
+      TAIJI_PI_PREDOWNLOAD: ${{ inputs.pi-predownload }}
 
     steps:
       - uses: actions/checkout@v4
@@ -154,28 +160,6 @@ jobs:
         run: |
           node .githooks/check-engine-sdk-boundary.mjs
           node scripts/check-engine-package-boundary.mjs
-
-      # 缓存 pi resources（~70MB，含二进制 + assets + theme）。
-      # prepare-pi-resources.sh 自身有「binary 存在则跳过下载」逻辑，cache 恢复目录后脚本自动 skip。
-      # key 含 PI_VERSION（版本升级自动失效重建，binary 文件名含版本，旧 cache 不会误用）
-      # + prepare 脚本内容 hash（同版本下脚本改动 assets 组成/下载源时旧 cache 失效，
-      # 防止脚本「binary 存在则跳过」让新增 assets 永不下载）。
-      # 架构段用 matrix.pi-arch（非 runner.arch）：mac-x64 job 交叉构建 staged 的是
-      # pi-darwin-x64（与宿主 arch 不同），两个 mac job 缓存必须分桶防互踩。
-      - name: Cache pi resources
-        uses: actions/cache@v4
-        with:
-          path: apps/electron/resources/pi
-          key: ${{ runner.os }}-pi-${{ env.PI_VERSION }}-${{ matrix.pi-arch }}-${{ hashFiles('scripts/prepare-pi-resources.sh') }}
-
-      - name: Download and prepare pi resources
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          chmod +x scripts/prepare-pi-resources.sh
-          # --arch 交叉构建覆盖（mac-x64 job staged pi-darwin-x64；其余平台与宿主检测一致）
-          ./scripts/prepare-pi-resources.sh "$PI_VERSION" --arch ${{ matrix.pi-arch }}
 
       # 内置 provider catalog 由构建期脚本从 pi-ai 提取（git 跟踪的 JSON 是构建快照）。
       # 根 package.json 的 prebuild 只在根 `pnpm run build` 时触发；本 workflow 直接
@@ -264,10 +248,12 @@ jobs:
           # runtime JS bundle 双架构字节同源（同一构建链同一 asar 内容），启动语义由
           # arm64 job 全量冒烟覆盖。
           APP_PATH=$(find "apps/electron/dist/builder-output/${{ matrix.mac-unpacked }}" -name "*.app" -maxdepth 1 | head -1)
-          PI_BIN="$APP_PATH/Contents/Resources/pi/pi-darwin-x64"
+          PI_BIN="$APP_PATH/Contents/Resources/pi-installer/pi-$PI_VERSION/pi-darwin-x64"
           if [ ! -f "$PI_BIN" ]; then
-            echo '::error::pi-darwin-x64 not found in bundle (Resources/pi staged arch wrong?)'
-            exit 1
+            STATUS="$APP_PATH/Contents/Resources/pi-installer/status.json"
+            echo "pi-darwin-x64 not bundled; first-launch guidance status: $(cat "$STATUS" 2>/dev/null || echo missing)"
+            echo 'Runtime smoke test (mac-x64) passed (pi deferred to first launch)'
+            exit 0
           fi
           OUT=$(mktemp)
           for i in $(seq 1 120); do

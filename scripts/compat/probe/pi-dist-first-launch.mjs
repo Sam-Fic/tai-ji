@@ -1,33 +1,132 @@
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { serve } from './pi-dist-lib.mjs'
-import { predownloadPi, readPiGuidance } from '../../../apps/electron/main/update/pi-guidance.ts'
+import { createRequire } from 'node:module'
+import { serve, makeTarball, integrity, temp } from './pi-dist-lib.mjs'
+import { preparePiInstaller } from '../../pi-dist/electron-before-pack.mjs'
+import { ensurePiRuntime } from '../../../apps/electron/main/update/pi-runtime-cache.ts'
+import { hydratePiFromInstaller, onPiGuidance, readPiGuidance } from '../../../apps/electron/main/update/pi-guidance.ts'
+
 const root = resolve(process.cwd())
-const dir = mkdtempSync(join(tmpdir(), 'pd-first-'))
-const server = await serve((_req, res) => { res.statusCode = 500; res.end('fail') })
+const fixture = temp()
+process.env.TAIJI_AGENT_DATA_DIR = fixture
+const projectDir = join(fixture, 'apps', 'electron')
+const output = join(projectDir, 'resources', 'pi-installer')
+const dataDir = join(fixture, 'data')
+const resourcesPath = join(projectDir, 'resources')
+const context = { projectDir, electronPlatformName: 'darwin', arch: 'arm64' }
+const version = '1.0.0'
+const binary = `pi-${version}/pi-darwin-arm64`
+const fixtureTar = makeTarball(fixture, version)
+const originalFetch = globalThis.fetch
+let networkRequests = 0
+
+function localInstall(server, args) {
+  return ensurePiRuntime({ ...args, order: ['npmjs'], registryBases: { npmjs: server.base } })
+}
+
 try {
-  const failed = await predownloadPi(dir, '1.0.0', async () => {
-    const response = await fetch(server.base)
-    if (!response.ok) throw new Error(`predownload-http:${response.status}`)
+  const readyServer = await serve((req, res) => {
+    if (req.url === '/fixture.tgz') {
+      res.end(fixtureTar.data)
+      return
+    }
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ versions: { [version]: { dist: { integrity: integrity(fixtureTar.data), tarball: `${readyServer.base}/fixture.tgz` } } } }))
   })
-  // 500 是显式失败，没有定时重试；观察窗由请求计数证明。
-  assert.equal(failed.ready, false)
-  assert.ok(readPiGuidance(dir))
-  const requests = server.requests.length
-  await new Promise((done) => setImmediate(done))
-  assert.equal(server.requests.length, requests)
-  const source = readFileSync(join(root, 'apps/electron/main/update/pi-runtime-cache.ts'), 'utf8')
-  assert.doesNotMatch(source, /setTimeout|setInterval/)
-  console.log('guidance-raised=1\nauto-retry-absent=1')
-  // 用户动作复用幂等模块；成功下载清标记。
-  const successServer = await serve((_req, res) => res.end('ok'))
-  const retried = await predownloadPi(dir, '1.0.0', async () => { await fetch(successServer.base) })
-  assert.equal(retried.ready, true)
-  assert.equal(readPiGuidance(dir), null)
-  await successServer.close()
+  process.env.TAIJI_PI_PREDOWNLOAD = '1'
+  const bundled = await preparePiInstaller(context, { install: (args) => localInstall(readyServer, args) })
+  assert.deepEqual(bundled, { state: 'ready', version })
+  assert.equal(existsSync(join(output, 'tmp')), false)
+  assert.equal(JSON.parse(readFileSync(join(output, 'status.json'), 'utf8')).state, 'ready')
+
+  const require = createRequire(import.meta.url)
+  const { FileMatcher } = require('app-builder-lib/out/fileMatcher.js')
+  const { load } = require('js-yaml')
+  const config = load(readFileSync(join(root, 'apps/electron/electron-builder.yml'), 'utf8'))
+  const resource = config.extraResources.find((entry) => entry.to === 'pi-installer')
+  assert.ok(resource)
+  const matcher = new FileMatcher(join(projectDir, resource.from), resource.to, (pattern) => pattern, resource.filter)
+  const filter = matcher.createFilter()
+  assert.equal(filter(join(output, binary), statSync(join(output, binary))), true)
+  assert.equal(filter(join(output, 'pi-1.0.0/.pi-install.json'), statSync(join(output, 'pi-1.0.0/.pi-install.json'))), true)
+  assert.equal(filter(join(output, 'tmp/fragment'), statSync(join(output, binary))), false)
+  console.log('builder-resource-filter=pass')
+
+  globalThis.fetch = async () => { networkRequests += 1; throw new Error('network-forbidden-during-hydration') }
+  const events = []
+  const unsubscribe = onPiGuidance((guidance) => events.push(guidance))
+  const hydrated = hydratePiFromInstaller(dataDir, resourcesPath)
+  assert.deepEqual(hydrated, { ready: true, version, copied: true })
+  assert.equal(networkRequests, 0)
+  assert.equal(events.at(-1), null)
+  const targetBinary = join(dataDir, 'runtime-cache', binary)
+  const inode = statSync(targetBinary).ino
+  rmSync(join(output, binary))
+  const repeated = hydratePiFromInstaller(dataDir, resourcesPath)
+  assert.deepEqual(repeated, { ready: true, version, copied: false })
+  assert.equal(statSync(targetBinary).ino, inode)
+  assert.equal(networkRequests, 0)
+  unsubscribe()
+  console.log('ready-hydrated=1\nhydration-network-requests=0\nrepeat-start-idempotent=1')
+
+  // 在线 hook 失败只写 pending，单次流程不重试；重跑先清 staging/旧 payload。
+  const failedServer = await serve((_req, res) => { res.statusCode = 500; res.end('fail') })
+  const requestsBeforeFailure = readyServer.requests.length + failedServer.requests.length
+  const failedHook = await preparePiInstaller(context, { install: (args) => localInstall(failedServer, args) })
+  assert.equal(failedHook.state, 'pending')
+  assert.match(failedHook.reason, /registry-metadata-failed:500/)
+  assert.equal(failedServer.requests.length, 1)
+  assert.equal(readyServer.requests.length + failedServer.requests.length, requestsBeforeFailure + 1)
+  assert.equal(existsSync(join(output, 'tmp')), false)
+  assert.equal(existsSync(join(output, `pi-${version}`)), false)
+
+  const pendingGuidance = []
+  const unsubscribePending = onPiGuidance((guidance) => pendingGuidance.push(guidance))
+  const pending = hydratePiFromInstaller(join(fixture, 'pending-data'), resourcesPath)
+  assert.equal(pending.ready, false)
+  assert.match(pending.reason, /registry-metadata-failed:500/)
+  assert.deepEqual(pendingGuidance.at(-1), { state: 'pending', reason: pending.reason, version: '1.0.0' })
+  assert.equal(failedServer.requests.length, 1)
+  assert.equal(networkRequests, 0)
+  unsubscribePending()
+  console.log('guidance-raised=1\nauto-retry-absent=1\nhook-failure-pending=1')
+
+  // 用户重试复用幂等下载模块；成功后标记清除。
+  const retried = await ensurePiRuntime({ dataDir: join(fixture, 'pending-data'), version, order: ['npmjs'], registryBases: { npmjs: readyServer.base } })
+  assert.equal(retried.downloaded, true)
+  const { clearPiSetupPending } = await import('../../../apps/electron/main/update/pi-guidance.ts')
+  clearPiSetupPending(join(fixture, 'pending-data'))
+  assert.equal(readPiGuidance(join(fixture, 'pending-data')), null)
   console.log('manual-retry-succeeds=1')
-} finally { await server.close(); rmSync(dir, { recursive: true, force: true }) }
-void writeFileSync
+
+  delete process.env.TAIJI_PI_PREDOWNLOAD
+  const offlineHook = await preparePiInstaller(context)
+  assert.deepEqual(offlineHook, { state: 'not-bundled' })
+  assert.equal(existsSync(join(output, `pi-${version}`)), false)
+  assert.equal(existsSync(join(output, 'tmp')), false)
+  const notBundled = hydratePiFromInstaller(join(fixture, 'offline-data'), resourcesPath)
+  assert.deepEqual(notBundled, { ready: false, reason: 'pi-not-bundled' })
+  assert.equal(readPiGuidance(join(fixture, 'offline-data')).reason, 'pi-not-bundled')
+  rmSync(join(output, 'status.json'))
+  assert.deepEqual(hydratePiFromInstaller(join(fixture, 'missing-data'), resourcesPath), { ready: false, reason: 'pi-not-bundled' })
+  assert.equal(networkRequests, 0)
+  console.log('not-bundled-guidance=1\nmissing-status-guidance=1\nhook-repeat-cleans-payload=1')
+
+  for (const file of ['pi-runtime-cache.ts', 'pi-guidance.ts']) {
+    assert.doesNotMatch(readFileSync(join(root, 'apps/electron/main/update', file), 'utf8'), /setTimeout|setInterval/)
+  }
+  assert.doesNotMatch(readFileSync(join(root, 'scripts/pi-dist/electron-before-pack.mjs'), 'utf8'), /setTimeout|setInterval/)
+  // 构建 hook 由真实 electron-builder 文件加载形态执行，不能只在 tsx 探针里成立。
+  execFileSync(process.execPath, ['--input-type=module', '-e', `const { default: hook } = await import(${JSON.stringify(join(root, 'scripts/pi-dist/electron-before-pack.mjs'))}); await hook(${JSON.stringify({ ...context, projectDir: join(fixture, 'plain-node') })});`], { env: { ...process.env, TAIJI_PI_PREDOWNLOAD: '' } })
+  assert.equal(JSON.parse(readFileSync(join(fixture, 'plain-node/resources/pi-installer/status.json'), 'utf8')).state, 'not-bundled')
+  console.log('plain-node-hook-load=1')
+
+  await readyServer.close()
+  await failedServer.close()
+} finally {
+  globalThis.fetch = originalFetch
+  delete process.env.TAIJI_PI_PREDOWNLOAD
+  rmSync(fixture, { recursive: true, force: true })
+}

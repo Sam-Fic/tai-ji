@@ -1,9 +1,10 @@
 /** 首启 pi 引导标记与主进程编排；失败只记原因，等待用户动作。 */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { PI_VERSION } from '@taiji/shared'
+import { PI_VERSION, piBinaryName } from '@taiji/shared'
+import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
 import type { PiGuidance } from '@taiji/shared'
-import { ensurePiRuntime, hasInstalledPi } from './pi-runtime-cache.js'
+import { ensurePiRuntime, hasInstalledPi, resolvePiHostTarget } from './pi-runtime-cache.js'
 
 export const PI_GUIDANCE_MARKER = 'runtime-cache/pi-setup-pending.json'
 export type PiGuidanceListener = (guidance: PiGuidance | null) => void
@@ -33,7 +34,7 @@ export function markPiSetupPending(reason: string, dataDir?: string): void {
   const path = markerPath(dataDir)
   mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.tmp`
-  writeFileSync(tmp, JSON.stringify({ state: 'pending', reason, version: process.env.PI_VERSION ?? 'unknown' }), { mode: 0o600 })
+  writeFileSync(tmp, JSON.stringify({ state: 'pending', reason, version: process.env.PI_VERSION ?? PI_VERSION }), { mode: 0o600 })
   renameSync(tmp, path)
   const guidance = readPiGuidance(dataDir)
   emitPiGuidance(guidance)
@@ -48,6 +49,71 @@ export async function predownloadPi(dataDir: string, version?: string, install =
     await install()
     clearPiSetupPending(dataDir)
     return { ready: true }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    markPiSetupPending(reason, dataDir)
+    return { ready: false, reason }
+  }
+}
+
+export type PiInstallerHydrationResult =
+  | { ready: true; version: string; copied: boolean }
+  | { ready: false; reason: string }
+
+type InstallerStatus = { state?: unknown; version?: unknown; reason?: unknown }
+
+function readInstallerStatus(resourcesPath: string): InstallerStatus | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(resourcesPath, 'pi-installer', 'status.json'), 'utf8'))
+    return value !== null && typeof value === 'object' ? value as InstallerStatus : undefined
+  } catch { return undefined }
+}
+
+function validateExecutable(path: string): void {
+  const { platform, arch } = resolvePiHostTarget()
+  const executable = join(path, piBinaryName(platform, arch))
+  if (!statSync(executable).isFile()) throw new Error('pi-installer-executable-missing')
+  accessSync(executable, constants.X_OK)
+}
+
+/** 首启只消费随包 payload；不访问网络，失败由用户显式重试。 */
+export function hydratePiFromInstaller(dataDir: string, resourcesPath: string): PiInstallerHydrationResult {
+  const version = process.env.PI_VERSION ?? PI_VERSION
+  try {
+    const target = getPiRuntimeCacheDir(dataDir, version)
+    if (hasInstalledPi(dataDir, version)) {
+      clearPiSetupPending(dataDir)
+      return { ready: true, version, copied: false }
+    }
+    const status = readInstallerStatus(resourcesPath)
+    if (status?.state === 'pending') {
+      const reason = typeof status.reason === 'string' && status.reason ? status.reason : 'pi-predownload-failed'
+      markPiSetupPending(reason, dataDir)
+      return { ready: false, reason }
+    }
+    if (status?.state !== 'ready') {
+      markPiSetupPending('pi-not-bundled', dataDir)
+      return { ready: false, reason: 'pi-not-bundled' }
+    }
+    if (status.version !== version) {
+      const reason = 'pi-installer-version-mismatch'
+      markPiSetupPending(reason, dataDir)
+      return { ready: false, reason }
+    }
+    const source = join(resourcesPath, 'pi-installer', `pi-${version}`)
+    validateExecutable(source)
+    mkdirSync(dirname(target), { recursive: true })
+    const staging = mkdtempSync(join(dirname(target), '.pi-installer-'))
+    try {
+      cpSync(source, staging, { recursive: true })
+      validateExecutable(staging)
+      rmSync(target, { recursive: true, force: true })
+      renameSync(staging, target)
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
+    }
+    clearPiSetupPending(dataDir)
+    return { ready: true, version, copied: true }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     markPiSetupPending(reason, dataDir)

@@ -111,6 +111,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       upload-artifacts: true
+      pi-predownload: '1'
       version: ${{ inputs.version }}
 
   # ── 汇总产物，创建 GitHub Release ──────────────────────────

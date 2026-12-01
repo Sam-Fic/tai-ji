@@ -159,11 +159,19 @@ export function prunePiRuntimeCache(dataDir: string | undefined): void {
   for (const version of versions.slice(RETAINED_PI_VERSIONS)) rmSync(getPiRuntimeCacheDir(dataDir, version), { recursive: true, force: true })
 }
 
+export function resolvePiHostTarget(): { platform: PiPlatform; arch: PiArch } {
+  const platform = process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin'
+  const arch = process.arch === 'x64' ? 'x64' : 'arm64'
+  if (!['arm64', 'x64'].includes(arch)) throw new Error('pi-arch-unsupported')
+  return { platform, arch }
+}
+
 export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<InstalledPi> {
   const version = options.version ?? PI_VERSION
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
-  const platform = options.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
-  const arch = (options.arch ?? process.arch) as PiArch
+  const host = resolvePiHostTarget()
+  const platform = options.platform ?? host.platform
+  const arch = options.arch ?? host.arch
   if (!['arm64', 'x64'].includes(arch)) throw new Error('pi-arch-unsupported')
   const pkg = piPackageName(platform, arch)
   const target = getPiRuntimeCacheDir(options.dataDir, version)

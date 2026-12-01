@@ -10,6 +10,7 @@ executableName: TaiJi
 directories:
   output: dist/builder-output
 asar: true
+beforePack: ../../scripts/pi-dist/electron-before-pack.mjs
 files:
   - dist/main/**/*
   - dist/preload/**/*
@@ -137,6 +138,13 @@ extraResources:
     filter:
       - "**/*"
       - "!**/*.map"
+  # 在线构建预下载的 pi payload；离线/失败只带 status.json，由首启显式引导。
+  - from: resources/pi-installer
+    to: pi-installer
+    filter:
+      - "**/*"
+      - "!**/tmp/**"
+      - "!**/status.json.tmp"
 
 # 双架构 dmg：arm64 由本配置默认产出（macos-latest arm64 runner 原生构建）；
 # x64 dmg 由 CI 矩阵 mac-x64 job 在同一 arm64 runner 上交叉构建（命令形态
