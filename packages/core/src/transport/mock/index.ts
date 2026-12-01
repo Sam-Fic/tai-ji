@@ -25,7 +25,7 @@
  */
 import type {
   QuotaPreset,
-  Message, ModelInfo, ServerMessage, ServerMessageMap, ServerMessageUnion, SessionSummary, SessionGroup, ProviderInfo, BuiltinProviderTemplate,
+  Message, ModelInfo, ServerMessageMap, ServerMessageUnion, SessionSummary, SessionGroup, ProviderInfo, BuiltinProviderTemplate,
   BashDispatchReceipt,
   SkillInfo, AgentInfo, PluginInfo, SetProviderData,
   PluginUiSnapshotPayload,
@@ -968,9 +968,26 @@ const sessionImpl = {
    * （applyRecord / applySnapshot）不因缺字段走兼容分支。
    * 不抛错——保持与 real domain 签名同构（facade 三元要求），renderer 的 reconcile 路径在 mock 下走空 snapshot + stateSnapshot。
    */
-  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean; records?: ServerMessage[]; epoch?: number; watermark?: number; inflight?: { blocks: unknown[]; tools: unknown[] } }> {
+  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
-    return { snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], epoch: 0, watermark: 0, inflight: { blocks: [], tools: [] } }
+    return { snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], entries: [], epoch: 0, watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
+  },
+
+  async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
+    await sleep(TIMING.ack)
+    return {
+      snapshot: [],
+      stateSnapshot: [],
+      lastSeq: 0,
+      records: [],
+      entries: [],
+      epoch: 0,
+      watermark: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
   },
 
   /** Mock unsubscribe（对称 subscribe，ack 型 stub resolve 即可） */

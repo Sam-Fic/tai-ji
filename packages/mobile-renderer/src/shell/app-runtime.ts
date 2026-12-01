@@ -43,7 +43,7 @@ import { createComposerInjectionStore } from '@taiji/core/domain/composer/contex
 import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type QueueEditStartOutcome } from '@taiji/core/domain/composer'
 import { showErrorBar } from './error-bar'
 import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
-import { normalizeContent, noticeRecordFrame } from '@taiji/shared'
+import { normalizeContent } from '@taiji/shared'
 import { i18n } from '../i18n'
 
 // vue-i18n 的 t 复杂重载收窄为 (key, params?) => string（对齐 renderer useChat.ts tFn 形态）
@@ -111,7 +111,29 @@ const sessionApiPort: SessionApiPort = {
 
 // ── store / composable 单例（模块级；移动壳单实例应用）──────────────────
 
-const chatStore = createChatStore()
+const chatStore = createChatStore({
+  onNeedsHistoryRefresh: (sessionId) => {
+    void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
+      chatStore.reconcileHistory(sessionId, reply.messages, {
+        truncated: reply.truncated,
+        loadedTurns: reply.loadedTurns,
+        totalTurnsEstimate: reply.totalTurnsEstimate,
+      }, {
+        watermark: reply.watermark,
+        pathVersion: reply.pathVersion,
+        leafEntryId: reply.leafEntryId,
+        windowStartOrdinal: reply.windowStartOrdinal,
+        pending: reply.pending,
+        inflight: reply.inflight,
+        notices: reply.notices,
+        fileChanges: reply.fileChanges,
+        prepend: reply.prepend,
+      })
+    }).catch((error: unknown) => {
+      console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
+    })
+  },
+})
 const sessionStore = createSessionStore()
 // [W1 会话架构四层分离] 会话运行时状态层（core 纯 factory，与 createSessionStore 同位置组装）：
 // modelId / thinkingLevel 的唯一权威落点——按会话 id 寄存，与列表成员资格无关。
@@ -679,14 +701,16 @@ export function markConnectedNow(): void {
 export async function appendActionNotice(sessionId: string, text: string): Promise<void> {
   try {
     const receipt = await chatApi.appendNotice(sessionId, text)
-    const record = {
-      seq: receipt.seq,
-      epoch: receipt.epoch,
-      kind: 'notice',
-      key: receipt.key,
-      payload: { sessionId, key: receipt.key, kind: 'mobile-action', text },
-    }
-    chatStore.applyRecord(sessionId, noticeRecordFrame(record))
+    chatStore.applyRecord(sessionId, {
+      type: 'message.notice',
+      payload: {
+        sessionId,
+        key: receipt.key,
+        kind: 'mobile-action',
+        text,
+        afterOrdinal: receipt.afterOrdinal ?? 0,
+      },
+    })
   } catch {
     showErrorBar(t('mobile.notices.appendFailed'))
   }

@@ -287,7 +287,9 @@ describe("mock-domains", () => {
     it('subscribe/unsubscribe（空快照）+ trace / systemPrompt 失败路径 + ipc-converge 写 stub', async () => {
       // [chat-log T-b2] 日志侧字段显式补齐（与 real reply 逐字段对齐）
       expect(await session.subscribe('s1')).toEqual({
-        snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], epoch: 0, watermark: 0, inflight: { blocks: [], tools: [] },
+        snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], entries: [], epoch: 0, watermark: 0,
+        inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+        pending: [], notices: [], fileChanges: [],
       })
       await expect(session.unsubscribe('s1')).resolves.toBeUndefined()
       const trace = await session.getTraceEntries('s1')

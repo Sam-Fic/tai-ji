@@ -1,7 +1,7 @@
 /**
  * chat store 共享类型（从 chat.ts 提取，供 chunk-processor 等模块引用，避免循环依赖）。
  */
-import type { InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
+import type { FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, ServerMessage, SessionLogRecord } from '@taiji/shared'
 
 /**
  * [chat-log T-a1] session.history 快照的折叠元数据（docs/chat-log/api.md「命令」节；全部可选
@@ -10,8 +10,14 @@ import type { InflightSnapshot, Message, ServerMessage, SessionLogRecord } from 
 export interface SnapshotMeta {
   /** 日志纪元：0/缺省 = 文件直读快照（无水位语义）；≥1 = runtime 日志切出的快照 */
   epoch?: number
-  /** 快照水位 W（bus seq 空间）：seq > W 的事实由本地记录承载 */
+  /** 快照水位 W（文件序号；旧 runtime 为 bus seq） */
   watermark?: number
+  /** 文件即日志路径版本；存在即走六条规则，缺省走旧 runtime 兼容。 */
+  pathVersion?: PathVersion
+  leafEntryId?: string | null
+  windowStartOrdinal?: number
+  /** 待确认层全量体（无序号 message_end） */
+  pending?: Message[]
   /** 快照首条消息的文件侧身份（锚，piEntryId）；null = 无锚。消费方锚点拼接用 */
   anchorEntryId?: string | null
   /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
@@ -22,14 +28,14 @@ export interface SnapshotMeta {
    * 替换后按序应用这些记录（复用 effects/notice-record 单源投影，seq 计入已应用基线，
    * 随后的 records 回放不二次投影）。
    */
-  notices?: readonly SessionLogRecord[]
+  notices?: Array<NoticeRecord | SessionLogRecord>
   /**
    * file_changes 记录段（chat-log T-i R3）：`seq ≤ W` 的 file_changes 记录（按 seq 升序）。
    * 变更集卡是该记录的派生态（按 messageId/hostKey 挂到 assistant 消息），快照整体替换会
    * 抹掉挂载且 records 回放被 fromSeq 门挡下——applySnapshot 在替换后按序应用这些记录
    * （复用 effects file_changes 单点，seq 计入已应用基线）。
    */
-  fileChanges?: readonly SessionLogRecord[]
+  fileChanges?: Array<FileChangeRecord | SessionLogRecord>
   /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间；水位语义不动） */
   prepend?: boolean
 }
@@ -61,6 +67,18 @@ export interface SessionFoldState {
   anchorEntryId: string | null
   inflight: InflightSnapshot | undefined
   records: Map<number, ServerMessage>
+  /** 文件即日志状态；pathVersion 存在即启用。 */
+  pathVersion?: PathVersion
+  /** 首次见新协议帧后置位，防止同一 session 回退 legacy 分支。 */
+  fileLogMode?: boolean
+  persistent: Map<number, Message>
+  pending: Map<string, Message>
+  inflightMessages: Map<string, Message>
+  notices: Map<string, NoticeRecord>
+  fileChanges: Map<string, FileChangeRecord>
+  aliases: Map<string, string>
+  closedBlocks: Set<string>
+  prefixOrdinals: number[]
 }
 
 /**

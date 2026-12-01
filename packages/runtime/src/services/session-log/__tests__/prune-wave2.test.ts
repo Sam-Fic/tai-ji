@@ -31,7 +31,7 @@ describe('chat-log prune W2', () => {
     log.append({ seq: 2, epoch: 1, kind: 'file_changes', key: 'a', payload: { sessionId: 's', changeSetStatus: 'ready', isFullSet: true, fileChanges: [{ filePath: 'x.ts', status: 'modified' }] } })
     const snap = serviceFor(registry).snapshot('s')!
     expect(snap.watermark).toBe(2)
-    expect(snap.fileChanges.map((r) => r.seq)).toEqual([2])
+    expect(snap.fileChanges.map((r) => ('seq' in r ? r.seq : r.afterOrdinal))).toEqual([2])
   })
 
   it('C9: 惰性种子后的 runtime-restart 复用扫描并排对执行翻转', async () => {

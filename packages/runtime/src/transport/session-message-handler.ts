@@ -193,6 +193,29 @@ type SessionCaseRoutes = {
   [K in ClientMessageType]?: (msg: Extract<ClientMessage, { type: K }>, ws: WsType) => Promise<void>
 }
 
+const CHAT_FACT_FRAME_TYPES: ReadonlySet<string> = new Set([
+  'message.message_start',
+  'message.message_end',
+  'message.block_end',
+  'message.tool_call_start',
+  'message.tool_call_end',
+  'message.tool_call_update',
+  'message.bind',
+  'message.epoch',
+  'message.notice',
+  'message.turn_complete',
+  'message.file_changes',
+  'message.changeSetInvalidated',
+  'message.bashStart',
+  'message.bashAborted',
+  'message.delta_batch',
+  'message.text_delta',
+  'message.thinking_delta',
+  'message.thinking_start',
+  'message.thinking_end',
+  'message.entry_appended',
+])
+
 /**
  * 重同步诊断记录（chat-log T-b1，api.md「配置」节「重同步诊断记录」行：恒开、无开关）。
  *
@@ -209,13 +232,18 @@ function logChatLogResync(
   facts: {
     reason: ResyncReason
     sid: string
-    epoch: number
+    epoch?: number
     watermark: number
-    anchorEntryId: string | null
+    pathVersion?: { instance: string; n: number }
+    leafEntryId?: string | null
+    windowStartOrdinal?: number
+    anchorEntryId?: string | null
     inflightBlocks: number
     inflightTools: number
     messages?: number
     records?: number
+    confirms?: number
+    pending?: number
     notices?: number
     fileChanges?: number
     gap?: boolean
@@ -858,8 +886,12 @@ export class SessionMessageHandler {
           sid: sessionId,
           epoch: cut.epoch,
           watermark: cut.watermark,
+          pathVersion: cut.pathVersion,
+          leafEntryId: cut.leafEntryId,
+          windowStartOrdinal: cut.windowStartOrdinal,
           anchorEntryId: cut.anchorEntryId,
           messages: cut.messages.length,
+          pending: cut.pending?.length ?? 0,
           inflightBlocks: cut.inflight.blocks.length,
           inflightTools: cut.inflight.tools.length,
         })
@@ -871,8 +903,12 @@ export class SessionMessageHandler {
           totalTurnsEstimate: cut.totalTurnsEstimate,
           epoch: cut.epoch,
           watermark: cut.watermark,
+          pathVersion: cut.pathVersion,
+          leafEntryId: cut.leafEntryId,
+          windowStartOrdinal: cut.windowStartOrdinal,
           anchorEntryId: cut.anchorEntryId,
           inflight: cut.inflight,
+          pending: cut.pending,
           // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——快照整体替换后由消费方按序
           // 重投影，提示行不再被替换抹掉（core applySnapshot 复用 notice-record 单源投影）。
           notices: cut.notices,
@@ -1119,7 +1155,7 @@ export class SessionMessageHandler {
     // （state 类分配 seq 但不入 ring、由 stateSnapshot 覆盖重连；transient 类不分配 seq），
     // 该判定语义自洽：state 消息不入 ring 不产生「假最旧 seq」，混合 session 正常重连
     // （fromSeq ≥ ring 最旧）不误报 gap；只有 ring 真实溢出（长断线）才 gap=true 全量重新拉取。
-    const { sessionId, fromSeq } = msg.payload
+    const { sessionId, fromSeq, fromOrdinal } = msg.payload
     // [chat-log T-c] 触发路径（诊断日志 reason 字段）：同 session.history
     const reason = resyncReasonOf(msg.payload.reason)
     const bus = this.ctx.messageBus
@@ -1150,25 +1186,36 @@ export class SessionMessageHandler {
         snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
       }
     }
-    // ── chat-log T-b1（api.md「命令」节 session.subscribe 行）：records = 日志中
-    // seq > fromSeq 的记录帧，替代 ring 作为 chat 事实记录的回放源。与 bus.subscribe 同在
-    // 一个同步段内完成（P13——注册与切取之间不可能插入事件循环轮次；本方法体自此至
-    // reply 全程无 await）。
-    // 日志侧 gap 判据 = fromSeq < anchorSeq（缺段早于日志锚：种子窗之前的记录已不在驻留
-    // 段，只能整张快照替换）。gap=true 时 records 为空（api.md 契约）。
+    // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
     const chatLog = this.ctx.sessionService.chatLog
     const cut = chatLog?.snapshot(sessionId)
-    if (cut !== undefined && fromSeq !== undefined && fromSeq < cut.anchorSeq) {
+    const fileLog = cut?.pathVersion !== undefined
+    let entries: import('@taiji/shared').ConfirmedEntry[] = []
+    let records: ServerMessage[] = []
+    if (fileLog && chatLog !== undefined) {
+      snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
+      const windowStart = cut.windowStartOrdinal ?? 0
+      const effectiveFrom = fromOrdinal ?? windowStart - 1
+      if (fromOrdinal !== undefined && fromOrdinal < windowStart) gap = true
+      entries = gap ? [] : chatLog.entriesSince?.(sessionId, effectiveFrom) ?? []
+    } else if (cut !== undefined && fromSeq !== undefined && fromSeq < cut.anchorSeq) {
       gap = true
+      records = gap ? [] : (chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? [])
+    } else {
+      records = chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? []
     }
-    const records = gap ? [] : (chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? [])
     logChatLogResync('session.subscribe', {
       reason,
       sid: sessionId,
-      epoch: cut?.epoch ?? 0,
+      epoch: cut?.epoch,
       watermark: cut?.watermark ?? 0,
-      anchorEntryId: cut?.anchorEntryId ?? null,
+      pathVersion: cut?.pathVersion,
+      leafEntryId: cut?.leafEntryId,
+      windowStartOrdinal: cut?.windowStartOrdinal,
+      anchorEntryId: cut?.anchorEntryId,
       records: records.length,
+      confirms: entries.length,
+      pending: cut?.pending?.length ?? 0,
       notices: cut?.notices.length ?? 0,
       fileChanges: cut?.fileChanges.length ?? 0,
       inflightBlocks: cut?.inflight.blocks.length ?? 0,
@@ -1184,9 +1231,16 @@ export class SessionMessageHandler {
       lastSeq: result.lastSeq,
       gap,
       records,
+      entries,
       epoch: cut?.epoch ?? 0,
       watermark: cut?.watermark ?? 0,
-      inflight: cut?.inflight ?? { blocks: [], tools: [] },
+      pathVersion: cut?.pathVersion,
+      leafEntryId: cut?.leafEntryId,
+      windowStartOrdinal: cut?.windowStartOrdinal,
+      inflight: cut?.inflight ?? (fileLog
+        ? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
+        : { blocks: [], tools: [] }),
+      pending: cut?.pending ?? [],
       // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——与 session.history reply 同字段同
       // 语义；桌面投影收敛入口是 history 快照，本字段供契约完备与按 reply 重建的消费方。
       notices: cut?.notices ?? [],
@@ -1204,7 +1258,20 @@ export class SessionMessageHandler {
   private async handleSessionLogDump(msg: Extract<ClientMessage, { type: 'session.logDump' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
     const dump = this.ctx.sessionService.chatLog?.dump(sessionId)
-      ?? { sessionId, epoch: 0, watermark: 0, anchorEntryId: null, anchorSeq: 0, records: [] }
+      ?? {
+        sessionId,
+        watermark: -1,
+        pathVersion: { instance: 'unknown', n: 0 },
+        leafEntryId: null,
+        cursor: 0,
+        confirms: [],
+        pending: [],
+        aliases: [],
+        epoch: 0,
+        anchorEntryId: null,
+        anchorSeq: 0,
+        records: [],
+      }
     return this.ctx.reply(ws, msg.id, 'session.logDump', dump)
   }
 
@@ -1238,8 +1305,10 @@ export class SessionMessageHandler {
       }
     }
     const chatLog = this.ctx.sessionService.chatLog
-    if (chatLog === undefined || chatLog.dump(sessionId).epoch <= 0) {
-      return this.ctx.sendError(ws, NOTICE_APPEND_LOG_UNAVAILABLE, 'notice.append requires a seeded session log', msg.id, { sessionId })
+    const tailReady = chatLog !== undefined
+      && (chatLog.hasTailState !== undefined ? chatLog.hasTailState(sessionId) : (chatLog.dump(sessionId).epoch ?? 0) > 0)
+    if (chatLog === undefined || !tailReady) {
+      return this.ctx.sendError(ws, NOTICE_APPEND_LOG_UNAVAILABLE, 'notice.append requires an initialized session tail reader', msg.id, { sessionId })
     }
     const bus = this.ctx.messageBus
     if (!bus) {
@@ -1255,6 +1324,7 @@ export class SessionMessageHandler {
       seq: frame.seq ?? 0,
       epoch: typeof payload.epoch === 'number' ? payload.epoch : 0,
       key: typeof payload.key === 'string' ? payload.key : '',
+      afterOrdinal: chatLog.dump(sessionId).watermark,
     })
   }
 

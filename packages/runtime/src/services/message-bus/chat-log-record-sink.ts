@@ -38,6 +38,7 @@ export class ChatLogRecordSink {
    * 会把窗口内追加的记录连 seq 空间一起冲掉。
    */
   enrichRecordFrame(sessionId: string, frame: ServerMessage): void {
+    if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
     const chatLogClass = chatLogFrameClassOf(frame.type)
     if (chatLogClass !== 'record') return
     const log = this.lookup(sessionId)
@@ -56,6 +57,7 @@ export class ChatLogRecordSink {
    * 同一同步段完成（fact-check P1a）。
    */
   recordize(sessionId: string, finalFrame: ServerMessage): void {
+    if (finalFrame.type === 'message.message_end' || finalFrame.type === 'message.entry_appended' || finalFrame.type === 'session.snapshot') return
     const chatLogClass = chatLogFrameClassOf(finalFrame.type)
     const log = chatLogClass !== undefined ? this.lookup(sessionId) : undefined
     if (log === undefined || chatLogClass === undefined) return

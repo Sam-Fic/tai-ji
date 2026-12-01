@@ -27,7 +27,7 @@
  * （createSessionStore/createChatStore/createUseChat 先例），故命名 createUseSession。
  */
 import { computed, onScopeDispose } from 'vue'
-import type { BatchDeleteResult, InflightSnapshot, Message, ResyncReason, SessionGroup, SessionLogRecord, SessionSummary } from '@taiji/shared'
+import type { BatchDeleteResult, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, ResyncReason, SessionGroup, SessionLogRecord, SessionSummary } from '@taiji/shared'
 import { triggerSessionCleanups } from '../../foundation/use-session-scoped-state'
 // [W2 权威拉取与冷读] 状态层契约（读口 liveStateOf + 唯一写口 applyLiveState）。core 侧
 // 拉取对账经此把 session.getState 的 reply 落进状态层——与状态消息（state_changed /
@@ -82,10 +82,14 @@ export interface ChatHydratePort {
     totalTurnsEstimate: number
     epoch?: number
     watermark?: number
+    pathVersion?: PathVersion
+    leafEntryId?: string | null
+    windowStartOrdinal?: number
+    pending?: Message[]
     anchorEntryId?: string | null
     inflight?: InflightSnapshot
-    notices?: SessionLogRecord[]
-    fileChanges?: SessionLogRecord[]
+    notices?: Array<NoticeRecord | SessionLogRecord>
+    fileChanges?: Array<FileChangeRecord | SessionLogRecord>
     prepend?: boolean
   }>
   /** 该 session 是否已 hydrate（幂等检查：已回填不重复拉取） */
@@ -350,6 +354,10 @@ export function createUseSession(deps: UseSessionDeps) {
     const meta = {
       ...(reply.epoch !== undefined && { epoch: reply.epoch }),
       ...(reply.watermark !== undefined && { watermark: reply.watermark }),
+      ...(reply.pathVersion !== undefined && { pathVersion: reply.pathVersion }),
+      ...(reply.leafEntryId !== undefined && { leafEntryId: reply.leafEntryId }),
+      ...(reply.windowStartOrdinal !== undefined && { windowStartOrdinal: reply.windowStartOrdinal }),
+      ...(reply.pending !== undefined && { pending: reply.pending }),
       ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
       ...(reply.inflight !== undefined && { inflight: reply.inflight }),
       ...(reply.notices !== undefined && { notices: reply.notices }),

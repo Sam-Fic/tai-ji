@@ -216,6 +216,7 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'extension:requestsInvalidated': 'stream',
   // ── transient 类：不分配 seq、不入 ring、不写快照、直传 ──
   'message.text_delta': 'transient',
+  'message.message_end': 'transient', 'message.entry_appended': 'transient', 'session.snapshot': 'transient',
   'message.thinking_delta': 'transient',
   'message.thinking_start': 'transient',
   'message.thinking_end': 'transient',

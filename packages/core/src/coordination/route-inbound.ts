@@ -43,6 +43,7 @@ import {
   setSubscriptionPorts,
   setWatermarkAckPort,
   reportAppliedWatermark,
+  noteOrdinal,
 } from './subscription-state'
 import * as pendingApi from '../transport/api/pending'
 import * as eventsApi from '../transport/api/events'
@@ -87,6 +88,11 @@ export interface TransportPorts {
   subscribe(
     sessionId: string,
     fromSeq?: number,
+    reason?: ResyncReason,
+  ): Promise<ServerMessageMap['session.subscribe']>
+  subscribeByOrdinal?(
+    sessionId: string,
+    fromOrdinal?: number,
     reason?: ResyncReason,
   ): Promise<ServerMessageMap['session.subscribe']>
 }
@@ -230,6 +236,10 @@ function dispatchSessionRouted(
   effectsCtx: InboundEffects,
 ): void {
   if (!applySeqGap(sid, msg)) return
+  if (msg.type === 'message.entry_appended' || msg.type === 'message.message_end') {
+    const ordinal = (msg.payload as { ordinal?: unknown }).ordinal
+    if (typeof ordinal === 'number') noteOrdinal(sid, ordinal)
+  }
   events.dispatchSession(sid, msg)
   // ADR-0060：crossSession 声明条目（原白名单）在 seqGate 之后、dispatchSession 之后
   // 额外分发到全局消费者——gate drop 的重复消息 crossSession 也不发（防 ExtensionHost
@@ -455,6 +465,8 @@ const defaultPorts: TransportPorts = {
       setWatermarkAckPort((sid, watermark) => { m.ackWatermark(sid, watermark) })
       return m.subscribe(sessionId, fromSeq, reason)
     }),
+  subscribeByOrdinal: (sessionId, fromOrdinal, reason) =>
+    import('../transport/api/domains/session').then((m) => m.subscribeByOrdinal(sessionId, fromOrdinal, reason)),
 }
 
 /**
@@ -522,6 +534,7 @@ export function configureRouteInbound(
   // 无增益。
   setSubscriptionPorts({
     subscribe: resolved.subscribe,
+    subscribeByOrdinal: resolved.subscribeByOrdinal,
     replay: (sid, msg) => dispatchRouted(msg, sid, true),
   })
 

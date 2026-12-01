@@ -10548,7 +10548,7 @@ describe('message_end role 白名单（handleMessageEnd）', () => {
     expect(sent).toHaveLength(1)
     const end = sent[0] as Extract<ServerMessageUnion, { type: 'message.message_end' }>
     expect(sent[0].type).toBe('message.message_end')
-    expect(end.payload.entry.message).toEqual(message)
+    expect(end.payload.entry?.message).toEqual(message)
     expect(warnSpy).not.toHaveBeenCalled() // custom 放行不是告警路径
   })
 

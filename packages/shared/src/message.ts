@@ -924,6 +924,8 @@ export interface Message {
    * 缺失时（在线重开的 session 走 RPC）fork 需 fallback 读 JSONL 按 timestamp 匹配。
    */
   piEntryId?: string
+  /** 文件行序号（从 0 起）；仅文件确认或快照持久层消息携带，用于消费方按序号唯一接纳。 */
+  ordinal?: number
   /**
    * durable key（chat-log identity-bind 枝，design.md 契约要点 6）：pi 会话文件消息体的
    * `taijiMsgId`（host-internals `message_end` 替换钩子写入、随 entry 持久化）。

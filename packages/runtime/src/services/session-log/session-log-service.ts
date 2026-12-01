@@ -17,6 +17,7 @@ import { SessionLogRegistry } from './session-log.js'
 import { SessionLogSeeder } from './session-log-seeder.js'
 import { foldLogRecords, firstMessageAnchorId, materializeInflightMessages, openStartOrder } from './fold.js'
 import { selectSnapshotNotices } from './snapshot-notices.js'
+import type { TailReaderRegistry } from '../session/tail-reader.js'
 
 /** 端口面的纪元翻转原因别名（services 层不裸传 infra 类型；值域见 SessionLogEpochReason）。 */
 export type EpochFlipReason = SessionLogEpochReason
@@ -27,6 +28,8 @@ export interface SessionLogServiceDeps { // oe-exempt:20261129:framework:ports/D
   seq: SeedSeqPort
   /** 纪元翻转公告广播（message-bus 侧；翻转路径才调）。 */
   epochBroadcast?: SeedEpochBroadcastPort
+  /** 文件即日志尾读器；装配后快照与回放改走文件序号。 */
+  tailReaders?: TailReaderRegistry
 }
 
 export class SessionLogService implements SessionChatLogPort {
@@ -39,6 +42,32 @@ export class SessionLogService implements SessionChatLogPort {
   }
 
   snapshot(sessionId: string): ChatLogSnapshotView | undefined {
+    const tailReader = this.deps.tailReaders?.ensure(sessionId)
+    if (tailReader !== undefined) {
+      const cut = tailReader.snapshot()
+      const log = this.registry.get(sessionId)
+      const records = log?.recordsSnapshot ?? []
+      const noticeRecords = records
+        .filter((record) => record.kind === 'notice')
+        .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload }))
+      const selectedNotices = selectSnapshotNotices(noticeRecords, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
+      const fileChanges = records
+        .filter((record) => record.kind === 'file_changes')
+        .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload }))
+      return {
+        ...cut,
+        epoch: log?.epoch,
+        anchorEntryId: null,
+        anchorSeq: 0,
+        notices: selectedNotices.notices,
+        noticeDiagnostics: {
+          droppedCount: selectedNotices.droppedCount,
+          droppedBytes: selectedNotices.droppedBytes,
+          budgetBytes: selectedNotices.budgetBytes,
+        },
+        fileChanges,
+      }
+    }
     const log = this.registry.get(sessionId)
     if (log === undefined || !log.seeded) return undefined
     const cut = log.cutWatermark()
@@ -93,6 +122,16 @@ export class SessionLogService implements SessionChatLogPort {
     }
   }
 
+  entriesSince(sessionId: string, fromOrdinal: number) {
+    return this.deps.tailReaders?.get(sessionId)?.entriesSince(fromOrdinal) ?? []
+  }
+
+  hasTailState(sessionId: string): boolean {
+    const reader = this.deps.tailReaders?.get(sessionId)
+    if (reader !== undefined) return reader.hasTailState()
+    return (this.registry.get(sessionId)?.epoch ?? 0) > 0
+  }
+
   recordsSince(sessionId: string, fromSeq: number): ServerMessage[] {
     const log = this.registry.get(sessionId)
     if (log === undefined || !log.seeded) return []
@@ -107,12 +146,40 @@ export class SessionLogService implements SessionChatLogPort {
    * 块不在场（已闭合且消息已定稿）——调用方按 `closed` 语义回。
    */
   blockText(sessionId: string, key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
+    const tailBlock = this.deps.tailReaders?.get(sessionId)?.blockText(key, contentIndex)
+    if (tailBlock !== undefined) return tailBlock
     const log = this.registry.get(sessionId)
     if (log === undefined) return undefined
     return log.blockText(key, contentIndex)
   }
 
   dump(sessionId: string): ChatLogDumpView {
+    const tailReader = this.deps.tailReaders?.ensure(sessionId)
+    if (tailReader !== undefined) {
+      const dumped = tailReader.dump()
+      const log = this.registry.get(sessionId)
+      const records = log?.recordsSnapshot ?? []
+      return {
+        sessionId,
+        ...dumped,
+        epoch: log?.epoch,
+        anchorEntryId: null,
+        anchorSeq: 0,
+        records: records.map((record) => ({
+          seq: record.seq,
+          epoch: record.epoch,
+          kind: record.kind,
+          key: record.key,
+          payload: record.payload,
+        })),
+        notices: records
+          .filter((record) => record.kind === 'notice')
+          .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload })),
+        fileChanges: records
+          .filter((record) => record.kind === 'file_changes')
+          .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload })),
+      }
+    }
     const log = this.registry.get(sessionId)
     if (log === undefined || !log.seeded) {
       return { sessionId, epoch: 0, watermark: 0, anchorEntryId: null, anchorSeq: 0, records: [] }
@@ -137,10 +204,13 @@ export class SessionLogService implements SessionChatLogPort {
   }
 
   seed(sessionId: string, flip?: EpochFlipReason): Promise<boolean> {
+    if (flip !== undefined) this.deps.tailReaders?.bumpPathVersion(sessionId)
+    else this.deps.tailReaders?.ensure(sessionId)
     return this.seeder.seed(sessionId, flip)
   }
 
   dispose(sessionId: string): void {
     this.registry.dispose(sessionId)
+    this.deps.tailReaders?.dispose(sessionId)
   }
 }

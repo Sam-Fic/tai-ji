@@ -72,7 +72,7 @@ function turnHasAssistantOutput(prev: Message[]): boolean {
  * 形态与既有 system 提示行一致（role:'system' / status:'complete' / 客户端时钟）：
  * live 投影与重放投影同构（同 id 同内容），「记录化后 live ≡ reload」对提示行成立。
  */
-function noticeMessage(kind: string, key: string, payload: Record<string, unknown>): Message | undefined {
+export function noticeMessageFromRecord(kind: string, key: string, payload: Record<string, unknown>): Message | undefined {
   const text = readString(payload, 'text')
   const details = readDetail(payload, 'details')
   const stopReason = typeof details === 'object' ? readString(details, 'stopReason') : undefined
@@ -134,7 +134,7 @@ export const noticeRecordEffect: MessageEffectHandler = (ctx, sid, payload) => {
   // key 幂等：同 id 已在分区（重复投递 / 回放重叠段）→ no-op。
   if (prev.some((m) => m.id === key)) return
   if (kind === 'turn-stopped' && !shouldProjectTurnStopped(sid, prev)) return
-  const message = noticeMessage(kind, key, payload)
+  const message = noticeMessageFromRecord(kind, key, payload)
   if (message === undefined) return
   commitMessages(ctx.messages, sid, [...prev, message])
 }

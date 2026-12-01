@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * e2e/chat-log/reconnect-restart.mjs —— 真机 T2（chat-log 重连/重启零重复 + epoch 翻转）的**仓内薄壳**。
+ * e2e/chat-log/reconnect-restart.mjs —— 真机 T2（chat-log 重连/重启零重复 + pathVersion 换代）的**仓内薄壳**。
  *
  * 薄壳 / 剧本实体在 .agents（未入 git）：本文件只做参数转发，不承载任何断言。剧本本体 =
  * `.agents/skills/verify-taiji/scenarios/chat-log-reconnect-restart.mjs`（verify-taiji 技能的

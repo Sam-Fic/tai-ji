@@ -535,6 +535,10 @@ async function handleRevokeMessage(
     const meta = {
       ...(history.epoch !== undefined && { epoch: history.epoch }),
       ...(history.watermark !== undefined && { watermark: history.watermark }),
+      ...(history.pathVersion !== undefined && { pathVersion: history.pathVersion }),
+      ...(history.leafEntryId !== undefined && { leafEntryId: history.leafEntryId }),
+      ...(history.windowStartOrdinal !== undefined && { windowStartOrdinal: history.windowStartOrdinal }),
+      ...(history.pending !== undefined && { pending: history.pending }),
       ...(history.anchorEntryId !== undefined && { anchorEntryId: history.anchorEntryId }),
       ...(history.inflight !== undefined && { inflight: history.inflight }),
       // [chat-log T-f F7] notice 记录段随 reply 透传（撤回翻转后的新纪元快照同样携带）
@@ -782,6 +786,10 @@ function handleSessionFrame(
   msg: ServerMessageUnion,
 ): void {
   switch (msg.type) {
+    case 'session.snapshot': {
+      chat.applyMessageEvent(sid, msg)
+      break
+    }
     // [fix-handoff-with-message] session.handoffStarted 不再处理：前端已删除「正在交接…」
     // system notice（改由 composer stop 按钮提供取消入口）。runtime 仍广播此消息，前端忽略即可。
     case 'session.compacting': {

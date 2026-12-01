@@ -129,7 +129,7 @@ describe('session.history 从日志切', () => {
     expect(reply['epoch']).toBe(1)
     expect(reply['watermark']).toBe(2)
     expect(reply['anchorEntryId']).toBe('e1')
-    expect(reply['inflight']).toEqual({ blocks: [], tools: [] })
+    expect(reply['inflight']).toEqual({ state: 'known-empty', openMessages: [], blocks: [], tools: [] })
     expect(reply['prepend']).toBeUndefined()
     expect((reply['messages'] as Array<{ role: string }>).map((m) => m.role)).toEqual(['user', 'assistant'])
     expect(reply['loadedTurns']).toBe(1)
@@ -217,14 +217,17 @@ describe('session.subscribe 记录回放', () => {
     const client = h.attachSubscriber()
     void h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), client as never)
     h.bus.publish(SID, { type: 'message.message_start', payload: { sessionId: SID, key: 'a-9' } } as unknown as ServerMessage)
-    h.bus.publish(SID, {
-      type: 'message.message_end',
+    h.chatLog.registry.get(SID)!.append({
+      seq: 4,
+      epoch: 1,
+      kind: 'message_end',
+      key: 'a-9',
       payload: {
         sessionId: SID,
         key: 'a-9',
         entry: { type: 'message', id: 'e9', parentId: 'e2', timestamp: 't', message: { role: 'assistant', content: 'x' } },
       },
-    } as unknown as ServerMessage)
+    })
 
     const client2 = h.attachSubscriber()
     await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID, fromSeq: 3 }), client2 as never)
@@ -235,7 +238,7 @@ describe('session.subscribe 记录回放', () => {
       [4, 'message.message_end'],
     ])
     expect(reply['gap']).toBe(false)
-    expect(reply['inflight']).toEqual({ blocks: [], tools: [] })
+    expect(reply['inflight']).toEqual({ state: 'known-empty', openMessages: [], blocks: [], tools: [] })
   })
 
   // [chat-log T-b2] entry 记录不重建回放帧：种子段（kind 'entry'）的文件侧事实在 live 侧
@@ -315,25 +318,27 @@ describe('session.logDump / client.ack', () => {
     expect(batches.some((frame) => (frame.payload as { deltas?: unknown[] }).deltas?.some((d) => (d as { text?: string }).text === 'think'))).toBe(true)
   })
 
-  it('慢连接退订后重算 held，剩余已追平连接立即收到 delta', async () => {
+  it('慢连接扣留不阻塞已追平连接；退订只清理慢连接', async () => {
     const h = makeHarness()
     const fast = h.attachSubscriber()
     const slow = h.attachSubscriber()
     await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), fast as never)
     await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), slow as never)
     h.bus.publish(SID, { type: 'message.message_start', payload: { sessionId: SID, key: 'a-1' } } as unknown as ServerMessage)
+    await h.handler.handleSessionMessage(msg('client.ack', { sessionId: SID, watermark: 3 }), fast as never)
+    await h.handler.handleSessionMessage(msg('client.ack', { sessionId: SID, watermark: 2 }), slow as never)
     h.bus.publish(SID, { type: 'message.text_delta', payload: { sessionId: SID, key: 'a-1', contentIndex: 0, from: 0, delta: 'A' } } as unknown as ServerMessage)
     for (let i = 0; i < 6; i += 1) await Promise.resolve()
     h.bus.publish(SID, { type: 'message.text_delta', payload: { sessionId: SID, key: 'a-1', contentIndex: 0, from: 1, delta: 'B' } } as unknown as ServerMessage)
     for (let i = 0; i < 6; i += 1) await Promise.resolve()
-    await h.handler.handleSessionMessage(msg('client.ack', { sessionId: SID, watermark: 3 }), fast as never)
-    const hasB = (): boolean => fast.sent.some((raw) => {
+    const hasB = (client: BusClient & { sent: string[] }): boolean => client.sent.some((raw) => {
       const frame = JSON.parse(raw) as ServerMessage
       return frame.type === 'message.delta_batch' && (frame.payload as { deltas?: unknown[] }).deltas?.some((d) => (d as { text?: string }).text === 'B') === true
     })
-    expect(hasB()).toBe(false)
+    expect(hasB(fast)).toBe(true)
+    expect(hasB(slow)).toBe(false)
     await h.handler.handleSessionMessage(msg('session.unsubscribe', { sessionId: SID }), slow as never)
-    expect(hasB()).toBe(true)
+    expect(hasB(fast)).toBe(true)
   })
 
   it('client.ack 认领路由且无 reply', async () => {
@@ -372,7 +377,7 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     expect(h.errors).toEqual([])
     expect(subscriber.sent).toHaveLength(1)
     expect(JSON.parse(subscriber.sent[0]!)).toMatchObject({ type: 'message.notice', seq: reply['seq'], payload: { key: reply['key'], epoch: reply['epoch'] } })
-    expect(h.chatLog.dump(SID).records.filter((record) => record.kind === 'notice')).toHaveLength(1)
+    expect((h.chatLog.dump(SID).records ?? []).filter((record) => record.kind === 'notice')).toHaveLength(1)
   })
 
   it('mobile-action → 产 notice 记录并入日志 + reply 携带 seq/epoch/key', async () => {
@@ -387,7 +392,7 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     expect(typeof reply['seq']).toBe('number')
     expect(String(reply['key'])).toMatch(/^n-[0-9a-f-]{36}$/)
     // 记录入日志（kind notice、key = reply key）
-    const records = h.chatLog.dump(SID).records.filter((r) => r.kind === 'notice')
+    const records = (h.chatLog.dump(SID).records ?? []).filter((r) => r.kind === 'notice')
     expect(records).toHaveLength(1)
     expect(records[0]!.key).toBe(reply['key'])
     expect(records[0]!.payload).toMatchObject({ sessionId: SID, kind: 'mobile-action', text: '已复制到剪贴板' })
@@ -403,7 +408,7 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     expect(h.replyOf('notice.append')).toBeUndefined()
     expect(h.errors).toHaveLength(1)
     expect(h.errors[0]!.code).toBe('invalid_payload')
-    expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
+    expect((h.chatLog.dump(SID).records ?? []).some((r) => r.kind === 'notice')).toBe(false)
   })
 
   it('text 超单条字节上限 → notice_append_too_large，不入日志不发布', async () => {
@@ -414,7 +419,7 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     )
     expect(h.replyOf('notice.append')).toBeUndefined()
     expect(h.errors.map((e) => e.code)).toEqual([NOTICE_APPEND_TOO_LARGE])
-    expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
+    expect((h.chatLog.dump(SID).records ?? []).some((r) => r.kind === 'notice')).toBe(false)
   })
 
   it('details 序列化超单条字节上限 → notice_append_too_large，不入日志不发布', async () => {
@@ -425,7 +430,7 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     )
     expect(h.replyOf('notice.append')).toBeUndefined()
     expect(h.errors.map((e) => e.code)).toEqual([NOTICE_APPEND_TOO_LARGE])
-    expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
+    expect((h.chatLog.dump(SID).records ?? []).some((r) => r.kind === 'notice')).toBe(false)
   })
 
   it('details 透传（移动壳动作通知的结构化补充）', async () => {
@@ -435,7 +440,7 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
       WS,
     )
     const reply = h.replyOf('notice.append')!
-    const record = h.chatLog.dump(SID).records.find((r) => r.kind === 'notice')!
+    const record = (h.chatLog.dump(SID).records ?? []).find((r) => r.kind === 'notice')!
     expect(record.payload).toMatchObject({ details: { action: 'revoke' } })
     expect(reply['key']).toBe(record.key)
   })

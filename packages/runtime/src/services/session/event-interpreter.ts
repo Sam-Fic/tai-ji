@@ -413,6 +413,10 @@ export interface EventInterpreterOptions {
   cwd?: string
   /** WS 帧发送。 */
   send: (msg: ServerMessage) => void
+  /** 转发前钩子：message_end 在此完成尾读配对，其余帧用于在途观测。 */
+  beforeForward?: (msg: ServerMessage) => ServerMessage
+  /** 本拍翻译事件全部处理后的尾读触发点；同步执行，无定时器。 */
+  afterChatTick?: () => void
   /** file_changes diff 引擎（port，组合根注入 infra 实现，采集经 GitStateService 异步）。 */
   fileChangeDiff?: IFileChangeDiff
   /** plugin hook 执行（onBeforeToolCall/onAfterToolResult/onPiEvent）。组合根注入 pluginService.executeHooks。 */
@@ -688,6 +692,10 @@ export class EventInterpreter {
     })
   }
 
+  private send(frame: ServerMessage): void {
+    this.opts.send(this.opts.beforeForward?.(frame) ?? frame)
+  }
+
   /**
    * 消费一批翻译事件，逐个编排。
    *
@@ -734,7 +742,7 @@ export class EventInterpreter {
               payload['key'] = anchor.key
               payload['from'] = anchor.from
             }
-            this.opts.send(ev.message)
+            this.send(ev.message)
             continue
           }
         }
@@ -743,6 +751,7 @@ export class EventInterpreter {
         this.handleIsolatedEventError(ev, err)
       }
     }
+    this.opts.afterChatTick?.()
   }
 
   /**
@@ -911,7 +920,7 @@ export class EventInterpreter {
           // 且必须早于同条 custom_message 的 message_end 记录（消息序判据；依据见调用模块）。
           this.appendModelChangeRecords(ev.message)
         }
-        this.opts.send(ev.message)
+        this.send(ev.message)
         // pi1-disposition-chat-flow U4⑤（D7③ stdout 单一通路）：message_end 的 onPiEvent
         // 观测登记点——bridge 转发链退役后插件事件感知唯一通路 = 本 stdout 触发点族
         //（agent_start/tool_execution_*/agent_end 既有 + 本次补 message_end/turn_end）。
@@ -930,11 +939,11 @@ export class EventInterpreter {
         // workflow-result（run 完成）：广播 session.workflows 增量信号
         this.handleWorkflowResult(ev.message)
         // 模型切换信号（chat-flow-v2 msw-live）：命中后广播 message.modelSwitch 帧
-        dispatchModelSelectSignal(ev.message, this.sessionId, (m) => this.opts.send(m))
+        dispatchModelSelectSignal(ev.message, this.sessionId, (m) => this.send(m))
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
-        this.opts.send({
+        this.send({
           type: 'subagent.stream_delta' as ServerMessageType,
           payload: { sessionId: ev.sessionId, recordId: ev.recordId, lines: ev.lines },
         })
@@ -965,7 +974,7 @@ export class EventInterpreter {
   private handleBlockEnd(ev: PiTranslatedEvent & { kind: 'block-end' }): void {
     const closed = this.blockTracker.close(ev.blockType, ev.contentIndex)
     if (closed === null) return
-    this.opts.send({
+    this.send({
       type: 'message.block_end',
       payload: {
         sessionId: this.sessionId,
@@ -1215,7 +1224,7 @@ export class EventInterpreter {
     if (contentIndex !== undefined) ev.entry.contentIndex = contentIndex
     if (messageIdAtEvent !== undefined) ev.entry.messageId = messageIdAtEvent
 
-    this.opts.send({
+    this.send({
       type: 'message.tool_call_start',
       payload: {
         sessionId: this.sessionId,
@@ -1281,7 +1290,7 @@ export class EventInterpreter {
       }
     }
 
-    this.opts.send({
+    this.send({
       type: 'message.tool_call_end',
       payload: {
         sessionId: this.sessionId,
@@ -1308,12 +1317,12 @@ export class EventInterpreter {
 
   /** turn-end（agent_end）：转发 message.complete + context.update 回写 + onTurnFinalize（副作用）+ 观测 hook + file_changes ready diff + 清空态。 */
   private handleTurnEnd(ev: PiTranslatedEvent & { kind: 'turn-end' }): void {
-    this.opts.send(ev.message)
+    this.send(ev.message)
 
     // [chat-log T-b2] message.turn_complete 记录帧双发（托管定稿：message.complete 的真正
     // 退役归后续枝，本段在 agent_end 翻译点同时发既有帧与新记录帧——同 seq 段、记录帧入日志）。
     // 构造单点在 event-interpreter-turn-complete.ts（reason 映射 + turnKey 取用）。
-    this.opts.send(buildTurnCompleteFrame(this.sessionId, this.currentMessageId, ev.message.payload))
+    this.send(buildTurnCompleteFrame(this.sessionId, this.currentMessageId, ev.message.payload))
 
     // context.update 回写（inputTokens > 0 时）
     if (ev.inputTokens) {
@@ -1399,7 +1408,7 @@ export class EventInterpreter {
       }
       // 行数：numstat（已跟踪）+ writeContents 回退（untracked）
       fileChangeDiff.computeLineCounts(changes, numstatMap, writeContents)
-      this.opts.send({
+      this.send({
         type: 'message.file_changes',
         payload: {
           sessionId: this.sessionId,
@@ -1464,7 +1473,7 @@ export class EventInterpreter {
       currentEpoch?: () => number | undefined
     } = {
       sessionId: this.sessionId,
-      send: (m) => this.opts.send(m),
+      send: (m) => this.send(m),
       appendChatLogEntry: this.opts.appendChatLogEntry,
       getPiEntries: this.opts.getPiEntries,
       currentEpoch: this.opts.chatLogEpoch,

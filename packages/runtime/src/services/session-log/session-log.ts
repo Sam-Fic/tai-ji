@@ -22,6 +22,8 @@
  */
 import type { InflightSnapshot, ServerMessage, ServerMessageType } from '@taiji/shared'
 import { noticeRecordFrame } from '@taiji/shared'
+import { InflightTracker, MESSAGE_START_KIND } from '../session/event-interpreter-inflight-tracker.js'
+export { InflightTracker, MESSAGE_START_KIND } from '../session/event-interpreter-inflight-tracker.js'
 
 /**
  * wire 帧类型 → 记录 kind 的尾段派生（api.md「存储」节记录种类登记表与帧类型同尾段命名）。
@@ -55,9 +57,6 @@ export type SessionLogRecordKind =
   | 'file_changes'
   | 'bash_start'
   | 'bash_aborted'
-
-/** message_start 记录 kind 的运行时值（FrameTailKind 的常量侧；全部消费方经此引用，不写裸字面量）。 */
-export const MESSAGE_START_KIND = 'message.message_start'.slice('message.'.length) as SessionLogRecordKind
 
 /**
  * 纪元翻转原因（api.md「协议帧」表 message.epoch 的 reason 值域）。
@@ -163,185 +162,6 @@ export interface SeedInput { // oe-exempt:20261129:framework:ports/DI 契约接�
 export interface ObservedFrame { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   type: string
   payload: unknown
-}
-
-/**
- * 在飞状态跟踪器：从 transient（legacy delta）与 hint（tool_call_update）帧累积
- * W 时刻在飞块全量体与运行中工具尾窗。提示不进日志（L01），只进内存 in-flight 态。
- */
-class InflightTracker {
-  /** live key → 按 contentIndex 的在飞块表（块 = 类型 + 累积全量体；W 时刻全量体来源）。 */
-  private readonly openMessages = new Map<string, Map<number, { type: 'text' | 'thinking'; text: string }>>()
-  /** 运行中工具（toolCallId → 输出尾窗 + 所属 assistant 的 live key；F-2026-11-30-4）。 */
-  private readonly openTools = new Map<string, { outputTail: string; hostKey: string | undefined }>()
-  /** [chat-log perf-batch P4] 已闭合块索引（`<key>:<contentIndex>` → true；block_end 落位）。 */
-  private readonly closedBlocks = new Set<string>()
-  /** [chat-log perf-batch P4] 已定稿消息（message_end 落位；其全部块恒 closed）。 */
-  private readonly finalizedKeys = new Set<string>()
-  /** 当前在飞 assistant 的 live key（legacy delta 无消息锚点，按最后一条 message_start 定位——P3 单在飞串行前提）。 */
-  private currentKey: string | undefined
-
-  observe(frame: ObservedFrame): void {
-    const payload = frame.payload as Record<string, unknown> | undefined
-    if (payload === undefined || typeof payload !== 'object') return
-    switch (frame.type) {
-      case 'message.delta_batch': {
-        const deltas = payload['deltas']
-        if (!Array.isArray(deltas)) return
-        for (const delta of deltas) {
-          if (delta === null || typeof delta !== 'object') continue
-          const d = delta as Record<string, unknown>
-          const key = d['key']
-          if (typeof key !== 'string') continue
-          const slot = typeof d['contentIndex'] === 'number' ? d['contentIndex'] : 0
-          const type = d['type'] === 'thinking' ? 'thinking' : 'text'
-          const msg = this.openMessages.get(key)
-          if (msg === undefined) continue
-          const prev = msg.get(slot)
-          const text = typeof d['text'] === 'string' ? d['text'] : ''
-          const from = typeof d['from'] === 'number' ? d['from'] : prev?.text.length ?? 0
-          // from 是块内绝对偏移；重叠 / 空洞不猜测补齐，等后续连续 delta 或权威体。
-          if (from !== (prev?.text.length ?? 0)) continue
-          msg.set(slot, { type, text: (prev?.text ?? '') + text })
-        }
-        return
-      }
-      case 'message.text_delta':
-      case 'message.thinking_delta': {
-        const key = this.currentKey
-        if (key === undefined) return
-        const type = frame.type === 'message.text_delta' ? 'text' : 'thinking'
-        const slot = typeof payload['contentIndex'] === 'number' ? (payload['contentIndex'] as number) : 0
-        const msg = this.openMessages.get(key)
-        if (msg === undefined) return
-        const prev = msg.get(slot)
-        const delta = typeof payload['delta'] === 'string' ? (payload['delta'] as string) : ''
-        msg.set(slot, { type, text: prev === undefined ? delta : prev.text + delta })
-        return
-      }
-      case 'message.thinking_start': {
-        const key = this.currentKey
-        if (key === undefined) return
-        const msg = this.openMessages.get(key)
-        if (msg === undefined) return
-        const slot = typeof payload['contentIndex'] === 'number' ? (payload['contentIndex'] as number) : 0
-        if (!msg.has(slot)) msg.set(slot, { type: 'thinking', text: '' })
-        return
-      }
-      // thinking_end 无块锚（payload 仅 sessionId）——闭合权威体经 block_end 记录落位，此处 no-op。
-      case 'message.tool_call_update': {
-        const toolCallId = payload['toolCallId']
-        if (typeof toolCallId !== 'string' || toolCallId === '') return
-        const prev = this.openTools.get(toolCallId)
-        this.openTools.set(toolCallId, {
-          outputTail: typeof payload['output'] === 'string' ? (payload['output'] as string) : '',
-          hostKey: prev?.hostKey,
-        })
-        return
-      }
-      default:
-        return
-    }
-  }
-
-  onRecordAppended(record: LogRecord): void {
-    const payload = record.payload as Record<string, unknown> | undefined
-    switch (record.kind) {
-      case MESSAGE_START_KIND: {
-        if (record.key === '') return
-        this.currentKey = record.key
-        this.openMessages.set(record.key, new Map())
-        return
-      }
-      case 'block_end': {
-        const msg = this.openMessages.get(record.key)
-        if (msg === undefined || payload === undefined) return
-        const slot = typeof payload['contentIndex'] === 'number' ? (payload['contentIndex'] as number) : 0
-        const type = payload['type'] === 'thinking' ? 'thinking' : 'text'
-        msg.set(slot, { type, text: typeof payload['text'] === 'string' ? (payload['text'] as string) : '' })
-        // [chat-log perf-batch P4] 闭合索引：body.subscribe 的 closed 判据（闭合后 runtime
-        // 不再产该块 delta，正文以权威记录为准）。
-        this.closedBlocks.add(`${record.key}:${slot}`)
-        return
-      }
-      case 'message_end': {
-        if (this.currentKey === record.key) this.currentKey = undefined
-        this.openMessages.delete(record.key)
-        // [chat-log perf-batch P4] 定稿索引（消息级 closed；块表已删，blockText 依它判 closed）
-        this.finalizedKeys.add(record.key)
-        // toolResult 权威体闭合运行中工具尾窗
-        const entry = payload?.['entry'] as { message?: { role?: unknown; toolCallId?: unknown } } | undefined
-        if (entry?.message?.role === 'toolResult' && typeof entry.message.toolCallId === 'string') {
-          this.openTools.delete(entry.message.toolCallId)
-        }
-        return
-      }
-      case 'tool_call_start': {
-        // hostKey 随记录携带（tool_call_start 帧的 payload.hostKey = 所属 assistant live key）：
-        // W 时刻在飞工具行要能挂回那条消息，否则快照 fold 无法物化它（F-2026-11-30-4）。
-        if (record.key !== '') {
-          const hostKey = payload?.['hostKey']
-          this.openTools.set(record.key, {
-            outputTail: '',
-            hostKey: typeof hostKey === 'string' && hostKey !== '' ? hostKey : undefined,
-          })
-        }
-        return
-      }
-      case 'tool_call_end': {
-        this.openTools.delete(record.key)
-        return
-      }
-      case 'epoch': {
-        this.reset()
-        return
-      }
-      default:
-        return
-    }
-  }
-
-  reset(): void {
-    this.openMessages.clear()
-    this.openTools.clear()
-    this.closedBlocks.clear()
-    this.finalizedKeys.clear()
-    this.currentKey = undefined
-  }
-
-  snapshot(): InflightSnapshot {
-    const blocks: InflightSnapshot['blocks'] = []
-    for (const [key, msg] of this.openMessages) {
-      const slots = [...msg.keys()].sort((a, b) => a - b)
-      for (const slot of slots) {
-        const block = msg.get(slot)!
-        blocks.push({ key, contentIndex: slot, type: block.type, text: block.text })
-      }
-    }
-    const tools: InflightSnapshot['tools'] = [...this.openTools.entries()].map(([toolCallId, tool]) => ({
-      key: toolCallId,
-      toolCallId,
-      outputTail: tool.outputTail,
-      ...(tool.hostKey !== undefined ? { hostKey: tool.hostKey } : {}),
-    }))
-    return { blocks, tools }
-  }
-
-  /**
-   * 按需拉取某块正文（chat-log perf-batch P4 `body.subscribe` 的读侧）。
-   *
-   * `closed` = 该块已闭合（`block_end` 记录已落位）或所属消息已定稿——此时 runtime 不再产
-   * 该块 delta，消费方以 `block_end` / `message_end` 记录的权威体为准，回复只作确认。
-   * 块不在场（从未有 delta / 消息已定稿清理）→ undefined，调用方按 closed 语义回。
-   */
-  blockText(key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
-    const msg = this.openMessages.get(key)
-    if (msg === undefined) return undefined
-    const block = msg.get(contentIndex)
-    if (block === undefined) return undefined
-    const closed = this.closedBlocks.has(`${key}:${contentIndex}`) || this.finalizedKeys.has(key)
-    return { type: block.type, text: block.text, closed }
-  }
 }
 
 /**

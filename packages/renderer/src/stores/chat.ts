@@ -31,13 +31,34 @@
 import { defineStore } from 'pinia'
 import { createChatStore } from '@taiji/core'
 import { extractMainSessionId } from '@taiji/shared'
-import { session as sessionApi } from '@/api'
+import { session as sessionApi, chat as chatApi } from '@/api'
 import { agentCallLruLinkage } from '@/composables/features/chat/agentcall-lru-linkage'
 import { setupBtwReplayWatch } from './btw-replay'
 
 export const useChatStore = defineStore('chat', () => {
   const store = createChatStore({
     ...agentCallLruLinkage(),
+    onNeedsHistoryRefresh: (sessionId) => {
+      void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
+        store.reconcileHistory(sessionId, reply.messages, {
+          truncated: reply.truncated,
+          loadedTurns: reply.loadedTurns,
+          totalTurnsEstimate: reply.totalTurnsEstimate,
+        }, {
+          watermark: reply.watermark,
+          pathVersion: reply.pathVersion,
+          leafEntryId: reply.leafEntryId,
+          windowStartOrdinal: reply.windowStartOrdinal,
+          pending: reply.pending,
+          inflight: reply.inflight,
+          notices: reply.notices,
+          fileChanges: reply.fileChanges,
+          prepend: reply.prepend,
+        })
+      }).catch((error: unknown) => {
+        console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
+      })
+    },
     // [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器：core 状态机的失步/接入
     // 拉取经此执行 session.getSubagentStreamState RPC（renderer 是唯一发 RPC 的层，core
     // 不直接依赖 transport）。virtualId 三段式内嵌 mainSessionId（shared 单一实现解析）；

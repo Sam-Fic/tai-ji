@@ -10,10 +10,12 @@ import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './trunca
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
 import { applyThinkingBodySnapshot } from './effects/delta-batch'
 import { clearBindRecordState } from './effects/bind-record'
+import { noticeMessageFromRecord } from './effects/notice-record'
 import {
   applyEntry,
   createChatViewStateBuffer,
   createInitialChatViewState,
+  type ChatViewState,
   type ChatViewStateBuffer,
 } from './apply-entry'
 import { createStreamingStateMachine, type SubagentStreamStateSnapshot } from './streaming-state-machine'
@@ -29,7 +31,11 @@ import { markBashError, clearExecutingBash } from './bash-effects'
 import { createChangeSetController } from './changeset'
 import { createTruncatedWindowController, type HistoryWindow } from './truncated-window'
 import type {
+  Delta,
+  FileChangeRecord,
+  InflightSnapshot,
   Message,
+  NoticeRecord,
   PiEntry,
   PiMessageEntry,
   PiToolCallEntryForm,
@@ -41,7 +47,7 @@ import type {
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, noticeRecordFrame, fileChangeRecordFrame } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, noticeRecordFrame, fileChangeRecordFrame, joinBlockChunks } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
 import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
@@ -95,6 +101,10 @@ function attachRunningToolCall(prev: Message[], form: PiToolCallEntryForm): Mess
   return next
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
  * 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——快照锚点拼接（applySnapshot 规则④）
  * 与头部前置 tick 判定的共同读法。
@@ -142,6 +152,8 @@ const SEQ_GATE_EXEMPT_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMess
  * 依赖方向：core 不 import renderer store，回调经参数注入（对齐 LruEvictDeps 模式）。
  */
 export interface ChatStoreOptions {
+  /** 表外序号缺口等不可自行修复的事实触发历史刷新；由壳层注入 RPC 编排。 */
+  onNeedsHistoryRefresh?: (sessionId: string) => void
   /** [B9] 查询被驱逐 sid（mainSid / btw 线 session id）名下应联动释放的 agentcall virtualId（豁免已应用）；见 LruEvictDeps.agentCallEvictionsOf */
   agentCallEvictionsOf?: (mainSid: string) => string[]
   /**
@@ -511,10 +523,556 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function getFoldState(sessionId: string): SessionFoldState {
     let st = foldStates.get(sessionId)
     if (st === undefined) {
-      st = { epoch: 0, watermark: 0, appliedSeq: 0, anchorEntryId: null, inflight: undefined, records: new Map() }
+      st = {
+        epoch: 0,
+        watermark: 0,
+        appliedSeq: 0,
+        anchorEntryId: null,
+        inflight: undefined,
+        records: new Map(),
+        persistent: new Map(),
+        pending: new Map(),
+        inflightMessages: new Map(),
+        notices: new Map(),
+        fileChanges: new Map(),
+        aliases: new Map(),
+        closedBlocks: new Set(),
+        prefixOrdinals: [],
+      }
       foldStates.set(sessionId, st)
     }
     return st
+  }
+
+  function noticeRecordOf(record: NoticeRecord | SessionLogRecord, fallbackOrdinal: number): NoticeRecord {
+    if ('afterOrdinal' in record) return record
+    const payload = record.payload as Record<string, unknown>
+    return {
+      key: record.key,
+      kind: typeof payload['kind'] === 'string' ? payload['kind'] : record.kind,
+      text: typeof payload['text'] === 'string' ? payload['text'] : undefined,
+      variant: typeof payload['variant'] === 'string' ? payload['variant'] : undefined,
+      details: payload['details'] as Record<string, unknown> | undefined,
+      afterOrdinal: fallbackOrdinal,
+    }
+  }
+
+  function fileChangeRecordOf(record: FileChangeRecord | SessionLogRecord): FileChangeRecord {
+    if ('status' in record) return record
+    const payload = record.payload as Record<string, unknown>
+    return {
+      key: record.key,
+      status: (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
+      messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : undefined,
+      fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
+      isFullSet: payload['isFullSet'] === true,
+      afterOrdinal: record.seq,
+    }
+  }
+
+  function noticePayloadOf(record: NoticeRecord): Record<string, unknown> {
+    return {
+      key: record.key,
+      kind: record.kind,
+      ...(record.text !== undefined ? { text: record.text } : {}),
+      ...(record.variant !== undefined ? { variant: record.variant } : {}),
+      ...(record.details !== undefined ? { details: record.details } : {}),
+      afterOrdinal: record.afterOrdinal,
+    }
+  }
+
+  function fileChangePayloadOf(record: FileChangeRecord): Record<string, unknown> {
+    return {
+      key: record.key,
+      messageId: record.messageId ?? record.key,
+      changeSetStatus: record.status,
+      isFullSet: record.isFullSet ?? true,
+      ...(record.fileChanges !== undefined ? { fileChanges: record.fileChanges } : {}),
+    }
+  }
+
+  function persistentMessagesOf(st: SessionFoldState): Message[] {
+    return [...st.persistent.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, message]) => message)
+  }
+
+  function lastAssistantWithToolCallsIndex(messages: readonly Message[]): number {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if ((messages[index]!.toolCalls?.length ?? 0) > 0) return index
+    }
+    return -1
+  }
+
+  function rebuildFileLogProjection(sessionId: string, st: SessionFoldState): void {
+    const next = [
+      ...persistentMessagesOf(st),
+      ...st.pending.values(),
+      ...st.inflightMessages.values(),
+    ]
+    const notices = [...st.notices.entries()]
+      .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
+    for (const [, notice] of notices) {
+      if (next.some((message) => message.id === notice.key)) continue
+      const message = noticeMessageFromRecord(notice.kind, notice.key, noticePayloadOf(notice))
+      if (message === undefined) continue
+      let insertAt = 0
+      for (let index = 0; index < next.length; index += 1) {
+        const ordinal = next[index]!.ordinal
+        if (ordinal !== undefined && ordinal <= notice.afterOrdinal) insertAt = index + 1
+      }
+      next.splice(insertAt, 0, message)
+    }
+    commitMessages(messages, sessionId, truncateToolOutputBatch(next.map((message) => ({ ...message }))))
+    for (const record of st.fileChanges.values()) {
+      dispatchMessageEventTo(sessionId, {
+        type: 'message.file_changes',
+        payload: { sessionId, ...fileChangePayloadOf(record) },
+      })
+    }
+  }
+
+  function materializeInflightSnapshot(inflight: InflightSnapshot): Map<string, Message> {
+    const result = new Map<string, Message>()
+    const keys = new Set<string>(inflight.openMessages?.map((message) => message.key) ?? [])
+    for (const block of inflight.blocks) keys.add(block.key)
+    const toolsByHost = new Map<string, InflightSnapshot['tools']>()
+    for (const tool of inflight.tools) {
+      if (tool.hostKey === undefined) continue
+      const list = toolsByHost.get(tool.hostKey) ?? []
+      list.push(tool)
+      toolsByHost.set(tool.hostKey, list)
+    }
+    for (const key of keys) {
+      const blocks = inflight.blocks
+        .filter((block) => block.key === key)
+        .sort((a, b) => a.contentIndex - b.contentIndex)
+      const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('')
+      const thinking = blocks
+        .filter((block) => block.type === 'thinking')
+        .map((block) => ({
+          id: `th-${key}-${block.contentIndex}`,
+          content: block.text,
+          collapsed: false,
+          startTime: Date.now(),
+          contentIndex: block.contentIndex,
+          ...(block.text === '' ? {} : { chunks: { chunks: [block.text], len: block.text.length } }),
+        }))
+      const inflightTools = (toolsByHost.get(key) ?? []).map((tool) => ({
+        id: tool.toolCallId,
+        toolName: 'tool',
+        input: {},
+        status: 'running' as const,
+        startTime: Date.now(),
+        ...(tool.outputTail === '' ? {} : { output: tool.outputTail }),
+      }))
+      result.set(key, {
+        id: key,
+        role: 'assistant',
+        content: text,
+        status: 'streaming',
+        timestamp: Date.now(),
+        ...(text === '' ? {} : { textChunks: { chunks: [text], len: text.length } }),
+        ...(thinking.length > 0 ? { thinking } : {}),
+        ...(inflightTools.length > 0 ? { toolCalls: inflightTools } : {}),
+      })
+    }
+    return result
+  }
+
+  function applyFileLogSnapshot(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    const st = getFoldState(sessionId)
+    const incoming = snapshot.pathVersion!
+    const watermark = snapshot.watermark ?? 0
+    const local = st.pathVersion
+    const samePath = local?.instance === incoming.instance && local.n === incoming.n
+    if (local !== undefined && samePath && watermark < st.watermark) {
+      console.warn(
+        `[chat] applySnapshot rejected stale snapshot sid=${sessionId} ` +
+          `watermark=${watermark}<local=${st.watermark}`,
+      )
+      return
+    }
+    if (local !== undefined && incoming.instance === local.instance && incoming.n < local.n) {
+      console.warn(`[chat] applySnapshot rejected older path version sid=${sessionId}`)
+      return
+    }
+    if (local !== undefined && (incoming.instance !== local.instance || incoming.n > local.n)) {
+      st.prefixOrdinals = []
+    }
+    if (local !== undefined && incoming.instance !== local.instance) {
+      st.aliases.clear()
+      st.closedBlocks.clear()
+    }
+    const persistent = new Map<number, Message>()
+    for (const message of snapshot.messages) {
+      if (message.ordinal === undefined) {
+        const error = new Error(`[chat] snapshot persistent message missing ordinal sid=${sessionId} id=${message.id}`)
+        if (isDevMode()) throw error
+        console.warn(error.message)
+        continue
+      }
+      if (persistent.has(message.ordinal)) {
+        const error = new Error(`[chat] duplicate snapshot ordinal sid=${sessionId} ordinal=${message.ordinal}`)
+        if (isDevMode()) throw error
+        console.warn(error.message)
+        continue
+      }
+      persistent.set(message.ordinal, { ...message })
+      if (message.piEntryId !== undefined && message.id !== message.piEntryId) {
+        st.aliases.set(message.piEntryId, message.id)
+      }
+    }
+    for (const ordinal of persistent.keys()) {
+      if (ordinal <= watermark) continue
+      const error = new Error(`[chat] snapshot ordinal beyond watermark sid=${sessionId} ordinal=${ordinal}>${watermark}`)
+      if (isDevMode()) throw error
+      console.warn(error.message)
+      persistent.delete(ordinal)
+    }
+    st.persistent = persistent
+    st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
+    const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
+    const state = inflight.state
+      ?? ((inflight.blocks.length > 0 || inflight.tools.length > 0) ? 'known-present' : 'known-empty')
+    if (state === 'known-empty') st.inflightMessages.clear()
+    else if (state === 'known-present') st.inflightMessages = materializeInflightSnapshot(inflight)
+    st.inflight = inflight
+    st.pathVersion = incoming
+    st.fileLogMode = true
+    st.watermark = watermark
+    st.epoch = 0
+    st.appliedSeq = 0
+    st.records.clear()
+    st.notices = new Map((snapshot.notices ?? []).map((record) => {
+      const normalized = noticeRecordOf(record, st.watermark)
+      return [normalized.key, normalized]
+    }))
+    st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => {
+      const normalized = fileChangeRecordOf(record)
+      return [normalized.key, normalized]
+    }))
+    if (state === 'known-present') setTurnInFlight(sessionId, true)
+    else if (state === 'known-empty') setTurnInFlight(sessionId, st.pending.size > 0)
+    rebuildFileLogProjection(sessionId, st)
+    if (window) setHistoryWindow(sessionId, window)
+    lruTouch(sessionId)
+  }
+
+  function removePendingAndInflight(st: SessionFoldState, key: string | undefined, entryId: string | undefined): void {
+    if (key !== undefined) {
+      st.pending.delete(key)
+      st.inflightMessages.delete(key)
+    }
+    if (entryId !== undefined) {
+      const alias = st.aliases.get(entryId)
+      if (alias !== undefined) {
+        st.pending.delete(alias)
+        st.inflightMessages.delete(alias)
+      }
+      for (const [pendingKey, message] of st.pending) {
+        if (message.piEntryId === entryId) st.pending.delete(pendingKey)
+      }
+      for (const [inflightKey, message] of st.inflightMessages) {
+        if (message.piEntryId === entryId) st.inflightMessages.delete(inflightKey)
+      }
+    }
+  }
+
+  function applyFileLogConfirmation(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const ordinal = payload['ordinal']
+    const entryId = payload['entryId']
+    if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || typeof entryId !== 'string') return
+    const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    removePendingAndInflight(st, key, entryId)
+    if (ordinal <= st.watermark || st.persistent.has(ordinal)) {
+      rebuildFileLogProjection(sessionId, st)
+      return
+    }
+    let maxOrdinal = -1
+    for (const persistentOrdinal of st.persistent.keys()) {
+      if (persistentOrdinal > maxOrdinal) maxOrdinal = persistentOrdinal
+    }
+    if (ordinal < maxOrdinal) {
+      console.warn(`[chat] confirmation ordinal gap sid=${sessionId} ordinal=${ordinal}<max=${maxOrdinal}; refresh history`)
+      options.onNeedsHistoryRefresh?.(sessionId)
+      return
+    }
+    const entry = payload['entry']
+    if (entry !== undefined) {
+      const previous = persistentMessagesOf(st)
+      const state: ChatViewState = {
+        messages: previous,
+        orphanToolResults: [],
+        deliveredToolResultIds: new Set(previous.flatMap((message) =>
+          (message.toolCalls ?? []).filter((tool) => tool.output !== undefined).map((tool) => tool.id))),
+        lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
+      }
+      const derived = applyEntry(state, entry as PiEntry).messages
+      const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
+      for (const message of derived) {
+        const old = previousByKey.get(message.piEntryId ?? message.id)
+        if (old !== undefined) {
+          st.persistent.set(old.ordinal!, { ...message, ordinal: old.ordinal })
+        } else {
+          const messageOrdinal = message.piEntryId === entryId || message.id === entryId ? ordinal : ordinal
+          st.persistent.set(messageOrdinal, { ...message, id: key ?? message.id, ordinal: messageOrdinal })
+        }
+      }
+    }
+    if (key !== undefined) st.aliases.set(entryId, key)
+    st.watermark = Math.max(st.watermark, ordinal)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function messageFromEntry(entry: PiEntry, key: string): Message | undefined {
+    const message = applyEntry(createInitialChatViewState(), entry).messages[0]
+    return message === undefined ? undefined : { ...message, id: key, status: 'complete' }
+  }
+
+  function applyFileLogPendingEnd(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const entry = payload['entry']
+    if (entry === undefined) return
+    const key = typeof payload['key'] === 'string'
+      ? payload['key']
+      : typeof payload['messageId'] === 'string'
+        ? payload['messageId']
+        : undefined
+    if (key === undefined) return
+    st.inflightMessages.delete(key)
+    const message = messageFromEntry(entry as PiEntry, key)
+    if (message === undefined) return
+    st.pending.set(key, message)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyDeltaToInflight(message: Message, delta: Delta): Message | undefined {
+    if (delta.type === 'text') {
+      const block = message.textChunks ?? {
+        chunks: message.content === '' ? [] : [message.content as string],
+        len: typeof message.content === 'string' ? message.content.length : 0,
+      }
+      if (block.len !== delta.from) return undefined
+      const textChunks = { chunks: [...block.chunks, delta.text], len: block.len + delta.text.length }
+      return { ...message, content: joinBlockChunks(textChunks), textChunks }
+    }
+    const thinking = [...(message.thinking ?? [])]
+    const index = thinking.findIndex((block) => block.contentIndex === delta.contentIndex)
+    if (index < 0) {
+      thinking.push({
+        id: `th-${message.id}-${delta.contentIndex}`,
+        content: delta.text,
+        collapsed: false,
+        startTime: Date.now(),
+        contentIndex: delta.contentIndex,
+        chunks: { chunks: [delta.text], len: delta.text.length },
+      })
+      return { ...message, thinking }
+    }
+    const block = thinking[index]!
+    const chunks = block.chunks ?? { chunks: block.content === '' ? [] : [block.content], len: block.content.length }
+    if (chunks.len !== delta.from) return undefined
+    const nextChunks = { chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length }
+    thinking[index] = { ...block, content: joinBlockChunks(nextChunks), chunks: nextChunks }
+    return { ...message, thinking }
+  }
+
+  function applyFileLogHint(sessionId: string, st: SessionFoldState, frame: ServerMessage): void {
+    const payload = frame.payload as Record<string, unknown>
+    const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    switch (frame.type) {
+      case 'message.message_start': {
+        if (key === undefined) return
+        if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
+        if (!st.inflightMessages.has(key)) {
+          st.inflightMessages.set(key, {
+            id: key,
+            role: 'assistant',
+            content: '',
+            status: 'streaming',
+            timestamp: Date.now(),
+            contentBlocks: [],
+          })
+        }
+        setTurnInFlight(sessionId, true)
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      case 'message.delta_batch': {
+        const deltas = Array.isArray(payload['deltas']) ? payload['deltas'] as Delta[] : []
+        for (const delta of deltas) {
+          if (st.closedBlocks.has(`${delta.key}:${delta.contentIndex}`)) continue
+          const message = st.inflightMessages.get(delta.key)
+          if (message === undefined) continue
+          const updated = applyDeltaToInflight(message, delta)
+          if (updated !== undefined) st.inflightMessages.set(delta.key, updated)
+        }
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      case 'message.text_delta':
+      case 'message.thinking_delta': {
+        if (key === undefined) return
+        const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+        if (st.closedBlocks.has(`${key}:${contentIndex}`)) return
+        const message = st.inflightMessages.get(key)
+        if (message === undefined) return
+        const updated = applyDeltaToInflight(message, {
+          key,
+          contentIndex,
+          type: frame.type === 'message.text_delta' ? 'text' : 'thinking',
+          from: typeof payload['from'] === 'number' ? payload['from'] : 0,
+          text: typeof payload['delta'] === 'string' ? payload['delta'] : '',
+        })
+        if (updated !== undefined) st.inflightMessages.set(key, updated)
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      case 'message.block_end': {
+        if (key === undefined) return
+        const message = st.inflightMessages.get(key)
+        if (message === undefined) return
+        const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+        const text = typeof payload['text'] === 'string' ? payload['text'] : ''
+        if (payload['type'] === 'thinking') {
+          const thinking = (message.thinking ?? []).map((block) => block.contentIndex === contentIndex
+            ? { ...block, content: text, chunks: { chunks: [text], len: text.length } }
+            : block)
+          st.inflightMessages.set(key, { ...message, thinking })
+        } else {
+          st.inflightMessages.set(key, {
+            ...message,
+            content: text,
+            textChunks: { chunks: [text], len: text.length },
+          })
+        }
+        st.closedBlocks.add(`${key}:${contentIndex}`)
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      case 'message.tool_call_start': {
+        const entry = payload['entry'] as PiToolCallEntryForm | undefined
+        if (entry === undefined || typeof entry.toolCallId !== 'string') return
+        const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : entry.messageId
+        const target = hostKey === undefined ? undefined : st.inflightMessages.get(hostKey)
+        if (target === undefined) return
+        const callId = entry.toolCallId
+        const existing = target.toolCalls?.find((call) => call.id === callId)
+        if (existing !== undefined && (existing.output !== undefined || existing.status === 'error')) return
+        const toolCalls = existing === undefined
+          ? [...(target.toolCalls ?? []), {
+            id: callId,
+            toolName: entry.toolName,
+            input: entry.arguments,
+            status: 'running' as const,
+            startTime: Date.now(),
+          }]
+          : (target.toolCalls ?? []).map((call) => call.id === callId
+            ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
+            : call)
+        st.inflightMessages.set(target.id, { ...target, toolCalls })
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      case 'message.tool_call_update': {
+        const callId = payload['toolCallId']
+        if (typeof callId !== 'string') return
+        for (const [targetKey, target] of st.inflightMessages) {
+          const call = target.toolCalls?.find((item) => item.id === callId)
+          if (call === undefined || call.status !== 'running') continue
+          const toolCalls = target.toolCalls!.map((item) => item.id === callId
+            ? {
+              ...item,
+              ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
+              ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
+              ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
+            }
+            : item)
+          st.inflightMessages.set(targetKey, { ...target, toolCalls })
+          rebuildFileLogProjection(sessionId, st)
+          return
+        }
+        return
+      }
+      case 'message.tool_call_end': {
+        const entry = payload['entry'] as PiMessageEntry | undefined
+        const callId = entry?.message.toolCallId
+        if (typeof callId !== 'string') return
+        for (const [targetKey, target] of st.inflightMessages) {
+          const call = target.toolCalls?.find((item) => item.id === callId)
+          if (call === undefined) continue
+          const content = entry?.message.content
+          const output = typeof content === 'string'
+            ? content
+            : Array.isArray(content)
+              ? content.filter((part) => isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string').map((part) => (part as { text: string }).text).join('\n')
+              : undefined
+          const toolCalls = target.toolCalls!.map((item) => item.id === callId
+            ? {
+              ...item,
+              status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
+              ...(output !== undefined ? { output } : {}),
+              endTime: Date.now(),
+            }
+            : item)
+          st.inflightMessages.set(targetKey, { ...target, toolCalls })
+          rebuildFileLogProjection(sessionId, st)
+          return
+        }
+        return
+      }
+      case 'message.turn_complete':
+        st.inflightMessages.clear()
+        st.closedBlocks.clear()
+        setTurnInFlight(sessionId, false)
+        return
+      case 'message.notice': {
+        const noticeKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
+        const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
+        if (noticeKey === undefined || kind === undefined) return
+        st.notices.set(noticeKey, {
+          key: noticeKey,
+          kind,
+          text: typeof payload['text'] === 'string' ? payload['text'] : undefined,
+          variant: typeof payload['variant'] === 'string' ? payload['variant'] : undefined,
+          details: payload['details'] as Record<string, unknown> | undefined,
+          afterOrdinal: typeof payload['afterOrdinal'] === 'number' ? payload['afterOrdinal'] : st.watermark,
+        })
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      case 'message.file_changes':
+      case 'message.changeSetInvalidated': {
+        const recordKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
+        if (recordKey === undefined) return
+        st.fileChanges.set(recordKey, {
+          key: recordKey,
+          status: (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
+          messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : recordKey,
+          fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
+          isFullSet: payload['isFullSet'] === true,
+        })
+        rebuildFileLogProjection(sessionId, st)
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  function applyFileLogRecord(sessionId: string, frame: ServerMessage): void {
+    const st = getFoldState(sessionId)
+    const payload = frame.payload as Record<string, unknown>
+    if (frame.type === 'message.entry_appended') {
+      applyFileLogConfirmation(sessionId, st, payload)
+      return
+    }
+    if (frame.type === 'message.message_end') {
+      if (typeof payload['ordinal'] === 'number') applyFileLogConfirmation(sessionId, st, payload)
+      else applyFileLogPendingEnd(sessionId, st, payload)
+      return
+    }
+    applyFileLogHint(sessionId, st, frame)
   }
 
   /**
@@ -535,6 +1093,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 回放里 seq ≤ W 的 notice 记录被 no-op 门挡下，不二次投影。
    */
   function applySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    if (snapshot.pathVersion !== undefined) {
+      applyFileLogSnapshot(sessionId, snapshot, window)
+      return
+    }
+    applyLegacySnapshotTo(sessionId, snapshot, window)
+  }
+
+  function applyLegacySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const st = getFoldState(sessionId)
     const cur = messages.value.get(sessionId)?.value ?? []
     // prepend 页（cursor 前缀段，不进 seq 空间）：前插去重，水位语义不动（「加载更早」通路
@@ -663,19 +1229,29 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 随后的 records 回放里 seq ≤ W 的同类记录被 no-op 门挡下，不二次投影；effect 侧另有
    * messageId/hostKey 幂等 upsert 双保险。
    */
-  function applySnapshotFileChanges(sessionId: string, st: SessionFoldState, records: readonly SessionLogRecord[]): void {
-    const ordered = [...records].sort((a, b) => a.seq - b.seq)
+  function applySnapshotFileChanges(sessionId: string, st: SessionFoldState, records: readonly (SessionLogRecord | FileChangeRecord)[]): void {
+    const ordered = [...records].sort((a, b) =>
+      ('seq' in a ? a.seq : a.afterOrdinal ?? 0) - ('seq' in b ? b.seq : b.afterOrdinal ?? 0))
     for (const record of ordered) {
-      dispatchMessageEventTo(sessionId, fileChangeRecordFrame(record))
-      st.appliedSeq = Math.max(st.appliedSeq, record.seq)
+      if ('seq' in record) {
+        dispatchMessageEventTo(sessionId, fileChangeRecordFrame(record))
+        st.appliedSeq = Math.max(st.appliedSeq, record.seq)
+      } else {
+        dispatchMessageEventTo(sessionId, { type: 'message.file_changes', payload: { sessionId, ...fileChangePayloadOf(record) } })
+      }
     }
   }
 
-  function applySnapshotNotices(sessionId: string, st: SessionFoldState, notices: readonly SessionLogRecord[]): void {
-    const ordered = [...notices].sort((a, b) => a.seq - b.seq)
+  function applySnapshotNotices(sessionId: string, st: SessionFoldState, notices: readonly (SessionLogRecord | NoticeRecord)[]): void {
+    const ordered = [...notices].sort((a, b) =>
+      ('seq' in a ? a.seq : a.afterOrdinal) - ('seq' in b ? b.seq : b.afterOrdinal))
     for (const record of ordered) {
-      dispatchMessageEventTo(sessionId, noticeRecordFrame(record))
-      st.appliedSeq = Math.max(st.appliedSeq, record.seq)
+      if ('seq' in record) {
+        dispatchMessageEventTo(sessionId, noticeRecordFrame(record))
+        st.appliedSeq = Math.max(st.appliedSeq, record.seq)
+      } else {
+        dispatchMessageEventTo(sessionId, { type: 'message.notice', payload: { sessionId, ...noticePayloadOf(record) } })
+      }
     }
   }
 
@@ -714,6 +1290,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 派生实现，不复制第二套）。
    */
   function applyRecord(sessionId: string, frame: ServerMessage): void {
+    const existing = foldStates.get(sessionId)
+    if (existing?.fileLogMode === true || existing?.pathVersion !== undefined || frame.type === 'message.entry_appended'
+      || (frame.type === 'message.message_end' && typeof (frame.payload as { ordinal?: unknown }).ordinal === 'number')) {
+      const st = existing ?? getFoldState(sessionId)
+      st.fileLogMode = true
+      applyFileLogRecord(sessionId, frame)
+      return
+    }
+    applyLegacyRecord(sessionId, frame)
+  }
+
+  function applyLegacyRecord(sessionId: string, frame: ServerMessage): void {
     const payload = frame.payload as Record<string, unknown>
     const seq = typeof frame.seq === 'number'
       ? frame.seq
@@ -917,6 +1505,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 按 piEntryId 精确定位，原直插路径无此字段走 timestamp+role JSONL 匹配兜底）。
     const derived = applyEntry(createInitialChatViewState(), entry)
     const { piEntryId: _clientEntryId, ...derivedMsg } = derived.messages[derived.messages.length - 1]!
+    const foldState = foldStates.get(sessionId)
+    if (foldState?.pathVersion !== undefined) {
+      foldState.pending.set(derivedMsg.id, { ...derivedMsg, content: segments })
+      rebuildFileLogProjection(sessionId, foldState)
+      return derivedMsg.id
+    }
     const prev = messages.value.get(sessionId)?.value ?? []
     commitMessages(messages, sessionId, [...prev, { ...derivedMsg, content: segments }])
     return derivedMsg.id
@@ -1061,6 +1655,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * message.* 事件单一入口（F2 消除 double-dispatch）：经 dispatchMessageEvent 查 effects/registry.ts 执行全部副作用。非 message.* / 未注册 type no-op。重构等价性见 ./README.md。
    */
   function applyMessageEvent(sessionId: string, msg: ServerMessage): void {
+    if (msg.type === 'session.snapshot') {
+      applySnapshot(sessionId, msg.payload as unknown as HistorySnapshot)
+      return
+    }
     // [chat-log T-a1] 统一经 applyRecord（记录门控）：无 seq 帧走兼容路径行为不变，
     // 带 seq 记录帧统一过顺序门控——live push 与订阅回放同一入口（F2 单一入口不变）。
     applyRecord(sessionId, msg)

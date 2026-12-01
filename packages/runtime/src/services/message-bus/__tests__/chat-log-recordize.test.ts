@@ -81,19 +81,18 @@ describe('message-bus chat-log 记录化', () => {
     expect(recordSeqKindKey(registry, sid)).toEqual([
       [1, 'message_start', 'a-1'],
       [2, 'block_end', 'a-1'],
-      [3, 'message_end', 'a-1'],
-      [4, 'tool_call_start', 'tc1'],
-      [5, 'tool_call_end', 'tc1'],
+      [3, 'tool_call_start', 'tc1'],
+      [4, 'tool_call_end', 'tc1'],
     ])
-    // wire 帧序与日志序逐条同序，且每帧都带 seq / epoch / key
+    // 对话事实 message_end 走 transient：无 bus seq、无 epoch、不进 ring/旧日志副本。
     const wire = receivedFrames(client).filter((m) => m.type.startsWith('message.'))
     expect(wire.map((m) => m.type)).toEqual(TURN_FRAMES.map((f) => f.type))
-    expect(wire.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5])
-    expect(wire.every((m) => m.payload['epoch'] === 1)).toBe(true)
+    expect(wire.map((m) => m.seq)).toEqual([1, 2, undefined, 3, 4])
+    expect(wire.map((m) => m.payload['epoch'])).toEqual([1, 1, undefined, 1, 1])
     expect(wire.map((m) => m.payload['key'])).toEqual(['a-1', 'a-1', 'a-1', 'tc1', 'tc1'])
   })
 
-  it('message_end 的 seq 与 ring 中同帧 seq 相等（同一 seqCounter 空间）', () => {
+  it('message_end 走 transient：无 seq、不进 ring、不进旧日志副本', () => {
     const registry = new SessionLogRegistry()
     const bus = new MessageBus(undefined, undefined, undefined, registry)
     const sid = 's-rec-2'
@@ -106,9 +105,11 @@ describe('message-bus chat-log 记录化', () => {
       entry: { type: 'message', id: 'e1', parentId: null, timestamp: 't', message: { role: 'assistant', content: 'x' } },
     }))
     const wire = receivedFrames(client)[0]!
-    expect(wire.seq).toBe(1)
+    expect(wire.seq).toBeUndefined()
+    expect(wire.payload['epoch']).toBeUndefined()
     const ring = bus.subscribe(sid, mockClient()).snapshot.find((m) => m.type === 'message.message_end')
-    expect(ring?.seq).toBe(wire.seq)
+    expect(ring).toBeUndefined()
+    expect(recordSeqKindKey(registry, sid)).toEqual([])
   })
 
   it('hint（tool_call_update）与 transient（delta/thinking 族）不进日志、不占 seq', () => {
@@ -147,7 +148,7 @@ describe('message-bus chat-log 记录化', () => {
     expect(registry.get(sid)).toBeUndefined()
   })
 
-  it('assistant message_end 无 key 时由 messageId 兼容回退取键', () => {
+  it('assistant message_end 无 key 时不进旧日志副本（配对归尾读器）', () => {
     const registry = new SessionLogRegistry()
     const bus = new MessageBus(undefined, undefined, undefined, registry)
     const sid = 's-rec-5'
@@ -157,7 +158,7 @@ describe('message-bus chat-log 记录化', () => {
       messageId: 'a-legacy',
       entry: { type: 'message', id: 'e', parentId: null, timestamp: 't', message: { role: 'assistant', content: 'x' } },
     }))
-    expect(recordSeqKindKey(registry, sid)).toEqual([[1, 'message_end', 'a-legacy']])
+    expect(recordSeqKindKey(registry, sid)).toEqual([])
   })
 
   // [chat-log identity-bind] bind 记录的记录化：帧载荷 durableKey 即记录 key（api.md

@@ -45,6 +45,8 @@ import { lastUnavailableReason } from './resync-trigger'
  */
 export interface SubscriptionState {
   lastSeenSeq: number
+  /** 已接纳的文件序号水位；重连订阅以此作为 fromOrdinal。 */
+  lastOrdinal?: number
   subscribed: boolean
   /**
    * gap 触发消息的已 dispatch 簿记（PR #175 review R1 MUST_FIX，MF-3 配套）。
@@ -119,6 +121,7 @@ type SubscribeRpc = typeof sessionDomain.subscribe
  */
 type SubscriptionPorts = {
   subscribe: SubscribeRpc
+  subscribeByOrdinal?: (sessionId: string, fromOrdinal?: number, reason?: ResyncReason) => Promise<ServerMessageMap['session.subscribe']>
   /** 回放分发：snapshot/stateSnapshot 内消息经此进入与 live 相同的路由管线。 */
   replay(sessionId: string, msg: ServerMessage): void
 }
@@ -134,6 +137,7 @@ type SubscriptionPorts = {
  * 未注入时 subscribeSession 调用会 console.warn 并 return（防御性，与 ES2 一致，不抛不挂起）。
  */
 let subscribeImpl: SubscribeRpc | undefined
+let subscribeByOrdinalImpl: SubscriptionPorts['subscribeByOrdinal']
 let replayImpl: SubscriptionPorts['replay'] | undefined
 /**
  * [chat-log conflation-ack] 回水位发送端口（`client.ack`，fire-and-forget）。
@@ -171,7 +175,21 @@ export function reportAppliedWatermark(sessionId: string): void {
 
 export function setSubscriptionPorts(ports: SubscriptionPorts): void {
   subscribeImpl = ports.subscribe
+  subscribeByOrdinalImpl = ports.subscribeByOrdinal
   replayImpl = ports.replay
+}
+
+function replayConfirmedEntries(
+  sessionId: string,
+  entries: NonNullable<ServerMessageMap['session.subscribe']['entries']>,
+  replay: SubscriptionPorts['replay'],
+): void {
+  for (const entry of entries) {
+    replay(sessionId, {
+      type: 'message.entry_appended',
+      payload: { sessionId, ...entry },
+    })
+  }
 }
 
 /**
@@ -392,6 +410,7 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
       replay(sessionId, msg)
       if (typeof msg.seq === 'number') replayedSeqs.add(msg.seq)
     }
+    if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
 
     // stateSnapshot（wave:remove-bandaids）：全部 state topic 的 last-value 数组（topic 清单
     // 登记 SSOT = message-bus STATE_TYPE_KEY_MAP 静态键 + STATE_TYPE_KEY_PAYLOAD_DERIVED
@@ -427,14 +446,69 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
     const carriedGapSeqs = existingNow?.gapDispatchedSeqs
       ? new Set([...existingNow.gapDispatchedSeqs].filter((s) => s > lastSeenSeq))
       : undefined
+    const lastOrdinal = Math.max(
+      existingNow?.lastOrdinal ?? -1,
+      reply.watermark ?? -1,
+      ...(reply.entries ?? []).map((entry) => entry.ordinal),
+    )
+    const hasOrdinal = reply.pathVersion !== undefined || reply.watermark !== undefined
+      || (reply.entries?.length ?? 0) > 0 || existingNow?.lastOrdinal !== undefined
+    const ordinalFields = hasOrdinal ? { lastOrdinal } : {}
     subscriptionStates.set(
       sessionId,
       carriedGapSeqs && carriedGapSeqs.size > 0
-        ? { lastSeenSeq, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
-        : { lastSeenSeq, subscribed: true },
+        ? { lastSeenSeq, ...ordinalFields, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
+        : { lastSeenSeq, ...ordinalFields, subscribed: true },
     )
     // [chat-log conflation-ack] 基线建立后回报一次水位：runtime 出站层据此知道消费方已追平
     // 到 lastSeenSeq，随后到达的 delta 批不被无依据地扣留（首订快照回放路径的收敛点）。
+    reportAppliedWatermark(sessionId)
+  }).promise
+}
+
+/** 以文件序号水位订阅；对话事实只按 ordinal 幂等，总线 seq 仅用于非对话帧。 */
+export async function subscribeSessionFromOrdinal(sessionId: string, fromOrdinal?: number, reason?: ResyncReason): Promise<void> {
+  const subscribe = subscribeByOrdinalImpl
+  const replay = replayImpl
+  if (subscribe === undefined || replay === undefined) {
+    console.warn(`[core/subscription-state] ordinal subscribe port not injected, skip subscribe for ${sessionId}`)
+    return
+  }
+  const key = `ordinal:${subscribeKey(sessionId, fromOrdinal)}`
+  return subscribeDedup.run(key, async (): Promise<void> => {
+    if (!subscriptionStates.has(sessionId)) {
+      subscriptionStates.set(sessionId, { lastSeenSeq: 0, lastOrdinal: -1, subscribed: false })
+    }
+    let reply: ServerMessageMap['session.subscribe']
+    try {
+      reply = await subscribe(sessionId, fromOrdinal, reason)
+    } catch (error) {
+      console.warn(`[core/subscription-state] ordinal subscribe failed for session ${sessionId}:`, error)
+      return
+    }
+    const replayedSeqs = new Set<number>()
+    for (const message of reply.snapshot) {
+      replay(sessionId, message)
+      if (typeof message.seq === 'number') replayedSeqs.add(message.seq)
+    }
+    if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
+    for (const message of reply.stateSnapshot) {
+      if (typeof message.seq === 'number' && replayedSeqs.has(message.seq)) continue
+      replay(sessionId, message)
+    }
+    const existing = subscriptionStates.get(sessionId)
+    const lastSeenSeq = Math.max(
+      reply.lastSeq,
+      ...reply.snapshot.map((message) => message.seq ?? 0),
+      ...reply.stateSnapshot.map((message) => message.seq ?? 0),
+      existing?.lastSeenSeq ?? 0,
+    )
+    const lastOrdinal = Math.max(
+      reply.watermark ?? -1,
+      ...(reply.entries ?? []).map((entry) => entry.ordinal),
+      existing?.lastOrdinal ?? -1,
+    )
+    subscriptionStates.set(sessionId, { lastSeenSeq, lastOrdinal, subscribed: true })
     reportAppliedWatermark(sessionId)
   }).promise
 }
@@ -482,6 +556,13 @@ export function invalidateSubscription(sessionId: string): void {
       subscribeDedup.delete(key)
     }
   }
+}
+
+/** 记录已接纳的文件序号水位；只前进，不因迟到确认回退。 */
+export function noteOrdinal(sessionId: string, ordinal: number): void {
+  const state = subscriptionStates.get(sessionId)
+  if (state === undefined || !Number.isInteger(ordinal) || ordinal < 0) return
+  state.lastOrdinal = Math.max(state.lastOrdinal ?? -1, ordinal)
 }
 
 /**
@@ -536,13 +617,24 @@ export function resubscribeAll(reason?: ResyncReason): void {
   const trigger = reason ?? lastUnavailableReason()
   for (const [sessionId, state] of subscriptionStates) {
     if (state.subscribed) {
-      const fromSeq = state.lastSeenSeq
+      const fromOrdinal = state.lastOrdinal !== undefined && state.lastOrdinal >= 0 ? state.lastOrdinal : undefined
       // ackedWatermark 一并清零：断线期间消费方投影可能已被快照整体替换，旧水位对新 seq 空间
       // 无意义（留着会让 runtime 误判「已追平」而跳过合并——那是优化不是正确性，但零依据）。
-      subscriptionStates.set(sessionId, { lastSeenSeq: 0, subscribed: false, ackedWatermark: 0 })
-      void subscribeSession(sessionId, fromSeq, trigger).catch((e) =>
-        console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
-      )
+      subscriptionStates.set(sessionId, {
+        lastSeenSeq: 0,
+        ...(state.lastOrdinal !== undefined ? { lastOrdinal: -1 } : {}),
+        subscribed: false,
+        ackedWatermark: 0,
+      })
+      if (state.lastOrdinal !== undefined && state.lastOrdinal >= 0 && subscribeByOrdinalImpl !== undefined) {
+        void subscribeSessionFromOrdinal(sessionId, fromOrdinal, trigger).catch((e) =>
+          console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
+        )
+      } else {
+        void subscribeSession(sessionId, state.lastSeenSeq, trigger).catch((e) =>
+          console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
+        )
+      }
     } else {
       void subscribeSession(sessionId, undefined, trigger).catch((e) =>
         console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),

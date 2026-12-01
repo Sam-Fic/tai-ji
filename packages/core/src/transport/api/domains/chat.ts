@@ -14,8 +14,11 @@ import type {
   DeliveryPeekReply,
   DeliveryResyncReply,
   DeliverySubmitReply,
+  FileChangeRecord,
   InflightSnapshot,
   Message,
+  NoticeRecord,
+  PathVersion,
   Segment,
   ResyncReason,
   ServerMessageUnion,
@@ -42,8 +45,13 @@ export interface HistoryResult {
   // ── chat-log 方案 A 快照元数据（可选，旧 runtime reply 缺省 = epoch 0 文件直读快照）──
   /** 日志纪元：0/缺省 = 未激活 session 的文件直读快照；≥1 = runtime 日志切出的快照 */
   epoch?: number
-  /** 快照水位 W（bus seq 空间） */
+  /** 快照水位 W（文件序号；旧 runtime 为 bus seq） */
   watermark?: number
+  pathVersion?: PathVersion
+  leafEntryId?: string | null
+  windowStartOrdinal?: number
+  /** 待确认层全量体（无序号 message_end） */
+  pending?: Message[]
   /** 快照首条消息的文件侧身份（锚）；null = 无锚 */
   anchorEntryId?: string | null
   /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
@@ -53,13 +61,13 @@ export interface HistoryResult {
    * entry 体），快照整体替换会抹掉投影里的提示行——applySnapshot 在替换后按序应用
    * （复用 notice-record 单源投影，seq 计入已应用基线，records 回放不二次投影）。
    */
-  notices?: SessionLogRecord[]
+  notices?: Array<NoticeRecord | SessionLogRecord>
   /**
    * [chat-log T-i R3] file_changes 记录段（`seq ≤ W` 升序）：变更集卡是该记录的派生态，
    * 快照整体替换抹挂载、records 回放被 fromSeq 门挡下——applySnapshot 在替换后按序应用
    * （复用 file_changes effect 单点，seq 计入已应用基线）。
    */
-  fileChanges?: SessionLogRecord[]
+  fileChanges?: Array<FileChangeRecord | SessionLogRecord>
   /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间） */
   prepend?: boolean
 }
@@ -107,6 +115,10 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
     totalTurnsEstimate: reply.totalTurnsEstimate,
     ...(reply.epoch !== undefined && { epoch: reply.epoch }),
     ...(reply.watermark !== undefined && { watermark: reply.watermark }),
+    ...(reply.pathVersion !== undefined && { pathVersion: reply.pathVersion }),
+    ...(reply.leafEntryId !== undefined && { leafEntryId: reply.leafEntryId }),
+    ...(reply.windowStartOrdinal !== undefined && { windowStartOrdinal: reply.windowStartOrdinal }),
+    ...(reply.pending !== undefined && { pending: reply.pending }),
     ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
     ...(reply.inflight !== undefined && { inflight: reply.inflight }),
     // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）随 reply 透传——applySnapshot 整体

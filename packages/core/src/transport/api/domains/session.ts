@@ -8,7 +8,7 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessage, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, ResyncReason } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, ResyncReason } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -470,8 +470,17 @@ export async function subscribe(
   sessionId: string,
   fromSeq?: number,
   reason?: ResyncReason,
-): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean }> {
+): Promise<ServerMessageMap['session.subscribe']> {
   return command('session.subscribe', { sessionId, fromSeq, reason })
+}
+
+/** 以文件序号水位订阅；对话事实按 ordinal 回放。 */
+export async function subscribeByOrdinal(
+  sessionId: string,
+  fromOrdinal?: number,
+  reason?: ResyncReason,
+): Promise<ServerMessageMap['session.subscribe']> {
+  return command('session.subscribe', { sessionId, fromOrdinal, reason })
 }
 
 /**

@@ -1,4 +1,5 @@
 // coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
+import { randomUUID } from 'node:crypto'
 import { RuntimeServer } from './transport/server.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 // remote-access U0.1（D2/D9）：remote token 热读函数——仅 --remote-access 开态装配为
@@ -12,6 +13,7 @@ import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobi
 import { SessionService } from './services/session/session-service.js'
 // chat-log T-b1：per-session 会话日志注册表（record 帧记录化 + 种子 + 快照切源的共享实例）。
 import { SessionLogRegistry } from './services/session-log/session-log.js'
+import { TailReaderRegistry } from './services/session/tail-reader.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
 import { BtwService } from './services/session/btw-service.js'
@@ -477,6 +479,12 @@ async function main(): Promise<void> {
   const sessionLogRegistry = new SessionLogRegistry()
   const messageBus = new MessageBus(undefined, { ...DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
     resolveSessionFilePath }, undefined, sessionLogRegistry)
+  const tailReaders = new TailReaderRegistry({
+    resolveFile: (sessionId) => resolveSessionFilePath(sessionId) ?? undefined,
+    send: (sessionId, frame) => messageBus.publish(sessionId, frame),
+    instance: randomUUID(),
+    isActive: (sessionId) => sessionService.getSession(sessionId) !== undefined,
+  })
   server.setMessageBus(messageBus)
 
   // ── Phase 1: create all service instances (no cross-service deps at construction time) ──
@@ -886,6 +894,7 @@ async function main(): Promise<void> {
   })
 
   const createAdapter = (sessionId: string, send: (msg: import('@taiji/shared').ServerMessage) => void, cwd?: string) => {
+    const reader = (): ReturnType<typeof tailReaders.ensure> => tailReaders.ensure(sessionId)
     // EventInterpreter 持有业务态（currentMessageId/writeContents/diffChain 帧序三件套）+ 业务回调，
     // 消费 EventAdapter 翻译出的 PiTranslatedEvent[]，执行 hook / diff / 回写 / 路由副作用。
     const interpreter = new EventInterpreter(sessionId, {
@@ -893,6 +902,12 @@ async function main(): Promise<void> {
       // SessionService.initializeManagedSession 调用时传入（该处已有 cwd 参数）。
       cwd,
       send,
+      beforeForward: (msg) => {
+        if (msg.type === 'message.message_end') return reader().prepareMessageEnd(msg)
+        reader().observeFrame(msg)
+        return msg
+      },
+      afterChatTick: () => reader().tick(),
       fileChangeDiff,
       onExtensionUIRequest: (requestId, sid, method, payload) => {
         server.registerExtensionTimeout(sid, requestId, method, payload)
@@ -1130,7 +1145,8 @@ async function main(): Promise<void> {
   // chat-log T-b1：会话日志门面装配（registry 与上方 messageBus 同一实例；seq port 绑 bus
   // 的 reserveSeq——种子段与 live 帧共用同一 seqCounter 空间，不另起计数器）。
   // 扫描 port 在 Facade 内绑 historyReader.readSeedEntries（同窗读链）。
-  sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus, epochBroadcast: { broadcastEpochFrame: (sid) => {
+  sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus, tailReaders, epochBroadcast: { broadcastEpochFrame: (sid) => {
+    if (tailReaders.has(sid)) return
     const frame = sessionLogRegistry.epochFrame(sid)
     if (frame !== undefined) messageBus.broadcastChatLogRecord(sid, frame)
   } } })

@@ -76,7 +76,7 @@ describe('SessionLogService 已种子化', () => {
     expect(cut.truncated).toBe(false)
     expect(cut.loadedTurns).toBe(1)
     expect(cut.totalTurnsEstimate).toBe(1)
-    expect(cut.inflight).toEqual({ blocks: [], tools: [] })
+    expect(cut.inflight).toEqual({ state: 'known-empty', openMessages: [], blocks: [], tools: [] })
     expect(cut.messages.map((m) => [m.role, m.status, m.piEntryId])).toEqual([
       ['user', 'complete', 'e1'],
       ['assistant', 'complete', 'e2'],
@@ -115,11 +115,12 @@ describe('SessionLogService 已种子化', () => {
     expect(dumped.watermark).toBe(2)
     expect(dumped.anchorEntryId).toBe('e1')
     expect(dumped.anchorSeq).toBe(2)
-    expect(dumped.records.map((r) => [r.seq, r.kind, r.key])).toEqual([
+    const records = dumped.records ?? []
+    expect(records.map((r) => [r.seq, r.kind, r.key])).toEqual([
       [1, 'entry', ''],
       [2, 'entry', ''],
     ])
-    expect(dumped.records[0]!.payload).toEqual(USER_ENTRY)
+    expect(records[0]!.payload).toEqual(USER_ENTRY)
   })
 
   it('dispose 后 snapshot undefined / recordsSince 空 / dump 空（再 seed 可重建）', () => {
@@ -147,11 +148,8 @@ describe('SessionLogService 空种子补锚（api.md「冷启动种子」降级�
   }
 
   it('空种子 + live user message_end → snapshot().anchorEntryId = fold 首条消息的 piEntryId ?? id', () => {
-    const { svc, bus } = emptySeeded()
-    bus.publish('s1', {
-      type: 'message.message_end',
-      payload: { sessionId: 's1', entry: LIVE_USER_ENTRY },
-    } as unknown as ServerMessage)
+    const { svc } = emptySeeded()
+    svc.registry.get('s1')!.append({ seq: 1, epoch: 1, kind: 'message_end', key: '', payload: { sessionId: 's1', entry: LIVE_USER_ENTRY } })
     const cut = svc.snapshot('s1')!
     const first = cut.messages[0]!
     expect(cut.messages).toHaveLength(1)
@@ -195,11 +193,8 @@ describe('SessionLogService 空种子补锚（api.md「冷启动种子」降级�
   })
 
   it('空种子补锚 = 首条消息身份 → core 规则④ anchorIdx=0 → splice=false（与补锚前等价）', () => {
-    const { svc, bus } = emptySeeded()
-    bus.publish('s1', {
-      type: 'message.message_end',
-      payload: { sessionId: 's1', entry: LIVE_USER_ENTRY },
-    } as unknown as ServerMessage)
+    const { svc } = emptySeeded()
+    svc.registry.get('s1')!.append({ seq: 1, epoch: 1, kind: 'message_end', key: '', payload: { sessionId: 's1', entry: LIVE_USER_ENTRY } })
     const cut = svc.snapshot('s1')!
     // 派生锚恒等于快照首条消息自身身份：消费方在分区首条命中时 anchorIdx=0，
     // 规则④ 的 splice 条件是 anchorIdx > 0 → false → 整体替换，与补锚前（无锚）逐字等价。

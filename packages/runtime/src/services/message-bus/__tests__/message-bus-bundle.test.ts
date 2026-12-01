@@ -49,7 +49,7 @@ function readJournalRecords(dir: string): Array<Record<string, unknown>> {
 
 function makeMessageEndFrame(content: unknown): ServerMessage {
   return {
-    type: 'message.message_end',
+    type: 'message.tool_call_end',
     payload: {
       sessionId: 's1',
       entry: {
@@ -159,7 +159,7 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ layer: 'runtime', event: 'frame-truncated', reason: 'trunc-tier', sessionId: 's1' })
     const detail = JSON.parse(records[0]!.detailDigest as string) as Record<string, unknown>
-    expect(detail['frameType']).toBe('message.message_end')
+    expect(detail['frameType']).toBe('message.tool_call_end')
     expect(Number(detail['bytesBefore'])).toBeGreaterThan(SMALL_OPTS.truncateBytes)
     expect(Number(detail['bytesAfter'])).toBeLessThanOrEqual(SMALL_OPTS.truncateBytes)
     expect(detail['fieldPaths']).toEqual(['payload.entry.message.content'])
@@ -206,7 +206,7 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
 
     // content 超限会被替换，但未注册 blob 字段仍把帧撑过截断档 → still_oversize_after_truncate
     const msg = {
-      type: 'message.message_end',
+      type: 'message.tool_call_end',
       payload: {
         sessionId: 's1',
         entry: {
@@ -462,10 +462,10 @@ function makeUnregisteredFrame(blobLen: number): ServerMessage {
 }
 
 
-/** message.message_end 帧（注册表覆盖类型——截断档替换 content 字段的入口）。 */
+/** message.tool_call_end 帧（注册表覆盖类型——截断档替换 content 字段的入口）。 */
 function makeMessageEndFrame_m2(textLen: number): ServerMessage {
   return {
-    type: 'message.message_end',
+    type: 'message.tool_call_end',
     payload: {
       sessionId: 's1',
       entry: {
@@ -773,10 +773,10 @@ const SMALL_OPTS_m2: OutboundFrameGuardOptions = { warnBytes: 1024, truncateByte
 
 // ── fixture 工厂（对齐 event-adapter.ts / event-interpreter.ts 的真实帧形态） ──
 
-/** message.message_end 帧（toolResult 大结果场景——content 是 block 数组）。 */
+/** message.tool_call_end 帧（toolResult 大结果场景——content 是 block 数组）。 */
 function makeMessageEndFrame_m3(content: unknown): ServerMessage {
   return {
-    type: 'message.message_end',
+    type: 'message.tool_call_end',
     payload: {
       sessionId: 's1',
       entry: {
@@ -1019,7 +1019,7 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => { order.push('error') })
     // content 只有 500 字节（< warn 1KB），超限来自未注册的 blob 字段
     const msg: ServerMessage = {
-      type: 'message.message_end',
+      type: 'message.tool_call_end',
       payload: {
         sessionId: 's1',
         entry: {
@@ -1043,7 +1043,7 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => { order.push('error') })
     // content 超限会被替换，但未注册的 blob 字段仍把帧撑过截断档
     const msg: ServerMessage = {
-      type: 'message.message_end',
+      type: 'message.tool_call_end',
       payload: {
         sessionId: 's1',
         entry: {
@@ -1110,7 +1110,7 @@ describe('MessageBus.publish 出站检查集成', () => {
     // seq 1/2/3 连续——截断版占 seq 2，不产生 gap
     expect(received.map((m) => m.seq)).toEqual([1, 2, 3])
     const truncated = received[1]
-    expect(truncated.type).toBe('message.message_end')
+    expect(truncated.type).toBe('message.tool_call_end')
     const content = (truncated.payload as { entry: { message: { content: Array<{ text: string }> } } }).entry.message.content
     expect(content[0]?.text).toContain('已在传输层截断')
   })

@@ -5,14 +5,17 @@
  * 纯路由」），会话日志的切源 / 回放 / 导出能力以窄端口形态经 SessionService 门面暴露，
  * 与 backgroundTasks / getPlanState 等同族可选成员一致。
  */
-import type { ChatLogNoticeDiagnostics, InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
+import type { ChatLogNoticeDiagnostics, ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, ServerMessage, SessionLogRecord } from '@taiji/shared'
 import type { SessionLogEpochReason } from '../session-log/session-log.js'
 
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */
 export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
-  epoch: number
-  /** W = 最后一条权威全量体记录的 seq */
+  epoch?: number
+  /** W = 文件尾序号（新协议）；旧日志快照为 bus seq。 */
   watermark: number
+  pathVersion?: PathVersion
+  leafEntryId?: string | null
+  windowStartOrdinal?: number
   anchorEntryId: string | null
   anchorSeq: number
   /** 种子窗翻页语义（reply 的 truncated / loadedTurns / totalTurnsEstimate） */
@@ -22,13 +25,14 @@ export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 
   /** fold(records[anchor..W]) ⊕ inflight 物化后的消息页 */
   messages: Message[]
   inflight: InflightSnapshot
+  pending?: Message[]
   /**
    * notice 记录段（T-f F7，api.md「命令」节）：驻留窗内 `seq ≤ W` 的 notice 记录，按 seq
    * 升序。notice 不产 entry（foldLogRecords 只折叠 entry 体），快照整体替换会抹掉投影里的
    * 提示行——本段让消费方在替换后按序重投影（core applySnapshot 复用 notice-record 单源
    * 投影，seq 计入已应用基线，随后的 records 回放不二次投影）。
    */
-  notices: SessionLogRecord[]
+  notices: Array<NoticeRecord | SessionLogRecord>
   /** notice 累计字节预算裁剪诊断（ droppedCount > 0 表示快照显式省略了记录）。 */
   noticeDiagnostics: ChatLogNoticeDiagnostics
   /**
@@ -37,17 +41,25 @@ export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 
    * 快照整体替换抹掉挂载、records 回放又被 fromSeq 门挡下（重连后 fromSeq ≥ W → 恒空）——
    * 本段让消费方在替换后按序重放（core applySnapshot → file_changes effect 单点）。
    */
-  fileChanges: SessionLogRecord[]
+  fileChanges: Array<FileChangeRecord | SessionLogRecord>
 }
 
 /** session.logDump reply 的日志侧字段（records = 驻留记录原样，含 key / seq / kind）。 */
-export interface ChatLogDumpView { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+export interface ChatLogDumpView {
   sessionId: string
-  epoch: number
   watermark: number
-  anchorEntryId: string | null
-  anchorSeq: number
-  records: SessionLogRecord[]
+  pathVersion?: PathVersion
+  leafEntryId?: string | null
+  cursor?: number
+  confirms?: ConfirmedEntry[]
+  pending?: Message[]
+  aliases?: Array<{ entryId: string; key: string }>
+  notices?: Array<NoticeRecord | SessionLogRecord>
+  fileChanges?: Array<FileChangeRecord | SessionLogRecord>
+  epoch?: number
+  anchorEntryId?: string | null
+  anchorSeq?: number
+  records?: SessionLogRecord[]
 }
 
 export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -56,6 +68,9 @@ export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI �
    * 文件直读、reply `epoch: 0`（api.md「命令」节）。
    */
   snapshot(sessionId: string): ChatLogSnapshotView | undefined
+  /** 文件序号回放（新协议）；未装配尾读器 = 空。 */
+  entriesSince?(sessionId: string, fromOrdinal: number): ConfirmedEntry[]
+  hasTailState?(sessionId: string): boolean
   /** 回放帧：日志中 seq > fromSeq 的记录帧（恒 seq 升序；未种子化 = 空）。 */
   recordsSince(sessionId: string, fromSeq: number): ServerMessage[]
   /** 只读导出（session.logDump；未种子化 = epoch 0 空记录）。 */
