@@ -2504,15 +2504,17 @@ export type SessionRevokeMessageReply =
  * 成功形态：edited:true + submit——树已回退并复核通过，编辑后文本已被投递内核受理；
  * submit 与 delivery.submit 的 reply 同构（DeliverySubmitReply：clientUuid / state / lane /
  * 可选 isCommand），内核出站在 hold 释放边沿发生（revoking hold 挂起），reply 不等送达。
- * 错误形态：edited:false + error 六码闭集（复用 RevokeMessageErrorCode——busy /
- * no-mapping / extension-missing / nav-failed / pi-reclaimed / workflow-running），全部
- * 发生在投递之前，编辑后文本未被受理。领域回执不走统一 error envelope（撤回同款判据）；
+ * 错误形态：edited:false + error 失败码闭集（P-04-01 wave-1 修复新增第七码 'content-blocked'
+ * ——编辑稿载荷形态守卫：trim 后以 `/` 开头的命令形态文本，或 images 非法形态；发生在进
+ * revoking hold 之前，零树操作零投递。其余六码复用 RevokeMessageErrorCode——busy /
+ * no-mapping / extension-missing / nav-failed / pi-reclaimed / workflow-running，全部
+ * 发生在投递之前，编辑后文本未被受理）。领域回执不走统一 error envelope（撤回同款判据）；
  * BeforeSend hook 否决与内核未接线走 error envelope（message_blocked / delivery_unsupported，
  * 与 delivery.submit 同码），由 core 消费侧按 envelope 码分流。
  */
 export type SessionEditAndResendReply =
   | { sessionId: string; edited: true; submit: DeliverySubmitReply }
-  | { sessionId: string; edited: false; error: RevokeMessageErrorCode }
+  | { sessionId: string; edited: false; error: RevokeMessageErrorCode | 'content-blocked' }
 
 /**
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，

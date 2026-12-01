@@ -120,12 +120,26 @@ function locateViaClientUuidMap(
   snapshot: TreeSnapshot,
   targetId: string,
 ): { entryId: string; content: string } | null {
+  // 末尾锚校验（P-04-02 wave-1 修复，语义对齐 ADR-0076「末尾锚」/ 通道 b 同款判据）：
+  // mapper TAG_MATCH 取文本内任意位置的首个标记，用户正文内嵌标记可把任意 entry 登记
+  // 为目标 clientUuid 的映射——真标记恒由内核尾附构造（endsWithMarkerFor 注释），故映射
+  // entry 必须是该 clientUuid 投递标记在文件序（byId 插入序 = append-only 文件序）的末次
+  // 尾锚出现；不满足 = 通道失败，落通道 b（裸标记末尾锚）继续，双通道均 miss → null
+  //（调用方回 no-mapping）。
+  const bare = bareMarkerId(targetId)
+  let lastMarkedEntryId: string | null = null
+  for (const entry of snapshot.byId.values()) {
+    if (entry.type !== 'message' || entry.message?.role !== 'user') continue
+    const text = piContentText(entry.message.content)
+    if (text !== '' && endsWithMarkerFor(text, bare)) lastMarkedEntryId = entry.id
+  }
   for (const entry of snapshot.byId.values()) {
     if (entry.customType !== CLIENT_MSG_ID_TYPE) continue
     const data = entry.data as Partial<{ clientUuid?: unknown; userEntryId?: unknown }> | null | undefined
     if (data && data.clientUuid === targetId && typeof data.userEntryId === 'string') {
       const target = snapshot.byId.get(data.userEntryId)
-      if (target) return { entryId: target.id, content: userEntryText(target) }
+      if (target && target.id === lastMarkedEntryId) return { entryId: target.id, content: userEntryText(target) }
+      return null
     }
   }
   return null

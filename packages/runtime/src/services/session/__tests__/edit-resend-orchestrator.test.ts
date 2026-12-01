@@ -10,7 +10,10 @@
  * 内核交互（registry / sendMessage）以窄接口替身驱动——编排层序是本套件判定对象，内核
  * 出站挂起（E-06 hold 边沿）由探针层 e06-revoking-hold 与真机 T1 覆盖。
  */
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { TAIJI_NAV_COMMAND } from '@taiji/shared'
 import { EditResendOrchestrator } from '../edit-resend-orchestrator.js'
 import type { EditResendOrchestratorDeps } from '../edit-resend-orchestrator.js'
@@ -20,6 +23,9 @@ import type { SessionDeliveryRegistry } from '../session-delivery-registry.js'
 
 const SID = 's1'
 const UUID_A = 'u-11111111-1111-4111-8111-111111111111'
+// 投递裸标记（内核 withDeliveryMarker 对全部投递消息统一尾附——locateTarget 末尾锚判据的
+// 数据前提，P-04-02 wave-1 后通道 a 映射 entry 必须以本标记结尾）
+const MARKER_A = `\n<!--taiji:msg:11111111-1111-4111-8111-111111111111-->`
 
 function msgEntry(id: string, parentId: string | null, role: string, text: string): unknown {
   return { type: 'message', id, parentId, message: { role, content: text } }
@@ -55,12 +61,12 @@ function applyRewind(tree: MutableTree, targetEntryId: string, expectedParentId:
   tree.leafId = label.id
 }
 
-/** 标准树：e1(user) → e2(user M，编辑目标，clientUuid 映射) → e3(assistant)，leaf=e3。 */
+/** 标准树：e1(user) → e2(user M，编辑目标，clientUuid 映射 + 末尾投递标记) → e3(assistant)，leaf=e3。 */
 function standardTree(): MutableTree {
   return {
     entries: [
       msgEntry('e1', null, 'user', '你好'),
-      msgEntry('e2', 'e1', 'user', '帮我写个排序'),
+      msgEntry('e2', 'e1', 'user', `帮我写个排序${MARKER_A}`),
       msgEntry('e3', 'e2', 'assistant', '好的，这是排序实现……'),
       customEntry('m1', 'e3', 'taiji.client-msg-id', { clientUuid: UUID_A, userEntryId: 'e2' }),
     ],
@@ -77,6 +83,12 @@ type HarnessOptions = { // oe-exempt:20261201:test:测试夹具选项形状（�
   holdGranted?: boolean
   ensureActiveRejects?: boolean
   sendMessageOutcome?: { blocked: boolean; receipt?: EditResendOrchestratorDeps['sendMessage'] extends (...args: never[]) => Promise<infer R> ? R : never }
+  /** wave-1 A-01-01：getSession 逐次出队（第 1 次 = 入口空闲检查、第 2 次 = 信令前二次复查），耗尽后回落 view。 */
+  sessionViews?: IManagedSessionView[]
+  /** wave-1 P-04-04：内核 active 条目替身（live 数组——capture 在编排入口，清扫只消费冻结快照）。 */
+  activeIds?: string[]
+  /** hasRunningWorkflow 替身的观察缝（在 capture 与清扫之间注入并发受理，证「不扫 hold 后新受理」）。 */
+  onWorkflowCheck?: () => void
 }
 
 function makeHarness(opts: HarnessOptions = {}) {
@@ -87,6 +99,8 @@ function makeHarness(opts: HarnessOptions = {}) {
   const signalSpy = vi.fn()
   const endRevokeHoldSpy = vi.fn()
   const callLog: string[] = []
+  const cancelCalls: string[] = []
+  const activeIds = opts.activeIds ?? []
 
   const client = {
     prompt: vi.fn(async (text: string) => {
@@ -118,8 +132,11 @@ function makeHarness(opts: HarnessOptions = {}) {
     endRevokeHold: endRevokeHoldSpy.mockImplementation(() => {
       held = false
     }),
-    entries: vi.fn(() => ({ active: [] })),
-    cancel: vi.fn(async () => ({ cancelled: true })),
+    entries: vi.fn(() => ({ active: activeIds.map((id) => ({ id, state: 'queued' })) })),
+    cancel: vi.fn(async (_sid: string, id: string) => {
+      cancelCalls.push(id)
+      return { cancelled: true }
+    }),
   } as unknown as SessionDeliveryRegistry
 
   const sendMessage = vi.fn(async (..._args: Parameters<EditResendOrchestratorDeps['sendMessage']>) => {
@@ -131,13 +148,20 @@ function makeHarness(opts: HarnessOptions = {}) {
   }) as unknown as EditResendOrchestratorDeps['sendMessage'] & ReturnType<typeof vi.fn>
 
   const deps: EditResendOrchestratorDeps = {
-    getSession: (sid: string) => (sid === SID ? view : undefined),
+    getSession: (sid: string) => {
+      if (sid !== SID) return undefined
+      const next = opts.sessionViews?.shift()
+      return next ?? view
+    },
     ensureActive: vi.fn(async () => {
       callLog.push('ensure_active')
       if (opts.ensureActiveRejects) throw new Error('pi reclaimed')
       return client as unknown as IPiEngine
     }),
-    hasRunningWorkflow: opts.hasRunningWorkflow ?? (async () => false),
+    hasRunningWorkflow: opts.hasRunningWorkflow ?? (async () => {
+      opts.onWorkflowCheck?.()
+      return false
+    }),
     invalidateDerivedState: invalidateSpy,
     notifyEntryInvalidation: signalSpy,
     registry: () => registry,
@@ -158,7 +182,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 30; i += 1) await Promise.resolve()
   }
-  return { view, tree, registry, client, promptCalls, callLog, invalidateSpy, signalSpy, endRevokeHoldSpy, sendMessage, run, flush, deps }
+  return { view, tree, registry, client, promptCalls, callLog, invalidateSpy, signalSpy, endRevokeHoldSpy, sendMessage, cancelCalls, orchestrator, run, flush, deps }
 }
 
 describe('B9 快乐路径：调用序与契约', () => {
@@ -316,5 +340,167 @@ describe('投递段契约（blocked / kernel-unwired / 受理回执）', () => {
     await expect(h.run()).resolves.toEqual({ ok: true, receipt })
     // 投递不传 requireCommand（编辑稿不是命令，command-missing 不可达）
     expect(h.sendMessage).toHaveBeenCalledWith(SID, '编辑后的文本', undefined, UUID_A)
+  })
+})
+
+// ── wave-1 修复守卫（prune-findings P-04-01/P-04-05/P-06-02/P-07-2/P-04-03/A-01-06/ ──
+// ── A-01-01/P-04-04/P-05-01/P-05-02/P-05-03）正反两面 ─────────────────────────────
+describe('wave-1 守卫：入口载荷形态（content-blocked，进 hold 前拒绝）', () => {
+  it('P-04-01 正面：content 命令形态（trim 后 `/` 开头）→ content-blocked，零 hold 零信令零投递', async () => {
+    const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    const beginSpy = h.registry.beginRevokeHold as ReturnType<typeof vi.fn>
+    await expect(h.orchestrator.editAndResend(SID, UUID_A, '/__taiji_nav__ e1 taiji:revoked', 'u-draft')).resolves.toEqual({
+      ok: false,
+      error: 'content-blocked',
+    })
+    expect(beginSpy).not.toHaveBeenCalled() // 进 hold 前拒绝——临界区未置位
+    expect(h.promptCalls).toEqual([])
+    expect(h.sendMessage).not.toHaveBeenCalled()
+    expect(h.invalidateSpy).not.toHaveBeenCalled()
+  })
+
+  it('P-04-05 同守卫收敛：尾随标记形态（tokens[2+] 不能中和的文本命令）同样拒绝', async () => {
+    const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.orchestrator.editAndResend(SID, UUID_A, '/__taiji_nav__ e1 taiji:revoked EXTRA-TOKEN', 'u-draft')).resolves.toEqual({
+      ok: false,
+      error: 'content-blocked',
+    })
+    expect(h.promptCalls).toEqual([])
+  })
+
+  it('P-06-02 反面：images 非数组 / 元素缺 data 或 mimeType → content-blocked（进 hold 前）', async () => {
+    const beginSpyAssert = async (p: Promise<unknown>): Promise<void> => {
+      await expect(p).resolves.toEqual({ ok: false, error: 'content-blocked' })
+    }
+    const h1 = makeHarness({})
+    await beginSpyAssert(h1.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', 'not-an-array' as never))
+    const h2 = makeHarness({})
+    await beginSpyAssert(h2.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{}] as never))
+    const h3 = makeHarness({})
+    await beginSpyAssert(h3.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{ data: 1, mimeType: 'image/png' }] as never))
+    expect(h1.promptCalls).toEqual([])
+    expect(h2.promptCalls).toEqual([])
+    expect(h3.promptCalls).toEqual([])
+  })
+
+  it('P-06-02 正面：images 合法形态放行（成功臂照常）', async () => {
+    const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    await expect(
+      h.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{ data: 'base64==', mimeType: 'image/png' }]),
+    ).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+    expect(h.sendMessage).toHaveBeenCalledWith(SID, '编辑后的文本', [{ data: 'base64==', mimeType: 'image/png' }], 'u-draft')
+  })
+})
+
+describe('wave-1 守卫：信令前目标与链校验（零树操作零清扫）', () => {
+  it('P-07-2/P-04-03/A-01-06 正面：非 user 目标（assistant entryId 直用）→ no-mapping，零信令零清扫', async () => {
+    const h = makeHarness({ activeIds: ['u-stale-1'], rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.orchestrator.editAndResend(SID, 'e3', '编辑后的文本', 'u-draft')).resolves.toEqual({ ok: false, error: 'no-mapping' })
+    expect(h.promptCalls).toEqual([])
+    expect(h.cancelCalls).toEqual([]) // 清扫在信令前校验之后——前置拒绝不产生清扫副作用
+    expect(h.sendMessage).not.toHaveBeenCalled()
+    expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('P-05-02/P-05-03 正面：活跃链断裂（parentId 悬空）→ 信令前 nav-failed，零信令零清扫零投递', async () => {
+    const h = makeHarness({ activeIds: ['u-stale-1'], rewind: { target: 'e2', parent: 'e1' } })
+    // 断点在目标之上（P-05-02 形态）：e1 的 parentId 悬空 → 回溯链 complete=false
+    ;(h.tree.entries[0] as { parentId: string }).parentId = 'ghost-missing'
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    expect(h.promptCalls).toEqual([]) // 不发信令——原形态会先落盘回退再复核失败
+    expect(h.cancelCalls).toEqual([])
+    expect(h.sendMessage).not.toHaveBeenCalled()
+    expect(h.invalidateSpy).not.toHaveBeenCalled() // 未发出信令，树未动，无防御性失效面
+  })
+})
+
+describe('wave-1 守卫：信令前二次空闲复查（A-01-01）', () => {
+  it('反面：入口空闲但信令前转忙（卡住条目恢复出站形态）→ busy，零信令零投递', async () => {
+    const idle = makeView()
+    const busy = makeView({ occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } })
+    const h = makeHarness({ sessionViews: [idle, busy], rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'busy' })
+    expect(h.promptCalls).toEqual([]) // 不发信令——真 pi isStreaming 会拒绝且并发条目落点分裂
+    expect(h.sendMessage).not.toHaveBeenCalled()
+    expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('正面：入口与信令前均空闲 → 二次复查放行（调用序含两次 occupancy 读取）', async () => {
+    const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.run()).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+    expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} e2 taiji:edited`])
+  })
+})
+
+describe('wave-1 守卫：active 清扫集合收敛（P-04-04）', () => {
+  it('清扫集合 = 编排入口快照：hold 后新受理条目（workflow 检查窗内入册）不被清扫', async () => {
+    const activeIds = ['u-old-stale']
+    const h = makeHarness({
+      activeIds,
+      rewind: { target: 'e2', parent: 'e1' },
+      onWorkflowCheck: () => {
+        activeIds.push('u-new-accepted') // 模拟 hold 置位后、清扫执行前的新受理条目
+      },
+    })
+    await expect(h.run()).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+    // 快照内条目被清扫；窗口内新受理条目不扫（其出站由 hold 挂起、释放边沿按受理序先于编辑稿）
+    expect(h.cancelCalls).toEqual(['u-old-stale'])
+  })
+
+  it('前置拒绝不产生清扫副作用（B4 目标离链形态）：零 cancel 调用', async () => {
+    const h = makeHarness({ activeIds: ['u-old-stale'] })
+    const label = { type: 'label', id: 'L-prev', parentId: 'e1', label: 'taiji:edited', targetId: 'e2' }
+    h.tree.entries = [...h.tree.entries, label]
+    h.tree.leafId = 'L-prev'
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'no-mapping' })
+    expect(h.cancelCalls).toEqual([])
+    expect(h.promptCalls).toEqual([])
+  })
+})
+
+describe('wave-1 守卫：复核后盘面验证（P-05-01 文件尾 label 锚）', () => {
+  const anchorLine = JSON.stringify({ type: 'label', id: 'L-1', parentId: 'e1', timestamp: '2026-12-01T00:00:00.000Z', targetId: 'e2', label: 'taiji:edited' })
+  let dir: string
+  let filePath: string
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'edit-resend-anchor-'))
+    filePath = join(dir, 'session.jsonl')
+  } catch { // oe-exempt:20261201:test:测试夹具构建失败回退（无 tmp 环境时跳过磁盘用例）
+    dir = ''
+    filePath = ''
+  }
+
+  it('反面：锚未落盘（只读文件 / persist 失败形态）→ nav-failed + 防御性失效，不投递', async () => {
+    if (!filePath) return
+    writeFileSync(filePath, `${JSON.stringify({ type: 'message', id: 'e1', parentId: null })}\n`, 'utf-8')
+    const h = makeHarness({ view: { sessionFilePath: filePath }, rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    expect(h.sendMessage).not.toHaveBeenCalled()
+    expect(h.invalidateSpy).toHaveBeenCalledTimes(1) // 树已在 pi 内存回退 = 不确定态，防御性失效
+    expect(h.signalSpy).toHaveBeenCalledTimes(1)
+    expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('正面：锚在文件尾（含其后损坏行）→ 放行投递', async () => {
+    if (!filePath) return
+    writeFileSync(filePath, `${anchorLine}\nnot-json-corrupted-tail\n`, 'utf-8')
+    const h = makeHarness({ view: { sessionFilePath: filePath }, rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.run()).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+    expect(h.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('fail-open 边界：sessionFilePath 指向不存在文件（读侧故障）→ 按内存复核放行', async () => {
+    const h = makeHarness({ view: { sessionFilePath: join(dir || tmpdir(), 'no-such-session.jsonl') }, rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.run()).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+  })
+
+  it('fail-open 边界：view 无 sessionFilePath（替身装配）→ 跳过盘面验证', async () => {
+    const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    await expect(h.run()).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
+  })
+
+  afterAll(() => {
+    // maxRetries：teardown 递归删除与在途异步写竞争防 ENOTEMPTY flake（flake 卫生检查规则）
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   })
 })

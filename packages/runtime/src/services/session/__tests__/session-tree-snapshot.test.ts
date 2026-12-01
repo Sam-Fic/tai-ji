@@ -82,13 +82,36 @@ describe('locateTarget（targetId 双形态分派）', () => {
     leafId: 'e3',
   })
 
-  it('通道 a：u- 形态经 msg-id-mapper custom entry 映射（富消息主导形态）', () => {
+  it('通道 a：u- 形态经 msg-id-mapper custom entry 映射（富消息主导形态；映射 entry 携末尾锚）', () => {
     const snap = tree()
     snap.byId.set('m1', { id: 'm1', parentId: 'e3', customType: 'taiji.client-msg-id', data: { clientUuid: UUID_A, userEntryId: 'e2' } })
-    snap.byId.set('e2', { id: 'e2', parentId: 'e1', type: 'message', message: { role: 'user', content: '原文' } })
+    // 真实形态：内核统一尾附投递标记（endsWithMarkerFor 注释），映射 entry 文本以标记结尾
+    snap.byId.set('e2', { id: 'e2', parentId: 'e1', type: 'message', message: { role: 'user', content: `原文\n<!--taiji:msg:${UUID_A}-->` } })
     const located = locateTarget(snap as never, UUID_A)
     expect(located?.entryId).toBe('e2')
-    expect(located?.content).toBe('原文')
+    expect(located?.content).toBe(`原文\n<!--taiji:msg:${UUID_A}-->`)
+  })
+
+  it('通道 a 末尾锚校验（P-04-02）：映射 entry 无末尾标记 → 通道失败落通道 b（真目标在通道 b 命中）', () => {
+    const snap = tree()
+    // 伪造形态：mapper 把 UUID_A 指向 e3，但 e3 文本不以 UUID_A 的标记结尾（正文内嵌 /
+    // 无标记均同判）——映射不可信，通道 a 放弃
+    snap.byId.set('m1', { id: 'm1', parentId: 'e3', customType: 'taiji.client-msg-id', data: { clientUuid: UUID_A, userEntryId: 'e3' } })
+    snap.byId.set('e3', { id: 'e3', parentId: 'e2', type: 'message', message: { role: 'user', content: `正文内嵌 <!--taiji:msg:${UUID_A}--> 而后缀是别人的` } })
+    // 真目标 e1：文本以 UUID_A 标记结尾（文件序在 e3 之前）
+    snap.byId.set('e1', { id: 'e1', parentId: null, type: 'message', message: { role: 'user', content: `first\n<!--taiji:msg:${UUID_A}-->` } })
+    const located = locateTarget(snap as never, UUID_A)
+    expect(located?.entryId).toBe('e1')
+  })
+
+  it('通道 a 末尾锚校验：映射 entry 非 user 角色（数据损坏形态）→ 通道失败落通道 b', () => {
+    const snap = tree()
+    // mapper 把 UUID_A 指向 assistant entry e3（真标记只尾附 user 投递消息，映射到非 user
+    // entry = 数据损坏/伪造）——末次尾锚集合里没有它，通道 a 放弃；真目标 e1 经通道 b 命中
+    snap.byId.set('m1', { id: 'm1', parentId: 'e3', customType: 'taiji.client-msg-id', data: { clientUuid: UUID_A, userEntryId: 'e3' } })
+    snap.byId.set('e3', { id: 'e3', parentId: 'e2', type: 'message', message: { role: 'assistant', content: `reply\n<!--taiji:msg:${UUID_A}-->` } })
+    snap.byId.set('e1', { id: 'e1', parentId: null, type: 'message', message: { role: 'user', content: `first\n<!--taiji:msg:${UUID_A}-->` } })
+    expect(locateTarget(snap as never, UUID_A)?.entryId).toBe('e1')
   })
 
   it('通道 b：u- 形态经 user entry 文本裸标记末尾锚（纯文本无映射 entry 形态）', () => {
