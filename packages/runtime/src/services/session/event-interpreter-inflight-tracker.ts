@@ -1,5 +1,4 @@
 import type { InflightSnapshot } from '@taiji/shared'
-import { PI_EVENT } from '../../infra/pi/pi-protocol.js'
 import type { SessionLogRecordKind } from '../session-log/session-log.js'
 
 export interface ObservedFrame { // oe-exempt:20261201:framework:尾读器与旧日志共用的帧观测契约，单实现常态
@@ -13,7 +12,7 @@ export interface InflightRecord { // oe-exempt:20261201:framework:尾读器与�
   payload: unknown
 }
 
-export const MESSAGE_START_KIND = PI_EVENT.messageStart.slice('message.'.length) as SessionLogRecordKind
+export const MESSAGE_START_KIND = 'message.message_start'.slice('message.'.length) as SessionLogRecordKind
 
 /** W 时刻在途块与运行中工具尾窗；只存最后一值，不存日志副本。 */
 export class InflightTracker {

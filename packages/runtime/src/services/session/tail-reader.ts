@@ -199,6 +199,11 @@ export class TailReader {
       case 'message.bashAborted':
         this.tracker.onRecordAppended({ kind: frame.type.slice('message.'.length), key, payload })
         break
+      case 'message.bashResult':
+        // pi 的 bash_execution_update 先于终态落盘；RPC 响应后 bashResult 到达时文件才包含
+        // bashExecution entry。此处补一次尾读，避免零翻译事件修复仍读在落盘之前。
+        this.tick()
+        break
       default:
         this.tracker.observe(frame)
     }

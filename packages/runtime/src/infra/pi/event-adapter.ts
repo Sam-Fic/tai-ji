@@ -1753,7 +1753,7 @@ function handleAgentSettled(_event: PiAgentSettledEvent, _sid: string): PiTransl
 // compaction 主链路覆盖。
 const NULL_EVENTS = new Set([
   'extension_config', 'extension_ui_response', 'response',
-  'queue_update',
+  'bash_execution_update', 'queue_update',
   'summarization_retry_attempt_start',
   'summarization_retry_finished',
 ])
@@ -2074,7 +2074,8 @@ export class EventAdapter {
           ]
         }
       }
-      if (events.length === 0) return
+      // 空产出也可能是尾读触发点（例如 bash_execution_update/end）：仍进入 interpret，
+      // 让 EventInterpreter 在批次末尾执行 afterChatTick。journal 旁路已在上面提前返回。
       // interpret 同步执行（message/status WS 帧即时送出）；
       // 仅 tool-call-* 的 hook 改写异步（handler 内部 await），不阻塞本回调。
       try {

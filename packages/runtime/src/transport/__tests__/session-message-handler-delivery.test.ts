@@ -153,7 +153,7 @@ function makeHarness(
     sendError: vi.fn((_ws: unknown, code: string, message: string, id?: string, details?: Record<string, unknown>) => {
       errors.push({ code, message, id, details })
     }),
-    sessionService: { sendMessage: sendMessageSpy } as unknown as SessionHandlerContext['sessionService'],
+    sessionService: { sendMessage: sendMessageSpy, getSession: vi.fn(() => session) } as unknown as SessionHandlerContext['sessionService'],
     nextPushId: vi.fn(() => {
       pushSeq += 1
       return `push-${pushSeq}`

@@ -574,11 +574,13 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
       errSpy.mockRestore()
     }
 
-    // 两帧同因 → 第二帧静默（日志仍每帧照记）；第三帧异因 → 新 stream_warn + notice 双帧
-    expect(interpret).toHaveBeenCalledTimes(2)
+    // 两帧同因 → 第二帧以空批次进入 interpret（不重复显形）；第三帧异因 → 新 stream_warn + notice 双帧
+    expect(interpret).toHaveBeenCalledTimes(3)
     const firstBatch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
-    const secondBatch = interpret.mock.calls[1][0] as PiTranslatedEvent[]
+    const duplicateBatch = interpret.mock.calls[1][0] as PiTranslatedEvent[]
+    const secondBatch = interpret.mock.calls[2][0] as PiTranslatedEvent[]
     expect(firstBatch).toHaveLength(2)
+    expect(duplicateBatch).toHaveLength(0)
     expect(secondBatch).toHaveLength(2)
     const first = soleMessage([firstBatch[0]!])
     const second = soleMessage([secondBatch[0]!])

@@ -15,10 +15,14 @@
  * chat-log-e2e-recordize.test.ts 同构装配）；pi 事件为手造流，不拉真 pi、不触真实数据目录。
  */
 import { describe, it, expect, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { EventAdapter } from '../infra/pi/event-adapter.js'
 import { EventInterpreter } from '../services/session/event-interpreter.js'
 import { MessageBus } from '../services/message-bus/message-bus.js'
 import { SessionLogRegistry } from '../services/session-log/session-log.js'
+import { TailReader } from '../services/session/tail-reader.js'
 import type { ServerMessage } from '@taiji/shared'
 
 const SID = 'sess-chatlog-b2'
@@ -170,5 +174,53 @@ describe('chat-log 记录完备性：compaction / thinking_level / session_info'
     const records = entryKinds(registry)
     expect(records).toHaveLength(1)
     expect(records[0]!.type).toBe('session_info')
+  })
+})
+
+describe('chat-log 尾读：bash 终态补读落盘行', () => {
+  it('bashResult 到达时读取其后落盘的 bashExecution entry', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-bash-'))
+    const sessionFile = path.join(dir, 'session.jsonl')
+    const sent: ServerMessage[] = []
+    try {
+      fs.writeFileSync(sessionFile, `${JSON.stringify({ type: 'session', id: 's1', timestamp: 't', cwd: dir })}\n`)
+      const reader = new TailReader(SID, {
+        resolveFile: () => sessionFile,
+        send: (_sessionId, frame) => sent.push(frame),
+        instance: 'runtime-1',
+      })
+      reader.tick()
+      fs.appendFileSync(sessionFile, `${JSON.stringify({
+        type: 'message',
+        id: 'bash-entry-1',
+        parentId: 's1',
+        timestamp: '2026-12-02T00:00:00.000Z',
+        message: {
+          role: 'bashExecution',
+          command: 'echo ok',
+          output: 'ok\n',
+          exitCode: 0,
+          cancelled: false,
+          truncated: false,
+          excludeFromContext: false,
+          timestamp: 1,
+        },
+      })}\n`)
+
+      reader.observeFrame({ type: 'message.bashResult', payload: { sessionId: SID, command: 'echo ok', output: 'ok\n' } })
+
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toMatchObject({
+        type: 'message.entry_appended',
+        payload: {
+          sessionId: SID,
+          ordinal: 1,
+          entryId: 'bash-entry-1',
+          entry: { type: 'message', message: { role: 'bashExecution', command: 'echo ok' } },
+        },
+      })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 })

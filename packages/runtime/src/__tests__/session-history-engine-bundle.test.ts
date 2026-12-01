@@ -120,7 +120,7 @@ function makeHandler(opts: MakeHandlerOpts = {}) {
     sendError: vi.fn((_ws: unknown, code: string, message: string, id?: string) => {
       cap.errors.push({ id, code, message })
     }),
-    sessionService: { ensureActive: vi.fn().mockResolvedValue(undefined) },
+    sessionService: { ensureActive: vi.fn().mockResolvedValue(undefined), getSession: vi.fn(() => undefined) },
     messageBus: opts.messageBus,
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])

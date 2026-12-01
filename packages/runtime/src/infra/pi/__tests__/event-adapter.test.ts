@@ -406,6 +406,14 @@ describe('translate 检查分支（marker 帧恒零产出）', () => {
     expect(events).toHaveLength(0)
   })
 })
+describe('零翻译事件仍触发 interpret', () => {
+  it('bash_execution_update 零产出也调用 interpret([])，保证尾读 tick 执行', () => {
+    const { interpret, emit } = makeAdapter()
+    emit({ type: 'bash_execution_update', toolCallId: 'bash-1', output: 'partial' })
+    expect(interpret).toHaveBeenCalledTimes(1)
+    expect(interpret).toHaveBeenCalledWith([])
+  })
+})
 describe('attach 旁路（路由 + 生效回执）', () => {
   it('合法报告 → sink 以连接 sessionId 路由 → 回 JOURNAL_REPORT_ACK（D7 生效回执）', () => {
     const calls = makeSink(true)

@@ -26,6 +26,7 @@ function makeInterpreter(overrides: {
   onSessionRenamed?: (sid: string, name: string | undefined) => void
   onAgentSettled?: (sid: string) => void
   onOccupancyTransition?: (transition: SessionOccupancyTransition) => void
+  afterChatTick?: () => void
 } = {}) {
   const sent: ServerMessage[] = []
   const send = overrides.send ?? ((m: ServerMessage) => { sent.push(m) })
@@ -34,6 +35,7 @@ function makeInterpreter(overrides: {
   const onSessionRenamed = overrides.onSessionRenamed ?? vi.fn()
   const onAgentSettled = overrides.onAgentSettled ?? vi.fn()
   const onOccupancyTransition = overrides.onOccupancyTransition ?? vi.fn()
+  const afterChatTick = overrides.afterChatTick ?? vi.fn()
   const interp = new EventInterpreter('s1', {
     send,
     onCompactingStateChange,
@@ -41,9 +43,18 @@ function makeInterpreter(overrides: {
     onSessionRenamed,
     onAgentSettled,
     onOccupancyTransition,
+    afterChatTick,
   })
-  return { interp, sent, onCompactingStateChange, onContextUpdate, onSessionRenamed, onAgentSettled, onOccupancyTransition }
+  return { interp, sent, onCompactingStateChange, onContextUpdate, onSessionRenamed, onAgentSettled, onOccupancyTransition, afterChatTick }
 }
+
+describe('EventInterpreter 空批次尾读触发', () => {
+  it('interpret([]) 仍调用 afterChatTick', () => {
+    const { interp, afterChatTick } = makeInterpreter()
+    interp.interpret([])
+    expect(afterChatTick).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('EventInterpreter session-renamed 编排（MF-3 ②，label 自动同步链）', () => {
   // 链路：event-adapter session_info_changed → {kind:'session-renamed'} → 本 case →
