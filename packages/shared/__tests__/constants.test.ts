@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { PROVIDER_API_TYPES, SUBAGENT_RECORD_CUSTOM_TYPE } from '../src/constants'
+import { NARROW_WINDOW_MAX_WIDTH_PX, PROVIDER_API_TYPES, SUBAGENT_RECORD_CUSTOM_TYPE } from '../src/constants'
 import type { ProviderApiType } from '../src/constants'
 
 // W1：PROVIDER_API_TYPES 是 pi 支持的 provider api 标识 SSOT，前后端共享。
@@ -28,5 +28,13 @@ describe('PROVIDER_API_TYPES（W1 SSOT）', () => {
 describe('SUBAGENT_RECORD_CUSTOM_TYPE（core 镜像等值锁）', () => {
   it('镜像值与 core 权威源字面量一致（subagent-record）', () => {
     expect(SUBAGENT_RECORD_CUSTOM_TYPE).toBe('subagent-record')
+  })
+})
+
+// 窄窗口阈值是渲染层窄窗判定与 main 默认窗口宽度下限的跨进程共同依据（issue #79）。
+// 本锁固定产品裁决值：改阈值须同步 ADR-0117 与分歧登记 §4.2，并复核 window-state 期望值表。
+describe('NARROW_WINDOW_MAX_WIDTH_PX（窄窗口阈值数值锁）', () => {
+  it('阈值 = 960（demo Workbench.vue narrowMq 同值，分歧登记 §4.2 登记接受）', () => {
+    expect(NARROW_WINDOW_MAX_WIDTH_PX).toBe(960)
   })
 })

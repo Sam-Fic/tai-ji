@@ -1,7 +1,7 @@
 /**
  * useNarrowWindowCollapse —— 侧栏窄窗自动折叠（demo shell spec §3.6 P0-3 组件侧）。
  *
- * 挂 matchMedia('(max-width: 960px)')，只写 sidebar store 的视口强制位 viewportNarrow
+ * 挂窄窗媒体查询（max-width 取 shared NARROW_WINDOW_MAX_WIDTH_PX，单一来源），只写 sidebar store 的视口强制位 viewportNarrow
  * （复用既有折叠形态，不新造「隐藏侧栏」窄窗形态——spec §5「窄窗不断链降级」：侧栏功能在
  * 窄窗仍可达）：
  * - 挂载即查 matches（首屏即窄窗的刷新/小窗直开同步生效）；
@@ -14,10 +14,11 @@
  * （老环境/SSR）静默跳过：窄窗折叠是增强行为，无 API 时视口位保持 false 即正确降级。
  */
 import { onBeforeUnmount, onMounted } from 'vue'
+import { NARROW_WINDOW_MAX_WIDTH_PX } from '@taiji/shared'
 import { useSidebarStore } from '@/stores/sidebar'
 
-/** 窄窗断点（demo Workbench.vue narrowMq 同值） */
-const NARROW_QUERY = '(max-width: 960px)'
+/** 窄窗断点媒体查询：阈值取 shared 单一来源（main 默认窗口宽度下限同读，禁字面量分叉） */
+const NARROW_QUERY = `(max-width: ${NARROW_WINDOW_MAX_WIDTH_PX}px)`
 
 export function useNarrowWindowCollapse(): void {
   const sidebar = useSidebarStore()

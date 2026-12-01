@@ -134,8 +134,9 @@ const chromeCaps = getChromeCaps()
 // core 零 DOM；壳持 platform/transport 注入 + DOM 副作用。幂等（core 模块级单例）。
 useSettingsShell()
 
-// 窄窗自动折叠（demo shell spec §3.6）：≤960px 进入断点折叠侧栏、离开不强制展开、
-// 首屏窄窗同步折叠；折叠态真源与持久化归 sidebar store，本 composable 只写该单键。
+// 窄窗自动折叠（demo shell spec §3.6）：视口宽 ≤ 窄窗阈值（shared NARROW_WINDOW_MAX_WIDTH_PX）
+// 进入断点折叠侧栏、离开不强制展开、首屏窄窗同步折叠；折叠态真源与持久化归 sidebar store，
+// 本 composable 只写该单键。
 useNarrowWindowCollapse()
 
 // 导航栈指针变化 → 同步 session.activeId + panel 载入（shell spec §八.5 G3-003「历史状态正确恢复」）。

@@ -514,3 +514,16 @@ export const TTS_CACHE_MAX_BYTES: number = 512 * 1024 * 1024
  * 漏登记则随 spawn 链泄漏到全部 pi 子进程 env。
  */
 export const RUNTIME_ID_ENV = 'TAIJI_RUNTIME_ID' as const
+
+// ── 窗口布局跨进程常量（issue #79：首启默认窗口宽度须落在窄窗阈值之上）──
+
+/**
+ * 窄窗口阈值（CSS px，即 DIP）：视口宽度不大于此值时侧栏被视口强制收起
+ * （renderer useNarrowWindowCollapse 的 matchMedia max-width；demo Workbench.vue
+ * narrowMq 同值，DESIGN.md 的窄窗降级布局按此断点编写）。
+ *
+ * 单一来源：main 进程与渲染层分处两个进程，窄窗判定（渲染层）与默认窗口宽度
+ * （main）必须同读一个数——两个数字各自成立时无人对两者的关系负责，首启会直接
+ * 落进强制收起态（#79）。消费方禁另写字面量。
+ */
+export const NARROW_WINDOW_MAX_WIDTH_PX = 960
