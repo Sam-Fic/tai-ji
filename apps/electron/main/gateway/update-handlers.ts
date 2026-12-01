@@ -74,6 +74,7 @@ import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
   executeCompatRestartDisposition,
   getCompatibleRestartCapability,
+  type CompatibleRestartHandler,
 } from '../update/compat-restart.js'
 
 /**
@@ -458,7 +459,12 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
     await predownloadPi(getDataDir())
     return readPiGuidance(getDataDir())
   })
-  const compatibleRestartHandler = deps.compatibleRestartHandler ?? DEFAULT_COMPATIBLE_RESTART_HANDLER
+  const compatibleRestartHandler: CompatibleRestartHandler = deps.holder ? {
+    onCompatibleRestart: async context => {
+      const entered = await deps.holder!.enterFerry({ toVersion: context.toVersion })
+      if (!entered) throw new Error('COMPAT_EXECUTION_LAYER_UNAVAILABLE: holder is not running')
+    },
+  } : DEFAULT_COMPATIBLE_RESTART_HANDLER
   const compatibleRestartCapability: CompatibleRestartCapability = getCompatibleRestartCapability(
     compatibleRestartHandler,
     deps.compatibleRestartCapabilities,

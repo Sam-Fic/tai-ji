@@ -42,6 +42,18 @@ import { UpdateError, UpdateUnsupportedError } from './types.js'
 import type { UpdateScriptRef } from './types.js'
 import { macDmgAssetKeyForArch } from './pick-platform-asset.js'
 
+let holderStdinFdProvider: (() => number | undefined) | undefined
+
+/** main 组合根注入；orchestrator 与 PlatformUpdater 签名保持不变。 */
+export function setHolderStdinFdProvider(provider: (() => number | undefined) | undefined): void {
+  holderStdinFdProvider = provider
+}
+
+function updaterStdio(): 'ignore' | ['ignore', 'ignore', 'ignore', number] {
+  const fd = holderStdinFdProvider?.()
+  return fd === undefined ? 'ignore' : ['ignore', 'ignore', 'ignore', fd]
+}
+
 /** updater 脚本文件权限（rwxr-xr-x）：写盘 + chmod 共用，确保 detached bash 可执行。 */
 const UPDATER_SCRIPT_MODE = 0o755
 
@@ -125,7 +137,7 @@ export class MacUpdater implements PlatformUpdater {
     chmodSync(getUpdaterScriptPath(), UPDATER_SCRIPT_MODE)
     spawn('bash', [getUpdaterScriptPath()], {
       detached: true,
-      stdio: 'ignore',
+      stdio: updaterStdio(),
       // C-proc-09：出站契约构建器组装 env（与 win NSIS 路径对齐），deny 兜底剥
       // TAIJI_AGENT_PACKAGED 等 dev-shell 残留标志，防拉起的新 app 实例被污染判定
       env: buildOutboundChildEnv({ parentEnv: process.env }),

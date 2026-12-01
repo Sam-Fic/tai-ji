@@ -8,7 +8,11 @@ import { HolderController } from './controller.js'
 import { PidFileWriter } from './pid-file.js'
 import { HOLDER_BUFFER_MAX_BYTES, parseClientFrame, parseEnterFerry, type RuntimeConnection } from './protocol.js'
 
-interface HolderArgs { // oe-exempt:20261201:framework:holder 启动参数契约，单实现为当前 argv 解析器 socket: string; pidFile: string; dataDir: string }
+interface HolderArgs { // oe-exempt:20261201:framework:holder 启动参数契约，单实现为当前 argv 解析器
+  socket: string
+  pidFile: string
+  dataDir: string
+}
 
 const ARGV_STEP = 2
 const ARGV_PREFIX_LENGTH = 2

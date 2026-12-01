@@ -5,6 +5,7 @@ import { execSync } from 'node:child_process'
 // 临时 id 生成走 core 唯一入口（禁直调 crypto.randomUUID，secure context/Node 版本防御）
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 import { RpcClient, type RpcClientOptions } from './rpc-client.js'
+import { findHolderInstance, holderMode, listHolderInstances, type HolderInstanceInfo } from './holder-process.js'
 import { getConfigDir } from './pi-paths.js'
 import { assertPiSessionFile } from './session-attach-assert.js'
 import type { IProcessManager } from '../../services/ports/pi-engine.js'
@@ -49,6 +50,7 @@ export class ProcessManager implements IProcessManager {
   private piPath: string | null = null
   private piPathPromise: Promise<string> | null = null
   private piVersionCache: string | null = null
+  private readonly heldResumes = new Map<string, number>()
 
   constructor(private readonly projectRoot: string) {
     // 懒初始化：不在构造函数中执行同步 I/O，避免阻塞事件循环
@@ -151,6 +153,11 @@ export class ProcessManager implements IProcessManager {
    * Spawn a new pi subprocess for the given session.
    * If a process already exists for this sessionId it is killed first.
    */
+  /** startup reattach 的 hello 查询结果在此登记，restore 的 createSession 消费一次。 */
+  primeHolderResume(sessionId: string, instance: HolderInstanceInfo): void {
+    this.heldResumes.set(sessionId, instance.instanceId)
+  }
+
   async createSession(sessionId: string, cwd: string, options?: RpcClientOptions): Promise<RpcClient> {
     // pi 会话启动门禁（见方法上方 JSDoc）：损坏时零副作用拒绝，进程未 spawn。
     this.assertSettingsReadableForSpawn()
@@ -194,7 +201,14 @@ export class ProcessManager implements IProcessManager {
       ...controlEnv,
       ...engineRootsEnv,
     }
-    const client = new RpcClient({ cwd, sessionId, ...options, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
+    const primedInstanceId = this.heldResumes.get(sessionId)
+    this.heldResumes.delete(sessionId)
+    const held = primedInstanceId !== undefined
+      ? { instanceId: primedInstanceId }
+      : holderMode() === 'holder' && sessionId
+        ? findHolderInstance(await listHolderInstances(process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`), sessionId)
+        : undefined
+    const client = new RpcClient({ cwd, sessionId, ...options, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
     try {
       await client.start()
     } catch (e) {

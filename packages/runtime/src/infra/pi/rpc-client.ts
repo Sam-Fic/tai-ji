@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { defineStateMachine } from '@zhushanwen/state-machine'
 import { getPiAgentDir } from './pi-paths.js'
+import { getSessionStoreDir } from '@taiji/shared/paths'
 import { redactArgv } from './argv-redact.js'
 import { recordSpawnMarkers } from './spawn-markers.js'
 import { getDefaultModel } from './pi-provider-store.js'
@@ -37,6 +38,7 @@ import {
   type PiMessage,
   type PiEventListener,
 } from '@zhushanwen/pi-rpc'
+import { holderMode, resumeViaHolder, spawnViaHolder, type HolderChildProcess } from './holder-process.js'
 import { parseInputDisposition } from './pi-protocol.js'
 
 // 协议类型与 LF-only 行分帧 re-export：既有消费方（event-adapter / 测试）的 import
@@ -93,6 +95,8 @@ export interface RpcClientOptions {
   piCommand?: string
   /** pi 扩展路径列表，每个路径通过 --extension 参数传递 */
   extensionPaths?: string[]
+  /** 接管 holder 已持有的实例；缺省 = 派生新 pi。 */
+  holderInstanceId?: number
   /** session id（用于命名 pi stdout 日志文件，架构约定 #4） */
   sessionId?: string
   /**
@@ -152,11 +156,17 @@ export interface RpcClientOptions {
 const STDERR_CRASH_MAX_BYTES = 1_000_000
 /** 错误消息 / exitCallback 载荷里的 stderr 尾部行数（展示路径，D4 后语义不变） */
 const STDERR_TAIL_LINES = 10
+const HOLDER_LOG_DATE_LENGTH = 10
 
 /** pi stdout 行分帧等场景的未知值 → 字符串数组归一（非数组 / 非字符串元素一律丢弃）。 */
 function toStringArray(v: unknown): string[] {
   if (!Array.isArray(v)) return []
   return v.filter((x): x is string => typeof x === 'string')
+}
+
+function holderSessionLogPath(sessionId?: string): string {
+  const name = sessionId ?? `holder-anonymous-${process.pid}`
+  return `${getSessionStoreDir()}/${name}/logs/pi-${new Date().toISOString().slice(0, HOLDER_LOG_DATE_LENGTH)}.jsonl`
 }
 
 // ── pi 进程生命周期状态机（kill-chain-architecture §3.2）────────────────────
@@ -241,7 +251,7 @@ function resolveStartModel(options: RpcClientOptions): string | undefined {
  */
 
 export class RpcClient implements IPiEngine {
-  private proc: ChildProcess | null = null
+  private proc: ChildProcess | HolderChildProcess | null = null
   /**
    * RPC pending 表（请求-响应配对）——@zhushanwen/pi-rpc frame 部件。
    * 无墙钟超时（ADR-0122 退役，见文件头）：失败信号归 pi exit/error 事件链 rejectAll。
@@ -394,21 +404,29 @@ export class RpcClient implements IPiEngine {
     // / §7.6 写侧 / 探针 P15）：两个提示词 flag 的值只记 `<N chars>`，防 16k 正文落日志。
     console.log('[rpc] spawning pi:', piCmd, redactArgv(args), 'cwd:', spawnCwd)
 
-    this.proc = spawn(piCmd, args, {
-      cwd: spawnCwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    if (holderMode() === 'holder') {
+      console.log('[rpc] spawning pi via holder:', piCmd, redactArgv(args), 'cwd:', spawnCwd)
+      this.proc = this.options.holderInstanceId === undefined
+        ? await spawnViaHolder({
+          sessionId: this.options.sessionId ?? `anonymous-${process.pid}-${Date.now()}`,
+          cmd: piCmd, args, cwd: spawnCwd, env: env as Record<string, string>,
+          sessionLogPath: this.options.sessionId ? holderSessionLogPath(this.options.sessionId) : holderSessionLogPath(),
+        }, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
+        : await resumeViaHolder(this.options.holderInstanceId, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
+    } else {
+      this.proc = spawn(piCmd, args, {
+        cwd: spawnCwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    }
 
-    // 空闲信号初值 = spawn 时刻（idle-pi-reclamation D1）：client 构造（进进程表前）
-    // 到真实 spawn 之间可能隔了 ensureActive 编排耗时，以进程诞生时刻起算空闲，
-    // 构造时刻仅作未 start 形态的兜底初值。
     this._lastActivityAt = Date.now()
 
     // pi stdout JSONL 原始流落盘（架构约定 #4）。pi 卡死时（prompt 后零事件），
     // 这个文件是判断「pi 没发事件」vs「runtime 没转发」的决定性证据。
     // logger 未初始化时（如单元测试）返回 no-op 写入器，无副作用。
-    if (this.options.sessionId) {
+    if (this.options.sessionId && holderMode() === 'direct') {
       this.piSessionLog = createPiSessionLog(this.options.sessionId)
       // respawn 边界行：同 session 的 pi 进程可能多次 spawn（runtime 重启后 restore /
       // 崩溃重新拉取），tee 是 append 模式，无边界行时无法从文件内区分代际——排障时
@@ -424,7 +442,7 @@ export class RpcClient implements IPiEngine {
       )
     }
 
-    const proc = this.proc
+    const proc = this.proc as ChildProcess
     this.wireProcessHandlers(proc)
     // 启动确认窗（awaitStartupSettled 500ms）已随 ADR-0122 防御机制清查退役：
     // spawn 后立即崩溃 / ENOENT 由 wireProcessHandlers 接线的 exit/error 事件链

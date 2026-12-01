@@ -78,7 +78,10 @@ export class HolderController {
           onOutput: output => this.pump(output),
           onPause: paused => this.broadcastExceptLifeline({ type: 'paused', instanceId: paused.instanceId, bufferedBytes: paused.head - paused.checkpointOffset }),
           onResume: resumed => this.broadcastExceptLifeline({ type: 'resumed', instanceId: resumed.instanceId }),
-          onStderr: (output, text) => output.attachedTo?.send({ type: 'stderr', instanceId: output.instanceId, text, truncated: false }),
+          onStderr: (output, text) => {
+            process.stderr.write(text)
+            output.attachedTo?.send({ type: 'stderr', instanceId: output.instanceId, text, truncated: false })
+          },
         })
         this.instances.set(instanceId, instance)
         this.persist()

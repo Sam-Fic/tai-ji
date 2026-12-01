@@ -425,6 +425,7 @@ export function spawnRuntimeProcess(
       // 实例标识（connection-datasync-ssot §6.1）：与 token 同点签发同点注入（buildSafeEnv
       // 同一批 extras）。env 名 SSOT = shared RUNTIME_ID_ENV；TAIJI_ 前缀同在白名单内。
       [RUNTIME_ID_ENV]: runtimeId,
+      TAIJI_PI_HOLDER_SOCKET: process.env.TAIJI_PI_HOLDER_SOCKET,
     }),
   }
   const child = spawn(cmd, args, spawnOptions)

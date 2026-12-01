@@ -54,6 +54,8 @@ export interface StartupReattachDeps {
    * restoreSession → registerSession 汇聚点，onSessionRegistered 挂点随之触发）。
    */
   restore: (sessionId: string) => Promise<unknown>
+  /** startup 先 hello 查 holder，并把实例交给 restore 的 spawn 入口。 */
+  prepareHolderResume?: (sessionId: string) => Promise<boolean>
   /**
    * 等待「live 孤儿收割完成」（startup-background-init 的收殓链 settle，含 5s 调度宽限）。
    * 契约：永不 reject（内部全 catch）。live 孤儿未收割完不 spawn（P9 消灭双持）。
@@ -250,6 +252,8 @@ async function restoreOne(input: {
       report.skipped.push({ sessionId, reason: REATTACH_SKIP_STALENESS })
       return
     }
+    const prepared = await deps.prepareHolderResume?.(sessionId)
+    if (prepared) console.log(`[reattach] holder resume prepared for ${sessionId}`)
     await deps.restore(sessionId)
     report.restored.push(sessionId)
   } catch (e: unknown) {

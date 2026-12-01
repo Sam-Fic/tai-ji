@@ -142,6 +142,19 @@ function skipEvents(events: CrashJournalEvent[]): CrashJournalEvent[] {
   return events.filter((e) => e.event === 'reattach-skipped')
 }
 
+describe('holder startup reattach', () => {
+  it('prepares a held instance before restore and falls back when absent', async () => {
+    const h = makeHarness()
+    seed(h, [entry({ piSessionId: 'held' })])
+    h.settleHarvest()
+    const prepareHolderResume = vi.fn(async (sessionId: string) => sessionId === 'held')
+    const report = await runStartupReattach(makeDeps(h, { prepareHolderResume }), makeOptions(h))
+    expect(prepareHolderResume).toHaveBeenCalledWith('held')
+    expect(h.restore).toHaveBeenCalledWith('held')
+    expect(report.restored).toEqual(['held'])
+  })
+})
+
 // ─────────────────────────────────────────────────────────────────────────────
 // A3 收割等待（P9 消灭双持；事实判定无时间上界）
 // ─────────────────────────────────────────────────────────────────────────────

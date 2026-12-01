@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -7,6 +8,7 @@ import { HolderController } from '../controller.js'
 import { PidFileWriter } from '../pid-file.js'
 import { parseClientFrame, parseEnterFerry } from '../protocol.js'
 import type { ProcessTreeOps } from '../../supervisor/process-tree/index.js'
+import { disposeHolderAtStartup, writeFerryAck, type HolderConnection } from '../startup-disposition.js'
 
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) })
@@ -57,6 +59,66 @@ describe('holder protocol', () => {
     expect(parseClientFrame('{"type":"enter-ferry"}')).toBeNull()
     expect(parseClientFrame('{"type":"hello","runtimeId":"r1"}')).toEqual({ type: 'hello', runtimeId: 'r1' })
     expect(parseEnterFerry(JSON.stringify({ type: 'enter-ferry', appVersion: '1', expected: { toAppVersion: '2', piBinarySha256: 'a'.repeat(64) }, ackFifo: '/tmp/fifo' }))?.type).toBe('enter-ferry')
+  })
+})
+
+describe('holder startup disposition', () => {
+  function fixture(state = 'shutting-down', attach: HolderConnection['attach'] = async () => ({ type: 'attach-rejected', reason: 'version-mismatch' })) {
+    const dir = temp()
+    const pidFilePath = join(dir, 'run', 'pi-holder.json')
+    mkdirSync(join(dir, 'run'), { recursive: true })
+    writeFileSync(pidFilePath, JSON.stringify({ holderPid: 100, instances: [{ instanceId: 1, sessionId: 's', pid: 200 }] }))
+    const socket = new EventEmitter()
+    const killed: number[] = []
+    const rejected: string[] = []
+    const connection: HolderConnection = {
+      socket: socket as unknown as HolderConnection['socket'],
+      hello: async () => ({ type: 'hello-ok', holderPid: 100, state, instances: [] }),
+      attach,
+      close: () => socket.emit('close'),
+    }
+    const deps = {
+      pidFilePath, socketPath: join(dir, 'holder.sock'), appVersion: '2.0.0', piBinarySha256: 'a'.repeat(64),
+      updateResultPath: join(dir, 'update-result.json'), ackFifo: join(dir, 'ack.fifo'),
+      connect: async () => connection,
+      processIdentity: () => 'node /bundle/dist/pi-holder/index.cjs --socket x',
+      kill: (pid: number) => { killed.push(pid); queueMicrotask(() => socket.emit('close')) },
+      onRejected: (reason: string) => rejected.push(reason),
+    }
+    return { dir, deps, killed, rejected }
+  }
+
+  it('kills a stale holder and its recorded pi, then waits for socket close', async () => {
+    const { deps, killed } = fixture()
+    expect(await disposeHolderAtStartup(deps)).toBe('stale-killed')
+    expect(killed).toEqual([200, 100])
+  })
+
+  it('missing pid file is a fresh start', async () => {
+    const { dir, deps } = fixture()
+    rmSync(deps.pidFilePath)
+    expect(await disposeHolderAtStartup({ ...deps, pidFilePath: join(dir, 'missing') })).toBe('fresh')
+  })
+
+  it('ferry without a done credential is rejected and killed', async () => {
+    const { dir, deps, killed, rejected } = fixture('ferry')
+    writeFileSync(join(dir, 'update-result.json'), JSON.stringify({ status: 'replacing', version: '2.0.0' }))
+    expect(await disposeHolderAtStartup(deps)).toBe('stale-killed')
+    expect(rejected).toEqual(['no-update-credential'])
+    expect(killed).toEqual([200, 100])
+  })
+
+  it('ferry with matching credential attaches and writes ack', async () => {
+    const { dir, deps, killed } = fixture('ferry', async () => ({ type: 'attach-ok' }))
+    writeFileSync(join(dir, 'update-result.json'), JSON.stringify({ status: 'done', version: '2.0.0' }))
+    // FIFO 无读者时 ENXIO 是合法跳过；此处只断言未杀 holder。
+    expect(await disposeHolderAtStartup(deps)).toBe('attached')
+    expect(killed).toEqual([])
+  })
+
+  it('ack open without a reader is a no-op', () => {
+    const dir = temp()
+    expect(() => writeFerryAck(join(dir, 'missing.fifo'))).not.toThrow()
   })
 })
 

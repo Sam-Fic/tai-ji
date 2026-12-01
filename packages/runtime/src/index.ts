@@ -169,6 +169,8 @@ import { WorkspaceService } from './services/workspace/workspace-service.js'
 import { runStartupBackgroundInit } from './services/startup-background-init.js'
 // u5（crash-forensics-and-watchdog D3）：reattach 编排 + 孤儿收殓完成 promise 交付回调。
 import { runStartupReattach } from './services/startup-reattach.js'
+import { setHolderFatalHandler } from './infra/pi/holder-socket.js'
+import { findHolderInstance, holderMode, listHolderInstances } from './infra/pi/holder-process.js'
 // connection-datasync-ssot §6.1：实例标识 env 名（TAIJI_RUNTIME_ID，supervisor spawn 时
 // 与 token 同点注入；env 名 SSOT 在 shared，禁字面量）。
 import { RUNTIME_ID_ENV } from '@taiji/shared'
@@ -1733,6 +1735,13 @@ async function main(): Promise<void> {
 
   process.on('SIGINT', () => shutdown('SIGINT'))
   process.on('SIGTERM', () => shutdown('SIGTERM'))
+  if (process.connected) process.on('disconnect', () => {
+    void shutdown('disconnect', 1)
+  })
+  setHolderFatalHandler(error => {
+    console.error('[runtime] holder socket fatal:', error.message)
+    void shutdown('holder-socket-closed', 1)
+  })
 
   // [HISTORICAL] unhandledRejection 兜底：防止 async 异常逃逸导致 Node.js 进程崩溃。
   // 之前 server.ts 的 ws.on('message') 回调中没有 await handleMessage()，
@@ -1882,6 +1891,13 @@ async function main(): Promise<void> {
       log: (message) => console.warn('[reattach]', message),
     }),
     waitForOrphanReap: () => orphanReapChain,
+    prepareHolderResume: holderMode() === 'holder' ? async sessionId => {
+      const instances = await listHolderInstances(process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
+      const instance = findHolderInstance(instances, sessionId)
+      if (!instance) return false
+      pm.primeHolderResume(sessionId, instance)
+      return true
+    } : undefined,
   }).catch((e) => {
     console.error('[runtime] reattach orchestration failed unexpectedly:', e)
   })

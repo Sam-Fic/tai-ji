@@ -18,6 +18,7 @@ import type { WindowState, LatestReleaseInfo, LaunchResult, UpdateSource, Runtim
 import type { BrowserViewManager } from './browser/browser-view-manager.js'
 import type { IUpdateOrchestrator } from './update/orchestrator.js'
 import type { CompatibleRestartHandler } from './update/compat-restart.js'
+import type { HolderSupervisor } from './holder/supervisor.js'
 
 // ── M3 Process Supervisor ──────────────────────────────────────────
 
@@ -247,6 +248,8 @@ export interface IpcHandlerDeps {
   releaseChecker?: IReleaseChecker
   /** 升级编排器（自动升级执行后端；可选，未注入时 update:download/install 抛错） */
   updateOrchestrator?: IUpdateOrchestrator
+  /** holder 执行层；未注入时保持默认全量重启绑定。 */
+  holder?: HolderSupervisor
   /** 兼容重启执行层接缝；缺省为现状全量重启，不声称保活。 */
   compatibleRestartHandler?: CompatibleRestartHandler
   /** 平台兼容重启能力表；执行层绑定前即使注入 true 也必须合取绑定态。 */

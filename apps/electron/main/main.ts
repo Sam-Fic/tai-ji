@@ -75,6 +75,8 @@ import { ShortcutRegistry } from './shortcuts/shortcut-registry.js'
 import { BrowserViewManager } from './browser/browser-view-manager.js'
 import { ReleaseChecker } from './release-checker.js'
 import { resolveSourceOrder } from './update/source-resolver.js'
+import { HolderSupervisor } from './holder/supervisor.js'
+import { setHolderStdinFdProvider } from './update/platform-updater.js'
 import { hydratePiFromInstaller } from './update/pi-guidance.js'
 import { MockReleaseChecker, DEV_MOCK_UPDATE_ENABLED } from './dev/mock-release-checker.js'
 import { updateOrchestrator } from './update/orchestrator.js'
@@ -274,6 +276,13 @@ if (gotSingleInstanceLock) {
 // ── 全局状态容器 ─────────────────────────────────────────────────
 // 构造三个 Facade + MainContext（替代旧代码散落的 let mainWindow / let settingsWindow）
 const runtime = new RuntimeSupervisor()
+const holder = new HolderSupervisor({ notifyRejected: reason => {
+  const win = ctx.mainWindow
+  if (win && !win.isDestroyed()) win.webContents.send('update:error', {
+    stage: 'replacing', message: '升级后无法保留会话，已重新启动 pi', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
+  })
+} })
+setHolderStdinFdProvider(() => holder.stdinFd)
 const windows = new WindowManager()
 const shortcuts = new ShortcutRegistry()
 const ctx: MainContext = createMainContext({ runtime, windows, shortcuts, isDev })
@@ -316,6 +325,7 @@ registerIpcHandlers({
   browserViewManager,
   releaseChecker,
   updateOrchestrator,
+  holder,
   getLaunchResult: async () => {
     const result = launchResultCache
     launchResultCache = null // consumed 一次性
@@ -361,11 +371,11 @@ async function bootstrapMainWindow(): Promise<void> {
   shortcuts.registerGlobal(win)
 
   // 启动 runtime（mock 模式跳过）
-  if (process.env.TAIJI_MOCK === '1') {
-    console.log('[main] Mock mode — skipping runtime start')
-  } else {
-    await ctx.runtime.startAndNotify(win)
+  if (!isDev || holder.enabled) {
+    await holder.attachIfNeeded()
+    process.env.TAIJI_PI_HOLDER_SOCKET = holder.socketPath
   }
+  if (!process.env.TAIJI_MOCK) await ctx.runtime.startAndNotify(win)
 }
 
 app.whenReady().then(async () => {
@@ -508,6 +518,7 @@ app.on('before-quit', (event) => {
       if (!ownsRuntimeShutdown) return
       removeRuntimeCheckpoint(runStatePaths)
     })
+    .then(() => holder.ferry ? undefined : holder.close())
     .then(() => flushStderrSink())
     .then(() => closeMainLogger()) // flush main 日志写流（writer 缓冲尾部落盘后再 quit）
     .finally(() => {
