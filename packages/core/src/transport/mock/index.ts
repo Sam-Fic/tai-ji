@@ -402,12 +402,22 @@ const timers = new Set<ReturnType<typeof setTimeout>>()
 // runtime transport 与本 mock 同源同值，原「注释互指」双定义删除）。
 
 /**
- * 已广播 in-flight 投递条目、且流式序列尚未走完的 session（abort 终态帧依据）。
+ * 已广播 in-flight 投递条目、且流式序列尚未走完的 session（abort 终态帧依据 + cancelDelivery
+ * 的「本 mock 已受理未终局」判定源——P-07-8 wave-1 门面对齐：对自身受理的条目如实回
+ * cancelled:true + 全文，对未知条目维持 cancelled:false）。
  * submitDelivery 登记、runSendStream settle（complete 或 aborted 中断退出）时清除——
  * abort 据此区分「有在途投递可补终态帧」与「流已自然走完」（后者 abort 不补帧，保持既有行为）。
  */
-// taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途投递条目跟踪（abort 终态帧依据，非 GUI 数据）
-const inflightDeliveryEntries = new Map<string, { clientUuid: string; preview: string }>()
+// taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途投递条目跟踪（abort 终态帧依据 + cancel 判定源，非 GUI 数据）
+const inflightDeliveryEntries = new Map<string, { clientUuid: string; preview: string; text: string }>()
+
+/**
+ * 已被 cancelDelivery 收回的条目（sessionId → clientUuid 集）：runSendStream 的取消检查点位
+ * 据此中断该条目的流式序列（收回后继续产出 assistant 回复 = 伪造「已撤条目仍有回合」事实，
+ * 真实内核对 queued 条目收回后永不投递）。流 settle 后随条目清理。
+ */
+// taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：被收回条目集（流中断依据，非 GUI 数据）
+const cancelledDeliveryEntries = new Map<string, Set<string>>()
 
 /** 在途 sleep 的 resolve 句柄（__clearTimers teardown 时统一 settle，防在途 runSendStream 永久悬挂在 await sleep） */
 // taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途 sleep resolve 句柄（teardown settle 用，非 GUI 数据）
@@ -1220,6 +1230,8 @@ const chatImpl = {
    * session.delivery 快照帧（direct/in-flight）供前端派生视图/morph 链路在 mock 模式可见。
    * 内核状态机不在 mock 层复刻（真实形态由 runtime 侧 u2/u3a 提供）——mock 只保证
    * 「提交 → 快照帧 → 回执」三帧在 mock 模式可达。
+   * [P-07-8 wave-1 门面对齐] 受理回执 state 回 'queued'（真 runtime 受理回执同款——受理时刻
+   * 条目未出站；快照帧仍回 in-flight 供演示），漂移的受理态不再与 P-07-1 的 reply 消费叠加。
    */
   async submitDelivery(
     sessionId: string,
@@ -1237,9 +1249,9 @@ const chatImpl = {
         entries: [{ clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), state: 'in-flight', lane: 'direct' }],
       },
     })
-    // 登记在途条目（abort 终态帧依据）：流序列 settle（complete 或 cancelled 退出）即清，
-    // 避免流走完后 session 再 abort 被误补 failed 帧。
-    inflightDeliveryEntries.set(sessionId, { clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS) })
+    // 登记在途条目（abort 终态帧依据 + cancelDelivery 判定源）：流序列 settle（complete 或
+    // cancelled 退出）即清，避免流走完后 session 再 abort 被误补 failed 帧。
+    inflightDeliveryEntries.set(sessionId, { clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), text })
     // [受理先于执行] 流启动推迟到 reply 之后（宏任务）：真实通道里 runtime 回受理 ack 后
     // pi 才开跑（受理事实先于执行事实）；mock 的同步 fire-and-forget 曾让 assistant 首事件
     // 抢在 reply 前落 chat store——appendUser（reply 后上屏）被排到 assistant 之后，分组
@@ -1252,7 +1264,7 @@ const chatImpl = {
         emit,
         sleep,
         pushSession,
-        isCancelled: (s) => cancelled.has(s),
+        isCancelled: (s) => cancelled.has(s) || cancelledDeliveryEntries.get(s)?.has(clientUuid) === true,
         TIMING,
       })
         .catch((e) => {
@@ -1262,9 +1274,10 @@ const chatImpl = {
           if (inflightDeliveryEntries.get(sessionId)?.clientUuid === clientUuid) {
             inflightDeliveryEntries.delete(sessionId)
           }
+          cancelledDeliveryEntries.get(sessionId)?.delete(clientUuid)
         })
     }, 0)
-    return { clientUuid, state: 'in-flight', lane: 'direct' }
+    return { clientUuid, state: 'queued', lane: 'direct' }
   },
 
   /**
@@ -1299,6 +1312,22 @@ const chatImpl = {
    */
   async cancelDelivery(sessionId: string, clientUuid: string): Promise<ServerMessageMap['delivery.cancel']> {
     await sleep(TIMING.ack)
+    // [P-07-8 wave-1 门面对齐] 回执形态对齐真 runtime：本 mock 受理且未终局的条目如实回
+    // cancelled:true + 全文（真 queued 条目收回同款——cancelDelivery reply 契约 §3.4/D7），
+    // 撤销意图兑现为流中断 + 派生视图帧清条目；未知条目维持 cancelled:false + reason（mock
+    // 无内核持有，不伪造收回事实）。恒 false 的旧形态会与 P-07-1 的 reply 消费叠加——
+    // 编辑重发未送达分支在 mock 下永远走「竞态落败」拒绝。
+    const pending = inflightDeliveryEntries.get(sessionId)
+    if (pending?.clientUuid === clientUuid) {
+      inflightDeliveryEntries.delete(sessionId)
+      if (!cancelledDeliveryEntries.has(sessionId)) cancelledDeliveryEntries.set(sessionId, new Set())
+      cancelledDeliveryEntries.get(sessionId)!.add(clientUuid)
+      emit(sessionId, {
+        type: 'session.delivery',
+        payload: { sessionId, entries: [] },
+      })
+      return { clientUuid, cancelled: true, content: pending.text }
+    }
     return { clientUuid, cancelled: false, reason: `mock: no kernel backing for ${sessionId}` }
   },
 
