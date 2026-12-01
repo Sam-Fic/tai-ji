@@ -105,9 +105,48 @@ export interface LatestReleaseInfo {
   compat?: CompatManifest
 }
 
+/** 单个来源版本的兼容性结论；renderer 只消费当前版本对应条目。 */
+export interface CompatVerdictSummary {
+  decision: CompatDecision
+  reasons?: string[]
+}
+
 /** 兼容重启能力；两个条件缺一即表示会中断 pi。 */
 export interface CompatibleRestartCapability {
   keepsPiAlive: boolean
+}
+
+/** 缺字段、损坏或无当前版本条目均不产生保活承诺。 */
+export function resolveLatestReleaseCompatDecision(
+  compat: CompatManifest | CompatVerdictSummary | undefined,
+  currentVersion: string,
+): CompatDecision | undefined {
+  if (compat === undefined || compat === null || typeof compat !== 'object') return undefined
+  if ('decision' in compat) {
+    return compat.decision === 'compatible' || compat.decision === 'incompatible'
+      ? compat.decision
+      : undefined
+  }
+  if (!Array.isArray(compat.entries)) return undefined
+  const normalized = currentVersion.startsWith('v') ? currentVersion.slice(1) : currentVersion
+  const entry = compat.entries.find((candidate) => candidate?.fromVersion === normalized)
+  return entry?.decision === 'compatible' || entry?.decision === 'incompatible'
+    ? entry.decision
+    : undefined
+}
+
+export type PiInterruptionLabel = 'kept-alive' | 'interrupted' | 'full-exit'
+
+/** 非法 decision 与缺失 compat 同样按完全退出呈现，禁止误报「不中断」。 */
+export function resolvePiInterruptionLabel(
+  decision: CompatDecision | undefined,
+  keepsPiAlive: boolean,
+): { label: PiInterruptionLabel; key: 'piInterruptionKeptAlive' | 'piInterruptionInterrupted' | 'piInterruptionFullExit' } {
+  if (decision === 'incompatible') return { label: 'full-exit', key: 'piInterruptionFullExit' }
+  if (decision !== 'compatible') return { label: 'full-exit', key: 'piInterruptionFullExit' }
+  return keepsPiAlive === true
+    ? { label: 'kept-alive', key: 'piInterruptionKeptAlive' }
+    : { label: 'interrupted', key: 'piInterruptionInterrupted' }
 }
 
 /**

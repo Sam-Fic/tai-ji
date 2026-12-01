@@ -33,6 +33,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { effectScope } from 'vue'
+import { useUpdateInstallActions } from '@/composables/features/settings/useUpdateInstallActions'
 import type { LatestReleaseInfo, LaunchResult } from '@taiji/shared'
 // app-update-markdown-stub 必须先于 app-update-mount import（后者加载 SUT 时 mock 工厂立即执行）
 import { markdownStubModule, renderMarkdownMock } from '../helpers/app-update-markdown-stub'
@@ -1012,5 +1013,27 @@ describe('useAppUpdate 可见性检查（Q1-6）', () => {
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000)
     expect(ipc.checkForUpdate).toHaveBeenCalledTimes(1) // 仍只有补查那一次
+  })
+})
+
+describe('useUpdateInstallActions', () => {
+  it('打开确认不安装；稍后只关闭', () => {
+    const install = vi.fn(async () => {})
+    const actions = useUpdateInstallActions(install)
+    actions.onInstallClick()
+    expect(actions.showConfirmDialog.value).toBe(true)
+    expect(install).not.toHaveBeenCalled()
+    actions.onLater()
+    expect(actions.showConfirmDialog.value).toBe(false)
+    expect(install).not.toHaveBeenCalled()
+  })
+
+  it('确认先关闭对话框，再执行安装', async () => {
+    const install = vi.fn(async () => {})
+    const actions = useUpdateInstallActions(install)
+    actions.onInstallClick()
+    await actions.onConfirmInstall()
+    expect(actions.showConfirmDialog.value).toBe(false)
+    expect(install).toHaveBeenCalledTimes(1)
   })
 })

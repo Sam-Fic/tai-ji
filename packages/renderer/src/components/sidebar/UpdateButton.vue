@@ -153,15 +153,25 @@
         <DialogHeader>
           <DialogTitle>{{ t('sidebar.update.restartInstall') }}</DialogTitle>
           <DialogDescription>
-            {{ t('sidebar.update.confirmInstall', { version: state.latestRelease?.version }) }}
+            {{ t(isIncompatible ? 'sidebar.update.confirmInstallIncompatible' : keepsPiAlive ? 'sidebar.update.confirmInstallKeptAlive' : 'sidebar.update.confirmInstall', { version: state.latestRelease?.version }) }}
           </DialogDescription>
+          <p
+            class="text-[length:var(--text-xs)]"
+            :class="isIncompatible ? 'text-warn' : 'text-neutral-mid'"
+            data-testid="update-confirm-pi-interruption"
+          >{{ t(interruption.translationKey) }}</p>
         </DialogHeader>
         <div class="flex justify-end gap-2 pt-2">
-          <Button variant="ghost" size="sm" @click="onLater">
-            {{ t('sidebar.update.installLater') }}
+          <Button variant="ghost" size="sm" :data-testid="isIncompatible ? 'update-postpone' : undefined" @click="onLater">
+            {{ t(isIncompatible ? 'sidebar.update.postpone' : 'sidebar.update.installLater') }}
           </Button>
-          <Button variant="default" size="sm" data-testid="update-confirm-install" @click="onConfirmInstall">
-            {{ t('sidebar.update.installNow') }}
+          <Button
+            :variant="isIncompatible ? 'danger' : 'default'"
+            size="sm"
+            :data-testid="isIncompatible ? 'update-confirm-incompatible' : 'update-confirm-install'"
+            @click="onConfirmInstall"
+          >
+            {{ t(isIncompatible ? 'sidebar.update.exitAndUpgrade' : 'sidebar.update.installNow') }}
           </Button>
         </div>
       </DialogContent>
@@ -170,7 +180,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel } from '@taiji/shared'
 import { useI18n } from 'vue-i18n'
 import { ArrowUp, Loader2, CheckCircle2, AlertCircle } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -184,6 +195,7 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { useAppUpdate } from '@/composables/features/settings/useAppUpdate'
 import { useUpdateInstallActions } from '@/composables/features/settings/useUpdateInstallActions'
+import { getCompatibleRestartCapability } from '@/lib/ipc'
 
 const { t } = useI18n()
 const { state, performDownload, performInstall, openFallbackUrl } = useAppUpdate()
@@ -191,6 +203,25 @@ const { state, performDownload, performInstall, openFallbackUrl } = useAppUpdate
 /** 确认重启安装 Dialog 三路编排（showConfirmDialog/onInstallClick/onConfirmInstall/onLater） */
 const { showConfirmDialog, onInstallClick, onConfirmInstall, onLater } =
   useUpdateInstallActions(performInstall)
+
+const keepsPiAlive = ref(false)
+const decision = computed(() =>
+  resolveLatestReleaseCompatDecision(state.latestRelease?.compat, __APP_VERSION__),
+)
+const isIncompatible = computed(() => decision.value !== 'compatible')
+const interruption = computed(() => {
+  const resolved = resolvePiInterruptionLabel(decision.value, keepsPiAlive.value)
+  return { ...resolved, translationKey: `sidebar.update.${resolved.key}` }
+})
+
+onMounted(async () => {
+  try {
+    const capability = await getCompatibleRestartCapability()
+    keepsPiAlive.value = capability.keepsPiAlive === true
+  } catch {
+    keepsPiAlive.value = false
+  }
+})
 
 /** 当前应用版本（vite define 注入，全局声明见 env.d.ts） */
 const appVersion = __APP_VERSION__

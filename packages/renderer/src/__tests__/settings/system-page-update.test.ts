@@ -135,7 +135,7 @@ describe('UpdateCheckCard 版本检查卡片', () => {
   })
 
   it('TC5：downloaded 显示重启安装按钮，click 弹确认 Dialog', async () => {
-    setTestState({ state: 'downloaded', latestRelease: makeCardRelease('0.9.0') })
+    setTestState({ state: 'downloaded', latestRelease: makeCardRelease('0.9.0', 'compatible') })
     wrapper = mount(UpdateCheckCard)
     await flushPromises()
     const installBtn = wrapper.find('[data-testid="settings-update-install"]')
@@ -153,7 +153,7 @@ describe('UpdateCheckCard 版本检查卡片', () => {
   })
 
   it('TC6：确认 Dialog 点「立即重启安装」调 performInstall', async () => {
-    setTestState({ state: 'downloaded', latestRelease: makeCardRelease('0.9.0') })
+    setTestState({ state: 'downloaded', latestRelease: makeCardRelease('0.9.0', 'compatible') })
     wrapper = mount(UpdateCheckCard)
     await flushPromises()
     // 打开 Dialog

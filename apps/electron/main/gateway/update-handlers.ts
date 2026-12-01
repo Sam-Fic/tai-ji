@@ -67,7 +67,7 @@ import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
-  resolveCompatDisposition,
+  executeCompatRestartDisposition,
   getCompatibleRestartCapability,
 } from '../update/compat-restart.js'
 
@@ -530,21 +530,13 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       // state.latestRelease，UI 与实装归一（类型 SSOT = shared UpdateInstallResult）。
       const response: UpdateInstallResult = { ...result, version: release.version }
       if (response.triggerRestart) {
-        const resolved = resolveCompatDisposition(release.compat, app.getVersion())
-        if (resolved.errorCode) console.warn(`[update] ${resolved.errorCode}`)
-        if (resolved.disposition === 'compatible' && resolved.entry) {
-          if (compatibleRestartHandler === DEFAULT_COMPATIBLE_RESTART_HANDLER) {
-            console.warn('[update] COMPAT_EXECUTION_LAYER_UNBOUND; fallback=full-restart')
-          } else {
-            await compatibleRestartHandler.onCompatibleRestart({
-              fromVersion: resolved.entry.fromVersion,
-              toVersion: release.version,
-            })
-          }
-        }
-        // ADR-0122：不猜「响应 500ms 内送达」的时间窗——setImmediate 只保证 handler
-        // return 落定后进入退出流程；renderer 可能来不及显示「重启中」态（显示损失可接受）
-        setImmediate(() => app.quit())
+        await executeCompatRestartDisposition({
+          compat: release.compat,
+          currentVersion: app.getVersion(),
+          toVersion: release.version,
+          handler: compatibleRestartHandler,
+          scheduleQuit: () => setImmediate(() => app.quit()),
+        })
       }
       return response
     } catch (err) {

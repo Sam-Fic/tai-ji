@@ -112,6 +112,48 @@ export function resolveCompatDisposition(
   return { disposition: entry.decision, entry }
 }
 
+export type CompatRestartDisposition = {
+  branch: 'compatible' | 'incompatible'
+  errorCode?: ResolvedCompatDisposition['errorCode']
+  handlerCalled: boolean
+  fallback?: 'full-restart'
+}
+
+/** 升级确认后的唯一主进程处置入口；退出调度与日志由调用方注入。 */
+export async function executeCompatRestartDisposition(deps: {
+  compat: CompatManifest | undefined
+  currentVersion: string
+  toVersion: string
+  handler?: CompatibleRestartHandler
+  scheduleQuit: () => void
+  warn?: (message: string) => void
+}): Promise<CompatRestartDisposition> {
+  const resolved = resolveCompatDisposition(deps.compat, deps.currentVersion)
+  const warn = deps.warn ?? ((message: string) => console.warn(message))
+  if (resolved.errorCode) warn(`[update] ${resolved.errorCode}`)
+  let handlerCalled = false
+  let fallback: 'full-restart' | undefined
+  if (resolved.disposition === 'compatible' && resolved.entry) {
+    if (deps.handler === undefined || deps.handler === DEFAULT_COMPATIBLE_RESTART_HANDLER) {
+      fallback = 'full-restart'
+      warn('[update] COMPAT_EXECUTION_LAYER_UNBOUND; fallback=full-restart')
+    } else {
+      await deps.handler.onCompatibleRestart({
+        fromVersion: resolved.entry.fromVersion,
+        toVersion: deps.toVersion,
+      })
+      handlerCalled = true
+    }
+  }
+  deps.scheduleQuit()
+  return {
+    branch: resolved.disposition === 'compatible' ? 'compatible' : 'incompatible',
+    errorCode: resolved.errorCode,
+    handlerCalled,
+    fallback,
+  }
+}
+
 /** 能力表为真且执行层已绑定才声称保活；默认绑定永远返回 false。 */
 export function resolveCompatibleRestartCapability(
   platform: string,
