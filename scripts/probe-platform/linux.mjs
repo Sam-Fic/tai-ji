@@ -214,8 +214,10 @@ await tap.check('L2-c: rpc smoke — get_state responds (rpc loop + startup them
 await tap.check('L2-d: rpc smoke — export_html writes output (export-html template lazy-read from data-dir)', async () => {
   if (!l2?.rc) throw new SkipProbe('L2-b skipped (download unavailable)')
   const sessionDir = freshDir(root, 'l2-pi-session-html')
+  const agentDir = freshDir(root, 'l2-agent-html')
+  writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ theme: 'dark' }))
   const sessionFile = seedSessionFile(sessionDir)
-  const { child, ask } = startPiRpc(path.join(l2.rc, `pi-linux-${l2.arch}`), sessionDir, ['--session', sessionFile])
+  const { child, ask } = startPiRpc(path.join(l2.rc, `pi-linux-${l2.arch}`), sessionDir, ['--session', sessionFile], agentDir)
   leftovers.push(child.pid)
   const outPath = path.join(root, 'l2-export.html')
   const resp = await ask({ id: 2, type: 'export_html', outputPath: outPath })
@@ -235,6 +237,8 @@ await tap.check('L2-e: syscall-level — theme + export-html reads hit runtime-c
   }
   if (!stracePath) throw new SkipProbe('strace not available on runner — functional-equivalence asserted by L2-c/L2-d instead')
   const sessionDir = freshDir(root, 'l2-pi-session-strace')
+  const agentDir = freshDir(root, 'l2-agent-strace')
+  writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ theme: 'dark' }))
   const sessionFile = seedSessionFile(sessionDir)
   const traceFile = path.join(root, 'l2-strace.log')
   const outPath = path.join(root, 'l2-strace-export.html')
@@ -242,7 +246,7 @@ await tap.check('L2-e: syscall-level — theme + export-html reads hit runtime-c
     '-f', '-e', 'trace=openat', '-o', traceFile,
     path.join(l2.rc, `pi-linux-${l2.arch}`), '--mode', 'rpc', '--no-extensions',
     '--session-dir', sessionDir, '--session', sessionFile,
-  ], { stdio: ['pipe', 'pipe', 'pipe'], env: piEnv() })
+  ], { stdio: ['pipe', 'pipe', 'pipe'], env: piEnv(agentDir) })
   leftovers.push(child.pid)
   // export_html 才实际触发 theme 与 export-html 模板读取；get_state 不读主题。
   const response = readLineWhen(child.stdout, (l) => l.includes('"type":"response"') && l.includes('"id":1'))
@@ -262,9 +266,10 @@ await tap.check('L2-e: syscall-level — theme + export-html reads hit runtime-c
   }
 })
 
-function piEnv() {
+function piEnv(agentDir) {
   const env = { ...process.env }
   delete env.PI_PACKAGE_DIR
+  if (agentDir) env.PI_CODING_AGENT_DIR = agentDir
   return env
 }
 
@@ -281,10 +286,10 @@ function seedSessionFile(sessionDir) {
   return sessionFile
 }
 
-function startPiRpc(piBin, sessionDir, extraArgs = []) {
+function startPiRpc(piBin, sessionDir, extraArgs = [], agentDir) {
   const child = spawn(piBin, ['--mode', 'rpc', '--no-extensions', '--session-dir', sessionDir, ...extraArgs], {
     cwd: sessionDir,
-    env: piEnv(),
+    env: piEnv(agentDir),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   let buf = ''

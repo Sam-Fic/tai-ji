@@ -333,7 +333,7 @@ await tap.check('W4-c: cmd wrapper mirrors win-updater-cmd (wait-loop â†’ sha â†
     'exit /b 1',
     ':sha_ok',
     'echo [%DATE% %TIME%] sha ok',
-    'start /wait "" "%INSTALLER%" /S',
+    'start /wait "" "%INSTALLER%" /S /D=%INSTALL_DIR%',
     'set "EXITCODE=%ERRORLEVEL%"',
     'if "%EXITCODE%"=="0" goto install_ok',
     'call :write_result failed "installer exited %EXITCODE%"',
