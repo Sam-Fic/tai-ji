@@ -310,9 +310,12 @@ const props = withDefaults(
     canEdit?: boolean
     /** 回合在飞信号（chat-turn-fold 2026-12-01 裁决）：末位回合尚未完成的会话相位
      *  （streaming/waiting/retrying，core TURN_IN_FLIGHT_STATUSES 单点，经 renderer
-     *  useTurnInFlight 取值）。折叠门只看回合完成与否——后台 subagent/workflow（working）、
-     *  下一条已提交空窗（pending）、压缩（compacting）不再保持工作展示；ask-user/工具等待
-     *  不算 turn 完成（保持展开）。缺省回退 turn.isStreaming（原 isSessionActive 同款契约）。 */
+     *  useTurnInFlight 取值；turn 内压缩例外——derivedStatus=compacting 但 occupancy turn
+     *  仍在生成档〔dispatching/generating，threshold 压缩挤在回合生成中途〕时保持 true，
+     *  由 useTurnInFlight 补判）。折叠门只看回合完成与否——后台 subagent/workflow（working）、
+     *  下一条已提交空窗（pending）、落成后压缩（compacting ∧ turn 空闲/收尾）不再保持工作
+     *  展示；ask-user/工具等待不算 turn 完成（保持展开）。缺省回退 turn.isStreaming
+     *  （原 isSessionActive 同款契约）。 */
     turnInFlight?: boolean
     /** 本 turn 是否为列表末位 turn（D1 折叠作用域修正，streaming-trace-window design §3.3）。
      *  由列表渲染器（MessageStream）按 turn === lastRenderTurn 传入；缺省 false。 */
@@ -497,7 +500,8 @@ const isStreaming = computed(() => props.turn.isStreaming)
  * 本 turn 是否为「工作 turn」（折叠门 + TurnMeta 工作态展示 + elapsed live 计时的唯一驱动）。
  *
  * [chat-turn-fold 2026-12-01 用户裁决] 回合落成即折叠：会话级活跃（后台 subagent/workflow、
- * 下一条已提交空窗、压缩）与「展示哪些块」无关，不再进入本判定——旧公式
+ * 下一条已提交空窗、落成后压缩；turn 内压缩例外由 useTurnInFlight 补判 occupancy 生成档）
+ * 与「展示哪些块」无关，不再进入本判定——旧公式
  * `sessionActive ∧ (isLastTurn ∨ isStreaming)` 会因后台工作让已落成回合永久保持全量展示
  * （旧 TC8 行为，已覆盖退役）。
  *
@@ -563,12 +567,15 @@ const turnAggregates = computed(() => deriveTurnAggregates(props.turn))
  * 本 turn 是否仍在进行（驱动秒级 tick 与「（进行中）」）= 工作 turn。
  *
  * [口径修正 2026-09] 判据从「末位 assistant 仍在 streaming」改为「turn 进行中」：
- * 整 turn 墙钟口径要求含**等待**（用户裁决「ask-user 等待也计入」），而 ask-user 等待期间
- * pi 已 agent_end（assistant 转 complete）但回合仍被工具阻塞（turnInFlight waiting 相位）
- * ——旧判据下计时冻在 agent_end 那刻，作答后才跳变（定格值含等待，显示不含）。改后
- * live 连续、定格时直接接到权威 endedAt（无跳变）。后台工作不再延长计时（2026-12-01
- * 裁决：回合落成即定格）。
- * 工具执行期间两种判据同值（pi 整轮才 agent_end，assistant 保持 streaming）。
+ * 整 turn 墙钟口径要求含**等待**（用户裁决「ask-user 等待也计入」），而末位 assistant 的
+ * status 翻 complete 不蕴含「答案已交付」——chat store 侧 status 收尾与回合交付两个事实
+ * 不同步：attempt 级失败重试的 message.complete 到达即翻 complete，但回合经续跑交付
+ * （retrying 相位仍在飞）；waiting 相位（工具执行 / ask-user / 表单审批阻塞）期间回合
+ * 同样未交付（turnInFlight=true）。这些窗内旧判据据此冻结计时，作答后才跳变（定格值含
+ * 等待，显示不含）；改后 live 连续、定格时直接接到权威 endedAt（无跳变）。后台工作不再
+ * 延长计时（2026-12-01 裁决：回合落成即定格）。
+ * 纯工具执行窗（无重试、无插话边界）两种判据同值：assistant 保持 streaming 到回合级
+ * message.complete 统一收尾（registry 定稿重建不改 status）。
  */
 const isTurnRunning = computed(() => isWorkingTurn.value)
 
