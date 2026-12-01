@@ -39,6 +39,54 @@ export type DerivedStatus =
   | 'error'
 
 /**
+ * 回合在飞相位的会话派生态集合（chat-turn-fold 2026-12-01 用户裁决）。
+ *
+ * 「回合在飞」= 末位回合尚未完成：streaming（文本流式）/ waiting（工具执行或 ask-user、
+ * plan 审批等阻塞——用户裁决：ask-user 等待不算 turn 完成）/ retrying（本回合答案尚未交付）。
+ * 刻意排除：working（仅剩后台 subagent/workflow，回合已落成，不再保持工作展示——覆盖旧
+ * TC8「后台跑不收起」行为）、pending（下一条已提交的空窗，上一回合已落成）、compacting
+ * （回合落成后的会话家务；例外 = turn 内压缩——threshold 压缩挤在回合生成中途，派生态
+ * 同为 compacting 但回合未落成，renderer useTurnInFlight 对该形态补判 occupancy turn
+ * 生成档保持回合展开，本集合保持纯派生态语义不混 occupancy）、done/stopped/error（终态）。
+ * 消费方 = 对话流折叠门（Turn isWorkingTurn 经 renderer useTurnInFlight 取值）：折叠只看
+ * 回合完成与否，与下方 SESSION_ACTIVE_STATUSES（会话级活跃，消费方仅 TurnRail 占位）分工。
+ */
+export const TURN_IN_FLIGHT_STATUSES: ReadonlySet<DerivedStatus> = new Set([
+  'streaming',
+  'waiting',
+  'retrying',
+])
+
+/** 派生状态是否属于回合在飞相位（折叠门取值谓词；集合成员语义见 TURN_IN_FLIGHT_STATUSES）。 */
+export function isTurnInFlightStatus(status: DerivedStatus): boolean {
+  return TURN_IN_FLIGHT_STATUSES.has(status)
+}
+
+/**
+ * 「会话活跃」的派生态集合（非终态全集 = DerivedStatus 减终态 {done, stopped, error}）。
+ *
+ * 与上方 TURN_IN_FLIGHT_STATUSES 同文件单点（同一词表的两个判定子集，嵌套关系
+ * TURN_IN_FLIGHT ⊆ SESSION_ACTIVE 由完备性测试锁定）——新增派生态时两处分类由同一
+ * 测试逼齐，防消费侧散写集合静默漏更新。
+ * 消费方 = TurnRail 占位（renderer useSessionActive 取值）；侧栏角标直读 derivedStatus
+ * （SessionList statusOf）、发送位读 chatStore.isActive（composer-shell）、完成提示挂
+ * routeInbound message.complete 事件 + useBackgroundWork，均不经本集合。
+ */
+export const SESSION_ACTIVE_STATUSES: ReadonlySet<DerivedStatus> = new Set([
+  'streaming',
+  'waiting',
+  'working',
+  'pending',
+  'compacting',
+  'retrying',
+])
+
+/** 派生状态是否属于会话活跃相位（非终态谓词；集合成员语义见 SESSION_ACTIVE_STATUSES）。 */
+export function isSessionActiveStatus(status: DerivedStatus): boolean {
+  return SESSION_ACTIVE_STATUSES.has(status)
+}
+
+/**
  * deriveStatus 消费的 chat store 最小结构接口（结构性类型）。
  * 兼容 renderer pinia wrapper（useChatStore 实例）与 core factory 产物（createChatStore），
  * core 域不依赖 renderer store 类型（防循环依赖）。
