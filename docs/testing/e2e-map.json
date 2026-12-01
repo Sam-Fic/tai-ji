@@ -6420,6 +6420,10 @@
         {
           "kind": "probe",
           "ref": "scripts/probes/edit-resend/host-command-label.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/static-invariants.mjs"
         }
       ],
       "trigger": "on-diff",
