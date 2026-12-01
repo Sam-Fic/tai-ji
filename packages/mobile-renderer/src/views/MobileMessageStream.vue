@@ -158,7 +158,10 @@ watch(
 )
 
 const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
-const isSessionActive = computed(() => chatStore.isActive(props.sessionId))
+// 回合在飞透传（ChatView turnInFlight prop，2026-12-01 折叠门裁决语义）。移动壳无
+// derivedStatus，维持 isActive（isGenerating ∨ pendingSend）原值——ChatView 不传
+// isLastTurn，Turn 侧相位分支永不命中，行为与改造前逐字节一致（折叠只看 turn.isStreaming）。
+const turnInFlight = computed(() => chatStore.isActive(props.sessionId))
 
 // ── 加载更早（A2：core loadMoreHistory 游标翻页消费 + TruncatedHistoryBar 接线）────
 // 显隐与「已加载最近 N 轮」的唯一来源 = store 截断窗口状态（per-session 分区），
@@ -215,7 +218,7 @@ async function handleLoadMore(): Promise<void> {
           :loading="loadingMore"
           @load="handleLoadMore"
         />
-        <ChatView :messages="messages" :session-id="sessionId" :is-session-active="isSessionActive" />
+        <ChatView :messages="messages" :session-id="sessionId" :turn-in-flight="turnInFlight" />
       </div>
     </div>
     <!-- [§5.1] 回到最新浮钮：上滑阅读（!nearBottom）时浮出，≥44px 触控目标（--m-tap 档）；

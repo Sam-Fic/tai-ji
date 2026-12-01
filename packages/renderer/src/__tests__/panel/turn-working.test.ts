@@ -1,19 +1,21 @@
 /**
  * Turn working 态单测 —— 完成复位 + elapsed live 计时 + 清理（plan.md U9–U12）+
- * CW wave `session-active-ssot` T4：isWorking 拆分为 isStreaming / isSessionActive 两信号。
+ * CW wave `session-active-ssot` T4 演化：工作态信号收敛为回合级合成（isStreaming ∨
+ * isLastTurn ∧ turnInFlight 相位）。
  *
  * 覆盖（chat-turn-fold-redesign 三态矩阵：非工作态折叠 = 仅末位正文（聚合块与中间正文
  * 不渲染，纯过程无正文 turn 的 trace 区为空）；非工作态展开（turn-meta 点击）= 全部
  * 正文 + 全部聚合块摘要行；工作态不受折叠开关影响）：
- * - U9：isStreaming true→false（isSessionActive 同步 false）时 trace 转折叠形态（仅末位正文）
+ * - U9：isStreaming true→false（turnInFlight 同步 false）时 trace 转折叠形态（仅末位正文）
  * - U10：streaming 态 elapsed 随 setInterval 实时增长（live 计时）
  * - U11：非 streaming 态 elapsed 静态，advance 不变（无 setInterval 驱动）
  * - U12：streaming 态 unmount 不抛错、无 timer 泄漏
- * - TC4：ask-user 等待（isStreaming=false, isSessionActive=true）→ trace 展开/折叠 disabled/sticky；
+ * - TC4：ask-user 等待（isStreaming=false, turnInFlight=true）→ trace 展开/折叠 disabled/sticky；
  *        但 Loader 不转/光标不闪（A 类流式 UI 关闭，B 类进行中 UI 保留）
- * - TC5：ask-user 等待不收起（切走切回 isSessionActive 恒 true 期间 trace 不消失）
+ * - TC5：ask-user 等待不收起（切走切回 turnInFlight 恒 true 期间 trace 不消失）
  * - TC6：message.complete 期间 ask-user pending 不误触发收起（isStreaming true→false 但 active 仍 true）
- * - TC8：subagent 后台跑（isSessionActive=true via working 态）→ 对话流不收起
+ * - TC8 [chat-turn-fold 2026-12-01 裁决]：仅剩后台 subagent/workflow（working 相位不在
+ *        回合在飞集，turnInFlight=false）→ 回合落成即折叠（覆盖旧「后台跑不收起」行为）
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=panel npx vitest run src/__tests__/panel/turn-working.test.ts（本文件登记在 domain-map.json panel 域，默认档被排除）
  *
@@ -64,16 +66,17 @@ function makeTurn(over: Partial<MessageTurn> = {}): MessageTurn {
 }
 
 /** mount Turn，stub 掉子组件（Block/ChangeSetCard/MarkdownRenderer），隔离 Turn 自身逻辑。
- *  isSessionActive prop 透传（T4：session 进行中信号，缺省回退到 turn.isStreaming）。
+ *  turnInFlight prop 透传（回合在飞相位信号，缺省回退到 turn.isStreaming；chat-turn-fold
+ *  2026-12-01 裁决：折叠门只看回合完成与否，后台工作等会话级活跃不进此 prop）。
  *  isLastTurn 默认 true：单 turn 隔离挂载即视为列表末位 turn（D1 折叠作用域，streaming-trace-window
- *  design §3.3）——session 进行中时该 turn 的工作 trace 才会展开。需测「非末位 turn 折叠」显式传 false。 */
-function mountTurn(props: { turn: MessageTurn; sessionId?: string; isSessionActive?: boolean; isLastTurn?: boolean }) {
+ *  design §3.3）——回合在飞时该 turn 的工作 trace 才会展开。需测「非末位 turn 折叠」显式传 false。 */
+function mountTurn(props: { turn: MessageTurn; sessionId?: string; turnInFlight?: boolean; isLastTurn?: boolean }) {
   return mount(Turn, {
     props: {
       turn: props.turn,
       sessionId: props.sessionId ?? 's1',
       isLastTurn: props.isLastTurn ?? true,
-      ...(props.isSessionActive !== undefined ? { isSessionActive: props.isSessionActive } : {}),
+      ...(props.turnInFlight !== undefined ? { turnInFlight: props.turnInFlight } : {}),
     },
     global: {
       plugins: [createPinia()],
@@ -155,7 +158,7 @@ describe('Turn working 态 · 完成复位 + elapsed live', () => {
     vi.useRealTimers()
   })
 
-  it('U9: 完成态（isStreaming + isSessionActive 同步 false）trace 转折叠形态（仅末位正文；纯过程无正文 turn trace 区空）', async () => {
+  it('U9: 完成态（isStreaming + turnInFlight 同步 false）trace 转折叠形态（仅末位正文；纯过程无正文 turn trace 区空）', async () => {
     // trace 容器恒渲染；完成收起 = 折叠形态（chat-turn-fold-redesign：聚合块整体不渲染，
     // 本 fixture 纯 thinking 无正文 → trace 区空，过程信号展开即见）
     const thinkingTurn = (status: Message['status']) =>
@@ -169,7 +172,7 @@ describe('Turn working 态 · 完成复位 + elapsed live', () => {
           }),
         ],
       })
-    // 不传 isSessionActive → 回退到 turn.isStreaming（旧调用方/简单场景，streaming=false 即对话结束）
+    // 不传 turnInFlight → 回退到 turn.isStreaming（旧调用方/简单场景，streaming=false 即对话结束）
     const wrapper = mountTurn({ turn: thinkingTurn('streaming') })
     // streaming 态 trace 展开（聚合块窗口进行中——开放段无后继正文）
     expect(wrapper.find('.trace').exists()).toBe(true)
@@ -283,7 +286,7 @@ describe('Turn working 态 · 完成复位 + elapsed live', () => {
         hasFoldable: false,
         assistants: [], // dispatching 空窗期：user 已发、message_start 未到
       }),
-      isSessionActive: true, // session 进行中（derivedStatus=pending）
+      turnInFlight: true, // session 进行中（derivedStatus=pending）
     })
     // 占位 TurnMeta 不再渲染（原「思考中」+ spinner 占位已迁 ActivityStrip）
     expect(wrapper.find('.turn-meta').exists()).toBe(false)
@@ -295,22 +298,22 @@ describe('Turn working 态 · 完成复位 + elapsed live', () => {
 })
 
 /**
- * CW wave `session-active-ssot` T4：isWorking 拆分为 isStreaming / isSessionActive 两信号。
+ * CW wave `session-active-ssot` T4：isWorking 拆分为 isStreaming / turnInFlight 两信号。
  *
  * ask-user 等待根因：原 isWorking 只由 message.status==='streaming' 驱动，但 ask-user 期间
  * status=complete → isWorking=false → 对话流自动收起。T4 把完成收起/折叠 disabled/trace 展开/
  * sticky 贴顶/thinking 文案归 sessionActive（对话进行中，ask-user 也算进行中），Loader/光标/计时/
  * summary 颜色归 isStreaming（文本流式生成）。下面 TC4–TC8 验证拆分后 UI 形态。
  */
-describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () => {
+describe('Turn · T4 isWorking 拆分（isStreaming vs turnInFlight）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
 
-  // TC4：ask-user 等待——文本已 complete（isStreaming=false）但对话在进行（isSessionActive=true）。
+  // TC4：ask-user 等待——文本已 complete（isStreaming=false）但对话在进行（turnInFlight=true）。
   // 期望：A 类流式 UI 关闭（Loader 不转、光标不闪），B 类进行中 UI 保留（trace 展开、折叠 disabled、
   // sticky 贴顶、thinking 文案）。这是 ask-user 等待期对话流不收起的核心形态。
-  it('TC4: ask-user 等待（isStreaming=false, isSessionActive=true）→ trace 展开/折叠 disabled/sticky；Loader 不转/光标不闪', () => {
+  it('TC4: ask-user 等待（isStreaming=false, turnInFlight=true）→ trace 展开/折叠 disabled/sticky；Loader 不转/光标不闪', () => {
     const wrapper = mountTurn({
       turn: makeTurn({
         // message 已 complete（ask-user 到达前 message 流完，status 转 complete）
@@ -318,7 +321,7 @@ describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () =
         hasFoldable: true,
         assistants: [msg({ status: 'complete', content: '需要确认' })],
       }),
-      isSessionActive: true,
+      turnInFlight: true,
     })
     // B 类进行中：trace 展开（sessionActive 驱动）
     expect(wrapper.find('.trace').exists()).toBe(true)
@@ -335,15 +338,15 @@ describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () =
     expect(wrapper.find('.streaming-tail').exists()).toBe(false)
   })
 
-  // TC5：ask-user 等待期间 trace 持续展开（不收起）——切走切回 isSessionActive 恒 true 期间 trace 不消失。
-  it('TC5: ask-user 等待不收起（isSessionActive 恒 true 期间 trace 不消失）', async () => {
+  // TC5：ask-user 等待期间 trace 持续展开（不收起）——切走切回 turnInFlight 恒 true 期间 trace 不消失。
+  it('TC5: ask-user 等待不收起（turnInFlight 恒 true 期间 trace 不消失）', async () => {
     const wrapper = mountTurn({
       turn: makeTurn({ isStreaming: false, assistants: [msg({ status: 'complete' })] }),
-      isSessionActive: true,
+      turnInFlight: true,
     })
     expect(wrapper.find('.trace').exists()).toBe(true)
-    // 切走再切回（重渲染）：isSessionActive 仍 true，trace 不收起
-    await wrapper.setProps({ isSessionActive: true })
+    // 切走再切回（重渲染）：turnInFlight 仍 true，trace 不收起
+    await wrapper.setProps({ turnInFlight: true })
     expect(wrapper.find('.trace').exists()).toBe(true)
   })
 
@@ -351,16 +354,16 @@ describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () =
   // 时序：streaming(isStreaming true, active true) → message.complete(isStreaming false) 但 ask-user
   // pending（active 仍 true）→ 不该收起。验证 isStreaming true→false 单独变化不触发收起。
   it('TC6: message.complete 期间 ask-user pending 不误触发收起（isStreaming true→false 但 active 仍 true）', async () => {
-    // 初始 streaming：isStreaming true, isSessionActive true → trace 展开
+    // 初始 streaming：isStreaming true, turnInFlight true → trace 展开
     const wrapper = mountTurn({
       turn: makeTurn({ isStreaming: true, assistants: [msg({ status: 'streaming' })] }),
-      isSessionActive: true,
+      turnInFlight: true,
     })
     expect(wrapper.find('.trace').exists()).toBe(true)
-    // message.complete：isStreaming 转 false（文本流完），但 ask-user pending → isSessionActive 仍 true
+    // message.complete：isStreaming 转 false（文本流完），但 ask-user pending → turnInFlight 仍 true
     await wrapper.setProps({
       turn: makeTurn({ isStreaming: false, assistants: [msg({ status: 'complete' })] }),
-      isSessionActive: true,
+      turnInFlight: true,
     })
     // 不收起（对话仍在进行，trace 保留展开）
     expect(wrapper.find('.trace').exists()).toBe(true)
@@ -368,10 +371,11 @@ describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () =
     expect(wrapper.find('.turn-meta .animate-spin').exists()).toBe(false)
   })
 
-  // TC8：subagent 后台跑——isSessionActive=true（derivedStatus 为 working 态，主 turn 已结束但有
-  // background subagent 仍在 running）。期望对话流不收起（trace 保留）。验证 working 态也算进行中。
-  it('TC8: subagent 后台跑（isSessionActive=true）→ 对话流不收起（isStreaming 已 false）', async () => {
-    // [block-rendering M0] 完成收起从「容器消失」改「内容隐藏」：带 thinking 块断言内容显隐
+  // TC8 [chat-turn-fold 2026-12-01 裁决，覆盖旧「后台跑不收起」行为]：subagent 后台跑时
+  // derivedStatus=working，不在回合在飞相位集（core TURN_IN_FLIGHT_STATUSES）→ MessageStream
+  // 传入的 turnInFlight=false → 主回合落成即折叠（纯过程无正文 → trace 区空），后台工作不再
+  // 保持全量展示；会话级活跃仍由 useSessionActive 供侧栏角标等消费，与折叠门无关。
+  it('TC8: 仅剩后台 subagent/workflow 在跑（turnInFlight=false）→ 回合落成即折叠', async () => {
     const thinkingTurn = makeTurn({
       isStreaming: false,
       assistants: [
@@ -382,21 +386,17 @@ describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () =
         }),
       ],
     })
-    // 主 turn complete（isStreaming false），但有 background subagent 跑（isSessionActive true = working 态）
-    const wrapper = mountTurn({ turn: thinkingTurn, isSessionActive: true })
-    expect(wrapper.find('.trace').exists()).toBe(true)
-    expect(wrapper.findAll('.trace > .trace-blk').length).toBe(1)
-    expect(wrapper.find('[data-testid="agg-tape-scroll"]').exists()).toBe(true)
-    // subagent 跑完（isSessionActive 转 false）→ 此刻才转折叠形态（纯过程无正文 → trace 区空）
-    await wrapper.setProps({ isSessionActive: false })
+    // 主 turn complete（isStreaming false），后台 subagent 仍在跑（working 相位 → turnInFlight false）
+    const wrapper = mountTurn({ turn: thinkingTurn, turnInFlight: false })
     expect(wrapper.find('.trace').exists()).toBe(true)
     expect(wrapper.findAll('.trace > .trace-blk').length).toBe(0)
+    expect(wrapper.find('[data-testid="agg-tape-scroll"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
     expect(wrapper.find('.trace-think').exists()).toBe(false)
   })
 
-  // 补充：真正完成（isSessionActive true→false）才收起——M3 修复核心断言。
-  it('完成自动收起：ask-user respond 后（isSessionActive true→false）才转折叠形态', async () => {
+  // 补充：真正完成（turnInFlight true→false）才收起——M3 修复核心断言。
+  it('完成自动收起：ask-user respond 后（turnInFlight true→false）才转折叠形态', async () => {
     const thinkingTurn = makeTurn({
       isStreaming: false,
       assistants: [
@@ -407,11 +407,11 @@ describe('Turn · T4 isWorking 拆分（isStreaming vs isSessionActive）', () =
         }),
       ],
     })
-    const wrapper = mountTurn({ turn: thinkingTurn, isSessionActive: true })
+    const wrapper = mountTurn({ turn: thinkingTurn, turnInFlight: true })
     expect(wrapper.find('.trace').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agg-tape-scroll"]').exists()).toBe(true)
     // ask-user respond：对话真正结束 → 转折叠形态（聚合块收起，纯过程无正文 → trace 区空）
-    await wrapper.setProps({ isSessionActive: false })
+    await wrapper.setProps({ turnInFlight: false })
     expect(wrapper.find('.trace').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
     expect(wrapper.find('.trace-think').exists()).toBe(false)
@@ -746,7 +746,7 @@ describe('Turn · trace 块按 contentBlocks 真实时序渲染', () => {
  * [review findings-confirmation #8] subagent 轮终 running-resumable → isWorkingTurn false。
  *
  * 根因：v4 轮终迁移故意回写 record.status='running'（可冷路径 resume，extensions 禁改的
- * 既定设计）→ hasRunning 恒 true → derivedStatus 恒 working → isSessionActive 恒 true →
+ * 既定设计）→ hasRunning 恒 true → derivedStatus 恒 working → turnInFlight 恒 true →
  * 完成注入后末位 turn 永久「工作中」。修复在 renderer 派生侧：hasRunning 排除「已携带
  * 轮终 result 的 running」。本组测试走真实派生链（subagentStore → useSessionActive）+
  * Turn DOM 断言（label/trace 收起 = isWorkingTurn false 的用户可见形态）。
@@ -788,7 +788,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     sub.applyRecords('s-resumable', [makeSubagentRecord({ status: 'idle', result: '本轮产出正文', stopReason: 'completed' })])
     expect(sessionActive.value).toBe(false)
 
-    // Turn 挂载（isSessionActive = 真实派生值，isLastTurn=true）：isWorkingTurn=false 的
+    // Turn 挂载（turnInFlight = 真实派生值，isLastTurn=true）：isWorkingTurn=false 的
     // 用户可见形态——label「已工作」（非「工作中」），trace 收起（折叠 = 仅末位 text）
     const wrapper = mountTurn({
       turn: makeTurn({
@@ -803,7 +803,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
           }),
         ],
       }),
-      isSessionActive: sessionActive.value,
+      turnInFlight: sessionActive.value,
     })
     expect(wrapper.find('.lbl').text()).toBe('已工作')
     // 折叠形态：仅末位 text（thinking 段收起）
@@ -914,7 +914,7 @@ describe('Turn · subagent 虚拟 session 轮终 running-resumable 不再卡 str
           }),
         ],
       }),
-      isSessionActive: sessionActive.value,
+      turnInFlight: sessionActive.value,
     })
     expect(wrapper.find('.lbl').text()).toBe('已工作')
     // 折叠形态：仅末位 text（thinking 段收起）
@@ -947,7 +947,7 @@ describe('Turn · subagent 虚拟 session 轮终 running-resumable 不再卡 str
         hasFoldable: false,
         assistants: [msg({ status: 'complete', content: '历史正文' })],
       }),
-      isSessionActive: sessionActive.value,
+      turnInFlight: sessionActive.value,
     })
     expect(wrapper.find('.lbl').text()).toBe('工作中')
     expect(wrapper.find('[data-testid^="turn-meta-"] .animate-loader-spin .ld-arc').exists()).toBe(true)

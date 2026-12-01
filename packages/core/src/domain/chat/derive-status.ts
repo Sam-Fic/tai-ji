@@ -39,6 +39,28 @@ export type DerivedStatus =
   | 'error'
 
 /**
+ * 回合在飞相位的会话派生态集合（chat-turn-fold 2026-12-01 用户裁决）。
+ *
+ * 「回合在飞」= 末位回合尚未完成：streaming（文本流式）/ waiting（工具执行或 ask-user、
+ * plan 审批等阻塞——用户裁决：ask-user 等待不算 turn 完成）/ retrying（本回合答案尚未交付）。
+ * 刻意排除：working（仅剩后台 subagent/workflow，回合已落成，不再保持工作展示——覆盖旧
+ * TC8「后台跑不收起」行为）、pending（下一条已提交的空窗，上一回合已落成）、compacting
+ * （回合落成后的会话家务）、done/stopped/error（终态）。
+ * 消费方 = 对话流折叠门（Turn isWorkingTurn 经 renderer useTurnInFlight 取值）：折叠只看
+ * 回合完成与否，会话级活跃（侧栏角标 / 完成提示等）仍用全量 SESSION_ACTIVE 集合，两者分工。
+ */
+export const TURN_IN_FLIGHT_STATUSES: ReadonlySet<DerivedStatus> = new Set([
+  'streaming',
+  'waiting',
+  'retrying',
+])
+
+/** 派生状态是否属于回合在飞相位（折叠门取值谓词；集合成员语义见 TURN_IN_FLIGHT_STATUSES）。 */
+export function isTurnInFlightStatus(status: DerivedStatus): boolean {
+  return TURN_IN_FLIGHT_STATUSES.has(status)
+}
+
+/**
  * deriveStatus 消费的 chat store 最小结构接口（结构性类型）。
  * 兼容 renderer pinia wrapper（useChatStore 实例）与 core factory 产物（createChatStore），
  * core 域不依赖 renderer store 类型（防循环依赖）。

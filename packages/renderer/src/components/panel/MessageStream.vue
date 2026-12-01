@@ -124,7 +124,7 @@
               :turn="item.turn"
               :session-id="sessionId"
               :can-edit="item.canEdit"
-              :is-session-active="isSessionActive"
+              :turn-in-flight="turnInFlight"
               :is-last-turn="item.isLastTurn"
               @edit-state-change="onEditStateChange($event)"
             />
@@ -281,7 +281,7 @@ import { useSkillNoticeStreamItems } from '@/composables/panel/useSkillNoticeStr
 import { useForkNoticeFeed } from '@/composables/effects/useForkNoticeEffect'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 import { useLoadMoreHistory } from '@/composables/panel/useLoadMoreHistory'
-import { useSessionActive } from '@/composables/panel/useSessionActive'
+import { useSessionActive, useTurnInFlight } from '@/composables/panel/useSessionActive'
 import { useMessageStreamFollowTriggers } from '@/composables/panel/useMessageStreamFollowTriggers'
 import { useMessageStreamRail } from '@/composables/panel/useMessageStreamRail'
 import { useStreamingPin } from '@/composables/panel/useStreamingPin'
@@ -368,9 +368,10 @@ const lastRenderTurn = computed(() => {
  *  lastRenderTurn 声明之后；经 prop 传给 ActivityStrip（文案复用 dispatching key）。 */
 const { forceWorking, subagentThinking } = useSubagentThinking(sessionId, lastRenderTurn)
 
-/** session 级「对话进行中」信号（session-active-ssot T4）：驱动 Turn sticky/折叠 disabled/trace 展开等。
- *  ask-user（waiting）或 subagent 后台跑（working）都保持 true → 对话流不收起（M3 修复）。 */
+/** session 级「对话进行中」（session-active-ssot T4）：侧栏角标 / TurnRail 等会话面消费者；ask-user 与后台 subagent 都保持 true（M3）。 */
 const isSessionActive = useSessionActive(sessionId, forceWorking)
+/** 回合在飞（ADR-0201 折叠门裁决）：working/pending/compacting 不再保持工作展示；waiting/retrying 仍算在飞。 */
+const turnInFlight = useTurnInFlight(sessionId, forceWorking)
 
 /** [cw wave w3] virtua Virtualizer handle ref（shallowRef：handle 是大对象，无需深度响应式）。
  *  useVirtuaFollow / useMessageStreamRail 读它做位置查询 + scrollToIndex。 */
