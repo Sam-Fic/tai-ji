@@ -976,10 +976,14 @@ describe('AddMenuPopover（TC4 slice5）', () => {
   })
 
   /** 打开 popover 并返回 body 内的命令项按钮（按渲染顺序：attach / image / slash） */
-  async function openAndGetItems(): Promise<HTMLElement[]> {
-    wrapper = mount(AddMenuPopover)
-    ;(wrapper.vm as unknown as { open: boolean }).open = true
-    await wrapper.vm.$nextTick()
+  async function openAndGetItems(showCommand?: boolean): Promise<HTMLElement[]> {
+    wrapper = mount(AddMenuPopover, {
+      props: showCommand === undefined ? {} : { showCommand },
+      attachTo: document.body,
+    })
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+    await nextTick()
     // PopoverContent teleport 到 body；命令项容器 min-w-[160px]（M4c demo .popover 基形态宽），
     // 按钮按 v-for 顺序
     const list = document.body.querySelector('.min-w-\\[160px\\]') ?? document.body
@@ -994,6 +998,27 @@ describe('AddMenuPopover（TC4 slice5）', () => {
     expect(labels.some((l) => l.includes('附件') || l.includes('Attachment'))).toBe(true) // attach
     expect(labels.some((l) => l.includes('图片') || l.includes('Image'))).toBe(true) // image
     expect(labels.some((l) => l.includes('命令') || l.includes('Command'))).toBe(true) // slash
+  })
+
+  it('showCommand=false 时只渲染附件/图片，不渲染命令', async () => {
+    const items = await openAndGetItems(false)
+    const labels = items.map((b) => b.textContent ?? '')
+    expect(items).toHaveLength(2)
+    expect(labels.some((label) => label.includes('附件') || label.includes('Attachment'))).toBe(true)
+    expect(labels.some((label) => label.includes('图片') || label.includes('Image'))).toBe(true)
+    expect(labels.some((label) => label.includes('命令') || label.includes('Command'))).toBe(false)
+  })
+
+  it('PopoverAnchor 包裹真实 trigger，打开后不使用测量占位定位', async () => {
+    await openAndGetItems()
+    const anchor = wrapper!.find('span.inline-flex.shrink-0')
+    expect(anchor.exists()).toBe(true)
+    expect(anchor.find('button[aria-haspopup="dialog"]').exists()).toBe(true)
+    expect(anchor.classes()).toContain('shrink-0')
+
+    const content = document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
+    expect(content).not.toBeNull()
+    expect(content!.style.transform).not.toContain('-200%')
   })
 
   it('TC4b: 点 image 项 → emit("select", "image")', async () => {
