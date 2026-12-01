@@ -3,7 +3,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 function validEntry(entry) {
   if (!isRecord(entry)) return false
   if (entry.decision !== 'compatible' && entry.decision !== 'incompatible') return false
-  if (typeof entry.fromVersion !== 'string' || typeof entry.toVersion !== 'string') return false
+  if (typeof entry.fromVersion !== 'string' || (entry.toVersion !== undefined && typeof entry.toVersion !== 'string')) return false
   if (!Array.isArray(entry.reasons) || !entry.reasons.every((reason) => typeof reason === 'string')) return false
   if (!Array.isArray(entry.faces) || !Array.isArray(entry.chain) || !Array.isArray(entry.anchors)) return false
   return typeof entry.reportHash === 'string'

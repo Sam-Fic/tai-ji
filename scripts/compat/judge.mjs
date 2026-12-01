@@ -1,24 +1,36 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { basename, dirname, resolve } from 'node:path'
 
-import { CANONICAL_VERSION, canonicalJson } from './canonical.mjs'
-import { assertNoUnregisteredFaces, CompatError, faceTable, loadTree } from './faces.mjs'
-import { validateManifest } from './manifest.mjs'
-import { subsume } from './subsume.mjs'
+import { CANONICAL_VERSION } from './canonical.mjs'
+import { readAnchor, releaseTags, reportHash, verifyAnchorFile, versionOf } from './chain.mjs'
+import {
+  CompatError,
+  assertCleanSchema,
+  assertNoUnregisteredFaces,
+  changedSchemaPaths,
+  cleanupTemporaryTrees,
+  faceTable,
+  isGitRef,
+  loadTree,
+  resolveCommit,
+} from './faces.mjs'
+import { subsume, Undecidable } from './subsume.mjs'
+import { runSelftest } from './selftest.mjs'
+
+export { CompatError }
 
 function parseArgs(args) {
   const options = { json: false }
   const positional = []
+  const valued = new Set(['from', 'to', 'tree', 'manifest', 'out', 'base', 'from-range', 'releases-dir', 'anchor-commit', 'anchor-manifest-sha256', 'pi-registry', 'contracts'])
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index]
     if (argument === '--json') options.json = true
+    else if (argument === '--pr') options.pr = true
     else if (argument.startsWith('--')) {
       const key = argument.slice(2)
-      if (!['from', 'to', 'tree', 'manifest', 'out'].includes(key) || options[key] !== undefined || args[index + 1] === undefined) {
-        throw new CompatError('COMPAT_USAGE', 2)
-      }
+      if (!valued.has(key) || options[key] !== undefined || args[index + 1] === undefined) throw new CompatError('COMPAT_USAGE', 2)
       options[key] = args[++index]
     } else positional.push(argument)
   }
@@ -32,9 +44,15 @@ function requireOption(options, key) {
   return options[key]
 }
 
-async function judge(from, to) {
+function undecidable(error) {
+  if (error instanceof Undecidable) return new CompatError('COMPAT_UNDECIDABLE', 3, error.all.length > 0 ? error.all : [error.message])
+  return error
+}
+
+async function judge(from, to, { checkDrift = true, scan = true } = {}) {
+  if (checkDrift && isGitRef(to)) assertCleanSchema(to)
   const [producer, consumer] = await Promise.all([loadTree(from), loadTree(to)])
-  await assertNoUnregisteredFaces(consumer.tree)
+  if (scan) await assertNoUnregisteredFaces(to)
   const consumed = new Map(consumer.faces.map((face) => [face.id, face]))
   const reasons = []
   const faces = []
@@ -42,37 +60,133 @@ async function judge(from, to) {
     const consumedFace = consumed.get(producedFace.id)
     if (consumedFace === undefined) {
       reasons.push(`face-removed:${producedFace.id}`)
-      faces.push({ id: producedFace.id, decision: 'incompatible', fastPath: false })
+      faces.push({ id: producedFace.id, fromHash: producedFace.fromHash, toHash: null, decision: 'incompatible', fastPath: false })
       continue
     }
-    const fastPath = producedFace.sha1 === consumedFace.sha1
-    let faceReasons = []
+    const fastPath = producedFace.fromHash === consumedFace.toHash
+    let result = { reasons: [], counterexamples: [] }
     if (!fastPath) {
       try {
-        faceReasons = subsume(producedFace, consumedFace, consumedFace.stripUnknown)
+        result = subsume(producedFace, consumedFace, consumedFace.stripUnknown)
       } catch (error) {
-        if (error?.message?.startsWith('undecidable-keyword:')) {
-          throw new CompatError('COMPAT_UNDECIDABLE', 3, [error.message])
-        }
-        throw error
+        throw undecidable(error)
       }
     }
-    reasons.push(...faceReasons)
+    reasons.push(...result.reasons)
     faces.push({
       id: producedFace.id,
-      decision: faceReasons.length === 0 ? 'compatible' : 'incompatible',
+      fromHash: producedFace.fromHash,
+      toHash: consumedFace.toHash,
+      decision: result.reasons.length === 0 ? 'compatible' : 'incompatible',
       fastPath,
     })
   }
   const report = {
     decision: reasons.length === 0 ? 'compatible' : 'incompatible',
     fastPath: faces.length > 0 && faces.every((face) => face.fastPath),
-    reasons,
     faces,
     canonicalVersion: CANONICAL_VERSION,
+    reasons,
   }
-  report.reportHash = createHash('sha256').update(canonicalJson(report)).digest('hex')
+  report.reportHash = reportHash(report)
   return report
+}
+
+async function atomicManifest(path, manifest) {
+  const target = resolve(path)
+  await mkdir(dirname(target), { recursive: true })
+  const temporary = `${target}.tmp-${process.pid}`
+  await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`)
+  await rename(temporary, target)
+}
+
+async function buildManifest(options) {
+  const to = requireOption(options, 'to')
+  const path = requireOption(options, 'manifest')
+  const fromRange = options['from-range'] === undefined ? 12 : Number(options['from-range'])
+  if (!Number.isInteger(fromRange) || fromRange < 1) throw new CompatError('COMPAT_USAGE', 2)
+  const inferredReleases = dirname(dirname(path))
+  const releasesDir = options['releases-dir'] ?? (basename(inferredReleases).startsWith('releases') ? inferredReleases : undefined)
+  assertCleanSchema(to)
+  await assertNoUnregisteredFaces(to)
+  const allTags = await releaseTags(to, releasesDir)
+  const toIndex = allTags.indexOf(to)
+  if (toIndex < 0) throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tag-missing:${to}`])
+  const fromTags = allTags.slice(Math.max(0, toIndex - fromRange), toIndex)
+  const reports = new Map()
+  const getReport = (from, next) => {
+    const key = `${from}\0${next}`
+    if (!reports.has(key)) reports.set(key, judge(from, next, { checkDrift: false, scan: false }))
+    return reports.get(key)
+  }
+  const entries = []
+  for (const from of fromTags) {
+    const fromIndex = allTags.indexOf(from)
+    const linkTags = allTags.slice(fromIndex, toIndex + 1)
+    for (const tag of linkTags) {
+      try {
+        resolveCommit(tag)
+      } catch {
+        throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tag-missing:${tag}`])
+      }
+      try {
+        await loadTree(tag)
+      } catch (error) {
+        if (error?.code === 'COMPAT_SCHEMA_UNLOADABLE') throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tree-missing:${tag}`])
+        throw error
+      }
+    }
+    const anchors = []
+    for (const tag of linkTags.slice(0, -1)) anchors.push(await readAnchor(releasesDir, tag))
+    const chain = []
+    for (let index = 0; index < linkTags.length - 1; index += 1) {
+      const linkFrom = linkTags[index]
+      const linkTo = linkTags[index + 1]
+      const report = await getReport(linkFrom, linkTo)
+      chain.push({
+        fromVersion: versionOf(linkFrom),
+        toVersion: versionOf(linkTo),
+        decision: report.decision,
+        reasons: report.reasons,
+        source: 'computed',
+        fastPath: report.fastPath,
+        reportHash: report.reportHash,
+      })
+    }
+    const direct = await judge(from, to, { checkDrift: false, scan: false })
+    const badLinks = chain.filter((link) => link.decision === 'incompatible')
+    entries.push({
+      fromVersion: versionOf(from),
+      decision: badLinks.length > 0 ? 'incompatible' : 'compatible',
+      reasons: badLinks.flatMap((link) => link.reasons),
+      fastPath: direct.fastPath,
+      faces: direct.faces,
+      chain,
+      anchors,
+      reportHash: reportHash({ from, to, chain }),
+    })
+  }
+  return { path, entries, fromRange, to }
+}
+
+async function manifest(options) {
+  const built = await buildManifest(options)
+  let document
+  try {
+    document = JSON.parse(await readFile(built.path, 'utf8'))
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new CompatError('COMPAT_MANIFEST_INVALID', 1, [error.message])
+    document = { version: versionOf(built.to), commit: resolveCommit(built.to) }
+  }
+  document.compat = {
+    schemaVersion: 1,
+    canonicalVersion: CANONICAL_VERSION,
+    generatedBy: 'scripts/compat/judge.mjs',
+    fromRange: built.fromRange,
+    entries: built.entries,
+  }
+  await atomicManifest(built.path, document)
+  return { status: 'manifest-written', entries: built.entries.length, path: built.path }
 }
 
 function emit(value, options) {
@@ -85,47 +199,90 @@ function emit(value, options) {
     for (const reason of value.reasons) console.log(reason)
     for (const face of value.faces) console.log(`${face.id}: ${face.decision}${face.fastPath ? ' (fast path)' : ''}`)
     console.log(`reportHash=${value.reportHash}`)
-  } else console.log(JSON.stringify(value, null, 2))
+  } else if (value.status) console.log(value.status)
+  else console.log(JSON.stringify(value, null, 2))
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   let result
+  let exitCode = 0
   switch (options.command) {
-    case 'judge':
-      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
-      if (options.out !== undefined) {
-        const { writeFile } = await import('node:fs/promises')
-        await writeFile(resolve(options.out), `${JSON.stringify(result)}\n`)
+    case 'judge': {
+      if (options.pr) {
+        if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+        if (options.from !== undefined || options.to !== undefined) {
+          if (options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
+          result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
+        } else {
+          const base = options.base
+          if (base === undefined) throw new CompatError('COMPAT_USAGE', 2)
+          await assertNoUnregisteredFaces('HEAD')
+          const changed = await changedSchemaPaths(base)
+          if (changed.length > 0) result = await judge(base, 'HEAD')
+        }
+        console.log('faces-ok')
+      } else {
+        if (options.args.length !== 0 || options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
+        result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
+        if (options.out !== undefined) {
+          await mkdir(dirname(resolve(options.out)), { recursive: true })
+          await writeFile(resolve(options.out), `${JSON.stringify(result)}\n`)
+        }
       }
-      break
-    case 'faces': {
-      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      const tree = await loadTree(requireOption(options, 'tree'))
-      result = faceTable(tree)
       break
     }
-    case 'manifest-validate': {
+    case 'faces': {
       if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      let manifest
-      try {
-        manifest = JSON.parse(await readFile(requireOption(options, 'manifest'), 'utf8'))
-      } catch (error) {
-        throw new CompatError('COMPAT_MANIFEST_INVALID', 1, [error instanceof Error ? error.message : String(error)])
+      result = faceTable(await loadTree(requireOption(options, 'tree')))
+      break
+    }
+    case 'selftest': {
+      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+      result = runSelftest(await loadTree(requireOption(options, 'contracts')))
+      if (result.mismatches > 0) {
+        exitCode = 1
+        result.status = 'selftest-failed'
       }
-      const validation = validateManifest(manifest)
-      if (!validation.ok) throw new CompatError(validation.error, 1)
-      result = { status: 'manifest-valid' }
+      break
+    }
+    case 'manifest':
+      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+      result = await manifest(options)
+      break
+    case 'anchor-verify': {
+      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+      const from = requireOption(options, 'from')
+      const anchorCommit = requireOption(options, 'anchor-commit')
+      if (resolveCommit(from) !== anchorCommit) throw new CompatError('COMPAT_ANCHOR_MISMATCH', 1, [from])
+      if (options.manifest !== undefined || options['anchor-manifest-sha256'] !== undefined) {
+        await verifyAnchorFile(requireOption(options, 'manifest'), options['anchor-manifest-sha256'])
+      }
+      result = { status: 'anchor-matched' }
+      break
+    }
+    case 'explain': {
+      if (options.args.length !== 1) throw new CompatError('COMPAT_USAGE', 2)
+      const explanations = {
+        compatible: '产出集包含于消费接受集。',
+        incompatible: '产出集未被消费接受集包含；reasons 给出具体反例。',
+        undecidable: 'schema 超出判定器能力；列出的关键词必须改写或扩展判定器。',
+        'no-schema': 'customType 未登记契约 schema；须补 schema 与 CONTRACTS 索引。',
+      }
+      if (!Object.hasOwn(explanations, options.args[0])) throw new CompatError('COMPAT_USAGE', 2)
+      result = { status: options.args[0], explanation: explanations[options.args[0]] }
       break
     }
     default:
       throw new CompatError('COMPAT_USAGE', 2)
   }
   emit(result, options)
+  return exitCode
 }
 
-main().catch((error) => {
+try {
+  process.exitCode = await main()
+} catch (error) {
   const failure = error instanceof CompatError
     ? error
     : error instanceof SyntaxError
@@ -133,4 +290,6 @@ main().catch((error) => {
       : new CompatError('COMPAT_INPUT_INVALID', 3, [error instanceof Error ? error.message : String(error)])
   emit({ error: failure.code, details: failure.details }, { json: true })
   process.exitCode = failure.exitCode
-})
+} finally {
+  await cleanupTemporaryTrees()
+}
