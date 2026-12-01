@@ -331,6 +331,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 - packages/renderer/src/composables/features/chat/
 - packages/renderer/src/composables/panel/
 - packages/renderer/src/components/panel/
+- packages/renderer/src/components/sidebar/SessionItem.vue
 - packages/renderer/src/stores/btw-replay.ts
 - packages/renderer/src/stores/chat.ts
 - packages/renderer/src/__tests__/
@@ -621,3 +622,4 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | D-29（生长期 runtime 复核修订 2026-12-02） | acceptance F-C5/F-N1 | 显式 `session.history` 窗口是超阈值正文的独立按需读路径；tail tick、dump、subscribe、`session.snapshot` 推送与 leaf 重建不得解析超阈值行。identity 核对仅由显式 history/subscribe 请求触发，采样单独标记，不参与空闲事件拍 p99 | runtime 定向复核 P1-3/P1-4 两项 partial 的边界澄清 |
 | D-30（生长期 core 复核修订 2026-12-02） | acceptance F-C7 | F-C7 追加真实 runtime cursor reply → core store 集成探针，不再只证明手工构造页 | mid-ds core 复核 P0：生产 cursor 页曾缺 pathVersion/ordinal；runtime 修复后补端到端断言 |
 | D-31（生长期 verify 前置裁决 2026-12-02） | U1 写入恢复配套；acceptance F-I1 | live user key 由 runtime delivery 提交侧登记、按剥离标记后的内容摘要队列消费；重载 key 由 custom entry 提供。identity-bind 在 verify 先停写/停注册，文件删除留到 retire | mid-ds verify 分析：删除 identity-bind 后 live user key 会出现 `m-` 退化，乐观气泡无法按 key 收口 |
+| D-32（生长期 verify 范围补核 2026-12-02） | 任务根 | 增补 `packages/renderer/src/components/sidebar/SessionItem.vue`：为 F-I1 提供按 session id 激活的真实 DOM 选择器，替代 `:has-text` 子串匹配 | verify 真机场景 P1-5 需要稳定 sid 选择器；该文件是唯一生产挂点 |
