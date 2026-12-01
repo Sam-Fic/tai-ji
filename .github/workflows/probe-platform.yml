@@ -11,13 +11,6 @@ name: Platform Capability Probe
 # [SKIP: reason] 并独立计数，退出码 0 = 无 failed；failed > 0 时 job 红。
 
 on:
-  # 临时：workflow_dispatch 在 feature 分支不可用；仅当前分支的探针路径 push 触发。
-  # 三平台证据采集后移除，恢复仅手动触发。
-  push:
-    branches: [feat-independent-update]
-    paths:
-      - 'scripts/probe-platform/**'
-      - '.github/workflows/probe-platform.yml'
   workflow_dispatch:
     inputs:
       platforms:
