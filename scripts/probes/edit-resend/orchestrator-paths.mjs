@@ -229,7 +229,7 @@ function buildHarness(opts = {}) {
   })
 
   return {
-    orchestrator, registry, stepLog, promptCalls, published, view,
+    orchestrator, registry, stepLog, promptCalls, published, view, tree,
     submitEdit: () => orchestrator.editAndResend(SID, TARGET_UUID, EDITED_TEXT, EDIT_CLIENT_UUID),
     releaseWorkflowGate: () => workflowGate?.release(),
   }
