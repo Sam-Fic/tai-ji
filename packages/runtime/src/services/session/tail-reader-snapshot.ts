@@ -100,6 +100,16 @@ export function tailReaderPendingMessages(pendingConfirm: readonly PendingConfir
   return messages
 }
 
+export function readTailFileEntryOrdinals(
+  filePath: string,
+  alias: ReadonlyMap<string, string>,
+  target: Map<string, number>,
+): void {
+  for (const entry of readTailReaderEntriesSince(filePath, Number.MAX_SAFE_INTEGER, alias, -1, false)) {
+    target.set(entry.entryId, entry.ordinal)
+  }
+}
+
 export function buildTailReaderSnapshot(
   sessionId: string,
   source: TailReaderSnapshotSource,

@@ -89,6 +89,9 @@ export interface TailFileInitialization { // oe-exempt:20261202:framework:首次
   tailEntryId?: string
   lastLineEntryId?: string
   logIdentity?: string
+  /** 首次全量扫描同步建立 entryId → 物理行号映射，供 cursor 前缀页标注。 */
+  ordinalByEntryId: Map<string, number>
+  ordinalMapComplete: boolean
 }
 
 export function initializeTailFile(
@@ -103,6 +106,7 @@ export function initializeTailFile(
   let tailEntryId: string | undefined
   let lastLineEntryId: string | undefined
   let logIdentity: string | undefined
+  const ordinalByEntryId = new Map<string, number>()
   if (!hasPending) {
     for (let ordinal = 0; ordinal < lines.length; ordinal += 1) {
       const raw = lines[ordinal]!
@@ -117,6 +121,7 @@ export function initializeTailFile(
       if (line.entryId !== '') {
         tailEntryId = line.entryId
         lastLineEntryId = line.entryId
+        ordinalByEntryId.set(line.entryId, ordinal)
       }
     }
   }
@@ -126,6 +131,8 @@ export function initializeTailFile(
     ...(tailEntryId !== undefined ? { tailEntryId } : {}),
     ...(lastLineEntryId !== undefined ? { lastLineEntryId } : {}),
     ...(logIdentity !== undefined ? { logIdentity } : {}),
+    ordinalByEntryId,
+    ordinalMapComplete: !hasPending,
   }
 }
 

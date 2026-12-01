@@ -87,6 +87,29 @@ function captureWarnings<T>(fn: () => T): { value: T; warnings: unknown[][] } {
   }
 }
 
+function captureDebugSamples(fn: () => void): Array<Record<string, unknown>> {
+  const original = console.debug
+  const samples: Array<Record<string, unknown>> = []
+  console.debug = (...args: unknown[]) => {
+    const raw = args[0] === '[tail-reader] sample' && typeof args[1] === 'string'
+      ? args[1]
+      : typeof args[0] === 'string' && args[0].startsWith('[tail-reader] sample ')
+        ? args[0].slice('[tail-reader] sample '.length)
+        : undefined
+    if (raw === undefined) return
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      samples.push(parsed as Record<string, unknown>)
+    }
+  }
+  try {
+    fn()
+  } finally {
+    console.debug = original
+  }
+  return samples
+}
+
 function normalAndOrdering(): void {
   {
     const file = newFile()
@@ -335,6 +358,108 @@ function thresholds(): void {
   }
 }
 
+function identityPolicy(): void {
+  const file = newFile()
+  const { reader } = harness(file)
+  reader.tick()
+
+  const idle = captureDebugSamples(() => { reader.snapshot() })
+  equal(idle.length, 1, 'idle snapshot emits one sample')
+  equal(idle[0]!['trigger'], 'snapshot', 'idle snapshot sample trigger')
+  equal(idle[0]!['identityRequested'], false, 'idle snapshot does not request identity')
+  equal(idle[0]!['bytes'], 0, 'idle snapshot reads zero bytes')
+  equal(idle[0]!['identityMs'], 0, 'idle snapshot does not read header identity')
+
+  const explicit = captureDebugSamples(() => { reader.snapshot({ checkIdentity: true }) })
+  equal(explicit.length, 1, 'explicit identity snapshot emits one sample')
+  equal(explicit[0]!['trigger'], 'snapshot-identity', 'explicit identity sample trigger')
+  equal(explicit[0]!['identityRequested'], true, 'explicit identity request is marked')
+  check((explicit[0]!['bytes'] as number) > 0, 'explicit identity request reads header bytes')
+}
+
+async function snapshotReadPolicy(): Promise<void> {
+  {
+    const file = newFile()
+    const { reader, snapshots } = harness(file)
+    reader.tick()
+    append(file, entry('large-push', null, 'assistant', 'x'.repeat(TAIL_READ_INLINE_MAX_BYTES + 1024)))
+    reader.tick()
+    snapshots.length = 0
+    append(file, entry('broken-push', 'missing-parent', 'assistant', 'broken'))
+    const originalParse = JSON.parse
+    let parsedLarge = false
+    JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      if (text.includes('"id":"large-push"')) parsedLarge = true
+      return originalParse(text, reviver)
+    }) as typeof JSON.parse
+    try {
+      reader.tick()
+    } finally {
+      JSON.parse = originalParse
+    }
+    equal(parsedLarge, false, 'chain-break push snapshot does not parse oversize body')
+    equal(snapshots.length, 1, 'chain-break push snapshot is produced')
+  }
+
+  {
+    const file = newFile()
+    const { reader } = harness(file)
+    reader.tick()
+    append(file, entry('large-leaf', null, 'assistant', 'x'.repeat(TAIL_READ_INLINE_MAX_BYTES + 1024)))
+    append(file, entry('leaf-tail', 'large-leaf', 'assistant', 'tail'))
+    reader.tick()
+    const cut = buildTailReaderSnapshotView(reader.snapshot({ includeOversizeBodies: false, checkIdentity: false }), 0)
+    const published: ServerMessage[] = []
+    const originalParse = JSON.parse
+    let parsedLarge = false
+    JSON.parse = ((text: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      if (text.includes('"id":"large-leaf"')) parsedLarge = true
+      return originalParse(text, reviver)
+    }) as typeof JSON.parse
+    await verifySessionLeafAfterReply('probe', cut, {
+      chatLog: {
+        snapshot: (_sid, query) => reader.snapshot(query),
+        recordsSince: () => [],
+        dump: (sid, since) => reader.dump(since),
+        pathVersion: () => reader.pathVersion,
+        bumpPathVersion: () => reader.bumpPathVersion(),
+      },
+      getPiEntries: async () => ({ entries: [], leafId: 'other-leaf' }),
+      publish: (_sid, frame) => published.push(frame),
+    }).then(() => {
+      JSON.parse = originalParse
+      equal(parsedLarge, false, 'leaf navigation rebuild does not parse oversize body')
+      equal(published.length, 1, 'leaf navigation rebuild publishes one snapshot')
+    }).catch((error: unknown) => {
+      JSON.parse = originalParse
+      throw error
+    })
+  }
+
+  {
+    const file = newFile()
+    const { reader } = harness(file)
+    reader.tick()
+    const text = 'x'.repeat(TAIL_READ_INLINE_MAX_BYTES + 1024)
+    append(file, entry('large-history', null, 'assistant', text))
+    reader.tick()
+    const originalParse = JSON.parse
+    let parsedLarge = false
+    JSON.parse = ((raw: string, reviver?: (this: unknown, key: string, value: unknown) => unknown) => {
+      if (raw.includes('"id":"large-history"')) parsedLarge = true
+      return originalParse(raw, reviver)
+    }) as typeof JSON.parse
+    let snapshot: ReturnType<TailReader['snapshot']>
+    try {
+      snapshot = reader.snapshot({ includeOversizeBodies: true, checkIdentity: true })
+    } finally {
+      JSON.parse = originalParse
+    }
+    equal(parsedLarge, true, 'explicit history opts into oversize body parsing')
+    check(snapshot!.messages.some((message) => message.content === text), 'explicit history returns oversize body')
+  }
+}
+
 function leafVerification(): void {
   const file = newFile()
   const { reader, snapshots } = harness(file)
@@ -530,6 +655,8 @@ async function main(): Promise<void> {
   normalAndOrdering()
   failuresAndPaths()
   thresholds()
+  identityPolicy()
+  await snapshotReadPolicy()
   await leafVerification()
   await headerOnly()
   realFixture()

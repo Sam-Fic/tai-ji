@@ -8,11 +8,15 @@ import type {
   ServerMessage,
 } from '@taiji/shared'
 
+export type TailReaderTickTrigger = 'event' | 'message-end' | 'snapshot' | 'snapshot-identity' | 'dump'
+
 export interface TailReaderSnapshotQuery { // oe-exempt:20261202:framework:快照查询契约，单实现常态
   limitTurns?: number
   maxBytes?: number
   leafEntryId?: string | null
   includeOversizeBodies?: boolean
+  /** 仅显式 history/subscribe 请求核对文件头身份；事件拍与推送快照默认不读。 */
+  checkIdentity?: boolean
 }
 
 export interface TailReaderSnapshot { // oe-exempt:20261202:framework:快照装配端口契约，单实现常态

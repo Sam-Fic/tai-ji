@@ -124,6 +124,14 @@ export class SessionLogService implements SessionChatLogPort {
     return this.deps.tailReaders?.get(sessionId)?.entriesSince(fromOrdinal) ?? []
   }
 
+  entryOrdinals(sessionId: string): ReadonlyMap<string, number> {
+    return this.deps.tailReaders?.get(sessionId)?.entryOrdinals() ?? new Map<string, number>()
+  }
+
+  watermark(sessionId: string): number | undefined {
+    return this.deps.tailReaders?.get(sessionId)?.watermark
+  }
+
   hasTailState(sessionId: string): boolean {
     const reader = this.deps.tailReaders?.get(sessionId)
     if (reader !== undefined) return reader.hasTailState()

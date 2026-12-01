@@ -12,7 +12,8 @@ import { scanTailFileChunk } from './tail-reader-scan.js'
 import { fileChangeRecordFromFrame, noticeRecordFromFrame } from './tail-reader-records.js'
 import { frameKey, frameRoleAndDigest, lineMatchesPending, tailLineRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
 import { buildTailReaderSnapshot, readTailReaderEntriesSince, TailReaderFileSnapshotCache, tailReaderPendingMessages } from './tail-reader-snapshot.js'
-import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
+import { TailReaderOrdinalIndex } from './tail-reader-ordinals.js'
+import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery, TailReaderTickTrigger } from './tail-reader-types.js'
 
 export type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
 export { TailReaderRegistry } from './tail-reader-registry.js'
@@ -47,6 +48,7 @@ export class TailReader {
   private readonly fileChanges = new Map<string, FileChangeRecord>()
   private readonly tracker = new InflightTracker()
   private readonly fileSnapshotCache = new TailReaderFileSnapshotCache()
+  private readonly ordinalIndex = new TailReaderOrdinalIndex()
   private pathVersionValue: PathVersion
 
   constructor(
@@ -59,6 +61,8 @@ export class TailReader {
   get pathVersion(): PathVersion {
     return { ...this.pathVersionValue }
   }
+
+  get watermark(): number { return this.tailOrdinal }
 
   hasTailState(): boolean { return this.initialized }
 
@@ -75,6 +79,7 @@ export class TailReader {
     this.recentLines.length = 0
     this.alias.clear()
     this.aliasRevision = 0
+    this.ordinalIndex.reset()
     this.tracker.reset()
     this.lastLineEntryId = undefined
     this.lastPiEntryId = undefined
@@ -100,6 +105,7 @@ export class TailReader {
       this.logIdentity = state.logIdentity
       this.logFilePath = filePath
       this.lastStatSize = statSync(filePath).size
+      this.ordinalIndex.initialize(state.ordinalByEntryId, state.ordinalMapComplete)
       this.initialized = true
       this.initializationMs = performance.now() - initStarted
       return true
@@ -134,7 +140,7 @@ export class TailReader {
     this.pairingFailureNotified = false
     this.tracker.onRecordAppended({ kind: 'message_end', key, payload })
     this.preparedResult = undefined
-    this.tick(pending)
+    this.tick(pending, 'message-end')
     const prepared = this.preparedResult
     this.preparedResult = undefined
     if (prepared !== undefined) return prepared
@@ -212,7 +218,7 @@ export class TailReader {
     }
   }
 
-  tick(prepared?: PendingConfirm): void {
+  tick(prepared?: PendingConfirm, trigger: TailReaderTickTrigger = 'event'): void {
     let bytesRead = 0
     let identityBytesRead = 0
     let oversize = false
@@ -220,6 +226,7 @@ export class TailReader {
     let identityMs = 0
     let readMs = 0
     let parseMs = 0
+    const identityRequested = this.identityCheckRequested
     this.pathChangedThisTick = false
     try {
       if (!this.initializeFromDisk()) return
@@ -239,7 +246,7 @@ export class TailReader {
       const pathChanged = filePath !== this.logFilePath
       const sizeChanged = size !== this.lastStatSize
       const identityStarted = performance.now()
-      const identityChanged = pathChanged || sizeChanged || this.identityCheckRequested
+      const identityChanged = pathChanged || sizeChanged || identityRequested
         ? readTailFileIdentityInfo(filePath)
         : undefined
       identityMs = identityChanged === undefined ? 0 : performance.now() - identityStarted
@@ -296,10 +303,12 @@ export class TailReader {
           if (line.entryId !== '') {
             this.tailEntryId = line.entryId
             this.lastLineEntryId = line.entryId
+            this.ordinalIndex.note(line.entryId, line.ordinal)
           }
           scannedLines.push(line)
         }
       }
+      this.ordinalIndex.markCompleteIfScanned(this.cursor, size)
       for (const line of scannedLines) {
         if (chainChangedLines.has(line)) this.pushCurrentSnapshot()
         this.processLine(line, prepared)
@@ -342,9 +351,12 @@ export class TailReader {
       }
     } finally {
       const initMs = this.initializationMs
+      // 首次全量扫描只发生一次，单列 initMs；事件拍 p99 的 ms 不包含初始化。
       this.initializationMs = 0
       console.debug('[tail-reader] sample', JSON.stringify({
         sid: this.sessionId,
+        trigger,
+        identityRequested,
         ms: Number((statMs + identityMs + readMs + parseMs).toFixed(SAMPLE_PRECISION)),
         bytes: bytesRead + identityBytesRead,
         oversize,
@@ -459,8 +471,8 @@ export class TailReader {
   }
 
   snapshot(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
-    this.identityCheckRequested = true
-    this.tick()
+    this.identityCheckRequested = query?.checkIdentity === true
+    this.tick(undefined, this.identityCheckRequested ? 'snapshot-identity' : 'snapshot')
     return this.snapshotInternal(query)
   }
 
@@ -486,8 +498,10 @@ export class TailReader {
 
   private pushCurrentSnapshot(): void {
     if (this.deps.pushSnapshot === undefined) return
-    this.deps.pushSnapshot(this.sessionId, this.snapshotInternal({ includeOversizeBodies: true }))
+    this.deps.pushSnapshot(this.sessionId, this.snapshotInternal({ includeOversizeBodies: false, checkIdentity: false }))
   }
+
+  entryOrdinals(): ReadonlyMap<string, number> { return this.ordinalIndex.read(this.deps.resolveFile(this.sessionId), this.alias) }
 
   entriesSince(fromOrdinal: number): ConfirmedEntry[] {
     return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, fromOrdinal)
@@ -498,7 +512,7 @@ export class TailReader {
   }
 
   dump(sinceOrdinal?: number): TailReaderDump {
-    this.tick()
+    this.tick(undefined, 'dump')
     return {
       cursor: this.cursor,
       watermark: this.tailOrdinal,

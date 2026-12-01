@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 interface Mutation {
@@ -23,7 +23,11 @@ interface MutationResult {
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const sourcePath = join(repoRoot, 'packages/core/src/domain/chat/store.ts')
-const artifactDir = join(repoRoot, '.run/tree-plant/chat-log-filelog/exec/mutation')
+const outIndex = process.argv.indexOf('--out')
+const outValue = outIndex >= 0 ? process.argv[outIndex + 1] : undefined
+const artifactDir = outValue !== undefined && !outValue.startsWith('--')
+  ? resolve(repoRoot, outValue)
+  : join(repoRoot, '.run/tree-plant/chat-log-filelog/exec/mutation')
 const testArgs = [
   '--filter',
   '@taiji/core',

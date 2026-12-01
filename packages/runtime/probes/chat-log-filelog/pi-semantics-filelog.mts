@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -100,6 +100,8 @@ export default function(pi) {
 
 const cli = join(repoDir, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
 const fauxExtension = join(repoDir, 'e2e', 'fixtures', 'faux-provider-ext', 'index.ts')
+const fixtureDir = process.env.TAIJI_PI_SEMANTICS_FIXTURE_DIR
+if (fixtureDir !== undefined) mkdirSync(fixtureDir, { recursive: true })
 const child = spawn(process.execPath, [
   cli,
   '--mode', 'rpc',
@@ -122,6 +124,7 @@ const child = spawn(process.execPath, [
     TAIJI_FAUX_SCRIPT: scriptFile,
     TAIJI_FAUX_TPS: '1000',
     TAIJI_PI_SEMANTICS_MARKER: markerFile,
+    ...(fixtureDir !== undefined ? { TAIJI_PI_SEMANTICS_FIXTURE_DIR: fixtureDir } : {}),
   },
   stdio: ['pipe', 'pipe', 'pipe'],
 })

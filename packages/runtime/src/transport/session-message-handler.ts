@@ -880,7 +880,7 @@ export class SessionMessageHandler {
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
     // 未种子化（未激活 / 种子失败 / create·fork 尚未首次 history）= epoch 0 文件直读。
     if (cursor === undefined) {
-      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { includeOversizeBodies: true })
+      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { includeOversizeBodies: true, checkIdentity: true })
       if (cut !== undefined) {
         // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
         // 消息数与在飞计数。
@@ -903,12 +903,25 @@ export class SessionMessageHandler {
         return reply
       }
     }
-    const { messages, truncated, loadedTurns, totalTurnsEstimate } = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
+    const history = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
+    const chatLog = this.ctx.sessionService.chatLog
+    const pathVersion = chatLog?.pathVersion?.(sessionId)
+    const watermark = chatLog?.watermark?.(sessionId) ?? 0
+    const ordinalByEntryId = chatLog?.entryOrdinals?.(sessionId)
+    const messages = ordinalByEntryId === undefined
+      ? history.messages
+      : history.messages.map((message) => {
+        const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
+        return ordinal === undefined ? message : { ...message, ordinal }
+      })
+    const windowStartOrdinal = messages.reduce<number | undefined>((minimum, message) =>
+      message.ordinal !== undefined && (minimum === undefined || message.ordinal < minimum) ? message.ordinal : minimum, undefined) ?? 0
     logChatLogResync('session.history', {
       reason,
       sid: sessionId,
       epoch: 0,
-      watermark: 0,
+      watermark,
+      pathVersion,
       anchorEntryId: null,
       messages: messages.length,
       inflightBlocks: 0,
@@ -918,15 +931,18 @@ export class SessionMessageHandler {
     return this.ctx.reply(ws, msg.id, 'session.history', {
       sessionId,
       messages,
-      truncated,
-      loadedTurns,
-      totalTurnsEstimate,
+      truncated: history.truncated,
+      loadedTurns: history.loadedTurns,
+      totalTurnsEstimate: history.totalTurnsEstimate,
       // 文件直读快照（未激活 session / 前缀翻页段）：无日志、无水位语义。
       epoch: 0,
+      watermark,
+      pathVersion,
+      windowStartOrdinal,
       // [chat-log T-b2] 锚点由生产侧给出（core 的 snapshotAnchor 只读本字段，T-a1 的
       // 「无锚回退窗口首条身份」已删）：窗口被截断（truncated=true）时锚 = 窗口首条消息的
       // 文件侧身份，消费方据此保留锚前已加载页；未截断 / 翻页前缀段无锚（整体替换语义）。
-      anchorEntryId: cursor === undefined && truncated && messages.length > 0
+      anchorEntryId: cursor === undefined && history.truncated && messages.length > 0
         ? (messages[0]!.piEntryId ?? messages[0]!.id)
         : null,
       inflight: { blocks: [], tools: [] },
@@ -1185,7 +1201,7 @@ export class SessionMessageHandler {
       }
     }
     // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
-    const cut = chatLog?.snapshot(sessionId)
+    const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: true, checkIdentity: true })
     const fileLog = cut?.pathVersion !== undefined
     let entries: import('@taiji/shared').ConfirmedEntry[] = []
     let records: ServerMessage[] = []

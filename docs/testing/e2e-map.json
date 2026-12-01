@@ -6815,6 +6815,47 @@
       "note": "R1 态：真实 core store/route-inbound 的进程内轻量探针，零 Electron、零 token。F-C4 序列与种子落 .run/chat-log-filelog-probes/property/；F-M1 另跑 node --import tsx probes/chat-log-filelog/mutation-runner.mts，六条规则各一个语义变异体，先 typecheck 再以属性测试断言失败击杀，日志落 .run/tree-plant/chat-log-filelog/exec/mutation/。mutation-runner 会临时改写并恢复 store.ts，不进入本条常驻 run。"
     },
     {
+      "id": "E2E-CHATLOG-15",
+      "summary": "chat-log-filelog runtime 轻量探针：显式 history 按需读正文、push/leaf 不解析超阈值行、identity 请求分离、cursor 前缀页物理序号契约与真实 pi 语义",
+      "scope": [
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-snapshot.ts",
+        "packages/runtime/src/services/session/tail-reader-ordinals.ts",
+        "packages/runtime/src/services/session/tail-reader-types.ts",
+        "packages/runtime/src/services/ports/session-chat-log.ts",
+        "packages/runtime/src/services/session-log/session-log-service.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/src/transport/session-leaf-verify.ts",
+        "packages/runtime/probes/chat-log-filelog/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/tail-reader.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/cursor-page-contract.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/pi-semantics-filelog.mts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "F-R4 启动真实 pi 子进程做语义核对（faux 零 token）；由 runtime 分支 gate 按改动范围串行执行，不进常驻 CI job"
+      },
+      "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R1 轻量探针簇，零 Electron、零 token。F-C5 覆盖生产 push/leaf 入口不解析超阈值正文、显式 history 仍取正文、空闲 snapshot 不读 header；cursor 探针走真实 SessionMessageHandler + SessionLogService + TailReader，断言 pathVersion/watermark/windowStartOrdinal/逐条物理 ordinal。F-N1 真机预算仍归 E2E-CHATLOG-13。"
+    },
+    {
       "id": "E2E-PIPE-32",
       "summary": "对话流系统消息接入契约检查（登记表 SSOT + R1 未登记 customType / R2 通道可见性错配 / R3 登记表完整性）",
       "scope": [

@@ -61,6 +61,8 @@
       "packages/runtime/src/services/session/tail-reader-registry.ts",
       "packages/runtime/src/services/session/tail-reader-snapshot.ts",
       "packages/runtime/src/services/session/tail-reader-types.ts",
+      "packages/runtime/src/services/session/tail-reader-ordinals.ts",
+      "packages/runtime/probes/chat-log-filelog/**",
       "packages/runtime/src/services/session/projection-bus-view.ts",
       "packages/runtime/src/services/session/replicated-state.ts",
       "packages/runtime/src/services/session/replicated-states.config.ts",

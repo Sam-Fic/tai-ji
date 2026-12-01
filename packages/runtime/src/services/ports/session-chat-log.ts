@@ -13,6 +13,8 @@ export interface ChatLogSnapshotQuery { // oe-exempt:20261202:framework:快照�
   maxBytes?: number
   leafEntryId?: string | null
   includeOversizeBodies?: boolean
+  /** 仅显式 history/subscribe 请求核对文件头身份；事件拍与推送快照默认不读。 */
+  checkIdentity?: boolean
 }
 
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */
@@ -77,8 +79,12 @@ export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI �
   snapshot(sessionId: string, query?: ChatLogSnapshotQuery): ChatLogSnapshotView | undefined
   /** 文件序号回放（新协议）；未装配尾读器 = 空。 */
   entriesSince?(sessionId: string, fromOrdinal: number): ConfirmedEntry[]
+  /** entryId → 文件物理行号；cursor 前缀页据此标注 Message.ordinal。 */
+  entryOrdinals?(sessionId: string): ReadonlyMap<string, number>
   hasTailState?(sessionId: string): boolean
   pathVersion?(sessionId: string): PathVersion | undefined
+  /** 当前文件尾序号；cursor 前缀页只读携带，不推进水位。 */
+  watermark?(sessionId: string): number | undefined
   bumpPathVersion?(sessionId: string): void
   lastPiEntryId?(sessionId: string): string | undefined
   notePiEntryId?(sessionId: string, entryId: string): void

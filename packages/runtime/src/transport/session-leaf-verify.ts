@@ -72,7 +72,7 @@ export async function verifySessionLeafAfterReply(
   const current = deps.chatLog.pathVersion?.(sessionId)
   if (current !== undefined && (current.instance !== cut.pathVersion.instance || current.n !== cut.pathVersion.n)) return
   deps.chatLog.bumpPathVersion?.(sessionId)
-  const rebuilt = deps.chatLog.snapshot(sessionId, { leafEntryId: result.leafId, includeOversizeBodies: true })
+  const rebuilt = deps.chatLog.snapshot(sessionId, { leafEntryId: result.leafId, includeOversizeBodies: false, checkIdentity: false })
   if (rebuilt === undefined) return
   deps.publish(sessionId, {
     type: 'session.snapshot',
