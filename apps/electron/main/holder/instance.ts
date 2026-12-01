@@ -1,0 +1,152 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { appendFileSync, closeSync, mkdirSync, openSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { buildOutboundChildEnv } from '@taiji/shared'
+import type { ProcessTreeOps } from '../supervisor/process-tree/index.js'
+import { ByteRingBuffer, ByteTailBuffer } from './buffer.js'
+import { STDERR_TAIL_MAX_BYTES, type FrameSink, type InstanceSnapshot, type SpawnRequest } from './protocol.js'
+
+const FILE_MODE = 0o600
+const RESUME_THRESHOLD_DIVISOR = 2
+
+export interface HolderInstanceOptions { // oe-exempt:20261201:framework:holder 实例装配契约，单实现为当前 pi 子进程
+  instanceId: number
+  request: SpawnRequest
+  maxBufferedBytes: number
+  tree: ProcessTreeOps
+  ownPid: number
+  onExit: (instance: HolderInstance) => void
+  onOutput: (instance: HolderInstance) => void
+  onPause: (instance: HolderInstance) => void
+  onResume: (instance: HolderInstance) => void
+  onStderr: (instance: HolderInstance, text: string) => void
+}
+
+export class HolderInstance {
+  readonly buffer: ByteRingBuffer
+  readonly child: ChildProcessWithoutNullStreams
+  readonly stderrTail = new ByteTailBuffer(STDERR_TAIL_MAX_BYTES)
+  readonly spawnedAt = Date.now()
+  attachedTo: FrameSink | undefined
+  paused = false
+  exited = false
+
+  private readonly sessionLogFd: number
+  private readonly descendants: number[]
+  private shuttingDown = false
+
+  constructor(readonly options: HolderInstanceOptions) {
+    this.buffer = new ByteRingBuffer()
+    mkdirSync(dirname(options.request.sessionLogPath), { recursive: true })
+    this.sessionLogFd = openSync(options.request.sessionLogPath, 'a', FILE_MODE)
+    appendFileSync(this.sessionLogFd, `${JSON.stringify({ type: '_spawn_boundary', runtimeId: options.request.runtimeId ?? 'unknown', pid: options.request.cmd, spawnedAt: this.spawnedAt })}\n`)
+    this.child = spawn(options.request.cmd, options.request.args, {
+      cwd: options.request.cwd,
+      env: buildOutboundChildEnv({ parentEnv: {}, prefixes: [], extras: options.request.env }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    this.descendants = options.tree.enumerateDescendants(this.child.pid!)
+    this.child.stdout.on('data', (chunk: Buffer) => {
+      appendFileSync(this.sessionLogFd, chunk)
+      this.buffer.append(chunk)
+      this.enforceBackpressure()
+      this.options.onOutput(this)
+    })
+    this.child.stderr.on('data', (chunk: Buffer) => {
+      this.stderrTail.append(chunk)
+      this.options.onStderr(this, chunk.toString('utf8'))
+    })
+    this.child.once('error', error => {
+      process.stderr.write(`[holder] pi spawn error: ${error.message}\n`)
+      this.buffer.append(Buffer.from(`${JSON.stringify({ type: 'error', message: error.message })}\n`))
+      this.options.onOutput(this)
+    })
+    this.child.once('exit', () => {
+      this.exited = true
+      try { closeSync(this.sessionLogFd) } catch (error) { process.stderr.write(`[holder] session log close failed: ${String(error)}\n`) }
+      if (this.shuttingDown || this.descendants.length > 0) {
+        for (const pid of this.descendants) {
+          try { process.kill(pid, 'SIGKILL') } catch (error) { process.stderr.write(`[holder] descendant cleanup failed pid=${pid}: ${String(error)}\n`) }
+        }
+      }
+      this.options.onExit(this)
+    })
+  }
+
+  get instanceId(): number { return this.options.instanceId }
+  get sessionId(): string { return this.options.request.sessionId }
+  get pid(): number { return this.child.pid! }
+  get head(): number { return this.buffer.head }
+  get checkpointOffset(): number { return this.buffer.checkpoint }
+
+  snapshot(): InstanceSnapshot {
+    return { instanceId: this.instanceId, sessionId: this.sessionId, pid: this.pid,
+      spawnedAt: this.spawnedAt, checkpoint: this.checkpointOffset, head: this.head,
+      paused: this.paused, attached: this.attachedTo !== undefined }
+  }
+
+  private enforceBackpressure(): void {
+    if (this.paused || this.buffer.size <= this.options.maxBufferedBytes) return
+    this.paused = true
+    this.child.stdout.pause()
+    this.options.onPause(this)
+  }
+
+  writeStdin(data: string): void {
+    if (this.child.stdin.destroyed) throw new Error('pi stdin is closed')
+    this.child.stdin.write(data)
+  }
+
+  endStdin(): void { this.child.stdin.end() }
+
+  resume(consumer: FrameSink): void {
+    if (this.attachedTo) throw new Error('instance already attached')
+    this.attachedTo = consumer
+    this.sendStderr()
+    this.buffer.resumeFromCheckpoint()
+    this.options.onOutput(this)
+  }
+
+  detach(): void {
+    this.attachedTo = undefined
+    this.buffer.resetDelivery()
+  }
+
+  acknowledge(offset: number): void {
+    this.buffer.acknowledge(offset)
+    this.options.onOutput(this)
+  }
+
+  checkpoint(offset: number): boolean {
+    if (!Number.isInteger(offset) || offset < this.buffer.checkpoint || offset > this.buffer.acked) {
+      throw new Error(`checkpoint ${offset} exceeds acknowledged offset ${this.buffer.acked}`)
+    }
+    this.buffer.discardThrough(offset)
+    if (this.paused && this.buffer.size < this.options.maxBufferedBytes / RESUME_THRESHOLD_DIVISOR) {
+      this.paused = false
+      this.child.stdout.resume()
+      this.options.onResume(this)
+    }
+    this.options.onOutput(this)
+    return true
+  }
+
+  sendStderr(): void {
+    const text = this.stderrTail.toString()
+    if (text.length > 0) this.attachedTo?.send({ type: 'stderr', instanceId: this.instanceId, text, truncated: this.stderrTail.truncated })
+  }
+
+  kill(): void {
+    this.options.tree.killTree(this.pid, [...this.descendants])
+  }
+
+  shutdown(): void {
+    if (this.shuttingDown) return
+    this.shuttingDown = true
+    if (this.options.tree.gracefulSignalAvailable) {
+      try { this.child.kill('SIGTERM') } catch { this.kill() }
+    } else {
+      this.kill()
+    }
+  }
+}

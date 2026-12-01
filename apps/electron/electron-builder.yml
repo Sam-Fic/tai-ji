@@ -15,6 +15,7 @@ files:
   - dist/main/**/*
   - dist/preload/**/*
   - dist/runtime/**/*   # asarUnpack 的前提：files 必须先包含，才能 unpack
+  - dist/pi-holder/**/*
   # renderer 产物：packages/renderer build 输出到 apps/electron/renderer/dist
   #（vite.config.ts build.outDir），main 进程 loadFile('renderer/dist/index.html') 依赖此路径
   - renderer/dist/**/*
@@ -54,6 +55,7 @@ files:
 # 检查：scripts/preflight-check.sh [7/11] asarUnpack vs files consistency
 asarUnpack:
   - "dist/runtime/**/*"
+  - "dist/pi-holder/**/*"
   # node-pty native binary（prebuilds/<platform>/pty.node + spawn-helper）
   # 必须解包到 app.asar.unpacked，子进程（runtime）才能 require .node 和 exec spawn-helper。
   # spawn-helper 需 +x 权限（见 scripts/fix-node-pty-permissions.sh，postinstall 自动修）。

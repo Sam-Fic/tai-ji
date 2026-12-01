@@ -11,5 +11,6 @@
     "resolveJsonModule": true,
     "declaration": false
   },
-  "include": ["main/**/*.ts"]
+  "include": ["main/**/*.ts"],
+  "exclude": ["main/holder/**/*.ts"]
 }

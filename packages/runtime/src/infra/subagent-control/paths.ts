@@ -7,7 +7,7 @@
  * 注入、缺省走 SSOT——测试需要隔离目录（同进程多实例不能共用 pid 命名的 socket）。
  *
  * 布局（§3.4.5 状态写入点表）：
- * - `<dataDir>/run/subagent-<pid>.sock`     control socket（win32 为 named pipe，无文件残留）
+ * - `<dataDir>/run/subagent-control.sock`  control socket（win32 为 named pipe，无文件残留）
  * - `<dataDir>/run/subagent-engines/*.pid`  引擎通道 pid 文件
  * - `<dataDir>/run/relay-<pid>.sock` + `<dataDir>/run/relay-children/<recordId>.pid`
  *   旧 relay 时代残片（只读收割面，见 getLegacyRelayChildrenDir 注释）
@@ -43,12 +43,12 @@ export function getControlEnginesDir(dataDir: string = getDataDir()): string {
 }
 
 /**
- * control socket 监听路径：per-runtime-instance 唯一（路径含 pid——多 app 实例共存互不
- * 串扰，崩溃残留可识别归属；前缀 subagent- 区分族）。
+ * control socket 监听路径：跨 runtime 重启稳定（路径不含 pid——存活 pi 的
+ * TAIJI_SUBAGENT_CONTROL_SOCKET 环境值在新 runtime 中仍有效）。
  * win32 用 named pipe（node:net 同 API 形态传 pipe 名，无文件系统残留，故启动探活跳过）。
  */
 export function getControlSocketPath(dataDir: string = getDataDir()): string {
-  return getIpcEndpoint().addressFor(dataDir, 'subagent', String(process.pid))
+  return getIpcEndpoint().addressFor(dataDir, 'subagent-control')
 }
 
 /**
