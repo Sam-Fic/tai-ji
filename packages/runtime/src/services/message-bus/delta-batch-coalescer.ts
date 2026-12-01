@@ -6,11 +6,12 @@
  * block_end / message_end 承载。
  *
  * ack 滞后合并按连接隔离：每个连接独立持有 ack 水位、上一条批 seq 锚、held 与纪元。A 的
- * ack 只释放 A；B 未 ack 不得阻塞 A，A 的 held 也不会被 B 的 ack 放行。放行只由该连接的
- * ack 事实驱动，零定时器、零时间阈值。
+ * ack 只释放 A；B 未 ack 不得阻塞 A，A 的 held 也不会被 B 的 ack 放行。生产连接从未 ack =
+ * 无滞后证据，直接发送；只有实际 client.ack 之后才按水位判滞后。零定时器、零时间阈值。
  *
- * body.subscribe 的出站过滤按目标连接计算。生产路径恒按连接定向发送；只有无 client 的
- * legacy 调用使用 session 级广播语义。
+ * body.subscribe 的出站过滤按目标连接计算；该 session 没有任何 body 订阅时，所有连接
+ * 都接收完整 frame（含 thinking）。生产路径恒按连接定向发送；只有无 client 的 legacy
+ * 调用使用 session 级广播语义。
  */
 import type { Delta, Progress, ServerMessage } from '@taiji/shared'
 
@@ -87,10 +88,9 @@ export class DeltaBatchCoalescer {
 
   constructor(private readonly host: DeltaBatchHost) {}
 
-  /** subscribe reply 已携带边界前记录；以该边界初始化本连接的背压基线。 */
+  /** subscribe reply 已携带边界前记录；只初始化水位基线，不代表连接已发送 client.ack。 */
   registerSubscriber(sessionId: string, client: object, watermark: number): void {
     const state = this.clientState(sessionId, client)
-    state.everAcked = true
     if (watermark > state.ackedWatermark) state.ackedWatermark = watermark
     this.pruneStaleHeld(sessionId, state)
     this.reclaimAcknowledged(sessionId, state)
@@ -221,7 +221,11 @@ export class DeltaBatchCoalescer {
   ): void {
     const prevBatchSeqAt = state.lastBatchSeqAt
     state.lastBatchSeqAt = seqAt
-    if (!state.everAcked || prevBatchSeqAt > state.ackedWatermark) {
+    // 生产连接从未 ack = 无滞后证据；legacy 无 client 分支保留「从未回报即扣留」。
+    const lagging = client === undefined
+      ? !state.everAcked || prevBatchSeqAt > state.ackedWatermark
+      : state.everAcked && prevBatchSeqAt > state.ackedWatermark
+    if (lagging) {
       this.hold(state, seqAt, epoch, materialized.deltas, materialized.progress)
       return
     }
@@ -425,6 +429,8 @@ export class DeltaBatchCoalescer {
   }
 
   private frameFor(sessionId: string, client: object, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): ServerMessage {
+    // 旧语义：没有任何 body.subscribe 时完整发送；只有存在订阅时才按目标连接过滤。
+    if (!this.anyBodySubscription(sessionId)) return buildBatchFrame(sessionId, epoch, deltas, progress)
     const filtered = deltas.filter((d) =>
       d.type === 'text' || (this.bodySubs.get(client)?.get(sessionId)?.get(d.key)?.has(d.contentIndex) ?? false),
     )

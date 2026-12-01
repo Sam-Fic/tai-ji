@@ -631,8 +631,11 @@ describe('MessageBus', () => {
     const sid = 's1'
     const ws = createMockClient()
     bus.subscribe(sid, ws)
-    // 记录帧建立 seq 锚（消费方尚未 ack → 滞后）
+    // 记录帧建立 seq 锚（legacy 已回报水位 0，后续批判为滞后）
     bus.publish(sid, createMockMessage('message.message_start', { key: 'a-1' }))
+    bus.acknowledge(sid, 0)
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'warm', contentIndex: 0, from: 0, delta: 'warmup' }))
+    await Promise.resolve()
     const before = ws.sent.length
     // 三个拍各一条同块 delta（拍界只靠微任务排空，无任何定时器）
     bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'he' }))

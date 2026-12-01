@@ -149,6 +149,28 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     expect(rec.targeted[0]!.payload).not.toHaveProperty('deltas')
   })
 
+  it('无 body subscription 时所有连接收到完整 thinking delta', async () => {
+    const a = { id: 'a' }; const b = { id: 'b' }
+    const targeted: Array<{ client: object; frame: ServerMessage }> = []
+    const host = {
+      broadcast: () => { throw new Error('per-client path must not broadcast') },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
+      broadcastSelective: () => { throw new Error('selective path not expected') },
+      observe: () => {}, epochOf: () => 1, subscribersOf: () => [a, b], seqOf: () => 0,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.registerSubscriber('s1', a, 0)
+    c.registerSubscriber('s1', b, 0)
+    c.acknowledge('s1', 0, a)
+    c.acknowledge('s1', 0, b)
+    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' })
+    await drain()
+    for (const client of [a, b]) {
+      const frames = targeted.filter((t) => t.client === client).map((t) => t.frame)
+      expect(batchDeltas(frames)).toEqual([{ key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' }])
+    }
+  })
+
   it('无订阅时单 payload 快路（w09 TC-V1：一帧一次 stringify）', async () => {
     const { host, rec } = makeHost()
     const c = new DeltaBatchCoalescer(host)
@@ -172,13 +194,19 @@ function makeConflationHost(seq = 1) {
   const host = {
     broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
     sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
-    broadcastSelective: () => { throw new Error('selective path not expected in conflation cases') },
+    broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.frames.push(pick(ws)) },
     observe: () => {},
     epochOf: () => 0,
     subscribersOf: () => [ws],
     seqOf: () => seq,
   }
-  return { host, rec, ws }
+  const primeLegacy = (c: DeltaBatchCoalescer) => {
+    c.acknowledge('s1', 0)
+    c.offer('s1', textDelta('warm', 0, 'warmup'))
+    c.flush('s1')
+    rec.frames.length = 0
+  }
+  return { host, rec, ws, primeLegacy }
 }
 
 /** 取出发过的 delta_batch 帧的 deltas 段（wire 形状）。 */
@@ -210,7 +238,24 @@ describe('C8 connection-scoped ack', () => {
     return { a, b, subscribers, targeted, broadcast, host, c, forClient }
   }
 
-  it('A 持续 ack 时立即收批，B 未 ack 只积压自己的批', async () => {
+  it('A ack、B 从未 ack 时两者实时收批；A 的 ack 不改变 B 的交付', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.offer('s1', textDelta('a-1', 0, 'A'))
+    await drain()
+    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A'])
+    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A'])
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.offer('s1', textDelta('a-1', 1, 'B'))
+    await drain()
+    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A', 'B'])
+    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A', 'B'])
+    expect(h.broadcast).toEqual([])
+  })
+
+  it('B 首次 ack 后只按自己的滞后水位扣留，并由自己的后续 ack 释放', async () => {
     const h = harness()
     h.c.registerSubscriber('s1', h.a, 0)
     h.c.registerSubscriber('s1', h.b, 0)
@@ -218,19 +263,15 @@ describe('C8 connection-scoped ack', () => {
     await drain()
     h.targeted.length = 0
     h.c.acknowledge('s1', 1, h.a)
-    h.c.offer('s1', textDelta('a-1', 0, 'A'))
+    h.c.acknowledge('s1', 0, h.b)
+    h.c.offer('s1', textDelta('a-1', 0, 'held-B'))
     await drain()
-    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A'])
+    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['held-B'])
     expect(h.forClient(h.b)).toEqual([])
     h.c.acknowledge('s1', 1, h.a)
     expect(h.forClient(h.b)).toEqual([])
-    h.c.offer('s1', textDelta('a-1', 1, 'B'))
-    await drain()
-    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A', 'B'])
-    expect(h.forClient(h.b)).toEqual([])
     h.c.acknowledge('s1', 1, h.b)
-    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A', 'B'])
-    expect(h.broadcast).toEqual([])
+    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['held-B'])
   })
 
   it('B 退订只删除 B 的 held，A 后续无 held 且不滞后时立即收批', async () => {
@@ -241,6 +282,7 @@ describe('C8 connection-scoped ack', () => {
     await drain()
     h.targeted.length = 0
     h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'held-B'))
     await drain()
     h.c.acknowledge('s1', 1, h.a)
@@ -268,6 +310,8 @@ describe('C8 connection-scoped ack', () => {
     c.offer('s1', textDelta('a-1', 0, 'warmup'))
     await drain()
     targeted.length = 0
+    c.acknowledge('s1', 0, a)
+    c.acknowledge('s1', 0, b)
     c.offer('s1', textDelta('a-1', 0, 'old'))
     await drain()
     epoch = 2
@@ -289,6 +333,7 @@ describe('C8 connection-scoped ack', () => {
     await drain()
     h.targeted.length = 0
     h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     for (let i = 0; i < 4097; i += 1) h.c.offer('s1', textDelta('b-1', i, 'x'))
     h.c.offer('s1', textDelta('b-2', 0, 'newest'))
     await drain()
@@ -307,6 +352,8 @@ describe('C8 connection-scoped ack', () => {
     h.c.offer('s1', textDelta('warm', 0, 'warmup'))
     await drain()
     h.targeted.length = 0
+    h.c.acknowledge('s1', 0, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'A'))
     h.c.offer('s1', textDelta('b-1', 0, 'B'))
     await drain()
@@ -321,8 +368,9 @@ describe('C8 connection-scoped ack', () => {
 
 describe('DeltaBatchCoalescer ack 滞后合并', () => {
   it('ack 滞后：同块 3 批合并为 1 帧，各条 from 保持、文本顺序拼接', async () => {
-    const { host, rec } = makeConflationHost(1)
+    const { host, rec, primeLegacy } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
     c.offer('s1', textDelta('a-1', 0, 'he'))
     await drain()
     c.offer('s1', textDelta('a-1', 2, 'llo'))
@@ -345,8 +393,9 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
   })
 
   it('ack 部分追平不放行：水位仍低于扣留起点时继续扣留', async () => {
-    const { host, rec } = makeConflationHost(5)
+    const { host, rec, primeLegacy } = makeConflationHost(5)
     const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
     c.offer('s1', textDelta('a-1', 0, 'x'))
     await drain()
     c.acknowledge('s1', 4)
@@ -383,8 +432,9 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
   })
 
   it('扣留期间记录帧即时出站：合并不延迟记录，放行后 delta 批紧随其后', async () => {
-    const { host, rec } = makeConflationHost(1)
+    const { host, rec, primeLegacy } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
     c.offer('s1', textDelta('a-1', 0, 'he'))
     await drain()
     expect(rec.frames).toEqual([])
@@ -434,9 +484,10 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
   })
 
   it('同块多条被扣留后放行成一帧（≥2 条未发即合并；条目逐条保留）', async () => {
-    const { host, rec } = makeConflationHost(1)
+    const { host, rec, primeLegacy } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
-    // 首条 ack 之前：引导位一律扣留（无证据表明消费方在跟）
+    primeLegacy(c)
+    // legacy 已回报水位 0，上一条批 seq 1 未追平 → 后续批扣留。
     c.offer('s1', textDelta('a-1', 0, 'he'))
     await drain()
     c.offer('s1', textDelta('a-1', 2, 'llo'))
@@ -463,6 +514,10 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
       seqOf: () => 1,
     }
     const c = new DeltaBatchCoalescer(host)
+    c.acknowledge('s1', 0)
+    c.offer('s1', textDelta('warm', 0, 'warmup'))
+    c.flush('s1')
+    rec.frames.length = 0
     c.offer('s1', textDelta('a-1', 0, 'he'))
     await drain()
     expect(rec.frames).toEqual([])
@@ -472,8 +527,9 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
   })
 
   it('dispose 丢弃扣留批（session 清场）', async () => {
-    const { host, rec } = makeConflationHost(1)
+    const { host, rec, primeLegacy } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
     c.offer('s1', textDelta('a-1', 0, 'x'))
     await drain()
     c.dispose('s1')
@@ -482,8 +538,9 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
   })
 
   it('多块扣留放行成一帧：各块一条 concat delta', async () => {
-    const { host, rec, ws } = makeConflationHost(1)
+    const { host, rec, ws, primeLegacy } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
     c.subscribeBody('s1', ws, 'a-1', 0)
     c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'th1' })
     c.offer('s1', textDelta('a-1', 0, 'tx1'))
