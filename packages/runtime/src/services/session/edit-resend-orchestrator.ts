@@ -1,30 +1,42 @@
 /**
  * EditResendOrchestrator — 编辑重发编排（edit-resend 设计「选定方案实现要点 1」的落点，
- * 表 2 F1：单 RPC、revoking hold 临界区内完成「定位 → 信令前校验 → 树回退 → 复核 →
- * 派生态失效 → 投递」）。
+ * 表 2 F1：单 RPC、revoking hold 临界区内完成「定位 → 校验 → 受理 → 树回退 → 复核 →
+ * 派生态失效 → 出站放行」）。
  *
  * 职责：`session.editAndResend {sessionId, targetId, content, clientUuid}` 的领域
  * 编排——把 pi 会话树回退到目标 user entry 的父节点（`__taiji_nav__ <entryId> taiji:edited`
- * 信令 + label 持久化锚），复核通过后经投递内核（dispatcher.sendMessage = BeforeSend hook
- * + submitToKernel，与 delivery.submit 同一受理面）投递编辑后文本，使新 prompt 成为父节点
- * 下的第一条，旧 user 与旧 assistant 离开活跃链（模型上下文不再含旧消息，G01/G03/G04）。
+ * 信令 + label 持久化锚），复核通过后放行经投递内核（dispatcher.sendMessage = BeforeSend
+ * hook + submitToKernel，与 delivery.submit 同一受理面）受理的编辑后文本出站，使新 prompt
+ * 成为父节点下的第一条，旧 user 与旧 assistant 离开活跃链（模型上下文不再含旧消息，
+ * G01/G03/G04）。
+ *
+ * [c2 outbox 先行重排（wave-2.5 / A-02-02 登记窗消除）] 受理（sendMessage → 内核 persist
+ * 落盘 outbox record）前移到 nav 信令之前，出站由 revoking hold 挂起到 finally 释放边沿：
+ * 满足全仓投递共有的「受理前 persist 先于一切副作用」不变量（delivery.ts:1028-1037 同款，
+ * ADR-0122 创建顺序契约），「nav 落盘与内核受理之间」的不可自动恢复崩溃窗（A-02-02 登记
+ * 形态）结构性消除——最坏崩溃形态退化为「编辑退化为追发、零数据丢失」（CW-4 可行性探针
+ * 16/16）。残余形态登记：崩溃落在 record 落盘与 label 落盘之间 → 重启重放把编辑稿发到旧
+ * leaf（追发，界面如实显示）。受理成功即记 acceptedClientUuid；返回 ok 前的任何失败分支
+ * 或异常经 finally 撤销受理条目（registry.cancel 既有撤销管道，消费回执；hold 释放前撤销
+ * 保证零出站），失败码语义与旧时序一致（树状态由失败点自述）。
  *
  * 与 RevokeOrchestrator 的分工（设计表 1 A-rt-class）：pi 树语义纯函数共享
  * session-tree-snapshot.ts，两编排各自持有临界区、reply 语义与失败码路由。差异点：
  * - 幂等语义不同：撤回对「目标不在链但在文件」回幂等成功；编辑重发改拒绝 no-mapping
  *   （设计表 5 I1——目标离开活跃链也可能是前序回退把 leaf 挪到了别处，继续投递会把编辑稿
  *   挂到无关分支）。
- * - 投递在临界区内：revoking hold 置位期内核新受理条目的出站挂起到 hold 释放边沿（E-06），
- *   「编辑稿是回退后新 leaf 上的第一条」对 cancel 步之后无并发受理成立（设计难点 1 收窄
- *   后的取舍：cancel 后受理的并发条目按受理序先于编辑稿出站，不破上下文隔离）。
+ * - 受理在临界区内且先于信令：revoking hold 置位期内核新受理条目的出站挂起到 hold 释放
+ *   边沿（E-06），「编辑稿是回退后新 leaf 上的第一条」对 cancel 步之后无并发受理成立
+ *   （设计难点 1 收窄后的取舍：cancel 后受理的并发条目按受理序先于编辑稿出站，不破上下文
+ *   隔离）。
  * - 信令携带 label 参数：`taiji:edited` 落 LabelEntry 持久化锚，重启后回退不复活（G06）；
  *   文件审计可区分撤回与编辑重发（E-24：生产代码无按 label 值分流的消费方）。
  * - 成功不需要 transcript 原文：reply 成功臂携带内核受理回执（DeliverySubmitResult）。
  *
- * wave-1 修复的守卫序（失败即拒绝，全部先于树操作与投递）：入口载荷形态守卫（进 hold 前，
- * 'content-blocked'）→ 目标 role=user 校验（信令前，no-mapping）→ 链完整性预检（信令前，
- * nav-failed）→ active 清扫（集合 = 编排入口快照，不扫 hold 后新受理）→ 信令前二次空闲复查
- *（busy，不发信令）→ 复核后盘面验证（文件尾 label 锚，nav-failed）。
+ * wave-1 修复的守卫序（失败即拒绝，全部先于受理与树操作）：入口载荷形态守卫（进 hold 前，
+ * 'content-blocked'）→ 目标 role=user 校验（受理前，no-mapping）→ 链完整性预检（受理前，
+ * nav-failed）→ active 清扫（集合 = 编排入口快照，不扫 hold 后新受理）→ 二次空闲复查
+ *（busy，不受理）→ 复核前盘面验证段（文件尾 label 锚，nav-failed）。
  *
  * ADR-0190：本编排零定时器、零墙钟判定；等待全部走事件边沿（hold 释放边沿、RPC resolve）。
  */
@@ -89,17 +101,19 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
  * 编排终态。ok 臂携带内核受理回执（handler 映射为 reply 成功臂 submit + segments 登记）。
  * error 臂（reason = 失败点自述短句，P-05-04 wave-1 修复：reply 失败臂透传给前端 toast
  * 原因段；信封臂 handler 不消费——envelope message 已承载）：
- * - RevokeMessageErrorCode 六码 → handler 原样落 reply 失败臂（领域回执，六码全部发生在
- *   投递之前）；
+ * - RevokeMessageErrorCode 六码 → handler 原样落 reply 失败臂（领域回执）。c2 重排后 nav
+ *   信令类六码发生在受理之后——失败分支经 finally 撤销已受理条目（零出站），树状态由
+ *   失败点自述（nav 前失败 = 未动，nav 传输失败 = 不确定）；
  * - 'content-blocked'（P-04-01 wave-1 修复新增的第七领域码）→ 编辑稿文本形态守卫拒绝
- *   （命令形态文本），发生在进 revoking hold 之前——零树操作零投递，handler 原样落 reply
+ *   （命令形态文本），发生在进 revoking hold 之前——零受理零树操作，handler 原样落 reply
  *   失败臂（shared reply 闭集已同步）；
- * - 'blocked' → BeforeSend hook 否决，handler 映射为 message_blocked error envelope（runtime
- *   已广播 message.error 错误气泡——树已回退，core 不重拉 history，保留气泡）；
- * - 'kernel-unwired'（runtime 内部标记码，不出 wire）→ sendMessage 受理后 receipt 缺席的
- *   「内核未接线」形态（组合根异常），handler 映射为 delivery_unsupported error envelope
- *   （delivery.submit handler 同款显式处理）。api.md 的 EditResendOutcome error 联合未给
- *   该形态载体，此处以内部标记码承载并在 handler 侧翻译（最小合理方向，报告已标注）。
+ * - 'blocked' → BeforeSend hook 否决（c2 重排后在受理阶段、nav 信令之前发生：树未动、
+ *   内核零条目），handler 映射为 message_blocked error envelope（runtime 已广播 message.error
+ *   错误气泡；core 收敛改为重拉 + 回填 + toast——重拉会抹掉气泡，toast 承载原因）；
+ * - 'kernel-unwired'（runtime 内部标记码，不出 wire）→ sendMessage receipt 缺席的「内核
+ *   未接线」形态（组合根异常，受理事实不成立），handler 映射为 delivery_unsupported error
+ *   envelope（delivery.submit handler 同款显式处理）。api.md 的 EditResendOutcome error
+ *   联合未给该形态载体，此处以内部标记码承载并在 handler 侧翻译（最小合理方向，报告已标注）。
  */
 export type EditResendOutcome =
   | { ok: true; receipt: DeliverySubmitResult }
@@ -148,10 +162,16 @@ export class EditResendOrchestrator {
     if (!registry.beginRevokeHold(sessionId)) {
         return { ok: false, error: 'busy', reason: 'another revoke/edit orchestration in progress' }
     }
+    // 受理记账位（c2 重排）：置位 = sendMessage 已受理（内核条目已创建、outbox record 已
+    // 耐久落盘）；置位后任何失败分支 / 异常经 finally 撤销该条目。succeeded 单独记——
+    // 成功返回不撤销。两标志都在 try 外声明供 finally 判定。
+    let acceptedClientUuid: string | undefined
+    let succeeded = false
     try {
       // 清扫集合在编排入口冻结（P-04-04 wave-1 修复）：只扫置位时刻已 active 的条目集，
       // 不扫 hold 后新受理条目（hold 挂起出站、释放边沿按受理序先于编辑稿出站——E-06，
-      // 本就无需清扫；后置读活动集会把窗口内新受理条目误作废）。
+      // 本就无需清扫；后置读活动集会把窗口内新受理条目误作废）。本编排自己的受理条目
+      //（c2 重排后 submit 先于信令）不在本集合——快照取于受理之前。
       const sweepEntryIds = (registry.entries(sessionId)?.active ?? []).map((e) => e.id)
       // 空闲检查（同步、无 await——occupancy 四维；core 的 isActive 早退是第一道，本判定是权威）
       if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
@@ -218,9 +238,28 @@ export class EditResendOrchestrator {
       // 非空闲 → 释放 hold 回 busy 族失败，不发信令不投递（active 重取的语义由 occupancy
       // 承载：出站恢复必经 markDispatchingIfIdle 先置 turn，occupancy 是忙闲唯一权威存储）。
       if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
-        warn(`busy: occupancy turned busy before nav signal, sid=${sessionId}, targetId=${targetId}`)
+        warn(`busy: occupancy turned busy before accept, sid=${sessionId}, targetId=${targetId}`)
         return { ok: false, error: 'busy', reason: 'session turned busy before nav signal' }
       }
+
+      // ── 受理编辑稿（c2 outbox 先行重排：受理前移到 nav 信令之前）────────────────────
+      // dispatcher.sendMessage = BeforeSend hook + submitToKernel：hook 否决在受理阶段短路
+      //（树未动、内核零条目）；受理成功即 persistBeforeAccept 同步落盘 outbox record（内核
+      // 受理即耐久），出站被 revoking hold 挂起到 finally 释放边沿——「登记窗」（nav 落盘与
+      // 内核受理之间的不可自动恢复段）结构性消除（A-02-02 / CW-4）。
+      const sent = await this.deps.sendMessage(sessionId, content, undefined, clientUuid)
+      if (sent.blocked) {
+        // hook 否决：dispatcher 已广播 message.error（错误气泡）；受理事实不成立（hook 在
+        // 内核提交之前短路），树未动零条目，handler 映射 message_blocked envelope。
+        return { ok: false, error: 'blocked', reason: 'blocked by plugin hook' }
+      }
+      if (!sent.receipt) {
+        // 内核未接线（组合根异常形态，delivery.submit handler 同款显式处理）：受理事实不成立，
+        // handler 映射 delivery_unsupported envelope。
+        return { ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' }
+      }
+      // 受理成功记账位：此后任何失败分支 / 异常由 finally 撤销该条目（含 reason 消费）。
+      acceptedClientUuid = clientUuid
 
       // ── 回退信令（label 锚 = taiji:edited，持久化使重启后回退不复活）──────────────
       const outcome = await this.deps.sendSystemCommand(
@@ -237,7 +276,20 @@ export class EditResendOrchestrator {
         return { ok: false, error: 'nav-failed', reason: 'nav command transport error' }
       }
 
-      // ── 复核（G05：回退确认只能 reply 后 get_entries 校验；通过后才投递）────────────
+      // ── 复核（G05：回退确认只能 reply 后 get_entries 校验；通过后才放行出站）──────────
+      // 复核前重取 pi 句柄（c2 附带随手修 / CW-3 P2 假阴性消除）：pi 在编排中途单独死亡时，
+      // ensureActive 惰性重生后返回同一新句柄；信令前捕获的句柄对已死进程读必败，会把
+      // 「已成功回退」误判为 nav-failed（假阴性回执）。ensureActive 对已附着会话是幂等读取
+      //（pi 死亡时等待重生，无墙钟，ADR-0190 合规）。
+      try {
+        client = await this.deps.ensureActive(sessionId)
+      } catch (e) {
+        // 重生失败：树状态不确定（信令可能已送达临终 pi）——防御性失效 + pi-reclaimed，
+        // 已受理条目由 finally 撤销。
+        console.error(`[edit-resend-orchestrator] verify ensureActive failed, sid=${sessionId}`, e)
+        this.invalidateDerived(sessionId)
+        return { ok: false, error: 'pi-reclaimed', reason: 'verify: ensureActive failed' }
+      }
       // [post-signal 防御性失效] 四分支全失效（acceptance B5 裁决口径——复核不过即防御性
       // 派生态失效）：read-failed / chain-broken / parent-not-reached 为校验未能确证的不确定
       // 态；target-on-chain 虽可证「读取时刻树未回退」，失效幂等（树未回退时全量重算收敛到
@@ -270,7 +322,7 @@ export class EditResendOrchestrator {
       // ── 盘面验证（P-05-01 wave-1 修复）：session 文件尾读 label 锚——pi 同步 append 落盘
       //（_persist = appendFileSync），nav resolve 后锚应在文件尾；缺失 = 落盘失败形态（只读
       // 文件下 pi 内存树成功而文件零变更，reply edited:true 会产出「重启后回退复活」的假成功）。
-      // 锚缺失按不确定态处置：防御性失效 + nav-failed，不投递。
+      // 锚缺失按不确定态处置：防御性失效 + nav-failed，不放行出站。
       if (!this.verifyLabelAnchorPersisted(sessionId, located.entryId)) {
         warn(`nav-failed: label anchor missing from session file tail (persist failed?), sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
         this.invalidateDerived(sessionId)
@@ -280,20 +332,23 @@ export class EditResendOrchestrator {
       // ── 派生态失效两路（复核通过后；恒配对入口同撤回 invalidateDerived 语义）─────────
       this.invalidateDerived(sessionId)
 
-      // ── 投递（临界区内：revoking hold 持有期内核新受理条目出站挂起到 finally 释放边沿）──
-      const sent = await this.deps.sendMessage(sessionId, content, undefined, clientUuid)
-      if (sent.blocked) {
-        // hook 否决：dispatcher 已广播 message.error（错误气泡）；树已回退 + 派生态已失效，
-        // handler 映射 message_blocked envelope（core 不重拉 history、保留气泡）。
-        return { ok: false, error: 'blocked', reason: 'blocked by plugin hook' }
-      }
-      if (!sent.receipt) {
-        // 内核未接线（组合根异常形态，delivery.submit handler 同款显式处理）：受理事实不成立，
-        // handler 映射 delivery_unsupported envelope。
-        return { ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' }
-      }
+      succeeded = true
       return { ok: true, receipt: sent.receipt }
     } finally {
+      // ── 受理条目撤销（c2）：受理成功后、成功返回前的任何失败分支 / 异常 → 既有撤销管道
+      // 取回条目（hold 仍在位时撤销——先于 endRevokeHold，撤销与释放之间无出站窗口；
+      // DeliveryReclaimError 被 isUserReclaimRejection 识别为用户意图兑现，不出错误气泡，
+      // CW-4 B 实证零出站）。单次尝试失败不阻断主链（warn 留痕——条目交内核对账兜底）。
+      if (acceptedClientUuid !== undefined && !succeeded) {
+        try {
+          const cancelOutcome = await registry.cancel(sessionId, acceptedClientUuid)
+          if (!cancelOutcome.cancelled) {
+            warn(`accepted entry not cancelled (kernel reconcile fallback), sid=${sessionId}, id=${acceptedClientUuid}, reason=${cancelOutcome.reason ?? 'unknown'}`)
+          }
+        } catch (e) {
+          warn(`accepted entry cancel threw (kernel reconcile fallback), sid=${sessionId}, id=${acceptedClientUuid}`, e)
+        }
+      }
       // ── revoking hold 释放（try/finally 全路径——泄漏 = 该 session 后续提交永久 queued）──
       registry.endRevokeHold(sessionId)
     }
@@ -302,8 +357,9 @@ export class EditResendOrchestrator {
   /**
    * 派生态失效 + 插件信号广播恒配对（撤回 invalidateDerived 同款）：records 全量重算路径与
    * 插件镜像重建路径消费同一「活跃路径已变更」事实。失效串沿用 'taiji:revoked'（单一失效
-   * 信号串，编辑重发不另立串——现无订阅方，未来订阅方零改动）。调用点 = 复核四防御分支
-   *（含 target-on-chain——acceptance B5 防御性失效裁决口径）+ 确认点。
+   * 信号串，编辑重发不另立串——现无订阅方，未来订阅方零改动）。调用点 = 复核段不确定态
+   *（ensureActive 重取失败 + 复核四防御分支，含 target-on-chain——acceptance B5 防御性失效
+   * 裁决口径）+ 确认点。
    */
   private invalidateDerived(sessionId: string): void {
     this.deps.invalidateDerivedState(sessionId)
