@@ -32,7 +32,7 @@
  */
 import { mkdirSync } from 'node:fs'
 import { app, ipcMain, shell } from 'electron'
-import type { LatestReleaseInfo, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult } from '@taiji/shared'
+import type { LatestReleaseInfo, CompatibleRestartCapability, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult } from '@taiji/shared'
 import {
   UPDATE_CHECK,
   UPDATE_DOWNLOAD,
@@ -43,6 +43,7 @@ import {
   UPDATE_TEST_PROXY,
   UPDATE_GET_PENDING,
   UPDATE_GET_SETTINGS,
+  UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY,
   UPDATE_GET_LAUNCH_RESULT,
   UPDATE_SET_SETTINGS,
   UPDATE_OPEN_MANUAL_DIR,
@@ -64,6 +65,11 @@ import { upgradeFetch, CurlFetchError, isCurlHttpStatusError } from '../update/u
 import { classifyNetError } from '../update/net-errors.js'
 import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
+import {
+  DEFAULT_COMPATIBLE_RESTART_HANDLER,
+  resolveCompatDisposition,
+  getCompatibleRestartCapability,
+} from '../update/compat-restart.js'
 
 /**
  * 尝试认领 manual/ 手动产物，异常不阻断升级主链。
@@ -437,6 +443,12 @@ async function handleUpdateDownload(
  * @param deps 注入依赖（releaseChecker / updateOrchestrator / getMainWindow）
  */
 export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
+  const compatibleRestartHandler = deps.compatibleRestartHandler ?? DEFAULT_COMPATIBLE_RESTART_HANDLER
+  const compatibleRestartCapability: CompatibleRestartCapability = getCompatibleRestartCapability(
+    compatibleRestartHandler,
+    deps.compatibleRestartCapabilities,
+  )
+
   // ── update:check（w2：检测最新版）──────────────────────────────
   // 返回 UpdateCheckResult（RM2.3 信号透传）：info=null 时经 rateLimited 区分
   // 「确认无新版」与「限额退避中」——renderer 据此显示非侵入提示而非假阴性。
@@ -518,6 +530,18 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       // state.latestRelease，UI 与实装归一（类型 SSOT = shared UpdateInstallResult）。
       const response: UpdateInstallResult = { ...result, version: release.version }
       if (response.triggerRestart) {
+        const resolved = resolveCompatDisposition(release.compat, app.getVersion())
+        if (resolved.errorCode) console.warn(`[update] ${resolved.errorCode}`)
+        if (resolved.disposition === 'compatible' && resolved.entry) {
+          if (compatibleRestartHandler === DEFAULT_COMPATIBLE_RESTART_HANDLER) {
+            console.warn('[update] COMPAT_EXECUTION_LAYER_UNBOUND; fallback=full-restart')
+          } else {
+            await compatibleRestartHandler.onCompatibleRestart({
+              fromVersion: resolved.entry.fromVersion,
+              toVersion: release.version,
+            })
+          }
+        }
         // ADR-0122：不猜「响应 500ms 内送达」的时间窗——setImmediate 只保证 handler
         // return 落定后进入退出流程；renderer 可能来不及显示「重启中」态（显示损失可接受）
         setImmediate(() => app.quit())
@@ -622,6 +646,11 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // readPendingUpdate 内部做版本比较：currentVersion >= pending.version → 清除 + 返回 null。
   ipcMain.handle(UPDATE_GET_PENDING, async () => {
     return readPendingUpdate(app.getVersion())
+  })
+
+  // ── update:getCompatibleRestartCapability（只读能力查询）──────────
+  ipcMain.handle(UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY, async (): Promise<CompatibleRestartCapability> => {
+    return compatibleRestartCapability
   })
 
   // ── update:getSettings（读取升级设置）──────────────────────────

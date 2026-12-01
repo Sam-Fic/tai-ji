@@ -15,7 +15,8 @@
  * 运行：cd apps/electron/main && npx vitest run test/update-handlers.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { LatestReleaseInfo } from '@taiji/shared'
+import type { CompatManifest, LatestReleaseInfo } from '@taiji/shared'
+import { app } from 'electron'
 
 // 捕获注册的 handler（key=channel, value=handler fn）
 const handlers = new Map<string, (...args: unknown[]) => unknown>()
@@ -54,6 +55,11 @@ import { registerUpdateHandlers } from '../gateway/update-handlers.js'
 import type { IReleaseChecker } from '../interfaces.js'
 import type { IUpdateOrchestrator } from '../update/orchestrator.js'
 import { UpdateError, UpdateUnsupportedError } from '../update/types.js'
+import {
+  DEFAULT_COMPATIBLE_RESTART_HANDLER,
+  resolveCompatDisposition,
+  resolveCompatibleRestartCapability,
+} from '../update/compat-restart.js'
 
 /**
  * mock checker 的 fetchReleaseByTag 桩（多源改造后 IReleaseChecker 必需方法）。
@@ -427,5 +433,132 @@ describe('u3a: resolveByVersion（版本解析四分支 + 60s 节流）', () => 
     // 非 force miss（null）后走了 force
     expect(checker.checkForLatestRelease).toHaveBeenCalledTimes(2)
     expect(checker.checkForLatestRelease).toHaveBeenLastCalledWith('0.8.14', { force: true })
+  })
+})
+
+const COMPAT: CompatManifest = {
+  schemaVersion: 1,
+  canonicalVersion: 1,
+  generatedBy: 'scripts/compat/judge.mjs',
+  fromRange: 12,
+  entries: [{
+    fromVersion: '0.8.14',
+    decision: 'compatible',
+    reasons: [],
+    fastPath: true,
+    faces: [],
+    reportHash: 'c'.repeat(64),
+    chain: [],
+  }],
+}
+
+describe('compatible restart disposition', () => {
+  it('missing / invalid / no-entry / compatible / incompatible 明确分流', () => {
+    expect(resolveCompatDisposition(undefined, '0.8.14')).toEqual({
+      disposition: 'missing', errorCode: 'COMPAT_MANIFEST_MISSING',
+    })
+    expect(resolveCompatDisposition({ schemaVersion: 2 } as unknown as CompatManifest, '0.8.14')).toEqual({
+      disposition: 'invalid', errorCode: 'COMPAT_MANIFEST_INVALID',
+    })
+    expect(resolveCompatDisposition(COMPAT, '0.7.0')).toEqual({
+      disposition: 'no-entry', errorCode: 'COMPAT_FROM_ENTRY_MISSING',
+    })
+    expect(resolveCompatDisposition(COMPAT, 'v0.8.14').disposition).toBe('compatible')
+    const incompatible: CompatManifest = {
+      ...COMPAT,
+      entries: [{ ...COMPAT.entries[0], decision: 'incompatible', reasons: ['face-removed:x'] }],
+    }
+    expect(resolveCompatDisposition(incompatible, '0.8.14').disposition).toBe('incompatible')
+  })
+
+  it('keepsPiAlive = 能力表 ∧ 非默认 handler 绑定', () => {
+    const handler = { onCompatibleRestart: vi.fn(async () => {}) }
+    expect(resolveCompatibleRestartCapability('darwin', handler, { darwin: true })).toEqual({ keepsPiAlive: true })
+    expect(resolveCompatibleRestartCapability('darwin', handler, { darwin: false })).toEqual({ keepsPiAlive: false })
+    expect(resolveCompatibleRestartCapability('darwin', DEFAULT_COMPATIBLE_RESTART_HANDLER, { darwin: true }))
+      .toEqual({ keepsPiAlive: false })
+  })
+
+  it('compatible 且绑定执行层时先调用 handler，再安排现状退出', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    const calls: string[] = []
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    const onCompatibleRestart = vi.fn(async () => { calls.push('handler') })
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
+      release: { ...FIXTURE, compat: COMPAT }, filePath: '/tmp/pre.zip',
+    })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate: vi.fn(async () => ({ triggerRestart: true })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      compatibleRestartHandler: { onCompatibleRestart },
+      compatibleRestartCapabilities: { [process.platform]: true },
+    } as never)
+
+    await expect(handlers.get('update:getCompatibleRestartCapability')!({}, {})).resolves.toEqual({ keepsPiAlive: true })
+    await handlers.get('update:install')!({}, {})
+    expect(onCompatibleRestart).toHaveBeenCalledWith({ fromVersion: '0.8.14', toVersion: '0.9.0' })
+    expect(calls).toEqual(['handler'])
+    expect(quit).toBeTypeOf('function')
+    quit!()
+    expect(app.quit).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  })
+
+  it('compatible 未绑定执行层时显式回落全量重启', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
+      release: { ...FIXTURE, compat: COMPAT }, filePath: '/tmp/pre.zip',
+    })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate: vi.fn(async () => ({ triggerRestart: true })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      compatibleRestartCapabilities: { [process.platform]: true },
+    } as never)
+
+    await expect(handlers.get('update:getCompatibleRestartCapability')!({}, {})).resolves.toEqual({ keepsPiAlive: false })
+    await handlers.get('update:install')!({}, {})
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('COMPAT_EXECUTION_LAYER_UNBOUND'))
+    expect(quit).toBeTypeOf('function')
+    vi.restoreAllMocks()
+  })
+
+  it('incompatible 不调用兼容 handler，仍安排现状退出', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    const onCompatibleRestart = vi.fn(async () => {})
+    const incompatible: CompatManifest = {
+      ...COMPAT,
+      entries: [{ ...COMPAT.entries[0], decision: 'incompatible', reasons: ['face-removed:x'] }],
+    }
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
+      release: { ...FIXTURE, compat: incompatible }, filePath: '/tmp/pre.zip',
+    })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate: vi.fn(async () => ({ triggerRestart: true })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      compatibleRestartHandler: { onCompatibleRestart },
+    } as never)
+
+    await handlers.get('update:install')!({}, {})
+    expect(onCompatibleRestart).not.toHaveBeenCalled()
+    expect(quit).toBeTypeOf('function')
+    vi.restoreAllMocks()
   })
 })

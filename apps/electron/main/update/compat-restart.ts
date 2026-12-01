@@ -1,0 +1,130 @@
+import type {
+  CompatAnchor,
+  CompatChainLink,
+  CompatEntry,
+  CompatFace,
+  CompatManifest,
+} from '@taiji/shared'
+
+export type CompatDisposition = 'compatible' | 'incompatible' | 'missing' | 'no-entry' | 'invalid'
+
+export type ResolvedCompatDisposition = {
+  disposition: CompatDisposition
+  entry?: CompatEntry
+  errorCode?: 'COMPAT_MANIFEST_MISSING' | 'COMPAT_MANIFEST_INVALID' | 'COMPAT_FROM_ENTRY_MISSING'
+}
+
+export type CompatibleRestartContext = {
+  fromVersion: string
+  toVersion: string
+}
+
+/** 执行层接缝；绑定实现负责在 app.quit 前让 pi 进入渡口。 */
+export interface CompatibleRestartHandler { // oe-exempt:20261201:framework:执行层接缝契约，holder 枝将提供第二实现
+  onCompatibleRestart(context: CompatibleRestartContext): Promise<void>
+}
+
+/**
+ * 默认绑定不执行额外动作，由 update-handlers 继续走现状全量重启。
+ * 身份相等是「执行层未绑定」的判定依据，不能把默认实现报成保活。
+ */
+export const DEFAULT_COMPATIBLE_RESTART_HANDLER: CompatibleRestartHandler = {
+  onCompatibleRestart: async () => {},
+}
+
+const VERSION = /^\d+\.\d+\.\d+$/
+const SHA1 = /^[0-9a-f]{40}$/i
+const SHA256 = /^[0-9a-f]{64}$/i
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isFace(value: unknown): value is CompatFace {
+  return isRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.fromHash === 'string' && SHA1.test(value.fromHash)
+    && (value.toHash === null || (typeof value.toHash === 'string' && SHA1.test(value.toHash)))
+    && (value.decision === 'compatible' || value.decision === 'incompatible')
+}
+
+function isChainLink(value: unknown): value is CompatChainLink {
+  return isRecord(value)
+    && typeof value.fromVersion === 'string' && VERSION.test(value.fromVersion)
+    && typeof value.toVersion === 'string' && VERSION.test(value.toVersion)
+    && (value.decision === 'compatible' || value.decision === 'incompatible')
+    && isStringArray(value.reasons)
+    && value.source === 'computed'
+    && typeof value.fastPath === 'boolean'
+}
+
+function isAnchor(value: unknown): value is CompatAnchor {
+  return isRecord(value)
+    && typeof value.tag === 'string'
+    && (value.status === 'matched' || value.status === 'anchor-missing')
+    && (value.commit === undefined || typeof value.commit === 'string')
+}
+
+function isEntry(value: unknown): value is CompatEntry {
+  return isRecord(value)
+    && typeof value.fromVersion === 'string' && VERSION.test(value.fromVersion)
+    && (value.decision === 'compatible' || value.decision === 'incompatible')
+    && isStringArray(value.reasons)
+    && typeof value.fastPath === 'boolean'
+    && Array.isArray(value.faces) && value.faces.every(isFace)
+    && typeof value.reportHash === 'string' && SHA256.test(value.reportHash)
+    && Array.isArray(value.chain) && value.chain.every(isChainLink)
+    && (value.anchors === undefined || (Array.isArray(value.anchors) && value.anchors.every(isAnchor)))
+}
+
+function isPiAssets(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every((asset) =>
+    isRecord(asset) && typeof asset.integrity === 'string' && typeof asset.tarball === 'string')
+}
+
+function isManifest(value: unknown): value is CompatManifest {
+  return isRecord(value)
+    && value.schemaVersion === 1
+    && value.canonicalVersion === 1
+    && typeof value.generatedBy === 'string'
+    && typeof value.fromRange === 'number' && Number.isInteger(value.fromRange) && value.fromRange >= 1
+    && Array.isArray(value.entries) && value.entries.every(isEntry)
+    && (value.commit === undefined || typeof value.commit === 'string')
+    && (value.piVersion === undefined || typeof value.piVersion === 'string')
+    && (value.piAssets === undefined || isPiAssets(value.piAssets))
+}
+
+/** 缺字段、损坏与无当前版本条目是三个不同结果，均不得默认兼容。 */
+export function resolveCompatDisposition(
+  compat: CompatManifest | undefined,
+  currentVersion: string,
+): ResolvedCompatDisposition {
+  if (compat === undefined) return { disposition: 'missing', errorCode: 'COMPAT_MANIFEST_MISSING' }
+  if (!isManifest(compat)) return { disposition: 'invalid', errorCode: 'COMPAT_MANIFEST_INVALID' }
+  const normalized = currentVersion.startsWith('v') ? currentVersion.slice(1) : currentVersion
+  const entry = compat.entries.find((candidate) => candidate.fromVersion === normalized)
+  if (!entry) return { disposition: 'no-entry', errorCode: 'COMPAT_FROM_ENTRY_MISSING' }
+  return { disposition: entry.decision, entry }
+}
+
+/** 能力表为真且执行层已绑定才声称保活；默认绑定永远返回 false。 */
+export function resolveCompatibleRestartCapability(
+  platform: string,
+  handler: CompatibleRestartHandler | undefined,
+  capabilities: Readonly<Record<string, boolean>> = {},
+): { keepsPiAlive: boolean } {
+  const bound = handler !== undefined && handler !== DEFAULT_COMPATIBLE_RESTART_HANDLER
+  return { keepsPiAlive: capabilities[platform] === true && bound }
+}
+
+/** 平台读取收在 update 域内；platform-ports 枝随后替换能力表产出方。 */
+export function getCompatibleRestartCapability(
+  handler: CompatibleRestartHandler | undefined,
+  capabilities: Readonly<Record<string, boolean>> = {},
+): { keepsPiAlive: boolean } {
+  return resolveCompatibleRestartCapability(process.platform, handler, capabilities)
+}

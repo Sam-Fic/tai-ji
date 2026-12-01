@@ -131,6 +131,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
+
       # npm 产物契约 gate 已前移为独立 fail-fast job（npm-contract-gate），此处不再重复。
 
       - name: Download all artifacts
@@ -166,6 +178,16 @@ jobs:
           rm -f manifest-*.json
           echo "[merge] 合并后的 manifest.json："
           cat manifest.json
+
+      - name: Verify and write compat manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./apps/electron/package.json').version")
+          node scripts/compat/judge.mjs manifest \
+            --manifest release-artifacts/manifest.json \
+            --to "v${VERSION}" \
+            --json
 
       - name: Read version
         id: changelog

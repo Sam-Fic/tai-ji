@@ -178,6 +178,7 @@ async function manifest(options) {
     if (error?.code !== 'ENOENT') throw new CompatError('COMPAT_MANIFEST_INVALID', 1, [error.message])
     document = { version: versionOf(built.to), commit: resolveCommit(built.to) }
   }
+  document.commit = resolveCommit(built.to)
   document.compat = {
     schemaVersion: 1,
     canonicalVersion: CANONICAL_VERSION,
@@ -221,6 +222,7 @@ async function main() {
           const changed = await changedSchemaPaths(base)
           if (changed.length > 0) result = await judge(base, 'HEAD')
         }
+        if (result !== undefined) emit(result, options)
         console.log('faces-ok')
       } else {
         if (options.args.length !== 0 || options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)

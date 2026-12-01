@@ -17,6 +17,60 @@ export type UpdateSource = 'github' | 'gitcode'
  */
 export type UpdateSourcePref = 'auto' | UpdateSource
 
+/** 契约面判定结论；未定档状态不会写入 manifest。 */
+export type CompatDecision = 'compatible' | 'incompatible'
+
+/** 单个契约面的规范化哈希与包含判定结论。 */
+export interface CompatFace {
+  id: string
+  fromHash: string
+  toHash: string | null
+  decision: CompatDecision
+}
+
+/** 链式聚合中的相邻版本判定环；每环均由两棵 git 树现算。 */
+export interface CompatChainLink {
+  fromVersion: string
+  toVersion: string
+  decision: CompatDecision
+  reasons: string[]
+  source: 'computed'
+  fastPath: boolean
+}
+
+/** 链上 tag 的 Release manifest 锚定结果。 */
+export interface CompatAnchor {
+  tag: string
+  status: 'matched' | 'anchor-missing'
+  commit?: string
+}
+
+/** 一个来源版本到目标版本的兼容性条目。 */
+export interface CompatEntry {
+  fromVersion: string
+  decision: CompatDecision
+  reasons: string[]
+  fastPath: boolean
+  faces: CompatFace[]
+  reportHash: string
+  chain: CompatChainLink[]
+  anchors?: CompatAnchor[]
+}
+
+/** Release manifest 的 compat 字段；结构损坏由消费侧显式判为不兼容。 */
+export interface CompatManifest {
+  schemaVersion: 1
+  canonicalVersion: 1
+  generatedBy: string
+  fromRange: number
+  entries: CompatEntry[]
+  /** 构建 checkout 的 commit，供后续版本锚定复用。 */
+  commit?: string
+  /** pi 分发解耦后的版本与平台资产锚定；未启用时缺省。 */
+  piVersion?: string
+  piAssets?: Record<string, { integrity: string; tarball: string }>
+}
+
 /**
  * 最新 Release 信息（已解析、按平台分流后的结构）。
  * 由 main 进程 ReleaseChecker.checkForLatestRelease 返回，preload 透传给 renderer。
@@ -47,6 +101,13 @@ export interface LatestReleaseInfo {
    * install 链路与前端状态机不读。
    */
   source?: UpdateSource
+  /** 目标版本的兼容性判定；缺字段表示旧 manifest，必须走不兼容分支。 */
+  compat?: CompatManifest
+}
+
+/** 兼容重启能力；两个条件缺一即表示会中断 pi。 */
+export interface CompatibleRestartCapability {
+  keepsPiAlive: boolean
 }
 
 /**

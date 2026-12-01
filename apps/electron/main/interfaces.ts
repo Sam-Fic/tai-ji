@@ -17,6 +17,7 @@ import type { BrowserWindow } from 'electron'
 import type { WindowState, LatestReleaseInfo, LaunchResult, UpdateSource, RuntimeTargetSnapshot } from '@taiji/shared'
 import type { BrowserViewManager } from './browser/browser-view-manager.js'
 import type { IUpdateOrchestrator } from './update/orchestrator.js'
+import type { CompatibleRestartHandler } from './update/compat-restart.js'
 
 // ── M3 Process Supervisor ──────────────────────────────────────────
 
@@ -182,8 +183,8 @@ export interface WindowOptions {
  * - 失败一律返回 null（不抛、不缓存失败），调用方降级为「无新版」
  * - 1h 缓存命中时直接返回，不再次 fetch
  * - force=true 绕过缓存强制刷新
- * - sha256 优先 asset.digest，缺失时经 manifest.json lazy fallback 回填（仅目标 asset
- *   缺 sha256 时 fetch 一次；GitCode 源 sha256/size 唯一来源为 manifest）
+ * - sha256 优先 asset.digest，缺失时经 manifest.json lazy fallback 回填；目标 asset
+ *   缺 sha256 或 compat 缺失时 fetch 一次（GitCode 源 sha256/size 唯一来源为 manifest）
  */
 export interface IReleaseChecker {
   /**
@@ -246,6 +247,10 @@ export interface IpcHandlerDeps {
   releaseChecker?: IReleaseChecker
   /** 升级编排器（自动升级执行后端；可选，未注入时 update:download/install 抛错） */
   updateOrchestrator?: IUpdateOrchestrator
+  /** 兼容重启执行层接缝；缺省为现状全量重启，不声称保活。 */
+  compatibleRestartHandler?: CompatibleRestartHandler
+  /** 平台兼容重启能力表；执行层绑定前即使注入 true 也必须合取绑定态。 */
+  compatibleRestartCapabilities?: Readonly<Record<string, boolean>>
   /**
    * 读取启动结果缓存（cleanupCompletedUpdate 的返回值）。
    * renderer 启动时调用一次（update:getLaunchResult），consumed 一次性语义。

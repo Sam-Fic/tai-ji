@@ -48,7 +48,7 @@
  * [HISTORICAL] 不变量：
  * - 失败一律 catch 返回 null，不缓存失败；「无新版」类结果按循环出口语义写负缓存
  * - sha256 来源：优先 asset.digest（checker 组装层提取）；缺失时 manifest fallback
- * - manifest fallback 仅在至少一个目标 asset 缺 sha256 时 fetch 一次（lazy）
+ * - manifest fallback 在至少一个目标 asset 缺 sha256 或 compat 缺失时 fetch 一次（lazy）
  * - 通道维度「代理优先 + 失败降级直连」：latest/by-tag 在适配层内编排；manifest
  *   保留在 checker（同策略）；引擎维度（undici → curl）内嵌 upgradeFetch
  *
@@ -59,6 +59,8 @@
  */
 import { compare } from 'compare-versions'
 import type { LatestReleaseInfo, ReleaseAsset, UpdateSource, UpdateSourcePref } from '@taiji/shared'
+import { buildLatestReleaseInfo, needsManifest, parseManifestAssets } from './update/compat-ingest.js'
+import type { ParsedManifest } from './update/compat-ingest.js'
 import type { IReleaseChecker } from './interfaces.js'
 import {
   fetchSourceRelease,
@@ -66,7 +68,7 @@ import {
   resolveManifestDownloadUrl,
   ReleaseFetchError,
 } from './update/release-sources.js'
-import type { SourceRelease, SourceReleaseAsset } from './update/release-sources.js'
+import type { SourceRelease } from './update/release-sources.js'
 import type { SourceOrder } from './update/source-resolver.js'
 import { getLastProbeOutcome, resolveSourceOrder } from './update/source-resolver.js'
 import { getUpdateSettings } from './update/update-settings.js'
@@ -132,83 +134,6 @@ const STRICT_VERSION_RE = /^\d+\.\d+\.\d+(?:\.\d+)?$/
  * resolveSourceOrder；测试注入可忽略 pref 参数直接返回固定序列。
  */
 type ResolveSourceOrderFn = (pref: UpdateSourcePref) => Promise<SourceOrder>
-
-// ── 组装层：SourceRelease → LatestReleaseInfo（胜出源平台分流）────────
-//
-// [同构副本声明] 与适配层 toLatestReleaseInfo 内部的 ASSET_PATTERNS/extractSha256/
-// pickAsset 同构（适配层两者私有、fetchSourceRelease 的 JSDoc 预设「checker 自行组装
-// LatestReleaseInfo」）。差异点仅一处：此处 pickAsset 不做 digest→sha256 之外的
-// 额外兜底（manifest fallback 在 fillManifestForWinner 统一补）。若适配层后续导出
-// 组装辅助，本段应删除切换为单一来源。
-
-/** asset 文件名 pattern（按平台后缀匹配；兼容带/不带版本号的文件名，历史语义） */
-const ASSET_PATTERNS = {
-  macArm64Dmg: (name: string): boolean => name.endsWith('-mac-arm64.dmg'),
-  macX64Dmg: (name: string): boolean => name.endsWith('-mac-x64.dmg'),
-  winX64Exe: (name: string): boolean => name.endsWith('-setup-x64.exe'),
-  linuxX64AppImage: (name: string): boolean => name.endsWith('-x86_64.AppImage'),
-} as const
-
-/**
- * 从 asset.digest（格式 'sha256:<hex>'）提取纯 64 位 hex。
- * 非法格式（如 'sha512:...'、垃圾数据、长度不符）一律返回 undefined，
- * 避免下游把非 sha256 值当 sha256 用导致误判。
- */
-function extractSha256(digest?: string): string | undefined {
-  if (!digest) return undefined
-  const prefix = 'sha256:'
-  if (digest.startsWith(prefix)) {
-    const hex = digest.slice(prefix.length)
-    return /^[0-9a-f]{64}$/i.test(hex) ? hex : undefined
-  }
-  // 不带前缀：必须本身是 64 位 hex 才算合法 sha256
-  return /^[0-9a-f]{64}$/i.test(digest) ? digest : undefined
-}
-
-/** 按 pattern 从完整资产列表挑选单平台资产（sha256 先取 digest，manifest fallback 由调用方补） */
-function pickPlatformAsset(
-  assets: readonly SourceReleaseAsset[],
-  match: (name: string) => boolean,
-): ReleaseAsset | undefined {
-  const found = assets.find((a) => match(a.name))
-  if (!found) return undefined
-  return {
-    name: found.name,
-    downloadUrl: found.browser_download_url,
-    size: found.size,
-    sha256: extractSha256(found.digest),
-  }
-}
-
-/**
- * 胜出源 SourceRelease → LatestReleaseInfo（平台分流，size 可为 undefined——
- * GitCode 无 API size，由 manifest fallback 填充，§6.2）。
- */
-function buildLatestReleaseInfo(source: UpdateSource, release: SourceRelease): LatestReleaseInfo {
-  const tagName = release.tag_name
-  return {
-    version: tagName.startsWith('v') ? tagName.slice(1) : tagName,
-    tagName,
-    releaseNotes: release.body ?? '',
-    publishedAt: release.published_at ?? '',
-    htmlUrl: release.html_url ?? '',
-    assets: {
-      macArm64Dmg: pickPlatformAsset(release.assets, ASSET_PATTERNS.macArm64Dmg),
-      macX64Dmg: pickPlatformAsset(release.assets, ASSET_PATTERNS.macX64Dmg),
-      winX64Exe: pickPlatformAsset(release.assets, ASSET_PATTERNS.winX64Exe),
-      linuxX64AppImage: pickPlatformAsset(release.assets, ASSET_PATTERNS.linuxX64AppImage),
-    },
-    source,
-  }
-}
-
-// ── manifest 解析结构 ──────────────────────────────────────────────
-
-/** manifest 单资产条目（多源扩展：size 可选——GitCode 的 API size 缺失由 manifest 补） */
-interface ManifestAssetInfo {
-  sha256: string
-  size?: number
-}
 
 // ── 缓存条目类型 ──────────────────────────────────────────────────
 
@@ -471,8 +396,8 @@ export class ReleaseChecker implements IReleaseChecker {
    *
    * manifest 直链 = resolveManifestDownloadUrl(胜出源完整 assets)（适配层从
    * browser_download_url 取，by-tag 精确对齐本次 release，无 latest 别名错位竞态）。
-   * 仅在至少一个目标平台 asset 缺 sha256 时 fetch manifest（lazy，现状语义）。
-   * 解析 Map 扩展为 <name, {sha256, size?}>，size 取值 `API size ?? manifest size`。
+   * 在至少一个目标平台 asset 缺 sha256 或 compat 缺失时 fetch manifest（lazy）。
+   * 解析保留资产表与顶层 compat，size 取值 `API size ?? manifest size`。
    *
    * @returns 填充后的 info；GitCode 路径 manifest 必经失败（直链缺失/fetch 失败/
    *          解析失败/目标资产缺失）返回 null（调用方计该源失败 → 次源）；
@@ -486,29 +411,31 @@ export class ReleaseChecker implements IReleaseChecker {
 
     // 仅检查 3 个目标 asset 的 sha256（blockmap 等干扰资产的缺失不影响升级校验）
     const targetAssets = Object.values(info.assets).filter((a): a is ReleaseAsset => a !== undefined)
-    const needsManifest = targetAssets.some((a) => a.sha256 === undefined)
-    if (!needsManifest) return info
+    if (!needsManifest(info, targetAssets)) return info
 
     // manifest 直链取自胜出源 assets 中 manifest.json 的 browser_download_url；
     // 资产缺失（发布同步事故形态）按源归类：GitCode 必经失败，GitHub 不阻塞
     const manifestUrl = resolveManifestDownloadUrl(release.assets)
     if (!manifestUrl) {
-      return source === 'gitcode' ? null : info
+      // digest 齐全时仍可返回 release；compat 缺失由安装侧显式走不兼容支。
+      // sha256 缺失时保持 GitCode 既有失败降级语义。
+      return source === 'gitcode' && targetAssets.some((asset) => asset.sha256 === undefined) ? null : info
     }
 
-    const manifestMap = await this.fetchManifest(source, manifestUrl)
+    const manifest = await this.fetchManifest(source, manifestUrl)
 
     if (source === 'gitcode') {
-      // GitCode：manifest 是 sha256/size 唯一来源——fetch 失败或目标资产缺失均不可下载
-      if (!manifestMap) return null
-      const filled = applyManifestToInfo(info, manifestMap)
+      // GitCode 的 sha256/size 仍只信任 manifest；digest 已齐全时 manifest 失败不阻断，
+      // compat 缺失由安装侧显式处置，不能假装已取得兼容性结论。
+      if (!manifest) return targetAssets.some((asset) => asset.sha256 === undefined) ? null : info
+      const filled = applyManifestToInfo(info, manifest)
       const stillMissing = Object.values(filled.assets).some(
         (a) => a !== undefined && a.sha256 === undefined,
       )
       return stillMissing ? null : filled
     }
     // GitHub：manifest 失败不阻塞（digest 优先掩护 + API size 恒在，下载侧校验兜底）
-    return manifestMap ? applyManifestToInfo(info, manifestMap) : info
+    return manifest ? applyManifestToInfo(info, manifest) : info
   }
 
   /**
@@ -524,12 +451,12 @@ export class ReleaseChecker implements IReleaseChecker {
    * 通道编排与 latest 同策略：代理优先 + 失败降级直连（引擎降级内嵌 upgradeFetch）。
    *
    * @param manifestUrl manifest 直链（胜出源 assets 的 browser_download_url）
-   * @returns Map<filename, {sha256, size?}>；不可用时返回 null
+   * @returns 解析后的资产表与 compat；不可用时返回 null
    */
   private async fetchManifest(
     source: UpdateSource,
     manifestUrl: string,
-  ): Promise<Map<string, ManifestAssetInfo> | null> {
+  ): Promise<ParsedManifest | null> {
 
     // 读代理配置（与适配层 fetchSourceRelease 同源策略）
     const proxyConfig = readProxyConfig()
@@ -571,7 +498,7 @@ export class ReleaseChecker implements IReleaseChecker {
    * @param source 所属源（403/429 分派依据：仅 GitHub 记限流信号）
    * @param manifestUrl manifest 直链（胜出源 assets 的 browser_download_url）
    * @param proxyUrl 代理 URL；undefined 表示直连
-   * @returns Map<filename, {sha256, size?}>；
+   * @returns 解析后的资产表与 compat；
    *          HTTP 错误返回 null（GitHub 403/429 除外——undici ok:false 与 curl exit 22
    *          携带 httpStatusCode 两形态同抛 ReleaseRateLimitedError，D8 两引擎无漂移）；
    *          网络错误抛出（供降级逻辑捕获）
@@ -580,7 +507,7 @@ export class ReleaseChecker implements IReleaseChecker {
     source: UpdateSource,
     manifestUrl: string,
     proxyUrl?: string,
-  ): Promise<Map<string, ManifestAssetInfo> | null> {
+  ): Promise<ParsedManifest | null> {
     try {
       const result = await upgradeFetch(manifestUrl, {
         proxyUrl,
@@ -628,42 +555,17 @@ function closeManifestHttpError(source: UpdateSource, status: number): null {
 }
 
 /**
- * 解析 manifest.json 响应体为 Map<filename, {sha256, size?}>（多源扩展：size 透传）。
- *
- * 结构非法（无 assets / 空 map）返回 null；body 非法 JSON 时 JSON.parse 原样
- * 上抛（由调用方 catch 包装网络错误，对齐既有语义）。
- */
-function parseManifestAssets(bodyText: string | undefined): Map<string, ManifestAssetInfo> | null {
-  const manifest = JSON.parse(bodyText ?? '') as {
-    assets?: Record<string, { sha256?: unknown; size?: unknown }>
-  }
-  const assetsMap = manifest?.assets
-  if (!assetsMap || typeof assetsMap !== 'object') return null
-  const map = new Map<string, ManifestAssetInfo>()
-  for (const [name, info] of Object.entries(assetsMap)) {
-    const sha = info?.sha256
-    if (typeof sha === 'string' && /^[0-9a-f]{64}$/i.test(sha)) {
-      map.set(name, {
-        sha256: sha,
-        size: typeof info?.size === 'number' && Number.isFinite(info.size) ? info.size : undefined,
-      })
-    }
-  }
-  return map.size > 0 ? map : null
-}
-
-/**
  * 把 manifest 条目回填到 LatestReleaseInfo 的目标平台 asset：
  * sha256 取 `asset.sha256 ?? manifest.sha256`（digest 优先，现状语义）；
  * size 取 `API size ?? manifest size`（GitCode 无 API size，size 全靠 manifest，§6.2）。
  */
 function applyManifestToInfo(
   info: LatestReleaseInfo,
-  manifestMap: Map<string, ManifestAssetInfo>,
+  manifest: ParsedManifest,
 ): LatestReleaseInfo {
   const patch = (asset?: ReleaseAsset): ReleaseAsset | undefined => {
     if (!asset) return asset
-    const entry = manifestMap.get(asset.name)
+    const entry = manifest.assets.get(asset.name)
     if (!entry) return asset
     return {
       ...asset,
@@ -673,6 +575,7 @@ function applyManifestToInfo(
   }
   return {
     ...info,
+    compat: manifest.compat,
     assets: {
       macArm64Dmg: patch(info.assets.macArm64Dmg),
       macX64Dmg: patch(info.assets.macX64Dmg),

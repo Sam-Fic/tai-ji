@@ -84,6 +84,11 @@ describe('lib/ipc update 方法 · web/mock 降级（electronAPI=undefined）', 
     const ipc = await import('@/lib/ipc')
     await expect(ipc.getPreloaded()).resolves.toBeNull()
   })
+
+  it('getCompatibleRestartCapability → 无 IPC 时保守返回 false', async () => {
+    const ipc = await import('@/lib/ipc')
+    await expect(ipc.getCompatibleRestartCapability()).resolves.toEqual({ keepsPiAlive: false })
+  })
 })
 
 describe('lib/ipc update 方法 · 转发到 electronAPI', () => {
@@ -105,6 +110,14 @@ describe('lib/ipc update 方法 · 转发到 electronAPI', () => {
     // 无 force → 透传限额退避信号（rateLimited=true）
     await expect(ipc.checkForUpdate()).resolves.toEqual({ info: null, rateLimited: true })
     expect(spy).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('getCompatibleRestartCapability 直通 preload 返回值', async () => {
+    const spy = vi.fn(async () => ({ keepsPiAlive: true }))
+    ;(window as { electronAPI?: unknown }).electronAPI = { getCompatibleRestartCapability: spy }
+    const ipc = await import('@/lib/ipc')
+    await expect(ipc.getCompatibleRestartCapability()).resolves.toEqual({ keepsPiAlive: true })
+    expect(spy).toHaveBeenCalledTimes(1)
   })
 
   it('onUpdateProgress 转发 callback 并返回其 unsubscribe', async () => {

@@ -35,6 +35,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ReleaseChecker } from '../release-checker.js'
 import * as proxyConfig from '../update/proxy-config.js'
+import { buildLatestReleaseInfo, needsManifest, parseManifestAssets } from '../update/compat-ingest.js'
 
 // error-log mock（模块级）：隔离 source-selection 降频快照 + 测试不落盘
 const errorLogMocks = vi.hoisted(() => ({
@@ -1051,6 +1052,69 @@ describe('per-source 限流退避', () => {
 // manifest 填充与源归类（§4.2⑤/D2）：GitCode 失败降级次源 / GitHub 不阻塞 /
 // size 扩展填充（API size ?? manifest size）
 // ════════════════════════════════════════════════════════════════
+describe('compat manifest ingest', () => {
+  const compat = {
+    schemaVersion: 1 as const,
+    canonicalVersion: 1 as const,
+    generatedBy: 'scripts/compat/judge.mjs',
+    fromRange: 12,
+    entries: [],
+  }
+
+  it('目标资产缺 sha256 或 compat 缺失时都需要 manifest', () => {
+    expect(needsManifest({}, [{ sha256: 'a'.repeat(64) }])).toBe(true)
+    expect(needsManifest({ compat }, [{}])).toBe(true)
+    expect(needsManifest({ compat }, [{ sha256: 'a'.repeat(64) }])).toBe(false)
+  })
+
+  it('解析保留顶层 compat，并继续提取资产 sha256/size', () => {
+    const parsed = parseManifestAssets(JSON.stringify({
+      compat,
+      assets: { 'TaiJi-mac-arm64.dmg': { sha256: 'b'.repeat(64), size: 123 } },
+    }))
+    expect(parsed?.compat).toEqual(compat)
+    expect(parsed?.assets.get('TaiJi-mac-arm64.dmg')).toEqual({ sha256: 'b'.repeat(64), size: 123 })
+  })
+
+  it('buildLatestReleaseInfo 显式透出 compat，缺字段保持 undefined', () => {
+    const source = {
+      tag_name: 'v0.9.0', body: '', published_at: '', html_url: '',
+      prerelease: false, draft: false, assets: [],
+    }
+    expect(buildLatestReleaseInfo('github', source, compat).compat).toEqual(compat)
+    expect(buildLatestReleaseInfo('github', source).compat).toBeUndefined()
+  })
+
+  it('GitHub digest 齐全仍拉 manifest，使 compat 到达 LatestReleaseInfo', async () => {
+    const originalFetch = globalThis.fetch
+    const baseRelease = makeReleaseJson()
+    const spy = vi.fn(async (url: string | URL | Request) => {
+      const value = String(url)
+      if (value === GITHUB_LATEST_URL) {
+        return jsonResponse({
+          ...baseRelease,
+          assets: [...baseRelease.assets as unknown[], manifestAsset(GITHUB_MANIFEST_URL)],
+        })
+      }
+      if (value === GITHUB_MANIFEST_URL) {
+        return jsonResponse({
+          version: '0.9.0', compat,
+          assets: { 'TaiJi-mac-arm64.dmg': { sha256: 'd'.repeat(64), size: 9999 } },
+        })
+      }
+      throw new Error(`unexpected URL: ${value}`)
+    })
+    globalThis.fetch = spy as typeof fetch
+    try {
+      const result = await makeChecker().checkForLatestRelease('0.8.14')
+      expect(result?.compat).toEqual(compat)
+      expect(spy).toHaveBeenCalledTimes(2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})
+
 describe('manifest 填充与源归类', () => {
   let originalFetch: typeof globalThis.fetch
 
