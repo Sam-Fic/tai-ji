@@ -14,6 +14,7 @@
  */
 import { join } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
+import { getIpcEndpoint } from './endpoint/index.js'
 
 /** 引擎 pid 文件目录名（<dataDir>/run/subagent-engines/，D7）。 */
 export const CONTROL_ENGINES_DIR_NAME = 'subagent-engines'
@@ -47,10 +48,7 @@ export function getControlEnginesDir(dataDir: string = getDataDir()): string {
  * win32 用 named pipe（node:net 同 API 形态传 pipe 名，无文件系统残留，故启动探活跳过）。
  */
 export function getControlSocketPath(dataDir: string = getDataDir()): string {
-  if (process.platform === 'win32') {
-    return `\\\\.\\pipe\\taiji-subagent-${process.pid}`
-  }
-  return join(getControlRunDir(dataDir), `subagent-${process.pid}.sock`)
+  return getIpcEndpoint().addressFor(dataDir, 'subagent', String(process.pid))
 }
 
 /**
@@ -58,18 +56,10 @@ export function getControlSocketPath(dataDir: string = getDataDir()): string {
  * 时 listen 静默失败/报 ENAMETOOLONG 类错——fail-fast 并给「缩短 dataDir」恢复指引
  * （win32 named pipe 是内核对象名，不受此限）。
  */
-export const UNIX_SOCKET_PATH_MAX_BYTES = 104
+export { UNIX_SOCKET_PATH_MAX_BYTES } from './endpoint/index.js'
 
 export function assertSocketPathLength(socketPath: string): void {
-  if (process.platform === 'win32') return
-  const bytes = Buffer.byteLength(socketPath, 'utf8')
-  if (bytes > UNIX_SOCKET_PATH_MAX_BYTES) {
-    throw new Error(
-      `[subagent-control] socket path too long for unix domain socket: ${socketPath} `
-      + `(${bytes} bytes > ${UNIX_SOCKET_PATH_MAX_BYTES}). `
-      + 'Recovery: 缩短数据目录路径（TAIJI_AGENT_DATA_DIR）后重启。',
-    )
-  }
+  getIpcEndpoint().assertAddressLength(socketPath)
 }
 
 /**

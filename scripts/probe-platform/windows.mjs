@@ -4,7 +4,7 @@
 // - W1 文件锁双向：运行中 exe 锁定 bundle 文件（写打开 / unlink 拒绝）——NSIS 无法原地替换
 //   运行中 exe（A12）的内核面；反向断言「数据目录子进程存活时 bundle 文件可自由 rename」
 //   = bundle 换装与数据目录 pi 零接触。
-// - W2 树杀：terminateWindowsProcessTree（taskkill /T /F，windows-process.ts 真模块——
+// - W2 树杀：terminateWindowsProcessTree（taskkill /T /F，process-tree/windows.ts 真模块——
 //   Node 24 原生 type stripping import .ts；该模块零外部依赖）对三层进程树全灭。
 // - W3 named pipe：subagent-control 反向通道的 win32 形态（\\.\pipe\<name>）双端 connect、
 //   双向消息、EOF 断连。
@@ -19,7 +19,7 @@
 // 运行：node scripts/probe-platform/windows.mjs
 
 import { spawn, execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync, closeSync } from 'node:fs'
+import { existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import net from 'node:net'
 import { randomBytes } from 'node:crypto'
@@ -106,7 +106,7 @@ await tap.check('W1-b: bundle fixture renames freely while data-dir child runs (
   if (!echo.includes('after-swap')) throw new Error(`data-dir child impaired by bundle rename: ${echo}`)
 })
 
-// ── W2 树杀（windows-process.ts 真模块）────────────────────────────────────────
+// ── W2 树杀（process-tree/windows.ts 真模块）───────────────────────────────────
 async function spawnThreeLevelTree(dir) {
   const tree = spawn(process.execPath, [path.join(here, 'tree-level.mjs'), dir, '1'], { stdio: 'ignore' })
   leftovers.push(tree.pid)
@@ -119,8 +119,8 @@ async function spawnThreeLevelTree(dir) {
   return { tree, pids }
 }
 
-await tap.check('W2-a: source anchor — taskkill /T /F form intact in windows-process.ts', async () => {
-  assertSourceAnchor('apps/electron/main/supervisor/windows-process.ts', [
+await tap.check('W2-a: source anchor — taskkill /T /F form intact in process-tree/windows.ts', async () => {
+  assertSourceAnchor('apps/electron/main/supervisor/process-tree/windows.ts', [
     'taskkill.exe',
     "'/PID'",
     "'/T'",
@@ -132,11 +132,11 @@ await tap.check('W2-a: source anchor — taskkill /T /F form intact in windows-p
 await tap.check('W2-b: terminateWindowsProcessTree (real module) clears 3-level tree', async () => {
   const dir = freshDir(root, 'w2-tree')
   const { tree, pids } = await spawnThreeLevelTree(dir)
-  // 真模块加载：windows-process.ts 只 import node:child_process，Node 24 原生 type stripping
+  // 真模块加载：process-tree/windows.ts 只 import node:child_process，Node 24 原生 type stripping
   // 可 import .ts。加载失败（老 node / 类型语法超集）→ 同构 taskkill 兜底，CHECK 名注明。
   let mode = 'real-module'
   try {
-    const mod = await importRepoTsModule('apps/electron/main/supervisor/windows-process.ts')
+    const mod = await importRepoTsModule('apps/electron/main/supervisor/process-tree/windows.ts')
     if (typeof mod.terminateWindowsProcessTree !== 'function') throw new Error('export missing')
     const returned = mod.terminateWindowsProcessTree(tree.pid)
     if (returned !== true) throw new Error(`terminateWindowsProcessTree returned ${returned}`)

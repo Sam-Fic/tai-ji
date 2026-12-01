@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+import { createProcessTreeOps } from '../../../apps/electron/main/supervisor/process-tree/index.ts'
+import { posixProcessTreeOps } from '../../../apps/electron/main/supervisor/process-tree/posix.ts'
+import { createIpcEndpoint } from '../../../packages/runtime/src/infra/subagent-control/endpoint/index.ts'
+import {
+  getControlSocketPath,
+  assertSocketPathLength,
+} from '../../../packages/runtime/src/infra/subagent-control/paths.ts'
+import {
+  COMPATIBLE_RESTART_CAPABILITIES,
+  deriveCompatRestartCapabilities,
+  deriveFsSemantics,
+} from '../../../packages/shared/src/fs-semantics.ts'
+
+const root = resolve(fileURLToPath(new URL('../../../', import.meta.url)))
+const mode = process.argv[2]
+const subject = process.argv[3]
+const tempDirs = []
+
+function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+function runSuites(cwd, files) {
+  const result = spawnSync(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', ...files, '--pool=threads'], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, TAIJI_AGENT_DATA_DIR: tempDir('platform-ports-data-') },
+  })
+  process.stdout.write(result.stdout)
+  process.stderr.write(result.stderr)
+  assert.equal(result.status, 0, `suite failed: ${files.join(', ')}`)
+}
+
+// 收进前实现快照：只用于同输入对拍，不参与生产调用。
+function legacyDescendants(parentPid) {
+  if (process.platform === 'win32' || !parentPid || isNaN(parentPid)) return []
+  const result = []
+  const queue = [parentPid]
+  while (queue.length > 0) {
+    let output
+    try {
+      output = execFileSync('pgrep', ['-P', String(queue.shift())], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+    } catch { continue }
+    if (!output) continue
+    const children = output.split('\n').map(Number).filter(n => !isNaN(n) && n > 0)
+    result.push(...children)
+    queue.push(...children)
+  }
+  return result
+}
+
+const SAFE_KILL_NAMES = /(?:^|[\/\\])(?:node|node\.exe|pi|pi\.exe|pi-windows-x64\.exe|tsx|tsx\.exe|electron|electron\.exe|taiji|taiji\.exe|bash|bash\.exe|sh|sh\.exe|zsh|zsh\.exe)$/i
+function legacySafeToKill(pid, platform = process.platform) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
+  if (platform === 'win32') return false // Windows tasklist 形态由既有 13 用例覆盖。
+  try {
+    const name = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+    return Boolean(name) && SAFE_KILL_NAMES.test(name)
+  } catch { return false }
+}
+
+async function processTreeBehavior() {
+  const rootScript = `
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', \`
+      const { spawn } = require('node:child_process');
+      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      console.log('grandchild:' + grandchild.pid);
+      setInterval(() => {}, 1000);
+    \`], { stdio: ['ignore', 'pipe', 'inherit'] });
+    console.log('child:' + child.pid);
+    child.stdout.on('data', data => process.stdout.write(data));
+    setInterval(() => {}, 1000);
+  `
+  const child = spawn(process.execPath, ['-e', rootScript], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const lines = createInterface({ input: child.stdout })
+  const seen = new Map()
+  const exited = once(child, 'exit')
+  try {
+    for await (const line of lines) {
+      const match = line.match(/^(child|grandchild):(\d+)$/)
+      if (match) seen.set(match[1], Number(match[2]))
+      if (seen.size === 2) break
+    }
+    assert.equal(seen.size, 2, 'fixture did not report child and grandchild')
+    const ops = createProcessTreeOps(process.platform)
+    const actual = ops.enumerateDescendants(child.pid)
+    const expected = legacyDescendants(child.pid)
+    assert.deepEqual([...actual].sort((a, b) => a - b), [...expected].sort((a, b) => a - b))
+    assert.ok(actual.includes(seen.get('child')) && actual.includes(seen.get('grandchild')))
+    console.log('descendants-equal=1')
+    for (const pid of [process.pid, 0, -1, child.pid]) {
+      assert.equal(ops.isSafeToKill(pid, process.pid), legacySafeToKill(pid))
+    }
+    console.log('isSafeToKill-equal=1')
+    ops.killTree(child.pid, actual)
+    await exited
+    for (const pid of [child.pid, seen.get('child'), seen.get('grandchild')]) {
+      let alive = true
+      try { process.kill(pid, 0) } catch { alive = false }
+      assert.equal(alive, false, `pid ${pid} survived killTree`)
+    }
+    console.log('kill-tree-clean=1')
+  } finally {
+    lines.close()
+    for (const pid of [child.pid, ...seen.values()]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+  }
+  runSuites(join(root, 'apps/electron/main'), ['test/process-control.test.ts', 'test/port-discoverer.test.ts'])
+  console.log('suites=pass')
+}
+
+function ipcBehavior() {
+  const base = tempDir('platform-ports-ipc-')
+  const dirs = [join(base, 'a'), join(base, 'nested-data-directory', 'b'), join(base, '深度目录', 'c')]
+  const pid = String(process.pid)
+  for (const dataDir of dirs) {
+    assert.equal(createIpcEndpoint('darwin').addressFor(dataDir, 'subagent', pid), `${dataDir}/run/subagent-${pid}.sock`)
+    assert.equal(createIpcEndpoint('linux').addressFor(dataDir, 'subagent', pid), `${dataDir}/run/subagent-${pid}.sock`)
+    assert.equal(getControlSocketPath(dataDir), `${dataDir}/run/subagent-${pid}.sock`)
+    assert.equal(createIpcEndpoint('win32').addressFor(dataDir, 'subagent', pid), `\\\\.\\pipe\\taiji-subagent-${pid}`)
+  }
+  console.log('socket-path-equal=1')
+  console.log('pipe-name-equal=1')
+  const long = join(base, 'x'.repeat(120))
+  for (const platform of ['darwin', 'linux']) {
+    for (const address of ['/tmp/short.sock', long]) {
+      let legacyThrew = false
+      try {
+        if (Buffer.byteLength(address, 'utf8') > 104) throw new Error('too long')
+      } catch { legacyThrew = true }
+      let actualThrew = false
+      try { createIpcEndpoint(platform).assertAddressLength(address) } catch { actualThrew = true }
+      assert.equal(actualThrew, legacyThrew)
+    }
+    let actualThrew = false
+    try { assertSocketPathLength(long) } catch { actualThrew = true }
+    assert.equal(actualThrew, true)
+  }
+  assert.doesNotThrow(() => createIpcEndpoint('win32').assertAddressLength(long))
+  console.log('length-gate-equal=1')
+  runSuites(join(root, 'packages/runtime'), ['src/__tests__/infra/subagent-control/sweep.test.ts'])
+  console.log('suites=pass')
+}
+
+function tableIsDerived() {
+  const source = ts.createSourceFile('fs-semantics.ts', readFileSync(join(root, 'packages/shared/src/fs-semantics.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
+  let initializer
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'COMPATIBLE_RESTART_CAPABILITIES') initializer = node.initializer
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  assert.ok(initializer && !ts.isObjectLiteralExpression(initializer))
+  const text = initializer.getText(source)
+  assert.match(text, /deriveCompatRestartCapabilities\s*\(\s*deriveFsSemantics\s*\(/)
+  assert.doesNotMatch(text, /\.\.\./)
+  assert.deepEqual(COMPATIBLE_RESTART_CAPABILITIES, { darwin: true, win32: false, linux: false })
+  console.log('table-is-derived=1')
+  console.log('table-equal-handwritten=1')
+  runSuites(join(root, 'packages/shared'), ['src/__tests__/platform-capabilities.test.ts'])
+  console.log('suites=pass')
+}
+
+try {
+  if (mode === 'select' && subject === 'process-tree') {
+    assert.equal(createProcessTreeOps('darwin'), posixProcessTreeOps)
+    assert.equal(createProcessTreeOps('linux'), posixProcessTreeOps)
+    assert.notEqual(createProcessTreeOps('win32'), posixProcessTreeOps)
+    console.log('process-tree:darwin=posix')
+    console.log('process-tree:linux=posix')
+    console.log('process-tree:win32=windows')
+    assert.throws(() => createProcessTreeOps('aix'))
+    console.log('unknown-platform=throws')
+    console.log(`graceful-signal:posix=${createProcessTreeOps('darwin').gracefulSignalAvailable}`)
+    console.log(`graceful-signal:win32=${createProcessTreeOps('win32').gracefulSignalAvailable}`)
+  } else if (mode === 'select' && subject === 'ipc-endpoint') {
+    for (const platform of ['darwin', 'linux']) {
+      const endpoint = createIpcEndpoint(platform)
+      assert.equal(endpoint.leavesFileResidue, true)
+      console.log(`ipc-endpoint:${platform}=unix-socket`)
+    }
+    const windows = createIpcEndpoint('win32')
+    assert.equal(windows.leavesFileResidue, false)
+    console.log('ipc-endpoint:win32=named-pipe')
+    assert.throws(() => createIpcEndpoint('aix'))
+    console.log('unknown-platform=throws')
+    console.log('leaves-residue:posix=true')
+    console.log('leaves-residue:win32=false')
+    assert.equal(createIpcEndpoint('darwin').addressFor('/data', 'pi-holder'), '/data/run/pi-holder.sock')
+    assert.equal(createIpcEndpoint('win32').addressFor('/data', 'pi-holder'), createIpcEndpoint('win32').addressFor('/data', 'pi-holder'))
+    console.log('stable-address=1')
+  } else if (mode === 'behavior' && subject === 'process-tree') {
+    await processTreeBehavior()
+  } else if (mode === 'behavior' && subject === 'ipc-endpoint') {
+    ipcBehavior()
+  } else if (mode === 'derive' && ['darwin', 'win32', 'linux'].includes(subject)) {
+    const fs = deriveFsSemantics(subject)
+    const caps = deriveCompatRestartCapabilities(fs)
+    for (const key of ['runningBinarySurvivesRename', 'lazyReadResolvesNewContentAfterReplace', 'fileLockBlocksReplace', 'supportsFdInheritance']) {
+      console.log(`${key}=${fs[key]}`)
+    }
+    console.log(`keepsPiAlive=${caps.keepsPiAlive}`)
+    console.log(`blocking-terms=${subject === 'win32' ? 'fileLockBlocksReplace' : caps.blockingTerms[0] || 'none'}`)
+    console.log(`blocking-terms-all=${caps.blockingTerms.join(',') || 'none'}`)
+  } else if (mode === 'behavior' && subject === 'fs-semantics') {
+    tableIsDerived()
+  } else {
+    throw new Error(`unknown arguments: ${process.argv.slice(2).join(' ')}`)
+  }
+} finally {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+}

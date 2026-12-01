@@ -14,7 +14,7 @@
 // - 清理（SIGKILL 残留子进程）只写在 suite 级 finally，不参与判定。
 // - 脚本输出英文（CI artifact 惯例）；注释写「为什么」。
 
-import { spawn, execFileSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
   watch, writeFileSync, chmodSync,
@@ -589,7 +589,7 @@ setInterval(() => {}, 1000)
 
 /**
  * 同构逻辑桥（windows W2-b）：Node 24 原生 type stripping 直接 import .ts 真模块。
- * windows-process.ts 只 import node:child_process（无 electron），可原生加载；
+ * process-tree/windows.ts 只 import node:child_process（无 electron），可原生加载；
  * process-control.ts import electron 故不可加载（L5 走同构复制 + 源锚点对拍）。
  */
 export const BRIDGE_TERMINATE_SRC = String.raw`
@@ -666,7 +666,6 @@ export async function importRepoTsModule(relPath) {
 
 /** PATH 探测（windows runner 判 makensis / choco 可用性）。 */
 export function which(cmd) {
-  const probe = process.platform === 'win32' ? 'where' : 'command -v'
   try {
     const out = execFileSync(process.platform === 'win32' ? 'cmd.exe' : 'sh',
       process.platform === 'win32' ? ['/d', '/s', '/c', `where ${cmd}`] : ['-c', `command -v ${cmd}`],

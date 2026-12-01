@@ -755,3 +755,14 @@ export { READINESS_CAPABILITY_ENTRY_FIELDS, READINESS_SNAPSHOT_FIELDS } from './
 export type { PlatformKind } from './platform-kind'
 export type { ChromeCapabilities } from './platform-capabilities'
 export { deriveChromeCapabilities } from './platform-capabilities'
+export type {
+  CompatPlatform,
+  FsSemantics,
+  CompatRestartCapabilities,
+} from './fs-semantics'
+export {
+  COMPAT_PLATFORMS,
+  COMPATIBLE_RESTART_CAPABILITIES,
+  deriveFsSemantics,
+  deriveCompatRestartCapabilities,
+} from './fs-semantics'

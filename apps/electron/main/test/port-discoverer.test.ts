@@ -8,17 +8,24 @@ const childProcessMocks = vi.hoisted(() => ({
   execSync: vi.fn(),
 }))
 const healthMocks = vi.hoisted(() => ({ isPortInUse: vi.fn() }))
-const windowsMocks = vi.hoisted(() => ({ terminateWindowsProcessTree: vi.fn() }))
-const processControlMocks = vi.hoisted(() => ({
-  getDescendantPids: vi.fn((): number[] => []),
-  killProcessTree: vi.fn(),
+const processTreeMocks = vi.hoisted(() => ({
+  enumerateDescendants: vi.fn((): number[] => []),
+  killTree: vi.fn(),
 }))
 const pathsMocks = vi.hoisted(() => ({ getDataDir: vi.fn((): string => '') }))
 
 vi.mock('node:child_process', () => childProcessMocks)
 vi.mock('../supervisor/health-checker.js', () => healthMocks)
-vi.mock('../supervisor/windows-process.js', () => windowsMocks)
-vi.mock('../supervisor/process-control.js', () => processControlMocks)
+vi.mock('../supervisor/process-tree/posix.js', () => ({
+  SAFE_KILL_NAMES: /(?:^|[\/\\])(?:node|node\.exe|pi|pi\.exe|pi-windows-x64\.exe|tsx|tsx\.exe|electron|electron\.exe|taiji|taiji\.exe|bash|bash\.exe|sh|sh\.exe|zsh|zsh\.exe)$/i,
+  posixProcessTreeOps: {
+    gracefulSignalAvailable: true,
+    enumerateDescendants: processTreeMocks.enumerateDescendants,
+    killTree: processTreeMocks.killTree,
+    isSafeToKill: vi.fn((pid: number, ownPid: number) => Number.isInteger(pid) && pid > 0 && pid !== ownPid),
+  },
+}))
+
 vi.mock('@taiji/shared/paths', () => pathsMocks)
 
 import { BASE_PORT } from '@taiji/shared'
@@ -120,7 +127,7 @@ describe('reclaimOwnStaleRuntime（身份门禁：只杀本数据目录登记的
     mockPs('node', 'node whatever')
     await expect(reclaimOwnStaleRuntime()).resolves.toBe(false)
     expect(killCalls.filter((c) => c.signal && c.signal !== 0)).toEqual([])
-    expect(processControlMocks.killProcessTree).not.toHaveBeenCalled()
+    expect(processTreeMocks.killTree).not.toHaveBeenCalled()
   })
 
   it('登记 pid 已死 → 不杀任何进程', async () => {
@@ -135,17 +142,17 @@ describe('reclaimOwnStaleRuntime（身份门禁：只杀本数据目录登记的
     mockPs('node', 'node /some/other/server.mjs --port=3310')
     await expect(reclaimOwnStaleRuntime()).resolves.toBe(false)
     expect(killCalls.filter((c) => c.signal && c.signal !== 0)).toEqual([])
-    expect(processControlMocks.killProcessTree).not.toHaveBeenCalled()
+    expect(processTreeMocks.killTree).not.toHaveBeenCalled()
   })
 
   it('登记 pid 命中残留 runtime → 预录后代后整树 SIGKILL（无信号等待窗）', async () => {
     writeInstanceFile(OWN_PID, 3310)
     mockPs('node', `node tsx index.ts --port=3310 --builtin-plugins-dir=/x`)
-    processControlMocks.getDescendantPids.mockReturnValue([11, 22])
+    processTreeMocks.enumerateDescendants.mockReturnValue([11, 22])
     await expect(reclaimOwnStaleRuntime()).resolves.toBe(true)
     // 后代预记录先于杀链；终止整树走 killProcessTree（SIGKILL），不逐个发信号
-    expect(processControlMocks.getDescendantPids).toHaveBeenCalledWith(OWN_PID)
-    expect(processControlMocks.killProcessTree).toHaveBeenCalledWith(OWN_PID, [11, 22])
+    expect(processTreeMocks.enumerateDescendants).toHaveBeenCalledWith(OWN_PID)
+    expect(processTreeMocks.killTree).toHaveBeenCalledWith(OWN_PID, [11, 22])
     expect(killCalls.filter((c) => c.signal && c.signal !== 0)).toEqual([])
   })
 
@@ -155,7 +162,9 @@ describe('reclaimOwnStaleRuntime（身份门禁：只杀本数据目录登记的
     const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
     try {
       await expect(reclaimOwnStaleRuntime()).resolves.toBe(true)
-      expect(windowsMocks.terminateWindowsProcessTree).toHaveBeenCalledWith(OWN_PID)
+      expect(childProcessMocks.execFileSync).toHaveBeenCalledWith(
+        'taskkill.exe', ['/PID', String(OWN_PID), '/T', '/F'], expect.any(Object),
+      )
       expect(killCalls.filter((c) => c.signal === 'SIGTERM')).toEqual([])
     } finally {
       platformSpy.mockRestore()
@@ -206,8 +215,8 @@ describe('findAvailablePort（先收割自身残留，占用者一律跳过）',
   it('身份不符的占用端口被跳过（不清杀），落到段内下一个空闲端口', async () => {
     healthMocks.isPortInUse.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     await expect(findAvailablePort()).resolves.toBe(BASE_PORT + 1)
-    expect(processControlMocks.killProcessTree).not.toHaveBeenCalled()
-    expect(processControlMocks.getDescendantPids).not.toHaveBeenCalled()
+    expect(processTreeMocks.killTree).not.toHaveBeenCalled()
+    expect(processTreeMocks.enumerateDescendants).not.toHaveBeenCalled()
   })
 
   it('收割本实例残留后端口释放 → 返回该端口', async () => {

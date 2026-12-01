@@ -5,6 +5,7 @@ import type {
   CompatFace,
   CompatManifest,
 } from '@taiji/shared'
+import { COMPATIBLE_RESTART_CAPABILITIES } from '@taiji/shared'
 
 export type CompatDisposition = 'compatible' | 'incompatible' | 'missing' | 'no-entry' | 'invalid'
 
@@ -121,10 +122,10 @@ export function resolveCompatibleRestartCapability(
   return { keepsPiAlive: capabilities[platform] === true && bound }
 }
 
-/** 平台读取收在 update 域内；platform-ports 枝随后替换能力表产出方。 */
+/** 能力表由 shared 从文件系统事实派生；平台只作为查表键，不参与条件分支。 */
 export function getCompatibleRestartCapability(
   handler: CompatibleRestartHandler | undefined,
-  capabilities: Readonly<Record<string, boolean>> = {},
+  capabilities: Readonly<Record<string, boolean>> = COMPATIBLE_RESTART_CAPABILITIES,
 ): { keepsPiAlive: boolean } {
   return resolveCompatibleRestartCapability(process.platform, handler, capabilities)
 }

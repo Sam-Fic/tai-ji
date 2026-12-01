@@ -71,11 +71,27 @@ PLATFORM_SITE_ALLOWLIST = {
     # ── 测试基建：平台 stub / 能力 mock ──
     ("packages/renderer/src/__tests__/helpers/platform-chrome-mock.ts", "detect-platform"):
         "平台 chrome mock 基建（三态 detectPlatform + 能力派生）",
+    ("packages/shared/src/fs-semantics.ts", "platform-literal"):
+        "文件系统事实按平台派生（升级换装/文件锁/fd 继承），唯一纯函数选择点",
+    ("packages/runtime/src/infra/subagent-control/endpoint/*", "process-platform"):
+        "IpcEndpoint 工厂唯一平台选择点（调用方注入平台）",
+    ("packages/runtime/src/infra/subagent-control/endpoint/*", "platform-literal"):
+        "IpcEndpoint 工厂 darwin/linux/win32 实现选择，表外 fail-fast",
+    ("apps/electron/main/supervisor/process-tree/*", "process-platform"):
+        "ProcessTreeOps 单例唯一平台选择点；实现与调用方不读 process.platform",
+    ("apps/electron/main/supervisor/process-tree/*", "platform-literal"):
+        "ProcessTreeOps 工厂 darwin/linux/win32 实现选择，表外 fail-fast",
+    ("apps/electron/main/update/platform-updater.ts", "process-platform"):
+        "createPlatformUpdater 既有 switch 唯一选择点（bundle 换装策略）",
+    ("scripts/compat/probe/platform-ports.mjs", "process-platform"):
+        "验收探针：收进前行为快照对拍 + 当前平台工厂调用，非生产平台分支",
+    ("scripts/compat/probe/platform-ports.mjs", "platform-literal"):
+        "验收探针：三平台工厂选择与路径公式逐字对拍",
+    ("scripts/compat/probe/platform-gate-scope.py", "process-platform"):
+        "验收探针：临时 git 仓注入待拒绝分支，验证门禁作用域",
+    ("scripts/compat/probe/platform-gate-scope.py", "platform-literal"):
+        "验收探针：临时 git 仓注入待拒绝分支，验证门禁作用域",
     # ── main 侧天然平台域（按域允许，语义见登记文档）──
-    ("apps/electron/main/update/*", "process-platform"):
-        "更新容器三系异构（dmg/exe/AppImage + 三套替换机制），登记 os-capability",
-    ("apps/electron/main/supervisor/*", "process-platform"):
-        "进程树/端口/env 的 OS 机制差异（taskkill/pgrep/lsof），登记 os-capability",
     ("apps/electron/main/diagnostics/*", "process-platform"):
         "诊断 bundle 的平台字段归集",
     ("apps/electron/main/diagnostics/*", "platform-literal"):

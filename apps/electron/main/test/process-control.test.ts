@@ -34,6 +34,7 @@ vi.mock('node:child_process', () => ({
 
 // 动态 import：确保 mock 先于模块加载生效
 async function loadModule() {
+  vi.resetModules()
   return await import('../supervisor/process-control.js')
 }
 
