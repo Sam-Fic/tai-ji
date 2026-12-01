@@ -1,0 +1,17 @@
+import { Type, type Static } from 'typebox'
+
+export const DetailsSchema = Type.Object({
+  id: Type.String(),
+  status: Type.Union([Type.Literal('done'), Type.Literal('closed'), Type.Literal('running'), Type.Literal('failed'), Type.Literal('cancelled')]),
+  result: Type.String(),
+}, { required: ['id', 'status', 'result'], additionalProperties: false })
+
+export type Details = Static<typeof DetailsSchema>
+
+export const contract = {
+  id: 'subagent-bg-notify',
+  customType: 'subagent-bg-notify',
+  payload: 'details' as const,
+  stripUnknown: true,
+  schema: DetailsSchema,
+}
