@@ -6400,6 +6400,38 @@
         "runnable": false,
         "skipReason": "真机验收资产：每条 case 起独立 dev 实例（mock-http + CDP），分钟级耗时与独占资源，按改动范围触发（on-diff），不进 CI 固定环节——R2 登记"
       }
+    },
+    {
+      "id": "E2E-HOLDER-01",
+      "summary": "holder 执行层三平台 OS 机制探针：bundle 换装、生命线、数据目录隔离、AppImage、文件锁、named pipe、NSIS 渡口与原子写",
+      "scope": [
+        "scripts/probe-platform/**"
+      ],
+      "layer": "L3",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/probe-platform/darwin.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probe-platform/linux.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probe-platform/windows.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "手动触发 .github/workflows/probe-platform.yml（platforms=all）；本地对照：node scripts/probe-platform/darwin.mjs",
+      "owner": "scripts/probe-platform",
+      "authority": "docs/independent-update/api.md",
+      "ci": {
+        "runnable": false,
+        "skipReason": "独立手动 workflow 按三平台 runner 承载，探针改动只提醒手动重跑，不进入现有 CI 固定环节——R2 登记"
+      },
+      "note": "R2 态：能力表 keepsPiAlive / piOutsideBundle 的运行层证据采集；零第三方依赖，临时目录自建自删，不触碰真实数据目录。错平台 CHECK 显式 SKIP，退出码只由 failed 决定"
     }
   ]
 }
