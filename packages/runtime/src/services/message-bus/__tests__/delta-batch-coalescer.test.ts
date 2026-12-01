@@ -21,14 +21,16 @@ import { DeltaBatchCoalescer } from '../delta-batch-coalescer.js'
 interface Recorder { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   broadcast: string[]
   selective: Array<{ pick: (c: object) => ServerMessage }>
+  targeted: Array<{ client: object; frame: ServerMessage }>
   observed: string[]
 }
 
 function makeHost(epoch = 3, seq = 0) {
-  const rec: Recorder = { broadcast: [], selective: [], observed: [] }
+  const rec: Recorder = { broadcast: [], selective: [], targeted: [], observed: [] }
   const host = {
     broadcast: (sid: string, frame: ServerMessage) => { rec.broadcast.push(frame.type) },
     broadcastSelective: (sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
+    sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
     observe: (sid: string, frame: ServerMessage) => { rec.observed.push(frame.type) },
     epochOf: () => epoch,
     subscribersOf: () => [] as object[],
@@ -89,10 +91,11 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     const wsA = { id: 'ws-a' }
     const wsB = { id: 'ws-b' }
     const subscribers = new Set<object>([wsA, wsB])
-    const rec = { broadcast: [] as string[], selective: [] as Array<{ pick: (c: object) => ServerMessage }>, observed: [] as string[] }
+    const rec = { broadcast: [] as string[], selective: [] as Array<{ pick: (c: object) => ServerMessage }>, targeted: [] as Array<{ client: object; frame: ServerMessage }>, observed: [] as string[] }
     const host = {
       broadcast: () => { rec.broadcast.push('single') },
       broadcastSelective: (_sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
       observe: () => { rec.observed.push('observed') },
       epochOf: () => 1,
       subscribersOf: () => subscribers,
@@ -100,16 +103,18 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     }
     const c = new DeltaBatchCoalescer(host)
     c.subscribeBody('s1', wsA, 'a-1', 0)
-    // 先回报一次水位：本验证的是 body 订阅分化（与合并无关），引导位下无 ack 的批会被扣留
-    c.acknowledge('s1', 5)
+    // 两个连接各自建立订阅基线；本验证的是 body 订阅分化，不依赖跨连接 ack。
+    c.registerSubscriber('s1', wsA, 0)
+    c.registerSubscriber('s1', wsB, 0)
     c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' })
     c.offer('s1', textDelta('a-1', 5, 'say'))
     await drain()
-    // 有订阅 → 走选择性广播（不是单 payload 快路）
+    // 每连接只收到自己的帧，body 过滤仍按目标连接计算。
     expect(rec.broadcast).toEqual([])
-    expect(rec.selective).toHaveLength(1)
-    const forSubscriber = rec.selective[0]!.pick(wsA) as { payload: { deltas?: unknown[]; progress?: unknown[] } }
-    const forOther = rec.selective[0]!.pick(wsB) as { payload: { deltas?: unknown[]; progress?: unknown[] } }
+    expect(rec.selective).toEqual([])
+    expect(rec.targeted).toHaveLength(2)
+    const forSubscriber = rec.targeted.find((t) => t.client === wsA)!.frame as { payload: { deltas?: unknown[]; progress?: unknown[] } }
+    const forOther = rec.targeted.find((t) => t.client === wsB)!.frame as { payload: { deltas?: unknown[]; progress?: unknown[] } }
     expect(forSubscriber.payload.deltas).toHaveLength(2)
     expect(forOther.payload.deltas).toHaveLength(1)
     expect(forOther.payload.deltas?.[0]).toMatchObject({ type: 'text' })
@@ -125,10 +130,11 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
   it('不同 key 不共享 body 订阅', async () => {
     const wsA = { id: 'ws-a' }
     const subscribers = new Set<object>([wsA])
-    const rec = { broadcast: [] as string[], selective: [] as unknown[], observed: [] as string[] }
+    const rec = { broadcast: [] as string[], selective: [] as unknown[], targeted: [] as ServerMessage[], observed: [] as string[] }
     const host = {
       broadcast: () => { rec.broadcast.push('single') },
       broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.selective.push(pick(wsA)) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.targeted.push(frame) },
       observe: () => {},
       epochOf: () => 1,
       subscribersOf: () => subscribers,
@@ -136,11 +142,11 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     }
     const c = new DeltaBatchCoalescer(host)
     c.subscribeBody('s1', wsA, 'a-1', 0)
-    c.acknowledge('s1', 5)
+    c.registerSubscriber('s1', wsA, 0)
     c.offer('s1', { key: 'a-2', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
     await drain()
-    expect(rec.selective).toHaveLength(1)
-    expect((rec.selective[0] as ServerMessage).payload).not.toHaveProperty('deltas')
+    expect(rec.targeted).toHaveLength(1)
+    expect(rec.targeted[0]!.payload).not.toHaveProperty('deltas')
   })
 
   it('无订阅时单 payload 快路（w09 TC-V1：一帧一次 stringify）', async () => {
@@ -165,13 +171,14 @@ function makeConflationHost(seq = 1) {
   const rec = { frames: [] as ServerMessage[] }
   const host = {
     broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
+    sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
     broadcastSelective: () => { throw new Error('selective path not expected in conflation cases') },
     observe: () => {},
     epochOf: () => 0,
     subscribersOf: () => [ws],
     seqOf: () => seq,
   }
-  return { host, rec }
+  return { host, rec, ws }
 }
 
 /** 取出发过的 delta_batch 帧的 deltas 段（wire 形状）。 */
@@ -187,22 +194,128 @@ function batchDeltas(frames: readonly ServerMessage[]): Array<{ key: string; con
 }
 
 describe('C8 connection-scoped ack', () => {
-  it('同 session 双连接：最落后连接未 ack 前不得放行，双方 ack 后放行', async () => {
+  function harness(seq = 1) {
     const a = { id: 'a' }; const b = { id: 'b' }
-    const frames: ServerMessage[] = []
+    const subscribers = new Set<object>([a, b])
+    const targeted: Array<{ client: object; frame: ServerMessage }> = []
+    const broadcast: ServerMessage[] = []
     const host = {
-      broadcast: (_sid: string, frame: ServerMessage) => { frames.push(frame) },
-      broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { frames.push(pick(a)); frames.push(pick(b)) },
-      observe: () => {}, epochOf: () => 1, subscribersOf: () => [a, b], seqOf: () => 1,
+      broadcast: (_sid: string, frame: ServerMessage) => { broadcast.push(frame) },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
+      broadcastSelective: () => { throw new Error('per-client path must not broadcast') },
+      observe: () => {}, epochOf: () => 1, subscribersOf: () => subscribers, seqOf: () => seq,
     }
     const c = new DeltaBatchCoalescer(host)
-    c.offer('s1', textDelta('a-1', 0, 'A'))
+    const forClient = (client: object) => targeted.filter((t) => t.client === client).map((t) => t.frame)
+    return { a, b, subscribers, targeted, broadcast, host, c, forClient }
+  }
+
+  it('A 持续 ack 时立即收批，B 未 ack 只积压自己的批', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.offer('s1', textDelta('a-1', 0, 'warmup'))
     await drain()
+    h.targeted.length = 0
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.offer('s1', textDelta('a-1', 0, 'A'))
+    await drain()
+    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A'])
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.a)
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.offer('s1', textDelta('a-1', 1, 'B'))
+    await drain()
+    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A', 'B'])
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.b)
+    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A', 'B'])
+    expect(h.broadcast).toEqual([])
+  })
+
+  it('B 退订只删除 B 的 held，A 后续无 held 且不滞后时立即收批', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.offer('s1', textDelta('a-1', 0, 'warmup'))
+    await drain()
+    h.targeted.length = 0
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.offer('s1', textDelta('a-1', 0, 'held-B'))
+    await drain()
+    h.c.acknowledge('s1', 1, h.a)
+    h.subscribers.delete(h.b)
+    h.c.subscribersChanged('s1')
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.offer('s1', textDelta('a-1', 7, 'live-A'))
+    await drain()
+    expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['held-B', 'live-A'])
+  })
+
+  it('纪元翻转只清除各连接自己的旧 held，新批仍按各自水位决定', async () => {
+    let epoch = 1
+    const a = { id: 'a' }; const b = { id: 'b' }
+    const targeted: Array<{ client: object; frame: ServerMessage }> = []
+    const host = {
+      broadcast: () => { throw new Error('per-client path must not broadcast') },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
+      broadcastSelective: () => { throw new Error('selective path not expected') },
+      observe: () => {}, epochOf: () => epoch, subscribersOf: () => [a, b], seqOf: () => 1,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.registerSubscriber('s1', a, 0)
+    c.registerSubscriber('s1', b, 0)
+    c.offer('s1', textDelta('a-1', 0, 'warmup'))
+    await drain()
+    targeted.length = 0
+    c.offer('s1', textDelta('a-1', 0, 'old'))
+    await drain()
+    epoch = 2
     c.acknowledge('s1', 1, a)
-    expect(frames).toEqual([])
+    expect(targeted).toEqual([])
+    c.offer('s1', textDelta('a-1', 3, 'new'))
+    await drain()
+    expect(batchDeltas(targeted.filter((t) => t.client === a).map((t) => t.frame)).map((d) => d.text)).toEqual(['new'])
+    expect(targeted.filter((t) => t.client === b)).toEqual([])
     c.acknowledge('s1', 1, b)
-    expect(frames).toHaveLength(1)
-    expect(batchDeltas(frames)).toHaveLength(1)
+    expect(batchDeltas(targeted.filter((t) => t.client === b).map((t) => t.frame)).map((d) => d.text)).toEqual(['new'])
+  })
+
+  it('4096 条上限按连接计：B 的积压不得挤占 A 的实时出站', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.offer('s1', textDelta('warm', 0, 'warmup'))
+    await drain()
+    h.targeted.length = 0
+    h.c.acknowledge('s1', 1, h.a)
+    for (let i = 0; i < 4097; i += 1) h.c.offer('s1', textDelta('b-1', i, 'x'))
+    h.c.offer('s1', textDelta('b-2', 0, 'newest'))
+    await drain()
+    expect(batchDeltas(h.forClient(h.a))).toHaveLength(4098)
+    const stateOf = (client: object) => (h.c as unknown as {
+      conflation: Map<string, Map<object, { held?: { entryCount: number } }>>
+    }).conflation.get('s1')!.get(client)!
+    expect(stateOf(h.a).held).toBeUndefined()
+    expect(stateOf(h.b).held?.entryCount).toBe(1)
+  })
+
+  it('权威体只按对应连接的水位回收 held', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.offer('s1', textDelta('warm', 0, 'warmup'))
+    await drain()
+    h.targeted.length = 0
+    h.c.offer('s1', textDelta('a-1', 0, 'A'))
+    h.c.offer('s1', textDelta('b-1', 0, 'B'))
+    await drain()
+    h.c.reclaimAuthoritative('s1', { type: 'message.block_end', seq: 1, payload: { sessionId: 's1', key: 'a-1', contentIndex: 0, type: 'text' } } as ServerMessage)
+    h.c.acknowledge('s1', 1, h.a)
+    expect(batchDeltas(h.forClient(h.a))).toEqual([{ key: 'b-1', contentIndex: 0, type: 'text', from: 0, text: 'B' }])
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.b)
+    expect(batchDeltas(h.forClient(h.b))).toEqual([{ key: 'b-1', contentIndex: 0, type: 'text', from: 0, text: 'B' }])
   })
 })
 
@@ -293,6 +406,7 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
     const rec = { frames: [] as ServerMessage[] }
     const host = {
       broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
       broadcastSelective: () => { throw new Error('selective path not expected') },
       observe: () => {},
       epochOf: () => 0,
@@ -341,6 +455,7 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
     const rec = { frames: [] as ServerMessage[] }
     const host = {
       broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
       broadcastSelective: () => { throw new Error('selective path not expected') },
       observe: () => {},
       epochOf: () => epoch,
@@ -367,8 +482,9 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
   })
 
   it('多块扣留放行成一帧：各块一条 concat delta', async () => {
-    const { host, rec } = makeConflationHost(1)
+    const { host, rec, ws } = makeConflationHost(1)
     const c = new DeltaBatchCoalescer(host)
+    c.subscribeBody('s1', ws, 'a-1', 0)
     c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'th1' })
     c.offer('s1', textDelta('a-1', 0, 'tx1'))
     await drain()

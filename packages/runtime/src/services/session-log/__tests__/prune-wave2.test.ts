@@ -71,12 +71,13 @@ describe('chat-log prune W2', () => {
   })
 
   it('A1: 块闭合权威体回收该块扣留提示', () => {
-    const c = new DeltaBatchCoalescer({ broadcast() {}, broadcastSelective() {}, observe() {}, epochOf: () => 1, subscribersOf: () => [{}], seqOf: () => 2 })
+    const c = new DeltaBatchCoalescer({ broadcast() {}, sendTo() {}, broadcastSelective() {}, observe() {}, epochOf: () => 1, subscribersOf: () => [{}], seqOf: () => 2 })
     c.offer('s', { key: 'a', contentIndex: 0, type: 'text', from: 0, text: 'x' })
     c.flush('s')
-    expect((c as unknown as { conflation: Map<string, { held?: unknown }> }).conflation.get('s')!.held).toBeDefined()
+    const stateOf = (c: unknown) => (c as { conflation: Map<string, Map<object, { held?: unknown }>> }).conflation.get('s')!.values().next().value!
+    expect(stateOf(c).held).toBeDefined()
     c.reclaimAuthoritative('s', { type: 'message.block_end', seq: 1, payload: { sessionId: 's', key: 'a', contentIndex: 0, type: 'text', text: 'x' } } as never)
     c.acknowledge('s', 1)
-    expect((c as unknown as { conflation: Map<string, { held?: unknown }> }).conflation.get('s')!.held).toBeUndefined()
+    expect(stateOf(c).held).toBeUndefined()
   })
 })

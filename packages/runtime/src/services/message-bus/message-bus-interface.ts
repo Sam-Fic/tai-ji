@@ -56,8 +56,8 @@ export interface IMessageBus { // oe-exempt:20261129:framework:ports/DI 契约�
   subscribeBody?(sessionId: string, ws: BusClient, key: string, contentIndex: number): void
   /**
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：出站合并层据此
-   * 判定消费方滞后并合并同块 delta。可选成员，理由同 appendChatLogRecord（未装配 delta 合并器
-   * 的 bus 实现不提供即 no-op）。
+   * 只释放该连接的扣留批；省略 client 仅用于 legacy session 级调用。可选成员，理由同
+   * appendChatLogRecord（未装配 delta 合并器的 bus 实现不提供即 no-op）。
    */
   acknowledge?(sessionId: string, watermark: number, client?: BusClient): void
   /** 订阅建立时初始化该连接的背压基线（subscribe reply 的记录边界）。 */

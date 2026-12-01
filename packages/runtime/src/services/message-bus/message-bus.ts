@@ -476,7 +476,7 @@ export class MessageBus implements IMessageBus {
 
   /**
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：transport 层
-   * 路由到出站合并层——更新该连接的已 ack 水位，所有连接追平后放行合并批。无 reply。
+   * 路由到出站合并层——只更新该连接的已 ack 水位并释放其扣留批。无 reply。
    */
   acknowledge(sessionId: string, watermark: number, client?: BusClient): void {
     this.deltaBatch.acknowledge(sessionId, watermark, client)
@@ -756,7 +756,7 @@ export class MessageBus implements IMessageBus {
     // W0 观测：仅真实移除落事件（幂等重入不产生噪声）。
     if (wasSubscribed) {
       observeUnsubscribe(sessionId, state.subscribers.size)
-      this.deltaBatch.subscribersChanged(sessionId)
+      this.deltaBatch.subscribersChanged(sessionId, ws)
     }
     this.pruneEmptySession(sessionId)
   }
@@ -774,7 +774,7 @@ export class MessageBus implements IMessageBus {
     if (!subs) return
     for (const sid of subs) {
       this.sessions.get(sid)?.subscribers.delete(ws)
-      this.deltaBatch.subscribersChanged(sid)
+      this.deltaBatch.subscribersChanged(sid, ws)
       this.pruneEmptySession(sid)
     }
     this.wsSubscriptions.delete(ws)

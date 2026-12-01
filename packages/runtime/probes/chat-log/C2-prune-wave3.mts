@@ -3,6 +3,7 @@ const ws = {}
 const frames: Array<{ payload: { deltas?: unknown[] } }> = []
 const host = {
   broadcast: (_s: string, f: { payload: { deltas?: unknown[] } }) => { frames.push(f) },
+  sendTo: (_s: string, _c: object, f: { payload: { deltas?: unknown[] } }) => { frames.push(f) },
   broadcastSelective: (_s: string, pick: (c: object) => { payload: { deltas?: unknown[] } }) => { frames.push(pick(ws)) },
   observe: () => {}, epochOf: () => 1, subscribersOf: () => [ws], seqOf: () => 0,
 }

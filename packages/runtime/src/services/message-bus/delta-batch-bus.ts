@@ -43,6 +43,7 @@ export class DeltaBatchBusAdapter {
   constructor(private readonly host: DeltaBatchBusHost, registry?: SessionLogRegistry) {
     this.mode = chatLogConfig().deltaMode
     this.coalescer = new DeltaBatchCoalescer({
+      sendTo: (sid, client, frame) => this.sendTo(sid, client as BusClient, frame),
       broadcast: (sid, frame) => this.host.broadcastLoggedRecord(sid, frame),
       broadcastSelective: (sid, pick) => this.broadcastSelective(sid, pick),
       observe: (sid, frame) => this.host.recordize(sid, frame),
@@ -76,9 +77,9 @@ export class DeltaBatchBusAdapter {
     this.coalescer.registerSubscriber(sessionId, ws, watermark)
   }
 
-  /** 订阅成员变化：慢连接退订后重新评估并放行已追平的扣留批。 */
-  subscribersChanged(sessionId: string): void {
-    this.coalescer.subscribersChanged(sessionId)
+  /** 订阅成员变化：删除退订连接的 held / ack / body 订阅，其余连接不受影响。 */
+  subscribersChanged(sessionId: string, removedClient?: BusClient): void {
+    this.coalescer.subscribersChanged(sessionId, removedClient)
   }
 
   /** [chat-log conflation-ack] 消费方回水位（`client.ack`）：更新已 ack 水位并放行追平的扣留批。 */
@@ -94,6 +95,18 @@ export class DeltaBatchBusAdapter {
   /** body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
   subscribeBody(sessionId: string, ws: BusClient, key: string, contentIndex: number): void {
     this.coalescer.subscribeBody(sessionId, ws, key, contentIndex)
+  }
+
+  /** 单连接定向出站：复用既有广播段，订阅者集合只含目标连接。 */
+  private sendTo(sessionId: string, client: BusClient, frame: ServerMessage): void {
+    let payload: string
+    try {
+      payload = JSON.stringify(frame)
+    } catch (e) {
+      console.error('[message-bus] delta_batch serialization failed — frame dropped:', e)
+      return
+    }
+    this.host.broadcastText(sessionId, 'message.delta_batch', 'transient', Date.now(), new Set([client]), payload)
   }
 
   /**
