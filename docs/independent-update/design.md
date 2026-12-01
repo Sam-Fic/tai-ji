@@ -284,6 +284,7 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - apps/electron/main/holder/
 - apps/electron/main/supervisor/
 - apps/electron/main/main.ts
+- apps/electron/main/interfaces.ts
 - apps/electron/main/release-checker.ts
 - apps/electron/main/gateway/update-handlers.ts
 - apps/electron/main/test/
@@ -294,6 +295,8 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - packages/renderer/src/components/sidebar/UpdateButton.vue
 - packages/renderer/src/components/settings/UpdateCheckCard.vue
 - packages/renderer/src/composables/features/settings/
+- packages/renderer/src/lib/ipc.ts
+- packages/renderer/src/__tests__/
 - packages/renderer/src/i18n/locales/
 - packages/ui/src/locale/
 - .github/workflows/
@@ -307,7 +310,9 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - apps/electron/main/supervisor/process-tree/（三端口之 ProcessTreeOps；已在 supervisor/ 根内，单列明示）
 - packages/runtime/src/infra/subagent-control/endpoint/（三端口之 IpcEndpoint；已在 packages/runtime/src/ 根内，单列明示）
 - packages/shared/src/fs-semantics.ts（三端口之 FsSemantics 与派生能力表；已在 packages/shared/src/ 根内，单列明示）
-- .githooks/check_platform_divergences.py（门禁允许清单收窄 + 端口文件入白名单，P15 / B-P9）
+- .githooks/check_platform_divergences.py
+- .githooks/check_spawn_env_boundary.py
+- scripts/check-session-hidden-surface.mjs
 
 禁改路径（判定机制各枝不得触碰；其中标「holder 枝专属」的路径归执行层，只有 holder 枝可改——第一簇列为禁改的执行层路径已随本簇解禁进任务根）：
 - apps/electron/main/update/orchestrator.ts（纯逻辑编排器；兼容支接缝只在 gateway handler 层与 platform-updater 注入点，不改 installUpdate 签名）
