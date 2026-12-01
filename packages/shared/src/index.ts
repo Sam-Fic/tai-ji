@@ -227,9 +227,7 @@ export {
 // v1→v2 discovery.json 迁移纯函数（discovery-migrate.ts）
 export { migrateDiscoveryV1ToV2 } from './discovery-migrate'
 export type { ToolPermission, ThemeMode, ThemePreset } from './settings'
-export type {
-  PanelLeaf, WindowState,
-} from './panel'
+export type { PanelLeaf, WindowState } from './panel'
 // LLM 重试配置域（类型 + D8 合法域常量 + 校验纯函数，renderer 表单与 runtime 写入侧共用）
 export type { LlmRetryConfig, LlmRetryProviderConfig } from './llm-retry'
 export { LLM_RETRY_DOMAIN, LLM_RETRY_TAIJI_DEFAULTS, validateLlmRetryConfig } from './llm-retry'
@@ -353,7 +351,7 @@ export {
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
   UPDATE_CHECK, UPDATE_DOWNLOAD, UPDATE_INSTALL, UPDATE_GET_PRELOADED, UPDATE_GET_LAUNCH_RESULT, UPDATE_GET_PROXY_CONFIG, UPDATE_SET_PROXY_CONFIG, UPDATE_TEST_PROXY, UPDATE_GET_PENDING, UPDATE_GET_SETTINGS, UPDATE_SET_SETTINGS, UPDATE_OPEN_MANUAL_DIR, UPDATE_PROGRESS, UPDATE_ERROR,
-  GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED,
+  GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED, RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   SOUND_LIST, SOUND_PLAY,
   QUOTA_REFRESH_COOKIE,
   READ_FONT_BYTES,
@@ -498,6 +496,10 @@ export type {
 // 纯类型/常量/纯函数无 node 依赖，barrel 安全）。
 export type { RemoteAccessConfig, RemoteAccessUrl, RemoteAccessInfo, RemoteAccessToggleResult } from './remote-access'
 export { REMOTE_ACCESS_FILENAME, REMOTE_TOKEN_HEX64, isRemoteAccessConfigShape } from './remote-access'
+// 桌面端远程互连契约 SSOT（desktop-remote-connect 设计 M1 契约骨架——main/runtime/renderer
+// 三条开发流共同 import；纯类型/常量/纯函数无 node 依赖，barrel 安全）。
+export type { RuntimeHostInfo, RemoteLinkPhase, RemoteLinkFailureKind, RemoteLinkStatus, RemoteHostRecord, RemoteHostView, RemoteConnectParts } from './remote-link'
+export { REMOTE_PROTOCOL_VERSION, REMOTE_RESTART_EXIT_CODE, REMOTE_RESTART_FRAME_TYPE, REMOTE_RESTART_ACK_FRAME_TYPE, parseConnectionString, formatConnectionString } from './remote-link'
 // 导入会话 RPC 契约（pi / zcode 多源，runtime/renderer 两端共同 import；多源扩展见 docs/architecture/session-import-sources.md）
 export type {
   ImportSourceKind, ImportWarning, ImportErrorCode,

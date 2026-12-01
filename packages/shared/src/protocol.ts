@@ -26,6 +26,7 @@ import type { GitStatusResult } from './git'
 import type { PluginInfo } from './plugin'
 import type { RecentWorkspaceRecord } from './workspace'
 import type { LlmRetryConfig } from './llm-retry'
+import type { RuntimeHostInfo, RemoteLinkStatus } from './remote-link'
 // 重试规则域（subagent-observability §3.3.12）：形状 SSOT 在 ./retry-rules，本文件仅登记
 // type→payload 映射
 import type { RetryableErrorRule } from './retry-rules'
@@ -588,6 +589,16 @@ export interface RuntimeTargetSnapshot {
   port: number
   /** runtime WS auth token。 */
   token: string
+  // ── 远程互连扩展（desktop-remote-connect 设计，M1；形状 SSOT = ./remote-link）──
+  // 三字段全部可选：本机目标（现状路径）恒缺省，存量 supervisor 产出与消费方零改动
+  // 向后兼容；远程代理目标由 main RuntimeLink 在快照上补齐，renderer 据此判读差异面。
+
+  /** 连接模式：local = 本机 spawn（现状，缺省等同）；remote-proxy = main 经远程 WS 透转。 */
+  mode?: 'local' | 'remote-proxy'
+  /** 远程主机信息（remote-proxy 态由 auth ack 握手学得；local 恒缺省）。 */
+  hostInfo?: RuntimeHostInfo
+  /** 远程连接状态（remote-proxy 态随 RuntimeLink 相位更新；local 恒缺省）。 */
+  linkStatus?: RemoteLinkStatus
 }
 
 /**
