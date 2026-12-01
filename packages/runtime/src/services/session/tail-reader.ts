@@ -1,4 +1,4 @@
-import { readFileSync, statSync, openSync, closeSync, readSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import type {
   ConfirmedEntry,
   FileChangeRecord,
@@ -7,7 +7,9 @@ import type {
   ServerMessage,
 } from '@taiji/shared'
 import { InflightTracker, MESSAGE_START_KIND } from './event-interpreter-inflight-tracker.js'
-import { isRecord, readTailFileIdentity, rememberRecentLine, scanTailLine, type TailLine } from './tail-reader-file.js'
+import { initializeTailFile, isRecord, readTailFileIdentityInfo, rememberRecentLine, type TailLine } from './tail-reader-file.js'
+import { scanTailFileChunk } from './tail-reader-scan.js'
+import { fileChangeRecordFromFrame, noticeRecordFromFrame } from './tail-reader-records.js'
 import { frameKey, frameRoleAndDigest, lineMatchesPending, tailLineRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
 import { buildTailReaderSnapshot, readTailReaderEntriesSince, TailReaderFileSnapshotCache, tailReaderPendingMessages } from './tail-reader-snapshot.js'
 import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
@@ -15,7 +17,6 @@ import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnap
 export type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
 export { TailReaderRegistry } from './tail-reader-registry.js'
 
-const NEWLINE_BYTE = 0x0a
 const UNMATCHED_LINE_LIMIT = 256
 const SAMPLE_PRECISION = 3
 
@@ -28,6 +29,8 @@ export class TailReader {
   private lastPiEntryId: string | undefined
   private logIdentity: string | undefined
   private logFilePath: string | undefined
+  private lastStatSize = -1
+  private identityCheckRequested = false
   private initialized = false
   private pathChangedThisTick = false
   private pairingFailureNotified = false
@@ -38,6 +41,8 @@ export class TailReader {
   private readonly unmatchedLines: TailLine[] = []
   private readonly recentLines: TailLine[] = []
   private readonly alias = new Map<string, string>()
+  private aliasRevision = 0
+  private initializationMs = 0
   private readonly notices = new Map<string, NoticeRecord>()
   private readonly fileChanges = new Map<string, FileChangeRecord>()
   private readonly tracker = new InflightTracker()
@@ -59,14 +64,18 @@ export class TailReader {
 
   bumpPathVersion(): void {
     this.pathVersionValue = { ...this.pathVersionValue, n: this.pathVersionValue.n + 1 }
+    this.fileSnapshotCache.clear()
+  }
+
+  private resetForFileRestart(): void {
     this.notices.clear()
     this.fileChanges.clear()
     this.pendingConfirm.length = 0
     this.unmatchedLines.length = 0
     this.recentLines.length = 0
     this.alias.clear()
+    this.aliasRevision = 0
     this.tracker.reset()
-    this.fileSnapshotCache.clear()
     this.lastLineEntryId = undefined
     this.lastPiEntryId = undefined
   }
@@ -81,33 +90,18 @@ export class TailReader {
     if (this.initialized) return true
     const filePath = this.deps.resolveFile(this.sessionId)
     if (filePath === undefined) return false
+    const initStarted = performance.now()
     try {
-      const buffer = readFileSync(filePath)
-      const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
-      const lines = buffer.subarray(0, completeEnd).toString('utf8').split('\n')
-      if (lines.at(-1) === '') lines.pop()
-      const hasPending = this.pendingConfirm.length > 0
-      this.cursor = hasPending ? 0 : completeEnd
-      this.tailOrdinal = hasPending ? -1 : lines.length - 1
-      if (!hasPending) {
-        for (let ordinal = 0; ordinal < lines.length; ordinal += 1) {
-          const raw = lines[ordinal]!
-          if (raw.trim() === '') continue
-          const line = scanTailLine(raw, ordinal)
-          if (line.malformed === true) continue
-          rememberRecentLine(this.recentLines, line)
-          if (line.type === 'session') {
-            if (typeof line.entry?.['id'] === 'string') this.logIdentity = line.entry['id']
-            continue
-          }
-          if (line.entryId !== '') {
-            this.tailEntryId = line.entryId
-            this.lastLineEntryId = line.entryId
-          }
-        }
-      }
+      const state = initializeTailFile(filePath, this.pendingConfirm.length > 0, this.recentLines)
+      this.cursor = state.cursor
+      this.tailOrdinal = state.tailOrdinal
+      this.tailEntryId = state.tailEntryId
+      this.lastLineEntryId = state.lastLineEntryId
+      this.logIdentity = state.logIdentity
       this.logFilePath = filePath
+      this.lastStatSize = statSync(filePath).size
       this.initialized = true
+      this.initializationMs = performance.now() - initStarted
       return true
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -194,33 +188,14 @@ export class TailReader {
         this.drainPending()
         break
       case 'message.notice': {
-        const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
-        if (key === '' || kind === undefined) break
-        this.notices.set(key, {
-          key,
-          kind,
-          ...(typeof payload['text'] === 'string' ? { text: payload['text'] } : {}),
-          ...(typeof payload['variant'] === 'string' ? { variant: payload['variant'] } : {}),
-          ...(isRecord(payload['details']) ? { details: payload['details'] } : {}),
-          afterOrdinal: typeof payload['afterOrdinal'] === 'number' ? payload['afterOrdinal'] : this.tailOrdinal,
-        })
+        const record = noticeRecordFromFrame(frame, this.tailOrdinal)
+        if (record !== undefined) this.notices.set(record.key, record)
         break
       }
       case 'message.file_changes':
       case 'message.changeSetInvalidated': {
-        const messageId = typeof payload['messageId'] === 'string' ? payload['messageId'] : undefined
-        const recordKey = key !== '' ? key : messageId ?? this.sessionId
-        const invalidated = frame.type === 'message.changeSetInvalidated'
-        this.fileChanges.set(recordKey, {
-          key: recordKey,
-          status: invalidated
-            ? 'superseded'
-            : (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
-          ...(messageId !== undefined ? { messageId } : {}),
-          ...(Array.isArray(payload['fileChanges']) ? { fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'] } : {}),
-          isFullSet: invalidated ? false : payload['isFullSet'] === true,
-          afterOrdinal: this.tailOrdinal,
-        })
+        const record = fileChangeRecordFromFrame(frame, this.tailOrdinal, this.sessionId)
+        if (record !== undefined) this.fileChanges.set(record.key, record)
         break
       }
       case 'message.bashStart':
@@ -238,96 +213,97 @@ export class TailReader {
   }
 
   tick(prepared?: PendingConfirm): void {
-    const started = performance.now()
     let bytesRead = 0
+    let identityBytesRead = 0
     let oversize = false
-    let fileMs = 0
+    let statMs = 0
+    let identityMs = 0
+    let readMs = 0
+    let parseMs = 0
     this.pathChangedThisTick = false
     try {
       if (!this.initializeFromDisk()) return
       const filePath = this.deps.resolveFile(this.sessionId)
       if (filePath === undefined) return
       let size: number
+      const statStarted = performance.now()
       try {
         size = statSync(filePath).size
+        statMs = performance.now() - statStarted
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           console.warn(`[tail-reader] stat failed sid=${this.sessionId}:`, error)
         }
         return
       }
-      const identity = readTailFileIdentity(filePath)
-      if (size < this.cursor || filePath !== this.logFilePath
-        || (identity !== undefined && this.logIdentity !== undefined && identity !== this.logIdentity)) {
-        this.restartFromDisk(filePath)
+      const pathChanged = filePath !== this.logFilePath
+      const sizeChanged = size !== this.lastStatSize
+      const identityStarted = performance.now()
+      const identityChanged = pathChanged || sizeChanged || this.identityCheckRequested
+        ? readTailFileIdentityInfo(filePath)
+        : undefined
+      identityMs = identityChanged === undefined ? 0 : performance.now() - identityStarted
+      if (identityChanged !== undefined) identityBytesRead = identityChanged.bytesRead
+      this.identityCheckRequested = false
+      const identityMismatch = identityChanged !== undefined && this.logIdentity !== undefined
+        && identityChanged.id !== undefined && identityChanged.id !== this.logIdentity
+      const identityLost = identityChanged !== undefined && this.logIdentity !== undefined && identityChanged.id === undefined
+      if (pathChanged || size < this.cursor || identityMismatch || identityLost) {
+        this.restartFromDisk(filePath, identityChanged?.id)
+        const restatStarted = performance.now()
         try {
           size = statSync(filePath).size
+          statMs += performance.now() - restatStarted
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
             console.warn(`[tail-reader] restat failed sid=${this.sessionId}:`, error)
           }
           return
         }
-      } else if (identity !== undefined) {
-        this.logIdentity = identity
+      } else if (identityChanged !== undefined) {
+        this.logIdentity = identityChanged.id
+        this.logFilePath = filePath
       }
-      fileMs = performance.now() - started
+      this.lastStatSize = size
+      const scannedLines: TailLine[] = []
+      const chainChangedLines = new Set<TailLine>()
       if (size > this.cursor) {
-        const length = size - this.cursor
-        const buffer = Buffer.alloc(length)
-        let read = 0
+        let scan: ReturnType<typeof scanTailFileChunk>
         try {
-          const fd = openSync(filePath, 'r')
-          try {
-            read = readSync(fd, buffer, 0, length, this.cursor)
-          } finally {
-            closeSync(fd)
-          }
+          scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size)
         } catch (error) {
           console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
           return
         }
-        bytesRead = read
-        const chunk = buffer.subarray(0, read)
-        const lastNewline = chunk.lastIndexOf(NEWLINE_BYTE)
-        if (lastNewline < 0) return
-        const complete = chunk.subarray(0, lastNewline + 1)
-        const lines = complete.toString('utf8').split('\n')
-        lines.pop()
-        let nextCursor = this.cursor
-        for (const raw of lines) {
-          const lineStart = nextCursor
-          nextCursor += Buffer.byteLength(raw, 'utf8') + 1
-          const line = scanTailLine(raw, this.tailOrdinal + 1)
-          if (line.malformed === true) {
-            this.cursor = lineStart
-            console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${line.ordinal}; cursor held before line`)
-            return
-          }
-          const ordinal = line.ordinal
-          this.tailOrdinal = ordinal
-          this.cursor = nextCursor
-          oversize ||= line.oversize
+        bytesRead = scan.bytesRead
+        oversize = scan.oversize
+        readMs = scan.readMs
+        parseMs = scan.parseMs
+        this.cursor = scan.cursor
+        this.tailOrdinal = scan.tailOrdinal
+        if (scan.malformed !== undefined) {
+          console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${scan.malformed.ordinal}; cursor held before line`)
+          return
+        }
+        for (const line of scan.lines) {
           rememberRecentLine(this.recentLines, line)
           if (line.type === 'session') continue
-          let chainChanged = false
           if (!this.pathChangedThisTick && this.lastLineEntryId !== undefined && line.parentId !== this.lastLineEntryId) {
             this.pathChangedThisTick = true
-            chainChanged = true
             this.bumpPathVersion()
+            chainChangedLines.add(line)
           }
           if (line.entryId !== '') {
             this.tailEntryId = line.entryId
             this.lastLineEntryId = line.entryId
           }
-          if (chainChanged) {
-            rememberRecentLine(this.recentLines, line)
-            this.pushCurrentSnapshot()
-          }
-          this.processLine(line, prepared)
+          scannedLines.push(line)
         }
       }
-      fileMs = performance.now() - started
+      for (const line of scannedLines) {
+        if (chainChangedLines.has(line)) this.pushCurrentSnapshot()
+        this.processLine(line, prepared)
+      }
       this.matchLines(this.unmatchedLines, prepared)
       if (this.pendingConfirm.length > 0) this.matchLines(this.recentLines, prepared, true)
       if (this.unmatchedLines.length > UNMATCHED_LINE_LIMIT) {
@@ -365,25 +341,33 @@ export class TailReader {
         this.pushCurrentSnapshot()
       }
     } finally {
+      const initMs = this.initializationMs
+      this.initializationMs = 0
       console.debug('[tail-reader] sample', JSON.stringify({
         sid: this.sessionId,
-        ms: Number((fileMs || (performance.now() - started)).toFixed(SAMPLE_PRECISION)),
-        bytes: bytesRead,
+        ms: Number((statMs + identityMs + readMs + parseMs).toFixed(SAMPLE_PRECISION)),
+        bytes: bytesRead + identityBytesRead,
         oversize,
+        statMs: Number(statMs.toFixed(SAMPLE_PRECISION)),
+        identityMs: Number(identityMs.toFixed(SAMPLE_PRECISION)),
+        readMs: Number(readMs.toFixed(SAMPLE_PRECISION)),
+        parseMs: Number(parseMs.toFixed(SAMPLE_PRECISION)),
+        initMs: Number(initMs.toFixed(SAMPLE_PRECISION)),
       }))
     }
   }
 
-  private restartFromDisk(filePath: string): void {
+  private restartFromDisk(filePath: string, identityId?: string): void {
     console.warn('[tail-reader] file identity changed; rebuilding snapshot', {
       sessionId: this.sessionId,
       pathVersion: this.pathVersionValue.n + 1,
     })
     this.bumpPathVersion()
+    this.resetForFileRestart()
     this.cursor = 0
     this.tailOrdinal = -1
     this.tailEntryId = undefined
-    this.logIdentity = readTailFileIdentity(filePath)
+    this.logIdentity = identityId ?? readTailFileIdentityInfo(filePath).id
     this.initialized = false
     this.observedMessageStart = false
     this.observedTurnComplete = false
@@ -445,6 +429,8 @@ export class TailReader {
 
   private buildPairedFrame(pending: PendingConfirm, line: TailLine): ServerMessage {
     this.alias.set(line.entryId, pending.key)
+    this.aliasRevision += 1
+    line.confirmed = true
     const payload: Record<string, unknown> = withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {})
     payload['key'] = pending.key
     payload['ordinal'] = line.ordinal
@@ -473,6 +459,7 @@ export class TailReader {
   }
 
   snapshot(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
+    this.identityCheckRequested = true
     this.tick()
     return this.snapshotInternal(query)
   }
@@ -485,6 +472,7 @@ export class TailReader {
       tailEntryId: this.tailEntryId,
       pathVersion: this.pathVersion,
       alias: this.alias,
+      aliasRevision: this.aliasRevision,
       tracker: this.tracker,
       observedMessageStart: this.observedMessageStart,
       observedTurnComplete: this.observedTurnComplete,
@@ -498,15 +486,15 @@ export class TailReader {
 
   private pushCurrentSnapshot(): void {
     if (this.deps.pushSnapshot === undefined) return
-    this.deps.pushSnapshot(this.sessionId, this.snapshotInternal())
+    this.deps.pushSnapshot(this.sessionId, this.snapshotInternal({ includeOversizeBodies: true }))
   }
 
   entriesSince(fromOrdinal: number): ConfirmedEntry[] {
     return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, fromOrdinal)
   }
 
-  confirms(sinceOrdinal = -1): ConfirmedEntry[] {
-    return this.entriesSince(sinceOrdinal)
+  confirms(sinceOrdinal = -1, activeOnly = true): ConfirmedEntry[] {
+    return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, sinceOrdinal, activeOnly)
   }
 
   dump(sinceOrdinal?: number): TailReaderDump {
@@ -516,7 +504,7 @@ export class TailReader {
       watermark: this.tailOrdinal,
       pathVersion: this.pathVersion,
       leafEntryId: this.tailEntryId ?? null,
-      confirms: this.confirms(sinceOrdinal),
+      confirms: this.confirms(sinceOrdinal, false),
       pending: tailReaderPendingMessages(this.pendingConfirm),
       aliases: [...this.alias.entries()].map(([entryId, key]) => ({ entryId, key })),
       notices: [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal),

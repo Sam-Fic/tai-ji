@@ -12,6 +12,7 @@ export interface TailReaderSnapshotSource { // oe-exempt:20261202:framework:х┐лч
   tailEntryId: string | undefined
   pathVersion: PathVersion
   alias: ReadonlyMap<string, string>
+  aliasRevision: number
   tracker: InflightTracker
   observedMessageStart: boolean
   observedTurnComplete: boolean
@@ -44,20 +45,23 @@ export class TailReaderFileSnapshotCache {
       source.tailEntryId,
       source.pathVersion.instance,
       source.pathVersion.n,
-      source.alias.size,
+      source.aliasRevision,
       query?.limitTurns,
       query?.maxBytes,
       query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
+      query?.includeOversizeBodies === true,
     ])
     if (key === this.key && this.value !== undefined) return this.value
     const leafEntryId = query?.leafEntryId === undefined ? source.tailEntryId ?? null : query.leafEntryId
-    const active = selectActiveEntriesFromLeaf(readTailFileEntries(source.filePath, source.cursor), leafEntryId)
+    const active = selectActiveEntriesFromLeaf(
+      readTailFileEntries(source.filePath, source.cursor, query?.includeOversizeBodies === true),
+      leafEntryId,
+    )
     const window = selectWindowEntries(active, query)
     const ordinalByEntryId = new Map<string, number>()
-    for (const item of window) {
-      if (typeof item.entry['id'] === 'string') ordinalByEntryId.set(item.entry['id'], item.ordinal)
-    }
-    const messages = replayEntries(window.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
+    for (const item of window) ordinalByEntryId.set(item.entryId, item.ordinal)
+    const replayable = window.filter((item) => item.entry !== undefined)
+    const messages = replayEntries(replayable.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
       const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
       const alias = message.piEntryId === undefined ? undefined : source.alias.get(message.piEntryId)
       return {
@@ -130,18 +134,20 @@ export function readTailReaderEntriesSince(
   cursor: number,
   alias: ReadonlyMap<string, string>,
   fromOrdinal: number,
+  activeOnly = true,
 ): ConfirmedEntry[] {
-  return selectActiveEntries(readTailFileEntries(filePath, cursor))
+  const fileEntries = readTailFileEntries(filePath, cursor)
+  const entries = activeOnly ? selectActiveEntries(fileEntries) : fileEntries
+  return entries
     .filter((item) => item.ordinal > fromOrdinal)
     .map((item) => {
-      const entryId = typeof item.entry['id'] === 'string' ? item.entry['id'] : ''
-      const key = alias.get(entryId)
+      const key = alias.get(item.entryId)
       return {
         ordinal: item.ordinal,
-        entryId,
+        entryId: item.entryId,
         ...(key !== undefined ? { key } : {}),
-        entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']>,
-        type: typeof item.entry['type'] === 'string' ? item.entry['type'] : undefined,
+        ...(item.entry !== undefined ? { entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']> } : {}),
+        ...(item.type !== undefined ? { type: item.type } : {}),
       }
     })
 }

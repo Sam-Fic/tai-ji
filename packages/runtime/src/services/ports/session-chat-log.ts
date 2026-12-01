@@ -12,6 +12,7 @@ export interface ChatLogSnapshotQuery { // oe-exempt:20261202:framework:快照�
   limitTurns?: number
   maxBytes?: number
   leafEntryId?: string | null
+  includeOversizeBodies?: boolean
 }
 
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */

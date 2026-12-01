@@ -25,6 +25,10 @@ import { SessionLogRegistry } from '../services/session-log/session-log.js'
 import { SessionLogService } from '../services/session-log/session-log-service.js'
 import { TailReader } from '../services/session/tail-reader.js'
 import { TailReaderRegistry } from '../services/session/tail-reader-registry.js'
+import { scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '../services/session/tail-reader-file.js'
+import { frameRoleAndDigest, lineMatchesPending } from '../services/session/tail-reader-frame.js'
+import { TailReaderFileSnapshotCache, type TailReaderSnapshotSource } from '../services/session/tail-reader-snapshot.js'
+import { InflightTracker } from '../services/session/event-interpreter-inflight-tracker.js'
 import type { ServerMessage } from '@taiji/shared'
 
 const SID = 'sess-chatlog-b2'
@@ -429,5 +433,110 @@ describe('chat-log 尾读：确定性配对竞态回归', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
+  })
+})
+
+describe('tail reader 180KB hot path', () => {
+  const hotEntry = {
+    type: 'message',
+    id: 'hot-180k',
+    parentId: null,
+    timestamp: '2026-12-02T00:00:00.000Z',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(180 * 1024) }], timestamp: 1 },
+  }
+
+  it('normal line parses once and does not run field regexes', () => {
+    const raw = JSON.stringify(hotEntry)
+    const parse = vi.spyOn(JSON, 'parse')
+    const exec = vi.spyOn(RegExp.prototype, 'exec')
+    let line: ReturnType<typeof scanTailLine>
+    let parseCalls = 0
+    let execCalls = 0
+    try {
+      line = scanTailLine(raw, 0)
+      parseCalls = parse.mock.calls.length
+      execCalls = exec.mock.calls.length
+    } finally {
+      parse.mockRestore()
+      exec.mockRestore()
+    }
+    expect(parseCalls).toBe(1)
+    expect(execCalls).toBe(0)
+    expect(line!.entryId).toBe('hot-180k')
+    expect(line!.role).toBe('assistant')
+    expect(line!.parentId).toBeNull()
+  })
+
+  it('oversize line never parses and only then uses field regexes', () => {
+    const raw = JSON.stringify({
+      ...hotEntry,
+      message: { ...hotEntry.message, content: [{ type: 'text', text: 'x'.repeat(TAIL_READ_INLINE_MAX_BYTES + 1024) }] },
+    })
+    const parse = vi.spyOn(JSON, 'parse')
+    const exec = vi.spyOn(RegExp.prototype, 'exec')
+    let line: ReturnType<typeof scanTailLine>
+    let parseCalls = 0
+    let execCalls = 0
+    try {
+      line = scanTailLine(raw, 0)
+      parseCalls = parse.mock.calls.length
+      execCalls = exec.mock.calls.length
+    } finally {
+      parse.mockRestore()
+      exec.mockRestore()
+    }
+    expect(parseCalls).toBe(0)
+    expect(execCalls).toBeGreaterThan(0)
+    expect(execCalls).toBeLessThanOrEqual(4)
+    expect(line!.oversize).toBe(true)
+    expect(line!.entryId).toBe('hot-180k')
+    expect(line!.role).toBe('assistant')
+  })
+
+  it('pairing stringifies the 180KB line once across repeated matches', () => {
+    const line = scanTailLine(JSON.stringify(hotEntry), 0)
+    const frame = { type: 'message.message_end', payload: { sessionId: SID, key: 'hot-key', entry: hotEntry } } as ServerMessage
+    const digest = frameRoleAndDigest(frame)
+    const pending = digest === undefined ? undefined : { key: 'hot-key', ...digest, frame, forwarded: false }
+    const stringify = vi.spyOn(JSON, 'stringify')
+    let first = false
+    let second = false
+    let stringifyCalls = 0
+    try {
+      first = lineMatchesPending(line, pending!)
+      second = lineMatchesPending(line, pending!)
+      stringifyCalls = stringify.mock.calls.length
+    } finally {
+      stringify.mockRestore()
+    }
+    expect(stringifyCalls).toBe(1)
+    expect(first).toBe(true)
+    expect(second).toBe(true)
+  })
+
+  it('snapshot cache invalidates on alias revision even when alias size is unchanged', () => {
+    const cache = new TailReaderFileSnapshotCache()
+    const source: TailReaderSnapshotSource = {
+      filePath: undefined,
+      cursor: 0,
+      tailOrdinal: -1,
+      tailEntryId: undefined,
+      pathVersion: { instance: 'probe', n: 0 },
+      alias: new Map([['e1', 'key-one']]),
+      aliasRevision: 1,
+      tracker: new InflightTracker(),
+      observedMessageStart: false,
+      observedTurnComplete: false,
+      active: true,
+      pendingConfirm: [],
+      notices: new Map(),
+      fileChanges: new Map(),
+      fileCache: cache,
+    }
+    const first = cache.read(source)
+    expect(cache.read(source)).toBe(first)
+    expect(source.alias.size).toBe(1)
+    source.aliasRevision += 1
+    expect(cache.read(source)).not.toBe(first)
   })
 })

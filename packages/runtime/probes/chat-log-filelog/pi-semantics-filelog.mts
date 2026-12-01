@@ -45,15 +45,17 @@ writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
 }))
 writeFileSync(scriptFile, JSON.stringify([{ text: 'PI_SEMANTICS_FAUX_OK', stopReason: 'stop' }]))
 writeFileSync(probeExtension, `
-import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 export default function(pi) {
   const marker = process.env.TAIJI_PI_SEMANTICS_MARKER
+  const fixtureDir = process.env.TAIJI_PI_SEMANTICS_FIXTURE_DIR
   const write = (value) => appendFileSync(marker, JSON.stringify(value) + '\\n')
-  const diskEntries = (ctx) => {
+  const diskRows = (ctx) => {
     const file = ctx.sessionManager.getSessionFile()
     if (!file || !existsSync(file)) return []
-    return readFileSync(file, 'utf8').split('\\n').filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.type !== 'session')
+    return readFileSync(file, 'utf8').split('\\n').filter(Boolean)
   }
+  const diskEntries = (ctx) => diskRows(ctx).map((line) => JSON.parse(line)).filter((entry) => entry.type !== 'session')
   pi.on('message_start', (event, ctx) => {
     write({ kind: 'message_start', role: event.message?.role })
   })
@@ -69,10 +71,22 @@ export default function(pi) {
       hasEntryId: 'entryId' in event || 'id' in event || 'entryId' in message || 'id' in message,
       diskHasMessage,
     })
+    if (fixtureDir && message?.role === 'assistant') {
+      writeFileSync(fixtureDir + '/message-end.json', JSON.stringify(event, null, 2) + '\\n')
+    }
   })
   pi.on('agent_end', (_event, ctx) => {
+    pi.appendEntry('probe:entry', { ok: true })
     const entries = ctx.sessionManager.getEntries()
     const rows = diskEntries(ctx)
+    if (fixtureDir) {
+      const assistant = entries.find((entry) => entry.type === 'message' && entry.message?.role === 'assistant')
+      const raw = diskRows(ctx).find((line) => {
+        const entry = JSON.parse(line)
+        return entry.type === 'message' && entry.message?.role === 'assistant' && entry.message?.timestamp === assistant?.message?.timestamp
+      })
+      if (raw) writeFileSync(fixtureDir + '/session-line.json', raw + '\\n')
+    }
     write({
       kind: 'agent_end',
       entryRoles: entries.filter((entry) => entry.type === 'message').map((entry) => entry.message.role),
@@ -152,10 +166,13 @@ try {
   assert.ok(ends.every((marker) => marker['diskHasMessage'] === false), 'message_end must precede file append')
   assert.deepEqual(final!['entryIds'], final!['diskIds'], 'agent_end observes synchronous file append')
   const entryAppended = events.filter((event) => event['type'] === 'entry_appended')
+  assert.ok(entryAppended.length > 0, 'pi entry_appended must be observed at least once')
   assert.ok(entryAppended.every((event) => {
     const entry = event['entry']
-    return typeof entry === 'object' && entry !== null && ['custom', 'custom_message'].includes((entry as Record<string, unknown>)['type'] as string)
-  }), 'pi entry_appended emits only custom entry classes')
+    return typeof entry === 'object' && entry !== null
+      && ['custom', 'custom_message', 'context_edit'].includes((entry as Record<string, unknown>)['type'] as string)
+  }), 'pi entry_appended emits only non-message entry classes')
+  assert.ok(entryAppended.every((event) => (event['entry'] as Record<string, unknown>)['type'] !== 'message'), 'ordinary messages must not emit entry_appended')
 
   const rpcMode = readFileSync(join(repoDir, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'modes', 'rpc', 'rpc-mode.js'), 'utf8')
   const extensionTypes = readFileSync(join(repoDir, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'core', 'extensions', 'types.d.ts'), 'utf8')
@@ -164,7 +181,8 @@ try {
   assert.ok(extensionTypes.includes('navigateTree'), 'tree navigation belongs to extension context')
   assert.ok(events.some((event) => event['type'] === 'message_end'
     && JSON.stringify(event).includes('PI_SEMANTICS_FAUX_OK')), 'faux assistant response missing')
-  console.log('PI_SEMANTICS_OK process=pi entry_appended=custom-only navigation=extension-context')
+  const observedEntryTypes = entryAppended.map((event) => (event['entry'] as Record<string, unknown>)['type'])
+  console.log(`PI_SEMANTICS_OK process=pi entry_appended=${observedEntryTypes.join(',')} navigation=extension-context`)
 } finally {
   child.stdin.end()
   child.kill('SIGTERM')

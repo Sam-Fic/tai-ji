@@ -8,6 +8,29 @@ export interface SessionLeafVerifyDeps { // oe-exempt:20261202:framework:快照�
   publish(sessionId: string, frame: ServerMessage): void
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function fileTailIsAncestor(fileLeaf: string | undefined, leafId: string | null, entries: readonly unknown[]): boolean {
+  if (leafId === (fileLeaf ?? null)) return true
+  if (leafId === null || fileLeaf === undefined) return false
+  const byId = new Map<string, Record<string, unknown>>()
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry['id'] !== 'string') continue
+    byId.set(entry['id'], entry)
+  }
+  const seen = new Set<string>()
+  let current: string | null = leafId
+  while (current !== null && !seen.has(current)) {
+    if (current === fileLeaf) return true
+    seen.add(current)
+    const entry = byId.get(current)
+    current = entry !== undefined && typeof entry['parentId'] === 'string' ? entry['parentId'] : null
+  }
+  return false
+}
+
 function isEntryNotFound(error: unknown): boolean {
   return error instanceof Error && error.message.includes('Entry not found')
 }
@@ -45,11 +68,11 @@ export async function verifySessionLeafAfterReply(
     && typeof (latestEntryId as Record<string, unknown>)['id'] === 'string') {
     deps.chatLog.notePiEntryId?.(sessionId, (latestEntryId as Record<string, unknown>)['id'] as string)
   }
-  if (result.entries.length > 0 || result.leafId === cut.leafEntryId) return
+  if (fileTailIsAncestor(fileLeaf, result.leafId, result.entries)) return
   const current = deps.chatLog.pathVersion?.(sessionId)
   if (current !== undefined && (current.instance !== cut.pathVersion.instance || current.n !== cut.pathVersion.n)) return
   deps.chatLog.bumpPathVersion?.(sessionId)
-  const rebuilt = deps.chatLog.snapshot(sessionId, { leafEntryId: result.leafId })
+  const rebuilt = deps.chatLog.snapshot(sessionId, { leafEntryId: result.leafId, includeOversizeBodies: true })
   if (rebuilt === undefined) return
   deps.publish(sessionId, {
     type: 'session.snapshot',

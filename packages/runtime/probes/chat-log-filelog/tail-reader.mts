@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerMessage } from '@taiji/shared'
 import { TailReader } from '../../src/services/session/tail-reader.js'
-import { TAIL_READ_INLINE_MAX_BYTES } from '../../src/services/session/tail-reader-file.js'
-import { digestOf, messageRole } from '../../src/services/session/tail-reader-frame.js'
+import { scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '../../src/services/session/tail-reader-file.js'
+import { digestOf, frameRoleAndDigest, lineMatchesPending, messageRole } from '../../src/services/session/tail-reader-frame.js'
 import { buildTailReaderSnapshotView } from '../../src/services/session-log/session-log-service.js'
 import { verifySessionLeafAfterReply } from '../../src/transport/session-leaf-verify.js'
 import type { ChatLogSnapshotView, SessionChatLogPort } from '../../src/services/ports/session-chat-log.js'
@@ -46,6 +46,10 @@ function entry(id: string, parentId: string | null, role: string, text: string):
 
 function customEntry(id: string, parentId: string | null, content: string): Record<string, unknown> {
   return { type: 'custom_message', customType: 'probe.custom', content, id, parentId, timestamp: new Date().toISOString() }
+}
+
+function customMappingEntry(id: string, parentId: string | null): Record<string, unknown> {
+  return { type: 'custom', customType: 'taiji.client-msg-id', data: { clientUuid: 'probe' }, id, parentId, timestamp: new Date().toISOString() }
 }
 
 function append(file: string, value: Record<string, unknown>): void {
@@ -107,6 +111,20 @@ function normalAndOrdering(): void {
     const frame = reader.prepareMessageEnd(endFrame(value, 'k-custom'))
     equal((frame.payload as Record<string, unknown>)['ordinal'], 1, 'custom pairing ordinal')
     equal(frames.length, 0, 'custom pairing emits no independent confirmation')
+  }
+  {
+    const file = newFile()
+    const { reader, frames } = harness(file)
+    reader.tick()
+    const value = customEntry('c-real', null, 'real-custom-body')
+    const stdoutEntry = {
+      type: 'message',
+      message: { role: 'custom', customType: 'probe.custom', content: 'real-custom-body' },
+    }
+    append(file, value)
+    const frame = reader.prepareMessageEnd(endFrame(stdoutEntry, 'k-custom-real'))
+    equal((frame.payload as Record<string, unknown>)['ordinal'], 1, 'real custom message_end pairs with custom_message line')
+    equal(frames.length, 0, 'real custom pairing emits no independent confirmation')
   }
   {
     const file = newFile()
@@ -181,9 +199,31 @@ function failuresAndPaths(): void {
   }
   {
     const file = newFile()
+    const { reader, frames, snapshots } = harness(file)
+    reader.tick()
+    append(file, entry('root-pending', null, 'bashExecution', 'root'))
+    reader.tick()
+    frames.length = 0
+    const pending = entry('pending-line', 'broken-line', 'assistant', 'pending-body')
+    reader.prepareMessageEnd(endFrame(pending, 'k-pending-chain'))
+    reader.observeFrame({ type: 'message.notice', payload: { sessionId: 'probe', key: 'chain-notice', kind: 'probe', text: 'keep' } })
+    append(file, entry('broken-line', 'wrong-parent', 'bashExecution', 'broken'))
+    reader.tick()
+    const snapshot = snapshots[0] as { pending?: Array<{ id?: string }>; notices?: Array<{ key?: string }> } | undefined
+    check(snapshot?.pending?.some((message) => message.id === 'k-pending-chain') === true, 'chain break snapshot preserves pending layer')
+    check(snapshot?.notices?.some((notice) => notice.key === 'chain-notice') === true, 'chain break snapshot preserves notices')
+    append(file, pending)
+    reader.tick()
+    equal(reader.snapshot().pending.length, 0, 'pending line confirms after chain break')
+    check(frames.some((frame) => frame.type === 'message.message_end'
+      && (frame.payload as Record<string, unknown>)['key'] === 'k-pending-chain'
+      && (frame.payload as Record<string, unknown>)['ordinal'] === 3), 'pending message_end closes with ordinal after chain break')
+  }
+  {
+    const file = newFile()
     const { reader } = harness(file)
     reader.tick()
-    append(file, customEntry('map', null, 'mapping'))
+    append(file, customMappingEntry('map', null))
     append(file, entry('assistant', 'map', 'assistant', 'mapped'))
     const { warnings } = captureWarnings(() => reader.tick())
     equal(warnings.length, 0, 'custom mapping row is a valid chain link')
@@ -209,6 +249,17 @@ function failuresAndPaths(): void {
     reader.tick()
     equal(reader.pathVersion.n, before + 2, 'header identity change bumps pathVersion')
     equal(snapshots.length, 2, 'identity change pushes snapshot')
+  }
+  {
+    const file = newFile()
+    const { reader } = harness(file)
+    reader.tick()
+    append(file, entry('dump-root', null, 'user', 'root'))
+    append(file, entry('dump-left', 'dump-root', 'assistant', 'left'))
+    append(file, entry('dump-right', 'dump-root', 'assistant', 'right'))
+    reader.tick()
+    equal(reader.dump(1).confirms.map((item) => item.ordinal), [2, 3], 'logDump returns all physical branch lines with exclusive sinceOrdinal')
+    equal(reader.entriesSince(1).map((item) => item.ordinal), [3], 'subscribe entries remain active-only')
   }
   {
     const file = newFile()
@@ -250,15 +301,20 @@ function thresholds(): void {
       return originalParse(text, reviver)
     }) as typeof JSON.parse
     let frame: ServerMessage
+    let dump: ReturnType<TailReader['dump']>
     try {
       frame = reader.prepareMessageEnd(endFrame(value, 'k-large'))
+      reader.snapshot()
+      dump = reader.dump()
     } finally {
       JSON.parse = originalParse
     }
-    equal(parsedLarge, false, 'oversize line never reaches JSON.parse')
+    equal(parsedLarge, false, 'oversize line never reaches JSON.parse in tail/snapshot/dump')
     equal((frame.payload as Record<string, unknown>)['entry'], undefined, 'oversize pair omits entry')
     equal((frame.payload as Record<string, unknown>)['ordinal'], 1, 'oversize weak pair has ordinal')
     equal(reader.dump().aliases, [{ entryId: 'large', key: 'k-large' }], 'oversize weak pair registers alias')
+    equal(dump!.confirms[0]?.entry, undefined, 'logDump oversize confirm omits entry')
+    check(reader.snapshot({ includeOversizeBodies: true }).messages.length === 1, 'snapshot can opt into oversize body loading')
     equal(frames.length, 0, 'oversize weak pair emits no independent confirmation')
   }
   {
@@ -307,7 +363,7 @@ function leafVerification(): void {
     chatLog: port,
     getPiEntries: async (_sid: string, since?: string) => {
       calls.push(since)
-      return { entries: [{}], leafId: 'right' }
+      return { entries: [{ id: 'right-child', parentId: 'right', type: 'custom' }], leafId: 'right-child' }
     },
     publish: (_sid: string, frame: ServerMessage) => published.push(frame),
   }
@@ -333,7 +389,7 @@ function leafVerification(): void {
         getPiEntries: async (_sid: string, since?: string) => {
           fallbackCalls.push(since)
           if (fallbackCalls.length === 1) throw new Error('Entry not found')
-          return { entries: [{}], leafId: 'left' }
+          return { entries: [{ id: 'right-child', parentId: 'right', type: 'custom' }], leafId: 'right-child' }
         },
       }
       return verifySessionLeafAfterReply('probe', cut, fallbackDeps).then(async () => {
@@ -373,6 +429,33 @@ function leafVerification(): void {
         equal(nullHarness.reader.pathVersion.n, 1, 'empty pi leaf navigation bumps pathVersion')
         equal(nullPublished.length, 1, 'empty pi leaf navigation publishes snapshot')
         equal((nullPublished[0]!.payload as ChatLogSnapshotView).messages.length, 0, 'empty pi leaf rebuilds an empty active path')
+        const branchFile = newFile()
+        const branchHarness = harness(branchFile)
+        branchHarness.reader.tick()
+        append(branchFile, entry('branch-root', null, 'user', 'root'))
+        append(branchFile, entry('branch-left', 'branch-root', 'assistant', 'left'))
+        append(branchFile, entry('branch-right', 'branch-root', 'assistant', 'right'))
+        branchHarness.reader.tick()
+        const branchCut = buildTailReaderSnapshotView(branchHarness.reader.snapshot(), 0)
+        const branchPathBefore = branchHarness.reader.pathVersion.n
+        const branchPublished: ServerMessage[] = []
+        await verifySessionLeafAfterReply('probe', branchCut, {
+          chatLog: {
+            snapshot: (_sid, query) => branchHarness.reader.snapshot(query),
+            recordsSince: () => [],
+            dump: (sid, since) => branchHarness.reader.dump(since),
+            pathVersion: () => branchHarness.reader.pathVersion,
+            bumpPathVersion: () => branchHarness.reader.bumpPathVersion(),
+          },
+          getPiEntries: async () => ({
+            entries: [{ id: 'left-child', parentId: 'branch-left', type: 'custom' }],
+            leafId: 'left-child',
+          }),
+          publish: (_sid, frame) => branchPublished.push(frame),
+        })
+        equal(branchHarness.reader.pathVersion.n, branchPathBefore + 1, 'non-empty different-chain leaf navigation bumps pathVersion')
+        equal(branchPublished.length, 1, 'non-empty different-chain leaf navigation publishes snapshot')
+        equal((branchPublished[0]!.payload as ChatLogSnapshotView).leafEntryId, 'left-child', 'non-empty navigation rebuilds from returned leaf')
       })
     })
   })
@@ -401,26 +484,46 @@ function headerOnly(): void {
 }
 
 function realFixture(): void {
-  const fixture = new URL('../../src/services/session/__tests__/__fixtures__/get-entries-1-mixed-kinds.jsonl', import.meta.url)
-  const lines = readFileSync(fixture, 'utf8').trim().split('\n')
-  const parsed = lines.map((line) => JSON.parse(line) as Record<string, unknown>)
-  const assistantIndex = parsed.findIndex((value) => value['type'] === 'message'
-    && typeof value['message'] === 'object' && value['message'] !== null
-    && (value['message'] as Record<string, unknown>)['role'] === 'assistant')
-  const assistant = parsed[assistantIndex]
-  check(assistant !== undefined, 'real fixture contains assistant entry')
+  const fixtureDir = new URL('../../src/services/session/__tests__/__fixtures__/pi-filelog/', import.meta.url)
+  const stdoutEvent = JSON.parse(readFileSync(new URL('message-end.json', fixtureDir), 'utf8')) as Record<string, unknown>
+  const fileEntry = JSON.parse(readFileSync(new URL('session-line.json', fixtureDir), 'utf8')) as Record<string, unknown>
+  const stdoutEntry = { type: 'message', message: stdoutEvent['message'] }
+  check(stdoutEntry !== fileEntry, 'stdout entry and file entry are independent objects')
+  check(stdoutEntry.message !== fileEntry['message'], 'stdout message and file message are independent objects')
   const file = newFile()
-  writeFileSync(file, `${lines.slice(0, assistantIndex + 1).join('\n')}\n`)
+  writeFileSync(file, `${JSON.stringify({ type: 'session', version: 3, id: 'real-fixture', timestamp: new Date().toISOString(), cwd: dir })}\n${JSON.stringify(fileEntry)}\n`)
   const { reader, frames } = harness(file)
   reader.tick()
   reader.snapshot()
-  const frame = reader.prepareMessageEnd(endFrame(assistant!, 'real-assistant'))
-  const role = messageRole(assistant!)
-  check(role !== undefined, 'real assistant role is pairable')
-  equal(digestOf(assistant!, role!), digestOf(assistant!, role!), 'real file message and stdout frame digest match')
-    equal((frame.payload as Record<string, unknown>)['ordinal'], assistantIndex, 'real fixture assistant gets physical ordinal')
+  const frame = reader.prepareMessageEnd(endFrame(stdoutEntry, 'real-assistant'))
+  const role = messageRole(stdoutEntry)
+  check(role !== undefined, 'real stdout assistant role is pairable')
+  equal(digestOf(fileEntry, role!), digestOf(stdoutEntry, role!), 'real file entry and independent stdout entry digest match')
+  equal((frame.payload as Record<string, unknown>)['ordinal'], 1, 'real stdout assistant gets physical ordinal')
   equal(frames.length, 0, 'real fixture assistant pairing emits no duplicate confirmation')
   check(reader.snapshot().messages.some((message) => message.id === 'real-assistant'), 'alias change invalidates cached snapshot view')
+}
+
+function hotPathTiming(): void {
+  const value = entry('hot-180k', null, 'assistant', 'x'.repeat(180 * 1024))
+  const raw = JSON.stringify(value)
+  const frame = endFrame(value, 'hot-key')
+  const digest = frameRoleAndDigest(frame)
+  check(digest !== undefined, 'hot-path frame has digest')
+  const pending = { key: 'hot-key', ...digest!, frame, forwarded: false }
+  const samples: number[] = []
+  let matched = 0
+  for (let index = 0; index < 24; index += 1) {
+    const started = performance.now()
+    const line = scanTailLine(raw, index)
+    if (lineMatchesPending(line, pending)) matched += 1
+    samples.push(performance.now() - started)
+  }
+  const sorted = [...samples].sort((a, b) => a - b)
+  const p99Ms = sorted[Math.max(0, Math.ceil(sorted.length * 0.99) - 1)]!
+  check(matched === samples.length, 'hot-path scan+pair matches every sample')
+  check(samples.every((sample) => Number.isFinite(sample) && sample >= 0), 'hot-path timings are finite')
+  console.log(`TAIL_READ_HOTPATH_OK bytes=${Buffer.byteLength(raw, 'utf8')} samples=${samples.length} p99Ms=${p99Ms.toFixed(3)}`)
 }
 
 async function main(): Promise<void> {
@@ -430,6 +533,7 @@ async function main(): Promise<void> {
   await leafVerification()
   await headerOnly()
   realFixture()
+  hotPathTiming()
   console.log(`TAIL_READER_OK checks=${checks}`)
 }
 

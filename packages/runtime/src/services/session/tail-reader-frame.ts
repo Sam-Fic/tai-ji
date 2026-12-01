@@ -10,6 +10,7 @@ const JSON_NULL_BYTES = 4
 const JSON_CONTAINER_BYTES = 2
 const JSON_KEY_SEPARATOR_BYTES = 3
 const JSON_COMMA_BYTES = 1
+const TAIL_READ_DIGEST_MARGIN_BYTES = 4096
 
 export type PendingRole = 'user' | 'assistant' | 'toolResult' | 'system' | 'custom'
 
@@ -28,6 +29,7 @@ export function messageRole(entry: Record<string, unknown>): PendingRole | undef
   const message = entry['message']
   if (!isRecord(message)) return undefined
   const role = message['role']
+  if (role === 'custom' || typeof message['customType'] === 'string') return 'custom'
   return typeof role === 'string' && FOUR_ROLES.has(role) ? role as PendingRole : undefined
 }
 
@@ -39,7 +41,9 @@ export function tailLineRole(line: TailLine): PendingRole | undefined {
 
 export function digestOf(entry: Record<string, unknown>, role: PendingRole): string {
   if (role === 'custom') {
-    return stableDigest({ customType: entry['customType'], content: entry['content'] })
+    const message = isRecord(entry['message']) ? entry['message'] : undefined
+    const source = message?.['role'] === 'custom' ? message : entry
+    return stableDigest({ customType: source['customType'], content: source['content'] })
   }
   return stableDigest(entry['message'])
 }
@@ -67,13 +71,20 @@ export function frameRoleAndDigest(frame: ServerMessage): { role: PendingRole; d
   if (!isRecord(entry)) return undefined
   const role = messageRole(entry)
   if (role === undefined) return undefined
-  const digestTarget = role === 'custom'
-    ? { customType: entry['customType'], content: entry['content'] }
-    : entry['message']
-  const bytes = estimateJsonBytes(digestTarget)
-  if (estimateJsonBytes(entry) > TAIL_READ_INLINE_MAX_BYTES) return { role, digest: '', bytes }
   const digest = digestOf(entry, role)
-  return { role, digest, bytes: Buffer.byteLength(digest, 'utf8') }
+  const bytes = Buffer.byteLength(digest, 'utf8')
+  if (bytes > TAIL_READ_INLINE_MAX_BYTES) return { role, digest: '', bytes }
+  if (bytes >= TAIL_READ_INLINE_MAX_BYTES - TAIL_READ_DIGEST_MARGIN_BYTES
+    && estimateJsonBytes(entry) > TAIL_READ_INLINE_MAX_BYTES) return { role, digest: '', bytes }
+  return { role, digest, bytes }
+}
+
+export function tailLineDigest(line: TailLine): string {
+  if (line.digest !== undefined) return line.digest
+  const role = tailLineRole(line)
+  if (role === undefined || line.entry === undefined) return ''
+  line.digest = digestOf(line.entry as unknown as Record<string, unknown>, role)
+  return line.digest
 }
 
 export function lineMatchesPending(line: TailLine, pending: PendingConfirm): boolean {
@@ -82,12 +93,12 @@ export function lineMatchesPending(line: TailLine, pending: PendingConfirm): boo
   }
   if (pending.digest === '') return false
   if (pending.role === 'custom') {
-    return line.entry?.type === 'custom_message' && digestOf(line.entry as unknown as Record<string, unknown>, pending.role) === pending.digest
+    return line.entry?.type === 'custom_message' && tailLineDigest(line) === pending.digest
   }
   const entry = line.entry
   if (!isRecord(entry) || entry['type'] !== 'message') return false
   const message = entry['message']
-  return isRecord(message) && message['role'] === pending.role && digestOf(entry, pending.role) === pending.digest
+  return isRecord(message) && message['role'] === pending.role && tailLineDigest(line) === pending.digest
 }
 
 export function frameKey(frame: ServerMessage, role: PendingRole | undefined): string {

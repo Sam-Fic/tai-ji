@@ -880,7 +880,7 @@ export class SessionMessageHandler {
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
     // 未种子化（未激活 / 种子失败 / create·fork 尚未首次 history）= epoch 0 文件直读。
     if (cursor === undefined) {
-      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId)
+      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { includeOversizeBodies: true })
       if (cut !== undefined) {
         // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
         // 消息数与在飞计数。
