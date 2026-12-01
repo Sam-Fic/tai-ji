@@ -42,13 +42,9 @@ export async function loadTree(input) {
     const module = await tsImport(pathToFileURL(join(contracts, 'index.ts')).href, import.meta.url)
     if (!isRecord(module.CONTRACTS)) throw new Error('CONTRACTS invalid')
     const ids = Object.keys(module.CONTRACTS).sort()
-    const schemaFiles = files.filter((file) => !file.endsWith('/index.ts') && !file.endsWith('/assert.ts') && !file.endsWith('.test.ts'))
-    const expectedFiles = ids.map((id) => `${id}.ts`).sort()
-    const actualFiles = schemaFiles.map((file) => file.slice(contracts.length + 1)).sort()
-    if (JSON.stringify(expectedFiles) !== JSON.stringify(actualFiles)) throw new Error('index/files mismatch')
     const faces = ids.map((id) => {
       const contract = module.CONTRACTS[id]
-      if (!isRecord(contract) || contract.id !== id || typeof contract.customType !== 'string' || !isRecord(contract.schema)) {
+      if (!isRecord(contract) || contract.id !== id || typeof contract.customType !== 'string' || !isRecord(contract.producerSchema) || !isRecord(contract.schema)) {
         throw new Error(`invalid contract ${id}`)
       }
       if (contract.payload !== undefined && contract.payload !== 'details' && contract.payload !== 'data') {
@@ -65,21 +61,23 @@ export async function loadTree(input) {
         sha1: sha1({ schema: contract.schema, stripUnknown: contract.stripUnknown === true }),
       }
     })
-    return { tree, faces, contracts }
+    return { tree, faces, contracts, toContractFileName: module.toContractFileName }
   } catch (error) {
     if (error instanceof CompatError) throw error
     throw new CompatError('COMPAT_SCHEMA_UNLOADABLE', 3, [error instanceof Error ? error.message : String(error)])
   }
 }
 
-export async function assertNoUnregisteredFaces(tree) {
-  const ids = new Set((await loadTree(tree)).faces.map((face) => face.id))
+export async function assertNoUnregisteredFaces(treeInput) {
+  const tree = await loadTree(treeInput)
+  const ids = new Set(tree.faces.map((face) => face.id))
+  const { toContractFileName } = tree
   const missing = new Set()
   const roots = ['extensions', 'packages', 'apps']
   for (const root of roots) {
     let files
     try {
-      const directory = join(tree, root)
+      const directory = join(treeInput, root)
       files = (await sourceFiles(directory)).filter((file) => !file.includes('/__tests__/') && !file.endsWith('.test.ts'))
     } catch (error) {
       if (error?.code === 'ENOENT') continue
@@ -88,7 +86,7 @@ export async function assertNoUnregisteredFaces(tree) {
     for (const file of files) {
       const source = await readFile(file, 'utf8')
       for (const match of source.matchAll(/(?:customType\s*:\s*|appendEntry\(\s*)['"]([^'"]+)['"]/g)) {
-        if (!ids.has(match[1])) missing.add(`${match[1]} -> ${CONTRACTS_PATH}/${match[1]}.ts`)
+        if (!ids.has(match[1])) missing.add(`${match[1]} -> ${CONTRACTS_PATH}/${toContractFileName(match[1])}`)
       }
     }
   }
