@@ -325,3 +325,4 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | D-26（生长期证据裁决 2026-12-02） | F-C2 替换前红采用旧 API 适配的语义等价探针；原命令在旧提交的导出缺失错误保留为反例，不作为语义红 |
 | D-27（生长期竞态修复 2026-12-02） | 确认序号 ≤ W 但持久层缺失且落在已加载窗口内时按权威 entry 回填；窗口外低序号才丢弃。F-C4 增低序号晚到回填步骤 |
 | D-28（生长期 runtime 审查修订 2026-12-02） | `logDump.confirms` 为文件物理行全集、`sinceOrdinal` 排他、超阈值省略 entry；路径变更不清待确认/别名/提示记录；尾读采样不含发送与快照；F-R4 补非空 entry_appended 正例 |
+| D-29（生长期 runtime 复核修订 2026-12-02） | 显式 history 窗口可解析超阈值正文；tail tick/dump/subscribe/snapshot 推送/leaf 重建不得解析。identity 核对由显式 history/subscribe 请求触发并单独采样，不参与空闲事件拍 p99 |
