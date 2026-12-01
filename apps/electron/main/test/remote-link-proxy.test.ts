@@ -161,7 +161,7 @@ describe('LocalProxyServer', () => {
     expect(reply.payload).toMatchObject({ ok: false })
   })
 
-  it('上游断开 → 全部下游被关闭（1000）+ 通知回调', async () => {
+  it('上游断开 → 下游保持连接不关 + 通知回调（renderer 连接不掉线，恢复后透传续接）', async () => {
     await runtime.start()
     const instance = makeProxy()
     const port = await instance.start()
@@ -171,11 +171,15 @@ describe('LocalProxyServer', () => {
     client.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
     await nextFrame(client)
 
-    // 先装 close 监听再触发断开（防 close 先于监听注册的竞态）
-    const closed = closeCodeOf(client)
+    // 上游被杀后下游保持 OPEN（任何关闭码都会让 renderer 的 core ws-client 置 failed
+    // 终态且不自动重连——关下游会让远端重启后的会话在 renderer 一腿停摆）。
+    // 负向断言（无 close 事件）无完成信号，按「异步等待写法」分片采样。
     runtime.dropAllClients()
-    expect(await closed).toBe(1000)
     await waitFor(() => instance.isUpstreamReady === false)
+    for (let slice = 0; slice < 5; slice += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(client.readyState).toBe(WebSocket.OPEN)
+    }
   })
 
   it('stop 关全部下游（1000）+ 释放监听（同进程可再建新实例）', async () => {

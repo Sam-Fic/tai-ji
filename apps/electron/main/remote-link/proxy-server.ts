@@ -190,19 +190,16 @@ export class LocalProxyServer {
       }
     })
     ws.on('close', () => {
-      const wasReady = this.upstreamReady
       const notifyClosed = this.onUpstreamClosed
       this.upstream = null
       this.upstreamReady = false
       this.onUpstreamClosed = null
       this.onUpstreamFrame = null
       // 断线策略：上游断开（本端未发起——发起路径先 detachUpstream 置空回调）→
-      // 关全部下游（renderer 收 close 走自身重连，重连对象仍是本代理端口）
-      if (wasReady) {
-        for (const connection of this.downstreams.keys()) {
-          this.closeDownstream(connection, WS_CLOSE_NORMAL, 'upstream closed')
-        }
-      }
+      // 下游保持连接不关。为什么：renderer 的 core ws-client 对任何关闭码都置 failed
+      // 终态且不自动重连（断线恢复时间机制删除裁决），关下游会让「远端重启→重连成功」
+      // 的会话在 renderer 一腿永久停摆；保持连接后 outage 期带 id 请求回
+      // upstream_unavailable 信封、无 id 帧静默丢弃，上游重连后透传自然续接。
       notifyClosed?.()
     })
     ws.on('error', (err: Error) => {

@@ -241,18 +241,26 @@ describe('RemoteLinkController', () => {
       downstream.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
     })
     expect(downstreamAuth.payload).toMatchObject({ ok: true, runtimeId: 'local-rt' })
-    const downstreamClosed = new Promise<number>((resolve) => downstream.on('close', (code) => resolve(code)))
 
     // 远端断开（server 保持监听 = 模拟 runtime 退出重启窗口）
     runtime.dropAllClients()
     await waitFor(() => controller.getStatus().phase === 'reconnecting')
     expect(lastStatus().reconnectAttempt).toBe(1)
-    // 断线策略：下游被关闭（renderer 收 close 走自身重连，目标仍是代理端口）
-    expect(await downstreamClosed).toBe(1000)
+    // 断线策略：下游保持连接（renderer 的 core ws-client 对关闭码置 failed 且不自动
+    // 重连——关下游会让远端重启后的会话在 renderer 一腿停摆）。负向断言分片采样。
+    for (let slice = 0; slice < 5; slice += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(downstream.readyState).toBe(WebSocket.OPEN)
+    }
 
-    // 退避重连成功：fake server 仍在监听，重放 auth + 回 connected
+    // 退避重连成功：fake server 仍在监听，重放 auth + 回 connected；透传对下游恢复
     await waitFor(() => controller.getStatus().phase === 'connected')
     expect(controller.getStatus().reconnectAttempt).toBeUndefined()
+    downstream.send(JSON.stringify({ type: 'session.list', id: 'post-rr-1', payload: {} }))
+    const postReply = await new Promise<Record<string, unknown>>((resolve) => {
+      downstream.once('message', (data) => resolve(JSON.parse(data.toString()) as Record<string, unknown>))
+    })
+    expect(postReply.id).toBe('post-rr-1')
     downstream.close()
   })
 

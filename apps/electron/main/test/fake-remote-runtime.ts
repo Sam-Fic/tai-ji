@@ -99,6 +99,10 @@ export class FakeRemoteRuntime {
             })
             ws.send(JSON.stringify({ type: 'runtime.restart.ack', id: frame.id, payload: {} }))
           }
+          // 只读 RPC 同名回包（对齐真 runtime 的 session.list 语义，重连后透传断言用）
+          if (frame.type === 'session.list' && typeof frame.id === 'string') {
+            ws.send(JSON.stringify({ type: 'session.list', id: frame.id, payload: { groups: [] } }))
+          }
         })
       })
       wss.on('error', (err: Error) => reject(err))

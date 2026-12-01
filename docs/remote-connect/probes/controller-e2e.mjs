@@ -127,11 +127,17 @@ async function stubServer(cleanup, { protocolVersion = 2, reply = null } = {}) {
         ws.send(JSON.stringify(reply))
         return
       }
+      // 形状对齐真 runtime（F1 契约）：hostInfo 嵌套在 payload.hostInfo；旧 server
+      // （protocolVersion: null）的真实形状是完全不回传 hostInfo 字段（裸跑不造残缺）
+      if (protocolVersion === null) {
+        ws.send(JSON.stringify({ type: 'auth.result', payload: { ok: true, runtimeId: 'stub-rt' } }))
+        return
+      }
       const hostInfo = {
         hostname: 'stub', platform: 'darwin', osVersion: '1.0', appVersion: '0.0.0-stub', runtimeId: 'stub-rt', startedAt: Date.now(),
+        protocolVersion,
       }
-      if (protocolVersion !== null) hostInfo.protocolVersion = protocolVersion
-      ws.send(JSON.stringify({ type: 'auth.result', payload: { ok: true, ...hostInfo } }))
+      ws.send(JSON.stringify({ type: 'auth.result', payload: { ok: true, runtimeId: 'stub-rt', hostInfo } }))
     })
   })
   cleanup(() => { wss.close() })
@@ -218,6 +224,12 @@ const probes = {
     await bootRuntime(cleanup, { port: remote.port, remoteToken: remote.remoteToken, runtimeId: 'remote-rt-B' })
     await waitFor(() => connectedTo(controller, 'remote-rt-B'), { timeoutMs: 30_000, label: '重连到新实例' })
     assertEqual(state.migrations, 1, 'remote 内重连往返不得再次触发迁移（不重载窗口）')
+    // 下游保持连接（上游断开不关下游——renderer 的 core ws-client 对关闭码置 failed
+    // 且不自动重连），重连后透传对下游恢复
+    assertEqual(good.ws.readyState, 1, '下游跨上游重启保持 OPEN')
+    good.ws.send(JSON.stringify({ type: 'session.list', id: 'rpc-2', payload: {} }))
+    const reply2 = await nextFrame(good.ws, { type: 'session.list', label: '重连后 RPC 回包' })
+    assertEqual(reply2.id, 'rpc-2', '重连后透传对下游恢复（回包 id 回填）')
     step('重连到新实例', `runtimeId=${controller.getStatus().hostInfo.runtimeId} migrations=${state.migrations}`)
 
     await controller.disconnect()
