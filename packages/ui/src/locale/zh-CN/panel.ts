@@ -38,6 +38,10 @@ export default {
     toggleSidebarExpand: '展开侧栏',
     toggleSidebarCollapse: '收起侧栏',
     toggleSidebarAria: '切换侧栏',
+    // 窄窗强制收起态（视口宽不大于窄窗阈值）下侧栏开关钮的悬停文案与点击提示（#79）：
+    // 此时点击只记展开意图，拉宽窗口后自动展开
+    sidebarNarrowTooltip: '窗口太窄，侧栏已自动收起；拉宽窗口后自动展开',
+    sidebarNarrowHint: '侧栏因窗口太窄已收起。把窗口拉宽，侧栏会自动展开。',
     back: '后退',
     forward: '前进',
     // session JSONL 文件名按钮（PanelHeader，2026-10-14 用户裁决回归）：点击复制磁盘绝对路径

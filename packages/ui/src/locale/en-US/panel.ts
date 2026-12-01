@@ -38,6 +38,11 @@ export default {
     toggleSidebarExpand: 'Expand sidebar',
     toggleSidebarCollapse: 'Collapse sidebar',
     toggleSidebarAria: 'Toggle sidebar',
+    // Sidebar toggle while the viewport forces the sidebar collapsed (window at or below the
+    // narrow breakpoint, #79): hover tooltip and click hint. Clicking only records the expand
+    // intent; the sidebar expands once the window is widened.
+    sidebarNarrowTooltip: 'Window too narrow: sidebar is collapsed. Widen the window to expand it',
+    sidebarNarrowHint: 'The sidebar is collapsed because the window is too narrow. Widen the window and it will expand automatically.',
     back: 'Back',
     forward: 'Forward',
     // Session JSONL filename button (PanelHeader, restored by user ruling 2026-10-14): click copies absolute disk path

@@ -58,6 +58,7 @@ import { useSessionStore } from '@/stores/session'
 import { getChromeCaps, usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { useSettingsShell } from '@/composables/shell/useSettingsShell'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
+import { useSidebarNarrowExpandHint } from '@/composables/shell/useSidebarNarrowExpandHint'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 import { useSettingsErrorEsc } from '@/composables/shell/useSettingsErrorEsc'
 import AppNavControls from './AppNavControls.vue'
@@ -138,6 +139,10 @@ useSettingsShell()
 // 进入断点折叠侧栏、离开不强制展开、首屏窄窗同步折叠；折叠态真源与持久化归 sidebar store，
 // 本 composable 只写该单键。
 useNarrowWindowCollapse()
+
+// 窄窗展开提示（#79）：强制收起态下点展开只记意图、界面不变，这里把 store 的展开请求计数
+// 转成 toast 告知拉宽窗口；仅用户点击时触发，进入窄窗不自动弹。
+useSidebarNarrowExpandHint()
 
 // 导航栈指针变化 → 同步 session.activeId + panel 载入（shell spec §八.5 G3-003「历史状态正确恢复」）。
 // 覆盖 ⌘[/⌘] 与 AppNavControls 后退/前进：pointer 变后若落在 chat+sessionId 条目，恢复该 session 到 panel。
