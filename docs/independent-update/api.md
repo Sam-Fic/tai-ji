@@ -1,6 +1,6 @@
 # API 文档：自动升级兼容性判定机制（交付物自身的对外接口）
 
-本文写「本设计提供什么」；宿主给我们的接口长什么样、依据在哪，见事实核查文档「外部接口核实表」；pi 侧契约面清单（有 / 无 schema）见本文「外部接口」节。不适用的小节保留标题并写明理由。路径均为本设计新增（执行阶段落地），行号级依据不在本文。术语沿用设计文档「背景与目标」术语首现段，通俗解释：契约 schema = 用 typebox 写的一份机器可读契约（每个 customType 一份，文件在 `packages/extension-protocol/src/contracts/`）；接受集 = 一份 schema 允许通过的全部取值（产出侧 P = 旧 pi 能写出的全部负载，消费侧 C = 新 runtime 能正确解析的全部负载）；包含判定 = 判 P ⊆ C，不成立时给出具体反例值；规范化哈希 = schema 按固定规则序列化后的 sha1，两树同一面哈希相同即免判；no-schema = 契约面改动但没有 schema 文件；产出点断言 = 产出侧写 custom 负载的唯一入口包一层 `Value.Check`，不满足即 throw；能力表 = 按平台的布尔表（值 = 执行层在该平台九项子问题是否全部有解，取值 mac true / win false / linux false；第三簇起不再手写，由文件系统语义按公式派生，见「跨平台端口」章）；端口 = 跨平台抽象的一种形态——一份接口说「能做什么」、每个平台一个实现说「在这台 OS 上怎么做」、一个工厂是唯一选择点（第三簇新增「跨平台端口」章与「升级脚本模板」节）；holder = 替 runtime 持有 pi 三条管道的长生命周期持有者进程（第二簇新增「holder 协议」章）。
+本文写「本设计提供什么」；宿主给我们的接口长什么样、依据在哪，见事实核查文档「外部接口核实表」；pi 侧契约面清单（有 / 无 schema）见本文「外部接口」节。不适用的小节保留标题并写明理由。路径均为本设计新增（执行阶段落地），行号级依据不在本文。术语沿用设计文档「背景与目标」术语首现段，通俗解释：契约 schema = 用 typebox 写的一份机器可读契约（每个 customType 一份，文件在 `packages/extension-protocol/src/contracts/`）；接受集 = 一份 schema 允许通过的全部取值（产出侧 P = 旧 pi 能写出的全部负载，消费侧 C = 新 runtime 能正确解析的全部负载）；包含判定 = 判 P ⊆ C，不成立时给出具体反例值；规范化哈希 = schema 按固定规则序列化后的 sha1，两树同一面哈希相同即免判；no-schema = 契约面改动但没有 schema 文件；产出点断言 = 产出侧写 custom 负载的唯一入口包一层 `Value.Check`，不满足即 throw；能力表 = 按平台的布尔表（值 = 执行层在该平台九项子问题是否全部有解，取值 mac true / win false / linux false；第三簇起不再手写，由文件系统语义按公式派生，见「跨平台端口」章）；端口 = 跨平台抽象的一种形态——一份接口说「能做什么」、每个平台一个实现说「在这台 OS 上怎么做」、一个工厂是唯一选择点（第三簇新增「跨平台端口」章与「升级脚本模板」节）；holder = 替 runtime 持有 pi 三条管道的长生命周期持有者进程（第二簇新增「holder 协议」章）；平台包 = taiji 自发的 pi 二进制 npm 分发包 `@zhushanwen/pi-binary-<platform>-<arch>`（第四簇新增「pi 分发协议」章）；runtime-cache = 数据目录内 pi 运行文件的版本化缓存区 `<dataDir>/runtime-cache/pi-<版本>/`；SRI = registry 元数据 `dist.integrity`（sha512）承载的完整性校验格式。
 
 ## 命令
 
@@ -20,10 +20,10 @@ no-schema 与 undecidable 分两个退出码的理由：no-schema 有定义的�
 | 子命令 | 语义与参数 |
 |---|---|
 | `faces --tree <git-ref 或目录> [--json]` | 导出契约面哈希表：`git-ref` 形态按 `git show <ref>:packages/extension-protocol/src/contracts/**` 把每个 schema 文件与索引落仓内临时目录 `.run/compat-export/<ref>/`（保持原相对路径，`typebox` 解析到仓根 node_modules；`.run/` 已 gitignore，事实 E4），经 `tsx` 动态 import 加载 `CONTRACTS`；目录形态直接加载目录内索引。对每个面做规范化哈希（算法见「配置」节）。输出 `{ "canonicalVersion": 1, "faces": [ { "id": "<customType>", "payload": "details \| data", "sha1": "<40 hex>" } ] }`（faces 按 id 升序）。索引不可加载 / 导出文件缺 / `CONTRACTS` 非对象 → exit 3 `COMPAT_SCHEMA_UNLOADABLE` |
-| `judge --from <git-ref 或目录> --to <git-ref 或目录> [--out <file>]` | 对一对版本树判定：① pi 版本规则——两树根 `package.json` 的 `@earendil-works/pi-coding-agent` 版本不等 → `decision = incompatible`，`reasons = ["pi-version-changed:<from>-><to>"]`，不进后续步骤；② `faces` 两侧导出哈希表；③ 面集合对账：from 有 to 无 → incompatible `face-removed:<id>`；④ 每面哈希相同 → compatible（`fastPath:true`，不跑判定器）；⑤ 其余面跑包含判定器（规则表见「配置」节）。输出 `{ "decision": "compatible \| incompatible \| undecidable \| no-schema", "reasons": [ "<规则>:<路径>[:<反例值>]" ], "faces": [ { "id", "decision", "fastPath" } ], "fastPath": <全部面走快速通道>, "reportHash": "<sha256>" }`。`--to` 为 git ref 且工作区 `packages/extension-protocol/src/contracts/` 与该 ref 有差异 → exit 3 `COMPAT_SCHEMA_DRIFT`（判定的 to 树必须就是发布的那棵树）；两侧均为 git ref 时全部输入按 `git show` 读取、不读工作区。to 树 `customType: '<literal>'` / `appendEntry('<literal>'` 命名的 customType 不在 `CONTRACTS` → `no-schema`，exit 1 + `COMPAT_NO_SCHEMA`。`--out` 落盘完整报告 |
+| `judge --from <git-ref 或目录> --to <git-ref 或目录> [--out <file>]` | 对一对版本树判定：① pi 版本规则（原 T13 短路）随分发解耦收窄移除（第四簇，P17）：判定器不再因 pi 版本不等判 incompatible、不再短路面判定——面判定照跑（渡口窗口内旧 pi 写出的负载仍由新 runtime 读取）；pi 版本契约的承载点移至发布组合验证（C-proc-08 四包版本门禁 + `docs/pi-semantics.json` verifiedWith 探针）与 manifest `piVersion` + `piAssets` 锚定（「pi 分发协议」章）；pi 版本 bump 是 pi 独立升级支的正常输入而非 taiji 侧不兼容证据；② `faces` 两侧导出哈希表；③ 面集合对账：from 有 to 无 → incompatible `face-removed:<id>`；④ 每面哈希相同 → compatible（`fastPath:true`，不跑判定器）；⑤ 其余面跑包含判定器（规则表见「配置」节）。输出 `{ "decision": "compatible \| incompatible \| undecidable \| no-schema", "reasons": [ "<规则>:<路径>[:<反例值>]" ], "faces": [ { "id", "decision", "fastPath" } ], "fastPath": <全部面走快速通道>, "reportHash": "<sha256>" }`。`--to` 为 git ref 且工作区 `packages/extension-protocol/src/contracts/` 与该 ref 有差异 → exit 3 `COMPAT_SCHEMA_DRIFT`（判定的 to 树必须就是发布的那棵树）；两侧均为 git ref 时全部输入按 `git show` 读取、不读工作区。to 树 `customType: '<literal>'` / `appendEntry('<literal>'` 命名的 customType 不在 `CONTRACTS` → `no-schema`，exit 1 + `COMPAT_NO_SCHEMA`。`--out` 落盘完整报告 |
 | `judge --pr [--base <git-ref>]` | PR 门禁模式（P3 裁决②；pr-cr-fix 终局 gate 与 ci.yml PR job 调同一脚本）：取 `--base` 到 HEAD 的改动路径（`git diff --name-only <base>...HEAD`；`--base` 缺省取 PR 目标分支，无 PR 上下文时须显式给出，否则 exit 2）。步骤：① 面扫描——在 HEAD 树扫 `extensions/`、`packages/`、`apps/` 下 `.ts`（排除 `__tests__/` 与 `*.test.ts`）里 `customType: '<literal>'` 与 `appendEntry('<literal>'` 的字面量，每个 customType 必须是 `CONTRACTS` 的键，缺 → exit 1 + `COMPAT_NO_SCHEMA`，stdout 逐行 `<customType> -> packages/extension-protocol/src/contracts/<customType>.ts`；② 对 diff 命中的 schema 文件与索引跑一次 from=`--base` → to=HEAD 判定并打印三态（供作者参考；incompatible 不拦——是否接受不兼容是产品决定），undecidable → exit 3；全部通过 → exit 0，stdout `faces-ok`。fixture 形态 `--pr --from <dir> --to <dir>`（面扫描只扫 `--to` 目录，`--base` 可省） |
 | `manifest --manifest <manifest.json> --to <release-tag> [--from-range N] [--releases-dir <dir>]` | release 阶段：先核 `git diff --quiet <to> -- packages/extension-protocol/src/contracts/`，不干净 → exit 3 `COMPAT_SCHEMA_DRIFT`；对 to 树跑面扫描，no-schema → exit 1 `COMPAT_NO_SCHEMA`（compat 整份不写）；再对支持范围内每个 from-tag（最近 N 个 release tag，N 缺省 12）做链式聚合（P2 裁决，本簇落定 git 重算）：链 = from→from+1→…→to 的每个相邻 tag 对，**每环各跑一次 `judge --from <tag_i> --to <tag_{i+1}>`，两侧 schema 均取 git 对象，不读任何中间版本的 manifest**；每环抄 `{ fromVersion, toVersion, decision, reasons[], source: "computed", fastPath }`；任一 tag 不存在 → 该 from 非定档（理由 `chain.link-tag-missing:<tag>`），tag 存在但其 contracts 路径在 git 对象中缺失 → `chain.link-tree-missing:<tag>`，均 exit 1 `COMPAT_CHAIN_LINK_MISSING`；任一环 undecidable → exit 3 `COMPAT_UNDECIDABLE`；全环齐 → decision = 任一环 incompatible 即 incompatible、否则 compatible，`reasons[]` = incompatible 环的理由。锚定与链解耦（P9）：链上每个 tag 若有该版本 Release manifest 且含 `commit`，须等于 `git rev-parse <tag>^{commit}`，否则 exit 1 `COMPAT_ANCHOR_MISMATCH`；manifest 缺席或缺 `commit` → 该 tag 记入 `anchors[]` 为 `anchor-missing`，链照算。`--releases-dir <dir>`（fixture 与本地调试用，仅提供锚定用的 manifest 镜像）：`<dir>/<tag>/manifest.json`，缺省走 GitHub by-tag 直链取各 tag 的 manifest（只为锚定，不为链数据）。任一 from 非定档、锚定不一致或输入损坏 → exit 1 / 3，`compat` 字段整份不写（tmp + rename，不留半份） |
-| `anchor-verify --from <git-ref> --anchor-commit <sha> [--manifest <manifest.json> --anchor-manifest-sha256 <sha256>]` | 锚定校验（`manifest` 子命令对每个 from-tag 与链上每个有 Release manifest 的中间 tag 调；P9 本簇与链解耦后职责 = manifest 资产完整性，不再是链数据的前置）：`git rev-parse <from>^{commit}` 必须等于 `--anchor-commit`（该版本 manifest 顶层 `commit` 字段）；给出 `--manifest` 时其文件 sha256 必须等于 `--anchor-manifest-sha256`（Release 资产 digest）。任一不等 → exit 1 + `COMPAT_ANCHOR_MISMATCH`；一致 → exit 0，stdout `anchor-matched`。链数据只取 git 对象，锚定失败阻断的是 manifest 写入（不让被改写 tag 的历史混入记录），不是计算本身。锚定记录来源与检出口径见「存储」节「锚定记录」 |
+| `anchor-verify --from <git-ref> --anchor-commit <sha> [--manifest <manifest.json> --anchor-manifest-sha256 <sha256>] [--pi-registry <url>]` | 锚定校验（`manifest` 子命令对每个 from-tag 与链上每个有 Release manifest 的中间 tag 调；P9 本簇与链解耦后职责 = manifest 资产完整性，不再是链数据的前置）：`git rev-parse <from>^{commit}` 必须等于 `--anchor-commit`（该版本 manifest 顶层 `commit` 字段）；给出 `--manifest` 时其文件 sha256 必须等于 `--anchor-manifest-sha256`（Release 资产 digest）。任一不等 → exit 1 + `COMPAT_ANCHOR_MISMATCH`；一致 → exit 0，stdout `anchor-matched`。链数据只取 git 对象，锚定失败阻断的是 manifest 写入（不让被改写 tag 的历史混入记录），不是计算本身。锚定记录来源与检出口径见「存储」节「锚定记录」。第四簇扩 pi 资产校验（P17，与 P9 双锚同构）：`--manifest` 含顶层 `piVersion` 与 `piAssets` 时，逐平台包向 registry 元数据查询 `versions[<piVersion>].dist.integrity`，与 `piAssets["<platform>-<arch>"].integrity` 比对——registry 缺省 npmmirror，`--pi-registry <url>` 可指 npmjs；不等 → exit 1 + `COMPAT_PI_ANCHOR_MISMATCH`；registry 查询失败 / 超时 → exit 3（远程网络超时属 ADR-0190 白名单） |
 | `manifest-validate --manifest <manifest.json>` | 升级时同款校验（main 侧复用同一模块的 JS 版）：缺 `compat` → exit 1 + `COMPAT_MANIFEST_MISSING`；`schemaVersion` 不识别或类型错 → exit 1 + `COMPAT_MANIFEST_INVALID`；合法 → exit 0，stdout `manifest-valid` |
 | `selftest --contracts <dir> [--json]` | 判定器自测试（P5 改写：等价类枚举输入）：加载 `<dir>` 下 `CONTRACTS` 全部面，对每面生成变异矩阵——enum 加值 / 删值、const 改值、叶子 type 改写（含 integer ↔ number、unknown 叶子）、required 加 / 减、可选键加 / 删、additionalProperties 切换、union 成员加 / 删——得到 (P, C) 配对；对每对按叶子守卫划分等价类并按字段分解枚举代表值（每次只变异一个字段的等价类、其余字段取合法基线——每个字面量一类 + 「其他」一类；每个 typeof 守卫一类 + 缺失一类；string / number 叶子取「空 / 非空 / 缺失」代表；必需字段缺失组合另枚举；字段间独立性由 schema 内无跨字段约束保证，跨字段约束关键词已列为 undecidable），规模 = 字段数 × 每字段类数（调研报告第 2.4 节的全乘积估算约 2.6×10^7，按字段分解后为数千量级），用 typebox `Value.Check` 得真值：P 接受的代表值全部被 C 接受 ⇒ 真值 compatible；存在 P 接受而 C 拒绝的代表值 ⇒ 真值 incompatible 且该值即反例。断言：判定器结论与真值一致；判 incompatible 时判定器给出的反例经 `Value.Check(P)` 为真且 `Value.Check(C)` 为假。输出 `{ "pairs": <n>, "mismatches": 0, "counterexamplesVerified": <n> }`；mismatches > 0 → exit 1 |
 | `explain <compatible \| incompatible \| undecidable \| no-schema>` | 打印该态定义、成立条件、处置（人读） |
@@ -58,7 +58,7 @@ no-schema 与 undecidable 分两个退出码的理由：no-schema 有定义的�
 | 规则 | 输入形态 | 判定 | 反例形态 |
 |---|---|---|---|
 | `hash-identity` | 该面 P 与 C 的 sha1 相同 | compatible，`fastPath:true`，不跑以下规则 | — |
-| `pi-version` | 两树根 `package.json` 的 pi 包版本不等 | 整对 incompatible，不进任何面规则 | `pi-version-changed:<from>-><to>` |
+| `pi-version`（T13，第四簇收窄移除，P17） | 原规则：两树根 `package.json` 的 pi 包版本不等 ⇒ 整对 incompatible、不进任何面规则（反例形态 `pi-version-changed:<from>-><to>`）。分发解耦后移除：pi 版本 bump 是 pi 独立升级支的正常输入；pi 版本契约承载点 = C-proc-08 发布组合验证 + manifest `piVersion` 锚定（「pi 分发协议」章）；pi-bump 对照照跑面规则 | —（不再短路） | — |
 | `face-presence` | from 有 to 无的面 | incompatible（旧 pi 仍在写、新 runtime 不再消费） | `face-removed:<customType>` |
 | `enum` | `Type.Union` 的 `Type.Literal` 成员集合 | P 的每个字面量 ∈ C ⇒ compatible | `enum-value-missing:<路径>:<P 有 C 无的值>`（status 枚举增值 / 收窄的归位：P.enum ⊄ C.enum 即此反例，不再有「必需字段枚举增值」特殊规则） |
 | `const` | `Type.Literal` 单值（或 const 对 const） | 深等 ⇒ compatible；P 单 const ∈ C 的 enum ⇒ compatible | `const-mismatch:<路径>:<P 的值>` |
@@ -137,7 +137,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 }
 ```
 
-字段语义：`fromVersion` 为 strip 前导 v 的纯三位版本号（与 `LatestReleaseInfo.version` 同口径，升级时按当前运行版本精确匹配）；`decision` 为机器结论三态之一（manifest 只写 compatible / incompatible，undecidable 与 no-schema 不进 manifest）；`reasons[]` 为带规则名的反例项，取 incompatible 环的理由；`faces[]` 逐面记录 from / to 规范化哈希与面级结论（复核「为什么 v1→v4 不兼容」时据此定位是哪一面、哪一版变了）；`fastPath` 为真表示全部面走哈希快速通道；`chain[]` 为逐环明细 `{ fromVersion, toVersion, decision, reasons[], source, fastPath }`，`source` 单值 `computed`（每环均由两棵树的 git 对象现算，P2 本簇落定；无其他取值）；整条 `decision` = 任一环 incompatible 即 incompatible、否则 compatible；`anchors[]` 逐 tag 记录锚定结果（`matched` / `anchor-missing`，P9 与链解耦后仅作完整性记录）；`reportHash` 指向 CI 链式聚合报告；顶层 `fromRange` 记录本次生效的支持范围（超出范围的 from 不在 `entries`）；顶层 `canonicalVersion` 标记 `faces[].*Hash` 的规范化算法版本。顶层新增 `commit` 字段（构建 checkout 的 `git rev-parse HEAD`，由 generate-manifest.sh 与 `version` / `releasedAt` 同级写入）= 锚定记录的 commit 来源。
+字段语义：`fromVersion` 为 strip 前导 v 的纯三位版本号（与 `LatestReleaseInfo.version` 同口径，升级时按当前运行版本精确匹配）；`decision` 为机器结论三态之一（manifest 只写 compatible / incompatible，undecidable 与 no-schema 不进 manifest）；`reasons[]` 为带规则名的反例项，取 incompatible 环的理由；`faces[]` 逐面记录 from / to 规范化哈希与面级结论（复核「为什么 v1→v4 不兼容」时据此定位是哪一面、哪一版变了）；`fastPath` 为真表示全部面走哈希快速通道；`chain[]` 为逐环明细 `{ fromVersion, toVersion, decision, reasons[], source, fastPath }`，`source` 单值 `computed`（每环均由两棵树的 git 对象现算，P2 本簇落定；无其他取值）；整条 `decision` = 任一环 incompatible 即 incompatible、否则 compatible；`anchors[]` 逐 tag 记录锚定结果（`matched` / `anchor-missing`，P9 与链解耦后仅作完整性记录）；`reportHash` 指向 CI 链式聚合报告；顶层 `fromRange` 记录本次生效的支持范围（超出范围的 from 不在 `entries`）；顶层 `canonicalVersion` 标记 `faces[].*Hash` 的规范化算法版本。顶层新增 `commit` 字段（构建 checkout 的 `git rev-parse HEAD`，由 generate-manifest.sh 与 `version` / `releasedAt` 同级写入）= 锚定记录的 commit 来源；顶层另于第四簇新增 `piVersion` 与 `piAssets`（pi 分发锚定，同批写入，见「pi 分发协议」章）。
 
 位置与写入：release 阶段由 `manifest` 子命令写入「Merge platform manifests」步骤产出的 manifest.json，随 Release 资产发布；升级时经 by-tag 直链拉取（事实 B5）。原子性：CI 写 tmp + rename；main 侧只读。
 
@@ -227,7 +227,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | subagent control socket 路径 | `getControlSocketPath()` 改经端口取稳定地址 `addressFor(dataDir, 'subagent-control')` 去 pid：POSIX `<dataDir>/run/subagent-control.sock`（win32 `\\.\pipe\taiji-subagent-control-<dataDir 哈希>`——pipe 名无路径段，以 dataDir 哈希隔离多 dataDir）；pi env `TAIJI_SUBAGENT_CONTROL_SOCKET`（`packages/runtime/src/infra/subagent-control/engine-launch-env.ts:67`）值跨 runtime 重启仍有效；重连 = 每通道 connect（现状）+ hello runtimeId 拒旧（事实 A10） |
 | 孤儿收割判据 | 不改（`packages/runtime/src/services/reap-orphan-pi.ts:21` 四条合取）；holder 持有的 pi ppid = holder 不命中；holder 死后 ppid = 1 照收（backstop） |
 | runtime 启动 IPC | `packages/runtime/src/index.ts` 增加 `process.on('disconnect', shutdown)`（先例 `packages/runtime/src/services/plugin-service/plugin-bootstrap-process.ts:56`）：main 崩溃 = IPC 断 = runtime 自退（U20 行 7） |
-| 能力表 | shared 派生产物（P15，不再手写布尔）：`COMPATIBLE_RESTART_CAPABILITIES[p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive`，取值 darwin true / win32 false / linux false（P7 取值；P14 linux 维持）；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变，dialog 枝消费点零改动）；归因清单 `blockingTerms` 经 `deriveCompatRestartCapabilities(deriveFsSemantics(p))` 取（B-D9 / B-D11 文案可引用首个否决项） |
+| 能力表 | shared 派生产物（P15，不再手写布尔）：`COMPATIBLE_RESTART_CAPABILITIES[p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive`，分发解耦前取值 darwin true / win32 false / linux false（P7 取值；P14 linux 维持），第四簇（P17）起公式改锚 `piOutsideBundle`、分发解耦落地后三平台设计层 true（待真机探针，B-PD8）；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变，dialog 枝消费点零改动）；归因清单 `blockingTerms` 经 `deriveCompatRestartCapabilities(deriveFsSemantics(p))` 取（B-D9 / B-D11 文案可引用首个否决项） |
 | runtime ↔ holder 连接语义 | socket close 对 runtime 是致命（广播 runtime-failed 后退出，不重连不定时）；holder 死 ⇒ pi 收 EOF ⇒ reaper 兜底 |
 
 ## 跨平台端口（执行层前置枝 platform-ports；纯重构，行为不变）
@@ -291,8 +291,11 @@ export interface FsSemantics {
   readonly lazyReadResolvesNewContentAfterReplace: boolean
   /** 运行中文件锁阻止换装（win32 true，A12；mac / linux 脚本在旧 bundle 运行中 mv，A15 / A16） */
   readonly fileLockBlocksReplace: boolean
-  /** stdio[3] 写端继承（渡口收尾依赖）：POSIX true（mac 探针 A21）；win32 保守 false（未实证，fact-check 未核实风险） */
+  /** stdio[3] 写端继承（渡口收尾依赖）：POSIX true（mac 探针 A21）；win32 保守 false（未实证，fact-check 未核实风险）。端口差异（ProcessTreeOps / IpcEndpoint 吸收），不进第四簇后的能力表公式 */
   readonly supportsFdInheritance: boolean
+  /** pi 运行文件位于数据目录 runtime-cache（分发解耦落地后三平台均 true，P17）：bundle 换装与 pi 运行文件零接触。
+   *  第四簇新增事实位，是分发解耦后能力表公式的唯一入参；三平台设计层 true，待真机探针确认（B-PD8 预期列标明分界） */
+  readonly piOutsideBundle: boolean
 }
 export function deriveFsSemantics(platform: CompatPlatform): FsSemantics  // 纯函数，无 IO
 export interface CompatRestartCapabilities {
@@ -304,7 +307,7 @@ export function deriveCompatRestartCapabilities(fs: FsSemantics): CompatRestartC
 export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, boolean>>  // [p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive
 ```
 
-派生规则（唯一公式，`deriveCompatRestartCapabilities` 内写死）：`keepsPiAlive = fs.runningBinarySurvivesRename && fs.lazyReadResolvesNewContentAfterReplace && !fs.fileLockBlocksReplace && fs.supportsFdInheritance`；`blockingTerms` = 按该顺序取值为 false 的项名（`fileLockBlocksReplace` 以「取反后为 false」计）。能力表 `COMPATIBLE_RESTART_CAPABILITIES` 的每一项都是该派生链的调用结果，不是布尔字面量——派生函数是唯一产出方（B-P8）；改能力表 = 改 `deriveFsSemantics` 里的平台事实位，而每个事实位都追溯到一条登记事实。
+派生规则（唯一公式，`deriveCompatRestartCapabilities` 内写死）。分发解耦前（platform-ports 枝形态，B-P5–B-P7 档案）：`keepsPiAlive = fs.runningBinarySurvivesRename && fs.lazyReadResolvesNewContentAfterReplace && !fs.fileLockBlocksReplace && fs.supportsFdInheritance`，`blockingTerms` 按该顺序取 false 项名（`fileLockBlocksReplace` 以「取反后为 false」计）。第四簇起（P17，分发解耦落地）：`keepsPiAlive = fs.piOutsideBundle`（单事实位）——pi 不在 bundle 后，换装文件锁 / 挂载 / 惰性读语义不再约束 pi（`runningBinarySurvivesRename` / `fileLockBlocksReplace` 降为升级脚本自身换装的回滚设计输入），windows 的 fd 继承等端口差异由 `ProcessTreeOps` / `IpcEndpoint` 端口吸收、不进公式；`blockingTerms` = `piOutsideBundle` 为 false 时的该项名。能力表 `COMPATIBLE_RESTART_CAPABILITIES` 的每一项都是派生链调用结果，不是布尔字面量——派生函数是唯一产出方（B-P8 / B-PD8）；改能力表 = 改 `deriveFsSemantics` 里的平台事实位，而每个事实位都追溯到一条登记事实。
 
 | 字段 | darwin | win32 | linux（AppImage，唯一发布形态 A28） | 依据 |
 |---|---|---|---|---|
@@ -313,9 +316,10 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 | lazyReadResolvesNewContentAfterReplace | true | false | false | mac S4 后惰性读得 v2（A22）；win32 换装前提不成立；linux 挂载拆除后路径查找 ENOENT（A27）；deb / rpm 形态为 true（A29）但未发布 |
 | fileLockBlocksReplace | false | true | false | mac / linux 脚本在旧 bundle 运行中 mv（A15 / A16；electron-updater 亦在旧进程存活时 rename 换装，A27 说明列）；win32 运行中 exe 被锁致安装器失败（A12） |
 | supportsFdInheritance | true | false | true | mac 探针 A21（fd 3 持有 / 脚本退出即 EOF）；win32 保守 false（未实证，不改变结论）；linux POSIX 语义同族（未探针，保守沿用） |
-| keepsPiAlive（派生） | true | false | false | blockingTerms：darwin 无；win32 = runningBinarySurvivesRename, fileLockBlocksReplace, supportsFdInheritance（首要否决项 fileLockBlocksReplace，B-P6）；linux = runningBinarySurvivesRename, lazyReadResolvesNewContentAfterReplace（首要否决项 runningBinarySurvivesRename，根因 = 挂载语义 A27，B-P7） |
+| piOutsideBundle（第四簇新增，P17） | true（设计层，待真机探针） | true（设计层，待真机探针） | true（设计层，待真机探针） | 分发解耦落地后三平台均 true：pi 二进制 + theme + export-html 经平台 npm 包落数据目录 runtime-cache（普通文件系统），bundle 换装与 pi 运行文件零接触；运行层翻真前置 = win NSIS 全链路 / linux 23 个资源消费点真机探针（原 staged cache 收尾探针清单继承，B-PD8 预期列标明设计层 / 运行层分界） |
+| keepsPiAlive（派生） | true | false | false | blockingTerms：darwin 无；win32 = runningBinarySurvivesRename, fileLockBlocksReplace, supportsFdInheritance（首要否决项 fileLockBlocksReplace，B-P6）；linux = runningBinarySurvivesRename, lazyReadResolvesNewContentAfterReplace（首要否决项 runningBinarySurvivesRename，根因 = 挂载语义 A27，B-P7）——本行为分发解耦前档案；第四簇公式改锚 piOutsideBundle 后三平台 true（见上行与 B-PD8） |
 
-取值与第二簇手写表 `{ darwin: true, win32: false, linux: false }` 逐项相等（B-P8 的「行为与收进前一致」）；P7 的取值不变，变的是产出形态。linux 翻 true 的唯一路径 = 改 `runningBinarySurvivesRename` 与 `lazyReadResolvesNewContentAfterReplace` 两位的依据（staged runtime cache 落地让 pi 的 execPath 脱离挂载点），条件清单见设计文档显式不做表 linux 行。
+取值与第二簇手写表 `{ darwin: true, win32: false, linux: false }` 逐项相等（B-P8 的「行为与收进前一致」）；P7 的取值不变，变的是产出形态——本段为分发解耦前（platform-ports 枝）档案。第四簇起（P17）：能力表改由 `keepsPiAlive = fs.piOutsideBundle` 派生，分发解耦落地后三平台设计层 true（待真机探针，B-PD8）；运行层翻真前置与条件清单见设计文档显式不做表 win / linux 行（探针清单继承）。B-P5–B-P8 钉住 platform-ports 枝（分发解耦前）形态，B-PD8 钉住分发解耦后形态，两表按枝执行时序各自成立。
 
 ### 与 ADR-0200 纪律的接入
 
@@ -325,6 +329,54 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 | 语义登记 `docs/architecture/cross-platform-divergences.md` | 加「升级与进程编排」小节，落既有「七、进程 / 环境 / 更新（main 层）」节下续接（7.11 起；该文档「四」已是「DPI 与缩放」，任务书的「四」与现状撞号，按文档现状归七）；三个真变异各一条：`gracefulSignalAvailable`（os-capability，7.1 win 无优雅停机已有条目，续接）、`leavesFileResidue`（os-capability）、`fileLockBlocksReplace`（os-capability，7.5 win 无更新回滚已有条目，续接），各含退役条件 |
 | constraints.json | 新增一条 machine 型约束：三端口工厂是 `apps/electron/main/{update,supervisor,holder}/` 与 `packages/runtime/src/infra/` 内唯一 `process.platform` 持有点，执行方式 = `check_platform_divergences.py` 允许清单（与 C-ui-01 同机制、不同作用域），platform-ports 枝同 PR 登记，`node scripts/validate-constraints.mjs` 校验 |
 | 测试形态 | 既有套件是行为基线：`apps/electron/main/test/process-control.test.ts`（8 用例）、`apps/electron/main/test/port-discoverer.test.ts`（13）、`packages/runtime/src/__tests__/infra/subagent-control/sweep.test.ts`（20）；`fs-semantics` 的契约测试与 `packages/shared/src/__tests__/platform-capabilities.test.ts` 同形态（派生纯函数逐平台断言）；既有套件未覆盖的分支由 B-P2 / B-P4 的同输入对拍补齐 |
+
+## pi 分发协议（第四簇；实现归 pi-dist 枝）
+
+本章写 pi 二进制与 taiji 安装包解耦后的分发接口：平台包命名与内容、直链与校验、幂等判断、下载流程状态机、数据目录布局与查找链、manifest 锚定与发布流程约束。机制理由见设计文档方案对比「pi 分发」表与裁决记录 P17–P19；分发事实依据见事实核查文档 A31–A35。
+
+### 平台包
+
+| 项 | 约定 |
+|---|---|
+| 命名 | `@zhushanwen/pi-binary-<platform>-<arch>`：platform ∈ darwin / win32 / linux，arch ∈ arm64 / x64；版本号 = pi 上游版本逐字一致（如 1.0.0，精确版本无范围前缀——与 esbuild optionalDependencies 同版钉定惯例一致，事实 A31） |
+| 包内容 | `package/bin/pi-<binary>`（Bun 编译 pi 二进制，二进制名沿用现网惯例 `pi-<platform>-<arch>`，win32 为 `pi-windows-<arch>.exe`）+ `package/theme/` + `package/export-html/`——解压产物 = 现网 resources/pi 同构布局，pi 执行形态零变化、只换分发通道 |
+| 来源链 | taiji CI 下载上游 Bun 二进制 tar.gz → 过上游 SHA256SUMS 验签（事实 A34；GRADE B，宿主 API 限流未复现，fact-check 说明列注明）→ 重打包 → `npm publish`；上游 SHA256SUMS 不透传到终端，终端校验以平台包自身 `dist.integrity` 为准 |
+| 直链 | `https://registry.npmmirror.com/<pkg>/-/<file>.tgz`（302 → cdn.npmmirror.com）与 `https://registry.npmjs.org/<pkg>/-/<file>.tgz` 同构，均为 npm registry 协议标准形态（事实 A31）；国内缺省 npmmirror、境外与 npmmirror 不可达时 npmjs 直连兑底——registry 基址按下载失败事件切换（网络可达性分层），不做预探测定时器 |
+
+### integrity 与幂等
+
+- integrity 消费：GET registry 元数据 → `versions[<piVersion>].dist.integrity`（SRI `sha512-...`）→ 下载 tarball → ssri 校验；registry 元数据不可被下载者改写，manifest `piAssets` 登记值与 registry 元数据双源一致才放行（B-PD6）。
+- 幂等判断（P18）：下载前先查 `<dataDir>/runtime-cache/pi-<semver>/` 已存在且校验通过（二进制在场 + `dist.integrity` 复验通过）→ 跳过下载；版本不符 → 下载新版本到新目录，旧版本目录保留（多版本共存利于回滚，69MB/版本；清理 = 保留当前 + 上一版本、删除更旧，触发时机 = 下载新版本成功后）。
+- 校验失败：tarball 损坏 / integrity 不符 → 显式失败，不落 runtime-cache（不写半份目录），失败原因显式上报（ADR-0122 ⑧）。
+
+### 下载流程状态机（事件驱动，无墙钟）
+
+| 当前状态 | 事件 | 下一状态 | 动作 |
+|---|---|---|---|
+| 未安装 / 版本不符 | 安装器（在线安装包）启动 | 预下载中 | 安装器阶段拉取目标平台包（用户可见进度）；失败 → 标记待首启引导 |
+| 预下载中 | 下载 + 校验成功 | 完成 | 解压落 `runtime-cache/pi-<版本>/`；清理更旧版本（保留当前 + 上一版本） |
+| 预下载失败 / 离线安装包 | 首次启动 | 首启引导 | 显式上报（renderer 引导 UI：失败原因 + 重试入口）；无自动重试、无退避定时器（ADR-0190）——挂死由用户手动重试或强制退出收终 |
+| 首启引导 | 用户点击重试 | 应用侧下载中 | 复用同一幂等下载模块；再次失败 → 回首启引导，等待下一次人工动作 |
+| 已装版本 == 目标版本 | 任意检查点 | — | 跳过（幂等正向，B-PD2） |
+
+应用侧 pi 升级支（T13 收窄，P17）：升级检查读到的目标 manifest 顶层 `piVersion` ≠ 本地已装版本时，下载新 pi → 重启 pi（会话短暂中断，taiji 本体不动——无 bundle 换装）；taiji 与 pi 同时 bump 时，pi 升级支在新 runtime 接管后执行（runtime-cache 旧版本目录保留，运行中 pi 全程零接触）。新 pi 版本的发现通道不设定时器：升级检查事件与首启事件驱动，无周期轮询（ADR-0190 白名单外不建周期任务）。
+
+### 数据目录布局与查找链
+
+```
+<dataDir>/runtime-cache/pi-<version>/
+ ├─ pi-<binary>        # pi-<platform>-<arch>（win32 为 pi-windows-<arch>.exe）
+ ├─ theme/
+ └─ export-html/
+```
+
+`find-pi-executable`（`packages/runtime/src/infra/pi/find-pi-executable.ts`）查找链更新：packaged 态由「bundle resources/pi」改为「runtime-cache 优先——`<dataDir>/runtime-cache/pi-<pin 版本>/<binaryName>` 命中即返回；缺失 → PATH 回退（`findPiOnPath`，仍缺失显式报错）」；dev 态不变（`apps/electron/resources/pi` 仍由 `scripts/prepare-pi-resources.sh` 供给，dev 不走分发解耦）。runtime-cache 目录推导入 `packages/shared/src/paths.ts` 具名函数（引擎级目录，不进 session 树——ADR-0141 豁免清单同族）。
+
+### manifest 锚定与发布流程约束
+
+- manifest 顶层新增 `piVersion`（字符串，pi 上游版本）与 `piAssets`（`{ "<platform>-<arch>": { "integrity": "sha512-...", "tarball": "<registry 直链>" } }`）；generate-manifest.sh 同批写入，与 P9 双锚同构——release 阶段 `anchor-verify` 对 `piAssets` 逐平台包向 registry 元数据复验（B-PD6）；升级时 main 按目标平台包下载后以 `piAssets.integrity` 复验。
+- 发布流程约束：每 pi 版本 `npm publish` 一次平台包序列（按当前支持的平台矩阵）；平台包版本 = pi 上游版本逐字一致，C-proc-08 四包版本门禁（根 package.json / packages/core / packages/runtime / docs/pi-semantics.json verifiedWith 同值）扩展为「四包 + 平台包序列」一致——bump pi 的 PR 同批发平台包并更新 manifest pin；`scripts/check-pi-semantics.mjs` 版本门禁照跑。
+- holder attach 的 bundle 身份（`piBinarySha256`）随分发解耦改指「runtime-cache 当前运行版本的 pi 二进制 sha256」——pi 版本相同时新旧两侧取值恒等，比对语义不变。
 
 ## 外部接口
 
