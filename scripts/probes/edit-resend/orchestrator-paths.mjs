@@ -94,7 +94,7 @@ function standardTree() {
   return {
     entries: [
       msgEntry('e1', null, 'user', '第一轮消息'),
-      msgEntry('e2', 'e1', 'user', '第二轮被编辑的消息'),
+      msgEntry('e2', 'e1', 'user', `第二轮被编辑的消息\n<!--taiji:msg:${TARGET_UUID.slice(2)}-->`),
       msgEntry('e3', 'e2', 'assistant', '第二轮的回复'),
       customMapEntry('m1', 'e3', TARGET_UUID, 'e2'),
     ],
@@ -107,7 +107,7 @@ function targetOffChainTree() {
   return {
     entries: [
       msgEntry('e1', null, 'user', '第一轮消息'),
-      msgEntry('e2', 'e1', 'user', '第二轮被编辑的消息'),
+      msgEntry('e2', 'e1', 'user', `第二轮被编辑的消息\n<!--taiji:msg:${TARGET_UUID.slice(2)}-->`),
       msgEntry('e3', 'e2', 'assistant', '第二轮的回复'),
       customMapEntry('m1', 'e3', TARGET_UUID, 'e2'),
       { type: 'label', id: 'L-old', parentId: 'e1', label: 'taiji:revoked', targetId: 'e2' },
