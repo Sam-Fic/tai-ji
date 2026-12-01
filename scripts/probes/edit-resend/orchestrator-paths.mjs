@@ -9,14 +9,15 @@
  * 均为 runtime TS 源码经 tsx 直 import（E-26）。判定读 reply 对象、替身收到的
  * prompt() 调用序、真实内核条目状态、hold 释放后的出站事实。
  *
- * 场景与哨兵（acceptance case 表为准）：
+ * 场景与哨兵（acceptance case 表为准；c2 outbox 先行重排 wave-2.5 同步——受理先于信令，
+ * nav/复核失败撤销已受理条目，hook 否决在受理阶段短路）：
  *   read-failure      B3  NAV_FAILED_NO_SIGNAL / NO_SUBMIT / HOLD_RELEASED
  *   target-off-chain  B4  NO_MAPPING_NO_SIGNAL / NO_SUBMIT / HOLD_RELEASED
- *   verify-failed     B5  NAV_FAILED_NO_SUBMIT / DERIVED_INVALIDATED_DEFENSIVELY / HOLD_RELEASED
+ *   verify-failed     B5  NAV_FAILED_ACCEPTED_CANCELLED / DERIVED_INVALIDATED_DEFENSIVELY / HOLD_RELEASED
  *   workflow-running  B6  WORKFLOW_RUNNING_NO_SIGNAL / NO_SUBMIT / HOLD_RELEASED
- *   hook-veto         B7  REWIND_DONE_BEFORE_HOOK / HOOK_VETO_NO_KERNEL_ENTRY / DERIVED_INVALIDATED / HOLD_RELEASED
+ *   hook-veto         B7  HOOK_VETO_BEFORE_NAV_TREE_UNTOUCHED / HOOK_VETO_NO_KERNEL_ENTRY / HOOK_VETO_NO_DERIVED_INVALIDATION / HOLD_RELEASED
  *   concurrent-second B8  SECOND_REFUSED_BUSY / FIRST_COMPLETED / HOLD_RELEASED
- *   happy-order       B9  ORDER_LOCATE_NAV_VERIFY_SUBMIT / SUBMIT_HELD_UNTIL_HOLD_RELEASE /
+ *   happy-order       B9  ORDER_LOCATE_SUBMIT_NAV_VERIFY / SUBMIT_HELD_UNTIL_HOLD_RELEASE /
  *                         DERIVED_INVALIDATED_AFTER_VERIFY / LABEL_EDIT_SENT / REPLY_CARRIES_SUBMIT_RECEIPT
  *
  * 运行（acceptance case 表命令，cwd = packages/runtime）：
@@ -190,6 +191,12 @@ function buildHarness(opts = {}) {
     stepLog.push('hold-release')
     realEndRevokeHold(sid)
   }
+  // 受理条目撤销观测（c2：finally 撤销路径走真实内核 cancel——包装只记步，不改行为）
+  const realCancel = registry.cancel.bind(registry)
+  registry.cancel = async (sid, id) => {
+    stepLog.push(`cancel:${id}`)
+    return realCancel(sid, id)
+  }
 
   const dispatcher = new MessageDispatcher(svc, pm, { record: () => {} }, messageBus)
   dispatcher.setDeliveryRegistry(registry)
@@ -273,14 +280,20 @@ const scenarios = {
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
-  // ── B5：复核不过（信令 resolve 但目标仍在活跃链）→ nav-failed、防御性派生态失效 ──
+  // ── B5：复核不过（信令 resolve 但目标仍在活跃链）→ nav-failed、受理条目撤销（c2：受理
+  // 先于信令，失败分支经 finally 撤销已受理条目——零出站）、防御性派生态失效 ──
   async 'verify-failed'() {
     const h = buildHarness({ rewindOnNav: null }) // prompt resolve 但树不变 = navigateTree 静默无效
     const reply = await h.submitEdit()
     const navOk = reply && reply.ok === false && reply.error === 'nav-failed'
-    const noSubmit = !h.stepLog.includes('submit') && (h.registry.entries(SID)?.active ?? []).length === 0
-    check('NAV_FAILED_NO_SUBMIT', navOk && noSubmit && h.promptCalls.length === 1
-      && String(h.promptCalls[0]).startsWith('/__taiji_nav__'), `reply=${JSON.stringify(reply)} prompts=${h.promptCalls.length}`)
+    // c2 受理撤销面：submit 已发生（受理先于信令）、受理条目被真实内核 cancel 撤销
+    //（active 归零）、零出站（promptCalls 只含 nav 信令）
+    const full = h.registry.entries(SID)
+    const acceptedCancelled = h.stepLog.includes('submit')
+      && (full?.active ?? []).length === 0
+      && h.stepLog.includes(`cancel:${EDIT_CLIENT_UUID}`)
+    check('NAV_FAILED_ACCEPTED_CANCELLED', navOk && acceptedCancelled && h.promptCalls.length === 1
+      && String(h.promptCalls[0]).startsWith('/__taiji_nav__'), `reply=${JSON.stringify(reply)} active=${(full?.active ?? []).length} log=${JSON.stringify(h.stepLog)}`)
     // 防御性失效：两路恒配对且发生在 nav 信令之后（post-signal 不确定态防御）
     const navIdx = h.stepLog.indexOf('nav-signal')
     const invIdx = h.stepLog.indexOf('invalidate-records')
@@ -302,22 +315,21 @@ const scenarios = {
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
-  // ── B7：复核通过但 BeforeSend hook 否决 → 树已回退、派生态已失效、内核零条目 ──
+  // ── B7：BeforeSend hook 否决（c2：受理阶段短路——零信令、树未动、内核零条目、无派生态失效）──
   async 'hook-veto'() {
     const h = buildHarness({ rewindOnNav: { target: 'e2', parent: 'e1' }, hookBlocked: true })
     const reply = await h.submitEdit()
-    const navIdx = h.promptCalls.findIndex((t) => String(t).startsWith('/__taiji_nav__'))
-    const rewindDone = navIdx !== -1 && h.promptCalls.length >= 1 // 信令已发（树回退在信令后由锚承载）
+    const navSent = h.promptCalls.some((t) => String(t).startsWith('/__taiji_nav__'))
     const vetoBubble = h.published.some((m) => m?.type === 'message.error')
-    check('REWIND_DONE_BEFORE_HOOK', reply && reply.ok === false && reply.error === 'blocked'
-      && rewindDone && vetoBubble, `reply=${JSON.stringify(reply)} navIdx=${navIdx} bubble=${vetoBubble}`)
+    // c2 时序：hook 否决在受理阶段（信令之前）短路——树未动（信令未发）、零内核条目
+    check('HOOK_VETO_BEFORE_NAV_TREE_UNTOUCHED', reply && reply.ok === false && reply.error === 'blocked'
+      && !navSent && h.tree.leafId === 'e3' && vetoBubble, `reply=${JSON.stringify(reply)} navSent=${navSent} leaf=${h.tree.leafId} bubble=${vetoBubble}`)
     const full = h.registry.entries(SID)
     const noEntry = (full?.active ?? []).every((e) => e.id !== EDIT_CLIENT_UUID) && (full?.active ?? []).length === 0
     check('HOOK_VETO_NO_KERNEL_ENTRY', noEntry, `active=${JSON.stringify(full?.active ?? [])}`)
-    const invIdx = h.stepLog.indexOf('invalidate-records')
-    const paired = h.stepLog.includes('invalidate-records') && h.stepLog.includes('invalidate-signal')
-    check('DERIVED_INVALIDATED', paired && invIdx > h.stepLog.indexOf('nav-signal'),
-      `log=${JSON.stringify(h.stepLog)}`)
+    // 树未动 → 无防御性失效面（受理发生在信令之前，失败不触碰派生态）
+    const noInvalidation = !h.stepLog.includes('invalidate-records') && !h.stepLog.includes('invalidate-signal')
+    check('HOOK_VETO_NO_DERIVED_INVALIDATION', noInvalidation, `log=${JSON.stringify(h.stepLog)}`)
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
@@ -340,27 +352,28 @@ const scenarios = {
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
-  // ── B9：快乐路径调用序与契约（定位 → 信令 → 复核 → 投递 + 失效时序 + label + 回执）──
+  // ── B9：快乐路径调用序与契约（定位 → 受理 → 信令 → 复核 + 失效时序 + label + 回执；c2 时序）──
   async 'happy-order'() {
     const h = buildHarness({ rewindOnNav: { target: 'e2', parent: 'e1' } })
     const reply = await h.submitEdit()
     await waitFor(() => h.promptCalls.length >= 2) // 等内核出站（hold 释放边沿后）
     const steps = h.stepLog.filter((s) => ['get_entries', 'nav-signal', 'submit'].includes(s))
-    check('ORDER_LOCATE_NAV_VERIFY_SUBMIT',
-      JSON.stringify(steps) === JSON.stringify(['get_entries', 'nav-signal', 'get_entries', 'submit']),
+    // c2 调用序：定位（get_entries#1）→ 受理（submit，出站被 hold 挂起）→ 信令 → 复核（get_entries#2）
+    check('ORDER_LOCATE_SUBMIT_NAV_VERIFY',
+      JSON.stringify(steps) === JSON.stringify(['get_entries', 'submit', 'nav-signal', 'get_entries']),
       `steps=${JSON.stringify(steps)} full=${JSON.stringify(h.stepLog)}`)
-    // 出站投递在 hold 释放边沿之前不出站：submit → hold-release → outbound-prompt 严格序
+    // 出站在 hold 释放边沿之前不出站：submit → hold-release → outbound-prompt 严格序
     const submitIdx = h.stepLog.indexOf('submit')
     const holdIdx = h.stepLog.indexOf('hold-release')
     const outboundIdx = h.stepLog.indexOf('outbound-prompt')
     check('SUBMIT_HELD_UNTIL_HOLD_RELEASE',
       submitIdx !== -1 && holdIdx > submitIdx && outboundIdx > holdIdx,
       `submit=${submitIdx} holdRelease=${holdIdx} outbound=${outboundIdx}`)
-    // 派生态失效在复核（第二次 get_entries）之后、投递之前
+    // 派生态失效在复核（第二次 get_entries）之后、hold 释放（= 出站放行）之前
     const entriesIdx = h.stepLog.map((s, i) => (s === 'get_entries' ? i : -1)).filter((i) => i >= 0)
     const invIdx = h.stepLog.indexOf('invalidate-records')
     check('DERIVED_INVALIDATED_AFTER_VERIFY',
-      entriesIdx.length === 2 && invIdx > entriesIdx[1] && invIdx < submitIdx,
+      entriesIdx.length === 2 && invIdx > entriesIdx[1] && invIdx < holdIdx,
       `entries=${JSON.stringify(entriesIdx)} invalidate=${invIdx}`)
     const navText = String(h.promptCalls.find((t) => String(t).startsWith('/__taiji_nav__')) ?? '')
     check('LABEL_EDIT_SENT', navText === '/__taiji_nav__ e2 taiji:edited', `nav=${navText}`)
