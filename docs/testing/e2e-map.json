@@ -6648,6 +6648,24 @@
       "owner": "packages/ui/src/features/chat",
       "authority": "docs/chat-log/acceptance.md",
       "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。状态源只有 IntersectionObserver 的 isIntersecting；生产路径零定时器。屏外类移除即恢复，视口内 computed content-visibility 必须为 visible。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-12",
+      "summary": "chat-log severity 1 断言化探针：伪造标记身份、FIFO 冷种子、notice 容量与快照 reply",
+      "scope": ["extensions/taiji/host-internals/src/msg-id-mapper.ts", "packages/runtime/src/infra/pi/session-file-regular.ts", "packages/runtime/src/infra/pi/session-file-utils.ts", "packages/runtime/src/services/session/history-reader.ts", "packages/runtime/src/services/session-log/**", "packages/runtime/src/transport/session-message-handler.ts", "packages/shared/src/constants.ts", "packages/shared/src/protocol.ts"],
+      "layer": "L1",
+      "assets": [
+        {"kind": "script", "ref": "extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts"},
+        {"kind": "script", "ref": "packages/runtime/probes/chat-log/B3-prune-sev1.mts"},
+        {"kind": "script", "ref": "packages/runtime/probes/chat-log/B4-prune-sev1.mts"}
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {"runnable": true},
+      "run": "node --import tsx extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts && (cd packages/runtime && node --import tsx probes/chat-log/B3-prune-sev1.mts && node --import tsx probes/chat-log/B4-prune-sev1.mts)",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态：上述任一 scope 路径改动时触发，三条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。"
     }
   ]
 }

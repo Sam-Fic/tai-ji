@@ -5,7 +5,7 @@
  * 纯路由」），会话日志的切源 / 回放 / 导出能力以窄端口形态经 SessionService 门面暴露，
  * 与 backgroundTasks / getPlanState 等同族可选成员一致。
  */
-import type { InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
+import type { ChatLogNoticeDiagnostics, InflightSnapshot, Message, ServerMessage, SessionLogRecord } from '@taiji/shared'
 import type { SessionLogEpochReason } from '../session-log/session-log.js'
 
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */
@@ -29,6 +29,8 @@ export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 
    * 投影，seq 计入已应用基线，随后的 records 回放不二次投影）。
    */
   notices: SessionLogRecord[]
+  /** notice 累计字节预算裁剪诊断（ droppedCount > 0 表示快照显式省略了记录）。 */
+  noticeDiagnostics: ChatLogNoticeDiagnostics
   /**
    * file_changes 记录段（T-i R3，api.md「命令」节）：驻留窗内 `seq ≤ W` 的 file_changes
    * 记录，按 seq 升序。变更集卡是该记录的派生态（按 messageId/hostKey 挂到 assistant 消息），

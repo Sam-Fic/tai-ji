@@ -7,7 +7,7 @@ export type {
   InflightBlock, InflightTool, InflightSnapshot, Delta, Progress,
   // chat-log 方案 A：会话日志记录 wire 形态（session.logDump reply；runtime SessionLog
   // 与 transport handler 跨包具名消费）
-  SessionLogRecord,
+  SessionLogRecord, ChatLogNoticeDiagnostics,
   ReplyPayloadMap,
   BashDispatchReceipt,
   BatchDeleteResult,
@@ -346,7 +346,7 @@ export type { ProviderApiType } from './constants'
 // renderer（浏览器）整包 import，import 本身安全（constants.ts 模块顶层无 process 访问），
 // 但 renderer 严禁调用（process 未定义 ReferenceError）；main / runtime 专用，
 // 完整警示见 constants.ts 内 JSDoc。
-export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_PAYLOAD_MAX_BYTES, RING_BUDGET_BYTES, READ_PRECHECK_MAX_BYTES, BYTES_PER_MB, HISTORY_BUDGET, DEFAULT_LOG_KEEP_DAYS, readLogKeepDays } from './constants'
+export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_PAYLOAD_MAX_BYTES, RING_BUDGET_BYTES, READ_PRECHECK_MAX_BYTES, BYTES_PER_MB, HISTORY_BUDGET, DEFAULT_LOG_KEEP_DAYS, readLogKeepDays, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from './constants'
 // runtime 实例标识 env 名（connection-datasync-ssot §6.1：main spawn 注入方与
 // runtime auth 应答读取方跨包共用，禁字面量分叉）。
 export { RUNTIME_ID_ENV } from './constants'

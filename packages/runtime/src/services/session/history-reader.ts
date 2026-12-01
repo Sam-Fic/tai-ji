@@ -365,6 +365,7 @@ export class SessionHistoryReader {
     const btwFile = this.deps.resolveBtwThreadFile?.(sessionId)
     const filePath = btwFile ?? this.locateMainSessionFile(sessionId)
     if (filePath === undefined) return empty
+    if (this.deps.sessionStore.isRegularSessionFile?.(filePath) === false) return empty
     if (btwFile !== undefined && !existsSync(btwFile)) {
       console.warn(
         `[session-history] btw line session file missing for ${sessionId}: ${btwFile} — ` +

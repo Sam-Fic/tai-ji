@@ -6,7 +6,7 @@ import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ResyncReason } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
-import { MESSAGE_BLOCKED_CODE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -876,6 +876,7 @@ export class SessionMessageHandler {
           // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——快照整体替换后由消费方按序
           // 重投影，提示行不再被替换抹掉（core applySnapshot 复用 notice-record 单源投影）。
           notices: cut.notices,
+          noticeDiagnostics: cut.noticeDiagnostics,
           // [chat-log T-i R3] file_changes 记录段（seq ≤ W 升序）——同 notices 范式：变更集卡
           // 是该记录的派生态，整体替换抹挂载、records 回放被 fromSeq 门挡下，须由快照带出重放。
           fileChanges: cut.fileChanges,
@@ -1186,6 +1187,7 @@ export class SessionMessageHandler {
       // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——与 session.history reply 同字段同
       // 语义；桌面投影收敛入口是 history 快照，本字段供契约完备与按 reply 重建的消费方。
       notices: cut?.notices ?? [],
+      noticeDiagnostics: cut?.noticeDiagnostics,
       // [chat-log T-i R3] file_changes 记录段——同 notices 语义（history reply 同字段）。
       fileChanges: cut?.fileChanges ?? [],
     })
@@ -1217,6 +1219,20 @@ export class SessionMessageHandler {
     const { sessionId, kind, text, details } = msg.payload
     if (kind !== 'mobile-action') {
       return this.ctx.sendError(ws, 'invalid_payload', 'notice.append only accepts kind "mobile-action"', msg.id, { sessionId })
+    }
+    if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > NOTICE_APPEND_TEXT_MAX_BYTES) {
+      return this.ctx.sendError(ws, NOTICE_APPEND_TOO_LARGE, `notice.append text exceeds ${NOTICE_APPEND_TEXT_MAX_BYTES} bytes`, msg.id, { sessionId })
+    }
+    if (details !== undefined) {
+      let detailsBytes: number
+      try {
+        detailsBytes = Buffer.byteLength(JSON.stringify(details), 'utf8')
+      } catch {
+        return this.ctx.sendError(ws, 'invalid_payload', 'notice.append details must be JSON-serializable', msg.id, { sessionId })
+      }
+      if (detailsBytes > NOTICE_APPEND_DETAILS_MAX_BYTES) {
+        return this.ctx.sendError(ws, NOTICE_APPEND_TOO_LARGE, `notice.append details exceed ${NOTICE_APPEND_DETAILS_MAX_BYTES} bytes`, msg.id, { sessionId })
+      }
     }
     const bus = this.ctx.messageBus
     if (!bus) {

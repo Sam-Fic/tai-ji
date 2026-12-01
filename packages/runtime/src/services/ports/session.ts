@@ -135,6 +135,8 @@ export interface ISessionStore {
    * opts.force=true 绕过目录 TTL 缓存（单 session 路径解析消费方）；缺省走缓存（列表构建）。
    */
   scanSessions(opts?: ScanSessionsOptions): ScannedSessionMeta[]
+  /** 读取前校验路径是常规文件（符号链接按指向判定）；false = 不读取。 */
+  isRegularSessionFile?(filePath: string): boolean
   /**
    * 显式失效目录列举 TTL 缓存（wave:perf-w26 D9-1）。
    * session delete / fork / rename（runtime 自写文件的操作）后调用；create 走 pi 延迟

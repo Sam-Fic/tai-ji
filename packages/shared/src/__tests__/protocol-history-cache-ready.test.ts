@@ -12,7 +12,7 @@
  * 纯契约层验证；runtime 读取编排（history-reader）与 renderer 消费点引用同一类型定义。
  */
 import { describe, it, expect, expectTypeOf } from 'vitest'
-import type { ClientMessageMap, InflightSnapshot, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType, SessionLogRecord } from '../protocol'
+import type { ChatLogNoticeDiagnostics, ClientMessageMap, InflightSnapshot, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType, SessionLogRecord } from '../protocol'
 // 跨包可达性：index.ts 对 protocol.ts 是显式 allowlist（非 export *），协议联合经包根
 // 入口 re-export（ServerMessageType 在 allowlist 内）——下游消费方按同形状导入。
 import type { ServerMessageType as ServerMessageTypeFromRoot } from '../index'
@@ -59,6 +59,7 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
       anchorEntryId?: string | null
       inflight?: InflightSnapshot
       notices?: SessionLogRecord[]
+      noticeDiagnostics?: ChatLogNoticeDiagnostics
       fileChanges?: SessionLogRecord[]
       prepend?: boolean
     }>()

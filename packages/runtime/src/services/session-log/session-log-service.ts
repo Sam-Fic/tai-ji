@@ -9,13 +9,14 @@
  * 原子性（P13）：cutWatermark 与 fold 在同一同步段内完成（无 await 插入），调用方
  * （handler）保证自身也处于最后一个 await 之后的同步段。
  */
-import type { ServerMessage, SessionLogRecord } from '@taiji/shared'
+import { CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES, type ServerMessage, type SessionLogRecord } from '@taiji/shared'
 import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView } from '../ports/session-chat-log.js'
 import type { SeedScanPort, SeedSeqPort, SeedEpochBroadcastPort } from './session-log-seeder.js'
 import type { SessionLogEpochReason } from './session-log.js'
 import { SessionLogRegistry } from './session-log.js'
 import { SessionLogSeeder } from './session-log-seeder.js'
 import { foldLogRecords, firstMessageAnchorId, materializeInflightMessages, openStartOrder } from './fold.js'
+import { selectSnapshotNotices } from './snapshot-notices.js'
 
 /** 端口面的纪元翻转原因别名（services 层不裸传 infra 类型；值域见 SessionLogEpochReason）。 */
 export type EpochFlipReason = SessionLogEpochReason
@@ -48,9 +49,18 @@ export class SessionLogService implements SessionChatLogPort {
     // 投影里的提示行——切快照时按 seq ≤ W 原样带出（notice 是权威全量体种类，其 seq 恒 ≤ W），
     // 消费方在替换后按序重投影（core applySnapshot → notice-record 单源投影）。驻留记录恒按
     // seq 升序，过滤不改变次序。
-    const notices = cut.records
+    const noticeRecords = cut.records
       .filter((r) => r.kind === 'notice' && r.seq <= cut.watermark)
       .map((r) => ({ seq: r.seq, epoch: r.epoch, kind: r.kind, key: r.key, payload: r.payload }))
+    const selectedNotices = selectSnapshotNotices(noticeRecords, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
+    if (selectedNotices.droppedCount > 0) {
+      console.warn('[chat-log] snapshot notices trimmed to byte budget', {
+        sessionId,
+        droppedCount: selectedNotices.droppedCount,
+        droppedBytes: selectedNotices.droppedBytes,
+        budgetBytes: selectedNotices.budgetBytes,
+      })
+    }
     // file_changes 记录段（T-i R3）：与 notices 同构同判据（seq ≤ W、权威全量体种类），
     // 供消费方在整体替换后重放——否则变更集卡在切回 / 重连后永久丢失（记录派生态无 entry 承载）。
     const fileChanges = cut.records
@@ -73,7 +83,12 @@ export class SessionLogService implements SessionChatLogPort {
       totalTurnsEstimate: meta.totalTurnsEstimate,
       messages,
       inflight: cut.inflight,
-      notices,
+      notices: selectedNotices.notices,
+      noticeDiagnostics: {
+        droppedCount: selectedNotices.droppedCount,
+        droppedBytes: selectedNotices.droppedBytes,
+        budgetBytes: selectedNotices.budgetBytes,
+      },
       fileChanges,
     }
   }

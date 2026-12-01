@@ -21,7 +21,7 @@ import { SessionLogService } from '../../services/session-log/session-log-servic
 import { SessionLogRegistry } from '../../services/session-log/session-log.js'
 import type { SeedSeqPort } from '../../services/session-log/session-log-seeder.js'
 import type { BusClient } from '../../services/message-bus/types.js'
-import type { ClientMessage, ServerMessage } from '@taiji/shared'
+import { NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, type ClientMessage, type ServerMessage } from '@taiji/shared'
 
 const SID = 'sess-chatlog-1'
 
@@ -338,6 +338,28 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     expect(h.replyOf('notice.append')).toBeUndefined()
     expect(h.errors).toHaveLength(1)
     expect(h.errors[0]!.code).toBe('invalid_payload')
+    expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
+  })
+
+  it('text 超单条字节上限 → notice_append_too_large，不入日志不发布', async () => {
+    const h = makeHarness()
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: 'x'.repeat(NOTICE_APPEND_TEXT_MAX_BYTES + 1) }),
+      WS,
+    )
+    expect(h.replyOf('notice.append')).toBeUndefined()
+    expect(h.errors.map((e) => e.code)).toEqual([NOTICE_APPEND_TOO_LARGE])
+    expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
+  })
+
+  it('details 序列化超单条字节上限 → notice_append_too_large，不入日志不发布', async () => {
+    const h = makeHarness()
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: 'ok', details: { value: 'x'.repeat(NOTICE_APPEND_DETAILS_MAX_BYTES) } }),
+      WS,
+    )
+    expect(h.replyOf('notice.append')).toBeUndefined()
+    expect(h.errors.map((e) => e.code)).toEqual([NOTICE_APPEND_TOO_LARGE])
     expect(h.chatLog.dump(SID).records.some((r) => r.kind === 'notice')).toBe(false)
   })
 

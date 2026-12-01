@@ -29,6 +29,7 @@ import {
   persistHandoffSidecar,
 } from './session-file-utils.js'
 import { normalizeSessionFileStreamingInPlace } from './session-file-streaming.js'
+import { isRegularSessionFile } from './session-file-regular.js'
 import { refreshAll } from './pi-provider-store.js'
 import { convertPiHistory } from './message-converter.js'
 import { rebuildHistoryFromEntries } from './entry-tree-builder.js'
@@ -37,6 +38,10 @@ import { trash, trashDirectory } from '../system/trash.js'
 export class PiSessionStore implements ISessionStore {
   scanSessions(opts?: ScanSessionsOptions): ScannedSessionMeta[] {
     return scanPiSessions(opts)
+  }
+
+  isRegularSessionFile(filePath: string): boolean {
+    return isRegularSessionFile(filePath)
   }
 
   invalidateScanCache(): void {
