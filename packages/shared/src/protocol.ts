@@ -2508,13 +2508,15 @@ export type SessionRevokeMessageReply =
  * ——编辑稿载荷形态守卫：trim 后以 `/` 开头的命令形态文本，或 images 非法形态；发生在进
  * revoking hold 之前，零树操作零投递。其余六码复用 RevokeMessageErrorCode——busy /
  * no-mapping / extension-missing / nav-failed / pi-reclaimed / workflow-running，全部
- * 发生在投递之前，编辑后文本未被受理）。领域回执不走统一 error envelope（撤回同款判据）；
+ * 发生在投递之前，编辑后文本未被受理）。reason（P-05-04 wave-1 修复新增，可选）= runtime
+ * 侧失败原因短句（编排失败点自述），前端失败 toast 的原因段数据源；缺席时前端按码回退
+ * 默认短句。领域回执不走统一 error envelope（撤回同款判据）；
  * BeforeSend hook 否决与内核未接线走 error envelope（message_blocked / delivery_unsupported，
  * 与 delivery.submit 同码），由 core 消费侧按 envelope 码分流。
  */
 export type SessionEditAndResendReply =
   | { sessionId: string; edited: true; submit: DeliverySubmitReply }
-  | { sessionId: string; edited: false; error: RevokeMessageErrorCode | 'content-blocked' }
+  | { sessionId: string; edited: false; error: RevokeMessageErrorCode | 'content-blocked'; reason?: string }
 
 /**
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，

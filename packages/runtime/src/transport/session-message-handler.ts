@@ -1550,10 +1550,11 @@ export class SessionMessageHandler {
 
   private async handleSessionEditAndResend(msg: Extract<ClientMessage, { type: 'session.editAndResend' }>, ws: WsType): Promise<void> {
     // handler 做「payload 校验 → 调编排 → 按 EditResendOutcome 映射 reply / envelope →
-    // segments 快照登记」（挂点表职责边界）；编排全在 EditResendOrchestrator。六码失败臂
-    // 与成功臂同走 reply（领域回执）；'blocked' / 'kernel-unwired' 是 runtime 内部标记码，
-    // 翻译为 error envelope（与 delivery.submit 同码，core 按 envelope 码分流「树已回退」
-    // 与「未回退」两族收敛）。
+    // segments 快照登记」（挂点表职责边界）；编排全在 EditResendOrchestrator。领域失败臂
+    //（撤回六码 + content-blocked 第七码，P-04-01 wave-1）与成功臂同走 reply（领域回执），
+    // 编排失败点自述 reason 短句透传（P-05-04 wave-1——前端 toast 原因段数据源）；
+    // 'blocked' / 'kernel-unwired' 是 runtime 内部标记码，翻译为 error envelope（与
+    // delivery.submit 同码，core 按 envelope 码分流「树已回退」与「未回退」两族收敛）。
     const { sessionId, targetId, content, clientUuid, images, segments } = msg.payload
     if (
       typeof sessionId !== 'string' || sessionId === '' ||
@@ -1581,7 +1582,7 @@ export class SessionMessageHandler {
           // 内核未接线（组合根异常形态）：delivery.submit handler 的 receipt 缺席分支同码。
           return this.ctx.sendError(ws, 'delivery_unsupported', 'delivery registry not available', msg.id, { sessionId })
         }
-        const reply: SessionEditAndResendReply = { sessionId, edited: false, error: outcome.error }
+        const reply: SessionEditAndResendReply = { sessionId, edited: false, error: outcome.error, reason: outcome.reason }
         return this.ctx.reply(ws, msg.id, 'session.editAndResend', reply)
       }
       // segments 快照登记（MF-1-2 / ADR-0043，delivery.submit 同款）：受理回执后按 clientUuid

@@ -226,7 +226,7 @@ describe('B9 快乐路径：调用序与契约', () => {
 describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / nav-failed）', () => {
   it('另一撤回/编辑在途（beginRevokeHold false）→ busy，零信令零投递，hold 不误释放', async () => {
     const h = makeHarness({ holdGranted: false })
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'busy' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'busy', reason: 'another revoke/edit orchestration in progress' })
     expect(h.promptCalls).toEqual([])
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.endRevokeHoldSpy).not.toHaveBeenCalled() // 置位失败不进 try，不误清他人 hold
@@ -234,19 +234,19 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
 
   it('occupancy 任一维非空闲 → busy；workflow running → workflow-running（均零信令零投递）', async () => {
     const busy = makeHarness({ view: { occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } } })
-    await expect(busy.run()).resolves.toEqual({ ok: false, error: 'busy' })
+    await expect(busy.run()).resolves.toEqual({ ok: false, error: 'busy', reason: 'session busy (occupancy)' })
     expect(busy.promptCalls).toEqual([])
     expect(busy.sendMessage).not.toHaveBeenCalled()
 
     const workflow = makeHarness({ hasRunningWorkflow: async () => true, rewind: { target: 'e2', parent: 'e1' } })
-    await expect(workflow.run()).resolves.toEqual({ ok: false, error: 'workflow-running' })
+    await expect(workflow.run()).resolves.toEqual({ ok: false, error: 'workflow-running', reason: 'session has a running workflow' })
     expect(workflow.promptCalls).toEqual([])
     expect(workflow.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
   })
 
   it('ensureActive 失败 → pi-reclaimed；hold 释放', async () => {
     const h = makeHarness({ ensureActiveRejects: true })
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'pi-reclaimed' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'pi-reclaimed', reason: 'ensureActive failed' })
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
   })
 
@@ -256,7 +256,7 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
     const label = { type: 'label', id: 'L-prev', parentId: 'e1', label: 'taiji:edited', targetId: 'e2' }
     h.tree.entries = [...h.tree.entries, label]
     h.tree.leafId = 'L-prev'
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'no-mapping' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'no-mapping', reason: 'target not on active chain' })
     expect(h.promptCalls).toEqual([]) // 不发信令——防复活性跳转
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.invalidateSpy).not.toHaveBeenCalled() // 树未回退（被信令改写），无防御性失效面
@@ -266,7 +266,7 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
   it('B3 信令前 get_entries 读失败 → nav-failed，零信令零投递；hold 释放', async () => {
     const h = makeHarness()
     h.client.getEntries.mockRejectedValueOnce(new Error('rpc dead'))
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed', reason: 'pre-signal get_entries read failed' })
     expect(h.promptCalls).toEqual([])
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
@@ -275,7 +275,7 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
   it('B5 复核不过（信令已 resolve 但目标仍在活跃链）→ nav-failed、不投递、防御性派生态失效', async () => {
     // rewind 缺省 = 树不变（navigateTree 无效果形态）→ 复核 target-on-chain
     const h = makeHarness()
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed', reason: 'verify: target still on active chain' })
     expect(h.sendMessage).not.toHaveBeenCalled()
     // 复核不过四分支统一防御性失效（acceptance B5 裁决口径）：失效幂等，消除「信令与复核
     // 读取之间树被并发改动」的残影窗口（撤回编排的对称分支不在本枝范围，维持现状）
@@ -289,7 +289,7 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
     // 第 1 次 get_entries（定位）成功，第 2 次（复核读）抛错——按序注入
     h.client.getEntries.mockResolvedValueOnce({ data: { entries: h.tree.entries, leafId: h.tree.leafId } })
     h.client.getEntries.mockRejectedValueOnce(new Error('rpc dead'))
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed', reason: 'verify: get_entries read failed' })
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
     expect(h.signalSpy).toHaveBeenCalledTimes(1)
@@ -300,7 +300,7 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
     const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
     h.deps.sendSystemCommand = vi.fn(async () => ({ kind: 'error' as const, message: 'ws dead' }))
     const again = new EditResendOrchestrator(h.deps)
-    await expect(again.editAndResend(SID, UUID_A, '编辑后的文本', UUID_A)).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    await expect(again.editAndResend(SID, UUID_A, '编辑后的文本', UUID_A)).resolves.toEqual({ ok: false, error: 'nav-failed', reason: 'nav command transport error' })
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
   })
@@ -309,7 +309,7 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
     const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
     h.deps.sendSystemCommand = vi.fn(async () => ({ kind: 'extension-missing' as const }))
     const again = new EditResendOrchestrator(h.deps)
-    await expect(again.editAndResend(SID, UUID_A, '编辑后的文本', UUID_A)).resolves.toEqual({ ok: false, error: 'extension-missing' })
+    await expect(again.editAndResend(SID, UUID_A, '编辑后的文本', UUID_A)).resolves.toEqual({ ok: false, error: 'extension-missing', reason: 'nav command outcome: extension-missing' })
   })
 })
 
@@ -319,7 +319,7 @@ describe('投递段契约（blocked / kernel-unwired / 受理回执）', () => {
       rewind: { target: 'e2', parent: 'e1' },
       sendMessageOutcome: { blocked: true },
     })
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'blocked' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'blocked', reason: 'blocked by plugin hook' })
     expect(h.invalidateSpy).toHaveBeenCalledTimes(1) // 复核通过后的失效已发生（树已回退）
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
   })
@@ -329,7 +329,7 @@ describe('投递段契约（blocked / kernel-unwired / 受理回执）', () => {
       rewind: { target: 'e2', parent: 'e1' },
       sendMessageOutcome: { blocked: false },
     })
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'kernel-unwired' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' })
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
   })
 
@@ -352,6 +352,7 @@ describe('wave-1 守卫：入口载荷形态（content-blocked，进 hold 前拒
     await expect(h.orchestrator.editAndResend(SID, UUID_A, '/__taiji_nav__ e1 taiji:revoked', 'u-draft')).resolves.toEqual({
       ok: false,
       error: 'content-blocked',
+      reason: 'edited text starts with "/" (command form rejected)',
     })
     expect(beginSpy).not.toHaveBeenCalled() // 进 hold 前拒绝——临界区未置位
     expect(h.promptCalls).toEqual([])
@@ -364,20 +365,25 @@ describe('wave-1 守卫：入口载荷形态（content-blocked，进 hold 前拒
     await expect(h.orchestrator.editAndResend(SID, UUID_A, '/__taiji_nav__ e1 taiji:revoked EXTRA-TOKEN', 'u-draft')).resolves.toEqual({
       ok: false,
       error: 'content-blocked',
+      reason: 'edited text starts with "/" (command form rejected)',
     })
     expect(h.promptCalls).toEqual([])
   })
 
   it('P-06-02 反面：images 非数组 / 元素缺 data 或 mimeType → content-blocked（进 hold 前）', async () => {
-    const beginSpyAssert = async (p: Promise<unknown>): Promise<void> => {
-      await expect(p).resolves.toEqual({ ok: false, error: 'content-blocked' })
+    const assertRejected = async (p: Promise<unknown>, reason: string): Promise<void> => {
+      await expect(p).resolves.toEqual({
+      ok: false,
+      error: 'content-blocked',
+      reason,
+    })
     }
     const h1 = makeHarness({})
-    await beginSpyAssert(h1.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', 'not-an-array' as never))
+    await assertRejected(h1.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', 'not-an-array' as never), 'images payload is not an array')
     const h2 = makeHarness({})
-    await beginSpyAssert(h2.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{}] as never))
+    await assertRejected(h2.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{}] as never), 'images payload element malformed (data/mimeType strings required)')
     const h3 = makeHarness({})
-    await beginSpyAssert(h3.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{ data: 1, mimeType: 'image/png' }] as never))
+    await assertRejected(h3.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{ data: 1, mimeType: 'image/png' }] as never), 'images payload element malformed (data/mimeType strings required)')
     expect(h1.promptCalls).toEqual([])
     expect(h2.promptCalls).toEqual([])
     expect(h3.promptCalls).toEqual([])
@@ -395,7 +401,7 @@ describe('wave-1 守卫：入口载荷形态（content-blocked，进 hold 前拒
 describe('wave-1 守卫：信令前目标与链校验（零树操作零清扫）', () => {
   it('P-07-2/P-04-03/A-01-06 正面：非 user 目标（assistant entryId 直用）→ no-mapping，零信令零清扫', async () => {
     const h = makeHarness({ activeIds: ['u-stale-1'], rewind: { target: 'e2', parent: 'e1' } })
-    await expect(h.orchestrator.editAndResend(SID, 'e3', '编辑后的文本', 'u-draft')).resolves.toEqual({ ok: false, error: 'no-mapping' })
+    await expect(h.orchestrator.editAndResend(SID, 'e3', '编辑后的文本', 'u-draft')).resolves.toEqual({ ok: false, error: 'no-mapping', reason: 'edit target is not a user message entry' })
     expect(h.promptCalls).toEqual([])
     expect(h.cancelCalls).toEqual([]) // 清扫在信令前校验之后——前置拒绝不产生清扫副作用
     expect(h.sendMessage).not.toHaveBeenCalled()
@@ -406,7 +412,7 @@ describe('wave-1 守卫：信令前目标与链校验（零树操作零清扫）
     const h = makeHarness({ activeIds: ['u-stale-1'], rewind: { target: 'e2', parent: 'e1' } })
     // 断点在目标之上（P-05-02 形态）：e1 的 parentId 悬空 → 回溯链 complete=false
     ;(h.tree.entries[0] as { parentId: string }).parentId = 'ghost-missing'
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed', reason: 'active chain broken pre-signal' })
     expect(h.promptCalls).toEqual([]) // 不发信令——原形态会先落盘回退再复核失败
     expect(h.cancelCalls).toEqual([])
     expect(h.sendMessage).not.toHaveBeenCalled()
@@ -419,7 +425,7 @@ describe('wave-1 守卫：信令前二次空闲复查（A-01-01）', () => {
     const idle = makeView()
     const busy = makeView({ occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } })
     const h = makeHarness({ sessionViews: [idle, busy], rewind: { target: 'e2', parent: 'e1' } })
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'busy' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'busy', reason: 'session turned busy before nav signal' })
     expect(h.promptCalls).toEqual([]) // 不发信令——真 pi isStreaming 会拒绝且并发条目落点分裂
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
@@ -452,7 +458,7 @@ describe('wave-1 守卫：active 清扫集合收敛（P-04-04）', () => {
     const label = { type: 'label', id: 'L-prev', parentId: 'e1', label: 'taiji:edited', targetId: 'e2' }
     h.tree.entries = [...h.tree.entries, label]
     h.tree.leafId = 'L-prev'
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'no-mapping' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'no-mapping', reason: 'target not on active chain' })
     expect(h.cancelCalls).toEqual([])
     expect(h.promptCalls).toEqual([])
   })
@@ -474,7 +480,7 @@ describe('wave-1 守卫：复核后盘面验证（P-05-01 文件尾 label 锚）
     if (!filePath) return
     writeFileSync(filePath, `${JSON.stringify({ type: 'message', id: 'e1', parentId: null })}\n`, 'utf-8')
     const h = makeHarness({ view: { sessionFilePath: filePath }, rewind: { target: 'e2', parent: 'e1' } })
-    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
+    await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed', reason: 'label anchor missing from session file tail' })
     expect(h.sendMessage).not.toHaveBeenCalled()
     expect(h.invalidateSpy).toHaveBeenCalledTimes(1) // 树已在 pi 内存回退 = 不确定态，防御性失效
     expect(h.signalSpy).toHaveBeenCalledTimes(1)

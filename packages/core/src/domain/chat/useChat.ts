@@ -708,19 +708,20 @@ function restoreEditDraftBestEffort(deps: UseChatDeps, sid: string, promptText: 
 /**
  * [edit-resend] 领域失败臂收敛（B10 失败收敛表第 1-2 行的模块级编排体，
  * handleRevokeMessage 同款形态——factory 保持行数门禁内）：重拉 history（树未回退/不确定
- * → reconcileHistory 回到事实）+ 按码 toast（EDIT_RESEND_ERROR_TOAST_KEYS 新键集）+
- * 编辑稿回填。码闭集含 'content-blocked'（载荷形态守卫码，树未动、零投递——重拉是幂等收敛，
- * toast 指向编辑稿文本形态）。
+ * → reconcileHistory 回到事实）+ 按码 toast（EDIT_RESEND_ERROR_TOAST_KEYS 新键集，原因段
+ * = runtime reply reason 短句，缺席回退码名——P-05-04 wave-1）+ 编辑稿回填。码闭集含
+ * 'content-blocked'（载荷形态守卫码，树未动、零投递——重拉是幂等收敛，toast 指向编辑稿
+ * 文本形态）。
  */
 async function convergeEditResendReplyFailure(
-  reply: { error: RevokeMessageErrorCode | 'content-blocked' },
+  reply: { error: RevokeMessageErrorCode | 'content-blocked'; reason?: string },
   sid: string,
   chat: ChatStoreInstance,
   deps: UseChatDeps,
   promptText: string,
 ): Promise<void> {
   await refetchHistoryBestEffort(sid, chat, deps)
-  deps.toast.error(deps.t(EDIT_RESEND_ERROR_TOAST_KEYS[reply.error]))
+  deps.toast.error(deps.t(EDIT_RESEND_ERROR_TOAST_KEYS[reply.error], { msg: reply.reason ?? reply.error }))
   restoreEditDraftBestEffort(deps, sid, promptText)
 }
 
@@ -765,9 +766,9 @@ async function convergeEditResendRpcFailure(
     // 编排抛错（A-01-05 wave-1 修复）：该码是 handler 对编排 throw 的兜底——含复核通过
     // （树已回退）之后的抛错形态，不能按「树未变抑制 toast」族静默。处置 = 重拉 history
     //（树未回退时旧消息由基线补回、已回退时基线裁决）+ nav-failed 同文案 toast（树状态
-    // 不确定/已回退，重试语义一致）+ 编辑稿回填。
+    // 不确定/已回退，重试语义一致；原因段 = envelope message，P-05-04）+ 编辑稿回填。
     await refetchHistoryBestEffort(sid, chat, deps)
-    deps.toast.error(deps.t(EDIT_RESEND_ERROR_TOAST_KEYS['nav-failed']))
+    deps.toast.error(deps.t(EDIT_RESEND_ERROR_TOAST_KEYS['nav-failed'], { msg: toErrorMessage(e) }))
     restoreEditDraftBestEffort(deps, sid, promptText)
     return
   }
@@ -1686,17 +1687,20 @@ export function createUseChat(deps: UseChatDeps) {
     // cancel RPC 本身失败（传输级）= 回执未达，维持既有「不阻断」语义；回执到达且
     // cancelled:false = 竞态落败 / 拒撤 → 不截断不重发。
     let cancelSettled = true
+    let cancelReason: string | undefined
     try {
       const cancelReply = await deps.chatApi.cancelDelivery(sessionId, userMessageId)
       cancelSettled = cancelReply.cancelled
+      cancelReason = cancelReply.reason
     } catch (e) {
       // best-effort 降级：cancel 失败不阻断编辑重发主链（「截断后重发」的现状语义不依赖
       // cancel 成败），未送达条目由内核对账器兜底收敛——warn 留痕非静默吞。
       console.warn(`[useChat] editAndResend pending-target cancel failed (continuing with resend), sid=${sessionId}`, e)
     }
     if (!cancelSettled) {
-      // 竞态落败 / 拒撤（P-07-1 / P-08-1 wave-1 修复）：不截断不重发，零静默。
-      deps.toast.error(deps.t('composable.editResendCancelRace'))
+      // 竞态落败 / 拒撤（P-07-1 / P-08-1 wave-1 修复）：不截断不重发，零静默；原因段 =
+      // cancel reply reason（P-05-04）。
+      deps.toast.error(deps.t('composable.editResendCancelRace', { msg: cancelReason ?? 'cancel refused' }))
       return false
     }
     chat.truncateFrom(sessionId, userMessageId, true)

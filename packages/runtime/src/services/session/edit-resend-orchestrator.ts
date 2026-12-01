@@ -87,12 +87,13 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
 
 /**
  * 编排终态。ok 臂携带内核受理回执（handler 映射为 reply 成功臂 submit + segments 登记）。
- * error 臂：
+ * error 臂（reason = 失败点自述短句，P-05-04 wave-1 修复：reply 失败臂透传给前端 toast
+ * 原因段；信封臂 handler 不消费——envelope message 已承载）：
  * - RevokeMessageErrorCode 六码 → handler 原样落 reply 失败臂（领域回执，六码全部发生在
  *   投递之前）；
  * - 'content-blocked'（P-04-01 / P-06-02 wave-1 修复新增的第七领域码）→ 编辑稿载荷形态守卫
  *   拒绝（命令形态文本 / images 非法形态），发生在进 revoking hold 之前——零树操作零投递，
- *   handler 原样落 reply 失败臂（shared SessionEditAndResendReply 闭集已同步）；
+ *   handler 原样落 reply 失败臂（shared reply 闭集已同步）；
  * - 'blocked' → BeforeSend hook 否决，handler 映射为 message_blocked error envelope（runtime
  *   已广播 message.error 错误气泡——树已回退，core 不重拉 history，保留气泡）；
  * - 'kernel-unwired'（runtime 内部标记码，不出 wire）→ sendMessage 受理后 receipt 缺席的
@@ -102,7 +103,7 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
  */
 export type EditResendOutcome =
   | { ok: true; receipt: DeliverySubmitResult }
-  | { ok: false; error: RevokeMessageErrorCode | 'content-blocked' | 'blocked' | 'kernel-unwired' }
+  | { ok: false; error: RevokeMessageErrorCode | 'content-blocked' | 'blocked' | 'kernel-unwired'; reason: string }
 
 function warn(...args: unknown[]): void {
   console.warn('[edit-resend-orchestrator]', ...args)
@@ -112,26 +113,29 @@ function warn(...args: unknown[]): void {
  * 编辑稿载荷形态守卫（P-04-01 / P-04-05 / P-06-02 wave-1 修复，编排入口、进 hold 之前）：
  * - content trim 后以 `/` 开头一律拒绝——`/__taiji_nav__ …` 形态的编辑稿经内核 isUnmarkedEntry
  *   判为命令裸出站、pi 当控制信号执行（二次回退 / 伪造审计锚 / G01 失守）；尾附投递标记不能
- *   中和用户文本命令（handler 忽略 tokens[2+]）。守卫只拒绝不改写用户内容。
+ *   中和用户文本命令（handler 忽略 tokens[2+]）。
  * - images 形态非法（非数组 / 元素缺 data 或 mimeType 非字符串）拒绝——畸形形态经内核原样
  *   进 payload、真 pi _normalizePromptImages 抛 TypeError，失败发生在树回退之后（稿未进树、
  *   草稿不回填的恶劣形态），收口 = 受理前拒绝。
- * 两形态同码 'content-blocked'（领域失败码，shared reply 闭集成员）；失败发生在任何树操作
- * 与投递之前（失败即拒绝）。
+ * 守卫只拒绝不改写用户内容，返回原因短句（P-05-04 reason 段数据源）；合法形态返回 null。
  */
-function rejectContentForm(
+function contentFormRejectionReason(
   content: string,
   images: Array<{ data: string; mimeType: string }> | undefined,
-): boolean {
-  if (content.trim().startsWith('/')) return true
+): string | null {
+  if (content.trim().startsWith('/')) {
+    return 'edited text starts with "/" (command form rejected)'
+  }
   if (images !== undefined) {
-    if (!Array.isArray(images)) return true
+    if (!Array.isArray(images)) return 'images payload is not an array'
     for (const img of images) {
       const shape = img as Partial<{ data: unknown; mimeType: unknown }> | null | undefined
-      if (!shape || typeof shape.data !== 'string' || shape.data === '' || typeof shape.mimeType !== 'string' || shape.mimeType === '') return true
+      if (!shape || typeof shape.data !== 'string' || shape.data === '' || typeof shape.mimeType !== 'string' || shape.mimeType === '') {
+        return 'images payload element malformed (data/mimeType strings required)'
+      }
     }
   }
-  return false
+  return null
 }
 
 export class EditResendOrchestrator {
@@ -145,8 +149,9 @@ export class EditResendOrchestrator {
     images?: Array<{ data: string; mimeType: string }>,
   ): Promise<EditResendOutcome> {
     // ── 编辑稿载荷形态守卫（P-04-01 / P-06-02 wave-1 修复）：进 hold 前拒绝，零副作用 ──
-    if (rejectContentForm(content, images)) {
-      return { ok: false, error: 'content-blocked' }
+    const formRejection = contentFormRejectionReason(content, images)
+    if (formRejection) {
+      return { ok: false, error: 'content-blocked', reason: formRejection }
     }
     const registry = this.deps.registry()
     if (!registry) {
@@ -156,7 +161,7 @@ export class EditResendOrchestrator {
     }
     // ── 入口同步临界区（置位先行，封 check-then-act 缝隙；与撤回互斥——另一撤回/编辑在途即 busy）──
     if (!registry.beginRevokeHold(sessionId)) {
-      return { ok: false, error: 'busy' }
+        return { ok: false, error: 'busy', reason: 'another revoke/edit orchestration in progress' }
     }
     try {
       // 清扫集合在编排入口冻结（P-04-04 wave-1 修复）：只扫置位时刻已 active 的条目集，
@@ -165,11 +170,11 @@ export class EditResendOrchestrator {
       const sweepEntryIds = (registry.entries(sessionId)?.active ?? []).map((e) => e.id)
       // 空闲检查（同步、无 await——occupancy 四维；core 的 isActive 早退是第一道，本判定是权威）
       if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
-        return { ok: false, error: 'busy' }
+        return { ok: false, error: 'busy', reason: 'session busy (occupancy)' }
       }
       // workflow running 检查（临界区后第一个 await——session_tree 会终止后台 run，照搬撤回）
       if (await this.deps.hasRunningWorkflow(sessionId)) {
-        return { ok: false, error: 'workflow-running' }
+        return { ok: false, error: 'workflow-running', reason: 'session has a running workflow' }
       }
 
       // ── 数据范围拉活 + 定位 + 信令前校验 ────────────────────────────────────────
@@ -178,16 +183,16 @@ export class EditResendOrchestrator {
         client = await this.deps.ensureActive(sessionId)
       } catch (e) {
         console.error(`[edit-resend-orchestrator] ensureActive failed, sid=${sessionId}`, e)
-        return { ok: false, error: 'pi-reclaimed' }
+        return { ok: false, error: 'pi-reclaimed', reason: 'ensureActive failed' }
       }
       const before = await readTreeSnapshot(client)
       if (!before) {
         warn(`nav-failed: pre-signal get_entries read failed, sid=${sessionId}, targetId=${targetId}`)
-        return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'pre-signal get_entries read failed' }
       }
       const located = locateTarget(before, targetId)
       if (!located) {
-        return { ok: false, error: 'no-mapping' }
+        return { ok: false, error: 'no-mapping', reason: 'target not found in session file' }
       }
       // 目标 role=user 校验（P-07-2 / P-04-03 / A-01-06 wave-1 修复，先于任何树操作）：
       // pi navigateTree 对非 user 目标走 else 分支把 leaf 移到目标自身（含）并追加锚落盘，
@@ -196,7 +201,7 @@ export class EditResendOrchestrator {
       const targetEntry = before.byId.get(located.entryId)
       if (!targetEntry || targetEntry.type !== 'message' || targetEntry.message?.role !== 'user') {
         warn(`no-mapping: edit target is not a user message entry, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-        return { ok: false, error: 'no-mapping' }
+        return { ok: false, error: 'no-mapping', reason: 'edit target is not a user message entry' }
       }
       // 信令前校验（用 nav 前数据）：目标不在活跃链 → 拒绝 no-mapping，不发信令、不投递
       //（I1——与撤回的幂等成功分支不同：目标离开活跃链也可能是前序回退把 leaf 挪到了别处，
@@ -204,7 +209,7 @@ export class EditResendOrchestrator {
       // 后用户看到「编辑后的消息已发出」的事实）。
       const pre = walkActiveChain(before)
       if (!pre.ids.has(located.entryId)) {
-        return { ok: false, error: 'no-mapping' }
+        return { ok: false, error: 'no-mapping', reason: 'target not on active chain' }
       }
       // 链完整性预检（P-05-02 / P-05-03 wave-1 修复）：活跃链断裂（环 / parentId 悬空）时
       // 回退落点不可信——信令前拒绝 nav-failed 且零树操作（原形态依赖 pi 抛 Entry not found
@@ -212,7 +217,7 @@ export class EditResendOrchestrator {
       // 卡死）。
       if (!pre.complete) {
         warn(`nav-failed: pre-signal active chain broken/cyclic, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-        return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'active chain broken pre-signal' }
       }
       // 顺取 expectedParentId（目标 parentId，append-only 文件中不可变——唯一取数点）
       const expectedParentId = targetEntry.parentId ?? null
@@ -229,7 +234,7 @@ export class EditResendOrchestrator {
       // 承载：出站恢复必经 markDispatchingIfIdle 先置 turn，occupancy 是忙闲唯一权威存储）。
       if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
         warn(`busy: occupancy turned busy before nav signal, sid=${sessionId}, targetId=${targetId}`)
-        return { ok: false, error: 'busy' }
+        return { ok: false, error: 'busy', reason: 'session turned busy before nav signal' }
       }
 
       // ── 回退信令（label 锚 = taiji:edited，持久化使重启后回退不复活）──────────────
@@ -239,12 +244,12 @@ export class EditResendOrchestrator {
         TAIJI_NAV_COMMAND,
       )
       if (outcome.kind === 'extension-missing' || outcome.kind === 'pi-reclaimed') {
-        return { ok: false, error: outcome.kind }
+        return { ok: false, error: outcome.kind, reason: `nav command outcome: ${outcome.kind}` }
       }
       if (outcome.kind === 'error') {
         // prompt 传输级失败：无法确认树状态——nav-failed（信令可能已送达 pi，树状态不确定）
         warn(`nav-failed: nav command transport error, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, message=${outcome.message}`)
-        return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'nav command transport error' }
       }
 
       // ── 复核（G05：回退确认只能 reply 后 get_entries 校验；通过后才投递）────────────
@@ -262,19 +267,19 @@ export class EditResendOrchestrator {
         case 'read-failed':
           warn(`nav-failed: post-signal get_entries read failed, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
           this.invalidateDerived(sessionId)
-          return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'verify: get_entries read failed' }
         case 'chain-broken':
           warn(`nav-failed: active chain broken/cyclic after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
           this.invalidateDerived(sessionId)
-          return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'verify: active chain broken after rewind' }
         case 'target-on-chain':
           warn(`nav-failed: target still on active path after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
           this.invalidateDerived(sessionId)
-          return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'verify: target still on active chain' }
         case 'parent-not-reached':
           warn(`nav-failed: expected parent not reached after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
           this.invalidateDerived(sessionId)
-          return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'verify: expected parent not reached' }
       }
 
       // ── 盘面验证（P-05-01 wave-1 修复）：session 文件尾读 label 锚——pi 同步 append 落盘
@@ -284,7 +289,7 @@ export class EditResendOrchestrator {
       if (!this.verifyLabelAnchorPersisted(sessionId, located.entryId)) {
         warn(`nav-failed: label anchor missing from session file tail (persist failed?), sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
         this.invalidateDerived(sessionId)
-        return { ok: false, error: 'nav-failed' }
+        return { ok: false, error: 'nav-failed', reason: 'label anchor missing from session file tail' }
       }
 
       // ── 派生态失效两路（复核通过后；恒配对入口同撤回 invalidateDerived 语义）─────────
@@ -295,12 +300,12 @@ export class EditResendOrchestrator {
       if (sent.blocked) {
         // hook 否决：dispatcher 已广播 message.error（错误气泡）；树已回退 + 派生态已失效，
         // handler 映射 message_blocked envelope（core 不重拉 history、保留气泡）。
-        return { ok: false, error: 'blocked' }
+        return { ok: false, error: 'blocked', reason: 'blocked by plugin hook' }
       }
       if (!sent.receipt) {
         // 内核未接线（组合根异常形态，delivery.submit handler 同款显式处理）：受理事实不成立，
         // handler 映射 delivery_unsupported envelope。
-        return { ok: false, error: 'kernel-unwired' }
+        return { ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' }
       }
       return { ok: true, receipt: sent.receipt }
     } finally {
