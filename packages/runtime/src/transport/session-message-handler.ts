@@ -302,7 +302,7 @@ export class SessionMessageHandler {
     'session.writeSegments': (msg, ws) => this.handleSessionWriteSegments(msg, ws),
     'session.subscribe': (msg, ws) => this.handleSessionSubscribe(msg, ws),
     // chat-log T-b1：消费方回水位（无 reply；出站合并消费归 perf-batch 枝）。
-    'client.ack': (msg) => this.handleClientAck(msg),
+    'client.ack': (msg, ws) => this.handleClientAck(msg, ws),
     'session.unsubscribe': (msg, ws) => this.handleSessionUnsubscribe(msg, ws),
     'session.getTraceEntries': (msg, ws) => this.handleSessionGetTraceEntries(msg, ws),
     'session.fetchCurrentSystemPrompt': (msg, ws) => this.handleSessionFetchCurrentSystemPrompt(msg, ws),
@@ -1258,14 +1258,14 @@ export class SessionMessageHandler {
    * 起点时放行被合并的同块 delta 批。合并判据 = ack 事实（`已 ack 水位 < 该批产生时的 record
    * seq`），零定时器 / 零延迟窗口（ADR-0190）。
    */
-  private async handleClientAck(msg: Extract<ClientMessage, { type: 'client.ack' }>): Promise<void> {
+  private async handleClientAck(msg: Extract<ClientMessage, { type: 'client.ack' }>, ws: WsType): Promise<void> {
     // console.debug 经 infra/logger 的 console monkey-patch tee 落盘（与显式 logger 同文件 /
     // 同级别 / 同轮转；transport 层不 value import infra，console 即其横切入口）。
     console.debug('[chat-log] client.ack', {
       sid: msg.payload.sessionId,
       watermark: msg.payload.watermark,
     })
-    this.ctx.messageBus?.acknowledge?.(msg.payload.sessionId, msg.payload.watermark)
+    this.ctx.messageBus?.acknowledge?.(msg.payload.sessionId, msg.payload.watermark, ws as unknown as BusClient)
   }
 
   /**
@@ -1279,7 +1279,7 @@ export class SessionMessageHandler {
   private async handleBodySubscribe(msg: Extract<ClientMessage, { type: 'body.subscribe' }>, ws: WsType): Promise<void> {
     const { sessionId, key, contentIndex } = msg.payload
     const block = this.ctx.sessionService.chatLog?.blockText?.(sessionId, key, contentIndex)
-    this.ctx.messageBus?.subscribeBody?.(sessionId, ws as unknown as BusClient, contentIndex)
+    this.ctx.messageBus?.subscribeBody?.(sessionId, ws as unknown as BusClient, key, contentIndex)
     return this.ctx.reply(ws, msg.id, 'body.subscribe', {
       sessionId,
       key,

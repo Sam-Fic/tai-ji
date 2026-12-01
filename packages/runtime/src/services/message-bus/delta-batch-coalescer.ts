@@ -137,16 +137,6 @@ interface ConflationState {
    * 前者一律扣留（无证据即按滞后处理，代价 = 首条 ack 前的一拍延迟），后者按精确判据。
    */
   everAcked: boolean
-  /**
-   * 最近一个已产生批的 record seq 位置（`seqOf` 在该批首条 delta offer 时读到的值）。
-   *
-   * 精确判据 = 「上一条批尚未被 ack」：`lastBatchSeqAt > ackedWatermark`。它比「当前批的
-   * seqAt > ackedWatermark」晚一拍——正好抵消 ack 的回路延迟，于是健康消费方（上一条批已被
-   * ack）逐批发送，滞后消费方（上一条批未 ack）才触发合并。
-   */
-  lastBatchSeqAt: number
-  /** 因消费方滞后而扣留的待发批（多拍折入、放行时合并成一帧）。 */
-  held: HeldBatch | undefined
 }
 
 /** 合并器宿主能力（bus 提供：广播段 + 在飞观测 + 纪元 / 订阅者 / seq 查询）。 */
@@ -179,53 +169,43 @@ export class DeltaBatchCoalescer {
    * 卡），日志是 per-session 的共享事实源——把连接态塞进日志会让第二个窗口的订阅影响第一个
    * 窗口的收包。清理挂 bus 的退订 / 断连 / 清场路径（与 subscribers 同生命周期）。
    */
-  private readonly bodySubs = new WeakMap<object, Map<string, Set<number>>>()
-  /**
-   * [chat-log conflation-ack] per-session 的 ack 驱动合并簿记（消费方回水位 + 扣留批）。
-   *
-   * 判据 = ack 事实：上一条批产生时的记录位置 > 消费方已回水位（= 上一条批尚未被 ack）即滞后。
-   * 零定时器 / 零延迟窗口 / 零攒批时间（ADR-0190）——合并的触发是「ack 到达」与「新批产生」
-   * 两个事件，不是任何时钟。
-   */
-  private readonly conflation = new Map<string, ConflationState>()
+  private readonly bodySubs = new WeakMap<object, Map<string, Map<string, Set<number>>>>()
+  /** 每个 session 的出站批簿记；ack 水位按连接隔离。 */
+  private readonly conflation = new Map<string, { lastBatchSeqAt: number; held: HeldBatch | undefined }>()
+  private readonly clientAcks = new WeakMap<object, Map<string, ConflationState>>()
+  /** 无连接调用方的兼容形态；生产 client.ack 恒传 ws。 */
+  private readonly sessionAcks = new Map<string, ConflationState>()
   /** 已发布的权威体 seq；消费方 ack 追平后才回收对应扣留提示。 */
   private readonly authoritative = new Map<string, Map<string, { seq: number; key: string; slot?: string }>>()
 
   constructor(private readonly host: DeltaBatchHost) {}
 
   /** 登记一条 body 订阅（`body.subscribe` RPC）：该连接的后续批帧携带该块 delta。 */
-  subscribeBody(sessionId: string, client: object, contentIndex: number): void {
+  subscribeBody(sessionId: string, client: object, key: string, contentIndex: number): void {
     let perSession = this.bodySubs.get(client)
     if (perSession === undefined) {
       perSession = new Map()
       this.bodySubs.set(client, perSession)
     }
-    let indexes = perSession.get(sessionId)
+    let perKey = perSession.get(sessionId)
+    if (perKey === undefined) {
+      perKey = new Map()
+      perSession.set(sessionId, perKey)
+    }
+    let indexes = perKey.get(key)
     if (indexes === undefined) {
       indexes = new Set()
-      perSession.set(sessionId, indexes)
+      perKey.set(key, indexes)
     }
     indexes.add(contentIndex)
-  }
-
-  /** 注销一条 body 订阅（思考卡收起；幂等）。 */
-  unsubscribeBody(sessionId: string, client: object, contentIndex: number): void {
-    const perSession = this.bodySubs.get(client)
-    const indexes = perSession?.get(sessionId)
-    if (indexes === undefined) return
-    indexes.delete(contentIndex)
-    if (indexes.size === 0) perSession!.delete(sessionId)
-  }
-
-  /** 该连接是否订阅了该 session 的任一思考正文。 */
-  private hasBodySubscription(client: object, sessionId: string): boolean {
-    return (this.bodySubs.get(client)?.get(sessionId)?.size ?? 0) > 0
   }
 
   /** 该 session 是否有任何连接订阅了思考正文（决定批帧是否需按连接分化）。 */
   private anyBodySubscription(sessionId: string): boolean {
     for (const client of this.host.subscribersOf(sessionId)) {
-      if (this.hasBodySubscription(client, sessionId)) return true
+      for (const key of this.bodySubs.get(client)?.get(sessionId)?.keys() ?? []) {
+        if ((this.bodySubs.get(client)?.get(sessionId)?.get(key)?.size ?? 0) > 0) return true
+      }
     }
     return false
   }
@@ -269,16 +249,6 @@ export class DeltaBatchCoalescer {
     slot.entries.push({ from: delta.from, text: delta.text })
   }
 
-  /** 累计一条进度提示（思考链进度 chip；不进正文）。 */
-  offerProgress(sessionId: string, progress: Progress): void {
-    const batch = this.ensureBatch(sessionId)
-    batch.progress.set(`${progress.key}:${progress.contentIndex}`, {
-      key: progress.key,
-      contentIndex: progress.contentIndex,
-      bytes: progress.bytes,
-      chars: progress.chars,
-    })
-  }
 
   /**
    * 冲刷该 session 的待发批（拍尾 / 其他帧发布前的顺序保证，两条路径共用）。
@@ -314,7 +284,7 @@ export class DeltaBatchCoalescer {
   private noteBatchSeq(sessionId: string, seqAt: number): void {
     let state = this.conflation.get(sessionId)
     if (state === undefined) {
-      state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: 0, held: undefined }
+      state = { lastBatchSeqAt: 0, held: undefined }
       this.conflation.set(sessionId, state)
     }
     state.lastBatchSeqAt = seqAt
@@ -332,16 +302,43 @@ export class DeltaBatchCoalescer {
    * 判据只读消费方回报的事实，不读任何时钟：触发事件只有「新批产生」与「ack 到达」。
    */
   private consumerLagging(sessionId: string, prevBatchSeqAt: number): boolean {
-    if (!this.hasSubscribers(sessionId)) return false
-    const state = this.conflation.get(sessionId)
-    if (state === undefined || !state.everAcked) return true
-    return prevBatchSeqAt > state.ackedWatermark
+    const clients = [...this.host.subscribersOf(sessionId)]
+    if (clients.length === 0) return false
+    const legacy = this.sessionAcks.get(sessionId)
+    if (legacy !== undefined) return !legacy.everAcked || prevBatchSeqAt > legacy.ackedWatermark
+    return clients.some((client) => {
+      const ack = this.ackState(sessionId, client)
+      return !ack.everAcked || prevBatchSeqAt > ack.ackedWatermark
+    })
   }
 
-  /** 该 session 是否有连接在听（判据是「有无」不是「多少」——取到第一个元素即真）。 */
-  private hasSubscribers(sessionId: string): boolean {
-    const iterator = this.host.subscribersOf(sessionId)[Symbol.iterator]()
-    return iterator.next().done !== true
+  private ackState(sessionId: string, client?: object): ConflationState {
+    const scoped = client === undefined ? this.sessionAcks : this.clientAcks.get(client)
+    let state = scoped?.get(sessionId)
+    if (state === undefined) {
+      state = { ackedWatermark: 0, everAcked: false }
+      if (client === undefined) this.sessionAcks.set(sessionId, state)
+      else {
+        let perClient = this.clientAcks.get(client)
+        if (perClient === undefined) { perClient = new Map(); this.clientAcks.set(client, perClient) }
+        perClient.set(sessionId, state)
+      }
+    }
+    return state
+  }
+
+  private allAcknowledged(sessionId: string, watermark: number): boolean {
+    const legacy = this.sessionAcks.get(sessionId)
+    if (legacy !== undefined) return legacy.ackedWatermark >= watermark
+    const clients = [...this.host.subscribersOf(sessionId)]
+    if (clients.length === 0) {
+      const ack = this.sessionAcks.get(sessionId)
+      return ack !== undefined && ack.ackedWatermark >= watermark
+    }
+    return clients.every((client) => {
+      const ack = this.ackState(sessionId, client)
+      return ack.everAcked && ack.ackedWatermark >= watermark
+    })
   }
 
   /**
@@ -354,7 +351,7 @@ export class DeltaBatchCoalescer {
   private hold(sessionId: string, seqAt: number, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
     let state = this.conflation.get(sessionId)
     if (state === undefined) {
-      state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: seqAt, held: undefined }
+      state = { lastBatchSeqAt: seqAt, held: undefined }
       this.conflation.set(sessionId, state)
     }
     const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), epoch, seqAt, entryCount: 0, bytes: 0 }
@@ -412,7 +409,7 @@ export class DeltaBatchCoalescer {
     const records = this.authoritative.get(sessionId)
     if (held === undefined || state === undefined || records === undefined) return
     for (const [id, record] of records) {
-      if (record.seq > state.ackedWatermark) continue
+      if (!this.allAcknowledged(sessionId, record.seq)) continue
       if (record.slot === undefined) {
         held.blocks.delete(record.key)
       } else {
@@ -460,24 +457,19 @@ export class DeltaBatchCoalescer {
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：更新已 ack 水位
    * 并在追平扣留起点时放行——ack 及时（无积压）时逐批发送的形态即由这里恢复。
    */
-  acknowledge(sessionId: string, watermark: number): void {
-    let state = this.conflation.get(sessionId)
-    if (state === undefined) {
-      // 首次回报即建簿记：水位必须先于任何扣留判定落账（否则「先 ack 后出站」的消费方
-      // 会被当成从未回报过，首批 delta 被无依据地扣留）。
-      state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: 0, held: undefined }
-      this.conflation.set(sessionId, state)
-    }
-    state.everAcked = true
-    if (watermark > state.ackedWatermark) state.ackedWatermark = watermark
+  acknowledge(sessionId: string, watermark: number, client?: object): void {
+    const ack = this.ackState(sessionId, client)
+    ack.everAcked = true
+    if (watermark > ack.ackedWatermark) ack.ackedWatermark = watermark
     this.pruneStaleHeld(sessionId)
-    const held = state.held
+    const state = this.conflation.get(sessionId)
+    const held = state?.held
     if (held === undefined) return
-    if (state.ackedWatermark < held.seqAt) {
+    if (!this.allAcknowledged(sessionId, held.seqAt)) {
       this.reclaimAcknowledged(sessionId)
       return
     }
-    state.held = undefined
+    state!.held = undefined
     this.emitHeld(sessionId, held)
   }
 
@@ -515,17 +507,13 @@ export class DeltaBatchCoalescer {
    * 序列化至多两次，且只在存在订阅时发生。
    */
   private emit(sessionId: string, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
-    const full = buildBatchFrame(sessionId, epoch, deltas, progress)
     if (!this.anyBodySubscription(sessionId)) {
-      this.host.broadcast(sessionId, full)
+      this.host.broadcast(sessionId, buildBatchFrame(sessionId, epoch, deltas, progress))
       return
     }
-    // 未订阅的连接：thinking 正文换成进度 chip（progress 段照发）——「点开才推正文」的
-    // 出站侧形态。订阅者拿全量。两种帧各只构造一次（broadcastSelective 按对象身份 memo）。
-    const reduced = buildBatchFrame(sessionId, epoch, deltas.filter((d) => d.type === 'text'), progress)
-    this.host.broadcastSelective(sessionId, (client) =>
-      this.hasBodySubscription(client, sessionId) ? full : reduced,
-    )
+    this.host.broadcastSelective(sessionId, (client) => buildBatchFrame(sessionId, epoch, deltas.filter((d) =>
+      d.type === 'text' || (this.bodySubs.get(client)?.get(sessionId)?.get(d.key)?.has(d.contentIndex) ?? false),
+    ), progress))
   }
 
   /**

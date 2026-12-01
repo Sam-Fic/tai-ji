@@ -29,6 +29,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import { MessageBus, topicOf } from './message-bus.js'
+import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
+import { DeltaBatchCoalescer } from './delta-batch-coalescer.js'
+import { ChatLogRecordSink } from './chat-log-record-sink.js'
 import type { BusClient } from './types.js'
 
 // ── mock helpers ─────────────────────────────────────────────
@@ -71,6 +74,15 @@ function handlerGapFrom(result: { snapshot: ServerMessage[] }, fromSeq: number):
   const oldestSeq = result.snapshot[0]?.seq ?? 0
   return fromSeq < oldestSeq
 }
+
+describe('C7 dead batch interface retirement', () => {
+  it('重复记录追加、旧 flush 与零调用进度接口不存在', () => {
+    expect('append' in ChatLogRecordSink.prototype).toBe(false)
+    expect('flushBefore' in DeltaBatchBusAdapter.prototype).toBe(false)
+    expect('offerProgress' in DeltaBatchCoalescer.prototype).toBe(false)
+    expect('unsubscribeBody' in MessageBus.prototype).toBe(false)
+  })
+})
 
 describe('MessageBus', () => {
   // ── TC1：publish 分配 per-session 单调 seq ──────────────────────

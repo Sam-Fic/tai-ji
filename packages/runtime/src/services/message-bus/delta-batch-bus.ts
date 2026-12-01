@@ -63,17 +63,6 @@ export class DeltaBatchBusAdapter {
   }
 
   /** 顺序保证：任何非 delta 帧发布前冲刷待发批。 */
-  flushBefore(sessionId: string): void {
-    this.coalescer.flushBefore(sessionId)
-  }
-
-  /**
-   * [chat-log conflation-ack] 任何非 delta 帧发布前调用（bus.publish 的非 delta 路径）：
-   * 先冲刷待发批——delta 的出站决策（逐批发 / 折入扣留批）不晚于其后同拍发布的 record / hint。
-   *
-   * frame 入参只为让调用点形态稳定（将来若加按帧类型的处置不必改签名）；当前无按帧分支——
-   * 放行只由 ack 驱动（见 DeltaBatchCoalescer.emitHeld 的注释：提前丢会误杀健康消费方）。
-   */
   beforeFrame(sessionId: string, _frame: ServerMessage): void {
     this.coalescer.flushBefore(sessionId)
   }
@@ -83,8 +72,8 @@ export class DeltaBatchBusAdapter {
   }
 
   /** [chat-log conflation-ack] 消费方回水位（`client.ack`）：更新已 ack 水位并放行追平的扣留批。 */
-  acknowledge(sessionId: string, watermark: number): void {
-    this.coalescer.acknowledge(sessionId, watermark)
+  acknowledge(sessionId: string, watermark: number, client?: BusClient): void {
+    this.coalescer.acknowledge(sessionId, watermark, client)
   }
 
   /** session 清场：丢弃待发批（提示可丢，事实记录不受影响）。 */
@@ -93,13 +82,8 @@ export class DeltaBatchBusAdapter {
   }
 
   /** body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
-  subscribeBody(sessionId: string, ws: BusClient, contentIndex: number): void {
-    this.coalescer.subscribeBody(sessionId, ws, contentIndex)
-  }
-
-  /** body.unsubscribe：注销思考正文订阅（思考卡收起）。幂等。 */
-  unsubscribeBody(sessionId: string, ws: BusClient, contentIndex: number): void {
-    this.coalescer.unsubscribeBody(sessionId, ws, contentIndex)
+  subscribeBody(sessionId: string, ws: BusClient, key: string, contentIndex: number): void {
+    this.coalescer.subscribeBody(sessionId, ws, key, contentIndex)
   }
 
   /**

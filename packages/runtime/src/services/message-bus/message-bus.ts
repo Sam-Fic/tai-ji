@@ -470,21 +470,16 @@ export class MessageBus implements IMessageBus {
   }
 
   /** [chat-log perf-batch] body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
-  subscribeBody(sessionId: string, ws: BusClient, contentIndex: number): void {
-    this.deltaBatch.subscribeBody(sessionId, ws, contentIndex)
-  }
-
-  /** [chat-log perf-batch] body.unsubscribe：注销思考正文订阅（思考卡收起）。幂等。 */
-  unsubscribeBody(sessionId: string, ws: BusClient, contentIndex: number): void {
-    this.deltaBatch.unsubscribeBody(sessionId, ws, contentIndex)
+  subscribeBody(sessionId: string, ws: BusClient, key: string, contentIndex: number): void {
+    this.deltaBatch.subscribeBody(sessionId, ws, key, contentIndex)
   }
 
   /**
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：transport 层
-   * 路由到出站合并层——更新 per-session 已 ack 水位，追平扣留起点时放行合并批。无 reply。
+   * 路由到出站合并层——更新该连接的已 ack 水位，所有连接追平后放行合并批。无 reply。
    */
-  acknowledge(sessionId: string, watermark: number): void {
-    this.deltaBatch.acknowledge(sessionId, watermark)
+  acknowledge(sessionId: string, watermark: number, client?: BusClient): void {
+    this.deltaBatch.acknowledge(sessionId, watermark, client)
   }
 
   /**

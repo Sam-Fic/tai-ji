@@ -21,8 +21,6 @@ import { chatLogFrameClassOf, chatLogRecordKey, buildChatLogRecord } from './cha
 export interface ChatLogRecordSinkHost { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   /** 取（不建）session 总线状态；无 = 该 session 尚无总线条目。 */
   sessionStateOf(sessionId: string): SessionBusState | undefined
-  /** 取（惰性建）session 总线状态——append 需在同一同步段推进 seqCounter。 */
-  ensureSessionState(sessionId: string): SessionBusState
   /** 走既有出站批与广播段（序列化 + 逐订阅者 send）。 */
   broadcast(sessionId: string, frame: ServerMessage): void
 }
@@ -76,18 +74,6 @@ export class ChatLogRecordSink {
     log.observe(finalFrame)
   }
 
-  /**
-   * 记录追加（只入日志、无 live 帧）。未种子化的 session 不建日志（与 publish 同口径：
-   * 种子是唯一创建者——惰性建实例会让「未种子化日志」被误当已激活）。
-   */
-  append(sessionId: string, record: { kind: SessionLogRecordKind; key: string; payload: unknown }): void {
-    const log = this.lookup(sessionId)
-    if (log === undefined) return
-    const state = this.host.ensureSessionState(sessionId)
-    state.seqCounter += 1
-    log.append({ seq: state.seqCounter, epoch: log.epoch, kind: record.kind, key: record.key, payload: record.payload })
-  }
-
   /** 广播一条已在日志中的记录帧（纪元翻转公告；不分配 seq、不入日志、不入 ring）。 */
   broadcastRecord(sessionId: string, frame: ServerMessage): void {
     if (this.host.sessionStateOf(sessionId) === undefined) return
@@ -139,7 +125,6 @@ export class ChatLogBusSink {
     this.sink = new ChatLogRecordSink(
       {
         sessionStateOf: (sid) => host.sessionStateOf(sid),
-        ensureSessionState: (sid) => host.ensureSessionState(sid),
         broadcast: (sid, frame) => host.broadcastLoggedRecord(sid, frame),
       },
       (sid) => registry?.get(sid),

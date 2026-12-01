@@ -51,7 +51,7 @@ export async function flushCompactionPersistSignal(
     getPiEntries?: () => Promise<readonly unknown[] | undefined>
     /** 拉取前捕获的纪元身份；await 后必须仍一致才允许落账 / 广播。 */
     epoch?: number
-    currentEpoch?: () => number
+    currentEpoch?: () => number | undefined
   },
 ): Promise<void> {
   const capturedEpoch = deps.currentEpoch?.()

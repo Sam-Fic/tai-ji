@@ -99,7 +99,7 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
       seqOf: () => 0,
     }
     const c = new DeltaBatchCoalescer(host)
-    c.subscribeBody('s1', wsA, 0)
+    c.subscribeBody('s1', wsA, 'a-1', 0)
     // 先回报一次水位：本验证的是 body 订阅分化（与合并无关），引导位下无 ack 的批会被扣留
     c.acknowledge('s1', 5)
     c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' })
@@ -122,26 +122,25 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     expect(forOther.payload.progress).toHaveLength(1)
   })
 
-  it('退订后回到单 payload 快路', async () => {
+  it('不同 key 不共享 body 订阅', async () => {
     const wsA = { id: 'ws-a' }
     const subscribers = new Set<object>([wsA])
     const rec = { broadcast: [] as string[], selective: [] as unknown[], observed: [] as string[] }
     const host = {
       broadcast: () => { rec.broadcast.push('single') },
-      broadcastSelective: () => { rec.selective.push(1) },
+      broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.selective.push(pick(wsA)) },
       observe: () => {},
       epochOf: () => 1,
       subscribersOf: () => subscribers,
       seqOf: () => 0,
     }
     const c = new DeltaBatchCoalescer(host)
-    c.subscribeBody('s1', wsA, 0)
-    c.unsubscribeBody('s1', wsA, 0)
-    c.acknowledge('s1', 5) // 同上：本用例验退订后回快路，先回报水位避开引导位扣留
-    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
+    c.subscribeBody('s1', wsA, 'a-1', 0)
+    c.acknowledge('s1', 5)
+    c.offer('s1', { key: 'a-2', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
     await drain()
-    expect(rec.selective).toEqual([])
-    expect(rec.broadcast).toEqual(['single'])
+    expect(rec.selective).toHaveLength(1)
+    expect((rec.selective[0] as ServerMessage).payload).not.toHaveProperty('deltas')
   })
 
   it('无订阅时单 payload 快路（w09 TC-V1：一帧一次 stringify）', async () => {
@@ -186,6 +185,26 @@ function batchDeltas(frames: readonly ServerMessage[]): Array<{ key: string; con
   }
   return out
 }
+
+describe('C8 connection-scoped ack', () => {
+  it('同 session 双连接：最落后连接未 ack 前不得放行，双方 ack 后放行', async () => {
+    const a = { id: 'a' }; const b = { id: 'b' }
+    const frames: ServerMessage[] = []
+    const host = {
+      broadcast: (_sid: string, frame: ServerMessage) => { frames.push(frame) },
+      broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { frames.push(pick(a)); frames.push(pick(b)) },
+      observe: () => {}, epochOf: () => 1, subscribersOf: () => [a, b], seqOf: () => 1,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', textDelta('a-1', 0, 'A'))
+    await drain()
+    c.acknowledge('s1', 1, a)
+    expect(frames).toEqual([])
+    c.acknowledge('s1', 1, b)
+    expect(frames).toHaveLength(1)
+    expect(batchDeltas(frames)).toHaveLength(1)
+  })
+})
 
 describe('DeltaBatchCoalescer ack 滞后合并', () => {
   it('ack 滞后：同块 3 批合并为 1 帧，各条 from 保持、文本顺序拼接', async () => {

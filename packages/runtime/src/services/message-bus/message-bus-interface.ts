@@ -53,13 +53,11 @@ export interface IMessageBus { // oe-exempt:20261129:framework:ports/DI 契约�
    * 携带该块 delta；未订阅的连接只收 text delta + progress）。可选成员，理由同
    * appendChatLogRecord（未装配 delta 合并器的 bus 实现不提供即 no-op）。
    */
-  subscribeBody?(sessionId: string, ws: BusClient, contentIndex: number): void
-  /** [chat-log perf-batch] body.unsubscribe：注销思考正文订阅（思考卡收起）。可选成员，同上。 */
-  unsubscribeBody?(sessionId: string, ws: BusClient, contentIndex: number): void
+  subscribeBody?(sessionId: string, ws: BusClient, key: string, contentIndex: number): void
   /**
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：出站合并层据此
    * 判定消费方滞后并合并同块 delta。可选成员，理由同 appendChatLogRecord（未装配 delta 合并器
    * 的 bus 实现不提供即 no-op）。
    */
-  acknowledge?(sessionId: string, watermark: number): void
+  acknowledge?(sessionId: string, watermark: number, client?: BusClient): void
 }
