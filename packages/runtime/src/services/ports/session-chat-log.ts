@@ -11,7 +11,7 @@ import type { SessionLogEpochReason } from '../session-log/session-log.js'
 export interface ChatLogSnapshotQuery { // oe-exempt:20261202:framework:快照查询端口契约，单实现常态
   limitTurns?: number
   maxBytes?: number
-  leafEntryId?: string
+  leafEntryId?: string | null
 }
 
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */

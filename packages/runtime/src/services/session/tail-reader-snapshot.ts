@@ -47,10 +47,10 @@ export class TailReaderFileSnapshotCache {
       source.alias.size,
       query?.limitTurns,
       query?.maxBytes,
-      query?.leafEntryId,
+      query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
     ])
     if (key === this.key && this.value !== undefined) return this.value
-    const leafEntryId = query?.leafEntryId ?? source.tailEntryId ?? null
+    const leafEntryId = query?.leafEntryId === undefined ? source.tailEntryId ?? null : query.leafEntryId
     const active = selectActiveEntriesFromLeaf(readTailFileEntries(source.filePath, source.cursor), leafEntryId)
     const window = selectWindowEntries(active, query)
     const ordinalByEntryId = new Map<string, number>()

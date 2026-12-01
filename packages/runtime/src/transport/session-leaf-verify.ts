@@ -48,10 +48,6 @@ export async function verifySessionLeafAfterReply(
   if (result.entries.length > 0 || result.leafId === cut.leafEntryId) return
   const current = deps.chatLog.pathVersion?.(sessionId)
   if (current !== undefined && (current.instance !== cut.pathVersion.instance || current.n !== cut.pathVersion.n)) return
-  if (result.leafId === null) {
-    console.warn('[chat-log] pi leaf is empty while file tail exists; synchronous snapshot retained', { sessionId })
-    return
-  }
   deps.chatLog.bumpPathVersion?.(sessionId)
   const rebuilt = deps.chatLog.snapshot(sessionId, { leafEntryId: result.leafId })
   if (rebuilt === undefined) return

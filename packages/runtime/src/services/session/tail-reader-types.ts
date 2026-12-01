@@ -11,7 +11,7 @@ import type {
 export interface TailReaderSnapshotQuery { // oe-exempt:20261202:framework:快照查询契约，单实现常态
   limitTurns?: number
   maxBytes?: number
-  leafEntryId?: string
+  leafEntryId?: string | null
 }
 
 export interface TailReaderSnapshot { // oe-exempt:20261202:framework:快照装配端口契约，单实现常态

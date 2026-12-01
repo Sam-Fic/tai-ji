@@ -130,7 +130,7 @@ export function selectActiveEntries(entries: readonly TailFileEntry[]): TailFile
 }
 
 export function selectActiveEntriesFromLeaf(entries: readonly TailFileEntry[], leafEntryId: unknown): TailFileEntry[] {
-  if (entries.length === 0) return []
+  if (entries.length === 0 || leafEntryId === null) return []
   const byId = new Map<string, TailFileEntry>()
   for (const item of entries) {
     if (typeof item.entry['id'] === 'string') byId.set(item.entry['id'], item)

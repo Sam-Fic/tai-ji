@@ -352,6 +352,27 @@ function leafVerification(): void {
         }
         equal(rpcWarnings.length, 1, 'RPC failure warns once')
         equal(published.length, 1, 'RPC failure keeps synchronous reply without push')
+        const nullFile = newFile()
+        const nullHarness = harness(nullFile)
+        nullHarness.reader.tick()
+        append(nullFile, entry('null-root', null, 'user', 'root'))
+        nullHarness.reader.tick()
+        const nullCut = buildTailReaderSnapshotView(nullHarness.reader.snapshot(), 0)
+        const nullPublished: ServerMessage[] = []
+        await verifySessionLeafAfterReply('probe', nullCut, {
+          chatLog: {
+            snapshot: (_sid, query) => nullHarness.reader.snapshot(query),
+            recordsSince: () => [],
+            dump: (sid, since) => nullHarness.reader.dump(since),
+            pathVersion: () => nullHarness.reader.pathVersion,
+            bumpPathVersion: () => nullHarness.reader.bumpPathVersion(),
+          },
+          getPiEntries: async () => ({ entries: [], leafId: null }),
+          publish: (_sid, frame) => nullPublished.push(frame),
+        })
+        equal(nullHarness.reader.pathVersion.n, 1, 'empty pi leaf navigation bumps pathVersion')
+        equal(nullPublished.length, 1, 'empty pi leaf navigation publishes snapshot')
+        equal((nullPublished[0]!.payload as ChatLogSnapshotView).messages.length, 0, 'empty pi leaf rebuilds an empty active path')
       })
     })
   })
