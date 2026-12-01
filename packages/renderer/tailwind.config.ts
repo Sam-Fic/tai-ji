@@ -29,11 +29,10 @@ export default {
       borderColor: {
         hairline: 'var(--hairline)',
       },
-      // keyframes SSOT 已迁移至 style.css 全局（v6 §5.9：只在全局定义一次；
-      // pulse-accent 改用 CSS 变量派生，跟随主题，不再硬编码 rgba）。
+      // keyframes SSOT 已迁移至 style.css 全局（v6 §5.9：只在全局定义一次）。
+      // pulse-accent 已随 keyframes 退役（PERFORMANCE §2-3），状态脉动统一 pulse-dot。
       // 此处仅保留 animation 简写，引用全局 @keyframes 名。
       animation: {
-        'pulse-accent': 'pulse-accent 2s var(--ease) infinite',
         // [chat-flow-polish] sidebar running/waiting badge 呼吸（复用全局 pulse-dot keyframes）
         'pulse-dot': 'pulse-dot 2s ease-in-out infinite',
         blink: 'blink 1s step-end infinite',

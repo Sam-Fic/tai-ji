@@ -3,17 +3,17 @@
  *
  * 覆盖（ui-replica M2：demo Workbench.vue .app 为窗口 frame 视觉权威）：
  *  - 三个拓扑 testid 存在：app-shell / app-shell-aside / app-shell-main
- *  - 关键类：AppShell py-1 pr-1（demo .app padding 4px 4px 4px 0：上/右/下 4、左 0 透明融合）、
+ *  - 关键类：AppShell py-[4px] pr-[4px]（demo .app padding 4px 4px 4px 0：上/右/下 4、左 0 透明融合）、
  *    根容器无 gap（侧栏-main 缝由 SidebarResizeHandle 元素承载，缝宽恒 4px，
- *    2026-10-11 用户裁决「侧栏-main 缝 4px」的现行承载形态）、aside pt-11（44px traffic-light 安全区，恒定）、
+ *    2026-10-11 用户裁决「侧栏-main 缝 4px」的现行承载形态）、aside pt-[44px]（44px traffic-light 安全区，恒定；px 定值）、
  *    MainPanel 为透明布局容器（三卡化 2026-10-04：float-panel 壳下沉到三块内容卡）
  *  - 侧栏-main 卡缝 handle 两态成对：展开态渲染 sidebar-resize-handle（可拖动调侧栏宽度）、
  *    折叠态消失（main 贴左无缝）
  *  - TrafficLight 挂载在 AsideRegion 内（ui-replica M2：AppShell 左边距 0 后 aside 左缘 = 窗口 x0，
- *    left-2/top-[12px] = 窗口 (8,16)，x/y 与 mac trafficLightPosition {8,16} 完全同位）
- *  - 平台两态成对（跨平台窗口外壳 u-shell-chrome）：非 mac 根节点无 rounded-[10px]（修复证明面：方形窗口下
- *    应用内圆角只会产生四角色差方块）+ 渲染 aside-drag-strip 拖拽条带；mac 根节点保留 rounded-[10px]
- *    （零变化面）+ 不渲染条带（mac 拖拽由系统提供）
+ *    left-[8px]/top-[14px] = 窗口 (8,18)，14px 圆点中心 y25 与 chrome 行严格共线（ADR-0207））
+ *  - 三平台统一态（ADR-0207 全自绘档 + 圆角轮廓 A）：根节点三平台均无 rounded-[10px]、
+ *    aside-drag-strip 三平台均渲染、TrafficLight 自绘圆点三平台均渲染——原「平台两态」
+ *    （mac 根圆角 + 无条带 / 其余无圆角 + 有条带）的 renderer 侧分支已归零
  *
  * Mock 策略（沿用 sidebar-layout / session-status-icons 既有模式，避免全局副作用）：
  *  - useSettingsShell 置空（AppShell 壳副作用，非拓扑被测对象）
@@ -27,7 +27,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { platformChromeMock, expectFullscreenChromePairing } from '@/__tests__/helpers/platform-chrome-mock'
+import { platformChromeMock } from '@/__tests__/helpers/platform-chrome-mock'
 
 vi.mock('@/composables/shell/useSettingsShell', () => ({
   useSettingsShell: () => {},
@@ -58,6 +58,7 @@ import { useSidebarStore } from '@/stores/sidebar'
 beforeEach(() => {
   setActivePinia(createPinia())
   platformChromeMock.isFullscreen.value = false
+  platformChromeMock.isTopEdgeHovered.value = false
   platformChromeMock.detectPlatform.mockReturnValue('mac')
   // 折叠态/宽度持久化跨测试隔离：上一用例写入的持久化值不得泄漏进下一用例的 store 初始化
   localStorage.removeItem('taiji:side-collapsed')
@@ -65,14 +66,14 @@ beforeEach(() => {
 })
 
 describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () => {
-  it('展开态：三个拓扑 testid 存在 + 关键类（py-1 pr-1 / 根无 gap / 卡缝 handle / aside pt-11 / main 透明布局容器）', () => {
+  it('展开态：三个拓扑 testid 存在 + 关键类（py-[4px] pr-[4px] / 根无 gap / 卡缝 handle / aside pt-[44px] / main 透明布局容器）', () => {
     const wrapper = mount(AppShell)
 
-    // ① app-shell 根容器：demo .app padding 4px 4px 4px 0（py-1 pr-1，左 0 侧栏透明融合贴边）+ relative 定位基准
+    // ① app-shell 根容器：demo .app padding 4px 4px 4px 0（py-[4px] pr-[4px]，左 0 侧栏透明融合贴边）+ relative 定位基准
     const shell = wrapper.find('[data-testid="app-shell"]')
     expect(shell.exists()).toBe(true)
-    expect(shell.classes()).toContain('py-1')
-    expect(shell.classes()).toContain('pr-1')
+    expect(shell.classes()).toContain('py-[4px]')
+    expect(shell.classes()).toContain('pr-[4px]')
     expect(shell.classes()).toContain('relative')
     // 根容器无 gap 类：侧栏-main 缝由 SidebarResizeHandle 元素承载（可拖动调宽），不走 flex gap
     expect(shell.classes().some((c) => c.startsWith('gap-'))).toBe(false)
@@ -83,10 +84,10 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     expect(handle.classes()).toContain('w-1')
     expect(handle.attributes('role')).toBe('separator')
 
-    // ③ aside：pt-11(44px) traffic-light 安全区恒定
+    // ③ aside：pt-[44px](44px) traffic-light 安全区恒定（px 定值）
     const aside = wrapper.find('[data-testid="app-shell-aside"]')
     expect(aside.exists()).toBe(true)
-    expect(aside.classes()).toContain('pt-11')
+    expect(aside.classes()).toContain('pt-[44px]')
 
     // ④ main 布局容器：三卡化后壳样式（rounded/border/bg）下沉到内容卡，本体透明
     const main = wrapper.find('[data-testid="app-shell-main"]')
@@ -110,13 +111,13 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
     expect(wrapper.find('[data-testid="sidebar-resize-handle"]').exists()).toBe(true)
   })
 
-  it('TrafficLight 挂载在 AsideRegion 内：left-2/top-[12px] 相对 aside 左缘 x0/顶 y4 = 窗口 (8,16)，x/y 与 mac 同位（ui-replica M2）', () => {
+  it('TrafficLight 挂载在 AsideRegion 内：left-[8px]/top-[14px] = 窗口 (8,18)，圆点中心 y25 与 chrome 行共线（ADR-0207）', () => {
     const wrapper = mount(AppShell)
 
-    // traffic-light 在 aside 内（aside 左缘 x0 后 left-2 → 窗口 x8 = mac trafficLightPosition.x）
+    // traffic-light 在 aside 内（aside 左缘 x0 后 left-[8px] → 窗口 x8；top-[14px] + inset 4px + 半径 7 → 中心 y25）
     const tl = wrapper.find('.traffic-light')
     expect(tl.exists()).toBe(true)
-    expect(tl.classes()).toContain('left-2')
+    expect(tl.classes()).toContain('left-[8px]')
     expect(tl.element.parentElement).toBe(
       wrapper.find('[data-testid="app-shell-aside"]').element,
     )
@@ -125,45 +126,151 @@ describe('AppShell 拓扑渲染 gate（刻意调整形态回归防线）', () =>
   it('TrafficLight 全屏态 opacity-0 + pointer-events-none 成对（review MF-1）', async () => {
     const wrapper = mount(AppShell)
     expect(wrapper.find('.traffic-light').exists()).toBe(true)
-    await expectFullscreenChromePairing(wrapper.find('.traffic-light'), async (v) => {
-      platformChromeMock.isFullscreen.value = v
-      await nextTick()
-    })
+    // 全屏态灯组迁入顶部触发条 = DOM 换实例，expectFullscreenChromePairing 持首帧 DOMWrapper 不适用；
+    // 每次态切换后按选择器重 find 校验成对（opacity-0 ⇔ pointer-events-none ⇔ 全屏且未到顶）
+    const tlNow = () => wrapper.find('.traffic-light')
+    expect(tlNow().classes()).not.toContain('opacity-0')
+
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    expect(tlNow().classes()).toContain('opacity-0')
+    expect(tlNow().classes()).toContain('pointer-events-none')
+
+    platformChromeMock.isFullscreen.value = false
+    await nextTick()
+    expect(tlNow().classes()).not.toContain('opacity-0')
+    expect(tlNow().classes()).not.toContain('pointer-events-none')
+  })
+
+  it('全屏态（win，custom 分支）：菜单栏横条 mousemove 驱动滑下（分歧登记 1.3），常态在 aside', async () => {
+    platformChromeMock.detectPlatform.mockReturnValue('win')
+    const wrapper = mount(AppShell)
+    // 常态：灯组在 aside，无横条
+    expect(wrapper.find('.traffic-light').element.parentElement).toBe(
+      wrapper.find('[data-testid="app-shell-aside"]').element,
+    )
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(false)
+    // 触发条 DOM 不存在（hover 由 window mousemove 驱动，无全宽捕获元素遮挡卡头控件）
+    expect(wrapper.find('[data-testid="fullscreen-top-trigger"]').exists()).toBe(false)
+
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    // 全屏：横条出现（初始藏窗口上缘外）；灯组唯一实例且是横条后代
+    const menubar = wrapper.find('[data-testid="fullscreen-menubar"]')
+    expect(menubar.exists()).toBe(true)
+    expect(menubar.classes()).toContain('h-[24px]')
+    expect(menubar.classes()).toContain('bg-surface-2')
+    expect(menubar.classes()).toContain('border-hairline')
+    const tls = wrapper.findAll('.traffic-light')
+    expect(tls).toHaveLength(1)
+    expect(tls[0].element.parentElement).toBe(menubar.element)
+    expect(tls[0].classes()).toContain('top-[5px]')
+    expect(menubar.classes()).toContain('-translate-y-full')
+
+    // hover 翻转驱动横条滑下/缩回（阈值逻辑归 usePlatformChrome 真实模块单测；
+    // 此处 mock 翻共享 ref，锁死消费侧联动：横条 class / 灯组 opacity / 让位成对）
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(menubar.classes()).toContain('translate-y-0')
+    expect(tls[0].classes()).not.toContain('opacity-0')
+    platformChromeMock.isTopEdgeHovered.value = false
+    await nextTick()
+    expect(menubar.classes()).toContain('-translate-y-full')
+    expect(tls[0].classes()).toContain('opacity-0')
+  })
+
+  it('mac（native 分支）全屏：不渲染自绘触发条（系统菜单栏联动接管），灯组恒隐藏', async () => {
+    platformChromeMock.detectPlatform.mockReturnValue('mac')
+    const wrapper = mount(AppShell)
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(false)
+    // 自绘灯组全屏恒 hidden（结构性保证：mac 不渲染横条且 mousemove 监听不挂载 →
+    // isTopEdgeHovered 恒 false → hidden = isFullscreen && !hover 恒真），mac 全屏由
+    // 系统菜单栏下拉自带灯组（分歧登记 1.3）
+    const tl = wrapper.find('.traffic-light')
+    expect(tl.element.parentElement).toBe(wrapper.find('[data-testid="app-shell-aside"]').element)
+    expect(tl.classes()).toContain('opacity-0')
+    expect(tl.classes()).toContain('pointer-events-none')
+  })
+
+  it('退出全屏：横条卸载、mousemove 监听摘除、灯组回 aside、顶部 hover 标记归零', async () => {
+    platformChromeMock.detectPlatform.mockReturnValue('win')
+    const wrapper = mount(AppShell)
+    platformChromeMock.isFullscreen.value = true
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(true)
+
+    platformChromeMock.isFullscreen.value = false
+    await nextTick()
+    expect(wrapper.find('[data-testid="fullscreen-menubar"]').exists()).toBe(false)
+    expect(wrapper.find('.traffic-light').element.parentElement).toBe(
+      wrapper.find('[data-testid="app-shell-aside"]').element,
+    )
+    // 退出全屏时 hover 标记归零（mousemove 监听摘除）——由 usePlatformChrome 的
+    // syncTopEdgeListener 负责；此处 mock 不走真实监听，锁死「归零」语义落在真实模块
   })
 })
 
-describe('AppShell 平台两态成对（跨平台窗口外壳 u-shell-chrome）', () => {
-  it.each(['win', 'linux'] as const)(
-    '%s 态：根节点无 rounded-[10px]（修复证明面）+ 渲染 aside-drag-strip 拖拽条带',
+describe('AppShell 三平台统一态（ADR-0207 全自绘档 + 圆角轮廓 A）', () => {
+  // 自绘档前这里是「平台两态」：mac 保留根圆角 + 无拖拽条带，win/linux 无根圆角 + 有条带。
+  // 全自绘档后 renderer 侧平台分支归零——三平台同一 DOM，参数化三值断言同一组期望，
+  // 任一平台重新长出分支（圆角复活 / 条带 v-if 平台化）都会红。
+  it.each(['mac', 'win', 'linux'] as const)(
+    '%s 态：根节点无 rounded-[10px]（轮廓 A：方角窗口里应用内圆角会产生四角色差块）',
     (platform) => {
       platformChromeMock.detectPlatform.mockReturnValue(platform)
       const wrapper = mount(AppShell)
 
-      // 修复证明面：win/linux 是不透明方形窗口，应用内圆角只会产生四角色差小方块——
-      // DOM 上必须无 rounded-[10px] 类（类绑定分支，设计 §6.2）
       const shell = wrapper.find('[data-testid="app-shell"]')
       expect(shell.classes()).not.toContain('rounded-[10px]')
-
-      // 拖拽条带仅非 mac 渲染：44px（h-11）drag 面（设计 §6.3）
-      const strip = wrapper.find('[data-testid="aside-drag-strip"]')
-      expect(strip.exists()).toBe(true)
-      expect(strip.classes()).toContain('h-11')
-      expect(strip.classes()).toContain('[-webkit-app-region:drag]')
-
-      // 既有拓扑在非 mac 态不回归：py-1 pr-1 / aside pt-11 恒定
-      expect(shell.classes()).toContain('py-1')
-      expect(shell.classes()).toContain('pr-1')
-      expect(wrapper.find('[data-testid="app-shell-aside"]').classes()).toContain('pt-11')
+      expect(shell.classes()).toContain('py-[4px]')
+      expect(shell.classes()).toContain('pr-[4px]')
+      expect(wrapper.find('[data-testid="app-shell-aside"]').classes()).toContain('pt-[44px]')
     },
   )
 
-  it('mac 态：根节点保留 rounded-[10px]（零变化面）+ 不渲染 aside-drag-strip', () => {
-    platformChromeMock.detectPlatform.mockReturnValue('mac')
-    const wrapper = mount(AppShell)
+  it.each(['mac', 'win', 'linux'] as const)(
+    '%s 态：aside-drag-strip 三平台渲染（自绘档 mac 亦自理拖拽，替代原系统拖拽区）',
+    (platform) => {
+      platformChromeMock.detectPlatform.mockReturnValue(platform)
+      const wrapper = mount(AppShell)
 
-    const shell = wrapper.find('[data-testid="app-shell"]')
-    expect(shell.classes()).toContain('rounded-[10px]')
-    // mac 顶部拖拽由系统提供，条带 v-if 不渲染（A6 mac 回归剧本断言范围）
-    expect(wrapper.find('[data-testid="aside-drag-strip"]').exists()).toBe(false)
+      const strip = wrapper.find('[data-testid="aside-drag-strip"]')
+      expect(strip.exists()).toBe(true)
+      expect(strip.classes()).toContain('h-[44px]')
+      expect(strip.classes()).toContain('[-webkit-app-region:drag]')
+    },
+  )
+
+  it.each(['mac', 'win', 'linux'] as const)(
+    '%s 态：TrafficLight 自绘圆点渲染（原 mac 空占位分支已删）',
+    (platform) => {
+      platformChromeMock.detectPlatform.mockReturnValue(platform)
+      const wrapper = mount(AppShell)
+
+      const dots = wrapper.findAll('.tl-dot')
+      expect(dots).toHaveLength(3)
+    },
+  )
+
+  it('折叠态：拖拽条带被 aside 折叠视觉裁剪（flexBasis:0 + overflow-hidden，登记接受的分叉）', async () => {
+    platformChromeMock.detectPlatform.mockReturnValue('win')
+    const sidebar = useSidebarStore()
+    const wrapper = mount(AppShell)
+    expect(wrapper.find('[data-testid="aside-drag-strip"]').exists()).toBe(true)
+
+    sidebar.userCollapsed = true
+    await nextTick()
+    // aside 折叠 = flexBasis:0 + overflow-hidden → 条带仍在 DOM 但被裁剪不可见
+    // （jsdom 不计算布局，断言裁剪机制而非视觉结果）；拖拽面缩回 PanelHeader 40px 标题栏
+    const aside = wrapper.find('[data-testid="app-shell-aside"]')
+    expect((aside.element as HTMLElement).style.flexBasis).toBe('0px')
+    expect(aside.classes()).toContain('overflow-hidden')
+
+    sidebar.userCollapsed = false
+    await nextTick()
+    expect((aside.element as HTMLElement).style.flexBasis).not.toBe('0px')
   })
 })

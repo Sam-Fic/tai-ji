@@ -36,6 +36,7 @@ import { getDataDir } from '@taiji/shared/paths'
 import { readMainLogMaxBytes } from './main-logger.js'
 import { mainLogger } from './main-logger.js'
 import { crashJournal } from './crash-journal.js'
+import { noteRendererSessionId } from '../diagnostics/renderer-forensics-registry.js'
 
 // ── 限流常量（设计 D2 原文：每窗口每分钟最多 100 条）─────────────────
 export const RENDERER_LOG_RATE_LIMIT_PER_WINDOW = 100
@@ -112,6 +113,9 @@ export function handleRendererLogReport(event: RendererLogEventLike | undefined,
     if (!isRendererLogPayload(payload)) return
     const now = Date.now()
     const windowId = typeof event?.sender?.id === 'number' ? event.sender.id : -1
+    // 最近 sessionId 登记（fix-renderer-crash-recovery F3）：render-process-gone 取证行
+    // 的 sessionId 来源之一（另一条 heap-sample 通道同登记）；同 pid 多窗口各归各表。
+    if (windowId >= 0 && payload.sessionId) noteRendererSessionId(windowId, payload.sessionId)
     if (!admitUnderRateLimit(windowId, now)) return
     writeRendererErrorLine({
       ts: new Date(now).toISOString(),

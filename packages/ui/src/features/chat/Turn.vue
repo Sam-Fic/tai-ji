@@ -138,14 +138,16 @@
              （聚合块按 followedByText / turnWorking 自判双窗或摘要）；
            非工作态折叠（默认）仅末位正文；展开（turnExpanded）全部正文 + 全部聚合块
              摘要行 + 末位正文（真实时序；聚合块内部平铺由组件本地展开态控制）。
+           [chat-turn-fold 2026-12-01 裁决] 工作态判定改为回合级（isWorkingTurn 注释）：
+           后台 subagent/workflow 在跑时回合照常落成折叠，不再保持全量展示。
            [动效裁决 2A] trace--just-done = 轮次落完成瞬间的换块落位标记（200ms 淡入 + 4px
            落位），仅刚落完成的轮次携带（justDone ref，见 script），历史轮不误标。
            正文块入场动效（D10，300ms 上移 5px 淡入）挂 TextRow 根（.agg-text-enter，
            aggregate-motion.css，CSS import 随挂点移入 TextRow.vue）：判据 =
            textUnitProps.entrance（回合流式 ∧ 文本未定稿，见 use-turn-trace 注释），TextRow
            setup 期捕获一次——钉挂集合只含 isStreaming 回合（useStreamingPin），流式回合不
-           卸载、挂载即首次插入；等待态工作回合（ask-user/compacting：sessionActive ∧
-           isLastTurn 而 isStreaming=false，不入钉挂集合）滚出视口卸载、滚回重挂时判据已翻
+           卸载、挂载即首次插入；等待态工作回合（ask-user/工具等待：turnInFlight（waiting
+           相位）∧ isLastTurn 而 isStreaming=false，不入钉挂集合）滚出视口卸载、滚回重挂时判据已翻
            false，不重放（D10：虚拟化卸载重挂载不得重放）。同块内容增长经 :key 保活 +
            v-memo 元素复用不重放；聚合块入场动效（340ms）由 ProcessAggregateBlock 自带
            （entranceClass 判据含 turnStreaming，同思路）。 -->
@@ -308,12 +310,20 @@ const props = withDefaults(
     turn: MessageTurn
     sessionId: string
     canEdit?: boolean
-    isSessionActive?: boolean
+    /** 回合在飞信号（chat-turn-fold 2026-12-01 裁决）：末位回合尚未完成的会话相位
+     *  （streaming/waiting/retrying，core TURN_IN_FLIGHT_STATUSES 单点，经 renderer
+     *  useTurnInFlight 取值；turn 内压缩例外——derivedStatus=compacting 但 occupancy turn
+     *  仍在生成档〔dispatching/generating，threshold 压缩挤在回合生成中途〕时保持 true，
+     *  由 useTurnInFlight 补判）。折叠门只看回合完成与否——后台 subagent/workflow（working）、
+     *  下一条已提交空窗（pending）、落成后压缩（compacting ∧ turn 空闲/收尾）不再保持工作
+     *  展示；ask-user/工具等待不算 turn 完成（保持展开）。缺省回退 turn.isStreaming
+     *  （原 isSessionActive 同款契约）。 */
+    turnInFlight?: boolean
     /** 本 turn 是否为列表末位 turn（D1 折叠作用域修正，streaming-trace-window design §3.3）。
      *  由列表渲染器（MessageStream）按 turn === lastRenderTurn 传入；缺省 false。 */
     isLastTurn?: boolean
   }>(),
-  { isSessionActive: undefined },
+  { turnInFlight: undefined },
 )
 
 /** 密度档（§6.2）：setup 期一次 inject（inject 禁在 computed 内调用），派生类名按档切换 */
@@ -485,21 +495,30 @@ const getLastAssistant = () => lastAssistant.value
 
 /**
  * isStreaming（turn 级）：文本正在流式生成。
- * sessionActive（session 级）：对话进行中（含 streaming/ask-user/subagent/compacting 等）。
+ * turnInFlight（session 级相位）：末位回合尚未完成（streaming/waiting/retrying）。
  */
 const isStreaming = computed(() => props.turn.isStreaming)
-const sessionActive = computed(() => props.isSessionActive ?? props.turn.isStreaming)
 /**
- * 本 turn 是否为「工作 turn」（D1：折叠作用域降到 turn 级）。
- * [chat-flow-consistency D2] 判定放宽为 `sessionActive ∧ (isLastTurn ∨ isStreaming)`：
- * 插话回流开出新回合后，旧回合的 assistant 在定稿收尾（回合级 message.complete）前仍是
- * streaming——旧回合保持工作展开态与计时，与新回合双工作态并存（期望形态），complete 到达
- * 两者同时落定（收起为纯派生态：isWorkingTurn 翻 false，trace 区转折叠形态——仅末位正文，
- * 展开态经回合级 chevron 恢复）。
+ * 本 turn 是否为「工作 turn」（折叠门 + TurnMeta 工作态展示 + elapsed live 计时的唯一驱动）。
+ *
+ * [chat-turn-fold 2026-12-01 用户裁决] 回合落成即折叠：会话级活跃（后台 subagent/workflow、
+ * 下一条已提交空窗、落成后压缩；turn 内压缩例外由 useTurnInFlight 补判 occupancy 生成档）
+ * 与「展示哪些块」无关，不再进入本判定——旧公式
+ * `sessionActive ∧ (isLastTurn ∨ isStreaming)` 会因后台工作让已落成回合永久保持全量展示
+ * （旧 TC8 行为，已覆盖退役）。
+ *
+ * 新公式（纯回合级合成）：
+ * - turn.isStreaming：本回合文本流式 / 末位 assistant 未定稿（含插话场景 D2——旧回合
+ *   定稿收尾前保持工作展开态，与新回合双工作态并存）；
+ * - isLastTurn ∧ turnInFlight：末位回合被工具执行 / ask-user 审批阻塞、自动重试中
+ *   （waiting / retrying 相位，答案未交付不算完成——ask-user 保持展开由相位集合承载）。
+ * 非末位回合只认自己的 isStreaming：相位信号属于当前在飞回合，历史回合不回沾。
  */
-const isWorkingTurn = computed(
-  () => sessionActive.value && ((props.isLastTurn ?? false) || isStreaming.value),
-)
+const isWorkingTurn = computed(() => {
+  if (isStreaming.value) return true
+  const sessionPhase = props.turnInFlight ?? isStreaming.value
+  return (props.isLastTurn ?? false) && sessionPhase
+})
 
 /**
  * trace 区渲染单元（正文块 + 聚合块两型）派生（useTurnTrace，从本组件 script 拆出——
@@ -550,11 +569,15 @@ const turnAggregates = computed(() => deriveTurnAggregates(props.turn))
  * 本 turn 是否仍在进行（驱动秒级 tick 与「（进行中）」）= 工作 turn。
  *
  * [口径修正 2026-09] 判据从「末位 assistant 仍在 streaming」改为「turn 进行中」：
- * 整 turn 墙钟口径要求含**等待**（用户裁决「ask-user 等待也计入」），而 ask-user 等待期间
- * pi 已 agent_end（assistant 转 complete）但会话仍在进行（sessionActive=true）——旧判据下
- * 计时冻在 agent_end 那刻，作答后才跳变（定格值含等待，显示不含）。改后 live 连续、
- * 定格时直接接到权威 endedAt（无跳变）。
- * 工具执行期间两种判据同值（pi 整轮才 agent_end，assistant 保持 streaming）。
+ * 整 turn 墙钟口径要求含**等待**（用户裁决「ask-user 等待也计入」），而末位 assistant 的
+ * status 翻 complete 不蕴含「答案已交付」——chat store 侧 status 收尾与回合交付两个事实
+ * 不同步：attempt 级失败重试的 message.complete 到达即翻 complete，但回合经续跑交付
+ * （retrying 相位仍在飞）；waiting 相位（工具执行 / ask-user / 表单审批阻塞）期间回合
+ * 同样未交付（turnInFlight=true）。这些窗内旧判据据此冻结计时，作答后才跳变（定格值含
+ * 等待，显示不含）；改后 live 连续、定格时直接接到权威 endedAt（无跳变）。后台工作不再
+ * 延长计时（2026-12-01 裁决：回合落成即定格）。
+ * 纯工具执行窗（无重试、无插话边界）两种判据同值：assistant 保持 streaming 到回合级
+ * message.complete 统一收尾（registry 定稿重建不改 status）。
  */
 const isTurnRunning = computed(() => isWorkingTurn.value)
 
@@ -589,16 +612,14 @@ watch(isWorkingTurn, (working, prev) => {
  * （turn-expansion 两段式契约）与 session 销毁清分区。
  */
 const { elapsed, startedAt, endedAt, isLive, generatedTokens } = useTurnElapsed(
-  () => turnAggregates.value,
-  () => isTurnRunning.value,
+  () => turnAggregates.value, () => isTurnRunning.value,
 )
 
 /** 变更集卡（W10） */
 const changeSetFileChanges = computed(() => lastAssistant.value?.fileChanges ?? [])
 const changeSetStatus = computed(() => {
   const msg = lastAssistant.value
-  if (!msg) return undefined
-  return getChangeSetStatus(props.sessionId, msg.id)
+  return msg ? getChangeSetStatus(props.sessionId, msg.id) : undefined
 })
 
 /** 本 session 是否可编辑 */
@@ -609,10 +630,7 @@ const isSessionEditable = computed(() => isActive(props.sessionId))
  * 末单元是聚合块且段内末成员为 running 工具 → 隐藏（聚合窗自带进行中信号，lastUnitIsRunningTool）；
  * 其余（末单元是正文 / 无任何单元的防御性兜底 ES1）→ 显示。
  */
-const showStreamingCursor = computed(() => {
-  if (!isStreaming.value) return false
-  return !lastUnitIsRunningTool()
-})
+const showStreamingCursor = computed(() => isStreaming.value && !lastUnitIsRunningTool())
 </script>
 
 <style scoped>

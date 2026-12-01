@@ -23,11 +23,9 @@ test.describe('失败路径 E2E 烟雾', () => {
     // 计数徽标文本抢占，见 v6-shell-baseline.spec.ts activateSession 注释）
     await expect(page.getByTestId('app-shell-aside')).toBeVisible({ timeout: 10_000 })
 
-    // 点击新建 session 按钮
     // 注意：这里模拟的是 cwd 不存在的场景，实际测试中需要 mock cwd 检查
     // 由于 E2E 环境的限制，我们验证 session 创建流程能正常完成
 
-    // 验证 composer 出现（session 创建成功）
     // 在真实场景中，如果 cwd 不存在，会降级到 homedir
     // E2E 验证：session 创建不因 cwd 问题而失败
     const composer = page.getByTestId('composer-box')
@@ -55,14 +53,12 @@ test.describe('失败路径 E2E 烟雾', () => {
     await expect(page.getByText('API 性能优化')).toBeVisible({ timeout: 10_000 })
     await page.getByText('API 性能优化').click()
 
-    // 等待 composer 出现
     await expect(page.getByTestId('composer-box')).toBeVisible({ timeout: 10_000 })
 
     // 验证 session 状态正常（非 error）
     // 在真实场景中，如果 pi 崩溃，runtime 会检测并尝试重建
     // E2E 验证：session 能正常交互（不因 pi 崩溃而永久卡住）
 
-    // 验证可以输入消息（session 功能正常）
     const composer = page.getByTestId('composer-box')
     await expect(composer).toBeEnabled({ timeout: 5_000 })
   })

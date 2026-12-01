@@ -3,19 +3,27 @@
   形态（原型同款）：`>` 等工具图标 + 主体 + 行尾。主体按工具类型二选一——
   命令类工具（RUN_GROUP_TOOLS.exec 类型表内，如 bash）只显示命令正文，不带工具名；
   其余工具显示工具名 + 参数摘要。行尾：diff 摘要、失败标记、耗时。
-  失败行在场标红（失败是段的正式成员，不做可见性剔除）；重试标记不渲染（无结构判定源，D4）。
+  失败行仅以 7px danger 圆点扫读，不描红、不描边、不动画；bash 可解析退出码时追加中性 exit N。
+  重试标记不渲染（无结构判定源，D4）。
   执行中：命令正文提亮，行尾显示最新一行输出与光标（没有输出时只有光标）；不显示耗时。
   详情通道分工（D4）：悬停 → 浮层摘要；点击 / Enter / Space → emit open-detail
   （右侧抽屉由 AggregateExpandedBody 接线；点击同时收浮层）。行内不展开输出。
   浮层传送到页面层、固定定位：行在限高滚动的窗口里，挂在行内的浮层会被窗口裁掉。
+  无详情宿主（MF-12）：壳未声明 supportsToolDetail（移动壳无右抽屉，openDrawer 是 no-op）时
+  行转显式禁用态——禁用光标 + title「移动端暂无详情入口」+ aria-disabled，点击不再静默
+  吞掉。桌面壳（缺省即有能力）路径字节不变：类名 / 属性 / 事件全部与既有形态一致。
 -->
 <template>
   <div
     ref="rowRef"
-    class="agg-tool-row group/aggrow relative -mx-2 flex h-[length:var(--proc-tape-row-h)] min-w-0 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]"
-    :class="isFailed ? 'agg-tool-row--failed' : ''"
+    class="agg-tool-row group/aggrow relative -mx-2 flex h-[length:var(--proc-tape-row-h)] min-w-0 select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]"
+    :class="[
+      detailAvailable ? 'cursor-pointer' : 'cursor-default agg-tool-row--no-detail',
+    ]"
     role="button"
     tabindex="0"
+    :aria-disabled="detailAvailable ? undefined : 'true'"
+    :title="detailAvailable ? undefined : t('panel.message.aggToolRowNoDetail')"
     data-testid="agg-tool-row"
     @mouseenter="showCard"
     @mouseleave="hideCard"
@@ -23,22 +31,16 @@
     @keydown.enter.stop.prevent="onRowClick"
     @keydown.space.stop.prevent="onRowClick"
   >
-    <span
-      v-if="isFailed"
-      class="agg-tool-row-glow pointer-events-none absolute top-0 bottom-0 left-0 w-3 rounded-l-[var(--radius-xs)] bg-[linear-gradient(to_right,color-mix(in_oklch,var(--danger)_60%,transparent),transparent)]"
-      aria-hidden="true"
-      data-testid="agg-tool-row-glow"
-    />
-    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标染 danger。
+    <!-- running 态 loader（呼吸弧 + accent），其余状态静态图标；失败行图标保持中性（§5.6 通用：失败信号 = 失败 badge + 左缘微光，不染图标）。
          命令类工具执行中保持静态箭头：进度信号在行尾的输出与光标 -->
     <RunningBlockIcon v-if="isRunning && !isCommandLine" kind="tool-other" />
     <component
       :is="headerIcon"
       v-else
-      :class="[BLOCK_ICON_CLASS, isFailed ? 'text-danger' : '', 'shrink-0']"
+      :class="BLOCK_ICON_CLASS + ' shrink-0'"
     />
     <span v-if="!isCommandLine" class="shrink-0 text-neutral-mid">{{ tool.toolName }}</span>
-    <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走浮层/抽屉） -->
+    <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走右抽屉 toolCall tab） -->
     <span
       v-if="paramText"
       class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
@@ -52,12 +54,23 @@
       class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-mid"
       data-testid="agg-tool-diffstat"
     >+{{ tool.diffStat.additions }} −{{ tool.diffStat.deletions }}</span>
-    <!-- 失败标记（危险色文字；行左缘另有呼吸微光动画，scoped 尾部） -->
-    <span
-      v-if="isFailed"
-      class="shrink-0 rounded-[var(--radius-xs)] bg-danger-soft px-1.5 py-px text-[length:var(--text-2xs)] [font-weight:var(--fw-mid)] text-danger"
-      data-testid="agg-tool-failed"
-    >{{ t('panel.message.aggRowFailed') }}</span>
+    <!-- 失败只作低显著度扫读锚点；bash 有确定退出码时追加中性 exit N。 -->
+    <span v-if="isFailed || duration" class="ml-auto flex shrink-0 items-center gap-[6px]">
+      <span v-if="isFailed" class="inline-flex items-center gap-[6px]" data-testid="agg-tool-failed">
+        <span class="size-[7px] rounded-full bg-danger" aria-hidden="true" />
+        <span
+          v-if="exitCode !== null"
+          class="rounded-[var(--radius-xs)] bg-bg-elevated px-1.5 py-px font-mono text-[length:var(--text-2xs)] leading-none text-neutral-mid"
+          data-testid="agg-tool-exit"
+        >exit {{ exitCode }}</span>
+        <span class="sr-only">{{ t('panel.message.aggRowFailed') }}</span>
+      </span>
+      <span
+        v-if="duration"
+        class="font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-mid"
+        data-testid="agg-tool-duration"
+      >{{ duration }}</span>
+    </span>
     <!-- 执行中：最新一行输出（最多占行宽的 46%）与光标 -->
     <span
       v-if="isRunning && outputTail"
@@ -65,12 +78,6 @@
       data-testid="agg-tool-tail"
     ><CornerDownRight class="size-3 shrink-0 text-neutral-dim" aria-hidden="true" /><span class="truncate">{{ outputTail }}</span></span>
     <span v-if="isRunning" class="agg-cursor" aria-hidden="true" />
-    <!-- 耗时（行尾等宽中灰；running 无 endTime 不渲染） -->
-    <span
-      v-if="duration"
-      class="ml-auto shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-mid"
-      data-testid="agg-tool-duration"
-    >{{ duration }}</span>
     <!-- 悬停浮层：传送到页面层并按行的视口位置固定定位（v-if 挂载；显隐归本组件） -->
     <Teleport to="body">
       <AggregateHoverCard v-if="cardVisible" :tool="tool" :anchor="anchor" />
@@ -90,6 +97,7 @@ import './aggregate-motion.css'
 import { BLOCK_ICON_CLASS, BLOCK_ICON_LUCIDE, getBlockIcon } from '../block-icon'
 import { formatDuration } from '../format-utils'
 import { toolArgFieldText } from './tool-arg-summary'
+import { useChatViewDeps } from '../chat-view-deps'
 
 const props = defineProps<{
   /** 工具调用（段成员 FlatBlock.block.ref 的 ToolCall 形态；agentgraph 同构） */
@@ -102,6 +110,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/** 宿主是否提供单步详情载体（MF-12）。缺省（未声明）= 有能力——桌面壳与测试 mock 壳零改动 */
+const detailAvailable = useChatViewDeps().supportsToolDetail !== false
 
 const isRunning = computed(() => props.tool.status === 'running')
 const isFailed = computed(() => props.tool.status === 'error')
@@ -124,6 +135,15 @@ const outputTail = computed(() => {
     if (line) return line
   }
   return ''
+})
+
+/** bash 退出码：优先结构化 details，其次只接受 error 文本的纯 exit N 形态，避免从任意输出误判。 */
+const exitCode = computed<number | null>(() => {
+  if (!isFailed.value || props.tool.toolName !== 'bash') return null
+  const structured = props.tool.details?.exitCode
+  if (typeof structured === 'number' && Number.isFinite(structured)) return structured
+  const match = /^exit(?:\s+code)?\s+(-?\d+)$/i.exec(props.tool.error?.trim() ?? '')
+  return match ? Number(match[1]) : null
 })
 
 const duration = computed(() => {
@@ -168,6 +188,8 @@ function onKeydown(e: KeyboardEvent): void {
 
 function onRowClick(): void {
   hideCard()
+  // 无详情宿主：禁用态已由 title/aria-disabled 明示，不再发事件（发了也只会到 no-op dep）
+  if (!detailAvailable) return
   emit('open-detail', props.tool)
 }
 
@@ -179,27 +201,9 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* 失败行左缘微光：装饰层只动画 opacity，不触发 paint 级 box-shadow 重绘 */
-.agg-tool-row--failed {
-  border-left: 2px solid var(--danger);
-}
-.agg-tool-row-glow {
-  animation: agg-fail-glow 1.6s ease-in-out infinite;
-}
-
-@keyframes agg-fail-glow {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 0.75;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .agg-tool-row-glow {
-    animation: none;
-  }
+/* 无详情宿主（MF-12）：去掉悬停底色（模板层 hover:bg-[color:var(--hover-tint)] 的覆盖）
+   ——「没有可点的东西」不该有可点的视觉反馈。光标与提示在模板层（cursor-default + title）。 */
+.agg-tool-row--no-detail:hover {
+  background-color: transparent;
 }
 </style>

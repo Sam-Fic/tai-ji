@@ -8,9 +8,10 @@
  * detached-script，三平台统一语义）。
  *
  * wrapper 轮询语义（§3.4.1 五步）：
- *   1. tasklist /FI "PID eq N" | find 轮询等待父进程退出，上限 60 次
- *      （ping -n 2 ≈ 1s/次 ≈ 60s）；超时写 failed(app did not exit) 退出，
- *      不启动安装器——宁可不升级也不拆运行中进程的底座
+ *   1. tasklist /FI "PID eq N" /FO CSV /NH | findstr /B /C:"\"" 轮询等待父进程退出，
+ *      持续等待无放弃上限（原「60 次超时写 failed(app did not exit)」放弃分支已删）；
+ *      CSV 行首引号判定不依赖 find 子串匹配，防输出数字列（内存千位分隔等）
+ *      意外含父 PID 数字串误判存活——宁可不升级也不拆运行中进程的底座
  *   2. certutil -hashfile SHA256 复验（大小写不敏感比较）；不符写 failed(sha mismatch)。
  *      download 期已验，此处独立再验一层（RM4 纵深）；P4 探针失败时降级去掉本步
  *   3. start /wait "" "<installer>" /S --updated /D=<installDir>：NSIS 是 GUI 子系统
@@ -138,8 +139,11 @@ exit /b %ERRORLEVEL%
 echo [%DATE% %TIME%] start update to %VERSION%
 
 rem -- 1. 等待父进程退出（tasklist 轮询，持续等待——删「超时不启动安装器」放弃分支）--
+rem    CSV /NH + 行首引号判定：/FI 已精确过滤 PID，输出要么是进程行（以 " 开头）
+rem    要么是无数字的 INFO 文案——不依赖 find 子串匹配，防输出数字列（内存千位
+rem    分隔等）意外含父 PID 数字串误判存活。
 :wait_loop
-tasklist /FI "PID eq %PARENT_PID%" 2>nul | find "%PARENT_PID%" >nul
+tasklist /FI "PID eq %PARENT_PID%" /FO CSV /NH 2>nul | findstr /B /C:"\\\"" >nul
 if errorlevel 1 goto wait_done
 ping -n 2 127.0.0.1 >nul
 goto wait_loop

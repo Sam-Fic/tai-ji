@@ -33,6 +33,7 @@ import type {
   PluginPrepareInstallReply, PluginConfirmInstallReply,
   SkillDirConfig, FileNode, RecommendedExtension, SubagentRecord, WorkflowRunRecord,
   SystemPromptConfig,
+  QuotaCallRefreshConfig,
   RetryableErrorRule,
   WorkflowRunEventsReply,
   WorkflowDagReply,
@@ -66,7 +67,7 @@ import type {
   AggregationRouteView,
   ExtensionUpgradeResult,
 } from '@taiji/shared'
-import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, nextNoticeKey } from '@taiji/shared'
+import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT, nextNoticeKey } from '@taiji/shared'
 import { createSession, fixtureMessages, fixtureSessions, e2eTestSession } from './data'
 import { fixtureProviders, fixtureSkills, fixtureAgents, fixtureExtensions, toCandidate } from './settings-data'
 import { MOCK_MODELS, mockModelToInfo, FILE_CANDIDATES } from './composer-data'
@@ -1494,6 +1495,13 @@ function defaultTerminalConfig(): TerminalConfig {
 // 终端配置订阅（模拟 config.terminalConfig 广播；初始推默认配置，corrupted=false）。
 const terminalSub = makeMockSubscription(() => ({ config: defaultTerminalConfig(), corrupted: false }))
 
+/** 默认调用计数刷新阈值（quota-call-refresh §G4；shared 常量单源，不手抄 50）。 */
+function defaultQuotaCallRefreshConfig(): QuotaCallRefreshConfig {
+  return { threshold: QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT }
+}
+// 调用计数刷新阈值订阅（模拟 config.quotaCallRefresh 广播；初始推缺省阈值，corrupted=false）。
+const quotaCallRefreshSub = makeMockSubscription(() => ({ config: defaultQuotaCallRefreshConfig(), corrupted: false }))
+
 // 网络代理配置订阅（llm-network-proxy U4：模拟 config.networkProxy 广播；初始推内存态）。
 const networkProxySub = makeMockSubscription(() => ({ config: cloneMockNetworkProxyConfig() }))
 
@@ -1813,6 +1821,21 @@ const configImpl = {
   },
   onTerminalConfig: (h: (config: TerminalConfig, corrupted: boolean) => void) =>
     terminalSub.subscribe((p) => h(p.config, p.corrupted)),
+  // ── 调用计数刷新阈值（quota-call-refresh §G4，与 real domains/config 同构）──
+  // mock 持内存默认配置；setQuotaCallRefresh 广播 config.quotaCallRefresh，与 runtime 行为一致。
+  async getQuotaCallRefresh() {
+    await sleep(TIMING.ack)
+    return { config: defaultQuotaCallRefreshConfig(), corrupted: false }
+  },
+  async setQuotaCallRefresh(cfg: QuotaCallRefreshConfig) {
+    await sleep(TIMING.ack)
+    // 与 runtime 一致（D4-8）：回写落盘规范化形状 {threshold}，不透传客户端额外字段
+    const next = { config: { threshold: cfg.threshold }, corrupted: false }
+    quotaCallRefreshSub.broadcast(next)
+    return next
+  },
+  onQuotaCallRefresh: (h: (config: QuotaCallRefreshConfig, corrupted: boolean) => void) =>
+    quotaCallRefreshSub.subscribe((p) => h(p.config, p.corrupted)),
   // ── 重试配置（[G4 锚定补齐]：锚定前 mock 缺 getRetryConfig/setRetryConfig/onRetryConfig，
   //    Settings 重试页在 mock 层调用会 crash）──
   // mock 内存态 stub：get 恒 configured=false（无 config.json 条目的同形语义）、set 回显
@@ -2241,7 +2264,6 @@ const mockSmartContextPrefs = {
 const mockCodemodePrefs = { enabled: true }
 
 export const settings = {
-  // 订阅（转发到 mock sub）
   onProviders: config.onProviders,
   onSkills: config.onSkills,
   onAgents: config.onAgents,

@@ -44,7 +44,7 @@ function sampleMessages(): Message[] {
 
 function mountChatView(density?: 'desktop' | 'mobile') {
   return mount(ChatView, {
-    props: { messages: sampleMessages(), sessionId: 's1', isSessionActive: false },
+    props: { messages: sampleMessages(), sessionId: 's1', turnInFlight: false },
     global: { provide: mockChatProvide(density ? { density } : {}) },
   })
 }

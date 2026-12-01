@@ -660,7 +660,6 @@ export async function renderMarkdownSegments(content: string, env?: MarkdownEnv,
   SEGMENT_PLACEHOLDER_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = SEGMENT_PLACEHOLDER_RE.exec(html)) !== null) {
-    // 占位之前的 HTML 作为 text 段
     if (match.index > lastIndex) {
       segments.push({ type: 'text', content: html.slice(lastIndex, match.index) })
     }
@@ -673,7 +672,6 @@ export async function renderMarkdownSegments(content: string, env?: MarkdownEnv,
     }
     lastIndex = match.index + match[0].length
   }
-  // 剩余 HTML 作为 text 段
   if (lastIndex < html.length) {
     segments.push({ type: 'text', content: html.slice(lastIndex) })
   }

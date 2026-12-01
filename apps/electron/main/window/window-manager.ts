@@ -51,11 +51,19 @@ export class WindowManager implements IWindowManager {
   register(windowId: string, win: BrowserWindow): void {
     this.windows.set(windowId, { windowId, win, state: this.createInitialState(windowId) })
 
-    // Notify renderer when macOS fullscreen state changes
+    // 全屏态变化推送 renderer（三系均触发：macOS 系统全屏 / Windows F11 / Linux WM 全屏；
+    // ADR-0207 注释修正——原注释按 mac 专属描述，win/linux 路径实际同样可达，
+    // renderer 消费（preload 隐藏 browser view）在三系都生效）
+    // mac 侧同步切系统窗口按钮可见性（分歧登记 1.3，fullscreenReveal='native'）：全屏时
+    // 系统菜单栏 + titlebar 条下拉自带灯组（titleBarStyle:'hidden' 的原生联动，需要按钮
+    // 可见）；退出全屏回自绘接管。setWindowButtonVisibility 是 darwin-only API，平台守卫与
+    // window-factory 窗口装饰分流同源（process.platform）。
     win.on('enter-full-screen', () => {
+      if (process.platform === 'darwin') win.setWindowButtonVisibility(true)
       win.webContents.send(FULLSCREEN_CHANGED, { isFullscreen: true })
     })
     win.on('leave-full-screen', () => {
+      if (process.platform === 'darwin') win.setWindowButtonVisibility(false)
       win.webContents.send(FULLSCREEN_CHANGED, { isFullscreen: false })
     })
 

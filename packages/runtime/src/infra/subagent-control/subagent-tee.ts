@@ -66,6 +66,13 @@ export type SubagentTeeOptions = {
   recordId: string
   /** WS 帧发布（组合根注入 messageBus.publish 的定向包装）。 */
   publish: SubagentTeePublish
+  /**
+   * [quota-call-refresh §G2] 生效模型读取 thunk（每帧发布时调用一次）：返回值写入
+   * `session.subagentEntriesAppended` 帧 payload 的 `model` 字段（additive；undefined =
+   * 帧不带该字段）。注入方 = SubagentMirrorHub 的 per-record last-seen stamp
+   * （`() => rec.lastModel`）。
+   */
+  getModel?: () => string | undefined
 }
 
 /**
@@ -219,12 +226,16 @@ export class SubagentTee {
         this.consumeEvent(ev, state, entries)
       }
       if (entries.length > 0) {
+        // [quota-call-refresh §G2] 帧 model = 该 record 当前生效模型（孙进程自报，禁归因到
+        // 主 agent 当前模型——裁决③）。thunk 缺席/返回 undefined → 帧不带该字段（旧形态）。
+        const model = this.opts.getModel?.()
         this.opts.publish(this.opts.mainSessionId, {
           type: 'session.subagentEntriesAppended',
           payload: {
             sessionId: this.opts.mainSessionId,
             subagentId: this.opts.recordId,
             entries,
+            ...(model !== undefined ? { model } : {}),
           },
         })
       }

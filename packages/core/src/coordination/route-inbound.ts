@@ -134,7 +134,22 @@ export interface InboundEffects {
     sessionId: string,
     subagentId: string,
     entries: Array<PiEntry | PiToolCallEntryForm>,
+    /**
+     * [quota-call-refresh §G2] 孙进程自报生效模型 canonical 词形 "provider/id"（additive
+     * 可选；payload.model 缺席 = 旧形态帧，undefined）。归属来源 = 引擎侧 per-record stamp
+     * （get_state 握手播种 + setModel 回读更新），**不**是主 agent 当前模型（裁决③）。
+     */
+    model?: string,
   ): void
+  /**
+   * [quota-call-refresh] assistant message_end 帧兜底消费（message.message_end）。
+   *
+   * 主路径计数信号：一条 assistant message_end = 一次 provider 调用（含 aborted/error
+   * 轮——它们确实打了 provider）。renderer 实现 = monitor.recordProviderCall(sid, messageId)。
+   * 与 onSubagents 同定位：在所有 session（含非活跃）生效——计数不能依赖 per-focus 订阅。
+   * payload 锚定 protocol SSOT（runtime 改形状时此处编译报错）。
+   */
+  onAssistantMessageEnd?(sessionId: string, payload: ServerMessageMap['message.message_end']): void
   onWorkflowUpdate?(sessionId: string, update: ServerMessageMap['session.workflowUpdate']['update']): void
   onGlobalError?(message: string): void
   /**
@@ -327,8 +342,25 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
       return typeof p.subagentId === 'string' && p.subagentId !== '' && Array.isArray(p.entries)
     },
     sessionEffect(sid, payload, effects) {
-      const p = payload as { subagentId: string; entries: Array<PiEntry | PiToolCallEntryForm> }
-      effects.onSubagentEntries?.(sid, p.subagentId, p.entries)
+      const p = payload as { subagentId: string; entries: Array<PiEntry | PiToolCallEntryForm>; model?: string }
+      // [quota-call-refresh §G2] 第 4 参 model 透传（additive）：payload 形状锚
+      // ServerMessageMap——runtime 改帧形状此处编译红。缺席 = undefined（旧形态帧）。
+      effects.onSubagentEntries?.(sid, p.subagentId, p.entries, p.model)
+    },
+  },
+  'message.message_end': {
+    // [quota-call-refresh] 主路径计数信号：一条 assistant message_end = 一次 provider 调用
+    //（含 aborted/error 轮——它们确实打了 provider）。计数必须在所有 session（含非活跃）
+    // 生效，故走 ROUTE_TABLE 兜底而非 per-focus 订阅。
+    // 跳过型检查（D2，对齐 session.subagents / session.subagentEntriesAppended）：entry 非
+    // message 或 role 非 assistant → 跳过 effect、dispatch 照常（user/toolResult/custom 帧的
+    // per-session 订阅者——对话流 reducer——各有消费逻辑，不受本条目门控）。
+    payloadGuard: (payload) => {
+      const p = payload as { entry?: { type?: unknown; message?: { role?: unknown } } }
+      return p.entry?.type === 'message' && p.entry.message?.role === 'assistant'
+    },
+    sessionEffect(sid, payload, effects) {
+      effects.onAssistantMessageEnd?.(sid, payload as ServerMessageMap['message.message_end'])
     },
   },
   'session.workflowUpdate': {

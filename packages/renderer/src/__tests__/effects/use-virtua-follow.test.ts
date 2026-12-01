@@ -543,7 +543,7 @@ describe('useVirtuaFollow', () => {
      *   follow 原语的 guard 面由 W1TC5/W1TC6/W1TC7 + D7① 拖拽用例覆盖，不重复迁移。
      * - MS6（完成滚动不带 force、尊重 guard 不扯回）：→ 本组「followToBottom() 默认非 force」
      *   用例等价迁移（新 API 下非 force 路径 = followIfStuck guard）。
-     * - MS1/MS2/MS3（isSessionActive 完成滚动 watch 三态）：watch 随 D5③ 删除（完成滚动改由
+     * - MS1/MS2/MS3（会话完成降沿滚动 watch 三态）：watch 随 D5③ 删除（完成滚动改由
      *   「trace 折叠 → spacer 变化 → 静默跟随」+ clamp 回声覆盖）——API 等价表达 =
      *   静默跟随变体（贴底滚底）+ D7① clamp 回声（脱离翻 true），既有用例已覆盖，不重复迁移。
      * - isStreaming 检查触发语义：检查在 U2 triggers 的末条文本长度 watch（useVirtuaFollow API

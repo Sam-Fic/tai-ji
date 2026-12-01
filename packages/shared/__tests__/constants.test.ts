@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { PROVIDER_API_TYPES, SUBAGENT_RECORD_CUSTOM_TYPE } from '../src/constants'
+import { DEFAULT_MIN_WINDOW_WIDTH_PX, NARROW_WINDOW_MAX_WIDTH_PX, PROVIDER_API_TYPES, SUBAGENT_RECORD_CUSTOM_TYPE } from '../src/constants'
 import type { ProviderApiType } from '../src/constants'
 
 // W1：PROVIDER_API_TYPES 是 pi 支持的 provider api 标识 SSOT，前后端共享。
@@ -28,5 +28,19 @@ describe('PROVIDER_API_TYPES（W1 SSOT）', () => {
 describe('SUBAGENT_RECORD_CUSTOM_TYPE（core 镜像等值锁）', () => {
   it('镜像值与 core 权威源字面量一致（subagent-record）', () => {
     expect(SUBAGENT_RECORD_CUSTOM_TYPE).toBe('subagent-record')
+  })
+})
+
+// 窄窗口阈值是渲染层窄窗判定与 main 首启默认窗口宽度下限的跨进程共同依据（issue #79）。
+// 首启尺寸会随关窗持久化，成为从不调窗用户的长期尺寸——默认宽度落在阈值以内 = 每次启动
+// 都是强制收起态，且窄窗内展开按钮不生效。下列守卫让「改阈值 / 改下限」在改动所在的包直接变红。
+describe('窄窗口阈值与首启默认窗口宽度下限（issue #79 不变量）', () => {
+  it('默认宽度下限 > 窄窗口阈值（首启必落完整形态）', () => {
+    expect(DEFAULT_MIN_WINDOW_WIDTH_PX).toBeGreaterThan(NARROW_WINDOW_MAX_WIDTH_PX)
+  })
+
+  it('阈值 = 960、下限 = 1000（产品裁决值；改动须同步 ADR-0117 与分歧登记 §4.2）', () => {
+    expect(NARROW_WINDOW_MAX_WIDTH_PX).toBe(960)
+    expect(DEFAULT_MIN_WINDOW_WIDTH_PX).toBe(1000)
   })
 })

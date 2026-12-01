@@ -3700,6 +3700,32 @@
           "agent": "review-arch-boundary"
         }
       ]
+    },
+    {
+      "id": "C-ui-01",
+      "summary": "跨 OS 平台分歧必须登记：新平台分支先在 docs/architecture/cross-platform-divergences.md 挂条目（差异/根因/判定/退役条件），组件只消费 ChromeCapabilities 能力位、不判断平台",
+      "scope": [
+        "apps/electron/main/window/**",
+        "packages/renderer/src/components/shell/**",
+        "packages/renderer/src/composables/effects/**",
+        "packages/renderer/src/lib/**",
+        "packages/shared/src/platform-capabilities.ts",
+        "packages/ui/src/features/settings/**"
+      ],
+      "authority": [
+        "architecture/cross-platform-divergences.md",
+        "adr/decisions.md#ADR-0207"
+      ],
+      "dimensions": [
+        "cross-platform",
+        "ui-consistency"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": ".githooks/check_platform_divergences.py"
+        }
+      ]
     }
   ]
 }

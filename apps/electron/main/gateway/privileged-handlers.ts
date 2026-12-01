@@ -21,8 +21,10 @@ import {
   PICK_FILE,
   WINDOW_MINIMIZE,
   WINDOW_TOGGLE_MAXIMIZE,
-  WINDOW_CLOSE,
-} from '@taiji/shared'
+  WINDOW_TOGGLE_FULLSCREEN,
+  WINDOW_IS_FULLSCREEN,
+  WINDOW_CLOSE, TERMINAL_FOCUS_CHANGED } from '@taiji/shared'
+import { setTerminalFocused } from '../window/terminal-focus.js'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { isValidAbsolutePath, isValidExternalUrl } from './input-validators.js'
 
@@ -72,10 +74,12 @@ export function registerPrivilegedHandlers(deps: IpcHandlerDeps): void {
   // 而非依赖 ipcMain.handle 的 invoke rejection 兜底。降级目标对称：无聚焦窗口 / dialog 崩溃都返回 canceled。
   //
   // [HISTORICAL] defaultPath 兜底到 homedir：
-  // 省略 defaultPath 时 macOS 原生目录选择器会用 OS 记忆的上次位置；若该位置已被删除，
-  // Finder 会回退到 Documents（非预期，用户期望回退到 ~）。由渲染端传入候选 defaultPath
-  //（通常是 currentCwd），主进程 existsSync 检查——存在则用，否则降级 homedir。
-  // 不能把"已删除目录"原样传给 dialog：否则又触发 OS 的 Documents 回退，丢失意义。
+  // 省略 defaultPath 时原生目录选择器会用 OS 记忆的上次位置；若该位置已被删除，
+  // 各 OS 回退目标不同（ADR-0207 注释补全）：macOS Finder 回退 Documents、
+  // Windows IFileDialog 回退「快速访问」、Linux GTK/Qt 回退行为依 DE 而异——
+  // 均非预期的 ~ 。由渲染端传入候选 defaultPath（通常是 currentCwd），主进程
+  // existsSync 检查——存在则用，否则降级 homedir（三系统一语义）。
+  // 不能把"已删除目录"原样传给 dialog：否则又触发 OS 的上述回退，丢失意义。
   ipcMain.handle(
     PICK_DIRECTORY,
     async (_event, options?: { title?: string; defaultPath?: string }) => {
@@ -152,6 +156,26 @@ export function registerPrivilegedHandlers(deps: IpcHandlerDeps): void {
     if (!win) return
     if (win.isMaximized()) win.unmaximize()
     else win.maximize()
+  })
+  // 全屏切换：mac 绿钮原生语义（独立 Space 全屏 + 系统动画），与 maximize（缩放占满可用区）
+  // 是两件事——分流由 renderer 按 ChromeCapabilities.greenButtonAction 决定，本处平台中立。
+  ipcMain.handle(WINDOW_TOGGLE_FULLSCREEN, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    win.setFullScreen(!win.isFullScreen())
+  })
+  // 全屏态查询：renderer 启动/reload 时同步真实态（reload 不重发 FULLSCREEN_CHANGED，
+  // 单靠事件推送 renderer 镜像会停在 false——ADR-0122 状态判定锚定同步查询）
+  ipcMain.handle(WINDOW_IS_FULLSCREEN, (event) => {
+    return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false
+  })
+  // 终端焦点上报（renderer → main）：窗口级终端聚焦态存 window/terminal-focus
+  // （消费方 = window-factory before-input-event 接管清单焦点判定——终端聚焦时
+  // Ctrl+R 等是 shell 语义，不吞）。fire-and-forget：无窗口即丢弃。
+  ipcMain.handle(TERMINAL_FOCUS_CHANGED, (event, payload: { focused: boolean }) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    setTerminalFocused(win, payload.focused === true)
   })
   ipcMain.handle(WINDOW_CLOSE, (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close()

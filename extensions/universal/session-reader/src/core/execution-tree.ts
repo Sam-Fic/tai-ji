@@ -210,7 +210,6 @@ async function attachSubagentChildren(
 ): Promise<void> {
   for (const m of ctx.related) {
     const pid = ctx.parentOf.get(m.id)
-    // 挂载条件：精确链 或 顶层（main + pid undefined）
     const isPreciseChild = pid !== undefined && pid === nodeRecordId
     const isTopLevel = node.type === 'main' && pid === undefined
     if (!isPreciseChild && !isTopLevel) continue

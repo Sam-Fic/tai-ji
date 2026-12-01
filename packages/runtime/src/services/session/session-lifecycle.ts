@@ -673,7 +673,6 @@ export class SessionLifecycle implements ISessionRegistry {
       thinkingLevel: options?.thinkingOverride,
     })
 
-    // 用 pi 的真实 ID 替换临时 ID
     if (id !== tempId) {
       this.pm.rekey(tempId, id)
     }
@@ -1803,7 +1802,6 @@ export class SessionLifecycle implements ISessionRegistry {
     // 显式失效目录 TTL 缓存让下一次列表构建立即包含新 session（不依赖 active 内存合并兜底）。
     this.sessionStore.invalidateScanCache()
 
-    // 3. spawn 新 pi 进程（与 restore 同模式）
     // fork 继承源 session 的 preset（设计文档 §4.5）。spawn cwd / 继承绑定 / launch 参数
     // 解析细节见各 resolve helper（求值时序与提取前一致，均在 migrationGate 等待之前）。
     const sessionCwd = this.resolveForkSpawnCwd(source)
@@ -1830,7 +1828,6 @@ export class SessionLifecycle implements ISessionRegistry {
     // 4. switch_session 附着 fork 产物正式文件 + sidecar 写入（失败清理见 attachForkedFile）
     await this.attachForkedFile(client, srcSessionId, forkedId, forkedFilePath, forkPresetId, forkProjectId)
 
-    // 5. 初始化 managed session（adapter、入 sessions Map）
     // FR-2 active 路径回传血缘：parentSession + forkEntryId 透传到 IManagedSessionView，
     // toSummary 输出到 SessionSummary，前端据此渲染 fork 父子关系。
     // （registerSession 失败的孤儿清理见 registerForkedSession。）

@@ -7,9 +7,9 @@
  * ——用户切走窗口后风扇照转。rAF 本身会被 chromium 对隐藏窗口降频，但纯 CSS 动画
  * 在 backgroundThrottling:false 下不降。
  *
- * 机制：给 <html> 挂/摘 .app-hidden，style.css 全局规则暂停全部动画
- * （animation-play-state: paused）并临时关掉 backdrop-filter。恢复时原地续播（动画计时
- * 冻结在暂停帧，无跳变）。
+ * 机制：给 <html> 挂/摘 .app-hidden，style.css 全局规则暂停持续动画（animation-play-state:
+ * paused）并临时关掉 backdrop-filter。对话内容的一次性入场动画从透明帧开始，失焦时必须
+ * 继续播完；它们播完即静止，不构成后台常驻成本。恢复时装饰动画原地续播（计时冻结在暂停帧）。
  *
  * [perf:animation] 暂停判据 = 单一布尔 document.hidden ∨ !document.hasFocus()（2026-11 增补）：
  * 原实现只监听 visibilitychange + document.hidden，**窗口失焦但仍可见时**（切到别的 app、
@@ -26,7 +26,7 @@
  *
  * 安全性：全仓无 animationend/animationcancel 宿主监听（2026-11 核实，grep 零命中；
  * mobile-renderer 测试里的 dispatch 是测试自造事件，非运行时监听），暂停不影响任何
- * 计时语义；transition 不受影响。
+ * 计时语义；transition 不受影响。内容入场动画在后台继续完成，不依赖聚焦事件恢复可见性。
  *
  * 安装幂等（2026-11 分支审查 arch-boundary S1）：与同目录 resize-observer-probe 同款
  * `installed` 早返——HMR / 测试重复调用不再重复注册 listener；uninstall 仅供测试清场

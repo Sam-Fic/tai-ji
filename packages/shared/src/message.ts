@@ -4,37 +4,91 @@ import type { Segment } from './segments'
 import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
-import {
-  SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
-  WORKFLOW_RESULT_CUSTOM_TYPE,
-} from '@zhushanwen/extension-protocol'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf, systemNoticesOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
 /**
- * 完成通知类 customType SSOT（conversation-renderer-model-unification §3.3.2：
- * 黑名单已删，收敛为 display 单一判别）。
+ * 完成通知类 customType（派生自系统消息登记表，不再手写集合）。
  *
- * 这些 custom_message 触发 pi triggerTurn 唤醒 agent 在后续 turn 处理结果——对用户是噪声，
- * 结果由 agent 后续 turn 体现。两条消费通路共用此 SSOT，避免字面量漂移：
- * - core apply-entry custom_message case：完成通知类覆写 display:false（实时 customStart
- *   喂 entry 与重开 replay 同一个 reducer 覆写点，2026-08-19 custom 双管线收敛；实时侧
- *   registry customStart 只构造 entry，不再独立覆写）
- * - runtime mapSessionEntries / entry-tree-builder：对称覆写 display:false（历史链路，方案 Z）
+ * 判据 = 登记表里 `audience === 'result'` 且 `display === true` 的消息：这些 custom_message
+ * 由扩展经 delivery-port 送达并唤醒 agent 在后续 turn 处理结果——对用户是「已处理」的聚合
+ * 行（core 按 details 折叠成一条边界行），原始 custom_message 行本身必须隐藏，否则同一事实
+ * 两行可见。判定与登记表同步，新增结果类通知只登记不改本集合。
  *
- * `managed-session-notify`：managed session 完成/死亡通知（notify-once D9）——
- * session-manager extension 经 B-ledger 送达的 custom message，与 extension 端
- * MANAGED_SESSION_NOTIFY_CUSTOM_TYPE、core extractNotifyRecords 分支三处同值。
+ * 两条消费通路共用此判别（避免字面量漂移）：
+ * - core apply-entry custom_message case：覆写 display:false（实时 customStart 喂 entry 与
+ *   重开 replay 同一个 reducer 覆写点，2026-08-19 custom 双管线收敛）；
+ * - runtime mapSessionEntries / entry-tree-builder：对称覆写 display:false（历史链路，方案 Z）。
  */
 // 显式 Set<string>：保持既有类型范围（成员常量是 as const 字面量类型，缺省推断会
 // 收窄成联合字面量 Set，令消费方 .has(entry.customType: string) 编译期红）
-// 'managed-session-notify' 暂未入 extension-protocol 词表（常量在 session-manager
-// 扩展内部），单源化跟进项
-export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set([
-  SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
-  WORKFLOW_RESULT_CUSTOM_TYPE,
-  'managed-session-notify',
-])
+export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set(
+  systemNoticesOf('result')
+    .filter((entry) => entry.display)
+    .map((entry) => entry.customType),
+)
+
+/**
+ * 派生链路（可见性判别的必需输入，不是可选装饰参数）：同一条 custom_message entry 有两条
+ * 互斥的派生链路，覆写判定必须知道自己正为哪一条代言——
+ * - `live`：core reducer 的实时入流（message.customStart / message_end 回声构造的 entry）；
+ * - `reload`：runtime mapSessionEntries 的历史映射（session JSONL / get_entries 回放）。
+ *
+ * 目前只有 subagent-directive 分支对链路敏感（两条链路的可见载体不同，见该分支注释）；
+ * 其余分支两链路同值。参数仍强制显式传递：新增链路相关规则时不会漏改调用点，漏改即
+ * 编译期红（共两处生产调用点，无隐式缺省）。
+ */
+export type NoticeDisplayChannel = 'live' | 'reload'
+
+/**
+ * 对话流可见性判别（登记表唯一判据）：consumer（core reducer / runtime mapper）在
+ * custom_message 派生段调本函数，不各自维护 customType 集合。
+ *
+ * 语义：登记表的 `display` 是**作者意图**（该通道是否把握手权交给用户视野）；持久化 entry
+ * 里的 display 是 pi TUI 语义的历史值，可能与之不符。真实可见性 = 登记值（未登记 →
+ * 退回 entry 原值，兼容第三方扩展）。`undefined` 表示「按 entry 原值」。
+ *
+ * 完成通知类（audience='result'）额外恒判 false 的原因：它们的用户可见形态由 core 折叠
+ * 聚合行承担，原始行必须退场（与 COMPLETE_NOTIFY_CUSTOM_TYPES 同一事实的两个视角）。
+ * `details` 只被 subagent-directive 分支消费（定向气泡要求载荷可解析才可见）。两条规则按
+ * customType 先后短路，不会叠加。`details` 与 `channel` 都是必填（无隐式缺省）：漏传即编译期红。
+ *
+ * `channel` 区分派生链路：subagent-directive 的可见气泡在 live 与 reload 由不同载体承担
+ * （见分支注释），覆写只发生在 reload；其余分支与链路无关，两链路同值。
+ */
+export function resolveNoticeDisplay(
+  customType: string,
+  persisted: boolean | undefined,
+  details: unknown,
+  channel: NoticeDisplayChannel,
+): boolean | undefined {
+  // 登记键是 (customType, source) 二元组：smart-context 一个 customType 承载用户行 / agent
+  // 注入 / 结果回执 / 落盘信号四类，必须按 details.source 定位，否则查不到 → 退回持久化值
+  // （真实缺口：agent 行若被持久化成 display:true 就会漏进对话流，登记表的 display:false
+  // 形同虚设）。source 取不出（畸形 details）时按「无 source」查，未命中仍回退持久化值。
+  const source = typeof details === 'object' && details !== null && !Array.isArray(details)
+    ? (details as Record<string, unknown>).source
+    : undefined
+  const entry = systemNoticeOf(customType, typeof source === 'string' ? source : undefined)
+  if (!entry) return persisted
+  // 结果语义：用户可见形态由 core 折叠聚合行承担，原始行恒隐藏
+  if (entry.audience === 'result') return false
+  // 定向消息（表内 dualReader 例外）：写侧落 display:false（pi TUI 语义），taiji 要求
+  // 「重开后仍在」。可见性覆写**只发生在 reload**——两条链路的可见载体不同：
+  // - live：可见气泡由 renderer 消费 subagent.directive 广播后 overlay 插入（store.
+  //   appendSubagentDirective）。entry 派生消息若在此放行，同一事实就有了第二条可见通路
+  //   （U2c 契约：generic 通路不可见），live 同时产出两个 systemNotice 而 reload 只有一个
+  //   ——live ≠ reload。故原样返回持久化值（写侧恒 false → 分组管线透明跳过，不产出渲染项）。
+  // - reload：无广播可消费，entry 派生消息是唯一载体 → 按登记表覆写为可见，且要求 details
+  //   可解析（畸形载荷降级隐藏，与 live 侧解析失败不广播对称）。
+  // 该判定需要 details，故本函数是 details 敏感的单一判别点。
+  if (customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
+    if (channel === 'live') return persisted
+    return parseSubagentDirective('', details) !== null
+  }
+  return entry.display
+}
 
 // subagent-directive customType SSOT：经 extension-protocol 单源 re-export（生产侧
 // = 壳 /subagents message 留痕写点，消费侧 = parseSubagentDirective 判型 / runtime
@@ -45,7 +99,7 @@ export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set([
 // customType 即本常量，content=定向文本原文，details={subagentId, slug, direction:'user'}，
 // display:false（false 是 pi TUI 渲染语义；taiji 消费侧另行决定显隐，见
 // parseSubagentDirective 消费点）。留痕进主 agent 上下文但不 triggerTurn（留痕 ≠ 处理）。
-export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE }
 
 /**
  * 定向消息数据——live 广播（subagent.directive payload 去掉 sessionId）与 reload 聊天流

@@ -9,10 +9,12 @@ import {
 import { buildSameModelInstruction, buildTranscriptPointer, CHECKPOINT_PREAMBLE } from "../prompts.js";
 
 describe("buildThresholdReminder（D3/D4：数据投递不强制）", () => {
-	it("含用量数据、档位、三条件自查、可忽略出口，且固定两行（D4' 短文约束）", () => {
-		const msg = buildThresholdReminder([200_000], 215_000, 1_000_000, 0);
-		expect(msg).toContain("215K / 1000K");
-		expect(msg).toContain("21.5%");
+	it("agent 通道：只带档位（配置常量），不含会过期的用量数字；三条件自查与可忽略出口保留", () => {
+		// 签名里没有用量参数（S-11 删死参）：想带过期数字也无处可带。下面两条 not.toContain
+		// 是「文案不许出现用量形态」的回归断言（防止有人把数字拼回正文）
+		const msg = buildThresholdReminder([200_000], 0);
+		expect(msg).not.toContain("215K");
+		expect(msg).not.toContain("21.5%");
 		expect(msg).toContain("200K");
 		expect(msg).toContain("compact_context");
 		// 三条件压缩进一行序号列表，语义不减
@@ -24,13 +26,13 @@ describe("buildThresholdReminder（D3/D4：数据投递不强制）", () => {
 	});
 
 	it("多档合并为一条消息", () => {
-		const msg = buildThresholdReminder([200_000, 400_000], 430_000, 1_000_000, 0);
+		const msg = buildThresholdReminder([200_000, 400_000], 0);
 		expect(msg).toContain("200K（第 1 档）、400K（第 2 档）");
 	});
 
 	it("累计压缩 ≥2 次附降智提示（D13-12）", () => {
-		const without = buildThresholdReminder([200_000], 215_000, 1_000_000, 1);
-		const with_ = buildThresholdReminder([200_000], 215_000, 1_000_000, 2);
+		const without = buildThresholdReminder([200_000], 1);
+		const with_ = buildThresholdReminder([200_000], 2);
 		expect(without).not.toContain("compacted multiple times");
 		expect(with_).toContain("compacted multiple times");
 		expect(with_.split("\n")).toHaveLength(3);
@@ -38,11 +40,13 @@ describe("buildThresholdReminder（D3/D4：数据投递不强制）", () => {
 });
 
 describe("buildSwitchNotice（D5 跨界通知）", () => {
-	it("不可用/恢复两态文案含模型 ID 与原因", () => {
+	it("不可用/可用两态文案含模型 ID，且不断言会过期的会话级状态", () => {
 		const unavailableNotice = buildSwitchNotice("unavailable", "deepseek/deepseek-chat");
 		expect(unavailableNotice).toContain("deepseek/deepseek-chat");
-		expect(unavailableNotice).toContain("暂时不可用");
-		expect(buildSwitchNotice("available", "zai/glm")).toContain("恢复可用");
+		expect(unavailableNotice).toContain("当前不可用");
+		// 不再断言「本会话将使用 pi 原生压缩行为」——nextTurn 延迟注入期间可能已再切一次
+		expect(unavailableNotice).not.toContain("本会话将使用");
+		expect(buildSwitchNotice("available", "zai/glm")).toContain("当前可用");
 	});
 });
 
@@ -53,9 +57,9 @@ describe("buildDownshiftNotice（D5 窗口收缩）", () => {
 		expect(buildDownshiftNotice(null, 1_000_000, 200_000)).toBeNull();
 	});
 
-	it("切小窗且 tokens 超内建触发线 → 建议压缩", () => {
+	it("切小窗且 tokens 超内建触发线 → 建议压缩（只带窗口常量，不带会漂移的用量）", () => {
 		const notice = buildDownshiftNotice(190_000, 1_000_000, 200_000);
-		expect(notice).toContain("190K");
+		expect(notice).not.toContain("190K");
 		expect(notice).toContain("200K");
 		expect(notice).toContain("建议尽快压缩");
 	});

@@ -1,6 +1,6 @@
 # subagent 域全链路现状分析
 
-状态：分析完成（2026-10-24；待裁决）。**漂移警示（2026-11）**：chat-flow-process-aggregate D1 落地后 `Block.vue` 已退役删除、对话流过程段改聚合块形态（`Turn.vue` 编排 → `ProcessAggregateBlock` 族 → `SegmentToolRow` 成员行 / `AggregateToolDetailDrawer` 抽屉），本文层 2 的 Block.vue 分派锚点（§3.1 分派链 / L2-5 / L2 行数表）随之失位，改造判定前需按现行形态重测
+状态：分析完成（2026-10-24；待裁决）。**漂移警示（2026-11）**：chat-flow-process-aggregate D1 落地后 `Block.vue` 已退役删除、对话流过程段改聚合块形态（`Turn.vue` 编排 → `ProcessAggregateBlock` 族 → `SegmentToolRow` 成员行 → 右抽屉 toolCall tab 面板 `ToolCallDetailPanel`，原 420px 浮层 `AggregateToolDetailDrawer` 已随 2026-11-28 裁决退役删除），本文层 2 的 Block.vue 分派锚点（§3.1 分派链 / L2-5 / L2 行数表）随之失位，改造判定前需按现行形态重测
 
 分析对象 = 「用户可见的 subagent 能力」从入口到内容的四层链路：
 composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一级 tab。
@@ -234,7 +234,7 @@ packages/renderer/src/lib/subagent-bucket.ts:40
 **分派链**：`Block.vue:69-73`（`type === 'tool' || type === 'agentgraph'` → `ToolRow`）
 → `ToolRow.vue:16`（`isSubagent` → `SubagentRow`）/ `:19`（`isWorkflow` → `WorkflowRow`）/ `:23`（其余普通 tool）。
 
-**分派链漂移（2026-11 chat-flow-process-aggregate D1）**：上行分派链为 2026-10-24 快照——`Block.vue` 已退役删除，现行分派 = `Turn.vue` 编排（正文 `TextRow` 直渲染、过程段收进 `ProcessAggregateBlock` 聚合块三态容器）→ 展开平铺成员行 `process-aggregate/SegmentToolRow` / `SegmentToolGroup`（subagent 类工具暂无专属行委托，按普通工具行渲染）→ 点击开工具详情抽屉 `AggregateToolDetailDrawer`；`ToolRow` / `SubagentRow` 文件保留但已无活跃消费方（上链委托休眠）。本节以下行级锚点同属快照，改造判定前按现行形态重测。
+**分派链漂移（2026-11 chat-flow-process-aggregate D1）**：上行分派链为 2026-10-24 快照——`Block.vue` 已退役删除，现行分派 = `Turn.vue` 编排（正文 `TextRow` 直渲染、过程段收进 `ProcessAggregateBlock` 聚合块三态容器）→ 展开平铺成员行 `process-aggregate/SegmentToolRow` / `SegmentToolGroup`（subagent 类工具暂无专属行委托，按普通工具行渲染）→ 点击进右抽屉 toolCall tab 面板 `panel/ToolCallDetailPanel.vue`（原 420px 浮层 `AggregateToolDetailDrawer` 已随 2026-11-28 裁决退役删除）；`ToolRow` / `SubagentRow` 文件保留但已无活跃消费方（上链委托休眠）。本节以下行级锚点同属快照，改造判定前按现行形态重测。
 
 **工具名判定**：`ToolRow.vue:312 isSubagent = SUBAGENT_TOOL_NAMES.has(toolName)`，
 集合 SSOT = `packages/shared/src/constants.ts:29-34`（`subagent` / `subagent_start` / `subagent_manage` / `subagent_message`）。

@@ -85,7 +85,6 @@ export function extractLocalizedNotes(releaseNotes: string): string {
     })
   }
 
-  // 查找当前语言对应的段落
   const targetSection = sections.find((s) => s.lang === langCode)
   if (targetSection) {
     return targetSection.content

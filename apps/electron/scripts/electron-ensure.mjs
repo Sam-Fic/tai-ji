@@ -107,7 +107,6 @@ function stealAndMove() {
 /** Create symlink: node_modules/electron/dist → ../../../../.electron-dist */
 function ensureLink() {
   try { fs.rmSync(DIST_LINK, { recursive: true, force: true }); } catch { /* nothing to remove */ }
-  // Compute relative path from ELECTRON_MODULE to SHARED_DIST
   const rel = path.relative(ELECTRON_MODULE, SHARED_DIST);
   fs.symlinkSync(rel, DIST_LINK, 'junction');
 }

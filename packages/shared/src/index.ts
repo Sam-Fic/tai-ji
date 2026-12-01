@@ -117,10 +117,13 @@ export type {
   BackgroundBashEndReason, BackgroundBashDetails,
   WorkflowResultOutcome, WorkflowResultNotify,
   SubagentDirectiveData,
+  NoticeDisplayChannel,
   PiRespawnNoticeVariant,
   SendPromptReason,
 } from './message'
-export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks } from './message'
+export { parseSmartContextNoticeDetails, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+export type { SmartContextNoticeDetails, SmartContextUserNoticeSource } from '@zhushanwen/extension-protocol'
+export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks } from './message'
 // w21 pi-entry：pi session entry wire 类型（runtime 实时重构 ↔ core reducer ↔ protocol payload 三方共用）
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
@@ -304,6 +307,14 @@ export {
   normalizeHostname,
   validateNetworkProxyConfig,
 } from './network-proxy'
+// 套餐额度调用计数刷新阈值域（quota-call-refresh §G4：类型 + 边界常量，runtime 落盘校验与
+// renderer monitor 计数热读同一份默认值，两侧不各自硬编码）
+export type { QuotaCallRefreshConfig } from './quota-call-refresh'
+export {
+  QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
+  QUOTA_CALL_REFRESH_THRESHOLD_MIN,
+  QUOTA_CALL_REFRESH_THRESHOLD_MAX,
+} from './quota-call-refresh'
 // codemode 域 WS 协议契约（codemode 设计 D1/A1：开关命令对请求响应 + settings.json 损坏错误态形状，renderer 与 runtime 共用）
 export type {
   CodemodeSettingsCorruption,
@@ -337,7 +348,7 @@ export * from './extension'
 export * from './git'
 export * from './plugin'
 
-export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES } from './constants'
+export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
 
 export type { ProviderApiType } from './constants'
 // 崩溃韧性共享契约 SSOT（实施计划 u-foundation：
@@ -353,11 +364,11 @@ export { RUNTIME_ID_ENV } from './constants'
 // Electron IPC 通道名 SSOT（u-foundation：全量 invoke / 推送通道常量——preload 与
 // main 两侧注册 import 消费，renderer 经 preload electronAPI 方法面间接使用）。
 export {
-  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ,
+  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   // 连接目标快照读口（connection-datasync-ssot §6.1，u1 同批接线 preload / renderer ipc）
   GET_RUNTIME_TARGET_SNAPSHOT,
-  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_CLOSE, FULLSCREEN_CHANGED,
+  CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
@@ -425,6 +436,9 @@ export type { QuotaRefreshCookiePayload, QuotaRefreshCookieResult } from './ipc-
 export type { ReadFontBytesPayload, ReadFontBytesResult } from './ipc-payloads'
 // font:read-bytes 重放失效 reason 字面量（font-system：main REASON_* 与 UI statusFor 映射的双侧同源常量）。
 export { FONT_READ_REASON_NOT_FOUND, FONT_READ_REASON_UNREADABLE } from './ipc-payloads'
+// renderer 堆采样上报（diagnostics:heap-sample 通道 payload：preload 签名 / main handler
+// 运行时校验 / renderer heap-observer 三方共用，防漂移）。
+export type { RendererHeapSample, RendererHeapSampleTrigger } from './ipc-payloads'
 // 崩溃条目清单事件 Schema SSOT（docs/architecture/crash-forensics-and-watchdog.md §3.3 D1，
 // 实施计划 u1a：layer/event/reason 枚举 + 字段集 + writer 接口——u1b runtime 与
 // u1c main 两 writer 共用，禁止复制定义；纯类型/常量无 node 依赖，barrel 安全）。
@@ -433,6 +447,7 @@ export type {
   CrashJournalEventName,
   CrashJournalReason,
   CrashJournalMemPressure,
+  CrashJournalSystemReport,
   CrashJournalEvent,
   CrashJournalFileRole,
   CrashJournalWriterOptions,
@@ -753,3 +768,10 @@ export type {
   SessionsRecoveryProgressPayload,
 } from './readiness'
 export { READINESS_CAPABILITY_ENTRY_FIELDS, READINESS_SNAPSHOT_FIELDS } from './readiness'
+// 平台能力契约域（多 OS 体验统一，ADR-0207）：平台词表 + 窗口外壳能力派生——
+// renderer usePlatformChrome.getChromeCaps 与 main 窗口分支的共同契约；常量字段
+// （nativeTrafficLights/inAppCornerRadius/dragStripRequired）承载裁决后的事实，
+// 消费方禁写平台 if（门禁见 docs/architecture/cross-platform-divergences.md）。
+export type { PlatformKind } from './platform-kind'
+export type { ChromeCapabilities } from './platform-capabilities'
+export { deriveChromeCapabilities } from './platform-capabilities'

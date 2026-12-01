@@ -74,13 +74,11 @@ function checkEntryPoint(source: string): LintFinding[] {
 function checkLine(lineText: string, lineNum: number): LintFinding[] {
   const results: LintFinding[] = [];
 
-  // 跳过注释行
   const trimmed = lineText.trim();
   if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
     return results;
   }
 
-  // result.output / result.parsedOutput / result.content
   const resultAccessPatterns: Array<{ regex: RegExp; field: string }> = [
     { regex: /\bresult\s*\.\s*output\b/, field: "output" },
     { regex: /\bresult\s*\.\s*parsedOutput\b/, field: "parsedOutput" },
@@ -107,7 +105,6 @@ function checkLine(lineText: string, lineNum: number): LintFinding[] {
     });
   }
 
-  // unlinkSync 清理状态
   if (/unlinkSync.*state/i.test(lineText)) {
     results.push({
       severity: "warning",
@@ -194,7 +191,6 @@ function forEachAgentCallRange(
     const line = lines[i];
     const trimmed = line.trim();
 
-    // 跳过注释
     if (isCommentLine(trimmed)) {
       continue;
     }
@@ -209,7 +205,6 @@ function forEachAgentCallRange(
       inAgentCall = true;
       depth = 0;
       agentStartLine = i;
-      // 从 agent( 开始计括号
       depth += bracketDepthDelta(afterAgent);
       if (depth <= 0) {
         // 单行 agent 调用

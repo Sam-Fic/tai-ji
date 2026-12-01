@@ -118,7 +118,7 @@ dispatch 行为（`dispatchTask`，scheduler-steer-direct-dispatch 直投模型�
 - **同任务 in-flight 检查**：该任务 dispatch 在途（如 `/schedule run` 与 tick dispatch 并发）时本 tick 跳过，防双投。
 - **模型切换**（`task.model` 设定且 ≠ 会话当前模型）：dispatch 前 `setModel` 切到目标任务模型、记未决切换记录（纯内存），恢复锚点 = `agent_settled` 事件 + isIdle 事实查询双通道，恢复后切回原模型；切换失败降级——照常 dispatch（模型字段不阻塞核心调度）。
 - dispatch 成功后：记账（`runCount++` / history / `lastStatus='success'`）+ recurring 推进 `nextRunAt` / once 删除任务，快照整体落盘一次；失败（投递端口拒收 / 直发抛错）记 `lastStatus='failed'` 落盘不 rethrow，下个 tick 重试（nextRunAt 未推进，重试轮取新幂等键）。
-- 注入的消息：`{content: task.prompt, customType: 'pi-scheduler:dispatched', display: true}`，投递选项 `{deliverAs: 'steer', triggerTurn: true}`。
+- 注入的消息：`{content: task.prompt, customType: 'pi-scheduler:dispatched', display: true}`，投递选项 `{deliverAs: 'steer', triggerTurn: true}`。该 customType 在 `packages/extension-protocol` 的系统消息登记表里登记为 user 可见行（`channel:'steer'` / `body:'payload'` / `dedupe:'port-ledger'`）——display 与 content 形态是成文契约，改任一值先改登记表与本节。
 
 ## 任务数据结构
 

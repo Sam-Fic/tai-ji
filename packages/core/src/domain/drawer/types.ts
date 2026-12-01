@@ -35,6 +35,7 @@ export const RIGHT_DRAWER_TAB_IDS = [
   'plan',
   'btw',
   'trace',
+  'toolCall',
 ] as const
 
 /** tab 位是否为右抽屉内置已知值（去枚举后的成员校验入口：terminal/browser/workflow 等
@@ -54,6 +55,11 @@ export interface OpenDrawerOptions { // oe-exempt:20261003:framework:类型契�
    *  （virtualId = subagent:<mainSid>:<recordId>，mainSid = drawer 域绑定的焦点会话）；
    *  无对应记录时落 subagent 默认标签页 + 一行 warning（不弹错不打断） */
   recordId?: string
+  /** toolCall tab 定位键（2026-11-28 过程卡单步详情进右抽屉）：打开时经 selectToolCall 编排写
+   *  选中态（面板按 id 从 chat store 现查）；缺省 = 仅切 tab（未选中走空态） */
+  toolCallId?: string
+  /** toolCall tab：打开时刻过程卡窗口内的工具步 id 序（面板头行 ‹ › 步进依据；缺省保留已有快照） */
+  toolCallSiblingIds?: readonly string[]
 }
 
 /** per-session 控制态（ADR-0053 Map 分区）。

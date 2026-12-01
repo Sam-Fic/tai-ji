@@ -23,7 +23,7 @@ import { defineComponent, h, type PropType } from 'vue';
 
 function mountChatView(messages: Message[]) {
   return mount(ChatView, {
-    props: { messages, sessionId: 's1', isSessionActive: false },
+    props: { messages, sessionId: 's1', turnInFlight: false },
     global: {
       provide: mockChatProvide(),
     },

@@ -370,7 +370,6 @@ export async function runWorkflow(
   // undefined = 帧不落字段（旧格式行形态，读侧放行）。
   const createdDispatch = dispatchRunCreated(run, deps.getSessionRootId?.() ?? undefined);
 
-  // 构造 handlers + runtime（worker + controller）
   const handlers = makeHandlers(run, deps);
   const controller = new AbortController();
   const worker = startWorkerGuarded(spec, deps, handlers);
@@ -447,7 +446,6 @@ export async function abortRun(
     return;
   }
 
-  // 记录中止原因
   if (reason) {
     run.state.error = reason;
   }

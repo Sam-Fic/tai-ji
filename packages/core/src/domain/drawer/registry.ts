@@ -145,6 +145,17 @@ const TRACE_ENTRY: ContainerRegistryEntry<RightDrawerTab> = {
   emptyHintKey: 'panel.sideDrawer.traceHint',
 }
 
+/** 工具调用条目（对话流过程卡的单步详情载体，2026-11-28 用户裁决：进右抽屉 tab 而非浮层；
+ * 样式 = 检视器方案 A）。icon = square-function（DESIGN §5.7 tool 兜底字形，与工具步语义同源）。 */
+const TOOL_CALL_ENTRY: ContainerRegistryEntry<RightDrawerTab> = {
+  content: 'toolCall',
+  text: 'toolCall（工具调用）',
+  icon: 'square-function',
+  labelKey: 'panel.sideDrawer.tabToolCall',
+  emptyTextKey: 'panel.sideDrawer.noToolCall',
+  emptyHintKey: 'panel.sideDrawer.toolCallHint',
+}
+
 /** 浮层 workflow 条目（§7.2：workflow（工作流图）——[2026-10-19 用户裁决] drawer 侧条目
  * 已随 workflow tab 删除，浮层是 workflow 唯一容器）。
  * i18n key 复用 workflow-viz 域既有 key（panel.workflowViz.*，浮层壳 WorkflowVizOverlay
@@ -183,7 +194,7 @@ const CANVAS_OVERLAY_ENTRY: ContainerRegistryEntry = {
 
 // ── 终态容器声明（§7.2 逐字序：右 8 / 底 1 / 浮 4——浮层序与 OverlayContent 判别联合成员序一致）──
 
-/** 右抽屉（right-drawer）承接的内容类型列表（8 条，§7.2 声明序；<RightDrawerTab> = 编译层锁终态） */
+/** 右抽屉（right-drawer）承接的内容类型列表（9 条，§7.2 声明序；<RightDrawerTab> = 编译层锁终态） */
 export const RIGHT_DRAWER_REGISTRY: readonly ContainerRegistryEntry<RightDrawerTab>[] = [
   GIT_ENTRY,
   DOC_ENTRY,
@@ -193,6 +204,7 @@ export const RIGHT_DRAWER_REGISTRY: readonly ContainerRegistryEntry<RightDrawerT
   PLAN_ENTRY,
   BTW_ENTRY,
   TRACE_ENTRY,
+  TOOL_CALL_ENTRY,
 ]
 
 /** 底抽屉（bottom-drawer）承接的内容类型列表（1 条——本期只有 terminal 一种内容，不预设 tab 枚举，§7.1 YAGNI） */

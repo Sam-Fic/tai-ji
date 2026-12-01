@@ -9,7 +9,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { performGetStateHandshake } from "../get-state-handshake.ts";
+import { extractGetStateFields, performGetStateHandshake } from "../get-state-handshake.ts";
 import type { ChildProcess } from "node:child_process";
 
 /**
@@ -91,5 +91,86 @@ describe("performGetStateHandshake（FR-4 单次握手）", () => {
 
     await expect(performGetStateHandshake(child, reg.add)).resolves.toEqual({});
     expect(reg.resolvers.size).toBe(0); // 抛错未发出请求 → 无监听注册
+  });
+  // ── [quota-call-refresh §G2] additive model 提取 ──
+
+  it("extractGetStateFields 提 modelProvider/modelId（additive；提取规则与 control-responses 同源）", () => {
+    const into: Parameters<typeof extractGetStateFields>[1] = {};
+    extractGetStateFields(
+      { sessionFile: "/tmp/s.jsonl", sessionId: "sess-1", model: { provider: "mockllm", id: "mock-sub-a" } },
+      into,
+    );
+    expect(into).toEqual({
+      sessionFile: "/tmp/s.jsonl",
+      sessionId: "sess-1",
+      modelProvider: "mockllm",
+      modelId: "mock-sub-a",
+    });
+  });
+
+  it("extractGetStateFields 对坏形状 model 容错（非对象 / 字段非字符串 → 不提，不抛错）", () => {
+    const pick = (data: unknown): Record<string, unknown> => {
+      const into: Parameters<typeof extractGetStateFields>[1] = {};
+      extractGetStateFields(data, into);
+      return { ...into };
+    };
+    expect(pick({ model: "nope" })).toEqual({});
+    expect(pick({ model: null })).toEqual({});
+    expect(pick(null)).toEqual({});
+    // 字段级容错 = 逐字段判字符串（provider 非字符串 → 只提 id）；stamp 播种侧要求
+    // provider/id 双在场，半形态自然不播种（不虚构生效值）
+    expect(pick({ model: { provider: 1, id: "m" } })).toEqual({ modelId: "m" });
+    expect(pick({ model: { provider: "p", id: 2 } })).toEqual({ modelProvider: "p" });
+    // 既有字段不受 additive 提取影响
+    expect(pick({ sessionFile: "/tmp/a.jsonl", sessionId: "s" })).toEqual({
+      sessionFile: "/tmp/a.jsonl",
+      sessionId: "s",
+    });
+  });
+
+  it("应答带 sessionFile 但无 model → 照常 settle，结果不含 model 键（stamp 不播种）", async () => {
+    vi.useFakeTimers();
+    try {
+      const { child, writes } = makeFakeStdin();
+      const reg = makeListenerRegistry();
+
+      const promise = performGetStateHandshake(child, reg.add);
+      const sent = JSON.parse(writes[0]!) as { id: string };
+      reg.resolvers.get(sent.id)?.({ sessionFile: "/tmp/sessions/abc.jsonl", sessionId: "sess-9" });
+      await expect(promise).resolves.toEqual({
+        sessionFile: "/tmp/sessions/abc.jsonl",
+        sessionId: "sess-9",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("应答带 model → 一并 resolve（settle 判据恒为 sessionFile 在场，model 不参与 settle）", async () => {
+    vi.useFakeTimers();
+    try {
+      const { child, writes } = makeFakeStdin();
+      const reg = makeListenerRegistry();
+
+      const promise = performGetStateHandshake(child, reg.add);
+      const sent = JSON.parse(writes[0]!) as { id: string };
+      reg.resolvers.get(sent.id)?.({ sessionFile: "/tmp/sessions/x.jsonl", model: { provider: "p", id: "m" } });
+      await expect(promise).resolves.toEqual({
+        sessionFile: "/tmp/sessions/x.jsonl",
+        modelProvider: "p",
+        modelId: "m",
+      });
+
+      // 只有 model、缺 sessionFile → 不 settle（契约未变：继续等应答完整）
+      const second = performGetStateHandshake(child, reg.add);
+      const sent2 = JSON.parse(writes[1]!) as { id: string };
+      reg.resolvers.get(sent2.id)?.({ model: { provider: "p", id: "m" } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      // 仍未 settle（无超时分支）——用 race 证明 pending 态
+      const settled = await Promise.race([second.then(() => "resolved"), Promise.resolve("pending")]);
+      expect(settled).toBe("pending");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

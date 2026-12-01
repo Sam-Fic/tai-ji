@@ -69,6 +69,20 @@ export const DEBUG_RUN_LOG_RETENTION = 'debug:run-log-retention' as const
 export const DIAGNOSTICS_EXPORT_BUNDLE = 'diagnostics:export-bundle' as const
 
 /**
+ * renderer 堆采样上报通道 [fix-renderer-crash-recovery F5：事件边界堆可观测]。
+ *
+ * invoke 通道：renderer boot 层 heap-observer 在事件边界（session 切换完成 /
+ * session.history 加载完成 / 窗口重新聚焦）采一拍 V8 堆水位 + 状态画像上报，main 侧
+ * 落 mainLogger + 记入 per-webContents 最近一拍（render-process-gone 取证消费：
+ * crashJournal lastHeapSample 回答「崩之前堆水位多少」）。零定时器零轮询（ADR-0190）。
+ *
+ * **禁止复用 RENDERER_LOG 通道**——renderer-log 是错误取证通道（handler 头注释），
+ * 堆采样是周期性诊断数据，混入会污染错误通道的限流语义与 source 枚举。
+ * 选冒号式 `diagnostics:*`：对齐 DIAGNOSTICS_EXPORT_BUNDLE 领域族惯例。
+ */
+export const DIAGNOSTICS_HEAP_SAMPLE = 'diagnostics:heap-sample' as const
+
+/**
  * 会话 JSONL 导出通道（2026-10-12 立项）。
  *
  * invoke 通道：renderer（SessionItemContextMenu 右键菜单「导出 JSONL」）经此委托 main 把
@@ -162,13 +176,19 @@ export const GET_WINDOWS = 'get-windows' as const
 export const FOCUS_WINDOW = 'focus-window' as const
 /** 窗口列表变化推送（main → renderer；创建/关闭/更新）。 */
 export const WINDOW_LIST_UPDATED = 'window-list-updated' as const
-/** 最小化当前窗口（invoke；win/linux 自绘圆点点击）。 */
+/** 最小化当前窗口（invoke；三平台自绘红黄绿点击，ADR-0207）。 */
 export const WINDOW_MINIMIZE = 'window-minimize' as const
 /** 最大化/还原切换（invoke）。 */
 export const WINDOW_TOGGLE_MAXIMIZE = 'window-toggle-maximize' as const
+/** 全屏/还原切换（invoke；mac 绿钮语义 = 原生 toggleFullScreen；由 ChromeCapabilities.greenButtonAction 分流）。 */
+export const WINDOW_TOGGLE_FULLSCREEN = 'window-toggle-fullscreen' as const
+/** 查询当前窗口全屏态（invoke → boolean；renderer 启动时同步真实态——reload 时窗口可能已全屏，FULLSCREEN_CHANGED 不会重发）。 */
+export const WINDOW_IS_FULLSCREEN = 'window-is-fullscreen' as const
+/** 终端焦点上报（renderer → main fire-and-forget）：xterm focus/blur 驱动，main 侧维护窗口级终端聚焦态——ADR-0207 快捷键接管清单的焦点判定依据（终端聚焦时 Ctrl+R 等属 shell 语义，不吞）。 */
+export const TERMINAL_FOCUS_CHANGED = 'terminal-focus-changed' as const
 /** 关闭当前窗口（invoke）。 */
 export const WINDOW_CLOSE = 'window-close' as const
-/** macOS 全屏状态变化推送（main → renderer；payload { isFullscreen }）。 */
+/** 全屏状态变化推送（main → renderer；payload { isFullscreen }；三系均触发：macOS 系统全屏 / Windows F11 / Linux WM 全屏）。 */
 export const FULLSCREEN_CHANGED = 'fullscreen-changed' as const
 /** 打开目录选择对话框（invoke）。 */
 export const PICK_DIRECTORY = 'pick-directory' as const

@@ -67,13 +67,11 @@ export const useTurnExpansionStore = defineStore('turn-expansion', () => {
     return getPartition(sid).get(key) === true
   }
 
-  /** 翻转展开态 */
   function toggle(sid: string, key: string): void {
     const p = getPartition(sid)
     p.set(key, !p.get(key))
   }
 
-  /** 设为展开 */
   function expand(sid: string, key: string): void {
     getPartition(sid).set(key, true)
   }

@@ -94,7 +94,6 @@ export function syncForkBranches(
         continue
       }
       const kind = classifyChange(tracked.lastStatus, s.status)
-      // 更新基线
       tracked.lastStatus = s.status
       tracked.label = s.label
       if (kind) {

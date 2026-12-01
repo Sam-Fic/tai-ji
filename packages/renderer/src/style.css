@@ -2,6 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
+
 /* ============================================================
    taiji Design Tokens · v6 太极（2026-08-02 定稿反写）
    ────────────────────────────────────────────────────────────
@@ -112,8 +113,11 @@
      [HISTORICAL] 槽位必须「不声明」——绝不写成 `--font-ui: ;`：已声明但值为空 token 流的
      自定义属性不触发 var() 的缺省参数，会代入空 token（mono 侧前导逗号让整条声明非法），
      默认态就击穿全站字体栈（实测）。未声明时 var() 取缺省参数，回落链完整。） */
-  --font-sans: var(--font-ui, system-ui, 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei'), 'Noto Sans CJK SC', sans-serif;
-  --font-mono: var(--font-mono-ui, 'JetBrains Mono', 'IBM Plex Mono'), ui-monospace, Menlo, monospace;
+  /* 默认栈（ADR-0200 字体内置化）：Inter Variable（拉丁）+ Noto Sans SC Variable（CJK）
+     按字形逐字符回落——拉丁走 Inter、汉字走 Noto，中英混排同一度量同一字重面。
+     用户槽位 --font-ui / --font-mono-ui 经 var() 第一参数覆盖（ADR-0191）。 */
+  --font-sans: var(--font-ui, 'Inter Variable', 'Noto Sans SC Variable'), system-ui, 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei', sans-serif;
+  --font-mono: var(--font-mono-ui, 'JetBrains Mono Variable'), ui-monospace, Menlo, monospace;
   /* 字重三档（2026-10-06 对话流视觉裁决）：正文 / 中档 / 粗体唯一来源，
      消费方用 Tailwind 任意值类 [font-weight:var(--fw-*)] 引用 */
   --fw-text: 500;               /* 日常文字 */
@@ -190,8 +194,9 @@
   --bash-output-max-height: 240px;
   /* 展开块统一限高（消费域 = BlockScrollBox：thinking 展开区 / bash 凹槽输出区 / 非 bash
      工具输出区；与 --bash-output-max-height 同量级、消费域独立互不替代）。
-     240px ≈ mono 14 行（行高 16.98px）/ markdown 11 行（行高 21.0px）——dev 真机实测校准
-     （faux 轨 80 行 bash / 40 行 thinking，2026-09-16） */
+     240px ≈ mono 14 行 / markdown 11 行——ADR-0200 起等宽默认字体固定为 JetBrains Mono
+     Variable（三系统一），行容量成为契约而非按字体浮动的估值；用户换等宽字体时容器
+     限高不变、可见行数随该字体行高变化（登记接受，见分歧文档 2.5）。 */
   --block-scroll-max-height: 240px;
   /* 过程卡窗口：行数上限与单行高度（tree-plant chat-flow-v2：窗口 12 行、一个 block 一行） */
   --proc-tape-rows: 12;
@@ -666,6 +671,19 @@ textarea {
   background: var(--accent-ring);
 }
 
+/* 输入光标色（ADR-0200 原生面统一）：零声明时光标色隐式等于文字色——亮色主题下
+   深色光标落在浅底上近乎不可见。显式跟随主前景（继承属性，:root 一处声明全覆盖）。
+   caret 宽度/闪烁节奏随 OS（ClearType 面），登记接受。 */
+:root { caret-color: var(--neutral-fg); }
+
+/* autofill 保险（ADR-0200 原生面统一）：Chromium autofill 黄底会漏进暗色应用
+   （NetworkServerCard 的 new-password 是触发面）。color-scheme 声明不覆盖 autofill
+   背景，须显式压：inset 大阴影盖 UA 黄底 + text-fill-color 保文字可读。 */
+:-webkit-autofill {
+  box-shadow: 0 0 0 100px var(--bg-input) inset;
+  -webkit-text-fill-color: var(--neutral-fg);
+}
+
 /* 隐蔽 overlay 滚动条（对齐 TurnRail 窄条风格：细 / 透明 track / thumb 默认弱、hover 亮） */
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -729,7 +747,7 @@ textarea {
 
 /* 窗口后台化/失焦动画暂停（boot/hidden-animation-pause.ts 挂载 .app-hidden；与
    backgroundThrottling:false 正交——该设置保住 setTimeout 基础设施，代价是后台窗口
-   CSS 动画照跑满帧 GPU 空转。全仓无 animationend 依赖，暂停/恢复无计时副作用）。
+   CSS 动画照跑满帧 GPU 空转。持续动画暂停/恢复无计时副作用）。
    触发条件 = document.hidden ∨ 窗口失焦（2026-11 [perf:animation] 增补：原实现只认
    document.hidden，切到别的 app / 窗口被遮但未最小化时动画照跑，与实测一致）。
    backdrop-filter 也一并置 none：窗口不可见/不在前台时 blur 的合成成本纯属浪费
@@ -742,17 +760,27 @@ textarea {
   -webkit-backdrop-filter: none !important;
 }
 
+/* 对话内容的一次性入场动画从 opacity:0 起播，失焦时暂停会把新内容永久留在透明帧。
+   这些动画均有终点，后台播完即静止；让它们继续完成不恢复持续动画的 GPU 空转。
+   新增内容入场动画必须同步登记此处，真实 Chromium 回归见
+   e2e/visual/hidden-animation-pause.spec.ts。 */
+.app-hidden .agg-text-enter,
+.app-hidden .agg-enter,
+.app-hidden .agg-body-in,
+.app-hidden .agg-row-in,
+.app-hidden .agg-think-tx,
+.app-hidden .animate-notice-in,
+.app-hidden .trace--just-done .trace-blk {
+  animation-play-state: running !important;
+}
+
 /* ============================================================
    动画 keyframes SSOT（v6 §5.9：只在全局定义一次）
    消费方用 animation-name 引用（Tailwind animate-* 工具类 / 内联 animation）。
-   pulse-accent 用 CSS 变量派生，跟随主题（不再硬编码 rgba）。
+   pulse-accent（box-shadow 扩散涟漪）已退役（[perf:animation] 2026-11：不可合成逐帧重绘，
+   消费方归零后删除；状态脉动统一用 pulse-dot 的 opacity 形态）。
    ============================================================ */
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes pulse-accent {
-  0% { box-shadow: 0 0 0 0 var(--accent-ring); }
-  70% { box-shadow: 0 0 0 5px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
-}
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }

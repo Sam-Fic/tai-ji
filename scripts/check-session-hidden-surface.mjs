@@ -188,12 +188,13 @@ export const HIDDEN_ALLOWLIST = new Map([
   ['packages/core/src/extension-host/message-bus-bridge.ts:299', '插件 headerActionUpdate 帧 hidden 解析透传（241→251 两次分支合并漂移、251→287 登记 plugin:commandRegistered normalizer 漂移、287→295 随并入 main ignoreFrame 三登记漂移、295→301 随并入 dev-0.12.4（composer-tray-protocol U1 views.update placement/meta 处理代码上移）漂移，同号收口）'],
   ['packages/renderer/src/composables/shell/useExtensionHostBridge.ts:362', '插件 headerAction 运行时 hidden 开关消费（isVisibleHeaderAction 谓词：显式推送 hidden 即隐藏，两类入口一视同仁，入口整体不渲染；与「会话隐藏」同形不同义；256→267 随插件化分支合并漂移、267→341 随 refactor-plugin-implement isVisibleHeaderAction 注释扩写漂移、341→349 随 feat-tray-panel-interact 文件头注宿主薄命令段（+5）与 import 块（+3）扩写漂移、349→354 随 composer-tray-protocol U1 views.update 载荷 placement/meta 处理代码上移漂移、354→362 随并入 dev-0.12.4（fix-console-problem bridge 补 plugin:commandRegistered 解析增量）漂移）'],
   ['packages/plugin-sdk/src/types.ts:879', 'plugin-sdk updateHeaderAction opts.hidden 声明（wire 契约 HeaderActionUpdatePayload.hidden，入口整体不渲染；884→892 随 refactor-plugin-implement opts 字段注释扩写漂移、892→905 随并入 dev-0.12.1 漂移；原 HeaderActionOptions.hidden 独立声明行随 refactor-plugin-implement 声明收敛删除）'],
-  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:176', '插件 ui.updateHeaderAction 入参 hidden 校验'],
-  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:178', '插件 ui.updateHeaderAction hidden 校验错误文案'],
-  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:193', '插件 ui.updateHeaderAction hidden 透传'],
-  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:229', '插件 ui.updateHeaderAction 方法签名 hidden 形参（跨行断言的声明行）'],
-  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:250', '插件 ui.updateHeaderAction 实现签名 hidden 形参（346→352 两次分支合并行号漂移同号收口）'],
-  ['packages/shared/src/protocol.ts:866', '协议 plugin headerAction 条目 hidden 字段声明（HeaderActionUpdatePayload；611→624 随 fix-chat-flow-order、624→642 随插件化分支合并加字段漂移、642→703 随 connection-datasync-ssot 协议新增类型漂移、703→712 随启动线 u-m0 协议 readiness/sessionsRecovery 四消息类型登记漂移、712→716 随 feat-compaction-closure ClientMessageType 加 setSmartContextAutoCompactThresholdRatio 与 session.compactBackground（含注释）漂移、716→720 随 composer-tray-protocol U1 views.update 载荷 placement/meta 处理代码上移漂移、720→738 随 provider-aggregation u-foundation 协议三路由 wire 帧插入漂移、738→845 随 ClientMessageType 运行时清单 CLIENT_MESSAGE_TYPES 插入（plugin.listVersions 路由对账门禁）漂移、845→846 随断言类型 export 修复注释行插入漂移、846→852 随 chat-log T-a1 ClientMessageType 域加 client.ack（类型 + 注释）漂移、852→856 随 chat-log T-b1 ServerMessageType / ServerMessageMap 补 message.bind（类型 + 载荷 + 注释）与 session.logDump reply 字段漂移、856→860 随 chat-log T-b2 notice.append（ClientMessageMap 请求 + ServerMessageMap reply + ClientMessageType / ServerMessageType 清单）字段漂移、860→866 随 chat-log perf-batch body.subscribe（ClientMessageType / ClientMessageMap 请求 + ServerMessageType / ServerMessageMap reply + 清单）与 text_delta / thinking_delta 偏移锚字段注释漂移）'],
+  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:175', '插件 ui.updateHeaderAction 入参 hidden 校验（原 176，2026-11-29 注释清理 -1 漂移）'],
+  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:177', '插件 ui.updateHeaderAction hidden 校验错误文案（原 178，注释清理 -1）'],
+  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:192', '插件 ui.updateHeaderAction hidden 透传（原 193，注释清理 -1）'],
+  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:228', '插件 ui.updateHeaderAction 方法签名 hidden 形参（跨行断言的声明行；原 229，注释清理 -1）'],
+  ['packages/runtime/src/services/plugin-service/api/ui-api.ts:249', '插件 ui.updateHeaderAction 实现签名 hidden 形参（346→352 两次分支合并行号漂移同号收口；原 250，注释清理 -1）'],
+  ['packages/shared/src/protocol.ts:873', '协议 plugin headerAction 条目 hidden 字段声明（HeaderActionUpdatePayload；611→624 随 fix-chat-flow-order、624→642 随插件化分支合并加字段漂移、642→703 随 connection-datasync-ssot 协议新增类型漂移、703→712 随启动线 u-m0 协议 readiness/sessionsRecovery 四消息类型登记漂移、712→716 随 feat-compaction-closure ClientMessageType 加 setSmartContextAutoCompactThresholdRatio 与 session.compactBackground（含注释）漂移、716→720 随 composer-tray-protocol U1 views.update 载荷 placement/meta 处理代码上移漂移、720→738 随 provider-aggregation u-foundation 协议三路由 wire 帧插入漂移、738→845 随 ClientMessageType 运行时清单 CLIENT_MESSAGE_TYPES 插入（plugin.listVersions 路由对账门禁）漂移、845→846 随断言类型 export 修复注释行插入漂移、846→853 随 quota-call-refresh config.quotaCallRefresh 帧与 get/set RPC 条目插入漂移、853→859 随 chat-log T-a1 ClientMessageType 域加 client.ack（类型 + 注释）漂移、859→863 随 chat-log T-b1 ServerMessageType / ServerMessageMap 补 message.bind（类型 + 载荷 + 注释）与 session.logDump reply 字段漂移、863→867 随 chat-log T-b2 notice.append（ClientMessageMap 请求 + ServerMessageMap reply + ClientMessageType / ServerMessageType 清单）字段漂移、867→873 随 chat-log perf-batch body.subscribe（ClientMessageType / ClientMessageMap 请求 + ServerMessageType / ServerMessageMap reply + 清单）与 text_delta / thinking_delta 偏移锚字段注释漂移）'],
+
   // document.hidden（浏览器 API）
   ['packages/renderer/src/composables/features/settings/use-app-update-autocheck.ts:169', 'document.hidden（浏览器 API：页面可见性；166→169 随 fix-update-autocheck 恢复 ADR-0190 例外调度轴（v0.12.8 恢复版较被删前版本 runAutoCheck 注释段 +3 行）漂移，同号收口）'],
   ['packages/ui/src/features/chat/composables/useTurnElapsed.ts:123', 'document.hidden（浏览器 API：页面可见性，计时器暂停判据）'],
@@ -212,8 +213,8 @@ export const HIDDEN_ALLOWLIST = new Map([
   // 1405/1403→1624/1632 [HISTORICAL] 实为 import 跳过状态机漏报所致的「假绿」（对象键 `import:`
   // 在 :58 置 inImport 永不复位，此后 1600+ 行被吞）——2026-11 分支审查 data-governance MF1
   // 修状态机后露出真实行号；该两条自 1393 起从未与实况对齐过，靠漏报维持绿）
-  ['packages/ui/src/locale/en-US/settings.ts:1625', 'locale 键 hidden（设置项字面键名，非会话语义）'],
-  ['packages/ui/src/locale/zh-CN/settings.ts:1633', 'locale 键 hidden（设置项字面键名，非会话语义）'],
+  ['packages/ui/src/locale/en-US/settings.ts:1632', 'locale 键 hidden（设置项字面键名，非会话语义；1625→1632 随 quota-call-refresh usage 节新增 usage 节 i18n 键漂移（6 键 + 1 注释行））'],
+  ['packages/ui/src/locale/zh-CN/settings.ts:1640', 'locale 键 hidden（设置项字面键名，非会话语义；1633→1640 随 quota-call-refresh usage 节新增 usage 节 i18n 键漂移（6 键 + 1 注释行））'],
 ])
 
 // ─────────────────────────────────────────────────────────────────────────────

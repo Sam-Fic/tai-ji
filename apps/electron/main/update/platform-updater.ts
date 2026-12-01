@@ -20,7 +20,8 @@
  */
 import { app } from 'electron'
 import { spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync, accessSync } from 'node:fs'
+import constants from 'node:constants'
 import path from 'node:path'
 import type { LatestReleaseInfo } from '@taiji/shared'
 import { buildOutboundChildEnv } from '@taiji/shared'
@@ -149,6 +150,20 @@ export class WinUpdater implements PlatformUpdater {
     const installDir = path.dirname(process.execPath)
     const sha256 = release.assets.winX64Exe?.sha256?.toLowerCase()
     if (!sha256) throw new UpdateError('win asset missing sha256', 'downloading')
+    // ADR-0207 可写预检：oneClick:false + allowToChangeInstallationDirectory 允许用户装到
+    // 需提权目录（如 C:\Program Files），wrapper 的 /S 静默安装提权失败即静默失败、
+    // 无检测无上报（三系更新体验最大隐藏分叉）。此处前置 accessSync(W_OK)：失败即
+    // 显式抛 UPDATE_PERMISSION_DENIED（对齐原则⑧失败显式上报），前端给「以管理员
+    // 身份重装」指引，替代静默卡死。置于 sha256 校验后：资产完整性先于环境判定。
+    try {
+      accessSync(installDir, constants.W_OK)
+    } catch {
+      throw new UpdateError(
+        `install directory not writable: ${installDir}`,
+        'replacing',
+        'UPDATE_PERMISSION_DENIED',
+      )
+    }
     const script = buildWinUpdaterCmd({
       installerPath: downloadedFilePath,
       installDir,

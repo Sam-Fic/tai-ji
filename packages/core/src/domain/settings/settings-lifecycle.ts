@@ -58,7 +58,8 @@ export function createSettingsLifecycle() {
    * 8. transport.onDefaults → defaultModel
    * 9. transport.onSystemPrompt → systemPromptConfig
    * 10. transport.onTerminalConfig → terminalConfig（Phase 6）
-   * 11. transport.onExtensions → extensions
+   * 11. transport.onQuotaCallRefresh → quotaCallRefresh（quota-call-refresh §G4）
+   * 12. transport.onExtensions → extensions
    */
   async function init(): Promise<void> {
     if (initialized) return
@@ -89,6 +90,12 @@ export function createSettingsLifecycle() {
     // 终端配置（Phase 6，terminalConfig 广播 → store.terminalConfig 常驻同步）
     localUnsubs.push(transport.onTerminalConfig((cfg, corrupted) => {
       store.terminalConfig.value = { config: cfg, corrupted }
+    }))
+    // 调用计数刷新阈值（quota-call-refresh §G4，quotaCallRefresh 广播 → store 常驻同步）。
+    // 常驻理由同 terminalConfig：monitor 的计数判定发生在会话帧处理链（与设置页生命周期
+    // 无关），订阅不能随设置页卸载断开。
+    localUnsubs.push(transport.onQuotaCallRefresh((cfg, corrupted) => {
+      store.quotaCallRefresh.value = { config: cfg, corrupted }
     }))
     localUnsubs.push(transport.onExtensions((e) => { store.extensions.value = e }))
 

@@ -595,7 +595,7 @@ pin:        不设（2026-10-04 用户裁决全链移除）
 
 | 状态 | badge 形态 | 颜色 | 动画 |
 |---|---|---|---|
-| running | 脉动小条 `▎` + 耗时 | `--accent` / `--accent-soft` 底 | 脉动（`pulse-accent` 1.8s） |
+| running | 脉动小条 `▎` + 耗时 | `--accent` / `--accent-soft` 底 | 无动画（[perf:animation] 2026-11 常驻动画静态化；原 `pulse-accent` 已随消费方归零退役） |
 | waiting | `…` 胶囊 | `--warn` / `--warn-soft` 底 | 无 |
 | error | `!` 胶囊 | `--danger` / `--danger-soft` 底 | 无 |
 | done | **无 badge**（仅耗时文字） | — | — |
@@ -612,7 +612,7 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 单行 = 序号 pill（`--reasoning` 紫）+ 标题 + 时间。状态归主 session 行，分支行只表达「有分支」（§3.5.4）。
 
 **通用（全场景）**：
-- **工具失败**（exit≠0）：图标统一 `--neutral-ico`，行尾加 mono `exit N` 中性标签（`bg-bg-elevated` 胶囊）
+- **工具失败**（exit≠0）：图标统一 `--neutral-ico`（不染 danger；失败信号 = 状态点 / 失败 badge / 提示条），行尾加 mono `exit N` 中性标签（`bg-bg-elevated` 胶囊）——限定有 exit 数据的面（composer `!` bash 的 BashOutputBlock；pi tool call 的 ToolCall 无 exit 字段，不造数，2026-11-28）
 - **彩色边界**：保留 = 真 failure danger / 待行动 accent / git 语义色（降极小圆点）；降中性 = workflow done / GoalCard badge / ±stats / 目录改动数。**workflow DAG 画布节点不在本降中性清单**——画布是过程主视图，done = success 绿供进展扫读（「哪些绿了、哪个还在跑」），列表 badge 场景「done 是多数派稳态故降中性」的逻辑不适用于画布（workflow-overlay-refine D9 裁决）
 - **GitPanel 行级 badge 中性化**：M/A/D 统一 `neutral-dim`，仅 U（冲突）染 `danger + font-weight 700`
   > **场景区分**：GitPanel 行级 badge 因信息密度高需中性化降噪；**ChangeSetCard 文件 badge 保留彩色**（M=info / A=success / D=danger），因对话流场景信息密度低，彩色辅助辨识收益大于降噪收益。两条不矛盾，是同一原则在不同信息密度场景的取舍。
@@ -625,7 +625,7 @@ hover 时右侧整单元（badge/耗时）`visibility:hidden` 让位 ghost 操�
 | block header / header | 14px |
 | 操作按钮 | 16px |
 
-lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写；RUNNING_LOADER_SVG=1.7、分隔行族=2.2；特殊图标如 checkbox 勾/install icon 可加粗到 2-3）。block icon：thinking=Lightbulb（染 `--neutral-ico`，2026-10-15 去紫裁决）/ tool-read=BookOpen / tool-cmd=ChevronRight（bash 成员/单行静态字形，2026-10-15 裁决）/ tool-bash=SquareTerminal（exec 组头）/ tool-edit=Pencil / tool-grep=Search / tool 兜底=SquareFunction / subagent=Users / workflow=Workflow；run 组头图标 = 组类别语义图标（探索→tool-read / 改动→tool-edit / 执行命令→tool-bash，RUN_GROUP_ICON）。
+lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写；RUNNING_LOADER_SVG=1.7、分隔行族=2.2；特殊图标如 checkbox 勾/install icon 可加粗到 2-3）。block icon：thinking=Lightbulb（染 `--neutral-ico`，2026-10-15 去紫裁决）/ tool-read=BookOpen / tool-cmd=ChevronRight（bash 成员/单行静态字形，2026-10-15 裁决）/ tool-bash=SquareTerminal（exec 组头）/ tool-edit=Pencil / tool-grep=Search / tool 兜底=SquareFunction / subagent=Users / workflow=Workflow / tool-web=Globe（web_fetch，2026-11-28）；run 组头图标 = 组类别语义图标（探索→tool-read / 改动→tool-edit / 执行命令→tool-bash，RUN_GROUP_ICON）。
 
 ### 5.8 GroupCard（设置分组卡片）
 
@@ -636,7 +636,7 @@ lucide-vue 内联 SVG，stroke-width 默认 **1.6**（`BLOCK_ICON_CLASS` 覆写�
 
 ### 5.9 动效（全局 keyframes）
 
-`spin` / `pulse-accent`（1.8s **box-shadow 扩散涟漪**：`0%` accent-ring 实色 → `70%` 扩散至 5px 透明 → `100%` 收回）/ `pulse-dot` / `blink` / `shimmer`（骨架屏）。`@media (prefers-reduced-motion: reduce)` 把所有 animation/transition 压到 `0.01ms !important`。
+`spin` / `pulse-dot` / `blink` / `shimmer`（骨架屏）等全局动画原语（白名单登记见 `check_css_tokens.py`）。`pulse-accent`（box-shadow 扩散涟漪）已退役（[perf:animation] 2026-11：box-shadow 不可合成逐帧重绘，消费方归零后从 keyframes SSOT 删除；状态脉动统一 `pulse-dot` 的 opacity 形态）。`@media (prefers-reduced-motion: reduce)` 把所有 animation/transition 压到 `0.01ms !important`。
 
 **SSOT 约束**：keyframes 只在 `base.css` 定义一次。组件通过 `animation-name` 引用，**禁止在 scoped style 里重复 `@keyframes` 定义**。已清理（2026-08-04 修复批次：scoped 重复定义删除，组件改引全局 pulse-dot/spin；通用名 keyframes 仅 base.css 定义一次，组件仅保留带前缀私有动画）。
 
@@ -755,18 +755,19 @@ demo 用 `@keyframes shimmer`（1.4s ease-in-out infinite，linear-gradient 扫�
 - **NavItem**：primary(accent 实色 32px) / ghost(透明) 双层级 + `<kbd>` 快捷键标签（`border-strong` 例外保留，物理按键语义）
 - **UserArea**（footer 钉底）：`margin-top:auto` + 20px accent 纯色头像（去装饰渐变）+ 用户名 + 设置齿轮(24px)
 
-### 6.3 右侧 Drawer（三卡化 + 8 tab）
+### 6.3 右侧 Drawer（三卡化 + 9 tab）
 
 - **三卡化**（2026-10-04 用户裁决，推翻 D2 一体化生长）：右抽屉是独立内容卡（`--surface` + border + `--radius-card` 12px 圆角 + shadow-1），与对话流卡、底抽屉卡并列，卡间缝 = a = 窗口边距 p-1 的 4px（2026-10-04 三轮裁决：横缝/纵缝/状态条间距统一 4px 实际边距，非叠加值）；**对话流卡默认撑满公共容器**（主区除侧栏外全部空间；二轮裁决——原「无 drawer 限宽 75% 居中」行为随卡片化退役，拉开 drawer 才让位）；**PanelHeader 是对话流卡的卡头**（二轮裁决：header 只与对话流构成整体——右抽屉卡有自己的 L1 栏、底抽屉卡有自己的实例切换条）；L1 栏选中态回归标准 tab 型（§3.4，原「bg-surface-hover 例外」随同 surface 前提消失退役）；关闭控件（X）居 L1 栏右簇最右。主面板:drawer 默认宽度比 1:1，可拖拽调整〔2026-09-13 自 v6-design.md 并入〕；宽度拖拽 handle = 卡缝本体（4px 缝内 1px 视觉线，hover `border-strong` / drag `accent`，`cursor: col-resize`）
 - **容器归属规则**：内容按形状分家——竖长阅读型归右抽屉、横宽输出流归底抽屉（§6.4）、全画布内容（网页/workflow 图）归浮层（§6.5）；归属声明唯一权威 = 容器注册表（`packages/core/src/domain/drawer/registry.ts`，core 纯数据，ui 层映射图标渲染）
-- **形态 B**：icon 一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，8 条）
+- **形态 B**：icon 一级 + 各 tab 自治二级（L1 列表由容器注册表驱动，9 条）
   - git/doc：无二级 tab
   - detail：文件详情/diff，面板内顶部多文件实例 tab 条（命中未开 = 新增并激活、已开 = 仅激活、不设打开上限；keep-alive 多实例语义——切换不丢滚动位置与 diff/preview 模式）
   - subagent：嵌套只读对话流（无 composer）；详情页顶部实例 tab 条（打开序排列，× 关闭，激活者关闭时激活右邻/左邻；**恒渲染**——单 tab/空态不隐藏，布局稳定不跳变，2026-10-17 裁决；多 subagent 详情并行保留）
   - bashTask：后台命令详情（无二级 tab）
   - plan：计划文档阅读器（面板内文档切换条 = 组件内部导航）
   - btw：旁路线列表 + 当前线对话（组件内部导航，可开多条线）
-  - workflow：phase 分组 + agent call 列表——**回落载体**（主入口浮层，L1 常驻第 8 图标；浮层装载失败回落本 tab）
+  - trace：pi session entry 级条目详情（TraceInspector，未选中走空态）
+  - toolCall：过程卡单步详情（ToolCallDetailPanel，检视器形态；未选中走空态）——过程卡成员行点击的唯一载体（2026-11-28 用户裁决：进右抽屉 tab，取代 420px 浮层；详情面板 = 头行 ‹ › 步进/序号/复制 + 身份条 + 目标行 + 结果块 + 参数折叠，内容块默认全展开、整面板滚动不设收起；markdown 正文复用 MarkdownRenderer，「渲染/源码」可切）
 - **tasks tab 移除**（D3）：goal/todo 回归对话流
 - **GitPanel MVP 三功能**（v6-design 决策 #16 授权，2026-09-13 自 v6-design.md 并入）：per-file stage/unstage toggle / BranchSelectPopover 分支切换 / CreateBranchModal 新建分支 / commit 快捷键 `⌘/Ctrl+Enter`（见 §5.12 快捷键表）；零后端改动的纯前端能力
 - **L1 icon 栏结构**：`surface` 同色（无 border-bottom，与卡内壁靠留白分隔）+ icon 30×30（active = §3.4 标准 tab 型）+ spacer + unread badge（accent 胶囊 + 6px `accent-fg` 脉动点 + mono 计数）+ close 按钮（右簇最右）
@@ -1003,9 +1004,11 @@ style.css（packages/renderer/src/style.css :root，值真值，运行时唯一�
 
 ---
 
-## §11 窗口顶部 Traffic Light 布局
+## §11 窗口顶部布局（跨平台统一几何 SSOT，ADR-0207）
 
 > 权威源 = Open Design demo `Workbench.vue`（.win-chrome / .panelhead 40px 档）。本节是窗口顶部布局数值的唯一载体——新增或修改任何窗口顶部区域 UI 时，先对照本节数值（ui-replica M2 已按 demo 40px 卡头档对齐）。
+>
+> **ADR-0207 全自绘档（2026-11-29）后三平台同一套几何**：红黄绿全平台自绘（原 mac OS 绘制 / 其余自绘的双轨终止），垂直中心与 chrome 行、卡头中线严格共线（原 mac 原生 ~1-2px 亚像素余量归零）。平台差异只存在于圆角轮廓（Win11 系统圆角 / 其余方角，登记接受）——全部登记见 [cross-platform-divergences.md](./architecture/cross-platform-divergences.md)。
 
 拓扑：base 平铺全屏（bg-bg）→ sidebar 透明融合 → main 三卡浮起（对话卡 / 右抽屉卡 / 底抽屉卡，12px 圆角）。traffic light 靠 aside-region 顶部留白兼容。
 
@@ -1013,25 +1016,24 @@ style.css（packages/renderer/src/style.css :root，值真值，运行时唯一�
 
 - AppShell padding = demo `.app { padding: 4px 4px 4px 0 }`：上/右/下 4px、**左 0**（aside 透明融合直接贴窗口左缘，侧栏内容边距由 Sidebar 自持）；`gap-1`(4px) = demo aside 与主面板卡缝（2026-10-11 用户裁决自 gap-2 收窄：侧栏列表容器右侧 padding 同步归零，视觉右边距对齐左边距，缝 4px 与窗口右缘 pr-1 同节奏）；折叠态 `!gap-0`（aside 归零，padding 不变，主面板左缘 = gap 4px）
 - `.aside-region` 恒定 `padding-top: 44px`(pt-11)（安全区 + 拉开 chrome 行与 LOGO 行间距），**三平台统一，全屏也保留**（mac 全屏 hover 时系统下拉覆盖层会落进这块留白）。AppShell py-1 使 aside 顶在窗口 y=4，安全区让出
-- mac 红黄绿位置由主进程 `titleBarStyle:'hidden'` + `trafficLightPosition:{x:8,y:16}`（**不用 hiddenInset**——inset 模式强制水平内缩，`trafficLightPosition.x` 被系统忽略）。y=16 推导：窗口上边距 4 + chat 卡 1px 上边框 + 卡头半高 20 = 卡头几何中心 y25，扣除 macOS 渲染亚像素偏置 ~1.75pt（{8,8} 时代实测：理论中线 y14 → 实测 y15.75）→ y≈16（demo 注释同源推导，真机校准项）。x=8：AppShell 左边距 0 后与 win/linux 自绘圆点完全同位。灯组自身几何由 OS 决定、随系统版本：macOS 26 实测（半高交越法）单颗 ~14px、中心距 23px、灯组右缘 x≈68、中线 y≈22.75；win/linux 自绘圆点与 demo 同几何（12px / 中心距 20px / 右缘 60）
-- win/linux 自绘圆点 `left-2 top-[12px]`（TrafficLight.vue 挂载于 AsideRegion 内，aside 左缘 x0 / 顶 y4 → 窗口 (8,16)，x/y 与 mac `trafficLightPosition:{x:8,y:16}` 同位）。圆点 12px / gap 8px（demo .lights）
-- 窗口 chrome 行（AppNavControls：收起/←/→）浮在 AppShell 层（aside 外，避免折叠态 overflow-hidden 裁剪），钮 32×32（demo `--hb-chrome-btn`，行定高防塌缩）、图标 15px（stroke 折叠 1.6 / 导航 1.8）、行 gap 2px、`top:9px`（中线 y = 9+16 = 25）。**非全屏** transform 平移按平台，平移 = 灯组右缘 + demo .lights margin-right 4 + 行 gap 2（盒距 6px，demo 实测 6.00）− 基准 left 8：mac（灯组右缘 68，OS 实测）→ `translate-x-[66px]`（首钮盒左缘 74）；win/linux（灯组右缘 60）→ `translate-x-[58px]`（首钮盒左缘 66 = demo）；**全屏**无平移（占红黄绿位 x=8，320ms 与 traffic-light opacity 同步）
-- **PanelHeader `h-[40px]`**（demo 40px 卡头单档终态）：main-panel 顶 y4 + chat 卡 1px 上边框 = 卡头顶 y5，40/2 → **中线 y25 = chrome 行中线 = 红黄绿实测中线（16+6+1.75≈23.75，~1px 亚像素余量）三者共线**。内边距 0 14px、行 gap 8px、基色 --mid、字号 14px、底边框 1px --hairline 与对话流分隔（bg-surface 沉底连体）。卡头钮两档：chrome 槽位钮 34×30（demo .pch）+ 新建任务钮 30×30（demo .hdr-fold，仅折叠态）；右簇钮 30×30（demo `--hb-btn`）、图标 17px（`--hb-icon`）。「对话|Trace」分段控件（TraceViewToggle）= demo .seg：凹陷槽 bg-input + 6px 圆角 + 2px 内衬，按钮 26px 高 / 13px 字 / 15px 图标 / 4px 圆角，激活 = sel-bg tint 底 + inset sel-edge 1px 描边 + 600 字重（总高 30px 内收于卡头）
-- **折叠态** chrome 迁入 PanelHeader 头部槽位（header `pl-[88px]` 让位红黄绿灯组，右缘 mac 68 / win-linux 60 见上；全屏态红黄绿 OS 隐藏，pl-3.5（14px））；AppShell 折叠态 `!gap-0`（强制覆盖 gap-1）
+- 红黄绿（ADR-0207 全自绘 + mac 原生同位）：**常态三平台同一套自绘灯组**——14px 圆、中心距 22px（gap 8）、灯组左缘 x8、右缘 x66、灯心 y25，挂 AsideRegion 内（aside 顶 y4 基准）：`left-[8px]`、`top-[14px]`（4 + 14 + 半径 7 = 25）。色值照 mac 原生截图逐像素实测：红 `#f55056` / 黄 `#fac800` / 绿 `#2bc14e`，悬停符号 ×/−/⤢（14 viewBox 内联 SVG，1 单位 = 1 CSS px，几何逐像素照原生 2× 截图实测），符号色 50% 黑。mac 窗口 `titleBarStyle:'hidden'` + `trafficLightPosition:{x:8,y:18}`：系统按钮实体常态隐藏（`setWindowButtonVisibility(false)`），全屏时系统菜单栏联动显示，按钮区左上角 (8,18) → 灯心 (15,25) 与自绘灯组**严格同位**
+- 窗口 chrome 行（AppNavControls：收起/←/→）浮在 AppShell 层（aside 外，避免折叠态 overflow-hidden 裁剪），钮 32×32（demo `--hb-chrome-btn`，行定高防塌缩）、图标 15px（stroke 折叠 1.6 / 导航 1.8）、行 gap 2px、`top:9px`（中线 y = 9+16 = 25 = 红黄绿中心 = 卡头中线，**三者严格共线**）。**非全屏** transform 平移恒 `translate-x-[66px]`（灯组右缘 66 + demo .lights margin-right 4 + 行 gap 2 − 基准 left 8，首钮盒左缘 74，三平台统一——灯组几何 ADR-0207 后不再分叉）；**全屏**无平移（占红黄绿位 x=8，320ms 与 traffic-light opacity 同步）
+- **PanelHeader `h-[40px]`**（demo 40px 卡头单档终态）：main-panel 顶 y4 + chat 卡 1px 上边框 = 卡头顶 y5，40/2 → **中线 y25 = chrome 行中线 = 红黄绿灯心 y25 三者严格共线（无亚像素余量——灯心同位推导自同一几何链）**。内边距 0 14px、行 gap 8px、基色 --mid、字号 14px、底边框 1px --hairline 与对话流分隔（bg-surface 沉底连体）。卡头钮两档：chrome 槽位钮 34×30（demo .pch）+ 新建任务钮 30×30（demo .hdr-fold，仅折叠态）；右簇钮 30×30（demo `--hb-btn`）、图标 17px（`--hb-icon`）。「对话|Trace」分段控件（TraceViewToggle）= demo .seg：凹陷槽 bg-input + 6px 圆角 + 2px 内衬，按钮 26px 高 / 13px 字 / 15px 图标 / 4px 圆角，激活 = sel-bg tint 底 + inset sel-edge 1px 描边 + 600 字重（总高 30px 内收于卡头）
+- **折叠态** chrome 迁入 PanelHeader 头部槽位（header `pl-[88px]` 让位红黄绿灯组右缘 68；全屏态灯组隐藏，pl-3.5（14px））；AppShell 折叠态 `!gap-0`（强制覆盖 gap-1）
 - 三卡缝：卡间缝（对话卡↔右抽屉、split 行↔底抽屉）统一 4px = 窗口边距同值（demo 三卡化裁决），4px 缝即 split-handle 拖拽区，缝内 1px 视觉线 hover/键盘焦点显、drag 染 accent
-- 全屏两态：非全屏（traffic light opacity 1，chrome 行平台平移 mac 66 / 非 mac 58）/ 全屏（opacity 0，行归位 x=8）。**无第三态**，mac 全屏 hover 红黄绿由系统提供，应用不渲染。全屏态 TrafficLight 圆点 `opacity-0 pointer-events-none` 成对（隐形圆点仍可命中会劫持 header chrome 点击）
-- win/linux 走 mimic_mac：自绘彩色圆点放左侧模拟 mac，三平台左上视觉统一（裁决登记 [ADR-0115](./adr/decisions.md)，自绘路径数值见下方「win/linux 自绘窗口外壳」）
+- 全屏两态（分歧登记 1.3，2026-11-29 用户裁决）：**mac = native**——鼠标到顶系统菜单栏 + titlebar 条下拉自带灯组（OS 级行为，`titleBarStyle:'hidden'` 联动），黄钮原生置灰、绿钮原生退出全屏；**win/linux = custom**——菜单栏横条（h-24 = 菜单栏标准高、bg-surface-2、border-hairline 底线）从窗口上缘外滑下（transform 动画），灯组挂横条内（灯心 y12 = 横条中线），驱动 = window mousemove（y≤4 捕获 / y>44 释放，事件驱动零轮询、零遮挡）。非全屏自绘灯组恒显；全屏自绘灯组 hidden（mac 恒 hidden 由系统接管，win/linux 仅横条滑下时现形），`opacity-0 pointer-events-none` 成对（隐形圆点仍可命中会劫持 header chrome 点击）
+- 三平台窗口装饰分流（分歧登记 1.3/1.1）：mac = `titleBarStyle:'hidden'`（系统按钮实体保留，常态隐藏、全屏联动，系统圆角恢复——用户批准）；win/linux = `frame:false` 全自绘。同一套自绘圆点、同一几何、同一悬停符号、同一拖拽条带（裁决登记 [ADR-0207](./adr/decisions.md)；原 mimic_mac 双轨已终止，[ADR-0115](./adr/decisions.md) 标记 SUPERSEDED）
 - 唤回侧栏：⌘B + header chrome 按钮
 
-### win/linux 自绘窗口外壳（frame:false 路径，mac 不适用）
+### 三平台窗口外壳（ADR-0207 + mac 原生全屏联动）
 
-win/linux 是无边框窗口（`frame: false`），系统不提供任何窗口装饰，以下均为应用自理数值；mac 各项由系统绘制或提供，不适用本小节（mac 默认尺寸恒 1200×800，darwin 分支创建参数除 trafficLightPosition 外零改动）。
+窗口装饰平台分流：mac `titleBarStyle:'hidden'`（保留系统窗口按钮实体，常态 `setWindowButtonVisibility(false)` 隐藏由自绘接管、全屏联动），win/linux `frame:false` 全自绘；以下自绘数值三平台一致。
 
-- **自绘圆点交互态**：悬停 = 逐点同色 important 覆盖（红/黄/绿分别为 `hover:!bg-[#ff5f57]` / `hover:!bg-[#febc2e]` / `hover:!bg-[#28c840]`——Button ghost 变体的悬停灰底与覆盖类同特异性，Tailwind 生成顺序不可靠，必须 `!`），悬停浮出的 ×/−/+ 符号由 `[&_svg]:!size-2` 锁定 8px（Button 基础样式 `[&_svg]:size-4` 为 16px，画进 12px 圆点会溢出），字形色 `text-black/55`（demo 同值，TrafficLight.vue 符号 svg 类）；`.traffic-light` 容器声明 `[-webkit-app-region:no-drag]`，叠在拖拽条带之上保住点击命中（圆点组与导航按钮父链均无 drag 声明，点击不受条带影响）
-- **顶部拖拽条带**：`AsideRegion` 内 `absolute inset-x-0 top-0 h-11` + `[-webkit-app-region:drag]`，仅非 mac 渲染（`data-testid="aside-drag-strip"`；mac 顶部拖拽由系统提供，渲染 app-region 会重定义系统拖拽区）。双击条带空白处 = 最大化/还原（drag 区平台原生行为，无需代码）。折叠态分叉（已接受）：aside 折叠 = `flexBasis: 0` + `overflow-hidden`，条带随折叠被裁剪隐藏（与圆点组折叠态隐藏一致），此时拖拽区域缩回主面板 PanelHeader 的 40px 标题栏（不随折叠消失），与 mac「系统拖拽不随折叠消失」形成平台分叉
-- **窗口圆角策略**：应用内圆角仅 mac——AppShell 根节点 `rounded-[10px]` 经 setup 期 `detectPlatform()` 类绑定仅 mac 渲染（非 CSS 选择器分支，避免非 mac 首次渲染 rounded 闪现，且组件测试可断言）；Windows 11 = 无边框窗口系统默认圆角（Electron `roundedCorners` 默认值即 `true`）；Windows 10 与 Linux = 方角（OS 能力边界），四角与窗口内容同色、无色差方块。窗口创建**不加任何圆角配置键**——显式 `roundedCorners: true` 是 no-op（默认值即 `true`，行为增量为零：Win11 本就圆角、Win10 键无效果、Linux 键不适用），已否决防复发（[ADR-0116](./adr/decisions.md)）
-- **默认尺寸与持久化**（仅非 mac）：默认尺寸按主屏工作区比例取值 `width = min(1440, round(workArea.width × 0.62))`、`height = min(960, round(workArea.height × 0.75))`，下限 800×600（minWidth/minHeight）；cap 1440×960 取值依据 = 固定侧栏的密度底线（1440 时侧栏占比约 20.8%，超宽默认窗会加重侧栏占比失衡）。尺寸持久化 `<getDataDir()>/window-state.json` 字段恰 `{width, height, isMaximized}`（位置不记忆，Electron 默认居中放置），仅主窗口写入与恢复（create-window IPC 迁移窗口不参与），恢复尺寸 clamp 到当前工作区；语义裁决见 [ADR-0117](./adr/decisions.md)
+- **自绘圆点交互态**：悬停 = 逐点同色 important 覆盖（红/黄/绿分别为 `hover:!bg-[#f55056]` / `hover:!bg-[#fac800]` / `hover:!bg-[#2bc14e]`——Button ghost 变体的悬停灰底与覆盖类同特异性，Tailwind 生成顺序不可靠，必须 `!`），悬停浮出 ×/−/⤢ 符号（14 viewBox 内联 SVG 逐像素照原生实测，臂粗 1.5 / 黄杠 8×2 / 绿 ⤢ 直角三角），字形色 50% 黑；`.traffic-light` 容器声明 `[-webkit-app-region:no-drag]`，叠在拖拽条带之上保住点击命中（圆点组与导航按钮父链均无 drag 声明，点击不受条带影响）
+- **顶部拖拽条带**：`AsideRegion` 内 `absolute inset-x-0 top-0 h-11` + `[-webkit-app-region:drag]`，**三平台渲染**（mac 常态系统按钮隐藏中，拖拽由应用自理；全屏态 mac 系统下拉层在上，不冲突）。双击条带空白处 = 最大化/还原（drag 区平台原生行为，无需代码；mac `titleBarStyle:'hidden'` 顶部双击 = 系统 zoom，登记接受）。折叠态分叉（已接受）：aside 折叠 = `flexBasis: 0` + `overflow-hidden`，条带随折叠被裁剪隐藏（与圆点组折叠态隐藏一致），此时拖拽区域缩回主面板 PanelHeader 的 40px 标题栏（不随折叠消失），与 mac「系统拖拽不随折叠消失」形成平台分叉
+- **窗口圆角策略（轮廓 A，2026-11-29 随 mac 原生全屏联动更新）**：应用内根圆角三平台均不渲染；Windows 11 = 无边框窗口系统默认圆角（`roundedCorners` 默认 `true`）；mac = `titleBarStyle:'hidden'` 恢复系统圆角（用户批准，推翻原 `frame:false` 方角判定）；Linux = 方角（`frame:false`）。窗口创建**不加任何圆角配置键**——显式 `roundedCorners: true` 是 no-op；`transparent` 统一圆角方案维持否决（[ADR-0116](./adr/decisions.md)：丢贴边吸附与阴影、部分 Linux 合成器失效，P0 级风险），[ADR-0207](./adr/decisions.md) 未重开
+- **默认尺寸与持久化（三平台统一，ADR-0207）**：默认尺寸按主屏工作区比例取值 `width = min(1440, round(workArea.width × 0.62))`、`height = min(960, round(workArea.height × 0.75))`，宽度下限 1000（= 侧栏窄窗强制收起阈值 960 + 40 余量；`@taiji/shared` 的 `DEFAULT_MIN_WINDOW_WIDTH_PX` 由 `NARROW_WINDOW_MAX_WIDTH_PX` 派生，main 默认尺寸与渲染层窄窗判定同读——首启必落完整形态，因窄窗内展开按钮不生效，[ADR-0117](./adr/decisions.md) AMENDED 2026-12-01），高度下限 600；最小窗口尺寸 minWidth/minHeight 仍 800×600（恢复路径下限同此，用户自选的窄窗口原样恢复）；cap 1440×960 取值依据 = 固定侧栏的密度底线（1440 时侧栏占比约 20.8%，超宽默认窗会加重侧栏占比失衡）。尺寸持久化 `<getDataDir()>/window-state.json` 字段恰 `{width, height, isMaximized}`（位置不记忆，Electron 默认居中放置），仅主窗口写入与恢复（create-window IPC 迁移窗口不参与），恢复尺寸 clamp 到当前工作区；原「仅非 mac」裁剪与 mac 恒 1200×800 特例已删（[ADR-0117](./adr/decisions.md) EXTENDED-by-0200）
 
 ### 相关
 
-- 窗口外壳跨平台决策登记（mimic_mac 维持 / 圆角策略 / 尺寸持久化三字段）：[ADR-0115/0116/0117](./adr/decisions.md)
+- 窗口外壳跨平台决策登记：全自绘档 + 轮廓 A + 能力层 = [ADR-0207](./adr/decisions.md)；历史决策（mimic_mac SUPERSEDED / 圆角策略 EXTENDED / 尺寸持久化 EXTENDED）= [ADR-0115/0116/0117](./adr/decisions.md)；全部现存平台差异 = [cross-platform-divergences.md](./architecture/cross-platform-divergences.md)

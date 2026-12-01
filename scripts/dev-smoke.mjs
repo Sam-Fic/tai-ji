@@ -66,7 +66,6 @@ const DEFAULT_IGNORE_PATTERNS = [
   // /electronAPI/,
 ]
 
-// 轮询间隔
 const POLL_INTERVAL_MS = 500
 
 // 页面阶段有界化（Gate A attempt2 分诊：无界 await 遇 chromium 间歇死亡 → 挂死到被

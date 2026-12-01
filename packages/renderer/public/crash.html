@@ -1,0 +1,91 @@
+<!doctype html>
+<!--
+  Renderer 崩溃静态错误页（ADR-0122：一次崩溃即显式失败，手动重试是唯一恢复通道）。
+
+  放在 packages/renderer/public/（vite 约定目录）：
+  - build：vite 原样拷入 apps/electron/renderer/dist/crash.html（electron-builder files
+    已含 renderer/dist 整目录，零打包白名单改动），main 经 win.loadFile 加载；
+  - dev：vite dev server 按同名路径 /crash.html 直接伺服，main 经 loadURL(VITE_DEV_URL/crash.html) 加载。
+
+  为什么是静态文件而非 data: URL（fix-renderer-crash-recovery F1）：
+  data: URL 是 opaque origin，页面 JS `location.href = file://…` 发起的导航被 Blink
+  发起方源检查拦截（Chromium「Not allowed to load local resource」，Electron 层收不到
+  任何事件，will-navigate 放行救不了）——prod 崩溃后重试按钮 8 连击全被吞。静态文件
+  页与重试目标同属 file: 源（dev 下同属 Vite http 源），同源导航放行，重试链路成立。
+
+  动态参数经 query 传入（main 侧 loadFile/loadURL 拼 query）：logsDir（诊断日志目录，
+  展示用）与 retryUrl（重试目标 URL）。页面 JS 从 location.search 读取后跳转——
+  main 侧不注入任何脚本，本文件无模板替换点。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>TaiJi</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #fafafa;
+        color: #1a1a1a;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+      }
+      main {
+        max-width: 480px;
+        padding: 32px;
+        text-align: center;
+      }
+      h1 {
+        font-size: 18px;
+        font-weight: 600;
+        margin: 0 0 12px;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.6;
+        margin: 0 0 8px;
+      }
+      code {
+        font-family: ui-monospace, monospace;
+        font-size: 12px;
+        word-break: break-all;
+      }
+      button {
+        margin-top: 20px;
+        padding: 8px 24px;
+        font-size: 14px;
+        cursor: pointer;
+        background: #1a1a1a;
+        color: #fff;
+        border: none;
+        border-radius: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>界面已崩溃</h1>
+      <p>应用界面发生崩溃，点击重试恢复；若反复出现，请重启应用。</p>
+      <p>诊断日志位于 <code id="logs-dir"></code></p>
+      <button type="button" id="retry">重试</button>
+    </main>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        // textContent 赋值（非标记解析写入路径），天然免 HTML 注入
+        var logsDir = params.get('logsDir');
+        if (logsDir) document.getElementById('logs-dir').textContent = logsDir;
+        var retryUrl = params.get('retryUrl');
+        // 协议白名单防御纵深：query 由 main 侧拼装，仍拦非导航类 scheme
+        // （javascript:/data: 等不构成合法重试目标）
+        var retryAllowed = retryUrl !== null && /^(https?|file):/i.test(retryUrl);
+        document.getElementById('retry').addEventListener('click', function () {
+          if (!retryAllowed) return;
+          window.location.href = retryUrl;
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -1308,7 +1308,6 @@ export class EventInterpreter {
 
   /** turn-end（agent_end）：转发 message.complete + context.update 回写 + onTurnFinalize（副作用）+ 观测 hook + file_changes ready diff + 清空态。 */
   private handleTurnEnd(ev: PiTranslatedEvent & { kind: 'turn-end' }): void {
-    // 转发 message.complete WS 帧
     this.opts.send(ev.message)
 
     // [chat-log T-b2] message.turn_complete 记录帧双发（托管定稿：message.complete 的真正

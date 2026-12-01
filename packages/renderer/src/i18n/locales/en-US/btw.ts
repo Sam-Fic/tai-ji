@@ -32,11 +32,14 @@ export default {
     unreadTitle: '{count} unread side replies',
     pendingTitle: '{count} side threads pending',
   },
-  // fork pill three states (D3 source branches; data source = btw.create reply.forkState)
+  // fork pill three states (D3 source branches; data source = btw.create reply.forkState).
+  // "none" says "not carried over" rather than "source unavailable": fallback has two causes
+  // (source not on disk / fork bootstrap failed) and the old wording is wrong for the latter
+  // (issue #80 decision 6; forkState values unchanged).
   pill: {
     full: 'Main-conversation snapshot included',
     truncated: 'Truncated snapshot (in-flight turn not fully carried over)',
-    none: 'No snapshot (source snapshot unavailable)',
+    none: 'No snapshot (main-conversation context not carried over)',
   },
   // M3-c interaction loop (D8 degraded path: drawer inline confirm bar + expiry notice + fourth-surface status strip)
   interaction: {

@@ -288,6 +288,16 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     effectiveFields: ['config'],
   },
   {
+    // quota-call-refresh §G4：调用计数刷新阈值 set——threshold 越界在 helper 层拒写
+    // 不落盘（非法值不产生持久状态），合法值原样落 quota-call-refresh.json；reply /
+    // 广播读回落盘终态，config 即生效值（renderer monitor 每次计数事件现读）。
+    type: 'config.setQuotaCallRefresh',
+    branch: 'verbatim',
+    contract: 'echo-value',
+    replyKey: 'config.quotaCallRefresh',
+    effectiveFields: ['config'],
+  },
+  {
     // llm-network-proxy：set 校验失败走错误信封不落盘；成功写入 RMW——写侧 dedupeHostList
     // 归一化去重是确定性变换（请求值 ≠ 落盘终态），归分支一；reply/broadcast 读回落盘终态
     // （getNetworkProxyConfig()），config 即生效值（消费侧禁乐观写请求值）。

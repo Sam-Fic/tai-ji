@@ -226,6 +226,7 @@ export async function downloadUpdate(
       multiPart: outcome.multiPart,
       engine: outcome.engine,
       releaseSource: release.source,
+      version: release.version,
     })
     return { filePath: outcome.filePath }
   } finally {

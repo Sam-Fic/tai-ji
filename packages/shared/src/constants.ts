@@ -534,3 +534,34 @@ export const TTS_CACHE_MAX_BYTES: number = 512 * 1024 * 1024
  * 漏登记则随 spawn 链泄漏到全部 pi 子进程 env。
  */
 export const RUNTIME_ID_ENV = 'TAIJI_RUNTIME_ID' as const
+
+// ── 窗口布局跨进程常量（issue #79：首启默认窗口宽度须落在窄窗阈值之上）──
+
+/**
+ * 窄窗口阈值（CSS px，即 DIP）：视口宽度不大于此值时侧栏被视口强制收起
+ * （renderer useNarrowWindowCollapse 的 matchMedia max-width；demo Workbench.vue
+ * narrowMq 同值，DESIGN.md 的窄窗降级布局按此断点编写）。
+ *
+ * 单一来源：main 进程与渲染层分处两个进程，窄窗判定（渲染层）与首启默认窗口宽度下限
+ * （main，DEFAULT_MIN_WINDOW_WIDTH_PX）必须同读一个数——两个数字各自成立时无人对
+ * 两者的关系负责，首启会直接落进强制收起态（#79）。消费方禁另写字面量。
+ */
+export const NARROW_WINDOW_MAX_WIDTH_PX = 960
+
+/**
+ * 窄窗口阈值之上的默认宽度余量（px）。默认宽度恰压在阈值上时，Windows 125%/150%
+ * 缩放下逻辑像素与物理像素的换算有舍入（推断，未真机核实），渲染层量到的视口宽
+ * 可能落回阈值以内；40 同时让默认宽度与 e2e 启动器的安全视口宽 1000 取同一个数。
+ */
+const NARROW_WINDOW_FLOOR_MARGIN_PX = 40
+
+/**
+ * 首启默认窗口宽度下限（px）= 窄窗口阈值 + 余量。
+ *
+ * 约束：没有用户历史时由应用给出的窗口尺寸必须落在完整形态（侧栏展开）。首启尺寸
+ * 会在关窗时写进 window-state.json，成为从不调窗用户的长期尺寸；下限不高于阈值时
+ * 这些用户每次启动都是强制收起态，而窄窗内的展开按钮不生效（#79）。
+ * 不变量「下限 > 阈值」由 __tests__/constants.test.ts 守卫。唯一消费方 = main
+ * window-state.ts defaultSizeFor；恢复路径下限与 BrowserWindow minWidth 不用此值。
+ */
+export const DEFAULT_MIN_WINDOW_WIDTH_PX = NARROW_WINDOW_MAX_WIDTH_PX + NARROW_WINDOW_FLOOR_MARGIN_PX

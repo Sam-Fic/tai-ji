@@ -7,6 +7,7 @@ import {
   Pencil,
   SquareFunction,
   Search,
+  Globe,
   Users,
   Workflow,
   ArrowRight,
@@ -32,7 +33,7 @@ import type { ToolCallStatus } from '@taiji/shared'
  * 其余用 BLOCK_ICON_LUCIDE[kind]。
  */
 export type BlockIconKind =
-  | 'thinking' | 'tool-read' | 'tool-bash' | 'tool-cmd' | 'tool-edit' | 'tool-grep' | 'tool-other'
+  | 'thinking' | 'tool-read' | 'tool-bash' | 'tool-cmd' | 'tool-edit' | 'tool-grep' | 'tool-web' | 'tool-other'
   | 'subagent' | 'workflow' | 'running' | 'text'
 
 /**
@@ -58,6 +59,7 @@ const TOOL_ICON_MAP: Record<string, BlockIconKind> = {
   write: 'tool-edit',
   grep: 'tool-grep',
   find: 'tool-grep',
+  web_fetch: 'tool-web',
 }
 
 /**
@@ -85,7 +87,7 @@ export function getBlockIcon(
  * BlockIconKind → lucide 组件映射（不含 running——running 用 RunningBlockIcon 动效组件）。
  * tool-read=book-open / tool-cmd=chevron-right（bash 静态字形，2026-10-15 裁决 ③B）/
  * tool-bash=square-terminal（exec 组头保留方框终端）/ tool-edit=pencil / tool-grep=search /
- * tool-other=square-function / subagent=users / text=arrow-right。
+ * tool-web=globe / tool-other=square-function / subagent=users / text=arrow-right。
  * workflow=workflow（lucide Workflow 双节点连线，与 composer slash 菜单 slash-icons.ts 同款——
  * 原独立档 list-checks 与菜单图标不一致，统一到同源字形）。
  * run 组块（run 类型分组）不占独立档：组头图标 = 组类型的语义图标（探索→tool-read /
@@ -101,6 +103,7 @@ export const BLOCK_ICON_LUCIDE: Record<Exclude<BlockIconKind, 'running'>, Compon
   'tool-cmd': ChevronRight,
   'tool-edit': Pencil,
   'tool-grep': Search,
+  'tool-web': Globe,
   'tool-other': SquareFunction,
   subagent: Users,
   workflow: Workflow,
@@ -150,15 +153,14 @@ export const RUNNING_LOADER_SVG: string =
  * trace 块 header 的 ICON + 前缀文案统一规格（thinking / tool / subagent / workflow 四块共用）。
  *
  * 图标静态档 = --neutral-dim（demo `.tool .sicon { color: var(--dim) }`，workbench.css:378，
- * --dim 即「工具行/元信息」档）；demo 图标无 hover 变色，故不带 hover 类——failed/thinking/
- * running 三状态分支的显式换色不受影响（消费方 headerIconClass / 行内显式类各自覆盖）。
+ * --dim 即「工具行/元信息」档）；demo 图标无 hover 变色，故不带 hover 类。
  *
  * 前缀单语言化后必须非 mono、非 uppercase、非 letter-spacing：中文 label 走 mono 会掉回 CJK
  * 字体（英文 mono 的等宽观感消失），tracking 撑开汉字间距正是 DESIGN.md:124/:862 禁的
  * 「uppercase + tracking-wider 装饰文字」。层级由色彩承担而非缩到小字。
  */
 export const BLOCK_ICON_CLASS =
-  'size-[15px] shrink-0 text-neutral-dim [stroke-width:1.6]'
+  'size-3.5 shrink-0 text-neutral-dim [stroke-width:1.6]'
 /** 动作词 label（思考 / 执行工具 / WORKFLOW. / SUBAGENT. 前缀）：字重走 --fw-mid；
  *  颜色落行层级灰 --neutral-mid。字号不在此定档——label 是行主体文字，随 trace 容器
  *  （Turn.vue .trace 的 text-md = 15px）继承，与所在行头其余文字同档。 */

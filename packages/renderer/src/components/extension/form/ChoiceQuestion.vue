@@ -84,7 +84,6 @@ function isOtherSelected(): boolean {
   return isSelected(OTHER_VALUE)
 }
 
-// 是否在选项末尾追加 Other 输入框（有 options 且 allowOther !== false）
 function showOther(): boolean {
   return props.question.options != null && props.question.allowOther !== false
 }

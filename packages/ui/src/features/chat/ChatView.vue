@@ -23,7 +23,7 @@
         v-else
         :turn="item.turn"
         :session-id="sessionId"
-        :is-session-active="isSessionActive"
+        :turn-in-flight="turnInFlight"
       />
     </template>
     <!-- composer 占位（AC1：真实 composer 由 renderer 壳注入） -->
@@ -49,13 +49,12 @@ const props = withDefaults(
   defineProps<{
     messages: Message[]
     sessionId: string
-    /** session 是否进行中（透传给 Turn 控制 streaming 态） */
-    isSessionActive?: boolean
-    /** [chat-log T-a2] 回合级在途（chat.isGenerating 改源值；桌面壳传入，缺省 false 兼容
-     *  未接线壳——mobile 壳工具执行窗口内 turn 不保持工作态，与桌面差异登记在案） */
+    /** 回合在飞信号（透传给 Turn 折叠门，chat-turn-fold 2026-12-01 裁决语义；chat-log 侧为
+     *  chat.isGenerating 的改源值——桌面壳传入，缺省 false 兼容未接线壳，mobile 壳工具执行
+     *  窗口内 turn 不保持工作态，与桌面差异登记在案） */
     turnInFlight?: boolean
   }>(),
-  { isSessionActive: false },
+  { turnInFlight: false },
 )
 
 /** 扁平 messages → RenderItem 列表（turn + system 穿插），core 纯函数分组；[chat-log T-a2] 回合级在途透传 computeIsStreaming（末位回合工具窗口保工作态）。 */

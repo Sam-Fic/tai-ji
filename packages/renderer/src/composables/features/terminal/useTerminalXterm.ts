@@ -19,7 +19,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { getSettingsStore } from '@taiji/core'
-import { resolveXtermFontOptions } from '@/components/panel/terminal-xterm-options'
+import { resolveXtermFontOptions, measureTerminalCell } from '@/components/panel/terminal-xterm-options'
 import { darkTerminalTheme } from '@/composables/terminal/terminal-themes'
 import type { TerminalSpawnDims } from '@/composables/features/terminal/useTerminalSpawnFeedback'
 import {
@@ -29,6 +29,7 @@ import {
 } from '@/composables/features/terminal/useTerminal'
 
 import '@xterm/xterm/css/xterm.css'
+import { terminalFocusChanged } from '@/lib/ipc'
 
 export type UseTerminalXtermOptions = {
   /** xterm 挂载点。 */
@@ -49,6 +50,8 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
   // Phase 4 联动 1：选区浮动按钮状态
   const hasSelection = ref(false)
   const selectionPos = ref({ top: 0, left: 0 })
+  /** 当前字体的实测 cell 尺寸（ADR-0207：原硬编码 16×8，用户换字体即错位；字体就绪后重测） */
+  let cellSize = { cellWidth: 8, cellHeight: 16 }
 
   let xterm: Terminal | null = null
   let fitAddon: FitAddon | null = null
@@ -117,6 +120,8 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
     const fit = new FitAddon()
     fitAddon = fit
     const fontOpts = resolveXtermFontOptions(settingsStore.terminalConfig.value?.config)
+    // 初始 cell 实测（ADR-0207：替代硬编码 8/16 估值；webfont 就绪后由 fonts.ready 重测兜底）
+    cellSize = measureTerminalCell(fontOpts.fontFamily, fontOpts.fontSize)
     const term = new Terminal({
       fontSize: fontOpts.fontSize,
       fontFamily: fontOpts.fontFamily,
@@ -133,7 +138,14 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
     term.unicode.activeVersion = '11'
     term.open(opts.container.value)
 
-    // 用户输入 → 写入 PTY
+    // 焦点上报：main 侧维护窗口级终端聚焦态（ADR-0207 接管清单焦点判定——
+    // 终端聚焦时 Ctrl+R 等 shell 内建语义不吞）。xterm Terminal 无 focus 事件 API，
+    // 走容器 DOM focusin/focusout 冒泡（xterm 内部 helper textarea 获/失焦即触发）。
+    {
+      const el = opts.container.value
+      el?.addEventListener('focusin', () => terminalFocusChanged(true))
+      el?.addEventListener('focusout', () => terminalFocusChanged(false))
+    }
     term.onData((data) => {
       opts.onData(data)
     })
@@ -148,17 +160,26 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
       if (term.hasSelection()) {
         const pos = term.getSelectionPosition()
         hasSelection.value = true
-        // 估算浮动按钮位置（选区末行下方）。cell 尺寸约 fontSize * 0.6（宽）/ 1.2（高）
-        const cellHeight = 16
-        const cellWidth = 8
+        // 浮动按钮位置（选区末行下方）——cell 尺寸为当前字体实测值（ADR-0207），
+        // 非硬编码估算；字体加载异步，首测可能早于 webfont 就绪，由 fit 后
+        // document.fonts.ready 重测兜底（见下方 remeasureCell）。
         selectionPos.value = {
-          top: (pos?.end.y ?? 0) * cellHeight + cellHeight,
-          left: (pos?.end.x ?? 0) * cellWidth,
+          top: (pos?.end.y ?? 0) * cellSize.cellHeight + cellSize.cellHeight,
+          left: (pos?.end.x ?? 0) * cellSize.cellWidth,
         }
       } else {
         hasSelection.value = false
       }
     })
+
+    // 字体就绪后重测 cell（webfont 异步：首帧后 advance width 才稳定）。
+    // document.fonts 在 jsdom/SSR 环境可能缺席（无 FontFace API），可选链守卫。
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        const o = resolveXtermFontOptions(settingsStore.terminalConfig.value?.config)
+        cellSize = measureTerminalCell(o.fontFamily, o.fontSize)
+      })
+    }
 
     // 容器尺寸变化 → fit
     resizeObserver = new ResizeObserver(() => {
@@ -235,6 +256,8 @@ export function useTerminalXterm(opts: UseTerminalXtermOptions) {
       const o = resolveXtermFontOptions(settingsStore.terminalConfig.value?.config)
       xterm.options.fontSize = o.fontSize
       xterm.options.fontFamily = o.fontFamily
+      // 字体/字号变化 → 同步重测 cell（浮动按钮定位基准）
+      cellSize = measureTerminalCell(o.fontFamily, o.fontSize)
       xterm.options.scrollback = o.scrollback
       xterm.options.cursorStyle = o.cursorStyle
       try {

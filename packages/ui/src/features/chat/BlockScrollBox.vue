@@ -21,8 +21,8 @@
 
   接入点三组件：ThinkingRow（thinking 展开区）/ ToolRow（bash 凹槽输出区——命令头保持
   在凹槽内、本容器之外 = 恒吸顶——与工具输出区，GuiComponentRenderer 输出自管理高度，
-  不包）/ AggregateToolDetailDrawer（drawer 完整输出区）；段内思考行经 SegmentThinkingRow
-  适配 ThinkingRow 间接复用。
+  不包）；段内思考行经 SegmentThinkingRow 适配 ThinkingRow 间接复用。右抽屉 toolCall tab
+  面板（renderer ToolCallDetailPanel）不接本容器：内容块默认全展开、整面板滚动（2026-11-28 裁决）。
 -->
 <template>
   <div class="relative" :style="rootStyle" data-testid="block-scroll">
