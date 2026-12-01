@@ -44,6 +44,21 @@ export async function releaseTags(to, releasesDir) {
   return [...tags].sort(compareVersions)
 }
 
+async function remoteAnchor(tag) {
+  let remote
+  try {
+    remote = git(['remote', 'get-url', 'github'])
+  } catch {
+    return undefined
+  }
+  const match = remote.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)
+  if (!match) return undefined
+  const response = await fetch(`https://github.com/${match[1]}/releases/download/${encodeURIComponent(tag)}/manifest.json`, { signal: AbortSignal.timeout(15000) })
+  if (response.status === 404) return undefined
+  if (!response.ok) throw new CompatError('COMPAT_ANCHOR_UNREADABLE', 3, [`${tag}: HTTP ${response.status}`])
+  return response.json()
+}
+
 export async function readAnchor(releasesDir, tag) {
   const directories = await releaseDirectories(releasesDir)
   let manifest
@@ -56,6 +71,14 @@ export async function readAnchor(releasesDir, tag) {
       throw new CompatError('COMPAT_ANCHOR_MISMATCH', 1, [tag])
     }
     break
+  }
+  if (manifest === undefined && releasesDir === undefined && directories.length === 0) {
+    try {
+      manifest = await remoteAnchor(tag)
+    } catch (error) {
+      if (error instanceof CompatError) throw error
+      throw new CompatError('COMPAT_ANCHOR_UNREADABLE', 3, [tag])
+    }
   }
   if (manifest === undefined) return { tag, status: 'anchor-missing' }
   if (typeof manifest.commit !== 'string' || manifest.commit.length === 0) return { tag, status: 'anchor-missing' }
