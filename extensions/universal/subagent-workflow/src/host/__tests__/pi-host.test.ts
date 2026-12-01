@@ -329,9 +329,9 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     }
   }
 
-  it("宿主形态：受管三根内的扩展继承（白名单池），剔除名单四包照常剔除", () => {
+  it("宿主形态：受管三根内的扩展继承（白名单池），剔除名单照常剔除", () => {
     // taiji 宿主形态：runtime spawn 主 pi 时 --extension = 受管集（staged 三根内）+ discovery 外挂混排。
-    // [白名单] 孙进程只继承受管池内的扩展，再剔除「需人裁决 / 无生命周期」的四类；
+    // [白名单] 孙进程只继承受管池内的扩展，再剔除「需人裁决 / 无生命周期 / 主 agent 专属」的包；
     // discovery 外挂（~/.pi/agent/extensions/...）不在三根 → 不继承（2026-10-21/22 外挂事故回归锚点）。
     const argv = [
       "node", "/pi",
@@ -339,6 +339,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow",
       "--extension=/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-goal",
+      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-session-manager",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-network-proxy",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-plan",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-canvas",
@@ -353,7 +354,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     ]);
   });
 
-  it("宿主形态 dev 源码布局：受管池继承 + 剔除 dev 分组形态的 plan/canvas/goal/scheduler", () => {
+  it("宿主形态 dev 源码布局：受管池继承 + 剔除 dev 分组形态的交互/会话管理/调度包", () => {
     // dev 下 runtime extension-service 下发的是源码目录（extensions/<group>/<pkg>，②-b 根）。
     const argv = [
       "node", "/pi",
@@ -365,6 +366,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/repo/extensions/taiji/canvas",
       "--extension", "/repo/extensions/universal/goal",
       "--extension", "/repo/extensions/universal/scheduler",
+      "--extension", "/repo/extensions/universal/session-manager",
       "--extension", "/repo/extensions/taiji/system-prompt",
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([

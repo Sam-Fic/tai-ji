@@ -77,7 +77,7 @@ export interface NotifyHost {
   /** [C-1] close 归档提示通知（原 Service.notifyClosed；[modeless 波1] 全 record）。 */
   notifyClosed(record: ExecutionRecord, emptyBody?: boolean): void;
   /** pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。 */
-  emitPendingRegister(id: string, name?: string): void;
+  emitPendingRegister(id: string, name?: string, collectRootId?: string): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
   /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
@@ -107,12 +107,18 @@ export interface NotifyHost {
  *  [§1.4 (b)] emit 经 bestEffortPiCall 包装：可选链只防 null 不防 stale（会话替换窗内
  *  旧句柄每个方法 assertActive 抛错，PS-30）——stale 抛错留痕（warn 一次）不冒泡，
  *  不得升格为未处理 promise 拒绝（pi rpc 模式无未处理拒绝处理器，Node 默认 exit 1）。 */
-function emitPendingRegister(pi: PiLike | null, id: string, name?: string): void {
+function emitPendingRegister(
+  pi: PiLike | null,
+  id: string,
+  name?: string,
+  collectRootId?: string,
+): void {
   bestEffortPiCall(pi, "pending:register emit", (active) => {
     active.events.emit("pending:register", {
       id,
       type: "subagent",
       name: name ? displayAgentName(name) : id,
+      ...(collectRootId !== undefined ? { collectRootId } : {}),
     });
   });
 }
@@ -323,8 +329,8 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       notifier.notify(notify);
     },
 
-    emitPendingRegister(id: string, name?: string): void {
-      emitPendingRegister(deps.getPi(), id, name);
+    emitPendingRegister(id: string, name?: string, collectRootId?: string): void {
+      emitPendingRegister(deps.getPi(), id, name, collectRootId);
     },
 
     emitPendingUnregister(id: string, reason: string): void {

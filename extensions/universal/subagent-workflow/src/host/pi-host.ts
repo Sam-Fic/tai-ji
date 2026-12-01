@@ -315,6 +315,7 @@ export function createPiHostServices(): HostServices {
  * 剔除名单（池内收窄，只列「孙进程里必然无用或有害」的受管包）：
  * - 交互决策类（plan / canvas / goal）：需要人类在 GUI 裁决，孙进程无人可问，
  *   加载后只会多出挂起等待的工具入口；
+ * - 会话管理类（session-manager）：managed session 是主 agent 专属能力，孙进程不得创建或接管；
  * - 定时调度类（scheduler）：定时任务是会话级能力，孙进程生命周期短且一次性。
  *
  * 组成唯一登记处（runtime 侧受管集全量下发、本层三根镜像判定 + 名单收窄，无第二份
@@ -335,6 +336,9 @@ const GRANDCHILD_EXCLUDED_PKG_SEGMENTS: readonly (readonly string[])[] = [
   // goal：目标循环需用户确认
   ["@zhushanwen", "pi-goal"],
   ["universal", "goal"],
+  // session-manager：managed session 工具仅限主 agent，孙进程不得继承
+  ["@zhushanwen", "pi-session-manager"],
+  ["universal", "session-manager"],
   // scheduler：定时任务属主会话能力，孙进程无生命周期承载
   ["@zhushanwen", "pi-scheduler"],
   ["universal", "scheduler"],

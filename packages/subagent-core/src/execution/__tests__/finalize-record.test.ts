@@ -162,6 +162,25 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
     }
   });
 
+  it("pending 注销使用终态 outcome：cancelled reason → cancelled", async () => {
+    const record = makeMinimalRecord({ id: "rec-outcome-cancelled" });
+    const deps = makeDeps();
+
+    await doFinalizeRecord(deps, record, makeMinimalResult(), "closed", "cancelled");
+
+    expect(deps.emitUnregister).toHaveBeenCalledWith("rec-outcome-cancelled", "cancelled");
+  });
+
+  it("pending 注销使用终态 outcome：gc + error → failed", async () => {
+    const record = makeMinimalRecord({ id: "rec-outcome-failed" });
+    const deps = makeDeps();
+    const result = { ...makeMinimalResult(), success: false, error: "engine failed" };
+
+    await doFinalizeRecord(deps, record, result, "closed", "gc");
+
+    expect(deps.emitUnregister).toHaveBeenCalledWith("rec-outcome-failed", "failed");
+  });
+
   it("manifest write 抛错时 cleanup-first 顺序仍执行（终态原语内终态落盘先于 manifest）", async () => {
     // record 带 sessionFile 让终态原语走真实 .state/.alive 路径；
     // 不设 worktreeHandle → Step 0 (collectPatch) 和 worktree cleanup 都跳过。
@@ -207,7 +226,7 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
     expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
 
     // ── 核心 claim 4：pending-notifications 注销仍触发（emitUnregister）──
-    expect(deps.emitUnregister).toHaveBeenCalledWith("rec-cleanup-first", "closed");
+    expect(deps.emitUnregister).toHaveBeenCalledWith("rec-cleanup-first", "completed");
 
     // ── 核心 claim 5：manifest 写失败被 logger.error 记录（store 内 reportManifestWriteFailure）──
     await vi.waitFor(() => {
