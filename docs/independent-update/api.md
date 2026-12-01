@@ -227,7 +227,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | subagent control socket 路径 | `getControlSocketPath()` 改经端口取稳定地址 `addressFor(dataDir, 'subagent-control')` 去 pid：POSIX `<dataDir>/run/subagent-control.sock`（win32 `\\.\pipe\taiji-subagent-control-<dataDir 哈希>`——pipe 名无路径段，以 dataDir 哈希隔离多 dataDir）；pi env `TAIJI_SUBAGENT_CONTROL_SOCKET`（`packages/runtime/src/infra/subagent-control/engine-launch-env.ts:67`）值跨 runtime 重启仍有效；重连 = 每通道 connect（现状）+ hello runtimeId 拒旧（事实 A10） |
 | 孤儿收割判据 | 不改（`packages/runtime/src/services/reap-orphan-pi.ts:21` 四条合取）；holder 持有的 pi ppid = holder 不命中；holder 死后 ppid = 1 照收（backstop） |
 | runtime 启动 IPC | `packages/runtime/src/index.ts` 增加 `process.on('disconnect', shutdown)`（先例 `packages/runtime/src/services/plugin-service/plugin-bootstrap-process.ts:56`）：main 崩溃 = IPC 断 = runtime 自退（U20 行 7） |
-| 能力表 | shared 派生产物（P15，不再手写布尔）：`COMPATIBLE_RESTART_CAPABILITIES[p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive`，分发解耦前取值 darwin true / win32 false / linux false（P7 取值；P14 linux 维持），第四簇（P17）起公式改锚 `piOutsideBundle`、分发解耦落地后三平台设计层 true（待真机探针，B-PD8）；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变，dialog 枝消费点零改动）；归因清单 `blockingTerms` 经 `deriveCompatRestartCapabilities(deriveFsSemantics(p))` 取（B-D9 / B-D11 文案可引用首个否决项） |
+| 能力表 | shared 派生产物（P15，不再手写布尔）：`COMPATIBLE_RESTART_CAPABILITIES[p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive`，分发解耦前取值 darwin true / win32 false / linux false（P7 取值；P14 linux 维持），第四簇（P17）起公式改锚 `piOutsideBundle`、分发解耦落地后三平台设计层 true 已由 CI 探针实证（run 46599981808，A37 / B-PD8）；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变，dialog 枝消费点零改动）；归因清单 `blockingTerms` 经 `deriveCompatRestartCapabilities(deriveFsSemantics(p))` 取（B-D9 / B-D11 文案可引用首个否决项） |
 | runtime ↔ holder 连接语义 | socket close 对 runtime 是致命（广播 runtime-failed 后退出，不重连不定时）；holder 死 ⇒ pi 收 EOF ⇒ reaper 兜底 |
 
 ## 跨平台端口（执行层前置枝 platform-ports；纯重构，行为不变）
@@ -291,10 +291,10 @@ export interface FsSemantics {
   readonly lazyReadResolvesNewContentAfterReplace: boolean
   /** 运行中文件锁阻止换装（win32 true，A12；mac / linux 脚本在旧 bundle 运行中 mv，A15 / A16） */
   readonly fileLockBlocksReplace: boolean
-  /** stdio[3] 写端继承（渡口收尾依赖）：POSIX true（mac 探针 A21）；win32 保守 false（未实证，fact-check 未核实风险）。端口差异（ProcessTreeOps / IpcEndpoint 吸收），不进第四簇后的能力表公式 */
+  /** stdio[3] 写端继承（渡口收尾依赖）：POSIX true（mac 探针 A21；linux L4 验 EOF / SIGTERM 但未验 stdio[3] 继承，保持未实证）；win32 保守 false（Windows W5 / W6 未直接验 fd 继承，保持未实证，fact-check 未核实风险）。端口差异（ProcessTreeOps / IpcEndpoint 吸收），不进第四簇后的能力表公式 */
   readonly supportsFdInheritance: boolean
   /** pi 运行文件位于数据目录 runtime-cache（分发解耦落地后三平台均 true，P17）：bundle 换装与 pi 运行文件零接触。
-   *  第四簇新增事实位，是分发解耦后能力表公式的唯一入参；三平台设计层 true，待真机探针确认（B-PD8 预期列标明分界） */
+   *  第四簇新增事实位，是分发解耦后能力表公式的唯一入参；三平台设计层 true，已由 CI 探针实证（run 46599981808，A37；B-PD8 同步实证状态） */
   readonly piOutsideBundle: boolean
 }
 export function deriveFsSemantics(platform: CompatPlatform): FsSemantics  // 纯函数，无 IO
@@ -315,11 +315,11 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 | runningBinarySurvivesRename | true | false | false | mac inode 存活（A11 / A22 探针）；win32 rename 被文件锁否决（A12）；linux 挂载随主进程退出卸载，未驻留代码页 fault SIGBUS 风险（A27，上游源码实证、本机无法复核） |
 | lazyReadResolvesNewContentAfterReplace | true | false | false | mac S4 后惰性读得 v2（A22）；win32 换装前提不成立；linux 挂载拆除后路径查找 ENOENT（A27）；deb / rpm 形态为 true（A29）但未发布 |
 | fileLockBlocksReplace | false | true | false | mac / linux 脚本在旧 bundle 运行中 mv（A15 / A16；electron-updater 亦在旧进程存活时 rename 换装，A27 说明列）；win32 运行中 exe 被锁致安装器失败（A12） |
-| supportsFdInheritance | true | false | true | mac 探针 A21（fd 3 持有 / 脚本退出即 EOF）；win32 保守 false（未实证，不改变结论）；linux POSIX 语义同族（未探针，保守沿用） |
-| piOutsideBundle（第四簇新增，P17） | true（设计层，待真机探针） | true（设计层，待真机探针） | true（设计层，待真机探针） | 分发解耦落地后三平台均 true：pi 二进制 + theme + export-html 经平台 npm 包落数据目录 runtime-cache（普通文件系统），bundle 换装与 pi 运行文件零接触；运行层翻真前置 = win NSIS 全链路 / linux 23 个资源消费点真机探针（原 staged cache 收尾探针清单继承，B-PD8 预期列标明设计层 / 运行层分界） |
-| keepsPiAlive（派生） | true | false | false | blockingTerms：darwin 无；win32 = runningBinarySurvivesRename, fileLockBlocksReplace, supportsFdInheritance（首要否决项 fileLockBlocksReplace，B-P6）；linux = runningBinarySurvivesRename, lazyReadResolvesNewContentAfterReplace（首要否决项 runningBinarySurvivesRename，根因 = 挂载语义 A27，B-P7）——本行为分发解耦前档案；第四簇公式改锚 piOutsideBundle 后三平台 true（见上行与 B-PD8） |
+| supportsFdInheritance | true | false（未实证） | true（未实证） | mac 探针 A21（fd 3 持有 / 脚本退出即 EOF）；win32 保守 false（Windows W5 / W6 未直接验 fd 继承，保持未实证）；linux 保守沿用 POSIX true（L4 验 EOF / SIGTERM 但未验 stdio[3] 继承，保持未实证）。win / linux 该位均未实证，不影响第四簇后 `keepsPiAlive = piOutsideBundle` 公式 |
+| piOutsideBundle（第四簇新增，P17） | true（CI 探针实证） | true（CI 探针实证） | true（CI 探针实证） | 分发解耦落地后三平台均 true：pi 二进制 + theme + export-html 经平台 npm 包落数据目录 runtime-cache（普通文件系统），bundle 换装与 pi 运行文件零接触；三平台 CI run 46599981808 全绿（A37），能力表 true 不等于执行层已绑定，`keepsPiAlive` 仍须与 `compatibleRestartHandlerBound` 合取 |
+| keepsPiAlive（派生） | true | false | false | blockingTerms：darwin 无；win32 = runningBinarySurvivesRename, fileLockBlocksReplace, supportsFdInheritance（首要否决项 fileLockBlocksReplace，B-P6）；linux = runningBinarySurvivesRename, lazyReadResolvesNewContentAfterReplace（首要否决项 runningBinarySurvivesRename，根因 = 挂载语义 A27，B-P7）——本行为分发解耦前档案；第四簇公式改锚 piOutsideBundle 后三平台 true（CI 探针已实证，A37；见上行与 B-PD8） |
 
-取值与第二簇手写表 `{ darwin: true, win32: false, linux: false }` 逐项相等（B-P8 的「行为与收进前一致」）；P7 的取值不变，变的是产出形态——本段为分发解耦前（platform-ports 枝）档案。第四簇起（P17）：能力表改由 `keepsPiAlive = fs.piOutsideBundle` 派生，分发解耦落地后三平台设计层 true（待真机探针，B-PD8）；运行层翻真前置与条件清单见设计文档显式不做表 win / linux 行（探针清单继承）。B-P5–B-P8 钉住 platform-ports 枝（分发解耦前）形态，B-PD8 钉住分发解耦后形态，两表按枝执行时序各自成立。
+取值与第二簇手写表 `{ darwin: true, win32: false, linux: false }` 逐项相等（B-P8 的「行为与收进前一致」）；P7 的取值不变，变的是产出形态——本段为分发解耦前（platform-ports 枝）档案。第四簇起（P17）：能力表改由 `keepsPiAlive = fs.piOutsideBundle` 派生，分发解耦落地后三平台设计层 true 已由 CI 探针实证（run 46599981808，A37 / B-PD8）；Windows W1 / W4 实证数据目录子进程在锁与安装窗口内存活，Linux L1–L3 实证 AppImage 主进程退出后数据目录子进程存活且资源可读；A27 的 AppImage 内代码页 fault 形态仍为 C 级收尾，不由本探针直接验证。B-P5–B-P8 钉住 platform-ports 枝（分发解耦前）形态，B-PD8 钉住分发解耦后形态，两表按枝执行时序各自成立。
 
 ### 与 ADR-0200 纪律的接入
 
@@ -332,7 +332,7 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 
 ## pi 分发协议（第四、五簇；实现归 pi-dist 枝）
 
-本章写 pi 二进制与 taiji 安装包解耦后的分发接口：平台包命名与内容、registry 源选择、直链与校验、幂等判断、下载流程状态机、数据目录布局与查找链、manifest 锚定与发布流程约束。机制理由见设计文档方案对比「pi 分发」表与裁决记录 P17–P20；分发事实依据见事实核查文档 A31–A36。
+本章写 pi 二进制与 taiji 安装包解耦后的分发接口：平台包命名与内容、registry 源选择、直链与校验、幂等判断、下载流程状态机、数据目录布局与查找链、manifest 锚定与发布流程约束。机制理由见设计文档方案对比「pi 分发」表与裁决记录 P17–P20；分发事实依据见事实核查文档 A31–A37。
 
 ### 平台包
 
