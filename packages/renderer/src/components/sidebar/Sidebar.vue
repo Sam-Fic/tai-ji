@@ -28,6 +28,10 @@
         </template>
       </Brand>
 
+      <!-- 远程连接状态条（remote-connect M1）：仅已连接态渲染（connected / reconnecting），
+           Brand 下方、新建任务上方（原型 connbar 位置）；点击出主机面板（详情/管理/断开）。 -->
+      <RemoteLinkStatusBar v-if="remoteLinkIsConnected" />
+
       <!-- 新建任务（demo .newtask：卡主操作，中性浮起底——用户裁决 2026-10-06；2026-10-14
            全族迁移：旧 bg-bg-elevated 浮层档 → bg-bg-card 操作域浮起档）。
            快捷键提示并入 :title（demo data-tip 悬停形态），不渲染常驻 kbd。 -->
@@ -368,6 +372,8 @@ import { useAppUpdate } from '@/composables/features/settings/useAppUpdate'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
 import { usePlatformShortcut } from '@/composables/usePlatformShortcut'
+import { useRemoteLink } from '@/composables/useRemoteLink'
+import RemoteLinkStatusBar from '@/components/remote-link/RemoteLinkStatusBar.vue'
 import * as events from '@taiji/core/transport/api'
 
 const { t } = useI18n()
@@ -457,6 +463,8 @@ function isPluginTab(tab: string): boolean {
 }
 
 const settingsStore = getSettingsStore()
+// 远程互连（rl:* 状态条数据源）；订阅装配在 RemoteLinkStatusBar/RemoteHostGroup 挂载时幂等安装
+const { isConnected: remoteLinkIsConnected } = useRemoteLink()
 const currentTheme = computed(() => resolveTaijiTheme(settingsStore.system.value))
 async function applyTheme(th: TaijiTheme): Promise<void> {
   try {

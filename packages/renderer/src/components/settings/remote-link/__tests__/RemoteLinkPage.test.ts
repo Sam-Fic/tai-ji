@@ -1,0 +1,175 @@
+/**
+ * RemoteLinkPage（设置 · 远程主机页）单测（desktop-remote-connect M1 设置面）。
+ *
+ * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发 record
+ * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts + savable）、手动输入
+ * 入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值）、移除确认透传 rlHostsRemove。
+ * GroupCard/ConfirmDialog 的 portal/teleport 断言统一走 body 查询。
+ *
+ * 运行：cd packages/renderer && npx vitest run src/components/settings/remote-link/__tests__/RemoteLinkPage.test.ts
+ */
+import { createPinia, setActivePinia } from 'pinia'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RemoteHostView } from '@taiji/shared'
+
+const ipc = vi.hoisted(() => ({
+  rlGetStatus: vi.fn(),
+  rlOnStatusUpdated: vi.fn(),
+  rlConnect: vi.fn(),
+  rlDisconnect: vi.fn(),
+  rlRestartRuntime: vi.fn(),
+  rlHostsList: vi.fn(),
+  rlHostsSave: vi.fn(),
+  rlHostsRemove: vi.fn(),
+}))
+vi.mock('@/lib/ipc', () => ipc)
+
+const toastMocks = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), warning: vi.fn(), success: vi.fn() }))
+vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
+
+import RemoteLinkPage from '@/components/settings/remote-link/RemoteLinkPage.vue'
+import { useRemoteLink } from '@/composables/useRemoteLink'
+import zhCN from '@/i18n/locales/zh-CN'
+
+const VALID_TOKEN = 'f3a9c21e88b74d05a6c1e9f7b2d84a10c6f35e89a1d7b4c2e9f03a58d6b1c74f'
+
+function makeHost(overrides: Partial<RemoteHostView> = {}): RemoteHostView {
+  return {
+    id: 'host-1',
+    name: 'mac-mini',
+    host: '192.168.1.20',
+    port: 8718,
+    lastConnectedAt: 1700000000000,
+    createdAt: 1690000000000,
+    ...overrides,
+  }
+}
+
+let wrapper: VueWrapper | null = null
+
+function byTestId(testid: string): DOMWrapper<Element> | null {
+  const el = document.body.querySelector(`[data-testid="${testid}"]`)
+  return el ? new DOMWrapper(el) : null
+}
+
+/** Input 原语根 = input 元素（testid 落在元素本体），直读 value / setValue */
+function inputOf(testid: string): DOMWrapper<Element> {
+  const el = byTestId(testid)
+  expect(el, `${testid} 应存在`).not.toBeNull()
+  return el!
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  document.body.innerHTML = ''
+  vi.clearAllMocks()
+  ipc.rlOnStatusUpdated.mockImplementation(() => () => {})
+  ipc.rlGetStatus.mockResolvedValue({ phase: 'idle' })
+  ipc.rlHostsList.mockResolvedValue([makeHost()])
+  ipc.rlHostsSave.mockResolvedValue(makeHost({ name: 'renamed' }))
+  ipc.rlHostsRemove.mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = null
+  document.body.innerHTML = ''
+})
+
+async function mountPage(): Promise<void> {
+  wrapper = mount(RemoteLinkPage, { attachTo: document.body })
+  await flushPromises()
+}
+
+describe('主机清单卡', () => {
+  it('行渲染：名称 / 地址端口 / 最后连接时间', async () => {
+    await mountPage()
+    expect(byTestId('remote-link-host-row-host-1')?.text()).toContain('mac-mini')
+    expect(byTestId('remote-link-host-row-host-1')?.text()).toContain('192.168.1.20:8718')
+    expect(byTestId('remote-link-host-row-host-1')?.text()).toContain('最后连接')
+  })
+
+  it('无记录时空态提示', async () => {
+    ipc.rlHostsList.mockResolvedValue([])
+    await mountPage()
+    expect(byTestId('remote-link-hosts-empty')?.text()).toBe(zhCN.settings.remoteLink.page.hostsEmpty)
+  })
+
+  it('从未连接的行显示「从未连接」', async () => {
+    ipc.rlHostsList.mockResolvedValue([makeHost({ lastConnectedAt: undefined })])
+    await mountPage()
+    expect(byTestId('remote-link-host-row-host-1')?.text()).toContain(zhCN.settings.remoteLink.page.neverConnected)
+  })
+
+  it('连接钮：store 派发 record 直连预填（对话框打开 + record preset）', async () => {
+    await mountPage()
+    await byTestId('remote-link-connect-host-1')!.trigger('click')
+    const rl = useRemoteLink()
+    expect(rl.dialogOpen.value).toBe(true)
+    expect(rl.dialogPreset.value?.record?.id).toBe('host-1')
+  })
+
+  it('编辑：行内展开表单；非法端口报错；合法保存透传 rlHostsSave（token 留空 = 保留原值）', async () => {
+    await mountPage()
+    await byTestId('remote-link-edit-host-1')!.trigger('click')
+    expect(byTestId('remote-link-edit-form-host-1')).not.toBeNull()
+    await inputOf('remote-link-edit-port').setValue('0')
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    expect(byTestId('remote-link-edit-error')?.text()).toBe(zhCN.settings.remoteLink.page.editErrorFormat)
+    expect(ipc.rlHostsSave).not.toHaveBeenCalled()
+    await inputOf('remote-link-edit-port').setValue('9000')
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    await flushPromises()
+    expect(ipc.rlHostsSave).toHaveBeenCalledWith({
+      id: 'host-1', name: 'mac-mini', host: '192.168.1.20', port: 9000, token: undefined,
+    })
+    expect(toastMocks.info).toHaveBeenCalledWith(zhCN.settings.remoteLink.page.saved)
+  })
+})
+
+describe('移除（确认弹窗）', () => {
+  it('移除钮出确认弹窗；确认透传 rlHostsRemove 并刷新清单', async () => {
+    await mountPage()
+    await byTestId('remote-link-remove-host-1')!.trigger('click')
+    await flushPromises()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain(zhCN.settings.remoteLink.page.removeTitle.replace('{name}', 'mac-mini'))
+    expect(text).toContain(zhCN.settings.remoteLink.page.removeDesc)
+    const confirmBtn = Array.from(document.body.querySelectorAll('[role="dialog"] button'))
+      .find((b) => b.textContent?.trim() === zhCN.settings.remoteLink.page.remove)
+    expect(confirmBtn, '移除确认钮应存在').toBeTruthy()
+    await new DOMWrapper(confirmBtn!).trigger('click')
+    await flushPromises()
+    expect(ipc.rlHostsRemove).toHaveBeenCalledWith({ id: 'host-1' })
+    expect(toastMocks.info).toHaveBeenCalledWith(zhCN.settings.remoteLink.page.removed)
+  })
+})
+
+describe('添加主机卡', () => {
+  it('非法连接串：行内报错，不开对话框', async () => {
+    await mountPage()
+    await inputOf('remote-link-add-paste').setValue('taiji-connect://bad')
+    await byTestId('remote-link-add-submit')!.trigger('click')
+    expect(byTestId('remote-link-add-error')?.text()).toBe(zhCN.settings.remoteLink.page.pasteErrorInvalid)
+    expect(useRemoteLink().dialogOpen.value).toBe(false)
+  })
+
+  it('合法连接串：开对话框并预填 parts + savable（保存到主机列表通道）', async () => {
+    await mountPage()
+    await inputOf('remote-link-add-paste').setValue(`taiji-connect://192.168.1.20:8718/${VALID_TOKEN}`)
+    await byTestId('remote-link-add-submit')!.trigger('click')
+    const rl = useRemoteLink()
+    expect(rl.dialogOpen.value).toBe(true)
+    expect(rl.dialogPreset.value?.parts).toEqual({ host: '192.168.1.20', port: 8718, token: VALID_TOKEN })
+    expect(rl.dialogPreset.value?.savable).toBe(true)
+  })
+
+  it('手动输入入口：开空表单对话框（savable，无预填）', async () => {
+    await mountPage()
+    await byTestId('remote-link-add-manual')!.trigger('click')
+    const rl = useRemoteLink()
+    expect(rl.dialogOpen.value).toBe(true)
+    expect(rl.dialogPreset.value).toEqual({ savable: true })
+  })
+})
