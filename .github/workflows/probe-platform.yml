@@ -37,7 +37,7 @@ jobs:
   macos:
     name: probe (macos)
     # contains 是子串匹配：mac 也命中 macos 写法
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'mac') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'mac') }}
     runs-on: macos-latest
     timeout-minutes: 20
     defaults:
@@ -71,7 +71,7 @@ jobs:
 
   linux:
     name: probe (linux)
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -105,7 +105,7 @@ jobs:
 
   windows:
     name: probe (windows)
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'win') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'win') }}
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
