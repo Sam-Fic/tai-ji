@@ -1,6 +1,6 @@
 # API 文档：自动升级兼容性判定机制（交付物自身的对外接口）
 
-本文写「本设计提供什么」；宿主给我们的接口长什么样、依据在哪，见事实核查文档「外部接口核实表」；pi 侧契约面清单（有 / 无 schema）见本文「外部接口」节。不适用的小节保留标题并写明理由。路径均为本设计新增（执行阶段落地），行号级依据不在本文。术语沿用设计文档「背景与目标」术语首现段，通俗解释：契约 schema = 用 typebox 写的一份机器可读契约（每个 customType 一份，文件在 `packages/extension-protocol/src/contracts/`）；接受集 = 一份 schema 允许通过的全部取值（产出侧 P = 旧 pi 能写出的全部负载，消费侧 C = 新 runtime 能正确解析的全部负载）；包含判定 = 判 P ⊆ C，不成立时给出具体反例值；规范化哈希 = schema 按固定规则序列化后的 sha1，两树同一面哈希相同即免判；no-schema = 契约面改动但没有 schema 文件；产出点断言 = 产出侧写 custom 负载的唯一入口包一层 `Value.Check`，不满足即 throw；能力表 = 按平台的布尔表（值 = 执行层在该平台九项子问题是否全部有解，初值 mac true / win false / linux false）；holder = 替 runtime 持有 pi 三条管道的长生命周期持有者进程（本簇新增「holder 协议」章）。
+本文写「本设计提供什么」；宿主给我们的接口长什么样、依据在哪，见事实核查文档「外部接口核实表」；pi 侧契约面清单（有 / 无 schema）见本文「外部接口」节。不适用的小节保留标题并写明理由。路径均为本设计新增（执行阶段落地），行号级依据不在本文。术语沿用设计文档「背景与目标」术语首现段，通俗解释：契约 schema = 用 typebox 写的一份机器可读契约（每个 customType 一份，文件在 `packages/extension-protocol/src/contracts/`）；接受集 = 一份 schema 允许通过的全部取值（产出侧 P = 旧 pi 能写出的全部负载，消费侧 C = 新 runtime 能正确解析的全部负载）；包含判定 = 判 P ⊆ C，不成立时给出具体反例值；规范化哈希 = schema 按固定规则序列化后的 sha1，两树同一面哈希相同即免判；no-schema = 契约面改动但没有 schema 文件；产出点断言 = 产出侧写 custom 负载的唯一入口包一层 `Value.Check`，不满足即 throw；能力表 = 按平台的布尔表（值 = 执行层在该平台九项子问题是否全部有解，取值 mac true / win false / linux false；第三簇起不再手写，由文件系统语义按公式派生，见「跨平台端口」章）；端口 = 跨平台抽象的一种形态——一份接口说「能做什么」、每个平台一个实现说「在这台 OS 上怎么做」、一个工厂是唯一选择点（第三簇新增「跨平台端口」章与「升级脚本模板」节）；holder = 替 runtime 持有 pi 三条管道的长生命周期持有者进程（第二簇新增「holder 协议」章）。
 
 ## 命令
 
@@ -164,7 +164,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | holder 进程 | main 以 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 派生 `app.asar.unpacked/dist/pi-holder/index.cjs`（与 runtime 同机制，`apps/electron/main/holder/` 打包产物，electron-builder `asarUnpack` 增加 `dist/pi-holder/**/*`）；argv：`--socket <path> --pid-file <path> --data-dir <dir>`；env 经 `buildSafeEnv`，不注入任何 token（认证靠通道隔离） |
 | stdin（生命线 + main 专属控制） | main 持写端；holder 挂 `data` 监听使流 flowing（否则 Node 不递送 'end'，事实 A14）；控制帧为一行 JSON：`{"type":"enter-ferry","appVersion":"0.14.0","expected":{"toAppVersion":"0.14.1","piBinarySha256":"<64 hex>"},"ackFifo":"<dataDir>/update/pi-holder-ferry.fifo"}`；写端全部关闭 = EOF = 生命线结束；渡口期间升级脚本以 `stdio[3]` 共持写端（`apps/electron/main/update/platform-updater.ts:125` 的 spawn 由 `stdio: 'ignore'` 改为 `['ignore','ignore','ignore', fd]`，fd 提供者由 main 启动时注入，orchestrator 零改动） |
 | stdout / stderr | holder 日志；main 以 runtime stderr sink 同形态落盘 `<dataDir>/logs/pi-holder-stderr.log`（pi stderr 亦经此落盘） |
-| 控制 socket | `<dataDir>/run/pi-holder.sock`（POSIX；win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`），路径固定不含 pid，监听前 `assertSocketPathLength`；协议 = LF 分隔 JSON（与 pi rpc jsonl 同形，`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/jsonl.js:18` 的对端），一行一帧；pi stdout 行作为字符串原样放在帧的 `lines[]` 内，holder 不解析 |
+| 控制 socket | 经 `IpcEndpoint.addressFor(dataDir, 'pi-holder')` 构造（「跨平台端口」章）：POSIX `<dataDir>/run/pi-holder.sock`、win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`，路径固定不含 pid，监听前 `assertAddressLength`；协议 = LF 分隔 JSON（与 pi rpc jsonl 同形，`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/jsonl.js:18` 的对端），一行一帧；pi stdout 行作为字符串原样放在帧的 `lines[]` 内，holder 不解析 |
 | 连接角色 | runtime 连接：发协议帧（hello / resume / ack / checkpoint / stdin / spawn / kill）；main 连接（仅启动期）：发 `attach`。`enter-ferry` 不在 socket 协议内（收到即 `HOLDER_UNKNOWN_FRAME`） |
 
 ### socket 帧表
@@ -207,20 +207,124 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 ### 渡口序列要点（细节见设计文档「执行层设计」节）
 
 1. install handler 兼容支：`installUpdate` 内 `prepareUpdate` spawn 脚本带 `stdio[3] = holder stdin 写端 fd`；handler 在 `app.quit()` 前向 holder stdin 写 `enter-ferry`。
-2. mac 脚本模板：S5 `open "$APP" 3<&-`；新增 S5b `read -r ack < "$ACK_FIFO"`（阻塞读）；`fail()` 不变。脚本内任何长命子命令 `3<&-`（B-H28 静态断言）。
+2. mac 脚本模板：S5 `open "$APP" 3<&-`；新增 S5b `read -r ack < "$ACK_FIFO"`（阻塞读）；`fail()` 不变。脚本内任何长命子命令 `3<&-`（B-H28 静态断言）。linux 脚本模板不进渡口，只做 PID 等待去上限（「升级脚本模板」节，B-H29 / B-H30）。
 3. before-quit：兼容支只 `runtime.stop()`；其他退出 `runtime.stop()` 后 `holder.stdin.end()` + await holder exit。
 4. 新 main 启动早期：pid 文件 mode = ferry → connect → `attach`（身份比对）→ `attach-ok` → 写 ack FIFO → 派生 runtime（env `TAIJI_PI_HOLDER_SOCKET`）→ runtime `hello` / `resume`；`attach-rejected` 或无升级凭 → 杀光重启 + `COMPAT_FERRY_REJECTED`。
 5. 残留 holder（非渡口）：connect → `hello` 自报非 ferry → `ps` 身份门（cmdline 含 `pi-holder/index.cjs`）→ SIGKILL holder 与记录的 pi pid → 等 socket 关 → 新 holder。
+
+### 升级脚本模板（mac / linux）
+
+| 项 | 变更 |
+|---|---|
+| mac 模板（`updater-script.ts` MAC 段；S5 333–343） | `open "$APP"` 343 → `open "$APP" 3<&-`；新增 S5b：`[ -p "$ACK_FIFO" ] \|\| mkfifo "$ACK_FIFO"`，`read -r ack < "$ACK_FIFO"`（阻塞读 = 内核事件等待，无墙钟），日志 `[stage] S5b ferry-ack wait` / `ferry-ack received`；`fail()` 226–230 不变（直接 exit → fd 3 关闭 → holder 收 pi）。模板变量 `{{ACK_FIFO}}` = `<dataDir>/update/pi-holder-ferry.fifo`（常量在 update/constants.ts） |
+| linux 模板 PID 等待与 mac 统一（`updater-script.ts` LINUX_UPDATER_TEMPLATE 351 起；U21「linux 升级脚本有既有 60s 等待上限，改了。」） | 现状 398–410：`wait_loops` 计数（403）、`-gt 120` → `fail "app still running"`（406–407），120 × 0.5s = 60s 墙钟——ADR-0190 存量清查漏项（mac S0b 241–249 已无上限，注释 242「等父退出无上限（时间机制删除裁决）」）。改为与 mac S0b 同形：`while kill -0 "$PARENT_PID" 2>/dev/null; do sleep 0.5; done`——删计数、删比较、删失败分支；头部注释 349–350「PID 等待 + 60s 超时 abort」改写为「PID 等待无上限（时间机制删除裁决）」；`PARENT_PID` 缺失的 `fail "internal error"`（399–402）保留——那是契约违反不是时间判定。linux 不走渡口（能力表 false），不加 fd 3 / FIFO；后台拉起 `"{{APP_IMAGE_PATH}}" &`（448）不变 |
+| 两平台统一后的等待语义 | 脚本等父进程退出 = 事件驱动（`kill -0` 失败即出循环），无上限；父进程存活期间 `update-result.json` 不写 failed；父进程退出后 sha256 → 备份 → 换装 → done。挂死由用户强制退出收终（ADR-0190）。case：B-H29（模板静态：无计数 / `-gt` / `timeout` / `app still running`）、B-H30（行为：父进程存活期间持续等待不写 failed，父进程退出后走到 done） |
 
 ### 配套路径变更
 
 | 项 | 变更 |
 |---|---|
-| subagent control socket 路径 | `getControlSocketPath()` 去 pid：`<dataDir>/run/subagent-control.sock`（win32 `\\.\pipe\taiji-subagent-<dataDir 哈希>`）；pi env `TAIJI_SUBAGENT_CONTROL_SOCKET`（`packages/runtime/src/infra/subagent-control/engine-launch-env.ts:67`）值跨 runtime 重启仍有效；重连 = 每通道 connect（现状）+ hello runtimeId 拒旧（事实 A10） |
+| subagent control socket 路径 | `getControlSocketPath()` 改经端口取稳定地址 `addressFor(dataDir, 'subagent-control')` 去 pid：POSIX `<dataDir>/run/subagent-control.sock`（win32 `\\.\pipe\taiji-subagent-control-<dataDir 哈希>`——pipe 名无路径段，以 dataDir 哈希隔离多 dataDir）；pi env `TAIJI_SUBAGENT_CONTROL_SOCKET`（`packages/runtime/src/infra/subagent-control/engine-launch-env.ts:67`）值跨 runtime 重启仍有效；重连 = 每通道 connect（现状）+ hello runtimeId 拒旧（事实 A10） |
 | 孤儿收割判据 | 不改（`packages/runtime/src/services/reap-orphan-pi.ts:21` 四条合取）；holder 持有的 pi ppid = holder 不命中；holder 死后 ppid = 1 照收（backstop） |
 | runtime 启动 IPC | `packages/runtime/src/index.ts` 增加 `process.on('disconnect', shutdown)`（先例 `packages/runtime/src/services/plugin-service/plugin-bootstrap-process.ts:56`）：main 崩溃 = IPC 断 = runtime 自退（U20 行 7） |
-| 能力表 | shared 常量 `COMPATIBLE_RESTART_CAPABILITIES = { darwin: true, win32: false, linux: false }`；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变） |
+| 能力表 | shared 派生产物（P15，不再手写布尔）：`COMPATIBLE_RESTART_CAPABILITIES[p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive`，取值 darwin true / win32 false / linux false（P7 取值；P14 linux 维持）；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变，dialog 枝消费点零改动）；归因清单 `blockingTerms` 经 `deriveCompatRestartCapabilities(deriveFsSemantics(p))` 取（B-D9 / B-D11 文案可引用首个否决项） |
 | runtime ↔ holder 连接语义 | socket close 对 runtime 是致命（广播 runtime-failed 后退出，不重连不定时）；holder 死 ⇒ pi 收 EOF ⇒ reaper 兜底 |
+
+## 跨平台端口（执行层前置枝 platform-ports；纯重构，行为不变）
+
+本章写三个端口的接口定义、实现落点、工厂唯一选择点、与 ADR-0200 纪律的接入，以及由 `FsSemantics` 派生的能力表。选型理由见设计文档方案对比「跨平台抽象形态」表与裁决记录 P15。三个端口的共同形态：接口声明「能做什么」，每个平台一个实现说「在这台 OS 上怎么做」，一个工厂函数是唯一读 `process.platform` 的地方——与既有 `createPlatformUpdater()`（`apps/electron/main/update/platform-updater.ts:238`，A 类 bundle 换装策略接口）同形态。三类分叉的变化原因各异（进程树语义 / IPC 端点形态 / 文件系统语义），且是「可用操作集合不同」而非「同一意图不同值」，所以是端口 + 实现而不是 ADR-0200 的能力位；唯一能表示成能力位的是文件系统语义，`FsSemantics` 做成与 `ChromeCapabilities`（`packages/shared/src/platform-capabilities.ts:33`）并列的能力契约。
+
+### ProcessTreeOps（进程树操作）
+
+```ts
+// apps/electron/main/supervisor/process-tree/process-tree-ops.ts
+export interface ProcessTreeOps {
+  /** 后代 pid 枚举（含孙及以下）；与 getDescendantPids 同义——收进后 getDescendantPids 成为一行委托 */
+  enumerateDescendants(rootPid: number): number[]
+  /** 整树杀：倒序先杀后代再杀根，全部 SIGKILL（posix）；windows 走 taskkill /PID /T /F */
+  killTree(rootPid: number, precomputedDescendants?: number[]): void
+  /** 优雅停止信号可用性：POSIX SIGTERM 可被目标 handler 捕获做清理（pi 的 killTrackedDetachedChildren，事实 A13）；Windows 无等价物 */
+  readonly gracefulSignalAvailable: boolean
+  /** 安全杀判定：自身 pid / 非法 pid 恒 false；win32 按 process name 白名单，posix 按 comm 名 */
+  isSafeToKill(pid: number, ownPid: number): boolean
+}
+export function createProcessTreeOps(platform: NodeJS.Platform): ProcessTreeOps
+export function getProcessTreeOps(): ProcessTreeOps  // 模块级单例，首次调用选一次
+```
+
+实现：`posixProcessTreeOps`（`pgrep -P` BFS + `process.kill(pid, 'SIGKILL')`，comm 名判定）/ `windowsProcessTreeOps`（`taskkill.exe /PID <pid> /T /F`，`SAFE_KILL_NAMES` 白名单判定——现 `apps/electron/main/supervisor/windows-process.ts:5` 的 `terminateWindowsProcessTree` 与 `port-discoverer.ts:81` 的 `isSafeToKill` win32 分支并入）。工厂 `createProcessTreeOps` 落 `apps/electron/main/supervisor/process-tree/index.ts`，`switch` 三 case + default throw（表外 fail-fast）。`gracefulSignalAvailable` 是 holder 选「SIGTERM 收 pi 还是直接 SIGKILL」的唯一依据（裁决 P12 的 posix 结论由该位承载；win32 为 false 时 holder 直接走树杀，渡口在 win32 本就永不启用）。散点收进清单：`apps/electron/main/supervisor/process-control.ts:554`（`getDescendantPids` win32 守卫）/ `:575`（`killProcessTree` win32 → taskkill）/ `:613`（`stopRuntimeProcess` win32 分支）、`apps/electron/main/supervisor/port-discoverer.ts:81`（`isSafeToKill`）/ `:157`（`isOwnStaleRuntimePid` win32 提前返回）。
+
+### IpcEndpoint（IPC 端点）
+
+```ts
+// packages/runtime/src/infra/subagent-control/endpoint/ipc-endpoint.ts
+export interface IpcEndpoint {
+  /** 端点地址。family 区分通道族（subagent / subagent-control / pi-holder）；instanceKey 为空 = 跨重启稳定地址（S6、holder 控制 socket），
+   *  非空 = 调用方自带的实例键（现状 pid）。posix 以 dataDir 为根天然隔离多 dataDir；
+   *  win32 pipe 名无路径段，稳定地址以 dataDir 哈希 8 位隔离 */
+  addressFor(dataDir: string, family: string, instanceKey?: string): string
+  /** 启动探活：尝试连接判断是否有人监听；win32 named pipe 无文件系统残留，探活恒 false（现状「启动探活跳过」） */
+  probe(addr: string): boolean
+  /** 监听后是否留下文件系统残留（socket 文件）需要清扫 */
+  readonly leavesFileResidue: boolean
+  /** 地址长度门禁：posix unix socket 104 字节上限 fail-fast（macOS listen 静默失败的防线）；win32 no-op */
+  assertAddressLength(addr: string): void
+}
+export function createIpcEndpoint(platform: NodeJS.Platform): IpcEndpoint
+export function getIpcEndpoint(): IpcEndpoint  // 模块级单例
+```
+
+实现：`unixSocketEndpoint`——`addressFor` = `join(<dataDir>/run, family + (instanceKey ? '-' + instanceKey : '') + '.sock')`，`leavesFileResidue` true，`assertAddressLength` 按 `UNIX_SOCKET_PATH_MAX_BYTES = 104`（`paths.ts:61` 既有常量）throw；`namedPipeEndpoint`——`addressFor` = `\\.\pipe\taiji-<family>-<instanceKey ?? dataDir 哈希 8 位>`，`probe` false，`leavesFileResidue` false，`assertAddressLength` no-op。工厂 `createIpcEndpoint` 落 `packages/runtime/src/infra/subagent-control/endpoint/index.ts`。散点收进：`packages/runtime/src/infra/subagent-control/paths.ts:50`（`getControlSocketPath` win32 分支）/ `:64`（`assertSocketPathLength` win32 跳过）。现状字串逐字保持（B-P4）：`getControlSocketPath(dataDir)` = `getIpcEndpoint().addressFor(dataDir, 'subagent', String(process.pid))` → posix `<dataDir>/run/subagent-<pid>.sock`、win32 `\\.\pipe\taiji-subagent-<pid>`；`assertSocketPathLength(p)` = `getIpcEndpoint().assertAddressLength(p)`。消费方改调用（holder 枝）：S6 = `addressFor(dataDir, 'subagent-control')` → posix `<dataDir>/run/subagent-control.sock`、win32 `\\.\pipe\taiji-subagent-control-<dataDir 哈希>`；holder 控制 socket = `addressFor(dataDir, 'pi-holder')` → posix `<dataDir>/run/pi-holder.sock`、win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`。
+
+### FsSemantics（文件系统语义）与派生能力表
+
+```ts
+// packages/shared/src/fs-semantics.ts
+export type CompatPlatform = 'darwin' | 'win32' | 'linux'
+export interface FsSemantics {
+  /** 换装以单次原子 rename 完成（mac S4 / linux 换装 mv，失败回滚）；win NSIS 安装器非单次 rename。不进 keepsPiAlive 公式，供升级脚本回滚设计消费 */
+  readonly bundleReplaceIsAtomic: boolean
+  /** 渡口换装（main 退出 + bundle 替换）后，运行中 pi 二进制的已驻留页与未驻留页 fault 仍可用。
+   *  mac：inode 存活（A11 / A22）；win32：rename 前提被文件锁否决（A12）；linux AppImage：挂载随主进程退出卸载（A27） */
+  readonly runningBinarySurvivesRename: boolean
+  /** 换装后 dirname(execPath) 路径惰性读解析到新内容（mac A22；linux 挂载拆除后 ENOENT，A27；win32 前提不成立） */
+  readonly lazyReadResolvesNewContentAfterReplace: boolean
+  /** 运行中文件锁阻止换装（win32 true，A12；mac / linux 脚本在旧 bundle 运行中 mv，A15 / A16） */
+  readonly fileLockBlocksReplace: boolean
+  /** stdio[3] 写端继承（渡口收尾依赖）：POSIX true（mac 探针 A21）；win32 保守 false（未实证，fact-check 未核实风险） */
+  readonly supportsFdInheritance: boolean
+}
+export function deriveFsSemantics(platform: CompatPlatform): FsSemantics  // 纯函数，无 IO
+export interface CompatRestartCapabilities {
+  readonly keepsPiAlive: boolean
+  /** 公式中取 false 的项，按公式顺序；空数组 = 无否决项 */
+  readonly blockingTerms: readonly string[]
+}
+export function deriveCompatRestartCapabilities(fs: FsSemantics): CompatRestartCapabilities
+export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, boolean>>  // [p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive
+```
+
+派生规则（唯一公式，`deriveCompatRestartCapabilities` 内写死）：`keepsPiAlive = fs.runningBinarySurvivesRename && fs.lazyReadResolvesNewContentAfterReplace && !fs.fileLockBlocksReplace && fs.supportsFdInheritance`；`blockingTerms` = 按该顺序取值为 false 的项名（`fileLockBlocksReplace` 以「取反后为 false」计）。能力表 `COMPATIBLE_RESTART_CAPABILITIES` 的每一项都是该派生链的调用结果，不是布尔字面量——派生函数是唯一产出方（B-P8）；改能力表 = 改 `deriveFsSemantics` 里的平台事实位，而每个事实位都追溯到一条登记事实。
+
+| 字段 | darwin | win32 | linux（AppImage，唯一发布形态 A28） | 依据 |
+|---|---|---|---|---|
+| bundleReplaceIsAtomic | true | false | true | mac S4 单次 `mv $APP.new $APP`（A15 :324–331，失败回滚）；linux `mv $NEW_FILE $APP`（A16 :433–437，失败回滚）；win NSIS 安装器多文件替换非单次 rename（A12 域，未逐项实证，不入公式） |
+| runningBinarySurvivesRename | true | false | false | mac inode 存活（A11 / A22 探针）；win32 rename 被文件锁否决（A12）；linux 挂载随主进程退出卸载，未驻留代码页 fault SIGBUS 风险（A27，上游源码实证、本机无法复核） |
+| lazyReadResolvesNewContentAfterReplace | true | false | false | mac S4 后惰性读得 v2（A22）；win32 换装前提不成立；linux 挂载拆除后路径查找 ENOENT（A27）；deb / rpm 形态为 true（A29）但未发布 |
+| fileLockBlocksReplace | false | true | false | mac / linux 脚本在旧 bundle 运行中 mv（A15 / A16；electron-updater 亦在旧进程存活时 rename 换装，A27 说明列）；win32 运行中 exe 被锁致安装器失败（A12） |
+| supportsFdInheritance | true | false | true | mac 探针 A21（fd 3 持有 / 脚本退出即 EOF）；win32 保守 false（未实证，不改变结论）；linux POSIX 语义同族（未探针，保守沿用） |
+| keepsPiAlive（派生） | true | false | false | blockingTerms：darwin 无；win32 = runningBinarySurvivesRename, fileLockBlocksReplace, supportsFdInheritance（首要否决项 fileLockBlocksReplace，B-P6）；linux = runningBinarySurvivesRename, lazyReadResolvesNewContentAfterReplace（首要否决项 runningBinarySurvivesRename，根因 = 挂载语义 A27，B-P7） |
+
+取值与第二簇手写表 `{ darwin: true, win32: false, linux: false }` 逐项相等（B-P8 的「行为与收进前一致」）；P7 的取值不变，变的是产出形态。linux 翻 true 的唯一路径 = 改 `runningBinarySurvivesRename` 与 `lazyReadResolvesNewContentAfterReplace` 两位的依据（staged runtime cache 落地让 pi 的 execPath 脱离挂载点），条件清单见设计文档显式不做表 linux 行。
+
+### 与 ADR-0200 纪律的接入
+
+| 件 | 接入 |
+|---|---|
+| 门禁 `.githooks/check_platform_divergences.py` | 扫描范围已是全仓 staged 新增行（`SCAN_EXCLUDE` 137–139 之外全扫），无需扩；改的是允许清单 `PLATFORM_SITE_ALLOWLIST`（30 起）：`apps/electron/main/update/*`（75）与 `apps/electron/main/supervisor/*`（77）两条整目录 `process-platform` 放行收窄为端口实现文件 + 工厂文件——保留 `apps/electron/main/update/platform-updater.ts`（`createPlatformUpdater` 既有 switch，238–242），新增 `apps/electron/main/supervisor/process-tree/*`、`packages/runtime/src/infra/subagent-control/endpoint/*`、`packages/shared/src/fs-semantics.ts`（`platform-literal` 模式：派生函数按 'darwin' / 'win32' / 'linux' 字面 switch）；`apps/electron/main/holder/*` 不放行——holder 只消费端口。效果：端口实现文件之外新增 `process.platform` 分支 → 红（B-P9） |
+| 语义登记 `docs/architecture/cross-platform-divergences.md` | 加「升级与进程编排」小节，落既有「七、进程 / 环境 / 更新（main 层）」节下续接（7.11 起；该文档「四」已是「DPI 与缩放」，任务书的「四」与现状撞号，按文档现状归七）；三个真变异各一条：`gracefulSignalAvailable`（os-capability，7.1 win 无优雅停机已有条目，续接）、`leavesFileResidue`（os-capability）、`fileLockBlocksReplace`（os-capability，7.5 win 无更新回滚已有条目，续接），各含退役条件 |
+| constraints.json | 新增一条 machine 型约束：三端口工厂是 `apps/electron/main/{update,supervisor,holder}/` 与 `packages/runtime/src/infra/` 内唯一 `process.platform` 持有点，执行方式 = `check_platform_divergences.py` 允许清单（与 C-ui-01 同机制、不同作用域），platform-ports 枝同 PR 登记，`node scripts/validate-constraints.mjs` 校验 |
+| 测试形态 | 既有套件是行为基线：`apps/electron/main/test/process-control.test.ts`（8 用例）、`apps/electron/main/test/port-discoverer.test.ts`（13）、`packages/runtime/src/__tests__/infra/subagent-control/sweep.test.ts`（20）；`fs-semantics` 的契约测试与 `packages/shared/src/__tests__/platform-capabilities.test.ts` 同形态（派生纯函数逐平台断言）；既有套件未覆盖的分支由 B-P2 / B-P4 的同输入对拍补齐 |
 
 ## 外部接口
 
@@ -253,7 +357,7 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | main gateway install handler：`triggerRestart` 为 true 之后、`app.quit` 之前（接缝位于替换脚本已 detached spawn 之后——`orchestrator.ts:512` → `platform-updater.ts:125-132`，脚本等父 PID 退出才换装） | `resolveCompatDisposition(manifest.compat, currentVersion)` 选分支：incompatible → 非兼容对话框已确认 → 现状 `app.quit`；compatible → `CompatibleRestartHandler.onCompatibleRestart(context)`；兼容支且能力表为 true 时在 `app.quit()` 前向 holder stdin 写 `enter-ferry`（api.md「holder 协议」） | compat 缺失 / 损坏 / 无条目 → 不兼容支（记对应错误码）；能力表 false 平台不写 enter-ferry，走 B-D6 回落 |
 | main 兼容支接缝 `CompatibleRestartHandler`（接口：`onCompatibleRestart(context: { fromVersion, toVersion }): Promise<void>`；默认绑定 = 现状全量重启） | 执行层落地后替换绑定；本设计只定义接口与默认绑定 | 未绑定 → 显式回落全量重启并记 `COMPAT_EXECUTION_LAYER_UNBOUND`，不声称保留任务 |
 | renderer 确认对话框两处入口：侧栏 `UpdateButton.vue:151-168`（`sidebar.update.*`）+ 设置页 `UpdateCheckCard.vue:212-231`（`settings.system.*`），共用 `useUpdateInstallActions` | 按 `latestRelease.compat.decision` 与 `keepsPiAlive`（preload 只读通道，见「preload 只读通道」行）选文案与按钮（P1 裁决）：incompatible 或缺 compat：警告文案 +「退出并升级」+「稍后」，标注「需完全退出」（B-D10）；compatible ∧ keepsPiAlive：现有标题与按钮 + 正文换 `confirmInstallKeptAlive`（去掉「将中断当前所有任务」子句）+ 标注「重启不中断 pi」（B-D8）；compatible ∧ ¬keepsPiAlive：现有文案 + 标注「兼容升级，但本平台暂不支持保活 pi，重启会中断」（B-D9）。标注行 testid 两处各加 `update-confirm-pi-interruption` / `settings-update-confirm-pi-interruption`，文案 key `piInterruptionKeptAlive` / `piInterruptionInterrupted` / `piInterruptionFullExit`（renderer locale 与 ui locale 两组同后缀，`confirmInstallKeptAlive` 同补）；非兼容变体两处同改——testid `update-confirm-incompatible` / `update-postpone`、`settings-update-confirm-incompatible` / `settings-update-confirm-postpone` | compat 缺失 → 非兼容文案；`keepsPiAlive` 取不到（通道未下发）→ 按 false 显示「会中断」，不显示「不中断」 |
-| preload 只读通道 `getCompatibleRestartCapability(): { keepsPiAlive: boolean }`（P1）与 shared 纯函数 `resolvePiInterruptionLabel(decision, keepsPiAlive)` | main 启动时算一次：`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`——能力表是 shared 常量（初值 darwin true / win32 false / linux false，P7 本簇落定），`compatibleRestartHandlerBound` = 兼容支接缝不是默认绑定；改能力表为 true 的前置 = 同一 PR 绑定执行层。renderer 两处弹框据 `decision` 与 `keepsPiAlive` 选标注（`kept-alive` / `interrupted` / `full-exit`） | 两条件缺一 → `keepsPiAlive=false`（B-D11：能力表被误开也不显示「不中断」） |
+| preload 只读通道 `getCompatibleRestartCapability(): { keepsPiAlive: boolean }`（P1）与 shared 纯函数 `resolvePiInterruptionLabel(decision, keepsPiAlive)` | main 启动时算一次：`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`——能力表是 shared 派生产物（darwin true / win32 false / linux false；P7 取值，P15 起由 `deriveFsSemantics` 派生，派生函数是唯一产出方 B-P8），`compatibleRestartHandlerBound` = 兼容支接缝不是默认绑定；改能力表为 true 的前置 = 同一 PR 绑定执行层。renderer 两处弹框据 `decision` 与 `keepsPiAlive` 选标注（`kept-alive` / `interrupted` / `full-exit`） | 两条件缺一 → `keepsPiAlive=false`（B-D11：能力表被误开也不显示「不中断」） |
 | shared `LatestReleaseInfo` | 新增可选字段 `compat?: CompatVerdictSummary`（`decision` / `reasons`）；preload 与 renderer `lib/ipc.ts` 全字段直通（事实 X6），类型 SSOT 在 shared；数据层到达 main 须下方三处接入 | 缺字段 = 走不兼容分支 |
 | main `apps/electron/main/release-checker.ts:489-490` manifest 惰性拉取条件 | `needsManifest = targetAssets.some((a) => a.sha256 === undefined)` 须扩为「目标资产缺 sha256 或 `info.compat` 缺失」——GitHub 源由 `asset.digest` 提供 sha256 时现状不拉 manifest，compat 到不了 main | 条件不扩 → compat 恒缺失 → 升级时恒走不兼容支（B-C6） |
 | main `apps/electron/main/release-checker.ts:636-652` `parseManifestAssets` | 现状只提取 `assets[*].{sha256, size}`、顶层其他键丢弃；须并列提取顶层 `compat` 原样对象（校验交给 `manifest-validate`，不在解析层裁剪） | 不接入 → compat 在解析层被丢（B-C6） |
@@ -263,6 +367,8 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | main 启动期（派生 runtime 之前）holder 处置 | 读 pid 文件 → connect → `hello`：ferry 且有升级凭（`update-result.json` status = done 且 version = 本版本）→ `attach` → ack FIFO → 派生 runtime；否则 stale → `ps` 身份门 → SIGKILL → 等 socket 关 → 新 holder | connect 失败 = 无 holder，全新启动；不等待不定时 |
 | `apps/electron/main/update/platform-updater.ts:125` 脚本 spawn | `stdio: 'ignore'` → `['ignore','ignore','ignore', holderStdinWriteFd]`（fd 提供者由 main 启动时注入 platform-updater 模块，orchestrator 零改动）；仅 mac / linux 脚本（win 不走渡口） | 提供者未注入（holder 未运行）→ 退回 `stdio: 'ignore'`，升级仍可进行但不保 pi |
 | mac 升级脚本模板（`apps/electron/main/update/updater-script.ts:343` `open` 行） | `open "$APP" 3<&-`；新增 S5b FIFO ack（`{{ACK_FIFO}}` 模板变量 = `<dataDir>/update/pi-holder-ferry.fifo`，常量在 `update/constants.ts`） | FIFO 读阻塞 = 事件等待；`fail()` 路径不变 |
+| linux 升级脚本模板 PID 等待段（`apps/electron/main/update/updater-script.ts:398`） | 删 `wait_loops` 计数与 `-gt 120 → fail "app still running"` 分支，循环体与 mac S0b 同形（U21「linux 升级脚本有既有 60s 等待上限，改了。」）；头部注释「60s 超时 abort」同步改写；linux 不进渡口（能力表 false），不加 fd 3 / FIFO（B-H29 / B-H30） | 父进程永不退出 → 脚本持续等待，由用户强制退出收终（ADR-0190）；不再有 60s 放弃路径 |
+| 三端口接入点（散点：`apps/electron/main/supervisor/process-control.ts:554` / `:575` / `:613`、`apps/electron/main/supervisor/port-discoverer.ts:81` / `:157`、`packages/runtime/src/infra/subagent-control/paths.ts:50` / `:64`） | platform-ports 枝：散点改为一行委托（`getDescendantPids` → `ops.enumerateDescendants`、`killProcessTree` → `ops.killTree`、`isSafeToKill` → `ops.isSafeToKill`、`getControlSocketPath` → `endpoint.addressFor(...)`、`assertSocketPathLength` → `endpoint.assertAddressLength`）；调用方经模块级单例 `getProcessTreeOps()` / `getIpcEndpoint()` 持端口（工厂在首次调用时按 `process.platform` 选一次，选择点只在工厂内）；能力表 `COMPATIBLE_RESTART_CAPABILITIES` 改派生（「跨平台端口」章） | 纯重构行为不变：B-P2 / B-P4 同输入对拍 + 既有套件；端口实现文件之外新增 `process.platform` → 门禁红（B-P9）；能力表定义被手写字面量替换 → B-P8 红 |
 | runtime `packages/runtime/src/infra/pi/rpc-client.ts:397`（spawn）/ `:467`（stdout 行读取）/ `:723`（sendRaw）/ `:1176`（kill） | 改经 holder socket：spawn → `spawn` 帧；行读取 → `frames`；sendRaw → `stdin` 帧；kill → `kill` 帧；`wireProcessHandlers` 的三流 'error' 接线改为 socket 'error' / 'close' 接线（close = 致命） | socket 不可用 → `HOLDER_SOCKET_UNAVAILABLE` 显式失败，不回退直连 spawn（否则两个 pi 父模型并存） |
 | runtime `packages/runtime/src/services/startup-reattach.ts:4` restore 路径 | 先 `hello` 查 holder 已持有实例，有则 `resume`（接管），无则 `spawn`（现状） | — |
 | runtime `packages/runtime/src/index.ts:1735` 信号接线处 | 增加 `process.on('disconnect', () => shutdown('disconnect'))`（U20 行 7：main 崩溃 → runtime 自退） | 无 IPC 通道（CLI / 测试直跑）时事件不触发，行为不变 |
