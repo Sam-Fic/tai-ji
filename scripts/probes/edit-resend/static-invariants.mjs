@@ -191,11 +191,13 @@ function scanPatterns(stripped, patterns) {
   return hits
 }
 
-/** 提取 editAndResend* 函数体文本（function 声明形态；对象字面量箭头属性形态单独处理）。
+/** 提取 edit-resend 新增代码路径的函数体文本（function 声明形态；对象字面量箭头属性形态单独处理）。
+ *  扫描面 = editAndResend* 全族 + wave-1 新增模块级 helper（P-07-7 扫描面扩大）。
  *  返回 [{name, line, text}]。 */
+const SCAN_FUNCTION_NAMES = 'editAndResend\\w*|refetchHistoryBestEffort'
 function extractFunctionDeclarations(stripped) {
   const bodies = []
-  const re = /(?:async\s+)?function\s+(editAndResend\w*)\s*\(/g
+  const re = new RegExp(`(?:async\\s+)?function\\s+(${SCAN_FUNCTION_NAMES})\\s*\\(`, 'g')
   let m
   while ((m = re.exec(stripped))) {
     const open = stripped.indexOf('{', m.index + m[0].length)
