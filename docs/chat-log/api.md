@@ -119,7 +119,7 @@
 | 模型切换行 | packages/core/src/domain/chat/effects/registry.ts:825-850 | 由记录派生 | `entry`(model_change) 记录 | 可得 | R1 |
 | 交接指令行（handoff 提示行） | packages/core/src/domain/chat/message-turns.ts:262-271；派生点 packages/core/src/domain/chat/apply-entry-convert.ts | 由记录派生 | `entry`(user) 记录全文 = HANDOFF_PROMPT_TEMPLATE → reducer 派生 | 可得 | R1 |
 | 变更集卡（ChangeSetCard） | packages/ui/src/features/chat/Turn.vue:260、:595；消费点 packages/core/src/domain/chat/effects/registry.ts:945-961 | 记录 | `file_changes` 记录（key = hostKey；`changeSetInvalidated` = 同 key status 翻转） | 可得；冷启动种子沿用静态解析（登记表 #10 双管线差异不变，重审触发见 design.md 显式不做） | R3 |
-| 停止 / 截断提示行（「已停止：回复尚未开始」/ 长度上限 / 内容过滤） | packages/core/src/domain/chat/effects/complete-streaming.ts:85-97、:141-157 | 记录（新） | `notice{kind:'turn-stopped' \| 'turn-truncated'}` 由 runtime 产（取代 core 消费方派生）+ `turn_complete` 记录 | 可得（同 runtime 生命周期；快照 `notices` 段随整体替换重投影，T-f F7）。投影守卫（effects/notice-record.ts `shouldProjectTurnStopped`）= 本回合无 assistant **产出**（content / toolCalls / thinking / contentBlocks 任一非空即挡）且未见非 abort 终态——pi 1.0.0 的 `streamAssistantResponse` 在 abort 早于流 start 时仍 `emit(message_start{finalMessage})`（占位恒建），旧「有气泡即挡」判据会使本行结构性不可达（2026-11-30 R3 真机红后改判据） | R3 |
+| 停止 / 截断提示行（「已停止：回复尚未开始」/ 长度上限 / 内容过滤） | packages/core/src/domain/chat/effects/complete-streaming.ts:85-97、:141-157 | 记录（新） | `notice{kind:'turn-stopped' \| 'turn-truncated'}` 由 runtime 产（取代 core 消费方派生）+ `turn_complete` 记录 | 可得（同 runtime 生命周期；快照 `notices` 段随整体替换重投影，T-f F7）。投影守卫（`packages/core/src/domain/chat/effects/notice-record.ts` 的 `shouldProjectTurnStopped`）= 本回合无 assistant **产出**（content / toolCalls / thinking / contentBlocks 任一非空即挡）且未见非 abort 终态——pi 1.0.0 的 `streamAssistantResponse` 在 abort 早于流 start 时仍 `emit(message_start{finalMessage})`（占位恒建），旧「有气泡即挡」判据会使本行结构性不可达（2026-11-30 R3 真机红后改判据） | R3 |
 | stream_warn 健康警告行 | packages/core/src/domain/chat/effects/registry.ts:534-541 | 记录（新） | `notice{kind:'stream-warn'}` | 可得（同 runtime 生命周期；快照 `notices` 段随整体替换重投影，T-f F7） | R2 |
 | pi 崩溃恢复横幅（RespawnNoticeBar） | packages/ui/src/features/chat/RespawnNoticeBar.vue:4-30；写点 packages/core/src/domain/chat/store.ts:1211 | 记录（新） | `notice{kind:'pi-respawn', variant}` | 可得（同 runtime 生命周期；快照 `notices` 段随整体替换重投影，T-f F7；runtime 重启后随文件重种子消失 = 现状一次性语义，未决点 U10） | T2, R3 |
 | skill 注入提示行（SkillNoticeInline） | packages/renderer/src/composables/panel/useSkillNoticeStream.ts:1-30、:120 | 记录（新） | `notice{kind:'skill', details}`（现为会话内存态 + ring 回放碰运气） | 可得（runtime 记录 + 快照 `notices` 段，T-f F7；DOM 内联行对含 `<taiji-skill/>` 的发送文本结构性不可达，覆盖面断在记录侧） | R3 |
@@ -167,3 +167,13 @@
 | core 投影折叠器 | ` packages/core/src/domain/chat/store.ts`（`hydrate` / `reconcileHistory` → `applySnapshot`）与 `effects/registry.ts`（记录 case） | `投影 ≡ fold(快照 ⊕ 记录 ⊕ inflight ⊕ delta)`；删除合并启发式 | — |
 | 回合级在途派生点改源（core） | `isGenerating` 族：packages/core/src/domain/chat/store.ts:549-563、:566-568、:578； packages/core/src/domain/chat/derive-status.ts:66-68、:135； packages/core/src/domain/chat/turn-derived.ts:23-31；sealed guard packages/core/src/domain/chat/effects/registry.ts:217 | 全部改为记录派生（`turnInFlight` = `turn_start` 占位后无 `turn_complete`；末块闭合 = `block_end` 未到；occupancy 为交叉校验），逐点清单见 design.md「回合级在途派生点改源」表（C#6）；sealed guard 只对 text / thinking 块套用「块闭合即拒」，tool_call_start / update 改 toolCallId 锚定 + `tool_end` 闭合门控（C#9） | — |
 | renderer / mobile / btw 入口 | 桌面：packages/renderer/src/composables/features/sidebar/useSidebar.ts:587-593（`registerAuxiliaryRefresh` focused-history）、 packages/core/src/domain/chat/useChat.ts:826（`ensureStreamSubscription`）；mobile：packages/mobile-renderer/src/App.vue:217-224 connected watch **直调** `refreshHistory(activeSessionId)`（经 packages/mobile-renderer/src/shell/app-runtime.ts:545-547，不经 `registerAuxiliaryRefresh`，B#2）；btw：packages/renderer/src/stores/btw-replay.ts:72-79（`getHistory(线 sessionId)` → `store.hydrate`；头注 :5-6 漂移顺手修复，B#1） | 三条入口只调用 `session.history` + `session.subscribe(fromSeq=W)`，不持有合并逻辑；resync-entries 枝必须覆盖 mobile 直调路径 | 失败 → warn，下次时机重试（现状） |
+
+## 编号对照
+
+| 编号 | 含义 |
+|---|---|
+| D1 / D2 / D5 | 设计阶段的接口、事实核查与存储决策组编号。 |
+| F6 / F7 / F8 | 事实核查中记录、提示行快照与重放相关条目。 |
+| P10 / P13 | 设计风险与待裁决项编号。 |
+| R1 / R2 / R3 | 记录完备、记录重放、可显示内容重同步验收 case。 |
+| S1 / S3 | 静态约束与安全边界验收 case。 |

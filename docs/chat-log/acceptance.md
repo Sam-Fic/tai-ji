@@ -38,3 +38,13 @@
 | G2 | 轻量：静态扫描——`packages/ui/src/features/chat/` 流式容器零 `mask-image` / `filter` / `backdrop-filter`（AggregateTape 渐隐改为覆盖层）；`@keyframes` 与 `transition` 只含 transform / opacity；屏外动画有 `animation-play-state: paused` 路径 | node packages/core/probes/chat-log/gpu-static-scan.mjs | exit:0;contains:GPU_STATIC_OK | gpu-compositor | | 轻量 | | | |
 | G3 | 真机：content-visibility——长会话滚动后屏外 turn 元素 computed `content-visibility: auto`、屏外 running 动画 `animation-play-state: paused`（computed 值经扩展版 lib 的可配置 styleProbes 读取），视口内元素不受影响 | node e2e/chat-log/offscreen-turns.mjs --repo . --artifacts-dir .run/chat-log-artifacts/offscreen-turns | exit:0;contains:OFFSCREEN_OK | gpu-compositor | | 真机 | 600000 | app-instance | |
 | K1 | 轻量：ack 合并——真实 message-bus 实例 + 出站队列（记录 `send` 调用的假 ws）：消费方 ack 滞后时同块 3 条 delta 合并为 1 条且文本 concat 正确、记录顺序不变；ack 及时时不合并 | cd packages/runtime && node --import tsx probes/chat-log/conflation-ack.mts | exit:0;contains:CONFLATION_OK | conflation-ack | | 轻量 | | | |
+
+## 编号对照
+
+| 编号 | 含义 |
+|---|---|
+| P1 / P2 / P4 | 性能对比、批偏移、thinking 按需拉取验收 case。 |
+| R1 / R2 / R3 | 记录完备、记录重放、可显示内容重同步验收 case。 |
+| S1 / S2 / S3 / S4 / S5 | 静态约束、源码扫描与安全边界验收 case。 |
+| D2 / D8 | 设计阶段第二组事实核查与第八组决策编号。 |
+| F7 | 提示行随快照整体替换后重投影的设计项。 |

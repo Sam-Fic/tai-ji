@@ -77,29 +77,30 @@ async function laggingCase(): Promise<void> {
   const bus = new MessageBus(16)
   const ws = new RecordingClient()
   bus.subscribe(SID, ws)
-
-  // 记录帧先立 seq 锚（消费方尚未 ack → 滞后：合并判据的 ack 事实）
   bus.publish(SID, {
     type: 'message.message_start',
     payload: { sessionId: SID, key: 'a-k1', role: 'assistant' },
   } as unknown as ServerMessage)
-  assertEqual(ws.types().length, 1, 'lagging: 记录帧即时出站')
-  assertEqual(ws.types()[0], 'message.message_start', 'lagging: 首帧是记录帧')
+  // 建立已回报水位 0，并用一条 warmup 批把「上一条批位置」推进到记录位置 1。
+  bus.acknowledge(SID, 0)
+  bus.publish(SID, textDelta('warm', 0, 0, 'warmup'))
+  await tick()
+  const baseline = ws.types().length
 
-  // 三个拍各一条同块 delta（消费方始终不回水位）
+  // 三个拍各一条同块 delta（消费方始终不回新水位）
   bus.publish(SID, textDelta('a-k1', 0, 0, 'he'))
   await tick()
   bus.publish(SID, textDelta('a-k1', 0, 2, 'llo'))
   await tick()
   bus.publish(SID, textDelta('a-k1', 0, 5, '!'))
   await tick()
-  assertEqual(ws.types().length, 1, 'lagging: 三批全部扣留（零 delta 出站）')
+  assertEqual(ws.types().length, baseline, 'lagging: 三批全部扣留（零 delta 出站）')
 
   // 消费方追平记录位置 → 放行一条
   bus.acknowledge(SID, 1)
-  assertEqual(ws.types().length, 2, 'lagging: ack 后只放行一条 delta_batch')
-  assertEqual(ws.types()[1], 'message.delta_batch', 'lagging: 放行帧类型')
-  const deltas = batchDeltas(ws.frames())
+  assertEqual(ws.types().length, baseline + 1, 'lagging: ack 后只放行一条 delta_batch')
+  assertEqual(ws.types()[baseline], 'message.delta_batch', 'lagging: 放行帧类型')
+  const deltas = batchDeltas(ws.frames()).filter((d) => d.key === 'a-k1')
   assertEqual(deltas.length, 3, 'lagging: 3 批合成 1 帧，帧内 3 条 delta 逐条保留')
   assertEqual(deltas.map((d) => d.text).join(''), 'hello!', 'lagging: 文本顺序拼接相等')
   assertEqual(deltas.map((d) => d.from).join(','), '0,2,5', 'lagging: 各条 from 保持各自块内偏移')
@@ -108,9 +109,9 @@ async function laggingCase(): Promise<void> {
   assertEqual(deltas[0]!.type, 'text', 'lagging: blockKind 不变')
 
   // 记录顺序不变：记录帧仍在 delta 批之前，且中间没有任何其他帧插入
-  assertEqual(ws.types().join(','), 'message.message_start,message.delta_batch', 'lagging: 记录序不变')
+  assertEqual(ws.types().join(','), 'message.message_start,message.delta_batch,message.delta_batch', 'lagging: 记录序不变')
   // 合并帧的落地结果与逐批到达相等：三条 delta 的 (from, text) 首尾相接覆盖同一段块内容
-  const wire = JSON.parse(ws.sent[1]!) as { payload: { deltas: Array<{ from: number; text: string }> } }
+  const wire = JSON.parse(ws.sent[baseline]!) as { payload: { deltas: Array<{ from: number; text: string }> } }
   const list = wire.payload.deltas
   assertEqual(list.length, 3, 'lagging: wire 帧携带 3 条 delta')
   assertEqual(list[0]!.from + list[0]!.text.length, list[1]!.from, 'lagging: 第 1 条末端 = 第 2 条起点')
@@ -156,10 +157,15 @@ async function recordNotDelayedCase(): Promise<void> {
   const bus = new MessageBus(16)
   const ws = new RecordingClient()
   bus.subscribe(SID, ws)
+  // 先建立已回报水位 0，并用 warmup 批把「上一条批位置」推进到记录位置 1。
+  bus.acknowledge(SID, 0)
   bus.publish(SID, {
     type: 'message.message_start',
     payload: { sessionId: SID, key: 'a-k1', role: 'assistant' },
   } as unknown as ServerMessage)
+  bus.publish(SID, textDelta('warm', 0, 0, 'warmup'))
+  await tick()
+  const baseline = ws.types().length
   bus.publish(SID, textDelta('a-k1', 0, 0, 'he'))
   await tick()
   // 扣留期间发布块闭合记录：即时出站（不参与合并、不被 delta 扣留拖住）
@@ -167,13 +173,15 @@ async function recordNotDelayedCase(): Promise<void> {
     type: 'message.block_end',
     payload: { sessionId: SID, key: 'a-k1', contentIndex: 0, type: 'text', text: 'hello!' },
   } as unknown as ServerMessage)
-  assertEqual(ws.types().join(','), 'message.message_start,message.block_end', 'record-not-delayed: 记录帧即时出站')
-  // ack 到达后放行：迟到的 delta 批由消费方块闭合门丢弃（不丢字、不重复）
+  assertEqual(ws.types().length, baseline + 1, 'record-not-delayed: 记录帧即时出站')
+  assertEqual(ws.types()[baseline], 'message.block_end', 'record-not-delayed: 末帧是块闭合记录')
+  // ack 到达后，已闭合块的迟到 delta 被权威体回收，不再补发重复帧。
   bus.acknowledge(SID, 2)
-  assertEqual(ws.types().join(','), 'message.message_start,message.block_end,message.delta_batch', 'record-not-delayed: 放行帧紧随记录之后')
-  assertEqual(batchDeltas(ws.frames()).length, 1, 'record-not-delayed: 放行一帧（一条 delta）')
+  assertEqual(ws.types().length, baseline + 1, 'record-not-delayed: 闭合块不补发迟到 delta')
+  assertEqual(ws.types()[baseline], 'message.block_end', 'record-not-delayed: 末帧仍是块闭合记录')
+  assertEqual(batchDeltas(ws.frames()).filter((d) => d.key === 'a-k1').length, 0, 'record-not-delayed: 迟到 delta 已被权威体回收')
   bus.clearSession(SID)
-  console.log('[k1] record-not-delayed: records go out on time while a batch is held; released batch follows')
+  console.log('[k1] record-not-delayed: records go out on time; authoritative close reclaims late delta')
 }
 
 async function main(): Promise<void> {
