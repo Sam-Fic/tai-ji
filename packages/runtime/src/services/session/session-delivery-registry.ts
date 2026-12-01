@@ -2136,8 +2136,10 @@ export function createSessionDeliveryRegistry(
       const rt = runtimes.get(sessionId)
       if (!rt) return
       rt.disposed = true
+      // dispose 同清（A-02-03 wave-2.5；R1-14 wave-3 核实收编）：清空由上方 notifyWaiters
+      // 内的快照→clear→唤醒承载——dispose 同步执行、两步之间无可插入等待者的同步点
+      //（resolver 续体走微任务），独立二次 clear 是空操作重复保险，不保留。
       notifyWaiters(rt) // disposed 后等待者不悬挂（B3：唤醒后循环首查 disposed 即返回）
-      rt.holdWaiters.clear() // [A-02-03 wave-2.5] dispose 同清：终态运行时不再持有 resolver 引用
       rt.unsubClient?.()
       rt.unsubSettled?.()
       rt.handle.dispose()
