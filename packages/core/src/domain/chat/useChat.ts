@@ -585,6 +585,67 @@ async function handleCancelPendingDelivery(sid: string, clientUuid: string, deps
   }
 }
 
+/**
+ * [edit-resend] 受理后记账（send 与 editAndResend 两通路共用——原 submitNewMessage 尾段
+ * 原样上提为模块级单源，行为逐字节不变；handleSessionDelivery 同款模块级形态，chat 经参
+ * 注入）：受理确认到达 → 气泡上屏 + 占位记账（此后送达回执 message_end(user) ① 标记匹配
+ * 抵消，D7 direct 投递路径抵消机制保留）。极端时序检查：message_end 送达回执先于 submit
+ * reply 到达（reply 与事件帧异通道无顺序契约）时派生视图已 delivered——气泡照常上屏（事实
+ * 成立），跳过 inflight 记账（回执已消费，记账永无抵消配额——泄漏）。判定谓词复用
+ * findDeliveryEntry 单一实现（[MF-1-4] 禁内联 find 漂移）。
+ */
+function applyAcceptedSubmit(
+  chat: ChatStoreInstance,
+  sid: string,
+  segments: Segment[],
+  clientUuid: string,
+  reply: DeliverySubmitReply,
+): void {
+  chat.appendUser(sid, segments, clientUuid)
+  // [chat-flow-consistency F1] 提交序号 +1（提交事实在产生处标记）：submitNewMessage 是
+  // send / editAndResend 通路的共同上提点（F-D 提交编排单点），此处递增即覆盖全部
+  // 用户提交路径。对话流滚动跟随的 force 回底 watch 消费本序号（不再从「尾部新增 user
+  // 消息」数据变化推断）——morph 回执重建 / 外来直发复用 user 消息身份尾插但不动本序号，
+  // 不再误触发强拉回底。递增置于受理确认后（与气泡上屏同点），RPC 失败路径不产生序号。
+  chat.bumpSubmitSeq(sid)
+  if (findDeliveryEntry(sid, clientUuid)?.state !== 'delivered') {
+    chat.incrementInflight(sid, 1)
+  }
+  // dispatching 空窗占位（填 isGenerating 空窗，让停止按钮/输入可用性立即翻转）：
+  // message_start 到达自动清；非 direct 投递路径由 session.delivery 帧的 morph 编排回收；
+  // 命令挂起（handled disposition 交互挂起等）由 session.deliveryHandled 终局清
+  //（U2①）——事件驱动收尾，无墙钟兜底（ADR-0122）。
+  chat.addPendingSend(sid)
+  // [pi1-disposition-chat-flow U2⑤] 命令条目登记（受理回执 isCommand，内核 D2 识别结果）：
+  // handled 通知/孤儿对账的操作域（命令条目 = 永无 message_end 回执的唯一条目族，见
+  // handledDeliveryTargets 注）；收尾凭据 = session.deliveryHandled 终局通知（U2①）或
+  // 命令失败 toast（U2③）。isCommand 缺省（旧 runtime）= 普通消息，链路零变化。
+  // （原 U2⑤ 30s 空窗计时器豁免随计时器整体退役——ADR-0122 时间平抑红线，收尾全事件驱动。）
+  if (reply.isCommand === true) {
+    registerHandledDeliveryTarget(sid, clientUuid)
+  }
+}
+
+/**
+ * [edit-resend] 编辑重发失败后的 history 重拉（best-effort：reconcileHistory 以服务端基线
+ * 为准、只保护流式尾部——撤回 reply 驱动的刷新同款形态）。失败只 warn 不重抛（撤回同款
+ * 降级：对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏调用方的 fire-and-forget 契约）。
+ */
+async function refetchHistoryBestEffort(
+  sid: string,
+  chat: ChatStoreInstance,
+  deps: UseChatDeps,
+): Promise<void> {
+  try {
+    const history = await deps.chatApi.getHistory(sid)
+    chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
+  } catch (e) {
+    // best-effort 降级：重拉失败只 stale 不失真（树回退事实在 runtime 侧已成立/已确证失败），
+    // 对话流由下次切入/刷新的既有主动拉收敛。
+    console.warn(`[useChat] post-edit-resend history refresh failed for ${sid}:`, e)
+  }
+}
+
 /** subagent.directive：`@` 定向消息的可见气泡信号（composer-symbol-system §3.3.3a
  * live 链路）。runtime event-adapter 在 extension 留痕 custom_message entry 落盘后
  * 广播（message_end 锚定）；同 entry 的 message.customStart 前置帧走 generic 通路
@@ -894,6 +955,52 @@ export function ensureStreamSubscription(
  */
 
 /**
+ * 提交文本/段准备（send 与 editAndResend 两通路共享的单源构造——edit-resend 提取；
+ * handleSessionDelivery 同款模块级形态，deps 经参注入）：needsBackfill 谓词判定 +
+ * segments.json sidecar 写入（fire-and-forget）+ msg-id-mapper 标记尾附。返回标记后
+ * 文本与 needsBackfill（调用方据后者决定 segments 快照是否上网）。
+ *
+ * 最小写入：纯文本消息（全部 segment 为 text）跳过 sidecar + 标记——重开时 textToSegments
+ * 降级与结构化回填渲染等价，只有非纯文本段（image/file/skill/mention/handoff）的 badge
+ * 依赖映射回填。谓词对未知新类型默认保留写入（≠ text/slash 即写），失败方向安全。
+ * 不变式：sidecar 条目存在 ⟺ 映射 custom entry 存在（两侧同谓词门控）。
+ * [D4-d] slash 段（命令 chip）计入纯文本——无 badge 还原需求：UserBubble 已按归位序把
+ * slash 段渲染为 `/name` 纯文本，与 reload 侧 textToSegments(归位文本) 同形（live ≡ reload），
+ * 故不为此引入 sidecar 写入。本谓词同时门控 sidecar 写入与 custom entry 标记
+ *（[HISTORICAL] defer 重放路径 submitQueuedEntry 的同款谓词已随其退役）。
+ */
+function prepareSubmitPayload(
+  deps: UseChatDeps,
+  sessionId: string,
+  segments: Segment[],
+  clientUuid: string,
+  promptText: string,
+): { markedPromptText: string; needsBackfill: boolean } {
+  const needsBackfill = segments.some((s) => s.type !== 'text' && s.type !== 'slash')
+  // 写 segments.json sidecar（重开 session 时回填 image/file badge 用）。
+  // 异步 fire-and-forget：失败 console.warn 不阻断（sidecar 丢失只是降级为占位文本，非硬错误）。
+  // landing 态 session 尚未创建时（sessionId 为占位）不写——submitFirstMessage 在 session.create 后
+  // 调 chat.send，send 内部 appendUser 用已创建的 newSid，故调用方收到的 sessionId 恒有效。
+  if (needsBackfill && sessionId) {
+    deps
+      .writeSegments({
+        sessionId,
+        entry: { clientUuid, segments, timestamp: Date.now() },
+      })
+      .catch((e) => console.warn('[useChat] writeSegments failed:', e))
+  }
+  // 加 HTML 注释标记：pi extension 的 input hook 会剥离它（LLM 看不到），并建立
+  // clientUuid ↔ userEntryId 映射（重开时按映射回填 segments）。纯文本轮不拼标记，
+  // extension input hook 见不到标记即不写映射 custom entry（自然 no-op）。
+  // 标记格式严格：`<!--taiji:msg:<uuid>-->`，uuid 是 clientUuid 完整值（u-<uuid>），
+  // 与 extension TAG 正则（u-[0-9a-fA-F-]{36}）+ segments.json clientUuid key 严格一致。
+  // [u3b] 本标记只服务 msg-id-mapper 模块映射回填（D8：与内核出站裸标记双标记共存，已登记）；
+  // 投递身份的裸标记由内核出站侧统一附加。
+  const markedPromptText = needsBackfill ? `${promptText}\n${markerLiteral(clientUuid)}` : promptText
+  return { markedPromptText, needsBackfill }
+}
+
+/**
  * createUseChat —— chat 业务编排 factory（P3 chat 域 w5；[投递所有权内核 u3b] 发送链
  * 收敛为统一 submit——乐观气泡 + delivery.submit，lane 判定移交 runtime 内核（D1），
  * renderer 不再判定投递路径也不再做任何时序防御（defer flush/S1/timer/熔断已退役））。
@@ -952,36 +1059,7 @@ export function createUseChat(deps: UseChatDeps) {
     clientUuid: string,
     precomputedPromptText: string,
   ): Promise<DeliverySubmitReply> {
-    const promptText = precomputedPromptText
-    // 最小写入：纯文本消息（全部 segment 为 text）跳过 sidecar + 标记——重开时 textToSegments
-    // 降级与结构化回填渲染等价，只有非纯文本段（image/file/skill/mention/handoff）的 badge
-    // 依赖映射回填。谓词对未知新类型默认保留写入（≠ text/slash 即写），失败方向安全。
-    // 不变式：sidecar 条目存在 ⟺ 映射 custom entry 存在（两侧同谓词门控）。
-    // [D4-d] slash 段（命令 chip）计入纯文本——无 badge 还原需求：UserBubble 已按归位序把
-    // slash 段渲染为 `/name` 纯文本，与 reload 侧 textToSegments(归位文本) 同形（live ≡ reload），
-    // 故不为此引入 sidecar 写入。本处谓词同时门控 sidecar 写入与 custom entry 标记
-    //（[HISTORICAL] defer 重放路径 submitQueuedEntry 的同款谓词已随其退役）。
-    const needsBackfill = segments.some((s) => s.type !== 'text' && s.type !== 'slash')
-    // 写 segments.json sidecar（重开 session 时回填 image/file badge 用）。
-    // 异步 fire-and-forget：失败 console.warn 不阻断（sidecar 丢失只是降级为占位文本，非硬错误）。
-    // landing 态 session 尚未创建时（sessionId 为占位）不写——submitFirstMessage 在 session.create 后
-    // 调 chat.send，send 内部 appendUser 用已创建的 newSid，故 submitSegments 收到的 sessionId 恒有效。
-    if (needsBackfill && sessionId) {
-      deps
-        .writeSegments({
-          sessionId,
-          entry: { clientUuid, segments, timestamp: Date.now() },
-        })
-        .catch((e) => console.warn('[useChat] writeSegments failed:', e))
-    }
-    // 加 HTML 注释标记：pi extension 的 input hook 会剥离它（LLM 看不到），并建立
-    // clientUuid ↔ userEntryId 映射（重开时按映射回填 segments）。纯文本轮不拼标记，
-    // extension input hook 见不到标记即不写映射 custom entry（自然 no-op）。
-    // 标记格式严格：`<!--taiji:msg:<uuid>-->`，uuid 是 clientUuid 完整值（u-<uuid>），
-    // 与 extension TAG 正则（u-[0-9a-fA-F-]{36}）+ segments.json clientUuid key 严格一致。
-    // [u3b] 本标记只服务 msg-id-mapper 模块映射回填（D8：与内核出站裸标记双标记共存，已登记）；
-    // 投递身份的裸标记由内核出站侧统一附加。
-    const markedPromptText = needsBackfill ? `${promptText}\n${markerLiteral(clientUuid)}` : promptText
+    const { markedPromptText, needsBackfill } = prepareSubmitPayload(deps, sessionId, segments, clientUuid, precomputedPromptText)
     // 图片走路径模式（对齐 pi TUI）：路径已在 promptText 里（segmentsToText 产出裸路径），
     // LLM 自己调 read 工具读。不传 images base64 字段。
     // [u3b/D1] 统一提交：chatApi.send → chatApi.submitDelivery——lane 判定移交 runtime 内核，
@@ -1026,34 +1104,7 @@ export function createUseChat(deps: UseChatDeps) {
     ensureStreamSubscription(sid, chat, session, subDeps)
     // S4：复用调用方算过的 promptText，避免 submitSegments 内部再调一次 segmentsToPrompt。
     const reply = await submitSegments(sid, segments, clientUuid, promptText)
-    // 受理确认到达 → 气泡上屏 + 占位记账（此后送达回执 message_end(user) ① 标记匹配抵消，
-    // D7 direct 投递路径抵消机制保留）。极端时序检查：message_end 送达回执先于 submit reply
-    // 到达（reply 与事件帧异通道无顺序契约）时派生视图已 delivered——气泡照常上屏（事实成立），
-    // 跳过 inflight 记账（回执已消费，记账永无抵消配额——泄漏）。判定谓词复用
-    // findDeliveryEntry 单一实现（[MF-1-4] 禁内联 find 漂移）。
-    chat.appendUser(sid, segments, clientUuid)
-    // [chat-flow-consistency F1] 提交序号 +1（提交事实在产生处标记）：本函数是 send /
-    // followUp / editAndResend 三通路的共同上提点（F-D 提交编排单点），此处递增即覆盖全部
-    // 用户提交路径。对话流滚动跟随的 force 回底 watch 消费本序号（不再从「尾部新增 user
-    // 消息」数据变化推断）——morph 回执重建 / 外来直发复用 user 消息身份尾插但不动本序号，
-    // 不再误触发强拉回底。递增置于受理确认后（与气泡上屏同点），RPC 失败路径不产生序号。
-    chat.bumpSubmitSeq(sid)
-    if (findDeliveryEntry(sid, clientUuid)?.state !== 'delivered') {
-      chat.incrementInflight(sid, 1)
-    }
-    // dispatching 空窗占位（填 isGenerating 空窗，让停止按钮/输入可用性立即翻转）：
-    // message_start 到达自动清；非 direct 投递路径由 session.delivery 帧的 morph 编排回收；
-    // 命令挂起（handled disposition 交互挂起等）由 session.deliveryHandled 终局清
-    //（U2①）——事件驱动收尾，无墙钟兜底（ADR-0122）。
-    chat.addPendingSend(sid)
-    // [pi1-disposition-chat-flow U2⑤] 命令条目登记（受理回执 isCommand，内核 D2 识别结果）：
-    // handled 通知/孤儿对账的操作域（命令条目 = 永无 message_end 回执的唯一条目族，见
-    // handledDeliveryTargets 注）；收尾凭据 = session.deliveryHandled 终局通知（U2①）或
-    // 命令失败 toast（U2③）。isCommand 缺省（旧 runtime）= 普通消息，链路零变化。
-    // （原 U2⑤ 30s 空窗计时器豁免随计时器整体退役——ADR-0122 时间平抑红线，收尾全事件驱动。）
-    if (reply.isCommand === true) {
-      registerHandledDeliveryTarget(sid, clientUuid)
-    }
+    applyAcceptedSubmit(chat, sid, segments, clientUuid, reply)
     return clientUuid
   }
 
@@ -1382,22 +1433,30 @@ export function createUseChat(deps: UseChatDeps) {
   }
 
   /**
-   * 编辑 user 消息并重新发送（原地替换语义，非 fork）：
-   * 截断该 user 消息（含）及其后所有 → appendUser 新 segments → 走 submitSegments 流式。
+   * 编辑 user 消息并重新发送（树内回退 + 重发，edit-resend 设计）：
+   *
+   * 双态路由（设计难点 8，case B12）：
+   * - 目标为未送达内核条目（排队 / 在途 / 失败，含 direct lane 失败条目）→ delivery.cancel +
+   *   普通发送受理记账（保持现状语义——截断后重发；树回退 RPC 的 locateTarget 双通道对
+   *   未送达条目会 miss，相对现状「截断后重发 = 事实上的重试」是回退，故改走 cancel）；
+   * - 已送达或无内核条目（含基线 / 重开态目标）→ 乐观截断 → chatApi.editAndResend
+   *   （session.editAndResend RPC：runtime 树内回退 + 复核 + 经投递内核投递，模型上下文
+   *   不再含旧消息）→ 成功走 applyAcceptedSubmit 受理记账（与 send 共用单源）。
    *
    * 与 fork 的区别：fork 复制到新 session 保留原 session；editAndResend 在当前 session
-   * 原地替换（删旧 user + 其后 assistant，重新发送）。UI 层用 canEdit 检查仅最后一条 user 可编辑，
-   * 避免删除中间 user 导致其后对话丢失。
+   * 原地替换（旧 user + 其后 assistant 离开活跃链，重新发送）。UI 层用 canEdit 检查仅
+   * 最后一条 user 可编辑，避免删除中间 user 导致其后对话丢失。
    *
    * 签名变更（阶段 3a）：从 `(sessionId, userMessageId, text: string)` 改为
    * `(sessionId, userMessageId, segments: Segment[])`。调用方（Turn.vue submitEdit）
    * 负责构造 segments——从原 user message 保留 image segments + 编辑后的 text segment。
    *
-   * 委托 submitSegments：与 send 同通路（segmentsToPrompt + delivery.submit），image 段
-   * 经 segmentsToText 产出裸路径进 prompt 文本（不丢）。
-   * [R2-A5 失败信号] 返回值（Promise<boolean>）：true = 提交成功或无事发生（空白 prompt/
-   * active session 早退无丢失风险）；false = RPC 失败（内部已消化——transport 级 toast、
-   * hook 否决级经 runtime 错误气泡抑制 toast）。
+   * [R2-A5 失败信号] 返回值（Promise<boolean>）：true = 提交成功或无事
+   * 发生（空白 prompt/active session 早退无丢失风险）；false = RPC 失败（内部已消化）。
+   * 失败收敛最小形态（trunk）：重拉 history 经 reconcileHistory 回到事实状态（树未回退时
+   * 旧消息由基线补回，树已回退时旧消息自然消失——界面不靠本地快照回滚）；完整失败收敛表
+   *（六码 toast 新键集 / 编辑稿回填 / message_blocked 不重拉保留气泡）随 failure-paths 枝
+   * 交付。
    *
    * 显式接收 sessionId：编辑可发生在非 active 的 standby panel，不能依赖全局 activeId。
    *
@@ -1408,17 +1467,86 @@ export function createUseChat(deps: UseChatDeps) {
   async function editAndResend(sessionId: string, userMessageId: string, segments: Segment[]): Promise<boolean> {
     const promptText = segmentsToPrompt(segments)
     if (!promptText.trim() || chat.isActive(sessionId)) return true
+    // 双态路由判定（[MF-1-4] findDeliveryEntry 单一实现，撤回 D6 路由同款谓词）
+    const pendingEntry = findDeliveryEntry(sessionId, userMessageId)
+    if (pendingEntry && pendingEntry.state !== 'delivered') {
+      return editAndResendPendingTarget(sessionId, userMessageId, segments, promptText)
+    }
+    // ── 树回退路径（已送达 / 无内核条目目标）────────────────────────────────────
+    ensureStreamSubscription(sessionId, chat, session, subDeps)
+    // 乐观截断（P1：RPC 发出前同步切片——成功路径与现状 submitNewMessage 序列同构，不引入
+    // reply/事件竞态；reply 与 message_end(user) 异通道无顺序契约，reply 后截断可能切掉已
+    // 入流的新 user）
     chat.truncateFrom(sessionId, userMessageId, true)
-    // [u3b/D1] 与 send 同一统一 submit 编排（乐观气泡 + inflight 占位 + delivery.submit）：
-    // 编辑重发同样持有确认配额（其 message_end 走 ① 标记匹配回收），失败统一回滚。
+    // 新消息 clientUuid（内核条目 id / 出站标记身份源，与 send 同源生成）
+    const clientUuid = `u-${randomUuid()}`
+    // 段准备与 send 同源（sidecar + msg-id-mapper 标记，富消息重开 badge 回填不降级）
+    const { markedPromptText, needsBackfill } = prepareSubmitPayload(deps, sessionId, segments, clientUuid, promptText)
+    try {
+      const reply = await deps.chatApi.editAndResend(
+        sessionId,
+        userMessageId,
+        markedPromptText,
+        clientUuid,
+        undefined,
+        needsBackfill ? segments : undefined,
+      )
+      if (!reply.edited) {
+        // 六码失败臂（busy / no-mapping / extension-missing / nav-failed / pi-reclaimed /
+        // workflow-running）：树可能未回退或不确定——重拉 history 收敛到事实，false 交调用方。
+        await refetchHistoryBestEffort(sessionId, chat, deps)
+        return false
+      }
+      // 成功：受理记账（applyAcceptedSubmit 与 send 共用单源；reply.submit 是 delivery.submit
+      // 同构受理回执，isCommand 命令登记等语义自动继承）
+      applyAcceptedSubmit(chat, sessionId, segments, clientUuid, reply.submit)
+      return true
+    } catch (e) {
+      // [W2] 错误处理策略与 send 对齐：不 throw（消费侧 Turn.vue submitEdit
+      // 无 try/catch，throw 只会变 unhandled rejection）。错误呈现同 send 的分类码路由
+      //（D4-2）：message_blocked（hook 否决）= runtime 已广播错误气泡，抑制 toast；
+      // transport 级保守 toast 兜底。envelope 分族的「不重拉」细化随 failure-paths 枝。
+      // vid 门拒绝（防御纵深——按钮层已裁剪编辑入口，理论不可达）：专属文案指引回主会话。
+      if (isVidRpcRejected(e)) {
+        deps.toast.error(deps.t('composable.vidViewReadonly'))
+        await refetchHistoryBestEffort(sessionId, chat, deps)
+        return false
+      }
+      await refetchHistoryBestEffort(sessionId, chat, deps)
+      if (isTransportLevelFailure(e, [BLOCKED_CLASSIFIED_CODE])) {
+        const msg = toErrorMessage(e)
+        deps.toast.error(deps.t('composable.sendFailed', { msg }))
+        return false
+      }
+      console.warn(`[useChat] editAndResend RPC failed (classified envelope, toast suppressed, sid=${sessionId})`, e)
+      return false
+    }
+  }
+
+  /**
+   * 双态路由的未送达目标分支（B12）：delivery.cancel 收回未送达条目（原文随 cancel reply
+   * 通道可供草稿回填——编辑稿即将以新消息提交，本通路不重复回填原文）+ 现状语义普通发送
+   *（乐观截断 + submitNewMessage 受理记账），不调树回退 RPC。cancel 失败不阻断（warn 留痕，
+   * 条目由内核对账器兜底）——「截断后重发」的现状语义本身不依赖 cancel 成败。
+   */
+  async function editAndResendPendingTarget(
+    sessionId: string,
+    userMessageId: string,
+    segments: Segment[],
+    promptText: string,
+  ): Promise<boolean> {
+    try {
+      await deps.chatApi.cancelDelivery(sessionId, userMessageId)
+    } catch (e) {
+      // best-effort 降级：cancel 失败不阻断编辑重发主链（「截断后重发」的现状语义不依赖
+      // cancel 成败），未送达条目由内核对账器兜底收敛——warn 留痕非静默吞。
+      console.warn(`[useChat] editAndResend pending-target cancel failed (continuing with resend), sid=${sessionId}`, e)
+    }
+    chat.truncateFrom(sessionId, userMessageId, true)
     try {
       await submitNewMessage(sessionId, segments, promptText)
       return true
     } catch (e) {
-      // [W2] 错误处理策略与 send/followUp/abort 对齐：不 throw（消费侧 Turn.vue submitEdit
-      // 无 try/catch，throw 只会变 unhandled rejection）。错误呈现同 send 的分类码路由
-      //（D4-2）：message_blocked（hook 否决）= runtime 已广播错误气泡，抑制 toast；
-      // transport 级保守 toast 兜底。
       // vid 门拒绝（防御纵深——按钮层已裁剪编辑入口，理论不可达）：专属文案指引回主会话。
       if (isVidRpcRejected(e)) {
         deps.toast.error(deps.t('composable.vidViewReadonly'))

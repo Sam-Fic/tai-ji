@@ -71,6 +71,10 @@ const chatApiPort: ChatApiPort = {
   // core useChat.revokeMessage 的路由分派）。revokeMessage 懒解引用（同 subagentAction：
   // 部分 mock 测试 vi.mock session 域时未导出新方法，调用时才读）。
   revokeMessage: (sid, targetId) => sessionApi.revokeMessage(sid, targetId),
+  // [edit-resend] 树回退路径 RPC（实现同在 chat 域；懒解引用同 revokeMessage 理由——部分
+  // 测试 vi.mock chat 域时未导出新方法，调用时才读）。
+  editAndResend: (sid, targetId, content, clientUuid, images, segments) =>
+    chatApi.editAndResend(sid, targetId, content, clientUuid, images, segments),
   cancelDelivery: chatApi.cancelDelivery,
 }
 

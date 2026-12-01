@@ -1268,6 +1268,24 @@ const chatImpl = {
   },
 
   /**
+   * [edit-resend Q8 裁决] mock 门面最小委托既有 mock submitDelivery（mock 层如实回复受理
+   * 语义）：mock 无服务端树回退编排，编辑重发在 mock 模式下退化为普通提交演示（submitDelivery
+   * 同一 runSendStream 流），reply 包装为 edited:true + 受理回执。完整流式模拟不做（显式
+   * 不做表）；targetId 在 mock 无消费方（无树语义可回退）。
+   */
+  async editAndResend(
+    sessionId: string,
+    _targetId: string,
+    content: string,
+    clientUuid: string,
+    images?: Array<{ data: string; mimeType: string }>,
+    segments?: Segment[],
+  ): Promise<import('@taiji/shared').SessionEditAndResendReply> {
+    const submit = await this.submitDelivery(sessionId, content, clientUuid, images, segments)
+    return { sessionId, edited: true, submit }
+  },
+
+  /**
    * [u5a 收编] cancel / drain / resync 三方法的 mock 实现（前身由 renderer 侧
    * `api/domains/delivery.ts` 自建临时分支承担——core mock 缺方法致门面三元无法取自 mock，
    * u5a 补齐后回归「门面只做 real/mock 切换」的既有范式）。

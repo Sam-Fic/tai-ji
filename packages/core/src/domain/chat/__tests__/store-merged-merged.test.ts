@@ -73,6 +73,12 @@ describe("live-state-write-paths", () => {
       }),
       revokeMessage: vi.fn(),
       cancelDelivery: vi.fn(),
+      // [edit-resend] ChatApiPort 新增必选成员（默认成功臂；错误臂用例 mockRejectedValueOnce 覆写）
+      editAndResend: vi.fn().mockResolvedValue({
+        sessionId: 's1',
+        edited: true,
+        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+      }),
     }
     const sessionStore = { applySnapshot: vi.fn(), revive: vi.fn() }
     const liveState = makeLiveState()
@@ -227,6 +233,13 @@ describe("truncated-window", () => {
       // describe('[U5] useChat.revokeMessage（统一撤回编排）'）
       revokeMessage: vi.fn().mockResolvedValue({ sessionId: 's1', revoked: false, error: 'no-mapping' }),
       cancelDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', cancelled: false }),
+      // [edit-resend] ChatApiPort 新增必选成员——本套件不触达树回退 RPC 链的用例给协议合法
+      // 最小成功臂（错误臂用例 mockRejectedValueOnce / 覆写 edited:false）
+      editAndResend: vi.fn().mockResolvedValue({
+        sessionId: 's1',
+        edited: true,
+        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+      }),
     }
     const deps: UseChatDepsTypes = {
       chatApi,
@@ -396,6 +409,12 @@ describe("use-chat-disposition", () => {
         return () => {
           streamHandlers.delete(sid)
         }
+      }),
+      // [edit-resend] ChatApiPort 新增必选成员（默认成功臂；错误臂用例 mockRejectedValueOnce 覆写）
+      editAndResend: vi.fn().mockResolvedValue({
+        sessionId: 's1',
+        edited: true,
+        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
       }),
     }
     const toast = { error: vi.fn(), warning: vi.fn(), info: vi.fn() }
@@ -788,6 +807,7 @@ describe("useChat", () => {
       streamSubscribe: ReturnType<typeof vi.fn>
       revokeMessage: ReturnType<typeof vi.fn>
       cancelDelivery: ReturnType<typeof vi.fn>
+      editAndResend: ReturnType<typeof vi.fn>
     }
     chatStore: ReturnType<typeof createChatStore>
     sessionStore: { applySnapshot: ReturnType<typeof vi.fn>; revive: ReturnType<typeof vi.fn> }
@@ -826,6 +846,12 @@ describe("useChat", () => {
       // [U5 消息撤回] 两条撤回 RPC 路径（默认成功臂；错误臂用例 mockResolvedValueOnce 覆写）
       revokeMessage: vi.fn().mockResolvedValue({ sessionId: 's1', revoked: true, content: '' }),
       cancelDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', cancelled: false }),
+      // [edit-resend] 树回退 RPC（默认成功臂；错误臂用例覆写——见 useChat 合并节 editAndResend 组）
+      editAndResend: vi.fn().mockResolvedValue({
+        sessionId: 's1',
+        edited: true,
+        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+      }),
     }
     const sessionStore = { applySnapshot: vi.fn(), revive: vi.fn() }
     // [W1] 状态层：session.* 状态帧的落点（真实 core factory，非 mock）
@@ -1321,9 +1347,12 @@ describe("useChat", () => {
       await expect(f.useChat.editAndResend('s33', userMsgId, textToSegments('edited'))).resolves.toBe(true)
 
       // 统一 submit 化后编辑重发与 send 同编排：乐观气泡 + inflight 占位（原「不挂钩」契约退役）。
-      // 首发的 1（未确认——本用例未发 message_end(user)）+ 编辑重发的 1 = 2。
+      // [edit-resend] RPC 改走 chatApi.editAndResend（树回退路径）；首发 submitDelivery 1 次 +
+      // 编辑重发 editAndResend 1 次；首发的 1（未确认——本用例未发 message_end(user)）+
+      // 编辑重发的 1 = 2（受理记账 applyAcceptedSubmit 与 send 共用单源）。
       expect(f.chatStore.getInflight('s33')).toBe(2)
-      expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(2)
+      expect(f.chatApi.submitDelivery).toHaveBeenCalledTimes(1)
+      expect(f.chatApi.editAndResend).toHaveBeenCalledTimes(1)
       f.dispose()
     })
   })
@@ -1668,7 +1697,7 @@ describe("useChat", () => {
       const userMsgId = f.chatStore.getMessages('sb3').find((m) => m.role === 'user')!.id
       f.emit('sb3', msg('sb3', 'message.message_start', { messageId: 'a1' }))
       f.emit('sb3', msg('sb3', 'message.complete', { stopReason: 'end_turn' }))
-      f.chatApi.submitDelivery.mockRejectedValueOnce(
+      f.chatApi.editAndResend.mockRejectedValueOnce(
         Object.assign(new Error('Message blocked by plugin hook'), { code: 'message_blocked' }),
       )
       await expect(f.useChat.editAndResend('sb3', userMsgId, textToSegments('edited'))).resolves.toBe(false)
@@ -1682,7 +1711,7 @@ describe("useChat", () => {
       const userMsgId = f.chatStore.getMessages('sb4').find((m) => m.role === 'user')!.id
       f.emit('sb4', msg('sb4', 'message.message_start', { messageId: 'a1' }))
       f.emit('sb4', msg('sb4', 'message.complete', { stopReason: 'end_turn' }))
-      f.chatApi.submitDelivery.mockRejectedValueOnce(new Error('transport unavailable (ws not open)'))
+      f.chatApi.editAndResend.mockRejectedValueOnce(new Error('transport unavailable (ws not open)'))
       await expect(f.useChat.editAndResend('sb4', userMsgId, textToSegments('edited'))).resolves.toBe(false)
       expect(f.toast.error).toHaveBeenCalledTimes(1)
       f.dispose()
@@ -1698,8 +1727,8 @@ describe("useChat", () => {
       const userMsgId = f.chatStore.getMessages(vid).find((m) => m.role === 'user')!.id
       f.emit(vid, msg(vid, 'message.message_start', { messageId: 'a1' }))
       f.emit(vid, msg(vid, 'message.complete', { stopReason: 'end_turn' }))
-      f.chatApi.submitDelivery.mockRejectedValueOnce(
-        new VidRpcRejectedError('delivery.submit', vid, 'unregistered'),
+      f.chatApi.editAndResend.mockRejectedValueOnce(
+        new VidRpcRejectedError('session.editAndResend', vid, 'unregistered'),
       )
       await expect(f.useChat.editAndResend(vid, userMsgId, textToSegments('edited'))).resolves.toBe(false)
       expect(f.toast.error).toHaveBeenCalledTimes(1)
