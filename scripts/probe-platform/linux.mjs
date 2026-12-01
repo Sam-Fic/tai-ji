@@ -397,6 +397,7 @@ await tap.check('L3-c: minimal AppImage built (AppRun spawns data-dir child then
   // =「main 携 pi 同居 AppImage、main 死」的忠实模拟（A27：AppImage 致命点唯一 = 主进程退出）
   const appRun = [
     '#!/bin/bash',
+    `cd "${dataDir}"`,
     `"${path.join(dataDir, 'pi-linux-x64')}" "${path.join(dataDir, 'read-once-probe.mjs')}" "${dataDir}" "${bundleRes}" < /dev/null > "${path.join(dataDir, 'apprun-child.log')}" 2>&1 &`,
     'for i in $(seq 1 200); do',
     `  [ -f "${path.join(dataDir, 'child-ready')}" ] && break`,
