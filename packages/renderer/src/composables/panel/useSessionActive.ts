@@ -12,9 +12,11 @@
  * 后台工作等会话级活跃与「展示哪些块」无关。折叠门改用下方 useTurnInFlight（回合在飞
  * 相位子集），两个信号并存分工。
  *
- * ask-user 关键修复（M3）：message.complete 让 isStreaming false，但 session 仍 waiting
- * （ask-user pending 接入 waiting，T3）→ isSessionActive 保持 true → 对话流不收起。
- * subagent 后台跑（working 态）同理（TC8）。
+ * [历史] ask-user 关键修复（M3，2026-09）：message.complete 让 isStreaming false，但 session
+ * 仍 waiting（ask-user pending 接入 waiting，T3）→ 当时的折叠门靠本信号保持展开。
+ * [chat-turn-fold 2026-12-01] 折叠门已改吃 useTurnInFlight——ask-user 保持展开由其
+ * waiting 相位承载（语义不变）；「working → 不收起（TC8）」行为已被裁决覆盖退役，
+ * working 现仅语义 = 有后台 subagent/workflow，供侧栏角标等会话面消费。
  *
  * subagent 虚拟 session 特殊处理：虚拟 session 无真实 derivedStatus（JSONL 镜像，无 chat.isActive
  * 等信号，derivedStatus 退化返回 done）。回退到 forceWorking（虚拟 session running 时 true → 进行中）。
