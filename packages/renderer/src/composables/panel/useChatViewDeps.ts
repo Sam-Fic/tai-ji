@@ -292,10 +292,6 @@ export function useChatViewDeps(
     subscribeBody: (sid: string, key: string, contentIndex: number): void => {
       void subscribeBody(sid, key, contentIndex)
     },
-    unsubscribeBody: (): void => {
-      // 退订只省带宽（正文权威来源是 block_end / message_end 记录），runtime 侧无对应
-      // RPC——不额外起一条命令，靠下次订阅覆盖同一 (sid, contentIndex)。
-    },
 
     // ── 数据加载 ──
     loadFileCandidates: (sid: string): Promise<FileNode[]> => loadFileCandidates(sid),

@@ -140,8 +140,6 @@ export interface ChatViewDeps {
    * （快照 / block_end 权威体），不收流式增量。
    */
   subscribeBody?: (sessionId: string, key: string, contentIndex: number) => void
-  /** [chat-log perf-batch P4] 注销思考正文订阅（思考卡收起）。optional，同 subscribeBody。 */
-  unsubscribeBody?: (sessionId: string, key: string, contentIndex: number) => void
 
   // ── 数据加载（纯函数经壳桥接）──
   /** 加载文件候选（MarkdownRenderer 路径识别白名单 + 歧义解析，useFileSearch 经壳桥接） */

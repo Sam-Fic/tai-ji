@@ -180,6 +180,26 @@ export class DeltaBatchCoalescer {
 
   constructor(private readonly host: DeltaBatchHost) {}
 
+  /**
+   * 订阅建立时登记连接的回水位基线。session.subscribe 的 reply 已携带该边界前的记录，
+   * 因而连接从边界之后开始参与背压判定；不能把「尚未收到第一条 client.ack」当作滞后事实。
+   */
+  registerSubscriber(sessionId: string, client: object, watermark: number): void {
+    const ack = this.ackState(sessionId, client)
+    ack.everAcked = true
+    if (watermark > ack.ackedWatermark) ack.ackedWatermark = watermark
+    this.pruneStaleHeld(sessionId)
+    this.reclaimAcknowledged(sessionId)
+    this.releaseIfAcknowledged(sessionId)
+  }
+
+  /** 订阅成员变化后重算扣留批；慢连接退订后，剩余连接已追平即放行。 */
+  subscribersChanged(sessionId: string): void {
+    this.pruneStaleHeld(sessionId)
+    this.reclaimAcknowledged(sessionId)
+    this.releaseIfAcknowledged(sessionId)
+  }
+
   /** 登记一条 body 订阅（`body.subscribe` RPC）：该连接的后续批帧携带该块 delta。 */
   subscribeBody(sessionId: string, client: object, key: string, contentIndex: number): void {
     let perSession = this.bodySubs.get(client)
@@ -328,13 +348,10 @@ export class DeltaBatchCoalescer {
   }
 
   private allAcknowledged(sessionId: string, watermark: number): boolean {
+    const clients = [...this.host.subscribersOf(sessionId)]
+    if (clients.length === 0) return true
     const legacy = this.sessionAcks.get(sessionId)
     if (legacy !== undefined) return legacy.ackedWatermark >= watermark
-    const clients = [...this.host.subscribersOf(sessionId)]
-    if (clients.length === 0) {
-      const ack = this.sessionAcks.get(sessionId)
-      return ack !== undefined && ack.ackedWatermark >= watermark
-    }
     return clients.every((client) => {
       const ack = this.ackState(sessionId, client)
       return ack.everAcked && ack.ackedWatermark >= watermark
@@ -462,14 +479,16 @@ export class DeltaBatchCoalescer {
     ack.everAcked = true
     if (watermark > ack.ackedWatermark) ack.ackedWatermark = watermark
     this.pruneStaleHeld(sessionId)
+    this.reclaimAcknowledged(sessionId)
+    this.releaseIfAcknowledged(sessionId)
+  }
+
+  private releaseIfAcknowledged(sessionId: string): void {
     const state = this.conflation.get(sessionId)
     const held = state?.held
-    if (held === undefined) return
-    if (!this.allAcknowledged(sessionId, held.seqAt)) {
-      this.reclaimAcknowledged(sessionId)
-      return
-    }
-    state!.held = undefined
+    if (held === undefined || state === undefined) return
+    if (!this.allAcknowledged(sessionId, held.seqAt)) return
+    state.held = undefined
     this.emitHeld(sessionId, held)
   }
 

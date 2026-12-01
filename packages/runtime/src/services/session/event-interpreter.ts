@@ -870,11 +870,19 @@ export class EventInterpreter {
         if (ev.message.type === 'message.message_end' && this.compactionFlush !== undefined
           && isSmartContextNoticeEndFrame(ev.message)) {
           const pending = this.compactionFlush
+          const epochTracked = this.opts.chatLogEpoch !== undefined
+          const pendingEpoch = this.opts.chatLogEpoch?.()
           this.compactionFlush = undefined
-          void pending.then(
-            () => this.handleConversationEvent(ev),
-            () => this.handleConversationEvent(ev),
-          )
+          const resume = (): void => {
+            if (epochTracked && this.opts.chatLogEpoch?.() !== pendingEpoch) {
+              console.warn(
+                `[event-interpreter] compaction notice message_end discarded after epoch change (${pendingEpoch} -> ${this.opts.chatLogEpoch?.()}), sid=${this.sessionId}`,
+              )
+              return
+            }
+            this.handleConversationEvent(ev)
+          }
+          void pending.then(resume, resume)
           return true
         }
         // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
@@ -1454,14 +1462,12 @@ export class EventInterpreter {
       send: (m: ServerMessage) => void
       appendChatLogEntry?: (entry: unknown, key?: string) => void
       getPiEntries?: () => Promise<readonly unknown[] | undefined>
-      chatLogEpoch?: () => number | undefined
       currentEpoch?: () => number | undefined
     } = {
       sessionId: this.sessionId,
       send: (m) => this.opts.send(m),
       appendChatLogEntry: this.opts.appendChatLogEntry,
       getPiEntries: this.opts.getPiEntries,
-      chatLogEpoch: this.opts.chatLogEpoch,
       currentEpoch: this.opts.chatLogEpoch,
     }
     return flushCompactionPersistSignal(frame, deps)

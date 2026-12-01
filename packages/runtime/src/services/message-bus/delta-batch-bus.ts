@@ -2,8 +2,8 @@
  * delta 同拍合并器的 bus 侧装配（chat-log perf-batch 枝，从 message-bus.ts 抽取）。
  *
  * 存在理由：message-bus.ts 有 max-lines 预算，而 delta 合批 / body 订阅过滤是一族自包含的
- * 关注点（合并器 + 出站分化 + 订阅簿记）。本类持合并器实例并把 bus 的窄能力接给它，总线本体
- * 只留三个委托点（publish 的 delta 分支 / flushBefore / clearSession 的 dispose）。
+ * 关注点（合并器 + 出站分化 + 订阅簿记）。本类持合并器实例并把 bus 的窄能力接给它；总线
+ * 本体委托 delta 折算、帧前冲刷、记录回收、ack、订阅生命周期与清场。
  *
  * 零定时器：本类不新增任何调度原语，节拍只有 DeltaBatchCoalescer 的 queueMicrotask。
  */
@@ -69,6 +69,16 @@ export class DeltaBatchBusAdapter {
 
   afterFrame(sessionId: string, frame: ServerMessage): void {
     this.coalescer.reclaimAuthoritative(sessionId, frame)
+  }
+
+  /** 订阅建立：以 subscribe reply 的记录边界初始化该连接的背压基线。 */
+  registerSubscriber(sessionId: string, ws: BusClient, watermark: number): void {
+    this.coalescer.registerSubscriber(sessionId, ws, watermark)
+  }
+
+  /** 订阅成员变化：慢连接退订后重新评估并放行已追平的扣留批。 */
+  subscribersChanged(sessionId: string): void {
+    this.coalescer.subscribersChanged(sessionId)
   }
 
   /** [chat-log conflation-ack] 消费方回水位（`client.ack`）：更新已 ack 水位并放行追平的扣留批。 */

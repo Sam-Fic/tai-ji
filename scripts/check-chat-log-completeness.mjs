@@ -23,6 +23,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
+import { findNamedCalls, hasTruthyProperty } from './lib/chat-log-ast.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const apiPath = join(repoRoot, 'docs', 'chat-log', 'api.md')
@@ -56,13 +57,13 @@ export function findUnregisteredDirectInserts(repoRoot) {
   const offenders = []
   for (const sourceRoot of SOURCE_ROOTS) {
     for (const { abs, rel } of sourceFiles(`${repoRoot}/${sourceRoot}`)) {
-      const text = readFileSync(abs, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
-      const patterns = [
-        ['appendSystemNotice', /\bappendSystemNotice\s*\(/],
-        ['liveOnly', /\bliveOnly\s*:\s*true\b/],
+      const text = readFileSync(abs, 'utf8')
+      const found = [
+        ['appendSystemNotice', findNamedCalls(text, 'appendSystemNotice', rel).length > 0],
+        ['liveOnly', hasTruthyProperty(text, 'liveOnly', rel)],
       ]
-      for (const [kind, pattern] of patterns) {
-        if (!pattern.test(text)) continue
+      for (const [kind, present] of found) {
+        if (!present) continue
         const registration = `${sourceRoot}/${rel}#${kind}`
         if (!DIRECT_INSERT_ALLOWLIST.has(registration)) offenders.push(registration)
       }

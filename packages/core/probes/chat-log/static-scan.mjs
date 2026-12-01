@@ -27,6 +27,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createImportResolver, findAppendEntryCalls } from '../../../../scripts/lib/chat-log-ast.mjs'
 
 const PROBE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const CORE_ROOT = path.resolve(PROBE_DIR, '../..')
@@ -253,9 +254,7 @@ function check(label, ok, detail) {
       continue
     }
     const code = readFileSync(abs, 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/.*$/gm, '')
-    if (/\bappendEntry\s*\(/.test(code)) appendEntryOffenders.push(`${rel} appendEntry`)
+    if (findAppendEntryCalls(code, rel).length > 0) appendEntryOffenders.push(`${rel} appendEntry`)
   }
   check('msg-id-mapper / identity-bind zero appendEntry', appendEntryOffenders.length === 0, appendEntryOffenders.join('; '))
 
@@ -265,6 +264,9 @@ function check(label, ok, detail) {
     'node_modules', '.git', 'dist', 'dist.bundle', '.run', 'test-results', 'coverage', '.agents',
     '__tests__', '__fixtures__', 'probes', 'docs', 'e2e', 'fixtures',
   ])
+  const resolveImport = createImportResolver((abs) => {
+    try { return readFileSync(abs, 'utf8') } catch { return undefined }
+  })
   const scan = (absDir, relDir = '') => {
     if (!existsSync(absDir)) return
     for (const name of readdirSyncSafe(absDir)) {
@@ -286,16 +288,11 @@ function check(label, ok, detail) {
       let code = ''
       try {
         code = readFileSync(abs, 'utf8')
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/\/\/.*$/gm, '')
       } catch {
         continue
       }
-      const constants = new Map([...code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*['"]([^'"]+)['"]/g)].map((match) => [match[1], match[2]]))
-      for (const match of code.matchAll(/\bappendEntry\s*\(\s*([^,)\n]+)/g)) {
-        const arg = match[1].trim()
-        const channel = arg.startsWith("'") || arg.startsWith('"') ? arg.slice(1, -1) : constants.get(arg)
-        if (channels.includes(channel)) writeHits.push(`${rel} -> ${channel}`)
+      for (const call of findAppendEntryCalls(code, rel, resolveImport)) {
+        if (channels.includes(call.value)) writeHits.push(`${rel}:${call.line} -> ${call.value}`)
       }
     }
   }

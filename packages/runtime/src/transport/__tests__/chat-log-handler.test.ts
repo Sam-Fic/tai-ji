@@ -21,7 +21,7 @@ import { SessionLogService } from '../../services/session-log/session-log-servic
 import { SessionLogRegistry } from '../../services/session-log/session-log.js'
 import type { SeedSeqPort } from '../../services/session-log/session-log-seeder.js'
 import type { BusClient } from '../../services/message-bus/types.js'
-import { NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, type ClientMessage, type ServerMessage } from '@taiji/shared'
+import { NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, type ClientMessage, type ServerMessage } from '@taiji/shared'
 
 const SID = 'sess-chatlog-1'
 
@@ -300,6 +300,42 @@ describe('session.logDump / client.ack', () => {
     expect(reply['records']).toEqual([])
   })
 
+  it('transport 订阅建立后单连接首批 delta 不扣留，思考正文按连接放行', async () => {
+    const h = makeHarness()
+    const client = h.attachSubscriber()
+    await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), client as never)
+    h.bus.publish(SID, { type: 'message.text_delta', payload: { sessionId: SID, key: 'a-1', contentIndex: 0, from: 0, delta: 'live' } } as unknown as ServerMessage)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    expect(client.sent.some((raw) => (JSON.parse(raw) as ServerMessage).type === 'message.delta_batch')).toBe(true)
+
+    await h.handler.handleSessionMessage(msg('body.subscribe', { sessionId: SID, key: 'a-1', contentIndex: 0 }), client as never)
+    h.bus.publish(SID, { type: 'message.thinking_delta', payload: { sessionId: SID, key: 'a-1', contentIndex: 0, from: 0, delta: 'think' } } as unknown as ServerMessage)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    const batches = client.sent.map((raw) => JSON.parse(raw) as ServerMessage).filter((frame) => frame.type === 'message.delta_batch')
+    expect(batches.some((frame) => (frame.payload as { deltas?: unknown[] }).deltas?.some((d) => (d as { text?: string }).text === 'think'))).toBe(true)
+  })
+
+  it('慢连接退订后重算 held，剩余已追平连接立即收到 delta', async () => {
+    const h = makeHarness()
+    const fast = h.attachSubscriber()
+    const slow = h.attachSubscriber()
+    await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), fast as never)
+    await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), slow as never)
+    h.bus.publish(SID, { type: 'message.message_start', payload: { sessionId: SID, key: 'a-1' } } as unknown as ServerMessage)
+    h.bus.publish(SID, { type: 'message.text_delta', payload: { sessionId: SID, key: 'a-1', contentIndex: 0, from: 0, delta: 'A' } } as unknown as ServerMessage)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    h.bus.publish(SID, { type: 'message.text_delta', payload: { sessionId: SID, key: 'a-1', contentIndex: 0, from: 1, delta: 'B' } } as unknown as ServerMessage)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    await h.handler.handleSessionMessage(msg('client.ack', { sessionId: SID, watermark: 3 }), fast as never)
+    const hasB = (): boolean => fast.sent.some((raw) => {
+      const frame = JSON.parse(raw) as ServerMessage
+      return frame.type === 'message.delta_batch' && (frame.payload as { deltas?: unknown[] }).deltas?.some((d) => (d as { text?: string }).text === 'B') === true
+    })
+    expect(hasB()).toBe(false)
+    await h.handler.handleSessionMessage(msg('session.unsubscribe', { sessionId: SID }), slow as never)
+    expect(hasB()).toBe(true)
+  })
+
   it('client.ack 认领路由且无 reply', async () => {
     const h = makeHarness()
     await h.handler.handleSessionMessage(msg('client.ack', { sessionId: SID, watermark: 4 }), WS)
@@ -310,6 +346,35 @@ describe('session.logDump / client.ack', () => {
 })
 
 describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
+  it('目标 session 无日志 → NOTICE_APPEND_LOG_UNAVAILABLE，不 publish、不 reply', async () => {
+    const h = makeHarness({ seeded: false })
+    const subscriber = h.attachSubscriber()
+    h.bus.subscribe(SID, subscriber)
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: '不可投影' }),
+      WS,
+    )
+    expect(h.errors.map((error) => error.code)).toEqual([NOTICE_APPEND_LOG_UNAVAILABLE])
+    expect(h.replyOf('notice.append')).toBeUndefined()
+    expect(subscriber.sent).toEqual([])
+    expect(h.chatLog.dump(SID).epoch).toBe(0)
+  })
+
+  it('目标 session 有日志 → 先 publish 再 reply，记录与回执身份一致', async () => {
+    const h = makeHarness()
+    const subscriber = h.attachSubscriber()
+    h.bus.subscribe(SID, subscriber)
+    await h.handler.handleSessionMessage(
+      msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: '可投影' }),
+      WS,
+    )
+    const reply = h.replyOf('notice.append')!
+    expect(h.errors).toEqual([])
+    expect(subscriber.sent).toHaveLength(1)
+    expect(JSON.parse(subscriber.sent[0]!)).toMatchObject({ type: 'message.notice', seq: reply['seq'], payload: { key: reply['key'], epoch: reply['epoch'] } })
+    expect(h.chatLog.dump(SID).records.filter((record) => record.kind === 'notice')).toHaveLength(1)
+  })
+
   it('mobile-action → 产 notice 记录并入日志 + reply 携带 seq/epoch/key', async () => {
     const h = makeHarness()
     await h.handler.handleSessionMessage(

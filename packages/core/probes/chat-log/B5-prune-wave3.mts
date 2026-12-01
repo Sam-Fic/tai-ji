@@ -42,9 +42,9 @@ try {
   }
   resolveReceipt({ sessionId: sid, seq: 1, epoch: 1, key: 'n-mobile' })
   await pending
-  const afterReceipt = store.getMessages(sid).map((message) => message.content)
-  if (!afterReceipt.includes(text)) {
-    console.log(`FAIL: B5 successful RPC receipt did not project notice: ${JSON.stringify(afterReceipt)}`)
+  const afterReceipt = store.getMessages(sid).filter((message) => message.role === 'system')
+  if (afterReceipt.length !== 1 || afterReceipt[0]!.content !== text) {
+    console.log(`FAIL: B5 successful RPC receipt must project exactly one notice: ${JSON.stringify(afterReceipt)}`)
     process.exit(1)
   }
   store.applySnapshot(sid, {
@@ -53,9 +53,9 @@ try {
     notices: [{ seq: 1, epoch: 1, kind: 'notice', key: 'n-mobile', payload: { sessionId: sid, key: 'n-mobile', kind: 'mobile-action', text } }],
     fileChanges: [],
   })
-  const afterSnapshot = store.getMessages(sid).map((message) => message.content)
-  if (!afterSnapshot.includes(text)) {
-    console.log(`FAIL: B5 snapshot replacement dropped mobile notice: ${JSON.stringify(afterSnapshot)}`)
+  const afterSnapshot = store.getMessages(sid).filter((message) => message.role === 'system')
+  if (afterSnapshot.length !== 1 || afterSnapshot[0]!.content !== text) {
+    console.log(`FAIL: B5 snapshot replacement must retain exactly one notice: ${JSON.stringify(afterSnapshot)}`)
     process.exit(1)
   }
 } catch (error) {

@@ -6325,6 +6325,8 @@
       "scope": [
         "scripts/check-chat-log-completeness.mjs",
       "scripts/check-chat-log-completeness.d.mts",
+      "scripts/lib/chat-log-ast.mjs",
+      "scripts/lib/chat-log-ast.d.mts",
         "packages/runtime/src/services/session-log/record-kinds.json",
         "packages/runtime/src/infra/pi/event-adapter.ts",
         "docs/chat-log/api.md"

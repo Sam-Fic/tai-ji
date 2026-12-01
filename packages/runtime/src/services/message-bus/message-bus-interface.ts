@@ -60,4 +60,6 @@ export interface IMessageBus { // oe-exempt:20261129:framework:ports/DI 契约�
    * 的 bus 实现不提供即 no-op）。
    */
   acknowledge?(sessionId: string, watermark: number, client?: BusClient): void
+  /** 订阅建立时初始化该连接的背压基线（subscribe reply 的记录边界）。 */
+  registerSubscriber?(sessionId: string, client: BusClient, watermark: number): void
 }

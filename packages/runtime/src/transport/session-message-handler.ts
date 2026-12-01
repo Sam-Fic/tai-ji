@@ -6,7 +6,7 @@ import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ResyncReason } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
-import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -1175,6 +1175,9 @@ export class SessionMessageHandler {
       inflightTools: cut?.inflight.tools.length ?? 0,
       ...(gap ? { gap: true } : {}),
     })
+    // subscribe reply 携带 lastSeq 边界内的记录；以该边界初始化此连接的背压基线，
+    // 避免把尚未到达的首条 client.ack 误判成滞后，导致单连接流式 delta 全程扣留。
+    bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
     return this.ctx.reply(ws, msg.id, 'session.subscribe', {
       snapshot,
       stateSnapshot: result.stateSnapshot,
@@ -1233,6 +1236,10 @@ export class SessionMessageHandler {
       if (detailsBytes > NOTICE_APPEND_DETAILS_MAX_BYTES) {
         return this.ctx.sendError(ws, NOTICE_APPEND_TOO_LARGE, `notice.append details exceed ${NOTICE_APPEND_DETAILS_MAX_BYTES} bytes`, msg.id, { sessionId })
       }
+    }
+    const chatLog = this.ctx.sessionService.chatLog
+    if (chatLog === undefined || chatLog.dump(sessionId).epoch <= 0) {
+      return this.ctx.sendError(ws, NOTICE_APPEND_LOG_UNAVAILABLE, 'notice.append requires a seeded session log', msg.id, { sessionId })
     }
     const bus = this.ctx.messageBus
     if (!bus) {

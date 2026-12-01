@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import type { PiTranslatedEvent } from '../services/session/types.js'
 import { EventInterpreter } from '../services/session/event-interpreter.js'
+import { flushCompactionPersistSignal } from '../services/session/event-interpreter-compaction-record.js'
 import { MessageBus } from '../services/message-bus/message-bus.js'
 import { SessionLogRegistry } from '../services/session-log/session-log.js'
 import { foldLogRecords } from '../services/session-log/fold.js'
@@ -65,6 +66,61 @@ async function flushAsync(): Promise<void> {
 }
 
 describe('A2 epoch identity', () => {
+  it('已注入 currentEpoch 时 undefined → number 也丢弃迟到回调', async () => {
+    let epoch: number | undefined
+    let release!: (entries: unknown[]) => void
+    const gate = new Promise<unknown[]>((resolve) => { release = resolve })
+    const send = vi.fn()
+    const appendChatLogEntry = vi.fn()
+    const pending = flushCompactionPersistSignal({
+      type: 'message.customStart',
+      payload: { sessionId: SID, customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE, details: signalDetails('c-old') },
+    } as ServerMessage, {
+      sessionId: SID, send, appendChatLogEntry, getPiEntries: () => gate, currentEpoch: () => epoch,
+    })
+    epoch = 1
+    release([compactionEntry('c-old', 'OLD', 1)])
+    await pending
+    expect(send).not.toHaveBeenCalled()
+    expect(appendChatLogEntry).not.toHaveBeenCalled()
+  })
+
+  it('start + end 同批配对后跨 epoch：compaction 与 message_end 均不恢复', async () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sent: ServerMessage[] = []
+    let release!: (entries: unknown[]) => void
+    const gate = new Promise<unknown[]>((resolve) => { release = resolve })
+    const interp = new EventInterpreter(SID, {
+      send: (m) => { sent.push(m); bus.publish(SID, m) },
+      getPiEntries: () => gate,
+      chatLogEpoch: () => registry.get(SID)?.epoch,
+      appendChatLogEntry: (entry) => bus.appendChatLogRecord!(SID, { kind: 'entry', key: '', payload: entry }),
+    })
+    registry.seed(SID, [], { anchorEntryId: null, baseSeq: bus.reserveSeq(SID, 1), truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    interp.interpret([
+      customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c-old')),
+      {
+        kind: 'message',
+        message: {
+          type: 'message.message_end',
+          payload: {
+            sessionId: SID,
+            entry: { type: 'message', parentId: null, timestamp: 't', message: { role: 'custom', customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE, content: '', display: false, timestamp: 0 } },
+          },
+        },
+      } as unknown as PiTranslatedEvent,
+    ])
+    const log = registry.get(SID)!
+    const epochSeq = bus.reserveSeq(SID, 1)
+    log.flipEpoch('revoke', epochSeq)
+    log.reseed([messageEntry('new')], { anchorEntryId: 'new', baseSeq: epochSeq, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+    release([compactionEntry('c-old', 'OLD', 1)])
+    for (let i = 0; i < 12; i += 1) await Promise.resolve()
+    expect(sent).toEqual([])
+    expect(log.recordsSnapshot.some((r) => (r.payload as { summary?: string })?.summary === 'OLD')).toBe(false)
+  })
+
   it('跨 epoch 的迟到 compaction 拉取不写日志、不广播', async () => {
     const registry = new SessionLogRegistry()
     const bus = new MessageBus(undefined, undefined, undefined, registry)

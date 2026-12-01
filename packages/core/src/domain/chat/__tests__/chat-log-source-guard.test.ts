@@ -36,6 +36,43 @@ describe('chat-log completeness mobile/renderer 直插源码扫描', () => {
       .toEqual(['packages/mobile-renderer/src/notice.ts#liveOnly'])
   })
 
+  it('别名识别为 appendSystemNotice 直插', () => {
+    const root = fixture("const notify = chatStore.appendSystemNotice; notify('s1', 'x')\n")
+    expect(findUnregisteredDirectInserts(root)).toEqual(['packages/mobile-renderer/src/notice.ts#appendSystemNotice'])
+  })
+
+  it('方括号与可选调用识别为 appendSystemNotice 直插', () => {
+    const root = fixture("chatStore['appendSystemNotice']?.('s1', 'x')\n")
+    expect(findUnregisteredDirectInserts(root)).toEqual(['packages/mobile-renderer/src/notice.ts#appendSystemNotice'])
+  })
+
+  it('const yes=true 识别为 liveOnly 直插', () => {
+    const root = fixture("const yes = true; const notice = { liveOnly: yes }\n")
+    expect(findUnregisteredDirectInserts(root)).toEqual(['packages/mobile-renderer/src/notice.ts#liveOnly'])
+  })
+
+  it('shorthand 识别为 liveOnly 直插', () => {
+    const root = fixture("const liveOnly = true; const notice = { liveOnly }\n")
+    expect(findUnregisteredDirectInserts(root)).toEqual(['packages/mobile-renderer/src/notice.ts#liveOnly'])
+  })
+
+  it('字符串与注释中的调用和属性不参与判定', () => {
+    const root = fixture([
+      "const a = \"chatStore.appendSystemNotice('s1', 'x')\"",
+      "const b = 'liveOnly: true'",
+      "// chatStore.appendSystemNotice('s1', 'x')",
+      "/* { liveOnly: true } */",
+    ].join('\n'))
+    expect(findUnregisteredDirectInserts(root)).toEqual([])
+  })
+
+  it('.vue 只扫描 script 内容，模板不参与判定', () => {
+    const root = fixture('<template><div>{{ "appendSystemNotice(" }}</div></template>\n<script lang="ts">chatStore.appendSystemNotice("s", "x")</script>')
+    rmSync(join(root, 'packages/mobile-renderer/src/notice.ts'))
+    writeFileSync(join(root, 'packages/mobile-renderer/src/Notice.vue'), '<template><div>{{ "appendSystemNotice(" }}</div></template>\n<script lang="ts">chatStore.appendSystemNotice("s", "x")</script>')
+    expect(findUnregisteredDirectInserts(root)).toEqual(['packages/mobile-renderer/src/Notice.vue#appendSystemNotice'])
+  })
+
   it('登记白名单逐点放行，未登记文件仍红', () => {
     const root = fixture("chatStore.appendSystemNotice('s1', 'x')\n")
     const registration = 'packages/mobile-renderer/src/notice.ts#appendSystemNotice'

@@ -420,6 +420,9 @@ export const NOTICE_APPEND_DETAILS_MAX_BYTES: number = 16 * 1024
 /** notice.append 超限错误码（shared 登记；入口显式拒绝，不静默截断）。 */
 export const NOTICE_APPEND_TOO_LARGE = 'notice_append_too_large' as const
 
+/** notice.append 目标 session 尚未种子化：无权威日志可承载，禁止发布或回复成功。 */
+export const NOTICE_APPEND_LOG_UNAVAILABLE = 'notice_append_log_unavailable' as const
+
 /**
  * chat-log 快照 notice 段累计预算。复用出站告警档：为消息正文、inflight、fileChanges 与
  * reply envelope 留出到 32MB 截断档的余量；notice 独立裁剪，不改变消息事实。

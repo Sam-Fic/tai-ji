@@ -82,7 +82,7 @@ import MarkdownRenderer from '../MarkdownRenderer.vue'
 import './aggregate-motion.css'
 import { isThinkingStreaming } from '../composables/useProcessAggregate'
 // 可选依赖：ChatViewDeps token 缺失（叶子组件脱离 ChatView 树的测试宿主）时回退 undefined，
-// subscribeBody/unsubscribeBody 缺席即跳过订阅（同 useChatDensity 的容错形态）。
+// subscribeBody 缺席即跳过订阅（同 useChatDensity 的容错形态）。
 import { ChatViewDepsKey } from '../chat-view-deps'
 // primitives 直接路径（不经 @taiji/ui 顶层 barrel）：chat 组件被 barrel 再导出，
 // barrel 自引用会闭合一族循环依赖环（详见 BashOutputBlock.vue 同款注释）
@@ -148,7 +148,7 @@ function onTextClick(): void {
 }
 
 /**
- * [chat-log perf-batch P4] 点开 / 收起时按需订阅 / 退订思考正文。
+ * [chat-log perf-batch P4] 点开时按需订阅思考正文。
  *
  * 订阅是带宽优化不是正确性前提（正文的权威来源恒为 block_end / message_end 记录，快照也带
  * 在飞全量体）——故 subscribeBody 缺席（测试 mock 壳 / 未接壳宿主）时静默跳过，不阻断
@@ -162,7 +162,6 @@ watch(
     const contentIndex = props.thinking.contentIndex
     if (sid === undefined || sid === null || key === undefined || contentIndex === undefined) return
     if (open) deps?.subscribeBody?.(sid, key, contentIndex)
-    else deps?.unsubscribeBody?.(sid, key, contentIndex)
   },
   { immediate: true },
 )

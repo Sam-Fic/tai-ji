@@ -1,16 +1,10 @@
 /**
  * chat-log 记录追加 / 公告广播的落点（chat-log T-b2，从 message-bus.ts 抽取——总线本体保持
- * 路由、seq 分配与出站批职责，本模块是「非广播记录追加」与「已入账记录帧广播」两个窄原语）。
+ * 路由、seq 分配与出站批职责，本模块负责记录帧富化、出站守卫后的记录化与已入账帧广播）。
  *
- * 两个原语都不经 `publish`：
- * - `append`：只入日志、无 live 帧（entry_appended / message_end{system} / compaction_end /
- *   thinking_level_changed / session_info_changed / bash_execution——该类记录的文件侧事实在
- *   live 侧各有专任帧承载显示，广播即双入流）；
- * - `broadcastRecord`：记录已由 flipAndSeed 写入日志，只送出入站批（纪元翻转公告）——publish
- *   会再分配一个 seq 并对 record 帧二次记录化，双 epoch 记录会让回放方翻转两次。
- *
- * seq 契约：两个原语都与 publish 共用同一 seqCounter 空间（记录序 = runtime 发布序）；
- * `append` 自行取号，`broadcastRecord` 不取号（记录已有 seq）。
+ * `enrichRecordFrame` 与 `recordize` 由 publish 同步段调用；`broadcastRecord` 只转发已由
+ * flipAndSeed 写入日志的纪元公告，不经 publish，避免二次分配 seq 与二次记录化。
+ * 非广播记录追加由 ChatLogBusSink.appendChatLogRecord 承担，同样不经 publish。
  */
 import type { ServerMessage } from '@taiji/shared'
 import type { SessionLog, SessionLogRecordKind, SessionLogRegistry } from '../session-log/session-log.js'
@@ -83,17 +77,16 @@ export class ChatLogRecordSink {
 
 /**
  * chat-log 的 bus 侧装配（从 message-bus.ts 抽取——总线本体保持路由、seq 分配与出站批职责，
- * 本类持 ChatLogRecordSink 并把「记录追加 / 公告广播」两个原语接上总线状态）。
+ * 本类持 ChatLogRecordSink，并接上非广播记录追加、纪元公告广播与已入账帧广播段）。
  *
- * 抽取动因：message-bus.ts 的 max-lines 预算；chat-log 一族（sink 构造 + 两个原语 + 已入账
- * 记录帧的广播段）是自包含关注点，实体归位到本就拥有 ChatLogRecordSink 的本模块。
+ * chat-log 一族的记录化与广播装配集中在此，总线本体只保留路由和发布编排。
  */
 
 /** 总线侧窄能力（本类不持 MessageBus 本体）。 */
 export interface ChatLogBusSinkHost {
   /** 取（不建）session 总线状态；无 = 该 session 尚无总线条目。 */
   sessionStateOf(sessionId: string): SessionBusState | undefined
-  /** 取（惰性建）session 总线状态——append 需在同一同步段推进 seqCounter。 */
+  /** 取（惰性建）session 总线状态——appendChatLogRecord 需在同一同步段推进 seqCounter。 */
   ensureSessionState(sessionId: string): SessionBusState
   /** 走既有出站批与广播段（序列化 + 逐订阅者 send）。 */
   broadcastLoggedRecord(sessionId: string, frame: ServerMessage): void
@@ -115,7 +108,7 @@ export class ChatLogBusSink {
   /**
    * @param registry 可缺省：未装配会话日志的 bus（测试替身 / 无 registry 注入）也建本类——
    *   它的广播段（broadcastLoggedRecord）是 delta_batch 的出站通道，与「有没有日志」正交
-   *   （没有日志时 recordize / append 走 lookup 落空自然 no-op）。
+   *   （没有日志时 recordize / appendChatLogRecord 走 lookup 落空自然 no-op）。
    */
   constructor(
     private readonly host: ChatLogBusSinkHost,
@@ -135,7 +128,7 @@ export class ChatLogBusSink {
    * 记录追加（只入日志、无 live 帧）。未种子化的 session 不建日志（与 publish 同口径：
    * 种子是唯一创建者——惰性建实例会让「未种子化日志」被误当已激活）。
    *
-   * seq 取自 bus 同一 seqCounter 空间（记录序 = runtime 发布序），与 append 在同一同步段完成
+   * seq 取自 bus 同一 seqCounter 空间（记录序 = runtime 发布序），与 SessionLog.append 在同一同步段完成
    * （fact-check P1a）。
    */
   appendChatLogRecord(sessionId: string, record: { kind: SessionLogRecordKind; key: string; payload: unknown }): void {

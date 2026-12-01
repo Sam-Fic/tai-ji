@@ -482,6 +482,9 @@ export class MessageBus implements IMessageBus {
     this.deltaBatch.acknowledge(sessionId, watermark, client)
   }
 
+  /** 订阅建立：以 subscribe reply 的记录边界初始化该连接的背压基线。 */
+  registerSubscriber(sessionId: string, client: BusClient, watermark: number): void { this.deltaBatch.registerSubscriber(sessionId, client, watermark) }
+
   /**
    * 发布消息到 session：按 topicOf(type) 三分类分流（D5-1），三类都序列化一次并推给订阅者。
    *
@@ -751,7 +754,10 @@ export class MessageBus implements IMessageBus {
       }
     }
     // W0 观测：仅真实移除落事件（幂等重入不产生噪声）。
-    if (wasSubscribed) observeUnsubscribe(sessionId, state.subscribers.size)
+    if (wasSubscribed) {
+      observeUnsubscribe(sessionId, state.subscribers.size)
+      this.deltaBatch.subscribersChanged(sessionId)
+    }
     this.pruneEmptySession(sessionId)
   }
 
@@ -768,6 +774,7 @@ export class MessageBus implements IMessageBus {
     if (!subs) return
     for (const sid of subs) {
       this.sessions.get(sid)?.subscribers.delete(ws)
+      this.deltaBatch.subscribersChanged(sid)
       this.pruneEmptySession(sid)
     }
     this.wsSubscriptions.delete(ws)
