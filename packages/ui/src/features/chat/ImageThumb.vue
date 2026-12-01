@@ -11,6 +11,8 @@
       v-if="!failed && path"
       :src="thumbSrc"
       :alt="displayName"
+      loading="lazy"
+      decoding="async"
       class="image-thumb mr-1 max-w-[120px] max-h-[80px] rounded-md border border-neutral-dim object-cover align-middle"
       @error="onError"
     />

@@ -18,7 +18,11 @@
  * isExpanded 的 store 侧消费（TurnMeta chevron / TurnRail 指示）不经本 composable。
  */
 import { computed } from 'vue'
-import { flattenTurnBlocks, splitProcessSegments } from '@taiji/core/domain/chat'
+import {
+  deriveProcessSegmentsIncremental,
+  flattenTurnBlocks,
+  type ProcessSegmentDerivation,
+} from '@taiji/core/domain/chat'
 import type { FlatBlock, MessageTurn, ProcessSegment } from '@taiji/core/domain/chat'
 import type { Message, ToolCall } from '@taiji/shared'
 
@@ -157,12 +161,17 @@ export function useTurnTrace(
   /**
    * trace 拍平 + 切段（chat-flow-process-aggregate U1 契约）。
    * - flatBlocks：turn 内所有 assistant 块按真实时序拍平为一维（跨 assistant 连续 flatIndex）。
-   * - segments：按 text 边界切段（core splitProcessSegments 单点；段 id 结构定位 seg:<段首
-   *   flatIndex>，流式生长稳定——AX1）。切段每次增量重建段对象，v-memo 键禁止用段对象引用
-   *   （SI4 约束），必须用段 id + 段内可变信号。
+   * - segments：按 text 边界切段（core 增量派生单点；复用上次 blocks/segments，尾部追加只重切
+   *   开放尾段，非尾更新只重切所在段，text 内容变化全部复用——AX1）。段 id 结构定位
+   *   seg:<段首 flatIndex>，流式生长稳定。
    */
   const flatBlocks = computed<FlatBlock[]>(() => flattenTurnBlocks(turn().assistants))
-  const segments = computed<ProcessSegment[]>(() => splitProcessSegments(flatBlocks.value))
+  // 每个 Turn 实例独占缓存；只持上次输入与输出，不引入定时器或时间阈值。
+  let previous: ProcessSegmentDerivation | undefined
+  const segments = computed<ProcessSegment[]>(() => {
+    previous = deriveProcessSegmentsIncremental(flatBlocks.value, previous)
+    return previous.segments
+  })
 
   /** 回合内模型切换行（规则 4c 归 notices，G9）：按到达序参与 trace 交错；bash 等其余
    *  notice 不入 trace 区（bash 维持回合末尾渲染）。 */
@@ -234,7 +243,7 @@ export function useTurnTrace(
    * 替换语义，引用同 ⇒ 内容同；成员中途改状态是常态，逐成员展开入键即全段内容指纹，不假设
    * 「只有末成员会变」——0c81f904c 教训）；length 覆盖成员增减；counts 各字段覆盖摘要行 /
    * 聚合条 / 组头的计数显示（ProcessSegmentCounts 契约：三处计数唯一口径，字段值是原始类型，
-   * 逐项入键——段对象与 counts 对象每次切段都重建，引用入键 memo 永远失效）；followedByText
+   * 逐项入键——段对象与 counts 对象在受影响段重切时重建，引用入键 memo 永远失效）；followedByText
    * 覆盖段完成翻转（双窗 → 摘要行的三态切换）；turnWorking 覆盖回合落成瞬间全部开放段同时
    * 转摘要的渲染批次（RL2 边沿）。组级信号（durationMs / failedCount / hasRunning）由成员
    * ref 指纹覆盖（派生自成员，成员不变即不变）；units 平铺序由 members 覆盖（同源派生）。
