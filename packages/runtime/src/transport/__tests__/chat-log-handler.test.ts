@@ -84,7 +84,6 @@ function makeHarness(opts: { seeded?: boolean } = {}): Harness {
     }),
     sessionService: {
       getHistory: vi.fn(async () => ({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })),
-      getSession: vi.fn(() => opts.seeded === false ? undefined : {}),
       chatLog,
     } as unknown as SessionHandlerContext['sessionService'],
     messageBus: bus,
@@ -128,7 +127,10 @@ const WS = {} as never
 describe('session.history 从日志切', () => {
   it('已种子化：epoch/watermark/anchorEntryId/inflight 齐，messages ≡ fold(records)', async () => {
     const h = makeHarness()
-    await h.handler.handleSessionMessage(msg('session.history', { sessionId: SID }), WS)
+    const pending = h.handler.handleSessionMessage(msg('session.history', { sessionId: SID }), WS)
+    expect(h.replyOf('session.history')).toBeDefined()
+    expect(h.seedLog).not.toHaveBeenCalled()
+    await pending
     const reply = h.replyOf('session.history')!
     expect(reply['epoch']).toBe(1)
     expect(reply['watermark']).toBe(2)
@@ -139,7 +141,6 @@ describe('session.history 从日志切', () => {
     expect(reply['loadedTurns']).toBe(1)
     expect(reply['totalTurnsEstimate']).toBe(1)
     expect(reply['truncated']).toBe(false)
-    expect(h.seedLog).toHaveBeenCalledWith(SID)
   })
 
   it('未种子化：epoch 0 文件直读（getHistory 桩被调用，reply 无水位字段）', async () => {
@@ -220,7 +221,10 @@ describe('session.subscribe 记录回放', () => {
     const h = makeHarness()
     // 先发两条 record 帧（种子段 seq 1..2 之后 → 3..4）
     const client = h.attachSubscriber()
-    await h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), client as never)
+    const pending = h.handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), client as never)
+    expect(h.replyOf('session.subscribe')).toBeDefined()
+    expect(h.seedLog).not.toHaveBeenCalled()
+    await pending
     h.bus.publish(SID, { type: 'message.message_start', payload: { sessionId: SID, key: 'a-9' } } as unknown as ServerMessage)
     h.chatLog.registry.get(SID)!.append({
       seq: 4,
@@ -244,7 +248,7 @@ describe('session.subscribe 记录回放', () => {
     ])
     expect(reply['gap']).toBe(false)
     expect(reply['inflight']).toEqual({ state: 'known-empty', openMessages: [], blocks: [], tools: [] })
-    expect(h.seedLog).toHaveBeenCalledWith(SID)
+    expect(h.seedLog).not.toHaveBeenCalled()
   })
 
   // [chat-log T-b2] entry 记录不重建回放帧：种子段（kind 'entry'）的文件侧事实在 live 侧

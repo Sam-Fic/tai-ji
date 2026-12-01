@@ -39,6 +39,8 @@ export interface TailReaderDump { // oe-exempt:20261201:framework:诊断导出�
   confirms: ConfirmedEntry[]
   pending: Message[]
   aliases: Array<{ entryId: string; key: string }>
+  notices: NoticeRecord[]
+  fileChanges: FileChangeRecord[]
 }
 
 export interface TailReaderDeps { // oe-exempt:20261201:framework:组合根注入契约，单实现常态
@@ -48,7 +50,7 @@ export interface TailReaderDeps { // oe-exempt:20261201:framework:组合根注�
   isActive?(sessionId: string): boolean
 }
 
-/** per-session 文件尾读器；只保存游标、待确认、未配对行、别名和在途最后一值。 */
+/** per-session 文件尾读器；只保存游标、待确认、未配对行、别名、在途状态与提示/变更记录。 */
 export class TailReader {
   private cursor = 0
   private tailOrdinal = -1
@@ -61,6 +63,8 @@ export class TailReader {
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: ConfirmedEntry[] = []
   private readonly alias = new Map<string, string>()
+  private readonly notices = new Map<string, NoticeRecord>()
+  private readonly fileChanges = new Map<string, FileChangeRecord>()
   private readonly tracker = new InflightTracker()
   private pathVersionValue: PathVersion
 
@@ -85,6 +89,8 @@ export class TailReader {
 
   bumpPathVersion(): void {
     this.pathVersionValue = { ...this.pathVersionValue, n: this.pathVersionValue.n + 1 }
+    this.notices.clear()
+    this.fileChanges.clear()
   }
 
   private filePath(): string | undefined {
@@ -192,9 +198,36 @@ export class TailReader {
         this.observedTurnComplete = true
         this.tracker.onRecordAppended({ kind: 'turn_complete', key, payload })
         break
-      case 'message.notice':
+      case 'message.notice': {
+        const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
+        if (key === '' || kind === undefined) break
+        this.notices.set(key, {
+          key,
+          kind,
+          ...(typeof payload['text'] === 'string' ? { text: payload['text'] } : {}),
+          ...(typeof payload['variant'] === 'string' ? { variant: payload['variant'] } : {}),
+          ...(isRecord(payload['details']) ? { details: payload['details'] } : {}),
+          afterOrdinal: typeof payload['afterOrdinal'] === 'number' ? payload['afterOrdinal'] : this.tailOrdinal,
+        })
+        break
+      }
       case 'message.file_changes':
-      case 'message.changeSetInvalidated':
+      case 'message.changeSetInvalidated': {
+        const messageId = typeof payload['messageId'] === 'string' ? payload['messageId'] : undefined
+        const recordKey = key !== '' ? key : messageId ?? this.sessionId
+        const invalidated = frame.type === 'message.changeSetInvalidated'
+        this.fileChanges.set(recordKey, {
+          key: recordKey,
+          status: invalidated
+            ? 'superseded'
+            : (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
+          ...(messageId !== undefined ? { messageId } : {}),
+          ...(Array.isArray(payload['fileChanges']) ? { fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'] } : {}),
+          isFullSet: invalidated ? false : payload['isFullSet'] === true,
+          afterOrdinal: this.tailOrdinal,
+        })
+        break
+      }
       case 'message.bashStart':
       case 'message.bashAborted':
         this.tracker.onRecordAppended({ kind: frame.type.slice('message.'.length), key, payload })
@@ -411,8 +444,8 @@ export class TailReader {
       windowStartOrdinal: window[0]?.ordinal ?? 0,
       inflight,
       pending: this.pendingMessages(),
-      notices: [],
-      fileChanges: [],
+      notices: [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal),
+      fileChanges: [...this.fileChanges.values()].sort((a, b) => (a.afterOrdinal ?? -1) - (b.afterOrdinal ?? -1)),
     }
   }
 
@@ -451,6 +484,8 @@ export class TailReader {
       confirms: this.confirms(),
       pending: this.pendingMessages(),
       aliases: this.aliases(),
+      notices: [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal),
+      fileChanges: [...this.fileChanges.values()].sort((a, b) => (a.afterOrdinal ?? -1) - (b.afterOrdinal ?? -1)),
     }
   }
 

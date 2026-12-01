@@ -877,9 +877,7 @@ export class SessionMessageHandler {
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
     // 未种子化（未激活 / 种子失败 / create·fork 尚未首次 history）= epoch 0 文件直读。
     if (cursor === undefined) {
-      const chatLog = this.ctx.sessionService.chatLog
-      if (chatLog !== undefined && this.ctx.sessionService.getSession(sessionId) !== undefined) await chatLog.seed(sessionId)
-      const cut = chatLog?.snapshot(sessionId)
+      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId)
       if (cut !== undefined) {
         // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
         // 消息数与在飞计数。
@@ -1166,7 +1164,6 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'subscribe_unsupported', 'message bus not available', msg.id, { sessionId })
     }
     const chatLog = this.ctx.sessionService.chatLog
-    if (chatLog !== undefined && this.ctx.sessionService.getSession(sessionId) !== undefined) await chatLog.seed(sessionId)
     // delivery 域装配（D5/D7；msg-pipeline-debloat D4-4 后唯一装配入口）：subscribe
     // **之前**发一帧 session.delivery 全量快照——本次 subscribe 的 stateSnapshot 即含该帧，
     // renderer 队列区在切 session/重连后零竞态恢复（G2/V5「断连重连队列区自动恢复」的装配侧，

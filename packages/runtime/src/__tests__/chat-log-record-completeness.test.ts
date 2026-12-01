@@ -22,7 +22,8 @@ import { EventAdapter } from '../infra/pi/event-adapter.js'
 import { EventInterpreter } from '../services/session/event-interpreter.js'
 import { MessageBus } from '../services/message-bus/message-bus.js'
 import { SessionLogRegistry } from '../services/session-log/session-log.js'
-import { TailReader } from '../services/session/tail-reader.js'
+import { SessionLogService } from '../services/session-log/session-log-service.js'
+import { TailReader, TailReaderRegistry } from '../services/session/tail-reader.js'
 import type { ServerMessage } from '@taiji/shared'
 
 const SID = 'sess-chatlog-b2'
@@ -219,6 +220,88 @@ describe('chat-log 尾读：bash 终态补读落盘行', () => {
           entry: { type: 'message', message: { role: 'bashExecution', command: 'echo ok' } },
         },
       })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+describe('chat-log 尾读：未种子会话的提示与变更记录', () => {
+  it('活跃会话先发 notice 再 snapshot/dump，记录来自 TailReader 且 afterOrdinal 取当前水位', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-notice-'))
+    const sessionFile = path.join(dir, 'session.jsonl')
+    try {
+      fs.writeFileSync(sessionFile, [
+        { type: 'session', id: 's1', timestamp: 't', cwd: dir },
+        { type: 'message', id: 'u1', parentId: 's1', timestamp: 't', message: { role: 'user', content: 'hi', timestamp: 1 } },
+      ].map((entry) => JSON.stringify(entry)).join('\n') + '\n')
+      const registry = new SessionLogRegistry()
+      const bus = new MessageBus(undefined, undefined, undefined, registry)
+      let seq = 0
+      const tailReaders = new TailReaderRegistry({
+        resolveFile: () => sessionFile,
+        send: () => {},
+        instance: 'runtime-1',
+        isActive: () => true,
+      })
+      bus.setChatLogFrameObserver((sessionId, frame) => {
+        if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
+        tailReaders.ensure(sessionId).observeFrame(frame)
+      })
+      const service = new SessionLogService({
+        registry,
+        scanner: { readSeedEntries: async () => ({ entries: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }) },
+        seq: { reserveSeq: (_sessionId, count) => { const base = seq; seq += count; return base } },
+        tailReaders,
+      })
+      const reader = tailReaders.ensure(SID)
+      reader.tick()
+      expect(registry.get(SID)).toBeUndefined()
+
+      bus.publish(SID, {
+        type: 'message.notice',
+        payload: { sessionId: SID, key: 'n-skill', kind: 'skill', details: { reason: 'skill_missing', skills: ['missing'] } },
+      } as ServerMessage)
+      bus.publish(SID, {
+        type: 'message.file_changes',
+        payload: {
+          sessionId: SID,
+          messageId: 'a-1',
+          fileChanges: [{ filePath: 'a.ts', status: 'modified' }],
+          changeSetStatus: 'ready',
+          isFullSet: true,
+        },
+      } as ServerMessage)
+      bus.publish(SID, { type: 'message.changeSetInvalidated', payload: { sessionId: SID, reason: 'committed' } } as ServerMessage)
+
+      const snapshot = service.snapshot(SID)
+      expect(snapshot).toBeDefined()
+      expect(snapshot!.notices).toEqual([{
+        key: 'n-skill',
+        kind: 'skill',
+        details: { reason: 'skill_missing', skills: ['missing'] },
+        afterOrdinal: 1,
+      }])
+      expect(snapshot!.fileChanges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'a-1', messageId: 'a-1', status: 'ready', isFullSet: true, afterOrdinal: 1 }),
+        expect.objectContaining({ key: SID, status: 'superseded', isFullSet: false, afterOrdinal: 1 }),
+      ]))
+      expect(registry.get(SID)).toBeUndefined()
+
+      const dump = service.dump(SID)
+      expect(dump.notices).toEqual(snapshot!.notices)
+      expect(dump.fileChanges).toEqual(snapshot!.fileChanges)
+
+      registry.seed(SID, [], { anchorEntryId: null, baseSeq: 3, truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+      registry.get(SID)!.append({
+        seq: 4,
+        epoch: 1,
+        kind: 'notice',
+        key: 'n-legacy',
+        payload: { sessionId: SID, key: 'n-legacy', kind: 'skill', details: { reason: 'legacy' } },
+      })
+      expect(service.snapshot(SID)!.notices).toEqual(snapshot!.notices)
+      expect(service.dump(SID).notices).toEqual(snapshot!.notices)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

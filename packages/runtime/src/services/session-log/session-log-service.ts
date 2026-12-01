@@ -2,9 +2,9 @@
  * 会话日志门面（chat-log T-b1）：registry + seeder + 折叠适配器的单一装配点，
  * 对外只暴露 SessionChatLogPort（transport 经 SessionService 消费）。
  *
- * 切源判据（api.md 挂点「快照切 W」）：`snapshot()` 返回 undefined ⟺ 该 session 的日志
- * 未种子化 ⟺ session.history 走文件直读（reply epoch 0，无水位语义）。种子化只发生在
- * session 激活 / reattach 路径与已注册活跃 session 的首次 history（见 SessionLogSeeder）。
+ * 切源判据（api.md 挂点「快照切 W」）：装配尾读器后快照恒从文件与尾读状态生成；
+ * 未装配尾读器时，`snapshot()` 返回 undefined ⟺ registry 未种子化，history 走文件直读。
+ * 种子只发生在 session 激活 / reattach 与已注册活跃会话的首次 history（见 SessionLogSeeder）。
  *
  * 原子性（P13）：cutWatermark 与 fold 在同一同步段内完成（无 await 插入），调用方
  * （handler）保证自身也处于最后一个 await 之后的同步段。
@@ -46,14 +46,7 @@ export class SessionLogService implements SessionChatLogPort {
     if (tailReader !== undefined) {
       const cut = tailReader.snapshot()
       const log = this.registry.get(sessionId)
-      const records = log?.recordsSnapshot ?? []
-      const noticeRecords = records
-        .filter((record) => record.kind === 'notice')
-        .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload }))
-      const selectedNotices = selectSnapshotNotices(noticeRecords, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
-      const fileChanges = records
-        .filter((record) => record.kind === 'file_changes')
-        .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload }))
+      const selectedNotices = selectSnapshotNotices(cut.notices, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
       return {
         ...cut,
         epoch: log?.epoch,
@@ -65,7 +58,7 @@ export class SessionLogService implements SessionChatLogPort {
           droppedBytes: selectedNotices.droppedBytes,
           budgetBytes: selectedNotices.budgetBytes,
         },
-        fileChanges,
+        fileChanges: cut.fileChanges,
       }
     }
     const log = this.registry.get(sessionId)
@@ -172,12 +165,8 @@ export class SessionLogService implements SessionChatLogPort {
           key: record.key,
           payload: record.payload,
         })),
-        notices: records
-          .filter((record) => record.kind === 'notice')
-          .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload })),
-        fileChanges: records
-          .filter((record) => record.kind === 'file_changes')
-          .map((record) => ({ seq: record.seq, epoch: record.epoch, kind: record.kind, key: record.key, payload: record.payload })),
+        notices: dumped.notices,
+        fileChanges: dumped.fileChanges,
       }
     }
     const log = this.registry.get(sessionId)

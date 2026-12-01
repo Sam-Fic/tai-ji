@@ -485,6 +485,11 @@ async function main(): Promise<void> {
     instance: randomUUID(),
     isActive: (sessionId) => sessionService.getSession(sessionId) !== undefined,
   })
+  messageBus.setChatLogFrameObserver((sessionId, frame) => {
+    // message_end 已在 beforeForward 配对；其余帧统一在 bus 出站口观察，覆盖直接 publish 的 notice/fileChanges。
+    if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
+    tailReaders.ensure(sessionId).observeFrame(frame)
+  })
   server.setMessageBus(messageBus)
 
   // ── Phase 1: create all service instances (no cross-service deps at construction time) ──
@@ -904,7 +909,6 @@ async function main(): Promise<void> {
       send,
       beforeForward: (msg) => {
         if (msg.type === 'message.message_end') return reader().prepareMessageEnd(msg)
-        reader().observeFrame(msg)
         return msg
       },
       afterChatTick: () => reader().tick(),

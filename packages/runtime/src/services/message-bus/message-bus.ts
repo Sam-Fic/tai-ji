@@ -39,7 +39,7 @@ import type { ServerMessage } from '@taiji/shared'
 import { SessionLogRegistry, type SessionLogRecordKind } from '../session-log/session-log.js'
 export type { IMessageBus } from './message-bus-interface.js'
 import type { IMessageBus } from './message-bus-interface.js'
-import { ChatLogBusSink, type ChatLogRecordSink } from './chat-log-record-sink.js'
+import { ChatLogBusSink } from './chat-log-record-sink.js'
 // [chat-log perf-batch] delta 同拍合并器的 bus 侧装配（合并器 + 出站分化 + 订阅簿记）
 import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
@@ -397,8 +397,6 @@ function stateTypeKey(message: ServerMessage): string | null {
 export class MessageBus implements IMessageBus {
   /** sessionId → SessionBusState。 */
   private readonly sessions = new Map<string, SessionBusState>()
-  /** chat-log 记录追加 / 公告广播落点（T-b2；registry 未注入 = undefined，两原语 no-op）。 */
-  private readonly chatLogSink?: ChatLogRecordSink
   /** [chat-log] 记录追加 / 公告广播 + 已入账记录帧广播段的 bus 侧装配（恒建）。 */
   private readonly chatLog: ChatLogBusSink
   /**
@@ -448,7 +446,7 @@ export class MessageBus implements IMessageBus {
     this.ringBudgetBytes = ringBudgetBytes
     // chat-log 一族（sink 构造 + 记录追加 / 公告广播 + 已入账记录帧的广播段）实体在
     // chat-log-record-sink.ts。本类恒建（它的广播段是 delta_batch 的出站通道，与有没有日志
-    // 正交）；`chatLogSink` 仍只在 registry 注入时置位——「无日志 = 不记录化」的语义不变。
+    // 正交）；registry 未注入时 sink 的 lookup 落空，记录化自然 no-op。
     this.chatLog = new ChatLogBusSink(
       {
         sessionStateOf: (sid) => this.sessions.get(sid),
@@ -459,19 +457,21 @@ export class MessageBus implements IMessageBus {
       },
       sessionLogRegistry,
     )
-    if (sessionLogRegistry !== undefined) this.chatLogSink = this.chatLog.sink
     this.deltaBatch = new DeltaBatchBusAdapter(
       {
         sessions: this.sessions,
         broadcastLoggedRecord: (sid, frame) => this.chatLog?.broadcastLoggedRecord(sid, frame),
         broadcastText: (sid, type, topic, at, subs, payload) =>
           this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
-        recordize: (sid, frame) => this.chatLogSink?.recordize(sid, frame),
+        recordize: (sid, frame) => this.chatLog.sink.recordize(sid, frame),
         epochOf: (sid) => sessionLogRegistry?.get(sid)?.epoch ?? 0,
       },
       sessionLogRegistry,
     )
   }
+
+  /** 装配尾读器的出站帧观察口；recordize 同步段调用，覆盖不经 interpreter 的提示/变更帧。 */
+  setChatLogFrameObserver(observer: (sessionId: string, frame: ServerMessage) => void): void { this.chatLog.sink.setFrameObserver(observer) }
 
   /** [chat-log perf-batch] body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
   subscribeBody(sessionId: string, ws: BusClient, key: string, contentIndex: number): void {
@@ -544,7 +544,7 @@ export class MessageBus implements IMessageBus {
     // ── chat-log T-b1/T-b2：record 帧补 key/epoch（序列化前——wire 帧携带）。取用只读 get
     // 不 ensure（日志由 SessionLogSeeder 在 session 激活 / reattach 时创建，惰性建实例会让
     // 「未种子化日志」被误当已激活）。落点与契约见 ChatLogRecordSink.enrichRecordFrame。
-    this.chatLogSink?.enrichRecordFrame(sessionId, message)
+    this.chatLog.sink.enrichRecordFrame(sessionId, message)
     let payload: string
     try {
       payload = JSON.stringify(message)
@@ -597,7 +597,7 @@ export class MessageBus implements IMessageBus {
         // 截断版替代原消息占位：stream 入 ring、state 写快照——回放/重订阅拿到同一份截断版。
         this.persistFrame(state, topic, truncated, truncatedBytes, sessionId)
       }
-      this.chatLogSink?.recordize(sessionId, truncated)
+      this.chatLog.sink.recordize(sessionId, truncated)
       this.deltaBatch.afterFrame(sessionId, truncated)
       this.broadcastText(sessionId, truncated.type, topic, startedAt, state.subscribers, truncatedJson)
       return
@@ -616,12 +616,12 @@ export class MessageBus implements IMessageBus {
     if (isTransient) {
       // transient：不占 seq、不进 ring、不写快照——高频流直传，丢失可接受
       // （routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）。
-      this.chatLogSink?.recordize(sessionId, message)
+      this.chatLog.sink.recordize(sessionId, message)
       this.deltaBatch.afterFrame(sessionId, message)
       this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
       return
     }
-    this.chatLogSink?.recordize(sessionId, message)
+    this.chatLog.sink.recordize(sessionId, message)
     this.deltaBatch.afterFrame(sessionId, message)
     this.persistFrame(state, topic, message, bytes, sessionId)
     this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)

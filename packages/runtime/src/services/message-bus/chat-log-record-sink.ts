@@ -20,11 +20,17 @@ export interface ChatLogRecordSinkHost { // oe-exempt:20261129:framework:ports/D
 }
 
 export class ChatLogRecordSink {
+  private frameObserver: ((sessionId: string, frame: ServerMessage) => void) | undefined
+
   constructor(
     private readonly host: ChatLogRecordSinkHost,
     /** 日志查询（只读 get 语义——不 ensure：种子是日志的唯一创建者）。 */
     private readonly lookup: (sessionId: string) => SessionLog | undefined,
   ) {}
+
+  setFrameObserver(observer: (sessionId: string, frame: ServerMessage) => void): void {
+    this.frameObserver = observer
+  }
 
   /**
    * publish 同步段的记录化接线（T-b1 形态，T-b2 随抽取迁入本模块）：
@@ -57,6 +63,7 @@ export class ChatLogRecordSink {
    * 同一同步段完成（fact-check P1a）。
    */
   recordize(sessionId: string, finalFrame: ServerMessage): void {
+    this.frameObserver?.(sessionId, finalFrame)
     if (finalFrame.type === 'message.message_end' || finalFrame.type === 'message.entry_appended' || finalFrame.type === 'session.snapshot') return
     const chatLogClass = chatLogFrameClassOf(finalFrame.type)
     const log = chatLogClass !== undefined ? this.lookup(sessionId) : undefined
