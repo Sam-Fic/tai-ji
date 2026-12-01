@@ -224,7 +224,7 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
 
 describe('BtwPanel 新建线与 fork pill 三态（D3 口径）', () => {
   it.each<[BtwForkState, string]>([
-    ['none', '无快照（源快照不可用）'],
+    ['none', '无快照（未能带入主对话上下文）'],
     ['truncated', '快照截断（进行中 turn 未完整带入）'],
     ['full', '已含主对话快照'],
   ])('create reply forkState=%s → pill 文案「%s」且切到新线', async (forkState, copy) => {

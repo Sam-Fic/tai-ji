@@ -5187,7 +5187,7 @@
     },
     {
       "id": "E2E-INTEG-67",
-      "summary": "btw fork CLI 组：真 pi 子进程 bootstrap（forkViaCliPi 一次性 fork / SIGTERM 宽限升级 / 池化 fork 装配链，TAIJI_TEST_INTEGRATION 门控）",
+      "summary": "btw fork CLI 组：真 pi 子进程 bootstrap（forkViaCliPi RPC 握手交付 / 非原子写全链 / 退出码非 0 回落，TAIJI_TEST_INTEGRATION 门控）",
       "scope": [
         "packages/runtime/src/services/session/btw-fork-exec.ts",
         "packages/runtime/src/services/session/btw-service.ts"
@@ -5204,7 +5204,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/btw-lifecycle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：writeFakePi 真 node 子进程 + fs.watch 事件驱动就绪检测的 btw-fork-cli describe 整体门控——ADR-0188 时间机制删除后轮询/SIGTERM 宽限升级已退役；btw-lifecycle / btw-contract-inject / btw-create-branches 三簇 mock 驱动逻辑用例留无门控默认组）。触发条件 = scope 内 fork 执行链 diff 命中。断言本质 = 线目录新 .jsonl 探测（任意事件投递先序下结果一致——fork 成败以交付物同步目录查询裁决，优先序契约，v0.13.4 CI 满载 flake 修复 2026-11-26）+ deps 装配与回落。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
+      "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：writeFakePi 真 node 子进程的 btw-fork-cli describe 整体门控；2026-12-01 issue #80 起就绪检测由 fs.watch + SIGTERM 改为 get_state RPC 握手交付——ADR-0190 时间机制删除裁决，taiji 不再向引导进程发任何信号；btw-lifecycle / btw-contract-inject / btw-create-branches 三簇 mock 驱动逻辑用例留无门控默认组）。触发条件 = scope 内 fork 执行链 diff 命中。断言本质 = pi 声明交付（get_state 回应的 sessionFile）+ 退出码 0 门槛 + 失败残留清理（回应前退出 / success=false / 回应后异常退出三路均回落 no-source 且线目录零 .jsonl 残留）+ 非原子写 fake pi（open 与 write 间隔 ≥100ms）× 5 次 createLine 全链无截断误登记 + deps 装配与回落。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
     },
     {
       "id": "E2E-INTEG-68",
