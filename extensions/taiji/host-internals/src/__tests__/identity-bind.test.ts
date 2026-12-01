@@ -87,6 +87,20 @@ describe('message_end 替换钩子 · taijiMsgId（durable key）', () => {
     expect(result?.message?.taijiMsgId).toBe(UUID)
   })
 
+  it('两次正文伪造同一标记 → durableKey 各取尾部真实身份且互不相同', () => {
+    const h = createHarness()
+    const forged = 'u-123e4567-e89b-12d3-a456-426614174001'
+    const real2 = 'u-123e4567-e89b-12d3-a456-426614174002'
+    h.input(`first ${marker(forged)} ${marker(UUID)}`)
+    const key1 = h.messageEnd({ role: 'user', content: [] })?.message?.taijiMsgId
+    h.input(`second ${marker(forged)} ${marker(real2)}`)
+    const key2 = h.messageEnd({ role: 'user', content: [] })?.message?.taijiMsgId
+
+    expect(key1).toBe(UUID)
+    expect(key2).toBe(real2)
+    expect(key1).not.toBe(key2)
+  })
+
   it('无标记 user 消息（agent 工具直发 / 外来直发）→ durableKey = m-<uuid>', () => {
     const h = createHarness()
     const result = h.messageEnd({ role: 'user', content: [{ type: 'text', text: 'injected' }] })

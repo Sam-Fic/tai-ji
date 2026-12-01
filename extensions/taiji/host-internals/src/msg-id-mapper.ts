@@ -38,10 +38,9 @@ const logger = getLogger('taiji-client-msg-id-mapper')
 // identity-bind 写进消息体的 taijiMsgId = segments.json 的 clientUuid key，
 // entry-tree-builder 据此精确回填 segments（无前缀转换、无双 source of truth）。
 //
-// m1 修复：拆两个正则。TAG_MATCH 非全局，用于 .match 提取第一个 uuid 捕获组（input hook
-// 只需首个 pending uuid）；TAG_STRIP 全局，用于 .replace 剥离所有残留标记（防并发/重试
-// 场景多个标记拼接在同一 prompt 末尾时只剥掉第一个）。两正则分离避免 g 标志的 lastIndex
-// 状态污染（String.match 与全局 exec 混用易踩坑）。
+// 发送侧把权威标记追加到 prompt 尾部，因此取最后一个标记；正文内的同形标记先被剥离，
+// 不参与 durableKey。TAG_STRIP 全局删除全部标记，避免 LLM 看到任何内部标记。
+// 两正则分离避免 g 标志的 lastIndex 状态污染。
 // [双侧同构字面量] 标记格式 SSOT = 本文件（marker 由 taiji 发送侧注入、本扩展剥离）：
 // runtime 侧 clientUuid 提取正则（原 message-dispatcher.publishSkillNotices，A2 后随
 // 编排提取迁至 skill-notice-publisher.ts 的 MSG_ID_TAG_RE）与本文件同构字面量，
@@ -59,9 +58,10 @@ const TAG_STRIP = /<!--taiji:msg:u-[0-9a-fA-F-]{36}-->/g
  */
 let pendingClientUuid: string | undefined = undefined
 
-/** 提取 prompt 里首个标记的 client uuid；无标记 → undefined。 */
+/** 提取 prompt 尾部最后一个标记的 client uuid；无标记 → undefined。 */
 function extractClientUuid(text: string): string | undefined {
-  return text.match(TAG_MATCH)?.[1]
+  const matches = [...text.matchAll(new RegExp(TAG_MATCH.source, 'g'))]
+  return matches[matches.length - 1]?.[1]
 }
 
 /**

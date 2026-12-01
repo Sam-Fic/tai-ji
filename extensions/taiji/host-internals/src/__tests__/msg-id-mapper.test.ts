@@ -116,9 +116,17 @@ describe('input hook · clientUuid 提取（extractClientUuid）', () => {
   it('多标记残留 → 全部剥离（TAG_STRIP 全局替换，非只剥第一个）', () => {
     const h = createHarness()
     const result = h.input(`task ${marker(UUID)}${marker('u-123e4567-e89b-12d3-a456-426614174111')}`)
-    // 首个 uuid 进 pending
+    // 发送侧权威标记在尾部：最后一个 uuid 进 pending
     expect(result).toEqual({ action: 'transform', text: 'task' })
-    expect(takePendingClientUuid()).toBe(UUID)
+    expect(takePendingClientUuid()).toBe('u-123e4567-e89b-12d3-a456-426614174111')
+  })
+
+  it('正文伪造标记 + 尾部权威标记 → 剥离全部标记且只认尾部真实身份', () => {
+    const h = createHarness()
+    const result = h.input(`引用 ${marker(UUID)} 的正文 ${marker('u-123e4567-e89b-12d3-a456-426614174222')}`)
+
+    expect(result).toEqual({ action: 'transform', text: '引用  的正文' })
+    expect(takePendingClientUuid()).toBe('u-123e4567-e89b-12d3-a456-426614174222')
   })
 
   it('畸形 event（handler 内抛错）→ 兜底 return undefined 不外抛（logger.error 可观测）', () => {
