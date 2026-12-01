@@ -330,9 +330,9 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 | constraints.json | 新增一条 machine 型约束：三端口工厂是 `apps/electron/main/{update,supervisor,holder}/` 与 `packages/runtime/src/infra/` 内唯一 `process.platform` 持有点，执行方式 = `check_platform_divergences.py` 允许清单（与 C-ui-01 同机制、不同作用域），platform-ports 枝同 PR 登记，`node scripts/validate-constraints.mjs` 校验 |
 | 测试形态 | 既有套件是行为基线：`apps/electron/main/test/process-control.test.ts`（8 用例）、`apps/electron/main/test/port-discoverer.test.ts`（13）、`packages/runtime/src/__tests__/infra/subagent-control/sweep.test.ts`（20）；`fs-semantics` 的契约测试与 `packages/shared/src/__tests__/platform-capabilities.test.ts` 同形态（派生纯函数逐平台断言）；既有套件未覆盖的分支由 B-P2 / B-P4 的同输入对拍补齐 |
 
-## pi 分发协议（第四簇；实现归 pi-dist 枝）
+## pi 分发协议（第四、五簇；实现归 pi-dist 枝）
 
-本章写 pi 二进制与 taiji 安装包解耦后的分发接口：平台包命名与内容、直链与校验、幂等判断、下载流程状态机、数据目录布局与查找链、manifest 锚定与发布流程约束。机制理由见设计文档方案对比「pi 分发」表与裁决记录 P17–P19；分发事实依据见事实核查文档 A31–A35。
+本章写 pi 二进制与 taiji 安装包解耦后的分发接口：平台包命名与内容、registry 源选择、直链与校验、幂等判断、下载流程状态机、数据目录布局与查找链、manifest 锚定与发布流程约束。机制理由见设计文档方案对比「pi 分发」表与裁决记录 P17–P20；分发事实依据见事实核查文档 A31–A36。
 
 ### 平台包
 
@@ -341,7 +341,17 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 | 命名 | `@zhushanwen/pi-binary-<platform>-<arch>`：platform ∈ darwin / win32 / linux，arch ∈ arm64 / x64；版本号 = pi 上游版本逐字一致（如 1.0.0，精确版本无范围前缀——与 esbuild optionalDependencies 同版钉定惯例一致，事实 A31） |
 | 包内容 | `package/bin/pi-<binary>`（Bun 编译 pi 二进制，二进制名沿用现网惯例 `pi-<platform>-<arch>`，win32 为 `pi-windows-<arch>.exe`）+ `package/theme/` + `package/export-html/`——解压产物 = 现网 resources/pi 同构布局，pi 执行形态零变化、只换分发通道 |
 | 来源链 | taiji CI 下载上游 Bun 二进制 tar.gz → 过上游 SHA256SUMS 验签（事实 A34；GRADE B，宿主 API 限流未复现，fact-check 说明列注明）→ 重打包 → `npm publish`；上游 SHA256SUMS 不透传到终端，终端校验以平台包自身 `dist.integrity` 为准 |
-| 直链 | `https://registry.npmmirror.com/<pkg>/-/<file>.tgz`（302 → cdn.npmmirror.com）与 `https://registry.npmjs.org/<pkg>/-/<file>.tgz` 同构，均为 npm registry 协议标准形态（事实 A31）；国内缺省 npmmirror、境外与 npmmirror 不可达时 npmjs 直连兑底——registry 基址按下载失败事件切换（网络可达性分层），不做预探测定时器 |
+| 直链 | `https://registry.npmmirror.com/<pkg>/-/<file>.tgz`（302 → cdn.npmmirror.com）与 `https://registry.npmjs.org/<pkg>/-/<file>.tgz` 同构，均为 npm registry 协议标准形态（事实 A31）；双源使用顺序由「registry 源选择」小节的决策表产出，不做预探测定时器、不做周期探测任务 |
+
+### registry 源选择（第五簇，P20）
+
+- 双源与角色：npmmirror（`registry.npmmirror.com`，国内镜像）与 npmjs（`registry.npmjs.org`，国外主站）——对应 release 双源 github / gitcode 的角色：npmjs 占 github 位（主站 / 权威源位）、npmmirror 占 gitcode 位（镜像位）。
+- **决策表与探测形态复用 `apps/electron/main/update/source-resolver.ts` 既有裁决（显式偏好 / 代理短路 / 并行探测 / 可达判定 / 无缓存），不新建第二套判断**（单一事实源纪律）。顺序表由 `resolveRegistryOrder` 产出（与 `resolveSourceOrder` 同构的纯函数，落 `apps/electron/main/update/` 幂等下载模块旁，update 层内聚）。决策表三条逐条同构：
+  1. 显式偏好：设置里有下载源偏好则映射到 registry 对——github 位偏好 → [npmjs, npmmirror]、gitcode 位偏好 → [npmmirror, npmjs]（偏好语义 = 优先级而非独占）；没有则默认 auto。
+  2. 代理短路：auto + 解析出代理 URL → [npmjs, npmmirror]（能配代理 = npmjs 可达概率高，跳过探测省一次网络往返）。
+  3. auto + 无代理：并行探测两 registry 主域（探测请求 = GET + `Range: bytes=0-0` 对 tarball 直链，与既有探测形态一致；不用 HEAD——沿用既有探测形态裁决），可达者排前、均可达 npmjs 优先（tie-break）、均不可达回退 [npmjs, npmmirror]。
+- 继承的三条判定语义（与 source-resolver 逐字同义）：① 可达判定 = 任何完成的 HTTP 响应即链路通（含非 2xx——探测目的是「链路通」不是「内容对」；registry 内容真值仍由 integrity 校验与 manifest `piAssets` 锚定承载）；② 探测传 `disableFlagPersistence: true`——探测失败不得翻转进程级下载偏好，污染后续真实下载编排；③ 无结果缓存——每次下载流程做一次新鲜探测，显式偏好与代理短路路径零网络直接映射；无周期探测任务（ADR-0190）。
+- 与 tarball 下载的衔接：顺序表首位源下载或 integrity 校验失败 → 显式失败上报（人工重试收终）；用户重试时沿顺序表自然走到第二源；单次流程内不自动切源重试（ADR-0190）。npmmirror 同步窗口内直链 404 同走此路径，消费侧可先调 sync API 后人工重试（事实 A33）。
 
 ### integrity 与幂等
 
