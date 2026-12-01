@@ -79,7 +79,9 @@ function build(opts: {
     getSessionStore: () => ({ applySnapshot: () => {}, revive: () => {} }),
     getLiveStateStore: () => liveState,
     toast,
-    t: (k: string) => k,
+    // R1-15 wave-3：t 替身透传 {msg} 参数（原 (k) => k 丢弃 params，P-05-04 原因段无任何
+    // 行为断言——摘掉 {msg} 实参的变异体会存活）。渲染形态 `key:msg`，断言可查原因段原文。
+    t: (k: string, params?: { msg?: string }) => (params && params.msg !== undefined ? `${k}:${params.msg}` : k),
     restoreDraft: (_s: string, p: { text: string }) => calls.drafts.push(p.text),
   }
   const useChat = createUseChat(deps as never)
@@ -92,7 +94,7 @@ function build(opts: {
         chatApi: { streamSubscribe: chatApi.streamSubscribe, getHistory: chatApi.getHistory },
         liveState,
         toast,
-        t: (k: string) => k,
+        t: (k: string, params?: { msg?: string }) => (params && params.msg !== undefined ? `${k}:${params.msg}` : k),
       } as never)
       const handler = streamHandlers.get(SID)
       handler?.({ type: 'session.delivery', payload: { sessionId: SID, entries } })
@@ -115,7 +117,7 @@ describe('P-07-1/P-08-1：未送达分支消费 delivery.cancel reply', () => {
     expect(ok).toBe(false)
     expect(h.calls.submitDelivery).toHaveLength(0) // 不重发
     expect(h.calls.editAndResend).toHaveLength(0) // 不走树回退
-    expect(h.calls.toast).toEqual(['composable.editResendCancelRace'])
+    expect(h.calls.toast).toEqual(['composable.editResendCancelRace:already delivered']) // 原因段 = cancel reply reason（P-05-04 同通道）
     expect(h.calls.drafts).toHaveLength(0) // 镜像撤回处置：无草稿动作
     h.dispose()
   })
@@ -151,7 +153,7 @@ describe('A-01-05：edit_resend_failed envelope 移出「抑制 toast」族', ()
     const ok = await h.useChat.editAndResend(SID, TARGET, [{ type: 'text', text: 'EDITED-MSG' }])
     expect(ok).toBe(false)
     expect(h.calls.getHistory).toEqual([SID]) // 树可能已回退 → 重拉收敛
-    expect(h.calls.toast).toEqual(['composable.editResendNavFailed']) // 不再静默
+    expect(h.calls.toast).toEqual(['composable.editResendNavFailed:probe: orchestrator threw after rewind']) // 不再静默 + 原因段透传
     expect(h.calls.drafts).toEqual(['EDITED-MSG'])
     h.dispose()
   })
@@ -191,6 +193,17 @@ describe('A-01-03：reply 成功后一次 reconcileHistory（数据驱动收敛�
   })
 })
 
+describe('P-05-04：失败 toast 原因段（R1-15 wave-3 行为断言——变异锚所在行的行为面）', () => {
+  it('reply 失败臂 reason 短句进 toast {msg}（删透传行即红，非仅「toast 调用存在」）', async () => {
+    const h = build({ editAndResendImpl: async () => ({ sessionId: SID, edited: false, error: 'busy', reason: 'session turned busy after accept (pre-signal recheck)' }) })
+    h.chat.appendUser(SID, [{ type: 'text', text: 'OLD-MSG' }], TARGET)
+    const ok = await h.useChat.editAndResend(SID, TARGET, [{ type: 'text', text: 'EDITED-MSG' }])
+    expect(ok).toBe(false)
+    expect(h.calls.toast).toEqual(['composable.editResendBusy:session turned busy after accept (pre-signal recheck)'])
+    h.dispose()
+  })
+})
+
 describe('P-04-01：reply content-blocked（载荷守卫码）按码收敛', () => {
   it('edited:false content-blocked → 按码 toast + 重拉 + 编辑稿原文回填，返回 false', async () => {
     const h = build({ editAndResendImpl: async () => ({ sessionId: SID, edited: false, error: 'content-blocked' }) })
@@ -198,7 +211,7 @@ describe('P-04-01：reply content-blocked（载荷守卫码）按码收敛', () 
     const ok = await h.useChat.editAndResend(SID, TARGET, [{ type: 'text', text: '/__taiji_nav__ e1 taiji:revoked' }])
     expect(ok).toBe(false)
     expect(h.calls.getHistory).toEqual([SID])
-    expect(h.calls.toast).toEqual(['composable.editResendContentBlocked'])
+    expect(h.calls.toast).toEqual(['composable.editResendContentBlocked:content-blocked']) // reason 缺席回退码名
     expect(h.calls.drafts).toEqual(['/__taiji_nav__ e1 taiji:revoked']) // 原文回填，不改写用户内容
     h.dispose()
   })
