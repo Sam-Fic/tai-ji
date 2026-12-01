@@ -1,0 +1,213 @@
+/** pi runtime-cache 幂等安装：SRI → tmp → 解压校验 → rename；失败不切源、不重试。 */
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { fetch, ProxyAgent } from 'undici'
+import * as tar from 'tar'
+import { PI_VERSION, piBinaryName, piPackageName, type PiArch, type PiPlatform } from '@taiji/shared'
+import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
+import { resolveProxyUrl, readProxyConfig } from './proxy-config.js'
+import { REGISTRY_BASES, resolveRegistryOrder, type RegistrySource } from './registry-sources.js'
+
+export type RegistryVersion = {
+  integrity: string
+  tarball: string
+}
+export type PiCacheOptions = {
+  dataDir?: string
+  version?: string
+  platform?: PiPlatform
+  arch?: PiArch
+  registryBases?: Partial<Record<RegistrySource, string>>
+  order?: readonly RegistrySource[]
+  proxyUrl?: string
+  fetchImpl?: typeof fetch
+  onProgress?: (downloaded: number) => void
+}
+export type InstalledPi = {
+  path: string
+  executable: string
+  version: string
+  downloaded: boolean
+}
+type InstallReceipt = {
+  version: string
+  integrity: string
+  files: Record<string, string>
+}
+const RECEIPT = '.pi-install.json'
+const PACKAGE = '.pi-package.tgz'
+const BYTES_PER_KIB = 1024
+const MAX_METADATA_KIB = 8
+const NETWORK_TIMEOUT_MS = 30_000
+const DOWNLOAD_TIMEOUT_MS = 300_000
+const EXECUTABLE_MODE = 0o755
+const RETAINED_PI_VERSIONS = 2
+const PI_DIR_PREFIX_LENGTH = 3
+
+function digest(data: string | Buffer, algorithm = 'sha512'): string {
+  return createHash(algorithm).update(data).digest('base64')
+}
+function sri(crypto: string): boolean {
+  return /^sha512-[A-Za-z0-9+/]{86}==$/.test(crypto)
+}
+function sha256File(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+function receiptPath(path: string): string { return join(path, RECEIPT) }
+function executableName(options: PiCacheOptions): string {
+  return piBinaryName(options.platform ?? 'darwin', options.arch ?? 'arm64')
+}
+function readReceipt(path: string): InstallReceipt | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(receiptPath(path), 'utf8'))
+    if (value === null || typeof value !== 'object') return undefined
+    const receipt = value as InstallReceipt
+    if (typeof receipt.integrity !== 'string' || typeof receipt.files !== 'object') return undefined
+    return receipt
+  } catch { return undefined }
+}
+function listFiles(root: string, dir = root): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === PACKAGE || entry.name === RECEIPT) return []
+    const path = join(dir, entry.name)
+    return entry.isDirectory() ? listFiles(root, path) : [path]
+  })
+}
+
+/** 纯本地复验 registry SRI 与每个解压文件；不发出网络请求。 */
+export function isPiCacheValid(path: string, integrity: string): boolean {
+  const receipt = readReceipt(path)
+  if (!receipt || receipt.integrity !== integrity || !sri(integrity)) return false
+  try {
+    if (!sri(integrity)) return false
+    const tarball = join(path, PACKAGE)
+    const actual = `sha512-${digest(readFileSync(tarball))}`
+    if (!sri(actual) || receipt.integrity !== actual) return false
+    const files = listFiles(path)
+    if (files.length !== Object.keys(receipt.files).length) return false
+    return files.every((file) => receipt.files[relative(path, file)] === sha256File(file))
+  } catch { return false }
+}
+
+export async function fetchPiRegistryMetadata(
+  registry: RegistrySource,
+  pkg: string,
+  version: string,
+  fetchImpl: typeof fetch = fetch,
+  proxyUrl: string | undefined = resolveProxyUrl(readProxyConfig()),
+  base = REGISTRY_BASES[registry],
+): Promise<RegistryVersion> {
+  const response = await fetchImpl(`${base}/${pkg}/${version}`, {
+    dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined,
+    signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+  })
+  if (!response.ok) throw new Error(`registry-metadata-failed:${response.status}`)
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('registry-metadata-empty')
+  const chunks: Buffer[] = []
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_METADATA_KIB * BYTES_PER_KIB * BYTES_PER_KIB) throw new Error('registry-metadata-too-large')
+    chunks.push(Buffer.from(value))
+  }
+  const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (body === null || typeof body !== 'object') throw new Error('registry-metadata-invalid')
+  const versions = (body as { versions?: unknown }).versions
+  if (versions === null || typeof versions !== 'object') throw new Error('registry-version-missing')
+  const entry = (versions as Record<string, unknown>)[version]
+  if (entry === null || typeof entry !== 'object') throw new Error('registry-version-missing')
+  const dist = (entry as { dist?: unknown }).dist
+  if (dist === null || typeof dist !== 'object') throw new Error('registry-dist-missing')
+  const { integrity, tarball } = dist as { integrity?: unknown; tarball?: unknown }
+  if (typeof integrity !== 'string' || !integrity.startsWith('sha512-') || !sri(integrity)) throw new Error('registry-integrity-invalid')
+  if (typeof tarball !== 'string' || !/^https?:\/\//.test(tarball)) throw new Error('registry-tarball-invalid')
+  return { integrity, tarball }
+}
+
+async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: (n: number) => void): Promise<void> {
+  const response = await fetchImpl(url, { dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
+  if (!response.ok || !response.body) throw new Error(`pi-download-failed:${response.status}`)
+  const output = await import('node:fs').then(({ createWriteStream }) => createWriteStream(destination))
+  let downloaded = 0
+  const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) { downloaded += chunk.length; onProgress?.(downloaded); callback(null, chunk) } })
+  await pipeline(Readable.fromWeb(response.body), counter, output)
+}
+
+export function hasInstalledPi(dataDir: string | undefined, version: string): boolean {
+  const target = getPiRuntimeCacheDir(dataDir, version)
+  const receipt = readReceipt(target)
+  return receipt?.version === version && isPiCacheValid(target, receipt.integrity)
+}
+
+export function prunePiRuntimeCache(dataDir: string | undefined): void {
+  const root = getPiRuntimeCacheDir(dataDir)
+  if (!existsSync(root)) return
+  const versions = readdirSync(root)
+    .filter((name) => /^pi-\d+\.\d+\.\d+$/.test(name))
+    .map((name) => name.slice(PI_DIR_PREFIX_LENGTH))
+    .sort((a, b) => {
+      const left = a.split('.').map(Number)
+      const right = b.split('.').map(Number)
+      return right[0] - left[0] || right[1] - left[1] || right[2] - left[2]
+    })
+  for (const version of versions.slice(RETAINED_PI_VERSIONS)) rmSync(getPiRuntimeCacheDir(dataDir, version), { recursive: true, force: true })
+}
+
+export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<InstalledPi> {
+  const version = options.version ?? PI_VERSION
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
+  const platform = options.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+  const arch = (options.arch ?? process.arch) as PiArch
+  if (!['arm64', 'x64'].includes(arch)) throw new Error('pi-arch-unsupported')
+  const pkg = piPackageName(platform, arch)
+  const target = getPiRuntimeCacheDir(options.dataDir, version)
+  const bases = { ...REGISTRY_BASES, ...options.registryBases }
+  if (hasInstalledPi(options.dataDir, version)) {
+    const target = getPiRuntimeCacheDir(options.dataDir, version)
+    return { path: target, executable: join(target, executableName(options)), version, downloaded: false }
+  }
+  const order = options.order ?? await resolveRegistryOrder(platform, arch)
+  const [source] = order
+  if (!source) throw new Error('pi-registry-order-empty')
+  const proxyUrl = options.proxyUrl ?? resolveProxyUrl(readProxyConfig())
+  const fetchImpl = options.fetchImpl ?? fetch
+  const metadata = await fetchPiRegistryMetadata(source, pkg, version, fetchImpl, proxyUrl, bases[source])
+  if (existsSync(target) && isPiCacheValid(target, metadata.integrity)) {
+    return { path: target, executable: join(target, executableName(options)), version, downloaded: false }
+  }
+  mkdirSync(dirname(target), { recursive: true })
+  const staging = mkdtempSync(join(dirname(target), '.pi-download-'))
+  try {
+    const tarball = join(staging, 'package.tgz')
+    await downloadToFile(metadata.tarball, tarball, fetchImpl, proxyUrl, options.onProgress)
+    if (`sha512-${digest(readFileSync(tarball))}` !== metadata.integrity) throw new Error('pi-integrity-mismatch')
+    const extracted = join(staging, 'content')
+    mkdirSync(extracted)
+    await tar.x({ file: tarball, cwd: extracted, strip: 1, strict: true })
+    const packagedBinary = join(extracted, 'bin', executableName(options))
+    if (!existsSync(packagedBinary) || !statSync(packagedBinary).isFile()) throw new Error('pi-package-binary-missing')
+    const binary = join(extracted, executableName(options))
+    renameSync(packagedBinary, binary)
+    rmSync(join(extracted, 'bin'), { recursive: true, force: true })
+    for (const required of ['theme', 'export-html']) {
+      if (!existsSync(join(extracted, required))) throw new Error(`pi-package-resource-missing:${required}`)
+    }
+    const files = Object.fromEntries(listFiles(extracted).map((file) => [relative(extracted, file), sha256File(file)]))
+    const receipt: InstallReceipt = { version, integrity: metadata.integrity, files }
+    writeFileSync(receiptPath(extracted), JSON.stringify(receipt), { mode: 0o600 })
+    renameSync(tarball, join(extracted, PACKAGE))
+    chmodSync(binary, EXECUTABLE_MODE)
+    if (existsSync(target)) rmSync(target, { recursive: true, force: true })
+    renameSync(extracted, target)
+    prunePiRuntimeCache(options.dataDir)
+    return { path: target, executable: join(target, executableName(options)), version, downloaded: true }
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
+}

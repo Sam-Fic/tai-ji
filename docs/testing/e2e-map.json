@@ -25,6 +25,23 @@
   },
   "rules": [
     {
+      "id": "E2E-PIDIST-01",
+      "summary": "pi 平台分发：发布重打包、registry SRI、幂等缓存、首启引导与升级分流探针",
+      "scope": ["scripts/pi-dist/**"],
+      "layer": "L1",
+      "assets": [
+        { "kind": "script", "ref": "scripts/pi-dist/pi-dist.mjs" },
+        { "kind": "script", "ref": "scripts/pi-dist/predownload.mjs" },
+        { "kind": "script", "ref": "scripts/pi-dist/registry-anchor.mjs" }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node --import tsx scripts/compat/probe/pi-dist-first-launch.mjs",
+      "owner": "scripts/pi-dist",
+      "authority": "docs/independent-update/acceptance.md",
+      "note": "B-PD 探针族；发布脚本只验证/重打包，本规则不执行 npm publish。"
+    },
+    {
       "id": "E2E-COMPAT-01",
       "summary": "独立升级兼容性判定器 trunk：规范化哈希、schema 包含判定与 manifest 三态校验",
       "scope": [

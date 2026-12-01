@@ -204,6 +204,26 @@ function emit(value, options) {
   else console.log(JSON.stringify(value, null, 2))
 }
 
+async function verifyPiAnchor(manifestPath, registry) {
+  const manifest = JSON.parse(await readFile(resolve(manifestPath), 'utf8'))
+  if (manifest.piVersion === undefined && manifest.piAssets === undefined) return
+  if (typeof manifest.piVersion !== 'string' || manifest.piAssets === null || typeof manifest.piAssets !== 'object') {
+    throw new CompatError('COMPAT_PI_ANCHOR_MISMATCH', 1, ['invalid-pi-fields'])
+  }
+  for (const [platformArch, asset] of Object.entries(manifest.piAssets)) {
+    let metadata
+    try {
+      const response = await fetch(`${registry.replace(/\/$/, '')}/@zhushanwen/pi-binary-${platformArch}/${manifest.piVersion}`, { signal: AbortSignal.timeout(30_000) })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      metadata = await response.json()
+    } catch (error) {
+      throw new CompatError('COMPAT_PI_REGISTRY_UNAVAILABLE', 3, [error.message])
+    }
+    const integrity = metadata?.versions?.[manifest.piVersion]?.dist?.integrity
+    if (integrity !== asset.integrity) throw new CompatError('COMPAT_PI_ANCHOR_MISMATCH', 1, [`pi:${platformArch}`])
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   let result
@@ -259,6 +279,7 @@ async function main() {
       if (resolveCommit(from) !== anchorCommit) throw new CompatError('COMPAT_ANCHOR_MISMATCH', 1, [from])
       if (options.manifest !== undefined || options['anchor-manifest-sha256'] !== undefined) {
         await verifyAnchorFile(requireOption(options, 'manifest'), options['anchor-manifest-sha256'])
+        await verifyPiAnchor(requireOption(options, 'manifest'), options['pi-registry'] ?? 'https://registry.npmmirror.com')
       }
       result = { status: 'anchor-matched' }
       break

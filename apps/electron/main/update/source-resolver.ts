@@ -128,6 +128,27 @@ async function probeReachable(url: string): Promise<boolean> {
   }
 }
 
+/** 双源唯一决策表；release 与 registry 只提供域名映射和探测实现。 */
+export async function resolveDownloadOrder(
+  pref: UpdateSourcePref,
+  proxyUrl: string | undefined,
+  probe: (url: string) => Promise<boolean>,
+  urls: { primary: string; mirror: string },
+): Promise<{ order: ['primary', 'mirror'] | ['mirror', 'primary']; primaryReachable: boolean; mirrorReachable: boolean; via: 'preference' | 'proxy-short-circuit' | 'probe' }> {
+  if (pref === 'github') return { order: ['primary', 'mirror'], primaryReachable: true, mirrorReachable: false, via: 'preference' }
+  if (pref === 'gitcode') return { order: ['mirror', 'primary'], primaryReachable: false, mirrorReachable: true, via: 'preference' }
+  if (proxyUrl) return { order: ['primary', 'mirror'], primaryReachable: true, mirrorReachable: false, via: 'proxy-short-circuit' }
+  const [primary, mirror] = await Promise.allSettled([probe(urls.primary), probe(urls.mirror)])
+  const primaryReachable = primary.status === 'fulfilled' && primary.value
+  const mirrorReachable = mirror.status === 'fulfilled' && mirror.value
+  return {
+    order: primaryReachable || !mirrorReachable ? ['primary', 'mirror'] : ['mirror', 'primary'],
+    primaryReachable,
+    mirrorReachable,
+    via: 'probe',
+  }
+}
+
 /**
  * 解析源优先级序列（设计 §4.2② `resolveSourceOrder(settings)` 签名）。
  *
@@ -135,53 +156,23 @@ async function probeReachable(url: string): Promise<boolean> {
  *   （老 settings 文件无此字段 = auto，§6.3 向后兼容）
  */
 export async function resolveSourceOrder(pref: UpdateSourcePref = 'auto'): Promise<SourceOrder> {
-  // 显式偏好直接映射（未知值经类型收窄后落入 auto 分支 = 非法值回退 auto，§6.3 语义）；
-  // 同时重置决策记录——显式偏好不是探测决策（见 lastProbeOutcome 维护口径）
-  if (pref === 'github') {
+  const proxyUrl = pref === 'auto' ? resolveProxyUrl(readProxyConfig()) : undefined
+  const decision = await resolveDownloadOrder(pref, proxyUrl, probeReachable, {
+    primary: GITHUB_PROBE_URL,
+    mirror: GITCODE_PROBE_URL,
+  })
+  const order: SourceOrder = decision.order[0] === 'primary' ? ['github', 'gitcode'] : ['gitcode', 'github']
+  if (pref !== 'auto') {
     lastProbeOutcome = null
-    return ['github', 'gitcode']
+    return order
   }
-  if (pref === 'gitcode') {
-    lastProbeOutcome = null
-    return ['gitcode', 'github']
-  }
-
-  // auto：代理短路（readProxyConfig + resolveProxyUrl 现有 SSOT，proxy-config.ts）
-  const proxyUrl = resolveProxyUrl(readProxyConfig())
-  if (proxyUrl) {
-    lastProbeOutcome = {
-      via: 'proxy-short-circuit',
-      // 推断依据仅 github（能配代理 = github 可达概率高，D4）；gitcode 可达性无推断依据，不填不捏造
-      results: { github: { reachable: true } },
-      decidedAt: Date.now(),
-    }
-    return ['github', 'gitcode']
-  }
-
-  // auto + 无代理：并行探测两主域（无先后依赖，最坏代价 = 单域 3s 超时而非串行 6s）。
-  // allSettled 对齐项目「独立数据源」规范；probeReachable 内部已吞异常实际恒 fulfilled，
-  // rejected 分支按不可达保守归类（防御 probeReachable 未来演化出上抛路径）。
-  const decidedAt = Date.now()
-  const [githubProbe, gitcodeProbe] = await Promise.allSettled([
-    probeReachable(GITHUB_PROBE_URL),
-    probeReachable(GITCODE_PROBE_URL),
-  ])
-  const githubReachable = githubProbe.status === 'fulfilled' && githubProbe.value
-  const gitcodeReachable = gitcodeProbe.status === 'fulfilled' && gitcodeProbe.value
-
-  // 排序：github 可达恒排前（仅 github 可达 / 均可达 tie-break / 双败回退均落此分支）；
-  // 仅 gitcode 可达 → gitcode 排前（目标 1：国内自动落 GitCode）
-  const order: SourceOrder =
-    githubReachable || !gitcodeReachable ? ['github', 'gitcode'] : ['gitcode', 'github']
-
-  const outcome: ProbeOutcome = {
-    via: 'probe',
+  lastProbeOutcome = {
+    via: decision.via === 'preference' ? 'proxy-short-circuit' : decision.via,
+    decidedAt: Date.now(),
     results: {
-      github: { reachable: githubReachable },
-      gitcode: { reachable: gitcodeReachable },
+      github: { reachable: decision.primaryReachable },
+      ...(decision.via === 'probe' ? { gitcode: { reachable: decision.mirrorReachable } } : {}),
     },
-    decidedAt,
   }
-  lastProbeOutcome = snapshotOutcome(outcome)
   return order
 }

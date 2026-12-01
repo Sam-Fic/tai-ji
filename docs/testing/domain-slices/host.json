@@ -51,6 +51,8 @@
     "apps/electron/main/test/packaged-data-dir.test.ts",
     "apps/electron/main/test/pending-update.test.ts",
     "apps/electron/main/test/pick-platform-asset.test.ts",
+    "apps/electron/main/test/pi-guidance.test.ts",
+    "apps/electron/main/test/pi-upgrade-disposition.test.ts",
     "apps/electron/main/test/platform-updater.test.ts",
     "apps/electron/main/test/port-discoverer.test.ts",
     "apps/electron/main/test/preloaded-update.test.ts",

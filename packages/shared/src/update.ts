@@ -116,6 +116,13 @@ export interface CompatibleRestartCapability {
   keepsPiAlive: boolean
 }
 
+/** pi 首启/预下载失败时的显式引导态。 */
+export interface PiGuidance {
+  state: 'pending'
+  reason: string
+  version?: string
+}
+
 /** 缺字段、损坏或无当前版本条目均不产生保活承诺。 */
 export function resolveLatestReleaseCompatDecision(
   compat: CompatManifest | CompatVerdictSummary | undefined,

@@ -49,6 +49,9 @@ import {
   UPDATE_OPEN_MANUAL_DIR,
   UPDATE_PROGRESS,
   UPDATE_ERROR,
+  PI_GET_GUIDANCE,
+  PI_RETRY_SETUP,
+  PI_GUIDANCE_CHANGED,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { UpdateError } from '../update/types.js'
@@ -56,6 +59,7 @@ import type { UpdateErrorInfo } from '../update/types.js'
 import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
 import { writePendingUpdate, readPendingUpdate } from '../update/pending-update.js'
+import { getDataDir } from '@taiji/shared/paths'
 import { getUpdateSettings, setUpdateSettings, normalizeUpdateSourcePref } from '../update/update-settings.js'
 import type { IUpdateOrchestrator, UpdateProgressCallback } from '../update/orchestrator.js'
 import { isAutoUpdateSupportedForCurrentInstall } from '../update/orchestrator.js'
@@ -65,6 +69,7 @@ import { upgradeFetch, CurlFetchError, isCurlHttpStatusError } from '../update/u
 import { classifyNetError } from '../update/net-errors.js'
 import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
+import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
   executeCompatRestartDisposition,
@@ -443,6 +448,16 @@ async function handleUpdateDownload(
  * @param deps 注入依赖（releaseChecker / updateOrchestrator / getMainWindow）
  */
 export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
+  const sendPiGuidance = (guidance: import('@taiji/shared').PiGuidance | null): void => {
+    const win = deps.getMainWindow()
+    if (win && !win.isDestroyed()) win.webContents.send(PI_GUIDANCE_CHANGED, guidance)
+  }
+  onPiGuidance(sendPiGuidance)
+  ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir()) ?? { state: 'pending', reason: 'pi-not-installed' })
+  ipcMain.handle(PI_RETRY_SETUP, async () => {
+    await predownloadPi(getDataDir())
+    return readPiGuidance(getDataDir())
+  })
   const compatibleRestartHandler = deps.compatibleRestartHandler ?? DEFAULT_COMPATIBLE_RESTART_HANDLER
   const compatibleRestartCapability: CompatibleRestartCapability = getCompatibleRestartCapability(
     compatibleRestartHandler,

@@ -206,6 +206,16 @@ try {
     await processTreeBehavior()
   } else if (mode === 'behavior' && subject === 'ipc-endpoint') {
     ipcBehavior()
+  } else if (mode === 'derive-all-post-dist') {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const fs = deriveFsSemantics(platform)
+      assert.equal(fs.piOutsideBundle, true)
+      assert.deepEqual(deriveCompatRestartCapabilities(fs), { keepsPiAlive: true, blockingTerms: [] })
+      assert.equal(COMPATIBLE_RESTART_CAPABILITIES[platform], true)
+      console.log(`piOutsideBundle:${platform}=true`)
+      console.log(`keepsPiAlive:${platform}=true`)
+    }
+    console.log('probe-status=ci-probe-verified')
   } else if (mode === 'derive' && ['darwin', 'win32', 'linux'].includes(subject)) {
     const fs = deriveFsSemantics(subject)
     const caps = deriveCompatRestartCapabilities(fs)

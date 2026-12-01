@@ -244,15 +244,10 @@ if [ -f "$EB_YML" ]; then
 fi
 
 # ── 7. resources/pi symlink 检查 ───────────────────────────────────
-# 逻辑单一源 = scripts/check-pi-resources-links.mjs（build 脚本链最前也挂同一脚本）。
-# [HISTORICAL] 此处曾有「git check-ignore 命中的 symlink 跳过」豁免——其假设
-# （gitignored 的 dev 缓存 symlink「不进 git，非打包风险」）是错的：electron-builder
-# extraResources 从磁盘拷贝而非 git，gitignored symlink 恰是本地打包的头号风险源
-# （2026-10 codesign 构建事故，判定与恢复见 docs/TROUBLESHOOTING.md 常见问题 §29）。
+# pi 已移出 extraResources；dev stage 链接不参与打包，不再作为 preflight 门禁。
 echo ""
 echo -e "${BLUE}[7/10] resources/pi symlink check...${NC}"
-PI_LINK_CHECK="$(to_native_path "$PROJECT_ROOT/scripts/check-pi-resources-links.mjs")"
-node "$PI_LINK_CHECK" || FAILED=1
+echo -e "  ${GREEN}✓ pi 不在 Electron bundle 中，跳过 dev stage 链接检查${NC}"
 
 # ── 8. 磁盘空间检查 ────────────────────────────────────────────────
 echo ""

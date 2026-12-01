@@ -352,7 +352,7 @@ export {
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
-  UPDATE_CHECK, UPDATE_DOWNLOAD, UPDATE_INSTALL, UPDATE_GET_PRELOADED, UPDATE_GET_LAUNCH_RESULT, UPDATE_GET_PROXY_CONFIG, UPDATE_SET_PROXY_CONFIG, UPDATE_TEST_PROXY, UPDATE_GET_PENDING, UPDATE_GET_SETTINGS, UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY, UPDATE_SET_SETTINGS, UPDATE_OPEN_MANUAL_DIR, UPDATE_PROGRESS, UPDATE_ERROR,
+  UPDATE_CHECK, UPDATE_DOWNLOAD, UPDATE_INSTALL, UPDATE_GET_PRELOADED, UPDATE_GET_LAUNCH_RESULT, PI_GET_GUIDANCE, PI_RETRY_SETUP, PI_GUIDANCE_CHANGED, UPDATE_GET_PROXY_CONFIG, UPDATE_SET_PROXY_CONFIG, UPDATE_TEST_PROXY, UPDATE_GET_PENDING, UPDATE_GET_SETTINGS, UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY, UPDATE_SET_SETTINGS, UPDATE_OPEN_MANUAL_DIR, UPDATE_PROGRESS, UPDATE_ERROR,
   GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED,
   SOUND_LIST, SOUND_PLAY,
   QUOTA_REFRESH_COOKIE,
@@ -669,7 +669,7 @@ export {
   PI_THINKING_LEVELS,
   isPiLaunchPreset,
 } from './pi-preset'
-export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, CompatChainLink, CompatAnchor, CompatEntry, CompatManifest, CompatVerdictSummary, CompatibleRestartCapability, PiInterruptionLabel, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
+export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, CompatChainLink, CompatAnchor, CompatEntry, CompatManifest, CompatVerdictSummary, CompatibleRestartCapability, PiGuidance, PiInterruptionLabel, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
 export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel } from './update'
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
 // 用量统计类型（W1 数据层）
@@ -767,3 +767,5 @@ export {
   deriveFsSemantics,
   deriveCompatRestartCapabilities,
 } from './fs-semantics'
+export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName } from './pi-distribution'
+export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribution'

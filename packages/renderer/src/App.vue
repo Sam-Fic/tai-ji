@@ -75,6 +75,7 @@
        错误（如渲染异常 toast）有 UI 留痕。connected 态仍由 PanelContainer main-area / MainPanel
        内的挂载点承接（保持 drawer 感知定位、恒不遮 drawer），故此处仅非连接态挂载——两态均渲染、
        不双实例。 -->
+  <PiSetupGuidance v-model="piGuidanceVisible" />
   <ToastContainer v-if="connectionState !== 'connected'" />
   <!-- 权限请求弹窗（全局，session 无关）：bridge bus plugin-permission-request 驱动 pending；
        transport 经 PERMISSION_TRANSPORT_KEY inject 调 WS approve/deny（main.ts provide）。 -->
@@ -87,6 +88,7 @@ import { Loader2, AlertCircle } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import TaijiLogo from '@/components/icons/TaijiLogo.vue'
 import AppShell from '@/components/shell/AppShell.vue'
+import PiSetupGuidance from '@/components/shell/PiSetupGuidance.vue'
 
 import ToastContainer from '@/components/ui/ToastContainer.vue'
 import { Button } from '@/components/ui/button'
@@ -117,6 +119,7 @@ import { reportRuntimeStartError } from '@/boot/error-reporter'
 bootstrapSettingsCore()
 
 const { t, locale } = useI18n()
+const piGuidanceVisible = ref(true)
 const { error: toastError } = useToast()
 // 窗口标题随语言切换：太极（zh）/ TaiJi（en）。index.html 的 <title> 是渲染前的 fallback。
 // dev 模式加「 - dev」后缀，与打包版并存时窗口标题可区分（renderer 加载前的初始 title

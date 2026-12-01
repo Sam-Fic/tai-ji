@@ -7,6 +7,7 @@ export interface FsSemantics { // oe-exempt:20261201:framework:跨进程文件�
   readonly lazyReadResolvesNewContentAfterReplace: boolean
   readonly fileLockBlocksReplace: boolean
   readonly supportsFdInheritance: boolean
+  readonly piOutsideBundle: boolean
 }
 
 export const COMPAT_PLATFORMS = ['darwin', 'win32', 'linux'] as const satisfies readonly CompatPlatform[]
@@ -21,6 +22,7 @@ export function deriveFsSemantics(platform: CompatPlatform): FsSemantics {
         lazyReadResolvesNewContentAfterReplace: true,
         fileLockBlocksReplace: false,
         supportsFdInheritance: true,
+        piOutsideBundle: true,
       }
     case 'win32':
       return {
@@ -29,6 +31,7 @@ export function deriveFsSemantics(platform: CompatPlatform): FsSemantics {
         lazyReadResolvesNewContentAfterReplace: false,
         fileLockBlocksReplace: true,
         supportsFdInheritance: false,
+        piOutsideBundle: true,
       }
     case 'linux':
       return {
@@ -37,25 +40,20 @@ export function deriveFsSemantics(platform: CompatPlatform): FsSemantics {
         lazyReadResolvesNewContentAfterReplace: false,
         fileLockBlocksReplace: false,
         supportsFdInheritance: true,
+        piOutsideBundle: true,
       }
   }
 }
 
 export interface CompatRestartCapabilities { // oe-exempt:20261201:framework:能力契约跨 main/renderer 消费，唯一公式产出
   readonly keepsPiAlive: boolean
-  /** 否决项按公式顺序；fileLockBlocksReplace 以取反后的结果参与判定。 */
+  /** 否决项按公式顺序。 */
   readonly blockingTerms: readonly string[]
 }
 
 export function deriveCompatRestartCapabilities(fs: FsSemantics): CompatRestartCapabilities {
-  const terms: Array<readonly [string, boolean]> = [
-    ['runningBinarySurvivesRename', fs.runningBinarySurvivesRename],
-    ['lazyReadResolvesNewContentAfterReplace', fs.lazyReadResolvesNewContentAfterReplace],
-    ['fileLockBlocksReplace', !fs.fileLockBlocksReplace],
-    ['supportsFdInheritance', fs.supportsFdInheritance],
-  ]
-  const blockingTerms = terms.filter(([, passes]) => !passes).map(([name]) => name)
-  return { keepsPiAlive: blockingTerms.length === 0, blockingTerms }
+  const blockingTerms = fs.piOutsideBundle ? [] : ['piOutsideBundle']
+  return { keepsPiAlive: fs.piOutsideBundle, blockingTerms }
 }
 
 /** 能力表的唯一产出方：每个平台值都经 FsSemantics 与唯一公式派生。 */

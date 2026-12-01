@@ -19,6 +19,7 @@ describe('文件系统语义与兼容重启能力派生', () => {
       lazyReadResolvesNewContentAfterReplace: true,
       fileLockBlocksReplace: false,
       supportsFdInheritance: true,
+      piOutsideBundle: true,
     })
     expect(deriveCompatRestartCapabilities(deriveFsSemantics('darwin'))).toEqual({
       keepsPiAlive: true,
@@ -26,27 +27,22 @@ describe('文件系统语义与兼容重启能力派生', () => {
     })
   })
 
-  it('win32：文件锁是否决项，全部否决项按公式顺序列出', () => {
+  it('win32：pi 在 bundle 外，文件锁不再否决 pi 保活', () => {
     expect(deriveCompatRestartCapabilities(deriveFsSemantics('win32'))).toEqual({
-      keepsPiAlive: false,
-      blockingTerms: [
-        'runningBinarySurvivesRename',
-        'lazyReadResolvesNewContentAfterReplace',
-        'fileLockBlocksReplace',
-        'supportsFdInheritance',
-      ],
+      keepsPiAlive: true,
+      blockingTerms: [],
     })
   })
 
-  it('linux：挂载语义否决 inode 存活与惰性读，POSIX fd 位保持 true', () => {
+  it('linux：pi 在数据目录，挂载语义不再否决 pi 保活', () => {
     expect(deriveCompatRestartCapabilities(deriveFsSemantics('linux'))).toEqual({
-      keepsPiAlive: false,
-      blockingTerms: ['runningBinarySurvivesRename', 'lazyReadResolvesNewContentAfterReplace'],
+      keepsPiAlive: true,
+      blockingTerms: [],
     })
   })
 
-  it('能力表逐项等于唯一公式，保持既有三平台取值', () => {
-    expect(COMPATIBLE_RESTART_CAPABILITIES).toEqual({ darwin: true, win32: false, linux: false })
+  it('能力表逐项等于唯一公式，三平台均锚定 piOutsideBundle', () => {
+    expect(COMPATIBLE_RESTART_CAPABILITIES).toEqual({ darwin: true, win32: true, linux: true })
     for (const platform of COMPAT_PLATFORMS) {
       expect(COMPATIBLE_RESTART_CAPABILITIES[platform]).toBe(
         deriveCompatRestartCapabilities(deriveFsSemantics(platform)).keepsPiAlive,

@@ -173,7 +173,7 @@ jobs:
           # jq -s 把多个 JSON 对象 slurp 成数组：
           #   version / releasedAt 取第一份（三平台构建自同一 package.json，值一致）
           #   assets 取所有平台 assets 的并集（mac/win/linux 各自的 .dmg/.exe/.AppImage 等）
-          jq -s '{ version: .[0].version, releasedAt: .[0].releasedAt, assets: (map(.assets) | add) }' \
+          jq -s '{ version: .[0].version, releasedAt: .[0].releasedAt, piVersion: .[0].piVersion, piAssets: .[0].piAssets, assets: (map(.assets) | add) }' \
             manifest-*.json > manifest.json
           rm -f manifest-*.json
           echo "[merge] 合并后的 manifest.json："

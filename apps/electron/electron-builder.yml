@@ -58,16 +58,9 @@ asarUnpack:
   # spawn-helper 需 +x 权限（见 scripts/fix-node-pty-permissions.sh，postinstall 自动修）。
   - "node_modules/node-pty/**/*"
 
-# pi Bun binary + bundled agent (extensions + skills)
-# from 路径相对于 apps/electron/（electron-builder 的工作目录）
+# from 路径相对于 apps/electron/（electron-builder 的工作目录）。pi 二进制不入 bundle。
 extraResources:
-  - from: resources/pi
-    to: pi
-    filter:
-      - "**/*"
-      - "!**/*.tar.gz"
-      - "!**/*.zip"
-  # builtin pi extensions（@zhushanwen/pi-* 包，数量以 mandatory-extensions.json SSOT 为准，
+# builtin pi extensions（@zhushanwen/pi-* 包，数量以 mandatory-extensions.json SSOT 为准，
   # 打包内置，不走 Settings 推荐安装——旧推荐安装机制已废弃 2026-08，也不走 npm install）
   # prepare-builtin-extensions.sh 预先 deploy 到 resources/extensions/@zhushanwen/<pkg>/
   # 含真实运行时 deps（tree-sitter-bash/ajv/croner 等），不含 peerDeps（pi 进程提供）

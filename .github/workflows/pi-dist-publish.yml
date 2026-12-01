@@ -1,0 +1,26 @@
+name: pi-dist-publish
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact pi upstream version
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify upstream SHA256SUMS and package contents
+        run: node scripts/pi-dist/pi-dist.mjs verify "${{ inputs.version }}"
+      - name: Publish platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$RUNNER_TEMP/.npmrc"
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" node scripts/pi-dist/pi-dist.mjs publish "${{ inputs.version }}"

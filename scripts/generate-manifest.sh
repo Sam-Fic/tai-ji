@@ -59,7 +59,8 @@ else
   MANIFEST_FILE="manifest.json"
 fi
 
-# version 从 apps/electron/package.json 读
+# 可选第五参数：registry-anchor.mjs 产出的 piVersion/piAssets 文件
+PI_ANCHOR="${5:-}"
 VERSION=$(node -p "require('./apps/electron/package.json').version")
 RELEASED_AT=$(date -u +%FT%TZ)
 
@@ -87,6 +88,8 @@ for (const file of fs.readdirSync(dir)) {
   assets[file] = { sha256, size: stat.size };
 }
 const manifest = { version, releasedAt, assets };
+const piAnchorPath = process.argv[5];
+if (piAnchorPath) Object.assign(manifest, JSON.parse(fs.readFileSync(piAnchorPath, "utf8")));
 fs.writeFileSync(path.join(dir, manifestFile), JSON.stringify(manifest, null, 2) + "\n");
 console.log("[generate-manifest] Generated " + manifestFile + " with " + Object.keys(assets).length + " assets");
-' "$BUILDER_DIR" "$VERSION" "$RELEASED_AT" "$MANIFEST_FILE"
+' "$BUILDER_DIR" "$VERSION" "$RELEASED_AT" "$MANIFEST_FILE" ${PI_ANCHOR:+"$PI_ANCHOR"}

@@ -256,6 +256,9 @@ export const UPDATE_INSTALL = 'update:install' as const
 export const UPDATE_GET_PRELOADED = 'update:getPreloaded' as const
 /** 读取启动结果（invoke；consumed 一次性）。 */
 export const UPDATE_GET_LAUNCH_RESULT = 'update:getLaunchResult' as const
+export const PI_GET_GUIDANCE = 'pi:getGuidance' as const
+export const PI_RETRY_SETUP = 'pi:retrySetup' as const
+export const PI_GUIDANCE_CHANGED = 'pi:guidanceChanged' as const
 /** 读取代理配置（invoke）。 */
 export const UPDATE_GET_PROXY_CONFIG = 'update:getProxyConfig' as const
 /** 保存代理配置（invoke）。 */

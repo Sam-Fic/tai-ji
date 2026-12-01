@@ -91,6 +91,23 @@ PLATFORM_SITE_ALLOWLIST = {
         "验收探针：临时 git 仓注入待拒绝分支，验证门禁作用域",
     ("scripts/compat/probe/platform-gate-scope.py", "platform-literal"):
         "验收探针：临时 git 仓注入待拒绝分支，验证门禁作用域",
+    # ── pi 分发：平台包矩阵与查找链（按资产名精确映射，无行为分叉）──
+    ("packages/shared/src/pi-distribution.ts", "platform-literal"):
+        "pi 平台包六资产登记表与二进制命名纯映射，包名/版本契约 SSOT",
+    ("packages/runtime/src/infra/pi/find-pi-executable.ts", "process-platform"):
+        "pi 可执行文件查找链按 OS 选二进制名与 which/where，既有平台适配点",
+    ("packages/runtime/src/infra/pi/find-pi-executable.ts", "platform-literal"):
+        "pi 六平台资产名映射，win32 使用 .exe，其余沿用上游文件名",
+    ("apps/electron/main/update/pi-runtime-cache.ts", "process-platform"):
+        "runtime-cache 当前平台默认值；调用方可注入 platform/arch 做三平台对拍",
+    ("apps/electron/main/update/pi-runtime-cache.ts", "platform-literal"):
+        "runtime-cache 六平台包默认 darwin-arm64 与 OS 资产名映射",
+    ("scripts/pi-dist/*", "platform-literal"):
+        "发布脚本按上游六资产矩阵重打包，Windows zip 与 POSIX tar.gz 格式差异",
+    ("scripts/compat/probe/pi-dist-*", "platform-literal"):
+        "验收探针固定 darwin-arm64 fixture，验证下载与查找契约",
+    ("scripts/compat/probe/pi-dist-lookup.mjs", "process-platform"):
+        "验收探针按当前 OS 生成二进制 fixture 名",
     # ── main 侧天然平台域（按域允许，语义见登记文档）──
     ("apps/electron/main/diagnostics/*", "process-platform"):
         "诊断 bundle 的平台字段归集",

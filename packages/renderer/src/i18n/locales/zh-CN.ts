@@ -20,6 +20,7 @@ import canvas from './zh-CN/canvas'
 import find from './zh-CN/find'
 import subagent from './zh-CN/subagent'
 import archive from './zh-CN/archive'
+import piSetup from './zh-CN/piSetup'
 
 export default {
   common,
@@ -54,4 +55,5 @@ export default {
   btw,
   pluginProvider,
   find,
+  piSetup,
 }

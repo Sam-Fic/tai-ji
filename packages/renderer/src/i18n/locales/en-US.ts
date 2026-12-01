@@ -20,6 +20,7 @@ import canvas from './en-US/canvas'
 import find from './en-US/find'
 import subagent from './en-US/subagent'
 import archive from './en-US/archive'
+import piSetup from './en-US/piSetup'
 
 export default {
   common,
@@ -53,4 +54,5 @@ export default {
   btw,
   pluginProvider,
   find,
+  piSetup,
 }
