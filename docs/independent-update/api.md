@@ -44,9 +44,9 @@ no-schema 与 undecidable 分两个退出码的理由：no-schema 有定义的�
 |---|---|
 | 位置 | `packages/extension-protocol/src/contracts/<customType>.ts`，一文件一面，文件名 = customType 字面量（产出侧 subagent-core / extensions 与消费侧 shared / runtime 的既有共同依赖包；`@taiji/shared` 不是产出侧依赖，论据 X22） |
 | 允许的 import | 只允许 `import { Type, type Static } from "typebox"`——单文件可由 `git show` 导出后独立加载，不依赖仓内其他模块 |
-| 导出 | `const <Name>Schema = Type.Object({ … }, { additionalProperties: false })`（叶子用 `Type.String` / `Type.Number` / `Type.Literal` / `Type.Union` / `Type.Optional` / `Type.Array`；可判定子集见规则表）；`type <Name> = Static<typeof <Name>Schema>`；`const <Name>Contract = { customType, payload: "details" \| "data", stripUnknown: true, schema: <Name>Schema }`——`stripUnknown` 声明消费侧是否先 `Value.Clean` 剥离未知键（规则 `additionalProperties` 的输入；现状读侧行为 = 剥离不拒绝，事实 X12，故 bg-notify 面声明 true） |
+| 导出 | `const <Name>ProducerSchema = Type.Object({ … }, { additionalProperties: false })`（当前 producer 输出集 P）；`const <Name>Schema = Type.Object({ … }, { additionalProperties: false })`（consumer 接受集 C，可显式包含 legacy 枚举 / optional 形态）；`type <Name>Producer = Static<typeof <Name>ProducerSchema>`；`type <Name> = Static<typeof <Name>Schema>`；`const <Name>Contract = { customType, payload: "details" \| "data", stripUnknown: true, producerSchema: <Name>ProducerSchema, schema: <Name>Schema, isCompleteNotify?: boolean }`——`producerSchema` 供产出点断言与 from 侧包含判定，`schema` 供消费侧解析与 to 侧包含判定；`stripUnknown` 声明消费侧是否先 `Value.Clean` 剥离未知键；`isCompleteNotify` 是机器可判的完成通知标记，供 `COMPLETE_NOTIFY_CUSTOM_TYPES` 派生，不再依赖隐式约定 |
 | 索引 | `packages/extension-protocol/src/contracts/index.ts` 导出 `CONTRACTS` 对象（键 = customType，值 = 各面 Contract）——唯一登记处：判定器面枚举、`--pr` 面扫描的对照集、消费侧派发表（`COMPLETE_NOTIFY_CUSTOM_TYPES` 等）都从 `Object.keys(CONTRACTS)` 派生 |
-| 产出侧类型层 | 产出侧负载字面量 `satisfies Static<typeof <Name>Schema>`（编译期越界即 tsc 红）；运行期写入经 `assertDetails`（见「产出点断言」） |
+| 产出侧类型层 | 产出侧负载字面量 `satisfies Static<typeof <Name>ProducerSchema>`（编译期越界即 tsc 红）；运行期写入经 `assertDetails`（校验 `producerSchema`，见「产出点断言」） |
 | 值域写法 | 字符串字面量联合用 `Type.Union([Type.Literal(...), …])`；消费侧接受集以此为准（不写 `Type.Unknown` / `Type.Any` 叶子——规则表把它们判为 P 侧 incompatible / C 侧 compatible，不表达业务值域） |
 
 ### 规范化哈希
