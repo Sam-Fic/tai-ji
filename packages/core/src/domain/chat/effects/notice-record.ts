@@ -13,9 +13,8 @@
  * 重复投递（seq-gap 回放 / 重连重叠段）命中同 id 即 no-op，不产生第二行。
  *
  * 投影范围（本段）：pi-respawn / turn-stopped / turn-truncated / stream-warn 四类的
- * core 侧直插点在本段删除，改由本模块投影。其余 kind（stream-error / skill / fork /
- * compacting-reason / mobile-action）本段只记录不投影——它们的消费方在 renderer /
- * mobile 壳（本段禁改领地），投影随壳侧迁移落地；记录已在 runtime 日志，重同步可达。
+ * core 侧直插点在本段删除，改由本模块投影。mobile-action 由同一投影单点承载，
+ * mobile 壳仅在 notice.append 成功回执后喂入记录帧；请求在途与失败不直插。
  */
 import type { Message } from '@taiji/shared'
 import { PI_RESPAWN_NOTICE_CUSTOM_TYPE } from '@taiji/shared'
@@ -113,8 +112,15 @@ function noticeMessage(kind: string, key: string, payload: Record<string, unknow
         status: 'complete',
         timestamp: Date.now(),
       }
-    default:
-      return undefined
+    case 'mobile-action':
+      if (text === undefined) return undefined
+      return {
+        id: key,
+        role: 'system',
+        content: text,
+        status: 'complete',
+        timestamp: Date.now(),
+      }
   }
 }
 

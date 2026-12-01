@@ -1,11 +1,11 @@
 /**
  * `message.notice` 记录帧投影（chat-log T-b2，effects/notice-record.ts）：
  *
- * - kind → systemNotice 投影映射（pi-respawn / turn-stopped / turn-truncated / stream-warn）；
+ * - kind → systemNotice 投影映射（pi-respawn / turn-stopped / turn-truncated / stream-warn / mobile-action）；
  * - key 幂等（重复投递 / 回放重叠段不产生第二行）；
  * - turn-stopped 的实体守卫（本回合已有 assistant **产出**——空占位不算，pi 1.0.0 早 abort 恒建占位；/ 已见非 abort 终态 → 不投影）；
  * - turn-truncated 按 details.stopReason 分流文案键；
- * - 未登记投影的 kind（stream-error / skill / fork / compacting-reason / mobile-action）
+ * - 未登记投影的 kind（stream-error / skill / fork / compacting-reason）
  *   只入日志不投影（壳侧消费方迁移归后续枝）。
  *
  * 同时覆盖原 core 本地插入点退役后的等价行为（stream_warn 直插 / 停止·截断提示行直插）。
@@ -126,8 +126,24 @@ describe('message.notice 投影（chat-log T-b2）', () => {
     expect(store.getMessages('s1')).toHaveLength(1)
   })
 
-  it('未登记投影的 kind（skill / fork / compacting-reason / mobile-action / stream-error）只入日志不投影', () => {
-    for (const kind of ['skill', 'fork', 'compacting-reason', 'mobile-action', 'stream-error']) {
+  it('mobile-action → text 原样投影；快照整体替换后由 notices 段重放，不重复', () => {
+    applyFrame('s1', 'message.notice', noticePayload('n-mobile', 'mobile-action', { text: '已停止子代理' }), 1)
+    expect(store.getMessages('s1')[0]).toMatchObject({ id: 'n-mobile', role: 'system', content: '已停止子代理' })
+    store.applySnapshot('s1', {
+      messages: [], epoch: 1, watermark: 1, anchorEntryId: null,
+      inflight: { blocks: [], tools: [] }, fileChanges: [],
+      notices: [{ seq: 1, epoch: 1, kind: 'notice', key: 'n-mobile', payload: noticePayload('n-mobile', 'mobile-action', { text: '已停止子代理' }) }],
+    })
+    expect(store.getMessages('s1').map((message) => message.content)).toEqual(['已停止子代理'])
+  })
+
+  it('mobile-action 缺 text → 不投影（RPC 契约要求正文）', () => {
+    dispatch('s1', 'message.notice', noticePayload('n-mobile-empty', 'mobile-action'))
+    expect(store.getMessages('s1')).toHaveLength(0)
+  })
+
+  it('未登记投影的 kind（skill / fork / compacting-reason / stream-error）只入日志不投影', () => {
+    for (const kind of ['skill', 'fork', 'compacting-reason', 'stream-error']) {
       dispatch('s1', 'message.notice', noticePayload(`n-${kind}`, kind, { text: 'x' }))
     }
     expect(store.getMessages('s1')).toHaveLength(0)

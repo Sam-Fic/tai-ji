@@ -20,6 +20,7 @@ import type {
   ResyncReason,
   ServerMessageUnion,
   SessionLogRecord,
+  ServerMessageMap,
   BashDispatchReceipt,
 } from '@taiji/shared'
 import { isNotDeliveredError } from '../../errors'
@@ -116,6 +117,11 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
     ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
     ...(reply.prepend !== undefined && { prepend: reply.prepend }),
   }
+}
+
+/** mobile 动作通知：runtime 记录回执是本地呈现的唯一成功依据。 */
+export function appendNotice(sessionId: string, text: string): Promise<ServerMessageMap['notice.append']> {
+  return sendCommand('notice.append', { sessionId, kind: 'mobile-action', text })
 }
 
 /**

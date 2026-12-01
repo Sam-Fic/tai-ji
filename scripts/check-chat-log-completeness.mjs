@@ -11,6 +11,8 @@
  *  ③ pi 事件消费三分：event-adapter 的 DISPATCHER 注册表 + NULL_EVENTS + Unhandled warn
  *     路径，每个 pi 公共事件都要落在「映射到记录 / 显式排除 / 不消费」三类之一；未入三类
  *     即红（pi 升级新增或漂移的事件不入日志 → live ≠ reload 回潮且无信号）。
+ *  ④ mobile / renderer 源码直插扫描：appendSystemNotice / liveOnly:true 必须逐点登记；
+ *     未登记即红（记录是提示行的唯一事实源，扫描排除 .agents 与测试目录）。
  *
  * 用法：
  *   node scripts/check-chat-log-completeness.mjs                  # ①②③ 全跑
@@ -18,8 +20,8 @@
  *
  * 退出码：0 = 全绿；1 = 有红（stdout 逐条给 FAIL 行 + 修复指引）。
  */
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -28,6 +30,46 @@ const kindsPath = join(repoRoot, 'packages', 'runtime', 'src', 'services', 'sess
 const adapterPath = join(repoRoot, 'packages', 'runtime', 'src', 'infra', 'pi', 'event-adapter.ts')
 
 const failures = []
+
+/** 已退役直插点的逐点登记；当前生产源码零直插，新增登记须同时给出记录化替代路径。 */
+export const DIRECT_INSERT_ALLOWLIST = new Set()
+
+const SOURCE_ROOTS = ['packages/mobile-renderer/src', 'packages/renderer/src']
+const SOURCE_SUFFIXES = ['.ts', '.vue', '.mts', '.mjs']
+const SKIP_SOURCE_DIRS = new Set(['.agents', '__tests__', 'node_modules', 'dist'])
+
+function sourceFiles(absDir, relDir = '') {
+  if (!statSync(absDir).isDirectory()) return []
+  const files = []
+  for (const name of readdirSync(absDir)) {
+    if (SKIP_SOURCE_DIRS.has(name)) continue
+    const abs = `${absDir}/${name}`
+    const rel = relDir === '' ? name : `${relDir}/${name}`
+    if (statSync(abs).isDirectory()) files.push(...sourceFiles(abs, rel))
+    else if (SOURCE_SUFFIXES.some((suffix) => name.endsWith(suffix))) files.push({ abs, rel })
+  }
+  return files
+}
+
+/** 返回未登记的 mobile / renderer 提示行直插点；注释与测试字面量不参与判定。 */
+export function findUnregisteredDirectInserts(repoRoot) {
+  const offenders = []
+  for (const sourceRoot of SOURCE_ROOTS) {
+    for (const { abs, rel } of sourceFiles(`${repoRoot}/${sourceRoot}`)) {
+      const text = readFileSync(abs, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+      const patterns = [
+        ['appendSystemNotice', /\.appendSystemNotice\s*\(/],
+        ['liveOnly', /\bliveOnly\s*:\s*true\b/],
+      ]
+      for (const [kind, pattern] of patterns) {
+        if (!pattern.test(text)) continue
+        const registration = `${sourceRoot}/${rel}#${kind}`
+        if (!DIRECT_INSERT_ALLOWLIST.has(registration)) offenders.push(registration)
+      }
+    }
+  }
+  return offenders
+}
 const ok = (msg) => console.log(`  ok  ${msg}`)
 const fail = (msg, fix) => {
   failures.push(msg)
@@ -228,6 +270,17 @@ function checkDisplaySurface() {
   else ok(`记录归类行 ${recordRows} 行全部有 kind / 状态主题映射（另有 由记录派生 ${derivedRows} 行、UI 本地态 ${uiLocalRows} 行豁免）`)
 }
 
+function checkDirectInsertSources() {
+  console.log('\n[4/4] mobile / renderer 提示行直插点登记')
+  const offenders = findUnregisteredDirectInserts(repoRoot)
+  if (offenders.length > 0) {
+    fail(`未登记 appendSystemNotice / liveOnly 直插点：${offenders.join(', ')}`,
+      '改走 notice 记录投影，或在 DIRECT_INSERT_ALLOWLIST 逐点登记并说明替代路径')
+  } else {
+    ok('appendSystemNotice / liveOnly 直插点均在登记白名单（当前生产源码零直插）')
+  }
+}
+
 // ── ③ pi 事件消费三分 ────────────────────────────────────────────────────────
 // 每个 DISPATCHER 注册 / NULL_EVENTS 成员 / 未注册事件都要落在三类之一。
 // disposition: 'record:<kind>' | 'record' | 'excluded' | 'not-consumed'
@@ -315,16 +368,20 @@ function checkBatchHintContract() {
   }
 }
 
-const displayOnly = process.argv.includes('--display-surface')
-checkRecordKinds()
-checkBatchHintContract()
-if (displayOnly || true) checkDisplaySurface()
-checkPiEventDispositions()
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const displayOnly = process.argv.includes('--display-surface')
+  checkRecordKinds()
+  checkBatchHintContract()
+  if (displayOnly || true) checkDisplaySurface()
+  checkDirectInsertSources()
+  checkPiEventDispositions()
 
-if (failures.length > 0) {
-  console.log(`\nCOMPLETENESS_FAIL (${failures.length})`)
-  process.exit(1)
+  if (failures.length > 0) {
+    console.log(`\nCOMPLETENESS_FAIL (${failures.length})`)
+    process.exit(1)
+  }
+  console.log('\nCOMPLETENESS_OK')
+  console.log('DISPLAY_SURFACE_OK')
+  console.log('DIRECT_INSERT_SOURCE_OK')
+  process.exit(0)
 }
-console.log('\nCOMPLETENESS_OK')
-console.log('DISPLAY_SURFACE_OK')
-process.exit(0)

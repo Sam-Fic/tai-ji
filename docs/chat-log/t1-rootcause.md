@@ -397,6 +397,8 @@ T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 
 
 ### 明确不做（宿主裁决维持，2026-11-29）
 
+- 不把 `e2e/fixtures/chat-log/` 的手写脱敏 fixture 升级为真实录制链路：fixture 没有真实录制或生成脚本，过程块由探针依据当前协议手工补齐。保留手写 fixture，正确性由 C1「投影 ≡ fold」与 T1 真机断言共同验证；真实录制工具链约半天，另需脱敏合规审查，超出本波次。若 pi 事件序改变，手写过程块可能与真实帧不同构，C1 可能假绿；出现该反例时必须补真实录制 fixture，不得只调整手写期望。
+
 - 不给 `recordize`/`appendChatLogEntry` 加「未种子化时缓冲、种子后补写」：那是补偿性缓冲（ADR-0122 ⑦ 不做自动修复），且会与种子段 seq 预留冲突。空种子丢失的 2 条 entry 记录均为 reducer no-op（不显示），影响限于 R1 只比消息序列的这一不变式，随 F4 一并评估即可。
 - 不给 live/bash 两套 id 做「文本/时间戳配对」：属启发式拼接，正是本次重构消灭的对象；要修就只能走 F4 同源的「记录 key 单一身份」路线（`bash_start` 记录的 bashKey 与 `entry(bash_execution)` 的 pi entry id 绑定），本轮不实施。
 

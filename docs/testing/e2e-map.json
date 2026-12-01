@@ -6324,6 +6324,7 @@
       "summary": "chat-log 完备性机检（record-kinds.json ↔ api.md 登记表 / 对账表行映射 / pi 事件三分）：对话流可显示内容全部经日志记录承载的可机器执行对账，缺登记或无映射即红",
       "scope": [
         "scripts/check-chat-log-completeness.mjs",
+      "scripts/check-chat-log-completeness.d.mts",
         "packages/runtime/src/services/session-log/record-kinds.json",
         "packages/runtime/src/infra/pi/event-adapter.ts",
         "docs/chat-log/api.md"

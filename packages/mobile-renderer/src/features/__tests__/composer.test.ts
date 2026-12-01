@@ -8,8 +8,8 @@
 //     editAndResend 独立通路，不经本组件）
 //   ③ 草稿三条边界（载体 = sessions-runtime 草稿表）：输入即写 / 切会话保留且切回恢复 /
 //     发送成功摘除条目
-//   ④ 中断成功插动作通知（§6.20「已中断本轮生成」——经 appendActionNotice → core
-//     appendSystemNotice，v2 为其首个生产消费方）
+//   ④ 中断成功插动作通知（§6.20「已中断本轮生成」——经 appendActionNotice → notice.append
+//     RPC 成功回执 → 记录投影）
 //   ⑤ 锚定编辑降级路径 D6（edited=false 按普通新消息发出）：降级投递成功 → 清输入 +
 //     草稿摘除（残留 = 同一内容双投）；降级失败 → 输入与草稿原地保留可重发
 //
@@ -30,7 +30,7 @@ import {
   queueEditAnchorOf,
 } from '../../shell/app-runtime'
 
-const { sendMock, abortMock, editDeliveryMock, chatIsActiveRef } = vi.hoisted(() => ({
+const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef } = vi.hoisted(() => ({
   sendMock: vi.fn<(sid: string, segments: unknown[], options?: { clientUuid?: string }) => Promise<boolean>>(),
   abortMock: vi.fn<(sid: string) => Promise<void>>(),
   editDeliveryMock: vi.fn<
@@ -41,6 +41,7 @@ const { sendMock, abortMock, editDeliveryMock, chatIsActiveRef } = vi.hoisted(()
       segments?: unknown[],
     ) => Promise<{ clientUuid: string; edited: boolean; reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' }>
   >(),
+  appendNoticeMock: vi.fn(),
   chatIsActiveRef: { value: false },
 }))
 
@@ -65,6 +66,11 @@ vi.mock('../../shell/app-runtime', async (importOriginal) => {
     // 锚定编辑分流（D6）RPC 出口：降级路径（edited=false）测试驱动点
     editDelivery: editDeliveryMock,
   }
+})
+
+vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
+  return { ...actual, appendNotice: appendNoticeMock }
 })
 
 const SID = 'sid-composer'
@@ -106,6 +112,8 @@ beforeEach(() => {
   abortMock.mockReset()
   abortMock.mockResolvedValue(undefined)
   editDeliveryMock.mockReset()
+  appendNoticeMock.mockReset()
+  appendNoticeMock.mockResolvedValue({ sessionId: SID, seq: 1, epoch: 1, key: 'n-composer' })
   // 锚定表（app-runtime queueEditAnchorMap）不随 sessions-runtime 测试复位走——显式解除，
   // 防上一用例锚定残留串入（对齐 queue-strip-v2.test beforeEach 先例）
   clearQueueEditFor(SID)
@@ -285,8 +293,8 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
   })
 })
 
-describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接线）', () => {
-  it('停止成功（abort 回执成立）→ 「已中断本轮生成」经 appendActionNotice 插入会话分区（真实 store 尾部 system 行——appendSystemNotice 首个生产消费链路）', async () => {
+describe('中断动作通知（§6.20 / 验收条款 4：notice.append 记录投影）', () => {
+  it('停止成功 → RPC 受理回执成立后「已中断本轮生成」投影到会话分区', async () => {
     chatIsActiveRef.value = true
     const wrapper = mountComposer()
     await flushPromises()
@@ -297,6 +305,7 @@ describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接�
 
     expect(abortMock).toHaveBeenCalledTimes(1)
     expect(abortMock).toHaveBeenCalledWith(SID)
+    expect(appendNoticeMock).toHaveBeenCalledWith(SID, tOf('mobile.notices.turnAborted'))
     const msgs = chatStore.getMessages(SID)
     const last = msgs[msgs.length - 1]
     expect(last?.role).toBe('system')

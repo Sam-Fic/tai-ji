@@ -10,16 +10,12 @@
  *   ④ runtime 对 `agent/sessions` 零写点（改动文件内的 fs 写调用 ∩ pi 会话树引用；
  *      sidecar / `.tmp-migrate-` 两种登记合法形态豁免）；
  *   ⑤ pi 词汇持有点检查通过（委托 .githooks/check_pi_type_leak.py，cwd = 仓库根）；
- *   ⑥ bind 零 custom entry：`taiji:assistant-entry-id` 全仓零命中 + msg-id-mapper 的
- *      `appendEntry` 调用收敛在既有登记通道（替代断言，见下方 REPLACED 说明）；
+ *   ⑥ bind 零 custom entry：msg-id-mapper / identity-bind 零 `appendEntry` 调用，
+ *      `taiji.client-msg-id` / `taiji:assistant-entry-id` 写入侧零命中；
  *   ⑦ `MESSAGE_END_SILENT_SKIP_ROLES` 不含 `system`（该常量已退役 → 替代断言：常量零命中
  *      且 `MESSAGE_END_ALLOWED_ROLES` 含 system，即 system 不被静默跳过）。
  *
  * REPLACED（实现现状下的替代断言，未静默改写语义）：
- *   - ⑥ 后半：identity-bind 枝未合入（msg-id-mapper 仍写旧通道 `taiji.client-msg-id`），
- *     「msg-id-mapper 无 appendEntry 调用」暂不可执行；替代 = 断言其 custom entry 写入收敛在
- *     既有登记通道（`taiji.client-msg-id` / `taiji:current-system-prompt`）且零新增通道
- *     （`taiji:assistant-entry-id` 全仓零命中）。identity-bind 合入后恢复原断言即过。
  *   - ⑦：`MESSAGE_END_SILENT_SKIP_ROLES` 常量已随 T-b2 退役（event-adapter.ts 注释），
  *     「常量不含 system」无可执行对象；替代 = 常量零命中 + 放行 role 集含 system
  *     （语义等价：system 不被静默跳过、入日志为 entry 记录）。
@@ -247,23 +243,31 @@ function check(label, ok, detail) {
 
 // ── ⑥ bind 零 custom entry ────────────────────────────────────────────────
 {
-  // ⑥-a `taiji:assistant-entry-id` 全仓零命中（跳过产物目录）
-  const hits = []
-  // `.agents` 跳过：workspace 级共享实体（未入 git，AGENTS.md 登记），其 scenario 剧本的
-  // **断言文案**会字面提及被禁通道名（如「pi 文件零 taiji:assistant-entry-id custom entry」）——
-  // 那是「断言零命中」的文本不是「写入该通道」的代码。repo-wide 不变量扫描的射程是仓内
-  // 跟踪内容，把 workspace 实体的断言文案算进命中会让该不变量永红（identity-bind 枝合入
-  // scenario 后实测）。
-  const skipDirs = new Set(['node_modules', '.git', 'dist', 'dist.bundle', '.run', 'test-results', 'coverage', '.agents'])
+  const hostFiles = ['msg-id-mapper.ts', 'identity-bind.ts']
+  const appendEntryOffenders = []
+  for (const file of hostFiles) {
+    const rel = `extensions/taiji/host-internals/src/${file}`
+    const abs = path.join(REPO_ROOT, rel)
+    if (!existsSync(abs)) {
+      appendEntryOffenders.push(`${rel} missing`)
+      continue
+    }
+    const code = readFileSync(abs, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+    if (/\bappendEntry\s*\(/.test(code)) appendEntryOffenders.push(`${rel} appendEntry`)
+  }
+  check('msg-id-mapper / identity-bind zero appendEntry', appendEntryOffenders.length === 0, appendEntryOffenders.join('; '))
+
+  const channels = ['taiji.client-msg-id', 'taiji:assistant-entry-id']
+  const writeHits = []
+  const skipDirs = new Set([
+    'node_modules', '.git', 'dist', 'dist.bundle', '.run', 'test-results', 'coverage', '.agents',
+    '__tests__', '__fixtures__', 'probes', 'docs', 'e2e', 'fixtures',
+  ])
   const scan = (absDir, relDir = '') => {
     if (!existsSync(absDir)) return
-    let names = []
-    try {
-      names = readdirSyncSafe(absDir)
-    } catch {
-      return
-    }
-    for (const name of names) {
+    for (const name of readdirSyncSafe(absDir)) {
       const abs = path.join(absDir, name)
       const rel = relDir === '' ? name : `${relDir}/${name}`
       let st
@@ -275,44 +279,25 @@ function check(label, ok, detail) {
       if (st.isDirectory()) {
         if (skipDirs.has(name)) continue
         scan(abs, rel)
-      } else if (SOURCE_SUFFIXES.some((suffix) => name.endsWith(suffix))) {
-        let text = ''
-        try {
-          text = readFileSync(abs, 'utf8')
-        } catch {
-          continue
-        }
-        if (rel !== SELF_REL && text.includes('taiji:assistant-entry-id')) hits.push(rel)
+        continue
+      }
+      if (rel === SELF_REL || /\.(test|spec)\./.test(name)) continue
+      if (!SOURCE_SUFFIXES.some((suffix) => name.endsWith(suffix))) continue
+      let code = ''
+      try {
+        code = readFileSync(abs, 'utf8')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/.*$/gm, '')
+      } catch {
+        continue
+      }
+      for (const match of code.matchAll(/\bappendEntry\s*\(\s*['"]([^'"]+)['"]/g)) {
+        if (channels.includes(match[1])) writeHits.push(`${rel} -> ${match[1]}`)
       }
     }
   }
-  scan(REPO_ROOT)
-  check('taiji:assistant-entry-id zero hits repo-wide', hits.length === 0, hits.slice(0, 5).join('; '))
-
-  // ⑥-b 替代断言（identity-bind 枝未合入）：msg-id-mapper 的 appendEntry 收敛在既有登记通道
-  const mapperPath = path.join(REPO_ROOT, 'extensions/taiji/host-internals/src/msg-id-mapper.ts')
-  const hostSrcDir = path.join(REPO_ROOT, 'extensions/taiji/host-internals/src')
-  const registered = new Set(['taiji.client-msg-id', 'taiji:current-system-prompt'])
-  const offenders = []
-  if (existsSync(mapperPath)) {
-    const text = readFileSync(mapperPath, 'utf8')
-    const entryTypeLiteral = /ENTRY_TYPE\s*=\s*'([^']+)'/.exec(text)?.[1]
-    for (const m of text.matchAll(/pi\.appendEntry\(\s*([^,)]+)/g)) {
-      const arg = m[1].trim()
-      const value = arg.startsWith("'") || arg.startsWith('"') ? arg.slice(1, -1) : arg === 'ENTRY_TYPE' ? entryTypeLiteral : undefined
-      if (value === undefined || !registered.has(value)) offenders.push(`msg-id-mapper.ts appendEntry arg=${arg}`)
-    }
-    notes.push('⑥-b REPLACED assertion: identity-bind branch not merged — msg-id-mapper still writes the legacy taiji.client-msg-id custom entry; replacement asserts the write stays confined to registered legacy channels (no new custom-entry channel). Restore the original "no appendEntry" assertion after identity-bind lands.')
-  } else {
-    offenders.push('msg-id-mapper.ts missing')
-  }
-  // 同目录其他文件的 appendEntry 字面量参数也必须在登记集内（零新增通道）
-  for (const { abs, rel } of walkSources(hostSrcDir)) {
-    for (const m of readFileSync(abs, 'utf8').matchAll(/pi\.appendEntry\(\s*'([^']+)'/g)) {
-      if (!registered.has(m[1])) offenders.push(`${rel} appendEntry '${m[1]}'`)
-    }
-  }
-  check('host-internals appendEntry confined to registered legacy channels (taiji.client-msg-id / taiji:current-system-prompt)', offenders.length === 0, offenders.slice(0, 5).join('; '))
+  for (const sourceRoot of ['extensions', 'packages', 'apps']) scan(path.join(REPO_ROOT, sourceRoot), sourceRoot)
+  check('identity write-side zero hits (taiji.client-msg-id / taiji:assistant-entry-id)', writeHits.length === 0, writeHits.slice(0, 5).join('; '))
 }
 
 // ── ⑦ MESSAGE_END_SILENT_SKIP_ROLES 不含 system（替代断言） ────────────────

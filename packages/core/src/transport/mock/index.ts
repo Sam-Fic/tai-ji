@@ -66,7 +66,7 @@ import type {
   AggregationRouteView,
   ExtensionUpgradeResult,
 } from '@taiji/shared'
-import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE } from '@taiji/shared'
+import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, nextNoticeKey } from '@taiji/shared'
 import { createSession, fixtureMessages, fixtureSessions, e2eTestSession } from './data'
 import { fixtureProviders, fixtureSkills, fixtureAgents, fixtureExtensions, toCandidate } from './settings-data'
 import { MOCK_MODELS, mockModelToInfo, FILE_CANDIDATES } from './composer-data'
@@ -1120,6 +1120,7 @@ function resolveBashMockBranch(
   }
 }
 
+let mockNoticeSeq = 0
 const chatImpl = {
   /**
    * 拉 session 历史（深拷贝 fixture，避免外部突变污染）。
@@ -1355,6 +1356,16 @@ const chatImpl = {
   // [u5a/MF-1-8 退役] `steer` / `followUp` mock 镜像已删除（连同其 queue_update 镜像链，见上方注）：
   // u3b 统一 submit 化后 core 编排零调用，u3c 后队列区数据源 = session.delivery 帧，本链
   // 无任何消费方。协议侧 message.steer / message.follow_up 条目已随 runtime 通路删除同批退役。
+
+  async appendNotice(sessionId: string, text: string): Promise<ServerMessageMap['notice.append']> {
+    const seq = ++mockNoticeSeq
+    const key = nextNoticeKey()
+    pushSession(sessionId, {
+      type: 'message.notice', seq,
+      payload: { sessionId, seq, epoch: 1, key, kind: 'mobile-action', text },
+    })
+    return { sessionId, seq, epoch: 1, key }
+  },
 
   streamSubscribe(sessionId: string, handler: (msg: ServerMessageUnion) => void): () => void {
     let set = streamHandlers.get(sessionId)

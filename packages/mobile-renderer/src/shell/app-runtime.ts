@@ -43,7 +43,7 @@ import { createComposerInjectionStore } from '@taiji/core/domain/composer/contex
 import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type QueueEditStartOutcome } from '@taiji/core/domain/composer'
 import { showErrorBar } from './error-bar'
 import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
-import { normalizeContent } from '@taiji/shared'
+import { normalizeContent, noticeRecordFrame } from '@taiji/shared'
 import { i18n } from '../i18n'
 
 // vue-i18n 的 t 复杂重载收窄为 (key, params?) => string（对齐 renderer useChat.ts tFn 形态）
@@ -658,8 +658,8 @@ export function markConnectedNow(): void {
 //   响应式 Ref）。ChatScreen 消费此读口，壳层不做第二份「当前会话」定义。
 //
 // [u-chat] 计时通知段：回合计时（§6.21 客户端派生——本回合 message_start 本地时刻起算，
-//   「已观察」措辞）与动作通知（§6.20 经 core chatStore 既有 appendSystemNotice 插入）。
-//   依赖本文件既有导出：chatStore / useChatInstance。
+//   「已观察」措辞）与动作通知（§6.20 经 notice.append RPC 记录承载）。
+//   依赖本文件既有导出：chatStore（记录投影）/ useChatInstance。
 //
 // [u-sheets] Sheet 挂载契约：activeSheet / openSheet / closeSheet（./sheet-manager），
 //   companion-bridge 三通道呈现出口（FormSheet/PermissionSheet）打开走 openSheet，
@@ -672,21 +672,24 @@ export function markConnectedNow(): void {
 // 禁触 chat store ops 是 no-chat-ops-in-components 规则的既有边界）。
 
 /**
- * 动作通知插入（§6.20：spec 9.4 七类动作通知的壳层唯一接线点）——经 core chatStore 既有
- * appendSystemNotice（store.ts:1098，v2 为其首个生产消费方）把 system 提示行追加进该会话
- * 消息分区尾部。持久性边界（§6.20 采用段）：内存态——会话期间不消失（分区不清）、断线重连
- * 保留；刷新/重开该会话后不在（历史来自 runtime 重拉，本地插入行不进 pi JSONL）。
- * 文案经 i18n（mobile.notices.*），渲染 = ui SystemNotice 既有 system 行形态（壳零新渲染路径）。
- *
- * 触发点分布（六类通知、五处触发点已接线，均在本端动作回执成功点调用）：中断生成
- * Composer（turnAborted）/ 重试本轮 ChatScreen 出错条（turnRetried）/ 提交回答与允许/
- * 拒绝 App.vue（answerSubmitted + permissionApproved/permissionDenied，审批 pending 翻
- * false 的本端动作回执）/ 停止子代理 SubagentSheet（subagentStopped）。会话重新打开不经本出口——走 core
- * appendRespawnNotice 既有路径（lifecycle-effects.ts appendNotice → deps.chat.
- * appendRespawnNotice，respawn 收尾消费），与本出口平行的同族插入路径。
+ * 动作通知（§6.20：spec 9.4 七类动作通知的壳层唯一接线点）——notice.append RPC
+ * 成功回执携带记录身份，本地经 applyRecord 投影；请求在途与失败均不直插 system 行。
+ * 记录随快照 notices 段与 records 回放，会话期间切回 / 断线重连保留；重开消失。
  */
-export function appendActionNotice(sessionId: string, text: string): void {
-  chatStore.appendSystemNotice(sessionId, text)
+export async function appendActionNotice(sessionId: string, text: string): Promise<void> {
+  try {
+    const receipt = await chatApi.appendNotice(sessionId, text)
+    const record = {
+      seq: receipt.seq,
+      epoch: receipt.epoch,
+      kind: 'notice',
+      key: receipt.key,
+      payload: { sessionId, key: receipt.key, kind: 'mobile-action', text },
+    }
+    chatStore.applyRecord(sessionId, noticeRecordFrame(record))
+  } catch {
+    showErrorBar(t('mobile.notices.appendFailed'))
+  }
 }
 
 /**
