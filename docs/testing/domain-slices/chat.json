@@ -32,6 +32,7 @@
       "packages/runtime/src/services/session/event-interpreter-compaction.ts",
       "packages/runtime/src/services/session/event-interpreter-settled-delay.ts",
       "packages/runtime/src/services/session/event-interpreter.ts",
+      "packages/runtime/src/services/session/edit-resend-orchestrator.ts",
       "packages/runtime/src/services/session/events-projection-run-line.ts",
       "packages/runtime/src/services/session/events-projection-last-round.ts",
       "packages/runtime/src/services/session/events-projection.ts",

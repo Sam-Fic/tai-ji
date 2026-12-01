@@ -3,7 +3,7 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
 import { MESSAGE_BLOCKED_CODE } from '@taiji/shared'
@@ -34,6 +34,9 @@ import type { GenStatsService } from '../services/session/gen-stats-service.js'
 // 服务核心。type-only：实例由组合根构造（deps 全量注入 delete 活跃分支原语），经
 // server.setServices optional.archive 注入——与 importService 同款可选形态。
 import type { ArchiveService } from '../services/archive/archive-service.js'
+// 编辑重发编排终态（edit-resend 设计）：type-only——实例由 SessionService 构造器组装
+// （session-service 领地），handler 经 ctx 结构读取并按 outcome 映射 reply / envelope。
+import type { EditResendOutcome } from '../services/session/edit-resend-orchestrator.js'
 // BusClient（wave:bus-core）：ws 适配为 bus 订阅者的最小契约 { readyState, send }。
 // ws 库的 WebSocket 天然满足，但类型不完全一致，用 as unknown as BusClient 显式标记边界（R2）。
 import type { BusClient } from '../services/message-bus/types.js'
@@ -108,6 +111,18 @@ export interface SessionHandlerContext extends MessageHandlerContext {
     getPlanState?(sessionId: string): Promise<PlanStateView>
     notifySessionActivated?(summary: SessionSummary): void
     revokeMessage?(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply>
+    /**
+     * 编辑重发编排（edit-resend 设计）：session.editAndResend RPC 的转发侧（EditResendOrchestrator
+     * 终态 EditResendOutcome 的映射）。可选成员形态对齐 revokeMessage 先例——缺省仅出现在测试
+     * 最小 mock 中，case 内判空走 edit_resend_unsupported 防御分支。
+     */
+    editAndResend?(
+      sessionId: string,
+      targetId: string,
+      content: string,
+      clientUuid: string,
+      images?: Array<{ data: string; mimeType: string }>,
+    ): Promise<EditResendOutcome>
     getWorkflowRunEvents?(sessionId: string, runId: string): Promise<WorkflowRunEventsReply>
     getWorkflowDag?(sessionId: string, runId: string): Promise<WorkflowDagReply>
     /**
@@ -256,6 +271,11 @@ export class SessionMessageHandler {
     // reply 与 request 同名（payload 消费型），领域回执（revoked/error 六码，D8 SSOT）
     // 不走 error envelope——六码是设计内回执非传输错误。
     'session.revokeMessage': (msg, ws) => this.handleSessionRevokeMessage(msg, ws),
+    // 编辑重发（edit-resend 设计）：树内回退 + 复核 + 经投递内核投递编辑后文本的单 RPC。
+    // reply 与 request 同名（payload 消费型），领域回执（edited/error 六码）不走 error
+    // envelope；hook 否决 / 内核未接线走 envelope（message_blocked / delivery_unsupported，
+    // 与 delivery.submit 同码）。
+    'session.editAndResend': (msg, ws) => this.handleSessionEditAndResend(msg, ws),
     'session.archive': (msg, ws) => this.handleSessionArchive(msg, ws),
     'session.unarchive': (msg, ws) => this.handleSessionUnarchive(msg, ws),
     'session.purgeArchive': (msg, ws) => this.handleSessionPurgeArchive(msg, ws),
@@ -1523,6 +1543,68 @@ export class SessionMessageHandler {
       return this.ctx.reply(ws, msg.id, 'session.revokeMessage', reply)
     } catch (e) {
       return this.reportFailure(ws, msg.id, 'revoke_failed', e, { scope: 'session.revokeMessage', sessionId })
+    }
+  }
+
+  // ── 编辑重发（edit-resend 设计）────────────────────────────────────────────
+
+  private async handleSessionEditAndResend(msg: Extract<ClientMessage, { type: 'session.editAndResend' }>, ws: WsType): Promise<void> {
+    // handler 做「payload 校验 → 调编排 → 按 EditResendOutcome 映射 reply / envelope →
+    // segments 快照登记」（挂点表职责边界）；编排全在 EditResendOrchestrator。六码失败臂
+    // 与成功臂同走 reply（领域回执）；'blocked' / 'kernel-unwired' 是 runtime 内部标记码，
+    // 翻译为 error envelope（与 delivery.submit 同码，core 按 envelope 码分流「树已回退」
+    // 与「未回退」两族收敛）。
+    const { sessionId, targetId, content, clientUuid, images, segments } = msg.payload
+    if (
+      typeof sessionId !== 'string' || sessionId === '' ||
+      typeof targetId !== 'string' || targetId === '' ||
+      typeof content !== 'string' || content === '' ||
+      typeof clientUuid !== 'string' || clientUuid === ''
+    ) {
+      return this.ctx.sendError(ws, 'invalid_payload', 'session.editAndResend requires non-empty sessionId, targetId, content and clientUuid', msg.id, { sessionId })
+    }
+    const editAndResend = this.ctx.sessionService.editAndResend
+    if (!editAndResend) {
+      // SessionService 未组装转发（仅测试最小 mock 形态，对齐 revoke_unsupported 防御分支口径）
+      // → 显式报错不留静默。
+      return this.ctx.sendError(ws, 'edit_resend_unsupported', 'edit-resend orchestrator not available', msg.id, { sessionId })
+    }
+    try {
+      const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, clientUuid, images)
+      if (!outcome.ok) {
+        if (outcome.error === 'blocked') {
+          // hook 否决：dispatcher 已广播 message.error（错误气泡），envelope 带 msg.id 让
+          // core 按「树已回退」族收敛（不重拉 history，保留气泡）——delivery.submit 同构。
+          return this.ctx.sendError(ws, MESSAGE_BLOCKED_CODE, 'Message blocked by plugin hook', msg.id, { sessionId })
+        }
+        if (outcome.error === 'kernel-unwired') {
+          // 内核未接线（组合根异常形态）：delivery.submit handler 的 receipt 缺席分支同码。
+          return this.ctx.sendError(ws, 'delivery_unsupported', 'delivery registry not available', msg.id, { sessionId })
+        }
+        const reply: SessionEditAndResendReply = { sessionId, edited: false, error: outcome.error }
+        return this.ctx.reply(ws, msg.id, 'session.editAndResend', reply)
+      }
+      // segments 快照登记（MF-1-2 / ADR-0043，delivery.submit 同款）：受理回执后按 clientUuid
+      // 交注册表持有，cancel/drain 回草稿时随全文返回。仅接受数组形态（JSON 层可写任意形态
+      // 的防御先例）；条目已终态时注册表侧丢弃（防泄漏）。
+      if (Array.isArray(segments) && segments.length > 0) {
+        this.ctx.deliveryRegistry?.attachSegments(sessionId, outcome.receipt.clientUuid, segments)
+      }
+      const reply: SessionEditAndResendReply = {
+        sessionId,
+        edited: true,
+        submit: {
+          clientUuid: outcome.receipt.clientUuid,
+          // 条目态映射（frameStateOf cancelled → null 不映射；submit 返回时刻 cancelled
+          // 结构上不可达，映射缺席走 queued 兜底而非谎报终态——delivery.submit 同款）。
+          state: frameStateOf(outcome.receipt.state) ?? 'queued',
+          lane: frameLaneOf(outcome.receipt.lane),
+          ...(outcome.receipt.isCommand === true ? { isCommand: true } : {}),
+        },
+      }
+      return this.ctx.reply(ws, msg.id, 'session.editAndResend', reply)
+    } catch (e) {
+      return this.reportFailure(ws, msg.id, 'edit_resend_failed', e, { scope: 'session.editAndResend', sessionId })
     }
   }
 
