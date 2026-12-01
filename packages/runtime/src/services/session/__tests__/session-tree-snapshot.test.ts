@@ -104,6 +104,32 @@ describe('locateTarget（targetId 双形态分派）', () => {
     expect(located?.entryId).toBe('e1')
   })
 
+  it('通道 a 末尾锚校验（P-04-02）：伪造映射 + 全文件无真尾锚 → 通道 a 拒绝且通道 b miss → null（不落伪造 entry）', () => {
+    const snap = tree()
+    // 判别形态（守卫拒绝面）：mapper 把 UUID_A 指向 e3（正文内嵌标记，非尾锚），且全文件
+    // 没有任何 entry 以 UUID_A 标记结尾——守卫（target.id === lastMarkedEntryId）在位时通道 a
+    // 拒绝伪造映射、通道 b 末尾锚也 miss → null（调用方回 no-mapping，零树操作）；守卫弱化
+    //（只查 target 在场不比末尾锚）时通道 a 直接采信伪造映射返回 e3——回退点被改写到攻击者
+    // 选定的 entry（P-04-02 攻击面本体）。
+    snap.byId.set('m1', { id: 'm1', parentId: 'e3', customType: 'taiji.client-msg-id', data: { clientUuid: UUID_A, userEntryId: 'e3' } })
+    snap.byId.set('e3', { id: 'e3', parentId: 'e2', type: 'message', message: { role: 'user', content: `正文内嵌 <!--taiji:msg:${UUID_A}--> 而后缀是别人的` } })
+    expect(locateTarget(snap as never, UUID_A)).toBeNull()
+  })
+
+  it('通道 a 末尾锚校验（P-04-02）：同 id 双尾锚取文件序末次（末次语义由守卫行唯一承载，通道 b 首次不可替代）', () => {
+    const snap = tree()
+    // 判别形态（机器变异锚定，删行 = 通道 a 恒拒绝落通道 b）：同一 clientUuid 的投递标记在
+    // 两个 user entry 尾部出现（重试 / 重放双落盘形态），映射指向文件序末次 e2。通道 a 的
+    // lastMarkedEntryId 取末次命中 → 守卫命中返回 e2（末次语义，ADR-0076 末尾锚）；通道 b
+    // 只扫描首个尾锚（返回 e1）。该行被删时通道 a 恒拒绝 → 通道 b 返回 e1 → 本断言翻红。
+    snap.byId.set('e1', { id: 'e1', parentId: null, type: 'message', message: { role: 'user', content: `第一段\n<!--taiji:msg:${UUID_A}-->` } })
+    snap.byId.set('e2', { id: 'e2', parentId: 'e1', type: 'message', message: { role: 'user', content: `第二段\n<!--taiji:msg:${UUID_A}-->` } })
+    snap.byId.set('m1', { id: 'm1', parentId: 'e3', customType: 'taiji.client-msg-id', data: { clientUuid: UUID_A, userEntryId: 'e2' } })
+    const located = locateTarget(snap as never, UUID_A)
+    expect(located?.entryId).toBe('e2')
+    expect(located?.content).toBe(`第二段\n<!--taiji:msg:${UUID_A}-->`)
+  })
+
   it('通道 a 末尾锚校验：映射 entry 非 user 角色（数据损坏形态）→ 通道失败落通道 b', () => {
     const snap = tree()
     // mapper 把 UUID_A 指向 assistant entry e3（真标记只尾附 user 投递消息，映射到非 user
