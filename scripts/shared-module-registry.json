@@ -118,6 +118,14 @@
       "purpose": "Pi 启动参数预设数据模型。"
     },
     {
+      "file": "platform-capabilities.ts",
+      "purpose": "跨平台窗口外壳能力契约（多 OS 体验统一，ADR-0200）：平台判定归一后由本模块派生纯函数产出能力位（全仓单一实现），renderer 组件与 main 窗口分支共同消费能力位、禁止散点判平台。"
+    },
+    {
+      "file": "platform-kind.ts",
+      "purpose": "平台标识词表（mac/win/linux 三值全仓唯一枚举，ADR-0200）：renderer 平台判定返回值、main 进程平台标识的归一目标、ChromeCapabilities.platform 字段共用。"
+    },
+    {
       "file": "plugin-capability-map.ts",
       "purpose": "插件业务能力词 → 内置模块放行集映射 SSOT（provider-plugin-access D3）"
     },
@@ -152,6 +160,10 @@
     {
       "file": "provider.ts",
       "purpose": "Provider 机器标识品牌类型（design provider-arch-hardening §3.3 D2 / Phase 2）。"
+    },
+    {
+      "file": "quota-call-refresh.ts",
+      "purpose": "套餐额度调用计数刷新阈值域（quota-call-refresh 设计 §G4）：QuotaCallRefreshConfig 配置形状 + 阈值边界常量——renderer 持计数触发、runtime 持配置文件，经 config.quotaCallRefresh 协议帧与 quota-call-refresh.json 落盘跨包共享。"
     },
     {
       "file": "quota-presets.ts",

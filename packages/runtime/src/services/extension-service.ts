@@ -519,7 +519,6 @@ export class ExtensionService {
       // 从 auto-upgrade-packages 清理（经 port；setAutoUpgrade(source, false) ≡ 移除记录）
       await this.extSettings.setAutoUpgrade(source, false)
 
-      // Remove from node_modules (经 IInstaller port)
       const nodeModulesDir = join(npmDir, 'node_modules')
       if (existsSync(npmDir)) {
         try {
@@ -582,7 +581,6 @@ export class ExtensionService {
       if (!isValidNpmPackageName(name)) {
         throw new ExtensionInstallError('not_found', `Invalid npm package name: ${name}`)
       }
-      // 校验包存在且是 user-installed
       const extensions = await this.scanExtensions()
       const ext = extensions.find(e => e.name === name)
       if (!ext) {
@@ -638,7 +636,6 @@ export class ExtensionService {
       if (!source.startsWith('npm:')) continue
       const pkgName = source.slice(NPM_PREFIX_LENGTH)
 
-      // 查找扩展——不存在或 built-in 则跳过
       const ext = extensions.find(e => e.name === pkgName)
       if (!ext || ext.source !== 'user-installed') continue
 
@@ -693,11 +690,9 @@ export class ExtensionService {
       throw new Error(`Source path must be under home directory or /tmp`)
     }
 
-    // Ensure tmp parent directory exists
     const tmpParent = this.tmpDir
     mkdirSync(tmpParent, { recursive: true })
 
-    // Create temp directory
     const tempDir = mkdtempSync(join(tmpParent, DISCOVERY_TEMP_PREFIX))
 
     // Copy into tempDir/<sourceBaseName>/ — not tempDir root. When the source IS itself
@@ -732,14 +727,11 @@ export class ExtensionService {
    * Clones to temp dir, optionally runs npm install, discovers extensions.
    */
   async installGitRepository(url: string): Promise<{ tempDir: string; candidates: ExtensionInfo[] }> {
-    // Ensure tmp parent directory exists
     const tmpParent = this.tmpDir
     mkdirSync(tmpParent, { recursive: true })
 
-    // Create temp directory
     const tempDir = mkdtempSync(join(tmpParent, DISCOVERY_TEMP_PREFIX))
 
-    // Validate Git URL format
     if (!ALLOWED_GIT_PREFIXES.some(p => url.startsWith(p))) {
       throw new Error(`Invalid Git URL: ${url}. Must start with one of: ${ALLOWED_GIT_PREFIXES.join(', ')}`)
     }
@@ -754,7 +746,6 @@ export class ExtensionService {
       await this.installer.installGit(url, destInTemp, GIT_CLONE_TIMEOUT)
     } catch (e) {
       const msg = toErrorMessage(e)
-      // Cleanup temp dir on failure
       try { rmSync(tempDir, { recursive: true, force: true }) } catch (cleanupErr) {
         log.warn('[extension-service] failed to cleanup temp dir:', cleanupErr)
       }
@@ -807,7 +798,6 @@ export class ExtensionService {
    *   失败包旧版本原样保留，由消息层聚合透传给前端。
    */
   async finishInstall(tempDir: string, selected: string[]): Promise<FinishInstallFailure[]> {
-    // Validate tempDir is within settingsDir/tmp
     const resolvedTemp = resolve(tempDir)
     const allowedTmpPrefix = resolve(this.settingsDir, 'tmp')
     if (!isStrictlyUnder(allowedTmpPrefix, resolvedTemp)) {
@@ -878,7 +868,6 @@ export class ExtensionService {
       }
     }
 
-    // Cleanup temp dir
     try {
       rmSync(tempDir, { recursive: true, force: true })
     } catch (e) {
@@ -1031,7 +1020,6 @@ export class ExtensionService {
       return candidates
     }
 
-    // Check if dir itself is a valid pi extension
     if (this.resolver.isValidPiExtension(dir)) {
       const info = this.readPackageJson(dir)
       // name is intentionally raw (not normalized) — see readPackageJson doc
@@ -1061,7 +1049,6 @@ export class ExtensionService {
           continue
         }
 
-        // Check if this subdir is a valid pi extension
         if (this.resolver.isValidPiExtension(entryPath)) {
           const info = this.readPackageJson(entryPath)
           candidates.push({

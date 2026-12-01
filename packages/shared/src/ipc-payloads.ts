@@ -65,6 +65,45 @@ export interface RendererLogPayload {
   memory?: RendererMemorySnapshot
 }
 
+// ── renderer 堆采样上报（DIAGNOSTICS_HEAP_SAMPLE = 'diagnostics:heap-sample' invoke 通道）
+//    [fix-renderer-crash-recovery F5：事件边界堆可观测，定时器/轮询禁建（ADR-0190）] ──
+
+/** 堆采样的触发边界（封闭枚举：全部事件驱动，零定时器）。 */
+export type RendererHeapSampleTrigger = 'session-switch' | 'history-loaded' | 'window-focus'
+
+/**
+ * renderer 堆采样快照（一拍）。
+ *
+ * 采样时机 = 事件边界（session 切换完成 / session.history 加载完成 / 窗口重新聚焦），
+ * main 侧落 mainLogger + 记入 per-webContents 最近一拍，供 render-process-gone 取证
+ * （crashJournal lastHeapSample）回答「崩之前堆水位多少」。字段全部可选——
+ * performance.memory 缺失 / pinia 未激活时各自省略（不知道 ≠ 没打点）。
+ */
+export interface RendererHeapSample {
+  /** 采样时刻（ISO 8601 UTC，renderer 侧钟）。 */
+  at: string
+  /** 触发边界。 */
+  trigger: RendererHeapSampleTrigger
+  /** V8 已用 JS 堆（bytes）；performance.memory 不可用时省略。 */
+  usedJSHeapSize?: number
+  /** V8 已分配 JS 堆（bytes）；同上。 */
+  totalJSHeapSize?: number
+  /** V8 堆上限（bytes，OOM 判线）；同上。 */
+  jsHeapSizeLimit?: number
+  /** 采样时活跃 session（panel focusedSessionId）；pinia 未激活 / 无活跃 session 省略。 */
+  activeSessionId?: string
+  /** session 列表条数（session store list）。 */
+  sessionCount?: number
+  /** 内存中存活的消息分区数（chat store messages Map，≈ LRU 占用）。 */
+  partitionCount?: number
+  /** 已 hydrate 分区数。 */
+  hydratedCount?: number
+  /** LRU 保留阈值（core getLruMaxSessions，对照 partitionCount 读占比）。 */
+  lruMaxSessions?: number
+  /** 各 session 消息条目计数（超过上限时截断，见 RENDERER_HEAP_SAMPLE_COUNT_CAP）。 */
+  messageEntryCounts?: Record<string, number>
+}
+
 // ── toolResult 图片落盘（IMAGE_CACHE_WRITE = 'image-cache:write' invoke 通道）
 //    [D6-⑨，u7-memory-governance] ──────────────────────────
 

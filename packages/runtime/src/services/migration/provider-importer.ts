@@ -250,7 +250,6 @@ async function applyProviderEntry(
   existingIds: Set<string>,
   credentialWriter: CredentialWriter | undefined,
 ): Promise<ProviderImportedItem | null> {
-  // 只处理用户勾选的 provider
   if (!selectedIds.includes(provider._sourceName)) return null
 
   // D4 ③ 保留 id 拒绝（与 setProvider 新建分支同规则）：导入撞聚合保留 id 会在模型列表

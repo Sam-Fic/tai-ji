@@ -322,28 +322,28 @@ describe('useCompletionSound', () => {
     expect(mockAudioCtor).toHaveBeenCalledTimes(3)
   })
 
-  it('[Q1-3] 平台探测被 memo：navigator.platform 变化后默认音解析仍用首次探测结果', async () => {
-    const ownDesc = Object.getOwnPropertyDescriptor(navigator, 'platform')
+  it('[Q1-3] 平台探测被 memo：userAgent 变化后默认音解析仍用首次探测结果', async () => {
+    const ownDesc = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
     expect(ownDesc?.configurable ?? true).toBe(true)
-    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', configurable: true })
     try {
       const { playSuccess } = await loadSoundModule()
       await playSuccess() // 首次探测 darwin → 默认成功音 Glass
-      // 探测结果已 memo：navigator 变成 Win32 也不重探测（否则默认音会变 Windows Notify System Generic）
-      Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true })
+      // 探测结果已 memo：userAgent 变成 Windows 也不重探测（否则默认音会变 Windows Notify System Generic）
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', configurable: true })
       await playSuccess()
       expect(mockPlaySystemSound).toHaveBeenNthCalledWith(1, 'Glass', 'success')
       expect(mockPlaySystemSound).toHaveBeenNthCalledWith(2, 'Glass', 'success')
     } finally {
       // 还原 navigator，避免污染其他用例
-      if (ownDesc) Object.defineProperty(navigator, 'platform', ownDesc)
-      else delete (navigator as { platform?: string }).platform
+      if (ownDesc) Object.defineProperty(navigator, 'userAgent', ownDesc)
+      else delete (navigator as { userAgent?: string }).userAgent
     }
   })
 
   it('[Q1-3] 默认音解析按 kind memo：success/error 各解析一次', async () => {
-    const ownDesc = Object.getOwnPropertyDescriptor(navigator, 'platform')
-    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    const ownDesc = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', configurable: true })
     try {
       const { playSuccess, playError } = await loadSoundModule()
       await playSuccess()
@@ -355,8 +355,8 @@ describe('useCompletionSound', () => {
       expect(mockPlaySystemSound).toHaveBeenNthCalledWith(3, 'Funk', 'error')
       expect(mockPlaySystemSound).toHaveBeenNthCalledWith(4, 'Funk', 'error')
     } finally {
-      if (ownDesc) Object.defineProperty(navigator, 'platform', ownDesc)
-      else delete (navigator as { platform?: string }).platform
+      if (ownDesc) Object.defineProperty(navigator, 'userAgent', ownDesc)
+      else delete (navigator as { userAgent?: string }).userAgent
     }
   })
 

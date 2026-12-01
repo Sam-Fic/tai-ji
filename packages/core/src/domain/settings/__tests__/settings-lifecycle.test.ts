@@ -51,6 +51,7 @@ function makeRecordingTransport() {
     onDefaults: register('defaults'),
     onSystemPrompt: register('systemPrompt'),
     onTerminalConfig: register('terminalConfig'),
+    onQuotaCallRefresh: register('quotaCallRefresh'),
   })
   return { transport, handlers, unsubs }
 }
@@ -71,7 +72,7 @@ beforeEach(() => {
 })
 
 describe('init 幂等检查', () => {
-  it('两次 init 只注册一次订阅（11 条 on* 各调一次）', async () => {
+  it('两次 init 只注册一次订阅（12 条 on* 各调一次）', async () => {
     provideBase()
     const { transport } = makeRecordingTransport()
     provideSettingsTransport(transport)
@@ -89,6 +90,7 @@ describe('init 幂等检查', () => {
     expect(transport.onDefaults).toHaveBeenCalledTimes(1)
     expect(transport.onSystemPrompt).toHaveBeenCalledTimes(1)
     expect(transport.onTerminalConfig).toHaveBeenCalledTimes(1)
+    expect(transport.onQuotaCallRefresh).toHaveBeenCalledTimes(1)
   })
 
   it('dispose 后检查复位，可重新 init 注册', async () => {
@@ -103,7 +105,7 @@ describe('init 幂等检查', () => {
   })
 })
 
-describe('11 条订阅注册 + handler 写 store', () => {
+describe('12 条订阅注册 + handler 写 store', () => {
   it('触发各订阅 handler → store 对应 state 更新', async () => {
     provideBase()
     const { transport, handlers } = makeRecordingTransport()
@@ -150,6 +152,14 @@ describe('11 条订阅注册 + handler 写 store', () => {
 
     handlers.terminalConfig({ shell: '/bin/zsh', shellArgs: [], fontSize: 14, fontFamily: 'mono', scrollback: 1000, cursorStyle: 'block' }, false)
     expect(store.terminalConfig.value?.config.shell).toBe('/bin/zsh')
+
+    // 调用计数刷新阈值（quota-call-refresh §G4）：handler 写 store.quotaCallRefresh
+    handlers.quotaCallRefresh({ threshold: 7 }, false)
+    expect(store.quotaCallRefresh.value).toEqual({ config: { threshold: 7 }, corrupted: false })
+
+    // corrupted 透传（文件损坏/越界回落缺省 50 时提示用户重置）
+    handlers.quotaCallRefresh({ threshold: 50 }, true)
+    expect(store.quotaCallRefresh.value).toEqual({ config: { threshold: 50 }, corrupted: true })
   })
 })
 
@@ -286,7 +296,7 @@ describe('dispose 清理', () => {
     provideSettingsTransport(transport)
     const { init, dispose } = lifecycle
     await init()
-    expect(unsubs.length).toBe(11)
+    expect(unsubs.length).toBe(12)
     dispose()
     unsubs.forEach((u) => expect(u).toHaveBeenCalled())
   })

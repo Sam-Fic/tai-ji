@@ -27,6 +27,7 @@ import type {
   SkillDirConfig,
   SystemPromptConfig,
   TerminalConfig,
+  QuotaCallRefreshConfig,
 } from '@taiji/shared'
 import { getPlatform } from '../../platform/port'
 import { updateSystem } from './system-storage'
@@ -78,6 +79,12 @@ export function createSettingsStore() {
   const systemPromptConfig = ref<{ config: SystemPromptConfig; corrupted: boolean } | null>(null)
   /** 终端配置（Phase 6，config.terminalConfig 广播同步）。null=尚未加载。 */
   const terminalConfig = ref<{ config: TerminalConfig; corrupted: boolean } | null>(null)
+  /**
+   * 调用计数刷新阈值（quota-call-refresh §G4，config.quotaCallRefresh 广播同步）。
+   * null=尚未加载——monitor 每次计数事件现读（`?.config.threshold ?? DEFAULT`），
+   * 无缓存副本，故热变更对下一次计数事件立即生效。
+   */
+  const quotaCallRefresh = ref<{ config: QuotaCallRefreshConfig; corrupted: boolean } | null>(null)
   /**
    * Scoped models 白名单（provider/modelId 复合串数组，序=显示序）。
    * 非空时模型选择器只显示其中模型；空数组/缺失=未启用（显示全部）。
@@ -218,6 +225,7 @@ export function createSettingsStore() {
     defaultModel,
     systemPromptConfig,
     terminalConfig,
+    quotaCallRefresh,
     scopedModels,
     // quota presets 合并视图（remote-config 域 2）
     quotaPresets,

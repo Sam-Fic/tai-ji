@@ -2,7 +2,7 @@
  * script-syntax — 派发前语法闸（生成期/派发期共用原语）测试。
  *
  * 覆盖：
- * - checkWorkflowScriptSyntax：合法脚本通过；顶层重声明宿主预声明名（args 等）红；
+ * - checkWorkflowScriptSyntax：合法脚本通过；顶层重声明宿主预声明名（agent 等）红；
  *   函数内同名声明不红（作用域不同）；`export const meta` 形式可编译
  * - assertWorkflowScriptSyntax：空脚本文本跳过（旧格式 record）；撞名抛
  *   WorkflowScriptSyntaxError 且文案含恢复指引
@@ -24,14 +24,18 @@ const WORKFLOWS_DIR = fileURLToPath(new URL("../../../workflows/", import.meta.u
 
 describe("checkWorkflowScriptSyntax（生成期/派发期共用闸）", () => {
   it("合法脚本（宿主名照常使用）通过", () => {
-    expect(checkWorkflowScriptSyntax("async function execute() { await agent('x'); return args; }")).toBeUndefined();
+    expect(checkWorkflowScriptSyntax("async function execute() { await agent('x'); return $ARGS; }")).toBeUndefined();
   });
 
-  it("顶层重声明宿主预声明名 args → 返回诊断文案（真机 SyntaxError 前置）", () => {
-    const detail = checkWorkflowScriptSyntax("const args = { a: 1 };\nasync function execute() {}");
+  it("顶层重声明宿主预声明名 agent → 返回诊断文案（真机 SyntaxError 前置）", () => {
+    const detail = checkWorkflowScriptSyntax("const agent = { a: 1 };\nasync function execute() {}");
     expect(detail).toBeDefined();
     expect(detail).toContain("Syntax error in script");
-    expect(detail).toContain("'args' has already been declared");
+    expect(detail).toContain("'agent' has already been declared");
+  });
+
+  it("顶层 const args → 合法（宿主别名已删 2026-11-30，产物模板段惯用本地清洗副本）", () => {
+    expect(checkWorkflowScriptSyntax("const args = { a: 1 };\nasync function execute() {}")).toBeUndefined();
   });
 
   it("函数内同名声明不红（作用域不同，与真机包裹形态一致）", () => {

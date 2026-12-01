@@ -100,6 +100,5 @@ export function useConstantHeightAssert(specs: ConstantSpec[]) {
     }
   })
 
-  // 返回各 el 的 ref（按 specs 顺序）；调用方在模板里绑定对应节点。
   return { els: registered.map((r) => r.el) }
 }

@@ -356,20 +356,16 @@ function resolveVersion(metadata: PackageMetadata, range?: string): string {
   if (range && metadata['dist-tags'][range]) {
     return metadata['dist-tags'][range]
   }
-  // 无 range → latest
   if (!range) {
     return metadata['dist-tags'].latest
   }
-  // 精确版本
   if (range in metadata.versions) {
     return range
   }
-  // semver range → max satisfying
   const versions = Object.keys(metadata.versions)
   const match = semver.maxSatisfying(versions, range)
   if (match) return match
 
-  // fallback 到 latest
   return metadata['dist-tags'].latest
 }
 
@@ -456,7 +452,6 @@ async function downloadAndExtract(
 
   // 原子下载：先解压到 .tmp 目录，成功后 rename 到目标位置
   const tmpDir = `${targetDir}.tmp`
-  // 清理残留的 .tmp 目录
   if (existsSync(tmpDir)) {
     rmSync(tmpDir, { recursive: true, force: true })
   }
@@ -640,7 +635,6 @@ async function installPackageRecursive(
   // 目标目录（scoped 包需创建 @scope/ 子目录）
   const pkgDir = guardedPackageDir(name, nodeModulesDir)
 
-  // 下载 + 解压（原子操作）
   await downloadAndExtract(manifest.dist.tarball, pkgDir, manifest.dist, name, options?.timeout, deadline)
 
   // 递归安装 dependencies（仅生产依赖，跳过 peer/dev/optional）

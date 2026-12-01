@@ -405,22 +405,43 @@ const ipcMock = vi.hoisted(() => ({
   windowClose: vi.fn(),
   windowMinimize: vi.fn(),
   windowToggleMaximize: vi.fn(),
+  windowToggleFullscreen: vi.fn(),
+  windowIsFullscreen: vi.fn(async () => false),
 }))
 vi.mock('@/lib/ipc', () => ({
   windowClose: ipcMock.windowClose,
   windowMinimize: ipcMock.windowMinimize,
   windowToggleMaximize: ipcMock.windowToggleMaximize,
+  windowToggleFullscreen: ipcMock.windowToggleFullscreen,
+  windowIsFullscreen: ipcMock.windowIsFullscreen,
 }))
 
 
 beforeEach(() => {
   vi.clearAllMocks()
   platformChromeMock.isFullscreen.value = false
+  platformChromeMock.isTopEdgeHovered.value = false
   platformChromeMock.detectPlatform.mockReturnValue('win')
 })
 
-describe('TrafficLight win/linux 交互路径', () => {
-  it('win 态渲染 3 个自绘圆点（红 close / 黄 minimize / 绿 maximize）', () => {
+describe('TrafficLight 自绘交互路径（ADR-0200 全自绘档：三平台同一渲染）', () => {
+  it('渲染 3 个自绘圆点（红 close / 黄 minimize / 绿 zoom，全平台同一几何 14px/中心距22）', () => {
+    const wrapper = mount(TrafficLight)
+    // 几何（严格共线规格，px 定值）：14px 圆点（h-[14px] w-[14px]）+ 中心距 22px（gap-[8px]，mac 原生截图实测 16 物理 px）
+    // + 左缘 x8（left-[8px]）+ 容器 top-[14px]（窗口 inset 4px → 圆点中心 y25 = chrome 行中心）
+    const dots = wrapper.findAll('.tl-dot')
+    expect(dots).toHaveLength(3)
+    for (const d of dots) {
+      expect(d.classes()).toContain('h-[14px]')
+      expect(d.classes()).toContain('w-[14px]')
+    }
+    const tl = wrapper.find('.traffic-light')
+    expect(tl.classes()).toContain('left-[8px]')
+    expect(tl.classes()).toContain('top-[14px]')
+    expect(tl.classes()).toContain('gap-[8px]')
+  })
+
+  it('aria-label 映射 close / minimize / maximize（i18n zh-CN）', () => {
     const wrapper = mount(TrafficLight)
     const dots = wrapper.findAll('.tl-dot')
     expect(dots).toHaveLength(3)
@@ -448,19 +469,44 @@ describe('TrafficLight win/linux 交互路径', () => {
     expect(ipcMock.windowToggleMaximize).toHaveBeenCalledTimes(1)
   })
 
-  it('mac 态不渲染自绘圆点（红黄绿由 OS 绘制），IPC 不可达', async () => {
+  it('mac 态同样渲染自绘圆点（全自绘档：原 OS 绘制路径已删）；绿钮走全屏而非最大化', async () => {
     platformChromeMock.detectPlatform.mockReturnValue('mac')
     const wrapper = mount(TrafficLight)
 
-    // 模板 v-if !isMac：无任何按钮/圆点可点击
-    expect(wrapper.findAll('.tl-dot')).toHaveLength(0)
-    expect(wrapper.findAll('button')).toHaveLength(0)
-
-    // 空占位 div 上点击不触发任何窗口控制 IPC
-    await wrapper.find('.traffic-light').trigger('click')
-    expect(ipcMock.windowClose).not.toHaveBeenCalled()
-    expect(ipcMock.windowMinimize).not.toHaveBeenCalled()
+    // 自绘档 mac 不再有空占位分支：三平台同一渲染
+    const dots = wrapper.findAll('.tl-dot')
+    expect(dots).toHaveLength(3)
+    // 绿钮语义按能力位分流（ChromeCapabilities.greenButtonAction）：mac 原生绿钮 = toggleFullScreen
+    // （独立 Space + 动画），不是 maximize（缩放占满可用区）——用户真机抓出「点绿钮只变大不全屏」
+    await dots[2].trigger('click')
+    expect(ipcMock.windowToggleFullscreen).toHaveBeenCalledTimes(1)
     expect(ipcMock.windowToggleMaximize).not.toHaveBeenCalled()
+  })
+
+  it('三钮悬停符号均为 14 viewBox 内联 SVG（照 mac 原生 2× 像素实测重绘，不用 lucide）', () => {
+    const wrapper = mount(TrafficLight)
+    const dots = wrapper.findAll('.tl-dot')
+    for (const dot of dots) {
+      const sym = dot.find('svg')
+      expect(sym.exists()).toBe(true)
+      // 1 单位 = 1 CSS px（与圆点同尺寸），几何数字直接取自原生像素实测
+      expect(sym.attributes('viewBox')).toBe('0 0 14 14')
+      expect(sym.classes()).toContain('size-[14px]')
+      expect(sym.classes()).not.toContain('lucide')
+    }
+    // 黄杠：总宽 8（轴线 M4 7h6 + 2 圆头）× 粗 2，与原生 2× 截图 60/60 像素一致——
+    // lucide Minus 缩到 10px 后仅 5.8 宽 0.83 粗（真机对照抓出）
+    const minus = dots[1].find('svg path')
+    expect(minus.attributes('d')).toBe('M4 7h6')
+    expect(minus.attributes('stroke-width')).toBe('2')
+    // 绿钮 = 两个等腰直角三角（fill，无 stroke；直角在左上/右下）+ 细对角线（stroke 0.5），不是线箭头
+    const greenPaths = dots[2].findAll('svg path')
+    expect(greenPaths).toHaveLength(3)
+    expect(greenPaths[0].attributes('d')).toBe('M4 4h4.5L4 8.5Z')
+    expect(greenPaths[0].attributes('fill')).toBe('currentColor')
+    expect(greenPaths[1].attributes('d')).toBe('M10 10H5.5L10 5.5Z')
+    expect(greenPaths[1].attributes('fill')).toBe('currentColor')
+    expect(greenPaths[2].attributes('stroke-width')).toBe('0.5')
   })
 
   it('全屏态根 div opacity-0 + pointer-events-none 成对（review MF-1 防隐形劫持）', async () => {
@@ -469,6 +515,55 @@ describe('TrafficLight win/linux 交互路径', () => {
       platformChromeMock.isFullscreen.value = v
       await nextTick()
     })
+  })
+
+  it('全屏 + 鼠标到顶：灯组重现（分歧登记 1.3，mac 菜单栏下拉重现的 frameless 等价物），黄钮置灰且点击被守卫', async () => {
+    const wrapper = mount(TrafficLight)
+    const tl = wrapper.find('.traffic-light')
+    const dots = wrapper.findAll('.tl-dot')
+
+    platformChromeMock.isFullscreen.value = true
+    await nextTick()
+    expect(tl.classes()).toContain('opacity-0') // 全屏默认隐藏
+
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(tl.classes()).not.toContain('opacity-0')
+    expect(tl.classes()).not.toContain('pointer-events-none')
+    // 黄钮：原生语义全屏下最小化不可用——灰底（mac 失活灯实测 #4a4948）+ aria-disabled + 点击守卫
+    expect(dots[1].classes()).toContain('bg-[#4a4948]')
+    expect(dots[1].classes()).not.toContain('bg-[#fac800]')
+    expect(dots[1].attributes('aria-disabled')).toBe('true')
+    await dots[1].trigger('click')
+    expect(ipcMock.windowMinimize).not.toHaveBeenCalled()
+    // 红 / 绿不受影响
+    expect(dots[0].classes()).toContain('bg-[#f55056]')
+    expect(dots[2].classes()).toContain('bg-[#2bc14e]')
+    await dots[2].trigger('click')
+    expect(ipcMock.windowToggleMaximize).toHaveBeenCalledTimes(1) // 本文件默认平台 win
+  })
+
+  it('全屏重现态鼠标离开顶部：灯组回到隐藏，黄钮恢复黄色', async () => {
+    const wrapper = mount(TrafficLight)
+    const dots = wrapper.findAll('.tl-dot')
+    platformChromeMock.isFullscreen.value = true
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(dots[1].classes()).toContain('bg-[#4a4948]')
+
+    platformChromeMock.isTopEdgeHovered.value = false
+    await nextTick()
+    expect(wrapper.find('.traffic-light').classes()).toContain('opacity-0')
+    expect(dots[1].classes()).toContain('bg-[#fac800]')
+    expect(dots[1].attributes('aria-disabled')).toBe('false')
+  })
+
+  it('非全屏时顶部 hover 不改变任何形态（触发条仅全屏态存在，此处锁死判据为「全屏 && 到顶」的合取）', async () => {
+    const wrapper = mount(TrafficLight)
+    platformChromeMock.isTopEdgeHovered.value = true
+    await nextTick()
+    expect(wrapper.find('.traffic-light').classes()).not.toContain('opacity-0')
+    expect(wrapper.findAll('.tl-dot')[1].classes()).toContain('bg-[#fac800]')
   })
 })
 
@@ -483,7 +578,8 @@ describe('TrafficLight issue #24 缺陷修复（悬停同色 / 图标 8px / no-d
     }
 
     // 逐点同色覆盖类与底色类同源同色（红/黄/绿各持 hover:!bg-<色>，压 ghost hover:bg-surface-hover 灰底且保住自身底色）
-    const colors = ['#ff5f57', '#febc2e', '#28c840']
+    // 色值 = mac 原生 2× 截图圆心实测（黄旧值 #febc2e 偏橙）
+    const colors = ['#f55056', '#fac800', '#2bc14e']
     dots.forEach((dot, i) => {
       expect(dot.classes()).toContain(`bg-[${colors[i]}]`)
       expect(dot.classes()).toContain(`hover:!bg-[${colors[i]}]`)
@@ -491,20 +587,20 @@ describe('TrafficLight issue #24 缺陷修复（悬停同色 / 图标 8px / no-d
 
     // 触发 hover：覆盖类保持生效形态（jsdom 不套用 :hover 样式，类列表即确定性证据）
     await dots[0].trigger('mouseenter')
-    expect(dots[0].classes()).toContain('hover:!bg-[#ff5f57]')
+    expect(dots[0].classes()).toContain('hover:!bg-[#f55056]')
     expect(dots[0].classes()).not.toContain('hover:bg-transparent')
   })
 
-  it('缺陷 B 图标锁定：圆点内 svg 持普通 size-2 覆盖类（压 lucide :size=8 属性）且实际渲染', () => {
+  it('缺陷 B 图标锁定：圆点内 svg 持普通 size-[14px] 覆盖类（压 Button 基类 [:where(&_svg)]:size-4）且实际渲染', () => {
     const wrapper = mount(TrafficLight)
     const dots = wrapper.findAll('.tl-dot')
 
-    // lucide :size=8 写的是 width/height 属性，任何 CSS 规则都会覆盖属性——svg 普通类
-    // size-2 即可锁定尺寸（Button 基类图标默认规则已零特异性，不与使用方类竞争）
+    // Button 基类图标默认规则 [:where(&_svg)]:size-4 零特异性，svg 普通类 size-[14px] 锁定尺寸
     dots.forEach((dot) => {
       const svg = dot.find('svg')
       expect(svg.exists()).toBe(true)
-      expect(svg.classes()).toContain('size-2')
+      expect(svg.classes()).toContain('size-[14px]')
+      expect(svg.classes()).not.toContain('size-4')
     })
   })
 

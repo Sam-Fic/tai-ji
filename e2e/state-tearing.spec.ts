@@ -93,7 +93,6 @@ test.describe('状态撕裂修复 E2E（fix-state-tearing）', () => {
     // 发送前：idle 态，有发送按钮（title 含「发送」），无停止按钮
     expect(await page.locator('.stop-btn').count()).toBe(0)
 
-    // 按 Enter 发送
     await input.press('Enter')
 
     // busy 态：停止按钮应出现（message_start ~60ms 后 isGenerating=true）
@@ -116,10 +115,8 @@ test.describe('状态撕裂修复 E2E（fix-state-tearing）', () => {
     await input.pressSequentially('长任务')
     await input.press('Enter')
 
-    // 等停止按钮出现
     await expect(page.locator('.stop-btn')).toBeVisible({ timeout: 5_000 })
 
-    // 点停止
     await page.locator('.stop-btn').click()
 
     // abort 后 mock 推 message.complete{stopReason:aborted} → isGenerating=false → 停止按钮消失
@@ -133,10 +130,8 @@ test.describe('状态撕裂修复 E2E（fix-state-tearing）', () => {
     await input.pressSequentially('第一条')
     await input.press('Enter')
 
-    // 等 busy 态
     await expect(page.locator('.stop-btn')).toBeVisible({ timeout: 5_000 })
 
-    // busy 时输入补充内容 + Enter
     await input.click()
     await input.pressSequentially('补充')
     await input.press('Enter')

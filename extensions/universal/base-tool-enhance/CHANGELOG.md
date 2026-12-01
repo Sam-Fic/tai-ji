@@ -1,5 +1,11 @@
 # @zhushanwen/pi-base-tool-enhance
 
+## 0.12.6
+
+### Patch Changes
+
+- df5ae796f: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.32.0 → @zhushanwen/extension-protocol@0.33.0, @zhushanwen/subagent-core@2.4.1 → @zhushanwen/subagent-core@2.4.2)
+
 ## 0.12.5
 
 ### Patch Changes

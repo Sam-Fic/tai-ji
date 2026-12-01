@@ -109,6 +109,8 @@ agent("w";
 `;
 
 // 宿主预声明冲突样本（闸 4 拼宿主段后新增的行为范围）
+// args 已从宿主别名退役（2026-11-30）：顶层 const args 是用户本地清洗副本的惯用形态，
+// 本样本锁死「不再撞名」——防止别名未来回潮。
 const HOST_NAME_ARGS_CONFLICT = `/* @pi-meta
 name: x
 description: d
@@ -308,15 +310,21 @@ describe("generateWorkflowScript 合法样本落 tmp", () => {
 });
 
 // ============================================================
-// 宿主预声明冲突拦截（闸 4 拼宿主段——曾因闸只包脚本文本，产物 const args
-// 撞宿主别名仅在真机 SyntaxError、生成期零信号）
+// 宿主预声明冲突拦截（闸 4 拼宿主段——曾因闸只包脚本文本，产物顶层声明撞宿主
+// 预声明名仅在真机 SyntaxError、生成期零信号）
 // ============================================================
 
 describe("宿主预声明冲突拦截（闸 4 与 worker 包裹作用域一致）", () => {
-  it("顶层 const args → 拒（already been declared）", () => {
-    const err = errorOf(generateWorkflowScript("args-clash", HOST_NAME_ARGS_CONFLICT));
-    expect(err.startsWith("Syntax error in script: ")).toBe(true);
-    expect(err).toMatch(/already been declared/);
+  it("顶层 const args → 过（args 宿主别名已删，产物模板段惯用本地清洗副本不再撞名）", () => {
+    const tmpRoot = makeTmpRoot();
+    try {
+      const r = generateWorkflowScript("args-ok", HOST_NAME_ARGS_CONFLICT, { tmpDir: tmpRoot });
+      expect(r.ok).toBe(true);
+      if (!r.ok) throw new Error(r.error);
+      expect(existsSync(r.path)).toBe(true);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
   });
 
   it("顶层 function agent → 拒（同名宿主编排函数）", () => {

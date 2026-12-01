@@ -311,7 +311,6 @@ export class WorktreeService implements IWorktreeService {
     const remotes = resolution?.remotes ?? null
     const defaultBaseRef = resolution?.defaultBaseRef ?? LOCAL_MAIN
 
-    // 获取本地分支
     const localResult = await this.deps.gitExecutor.exec(repoDir, 'branch', [
       '--list',
       '--format=%(refname:short)',
@@ -506,7 +505,6 @@ export class WorktreeService implements IWorktreeService {
   ): Promise<WorktreeCreateResult> {
     const { barePath, wsRoot } = detection
 
-    // 目录名转换 + 冲突检查
     const dirName = branch.replace(/\//g, '-')
     const newWtPath = join(wsRoot, dirName)
     this.assertWorktreePathFree(newWtPath, dirName, branch)
@@ -553,12 +551,10 @@ export class WorktreeService implements IWorktreeService {
   ): Promise<WorktreeCreateResult> {
     const { repoRoot } = detection
 
-    // 目录名转换
     const dirName = branch.replace(/\//g, '-')
 
     let newWtPath: string
 
-    // 根据 locationMode 决定创建位置
     if (locationMode === 'repo-dir') {
       // repo-dir 模式：在仓库目录下创建（传统 git worktree 行为）
       newWtPath = join(repoRoot, dirName)

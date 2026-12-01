@@ -20,6 +20,7 @@ import { type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { registerActiveChild, unregisterActiveChild } from '../active-children.ts'
 import { dispatchControlResponse, setModelOnActiveChild } from '../control-responses.ts'
+import { getRecordModel, setRecordModel } from '../raw-mirror.ts'
 import { PiEngine } from '../pi-engine.ts'
 
 // ======== 来源：engine-query.test.ts ========
@@ -601,6 +602,83 @@ describe("model-switch-control", () => {
         expect((err as EngineSdkError).code).toBe("engine_credential_missing");
       } finally {
         unregisterActiveChild(RUN_ID, child as unknown as ChildProcess);
+      }
+    });
+  });
+
+  // ── [quota-call-refresh §G3] setModel 回写生效模型 stamp（仅 switched 结局） ──
+
+  describe("setModelOnActiveChild — 生效模型 stamp 更新（quota-call-refresh §G3）", () => {
+    const RUN_ID = "rec-stamp";
+
+    afterEach(() => {
+      setRecordModel(RUN_ID, "prov-a/model-a"); // 复位 last-known，防跨用例串写
+    });
+
+    it("switched 结局 → stamp 更新为回读生效值（不信任 set_model 应答的意图回显）", async () => {
+      const child = new FakeChild();
+      registerActiveChild(RUN_ID, child as unknown as ChildProcess);
+      try {
+        setRecordModel(RUN_ID, "prov-a/model-a"); // last-known
+        const pending = setModelOnActiveChild(RUN_ID, MODEL_B);
+        await flushAsync();
+        const [setCmd] = readStdinLines(child);
+        // 命令应答是意图回显——刻意给一个 ≠ 最终生效值的 data
+        dispatchControlResponse(setCmd["id"] as string, true, { provider: "prov-x", id: "intent-only" }, undefined);
+        await flushAsync();
+        const [, stateCmd] = readStdinLines(child);
+        dispatchControlResponse(stateCmd!["id"] as string, true, statePayload("prov-b", "model-b", "high"), undefined);
+        await expect(pending).resolves.toMatchObject({ kind: "switched" });
+
+        expect(getRecordModel(RUN_ID)).toBe("prov-b/model-b");
+      } finally {
+        unregisterActiveChild(RUN_ID, child as unknown as ChildProcess);
+      }
+    });
+
+    it("readback-failed（get_state 数据不完整）→ stamp 保持 last-known，不虚构生效值", async () => {
+      const child = new FakeChild();
+      registerActiveChild(RUN_ID, child as unknown as ChildProcess);
+      try {
+        setRecordModel(RUN_ID, "prov-a/model-a");
+        const pending = setModelOnActiveChild(RUN_ID, MODEL_B);
+        await flushAsync();
+        const [setCmd] = readStdinLines(child);
+        dispatchControlResponse(setCmd["id"] as string, true, { provider: "prov-b", id: "model-b" }, undefined);
+        await flushAsync();
+        const [, stateCmd] = readStdinLines(child);
+        dispatchControlResponse(stateCmd!["id"] as string, true, { thinkingLevel: "high" }, undefined);
+        await expect(pending).resolves.toMatchObject({ kind: "readback-failed", stage: "state-readback" });
+
+        expect(getRecordModel(RUN_ID)).toBe("prov-a/model-a");
+      } finally {
+        unregisterActiveChild(RUN_ID, child as unknown as ChildProcess);
+      }
+    });
+
+    it("not-active（子进程已死）→ stamp 保持 last-known（writer 随 run 结束 dispose，无帧可带）", async () => {
+      setRecordModel(RUN_ID, "prov-a/model-a");
+      const outcome = await setModelOnActiveChild("rec-never-registered", MODEL_B);
+      expect(outcome).toEqual({ kind: "not-active" });
+      expect(getRecordModel("rec-never-registered")).toBeUndefined();
+      expect(getRecordModel(RUN_ID)).toBe("prov-a/model-a");
+    });
+
+    it("失败型结局（model-not-in-snapshot / credential-missing / 未知错误）→ stamp 保持 last-known", async () => {
+      for (const errorText of ["Model not found: prov-b/model-b", "No API key for prov-b/model-b", "pi internal boom"]) {
+        const child = new FakeChild();
+        registerActiveChild(RUN_ID, child as unknown as ChildProcess);
+        try {
+          setRecordModel(RUN_ID, "prov-a/model-a");
+          const pending = setModelOnActiveChild(RUN_ID, MODEL_B);
+          await flushAsync();
+          const [setCmd] = readStdinLines(child);
+          dispatchControlResponse(setCmd["id"] as string, false, undefined, errorText);
+          await pending;
+          expect(getRecordModel(RUN_ID)).toBe("prov-a/model-a");
+        } finally {
+          unregisterActiveChild(RUN_ID, child as unknown as ChildProcess);
+        }
       }
     });
   });

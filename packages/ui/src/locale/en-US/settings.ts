@@ -1349,6 +1349,13 @@ export default {
     loading: 'Loading usage data…',
     retry: 'Retry',
     scannedAt: 'Data as of',
+    // ── Quota refresh threshold (quota-call-refresh) ──
+    quotaRefreshTitle: 'Plan Quota Refresh',
+    quotaRefreshMeta: 'Call-count driven',
+    quotaRefreshLabel: 'Refresh threshold (calls)',
+    quotaRefreshDesc: 'Auto-query plan quota after this many accumulated calls to the same provider; range 1–10000.',
+    quotaRefreshInvalid: 'Threshold must be an integer between 1 and 10000',
+    quotaRefreshSaved: 'Threshold saved',
     // ── Ledger ──
     totalTokens: 'Total Token',
     recentDays: 'Last {n} days',

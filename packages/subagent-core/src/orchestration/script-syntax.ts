@@ -21,7 +21,8 @@
  * script」注释行止的全部声明）。语法闸（checkWorkflowScriptSyntax）以假声明拼接
  * 复现真实包裹作用域：脚本顶层重声明任一名字 = 真机 SyntaxError，必须在生成期/
  * 派发期拦下（曾因闸只包脚本文本、未拼宿主段，产物 `const args` 撞宿主别名仅在
- * 真机崩、生成期零信号）。
+ * 真机崩、生成期零信号）。args 宿主别名已于 2026-11-30 删除（无消费者、占用高频命名
+ * 直觉——脚本顶层 const args 从此合法），删别名时同步本清单。
  *
  * 同步义务：worker-script-builder.ts 宿主段增删名字时本清单必须同改；检查 =
  * __tests__/script-generate.test.ts 的宿主声明对账用例（从 builder 源文本提取
@@ -36,7 +37,6 @@ export const WORKER_IIFE_HOST_DECLARED_NAMES = [
   "_callCache",
   "_currentPhase",
   "$ARGS",
-  "args",
   "$WORKSPACE",
   "_budgetData",
   "$BUDGET",
@@ -51,7 +51,7 @@ export const WORKER_IIFE_HOST_DECLARED_NAMES = [
 ] as const;
 
 /** 语法闸：async IIFE + 宿主预声明假拼接——与 worker 真实包裹作用域一致，脚本顶层
- *  重声明宿主名（args / $ARGS / agent / …）在此红，而非真机 SyntaxError。
+ *  重声明宿主名（$ARGS / agent / …）在此红，而非真机 SyntaxError。
  *  @returns undefined = 通过；否则返回诊断文案（与 pi 现版逐字一致）。 */
 export function checkWorkflowScriptSyntax(script: string): string | undefined {
   const cjsScript = script.replace(/\bexport\s+const\s+meta\b/, "const meta");

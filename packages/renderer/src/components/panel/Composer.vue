@@ -349,7 +349,7 @@ import {
 } from '@/components/panel/tray/use-composer-bar-density'
 import { useComposerShell, createComposerDrafts, type ShellInputInstance } from '@/composables/panel/composer-shell'
 import { useComposerKeydown } from '@/composables/panel/composer-keydown'
-import { useCompositionFlag } from '@/composables/panel/composition-flag'
+import { useCompositionGuard } from '@/composables/panel/composition-flag'
 import type { DraftStore } from '@taiji/dom-core/composer/input'
 import { provideComposerInputDeps } from '@/composables/panel/composer-input-deps'
 
@@ -590,7 +590,7 @@ function onInputChange(text: string): void {
 }
 
 /** IME 组合态（window capture 监听，[GUI 快修④] 发送按钮 click 路径检查消费） */
-const { composing } = useCompositionFlag()
+const { composing } = useCompositionGuard()
 
 /** 键盘分发（composer-keydown.ts，U02 拆出）：staging 优先 ⏎ 提交（fork/handoff，含 streaming 中）；
  *  ⏎ 汇入统一发送分发器（Enter 提交后去向由 runtime 内核裁定）；Alt+⏎ 读 D1「回合进行中」判定

@@ -253,7 +253,6 @@ export type {
  * 取 parsedOutput ?? content（见 worker-script-builder.ts 消息处理）。
  */
 export interface AgentResult { // oe-exempt:20261023:framework:执行结果载荷契约接口（自 orchestration/models 搬迁，单实现常态）
- /** Raw text output from the agent. */
   content: string;
  /**
 * [D5-③ 改轨] 失败分诊结构化标签（AgentFailureKind，历史解析兼容残留——@deprecated
@@ -283,7 +282,6 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
   parsedOutput?: unknown;
  /** Token and cost usage accumulated across all assistant turns. */
   usage?: AgentUsage;
- /** Wall-clock duration in milliseconds. */
   durationMs?: number;
  /** True when the pi process exited with code 0. */
   error?: string;

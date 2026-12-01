@@ -647,7 +647,6 @@ describe('UsageStatsService', () => {
     const result1 = await svc.getStats()
     expect(result1.rows).toHaveLength(1)
 
-    // 删除文件
     await unlink(filePath)
 
     const result2 = await svc.getStats()

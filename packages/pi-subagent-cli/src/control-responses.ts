@@ -16,6 +16,10 @@
 // 复用：stdin-writer sendSetModelCommand / sendGetStateCommand（帧组装在 pi-rpc
 // buildSetModelCommandFrame）+ active-children 活跃子进程记账表。
 //
+// [quota-call-refresh §G3] 附带职责 = 生效模型 stamp 的热切更新：switched 结局（get_state
+// 回读到手 = 生效值已知）经 raw-mirror 的 per-record stamp 注册表回写（runId = recordId
+// 同键），使 raw-mirror 帧 `m` 携带热切后的生效模型；非 switched 结局保持 last-known。
+//
 // 竞态窗口语义（设计 §7.3）：命令与回读全程带存活检查，四个窗口（定位时 / 命令写入 /
 // 读应答 / 回读）内发现子进程退出 → 「无活进程」结局（宿主按记账型应答）；进程存活
 // 但超时无应答 → 回读失败结局（宿主按 engine_state_readback_failed 应答）——两种
@@ -26,6 +30,8 @@ import type { ChildProcess } from "node:child_process";
 import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
 
 import { getActiveChild } from "./active-children.ts";
+import { extractPiStateSnapshot, type PiStateSnapshot } from "./get-state-snapshot.ts";
+import { setRecordModel } from "./raw-mirror.ts";
 import { sendGetStateCommand, sendSetModelCommand } from "./stdin-writer.ts";
 
 // ============================================================
@@ -169,34 +175,14 @@ async function awaitStageAck(
 }
 
 /**
- * get_state 应答 data（pi RpcSessionState）→ 生效模型与档位提取（提取规则单一来源；
- * model 形状 = pi Model 对象 `{provider, id, ...}`——pi 快照条目自报，缺任一字段
- * 视为状态不完整，由调用方按回读失败处置）。
- */
-function extractPiStateSnapshot(data: unknown): {
-  modelProvider?: string;
-  modelId?: string;
-  thinkingLevel?: string;
-} {
-  const out: { modelProvider?: string; modelId?: string; thinkingLevel?: string } = {};
-  if (data === null || typeof data !== "object") return out;
-  const d = data as Record<string, unknown>;
-  const model = d["model"];
-  if (model !== null && typeof model === "object") {
-    const m = model as Record<string, unknown>;
-    if (typeof m["provider"] === "string") out.modelProvider = m["provider"];
-    if (typeof m["id"] === "string") out.modelId = m["id"];
-  }
-  if (typeof d["thinkingLevel"] === "string") out.thinkingLevel = d["thinkingLevel"];
-  return out;
-}
-
-/**
  * [subagent-model-switch §7.3] setModel 引擎侧通路：定位活跃子进程（runId =
  * registerActiveChild 的 recordId 锚）→ stdin 写一条 `set_model` 命令（pi-rpc
  * buildSetModelCommandFrame 组帧，stdin-writer 既有原语裸写）→ 读应答 →
  * `get_state` 回读生效模型与 thinkingLevel（不信 set_model 应答即真——pi 快照
  * 条目是意图回显非生效值，探针 P1-⑤）→ 结局上浮。
+ *
+ * get_state 应答 data 的提取规则单一来源 = get-state-snapshot.ts（本文件与
+ * get-state-handshake 共用一份，禁两份实现漂移）；本文件只持回读段调用点。
  *
  * 竞态窗口全覆盖（设计 §7.3）：命令与回读全程带存活检查——①定位时 ②命令写入
  * （投递判别式，stdin 死 = 进程死）③读应答等待 ④回读前复检 ⑤回读等待——任一
@@ -216,7 +202,7 @@ function stdinWritable(child: ChildProcess): boolean {
  * get_state 成功应答 → 回读段结局（快照完整性检查单点：model/thinkingLevel 任一缺失 =
  * 状态不完整，按回读失败处置——不虚构生效值）。
  */
-function switchedOutcomeFrom(snapshot: ReturnType<typeof extractPiStateSnapshot>): SetModelForwardOutcome {
+function switchedOutcomeFrom(snapshot: PiStateSnapshot): SetModelForwardOutcome {
   if (
     snapshot.modelProvider === undefined ||
     snapshot.modelId === undefined ||
@@ -282,5 +268,13 @@ export async function setModelOnActiveChild(
   if (!ack.success) return classifySetModelFailure(ack.error);
 
   // ④⑤ 回读前复检 + get_state 回读（readbackEffectiveState）
-  return readbackEffectiveState(child);
+  const outcome = await readbackEffectiveState(child);
+  // [quota-call-refresh §G3] 生效模型 stamp 热切更新：仅 switched 结局（get_state 回读
+  // 到手 = 生效值已知）才写——not-active（子进程已死，writer 随 run 结束 dispose）与
+  // readback-failed（生效值未知）保持 last-known，不虚构生效值。定位键 = runId
+  // （= recordId，active-children 表同键）。
+  if (outcome.kind === "switched") {
+    setRecordModel(runId, `${outcome.effectiveModel.provider}/${outcome.effectiveModel.modelId}`);
+  }
+  return outcome;
 }

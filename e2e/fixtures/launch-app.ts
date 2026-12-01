@@ -74,6 +74,64 @@ function assertMockRendererBundle(): void {
 }
 
 /**
+ * 行为 E2E 的标准窗口几何（renderer 视口尺寸，DIP）。
+ *
+ * 行为 spec 按标准三栏布局（侧栏可见）编写，该布局只在窗口宽于窄窗断点
+ * （renderer useNarrowWindowCollapse：matchMedia max-width 960px）时存在。窗口几何不钉死时
+ * 它取决于 runner 的主屏：主进程首启默认尺寸按 workArea 比例取值、下限 800×600
+ * （window-state.ts defaultSizeFor），小屏 runner 取到下限即落入窄窗断点 → 侧栏被视口强制折叠，
+ * 凡断言侧栏内元素的用例整批失败。1200×800 = 行为 spec 既有用例的验证基准几何。
+ */
+const E2E_WINDOW_CONTENT_SIZE = { width: 1200, height: 800 } as const
+
+/**
+ * 视口宽度的安全值：高于窄窗断点 960 并留余量。标准几何放得下时视口宽 1200；主屏更窄时视口宽
+ * 取主屏宽，不低于此值即进入标准布局。
+ */
+const E2E_MIN_VIEWPORT_WIDTH = 1000
+
+/**
+ * 把主窗口钉到标准窗口几何，并等 renderer 视口宽达到安全值。
+ *
+ * 期望尺寸先按主屏 workArea 取 min。macOS 在窗口首次上屏时把窗口约束到 workArea 内（宽、高都裁，
+ * 隐藏期不裁）：请求超过 workArea 的尺寸，窗口上屏前是请求值、上屏后是被裁值，任何「窗口等于
+ * 某个精确尺寸」的等待都会与上屏时点竞速。先裁到放得下，上屏就不再改尺寸。
+ * 时点 = firstWindow 返回后：启动期只有这一个 BrowserWindow，resize 请求落在 renderer 装载产物
+ * 期间，窄窗布局不来得及呈现。走 setContentSize 而非预置 window-state.json：后者把 harness 绑到
+ * 持久化文件契约上，且只对走恢复通道的主窗口生效。
+ *
+ * 等待条件取「视口宽 ≥ 安全值」而不是「等于裁剪后的目标」：行为 spec 依赖的前置条件只有「不窄」，
+ * 高度不是任何用例的前置条件；窗口的精确尺寸由平台在上屏时决定，把等待绑在精确值上等于把前置
+ * 条件绑在平台的上屏行为上。主屏窄于安全值时按主屏全让并 warn 披露（该显示器上标准布局前置条件
+ * 不成立）。末尾等的是视口尺寸事实，超时属测试基建的断言语义超时。
+ */
+async function pinStandardWindowSize(app: ElectronApplication, page: Page): Promise<void> {
+  const { target, workArea } = await app.evaluate(({ BrowserWindow, screen }, size) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (!win) throw new Error('[launch-mock] 启动期无 BrowserWindow，无法钉死窗口几何')
+    const workArea = screen.getPrimaryDisplay().workAreaSize
+    const target = {
+      width: Math.min(size.width, workArea.width),
+      height: Math.min(size.height, workArea.height),
+    }
+    win.setContentSize(target.width, target.height)
+    return { target, workArea }
+  }, E2E_WINDOW_CONTENT_SIZE)
+
+  if (target.width < E2E_MIN_VIEWPORT_WIDTH) {
+    console.warn(
+      `[launch-mock] 视口宽 ${target.width} 低于安全视口宽 ${E2E_MIN_VIEWPORT_WIDTH}（窄窗断点 960；期望 ` +
+        `${E2E_WINDOW_CONTENT_SIZE.width}，主屏 workArea ${workArea.width}×${workArea.height}）：` +
+        '行为 spec 的标准布局前置条件在此不成立，断言侧栏的用例会失败；换更宽的显示器运行。',
+    )
+  }
+  await page.waitForFunction(
+    (minWidth) => window.innerWidth >= minWidth,
+    Math.min(target.width, E2E_MIN_VIEWPORT_WIDTH),
+  )
+}
+
+/**
  * 启动 TaiJi Electron app（构建产物 + mock 模式）。
  *
  * 每次启动创建独立临时数据目录（TAIJI_AGENT_DATA_DIR），避免跨用例污染。
@@ -127,6 +185,7 @@ export async function launchApp(opts: { dataDir?: string } = {}): Promise<{
 
   // 等待首个窗口（ready-to-show 后 BrowserWindow.show，E2E 用 firstWindow 拿渲染页）
   const page = await app.firstWindow()
+  await pinStandardWindowSize(app, page)
   // 给 renderer 一点时间完成 mock 连接 + session.list 拉取（mock sleep TIMING.ack ≈ 40ms，留余量）
   await page.waitForLoadState('domcontentloaded')
 

@@ -626,6 +626,28 @@ describe('cleanupCompletedUpdate', () => {
     for (const f of extra) expect(existsSync(f)).toBe(false)
   }
 
+  /**
+   * no-op 契约保留侧断言（2026-11-29）：preloaded 登记 + 安装包 + pending 提醒
+   * 保留——下次启动经 update:getPreloaded 恢复 downloaded 态，侧栏常驻按钮即重试入口。
+   * 用例 2（假 done 不清理）复用同一断言：终态处理不改产物。
+   */
+  function expectDownloadsRetained(): void {
+    expect(existsSync(preloadedFile)).toBe(true)
+    expect(existsSync(zipFile)).toBe(true)
+    expect(existsSync(pendingFile)).toBe(true)
+  }
+
+  /** no-op 契约清理主断言：返回 null（不通知）+ result 清理 + 保留侧（见 expectDownloadsRetained） */
+  async function runCleanupExpectNoop(): Promise<void> {
+    writeResult({ status: 'no-op', version: '0.9.0', at: '2025-12-01T00:00:00Z' })
+    const { cleanupCompletedUpdate } = await loadModule()
+    // W4: no-op 返回 null（不通知用户）
+    expect(await cleanupCompletedUpdate()).toBeNull()
+    // result 自身已清理（in-flight defer 保证走到这里 wrapper 必死，脚本无用）
+    expect(existsSync(resultFile)).toBe(false)
+    expectDownloadsRetained()
+  }
+
   it('A1-cleanup-returns-status-vitest: done + version <= current → 清全部 + 返回 LaunchResult', async () => {
     seedArtifacts()
     writeResult({ status: 'done', version: '0.8.49', at: '2025-12-01T00:00:00Z' })
@@ -663,9 +685,7 @@ describe('cleanupCompletedUpdate', () => {
     expect(result).toBeNull()
     // 全部产物仍在（未清理）
     expect(existsSync(resultFile)).toBe(true)
-    expect(existsSync(preloadedFile)).toBe(true)
-    expect(existsSync(zipFile)).toBe(true)
-    expect(existsSync(pendingFile)).toBe(true)
+    expectDownloadsRetained()
   })
 
   it('3. failed → 清全部含 result + 返回 LaunchResult（error 原因码透传，A-D1）', async () => {
@@ -716,24 +736,56 @@ describe('cleanupCompletedUpdate', () => {
     expect(result).toEqual({ status: 'rolled-back', version: '0.9.0' })
   })
 
-  it('5. no-op → 清全部含 result + 返回 null（不通知）；日志保留（m14）', async () => {
+  it('5. no-op → 清 result/脚本/半截残留 + 残留矩阵（.old/.broken/.app.new/.staging）+ 返回 null（不通知）；保留 preloaded/安装包/pending（2026-11-29 重试入口）；日志保留（m14）', async () => {
     seedArtifacts()
     const downloading1 = path.join(updateDir, 'asset.zip.downloading')
     const downloading2 = path.join(updateDir, 'other.downloading')
     writeFileSync(downloading1, 'partial')
     writeFileSync(downloading2, 'partial')
-    writeResult({ status: 'no-op', version: '0.9.0', at: '2025-12-01T00:00:00Z' })
-    const { cleanupCompletedUpdate } = await loadModule()
-    const result = await cleanupCompletedUpdate()
-    // W4: no-op 返回 null（不通知用户）
-    expect(result).toBeNull()
-    expectAllCleaned([downloading1, downloading2], { keepLogs: true })
-    // m14：no-op 无实质事件 → 日志保留原样（不删不归档）
-    expect(existsSync(updaterLog)).toBe(true)
-    expect(existsSync(linuxUpdaterLog)).toBe(true)
+    // 残留矩阵播种（2026-11-29 回归修复锁行为）：no-op 清理须扫清 .old/.broken/
+    // .app.new/.staging——中断窗口可达（mac 脚本 S2 建 .app.new 早于 S3 建 .old；
+    // 回滚链 .old→.app 后 .broken 未及清），no-op 前置条件 = .old 不存在，真回滚
+    // 不会走到这里。execPath 桩进 updateDir 内伪造 .app 布局，残留推导全部落可控路径。
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    const originalExecPath = process.execPath
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    const appBundle = path.join(updateDir, 'TaiJi.app')
+    Object.defineProperty(process, 'execPath', {
+      value: path.join(appBundle, 'Contents', 'MacOS', 'TaiJi'),
+      configurable: true,
+    })
+    const staleMatrixPaths = [
+      `${appBundle}.old`,
+      `${appBundle}.broken`,
+      `${appBundle}.new`,
+      path.join(updateDir, '.staging.TaiJi.app'),
+    ]
+    try {
+      for (const staleDir of staleMatrixPaths) {
+        mkdirSync(staleDir, { recursive: true })
+        writeFileSync(path.join(staleDir, 'inner.txt'), 'stale')
+      }
+      await runCleanupExpectNoop()
+      expect(existsSync(updaterScript)).toBe(false)
+      expect(existsSync(linuxUpdaterScript)).toBe(false)
+      expect(existsSync(winUpdaterScript)).toBe(false)
+      // .downloading 半截残留照清
+      expect(existsSync(downloading1)).toBe(false)
+      expect(existsSync(downloading2)).toBe(false)
+      // 残留矩阵扫清（.old/.broken/.app.new/.staging，rmSync recursive 吞目录）
+      for (const staleDir of staleMatrixPaths) {
+        expect(existsSync(staleDir), `no-op 清理应扫清残留矩阵项: ${staleDir}`).toBe(false)
+      }
+      // m14：no-op 无实质事件 → 日志保留原样（不删不归档）
+      expect(existsSync(updaterLog)).toBe(true)
+      expect(existsSync(linuxUpdaterLog)).toBe(true)
+    } finally {
+      if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform)
+      Object.defineProperty(process, 'execPath', { value: originalExecPath, configurable: true })
+    }
   })
 
-  it('[A-G2] 原子写孤儿 tmp（update-result / resume-state 的 pid+seq tmp）→ 终态清理一并删除', async () => {
+  it('[A-G2] 原子写孤儿 tmp（update-result / resume-state 的 pid+seq tmp）→ 终态清理一并删除（no-op 保留 preloaded 侧）', async () => {
     seedArtifacts()
     // 实际原子写实现（atomicWriteJsonFile）的两类孤儿 tmp（写崩残留，半截 JSON，
     // tmp 名含 pid+序号）+ 一个通用 .tmp（模式覆盖固定名与未来新原子写点）
@@ -743,13 +795,11 @@ describe('cleanupCompletedUpdate', () => {
     writeFileSync(resultTmp, '{"status":"repl')
     writeFileSync(resumeTmp, '{"downloadedBytes":')
     writeFileSync(genericTmp, 'partial')
-    writeResult({ status: 'no-op', version: '0.9.0', at: '2025-12-01T00:00:00Z' })
-
-    const { cleanupCompletedUpdate } = await loadModule()
-    const result = await cleanupCompletedUpdate()
-
-    expect(result).toBeNull()
-    expectAllCleaned([resultTmp, resumeTmp, genericTmp], { keepLogs: true })
+    // no-op 契约：result + 孤儿 tmp 清理；保留侧断言见 runCleanupExpectNoop（2026-11-29）
+    await runCleanupExpectNoop()
+    expect(existsSync(resultTmp)).toBe(false)
+    expect(existsSync(resumeTmp)).toBe(false)
+    expect(existsSync(genericTmp)).toBe(false)
     // 自身回滚路径（writeResultFileAtomic）正常完成后也不应留 tmp 中间产物
     const leftoverTmp = readdirSync(updateDir).filter((f) => f.endsWith('.tmp'))
     expect(leftoverTmp).toEqual([])

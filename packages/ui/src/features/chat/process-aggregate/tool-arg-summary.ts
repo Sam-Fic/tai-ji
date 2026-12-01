@@ -1,6 +1,6 @@
 /**
- * 工具参数摘要文本（process-aggregate 三行组件共用：SegmentToolRow / AggregateHoverCard /
- * AggregateToolDetailDrawer 的 paramText 单源）。
+ * 工具参数摘要文本（过程卡行组件与右抽屉 toolCall tab 面板共用：SegmentToolRow / AggregateHoverCard /
+ * renderer ToolCallDetailPanel 的目标行单源；经 @taiji/ui 顶层 barrel 导出）。
  *
  * 字段序 command/path/pattern/query/code 是展示级提取（覆盖高频工具：bash→command、
  * read/write/edit→path、grep→pattern、tool_search→query、codemode→code），非成员资格

@@ -335,13 +335,12 @@ const TOOL_RUNNING_KIND: Record<string, RunningIconKind> = {
 }
 const toolRunningKind = computed<RunningIconKind>(() => TOOL_RUNNING_KIND[toolName.value] ?? 'tool-other')
 
-/** header 图标状态色（[M3b demo 复刻] workbench.css）：状态色只落图标不落行文字——
- *  running 走模板 loader 分支（accent 呼吸弧，行文字恒 mid），failed 图标染 danger
- *  （demo .line.subagent.failed .sicon，常驻非 hover——原 hover:text-warn 形态废弃）。
- *  failed 分支显式整类重写而非在 BLOCK_ICON_CLASS 上追加 text-danger：两个 text 色
- *  工具类同特异性，追加后由样式表序裁决、覆盖不成立。行文字层级 = static
- *  text-neutral-mid（D5 工具行档 + demo .tool .t-name 恒 mid 双依据）。 */
-const headerIconClass = computed(() => (isFailed.value ? 'size-[15px] shrink-0 text-danger [stroke-width:1.6]' : BLOCK_ICON_CLASS))
+/** header 图标状态色（[M3b demo 复刻] workbench.css）：running 走模板 loader 分支
+ *  （accent 呼吸弧）；failed 图标不切不染——保留原工具图标中性呈现，失败信号 = 行内
+ *  error 文本 / exit 标签（§6.1「failed 统一不切 icon」+ §5.6 通用，2026-11-28 对抗式
+ *  审查对齐：原 failed 染 danger 形态与两条规范冲突，随本轮退役）。行文字层级 =
+ *  static text-neutral-mid（D5 工具行档 + demo .tool .t-name 恒 mid 双依据）。 */
+const headerIconClass = computed(() => BLOCK_ICON_CLASS)
 
 /**
  * 从 tool.details.__gui__ 提取结构化渲染组件（extension GUI 协议，spec §9.1）。

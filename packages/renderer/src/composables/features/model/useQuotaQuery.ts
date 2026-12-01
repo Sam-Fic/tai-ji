@@ -123,6 +123,180 @@ export interface UseQuotaQueryResult {
 }
 
 /**
+ * 迟到写门禁（F01-1 / D4-1 / D4-9）：查询结果写回 store 前复核 provider 仍处于
+ * 「在册且 quota.enabled」态。
+ *
+ * 关闭为什么需要门禁：enabled 过滤（调用前）与结果写回（RPC 落定后）之间隔着整个查询
+ * 窗口；窗口内用户关额度 / 删 provider → clearCache 已执行 → 迟到写会把清掉的缓存复活
+ * （僵尸条目）。三条写路径共用本谓词——fetchProviderQuota 主链（成功/失败/reject 三支）
+ * + runCookieRefresh 续期 force 重查（成功/reject 两支）——消除「主路径修了、姊妹路径
+ * 漏掉」的同构漏口（D4-1：reject 支也曾漏挡，2026-11-30 终局核验补上）。
+ */
+export function quotaWriteAllowed(providerId: string): boolean {
+  const entry = getSettingsStore().providers.value.find((p) => p.id === providerId)
+  return entry !== undefined && entry.quota?.enabled === true
+}
+
+/**
+ * 单 provider 额度查询执行体（hover 与调用计数触发共用的唯一路径，quota-call-refresh §G1）。
+ *
+ * 从 useQuotaQuery.onHoverEnter 原样抽出（行为零变化）：markPending 并发保护 →
+ * allSettled[getCached, fetchQuota] → 分流写 store → unauthorized 续链表 → unmarkPending。
+ * 第二触发方 = renderer monitor 的调用计数判定（quota-call-monitor.ts），复用同一链即
+ * 继承 pending 复用、runtime 10s 节流、失败态契约与 unauthorized 续链表，不另建口径。
+ *
+ * store 经 useQuotaStore() 每次调用现取（与 model-picker-data.routeQuotaOf 同形态）：
+ * 帧处理链与 hover 都晚于 pinia 安装，模块级函数不持有 store 引用。
+ *
+ * @param pendingHeld 调用方已占用 pending 槽时为 true。调用计数触发路径
+ *   （quota-call-monitor）以 markPending 返回值作计数消费判据，槽由它先行占用；此时若
+ *   本函数再 claim 同一槽必被自己的并发保护挡掉而永不发请求，故跳过内部 claim。槽的
+ *   释放仍由本函数 finally 承担（两条触发路径的占用/释放严格配对）。
+ */
+export async function fetchProviderQuota(providerId: string, pendingHeld = false): Promise<void> {
+  const store = useQuotaStore()
+  if (!pendingHeld && !store.markPending(providerId)) return // 并发保护：已在查询中
+
+  try {
+    const [cachedResult, fetchResult] = await Promise.allSettled([
+      quotaApi.getCached(providerId),
+      quotaApi.fetchQuota(providerId),
+    ])
+
+    // 在途期间额度被关闭或 provider 被删除（useQuotaConfigure 两条链都调
+    // quotaStore.clearCache）后，本次 RPC 的迟到结果不得写回 store——否则已清的缓存被
+    // 复活（F01-1 / D4-9）。判据 = provider 在册且 quota.enabled 为 true 才放行写回；
+    // 生产消费方（浮层 / 容量卡 / monitor）全部只对 quota.enabled 的 provider 发起查询，
+    // 收紧不改变任何生产路径行为。
+    if (!quotaWriteAllowed(providerId)) {
+      console.debug('[quota] skip late write — quota disabled or provider removed while fetch in flight:', providerId)
+      return
+    }
+
+    // getCached 的结果：成功且 store 尚无数据时先用 cached 填充（避免 fetch 耗时期间空白）；
+    // cached 带 reason（runtime 内存中有失败标记）时同步写 error（§3.4 失败态优先展示，旧 data 留 store）
+    if (cachedResult.status === 'fulfilled') {
+      const cached = cachedResult.value
+      if (!store.getEntry(providerId)) {
+        store.setCache(providerId, cached.data, cached.lastFetchAt)
+        if (cached.reason) store.setError(providerId, quotaFailReasonText(cached.reason))
+      }
+    }
+
+    // fetch 的结果：无 reason = 成功，写最新值（清 error）；带 reason = 失败态（runtime
+    // 不抛错，data=null + reason），保留旧 data、写 error 让 UI 显失败提示；
+    // rejected（连接层错误）同样保留旧 data 写 error
+    if (fetchResult.status === 'fulfilled') {
+      applyFetchResult(store, providerId, fetchResult.value)
+      // unauthorized 自动续期：cookie 类且刷新目标在册时 fire-and-forget 触发（不占
+      // pending 态——续期期间隐藏窗口探测/SSO 链耗时不定，占住会让容量 chip 长挂
+      // 「查询中」）
+      if (fetchResult.value.reason === 'unauthorized') {
+        void attemptCookieRefresh(providerId)
+      }
+    } else {
+      // fetchQuota rejected：保留旧缓存，写 error 让 UI 区分「从未查询」vs「查询失败」
+      const msg = fetchResult.reason instanceof Error
+        ? fetchResult.reason.message
+        : String(fetchResult.reason ?? 'unknown error')
+      store.setError(providerId, msg)
+    }
+  } finally {
+    store.unmarkPending(providerId)
+  }
+}
+
+/**
+ * unauthorized 后的自动续期：调 main 隐藏窗口刷新器导出新 cookie 串（main 不落盘），
+ * 成功（ok 且带串）才经 quota.configure 保存链由 runtime 单点落盘，随后 force 重查
+ * 一次；失败静默（store 已写 unauthorized 文案，无需叠加噪音）。登录页场景由 main
+ * 侧处理（URL 命中登录页特征即转可见 + login required 失败收尾，dedup 槽随 Promise
+ * 落定释放、下次 hover 可重试），renderer 不做任何窗口操作。
+ */
+async function attemptCookieRefresh(pid: string): Promise<void> {
+  const provider = getSettingsStore().providers.value.find((p) => p.id === pid)
+  if (!provider) return
+  const fetcherId = resolveCookieRefreshFetcherId(provider)
+  if (!fetcherId) return
+  if (cookieRefreshDedup.has(pid)) return
+  void cookieRefreshDedup.run(pid, () => runCookieRefresh(pid, fetcherId)).promise
+}
+
+/**
+ * 续期执行体（dedup 首轮发起时执行，永不 reject——异常归一进 catch 面的 debug 留痕，
+ * 在途去重由 dedup 承担）。
+ */
+/**
+ * 续期成功后的 force 重查与迟到写门禁（D4-1，成功/reject 两支同受一个谓词）。
+ * markPending 的占用与释放也收拢在此（调用方已确认保存链完成）。
+ */
+async function refetchAfterCookieRefresh(pid: string, store: ReturnType<typeof useQuotaStore>): Promise<void> {
+  if (!store.markPending(pid)) {
+    // 在途查询早于写盘发起、晚于写盘返回时，其 unauthorized 是旧 cookie 的真实
+    // 结果——UI 停留失败态到下次 hover 才刷新，留痕便于观测
+    console.debug('[quota] cookie refreshed while a fetch is pending; unauthorized state stays until next hover:', pid)
+    return
+  }
+  try {
+    // force 重查（refreshQuota）绕 10s 节流：触发续期的那次失败查询刚写过
+    // lastFetchTime（runtime finishFetch 在非 force 路径的 unauthorized 失败出口
+    // 也写时间戳），非 force 重查必然命中节流读回过期失败态
+    const refetched = await quotaApi.refreshQuota(pid)
+    // 迟到写门禁（D4-1）：续期窗口（隐藏窗口 SSO 探测，秒级）内关额度/删 provider
+    // 时，续期结果不得复活已清的缓存——与主链同一谓词。
+    if (quotaWriteAllowed(pid)) {
+      applyFetchResult(store, pid, refetched)
+    } else {
+      console.debug('[quota] skip late write after cookie refresh — quota disabled or provider removed:', pid)
+    }
+  } catch (e) {
+    // reject 支同受迟到写门禁（D4-1）：续期窗口内关额度/删 provider 时不得写 error
+    // （setError 对不存在条目会新建僵尸条目，重新启用 provider 后先显陈旧失败态）
+    if (quotaWriteAllowed(pid)) {
+      store.setError(pid, e instanceof Error ? e.message : String(e ?? 'unknown error'))
+    } else {
+      console.debug('[quota] skip late error write after cookie refresh — quota disabled or provider removed:', pid)
+    }
+  } finally {
+    store.unmarkPending(pid)
+  }
+}
+
+async function runCookieRefresh(pid: string, fetcherId: string): Promise<void> {
+  const store = useQuotaStore()
+  try {
+    const result = await refreshQuotaCookie({ fetcherId, providerId: pid })
+    if (!(result.ok && result.cookie)) return
+    // 写盘前现读（事实驱动，D4-9 同族）：续期窗口（隐藏窗口 SSO 探测，秒级）内用户
+    // 可能已关额度 / 删 provider——窗口前捕获的 enabled 是 stale 源，回写会把设置侧
+    // 标志复活（main 存量形态，2026-11-30 终局核验收窄）；provider 已删除则整体跳过
+    // （configure 无从落盘）。
+    const current = getSettingsStore().providers.value.find((p) => p.id === pid)
+    if (!current) {
+      console.debug('[quota] skip cookie refresh save — provider removed during refresh window:', pid)
+      return
+    }
+    // 单写方落盘（data-source-registry #66）：main 只导出串，保存走 quota.configure
+    // 保存链——secrets 文件由 runtime QuotaService 进程内写入（权限 / 顺序与用户
+    // 手贴保存同一条链），configure 成功即 cookieSet 落盘
+    const saved = await getSettingsTransport().configureQuota({
+      providerId: pid,
+      enabled: current.quota?.enabled ?? false,
+      cookie: result.cookie,
+    })
+    if (!saved.ok) {
+      console.debug('[quota] cookie refresh save failed:', saved.error ?? 'unknown error')
+      return
+    }
+    await refetchAfterCookieRefresh(pid, store)
+  } catch (e) {
+    // IPC 通道层异常（通道缺席 / preload 旧版）：保留 unauthorized 展示，debug 级留痕
+    // 便于排查通道装配问题
+    console.debug('[quota] cookie refresh failed:', e instanceof Error ? e.message : e)
+  }
+}
+
+/**
  * 创建针对特定 provider 的额度查询控制器。
  *
  * @param providerIdRef - 当前 provider ID 的响应式引用（session 切模型时变化）。
@@ -154,121 +328,13 @@ export function useQuotaQuery(providerIdRef: Ref<string | null>): UseQuotaQueryR
   })
 
   /**
-   * hover-enter 触发查询。本 composable 只做 pending 并发保护；10s 节流位于 runtime
-   * QuotaService.fetch（10s 内重复 fetch 直接返回缓存），不在此层实现。
-   *
-   * 流程：
-   * 1. providerId 为空 → 跳过（未配置额度查询）
-   * 2. 已在 pending → 跳过（并发保护）
-   * 3. 先调 getCached 即时填充
-   * 4. 调 fetch 触发查询：成功（无 reason）写入 store 清 error；失败态
-   *    （带 reason 或 rejected）保留旧 data、写 error
-   * 5. 查询完成取消 pending 标记
+   * hover-enter 触发查询：取当前 providerId 后委托模块级 fetchProviderQuota
+   * （quota-call-refresh §G1：hover 与调用计数触发共用的唯一执行体）。
    */
   async function onHoverEnter(): Promise<void> {
     const pid = providerIdRef.value
     if (!pid) return
-    if (!store.markPending(pid)) return // 并发保护：已在查询中
-
-    try {
-      const [cachedResult, fetchResult] = await Promise.allSettled([
-        quotaApi.getCached(pid),
-        quotaApi.fetchQuota(pid),
-      ])
-
-      // getCached 的结果：成功且 store 尚无数据时先用 cached 填充（避免 fetch 耗时期间空白）；
-      // cached 带 reason（runtime 内存中有失败标记）时同步写 error（§3.4 失败态优先展示，旧 data 留 store）
-      if (cachedResult.status === 'fulfilled') {
-        const cached = cachedResult.value
-        if (!store.getEntry(pid)) {
-          store.setCache(pid, cached.data, cached.lastFetchAt)
-          if (cached.reason) store.setError(pid, quotaFailReasonText(cached.reason))
-        }
-      }
-
-      // fetch 的结果：无 reason = 成功，写最新值（清 error）；带 reason = 失败态（runtime
-      // 不抛错，data=null + reason），保留旧 data、写 error 让 UI 显失败提示；
-      // rejected（连接层错误）同样保留旧 data 写 error
-      if (fetchResult.status === 'fulfilled') {
-        applyFetchResult(store, pid, fetchResult.value)
-        // unauthorized 自动续期：cookie 类且刷新目标在册时 fire-and-forget 触发（不占
-        // pending 态——续期期间隐藏窗口探测/SSO 链耗时不定，占住会让容量 chip 长挂
-        // 「查询中」）
-        if (fetchResult.value.reason === 'unauthorized') {
-          void attemptCookieRefresh(pid)
-        }
-      } else {
-        // fetchQuota rejected：保留旧缓存，写 error 让 UI 区分「从未查询」vs「查询失败」
-        const msg = fetchResult.reason instanceof Error
-          ? fetchResult.reason.message
-          : String(fetchResult.reason ?? 'unknown error')
-        store.setError(pid, msg)
-      }
-    } finally {
-      store.unmarkPending(pid)
-    }
-  }
-
-  /**
-   * unauthorized 后的自动续期：调 main 隐藏窗口刷新器导出新 cookie 串（main 不落盘），
-   * 成功（ok 且带串）才经 quota.configure 保存链由 runtime 单点落盘，随后 force 重查
-   * 一次；失败静默（store 已写 unauthorized 文案，无需叠加噪音）。登录页场景由 main
-   * 侧处理（URL 命中登录页特征即转可见 + login required 失败收尾，dedup 槽随 Promise
-   * 落定释放、下次 hover 可重试），renderer 不做任何窗口操作。
-   */
-  async function attemptCookieRefresh(pid: string): Promise<void> {
-    const provider = getSettingsStore().providers.value.find((p) => p.id === pid)
-    if (!provider) return
-    const fetcherId = resolveCookieRefreshFetcherId(provider)
-    if (!fetcherId) return
-    if (cookieRefreshDedup.has(pid)) return
-    void cookieRefreshDedup
-      .run(pid, () => runCookieRefresh(pid, provider.quota?.enabled ?? false, fetcherId))
-      .promise
-  }
-
-  /**
-   * 续期执行体（dedup 首轮发起时执行，永不 reject——异常归一进 catch 面的 debug 留痕，
-   * 在途去重由 dedup 承担）。
-   */
-  async function runCookieRefresh(pid: string, enabled: boolean, fetcherId: string): Promise<void> {
-    try {
-      const result = await refreshQuotaCookie({ fetcherId, providerId: pid })
-      if (!(result.ok && result.cookie)) return
-      // 单写方落盘（data-source-registry #66）：main 只导出串，保存走 quota.configure
-      // 保存链——secrets 文件由 runtime QuotaService 进程内写入（权限 / 顺序与用户
-      // 手贴保存同一条链），configure 成功即 cookieSet 落盘
-      const saved = await getSettingsTransport().configureQuota({
-        providerId: pid,
-        enabled,
-        cookie: result.cookie,
-      })
-      if (!saved.ok) {
-        console.debug('[quota] cookie refresh save failed:', saved.error ?? 'unknown error')
-        return
-      }
-      if (!store.markPending(pid)) {
-        // 在途查询早于写盘发起、晚于写盘返回时，其 unauthorized 是旧 cookie 的真实
-        // 结果——UI 停留失败态到下次 hover 才刷新，留痕便于观测
-        console.debug('[quota] cookie refreshed while a fetch is pending; unauthorized state stays until next hover:', pid)
-        return
-      }
-      try {
-        // force 重查（refreshQuota）绕 10s 节流：触发续期的那次失败查询刚写过
-        // lastFetchTime（runtime finishFetch 在非 force 路径的 unauthorized 失败出口
-        // 也写时间戳），非 force 重查必然命中节流读回过期失败态
-        const refetched = await quotaApi.refreshQuota(pid)
-        applyFetchResult(store, pid, refetched)
-      } catch (e) {
-        store.setError(pid, e instanceof Error ? e.message : String(e ?? 'unknown error'))
-      } finally {
-        store.unmarkPending(pid)
-      }
-    } catch (e) {
-      // IPC 通道层异常（通道缺席 / preload 旧版）：保留 unauthorized 展示，debug 级留痕
-      // 便于排查通道装配问题
-      console.debug('[quota] cookie refresh failed:', e instanceof Error ? e.message : e)
-    }
+    await fetchProviderQuota(pid)
   }
 
   return {

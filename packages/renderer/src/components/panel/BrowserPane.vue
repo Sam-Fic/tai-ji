@@ -64,7 +64,6 @@
             @focus="onUrlFocus"
           />
         </div>
-        <!-- 复制链接 -->
         <Button
           variant="ghost"
           size="icon"
@@ -124,7 +123,6 @@
           <Button variant="ghost" size="sm" @click="openInExternal">{{ t('panel.browserPane.openExternal') }}</Button>
         </div>
       </div>
-      <!-- 加载态 -->
       <div
         v-else-if="isLoading"
         class="absolute inset-0 flex flex-col items-center justify-center gap-3"
@@ -214,7 +212,6 @@ interface BrowserLoadError {
 const HTTP_UNAUTHORIZED = 401
 /** HTTP 403 Forbidden（登录墙检测，权限不足也常因未登录） */
 const HTTP_FORBIDDEN = 403
-/** 复制成功反馈显示时长（ms） */
 const COPY_FEEDBACK_MS = 2000
 /** 登录墙检测（spec §4.2）：HTTP 401/403 errorCode → 显提示条。
  * did-fail-load 的 errorCode 对应 HTTP 状态码（-3=ABORTED 已在主进程过滤）。 */

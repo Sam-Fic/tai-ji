@@ -788,10 +788,13 @@ afterEach(() => {
       expect(wrapper.text()).toContain('File not found: src/missing.ts')
       // meta 不含错误摘要（已移至内容区），无 text-neutral-mid.font-semibold meta 项
       expect(wrapper.find('.text-neutral-mid.font-semibold').exists()).toBe(false)
-      // M1 T1（584869378）：failed tool header 状态色染 danger（唯一 text-danger 来源），不含错误摘要文本
-      const danger = wrapper.find('.text-danger')
-      expect(danger.exists()).toBe(true)
-      expect(danger.text()).not.toContain('File not found')
+      // M1 T1 旧断言（584869378）：failed tool header 状态色染 danger——随 8717d45f5 退役
+      // 现行权威 = DESIGN.md §6.1（第 711 行）：「failed 统一不切 icon（保留原 tool icon，
+      // toolName 降 neutral-mid 表达，无红框——与 subagent/workflow block 一致）」
+      // danger 染色已退役：header 无任何 text-danger 来源
+      expect(wrapper.find('.text-danger').exists()).toBe(false)
+      // failed 的现行表达 = header（class tool-header）恒带 text-neutral-mid，无红框
+      expect(wrapper.find('.tool-header').classes()).toContain('text-neutral-mid')
     })
   })
 }

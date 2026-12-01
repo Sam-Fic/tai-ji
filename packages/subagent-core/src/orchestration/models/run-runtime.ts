@@ -28,7 +28,6 @@ export type ReleaseMode = "terminal";
 // ── RunRuntime ───────────────────────────────────────────────
 
 export class RunRuntime {
-  /** Worker 线程句柄。 */
   readonly worker: WorkerHandle;
   /** per-running-segment AbortController（一次性，无法复用——G3-001）。 */
   readonly controller: AbortController;

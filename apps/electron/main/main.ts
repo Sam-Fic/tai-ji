@@ -62,7 +62,7 @@
 import path from 'node:path'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { app, protocol, net, BrowserWindow } from 'electron'
+import { app, protocol, net, BrowserWindow, crashReporter } from 'electron'
 import { DEV_PORT_OFFSET, BROWSER_STATE } from '@taiji/shared'
 import type { CrashJournalWriter, LaunchResult } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
@@ -189,6 +189,24 @@ if (isDev) {
   // 树值的进程声明 prod 形态——打包 main 自身后续的 getDataDir() 消费也走这条链。
   // 出站侧不受影响：spawn 子进程经 buildSafeEnv/buildOutboundChildEnv 按需注入或剥除。
   process.env.TAIJI_AGENT_PACKAGED = '1'
+}
+
+// ── crashReporter（fix-renderer-crash-recovery F4：取证深度）────────────
+// 启用本地崩溃转储：Blink 的 V8 OOM handler 在 IMMEDIATE_CRASH 前已写好
+// v8-oom-location / v8-oom-detail 两个 crash key，只有 crashReporter 开启才随 minidump
+// 落盘——未启用时 renderer 崩溃只剩 render-process-gone 一行（reason/exitCode），
+// 堆 OOM 的具体崩点不可归因。纯诊断落盘，零自动恢复（ADR-0122 不冲突）。
+// crashDumps 属运行时目录不进 electron-builder files；路径从 getDataDir() 动态推导，
+// dev 多实例按各自 dataDir 天然隔离（C-proc-26）。uploadToServer: false = 本地留档、
+// 无任何网络上报（submitURL 因此可省，Electron d.ts 契约）；目录先建（setPath 要求存在）。
+try {
+  mkdirSync(path.join(getDataDir(), 'crash-dumps'), { recursive: true })
+  app.setPath('crashDumps', path.join(getDataDir(), 'crash-dumps'))
+  crashReporter.start({ uploadToServer: false })
+  console.log(`[main] crashReporter enabled, dumps at ${path.join(getDataDir(), 'crash-dumps')}`)
+} catch (err) {
+  // 取证基建缺席（极端：磁盘满/权限）不得阻断启动——崩溃退化为 render-process-gone 一行
+  console.error('[main] crashReporter start failed:', err)
 }
 
 // ── main 日志落盘（D6-①）────────────────────────

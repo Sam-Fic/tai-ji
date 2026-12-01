@@ -1,6 +1,6 @@
 # 统一消息投递重构：豁免类（scheduler / smart-context）迁移评估
 
-状态：已裁决（2026-10-23）：smart-context=不迁（确认）；steering mode=维持 one-at-a-time 不覆写（确认；覆写复评项已关闭 2026-10-24——攒批窗整机制退役后 collect 批量语义由挂起分流承载，复评前提消失，见第三节）；scheduler=迁移（用户裁决推翻本文件评估结论）。**迁移已落地（2026-10-25 实施，feat-scheduler-delivery-migration 分支）**：到期 dispatch 经 `PiSchedulerBackend.deliverDispatch` 接入 delivery-port（幂等键每轮唯一 `${taskId}:${epoch}`、失败语义 forget、port 缺席直发兜底），终态与关键形态见 [need-design.md](need-design.md) scheduler 条目（来源登记文档已删，内容以该条目为准）。
+状态：已裁决（2026-10-23）：smart-context=不迁（确认）；steering mode=维持 one-at-a-time 不覆写（确认；覆写复评项已关闭 2026-10-24——攒批窗整机制退役后 collect 批量语义由挂起分流承载，复评前提消失，见第三节）；scheduler=迁移（用户裁决推翻本文件评估结论）。**迁移已落地（2026-10-25 实施，feat-scheduler-delivery-migration 分支）**：到期 dispatch 经 `PiSchedulerBackend.deliverDispatch` 接入 delivery-port（幂等键每轮唯一 `${taskId}:${epoch}`、失败语义 forget、port 缺席直发兜底），终态与关键形态见 [need-design.md](need-design.md) scheduler 条目（来源登记文档已删，内容以该条目为准）。**第二节的 smart-context 形态陈述是评估时点的历史记录**（2026-11-29 通道重构后已变：用户行走即时 append、常驻类 agent 内容改在 `before_agent_start` 复核投递、只有一次性事实回执仍走 nextTurn；"不迁"裁决不因此改变——迁移前提是「nextTurn 语义能否等价承载」，而现在常驻内容根本不需要 nextTurn）。
 
 评估依据：unified-delivery 设计（设计档案已随 .tmp 清理；§9 非目标 5 / §3.9 / 附录 C）+ impl-plan 单元 u6-exempt-eval（A17）；port 接口以 u2 已交付实装为准（`extensions/shared/delivery-port`）。全部现状陈述以本仓实码与 pi 实装（`node_modules/@earendil-works/pi-coding-agent/dist`）为依据。
 
@@ -48,6 +48,8 @@ dispatch 改为 `port.deliver({ payload: custom, timing: 'steer', id })`：受�
 行为变化 4 的 compaction 直闯缺口是 scheduler 域内问题：dispatch 前查 `pi.isIdle()`（扩展 API 可用，port host 即经 `ctx.isIdle()` 接线），false 则 pending 保留等下个 tick 重试（与既有 rate-limit 跳过同型，backend 增加一个 isIdle 方法）。是否已随 2026-10-23 的迁移实施一并解决，归 need-design.md scheduler 条目的现状核实线确认。
 
 ## 二、smart-context：不迁
+
+> **本节「现状机制 / 收益」为 2026-10-23 评估时点记录，勿作为现行形态引用**。2026-11-29 通道重构（[registry.ts](../../packages/extension-protocol/src/system-notices/registry.ts) 文件头 + `extensions/universal/smart-context/src/index.ts` 的 `before_agent_start` handler）后：用户行 = 触发即达（无 deliverAs）；常驻类 agent 内容（阈值自查 / 模型可用性 / 窗口触线）= 触发记 pending + 投递时复核；仅压缩完成回执仍走 nextTurn（一次性事实）。条款号 `notices.ts:xx` 已随之位移。
 
 ### 现状机制
 

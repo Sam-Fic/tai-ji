@@ -223,7 +223,6 @@ export async function discoverWorkflows(
   // 统一发现：返回已去重的资源列表（按优先级合并）
   const resources = await discoverResources(scanConfig);
 
-  // 提取 meta（逐文件）
   const mergedMap = new Map<string, CachedWorkflowMeta>();
   for (const resource of resources) {
     const cachedMeta = await toCachedMeta(resource.path, resource.source);

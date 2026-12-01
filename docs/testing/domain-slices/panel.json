@@ -50,6 +50,7 @@
     "packages/renderer/src/__tests__/panel/landing-bash-integration.test.ts",
     "packages/renderer/src/__tests__/panel/model-picker-aggregation.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-drawer-mode.test.ts",
+    "packages/renderer/src/__tests__/panel/tool-call-detail-panel.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-lazy-retry-detail.test.ts",
     "packages/renderer/src/__tests__/panel/panel-container-lazy-retry.test.ts",
     "packages/renderer/src/__tests__/panel/panel-view.test.ts",
@@ -66,7 +67,9 @@
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
     "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
     "packages/renderer/src/components/panel/detail-renderers/__tests__/DiffView.seq-guard.test.ts",
-    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts"
+    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
+    "packages/renderer/src/components/panel/__tests__/terminal-cell-measure.test.ts",
+    "packages/renderer/src/composables/panel/__tests__/composition-guard.test.ts"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/composables/useCommandPopoverTrigger.session-subagent.test.ts": [

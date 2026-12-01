@@ -356,12 +356,10 @@ function isProxyMode(value: string): value is ProxyMode {
 function onModeChange(value: string) {
   if (!isProxyMode(value)) return
   localConfig.mode = value
-  // 切换到非手动模式时清空手动配置
   if (value !== 'manual') {
     localConfig.httpProxy = ''
     localConfig.httpsProxy = ''
   }
-  // 清空测试结果
   testResult.value = null
 }
 

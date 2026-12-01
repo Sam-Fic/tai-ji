@@ -10,7 +10,6 @@
     视图切换/组件卸载不碰 store 分区，切回状态保留。
   -->
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <!-- 加载态 -->
     <div
       v-if="partition.status === 'loading'"
       class="flex flex-1 flex-col items-center justify-center gap-2 text-center"

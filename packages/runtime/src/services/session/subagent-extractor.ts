@@ -366,7 +366,6 @@ function extractSubagentsFromEntriesLegacy(entries: unknown[]): SubagentRecord[]
     }
   }
 
-  // 合并 toolResult 中的 listResponse items
   collectLegacyListItems(toolResults, listItems)
 
   // 构造 SubagentRecord[]（toolCall × toolResult 配对）
@@ -391,12 +390,10 @@ function collectLegacyMessageEntry(
   const role = msg.role
   const content = msg.content
 
-  // assistant message：找 subagent toolCall
   if (role === 'assistant' && Array.isArray(content)) {
     collectLegacyToolCalls(content, toolCalls)
   }
 
-  // toolResult message：找 subagent toolResult
   if (role === 'toolResult' && msg.toolName === 'subagent' && msg.toolCallId) {
     const parsed = parseLegacyToolResultContent(msg.content)
     if (parsed) toolResults.set(msg.toolCallId, parsed)
@@ -669,7 +666,6 @@ function findSubagentSessionFile(mainCwd: string, startedAt: number | undefined)
   const listing = listSubagentJsonlFiles(mainCwd)
   if (!listing) return null
 
-  // 无 startedAt → 返回最近修改的文件
   if (startedAt === undefined) {
     return findLatestSubagentFile(listing.dir, listing.files)
   }

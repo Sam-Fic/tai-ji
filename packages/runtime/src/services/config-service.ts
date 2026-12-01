@@ -24,6 +24,7 @@ import {
   type ScannedAgentInfo,
   type SystemPromptConfig,
   type TerminalConfig,
+  type QuotaCallRefreshConfig,
   type SourceDetectResult,
   type ProviderSource,
   type ProviderImportPreview,
@@ -145,6 +146,10 @@ import {
   getTerminalConfig as getTerminalConfigImpl,
   setTerminalConfig as setTerminalConfigImpl,
 } from './terminal-config-helper.js'
+import {
+  getQuotaCallRefreshConfig as getQuotaCallRefreshConfigImpl,
+  setQuotaCallRefreshConfig as setQuotaCallRefreshConfigImpl,
+} from './quota-call-refresh-config-helper.js'
 import type { ILlmRetrySettings, LlmRetryConfigSnapshot } from './ports/llm-retry-settings.js'
 import type { ICodemodeSettings } from './ports/codemode-settings.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
@@ -746,6 +751,18 @@ export class ConfigService implements IConfigService {
 
   setTerminalConfig(config: TerminalConfig): { ok: boolean; error?: string } {
     return setTerminalConfigImpl(this.configStore.getConfigDir(), config)
+  }
+
+  // ── 调用计数刷新阈值（quota-call-refresh §G4，委托 quota-call-refresh-config-helper）──
+  // 独立文件 quota-call-refresh.json（不复用 config.json）：每 N 次 provider 调用触发一次
+  // 额度查询的阈值。renderer monitor 每次计数事件现读该值，runtime 侧零计数状态。
+
+  getQuotaCallRefreshConfig(): { config: QuotaCallRefreshConfig; corrupted: boolean } {
+    return getQuotaCallRefreshConfigImpl(this.configStore.getConfigDir())
+  }
+
+  setQuotaCallRefreshConfig(config: QuotaCallRefreshConfig): { ok: boolean; error?: string } {
+    return setQuotaCallRefreshConfigImpl(this.configStore.getConfigDir(), config)
   }
 
   // ── LLM retry config（llm-retry-settings 设计，单行委托注入 port）──

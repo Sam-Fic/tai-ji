@@ -189,12 +189,24 @@ export interface SessionIdentityTracker { // oe-exempt:20260930:framework:CLI �
 export function createSessionIdentityTracker(
   sessionDir: string,
   callbacks: SpawnRunCallbacks,
+  /**
+   * [quota-call-refresh §G2] get_state 应答携带生效模型时的回调（stamp 播种/更新）。
+   *
+   * 挂在 {@link applyGetStateFields} 单点 = 两条路径共用同一写点：① 握手 promise 的
+   * `.then`（spawn-runner）；② stdout 响应行的同步路径（本文件 stateListeners 包装）
+   * ——后者任一 get_state 应答都先过 extractGetStateFields，不依赖 sessionFile 在手，
+   * 取先生效者（两路写同一 stamp，值同源）。
+   */
+  onStateAnswer?: (fields: GetStateResult) => void,
 ): SessionIdentityTracker {
   let sessionId: string | undefined;
   let sessionFile: string | undefined;
   const stateListeners = new Map<string, (data: unknown) => void>();
 
   const applyGetStateFields = (fields: GetStateResult): void => {
+    if (fields.modelProvider !== undefined || fields.modelId !== undefined) {
+      onStateAnswer?.(fields);
+    }
     if (fields.sessionId !== undefined && sessionId === undefined) sessionId = fields.sessionId;
     if (fields.sessionFile !== undefined && fields.sessionFile !== sessionFile) {
       sessionFile = fields.sessionFile;

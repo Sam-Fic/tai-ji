@@ -24,6 +24,7 @@ import type { Ref } from 'vue'
 import type { NormalizedQuotaRow, ProviderId, ProviderInfo, QuotaPreset } from '@taiji/shared'
 import { QUOTA_PRESETS } from '@taiji/shared'
 import { provideSettingsTransport, getSettingsStore } from '@taiji/core'
+import { useQuotaStore } from '@/stores/quota'
 import type { QuotaConfigureModule, QuotaSnapshot } from '@taiji/core'
 import { makeSettingsTransportStub } from '../helpers/settings-transport-stub'
 
@@ -32,6 +33,9 @@ const ipcRefresh = vi.hoisted(() => ({
 }))
 
 const transportConfigureQuota = vi.hoisted(() => vi.fn())
+
+// testQuery 的 refreshQuota（transport stub）单例引用：S-1 门禁用例需在用例内覆盖行为
+const transportRefreshQuota = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/ipc', () => ({
   refreshQuotaCookie: ipcRefresh.refreshQuotaCookie,
@@ -88,9 +92,10 @@ describe('useQuotaConfigure cookie 自动续期手动入口', () => {
     vi.clearAllMocks()
     ipcRefresh.refreshQuotaCookie.mockResolvedValue({ ok: true, cookie: 'sid=refreshed' })
     transportConfigureQuota.mockResolvedValue({ ok: true })
+    transportRefreshQuota.mockResolvedValue({ data: mockRow, lastFetchAt: 456 })
     provideSettingsTransport(makeSettingsTransportStub({
       getCachedQuota: vi.fn(async (): Promise<QuotaSnapshot> => ({ data: null, lastFetchAt: null })),
-      refreshQuota: vi.fn(async (): Promise<QuotaSnapshot> => ({ data: mockRow, lastFetchAt: 456 })),
+      refreshQuota: transportRefreshQuota,
       configureQuota: transportConfigureQuota,
     }))
   })
@@ -282,6 +287,61 @@ describe('useQuotaConfigure cookie 自动续期手动入口', () => {
     expect(module.view.value.cookieRefresh.error).toBe('persist failed')
     // 保存失败 = cookie 未生效，不重跑测试查询
     expect(module.test.value.status).toBe('idle')
+  })
+
+  // ── S-1：testQuery 三写点的迟到写门禁（与 useQuotaQuery D4-1 同谓词）──────────
+  // 驱动入口 = refreshCookie（onRefreshed → testQuery）；「窗口内动作」在 refreshQuota
+  // 桩 resolve 前执行（时序确定）。正向对照 = 上方「成功流转」用例（同链在册 enabled 写入）。
+
+  it('S-1：续期后 testQuery 窗口内删 provider → quotaStore 不写（无僵尸缓存条目）', async () => {
+    const settings = getSettingsStore()
+    settings.setProviders([provider({ quota: { enabled: true, fetcher: 'mimo', cookieSet: true } })])
+    transportRefreshQuota.mockImplementation(async () => {
+      settings.setProviders([])
+      return { data: mockRow, lastFetchAt: 456 }
+    })
+    const { module } = mountModule(
+      provider({ quota: { enabled: true, fetcher: 'mimo', cookieSet: true } }),
+      P('mimo'),
+    )
+    await flushPromises()
+    await module.refreshCookie()
+    await flushPromises()
+    // 续期链本身成功（configure 收到导出串），但 testQuery 写点被门禁挡下
+    expect(transportConfigureQuota).toHaveBeenCalled()
+    expect(useQuotaStore().getEntry('p1')).toBeUndefined()
+  })
+
+  it('S-1：窗口内关额度 → quotaStore 不写', async () => {
+    const settings = getSettingsStore()
+    const p = provider({ quota: { enabled: true, fetcher: 'mimo', cookieSet: true } })
+    settings.setProviders([p])
+    transportRefreshQuota.mockImplementation(async () => {
+      settings.setProviders([{ ...p, quota: { enabled: false, fetcher: 'mimo' } }])
+      return { data: mockRow, lastFetchAt: 456 }
+    })
+    const { module } = mountModule(p, P('mimo'))
+    await flushPromises()
+    await module.refreshCookie()
+    await flushPromises()
+    expect(useQuotaStore().getEntry('p1')).toBeUndefined()
+  })
+
+  it('S-1：reject 支 + 窗口内删 provider → setError 不写（无僵尸 error 条目）', async () => {
+    const settings = getSettingsStore()
+    settings.setProviders([provider({ quota: { enabled: true, fetcher: 'mimo', cookieSet: true } })])
+    transportRefreshQuota.mockImplementation(async () => {
+      settings.setProviders([])
+      throw new Error('net down')
+    })
+    const { module } = mountModule(
+      provider({ quota: { enabled: true, fetcher: 'mimo', cookieSet: true } }),
+      P('mimo'),
+    )
+    await flushPromises()
+    await module.refreshCookie()
+    await flushPromises()
+    expect(useQuotaStore().getEntry('p1')).toBeUndefined()
   })
 
   it('失败无 error 时走 i18n 兜底文案', async () => {

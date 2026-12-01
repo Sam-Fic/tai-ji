@@ -159,7 +159,6 @@ function parseCodexProviderEntry(id: string, mpRaw: unknown, ctx: CodexEntryCont
   // W3：auth.json 解析失败时把 warning 附加到每个保留的 provider
   if (ctx.authParseWarning) warnings.push(ctx.authParseWarning)
 
-  // wire_api 映射到 pi 终值协议
   const wire = resolveCodexWireApi(mp.wire_api)
   warnings.push(...wire.warnings)
 

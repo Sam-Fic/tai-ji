@@ -4,17 +4,37 @@
     base 平铺（bg-bg）+ aside 透明融合 + main 三卡浮起。
     padding 对齐 demo .app { padding: 4px 4px 4px 0 }：上/右/下 4px，左 0（aside 透明融合直接贴窗口左缘，
     侧栏内容边距由 Sidebar 自持）。traffic light 安全区在 AsideRegion 内（padding-top:44px 恒定）。
+    根圆角：ADR-0200 全自绘档 + 圆角轮廓 A 后三平台均不渲染——mac 改 frame:false 失系统圆角，
+    应用内圆角会在方角窗口里产生四角色差块（Win11 系统圆角 / mac·Win10·Linux 方角 =
+    接受 OS 能力，登记见分歧文档）；卡片自带 12px 圆角不受影响。
   -->
   <!-- 侧栏-main 卡缝 = SidebarResizeHandle 本体（4px，侧栏-main 缝 4px 节奏不变）：根容器无 gap——
-       缝由 handle 元素承载（可拖动调侧栏宽度），折叠态 handle 与 aside 一起消失，main 自然贴左。
-       圆角：rounded-[10px] 仅 mac（三平台圆角策略，跨平台窗口外壳设计 §6.2）——mac 系统圆角 + 应用内圆角共线保留；
-       win/linux 是不透明方形窗口，应用内圆角只会产生四角色差小方块，故非 mac 不渲染该类（类绑定，拓扑测试两态断言）。
-       窗口侧不加任何圆角配置键（roundedCorners 默认即 true 是 no-op，已否决）。 -->
+       缝由 handle 元素承载（可拖动调侧栏宽度），折叠态 handle 与 aside 一起消失，main 自然贴左。 -->
   <div
-    class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-1 pr-1"
-    :class="[isMac ? 'rounded-[10px]' : '']"
+    class="app-shell relative flex h-screen w-screen overflow-hidden bg-bg py-[4px] pr-[4px]"
     data-testid="app-shell"
   >
+    <!-- 全屏态菜单栏横条（分歧登记 1.3，custom 分支）：win/linux 无系统菜单栏概念，全屏态
+         灯组重现走自绘——鼠标到顶由 usePlatformChrome 的 window mousemove 监听驱动
+         isTopEdgeHovered（y<=4 捕获 / y>44 释放；不用全宽触发条元素——absolute 捕获区
+         会压住卡头控件点击，branch-review must-fix）。mac 不渲染（fullscreenReveal='native'）：
+         titleBarStyle:'hidden' 窗口全屏时系统菜单栏 + titlebar 条下拉自带灯组（OS 级行为，
+         层级高于窗口内容），系统按钮可见性由 main 在 enter/leave-full-screen 切换。
+         初始 -translate-y-full 整体藏在窗口上缘外（窗口裁剪不可见，常态零遮挡），hover 时
+         translate-y-0 滑下（transform 走 GPU 合成零重排，与 AppNavControls 平移同一范式）；
+         滑下时的覆盖即菜单栏语义（与原生一致，导航钮同时让位）。h-[24px] = macOS 菜单栏
+         标准高（真机截屏实测），bg-surface-2（header 浮起分层档）+ border-b border-hairline
+         底部分界线。灯组挂横条内随其滑下（子元素继承横条堆叠上下文，稳定可点），
+         TrafficLight 全屏态 top-[5px] = 横条内垂直居中（灯心 y12 = 24px 横条中线）。
+         仅「全屏 && custom 平台」渲染（v-if），常态与 mac 全屏均不存在。 -->
+    <div
+      v-if="isFullscreen && chromeCaps.fullscreenReveal === 'custom'"
+      data-testid="fullscreen-menubar"
+      class="absolute inset-x-0 top-0 z-[5] flex h-[24px] items-center border-b border-hairline bg-surface-2 transition-transform duration-[var(--duration-slow)] ease-[var(--ease)] -translate-y-full"
+      :class="{ 'translate-y-0': isTopEdgeHovered }"
+    >
+      <TrafficLight />
+    </div>
     <AsideRegion />
     <SidebarResizeHandle v-if="!sidebar.collapsed" />
     <AppNavControls />
@@ -35,12 +55,13 @@ import { defineAsyncComponent, defineComponent, h, provide, ref, watch } from 'v
 import { useKeyOrchestrator } from '@/composables/features/app/key-orchestrator'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSessionStore } from '@/stores/session'
-import { detectPlatform, usePlatformChrome } from '@/composables/effects/usePlatformChrome'
+import { getChromeCaps, usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { useSettingsShell } from '@/composables/shell/useSettingsShell'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 import { useSettingsErrorEsc } from '@/composables/shell/useSettingsErrorEsc'
 import AppNavControls from './AppNavControls.vue'
+import TrafficLight from './TrafficLight.vue'
 import AsideRegion from './AsideRegion.vue'
 import SidebarResizeHandle from './SidebarResizeHandle.vue'
 import MainPanel from './MainPanel.vue'
@@ -84,10 +105,6 @@ const session = useSessionStore()
 const sidebar = useSidebarStore()
 const { syncSessionToPanel } = useSidebar()
 
-// 圆角平台分支（设计 §6.2）：与 TrafficLight 同源判定（usePlatformChrome 的 detectPlatform），
-// 驱动根节点 rounded-[10px] 仅 mac 渲染；jsdom/真实模块回退 'mac'，mac 行为零变化。
-const isMac = detectPlatform() === 'mac'
-
 /** Settings modal 开关（⌘, / sidebar 用户区触发；带分区参数 = 直达对应 nav 分区，
  *  侧栏底部「远程连接」钮经此开到 remote-access——demo 独立远程 modal 的真实功能等价接线） */
 const settingsOpen = ref(false)
@@ -108,7 +125,9 @@ useSettingsErrorEsc(
 )
 
 // 平台 + 全屏态：data-platform 注入 <html>（usePlatformChrome）；全屏态经 isFullscreen ref 响应式通路消费（TrafficLight opacity / AppNavControls left），不设 data-fullscreen 属性。
-usePlatformChrome()
+const { isFullscreen } = usePlatformChrome()
+const { isTopEdgeHovered } = useTopEdgeHover()
+const chromeCaps = getChromeCaps()
 
 // Settings 域壳接入（W4）：providePlatform + provideSettingsTransport + core useSettings().init
 // （挂常驻订阅 + 同步 system 偏好）+ provide 3 个 ui 注入 key + watch system.theme 挂/卸 matchMedia。
