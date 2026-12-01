@@ -404,6 +404,49 @@ describe('btw-create-branches', () => {
       await svc.createLine({ mainSid: MAIN_SID, cwd: CWD, label: '提问-自定义' })
       expect(h.registered[0].label).toBe('提问-自定义')
     })
+
+    it('同主会话并发 createLine → 串行闸门：前驱完成前不进 fork 编排（清理边界③代码保证）', async () => {
+      const { forkFile } = stubCleanSource()
+      h.state = { sessionId: 'sid-f1', sessionFile: forkFile }
+      const order: string[] = []
+      let releaseFirst!: () => void
+      const gate = new Promise<void>(resolve => { releaseFirst = resolve })
+      const fork = vi.fn(async () => {
+        order.push('enter')
+        if (fork.mock.calls.length === 1) await gate // 首次挂起（模拟引导耗时）
+        order.push('exit')
+        return forkFile
+      })
+      h.deps.forkSession = fork
+
+      const first = svc.createLine({ mainSid: MAIN_SID, cwd: CWD })
+      const second = svc.createLine({ mainSid: MAIN_SID, cwd: CWD })
+      for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r))
+      // 首次挂起期间，第二次调用不得进入 fork 编排——同线目录无并发引导/清理
+      expect(order).toEqual(['enter'])
+
+      releaseFirst()
+      const settled = await Promise.allSettled([first, second])
+      expect(order).toEqual(['enter', 'exit', 'enter', 'exit']) // 第二次在首次完成后才开始
+      expect(settled.every(r => r.status === 'fulfilled')).toBe(true)
+    })
+
+    it('前驱失败（spawn 收尸路径抛错）→ 调用方收到异常，后续同主会话创建不被阻断', async () => {
+      const { forkFile } = stubCleanSource()
+      h.state = { sessionId: 'sid-f1', sessionFile: forkFile }
+      const baseCreate = h.deps.processes.createSession
+      const failingCreate = vi.fn(async (...args: Parameters<typeof baseCreate>) => {
+        if (failingCreate.mock.calls.length === 1) throw new Error('pm exploded') // 仅首次失败（实现体执行时本次调用已计入 calls）
+        return baseCreate(...args)
+      })
+      h.deps.processes.createSession = failingCreate
+
+      await expect(svc.createLine({ mainSid: MAIN_SID, cwd: CWD })).rejects.toThrow('pm exploded')
+      // 串行只排序不传播失败：前驱异常不影响后续创建走完全链
+      const second = await svc.createLine({ mainSid: MAIN_SID, cwd: CWD })
+      expect(second.sessionId).toBe('sid-f1')
+      expect(svc.listLines(MAIN_SID).map(l => l.piSessionId)).toEqual(['sid-f1'])
+    })
   })
 
   describe('分支②：源不存在/为空 → 回落无 fork 新建（落点 = 线目录 + 无快照标记）', () => {

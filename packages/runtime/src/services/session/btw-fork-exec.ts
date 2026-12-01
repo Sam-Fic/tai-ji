@@ -24,6 +24,16 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
+// RPC 传输机制原语单源（@zhushanwen/pi-rpc 跨包协议公共层）：LF-only 行分帧 /
+// 请求-响应 pending 配对表 / 命令帧组装 / stdin 裸写策略——协议机制零独立副本
+// （同 reap-orphan-pi spawn argv 常量单源先例；登记见 runtime-layering §3④
+// btw-fork-exec 条目，主 agent rpc-client 同款消费形态）。
+import {
+  attachLfOnlyLineReader,
+  buildGetStateCommandFrame,
+  createPendingRegistry,
+  tryWriteStdinLine,
+} from '@zhushanwen/pi-rpc'
 import { buildOutboundChildEnv } from '../../infra/spawn-env.js'
 import { getPiAgentDir } from '../../infra/pi/pi-paths.js'
 import { toErrorMessage } from '../../utils/errors.js'
@@ -184,7 +194,11 @@ export interface ForkViaCliRequest {
   cwd: string
 }
 
-/** 握手命令：引导进程生命周期内 taiji 发出的唯一一条 RPC。回应即 pi 的交付声明。 */
+/**
+ * 握手命令：引导进程生命周期内 taiji 发出的唯一一条 RPC。回应即 pi 的交付声明。
+ * 命令帧组装单源 = pi-rpc buildGetStateCommandFrame（字面量与 pi 协议对齐），本常量
+ * 只进诊断文案（拒绝原因 / 测试断言），不参与帧组装。
+ */
 const HANDSHAKE_COMMAND = 'get_state'
 
 /** 握手请求 id（回应按 id 配对）。每个引导进程只处理这一条命令，常量即可。 */
@@ -199,7 +213,11 @@ interface BootstrapExit {
 /** 握手结果：ok = pi 声明的交付物路径；否则为拒绝原因（进 fork_failed 文案）。 */
 type HandshakeOutcome = { ok: true; sessionFile: string } | { ok: false; reason: string }
 
-/** 握手回应帧的最小结构面（pi rpc-mode.js 的 success() / error() 两个帧构造器的公共字段）。 */
+/**
+ * 握手回应帧的消费侧协议收窄别名（trace-sync EntriesSinceResult 同型：只列消费字段，
+ * 帧本体协议 = pi-rpc 帧协议对端，本文件不镜像 pi 帧构造器、不承载传输机制——分帧与
+ * 配对走 pi-rpc 原语，见 waitForHandshake）。sessionFile 校验归 toHandshakeOutcome。
+ */
 interface HandshakeFrame {
   type?: unknown
   id?: unknown
@@ -208,13 +226,27 @@ interface HandshakeFrame {
   data?: { sessionFile?: unknown } | null
 }
 
-/** 线目录内直接的 .jsonl 文件名清单（目录不可读按空集——调用方各有兜底）。 */
-function listThreadJsonl(threadDir: string): string[] {
+/**
+ * 线目录内直接的 .jsonl 文件名清单；目录不可读返回 undefined（读失败 ≠ 空目录——
+ * undefined 表示「内容未知」，不冒充空集：基线点空集 = 保护集清空，清理点空集 =
+ * 残留静默不清，两处都不得在未知态下继续，见 forkViaCliPi 两使用点）。
+ */
+function listThreadJsonl(threadDir: string): string[] | undefined {
   try {
     return readdirSync(threadDir).filter(f => f.endsWith('.jsonl'))
   } catch {
-    return []
+    return undefined
   }
+}
+
+/**
+ * 残留清理集 = 调用期间新增的 .jsonl（基线快照之外）的绝对路径。线目录读失败返回
+ * undefined（残留状态未知）——调用方按「无法枚举、不清、留痕」处置，不得视作无残留。
+ */
+function collectFreshResidue(threadDir: string, existing: ReadonlySet<string>): string[] | undefined {
+  const current = listThreadJsonl(threadDir)
+  if (current === undefined) return undefined
+  return current.filter(f => !existing.has(f)).map(f => join(threadDir, f))
 }
 
 /** 单行 → 握手帧；非 JSON 行返回 undefined（扩展直写 stdout 的噪声与握手无关）。 */
@@ -252,27 +284,33 @@ function toHandshakeOutcome(frame: HandshakeFrame, threadDir: string, existing: 
 }
 
 /**
- * 等握手回应：stdout 按行解析，只认 id 配对的 response 帧；回应到达前的其余帧（pi
- * 启动期事件、扩展 UI 请求）与非 JSON 行一律跳过。回应到达后监听不摘——引导进程退出
- * 前还会往 stdout 写（session_shutdown 事件流），管道必须持续排空，否则 pi 写阻塞、
- * 进程退不出。只挂 data 事件，无定时器。
+ * 等握手回应：LF-only 行分帧（attachLfOnlyLineReader，StringDecoder 处理跨 chunk 的
+ * 多字节字符，路径含非 ASCII 字符时不被切断）+ 请求-响应配对表（createPendingRegistry）
+ * ——两者均为 @zhushanwen/pi-rpc 单源原语（主 agent rpc-client 同款消费形态），本文件
+ * 不手写分帧缓冲与配对表。id/type 判定与 rpc-client handleMessage 同构：type 收窄 +
+ * id 查表（pending 命中才 resolve）。回应到达前的其余行（pi 启动期事件、扩展 UI 请求）
+ * 与非 JSON 行一律跳过。回应到达后分帧监听不摘——引导进程退出前还会往 stdout 写
+ * （session_shutdown 事件流），管道必须持续排空，否则 pi 写阻塞、进程退不出。
+ * 无定时器（ADR-0190：等待不设墙钟，失败信号归 exit/error race）。
  */
 function waitForHandshake(stdout: Readable, threadDir: string, existing: ReadonlySet<string>): Promise<HandshakeOutcome> {
   return new Promise(resolveHandshake => {
-    let pending = ''
     let settled = false
-    stdout.setEncoding('utf8') // 跨 chunk 的多字节字符由流解码，路径含非 ASCII 字符时不被切断
-    stdout.on('data', (chunk: string) => {
-      pending += chunk
-      for (let nl = pending.indexOf('\n'); nl !== -1; nl = pending.indexOf('\n')) {
-        const line = pending.slice(0, nl)
-        pending = pending.slice(nl + 1)
-        if (settled) continue
-        const frame = parseHandshakeFrame(line)
-        if (frame === undefined || frame.type !== 'response' || frame.id !== HANDSHAKE_REQUEST_ID) continue
+    const pending = createPendingRegistry<HandshakeFrame>()
+    pending.register(HANDSHAKE_REQUEST_ID, {
+      resolve: frame => {
         settled = true
         resolveHandshake(toHandshakeOutcome(frame, threadDir, existing))
-      }
+      },
+      // 本调用无 reject 路径：pi 既不回应也不退出时等待悬挂，失败信号由 exit/error
+      // 事件经 Promise.race 兜住（与 rpc-client 的 rejectAll 收敛同因，无墙钟猜测）。
+      reject: () => {},
+    })
+    attachLfOnlyLineReader(stdout, line => {
+      if (settled) return
+      const frame = parseHandshakeFrame(line)
+      if (frame === undefined || frame.type !== 'response' || frame.id !== HANDSHAKE_REQUEST_ID) return
+      pending.resolveResponse(frame.id as string, frame)
     })
   })
 }
@@ -286,7 +324,10 @@ function waitForHandshake(stdout: Readable, threadDir: string, existing: Readonl
  *   ① 本次 forkViaCliPi 调用期间才出现在线目录里的 .jsonl（调用开始时的快照之外）或
  *      pi 在握手中亲口声明的路径，从不触碰调用前已存在的线文件与源文件；
  *   ② 写入方（引导进程）已经退出，不存在与 pi 并发写同一文件的窗口；
- *   ③ 从未登记为任何一条线（登记只发生在 forkViaCliPi 成功返回之后）。
+ *   ③ 从未登记为任何一条线（登记只发生在 forkViaCliPi 成功返回之后）。串行化代码保证：
+ *      BtwService.createLine 按主会话串行执行（createChainTails），同一线目录上登记方
+ *      与清理方不可能并发——基线快照之外的文件只可能来自本次引导进程，与已登记集
+ *      构造性不相交（不再只是时序声称）。
  * 它是 taiji 自己编排的 fork 操作留下的孤儿产物。不删的后果不是「多一个文件」而是
  * 数据错误：残留文件文件头完整、内容不完整，下次启动的目录扫描（btw-service
  * rebuildFromDisk）只认文件头，会把它登记成一条「带主对话上下文」的线（issue #80 的
@@ -305,14 +346,20 @@ function removeForkResidue(files: readonly string[]): string[] {
   return left
 }
 
-/** fork_failed 文案：残留未清净时附恢复指引（残留文件头完整，下次启动会被登记成线）。 */
-function describeResidue(left: readonly string[]): string {
+/**
+ * fork_failed 文案：残留未清净时附恢复指引（残留文件头完整，下次启动会被登记成线）；
+ * undefined = 线目录读失败、残留状态未知（无法枚举，指引手工核对目录）。
+ */
+function describeResidue(left: readonly string[] | undefined): string {
+  if (left === undefined) {
+    return '; residue state unknown: thread dir unreadable — inspect it manually, or the next startup scan registers leftovers as lines'
+  }
   return left.length === 0
     ? ''
     : `; residue left: ${left.join(', ')} — delete it manually, or the next startup scan registers it as a line`
 }
 
-function bootstrapFailure(exit: BootstrapExit, req: ForkViaCliRequest, stderr: string, residueLeft: readonly string[]): BtwError {
+function bootstrapFailure(exit: BootstrapExit, req: ForkViaCliRequest, stderr: string, residueLeft: readonly string[] | undefined): BtwError {
   const residue = describeResidue(residueLeft)
   if (exit.spawnError) {
     return new BtwError('fork_failed', `[btw] pi fork bootstrap spawn failed: ${exit.spawnError.message} — source=${req.sourceFile}${residue}`)
@@ -353,10 +400,12 @@ function bootstrapFailure(exit: BootstrapExit, req: ForkViaCliRequest, stderr: s
  * 消息的落盘依赖同一前提，宿主也不对它们做运行时比对——只给 fork 一处加比对，保护
  * 范围对不上每次多读一遍文件的成本。
  *
- * 已知边界（createLine 按主会话串行化是后续项）：线目录按主会话共享。同一主会话若
- * 有两次创建同时进行，「回应前退出」一方清理本次新增文件时，可能删到另一方刚写出的
- * fork 文件——被删一方随后读文件头失败、回落 no-source（失败可见，不会登记坏文件）。
- * 成功路径各认各的声明路径，不受影响。
+ * 并发边界（BtwService.createLine 已按主会话串行化——createChainTails 到达序闸门）：
+ * 线目录按主会话共享，同主会话的两次创建按到达序串行执行，任一方的 fork 引导与失败
+ * 清理期间不存在同目录的另一调用——基线快照（existing）之外的文件只可能来自本次
+ * 引导进程，「快照之外」的删除集构造性不触及他方（已登记线或进行中引导）的文件。
+ * 绕过 createLine 直接消费 forkViaCliPi 的调用方（测试 / 未来新编排）须自行保证
+ * 同一线目录不并发调用（串行化是 BtwService 的编排职责，本模块不自带锁）。
  *
  * 无墙钟（ADR-0190）：死亡只由 exit/error 事件判定；pi 既不回应也不退出时本调用
  * 一直等，不做超时放弃。
@@ -365,7 +414,13 @@ function bootstrapFailure(exit: BootstrapExit, req: ForkViaCliRequest, stderr: s
 export async function forkViaCliPi(req: ForkViaCliRequest): Promise<string> {
   // 线目录预创建：残留清理的「调用前已有文件」基线需要目录已存在（幂等）。
   mkdirSync(req.threadDir, { recursive: true })
-  const existing = new Set(listThreadJsonl(req.threadDir))
+  const existingNames = listThreadJsonl(req.threadDir)
+  if (existingNames === undefined) {
+    // 基线不可知 = 删除边界①（从不触碰调用前已有的线文件）无从保证：空保护集会把
+    // 既有线文件当 fresh 清掉——fail-fast 上抛（调用方回落 no-source），不以空集继续。
+    throw new BtwError('fork_failed', `[btw] fork bootstrap thread dir unreadable (${req.threadDir}) — pre-existing line files unknown, refusing to bootstrap (cleanup boundary cannot be guaranteed)`)
+  }
+  const existing = new Set(existingNames)
   const env = buildOutboundChildEnv({ parentEnv: process.env, extras: { PI_CODING_AGENT_DIR: getPiAgentDir() } })
   const args = ['--mode', 'rpc', '--fork', req.sourceFile, '--session-dir', req.threadDir]
   let child: ChildProcessWithoutNullStreams
@@ -389,12 +444,11 @@ export async function forkViaCliPi(req: ForkViaCliRequest): Promise<string> {
     child.on('error', (e: Error) => resolveExit({ code: -1, spawnError: e }))
   })
   const handshake = waitForHandshake(child.stdout, req.threadDir, existing)
-  try {
-    child.stdin.write(`${JSON.stringify({ id: HANDSHAKE_REQUEST_ID, type: HANDSHAKE_COMMAND })}\n`)
-  } catch {
-    // 管道已毁的同步抛（进程先退的窄窗口）与异步 error 同性质：本写入是 best-effort
-    // 唤醒，不携裁决权——进程退出事实会经 race 兜住结果。
-  }
+  // 握手命令帧组装与裸写走 pi-rpc 单源（buildGetStateCommandFrame → serializeCommandFrame
+  // 自动补 \n；tryWriteStdinLine 自带 stdin 缺失/已销毁 guard 与同步抛捕获，同
+  // pi-subagent-cli stdin-writer 的 get_state 握手形态）。写入是 best-effort 唤醒，
+  // 不携裁决权——结构化结果（含 error 分支）直接弃用，进程退出事实经 race 兜住结果。
+  tryWriteStdinLine(child.stdin, buildGetStateCommandFrame(HANDSHAKE_REQUEST_ID))
 
   const first: HandshakeOutcome | { exit: BootstrapExit } = await Promise.race([
     handshake,
@@ -402,22 +456,26 @@ export async function forkViaCliPi(req: ForkViaCliRequest): Promise<string> {
   ])
   if ('exit' in first) {
     // 回应前退出：pi 在 forkFrom 之后的启动流程里失败（源不可 fork 的 exit 1、扩展
-    // 加载失败、未知参数），文件可能已写出半个——删除本次新增的全部 .jsonl 再上抛。
-    const fresh = listThreadJsonl(req.threadDir).filter(f => !existing.has(f)).map(f => join(req.threadDir, f))
-    throw bootstrapFailure(first.exit, req, stderr, removeForkResidue(fresh))
+    // 加载失败、未知参数），文件可能已写出半个——删除本次新增的全部 .jsonl 再上抛；
+    // 线目录读失败 → 残留状态未知：不清、文案留痕（未知态不得冒充「无残留」）。
+    const fresh = collectFreshResidue(req.threadDir, existing)
+    throw bootstrapFailure(first.exit, req, stderr, fresh === undefined ? undefined : removeForkResidue(fresh))
   }
   // 收到回应（成功或拒绝）：forkFrom 已返回、命令循环已启动——关闭 stdin，pi 读到
   // 结束符走自身关停流程退出（rpc-mode.js 的 end 事件 → shutdown → exit 0）。
   try {
     child.stdin.end()
-  } catch {
-    // 已毁管道上的同步抛不掩蔽回应后的退出事实裁决（同上，best-effort 关停）。
+  } catch (e) {
+    // 已毁管道上的同步抛（极端窄窗口）不掩蔽回应后的退出事实裁决：warn 留痕后继续
+    // 等 exit（best-effort 关停，失败可见不阻断）。
+    console.warn(`[btw] fork bootstrap stdin end failed: ${toErrorMessage(e)}`)
   }
   const exit = await exited
   if (!first.ok) {
-    // 拒绝回应：没有可信的声明路径，按「回应前退出」同口径清理本次新增文件。
-    const fresh = listThreadJsonl(req.threadDir).filter(f => !existing.has(f)).map(f => join(req.threadDir, f))
-    const residue = describeResidue(removeForkResidue(fresh))
+    // 拒绝回应：没有可信的声明路径，按「回应前退出」同口径清理本次新增文件（线目录
+    // 读失败 → 残留状态未知，同口径不清、文案留痕）。
+    const fresh = collectFreshResidue(req.threadDir, existing)
+    const residue = describeResidue(fresh === undefined ? undefined : removeForkResidue(fresh))
     throw new BtwError('fork_failed', `[btw] pi fork bootstrap ${first.reason} (exit code ${exit.code}) — source=${req.sourceFile}${residue}`)
   }
   if (exit.code !== 0) {

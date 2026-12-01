@@ -12,7 +12,7 @@
 // btw-lifecycle.test.ts 默认档 describe 覆盖，不在本文件重复。
 
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -212,6 +212,65 @@ describe("forkViaCliPi mock 双轨（默认档，RPC 握手交付）", () => {
 
     await expect(p).rejects.toThrow(/spawn failed.*spawn \/no\/such\/pi ENOENT — source=/s);
     expect(fakeChild.kill).not.toHaveBeenCalled();
+  });
+
+  it("stdin 错误（EPIPE 形态：子进程先退 + 写端管道断裂）→ 吞噬不 uncaught，失败裁决仍由退出事实给出", async () => {
+    const p = forkViaCliPi({ piCommand: "/fake/pi", sourceFile: SRC, threadDir: dir, cwd: dir });
+    await flush();
+
+    // 真实 EPIPE 形态：引导进程先退（stdin 读端关闭），宿主随后的 write/end 以 error
+    // 报在 stdin 流上。forkViaCliPi 对 stdin error 只监听吞噬（错误不携裁决权）——
+    // 若吞噬缺失，destroy(error) 派发的 error 事件无人接即 uncaughtException，vitest
+    // 直接判本测试文件错误；测试通过本身即「无 uncaughtException」的断言。
+    fakeChild.stdin.destroy(new Error("write EPIPE"));
+    fakeChild.emit("exit", 1);
+
+    await expect(p).rejects.toMatchObject({
+      code: "fork_failed",
+      message: expect.stringContaining("exited (code 1)"),
+    });
+    expect(fakeChild.kill).not.toHaveBeenCalled();
+  });
+
+  it("线目录不可读（readdir EACCES）→ 基线 fail-fast fork_failed，不以空保护集引导", async () => {
+    // chmod 0o000 注入 readdir EACCES（session-residue-cleanup.test.ts 同款注入形态；
+    // mkdirSync(recursive) 对已存在目录幂等通过，失败落在基线枚举）。空保护集会把
+    // 既有线文件当 fresh 清掉——基线不可知必须 fail-fast（权限恢复先于自删 teardown）。
+    const blocked = join(dir, "locked");
+    mkdirSync(blocked, { recursive: true });
+    writeFileSync(join(blocked, "pre-existing.jsonl"), '{"type":"session","id":"old"}\n');
+    chmodSync(blocked, 0o000);
+
+    try {
+      await expect(forkViaCliPi({ piCommand: "/fake/pi", sourceFile: SRC, threadDir: blocked, cwd: dir })).rejects.toMatchObject({
+        code: "fork_failed",
+        message: expect.stringContaining("thread dir unreadable"),
+      });
+    } finally {
+      chmodSync(blocked, 0o755);
+    }
+    expect(existsSync(join(blocked, "pre-existing.jsonl"))).toBe(true); // 未进入引导，既有文件未触
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it("清理点线目录读失败（回应前退出 + 目录被锁）→ 残留未知文案留痕，不冒充无残留", async () => {
+    // 基线快照在目录可读时取得；之后 readdir 失败 → 清理点 fresh 未知：不清任何文件
+    //（未知态不冒充「无残留」），fork_failed 文案留痕指引手工核对。
+    const p = forkViaCliPi({ piCommand: "/fake/pi", sourceFile: SRC, threadDir: dir, cwd: dir });
+    await flush();
+    const leftover = join(dir, "half-written.jsonl");
+    writeFileSync(leftover, '{"type":"session","id":"half"}\n');
+    chmodSync(dir, 0o000);
+    try {
+      fakeChild.emit("exit", 1);
+      await expect(p).rejects.toMatchObject({
+        code: "fork_failed",
+        message: expect.stringContaining("residue state unknown: thread dir unreadable"),
+      });
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+    expect(existsSync(leftover)).toBe(true); // 残留未知 → 不清（含手工核对指引）
   });
 
   it("spawn 同步抛（参数侧异常）→ fork_failed（进程未起、无残留）", async () => {
