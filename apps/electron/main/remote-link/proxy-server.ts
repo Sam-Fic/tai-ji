@@ -219,10 +219,14 @@ export class LocalProxyServer {
     this.onUpstreamFrame = null
     if (ws) {
       ws.removeAllListeners()
+      // 摘除业务监听后挂常驻 no-op 'error' 消费者：CONNECTING 态 close/terminate 走
+      // nextTick 异步 emit 'error'（同 controller terminateQuietly 的 F2 机制）
+      ws.on('error', () => {})
       try {
-        ws.close()
+        if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
+        else ws.close()
       } catch {
-        ws.terminate()
+        /* socket 已死，无需再动传输层 */
       }
     }
   }

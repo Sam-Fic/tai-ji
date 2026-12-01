@@ -34,20 +34,28 @@ export interface UpstreamAuthResultFrame { // oe-exempt:20261201:framework:上�
 
 /**
  * auth.result 载荷 → RuntimeHostInfo（shared 契约形态）。server 侧（runtime 流）把
- * hostInfo 扩展进 auth 回执载荷；客户端按字段逐一校验，任何必填字段缺失/形态不符
- * 返回 null（调用方按 protocol-error 处理；protocolVersion 的缺失按
- * version-incompatible 处理——两版 server 的判别锚就是该字段）。
+ * hostInfo 嵌套在 payload.hostInfo（auth 回执构造：{ ok, runtimeId, hostInfo }）；
+ * 客户端读该嵌套对象并按字段逐一校验，任何必填字段缺失/形态不符返回 hostInfo=null
+ * （调用方按 protocol-error 处理）。serverProtocolVersion = 嵌套对象里的协议版本
+ * （null = hostInfo 整体缺失或该字段缺失——旧版 server 的判别锚，调用方按
+ * version-incompatible 处理）。
  */
-export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo | null; hasProtocolVersion: boolean } {
-  if (payload === null || typeof payload !== 'object') return { hostInfo: null, hasProtocolVersion: false }
+export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo | null; serverProtocolVersion: number | null } {
+  if (payload === null || typeof payload !== 'object') return { hostInfo: null, serverProtocolVersion: null }
   const record = payload as Record<string, unknown>
-  const hasProtocolVersion = typeof record.protocolVersion === 'number'
-  const hostname = record.hostname
-  const platform = record.platform
-  const osVersion = record.osVersion
-  const appVersion = record.appVersion
-  const runtimeId = record.runtimeId
-  const startedAt = record.startedAt
+  const hostInfoSource = record.hostInfo
+  if (hostInfoSource === null || typeof hostInfoSource !== 'object') {
+    return { hostInfo: null, serverProtocolVersion: null }
+  }
+  const hi = hostInfoSource as Record<string, unknown>
+  const hasProtocolVersion = typeof hi.protocolVersion === 'number'
+  const serverProtocolVersion = hasProtocolVersion ? (hi.protocolVersion as number) : null
+  const hostname = hi.hostname
+  const platform = hi.platform
+  const osVersion = hi.osVersion
+  const appVersion = hi.appVersion
+  const runtimeId = hi.runtimeId
+  const startedAt = hi.startedAt
   if (
     typeof hostname !== 'string' ||
     typeof platform !== 'string' ||
@@ -56,10 +64,10 @@ export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo |
     typeof runtimeId !== 'string' ||
     typeof startedAt !== 'number'
   ) {
-    return { hostInfo: null, hasProtocolVersion }
+    return { hostInfo: null, serverProtocolVersion }
   }
-  if (!hasProtocolVersion) return { hostInfo: null, hasProtocolVersion: false }
-  const protocolVersion = record.protocolVersion as number
+  if (!hasProtocolVersion) return { hostInfo: null, serverProtocolVersion: null }
+  const protocolVersion = serverProtocolVersion
   return {
     hostInfo: {
       hostname,
@@ -70,7 +78,7 @@ export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo |
       runtimeId,
       startedAt,
     },
-    hasProtocolVersion: true,
+    serverProtocolVersion: protocolVersion,
   }
 }
 

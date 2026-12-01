@@ -77,12 +77,17 @@ export class FakeRemoteRuntime {
               payload: {
                 ok: true,
                 runtimeId: this.behavior.runtimeId ?? 'remote-rt',
-                hostname: this.behavior.hostname ?? 'remote-host',
-                platform: 'darwin',
-                osVersion: '25.0.0',
-                appVersion: '0.13.7',
-                protocolVersion: this.behavior.protocolVersion ?? REMOTE_PROTOCOL_VERSION,
-                startedAt: 1700000000000,
+                // hostInfo 嵌套在 payload.hostInfo，对齐真 runtime 的 auth 回执构造
+                // （connection-manager buildHostInfo）——契约漂移 F1 的对齐锚
+                hostInfo: {
+                  hostname: this.behavior.hostname ?? 'remote-host',
+                  platform: 'darwin',
+                  osVersion: '25.0.0',
+                  appVersion: '0.13.7',
+                  protocolVersion: this.behavior.protocolVersion ?? REMOTE_PROTOCOL_VERSION,
+                  runtimeId: this.behavior.runtimeId ?? 'remote-rt',
+                  startedAt: 1700000000000,
+                },
               },
             }))
             return

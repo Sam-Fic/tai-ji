@@ -507,13 +507,13 @@ export class RemoteLinkController {
         const reason = typeof record.reason === 'string' ? record.reason : 'unknown'
         throw new RemoteLinkError('auth-rejected', `远端拒绝了凭据（reason=${reason}），请检查 token 是否已被轮换`)
       }
-      const { hostInfo, hasProtocolVersion } = extractHostInfo(record)
+      const { hostInfo, serverProtocolVersion } = extractHostInfo(record)
       // 版本协商先于 hostInfo 形态判定：protocolVersion 缺失（旧 server）或不等 →
       // version-incompatible（重连不可能收敛，契约 fail-fast 不进退避）
-      if (!hasProtocolVersion || record.protocolVersion !== REMOTE_PROTOCOL_VERSION) {
+      if (serverProtocolVersion === null || serverProtocolVersion !== REMOTE_PROTOCOL_VERSION) {
         throw new RemoteLinkError(
           'version-incompatible',
-          `远端协议版本不兼容（server=${String(record.protocolVersion)}，client=${REMOTE_PROTOCOL_VERSION}），请升级两端 taiji`,
+          `远端协议版本不兼容（server=${String(serverProtocolVersion ?? 'missing')}，client=${REMOTE_PROTOCOL_VERSION}），请升级两端 taiji`,
         )
       }
       if (hostInfo === null) {
@@ -688,12 +688,16 @@ export class RemoteLinkController {
   }
 }
 
-/** 静默终止 socket（teardown 路径；close 失败 terminate——ws 库对已死 socket 安全）。 */
+/** 静默终止 socket（teardown 路径）。摘除业务监听后必须挂一个常驻 no-op 'error'
+ * 消费者：ws 库在 CONNECTING 态 terminate() 走 process.nextTick 异步 emit 'error'
+ * （abortHandshake），无监听时该异步错误成为 uncaught exception 崩掉进程——F2 实证。 */
 function terminateQuietly(ws: WebSocket): void {
   ws.removeAllListeners()
+  ws.on('error', () => {})
   try {
-    ws.close()
+    if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
+    else ws.close()
   } catch {
-    ws.terminate()
+    /* socket 已死，无需再动传输层 */
   }
 }
