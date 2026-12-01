@@ -109,7 +109,13 @@ interface PendingBatch extends BatchAccumulator { // oe-exempt:20261130:framewor
  */
 interface HeldBatch extends BatchAccumulator {
   seqAt: number
+  entryCount: number
+  bytes: number
 }
+
+/** 扣留提示的硬上限；超限丢最老块，权威记录仍负责最终收敛。 */
+const HELD_MAX_ENTRIES = 4096
+const HELD_MAX_BYTES = 1_000_000
 
 /**
  * per-session 的 ack 驱动合并簿记（conflation-ack 枝 K1）。
@@ -182,6 +188,8 @@ export class DeltaBatchCoalescer {
    * 两个事件，不是任何时钟。
    */
   private readonly conflation = new Map<string, ConflationState>()
+  /** 已发布的权威体 seq；消费方 ack 追平后才回收对应扣留提示。 */
+  private readonly authoritative = new Map<string, Map<string, { seq: number; key: string; slot?: string }>>()
 
   constructor(private readonly host: DeltaBatchHost) {}
 
@@ -349,7 +357,7 @@ export class DeltaBatchCoalescer {
       state = { ackedWatermark: 0, everAcked: false, lastBatchSeqAt: seqAt, held: undefined }
       this.conflation.set(sessionId, state)
     }
-    const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), epoch, seqAt }
+    const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), epoch, seqAt, entryCount: 0, bytes: 0 }
     for (const delta of deltas) {
       let perKey = held.blocks.get(delta.key)
       if (perKey === undefined) {
@@ -369,7 +377,83 @@ export class DeltaBatchCoalescer {
     }
     held.epoch = epoch
     held.seqAt = Math.max(held.seqAt, seqAt)
-    state.held = held
+    this.refreshHeldSize(held)
+    this.trimHeld(sessionId, held)
+    state.held = held.entryCount > 0 ? held : undefined
+  }
+
+  /** 登记已发布的权威体；仅当消费方 ack 追平其 seq 才回收对应提示。 */
+  reclaimAuthoritative(sessionId: string, frame: ServerMessage): void {
+    const seq = frame.seq
+    if (typeof seq !== 'number') return
+    const payload = frame.payload as Record<string, unknown> | undefined
+    const key = payload?.['key']
+    if (typeof key !== 'string') return
+    let records = this.authoritative.get(sessionId)
+    if (records === undefined) {
+      records = new Map()
+      this.authoritative.set(sessionId, records)
+    }
+    if (frame.type === 'message.message_end') {
+      records.set(key, { seq, key })
+    } else if (frame.type === 'message.block_end') {
+      const slot = typeof payload?.['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+      const type = payload?.['type'] === 'thinking' ? 'thinking' : 'text'
+      records.set(`${key}:${type}:${slot}`, { seq, key, slot: `${type}:${slot}` })
+    } else {
+      return
+    }
+    this.reclaimAcknowledged(sessionId)
+  }
+
+  private reclaimAcknowledged(sessionId: string): void {
+    const state = this.conflation.get(sessionId)
+    const held = state?.held
+    const records = this.authoritative.get(sessionId)
+    if (held === undefined || state === undefined || records === undefined) return
+    for (const [id, record] of records) {
+      if (record.seq > state.ackedWatermark) continue
+      if (record.slot === undefined) {
+        held.blocks.delete(record.key)
+      } else {
+        const perKey = held.blocks.get(record.key)
+        perKey?.delete(record.slot)
+        if (perKey?.size === 0) held.blocks.delete(record.key)
+      }
+      records.delete(id)
+    }
+    this.refreshHeldSize(held)
+    if (held.entryCount === 0) state.held = undefined
+  }
+
+  private refreshHeldSize(held: HeldBatch): void {
+    held.entryCount = 0
+    held.bytes = 0
+    for (const perKey of held.blocks.values()) {
+      for (const slot of perKey.values()) {
+        for (const entry of slot.entries) {
+          held.entryCount += 1
+          held.bytes += Buffer.byteLength(entry.text, 'utf8')
+        }
+      }
+    }
+  }
+
+  private trimHeld(sessionId: string, held: HeldBatch): void {
+    if (held.entryCount <= HELD_MAX_ENTRIES && held.bytes <= HELD_MAX_BYTES) return
+    console.warn('[delta-batch] held hints exceeded budget — dropping oldest blocks', {
+      sessionId,
+      entries: held.entryCount,
+      bytes: held.bytes,
+      maxEntries: HELD_MAX_ENTRIES,
+      maxBytes: HELD_MAX_BYTES,
+    })
+    while (held.entryCount > HELD_MAX_ENTRIES || held.bytes > HELD_MAX_BYTES) {
+      const oldest = held.blocks.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      held.blocks.delete(oldest)
+      this.refreshHeldSize(held)
+    }
   }
 
   /**
@@ -389,7 +473,10 @@ export class DeltaBatchCoalescer {
     this.pruneStaleHeld(sessionId)
     const held = state.held
     if (held === undefined) return
-    if (state.ackedWatermark < held.seqAt) return
+    if (state.ackedWatermark < held.seqAt) {
+      this.reclaimAcknowledged(sessionId)
+      return
+    }
     state.held = undefined
     this.emitHeld(sessionId, held)
   }
@@ -453,6 +540,7 @@ export class DeltaBatchCoalescer {
   dispose(sessionId: string): void {
     this.pending.delete(sessionId)
     this.conflation.delete(sessionId)
+    this.authoritative.delete(sessionId)
   }
 }
 

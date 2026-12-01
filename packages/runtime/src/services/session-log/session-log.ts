@@ -112,6 +112,7 @@ const AUTHORITATIVE_KINDS: ReadonlySet<SessionLogRecordKind> = new Set([
   'entry',
   'notice',
   'turn_complete',
+  'file_changes', // ready 变更集是权威全量体，必须推进 W 才能随快照导出
 ])
 
 /** 会话日志记录（api.md「存储」节本体形态）。key = 帧级幂等键（live key / toolCallId），'' = 未绑定。 */
@@ -184,6 +185,27 @@ class InflightTracker {
     const payload = frame.payload as Record<string, unknown> | undefined
     if (payload === undefined || typeof payload !== 'object') return
     switch (frame.type) {
+      case 'message.delta_batch': {
+        const deltas = payload['deltas']
+        if (!Array.isArray(deltas)) return
+        for (const delta of deltas) {
+          if (delta === null || typeof delta !== 'object') continue
+          const d = delta as Record<string, unknown>
+          const key = d['key']
+          if (typeof key !== 'string') continue
+          const slot = typeof d['contentIndex'] === 'number' ? d['contentIndex'] : 0
+          const type = d['type'] === 'thinking' ? 'thinking' : 'text'
+          const msg = this.openMessages.get(key)
+          if (msg === undefined) continue
+          const prev = msg.get(slot)
+          const text = typeof d['text'] === 'string' ? d['text'] : ''
+          const from = typeof d['from'] === 'number' ? d['from'] : prev?.text.length ?? 0
+          // from 是块内绝对偏移；重叠 / 空洞不猜测补齐，等后续连续 delta 或权威体。
+          if (from !== (prev?.text.length ?? 0)) continue
+          msg.set(slot, { type, text: (prev?.text ?? '') + text })
+        }
+        return
+      }
       case 'message.text_delta':
       case 'message.thinking_delta': {
         const key = this.currentKey

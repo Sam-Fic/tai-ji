@@ -302,8 +302,22 @@ function checkPiEventDispositions() {
   } else ok('MESSAGE_END_SILENT_SKIP_ROLES 已退役（message_end{system} 入日志不跳过）')
 }
 
+function checkBatchHintContract() {
+  console.log('\n[contract] delta_batch 与 tool_call_update 独立 hint')
+  const toolRow = api.split('\n').find((l) => l.includes('`message.tool_call_update`（扩展）')) ?? ''
+  const batchRow = api.split('\n').find((l) => l.includes('`message.delta_batch`（新增）')) ?? ''
+  if (!toolRow.includes('hint（独立 hint 帧，不占 seq、不进 ring）')) {
+    fail('api.md tool_call_update 必须登记为不占 seq、不进 ring 的独立 hint', '修正协议帧表，与 TOPIC_TABLE 的 transient 登记对齐')
+  } else if (!batchRow.includes('deltas?: Delta[], progress?: Progress[]') || batchRow.includes('records?: ServerMessage[]') || batchRow.includes('toolOutput[]')) {
+    fail('api.md delta_batch 仍声明未实现的 records / toolOutput 载荷', '只保留 deltas / progress；工具尾窗走独立 hint')
+  } else {
+    ok('tool_call_update 独立 hint；delta_batch 仅 deltas / progress')
+  }
+}
+
 const displayOnly = process.argv.includes('--display-surface')
 checkRecordKinds()
+checkBatchHintContract()
 if (displayOnly || true) checkDisplaySurface()
 checkPiEventDispositions()
 

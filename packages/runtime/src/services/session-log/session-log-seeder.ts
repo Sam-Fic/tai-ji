@@ -24,7 +24,7 @@
  * 「扫描前快照 + 扫描后对账（不等即放弃本轮）」已随 T-f F6 删除：恢复路径的种子与
  * 恢复自身的尾部发布结构性并发，对账恒误判会使恢复路径永不种子。
  *
- * in-flight join：并发 seed 复用同一 Promise（ensureRestored 同款形态）。
+ * in-flight join：并发同参 seed 复用同一 Promise；不同 flip 排队，并在前次种子完成后用同一扫描产物执行自己的翻转。
  */
 import { logger } from '../../infra/logger.js'
 import { firstMessageAnchorId, foldSeedEntries } from './fold.js'
@@ -75,7 +75,7 @@ export interface SessionLogSeederDeps { // oe-exempt:20261129:framework:ports/DI
 }
 
 export class SessionLogSeeder {
-  private readonly inflight = new Map<string, Promise<boolean>>()
+  private readonly inflight = new Map<string, { flip: SessionLogEpochReason | undefined; promise: Promise<boolean>; scan?: SeedScanResult }>()
 
   constructor(private readonly deps: SessionLogSeederDeps) {}
 
@@ -92,32 +92,55 @@ export class SessionLogSeeder {
    */
   seed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> {
     const pending = this.inflight.get(sessionId)
-    if (pending !== undefined) return pending
-    const promise = this.doSeed(sessionId, flip).finally(() => {
-      if (this.inflight.get(sessionId) === promise) this.inflight.delete(sessionId)
+    if (pending !== undefined) {
+      if (flip === undefined || flip === pending.flip) return pending.promise
+      const promise = pending.promise.then((ok) => {
+        if (!ok || pending.scan === undefined) return false
+        return this.seedScanned(sessionId, flip, pending.scan, true, firstMessageAnchorId(foldSeedEntries(pending.scan.entries)))
+      })
+      const queued = {
+        flip,
+        promise,
+        get scan() { return pending.scan },
+      }
+      this.inflight.set(sessionId, queued)
+      void promise.finally(() => {
+        if (this.inflight.get(sessionId) === queued) this.inflight.delete(sessionId)
+      })
+      return promise
+    }
+    const entry: { flip: SessionLogEpochReason | undefined; promise: Promise<boolean>; scan?: SeedScanResult } = { flip, promise: Promise.resolve(false) }
+    entry.promise = this.doSeed(sessionId, flip, entry).finally(() => {
+      if (this.inflight.get(sessionId) === entry) this.inflight.delete(sessionId)
     })
-    this.inflight.set(sessionId, promise)
-    return promise
+    this.inflight.set(sessionId, entry)
+    return entry.promise
   }
 
-  private async doSeed(sessionId: string, flip?: SessionLogEpochReason): Promise<boolean> {
-    // 已种子化的日志不重种子：重种子会 epoch+1 整体替换（翻转语义），而 restore 的重复
-    // 调用（手动 RPC + 惰性 ensureActive）不是纪元事件。新日志只来自 dispose 后的重建。
-    // flip 路径例外：调用方显式声明这是纪元事件（树变更 / 恢复重挂），重种子即预期语义。
+  private async doSeed(sessionId: string, flip: SessionLogEpochReason | undefined, entry: { scan?: SeedScanResult }): Promise<boolean> {
     const seeded = this.deps.registry.get(sessionId)?.seeded === true
     if (seeded && flip === undefined) return true
     const { anchorTurns } = chatLogConfig()
     let scan: SeedScanResult
+    let anchorEntryId: string | null
     try {
       scan = await this.deps.scanner.readSeedEntries(sessionId, { limitTurns: anchorTurns })
+      anchorEntryId = firstMessageAnchorId(foldSeedEntries(scan.entries))
     } catch (e) {
-      logger.warn(`[session-log] seed scan failed sid=${sessionId} — history stays file-direct (epoch 0):`, {
+      logger.warn(`[session-log] seed scan/fold failed sid=${sessionId} — history stays file-direct (epoch 0):`, {
         error: e instanceof Error ? e.message : String(e),
       })
       return false
     }
-    // 锚推导 = 同一折叠派生（种子窗 fold 的首条消息文件侧身份）
-    const anchorEntryId = firstMessageAnchorId(foldSeedEntries(scan.entries))
+    entry.scan = scan
+    return this.seedScanned(sessionId, flip, scan, seeded, anchorEntryId)
+  }
+
+  private seedScanned(sessionId: string, flip: SessionLogEpochReason | undefined, scan: SeedScanResult, seeded: boolean, anchorEntryId: string | null): boolean {
+    return this.commitSeed(sessionId, flip, scan, seeded, anchorEntryId)
+  }
+
+  private commitSeed(sessionId: string, flip: SessionLogEpochReason | undefined, scan: SeedScanResult, seeded: boolean, anchorEntryId: string | null): boolean {
     // 翻转：epoch 记录占种子号段首位的 1 个 seq（预留在种子段之前，回放顺序 = 翻转公告先于投影）。
     // 判据 = flipWritesEpochRecord（session-log.ts 单一定义）：已种子化的重恢复恒写；未种子化时
     // 仅 'runtime-restart' 写（新进程的消费方投影来自旧进程，epoch 1 可能与陈旧本地纪元相等，

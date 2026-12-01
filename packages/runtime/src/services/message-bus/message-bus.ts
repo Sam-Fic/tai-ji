@@ -15,7 +15,6 @@
  * topic 分类后分子分母语义分裂——seqCounter 计 state+stream、ring 只存 stream——任何 state
  * 消息都会使该 gauge 恒真）。gap 只由 session-message-handler 的 `fromSeq < ring 最旧 seq`
  * 判定（基于 ring 拓扑，语义自洽）。
- *
  * 双向不变量（由 sessions 与 wsSubscriptions 两 Map 显式维护，测试覆盖）：
  *   ws ∈ sessions[sid].subscribers  ⟺  sid ∈ wsSubscriptions[ws]
  *
@@ -38,21 +37,13 @@
  */
 import type { ServerMessage } from '@taiji/shared'
 import { SessionLogRegistry, type SessionLogRecordKind } from '../session-log/session-log.js'
-// MessageBus 窄接口（本文件只持实现；接口契约与 re-export 在 message-bus-interface.ts）
 export type { IMessageBus } from './message-bus-interface.js'
 import type { IMessageBus } from './message-bus-interface.js'
-// chat-log 帧分类与记录构造（T-b1 抽取：总线本体只留 publish 同步段接线）
-// chat-log 记录追加 / 公告广播落点（T-b2 抽取：总线本体只留薄委托）
-import { ChatLogBusSink } from './chat-log-record-sink.js'
-import type { ChatLogRecordSink } from './chat-log-record-sink.js'
+import { ChatLogBusSink, type ChatLogRecordSink } from './chat-log-record-sink.js'
 // [chat-log perf-batch] delta 同拍合并器的 bus 侧装配（合并器 + 出站分化 + 订阅簿记）
 import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
-import {
-  type OutboundFrameGuardOptions,
-  DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
-  guardOutboundPushFrame,
-} from './outbound-frame-registry.js'
+import { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS, guardOutboundPushFrame, type OutboundFrameGuardOptions } from './outbound-frame-registry.js'
 import { getCrashJournal } from '../../infra/crash-journal.js'
 import { warnIfBacklogged } from '../../utils/backpressure-warn.js'
 // pull-push W0 观测范围：订阅生命周期 + state 类投递失败的结构化日志（R11/6c3 零日志从根源修复）。
@@ -178,7 +169,6 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'message.complete': 'stream',
   'message.tool_call_start': 'stream',
   'message.tool_call_end': 'stream',
-  'message.tool_call_update': 'stream',
   'message.error': 'stream',
   'message.status': 'stream',
   'send.rejected': 'stream',
@@ -226,6 +216,7 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'message.thinking_delta': 'transient',
   'message.thinking_start': 'transient',
   'message.thinking_end': 'transient',
+  'message.tool_call_update': 'transient',
   'subagent.stream_delta': 'transient',
   // B2 subagent-stream-chunk §4.1：R 路径增量内容 chunk（delta 原样转发 + msgSeq/deltaSeq
   // 双序号）。transient 直传订阅者（不分配 seq、不入 ring、不写快照，断连即丢）——收敛
@@ -605,6 +596,7 @@ export class MessageBus implements IMessageBus {
         this.persistFrame(state, topic, truncated, truncatedBytes, sessionId)
       }
       this.chatLogSink?.recordize(sessionId, truncated)
+      this.deltaBatch.afterFrame(sessionId, truncated)
       this.broadcastText(sessionId, truncated.type, topic, startedAt, state.subscribers, truncatedJson)
       return
     }
@@ -623,10 +615,12 @@ export class MessageBus implements IMessageBus {
       // transient：不占 seq、不进 ring、不写快照——高频流直传，丢失可接受
       // （routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）。
       this.chatLogSink?.recordize(sessionId, message)
+      this.deltaBatch.afterFrame(sessionId, message)
       this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
       return
     }
     this.chatLogSink?.recordize(sessionId, message)
+    this.deltaBatch.afterFrame(sessionId, message)
     this.persistFrame(state, topic, message, bytes, sessionId)
     this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
   }

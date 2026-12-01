@@ -127,12 +127,11 @@ describe('message-bus chat-log 记录化', () => {
     bus.publish(sid, frame('message.tool_call_update', { sessionId: sid, toolCallId: 'tc1', output: 'tail' }))
 
     expect(recordSeqKindKey(registry, sid)).toEqual([[1, 'message_start', 'a-3']])
-    // transient 不占 seq（现状不变）；hint（tool_call_update）是 stream topic 仍占 seq——
-    // 差别在「入不入日志」而不在「占不占号」（api.md「Client → Runtime 的出站约束」节）。
+    // hint 与 transient 均不占 seq、不进 ring；块闭合记录紧随 message_start。
     bus.publish(sid, frame('message.block_end', { sessionId: sid, key: 'a-3', contentIndex: 0, type: 'text', text: 'a' }))
     expect(recordSeqKindKey(registry, sid)).toEqual([
       [1, 'message_start', 'a-3'],
-      [3, 'block_end', 'a-3'],
+      [2, 'block_end', 'a-3'],
     ])
   })
 

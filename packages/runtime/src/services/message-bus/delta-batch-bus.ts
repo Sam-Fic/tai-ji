@@ -74,9 +74,12 @@ export class DeltaBatchBusAdapter {
    * frame 入参只为让调用点形态稳定（将来若加按帧类型的处置不必改签名）；当前无按帧分支——
    * 放行只由 ack 驱动（见 DeltaBatchCoalescer.emitHeld 的注释：提前丢会误杀健康消费方）。
    */
-  beforeFrame(sessionId: string, frame: ServerMessage): void {
-    void frame
+  beforeFrame(sessionId: string, _frame: ServerMessage): void {
     this.coalescer.flushBefore(sessionId)
+  }
+
+  afterFrame(sessionId: string, frame: ServerMessage): void {
+    this.coalescer.reclaimAuthoritative(sessionId, frame)
   }
 
   /** [chat-log conflation-ack] 消费方回水位（`client.ack`）：更新已 ack 水位并放行追平的扣留批。 */
