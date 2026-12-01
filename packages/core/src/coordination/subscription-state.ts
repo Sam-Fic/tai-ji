@@ -467,7 +467,12 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
 }
 
 /** 以文件序号水位订阅；对话事实只按 ordinal 幂等，总线 seq 仅用于非对话帧。 */
-export async function subscribeSessionFromOrdinal(sessionId: string, fromOrdinal?: number, reason?: ResyncReason): Promise<void> {
+export async function subscribeSessionFromOrdinal(
+  sessionId: string,
+  fromOrdinal?: number,
+  reason?: ResyncReason,
+  onGap?: () => void | Promise<void>,
+): Promise<void> {
   const subscribe = subscribeByOrdinalImpl
   const replay = replayImpl
   if (subscribe === undefined || replay === undefined) {
@@ -510,6 +515,7 @@ export async function subscribeSessionFromOrdinal(sessionId: string, fromOrdinal
     )
     subscriptionStates.set(sessionId, { lastSeenSeq, lastOrdinal, subscribed: true })
     reportAppliedWatermark(sessionId)
+    if (reply.gap === true && onGap !== undefined) await onGap()
   }).promise
 }
 

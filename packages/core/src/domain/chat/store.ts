@@ -10,7 +10,7 @@ import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './trunca
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
 import { applyThinkingBodySnapshot } from './effects/delta-batch'
 import { clearBindRecordState } from './effects/bind-record'
-import { noticeMessageFromRecord } from './effects/notice-record'
+import { noticeMessageFromRecord, shouldProjectTurnStopped } from './effects/notice-record'
 import {
   applyEntry,
   createChatViewStateBuffer,
@@ -385,6 +385,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return messages.value.get(sessionId)?.value ?? []
   }
 
+  /** 文件序号水位；旧日志模式不暴露该值，订阅方据此选择 ordinal 通道。 */
+  function getFileLogWatermark(sessionId: string): number | undefined {
+    const st = foldStates.get(sessionId)
+    return st?.fileLogMode === true || st?.pathVersion !== undefined ? st.watermark : undefined
+  }
+
   /** W3 H3：session 是否在 LRU 豁免集（streaming/pending/compacting/handoff 不驱逐，AC-9）。
    *  handingOff 并入（对称 compacting）：交接中 session 被 LRU 驱逐会清 messages，导致 UI
    *  显示「正在交接…」但对话内容消失（reviewer M3 对称性缺口）。 */
@@ -538,6 +544,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         fileChanges: new Map(),
         aliases: new Map(),
         closedBlocks: new Set(),
+        closedTools: new Set(),
         prefixOrdinals: [],
       }
       foldStates.set(sessionId, st)
@@ -558,7 +565,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
   }
 
-  function fileChangeRecordOf(record: FileChangeRecord | SessionLogRecord): FileChangeRecord {
+  function fileChangeRecordOf(record: FileChangeRecord | SessionLogRecord, fallbackOrdinal: number): FileChangeRecord {
     if ('status' in record) return record
     const payload = record.payload as Record<string, unknown>
     return {
@@ -567,7 +574,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : undefined,
       fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
       isFullSet: payload['isFullSet'] === true,
-      afterOrdinal: record.seq,
+      afterOrdinal: fallbackOrdinal,
     }
   }
 
@@ -615,6 +622,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
     for (const [, notice] of notices) {
       if (next.some((message) => message.id === notice.key)) continue
+      if (notice.kind === 'turn-stopped' && !shouldProjectTurnStopped(sessionId, next)) continue
       const message = noticeMessageFromRecord(notice.kind, notice.key, noticePayloadOf(notice))
       if (message === undefined) continue
       let insertAt = 0
@@ -681,8 +689,39 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return result
   }
 
+  function applyFileLogPrepend(sessionId: string, st: SessionFoldState, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    const incoming = snapshot.pathVersion
+    if (incoming === undefined) {
+      console.warn('[chat] file-log prepend missing pathVersion', { sessionId })
+      return
+    }
+    if (st.pathVersion !== undefined && (st.pathVersion.instance !== incoming.instance || st.pathVersion.n !== incoming.n)) {
+      console.warn('[chat] stale file-log prepend rejected', { sessionId, pathVersion: incoming })
+      return
+    }
+    const windowStart = st.pathVersion === undefined ? snapshot.windowStartOrdinal ?? 0 : st.windowStartOrdinal
+    const additions = new Map<number, Message>()
+    for (const message of snapshot.messages) {
+      if (message.ordinal === undefined) {
+        console.warn('[chat] file-log prepend message missing ordinal', { sessionId, id: message.id })
+        continue
+      }
+      if (message.ordinal >= windowStart || st.persistent.has(message.ordinal)) continue
+      additions.set(message.ordinal, { ...message })
+    }
+    for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
+    st.prefixOrdinals = [...st.persistent.keys()].filter((ordinal) => ordinal < windowStart).sort((a, b) => a - b)
+    rebuildFileLogProjection(sessionId, st)
+    if (window) setHistoryWindow(sessionId, window)
+    lruTouch(sessionId)
+  }
+
   function applyFileLogSnapshot(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const st = getFoldState(sessionId)
+    if (snapshot.prepend === true) {
+      applyFileLogPrepend(sessionId, st, snapshot, window)
+      return
+    }
     const incoming = snapshot.pathVersion!
     const watermark = snapshot.watermark ?? 0
     const local = st.pathVersion
@@ -698,14 +737,26 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       console.warn(`[chat] applySnapshot rejected older path version sid=${sessionId}`)
       return
     }
-    if (local !== undefined && (incoming.instance !== local.instance || incoming.n > local.n)) {
-      st.prefixOrdinals = []
-    }
+    const pathChanged = local === undefined || incoming.instance !== local.instance || incoming.n > local.n
+    if (pathChanged) st.prefixOrdinals = []
     if (local !== undefined && incoming.instance !== local.instance) {
       st.aliases.clear()
       st.closedBlocks.clear()
     }
+    if (pathChanged) st.closedTools.clear()
+    let minOrdinal: number | undefined
+    for (const message of snapshot.messages) {
+      if (message.ordinal !== undefined && (minOrdinal === undefined || message.ordinal < minOrdinal)) {
+        minOrdinal = message.ordinal
+      }
+    }
+    const windowStartOrdinal = snapshot.windowStartOrdinal ?? minOrdinal ?? (pathChanged ? 0 : st.windowStartOrdinal)
     const persistent = new Map<number, Message>()
+    if (!pathChanged) {
+      for (const [ordinal, message] of st.persistent) {
+        if (ordinal < windowStartOrdinal) persistent.set(ordinal, message)
+      }
+    }
     for (const message of snapshot.messages) {
       if (message.ordinal === undefined) {
         const error = new Error(`[chat] snapshot persistent message missing ordinal sid=${sessionId} id=${message.id}`)
@@ -731,11 +782,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       console.warn(error.message)
       persistent.delete(ordinal)
     }
-    let minOrdinal: number | undefined
-    for (const ordinal of persistent.keys()) {
-      if (minOrdinal === undefined || ordinal < minOrdinal) minOrdinal = ordinal
+    for (const message of persistent.values()) {
+      for (const tool of message.toolCalls ?? []) {
+        if (tool.output !== undefined || tool.status === 'completed' || tool.status === 'error') st.closedTools.add(tool.id)
+      }
     }
-    st.windowStartOrdinal = snapshot.windowStartOrdinal ?? minOrdinal ?? 0
+    st.windowStartOrdinal = windowStartOrdinal
+    st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
     st.persistent = persistent
     st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
     const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
@@ -743,6 +796,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       ?? ((inflight.blocks.length > 0 || inflight.tools.length > 0) ? 'known-present' : 'known-empty')
     if (state === 'known-empty') st.inflightMessages.clear()
     else if (state === 'known-present') st.inflightMessages = materializeInflightSnapshot(inflight)
+    else {
+      // unknown：新 runtime 未见 message_start，本地在途层原样保留，turnInFlight 不复位。
+    }
     st.inflight = inflight
     st.pathVersion = incoming
     st.fileLogMode = true
@@ -755,7 +811,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       return [normalized.key, normalized]
     }))
     st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => {
-      const normalized = fileChangeRecordOf(record)
+      const normalized = fileChangeRecordOf(record, st.watermark)
       return [normalized.key, normalized]
     }))
     if (state === 'known-present') setTurnInFlight(sessionId, true)
@@ -791,6 +847,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || typeof entryId !== 'string') return
     const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
     const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
+    const rawEntry = payload['entry']
+    if (isRecord(rawEntry) && isRecord(rawEntry['message']) && rawEntry['message']['role'] === 'toolResult'
+      && typeof rawEntry['message']['toolCallId'] === 'string') {
+      st.closedTools.add(rawEntry['message']['toolCallId'])
+    }
     removePendingAndInflight(st, key, entryId)
     if (st.persistent.has(ordinal)) {
       rebuildFileLogProjection(sessionId, st)
@@ -825,10 +886,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         messages: previous,
         orphanToolResults: [],
         deliveredToolResultIds: new Set(previous.flatMap((message) =>
-          (message.toolCalls ?? []).filter((tool) => tool.output !== undefined).map((tool) => tool.id))),
+          (message.toolCalls ?? []).filter((tool) => tool.status !== 'running' && tool.output !== undefined).map((tool) => tool.id))),
         lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
       }
-      const derived = applyEntry(state, entry as PiEntry).messages
+      const derived = applyEntry(state, entry as PiEntry).messages.map((message) => ({
+        ...message,
+        ...(message.toolCalls === undefined ? {} : {
+          toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'
+            ? { ...tool, status: 'completed' as const }
+            : tool),
+        }),
+      }))
       const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
       const assignedOrdinals = new Set<number>()
       for (const message of derived) {
@@ -900,6 +968,45 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const nextChunks = { chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length }
     thinking[index] = { ...block, content: joinBlockChunks(nextChunks), chunks: nextChunks }
     return { ...message, thinking }
+  }
+
+  function updateToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    if (hostKey !== undefined) {
+      const inflight = st.inflightMessages.get(hostKey)
+      if (inflight !== undefined) {
+        const index = inflight.toolCalls?.findIndex((call) => call.id === callId) ?? -1
+        if (index >= 0) {
+          const toolCalls = [...inflight.toolCalls!]
+          toolCalls[index] = update(toolCalls[index]!)
+          st.inflightMessages.set(hostKey, { ...inflight, toolCalls })
+          return true
+        }
+      }
+    } else {
+      for (const [inflightKey, inflight] of st.inflightMessages) {
+        const index = inflight.toolCalls?.findIndex((call) => call.id === callId) ?? -1
+        if (index < 0) continue
+        const toolCalls = [...inflight.toolCalls!]
+        toolCalls[index] = update(toolCalls[index]!)
+        st.inflightMessages.set(inflightKey, { ...inflight, toolCalls })
+        return true
+      }
+    }
+    for (const [ordinal, message] of st.persistent) {
+      if (hostKey !== undefined && message.id !== hostKey && message.piEntryId !== hostKey) continue
+      const index = message.toolCalls?.findIndex((call) => call.id === callId) ?? -1
+      if (index < 0) continue
+      const toolCalls = [...message.toolCalls!]
+      toolCalls[index] = update(toolCalls[index]!)
+      st.persistent.set(ordinal, { ...message, toolCalls })
+      return true
+    }
+    return false
   }
 
   function applyFileLogHint(sessionId: string, st: SessionFoldState, frame: ServerMessage): void {
@@ -979,70 +1086,70 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         const entry = payload['entry'] as PiToolCallEntryForm | undefined
         if (entry === undefined || typeof entry.toolCallId !== 'string') return
         const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : entry.messageId
-        const target = hostKey === undefined ? undefined : st.inflightMessages.get(hostKey)
-        if (target === undefined) return
         const callId = entry.toolCallId
-        const existing = target.toolCalls?.find((call) => call.id === callId)
+        if (st.closedTools.has(callId)) return
+        const inflight = hostKey === undefined ? undefined : st.inflightMessages.get(hostKey)
+        let hostOrdinal: number | undefined
+        const persistent = inflight === undefined && hostKey !== undefined
+          ? [...st.persistent.entries()].find(([, message]) => message.id === hostKey || message.piEntryId === hostKey)
+          : undefined
+        if (inflight === undefined && persistent === undefined) return
+        const host = inflight ?? persistent![1]
+        const existing = host.toolCalls?.find((call) => call.id === callId)
         if (existing !== undefined && (existing.output !== undefined || existing.status === 'error')) return
         const toolCalls = existing === undefined
-          ? [...(target.toolCalls ?? []), {
+          ? [...(host.toolCalls ?? []), {
             id: callId,
             toolName: entry.toolName,
             input: entry.arguments,
             status: 'running' as const,
             startTime: Date.now(),
           }]
-          : (target.toolCalls ?? []).map((call) => call.id === callId
+          : host.toolCalls!.map((call) => call.id === callId
             ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
             : call)
-        st.inflightMessages.set(target.id, { ...target, toolCalls })
+        if (inflight !== undefined) st.inflightMessages.set(inflight.id, { ...inflight, toolCalls })
+        else {
+          hostOrdinal = persistent![0]
+          st.persistent.set(hostOrdinal, { ...persistent![1], toolCalls })
+        }
+        setTurnInFlight(sessionId, true)
         rebuildFileLogProjection(sessionId, st)
         return
       }
       case 'message.tool_call_update': {
         const callId = payload['toolCallId']
-        if (typeof callId !== 'string') return
-        for (const [targetKey, target] of st.inflightMessages) {
-          const call = target.toolCalls?.find((item) => item.id === callId)
-          if (call === undefined || call.status !== 'running') continue
-          const toolCalls = target.toolCalls!.map((item) => item.id === callId
-            ? {
-              ...item,
-              ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
-              ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
-              ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
-            }
-            : item)
-          st.inflightMessages.set(targetKey, { ...target, toolCalls })
-          rebuildFileLogProjection(sessionId, st)
-          return
-        }
+        if (typeof callId !== 'string' || st.closedTools.has(callId)) return
+        const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
+        const updated = updateToolCall(st, hostKey, callId, (call) => call.status === 'running' ? {
+          ...call,
+          ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
+          ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
+          ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
+        } : call)
+        if (updated) rebuildFileLogProjection(sessionId, st)
         return
       }
       case 'message.tool_call_end': {
         const entry = payload['entry'] as PiMessageEntry | undefined
         const callId = entry?.message.toolCallId
-        if (typeof callId !== 'string') return
-        for (const [targetKey, target] of st.inflightMessages) {
-          const call = target.toolCalls?.find((item) => item.id === callId)
-          if (call === undefined) continue
-          const content = entry?.message.content
-          const output = typeof content === 'string'
-            ? content
-            : Array.isArray(content)
-              ? content.filter((part) => isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string').map((part) => (part as { text: string }).text).join('\n')
-              : undefined
-          const toolCalls = target.toolCalls!.map((item) => item.id === callId
-            ? {
-              ...item,
-              status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
-              ...(output !== undefined ? { output } : {}),
-              endTime: Date.now(),
-            }
-            : item)
-          st.inflightMessages.set(targetKey, { ...target, toolCalls })
+        if (typeof callId !== 'string' || st.closedTools.has(callId)) return
+        const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
+        const content = entry?.message.content
+        const output = typeof content === 'string'
+          ? content
+          : Array.isArray(content)
+            ? content.filter((part) => isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string').map((part) => (part as { text: string }).text).join('\n')
+            : undefined
+        const updated = updateToolCall(st, hostKey, callId, (call) => ({
+          ...call,
+          status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
+          ...(output !== undefined ? { output } : {}),
+          endTime: Date.now(),
+        }))
+        if (updated) {
+          st.closedTools.add(callId)
           rebuildFileLogProjection(sessionId, st)
-          return
         }
         return
       }
@@ -1050,6 +1157,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         st.inflightMessages.clear()
         st.closedBlocks.clear()
         setTurnInFlight(sessionId, false)
+        rebuildFileLogProjection(sessionId, st)
         return
       case 'message.notice': {
         const noticeKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
@@ -1484,8 +1592,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     commitMessages(messages, sessionId, cloned)
   }
 
-  /** W4 H4：全量历史去重合并到头部（加载更多）。截断 + 委托 chat-mutations。 */
-  function prependHistory(sessionId: string, fullHistory: Message[]): void {
+  /** W4 H4：全量历史去重合并到头部（加载更多）。文件即日志模式只接受带 ordinal 的前缀页。 */
+  function prependHistory(sessionId: string, fullHistory: Message[], meta?: SnapshotMeta): void {
+    const st = foldStates.get(sessionId)
+    if (st?.fileLogMode === true || st?.pathVersion !== undefined || meta?.pathVersion !== undefined) {
+      if (meta?.pathVersion === undefined) {
+        console.warn('[chat] file-log prepend missing pathVersion', { sessionId })
+        return
+      }
+      applyFileLogPrepend(sessionId, st ?? getFoldState(sessionId), { messages: fullHistory, ...meta, prepend: true })
+      return
+    }
     prependHistoryMut(messages, sessionId, truncateToolOutputBatch(fullHistory.map((m) => ({ ...m }))))
   }
 
@@ -2043,6 +2160,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     baselinePrependTicks,
     hydrated,
     getMessages,
+    getFileLogWatermark,
     getRetryState,
     getChangeSetStatus, setChangeSetStatus,
     markChangeSetsSuperseded,
@@ -2083,6 +2201,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     applyMessageEvent,
     isGenerating,
     isActive,
+    isLruExempt,
     finalizeSession,
     sealStreamingAssistants,
     finalizeAllStreaming,
@@ -2158,8 +2277,8 @@ export type ChatStoreReaders = Pick<
   | 'historyWindows'
   | 'submitSeqs'
   | 'baselinePrependTicks'
-  | 'getMessages' | 'getRetryState' | 'getChangeSetStatus'
-  | 'isHydrated' | 'isGenerating' | 'isActive'
+  | 'getMessages' | 'getFileLogWatermark' | 'getRetryState' | 'getChangeSetStatus'
+  | 'isHydrated' | 'isGenerating' | 'isActive' | 'isLruExempt'
   | 'isCompacting' | 'getCompactingReason' | 'isHandingOff'
   | 'sessionPhase' | 'isPendingSend'
   | 'isRespawnPending'

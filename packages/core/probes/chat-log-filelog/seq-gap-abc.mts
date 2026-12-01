@@ -2,7 +2,7 @@
 import { configureRouteInbound } from '../../src/coordination/route-inbound'
 import type { InboundEffects, TransportPorts } from '../../src/coordination/route-inbound'
 import { getSubscriptionState, subscribeSessionFromOrdinal } from '../../src/coordination/subscription-state'
-import type { ServerMessage, ServerMessageMap } from '@taiji/shared'
+import type { ServerMessageMap } from '@taiji/shared'
 import {
   assertEqual,
   assistantEntry,

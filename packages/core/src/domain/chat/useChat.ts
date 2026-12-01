@@ -22,6 +22,7 @@ import type { Segment, ServerMessage, ServerMessageUnion, MessageBlockedCode } f
 import { segmentsToPrompt, restoreRevokedDraft, markerLiteral, MESSAGE_BLOCKED_CODE, VID_RPC_REJECTED_CODE } from '@taiji/shared'
 import {
   subscribeSession,
+  subscribeSessionFromOrdinal,
   clearSubscription,
   invalidateSubscription,
   resetSubscriptionStates,
@@ -861,8 +862,16 @@ export function ensureStreamSubscription(
   // fire-and-forget（不 await）：ensureStreamSubscription 是同步函数（被 send/sendBash 等同步路径
   // 调用），不能改 async（破坏调用链签名）。subscribeSession 内部 catch 失败 console.warn，
   // 不标记 subscribed（下次可重试）。subscribe RPC 失败属连接级故障，WS 重连后重新建立。
-  void subscribeSession(sid).catch((e) =>
-    console.warn(`[useChat] subscribeSession failed for session ${sid}:`, e),
+  const fromOrdinal = chat.getFileLogWatermark(sid)
+  const subscription = fromOrdinal === undefined
+    ? subscribeSession(sid)
+    : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
+      deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
+        chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), reply)
+      }),
+    )
+  void subscription.catch((e) =>
+    console.warn(`[useChat] subscribe failed for session ${sid}:`, e),
   )
   const unsub = deps.chatApi.streamSubscribe(sid, (msg) => {
     // [HISTORICAL → u3b 退役] send.rejected handler 已删除：内核排队取代拒绝（D5——内核
@@ -1535,7 +1544,7 @@ export function createUseChat(deps: UseChatDeps) {
       const reply = await deps.chatApi.getHistory(sessionId, { cursor, reason: 'load-more' })
       // 空页（翻页到头）短路：分区不变，仅窗口状态收敛（下方统一写）
       if (reply.messages.length > 0) {
-        chat.prependHistory(sessionId, reply.messages)
+        chat.prependHistory(sessionId, reply.messages, reply)
       }
       const prev = chat.getHistoryWindow(sessionId)
       const page = historyWindowFromReply(reply)

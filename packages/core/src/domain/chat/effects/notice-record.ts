@@ -41,7 +41,7 @@ const NOTICE_TEXT_KEYS: Partial<Record<string, ChatNoticeKey>> = {
  * （content 空 + 无 toolCalls/thinking/contentBlocks）不等于「回复已开始产出」，按提示行
  * 文案语义不应挡投影。快照 / records 回放两侧同一判据（entry 折叠出的空 assistant 同样放行）。
  */
-function shouldProjectTurnStopped(sid: string, prev: Message[]): boolean {
+export function shouldProjectTurnStopped(sid: string, prev: Message[]): boolean {
   if (hasNaturalTurnEnd(sid)) return false
   return !turnHasAssistantOutput(prev)
 }

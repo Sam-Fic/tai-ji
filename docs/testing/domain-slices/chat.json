@@ -11,7 +11,8 @@
   "scope": {
     "core": [
       "packages/core/src/domain/chat/**",
-      "packages/core/src/domain/session/**"
+      "packages/core/src/domain/session/**",
+      "packages/core/probes/chat-log-filelog/**"
     ],
     "shared": [
       "packages/shared/src/chat-notice.ts",

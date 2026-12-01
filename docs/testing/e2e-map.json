@@ -6744,6 +6744,77 @@
       "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线在尾读代码改动前以同场景、同 faux 脚本采集 24 次 history RTT；改造后要求 oversize 拍存在、确认帧无 entry、尾读采样 p99 < 2ms、history p95 ≤ 基线 p95 × 1.5。采样只覆盖 runtime 文件侧，不包含 WS 出站与 renderer 渲染；含图断言取 history 图片投影与工具详情 image/png，不推断行内像素。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
     },
     {
+      "id": "E2E-CHATLOG-14",
+      "summary": "chat-log-filelog core 轻量探针与性质测试：三态在途、前缀页、afterOrdinal、工具门控、入站序号化、LRU 重订阅及固定种子 2000 步独立参照模型",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/core/src/coordination/route-inbound.ts",
+        "packages/core/src/coordination/subscription-state.ts",
+        "packages/core/probes/chat-log-filelog/**",
+        "packages/renderer/src/stores/btw-replay.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/midturn-reconcile.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/seq-gap-abc.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/disk-ahead-of-live.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/provider-identity-gap.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/load-more-path.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/tool-record-gate.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/offline-snapshot.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/inflight-tristate.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/shell-entries.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/lru-resubscribe.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/property.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "packages/core/probes/chat-log-filelog/mutation-runner.mts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "ci": {
+        "runnable": true
+      },
+      "run": "cd packages/core && node --import tsx probes/chat-log-filelog/midturn-reconcile.mts && node --import tsx probes/chat-log-filelog/seq-gap-abc.mts && node --import tsx probes/chat-log-filelog/disk-ahead-of-live.mts && node --import tsx probes/chat-log-filelog/provider-identity-gap.mts && node --import tsx probes/chat-log-filelog/load-more-path.mts && node --import tsx probes/chat-log-filelog/tool-record-gate.mts && node --import tsx probes/chat-log-filelog/offline-snapshot.mts && node --import tsx probes/chat-log-filelog/inflight-tristate.mts && node --import tsx probes/chat-log-filelog/shell-entries.mts && node --import tsx probes/chat-log-filelog/lru-resubscribe.mts && node --import tsx probes/chat-log-filelog/property.mts",
+      "owner": "packages/core/src/domain/chat",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R1 态：真实 core store/route-inbound 的进程内轻量探针，零 Electron、零 token。F-C4 序列与种子落 .run/chat-log-filelog-probes/property/；F-M1 另跑 node --import tsx probes/chat-log-filelog/mutation-runner.mts，六条规则各一个语义变异体，先 typecheck 再以属性测试断言失败击杀，日志落 .run/tree-plant/chat-log-filelog/exec/mutation/。mutation-runner 会临时改写并恢复 store.ts，不进入本条常驻 run。"
+    },
+    {
       "id": "E2E-PIPE-32",
       "summary": "对话流系统消息接入契约检查（登记表 SSOT + R1 未登记 customType / R2 通道可见性错配 / R3 登记表完整性）",
       "scope": [

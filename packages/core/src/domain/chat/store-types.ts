@@ -80,6 +80,7 @@ export interface SessionFoldState {
   fileChanges: Map<string, FileChangeRecord>
   aliases: Map<string, string>
   closedBlocks: Set<string>
+  closedTools: Set<string>
   prefixOrdinals: number[]
 }
 

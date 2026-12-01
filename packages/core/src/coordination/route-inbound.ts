@@ -48,6 +48,13 @@ import {
 import * as pendingApi from '../transport/api/pending'
 import * as eventsApi from '../transport/api/events'
 
+/** 文件即日志事实帧由 ordinal / 六条规则门控，不参与总线 seq gap；提示帧仍可丢。 */
+const FILE_LOG_FRAME_TYPES: ReadonlySet<ServerMessage['type']> = new Set<ServerMessage['type']>([
+  'session.snapshot',
+  'message.entry_appended',
+  'message.message_end',
+])
+
 // ── 端口契约（IF1） ────────────────────────────────────────────────
 
 /**
@@ -235,7 +242,7 @@ function dispatchSessionRouted(
   events: TransportPorts['events'],
   effectsCtx: InboundEffects,
 ): void {
-  if (!applySeqGap(sid, msg)) return
+  if (!FILE_LOG_FRAME_TYPES.has(msg.type) && !applySeqGap(sid, msg)) return
   if (msg.type === 'message.entry_appended' || msg.type === 'message.message_end') {
     const ordinal = (msg.payload as { ordinal?: unknown }).ordinal
     if (typeof ordinal === 'number') noteOrdinal(sid, ordinal)
