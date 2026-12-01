@@ -279,14 +279,16 @@ describe('Turn working 态 · 完成复位 + elapsed live', () => {
   // + session 进行中不再渲染 TurnMeta 占位（v-if 收窄回 assistants.length > 0），「思考中」指示
   // 由对话流尾部 ActivityStrip thinking 行承担（sessionPhase occupancy 派生视图驱动，
   // 组件级断言见 message-stream/__tests__/ActivityStrip.test.ts）。
-  it('U15: dispatching 占位迁出——空 turn + sessionActive 不再渲染 TurnMeta（旧占位清理）', () => {
+  it('U15: dispatching 占位迁出——空 turn + turnInFlight=false（pending 相位不在飞）不再渲染 TurnMeta（旧占位清理）', () => {
     const wrapper = mountTurn({
       turn: makeTurn({
         isStreaming: false,
         hasFoldable: false,
         assistants: [], // dispatching 空窗期：user 已发、message_start 未到
       }),
-      turnInFlight: true, // session 进行中（derivedStatus=pending）
+      // 真实接线：derivedStatus=pending ∉ TURN_IN_FLIGHT_STATUSES（下一条已提交空窗——
+      // 上一回合已落成，折叠门不保持在飞）→ useTurnInFlight 返回 false
+      turnInFlight: false,
     })
     // 占位 TurnMeta 不再渲染（原「思考中」+ spinner 占位已迁 ActivityStrip）
     expect(wrapper.find('.turn-meta').exists()).toBe(false)

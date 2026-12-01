@@ -278,8 +278,8 @@ import SkillNoticeInline from './SkillNoticeInline.vue'
 import StreamItemBoundary from './message-stream/StreamItemBoundary.vue'
 import { buildStreamViewItems } from './message-stream/stream-view-items'
 import { useSkillNoticeStreamItems } from '@/composables/panel/useSkillNoticeStream'
-import { useForkNoticeFeed } from '@/composables/effects/useForkNoticeEffect'
-import { useSidebar } from '@/composables/features/sidebar/useSidebar'
+// ForkNotice 反馈行 feed 消费 + 交互（自包含零耦合块，script ≤300 行规范拆出）。
+import { useMessageStreamForkNotices } from '@/composables/panel/useMessageStreamForkNotices'
 import { useLoadMoreHistory } from '@/composables/panel/useLoadMoreHistory'
 import { useSessionActive, useTurnInFlight } from '@/composables/panel/useSessionActive'
 import { useMessageStreamFollowTriggers } from '@/composables/panel/useMessageStreamFollowTriggers'
@@ -368,9 +368,12 @@ const lastRenderTurn = computed(() => {
  *  lastRenderTurn 声明之后；经 prop 传给 ActivityStrip（文案复用 dispatching key）。 */
 const { forceWorking, subagentThinking } = useSubagentThinking(sessionId, lastRenderTurn)
 
-/** session 级「对话进行中」（session-active-ssot T4）：侧栏角标 / TurnRail 等会话面消费者；ask-user 与后台 subagent 都保持 true（M3）。 */
+/** session 级「对话进行中」（session-active-ssot T4）：本流唯一消费方 = TurnRail 的
+ *  session-active prop（侧栏角标直读 derivedStatus、发送位读 chatStore.isActive，不经本信号）；
+ *  ask-user 与后台 subagent 都保持 true（M3）。 */
 const isSessionActive = useSessionActive(sessionId, forceWorking)
-/** 回合在飞（ADR-0201 折叠门裁决）：working/pending/compacting 不再保持工作展示；waiting/retrying 仍算在飞。 */
+/** 回合在飞（ADR-0201 折叠门裁决）：working/pending/落成后压缩不再保持工作展示；waiting/retrying
+ *  与 turn 内压缩（compacting ∧ occupancy turn 生成档，useTurnInFlight 补判）仍算在飞。 */
 const turnInFlight = useTurnInFlight(sessionId, forceWorking)
 
 /** [cw wave w3] virtua Virtualizer handle ref（shallowRef：handle 是大对象，无需深度响应式）。
@@ -387,23 +390,9 @@ const [loadMoreEl] = useConstantHeightAssert([
   { name: 'LOAD_MORE_RESERVED_HEIGHT', expected: LOAD_MORE_RESERVED_HEIGHT },
 ]).els
 
-/** ForkNotice 反馈行（transient，RV1）：feed 消费 + 交互（原 useForkNoticeStream，u20 并回
- *  本组件——一行派生 + 两个一行转发，独立文件无承载）。[D6 死路径清理] absolute 定位链
- *  （forkNoticeBaseTop 注入 + 占位 deps）已整体删除——ForkNotice 为文档流 block（tailEl
- *  容器内），定位由文档序自然堆叠。 */
-const { notices: forkNoticeFeed, dismissNotice: dismissForkNotice } = useForkNoticeFeed()
-// [W6] 顶层实例化 useSidebar：避免在 onView 回调内每次新建实例（composable 工厂模式反模式）。
-const { selectSession } = useSidebar()
-/** 当前 session 的 ForkNotice 列表（响应式，feed 推送自动更新） */
-const forkNotices = computed(() => forkNoticeFeed(props.sessionId))
-/** 点击查看 → 跳转到分支 session（selectSession 载入 panel） */
-function onForkNoticeView(newSessionId: string): void {
-  void selectSession(newSessionId)
-}
-/** 点击关闭 × → 移除该条通知（路由键 = 当前 session） */
-function onForkNoticeDismiss(noticeId: number): void {
-  dismissForkNotice(props.sessionId, noticeId)
-}
+// ForkNotice 反馈行（transient，RV1）：feed 消费 + 交互在 useMessageStreamForkNotices
+// （[D6] ForkNotice 为文档流 block，tailEl 容器内，定位由文档序自然堆叠）。
+const { forkNotices, onForkNoticeView, onForkNoticeDismiss } = useMessageStreamForkNotices(() => props.sessionId)
 
 /** 最后一个含 user 的 turn 的数组下标（只有它的 user 可编辑，避免编辑中间 user 丢失其后对话）。
  *  [u5] 基准 = streamItems（与 Virtualizer slot 的 index 同源——:data 换 streamItems 后
