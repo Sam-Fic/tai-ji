@@ -17,9 +17,9 @@
 | G5 | 同时降低 CPU 与 GPU 负担 | 「同时降低 cpu 和 gpu 负担」 | 机制：GPU 四条与采样管道复用；CPU 新增一项预算——每拍尾读（一次 stat + 增量读）p99 小于 2 ms，超过字节阈值的行只登记序号不读正文 | F-P1, F-G1, F-N1 | 基线 §十一 验收标准 5；GPU 基线截图 `../chat-log/baseline/gpu-before-dom.json` |
 | G6 | 对话流能显示的一切内容都纳入，逐类登记、可机器检查 | 「理论上所有对话流会显示的内容，都要纳入」 | 机制：以原运行「对话流可显示内容对账表」为枚举基线（`../chat-log/api.md` 第 102～133 行，32 个数据行），每行改归到新载体（持久层 / 在途段 / 提示记录 / 状态主题 / UI 本地态），机检 | F-R2, F-R3 | `../chat-log/api.md` 对账表；`packages/ui/src/features/chat/ChatView.vue` kind 全集（D2 三簇均未覆盖，归 filelog-retire 枝 F-R2 机检落地时核对） |
 | G7 | 修复必须可证伪：删掉规则即红，变异必被杀 | 「你如何保证你的这次一定是真的修复了根因？派 k3.1-pro subagent 对你的分析进行对抗式审查。」 | 机制：六条规则各配语义变异体；三个事故复现固定为文件 fixture；WITNESS 形态在绿 case 内禁止 | F-M1, F-C1, F-C2, F-C3 | 基线 §十一 验收标准 1、6；`baseline/delivery-adversarial-review.md` P1-2、P1-6 |
-| G8 | 零定时器；尾读由 pi 事件触发，不轮询、不监视文件 | 「所有节拍都是**事件驱动**（pipe 分块 / WS 消息到达 / rAF 帧时钟 / ack 驱动的合并），不引入任何定时器（符合 ADR-0190 禁令；rAF 是渲染帧时钟，非判死定时器，项目已用）。」（已批准的性能设计 `../chat-log/streaming-perf-design.md` 第 10 行，亲核；`sources.md` 裁决记录 2026-11-29 第 3 行「零定时器（ADR-0190 禁令；批节拍由 pipe 分块驱动）」） | 机制：尾读挂在 pi 事件拍上（事件边沿触发的确认读）；改动范围由 `git diff --name-only` 推导后静态扫描零命中 | F-S1 | `AGENTS.md`「时间阈值判死/等待机制禁令」与 ADR-0122 ②（`AGENTS.md:85`、`:87`，亲核）；`sources.md` 裁决记录 2026-12-01 第 1 行第 ③ 项 |
-| G9 | pi 文件零新增字段；pi 源码与二进制不修改 | 「可以，你这个方案是正确的。」（批准基线；其附属裁决②「放弃向 pi 文件写 `taijiMsgId`」一并生效，`sources.md` 裁决记录 2026-12-01 第 1 行） | 机制：identity-bind 写入侧退役；身份 = 文件行位置（序号）+ entry id，两者都由 pi 分配 | F-S1, F-I1 | `AGENTS.md:50`「不修改 pi 源码、不提 PR、不 fork」（亲核）；`sources.md` 裁决记录 2026-12-01 第 1 行第 ② 项 |
-| G10 | 走 tree-plant full 流程，基线 = dev-0.13.8 并入本分支的合并提交 | 「将 dev 合并到会话分支，然后继续走 tree-plant 进行设计」 | 机制：本目录四文档 + 运行配置 `.tree-plant/chat-log-filelog.json`；范围核对基线 = 合并提交 `61d36addd` | 全部 case | `sources.md` 裁决记录 2026-12-01 第 1 行第 ④ 项 |
+| G8 | 零定时器；尾读由 pi 事件触发，不轮询、不监视文件 | 「所有节拍都是**事件驱动**（pipe 分块 / WS 消息到达 / rAF 帧时钟 / ack 驱动的合并），不引入任何定时器（符合 ADR-0190 禁令；rAF 是渲染帧时钟，非判死定时器，项目已用）。」（已批准的性能设计 `../chat-log/streaming-perf-design.md` 第 10 行，亲核；`sources.md` 裁决记录 2026-11-29 第 3 行「零定时器（ADR-0190 禁令；批节拍由 pipe 分块驱动）」） | 机制：尾读挂在 pi 事件拍上（事件边沿触发的确认读）；改动范围由 `git diff --name-only` 推导后静态扫描零命中 | F-S1 | AGENTS.md:85； AGENTS.md:87；`sources.md` 裁决记录 2026-12-01 第 1 行第 ③ 项 |
+| G9 | pi 文件零新增字段；pi 源码与二进制不修改 | 「可以，你这个方案是正确的。」（批准基线；其附属裁决②「放弃向 pi 文件写 `taijiMsgId`」一并生效，`sources.md` 裁决记录 2026-12-01 第 1 行） | 机制：identity-bind 写入侧退役；身份 = 文件行位置（序号）+ entry id，两者都由 pi 分配 | F-S1, F-I1 | AGENTS.md:50； docs/chat-log-filelog/sources.md；`sources.md` 裁决记录 2026-12-01 第 1 行第 ② 项 |
+| G10 | 走 tree-plant full 流程，基线 = dev-0.13.8 并入本分支的合并提交 | 「将 dev 合并到会话分支，然后继续走 tree-plant 进行设计」 | 机制：本目录四文档 + 运行配置 `.tree-plant/chat-log-filelog.json`；范围核对基线 = 合并提交 `61d36addd` | F-T1、F-T2、F-R1、F-R2、F-R3 | `sources.md` 裁决记录 2026-12-01 第 1 行第 ④ 项 |
 
 ### 适用性表
 
@@ -44,7 +44,7 @@
 | runtime 重启后回合展开态与滚动位置重置（key 退回 entry id，与现状一致） | 界面 | 人工验收点：重启 runtime 后切回长会话，确认此前展开的回合回到折叠态、对话流内容完整无重复 |
 | 流式中思考链只显示折叠卡 + 进度 chip；点开后出现正文；结束后折叠卡含全文 | 界面 | F-P4 |
 | 正文流式逐帧可见（批处理下可跳字，不卡顿、不回退、不闪） | 界面 | F-P1；人工验收点：对照 `../chat-log/baseline/perf-before.json` 与枝内 `perf-after.json` 的采样截图与录屏，确认无视觉回退 |
-| 切回 / 重连首屏延迟不劣于改造前 | 性能 | F-N1（`session.history` 往返采样，基线文件 `baseline/resync-before.json`） |
+| 切回 / 重连首屏延迟不劣于改造前 | 性能 | F-N1 | 基线文件 `baseline/resync-before.json` 说明见 acceptance F-N1 行 |
 | 过程卡窗口两侧渐隐视觉不变 | 界面 | F-G1；人工验收点：对照 `../chat-log/baseline/gpu-before-dom.json` 的截图基线逐像素核对渐隐区域 |
 | 错误回合：错误以 assistant 消息呈现、`isGenerating` 复位 | 界面 | F-C6 |
 | Trace 视图 / 撤回 / fork 对 live 消息仍可用（确认帧回填 `piEntryId`） | 界面 | F-I1, F-S3 |
@@ -60,9 +60,9 @@
 
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
-| 甲、现行分支：runtime 内存日志 + core 派生（被替换方案，`../chat-log/design.md`） | runtime 翻译 pi 事件成记录帧，追加进 per-session 内存日志；文件只做冷启动种子；快照从日志折叠；靠种子 / 纪元 / 水位 / 锚 / 身份绑定把副本与文件对齐 | 日志本体 = runtime 进程内存（工具自有，实验命令改写不到）；种子来源 = pi 会话文件（唯一写方 pi，`session-manager.js:812` 亲核）——不可改写；但副本与文件的衔接点可被任何交错改写语义（评审 P1-1 已实证） | 不选。副本不是作者，26 条架构类缺陷全部产生在衔接处；用户 2026-12-01 裁决废弃重做 |
+| 甲、现行分支：runtime 内存日志 + core 派生（被替换方案，`../chat-log/design.md`） | runtime 翻译 pi 事件成记录帧，追加进 per-session 内存日志；文件只做冷启动种子；快照从日志折叠；靠种子 / 纪元 / 水位 / 锚 / 身份绑定把副本与文件对齐 | 日志本体 = runtime 进程内存（工具自有，实验命令改写不到）；种子来源 = pi 会话文件（唯一写方 pi，docs/chat-log/upstream-facts.md 已核实行号； AGENTS.md:50 禁改约束）——不可改写；但副本与文件的衔接点可被任何交错改写语义（评审 P1-1 已实证） | 不选。副本不是作者，26 条架构类缺陷全部产生在衔接处；用户 2026-12-01 裁决废弃重做 |
 | 乙、pi 进程为权威日志源，经 RPC 提供快照与增量 | pi 在 `_appendEntry` 统一发 `entry_appended` 并带下标 | pi 进程内存——不可改写 | 理论最干净，但需要改 pi：`AGENTS.md:50` 明令禁止（亲核）；taiji 运行的是上游编译二进制，改 dist 不生效。仅作参照，不选 |
-| 丙、**文件即日志 + runtime 游标与尾读 + core 前缀派生**（推荐） | pi 会话文件 = 唯一有序日志；runtime 在每个 pi 事件拍从游标续读新增完整行，得到 {序号, entry id, entry} 的确认；快照 = 读文件到末尾 + 当时的在途 / 待确认 / 提示记录；core 派生 = 文件活跃路径前缀（到 W）∪ 序号大于 W 的确认 ∪ 待确认层 ∪ 在途层 | 日志本体 = pi 会话文件（pi 同步追加，`session-manager.js:812`、`:815-820` 亲核）。**可改写**：被委托执行的命令（bash 工具）与并发进程都能写这个文件——保护不靠「改不到」，靠检测：长度缩小 / 首行指纹变化 / `parentId` 断链 → 游标重置、`pathVersion` 递增、整体快照（F-C5 ⑤）。runtime 自身对文件零写点（F-S1 静态扫描）。读游标 = runtime 进程内存（工具自有）——不可改写 | 长期方案。采用。只有一个来源，不需要对齐；代价 = 每拍一次文件 IO（F-N1 预算）、pi 落盘顺序成为依赖（登记进 `docs/pi-semantics.json` + 版本门禁） |
+| 丙、**文件即日志 + runtime 游标与尾读 + core 前缀派生**（推荐） | pi 会话文件 = 唯一有序日志；runtime 在每个 pi 事件拍从游标续读新增完整行，得到 {序号, entry id, entry} 的确认；快照 = 读文件到末尾 + 当时的在途 / 待确认 / 提示记录；core 派生 = 文件活跃路径前缀（到 W）∪ 序号大于 W 的确认 ∪ 待确认层 ∪ 在途层 | 日志本体 = pi 会话文件（pi 同步追加，`../chat-log/upstream-facts.md` 已核实行号；`../../AGENTS.md:50` 禁改约束）。**可改写**：被委托执行的命令（bash 工具）与并发进程都能写这个文件——保护不靠「改不到」，靠检测：长度缩小 / 首行指纹变化 / `parentId` 断链 → 游标重置、`pathVersion` 递增、整体快照（F-C5 ⑤）。runtime 自身对文件零写点（F-S1 静态扫描）。读游标 = runtime 进程内存（工具自有）——不可改写 | 长期方案。采用。只有一个来源，不需要对齐；代价 = 每拍一次文件 IO（F-N1 预算）、pi 落盘顺序成为依赖（登记进 `docs/pi-semantics.json` + 版本门禁） |
 | 丁、core 单一事件仓库（renderer 内存） | runtime 只转发帧与文件快照；core 自己把首入快照与在途帧折叠成日志并维护水位 | renderer 内存——实验命令可经 CDP 改写（可改写） | 不选。首入仍要拼两个来源，mid-turn 双计根因原样保留；桌面、移动壳、btw 线各持一份；renderer 无文件访问权，序号仍只能由 runtime 读出 |
 | 戊、双日志补身份（B 族） | 身份注册表 + 幂等 upsert，保留文件基线与 live 分区两套 | 文件 + renderer 内存两套（可改写） | 不选。用户已否决（`sources.md` 裁决记录 2026-11-28 第 2 行）：本质仍是维护两条日志的一致性 |
 
@@ -301,7 +301,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 
 ## 树形拆分
 
-主干内容（trunk gate 前必须落地，对应基线 §10.1 阶段 1～2）：shared 协议字段（快照 reply 的 `watermark` / `pathVersion` / `pending`，确认帧）；runtime 尾读器最小集（每拍尾读、配对、确认帧、快照附水位）；core 六条规则（`applySnapshotTo`（`store.ts:537`）与 `applyRecord`（`:716-778`）重写，删除五规则、纪元分支、锚拼接；`applyRecordAt`（`:781-785`）只是单条应用，不改）；切回与重连两个入口改走快照 + 确认。主干出口 = F-T1 / F-T2 真机绿 + F-C1 / F-C2 / F-C3 由红变绿。
+主干内容（trunk gate 前必须落地，对应基线 §10.1 阶段 1～2）：shared 协议字段（快照 reply 的 `watermark` / `pathVersion` / `pending`，确认帧）；runtime 尾读器最小集（每拍尾读、配对、确认帧、快照附水位）；core 六条规则（`applySnapshotTo`（`store.ts:537`）与 `applyRecord`（`:716-778`）重写，删除五规则、纪元分支、锚拼接；`applyRecordAt`（`:781-785`）只是单条应用，不改）；切回与重连两个入口改走快照 + 确认。主干出口 = F-T1 / F-T2 真机绿；F-C1 / F-C2 / F-C3（filelog-core 枝轻量）同期由红变绿，作为等价的进程内证据面。
 
 任务根：
 - packages/shared/src/
