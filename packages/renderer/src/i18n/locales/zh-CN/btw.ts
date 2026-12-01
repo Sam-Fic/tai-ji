@@ -31,11 +31,13 @@ export default {
     unreadTitle: '{count} 条未读旁路回复',
     pendingTitle: '{count} 条旁路线待处理',
   },
-  // fork pill 三态（D3 源状态三分支 → pill 口径；数据源 = btw.create reply.forkState）
+  // fork pill 三态（D3 源状态三分支 → pill 口径；数据源 = btw.create reply.forkState）。
+  // none 括号写「未能带入」而非「源不可用」：回落有两种成因（源未落盘 / fork 引导失败），
+  // 源可用但引导失败时「源快照不可用」不成立（issue #80 裁决点⑥，forkState 取值不变）。
   pill: {
     full: '已含主对话快照',
     truncated: '快照截断（进行中 turn 未完整带入）',
-    none: '无快照（源快照不可用）',
+    none: '无快照（未能带入主对话上下文）',
   },
   // M3-c 交互闭环（D8 降级路径：drawer 内联确认条 + 失效提示；第四面状态区已随
   // 2026-10-15 用户裁决退役——btw 状态区恒空，无对应文案键）

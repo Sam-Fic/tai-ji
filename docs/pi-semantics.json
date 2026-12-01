@@ -1109,18 +1109,30 @@
   },
   {
     "id": "PS-51",
-    "claim": "forkFrom 写序：先 writeFileSync(新 header, flag:'wx') 建文件，后同步 appendFileSync 循环逐条复制全部非 header entry——文件可见先于内容写完；复制循环为同步 Node 调用，信号不打断 → 进程退出即写入侧封闭。btw fork bootstrap「await exited 后读到的必是完整静止文件」保证（btw-fork-exec.ts forkViaCliPi 成功分支）以此为承重前提：pi 若改异步/流式落盘即漂移失效，宿主须改为等待可观测写入完成信号。检查逻辑：源空/无 header → throw（CLI 语境 exit 1 'Cannot fork: source session file is empty or invalid'）；header-only 源不 throw，产出仅 header 快照（宿主 inspectSourceState 前置判 empty 更严一档）",
+    "claim": "pi `--mode rpc --fork` 的 fork 交付语义（三断言，btw fork bootstrap 的承重前提）：① forkFrom 写序——先 writeFileSync(新 header, flag:'wx') 排他建文件，后同步 appendFileSync 循环逐条复制全部非 header entry（无 await/流式；header-only 源零 append 仍产出文件；宿主 inspectSourceState 前置判 empty 更严一档）；检查：源空/无 header throw（CLI 语境 exit 1 'Cannot fork: …'）。② RPC 命令只在启动流程末尾处理——createSessionManager 先完成 --fork 的 forkFrom，之后 runRpcMode 才注册 stdin 行读取，能回应命令 = forkFrom 已返回、全部 append 已完成。③ get_state 回应自带 sessionFile = 本次 fork 写出的文件路径；stdin 读到结束符 → shutdown(exitCode=0) → process.exit(0)。taiji forkViaCliPi（RPC 握手交付）以②③为「回应 = 写完、退出码 0 = 交付成立」的判定依据。旧表述「复制循环为同步调用，信号不打断 → 进程退出即写入侧封闭」已删：pi 1.0.0 经第三方库 signal-exit 注册的信号监听把 SIGTERM 推迟到同步循环结束之后重发，这是第三方库副作用而非 pi 契约（issue #80 探针更正①），taiji 已不再向引导进程发任何信号（不依赖该副作用，Windows 亦无此语义）。pi 若改异步/流式落盘或改关停语义即漂移；宿主不做运行时内容比对（issue #80 裁决点③：防同一漂移已有升级探针，两套检查成本对不上保护范围）",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/session-manager.js",
         "symbol": "forkFrom（fork 写序 + 检查）",
-        "note": ":1237 定义 —— :1241-1246 检查（源空 :1241-1242 / 无 header :1245-1246 throw）；:1269 writeFileSync(newSessionFile, header, { flag: 'wx' }) 排他建文件；:1271-1275 for 循环 appendFileSync(newSessionFile, entry) 同步复制全部非 header entry（无 await/流式；header-only 源零 append 仍产出文件）【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": ":1374 定义 —— :1377-1379 源空 throw 'Cannot fork: source session file is empty or invalid'；:1382-1384 无 header throw 'Cannot fork: source session has no header'；:1406 writeFileSync(newSessionFile, header, { flag: 'wx' }) 排他建文件；:1408-1413 for 循环 appendFileSync 同步复制全部非 header entry（无 await/流式；header-only 源零 append 仍产出文件）"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/main.js",
+        "symbol": "createSessionManager（--fork 先于模式分发）",
+        "note": ":285 定义 —— :289 `if (parsed.fork)` 分支（源解析失败 exit 1，:302 forkSessionOrExit 完成 fork）先于 :774 `await runRpcMode(runtime)`：命令循环启动时 fork 已落盘"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/modes/rpc/rpc-mode.js",
+        "symbol": "success/error 帧构造器 + get_state + stdin EOF 关停",
+        "note": ":31-36 success(id, command, data) → { id, type:'response', command, success:true, data? }；:37-39 error(id, command, message) → { id, type:'response', command, success:false, error }（id 原样回带，宿主按 id 配对）；:345-361 get_state case（:360 return success(id, 'get_state', state)，state.sessionFile = session.sessionFile）；:579 shutdown(exitCode=0)（runtimeHost.dispose → process.exit）；:639-641 onInputEnd → void shutdown()；:642 process.stdin.on('end', onInputEnd)——runRpcMode 函数体末尾注册，晚于全部启动流程"
       }
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：packages/runtime/src/services/session/btw-fork-exec.ts forkViaCliPi 成功分支 await 注释（锚点 pi@0.84.4 dist/core/session-manager.js:1237/:1269/:1271-1275）+ inspectSourceState JSDoc；btw-service.ts 设计前提核实块①回指本条。pi 升级重验：forkFrom 是否仍先同步 writeFileSync(header) 后同步 appendFileSync 循环（改异步/流式即漂移——「退出即写入侧封闭」失效）；检查 throw 与 header-only 行为有 durable 探针 packages/runtime/src/services/session/__tests__/btw-pi-fork-semantics.test.ts（forkFrom 实装直驱，断言最终逐字节等价/throw/零 entry 快照）；写序时序本身无探针（时序断言探针化成本高，靠锚点行号复审）"
+      "note": "消费方：packages/runtime/src/services/session/btw-fork-exec.ts forkViaCliPi（握手交付序列、get_state 帧解析、退出码 0 门槛）头注 + btw-service.ts inspectSourceState JSDoc（header-only 更严一档）。pi 升级重验三断言：① forkFrom 是否仍先同步 writeFileSync(header) 后同步 appendFileSync 循环（改异步/流式即漂移——「回应 = 写完」失效）；② createSessionManager 是否仍在 runRpcMode 之前完成 --fork、get_state 是否仍在 :345-361 以 success 帧回带 sessionFile（帧形状或时机漂移 = 宿主握手失败、回落 no-source）；③ stdin 'end' 是否仍触发 shutdown 且退出码 0。进程级漂移有 durable 探针：btw-lifecycle.test.ts「真实 pi 进程级握手探针」（集成门控 TAIJI_TEST_INTEGRATION=1，真 pi 二进制走 forkViaCliPi 全链，断言回应交付 + exit 0 + fork 文件前缀逐条等于源——issue #80 验收 8）；forkFrom 直驱行为（逐字节等价 / throw / header-only 快照）有 btw-pi-fork-semantics describe（默认档）。写序时序本身无独立时序探针（时序断言探针化成本高，靠锚点行号复审）"
     },
     "verifiedWith": "1.0.0"
   },
