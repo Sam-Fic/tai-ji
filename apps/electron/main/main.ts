@@ -314,6 +314,15 @@ const remoteLink = new RemoteLinkController({
       }
     }
   },
+  // 目标迁移（local↔remote 代理端口切换）以重载承载：core 快照仲裁以 supervisor seq
+  // 为幂等基准，同 seq 迁移广播会被跳过；重载后首拉快照天然拿到装饰后的目标端口。
+  onTargetMigration: () => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isLoading()) {
+        win.webContents.reload()
+      }
+    }
+  },
 })
 
 /** createWindow 适配器：把 ctx.windows.generateId 注入 window-factory */

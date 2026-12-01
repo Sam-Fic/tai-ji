@@ -43,12 +43,14 @@ describe('RemoteLinkController', () => {
   /** local 模式快照（getLocalSnapshot 的固定返回；装饰透传断言用同一引用）。 */
   let snapshot: RuntimeTargetSnapshot
   let localRestartCalls = 0
+  let migrationCalls = 0
 
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'remote-link-controller-'))
     broadcasts = []
     clockMs = 1_000_000
     localRestartCalls = 0
+    migrationCalls = 0
     snapshot = { seq: 3, runtimeId: 'local-rt', port: 45001, token: SPAWN_TOKEN }
     controller = makeController()
   })
@@ -74,6 +76,9 @@ describe('RemoteLinkController', () => {
       restartAckTimeoutMs: 150,
       pingIntervalMs: 20,
       reconnectDelaysMs: [20, 20, 20, 20],
+      onTargetMigration: () => {
+        migrationCalls += 1
+      },
     })
   }
 
@@ -356,5 +361,40 @@ describe('RemoteLinkController', () => {
     const outcome = await controller.connect({ kind: 'direct', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
     expect(outcome).toEqual({ ok: true })
     expect(controller.getStatus().phase).toBe('connected')
+  })
+
+  describe('目标迁移回调（M1 重载承载：进入/离开 remote 各触发一次）', () => {
+    it('connect 成功触发一次；remote 内断开→重连回 connected 不再触发；disconnect 迁回再触发', async () => {
+      await runtime.start()
+      expect((await controller.connect({ kind: 'direct', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })).ok).toBe(true)
+      expect(migrationCalls).toBe(1)
+
+      // remote 内断线重连往返（reconnecting → connected）：不重复触发
+      runtime.dropAllClients()
+      await waitFor(() => controller.getStatus().phase === 'connected')
+      expect(migrationCalls).toBe(1)
+
+      await controller.disconnect()
+      await waitFor(() => controller.getStatus().phase === 'idle')
+      expect(migrationCalls).toBe(2)
+    })
+
+    it('首连即失败（auth 被拒）从未迁移过，不触发', async () => {
+      await runtime.start({ rejectAuth: true })
+      const outcome = await controller.connect({ kind: 'direct', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
+      expect(outcome.ok).toBe(false)
+      await waitFor(() => controller.getStatus().phase === 'failed')
+      expect(migrationCalls).toBe(0)
+    })
+
+    it('已迁移后上游断开且重连不能收敛（failed）→ 触发迁回', async () => {
+      await runtime.start()
+      expect((await controller.connect({ kind: 'direct', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })).ok).toBe(true)
+      expect(migrationCalls).toBe(1)
+      runtime.behavior.rejectAuth = true
+      runtime.dropAllClients()
+      await waitFor(() => controller.getStatus().phase === 'failed')
+      expect(migrationCalls).toBe(2)
+    })
   })
 })

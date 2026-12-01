@@ -83,6 +83,13 @@ export interface RemoteLinkControllerDeps { // oe-exempt:20261201:framework:DI �
   pingIntervalMs?: number
   /** 重连退避序列（第 N 次尝试前的等待，越界取最后一项；缺省 1s/2s/4s/8s 公式）。 */
   reconnectDelaysMs?: number[]
+  /**
+   * 连接目标迁移回调：idle↔connected 边界（首连成功 / 断开 / 首连失败清场）各触发一次。
+   * 为什么存在：core applyTargetSnapshot 以 supervisor seq 为幂等基准，controller 透传
+   * seq 时同 seq 迁移广播被跳过——renderer 靠「重载后首拉快照」拿到代理端口（M1 裁决，
+   * main.ts 注入窗口 reload）。remote 内部 reconnecting→connected 不触发（migrated 标记）。
+   */
+  onTargetMigration?: () => void
 }
 
 export class RemoteLinkController {
@@ -103,6 +110,8 @@ export class RemoteLinkController {
   private rttMs: number | undefined = undefined
   private reconnectAttempt = 0
   private failure: { kind: RemoteLinkFailureKind; detail: string } | null = null
+  /** 迁移边标记：remote 会话存活期 = true（进入 connected 置位、离开/终结触发迁回后复位）。 */
+  private migrationActive = false
 
   // ── 持有物 ──────────────────────────────────────────────────
   private proxy: LocalProxyServer | null = null
@@ -282,6 +291,10 @@ export class RemoteLinkController {
 
     // 5) connected 收尾：存档回写 / 直连落存档（name 缺省用 hostInfo.hostname）
     this.setPhase('connected')
+    if (!this.migrationActive) {
+      this.migrationActive = true
+      this.deps.onTargetMigration?.()
+    }
     if (recordId !== null) this.hosts.recordConnected(recordId, this.now())
     if (input.kind === 'direct' && input.save) {
       this.hosts.save({
@@ -300,6 +313,7 @@ export class RemoteLinkController {
   /** 首连失败的统一收尾：清持有物 + failed 态 + 广播（状态 + 本地快照恢复）。 */
   private failConnect(kind: RemoteLinkFailureKind, detail: string): RlConnectOutcome {
     void this.teardownRemoteState()
+    this.fireTargetMigrationOnce()
     this.phase = 'failed'
     this.failure = { kind, detail }
     this.pushStatus()
@@ -310,9 +324,22 @@ export class RemoteLinkController {
   private async doDisconnect(): Promise<void> {
     if (this.phase === 'idle') return
     await this.teardownRemoteState()
+    this.fireTargetMigrationOnce()
     this.failure = null
     this.setPhase('idle')
     this.broadcastRuntimePort()
+  }
+
+  /**
+   * 迁移边触发（方向化）：进入 remote 会话（首连 connected）标记 active 并触发；
+   * 离开 remote（断开 / 会话终结失败）复位并触发迁回。remote 内 reconnecting→connected
+   * 往返不触发（active 已置位）；首连即失败从未迁移过，不触发。缺省 = 无迁移动作。
+   */
+  private fireTargetMigrationOnce(): void {
+    if (this.migrationActive) {
+      this.migrationActive = false
+      this.deps.onTargetMigration?.()
+    }
   }
 
   // ── rl:restart-runtime ───────────────────────────────────────
@@ -625,6 +652,7 @@ export class RemoteLinkController {
   /** 已建立会话失败的终态收尾（重连不可收敛三类 / 目标缺失）：teardown + failed + 广播。 */
   private failCurrent(kind: RemoteLinkFailureKind, detail: string): void {
     void this.teardownRemoteState()
+    this.fireTargetMigrationOnce()
     this.phase = 'failed'
     this.failure = { kind, detail }
     this.pushStatus()
