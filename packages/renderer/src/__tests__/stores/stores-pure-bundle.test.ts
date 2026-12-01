@@ -108,12 +108,15 @@ describe('sidebar store 两事实源合成（userCollapsed || viewportNarrow）'
     expect(fresh.collapsed).toBe(false)
   })
 
-  it('窄窗强制态下 toggle（含重复点击）→ 意图=展开，仍折叠；意图无变化不写盘；强制解除后弹回', async () => {
+  it('窄窗强制态下 toggle（含重复点击）→ 意图=展开，仍折叠，每次点击发出展开请求；意图无变化不写盘；强制解除后弹回', async () => {
     const sidebar = useSidebarStore()
     sidebar.viewportNarrow = true
+    expect(sidebar.narrowExpandRequestCount).toBe(0)
     sidebar.toggleCollapsed()
     expect(sidebar.userCollapsed).toBe(false)
     expect(sidebar.collapsed).toBe(true)
+    // 每次点击都是一次展开请求：壳层（useSidebarNarrowExpandHint）据此弹提示，点击不再零反应（#79）
+    expect(sidebar.narrowExpandRequestCount).toBe(1)
     // 重复点击：窄窗强制态下按钮可见形态恒为「展开」，每次点击都表达展开意图，意图位不翻转回收起
     // （对「无条件翻转意图位」类错误实现，上一行的单次断言已先红——偶数次点击会恢复奇偶性）
     sidebar.toggleCollapsed()
@@ -121,11 +124,22 @@ describe('sidebar store 两事实源合成（userCollapsed || viewportNarrow）'
 
     expect(sidebar.userCollapsed).toBe(false)
     expect(sidebar.collapsed).toBe(true)
+    expect(sidebar.narrowExpandRequestCount).toBe(2)
     // 意图位无实际变化（false→false）不触发持久化：盘上无值与读侧回落 false 一致
     expect(localStorage.getItem('taiji:side-collapsed')).toBe(null)
 
     sidebar.viewportNarrow = false
     expect(sidebar.collapsed).toBe(false)
+  })
+
+  it('非窄窗态 toggle 不发窄窗展开请求（计数恒 0）', async () => {
+    const sidebar = useSidebarStore()
+    sidebar.toggleCollapsed()
+    expect(sidebar.collapsed).toBe(true)
+    sidebar.toggleCollapsed()
+    await nextTick()
+    expect(sidebar.collapsed).toBe(false)
+    expect(sidebar.narrowExpandRequestCount).toBe(0)
   })
 })
 

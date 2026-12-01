@@ -184,6 +184,7 @@
 
 - **差异**：960px 断点按 CSS px（DIP）判定——语义三平台一致，但用户感知的物理触发窗宽不同；侧栏 clamp [200,480] / 步长 16px 在 DPI 缩放下拖拽手感不同。
 - **判定**：接受（OS 缩放策略差异，非缺陷）。
+- **关联约束（issue #79）**：首启默认窗口宽度必须大于本阈值——首启尺寸随关窗持久化，落进断点 = 从不调窗的用户每次启动都是强制收起态，且窄窗内展开按钮不生效。阈值 `NARROW_WINDOW_MAX_WIDTH_PX` 与默认宽度下限 `DEFAULT_MIN_WINDOW_WIDTH_PX`（阈值 + 40 余量）同在 `packages/shared/src/constants.ts`，下限由阈值派生；不变量「下限 > 阈值」由 `packages/shared/__tests__/constants.test.ts` 检查，公式期望值由 `apps/electron/main/test/window-state.test.ts` 锁定。改阈值即同步移动下限，两侧不得各写字面量。
 - **退役条件**：用户反馈折叠行为不符合预期。
 
 ### 4.3 桌面壳视口高度（os-capability）
