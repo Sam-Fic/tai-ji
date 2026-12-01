@@ -49,8 +49,12 @@ export async function flushCompactionPersistSignal(
     send: (m: ServerMessage) => void
     appendChatLogEntry?: (entry: unknown, key?: string) => void
     getPiEntries?: () => Promise<readonly unknown[] | undefined>
+    /** 拉取前捕获的纪元身份；await 后必须仍一致才允许落账 / 广播。 */
+    epoch?: number
+    currentEpoch?: () => number
   },
 ): Promise<void> {
+  const capturedEpoch = deps.currentEpoch?.()
   const payload = frame.payload as { customType?: string; details?: Record<string, unknown> } | undefined
   const signal = payload?.customType === SMART_CONTEXT_NOTICE_CUSTOM_TYPE
     ? parseCompactionPersistSignal(payload.details)
@@ -75,6 +79,12 @@ export async function flushCompactionPersistSignal(
     console.warn(
       `[event-interpreter] compaction persist signal: entry pull failed (record skipped): ${toErrorMessage(err)}, sid=${deps.sessionId}`,
     )
+  }
+  if (capturedEpoch !== undefined && deps.currentEpoch?.() !== capturedEpoch) {
+    console.warn(
+      `[event-interpreter] compaction persist signal: late callback discarded after epoch change (${capturedEpoch} -> ${deps.currentEpoch?.()}), sid=${deps.sessionId}`,
+    )
+    return
   }
   if (entry !== undefined) deps.appendChatLogEntry?.(entry)
   deps.send(frame)

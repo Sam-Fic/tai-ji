@@ -1005,6 +1005,7 @@ async function main(): Promise<void> {
         const data = msg.data as { entries?: unknown[] } | undefined
         return data?.entries
       },
+      chatLogEpoch: () => sessionLogRegistry.get(sessionId)?.epoch,
       // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
       // workflow-record）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，

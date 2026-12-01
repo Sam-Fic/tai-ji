@@ -64,6 +64,33 @@ async function flushAsync(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0))
 }
 
+describe('A2 epoch identity', () => {
+  it('跨 epoch 的迟到 compaction 拉取不写日志、不广播', async () => {
+    const registry = new SessionLogRegistry()
+    const bus = new MessageBus(undefined, undefined, undefined, registry)
+    const sent: ServerMessage[] = []
+    let release!: (entries: unknown[]) => void
+    const gate = new Promise<unknown[]>((resolve) => { release = resolve })
+    const interp = new EventInterpreter(SID, {
+      send: (m) => { sent.push(m); bus.publish(SID, m) },
+      getPiEntries: () => gate,
+      chatLogEpoch: () => registry.get(SID)?.epoch,
+      appendChatLogEntry: (entry) => bus.appendChatLogRecord!(SID, { kind: 'entry', key: '', payload: entry }),
+    })
+    registry.seed(SID, [], { anchorEntryId: null, baseSeq: bus.reserveSeq(SID, 1), truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+    interp.interpret([customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c-old'))])
+    const log = registry.get(SID)!
+    const epochSeq = bus.reserveSeq(SID, 1)
+    log.flipEpoch('revoke', epochSeq)
+    log.reseed([messageEntry('new')], { anchorEntryId: 'new', baseSeq: epochSeq, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+    release([compactionEntry('c-old', 'OLD BRANCH SUMMARY', 1)])
+    for (let i = 0; i < 8; i += 1) await Promise.resolve()
+    expect(log.epoch).toBe(2)
+    expect(log.recordsSnapshot.some((r) => (r.payload as { summary?: string })?.summary === 'OLD BRANCH SUMMARY')).toBe(false)
+    expect(sent).toEqual([])
+  })
+})
+
 describe('C1 落盘信号分诊 → 合成 message.compactionSummary 帧', () => {
   it('命中（customType + source + compactionId）→ 按该 entry 合成帧，customStart 帧照发前端', async () => {
     const entries = [messageEntry('m1'), compactionEntry('c-old', '旧摘要', 1000), compactionEntry('c-new', '本次摘要', 9000)]

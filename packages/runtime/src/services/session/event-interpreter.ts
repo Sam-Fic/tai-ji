@@ -562,6 +562,8 @@ export interface EventInterpreterOptions {
    * 不发帧（warn 留痕），重开会话仍可见分界行（reload 通路无依赖）。
    */
   getPiEntries?: () => Promise<readonly unknown[] | undefined>
+  /** 拉取前的会话日志纪元；用于拒绝跨 epoch 的迟到 compaction 回调。 */
+  chatLogEpoch?: () => number | undefined
   /**
    * chat-log 记录追加（T-b2；组合根注入 messageBus.appendChatLogRecord 的 per-session 包装）。
    *
@@ -1452,11 +1454,15 @@ export class EventInterpreter {
       send: (m: ServerMessage) => void
       appendChatLogEntry?: (entry: unknown, key?: string) => void
       getPiEntries?: () => Promise<readonly unknown[] | undefined>
+      chatLogEpoch?: () => number | undefined
+      currentEpoch?: () => number | undefined
     } = {
       sessionId: this.sessionId,
       send: (m) => this.opts.send(m),
       appendChatLogEntry: this.opts.appendChatLogEntry,
       getPiEntries: this.opts.getPiEntries,
+      chatLogEpoch: this.opts.chatLogEpoch,
+      currentEpoch: this.opts.chatLogEpoch,
     }
     return flushCompactionPersistSignal(frame, deps)
   }
