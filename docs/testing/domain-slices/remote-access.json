@@ -5,7 +5,8 @@
     "runtime",
     "electron",
     "mobile",
-    "shared"
+    "shared",
+    "renderer"
   ],
   "scope": {
     "runtime": [
@@ -22,6 +23,13 @@
       "packages/shared/src/remote-access.ts",
       "packages/shared/src/remote-link.ts",
       "packages/shared/src/readiness.ts"
+    ],
+    "renderer": [
+      "packages/renderer/src/components/remote-link/**",
+      "packages/renderer/src/stores/remote-link.ts",
+      "packages/renderer/src/composables/useRemoteLink.ts",
+      "apps/electron/main/remote-link/**",
+      "apps/electron/main/gateway/remote-link-handlers.ts"
     ]
   },
   "tests": [
@@ -64,7 +72,14 @@
     "packages/mobile-renderer/src/shell/__tests__/use-visual-viewport.test.ts",
     "packages/shared/src/__tests__/readiness.test.ts",
     "packages/shared/src/__tests__/remote-access.test.ts",
-    "packages/shared/src/__tests__/remote-link.test.ts"
+    "packages/shared/src/__tests__/remote-link.test.ts",
+    "apps/electron/main/test/remote-link-validators.test.ts",
+    "apps/electron/main/test/remote-link-host-store.test.ts",
+    "apps/electron/main/test/remote-link-proxy.test.ts",
+    "apps/electron/main/test/remote-link-controller.test.ts",
+    "apps/electron/main/test/remote-link-handlers.test.ts",
+    "packages/renderer/src/composables/__tests__/use-remote-link.test.ts",
+    "packages/renderer/src/components/remote-link/__tests__/RemoteLinkDialog.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

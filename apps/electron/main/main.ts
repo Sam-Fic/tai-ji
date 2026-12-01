@@ -62,7 +62,7 @@
 import path from 'node:path'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { app, protocol, net, BrowserWindow, crashReporter } from 'electron'
+import { app, protocol, net, BrowserWindow, crashReporter, safeStorage } from 'electron'
 import { DEV_PORT_OFFSET, BROWSER_STATE } from '@taiji/shared'
 import type { CrashJournalWriter, LaunchResult } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
@@ -89,6 +89,9 @@ import { fixPathEnv } from './supervisor/shell-env.js'
 import { flushStderrSink } from './supervisor/process-control.js'
 import { initMainLogger, closeMainLogger, mainLogger } from './logs/main-logger.js'
 import { initCrashJournal, crashJournal } from './logs/crash-journal.js'
+import { RemoteLinkController } from './remote-link/controller.js'
+import { RemoteHostStore } from './remote-link/host-store.js'
+import { attachRuntimePortSnapshotDecorator } from './remote-link/send-decorator.js'
 import { buildLocalFileFetchUrl, probeLocalFileUrlPathname } from './utils/local-file-prefixes.js'
 import { resolveDevDataDir } from './utils/dev-data-dir.js'
 import { resolvePackagedDataDir } from './utils/packaged-data-dir.js'
@@ -293,10 +296,34 @@ const browserViewManager = new BrowserViewManager(windows, (sid, state) => {
   }
 })
 
+// ── 远程互连 RuntimeLink（desktop-remote-connect M1，方案 B main 统一网关）────
+// 组装：存档（safeStorage 加密 remote-hosts.json）+ 控制器（上游 WS + 本地代理 +
+// 状态机）。local 未连远程时零持有物（无 socket/timer）、快照原样透传——现有
+// supervisor 快照链路行为零变化；remote 活跃期快照装饰（port=代理端口等三字段）
+// 经 snapshotDecorator 注入两路：get-runtime-target-snapshot 读口（gateway）与
+// RUNTIME_PORT 推送（send 装饰器，下方 createWindowFn 建窗时安装）。
+const remoteHostStore = new RemoteHostStore({ safeStorage })
+const remoteLink = new RemoteLinkController({
+  hosts: remoteHostStore,
+  getLocalSnapshot: () => ctx.runtime.targetSnapshot,
+  restartLocalRuntime: () => ctx.runtime.restartRuntime(),
+  broadcast: (channel, payload) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload)
+      }
+    }
+  },
+})
+
 /** createWindow 适配器：把 ctx.windows.generateId 注入 window-factory */
 const createWindowFn = (options?: { windowId?: string; sessionId?: string; isMainWindow?: boolean }) =>
   createWindow(options, { isDev, generateId: () => ctx.windows.generateId() })
-    .then(({ win }) => win)
+    .then(({ win }) => {
+      // RUNTIME_PORT 推送装饰挂点（每窗口一次；local 态装饰器为 null 直通，零行为差）
+      attachRuntimePortSnapshotDecorator(win.webContents, () => remoteLink.snapshotDecorator())
+      return win
+    })
 
 // ── 注册 IPC ─────────────────────────────────────────────────────
 // Release 检测器（自动升级检测后端）：多源逐源检查（update-multi-source §4.2①-⑥）
@@ -315,6 +342,7 @@ registerIpcHandlers({
   browserViewManager,
   releaseChecker,
   updateOrchestrator,
+  remoteLink,
   getLaunchResult: async () => {
     const result = launchResultCache
     launchResultCache = null // consumed 一次性
@@ -492,6 +520,9 @@ app.on('before-quit', (event) => {
   // （无活跃下载时 no-op；半下载产物由 .downloading 后缀 + sha256 校验兜底）
   killActiveCurlDownloads()
   event.preventDefault()
+  // 远程互连清场（desktop-remote-connect M1）：断上游 + 停本地代理 + 清退避/心跳定时器。
+  // best-effort 不阻塞退出链（socket 随进程消亡；dispose 置 idle 不广播——退出上下文无消费方）
+  void remoteLink.dispose()
   // W-Proc2 + W2：runtime stop 已 end() stderrSink；此处 flush 关闭残留写流（destroy
   // 即返回）。stop() 路径未触发（runtime 自然退出）时此 flush 是流关闭的唯一保障。
   void ctx.runtime.stop()
