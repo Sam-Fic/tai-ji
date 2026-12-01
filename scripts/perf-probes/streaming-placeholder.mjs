@@ -54,7 +54,7 @@ async function domState() {
   return JSON.parse(r.result?.value ?? '{}')
 }
 
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 console.log('[probe] prompt submitted, polling streaming placeholder...')
 

@@ -185,7 +185,7 @@ if (flags.profile) {
   await cdp.send('Profiler.enable')
   await cdp.send('Profiler.start')
 }
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 console.log('[churn] prompt submitted, waiting for stream start…')
 // 等流式真正开始（首个 assistant 内容），避免把「空窗」当成 0 调用
