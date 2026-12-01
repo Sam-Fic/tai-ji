@@ -291,8 +291,11 @@ function check(label, ok, detail) {
       } catch {
         continue
       }
-      for (const match of code.matchAll(/\bappendEntry\s*\(\s*['"]([^'"]+)['"]/g)) {
-        if (channels.includes(match[1])) writeHits.push(`${rel} -> ${match[1]}`)
+      const constants = new Map([...code.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*['"]([^'"]+)['"]/g)].map((match) => [match[1], match[2]]))
+      for (const match of code.matchAll(/\bappendEntry\s*\(\s*([^,)\n]+)/g)) {
+        const arg = match[1].trim()
+        const channel = arg.startsWith("'") || arg.startsWith('"') ? arg.slice(1, -1) : constants.get(arg)
+        if (channels.includes(channel)) writeHits.push(`${rel} -> ${channel}`)
       }
     }
   }

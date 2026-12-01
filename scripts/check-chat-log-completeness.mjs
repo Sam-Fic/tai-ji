@@ -58,7 +58,7 @@ export function findUnregisteredDirectInserts(repoRoot) {
     for (const { abs, rel } of sourceFiles(`${repoRoot}/${sourceRoot}`)) {
       const text = readFileSync(abs, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
       const patterns = [
-        ['appendSystemNotice', /\.appendSystemNotice\s*\(/],
+        ['appendSystemNotice', /\bappendSystemNotice\s*\(/],
         ['liveOnly', /\bliveOnly\s*:\s*true\b/],
       ]
       for (const [kind, pattern] of patterns) {

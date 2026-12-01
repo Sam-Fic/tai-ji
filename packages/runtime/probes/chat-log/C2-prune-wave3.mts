@@ -17,3 +17,11 @@ if (deltas.length !== 0) {
   process.exit(1)
 }
 console.log('OK: C2 body subscription is key-scoped', JSON.stringify(deltas))
+c.offer('s1', { key: 'a-old', contentIndex: 0, type: 'thinking', from: 0, text: 'requested-thinking' })
+await Promise.resolve()
+const requested = frames.flatMap((f) => f.payload.deltas ?? [])
+if (!requested.some((delta) => (delta as { text?: string }).text === 'requested-thinking')) {
+  console.log('FAIL: C2 requested body delta was not delivered', JSON.stringify(requested))
+  process.exit(1)
+}
+console.log('OK: C2 requested key still receives body deltas')
