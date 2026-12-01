@@ -1731,7 +1731,7 @@ describe("useChat", () => {
       f.dispose()
     })
 
-    it('editAndResend：hook 否决（message_blocked）→ 抑制 sendFailed toast', async () => {
+    it('editAndResend：hook 否决（message_blocked，c2 受理阶段、树未动族）→ sendFailed toast 承载原因', async () => {
       const f = makeFixture()
       await f.useChat.send('sb3', textToSegments('old'))
       const userMsgId = f.chatStore.getMessages('sb3').find((m) => m.role === 'user')!.id
@@ -1741,7 +1741,12 @@ describe("useChat", () => {
         Object.assign(new Error('Message blocked by plugin hook'), { code: 'message_blocked' }),
       )
       await expect(f.useChat.editAndResend('sb3', userMsgId, textToSegments('edited'))).resolves.toBe(false)
-      expect(f.toast.error).not.toHaveBeenCalled()
+      // c2 outbox 先行重排（wave-2.5）：hook 否决发生在受理阶段（信令之前），树未动族收敛 =
+      // 重拉 + 回填 + toast（原因段承载 envelope message——重拉抹掉已广播气泡，toast 是唯一可见面）
+      expect(f.toast.error).toHaveBeenCalledTimes(1)
+      // toast 落 sendFailed 键且原因段承载 envelope message（本 fixture 的 t 以 JSON 插值 {msg}）
+      expect(String(f.toast.error.mock.calls[0]?.[0])).toContain('composable.sendFailed')
+      expect(String(f.toast.error.mock.calls[0]?.[0])).toContain('Message blocked by plugin hook')
       f.dispose()
     })
 

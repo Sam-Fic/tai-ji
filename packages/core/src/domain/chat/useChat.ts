@@ -31,7 +31,7 @@ import { historyWindowFromReply } from './truncated-window'
 import { isVirtualKey } from './lru'
 import { disposeImageCacheForSession } from './image-cache'
 import { toErrorMessage } from '../../utils/error-message'
-import { randomUuid } from '../../utils/random-uuid'
+import { issueMessageClientUuid } from './message-client-uuid'
 import type { EnsureStreamSubDeps, SessionLiveStateLike, SessionStoreLike, UseChatDeps } from './use-chat-types'
 import type { DeliveryFrameEntry, DeliveryCancelReply, DeliverySubmitReply } from './api-port'
 import type { RevokeMessageErrorCode } from '@taiji/shared'
@@ -107,8 +107,9 @@ const EDIT_RESEND_FAILED_CODE = 'edit_resend_failed'
 /**
  * [edit-resend] editAndResend 的其余已分类 envelope 码闭集（失败收敛表「其他已分类 envelope」
  * 行的重拉族成员——树未回退/装配层失败，runtime 无树变更呈现）。message_blocked /
- * delivery_unsupported 不在列：两码在 catch 前置分支按「树已回退」族先行处理（不重拉）；
- * edit_resend_failed 不在列：A-01-05 wave-1 修复移入「重拉 + toast」族（上方专用分支）。
+ * delivery_unsupported 不在列：两码在 catch 前置分支按「受理阶段、树未动」族先行处理
+ *（c2 wave-2.5——重拉 + 回填 + toast，hook 否决/未接线发生在信令之前）；edit_resend_failed
+ * 不在列：A-01-05 wave-1 修复移入「重拉 + toast」族（上方专用分支）。
  * 传输级判别复用 isTransportLevelFailure（code 缺失/不在列 = transport 级 → toast 兜底）。
  */
 const EDIT_RESEND_CLASSIFIED_CODES: readonly string[] = [
@@ -727,11 +728,11 @@ async function convergeEditResendReplyFailure(
 
 /**
  * [edit-resend] catch 臂失败收敛（B10 失败收敛表第 3-5 行的模块级编排体，同上形态）：
- * envelope 码分族——「树已回退」族（message_blocked hook 否决 / delivery_unsupported 内核
- * 未接线）不重拉 history（runtime 已广播错误气泡，重拉会把气泡抹回基线——难点 2「气泡
- * 保留」破坏面），编辑稿回填 + toast 抑制（message_blocked）/ warn（delivery_unsupported）；
+ * envelope 码分族——message_blocked（hook 否决）/ delivery_unsupported（内核未接线）在 c2
+ * outbox 先行重排后发生在受理阶段（树未动族）：重拉 history + 回填 + toast（sendFailed 承载
+ * envelope 原因——重拉会把 runtime 已广播的错误气泡抹回基线，toast 是唯一可见面）；
  * edit_resend_failed（A-01-05 wave-1 修复）：编排抛错兜底码，含树已回退后的抛错形态，
- * 移出「树未变抑制 toast」族 → 重拉 + toast（nav-failed 同文案）+ 回填；
+ * 重拉 + toast（nav-failed 同文案）+ 回填；
  * 其余族（树未回退/不确定/传输级/其他已分类 envelope）重拉 + 回填；传输级保守 sendFailed
  * toast 兜底；vid 门专属文案既有保留。
  */
@@ -750,15 +751,20 @@ async function convergeEditResendRpcFailure(
   }
   const code = (e as { code?: unknown } | null)?.code
   if (code === BLOCKED_CLASSIFIED_CODE) {
-    // hook 否决（树已回退族）：气泡是权威呈现（dispatcher 已广播 message.error），
-    // 不重拉、不 toast——保留气泡 + 回填编辑稿。
+    // hook 否决（c2 重排后 = 受理阶段、树未动族）：重拉 + 回填 + toast——重拉会抹掉
+    // runtime 已广播的错误气泡（难点 2 基线合并），toast 的原因段承载 hook 拒绝原因
+    //（envelope message），不再依赖气泡呈现。
+    await refetchHistoryBestEffort(sid, chat, deps)
+    deps.toast.error(deps.t('composable.sendFailed', { msg: toErrorMessage(e) }))
     restoreEditDraftBestEffort(deps, sid, promptText)
     return
   }
   if (code === DELIVERY_UNSUPPORTED_CODE) {
-    // 内核未接线（树已回退族，组合根异常形态）：同不重拉；console.warn 留装配异常
-    // 排查线索（既有规则），无 toast（树回退事实与编辑稿已收敛，无用户动作可指导）。
-    console.warn(`[useChat] editAndResend delivery kernel unwired (tree rewound, draft restored, sid=${sid})`, e)
+    // 内核未接线（c2 重排后 = 受理阶段、树未动族，组合根异常形态）：重拉 + 回填 + toast；
+    // console.warn 留装配异常排查线索（既有规则）。
+    console.warn(`[useChat] editAndResend delivery kernel unwired (tree untouched, draft restored, sid=${sid})`, e)
+    await refetchHistoryBestEffort(sid, chat, deps)
+    deps.toast.error(deps.t('composable.sendFailed', { msg: toErrorMessage(e) }))
     restoreEditDraftBestEffort(deps, sid, promptText)
     return
   }
@@ -1231,14 +1237,15 @@ export function createUseChat(deps: UseChatDeps) {
     // clientUuid 前移生成（u-<uuid>）：作为 submitSegments 的条目 id（session.delivery 帧 /
     // 送达回执标记 / morph 的身份锚 + clientUuid ↔ pi userEntryId 映射），受理确认后同一 id
     // 上屏气泡（appendUser 显式 id 入参，气泡 id = 内核条目 id 契约不变）。
-    // randomUuid（secure-context 安全包装）：移动壳经 LAN http 访问时 isSecureContext=false，
+    // 发号走 issueMessageClientUuid 单点（P-06-03 wave-2.5）：内部经 randomUuid
+    // secure-context 安全包装——移动壳经 LAN http 访问时 isSecureContext=false，
     // 直调 crypto.randomUUID 为 undefined 抛 TypeError → send 恒 false（移动端「未送达」）。
-    // crypto.randomUUID 是 secure-context-only API，一切非 https 环境的调用点必须走本包装。
     // [remote-use-mobile-v2 §7.1 发送幂等口径一] clientUuidOverride：调用方可注入幂等键
     // （「未送达重发」复用失败尝试的 uuid，runtime 按 clientUuid 幂等防已受理回执丢失双发）；
     // 缺省 undefined = 既有生成路径逐字节不变（桌面消费方零改动）。注入值须为 `u-<uuid>`
-    // 形态（与标记正则 u-[0-9a-fA-F-]{36} 兼容），由调用方（壳层 Composer）以 randomUuid 构造。
-    const clientUuid = clientUuidOverride ?? `u-${randomUuid()}`
+    // 形态（与 runtime 签发入口 isMessageClientUuid 校验同谓词），由调用方（壳层 Composer）
+    // 以 randomUuid 构造，形态失配在 wire 边界拒收。
+    const clientUuid = clientUuidOverride ?? issueMessageClientUuid()
     ensureStreamSubscription(sid, chat, session, subDeps)
     // S4：复用调用方算过的 promptText，避免 submitSegments 内部再调一次 segmentsToPrompt。
     const reply = await submitSegments(sid, segments, clientUuid, promptText)
@@ -1596,9 +1603,10 @@ export function createUseChat(deps: UseChatDeps) {
    * - reply edited:false（七码 = 撤回六码 + content-blocked 载荷守卫码）：树未回退或不确定
    *   → 重拉 history（reconcileHistory 回到事实状态——树未回退时旧消息由基线补回，nav-failed
    *   不确定态由基线裁决）+ 编辑稿回填 + 按码 toast（EDIT_RESEND_ERROR_TOAST_KEYS 新键集）；
-   * - envelope message_blocked / delivery_unsupported：树已回退且 runtime 已广播错误气泡
-   *   → 不重拉（重拉会把气泡抹回基线，破坏难点 2 的「气泡保留」）、保留气泡、编辑稿回填、
-   *   toast 抑制（message_blocked 既有规则）/ console.warn（delivery_unsupported 既有规则）；
+   * - envelope message_blocked / delivery_unsupported：c2 outbox 先行重排（wave-2.5）后两码
+   *   发生在受理阶段（信令之前）→ 树未动族：重拉 history + 编辑稿回填 + sendFailed toast
+   *  （原因段 = envelope message——重拉会抹掉 runtime 已广播的错误气泡，toast 是唯一可见面；
+   *   delivery_unsupported 另 console.warn 留装配线索）；
    * - envelope edit_resend_failed（A-01-05 wave-1 修复）：编排抛错兜底码，含树已回退后的
    *   抛错形态 → 重拉 history + 编辑稿回填 + toast（nav-failed 同文案——原「树未变抑制
    *   toast」族处置会把回退后抛错吞成零提示）；
@@ -1629,7 +1637,7 @@ export function createUseChat(deps: UseChatDeps) {
     // 入流的新 user）
     chat.truncateFrom(sessionId, userMessageId, true)
     // 新消息 clientUuid（内核条目 id / 出站标记身份源，与 send 同源生成）
-    const clientUuid = `u-${randomUuid()}`
+    const clientUuid = issueMessageClientUuid()
     // 段准备与 send 同源（sidecar + msg-id-mapper 标记，富消息重开 badge 回填不降级）
     const { markedPromptText, needsBackfill } = prepareSubmitPayload(deps, sessionId, segments, clientUuid, promptText)
     try {

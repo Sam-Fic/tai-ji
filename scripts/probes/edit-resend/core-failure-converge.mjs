@@ -7,13 +7,16 @@
  *（store.applyMessageEvent → effects registry terminalErrorEffect）注入——「runtime 已广播
  * 错误气泡」的真实 core 侧事实。
  *
- * 哨兵（acceptance 断言清单 B10 行为准）：
+ * 哨兵（acceptance 断言清单 B10 行为准；c2 outbox 先行重排 wave-2.5 同步——message_blocked /
+ * delivery_unsupported 发生在受理阶段（树未动族）：重拉 + 回填 + toast 承载原因）：
  *   SUCCESS_PATH_TRUNCATE_THEN_ACCEPT  端口替身被调用时目标及其后消息已不在分区；reply 后
  *                                      新 user 气泡在分区尾部、inflight = 1
  *   TREE_UNCHANGED_REFETCHED           edited:false 六码逐一 + 传输级 reject → getHistory
  *                                      各恰好一次且分区经 reconcileHistory 恢复
- *   TREE_REWOUND_BUBBLE_KEPT           message_blocked 拒绝 + 错误气泡已在分区 → getHistory
- *                                      未被调用、气泡仍在分区
+ *   BLOCKED_REFETCHED_REASON_TOASTED   message_blocked 拒绝（受理阶段、树未动）→ getHistory
+ *                                      恰一次、分区恢复、sendFailed toast 承载原因、气泡不保留
+ *   UNSUPPORTED_REFETCHED              delivery_unsupported → getHistory 恰一次 + sendFailed
+ *                                      toast + 回填（warn 留装配线索）
  *   DRAFT_RESTORED_ON_EVERY_FAILURE    每种失败 restoreDraft 恰一次且 text = 编辑稿全文
  *
  * 运行（acceptance case 表命令，cwd = packages/core）：
@@ -111,7 +114,8 @@ function buildHarness(opts = {}) {
       warning: () => {},
       info: () => {},
     },
-    t: (k) => k,
+    // 最小插值（{msg} 段回填）——toast 原因段承载断言的数据面（真实 i18n 语义的键级近似）
+    t: (k, params) => (params && params.msg !== undefined ? `${k}:${params.msg}` : k),
     restoreDraft: (s, payload) => restoreDraftCalls.push({ sid: s, ...payload }),
   }
   const useChat = createUseChat(deps)
@@ -177,7 +181,7 @@ function draftCallsFor(h) {
     const result = await h.submitEdit()
     const refetchedOnce = h.historyCount() === before + 1
     const restored = h.partitionText().includes('OLD-MSG-7c1e') && h.partitionText().includes(OLD_ASSISTANT_TEXT)
-    const toasted = h.toastCalls.includes(f.expectToast)
+    const toasted = h.toastCalls.some((m) => typeof m === 'string' && m.startsWith(f.expectToast))
     const drafted = draftCallsFor(h).length === 1
     perFailure.push({ label: f.label, result: result === false, refetchedOnce, restored, toasted, drafted })
     h.dispose()
@@ -190,9 +194,10 @@ function draftCallsFor(h) {
     perFailure.map((p) => `${p.label}:draft=${p.drafted}`).join(' '))
 }
 
-// ── 3) TREE_REWOUND_BUBBLE_KEPT：message_blocked（hook 否决，树已回退族）──────
+// ── 3) BLOCKED_REFETCHED_REASON_TOASTED：message_blocked（c2：受理阶段、树未动族）──────
 {
-  // message_blocked：错误气泡先经真实流帧入流（runtime 已广播形态），RPC 后到 reject
+  // message_blocked：错误气泡先经真实流帧入流（runtime 已广播形态），RPC 后到 reject——
+  // c2 收敛 = 重拉 + 回填 + toast 承载原因（重拉抹掉气泡，toast 是唯一可见面）
   const h = buildHarness({
     editAndResendImpl: ({ emit }) => {
       emit({ type: 'message.error', payload: { sessionId: 'x', message: '被插件拦截' } })
@@ -204,18 +209,17 @@ function draftCallsFor(h) {
   h.seed()
   const before = h.historyCount()
   const result = await h.submitEdit()
-  // 分区含真实错误气泡（terminalErrorEffect 兜底气泡），且旧消息不回流（不重拉）
-  const bubbleKept = h.partitionText().includes('被插件拦截')
-  const noRefetch = h.historyCount() === before
-  const oldNotRestored = !h.partitionText().includes('OLD-MSG-7c1e')
-  const noToast = h.toastCalls.length === 0
-  const blockedOk = result === false && bubbleKept && noRefetch && oldNotRestored && noToast
+  // 重拉恰一次、旧消息回流（树未动基线恢复）、sendFailed toast 承载 hook 拒绝原因
+  const refetched = h.historyCount() === before + 1
+  const baselineRestored = h.partitionText().includes('OLD-MSG-7c1e') && h.partitionText().includes(OLD_ASSISTANT_TEXT)
+  const reasonToasted = h.toastCalls.some((m) => typeof m === 'string' && m.includes('Message blocked by plugin hook'))
+  const blockedOk = result === false && refetched && baselineRestored && reasonToasted
     && draftCallsFor(h).length === 1
   info('blocked-partition', h.partitionText())
-  check('TREE_REWOUND_BUBBLE_KEPT', blockedOk,
-    `result=${result} bubble=${bubbleKept} refetchDelta=${h.historyCount() - before} toast=${h.toastCalls.length} drafts=${draftCallsFor(h).length}`)
+  check('BLOCKED_REFETCHED_REASON_TOASTED', blockedOk,
+    `result=${result} refetchDelta=${h.historyCount() - before} toasts=${JSON.stringify(h.toastCalls)} drafts=${draftCallsFor(h).length}`)
 
-  // delivery_unsupported（内核未接线，同树已回退族）：不重拉 + 回填 + console.warn 无 toast
+  // delivery_unsupported（内核未接线，同受理阶段树未动族）：重拉 + 回填 + toast + warn
   const h2 = buildHarness({
     editAndResendImpl: ({ emit }) => {
       emit({ type: 'message.error', payload: { sessionId: 'x', message: '消息未发送：registry not wired' } })
@@ -227,11 +231,12 @@ function draftCallsFor(h) {
   h2.seed()
   const before2 = h2.historyCount()
   const result2 = await h2.submitEdit()
-  const unsupportedOk = result2 === false && h2.historyCount() === before2
-    && h2.partitionText().includes('registry not wired') && h2.toastCalls.length === 0
+  const unsupportedOk = result2 === false && h2.historyCount() === before2 + 1
+    && h2.partitionText().includes('OLD-MSG-7c1e')
+    && h2.toastCalls.some((m) => typeof m === 'string' && m.includes('delivery registry not available'))
     && draftCallsFor(h2).length === 1
-  check('TREE_REWOUND_BUBBLE_KEPT_UNSUPPORTED', unsupportedOk,
-    `result=${result2} refetchDelta=${h2.historyCount() - before2} drafts=${draftCallsFor(h2).length}`)
+  check('UNSUPPORTED_REFETCHED', unsupportedOk,
+    `result=${result2} refetchDelta=${h2.historyCount() - before2} toasts=${JSON.stringify(h2.toastCalls)} drafts=${draftCallsFor(h2).length}`)
   h.dispose()
   h2.dispose()
   resetChatModuleStateForTest()
