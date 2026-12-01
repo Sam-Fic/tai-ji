@@ -14,7 +14,7 @@ import { getDataDir } from '@taiji/shared/paths'
 import type { ISessionService } from '../interfaces.js'
 // chat-log 会话日志端口（T-b1）：transport 只经类型消费（实例由 SessionService 门面持有，
 // 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由，不 value import services 实现」。
-import type { SessionChatLogPort } from '../services/ports/session-chat-log.js'
+import type { ChatLogSnapshotView, SessionChatLogPort } from '../services/ports/session-chat-log.js'
 import type { HandoffService } from '../services/handoff-service.js'
 import type { ImportService } from '../services/session/import-service.js'
 // zcode 会话库白名单（MF-3-1 wire 帧加固）：值 import——校验在 transport 边界执行，
@@ -50,6 +50,8 @@ import { SessionDeliveryTopic, frameLaneOf, frameStateOf, stripDeliveryMarkers }
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
 // pm + replicated states 全在投影内部，而投影是 Facade 私有域），transport 不构造它。
 import { getSessionStateQuery, type SessionStateQuery } from '../services/session/session-state-query.js'
+import { buildSessionSnapshotReply } from './session-snapshot.js'
+import { verifySessionLeafAfterReply } from './session-leaf-verify.js'
 
 /**
  * backgroundTask 域 WS 消费端口（background-task-sidebar D3，u-runtime-rpc）：
@@ -135,6 +137,7 @@ export interface SessionHandlerContext extends MessageHandlerContext {
      * 直读、subscribe records 空、logDump 空记录）。
      */
     readonly chatLog?: SessionChatLogPort
+    getPiEntries?(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined>
   }
   /** fast-handoff 编排层（session.handoff 路由用）。可选：未注入时该 case 报 unsupported。 */
   handoffService?: HandoffService
@@ -895,28 +898,9 @@ export class SessionMessageHandler {
           inflightBlocks: cut.inflight.blocks.length,
           inflightTools: cut.inflight.tools.length,
         })
-        return this.ctx.reply(ws, msg.id, 'session.history', {
-          sessionId,
-          messages: cut.messages,
-          truncated: cut.truncated,
-          loadedTurns: cut.loadedTurns,
-          totalTurnsEstimate: cut.totalTurnsEstimate,
-          epoch: cut.epoch,
-          watermark: cut.watermark,
-          pathVersion: cut.pathVersion,
-          leafEntryId: cut.leafEntryId,
-          windowStartOrdinal: cut.windowStartOrdinal,
-          anchorEntryId: cut.anchorEntryId,
-          inflight: cut.inflight,
-          pending: cut.pending,
-          // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——快照整体替换后由消费方按序
-          // 重投影，提示行不再被替换抹掉（core applySnapshot 复用 notice-record 单源投影）。
-          notices: cut.notices,
-          noticeDiagnostics: cut.noticeDiagnostics,
-          // [chat-log T-i R3] file_changes 记录段（seq ≤ W 升序）——同 notices 范式：变更集卡
-          // 是该记录的派生态，整体替换抹挂载、records 回放被 fromSeq 门挡下，须由快照带出重放。
-          fileChanges: cut.fileChanges,
-        })
+        const reply = this.ctx.reply(ws, msg.id, 'session.history', buildSessionSnapshotReply(sessionId, cut))
+        this.verifyLeafAfterReply(sessionId, cut)
+        return reply
       }
     }
     const { messages, truncated, loadedTurns, totalTurnsEstimate } = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
@@ -947,6 +931,19 @@ export class SessionMessageHandler {
         : null,
       inflight: { blocks: [], tools: [] },
       ...(cursor !== undefined ? { prepend: true } : {}),
+    })
+  }
+
+  private verifyLeafAfterReply(sessionId: string, cut: ChatLogSnapshotView): void {
+    const chatLog = this.ctx.sessionService.chatLog
+    const getPiEntries = this.ctx.sessionService.getPiEntries
+    const bus = this.ctx.messageBus
+    if (chatLog === undefined || getPiEntries === undefined || bus === undefined
+      || !this.ctx.sessionService.hasActiveSession(sessionId)) return
+    void verifySessionLeafAfterReply(sessionId, cut, {
+      chatLog,
+      getPiEntries: (sid, since) => getPiEntries.call(this.ctx.sessionService, sid, since),
+      publish: (sid, frame) => bus.publish(sid, frame),
     })
   }
 
@@ -1225,7 +1222,8 @@ export class SessionMessageHandler {
     // subscribe reply 携带 lastSeq 边界内的记录；以该边界初始化此连接的背压基线，
     // 避免把尚未到达的首条 client.ack 误判成滞后，导致单连接流式 delta 全程扣留。
     bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
-    return this.ctx.reply(ws, msg.id, 'session.subscribe', {
+    const reply = this.ctx.reply(ws, msg.id, 'session.subscribe', {
+      ...(cut === undefined ? {} : buildSessionSnapshotReply(sessionId, cut)),
       snapshot,
       stateSnapshot: result.stateSnapshot,
       lastSeq: result.lastSeq,
@@ -1241,13 +1239,12 @@ export class SessionMessageHandler {
         ? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
         : { blocks: [], tools: [] }),
       pending: cut?.pending ?? [],
-      // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）——与 session.history reply 同字段同
-      // 语义；桌面投影收敛入口是 history 快照，本字段供契约完备与按 reply 重建的消费方。
       notices: cut?.notices ?? [],
       noticeDiagnostics: cut?.noticeDiagnostics,
-      // [chat-log T-i R3] file_changes 记录段——同 notices 语义（history reply 同字段）。
       fileChanges: cut?.fileChanges ?? [],
     })
+    if (cut !== undefined) this.verifyLeafAfterReply(sessionId, cut)
+    return reply
   }
 
   /**
@@ -1256,8 +1253,8 @@ export class SessionMessageHandler {
    * 未种子化 session = epoch 0 空记录（现状语义，不报错）。
    */
   private async handleSessionLogDump(msg: Extract<ClientMessage, { type: 'session.logDump' }>, ws: WsType): Promise<void> {
-    const { sessionId } = msg.payload
-    const dump = this.ctx.sessionService.chatLog?.dump(sessionId)
+    const { sessionId, sinceOrdinal } = msg.payload
+    const dump = this.ctx.sessionService.chatLog?.dump(sessionId, sinceOrdinal)
       ?? {
         sessionId,
         watermark: -1,

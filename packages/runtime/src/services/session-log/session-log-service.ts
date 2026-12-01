@@ -10,14 +10,32 @@
  * （handler）保证自身也处于最后一个 await 之后的同步段。
  */
 import { CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES, type ServerMessage, type SessionLogRecord } from '@taiji/shared'
-import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView } from '../ports/session-chat-log.js'
+import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView, ChatLogSnapshotQuery } from '../ports/session-chat-log.js'
 import type { SeedScanPort, SeedSeqPort, SeedEpochBroadcastPort } from './session-log-seeder.js'
 import type { SessionLogEpochReason } from './session-log.js'
 import { SessionLogRegistry } from './session-log.js'
 import { SessionLogSeeder } from './session-log-seeder.js'
 import { foldLogRecords, firstMessageAnchorId, materializeInflightMessages, openStartOrder } from './fold.js'
 import { selectSnapshotNotices } from './snapshot-notices.js'
-import type { TailReaderRegistry } from '../session/tail-reader.js'
+import type { TailReaderSnapshot } from '../session/tail-reader.js'
+import type { TailReaderRegistry } from '../session/tail-reader-registry.js'
+
+export function buildTailReaderSnapshotView(cut: TailReaderSnapshot, epoch?: number): ChatLogSnapshotView {
+  const selectedNotices = selectSnapshotNotices(cut.notices, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
+  return {
+    ...cut,
+    epoch,
+    anchorEntryId: null,
+    anchorSeq: 0,
+    notices: selectedNotices.notices,
+    noticeDiagnostics: {
+      droppedCount: selectedNotices.droppedCount,
+      droppedBytes: selectedNotices.droppedBytes,
+      budgetBytes: selectedNotices.budgetBytes,
+    },
+    fileChanges: cut.fileChanges,
+  }
+}
 
 /** 端口面的纪元翻转原因别名（services 层不裸传 infra 类型；值域见 SessionLogEpochReason）。 */
 export type EpochFlipReason = SessionLogEpochReason
@@ -41,25 +59,12 @@ export class SessionLogService implements SessionChatLogPort {
     this.seeder = new SessionLogSeeder({ registry: this.registry, scanner: deps.scanner, seq: deps.seq, epochBroadcast: deps.epochBroadcast })
   }
 
-  snapshot(sessionId: string): ChatLogSnapshotView | undefined {
+  snapshot(sessionId: string, query?: ChatLogSnapshotQuery): ChatLogSnapshotView | undefined {
     const tailReader = this.deps.tailReaders?.ensure(sessionId)
     if (tailReader !== undefined) {
-      const cut = tailReader.snapshot()
+      const cut = tailReader.snapshot(query)
       const log = this.registry.get(sessionId)
-      const selectedNotices = selectSnapshotNotices(cut.notices, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
-      return {
-        ...cut,
-        epoch: log?.epoch,
-        anchorEntryId: null,
-        anchorSeq: 0,
-        notices: selectedNotices.notices,
-        noticeDiagnostics: {
-          droppedCount: selectedNotices.droppedCount,
-          droppedBytes: selectedNotices.droppedBytes,
-          budgetBytes: selectedNotices.budgetBytes,
-        },
-        fileChanges: cut.fileChanges,
-      }
+      return buildTailReaderSnapshotView(cut, log?.epoch)
     }
     const log = this.registry.get(sessionId)
     if (log === undefined || !log.seeded) return undefined
@@ -125,6 +130,22 @@ export class SessionLogService implements SessionChatLogPort {
     return (this.registry.get(sessionId)?.epoch ?? 0) > 0
   }
 
+  pathVersion(sessionId: string) {
+    return this.deps.tailReaders?.get(sessionId)?.pathVersion
+  }
+
+  bumpPathVersion(sessionId: string): void {
+    this.deps.tailReaders?.bumpPathVersion(sessionId)
+  }
+
+  lastPiEntryId(sessionId: string): string | undefined {
+    return this.deps.tailReaders?.get(sessionId)?.lastConfirmedPiEntryId
+  }
+
+  notePiEntryId(sessionId: string, entryId: string): void {
+    this.deps.tailReaders?.get(sessionId)?.notePiEntryId(entryId)
+  }
+
   recordsSince(sessionId: string, fromSeq: number): ServerMessage[] {
     const log = this.registry.get(sessionId)
     if (log === undefined || !log.seeded) return []
@@ -146,10 +167,10 @@ export class SessionLogService implements SessionChatLogPort {
     return log.blockText(key, contentIndex)
   }
 
-  dump(sessionId: string): ChatLogDumpView {
+  dump(sessionId: string, sinceOrdinal?: number): ChatLogDumpView {
     const tailReader = this.deps.tailReaders?.ensure(sessionId)
     if (tailReader !== undefined) {
-      const dumped = tailReader.dump()
+      const dumped = tailReader.dump(sinceOrdinal)
       const log = this.registry.get(sessionId)
       const records = log?.recordsSnapshot ?? []
       return {

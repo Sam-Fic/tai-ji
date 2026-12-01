@@ -1288,10 +1288,9 @@ export interface ClientMessageMap {
   // 导入 pi 会话两步流：importCandidates 拉候选列表（对话框/搜索/切目录），import 执行导入。
   'session.importCandidates': ImportCandidatesRequest
   'session.import': ImportRequest
-  // session.logDump（chat-log 方案 A 验收 / 诊断 RPC，docs/chat-log/api.md「命令」节）：
-  // 只读导出会话日志有序段（含 kind / key，正文原样——调用方负责脱敏）；
-  // 日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
-  'session.logDump': { sessionId: string }
+  // session.logDump（chat-log-filelog 验收 / 诊断 RPC）：只读导出文件侧确认段。
+  // sinceOrdinal 为排他下界；省略时导出全部确认。
+  'session.logDump': { sessionId: string; sinceOrdinal?: number }
   // body.subscribe（chat-log 方案 A，docs/chat-log/api.md「命令」节）：按需拉取某块正文
   // （思考链点开）。key = 所属 assistant 的 live key，contentIndex = 块在 pi content array
   // 中的索引。reply 为 from:0 全量体；closed=true 表示块已闭合（后续无 delta，权威体以

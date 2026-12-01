@@ -6715,6 +6715,35 @@
       "note": "R2 态：上述任一 scope 路径改动时触发，三条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。"
     },
     {
+      "id": "E2E-CHATLOG-13",
+      "summary": "chat-log-filelog F-N1：大于 256KB 的含图 toolResult 尾读阈值、oversize 确认帧与 session.history 重同步预算",
+      "scope": [
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/shared/src/protocol.ts",
+        "e2e/chat-log/tail-read-budget.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/tail-read-budget.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron + 真 pi + 含图工具回合与 history RTT 采样，CI 无图形会话；R2 按改动范围触发"
+      },
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/tail-read-budget.mjs --repo . --baseline docs/chat-log-filelog/baseline/resync-before.json --artifacts-dir .run/tree-plant/chat-log-filelog/exec/filelog-runtime-f-n1",
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线在尾读代码改动前以同场景、同 faux 脚本采集 24 次 history RTT；改造后要求 oversize 拍存在、确认帧无 entry、尾读采样 p99 < 2ms、history p95 ≤ 基线 p95 × 1.5。采样只覆盖 runtime 文件侧，不包含 WS 出站与 renderer 渲染；含图断言取 history 图片投影与工具详情 image/png，不推断行内像素。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
+    },
+    {
       "id": "E2E-PIPE-32",
       "summary": "对话流系统消息接入契约检查（登记表 SSOT + R1 未登记 customType / R2 通道可见性错配 / R3 登记表完整性）",
       "scope": [

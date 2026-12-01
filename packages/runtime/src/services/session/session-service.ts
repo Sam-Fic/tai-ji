@@ -52,7 +52,7 @@ import { isModelInRegistry, providerHasCredential } from './session-model-guards
 import { SessionHistoryReader } from './history-reader.js'
 import type { HistoryFileReadResult, HistoryWindowResult } from '../session-history.js'
 // chat-log 会话日志绑定（T-b1）：service 生命周期 + 端口暴露 + 种子/销毁转发的协作者。
-import { SessionChatLogBinding, type ChatLogBindingDeps } from './chat-log-binding.js'
+import { SessionChatLogBinding, readActivePiEntries, type ChatLogBindingDeps } from './chat-log-binding.js'
 import type { SessionChatLogPort } from '../ports/session-chat-log.js'
 import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, resolveLaunchPresetOptions } from './launch-params.js'
 // 行为保持抽取的实现体外移（max-lines 门禁）：summary 派生视图 / projection bus 视图构建，
@@ -1164,6 +1164,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * （handoff-service 等依赖裸 client 观察 exited，故本方法不改语义只标注契约）。
    */
   getRpcClient(sessionId: string): IPiEngine | undefined { return this.pm.getClient(sessionId) }
+
+  getPiEntries(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined> { return readActivePiEntries(this.pm, sessionId, since) }
 
   /**
    * W7/W8：per-session 实例组访问器。消费方：

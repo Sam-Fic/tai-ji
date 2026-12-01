@@ -305,6 +305,13 @@ describe('session.logDump / client.ack', () => {
     ])
   })
 
+  it('logDump 透传 sinceOrdinal 排他下界', async () => {
+    const h = makeHarness()
+    const dump = vi.spyOn(h.chatLog, 'dump')
+    await h.handler.handleSessionMessage(msg('session.logDump', { sessionId: SID, sinceOrdinal: 1 }), WS)
+    expect(dump).toHaveBeenCalledWith(SID, 1)
+  })
+
   it('logDump 未种子化 = epoch 0 空记录', async () => {
     const h = makeHarness({ seeded: false })
     await h.handler.handleSessionMessage(msg('session.logDump', { sessionId: SID }), WS)

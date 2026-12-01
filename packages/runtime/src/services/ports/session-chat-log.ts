@@ -8,6 +8,12 @@
 import type { ChatLogNoticeDiagnostics, ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, ServerMessage, SessionLogRecord } from '@taiji/shared'
 import type { SessionLogEpochReason } from '../session-log/session-log.js'
 
+export interface ChatLogSnapshotQuery { // oe-exempt:20261202:framework:快照查询端口契约，单实现常态
+  limitTurns?: number
+  maxBytes?: number
+  leafEntryId?: string
+}
+
 /** 快照切 W 的视图（session.history / session.subscribe reply 的全部日志侧字段源）。 */
 export interface ChatLogSnapshotView { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   epoch?: number
@@ -67,14 +73,18 @@ export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI �
    * 快照切 W。undefined = 该 session 未种子化（未激活 / 种子未就绪）——调用方走
    * 文件直读、reply `epoch: 0`（api.md「命令」节）。
    */
-  snapshot(sessionId: string): ChatLogSnapshotView | undefined
+  snapshot(sessionId: string, query?: ChatLogSnapshotQuery): ChatLogSnapshotView | undefined
   /** 文件序号回放（新协议）；未装配尾读器 = 空。 */
   entriesSince?(sessionId: string, fromOrdinal: number): ConfirmedEntry[]
   hasTailState?(sessionId: string): boolean
+  pathVersion?(sessionId: string): PathVersion | undefined
+  bumpPathVersion?(sessionId: string): void
+  lastPiEntryId?(sessionId: string): string | undefined
+  notePiEntryId?(sessionId: string, entryId: string): void
   /** 回放帧：日志中 seq > fromSeq 的记录帧（恒 seq 升序；未种子化 = 空）。 */
   recordsSince(sessionId: string, fromSeq: number): ServerMessage[]
   /** 只读导出（session.logDump；未种子化 = epoch 0 空记录）。 */
-  dump(sessionId: string): ChatLogDumpView
+  dump(sessionId: string, sinceOrdinal?: number): ChatLogDumpView
   /**
    * [chat-log perf-batch P4] 按需拉取某块正文（`body.subscribe` 的读侧）。
    *

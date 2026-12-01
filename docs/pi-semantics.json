@@ -2279,5 +2279,96 @@
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts"
     },
     "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-104",
+    "claim": "pi 公开事件先于会话文件持久化：_handleAgentEvent 先派发扩展事件与公开监听者，再进入 session persistence；因此同一条 message_end 的 stdout/扩展观察先于对应文件行追加，尾读必须以消息结束帧与文件行配对，不能假定帧到达时文件已含该行",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_handleAgentEvent 的 dispatch → persistence 顺序",
+        "note": "pi@1.0.0：await _emitExtensionEvent(event) → _emit(event) → // Handle session persistence → message_end 分支 appendMessage/appendCustomMessageEntry"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-105",
+    "claim": "pi message_end 帧不携带 entry id：公开事件透传原始 agent event，entryId 只在随后持久化分支内生成并写入 _entryIdsByMessage；配对身份必须由 runtime 从文件行取得",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_handleAgentEvent 的 message_end 分支",
+        "note": "pi@1.0.0：_emit(event) 位于 let entryId 之前；appendMessage 返回后才 this._entryIdsByMessage.set(event.message, entryId)"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-106",
+    "claim": "pi 自有 entry_appended 事件只承载非普通消息 entry 的追加（custom/custom_message/context_edit 等）；普通 message 行经 appendMessage 持久化并发 message_end，不发 entry_appended。尾读确认因此必须自行覆盖普通消息、bashExecution 与静默 entry，不能把 pi 的 entry_appended 当完整日志",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_emit({ type: \"entry_appended\", entry }) 五处发出点",
+        "note": "pi@1.0.0：cache warmer、appendCustomEntry、boundary drafts、appendContextEdit、扩展 appendEntry；五处均不在 appendMessage 调用分支"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-107",
+    "claim": "pi 普通消息持久化同步追加：appendMessage 构造 entry 后立即调用 _appendEntry，_persist 经 appendFileSync 写盘并在方法返回前完成；agent_end 观察时文件已含对应 entry id",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/session-manager.js",
+        "symbol": "appendMessage / _appendEntry / _persist",
+        "note": "pi@1.0.0：appendMessage → _appendEntry(entry) → return entry.id；_persist 已 flushed 分支 appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\\n`)"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-108",
+    "claim": "pi 树导航只经扩展命令上下文：RPC dispatch 没有 navigate 命令，但 rpc-mode 为扩展命令构造的上下文暴露 navigateTree；无标签导航只改内存 leafId，不保证追加文件行，快照装配必须用 get_entries.leafId 核对活跃路径",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/modes/rpc/rpc-mode.js",
+        "symbol": "扩展命令上下文 navigateTree / RPC case 表",
+        "note": "pi@1.0.0：上下文含 navigateTree: async；RPC switch/case 无 navigate 命令"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/extensions/types.d.ts",
+        "symbol": "ExtensionContextActions.navigateTree",
+        "note": "pi@1.0.0：navigateTree(targetId: string, options?: ...) 声明在扩展上下文动作接口"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
   }
 ]

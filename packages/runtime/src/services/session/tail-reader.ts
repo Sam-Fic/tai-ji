@@ -2,70 +2,46 @@ import { readFileSync, statSync, openSync, closeSync, readSync } from 'node:fs'
 import type {
   ConfirmedEntry,
   FileChangeRecord,
-  InflightSnapshot,
-  Message,
   NoticeRecord,
   PathVersion,
   ServerMessage,
 } from '@taiji/shared'
-import { applyEntry, createInitialChatViewState, replayEntries } from '../../../../core/src/domain/chat/apply-entry.js'
 import { InflightTracker, MESSAGE_START_KIND } from './event-interpreter-inflight-tracker.js'
-import { countUserTurns, isRecord, readTailFileEntries, rememberRecentLine, selectActiveEntries, selectWindowEntries } from './tail-reader-file.js'
-import { confirmedLine, digestOf, frameKey, frameRoleAndDigest, lineMatchesPending, messageRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
+import { isRecord, readTailFileIdentity, rememberRecentLine, scanTailLine, type TailLine } from './tail-reader-file.js'
+import { frameKey, frameRoleAndDigest, lineMatchesPending, tailLineRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
+import { buildTailReaderSnapshot, readTailReaderEntriesSince, TailReaderFileSnapshotCache, tailReaderPendingMessages } from './tail-reader-snapshot.js'
+import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
+
+export type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
+export { TailReaderRegistry } from './tail-reader-registry.js'
 
 const NEWLINE_BYTE = 0x0a
-
-export interface TailReaderSnapshot { // oe-exempt:20261201:framework:快照装配端口契约，单实现常态
-  sessionId: string
-  messages: Message[]
-  truncated: boolean
-  loadedTurns: number
-  totalTurnsEstimate: number
-  watermark: number
-  pathVersion: PathVersion
-  leafEntryId: string | null
-  windowStartOrdinal: number
-  inflight: InflightSnapshot
-  pending: Message[]
-  notices: NoticeRecord[]
-  fileChanges: FileChangeRecord[]
-}
-
-export interface TailReaderDump { // oe-exempt:20261201:framework:诊断导出端口契约，单实现常态
-  cursor: number
-  watermark: number
-  pathVersion: PathVersion
-  leafEntryId: string | null
-  confirms: ConfirmedEntry[]
-  pending: Message[]
-  aliases: Array<{ entryId: string; key: string }>
-  notices: NoticeRecord[]
-  fileChanges: FileChangeRecord[]
-}
-
-export interface TailReaderDeps { // oe-exempt:20261201:framework:组合根注入契约，单实现常态
-  resolveFile(sessionId: string): string | undefined
-  send(sessionId: string, frame: ServerMessage): void
-  instance: string
-  isActive?(sessionId: string): boolean
-}
+const UNMATCHED_LINE_LIMIT = 256
+const SAMPLE_PRECISION = 3
 
 /** per-session 文件尾读器；只保存游标、待确认、未配对行、别名、在途状态与提示/变更记录。 */
 export class TailReader {
   private cursor = 0
   private tailOrdinal = -1
   private tailEntryId: string | undefined
+  private lastLineEntryId: string | undefined
+  private lastPiEntryId: string | undefined
+  private logIdentity: string | undefined
+  private logFilePath: string | undefined
   private initialized = false
+  private pathChangedThisTick = false
+  private pairingFailureNotified = false
   private observedMessageStart = false
   private observedTurnComplete = false
   private preparedResult: ServerMessage | undefined
   private readonly pendingConfirm: PendingConfirm[] = []
-  private readonly unmatchedLines: ConfirmedEntry[] = []
-  private readonly recentLines: ConfirmedEntry[] = []
+  private readonly unmatchedLines: TailLine[] = []
+  private readonly recentLines: TailLine[] = []
   private readonly alias = new Map<string, string>()
   private readonly notices = new Map<string, NoticeRecord>()
   private readonly fileChanges = new Map<string, FileChangeRecord>()
   private readonly tracker = new InflightTracker()
+  private readonly fileSnapshotCache = new TailReaderFileSnapshotCache()
   private pathVersionValue: PathVersion
 
   constructor(
@@ -79,48 +55,58 @@ export class TailReader {
     return { ...this.pathVersionValue }
   }
 
-  get watermark(): number {
-    return this.tailOrdinal
-  }
-
-  hasTailState(): boolean {
-    return this.initialized
-  }
+  hasTailState(): boolean { return this.initialized }
 
   bumpPathVersion(): void {
     this.pathVersionValue = { ...this.pathVersionValue, n: this.pathVersionValue.n + 1 }
     this.notices.clear()
     this.fileChanges.clear()
+    this.pendingConfirm.length = 0
+    this.unmatchedLines.length = 0
+    this.recentLines.length = 0
+    this.alias.clear()
+    this.tracker.reset()
+    this.fileSnapshotCache.clear()
+    this.lastLineEntryId = undefined
+    this.lastPiEntryId = undefined
   }
 
-  private filePath(): string | undefined {
-    return this.deps.resolveFile(this.sessionId)
+  get lastConfirmedPiEntryId(): string | undefined {
+    return this.lastPiEntryId
   }
+
+  notePiEntryId(entryId: string): void { this.lastPiEntryId = entryId }
 
   private initializeFromDisk(): boolean {
     if (this.initialized) return true
-    const filePath = this.filePath()
+    const filePath = this.deps.resolveFile(this.sessionId)
     if (filePath === undefined) return false
     try {
       const buffer = readFileSync(filePath)
       const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
-      const lines = buffer.subarray(0, completeEnd).toString('utf8').split('\n').filter((line) => line.trim() !== '')
+      const lines = buffer.subarray(0, completeEnd).toString('utf8').split('\n')
+      if (lines.at(-1) === '') lines.pop()
       const hasPending = this.pendingConfirm.length > 0
       this.cursor = hasPending ? 0 : completeEnd
       this.tailOrdinal = hasPending ? -1 : lines.length - 1
       if (!hasPending) {
         for (let ordinal = 0; ordinal < lines.length; ordinal += 1) {
-          let entry: unknown
-          try {
-            entry = JSON.parse(lines[ordinal]!)
-          } catch {
-            break
+          const raw = lines[ordinal]!
+          if (raw.trim() === '') continue
+          const line = scanTailLine(raw, ordinal)
+          if (line.malformed === true) continue
+          rememberRecentLine(this.recentLines, line)
+          if (line.type === 'session') {
+            if (typeof line.entry?.['id'] === 'string') this.logIdentity = line.entry['id']
+            continue
           }
-          if (!isRecord(entry)) continue
-          rememberRecentLine(this.recentLines, confirmedLine(entry, ordinal))
-          if (entry['type'] !== 'session' && typeof entry['id'] === 'string') this.tailEntryId = entry['id']
+          if (line.entryId !== '') {
+            this.tailEntryId = line.entryId
+            this.lastLineEntryId = line.entryId
+          }
         }
       }
+      this.logFilePath = filePath
       this.initialized = true
       return true
     } catch (error) {
@@ -146,10 +132,12 @@ export class TailReader {
       key,
       role: roleAndDigest.role,
       digest: roleAndDigest.digest,
+      bytes: roleAndDigest.bytes,
       frame,
       forwarded: false,
     }
     this.pendingConfirm.push(pending)
+    this.pairingFailureNotified = false
     this.tracker.onRecordAppended({ kind: 'message_end', key, payload })
     this.preparedResult = undefined
     this.tick(pending)
@@ -162,15 +150,6 @@ export class TailReader {
 
   drainPending(): void {
     this.tick()
-    for (const pending of this.pendingConfirm) {
-      console.warn('[tail-reader] pending after turn complete', {
-        sessionId: this.sessionId,
-        role: pending.role,
-        key: pending.key,
-        watermark: this.tailOrdinal,
-        cursor: this.cursor,
-      })
-    }
   }
 
   observeFrame(frame: ServerMessage): void {
@@ -185,6 +164,7 @@ export class TailReader {
         key,
         role: roleAndDigest.role,
         digest: roleAndDigest.digest,
+        bytes: roleAndDigest.bytes,
         frame,
         forwarded: false,
       })
@@ -196,6 +176,7 @@ export class TailReader {
     switch (frame.type) {
       case 'message.message_start':
         this.observedMessageStart = true
+        this.pairingFailureNotified = false
         this.tracker.onRecordAppended({ kind: MESSAGE_START_KIND, key, payload })
         break
       case 'message.block_end':
@@ -257,114 +238,195 @@ export class TailReader {
   }
 
   tick(prepared?: PendingConfirm): void {
-    if (!this.initializeFromDisk()) return
-    const filePath = this.filePath()
-    if (filePath === undefined) return
-    let size: number
+    const started = performance.now()
+    let bytesRead = 0
+    let oversize = false
+    let fileMs = 0
+    this.pathChangedThisTick = false
     try {
-      size = statSync(filePath).size
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.warn(`[tail-reader] stat failed sid=${this.sessionId}:`, error)
-      }
-      return
-    }
-    if (size < this.cursor) {
-      console.warn(`[tail-reader] file shrank sid=${this.sessionId}; full rewrite handling belongs to filelog-runtime`)
-      return
-    }
-    if (size > this.cursor) {
-      const length = size - this.cursor
-      const buffer = Buffer.alloc(length)
-      let bytesRead = 0
+      if (!this.initializeFromDisk()) return
+      const filePath = this.deps.resolveFile(this.sessionId)
+      if (filePath === undefined) return
+      let size: number
       try {
-        const fd = openSync(filePath, 'r')
-        try {
-          bytesRead = readSync(fd, buffer, 0, length, this.cursor)
-        } finally {
-          closeSync(fd)
-        }
+        size = statSync(filePath).size
       } catch (error) {
-        console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          console.warn(`[tail-reader] stat failed sid=${this.sessionId}:`, error)
+        }
         return
       }
-      const chunk = buffer.subarray(0, bytesRead)
-      const lastNewline = chunk.lastIndexOf(NEWLINE_BYTE)
-      if (lastNewline < 0) return
-      const complete = chunk.subarray(0, lastNewline + 1)
-      const lines = complete.toString('utf8').split('\n')
-      lines.pop()
-      let nextCursor = this.cursor
-      for (const line of lines) {
-        const lineStart = nextCursor
-        nextCursor += Buffer.byteLength(line, 'utf8') + 1
-        let entry: unknown
+      const identity = readTailFileIdentity(filePath)
+      if (size < this.cursor || filePath !== this.logFilePath
+        || (identity !== undefined && this.logIdentity !== undefined && identity !== this.logIdentity)) {
+        this.restartFromDisk(filePath)
         try {
-          entry = JSON.parse(line)
+          size = statSync(filePath).size
         } catch (error) {
-          this.cursor = lineStart
-          console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${this.tailOrdinal + 1}; cursor held before line:`, error)
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            console.warn(`[tail-reader] restat failed sid=${this.sessionId}:`, error)
+          }
           return
         }
-        if (!isRecord(entry)) continue
-        const ordinal = this.tailOrdinal + 1
-        this.tailOrdinal = ordinal
-        this.cursor = nextCursor
-        rememberRecentLine(this.recentLines, confirmedLine(entry, ordinal))
-        if (entry['type'] === 'session') continue
-        if (typeof entry['id'] === 'string') this.tailEntryId = entry['id']
-        this.processLine(entry, ordinal, prepared)
+      } else if (identity !== undefined) {
+        this.logIdentity = identity
       }
-    }
-    this.matchBufferedLines(prepared)
-    if (this.pendingConfirm.length > 0) this.matchRecentLines(prepared)
-    const head = this.pendingConfirm[0]
-    if (head !== undefined && this.unmatchedLines.length === 0 && !head.forwarded) {
-      head.forwarded = true
-      const frame = { ...head.frame, payload: withoutLegacyFields(isRecord(head.frame.payload) ? head.frame.payload : {}) }
-      if (head === prepared) this.preparedResult = frame
-      else this.sendFrame(frame)
+      fileMs = performance.now() - started
+      if (size > this.cursor) {
+        const length = size - this.cursor
+        const buffer = Buffer.alloc(length)
+        let read = 0
+        try {
+          const fd = openSync(filePath, 'r')
+          try {
+            read = readSync(fd, buffer, 0, length, this.cursor)
+          } finally {
+            closeSync(fd)
+          }
+        } catch (error) {
+          console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
+          return
+        }
+        bytesRead = read
+        const chunk = buffer.subarray(0, read)
+        const lastNewline = chunk.lastIndexOf(NEWLINE_BYTE)
+        if (lastNewline < 0) return
+        const complete = chunk.subarray(0, lastNewline + 1)
+        const lines = complete.toString('utf8').split('\n')
+        lines.pop()
+        let nextCursor = this.cursor
+        for (const raw of lines) {
+          const lineStart = nextCursor
+          nextCursor += Buffer.byteLength(raw, 'utf8') + 1
+          const line = scanTailLine(raw, this.tailOrdinal + 1)
+          if (line.malformed === true) {
+            this.cursor = lineStart
+            console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${line.ordinal}; cursor held before line`)
+            return
+          }
+          const ordinal = line.ordinal
+          this.tailOrdinal = ordinal
+          this.cursor = nextCursor
+          oversize ||= line.oversize
+          rememberRecentLine(this.recentLines, line)
+          if (line.type === 'session') continue
+          let chainChanged = false
+          if (!this.pathChangedThisTick && this.lastLineEntryId !== undefined && line.parentId !== this.lastLineEntryId) {
+            this.pathChangedThisTick = true
+            chainChanged = true
+            this.bumpPathVersion()
+          }
+          if (line.entryId !== '') {
+            this.tailEntryId = line.entryId
+            this.lastLineEntryId = line.entryId
+          }
+          if (chainChanged) {
+            rememberRecentLine(this.recentLines, line)
+            this.pushCurrentSnapshot()
+          }
+          this.processLine(line, prepared)
+        }
+      }
+      fileMs = performance.now() - started
+      this.matchLines(this.unmatchedLines, prepared)
+      if (this.pendingConfirm.length > 0) this.matchLines(this.recentLines, prepared, true)
+      if (this.unmatchedLines.length > UNMATCHED_LINE_LIMIT) {
+        console.warn('[tail-reader] unmatched line budget exceeded', {
+          sessionId: this.sessionId,
+          count: this.unmatchedLines.length,
+          limit: UNMATCHED_LINE_LIMIT,
+        })
+        this.unmatchedLines.length = 0
+        this.pushCurrentSnapshot()
+      }
+      const head = this.pendingConfirm[0]
+      if (head !== undefined && this.unmatchedLines.length === 0 && !head.forwarded) {
+        head.forwarded = true
+        const frame = { ...head.frame, payload: withoutLegacyFields(isRecord(head.frame.payload) ? head.frame.payload : {}) }
+        if (head === prepared) this.preparedResult = frame
+        else this.deps.send(this.sessionId, frame)
+      }
+      const pairingIncomplete = this.observedTurnComplete
+        ? this.pendingConfirm.length > 0 || this.unmatchedLines.length > 0
+        : this.pendingConfirm.length > 0 && this.unmatchedLines.length > 0
+      if (pairingIncomplete && !this.pairingFailureNotified) {
+        this.pairingFailureNotified = true
+        console.warn(this.observedTurnComplete
+          ? '[tail-reader] pending after turn complete'
+          : '[tail-reader] confirmation pairing incomplete', {
+          sessionId: this.sessionId,
+          role: this.pendingConfirm[0]?.role,
+          key: this.pendingConfirm[0]?.key,
+          watermark: this.tailOrdinal,
+          cursor: this.cursor,
+          pending: this.pendingConfirm.length,
+          unmatched: this.unmatchedLines.length,
+        })
+        this.pushCurrentSnapshot()
+      }
+    } finally {
+      console.debug('[tail-reader] sample', JSON.stringify({
+        sid: this.sessionId,
+        ms: Number((fileMs || (performance.now() - started)).toFixed(SAMPLE_PRECISION)),
+        bytes: bytesRead,
+        oversize,
+      }))
     }
   }
 
-  private processLine(entry: Record<string, unknown>, ordinal: number, prepared?: PendingConfirm): void {
-    const entryId = typeof entry['id'] === 'string' ? entry['id'] : ''
-    const type = typeof entry['type'] === 'string' ? entry['type'] : ''
-    const role = messageRole(entry)
+  private restartFromDisk(filePath: string): void {
+    console.warn('[tail-reader] file identity changed; rebuilding snapshot', {
+      sessionId: this.sessionId,
+      pathVersion: this.pathVersionValue.n + 1,
+    })
+    this.bumpPathVersion()
+    this.cursor = 0
+    this.tailOrdinal = -1
+    this.tailEntryId = undefined
+    this.logIdentity = readTailFileIdentity(filePath)
+    this.initialized = false
+    this.observedMessageStart = false
+    this.observedTurnComplete = false
+    this.pairingFailureNotified = false
+    this.initializeFromDisk()
+    this.pushCurrentSnapshot()
+  }
+
+  private processLine(line: TailLine, prepared?: PendingConfirm): void {
+    const role = tailLineRole(line)
     if (role === 'system') {
-      this.emitConfirmation({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
+      this.emitConfirmation(line)
       return
     }
     if (role !== undefined) {
-      const digest = digestOf(entry, role)
-      const pendingIndex = this.pendingConfirm.findIndex((item) => item.role === role && item.digest === digest)
+      const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
       if (pendingIndex >= 0) {
         const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
-        if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, entry, ordinal, entryId)
-        else this.pair(pending!, entry, ordinal, entryId)
+        if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line)
+        else this.pair(pending!, line)
         return
       }
       if (role === 'custom') {
-        this.emitConfirmation({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
+        this.emitConfirmation(line)
         return
       }
-      this.unmatchedLines.push({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
+      if (line.oversize) {
+        this.emitConfirmation(line)
+        return
+      }
+      this.unmatchedLines.push(line)
       return
     }
-    this.emitConfirmation({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
+    this.emitConfirmation(line)
   }
 
-  private matchBufferedLines(prepared?: PendingConfirm): void {
-    this.matchLines(this.unmatchedLines, prepared)
-  }
-
-  private matchRecentLines(prepared?: PendingConfirm): void {
-    this.matchLines(this.recentLines, prepared)
-  }
-
-  private matchLines(lines: ConfirmedEntry[], prepared?: PendingConfirm): void {
+  private matchLines(lines: TailLine[], prepared?: PendingConfirm, fromRecent = false): void {
     for (let index = 0; index < lines.length;) {
       const line = lines[index]!
+      if (line.confirmed === true) {
+        index += 1
+        continue
+      }
       const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
       if (pendingIndex < 0) {
         index += 1
@@ -372,131 +434,91 @@ export class TailReader {
       }
       const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
       lines.splice(index, 1)
-      if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line.entry as unknown as Record<string, unknown>, line.ordinal, line.entryId)
-      else this.pair(pending!, line.entry as unknown as Record<string, unknown>, line.ordinal, line.entryId)
+      if (fromRecent) {
+        const unmatchedIndex = this.unmatchedLines.findIndex((item) => item.ordinal === line.ordinal)
+        if (unmatchedIndex >= 0) this.unmatchedLines.splice(unmatchedIndex, 1)
+      }
+      if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line)
+      else this.pair(pending!, line)
     }
   }
 
-  private buildPairedFrame(pending: PendingConfirm, entry: Record<string, unknown>, ordinal: number, entryId: string): ServerMessage {
-    this.alias.set(entryId, pending.key)
+  private buildPairedFrame(pending: PendingConfirm, line: TailLine): ServerMessage {
+    this.alias.set(line.entryId, pending.key)
     const payload: Record<string, unknown> = withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {})
     payload['key'] = pending.key
-    payload['ordinal'] = ordinal
-    payload['entryId'] = entryId
-    payload['entry'] = entry
+    payload['ordinal'] = line.ordinal
+    payload['entryId'] = line.entryId
+    if (line.entry !== undefined) payload['entry'] = line.entry
+    else delete payload['entry']
     return { ...pending.frame, payload }
   }
 
-  private pair(pending: PendingConfirm, entry: Record<string, unknown>, ordinal: number, entryId: string): void {
-    this.sendFrame(this.buildPairedFrame(pending, entry, ordinal, entryId))
+  private pair(pending: PendingConfirm, line: TailLine): void {
+    this.deps.send(this.sessionId, this.buildPairedFrame(pending, line))
   }
 
-  private emitConfirmation(confirmation: ConfirmedEntry): void {
-    this.sendFrame({
+  private emitConfirmation(line: TailLine): void {
+    line.confirmed = true
+    this.deps.send(this.sessionId, {
       type: 'message.entry_appended',
-      payload: { sessionId: this.sessionId, ...confirmation },
+      payload: {
+        sessionId: this.sessionId,
+        ordinal: line.ordinal,
+        entryId: line.entryId,
+        ...(line.entry !== undefined ? { entry: line.entry } : {}),
+        ...(line.type !== undefined ? { type: line.type } : {}),
+      },
     })
   }
 
-  private sendFrame(frame: ServerMessage): void {
-    this.deps.send(this.sessionId, frame)
-  }
-
-  private pendingMessages(): Message[] {
-    const messages: Message[] = []
-    for (const pending of this.pendingConfirm) {
-      const payload: Record<string, unknown> = isRecord(pending.frame.payload) ? pending.frame.payload : {}
-      const entry = payload['entry']
-      if (!isRecord(entry)) continue
-      const derived = applyEntry(createInitialChatViewState(), entry as unknown as NonNullable<ConfirmedEntry['entry']>).messages[0]
-      if (derived === undefined) continue
-      messages.push({ ...derived, id: pending.key, status: 'complete' })
-    }
-    return messages
-  }
-
-  snapshot(query?: { limitTurns?: number; maxBytes?: number }): TailReaderSnapshot {
+  snapshot(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
     this.tick()
-    const active = selectActiveEntries(readTailFileEntries(this.filePath(), this.cursor))
-    const window = selectWindowEntries(active, query)
-    const ordinalByEntryId = new Map<string, number>()
-    for (const item of window) {
-      if (typeof item.entry['id'] === 'string') ordinalByEntryId.set(item.entry['id'], item.ordinal)
-    }
-    const replayed = replayEntries(window.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
-      const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
-      const key = message.piEntryId === undefined ? undefined : this.alias.get(message.piEntryId)
-      return {
-        ...message,
-        ...(key !== undefined ? { id: key } : {}),
-        ...(ordinal !== undefined ? { ordinal } : {}),
-      }
-    })
-    const tracked = this.tracker.snapshot()
-    const inflight: InflightSnapshot = tracked.state === 'known-present'
-      ? tracked
-      : {
-        ...tracked,
-        state: this.observedMessageStart || this.observedTurnComplete
-          ? 'known-empty'
-          : this.deps.isActive?.(this.sessionId) === true
-            ? 'unknown'
-            : 'known-empty',
-      }
-    const messages = replayed
-    const totalTurns = countUserTurns(active)
-    return {
-      sessionId: this.sessionId,
-      messages,
-      truncated: window.length < active.length,
-      loadedTurns: countUserTurns(window),
-      totalTurnsEstimate: totalTurns,
-      watermark: this.tailOrdinal,
+    return this.snapshotInternal(query)
+  }
+
+  private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
+    return buildTailReaderSnapshot(this.sessionId, {
+      filePath: this.deps.resolveFile(this.sessionId),
+      cursor: this.cursor,
+      tailOrdinal: this.tailOrdinal,
+      tailEntryId: this.tailEntryId,
       pathVersion: this.pathVersion,
-      leafEntryId: this.tailEntryId ?? null,
-      windowStartOrdinal: window[0]?.ordinal ?? 0,
-      inflight,
-      pending: this.pendingMessages(),
-      notices: [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal),
-      fileChanges: [...this.fileChanges.values()].sort((a, b) => (a.afterOrdinal ?? -1) - (b.afterOrdinal ?? -1)),
-    }
+      alias: this.alias,
+      tracker: this.tracker,
+      observedMessageStart: this.observedMessageStart,
+      observedTurnComplete: this.observedTurnComplete,
+      active: this.deps.isActive?.(this.sessionId),
+      pendingConfirm: this.pendingConfirm,
+      notices: this.notices,
+      fileChanges: this.fileChanges,
+      fileCache: this.fileSnapshotCache,
+    }, query)
+  }
+
+  private pushCurrentSnapshot(): void {
+    if (this.deps.pushSnapshot === undefined) return
+    this.deps.pushSnapshot(this.sessionId, this.snapshotInternal())
   }
 
   entriesSince(fromOrdinal: number): ConfirmedEntry[] {
-    const entries = selectActiveEntries(readTailFileEntries(this.filePath(), this.cursor))
-    return entries
-      .filter((item) => item.ordinal > fromOrdinal)
-      .map((item) => {
-        const entryId = typeof item.entry['id'] === 'string' ? item.entry['id'] : ''
-        const key = this.alias.get(entryId)
-        return {
-          ordinal: item.ordinal,
-          entryId,
-          ...(key !== undefined ? { key } : {}),
-          entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']>,
-          type: typeof item.entry['type'] === 'string' ? item.entry['type'] : undefined,
-        }
-      })
+    return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, fromOrdinal)
   }
 
-  confirms(): ConfirmedEntry[] {
-    return this.entriesSince(-1)
+  confirms(sinceOrdinal = -1): ConfirmedEntry[] {
+    return this.entriesSince(sinceOrdinal)
   }
 
-  aliases(): Array<{ entryId: string; key: string }> {
-    return [...this.alias.entries()].map(([entryId, key]) => ({ entryId, key }))
-  }
-
-  dump(): TailReaderDump {
+  dump(sinceOrdinal?: number): TailReaderDump {
     this.tick()
     return {
       cursor: this.cursor,
       watermark: this.tailOrdinal,
       pathVersion: this.pathVersion,
       leafEntryId: this.tailEntryId ?? null,
-      confirms: this.confirms(),
-      pending: this.pendingMessages(),
-      aliases: this.aliases(),
+      confirms: this.confirms(sinceOrdinal),
+      pending: tailReaderPendingMessages(this.pendingConfirm),
+      aliases: [...this.alias.entries()].map(([entryId, key]) => ({ entryId, key })),
       notices: [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal),
       fileChanges: [...this.fileChanges.values()].sort((a, b) => (a.afterOrdinal ?? -1) - (b.afterOrdinal ?? -1)),
     }
@@ -504,36 +526,5 @@ export class TailReader {
 
   blockText(key: string, contentIndex: number): { type: 'text' | 'thinking'; text: string; closed: boolean } | undefined {
     return this.tracker.blockText(key, contentIndex)
-  }
-}
-
-export class TailReaderRegistry {
-  private readonly readers = new Map<string, TailReader>()
-
-  constructor(private readonly deps: TailReaderDeps) {}
-
-  ensure(sessionId: string): TailReader {
-    let reader = this.readers.get(sessionId)
-    if (reader === undefined) {
-      reader = new TailReader(sessionId, this.deps)
-      this.readers.set(sessionId, reader)
-    }
-    return reader
-  }
-
-  get(sessionId: string): TailReader | undefined {
-    return this.readers.get(sessionId)
-  }
-
-  has(sessionId: string): boolean {
-    return this.readers.has(sessionId)
-  }
-
-  bumpPathVersion(sessionId: string): void {
-    this.ensure(sessionId).bumpPathVersion()
-  }
-
-  dispose(sessionId: string): void {
-    this.readers.delete(sessionId)
   }
 }

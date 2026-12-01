@@ -13,7 +13,9 @@ import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobi
 import { SessionService } from './services/session/session-service.js'
 // chat-log T-b1：per-session 会话日志注册表（record 帧记录化 + 种子 + 快照切源的共享实例）。
 import { SessionLogRegistry } from './services/session-log/session-log.js'
-import { TailReaderRegistry } from './services/session/tail-reader.js'
+import { buildTailReaderSnapshotView } from './services/session-log/session-log-service.js'
+import { buildSessionSnapshotReply } from './transport/session-snapshot.js'
+import { TailReaderRegistry } from './services/session/tail-reader-registry.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
 import { BtwService } from './services/session/btw-service.js'
@@ -482,6 +484,10 @@ async function main(): Promise<void> {
   const tailReaders = new TailReaderRegistry({
     resolveFile: (sessionId) => resolveSessionFilePath(sessionId) ?? undefined,
     send: (sessionId, frame) => messageBus.publish(sessionId, frame),
+    pushSnapshot: (sessionId, snapshot) => {
+      const cut = buildTailReaderSnapshotView(snapshot, sessionLogRegistry.get(sessionId)?.epoch)
+      messageBus.publish(sessionId, { type: 'session.snapshot', payload: buildSessionSnapshotReply(sessionId, cut) })
+    },
     instance: randomUUID(),
     isActive: (sessionId) => sessionService.getSession(sessionId) !== undefined,
   })
