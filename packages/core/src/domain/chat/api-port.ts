@@ -76,7 +76,8 @@ export interface ChatApiPort {
    * 编辑重发（session.editAndResend RPC，edit-resend 设计）。实现同样在 chat 域，经本端口
    * 暴露给 chat 域编辑链路（useChat.editAndResend 的树回退路径——双态路由的已送达 / 无内核
    * 条目分支，难点 8）。reply 判别字段 edited：成功臂 submit = 内核受理回执（受理记账数据面）；
-   * 失败臂 error 复用撤回六码闭集（全部发生在投递之前）；hook 否决 / 内核未接线走 error
+   * 失败臂 error 复用撤回六码闭集 + content-blocked（P-04-01 wave-1）+ reason 短句
+   *（P-05-04 wave-1，全部发生在投递之前）；hook 否决 / 内核未接线走 error
    * envelope（reject），由消费侧按 envelope 码分流收敛族。
    */
   editAndResend(
@@ -84,7 +85,6 @@ export interface ChatApiPort {
     targetId: string,
     content: string,
     clientUuid: string,
-    images?: Array<{ data: string; mimeType: string }>,
     segments?: Segment[],
   ): Promise<SessionEditAndResendReply>
   /**

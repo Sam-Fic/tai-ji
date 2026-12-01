@@ -1135,13 +1135,13 @@ export interface ClientMessageMap {
   // `u-<uuid>` clientUuid / 基线与重开态 pi entryId，形态分派定位 = 撤回同款 locateTarget）。
   // content = 编辑后文本（segmentsToPrompt 产物 + 富消息的 msg-id-mapper 标记，与 delivery.submit
   // 同一文本构造）；clientUuid = 新消息 id（内核条目 id 与出站标记身份源，与 delivery.submit 同义）。
-  // images / segments 缺省不带键（与 delivery.submit payload 归一约定对称）。
+  // segments 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理：全仓零生产者，
+  // 唯一调用方恒传 undefined——删除而非保留死参数）。
   'session.editAndResend': {
     sessionId: string
     targetId: string
     content: string
     clientUuid: string
-    images?: Array<{ data: string; mimeType: string }>
     segments?: Segment[]
   }
   // session.history 参数（D4 中期分页协议，u6-paging-protocol）：

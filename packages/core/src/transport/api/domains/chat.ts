@@ -139,15 +139,14 @@ export function submitDelivery(
  * 条目原位编辑是两个功能，Q3）。targetId = 被编辑 user 消息 id 原样（live `u-<uuid>` /
  * pi entryId 双空间，分派定位在 runtime）；content = 编辑后文本；clientUuid = 新消息 id。
  * reply 判别字段 edited：成功臂 submit 与 delivery.submit reply 同构（内核出站在 hold
- * 释放边沿发生）；失败臂 error 复用撤回六码闭集。images / segments 缺省不带键（与
- * submitDelivery payload 归一约定对称）。
+ * 释放边沿发生）；失败臂 error 复用撤回六码闭集 + content-blocked + reason 短句。segments
+ * 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理——零生产者参数删除）。
  */
 export function editAndResend(
   sessionId: string,
   targetId: string,
   content: string,
   clientUuid: string,
-  images?: Array<{ data: string; mimeType: string }>,
   segments?: Segment[],
 ): Promise<SessionEditAndResendReply> {
   const payload = {
@@ -155,7 +154,6 @@ export function editAndResend(
     targetId,
     content,
     clientUuid,
-    ...(images ? { images } : {}),
     ...(segments && segments.length > 0 ? { segments } : {}),
   }
   return sendCommand('session.editAndResend', payload)

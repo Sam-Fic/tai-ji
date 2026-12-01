@@ -1291,10 +1291,9 @@ const chatImpl = {
     _targetId: string,
     content: string,
     clientUuid: string,
-    images?: Array<{ data: string; mimeType: string }>,
     segments?: Segment[],
   ): Promise<import('@taiji/shared').SessionEditAndResendReply> {
-    const submit = await this.submitDelivery(sessionId, content, clientUuid, images, segments)
+    const submit = await this.submitDelivery(sessionId, content, clientUuid, undefined, segments)
     return { sessionId, edited: true, submit }
   },
 

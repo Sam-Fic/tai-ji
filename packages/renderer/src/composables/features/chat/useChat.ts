@@ -73,8 +73,8 @@ const chatApiPort: ChatApiPort = {
   revokeMessage: (sid, targetId) => sessionApi.revokeMessage(sid, targetId),
   // [edit-resend] 树回退路径 RPC（实现同在 chat 域；懒解引用同 revokeMessage 理由——部分
   // 测试 vi.mock chat 域时未导出新方法，调用时才读）。
-  editAndResend: (sid, targetId, content, clientUuid, images, segments) =>
-    chatApi.editAndResend(sid, targetId, content, clientUuid, images, segments),
+  editAndResend: (sid, targetId, content, clientUuid, segments) =>
+    chatApi.editAndResend(sid, targetId, content, clientUuid, segments),
   cancelDelivery: chatApi.cancelDelivery,
 }
 

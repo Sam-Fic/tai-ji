@@ -1283,9 +1283,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     targetId: string,
     content: string,
     clientUuid: string,
-    images?: Array<{ data: string; mimeType: string }>,
   ): Promise<EditResendOutcome> {
-    return this.editResendOrchestrator.editAndResend(sessionId, targetId, content, clientUuid, images)
+    return this.editResendOrchestrator.editAndResend(sessionId, targetId, content, clientUuid)
   }
 
   // ── subagent/workflow 记录域（S6 迁出至 session-records.ts；磁盘扫描/引擎配置/动作详见该模块）──

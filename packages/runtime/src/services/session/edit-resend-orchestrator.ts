@@ -3,7 +3,7 @@
  * 表 2 F1：单 RPC、revoking hold 临界区内完成「定位 → 信令前校验 → 树回退 → 复核 →
  * 派生态失效 → 投递」）。
  *
- * 职责：`session.editAndResend {sessionId, targetId, content, clientUuid, images?}` 的领域
+ * 职责：`session.editAndResend {sessionId, targetId, content, clientUuid}` 的领域
  * 编排——把 pi 会话树回退到目标 user entry 的父节点（`__taiji_nav__ <entryId> taiji:edited`
  * 信令 + label 持久化锚），复核通过后经投递内核（dispatcher.sendMessage = BeforeSend hook
  * + submitToKernel，与 delivery.submit 同一受理面）投递编辑后文本，使新 prompt 成为父节点
@@ -74,14 +74,14 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
   /**
    * 编辑后文本的投递入口（MessageDispatcher.sendMessage = BeforeSend hook + submitToKernel，
    * 与 delivery.submit 同一受理面——hook veto / transform 对编辑稿生效，非第二提交通道）。
-   * 不传 requireCommand（编辑稿不是命令，command-missing 形态不可达）。
+   * 不传 images（P-07-5 wave-1 死契约面清理：编辑重发链路无生产者）与 requireCommand
+   *（编辑稿不是命令，command-missing 形态不可达；dispatcher 本形参保留，禁改清单）。
    */
   sendMessage(
     sessionId: string,
     content: string,
     images?: Array<{ data: string; mimeType: string }>,
     clientUuid?: string,
-    requireCommand?: string,
   ): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }>
 }
 
@@ -91,9 +91,9 @@ export interface EditResendOrchestratorDeps { // oe-exempt:20261201:framework:�
  * 原因段；信封臂 handler 不消费——envelope message 已承载）：
  * - RevokeMessageErrorCode 六码 → handler 原样落 reply 失败臂（领域回执，六码全部发生在
  *   投递之前）；
- * - 'content-blocked'（P-04-01 / P-06-02 wave-1 修复新增的第七领域码）→ 编辑稿载荷形态守卫
- *   拒绝（命令形态文本 / images 非法形态），发生在进 revoking hold 之前——零树操作零投递，
- *   handler 原样落 reply 失败臂（shared reply 闭集已同步）；
+ * - 'content-blocked'（P-04-01 wave-1 修复新增的第七领域码）→ 编辑稿文本形态守卫拒绝
+ *   （命令形态文本），发生在进 revoking hold 之前——零树操作零投递，handler 原样落 reply
+ *   失败臂（shared reply 闭集已同步）；
  * - 'blocked' → BeforeSend hook 否决，handler 映射为 message_blocked error envelope（runtime
  *   已广播 message.error 错误气泡——树已回退，core 不重拉 history，保留气泡）；
  * - 'kernel-unwired'（runtime 内部标记码，不出 wire）→ sendMessage 受理后 receipt 缺席的
@@ -110,30 +110,16 @@ function warn(...args: unknown[]): void {
 }
 
 /**
- * 编辑稿载荷形态守卫（P-04-01 / P-04-05 / P-06-02 wave-1 修复，编排入口、进 hold 之前）：
- * - content trim 后以 `/` 开头一律拒绝——`/__taiji_nav__ …` 形态的编辑稿经内核 isUnmarkedEntry
- *   判为命令裸出站、pi 当控制信号执行（二次回退 / 伪造审计锚 / G01 失守）；尾附投递标记不能
- *   中和用户文本命令（handler 忽略 tokens[2+]）。
- * - images 形态非法（非数组 / 元素缺 data 或 mimeType 非字符串）拒绝——畸形形态经内核原样
- *   进 payload、真 pi _normalizePromptImages 抛 TypeError，失败发生在树回退之后（稿未进树、
- *   草稿不回填的恶劣形态），收口 = 受理前拒绝。
- * 守卫只拒绝不改写用户内容，返回原因短句（P-05-04 reason 段数据源）；合法形态返回 null。
+ * 编辑稿文本形态守卫（P-04-01 / P-04-05 wave-1 修复，编排入口、进 hold 之前）：content
+ * trim 后以 `/` 开头一律拒绝——`/__taiji_nav__ …` 形态的编辑稿经内核 isUnmarkedEntry 判为
+ * 命令裸出站、pi 当控制信号执行（二次回退 / 伪造审计锚 / G01 失守）；尾附投递标记不能中和
+ * 用户文本命令（handler 忽略 tokens[2+]）。守卫只拒绝不改写用户内容，返回原因短句
+ *（P-05-04 reason 段数据源）；合法形态返回 null。（P-06-02 的 images 形态攻击面随 images
+ * 链路整体删除（P-07-5 wave-1）结构性闭合——payload 无该字段，无形态可伪。）
  */
-function contentFormRejectionReason(
-  content: string,
-  images: Array<{ data: string; mimeType: string }> | undefined,
-): string | null {
+function commandFormRejectionReason(content: string): string | null {
   if (content.trim().startsWith('/')) {
     return 'edited text starts with "/" (command form rejected)'
-  }
-  if (images !== undefined) {
-    if (!Array.isArray(images)) return 'images payload is not an array'
-    for (const img of images) {
-      const shape = img as Partial<{ data: unknown; mimeType: unknown }> | null | undefined
-      if (!shape || typeof shape.data !== 'string' || shape.data === '' || typeof shape.mimeType !== 'string' || shape.mimeType === '') {
-        return 'images payload element malformed (data/mimeType strings required)'
-      }
-    }
   }
   return null
 }
@@ -146,10 +132,9 @@ export class EditResendOrchestrator {
     targetId: string,
     content: string,
     clientUuid: string,
-    images?: Array<{ data: string; mimeType: string }>,
   ): Promise<EditResendOutcome> {
-    // ── 编辑稿载荷形态守卫（P-04-01 / P-06-02 wave-1 修复）：进 hold 前拒绝，零副作用 ──
-    const formRejection = contentFormRejectionReason(content, images)
+    // ── 编辑稿文本形态守卫（P-04-01 wave-1 修复）：进 hold 前拒绝，零副作用 ──
+    const formRejection = commandFormRejectionReason(content)
     if (formRejection) {
       return { ok: false, error: 'content-blocked', reason: formRejection }
     }
@@ -296,7 +281,7 @@ export class EditResendOrchestrator {
       this.invalidateDerived(sessionId)
 
       // ── 投递（临界区内：revoking hold 持有期内核新受理条目出站挂起到 finally 释放边沿）──
-      const sent = await this.deps.sendMessage(sessionId, content, images, clientUuid)
+      const sent = await this.deps.sendMessage(sessionId, content, undefined, clientUuid)
       if (sent.blocked) {
         // hook 否决：dispatcher 已广播 message.error（错误气泡）；树已回退 + 派生态已失效，
         // handler 映射 message_blocked envelope（core 不重拉 history、保留气泡）。

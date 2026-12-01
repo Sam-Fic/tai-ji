@@ -1638,7 +1638,6 @@ export function createUseChat(deps: UseChatDeps) {
         userMessageId,
         markedPromptText,
         clientUuid,
-        undefined,
         needsBackfill ? segments : undefined,
       )
       if (!reply.edited) {

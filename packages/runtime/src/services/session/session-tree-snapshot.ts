@@ -26,8 +26,8 @@ import { bareMarkerId, piContentText } from './session-delivery-registry.js'
  */
 const CLIENT_MSG_ID_TYPE = 'taiji.client-msg-id'
 
-/** get_entries entry 的域内宽形态（wire 是 unknown——逐字段检查后使用，与 registry 的 readTranscriptUserTexts 同款防御口径）。数据形状 type alias（非可实现契约接口）。 */
-export type RawTreeEntry = {
+/** get_entries entry 的域内宽形态（wire 是 unknown——逐字段检查后使用，与 registry 的 readTranscriptUserTexts 同款防御口径）。数据形状 type alias（非可实现契约接口）。[P-07-5 wave-1] 全仓零外部引用，不导出。 */
+type RawTreeEntry = {
   type?: unknown
   id: string
   parentId: string | null
@@ -36,14 +36,14 @@ export type RawTreeEntry = {
   data?: unknown
 }
 
-/** get_entries 快照（定位与活跃路径校验共用一次拉取——同一份数据）。 */
-export type TreeSnapshot = {
+/** get_entries 快照（定位与活跃路径校验共用一次拉取——同一份数据）。[P-07-5 wave-1] 全仓零外部引用，不导出。 */
+type TreeSnapshot = {
   byId: Map<string, RawTreeEntry>
   leafId: string | null
 }
 
-/** leafId 沿 parentId 回溯的活跃链（校验谓词的数据范围）。 */
-export type ActiveChain = {
+/** leafId 沿 parentId 回溯的活跃链（校验谓词的数据范围）。[P-07-5 wave-1] 全仓零外部引用，不导出。 */
+type ActiveChain = {
   /** 回溯链上的 entry.id 集合（活跃路径派生——谓词按此集合判定，非字符串包含）。 */
   ids: Set<string>
   /** false = parentId 指向缺失 entry / 环（数据断链）——校验不可信，按 nav-failed 处理。 */
@@ -213,8 +213,9 @@ export function isOccupiedForTreeRewind(view: IManagedSessionView | undefined): 
  * - ok → 树回退确证，调用方走确认后失效 + 后续步骤。
  * 谓词（注释锚③语义）：按回溯链 entry.id 集合判定，禁序列化字符串包含判法——
  * LabelEntry.targetId 字段指向目标消息，字符串包含判法会误报「路径仍含目标」。
+ * [P-07-5 wave-1] 全仓零外部引用，不导出。
  */
-export type TreeRewindVerdict =
+type TreeRewindVerdict =
   | 'ok'
   | 'read-failed'
   | 'chain-broken'

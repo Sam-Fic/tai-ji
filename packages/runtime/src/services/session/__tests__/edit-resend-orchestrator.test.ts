@@ -370,32 +370,9 @@ describe('wave-1 守卫：入口载荷形态（content-blocked，进 hold 前拒
     expect(h.promptCalls).toEqual([])
   })
 
-  it('P-06-02 反面：images 非数组 / 元素缺 data 或 mimeType → content-blocked（进 hold 前）', async () => {
-    const assertRejected = async (p: Promise<unknown>, reason: string): Promise<void> => {
-      await expect(p).resolves.toEqual({
-      ok: false,
-      error: 'content-blocked',
-      reason,
-    })
-    }
-    const h1 = makeHarness({})
-    await assertRejected(h1.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', 'not-an-array' as never), 'images payload is not an array')
-    const h2 = makeHarness({})
-    await assertRejected(h2.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{}] as never), 'images payload element malformed (data/mimeType strings required)')
-    const h3 = makeHarness({})
-    await assertRejected(h3.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{ data: 1, mimeType: 'image/png' }] as never), 'images payload element malformed (data/mimeType strings required)')
-    expect(h1.promptCalls).toEqual([])
-    expect(h2.promptCalls).toEqual([])
-    expect(h3.promptCalls).toEqual([])
-  })
-
-  it('P-06-02 正面：images 合法形态放行（成功臂照常）', async () => {
-    const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
-    await expect(
-      h.orchestrator.editAndResend(SID, UUID_A, '编辑后的文本', 'u-draft', [{ data: 'base64==', mimeType: 'image/png' }]),
-    ).resolves.toEqual({ ok: true, receipt: { clientUuid: UUID_A, state: 'queued', lane: 'direct' } })
-    expect(h.sendMessage).toHaveBeenCalledWith(SID, '编辑后的文本', [{ data: 'base64==', mimeType: 'image/png' }], 'u-draft')
-  })
+  // P-06-02 的 images 形态攻击面随 images 链路整体删除（P-07-5 wave-1 死契约面清理）结构性
+  // 闭合：session.editAndResend payload 无 images 字段（shared protocol 契约行 + 本编排 4 参
+  // 签名为守卫），无形态可伪。
 })
 
 describe('wave-1 守卫：信令前目标与链校验（零树操作零清扫）', () => {

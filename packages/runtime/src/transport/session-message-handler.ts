@@ -1555,7 +1555,7 @@ export class SessionMessageHandler {
     // 编排失败点自述 reason 短句透传（P-05-04 wave-1——前端 toast 原因段数据源）；
     // 'blocked' / 'kernel-unwired' 是 runtime 内部标记码，翻译为 error envelope（与
     // delivery.submit 同码，core 按 envelope 码分流「树已回退」与「未回退」两族收敛）。
-    const { sessionId, targetId, content, clientUuid, images, segments } = msg.payload
+    const { sessionId, targetId, content, clientUuid, segments } = msg.payload
     if (
       typeof sessionId !== 'string' || sessionId === '' ||
       typeof targetId !== 'string' || targetId === '' ||
@@ -1571,7 +1571,7 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'edit_resend_unsupported', 'edit-resend orchestrator not available', msg.id, { sessionId })
     }
     try {
-      const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, clientUuid, images)
+      const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, clientUuid)
       if (!outcome.ok) {
         if (outcome.error === 'blocked') {
           // hook 否决：dispatcher 已广播 message.error（错误气泡），envelope 带 msg.id 让
