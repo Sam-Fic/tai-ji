@@ -6,7 +6,7 @@ import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
-import { MESSAGE_BLOCKED_CODE } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, isMessageClientUuid } from '@taiji/shared'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -980,6 +980,12 @@ export class SessionMessageHandler {
   private async handleSessionWriteSegments(msg: Extract<ClientMessage, { type: 'session.writeSegments' }>, ws: WsType): Promise<void> {
     // segments.json sidecar atomic 写。sessionId 空拒绝。
     const { sessionId, entry } = msg.payload
+    // entry.clientUuid 形态校验（P-06-03 wave-2.5，可选键——存在即过 shared
+    // isMessageClientUuid 单点）：clientUuid 是 sidecar 主键，与消息身份同域；畸形键
+    // 会让重开对账（piEntryId→clientUuidMap→segments.json[clientUuid]）结构性失配。
+    if (entry !== null && typeof entry === 'object' && entry.clientUuid !== undefined && !isMessageClientUuid(entry.clientUuid)) {
+      return this.ctx.sendError(ws, 'invalid_payload', 'session.writeSegments entry.clientUuid must be of form u-<uuid>', msg.id, { sessionId })
+    }
     try {
       await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
       return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', {})
@@ -1296,6 +1302,12 @@ export class SessionMessageHandler {
     // clientUuid（session-occupancy-send-closure D2）：客户端幂等 id 经 dispatcher 透传，
     // 拒绝广播（预检与 pi 转译两路）原样带回——renderer 消歧发送来源（flush 重放不重入队）。
     const { sessionId, content, images, clientUuid } = msg.payload
+    // clientUuid 形态校验（P-06-03 wave-2.5，可选字段——存在即过 shared isMessageClientUuid
+    // 单点）：透传值成为内核条目 id 与出站标记身份源，畸形串 fail-closed 在受理之前
+    //（delivery.submit / session.editAndResend 两签发入口同谓词）。
+    if (clientUuid !== undefined && !isMessageClientUuid(clientUuid)) {
+      return this.ctx.sendError(ws, 'invalid_payload', 'message.send clientUuid must be of form u-<uuid>', msg.id, { sessionId })
+    }
     const result = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid)
     // D(round7-must-fix-3): hook 拦截时 dispatcher 已广播 message.error（错误气泡），
     // 此处必须走 error envelope（带 msg.id）让 renderer pending.reject，不得 reply success。
@@ -1384,9 +1396,12 @@ export class SessionMessageHandler {
     const { sessionId, content, images, clientUuid, segments } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
-    // 字段校验（协议范围防御：clientUuid 是内核判重锚 D5② 与出站标记身份源 D2，缺失即无判重语义）
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || typeof clientUuid !== 'string' || clientUuid === '') {
-      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId, content and clientUuid', msg.id, { sessionId })
+    // 字段校验（协议范围防御：clientUuid 是内核判重锚 D5② 与出站标记身份源 D2，缺失即无判重语义）。
+    // clientUuid 形态校验（P-06-03 wave-2.5，shared isMessageClientUuid 单点）：签发入口
+    // fail-closed 在内核受理之前——畸形串的出站标记会携带任意文本进模型上下文（不过
+    // BeforeSend hook）且条目滞留非终态。
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || !isMessageClientUuid(clientUuid)) {
+      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId, content and clientUuid of form u-<uuid>', msg.id, { sessionId })
     }
     // 受理入口经 sessionService.sendMessage（「入口 touch + BeforeSend hook + 内核提交」的
     // 唯一组合点）——hook 属受理阶段（用户意图 veto/transform，一次语义），挂在提交入口而非
@@ -1560,9 +1575,13 @@ export class SessionMessageHandler {
       typeof sessionId !== 'string' || sessionId === '' ||
       typeof targetId !== 'string' || targetId === '' ||
       typeof content !== 'string' || content === '' ||
-      typeof clientUuid !== 'string' || clientUuid === ''
+      !isMessageClientUuid(clientUuid)
     ) {
-      return this.ctx.sendError(ws, 'invalid_payload', 'session.editAndResend requires non-empty sessionId, targetId, content and clientUuid', msg.id, { sessionId })
+      // clientUuid 形态校验（P-06-03 wave-2.5，shared isMessageClientUuid 单点）：签发入口
+      // 创建内核条目 id 与出站标记身份——畸形串会让标记携带任意文本进模型上下文（不过
+      // BeforeSend hook）且条目滞留非终态。fail-closed 在任何树操作 / 受理之前；不校验
+      // targetId（live 态 u-<uuid> 与重开态 pi entryId 两空间，形态分派归 locateTarget）。
+      return this.ctx.sendError(ws, 'invalid_payload', 'session.editAndResend requires non-empty sessionId, targetId, content and clientUuid of form u-<uuid>', msg.id, { sessionId })
     }
     const editAndResend = this.ctx.sessionService.editAndResend
     if (!editAndResend) {

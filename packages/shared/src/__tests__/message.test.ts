@@ -13,6 +13,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   MSG_ID_TAG_RE,
+  MESSAGE_CLIENT_UUID_RE,
+  isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
@@ -275,5 +277,30 @@ describe('resolveNoticeDisplay（系统消息可见性唯一判别点）', () =>
     expect(resolveNoticeDisplay('third-party-notice', true, undefined, 'live')).toBe(true)
     expect(resolveNoticeDisplay('third-party-notice', false, undefined, 'reload')).toBe(false)
     expect(resolveNoticeDisplay('third-party-notice', undefined, undefined, 'reload')).toBeUndefined()
+  })
+})
+
+describe('isMessageClientUuid（消息身份谓词，P-06-03 wave-2.5）', () => {
+  const GOOD = 'u-aaaaaaa1-1111-4111-8111-111111111111'
+  it('合法集 = u- + 小写规范 8-4-4-4-12（文法与 MSG_ID_UUID_SEGMENT 单点同源）', () => {
+    expect(isMessageClientUuid(GOOD)).toBe(true)
+    expect(isMessageClientUuid(`u-${'0123456789abcdef'.repeat(2).slice(0, 32)}`)).toBe(false)
+  })
+  it('非法形态全闭集拒绝（非 string / 空段 / 大写 hex / 缺前缀 / 裸 uuid / 超长 / 收养 id）', () => {
+    const bad: unknown[] = [
+      undefined, null, 42, {},
+      '', 'u-', 'u-AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA',
+      'aaaaaaa1-1111-4111-8111-111111111111',
+      'u-aaaaaaa1-1111-4111-8111-1111111111',
+      'u-aaaaaaa1-1111-4111-8111-1111111111111',
+      'u-zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz',
+      'm-abc123-1',
+    ]
+    for (const v of bad) expect(isMessageClientUuid(v), String(v)).toBe(false)
+  })
+  it('正则全串锚定（^…$，无旗标——部分匹配与隐式转换不误放行）', () => {
+    expect(MESSAGE_CLIENT_UUID_RE.test(`x${GOOD}`)).toBe(false)
+    expect(MESSAGE_CLIENT_UUID_RE.test(`${GOOD}x`)).toBe(false)
+    expect(MESSAGE_CLIENT_UUID_RE.test(` ${GOOD} `)).toBe(false)
   })
 })

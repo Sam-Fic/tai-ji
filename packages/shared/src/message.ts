@@ -200,6 +200,25 @@ export function parseRespawnNoticeVariant(details: unknown): PiRespawnNoticeVari
 export const MSG_ID_UUID_SEGMENT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
 /**
+ * 消息身份 clientUuid 全串锚定正则（`u-<uuid>` 严格小写 8-4-4-4-12，不带 i 旗标）。
+ * 合法集 = core 发号器输出集（produce = judge 契约对）：uuid 段与 MSG_ID_UUID_SEGMENT
+ * 单点同源；大写 hex 不是任何产生方的输出，接受它等于给同一身份开第二种拼写。
+ */
+export const MESSAGE_CLIENT_UUID_RE = new RegExp(`^u-${MSG_ID_UUID_SEGMENT}$`)
+
+/**
+ * 消息身份 clientUuid 谓词（P-06-03 wave-2.5）：`u-<uuid>` 形态判定单点。消费方 =
+ * runtime WS handler 三个签发入口（message.send / delivery.submit / session.editAndResend
+ * 的 clientUuid）与 session.writeSegments 的 entry.clientUuid（sidecar 主键，同域）——
+ * wire 层 fail-closed 校验，把「任意串成为内核条目 id 与出站标记身份」的边界关死；
+ * 不套用到查找入口（delivery.cancel/peek/edit/resync）与定位入参 targetId（内核收养 id
+ * `m-` 形态与 pi entryId 两空间是 ADR-0076 的设计前提，形态分派归 locateTarget）。
+ */
+export function isMessageClientUuid(value: unknown): value is string {
+  return typeof value === 'string' && MESSAGE_CLIENT_UUID_RE.test(value)
+}
+
+/**
  * 内核收养条目 id 段（`m-<token>-<n>`，runtime registry 对无 clientUuid 提交生成的
  * 收养形态；与 session-delivery-registry DELIVERY_MARKER_ID_RE 的 `m-` 分支同构）。
  * 两个标记正则的身份段 = uuid 段 | 收养段——缺收养段时（2026-10-03 D3 验收 A8 归因，

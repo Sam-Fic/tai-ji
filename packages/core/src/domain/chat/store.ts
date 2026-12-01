@@ -42,6 +42,7 @@ import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
 import { isDevMode } from '../../platform/dev-mode'
 import { randomUuid } from '../../utils/random-uuid'
+import { issueMessageClientUuid } from './message-client-uuid'
 // [btw-question D5/AU1] 查看态豁免源：drawer 域公开 barrel（AC10 包名单层放行；drawer
 // 域不回指 chat，无域间环）。装配进 LruEvictDeps.viewedVids——evictIfNeeded 入口对
 // viewed 中非虚拟成员（正在查看的 btw 线）刷新 recency，查看中不落阈值驱逐。
@@ -822,7 +823,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function appendUser(sessionId: string, segments: Segment[], id?: string): string {
     const entry: PiMessageEntry = {
       type: 'message',
-      id: id ?? `u-${randomUuid()}`,
+      id: id ?? issueMessageClientUuid(),
       parentId: null,
       timestamp: new Date().toISOString(),
       message: { role: 'user', content: segments, timestamp: Date.now() },
