@@ -267,6 +267,7 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 任务根：
 - scripts/compat/
 - scripts/probe-platform/
+- .changeset/
 - scripts/pi-dist/（第四簇 pi 分发解耦：平台包发布脚本（上游 tar.gz 验签 → 重打包 → npm publish）与探针；应用侧幂等下载模块落 apps/electron/main/update/，已在根内）
 - packages/extension-protocol/src/
 - packages/extension-protocol/package.json
