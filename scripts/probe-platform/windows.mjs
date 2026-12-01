@@ -332,6 +332,7 @@ await tap.check('W4-c: cmd wrapper mirrors win-updater-cmd (wait-loop â†’ sha â†
     'call :write_result failed "sha mismatch"',
     'exit /b 1',
     ':sha_ok',
+    'echo [%DATE% %TIME%] sha ok',
     'start /wait "" "%INSTALLER%" /S',
     'set "EXITCODE=%ERRORLEVEL%"',
     'if "%EXITCODE%"=="0" goto install_ok',

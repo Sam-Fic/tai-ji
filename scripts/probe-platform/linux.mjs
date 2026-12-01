@@ -189,7 +189,7 @@ await tap.check('L2-b: runtime-cache layout extraction + pi --version', async ()
   }
   l2.rc = rc
   // --version：spawn + waitExit（事件驱动）；二进制按 dirname(execPath) 自找资源（A5）
-  const v = spawn(path.join(rc, `pi-linux-${l2.arch}`), ['--version'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const v = spawn(path.join(rc, `pi-linux-${l2.arch}`), ['--version'], { stdio: ['pipe', 'pipe', 'pipe'], env: piEnv() })
   const out = readLineWhen(v.stdout, () => true)
   const exit = await waitExit(v)
   const versionLine = (await out).trim()
@@ -242,7 +242,7 @@ await tap.check('L2-e: syscall-level — theme + export-html reads hit runtime-c
     '-f', '-e', 'trace=openat', '-o', traceFile,
     path.join(l2.rc, `pi-linux-${l2.arch}`), '--mode', 'rpc', '--no-extensions',
     '--session-dir', sessionDir, '--session', sessionFile,
-  ], { stdio: ['pipe', 'pipe', 'pipe'] })
+  ], { stdio: ['pipe', 'pipe', 'pipe'], env: piEnv() })
   leftovers.push(child.pid)
   // export_html 才实际触发 theme 与 export-html 模板读取；get_state 不读主题。
   const response = readLineWhen(child.stdout, (l) => l.includes('"type":"response"') && l.includes('"id":1'))
@@ -256,10 +256,17 @@ await tap.check('L2-e: syscall-level — theme + export-html reads hit runtime-c
     const dir = path.join(l2.rc, relDir)
     const openRe = new RegExp(`openat\\([^)]*"${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^"]*"[^)]*\\)\\s+=\\s+[0-9]+`)
     if (!openRe.test(trace)) {
-      throw new Error(`no successful openat under ${dir} in strace log (${relDir} not read from runtime-cache)`)
+      const evidence = trace.split('\n').filter((line) => line.includes('runtime-cache') || line.includes('theme') || line.includes('export-html')).slice(-20).join('\n')
+      throw new Error(`no successful openat under ${dir} in strace log (${relDir} not read from runtime-cache); trace evidence:\n${evidence || '(no matching trace lines)'}`)
     }
   }
 })
+
+function piEnv() {
+  const env = { ...process.env }
+  delete env.PI_PACKAGE_DIR
+  return env
+}
 
 function seedSessionFile(sessionDir) {
   const sessionFile = path.join(sessionDir, 'probe-session.jsonl')
@@ -277,6 +284,7 @@ function seedSessionFile(sessionDir) {
 function startPiRpc(piBin, sessionDir, extraArgs = []) {
   const child = spawn(piBin, ['--mode', 'rpc', '--no-extensions', '--session-dir', sessionDir, ...extraArgs], {
     cwd: sessionDir,
+    env: piEnv(),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   let buf = ''
@@ -427,8 +435,16 @@ await tap.check('L3-d: AppImage main SIGKILL → FUSE mountpoint disappears', as
   const app = spawn(l3.outAppImage, [], { env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'] })
   leftovers.push(app.pid)
   const appExit = waitExit(app)
+  let appErr = ''
+  app.stderr.on('data', (d) => { appErr += d })
   // 负载就绪回执（child-ready 由 read-once-probe 写）+ 首读结果
-  await waitFile(path.join(l3.dataDir, 'child-ready'))
+  try {
+    await waitFile(path.join(l3.dataDir, 'child-ready'))
+  } catch (e) {
+    let childLog = ''
+    try { childLog = readFileSync(path.join(l3.dataDir, 'apprun-child.log'), 'utf8') } catch { /* 尚未创建 */ }
+    throw new Error(`${e.message}; app stderr=${appErr.slice(-500) || '(none)'}; child log=${childLog.slice(-500) || '(none)'}`)
+  }
   await waitFile(l3.bundleRes)
   if (!JSON.parse(readFileSync(l3.bundleRes, 'utf8')).ok) throw new Error('boot lazy read failed inside AppImage run')
   // 先钉「挂载曾出现」（新 .mount_ 条目）——否则若 AppImage 静默不挂载，「消失」断言会假绿
