@@ -393,12 +393,22 @@ await tap.check('L3-c: minimal AppImage built (AppRun spawns data-dir child then
   writeFileSync(path.join(dataDir, 'theme', 'dark.json'), 'v1')
   copyExecutable(process.execPath, path.join(dataDir, 'pi-linux-x64'))
   copyFileSync(path.join(here, 'read-once-probe.mjs'), path.join(dataDir, 'read-once-probe.mjs'))
-  // AppRun：spawn 数据目录负载（setsid 脱离会话）→ 短暂等待（让负载就绪）→ SIGKILL 自身
-  // =「main 携 pi 同居 AppImage、main 死」的忠实模拟（A27：AppImage 致命点唯一 = 主进程退出）
+  writeFileSync(path.join(dataDir, 'spawn-detached.mjs'), [
+    "import { spawn } from 'node:child_process'",
+    "import { openSync, closeSync } from 'node:fs'",
+    "import path from 'node:path'",
+    'const [bin, script, dataDir, resFile] = process.argv.slice(2)',
+    "const logFd = openSync(path.join(dataDir, 'apprun-child.log'), 'a')",
+    "const child = spawn(bin, [script, dataDir, resFile], { cwd: dataDir, detached: true, stdio: ['ignore', logFd, logFd] })",
+    'child.unref()',
+    'closeSync(logFd)',
+  ].join('\n'))
+  // AppRun 经 Node 启动器 spawn：只继承显式 stdio，不继承 AppImage keepalive fd。
+  // shell 后台作业会继承全部 fd，导致 main 退出后 keepalive 管道仍被持有、挂载不卸载。
   const appRun = [
     '#!/bin/bash',
     `cd "${dataDir}"`,
-    `"${path.join(dataDir, 'pi-linux-x64')}" "${path.join(dataDir, 'read-once-probe.mjs')}" "${dataDir}" "${bundleRes}" < /dev/null > "${path.join(dataDir, 'apprun-child.log')}" 2>&1 &`,
+    `"${path.join(dataDir, 'pi-linux-x64')}" "${path.join(dataDir, 'spawn-detached.mjs')}" "${path.join(dataDir, 'pi-linux-x64')}" "${path.join(dataDir, 'read-once-probe.mjs')}" "${dataDir}" "${bundleRes}"`,
     'for i in $(seq 1 200); do',
     `  [ -f "${path.join(dataDir, 'child-ready')}" ] && break`,
     '  sleep 0.05',
