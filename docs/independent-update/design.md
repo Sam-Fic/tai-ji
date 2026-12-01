@@ -294,7 +294,10 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - packages/runtime/src/
 - packages/renderer/src/components/sidebar/UpdateButton.vue
 - packages/renderer/src/components/settings/UpdateCheckCard.vue
+- packages/renderer/src/components/shell/
+- packages/renderer/src/App.vue
 - packages/renderer/src/composables/features/settings/
+- packages/renderer/src/composables/shell/
 - packages/renderer/src/lib/ipc.ts
 - packages/renderer/src/__tests__/
 - packages/renderer/src/i18n/locales/
