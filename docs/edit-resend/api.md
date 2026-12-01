@@ -70,18 +70,18 @@ type SessionEditAndResendReply =
 ```
 
 - 成功臂：树已回退并复核通过，编辑后文本已被投递内核受理；`submit` 与 `delivery.submit` 的 reply 同构（`DeliverySubmitReply`，`protocol.ts:2550-2562`：`clientUuid` / `state` / `lane` / 可选 `isCommand`），内核出站在 hold 释放边沿发生，不等送达。
-- 失败臂：`error` 为七码闭集（撤回六码 `busy` / `no-mapping` / `extension-missing` / `nav-failed` / `pi-reclaimed` / `workflow-running` + wave-1 新增 `content-blocked`——编辑稿文本形态守卫：trim 后以 `/` 开头的命令形态文本在进 revoking hold 前拒绝，零树操作零投递；不改写用户内容），全部发生在投递之前，编辑后文本未被受理。`reason`（wave-1 新增，可选）= 编排失败点自述短句，前端失败 toast 的原因段数据源（P-05-04）。
+- 失败臂：`error` 为七码闭集（撤回六码 `busy` / `no-mapping` / `extension-missing` / `nav-failed` / `pi-reclaimed` / `workflow-running` + wave-1 新增 `content-blocked`——编辑稿文本形态守卫：trim 后以 `/` 开头的命令形态文本在进 revoking hold 前拒绝，零树操作零投递；不改写用户内容）。`busy` / `no-mapping` / `workflow-running` 发生在受理之前（零受理零树操作）；c2 重排后 `extension-missing` / `pi-reclaimed` / `nav-failed` 发生在受理之后——已受理条目由编排 `finally` 撤销（撤销成功 = 零出站；撤销未兑现时 reply 升级为不确定族 `nav-failed` + 防御性失效，R1-02 wave-3）。`reason`（wave-1 新增，可选）= 编排失败点自述短句，前端失败 toast 的原因段数据源（P-05-04）。
 - wave-1 守卫行为（先于受理与树操作，失败即拒绝）：目标 role=user 校验（非 user → `no-mapping`）；信令前活跃链完整性预检（断裂/环 → `nav-failed`，零信令）；二次空闲复查（入口检查后被绕过 → `busy`，不受理）；复核段盘面验证（session 文件尾读 label 锚，缺失 → `nav-failed`）；active 清扫集合 = 编排入口快照且置于受理之前（前置拒绝零清扫副作用，不扫 hold 后新受理条目）。c2 时序（wave-2.5）：上述守卫全部位于受理（`dispatcher.sendMessage`）之前，受理后为信令 → 复核（重取 pi 句柄）→ 盘面验证 → 派生态失效 → 放行出站。
   - `busy`：session 忙（occupancy 四维任一非空闲）或 revoking 置位（另一撤回/编辑编排在途）。
   - `no-mapping`：目标定位失败，或目标不在活跃链（不做幂等成功，见设计文档表 5）。
-  - `nav-failed`：`get_entries` 读失败、活跃链断裂、复核不过（目标仍在链 / 父节点未到达）。
+  - `nav-failed`：`get_entries` 读失败（信令前 / 复核段）、活跃链断裂、复核不过（目标仍在链 / 父节点未到达）、nav 信令传输失败（树状态不确定）、盘面验证拒绝（文件尾锚缺失 / session 文件非常规形态）、受理条目撤销未兑现（R1-02 wave-3 升级形态）。
 - 复核读取：`get_entries` 返回 `{entries, leafId}`（全文件不过滤，另有可选 `since` 增量过滤；编排走无参全量，`rpc-mode.js:503-514`）。
 - 不走领域 reply、改走统一 error envelope 的情况（前三者与 `delivery.submit` 同码，E-09 三码）：
   - `invalid_payload`：缺 `sessionId` / `targetId` / `content` / `clientUuid`，或 `clientUuid` 形态非法（P-06-03 wave-2.5，`isMessageClientUuid` 谓词单点）。
-  - `message_blocked`：BeforeSend hook 否决（`MESSAGE_BLOCKED_CODE`，`protocol.ts:1799`）——c2 outbox 先行重排后发生在受理阶段（信令之前）：树未动、内核零条目；runtime 已广播 `message.error` 错误气泡（core 重拉收敛，气泡被基线抹回，toast 承载原因）。
+  - `message_blocked`：BeforeSend hook 否决（`MESSAGE_BLOCKED_CODE`，`protocol.ts:1799`）——c2 outbox 先行重排后发生在受理阶段（信令之前）：树未动、内核零条目；runtime 已广播 `message.error` 错误气泡（载荷含 hook 真实拒绝原因；core 重拉收敛会把气泡抹回基线，重拉前从气泡捕获原因作 toast 原因段——R1-04 wave-3，envelope message 静态串为气泡缺席时兜底）。
   - `delivery_unsupported`：投递内核未接线（组合根异常，受理事实不成立）；c2 后发生在受理阶段（树未动）。
   - 编排抛错：`reportFailure(ws, msg.id, 'edit_resend_failed', ...)`（建议新增码名；`reportFailure` 的 code 为自由参数，约定 snake_case——失败 `<域>_failed`、未装配 `*_unsupported`，先例 `revoke_failed` / `revoke_unsupported` / `delivery_unsupported`，`session-message-handler.ts:321-331`；`edit_resend_failed` / `edit_resend_unsupported` 符合约定）。
-- 顺序保证：同一 session 内，reply 成功到达时活跃链已不含目标；「新 prompt 是回退后 leaf 上的第一条」对 cancel 步之后无并发受理成立——cancel 步之后受理的并发条目按受理序先于编辑稿出站（不破上下文隔离，设计难点 1 收窄后的取舍）。c2 时序注记：编辑稿受理（内核 persist 落盘）先于回退信令，出站由 revoking hold 挂起、复核通过后放行；受理后任何失败分支 / 异常由编排 `finally` 撤销受理条目（`registry.cancel` 既有管道，零出站）。
+- 顺序保证：同一 session 内，reply 成功到达时活跃链已不含目标；「新 prompt 是回退后 leaf 上的第一条」对 cancel 步之后无并发受理成立——cancel 步之后受理的并发条目按受理序先于编辑稿出站（不破上下文隔离，设计难点 1 收窄后的取舍）。c2 时序注记：编辑稿受理（内核 persist 落盘）先于回退信令，出站由 revoking hold 挂起、复核通过后放行；受理后任何失败分支 / 异常由编排 `finally` 撤销受理条目（`registry.cancel` 既有管道——撤销成功 = 零出站；撤销未兑现（内核终局记录落盘失败）时 reply 升级 nav-failed 不确定族 + 防御性失效，编辑稿是否已出站的残余不可阻归内核既有暴露面，R1-02 wave-3 登记）。
 - 幂等：同一请求重试时若目标已离开活跃链 → `no-mapping`（不会双发）；前端据重拉的 history 看到事实。
 - 协议登记点（七处，行号已核，E-15）：① ClientMessage 联合（`protocol.ts:170` 声明、`:238` 成员）② 方法名清单 `CLIENT_MESSAGE_TYPES`（`:460-557`，成员 `:536`；编译期完备性断言 `:560-562` + runtime route-coverage 对账 `packages/runtime/test/route-coverage.test.ts:15,93-119`——漏登记必红，登记硬性）③ ClientMessageMap（`:1075`、成员 `:1128`）④ ServerMessage 联合（`:1801`、成员 `:1820`）⑤ ServerMessage 载荷映射 `ServerMessageMapBase`（`:2688`、成员 `:2952`）⑥ 按方法 payload 别名表 `ReplyPayloadMap`（`:3917`、成员 `:4005`）⑦ runtime 分发表认领（`session-message-handler.ts:258` 同款）。另在 `packages/shared/src/index.ts` 导出 reply 类型（撤回先例 `:43`、`:76`）；不需进 `MUTATION_RPC_REGISTRY`（撤回先例 `wiring-bundle.test.ts:206` 无 `session.revokeMessage`）。
 
@@ -117,7 +117,7 @@ editAndResend(
 | 失败形态 | 重拉 history | `restoreDraft` | toast |
 |---|---|---|---|
 | `edited:false`（七码 = 六码 + `content-blocked`） | 是 | 是 | 新键集 `composable.editResendFailed*`（文案指向编辑；映射表 `EDIT_RESEND_ERROR_TOAST_KEYS`），原因段 `{msg}` = reply `reason`（缺席回退码名；P-05-04 wave-1） |
-| error envelope `message_blocked` / `delivery_unsupported`（c2：受理阶段、树未动族） | 是 | 是 | `composable.sendFailed`（原因段 = envelope message——重拉抹掉 runtime 已广播气泡，toast 承载原因；`delivery_unsupported` 另 console.warn） |
+| error envelope `message_blocked` / `delivery_unsupported`（c2：受理阶段、树未动族） | 是 | 是 | `composable.sendFailed`（`message_blocked` 原因段 = 重拉前从 runtime 已广播错误气泡捕获的 hook 拒绝原因，气泡缺席回退 envelope message——R1-04 wave-3；`delivery_unsupported` 原因段 = envelope message，另 console.warn） |
 | error envelope `edit_resend_failed`（编排抛错兜底，含树已回退形态；wave-1 / A-01-05） | 是 | 是 | `editResendNavFailed` 同文案 toast（原因段 = envelope message）——移出「抑制 toast」族 |
 | 传输级失败 | 是 | 是 | `composable.sendFailed`（既有） |
 | 其他已分类 envelope（`invalid_payload` / `edit_resend_unsupported`） | 是 | 是 | 抑制 + console.warn（既有） |
@@ -174,7 +174,7 @@ editAndResend(sessionId: string, targetId: string, content: string, clientUuid: 
 | pi 扩展命令注册 | `extensions/taiji/host-internals/src/host-commands.ts` `registerHostCommands` | 解析 `<entryId> [label]`、闭集校验、`await ctx.navigateTree` | 非闭集 label 抛错；entryId 不存在由 pi 抛错；两者都只产生 extension error 事件，由 runtime 复核兜成 `nav-failed` |
 | runtime 组合根 | `packages/runtime/src/services/session/session-service.ts` | 构造 `EditResendOrchestrator`，转发 `editAndResend`；`packages/runtime/src/index.ts` 的 `revocationSignalNotifier` 接线不变（编辑重发沿用同一信号串） | registry 未接线 → 编排抛错，走 `edit_resend_failed` envelope |
 | WS 路由 | `packages/runtime/src/transport/session-message-handler.ts` | `handleSessionEditAndResend`：payload 校验 → 调编排 → 按 `EditResendOutcome` 回 reply / envelope → 登记 segments 快照 | `ctx.sessionService.editAndResend` 缺席 → `edit_resend_unsupported` envelope（对齐 `revoke_unsupported`） |
-| 投递内核 revoking hold | `session-delivery-registry.ts`（不改代码） | `beginRevokeHold` / `endRevokeHold` 既是互斥也是出站挂起 | 泄漏 = session 提交永久 queued，故编排以 try/finally 释放 |
+| 投递内核 revoking hold | `session-delivery-registry.ts`（wave-2.5 限定改动 = holdWaiters 生命周期清理两处：notifyWaiters 快照→clear→唤醒、dispose 同清） | `beginRevokeHold` / `endRevokeHold` 既是互斥也是出站挂起 | 泄漏 = session 提交永久 queued，故编排以 try/finally 释放 |
 | 派生态失效 | `records.invalidateDerivedState` + `pluginService.notifyEntryInvalidation`（不改代码） | 复核通过后或不确定态触发；两路恒配对 | session 无缓存条目时内部 no-op；未接线 notifier 时 no-op |
 | core 受理后记账 | `packages/core/src/domain/chat/useChat.ts` `applyAcceptedSubmit` | 三通路共用的气泡上屏与占位记账 | —— |
 | core 失败收敛 | `useChat.ts` `editAndResend` catch 段 | 重拉 `session.history` + `reconcileHistory` + `restoreDraft` | 重拉失败只 warn 不重抛（撤回同款 best-effort） |

@@ -1569,7 +1569,8 @@ export class SessionMessageHandler {
     //（撤回六码 + content-blocked 第七码，P-04-01 wave-1）与成功臂同走 reply（领域回执），
     // 编排失败点自述 reason 短句透传（P-05-04 wave-1——前端 toast 原因段数据源）；
     // 'blocked' / 'kernel-unwired' 是 runtime 内部标记码，翻译为 error envelope（与
-    // delivery.submit 同码，core 按 envelope 码分流「树已回退」与「未回退」两族收敛）。
+    // delivery.submit 同码；c2 重排后两码都发生在受理阶段——树未动族，core 收敛 =
+    // 重拉 history + sendFailed toast 承载原因，不再分流「树已回退 / 未回退」两族）。
     const { sessionId, targetId, content, clientUuid, segments } = msg.payload
     if (
       typeof sessionId !== 'string' || sessionId === '' ||
@@ -1593,8 +1594,10 @@ export class SessionMessageHandler {
       const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, clientUuid)
       if (!outcome.ok) {
         if (outcome.error === 'blocked') {
-          // hook 否决：dispatcher 已广播 message.error（错误气泡），envelope 带 msg.id 让
-          // core 按「树已回退」族收敛（不重拉 history，保留气泡）——delivery.submit 同构。
+          // hook 否决：dispatcher 已广播 message.error（错误气泡，载荷含 hook 真实拒绝
+          // 原因）；c2 收敛改重拉后气泡被基线抹掉，core 在重拉前从气泡捕获原因进 toast
+          // 原因段（R1-04 wave-3）——envelope message 为静态串兜底（sendMessage 回执面
+          // 只回 'hook-blocked' 码，dispatcher 在禁改清单，原文不经此层）。
           return this.ctx.sendError(ws, MESSAGE_BLOCKED_CODE, 'Message blocked by plugin hook', msg.id, { sessionId })
         }
         if (outcome.error === 'kernel-unwired') {
