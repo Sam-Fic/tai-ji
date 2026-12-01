@@ -23,6 +23,15 @@ export default {
   revokeNavFailed: '撤回未完成，请重试',
   revokePiReclaimed: '会话进程已回收，恢复失败请重试',
   revokeWorkflowRunning: '后台任务运行中，完成或停止后再撤回',
+  // [edit-resend] 编辑重发六码失败 toast 文案（映射表 = core useChat 的
+  // EDIT_RESEND_ERROR_TOAST_KEYS，与撤回六键一一对应；文案指向编辑，不写「撤回」——
+  // 失败的动作用户感知是「编辑」）
+  editResendBusy: '生成中，停止后再编辑重发',
+  editResendNoMapping: '该消息不支持编辑重发，可尝试刷新对话流后重试',
+  editResendExtensionMissing: '编辑重发组件未就绪，建议重启会话',
+  editResendNavFailed: '编辑重发未完成，请重试',
+  editResendPiReclaimed: '会话进程已回收，恢复失败请重试',
+  editResendWorkflowRunning: '后台任务运行中，完成或停止后再编辑重发',
 
   // 回执不可达（断连/超时收不到 reply）：命令可能已执行——不得说「失败」（会诱导重发双执行），
   // 恢复动作 = 先看对话流确认后再决定是否重跑

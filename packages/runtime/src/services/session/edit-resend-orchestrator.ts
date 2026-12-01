@@ -172,9 +172,12 @@ export class EditResendOrchestrator {
       }
 
       // ── 复核（G05：回退确认只能 reply 后 get_entries 校验；通过后才投递）────────────
-      // [post-signal 防御性失效] read-failed / chain-broken / parent-not-reached 三分支：
-      // 信令已送达 pi、树可能已实际回退而校验未能确证——防御性派生态失效（失效幂等）后回
-      // nav-failed。target-on-chain：树确证未回退，无残影产生，刻意不失效（撤回同款不对称）。
+      // [post-signal 防御性失效] 四分支全失效（acceptance B5 裁决口径——复核不过即防御性
+      // 派生态失效）：read-failed / chain-broken / parent-not-reached 为校验未能确证的不确定
+      // 态；target-on-chain 虽可证「读取时刻树未回退」，失效幂等（树未回退时全量重算收敛到
+      // 同态零副作用）——统一防御形态零成本，且消除「信令与复核读取之间树被并发改动」的
+      // 残影窗口（append-only 文件下回退后目标不可能回到活跃链，防御取向优先于冗余规避；
+      // 撤回编排的对称分支不在本枝范围，维持现状）。
       const after = await readTreeSnapshot(client)
       const verdict = verifyTreeRewind(after, located, expectedParentId)
       switch (verdict) {
@@ -190,6 +193,7 @@ export class EditResendOrchestrator {
           return { ok: false, error: 'nav-failed' }
         case 'target-on-chain':
           warn(`nav-failed: target still on active path after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
+          this.invalidateDerived(sessionId)
           return { ok: false, error: 'nav-failed' }
         case 'parent-not-reached':
           warn(`nav-failed: expected parent not reached after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
@@ -222,8 +226,8 @@ export class EditResendOrchestrator {
   /**
    * 派生态失效 + 插件信号广播恒配对（撤回 invalidateDerived 同款）：records 全量重算路径与
    * 插件镜像重建路径消费同一「活跃路径已变更」事实。失效串沿用 'taiji:revoked'（单一失效
-   * 信号串，编辑重发不另立串——现无订阅方，未来订阅方零改动）。调用点 = 复核三防御分支 +
-   * 确认点；「target-on-chain」刻意不调用（树确证未回退）。
+   * 信号串，编辑重发不另立串——现无订阅方，未来订阅方零改动）。调用点 = 复核四防御分支
+   *（含 target-on-chain——acceptance B5 防御性失效裁决口径）+ 确认点。
    */
   private invalidateDerived(sessionId: string): void {
     this.deps.invalidateDerivedState(sessionId)

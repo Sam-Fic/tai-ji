@@ -25,6 +25,15 @@ export default {
   revokeNavFailed: 'Revoke incomplete — please retry',
   revokePiReclaimed: 'Session process was reclaimed and could not be restored — please retry',
   revokeWorkflowRunning: 'Background task running — finish or stop it before revoking',
+  // [edit-resend] edit-and-resend six-code failure toasts (mapping table = core useChat
+  // EDIT_RESEND_ERROR_TOAST_KEYS, 1:1 with the revoke keys; copy says "edit", never
+  // "revoke" — the user-facing action is editing)
+  editResendBusy: 'Generating — stop the turn before editing and resending',
+  editResendNoMapping: 'Message cannot be edited and resent. Try refreshing the conversation and retry.',
+  editResendExtensionMissing: 'Edit-resend component not ready — restart the session',
+  editResendNavFailed: 'Edit and resend incomplete — please retry',
+  editResendPiReclaimed: 'Session process was reclaimed and could not be restored — please retry',
+  editResendWorkflowRunning: 'Background task running — finish or stop it before editing and resending',
 
   // Receipt unreachable (disconnect / timeout): the command may have started — never say
   // "failed" (invites a re-run = double execution); recovery = check the conversation first.

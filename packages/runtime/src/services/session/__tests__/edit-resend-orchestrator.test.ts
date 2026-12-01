@@ -253,9 +253,10 @@ describe('前置分支（busy / workflow-running / pi-reclaimed / no-mapping / n
     const h = makeHarness()
     await expect(h.run()).resolves.toEqual({ ok: false, error: 'nav-failed' })
     expect(h.sendMessage).not.toHaveBeenCalled()
-    // target-on-chain 分支刻意不失效（树确证未回退，无残影）——与撤回同款不对称
-    expect(h.invalidateSpy).not.toHaveBeenCalled()
-    expect(h.signalSpy).not.toHaveBeenCalled()
+    // 复核不过四分支统一防御性失效（acceptance B5 裁决口径）：失效幂等，消除「信令与复核
+    // 读取之间树被并发改动」的残影窗口（撤回编排的对称分支不在本枝范围，维持现状）
+    expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledTimes(1)
     expect(h.endRevokeHoldSpy).toHaveBeenCalledTimes(1)
   })
 

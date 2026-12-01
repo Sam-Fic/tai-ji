@@ -75,6 +75,39 @@ const REVOKE_ERROR_TOAST_KEYS: Record<RevokeMessageErrorCode, string> = {
 }
 
 /**
+ * [edit-resend] editAndResend 六错误码 → toast 文案 key 映射（B10，失败收敛表「按码映射」
+ * 列的 SSOT；码闭集复用撤回六码 RevokeMessageErrorCode）。新键集 editResendFailed*（Q6
+ * 已裁决：文案指向编辑，不写「撤回」——失败的动作用户感知是编辑重发，撤回文案会误导）。
+ */
+const EDIT_RESEND_ERROR_TOAST_KEYS: Record<RevokeMessageErrorCode, string> = {
+  busy: 'composable.editResendBusy',
+  'no-mapping': 'composable.editResendNoMapping',
+  'extension-missing': 'composable.editResendExtensionMissing',
+  'nav-failed': 'composable.editResendNavFailed',
+  'pi-reclaimed': 'composable.editResendPiReclaimed',
+  'workflow-running': 'composable.editResendWorkflowRunning',
+}
+
+/**
+ * [edit-resend] 内核未接线 envelope 码（delivery.submit handler 与 editAndResend handler
+ * 对 receipt 缺席落同一码；runtime 侧无 shared 常量——字面量与 runtime handler 同源手抄，
+ * 现状先例 session-message-handler.ts 'delivery_unsupported' 同形态）。
+ */
+const DELIVERY_UNSUPPORTED_CODE = 'delivery_unsupported'
+
+/**
+ * [edit-resend] editAndResend 的其余已分类 envelope 码闭集（失败收敛表「其他已分类 envelope」
+ * 行的重拉族成员——树未回退/装配层失败，runtime 无树变更呈现）。message_blocked /
+ * delivery_unsupported 不在列：两码在 catch 前置分支按「树已回退」族先行处理（不重拉）。
+ * 传输级判别复用 isTransportLevelFailure（code 缺失/不在列 = transport 级 → toast 兜底）。
+ */
+const EDIT_RESEND_CLASSIFIED_CODES: readonly string[] = [
+  'invalid_payload',
+  'edit_resend_failed',
+  'edit_resend_unsupported',
+]
+
+/**
  * 会话级流式订阅表（sessionId → 取消函数）。
  *
  * [HISTORICAL] 为什么不能 per-send 订阅：
@@ -644,6 +677,88 @@ async function refetchHistoryBestEffort(
     // 对话流由下次切入/刷新的既有主动拉收敛。
     console.warn(`[useChat] post-edit-resend history refresh failed for ${sid}:`, e)
   }
+}
+
+/**
+ * [edit-resend] 编辑稿回填（B10，失败收敛表「编辑稿回填」列：任一失败编辑稿不丢）。纯文本
+ * 单值通道（composerInjection 语义，与撤回在途分支同口径——segments 富恢复通道在队列区
+ * restoreToDraft，编辑失败无队列条目载体）。best-effort：壳层 DOM 故障只 warn 不重抛
+ *（失败收敛主链已返回 false，重抛破坏调用方 fire-and-forget 契约）。
+ */
+function restoreEditDraftBestEffort(deps: UseChatDeps, sid: string, promptText: string): void {
+  if (!deps.restoreDraft || !promptText.trim()) return
+  try {
+    deps.restoreDraft(sid, { text: promptText })
+  } catch (e) {
+    // best-effort 降级：回填是失败收敛的增强不是前提（history 重拉/气泡保留已收敛，编辑稿
+    // 丢失可重打），壳层 DOM 故障不重抛——失败收敛主链已返回 false，重抛破坏调用方契约。
+    console.warn(`[useChat] post-edit-resend draft restore failed for ${sid}:`, e)
+  }
+}
+
+/**
+ * [edit-resend] 六码失败臂收敛（B10 失败收敛表第 1-2 行的模块级编排体，
+ * handleRevokeMessage 同款形态——factory 保持行数门禁内）：重拉 history（树未回退/不确定
+ * → reconcileHistory 回到事实）+ 按码 toast（EDIT_RESEND_ERROR_TOAST_KEYS 新键集）+
+ * 编辑稿回填。
+ */
+async function convergeEditResendReplyFailure(
+  reply: { error: RevokeMessageErrorCode },
+  sid: string,
+  chat: ChatStoreInstance,
+  deps: UseChatDeps,
+  promptText: string,
+): Promise<void> {
+  await refetchHistoryBestEffort(sid, chat, deps)
+  deps.toast.error(deps.t(EDIT_RESEND_ERROR_TOAST_KEYS[reply.error]))
+  restoreEditDraftBestEffort(deps, sid, promptText)
+}
+
+/**
+ * [edit-resend] catch 臂失败收敛（B10 失败收敛表第 3-5 行的模块级编排体，同上形态）：
+ * envelope 码分族——「树已回退」族（message_blocked hook 否决 / delivery_unsupported 内核
+ * 未接线）不重拉 history（runtime 已广播错误气泡，重拉会把气泡抹回基线——难点 2「气泡
+ * 保留」破坏面），编辑稿回填 + toast 抑制（message_blocked）/ warn（delivery_unsupported）；
+ * 其余族（树未回退/不确定/传输级/其他已分类 envelope）重拉 + 回填；传输级保守 sendFailed
+ * toast 兜底；vid 门专属文案既有保留。
+ */
+async function convergeEditResendRpcFailure(
+  e: unknown,
+  sid: string,
+  chat: ChatStoreInstance,
+  deps: UseChatDeps,
+  promptText: string,
+): Promise<void> {
+  if (isVidRpcRejected(e)) {
+    deps.toast.error(deps.t('composable.vidViewReadonly'))
+    await refetchHistoryBestEffort(sid, chat, deps)
+    restoreEditDraftBestEffort(deps, sid, promptText)
+    return
+  }
+  const code = (e as { code?: unknown } | null)?.code
+  if (code === BLOCKED_CLASSIFIED_CODE) {
+    // hook 否决（树已回退族）：气泡是权威呈现（dispatcher 已广播 message.error），
+    // 不重拉、不 toast——保留气泡 + 回填编辑稿。
+    restoreEditDraftBestEffort(deps, sid, promptText)
+    return
+  }
+  if (code === DELIVERY_UNSUPPORTED_CODE) {
+    // 内核未接线（树已回退族，组合根异常形态）：同不重拉；console.warn 留装配异常
+    // 排查线索（既有规则），无 toast（树回退事实与编辑稿已收敛，无用户动作可指导）。
+    console.warn(`[useChat] editAndResend delivery kernel unwired (tree rewound, draft restored, sid=${sid})`, e)
+    restoreEditDraftBestEffort(deps, sid, promptText)
+    return
+  }
+  // 树未回退 / 不确定 / 传输级 / 其余已分类 envelope：重拉 history 收敛到事实。
+  await refetchHistoryBestEffort(sid, chat, deps)
+  if (isTransportLevelFailure(e, EDIT_RESEND_CLASSIFIED_CODES)) {
+    const msg = toErrorMessage(e)
+    deps.toast.error(deps.t('composable.sendFailed', { msg }))
+    restoreEditDraftBestEffort(deps, sid, promptText)
+    return
+  }
+  console.warn(`[useChat] editAndResend RPC failed (classified envelope, toast suppressed, sid=${sid})`, e)
+  restoreEditDraftBestEffort(deps, sid, promptText)
 }
 
 /** subagent.directive：`@` 定向消息的可见气泡信号（composer-symbol-system §3.3.3a
@@ -1453,10 +1568,18 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * [R2-A5 失败信号] 返回值（Promise<boolean>）：true = 提交成功或无事
    * 发生（空白 prompt/active session 早退无丢失风险）；false = RPC 失败（内部已消化）。
-   * 失败收敛最小形态（trunk）：重拉 history 经 reconcileHistory 回到事实状态（树未回退时
-   * 旧消息由基线补回，树已回退时旧消息自然消失——界面不靠本地快照回滚）；完整失败收敛表
-   *（六码 toast 新键集 / 编辑稿回填 / message_blocked 不重拉保留气泡）随 failure-paths 枝
-   * 交付。
+   * 失败收敛表（B10，edit-resend 设计「选定方案实现要点 5」为 SSOT）：
+   * - reply edited:false（六码）：树未回退或不确定 → 重拉 history（reconcileHistory 回到
+   *   事实状态——树未回退时旧消息由基线补回，nav-failed 不确定态由基线裁决）+ 编辑稿回填
+   *   + 按码 toast（EDIT_RESEND_ERROR_TOAST_KEYS 新键集）；
+   * - envelope message_blocked / delivery_unsupported：树已回退且 runtime 已广播错误气泡
+   *   → 不重拉（重拉会把气泡抹回基线，破坏难点 2 的「气泡保留」）、保留气泡、编辑稿回填、
+   *   toast 抑制（message_blocked 既有规则）/ console.warn（delivery_unsupported 既有规则）；
+   * - 传输级失败（断连/超时/未知码）：树状态未知 → 重拉 history + 编辑稿回填 + sendFailed
+   *   toast（既有规则）；
+   * - 其他已分类 envelope（invalid_payload / edit_resend_failed / edit_resend_unsupported /
+   *   vid 门）：runtime 侧无树变更呈现 → 重拉 history + 编辑稿回填 + toast 抑制 + warn
+   *  （vid 门例外：专属文案 vidViewReadonly 既有保留——指引回主会话，不落通用失败文案）。
    *
    * 显式接收 sessionId：编辑可发生在非 active 的 standby panel，不能依赖全局 activeId。
    *
@@ -1493,8 +1616,8 @@ export function createUseChat(deps: UseChatDeps) {
       )
       if (!reply.edited) {
         // 六码失败臂（busy / no-mapping / extension-missing / nav-failed / pi-reclaimed /
-        // workflow-running）：树可能未回退或不确定——重拉 history 收敛到事实，false 交调用方。
-        await refetchHistoryBestEffort(sessionId, chat, deps)
+        // workflow-running）：树可能未回退或不确定——收敛编排见 convergeEditResendReplyFailure。
+        await convergeEditResendReplyFailure(reply, sessionId, chat, deps, promptText)
         return false
       }
       // 成功：受理记账（applyAcceptedSubmit 与 send 共用单源；reply.submit 是 delivery.submit
@@ -1502,23 +1625,9 @@ export function createUseChat(deps: UseChatDeps) {
       applyAcceptedSubmit(chat, sessionId, segments, clientUuid, reply.submit)
       return true
     } catch (e) {
-      // [W2] 错误处理策略与 send 对齐：不 throw（消费侧 Turn.vue submitEdit
-      // 无 try/catch，throw 只会变 unhandled rejection）。错误呈现同 send 的分类码路由
-      //（D4-2）：message_blocked（hook 否决）= runtime 已广播错误气泡，抑制 toast；
-      // transport 级保守 toast 兜底。envelope 分族的「不重拉」细化随 failure-paths 枝。
-      // vid 门拒绝（防御纵深——按钮层已裁剪编辑入口，理论不可达）：专属文案指引回主会话。
-      if (isVidRpcRejected(e)) {
-        deps.toast.error(deps.t('composable.vidViewReadonly'))
-        await refetchHistoryBestEffort(sessionId, chat, deps)
-        return false
-      }
-      await refetchHistoryBestEffort(sessionId, chat, deps)
-      if (isTransportLevelFailure(e, [BLOCKED_CLASSIFIED_CODE])) {
-        const msg = toErrorMessage(e)
-        deps.toast.error(deps.t('composable.sendFailed', { msg }))
-        return false
-      }
-      console.warn(`[useChat] editAndResend RPC failed (classified envelope, toast suppressed, sid=${sessionId})`, e)
+      // [W2] 不 throw（消费侧 Turn.vue submitEdit 无 try/catch，throw 只会变 unhandled
+      // rejection）；收敛编排体 = convergeEditResendRpcFailure（B10 失败收敛表，模块级）。
+      await convergeEditResendRpcFailure(e, sessionId, chat, deps, promptText)
       return false
     }
   }
