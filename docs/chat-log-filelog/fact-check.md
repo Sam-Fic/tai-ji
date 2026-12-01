@@ -320,3 +320,4 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | 超阈值行正文读取路径（定稿代理提报的未闭合项） | 不开单条 RPC：图片走 attachment / image-cache，文本随所属 turn 窗口读；显式不做表登记（design D-23） |
 | 三簇未覆盖四项（FL-39 / G6 ChatView kind 全集 / 对账表来源列行号 / FL-17 剩余职责清单） | 登记为 D5 生长期条件补核候选（触发即补核并重跑 root） |
 | 定稿代理自定落点（InflightTracker → `services/session/event-interpreter-inflight-tracker.ts`；ChatLogDeltaMode → `services/message-bus/delta-batch-config.ts`；U1 恢复 + static-scan 断言改写同枝 filelog-verify；ConfirmedEntry 补 `type?`） | 采纳 |
+| D-24（生长期宿主裁决 2026-12-01） | 对话事实帧不占总线 seq、不进 ring；提示帧保留传输用 `seq?`，仅供 `client.ack` 与出站合并，core 对话规则不读。F-T1/F-T2 场景实体按 design「任务根扩注」指定的 workspace 级住址就地维护 |

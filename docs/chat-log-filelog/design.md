@@ -120,7 +120,7 @@ core（每会话派生视图）
 | 日志身份（logIdentity） | 文件首行 `id`（首行是 `type:"session"` 的 header，`id` = 会话 id，不是 entry；`session-manager.js:697-704`），用于识别整文件改写（`_rewriteFile` 三处，基线事实 8） | 文件本身 | 不变 | 可能变 |
 | 提示记录序号 | 不设：提示记录以 uuid key 幂等，以 `afterOrdinal` 定位 | runtime | 随 runtime 消失（一次性语义，原运行 U10） | 不变 |
 
-总线序号（`message-bus.ts:540-541` 的 `seqCounter` 自增，亲核）保留给非对话的状态主题、生命周期帧与 `client.ack` 的传输簿记；对话事实的规则不读它。
+总线序号（`message-bus.ts:540-541` 的 `seqCounter` 自增，亲核）保留给非对话的状态主题、生命周期帧、提示帧与 `client.ack` 的传输簿记；对话事实的规则不读它。提示帧（`delta_batch` / `message_start` / `block_end` / `tool_call_*`）可携带总线 seq，仅供出站合并与 ack 使用；`message.entry_appended` / `message.message_end` / `session.snapshot` 不占总线 seq、不进 ring。
 
 ##### 3. 协议消息（要点；字段全集见 `api.md`）
 
@@ -132,7 +132,7 @@ core（每会话派生视图）
 | `message.entry_appended`（建议新增） | `{sessionId, ordinal, entryId, key?, entry?}` | 确认：非消息类行、晚到的待确认行、超阈值行（无 entry）。超阈值行 = 单行字节数大于 `TAIL_READ_INLINE_MAX_BYTES`（256 KB），只带 `{ordinal, entryId, type}` |
 | `message.message_end`（扩展） | 原载荷 + `{key, ordinal?, entryId?}`；同拍配对成功时 `entry` 替换为文件 entry；退役 `seq` / `epoch` / `durableKey` | 带 ordinal 时即确认；无 ordinal 时进待确认层。配对成功的超阈值行只带 `{ordinal, entryId}`，不带 `entry` |
 | `message.notice`（扩展） | + `afterOrdinal`；退役 `seq` / `epoch` | 提示记录挂载位置；锚定消息尚未确认时 `afterOrdinal` = 当前 W（挂到当前持久层尾部） |
-| `message.message_start` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update` / `delta_batch` | 退役 `seq` / `epoch`，降为提示帧（可丢） | 只影响瞬态显示；权威体 = 确认的 entry |
+| `message.message_start` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update` / `delta_batch` | 退役 `epoch`；保留传输用 `seq`（仅供 `client.ack` 与出站合并，core 对话规则不读），降为提示帧（可丢） | 只影响瞬态显示；权威体 = 确认的 entry |
 | `message.bind` / `message.epoch` | 退役 | 身份不再需要绑定；路径变化由 `pathVersion` 承载 |
 | `body.subscribe` / `client.ack` / `notice.append` / `session.logDump` | 前三者沿用；`logDump` 语义改为导出游标与确认序列 | 交互层契约不变（ADR-0205 / ADR-0206）。`notice.append` 两处补齐：reply 带 `sessionId`（对齐「所有 runtime → 前端消息带 `sessionId`」出站约束）；前置 = 会话尾读状态已建立，不满足即拒绝 + 错误 reply（错误码沿用现行 `NOTICE_APPEND_LOG_UNAVAILABLE`，`session-message-handler.ts:1241`；新设计无日志无纪元，原「日志已建立（epoch > 0）」条件改为此形态） |
 
@@ -608,3 +608,4 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | D-21（附带） | 树形拆分 filelog-retire 行 | 数据源登记改写范围收窄为 #100 / #101 / #102 / #104（#99 / #103 内容不变）；完备性机检补机器副本与 hook 同步改写 | 前提簇 FL-34 / FL-35；环境簇 E-22 |
 | D-22（附带） | 坐标表「日志身份」行；「文件改写识别」 | 首行是 `type:"session"` header，`id` = 会话 id，不是 entry；日志身份定义改为「文件首行 `id`」 | 接口簇 V-45 |
 | D-23（宿主定稿裁决 2026-12-01） | api.md `session.history` 请求与 reply、确认帧行；design 显式不做表；F-R4 | V-43 处置：请求保留可选 `reason`、reply 保留可选 `noticeDiagnostics`（均现状沿用）；超阈值行正文路径闭合（不开单条 RPC，显式不做表登记）；INF-10 采纳（pi-semantics 第五条 + grep 探针，F-R4 五条） | 定稿代理提报的宿主过目项 1～4 |
+| D-24（生长期宿主裁决 2026-12-01） | 「坐标与身份」总线序号段；协议表提示帧行；api.md 协议帧与出站约束 | 对话事实帧（`message.entry_appended` / `message.message_end` / `session.snapshot`）不占总线 seq、不进 ring；提示帧（`delta_batch` / `message_start` / `block_end` / `tool_call_*`）保留传输用 `seq?`，仅供 `client.ack` 与出站合并，core 对话规则不读 | 生长阶段 R-09：ack 合并需要传输序号，删除提示帧 seq 会破坏 ADR-0206；对话事实与传输簿记分轴 |
