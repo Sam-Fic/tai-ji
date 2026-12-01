@@ -25,6 +25,7 @@
     <div
       v-for="(unit, i) in segment.units"
       :key="unitKey(unit)"
+      v-memo="unitMemoDeps(unit, i)"
       class="agg-row-in"
       :style="{ animationDelay: `${rowDelayMs(i)}ms` }"
       :data-testid="`agg-row-${i}`"
@@ -48,8 +49,9 @@
     </div>
     <!-- 单步详情抽屉（U4 接线）：点击成员行打开；Esc/关闭钮经壳 update:open 归位 -->
     <AggregateToolDetailDrawer
+      v-if="detailOpen"
       :tool="detailTool"
-      :open="detailOpen"
+      :open="drawerOpen"
       :session-id="sessionId"
       @update:open="setDetailOpen"
     />
@@ -57,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { ProcessSegment, ProcessSegmentUnit } from '@taiji/core/domain/chat'
 import type { ThinkingBlock, ToolCall } from '@taiji/shared'
 import SegmentThinkingRow from './SegmentThinkingRow.vue'
@@ -91,6 +93,22 @@ function unitKey(unit: ProcessSegmentUnit): string {
   return unit.kind === 'group' ? `g${unit.group.members[0]?.flatIndex ?? 0}` : `m${unit.block.flatIndex}`
 }
 
+/** 行级 memo：块引用 / 组头事实 / live 与行号变化才 patch；段切分重建包装对象不触发。 */
+function unitMemoDeps(unit: ProcessSegmentUnit, index: number): unknown[] {
+  if (unit.kind === 'group') {
+    const { group } = unit
+    return [
+      ...group.members.map((member) => member.block.ref),
+      group.failedCount,
+      group.durationMs,
+      group.hasRunning,
+      group.base,
+      index,
+    ]
+  }
+  return [unit.block.block.ref, props.live, index]
+}
+
 /* ── 单步详情抽屉接线（U4）：开合态与锚定工具 id 都是本组件本地 ref（D6 同款瞬态，
       不落 store、不持久化）；抽屉壳自带 Esc/关闭钮/焦点归还。锚定 id 而非对象引用：
       core applyEntry 是「新数组 + 新对象」的不可变替换形态——工具完成时块对象整体替换、
@@ -99,6 +117,12 @@ function unitKey(unit: ProcessSegmentUnit): string {
       步骤的状态翻转在抽屉内容里实时跟随。 ── */
 const detailToolId = ref<string | null>(null)
 const detailOpen = ref(false)
+/* 按需挂载时子组件以 open=false 出生，再由 post-flush watch 翻为 true：内容装配层据此
+   解析焦点归还降级目标（其 open watch 非 immediate），保留关闭后触发行/对话流焦点归还。 */
+const drawerOpen = ref(false)
+watch(detailOpen, (open) => {
+  drawerOpen.value = open
+}, { flush: 'post' })
 
 function openDetail(tool: ToolCall): void {
   detailToolId.value = tool.id

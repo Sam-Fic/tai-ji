@@ -40,6 +40,7 @@
     <SegmentToolRow
       v-for="m in group.members"
       :key="m.flatIndex"
+      v-memo="[m.block.ref]"
       :tool="m.block.ref as ToolCall"
       class="pl-6"
       @open-detail="(tool) => emit('open-detail', tool)"

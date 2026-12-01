@@ -26,6 +26,7 @@ import {
 import type { FlatBlock, ProcessSegment, ProcessSegmentCounts, ProcessSegmentUnit } from '@taiji/core/domain/chat'
 import type { ToolCall } from '@taiji/shared'
 import AggregateExpandedBody from '../process-aggregate/AggregateExpandedBody.vue'
+import AggregateToolDetailDrawer from '../process-aggregate/AggregateToolDetailDrawer.vue'
 import { mockChatProvide } from './helpers'
 
 /** 焦点陷阱容器（reka DismissableLayer 渲染的 role=dialog 面板，teleport 到 body） */
@@ -256,6 +257,55 @@ async function openDetailViaRow(wrapper: ExpandedHostWrapper, rowSelector = '[da
 }
 
 describe('工具详情抽屉接线（成员行点击 → 内容装配）', () => {
+  it('关闭态不挂载详情组件；打开后挂载，关闭立即卸载，可再次打开', async () => {
+    const wrapper = await mountExpandedBody([nbToolFlat()])
+    expect(wrapper.findComponent(AggregateToolDetailDrawer).exists()).toBe(false)
+    expect(document.body.querySelector('[data-testid="tool-detail-drawer"]')).toBeNull()
+
+    await openDetailViaRow(wrapper)
+    expect(wrapper.findComponent(AggregateToolDetailDrawer).exists()).toBe(true)
+    expect(document.body.querySelector('[data-testid="tool-detail-drawer"]')).not.toBeNull()
+
+    drawerEl().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(wrapper.findComponent(AggregateToolDetailDrawer).exists()).toBe(false)
+    expect(document.body.querySelector('[data-testid="tool-detail-drawer"]')).toBeNull()
+
+    await openDetailViaRow(wrapper)
+    expect(wrapper.findComponent(AggregateToolDetailDrawer).exists()).toBe(true)
+    expect(document.body.querySelector('[data-testid="tool-detail-drawer"]')).not.toBeNull()
+  })
+
+  it('按需挂载后仍归还焦点：触发行在场归还行，已卸载归还对话流容器', async () => {
+    const container = document.createElement('div')
+    container.setAttribute('data-testid', 'chat-view')
+    container.tabIndex = -1
+    document.body.appendChild(container)
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment: nbSegment([nbToolFlat()]), sessionId: 'sess-focus-test' },
+      attachTo: container,
+      global: { provide: mockChatProvide() },
+    })
+    await flushPromises()
+    const row = wrapper.find('[data-testid="agg-tool-row"]')
+    ;(row.element as HTMLElement).focus()
+    await row.trigger('click')
+    await flushPromises()
+    expect(drawerEl().contains(document.activeElement)).toBe(true)
+
+    drawerEl().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(row.element)
+
+    ;(row.element as HTMLElement).focus()
+    await row.trigger('click')
+    await flushPromises()
+    ;(row.element as HTMLElement).remove()
+    drawerEl().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(container)
+  })
+
   it('点击成员行 → 抽屉开（teleport body）：元信息/完整参数/完整输出在抽屉内装配', async () => {
     const wrapper = await mountExpandedBody([nbToolFlat()])
     await openDetailViaRow(wrapper)

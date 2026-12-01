@@ -31,7 +31,7 @@
         :style="thinkingStreaming ? { '--sweep-base': 'var(--neutral-mid)' } : undefined"
         data-testid="agg-think-viewport"
         @scroll.passive="onThinkScroll"
-      >{{ thinkingContent }}</div>
+      ><div ref="thinkContent" data-testid="agg-think-content">{{ thinkingContent }}</div></div>
       <!-- 双向渐隐遮罩（BlockScrollBox 同族：仅该方向可滚时显形；不拦截指针） -->
       <div
         class="pointer-events-none absolute inset-x-0 top-0 h-4 opacity-0 transition-opacity duration-[var(--duration-fast)] bg-[image:linear-gradient(to_bottom,var(--accent-soft),transparent)]"
@@ -115,6 +115,7 @@ const {
   thinkingStreaming,
   aggregateWindowEntered,
   thinkViewport,
+  thinkContent,
   thinkAtBottom,
   thinkCanScrollUp,
   onThinkScroll,

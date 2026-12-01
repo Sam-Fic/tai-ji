@@ -15,7 +15,7 @@
  * 段数据契约（core process-segment.ts SSOT）：members 按 flatIndex 升序、units 是展开平铺序
  * 的唯一投影（渲染层禁止二次拼接）、counts 是三处失败计数的唯一口径——本文件只消费不重算。
  */
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
 import type { ProcessSegment, ProcessSegmentUnit } from '@taiji/core/domain/chat'
 import type { ThinkingBlock } from '@taiji/shared'
 
@@ -87,10 +87,10 @@ export function useProcessAggregateState(params: {
 /**
  * 双窗运行时（AggregateLiveWindows 消费）：思考窗内容源 + 双窗跟底 + 聚合条自动滚动。
  *
- * 跟底范式（BlockScrollBox 同款）：内容增长且用户未上滚时 scrollTop=scrollHeight；
- * scroll 事件维护贴底判定，上滚停吸、回底恢复。思考窗「思考结束停住」由事实自然成立
- * （思考结束后内容不再变化，无 watcher 触发），「下一段思考开始切换内容」= 最新思考块
- * 切换即内容源切换（computed 派生，无状态）。
+ * 跟底范式（BlockScrollBox 同款）：用户未上滚时跟随内容尺寸变化 scrollTop=scrollHeight；
+ * scroll 事件维护贴底判定，上滚停吸、回底恢复。思考窗尺寸由 ResizeObserver 观察内容
+ * 元素（视口本身定高、不随 token 增长），首挂载由 nextTick 初始化；思考结束后内容不再
+ * 变化，无尺寸通知，自然停住。
  */
 export function useAggregateWindows(segment: Ref<ProcessSegment>) {
   /**
@@ -136,8 +136,11 @@ export function useAggregateWindows(segment: Ref<ProcessSegment>) {
 
   /* ── 思考窗跟底 ── */
   const thinkViewport = ref<HTMLElement | null>(null)
+  /** 定高视口内的内容元素：其尺寸变化才是思考内容增长的跟底信号 */
+  const thinkContent = ref<HTMLElement | null>(null)
   const thinkAtBottom = ref(true)
   const thinkCanScrollUp = ref(false)
+  let thinkResizeObserver: ResizeObserver | null = null
 
   function measureThink(): void {
     const el = thinkViewport.value
@@ -146,20 +149,32 @@ export function useAggregateWindows(segment: Ref<ProcessSegment>) {
     thinkCanScrollUp.value = el.scrollTop > BOTTOM_EPSILON
   }
 
-  /** 内容增长：未上滚时跟底到最新（happy-dom 无布局引擎时 scrollHeight/scrollTop 恒 0，写入无害） */
+  /** 仅在贴底时写入并复核；上滚期间连布局测量也不做，避免抢回用户阅读位置 */
   function followThink(): void {
     const el = thinkViewport.value
-    if (!el) return
-    if (thinkAtBottom.value) el.scrollTop = el.scrollHeight
+    if (!el || !thinkAtBottom.value) return
+    el.scrollTop = el.scrollHeight
     measureThink()
   }
 
-  /** 最新思考内容变化（含首段思考挂载）→ 下一帧跟底；用户上滚经 scroll 事件停吸 */
-  watch(thinkingContent, () => {
+  /**
+   * 内容尺寸驱动跟底（替代逐 token watch + nextTick 强制布局）。观察内容元素而非定高视口；
+   * 回调只在贴底时写 scrollTop 并测量，写入不改变内容尺寸，故不会自激。首挂载仍由
+   * nextTick 初始化；元素卸载（v-if / 虚拟化）时断开，composable 作用域销毁同样收尾。
+   */
+  watch(thinkContent, (content) => {
+    thinkResizeObserver?.disconnect()
+    thinkResizeObserver = null
+    if (!content) return
+    thinkResizeObserver = new ResizeObserver(() => {
+      if (thinkAtBottom.value) followThink()
+    })
+    thinkResizeObserver.observe(content)
     void nextTick(followThink)
-  })
-  watch(hasThinking, (now) => {
-    if (now) void nextTick(followThink)
+  }, { flush: 'post', immediate: true })
+  onScopeDispose(() => {
+    thinkResizeObserver?.disconnect()
+    thinkResizeObserver = null
   })
 
   /* ── 聚合窗自动滚到最新 ── */
@@ -207,6 +222,7 @@ export function useAggregateWindows(segment: Ref<ProcessSegment>) {
     thinkingStreaming,
     aggregateWindowEntered,
     thinkViewport,
+    thinkContent,
     thinkAtBottom,
     thinkCanScrollUp,
     onThinkScroll: measureThink,

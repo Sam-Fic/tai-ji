@@ -18,7 +18,7 @@
 import enPanel from '../../../locale/en-US/panel';
 import zhPanel from '../../../locale/zh-CN/panel';
 import { mount } from '@vue/test-utils';
-import { defineComponent, h, nextTick } from 'vue';
+import { defineComponent, h, nextTick, toRaw } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   FlatBlock,
@@ -30,6 +30,8 @@ import type {
 } from '@taiji/core/domain/chat';
 import type { ThinkingBlock, ToolCall } from '@taiji/shared';
 import ProcessAggregateBlock from '../ProcessAggregateBlock.vue';
+import AggregateExpandedBody from '../process-aggregate/AggregateExpandedBody.vue';
+import SegmentToolGroup from '../process-aggregate/SegmentToolGroup.vue';
 import { mockChatProvide } from './helpers';
 import type { VueWrapper } from '@vue/test-utils';
 
@@ -545,6 +547,205 @@ describe('process-aggregate-block expanded body (flat units)', () => {
     expect(row.find('[data-testid="agg-summary-failed"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-summary-duration"]').exists()).toBe(false);
     expect(row.find('[data-testid="agg-summary-thinking"]').exists()).toBe(false);
+  });
+});
+
+// ─── 展开行 / 组成员行级 memo ──────────────────────────────────────
+
+describe('process-aggregate row-level memo', () => {
+  const ThinkingRowStub = defineComponent({
+    props: {
+      thinking: { type: Object, required: true },
+      live: Boolean,
+    },
+    setup(props) {
+      return () => {
+        const thinking = props.thinking as ThinkingBlock;
+        return h('div', {
+          'data-testid': `stub-thinking-${thinking.id}`,
+          'data-live': String(props.live),
+        }, thinking.content);
+      };
+    },
+  });
+
+  it('同一思考块引用在 live 翻转时收到新 props', async () => {
+    const thinking = makeThinkingFlat('memo-live', { id: 'memo-live-think' });
+    const segment = makeSegment([thinking], { followedByText: false });
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment, live: true },
+      global: {
+        provide: mockChatProvide(),
+        stubs: { SegmentThinkingRow: ThinkingRowStub },
+      },
+    });
+    const row = wrapper.findComponent(ThinkingRowStub);
+    expect(toRaw(row.props('thinking'))).toBe(thinking.block.ref);
+    expect(row.props('live')).toBe(true);
+
+    await wrapper.setProps({ live: false });
+    expect(toRaw(wrapper.findComponent(ThinkingRowStub).props('thinking'))).toBe(thinking.block.ref);
+    expect(wrapper.findComponent(ThinkingRowStub).props('live')).toBe(false);
+    expect(wrapper.find('[data-testid="stub-thinking-memo-live-think"]').attributes('data-live')).toBe('false');
+  });
+
+  it('成员 index 变化时 wrapper 的 animationDelay/data-testid 随新顺序更新', async () => {
+    const first = makeThinkingFlat('first', { id: 'memo-index-first' });
+    const second = makeThinkingFlat('second', { id: 'memo-index-second' });
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment: makeSegment([first, second], { followedByText: true }) },
+      global: {
+        provide: mockChatProvide(),
+        stubs: { SegmentThinkingRow: ThinkingRowStub },
+      },
+    });
+    expect(wrapper.find('[data-testid="agg-row-0"]').attributes('style')).toContain('animation-delay: 30ms');
+    expect(wrapper.find('[data-testid="agg-row-0"]').find('[data-testid="stub-thinking-memo-index-first"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="agg-row-1"]').attributes('style')).toContain('animation-delay: 40ms');
+
+    await wrapper.setProps({ segment: makeSegment([second, first], { followedByText: true }) });
+    expect(wrapper.find('[data-testid="agg-row-0"]').attributes('style')).toContain('animation-delay: 30ms');
+    expect(wrapper.find('[data-testid="agg-row-0"]').find('[data-testid="stub-thinking-memo-index-second"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="agg-row-1"]').attributes('style')).toContain('animation-delay: 40ms');
+    expect(wrapper.find('[data-testid="agg-row-1"]').find('[data-testid="stub-thinking-memo-index-first"]').exists()).toBe(true);
+  });
+
+  it('组 index 变化时 wrapper 的 animationDelay/data-testid 随新顺序更新', async () => {
+    const GroupStub = defineComponent({
+      props: { group: { type: Object, required: true } },
+      setup() {
+        return () => h('div', { 'data-testid': 'stub-group-index' });
+      },
+    });
+    const thinking = makeThinkingFlat('before-group', { id: 'memo-group-index-think' });
+    const tool = makeToolFlat({ id: 'memo-group-index-tool' });
+    const group = makeGroup('explore', [tool]);
+    const before = makeSegment([thinking, tool], {
+      groups: [group],
+      units: [{ kind: 'member', block: thinking }, { kind: 'group', group }],
+      followedByText: true,
+    });
+    const after = makeSegment([tool, thinking], {
+      groups: [group],
+      units: [{ kind: 'group', group }, { kind: 'member', block: thinking }],
+      followedByText: true,
+    });
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment: before },
+      global: {
+        provide: mockChatProvide(),
+        stubs: { SegmentThinkingRow: ThinkingRowStub, SegmentToolGroup: GroupStub },
+      },
+    });
+    expect(wrapper.find('[data-testid="agg-row-1"]').attributes('style')).toContain('animation-delay: 40ms');
+    expect(wrapper.find('[data-testid="agg-row-1"]').find('[data-testid="stub-group-index"]').exists()).toBe(true);
+
+    await wrapper.setProps({ segment: after });
+    expect(wrapper.find('[data-testid="agg-row-0"]').attributes('style')).toContain('animation-delay: 30ms');
+    expect(wrapper.find('[data-testid="agg-row-0"]').find('[data-testid="stub-group-index"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="agg-row-1"]').find('[data-testid="stub-thinking-memo-group-index-think"]').exists()).toBe(true);
+  });
+
+  it('仅一个成员块引用变化时，展开区只重渲染对应行', async () => {
+    const renders: Record<string, number> = {};
+    const RowStub = defineComponent({
+      props: { tool: { type: Object, required: false }, thinking: { type: Object, required: false } },
+      setup(props) {
+        return () => {
+          const block = (props.tool ?? props.thinking) as { id: string };
+          renders[block.id] = (renders[block.id] ?? 0) + 1;
+          return h('div', { 'data-testid': `stub-row-${block.id}` }, block.id);
+        };
+      },
+    });
+    const first = makeToolFlat({ id: 'memo-a' });
+    const second = makeToolFlat({ id: 'memo-b' });
+    const thinking = makeThinkingFlat('memo-thinking', { id: 'memo-think' });
+    const segment = makeSegment([first, second, thinking], { followedByText: true });
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment },
+      global: {
+        provide: mockChatProvide(),
+        stubs: { SegmentToolRow: RowStub, SegmentThinkingRow: RowStub },
+      },
+    });
+    expect(renders).toEqual({ 'memo-a': 1, 'memo-b': 1, 'memo-think': 1 });
+
+    await wrapper.setProps({
+      segment: makeSegment([first, makeToolFlat({ id: 'memo-b', output: 'updated' }), thinking], { followedByText: true }),
+    });
+    expect(renders).toEqual({ 'memo-a': 1, 'memo-b': 2, 'memo-think': 1 });
+    expect(wrapper.find('[data-testid="stub-row-memo-b"]').text()).toBe('memo-b');
+  });
+
+  it('组包装对象或无关成员变化时 memo 命中；组头事实变化时仅该组 wrapper 更新', async () => {
+    let renders = 0;
+    const GroupStub = defineComponent({
+      props: { group: { type: Object, required: true } },
+      setup() {
+        return () => {
+          renders++;
+          return h('div', { 'data-testid': 'stub-group' });
+        };
+      },
+    });
+    const first = makeToolFlat({ id: 'outer-a' });
+    const second = makeToolFlat({ id: 'outer-b' });
+    const group = makeGroup('explore', [first, second]);
+    const makeOuterSegment = (nextGroup: ProcessToolGroup): ProcessSegment =>
+      makeSegment([first, second], {
+        groups: [nextGroup],
+        units: [{ kind: 'group', group: nextGroup }],
+        followedByText: true,
+      });
+    const wrapper = mount(AggregateExpandedBody, {
+      props: { segment: makeOuterSegment(group) },
+      global: {
+        provide: mockChatProvide(),
+        stubs: { SegmentToolGroup: GroupStub },
+      },
+    });
+    expect(renders).toBe(1);
+    await wrapper.setProps({ segment: makeOuterSegment(makeGroup('explore', [first, second])) });
+    expect(renders).toBe(1);
+    await wrapper.setProps({ segment: makeOuterSegment(makeGroup('explore', [first, second], { failedCount: 1 })) });
+    expect(renders).toBe(2);
+    expect(wrapper.find('[data-testid="stub-group"]').exists()).toBe(true);
+  });
+
+  it('组内仅一个成员引用变化时只重渲染该成员；组头统计变化不重渲染成员行', async () => {
+    const renders: Record<string, number> = {};
+    const RowStub = defineComponent({
+      props: { tool: { type: Object, required: true } },
+      setup(props) {
+        return () => {
+          const tool = props.tool as ToolCall;
+          renders[tool.id] = (renders[tool.id] ?? 0) + 1;
+          return h('div', { 'data-testid': `stub-member-${tool.id}` }, tool.id);
+        };
+      },
+    });
+    const first = makeToolFlat({ id: 'group-a' });
+    const second = makeToolFlat({ id: 'group-b' });
+    const updatedSecond = makeToolFlat({ id: 'group-b', output: 'updated' });
+    const wrapper = mount(SegmentToolGroup, {
+      props: { group: makeGroup('explore', [first, second], { durationMs: 100 }) },
+      global: { stubs: { SegmentToolRow: RowStub } },
+    });
+    expect(renders).toEqual({ 'group-a': 1, 'group-b': 1 });
+
+    await wrapper.setProps({
+      group: makeGroup('explore', [first, updatedSecond], { durationMs: 100 }),
+    });
+    expect(renders).toEqual({ 'group-a': 1, 'group-b': 2 });
+
+    await wrapper.setProps({
+      group: makeGroup('explore', [first, updatedSecond], { durationMs: 200, failedCount: 1, hasRunning: true }),
+    });
+    expect(renders).toEqual({ 'group-a': 1, 'group-b': 2 });
+    expect(wrapper.find('[data-testid="agg-group-stat"]').text()).toContain('200ms');
+    expect(wrapper.find('[data-testid="agg-group-failed"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="agg-group-running"]').exists()).toBe(true);
   });
 });
 
