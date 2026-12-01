@@ -169,8 +169,8 @@ describe('useSidebar 接缝（TC-1..TC-4）', () => {
     expect(mocks.switchSession).toHaveBeenCalledWith('s2')
     // 接缝本地 store activeId 更新（C-W5-5 raw store .value 生效）
     expect(useSessionStore().getActiveId()).toBe('s2')
-    // 首次 hydrate：getHistory 调用
-    expect(mocks.getHistory).toHaveBeenCalledWith('s2')
+    // 首次 hydrate：getHistory 调用（chat-log T-c 起带 query 实参，reason 见 core use-session）
+    expect(mocks.getHistory).toHaveBeenCalledWith('s2', expect.objectContaining({ reason: expect.any(String) }))
     // 文件树预加载 fire-forget
     expect(mocks.loadTree).toHaveBeenCalledWith('s2')
     // panel 载入后 focusedSessionId 派生为 s2
@@ -181,7 +181,8 @@ describe('useSidebar 接缝（TC-1..TC-4）', () => {
     // 子 session 的 turn 可能在前端不在场时完成）
     mocks.getHistory.mockClear()
     await sidebar.selectSession('s2')
-    expect(mocks.getHistory).toHaveBeenCalledWith('s2')
+    // 已 hydrate 切入 = switch-back（core use-session 的 reason 词表）
+    expect(mocks.getHistory).toHaveBeenCalledWith('s2', expect.objectContaining({ reason: 'switch-back' }))
   })
 
   it('TC-1c 已 hydrate 切入的窗口 reconcile 同步刷新 truncated 窗口状态（load-more 可恢复）', async () => {
