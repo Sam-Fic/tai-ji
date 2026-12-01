@@ -75,13 +75,13 @@ async function processTreeBehavior() {
     const { spawn } = require('node:child_process');
     const child = spawn(process.execPath, ['-e', \`
       const { spawn } = require('node:child_process');
-      const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const grandchild = spawn(process.execPath, ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'], { stdio: 'ignore' });
       console.log('grandchild:' + grandchild.pid);
-      setInterval(() => {}, 1000);
+      const keepAlive = () => setImmediate(keepAlive); keepAlive();
     \`], { stdio: ['ignore', 'pipe', 'inherit'] });
     console.log('child:' + child.pid);
     child.stdout.on('data', data => process.stdout.write(data));
-    setInterval(() => {}, 1000);
+    const keepAlive = () => setImmediate(keepAlive); keepAlive();
   `
   const child = spawn(process.execPath, ['-e', rootScript], { stdio: ['ignore', 'pipe', 'inherit'] })
   const lines = createInterface({ input: child.stdout })
