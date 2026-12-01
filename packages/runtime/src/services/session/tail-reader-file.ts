@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { HISTORY_BUDGET } from '@taiji/shared'
+import { HISTORY_BUDGET, type ConfirmedEntry } from '@taiji/shared'
+
+const RECENT_LINE_LIMIT = 64
 
 export interface TailFileEntry { // oe-exempt:20261201:framework:文件行解析内部结构，单实现常态
   ordinal: number
@@ -8,6 +10,11 @@ export interface TailFileEntry { // oe-exempt:20261201:framework:文件行解析
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function rememberRecentLine(lines: ConfirmedEntry[], line: ConfirmedEntry): void {
+  lines.push(line)
+  if (lines.length > RECENT_LINE_LIMIT) lines.splice(0, lines.length - RECENT_LINE_LIMIT)
 }
 
 export function stableDigest(value: unknown): string {

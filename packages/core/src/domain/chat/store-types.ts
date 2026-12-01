@@ -72,6 +72,8 @@ export interface SessionFoldState {
   /** 首次见新协议帧后置位，防止同一 session 回退 legacy 分支。 */
   fileLogMode?: boolean
   persistent: Map<number, Message>
+  /** 当前已加载持久层窗口的首个文件序号；窗口外晚到确认只清待确认态。 */
+  windowStartOrdinal: number
   pending: Map<string, Message>
   inflightMessages: Map<string, Message>
   notices: Map<string, NoticeRecord>

@@ -307,3 +307,126 @@ describe('chat-log 尾读：未种子会话的提示与变更记录', () => {
     }
   })
 })
+
+describe('chat-log 尾读：确定性配对竞态回归', () => {
+  const header = { type: 'session', id: 's', timestamp: 't' }
+  const entry = (role: string, text: string, id = `e-${role}`) => ({
+    type: 'message',
+    id,
+    parentId: 's',
+    timestamp: 't',
+    message: { role, content: [{ type: 'text', text }], timestamp: 1 },
+  })
+  const endFrame = (value: unknown, key: string) => ({
+    type: 'message.message_end',
+    payload: { sessionId: SID, key, entry: value },
+  } as ServerMessage)
+  const writeLines = (file: string, values: unknown[]) => {
+    fs.writeFileSync(file, values.map((value) => JSON.stringify(value)).join('\n') + '\n')
+  }
+
+  it('初始化跳到 EOF 后，晚到 message_end 仍从 recentLines 回配', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-init-skip-'))
+    const file = path.join(dir, 'session.jsonl')
+    const sent: ServerMessage[] = []
+    try {
+      const user = entry('user', 'ABC')
+      writeLines(file, [header, user])
+      const reader = new TailReader(SID, {
+        resolveFile: () => file,
+        send: (_sessionId, frame) => sent.push(frame),
+        instance: 'runtime-1',
+      })
+      reader.tick()
+
+      const prepared = reader.prepareMessageEnd(endFrame(user, 'u-key'))
+
+      expect(prepared.payload).toMatchObject({ ordinal: 1, entryId: 'e-user', key: 'u-key' })
+      expect(reader.snapshot().pending).toHaveLength(0)
+      expect(sent.some((frame) => frame.type === 'message.entry_appended')).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('catch-up 中的未来 assistant 行进入 unmatchedLines，不直接发 confirmation', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-catchup-'))
+    const file = path.join(dir, 'session.jsonl')
+    const sent: ServerMessage[] = []
+    try {
+      const user = entry('user', 'Q')
+      const assistant = entry('assistant', 'A-STEP')
+      writeLines(file, [header, user, assistant])
+      const reader = new TailReader(SID, {
+        resolveFile: () => file,
+        send: (_sessionId, frame) => sent.push(frame),
+        instance: 'runtime-1',
+      })
+
+      reader.prepareMessageEnd(endFrame(user, 'u-key'))
+      const prepared = reader.prepareMessageEnd(endFrame(assistant, 'a-key'))
+
+      expect(prepared.payload).toMatchObject({ ordinal: 2, entryId: 'e-assistant', key: 'a-key' })
+      expect(reader.snapshot().pending).toHaveLength(0)
+      expect(sent.some((frame) => frame.type === 'message.entry_appended')).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('正对照：header 初始化后 append 的行仍同拍配对', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-after-append-'))
+    const file = path.join(dir, 'session.jsonl')
+    const sent: ServerMessage[] = []
+    try {
+      writeLines(file, [header])
+      const reader = new TailReader(SID, {
+        resolveFile: () => file,
+        send: (_sessionId, frame) => sent.push(frame),
+        instance: 'runtime-1',
+      })
+      reader.tick()
+      const assistant = entry('assistant', 'A')
+      fs.appendFileSync(file, `${JSON.stringify(assistant)}\n`)
+
+      const prepared = reader.prepareMessageEnd(endFrame(assistant, 'a-key'))
+
+      expect(prepared.payload).toMatchObject({ ordinal: 1, entryId: 'e-assistant', key: 'a-key' })
+      expect(reader.snapshot().pending).toHaveLength(0)
+      expect(sent.some((frame) => frame.type === 'message.entry_appended')).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('turn_complete 对 EOF 残留 pending 输出无正文诊断', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-drain-'))
+    const file = path.join(dir, 'session.jsonl')
+    try {
+      writeLines(file, [header])
+      const reader = new TailReader(SID, {
+        resolveFile: () => file,
+        send: () => {},
+        instance: 'runtime-1',
+      })
+      reader.tick()
+      reader.prepareMessageEnd(endFrame(entry('assistant', 'ORPHAN-SECRET'), 'a-orphan'))
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        reader.observeFrame({ type: 'message.turn_complete', payload: { sessionId: SID, key: 'a-orphan', reason: 'stop' } } as ServerMessage)
+        expect(warnSpy).toHaveBeenCalledWith('[tail-reader] pending after turn complete', expect.objectContaining({
+          sessionId: SID,
+          role: 'assistant',
+          key: 'a-orphan',
+          watermark: 0,
+          cursor: expect.any(Number),
+        }))
+        expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('ORPHAN-SECRET')
+      } finally {
+        warnSpy.mockRestore()
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})

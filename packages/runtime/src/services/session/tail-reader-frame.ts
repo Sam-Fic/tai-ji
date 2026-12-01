@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ServerMessage } from '@taiji/shared'
+import type { ConfirmedEntry, ServerMessage } from '@taiji/shared'
 import { isRecord, stableDigest } from './tail-reader-file.js'
 
 const FOUR_ROLES = new Set(['user', 'assistant', 'toolResult', 'system'])
@@ -28,6 +28,23 @@ export function digestOf(entry: Record<string, unknown>, role: PendingRole): str
     return stableDigest({ customType: entry['customType'], content: entry['content'] })
   }
   return stableDigest(entry['message'])
+}
+
+export function confirmedLine(entry: Record<string, unknown>, ordinal: number): ConfirmedEntry {
+  return {
+    ordinal,
+    entryId: typeof entry['id'] === 'string' ? entry['id'] : '',
+    entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>,
+    type: typeof entry['type'] === 'string' ? entry['type'] : undefined,
+  }
+}
+
+export function lineMatchesPending(line: ConfirmedEntry, pending: PendingConfirm): boolean {
+  if (pending.role === 'custom') return line.entry?.type === 'custom_message'
+  const entry = line.entry
+  if (!isRecord(entry) || entry['type'] !== 'message') return false
+  const message = entry['message']
+  return isRecord(message) && message['role'] === pending.role && digestOf(entry, pending.role) === pending.digest
 }
 
 export function frameRoleAndDigest(frame: ServerMessage): { role: PendingRole; digest: string } | undefined {

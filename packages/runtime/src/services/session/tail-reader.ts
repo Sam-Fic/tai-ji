@@ -10,8 +10,8 @@ import type {
 } from '@taiji/shared'
 import { applyEntry, createInitialChatViewState, replayEntries } from '../../../../core/src/domain/chat/apply-entry.js'
 import { InflightTracker, MESSAGE_START_KIND } from './event-interpreter-inflight-tracker.js'
-import { countUserTurns, isRecord, readTailFileEntries, selectActiveEntries, selectWindowEntries } from './tail-reader-file.js'
-import { digestOf, frameKey, frameRoleAndDigest, messageRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
+import { countUserTurns, isRecord, readTailFileEntries, rememberRecentLine, selectActiveEntries, selectWindowEntries } from './tail-reader-file.js'
+import { confirmedLine, digestOf, frameKey, frameRoleAndDigest, lineMatchesPending, messageRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
 
 const NEWLINE_BYTE = 0x0a
 
@@ -56,12 +56,12 @@ export class TailReader {
   private tailOrdinal = -1
   private tailEntryId: string | undefined
   private initialized = false
-  private catchingUp = false
   private observedMessageStart = false
   private observedTurnComplete = false
   private preparedResult: ServerMessage | undefined
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: ConfirmedEntry[] = []
+  private readonly recentLines: ConfirmedEntry[] = []
   private readonly alias = new Map<string, string>()
   private readonly notices = new Map<string, NoticeRecord>()
   private readonly fileChanges = new Map<string, FileChangeRecord>()
@@ -106,19 +106,19 @@ export class TailReader {
       const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
       const lines = buffer.subarray(0, completeEnd).toString('utf8').split('\n').filter((line) => line.trim() !== '')
       const hasPending = this.pendingConfirm.length > 0
-      this.catchingUp = hasPending
       this.cursor = hasPending ? 0 : completeEnd
       this.tailOrdinal = hasPending ? -1 : lines.length - 1
-      for (let index = lines.length - 1; index >= 0; index -= 1) {
-        if (hasPending) break
-        try {
-          const entry: unknown = JSON.parse(lines[index]!)
-          if (isRecord(entry) && entry['type'] !== 'session' && typeof entry['id'] === 'string') {
-            this.tailEntryId = entry['id']
+      if (!hasPending) {
+        for (let ordinal = 0; ordinal < lines.length; ordinal += 1) {
+          let entry: unknown
+          try {
+            entry = JSON.parse(lines[ordinal]!)
+          } catch {
             break
           }
-        } catch {
-          break
+          if (!isRecord(entry)) continue
+          rememberRecentLine(this.recentLines, confirmedLine(entry, ordinal))
+          if (entry['type'] !== 'session' && typeof entry['id'] === 'string') this.tailEntryId = entry['id']
         }
       }
       this.initialized = true
@@ -160,6 +160,19 @@ export class TailReader {
     return { ...frame, payload: withoutLegacyFields(payload) }
   }
 
+  drainPending(): void {
+    this.tick()
+    for (const pending of this.pendingConfirm) {
+      console.warn('[tail-reader] pending after turn complete', {
+        sessionId: this.sessionId,
+        role: pending.role,
+        key: pending.key,
+        watermark: this.tailOrdinal,
+        cursor: this.cursor,
+      })
+    }
+  }
+
   observeFrame(frame: ServerMessage): void {
     if (frame.type === 'message.message_end') {
       const roleAndDigest = frameRoleAndDigest(frame)
@@ -197,6 +210,7 @@ export class TailReader {
       case 'message.turn_complete':
         this.observedTurnComplete = true
         this.tracker.onRecordAppended({ kind: 'turn_complete', key, payload })
+        this.drainPending()
         break
       case 'message.notice': {
         const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
@@ -296,13 +310,14 @@ export class TailReader {
         const ordinal = this.tailOrdinal + 1
         this.tailOrdinal = ordinal
         this.cursor = nextCursor
+        rememberRecentLine(this.recentLines, confirmedLine(entry, ordinal))
         if (entry['type'] === 'session') continue
         if (typeof entry['id'] === 'string') this.tailEntryId = entry['id']
         this.processLine(entry, ordinal, prepared)
       }
     }
-    this.catchingUp = false
     this.matchBufferedLines(prepared)
+    if (this.pendingConfirm.length > 0) this.matchRecentLines(prepared)
     const head = this.pendingConfirm[0]
     if (head !== undefined && this.unmatchedLines.length === 0 && !head.forwarded) {
       head.forwarded = true
@@ -333,32 +348,30 @@ export class TailReader {
         this.emitConfirmation({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
         return
       }
-      if (this.catchingUp) {
-        this.emitConfirmation({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
-      } else {
-        this.unmatchedLines.push({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
-      }
+      this.unmatchedLines.push({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
       return
     }
     this.emitConfirmation({ ordinal, entryId, entry: entry as unknown as NonNullable<ConfirmedEntry['entry']>, type })
   }
 
   private matchBufferedLines(prepared?: PendingConfirm): void {
-    for (let index = 0; index < this.unmatchedLines.length;) {
-      const line = this.unmatchedLines[index]!
-      const pendingIndex = this.pendingConfirm.findIndex((item) => {
-        if (item.role === 'custom') return line.entry?.type === 'custom_message'
-        const entry = line.entry
-        if (!isRecord(entry) || entry['type'] !== 'message') return false
-        const message = entry['message']
-        return isRecord(message) && message['role'] === item.role && digestOf(entry, item.role) === item.digest
-      })
+    this.matchLines(this.unmatchedLines, prepared)
+  }
+
+  private matchRecentLines(prepared?: PendingConfirm): void {
+    this.matchLines(this.recentLines, prepared)
+  }
+
+  private matchLines(lines: ConfirmedEntry[], prepared?: PendingConfirm): void {
+    for (let index = 0; index < lines.length;) {
+      const line = lines[index]!
+      const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
       if (pendingIndex < 0) {
         index += 1
         continue
       }
       const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
-      this.unmatchedLines.splice(index, 1)
+      lines.splice(index, 1)
       if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line.entry as unknown as Record<string, unknown>, line.ordinal, line.entryId)
       else this.pair(pending!, line.entry as unknown as Record<string, unknown>, line.ordinal, line.entryId)
     }

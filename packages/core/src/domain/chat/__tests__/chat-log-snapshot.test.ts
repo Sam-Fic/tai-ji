@@ -366,6 +366,106 @@ describe('fold state 生命周期：随分区销毁', () => {
   })
 })
 
+// ── 文件序号晚到回填 ──
+
+describe('file-log confirmation：低序号晚到回填', () => {
+  const pathVersion = { instance: 'runtime-1', n: 0 }
+  const confirmation = (ordinal: number, entryId: string, entry: unknown, key?: string) => msg(
+    's-ordinal',
+    'message.entry_appended',
+    { ordinal, entryId, ...(key !== undefined ? { key } : {}), entry },
+  )
+
+  it('toolResult 先推进 W，再晚到 assistant 低序号仍回填正文与 usage', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot('s-ordinal', {
+      messages: [
+        { ...fileUser('f-u', 'q'), ordinal: 1 },
+        { ...fileAssistant('f-a1', 'A1', 7), ordinal: 2 },
+      ],
+      watermark: 2,
+      pathVersion,
+      leafEntryId: 'f-a1',
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    })
+
+    store.applyRecord('s-ordinal', confirmation(4, 'f-tr', {
+      type: 'message',
+      id: 'f-tr',
+      parentId: 'f-a1',
+      timestamp: '2026-12-02T00:00:00.000Z',
+      message: { role: 'toolResult', toolCallId: 'tc-1', content: [{ type: 'text', text: 'tool output' }], timestamp: 1 },
+    }))
+    store.applyRecord('s-ordinal', confirmation(3, 'f-a2', {
+      type: 'message',
+      id: 'f-a2',
+      parentId: 'f-a1',
+      timestamp: '2026-12-02T00:00:00.000Z',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'STEP4-TEXT' }],
+        usage: { input: 10, output: 25, totalTokens: 35 },
+        stopReason: 'stop',
+        timestamp: 1,
+      },
+    }, 'a-step4'))
+
+    const messages = store.getMessages('s-ordinal')
+    const step4 = messages.find((message) => message.content === 'STEP4-TEXT')
+    expect(step4).toBeDefined()
+    expect(step4).toMatchObject({ id: 'a-step4', ordinal: 3, usage: { outputTokens: 25 } })
+    expect(new Set(messages.map((message) => message.ordinal)).size).toBe(messages.length)
+    expect(foldOf(store, 's-ordinal')).toMatchObject({ watermark: 4, windowStartOrdinal: 1 })
+  })
+
+  it('windowStartOrdinal 外的低序号仍丢弃且不推进水位', () => {
+    const { store, dispose } = makeStore()
+    cleanup = dispose
+    store.applySnapshot('s-ordinal', {
+      messages: [
+        { ...fileUser('f-u5', 'q5'), ordinal: 5 },
+        { ...fileAssistant('f-a6', 'A6', 6), ordinal: 6 },
+      ],
+      watermark: 6,
+      pathVersion,
+      leafEntryId: 'f-a6',
+      windowStartOrdinal: 5,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      store.applyRecord('s-ordinal', confirmation(4, 'f-a4', {
+        type: 'message',
+        id: 'f-a4',
+        parentId: 'f-u5',
+        timestamp: '2026-12-02T00:00:00.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'OUTSIDE-SECRET' }], timestamp: 1 },
+      }, 'a-outside'))
+
+      expect(store.getMessages('s-ordinal').some((message) => message.content === 'OUTSIDE-SECRET')).toBe(false)
+      expect(foldOf(store, 's-ordinal').persistent.has(4)).toBe(false)
+      expect(foldOf(store, 's-ordinal').watermark).toBe(6)
+      expect(warnSpy).toHaveBeenCalledWith('[chat] late-lower-ordinal outside-window dropped', expect.objectContaining({
+        sessionId: 's-ordinal',
+        ordinal: 4,
+        entryId: 'f-a4',
+        windowStartOrdinal: 5,
+        watermark: 6,
+      }))
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('OUTSIDE-SECRET')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})
+
 // ── 事故 fixture（midturn-7plus7）──
 
 interface FixtureFinalized { // oe-exempt:20261129:test:事故 fixture 的形状声明（单实现测试数据契约，非端口接口）

@@ -531,6 +531,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         inflight: undefined,
         records: new Map(),
         persistent: new Map(),
+        windowStartOrdinal: 0,
         pending: new Map(),
         inflightMessages: new Map(),
         notices: new Map(),
@@ -730,6 +731,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       console.warn(error.message)
       persistent.delete(ordinal)
     }
+    let minOrdinal: number | undefined
+    for (const ordinal of persistent.keys()) {
+      if (minOrdinal === undefined || ordinal < minOrdinal) minOrdinal = ordinal
+    }
+    st.windowStartOrdinal = snapshot.windowStartOrdinal ?? minOrdinal ?? 0
     st.persistent = persistent
     st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
     const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
@@ -784,19 +790,33 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const entryId = payload['entryId']
     if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || typeof entryId !== 'string') return
     const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
     removePendingAndInflight(st, key, entryId)
-    if (ordinal <= st.watermark || st.persistent.has(ordinal)) {
+    if (st.persistent.has(ordinal)) {
       rebuildFileLogProjection(sessionId, st)
       return
     }
-    let maxOrdinal = -1
-    for (const persistentOrdinal of st.persistent.keys()) {
-      if (persistentOrdinal > maxOrdinal) maxOrdinal = persistentOrdinal
-    }
-    if (ordinal < maxOrdinal) {
-      console.warn(`[chat] confirmation ordinal gap sid=${sessionId} ordinal=${ordinal}<max=${maxOrdinal}; refresh history`)
-      options.onNeedsHistoryRefresh?.(sessionId)
+    if (ordinal < st.windowStartOrdinal) {
+      console.warn('[chat] late-lower-ordinal outside-window dropped', {
+        sessionId,
+        ordinal,
+        entryId,
+        type,
+        windowStartOrdinal: st.windowStartOrdinal,
+        watermark: st.watermark,
+      })
+      rebuildFileLogProjection(sessionId, st)
       return
+    }
+    if (ordinal <= st.watermark) {
+      console.debug('[chat] late-lower-ordinal backfill', {
+        sessionId,
+        ordinal,
+        entryId,
+        type,
+        windowStartOrdinal: st.windowStartOrdinal,
+        watermark: st.watermark,
+      })
     }
     const entry = payload['entry']
     if (entry !== undefined) {
@@ -810,14 +830,19 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       }
       const derived = applyEntry(state, entry as PiEntry).messages
       const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
+      const assignedOrdinals = new Set<number>()
       for (const message of derived) {
         const old = previousByKey.get(message.piEntryId ?? message.id)
         if (old !== undefined) {
           st.persistent.set(old.ordinal!, { ...message, ordinal: old.ordinal })
-        } else {
-          const messageOrdinal = message.piEntryId === entryId || message.id === entryId ? ordinal : ordinal
-          st.persistent.set(messageOrdinal, { ...message, id: key ?? message.id, ordinal: messageOrdinal })
+          continue
         }
+        if (assignedOrdinals.has(ordinal)) {
+          console.warn('[chat] confirmation produced duplicate ordinal', { sessionId, ordinal, entryId, type })
+          continue
+        }
+        st.persistent.set(ordinal, { ...message, id: key ?? message.id, ordinal })
+        assignedOrdinals.add(ordinal)
       }
     }
     if (key !== undefined) st.aliases.set(entryId, key)
