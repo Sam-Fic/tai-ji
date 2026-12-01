@@ -203,4 +203,31 @@ describe("index.ts wiring SDK 契约", () => {
       label: "taiji:revoked",
     });
   });
+
+  // [edit-resend] 两参形态：args 切分（trim + 空白折叠，E-02 pi 不 trim 由 handler 消化），
+  // 第二 token = label 透传（taiji:edited 落 LabelEntry 审计锚）；闭集校验随 edit-label 枝（Q1/B11）。
+  it("__taiji_nav__ 两参形态 → label 透传 taiji:edited 且 summarize:false（编辑重发信令）", async () => {
+    const ext = await loadExtension();
+    const h = createWiringHarness();
+    ext(h.pi);
+    const { ctx, navigateTree } = createCtx();
+    // 尾随空格形态：pi 原样余串（不 trim）——handler trim + split 消化（E-02 探针 P-args 同形态）
+    await runCommand(h, "__taiji_nav__", "msg-entry-3 taiji:edited  ", ctx);
+
+    expect(navigateTree).toHaveBeenCalledTimes(1);
+    expect(navigateTree).toHaveBeenCalledWith("msg-entry-3", {
+      summarize: false,
+      label: "taiji:edited",
+    });
+  });
+
+  it("__taiji_nav__ 空 args → 抛错且 navigateTree 未被调用（pi 只发 extension error 事件，runtime 复核兜 nav-failed）", async () => {
+    const ext = await loadExtension();
+    const h = createWiringHarness();
+    ext(h.pi);
+    const { ctx, navigateTree } = createCtx();
+
+    await expect(runCommand(h, "__taiji_nav__", "   ", ctx)).rejects.toThrow();
+    expect(navigateTree).not.toHaveBeenCalled();
+  });
 });

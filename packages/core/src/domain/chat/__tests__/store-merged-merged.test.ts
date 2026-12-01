@@ -1355,6 +1355,46 @@ describe("useChat", () => {
       expect(f.chatApi.editAndResend).toHaveBeenCalledTimes(1)
       f.dispose()
     })
+
+    it('editAndResend 树回退路径：RPC 前同步截断 + 目标 id 原样透传 + 受理记账（B10 成功臂单测投影）', async () => {
+      const f = makeFixture()
+      await f.useChat.send('s34', textToSegments('OLD-MSG'))
+      const userMsgId = f.chatStore.getMessages('s34').find((m) => m.role === 'user')!.id
+      f.emit('s34', msg('s34', 'message.message_start', { messageId: 'a1' }))
+      f.emit('s34', msg('s34', 'message.complete', { stopReason: 'end_turn' }))
+
+      // 端口替身调用时刻探测：目标及其后消息已被乐观截断移出分区（P1：RPC 前同步切片）
+      let partitionAtCall: unknown[] = []
+      f.chatApi.editAndResend.mockImplementationOnce(async (sid: string, targetId: string) => {
+        partitionAtCall = f.chatStore.getMessages(sid) as unknown[]
+        expect(targetId).toBe(userMsgId)
+        return { sessionId: sid, edited: true, submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' } }
+      })
+      await expect(f.useChat.editAndResend('s34', userMsgId, textToSegments('EDITED-MSG'))).resolves.toBe(true)
+
+      // 截断先行：RPC 调用时刻分区不含目标（旧 user 气泡已移除）
+      expect(partitionAtCall.some((m) => (m as { id: string }).id === userMsgId)).toBe(false)
+      // 受理记账：新 user 气泡上屏（纯文本无标记尾附——segmentsToPrompt 产物直传）
+      const after = f.chatStore.getMessages('s34') as { role: string; id: string }[]
+      expect(after.some((m) => m.role === 'user')).toBe(true)
+      expect(f.chatApi.editAndResend).toHaveBeenCalledTimes(1)
+      expect(f.chatApi.editAndResend.mock.calls[0]?.[1]).toBe(userMsgId)
+      expect(String(f.chatApi.editAndResend.mock.calls[0]?.[2])).not.toContain('<!--taiji:msg:')
+      f.dispose()
+    })
+
+    it('editAndResend 六码失败臂（edited:false）→ 重拉 history 收敛 + false（trunk 最小收敛形态）', async () => {
+      const f = makeFixture()
+      await f.useChat.send('s35', textToSegments('old'))
+      const userMsgId = f.chatStore.getMessages('s35').find((m) => m.role === 'user')!.id
+      f.emit('s35', msg('s35', 'message.message_start', { messageId: 'a1' }))
+      f.emit('s35', msg('s35', 'message.complete', { stopReason: 'end_turn' }))
+      f.chatApi.editAndResend.mockResolvedValueOnce({ sessionId: 's35', edited: false, error: 'busy' })
+      await expect(f.useChat.editAndResend('s35', userMsgId, textToSegments('edited'))).resolves.toBe(false)
+      // 重拉 history（best-effort 收敛：界面回到服务端事实，不靠本地快照回滚）
+      expect(f.chatApi.getHistory).toHaveBeenCalledWith('s35')
+      f.dispose()
+    })
   })
 
   // ── [投递所有权内核 u3b / D7] session.delivery 帧消费 + 乐观气泡 morph + 送达回执入流 ──
