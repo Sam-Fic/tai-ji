@@ -6827,13 +6827,22 @@
         "packages/runtime/src/services/session-log/session-log-service.ts",
         "packages/runtime/src/transport/session-message-handler.ts",
         "packages/runtime/src/transport/session-leaf-verify.ts",
-        "packages/runtime/probes/chat-log-filelog/**"
+        "packages/runtime/probes/chat-log-filelog/**",
+        "e2e/chat-log/tail-read-sample.mjs"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "probe",
           "ref": "packages/runtime/probes/chat-log-filelog/tail-reader.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/sample-rounding.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/tail-read-sample.mjs"
         },
         {
           "kind": "probe",
@@ -6850,10 +6859,10 @@
         "runnable": false,
         "skipReason": "F-R4 启动真实 pi 子进程做语义核对（faux 零 token）；由 runtime 分支 gate 按改动范围串行执行，不进常驻 CI job"
       },
-      "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
+      "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/sample-rounding.mts && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
       "owner": "packages/runtime/src/services/session",
       "authority": "docs/chat-log-filelog/acceptance.md",
-      "note": "R1 轻量探针簇，零 Electron、零 token。F-C5 覆盖生产 push/leaf 入口不解析超阈值正文、显式 history 仍取正文、空闲 snapshot 不读 header；cursor 探针走真实 SessionMessageHandler + SessionLogService + TailReader，断言 pathVersion/watermark/windowStartOrdinal/逐条物理 ordinal。F-N1 真机预算仍归 E2E-CHATLOG-13。"
+      "note": "R1 轻量探针簇，零 Electron、零 token。F-C5 覆盖生产 push/leaf 入口不解析超阈值正文、显式 history 仍取正文、空闲 snapshot 不读 header、普通追加不读 identity；sample-rounding 覆盖 3 位小数舍入边界（ms 与四分段各一个舍入点，容差 0.003ms）；cursor 探针走真实 SessionMessageHandler + SessionLogService + TailReader，断言 pathVersion/watermark/windowStartOrdinal/逐条物理 ordinal，并将真实 reply 喂给 core prependHistory 验证 prefixOrdinals/persistent/ordinal 唯一。F-N1 真机预算仍归 E2E-CHATLOG-13，初始化样本单列 initMs 不进入事件拍 p99。"
     },
     {
       "id": "E2E-PIPE-32",

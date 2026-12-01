@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ClientMessage, Message } from '@taiji/shared'
+import { effectScope } from 'vue'
+import { createChatStore } from '../../../core/src/domain/chat/store.js'
+import type { SnapshotMeta } from '../../../core/src/domain/chat/store-types.js'
 import { TailReaderRegistry } from '../../src/services/session/tail-reader-registry.js'
 import { SessionLogService } from '../../src/services/session-log/session-log-service.js'
 import { SessionMessageHandler, type SessionHandlerContext } from '../../src/transport/session-message-handler.js'
@@ -64,6 +67,40 @@ try {
   const ordinals = (reply['messages'] as Message[]).map((message) => message.ordinal)
   assert.deepEqual(ordinals, [1, 2], 'cursor messages use physical JSONL line ordinals')
   assert.equal(chatLog.entryOrdinals(SID).get('e4'), 4, 'tail reader retains physical ordinal for later entries')
+
+  const scope = effectScope(true)
+  const store = scope.run(() => createChatStore())!
+  try {
+    const currentMessages: Message[] = entries.slice(2).map((entry, index) => ({
+      id: entry.id,
+      piEntryId: entry.id,
+      ordinal: entry.id === 'e3' ? 3 : 4,
+      role: entry.message.role as 'user' | 'assistant',
+      content: entry.message.content,
+      status: 'complete',
+      timestamp: index + 3,
+    }))
+    store.applySnapshot(SID, {
+      messages: currentMessages,
+      watermark: 4,
+      pathVersion: chatLog.pathVersion(SID)!,
+      windowStartOrdinal: 3,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    })
+    store.prependHistory(SID, reply['messages'] as Message[], reply as unknown as SnapshotMeta)
+    const fold = store.testInternals._foldStatesForTest.get(SID)!
+    assert.deepEqual(fold.prefixOrdinals, [1, 2], 'real cursor reply enters core prefixOrdinals')
+    assert.deepEqual([...fold.persistent.keys()].sort((a, b) => a - b), [1, 2, 3, 4], 'real cursor reply preserves physical persistent ordinals')
+    const projected = store.getMessages(SID)
+    assert.deepEqual(projected.map((message) => message.ordinal), [1, 2, 3, 4], 'core prepend keeps ordinal uniqueness')
+    assert.equal(new Set(projected.map((message) => message.ordinal)).size, projected.length, 'core prepend has no duplicate ordinal')
+    console.log('CURSOR_PAGE_CORE_INTEGRATION_OK prefix=1,2 persistent=1,2,3,4')
+  } finally {
+    scope.stop()
+  }
   console.log('CURSOR_PAGE_CONTRACT_OK pathVersion=present ordinals=1,2')
 } finally {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

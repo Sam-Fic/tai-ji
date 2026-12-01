@@ -375,6 +375,14 @@ function identityPolicy(): void {
   equal(explicit[0]!['trigger'], 'snapshot-identity', 'explicit identity sample trigger')
   equal(explicit[0]!['identityRequested'], true, 'explicit identity request is marked')
   check((explicit[0]!['bytes'] as number) > 0, 'explicit identity request reads header bytes')
+
+  append(file, entry('append-after-identity', null, 'assistant', 'append'))
+  const appended = captureDebugSamples(() => { reader.tick() })
+  equal(appended.length, 1, 'ordinary append emits one event sample')
+  equal(appended[0]!['trigger'], 'event', 'ordinary append sample trigger')
+  equal(appended[0]!['identityRequested'], false, 'ordinary append does not request identity')
+  equal(appended[0]!['identityMs'], 0, 'ordinary append does not read header identity')
+  check((appended[0]!['bytes'] as number) > 0, 'ordinary append reads only new file bytes')
 }
 
 async function snapshotReadPolicy(): Promise<void> {

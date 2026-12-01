@@ -244,9 +244,8 @@ export class TailReader {
         return
       }
       const pathChanged = filePath !== this.logFilePath
-      const sizeChanged = size !== this.lastStatSize
       const identityStarted = performance.now()
-      const identityChanged = pathChanged || sizeChanged || identityRequested
+      const identityChanged = pathChanged || size < this.lastStatSize || identityRequested
         ? readTailFileIdentityInfo(filePath)
         : undefined
       identityMs = identityChanged === undefined ? 0 : performance.now() - identityStarted
