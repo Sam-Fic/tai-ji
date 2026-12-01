@@ -25,9 +25,23 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** 探针子进程统一 stdout 行收集：等一行满足谓词（事件驱动，无轮询）。 */
-export function readLineWhen(stream, predicate) {
-  return new Promise((resolve) => {
+export function readLineWhen(stream, predicate, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
     let buf = ''
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      stream.off('data', onData)
+      stream.off('end', onEnd)
+      stream.off('error', onError)
+    }
+    const finish = (err, line) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (err) reject(err)
+      else resolve(line)
+    }
     const onData = (d) => {
       buf += d
       let idx
@@ -35,13 +49,17 @@ export function readLineWhen(stream, predicate) {
         const line = buf.slice(0, idx).trim()
         buf = buf.slice(idx + 1)
         if (predicate(line)) {
-          stream.off('data', onData)
-          resolve(line)
+          finish(null, line)
           return
         }
       }
     }
+    const onEnd = () => finish(new Error('stream ended before expected line'))
+    const onError = (err) => finish(err)
+    const timer = setTimeout(() => finish(new Error(`readLineWhen: expected line not received within ${timeoutMs}ms`)), timeoutMs)
     stream.on('data', onData)
+    stream.once('end', onEnd)
+    stream.once('error', onError)
   })
 }
 
@@ -280,10 +298,12 @@ export function pinnedPiVersion() {
     const pkg = JSON.parse(readFileSync(repoFile('node_modules/@earendil-works/pi-coding-agent/package.json'), 'utf8'))
     return pkg.version
   } catch { /* 本地无 node_modules 时落到 packages 声明 */ }
-  for (const manifest of ['packages/runtime/package.json', 'packages/core/package.json']) {
+  for (const manifest of ['package.json', 'packages/runtime/package.json', 'packages/core/package.json']) {
     try {
       const pkg = JSON.parse(readFileSync(repoFile(manifest), 'utf8'))
       const declared = pkg.dependencies?.['@earendil-works/pi-coding-agent']
+        ?? pkg.devDependencies?.['@earendil-works/pi-coding-agent']
+        ?? pkg.peerDependencies?.['@earendil-works/pi-coding-agent']
       if (declared) return declared.replace(/^[^\d]*/, '')
     } catch { /* 下一个声明源 */ }
   }

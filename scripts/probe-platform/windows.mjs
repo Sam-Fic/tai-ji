@@ -183,8 +183,9 @@ await tap.check('W3-a: named pipe server/client connect + bidirectional messages
 
   const client = net.connect(pipeName)
   await new Promise((resolve, reject) => { client.once('error', reject); client.once('connect', resolve) })
+  const pongPromise = readLineWhen(client, (d) => String(d).includes('pong'))
   client.write('ping')
-  const pong = await readLineWhen(client, (d) => String(d).includes('pong'))
+  const pong = await pongPromise
   if (!serverGotPing) throw new Error('server did not receive ping frame')
   if (!String(pong).includes('pong')) throw new Error(`client did not receive pong: ${String(pong).slice(0, 40)}`)
   // EOF 断连：client.end()（FIN）→ server 侧 conn 'close' 事件

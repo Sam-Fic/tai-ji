@@ -384,7 +384,10 @@ await tap.check('L3-c: minimal AppImage built (AppRun spawns data-dir child then
   const toolRun = l3.toolPath.endsWith('.AppImage')
     ? [l3.toolPath, '--appimage-extract-and-run', appDir, outAppImage]
     : [l3.toolPath, appDir, outAppImage]
-  const build = spawn(toolRun[0], toolRun.slice(1), { stdio: ['pipe', 'pipe', 'pipe'] })
+  const build = spawn(toolRun[0], toolRun.slice(1), {
+    env: { ...process.env, ARCH: process.arch === 'x64' ? 'x86_64' : 'aarch64' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
   let buildErr = ''
   build.stderr.on('data', (d) => { buildErr += d })
   const buildExit = await waitExit(build)
@@ -544,7 +547,7 @@ await tap.check('L5-b: isomorphic getDescendantPids enumerates real 3-level tree
   await waitFile(path.join(dir, 'tree-pid-1'))
   await waitFile(path.join(dir, 'tree-pid-2'))
   await waitFile(path.join(dir, 'tree-pid-3'))
-  const expected = [1, 2, 3].map((lv) => Number(readFileSync(path.join(dir, `tree-pid-${lv}`), 'utf8')))
+  const expected = [2, 3].map((lv) => Number(readFileSync(path.join(dir, `tree-pid-${lv}`), 'utf8')))
   leftovers.push(...expected)
   const found = isomorphicGetDescendantPids(tree.pid).sort((a, b) => a - b)
   const expectedSorted = [...expected].sort((a, b) => a - b)
