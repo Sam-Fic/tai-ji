@@ -271,8 +271,12 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - packages/extension-protocol/src/
 - packages/extension-protocol/package.json
 - packages/shared/src/
-- packages/subagent-core/src/execution/notify/
-- extensions/shared/delivery-port/
+- packages/core/src/
+- packages/subagent-core/src/
+- packages/zcode-session-source/src/
+- extensions/shared/
+- extensions/universal/
+- extensions/taiji/
 - apps/electron/main/update/
 - apps/electron/main/holder/
 - apps/electron/main/supervisor/
