@@ -139,7 +139,7 @@ core（每会话派生视图）
 ##### 4. core 的派生规则（全部规则，共六条）
 
 1. **快照**：接受条件 = `pathVersion.instance ≠ 本地` ∨ `pathVersion.n > 本地` ∨（`n = 本地` ∧ `watermark ≥ 本地 W`）；其余一律拒绝，零状态变化。接受时整体替换持久层、待确认层、提示记录层，置 W 与 pathVersion；在途层按三态替换——「已知空」清空、「已知有」替换、「未知」（新 runtime 未见过 `message_start`）保留本地；instance 不同或 n 递增时同时丢弃「加载更早」已加载的前缀页。
-2. **确认**（`message.entry_appended`，或带序号的 `message.message_end`）：`ordinal ≤ W` 或持久层已有该序号 → 不写持久层，但仍按 `key` 移除待确认层与在途层同一条；否则经 `applyEntry` 写入持久层，按 `key` 移除待确认层与在途层同一条，`W := max(W, ordinal)`。
+2. **确认**（`message.entry_appended`，或带序号的 `message.message_end`）：持久层已有该序号 → 不写持久层，但仍按 `key` 移除待确认层与在途层同一条；序号小于已加载窗口起点 → 丢弃并清理同 key 临时层；否则经 `applyEntry` 写入持久层（序号 ≤ W 时属于窗口内回填，不静默丢），按 `key` 移除待确认层与在途层同一条，`W := max(W, ordinal)`。
 3. **message_end（无序号）**：按 key 写入待确认层，立即显示定稿内容。
 4. **提示帧**（`message_start` / `delta_batch` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update`）：按偏移或 key 幂等更新在途层；目标块已进入待确认层或持久层 → 丢弃。
 5. **提示记录**（`notice` / `turn_complete` / `file_changes` / `changeSetInvalidated` / `bash_start` / `bash_aborted`）：按自身 key 幂等；`notice` 挂载位置 = `afterOrdinal`，锚定消息尚未确认（在待确认层，无序号）时 `afterOrdinal` 取当前 W，即挂到当前持久层尾部（显示顺序兜底，不随之后的确认重定位）；`turn_complete` 置回合在途为假。
@@ -544,7 +544,7 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | P1-5 | I1 侧栏超时 flake 被重跑掩盖 | 剧本用 `:has-text` 子串匹配 | 激活改 testid 或按 sid；失败时保留 dataDir 与 renderer 日志；连跑 3 次登记 | 流程 | F-I1（场景条款） |
 | P1-6 | 绿 case 内 WITNESS 与过期登记 | 流程 | 绿 case 内禁止 WITNESS；`btw-replay.ts` 头注硬断言；`docs/todo/chat-log-restart-watermark-rebase.md` 落定案 | 流程 | F-C11, F-S1 |
 | P2-2 | 静态扫描范围是手抄子集 | `TASK_ROOTS` 常量 | 范围由 `git diff --name-only <baseCommit>` 推导 | 构造性消除 | F-S1 |
-| P2-3 | fixture 证据链（手写合成标 sanitized、修复前红未留证） | 流程 | 三个复现 fixture 文件化并标注「内联场景」；红→绿证据 = 主干出口记录（F-C1～C3 在替换前提交上的运行日志落 exec） | 流程 | F-C1, F-C2, F-C3 |
+| P2-3 | fixture 证据链（手写合成标 sanitized、修复前红未留证） | 流程 | 三个复现 fixture 文件化并标注「内联场景」；红→绿证据 = 主干出口记录。F-C1/F-C3 用原探针的替换前语义红；F-C2 的新探针依赖 trunk 后才有的 API，旧提交无法原样运行，改用旧 API 适配的语义等价探针在 `87911a3ff` 上复现 `ABCABC`，并明确记录不是原命令 | 流程 | F-C1, F-C2, F-C3 |
 | P2-4 | 性能目标对账（P1 不测首屏延迟、后端 CPU 无 case） | 流程 | F-N1 加 `session.history` 往返采样与尾读耗时采样，基线文件入库 | 验收补强 | F-N1 |
 | P2-5 | 性质测试不进 CI | 仅探针 | U5 建议升 R1 | 流程 | F-C4（U5） |
 | P2-9 | `client.ack` / delta_batch 的 K1 语义未写明 | 文档 | api.md 写明 ack 水位取值源与被扣留批的出站次序 | 文档 | F-K1 |
@@ -614,3 +614,5 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | D-23（宿主定稿裁决 2026-12-01） | api.md `session.history` 请求与 reply、确认帧行；design 显式不做表；F-R4 | V-43 处置：请求保留可选 `reason`、reply 保留可选 `noticeDiagnostics`（均现状沿用）；超阈值行正文路径闭合（不开单条 RPC，显式不做表登记）；INF-10 采纳（pi-semantics 第五条 + grep 探针，F-R4 五条） | 定稿代理提报的宿主过目项 1～4 |
 | D-24（生长期宿主裁决 2026-12-01） | 「坐标与身份」总线序号段；协议表提示帧行；api.md 协议帧与出站约束 | 对话事实帧（`message.entry_appended` / `message.message_end` / `session.snapshot`）不占总线 seq、不进 ring；提示帧（`delta_batch` / `message_start` / `block_end` / `tool_call_*`）保留传输用 `seq?`，仅供 `client.ack` 与出站合并，core 对话规则不读 | 生长阶段 R-09：ack 合并需要传输序号，删除提示帧 seq 会破坏 ADR-0206；对话事实与传输簿记分轴 |
 | D-25（生长期 D5 范围补核 2026-12-02） | 任务根与任务根扩注 | 增补 `packages/renderer/src/stores/chat.ts`、`packages/runtime/test/`、`packages/runtime/src/services/background-task/background-task-bundle.test.ts`、`.agents/skills/verify-taiji/`：分别承载序号缺口刷新端口接线、bundle 契约测试、空批次尾读触发契约、真机剧本与 runner 维护 | trunk 门禁范围核对发现必要文件在根外；F-T1/F-T2 场景与清理实体按设计维护在 workspace 级技能目录 |
+| D-26（生长期证据裁决 2026-12-02） | P2-3 对照表；acceptance F-C2 | F-C2 替换前红改用旧 API 适配的语义等价探针：新探针所需 `subscribeSessionFromOrdinal` / `entries` 在旧提交不存在，原命令的 SyntaxError 不算语义红；适配探针在 `87911a3ff` 真实 core 上复现 `ABCABC`，当前 file-log 路径转绿 | mid-ds 证据审计：原日志为 harness 错误；旧探针为绿；语义等价探针在旧/当前 legacy 路径均红 |
+| D-27（生长期竞态修复 2026-12-02） | core 派生规则 2；acceptance F-C4 | 确认序号 ≤ W 但持久层缺失且落在已加载窗口内时，按权威 entry 回填；只有窗口外低序号才丢弃。W 仍取最大值，持久层每序号至多一条 | F-T1 偶发缺 step4：低序号晚到被 `ordinal <= W` 静默丢弃；mid-ds 确定性探针复现 |

@@ -322,3 +322,5 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | 定稿代理自定落点（InflightTracker → `services/session/event-interpreter-inflight-tracker.ts`；ChatLogDeltaMode → `services/message-bus/delta-batch-config.ts`；U1 恢复 + static-scan 断言改写同枝 filelog-verify；ConfirmedEntry 补 `type?`） | 采纳 |
 | D-24（生长期宿主裁决 2026-12-01） | 对话事实帧不占总线 seq、不进 ring；提示帧保留传输用 `seq?`，仅供 `client.ack` 与出站合并，core 对话规则不读。F-T1/F-T2 场景实体按 design「任务根扩注」指定的 workspace 级住址就地维护 |
 | D-25（生长期 D5 范围补核 2026-12-02） | 任务根增补 `packages/renderer/src/stores/chat.ts`、`packages/runtime/test/`、`packages/runtime/src/services/background-task/background-task-bundle.test.ts`、`.agents/skills/verify-taiji/`；分别对应刷新端口接线、bundle 契约测试、空批次尾读触发契约、真机剧本与 runner 维护 |
+| D-26（生长期证据裁决 2026-12-02） | F-C2 替换前红采用旧 API 适配的语义等价探针；原命令在旧提交的导出缺失错误保留为反例，不作为语义红 |
+| D-27（生长期竞态修复 2026-12-02） | 确认序号 ≤ W 但持久层缺失且落在已加载窗口内时按权威 entry 回填；窗口外低序号才丢弃。F-C4 增低序号晚到回填步骤 |
