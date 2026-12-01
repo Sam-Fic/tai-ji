@@ -47,7 +47,9 @@ const GROUPS = [
     literal: 'taiji.client-msg-id',
     files: [
       'packages/runtime/src/infra/pi/entry-tree-builder.ts',
-      'packages/runtime/src/services/session/revoke-orchestrator.ts',
+      // 2026-12-01 edit-resend：locateTarget 纯函数自 revoke-orchestrator 搬入共享模块，
+      // 消费点（CLIENT_MSG_ID_TYPE）随迁，runtime 侧登记文件随之改指（edit-resend 设计表 1 A-rt-class）
+      'packages/runtime/src/services/session/session-tree-snapshot.ts',
       'extensions/taiji/host-internals/src/msg-id-mapper.ts',
     ],
   },

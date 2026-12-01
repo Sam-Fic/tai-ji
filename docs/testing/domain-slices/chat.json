@@ -66,6 +66,7 @@
       "packages/runtime/src/services/session/session-state-projection.ts",
       "packages/runtime/src/services/session/session-state-query.ts",
       "packages/runtime/src/services/session/session-summary.ts",
+      "packages/runtime/src/services/session/session-tree-snapshot.ts",
       "packages/runtime/src/services/session/turn-index-store.ts",
       "packages/runtime/src/services/session/types.ts",
       "packages/runtime/src/services/session/user-stopped-mark-store.ts",
