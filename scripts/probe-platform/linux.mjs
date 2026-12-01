@@ -21,6 +21,7 @@ import {
   rmSync, writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import {
   Tap, SkipProbe, assertSourceAnchor, copyExecutable, createTempRoot, fetchBuffer,
   freshDir, isomorphicGetDescendantPids, isomorphicKillProcessTree,
@@ -213,7 +214,8 @@ await tap.check('L2-c: rpc smoke — get_state responds (rpc loop + startup them
 await tap.check('L2-d: rpc smoke — export_html writes output (export-html template lazy-read from data-dir)', async () => {
   if (!l2?.rc) throw new SkipProbe('L2-b skipped (download unavailable)')
   const sessionDir = freshDir(root, 'l2-pi-session-html')
-  const { child, ask } = startPiRpc(path.join(l2.rc, `pi-linux-${l2.arch}`), sessionDir)
+  const sessionFile = seedSessionFile(sessionDir)
+  const { child, ask } = startPiRpc(path.join(l2.rc, `pi-linux-${l2.arch}`), sessionDir, ['--session', sessionFile])
   leftovers.push(child.pid)
   const outPath = path.join(root, 'l2-export.html')
   const resp = await ask({ id: 2, type: 'export_html', outputPath: outPath })
@@ -223,7 +225,7 @@ await tap.check('L2-d: rpc smoke — export_html writes output (export-html temp
   await waitExit(child)
 })
 
-await tap.check('L2-e: syscall-level — theme open hits runtime-cache path (strace, optional)', async () => {
+await tap.check('L2-e: syscall-level — theme + export-html reads hit runtime-cache paths (strace, optional)', async () => {
   if (!l2?.rc) throw new SkipProbe('L2-b skipped (download unavailable)')
   let stracePath
   try {
@@ -231,31 +233,49 @@ await tap.check('L2-e: syscall-level — theme open hits runtime-cache path (str
   } catch {
     stracePath = ''
   }
-  if (!stracePath) throw new SkipProbe('strace not available on runner — functional-equivalence asserted by L2-c instead')
+  if (!stracePath) throw new SkipProbe('strace not available on runner — functional-equivalence asserted by L2-c/L2-d instead')
   const sessionDir = freshDir(root, 'l2-pi-session-strace')
+  const sessionFile = seedSessionFile(sessionDir)
   const traceFile = path.join(root, 'l2-strace.log')
+  const outPath = path.join(root, 'l2-strace-export.html')
   const child = spawn('strace', [
     '-f', '-e', 'trace=openat', '-o', traceFile,
-    path.join(l2.rc, `pi-linux-${l2.arch}`), '--mode', 'rpc', '--no-extensions', '--session-dir', sessionDir,
+    path.join(l2.rc, `pi-linux-${l2.arch}`), '--mode', 'rpc', '--no-extensions',
+    '--session-dir', sessionDir, '--session', sessionFile,
   ], { stdio: ['pipe', 'pipe', 'pipe'] })
   leftovers.push(child.pid)
-  // pi rpc 启动后不会主动发帧——先写请求再等响应，避免盲等首行
+  // export_html 才实际触发 theme 与 export-html 模板读取；get_state 不读主题。
   const response = readLineWhen(child.stdout, (l) => l.includes('"type":"response"') && l.includes('"id":1'))
-  child.stdin.write(JSON.stringify({ id: 1, type: 'get_state' }) + '\n')
-  if (!JSON.parse(await response).success) throw new Error('get_state failed under strace')
+  child.stdin.write(JSON.stringify({ id: 1, type: 'export_html', outputPath: outPath }) + '\n')
+  const frame = JSON.parse(await response)
+  if (!frame.success) throw new Error(`export_html under strace failed: ${JSON.stringify(frame)}`)
   child.stdin.end()
   await waitExit(child)
   const trace = readFileSync(traceFile, 'utf8')
-  const themeDir = path.join(l2.rc, 'theme')
-  // 断言存在 openat(theme/<file>) = N（N≥3，成功返回 fd；ENOENT = -1 即未命中数据目录）
-  const openRe = new RegExp(`openat\\([^)]*"${themeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^"]*"[^)]*\\)\\s+=\\s+[0-9]+`)
-  if (!openRe.test(trace)) {
-    throw new Error(`no successful openat under ${themeDir} in strace log (theme not read from runtime-cache)`)
+  for (const relDir of ['theme', 'export-html']) {
+    const dir = path.join(l2.rc, relDir)
+    const openRe = new RegExp(`openat\\([^)]*"${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^"]*"[^)]*\\)\\s+=\\s+[0-9]+`)
+    if (!openRe.test(trace)) {
+      throw new Error(`no successful openat under ${dir} in strace log (${relDir} not read from runtime-cache)`)
+    }
   }
 })
 
-function startPiRpc(piBin, sessionDir) {
-  const child = spawn(piBin, ['--mode', 'rpc', '--no-extensions', '--session-dir', sessionDir], {
+function seedSessionFile(sessionDir) {
+  const sessionFile = path.join(sessionDir, 'probe-session.jsonl')
+  const header = {
+    type: 'session',
+    version: 3,
+    id: randomUUID(),
+    timestamp: new Date().toISOString(),
+    cwd: sessionDir,
+  }
+  writeFileSync(sessionFile, JSON.stringify(header) + '\n')
+  return sessionFile
+}
+
+function startPiRpc(piBin, sessionDir, extraArgs = []) {
+  const child = spawn(piBin, ['--mode', 'rpc', '--no-extensions', '--session-dir', sessionDir, ...extraArgs], {
     cwd: sessionDir,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -364,8 +384,11 @@ await tap.check('L3-c: minimal AppImage built (AppRun spawns data-dir child then
   // =「main 携 pi 同居 AppImage、main 死」的忠实模拟（A27：AppImage 致命点唯一 = 主进程退出）
   const appRun = [
     '#!/bin/bash',
-    `setsid "${path.join(dataDir, 'pi-linux-x64')}" "${path.join(dataDir, 'read-once-probe.mjs')}" "${dataDir}" "${bundleRes}" < /dev/null > /dev/null 2>&1 &`,
-    'sleep 0.6',
+    `"${path.join(dataDir, 'pi-linux-x64')}" "${path.join(dataDir, 'read-once-probe.mjs')}" "${dataDir}" "${bundleRes}" < /dev/null > "${path.join(dataDir, 'apprun-child.log')}" 2>&1 &`,
+    'for i in $(seq 1 200); do',
+    `  [ -f "${path.join(dataDir, 'child-ready')}" ] && break`,
+    '  sleep 0.05',
+    'done',
     'kill -9 $$',
   ].join('\n')
   writeFileSync(path.join(appDir, 'AppRun'), appRun)
@@ -403,6 +426,7 @@ await tap.check('L3-d: AppImage main SIGKILL → FUSE mountpoint disappears', as
   const mountsBefore = readFileSync('/proc/mounts', 'utf8')
   const app = spawn(l3.outAppImage, [], { env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'] })
   leftovers.push(app.pid)
+  const appExit = waitExit(app)
   // 负载就绪回执（child-ready 由 read-once-probe 写）+ 首读结果
   await waitFile(path.join(l3.dataDir, 'child-ready'))
   await waitFile(l3.bundleRes)
@@ -416,7 +440,7 @@ await tap.check('L3-d: AppImage main SIGKILL → FUSE mountpoint disappears', as
   }
   const mountPoint = await waitPredicate(findNewMount, 10000, 50, 'FUSE mountpoint appearance')
   // AppRun sleep 0.6 后自杀——等 AppImage 主进程退出（事件驱动）
-  await waitExit(app)
+  await appExit
   // 挂载点消失：MNT_DETACH 后 /proc/mounts 条目移除；测量循环带上限 = 断言语义（白名单⑤）
   await waitPredicate(
     () => !readFileSync('/proc/mounts', 'utf8').includes(mountPoint),

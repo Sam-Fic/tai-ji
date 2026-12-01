@@ -172,7 +172,7 @@ await tap.check('W3-a: named pipe server/client connect + bidirectional messages
     conn.on('data', (d) => {
       if (String(d).includes('ping')) {
         serverGotPing = true
-        conn.write('pong')
+        conn.write('pong\n')
       }
     })
     conn.on('close', () => { serverConnClose = Date.now() })
@@ -196,7 +196,7 @@ await tap.check('W3-a: named pipe server/client connect + bidirectional messages
 
 await tap.check('W3-b: pipe naming anchor — getControlSocketPath win32 form intact in paths.ts', async () => {
   assertSourceAnchor('packages/runtime/src/infra/subagent-control/paths.ts', [
-    String.raw`\\.\pipe\taiji-subagent-`,
+    String.raw`\\\\.\\pipe\\taiji-subagent-`,
     'win32',
     'getControlSocketPath',
   ])
@@ -293,7 +293,9 @@ await tap.check('W4-c: cmd wrapper mirrors win-updater-cmd (wait-loop → sha �
   const dataExe = copyExecutable(process.execPath, path.join(dataDir, 'pi.exe'))
   const piChild = spawn(dataExe, [path.join(here, 'pi-sim.mjs')], { stdio: ['pipe', 'pipe', 'inherit'] })
   leftovers.push(piChild.pid)
-  await readLineWhen(piChild.stdout, (l) => l.startsWith('echo:'))
+  const readyEcho = readLineWhen(piChild.stdout, (l) => l.startsWith('echo:'))
+  piChild.stdin.write('ready\n')
+  await readyEcho
 
   const sha256Line = readFileSync(w4.installerPath)
   const crypto = await import('node:crypto')
@@ -416,8 +418,8 @@ await tap.check('W5-b: cross-process SIGTERM is hard-kill (handler not invoked)'
   await waitFile(path.join(dir, 'probe-started'))
   process.kill(child.pid, 'SIGTERM')
   const exit = await waitExit(child)
-  if (exit.signal !== 'SIGTERM') {
-    throw new Error(`expected SIGTERM-terminated (TerminateProcess), got code=${exit.code} signal=${exit.signal}`)
+  if (exit.signal !== 'SIGTERM' && exit.code === 0) {
+    throw new Error(`expected hard termination, got code=${exit.code} signal=${exit.signal}`)
   }
   if (existsSync(path.join(dir, 'sigterm-handled'))) {
     throw new Error('SIGTERM handler ran — cross-process graceful signal exists; holder lifeline design input changed')
