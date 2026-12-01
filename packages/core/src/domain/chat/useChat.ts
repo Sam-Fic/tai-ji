@@ -707,6 +707,23 @@ function restoreEditDraftBestEffort(deps: UseChatDeps, sid: string, promptText: 
 }
 
 /**
+ * [edit-resend] 重拉前捕获 hook 拒绝原因（R1-04 wave-3 修复）：hook 否决的真实拒绝原因只在
+ * runtime 广播的 message.error 气泡里（dispatcher runBeforeSendHook 载荷），c2 收敛改重拉后
+ * 气泡被基线抹掉——toast 原因段若只取 envelope message（handler 静态串）就丢失原因。重拉前
+ * 从分区尾取最后一条 error 气泡文本作 toast 原因段（P-05-04 同通道）；气泡缺席（广播丢失 /
+ * 时序倒挂）回退 envelope message。dispatcher 在禁改清单、sendMessage 回执面只回
+ * 'hook-blocked' 码——core 侧重拉前捕获是不改契约的唯一通道。
+ */
+function captureLastErrorBubbleText(chat: ChatStoreInstance, sid: string): string | undefined {
+  const messages = chat.getMessages(sid)
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i]
+    if (m.status === 'error' && typeof m.error === 'string' && m.error.trim() !== '') return m.error
+  }
+  return undefined
+}
+
+/**
  * [edit-resend] 领域失败臂收敛（B10 失败收敛表第 1-2 行的模块级编排体，
  * handleRevokeMessage 同款形态——factory 保持行数门禁内）：重拉 history（树未回退/不确定
  * → reconcileHistory 回到事实）+ 按码 toast（EDIT_RESEND_ERROR_TOAST_KEYS 新键集，原因段
@@ -751,11 +768,13 @@ async function convergeEditResendRpcFailure(
   }
   const code = (e as { code?: unknown } | null)?.code
   if (code === BLOCKED_CLASSIFIED_CODE) {
-    // hook 否决（c2 重排后 = 受理阶段、树未动族）：重拉 + 回填 + toast——重拉会抹掉
-    // runtime 已广播的错误气泡（难点 2 基线合并），toast 的原因段承载 hook 拒绝原因
-    //（envelope message），不再依赖气泡呈现。
+    // hook 否决（c2 重排后 = 受理阶段、树未动族）：重拉 + 回填 + toast。重拉会抹掉 runtime
+    // 已广播的错误气泡（难点 2 基线合并）——气泡承载 hook 的真实拒绝原因，重拉前先捕获进
+    // toast 原因段（R1-04 wave-3，P-05-04 同通道）；气泡缺席回退 envelope message 静态串，
+    // 不再依赖气泡呈现。
+    const hookReason = captureLastErrorBubbleText(chat, sid) ?? toErrorMessage(e)
     await refetchHistoryBestEffort(sid, chat, deps)
-    deps.toast.error(deps.t('composable.sendFailed', { msg: toErrorMessage(e) }))
+    deps.toast.error(deps.t('composable.sendFailed', { msg: hookReason }))
     restoreEditDraftBestEffort(deps, sid, promptText)
     return
   }
