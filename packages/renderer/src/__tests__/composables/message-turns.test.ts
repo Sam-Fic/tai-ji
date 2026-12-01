@@ -86,6 +86,7 @@ vi.mock('@/stores/panel', () => ({
 import * as quotaApi from '@taiji/core/transport/api/domains/quota'
 import { useQuotaQuery } from '@/composables/features/model/useQuotaQuery'
 import { useQuotaStore } from '@/stores/quota'
+import { getSettingsStore, provideSettingsStore, createSettingsStore } from '@taiji/core'
 import {
   expandAssistantBlocks,
   renderKey,
@@ -653,7 +654,13 @@ describe('useToast', () => {
 describe('use-quota-query', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    provideSettingsStore(createSettingsStore())
     vi.clearAllMocks()
+    // 迟到写门禁（F01-1/D4-9）要求 provider 在册且 quota.enabled——生产查询链的全部
+    // 调用方都满足（浮层/容量卡/monitor 均按 enabled 过滤），测试桩同构装配。
+    getSettingsStore().setProviders([
+      { id: 'zhipu', name: 'zhipu', apiKeySet: true, status: 'connected', models: [], quota: { enabled: true } },
+    ] as never)
   })
 
   const mockRow: NormalizedQuotaRow = {
@@ -669,6 +676,27 @@ describe('use-quota-query', () => {
   const mockFetchResult = { data: { ...mockRow, wins: [{ pct: 72, resetSec: 3600 }, mockRow.wins[1], mockRow.wins[2]] }, lastFetchAt: 2000 }
 
   describe('useQuotaQuery', () => {
+    it('F01-1 升格：fetch 在途期间 quota 被显式关闭 → 迟到结果不写回 store（clearCache 不被复活）', async () => {
+      const providerIdRef = ref<string | null>('zhipu')
+      const { onHoverEnter } = useQuotaQuery(providerIdRef)
+      const settings = getSettingsStore()
+      // 在途开始：quota 配置在册且 enabled
+      settings.setProviders([{ id: 'zhipu', name: 'zhipu', apiKeySet: true, status: 'connected', models: [], quota: { enabled: true } } as never])
+      let releaseFetch: (v: unknown) => void = () => {}
+      vi.mocked(quotaApi.getCached).mockResolvedValue(mockCachedResult)
+      vi.mocked(quotaApi.fetchQuota).mockImplementation(() => new Promise((res) => { releaseFetch = res }))
+
+      const inFlight = onHoverEnter()
+      // 在途期间关闭额度（useQuotaConfigure 关闭链 → quotaStore.clearCache 已由该链执行；
+      // 本测只验证写回门禁：把 provider 的 quota.enabled 置 false 模拟「已关闭」态）
+      settings.setProviders([{ id: 'zhipu', name: 'zhipu', apiKeySet: true, status: 'connected', models: [], quota: { enabled: false } } as never])
+      releaseFetch(mockFetchResult)
+      await inFlight
+
+      // 迟到结果被守卫挡下：store 无该 provider 条目（无复活）
+      expect(useQuotaStore().getEntry('zhipu')).toBeUndefined()
+    })
+
     it('providerId 为 null → data 为 null，onHoverEnter 是 no-op', async () => {
       const providerIdRef = ref<string | null>(null)
       const { data, lastFetchAt, onHoverEnter } = useQuotaQuery(providerIdRef)

@@ -73,14 +73,12 @@ describe('proxy-handlers: proxy config IPC', () => {
     const setHandler = handlers.get('update:setProxyConfig')!
     const getHandler = handlers.get('update:getProxyConfig')!
 
-    // 保存手动配置
     await setHandler({}, {
       mode: 'manual',
       httpProxy: 'http://127.0.0.1:7890',
       httpsProxy: 'http://127.0.0.1:7890',
     })
 
-    // 读取验证
     const result = await getHandler({}, {})
     expect(result).toEqual({
       mode: 'manual',

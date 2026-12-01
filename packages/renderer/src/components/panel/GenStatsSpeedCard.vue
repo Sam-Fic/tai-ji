@@ -45,7 +45,6 @@
       :format-value="formatCell"
       testid-prefix="genstats-speed-dist"
     />
-    <!-- 口径说明 -->
     <div class="border-t border-hairline px-2.5 py-1.5 font-mono text-[length:var(--text-3xs)] text-neutral-dim">
       {{ t('panel.context.genStatsSpeedNote') }}
     </div>

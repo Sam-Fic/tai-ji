@@ -29,6 +29,7 @@ import * as mockApi from '@taiji/core/transport/mock'
 // SM-E2E-6：fileRead 必须经 @/api 门面（isMock 切换 mockApi.file / realFile）——直引 core real 域
 // 会绕过 mock 切换，mock 层 file.read RPC 无 handler 挂 65s backstop，confirm 永不完成
 import { file } from '@/api'
+import { getChromeCaps } from '@/composables/effects/usePlatformChrome'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
 import { useFileTree } from '@/composables/features/file-tree/useFileTree'
 import { useFileTreeStore } from '@/stores/fileTree'
@@ -57,7 +58,7 @@ export function useSearchModalDeps(shell: SearchModalShellDeps): SearchDeps {
   return {
     ports: {
       isMock,
-      isMac: navigator.platform.includes('Mac'),
+      isMac: getChromeCaps().shortcutGlyphs === 'mac',
       searchMock: isMock ? mockApi.search.query : undefined,
       fileRead: (path, sessionId) => file.read(path, sessionId).then(() => {}),
       fileCandidates: composerApi.getFileCandidates,

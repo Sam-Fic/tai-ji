@@ -263,7 +263,6 @@ export class ActiveSessionResolver {
       // Cached session no longer valid — fall through to full scan
       this.cache = null
     }
-    // Cache miss or expired — do the full scan
     const groups = this.deps.sessionService.listPersistedSessions()
     const active = groups.flatMap(g => g.sessions).find(s => s.status === 'active')
     if (active) {

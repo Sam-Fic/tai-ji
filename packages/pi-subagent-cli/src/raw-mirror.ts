@@ -57,6 +57,16 @@ export type RawMirrorFrame = {
   seq: number;
   /** 一个完整 stdout 行的原始字节（不含行尾 \n；runtime 侧按行重建时补回）。 */
   b64: string;
+  /**
+   * [quota-call-refresh §G2/G3] 组帧时该 record 的生效模型 canonical 词形
+   * "provider/id"（additive 可选）：孙进程自报生效模型，runtime 侧透传给 renderer
+   * 做引擎路径调用计数归因（禁归因到主 agent 当前模型——裁决③）。
+   *
+   * stamp 缺席（未播种 / 非 pi 引擎路径）→ 帧不带本字段（旧形态帧，消费方按「无自归因
+   * 数据」跳过计数）。值恒来自进程内 per-record stamp 注册表（见
+   * {@link setRecordModel}），不在本模块做形状校验（runtime 解析侧容错）。
+   */
+  m?: string;
 };
 
 /**
@@ -87,6 +97,54 @@ export function createRawMirrorSeqRegistry(): RawMirrorSeqRegistry {
       return counter;
     },
   };
+}
+
+// ── per-record 生效模型 stamp（quota-call-refresh §G2/G3）────────────────────
+
+/**
+ * per-record 生效模型 stamp（引擎进程级共享；writer 组帧时读当前值写入帧 `m`）。
+ *
+ * 值 = canonical "provider/id" 词形（pi 路由 spawn 恒带 `--model`，故播种值恒存在）；
+ * undefined = 未播种（孙进程生效模型未知）→ 帧不带 `m`，renderer 跳过该帧计数
+ * （少计方向安全）。
+ */
+export type RawMirrorModelStamp = { ref: string | undefined };
+
+/** per-recordId stamp 注册表（进程级共享；同一 recordId 恒返回同一 stamp 实例）。 */
+export type RawMirrorModelRegistry = {
+  stampFor(recordId: string): RawMirrorModelStamp;
+};
+
+/**
+ * 创建 per-record stamp 注册表。与 {@link createRawMirrorSeqRegistry} 同款进程级
+ * per-record 模式：条目不随 run 清理（run 结束不重置——record 复用时接续上一轮的
+ * 生效模型，热切后的值不得因 run 边界回退），writer 只读当前值。
+ */
+export function createRawMirrorModelRegistry(): RawMirrorModelRegistry {
+  const stamps = new Map<string, RawMirrorModelStamp>();
+  return {
+    stampFor(recordId: string): RawMirrorModelStamp {
+      let stamp = stamps.get(recordId);
+      if (stamp === undefined) {
+        stamp = { ref: undefined };
+        stamps.set(recordId, stamp);
+      }
+      return stamp;
+    },
+  };
+}
+
+/**
+ * 写 per-record 生效模型 stamp（生产入口：spawn 播种 / get_state 握手 / setModel 回读
+ * 三处调用）。进程级注册表单例——recordId 跨 run 复用同一 stamp。
+ */
+export function setRecordModel(recordId: string, ref: string): void {
+  fd3ModelRegistry.stampFor(recordId).ref = ref;
+}
+
+/** 读 per-record 生效模型 stamp（undefined = 未播种）。 */
+export function getRecordModel(recordId: string): string | undefined {
+  return fd3ModelRegistry.stampFor(recordId).ref;
 }
 
 /** 写入统计（dispose 后只读快照）。 */
@@ -150,6 +208,12 @@ export type RawMirrorWriterOptions = {
    * 写入器形态）。生产工厂按 recordId 从 {@link RawMirrorSeqRegistry} 取同一实例。
    */
   seqCounter?: RawMirrorSeqCounter;
+  /**
+   * [quota-call-refresh §G2/G3] 生效模型 stamp 读取 thunk（每帧组帧时调用一次）：
+   * 返回值写入帧 `m`（undefined = 帧不带该字段）。生产工厂注入
+   * `() => getRecordModel(recordId)`；单测注入可控桩。
+   */
+  getModel?: () => string | undefined;
 };
 
 /**
@@ -234,11 +298,14 @@ export function createRawMirrorWriter(opts: RawMirrorWriterOptions): RawMirrorWr
   const emitLine = (line: Buffer): void => {
     // seq 先递增——丢弃也递增（设计 D6；runtime 侧靠 seq 空洞检测丢弃）。
     // 计数器 per recordId 进程级共享：跨 run 接续，不在此处重置。
+    // [quota-call-refresh] 生效模型 stamp 每帧现读（热切后下一帧即带新值；缺席则帧不带 m）。
+    const model = opts.getModel?.();
     const frame: RawMirrorFrame = {
       v: 1,
       recordId: opts.recordId,
       seq: seqCounter.value++,
       b64: line.toString("base64"),
+      ...(model !== undefined ? { m: model } : {}),
     };
     lastSeq = frame.seq;
     const wire = `${JSON.stringify(frame)}\n`;
@@ -369,6 +436,18 @@ export function createSharedFd3Sink(
 /** 进程级 per-record seq 注册表（长驻引擎跨 run 服务同一 record 时序号连续）。 */
 const fd3SeqRegistry = createRawMirrorSeqRegistry();
 
+/**
+ * 进程级 per-record 生效模型 stamp 注册表（quota-call-refresh §G2/G3）。
+ *
+ * 播种三处（均写 {@link setRecordModel}，取先生效者）：① spawn 启动 = `params.model`
+ * （pi 路由恒有值，canonical provider/id）；② get_state 握手结果 `.then`；③ identity
+ * 同步监听路径（任一 get_state 应答都先过 extractGetStateFields，不依赖 sessionFile
+ * 在手）。热切更新 = setModel 的 switched 结局回写（control-responses）。
+ *
+ * 与 seq 注册表同款：条目不随 run 清理（record 复用时接续；run 结束不重置）。
+ */
+const fd3ModelRegistry = createRawMirrorModelRegistry();
+
 let sharedFd3Sink: SharedFd3Sink | null = null;
 /** persistent error 后新 run 不再重建 sink（fd3 已坏，避免每个 run 重复尝试与告警）。 */
 let fd3Unavailable = false;
@@ -434,5 +513,7 @@ export function createFd3RawMirrorWriter(opts: {
     warn,
     sink,
     seqCounter: fd3SeqRegistry.counterFor(opts.recordId),
+    // [quota-call-refresh] 帧 `m` 读进程级 per-record stamp（每帧现读，热切即时生效）。
+    getModel: () => getRecordModel(opts.recordId),
   });
 }

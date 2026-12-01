@@ -7,7 +7,8 @@
  * AgentSession 压缩路径，旧路径掐断进行中回合的 abort 副作用随之消失）。
  * 已有后台任务进行中时返回「后台压缩进行中」的幂等成功回执（不是错误；RL1 单态互斥）。
  * 压缩生成→校验→落盘由后台任务自管（compact-handler.ts 后台任务管理器）；
- * 完成/失败通知经 nextTurn 注入（U5 接线）。
+ * 完成回执经 nextTurn 注入（一次性事实，U5 接线）；失败通知走 user 通道即时可见
+ * （见 notices.ts 通道三分段）。
  *
  * deps.background 是生产接线契约（BackgroundCompactionControls）：注册点注入与
  * agent_settled 自动触发共享同一 session 级互斥容器的查询/启动能力（RL1）；

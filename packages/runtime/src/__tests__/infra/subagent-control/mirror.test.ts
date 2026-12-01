@@ -28,8 +28,8 @@ type Published = { sid: string; msg: ServerMessage }
 
 type LogSpy = { chunks: Buffer[]; ended: number }
 
-function encodeFrame(recordId: string, seq: number, line: string): string {
-  return `${JSON.stringify({ v: 1, recordId, seq, b64: Buffer.from(line, 'utf8').toString('base64') })}\n`
+function encodeFrame(recordId: string, seq: number, line: string, model?: string): string {
+  return `${JSON.stringify({ v: 1, recordId, seq, b64: Buffer.from(line, 'utf8').toString('base64'), ...(model !== undefined ? { m: model } : {}) })}\n`
 }
 
 function piLine(event: Record<string, unknown>): string {
@@ -103,8 +103,54 @@ describe('mirror 帧解析与 seq 判定（纯函数）', () => {
     expect(isMirrorSeqContinuous(5, 5)).toBe(false)
     expect(isMirrorSeqContinuous(5, 4)).toBe(false)
   })
-})
 
+  it('parseRawMirrorLine：m 超长（> RAW_MIRROR_MODEL_MAX_LEN）视为缺席——帧保留、字段丢弃（F04-2）', () => {
+    const oversized = `p/${'x'.repeat(257)}`
+    const frame = parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: oversized }))
+    expect(frame).not.toBeNull()
+    expect('m' in (frame as object)).toBe(false)
+    // 边界内（恰 256 含）仍放行
+    const atBoundary = `p/${'x'.repeat(254)}`
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: atBoundary }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+      m: atBoundary,
+    })
+  })
+  // ── [quota-call-refresh §G2] wire 帧 `m` 容错解析 ──
+
+  it('parseRawMirrorLine：合法 m 透传；畸形 m（非字符串/空串/无斜杠段）一律视为缺席（不带字段）', () => {
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: 'mockllm/mock-sub-a' }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+      m: 'mockllm/mock-sub-a',
+    })
+    // 畸形形态：帧本体仍可用（entries 照常送达），只是不带 model
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: 42 }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+    })
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: '' }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+    })
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==', m: 'noslash' }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+    })
+    // 缺席（旧形态帧）不带字段
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'r', seq: 0, b64: 'YQ==' }))).toEqual({
+      recordId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+    })
+  })
+})
 describe('SubagentMirrorHub：连续帧 → tee 发布 + 状态查询', () => {
   it('连续帧产出 entry/chunk 帧；getStreamStateByRecord 可查（含 found:true 中间态）；跨 session 查询 undefined', () => {
     const { hub, published, logs } = makeHub()
@@ -139,6 +185,54 @@ describe('SubagentMirrorHub：连续帧 → tee 发布 + 状态查询', () => {
 
     // 磁盘镜像：逐帧原始字节 + 重建行界（无丢帧路径全量落盘）
     expect(logs.get(REC)?.chunks.map((b) => b.toString('utf8'))).toEqual([`${start}\n`, `${delta}\n`, `${end}\n`])
+  })
+
+  it('[quota-call-refresh §G2] 帧 m → per-record last-seen → tee entry 帧 payload 带 model', () => {
+    const { hub, published } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+
+    const end = piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } })
+    // 首帧即带 m（spawn 播种值）
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, end, 'mockllm/mock-sub-a'), 'utf8'))
+    const entries = published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')
+    expect(entries).toHaveLength(1)
+    expect(entries[0].msg.payload).toMatchObject({ sessionId: MAIN_SID, subagentId: REC, model: 'mockllm/mock-sub-a' })
+  })
+
+  it('[quota-call-refresh §G2] m 热切后下一帧带新值；无 m 帧保持 last-known（不回退）', () => {
+    const { hub, published } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+
+    const end = (text: string): string =>
+      piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, end('a'), 'prov-b/model-b'), 'utf8'))
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, end('b')), 'utf8')) // 无 m → 保持 prov-b
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 2, end('c'), 'prov-c/model-c'), 'utf8')) // 热切
+    hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 3, end('d'), 'malformed-no-slash'), 'utf8')) // 畸形 m → 保持 prov-c
+
+    const models = published
+      .filter((p) => p.msg.type === 'session.subagentEntriesAppended')
+      .map((p) => (p.msg.payload as { model?: string }).model)
+    expect(models).toEqual(['prov-b/model-b', 'prov-b/model-b', 'prov-c/model-c', 'prov-c/model-c'])
+  })
+
+  it('[quota-call-refresh §G2] 畸形 m 不抛不错链：后续帧照常发布（单事件隔离不受影响）', () => {
+    const { hub, published, warnings } = makeHub()
+    hub.openChannel('ch-1', MAIN_SID)
+    const end = piLine({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } })
+
+    expect(() => {
+      hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 0, end, 42 as unknown as string), 'utf8'))
+      hub.ingestBytes('ch-1', Buffer.from(encodeFrame(REC, 1, end), 'utf8'))
+    }).not.toThrow()
+
+    const entries = published.filter((p) => p.msg.type === 'session.subagentEntriesAppended')
+    expect(entries).toHaveLength(2)
+    expect((entries[0].msg.payload as { model?: string }).model).toBeUndefined()
+    expect((entries[1].msg.payload as { model?: string }).model).toBeUndefined()
+    // 无降级、无告警（畸形 m 是容错形态不是 seq 空洞）
+    expect(hub.getStreamStateByRecord(MAIN_SID, REC)).toEqual({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
+    expect(warnings).toEqual([])
   })
 
   it('帧字节跨 ingest 边界（B64 行中间劈开）不丢不坏', () => {

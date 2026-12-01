@@ -452,3 +452,14 @@ P3 可以与 P2 并行（数据通路打通后，UI 两处独立）。
 3. **实际 hover 交互体验**（接近真实交互的 composer，鼠标移到容量 chip 上浮层淡入，model chip 回归纯模型切换）
 
 demo 严格遵循 `docs/page-design/design-tokens.md` 的暗色冷蓝设计系统（色值、圆角、阴影、动效全部对齐）。打开 `draft.html` 即可在浏览器查看。
+
+## 6. 调用计数触发刷新（2026-11 增量）
+
+对「对话流左上角套餐额度」的触发方式增量：在既有四条触发通道（挂载首查 / hover / 缓存清除沿 / 10 分钟定时统一刷新）之外，新增**按 provider 调用量触发**——某 provider 累计被调用 N 次（默认 50，设置页可配）即触发一次该 provider 的额度刷新。解决「长会话中额度已变、浮层仍显旧值」：高频调用的 provider 是最需要近实时额度的对象，按调用量触发把刷新密度与「额度变化概率」对齐，而非无条件定时。
+
+- **计数范围**：主会话 / managed session 的每条 assistant 消息（`message.message_end`）；subagent 与 workflow 引擎调用（`session.subagentEntriesAppended` 帧的 assistant 条目批量）——引擎调用归因到**该孙进程自身生效模型**（spawn 期 `params.model` 播种 + get_state 握手 + setModel 回读三源 stamp，经 raw-mirror `m` 字段透传），不归因到主 agent 当前模型（孙进程模型 spawn 时即冻结，主 agent 后续热切不改变孙进程）。
+- **触发执行**：复用 `useQuotaQuery.fetchProviderQuota`（与 hover 共执行体，10s 节流 / pending 并发保护 / unauthorized 自动续期全链继承），不在 monitor 内另建查询口径。
+- **阈值配置**：`<configDir>/quota-call-refresh.json`（正整数 1–10000，越界拒写，损坏回落缺省 50），设置页 Usage 区可改，热变更对下一次计数事件生效。
+- **runtime 零新增**：不新增帧类型（仅 tee 帧 additive `model?` 字段）、runtime 不持计数状态——计数全在 renderer 内存（进程重载清零，由挂载首查兜底）。
+
+设计决策全文见 `docs/quota-call-refresh/design.md`（同目录四文档）。

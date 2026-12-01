@@ -428,7 +428,6 @@ function dispatchAgentCall(
   // 构建 trace 节点（[H2 W3] trace.live 退役——实时进度改由 views 经 store 订阅）。
   const agentName = msg.opts.description ?? msg.opts.agent ?? "unknown";
   const now = new Date().toISOString();
-  // 未显式指定 model 的展示口径。
   const model = msg.opts.model ?? "default";
   const node = {
     stepIndex: msg.callId,

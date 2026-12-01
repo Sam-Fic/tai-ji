@@ -130,7 +130,6 @@ export function renderTerminalStatusLine(state: GoalRuntimeState, th: ThemeLike)
 	// 终态 goal 已结束，显示「used (no budget)」绝对值意义不大。
 	let text = th.fg("accent", "◆ Goal");
 
-	// 状态后缀
 	switch (state.status) {
 		case "complete":
 			text += th.fg("success", " ✓ Completed");
@@ -142,7 +141,6 @@ export function renderTerminalStatusLine(state: GoalRuntimeState, th: ThemeLike)
 			break;
 	}
 
-	// 预算摘要（仅 token 维度）
 	if (state.budget.tokenBudget && state.budget.tokenBudget > 0) {
 		const pct = Math.round(getTokenUsagePercent(state));
 		text += th.fg(getBudgetColor(pct), ` | ${pct}% tokens`);

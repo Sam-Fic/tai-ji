@@ -385,7 +385,6 @@ export class PluginService implements IPluginService {
    * 私有协作者，搬出 plugin-service 会引入更宽的注入缝，故作为委托缝留在本类。
    */
   private registerWorkerCallbacks(): void {
-    // 4. Worker crash callback
     this.host.setCrashCallback((workerId, pluginIds, error) => {
       for (const pluginId of pluginIds) {
         this.activator.markCrashed(pluginId)
@@ -502,9 +501,7 @@ export class PluginService implements IPluginService {
         // 启用前清掉该插件的旧 UI 快照（禁用期间残留的 headerAction/视图条目若在插件
         // 重新激活、重推前被拉取，会以陈旧态呈现；激活后插件重推即收敛）
         this.uiSnapshotStore.clearForPlugin(pluginId)
-        // 启用：只激活目标插件（非全部）
         await this.activator.activatePlugin(pluginId, { type: 'onStartupFinished' }, this.host)
-        // 激活成功后，对外部插件启动热重载监听
         this.watchExternalIfActive(descriptor)
         // E2 修复：enable 路径补 plugin:statusChange 广播（此前全仓唯一 producer 在 external
         // 热重载回调，toggle 路径无广播 → renderer E2 触发链无触发源，重启用不恢复顶栏按钮）。
@@ -520,9 +517,8 @@ export class PluginService implements IPluginService {
           })
         }
       } else {
-        // 禁用
         await this.activator.deactivatePlugin(pluginId, this.host)
-        this.activator.stopWatching(pluginId) // 停止热重载监听
+        this.activator.stopWatching(pluginId)
         this.removeHookEntriesFor(pluginId) // P-1：清 hook 注册，禁用插件的 hook 不再执行
         // Fix-7：禁用插件的工具/命令同步清注册——与 P-1 的 hook 清理对称，否则禁用插件的
         // 工具仍可被执行路由、命令 invoke 仍发向该插件（worker 已 deactivate，必超时）
@@ -641,14 +637,12 @@ export class PluginService implements IPluginService {
         console.warn(`[plugin-service] failed to remove registration entries (installed.json/disabled.json) for ${pluginId}:`, toErrorMessage(err))
       })
 
-      // 从注册表中移除
       this.registry.removeDescriptor(pluginId)
 
       // F2-④：清理 activator 侧描述符/状态/eventMap（此前缺失 → 幽灵重激活：
       // activationEvent 下次触发时 eventMap 仍命中已卸载插件）
       this.activator.removeDescriptor(pluginId)
 
-      // 清理工具和 hook 注册
       this.removeToolEntriesFor(pluginId)
       this.removeHookEntriesFor(pluginId)
       // 清理命令注册表（插件卸载后残留命令会导致 invoke 通知发向已死 worker）
@@ -817,9 +811,7 @@ export class PluginService implements IPluginService {
     const descriptor = this.registry.getDescriptor(pluginId)
     if (!descriptor) throw new Error(`Plugin not found: ${pluginId}`)
 
-    // Update descriptor permissions
     descriptor.permissions = [...new Set([...descriptor.permissions, ...permissions])]
-    // Update permission checker's granted map
     this.permissionChecker.grant(pluginId, permissions)
     await this.permissionChecker.save()
 

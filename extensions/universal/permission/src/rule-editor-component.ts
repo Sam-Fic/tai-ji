@@ -218,7 +218,6 @@ export class RuleEditorComponent extends Container {
 				// onSubmit（Enter）可能在 handleInput 内触发 stage 转换
 				// （_resetStageRefs 会清 _searchInput），此时本轮渲染已由转换处理，直接返回。
 				if (this._searchInput === null) return;
-				// 使用 SelectList.setFilter 过滤
 				const query = this._searchInput.getValue();
 				this._commandList.setFilter(query);
 				this.invalidate();
@@ -312,7 +311,6 @@ export class RuleEditorComponent extends Container {
 				this.settle();
 				return;
 			}
-			// 进入 edit 模式
 			const ruleId = item.value.replace(/^rule:/, "");
 			this.enterFillEditMode(ruleId);
 		};
@@ -408,12 +406,11 @@ export class RuleEditorComponent extends Container {
 		this.clear();
 		this._resetStageRefs();
 
-		// 搜索输入框
 		const searchInput = new Input();
 		searchInput.setValue("");
 		this.currentInput = searchInput;
 		this._searchInput = searchInput;
-		this._searchFocus = true; // 默认焦点在搜索框
+		this._searchFocus = true;
 
 		// 命令列表（初始显示全部）
 		const allItems = this.buildPresetCommandItemsWithOther();
@@ -421,7 +418,6 @@ export class RuleEditorComponent extends Container {
 		this.currentList = list;
 		this._commandList = list;
 
-		// 搜索输入变化时过滤列表
 		searchInput.onSubmit = (val: string): void => {
 			// Enter 在搜索框中 = 选择第一个匹配项或进入手动输入
 			const filtered = this._filterCommands(allItems, val.trim());
@@ -440,7 +436,6 @@ export class RuleEditorComponent extends Container {
 			this.switchToListStage();
 		};
 
-		// 列表选择
 		list.onSelect = (item: SelectItem): void => {
 			if (item.value === "__other__") {
 				this.startCommandInput();
@@ -452,7 +447,6 @@ export class RuleEditorComponent extends Container {
 			this.switchToListStage();
 		};
 
-		// 渲染
 		this.addChild(new TextLines(["[pi-permission] Select command", ""]));
 		this.addChild(new TextLines(["Type to search · Tab to switch focus · Enter to select"]));
 		this.addChild(searchInput);
@@ -475,13 +469,11 @@ export class RuleEditorComponent extends Container {
 				this.fillSelections.cmd = cmd;
 				this.commitFill();
 			} else {
-				// 进入子命令输入
 				this.fillSelections.cmd = cmd;
 				this.startSubcmdInput();
 			}
 		};
 		list.onCancel = (): void => {
-			// 返回命令选择
 			this.startFillCommandSelect(this.fillKind);
 		};
 		this.currentList = list;
@@ -582,11 +574,9 @@ export class RuleEditorComponent extends Container {
 					this.commitFill();
 					return;
 				}
-				// specific → Input
 				this.startSubcmdInput();
 			};
 			list.onCancel = (): void => {
-				// 回到 cmd 选择
 				this.denySubStage = "cmd";
 				this.startFillDenyFamily();
 			};
@@ -659,7 +649,6 @@ export class RuleEditorComponent extends Container {
 		this._resetStageRefs();
 		this.customFocusIndex = 0;
 
-		// 1. pattern Input
 		const patternInput = new Input();
 		patternInput.setValue(this.fillSelections.pattern ?? "");
 		patternInput.onSubmit = (val: string): void => {
@@ -669,7 +658,6 @@ export class RuleEditorComponent extends Container {
 			this.switchToListStage();
 		};
 
-		// 2. action SelectList
 		const actionItems: SelectItem[] = [
 			{ value: "allow", label: "allow" },
 			{ value: "deny", label: "deny" },
@@ -682,7 +670,6 @@ export class RuleEditorComponent extends Container {
 		actionList.onCancel = (): void => {
 			this.switchToListStage();
 		};
-		// 预选当前 action
 		if (this.fillSelections.action !== undefined) {
 			const idx = actionItems.findIndex((a) => a.value === this.fillSelections.action);
 			if (idx >= 0) actionList.setSelectedIndex(idx);
@@ -698,14 +685,12 @@ export class RuleEditorComponent extends Container {
 			this.switchToListStage();
 		};
 
-		// 4. description Input
 		const descInput = new Input();
 		descInput.setValue(this.fillSelections.description ?? "");
 		descInput.onSubmit = (val: string): void => {
 			this.fillSelections.description = val || undefined;
 		};
 
-		// 5. Submit SelectList
 		const submitItems: SelectItem[] = [
 			{ value: "__submit__", label: "[Submit]" },
 			{ value: "__cancel__", label: "[Cancel]" },
@@ -724,7 +709,6 @@ export class RuleEditorComponent extends Container {
 
 		this.customChildren = [patternInput, actionList, toolList, descInput, submitList];
 
-		// 组装 UI
 		const title = this.fillEditMode ? "Edit Rule (Tab to switch fields)" : "Custom Rule (Tab to switch fields)";
 		this.addChild(new TextLines([`[pi-permission] ${title}`, ""]));
 		this.addChild(new TextLines(["Pattern (wildcard, e.g. 'npm *')"]));

@@ -152,13 +152,11 @@ export function resolveThinkingKey(
   map?: Record<string, string | null>,
   fallback?: ThinkingLevel,
 ): ThinkingLevel {
-  // 反查 map：value → key
   if (map && Object.keys(map).length > 0) {
     for (const [key, val] of Object.entries(map)) {
       if (val === value && isThinkingLevel(key)) return key
     }
   }
-  // value 直接是档位名
   if (isThinkingLevel(value)) return value
   // fallback 缺省取默认五档最高档 'high'（U6：动态最高档推导已随本地档位推算函数删除，
   // 需要精确最高档的调用方显式传 fallback——如 Popover/sync 传

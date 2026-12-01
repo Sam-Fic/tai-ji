@@ -119,25 +119,21 @@ export function registerPlanCommand(
       const sessionId = ctx.sessionManager.getSessionId();
       const state = getPlanState(planCtx.states, sessionId, ctx);
 
-      // Subcommand: abort
       if (trimmed === "abort") {
         await handleAbort(pi, planCtx, sessionId, ctx, state);
         return;
       }
 
-      // Subcommand: status
       if (trimmed === "status") {
         handleStatus(ctx, state);
         return;
       }
 
-      // If already in plan mode with no args, show status
       if (state.isActive && !trimmed) {
         handleStatus(ctx, state);
         return;
       }
 
-      // If already in plan mode with args, warn
       if (state.isActive && trimmed) {
         ctx.ui.notify("Plan mode is already active. Use /plan abort to cancel first.", "warning");
         return;
@@ -165,7 +161,6 @@ export function registerPlanCommand(
         }
       }
 
-      // Enter plan mode
       handleEnterPlanMode(pi, planCtx, sessionId, ctx, state, args);
     },
   });

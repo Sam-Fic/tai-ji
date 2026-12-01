@@ -40,7 +40,6 @@
 import { ref } from 'vue'
 import type { Ref } from 'vue'
 
-/** 注入目标 */
 export type InjectionTarget = 'current' | 'new'
 
 /**

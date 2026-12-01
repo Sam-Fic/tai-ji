@@ -40,10 +40,8 @@ export function parseGitStatusPorcelain(output: string): GitStatusEntry[] {
   const entries: GitStatusEntry[] = []
   for (const line of output.split('\n')) {
     if (!line) continue
-    // 前 2 字符是 XY 码，第 3 字符是空格，其后是路径
     const xy = line.slice(0, PORCELAIN_XY_LEN)
     const rest = line.slice(PORCELAIN_PATH_START)
-    // 重命名/拷贝格式：`R  src -> dst`，取目标路径 dst
     const arrowIdx = rest.indexOf(RENAME_ARROW)
     const path = arrowIdx >= 0 ? rest.slice(arrowIdx + RENAME_ARROW_LEN).trim() : rest.trim()
     if (path) entries.push({ xy, path })

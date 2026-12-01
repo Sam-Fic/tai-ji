@@ -19,6 +19,7 @@ import {
   decodeNewlineEscapes,
   parseRespawnNoticeVariant,
   parseSubagentDirective,
+  resolveNoticeDisplay,
 } from '../message'
 
 describe('COMPLETE_NOTIFY_CUSTOM_TYPES SSOT', () => {
@@ -221,5 +222,58 @@ describe('decodeNewlineEscapes（与 runtime encodeDirectiveText 互逆）', () 
     for (const s of samples) {
       expect(decodeNewlineEscapes(encodeDirectiveText(s))).toBe(s)
     }
+  })
+})
+
+describe('resolveNoticeDisplay（系统消息可见性唯一判别点）', () => {
+  /**
+   * 这几组用例守的是「三处各自覆写」被收敛成一个函数后的行为，
+   * 判据来源 = extension-protocol system-notices 登记表。
+   * channel 参数区分派生链路（live = core reducer 实时入流 / reload = runtime 历史映射）。
+   */
+  it('结果语义（audience=result）恒隐藏：pi 持久化了 display:true 也判 false', () => {
+    // subagent-bg-notify 的用户可见形态是 core 折叠聚合行，原始行必须退场
+    expect(resolveNoticeDisplay('subagent-bg-notify', true, undefined, 'live')).toBe(false)
+    expect(resolveNoticeDisplay('workflow-result', true, undefined, 'reload')).toBe(false)
+    expect(resolveNoticeDisplay('managed-session-notify', undefined, undefined, 'reload')).toBe(false)
+  })
+
+  it('user 行按登记值可见；agent 行按登记值隐藏（不随持久化值翻转）', () => {
+    expect(resolveNoticeDisplay('smart-context', false, { source: 'threshold-reminder' }, 'live')).toBe(true)
+    expect(resolveNoticeDisplay('background-bash', false, undefined, 'reload')).toBe(true)
+    expect(resolveNoticeDisplay('smart-context', true, { source: 'agent-threshold-reminder' }, 'reload')).toBe(false)
+  })
+
+  it('subagent-directive 需要 details 可解析才可见（畸形载荷降级隐藏，与 live 侧解析失败不广播对称）', () => {
+    const ok = { subagentId: 'rec-1', slug: 'build', direction: 'user' }
+    expect(resolveNoticeDisplay('subagent-directive', false, ok, 'reload')).toBe(true)
+    expect(resolveNoticeDisplay('subagent-directive', false, { slug: 'build' }, 'reload')).toBe(false)
+    expect(resolveNoticeDisplay('subagent-directive', false, undefined, 'reload')).toBe(false)
+  })
+
+  it('subagent-directive 覆写只在 reload 链路：live 原样返回持久化值（MF-6 双气泡回归锁）', () => {
+    const ok = { subagentId: 'rec-1', slug: 'build', direction: 'user' }
+    // live：写侧（extension emitSubagentDirective）落 display:false，本点不放行——可见气泡
+    // 由 renderer 消费 subagent.directive 广播后 overlay 插入（store.appendSubagentDirective），
+    // 此处再放行就会为同一事实开出第二条可见通路（U2c 契约）
+    expect(resolveNoticeDisplay('subagent-directive', false, ok, 'live')).toBe(false)
+    // live：持久化值异常时同样不接管（覆写权归 reload，本链路只做透传）
+    expect(resolveNoticeDisplay('subagent-directive', true, ok, 'live')).toBe(true)
+    expect(resolveNoticeDisplay('subagent-directive', undefined, ok, 'live')).toBeUndefined()
+    // 对照：同一 entry 走 reload → 覆写为可见（解析成功才放行）
+    expect(resolveNoticeDisplay('subagent-directive', false, ok, 'reload')).toBe(true)
+  })
+
+  it('其余分支与链路无关：同一 entry 在 live 与 reload 得到同一 display', () => {
+    expect(resolveNoticeDisplay('subagent-bg-notify', true, undefined, 'live'))
+      .toBe(resolveNoticeDisplay('subagent-bg-notify', true, undefined, 'reload'))
+    expect(resolveNoticeDisplay('smart-context', false, { source: 'threshold-reminder' }, 'live'))
+      .toBe(resolveNoticeDisplay('smart-context', false, { source: 'threshold-reminder' }, 'reload'))
+  })
+
+  it('未登记 customType 回退持久化值（第三方扩展不被强行改写可见性）', () => {
+    expect(resolveNoticeDisplay('third-party-notice', true, undefined, 'live')).toBe(true)
+    expect(resolveNoticeDisplay('third-party-notice', false, undefined, 'reload')).toBe(false)
+    expect(resolveNoticeDisplay('third-party-notice', undefined, undefined, 'reload')).toBeUndefined()
   })
 })

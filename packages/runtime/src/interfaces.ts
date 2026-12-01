@@ -32,6 +32,7 @@ import type {
   PlanStateView,
   SystemPromptConfig,
   TerminalConfig,
+  QuotaCallRefreshConfig,
   BatchDeleteResult,
   SegmentsMetadataEntry,
   SkillDirConfig,
@@ -657,6 +658,11 @@ export interface IConfigService {
   getTerminalConfig(): { config: TerminalConfig; corrupted: boolean }
   /** 写入 terminal.json。校验失败返回 ok:false + error，不写盘。 */
   setTerminalConfig(config: TerminalConfig): { ok: boolean; error?: string }
+  // ── 调用计数刷新阈值（quota-call-refresh §G4 settings）──
+  /** 读取 quota-call-refresh.json。损坏/越界时 corrupted=true 且返回缺省阈值。 */
+  getQuotaCallRefreshConfig(): { config: QuotaCallRefreshConfig; corrupted: boolean }
+  /** 写入 quota-call-refresh.json。threshold 非正整数或越界返回 ok:false + error，不写盘。 */
+  setQuotaCallRefreshConfig(config: QuotaCallRefreshConfig): { ok: boolean; error?: string }
   // ── LLM retry config（llm-retry-settings 设计，经 ILlmRetrySettings port）──
   /** 读 pi settings.json retry 域：缺省键合并为 pi 默认值 + configured 标记（D7）。 */
   getRetryConfig(): { config: LlmRetryConfig; configured: boolean }

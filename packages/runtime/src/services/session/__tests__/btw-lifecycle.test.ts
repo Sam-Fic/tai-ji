@@ -619,12 +619,18 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         h.deps.resolveMainSessionFile = vi.fn(() => src)
         const threadDir = getBtwThreadDir(MAIN_SID)
         const forkFile = join(threadDir, '2026T_cli.jsonl')
-        // fake pi：双旗标启动后往线目录写带 header 的 fork 文件（id=cli），随后保活待收
+        // fake pi：双旗标启动后往线目录交付带 header 的 fork 文件（id=cli），随后保活待收。
+        // 交付必须原子：先写非 .jsonl 临时名，再 rename 成 .jsonl。forkViaCliPi 以「线目录
+        // 出现新增 .jsonl」为就绪信号并随即 SIGTERM 收进程；子进程没有 SIGTERM 监听时该
+        // 信号立即终止进程，非原子写在 open 与 write 之间被杀会留下 0 字节文件 →
+        // readSessionHeader 判 unparsable → 回落 no-source，结果取决于 kill 与 write 的先序。
+        // 原子交付下「.jsonl 可见」与「内容写完」同一时刻成立，就绪信号到达即证明交付完成。
         const chainBody = `
           const dir = args[args.indexOf('--session-dir') + 1]
           fs.mkdirSync(dir, { recursive: true })
           setTimeout(() => {
-            fs.writeFileSync(dir + '/2026T_cli.jsonl', JSON.stringify({type:'session',id:'cli',cwd:${JSON.stringify(cwd)}}) + '\\n')
+            fs.writeFileSync(dir + '/2026T_cli.part', JSON.stringify({type:'session',id:'cli',cwd:${JSON.stringify(cwd)}}) + '\\n')
+            fs.renameSync(dir + '/2026T_cli.part', dir + '/2026T_cli.jsonl')
           }, 20)
           ${sleepCode(2000)} // 自终止 2s：death 事实查询回收路径须落在 vitest 默认用例预算内（同 ok.js）
         `
@@ -634,6 +640,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         h.deps.forkSession = undefined // 强制走默认 CLI 链
 
         const res = await svc.createLine({ mainSid: MAIN_SID, cwd })
+
+        // 回落原因前置：describe 级 warn spy 吞掉了 fork bootstrap 的回落日志，走到回落时
+        // 先把底层原因顶进断言差异，否则只剩 snapshotKind 不匹配这一条黑盒现象
+        const fallbackWarn = vi.mocked(console.warn).mock.calls.map(c => String(c[0]))
+          .find(m => m.includes('falling back to no-snapshot line'))
+        expect(fallbackWarn, 'CLI bootstrap 链回落 no-source，底层原因见 actual').toBeUndefined()
 
         expect(res).toMatchObject({ sessionId: 'cli', snapshotKind: 'forked', sessionFilePath: forkFile })
         expect(existsSync(forkFile)).toBe(true)

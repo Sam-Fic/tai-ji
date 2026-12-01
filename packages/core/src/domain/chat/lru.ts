@@ -209,7 +209,6 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
   }
   // 每次调用现读生效上限（默认 8 或 relief 压窗覆盖值，#28②）。
   const maxSessions = getLruMaxSessions()
-  // 收集可驱逐的候选（有 messages + 非 virtual + 非豁免 + 有访问记录）
   // [W7] 经 getter 读当前 messages Map（非构造时快照），防 deleteMessageKey 替换 Map 后迭代旧引用。
   const candidates: Array<{ sid: string; lastAccessed: number }> = []
   for (const sid of deps.messagesValue().keys()) {
@@ -220,7 +219,6 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
     candidates.push({ sid, lastAccessed })
   }
 
-  // 不超阈值，无需驱逐
   if (candidates.length <= maxSessions) return
 
   // 按访问时间升序（最久未访问在前），驱逐超出的

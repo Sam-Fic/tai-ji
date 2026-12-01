@@ -223,9 +223,9 @@ export interface PiSessionBranchSummaryEntry extends PiSessionEntryBase { // oe-
  * custom_message → messages（伪消息），custom → customDataEntries。
  *
  * display:false 时 taiji 不渲染（core message-turns 分组管线：display===false 消息透明跳过、
- * 不产出渲染项，完成通知类则作 turn 边界触发器）；完成通知类 customType
- *（subagent-bg-notify/workflow-result）由 mapSessionEntries 引用 COMPLETE_NOTIFY_CUSTOM_TYPES
- * 覆写为 display:false（pi 可能持久化 display:true，taiji 统一隐藏）。
+ * 不产出渲染项，完成通知类则作 turn 边界触发器）。display 覆写归 shared
+ * `resolveNoticeDisplay` 单点判别（判据 = extension-protocol 系统消息登记表），本文件不再
+ * 维护 customType 集合。
  */
 export interface PiSessionCustomMessageEntry extends PiSessionEntryBase { // oe-exempt:20261004:framework:存量 pi 会话数据模型接口随 max-lines 拆分迁移自 pi-protocol.ts，非新增单实现设计
   type: 'custom_message'

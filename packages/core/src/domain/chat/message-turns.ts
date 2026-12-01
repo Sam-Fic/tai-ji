@@ -67,7 +67,6 @@ import { computeHasFoldable, computeIsStreaming } from './turn-derived'
 
 // D5 边界聚合派生视图的公开类型（消费方：Turn.vue / 测试）；派生实现与判据在 ./notify-summary
 export type { NotifyOutcome, NotifySummary } from './notify-summary'
-// 收纳完成通知明细行
 export { deriveFoldedNoticeRows } from './notify-summary'
 export type { FoldedNoticeRow, FoldedNoticeType } from './notify-summary'
 

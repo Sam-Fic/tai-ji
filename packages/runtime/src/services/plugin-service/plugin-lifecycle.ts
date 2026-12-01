@@ -70,17 +70,13 @@ export interface PluginLifecycleContext {
  * 见 PluginService.registerWorkerCallbacks()（委托缝）。
  */
 export async function bootstrapPluginService(ctx: PluginLifecycleContext): Promise<void> {
-  // 1. 扫描插件
   const descriptors = await ctx.registry.scan()
   ctx.activator.registerDescriptors(descriptors)
 
-  // 2. 初始化存储
   ctx.storage.init(ctx.configDir, process.cwd())
 
-  // 3. 注册 RPC 方法
   ctx.registerRpcMethods()
 
-  // 3b. 加载权限
   await ctx.permissionChecker.load()
 
   // 3c. 设置 RPC 权限检查（签名收通道反查身份 RpcIdentity，dispatch 传入；
@@ -89,23 +85,18 @@ export async function bootstrapPluginService(ctx: PluginLifecycleContext): Promi
     return ctx.permissionChecker.check(identity, method)
   })
 
-  // 6. 触发 onStartupFinished
   await ctx.activator.handleEvent(
     { type: 'onStartupFinished' },
     ctx.host,
   )
 
-  // 7. 广播插件列表
   ctx.broadcastPluginList()
 
-  // 8b. Restore sessionData from disk（WriteBackCache lazy load，扫描目录预热分区）
   ctx.sessionDataStore.restoreFromDisk()
 
-  // 9. 为 external 已激活插件启动 hot-reload 监听
   for (const desc of ctx.registry.getAllDescriptors()) {
     ctx.watchExternalIfActive(desc)
   }
 
-  // 注册 onBeforeSendMessage hook
   ctx.registerSendMessageHook()
 }

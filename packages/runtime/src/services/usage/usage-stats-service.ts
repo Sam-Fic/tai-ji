@@ -193,7 +193,6 @@ export class UsageStatsService {
       const cached = this.shards.get(filePath)
 
       if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) {
-        // 未变文件：直接用分片
         rows.push(...cached.rows)
         skippedLines += cached.skippedLines
         if (cached.failed) failedFiles++
@@ -293,8 +292,6 @@ export class UsageStatsService {
         if (row) {
           rows.push(row)
         }
-
-        // 其余行 continue
       }
     } catch {
       // 单文件读失败 → 空分片降级，不打断整个聚合（与上方 readdir 失败返回空结果的

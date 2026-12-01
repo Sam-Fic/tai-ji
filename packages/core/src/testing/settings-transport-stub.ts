@@ -12,6 +12,7 @@
  * 导出清单：@taiji/core/testing（包内 __tests__ 亦可相对路径消费；renderer/ui 测试经包名）。
  */
 import { vi } from 'vitest'
+import { QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
 import type { SettingsTransport } from '../domain/settings/transport'
 
 /**
@@ -41,7 +42,7 @@ export type SettingsSubscriptionStubs = Pick<
   SettingsTransport,
   | 'onProviders' | 'onModels' | 'onSkills' | 'onAgents' | 'onExtensions'
   | 'onSkillDirs' | 'onAgentDirs' | 'onExtensionDirs' | 'onDefaults' | 'onDefaultsWithSource'
-  | 'onSkillCacheInvalidated' | 'onSystemPrompt' | 'onTerminalConfig' | 'onRetryConfig'
+  | 'onSkillCacheInvalidated' | 'onSystemPrompt' | 'onTerminalConfig' | 'onQuotaCallRefresh' | 'onRetryConfig'
   | 'onRetryRules'
   | 'onNetworkProxyConfig'
   | 'onAuthDeviceCode' | 'onAuthAuthUrl' | 'onAuthSuccess' | 'onAuthError'
@@ -70,6 +71,7 @@ export function makeSettingsSubscriptionStubs(): SettingsSubscriptionStubs {
     onSkillCacheInvalidated: makeUnsubscribeStub(),
     onSystemPrompt: makeUnsubscribeStub(),
     onTerminalConfig: makeUnsubscribeStub(),
+    onQuotaCallRefresh: makeUnsubscribeStub(),
     onRetryConfig: makeUnsubscribeStub(),
     onRetryRules: makeUnsubscribeStub(),
     onNetworkProxyConfig: makeUnsubscribeStub(),
@@ -114,6 +116,10 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
         cursorStyle: 'block' as const,
         bell: false,
       },
+      corrupted: false,
+    })),
+    getQuotaCallRefresh: vi.fn(async () => ({
+      config: { threshold: QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT },
       corrupted: false,
     })),
     getRetryConfig: vi.fn(async () => ({
@@ -169,6 +175,7 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     applyImportProviders: vi.fn(async () => ({ result: { source: 'pi' as const, imported: [], failedCount: 0 } })),
     setSystemPrompt: vi.fn(async (config) => ({ config, corrupted: false })),
     setTerminalConfig: vi.fn(async (config) => ({ config, corrupted: false })),
+    setQuotaCallRefresh: vi.fn(async (config) => ({ config, corrupted: false })),
     setRetryConfig: vi.fn(async (config) => ({ config, configured: true })),
     setRetryRules: vi.fn(async (customRules) => ({ builtinRules: [], customRules })),
     setNetworkProxyConfig: vi.fn(async (config) => ({ config })),

@@ -234,7 +234,6 @@ export class SubagentsListComponent implements Component {
     const allRecords = this.collectRecordsFrame();
     const records = applyFilter(allRecords, this.state.filterText);
 
-    // 先在内框尺寸下生成框行
     let innerLines: string[];
     if (rows < MIN_TERM_ROWS) {
       innerLines = this.renderTooSmall(innerWidth);
@@ -264,7 +263,6 @@ export class SubagentsListComponent implements Component {
     const topPad = Math.max(1, Math.floor((rows - innerLines.length) / VERT_CENTER_DIVISOR));
     for (let i = 0; i < topPad; i++) result.push(blank);
     for (const line of innerLines) result.push(padLine(line));
-    // 底部空白填满到 rows
     while (result.length < rows) result.push(blank);
     return result;
   }
@@ -563,7 +561,6 @@ export class SubagentsListComponent implements Component {
     const start = Math.max(0, Math.min(this.state.scrollOffset, max));
     this.state.scrollOffset = start; // 回写收敛（End/Home 越界后下次渲染归位）
     const visible = lines.slice(start, start + viewH);
-    // pad 到 viewH（视口填满）
     while (visible.length < viewH) visible.push("");
     return visible;
   }

@@ -530,7 +530,6 @@ export function createWorkflowsView(
 
  /** save overlay 内的按键处理（esc 取消 / enter 保存 / backspace 删除 / 可打印追加）。 */
     function handleSaveModeInput(data: string): void {
- // Escape → 退出 save 模式
       if (matchesKey(data, Key.escape)) {
         state.saveMode = false;
         cache.key = undefined;
@@ -821,7 +820,6 @@ function renderLevel0(
   }
   // 回写滚动偏移（clamp，防止状态脏值）
   state.phaseScrollOffset = phaseStart;
-  // padding 到固定高度
   while (leftLines.length < bodyH) leftLines.push("");
   leftLines.length = bodyH;
 

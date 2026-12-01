@@ -224,6 +224,9 @@ export default {
     aggProcessLabel: 'Process',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
+    // No detail host (MF-12): the mobile shell has no right drawer — hover hint shown while
+    // the process-card member row is in its explicit disabled state
+    aggToolRowNoDetail: 'No details on mobile',
     procTapeEarlier: '{count} earlier',
     procTapeBelow: '{count} below',
     procTapeToTop: 'Back to top',
@@ -241,6 +244,17 @@ export default {
     aggDetailStillRunning: 'Still running',
     aggDetailParams: 'Parameters',
     aggDetailOutput: 'Output',
+    aggDetailMatches: 'Matches',
+    aggDetailDiff: 'Diff',
+    aggDetailContent: 'Content',
+    aggDetailResult: 'Result',
+    aggDetailRendered: 'Rendered',
+    aggDetailSource: 'Source',
+    aggDetailLines: '{count} lines',
+    aggDetailPrev: 'Previous step',
+    aggDetailNext: 'Next step',
+    aggDetailMissing: 'Tool call not found',
+    aggDetailMissingHint: 'The session was reloaded or the step is no longer in the current message; click it again in the process card',
     // [tool-detail-rich] tool detail rich-render labels (renderer ToolDetailRenderer)
     toolDetailNewFile: 'New file',
     toolDetailGitDiff: 'vs git HEAD',
@@ -263,6 +277,25 @@ export default {
     // [notice-family-phrase-detail] hover-detail panel titles (shared by SystemNotice rows + ActivityStrip bash row)
     bashCommandLabel: 'Command',
     noticeDetailLabel: 'Full notice',
+    // [system-notice-polish 2026-11-29] smart-context user rows (structured details → ui assembly):
+    // bounded phrase body, mono meta for numbers, details in the hover card. Why in ui: the
+    // extension only ships facts (tokens/percent/tier/firedAt/reason) and phrases need i18n —
+    // two copy sources would drift.
+    smartContextThreshold: 'Context nearing the limit',
+    smartContextThresholdLabel: 'Usage and advice',
+    smartContextUsage: 'At trigger time: {usage} used ({percent})',
+    smartContextTierOrdinal: 'Crossed tier {ordinals} of {total} · threshold {thresholds}',
+    smartContextFiredAt: 'Fired {time}',
+    smartContextCompactionFailed: 'Compaction did not finish',
+    smartContextCompactionPaused: 'Compaction did not finish; auto-compaction paused',
+    smartContextHalted: 'Paused',
+    smartContextFailureLabel: 'Cause and recovery',
+    smartContextCompactionBusy: 'Compaction in progress',
+    smartContextCompactionNotStarted: 'Compaction did not start',
+    // Neutral phrase for sources outside the four user rows (S-3: agent injection / result
+    // receipt / persist signal / third-party sources are not guessed — just report that
+    // this is a context notice)
+    smartContextGeneric: 'Context notice',
     // [system-notice-rendering-upgrade U3] boundary row splits into main/sub copies (D5, consumed by
     // U6): count main copy + "resumed" sub copy. No leading dot in the value — the separator is
     // rendered conditionally by the consumer (design D5: "no leading dot when there is no main copy")
@@ -522,6 +555,9 @@ export default {
     tabTrace: 'Trace',
     noTraceEntry: 'No entry selected',
     traceHint: 'Switch to the Trace view and click an entry to inspect it',
+    tabToolCall: 'Tool call',
+    noToolCall: 'No tool call selected',
+    toolCallHint: 'Click a step in the process card of the chat stream to inspect it',
   },
   browserPane: {
     overlayTitle: 'Browser',

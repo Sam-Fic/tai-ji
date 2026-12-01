@@ -22,8 +22,6 @@ import type { PluginHost } from './plugin-host.js'
 import type { PluginRpcServer } from './plugin-rpc-server.js'
 import { toErrorMessage } from '../../utils/errors.js'
 
-/** 每个 hook handler 的执行超时（ms） */
-
 /**
  * RT-6#3：hook 异常（无 handle skip / handler 失败或超时）聚合 warn 的间隔。
  *
@@ -108,7 +106,6 @@ export class HookPipeline {
     // blocked（阻断）与 transform（改写）语义保留。
     let transformedData: unknown
 
-    // 串行执行：await 每个 handler，支持 transform 和 block
     for (const entry of entries) {
       const handle = this.host.getWorkerHandle(entry.pluginId)
       if (!handle) {
@@ -131,11 +128,9 @@ export class HookPipeline {
 
         // 统一处理序（设计 §3.3-D2）：block 判定 → transform（注入步随 bridge 退役删除，
         // [pi1-disposition-chat-flow D7①]）。
-        // 检查是否被阻止
         const blocked = buildBlockedResult(result, entry)
         if (blocked) return blocked
 
-        // 检查是否需要转换内容
         const modifiedData = extractModifiedData(result)
         if (modifiedData !== undefined) {
           context = {

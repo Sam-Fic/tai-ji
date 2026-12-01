@@ -54,7 +54,6 @@ export interface PermissionCheckerLike {
   getUnapproved(pluginId: string, permissions: PluginPermission[]): PluginPermission[]
 }
 
-/** Activator 构造函数选项 */
 export interface ActivatorOptions {
   permissionChecker?: PermissionCheckerLike
   onPermissionRequest?: (payload: { pluginId: string; permissions: PluginPermission[]; requestId: string }) => void
@@ -118,7 +117,6 @@ export class PluginActivator {
   private permissionChecker?: PermissionCheckerLike
   private onPermissionRequest?: (payload: { pluginId: string; permissions: PluginPermission[]; requestId: string }) => void
   private onPermissionRequestResolved?: (payload: { pluginId: string; requestId: string; approved: boolean }) => void
-  /** 待审批的权限请求 */
   private pendingPermissions = new Map<string, PendingPermission>()
 
   /** Hot-reload 子系统（fs.watch + debounce + reload fan-out），自包含状态 */
@@ -257,7 +255,6 @@ export class PluginActivator {
       // 2. 加载插件模块到 Worker（pluginId 显式传：loadedModules 分区键）
       await host.loadPlugin(workerId, pluginId, descriptor.pluginPath)
 
-      // 3. 发送 activate 消息并等待 Worker 回复
       const handle = host.getWorkerHandle(pluginId)
       if (!handle) {
         this.settleActivationFailure(pluginId)
@@ -392,12 +389,10 @@ export class PluginActivator {
       )
     }
 
-    // dispose subscriptions
     this.disposeContext(pluginId)
     this.setState(pluginId, 'UNLOADED')
   }
 
-  /** 停用所有已激活的插件 */
   async deactivateAll(host: PluginHost): Promise<void> {
     const activeIds = this.getActivePlugins()
     await Promise.allSettled(activeIds.map(pid => this.deactivatePlugin(pid, host)))

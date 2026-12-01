@@ -103,7 +103,6 @@ export function useBrowserRectSync(
     })
   }
 
-  // 监听 viewport 尺寸变化（浮层视口布局变化）
   watch(
     viewportEl,
     (el, _prev, onCleanup) => {

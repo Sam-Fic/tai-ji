@@ -36,9 +36,10 @@ describe('u2a: win wrapper cmd 模板（§3.4.1 五步全检查）', () => {
 
     // ── 验收条款①逐项检查（grep 级断言）────────────────────────────
     const guards: Array<[string, string]> = [
-      // 1. tasklist 轮询等待父退出（持续等待，无放弃上限）
-      ['tasklist 轮询', 'tasklist /FI "PID eq %PARENT_PID%"'],
-      ['find 命中判断', 'find "%PARENT_PID%" >nul'],
+      // 1. tasklist 轮询等待父退出（持续等待，无放弃上限；CSV /NH + 行首引号判定，
+      //    不依赖 find 子串匹配）
+      ['tasklist 轮询', 'tasklist /FI "PID eq %PARENT_PID%" /FO CSV /NH 2>nul'],
+      ['进程行判定', 'findstr /B /C:"\\"" >nul'],
       ['ping sleep 原语（P1）', 'ping -n 2 127.0.0.1 >nul'],
       // 2. certutil sha256 复验
       ['certutil 复验', 'certutil -hashfile "%INSTALLER%" SHA256'],

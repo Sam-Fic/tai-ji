@@ -1462,7 +1462,12 @@ describe('saveAndTest payload 构造（§7.2 细节 4）', () => {
   })
 
   it('测试查询结果同步写回全局 quota store（套餐浮层 / 容量卡单源镜像跟随）', async () => {
-    const { module } = await mountBaseline('kimi-coding')
+    // S-1 迟到写门禁（quotaWriteAllowed）：写回要求 provider 在册（settings store）且
+    // quota.enabled 为 true；本用例验证的是放行后的写回，故装配在册 + enabled 基线
+    const enabledProvider = provider({ id: 'kimi-p', quota: { enabled: true, fetcher: 'kimi-coding' } })
+    getSettingsStore().setProviders([enabledProvider])
+    const { module } = mountModule(enabledProvider, { preset: KIMI_PRESET })
+    await Promise.resolve()
 
     // 成功：setCache 写 data 清 error
     vi.mocked(quotaApi.refreshQuota).mockResolvedValue({ data: mockRow, lastFetchAt: 2000 })

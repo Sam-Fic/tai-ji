@@ -402,7 +402,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     const counts = new Map<string, number>()
     if (overlay) {
       for (const path of overlay.keys()) {
-        // 沿 '/' 切出全部祖先目录（不含 path 自身），逐级 +1
         let idx = path.indexOf('/')
         while (idx !== -1) {
           const dir = path.slice(0, idx)
@@ -516,14 +515,12 @@ export const useFileTreeStore = defineStore('fileTree', () => {
    */
   function mergeChildren(sessionId: string, path: string, children: FileNode[]): void {
     if (path === '') {
-      // 顶层：直接 set
       tree.value.set(sessionId, children)
       tree.value = new Map(tree.value)
       return
     }
     const nodes = tree.value.get(sessionId)
     if (!nodes) return
-    // 在树中找到 path 对应的 dir 节点，设置其 children
     const target = findNodeByPath(nodes, path)
     if (target && target.type === 'dir') {
       target.children = children
