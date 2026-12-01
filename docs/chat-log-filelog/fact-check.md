@@ -327,3 +327,4 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | D-28（生长期 runtime 审查修订 2026-12-02） | `logDump.confirms` 为文件物理行全集、`sinceOrdinal` 排他、超阈值省略 entry；路径变更不清待确认/别名/提示记录；尾读采样不含发送与快照；F-R4 补非空 entry_appended 正例 |
 | D-29（生长期 runtime 复核修订 2026-12-02） | 显式 history 窗口可解析超阈值正文；tail tick/dump/subscribe/snapshot 推送/leaf 重建不得解析。identity 核对由显式 history/subscribe 请求触发并单独采样，不参与空闲事件拍 p99 |
 | D-30（生长期 core 复核修订 2026-12-02） | F-C7 追加真实 runtime cursor reply → core store 集成探针，覆盖 pathVersion/watermark/ordinal 的生产契约 |
+| D-31（生长期 verify 前置裁决 2026-12-02） | live user key 由 delivery 提交侧按内容摘要队列提供；重载 key 由 `taiji.client-msg-id` 提供；identity-bind 在 verify 先停写/停注册，retire 再删文件 |

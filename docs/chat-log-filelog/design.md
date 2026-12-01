@@ -193,6 +193,7 @@ core（每会话派生视图）
 2. 重载路径 key 赋值：`Message.id = alias ?? clientUuidMap.get(entryId) ?? entryId`（同步段 ④），映射值自带 `u-` 前缀。
 3. 静态扫描改写：`packages/core/probes/chat-log/static-scan.mjs:259`（`msg-id-mapper / identity-bind zero appendEntry`）与 `:300`（`identity write-side zero hits (taiji.client-msg-id / taiji:assistant-entry-id)`）两项以「零写入」为通过条件，恢复写入后必红；改断言为「仅允许 `msg-id-mapper.ts` 对 `taiji.client-msg-id` 这一种 customType 的 `appendEntry`」，`identity-bind` 与 `taiji:assistant-entry-id` 仍零命中。该文件已在任务根（`packages/core/probes/chat-log/`）。U1 写入恢复与本项改写在同一枝落地。
 4. 未核项（登记，INF-06 b）：dev-0.13.8 的写入时点在 user `message_end` 之后的下一个钩子，`userEntryId` 取那时的 `getLeafId()`；pi 1.0.0 在两者之间是否追加别的 entry 未核实，归实现枝补 pi 语义探针。
+5. live user key：runtime 在 delivery 提交最终文本时登记 `clientUuid`，按剥离内部标记后的内容摘要维护 per-session 队列；user `message_end` 消费同摘要队列，把 `u-<clientUuid>` 写入 `payload.key`，未命中才退回 `m-<uuid>`。重载 key 仍由 `taiji.client-msg-id` custom entry 的 `clientUuidMap` 提供。identity-bind 在 verify 枝先停用消息体写入与注册，文件删除留到 filelog-retire。
 
 **runtime 重启后**：游标从文件长度重新得到，不需要任何种子步骤。消费方重连后取快照，instance 必变，规则 1 自然接受并整体替换。流式过程中重启时，新 runtime 没看到 `message_start`，而 stdout 上的 `message_update` 只有增量（基线事实 6），无法重建在途内容——快照用三态标记在途层，未知时消费方保留本地在途层，等该消息的确认到达后由持久层替换。`runStartupReattach` 与渲染端订阅并行（评审 P1-1 的窗口）不再有问题：快照在 reattach 完成前也能从文件切出，不依赖任何先到的记录；该窗口内异步段的 `get_entries` 会失败，走「降级」单一出口（无 leafId 核对 + warn，下一次快照再试），不影响同步段已回复的快照。
 
@@ -619,3 +620,4 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | D-28（生长期 runtime 审查修订 2026-12-02） | api.md `session.logDump`；acceptance F-C5/F-R4/F-N1 | `logDump.confirms` 改为文件物理行全集（含非活跃分支），`sinceOrdinal` 统一排他 `>`，超阈值省略 `entry`；路径变更只递增 `pathVersion.n` 并失效快照缓存，不清待确认/别名/提示记录，只有文件身份重启才清；尾读采样限定 stat/read/parse，不含发送与快照 | mid-ds runtime 审查 P1-2/P1-3/P1-4/P1-5/P1-9；F-R4 补非空 entry_appended 正例 |
 | D-29（生长期 runtime 复核修订 2026-12-02） | acceptance F-C5/F-N1 | 显式 `session.history` 窗口是超阈值正文的独立按需读路径；tail tick、dump、subscribe、`session.snapshot` 推送与 leaf 重建不得解析超阈值行。identity 核对仅由显式 history/subscribe 请求触发，采样单独标记，不参与空闲事件拍 p99 | runtime 定向复核 P1-3/P1-4 两项 partial 的边界澄清 |
 | D-30（生长期 core 复核修订 2026-12-02） | acceptance F-C7 | F-C7 追加真实 runtime cursor reply → core store 集成探针，不再只证明手工构造页 | mid-ds core 复核 P0：生产 cursor 页曾缺 pathVersion/ordinal；runtime 修复后补端到端断言 |
+| D-31（生长期 verify 前置裁决 2026-12-02） | U1 写入恢复配套；acceptance F-I1 | live user key 由 runtime delivery 提交侧登记、按剥离标记后的内容摘要队列消费；重载 key 由 custom entry 提供。identity-bind 在 verify 先停写/停注册，文件删除留到 retire | mid-ds verify 分析：删除 identity-bind 后 live user key 会出现 `m-` 退化，乐观气泡无法按 key 收口 |
