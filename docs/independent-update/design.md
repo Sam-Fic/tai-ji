@@ -268,6 +268,8 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - scripts/compat/
 - scripts/probe-platform/
 - .changeset/
+- pnpm-lock.yaml
+- docs/testing/domain-slices/
 - scripts/pi-dist/（第四簇 pi 分发解耦：平台包发布脚本（上游 tar.gz 验签 → 重打包 → npm publish）与探针；应用侧幂等下载模块落 apps/electron/main/update/，已在根内）
 - packages/extension-protocol/src/
 - packages/extension-protocol/package.json
@@ -311,7 +313,6 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - apps/electron/main/update/orchestrator.ts（纯逻辑编排器；兼容支接缝只在 gateway handler 层与 platform-updater 注入点，不改 installUpdate 签名）
 - packages/pi-rpc/src/（pi 词汇合法持有点：判定器只读不写；`PI_EVENT_NAMES` 来源是 packages/runtime/src/infra/pi/pi-protocol.ts，holder 枝只在其中加 checkpoint 边界判定，不改名不扩词表）
 - docs/pi-semantics.json（既有 pi 语义登记，本设计不改其内容；pi 版本门禁仍由 scripts/check-pi-semantics.mjs 独立执行）
-- pnpm-lock.yaml（不新增依赖版本；extension-protocol 声明 typebox 只改 importer 段，随同一 PR 提交）
 - node_modules/@earendil-works/pi-coding-agent/（上游 pi 实装，[MANDATORY] 不改不 fork；本簇全部 pi 语义断言以 dist 编译 JS 为准）
 
 | 枝名 | 目标 | 依赖 | case |
