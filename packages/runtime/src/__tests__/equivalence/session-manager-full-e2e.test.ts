@@ -77,6 +77,7 @@ import type { PiEvent } from '../../infra/pi/pi-protocol.js'
 import type { ISessionService } from '../../interfaces.js'
 import { spawnPiFixture, type PiFixture, type PiStreamEvent } from './pi-fixture.js'
 import { REAL_PI_READY, REAL_PI_SKIP_REASON } from './real-pi-gate.js'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts'
 
 /** 真 extension 源码路径（worktree 内 extensions/universal/session-manager，pi 原生 loader 加载 TS 源；仅真 LLM 层 spawn 消费） */
 // import.meta.url 仅测试可用（vitest ESM 环境）；禁止复制进 runtime src——CJS bundle 下
@@ -364,7 +365,7 @@ function expectClaimRecycled(w: WatchChain): void {
   expect(w.claims.getClaim(w.parentSessionId, w.claimNotifyId)).toBeUndefined()
 }
 
-describe('session-manager full e2e faux 层（marker 通道 mock 化单测）', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层（marker 通道 mock 化单测）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   it('U9-S1 marker 通道全链 create：create_managed_session → 真实 translate/interpreter/handler → 回写 {sessionId,status:created} + sidecar 写入', async () => {
     const chain = openMarkerChain()
     try {

@@ -91,14 +91,9 @@ const REAL_PI_TESTS = [
   // L2.5 二批（2026-09-15）后：全部「真实 pi + 真实 LLM turn」equivalence 用例已迁组
   // faux（见上方维护契约）。数组保留为注册位——新增真实 LLM 层文件必须登记于此
   // （检查 session-manager-e2e-fixture-unit.test.ts 双向 diff）。
-  // [2026-10-20 state-machine-infrastructure u-m1] session-manager-full-e2e（faux 层
-  // 7 用例 + session-manager-archive-delete U9 加入的真 LLM 层 3 用例——经
-  // REAL_PI_READY 门控，无凭证环境自动 skip；双 spawn + 真 extension jiti 冷编译）
-  // 同款自愿登记：满并行下 faux 7/7 红（2026-10-20
-  // 两轮实证：runtime 全量 669 文件满载下该文件整体失败），单跑 12s 恒绿 7/7——
-  // 按上例同判（双 spawn + jiti 冷编译形态的满并行竞态，非用例自身缺陷），登记
-  // 串行尾组，非断言放宽。
-  'src/__tests__/equivalence/session-manager-full-e2e.test.ts',
+  // [2026-12-03 单测/E2E 两目录拆分] 最后一个成员 session-manager-full-e2e 已迁入
+  // INTEGRATION_TESTS：该文件双 spawn + 真 extension jiti 冷编译属 E2E 资产，faux 层
+  // 已加 integration 门控，不再占单测默认组与串行尾组。
 ] as const
 
 /**
@@ -126,6 +121,9 @@ const INTEGRATION_TESTS = [
   'test/server-subagent-boundary.test.ts',
   'test/cli-error-envelope.integration.test.ts',
   'src/services/terminal/__tests__/terminal-service.test.ts',
+  // 2026-12-03 单测/E2E 两目录拆分：真实 pi 双 spawn + 真 extension jiti 冷编译的
+  // equivalence 文件从 real-pi 串行尾组迁入本组（faux 层与真 LLM 层均按门控执行）。
+  'src/__tests__/equivalence/session-manager-full-e2e.test.ts',
 ] as const
 
 /**
