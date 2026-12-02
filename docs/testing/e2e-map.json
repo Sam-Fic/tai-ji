@@ -6400,6 +6400,85 @@
         "runnable": false,
         "skipReason": "真机验收资产：每条 case 起独立 dev 实例（mock-http + CDP），分钟级耗时与独占资源，按改动范围触发（on-diff），不进 CI 固定环节——R2 登记"
       }
+    },
+    {
+      "id": "E2E-USAGE-01",
+      "summary": "usage-ledger：用量账本域验收探针组（入账幂等/撕裂恢复/世代翻新/来源归因/预算/清除）；按 packages/runtime/src/services/usage/** 与 packages/core/src/domain/usage/** 改动触发",
+      "scope": [
+        "packages/runtime/src/services/usage/**",
+        "packages/core/src/domain/usage/**",
+        "packages/shared/src/usage-ledger.ts",
+        "packages/renderer/src/components/settings/usage/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-ledger-idempotent.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-torn-tail.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-cursor-corrupt.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-budget.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-ingest-main.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-sources.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-source-grouping.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-quantile-math.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-single-flight.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-clear.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/static-no-leak.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/static-no-poll.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-regressions.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/probe-zcode-rowid.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/usage-ledger/static-error-visible.mjs"
+        }
+      ],
+      "authority": ".tmp/tech-design/usage-ledger/acceptance.md",
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "for f in scripts/usage-ledger/*.mjs; do npx tsx \"$f\" || exit 1; done",
+      "owner": "packages/runtime",
+      "note": "账本域探针组直跑真实模块（非单测 runner）；改 usage 服务/聚合/统计页即触发。serial=true：探针写 tmp 账本，并发跑会互相干扰游标断言"
     }
   ]
 }

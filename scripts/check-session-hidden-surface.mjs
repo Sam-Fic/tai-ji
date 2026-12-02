@@ -212,8 +212,8 @@ export const HIDDEN_ALLOWLIST = new Map([
   // 1405/1403→1624/1632 [HISTORICAL] 实为 import 跳过状态机漏报所致的「假绿」（对象键 `import:`
   // 在 :58 置 inImport 永不复位，此后 1600+ 行被吞）——2026-11 分支审查 data-governance MF1
   // 修状态机后露出真实行号；该两条自 1393 起从未与实况对齐过，靠漏报维持绿）
-  ['packages/ui/src/locale/en-US/settings.ts:1632', 'locale 键 hidden（设置项字面键名，非会话语义；1625→1632 随 quota-call-refresh usage 节新增 usage 节 i18n 键漂移（6 键 + 1 注释行））'],
-  ['packages/ui/src/locale/zh-CN/settings.ts:1640', 'locale 键 hidden（设置项字面键名，非会话语义；1633→1640 随 quota-call-refresh usage 节新增 usage 节 i18n 键漂移（6 键 + 1 注释行））'],
+  ['packages/ui/src/locale/en-US/settings.ts:1683', 'locale 键 hidden（设置项字面键名，非会话语义；1625→1632 随 quota-call-refresh 漂移、1632→1683 随 usage-ledger 深度分析键新增（43 键 + 7 注释行）漂移）'],
+  ['packages/ui/src/locale/zh-CN/settings.ts:1691', 'locale 键 hidden（设置项字面键名，非会话语义；1633→1640 随 quota-call-refresh 漂移、1640→1691 随 usage-ledger 深度分析键新增（43 键 + 7 注释行）漂移）'],
 ])
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -41,7 +41,8 @@
       "packages/shared/src/quota-presets.ts",
       "packages/shared/src/quota-types.ts",
       "packages/shared/src/quota-refresh-targets.ts",
-      "packages/shared/src/quota-call-refresh.ts"
+      "packages/shared/src/quota-call-refresh.ts",
+      "packages/shared/src/usage-ledger.ts"
     ]
   },
   "tests": [
@@ -70,7 +71,8 @@
     "packages/runtime/src/services/session/__tests__/gen-stats-service-member-read.test.ts",
     "packages/runtime/src/services/__tests__/quota-call-refresh-config.test.ts",
     "packages/renderer/src/__tests__/composables/quota-call-monitor.test.ts",
-    "packages/runtime/src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts"
+    "packages/runtime/src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts",
+    "packages/core/src/domain/usage/__tests__/usage-analysis-math.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],
