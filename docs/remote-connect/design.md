@@ -32,7 +32,7 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 
 | 问 | 答 | 证据 |
 |---|---|---|
-| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 三处：其一，移除主机记录会删除存档条目并原子覆盖存档文件（apps/electron/main/remote-link/host-store.ts 的 remove）；其二，runtime.restart 使 server 端 runtime 进程以 193 退出（ packages/runtime/src/transport/connection-manager.ts 的 handleRuntimeRestart），该 runtime 上的全部连接随之断开，supervisor 重新拉起；其三，目标迁移触发已加载窗口的 reload（ apps/electron/main/main.ts 的 onTargetMigration 注入），renderer 内存态被丢弃。来源原句：「runtime.restart / runtime.status RPC（已裁决：进 M1）」 |
+| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 三处：其一，移除主机记录会删除存档条目并原子覆盖存档文件（见 apps/electron/main/remote-link/host-store.ts 的 remove）；其二，runtime.restart 使 server 端 runtime 进程以 193 退出（ packages/runtime/src/transport/connection-manager.ts 的 handleRuntimeRestart），该 runtime 上的全部连接随之断开，supervisor 重新拉起；其三，目标迁移触发已加载窗口的 reload（ apps/electron/main/main.ts 的 onTargetMigration 注入），renderer 内存态被丢弃。来源原句：「runtime.restart / runtime.status RPC（已裁决：进 M1）」 |
 | ② 有没有并发或共享状态？ | 有 | RemoteLinkController 的相位状态机被三类来源并发驱动：上游 ws 事件回调、重连 / 心跳 / ack 定时器、IPC 操作（见 apps/electron/main/remote-link/controller.ts 的 opChain 串行队列与 generation 代数）；代理的下游连接池共享单条上游（见 apps/electron/main/remote-link/proxy-server.ts 的 downstreams 连接池）；主机存档为内存表 + 盘上文件（见 apps/electron/main/remote-link/host-store.ts 的 RemoteHostStore）；server 端每连接一个心跳计时器（ packages/runtime/src/transport/connection-manager.ts 的 heartbeatCleanups） |
 | ③ 有没有不可信输入或外部进程输出？ | 有 | 五类：renderer 经 IPC 传入的 unknown 载荷（见 apps/electron/main/remote-link/validators.ts 的 parseRl*Input 入口）；远端 runtime 的 ws 帧（auth.result、runtime.restart.ack）；剪贴板连接串文本（parseConnectionString）；盘上存档内容（损坏容错分支 apps/electron/main/remote-link/host-store.ts 的 loadFromDisk）；runtime 子进程退出码（classifyRuntimeExit） |
 
@@ -170,6 +170,7 @@ renderer 一腿的切换收敛（见 packages/core/src/transport/use-connection.
 - apps/electron/main/interfaces.ts
 - apps/electron/main/main.ts
 - apps/electron/main/supervisor/runtime-supervisor.ts
+- apps/electron/main/supervisor/process-control.ts
 - apps/electron/main/test/
 - apps/electron/preload/preload.ts
 - packages/renderer/src/components/remote-link/
