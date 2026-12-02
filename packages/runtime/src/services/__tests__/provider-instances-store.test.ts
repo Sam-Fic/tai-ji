@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ProviderInstancesStore } from '../provider-instances-store.js'
-import type { ProviderInstance } from '@taiji/shared'
+import type { ProviderId, ProviderInstance } from '@taiji/shared'
 
 // 三档判据：同步逻辑（函数进、返回值出）+ 确定性完成信号（await promise）——单测层常态。
 // 临时目录 mkdtempSync 自建自删（fs-guard 白名单），禁触碰真实数据目录。
@@ -12,7 +12,7 @@ let dir: string
 let filePath: string
 let store: ProviderInstancesStore
 
-const baseInstance: ProviderInstance = { id: 'anthropic', instanceOf: 'anthropic' }
+const baseInstance: ProviderInstance = { id: 'anthropic', instanceOf: 'anthropic' as ProviderId }
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'pinst-store-'))
@@ -102,7 +102,7 @@ describe('ProviderInstancesStore', () => {
 
   it('写路径遇损坏拒绝写入（不基于空列表写回覆盖用户凭据）', async () => {
     writeFileSync(filePath, '{"version":1,"instances":[{"id":"anthropic"}]}')
-    await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' })).rejects.toThrow(/拒绝写入/)
+    await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(/拒绝写入/)
     expect(readFileSync(filePath, 'utf-8')).toBe('{"version":1,"instances":[{"id":"anthropic"}]}')
   })
 
