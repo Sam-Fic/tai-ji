@@ -846,6 +846,7 @@ export default {
     installedTitle: '已安装',
     // ── v6 demo 回填：按 layer 分组（builtin 系统强制 / user 用户安装）──
     installedBuiltinTitle: '已安装扩展',
+    restartHint: '安装、卸载、启停改动需重开会话生效',
     scopeBuiltinPill: '系统强制',
     scopeUserPill: '用户安装',
     builtinAux: 'runtime 自动安装/升级 · 不可禁用/卸载',
@@ -1074,6 +1075,8 @@ export default {
     forced: '强制',
     optionalDirs: '可选目录（可勾选、可拖动排序，靠前覆盖靠后）',
     agentRestartHint: '改后需重开会话生效',
+    skillRestartHint: '列表改动即时生效；模型可见的技能需重开会话更新',
+    extensionRestartHint: '安装、卸载、启停或加载路径改动后，需重开会话生效',
     extensionLoadOrderHint: '拖拽调整加载顺序。extension 的优先级因资源类型而异（tool 靠前生效、hook 全部执行）',
     dragSort: '拖动排序',
     addPath: '添加',

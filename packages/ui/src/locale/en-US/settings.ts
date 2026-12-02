@@ -839,6 +839,7 @@ export default {
     installedTitle: 'Installed',
     // v6 demo backfill: group by layer (builtin mandatory / user installed)
     installedBuiltinTitle: 'Installed',
+    restartHint: 'Install, uninstall, and enable/disable changes require reopening the session',
     scopeBuiltinPill: 'System mandatory',
     scopeUserPill: 'User installed',
     builtinAux: 'Installed and upgraded by runtime · cannot disable or uninstall',
@@ -1067,6 +1068,8 @@ export default {
     forced: 'Forced',
     optionalDirs: 'Optional directories (checkable, drag to reorder, earlier overrides later)',
     agentRestartHint: 'Requires reopening the session to take effect',
+    skillRestartHint: 'List changes apply instantly; model-visible skills require reopening the session',
+    extensionRestartHint: 'Install, uninstall, enable/disable, or load-path changes require reopening the session',
     extensionLoadOrderHint: 'Drag to adjust load order. Extension priority varies by resource type (tools: first-wins, hooks: all execute)',
     dragSort: 'Drag to reorder',
     addPath: 'Add',

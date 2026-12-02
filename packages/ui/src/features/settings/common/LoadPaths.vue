@@ -179,8 +179,26 @@
       @import="onImportFromAgents"
     />
 
-    <p v-if="kind === 'agent'" class="mt-1.5 text-[length:var(--text-2xs)] text-neutral-dim">{{ t('settings.loadPaths.agentRestartHint') }}</p>
-    <p v-else-if="kind === 'extension'" class="mt-1.5 text-[length:var(--text-2xs)] text-neutral-dim">{{ t('settings.loadPaths.extensionLoadOrderHint') }}</p>
+    <p
+      v-if="kind === 'agent'"
+      data-testid="load-paths-restart-hint-agent"
+      class="mt-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
+    >{{ t('settings.loadPaths.agentRestartHint') }}</p>
+    <template v-else-if="kind === 'skill'">
+      <!-- 两层语义（agent-dir-bridge 目标 C）：taiji 侧列表即时生效，模型可见清单需重开会话 -->
+      <p
+        data-testid="load-paths-restart-hint-skill"
+        class="mt-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
+      >{{ t('settings.loadPaths.skillRestartHint') }}</p>
+    </template>
+    <template v-else-if="kind === 'extension'">
+      <!-- 时机提示（agent-dir-bridge 目标 B）：spawn 期 --extension argv 定集，运行中会话静默持有旧集 -->
+      <p
+        data-testid="load-paths-restart-hint-extension"
+        class="mt-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
+      >{{ t('settings.loadPaths.extensionRestartHint') }}</p>
+      <p class="mt-1 text-[length:var(--text-2xs)] text-neutral-dim">{{ t('settings.loadPaths.extensionLoadOrderHint') }}</p>
+    </template>
   </section>
 </template>
 
@@ -201,7 +219,7 @@ const props = defineProps<{
   forcedDirs: string[]
   /** 可选目录配置（来自 store，元素含 scope） */
   dirs: SkillDirConfig[]
-  /** 资源类型：skill 即时生效，agent 需重开会话，extension 新会话生效 */
+  /** 资源类型：skill 列表即时生效（模型侧需重开会话），agent 需重开会话，extension 新会话生效 */
   kind: 'skill' | 'agent' | 'extension'
   /** 操作禁用（扫描中等场景） */
   disabled?: boolean
