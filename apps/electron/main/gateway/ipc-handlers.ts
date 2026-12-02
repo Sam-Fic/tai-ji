@@ -21,6 +21,7 @@ import { registerHeapSampleHandler } from '../diagnostics/heap-sample-ipc.js'
 import { registerSessionExportHandler } from '../sessions/session-export-ipc.js'
 import { registerQuotaCookieRefreshHandler } from '../quota/quota-cookie-ipc.js'
 import { registerFontHandlers } from './font-handlers.js'
+import { registerRemoteLinkHandlers } from './remote-link-handlers.js'
 
 /**
  * 注册所有 IPC handlers（特权 + 桥接 + browser drawer + 自动升级（含代理配置） + 系统提示音
@@ -55,4 +56,6 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   registerQuotaCookieRefreshHandler()
   // 字体文件字节读取（导入与启动重放共用；无状态内容校验 + 凭据目录禁区）
   registerFontHandlers()
+  // rl:* 远程互连（desktop-remote-connect M1：controller 未注入时零注册——存量装配零影响）
+  registerRemoteLinkHandlers(deps)
 }

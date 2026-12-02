@@ -79,6 +79,13 @@
             >
               <component :is="item.icon" class="w-[16px] h-[16px] shrink-0 opacity-[0.85] transition-opacity duration-[var(--duration-fast)] ease-[var(--ease)] group-hover:opacity-100 group-[.active]:opacity-100" />
               <span class="flex-1 min-w-0 truncate">{{ item.label }}</span>
+              <!-- 新分区「新增」小标（原型 .nitem .tag 形态，info 软底）：新近上线分区短期保留，
+                   随下个里程碑清退（本集合缩减为空即自动不渲染） -->
+              <span
+                v-if="NEW_SECTION_KEYS.has(item.key)"
+                class="mr-[4px] flex-none rounded-[4px] bg-info-soft px-[5px] py-px text-[length:var(--text-3xs)] font-semibold tracking-[0.02em] text-info"
+                data-testid="settings-nav-new-badge"
+              >{{ t('settings.menu.newBadge') }}</span>
               <span v-if="getItemCount(item.key)" class="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-surface px-[5px] font-mono text-[length:var(--text-3xs)] font-bold text-[color:var(--neutral-fg-2)] group-hover:bg-bg-card group-[.active]:text-neutral-fg shrink-0">{{ getItemCount(item.key) }}</span>
             </Button>
           </template>
@@ -188,6 +195,7 @@
               <WorktreePage v-else-if="view === 'worktree'" />
               <UpdatePage v-else-if="view === 'update'" />
               <RemoteAccessPage v-else-if="view === 'remote-access'" />
+              <RemoteLinkPage v-else-if="view === 'remote-link'" />
               <AppearancePage v-else-if="view === 'appearance'" :system="system" :is-active="activeView === 'appearance'" @update="onSystemUpdate" />
               <UsagePage v-else-if="view === 'usage'" />
             </div>
@@ -239,6 +247,7 @@ import PiPresetsPage from './preset/PiPresetsPage.vue'
 import TtsPage from './tts/TtsPage.vue'
 import UpdatePage from './update/UpdatePage.vue'
 import RemoteAccessPage from './remote-access/RemoteAccessPage.vue'
+import RemoteLinkPage from './remote-link/RemoteLinkPage.vue'
 import UsagePage from './usage/UsagePage.vue'
 import AppearancePage from './appearance/AppearancePage.vue'
 import NetworkPage from './network/NetworkPage.vue'
@@ -274,6 +283,12 @@ function findSection(key: string): ContentSlotView | undefined {
 
 /** 内置缺省分区（深链非法值回落目标；设置页首屏锚定）。 */
 const DEFAULT_MENU_SECTION = 'provider'
+
+/**
+ * 带「新增」小标的分区键集合（nav 徽标展示用；新分区上线短期保留，后续清退缩减为空）。
+ * 当前 = 远程主机（desktop-remote-connect M1）。
+ */
+const NEW_SECTION_KEYS: ReadonlySet<string> = new Set(['remote-link'])
 
 type MenuId = string
 

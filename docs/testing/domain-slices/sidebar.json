@@ -26,7 +26,8 @@
     "packages/renderer/src/__tests__/useSidebar-delete-cleanup.test.ts",
     "packages/renderer/src/__tests__/composables/sidebar-actions-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/session-switch-veil.test.ts",
-    "packages/renderer/src/__tests__/shell/sidebar-narrow-expand-hint.test.ts"
+    "packages/renderer/src/__tests__/shell/sidebar-narrow-expand-hint.test.ts",
+    "packages/renderer/src/components/remote-link/__tests__/RemoteLinkSidebar.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

@@ -12,6 +12,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { RuntimeSupervisor, classifyRuntimeExit } from '../supervisor/runtime-supervisor'
 import { spawnRuntimeProcess } from '../supervisor/process-control'
+import { REMOTE_RESTART_EXIT_CODE } from '@taiji/shared'
 import { type BrowserWindow } from 'electron'
 
 // 广播窗口桩：捕获 webContents.send（runtime-error / runtime-port / runtime-failed 断言范围）
@@ -94,15 +95,28 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
 
   describe('classifyRuntimeExit 判别式真值表（D1：非 before-quit 且 stopping=false 才 crash）', () => {
     it('before-quit 上下文：恒 suppressed（app 级退出不记 crash）', () => {
-      expect(classifyRuntimeExit({ stopping: false, appQuitting: true })).toBe('suppressed')
-      expect(classifyRuntimeExit({ stopping: true, appQuitting: true })).toBe('suppressed')
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: true, exitCode: 137 })).toBe('suppressed')
+      expect(classifyRuntimeExit({ stopping: true, appQuitting: true, exitCode: 137 })).toBe('suppressed')
     })
 
     it('非 before-quit：stopping=true suppressed（主动 stop 的 exit），stopping=false crash', () => {
       // 主动 stop（window-all-closed 非 darwin 先 stop）的 exit 形态
-      expect(classifyRuntimeExit({ stopping: true, appQuitting: false })).toBe('suppressed')
+      expect(classifyRuntimeExit({ stopping: true, appQuitting: false, exitCode: 137 })).toBe('suppressed')
       // 真崩溃：stopping=false 恒 crash（意外死亡 = 非 before-quit 且非 stopping）
-      expect(classifyRuntimeExit({ stopping: false, appQuitting: false })).toBe('crash')
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: false, exitCode: 137 })).toBe('crash')
+    })
+
+    it('requested-restart（desktop-remote-connect M1）：仅约定退出码且非 stopping/appQuitting 命中', () => {
+      // runtime.restart 受理后的受控退出 → 请求重启（立即重新 spawn，不记 crash）
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: false, exitCode: REMOTE_RESTART_EXIT_CODE })).toBe('requested-restart')
+      // 优先级：stopping / appQuitting 在场维持 suppressed——发起 stop 的编排（app 退出 /
+      // 配置变更）自会接续 spawn，此处再拉起会双 spawn
+      expect(classifyRuntimeExit({ stopping: true, appQuitting: false, exitCode: REMOTE_RESTART_EXIT_CODE })).toBe('suppressed')
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: true, exitCode: REMOTE_RESTART_EXIT_CODE })).toBe('suppressed')
+      // 其他退出码（含 0 / null / SPAWN_ERROR_EXIT_CODE 哨兵 -1）不误判
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: false, exitCode: 0 })).toBe('crash')
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: false, exitCode: null })).toBe('crash')
+      expect(classifyRuntimeExit({ stopping: false, appQuitting: false, exitCode: -1 })).toBe('crash')
     })
   })
 
@@ -174,6 +188,57 @@ describe('runtime-supervisor exit 分类与失败广播', () => {
       expect(sup.isRunning).toBe(true)
       onExitOf(0)(137)
       expect(sup.isRunning).toBe(false)
+    })
+
+    describe('requested-restart 受控重启接线（desktop-remote-connect M1：exit code 193）', () => {
+      it('exit 193 → auto-respawn 受控事件行（不伪装 crash）+ restarting 广播 + 立即重新 spawn，不发 runtime-failed', async () => {
+        const sup = new RuntimeSupervisor()
+        await sup.start()
+
+        onExitOf(0)(REMOTE_RESTART_EXIT_CODE)
+        await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2))
+
+        expect(journalEvents()).toEqual([
+          { layer: 'runtime', event: 'auto-respawn', reason: 'requested-restart', exitCode: REMOTE_RESTART_EXIT_CODE },
+        ])
+        expect(sentChannels()).toEqual(['runtime-restarting'])
+        // 新实例 listen-ready → 快照广播（closing 不变量终态；seq 单调 +1——
+        // 首个 spawn 的 ready 未触发，代数从 0 起）
+        onReadyOf(1)()
+        expect(sentChannels()).toEqual(['runtime-restarting', 'runtime-port'])
+        expect(sup.targetSnapshot?.seq).toBe(1)
+        expect(sup.isRunning).toBe(true)
+      })
+
+      it('exit 193 后重新 spawn 失败 → runtime-failed 终态广播 + startError 真因，journal 不追加 crash 行', async () => {
+        const sup = new RuntimeSupervisor()
+        await sup.start()
+        spawnMock.mockImplementationOnce(() => {
+          throw new Error('respawn failed (test)')
+        })
+
+        onExitOf(0)(REMOTE_RESTART_EXIT_CODE)
+        await vi.waitFor(() => expect(sentChannels()).toContain('runtime-failed'))
+
+        expect(journalEvents()).toEqual([
+          { layer: 'runtime', event: 'auto-respawn', reason: 'requested-restart', exitCode: REMOTE_RESTART_EXIT_CODE },
+        ])
+        expect(sentChannels()).toEqual(['runtime-restarting', 'runtime-failed'])
+        expect(sup.startError).toBe('respawn failed (test)')
+      })
+
+      it('stop() 期间的 exit 193 维持 suppressed（发起方编排自会接续 spawn，不双拉起）', async () => {
+        const sup = new RuntimeSupervisor()
+        await sup.start()
+        const exit = onExitOf(0)
+        await sup.stop()
+
+        exit(REMOTE_RESTART_EXIT_CODE)
+
+        expect(crashJournalAppend).not.toHaveBeenCalled()
+        expect(sentChannels()).toEqual([])
+        expect(spawnMock).toHaveBeenCalledTimes(1)
+      })
     })
   })
 });

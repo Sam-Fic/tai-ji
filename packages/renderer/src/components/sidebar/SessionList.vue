@@ -268,6 +268,11 @@
         </ProjectGroup>
       </template>
 
+      <!-- 远程主机分组（remote-connect M1 最小面，原型 remoteGroup 形态）：本地项目分组之后
+           的列表尾部固定分组；未连接 = 空态 CTA，已连接 = 分组头（主机名 + 远程徽标 + 在线点）。
+           远程会话与本地项目分组的深度合并不在本面（deferred），分组头先行占位。 -->
+      <RemoteHostGroup />
+
     </div>
   </ScrollArea>
 
@@ -309,6 +314,7 @@ import ProjectLoadStatus from './ProjectLoadStatus.vue'
 import SessionListHeader from './SessionListHeader.vue'
 import SessionDirLabel from './SessionDirLabel.vue'
 import SessionItem from './SessionItem.vue'
+import RemoteHostGroup from '@/components/remote-link/RemoteHostGroup.vue'
 
 const { t } = useI18n()
 const projectStore = useProjectStore()

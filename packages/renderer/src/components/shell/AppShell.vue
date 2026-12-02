@@ -44,6 +44,9 @@
          挡不住启动期加载；首开设置才拉取设置页树 chunk（首次触发才出现在 Network）。
          装载失败直接进错误态（自动重试已删，见 script 注释）。 -->
     <SettingsModal v-if="settingsOpen" :key="settingsRetryKey" v-model:open="settingsOpen" :initial-section="settingsSection" />
+    <!-- 远程连接对话框（remote-connect M1）全局单例：开合态 = remote-link store（入口三处
+         派发：侧栏空态 CTA / 设置页连接与添加主机 / 错误面板管理项）。Dialog Portal 自带 Teleport。 -->
+    <RemoteLinkDialog />
     <!-- workflow-viz overlay 全局单例容器（workflow-visualization U6/D8）：关闭态壳 v-if
          不渲染（DOM 零痕迹，像素轨基线安全）；盖全屏跨双 pane，绑定发起 pane 的 session。 -->
     <WorkflowVizOverlayHost />
@@ -67,6 +70,7 @@ import AsideRegion from './AsideRegion.vue'
 import SidebarResizeHandle from './SidebarResizeHandle.vue'
 import MainPanel from './MainPanel.vue'
 import WorkflowVizOverlayHost from '@/components/panel/workflow-viz/overlay/WorkflowVizOverlayHost.vue'
+import RemoteLinkDialog from '@/components/remote-link/RemoteLinkDialog.vue'
 import AsyncErrorFallback from '@/components/ui/AsyncErrorFallback.vue'
 import { createLazyChunkRetry } from '@/components/ui/lazy-chunk-retry'
 import { useSidebarStore } from '@/stores/sidebar'

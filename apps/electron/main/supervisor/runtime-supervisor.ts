@@ -27,7 +27,10 @@
  * - [§6.1] 'runtime-port' 载荷 = 目标快照 RuntimeTargetSnapshot {seq, runtimeId, port, token}
  *   （channel 名不变；supervisor 持有快照单一权威，广播点统一经 currentSnapshot() 取载荷）
  * - **意外退出不自动重启**：onRuntimeExit 清状态后广播 'runtime-failed'，等待用户
- *   手动重试（restartRuntime IPC）；主动 stop() 置 stopping 标志，exit 不广播
+ *   手动重试（restartRuntime IPC）；主动 stop() 置 stopping 标志，exit 不广播。
+ *   唯一例外 = requested-restart（desktop-remote-connect M1）：runtime.restart 受理后的
+ *   约定退出码（REMOTE_RESTART_EXIT_CODE）触发立即重新 spawn——重启请求本身携带意图，
+ *   不属于「意外」。
  *
  * start 时序：
  * ```
@@ -51,29 +54,37 @@ import { spawnRuntimeProcess, stopRuntimeProcess } from './process-control.js'
 import { writePortFile } from './port-file.js'
 import { crashJournal } from '../logs/crash-journal.js'
 // runtime-* 推送通道名同源 shared（ipc-channels SSOT，preload 侧同 import 消费）。
-import { RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED } from '@taiji/shared'
+// REMOTE_RESTART_EXIT_CODE：runtime 受控重启约定退出码（desktop-remote-connect M1），
+// classifyRuntimeExit 据它把 runtime.restart 受控退出分类为 requested-restart。
+import { RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, REMOTE_RESTART_EXIT_CODE } from '@taiji/shared'
 import type { RuntimeTargetSnapshot } from '@taiji/shared'
 
 /** onRuntimeExit 登记清单分类结果（D1 runtime 自身事件挂点的 exit 侧归宿）。
- * 滚动重启（原 planned-shutdown 退出码 86 的唯一产生方）已删，该分类随之退役。 */
-export type RuntimeExitJournalClass = 'crash' | 'suppressed'
+ * 滚动重启（原 planned-shutdown 退出码 86 的唯一产生方）已删，该分类随之退役；
+ * requested-restart（desktop-remote-connect M1）= 远程客户端请求的受控重启。 */
+export type RuntimeExitJournalClass = 'crash' | 'suppressed' | 'requested-restart'
 
 /**
- * runtime 退出分类判别式（crash-forensics D1，纯函数可单测）：
+ * runtime 退出分类判别式（crash-forensics D1 + desktop-remote-connect M1，纯函数可单测）：
  *
- * **异常死亡 ⇔ 非 before-quit 上下文 且 stopping=false**；两条件任一
- * 命中即不写 crash。逐条件依据：
+ * **异常死亡 ⇔ 非 before-quit 上下文 且 stopping=false 且非约定重启退出码**。逐条件依据：
  * - stopping → suppressed：stopping 被 stop() 全部调用方置位（app 退出 / 配置变更
  *   重启等主动停止），按 stopping 写 crash 会把每次正常退出记假 crash 污染归因
  *   #3——app 退出的 exit 落本分支**不写任何行**（shutdown 行由 before-quit 上下文写）。
  * - appQuitting（before-quit 上下文）→ suppressed：防御纵深——标记与 stop() 置位
  *   之间理论存在窗口，任一条件独立兜住「不把正常退出记 crash」。
+ * - exitCode === REMOTE_RESTART_EXIT_CODE → requested-restart（优先级在 suppressed
+ *   之后）：runtime.restart 受理后的受控退出（desktop-remote-connect M1），supervisor
+ *   立即重新 spawn；stopping/appQuitting 在场时维持 suppressed——发起 stop 的编排
+ *   （app 退出 / 配置变更）自会接续 spawn，此处再拉起会双 spawn。
  */
 export function classifyRuntimeExit(input: {
   stopping: boolean
   appQuitting: boolean
+  exitCode: number | null
 }): RuntimeExitJournalClass {
   if (input.appQuitting || input.stopping) return 'suppressed'
+  if (input.exitCode === REMOTE_RESTART_EXIT_CODE) return 'requested-restart'
   return 'crash'
 }
 
@@ -454,8 +465,12 @@ export class RuntimeSupervisor implements IRuntimeSupervisor {
    *    SIGKILL 时自己写不了，supervisor 是唯一在场者）。分类判别式见 classifyRuntimeExit：
    *    - crash → crash/process_exit
    *    - suppressed（stopping / before-quit 上下文）→ 零写入（app 级正常退出不记假 crash）
+   *    - requested-restart（约定重启退出码，desktop-remote-connect M1）→ auto-respawn
+   *      受控事件行（不伪装 crash）
    * 3. 主动停止（stopping）→ 只记日志，不广播失败
-   * 4. 意外死亡 → 广播 runtime-failed，等待用户手动重试（不自动重启）
+   * 4. 请求重启 → 广播 runtime-restarting 后立即重新 spawn（closing 不变量：restarting
+   *    必有终态广播——ready 到达广播 runtime-port；spawn 失败补 runtime-failed）
+   * 5. 意外死亡 → 广播 runtime-failed，等待用户手动重试（不自动重启）
    *
    * @param code 子进程退出码（null=被信号杀死）
    */
@@ -471,6 +486,7 @@ export class RuntimeSupervisor implements IRuntimeSupervisor {
     const verdict = classifyRuntimeExit({
       stopping: this.stopping,
       appQuitting: this.appQuitting,
+      exitCode: code,
     })
     if (verdict === 'crash') {
       crashJournal.append({ layer: 'runtime', event: 'crash', reason: 'process_exit', exitCode: code })
@@ -481,6 +497,30 @@ export class RuntimeSupervisor implements IRuntimeSupervisor {
     // 广播「请手动重试」没有意义（对齐 classifyRuntimeExit 的 suppressed 判据）。
     if (this.stopping || this.appQuitting) {
       console.log(`[runtime] Process exited (code ${code}) during graceful stop`)
+      return
+    }
+
+    // 受控重启（desktop-remote-connect M1）：远程客户端的 runtime.restart 已被 runtime
+    // 受理（ack 先行），退出码即重启请求载体。按受控事件记 journal（auto-respawn，
+    // 不伪装 crash）；广播 runtime-restarting 让本机 renderer 进重启等待态（WS 因进程
+    // 退出异常断开，否则 renderer 落 failed 终态闪失败横幅）；立即重新 spawn 经 start()
+    // 串行队列（AM2：与配置变更重启并发不双 spawn）。start() 失败 = 终态广播
+    // runtime-failed（closing 不变量），真因进 lastStartError 供拉取兜底。
+    if (verdict === 'requested-restart') {
+      crashJournal.append({
+        layer: 'runtime',
+        event: 'auto-respawn',
+        reason: 'requested-restart',
+        exitCode: code,
+      })
+      console.log(`[runtime] Process exited with requested-restart code ${code} — respawning immediately`)
+      this.broadcastToAllWindows(RUNTIME_RESTARTING, { attempt: 0 })
+      void this.start().catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e)
+        this.lastStartError = message
+        console.error(`[runtime] requested-restart respawn failed: ${message}`)
+        this.broadcastToAllWindows(RUNTIME_FAILED, { attempts: 0, message })
+      })
       return
     }
 

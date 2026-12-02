@@ -284,6 +284,28 @@ export const ROTATE_REMOTE_ACCESS_TOKEN = 'rotate-remote-access-token' as const
 /** 切换远程访问开关（invoke；开关变化且 runtime 在跑时触发重启）。 */
 export const SET_REMOTE_ACCESS_ENABLED = 'set-remote-access-enabled' as const
 
+// ── rl:* 族（远程互连 RuntimeLink，main 统一网关）───────────────────────────
+// 生产点：main RuntimeLink 组件（连接持有方与状态单点，设计文档 §2 方案 B）；
+// 消费点：preload electronAPI + renderer 远程连接 UI 三屏。renderer 不发起出站
+// WS、不接触裸 token（hostInfo/token 面经 RemoteHostView 收窄），CSP 零改动。
+
+/** 读取远程连接状态快照（invoke；payload = RemoteLinkStatus，拉为主对齐 ADR-0097）。 */
+export const RL_GET_STATUS = 'rl:get-status' as const
+/** 远程连接状态变化推送（main → renderer；payload = RemoteLinkStatus，与 get-status 同形）。 */
+export const RL_STATUS_UPDATED = 'rl:status-updated' as const
+/** 发起远程连接（invoke；入参 = 主机记录 id 或已验证的连接部件，main 持 token）。 */
+export const RL_CONNECT = 'rl:connect' as const
+/** 断开远程连接（invoke；本端主动断开不产生 failed 态）。 */
+export const RL_DISCONNECT = 'rl:disconnect' as const
+/** 请求重启远程 runtime（invoke；wire 侧 = runtime.restart 帧，见 remote-link.ts）。 */
+export const RL_RESTART_RUNTIME = 'rl:restart-runtime' as const
+/** 列出已保存主机（invoke；返回 RemoteHostView[]，token 不离开 main 进程）。 */
+export const RL_HOSTS_LIST = 'rl:hosts:list' as const
+/** 保存主机记录（invoke；新建/编辑共用，入参含 token，返回 RemoteHostView）。 */
+export const RL_HOSTS_SAVE = 'rl:hosts:save' as const
+/** 删除主机记录（invoke；按 id）。 */
+export const RL_HOSTS_REMOVE = 'rl:hosts:remove' as const
+
 // ── sound:* 族（系统提示音跨平台播放）────────────────────────────────────────
 
 /** 列出当前平台可用系统提示音（invoke）。 */

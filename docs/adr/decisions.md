@@ -652,6 +652,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 - 状态判定锚定确定性事实，来源严格递减：同步事实查询 > 确定性事件 > （禁止）时间推测。能查到的状态直接查（会话空闲、进程存活、消费水位），事件只作提前触发的加速器；禁止「先信事件、不信了才查事实」的两段式。
 - 竞态用顺序契约与事实查询消解：多步写（数据文件与登记）的竞态用创建顺序契约（登记先行）加持有者存活查询消解，不用宽限窗猜「是否还在写」。
 - 知识与决策同地：重试、恢复这类决策需要「后果是什么」的语义知识；谁拥有语义知识谁决策。内核与基础设施只做无语义的忠实执行与如实上报，不建自动重试/自动恢复/静默重投。
+- 重启例外（2026-12-02 用户裁决，desktop-remote-connect）：runtime.restart 受理后的约定退出码（193）触发 supervisor 单次立即重新拉起——重启请求本身携带意图（谁拥有语义知识谁决策：意图在请求里），不属于「意外退出」，与「崩溃不自动重启」不冲突。语义不对称是预期设计：本机 restartRuntime 幂等（健康实例不重启），远端 restart 总是换实例（远程重启本意即换实例）。
 
 **失败与呈现（显式纪律）**：
 - 失败显式上报：失败不自动补偿——失败即显式通知（人看页面通知、agent 收失败回执），首败即停；时间窗扫描、宽限窗、静默终局、自动重试、对账补偿全部不建。
@@ -1328,7 +1329,8 @@ TreeItem 协议增三个可选字段：`subLabel`（副文本，单行截断）�
 
 **决策**：
 1. **甲类（判死/终止族，50 条）全删，不留残枝，死代码连锁删除**：SilenceMatrix 静默判死全家（矩阵/stall_hint 提示/abort stall_auto 分型/死因注入）、PingProbe 进程探测判死（60s×3=180s）、Electron liveness 假死判死（5min 无 /health 应答杀 runtime）、abort 悬挂升级窗（10s）与升级强杀、判死自动恢复链、插件 dialog/权限/工具 30min 超时、子代理 ask_user 30min 判取消、handoff 10min、子代理 idle 5min 保活回收、引擎反向请求守护/引擎自灭/prompt 零输出看门狗、文件锁 stale 30s 夺取（runtime 与 extensions 双实现）、warmup 槽 10min 空闲自杀、启动健康检查超时放弃、崩溃退避自动重启、进程杀链 grace 等待窗（SIGTERM 后直接 SIGKILL）、structured-output 3 连败熔断杀子进程、goal 无进展 continuation 退避、npm 安装 60s 无进展判死、curl 下载 30s 停滞判死等。**关联呈现半边同步删**：stall_hint「已静默 N 分钟」提示条、「上次会话在此处被中断」提示条全链（isInterruptedTail 判定 + renderer 渲染）、stalled 收尾呈现。
-2. **丙类（等待/放弃族）只保留三类**：① 前台命令 idle 转后台（idleBackgroundSec 600s，静默只切换等待方式、不杀命令）；② 前台 timeout 注入（用户/LLM 显式指定，默认关闭）；③ 远程网络相关调用（http/https/ws 及其他网络通道）的超时设置。其余本地等待类（OAuth callback 窗、本地 git 墙钟、崩溃取证窗、btw fork 窗、trace-sync 轮询上限、worktree 创建墙钟、懒加载重试、shell env/Vite ready/升级脚本等父窗、日志流关闭窗、更新链节流、CI 脚本本地等待）全删。
+2. **丙类（等待/放弃族）只保留三类**：① 前台命令 idle 转后台（idleBackgroundSec 600s，静默只切换等待方式、不杀命令）；② 前台 timeout 注入（用户/LLM 显式指定，默认关闭）；③ 远程网络相关调用（http/https/ws 及其他网络通道）的超时设置。
+   **白名单增补（2026-12-02 用户裁决）④：远程互连会话保活**（desktop-remote-connect）——远程会话断线的退避重连与会话心跳判死（连续 2 次无 pong terminate）。会话保活不同于操作重试：服务对象是长连接的网络闪断恢复，不是失败操作的静默重跑；仅作用于远程互连会话，判死的退出收终不变。其余本地等待类（OAuth callback 窗、本地 git 墙钟、崩溃取证窗、btw fork 窗、trace-sync 轮询上限、worktree 创建墙钟、懒加载重试、shell env/Vite ready/升级脚本等父窗、日志流关闭窗、更新链节流、CI 脚本本地等待）全删。
 3. **丁类（周期轮询）只留 scheduler 扩展待裁**，其余全删：内存看门狗与滚动重启编排（exit 86 全链）、内存水位日志、事件循环遥测、进程表采样环、后台任务/models-store mtime 轮询、skill 兜底重扫、cookie 刷新轮询与 deadline、触发条件巡检、exit-watch pid 守望、provider-live-sync 轮询（改 session_start 一次性同步）、面板轮询、attach 高水位轮询。**scheduler 扩展（30s tick/7 天过期/派发速率门）功能必要性已论证（pi 上游无定时能力、会话注入必须进程内），是否退役/改造待用户单独裁决。**
 4. **戊类只保留残留文件/日志的按龄清理**（journal 30 天、孤儿 run 7 天、日志 7 天、图片缓存孤儿 30 天、tmp 残留、备份清理），其余删：reattach 活跃窗过滤（改全量恢复）、create 幂等 TTL（改进程生命周期）、pi 版本失败负缓存、cookie 冷却、respawn 提示窗、morph TTL。
 5. **己类（节流/防抖/TTL，无终止动作）按审计建议保留**——时间只影响合并时机，不杀不中断。

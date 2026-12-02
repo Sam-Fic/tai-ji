@@ -60,6 +60,9 @@ export default [
       'test-results/**',
       // vitest coverage 产物（工具生成的 JS，已被 .gitignore）
       '**/coverage/**',
+      // tree-plant 评审与攻击探针运行时产物（.run/ 已 gitignore）：card/攻击脚本/变异脚本
+      // 是深评 subagent 的随写随落工件，非项目源码，不参与 lint
+      '.run/**',
       // pi extension 运行时脚本/示例（非 TS 源码，不参与 lint）。
       // ** 匹配分组层（extensions/taiji|universal/<pkg>/workflows/**，2026-08-22 分组
       // 后一层 * 不再命中，workflows/*.js 被误 lint 报 25 个 no-require-imports error）

@@ -295,6 +295,31 @@ export function buildRemoteAccessSpawnArgs(env: MobileDistEnv, enabled: boolean)
 }
 
 /**
+ * token 掩码保留的明文前缀长度：前 4 位 hex 足够人工比对「两行是否同一串」，
+ * 不足以反推 256 bit 凭据（剩余 60 位 hex 不可复原）。
+ */
+const TOKEN_MASK_KEEP_CHARS = 4
+
+/**
+ * 掩码一行内所有 `taiji-connect://<host>:<port>/<token>` 的 token 段（保留前 4 位 + `…`）。
+ *
+ * 为什么要掩码（desktop-remote-connect 审查 P0-1 链②）：dev 态 supervisor 把 runtime stdout
+ * 逐行转写 console.log，落入 main 进程持久化日志（main-*.log）并随诊断包外带——连接串内嵌
+ * remote token 明文不能原样进该通道。终端侧完整串由 runtime 直写 stdout 兜底，A22「终端复制」
+ * 本意不受损。
+ *
+ * token 判据钉 64 位小写 hex（shared REMOTE_TOKEN_HEX64 契约）：同一行可能含多条串或串后带
+ * 其他文本（chunk 边界合并 / 后缀紧贴），钉形状才能逐个精确替换、不吞串后文本。替换不可复原。
+ */
+export function maskConnectionTokens(line: string): string {
+  return line.replace(
+    /taiji-connect:\/\/[^\s:/]+:[^\s/]+\/([0-9a-f]{64})/g,
+    (match, token: string) =>
+      `${match.slice(0, match.length - token.length)}${token.slice(0, TOKEN_MASK_KEEP_CHARS)}…`,
+  )
+}
+
+/**
  * 启动 runtime 子进程（按打包状态选 spawn 方式）。
  *
  * 打包：process.execPath + ELECTRON_RUN_AS_NODE=1 运行 unpacked 的 index.cjs
@@ -460,7 +485,8 @@ export function spawnRuntimeProcess(
   //         stderr 保留非阻塞文件兜底（覆盖 runtime 启动前 + 原生崩溃期，initLogger 不覆盖）
   if (!app.isPackaged) {
     child.stdout?.on('data', (data: Buffer) => {
-      console.log(`[runtime:out] ${data.toString().trimEnd()}`)
+      // 连接串 token 掩码后再落 main 日志（凭据不进持久化日志/诊断包，见 maskConnectionTokens）
+      console.log(`[runtime:out] ${maskConnectionTokens(data.toString().trimEnd())}`)
     })
     child.stderr?.on('data', (data: Buffer) => {
       console.error(`[runtime:err] ${data.toString().trimEnd()}`)

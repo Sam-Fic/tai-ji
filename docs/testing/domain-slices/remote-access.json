@@ -1,30 +1,42 @@
 {
   "name": "remote-access",
-  "summary": "远程访问（runtime infra/remote-access token 读侧 + transport/connection-manager + electron main/remote-access 目录与四测试 + mobile 连接流 + shared remote-access 契约与 readiness 启动就绪契约（RemoteCapability/ReadinessSnapshot/sessionsRecoveryProgress，消费方为远程连接链路）；renderer 远程访问页面 W2-B 冻结在 settings 域，mobile 其余装配测试归 host 池）",
+  "summary": "远程访问（runtime infra/remote-access token 读侧 + transport/connection-manager + electron main/remote-access 目录与四测试 + mobile 连接流 + shared remote-access 契约与 readiness 启动就绪契约（RemoteCapability/ReadinessSnapshot/sessionsRecoveryProgress，消费方为远程连接链路）+ shared remote-link 桌面互连契约（RuntimeHostInfo/RemoteLinkStatus/连接串 parse，M1）；renderer 远程访问页面 W2-B 冻结在 settings 域，mobile 其余装配测试归 host 池）",
   "layers": [
     "runtime",
     "electron",
     "mobile",
-    "shared"
+    "shared",
+    "renderer"
   ],
   "scope": {
     "runtime": [
       "packages/runtime/src/infra/remote-access.ts",
-      "packages/runtime/src/transport/connection-manager.ts"
+      "packages/runtime/src/transport/connection-manager.ts",
+      "packages/runtime/src/utils/connection-hints.ts"
     ],
     "electron": [
-      "apps/electron/main/remote-access/**"
+      "apps/electron/main/remote-access/**",
+      "apps/electron/main/supervisor/process-control.ts"
     ],
     "mobile": [
       "packages/mobile-renderer/src/platform/connection-profile.ts"
     ],
     "shared": [
       "packages/shared/src/remote-access.ts",
+      "packages/shared/src/remote-link.ts",
       "packages/shared/src/readiness.ts"
+    ],
+    "renderer": [
+      "packages/renderer/src/components/remote-link/**",
+      "packages/renderer/src/stores/remote-link.ts",
+      "packages/renderer/src/composables/useRemoteLink.ts",
+      "apps/electron/main/remote-link/**",
+      "apps/electron/main/gateway/remote-link-handlers.ts"
     ]
   },
   "tests": [
     "apps/electron/main/test/remote-access-handlers.test.ts",
+    "packages/runtime/src/transport/__tests__/connection-manager-remote-link.test.ts",
     "apps/electron/main/test/remote-access-lan-addresses.test.ts",
     "apps/electron/main/test/remote-access-merged.test.ts",
     "apps/electron/main/test/remote-access.test.ts",
@@ -61,7 +73,17 @@
     "packages/mobile-renderer/src/shell/__tests__/subagent-records.test.ts",
     "packages/mobile-renderer/src/shell/__tests__/use-visual-viewport.test.ts",
     "packages/shared/src/__tests__/readiness.test.ts",
-    "packages/shared/src/__tests__/remote-access.test.ts"
+    "packages/shared/src/__tests__/remote-access.test.ts",
+    "packages/shared/src/__tests__/remote-link.test.ts",
+    "apps/electron/main/test/remote-link-validators.test.ts",
+    "apps/electron/main/test/remote-link-host-store.test.ts",
+    "apps/electron/main/test/remote-link-proxy.test.ts",
+    "apps/electron/main/test/remote-link-controller.test.ts",
+    "apps/electron/main/test/remote-link-handlers.test.ts",
+    "packages/renderer/src/composables/__tests__/use-remote-link.test.ts",
+    "packages/renderer/src/components/remote-link/__tests__/RemoteLinkDialog.test.ts",
+    "apps/electron/main/test/remote-link-archive-connected.test.ts",
+    "packages/runtime/src/utils/__tests__/connection-hints.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

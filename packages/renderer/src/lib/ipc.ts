@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -644,4 +644,95 @@ export function localFileRead(absPath: string): Promise<LocalFileReadResult> {
 export function refreshQuotaCookie(payload: QuotaRefreshCookiePayload): Promise<QuotaRefreshCookieResult> {
   return api?.refreshQuotaCookie(payload)
     ?? Promise.resolve({ ok: false, error: 'refreshQuotaCookie unavailable' })
+}
+
+// ── 远程互连（rl:* 族，desktop-remote-connect M1 renderer 流）─────────────
+// 契约类型 SSOT = @taiji/shared remote-link.ts（RemoteLinkStatus / RemoteLinkFailureKind /
+// RemoteHostView，main / renderer 共同 import，禁本地重抄形状）。electronAPI 方法面的
+// 签名在本文件本地声明（下方 RemoteLinkBridge）——preload 由 main 开发流实现，集成期
+// 以本接口对账；api 访问走可选链窄化（onBrowserState 同款），旧 preload 未暴露时降级。
+// 降级口径对齐远程访问段：读降级是合法空态（idle / 空清单），写降级一律拒绝（写操作
+// 假成功会让用户以为已连接/已保存，红线②）。
+
+/** rl:connect 入参（recordId 或 host/port/token 二选一；save/name 请求 main 落存档） */
+export interface RemoteLinkConnectPayload {
+  recordId?: string
+  host?: string
+  port?: number
+  token?: string
+  name?: string
+  save?: boolean
+}
+
+/** rl:connect 回执：ok:false 时 failure 是 RemoteLinkFailureKind 闭集归因键 */
+export type RemoteLinkConnectResult = { ok: true } | { ok: false; failure: RemoteLinkFailureKind; detail: string }
+
+/** rl:hosts:save 入参（id 缺省 = 新建；token 缺省 = 保留原值） */
+export interface RemoteHostSavePayload {
+  id?: string
+  name: string
+  host: string
+  port: number
+  token?: string
+}
+
+/** rl:* 族 electronAPI 方法面（main 流按此暴露；集成期对账锚点） */
+interface RemoteLinkBridge {
+  rlGetStatus(): Promise<RemoteLinkStatus>
+  rlOnStatusUpdated(cb: (s: RemoteLinkStatus) => void): () => void
+  rlConnect(payload: RemoteLinkConnectPayload): Promise<RemoteLinkConnectResult>
+  rlDisconnect(): Promise<void>
+  rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }>
+  rlHostsList(): Promise<RemoteHostView[]>
+  rlHostsSave(payload: RemoteHostSavePayload): Promise<RemoteHostView>
+  rlHostsRemove(payload: { id: string }): Promise<void>
+}
+
+/** api 到 rl 桥的窄化视图（旧 preload 缺方法 → undefined，各封装据此降级） */
+const rl = api as (RemoteLinkBridge & NonNullable<typeof api>) | undefined
+
+/** 读降级空态：无连接（面板/侧栏按 idle 渲染，不产假状态） */
+const RL_STATUS_FALLBACK: RemoteLinkStatus = { phase: 'idle' }
+
+/** 读取远程连接状态快照。无 IPC（web/mock / 旧 preload）返回 idle 空态 */
+export function rlGetStatus(): Promise<RemoteLinkStatus> {
+  return rl?.rlGetStatus() ?? Promise.resolve(RL_STATUS_FALLBACK)
+}
+
+/** 订阅远程连接状态推送，返回取消订阅函数。无 IPC 返回 no-op */
+export function rlOnStatusUpdated(cb: (s: RemoteLinkStatus) => void): () => void {
+  return rl?.rlOnStatusUpdated(cb) ?? (() => {})
+}
+
+/** 写降级统一拒绝文案（写操作不假成功，语义对齐 REMOTE_ACCESS_WRITE_UNAVAILABLE） */
+const RL_WRITE_UNAVAILABLE = '远程连接仅在桌面应用中可用'
+
+/** 发起远程连接。无 IPC 拒绝 */
+export function rlConnect(payload: RemoteLinkConnectPayload): Promise<RemoteLinkConnectResult> {
+  return rl?.rlConnect(payload) ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 断开远程连接。无 IPC 时 no-op（断开目标本就不存在） */
+export function rlDisconnect(): Promise<void> {
+  return rl?.rlDisconnect() ?? Promise.resolve()
+}
+
+/** 请求远端 runtime 受控重启。无 IPC 拒绝 */
+export function rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }> {
+  return rl?.rlRestartRuntime() ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 读取已保存的远程主机清单（token 已剥离的 RemoteHostView）。无 IPC 返回空清单 */
+export function rlHostsList(): Promise<RemoteHostView[]> {
+  return rl?.rlHostsList() ?? Promise.resolve([])
+}
+
+/** 保存远程主机记录。无 IPC 拒绝 */
+export function rlHostsSave(payload: RemoteHostSavePayload): Promise<RemoteHostView> {
+  return rl?.rlHostsSave(payload) ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 移除远程主机记录（主机存档与 keychain 凭据一并清除）。无 IPC 拒绝 */
+export function rlHostsRemove(payload: { id: string }): Promise<void> {
+  return rl?.rlHostsRemove(payload) ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
 }
