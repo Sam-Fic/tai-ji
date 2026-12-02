@@ -274,6 +274,7 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - scripts/generate-manifest.sh
 - scripts/preflight-check.sh
 - scripts/postbuild-validate.sh
+- scripts/verify-plugin-e2e.sh
 - packages/extension-protocol/src/
 - packages/extension-protocol/package.json
 - packages/shared/src/
@@ -291,8 +292,16 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - apps/electron/main/release-checker.ts
 - apps/electron/main/gateway/update-handlers.ts
 - apps/electron/main/test/
+- apps/electron/main/vitest.config.ts
+- apps/electron/tsconfig.json
+- apps/electron/scripts/dev-instance-lib.mjs
+- apps/electron/scripts/dev-instance.mjs
+- apps/electron/scripts/__tests__/
 - apps/electron/preload/
 - apps/electron/package.json
+- apps/electron/vite.config.main.ts
+- apps/electron/vite.config.holder.ts
+- apps/electron/tsconfig.holder.json
 - apps/electron/electron-builder.yml
 - apps/electron/scripts/bundle-extensions.mjs
 - packages/runtime/src/

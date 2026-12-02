@@ -97,6 +97,9 @@ export interface RpcClientOptions {
   extensionPaths?: string[]
   /** 接管 holder 已持有的实例；缺省 = 派生新 pi。 */
   holderInstanceId?: number
+  /** holder 实例的归属键 = taiji session id（holder 的 resume 查找键）。
+   * 与 sessionId（pi 自己的会话 id，只用于日志命名）分开：二者在真实链路上不同源。 */
+  holderSessionId?: string
   /** session id（用于命名 pi stdout 日志文件，架构约定 #4） */
   sessionId?: string
   /**
@@ -326,6 +329,9 @@ export class RpcClient implements IPiEngine {
    * tee 未初始化（logger 未初始化/无 sessionId）时 no-op。
    */
   retargetSessionLog(newSessionId: string): void {
+    if (this.proc && 'relabel' in this.proc && typeof this.proc.relabel === 'function') {
+      this.proc.relabel(newSessionId)
+    }
     if (!this.piSessionLog || this.options.sessionId === newSessionId) return
     this.piSessionLog.end()
     migratePiSessionLogTree(this.options.sessionId as string, newSessionId)
@@ -408,7 +414,7 @@ export class RpcClient implements IPiEngine {
       console.log('[rpc] spawning pi via holder:', piCmd, redactArgv(args), 'cwd:', spawnCwd)
       this.proc = this.options.holderInstanceId === undefined
         ? await spawnViaHolder({
-          sessionId: this.options.sessionId ?? `anonymous-${process.pid}-${Date.now()}`,
+          sessionId: this.options.holderSessionId ?? this.options.sessionId ?? `anonymous-${process.pid}-${Date.now()}`,
           cmd: piCmd, args, cwd: spawnCwd, env: env as Record<string, string>,
           sessionLogPath: this.options.sessionId ? holderSessionLogPath(this.options.sessionId) : holderSessionLogPath(),
         }, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)

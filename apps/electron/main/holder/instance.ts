@@ -34,9 +34,11 @@ export class HolderInstance {
   private readonly sessionLogFd: number
   private readonly descendants: number[]
   private shuttingDown = false
+  private sessionIdValue: string
 
   constructor(readonly options: HolderInstanceOptions) {
     this.buffer = new ByteRingBuffer()
+    this.sessionIdValue = options.request.sessionId
     mkdirSync(dirname(options.request.sessionLogPath), { recursive: true })
     this.sessionLogFd = openSync(options.request.sessionLogPath, 'a', FILE_MODE)
     appendFileSync(this.sessionLogFd, `${JSON.stringify({ type: '_spawn_boundary', runtimeId: options.request.runtimeId ?? 'unknown', pid: options.request.cmd, spawnedAt: this.spawnedAt })}\n`)
@@ -74,7 +76,11 @@ export class HolderInstance {
   }
 
   get instanceId(): number { return this.options.instanceId }
-  get sessionId(): string { return this.options.request.sessionId }
+  get sessionId(): string { return this.sessionIdValue }
+
+  /** create 路径先拿临时 id 起 pi，读到真实 session id 后由 runtime relabel；
+   * holder 的实例键必须跟着改，否则 runtime 重启按真实 id 找不到可接管的 pi。 */
+  relabel(sessionId: string): void { this.sessionIdValue = sessionId }
   get pid(): number { return this.child.pid! }
   get head(): number { return this.buffer.head }
   get checkpointOffset(): number { return this.buffer.checkpoint }
@@ -88,6 +94,7 @@ export class HolderInstance {
   private enforceBackpressure(): void {
     if (this.paused || this.buffer.size <= this.options.maxBufferedBytes) return
     this.paused = true
+    this.buffer.paused = true
     this.child.stdout.pause()
     this.options.onPause(this)
   }
@@ -124,6 +131,7 @@ export class HolderInstance {
     this.buffer.discardThrough(offset)
     if (this.paused && this.buffer.size < this.options.maxBufferedBytes / RESUME_THRESHOLD_DIVISOR) {
       this.paused = false
+      this.buffer.paused = false
       this.child.stdout.resume()
       this.options.onResume(this)
     }

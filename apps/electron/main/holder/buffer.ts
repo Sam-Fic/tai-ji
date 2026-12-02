@@ -13,6 +13,8 @@ export class ByteRingBuffer {
   private chunks: Array<{ start: number; bytes: Buffer }> = []
   private delivered = 0
   private inFlight: BufferedBatch | undefined
+  /** 背压暂停态：只有 pause 后行才可能永远缺 LF，允许按批上限切片。 */
+  paused = false
 
   constructor(
     public head = 0,
@@ -70,12 +72,15 @@ export class ByteRingBuffer {
     return Buffer.concat(parts)
   }
 
-  /** LF 完整行优先；超长未完成行按上限切片，避免背压后永远等不到换行。 */
+  /** 整行优先：一条 pi RPC JSON 行可能远超 1MiB（系统提示词可过 M），切断会让 runtime
+   * 解析半截 JSON。只有背压暂停时才允许切未完成行——此时 stdout 已停读，行不可能再补全，
+   * 不切就永远等不到；正常流（未 pause）继续等 LF。 */
   nextBatch(): BufferedBatch | undefined {
     if (this.inFlight || this.delivered >= this.head) return undefined
     const available = this.readSlice(this.delivered, this.head - this.delivered)
     const newline = available.indexOf(LF_BYTE)
-    const end = newline >= 0 ? Math.min(newline + 1, HOLDER_BATCH_MAX_BYTES) : Math.min(available.length, HOLDER_BATCH_MAX_BYTES)
+    if (newline < 0 && !this.paused) return undefined
+    const end = newline >= 0 ? newline + 1 : Math.min(available.length, HOLDER_BATCH_MAX_BYTES)
     const raw = available.subarray(0, end)
     this.inFlight = { from: this.delivered, to: this.delivered + raw.length, lines: raw.toString('utf8').split('\n') }
     this.delivered = this.inFlight.to

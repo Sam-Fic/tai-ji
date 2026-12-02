@@ -134,11 +134,19 @@ export class HolderSupervisor {
       await waitForFileRemoval(this.pidFilePath)
       return
     }
-    if (!this.isRunning) return
+    if (!this.isRunning) {
+      // holder 已被外部整群信号先杀死：此刻 pid 文件是死进程遗物，仍须清掉。
+      rmSync(this.pidFilePath, { force: true })
+      return
+    }
     const child = this.child!
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()))
     child.stdin!.end()
     await exited
+    // holder 自退前应自行删除 pid 文件；这里再兜底删除一次的是「holder 已退出」之后的残留，
+    // 不是用时间补偿生者状态：退出事实已由 child 'exit' 确认，残留文件只是死进程的遗物。
+    // 触发场景 = 外部对进程组发 SIGTERM 时 holder 可能先于 main 被 SIGKILL（handler 来不及跑）。
+    rmSync(this.pidFilePath, { force: true })
     await this.closeSink()
   }
 

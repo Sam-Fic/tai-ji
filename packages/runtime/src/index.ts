@@ -1735,6 +1735,23 @@ async function main(): Promise<void> {
 
   process.on('SIGINT', () => shutdown('SIGINT'))
   process.on('SIGTERM', () => shutdown('SIGTERM'))
+  // 父进程死亡的第二条确定性信号：main 持有 runtime stdin 写端，main 死 → EOF。
+  // 只在 holder 模式启用——该 env 是「pi 由 holder 持有、runtime 必须靠 main 生命线存活」
+  // 的显式声明；独立 runtime / plugin e2e 不设它，stdin 的 EOF 只是「文件读完」。
+  if (process.env.TAIJI_PI_HOLDER_SOCKET !== undefined) {
+    try {
+      const stdinIsPipe = fs.fstatSync(0).isFIFO() || fs.fstatSync(0).isSocket()
+      if (stdinIsPipe) {
+        process.stdin.resume()
+        process.stdin.on('end', () => { void shutdown('stdin-eof', 1) })
+      }
+    } catch { /* 无 fd 0：不启用 */ }
+  }
+  // EPIPE 不应变成 uncaughtException 风暴：stdout/stderr 对端（main）死亡后所有
+  // console 写都会失败，没有 error listener 时 Node 抛异常，handler 里的 console.warn
+  // 又写同一死流，形成自激循环（实测 52MB 日志）。流错误只影响日志，不影响运行时。
+  process.stdout.on('error', () => {})
+  process.stderr.on('error', () => {})
   if (process.connected) process.on('disconnect', () => {
     void shutdown('disconnect', 1)
   })

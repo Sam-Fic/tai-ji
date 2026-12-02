@@ -96,6 +96,13 @@ export class HolderController {
         connection.send({ type: 'spawned', instanceId, sessionId: instance.sessionId, pid: instance.pid })
         return
       }
+      case 'relabel': {
+        const instance = this.instances.get(frame.instanceId)
+        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+        instance.relabel(frame.sessionId)
+        this.persist()
+        return
+      }
       case 'resume': {
         const instance = this.instances.get(frame.instanceId)
         if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }

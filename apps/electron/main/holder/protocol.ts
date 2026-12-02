@@ -44,6 +44,7 @@ export type ClientFrame =
   | { type: 'hello'; runtimeId: string }
   | ({ type: 'spawn' } & SpawnRequest)
   | { type: 'resume'; instanceId: number }
+  | { type: 'relabel'; instanceId: number; sessionId: string }
   | { type: 'ack'; instanceId: number; offset: number }
   | { type: 'checkpoint'; instanceId: number; offset: number }
   | { type: 'stdin'; instanceId: number; data?: string; end?: boolean }
@@ -99,6 +100,9 @@ export function parseClientFrame(line: string): ClientFrame | null {
       runtimeId: value.runtimeId as string | undefined }
   }
   if ((t === 'resume' || t === 'kill') && typeof value.instanceId === 'number') return { type: t, instanceId: value.instanceId }
+  if (t === 'relabel' && typeof value.instanceId === 'number' && typeof value.sessionId === 'string') {
+    return { type: t, instanceId: value.instanceId, sessionId: value.sessionId }
+  }
   if ((t === 'ack' || t === 'checkpoint') && typeof value.instanceId === 'number' && typeof value.offset === 'number') {
     return { type: t, instanceId: value.instanceId, offset: value.offset }
   }

@@ -93,6 +93,8 @@ export class HolderChildProcess extends EventEmitter {
   }
 
   resume(): void { this.holder.send({ type: 'resume', instanceId: this.instanceId }) }
+  /** create 路径 tempId → pi 真实 session id：holder 实例键同步改，重启才能按真实 id 接管。 */
+  relabel(sessionId: string): void { this.holder.send({ type: 'relabel', instanceId: this.instanceId, sessionId }) }
   disconnect(): void { this.holder.close() }
 
   private fatal(error: Error): void {

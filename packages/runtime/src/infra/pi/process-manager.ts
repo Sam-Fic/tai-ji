@@ -208,7 +208,7 @@ export class ProcessManager implements IProcessManager {
       : holderMode() === 'holder' && sessionId
         ? findHolderInstance(await listHolderInstances(process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`), sessionId)
         : undefined
-    const client = new RpcClient({ cwd, sessionId, ...options, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
+    const client = new RpcClient({ cwd, ...options, sessionId, holderSessionId: sessionId, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
     try {
       await client.start()
     } catch (e) {
