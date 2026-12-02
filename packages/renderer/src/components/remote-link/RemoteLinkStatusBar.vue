@@ -93,12 +93,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { useRemoteLink } from '@/composables/useRemoteLink'
 import { useToast } from '@/composables/useToast'
+import { formatClockDuration, MS_PER_SECOND } from '@/lib/duration-format'
 import { toErrorMessage } from '@taiji/core'
-import { fmtDuration } from './duration.js'
 
 const { t } = useI18n()
 const { error: toastError } = useToast()
-const { status, disconnect, ensureSubscribed } = useRemoteLink()
+const { status, disconnect, hostInfoReceivedAt, ensureSubscribed } = useRemoteLink()
 
 // 订阅装配（幂等）：状态条是连接态的显形面，挂载即确保 rl:* 订阅在线
 onMounted(() => { ensureSubscribed() })
@@ -126,20 +126,24 @@ const hostOsLine = computed(() => {
   return `${info.platform} ${info.osVersion} · taiji ${info.appVersion}`
 })
 
-// ── 双时长行（服务端 uptime 来自 hostInfo；本次连接 = 客户端本地计时）────────
-const uptimeLine = computed(() => {
-  const info = status.value.hostInfo
-  return info !== undefined ? t('settings.remoteLink.statusBar.uptimeLine', { duration: fmtDuration(info.uptime) }) : null
-})
-
+// ── 双时长行：服务端 uptime 冻结在握手时刻（main 缓存 hostInfo 随推送重复下发），
+//    以 hostInfo 到达时刻为基准本端推算（uptime + 到达后流逝秒）；本次连接 = 客户端
+//    本地计时。connectedElapsedSec 由秒表逐秒驱动，uptime 行读它跟随刷新。──
 const connectedStartedAt = ref<number | null>(null)
 const connectedElapsedSec = ref(0)
-const MS_PER_SECOND = 1000
 let elapsedTimer: ReturnType<typeof setInterval> | null = null
+
+const uptimeLine = computed(() => {
+  const info = status.value.hostInfo
+  if (info === undefined || hostInfoReceivedAt.value === null) return null
+  void connectedElapsedSec.value
+  const seconds = info.uptime + Math.floor((Date.now() - hostInfoReceivedAt.value) / MS_PER_SECOND)
+  return t('settings.remoteLink.statusBar.uptimeLine', { duration: formatClockDuration(seconds * MS_PER_SECOND, { padHours: false }) })
+})
 
 const connectedForLine = computed(() => {
   if (connectedStartedAt.value === null) return null
-  return t('settings.remoteLink.statusBar.connectedForLine', { duration: fmtDuration(connectedElapsedSec.value) })
+  return t('settings.remoteLink.statusBar.connectedForLine', { duration: formatClockDuration(connectedElapsedSec.value * MS_PER_SECOND, { padHours: false }) })
 })
 
 watch(() => status.value.phase, (phase) => {

@@ -17,7 +17,7 @@
  */
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
+import type { RemoteHostView, RemoteLinkStatus, RuntimeHostInfo } from '@taiji/shared'
 import { rlGetStatus, rlOnStatusUpdated } from '@/lib/ipc'
 
 /** 对话框预填：主机存档直连（列表「连接」钮）或手动/粘贴预填（设置页添加主机） */
@@ -45,6 +45,44 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
   const isConnected = computed(() => status.value.phase === 'connected' || status.value.phase === 'reconnecting')
 
   /**
+   * hostInfo 到达时刻（本机 ms epoch）。main 侧 hostInfo.uptime 冻结在握手时刻（缓存值
+   * 随状态推送重复下发，不增长），消费方（状态条 uptime 行）用它做本端推算：
+   * uptime + 到达后流逝秒数。null = 当前无 hostInfo。
+   */
+  const hostInfoReceivedAt = ref<number | null>(null)
+  /** 上一次收到的 hostInfo 内容：内容变化 = 新握手（首连 / 重连重握手），才重置推算基准 */
+  let lastHostInfo: RuntimeHostInfo | undefined
+
+  /** hostInfo 逐字段比较（IPC 每次推送反序列化出新对象，引用比较恒 false；内容相同 = 同一次握手） */
+  function isSameHostInfo(a: RuntimeHostInfo | undefined, b: RuntimeHostInfo): boolean {
+    return a !== undefined
+      && a.hostname === b.hostname
+      && a.platform === b.platform
+      && a.osVersion === b.osVersion
+      && a.appVersion === b.appVersion
+      && a.protocolVersion === b.protocolVersion
+      && a.runtimeId === b.runtimeId
+      && a.startedAt === b.startedAt
+      && a.uptime === b.uptime
+  }
+
+  /** 状态快照统一落点：写 status + 维护 hostInfo 推算基准（与 status 同步更新，不同步即失准） */
+  function applyStatus(s: RemoteLinkStatus): void {
+    status.value = s
+    const info = s.hostInfo
+    if (info === undefined) {
+      // 离开连接态（idle/failed）：推算基准一并清掉，不残留旧握手的时间戳
+      lastHostInfo = undefined
+      hostInfoReceivedAt.value = null
+      return
+    }
+    if (!isSameHostInfo(lastHostInfo, info)) {
+      lastHostInfo = info
+      hostInfoReceivedAt.value = Date.now()
+    }
+  }
+
+  /**
    * 安装 rl:* 订阅（幂等）：先拉取当前快照（时序竞争主动拉取——推送可能早于订阅安装，
    * 对齐「Runtime broadcast 时序竞争」规则），再订阅增量推送。多次调用只装一份。
    */
@@ -52,9 +90,9 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
     if (subscribed) return
     subscribed = true
     void rlGetStatus()
-      .then((s) => { status.value = s })
+      .then((s) => { applyStatus(s) })
       .catch((e: unknown) => { console.warn('[remote-link] rlGetStatus failed:', e) })
-    rlOnStatusUpdated((s) => { status.value = s })
+    rlOnStatusUpdated((s) => { applyStatus(s) })
   }
 
   /** 打开连接对话框（预填缺省 = 空表单、无保存通道） */
@@ -69,5 +107,5 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
     dialogPreset.value = null
   }
 
-  return { status, isConnected, dialogOpen, dialogPreset, ensureSubscribed, openDialog, closeDialog }
+  return { status, isConnected, hostInfoReceivedAt, dialogOpen, dialogPreset, ensureSubscribed, openDialog, closeDialog }
 })

@@ -12,7 +12,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RemoteHostView } from '@taiji/shared'
+import type { RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
 
 const ipc = vi.hoisted(() => ({
   rlGetStatus: vi.fn(),
@@ -48,6 +48,7 @@ function makeHost(overrides: Partial<RemoteHostView> = {}): RemoteHostView {
 }
 
 let wrapper: VueWrapper | null = null
+let statusListener: ((s: RemoteLinkStatus) => void) | null = null
 
 function byTestId(testid: string): DOMWrapper<Element> | null {
   const el = document.body.querySelector(`[data-testid="${testid}"]`)
@@ -65,7 +66,11 @@ beforeEach(() => {
   setActivePinia(createPinia())
   document.body.innerHTML = ''
   vi.clearAllMocks()
-  ipc.rlOnStatusUpdated.mockImplementation(() => () => {})
+  statusListener = null
+  ipc.rlOnStatusUpdated.mockImplementation((cb: (s: RemoteLinkStatus) => void) => {
+    statusListener = cb
+    return () => {}
+  })
   ipc.rlGetStatus.mockResolvedValue({ phase: 'idle' })
   ipc.rlHostsList.mockResolvedValue([makeHost()])
   ipc.rlHostsSave.mockResolvedValue(makeHost({ name: 'renamed' }))
@@ -113,6 +118,37 @@ describe('主机清单卡', () => {
     expect(badge, '所连记录徽标应渲染').not.toBeNull()
     expect(badge?.text()).toBe(zhCN.settings.remoteLink.page.connectedBadge)
     expect(byTestId('remote-link-host-connected-host-idle')).toBeNull()
+  })
+
+  it('连接相位变化：重拉清单刷新 connected 徽标（打开页面后连接状态变了也跟随）', async () => {
+    await mountPage()
+    expect(byTestId('remote-link-host-connected-host-1')).toBeNull()
+    ipc.rlHostsList.mockResolvedValueOnce([makeHost({ connected: true })])
+    statusListener?.({ phase: 'connected' })
+    await flushPromises()
+    expect(ipc.rlHostsList).toHaveBeenCalledTimes(2)
+    expect(byTestId('remote-link-host-connected-host-1'), '相位变化后徽标应出现').not.toBeNull()
+  })
+
+  it('相位级联合并：拉取途中的相位变化不并发重拉，落定后补拉一次', async () => {
+    await mountPage()
+    expect(ipc.rlHostsList).toHaveBeenCalledTimes(1)
+    // 持对象持锁（闭包直写 let 会被 TS 流分析收窄成 never，调用点报 TS2349）
+    const listGate: { resolve: ((hosts: RemoteHostView[]) => void) | null } = { resolve: null }
+    ipc.rlHostsList.mockImplementationOnce(
+      () => new Promise<RemoteHostView[]>((resolve) => { listGate.resolve = resolve }),
+    )
+    statusListener?.({ phase: 'resolving' })
+    await flushPromises()
+    statusListener?.({ phase: 'connecting' })
+    statusListener?.({ phase: 'connected' })
+    await flushPromises()
+    // 首次拉取仍在途：级联相位不各自触发拉取
+    expect(ipc.rlHostsList).toHaveBeenCalledTimes(2)
+    listGate.resolve?.([makeHost({ connected: true })])
+    await flushPromises()
+    // 在途拉取落定后，排队的相位变化补拉一次
+    expect(ipc.rlHostsList).toHaveBeenCalledTimes(3)
   })
 
   it('连接钮：store 派发 record 直连预填（对话框打开 + record preset）', async () => {

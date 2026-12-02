@@ -215,7 +215,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle } from '@lucide/vue'
 import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString } from '@taiji/shared'
@@ -230,14 +230,19 @@ import { useToast } from '@/composables/useToast'
 
 const { t, locale } = useI18n()
 const { info: toastInfo, error: toastError } = useToast()
-const { listHosts, saveHost, removeHost, openConnectDialog, ensureSubscribed } = useRemoteLink()
+const { listHosts, saveHost, removeHost, openConnectDialog, ensureSubscribed, status } = useRemoteLink()
 
 // 订阅装配（幂等）：连接对话框与状态条经 store 共享相位；本页打开即确保在线
 onMounted(() => { ensureSubscribed() })
 
-// ── 主机清单（onMounted 拉取；保存/移除后整表重拉——本地排序与 main 权威序对齐）──
+// ── 主机清单（onMounted 拉取；保存/移除后整表重拉——本地排序与 main 权威序对齐；
+//    连接相位变化也重拉：connected 徽标由 main 在 rl:hosts:list 时刻按连接状态装饰，
+//    页面打开期间连接状态变了需重拉才刷新）──
 const hosts = ref<RemoteHostView[]>([])
 const loadError = ref('')
+// 并发合并：拉取途中的相位级联（connecting→…→connected）排队补拉一次，收敛到最新相位
+let refreshInFlight = false
+let refreshQueued = false
 
 onMounted(async () => {
   try {
@@ -247,11 +252,27 @@ onMounted(async () => {
   }
 })
 
+// 非 immediate：初始拉取归 onMounted，避免挂载时双拉
+watch(() => status.value.phase, (phase, prev) => {
+  if (phase !== prev) void refreshHosts()
+})
+
 async function refreshHosts(): Promise<void> {
+  if (refreshInFlight) {
+    refreshQueued = true
+    return
+  }
+  refreshInFlight = true
   try {
     hosts.value = await listHosts()
   } catch (e) {
     loadError.value = toErrorMessage(e)
+  } finally {
+    refreshInFlight = false
+    if (refreshQueued) {
+      refreshQueued = false
+      void refreshHosts()
+    }
   }
 }
 

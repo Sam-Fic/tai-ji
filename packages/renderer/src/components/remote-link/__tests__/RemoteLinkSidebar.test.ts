@@ -74,6 +74,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   wrapper?.unmount()
   wrapper = null
   document.body.innerHTML = ''
@@ -93,13 +94,31 @@ describe('RemoteLinkStatusBar（连接状态条）', () => {
     expect(panel?.text()).toContain('192.168.1.20:8718')
     expect(panel?.text()).toContain(zhCN.settings.remoteLink.statusBar.protocolLine.replace('{version}', '1'))
     expect(panel?.text()).toContain('darwin 24.2.0')
-    // 双时长行：服务端 uptime（hostInfo.uptime=3600 → 1 小时 0 分）+ 本次连接（进入 connected 即起表）
+    // 双时长行：服务端 uptime 以 hostInfo 到达时刻推算（uptime=3600s + 流逝 0s → 1:00:00），
+    // 本次连接进入 connected 即起表（0s → 00:00）；格式化 = formatClockDuration 时钟形态
     expect(byTestId('remote-link-status-uptime')?.text())
-      .toBe(zhCN.settings.remoteLink.statusBar.uptimeLine.replace('{duration}', '1 小时 0 分'))
+      .toBe(zhCN.settings.remoteLink.statusBar.uptimeLine.replace('{duration}', '1:00:00'))
     expect(byTestId('remote-link-status-connected-for')?.text())
-      .toBe(zhCN.settings.remoteLink.statusBar.connectedForLine.replace('{duration}', '0 秒'))
+      .toBe(zhCN.settings.remoteLink.statusBar.connectedForLine.replace('{duration}', '00:00'))
     expect(byTestId('remote-link-manage')).not.toBeNull()
     expect(byTestId('remote-link-disconnect')).not.toBeNull()
+  })
+
+  it('uptime 推算：随时间增长（hostInfo.uptime 冻结在握手时刻，客户端按到达时刻补流逝）', async () => {
+    // 只 fake Date + interval（保留 setTimeout）：flushPromises 走 setTimeout，全 fake 会挂起
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    await mountAt(CONNECTED, RemoteLinkStatusBar)
+    await byTestId('remote-link-status-bar')!.trigger('click')
+    await flushPromises()
+    expect(byTestId('remote-link-status-uptime')?.text())
+      .toBe(zhCN.settings.remoteLink.statusBar.uptimeLine.replace('{duration}', '1:00:00'))
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    // 推进 5s：uptime = 3600 + 5 → 1:00:05（同一时间源下本次连接行 = 00:05）
+    expect(byTestId('remote-link-status-uptime')?.text())
+      .toBe(zhCN.settings.remoteLink.statusBar.uptimeLine.replace('{duration}', '1:00:05'))
+    expect(byTestId('remote-link-status-connected-for')?.text())
+      .toBe(zhCN.settings.remoteLink.statusBar.connectedForLine.replace('{duration}', '00:05'))
   })
 
   it('reconnecting：warn 点 + 第 N 次重试，rtt 隐藏', async () => {

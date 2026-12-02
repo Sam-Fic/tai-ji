@@ -25,7 +25,7 @@ import { useRemoteLinkStore, type RemoteLinkDialogPreset } from '@/stores/remote
 export function useRemoteLink() {
   const store = useRemoteLinkStore()
   // storeToRefs 保响应式：解构消费方（组件模板 / computed）拿到的是 ref 而非值快照
-  const { status, isConnected, dialogOpen, dialogPreset } = storeToRefs(store)
+  const { status, isConnected, hostInfoReceivedAt, dialogOpen, dialogPreset } = storeToRefs(store)
 
   /** 状态订阅装配（幂等；消费组件 onMounted 调用一次即可） */
   function ensureSubscribed(): void {
@@ -75,6 +75,7 @@ export function useRemoteLink() {
   return {
     status,
     isConnected,
+    hostInfoReceivedAt,
     dialogOpen,
     dialogPreset,
     ensureSubscribed,
