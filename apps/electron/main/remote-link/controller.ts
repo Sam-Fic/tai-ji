@@ -698,6 +698,7 @@ function terminateQuietly(ws: WebSocket): void {
     if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
     else ws.close()
   } catch (e) {
+    // best-effort 降级：监听已摘除、传输层已死，吞掉收尾异常不影响任何调用方语义
     console.warn(`[remote-link] terminateQuietly swallow: ${e instanceof Error ? e.message : String(e)}`)
   }
 }
