@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -30,14 +30,16 @@ const rendered = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=m
 assert.equal(rendered.status, 0, rendered.stderr)
 
 function waitLog(text) {
-  const matches = () => existsSync(logPath) && readFileSync(logPath, 'utf8').includes(text)
-  if (matches()) return Promise.resolve()
-  return new Promise(resolve => {
-    const watcher = watch(dir, () => {
-      if (!matches()) return
-      watcher.close()
-      resolve()
-    })
+  const deadline = Date.now() + 60_000
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (existsSync(logPath) && readFileSync(logPath, 'utf8').includes(text)) return resolve()
+      if (Date.now() >= deadline) {
+        return reject(new Error(`updater log 未在 60s 内出现 ${text}; log=${existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-2000) : 'missing'}`))
+      }
+      setTimeout(poll, 100)
+    }
+    poll()
   })
 }
 

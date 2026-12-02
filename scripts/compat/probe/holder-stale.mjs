@@ -18,6 +18,8 @@ process.on('SIGTERM', () => {})
 process.stdin.resume()
 const pi = spawn(process.execPath, [${JSON.stringify(join(dir, 'pi-sim.mjs'))}, '--ignore-term'], { stdio: ['pipe', 'pipe', 'pipe'] })
 pi.on('error', () => {})
+// 显式落 ready 文件：探针由此拿到 pi pid，不从可能被覆盖的 pid 文件反推
+writeFileSync(${JSON.stringify(join(dir, 'stale-ready.json'))}, JSON.stringify({ holderPid: process.pid, piPid: pi.pid }))
 let peers = 0
 const server = createServer(socket => {
   peers++
@@ -45,8 +47,9 @@ try {
     stale.once('exit', code => reject(new Error(`stale holder exited early: ${code}`)))
   })
   const stalePid = stale.pid
+  const ready = JSON.parse(readFileSync(join(dir, 'stale-ready.json'), 'utf8'))
   const info = JSON.parse(readFileSync(pidFile, 'utf8'))
-  const stalePiPid = info.instances[0].pid
+  const stalePiPid = ready.piPid ?? info.instances[0].pid
   const staleExited = waitEvent(stale, 'exit')
   const { tsImport } = await import('tsx/esm/api')
   const { disposeHolderAtStartup } = await tsImport('../../../apps/electron/main/holder/startup-disposition.ts', import.meta.url)
@@ -83,8 +86,14 @@ try {
     kill: pid => { killed.push(pid); kill(pid) },
   })
   await staleExited
-  const staleHolderKilled = killed.includes(stalePid) && !alive(stalePid)
-  const stalePiKilled = killed.includes(stalePiPid) && !alive(stalePiPid)
+  // SIGKILL 已发；等内核收回进程表项再断言（同步信号投递与 waitpid 不是同拍）
+  const untilDead = async pid => {
+    const deadline = Date.now() + 5000
+    while (alive(pid) && Date.now() < deadline) await new Promise(r => setTimeout(r, 50))
+    return !alive(pid)
+  }
+  const staleHolderKilled = killed.includes(stalePid) && await untilDead(stalePid)
+  const stalePiKilled = killed.includes(stalePiPid) && await untilDead(stalePiPid)
   fresh = await startMain(join(dir, 'fresh'))
   const freshInfo = await fresh.info
   const newHolderListening = freshInfo.holderPid !== stalePid
