@@ -1,21 +1,34 @@
 import { createHash } from 'node:crypto'
-import { stripDeliveryMarkers } from '@taiji/shared'
+import { segmentsToText, stripDeliveryMarkers, type Segment } from '@taiji/shared'
 
 interface PendingUserKey { // oe-exempt:20261202:framework:模块内部数据形态，单实现常态
   digest: string
   clientUuid: string
 }
 
+/**
+ * 摘要取材的规范化文本。结构化 content 数组经 segmentsToText 还原成与 register 侧
+ * （injection.text = segmentsToPrompt 的字符串产物）逐字一致的形态再取摘要——pi 文件侧的
+ * user content 是 segments 数组，text+skill 两段若只拼接 text 部分，skill tag 丢失 →
+ * 两侧摘要必然失配 → live user key 退化为 entry id，锚定 face（skill 内联行）live 相位
+ * 断裂（真机 F-R3 实测的 chip 轮缺口）。text/skill 两类参与摘要；其余段类型（image/file/…）
+ * 不参与（本摘要只服务纯文本与 skill 锚定的 live key 配对）。
+ */
 function messageText(content: unknown): string | undefined {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return undefined
-  let text = ''
+  const segments: Segment[] = []
   for (const part of content) {
     if (typeof part !== 'object' || part === null || Array.isArray(part)) continue
     const record = part as Record<string, unknown>
-    if (record['type'] === 'text' && typeof record['text'] === 'string') text += record['text']
+    if (record['type'] === 'text' && typeof record['text'] === 'string') {
+      segments.push({ type: 'text', text: record['text'] })
+    } else if (record['type'] === 'skill' && typeof record['name'] === 'string') {
+      const location = typeof record['location'] === 'string' ? record['location'] : undefined
+      segments.push(location !== undefined ? { type: 'skill', name: record['name'], location } : { type: 'skill', name: record['name'] })
+    }
   }
-  return text
+  return segmentsToText(segments)
 }
 
 function digestOf(content: unknown): string | undefined {

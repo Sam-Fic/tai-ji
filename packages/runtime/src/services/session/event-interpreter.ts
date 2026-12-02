@@ -25,6 +25,8 @@
  *     + disposed 销毁短路（登记方向 ②）
  *   - event-interpreter-compaction.ts：CompactionNotifier——compaction 双事件到 WS 帧 +
  *     副作用回调的纯同步编排（无内部状态，不牵动主循环时序，评估为低风险）
+ *   - event-interpreter-file-changes.ts：FileChangesEmissionState——file_changes 发射状态
+ *     （宿主锚 / 内容签名去重 / 迟到守卫日志），不持 diffChain（帧序三件套仍在主类）
  * 保留在本类：file_changes 帧序三件套（diffChain/turnGen/turnFinalizing 与 turn-start/end、
  * tool-call hook 链交织，抽取牵动主循环时序）、session-manager 路由（单 case 5 行透传，
  * 不构成独立变化原因量）、occupancy 原语与 UserStoppedGate（多模块共享原语/门面，非本类私有域）。
@@ -52,6 +54,7 @@ import {
 } from './event-interpreter-compaction-record.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
+import { FileChangesEmissionState } from './event-interpreter-file-changes.js'
 // [chat-log T-b1] 内容块全量体簿记（块闭合记录帧的来源，抽取自本文件）
 import { BlockTextTracker } from './event-interpreter-block-tracker.js'
 // [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
@@ -634,6 +637,8 @@ function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
 export class EventInterpreter {
   /** 当前 assistant message 的 id（message_start 设置，file_changes 挂载目标，跨事件保持） */
   private currentMessageId: string | undefined
+  /** [chat-log filelog F-R3] 变更集卡的宿主锚 + 内容签名去重（状态与日志单源见协作对象）。 */
+  private readonly fileChanges = new FileChangesEmissionState()
   /** [chat-log R1] 进行中的 compaction 落账续段（notice 的 message_end 挂等它，见调用点长注）。 */
   private compactionFlush: Promise<void> | undefined
   /** 本 turn write 工具写入的 content（untracked 行数回退用，message_start 重置换新）。 */
@@ -1382,11 +1387,10 @@ export class EventInterpreter {
    * handleTurnEnd 不 await（禁止阻塞 turn-end 处理链）。
    */
   private sendDiffFileChanges(changeSetStatus: 'accumulating' | 'ready'): Promise<void> {
-    if (this.turnFinalizing && changeSetStatus === 'accumulating') {
-      console.debug(`[event-interpreter] file_changes accumulating suppressed by turnFinalizing sid=${this.sessionId}`)
+    if (this.fileChanges.suppressLateAccumulating(changeSetStatus, this.turnFinalizing, this.sessionId)) {
       return Promise.resolve()
     }
-    const messageId = this.currentMessageId
+    const messageId = this.fileChanges.resolveMessageId(changeSetStatus, this.currentMessageId)
     if (!messageId) return Promise.resolve()
     const { cwd, fileChangeDiff } = this.opts
     if (!cwd || !fileChangeDiff) return Promise.resolve()
@@ -1395,20 +1399,16 @@ export class EventInterpreter {
     const writeContents = this.writeContents
     const run = async (): Promise<void> => {
       // 回合代际检查（仅 accumulating，见上方 JSDoc 第 2 条）：排链到执行之间可能已跨 turn
-      if (changeSetStatus === 'accumulating' && gen !== this.turnGen) {
-        console.debug(`[event-interpreter] file_changes accumulating dropped by turn-generation guard sid=${this.sessionId}`)
-        return
-      }
+      if (this.fileChanges.staleTurn(changeSetStatus, gen, this.turnGen, 'pre', this.sessionId)) return
       const current = await fileChangeDiff.snapshotGitStatus(cwd)
       if (!current) return
       const changes: FileChange[] = fileChangeDiff.diffSnapshots(current)
       if (changes.length === 0) return
+      // [chat-log filelog F-R3] 内容签名去重：全集语义下同一事实不产第二条记录。
+      if (this.fileChanges.isDuplicate(changes, changeSetStatus)) return
       const numstatMap = await fileChangeDiff.numstat(cwd)
       // 二次 gen 校验（仅 accumulating）：采集 await 窗口内跨 turn 的迟到帧不发出（检查覆盖整个链上生命周期）
-      if (changeSetStatus === 'accumulating' && gen !== this.turnGen) {
-        console.debug(`[event-interpreter] file_changes accumulating dropped by turn-generation guard (post-await) sid=${this.sessionId}`)
-        return
-      }
+      if (this.fileChanges.staleTurn(changeSetStatus, gen, this.turnGen, 'post', this.sessionId)) return
       // 行数：numstat（已跟踪）+ writeContents 回退（untracked）
       fileChangeDiff.computeLineCounts(changes, numstatMap, writeContents)
       this.send({
@@ -1421,6 +1421,7 @@ export class EventInterpreter {
           isFullSet: true,
         },
       })
+      this.fileChanges.remember(changes, changeSetStatus, messageId)
     }
     // 单段失败不断链：catch 后 diffChain 保持 resolved，后续帧照常排队。
     // warn（非 debug）：链段失败 = 一帧 file_changes 静默丢失，prod info 级日志下应可见

@@ -53,9 +53,9 @@ export function publishSkillNotices(
       },
     })
     // [chat-log T-b2] skill 注入提示行记录化（api.md 登记表 notice 行 / 对账表
-    // SkillNoticeInline 行）：原 renderer 会话内存态（useSkillNoticeStream）随 records 回放
-    // 才能收敛，记录化后切回 / 重连可得且 key 幂等。原 session.skillNotice 帧保留
-    // （renderer 内存态消费方归后续枝迁移，本段双发不破现状）。
+    // SkillNoticeInline 行）：内联行渲染源 = 本条 notice 记录投影（core notice-record →
+    // skill-notice 系统消息，随快照收敛、key 幂等）；live session.skillNotice 帧保留只驱动
+    // toast（失效类禁静默），不再承载内联行数据。
     bus?.publish(sessionId, buildNoticeFrame(sessionId, {
       kind: 'skill',
       details: {

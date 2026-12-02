@@ -17,9 +17,9 @@
  * mobile 壳仅在 notice.append 成功回执后喂入记录帧；请求在途与失败不直插。
  */
 import type { Message } from '@taiji/shared'
-import { PI_RESPAWN_NOTICE_CUSTOM_TYPE } from '@taiji/shared'
+import { PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, type SkillNoticeReasonKind } from '@taiji/shared'
 import type { MessageEffectHandler } from '../effect-types'
-import { readString, readDetail } from '../readers'
+import { readString, readDetail, readStringArray } from '../readers'
 import { commitMessages } from '../mutations'
 import { chatNoticeText, type ChatNoticeKey } from './notice-text'
 import { hasNaturalTurnEnd } from './complete-streaming'
@@ -121,6 +121,30 @@ export function noticeMessageFromRecord(kind: string, key: string, payload: Reco
         status: 'complete',
         timestamp: Date.now(),
       }
+    case 'skill': {
+      // skill 注入提示（filelog-verify：内联行渲染源从 renderer 会话内存态迁到记录投影）。
+      // 原消费方 useSkillNoticeStream 的分区是「每次组件挂载新建的实例态 Map」——skill 帧恒
+      // 发在 delivery 受理段（乐观气泡上屏前后），恰落 MessageStream 卸载/重挂窗口内时写入
+      // 丢失，切回 / 重连后分区也不回放。记录层 key 幂等 + 随快照收敛，投影后内联行天然
+      // 具备重同步可得性（T-b2「记录化后切回 / 重连可得」的本枝完成面）。
+      // display:false = 不走 systemNotice 通面，渲染唯一入口是 renderer 的 SkillNoticeInline
+      // 专用分支（按 details 组装 i18n 文案，core 不持此文案）；畸形 reason 丢弃不投影。
+      const detail = typeof details === 'object' ? details : undefined
+      const reason = detail === undefined ? undefined : readString(detail, 'reason')
+      if (reason === undefined || !SKILL_NOTICE_REASONS.includes(reason as SkillNoticeReasonKind)) return undefined
+      const skills = detail === undefined ? [] : (readStringArray(detail, 'skills') ?? [])
+      const clientUuid = detail === undefined ? undefined : readString(detail, 'clientUuid')
+      return {
+        id: key,
+        role: 'system',
+        customType: SKILL_NOTICE_CUSTOM_TYPE,
+        content: text ?? '',
+        details: { reason, skills, ...(clientUuid !== undefined ? { clientUuid } : {}) },
+        display: false,
+        status: 'complete',
+        timestamp: Date.now(),
+      }
+    }
   }
 }
 

@@ -1,33 +1,26 @@
 /**
- * useSkillNoticeStream —— session.skillNotice 广播的消费与呈现编排（composer-multi-skill-injection u5）。
+ * useSkillNoticeStream —— skill 注入提示的呈现编排（composer-multi-skill-injection u5；
+ * filelog-verify 枝起渲染源迁到记录投影，本编排只承载 live toast）。
  *
  * 职责（单一变化原因「skill 注入提示数据」）：
- * - 订阅 session.skillNotice（payload 带 sessionId，routeInbound FALLBACK 走 session 通道，
- *   经 useSessionEvents 编排；无需改 ws-client/event-bus 注册）。
- * - 提示写入 per-session 分区（ADR-0049 useSessionScopedState 工厂；WS handler 用
- *   updateFor(capturedSid)，结构性消除切 session 竞态——架构关键规则 8）。
- * - 失效类（D8：skill_missing/skill_read_failed/marker_malformed/mapping_unavailable）
- *   触发 toast（复用 useToast 模块级单例）；降级类（D6：budget_exceeded/context_window_unavailable）
- *   仅内联呈现，不 toast（场景 2③/2b② 的轻量提示要求，实施形态为消息内联提示行——impl-plan §5 R6）。
- * - 无消息锚点（clientUuid 缺省：steer/followUp 路径无 <!--taiji:msg:--> 标记）时降级为仅 toast，
- *   降级类此时也 toast（否则静默丢弃，违反「不得静默」；设计未规定该边界，取保守可用方向，
- *   见实施计划 §5 合理偏差登记）。
+ * - 内联行渲染源 = core 记录投影（notice{kind:'skill'} → skill-notice 系统消息，见
+ *   skillNoticeEntriesOfMessages / useSkillNoticeStreamItems）——记录层 key 幂等 + 随快照
+ *   收敛，切回 / WS 重连 / 重开 session 后行稳定可得（原 live 分区是每次组件挂载新建的
+ *   实例态 Map，skill 帧恰落 MessageStream 卸载/重挂窗口时写入丢失，是 F-R3 真机恒红的根因）。
+ * - toast：订阅 session.skillNotice（payload 带 sessionId，routeInbound FALLBACK 走 session
+ *   通道）；失效类（D8：skill_missing/skill_read_failed/marker_malformed/mapping_unavailable）
+ *   必 toast（禁静默）；降级类（D6：budget_exceeded/context_window_unavailable）仅内联
+ *   不 toast；无消息锚点（clientUuid 缺省：steer/followUp 路径）时降级类也 toast 兜底
+ *   （保守可用方向，实施计划 §5 合理偏差登记）。
  *
- * 呈现数据消费方：MessageStream.vue（interleaveSkillNoticeItems 把 notice 项插到锚点 turn 之后，
- * SkillNoticeInline.vue 渲染单行）。
- *
- * 持久性声明：提示是会话内存态（不写 sidecar / 不落盘）——设计场景 2/3 的步骤语境只要求
- * 发送后即时呈现；renderer 刷新后提示消失是接受的行为（若 session.subscribe 回放 ring 里
- * 仍有该帧则自然恢复，不作为契约依赖）。
- *
- * 幂等去重：signature = clientUuid|reason|skills——runtime 对 bus.publish 的帧可能经
- * reconcile 回放重放（seq gap 回拉），双 panel 同 session 多实例也各有一条订阅；同签名
- * 只入分区一次、只 toast 一次。无锚点的不同消息若 reason+skills 全同则合并为一条提示
- * （无锚点本就无法区分消息，信息无损失）。
+ * 幂等去重（toast 簿记）：signature = clientUuid|reason|skills——runtime 对 bus.publish 的
+ * 帧可能经 reconcile 回放重放（seq gap 回拉），双 panel 同 session 多实例也各有一条订阅；
+ * 同签名只入分区一次、只 toast 一次。
  */
 import { computed, reactive, type ComputedRef, type DeepReadonly, type Ref } from 'vue'
 import i18n from '@/i18n'
-import type { ServerMessageMap } from '@taiji/shared'
+import type { Message, ServerMessageMap } from '@taiji/shared'
+import { SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS } from '@taiji/shared'
 import type { RenderItem } from '@taiji/core/domain/chat'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
@@ -37,9 +30,16 @@ import { useToast } from '@/composables/useToast'
  *  不越权补登记——与 runtime skill-injector 同款单一事实源）。 */
 export type SkillNoticeReason = ServerMessageMap['session.skillNotice']['reason']
 
-/** 单条 skill 注入提示（会话内存态，见文件头持久性声明）。 */
+/** reason 词表运行时守卫（值单源 = shared SKILL_NOTICE_REASONS）。 */
+const SKILL_NOTICE_REASON_SET: ReadonlySet<string> = new Set<string>(SKILL_NOTICE_REASONS)
+
+function isSkillNoticeReason(value: string): value is SkillNoticeReason {
+  return SKILL_NOTICE_REASON_SET.has(value)
+}
+
+/** 单条 skill 注入提示（内联行 entry；id = 记录 key，渲染源 = core 记录投影）。 */
 export interface SkillNoticeEntry {
-  /** 稳定渲染 key（virtua item key，`n-` 前缀与 renderKey 的 t-/s- 空间区分）= 去重签名。 */
+  /** 稳定渲染 key（virtua item key，`n-` 前缀与 renderKey 的 t-/s- 空间区分）= 记录幂等键。 */
   id: string
   /** 消息锚点 = appendUser 生成的 user message id（runtime 从发送文本 <!--taiji:msg:<uuid>--> 提取）。
    *  缺省 = 无锚点（steer/followUp / 纯文本消息），仅 toast 呈现不内联。 */
@@ -63,7 +63,7 @@ export function isDegradeReason(reason: SkillNoticeReason): boolean {
  *  entry 用 DeepReadonly：渲染层只读消费（分区内的 mutable 原型不经此类型外泄）。 */
 export type SkillNoticeStreamItem = RenderItem | { kind: 'skillNotice'; entry: DeepReadonly<SkillNoticeEntry> }
 
-/** per-session 分区状态：seen 做幂等去重，entries 是呈现数据（渲染只消费 entries）。 */
+/** per-session 分区状态：seen 做 toast 幂等去重，entries 是去重簿记（渲染源已迁记录投影）。 */
 // @data-owner #27 —— #27 skill 注入提示的 renderer 消费分区（live-only 瞬态，会话内存态
 // 不落盘；权威广播写入口/live-only 语义见登记表主表 #27 行，非第二写方）
 interface SkillNoticePartition {
@@ -180,7 +180,38 @@ export function interleaveSkillNoticeItems(
 }
 
 /**
- * MessageStream 侧组装封装：订阅 notice 流 + 把渲染项拼进对话流基准数组（streamItems）。
+ * 从投影的 skill-notice 系统消息派生内联行 entries。
+ *
+ * 渲染单一来源 = core 记录投影（notice{kind:'skill'} → skill-notice 系统消息，
+ * display:false 不进 systemNotice 通面）：记录层 key 幂等 + 随快照收敛，切回 / WS 重连 /
+ * 重开 session 后行稳定可得。原 live 分区（useSkillNoticeStream 的 partition）只是「每次
+ * 组件挂载新建的实例态 Map」，skill 帧发在 delivery 受理段、恰落 MessageStream 卸载/重挂
+ * 窗口时写入丢失——那正是真实机 F-R3 首断言恒红的根因，故渲染不再消费 live 分区
+ * （分区保留为 toast 簿记，见 useSkillNoticeStream）。
+ */
+export function skillNoticeEntriesOfMessages(messages: readonly Message[]): DeepReadonly<SkillNoticeEntry>[] {
+  const out: SkillNoticeEntry[] = []
+  for (const message of messages) {
+    if (message.customType !== SKILL_NOTICE_CUSTOM_TYPE) continue
+    const details = (typeof message.details === 'object' && message.details !== null ? message.details : {}) as Record<string, unknown>
+    const reason = details['reason']
+    if (typeof reason !== 'string' || !isSkillNoticeReason(reason)) continue
+    const rawSkills = Array.isArray(details['skills']) ? details['skills'] : []
+    const skills = rawSkills.filter((s): s is string => typeof s === 'string')
+    const clientUuid = typeof details['clientUuid'] === 'string' ? details['clientUuid'] : undefined
+    out.push({
+      id: message.id,
+      ...(clientUuid !== undefined ? { clientUuid } : {}),
+      reason,
+      skills,
+    })
+  }
+  return out
+}
+
+/**
+ * MessageStream 侧组装封装：从记录投影派生 notice 项 + 把渲染项拼进对话流基准数组
+ * （streamItems）。
  *
  * 从 MessageStream.vue 拆出（vue_rules_checker script ≤300 行规范；合并叠加后触线）。
  * [索引一致性硬约束] 返回的 streamItems 必须是 :data / lastUserTurnIdx / useStreamingPin /
@@ -190,8 +221,11 @@ export function interleaveSkillNoticeItems(
 export function useSkillNoticeStreamItems(
   sessionId: ComputedRef<string>,
   renderItems: ComputedRef<RenderItem[]>,
+  currentMessages: ComputedRef<readonly Message[]>,
 ): { streamItems: ComputedRef<SkillNoticeStreamItem[]> } {
-  const { notices } = useSkillNoticeStream(sessionId)
+  // live 订阅只承载 toast（失效类禁静默）；内联行渲染源 = 记录投影（下方 notices）。
+  useSkillNoticeStream(sessionId)
+  const notices = computed(() => skillNoticeEntriesOfMessages(currentMessages.value))
   const streamItems = computed(() => interleaveSkillNoticeItems(renderItems.value, notices.value))
   return { streamItems }
 }

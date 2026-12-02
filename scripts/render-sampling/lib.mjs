@@ -253,13 +253,26 @@ function diffPerformanceMetrics(before, after) {
 export async function beginLayerTreeWatch(page) {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('LayerTree.enable')
-  const seen = { commits: 0, peak: 0, last: 0 }
+  const seen = { commits: 0, peak: 0, last: 0, peakCommit: 0, peakLayers: [] }
   const onEvent = (params) => {
     seen.commits += 1
     const layers = params?.layers
     if (Array.isArray(layers)) {
       seen.last = layers.length
-      if (layers.length > seen.peak) seen.peak = layers.length
+      if (layers.length > seen.peak) {
+        seen.peak = layers.length
+        seen.peakCommit = seen.commits
+        // 峰值层摘要（不存 CDP 原始对象、不做额外 CDP 往返）：层数回归时用于区分「多出的
+        // 是动画/滚动提层」还是「正文块被整体提层」，不改变 peak 口径，也不污染采样时序。
+        seen.peakLayers = layers.map((layer) => ({
+          backendNodeId: layer?.backendNodeId ?? 0,
+          width: layer?.width ?? 0,
+          height: layer?.height ?? 0,
+          drawsContent: layer?.drawsContent ?? false,
+          invisible: layer?.invisible ?? false,
+          paintCount: layer?.paintCount ?? 0,
+        }))
+      }
     }
   }
   cdp.on('LayerTree.layerTreeDidChange', onEvent)

@@ -5,7 +5,9 @@
  * - key 幂等（重复投递 / 回放重叠段不产生第二行）；
  * - turn-stopped 的实体守卫（本回合已有 assistant **产出**——空占位不算，pi 1.0.0 早 abort 恒建占位；/ 已见非 abort 终态 → 不投影）；
  * - turn-truncated 按 details.stopReason 分流文案键；
- * - 未登记投影的 kind（stream-error / skill / fork / compacting-reason）
+ * - skill → skill-notice 系统消息投影（filelog-verify：内联行渲染源迁记录投影，
+ *   renderer useSkillNoticeStream.skillNoticeEntriesOfMessages 派生内联 entry）。
+ * - 未登记投影的 kind（stream-error / fork / compacting-reason）
  *   只入日志不投影（壳侧消费方迁移归后续枝）。
  *
  * 同时覆盖原 core 本地插入点退役后的等价行为（stream_warn 直插 / 停止·截断提示行直插）。
@@ -16,7 +18,7 @@ import { createChatStore, type ChatStoreInstance } from '../store'
 import { configureChatNoticeText, resetChatNoticeTextForTest } from '../effects/notice-text'
 import { resetNaturalTurnEndSeenForTest, __clearUnhandledFrameTypeWarnForTest } from '../effects/registry'
 import type { ServerMessage } from '@taiji/shared'
-import { PI_RESPAWN_NOTICE_CUSTOM_TYPE } from '@taiji/shared'
+import { PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE } from '@taiji/shared'
 
 let store: ChatStoreInstance
 let dispose: () => void
@@ -135,6 +137,28 @@ describe('message.notice 投影（chat-log T-b2）', () => {
       notices: [{ seq: 1, epoch: 1, kind: 'notice', key: 'n-mobile', payload: noticePayload('n-mobile', 'mobile-action', { text: '已停止子代理' }) }],
     })
     expect(store.getMessages('s1').map((message) => message.content)).toEqual(['已停止子代理'])
+  })
+
+  it('skill → skill-notice 系统消息（display:false 透明 + details 透传 + 畸形 reason 丢弃）', () => {
+    dispatch('s1', 'message.notice', noticePayload('n-skill-1', 'skill', {
+      details: { reason: 'skill_missing', skills: ['probe-a', 'probe-b'], clientUuid: 'u-abc' },
+    }))
+    const msgs = store.getMessages('s1')
+    expect(msgs).toHaveLength(1)
+    const projected = msgs[0]!
+    expect(projected.customType).toBe(SKILL_NOTICE_CUSTOM_TYPE)
+    expect(projected.role).toBe('system')
+    expect(projected.display).toBe(false)
+    expect(projected.details).toEqual({ reason: 'skill_missing', skills: ['probe-a', 'probe-b'], clientUuid: 'u-abc' })
+    // key 幂等：同 key 重复投递不产生第二行
+    dispatch('s1', 'message.notice', noticePayload('n-skill-1', 'skill', {
+      details: { reason: 'skill_missing', skills: ['probe-a'] },
+    }))
+    expect(store.getMessages('s1')).toHaveLength(1)
+    // 畸形 reason（缺省 / 非法词）不投影
+    dispatch('s1', 'message.notice', noticePayload('n-skill-2', 'skill', { details: { skills: ['x'] } }))
+    dispatch('s1', 'message.notice', noticePayload('n-skill-3', 'skill', { details: { reason: 'bogus_reason' } }))
+    expect(store.getMessages('s1')).toHaveLength(1)
   })
 
   it('mobile-action 缺 text → 不投影（RPC 契约要求正文）', () => {

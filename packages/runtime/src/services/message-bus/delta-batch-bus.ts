@@ -9,7 +9,6 @@
  */
 import type { ServerMessage } from '@taiji/shared'
 import type { SessionLogRegistry } from '../session-log/session-log.js'
-import { chatLogConfig, type ChatLogDeltaMode } from '../session-log/config.js'
 import type { BusClient } from './types.js'
 import type { SessionBusState } from './types.js'
 import { DeltaBatchCoalescer, toPendingDelta } from './delta-batch-coalescer.js'
@@ -36,12 +35,9 @@ export interface DeltaBatchBusHost { // oe-exempt:20261130:framework:ports/DI �
 }
 
 export class DeltaBatchBusAdapter {
-  /** delta 通道形态（启动读取一次；缺省 batch）。 */
-  readonly mode: ChatLogDeltaMode
   readonly coalescer: DeltaBatchCoalescer
 
   constructor(private readonly host: DeltaBatchBusHost, registry?: SessionLogRegistry) {
-    this.mode = chatLogConfig().deltaMode
     this.coalescer = new DeltaBatchCoalescer({
       sendTo: (sid, client, frame) => this.sendTo(sid, client as BusClient, frame),
       broadcast: (sid, frame) => this.host.broadcastLoggedRecord(sid, frame),
@@ -53,9 +49,9 @@ export class DeltaBatchBusAdapter {
     })
   }
 
-  /** 该帧是否走同拍合并（batch / both 模式的逐条 delta）。 */
+  /** 该帧是否走同拍合并（逐条 delta 恒折算进批；`message.delta_batch` 是唯一出站形态）。 */
   isCoalescedDelta(type: string): boolean {
-    return this.mode !== 'legacy' && (type === 'message.text_delta' || type === 'message.thinking_delta')
+    return type === 'message.text_delta' || type === 'message.thinking_delta'
   }
 
   /** 折算一条逐条 delta 进待发批（publish 的 delta 分支）。 */

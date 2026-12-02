@@ -173,6 +173,32 @@ export function parseSubagentDirective(content: unknown, details: unknown): Suba
  */
 export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
 
+/**
+ * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
+ * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
+ * 禁字面量漂移；词表登记在 extension-protocol system-notices/registry.ts。
+ */
+export const SKILL_NOTICE_CUSTOM_TYPE = 'skill-notice'
+
+/** skill 注入提示的失效/降级 reason 词表（runtime skill-injector 产出，details.reason）。 */
+export type SkillNoticeReasonKind =
+  | 'skill_missing'
+  | 'skill_read_failed'
+  | 'marker_malformed'
+  | 'mapping_unavailable'
+  | 'budget_exceeded'
+  | 'context_window_unavailable'
+
+/** reason 词表的运行时值（core 投影门禁与 renderer 派生守卫共用，禁各写一份字面量）。 */
+export const SKILL_NOTICE_REASONS: readonly SkillNoticeReasonKind[] = [
+  'skill_missing',
+  'skill_read_failed',
+  'marker_malformed',
+  'mapping_unavailable',
+  'budget_exceeded',
+  'context_window_unavailable',
+]
+
 /** 恢复提示条形态：restored = 恢复成功（T4 文案）；restoreFailed = 熔断终态（含重试按钮）。 */
 export type PiRespawnNoticeVariant = 'restored' | 'restoreFailed'
 

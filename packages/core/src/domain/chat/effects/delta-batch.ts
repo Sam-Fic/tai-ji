@@ -9,7 +9,7 @@
  *    （legacy `text_delta` 无偏移锚 → 陈旧 delta 瞬态错落到末位 assistant）。
  * 2. **一批一次 ref 赋值**：整帧的定位 / 门控 / 推入在同一趟完成，末尾 `commitMessages` 一次
  *    （`updateAssistantBlock` 是逐帧版；批处理不能逐 delta 调它，否则 N 次响应式触发，
- *    性能收益归零）。legacy 逐条路径不受影响（`TAIJI_CHAT_LOG_DELTA_MODE=legacy`）。
+ *    性能收益归零）。legacy 逐条通道已退役（design.md 未决点 U9），主会话 delta 只有本帧。
  * 3. **分块链表单点 join**：块内容住 `chunks: string[]` + `len`，渲染侧经 shared 的
  *    `joinBlockChunks` 单点 join（禁散落 `.join('')`）。
  *

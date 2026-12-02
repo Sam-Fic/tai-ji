@@ -82,7 +82,6 @@
 
 | 键 | 缺省值 | 生效方式 | 说明 |
 |---|---|---|---|
-| `TAIJI_CHAT_LOG_DELTA_MODE` | `batch` | 启动读取 | 沿用；`legacy` / `both` 的退役时点见 design.md 未决点 U9 |
 | `TAIJI_CHAT_LOG_ANCHOR_TURNS` | 退役 | — | 无锚窗口：快照窗口由 `session.history` 现有 `limitTurns` / `maxBytes` 决定 |
 | 尾读字节阈值（建议新增常量 `TAIL_READ_INLINE_MAX_BYTES`） | `256 KB`（256 × 1024 字节） | 代码常量，不设环境变量 | 单行超过阈值 → 确认帧省略 `entry`、不进 `JSON.parse`，只带 `{ordinal, entryId, type}`，正文经索引按需读。定档依据（前提簇 §1.3）：三个真实会话里最小的不误伤不含图行的 2 的幂阈值——不含图行实测最大 233 KB（compaction），128 / 192 KB 会误伤 compaction / custom / system 行。约定落在代码里（AGENTS.md「约定优先落在代码里」） |
 | 未配对行缓冲上限（建议新增常量） | 小整数（与单拍最多消息行数同量级） | 代码常量 | 超限即视为配对失败，走整体快照 |
@@ -90,7 +89,7 @@
 | 尾读耗时采样 | 恒开（debug 级） | 代码内固定 | 每拍 stat + read 耗时与读字节数；F-N1 的判读源 |
 | `TAIJI_LOG_LEVEL`（既有） | dev `debug` / prod `info` | 既有 | 本任务不改 tee 内容形态 |
 
-环境变量无新增。
+环境变量无新增；`TAIJI_CHAT_LOG_DELTA_MODE` 已按 design.md 未决点 U9 退役（legacy / both 删除后无通道可选，`message.delta_batch` 是唯一形态）。
 
 ## 存储
 
@@ -103,7 +102,7 @@
 
 ### runtime 进程内存状态（不落盘）
 
-- 位置：尾读器（建议新增 `packages/runtime/src/services/session/tail-reader.ts`）+ `InflightTracker` 的迁移落点 `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（现定义在 `session-log/session-log.ts:172`，与 `event-interpreter-block-tracker.ts` 同目录同命名）+ delta 模式配置的迁移落点 `packages/runtime/src/services/message-bus/delta-batch-config.ts`（现 `session-log/config.ts` 的 `ChatLogDeltaMode` / `parseChatLogDeltaMode`；`anchorTurns` 随 `TAIJI_CHAT_LOG_ANCHOR_TURNS` 退役，不迁）。
+- 位置：尾读器（建议新增 `packages/runtime/src/services/session/tail-reader.ts`）+ `InflightTracker` 的迁移落点 `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（现定义在 `session-log/session-log.ts:172`，与 `event-interpreter-block-tracker.ts` 同目录同命名）。delta 模式配置已随 U9 整体删除（无 legacy / both / batch 开关，`message.delta_batch` 是唯一形态），不存在迁移落点。
 - 形态：per-session `{ cursor: number, tailOrdinal: number, logIdentity: string, tailEntryId: string, pathVersion: { instance, n }, pendingConfirm: { key, role, digest, frame }[], unmatchedLines: ConfirmedEntry[], alias: Map<entryId, key>, inflight, notices: NoticeRecord[], fileChanges: FileChangeRecord[] }`。不保存任何 entry 副本（除未配对行缓冲这一有界的瞬态）。
 - 原子性：单线程事件循环内，每拍的「翻译 → 尾读 → 配对 → 转发」在同一同步段；快照装配两段式——同步段（尾读 → 文件尾为叶 → 选窗 → 附三段 → reply）无 await，leafId 核对的 `get_entries{since}` 在其后的异步段。
 - 损坏 / 漂移行为：畸形行 → warn + 游标不前进（下一拍重试，无定时器）；文件改写 → 游标重置 + `pathVersion.n` 递增 + 推送快照；配对失败 → warn + 推送快照；异步段 `get_entries` 返回 `Entry not found` → 退回最后一个 pi 已确认 entry id 重试一次（`trace-sync.ts:164-166` 判定先例），再失败或 RPC 失败 → 不做 leafId 核对 + warn，下一次快照再试。不做任何自动修复或轮询对账（ADR-0122 ⑦）。
@@ -186,7 +185,7 @@
 |---|---|
 | ADR-0205 / ADR-0206 | 原运行的两条交互层裁决（delta 同拍合并与偏移幂等；ack 事实驱动的合并），本设计原样复用 |
 | ADR-0208 | 对话流折叠门改回合级判定；`turnInFlight` 为其唯一输入 |
-| U1 / U8 / U9 | design.md「未决点」编号：U1 = user 消息重载 key 来源；U8 = 存量 `taijiMsgId` 字段；U9 = `TAIJI_CHAT_LOG_DELTA_MODE` 的 legacy / both 档 |
+| U1 / U8 / U9 | design.md「未决点」编号：U1 = user 消息重载 key 来源；U8 = 存量 `taijiMsgId` 字段；U9 = `TAIJI_CHAT_LOG_DELTA_MODE` 的 legacy / both 档（已退役） |
 | FL-24 / FL-25 / FL-28 | design.md「方案依赖的论据清单」编号：live 专任帧退役清单、pi `entry_appended` 的职责切分、在途状态模块迁移落点 |
 | I-xx / V-xx / INF-xx / E-xx / PR-xx | D2 分册编号：接口核实表行 / 接口簇论据核实行 / 接口簇未核实风险 / 环境簇论据核实行 / 前提簇未核实风险；合并表见 `fact-check.md` §2 / §3 / §5 |
 | C-data-12 / C-proc-08 | `docs/constraints.json` 既有约束：runtime 不向 pi JSONL 追加；pi 版本 bump 门禁 |

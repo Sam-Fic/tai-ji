@@ -12,8 +12,9 @@
  *
  * 挂载模式对齐 MessageStream-kind.test.ts：mock virtua（happy-dom 无布局）为全量渲染
  * scoped slot 的 stub，让模板 v-if 链对每项真实执行；chat deps mock 壳装配。
- * notice 触发走生产同一路径：api/events.dispatchSession（session 通道）——MessageStream 内
- * useSkillNoticeStream → useSessionEvents(events.on) 的真实订阅分发链路。
+ * notice 触发走生产同一路径：api/events.dispatchSession（session 通道）驱动 toast；
+ * message.notice 记录帧经 store 投影驱动内联行（publishSkillNotices 双发的两腿，与
+ * filelog-verify 的渲染源迁移一致）。
  *
  * 单文件多源合并（2 源同装载簇）：skill-notice-stream（本节，最大源）+ DetailPane.test
  * ——vitest 按测试文件隔离模块图，合并让全部用例共享一份组件树装载。DetailPane 节的
@@ -168,9 +169,26 @@ function skillNoticeMsg(payload: {
   return { type: 'session.skillNotice', seq: 1, payload }
 }
 
-/** 经生产分发路径注入一条 notice（session 通道 dispatchSession → events.on 订阅者）。 */
+/**
+ * 经生产双发路径注入一条 notice（publishSkillNotices 同款：session.skillNotice live 帧走
+ * session 通道驱动 toast；message.notice 记录帧经 store 投影驱动内联行——filelog-verify 起
+ * 内联行渲染源 = core 记录投影，key 幂等）。
+ */
 function injectNotice(payload: Parameters<typeof skillNoticeMsg>[0]): void {
   dispatchSession(payload.sessionId, skillNoticeMsg(payload))
+  const chat = useChatStore()
+  // key 由签名派生（生产侧 reconcile 回放重放同一帧同 key；幂等去重断言依赖这一点）
+  const key = `n-test-${payload.clientUuid ?? 'anon'}-${payload.reason}-${payload.skills.join(',')}`
+  chat.applyMessageEvent(payload.sessionId, {
+    type: 'message.notice',
+    payload: {
+      sessionId: payload.sessionId,
+      key,
+      kind: 'skill',
+      details: { reason: payload.reason, skills: payload.skills, ...(payload.clientUuid !== undefined ? { clientUuid: payload.clientUuid } : {}) },
+      afterOrdinal: 0,
+    },
+  } as unknown as ServerMessage)
 }
 
 describe('skill 注入提示呈现（u5）', () => {

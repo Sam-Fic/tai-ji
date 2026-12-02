@@ -210,8 +210,8 @@ function handleMessageUpdate(event: PiMessageUpdateEvent, sid: string): PiTransl
       // DeltaBuffer 合帧）保住 thinking 块的有序插入锚点；renderer 现状 handler 未消费该字段，多余字段无害。
       return deltaUpdateMessage('message.thinking_delta', sid, sub.delta, sub.contentIndex)
     case 'thinking_end':
-      // [过渡期] legacy 帧保持双发（message.thinking_end 携带 endTime，core 侧闭合标记与
-      // 时长派生的现状来源；退役随 perf-batch 枝的 TAIJI_CHAT_LOG_DELTA_MODE 收口）。
+      // legacy 帧仍双发（message.thinking_end 携带 endTime，core 侧闭合标记与时长派生的
+      // 现状来源；delta 通道已无 mode 开关，帧退役归独立枝裁决，不随 U9 删除）。
       // chat-log T-b1 追加 block-end 中间事件：思考块闭合全量体 → message.block_end 记录帧
       // （pi thinking_end 无 contentIndex——interpreter 按 FIFO 取本回合最早未闭合的思考块）。
       return [

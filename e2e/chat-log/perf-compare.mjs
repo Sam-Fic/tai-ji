@@ -13,10 +13,10 @@
  *   node e2e/chat-log/perf-compare.mjs --repo . --baseline docs/chat-log/baseline/perf-before.json --out .run/chat-log-artifacts/perf-after.json
  *
  * 基线采集（改造前，同一扩展版 lib 同口径）：
- *   node e2e/chat-log/perf-compare.mjs --repo . --collect-baseline docs/chat-log/baseline/perf-before.json --delta-mode legacy
+ *   node e2e/chat-log/perf-compare.mjs --repo . --collect-baseline docs/chat-log/baseline/perf-before.json
  *
  * runner 只认 --repo/--artifacts-dir/--name/--run-id/--timeout-ms/--data-dir/--scenario，
- * --baseline/--out/--collect-baseline/--delta-mode 由本壳译成 env 透给剧本（runner 的
+ * --baseline/--out/--collect-baseline 由本壳译成 env 透给剧本（runner 的
  * 位置参数扫描会把未知 flag 的值当成 scenario 路径，故不能原样转发）。
  *
  * 退出码原样转发 runner（pass=0 / degraded=0 / fail=1）；runner 侧 verdict.json 与
@@ -62,19 +62,17 @@ const argv = process.argv.slice(2)
 const baseline = flagValue(argv, 'baseline')
 const out = flagValue(argv, 'out')
 const collectBaseline = flagValue(argv, 'collect-baseline')
-const deltaMode = flagValue(argv, 'delta-mode')
 const commit = flagValue(argv, 'commit')
 
 if (collectBaseline !== undefined) process.env.TAIJI_VERIFY_PERF_OUT = collectBaseline
 if (baseline !== undefined) process.env.TAIJI_VERIFY_PERF_BASELINE = baseline
 if (out !== undefined) process.env.TAIJI_VERIFY_PERF_OUT = out
-if (deltaMode !== undefined) process.env.TAIJI_VERIFY_PERF_DELTA_MODE = deltaMode
 if (commit !== undefined) process.env.TAIJI_VERIFY_PERF_COMMIT = commit
 
 /** 其余参数原样转发（--repo / --artifacts-dir / --name / --run-id / --timeout-ms / --keep）。 */
 const passthrough = argv.filter((a, i) => {
-  if (a === '--baseline' || a === '--out' || a === '--collect-baseline' || a === '--delta-mode' || a === '--commit') return false
-  if (i > 0 && ['--baseline', '--out', '--collect-baseline', '--delta-mode', '--commit'].includes(argv[i - 1])) return false
+  if (a === '--baseline' || a === '--out' || a === '--collect-baseline' || a === '--commit') return false
+  if (i > 0 && ['--baseline', '--out', '--collect-baseline', '--commit'].includes(argv[i - 1])) return false
   return true
 })
 

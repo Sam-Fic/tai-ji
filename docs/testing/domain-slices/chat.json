@@ -41,6 +41,7 @@
       "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
       "packages/runtime/src/services/session/event-interpreter-compaction-record.ts",
       "packages/runtime/src/services/session/event-interpreter-compaction.ts",
+      "packages/runtime/src/services/session/event-interpreter-file-changes.ts",
       "packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts",
       "packages/runtime/src/services/session/event-interpreter-model-change-record.ts",
       "packages/runtime/src/services/session/event-interpreter-settled-delay.ts",
