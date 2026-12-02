@@ -122,7 +122,6 @@ export interface SessionHandlerContext extends MessageHandlerContext {
       targetId: string,
       content: string,
       clientUuid: string,
-      images?: Array<{ data: string; mimeType: string }>,
     ): Promise<EditResendOutcome>
     getWorkflowRunEvents?(sessionId: string, runId: string): Promise<WorkflowRunEventsReply>
     getWorkflowDag?(sessionId: string, runId: string): Promise<WorkflowDagReply>

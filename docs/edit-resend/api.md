@@ -14,7 +14,7 @@
 - args 解析规范（E-02）：pi 把命令名后首个空格起的原样余串作为 args 传入（ node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:1600-1604），不 trim、不折叠多空格；handler 必须以 `args.trim().split(/\s+/)` 解析（首 token = entryId，余为 label；尾随空格经 trim 消化）。handler 类型固定 `(args: string, ctx: ExtensionCommandContext) => Promise<void>`（ node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts:1133），返回值被 pi 丢弃，不能经返回值向 runtime 传结果。
 - 行为契约：`await ctx.navigateTree(entryId, { summarize: false, label })`——navigateTree 的 promise 必须在 handler 自身返回链上（写法契约，见设计文档 G13）；navigateTree 返回值经 pi rpc 包装只透出 `{cancelled}`（ node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js:240-248）。
 - 调用方：runtime `MessageDispatcher.sendSystemCommand` 旁路，`requireCommand` = `TAIJI_NAV_COMMAND`。前端 slash 浮层过滤 `__` 前缀，用户不可见。
-- 失败形态：handler 抛错只产生 pi extension error 事件，`prompt` 照常 resolve；调用方必须事后 `get_entries` 复核（设计文档 G05）。已知可见副作用（与撤回同款现状，登记不新增处理）：core 对 `extension.error{errorEvent:'command'}` 另弹「命令 /__taiji_nav__ 失败」toast（ packages/core/src/domain/chat/useChat.ts:391-429）。
+- 失败形态：handler 抛错只产生 pi extension error 事件，`prompt` 照常 resolve；调用方必须事后 `get_entries` 复核（设计文档 G05）。已知可见副作用（与撤回同款现状，登记不新增处理）：core 对 `extension.error{errorEvent:'command'}` 另弹「命令 /__taiji_nav__ 失败」toast（ packages/core/src/domain/chat/useChat.ts:444-472）。
 - 写入副作用：label 非空时 pi 追加一条 LabelEntry 到 session 文件尾（持久化锚）；文件其余字节不变。
 - 变化点：现状命令只接受 `<entryId>`、label 固定 `taiji:revoked`；本任务新增可选 `<label>` 与闭集校验。host-internals 是 npm 发布包 `@zhushanwen/pi-host-internals`，需 `.changeset/` patch 条目。
 
