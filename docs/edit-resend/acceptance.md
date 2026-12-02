@@ -1,11 +1,11 @@
 # 实机验收 case（tree-plant 运行 `edit-resend`）
 
-> 验收唯一仲裁。设计依据 = `docs/edit-resend/design.md`（目标编号 G01–G14、状态转移行、论据编号 E-xx 均指向该文件）。
-> 探针命令以任务仓根为 cwd。探针脚本随交付物入库，落点 `scripts/probes/edit-resend/`，并按 `docs/testing/e2e-map.json` 强制登记（Q4 已裁决：新 rule `E2E-EDITRESEND-01`；`scripts/` 是看护根，探针文件与登记同 commit，否则 pre-commit 拦截）。
+> 验收唯一仲裁。设计依据 = docs/edit-resend/design.md（目标编号 G01–G14、状态转移行、论据编号 E-xx 均指向该文件）。
+> 探针命令以任务仓根为 cwd。探针脚本随交付物入库，落点 `scripts/probes/edit-resend/`，并按 docs/testing/e2e-map.json 强制登记（Q4 已裁决：新 rule `E2E-EDITRESEND-01`；`scripts/` 是看护根，探针文件与登记同 commit，否则 pre-commit 拦截）。
 
 ## 执行口径
 
-- **真机 case**（T1、T2、B1、B2、R1）：真实 Electron 进程树 + 真实 runtime 子进程 + 真实 pi 子进程 + 真实扩展装载，经 verify-taiji 的隔离实例装配（`.agents/skills/verify-taiji/SKILL.md` §1.1b mock-http 通道：`createInstance({ llm: { responses } })`）。选 mock-http 而非 faux 的原因：本任务的核心判据是「模型请求体不含旧消息」，只有 mock-http 通道把每次请求的 messages 记录在 `instance.mockLlm.requests`。每个探针自建实例名与数据目录，结束后 `dispose`（关 mock server + 删自建数据目录）。
+- **真机 case**（T1、T2、B1、B2、R1）：真实 Electron 进程树 + 真实 runtime 子进程 + 真实 pi 子进程 + 真实扩展装载，经 verify-taiji 的隔离实例装配（ .agents/skills/verify-taiji/SKILL.md §1.1b mock-http 通道：`createInstance({ llm: { responses } })`）。选 mock-http 而非 faux 的原因：本任务的核心判据是「模型请求体不含旧消息」，只有 mock-http 通道把每次请求的 messages 记录在 `instance.mockLlm.requests`。每个探针自建实例名与数据目录，结束后 `dispose`（关 mock server + 删自建数据目录）。
 - **轻量 case**（B3–B12、S1）：进程内驱动真实实现 + 只读外部事实。B3–B9 以脚本化的 `IPiEngine` 替身替代 pi 子进程，其余依赖（`SessionDeliveryRegistry`、`MessageDispatcher` 的 hook 与内核提交、`EditResendOrchestrator`）全部真实；判定读 reply 对象、替身收到的 `prompt()` 调用序、内核条目状态、hold 释放后的出站事实。B10 以脚本化 `chatApi` 端口替身驱动真实 `createUseChat` 与真实 chat store。B12 与 B10 同形态（chat store + 端口替身），另以预置内核条目三态（queued / in-flight / 失败）驱动双态路由两分支。B11 以记录调用的 `pi` 对象驱动真实 `registerHostCommands`。单测层（vitest）属 `testCommand`，不在本表。
 - **哨兵约定**：探针每通过一条断言输出一行 `PASS <哨兵>`；任一断言失败输出 `FAIL <哨兵>` 并以非 0 退出。
 - **可重跑**：每个探针自建实例、自建会话、自清理；不写仓库工作区、不占固定端口。共享资源键 `taiji-dev-instance` 使真机 case 在同一次并发运行内串行。
@@ -72,11 +72,11 @@
 | B11 | NAV_PROMISE_CHAINED | handler 返回的 promise 在 `navigateTree` 的 promise resolve 之前不 settle | 手控 deferred |
 | B12 | NONDELIVERED_TARGET_CANCEL_RESEND | store 预置未送达内核条目（queued / in-flight / 失败三态逐一）为编辑目标时，`delivery.cancel` 被调用且 `chatApi.editAndResend`（树回退 RPC）未被调用，普通发送受理记账路径完成 | chat store / 端口替身调用记录 |
 | B12 | DELIVERED_TARGET_TREE_REWIND | 目标条目 `state === 'delivered'`（或无内核条目）时，`chatApi.editAndResend` 被调用且 `delivery.cancel` 未被调用 | 端口替身调用记录 |
-| S1 | PI_UNTOUCHED | `git diff --name-only main...HEAD` 不含 `pnpm-lock.yaml`、任何 `package.json`、`patches/`、`node_modules/` | git |
+| S1 | PI_UNTOUCHED | `git diff --name-only main...HEAD` 不含 `pnpm-lock.yaml`、任何 package.json、`patches/`、`node_modules/` | git |
 | S1 | NO_SESSION_TREE_SUBSCRIPTION | `packages/runtime/src/**` 非注释代码无 `session_tree` 字面量 | 源码扫描 |
 | S1 | NO_NAVIGATE_TREE_RPC | `packages/runtime/src/**` 无 `navigate_tree` 字面量 | 源码扫描 |
-| S1 | NO_TIMER_IN_NEW_PATHS | `edit-resend-orchestrator.ts`、`session-tree-snapshot.ts`、host-commands.ts 与 `useChat.ts` 的 `editAndResend` 函数体无 `setTimeout` / `setInterval` / `Date.now()` 比较 / `timeout` 字样 | 源码扫描 |
-| S1 | NAV_PROMISE_CHAINED | host-commands.ts 中 `navigateTree` 调用带 `await` | 源码扫描 |
+| S1 | NO_TIMER_IN_NEW_PATHS | packages/runtime/src/services/session/edit-resend-orchestrator.ts、packages/runtime/src/services/session/session-tree-snapshot.ts、host-commands.ts 与 packages/core/src/domain/chat/useChat.ts 的 `editAndResend` 函数体无 `setTimeout` / `setInterval` / `Date.now()` 比较 / `timeout` 字样 | 源码扫描 |
+| S1 | NAV_PROMISE_CHAINED | extensions/taiji/host-internals/src/host-commands.ts 中 `navigateTree` 调用带 `await` | 源码扫描 |
 
 ## 目标 ↔ case 覆盖对照
 
@@ -98,3 +98,13 @@
 | G14 | 无 | 不可机验：注释语义人读；人工验收点见设计文档「用户可见结果清单」末行 |
 
 接口核实表（fact-check.md，D2 产物）每行至少被一条 case 覆盖：E-01/E-05/E-16/E-22/E-23 → T1、T2；E-02/E-04/E-14 → B11、T1；E-03 → B5；E-06/E-10/E-11/E-12/E-13/E-29 → B1、B3–B9、R1；E-07 → B3、B4；E-08/E-09 → B7、B9；E-15/E-17/E-18/E-19/E-20 → T1、B10；E-21 → B2；E-24 → R1、B11；E-25 → T1、T2、B1、B2、R1；E-26/E-27/E-34 → S1；E-28 → B11；E-31 → B10；E-35 → B12（双态路由）；E-30、E-32、E-36 → 无 case（命名依据 / 风险登记 docs/todo / 约束登记裁决）；E-33 已删除（D2：前提失效，无 case）。
+
+### 编号对照
+
+| 编号 | 含义 |
+|---|---|
+| T1 / T2 | trunk 真机 case：T1 = 端到端、T2 = 持久性 |
+| B1–B19 | 分枝 case（busy-guard / failure-paths / edit-label 守卫族） |
+| R1 | 撤回回归 case（verify-taiji 剧本 p1-chat-revoke） |
+| S1 | 静态不变量扫描 case |
+| D2 | 论据核实阶段编号 |

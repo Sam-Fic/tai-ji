@@ -6488,6 +6488,10 @@
         {
           "kind": "probe",
           "ref": "scripts/probes/edit-resend/r1-05-bare-uuid-aligned.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/edit-resend/pi-nav-label-anchor.mjs"
         }
       ],
       "trigger": "on-diff",

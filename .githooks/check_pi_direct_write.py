@@ -188,6 +188,10 @@ ALLOWLIST: dict[str, str] = {
     # JSONL 本体）。
     "scripts/probes/edit-resend/_realpi-lib.mjs": "edit-resend 真机探针装配：tmp 树 pi 配置两写点（登记表 §4 ㉒）",
     "scripts/probes/edit-resend/c08-real-pi-identity.mjs": "edit-resend 真机探针装配：tmp 树 pi 配置两写点（登记表 §4 ㉒）",
+    # 登记表 §4 ㉓（edit-resend wave-4，探针迁入仓内）：真/合成双模探针向 mkdtemp
+    # tmp 树写 pi 配置 models.json / settings.json 与 synthetic 扩展 fixture（pi
+    # 进程启动前装配，非 session JSONL 本体）。
+    "scripts/probes/edit-resend/pi-nav-label-anchor.mjs": "edit-resend 探针 fixture：tmp 树 pi 配置两写点 + synthetic 扩展 fixture（登记表 §4 ㉓）",
 }
 
 # ---------------------------------------------------------------------------
