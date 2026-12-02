@@ -153,7 +153,7 @@ catalog-bridge.ts:28-41）：
 |---|---|
 | R1-R12 | design.md「开关与状态转移」表行号 |
 | R-a～R-f、R-e1-R-e3 | 上游风险编号与 D1b 新增风险（fact-check.md 论据表与未核实风险节承载） |
-| K1-K5、开放点 1-5 | design.md 关键设计决策与裁决登记项（开放点 3 仍待用户最终表态） |
+| K1-K5、开放点 1-5 | design.md 关键设计决策与裁决登记项（全部已裁决落定） |
 | G2/G3/G7/G8/G10 | design.md 目标清单编号 |
 | P-d、C1-x、C3-x | D2 核实判定与新发现编号（fact-check.md 论据表行内定义） |
 | T2-T7、B2、B4、L1-L3 | acceptance.md 实机 case 编号 |

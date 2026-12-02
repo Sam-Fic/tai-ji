@@ -37,7 +37,7 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 | B1 | OpenDesign 附加段实例化：对 opendesign 添加两实例 → model.list 含 opendesign-2 且模型清单 = taiji 模板快照（非 pi catalog getBuiltinModels 路径）；凭据注入与删除链语义同 trunk | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-opendesign.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b1 --json | exit:0 | opendesign-support | | 真机 | | taiji-dev-instance |
 | B2 | 同 id 撞名守卫（R-e）：预置 models.json 含与实例同 id 条目 + provider-instances.json 同 id 实例 → 启动后目录来源单一确定、无双条目、base 不受影响；合成优先级按设计文档状态转移表裁决实装 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-collision.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b2 --json | exit:0 | failure-guards | | 真机 | | taiji-dev-instance |
 | B3 | zcode 镜像包含实例（开放点 5 已裁决：按推荐确认，包含实例）：预置实例 → 触发 zcode provider 同步 → zcode 侧 provider 清单含实例条目且 key 与 provider-instances.json 一致 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-zcode-mirror.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b3 --json | exit:0 | zcode-mirror | | 真机 | | taiji-dev-instance,zcode-cli |
-| B4 | OAuth-only provider 守卫（开放点 3，默认建议一期不支持 + 明确提示；裁决支持则本 case 改写为 oauth 实例正逆向对）：对 openai-codex（oauth-only）触发新建实例 → 入口拒绝并呈现不支持提示，provider-instances.json 无半成品条目 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-oauth-guard.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b4 --json | exit:0 | oauth-boundary | | 真机 | | taiji-dev-instance |
+| B4 | OAuth-only provider 守卫（已裁决一期不支持：拒绝 + 提示 + 无半成品）：对 openai-codex（oauth-only）触发新建实例 → 入口拒绝并呈现不支持提示，provider-instances.json 无半成品条目 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-oauth-guard.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b4 --json | exit:0 | oauth-boundary | | 真机 | | taiji-dev-instance |
 | L1 | 阴性静态扫描 models.json（本轻量形态替代的真机路径 = T2 的 C 通道「models.json 无实例条目」断言，供快速回归）：扫描 runtime 源码断言 models.json 写路径（models-store 写入口）不含实例 id/实例 apiKey 的写入分支 | node scripts/provider-instances/static-pi-files-clean.mjs --check models | exit:0;contains:models-json-clean | pi-files-hygiene | | 轻量 | | |
 | L2 | 阴性静态扫描 auth.json（本轻量形态替代的真机路径 = T2/T4 的 C 通道「auth.json 无实例凭据条目」断言，供快速回归）：扫描源码断言 auth.json 写路径（auth-storage 写入口）的键域不含实例 id | node scripts/provider-instances/static-pi-files-clean.mjs --check auth | exit:0;contains:auth-json-clean | pi-files-hygiene | | 轻量 | | |
 | L3 | 存储单源静态扫描：扫描源码断言 provider-instances.json 路径常量的写操作只出现在 runtime service 单一文件，extensions/ 侧对该文件只读（方案骨架第 1 条 + C-ext-32 单点一致性） | node scripts/provider-instances/static-single-writer.mjs | exit:0;contains:single-writer-ok | pi-files-hygiene | | 轻量 | | |
@@ -64,7 +64,7 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 ## 覆盖对账（D1 前半自检）
 
 - 目标 → case 落点全表：G1→T2/T3；G2→L1/L3（+T2 真机 C 通道）；G3→L2（+T2/T4 真机 C 通道）；G4→T3；G5→B1；G6→T2/T6；G7→T4/T5；G8→T2/B1；G9→B4；G10→B3。无「不可机验」目标行；唯一不可自动机验子项 = 真实推理连通性（G1 子项），登记为人工验收点（用户可见结果清单第 5 行）。
-- 待定 case：B4（开放点 3，用户质询中未终裁——裁决若与默认建议相反，case 重写而非删除（正向语义翻转））；B3（开放点 5）已裁决按推荐确认（包含实例），case 语义不变；G10 目标行已按裁决落定。
+- 待定 case：无（B4 开放点 3 已裁决一期不支持，case 语义维持）；B3（开放点 5）已裁决按推荐确认（包含实例），case 语义不变；G10 目标行已按裁决落定。
 - fact-check 对账接口：上游 F1-F8/R-a-R-f 的 case 覆盖映射由 D1b 建档 fact-check.md 时逐行补「覆盖 case」列（本表已按编号预留：F7→T5、R-a→T4、R-b→T7、R-c→T6、R-e→B2、开放点 1→T3、开放点 5→B3、开放点 3→B4）。D2 定稿：case 断言与核实事实无矛盾（T2「模型集 = base 模型集」在 K2 采纳 C1-1 简化后语义不变、构造性成立），本表 case 行零改动；C1-8 负向护栏（实例行 kind='instance' 不入 catalog 刷新集）为增强建议，登记于 fact-check 论据表，D3 实装 scenario 时对齐。
 
 ## 编号对照
@@ -73,6 +73,6 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 |---|---|
 | G1-G10 | design.md 目标清单编号 |
 | F7、R-a、R-b、R-c、R-e | 上游会话分析（运行目录存档）登记编号，判定与证据由 fact-check.md 论据表承载 |
-| 开放点 1/3/4/5 | design.md 裁决登记项（1/4/5 已裁决落定——对应 case 无需重写；开放点 3 待用户最终表态，B4 维持现状） |
+| 开放点 1/3/4/5 | design.md 裁决登记项（全部已裁决落定——对应 case 均无需重写） |
 | card-07 | 修剪阶段发现卡片编号（尾注引用的修剪对账项，非本文档定义） |
 | trunk、opendesign-support、failure-guards、zcode-mirror、oauth-boundary、pi-files-hygiene | design.md 树形拆分枝名（关联列取值） |
