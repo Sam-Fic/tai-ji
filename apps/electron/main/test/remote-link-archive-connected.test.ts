@@ -7,8 +7,8 @@
  *
  * 运行：cd apps/electron/main && npx vitest run test/remote-link-archive-connected.test.ts
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { archiveConnectedState } from '../remote-link/archive-connected.js'
@@ -57,13 +57,24 @@ describe('archiveConnectedState', () => {
     expect(new RemoteHostStore({ safeStorage: fakeSafeStorage, dataDir }).listViews()).toHaveLength(1)
   })
 
-  it('存档写盘失败不传播（只读目录：仅告警，best-effort 语义）', () => {
-    const store = makeStore()
-    archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'h', port: 1, token: TOKEN, save: true }, 'h', 1, TOKEN, 'n')
-    // dataDir 从未创建 = 写盘必败；函数不抛（调用方在连接成功路径上）
-    const ok = (): void => {
-      archiveConnectedState(store, () => 1, null, { kind: 'record', recordId: 'nope' }, 'h', 1, TOKEN, 'n')
+  it('存档写盘失败不传播（真只读目录：仅告警，best-effort 语义——R2-复审-2 修正前提）', () => {
+    // 真只读目录（R2-复审-2：mkdtemp 出来的目录可写，save 会成功，「失败不传播」是空洞断言）：
+    // chmod 0500 后 recordConnected → commit → persist 必抛 EACCES；摘掉 chmod 行本断言红
+    const roDir = mkdtempSync(join(tmpdir(), 'remote-link-archive-ro2-'))
+    chmodSync(roDir, 0o500)
+    const store = new RemoteHostStore({ safeStorage: fakeSafeStorage, dataDir: roDir })
+    expect(() => store.save({ name: 'x', host: '127.0.0.1', port: 1, token: TOKEN })).toThrow()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const ok = (): void => {
+        archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'h', port: 1, token: TOKEN, save: true }, 'h', 1, TOKEN, 'n')
+      }
+      expect(ok).not.toThrow()
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('存档回写失败'))
+    } finally {
+      warnSpy.mockRestore()
+      chmodSync(roDir, 0o700)
+      rmSync(roDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
-    expect(ok).not.toThrow()
   })
 })
