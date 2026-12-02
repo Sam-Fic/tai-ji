@@ -52,6 +52,12 @@ export interface SessionFoldState {
   inflightMessages: Map<string, Message>
   notices: Map<string, NoticeRecord>
   fileChanges: Map<string, FileChangeRecord>
+  /**
+   * [prune A2-5] 尚未 dispatch 过的变更集记录 key（记录 upsert 时登记，dispatch 后清空）：
+   * 重建投影只派发脏记录——每条确认对全部历史记录逐条重派 `message.file_changes` 的
+   * O(记录数×确认数) 放大不再存在。快照整体替换（规则 1）走全量派发入口，不经过本集合。
+   */
+  dirtyFileChangeKeys: Set<string>
   aliases: Map<string, string>
   closedBlocks: Set<string>
   closedTools: Set<string>

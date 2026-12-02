@@ -531,6 +531,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         inflightMessages: new Map(),
         notices: new Map(),
         fileChanges: new Map(),
+        dirtyFileChangeKeys: new Set(),
         aliases: new Map(),
         closedBlocks: new Set(),
         closedTools: new Set(),
@@ -575,7 +576,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return -1
   }
 
-  function rebuildFileLogProjection(sessionId: string, st: SessionFoldState): void {
+  /**
+   * [prune A2-5] fileChanges 派发分流：incremental（默认）只派发 dirtyFileChangeKeys 里的
+   * 脏记录——记录 upsert 时登记、派发后清空，每条确认的重建不再对全部历史记录逐条重派
+   * `message.file_changes`（记录数 N 随会话龄只增，N×K 次派发全部落在渲染主线程）；
+   * full 仅限整表重建入口（规则 1 快照整体替换，st.fileChanges 换新表后消费方需要全量
+   * 重投影）。F-R3 保真：每条记录的每次内容变化恰好派发一次（full 或 dirty）。
+   */
+  function rebuildFileLogProjection(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental' = 'incremental'): void {
     const next = [
       ...persistentMessagesOf(st),
       ...st.pending.values(),
@@ -596,12 +604,25 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       next.splice(insertAt, 0, message)
     }
     commitMessages(messages, sessionId, truncateToolOutputBatch(next.map((message) => ({ ...message }))))
-    for (const record of st.fileChanges.values()) {
+    if (mode === 'full') {
+      st.dirtyFileChangeKeys.clear()
+      for (const record of st.fileChanges.values()) {
+        dispatchMessageEventTo(sessionId, {
+          type: 'message.file_changes',
+          payload: { sessionId, ...fileChangePayloadOf(record) },
+        })
+      }
+      return
+    }
+    for (const key of st.dirtyFileChangeKeys) {
+      const record = st.fileChanges.get(key)
+      if (record === undefined) continue
       dispatchMessageEventTo(sessionId, {
         type: 'message.file_changes',
         payload: { sessionId, ...fileChangePayloadOf(record) },
       })
     }
+    st.dirtyFileChangeKeys.clear()
   }
 
   /**
@@ -877,7 +898,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       // （确认帧不复位 turnInFlight，唯一复位点是下一个 turn_complete），切回一次即卡死。
       setTurnInFlight(sessionId, false)
     }
-    rebuildFileLogProjection(sessionId, st)
+    // [prune A2-5] 规则 1 整体替换后唯一的全量派发点（fileChanges 段换新表，消费方需要
+    // 全量重投影）；其余重建一律走增量派发。
+    rebuildFileLogProjection(sessionId, st, 'full') // PRUNE2-A2-5-INCREMENTAL-DISPATCH
     if (window) setHistoryWindow(sessionId, window)
     lruTouch(sessionId)
   }
@@ -909,6 +932,15 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
     const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
     const rawEntry = payload['entry']
+    // [prune wave2 防御] 畸形确认帧形状守卫（波次 1 报告遗留第 1 条）：message 类 entry 在场
+    // 但 message 缺失 / role 非字符串时，投影派生（applyEntry 读 message.role）会抛 TypeError
+    // 并炸掉整条 route-inbound 链——显式丢弃 + warn（fail-visible），不进投影。非 message 类
+    // entry（custom / bashExecution / model_change 等自有形状）不经此判定，照常投影。
+    if (isRecord(rawEntry) && (rawEntry['type'] === 'message' || rawEntry['type'] === undefined)
+      && (!isRecord(rawEntry['message']) || typeof rawEntry['message']['role'] !== 'string')) {
+      console.warn('[chat] entry_appended with malformed message shape dropped', { sessionId, entryId, ordinal }) // PRUNE2-A2-5-SHAPE-GUARD
+      return
+    }
     if (isRecord(rawEntry) && isRecord(rawEntry['message']) && rawEntry['message']['role'] === 'toolResult'
       && typeof rawEntry['message']['toolCallId'] === 'string') {
       st.closedTools.add(rawEntry['message']['toolCallId'])
@@ -1352,6 +1384,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
           fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
           isFullSet: payload['isFullSet'] === true,
         })
+        st.dirtyFileChangeKeys.add(recordKey) // PRUNE2-A2-5-INCREMENTAL-DISPATCH
         rebuildFileLogProjection(sessionId, st)
         return
       }
