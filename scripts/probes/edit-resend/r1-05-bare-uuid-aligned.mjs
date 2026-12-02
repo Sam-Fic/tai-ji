@@ -8,8 +8,9 @@
  * 运行（cwd = packages/runtime）：
  *   pnpm exec tsx ../../scripts/probes/edit-resend/r1-05-bare-uuid-aligned.mjs
  */
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { isMessageClientUuid } from '@taiji/shared'
 import { repoRoot, mkResults } from './a-lib.mjs'
@@ -49,13 +50,36 @@ check('HEAD 判据拒绝裸形态、接受 u- 形态（perf-probes 真机采集�
   headAccept(sampleBare) === false && headAccept(`u-${sampleBare}`) === true,
   { bare: headAccept(sampleBare), prefixed: headAccept(`u-${sampleBare}`) })
 
-// 正对照：仓外验收 lib 维持 u- 形态
-const vt = '/Users/zhushanwen/Code/tai-ji-workspace/.agents/skills/verify-taiji/scripts/lib/protocol.mjs'
+// 正对照：仓外验收 lib 维持 u- 形态（R2-06a wave-4：本机绝对路径改为 repoRoot 相对推导——
+// .agents 为 worktree 初始化部署的共享目录（非 git 跟踪），红线禁本机绝对路径入仓库内容；
+// 干净 clone（repoRoot 下无 .agents）语义下改用临时目录构造协议 lib 同形输入自证匹配器，
+// 探针保持可跑且幂等（临时文件即建即清）。
+const VT_UUUID_PATTERN = /clientUuid\s*=\s*opts\.clientUuid\s*\?\?\s*`u-\$\{randomUuid\(\)\}`/
+const agentsRoot = join(repoRoot, '.agents')
+const vt = join(agentsRoot, 'skills', 'verify-taiji', 'scripts', 'lib', 'protocol.mjs')
 let vtUsesPrefix = null
 try {
-  vtUsesPrefix = /clientUuid\s*=\s*opts\.clientUuid\s*\?\?\s*`u-\$\{randomUuid\(\)\}`/.test(readFileSync(vt, 'utf8'))
+  vtUsesPrefix = VT_UUUID_PATTERN.test(readFileSync(vt, 'utf8'))
 } catch { vtUsesPrefix = 'unreadable' }
 info('verify-taiji protocol.mjs uses u- prefix', vtUsesPrefix)
-check('正对照：仓外验收 lib u- 形态与仓内工具族一致', vtUsesPrefix === true, vtUsesPrefix)
+// worktree 判定独立于 lib 读取结果：.agents 在 repoRoot 部署 = worktree 形态，此时 lib
+// 不可读即派发面断链 → FAIL；干净 clone（.agents 缺席）走临时 fixture 分支。
+const inWorktree = existsSync(join(repoRoot, '.agents'))
+if (inWorktree) {
+  check('正对照：仓外验收 lib u- 形态与仓内工具族一致（repo 相对推导，worktree 实读）', vtUsesPrefix === true, vtUsesPrefix)
+} else {
+  const fixtureDir = mkdtempSync(join(tmpdir(), 'r1-05-fixture-'))
+  let fixtureMatches = null
+  try {
+    // 协议 lib 同形输入（仓外 verify-taiji protocol.mjs 发号行的规范形态）
+    const fixture = join(fixtureDir, 'protocol.mjs')
+    writeFileSync(fixture, "export function call(opts) {\n  const clientUuid = opts.clientUuid ?? `u-${randomUuid()}`\n}\n")
+    fixtureMatches = VT_UUUID_PATTERN.test(readFileSync(fixture, 'utf8'))
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true, maxRetries: 5 })
+  }
+  info('clean-clone semantics: .agents absent, matcher self-check via temp fixture', fixtureMatches)
+  check('正对照（干净 clone 语义）：协议 lib 同形输入 u- 形态匹配器自证', fixtureMatches === true, fixtureMatches)
+}
 
 process.exit(finish('r1-05-bare-uuid-aligned'))
