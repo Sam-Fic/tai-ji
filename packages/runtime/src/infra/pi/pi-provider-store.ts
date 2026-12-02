@@ -38,66 +38,10 @@ import { isInvalidProvider } from './pi-provider-repair.js'
 import type { ProviderId, ProviderInstance } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID } from '@taiji/shared'
 
-// ── 类型定义（对齐 pi models.json / settings.json 的 schema）────
-
-export interface PiModelDefinition {
-  id: string
-  name?: string
-  api?: string
-  baseUrl?: string
-  reasoning?: boolean
-  /** model 级启停（W1）。省略时默认 true，向上兼容存量数据。 */
-  enabled?: boolean
-  input?: Array<'text' | 'image'>
-  contextWindow?: number
-  maxTokens?: number
-  headers?: Record<string, string>
-  cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
-  compat?: Record<string, unknown>
-  thinkingLevelMap?: Record<string, string | null>
-}
-
-export interface PiProviderConfig {
-  name?: string
-  baseUrl?: string
-  apiKey?: string
-  api?: string
-  /** 认证方式（寄生字段，仅存量数据兼容读）。A1 后权威存 config/providers.json（TaijiProviderStore）。 */
-  authMethod?: 'api_key' | 'oauth' | 'env_var' | 'ambient'
-  /** provider 级启停（W1）。省略时默认 true，向上兼容存量数据。 */
-  enabled?: boolean
-  headers?: Record<string, string>
-  authHeader?: boolean
-  models?: PiModelDefinition[]
-  modelOverrides?: Record<string, Record<string, unknown>>
-  /**
-   * Coding Plan 额度查询配置（寄生字段，仅存量数据兼容读）。
-   * A1 后权威存 config/providers.json（TaijiProviderStore），models.json 不再写入；
-   * 此字段仅供迁移（stripParasiticFields）与迁移失败窗口的双读回退读取。
-   */
-  quota?: {
-    /** 用户手动指定的 fetcher id（省略时 QuotaService 自动按 baseUrl/name 匹配）。 */
-    fetcher?: string
-    /** 是否启用额度查询。 */
-    enabled: boolean
-    /** cookie 类 provider 的 cookie 是否已写入 secrets（布尔态，明文不入 models.json）。 */
-    cookieSet?: boolean
-    /**
-     * api-key 类 provider 是否有 Coding Plan 专属 API Key（明文存 secrets，不写 models.json）。
-     * 未设置/false = 复用 provider.apiKey。
-     */
-    apiKeySet?: boolean
-  }
-}
-
-export interface PiModelsConfig {
-  providers: Record<string, PiProviderConfig>
-}
-
-// services 层消费方别名（pi 词汇边界：PiXxx 类型只许 infra/pi 内部命名，消费方
-// 经别名取只读快照视图——readModels/getProviderConfig 返回值的引用形态）
-export type ProviderConfigView = PiProviderConfig
-export type ModelsConfigView = PiModelsConfig
+// 类型定义抽至 pi-provider-model-types.ts（本文件行数预算）；原路径 re-export 保持
+// import 路径不变（消费方零改动）。
+import type { PiModelDefinition, PiModelsConfig, PiProviderConfig } from './pi-provider-model-types.js'
+export type { ModelsConfigView, PiModelDefinition, PiModelsConfig, PiProviderConfig, ProviderConfigView } from './pi-provider-model-types.js'
 
 export type { PiSettings } from './pi-settings-store.js'
 

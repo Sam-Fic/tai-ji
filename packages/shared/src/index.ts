@@ -670,8 +670,7 @@ export {
   PI_THINKING_LEVELS,
   isPiLaunchPreset,
 } from './pi-preset'
-export type { UpdateSource, UpdateSourcePref, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
-export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
+export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE, type UpdateSource, type UpdateSourcePref, type LatestReleaseInfo, type ReleaseAsset, type UpdateStage, type UpdateState, type IProxyConfig, type UpdateSettings, type UpdateErrorPayload, type ProxyTestResult, type LaunchResultStatus, type LaunchResult, type UpdateCheckResult, type UpdateInstallResult } from './update'
 // 用量统计类型（W1 数据层）
 export type { UsageMetrics, UsageRow, UsageStatsResult } from './usage-stats'
 // Composer 生成指标类型 SSOT（帧 session.stats_update /

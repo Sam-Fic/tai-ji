@@ -22,6 +22,7 @@
       "packages/runtime/src/services/provider-catalog-refresh.ts",
       "packages/runtime/src/services/provider-catalog.ts",
       "packages/runtime/src/services/provider-config-helper.ts",
+      "packages/runtime/src/services/provider-config-ports.ts",
       "packages/runtime/src/services/provider-extra-model-sync.ts",
       "packages/runtime/src/services/provider-extras-store.ts",
       "packages/runtime/src/services/provider-header-redaction.ts",

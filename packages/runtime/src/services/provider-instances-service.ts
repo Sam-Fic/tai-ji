@@ -23,7 +23,6 @@
  */
 import { AGGREGATION_PROVIDER_ID, type ProviderId, type ProviderInstance } from '@taiji/shared'
 import type { IConfigStore } from './ports/config.js'
-import type { AuthStorage } from './auth/auth-storage.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
 import { isCatalogProvider } from './provider-catalog.js'
 import {
