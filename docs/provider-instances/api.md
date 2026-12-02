@@ -27,7 +27,7 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 不新增第二明文通道——前提 = 凭据 resolver 第三源（provider-instances store，只读消费）接入
 `resolveProviderApiKeyRaw`（源优先级单点 = sources 数组，provider-credential-resolver.ts:255-268）。
 **第三源位次定稿：auth.json → instances → models.json（插位次 2）**——pi 实际生效序 = stored（auth.json）
-> 扩展注册 apiKey > models.json apiKey（provider-composer.js:208-210），resolver 四消费形态（reveal /
+> 扩展注册 apiKey > models.json apiKey（@pi/dist/core/provider-composer.js:208-210），resolver 四消费形态（reveal /
 hasProviderCredential / listIds / zcode 凭据）须与 pi 生效序同序才能守住「显示 = 生效」；错序在撞名异常态
 （首实例 id=base id 且 base 为 custom 条目、或手工编辑 R-e）会产生「显示 A、实际用 B」。D2 撤销初稿
 「auth.json → models.json → instances」建议（簇核实 F-1）。实现义务：resolver 头注释 sources 声明段
@@ -144,7 +144,7 @@ catalog-bridge.ts:28-41）：
 7. zcode 镜像重同步（按 id 1:1 移除，开放点 5 裁决后生效；zcode-provider-sync.ts:134 豁免先例形态）
 8. 广播 `config.providerUpdated`（protocol.ts:1877 帧族）→ 前端列表即时更新
 
-模型注册侧撤销：unregisterProvider 同步生效（上游 F3，model-runtime.js:675-681）——pi 侧无文件残留可清，
+模型注册侧撤销：unregisterProvider 同步生效（上游 F3，@pi/dist/core/model-runtime.js:675-681）——pi 侧无文件残留可清，
 实例删除的 pi 面收敛 = 下次会话加载不再注册（运行中 session 至下次加载，R11 快照语义）。
 
 ## 编号对照
