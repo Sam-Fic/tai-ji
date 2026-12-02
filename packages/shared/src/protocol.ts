@@ -237,6 +237,11 @@ export type ClientMessageType =
   // 归 session 域而非 delivery 域——语义是 session 树操作不是投递操作；在途态由 UI 路由
   // 既有 delivery.cancel（D6 统一入口，RPC 层不合并），错开两域职责。
   | 'session.revokeMessage'
+  // session.editAndResend（edit-resend 设计）：已送达 / 无内核条目目标的「树内回退 + 重发」
+  // 单 RPC（runtime EditResendOrchestrator 编排：定位 → __taiji_nav__ 回退 → 复核 → 经
+  // 投递内核投递编辑后文本）。归 session 域同 revokeMessage 先例；与 delivery.edit（在途
+  // 队列条目原位编辑）是两个功能（Q3 裁决维持本命名，区别在 docs/edit-resend/api.md）。
+  | 'session.editAndResend'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写迁 WS（session 数据单一出口归 runtime）。
   // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移；
   // session.writeSegments 追加/覆盖 segments.json sidecar。原 main IPC handler，现 runtime session-service。
@@ -545,7 +550,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'runtime.readiness', 'runtime.restart',
   // ── session 域 ──
   'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.compactBackground', 'session.create',
-  'session.delete', 'session.deleteByCwd', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
+  'session.delete', 'session.deleteByCwd', 'session.editAndResend', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
   'session.fork', 'session.getAgentCallFilePath', 'session.getAgentCallHistory', 'session.getCommands',
   'session.getContext', 'session.getGenStats', 'session.getMessageCount', 'session.getPlanState',
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
@@ -1155,6 +1160,19 @@ export interface ClientMessageMap {
   // （chat store appendUser 无前缀校验）——撤回分派对 uuid 形态目标走裸标记通道 b 收编
   // （见 revoke-orchestrator locateTarget）。
   'session.revokeMessage': { sessionId: string; targetId: string }
+  // session.editAndResend（edit-resend 设计）：targetId = 被编辑 user 消息 id 原样（live 态
+  // `u-<uuid>` clientUuid / 基线与重开态 pi entryId，形态分派定位 = 撤回同款 locateTarget）。
+  // content = 编辑后文本（segmentsToPrompt 产物 + 富消息的 msg-id-mapper 标记，与 delivery.submit
+  // 同一文本构造）；clientUuid = 新消息 id（内核条目 id 与出站标记身份源，与 delivery.submit 同义）。
+  // segments 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理：全仓零生产者，
+  // 唯一调用方恒传 undefined——删除而非保留死参数）。
+  'session.editAndResend': {
+    sessionId: string
+    targetId: string
+    content: string
+    clientUuid: string
+    segments?: Segment[]
+  }
   // session.history 参数（D4 中期分页协议，u6-paging-protocol）：
   // - 不带 cursor：最近窗口（u4b 双预算现状）——「打开/切入 session」与 hydrate 通路。
   // - 带 cursor：游标翻页——cursor = turn 边界锚点 entryId（renderer 当前窗口最早消息的
@@ -1870,6 +1888,9 @@ export type ServerMessageType =
   // session.revokeMessage（消息撤回设计 D2/D8）：revokeMessage RPC 的 reply type（与 request
   // 同名——delivery.* / session.subscribe 同款 payload 消费型同名模式）。
   | 'session.revokeMessage'
+  // session.editAndResend（edit-resend 设计）：editAndResend RPC 的 reply type（与 request
+  // 同名，payload 消费型同名模式同 revokeMessage 先例）。
+  | 'session.editAndResend'
   | 'project.loaded'
   // project 写命令四件套的 reply type（connection-datasync-ssot §6.6，与 request 同名——
   // preset.create / session.revokeMessage 同款 payload 消费型同名模式）：payload =
@@ -2491,6 +2512,17 @@ export interface SessionSetProjectMutationReply {
 export const TAIJI_NAV_COMMAND = '__taiji_nav__'
 
 /**
+ * `__taiji_nav__` 可选 label 参数的「编辑重发」取值（edit-resend 设计表 3 N1）：runtime
+ * 编辑重发编排经 `/${TAIJI_NAV_COMMAND} <entryId> ${TAIJI_NAV_LABEL_EDITED}` 触发 pi
+ * navigateTree，LabelEntry 以本值落盘——文件审计能区分「用户撤回」（taiji:revoked）与
+ * 「用户编辑后重发」（本值）。闭集另一成员 'taiji:revoked' = 撤回调用点缺省值（单参形态
+ * 字节不变），由 host-internals handler 同构字面量维护（host 包不能 import @taiji/shared，
+ * 双侧同步纪律同 TAIJI_NAV_COMMAND）；闭集校验与生产消费方登记（GROUPS）随 edit-label
+ * 枝交付（Q1）。
+ */
+export const TAIJI_NAV_LABEL_EDITED = 'taiji:edited'
+
+/**
  * session.revokeMessage 的错误码闭集（消息撤回设计 §3.3 D8 错误规格表——字面量与
  * 触发条件逐字对齐；改码须先改设计表再同步此处，renderer 呈现按码分流）。
  */
@@ -2522,6 +2554,29 @@ export type RevokeMessageErrorCode =
 export type SessionRevokeMessageReply =
   | { sessionId: string; revoked: true; content: string }
   | { sessionId: string; revoked: false; error: RevokeMessageErrorCode }
+
+/**
+ * session.editAndResend 的 reply（edit-resend 设计 / docs/edit-resend/api.md）。
+ *
+ * 成功形态：edited:true + submit——树已回退并复核通过，编辑后文本已被投递内核受理；
+ * submit 与 delivery.submit 的 reply 同构（DeliverySubmitReply：clientUuid / state / lane /
+ * 可选 isCommand），内核出站在 hold 释放边沿发生（revoking hold 挂起），reply 不等送达。
+ * 错误形态：edited:false + error 失败码闭集（P-04-01 wave-1 修复新增第七码 'content-blocked'
+ * ——编辑稿载荷形态守卫：trim 后以 `/` 开头的命令形态文本（images 形态攻击面已随 P-07-5
+ * wave-1 链路删除，守卫只判命令形态）；发生在进 revoking hold 之前，零树操作零投递。
+ * 其余六码复用 RevokeMessageErrorCode——busy / no-mapping / extension-missing / nav-failed /
+ * pi-reclaimed / workflow-running：busy / no-mapping / workflow-running 发生在受理之前
+ * （零受理零树操作）；c2 重排后 extension-missing / pi-reclaimed / nav-failed 发生在受理
+ * 之后——已受理条目由编排 finally 撤销（撤销未兑现时升级 nav-failed 不确定族，R1-02）。
+ * reason（P-05-04 wave-1 修复新增，可选）= runtime
+ * 侧失败原因短句（编排失败点自述），前端失败 toast 的原因段数据源；缺席时前端按码回退
+ * 默认短句。领域回执不走统一 error envelope（撤回同款判据）；
+ * BeforeSend hook 否决与内核未接线走 error envelope（message_blocked / delivery_unsupported，
+ * 与 delivery.submit 同码），由 core 消费侧按 envelope 码分流。
+ */
+export type SessionEditAndResendReply =
+  | { sessionId: string; edited: true; submit: DeliverySubmitReply }
+  | { sessionId: string; edited: false; error: RevokeMessageErrorCode | 'content-blocked'; reason?: string }
 
 /**
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
@@ -3020,6 +3075,11 @@ export interface ServerMessageMapBase {
   // payload 消费型）。形状见 SessionRevokeMessageReply——成功 = revoked:true + 消息原文
   //（草稿回填，D7）；错误 = revoked:false + error 六码闭集（D8 错误规格表 SSOT）。
   'session.revokeMessage': SessionRevokeMessageReply
+  // session.editAndResend（edit-resend 设计）：editAndResend RPC 的 reply（与 request 同名，
+  // payload 消费型）。形状见 SessionEditAndResendReply——成功 = edited:true + submit（与
+  // delivery.submit reply 同构的受理回执，内核出站在 hold 释放边沿发生）；错误 =
+  // edited:false + error 六码闭集（复用 RevokeMessageErrorCode，全部发生在投递之前）。
+  'session.editAndResend': SessionEditAndResendReply
   // ── delivery 域四 RPC reply（投递所有权内核 D5，u-contracts；与 ClientMessageMap request 同名配对）──
   'delivery.submit': DeliverySubmitReply
   'delivery.cancel': DeliveryCancelReply
@@ -4073,6 +4133,10 @@ export interface ReplyPayloadMap {
   // session.revokeMessage（消息撤回设计 D2/D3）：payload 消费型——renderer 读 revoked/content
   //（成功 → 重新拉取 session.history + 草稿回填，reply 即成功信号）与 error 六码（按 D8 呈现列分流）。
   'session.revokeMessage': ServerMessageMap['session.revokeMessage']
+  // session.editAndResend（edit-resend 设计）：payload 消费型——core 读 edited/submit
+  //（成功 → 受理记账：appendUser + inflight + pendingSend）与 error 六码（失败收敛：重拉
+  // history + 编辑稿回填，完整收敛表随 failure-paths 枝）。
+  'session.editAndResend': ServerMessageMap['session.editAndResend']
   'config.sessions': ServerMessageMap['config.sessions']
   // session.importCandidates / session.import（docs/design/import-session.md（已删除，git 可追溯）§3.3 D5）：reply 与 request 同名
   'session.importCandidates': ServerMessageMap['session.importCandidates']

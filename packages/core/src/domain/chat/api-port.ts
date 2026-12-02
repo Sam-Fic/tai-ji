@@ -11,7 +11,7 @@
  * getHistory 返回类型用内联结构（{ messages; truncated; loadedTurns; totalTurnsEstimate }），
  * 不依赖 chat 域的 HistoryResult（保持 core 平台无关）。
  */
-import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionRevokeMessageReply, BashDispatchReceipt } from '@taiji/shared'
+import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionRevokeMessageReply, SessionEditAndResendReply, BashDispatchReceipt } from '@taiji/shared'
 
 // delivery DTO 具名类型（投递所有权内核 D5，u-contracts 契约）：shared 根入口已收编
 // （u3a 落地），本文件 re-export 供域内消费方沿用既有 import 路径（./api-port）。
@@ -72,6 +72,21 @@ export interface ChatApiPort {
    * useChat 消费侧经 shared revoke-restore 处理）。
    */
   revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply>
+  /**
+   * 编辑重发（session.editAndResend RPC，edit-resend 设计）。实现同样在 chat 域，经本端口
+   * 暴露给 chat 域编辑链路（useChat.editAndResend 的树回退路径——双态路由的已送达 / 无内核
+   * 条目分支，难点 8）。reply 判别字段 edited：成功臂 submit = 内核受理回执（受理记账数据面）；
+   * 失败臂 error 复用撤回六码闭集 + content-blocked（P-04-01 wave-1）+ reason 短句
+   *（P-05-04 wave-1，全部发生在投递之前）；hook 否决 / 内核未接线走 error
+   * envelope（reject），由消费侧按 envelope 码分流收敛族。
+   */
+  editAndResend(
+    sessionId: string,
+    targetId: string,
+    content: string,
+    clientUuid: string,
+    segments?: Segment[],
+  ): Promise<SessionEditAndResendReply>
   /**
    * 撤回在途条目（delivery.cancel RPC，D6 统一入口的在途路由路径）。撤回入口（UserBubble）对
    * 内核派生视图 state 未 delivered 的消息路由到本 RPC（两段式收回：内核删除 + clear_queue 分拣），

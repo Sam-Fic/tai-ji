@@ -12,11 +12,13 @@
  * - __taiji_get_system_prompt__（Trace 视图「现取当前值」通道）→ pi.appendEntry
  *   写 taiji:current-system-prompt custom entry（fullText/charCount/fetchedAt 形状）
  * - __taiji_nav__（消息撤回信令，ADR-0076 D1）→ handler 以显式 await 把
- *   ctx.navigateTree(entryId, {summarize:false, label:'taiji:revoked'}) 的 promise
+ *   ctx.navigateTree(entryId, {summarize:false, label}) 的 promise
  *   纳入自身返回链——写法契约判别断言（deferred sentinel 时序判别）：handler 返回
  *   promise（非 undefined）且其 settle 严格晚于 navigateTree 的 sentinel settle
  *   （fire-and-forget 花括号体：同步体返回 undefined / async 无 await 体先 settle，
- *   两违禁形态均在断言处红）
+ *   两违禁形态均在断言处红）；label 闭集 ['taiji:revoked','taiji:edited'] fail-closed
+ *   （edit-resend 四哨兵：DEFAULT_LABEL_REVOKED / EDIT_LABEL_PASSTHROUGH /
+ *   LABEL_CLOSED_SET_ENFORCED / NAV_PROMISE_CHAINED）
  *
  * [HISTORICAL] session tree 导航命令（旧品牌时期命名）及其测试随命令删除一并移除
  * （2026-08-31，桥接对端 runtime 消费端已在 monorepo 时代删除）；随消息撤回设计
@@ -145,7 +147,7 @@ describe("index.ts wiring SDK 契约", () => {
     expect(Number.isNaN(Date.parse(String(data.fetchedAt)))).toBe(false);
   });
 
-  it("__taiji_nav__ → 调 ctx.navigateTree 参数三件套逐字（entryId 直传 / summarize:false / label:'taiji:revoked'）", async () => {
+  it("__taiji_nav__ DEFAULT_LABEL_REVOKED：缺省（无第二参）→ navigateTree 参数三件套逐字（entryId 直传 / summarize:false / label:'taiji:revoked'）", async () => {
     const ext = await loadExtension();
     const h = createWiringHarness();
     ext(h.pi);
@@ -159,7 +161,7 @@ describe("index.ts wiring SDK 契约", () => {
     });
   });
 
-  it("__taiji_nav__ handler 把 navigateTree 的 promise 纳入自身返回链（D1 写法契约判别：返回 promise 非 undefined 且 settle 严格晚于 navigateTree——非 fire-and-forget）", async () => {
+  it("__taiji_nav__ NAV_PROMISE_CHAINED：handler 把 navigateTree 的 promise 纳入自身返回链（D1 写法契约判别：返回 promise 非 undefined 且 settle 严格晚于 navigateTree——非 fire-and-forget）", async () => {
     const ext = await loadExtension();
     const h = createWiringHarness();
     ext(h.pi);
@@ -202,5 +204,47 @@ describe("index.ts wiring SDK 契约", () => {
       summarize: false,
       label: "taiji:revoked",
     });
+  });
+
+  // [edit-resend] 两参形态：args 切分（trim + 空白折叠，E-02 pi 不 trim 由 handler 消化），
+  // 第二 token = label 透传（taiji:edited 落 LabelEntry 审计锚，闭集内值）。
+  it("__taiji_nav__ EDIT_LABEL_PASSTHROUGH：两参 taiji:edited → label 透传且 summarize:false（编辑重发信令）", async () => {
+    const ext = await loadExtension();
+    const h = createWiringHarness();
+    ext(h.pi);
+    const { ctx, navigateTree } = createCtx();
+    // 尾随空格形态：pi 原样余串（不 trim）——handler trim + split 消化（E-02 探针 P-args 同形态）
+    await runCommand(h, "__taiji_nav__", "msg-entry-3 taiji:edited  ", ctx);
+
+    expect(navigateTree).toHaveBeenCalledTimes(1);
+    expect(navigateTree).toHaveBeenCalledWith("msg-entry-3", {
+      summarize: false,
+      label: "taiji:edited",
+    });
+  });
+
+  // [edit-label] label 闭集 fail-closed（设计非功能表）：闭集外值在 handler 抛错且
+  // navigateTree 未被调用——任意文本不落 session 文件 LabelEntry（B11 哨兵
+  // LABEL_CLOSED_SET_ENFORCED；跨进程字面量一致性另由 check-cross-process-literals GROUPS 机检）。
+  it("__taiji_nav__ LABEL_CLOSED_SET_ENFORCED：非闭集 label → 抛错且 navigateTree 未被调用（fail-closed，任意文本不落 LabelEntry）", async () => {
+    const ext = await loadExtension();
+    const h = createWiringHarness();
+    ext(h.pi);
+    const { ctx, navigateTree } = createCtx();
+
+    await expect(runCommand(h, "__taiji_nav__", "msg-entry-4 not-a-label", ctx)).rejects.toThrow(
+      /label must be one of \[taiji:revoked, taiji:edited\]/,
+    );
+    expect(navigateTree).not.toHaveBeenCalled();
+  });
+
+  it("__taiji_nav__ 空 args → 抛错且 navigateTree 未被调用（pi 只发 extension error 事件，runtime 复核兜 nav-failed）", async () => {
+    const ext = await loadExtension();
+    const h = createWiringHarness();
+    ext(h.pi);
+    const { ctx, navigateTree } = createCtx();
+
+    await expect(runCommand(h, "__taiji_nav__", "   ", ctx)).rejects.toThrow();
+    expect(navigateTree).not.toHaveBeenCalled();
   });
 });

@@ -56,6 +56,8 @@ testid 以组件 template 内 `data-testid` / `test-id` 属性为准（下表为
 | `submit-btn` | CreateBranchModal.vue | 新建分支提交按钮 |
 | `composer-box` | Composer.vue | composer 容器（Landing + Panel 态都有） |
 | `msg-revoke-button` | packages/ui `UserBubble.vue` | hover user 气泡显示；生成中 `aria-disabled=true` + title「生成中，停止后可撤回」（消息撤回，ADR-0076） |
+| `msg-edit-button` | packages/ui `UserBubble.vue` | hover user 气泡显示（仅最后一条 user turn、非生成中）；点击进入编辑态（编辑重发 edit-resend） |
+| `user-bubble-edit-composer` / `user-bubble-edit-cancel` / `user-bubble-edit-submit` | renderer `UserBubbleEditComposer.vue` | 编辑态简化 composer 容器 / 取消 / 提交（已有条目补登记） |
 
 ## 4. 状态机（useNewTaskFlow）
 

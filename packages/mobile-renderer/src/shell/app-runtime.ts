@@ -67,6 +67,9 @@ const chatApiPort: ChatApiPort = {
   // 撤回已送达消息（session.revokeMessage RPC，消息撤回 D2）：实现在 session 域，
   // 经端口暴露给 useChat.revokeMessage 的已送达分支（与 subagentAction 的跨域暴露同理）
   revokeMessage: (sid, targetId) => sessionApi.revokeMessage(sid, targetId),
+  // [edit-resend] 树回退路径 RPC（session.editAndResend，chat 域实现；桌面 chatApiPort 同款装配）
+  editAndResend: (sid, targetId, content, clientUuid, segments) =>
+    chatApi.editAndResend(sid, targetId, content, clientUuid, segments),
   // 撤回在途条目（delivery.cancel RPC，内核 D6 统一入口的在途路由路径）
   cancelDelivery: (sid, clientUuid) => chatApi.cancelDelivery(sid, clientUuid),
   abort: chatApi.abort,
@@ -474,6 +477,8 @@ export const __testing = {
   errorBarToast,
   /** SessionApiPort 装配断言出口（[u-renderer-entry] 归档 RPC 透传等端口成员形状锁定） */
   sessionApiPort,
+  /** ChatApiPort 装配断言出口（edit-resend 树回退 RPC 透传等端口成员形状锁定） */
+  chatApiPort,
 }
 
 /** 当前激活 session（响应式） */

@@ -88,7 +88,7 @@ let dom = { shikiPre: 0, shikiSpans: 0, codeChars: 0, sid: '', mdRenders: 0, raf
 try {
   await ensureGuiOnSession(cdp, sid)
 
-  const clientUuid = crypto.randomUUID()
+  const clientUuid = `u-${crypto.randomUUID()}`
   await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
   console.log('[probe] prompt submitted, streaming with unavailable worker...')
 
