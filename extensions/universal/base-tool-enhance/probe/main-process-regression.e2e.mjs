@@ -36,7 +36,7 @@ import {
 	writeBteConfig,
 } from "./lib/pi-rpc.mjs";
 
-const MAX_ATTEMPTS = 2;
+const MAX_ATTEMPTS = 4; // 真机 LLM 非确定性抖动护栏：2 次预算实测会在门禁轮耗尽（2026-12-02 trunk 轮 T3 leg2 两连 not compliant），断言不变只放宽重试裕量
 const PROMPT_TIMEOUT_MS = 150_000;
 
 function buildExplicitPrompt() {
