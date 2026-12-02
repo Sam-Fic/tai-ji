@@ -109,6 +109,15 @@ import {
   type QuotaStateCleaner,
 } from './provider-config-helper.js'
 import {
+  createProviderInstance,
+  updateProviderInstance,
+  deleteProviderInstance,
+  setProviderInstanceEnabled,
+  type ProviderInstancesServiceDeps,
+  type CreateProviderInstanceInput,
+  type UpdateProviderInstanceInput,
+} from './provider-instances-service.js'
+import {
   refreshProviderCatalogs as refreshProviderCatalogsImpl,
   type CatalogRefreshResult,
 } from './provider-catalog-refresh.js'
@@ -208,6 +217,13 @@ export class ConfigService implements IConfigService {
      * （生产恒注入；既有测试不关心 codemode 域可不传，同 llmRetrySettings 形态）。
      */
     private codemodeSettings?: ICodemodeSettings,
+    /**
+     * provider-instances.json 唯一读写者（provider-instances 设计）。可选注入：未注入时
+     * 实例四 RPC 抛错（生产恒注入；同 resolver() 访问器先例——少参构造 + 调实例方法 =
+     * 构造错误，报错指向恢复动作）；listProviders / isInstancesStoreCorrupted 未注入时
+     * 降级零实例行 / false（向后兼容，与「未注入 = 零实例」的 listProviders 契约一致）。
+     */
+    private providerInstancesStore?: ProviderInstancesServiceDeps['store'] & { isCorruptedSync(): boolean },
   ) {}
 
   /**
@@ -261,7 +277,7 @@ export class ConfigService implements IConfigService {
 
   listProviders(): ProviderInfo[] {
     // 显式检查 = 恒注入前提（组合根 index.ts 装配序测试锁定；M2fg 删降级后无回退）
-    return listProvidersImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver())
+    return listProvidersImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), this.providerInstancesStore)
   }
 
   /**
@@ -350,6 +366,50 @@ export class ConfigService implements IConfigService {
 
   async removeProviderByKind(providerId: string, kind: 'catalog' | 'custom'): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }> {
     return removeProviderByKindImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), providerId, kind, this.quotaStateCleaner)
+  }
+
+  // ── Provider 实例（provider-instances 设计，委托 provider-instances-service）────
+
+  /** 实例 store 显式检查访问器（同 resolver() 先例：生产恒注入前提，消费点统一断言）。 */
+  private instancesStore(): ProviderInstancesServiceDeps['store'] & { isCorruptedSync(): boolean } {
+    if (!this.providerInstancesStore) {
+      throw new Error(
+        '[config-service] providerInstancesStore 未注入：实例 CRUD 需要实例存储唯一读写者（provider-instances 设计）。恢复：在组合根构造 ConfigService 时注入 ProviderInstancesStore；若调用点与实例无关，改用不触实例方法的实例',
+      )
+    }
+    return this.providerInstancesStore
+  }
+
+  /** 实例编排依赖装配（生产组合根单例同源注入；测试构造点按需替换）。 */
+  private instancesDeps(): ProviderInstancesServiceDeps {
+    return {
+      store: this.instancesStore(),
+      configStore: this.configStore,
+      authStorage: this.authStorage,
+      extrasStore: this.providerExtrasStore,
+      credentialResolver: this.resolver(),
+      quotaStateCleaner: this.quotaStateCleaner,
+    }
+  }
+
+  async createProviderInstance(input: CreateProviderInstanceInput): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }> {
+    return createProviderInstance(this.instancesDeps(), input)
+  }
+
+  async updateProviderInstance(providerId: string, patch: UpdateProviderInstanceInput): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }> {
+    return updateProviderInstance(this.instancesDeps(), providerId, patch)
+  }
+
+  async deleteProviderInstance(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }> {
+    return deleteProviderInstance(this.instancesDeps(), providerId)
+  }
+
+  async setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }> {
+    return setProviderInstanceEnabled(this.instancesDeps(), providerId, enabled)
+  }
+
+  isInstancesStoreCorrupted(): boolean {
+    return this.providerInstancesStore?.isCorruptedSync() ?? false
   }
 
   getProvider(providerId: string): { apiKey?: string; name?: string; type?: string; baseUrl?: string; models?: unknown[]; enabled?: boolean } | undefined {

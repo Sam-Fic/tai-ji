@@ -83,12 +83,12 @@ import { appendProcessEscapeLog, isContainedStreamError } from './infra/system/u
 import { trash, trashDirectory } from './infra/system/trash.js'
 
 import { ProcessManager } from './infra/pi/process-manager.js'
-import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
+import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, initProviderInstancesReader, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
 // engine-provider-unification u2：pi→zcode provider 启动同步接线（路径拼装 + D7 降级
 // 包装收敛在该模块——组合根 import 即执行 main()，降级分支抽独立模块才可单测，
 // run-extras-migration 同族先例）。
 import { createZcodeProviderMirrorSync, runZcodeProviderStartupSync, type ZcodeProviderStartupSyncDeps } from './services/zcode-provider-sync-wiring.js'
-import { getExtensionsDir, getNpmDir, getTmpDir, getProviderExtrasPath } from './infra/pi/pi-paths.js'
+import { getExtensionsDir, getNpmDir, getTmpDir, getProviderExtrasPath, getConfigDir } from './infra/pi/pi-paths.js'
 import { getPiGlobalAgentDir, syncBundledResources } from './infra/pi/pi-maintenance.js'
 import { runCodemodeStartupMigration } from './infra/pi/pi-codemode-settings.js'
 import { PiConfigStore } from './infra/pi/pi-config-store.js'
@@ -182,6 +182,8 @@ import { readExtrasWithFallback } from './services/migration/provider-extras-mig
 import { runProviderExtrasMigration } from './services/migration/run-extras-migration.js'
 import { migrateProviderEnabledToWhitelist } from './services/migration/legacy-provider-migration.js'
 import { TaijiProviderStore } from './services/provider-extras-store.js'
+import { ProviderInstancesStore } from './services/provider-instances-store.js'
+import { getProviderInstancesPath } from '@taiji/shared/provider-store-paths'
 import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
 // M3（relay-spawn-transport §3.4.3）：subagent control server——引擎进程 spawn 权收归
 // runtime 的承接面（u-m3-control）。env 注入在 process-manager（getControlSpawnEnv，
@@ -496,6 +498,9 @@ async function main(): Promise<void> {
   const configStore = new PiConfigStore()
   // TaijiProviderStore：config/providers.json 唯一读写者（组合根单例，下方注入迁移/ConfigService/QuotaService）。
   const providerExtrasStore = new TaijiProviderStore(getProviderExtrasPath())
+  // ProviderInstancesStore：provider-instances.json 唯一读写者（provider-instances 设计，
+  // 组合根单例；路径公式 SSOT = getProviderInstancesPath，含明文凭据 → store 内部 0600）。
+  const providerInstancesStore = new ProviderInstancesStore(getProviderInstancesPath(getConfigDir()))
   // step2（provider 级 enabled → enabledModels 白名单）先于 A1-2：A1-2 会剥除 enabled
   // 字段，先跑保住启停语义。后台序列的 migrateProviderConfig 会再调 step2，幂等 no-op。
   await migrateProviderEnabledToWhitelist(configStore)
@@ -572,8 +577,13 @@ async function main(): Promise<void> {
     authService: { getCredential: (providerId: string) => authService.getCredential(providerId) },
     authStorage,
     configStore,
+    // 实例凭据第三源（provider-instances 设计；位次 2，理由见 resolver sources 声明段）
+    instances: providerInstancesStore,
   })
   initProviderCredentialResolver(providerCredentialResolver)
+  // provider-instances 设计：findValidDefaultModel 的实例副路径判定源（模块级 init，同上
+  // 先例；装配序早于任何 findValidDefaultModel 调用）。
+  initProviderInstancesReader(providerInstancesStore)
   // U3/D4 ④ 路由默认可用性判定注入（模块级 init，同上先例）：default 承载路由条目时
   // findValidDefaultModel 的聚合分支经本判定 pass-through / fallback 重选。判定 =
   // 路由条目存在且 enabled（routes 段，extras store 磁盘权威）且路由扩展未禁用（D9 ③——
@@ -586,9 +596,10 @@ async function main(): Promise<void> {
   })
   // providerExtrasStore 注入：setProvider 的 authMethod 改写 providers.json（A1-5 写侧切换）。
   // providerCredentialResolver（D3 链 5 接线）：listProviders 的凭据判定经唯一通道批量 sync 版。
+  // providerInstancesStore（provider-instances 设计）：实例 CRUD + listProviders 实例源。
   // 第 7 参 undefined = quotaStateCleaner 占位（QuotaService 构造后经 setQuotaStateCleaner
   // 后置回填，同 setCredentialWriter 模式）；第 8 参 codemodeSettings（codemode 设计 D1）。
-  const configService = new ConfigService(effectiveRoot, configStore, authStorage, providerExtrasStore, llmRetrySettings, providerCredentialResolver, undefined, codemodeSettings)
+  const configService = new ConfigService(effectiveRoot, configStore, authStorage, providerExtrasStore, llmRetrySettings, providerCredentialResolver, undefined, codemodeSettings, providerInstancesStore)
   // ADR-0021 §1 一次性迁移：旧版本 skill 路径存在 settings.json.skills，
   // 首启用时提升为 discovery.json SSOT。幂等：discovery 已有数据则 no-op。
   // D8-1 位置判断（perf W29，06 §5 m-7 结论）：保持 listen 前同步执行——

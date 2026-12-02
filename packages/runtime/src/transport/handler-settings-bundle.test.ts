@@ -1263,6 +1263,7 @@ function mockCtx_m6(modelService: unknown) {
       getScopedModels: vi.fn(() => []),
       // M4/RT-3#4：config.getProviders reply 携带 models.json 降级态标志
       isModelsStoreCorrupted: vi.fn(() => false),
+      isInstancesStoreCorrupted: vi.fn(() => false),
     },
     sessionService: {},
     modelService,
@@ -1739,6 +1740,7 @@ function makeBroker(appInfo: { appVersion: string; piVersion: string }) {
       listProviders: vi.fn(() => []),
       // M4/RT-3#4：buildProviderListMsgs 读降级态标志（config.providers 帧新增字段）
       isModelsStoreCorrupted: vi.fn(() => false),
+      isInstancesStoreCorrupted: vi.fn(() => false),
       loadSkills: vi.fn(() => []),
       loadAgents: vi.fn(() => []),
       getSkillPathScopes: vi.fn(() => ({ projectPaths: [], globalPaths: [] })),
@@ -1806,6 +1808,7 @@ function makeBroker_m2(modelService: unknown, appInfo = { appVersion: '1.2.3', p
       listProviders: vi.fn(() => PROVIDERS_m2),
       // M4/RT-3#4：buildProviderListMsgs 读降级态标志（config.providers 帧新增字段）
       isModelsStoreCorrupted: vi.fn(() => false),
+      isInstancesStoreCorrupted: vi.fn(() => false),
       getScopedModels: vi.fn(() => []),
       loadSkills: vi.fn(() => []),
       loadAgents: vi.fn(() => []),

@@ -35,7 +35,7 @@ import { getEnabledModels } from './pi-enabled-models.js'
 // provider 有效性校验（Phase 1 拆出到 pi-provider-repair）：sanitizeInvalidProviders 启动时
 // 剔除空壳 provider 用。isInvalidProvider 是纯函数，不碰 modelsStore。
 import { isInvalidProvider } from './pi-provider-repair.js'
-import type { ProviderId } from '@taiji/shared'
+import type { ProviderId, ProviderInstance } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID } from '@taiji/shared'
 
 // ── 类型定义（对齐 pi models.json / settings.json 的 schema）────
@@ -294,6 +294,20 @@ export function initAggregationRouteAvailabilityCheck(
 }
 
 /**
+ * 实例清单读注入点（provider-instances 设计；模块级 setter——同 initProviderCredentialResolver
+ * 先例：消费点 findValidDefaultModel 是模块级函数，调用方到不了构造参数）。
+ * 未注入时的降级 = 视为无实例（实例 id 走既有「models.json 无条目」路径——实例默认会被
+ * 误判失效 auto-fix 改写，生产组合根必须注入；装配序同 resolver：早于任何
+ * findValidDefaultModel 调用）。
+ */
+let providerInstancesReader: { listSync(): ProviderInstance[] } | undefined
+
+/** 注入实例清单读通道（生产 = 组合根装配期调用；测试传 undefined 恢复无实例缺省）。 */
+export function initProviderInstancesReader(reader: { listSync(): ProviderInstance[] } | undefined): void {
+  providerInstancesReader = reader
+}
+
+/**
  * 更新 provider 配置并同步校验 defaultModel。
  * 全程同步（无 await），避免竞态窗口。
  */
@@ -454,6 +468,34 @@ function adjudicateOverrideDefault(
 }
 
 /**
+ * findValidDefaultModel 副路径：实例 id（provider-instances 设计）无 models.json 条目
+ * 时的裁定（同 adjudicateCatalogOnlyDefault 形态——不另起第二 auto-fix 链）。null =
+ * 未裁定（实例不在册 / 无凭据 / 被停用 / base 模型集不可用），走 fallback。
+ *
+ * 有效模型集 = instanceOf 的 base 模板快照（G8：实例模型集 = base 模型集，编译期快照
+ * 是注册侧 base 动态定义的同一集合投影）。凭据判定 = 实例 apiKey 直判（实例凭据唯一
+ * 落点，构造性不依赖 resolver 注入）；enabled 合成实例 enabled 字段（R1）。
+ */
+function adjudicateInstanceDefault(
+  instance: ProviderInstance,
+  defaultModel: string,
+  isEnabled: boolean,
+): { result: { provider: ProviderId; modelId: string }; wasFixed: boolean } | null {
+  if (instance.enabled === false || !isEnabled || !instance.apiKey) return null
+  const baseProviders = (builtinData.providers ?? []) as Array<{ id?: unknown; models?: Array<{ id: string }> }>
+  const baseModels = baseProviders.find(p => p.id === instance.instanceOf)?.models
+  if (!baseModels || baseModels.length === 0) return null
+  const found = baseModels.find(m => m.id === defaultModel)
+  if (found) {
+    // instance.id 来自 provider-instances.json 磁盘读（反序列化边界，design D5）→ as ProviderId
+    return { result: { provider: instance.id as ProviderId, modelId: defaultModel }, wasFixed: false }
+  }
+  // defaultModel 不在有效集（真无效），用有效集第一个
+  console.warn(`[provider-store] defaultModel "${defaultModel}" not found in instance "${instance.id}" (base: ${instance.instanceOf}), falling back to "${baseModels[0].id}"`)
+  return { result: { provider: instance.id as ProviderId, modelId: baseModels[0].id }, wasFixed: true }
+}
+
+/**
  * findValidDefaultModel 副路径：auth.json-only catalog provider（OAuth 形态）无
  * models.json 条目时的裁定。null = 未裁定（无合并视图或无凭据或被禁用），走 fallback。
  * D5：有效集从纯快照升级为合并视图，并按 overlay 三态区分行为——
@@ -550,20 +592,31 @@ export function findValidDefaultModel(): {
       }
       console.warn(`[provider-store] aggregation default route "${defaultModel}" unavailable (deleted/disabled or route extension disabled), falling back to first available physical model`)
     } else {
-      // A8：被 enabledModels 禁用的 default provider 不走主路径，fall through 到 fallback 重选
-      // （主路径原只校验 provider/model 有效，未过滤 enabledModels，被禁用的 default 会直接返回）。
-      const isEnabled = deriveEnabled(defaultProvider, getEnabledModels())
-      const providerConfig = models.providers[defaultProvider]
-      const overrideOutcome = adjudicateOverrideDefault(defaultProvider, defaultModel, providerConfig, isEnabled)
-      if (overrideOutcome) return overrideOutcome
-      if (!providerConfig?.models?.length) {
-        // D3 修复：auth.json-only catalog provider（OAuth 形态）无 models.json 条目时，
-        // 校验 defaultModel ∈ 该 provider 的有效模型集，通过则不 fallback 不写回。
-        const catalogOnlyOutcome = adjudicateCatalogOnlyDefault(defaultProvider, defaultModel, isEnabled)
-        if (catalogOnlyOutcome) return catalogOnlyOutcome
-        console.warn(`[provider-store] defaultProvider "${defaultProvider}" not found in models.json`)
+      // provider-instances 设计：default 承载实例 id 时按实例模型集裁定（api.md 定稿：
+      // 主函数取 models.providers 判定处叠加实例模型集查询，同 catalogOnly 副路径形态，
+      // 不另起第二 auto-fix 链）——否则用户选实例模型为默认会被静默改写进 settings.json
+      //（T5 防回归面）。实例在册但不可用（无凭据/被停用）→ 静默 fall through 到 fallback
+      //（同被禁用 provider 形态，不 warn 误导）。
+      const instanceEntry = providerInstancesReader?.listSync().find(i => i.id === defaultProvider)
+      if (instanceEntry) {
+        const instanceOutcome = adjudicateInstanceDefault(instanceEntry, defaultModel, deriveEnabled(defaultProvider, getEnabledModels()))
+        if (instanceOutcome) return instanceOutcome
+      } else {
+        // A8：被 enabledModels 禁用的 default provider 不走主路径，fall through 到 fallback 重选
+        // （主路径原只校验 provider/model 有效，未过滤 enabledModels，被禁用的 default 会直接返回）。
+        const isEnabled = deriveEnabled(defaultProvider, getEnabledModels())
+        const providerConfig = models.providers[defaultProvider]
+        const overrideOutcome = adjudicateOverrideDefault(defaultProvider, defaultModel, providerConfig, isEnabled)
+        if (overrideOutcome) return overrideOutcome
+        if (!providerConfig?.models?.length) {
+          // D3 修复：auth.json-only catalog provider（OAuth 形态）无 models.json 条目时，
+          // 校验 defaultModel ∈ 该 provider 的有效模型集，通过则不 fallback 不写回。
+          const catalogOnlyOutcome = adjudicateCatalogOnlyDefault(defaultProvider, defaultModel, isEnabled)
+          if (catalogOnlyOutcome) return catalogOnlyOutcome
+          console.warn(`[provider-store] defaultProvider "${defaultProvider}" not found in models.json`)
+        }
+        // isEnabled===false：default provider 被禁用，静默 fall through 到 fallback（不 warn 误导）
       }
-      // isEnabled===false：default provider 被禁用，静默 fall through 到 fallback（不 warn 误导）
     }
   }
 

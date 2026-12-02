@@ -550,6 +550,37 @@ export interface IConfigService {
    */
   removeProviderByKind(providerId: string, kind: 'catalog' | 'custom'): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
   deleteProvider(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
+  /**
+   * 创建 provider 实例（provider-instances 设计；config.providerInstances.create）。
+   * id 由 runtime 三源占用判定自动生成（无 id 入参），返回实际 id；结构化拒绝
+   * （ok:false）零文件变更，handler 经 sendError 透传原因。
+   */
+  createProviderInstance(input: {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+    baseUrl?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
+  /** 更新实例字段（name/baseUrl/apiKey/headers/authHeader；id/instanceOf 不可变）。 */
+  updateProviderInstance(providerId: string, patch: {
+    name?: string
+    baseUrl?: string
+    apiKey?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
+  /** 删除实例（删除链 8 步单点编排；newDefault = default 承载被删实例时显式重选）。 */
+  deleteProviderInstance(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
+  /** 启停实例（R1：写 enabled 字段，注册层过滤，不删定义与凭据）。 */
+  setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
+  /**
+   * provider-instances.json 是否处于损坏降级态（R6 fail-visible：原位保留不清空不隔离）。
+   * 随 config.providers RPC 下发 UI（字段名 instancesCorrupted，与 corrupted 语义分界
+   * 见协议帧注释）。
+   */
+  isInstancesStoreCorrupted(): boolean
   getProvider(providerId: string): { apiKey?: string; name?: string; type?: string; baseUrl?: string; models?: unknown[]; enabled?: boolean } | undefined
   /**
    * models.json 是否处于损坏降级态（M4/RT-3#4）：原位文件已隔离、providers 读回空骨架。

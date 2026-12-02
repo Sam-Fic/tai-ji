@@ -42,7 +42,7 @@ export type ProviderCredentialKind = 'api_key' | 'oauth'
 
 /** resolveProviderCredential 的成功形态（明文 key + 命中源 + 凭据形态判别）。 */
 export type ResolvedProviderCredential =
-  | { key: string; source: 'auth.json' | 'models.json'; kind: ProviderCredentialKind }
+  | { key: string; source: 'auth.json' | 'instances' | 'models.json'; kind: ProviderCredentialKind }
   | { unsupported: UnsupportedCredentialForm }
 
 export interface IProviderCredentialResolver {
@@ -62,12 +62,15 @@ export interface IProviderCredentialResolver {
 
   /**
    * 解析 provider 的生效明文凭据。
-   * 源优先级：auth.json（catalog 凭据所在）→ models.json providers[id].apiKey（custom 凭据所在）。
+   * 源优先级（provider-instances 设计定稿）：auth.json（catalog 凭据所在）→
+   * provider-instances.json（实例凭据唯一落点，位次 2）→ models.json providers[id].apiKey
+   * （custom 凭据所在）。位次与 pi 实际生效序同序（stored > 扩展注册 apiKey >
+   * models.json apiKey）守「显示 = 生效」。
    * - 命中高优先源但形态不支持（command / unresolved-env）→ 返回 { unsupported } 判别
    *   结构，**不降级**读低优先源（显式配置错误被低优先源静默掩盖比报错更糟）。
    * - 全源未命中 → undefined（无凭据）。
    * - kind 恒填：auth.json 的 oauth 条目 → 'oauth'（短时 token，不可当静态 key 下发），
-   *   其余（auth.json api_key / models.json apiKey）→ 'api_key'。
+   *   其余（auth.json api_key / 实例 apiKey / models.json apiKey）→ 'api_key'。
    */
   resolveProviderCredential(providerId: string): Promise<ResolvedProviderCredential | undefined>
 
@@ -85,7 +88,7 @@ export interface IProviderCredentialResolver {
    */
   resolveProviderApiKeyRaw(
     providerId: string,
-  ): Promise<{ apiKey: string; source: 'auth.json' | 'models.json' } | undefined>
+  ): Promise<{ apiKey: string; source: 'auth.json' | 'instances' | 'models.json' } | undefined>
 
   /**
    * 解析 provider 实际生效的 baseUrl（同步；两级数据源，对齐 pi 实际生效解析序

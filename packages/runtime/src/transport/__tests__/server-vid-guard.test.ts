@@ -31,6 +31,7 @@ function makeServerServices() {
     listProviders: vi.fn().mockReturnValue([]),
     getScopedModels: vi.fn().mockReturnValue([]),
     isModelsStoreCorrupted: vi.fn().mockReturnValue(false),
+    isInstancesStoreCorrupted: vi.fn().mockReturnValue(false),
     getDefaultModel: vi.fn().mockReturnValue(null),
     setProvider: vi.fn(async () => ({ newDefault: undefined, quotaAutoEnabled: false })),
   } as unknown as IConfigService

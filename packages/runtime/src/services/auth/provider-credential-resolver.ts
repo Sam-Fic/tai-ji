@@ -4,7 +4,14 @@
  * 源优先级单点声明（四种读取形态共享，见本文件 ProviderCredentialResolver 构造器里的 sources 数组，
  * 数组顺序即优先级）：
  *   1. auth.json（经 AuthService / AuthStorage 通道，catalog 凭据所在）
- *   2. models.json providers[id].apiKey（custom 凭据所在）
+ *   2. provider-instances.json（实例凭据唯一落点，provider-instances 设计；只对实例清单
+ *      内的 id 生效——实例源读不到非实例 id）
+ *   3. models.json providers[id].apiKey（custom 凭据所在）
+ *
+ * 实例源位次 2 的理由（簇 1 F-1 定稿）：pi 实际生效序 = stored（auth.json）> 扩展注册
+ * apiKey > models.json apiKey，resolver 四消费形态（reveal / hasProviderCredential /
+ * listIds / zcode 凭据）须与 pi 生效序同序才能守住「显示 = 生效」；错序在撞名异常态
+ * （首实例 id=base id 且 base 为 custom 条目、或手工编辑 R-e）会产生「显示 A、实际用 B」。
  *
  * 构造无 IO：全部读取懒发生（hasProviderCredential / listCredentialBackedProviderIds /
  * resolveProviderCredential / resolveProviderApiKeyRaw / resolveProviderBaseUrl 被调用时才读盘）——这是组合根装配时序的前提：
@@ -25,10 +32,11 @@ import type { IConfigStore } from '../ports/config.js'
 import type { IProviderCredentialResolver, ProviderCredentialKind, ResolvedProviderCredential, UnsupportedCredentialForm } from '../ports/provider-credential-resolver.js'
 import type { AuthService } from './auth-service.js'
 import type { AuthStorage, Credential } from './auth-storage.js'
+import type { ProviderInstance } from '@taiji/shared'
 import builtinData from '../../generated/builtin-providers.json'
 
 /** 凭据源标识（与接口返回的 source 同域）。 */
-type CredentialSourceId = 'auth.json' | 'models.json'
+type CredentialSourceId = 'auth.json' | 'instances' | 'models.json'
 
 /**
  * 单个凭据源的四种读取形态。
@@ -66,6 +74,12 @@ export interface ProviderCredentialResolverDeps {
   authStorage: Pick<AuthStorage, 'hasCredentialSync' | 'listCredentialIds'>
   /** models.json 读（readModels 批量单次读 / getProviderConfig 单点） */
   configStore: Pick<IConfigStore, 'readModels' | 'getProviderConfig'>
+  /**
+   * provider-instances.json 读通道（provider-instances 设计，第三源位次 2）。可选注入：
+   * 未注入 = 无实例源（向后兼容降级——测试装配不破；生产组合根恒注入）。最小能力面
+   * 结构类型，读路径每次单次读盘（B3 同口径）。
+   */
+  instances?: { listSync(): ProviderInstance[] }
 }
 
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -228,6 +242,36 @@ function toReadKeyOutcome(
   return typeof value === 'string' ? { key: value, kind: 'api_key' } : value
 }
 
+/**
+ * 实例凭据第三源（provider-instances 设计；位次 2，理由见文件头 sources 声明段）。
+ * 只对实例清单内的 id 生效：实例源读不到非实例 id（清单判定的结构性边界，api.md
+ * 「实例源只对 kind='instance' 的 id 生效」的读侧形态）。
+ * `$ENV` 展开与 models.json 源同语义（resolveCredentialValue：不执行 shell、未定义
+ * env 引用返 unsupported 不降级低优先源）。
+ */
+function createInstancesSource(deps: ProviderCredentialResolverDeps): CredentialSource {
+  return {
+    id: 'instances',
+    hasSync: (providerId) => deps.instances?.listSync().some(i => i.id === providerId && isUsableApiKey(i.apiKey)) ?? false,
+    listIdsSync: () => {
+      // 批量形态单次读（B3 先例：N 个 provider 不做 N 次读盘）
+      const ids = new Set<string>()
+      for (const instance of deps.instances?.listSync() ?? []) {
+        if (isUsableApiKey(instance.apiKey)) ids.add(instance.id)
+      }
+      return ids
+    },
+    readKey: async (providerId) => {
+      const apiKey = deps.instances?.listSync().find(i => i.id === providerId)?.apiKey
+      return isUsableApiKey(apiKey) ? toReadKeyOutcome(resolveCredentialValue(apiKey)) : undefined
+    },
+    readRawApiKey: async (providerId) => {
+      const apiKey = deps.instances?.listSync().find(i => i.id === providerId)?.apiKey
+      return isUsableApiKey(apiKey) ? { key: apiKey } : undefined
+    },
+  }
+}
+
 function createModelsJsonSource(deps: ProviderCredentialResolverDeps): CredentialSource {
   return {
     id: 'models.json',
@@ -264,7 +308,8 @@ export class ProviderCredentialResolver implements IProviderCredentialResolver {
 
   constructor(deps: ProviderCredentialResolverDeps) {
     this.deps = deps
-    this.sources = [createAuthJsonSource(deps), createModelsJsonSource(deps)]
+    // 源优先级单点声明（api.md 定稿）：auth.json → instances（位次 2）→ models.json。
+    this.sources = [createAuthJsonSource(deps), createInstancesSource(deps), createModelsJsonSource(deps)]
   }
 
   hasProviderCredential(providerId: string): boolean {
@@ -302,7 +347,7 @@ export class ProviderCredentialResolver implements IProviderCredentialResolver {
    */
   async resolveProviderApiKeyRaw(
     providerId: string,
-  ): Promise<{ apiKey: string; source: 'auth.json' | 'models.json' } | undefined> {
+  ): Promise<{ apiKey: string; source: CredentialSourceId } | undefined> {
     for (const source of this.sources) {
       const outcome = await source.readRawApiKey(providerId)
       if (outcome === undefined) continue

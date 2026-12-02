@@ -1344,6 +1344,7 @@ function makeBroker(archiveService?: Pick<ArchiveRpcPort, 'listArchiveEntries'>)
     configService: {
       listProviders: vi.fn(() => []),
       isModelsStoreCorrupted: vi.fn(() => false),
+      isInstancesStoreCorrupted: vi.fn(() => false),
       loadSkills: vi.fn(() => []),
       loadAgents: vi.fn(() => []),
       getSkillPathScopes: vi.fn(() => ({ projectPaths: [], globalPaths: [] })),
