@@ -1733,6 +1733,20 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     removeProviderByKind: fwd('config', 'removeProviderByKind', [PROBE_PID, 'custom' as const], (t, providerId, kind) =>
       t.removeProviderByKind(providerId, kind),
     ),
+    // provider-instances 设计：实例 CRUD 四 RPC（api.md 读写面）
+    createProviderInstance: fwd('config', 'createProviderInstance',
+      [{ instanceOf: PROBE_PID, apiKey: 'sk-probe', name: 'probe-name' }],
+      (t, input) => t.createProviderInstance(input),
+    ),
+    updateProviderInstance: fwd('config', 'updateProviderInstance', [PROBE_PID, { name: 'probe-name' }], (t, providerId, patch) =>
+      t.updateProviderInstance(providerId, patch),
+    ),
+    deleteProviderInstance: fwd('config', 'deleteProviderInstance', [PROBE_PID], (t, providerId) =>
+      t.deleteProviderInstance(providerId),
+    ),
+    setProviderInstanceEnabled: fwd('config', 'setProviderInstanceEnabled', [PROBE_PID, true], (t, providerId, enabled) =>
+      t.setProviderInstanceEnabled(providerId, enabled),
+    ),
     setSkillDirs: fwd('config', 'setSkillDirs', [PROBE_DIRS], (t, dirs) => t.setSkillDirs(dirs)),
     setAgentDirs: fwd('config', 'setAgentDirs', [PROBE_DIRS], (t, dirs) => t.setAgentDirs(dirs)),
     setExtensionDirs: fwd('config', 'setExtensionDirs', [PROBE_DIRS], (t, dirs) => t.setExtensionDirs(dirs)),

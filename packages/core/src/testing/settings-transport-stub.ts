@@ -169,6 +169,13 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     setDefaultModel: vi.fn(async () => {}),
     toggleProviderEnabled: vi.fn(async () => {}),
     removeProviderByKind: vi.fn(async () => {}),
+    // provider-instances 设计：实例 CRUD 四 RPC 中性默认（create/update/delete/setEnabled
+    // reply 均回显 providerId——用例需要真实 id 语义时自行 override；入参可选——中性可调用
+    // 契约测试无参调用不抛）
+    createProviderInstance: vi.fn(async (input?: { instanceOf?: string }) => ({ providerId: input?.instanceOf ?? 'stub' })),
+    updateProviderInstance: vi.fn(async () => ({ providerId: 'stub' })),
+    deleteProviderInstance: vi.fn(async () => ({ providerId: 'stub' })),
+    setProviderInstanceEnabled: vi.fn(async () => ({ providerId: 'stub' })),
     setSkillDirs: vi.fn(async () => {}),
     setAgentDirs: vi.fn(async () => {}),
     setExtensionDirs: vi.fn(async () => {}),

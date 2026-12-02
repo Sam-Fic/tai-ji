@@ -228,6 +228,11 @@ export default {
     listTitle: '供应商列表',
     // RD-4#10：远程模型目录刷新失败/部分失败时的陈旧提示（离线时列表陈旧无痕迹）
     catalogsStale: '目录可能过期',
+    // provider-instances 设计：实例徽标（instanceOf 关系可见；{base} = base 展示名）
+    instanceBadge: '{base} 实例',
+    // provider-instances 设计 R6 fail-visible：实例存储损坏降级态（文件原位保留、提示原位修复；
+    // 与 corrupted 的「已隔离可找回」语义分界，文案不可合幷）
+    instancesCorrupted: '实例存储已损坏：provider-instances.json 原位保留（未隔离），修复该文件后重启应用即可恢复；修复前实例不可见，内置渠道不受影响。',
     emptyTitle: '还没有供应商',
     emptyDesc: '先添加一个渠道并选择模型，之后才能在「模型路由」中编排会话可用模型。',
     // 下一步引导卡（provider-aggregation D10 两屏架构 + 外部 spec §6.5：先接入、再编排）
@@ -368,6 +373,9 @@ export default {
       oauthHint: '使用 {name} 授权，token 写入 auth.json，pi 自动刷新',
       oauthAuthorized: '已授权（{name}）',
       footerHintPlaintext: '凭据存入 models.json apiKey（明文）',
+      // provider-instances 设计：快照内置模板（非 remoteSource）的明文凭据落实例存储
+      //（创建流走 providerInstances.create；remoteSource 模板仍落 models.json 走上行文案）
+      footerHintPlaintextInstance: '凭据存入实例存储 provider-instances.json（明文）',
       footerHintEnv: 'apiKey = $ENV_VAR，pi 运行时解析（零改动）',
       footerHintOauth: 'OAuth token 存入 auth.json，pi 自动刷新',
       footerHintAmbient: '不存储凭据，运行时读取云环境凭证',

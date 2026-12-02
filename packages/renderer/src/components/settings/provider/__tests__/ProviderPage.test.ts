@@ -60,6 +60,10 @@ const configMock = vi.hoisted(() => ({
   setProvider: vi.fn(() => Promise.resolve({})),
   // QuickSetup 打开链（onTemplateSelect → oauth.checkEnv → config.checkEnvVars）
   checkEnvVars: vi.fn(() => Promise.resolve({})),
+  // provider-instances 设计：实例 CRUD 三 RPC（启停/删除/创建；update 无 UI 入口不入本页 mock 面）
+  createProviderInstance: vi.fn(() => Promise.resolve({ providerId: 'zai-coding-cn' })),
+  deleteProviderInstance: vi.fn(() => Promise.resolve({ providerId: '' })),
+  setProviderInstanceEnabled: vi.fn(() => Promise.resolve({ providerId: '' })),
   oauthLogin: vi.fn(() => Promise.resolve({ started: false })),
   oauthCancel: vi.fn(() => Promise.resolve({ cancelled: false })),
   oauthLogout: vi.fn(() => Promise.resolve({ ok: true })),
@@ -113,6 +117,30 @@ describe('ProviderPage', () => {
     kind: 'custom',
   }
 
+  /** instance provider fixture（provider-instances 设计：kind='instance' + instanceOf 指向 base） */
+  const INSTANCE_P: ProviderInfo = {
+    id: 'anthropic-2',
+    name: 'Anthropic-2',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    kind: 'instance',
+    instanceOf: 'anthropic',
+  }
+
+  /** instance base 行 fixture（base 与实例平级并存：曾走 models.json/auth.json 配置的 base） */
+  const ANTHROPIC_BASE: ProviderInfo = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    kind: 'catalog',
+    hasOverride: false,
+  }
+
   let wrapper: ReturnType<typeof mount> | null = null
 
   beforeEach(() => {
@@ -120,6 +148,9 @@ describe('ProviderPage', () => {
     configMock.toggleProviderEnabled.mockClear()
     configMock.removeProviderByKind.mockClear()
     configMock.setDefaultModel.mockClear()
+    configMock.createProviderInstance.mockClear()
+    configMock.deleteProviderInstance.mockClear()
+    configMock.setProviderInstanceEnabled.mockClear()
     configMock.onDefaultsWithSource.mockClear()
     useToast().toasts.value = []
     // [C3] config 门面调用经 SettingsTransport seam 桩注入（同名直映）
@@ -158,14 +189,14 @@ describe('ProviderPage', () => {
             name: 'ProviderTemplatePicker',
             props: ['providers'],
             emits: ['select', 'custom'],
-            template: `<div><button data-testid="stub-template-select-btn" @click="$emit('select', { id: 'zai-coding-cn', name: 'Z.AI Coding CN', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', models: [], envVars: [] })">pick</button></div>`,
+            template: `<div><button data-testid="stub-template-select-btn" @click="$emit('select', { id: 'zai-coding-cn', name: 'Z.AI Coding CN', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', models: [], envVars: [] })">pick</button><button data-testid="stub-template-select-remote-btn" @click="$emit('select', { id: 'remote-tpl', name: 'Remote Tpl', baseUrl: 'https://remote.example', models: [], envVars: [], remoteSource: 'builtin-providers' })">pick-remote</button></div>`,
           },
           ProviderImportPreviewDialog: { template: '<div />' },
           ProviderQuickSetup: {
             name: 'ProviderQuickSetup',
             props: ['open', 'template', 'oauthAuthorized'],
             emits: ['save', 'cancel', 'oauthLogin'],
-            template: `<div><button data-testid="stub-quicksetup-save-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain' } })">qs-save</button></div>`,
+            template: `<div><button data-testid="stub-quicksetup-save-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain' } })">qs-save</button><button data-testid="stub-quicksetup-save-instance-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain', authMethod: 'api_key' } })">qs-save-instance</button><button data-testid="stub-quicksetup-save-oauth-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', authMethod: 'oauth' } })">qs-save-oauth</button></div>`,
           },
           OAuthDialog: { template: '<div />' },
           ConfirmDialog: {
@@ -191,13 +222,15 @@ describe('ProviderPage', () => {
     void switches[realIdx].vm.$emit('update:modelValue', enabled)
   }
 
-  /** QuickSetup 全流程：挂空 providers 页 → 选模板 → 点 QuickSetup 保存（setProvider reply 由用例预置）。 */
-  async function runQuickSetupFlow(): Promise<ReturnType<typeof mount>> {
+  /** QuickSetup 全流程：挂空 providers 页 → 选模板 → 点 QuickSetup 保存（save 按钮可选：
+   *  缺省 = 无 authMethod 的 legacy 形态（走 setProvider）；instance = api_key 形态；
+   *  oauth = oauth 形态；remoteTemplate = 选 remoteSource 模板后用缺省保存钮）。 */
+  async function runQuickSetupFlow(saveBtn = 'stub-quicksetup-save-btn', templateBtn = 'stub-template-select-btn'): Promise<ReturnType<typeof mount>> {
     wrapper = mountPage([])
     await flushPromises()
-    await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+    await wrapper.find(`[data-testid="${templateBtn}"]`).trigger('click')
     await flushPromises()
-    await wrapper.find('[data-testid="stub-quicksetup-save-btn"]').trigger('click')
+    await wrapper.find(`[data-testid="${saveBtn}"]`).trigger('click')
     await flushPromises()
     return wrapper
   }
@@ -354,6 +387,126 @@ describe('ProviderPage', () => {
       await flushPromises()
 
       expect(configMock.removeProviderByKind).toHaveBeenCalledWith('my-custom', 'custom')
+    })
+  })
+
+  // ══ provider-instances 设计（第三批前端 UI）：实例行 / 创建流分流 / 存储损坏提示 ══════════════════
+
+  describe('provider-instances: 实例行展示与实例 RPC 分流', () => {
+    it('实例行渲染 instanceOf 徽标（base 展示名可见，DOM 断言）', async () => {
+      wrapper = mountPage([ANTHROPIC_BASE, INSTANCE_P])
+      await flushPromises()
+
+      const badge = wrapper.find('[data-testid="provider-instance-badge"]')
+      expect(badge.exists()).toBe(true)
+      expect(badge.text()).toContain('Anthropic')
+    })
+
+    it('首实例（id = instanceOf）不渲染徽标（关系退化，零 DOM）；实例行本体照常渲染', async () => {
+      wrapper = mountPage([{ ...INSTANCE_P, id: 'anthropic' }])
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="provider-instance-badge"]').exists()).toBe(false)
+      expect(wrapper.findAll('[data-testid="provider-card"]').length).toBe(1)
+    })
+
+    it('实例行只读：名称无 role=button（无展开入口），点击后不渲染编辑体', async () => {
+      wrapper = mountPage([INSTANCE_P])
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="provider-card"] [role="button"]').exists()).toBe(false)
+      await wrapper.find('[data-testid="provider-card"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="provider-expand-body"]').exists()).toBe(false)
+    })
+
+    it('实例行启停 → 调 setProviderInstanceEnabled（不走 toggleProviderEnabled 白名单通道）', async () => {
+      wrapper = mountPage([INSTANCE_P])
+      await flushPromises()
+
+      emitToggle('anthropic-2', false)
+      await flushPromises()
+
+      expect(configMock.setProviderInstanceEnabled).toHaveBeenCalledWith('anthropic-2', false)
+      expect(configMock.toggleProviderEnabled).not.toHaveBeenCalled()
+    })
+
+    it('实例行删除确认 → 调 deleteProviderInstance（不走 removeProviderByKind），弹窗为删除文案', async () => {
+      configMock.deleteProviderInstance.mockResolvedValueOnce({ providerId: 'anthropic-2' })
+      wrapper = mountPage([INSTANCE_P])
+      await flushPromises()
+
+      await wrapper.find('[data-testid="provider-delete-btn"]').trigger('click')
+      await flushPromises()
+
+      const dialog = wrapper.find('[data-testid="confirm-dialog-stub"]')
+      expect(dialog.exists()).toBe(true)
+      expect(dialog.find('[data-testid="dialog-title"]').text()).toContain('删除')
+
+      await wrapper.find('[data-testid="dialog-confirm"]').trigger('click')
+      await flushPromises()
+
+      expect(configMock.deleteProviderInstance).toHaveBeenCalledWith('anthropic-2')
+      expect(configMock.removeProviderByKind).not.toHaveBeenCalled()
+    })
+
+    it('instancesCorrupted 置位 → 列表区渲染损坏提示（fail-visible DOM）；复位后消失', async () => {
+      const store = getSettingsStore()
+      store.instancesCorrupted.value = true
+      wrapper = mountPage([CATALOG_P])
+      await flushPromises()
+
+      const banner = wrapper.find('[data-testid="provider-instances-corrupted"]')
+      expect(banner.exists()).toBe(true)
+      expect(banner.text()).toContain('provider-instances.json')
+
+      store.instancesCorrupted.value = false
+      await flushPromises()
+      expect(wrapper.find('[data-testid="provider-instances-corrupted"]').exists()).toBe(false)
+    })
+  })
+
+  describe('provider-instances: QuickSetup 创建流分流（无独立实例入口，runtime 判定 id）', () => {
+    it('凭据承载形态（api_key）→ 调 createProviderInstance（不走 setProvider），入参带 instanceOf', async () => {
+      configMock.createProviderInstance.mockResolvedValueOnce({ providerId: 'zai-coding-cn' })
+      wrapper = await runQuickSetupFlow('stub-quicksetup-save-instance-btn')
+
+      expect(configMock.createProviderInstance).toHaveBeenCalledWith({
+        instanceOf: 'zai-coding-cn',
+        apiKey: 'sk-plain',
+        name: 'Z.AI Coding CN',
+      })
+      expect(configMock.setProvider).not.toHaveBeenCalled()
+    })
+
+    it('runtime 返回实际 id 与 base 不同 → toast 展示实际 id（M1：不再静默覆盖）', async () => {
+      configMock.createProviderInstance.mockResolvedValueOnce({ providerId: 'zai-coding-cn-2' })
+      wrapper = await runQuickSetupFlow('stub-quicksetup-save-instance-btn')
+
+      const toasts = useToast().toasts.value
+      expect(toasts.some(t => t.type === 'info' && t.message.includes('zai-coding-cn-2'))).toBe(true)
+    })
+
+    it('runtime 结构化拒绝（reject）→ error toast 透传 reason（复用既有通道，非顶部 banner）', async () => {
+      configMock.createProviderInstance.mockRejectedValueOnce(new Error('openai-codex 是 OAuth 登录 provider，暂不支持多实例'))
+      wrapper = await runQuickSetupFlow('stub-quicksetup-save-instance-btn')
+
+      const toasts = useToast().toasts.value
+      expect(toasts.some(t => t.type === 'error' && t.message.includes('暂不支持多实例'))).toBe(true)
+    })
+
+    it('oauth 形态保存 → 仍走 setProvider（单账号凭据域，不实例化）', async () => {
+      wrapper = await runQuickSetupFlow('stub-quicksetup-save-oauth-btn')
+
+      expect(configMock.setProvider).toHaveBeenCalledWith('zai-coding-cn', expect.objectContaining({ authMethod: 'oauth' }))
+      expect(configMock.createProviderInstance).not.toHaveBeenCalled()
+    })
+
+    it('remoteSource 模板保存 → 走 setProvider（models.json 落盘域，附加段实例不在本批）', async () => {
+      wrapper = await runQuickSetupFlow('stub-quicksetup-save-btn', 'stub-template-select-remote-btn')
+
+      expect(configMock.setProvider).toHaveBeenCalledWith('zai-coding-cn', expect.objectContaining({ name: 'Z.AI Coding CN' }))
+      expect(configMock.createProviderInstance).not.toHaveBeenCalled()
     })
   })
 

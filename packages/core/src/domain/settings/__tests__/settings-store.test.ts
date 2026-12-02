@@ -159,6 +159,24 @@ describe('settings-store 配置域字段初值', () => {
   })
 })
 
+describe('settings-store instancesCorrupted（provider-instances 设计 R6 fail-visible）', () => {
+  it('初值 false；setProviders 第三参置位/复位（config.providers 帧字段推回）', () => {
+    const store = createSettingsStore()
+    expect(store.instancesCorrupted.value).toBe(false)
+    store.setProviders([], undefined, true)
+    expect(store.instancesCorrupted.value).toBe(true)
+    store.setProviders([], undefined, false)
+    expect(store.instancesCorrupted.value).toBe(false)
+  })
+
+  it('第三参 undefined（旧 runtime 通道未携带）→ 不覆盖已有值，同 scoped 语义', () => {
+    const store = createSettingsStore()
+    store.setProviders([], undefined, true)
+    store.setProviders([])
+    expect(store.instancesCorrupted.value).toBe(true)
+  })
+})
+
 describe('getSettingsStore 惰性单例 + 注入优先', () => {
   it('两次调用返回同一实例；provideSettingsStore 注入后返回注入实例', () => {
     const a = getSettingsStore()

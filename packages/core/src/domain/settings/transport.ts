@@ -178,7 +178,7 @@ export interface SettingsTransport {
 
   // ── provider / 模型 / 目录 ──
   /** providers 快照 + scoped models 白名单（reply 未携带 scopedModels 时为 undefined，消费方检查不覆盖） */
-  listProviders(): Promise<{ providers: ProviderInfo[]; scopedModels?: string[] }>
+  listProviders(): Promise<{ providers: ProviderInfo[]; scopedModels?: string[]; instancesCorrupted?: boolean }>
   /** 聚合模型列表主动拉取（对齐 listProviders，连接后兜底防订阅时序竞态） */
   listModels(): Promise<ModelInfo[]>
   /** 内置 provider 模板（QuickSetup 模板选择器数据源） */
@@ -287,6 +287,30 @@ export interface SettingsTransport {
   toggleProviderEnabled(providerId: ProviderId, enabled: boolean): Promise<void>
   /** 按体系移除 provider（catalog 清凭据 / custom 删条目） */
   removeProviderByKind(providerId: ProviderId, kind: 'catalog' | 'custom'): Promise<void>
+  // ── provider-instances 设计（api.md 读写面）：实例 CRUD 四 RPC（与 catalog/custom 写策略正交）。 ──
+  /**
+   * 创建实例。无 id 入参——id 判定与生成在 runtime 侧（三源占用判定：未占用沿用 base id、
+   * 已占用生成 `${baseId}-<n>` 递增序号），返回值 providerId = 实际生成的 id，调用方必须
+   * 用返回 id 呈现结果与后续动作（禁用入参 base id 充当结果）。拒绝（oauth-only / 保留字 /
+   * `!` 凭据 / 非快照 base）以 error envelope reject，reason 可直接展示。
+   */
+  createProviderInstance(input: {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+    baseUrl?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }): Promise<{ providerId: string }>
+  /** 更新实例字段（id/instanceOf 不可变）；目标不存在 / 凭据形态非法 reject；reply 回显 providerId */
+  updateProviderInstance(
+    providerId: ProviderId,
+    patch: { name?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string>; authHeader?: boolean },
+  ): Promise<{ providerId: string }>
+  /** 删除实例（runtime 删除链单点编排）；列表更新经 config.providers 广播推回；reply 回显 providerId */
+  deleteProviderInstance(providerId: ProviderId): Promise<{ providerId: string }>
+  /** 实例启停（R1：写 enabled 字段，注册层过滤；不删定义与凭据）；reply 回显 providerId */
+  setProviderInstanceEnabled(providerId: ProviderId, enabled: boolean): Promise<{ providerId: string }>
   /** 覆盖 skill 加载路径配置（v2 scope 穿越，靠前覆盖靠后） */
   setSkillDirs(dirs: SkillDirConfig[]): Promise<void>
   setAgentDirs(dirs: SkillDirConfig[]): Promise<void>
@@ -449,7 +473,7 @@ export interface SettingsTransport {
   // ══════════════════════ 订阅（on*，返回取消函数）══════════════════════
 
   // ── provider / 模型 / 目录 ──
-  onProviders(h: (p: ProviderInfo[], scopedModels?: string[]) => void): () => void
+  onProviders(h: (p: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean) => void): () => void
   /** 聚合模型列表（与 providers 同源，常驻订阅，model.onModels 对应） */
   onModels(h: (m: ModelInfo[]) => void): () => void
   onSkills(h: (s: SkillInfo[]) => void): () => void

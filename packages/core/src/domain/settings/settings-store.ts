@@ -91,6 +91,13 @@ export function createSettingsStore() {
    * 数据来自 config.providers 广播 / config.getProviders reply 的 scopedModels 字段。
    */
   const scopedModels = ref<string[]>([])
+  /**
+   * 实例存储损坏降级态（provider-instances 设计 R6 fail-visible）：provider-instances.json
+   * 非法 JSON / schema 不符时 runtime 原位保留文件、实例整体不可见，随 config.providers 帧
+   * instancesCorrupted 下发。与 corrupted（models.json 隔离可找回）语义分界：本标记 = 提示
+   * 原位修复。false = 未损坏 / 旧 runtime 通道未携带。
+   */
+  const instancesCorrupted = ref(false)
 
   // ── Actions（纯写入；订阅生命周期在 settings-lifecycle）──
 
@@ -158,11 +165,12 @@ export function createSettingsStore() {
   /**
    * 写入 providers 权威快照（广播 / getProviders reply 推回）。
    * scoped 检查（reply + 广播双通道同一语义）：undefined = 通道未携带（旧 runtime），
-   * 不覆盖已有值，由 config.providers 广播兜底推回。
+   * 不覆盖已有值，由 config.providers 广播兜底推回。instancesCorrupted 同语义。
    */
-  function setProviders(next: ProviderInfo[], scoped?: string[]): void {
+  function setProviders(next: ProviderInfo[], scoped?: string[], nextInstancesCorrupted?: boolean): void {
     providers.value = next
     if (scoped !== undefined) scopedModels.value = scoped
+    if (nextInstancesCorrupted !== undefined) instancesCorrupted.value = nextInstancesCorrupted
   }
 
   /** 写入 quota presets 合并视图（config.listQuotaPresets 拉取推回；远程更新时整体替换）。 */
@@ -227,6 +235,8 @@ export function createSettingsStore() {
     terminalConfig,
     quotaCallRefresh,
     scopedModels,
+    // 实例存储损坏降级态（provider-instances 设计 R6 fail-visible；config.providers 帧携带）
+    instancesCorrupted,
     // quota presets 合并视图（remote-config 域 2）
     quotaPresets,
     // actions（纯写入）

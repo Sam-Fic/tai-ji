@@ -38,6 +38,17 @@
       <span class="truncate">{{ actionError }}</span>
     </div>
 
+    <!-- 实例存储损坏降级态（provider-instances 设计 R6 fail-visible）：文件原位保留、
+         提示原位修复（与 corrupted 的「已隔离可找回」语义分界，禁合幷提示） -->
+    <div
+      v-if="settingsStore.instancesCorrupted.value"
+      data-testid="provider-instances-corrupted"
+      class="mt-[16px] flex items-start gap-1.5 rounded-md border border-[color-mix(in_oklch,var(--warn)_30%,transparent)] bg-warn-soft px-3 py-1.5 text-[length:var(--text-2xs)] text-warn"
+    >
+      <AlertCircle class="size-3.5 shrink-0 mt-[1px]" />
+      <span>{{ t('settings.provider.instancesCorrupted') }}</span>
+    </div>
+
     <!-- 空状态（demo .pg-set .empty 形态：64px 虚线圆 ring + 14px/600 标题 + 13px mid 描述）。
          判据 = 过滤后的渠道列表（外部 spec §6.6：无渠道时引导去接入，并预告路由编排入口） -->
     <div v-if="!channelProviders.length && expandedId !== NEW_ID" class="mt-[16px] flex flex-col items-center px-[16px] py-[40px] text-center">
@@ -83,6 +94,7 @@
           :plugin-info="pluginEntryOf(p.id)"
           :credential-status="pluginSource.statusOf(p.id)"
           :route-refs="routeRefsOf(p.id)"
+          :instance-of-name="instanceBaseNameOf(p)"
           @toggle="toggleExpand"
           @toggle-enabled="onToggleEnabled(p, $event)"
           @set-default="onSetDefaultModel"
@@ -327,7 +339,17 @@ const existingAuthMethod = computed(() => {
     ?? (oauth.oauthPresent.value.has(tpl.id) ? ('oauth' as const) : undefined)
 })
 
-/** QuickSetup 保存 → SettingsTransport.setProvider（[C3] 与编辑体保存合流同一 seam 方法），成功后关闭 + toast */
+/**
+ * QuickSetup 保存分流（provider-instances 设计，裁决开放点 4：无独立「新建实例」入口——
+ * 设置页不感知实例概念，创建时由 runtime 自动判定）：
+ * - 快照内置模板（非 remoteSource）+ 凭据承载形态（api_key / env_var）→
+ *   providerInstances.create（id 判定与生成在 runtime 侧三源占用判定；返回值 providerId =
+ *   实际生成的 id，后续动作与展示全部用返回 id——base 未占用时即 base id，重复添加时
+ *   自动递增序号，用户全程无感）。runtime 结构化拒绝（oauth-only / 保留字 / `!` 凭据）
+ *   reason 经既有 toast 通道透传。
+ * - remoteSource 模板（models.json 落盘域，附加段实例不在本批）与 oauth / ambient 形态
+ *   （凭据落 auth.json 的单账号语义）→ 既有 setProvider（upsert）。
+ */
 async function onQuickSetupSave({
   providerId,
   data,
@@ -335,16 +357,35 @@ async function onQuickSetupSave({
   providerId: string
   data: SetProviderData
 }): Promise<void> {
+  const template = selectedTemplate.value
+  const instanceEligible = template !== null && !template.remoteSource
+    && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
   try {
-    const res = await transport.setProvider(providerId, data)
-    showQuickSetup.value = false
-    selectedTemplate.value = null
-    // apikey 模式（plaintext 填值 / env '$VAR' 引用）保存后：被禁用的 provider 自动启用
-    // （oauth/ambient 分支 data.apiKey 无值不触发；新建 runtime ensure 已启用 → no-op）
-    await afterApiKeySave(providerId, Boolean(data.apiKey))
-    toast.info(t('settings.provider.builtinTemplate.toastSuccess', { name: data.name ?? providerId }))
-    notifyQuotaAutoEnabled(res?.quotaAutoEnabled, data.name ?? providerId)
+    if (instanceEligible) {
+      const res = await transport.createProviderInstance({
+        instanceOf: providerId as ProviderId,
+        apiKey: data.apiKey,
+        name: data.name,
+      })
+      showQuickSetup.value = false
+      selectedTemplate.value = null
+      // apikey 模式保存后：被禁用的实例自动启用（新建 runtime ensure 已启用 → no-op）
+      await afterApiKeySave(res.providerId, Boolean(data.apiKey))
+      // 撞名生成实例 id 时展示 runtime 实际结果（M1：不再静默覆盖，添加结果可见）
+      const shownName = res.providerId !== providerId ? res.providerId : data.name ?? res.providerId
+      toast.info(t('settings.provider.builtinTemplate.toastSuccess', { name: shownName }))
+    } else {
+      const res = await transport.setProvider(providerId, data)
+      showQuickSetup.value = false
+      selectedTemplate.value = null
+      // apikey 模式（plaintext 填值 / env '$VAR' 引用）保存后：被禁用的 provider 自动启用
+      // （oauth/ambient 分支 data.apiKey 无值不触发；新建 runtime ensure 已启用 → no-op）
+      await afterApiKeySave(providerId, Boolean(data.apiKey))
+      toast.info(t('settings.provider.builtinTemplate.toastSuccess', { name: data.name ?? providerId }))
+      notifyQuotaAutoEnabled(res?.quotaAutoEnabled, data.name ?? providerId)
+    }
   } catch (e) {
+    // 失败保留弹窗（可重试/可取消）；错误文案透传（runtime 结构化拒绝 reason 或 transport 错误）
     toast.error(e instanceof Error ? e.message : String(e))
   }
 }
@@ -516,6 +557,15 @@ function onOpenRouteRef(focus: RoutePageFocus): void {
   emit('open-route-page', focus)
 }
 
+/**
+ * 实例行 base 展示名（instanceOf → 列表内 base 行名优先；base 行未在列表（首实例态：
+ * base 未另行配置时不产生 catalog 行）时回退快照 id）。非实例行不消费。
+ */
+function instanceBaseNameOf(p: ProviderInfo): string | undefined {
+  if (p.kind !== 'instance' || p.instanceOf === undefined) return undefined
+  return props.providers.find((b) => b.id === p.instanceOf)?.name ?? p.instanceOf
+}
+
 /** 下一步引导卡（外部 spec §6.5）：至少一个渠道拥有模型时显示；无渠道（空状态）时隐藏 */
 const routeGuideVisible = computed(() => channelProviders.value.some((p) => p.models.length > 0))
 /** 已接入模型总数（引导卡文案的 {count}；spec 的「端点数」是路由页数据，接入页不可得） */
@@ -563,13 +613,18 @@ async function confirmDelete() {
   deleting.value = true
   actionError.value = ''
   try {
-    // wave4：按 kind 调 removeProviderByKind（catalog 清凭据/custom 删条目）。
+    // 按 ProviderInfo.kind 分流（wave4 IF3 + provider-instances 设计）：instance →
+    // providerInstances.delete（删除链单点编排，base 与兄弟实例保留）；catalog →
+    // removeProviderByKind 清凭据（内置定义保留）；custom → removeProviderByKind 删条目。
     // kind 缺失兼容 'custom'（wave2 聚合层保证 listProviders 返回的 ProviderInfo 已标 kind）。
-    // 收窄到 'catalog' | 'custom'：渠道列表已排除聚合条目（channelProviders），行侧
-    // deleteTarget.kind 实际不可能是 'aggregation'（路由条目删除走路由页编排域，不经本页）。
-    await transport.removeProviderByKind(target.id, target.kind === 'catalog' ? 'catalog' : 'custom')
+    if (target.kind === 'instance') {
+      await transport.deleteProviderInstance(target.id)
+    } else {
+      await transport.removeProviderByKind(target.id, target.kind === 'catalog' ? 'catalog' : 'custom')
+    }
     // MF-3：同步清理 oauth 内存态（runtime 已清 auth.json 凭据），防重开 QuickSetup 误默认 oauth。
-    oauth.clearOAuthPresence(target.id)
+    // 实例行无 OAuth 凭据（凭据在实例文件），跳过防误清同 id base 的 presence。
+    if (target.kind !== 'instance') oauth.clearOAuthPresence(target.id)
     if (settingsStore.defaultModel.value.startsWith(`${target.id}/`)) {
       settingsStore.defaultModel.value = ''
     }

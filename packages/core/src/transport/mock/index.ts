@@ -1545,7 +1545,7 @@ const configImpl = {
     return { success: true, models: [], error: undefined }
   },
   // 订阅型（handler 类型与 real domains 对齐：facade 三元要求两侧同构）
-  onProviders: (h: (providers: ProviderInfo[], scopedModels?: string[]) => void) => providersSubWithScoped.subscribe((p) => h(p.providers, p.scopedModels)),
+  onProviders: (h: (providers: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean) => void) => providersSubWithScoped.subscribe((p) => h(p.providers, p.scopedModels, false)),
   onSkills: (h: (skills: SkillInfo[]) => void) => skillsSub.subscribe(h),
   onAgents: (h: (agents: AgentInfo[]) => void) => agentsSub.subscribe(h),
   onDefaults: (h: (defaultModel: string) => void) => defaultsSub.subscribe(h),
@@ -1596,6 +1596,68 @@ const configImpl = {
     const idx = fixtureProviders.findIndex((p) => p.id === providerId)
     if (idx >= 0) fixtureProviders.splice(idx, 1)
     broadcastProviders()
+  },
+  // provider-instances 设计：实例 CRUD 四 RPC mock（与 real 域同构）。mock 无 auth.json /
+  // models.json 独立源，占用判定只看 fixtureProviders（与 runtime 三源判定同型简化）。
+  // 实例行模型集继承 base fixture 行（pi 内置实例继承 base 动态定义的 mock 对应）。
+  async createProviderInstance(input: {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+    baseUrl?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    const occupied = new Set(fixtureProviders.map((p) => p.id as string))
+    let id = input.instanceOf as string
+    if (occupied.has(id)) {
+      let n = 2
+      while (occupied.has(`${input.instanceOf as string}-${n}`)) n++
+      id = `${input.instanceOf as string}-${n}`
+    }
+    const base = fixtureProviders.find((p) => p.id === input.instanceOf)
+    fixtureProviders.push({
+      id: id as ProviderId,
+      name: input.name ?? `${base?.name ?? input.instanceOf}（实例）`,
+      apiKeySet: Boolean(input.apiKey),
+      status: input.apiKey ? 'connected' : 'not_configured',
+      enabled: true,
+      models: (base?.models ?? []).map((m) => ({ ...m })),
+      kind: 'instance',
+      instanceOf: input.instanceOf,
+      ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+    })
+    broadcastProviders()
+    return { providerId: id }
+  },
+  async updateProviderInstance(
+    providerId: ProviderId,
+    patch: { name?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string>; authHeader?: boolean },
+  ): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    const target = fixtureProviders.find((p) => p.id === providerId)
+    if (target) {
+      if (patch.name !== undefined) target.name = patch.name
+      if (patch.baseUrl !== undefined) target.baseUrl = patch.baseUrl
+      if (patch.apiKey !== undefined) target.apiKeySet = patch.apiKey.length > 0
+    }
+    broadcastProviders()
+    return { providerId }
+  },
+  async deleteProviderInstance(providerId: ProviderId): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    const idx = fixtureProviders.findIndex((p) => p.id === providerId)
+    if (idx >= 0) fixtureProviders.splice(idx, 1)
+    broadcastProviders()
+    return { providerId }
+  },
+  async setProviderInstanceEnabled(providerId: ProviderId, enabled: boolean): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    const target = fixtureProviders.find((p) => p.id === providerId)
+    if (target) target.enabled = enabled
+    broadcastProviders()
+    return { providerId }
   },
   /**
    * 设默认模型（W3 协议 config.setDefaultModel 的 mock 对齐）。

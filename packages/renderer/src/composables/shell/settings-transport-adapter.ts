@@ -87,6 +87,11 @@ export function createSettingsTransport(): SettingsTransport {
     setDefaultModel: (provider, modelId) => config.setDefaultModel(provider, modelId),
     toggleProviderEnabled: (providerId, enabled) => config.toggleProviderEnabled(providerId, enabled),
     removeProviderByKind: (providerId, kind) => config.removeProviderByKind(providerId, kind),
+    // provider-instances 设计：实例 CRUD 四 RPC（api.md 读写面）
+    createProviderInstance: (input) => config.createProviderInstance(input),
+    updateProviderInstance: (providerId, patch) => config.updateProviderInstance(providerId, patch),
+    deleteProviderInstance: (providerId) => config.deleteProviderInstance(providerId),
+    setProviderInstanceEnabled: (providerId, enabled) => config.setProviderInstanceEnabled(providerId, enabled),
     setSkillDirs: (dirs) => config.setSkillDirs(dirs),
     setAgentDirs: (dirs) => config.setAgentDirs(dirs),
     setExtensionDirs: (dirs) => config.setExtensionDirs(dirs),

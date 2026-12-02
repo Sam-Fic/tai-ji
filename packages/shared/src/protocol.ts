@@ -4198,10 +4198,13 @@ export interface ReplyPayloadMap {
   'config.setProvider': ServerMessageMap['config.providerUpdated']  // payload 消费型（quotaAutoEnabled 供 toast）
   'config.toggleProviderEnabled': void  // wave4：reply config.providerUpdated（同 setProvider 模式）
   'config.removeProviderByKind': void   // wave4：reply config.providerUpdated（同 deleteProvider 模式）
-  'config.providerInstances.create': void       // reply config.providerUpdated（providerId = runtime 生成的实际 id）
-  'config.providerInstances.update': void       // reply config.providerUpdated
-  'config.providerInstances.delete': void       // reply config.providerUpdated（deleted:true；删除链单点编排）
-  'config.providerInstances.setEnabled': void   // reply config.providerUpdated（R1：写 enabled 字段不删定义与凭据）
+  // 四条 reply 均为 payload 消费型（provider-message-handler 实际回 config.providerUpdated 帧，
+  // 与 setProvider 同型）——create 的 providerId = runtime 三源占用判定生成的实际 id，
+  // UI 必须用返回 id 呈现结果（禁止用入参 base id 充当结果）；delete 另带 deleted:true。
+  'config.providerInstances.create': ServerMessageMap['config.providerUpdated']
+  'config.providerInstances.update': ServerMessageMap['config.providerUpdated']
+  'config.providerInstances.delete': ServerMessageMap['config.providerUpdated']
+  'config.providerInstances.setEnabled': ServerMessageMap['config.providerUpdated']
   'config.setSkill': void         // reply config.skillUpdated
   'config.setSkillDirs': void     // reply config.skillDirs
   'config.setToolPermissions': void // reply config.toolPermissionsSaved { saved }（tool-permissions-message-handler）

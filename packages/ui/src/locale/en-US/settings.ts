@@ -228,6 +228,11 @@ export default {
     listTitle: 'Providers',
     // RD-4#10: stale hint when remote model catalog refresh fails/partially fails
     catalogsStale: 'Catalog may be out of date',
+    // provider-instances design: instance badge (instanceOf visible; {base} = base display name)
+    instanceBadge: '{base} instance',
+    // provider-instances design R6 fail-visible: instance store corrupted degraded state
+    // (file kept in place, hint in-place repair; distinct from corrupted's quarantine semantics)
+    instancesCorrupted: 'Instance storage is corrupted: provider-instances.json is kept in place (not quarantined). Repair the file and restart the app to recover; instances stay hidden until then, built-in providers are unaffected.',
     emptyTitle: 'No providers yet',
     emptyDesc: 'Add a channel with models first, then orchestrate session models in Model Routing.',
     // Next-step guide card (provider-aggregation D10 two-page architecture + external spec §6.5: connect first, orchestrate later)
@@ -368,6 +373,10 @@ export default {
       oauthHint: 'Authorize with {name}; token stored in auth.json, auto-refreshed by pi',
       oauthAuthorized: 'Authorized ({name})',
       footerHintPlaintext: 'Credential stored in models.json apiKey (plaintext)',
+      // provider-instances design: snapshot builtin template (non-remoteSource) plaintext
+      // credential lands in the instance store (creation goes through providerInstances.create;
+      // remoteSource templates still land in models.json via the hint above)
+      footerHintPlaintextInstance: 'Credential stored in instance store provider-instances.json (plaintext)',
       footerHintEnv: 'apiKey = $ENV_VAR, resolved by pi at runtime',
       footerHintOauth: 'OAuth token stored in auth.json, auto-refreshed by pi',
       footerHintAmbient: 'No credential stored; read from cloud environment at runtime',
