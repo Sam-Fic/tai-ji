@@ -147,6 +147,7 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 ## 树形拆分
 
 任务根：
+- docs/remote-connect/
 - packages/shared/src/
 - packages/runtime/src/transport/connection-manager.ts
 - packages/runtime/src/index.ts

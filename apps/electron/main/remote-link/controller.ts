@@ -697,7 +697,7 @@ function terminateQuietly(ws: WebSocket): void {
   try {
     if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
     else ws.close()
-  } catch {
-    /* socket 已死，无需再动传输层 */
+  } catch (e) {
+    console.warn(`[remote-link] terminateQuietly swallow: ${e instanceof Error ? e.message : String(e)}`)
   }
 }

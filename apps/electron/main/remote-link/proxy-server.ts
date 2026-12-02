@@ -222,8 +222,8 @@ export class LocalProxyServer {
       try {
         if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
         else ws.close()
-      } catch {
-        /* socket 已死，无需再动传输层 */
+      } catch (e) {
+        this.warn(`[remote-link] detachUpstream swallow: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
   }
