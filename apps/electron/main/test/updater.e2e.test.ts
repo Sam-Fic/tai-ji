@@ -381,7 +381,9 @@ describe('updater-script-integration-e2e', () => {
    * 重启语义由字符串断言覆盖——open 无 -n 已在单测断言）。
    */
   function stripOpenLine(script: string): string {
-    return script.replace(/^open "\$APP"$/m, 'echo "[test] skip open (would launch GUI)"')
+    return script
+      .replace(/^open "\$APP" 3<&-$/m, 'echo "[test] skip open (would launch GUI)"')
+      .replace(/^\[ -p "\$ACK_FIFO" \]\|\| mkfifo "\$ACK_FIFO"\nread -r ack < "\$ACK_FIFO"\necho "\[\$\(date\)\] \[stage\] S5b ferry-ack received"$/m, 'echo "[test] skip ferry ack"')
   }
 
 
@@ -403,6 +405,7 @@ describe('updater-script-integration-e2e', () => {
       sha256: opts.sha256,
       logPath: path.join(tmpDir, 'updater.log'),
       resultPath: path.join(tmpDir, 'update-result.json'),
+      ackFifo: path.join(tmpDir, 'pi-holder-ferry.fifo'),
       appName: binaryName,
       targetVersion: opts.targetVersion ?? '0.9.0-integration',
       parentPid: opts.parentPid ?? '9999999',

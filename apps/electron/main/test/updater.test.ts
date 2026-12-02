@@ -188,6 +188,7 @@ describe("updater-script-integration", () => {
       sha256: opts.sha256,
       logPath: path.join(tmpDir, 'updater.log'),
       resultPath: path.join(tmpDir, 'update-result.json'),
+      ackFifo: path.join(tmpDir, 'pi-holder-ferry.fifo'),
       appName: binaryName,
       targetVersion: opts.targetVersion ?? '0.9.0-integration',
       parentPid: opts.parentPid ?? '9999999',
@@ -345,6 +346,7 @@ describe("updater-script", () => {
     sha256: 'a'.repeat(64),
     logPath: '/Users/test/.taiji/update/updater.log',
     resultPath: '/Users/test/.taiji/update/update-result.json',
+    ackFifo: '/Users/test/.taiji/update/pi-holder-ferry.fifo',
     appName: 'TaiJi',
     targetVersion: '0.9.0',
     parentPid: '9999999',
@@ -420,8 +422,11 @@ describe("updater-script", () => {
       expect(script).toContain(`PARENT_PID="${MAC_VARS.parentPid}"`)
       // open 无 -n（open -n 强制新实例会被单实例锁弹掉 = 重启静默失败，RM6）。
       // 断言命令形态 `open -n "`，避免命中模板注释里的说明文字。
-      expect(script).toContain('open "$APP"')
+      expect(script).toContain('open "$APP" 3<&-')
       expect(script, '不得再使用 open -n 命令').not.toContain('open -n "')
+      expect(script).toContain(`ACK_FIFO="${MAC_VARS.ackFifo}"`)
+      expect(script).toContain('read -r ack < "$ACK_FIFO"')
+      expect(script.indexOf('read -r ack < "$ACK_FIFO"')).toBeGreaterThan(script.indexOf('open "$APP" 3<&-'))
       // pgrep pattern 匹配已废弃（PID 制 by construction，RM9）
       expect(script, '不得再使用 pgrep').not.toContain('pgrep')
       // 旧 rm-then-mv「.old 预恢复」已删除：S3 残余窗口态禁止脚本动 .old（手动恢复出口）
@@ -564,6 +569,16 @@ describe("updater-script", () => {
       expect(script).toContain('/home/test/TaiJi-x86_64.AppImage')
       expect(script).toContain('0.9.0')
       expect(script, '成功标记').toContain('write_result "done"')
+    })
+
+    it('linux PID 等待无计数/超时，失败路径仅四条业务错误', () => {
+      const script = buildLinuxUpdaterScript(LINUX_VARS)
+      expect(script).toContain('while kill -0 "$PARENT_PID" 2>/dev/null; do\n  sleep 0.5\ndone')
+      expect(script).not.toMatch(/wait_loops|\$\(\(|\s-gt\s|\btimeout\b|app still running|60s/)
+      expect(script).toContain('fail "internal error"')
+      const errors = [...script.matchAll(/fail "([^"]+)"/g)].map(match => match[1]).filter(error => error !== 'internal error')
+      expect([...new Set(errors)].sort()).toEqual(['backup failed', 'mv failed', 'read-only volume', 'sha mismatch'])
+      expect(script).not.toContain('ACK_FIFO')
     })
 
     it('parentPid 缺失 → throw（与 mac 同契约）', () => {

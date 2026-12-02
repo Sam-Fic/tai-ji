@@ -60,6 +60,11 @@ export function getLinuxUpdaterScriptPath(): string {
   return path.join(getUpdateDir(), 'updater-linux.sh')
 }
 
+/** 渡口 ack FIFO：升级脚本 open 后阻塞读，新 main 完成 holder attach 后写入 */
+export function getHolderFerryAckFifoPath(): string {
+  return path.join(getUpdateDir(), 'pi-holder-ferry.fifo')
+}
+
 /** mac 升级日志路径 */
 export function getUpdaterLogPath(): string {
   return path.join(getUpdateDir(), 'updater.log')
