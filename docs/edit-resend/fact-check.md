@@ -43,7 +43,7 @@
 | E-22 | history 读侧按 leafId 活跃链裁剪；编辑重发后 session.history 不含旧消息 | 事实 | packages/runtime/src/infra/pi/session-entry-mapper.ts:185-246 :243-246 packages/runtime/src/services/session-history.ts:464-485 verify-taiji 撤回剧本 p1-chat-revoke:88-100 探针 real P7/P12 | D1 的「history 引擎具体文件」定位缺口已解决（文件如左列）；裁剪按 parentId 链、与 label 值无关；游标翻页窗口边界 → RF-2 |
 | E-23 | appendMessage 把新 user 挂当前 leaf 之下；回退后 leaf = label 锚 | 事实 | node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:827-837 node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:738-751 node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js:51-55 探针 real P3/P7 |  |
 | E-24 | LabelEntry 消费按 type 分派不按 label 值分流；taiji:revoked 生产写入点两处 | 事实 | packages/core/src/domain/chat/apply-entry.ts:780-783 no-op packages/core/src/domain/session-trace/trace-rows.ts:289-294 仅展示 extensions/taiji/host-internals/src/host-commands.ts:67 packages/runtime/src/services/session/revoke-orchestrator.ts:44 scripts/check-cross-process-literals.mjs:28 :54-60 | 两增量：① `:28` 头注要求新增跨进程契约串在 GROUPS 登记（`taiji:edited` 须登记 packages/shared/src/protocol.ts + extensions/taiji/host-internals/src/host-commands.ts 双文件）；② `:54-60` 钉死 `'taiji:revoked'` 双文件（抽纯函数时常量留 revoke-orchestrator.ts）。引证订正：原引 census 文档无 label 字样，换 packages/core/src/domain/chat/apply-entry.ts:780 + packages/runtime/src/infra/pi/pi-session-data.ts:168 |
-| E-25 | verify-taiji 能力面（createInstance / mockLlm.requests / page / protocol / ui / 退出码） | 事实 | verify-taiji runner 库 instance 件:271 :279-283 :395-397 :483-485 :700 verify-taiji runner 库 mock-llm 件:248-256 verify-taiji runner 库 protocol 件:76 :446-462 verify-taiji runner 库 ui 件:68 verify-taiji runner 入口:562 :564 | 「scenario runner 输出含 verdict=pass 行」为虚构：stdout 只有 `JSON.stringify(result)`（含 `"verdict":"pass"`） 字面 `verdict=` 串只进 verdict.json（ runner 输出（:504））；R1 预期已改为 `contains:"verdict":"pass"` |
+| E-25 | verify-taiji 能力面（createInstance / mockLlm.requests / page / protocol / ui / 退出码） | 事实 | 任务仓 AGENTS.md:79（真机验收唯一入口登记，能力面=该技能 scripts/lib 五件 createInstance/mockLlm/page/protocol/ui 与 runner 退出码，行号 271/279-283/395-397/483-485/700/248-256/76/446-462/68/562/564 见技能实体） | 「scenario runner 输出含 verdict=pass 行」为虚构：stdout 只有 `JSON.stringify(result)`（含 `"verdict":"pass"`） 字面 `verdict=` 串只进 verdict.json（ runner 输出（:504））；R1 预期已改为 `contains:"verdict":"pass"` |
 | E-26 | e2e-map 登记字段与 tsx 直 import 源码可行性 | 事实 | docs/testing/e2e-map.json _meta.fields scripts/validate-e2e-map.mjs:42 :104-110 scripts/select-affected-e2e.mjs:151-157 tsx 实测 runtime/core/host-internals 三包 exit 0 | `.agents/skills/verify-taiji/**` 不入 git，不得作 asset（只能出现在 run 字串） |
 | E-27 | 新增 session 内容读者须在 census 登记归类 | 事实 | docs/constraints.json:3132-3145 C-proc-28 docs/architecture/session-readers-census.md:55 R4 锚 :184 N13 行 | 触发形态修正：`readTreeSnapshot` 搬家后 N13 行文件指针失效（R4 命中文件名变化），须同 commit 改登记并补消费方 |
 | E-28 | host-internals 为 npm 发布包，源码改动需 changeset；builtin 随应用打包 | 事实 | extensions/taiji/host-internals/package.json:2-3 1.6.1 无 private scripts/changeset-versionable.mjs:1-10 | 漏 changeset 是 WARN 不是 FAIL（`:10`）——「需」为纪律要求而非机器门禁 |
@@ -89,7 +89,7 @@
 - RF-5（簇B R-B2）：真机 case 就绪/turnEnd 等待缺省各 180s，冷启动或首次 vite 编译慢可能超预算——触发条件：冷启动慢；缓解已落稿：T2 超时已放宽至 600000，探针内按需传 `waitReady({timeoutMs})`
 - RF-6（簇B R-B3）：真机探针依赖 .agents symlink（不入 git）与桌面环境——触发条件：无 .agents 的 clone 或 CI 环境；缓解：登记 L2 + serial，不进 CI 消费面（先例 E2E-ACCEPT-01 同形态）；R2-06 wave-4 补记：B13 / B14 / B15 / B17 四条轻量 case 同样依赖 `.agents/` verify-taiji lib 与 pi 二进制（worktree 初始化即备 非 git 跟踪） acceptance.md 各行场景列已尾注声明
 - RF-7（簇B R-B4）：`FILE_APPEND_ONLY` 判据依赖 pi 不重写既有 session 文件（`_rewriteFile` 只在空文件初始化/版本迁移/分支写新文件时触发）——触发条件：探针实例用旧版本 session 文件模板或触发 fork/branch；缓解：探针自建会话即规避
-- RF-8（簇B R-B5）：scripts/select-affected-e2e.mjs 缺省 base `origin/main` 是残留 ref（落后 main）——触发条件：不传 `--base` 跑 `--check`；缓解：S1 与人工复跑显式 `--base main`（S1 命令已写死）
+- RF-8（簇B R-B5）： scripts/select-affected-e2e.mjs 缺省 base `origin/main` 是残留 ref（落后 main）——触发条件：不传 `--base` 跑 `--check`；缓解：S1 与人工复跑显式 `--base main`（S1 命令已写死）
 - RF-9（簇B R-B6）：既有登记 `E2E-PLUGINPROBE-01` 的 run 字串用技能内相对路径（与 R1 同错误形态）——触发条件：有人按登记的 run 从仓库根执行；既有登记问题不属本任务，只记录不改
 - RF-10（簇C R-01）：E-06 边界 B 在真实 UI 的可达概率（编辑 RPC 在途窗口内用户再点发送，或 WS 命令通道直达）未实测——触发条件：编辑在途窗口内并发发送；内核行为已探针证实，UI 频度靠时序推算
 - RF-11（簇C R-02）：E-06 边界 D 在生产的可达概率（beginRevokeHold 时条目正卡在 ensureActive/inject）未实测——触发条件：ensureActive+inject 窗口内发起编辑；登记 docs/todo（内核既有暴露面，撤回同款）
@@ -134,7 +134,7 @@
 | C | C-03：E-31 部分虚构（同 B/A5） | 已采纳（同上） |
 | C | C-04：E-35 可达且新设计回 no-mapping 是相对现状的回退 | 已采纳：core `editAndResend` 双态路由（难点 8 / 表 5 I1 范围注记 / 状态转移表新行 / 枝表 / api.md）；case B12 新增 |
 | C | C-05：E-12 订阅方退役，「面板残留」理由不成立 | 已采纳：难点 6 / E-12 行理由改为「单一失效信号串」；结论保留 |
-| C | C-06：scripts/check-cross-process-literals.mjs 钉死 taiji:revoked 双文件 + taiji:edited 登记义务 | 已采纳：E-24 行补两增量；实现要点 2 明确常量留 revoke-orchestrator.ts；Q1 落 GROUPS 登记 |
+| C | C-06： scripts/check-cross-process-literals.mjs 钉死 taiji:revoked 双文件 + taiji:edited 登记义务 | 已采纳：E-24 行补两增量；实现要点 2 明确常量留 revoke-orchestrator.ts；Q1 落 GROUPS 登记 |
 | C | C-07：E-33 / Q10 虚构（同 B/A7） | 已采纳（同上） |
 | C | C-08：E-32 收窄（同 A 第 2 项） | 已采纳（同上） |
 | C | C-09：verifyRewind 为 private 且带失效副作用，「只共享纯函数」需让步 | 已采纳：实现要点 2 / api.md `verifyTreeRewind` 行——三判定抽纯函数，失效副作用留两编排各自调用点 |

@@ -100,7 +100,7 @@ editAndResend(
 ```
 
 - 实现：packages/core/src/transport/api/domains/chat.ts（`command('session.editAndResend', payload)`，`images` / `segments` 缺省不带键，与 `submitDelivery` 同约定）。
-- 装配：packages/renderer/src/composables/features/chat/useChat.ts 的 `chatApiPort` 对象增一项。
+- 装配： packages/renderer/src/composables/features/chat/useChat.ts 的 `chatApiPort` 对象增一项。
 - mock 门面（ packages/core/src/transport/mock/index.ts）：最小委托既有 mock `submitDelivery`（Q8 已裁决：mock 层如实回复受理语义，实现细节留实现枝）。撤回先例形态 packages/core/src/transport/mock/index.ts:1049-1052（如实回 `no-mapping`）；`AssertExact`（ packages/core/src/transport/mock/index.ts:1056）要求 mock 参数表与域接口逐字一致。
 
 ### `useChat.editAndResend(sessionId, userMessageId, segments): Promise<boolean>`（签名不变）

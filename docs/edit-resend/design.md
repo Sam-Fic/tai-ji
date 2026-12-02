@@ -385,7 +385,7 @@
 
 | 编号 | 问题 | 影响 | 裁决 |
 |---|---|---|---|
-| Q1 | N1（参数化闭集 label）需要改 host-internals 并发 patch changeset；N2（沿用 `taiji:revoked`）零扩展改动。这是审计语义与改动面的取舍 | 决定 edit-label 枝是否存在 | 已关闭（D2 裁决）：采纳 N1 参数化闭集 label（已核实生产代码无按 label 值分流，E-24）。`taiji:edited` 字面串与撤回同形态：shared/protocol.ts 与 extensions/taiji/host-internals/src/host-commands.ts 双侧手抄 + scripts/check-cross-process-literals.mjs GROUPS 登记 `{ literal: 'taiji:edited', files: ['packages/shared/src/protocol.ts', 'extensions/taiji/host-internals/src/host-commands.ts'] }`，edit-label 枝同 commit；不新建单源常量模块（一致性优先） |
+| Q1 | N1（参数化闭集 label）需要改 host-internals 并发 patch changeset；N2（沿用 `taiji:revoked`）零扩展改动。这是审计语义与改动面的取舍 | 决定 edit-label 枝是否存在 | 已关闭（D2 裁决）：采纳 N1 参数化闭集 label（已核实生产代码无按 label 值分流，E-24）。`taiji:edited` 字面串与撤回同形态（shared 的 protocol 模块） 与 extensions/taiji/host-internals/src/host-commands.ts 双侧手抄 + scripts/check-cross-process-literals.mjs GROUPS 登记 `{ literal: 'taiji:edited', files: ['packages/shared/src/protocol.ts', 'extensions/taiji/host-internals/src/host-commands.ts'] }`，edit-label 枝同 commit；不新建单源常量模块（一致性优先） |
 | Q2 | renderer 类型检查是否被 finish 门禁覆盖 | renderer 类型错误只能靠 pre-commit 兜底 | 已关闭（D2 裁决）：前提失效——edit-resend 运行配置:4 的 typecheckCommand 已含 @taiji/frontend（对应论据行已标删除） |
 | Q3 | 新 RPC 命名 `session.editAndResend` 与既有 `delivery.edit`（在途队列条目原位编辑）并存（E-30） | 读者易混 | 已关闭（D2 裁决）：维持 `session.editAndResend` 命名 与 `delivery.edit` 的区别已在 api.md 写明 |
 | Q4 | 真机探针目录 `scripts/probes/edit-resend/` 需登记 e2e-map 规则（E-26、E-34），规则 id 的域取值与层需宿主确认 | pre-commit `--staged` 门禁与 CI 消费 | 已关闭（D2 裁决）：强制登记——新 rule id `E2E-EDITRESEND-01`，layer L2、trigger on-diff、serial true、不写 ci 字段、scope `scripts/probes/edit-resend/**`、assets = 探针文件 kind:probe；探针文件与登记同 commit |
