@@ -61,6 +61,8 @@ import type {
   RenameMode,
   RenameStyle,
   UsageStatsResult,
+  UsageAnalysisFilter,
+  UsageAnalysisResult,
   PiLaunchPreset,
   NormalizedQuotaRow,
   QuotaConfigurePayload,
@@ -252,6 +254,10 @@ export interface SettingsTransport {
   // ── 用量 / 子代理引擎 ──
   /** 用量统计（session JSONL 扫描聚合） */
   getUsageStats(): Promise<UsageStatsResult>
+  /** 深度分析统计（账本口径：含已删会话/subagent/workflow/zcode；先惰性入账再聚合） */
+  getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult>
+  /** 清除用量账本（不可撤销；调用方须先做用户确认） */
+  clearUsageLedger(): Promise<{ clearedAt: number }>
   /** 子代理引擎清单 + 当前默认引擎 + per-engine 模型清单/默认模型偏好（D5 扩展，两键 optional） */
   getSubagentEngineConfig(): Promise<ServerMessageMap['session.subagentEngineConfig']>
 

@@ -355,7 +355,7 @@ export type ClientMessageType =
   | 'config.getNetworkProxy' | 'config.setNetworkProxy' | 'config.testNetworkProxy'
   | 'config.getNetworkProxyStats' | 'config.resetNetworkProxyStats'
   | 'quota.fetch' | 'quota.getCached' | 'quota.configure' | 'quota.refresh'
-  | 'usage.getStats'
+  | 'usage.getStats' | 'usage.getAnalysis' | 'usage.clearLedger'
   | 'config.setWorktreeRootDir' | 'config.getWorktreeRootDir'
   | 'config.setSetupScript' | 'config.getSetupScript'
   | 'config.setBareSetupScript' | 'config.getBareSetupScript'
@@ -570,7 +570,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── tts 域 ──
   'tts.configure', 'tts.getCapabilities', 'tts.getConfig', 'tts.speak',
   // ── usage 域 ──
-  'usage.getStats',
+  'usage.getStats', 'usage.getAnalysis', 'usage.clearLedger',
   // ── workspace 域 ──
   'workspace.defaultSessionDir', 'workspace.detect', 'workspace.listRecent', 'workspace.record',
   'workspace.setPinned',
@@ -1613,6 +1613,10 @@ export interface ClientMessageMap {
   'quota.refresh': { providerId: string }
   /** usage.getStats：拉取用量统计数据（无参数）。 */
   'usage.getStats': Record<string, never>
+  /** usage.getAnalysis：拉取深度分析统计（入账 + 聚合，带筛选参数）。 */
+  'usage.getAnalysis': import('./usage-ledger').UsageAnalysisFilter
+  /** usage.clearLedger：清除用量账本（已删会话的统计永久消失，存活会话重新累计）。 */
+  'usage.clearLedger': Record<string, never>
   /** config.setWorktreeRootDir：设置 worktree 专用目录配置（前端写入）。 */
   'config.setWorktreeRootDir': { dir: string }
   /** config.getWorktreeRootDir：读取 worktree 专用目录配置（前端读取）。 */
@@ -2093,6 +2097,8 @@ export type ServerMessageType =
   | 'config.networkProxy' | 'config.networkProxyStats' | 'config.networkProxyTest'
   | 'quota.fetch:result' | 'quota.getCached:result' | 'quota.configure:result' | 'quota.refresh:result'
   | 'usage.getStats:result'
+  | 'usage.getAnalysis:result'
+  | 'usage.clearLedger:result'
   | 'worktree.branches'
   | 'worktree.list:result'
   | 'config.worktreeRootDir'
@@ -3485,6 +3491,8 @@ export interface ServerMessageMapBase {
   'quota.configure:result': { ok: boolean; error?: string }
   'quota.refresh:result': QuotaFetchResultPayload
   'usage.getStats:result': UsageStatsResult
+  'usage.getAnalysis:result': import('./usage-ledger').UsageAnalysisResult
+  'usage.clearLedger:result': { clearedAt: number }
   /** worktree.branches：worktree.listBranches 的 reply（本地/远程分支列表 + 默认分支名 + 推导默认 base ref）。 */
   'worktree.branches': { local: string[]; remote: string[]; defaultBranch: string; defaultBaseRef?: string }
   /** worktree.list:result：worktree.list 的 reply（worktree 条目列表）。 */
@@ -4223,6 +4231,8 @@ export interface ReplyPayloadMap {
   'quota.configure': ServerMessageMap['quota.configure:result']
   'quota.refresh': ServerMessageMap['quota.refresh:result']
   'usage.getStats': ServerMessageMap['usage.getStats:result']
+  'usage.getAnalysis': ServerMessageMap['usage.getAnalysis:result']
+  'usage.clearLedger': ServerMessageMap['usage.clearLedger:result']
   'worktree.listBranches': ServerMessageMap['worktree.branches']
   'worktree.list': ServerMessageMap['worktree.list:result']
   'config.setWorktreeRootDir': ServerMessageMap['config.worktreeRootDir']

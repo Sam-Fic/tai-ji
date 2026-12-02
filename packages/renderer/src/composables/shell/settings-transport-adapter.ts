@@ -74,6 +74,8 @@ export function createSettingsTransport(): SettingsTransport {
     getSmartContextConfig: () => settings.getSmartContextConfig(),
     getCodemodeEnabled: () => settings.getCodemodeEnabled(),
     getUsageStats: () => usage.getUsageStats(),
+    getUsageAnalysis: (filter) => usage.getUsageAnalysis(filter),
+    clearUsageLedger: () => usage.clearUsageLedger(),
     getSubagentEngineConfig: () => session.getSubagentEngineConfig(),
     getCachedQuota: (providerId) => quota.getCached(providerId),
     refreshQuota: (providerId) => quota.refreshQuota(providerId),

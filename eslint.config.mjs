@@ -217,7 +217,10 @@ export default [
   {
     files: ['packages/shared/src/index.ts'],
     rules: {
-      'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
+      // [usage-ledger 契约单元 2026-12-02] 账本域出口（1 行 export）使折算行数 560 → 561
+      // 微超，按「微超即提额、保留软上限告警」先例提到 561（同 index.ts 既有 560 条注释
+      // 记录的同型处理）。真正的治理方向是 barrel 按域拆分，属独立重构任务，不在契约单元内做。
+      'max-lines': ['warn', { max: 561, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/

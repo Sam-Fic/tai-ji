@@ -1,0 +1,6 @@
+# A13: pi 引擎 subagent 会话 JSONL 与主会话同构（抽样核对）
+# 目录: ~/.taiji/agent/subagents/*/sessions/*.jsonl —— 298 个文件 / 346.1MB / 43,862 行
+# 行类型分布与主会话一致: session / model_change / thinking_level_change / message(assistant|toolResult|user)
+# assistant 消息: 18,484 条，全部含 usage（18,484/18,484）
+# toolResult: 23,699 条
+# 结论: 可直接复用主会话提取器，无需第二套解析逻辑

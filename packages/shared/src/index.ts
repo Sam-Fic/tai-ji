@@ -680,6 +680,8 @@ export {
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE, type UpdateSource, type UpdateSourcePref, type LatestReleaseInfo, type ReleaseAsset, type UpdateStage, type UpdateState, type IProxyConfig, type UpdateSettings, type UpdateErrorPayload, type ProxyTestResult, type LaunchResultStatus, type LaunchResult, type UpdateCheckResult, type UpdateInstallResult } from './update'
 // 用量统计类型（W1 数据层）
 export type { UsageMetrics, UsageRow, UsageStatsResult } from './usage-stats'
+// 用量账本域出口（行格式五型 + 来源/引擎词表 + 分析 RPC 形状 + 分位口径；runtime 与 renderer 同源）
+export * from './usage-ledger'
 // Composer 生成指标类型 SSOT（帧 session.stats_update /
 // RPC session.getGenStats 的 type→payload 登记在 protocol.ts，形状经 GenStatsFrame 引用防漂移）
 export type { GenStatsDistribution, GenStatsSpeed, GenStatsCacheRatio, GenStatsCacheMiss, GenStatsTtft, GenStatsFrame } from './gen-stats'

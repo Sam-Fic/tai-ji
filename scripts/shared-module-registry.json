@@ -262,6 +262,10 @@
       "purpose": "用量统计共享类型（W1 数据层）"
     },
     {
+      "file": "usage-ledger.ts",
+      "purpose": "用量账本共享契约（usage-ledger 设计「账本存储格式」记录格式表 +「入账源清单」+ api.md 分析 RPC 字段表）：账本行五型 schema、行版本/记录类型/来源/引擎词表、UsageAnalysisFilter/Result 与分位口径常量——runtime 入账与聚合、renderer 分析区块的单一权威形状（压缩字段名两侧各写一份即静默读空列），且是 B8「原始记录不出 runtime / 行无 sid」静态断言的检查对象。"
+    },
+    {
       "file": "vid-rpc-gate.ts",
       "purpose": "vid RPC 门 —— renderer/mobile 发往 runtime 的 RPC 在 command 入口统一拦截虚拟会话 id。"
     },

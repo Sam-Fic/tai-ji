@@ -56,6 +56,8 @@ import type {
   RenameMode,
   RenameStyle,
   UsageStatsResult,
+  UsageAnalysisFilter,
+  UsageAnalysisResult,
   UiLocale,
   Segment,
   ArchiveSummary,
@@ -2502,7 +2504,58 @@ const MOCK_USAGE_CACHE_WRITE_TOKENS = 500
 const MOCK_USAGE_COST_USD = 0.42
 const MOCK_USAGE_MESSAGES = 26
 const MOCK_USAGE_SESSION_COUNT = 2
+/** mock 分析视图的调用数（带思考筛选时较小，模拟思考事件子集）。 */
+const MOCK_ANALYSIS_CALLS_ALL = 26
+const MOCK_ANALYSIS_CALLS_THINKING = 12
 const usageImpl = {
+  async getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult> {
+    await sleep(TIMING.ack)
+    const model = 'claude-sonnet-4.5'
+    const provider = 'anthropic'
+    const calls = filter.withThinking ? MOCK_ANALYSIS_CALLS_THINKING : MOCK_ANALYSIS_CALLS_ALL
+    const tokens = { i: MOCK_USAGE_INPUT_TOKENS, o: MOCK_USAGE_OUTPUT_TOKENS, cr: MOCK_USAGE_CACHE_READ_TOKENS, cw: MOCK_USAGE_CACHE_WRITE_TOKENS, r: 1200 }
+    return {
+      generatedAt: Date.now(),
+      ingestedAt: Date.now(),
+      ingest: { files: MOCK_USAGE_SESSION_COUNT, failedFiles: 0, skippedLines: 0, errors: 0 },
+      groups: [{
+        date: '2026-09-24', provider, model, project: 'mock-project', src: 'main' as const,
+        calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD,
+      }],
+      perSource: {
+        main: { calls, tokens, costUSD: MOCK_USAGE_COST_USD },
+        subagent: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        workflow: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        zcode: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+      },
+      perModel: {
+        [`${provider}/${model}`]: {
+          calls,
+          tokens,
+          costUSD: MOCK_USAGE_COST_USD,
+          thinking: { count: 12, chars: { p50: 1200, p95: 3200, min: 200, max: 4800, avg: 1500 } },
+          duration: { p50: 2400, p95: 8200, min: 800, max: 12000, avg: 3100 },
+          tools: {
+            read: { count: 18, completed: 18, errors: 0, dur: { p50: 320, p95: 800, max: 1200 } },
+            bash: { count: 6, completed: 5, errors: 1, dur: { p50: 4200, p95: 9000, max: 12000 } },
+          },
+        },
+      },
+      totals: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
+      perProvider: {
+        [provider]: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
+      },
+      perDay: [{
+        date: '2026-09-24',
+        total: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
+        providers: { [provider]: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD } },
+      }],
+    }
+  },
+  async clearUsageLedger(): Promise<{ clearedAt: number }> {
+    await sleep(TIMING.ack)
+    return { clearedAt: Date.now() }
+  },
   async getUsageStats(): Promise<UsageStatsResult> {
     await sleep(TIMING.ack)
     const metrics = {

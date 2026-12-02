@@ -1669,6 +1669,10 @@ describe('settings-transport-adapter · @/api 门面八元全量转发矩阵（u
     getSmartContextConfig: fwd('settings', 'getSmartContextConfig', [], (t) => t.getSmartContextConfig()),
     getCodemodeEnabled: fwd('settings', 'getCodemodeEnabled', [], (t) => t.getCodemodeEnabled()),
     getUsageStats: fwd('usage', 'getUsageStats', [], (t) => t.getUsageStats()),
+    getUsageAnalysis: fwd('usage', 'getUsageAnalysis', [
+      { rangeDays: 30, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] },
+    ], (t, filter) => t.getUsageAnalysis(filter)),
+    clearUsageLedger: fwd('usage', 'clearUsageLedger', [], (t) => t.clearUsageLedger()),
     getSubagentEngineConfig: fwd('session', 'getSubagentEngineConfig', [], (t) => t.getSubagentEngineConfig()),
     getCachedQuota: fwd('quota', 'getCached', [PROBE_PID], (t, providerId) => t.getCachedQuota(providerId)),
     refreshQuota: fwd('quota', 'refreshQuota', [PROBE_PID], (t, providerId) => t.refreshQuota(providerId)),
