@@ -131,6 +131,7 @@ const TASK_ROOT_PREFIXES = [
   'docs/architecture/data-source-registry.md', 'docs/constraints.json',
   'docs/testing/e2e-map.json', 'docs/testing/domain-slices/', 'docs/testing/render-sampling.md',
   'docs/todo/chat-log-restart-watermark-rebase.md',
+  'docs/testing/zero-mock-pool.json', // D-33：零特征共享池登记表随删除强制重算
 ]
 
 // ── ⑧ 改动范围对拍 ────────────────────────────────────────────────────────────
