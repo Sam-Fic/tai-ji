@@ -5900,10 +5900,10 @@
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "pnpm --filter @taiji/runtime exec vitest run src/__tests__/equivalence/session-manager-full-e2e.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/equivalence/session-manager-full-e2e.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "REAL_PI_READY 门控资产（真实凭证层，check-slow-tests 门控豁免登记 2026-10-31）：本地有凭证时该 describe 真跑、用例耗时 2.8-4.4s 超 2s 阈值，属门控资产不占默认组预算；faux 层（同文件前半 7 条）mock 化单测在默认组，无慢用例；trigger=on-diff 仅为清单触发提示形态，实际执行保持开发机手动（凭证相关），不进 CI 自动执行"
+      "note": "2026-12-03 单测/E2E 两目录拆分：整文件已迁入 INTEGRATION_TESTS（faux 层加 integration 门控），不再占单测默认组；随后续真实凭证层一起按 TAIJI_TEST_INTEGRATION 门控执行。REAL_PI_READY 门控保留：有凭证时真 LLM describe 真跑（单条 2.8-4.4s，属门控资产，check-slow-tests 豁免）；faux 层 7 条随门控开启执行（CI test-runtime job 设 TAIJI_TEST_INTEGRATION=1）。trigger=on-diff 仅为清单触发提示形态，真实凭证层保持开发机手动。"
     },
     {
       "id": "E2E-INTEG-76",
