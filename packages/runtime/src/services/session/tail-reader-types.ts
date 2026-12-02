@@ -33,6 +33,12 @@ export interface TailReaderSnapshot { // oe-exempt:20261202:framework:快照装�
   pending: Message[]
   notices: NoticeRecord[]
   fileChanges: FileChangeRecord[]
+  /**
+   * [prune B5-2/C7-1] 本次快照装配期间的文件读失败信号（在场 = 读失败）：显式请求必须
+   * 回错误形态（sendError），推送必须跳过——绝不把该快照当成功形态消费；字段不进任何
+   * 成功 reply（transport 消费后转错误回执），消费方上一良好状态原样保留。
+   */
+  readFailed?: string
 }
 
 export interface TailReaderDump { // oe-exempt:20261202:framework:诊断导出端口契约，单实现常态

@@ -41,6 +41,12 @@ export interface TailReaderSnapshotSource { // oe-exempt:20261202:framework:快�
   segmentsMetadata?: SegmentsMetadataFile | null
   /** sidecar 新鲜度 token（mtime ms），参与快照缓存键。 */
   segmentsMetadataMtime?: number
+  /**
+   * [prune A1-2/B4-3] tracker 开启时的水位（ordinal ≤ 该值的窗口行一律免疫「前缀排除」②）。
+   * 这些行是本 runtime 生命周期之前落盘的历史事实行，不在 confirmedEntryIds 只因跨生命周期，
+   * 正文前缀（流式起步的「好的」等常见开头）不构成「有在途副本」的证据。
+   */
+  trackerFloorOrdinal?: number
 }
 
 type TailReaderFileSnapshot = Pick<TailReaderSnapshot,
@@ -103,6 +109,10 @@ function entryMessageText(entry: Record<string, unknown>): string {
  * ② 与某个 tracker 开启中消息同 role 且 tracker 正文是该行正文的前缀——在途段承载
  *   （pi 已在 message_end 落盘、runtime 尚未消费 end 事件的窗口；摘要级判定不误伤
  *   「重复内容的连续两条消息」，已确认行不参与——历史同内容消息保持原位）。
+ *   [prune A1-2/B4-3] ② 只作用于 tracker 开启之后落盘的窗口行（ordinal > floor）：
+ *   历史行（≤ floor）一律免疫——它们不在 confirmedEntryIds 只因跨 runtime 生命周期，
+ *   正文前缀不构成「有在途副本」的证据。开启后落盘行的排除语义保留（F01core 契约：
+ *   快照不得同时含持久层与在途副本）。
  * 每个待确认项至多排除一行，取**最后**一条命中行（待确认对应最新消息）。
  */
 function computePendingExclusions(window: readonly TailFileEntry[], source: TailReaderSnapshotSource): Set<number> {
@@ -110,6 +120,7 @@ function computePendingExclusions(window: readonly TailFileEntry[], source: Tail
   if (source.pendingConfirm.length === 0 && (source.tracker.snapshot().openMessages?.length ?? 0) === 0) return excluded
   const confirmedEntryIds = source.confirmedEntryIds
   const openTexts = trackerOpenTexts(source)
+  const floorOrdinal = source.trackerFloorOrdinal ?? -1
   const consumed = new Set<string>()
   for (let index = window.length - 1; index >= 0; index -= 1) {
     const item = window[index]!
@@ -130,6 +141,7 @@ function computePendingExclusions(window: readonly TailFileEntry[], source: Tail
       consumed.add(pending.key)
       continue
     }
+    if (item.ordinal <= floorOrdinal) continue // PRUNE-A1-2-FLOOR-GUARD PRUNE-B4-3-FLOOR-GUARD
     // tracker 开启中消息的完成体已在文件（role assistant + 前缀正文），在途副本代表它
     if (item.role === 'assistant' && item.entry !== undefined) {
       const entryText = entryMessageText(item.entry)
@@ -180,12 +192,17 @@ export class TailReaderFileSnapshotCache {
     this.value = undefined
   }
 
-  read(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): TailReaderFileSnapshot {
-    const confirmedEntryIds = source.confirmedEntryIds ?? new Set<string>()
+  /**
+   * 读失败（B5-2/C7-1 单一降级出口的快照侧）：`readFailed` 在场 = 本次全量读失败——
+   * 返回上一良好缓存值（或空文件视图）供调用方持有，调用方必须按「读失败」处置
+   * （显式请求回错误形态、推送跳过），绝不把 entries 当真值装配成功形态快照。
+   */
+  read(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): { value: TailReaderFileSnapshot; readFailed?: string } {
     const segmentsMetadata = source.segmentsMetadata ?? null
     const segmentsMetadataMtime = source.segmentsMetadataMtime ?? 0
     // 待确认集与在途开启集参与缓存键：排除了哪些行取决于当前待确认帧与 tracker 开启消息
-    //（通常为空，命中态不受影响；正文长度随 delta 变化 → 流式中的快照按新键重算）
+    //（通常为空，命中态不受影响；正文长度随 delta 变化 → 流式中的快照按新键重算）；
+    // 排除水位（tracker 开启时刻的 ordinal）参与键——开启新回合后免疫范围随之推进。
     let openTextTotal = 0
     let openCount = 0
     for (const text of trackerOpenTexts(source).values()) {
@@ -207,18 +224,29 @@ export class TailReaderFileSnapshotCache {
       source.confirmationsRevision ?? 0,
       pendingSig,
       `${openCount}:${openTextTotal}`,
+      source.trackerFloorOrdinal ?? -1,
       segmentsMetadataMtime,
       query?.limitTurns,
       query?.maxBytes,
       query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
       query?.includeOversizeBodies === true,
     ])
-    if (key === this.key && this.value !== undefined) return this.value
+    if (key === this.key && this.value !== undefined) return { value: this.value }
     const leafEntryId = query?.leafEntryId === undefined ? source.tailEntryId ?? null : query.leafEntryId
-    const active = selectActiveEntriesFromLeaf(
-      readTailFileEntries(source.filePath, source.cursor, query?.includeOversizeBodies === true),
-      leafEntryId,
-    )
+    const fileRead = readTailFileEntries(source.filePath, source.cursor, query?.includeOversizeBodies === true)
+    if (fileRead.readFailed !== undefined) {
+      // 读失败：保留上一良好状态（缓存不写入），错误随返回值上交（单一降级出口）。
+      const fallback = this.value ?? {
+        messages: [],
+        truncated: false,
+        loadedTurns: 0,
+        totalTurnsEstimate: 0,
+        leafEntryId,
+        windowStartOrdinal: 0,
+      }
+      return { value: fallback, readFailed: fileRead.readFailed }
+    }
+    const active = selectActiveEntriesFromLeaf(fileRead.entries, leafEntryId)
     const window = selectWindowEntries(active, query)
     const excluded = computePendingExclusions(window, source)
     const ordinalByEntryId = new Map<string, number>()
@@ -250,7 +278,7 @@ export class TailReaderFileSnapshotCache {
       leafEntryId,
       windowStartOrdinal: window[0]?.ordinal ?? 0,
     }
-    return this.value
+    return { value: this.value }
   }
 }
 
@@ -288,6 +316,21 @@ export function buildTailReaderSnapshot(
 ): TailReaderSnapshot {
   const file = source.fileCache.read(source, query)
   const tracked = source.tracker.snapshot()
+  if (file.readFailed !== undefined) {
+    // 读失败（B5-2）：不装配成功形态快照——上交错误信号，由调用方按读失败处置
+    // （显式请求回错误形态、推送跳过），持久层上一良好状态在消费方原样保留。
+    return {
+      sessionId,
+      ...file.value,
+      watermark: source.tailOrdinal,
+      pathVersion: source.pathVersion,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+      readFailed: file.readFailed,
+    }
+  }
   const inflight: InflightSnapshot = tracked.state === 'known-present'
     ? tracked
     : {
@@ -300,7 +343,7 @@ export function buildTailReaderSnapshot(
     }
   return {
     sessionId,
-    ...file,
+    ...file.value,
     watermark: source.tailOrdinal,
     pathVersion: source.pathVersion,
     inflight,
@@ -317,7 +360,7 @@ export function readTailReaderEntriesSince(
   fromOrdinal: number,
   activeOnly = true,
 ): ConfirmedEntry[] {
-  const fileEntries = readTailFileEntries(filePath, cursor)
+  const fileEntries = readTailFileEntries(filePath, cursor).entries
   const entries = activeOnly ? selectActiveEntries(fileEntries) : fileEntries
   return entries
     .filter((item) => item.ordinal > fromOrdinal)

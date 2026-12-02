@@ -880,6 +880,12 @@ export class SessionMessageHandler {
       // 调用方请求的窗口参数失效（恒回落默认预算）；导航后重建的推送快照沿用同一窗口。
       const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { limitTurns, maxBytes, includeOversizeBodies: true, checkIdentity: true })
       if (cut !== undefined) {
+        // [prune B5-2/C7-1] 读失败 ≠ 空会话：装配期间文件读失败时回错误形态（sendError），
+        // 绝不回成功空快照（消费方按规则 1 接受会把已 hydrate 的分区整体替换为空）；
+        // 消费方保留上一良好状态，恢复可读后的下次请求收敛。
+        if (cut.readFailed !== undefined) {
+          return this.ctx.sendError(ws, 'session_log_unreadable', `session log read failed: ${cut.readFailed}`, msg.id, { sessionId }) // PRUNE-B5-2-ERROR-REPLY
+        }
         // 重同步诊断记录（docs/chat-log-filelog/api.md「配置」节：恒开、不记正文）：
         // callsite + sid + W/leaf + 消息数与在飞计数。
         logChatLogResync('session.history', {
@@ -1174,6 +1180,16 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'subscribe_unsupported', 'message bus not available', msg.id, { sessionId })
     }
     const chatLog = this.ctx.sessionService.chatLog
+    // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
+    // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /
+    // session.snapshot 推送 / leaf 重建同一禁令；显式 session.history 是超阈值正文的唯一
+    // 按需读路径）——includeOversizeBodies:false，超阈值消息经重连后的 history 刷新回填。
+    // [prune B5-2/C7-1] 快照装配提前到订阅登记之前：文件读失败时直接回错误形态（不订阅），
+    // 绝不把读失败折叠成成功订阅空快照；消费方保留上一良好状态。
+    const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: false, checkIdentity: true })
+    if (cut?.readFailed !== undefined) {
+      return this.ctx.sendError(ws, 'session_log_unreadable', `session log read failed: ${cut.readFailed}`, msg.id, { sessionId })
+    }
     // delivery 域装配（D5/D7；msg-pipeline-debloat D4-4 后唯一装配入口）：subscribe
     // **之前**发一帧 session.delivery 全量快照——本次 subscribe 的 stateSnapshot 即含该帧，
     // renderer 队列区在切 session/重连后零竞态恢复（G2/V5「断连重连队列区自动恢复」的装配侧，
@@ -1192,16 +1208,11 @@ export class SessionMessageHandler {
       if (fromSeq < oldestSeq) {
         gap = true
       } else {
-        // 增量模式：过滤掉 seq <= fromSeq 的（已处理过的），只返 seq > fromSeq。
+        // 增量模式：过滤掉 seq <= fromSeq 的（已处理过的），只返 seq > fromSeq 的。
         // state 消息不在 ring 内，其增量覆盖由 stateSnapshot（last-value）保证。
         snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
       }
     }
-    // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
-    // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /
-    // session.snapshot 推送 / leaf 重建同一禁令；显式 session.history 是超阈值正文的唯一
-    // 按需读路径）——includeOversizeBodies:false，超阈值消息经重连后的 history 刷新回填。
-    const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: false, checkIdentity: true })
     let entries: import('@taiji/shared').ConfirmedEntry[] = []
     if (cut !== undefined) {
       snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))

@@ -3,6 +3,8 @@ import { segmentsToText, stripDeliveryMarkers, type Segment } from '@taiji/share
 
 interface PendingUserKey { // oe-exempt:20261202:framework:模块内部数据形态，单实现常态
   digest: string
+  /** 规范化文本（剥标记 + trimEnd），C8-2 前缀匹配兜底用（摘要不可反推前缀）。 */
+  text: string
   clientUuid: string
 }
 
@@ -31,10 +33,15 @@ function messageText(content: unknown): string | undefined {
   return segmentsToText(segments)
 }
 
-function digestOf(content: unknown): string | undefined {
+/** 登记侧与消费侧共用的规范化：剥内部投递标记 + 去尾部空白。 */
+function normalizeOf(content: unknown): string | undefined {
   const text = messageText(content)
   if (text === undefined) return undefined
-  return createHash('sha256').update(stripDeliveryMarkers(text).trimEnd()).digest('hex')
+  return stripDeliveryMarkers(text).trimEnd()
+}
+
+function digestOf(normalized: string): string {
+  return createHash('sha256').update(normalized).digest('hex')
 }
 
 /** Per-session FIFO of delivery clientUuid values keyed by marker-stripped content digest. */
@@ -43,19 +50,25 @@ export class UserKeyRegistry {
 
   register(sessionId: string, content: unknown, clientUuid: string | undefined): void {
     if (clientUuid === undefined || !clientUuid.startsWith('u-')) return
-    const digest = digestOf(content)
-    if (digest === undefined) return
+    const normalized = normalizeOf(content)
+    if (normalized === undefined) return
     const queue = this.queues.get(sessionId) ?? []
-    queue.push({ digest, clientUuid })
+    queue.push({ digest: digestOf(normalized), text: normalized, clientUuid })
     this.queues.set(sessionId, queue)
   }
 
   take(sessionId: string, content: unknown): string | undefined {
-    const digest = digestOf(content)
-    if (digest === undefined) return undefined
+    const normalized = normalizeOf(content)
+    if (normalized === undefined) return undefined
     const queue = this.queues.get(sessionId)
     if (queue === undefined) return undefined
-    const index = queue.findIndex((item) => item.digest === digest)
+    // 精确摘要优先；未命中走前缀兜底（C8-2）：pi 对大图会把提示文本追加到用户文本尾部
+    //（image-process 归一化改写，不经 taiji），登记侧摘要取注入前文本 → 摘要必失配。
+    // 规范化后「登记文本是落盘文本前缀」即同一提交，按队列序取首个命中项并弹出。
+    let index = queue.findIndex((item) => item.digest === digestOf(normalized))
+    if (index < 0) {
+      index = queue.findIndex((item) => item.text !== '' && normalized.startsWith(item.text)) // PRUNE-C8-2-PREFIX-FALLBACK
+    }
     if (index < 0) return undefined
     const [item] = queue.splice(index, 1)
     if (queue.length === 0) this.queues.delete(sessionId)

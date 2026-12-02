@@ -39,6 +39,12 @@ export interface ChatLogSnapshotView {
   noticeDiagnostics: ChatLogNoticeDiagnostics
   /** 变更集记录段（快照整体替换后按序重投影，core file_changes effect 单点应用）。 */
   fileChanges: FileChangeRecord[]
+  /**
+   * [prune B5-2/C7-1] 文件读失败信号（在场 = 本次装配期间读失败）：transport 必须回
+   * 错误形态（sendError）而非成功快照 reply；字段不进任何成功 reply / 推送（reply 装配
+   * 逐字段拣选不携带它），消费方上一良好状态原样保留。
+   */
+  readFailed?: string
 }
 
 /** session.logDump reply 的尾读器状态字段（docs/chat-log-filelog/api.md「命令」节）。 */

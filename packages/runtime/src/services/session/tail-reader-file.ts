@@ -1,10 +1,11 @@
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import { HISTORY_BUDGET, type ConfirmedEntry } from '@taiji/shared'
 
 export const TAIL_READ_INLINE_MAX_BYTES = 262144
 const RECENT_LINE_LIMIT = 64
 const LOG_IDENTITY_READ_BYTES = 4096
 const NEWLINE_BYTE = 0x0a
+const UTF8_BOM = '\uFEFF'
 const LOG_IDENTITY_BUFFER = Buffer.alloc(LOG_IDENTITY_READ_BYTES)
 const CLIENT_MSG_ID_TYPE = 'taiji.client-msg-id'
 let TAIL_READ_BUFFER: Buffer | undefined
@@ -14,7 +15,8 @@ let TAIL_READ_BUFFER: Buffer | undefined
  * 可伪造 type/id/role/parentId，把 live 消息误配到伪造行。
  */
 const TAIL_FIELD_PREFIX_BYTES = 512
-const TAIL_FIELD_TAIL_BYTES = 512
+/** custom 类行（pi appendCustomEntry / _appendCustomMessage 键序 data 在 id 之前）的行尾补扫窗口。 */
+const TAIL_FIELD_CUSTOM_TAIL_BYTES = 2048
 const TAIL_FIELD_STRING_RE = '"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"'
 const TAIL_FIELD_TYPE_RE = new RegExp(`"type"\\s*:\\s*${TAIL_FIELD_STRING_RE}`)
 // id/parentId 相邻锚取**最后**一次命中：custom_message 的 details（可含伪造的同形相邻对）
@@ -50,6 +52,42 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * 非常规文件占位/置换（会话路径被 FIFO / 字符设备 / socket / 目录占用）的拒绝信号。
+ * 调用方按各自降级出口处置（初始化失败 / 读失败保持游标），绝不对其做 readSync——
+ * FIFO / 设备上的同步 read 永不返回 EOF，会挂死整个 runtime 事件循环。
+ */
+export class TailNotRegularFileError extends Error {
+  constructor(filePath: string, reason: string) {
+    super(`not a regular file path=${filePath} (${reason})`)
+    this.name = 'TailNotRegularFileError'
+  }
+}
+
+/**
+ * 常规文件守卫下的同步读（B5-1）：open 前 stat 必须 regular file，open 后 fstat 核对
+ * 同一 inode 且仍 regular——两道检查之间与之后的置换（stat→open 窗口）由 fstat 兜住；
+ * 通过后从该 fd 读，fd 已钉定在已验证的 regular inode 上，不存在阻塞读形态。
+ */
+function withRegularFileFd<T>(filePath: string, read: (fd: number, fileSize: number) => T): T {
+  const pre = statSync(filePath)
+  if (!pre.isFile()) throw new TailNotRegularFileError(filePath, `stat mode=${pre.mode}`)
+  const fd = openSync(filePath, 'r')
+  try {
+    const post = fstatSync(fd)
+    if (!post.isFile()) throw new TailNotRegularFileError(filePath, 'fstat after open')
+    if (post.dev !== pre.dev || post.ino !== pre.ino) throw new TailNotRegularFileError(filePath, 'inode changed between stat and open')
+    return read(fd, post.size)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** 剥离 UTF-8 BOM（B5-4）：带 BOM 的会话文件首行必须仍能建立日志身份。 */
+function stripUtf8Bom(text: string): string {
+  return text.startsWith(UTF8_BOM) ? text.slice(UTF8_BOM.length) : text
+}
+
 export function clientMsgIdOf(line: TailLine): { userEntryId: string; clientUuid: string } | undefined {
   const entry: unknown = line.entry
   if (line.type !== 'custom' || !isRecord(entry) || entry['customType'] !== CLIENT_MSG_ID_TYPE) return undefined
@@ -72,11 +110,29 @@ function lastIdParentAnchor(text: string): { id: string; index: number } | undef
   return last !== null ? { id: last[1]!, index: last.index } : undefined
 }
 
+/** custom_message 行的行尾身份锚（filelog R6 原语义，B4-5 与 C7-2 共用本函数的锚定取法）。 */
+function tailAnchoredIdentity(line: string, type: string): { type: string; id?: string; parentId?: string } {
+  const tail = line.length > TAIL_FIELD_CUSTOM_TAIL_BYTES ? line.slice(-TAIL_FIELD_CUSTOM_TAIL_BYTES) : line
+  const anchored = lastIdParentAnchor(tail)
+  if (anchored === undefined) return { type }
+  const parent = TAIL_FIELD_PARENT_RE.exec(tail.slice(anchored.index))
+  // STRING_RE 自带捕获组：外层组 = 带引号原文，内层组（2） = 去引号值
+  const parentValue = parent?.[2]
+  return {
+    type,
+    id: anchored.id,
+    ...(parentValue !== undefined && parentValue !== 'null' ? { parentId: parentValue } : {}),
+  }
+}
+
 /**
  * 超阈值行的顶层字段提取（filelog R6）：按 schema 锚定取法，不扫中段。
  * - `type`：行首有界前缀的第一个 "type"（pi entry 顶层 type 恒为首键）；
  * - id/parentId：`"id":"..","parentId":` 相邻锚（pi entry 顶层 id/parentId 恒相邻）——
- *   message 类在前缀段，custom_message 在行尾段（content/details 之后），取最后一次命中；
+ *   message 类在前缀段（message 正文之前的行首段）；custom 类行（pi appendCustomEntry /
+ *   _appendCustomMessage 键序 data 在 id 之前，B4-5）在行尾段，改查行尾 2KB 窗口取最后一次
+ *   命中——data 一长真实 id/parentId 必在窗口内（恒在行尾键序段），前缀窗口反而只会命中
+ *   data 内部的同形嵌套对；
  * - role：仅 message 类取，且只取 `"message":` 之后的第一个 "role"（message.role 在
  *   content 之前）；custom_message 恒 'custom'（由 tailLineRole 按 type 判定），其余类型
  *   不产 role。取不到的字段置缺省，绝不用嵌套猜测值参与配对。
@@ -85,19 +141,7 @@ function oversizeLineFields(line: string): { type?: string; id?: string; role?: 
   const prefix = line.length > TAIL_FIELD_PREFIX_BYTES ? line.slice(0, TAIL_FIELD_PREFIX_BYTES) : line
   const type = TAIL_FIELD_TYPE_RE.exec(prefix)?.[1]
   if (type === undefined) return {}
-  if (type === 'custom_message') {
-    const tail = line.length > TAIL_FIELD_TAIL_BYTES ? line.slice(-TAIL_FIELD_TAIL_BYTES) : line
-    const anchored = lastIdParentAnchor(tail)
-    if (anchored === undefined) return { type }
-    const parent = TAIL_FIELD_PARENT_RE.exec(tail.slice(anchored.index))
-    // STRING_RE 自带捕获组：外层组 = 带引号原文，内层组（2） = 去引号值
-    const parentValue = parent?.[2]
-    return {
-      type,
-      id: anchored.id,
-      ...(parentValue !== undefined && parentValue !== 'null' ? { parentId: parentValue } : {}),
-    }
-  }
+  if (type === 'custom_message' || type === 'custom') return tailAnchoredIdentity(line, type) // PRUNE-B4-5-CUSTOM-TAIL-GUARD
   const idAnchor = lastIdParentAnchor(prefix) ?? undefined
   const id = idAnchor?.id ?? TAIL_FIELD_ID_RE.exec(prefix)?.[1]
   let parentId: string | undefined
@@ -141,6 +185,17 @@ export function scanTailLine(line: string, ordinal: number): TailLine {
   try {
     const parsed: unknown = JSON.parse(line)
     if (!isRecord(parsed)) return { ordinal, entryId: '', bytes, oversize: false, malformed: true }
+    // [chat-log prune B4-2/B4-4] message 行形状校验：message 缺失 / null / role 非字符串 /
+    // id 非字符串 → 按畸形行处理（有界跳过 + warn，不发确认帧、不进投影）——放行会在
+    // 投影派生（dispatchEntry 读 message.role）抛 TypeError，把 session.history /
+    // subscribe / 快照推送整条链路炸掉。合法形状才进 entry。
+    if (parsed['type'] === 'message') {
+      const message = parsed['message']
+      const roleOk = isRecord(message) && typeof message['role'] === 'string'
+      if (!roleOk || typeof parsed['id'] !== 'string') {
+        return { ordinal, entryId: '', bytes, oversize: false, malformed: true } // PRUNE-B4-2-SHAPE-GUARD PRUNE-B4-4-ID-GUARD
+      }
+    }
     const message = isRecord(parsed['message']) ? parsed['message'] : undefined
     return {
       ordinal,
@@ -174,9 +229,20 @@ export function initializeTailFile(
   filePath: string,
   recentLines: TailLine[],
 ): TailFileInitialization {
-  const buffer = readFileSync(filePath)
+  // B5-1：open 前后双检（stat regular → open → fstat 同 inode regular）后经 fd 读全量——
+  // 路径被 FIFO/设备/目录占位时抛 TailNotRegularFileError 走初始化失败降级出口，绝不阻塞读。
+  const buffer = withRegularFileFd(filePath, (fd, fileSize) => { // PRUNE-B5-1-FD-GUARD
+    const whole = Buffer.alloc(Math.max(fileSize, 1))
+    let offset = 0
+    while (offset < fileSize) {
+      const read = readSync(fd, whole, offset, fileSize - offset, offset)
+      if (read <= 0) break
+      offset += read
+    }
+    return whole.subarray(0, offset)
+  })
   const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
-  const lines = buffer.subarray(0, completeEnd).toString('utf8').split('\n')
+  const lines = stripUtf8Bom(buffer.subarray(0, completeEnd).toString('utf8')).split('\n')
   if (lines.at(-1) === '') lines.pop()
   let tailEntryId: string | undefined
   let lastLineEntryId: string | undefined
@@ -217,73 +283,104 @@ export function initializeTailFile(
   }
 }
 
-/** 只读首行 header 的 session.id；用于识别整文件改写，不读取正文。 */
-export function readTailFileIdentityInfo(filePath: string | undefined): { id?: string; bytesRead: number } {
-  if (filePath === undefined) return { bytesRead: 0 }
-  let fd: number | undefined
+/**
+ * 首行身份读结果（B5-2 严格分流）：`status:'ok'` 才允许参与「文件身份变化」判定
+ * （id 缺省 = header 不可解析，identity 判定按不可核对处理）；`status:'error'` = 瞬时读失败
+ * （EACCES / EISDIR / EBUSY / 非常规文件占位），调用方必须走读失败降级出口——保留上一良好
+ * 状态、游标不前进、不递增 pathVersion、不推快照。ENOENT 归 ok（文件尚未建立是常态，
+ * AGENTS「pi session 文件延迟写入」）。
+ */
+export type TailIdentityRead =
+  | { status: 'ok'; id?: string; bytesRead: number }
+  | { status: 'error'; reason: string; bytesRead: 0 }
+
+/** 只读首行 header 的 session.id；用于识别整文件改写，不读取正文（身份读有界 = 首块 4KB）。 */
+export function readTailFileIdentityInfo(filePath: string | undefined): TailIdentityRead {
+  if (filePath === undefined) return { status: 'ok', bytesRead: 0 }
   try {
-    fd = openSync(filePath, 'r')
-    const buffer = LOG_IDENTITY_BUFFER
-    const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
-    const headerText = buffer.toString('utf8', 0, bytesRead)
-    if (bytesRead === buffer.length && !headerText.includes('\n')) {
-      console.warn(`[tail-reader] identity header may be truncated path=${filePath}`)
-    }
-    const firstLine = headerText.split('\n')[0] ?? ''
-    try {
-      const parsed: unknown = JSON.parse(firstLine)
-      return {
-        bytesRead,
-        ...(isRecord(parsed) && parsed['type'] === 'session' && typeof parsed['id'] === 'string' ? { id: parsed['id'] } : {}),
+    return withRegularFileFd(filePath, (fd) => {
+      const buffer = LOG_IDENTITY_BUFFER
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
+      const headerText = stripUtf8Bom(buffer.toString('utf8', 0, bytesRead)) // PRUNE-B5-4-BOM-GUARD
+      if (bytesRead === buffer.length && !headerText.includes('\n')) {
+        console.warn(`[tail-reader] identity header may be truncated path=${filePath}`)
       }
-    } catch {
-      return { bytesRead }
-    }
+      const firstLine = headerText.split('\n')[0] ?? ''
+      try {
+        const parsed: unknown = JSON.parse(firstLine)
+        return {
+          status: 'ok' as const,
+          bytesRead,
+          ...(isRecord(parsed) && parsed['type'] === 'session' && typeof parsed['id'] === 'string' ? { id: parsed['id'] } : {}),
+        }
+      } catch {
+        return { status: 'ok' as const, bytesRead }
+      }
+    })
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.warn(`[tail-reader] identity read failed path=${filePath}:`, error)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'ok', bytesRead: 0 }
+    if (error instanceof TailNotRegularFileError) {
+      console.warn(`[tail-reader] identity read refused non-regular file path=${filePath}: ${error.message}`)
+      return { status: 'error', reason: error.message, bytesRead: 0 }
     }
-    return { bytesRead: 0 }
-  } finally {
-    if (fd !== undefined) closeSync(fd)
+    console.warn(`[tail-reader] identity read failed path=${filePath}:`, error)
+    return { status: 'error', reason: String(error), bytesRead: 0 }
   }
 }
 
 export function readTailFileIdentity(filePath: string | undefined): string | undefined {
-  return readTailFileIdentityInfo(filePath).id
+  const result = readTailFileIdentityInfo(filePath)
+  return result.status === 'ok' ? result.id : undefined
 }
 
 export function readTailChunk(filePath: string, cursor: number, length: number): { bytesRead: number; chunk: Buffer } {
   if (TAIL_READ_BUFFER === undefined || TAIL_READ_BUFFER.length < length) TAIL_READ_BUFFER = Buffer.allocUnsafe(length)
   const buffer = TAIL_READ_BUFFER
-  const fd = openSync(filePath, 'r')
-  try {
+  // B5-1：增量读同样走常规文件守卫（路径被置换成 FIFO 时抛错给调用方降级，不阻塞读）。
+  return withRegularFileFd(filePath, (fd) => {
     const bytesRead = readSync(fd, buffer, 0, length, cursor)
     return { bytesRead, chunk: buffer.subarray(0, bytesRead) }
-  } finally {
-    closeSync(fd)
-  }
+  })
 }
 
 export function stableDigest(value: unknown): string {
   return JSON.stringify(value)
 }
 
+/** 快照全量读结果（B5-2）：`readFailed` 在场 = 本次读失败，调用方不得把 entries 当真值用。 */
+export interface TailFileEntriesRead {
+  entries: TailFileEntry[]
+  /** 读失败原因（EACCES / 非常规文件等瞬时读错误）；ENOENT（文件未建立）不算失败。 */
+  readFailed?: string
+}
+
 export function readTailFileEntries(
   filePath: string | undefined,
   cursor: number,
   includeOversizeBodies = false,
-): TailFileEntry[] {
-  if (filePath === undefined) return []
+): TailFileEntriesRead {
+  if (filePath === undefined) return { entries: [] }
   let text: string
   try {
-    const buffer = readFileSync(filePath)
-    text = buffer.subarray(0, cursor).toString('utf8')
+    // B5-1：常规文件守卫下的有界读（open 前 stat + open 后 fstat 同 inode 双检）；
+    // 只读 cursor 前缀段（快照窗口 = 游标前的文件前缀，filelog 设计）。
+    const buffer = withRegularFileFd(filePath, (fd, fileSize) => {
+      const want = cursor > 0 ? Math.min(fileSize, cursor) : 0
+      const whole = Buffer.alloc(Math.max(want, 1))
+      let offset = 0
+      while (offset < want) {
+        const read = readSync(fd, whole, offset, want - offset, offset)
+        if (read <= 0) break
+        offset += read
+      }
+      return whole.subarray(0, offset)
+    })
+    text = stripUtf8Bom(buffer.toString('utf8'))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.warn(`[tail-reader] snapshot read failed path=${filePath}:`, error)
-    }
-    return []
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [] }
+    const reason = error instanceof TailNotRegularFileError ? error.message : String(error)
+    console.warn(`[tail-reader] snapshot read failed path=${filePath}:`, reason)
+    return { entries: [], readFailed: reason }
   }
   const entries: TailFileEntry[] = []
   const lines = text.split('\n')
@@ -312,7 +409,7 @@ export function readTailFileEntries(
       ...(entry !== undefined ? { entry } : {}),
     })
   }
-  return entries
+  return { entries }
 }
 
 export function selectActiveEntries(entries: readonly TailFileEntry[]): TailFileEntry[] {

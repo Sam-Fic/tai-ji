@@ -41,6 +41,13 @@ export class TailReader {
   private observedTurnComplete = false
   private preparedResult: ServerMessage | undefined
   private malformedStrikes = { ordinal: -1, count: 0 }
+  /**
+   * [prune B5-2/C7-1] 本拍/本次快照装配期间的读失败信号：在场时显式快照回错误形态、
+   * 推送跳过——读错误绝不折叠成「文件身份变化」或空快照。每拍 tick 开始时复位。
+   */
+  private readFailure: string | undefined
+  /** [prune A1-2/B4-3] tracker 开启时刻的水位：ordinal ≤ 该值的行免疫快照前缀排除。 */
+  private trackerFloorOrdinal: number | undefined
   private readonly skippedMalformedOrdinals = new Set<number>()
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: TailLine[] = []
@@ -92,6 +99,7 @@ export class TailReader {
     this.malformedStrikes = { ordinal: -1, count: 0 }
     this.fileIndex.reset()
     this.tracker.reset()
+    this.trackerFloorOrdinal = undefined
     this.lastLineEntryId = undefined
     this.lastPiEntryId = undefined
   }
@@ -123,6 +131,8 @@ export class TailReader {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         console.warn(`[tail-reader] initialize failed sid=${this.sessionId}:`, error)
+        // 读失败 ≠ 空会话（B5-2）：显式请求必须回错误形态而非成功空快照。
+        this.readFailure = error instanceof Error ? error.message : String(error)
       }
       return false
     }
@@ -193,6 +203,11 @@ export class TailReader {
         // 下一回合的文件领先行会被误判「无 live 对应」提前确认，后到的 message_end 永不配对）
         this.observedTurnComplete = false
         this.pairingFailureNotified = false
+        // [prune A1-2/B4-3] tracker 空转非空（新回合开启）时刻的水位：ordinal ≤ 该值的
+        // 窗口行是历史事实行，快照前缀排除对它们免疫。
+        if ((this.tracker.snapshot().openMessages?.length ?? 0) === 0) {
+          this.trackerFloorOrdinal = this.tailOrdinal
+        }
         this.tracker.onRecordAppended({ kind: MESSAGE_START_KIND, key, payload })
         break
       case 'message.block_end':
@@ -244,6 +259,7 @@ export class TailReader {
     let parseMs = 0
     const identityRequested = this.identityCheckRequested
     this.pathChangedThisTick = false
+    this.readFailure = undefined
     try {
       if (!this.initializeFromDisk()) return
       const filePath = this.deps.resolveFile(this.sessionId)
@@ -256,6 +272,7 @@ export class TailReader {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           console.warn(`[tail-reader] stat failed sid=${this.sessionId}:`, error)
+          this.readFailure = error instanceof Error ? error.message : String(error)
         }
         return
       }
@@ -265,12 +282,21 @@ export class TailReader {
         ? readTailFileIdentityInfo(filePath)
         : undefined
       identityMs = identityChanged === undefined ? 0 : performance.now() - identityStarted
-      if (identityChanged !== undefined) identityBytesRead = identityChanged.bytesRead
+      if (identityChanged !== undefined) {
+        identityBytesRead = identityChanged.bytesRead
+        // [prune B5-2/C7-1] 读错误与「文件身份变化」严格分流：EACCES / EISDIR / EBUSY /
+        // 非常规文件占位等瞬时读失败走单一降级出口——保留上一良好状态、游标不前进、
+        // 不递增 pathVersion、不推快照、不清提示/别名/待确认；只有 status:'ok' 的读数
+        // 才允许参与身份变化判定（id 缺省 = header 不可解析，不重启、不逐拍递增）。
+        if (identityChanged.status === 'error') {
+          this.readFailure = identityChanged.reason // PRUNE-C7-1-HOLD-SIGNAL
+          return
+        }
+      }
       this.identityCheckRequested = false
       const identityMismatch = identityChanged !== undefined && this.logIdentity !== undefined
         && identityChanged.id !== undefined && identityChanged.id !== this.logIdentity
-      const identityLost = identityChanged !== undefined && this.logIdentity !== undefined && identityChanged.id === undefined
-      if (pathChanged || size < this.cursor || identityMismatch || identityLost) {
+      if (pathChanged || size < this.cursor || identityMismatch) {
         this.restartFromDisk(filePath, identityChanged?.id)
         const restatStarted = performance.now()
         try {
@@ -279,12 +305,14 @@ export class TailReader {
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
             console.warn(`[tail-reader] restat failed sid=${this.sessionId}:`, error)
+            this.readFailure = error instanceof Error ? error.message : String(error)
           }
           return
         }
-      } else if (identityChanged !== undefined) {
+      } else if (identityChanged !== undefined && identityChanged.id !== undefined) {
+        // header 可解析才刷新已建立的身份；不可解析（截断/BOM 外形态）保留原值——身份核对
+        // 语义是「能核对才裁决」，不因单次读不出 header 丢掉已确立的身份（B5-4/S3）。
         this.logIdentity = identityChanged.id
-        this.logFilePath = filePath
       }
       this.lastStatSize = size
       const scannedLines: TailLine[] = []
@@ -299,6 +327,7 @@ export class TailReader {
           scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size, skip ? { malformedAction: 'skip' } : undefined)
         } catch (error) {
           console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
+          this.readFailure = error instanceof Error ? error.message : String(error)
           return
         }
         bytesRead = scan.bytesRead
@@ -435,7 +464,9 @@ export class TailReader {
     this.cursor = 0
     this.tailOrdinal = -1
     this.tailEntryId = undefined
-    this.logIdentity = identityId ?? readTailFileIdentityInfo(filePath).id
+    const identityRead = identityId !== undefined ? undefined : readTailFileIdentityInfo(filePath)
+    const identity = identityId ?? (identityRead !== undefined && identityRead.status === 'ok' ? identityRead.id : undefined)
+    this.logIdentity = identity
     this.initialized = false
     this.observedMessageStart = false
     this.observedTurnComplete = false
@@ -545,7 +576,7 @@ export class TailReader {
 
   private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
     const sidecar = readSegmentsSidecarSync(this.sessionId)
-    return buildTailReaderSnapshot(this.sessionId, {
+    const snapshot = buildTailReaderSnapshot(this.sessionId, {
       filePath: this.deps.resolveFile(this.sessionId),
       cursor: this.cursor,
       tailOrdinal: this.tailOrdinal,
@@ -567,12 +598,25 @@ export class TailReader {
       fileCache: this.fileSnapshotCache,
       segmentsMetadata: sidecar.metadata,
       segmentsMetadataMtime: sidecar.mtime,
+      trackerFloorOrdinal: this.trackerFloorOrdinal,
     }, query)
+    if (snapshot.readFailed !== undefined) this.readFailure = snapshot.readFailed
+    // [prune B5-2/C7-1] 拍内任一读失败（初始化 / stat / 身份读 / 增量读 / 全量读）都让本次
+    // 装配带上失败信号——显式请求回错误形态而非静默回上一良好快照（fail-visible，
+    // 消费方不得把「上一良好状态」误当当前真值）。
+    if (this.readFailure !== undefined) {
+      return snapshot.readFailed !== undefined ? snapshot : { ...snapshot, readFailed: this.readFailure }
+    }
+    return snapshot
   }
 
   private pushCurrentSnapshot(): void {
     if (this.deps.pushSnapshot === undefined) return
-    this.deps.pushSnapshot(this.sessionId, this.snapshotInternal({ includeOversizeBodies: false, checkIdentity: false }))
+    const snapshot = this.snapshotInternal({ includeOversizeBodies: false, checkIdentity: false })
+    // [prune B5-2/C7-1] 读失败不推快照：绝不推空快照，消费方保留上一良好状态，
+    // 恢复可读后的下一拍由正常的配对/断链路径推快照收敛。
+    if (snapshot.readFailed !== undefined) return
+    this.deps.pushSnapshot(this.sessionId, snapshot)
   }
 
   entryOrdinals(): ReadonlyMap<string, number> { return this.fileIndex.readOrdinals(this.deps.resolveFile(this.sessionId), this.alias) }
