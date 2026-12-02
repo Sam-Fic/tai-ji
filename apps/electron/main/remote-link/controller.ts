@@ -31,8 +31,6 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import {
-  MAX_WS_PAYLOAD_BYTES,
-  REMOTE_PROTOCOL_VERSION,
   REMOTE_RESTART_FRAME_TYPE,
   REMOTE_RESTART_ACK_FRAME_TYPE,
   RL_STATUS_UPDATED,
@@ -40,8 +38,9 @@ import {
 } from '@taiji/shared'
 import type { RemoteLinkFailureKind, RemoteLinkPhase, RemoteLinkStatus, RuntimeHostInfo, RuntimeTargetSnapshot } from '@taiji/shared'
 import { LocalProxyServer } from './proxy-server.js'
-import { InFlightHandshake, RemoteLinkError, awaitFirstFrame, awaitOpen, extractHostInfo, parseFrame, terminateQuietly } from './frames.js'
-import type { UpstreamAuthResultFrame } from './frames.js'
+import { InFlightHandshake, RemoteLinkError, parseFrame, terminateQuietly } from './frames.js'
+import { handshakeOnce } from './handshake.js'
+import type { HandshakeDeps } from './handshake.js'
 import type { RemoteHostStore } from './host-store.js'
 import { archiveConnectedState, recordConnectedBestEffort } from './archive-connected.js'
 import type { RlConnectInput } from './validators.js'
@@ -121,6 +120,8 @@ export class RemoteLinkController {
   private upstream: WebSocket | null = null
   /** 在途握手 socket 登记簿（handshakeOnce 登记、终态清空；取消/清场经 terminate 主动终止）。 */
   private readonly handshake = new InFlightHandshake()
+  /** 握手流程依赖面（握手本体在 handshake.ts，controller 持有依赖面单向注入）。 */
+  private readonly handshakeDeps: HandshakeDeps
   /** 连接代数：teardown / 新会话递增，使在途异步事件（close/frame/timer）按代失效。 */
   private generation = 0
   /**
@@ -146,6 +147,13 @@ export class RemoteLinkController {
     this.now = deps.now ?? Date.now
     this.connectTimeoutMs = deps.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
     this.authTimeoutMs = deps.authTimeoutMs ?? AUTH_TIMEOUT_MS
+    this.handshakeDeps = {
+      setPhase: (phase) => this.setPhase(phase),
+      handshake: this.handshake,
+      generation: () => this.generation,
+      connectTimeoutMs: this.connectTimeoutMs,
+      authTimeoutMs: this.authTimeoutMs,
+    }
     this.restartAckTimeoutMs = deps.restartAckTimeoutMs ?? RESTART_ACK_TIMEOUT_MS
     this.pingIntervalMs = deps.pingIntervalMs ?? PING_INTERVAL_MS
     this.reconnectDelaysMs = deps.reconnectDelaysMs ?? null
@@ -297,7 +305,7 @@ export class RemoteLinkController {
     let ws: WebSocket
     let connectedHostInfo: RuntimeHostInfo
     try {
-      const handshake = await this.handshakeOnce(host, port, token, true, generation)
+      const handshake = await handshakeOnce(this.handshakeDeps, host, port, token, true, generation)
       ws = handshake.ws
       connectedHostInfo = handshake.hostInfo
     } catch (error) {
@@ -517,63 +525,7 @@ export class RemoteLinkController {
     this.deps.broadcast(RUNTIME_PORT, this.decorateSnapshot(snapshot))
   }
 
-  // ── 内部：上游握手与会话维持 ─────────────────────────────────
-
-  /**
-   * 单次上游握手：WS open → auth 帧 → 等 auth.result → hostInfo/版本校验。
-   * announce=true 时推进 connecting/authenticating/loading 相位（首连四步进度）；
-   * 重连循环传 false（相位保持 reconnecting，进度由 attempt 计数承载）。
-   * hostInfo 只随返回值带出、不写状态单点：写点归调用方，且必须在代数复查通过之后——
-   * 握手在途时可能已被断开 / 改连作废，作废尝试的结果不得落到新会话的状态上。
-   * 任何失败 throw RemoteLinkError（kind 已分类），ws 一律就地清杀不外漏。
-   */
-  private async handshakeOnce(host: string, port: number, token: string, announce: boolean, generation: number): Promise<{ ws: WebSocket; hostInfo: RuntimeHostInfo }> {
-    if (announce) this.setPhase('connecting')
-    // 入站帧上限与代理下游 server 同标尺（MAX_WS_PAYLOAD_BYTES 16 MiB）：ws 缺省 100 MiB，
-    // 远端可推超尺单帧并整帧透传到 renderer——入站上限在远端方向同样生效
-    const ws = new WebSocket(`ws://${host}:${port}`, { maxPayload: MAX_WS_PAYLOAD_BYTES })
-    // 登记在途握手 socket（创建至握手终态）：awaitOpen/awaitFirstFrame 的 stale 失效只在
-    // 监听注册时判一次，取消/清场要主动终止只能经登记簿（见 InFlightHandshake）
-    this.handshake.register(ws)
-    try {
-      await awaitOpen(ws, this.connectTimeoutMs, generation !== this.generation)
-      if (announce) this.setPhase('authenticating')
-      ws.send(JSON.stringify({ type: 'auth', payload: { token } }))
-      const frame: UpstreamAuthResultFrame | null = await awaitFirstFrame(ws, this.authTimeoutMs, generation !== this.generation)
-      if (frame === null) throw new RemoteLinkError('protocol-error', '远端返回了无法解析的首帧（非 JSON 对象）')
-      if (frame.type !== 'auth.result') {
-        throw new RemoteLinkError('protocol-error', `远端首帧类型异常（type=${String(frame.type)}）`)
-      }
-      const payload = frame.payload
-      if (payload === null || typeof payload !== 'object') {
-        throw new RemoteLinkError('protocol-error', 'auth.result 载荷形态异常')
-      }
-      const record = payload as Record<string, unknown>
-      if (record.ok !== true) {
-        const reason = typeof record.reason === 'string' ? record.reason : 'unknown'
-        throw new RemoteLinkError('auth-rejected', `远端拒绝了凭据（reason=${reason}），请检查 token 是否已被轮换`)
-      }
-      const { hostInfo, serverProtocolVersion } = extractHostInfo(record)
-      // 版本协商先于 hostInfo 形态判定：protocolVersion 缺失（旧 server）或不等 →
-      // version-incompatible（重连不可能收敛，契约 fail-fast 不进退避）
-      if (serverProtocolVersion === null || serverProtocolVersion !== REMOTE_PROTOCOL_VERSION) {
-        throw new RemoteLinkError(
-          'version-incompatible',
-          `远端协议版本不兼容（server=${String(serverProtocolVersion ?? 'missing')}，client=${REMOTE_PROTOCOL_VERSION}），请升级两端 taiji`,
-        )
-      }
-      if (hostInfo === null) {
-        throw new RemoteLinkError('protocol-error', 'auth.result 的 hostInfo 字段不完整，两端版本可能不一致')
-      }
-      if (announce) this.setPhase('loading')
-      return { ws, hostInfo }
-    } catch (error) {
-      terminateQuietly(ws)
-      throw error
-    } finally {
-      this.handshake.release(ws)
-    }
-  }
+  // ── 内部：上游握手与会话维持（握手流程见 handshake.ts）────────
 
   /** 上游会话接线（透传经代理；close → 断线策略；ping 循环启动）。 */
   private attachUpstream(ws: WebSocket, generation: number): void {
@@ -662,7 +614,7 @@ export class RemoteLinkController {
     const { host, port, token } = dial.dialTarget
     const generation = ++this.generation
     try {
-      const { ws, hostInfo } = await this.handshakeOnce(host, port, token, false, generation)
+      const { ws, hostInfo } = await handshakeOnce(this.handshakeDeps, host, port, token, false, generation)
       if (generation !== this.generation || this.phase !== 'reconnecting') { terminateQuietly(ws); return }
       this.upstream = ws
       this.hostInfo = hostInfo
