@@ -3,7 +3,7 @@
     "name": "taiji e2e 资产登记表（SSOT）",
     "description": "全部 e2e 资产与其触发范围的机器可读登记：「改了哪个域 → 跑哪些 e2e」的对账依据。summary 仅导航；资产内容与执行口径的权威源是 authority 指向的文档与 asset 本体。收录以磁盘实际为准（脚本/目录改名或增删时同 commit 更新本表）。",
     "fields": {
-      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁）",
+      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链）",
       "summary": "一句话摘要（仅导航）",
       "scope": "代码 glob 数组（触发范围）。只支持两种形态：<prefix>/** 前缀通配与精确路径（与 scripts/select-constraints.mjs 同款零依赖匹配语义：prefix/** → startsWith，精确路径 → 全等）",
       "layer": "L1 = 零 token mock/smoke（CI 固定环节）| L2 = 真实进程非真实 LLM（真实 app/pi 进程、mock 构建或 mock 数据）| L2.5 = faux（真实进程 + faux LLM 演员，凭证无关零 token）| L3 = 真实 LLM",
@@ -6463,6 +6463,68 @@
       "note": "场景脚本不可独立执行（export meta/run 供 runner 加载）——统一入口 = .agents/skills/verify-taiji/scripts/run.mjs （命令形态见 run）；case 语义与判据契约 = docs/provider-instances/acceptance.md T1-T7 行"
     },
     {
+      "id": "E2E-AGENTDIRBRIDGE-01",
+      "summary": "agent-dir-bridge 真机验收 case 族（acceptance trunk T1-T6：T1 全局绝对目录正向 / T2 项目相对目录按 session cwd resolve / T3 移除反向无残留 / T4 扩展页时机提示 DOM / T5 技能页两层语义提示+子代理页回归 / T6 轻量静态 locale+组件引用；T1-T3 mock-http 零 token 通道抽 <available_subagents> 段，T4/T5 真机 DOM，verify-taiji scenario runner 起独立隔离 dev 实例；触发条件 = tree-plant trunk/finish gate 与改动范围驱动）",
+      "scope": [
+        "scripts/agent-dir-bridge/**",
+        "packages/subagent-core/src/shared/resource-discovery.ts",
+        "extensions/universal/subagent-workflow/src/host/pi-host.ts",
+        "packages/runtime/src/services/session/launch-params.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/shared/src/constants.ts",
+        "packages/ui/src/features/settings/common/LoadPaths.vue",
+        "packages/renderer/src/components/settings/extension/ExtensionList.vue"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "harness",
+          "ref": "scripts/agent-dir-bridge/lib/adb-common.mjs",
+          "note": "共享夹具：探针目录/临时 git 仓生成（mkdtemp 自建自删）+ <available_subagents> 段抽取 + 设置页写侧 RPC 封装（首帧 config.agentDirs 基线 + setAgentDirs 整体覆盖语义）+ 全局广播条件等待 + 证据三件套 attach"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/agent-dir-bridge/scenarios/adb-agent-dir-global.mjs",
+          "note": "T1 全局绝对目录（路径含空格）→ 新会话清单含探针"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/agent-dir-bridge/scenarios/adb-agent-dir-project-relative.mjs",
+          "note": "T2 项目相对目录按 session cwd resolve（A-2 spawn 期定稿）"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/agent-dir-bridge/scenarios/adb-agent-dir-removed.mjs",
+          "note": "T3 移除反向：回写首帧原列表 → 新会话清单不含探针且未塌陷（A/B 双模型防游标竞争）"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/agent-dir-bridge/scenarios/adb-extension-restart-hint.mjs",
+          "note": "T4 扩展页两处时机提示 DOM + 不串页"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/agent-dir-bridge/scenarios/adb-skill-restart-hint.mjs",
+          "note": "T5 技能页两层语义提示 + 子代理页既有提示回归"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/agent-dir-bridge/static-hint-check.mjs",
+          "note": "T6 轻量静态：locale 双侧 restartHint 族 key 对齐 + LoadPaths skill 分支 + ExtensionList 引用（直跑 node，不经 runner）"
+        }
+      ],
+      "owner": "extensions/universal/subagent-workflow/src/host",
+      "authority": "scripts/agent-dir-bridge/lib/adb-common.mjs",
+      "ci": {
+        "runnable": false,
+        "skipReason": "真机验收资产：每场景起独立 dev 实例（T1-T3 mock-http 零 token / T4-T5 驱动设置页 DOM），按改动范围触发（on-diff），不进 CI 固定环节"
+      },
+      "run": "for s in adb-agent-dir-global adb-agent-dir-project-relative adb-agent-dir-removed adb-extension-restart-hint adb-skill-restart-hint; do node .agents/skills/verify-taiji/scripts/run.mjs scripts/agent-dir-bridge/scenarios/$s.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/$s --json; done && node scripts/agent-dir-bridge/static-hint-check.mjs && python3 .githooks/check_i18n_locale_sync.py && python3 .githooks/check_i18n_cjk.py",
+      "trigger": "on-diff",
+      "serial": true,
+      "note": "场景脚本不可独立执行（export meta/run 供 runner 加载）——统一入口 = .agents/skills/verify-taiji/scripts/run.mjs（命令形态见 run）；case 语义与判据契约 = tree-plant 运行目录 acceptance.md §3 case 表（T1-T6）；真机 case 串行（caseConcurrency=1），跑前 lsof 核对端口归属；case 语义权威 = tree-plant 运行目录 acceptance.md §3 case 表（不入库），契约锚（首帧 agentDirs / setAgentDirs 整体覆盖 / 裸 id mock / messages[0] system prompt）落 harness 头注释（authority 指向）"
+    },
+    {
       "id": "E2E-EDITRESEND-01",
       "summary": "edit-resend 编辑重发真机探针（T1 上下文隔离 + T2 持久性 + B1 忙时拒绝 + B2 入口约束与二次编辑）：真实 Electron + runtime + pi + mock-http 通道，判定模型请求体不含旧消息 / 活跃链回放 / UI / session 文件 append-only 与重启不复活 / busy 零副作用 / 仅末 turn 可编辑",
       "scope": [
@@ -6642,6 +6704,39 @@
       "run": "for f in scripts/usage-ledger/*.mjs; do npx tsx \"$f\" || exit 1; done",
       "owner": "packages/runtime",
       "note": "账本域探针组直跑真实模块（非单测 runner）；改 usage 服务/聚合/统计页即触发。serial=true：探针写 tmp 账本，并发跑会互相干扰游标断言"
+    },
+    {
+      "id": "E2E-BTE-01",
+      "summary": "bash 后台 subagent×主进程语义一致真机探针（D14 静默降级退役）：subagent 显式 background:true 立即回执 + registry running→kill 终态 / subagent 白名单强转 + 忽略显式 timeout / 主进程两路径回归",
+      "scope": [
+        "extensions/universal/base-tool-enhance/src/**",
+        "extensions/universal/base-tool-enhance/probe/**"
+      ],
+      "layer": "L3",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "extensions/universal/base-tool-enhance/probe/subagent-bg-explicit.e2e.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "extensions/universal/base-tool-enhance/probe/subagent-bg-whitelist.e2e.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "extensions/universal/base-tool-enhance/probe/main-process-regression.e2e.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/base-tool-enhance/probe/lib/pi-rpc.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node extensions/universal/base-tool-enhance/probe/subagent-bg-explicit.e2e.mjs && node extensions/universal/base-tool-enhance/probe/subagent-bg-whitelist.e2e.mjs && node extensions/universal/base-tool-enhance/probe/main-process-regression.e2e.mjs",
+      "owner": "extensions/universal/base-tool-enhance",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（subagent-bash-bg trunk 切片；acceptance T1/T2/T3 落建，运行目录 docs/acceptance.md）。触发条件 = scope 内 bte 行为面（bash-tool.ts / background spawn 链）或探针本体 diff 命中，开发期空载串行执行（真模型轮次 + 真后台进程，AGENTS.md e2e 执行准则；PR/merge/CI 门禁不跑）。形态 = 真 pi CLI（pi -ne --mode rpc --extension <bte index.ts 绝对路径> + stdin JSONL prompt）；subagent 形态 = spawn env 注入 TAIJI_AGENT_SUBAGENT=1（ext-guards 判据等价命中，fact-check A1），主进程形态不注入；每 case 自建 dataDir/agentDir/session-dir（mkdtemp 自建自清，幂等）。模型 = PROBE_MODEL 覆盖，缺省 pi --list-models 探测（偏好 glm-5.3-flash：真机验证发 JSON boolean；mimo 系把 boolean 序列化成字符串 \"true\"——schema 外形态路由不命中，主进程与 subagent 同行为，非进程形态差异）。解除通道 = 探针按 registry pid 进程组补杀：bash_output/bash_kill 为 exposure:\"deferred\"（模型不可直调，taiji 桌面经 codemode 宿主可达），裸 pi CLI 无宿主工具结构性不可达——被验事实等价（registry running 条目 → 终态转移，exit 边沿收尾写侧同源）；bash_kill 工具语义由单测（bash-tool.test.ts / background-lifecycle 门控组）与 bg-enable 枝 B3 承接。判定 = RPC 事件流 tool_execution_end 回执含 task_id/pid/Output file 且回合 « sleep 时长 + <dataDir>/ext-sessions/<sid>/background-tasks/registry.json running→终态。D14 回归信号 = subagent 形态回合超时（background:true 被降级为前台同步等待，探针必红）。"
     }
   ]
 }
