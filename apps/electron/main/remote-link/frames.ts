@@ -56,13 +56,15 @@ export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo |
   const appVersion = hi.appVersion
   const runtimeId = hi.runtimeId
   const startedAt = hi.startedAt
+  const uptime = hi.uptime
   if (
     typeof hostname !== 'string' ||
     typeof platform !== 'string' ||
     typeof osVersion !== 'string' ||
     typeof appVersion !== 'string' ||
     typeof runtimeId !== 'string' ||
-    typeof startedAt !== 'number'
+    typeof startedAt !== 'number' ||
+    typeof uptime !== 'number'
   ) {
     return { hostInfo: null, serverProtocolVersion }
   }
@@ -77,6 +79,7 @@ export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo |
       protocolVersion,
       runtimeId,
       startedAt,
+      uptime,
     },
     serverProtocolVersion: protocolVersion,
   }

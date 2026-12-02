@@ -51,9 +51,12 @@ export function registerRemoteLinkHandlers(deps: IpcHandlerDeps): void {
 
   ipcMain.handle(RL_RESTART_RUNTIME, () => controller.restartRuntime())
 
-  // hosts 存档面：list 恒返回 RemoteHostView[]（token 不离开 main 进程）；save/remove
+  // hosts 存档面：list 恒返回 RemoteHostView[]（token 不离开 main 进程）+ connected
+  // 装饰（当前远程会话所连记录，connectedRecordId 为 null 时全行 false）；save/remove
   // 走 store（save 的编辑态 id 不存在 throw → invoke rejection 显形）
-  ipcMain.handle(RL_HOSTS_LIST, () => controller.hosts.listViews())
+  ipcMain.handle(RL_HOSTS_LIST, () =>
+    controller.hosts.listViews().map((view) => ({ ...view, connected: view.id === controller.connectedRecordId() })),
+  )
 
   ipcMain.handle(RL_HOSTS_SAVE, (_event, payload: unknown) => {
     const input = parseRlHostsSaveInput(payload)

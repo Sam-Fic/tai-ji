@@ -162,6 +162,16 @@ export class RemoteLinkController {
   }
 
   /**
+   * 当前远程会话所连的主机记录 id（rl:hosts:list 的 connected 装饰数据源）。
+   * connected / reconnecting 都算「连着这条记录」（重连是同一会话的恢复期）；
+   * 直连无记录（activeRecordId null）与其余相位返回 null。
+   */
+  connectedRecordId(): string | null {
+    if (this.phase !== 'connected' && this.phase !== 'reconnecting') return null
+    return this.activeRecordId
+  }
+
+  /**
    * remote 活跃判定（快照装饰的开关）：连接进行中至重连中的全部相位算活跃
    * （代理端口持续可用）；idle/failed 不活跃（快照原样 = local 现状）。
    */

@@ -443,6 +443,7 @@ export class ConnectionManager {
       protocolVersion: REMOTE_PROTOCOL_VERSION,
       runtimeId: this.runtimeId,
       startedAt: Date.now() - Math.round(process.uptime() * MS_PER_SECOND),
+      uptime: Math.round(process.uptime()),
     }
   }
 

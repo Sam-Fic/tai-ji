@@ -48,6 +48,8 @@
         <div class="break-all">{{ targetAddr }}</div>
         <div>{{ hostOsLine }}</div>
         <div>{{ t('settings.remoteLink.statusBar.protocolLine', { version: status.hostInfo?.protocolVersion ?? '—' }) }}</div>
+        <div v-if="uptimeLine !== null" data-testid="remote-link-status-uptime">{{ uptimeLine }}</div>
+        <div v-if="connectedForLine !== null" data-testid="remote-link-status-connected-for">{{ connectedForLine }}</div>
       </div>
       <div class="mt-[10px] flex flex-col gap-[6px]">
         <Button
@@ -83,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, Monitor, Power } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -92,6 +94,7 @@ import { ConfirmDialog } from '@/components/ui/dialog'
 import { useRemoteLink } from '@/composables/useRemoteLink'
 import { useToast } from '@/composables/useToast'
 import { toErrorMessage } from '@taiji/core'
+import { fmtDuration } from './duration.js'
 
 const { t } = useI18n()
 const { error: toastError } = useToast()
@@ -121,6 +124,45 @@ const hostOsLine = computed(() => {
   const info = status.value.hostInfo
   if (info === undefined) return '—'
   return `${info.platform} ${info.osVersion} · taiji ${info.appVersion}`
+})
+
+// ── 双时长行（服务端 uptime 来自 hostInfo；本次连接 = 客户端本地计时）────────
+const uptimeLine = computed(() => {
+  const info = status.value.hostInfo
+  return info !== undefined ? t('settings.remoteLink.statusBar.uptimeLine', { duration: fmtDuration(info.uptime) }) : null
+})
+
+const connectedStartedAt = ref<number | null>(null)
+const connectedElapsedSec = ref(0)
+const MS_PER_SECOND = 1000
+let elapsedTimer: ReturnType<typeof setInterval> | null = null
+
+const connectedForLine = computed(() => {
+  if (connectedStartedAt.value === null) return null
+  return t('settings.remoteLink.statusBar.connectedForLine', { duration: fmtDuration(connectedElapsedSec.value) })
+})
+
+watch(() => status.value.phase, (phase) => {
+  if (phase === 'connected') {
+    connectedStartedAt.value = Date.now()
+    connectedElapsedSec.value = 0
+    if (elapsedTimer === null) {
+      elapsedTimer = setInterval(() => {
+        connectedElapsedSec.value = Math.floor((Date.now() - (connectedStartedAt.value ?? Date.now())) / MS_PER_SECOND)
+      }, MS_PER_SECOND)
+    }
+    return
+  }
+  connectedStartedAt.value = null
+  connectedElapsedSec.value = 0
+  if (elapsedTimer !== null) {
+    clearInterval(elapsedTimer)
+    elapsedTimer = null
+  }
+}, { immediate: true })
+
+onUnmounted(() => {
+  if (elapsedTimer !== null) clearInterval(elapsedTimer)
 })
 
 function onManage(): void {

@@ -72,6 +72,8 @@ export interface RuntimeHostInfo { // oe-exempt:20261201:framework:跨机 wire �
   runtimeId: string
   /** server 端 runtime 启动时间（epoch ms，展示用；不做跨机时序判定） */
   startedAt: number
+  /** server 进程已运行秒数（process.uptime()，单调计时无跨机时钟差，展示用） */
+  uptime: number
 }
 
 /**
@@ -153,7 +155,10 @@ export interface RemoteHostRecord { // oe-exempt:20261201:framework:keychain 存
  * 本形态——裸 token 出 main 进程即破坏方案 B 的 keychain 边界（设计文档 §2 裁决
  * 核心之一），preload 方法面签名也以此收窄。
  */
-export type RemoteHostView = Omit<RemoteHostRecord, 'token'>
+export type RemoteHostView = Omit<RemoteHostRecord, 'token'> & {
+  /** 当前远程会话所连记录标记（rl:hosts:list 装饰，direct 直连无记录时不存在） */
+  connected?: boolean
+}
 
 /**
  * 连接串拆解部件（parseConnectionString 返回 / formatConnectionString 入参的同形

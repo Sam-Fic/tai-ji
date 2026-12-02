@@ -1,5 +1,9 @@
 // coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
 import { RuntimeServer } from './transport/server.js'
+// desktop-remote-connect A22：启动日志连接串候选（纯拼接工具，networkInterfaces 快照由
+// 组合根注入——utils 叶子层零网络探测）。
+import { formatConnectionHints } from './utils/connection-hints.js'
+import { networkInterfaces } from 'node:os'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 // remote-access U0.1（D2/D9）：remote token 热读函数——仅 --remote-access 开态装配为
 // ConnectionManager 的 remoteTokenProvider（每次 auth 握手调用）；关态不装配零 IO。
@@ -1804,6 +1808,19 @@ async function main(): Promise<void> {
     exitOnListenFailure(err, port)
   }
   console.log('[runtime] ready')
+  // desktop-remote-connect A22（裁决 2026-12-02）：服务端「复制连接串」入口归 M2，M1 兜底 =
+  // 启动日志输出可直连的连接串——headless / SSH 无图形界面时用户从日志复制即连。仅开态
+  // 输出：关态无 remote token（不读文件，零 IO），且监听面不是 LAN。token 读取失败时
+  // readRemoteAccessToken 自身已响亮告警（fail-closed），此处无提示可打；每网卡 IPv4
+  // 一条，无常规网卡回退 hostname 一条（formatConnectionHints 契约）。
+  if (remoteAccess) {
+    const hintToken = readRemoteAccessToken()
+    if (hintToken !== null) {
+      for (const hint of formatConnectionHints(port, hintToken, networkInterfaces())) {
+        console.log(`[remote-access] 连接串 ${hint}`)
+      }
+    }
+  }
   // listen 就绪信令（启动竞争修复）：经 spawn 时开设的 IPC 通道通知主进程
   // supervisor——supervisor 收到才向 renderer 广播连接目标快照，保证 renderer
   // 发起连接时端口必然已 listen。修复的形态：旧时序「spawn 成功即广播快照」下

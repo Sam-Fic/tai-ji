@@ -10,7 +10,7 @@
 
 | 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 | 资源 |
 |---|---|---|---|---|---|---|---|---|
-| T1 | 主干冒烟链：真 runtime 以 --remote-access 起动 → remote token 握手得 hostInfo（协议 v1、runtimeId、hostname、osVersion、appVersion、startedAt）→ 发 runtime.restart → ack 原样回填请求 id → runtime 受控退出码 193 | node docs/remote-connect/probes/runtime-upstream.mjs handshake-restart | exit:0;contains:RL-PROBE PASS runtime-upstream/handshake-restart;contains:exit code=193 | trunk |  | 真机 |  |  |
+| T1 | 主干冒烟链：真 runtime 以 --remote-access 起动 → remote token 握手得 hostInfo（协议 v1、runtimeId、hostname、osVersion、appVersion、startedAt、uptime）→ 发 runtime.restart → ack 原样回填请求 id → runtime 受控退出码 193 | node docs/remote-connect/probes/runtime-upstream.mjs handshake-restart | exit:0;contains:RL-PROBE PASS runtime-upstream/handshake-restart;contains:exit code=193 | trunk |  | 真机 |  |  |
 | T2 | 错误 remote token 握手：auth.result ok:false 带 reason、关闭码 1008；server 存活且随后正确 token 仍握手成功并携带 hostInfo | node docs/remote-connect/probes/runtime-upstream.mjs auth-rejected | exit:0;contains:RL-PROBE PASS runtime-upstream/auth-rejected;contains:close=1008 | server-protocol |  | 真机 |  |  |
 | T3 | 未认证连接发 runtime.restart：不回 ack、进程不退出；丢弃后正常握手仍成功 | node docs/remote-connect/probes/runtime-upstream.mjs restart-preauth | exit:0;contains:RL-PROBE PASS runtime-upstream/restart-preauth;contains:无 ack、进程存活 | server-protocol |  | 真机 |  |  |
 | T4 | server 心跳：不回 pong 的连接在连续 2 次 ping 无应答后被 server 断开（至少收到 2 次 ping）；同一 server 上正常回 pong 的对照连接保持打开 | node docs/remote-connect/probes/runtime-upstream.mjs heartbeat-terminate | exit:0;contains:RL-PROBE PASS runtime-upstream/heartbeat-terminate;contains:静音连接被断开 | server-protocol |  | 真机 | 60000 |  |

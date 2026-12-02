@@ -38,7 +38,7 @@ const CONNECTED: RemoteLinkStatus = {
   target: { host: '192.168.1.20', port: 8718 },
   hostInfo: {
     hostname: 'mac-mini', platform: 'darwin', osVersion: '24.2.0', appVersion: '0.13.8',
-    protocolVersion: 1, runtimeId: 'rt-1', startedAt: 1700000000000,
+    protocolVersion: 1, runtimeId: 'rt-1', startedAt: 1700000000000, uptime: 3600,
   },
   rttMs: 12,
 }
@@ -93,6 +93,11 @@ describe('RemoteLinkStatusBar（连接状态条）', () => {
     expect(panel?.text()).toContain('192.168.1.20:8718')
     expect(panel?.text()).toContain(zhCN.settings.remoteLink.statusBar.protocolLine.replace('{version}', '1'))
     expect(panel?.text()).toContain('darwin 24.2.0')
+    // 双时长行：服务端 uptime（hostInfo.uptime=3600 → 1 小时 0 分）+ 本次连接（进入 connected 即起表）
+    expect(byTestId('remote-link-status-uptime')?.text())
+      .toBe(zhCN.settings.remoteLink.statusBar.uptimeLine.replace('{duration}', '1 小时 0 分'))
+    expect(byTestId('remote-link-status-connected-for')?.text())
+      .toBe(zhCN.settings.remoteLink.statusBar.connectedForLine.replace('{duration}', '0 秒'))
     expect(byTestId('remote-link-manage')).not.toBeNull()
     expect(byTestId('remote-link-disconnect')).not.toBeNull()
   })

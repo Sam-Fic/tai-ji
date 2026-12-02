@@ -136,7 +136,7 @@ async function stubServer(cleanup, { protocolVersion = 2, reply = null } = {}) {
         return
       }
       const hostInfo = {
-        hostname: 'stub', platform: 'darwin', osVersion: '1.0', appVersion: '0.0.0-stub', runtimeId: 'stub-rt', startedAt: Date.now(),
+        hostname: 'stub', platform: 'darwin', osVersion: '1.0', appVersion: '0.0.0-stub', runtimeId: 'stub-rt', startedAt: Date.now(), uptime: 3600,
         protocolVersion,
       }
       ws.send(JSON.stringify({ type: 'auth.result', payload: { ok: true, runtimeId: 'stub-rt', hostInfo } }))

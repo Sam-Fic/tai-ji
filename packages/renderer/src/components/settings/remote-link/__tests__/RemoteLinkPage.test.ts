@@ -103,6 +103,18 @@ describe('主机清单卡', () => {
     expect(byTestId('remote-link-host-row-host-1')?.text()).toContain(zhCN.settings.remoteLink.page.neverConnected)
   })
 
+  it('connected 装饰：所连记录行渲染徽标，其余行无徽标', async () => {
+    ipc.rlHostsList.mockResolvedValue([
+      makeHost({ id: 'host-live', name: 'live-box', connected: true }),
+      makeHost({ id: 'host-idle', name: 'idle-box', connected: false }),
+    ])
+    await mountPage()
+    const badge = byTestId('remote-link-host-connected-host-live')
+    expect(badge, '所连记录徽标应渲染').not.toBeNull()
+    expect(badge?.text()).toBe(zhCN.settings.remoteLink.page.connectedBadge)
+    expect(byTestId('remote-link-host-connected-host-idle')).toBeNull()
+  })
+
   it('连接钮：store 派发 record 直连预填（对话框打开 + record preset）', async () => {
     await mountPage()
     await byTestId('remote-link-connect-host-1')!.trigger('click')

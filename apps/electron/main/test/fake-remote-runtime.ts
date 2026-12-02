@@ -99,6 +99,7 @@ export class FakeRemoteRuntime {
                   protocolVersion: this.behavior.protocolVersion ?? REMOTE_PROTOCOL_VERSION,
                   runtimeId: this.behavior.runtimeId ?? 'remote-rt',
                   startedAt: 1700000000000,
+                  uptime: 3600,
                 },
               },
             })

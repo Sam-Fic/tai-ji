@@ -108,11 +108,16 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
         protocolVersion: REMOTE_PROTOCOL_VERSION,
         runtimeId: 'test-runtime-id',
         startedAt: expect.any(Number),
+        uptime: expect.any(Number),
       })
       // startedAt = 进程启动时刻（epoch ms）：不超前当前时刻，且是有限数值。
       const startedAt = (authPayload.hostInfo as { startedAt: number }).startedAt
       expect(startedAt).toBeLessThanOrEqual(Date.now())
       expect(Number.isFinite(startedAt)).toBe(true)
+      // uptime = 进程已运行秒数（process.uptime()）：非负且有限。
+      const uptime = (authPayload.hostInfo as { uptime: number }).uptime
+      expect(uptime).toBeGreaterThanOrEqual(0)
+      expect(Number.isFinite(uptime)).toBe(true)
     })
 
     it('裸跑形态（无 runtimeId 注入）→ runtimeId null 且不回传 hostInfo（不造残缺形态）', async () => {

@@ -35,6 +35,7 @@ const HOST_INFO_BASE = {
   appVersion: '0.13.7',
   protocolVersion: REMOTE_PROTOCOL_VERSION,
   startedAt: 1700000000000,
+  uptime: 3600,
 }
 /** 负向断言的分片采样节拍（每片断言一次；片数按需覆盖被观察的时序窗）。 */
 const SLICE_MS = 10
@@ -163,6 +164,21 @@ describe('RemoteLinkController', () => {
     expect(runtime.lastAuthFrame).toMatchObject({ type: 'auth', payload: { token: REMOTE_TOKEN } })
     const updated = controller.hosts.get(view.id)
     expect(updated?.lastConnectedAt).toBe(clockMs)
+  })
+
+  it('connectedRecordId：record 连接成功返回该 id，disconnect 后返回 null（直连恒 null）', async () => {
+    await runtime.start()
+    const view = controller.hosts.save({ name: '存档主机', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
+    expect(controller.connectedRecordId()).toBeNull()
+
+    await controller.connect({ kind: 'record', recordId: view.id })
+    expect(controller.connectedRecordId()).toBe(view.id)
+
+    await controller.disconnect()
+    expect(controller.connectedRecordId()).toBeNull()
+
+    await controller.connect({ kind: 'direct', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN, save: false })
+    expect(controller.connectedRecordId()).toBeNull()
   })
 
   it('direct connect save=true：落存档（name 缺省用 hostInfo.hostname）', async () => {

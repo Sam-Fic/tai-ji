@@ -32,7 +32,14 @@
           <!-- 展示态 -->
           <template v-if="editingId !== host.id">
             <div class="min-w-0 flex-1">
-              <div class="truncate text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg">{{ host.name }}</div>
+              <div class="flex min-w-0 items-center gap-[6px]">
+                <span class="min-w-0 truncate text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg">{{ host.name }}</span>
+                <span
+                  v-if="host.connected === true"
+                  class="flex-none rounded-[4px] bg-info-soft px-[5px] py-px text-[length:var(--text-3xs)] [font-weight:var(--fw-mid)] tracking-[0.02em] text-info"
+                  :data-testid="`remote-link-host-connected-${host.id}`"
+                >{{ t('settings.remoteLink.page.connectedBadge') }}</span>
+              </div>
               <div class="mt-[2px] font-mono text-[length:var(--text-xs)] text-neutral-mid">{{ host.host }}:{{ host.port }}</div>
               <div class="mt-[2px] text-[length:var(--text-xs)] text-neutral-mid">
                 {{ host.lastConnectedAt !== undefined

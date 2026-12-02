@@ -11,7 +11,8 @@
   "scope": {
     "runtime": [
       "packages/runtime/src/infra/remote-access.ts",
-      "packages/runtime/src/transport/connection-manager.ts"
+      "packages/runtime/src/transport/connection-manager.ts",
+      "packages/runtime/src/utils/connection-hints.ts"
     ],
     "electron": [
       "apps/electron/main/remote-access/**"
@@ -79,7 +80,10 @@
     "apps/electron/main/test/remote-link-controller.test.ts",
     "apps/electron/main/test/remote-link-handlers.test.ts",
     "packages/renderer/src/composables/__tests__/use-remote-link.test.ts",
-    "packages/renderer/src/components/remote-link/__tests__/RemoteLinkDialog.test.ts"
+    "packages/renderer/src/components/remote-link/__tests__/RemoteLinkDialog.test.ts",
+    "apps/electron/main/test/remote-link-archive-connected.test.ts",
+    "packages/renderer/src/components/remote-link/__tests__/duration.test.ts",
+    "packages/runtime/src/utils/__tests__/connection-hints.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

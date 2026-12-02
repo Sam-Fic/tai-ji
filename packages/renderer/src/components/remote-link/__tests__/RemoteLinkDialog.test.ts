@@ -197,7 +197,7 @@ describe('连接中面板（四步进度 + 身份卡）', () => {
     // connected：四步全部完成 + 进入按钮可用
     statusListener?.({ phase: 'connected', hostInfo: {
       hostname: 'mac-mini', platform: 'darwin', osVersion: '24.2.0', appVersion: '0.13.8',
-      protocolVersion: 1, runtimeId: 'rt-1', startedAt: 1700000000000,
+      protocolVersion: 1, runtimeId: 'rt-1', startedAt: 1700000000000, uptime: 3600,
     } })
     await nextTick()
     expect(byTestId('remote-link-host-card')?.text()).toContain('mac-mini')
@@ -216,7 +216,7 @@ describe('连接中面板（四步进度 + 身份卡）', () => {
     await submitForm()
     statusListener?.({ phase: 'loading', hostInfo: {
       hostname: 'dev-box', platform: 'darwin', osVersion: '24.2.0', appVersion: '0.13.8',
-      protocolVersion: 1, runtimeId: 'rt-1', startedAt: 1700000000000,
+      protocolVersion: 1, runtimeId: 'rt-1', startedAt: 1700000000000, uptime: 3600,
     } })
     await nextTick()
     const card = byTestId('remote-link-host-card')
