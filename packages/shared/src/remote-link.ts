@@ -175,6 +175,19 @@ export interface RemoteConnectParts { // oe-exempt:20261201:framework:连接串�
 const CONNECT_SCHEME_PREFIX = 'taiji-connect://'
 
 /**
+ * 连接目标 host 长度上界：RFC 1035 域名最大表示长度（IPv4 / IPv6 字面量与 .local 名
+ * 都远小于此）。renderer 可控串无上界时，超长 host 的失败 detail 会整串回显进错误面板
+ * （连接串 / 表单 / IPC 校验三入口共用此值）。
+ */
+export const REMOTE_HOST_MAX_LENGTH = 253
+
+/**
+ * 标识与展示类字符串上界：id（UUID 36 字符）与 name（列表展示标签）共用，超长串不落
+ * 存档、不整串回 renderer（存档读侧按同一判据复检，超长记录按损坏降级）。
+ */
+export const REMOTE_LABEL_MAX_LENGTH = 100
+
+/**
  * 连接串 → 部件拆解。任一段不合法整体返回 null（不抛错、不部分放行）——剪贴板
  * 粘贴是唯一入口，静默容忍半截串会把「连错目标」推迟到 auth 失败才暴露。
  * host 判据从宽（非空且不含冒号/斜杠/空白即放行）：.local mDNS 名与 hosts 文件名
@@ -194,7 +207,7 @@ export function parseConnectionString(s: string): RemoteConnectParts | null {
   if (colonIdx === -1) return null
   const host = hostPort.slice(0, colonIdx)
   const portRaw = hostPort.slice(colonIdx + 1)
-  if (host === '' || /[\s/]/.test(host)) return null
+  if (host === '' || host.length > REMOTE_HOST_MAX_LENGTH || /[\s/]/.test(host)) return null
   if (!/^\d+$/.test(portRaw)) return null
   const port = Number(portRaw)
   if (!Number.isInteger(port) || port < 1 || port > MAX_PORT) return null

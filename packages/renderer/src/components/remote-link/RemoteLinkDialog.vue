@@ -5,6 +5,8 @@
   面板三态互斥：form（地址 + token，或粘贴连接串一键填）→ progress（四步进度 + 主机
   身份卡，确认进入）→ error（按 failure.kind 分类文案 + 恢复动作；输入保留可重试）。
   已保存主机直连（preset.record）跳过表单面板，打开即连。
+  关闭即清空表单与连接态（token 不常驻内存、不跨会话回显）；除「进入主机」外的收起
+  动作，若本次打开发起的连接仍在途或已连上，同时断开。
 -->
 <template>
   <Dialog :open="dialogOpen" @update:open="onOpenChange">
@@ -102,7 +104,7 @@
             variant="ghost"
             class="h-[32px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
             data-testid="remote-link-cancel"
-            @click="closeConnectDialog()"
+            @click="dismissConnectDialog()"
           >
             {{ t('settings.remoteLink.dialog.cancel') }}
           </Button>
@@ -167,10 +169,11 @@
             variant="ghost"
             class="h-[32px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
             data-testid="remote-link-progress-cancel"
-            @click="onCancelConnect"
+            @click="dismissConnectDialog()"
           >
             {{ t('settings.remoteLink.dialog.cancel') }}
           </Button>
+          <!-- 进入主机 = 接受这条连接：只收对话框，不走 dismissConnectDialog（那条会断开） -->
           <Button
             class="h-[32px] px-[12px] text-[length:var(--text-sm)]"
             :disabled="status.phase !== 'connected'"
@@ -235,7 +238,8 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, CircleCheck, Link2, Loader2, Monitor } from '@lucide/vue'
-import { MAX_PORT, REMOTE_TOKEN_HEX64, parseConnectionString } from '@taiji/shared'
+import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, REMOTE_TOKEN_HEX64, parseConnectionString } from '@taiji/shared'
+import { toErrorMessage } from '@taiji/core'
 import type { RemoteLinkFailureKind, RemoteLinkPhase } from '@taiji/shared'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -243,13 +247,16 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { useRemoteLink } from '@/composables/useRemoteLink'
+import { useToast } from '@/composables/useToast'
 
 const { t } = useI18n()
+const { error: toastError } = useToast()
 const {
   status,
   dialogOpen,
   dialogPreset,
   connect,
+  disconnect,
   closeConnectDialog,
   ensureSubscribed,
 } = useRemoteLink()
@@ -284,19 +291,47 @@ const connectingTarget = ref('')
 const failureKind = ref<RemoteLinkFailureKind | null>(null)
 const errorDetail = ref('')
 
-/** 对话框打开时重置面板：record 预填 = 直连即开；parts 预填 = 表单带值 */
-watch(dialogOpen, (open) => {
-  if (!open) return
+/** 本次打开期间是否发起过连接、该连接的回执是否已返回（「收起时是否断开」的判据） */
+let connectAttempted = false
+let connectSettled = false
+
+/** 对话框会话序号：每次开合递增；关闭之后才返回的异步结果（连接回执 / 剪贴板读取）按序号作废。 */
+let dialogSession = 0
+
+/** 没有在途连接可断开的相位（idle / failed）。 */
+const TERMINAL_PHASES = new Set<RemoteLinkPhase>(['idle', 'failed'])
+
+/**
+ * 清空表单与连接态，对话框一关闭就调：token 不在应用生命周期内常驻内存，也不会在下次
+ * 打开的空表单里回显（对话框实例常驻 AppShell）。重试与「返回修改」不关闭对话框，输入照常保留。
+ */
+function resetDialogState(): void {
   panel.value = 'form'
+  addr.value = ''
+  token.value = ''
+  hostName.value = ''
+  connectingTarget.value = ''
   failureKind.value = null
   errorDetail.value = ''
   addrError.value = ''
   tokenError.value = ''
   nameError.value = ''
   pasteError.value = ''
+  savable.value = false
+  saveChecked.value = false
+  connectAttempted = false
+  connectSettled = false
+}
+
+/** 对话框开合：关闭 = 清空全部表单态；打开 = record 预填直连即开 / parts 预填表单带值 */
+watch(dialogOpen, (open) => {
+  dialogSession += 1
+  if (!open) {
+    resetDialogState()
+    return
+  }
   savable.value = dialogPreset.value?.savable ?? false
   saveChecked.value = savable.value
-  hostName.value = ''
   if (dialogPreset.value?.parts) {
     addr.value = `${dialogPreset.value.parts.host}:${dialogPreset.value.parts.port}`
     token.value = dialogPreset.value.parts.token
@@ -351,7 +386,9 @@ const errorBody = computed(() =>
   t(`settings.remoteLink.dialog.failure.${failureKind.value ?? 'closed'}.body`),
 )
 
-// ── 表单校验（判据与 shared parseConnectionString / REMOTE_TOKEN_HEX64 同源）──
+// ── 表单校验（判据与 shared parseConnectionString / REMOTE_TOKEN_HEX64 同源；长度上界
+// REMOTE_HOST_MAX_LENGTH / REMOTE_LABEL_MAX_LENGTH 是 shared 单源常量，与 main 侧
+// validators 同值——超长输入给内联格式错误，不放行到 IPC 层吃 invoke rejection）──
 
 function validateAddr(): { host: string; port: number } | null {
   addrError.value = ''
@@ -359,7 +396,7 @@ function validateAddr(): { host: string; port: number } | null {
   const colonIdx = raw.lastIndexOf(':')
   const host = colonIdx === -1 ? '' : raw.slice(0, colonIdx)
   const portRaw = colonIdx === -1 ? '' : raw.slice(colonIdx + 1)
-  if (host === '' || /[\s/]/.test(host)) {
+  if (host === '' || /[\s/:]/.test(host) || host.length > REMOTE_HOST_MAX_LENGTH) {
     addrError.value = t('settings.remoteLink.dialog.addrErrorFormat')
     return null
   }
@@ -388,7 +425,8 @@ function validateToken(): boolean {
 function validateName(): boolean {
   nameError.value = ''
   if (!saveChecked.value) return true
-  if (hostName.value.trim() === '') {
+  const name = hostName.value.trim()
+  if (name === '' || name.length > REMOTE_LABEL_MAX_LENGTH) {
     nameError.value = t('settings.remoteLink.dialog.nameError')
     return false
   }
@@ -397,14 +435,18 @@ function validateName(): boolean {
 
 /** 粘贴连接串一键填：parse 失败整串拒绝（不部分放行，判据与 shared 同源） */
 async function onPasteConnectionString(): Promise<void> {
+  const session = dialogSession
   pasteError.value = ''
   let text = ''
   try {
     text = await navigator.clipboard.readText()
   } catch {
+    if (session !== dialogSession) return
     pasteError.value = t('settings.remoteLink.dialog.pasteErrorRead')
     return
   }
+  // 读取期间对话框已关闭：连接串（含 token）不再写进已清空的表单
+  if (session !== dialogSession) return
   const parts = parseConnectionString(text.trim())
   if (parts === null) {
     pasteError.value = t('settings.remoteLink.dialog.pasteErrorInvalid')
@@ -431,14 +473,22 @@ async function onSubmitForm(): Promise<void> {
 }
 
 async function startConnect(payload: Parameters<typeof connect>[0]): Promise<void> {
+  const session = dialogSession
+  connectAttempted = true
+  connectSettled = false
   panel.value = 'progress'
   try {
     const result = await connect(payload)
+    // 对话框关闭之后才返回的回执属于上一次打开，不落到当前面板
+    if (session !== dialogSession) return
     if (result.ok) return // 相位推送驱动 steps；connected 后「进入主机」可用
     applyFailure(result.failure, result.detail)
   } catch (e) {
     // 通道异常（无 IPC 等）：非协议闭集内失败，走通用文案（closed 档）
+    if (session !== dialogSession) return
     applyFailure('closed', e instanceof Error ? e.message : String(e))
+  } finally {
+    if (session === dialogSession) connectSettled = true
   }
 }
 
@@ -454,14 +504,14 @@ function onRetry(): void {
 function onBackToForm(): void {
   if (presetRecord.value !== null) {
     // 存档直连没有表单可回：收对话框，管理入口已并列提供
-    closeConnectDialog()
+    dismissConnectDialog()
     return
   }
   panel.value = 'form'
 }
 
 function onManageHosts(): void {
-  closeConnectDialog()
+  dismissConnectDialog()
   openSettings('remote-link')
 }
 
@@ -469,12 +519,20 @@ function onManageHosts(): void {
  *  测试等未 provide 的环境回落 no-op——管理入口静默不可达等价于按钮缺失，不崩渲染） */
 const openSettings = inject<(section?: string) => void>('openSettings', () => {})
 
-function onCancelConnect(): void {
-  // 连接中取消 = 收起对话框（已在途的连接由 main 侧超时收敛；断开走状态条断开语义）
+/**
+ * 不进入主机而收起对话框（表单取消 / 连接中取消 / 关闭钮 / Esc / 返回 / 管理主机）。本次
+ * 打开发起的连接尚未返回（握手在途）或已连上时同时断开——否则收起的只是界面，连接照常
+ * 进行，成功后仍迁移重载。判据只看本次打开发起的连接：已连着另一台主机时打开对话框再
+ * 取消，不动那条既有连接。断开与 connect 在 main 侧同一条串行队列：在途握手先收敛
+ * （成功或超时），断开排在其后生效。
+ */
+function dismissConnectDialog(): void {
+  const linkLive = connectAttempted && (!connectSettled || !TERMINAL_PHASES.has(status.value.phase))
   closeConnectDialog()
+  if (linkLive) void disconnect().catch((e: unknown) => { toastError(toErrorMessage(e)) })
 }
 
 function onOpenChange(open: boolean): void {
-  if (!open) closeConnectDialog()
+  if (!open) dismissConnectDialog()
 }
 </script>

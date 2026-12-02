@@ -9,6 +9,7 @@
  * 子命令：
  *   connect-restart-disconnect  首连四相位 + hostInfo + 存档落盘 + 快照装饰 + 代理下游握手与帧透传
  *                               → runtime.restart → ack → 重连换实例（不触发迁移）→ 断开（迁回、代理关闭、local 零变化）
+ *                               → 存档同目录重载（解密分支经重载执行，读回 1 条且 token 一致）
  *   first-connect-failures      auth-rejected / timeout / version-incompatible（含旧 server 无 protocolVersion）/
  *                               protocol-error / closed 五类首连失败的分类终态；不触发迁移、不落存档、不进退避
  *   reconnect-backoff-terminal  断线退避（attempt 递增）+ 上游未就绪的 RPC 显式失败 + 重连中重启不回落本机
@@ -59,7 +60,8 @@ const LOCAL_SNAPSHOT = { seq: 7, runtimeId: 'local-rt', port: 1420, token: hex64
 function makeController(cleanup, overrides = {}) {
   const data = makeDataDir('rl-probe-controller-')
   cleanup(data.cleanup)
-  const store = new RemoteHostStore({ safeStorage: standInSafeStorage(), dataDir: data.dir })
+  const safeStorage = standInSafeStorage()
+  const store = new RemoteHostStore({ safeStorage, dataDir: data.dir })
   const events = []
   const state = { migrations: 0, localRestarts: 0 }
   const controller = new RemoteLinkController({
@@ -76,7 +78,7 @@ function makeController(cleanup, overrides = {}) {
     ...overrides,
   })
   cleanup(() => { void controller.dispose() })
-  return { controller, store, events, state }
+  return { controller, store, events, state, safeStorage, dataDir: data.dir }
 }
 
 const statusPushes = (events) => events.filter((e) => e.channel === SHARED.RL_STATUS_UPDATED).map((e) => e.payload)
@@ -155,7 +157,7 @@ async function silentPort(cleanup) {
 
 const probes = {
   async 'connect-restart-disconnect'(cleanup) {
-    const { controller, store, events, state } = makeController(cleanup)
+    const { controller, store, events, state, safeStorage, dataDir } = makeController(cleanup)
     const remote = await bootRuntime(cleanup)
     const local = { ...LOCAL_SNAPSHOT }
     assertEqual(controller.decorateSnapshot(local), local, '未连远程时快照应原样返回同一引用')
@@ -241,6 +243,13 @@ const probes = {
     assert(controller.snapshotDecorator() === null, '断开后 send 装饰器恢复 null')
     good.ws.close()
     step('断开', 'phase=idle migrations=2 proxy closed local 零变化')
+
+    // 存档往返：同目录新建 store 重载（解密分支只在重载时执行，单实例探针覆盖不到——
+    // safeStorage 替身不可往返时这里报「解密失败」读回 0 条）
+    const reloaded = new RemoteHostStore({ safeStorage, dataDir })
+    assertEqual(reloaded.listViews().length, 1, '存档重载读回记录数')
+    assertEqual(reloaded.get(views[0].id).token, remote.remoteToken, '存档重载后 token 与连接时一致')
+    step('存档重载', `records=${reloaded.listViews().length}`)
   },
 
   async 'first-connect-failures'(cleanup) {

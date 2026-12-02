@@ -211,7 +211,7 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle } from '@lucide/vue'
-import { MAX_PORT, parseConnectionString } from '@taiji/shared'
+import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString } from '@taiji/shared'
 import type { RemoteHostView } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
 import { GroupCard } from '@taiji/ui/features/settings'
@@ -286,7 +286,13 @@ async function onSaveEdit(): Promise<void> {
   const name = editName.value.trim()
   const host = editHost.value.trim()
   const portRaw = editPort.value.trim()
-  if (name === '' || host === '' || /[\s/]/.test(host) || !/^\d+$/.test(portRaw)) {
+  // 长度上界与 main 侧 validators 同判据（apps/electron/main/remote-link/validators.ts：
+  // host 253 = RFC 1035、name 100），超长给内联格式错误不吃 invoke rejection
+  if (
+    name === '' || name.length > REMOTE_LABEL_MAX_LENGTH ||
+    host === '' || host.length > REMOTE_HOST_MAX_LENGTH || /[\s/:]/.test(host) ||
+    !/^\d+$/.test(portRaw)
+  ) {
     editError.value = t('settings.remoteLink.page.editErrorFormat')
     return
   }
@@ -346,6 +352,8 @@ function onAddFromPaste(): void {
     return
   }
   openConnectDialog({ parts, savable: true })
+  // 连接串（含 token 明文）已交给对话框预填：粘贴框随即清空，不让它在设置页常驻可见
+  pasteString.value = ''
 }
 
 function onAddManual(): void {

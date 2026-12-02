@@ -31,6 +31,7 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import {
+  MAX_WS_PAYLOAD_BYTES,
   REMOTE_PROTOCOL_VERSION,
   REMOTE_RESTART_FRAME_TYPE,
   REMOTE_RESTART_ACK_FRAME_TYPE,
@@ -42,6 +43,7 @@ import { LocalProxyServer } from './proxy-server.js'
 import { RemoteLinkError, awaitFirstFrame, awaitOpen, extractHostInfo, parseFrame } from './frames.js'
 import type { UpstreamAuthResultFrame } from './frames.js'
 import type { RemoteHostStore } from './host-store.js'
+import { archiveConnectedState, recordConnectedBestEffort } from './archive-connected.js'
 import type { RlConnectInput } from './validators.js'
 
 /** 上游连接/握手各阶段超时（远程网络调用超时，ADR-0190 白名单①）。 */
@@ -119,7 +121,10 @@ export class RemoteLinkController {
   private upstream: WebSocket | null = null
   /** 连接代数：teardown / 新会话递增，使在途异步事件（close/frame/timer）按代失效。 */
   private generation = 0
-  /** 当前连接凭据（直连形态的内存态；按存档连每次重连从 store 热取，轮换即生效）。 */
+  /**
+   * 会话凭据归属（两者同清同置）：activeRecordId 非空 = 按存档连，重连时从存档热取完整
+   * 三元组（见 attemptReconnect）；activeToken = 直连形态的内存态凭据。
+   */
   private activeRecordId: string | null = null
   private activeToken: string | null = null
 
@@ -287,30 +292,28 @@ export class RemoteLinkController {
       return { ok: false, failure: 'closed', detail: '连接已被断开操作取消' }
     }
     this.upstream = ws
+    this.hostInfo = connectedHostInfo
     this.attachUpstream(ws, generation)
 
-    // 5) connected 收尾：存档回写 / 直连落存档（name 缺省用 hostInfo.hostname）
+    // 5) connected 收尾：存档回写 / 直连落存档（best-effort，见 archive-connected.ts）
     this.setPhase('connected')
     if (!this.migrationActive) {
       this.migrationActive = true
       this.deps.onTargetMigration?.()
     }
-    if (recordId !== null) this.hosts.recordConnected(recordId, this.now())
-    if (input.kind === 'direct' && input.save) {
-      this.hosts.save({
-        name: input.name ?? connectedHostInfo.hostname,
-        host,
-        port,
-        token,
-      })
-    }
+    archiveConnectedState(this.hosts, () => this.now(), recordId, input, host, port, token, connectedHostInfo.hostname)
     this.pushStatus()
     // 快照广播（装饰态）：renderer 迁移到代理端口
     this.broadcastRuntimePort()
     return { ok: true }
   }
 
-  /** 首连失败的统一收尾：清持有物 + failed 态 + 广播（状态 + 本地快照恢复）。 */
+  /**
+   * 首连失败的统一收尾：清持有物 + failed 态 + 广播（状态 + 本地快照恢复）。
+   * 清场不等完成、不占 opChain（proxy.stop() 遇不应答关闭帧的下游可拖到 ws closeTimeout，
+   * 等它即阻塞排队的下一个操作）；迟到的复位按代隔离（见 teardownRemoteState），砸不到
+   * opChain 上紧接着建立的下一个会话。
+   */
   private failConnect(kind: RemoteLinkFailureKind, detail: string): RlConnectOutcome {
     void this.teardownRemoteState()
     this.fireTargetMigrationOnce()
@@ -388,7 +391,7 @@ export class RemoteLinkController {
     return { ok: true }
   }
 
-  /** 等 runtime.restart.ack（远端受理回执；超时/上游断开 reject）。 */
+  /** 等 runtime.restart.ack（远端受理回执；超时 / 上游断开 / 连接清场 reject）。 */
   private awaitRestartAck(requestId: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -427,30 +430,37 @@ export class RemoteLinkController {
   /**
    * 清全部 remote 持有物（socket / 代理 / 定时器 / 凭据态）。代数递增使在途事件按代
    * 失效；不触碰 phase 与 failure（调用方裁决终态）。
+   *
+   * 复位只清「本代」持有物：proxy.stop() 是唯一的 await 点，等待期间 opChain 上可能已经
+   * 排进下一个会话（失败清场不占 opChain），它的 teardown 与字段写入都发生在本函数恢复
+   * 之前——恢复后若已换代，字段此刻属于新会话，一律不动（本代的代理已就地停掉）。
    */
   private async teardownRemoteState(): Promise<void> {
-    this.generation += 1
+    const teardownGeneration = ++this.generation
     this.stopPing()
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
-    if (this.pendingRestartAck !== null) {
-      this.pendingRestartAck.reject(new Error('连接已断开，重启请求未确认'))
-      this.pendingRestartAck = null
-    }
+    this.rejectPendingRestartAck('连接已断开，重启请求未确认')
     this.upstream = null
-    if (this.proxy !== null) {
-      await this.proxy.stop()
-      this.proxy = null
-      this.proxyPort = null
-    }
+    if (this.proxy !== null) await this.proxy.stop()
+    if (teardownGeneration !== this.generation) return
+    this.proxy = null
+    this.proxyPort = null
     this.activeRecordId = null
     this.activeToken = null
     this.target = null
     this.hostInfo = null
     this.rttMs = undefined
     this.reconnectAttempt = 0
+  }
+
+  /** 作废未决的 runtime.restart ack 等待（上游断开 / 连接清场）：错误分类 closed，detail 即原因。 */
+  private rejectPendingRestartAck(detail: string): void {
+    const pending = this.pendingRestartAck
+    this.pendingRestartAck = null
+    pending?.reject(new RemoteLinkError('closed', detail))
   }
 
   private setPhase(phase: RemoteLinkPhase): void {
@@ -483,12 +493,15 @@ export class RemoteLinkController {
    * 单次上游握手：WS open → auth 帧 → 等 auth.result → hostInfo/版本校验。
    * announce=true 时推进 connecting/authenticating/loading 相位（首连四步进度）；
    * 重连循环传 false（相位保持 reconnecting，进度由 attempt 计数承载）。
-   * hostInfo 握手成功即写入 this.hostInfo（状态单点）并随 ws 一并返回。
+   * hostInfo 只随返回值带出、不写状态单点：写点归调用方，且必须在代数复查通过之后——
+   * 握手在途时可能已被断开 / 改连作废，作废尝试的结果不得落到新会话的状态上。
    * 任何失败 throw RemoteLinkError（kind 已分类），ws 一律就地清杀不外漏。
    */
   private async handshakeOnce(host: string, port: number, token: string, announce: boolean, generation: number): Promise<{ ws: WebSocket; hostInfo: RuntimeHostInfo }> {
     if (announce) this.setPhase('connecting')
-    const ws = new WebSocket(`ws://${host}:${port}`)
+    // 入站帧上限与代理下游 server 同标尺（MAX_WS_PAYLOAD_BYTES 16 MiB）：ws 缺省 100 MiB，
+    // 远端可推超尺单帧并整帧透传到 renderer——入站上限在远端方向同样生效
+    const ws = new WebSocket(`ws://${host}:${port}`, { maxPayload: MAX_WS_PAYLOAD_BYTES })
     try {
       await awaitOpen(ws, this.connectTimeoutMs, generation !== this.generation)
       if (announce) this.setPhase('authenticating')
@@ -519,7 +532,6 @@ export class RemoteLinkController {
       if (hostInfo === null) {
         throw new RemoteLinkError('protocol-error', 'auth.result 的 hostInfo 字段不完整，两端版本可能不一致')
       }
-      this.hostInfo = hostInfo
       if (announce) this.setPhase('loading')
       return { ws, hostInfo }
     } catch (error) {
@@ -559,6 +571,9 @@ export class RemoteLinkController {
     if (generation !== this.generation) return
     this.stopPing()
     this.upstream = null
+    // ack 未到而上游先断（远端在回 ack 前退出 / 断连）：立即作废 ack 等待——否则要挂满
+    // restartAckTimeoutMs 才报失败，期间 opChain 上排队的 disconnect / connect 全部阻塞
+    this.rejectPendingRestartAck('远端在 ack 前断开')
     if (this.phase !== 'connected') return
     this.rttMs = undefined
     this.enterReconnecting()
@@ -590,40 +605,51 @@ export class RemoteLinkController {
   }
 
   /**
-   * 单次重连尝试：摘旧上游（restart 场景远端尚未断开时避免双连接）→ 全握手 →
-   * 成功接回代理透传并回 connected；auth/版本/协议失败不可能收敛 → failed 终态；
+   * 单次重连尝试：摘旧上游（restart 场景远端尚未断开时避免双连接）→ 解析拨号目标 →
+   * 全握手 → 成功接回代理透传并回 connected；auth/版本/协议失败不可能收敛 → failed 终态；
    * timeout/closed → attempt+1 继续退避（不设次数上限——重连恢复是唯一自动通道，
    * 终止入口是 rl:disconnect 与用户重试）。
+   *
+   * 尝试在途期间可能被断开 / 改连作废（代数已换）：迟到的结果——无论成功还是失败——
+   * 一律丢弃，不 failCurrent、不推状态、不排定时器（否则已 idle 的控制器被打成 failed、
+   * 改连后的新会话被撕掉、idle 态残留退避定时器）。
    */
   private async attemptReconnect(): Promise<void> {
     if (this.phase !== 'reconnecting') return
     // 摘旧上游：ack 后远端可能尚未断开，旧 socket 仍在代理上（防双连接双透传）
     this.proxy?.detachUpstream()
     this.upstream = null
-    const host = this.target?.host
-    const port = this.target?.port
-    if (host === undefined || port === undefined) {
+    let dialTarget: { host: string; port: number; token: string }
+    if (this.activeRecordId !== null) {
+      // 按存档连：每次重连从存档热取完整三元组——host/port/token 必须同源。只热取 token
+      // 会把轮换后的新凭据发给冻结的旧地址；只冻结地址则编辑记录后改址不生效
+      const record = this.hosts.get(this.activeRecordId)
+      if (record === null) {
+        this.failCurrent('closed', '主机记录已被删除或凭据缺失，请重新发起连接')
+        return
+      }
+      dialTarget = { host: record.host, port: record.port, token: record.token }
+    } else if (this.target === null || this.activeToken === null) {
       this.failCurrent('closed', '重连目标缺失，请重新发起连接')
       return
-    }
-    const token = this.currentToken()
-    if (token === null) {
-      this.failCurrent('closed', '主机记录已被删除或凭据缺失，请重新发起连接')
-      return
+    } else {
+      // 直连：目标与凭据冻结在 connect 时刻（没有存档可热取）
+      dialTarget = { host: this.target.host, port: this.target.port, token: this.activeToken }
     }
     const generation = ++this.generation
     try {
-      const { ws } = await this.handshakeOnce(host, port, token, false, generation)
-      if (generation !== this.generation || this.phase !== 'reconnecting') {
-        terminateQuietly(ws)
-        return
-      }
+      const { ws, hostInfo } = await this.handshakeOnce(dialTarget.host, dialTarget.port, dialTarget.token, false, generation)
+      if (generation !== this.generation || this.phase !== 'reconnecting') { terminateQuietly(ws); return }
       this.upstream = ws
+      this.hostInfo = hostInfo
+      // 状态目标跟随实际落点（按存档连的记录可能在重连前被编辑）
+      this.target = { host: dialTarget.host, port: dialTarget.port }
       this.attachUpstream(ws, generation)
       this.reconnectAttempt = 0
-      if (this.activeRecordId !== null) this.hosts.recordConnected(this.activeRecordId, this.now())
+      if (this.activeRecordId !== null) recordConnectedBestEffort(this.hosts, () => this.now(), this.activeRecordId)
       this.setPhase('connected')
     } catch (error) {
+      if (generation !== this.generation || this.phase !== 'reconnecting') return
       if (!(error instanceof RemoteLinkError)) {
         this.failCurrent('protocol-error', `重连异常：${error instanceof Error ? error.message : String(error)}`)
         return
@@ -640,16 +666,10 @@ export class RemoteLinkController {
     }
   }
 
-  /** 当前连接凭据（按存档连每次热取——server 轮换 token 后重连自动生效；直连用内存态）。 */
-  private currentToken(): string | null {
-    if (this.activeRecordId !== null) {
-      const record = this.hosts.get(this.activeRecordId)
-      return record?.token ?? null
-    }
-    return this.activeToken
-  }
-
-  /** 已建立会话失败的终态收尾（重连不可收敛三类 / 目标缺失）：teardown + failed + 广播。 */
+  /**
+   * 已建立会话失败的终态收尾（重连不可收敛三类 / 目标缺失）：teardown + failed + 广播。
+   * 清场同样不等完成（同 failConnect）；它跑在 opChain 之外，复位按代隔离。
+   */
   private failCurrent(kind: RemoteLinkFailureKind, detail: string): void {
     void this.teardownRemoteState()
     this.fireTargetMigrationOnce()
@@ -695,8 +715,9 @@ function terminateQuietly(ws: WebSocket): void {
   ws.removeAllListeners()
   ws.on('error', () => {})
   try {
-    if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
-    else ws.close()
+    // 一律 terminate 而非 close：close() 要等对端回关闭帧，期间挂一个 ws closeTimeout（30s）
+    // 兜底定时器——握手超时的对端正是不应答的形态，作废的握手不得把这个定时器带进 idle 态
+    ws.terminate()
   } catch (e) {
     // best-effort 降级：监听已摘除、传输层已死，吞掉收尾异常不影响任何调用方语义
     console.warn(`[remote-link] terminateQuietly swallow: ${e instanceof Error ? e.message : String(e)}`)

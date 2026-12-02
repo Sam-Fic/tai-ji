@@ -3,7 +3,8 @@
  * 帧广播）。仅测试文件消费（非 .test.ts，不进 vitest 收集）。
  *
  * 行为可注入（rejectAuth / silentAfterAuth / firstFrame / protocolVersion /
- * ackRestart），支撑 controller 与 proxy 测试的各失败分类场景。
+ * ackRestart / authDelayMs / dropOnRestart），支撑 controller 与 proxy 测试的各失败
+ * 分类场景与在途握手时序（迟到应答 / 上游 CLOSING 窗口）。
  */
 import { WebSocketServer, WebSocket } from 'ws'
 import { REMOTE_PROTOCOL_VERSION } from '@taiji/shared'
@@ -23,6 +24,10 @@ export interface FakeRemoteRuntimeBehavior { // oe-exempt:20261201:test:假远�
   hostname?: string
   /** runtime.restart 是否回 ack（缺省 true；false = ack 超时场景）。 */
   ackRestart?: boolean
+  /** auth.result 延迟应答毫秒数（制造在途握手窗口：重连尝试在途时断开 / 改连）。 */
+  authDelayMs?: number
+  /** 收到 runtime.restart 后不回 ack、直接断开该连接（ack 在退出窗口丢失场景）。 */
+  dropOnRestart?: boolean
 }
 
 export class FakeRemoteRuntime {
@@ -34,6 +39,12 @@ export class FakeRemoteRuntime {
   port = 0
   /** 最近一次收到的 auth 帧（断言 token 透传用）。 */
   lastAuthFrame: Record<string, unknown> | null = null
+  /** 收到的 auth 帧数（在途握手「已发出」的确定性信号）。 */
+  authCount = 0
+  /** 实际发出的 auth.result 帧数（延迟应答「已落地」的确定性信号）。 */
+  authReplies = 0
+  /** 在途的延迟应答计时器（stop 时清，防残留计时器拖住测试 worker）。 */
+  private readonly pendingReplies = new Set<ReturnType<typeof setTimeout>>()
   /** 收到的 runtime.restart 帧列表。 */
   restartRequests: Array<{ id: string | undefined; payload: unknown }> = []
   /** 客户端（代理上游侧）发来的全部帧文本。 */
@@ -63,16 +74,17 @@ export class FakeRemoteRuntime {
           const frame = parsed as Record<string, unknown>
           if (frame.type === 'auth') {
             this.lastAuthFrame = frame
+            this.authCount += 1
             if (this.behavior.silentAfterAuth) return
             if (this.behavior.firstFrame !== undefined) {
-              ws.send(JSON.stringify(this.behavior.firstFrame))
+              this.sendAuthReply(ws, this.behavior.firstFrame)
               return
             }
             if (this.behavior.rejectAuth) {
-              ws.send(JSON.stringify({ type: 'auth.result', payload: { ok: false, reason: 'bad_token' } }))
+              this.sendAuthReply(ws, { type: 'auth.result', payload: { ok: false, reason: 'bad_token' } })
               return
             }
-            ws.send(JSON.stringify({
+            this.sendAuthReply(ws, {
               type: 'auth.result',
               payload: {
                 ok: true,
@@ -89,15 +101,21 @@ export class FakeRemoteRuntime {
                   startedAt: 1700000000000,
                 },
               },
-            }))
+            })
             return
           }
-          if (frame.type === 'runtime.restart' && this.behavior.ackRestart !== false) {
-            this.restartRequests.push({
-              id: typeof frame.id === 'string' ? frame.id : undefined,
-              payload: frame.payload,
-            })
-            ws.send(JSON.stringify({ type: 'runtime.restart.ack', id: frame.id, payload: {} }))
+          if (frame.type === 'runtime.restart') {
+            if (this.behavior.dropOnRestart) {
+              ws.terminate()
+              return
+            }
+            if (this.behavior.ackRestart !== false) {
+              this.restartRequests.push({
+                id: typeof frame.id === 'string' ? frame.id : undefined,
+                payload: frame.payload,
+              })
+              ws.send(JSON.stringify({ type: 'runtime.restart.ack', id: frame.id, payload: {} }))
+            }
           }
           // 只读 RPC 同名回包（对齐真 runtime 的 session.list 语义，重连后透传断言用）
           if (frame.type === 'session.list' && typeof frame.id === 'string') {
@@ -120,6 +138,38 @@ export class FakeRemoteRuntime {
     this.clients = []
   }
 
+  /**
+   * 全部连接「关闭帧已发、TCP 扣住」：对端收到关闭帧后停在 CLOSING（readyState=2），
+   * 直到 dropAllClients 释放——制造上游 CLOSING 窗口。扣法 = 暂停本端读侧：对端回的
+   * 关闭帧读不到，ws 库不会结束 TCP。
+   */
+  holdCloseAll(): void {
+    for (const ws of this.clients) {
+      ws.pause()
+      ws.close()
+    }
+  }
+
+  /** 发 auth.result（authDelayMs > 0 时延迟；只计实际发出的帧）。 */
+  private sendAuthReply(ws: WebSocket, frame: unknown): void {
+    const delay = this.behavior.authDelayMs ?? 0
+    if (delay <= 0) {
+      this.emitAuthReply(ws, frame)
+      return
+    }
+    const timer = setTimeout(() => {
+      this.pendingReplies.delete(timer)
+      this.emitAuthReply(ws, frame)
+    }, delay)
+    this.pendingReplies.add(timer)
+  }
+
+  private emitAuthReply(ws: WebSocket, frame: unknown): void {
+    if (ws.readyState !== WebSocket.OPEN) return
+    this.authReplies += 1
+    ws.send(JSON.stringify(frame))
+  }
+
   /** server → client 广播一帧（JSON 文本）。 */
   broadcast(frame: unknown): void {
     for (const ws of this.clients) {
@@ -128,6 +178,11 @@ export class FakeRemoteRuntime {
   }
 
   async stop(): Promise<void> {
+    for (const timer of this.pendingReplies) clearTimeout(timer)
+    this.pendingReplies.clear()
+    // 计数按用例隔离：本方法在 afterEach 调用，跨用例共享同一实例时计数不累积
+    this.authCount = 0
+    this.authReplies = 0
     const wss = this.wss
     this.wss = null
     if (wss === null) return

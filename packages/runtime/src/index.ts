@@ -171,7 +171,7 @@ import { runStartupBackgroundInit } from './services/startup-background-init.js'
 import { runStartupReattach } from './services/startup-reattach.js'
 // connection-datasync-ssot §6.1：实例标识 env 名（TAIJI_RUNTIME_ID，supervisor spawn 时
 // 与 token 同点注入；env 名 SSOT 在 shared，禁字面量）。
-import { RUNTIME_ID_ENV } from '@taiji/shared'
+import { REMOTE_RESTART_EXIT_CODE, RUNTIME_ID_ENV } from '@taiji/shared'
 // u17（设计 §6.12）：spawn 清单读侧在 infra SSOT（读写同模块）；组合根注入给 services 层
 // （D6c port 纪律——reap/startup-background-init 不直接 import infra）。
 import { readSpawnMarkerList, sweepStaleSpawnMarkerTmpFiles } from './infra/pi/spawn-markers.js'
@@ -452,6 +452,12 @@ async function main(): Promise<void> {
     // 既有 getAppVersion 解析链（构建期 tsup define env 优先 / dev 回退读 package.json），
     // 不另造入参通道；fs 回退读留组合根（transport 层零 fs）。
     appVersion: getAppVersion(),
+    // 远程受控重启（desktop-remote-connect M1）：runtime.restart 受理后的退出走与 SIGTERM
+    // 同一条 graceful shutdown 链，只是退出码换成 REMOTE_RESTART_EXIT_CODE（supervisor 按
+    // 退出码分类「请求重启」）——此前传输层直接 process.exit，跳过 flush / 子进程收尾 /
+    // 日志落盘。shutdown 声明在下方：闭包只在 server.start 之后的协议帧上被调用，恒就绪
+    // （先声明后构造的同款形态，见 resolveSessionFilePath）。
+    onRestartRequested: () => void shutdown('runtime.restart', REMOTE_RESTART_EXIT_CODE),
   })
 
   // MessageBus 单例（wave:runtime-wiring）：per-session 消息广播核心。

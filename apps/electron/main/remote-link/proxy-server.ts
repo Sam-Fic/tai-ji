@@ -12,12 +12,13 @@
  * - 上游（代理 → 远程 runtime）：由 RemoteLinkController 持有（attachUpstream 注入）；
  *   上游就绪后双向透传 JSON 帧（text 原样转发，不做协议理解——协议理解的唯一消费点
  *   是 controller 的观察回调）。
- * - 断线策略：上游断开 → 关闭全部下游连接（本端未发起断开前提下远端主动断 =
- *   renderer 侧 'closed' 语义；renderer 收 WS close 走自身重连，重连对象仍是代理
- *   端口——代理 server 不随上游断开而停），并回调通知 controller 进 reconnecting。
+ * - 断线策略：上游断开（本端未发起断开）→ 下游保持连接不关，代理 server 本身不停
+ *   （下游重连目标稳定），仅回调通知 controller 进 reconnecting——关下游会让 renderer
+ *   的 core ws-client 停在 failed 终态无法自愈（任何关闭码都不自动重连的既有裁决）。
  * - 上游未就绪窗口内的下游 RPC 帧（带 id）：回 error envelope（code=upstream_unavailable，
  *   id 原样回填）——renderer 的 pending RPC 得到显式失败而不是永久悬挂（对齐「失败
  *   显式上报」原则）；无 id 帧（订阅类）静默丢弃（对齐 runtime pre-auth drop 语义）。
+ *   上游 CLOSING 窗口（关闭帧已到、TCP 未断）按未就绪处理：此时 send 必败。
  *
  * 多 renderer：代理持下游连接池，支持任意个 renderer 同时连（每个独立 auth）；上游
  * 单连接共享，reply 按 id 回填由 renderer 侧自行匹配，非匹配 id 被 renderer 丢弃。
@@ -171,7 +172,7 @@ export class LocalProxyServer {
 
   /**
    * 挂上游连接（controller 的 auth 握手成功后调用；此前上游帧/下游转发均不流通）。
-   * 上游断开 → 关全部下游（断线策略）+ 回调 controller。
+   * 上游断开 → 下游保持连接不关（断线策略）+ 回调 controller。
    */
   attachUpstream(ws: WebSocket, hooks: { onClosed: () => void; onFrame: (raw: string) => void }): void {
     this.upstream = ws
@@ -263,7 +264,12 @@ export class LocalProxyServer {
     }
     // authed：auth 帧重复发送静默忽略（对齐 runtime connection-manager 同语义）
     if (head?.type === 'auth') return
-    if (this.upstreamReady) {
+    // 透传闸门 = ready 标志开 且 socket 仍在 OPEN。上游 CLOSING 窗口（对端关闭帧已到、
+    // TCP 未断）ready 标志仍是 true 但 send 必败：不开闸，带 id 的 RPC 落到下方的显式
+    // 失败出口——否则被静默丢弃，renderer 的 pending 悬挂到上游 'close' 才有回音
+    let forwardable = this.upstreamReady
+    if (this.upstream?.readyState !== WebSocket.OPEN) forwardable = false
+    if (forwardable) {
       this.sendUpstream(text)
       return
     }

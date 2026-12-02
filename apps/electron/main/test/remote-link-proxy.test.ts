@@ -3,7 +3,8 @@
  *
  * 覆盖：下游 auth 握手（正确 spawn token → auth.result ok + runtimeId 回执；错误
  * token → ok:false + close 1008）、非 auth 首帧拒绝、上游未就绪窗口 RPC 帧回
- * upstream_unavailable error envelope、挂上游后双向透传（多下游广播）、上游断开
+ * upstream_unavailable error envelope、上游 CLOSING 窗口（关闭帧已到、TCP 未断）的
+ * RPC 帧同样回 error envelope、挂上游后双向透传（多下游广播）、上游断开
  * → 全部下游关闭 + 通知回调、无 spawn 凭据 fail-closed、stop 释放。
  * 上游侧由 FakeRemoteRuntime 充当（attachUpstream 直接注入——上游 auth 握手归
  * controller，本文件只测代理的转发与下游策略）。
@@ -193,5 +194,29 @@ describe('LocalProxyServer', () => {
     const again = makeProxy()
     expect(await again.start()).toBeGreaterThan(0)
     await again.stop()
+  })
+
+  it('上游 CLOSING 窗口（关闭帧已到、TCP 未断）：带 id 的下游 RPC 回 upstream_unavailable，不静默丢弃', async () => {
+    await runtime.start()
+    const instance = makeProxy()
+    const port = await instance.start()
+    const upstream = await attachBareUpstream(instance)
+    const client = await connectDownstream(port)
+    client.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
+    expect((await nextFrame(client)).type).toBe('auth.result')
+    // 对照：上游 OPEN 时同一 RPC 正常透传
+    client.send(JSON.stringify({ type: 'session.list', id: 'open-1', payload: {} }))
+    expect(await nextFrame(client)).toMatchObject({ type: 'session.list', id: 'open-1' })
+
+    // 上游发出关闭帧但扣住 TCP：代理侧上游停在 CLOSING——ready 标志仍为 true，send 必败
+    runtime.holdCloseAll()
+    await waitFor(() => upstream.readyState === WebSocket.CLOSING)
+    expect(instance.isUpstreamReady).toBe(true)
+    client.send(JSON.stringify({ type: 'session.list', id: 'closing-1', payload: {} }))
+    expect(await nextFrame(client)).toMatchObject({ type: 'error', id: 'closing-1', payload: { code: 'upstream_unavailable' } })
+
+    // 释放扣住的 TCP：上游真正 close，ready 标志才落下
+    runtime.dropAllClients()
+    await waitFor(() => instance.isUpstreamReady === false)
   })
 })

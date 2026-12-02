@@ -2,8 +2,9 @@
  * RemoteLinkPage（设置 · 远程主机页）单测（desktop-remote-connect M1 设置面）。
  *
  * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发 record
- * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts + savable）、手动输入
- * 入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值）、移除确认透传 rlHostsRemove。
+ * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts + savable / 派发后粘贴框
+ * 清空）、手动输入入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值）、移除确认
+ * 透传 rlHostsRemove。
  * GroupCard/ConfirmDialog 的 portal/teleport 断言统一走 body 查询。
  *
  * 运行：cd packages/renderer && npx vitest run src/components/settings/remote-link/__tests__/RemoteLinkPage.test.ts
@@ -126,6 +127,24 @@ describe('主机清单卡', () => {
     })
     expect(toastMocks.info).toHaveBeenCalledWith(zhCN.settings.remoteLink.page.saved)
   })
+
+  it('编辑：超长名称 / 地址（100 / 253 上界）报格式错误，不放行 rlHostsSave', async () => {
+    await mountPage()
+    await byTestId('remote-link-edit-host-1')!.trigger('click')
+    await inputOf('remote-link-edit-name').setValue('x'.repeat(101))
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    expect(byTestId('remote-link-edit-error')?.text()).toBe(zhCN.settings.remoteLink.page.editErrorFormat)
+    expect(ipc.rlHostsSave).not.toHaveBeenCalled()
+    await inputOf('remote-link-edit-name').setValue('mac-mini')
+    await inputOf('remote-link-edit-host').setValue('h'.repeat(254))
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    expect(byTestId('remote-link-edit-error')?.text()).toBe(zhCN.settings.remoteLink.page.editErrorFormat)
+    expect(ipc.rlHostsSave).not.toHaveBeenCalled()
+    await inputOf('remote-link-edit-host').setValue('a:b')
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    expect(byTestId('remote-link-edit-error')?.text()).toBe(zhCN.settings.remoteLink.page.editErrorFormat)
+    expect(ipc.rlHostsSave).not.toHaveBeenCalled()
+  })
 })
 
 describe('移除（确认弹窗）', () => {
@@ -163,6 +182,14 @@ describe('添加主机卡', () => {
     expect(rl.dialogOpen.value).toBe(true)
     expect(rl.dialogPreset.value?.parts).toEqual({ host: '192.168.1.20', port: 8718, token: VALID_TOKEN })
     expect(rl.dialogPreset.value?.savable).toBe(true)
+  })
+
+  it('派发对话框后粘贴框清空：含 token 的整串不留在设置页', async () => {
+    await mountPage()
+    await inputOf('remote-link-add-paste').setValue(`taiji-connect://192.168.1.20:8718/${VALID_TOKEN}`)
+    await byTestId('remote-link-add-submit')!.trigger('click')
+    expect(useRemoteLink().dialogOpen.value).toBe(true)
+    expect((inputOf('remote-link-add-paste').element as HTMLInputElement).value).toBe('')
   })
 
   it('手动输入入口：开空表单对话框（savable，无预填）', async () => {

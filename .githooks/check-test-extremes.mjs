@@ -98,6 +98,9 @@ const EXEMPT = {
   // 集成进程依赖——同步建一个 FIFO 即返回，确定性无外部服务；挂集成门控会让默认档失去
   // 该防御回归（FIFO 挂起回归正是要在默认档常态验证的）。
   'packages/runtime/src/__tests__/model-switch-history.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（FIFO 降级防御回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
+  // 同上形态：remote-hosts 存档路径被换成 FIFO（含符号链接指向 FIFO）时 RemoteHostStore
+  // 构造不得阻塞（main.ts 模块顶层构造，阻塞即应用启动卡死），被测物 = 读前 lstat 降级路径。
+  'apps/electron/main/test/remote-link-host-store.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（存档路径为 FIFO 时启动不得阻塞的降级回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
   // —— ④ performance.now 非断言性消费：轮询时钟（fake Date 用例下 Date.now 冻结的替代），非性能断言 ——
   // —— 检查器黑盒自测（spawn 检查脚本本体，亚秒级） ——
   'scripts/__tests__/check-test-extremes.test.mjs': '本检查器黑盒自测（spawn 检查器本体，单处 <300ms）',

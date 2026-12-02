@@ -3,7 +3,8 @@
  *
  * 覆盖：表单校验（失败即时提示且保留输入）、粘贴连接串一键填（合法/非法）、
  * 四步进度相位驱动、主机身份卡、失败三类主文案与恢复动作（version-incompatible
- * 无重试入口）、回执失败与推送失败两路进错误面板、存档直连预填 recordId。
+ * 无重试入口）、回执失败与推送失败两路进错误面板、存档直连预填 recordId、关闭即清空
+ * 表单与连接态（token 不跨会话回显）、连接在途收起对话框即断开（迟到回执不落新会话）。
  * Dialog 经 reka DialogPortal teleport 到 body：DOM 断言统一走 body 查询。
  *
  * 运行：cd packages/renderer && npx vitest run src/components/remote-link/__tests__/RemoteLinkDialog.test.ts
@@ -102,6 +103,7 @@ beforeEach(() => {
   })
   ipc.rlGetStatus.mockResolvedValue({ phase: 'idle' })
   ipc.rlConnect.mockResolvedValue({ ok: true })
+  ipc.rlDisconnect.mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', { value: clipboardMock, configurable: true })
   clipboardMock.readText.mockReset()
 })
@@ -128,6 +130,22 @@ describe('表单面板', () => {
     await fillForm('192.168.1.20:99999', VALID_TOKEN)
     await submitForm()
     expect(byTestId('remote-link-addr-error')?.text()).toBe(zhCN.settings.remoteLink.dialog.addrErrorPort)
+  })
+
+  it('超长地址判校验失败（253 上界：内联格式错误，不放行 IPC）', async () => {
+    await mountOpened()
+    await fillForm(`${'a'.repeat(254)}:5760`, VALID_TOKEN)
+    await submitForm()
+    expect(byTestId('remote-link-addr-error')?.text()).toBe(zhCN.settings.remoteLink.dialog.addrErrorFormat)
+    expect(ipc.rlConnect).not.toHaveBeenCalled()
+  })
+
+  it('host 含冒号判校验失败（a:b:8718 与 main 校验器同判据）', async () => {
+    await mountOpened()
+    await fillForm('a:b:8718', VALID_TOKEN)
+    await submitForm()
+    expect(byTestId('remote-link-addr-error')?.text()).toBe(zhCN.settings.remoteLink.dialog.addrErrorFormat)
+    expect(ipc.rlConnect).not.toHaveBeenCalled()
   })
 
   it('令牌非 64 位 hex 判校验失败', async () => {
@@ -185,10 +203,11 @@ describe('连接中面板（四步进度 + 身份卡）', () => {
     expect(byTestId('remote-link-host-card')?.text()).toContain('mac-mini')
     expect(byTestId('remote-link-step-loading')?.text()).toContain(zhCN.settings.remoteLink.dialog.stepDone)
     expect((byTestId('remote-link-enter')!.element as HTMLButtonElement).disabled).toBe(false)
-    // 进入主机 = 关闭对话框（连接已建立，会话面 deferred）
+    // 进入主机 = 关闭对话框（连接已建立，会话面 deferred）；接受的连接不因收起而断开
     await byTestId('remote-link-enter')!.trigger('click')
     await flushPromises()
     expect(rl.dialogOpen.value).toBe(false)
+    expect(ipc.rlDisconnect).not.toHaveBeenCalled()
   })
 
   it('hostInfo 就绪时身份卡展示系统/版本/协议兼容 chip', async () => {
@@ -266,5 +285,105 @@ describe('存档直连（preset.record）', () => {
     await byTestId('remote-link-back')!.trigger('click')
     await flushPromises()
     expect(useRemoteLink().dialogOpen.value).toBe(false)
+  })
+})
+
+describe('关闭即清空表单与连接态', () => {
+  /** 关闭后重开空表单，断言地址 / 令牌输入均为空 */
+  async function expectReopenedFormEmpty(rl: ReturnType<typeof useRemoteLink>): Promise<void> {
+    rl.openConnectDialog({ savable: true }) // 设置页「手动输入」入口：无预填的空表单
+    await flushPromises()
+    await nextTick()
+    expect(inputValueOf('remote-link-addr-input')).toBe('')
+    expect(inputValueOf('remote-link-token-input')).toBe('')
+  }
+
+  it('输入后点表单「取消」：再打开不回显上一次的地址与令牌', async () => {
+    const rl = await mountOpened()
+    await fillForm()
+    await byTestId('remote-link-cancel')!.trigger('click')
+    await flushPromises()
+    expect(rl.dialogOpen.value).toBe(false)
+    await expectReopenedFormEmpty(rl)
+  })
+
+  it('连接成功后关闭对话框：再打开不回显上一次连接用的令牌', async () => {
+    const rl = await mountOpened()
+    await fillForm()
+    await submitForm()
+    rl.closeConnectDialog()
+    await flushPromises()
+    await expectReopenedFormEmpty(rl)
+  })
+
+  it('粘贴预填后关闭对话框：再打开不残留预填的令牌', async () => {
+    const rl = await mountOpened({ parts: { host: '192.168.1.20', port: 8718, token: VALID_TOKEN } })
+    expect(inputValueOf('remote-link-token-input')).toBe(VALID_TOKEN)
+    rl.closeConnectDialog()
+    await flushPromises()
+    await expectReopenedFormEmpty(rl)
+  })
+})
+
+describe('连接在途时收起对话框即断开', () => {
+  /** 连接回执悬挂（握手在途），返回事后了结回执的句柄 */
+  function hangConnect(): { settle: (result: { ok: true } | { ok: false; failure: 'timeout'; detail: string }) => void } {
+    const handle = { settle: (_result: { ok: true } | { ok: false; failure: 'timeout'; detail: string }): void => {} }
+    ipc.rlConnect.mockImplementation(() => new Promise((resolve) => { handle.settle = resolve }))
+    return handle
+  }
+
+  it('握手在途点「取消」：收起对话框并调用 rlDisconnect', async () => {
+    hangConnect()
+    const rl = await mountOpened()
+    await fillForm()
+    await submitForm()
+    expect(byTestId('remote-link-progress-cancel')).not.toBeNull()
+    await byTestId('remote-link-progress-cancel')!.trigger('click')
+    await flushPromises()
+    expect(rl.dialogOpen.value).toBe(false)
+    expect(ipc.rlDisconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('握手在途点关闭钮：同样断开', async () => {
+    hangConnect()
+    const rl = await mountOpened()
+    await fillForm()
+    await submitForm()
+    const closeButton = Array.from(document.body.querySelectorAll('[role="dialog"] button'))
+      .find((button) => button.textContent?.includes('Close'))
+    expect(closeButton, '对话框关闭钮应存在').toBeTruthy()
+    await new DOMWrapper(closeButton!).trigger('click')
+    await flushPromises()
+    expect(rl.dialogOpen.value).toBe(false)
+    expect(ipc.rlDisconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('本次打开未发起连接时点「取消」：只收起，不断开已连着的另一台主机', async () => {
+    const rl = await mountOpened()
+    statusListener?.({ phase: 'connected', target: { host: '10.0.0.9', port: 8718 } })
+    await nextTick()
+    await byTestId('remote-link-cancel')!.trigger('click')
+    await flushPromises()
+    expect(rl.dialogOpen.value).toBe(false)
+    expect(ipc.rlDisconnect).not.toHaveBeenCalled()
+  })
+
+  it('取消后重开对话框，迟到的失败回执不落到新会话（不切错误面板、不回显输入）', async () => {
+    const handle = hangConnect()
+    const rl = await mountOpened()
+    await fillForm()
+    await submitForm()
+    await byTestId('remote-link-progress-cancel')!.trigger('click')
+    await flushPromises()
+    rl.openConnectDialog()
+    await flushPromises()
+    await nextTick()
+    handle.settle({ ok: false, failure: 'timeout', detail: 'handshake deadline' })
+    await flushPromises()
+    await nextTick()
+    expect(byTestId('remote-link-error-card')).toBeNull()
+    expect(inputValueOf('remote-link-addr-input')).toBe('')
+    expect(inputValueOf('remote-link-token-input')).toBe('')
   })
 })

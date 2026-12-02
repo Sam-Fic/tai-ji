@@ -2,8 +2,8 @@
  * rl:* 输入校验单测（validators 纯函数）。
  *
  * 覆盖：parseRlConnectInput（record / direct 两形态 + 非法形态拒绝）、
- * parseRlHostsSaveInput（新建 token 必填语义不在校验层——此处只校验字段形态；
- * token 形态 64-hex 判据）、parseRlHostsRemoveInput、host/port/token 判据函数。
+ * parseRlHostsSaveInput（新建 token 必填在校验层拒绝；token 形态 64-hex 判据）、
+ * parseRlHostsRemoveInput、host/port/token 判据函数与长度上界。
  *
  * 运行：cd apps/electron/main && npx vitest run test/remote-link-validators.test.ts
  */
@@ -36,6 +36,14 @@ describe('isValidRemoteHost', () => {
     expect(isValidRemoteHost('host:5760')).toBe(false)
     expect(isValidRemoteHost('host/path')).toBe(false)
     expect(isValidRemoteHost('my host')).toBe(false)
+  })
+
+  it('长度上界 253（RFC 1035）：上界内放行，超界拒绝（超长 host 的失败 detail 会整串回显错误面板）', () => {
+    expect(isValidRemoteHost(`${'a'.repeat(61)}.local`)).toBe(true)
+    expect(isValidRemoteHost('a'.repeat(253))).toBe(true)
+    expect(isValidRemoteHost('a'.repeat(254))).toBe(false)
+    expect(isValidRemoteHost('a'.repeat(100_000))).toBe(false)
+    expect(parseRlConnectInput({ host: 'a'.repeat(100_000), port: 5760, token: VALID_TOKEN })).toBeNull()
   })
 })
 
@@ -117,6 +125,19 @@ describe('parseRlHostsSaveInput', () => {
     expect(parseRlHostsSaveInput({ name: '', host: 'h', port: 1 })).toBeNull()
     expect(parseRlHostsSaveInput({ id: 'rec-1', name: 'n', host: 'h', port: 1, token: 'nope' })).toBeNull()
     expect(parseRlHostsSaveInput({ id: '', name: 'n', host: 'h', port: 1 })).toBeNull()
+  })
+
+  it('新建（无 id）token 必填在校验层拒绝；编辑（有 id）token 可缺省', () => {
+    expect(parseRlHostsSaveInput({ name: 'n', host: '127.0.0.1', port: 8080 })).toBeNull()
+    expect(parseRlHostsSaveInput({ id: 'rec-1', name: 'n', host: 'h', port: 1 })).not.toBeNull()
+  })
+
+  it('长度上界 100：超长 name / id 拒绝（MiB 级串不落存档、不整串回 renderer），100 整放行', () => {
+    expect(parseRlHostsSaveInput({ name: 'x'.repeat(1_048_576), host: 'h', port: 1, token: VALID_TOKEN })).toBeNull()
+    expect(parseRlHostsSaveInput({ name: 'x'.repeat(101), host: 'h', port: 1, token: VALID_TOKEN })).toBeNull()
+    expect(parseRlHostsSaveInput({ name: 'x'.repeat(100), host: 'h', port: 1, token: VALID_TOKEN })).not.toBeNull()
+    expect(parseRlConnectInput({ recordId: 'x'.repeat(101) })).toBeNull()
+    expect(parseRlConnectInput({ host: 'h.local', port: 5760, token: VALID_TOKEN, name: 'x'.repeat(101) })).toBeNull()
   })
 })
 

@@ -3,7 +3,10 @@
  * - auth ack 扩展 RuntimeHostInfo：字段来源逐项锚定（os 模块 / 组合根注入 / 契约常量），
  *   裸跑形态（无 runtimeId）不回传残缺 hostInfo
  * - WS 心跳：连续 2 次无 pong 断开；活连接（自动 pong）不受影响
- * - runtime.restart 受理：ack 帧（id 关联）+ 约定退出码受控退出；pre-auth 帧走丢弃策略
+ * - runtime.restart 受理：ack 帧（id 关联）+ 约定退出码受控退出；pre-auth 帧走丢弃策略；
+ *   注入 onRestartRequested 时受控退出改经回调（组合根接 graceful shutdown 链）
+ * - pre-auth 畸形帧：JSON 合法但非对象（字面 null）不逃逸异常、连接不断开
+ * - stop()：未认证连接一并关闭（关停不被握手前的连接挂住）
  *
  * 时序等待取最小可行值（项目测试规约）：心跳用例经 heartbeatIntervalMs 注入 10ms 节拍，
  * 生产缺省恒 10s（HEARTBEAT_INTERVAL_MS）；restart 退出延迟为生产常量 100ms（唯一等待）。
@@ -182,12 +185,93 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
         expect(exitSpy).not.toHaveBeenCalled()
       }
       expect(ws.readyState).toBe(WebSocket.OPEN)
-      // 显式收尾：pre-auth 连接不在 authed 池，conn.stop() 不覆盖，须本用例自行关闭，
-      // 否则 afterEach 的 stop() 等不到全部连接结束而挂起。
+      // 显式收尾：本用例的 pre-auth 连接用完即关，不留悬挂连接给 afterEach 的 stop()。
       await new Promise<void>((resolve) => {
         ws.once('close', () => resolve())
         ws.close()
       })
+    })
+
+    it('stop() 一并关闭未认证连接（1001）：关停不被握手前的连接挂住', async () => {
+      // 不进 opened：本用例自己调 stop()，断言它的效果
+      const harness = await startManager(SPAWN_TOKEN)
+      const preAuth = new WebSocket(`ws://127.0.0.1:${harness.port}`)
+      await new Promise<void>((resolve, reject) => {
+        preAuth.on('open', resolve)
+        preAuth.on('error', reject)
+      })
+      const closed = new Promise<number>((resolve) => {
+        preAuth.once('close', (code) => resolve(code))
+      })
+
+      // 未认证连接不在 authed 池：修复前 stop() 不关它，httpServer.close 的回调永不触发
+      await harness.conn.stop()
+      expect(await closed).toBe(1001)
+    })
+
+    it('注入 onRestartRequested：受控退出改经回调（组合根接 graceful shutdown 链），管理器自身不再 process.exit', async () => {
+      let markRequested: () => void = () => undefined
+      const requested = new Promise<void>((resolve) => {
+        markRequested = resolve
+      })
+      opened.push(await startManager(SPAWN_TOKEN, {
+        runtimeId: 'test-runtime-id',
+        appVersion: TEST_APP_VERSION,
+        onRestartRequested: () => markRequested(),
+      }))
+      const frames: Array<{ type: string; id?: string; payload?: Record<string, unknown> }> = []
+      const { ws } = await connectAndAuth(opened[0].port, SPAWN_TOKEN, (msg) => frames.push(msg))
+
+      ws.send(JSON.stringify({ type: REMOTE_RESTART_FRAME_TYPE, id: 'rr-cb', payload: {} }))
+
+      // 回调被调用 = 确定性信号（生产延迟 100ms，唯一等待）
+      await requested
+      expect(frames).toContainEqual({ type: REMOTE_RESTART_ACK_FRAME_TYPE, id: 'rr-cb', payload: {} })
+      expect(exitSpy).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('pre-auth 畸形帧（JSON 合法但非对象）', () => {
+    it('未认证连接发字面 null 帧：不逃逸异常、连接不断开（每连接 warn 一次），后续正常 auth 仍成功', async () => {
+      opened.push(await startManager(SPAWN_TOKEN, { runtimeId: 'test-runtime-id', appVersion: TEST_APP_VERSION }))
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      // 进程级 uncaughtException 观测：修复前读 null.type 的 TypeError 逃逸到这里（生产 = shutdown 退出码 1）
+      const escaped: unknown[] = []
+      const onUncaught = (error: unknown): void => {
+        escaped.push(error)
+      }
+      process.on('uncaughtException', onUncaught)
+      try {
+        const ws = new WebSocket(`ws://127.0.0.1:${opened[0].port}`)
+        await new Promise<void>((resolve, reject) => {
+          ws.on('open', resolve)
+          ws.on('error', reject)
+        })
+        // 同一连接依次发：字面 null、标量、合法 auth。auth.result 到达 = 前两帧已被处理且连接仍可用
+        ws.send('null')
+        ws.send('42')
+        const authPayload = await new Promise<AuthResultPayload>((resolve, reject) => {
+          ws.on('error', reject)
+          ws.on('message', (data) => {
+            const msg = JSON.parse(String(data)) as { type: string; payload?: AuthResultPayload }
+            if (msg.type === 'auth.result') resolve(msg.payload as AuthResultPayload)
+          })
+          ws.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
+        })
+
+        expect(escaped).toEqual([])
+        expect(ws.readyState).toBe(WebSocket.OPEN)
+        expect(authPayload).toMatchObject({ ok: true, runtimeId: 'test-runtime-id' })
+        // 丢弃告警按连接频控：两条畸形帧只 warn 首条
+        expect(warnSpy).toHaveBeenCalledTimes(1)
+        await new Promise<void>((resolve) => {
+          ws.once('close', () => resolve())
+          ws.close()
+        })
+      } finally {
+        process.off('uncaughtException', onUncaught)
+        warnSpy.mockRestore()
+      }
     })
   })
 })

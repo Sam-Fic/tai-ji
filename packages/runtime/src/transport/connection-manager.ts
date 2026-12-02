@@ -15,8 +15,10 @@
  *   server 主机信息 hostInfo（desktop-remote-connect M1，RuntimeHostInfo；裸跑无实例
  *   标识时缺省）。
  * - 远程受控重启受理（desktop-remote-connect M1）：authed 连接的 runtime.restart 帧在
- *   路由分发之前拦截（与 auth 同位），回 ack 帧后以 REMOTE_RESTART_EXIT_CODE 受控退出，
- *   server 侧 supervisor 按退出码分类「请求重启」重新拉起；pre-auth 帧走既有丢弃策略。
+ *   路由分发之前拦截（与 auth 同位），回 ack 帧后受控退出（退出码 REMOTE_RESTART_EXIT_CODE，
+ *   server 侧 supervisor 按退出码分类「请求重启」重新拉起）；退出动作经 onRestartRequested
+ *   注入口交给组合根（接 graceful shutdown 链），未注入时直接 process.exit；pre-auth 帧走
+ *   既有丢弃策略。
  * - WS 心跳保活（desktop-remote-connect M1）：server 侧协议层 ping（ws 库原生），固定
  *   间隔、连续 2 次无 pong 断开——僵尸连接终结通道（ADR-0190 白名单①：远程网络 ws 超时）。
  * - HTTP /health 端点（与 WS 同端口，简单存活探针；不要求 token——supervisor 探活用，
@@ -65,7 +67,7 @@ const HEARTBEAT_INTERVAL_MS = 10_000
 const HEARTBEAT_MAX_MISSES = 2
 /**
  * runtime.restart 受理到受控退出的延迟：只为 ack 帧落线（ws.send 是异步缓冲写），
- * 取最小可行值——不是宽限窗，延迟届满即 process.exit，不等任何回调。
+ * 取最小可行值——不是宽限窗，延迟届满即执行退出，不等任何回调。
  */
 const RESTART_EXIT_DELAY_MS = 100
 /**
@@ -159,6 +161,15 @@ export interface ConnectionManagerOptions {
    * 项目测试规约）——业务代码不得传此参数放大或缩小节拍。
    */
   heartbeatIntervalMs?: number
+  /**
+   * 远程受控重启的退出执行口（desktop-remote-connect M1）：runtime.restart 受理并回 ack 后
+   * 经由此口退出。组合根注入「跑完 graceful shutdown 链、再以 REMOTE_RESTART_EXIT_CODE
+   * 退出」的回调——与 SIGTERM 同一条链（flush / 子进程收尾 / 日志落盘），协议帧重启与
+   * 本机重启的退出路径由此同质。未注入（裸跑 / 探针 / 测试）= 直接
+   * process.exit(REMOTE_RESTART_EXIT_CODE)。传输层不认识 shutdown 链（进程生命周期归
+   * 组合根），只把「该退出了」交出去。
+   */
+  onRestartRequested?: () => void
 }
 
 export class ConnectionManager {
@@ -189,6 +200,8 @@ export class ConnectionManager {
   private readonly appVersion: string
   /** WS 心跳节拍（生产恒 HEARTBEAT_INTERVAL_MS；测试可注入最小值）。 */
   private readonly heartbeatIntervalMs: number
+  /** 远程受控重启的退出执行口（见 ConnectionManagerOptions.onRestartRequested）；null = 直接退出。 */
+  private readonly onRestartRequested: (() => void) | null
   /**
    * 每连接心跳计时器的清理函数（连接池全生命周期管理）：连接关闭即清，stop() 全量清，
    * 防关停路径残留 setInterval 阻断进程退出。
@@ -207,6 +220,7 @@ export class ConnectionManager {
     this.runtimeId = options.runtimeId ?? null
     this.appVersion = options.appVersion ?? BARE_APP_VERSION
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS
+    this.onRestartRequested = options.onRestartRequested ?? null
     // HTTP 超时依赖登记（code-harden P2：消除未定义性，显式声明依赖的 Node 默认值，
     // 本服务不自设值）：
     // - requestTimeout 默认 300s、headersTimeout 默认 60s（Node ≥18 引入；本机 Node
@@ -308,6 +322,9 @@ export class ConnectionManager {
       this.callbacks.sendError(ws, 'parse_error', 'Invalid JSON')
       return
     }
+    // JSON 合法但不是对象（字面 null / 标量）没有可读的 type，不得按消息对象读字段：
+    // 读 null.type 的 TypeError 会逃逸成 uncaughtException，未认证连接一个 4 字节帧即可打停进程
+    if (msg === null || typeof msg !== 'object') return this.handleNonObjectFrame(ws)
     if (!this.authedConnections.has(ws)) {
       this.handleUnauthedMessage(ws, msg)
       return
@@ -340,10 +357,7 @@ export class ConnectionManager {
    */
   private handleUnauthedMessage(ws: WsType, msg: ClientMessage): void {
     if (msg.type !== 'auth') {
-      if (!this.preAuthWarned.has(ws)) {
-        this.preAuthWarned.add(ws)
-        console.warn(`[runtime] dropping pre-auth message (type=${String((msg as { type?: unknown }).type)})；该连接后续 pre-auth 消息静默丢弃、不再告警`)
-      }
+      this.warnPreAuthDropOnce(ws, String(msg.type))
       return
     }
     const token = (msg.payload as { token?: unknown } | undefined)?.token
@@ -371,6 +385,26 @@ export class ConnectionManager {
     this.callbacks.onConnect(ws)
     // 口径对齐上方 handleConnection：authenticated 只计已认证池（旧文案 total 同值但语义混用）
     console.log(`[runtime] client authenticated (authenticated: ${this.clients.size})`)
+  }
+
+  /**
+   * JSON 合法但不是对象（字面 null / 标量）的帧：没有可读的 type，按畸形帧处理——
+   * 未认证连接沿用 pre-auth 丢弃策略（连接不断开，后续合法 auth 照常受理）；
+   * 已认证连接回 parse_error（与非法 JSON 同出口）。
+   */
+  private handleNonObjectFrame(ws: WsType): void {
+    if (!this.authedConnections.has(ws)) {
+      this.warnPreAuthDropOnce(ws, 'non-object')
+      return
+    }
+    this.callbacks.sendError(ws, 'parse_error', 'Invalid message: expected a JSON object')
+  }
+
+  /** pre-auth 非 auth 消息的丢弃告警：每连接只 warn 首条，后续静默丢弃（连接级频控）。 */
+  private warnPreAuthDropOnce(ws: WsType, type: string): void {
+    if (this.preAuthWarned.has(ws)) return
+    this.preAuthWarned.add(ws)
+    console.warn(`[runtime] dropping pre-auth message (type=${type})；该连接后续 pre-auth 消息静默丢弃、不再告警`)
   }
 
   /**
@@ -448,7 +482,8 @@ export class ConnectionManager {
 
   /**
    * 远程受控重启受理（desktop-remote-connect M1）：先回 ack 帧（受理语义，不表示重启
-   * 完成），RESTART_EXIT_DELAY_MS 后以 REMOTE_RESTART_EXIT_CODE 受控退出。退出码是
+   * 完成），RESTART_EXIT_DELAY_MS 后受控退出——经 onRestartRequested 交给组合根（组合根
+   * 跑完 graceful shutdown 链以 REMOTE_RESTART_EXIT_CODE 退出），未注入时直接退出。退出码是
    * server 侧 supervisor 的分类锚（classifyRuntimeExit → requested-restart → 立即重新
    * spawn，不走 crash 告警路径）。调用约束：仅 authed 连接到达（handleRawMessage 拦截位）。
    */
@@ -467,7 +502,8 @@ export class ConnectionManager {
     // 进程退出断开，由各自客户端的断连恢复路径收敛（本机 renderer 经 supervisor 的
     // runtime-restarting 广播进重启态）。
     setTimeout(() => {
-      process.exit(REMOTE_RESTART_EXIT_CODE)
+      if (this.onRestartRequested !== null) this.onRestartRequested()
+      else process.exit(REMOTE_RESTART_EXIT_CODE)
     }, RESTART_EXIT_DELAY_MS)
   }
 
@@ -515,13 +551,18 @@ export class ConnectionManager {
  * 正是设计预期恢复路径——快照推送驱动的断旧连新）。
    */
   async stop(): Promise<void> {
+    // 全部存量连接的快照（已认证 + 未认证）先于心跳清理取：heartbeatCleanups 是唯一按连接
+    // 登记全量的簿记
+    const connections = [...this.heartbeatCleanups.keys()]
     // 心跳计时器全量清理：关停后不再有节拍来源（close 事件逐连接清理之外的兜底，防
     // 残留 interval 阻断进程退出）。
     for (const cleanup of this.heartbeatCleanups.values()) cleanup()
     this.heartbeatCleanups.clear()
     // 1001 Going Away（RFC 6455）：计划内服务端关停语义。ws 库 close 对已关闭连接均为
-    // 安全 no-op，不抛错。
-    for (const ws of this.authedConnections) ws.close(WS_CLOSE_GOING_AWAY, 'Server shutting down')
+    // 安全 no-op。未认证连接一并关：下方 httpServer.close 要等全部连接结束，只关 authed
+    // 的话一条未认证连接（扫描器 / 握手中的客户端）就让进程永不退出，而它原依赖的心跳
+    // 兜底已在上一行清掉。
+    for (const ws of connections) ws.close(WS_CLOSE_GOING_AWAY, 'Server shutting down')
     // 摘 wss upgrade 监听 + httpServer 停止接受新连接。
     this.wss.close()
     // /health 探针的 keep-alive 空闲连接不经 WS close 帧路径，显式清（探针已验证：本方法

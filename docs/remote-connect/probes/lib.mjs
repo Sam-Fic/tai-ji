@@ -290,13 +290,21 @@ export function tsModule(relativePath) {
 
 /**
  * Electron safeStorage 的替身：OS keyring 是外部系统，探针无法在 node 内触达真实 keychain。
- * 替身只做可逆编码，让 RemoteHostStore 的真实加解密分支与落盘分支被真实执行；
+ * 替身只做可逆编码（base64），让 RemoteHostStore 的真实加解密分支与落盘分支被真实执行；
  * 真实 keychain 加密由人工验收点覆盖。
+ *
+ * 形态必须与 Electron safeStorage 的真契约一致：encryptString 返回 Buffer、decryptString
+ * 消费 Buffer。store 侧落盘走 `payload.toString('base64')`——传入字符串时该调用不改变内容，
+ * 解密不再是加密的逆运算，同目录重载必报「解密失败」。decryptString 的入参同时接受
+ * string 与 Buffer（Buffer 是真契约形态）。
  */
 export function standInSafeStorage({ available = true } = {}) {
   return {
     isEncryptionAvailable: () => available,
-    encryptString: (plainText) => Buffer.from(plainText, 'utf8').toString('base64'),
-    decryptString: (encrypted) => Buffer.from(encrypted.toString('utf8'), 'base64').toString('utf8'),
+    encryptString: (plainText) => Buffer.from(Buffer.from(plainText, 'utf8').toString('base64'), 'utf8'),
+    decryptString: (encrypted) => {
+      const base64Text = typeof encrypted === 'string' ? encrypted : encrypted.toString('utf8')
+      return Buffer.from(base64Text, 'base64').toString('utf8')
+    },
   }
 }
