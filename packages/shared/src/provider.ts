@@ -128,8 +128,11 @@ export type ProviderStatus = 'connected' | 'not_configured' | 'error'
  *   通道，AX4），模型链消费方（model.list / scopedModels / 默认模型）照常消费，非模型
  *   消费方（ProviderPage 渠道列表 / NetworkPage 服务商行）按 kind 排除渲染——显式清单见
  *   设计 D4 ① (a)(b)。
+ * - 'instance'：内置 provider 实例（provider-instances 设计）——同一内置 provider 的
+ *   多凭据/多额度池副本，定义与凭据存 taiji 自有 provider-instances.json（零 pi 文件
+ *   写入）；instanceOf 指向编译期快照内置 id；生命周期与 base 全独立（G7）。
  */
-export type ProviderKind = 'catalog' | 'custom' | 'aggregation'
+export type ProviderKind = 'catalog' | 'custom' | 'aggregation' | 'instance'
 
 export interface ProviderInfo {
   id: ProviderId
@@ -199,6 +202,11 @@ export interface ProviderInfo {
   kind?: ProviderKind
   /** catalog provider 是否有 models.json override 条目；custom 恒 undefined。renderer 据此判断「移除」会清掉什么。见 DM2。 */
   hasOverride?: boolean
+  /**
+   * 实例所属 base（kind='instance' 专属）：指向编译期快照内置 id（pi catalog ∪ taijiExtra，
+   * 快照成员判定 F4）。前端实例行标识与按 base 分组消费本字段；非实例行恒 undefined。
+   */
+  instanceOf?: ProviderId
   /** Coding Plan 额度查询配置（可选；未配置 = 不查额度）。 */
   quota?: {
     /**
@@ -235,6 +243,55 @@ export interface ProviderInfo {
      */
     workspace?: string
   }
+}
+
+/**
+ * provider-instances.json 单条实例（provider-instances 设计，schema 权威 =
+ * docs/provider-instances/api.md 存储节）。字段注释写「为什么是这条」。
+ */
+export interface ProviderInstance {
+  /**
+   * 全链身份键（上游 F1）。首实例可 = base id（D-3：占用判定未占才沿用）；后缀形态 =
+   * 强制递增序号 `${baseId}-<n>`（不允许自定义后缀）；保留字 aggregation 拒绝；
+   * 持久化契约只增不改名（quota fetcher id「只增不改名」同型——改名即断链：defaultModel、
+ *   enabledModels pattern、extras、zcode 镜像全部失配）。
+   */
+  id: string
+  /**
+   * 必填，= 编译期快照内置 id（pi catalog ∪ taijiExtra）。只允许指向快照 id、不允许指向
+   * 另一实例 id——杜绝链式实例化，删除语义与模型源路由才可单跳判定（模型源 = instanceOf
+   * 的 base 定义，G8）。
+   */
+  instanceOf: ProviderId
+  /** 展示名；缺省 = base 模板名 + 实例后缀（读侧派生）；仅展示，不参与身份判定。 */
+  name?: string
+  /** 可选网关端点；缺省继承 base 定义（pi 内置端点/模板值）——多账号场景常配不同网关。 */
+  baseUrl?: string
+  /**
+   * 实例凭据唯一落点（G3/D-2）：明文字面量；$ENV 模板原样透传（pi 侧展开）；`!` 前缀
+   * 创建即拒（R12——不向 pi 注入 shell 执行通道）。不落 pi auth.json。
+   */
+  apiKey?: string
+  /** 可选：模型级/provider 级自定义请求头透传（pi ProviderConfigInput.headers 字段域）。 */
+  headers?: Record<string, string>
+  /** 可选：凭据走 Authorization 头形态透传（pi ProviderConfigInput.authHeader 字段域）。 */
+  authHeader?: boolean
+  /**
+   * 可选 override 预留位：一期添加流不产生、读侧宽容支持（存在即整表覆盖该实例模型集）；
+   * 裁剪 UI 不做。字段保留只为前向兼容（只增不改演进）。
+   */
+  models?: Array<Record<string, unknown>>
+  /**
+   * 缺省 true；false = 注册层过滤不注册进 pi，定义与凭据保留（R1）。停用对新会话即刻生效。
+   */
+  enabled?: boolean
+}
+
+/** provider-instances.json 文件结构（version 恒写 1、读侧不解读：演进由「只增不改 + 缺省值兼容读」承载，不建版本分叉迁移器）。 */
+export interface ProviderInstancesFile {
+  version: 1
+  /** 数组：实例与 base 平级（G7），顺序即设置页呈现序（不引入排序字段）。 */
+  instances: ProviderInstance[]
 }
 
 export interface ModelInfo {

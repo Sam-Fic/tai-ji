@@ -401,6 +401,15 @@ export type ClientMessageType =
   | 'config.toggleProviderEnabled'
   // wave4：按体系移除 provider（catalog 清凭据/custom 删条目，reply config.providerUpdated）。
   | 'config.removeProviderByKind'
+  // provider-instances 设计：实例 CRUD 专用 RPC 四条（api.md 读写面定稿）——不复用
+  // config.setProvider / removeProviderByKind（实例写路径零 pi 文件，与 catalog/custom
+  // 写策略正交，塞进既有 handler 会让实例混入 catalog 写策略链）。四条 reply 均
+  // config.providerUpdated；create 无 id 入参（id 由 runtime 三源占用判定自动生成），
+  // reply payload 的 providerId = 实际生成的 id，UI 展示实际结果。
+  | 'config.providerInstances.create'
+  | 'config.providerInstances.update'
+  | 'config.providerInstances.delete'
+  | 'config.providerInstances.setEnabled'
   // scoped model：配置模型白名单 + 有序列表（reply config.scopedModels）。
   | 'config.setScopedModels'
   // aggregation.*（provider-aggregation F2 契约前移，实装归 U9）：模型路由页三 RPC——
@@ -477,7 +486,9 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.getRetryRules', 'config.getSetupScript', 'config.getSmartContextConfig', 'config.getSystemPrompt',
   'config.getTerminalConfig', 'config.getTimeout', 'config.getWorktreeRootDir', 'config.hasOAuth',
   'config.listBuiltinProviders', 'config.listQuotaPresets', 'config.oauthCancel', 'config.oauthLogin',
-  'config.oauthLogout', 'config.previewImportProviders', 'config.refreshProviderCatalogs',
+  'config.oauthLogout', 'config.previewImportProviders', 'config.providerInstances.create',
+  'config.providerInstances.delete', 'config.providerInstances.setEnabled', 'config.providerInstances.update',
+  'config.refreshProviderCatalogs',
   'config.removeProviderByKind', 'config.resetNetworkProxyStats', 'config.revealProviderApiKey',
   'config.scanAgents', 'config.scanSessionSkills', 'config.scanSkills', 'config.sessions', 'config.setAgent',
   'config.setAgentDirs', 'config.setAutoRenameEnabled', 'config.setBareSetupScript', 'config.setCodemodeEnabled',
@@ -1328,6 +1339,26 @@ export interface ClientMessageMap {
   'config.toggleProviderEnabled': { providerId: ProviderId; enabled: boolean }
   // wave4：按体系移除 provider。kind 来自 ProviderInfo.kind（wave2 聚合层标注），catalog 清凭据/custom 删条目。
   'config.removeProviderByKind': { providerId: ProviderId; kind: 'catalog' | 'custom' }
+  // provider-instances 设计（api.md 读写面）：实例 CRUD 专用 RPC。create/update 凭据形态
+  // 只收明文与 $ENV 模板（`!` 前缀 runtime 拒绝，R12）；instanceOf 必须是编译期快照内置 id。
+  'config.providerInstances.create': {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+    baseUrl?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }
+  'config.providerInstances.update': {
+    providerId: ProviderId
+    name?: string
+    baseUrl?: string
+    apiKey?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }
+  'config.providerInstances.delete': { providerId: ProviderId }
+  'config.providerInstances.setEnabled': { providerId: ProviderId; enabled: boolean }
   'config.setToolPermissions': { permissions: Record<string, string> }
   // 模型发现 / 测试连接共享入口（design catalog-provider-field-authority §3.5 D4）。
   // discover 模式：拉 GET /v1/models（baseUrl 必填），只对 custom provider 有意义；
@@ -2688,8 +2719,12 @@ export interface PlanStateView {
 export interface ServerMessageMapBase {
   // ── sendInitialState 推送 / domain 订阅（精确）──
   // corrupted = models.json 损坏降级态（原位文件已隔离为 .corrupt-* 副本，providers 为
-  // 空骨架）——UI 据此提示「配置已隔离可找回」而非「无任何 provider」（M4/RT-3#4）
-  'config.providers': { providers: ProviderInfo[]; scopedModels?: string[]; corrupted?: boolean }
+  // 空骨架）——UI 据此提示「配置已隔离可找回」而非「无任何 provider」（M4/RT-3#4）。
+  // instancesCorrupted = provider-instances.json 损坏降级态（provider-instances 设计 R6）。
+  // 两者语义分界（合幷会迫使一处语义说谎，故独立字段不共用）：corrupted = models.json
+  // 已隔离为 .corrupt-* 副本、提示可找回；instancesCorrupted = 实例文件含明文凭据，
+  // 原位保留（不清空不 rename 不隔离）、提示原位修复（docs/provider-instances/api.md）。
+  'config.providers': { providers: ProviderInfo[]; scopedModels?: string[]; corrupted?: boolean; instancesCorrupted?: boolean }
   // refreshed = 远程目录协商完成的 provider（304/404 也算完成）；failed 携带原因。
   // corrupt（RT-7#8）= 读到的损坏缓存源（'own' 自刷缓存 / 'pi' pi models-store，损坏
   // fail-safe 回退空 entries 后单独回传，不折叠进「从未见过」）；persistFailed = 本次
@@ -3594,8 +3629,8 @@ export interface ServerMessageMapBase {
   'config.hasOAuthReply': { hasOAuth: boolean }
   /** config.oauthLogout reply（成功/失败布尔 + 错误原因；token 永不出现在协议中）。 */
   'config.oauthLogoutReply': { ok: boolean; error?: string }
-  /** config.revealProviderApiKey reply：已存 API Key 明文（available=false = 无凭据；OAuth token 不走本通道）。登记见 ADR-0144。 */
-  'config.providerApiKeyRevealed': { available: boolean; apiKey?: string; source?: 'auth.json' | 'models.json' }
+  /** config.revealProviderApiKey reply：已存 API Key 明文（available=false = 无凭据；OAuth token 不走本通道）。登记见 ADR-0144。source 'instances' = provider-instances.json 第三源（provider-instances 设计）。 */
+  'config.providerApiKeyRevealed': { available: boolean; apiKey?: string; source?: 'auth.json' | 'instances' | 'models.json' }
   /** config.checkEnvVars reply：只含布尔（安全红线：env 值不进前端）。 */
   'config.envVarsChecked': { results: Record<string, boolean> }
   // config.discoveredModels：discoverModels reply（settings-message-handler.ts:178/180）。
@@ -4163,6 +4198,10 @@ export interface ReplyPayloadMap {
   'config.setProvider': ServerMessageMap['config.providerUpdated']  // payload 消费型（quotaAutoEnabled 供 toast）
   'config.toggleProviderEnabled': void  // wave4：reply config.providerUpdated（同 setProvider 模式）
   'config.removeProviderByKind': void   // wave4：reply config.providerUpdated（同 deleteProvider 模式）
+  'config.providerInstances.create': void       // reply config.providerUpdated（providerId = runtime 生成的实际 id）
+  'config.providerInstances.update': void       // reply config.providerUpdated
+  'config.providerInstances.delete': void       // reply config.providerUpdated（deleted:true；删除链单点编排）
+  'config.providerInstances.setEnabled': void   // reply config.providerUpdated（R1：写 enabled 字段不删定义与凭据）
   'config.setSkill': void         // reply config.skillUpdated
   'config.setSkillDirs': void     // reply config.skillDirs
   'config.setToolPermissions': void // reply config.toolPermissionsSaved { saved }（tool-permissions-message-handler）

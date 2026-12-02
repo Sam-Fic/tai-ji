@@ -3,7 +3,7 @@
  * import——路径拼接用下方 joinPath 纯函数自实现；C-state-05：shared 是浏览器/runtime
  * 共享层，node:path 在浏览器被 vite externalize 成空对象，import 即运行时崩，W1a 同因）。
  *
- * 两个跨进程文件路径公式的唯一权威源（runtime 写侧 ↔ pi 子树读侧同源消费，
+ * 跨进程文件路径公式的唯一权威源（runtime 写侧 ↔ pi 子树读侧同源消费，
  * 参照 session-store-paths 先例）：
  *   - providers.json：`<agentDir>/config/providers.json`——taiji 扩展域配置
  *     （provider 级 quota/authMethod、modelStates、routes/scopedModels，pi 引擎零
@@ -12,6 +12,10 @@
  *     scoped-models。
  *   - quota-cache.json：`<dataDir>/quota-cache.json`——额度查询缓存。写侧 = runtime
  *     QuotaCache；读侧 = provider-aggregation 扩展 quota-cache-reader。
+ *   - provider-instances.json：`<dataDir>/provider-instances.json`——provider 实例
+ *     定义与凭据（同一内置 provider 多账号共存，provider-instances 设计）。写侧 =
+ *     runtime ProviderInstancesStore（唯一写方，零 pi 文件写入不变量 R7/R8）；读侧 =
+ *     provider-live-sync 扩展 catalog-bridge（工厂期注册实例 provider）。
  *
  * 为什么必须是纯模块（C-ext-31 同款约束）：pi 子树（extensions/、subagent-core）
  * 禁止 import '@taiji/shared/paths'（其 getDataDir 族内置 prod 数据目录值准入检查，
@@ -63,6 +67,9 @@ export function getProviderExtrasPath(agentDir: string): string {
 /** quota-cache.json 文件名（额度查询缓存，写侧 runtime QuotaCache 原子写）。 */
 export const QUOTA_CACHE_FILENAME = 'quota-cache.json'
 
+/** provider-instances.json 文件名（provider 实例定义与凭据；明文 api key，读侧须 0600 形态落盘）。 */
+export const PROVIDER_INSTANCES_FILENAME = 'provider-instances.json'
+
 /**
  * quota-cache.json 绝对路径：`<dataDir>/quota-cache.json`。
  *
@@ -71,4 +78,15 @@ export const QUOTA_CACHE_FILENAME = 'quota-cache.json'
  */
 export function getQuotaCachePath(dataDir: string): string {
   return joinPath(dataDir, QUOTA_CACHE_FILENAME)
+}
+
+/**
+ * provider-instances.json 绝对路径：`<dataDir>/provider-instances.json`。
+ *
+ * @param dataDir taiji 数据根目录（runtime 传 getDataDir()；pi 子树传
+ *   dirname(getAgentDir())——托管形态 agentDir = `<dataDir>/agent`；读侧入口判
+ *   TAIJI_AGENT_DATA_DIR 缺失即零文件访问零注册，catalog-bridge 同型门）
+ */
+export function getProviderInstancesPath(dataDir: string): string {
+  return joinPath(dataDir, PROVIDER_INSTANCES_FILENAME)
 }

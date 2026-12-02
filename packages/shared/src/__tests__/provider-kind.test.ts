@@ -8,8 +8,8 @@ import type { ProviderInfo, ProviderKind } from '../provider'
  * TC1 随 provider-aggregation F2 契约前移扩展 'aggregation'（D4 ① 注入条目 kind 标记）。
  */
 describe('ProviderKind + ProviderInfo kind/hasOverride (wave1 DM1/DM2)', () => {
-  it('TC1: ProviderKind 是 catalog|custom|aggregation 联合类型', () => {
-    expectTypeOf<ProviderKind>().toEqualTypeOf<'catalog' | 'custom' | 'aggregation'>()
+  it('TC1: ProviderKind 是 catalog|custom|aggregation|instance 联合类型（instance = provider-instances 设计第四值）', () => {
+    expectTypeOf<ProviderKind>().toEqualTypeOf<'catalog' | 'custom' | 'aggregation' | 'instance'>()
   })
 
   it('TC2: ProviderInfo.kind 可选 ProviderKind（可选以保证现有字面量构造点不破坏，见 CL1/T1）', () => {
