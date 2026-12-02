@@ -530,21 +530,19 @@ async function handleRevokeMessage(
     return
   }
   // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
-  // [chat-log T-a1] 快照元数据随 reply 透传（无任一字段时不传 meta，旧 reply 调用形态不变）。
+  // [chat-log filelog] 快照元数据随 reply 透传（无任一字段时不传 meta，调用形态不变）。
   try {
     const history = await deps.chatApi.getHistory(sid, { reason: 'revoke' })
     const meta = {
-      ...(history.epoch !== undefined && { epoch: history.epoch }),
       ...(history.watermark !== undefined && { watermark: history.watermark }),
       ...(history.pathVersion !== undefined && { pathVersion: history.pathVersion }),
       ...(history.leafEntryId !== undefined && { leafEntryId: history.leafEntryId }),
       ...(history.windowStartOrdinal !== undefined && { windowStartOrdinal: history.windowStartOrdinal }),
       ...(history.pending !== undefined && { pending: history.pending }),
-      ...(history.anchorEntryId !== undefined && { anchorEntryId: history.anchorEntryId }),
       ...(history.inflight !== undefined && { inflight: history.inflight }),
-      // [chat-log T-f F7] notice 记录段随 reply 透传（撤回翻转后的新纪元快照同样携带）
+      // 提示记录段随 reply 透传（撤回后的新快照同样携带）
       ...(history.notices !== undefined && { notices: history.notices }),
-      // [chat-log T-i R3] file_changes 记录段随 reply 透传（撤回翻转后的新纪元快照同样携带）
+      // file_changes 记录段随 reply 透传（撤回后的新快照同样携带）
       ...(history.fileChanges !== undefined && { fileChanges: history.fileChanges }),
       ...(history.prepend !== undefined && { prepend: history.prepend }),
     }

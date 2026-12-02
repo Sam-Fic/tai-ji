@@ -772,15 +772,13 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { kind: 'record-reconcile-trigger' },
     ])
 
-    // entry_appended：main = W18 派生缓存失效（record-entry-appended）
+    // entry_appended：main = W18 派生缓存失效（record-entry-appended）；entry 本体由尾读
+    // 确认承载（文件行直通），适配层只产失效信号（filelog-retire 退役 chat-log-entry 记录事件）
     const appended = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'subagent-record' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
-    // [chat-log T-b2] main 路径 = chat-log-entry（记录化，全 entry 类型）+ record-entry-appended
-    // （custom 的失效信号）——记录化先于失效信号，两者互不取代
     expect(appended).toEqual([
-      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'subagent-record' } },
       { kind: 'record-entry-appended', customType: 'subagent-record' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -796,7 +794,6 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       SID_TRACE,
     )
     expect(events).toEqual([
-      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'demo:other' } },
       { kind: 'record-entry-appended', customType: 'demo:other' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -807,8 +804,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { type: 'entry_appended', entry: { type: 'custom', customType: 'pi-scheduler:task' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
-    expect(events[0]).toEqual({ kind: 'chat-log-entry', entry: { type: 'custom', customType: 'pi-scheduler:task' } })
-    expect(events[1]).toEqual({ kind: 'record-entry-appended', customType: 'pi-scheduler:task' })
+    expect(events[0]).toEqual({ kind: 'record-entry-appended', customType: 'pi-scheduler:task' })
   })
 
   it('放宽边界：customType 非 string（extension 第三方脏数据）→ main 走 noop，trace-trigger 仍追加', () => {
@@ -816,10 +812,10 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { type: 'entry_appended', entry: { type: 'custom', customType: 42 } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
-    // [chat-log T-b2] customType 非 string = 第三方脏数据：不产失效信号（W18 收窄保留），
-    // 但记录化不看 customType——entry 形态完好即入日志
+    // customType 非 string = 第三方脏数据：不产失效信号（W18 收窄保留）；
+    // entry 本体经尾读确认进投影（文件行直通），适配层不再产记录事件（noop 占位保留）
     expect(events).toEqual([
-      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 42 } },
+      { kind: 'noop' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
   })
@@ -844,7 +840,6 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       SID_TRACE,
     )
     expect(events).toEqual([
-      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'workflow-record' } },
       { kind: 'record-entry-appended', customType: 'workflow-record' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])
@@ -856,7 +851,6 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       SID_TRACE,
     )
     expect(events).toEqual([
-      { kind: 'chat-log-entry', entry: { type: 'custom', customType: 'plan-state' } },
       { kind: 'record-entry-appended', customType: 'plan-state' },
       { kind: 'trace-trigger', trigger: 'entry_appended' },
     ])

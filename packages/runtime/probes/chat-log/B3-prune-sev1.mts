@@ -15,10 +15,10 @@ try {
 import { PiSessionStore } from './src/infra/pi/session-store.ts'
 import { SessionHistoryReader } from './src/services/session/history-reader.ts'
 const reader = new SessionHistoryReader({ pm:{ getClient:()=>undefined }, sessionStore:new PiSessionStore(), scanner:{ scanTurnBoundariesForward(){}, verifyTurnBoundaries(){} } })
-console.log('BEFORE_SEED_READ')
-const result = await reader.readSeedEntries('probe')
-console.log('AFTER_SEED_READ')
-if (result.entries.length !== 0) throw new Error('FIFO must not produce seed entries')
+console.log('BEFORE_SCAN')
+const result = await reader.getHistory('probe')
+console.log('AFTER_SCAN')
+if (result.messages.length !== 0) throw new Error('FIFO must not produce history messages')
 `
   // 2s 仅为测试基建防止变异体永久挂起；生产读取路径没有超时或判死机制（ADR-0190）。
   const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], {
@@ -26,8 +26,8 @@ if (result.entries.length !== 0) throw new Error('FIFO must not produce seed ent
   })
   const evidence = { status: child.status, stdout: child.stdout, stderr: child.stderr, signal: child.signal }
   try {
-    assert.equal(child.status, 0, 'seed read must finish without opening the FIFO')
-    assert.match(child.stdout, /BEFORE_SEED_READ[\s\S]*AFTER_SEED_READ/)
+    assert.equal(child.status, 0, 'history scan must finish without opening the FIFO')
+    assert.match(child.stdout, /BEFORE_SCAN[\s\S]*AFTER_SCAN/)
     assert.match(child.stderr, /non-regular session file skipped/)
     console.log('OK:', JSON.stringify(evidence))
   } catch (err) {

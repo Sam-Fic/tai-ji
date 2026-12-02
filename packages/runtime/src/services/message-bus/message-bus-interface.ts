@@ -5,7 +5,6 @@
  * 只依赖本接口，不依赖 MessageBus 实现类；抽取后总线本体的 max-lines 预算也让给实现细节。
  */
 import type { ServerMessage } from '@taiji/shared'
-import type { SessionLogRecordKind } from '../session-log/session-log.js'
 import type { BusClient } from './types.js'
 
 /**
@@ -38,26 +37,15 @@ export interface IMessageBus { // oe-exempt:20261129:framework:ports/DI 契约�
    */
   forgetSession(sessionId: string): void
   /**
-   * chat-log 记录追加（只入日志、无 live 帧；T-b2，api.md 记录种类登记表 `entry` 行）。
-   *
-   * 可选成员：未装配会话日志的 bus 实现（测试替身 / 无 registry 装配）不提供即 no-op——
-   * 与 `sessionLogRegistry` 注入槽同取向（registry 缺省 = 该 bus 无记录化能力）。
-   */
-  appendChatLogRecord?(sessionId: string, record: { kind: SessionLogRecordKind; key: string; payload: unknown }): void
-  /**
-   * 广播一条已在日志中的记录帧（T-b2 纪元翻转公告）。可选成员，理由同 appendChatLogRecord。
-   */
-  broadcastChatLogRecord?(sessionId: string, frame: ServerMessage): void
-  /**
    * [chat-log perf-batch] body.subscribe：登记该连接的思考正文订阅（此后 `message.delta_batch`
-   * 携带该块 delta；未订阅的连接只收 text delta + progress）。可选成员，理由同
-   * appendChatLogRecord（未装配 delta 合并器的 bus 实现不提供即 no-op）。
+   * 携带该块 delta；未订阅的连接只收 text delta + progress）。可选成员：未装配 delta
+   * 合并器的 bus 实现（测试替身）不提供即 no-op。
    */
   subscribeBody?(sessionId: string, ws: BusClient, key: string, contentIndex: number): void
   /**
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：出站合并层据此
-   * 只释放该连接的扣留批；省略 client 仅用于 legacy session 级调用。可选成员，理由同
-   * appendChatLogRecord（未装配 delta 合并器的 bus 实现不提供即 no-op）。
+   * 只释放该连接的扣留批；省略 client 仅用于 legacy session 级调用。可选成员：未装配
+   * delta 合并器的 bus 实现不提供即 no-op。
    */
   acknowledge?(sessionId: string, watermark: number, client?: BusClient): void
   /** 订阅建立时初始化该连接的背压基线（subscribe reply 的记录边界）。 */

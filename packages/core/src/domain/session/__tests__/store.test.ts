@@ -944,9 +944,15 @@ describe("use-session-refresh-history", () => {
   /** session.history RPC 响应形状（ChatHydratePort.getHistory 的 await 返回） */
   type HistoryReply = Awaited<ReturnType<UseSessionDeps['chat']['getHistory']>>
 
-  /** 完整 assistant 消息（complete 态 + piEntryId——reconcileHistory 窗口切分锚取 `piEntryId ?? id`） */
+  /** 完整 assistant 消息（complete 态 + piEntryId；ordinal 自动分配——持久层消息必备字段） */
+  let ordinalSeq = 0
   function msg(id: string, piEntryId: string): Message {
-    return { id, role: 'assistant', content: `msg-${id}`, status: 'complete', timestamp: 1, piEntryId }
+    return { id, role: 'assistant', content: `msg-${id}`, status: 'complete', timestamp: 1, piEntryId, ordinal: ordinalSeq++ }
+  }
+
+  /** 指定 ordinal 的 assistant 消息（窗口合并语义测试用：显式控制文件序） */
+  function msgAt(id: string, piEntryId: string, ordinal: number): Message {
+    return { id, role: 'assistant', content: `msg-${id}`, status: 'complete', timestamp: 1, piEntryId, ordinal }
   }
 
   function makeFixture() {
@@ -1010,12 +1016,14 @@ describe("use-session-refresh-history", () => {
  * 初始 hydrate 尾窗 2 轮（truncated=true）→ loadMore 前插 1 轮更早 + 窗口状态累计
  * （真实 loadMoreHistory 的写侧 = prependHistory + setHistoryWindow，useChat.ts 游标翻页）。
  */
+  const PV = { instance: 'test', n: 0 }
+
   function seedPartitionWithEarlierHistory(f: ReturnType<typeof makeFixture>): void {
-    const earlier = msg('m-e1', 'pi-e1')
-    const w1 = msg('m-w1', 'pi-w1')
-    const w2 = msg('m-w2', 'pi-w2')
-    f.chatStore.hydrate(SID, [w1, w2], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
-    f.chatStore.prependHistory(SID, [earlier])
+    const earlier = msgAt('m-e1', 'pi-e1', 0)
+    const w1 = msgAt('m-w1', 'pi-w1', 1)
+    const w2 = msgAt('m-w2', 'pi-w2', 2)
+    f.chatStore.hydrate(SID, [w1, w2], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { pathVersion: PV, watermark: 30 })
+    f.chatStore.prependHistory(SID, [earlier], { pathVersion: PV, watermark: 30, prepend: true })
     f.chatStore.setHistoryWindow(SID, { truncated: true, loadedTurns: 3, totalTurnsEstimate: 5 })
   }
 
@@ -1037,11 +1045,11 @@ describe("use-session-refresh-history", () => {
       seedPartitionWithEarlierHistory(f)
       // 窗口响应：首条与分区窗口段首条同文件侧身份（pi-w1）→ 切分锚命中，更早历史保留
       f.getHistory.mockResolvedValue({
-        messages: [msg('m-w1b', 'pi-w1'), msg('m-w2b', 'pi-w2'), msg('m-w3', 'pi-w3')],
+        messages: [msgAt('m-w1b', 'pi-w1', 1), msgAt('m-w2b', 'pi-w2', 2), msgAt('m-w3', 'pi-w3', 3)],
         truncated: true, loadedTurns: 3, totalTurnsEstimate: 6,
-        // [chat-log T-b2] 锚由生产侧给出（core 只读 anchorEntryId，T-a1 的「无锚回退窗口
-        // 首条身份」已删——runtime 文件直读路径 truncated=true 时以窗口首条文件侧身份作锚）
-        anchorEntryId: 'pi-w1',
+        // 同 pathVersion 窗口折叠：窗口起点（1）之前的 ordinal 0 前缀页保留
+        watermark: 30, pathVersion: PV,
+        windowStartOrdinal: 1,
       })
 
       await f.session.refreshHistory(SID)
@@ -1111,13 +1119,11 @@ describe("use-session-refresh-history", () => {
     it('快照 notices 段经端口透传进 store：重连对账后提示行不因整体替换消失（T-f F7；壳层漏转 meta 曾致横幅被抹——T2 实测红）', async () => {
       seedPartitionWithEarlierHistory(f)
       f.getHistory.mockResolvedValue({
-        messages: [msg('m-w1b', 'pi-w1'), msg('m-w2b', 'pi-w2')],
+        messages: [msgAt('m-w1b', 'pi-w1', 1), msgAt('m-w2b', 'pi-w2', 2)],
         truncated: false, loadedTurns: 2, totalTurnsEstimate: 6,
-        epoch: 1, watermark: 30,
-        notices: [{
-          seq: 20, epoch: 1, kind: 'notice', key: 'n-banner',
-          payload: { sessionId: SID, key: 'n-banner', kind: 'pi-respawn', variant: 'restored' },
-        }],
+        // 整体替换（n 递增）：前缀页丢弃，响应窗口接管全部分区；notices 段按序重投影
+        watermark: 30, pathVersion: { instance: 'test', n: 1 },
+        notices: [{ key: 'n-banner', kind: 'pi-respawn', variant: 'restored', afterOrdinal: 20 }],
       })
 
       await f.session.refreshHistory(SID)

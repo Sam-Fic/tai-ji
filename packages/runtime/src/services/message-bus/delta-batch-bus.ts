@@ -8,7 +8,6 @@
  * 零定时器：本类不新增任何调度原语，节拍只有 DeltaBatchCoalescer 的 queueMicrotask。
  */
 import type { ServerMessage } from '@taiji/shared'
-import type { SessionLogRegistry } from '../session-log/session-log.js'
 import type { BusClient } from './types.js'
 import type { SessionBusState } from './types.js'
 import { DeltaBatchCoalescer, toPendingDelta } from './delta-batch-coalescer.js'
@@ -28,22 +27,19 @@ export interface DeltaBatchBusHost { // oe-exempt:20261130:framework:ports/DI �
     subscribers: ReadonlySet<BusClient>,
     payload: string | ((ws: BusClient) => string),
   ): void
-  /** 在飞观测（chatLogSink.recordize 的 transient 分支）。 */
+  /** 在飞观测（尾读器出站帧观察口）。 */
   recordize(sessionId: string, frame: ServerMessage): void
-  /** 该 session 当前的 chat-log 纪元（未种子化 = 0）。 */
-  epochOf(sessionId: string): number
 }
 
 export class DeltaBatchBusAdapter {
   readonly coalescer: DeltaBatchCoalescer
 
-  constructor(private readonly host: DeltaBatchBusHost, registry?: SessionLogRegistry) {
+  constructor(private readonly host: DeltaBatchBusHost) {
     this.coalescer = new DeltaBatchCoalescer({
       sendTo: (sid, client, frame) => this.sendTo(sid, client as BusClient, frame),
       broadcast: (sid, frame) => this.host.broadcastLoggedRecord(sid, frame),
       broadcastSelective: (sid, pick) => this.broadcastSelective(sid, pick),
       observe: (sid, frame) => this.host.recordize(sid, frame),
-      epochOf: (sid) => registry?.get(sid)?.epoch ?? 0,
       subscribersOf: (sid) => this.host.sessions.get(sid)?.subscribers ?? [],
       seqOf: (sid) => this.host.sessions.get(sid)?.seqCounter ?? 0,
     })

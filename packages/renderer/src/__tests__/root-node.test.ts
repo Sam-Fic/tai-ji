@@ -879,18 +879,23 @@ describe('FG5 chat store 块类型扩展', () => {
 
   // ── W07-C: shared 类型扩展（compaction/branch 作 system 提示行）──
 
-  it('compactionSummary 作 system 消息追加', () => {
+  it('compaction 行经 compaction entry 确认入流（applyEntryFrame 路径）', () => {
+    // [filelog-retire] message.compactionSummary 帧已退役（INF-09）：压缩行由 compaction
+    // entry 经确认路径喂 reducer 承载（live 与 reload 同一条 applyEntry 通路），帧 absent
+    // 由类型系统保证——本用例改锁 entry 化入流行为
     const store = useChatStore()
     store.applyMessageEvent('sx', {
-      type: 'message.compactionSummary',
-      payload: { sessionId: 'sx', summary: '压缩完成', tokensBefore: 50000 },
-    })
+      type: 'message.entry_appended',
+      payload: {
+        sessionId: 'sx',
+        ordinal: 5,
+        entryId: 'pi-cmp-1',
+        entry: { type: 'compaction', id: 'pi-cmp-1', parentId: null, timestamp: '2026-01-01T00:00:00Z', summary: '压缩完成', tokensBefore: 50000 },
+      },
+    } as never)
     const msg = store.getMessages('sx')[0]
     expect(msg.role).toBe('system')
-    // [W6] compactionSummary 直插已 entry 化（与 replay 同路径）——compactionSummary 携带
-    // timestamp（帧缺省时取当前时刻），与文件侧重放形态一致
     expect(msg.compactionSummary).toMatchObject({ summary: '压缩完成', tokensBefore: 50000 })
-    expect(typeof msg.compactionSummary?.timestamp).toBe('number')
   })
 
   it('branchSummary 作 system 消息追加', () => {

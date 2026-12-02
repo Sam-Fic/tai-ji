@@ -49,8 +49,6 @@ import type {
   ContentBlock,
   Message,
   PiBranchSummaryEntry,
-  PiCompactionEntry,
-  PiModelChangeEntry,
   PiCustomMessageEntry,
   PiEntry,
   PiMessageEntry,
@@ -61,7 +59,6 @@ import type {
 } from '@taiji/shared'
 // [chat-log perf-batch] 分块链路的单点 join（块内容读出口；禁散落 .join('')）
 import { joinBlockChunks } from '@taiji/shared'
-import { applyEntry, createInitialChatViewState } from '../apply-entry'
 import { deriveToolResultOutputs, isPlainRecord, parseDiffStat } from '../apply-entry-utils'
 // [chat-flow-consistency D3/C1] 定稿重建与迟到帧定位实现体（独立模块，先例 entry-overlay）
 import { locateToolCallHost, rebuildAssistantOnFinalize } from './finalized-rebuild'
@@ -73,7 +70,6 @@ import {
   readNumber,
   readBool,
   readDetail,
-  readCompactionSummary,
   readBranchSummary,
   readFileChanges,
   readChangeSetStatus,
@@ -87,8 +83,6 @@ import { blockEndEffect } from './block-close'
 import { deltaBatchEffect } from './delta-batch'
 // [chat-log T-b2] notice 记录帧投影（taiji 自产提示行记录化）
 import { noticeRecordEffect } from './notice-record'
-// [chat-log identity-bind] bind 记录消费侧（durableKey → piEntryId 回填 + 冲突守卫）
-import { bindRecordEffect, settleBindOnMessageEnd } from './bind-record'
 import { randomUuid } from '../../../utils/random-uuid'
 import { applyEntryFrameWithOverlay } from './entry-overlay'
 import { isDevMode } from '../../../platform/dev-mode'
@@ -116,9 +110,9 @@ export {
   resetNaturalTurnEndSeenForTest,
 } from './complete-streaming'
 // [TODO @i18n-migration] core/i18n 落地后恢复 i18n.global.t 调用（§0.3 列为后续迁移）。
-// compactionSummary（W6）/ branchSummary（D13 renderer-deepening）均已 entry 化：两者的
-// summary 兜底收敛到 reducer（compaction 中文 fallback「上下文已压缩」/ branchSummary
-// 空串），live/reload 一致，本文件不再持有占位文案。
+// branchSummary（D13 renderer-deepening）已 entry 化：summary 兜底收敛到 reducer（空串），
+// live/reload 一致，本文件不持有占位文案。compactionSummary / modelSwitch 帧已随
+// filelog-retire 退役（压缩与模型切换行由确认的 entry 经 applyEntry 承载）。
 
 /**
  * [投递所有权内核 u3b] message_end(user) 投递确认/兜底显示（三分支：内核回执 / 计数
@@ -318,74 +312,6 @@ function deriveToolCallEndOverlay(message: PiMessageEntry['message']): {
  * 注册表本体只留 handler 接线）——rebuildAssistantOnFinalize / locateToolCallHost。
  */
 
-/** 实时侧合成的 model_change entry（重开侧是 pi 落盘的同形 entry）；id 客户端生成 ms-<uuid>。 */
-function syntheticModelChangeEntry(model: { provider?: string; modelId: string }, timestamp: string): PiModelChangeEntry {
-  const provider = model.provider ?? ''
-  return {
-    type: 'model_change',
-    id: `ms-${randomUuid()}`,
-    parentId: null,
-    timestamp,
-    ...(provider !== '' && { provider }),
-    modelId: model.modelId,
-  }
-}
-
-/** modelSwitch 帧携带的「切换前模型」字段 → 基线模型（帧缺 previousModelId = undefined，不补基线）。 */
-function modelSwitchBaselineFromFrame(payload: Record<string, unknown>): { provider: string; modelId: string } | undefined {
-  const previousModelId = readString(payload, 'previousModelId')
-  if (!previousModelId) return undefined
-  return { provider: readString(payload, 'previousProvider') ?? '', modelId: previousModelId }
-}
-
-/**
- * 切换前的模型基线。取值优先序：帧 payload 携带 previousModelId 时一律以帧为准——pi
- * model_select 事件携带的是该次切换的权威前置值；WS 断连超过消息总线回放窗后重连对账只刷
- * 渲染列表、不喂 reducer（store.reconcileHistory 不喂 entryStates），权威 state 的 lastModel
- * 会落后于文件事实（真值 B→C 按 recorded 派生成 A→C），故帧缺 previous*（扩展未带）时才
- * 回退权威 state。补种 entry 照喂 applyEntryFrame：断连窗口内漏喂的历史切换（A→B）由此
- * 补进权威 state，与文件重放同形；先补基线、再喂切换的顺序不变——顺序对调会把首次切换
- * 本身记成基线。pi 新建会话落盘的初始 model_change 不经事件送达，实时侧没有它——帧带
- * previous* 的首条切换即经同一条补种路径等价于那条初始记录；不补则实时下首次切换不出行，
- * 重开侧却出行。
- * 帧目标已等于当前生效值 = 该切换已应用过（同源重复帧：订阅失败重订的全量回放 / 重连回拉
- * 重叠段）→ 返回 recorded，让派生与 reducer 走同模型 no-op，不出第二条行、不喂补种 entry。
- */
-function resolveModelSwitchBaseline(ctx: MessageEffectContext, sid: string, payload: Record<string, unknown>, timestamp: string): { provider: string; modelId: string } | undefined {
-  const recorded = ctx.getLastModel(sid)
-  const fromFrame = modelSwitchBaselineFromFrame(payload)
-  if (recorded && recorded.provider === readString(payload, 'provider') && recorded.modelId === readString(payload, 'modelId')) return recorded
-  if (fromFrame) ctx.applyEntryFrame(sid, syntheticModelChangeEntry(fromFrame, timestamp))
-  return fromFrame ?? recorded
-}
-
-/**
- * 切换行插入位：末位流式 assistant 之前（pi 对流式中的 assistant 要到 message_end 才落
- * entry，切换 entry 落在该 assistant 之前——live 数组序与重放侧文件序同位，live ≡ reload
- * 含位置）；遇到 user 锚或无流式 assistant = append（文件序天然同位）。
- */
-function modelSwitchInsertIndex(messages: Message[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m?.role === 'user') break
-    if (m?.role === 'assistant' && m.status === 'streaming') return i
-  }
-  return messages.length
-}
-
-
-/**
- * [chat-log identity-bind] message_end 帧的 durableKey（api.md「协议帧」表该帧字段）：
- * 顶层冗余字段优先，缺省回退 entry 消息体的 `taijiMsgId`（钩子写入、随 entry 持久化）——
- * 旧 runtime 只带 entry 不带顶层字段时仍可取到。两者皆无 = 该消息未绑定。
- */
-function messageEndDurableKeyOf(payload: Record<string, unknown>, entry: unknown): string | undefined {
-  const fromFrame = readString(payload, 'durableKey')
-  if (fromFrame !== undefined) return fromFrame
-  const v = (entry as { message?: { taijiMsgId?: unknown } } | undefined)?.message?.taijiMsgId
-  return typeof v === 'string' && v !== '' ? v : undefined
-}
-
 const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> = {
   // ── 主流式生命周期（chunk 创建/收尾 + isGenerating 派生）──
   'message.message_start': (ctx, sid, payload) => {
@@ -460,14 +386,6 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // [chat-log T-b2] taiji 自产提示行记录（api.md 协议帧表 message.notice 行）：实现体归位
   // effects/notice-record.ts（notice 记录的投影单点——kind → systemNotice 映射 + key 幂等）。
   'message.notice': noticeRecordEffect,
-
-  // [chat-log identity-bind] durable key → pi entry id 绑定记录（api.md 协议帧表 message.bind
-  // 行）：实现体归位 effects/bind-record.ts（按 durableKey 回填 piEntryId + 冲突守卫 +
-  // 先于 message_end 到达的待缺索引）。顺序门控豁免类帧，见 core store
-  // SEQ_GATE_EXEMPT_TYPES。
-  'message.bind': bindRecordEffect,
-
-
 
   // [b05 候选1 收敛] error / stream_error 原 19 行/个的近似复制 handler 收敛为
   // terminalErrorEffect 参数化骨架；错误字段来源与字面量兜底差异由参数表达。
@@ -702,7 +620,6 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // 锚定优先、位置兜底（帧级 messageId 锚点，interpreter 附加；缺失回退位置）。重建不改
     // status（streaming 保持到回合级 message.complete 统一收尾——sealed guard 与后续消息
     // 定位依赖 streaming 态）。
-    const messageEndDurableKey = messageEndDurableKeyOf(payload, entry)
     if ((entry as PiMessageEntry).message?.role === 'assistant') {
       // [chat-log T-a1] 锚点读序同 message_start：key（新契约）优先，messageId（旧名）兼容。
       rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'key') ?? readString(payload, 'messageId'))
@@ -729,12 +646,6 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     } else {
       ctx.applyEntryFrame(sid, entry as PiEntry)
     }
-    // [chat-log identity-bind] bind 收敛：durableKey 缺省（旧版 runtime / 扩展未装）→
-    // warn 一次不猜；先于本记录到达的 bind（待缺索引）此刻应用并清理。只在承载 durable
-    // 身份的 role（user / assistant）上做——toolResult / custom / system 结构上无
-    // taijiMsgId（其文件侧身份走种子路径的 entry.id），不参与 bind。
-    const role = (entry as { message?: { role?: unknown } }).message?.role
-    if (role === 'user' || role === 'assistant') settleBindOnMessageEnd(ctx, sid, messageEndDurableKey)
   },
 
   'message.tool_call_update': (ctx, sid, payload) => {
@@ -814,71 +725,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // 运行态语义未用：streaming/complete/error 是消息生命周期（finalizeSession 收尾），
   // 与 message.status 运行过程态正交（§3.3.6 死代码清理，原空 handler 删除）。
 
-  'message.modelSwitch': (ctx, sid, payload) => {
-    // 模型切换（chat-flow-v2 msw-live）：runtime 帧 → 合成 model_change entry 喂与回放同一个
-    // reducer（compaction 的 cmp-<uuid> 同款范式）。不走 applyEntryFrameWithOverlay：切换行的
-    // 派生依赖前置 state（上一生效模型），在空 state 上派生恒为「只记基线」不出行。基线取值
-    // 优先序见 resolveModelSwitchBaseline（帧带 previous* 时以帧为权威前置值，帧缺才回退权威
-    // state——断连重连对账只刷渲染列表不喂 reducer，recorded 可能落后于文件事实）。timestamp
-    // 缺省用客户端时钟。
-    const provider = readString(payload, 'provider')
-    const modelId = readString(payload, 'modelId')
-    if (!modelId) return
-    const ts = payload['timestamp']
-    const timestamp = new Date(typeof ts === 'number' ? ts : Date.now()).toISOString()
-    const baseline = resolveModelSwitchBaseline(ctx, sid, payload, timestamp)
-    const entry = syntheticModelChangeEntry({ provider, modelId }, timestamp)
-    ctx.applyEntryFrame(sid, entry)
-    const derived = applyEntry(
-      baseline ? { ...createInitialChatViewState(), lastModel: baseline } : createInitialChatViewState(),
-      entry,
-    )
-    if (derived.messages.length === 0) return
-    const prev = ctx.messages.value.get(sid)?.value ?? []
-    // 插入位判定（流式中切 vs append）见 modelSwitchInsertIndex 注释
-    const next = [...prev]
-    next.splice(modelSwitchInsertIndex(prev), 0, ...derived.messages)
-    commitMessages(ctx.messages, sid, next)
-  },
-
-  'message.compactionSummary': (ctx, sid, payload) => {
-    // [W6 fix-chat-flow-order] compaction 双路径收尾（最后一个未 entry 化的 live 消息类型）。
-    // 判定依据（0.84.1 dist 实测）：帧数据源 = runtime event-interpreter 从 pi compaction_end
-    // 事件 result 提取 { summary, tokensBefore, timestamp }（event-interpreter handleCompactionEnd），
-    // 与 pi 落盘 compaction entry 同源同值——agent-session 手动（:1441 appendCompaction）与 auto
-    //（:1670）两路都在 emit compaction_end 前以同一批局部变量先落盘（session-manager
-    // appendCompaction，summary/tokensBefore 同值）。帧字段足以构造 PiCompactionEntry →
-    // 改直插为构造 entry → applyEntryFrame（user/bash/custom 同款范式），reducer 的 compaction
-    // case（apply-entry）自此 live/reload 共用——「live ≡ reload」全类型构造性成立
-    // （等价性断言见 apply-entry-merged.test.ts 的 apply-entry-equivalence 合并节与
-    // effects/__tests__/effect-types.test.ts）。
-    //
-    // 已知窄差异（D2 closure 已消灭，登记 data-source-registry #7 例外④销案）：interpreter 曾
-    // 只在 result.summary 真值时发帧（`if (r.summary)` 门），summary 缺失的 compaction live 无
-    // 消息、重开有 fallback 行——现恒发帧（summary 缺省透传），两侧同走 reducer fallback
-    // 「上下文已压缩」（等价性断言 E4b/E4c，含空串形态）。
-    //
-    // entry 注入两个异源字段（customStart 同款，差异归一见等价性测试）：id 客户端生成
-    // `cmp-<uuid>`（重开侧为 pi uuidv7 entry id——id 值异源属 W21 已裁决差异类）；timestamp
-    // 客户端时钟（帧 timestamp ?? Date.now() → ISO；重开侧为 pi 落盘时刻，差值为投递延迟）。
-    const summary = readCompactionSummary(payload)
-    const entry: PiCompactionEntry = {
-      type: 'compaction',
-      id: `cmp-${randomUuid()}`,
-      parentId: null,
-      timestamp: new Date(summary.timestamp ?? Date.now()).toISOString(),
-      ...(summary.summary !== undefined && { summary: summary.summary }),
-      ...(summary.tokensBefore !== undefined && { tokensBefore: summary.tokensBefore }),
-    }
-    // 权威喂入 + overlay 派生视图 + commit（骨架 helper）：compaction 派生视图不依赖前置 state
-    //（reducer compaction case 无条件 append），空 state 派生即本条消息。
-    applyEntryFrameWithOverlay(ctx, sid, entry)
-  },
-
   'message.branchSummary': (ctx, sid, payload) => {
     // [D13 renderer-deepening] branchSummary live entry 化（该设计第二处有意行为变化）：
     // 原直插 Message（fallback 文案 'Branched'）改为构造 branch_summary entry 走
-    // applyEntryFrame + overlay 派生视图（compactionSummary W6 同款范式）——live 与 reload
+    // applyEntryFrame + overlay 派生视图（customStart 同款范式）——live 与 reload
     // 共用 reducer 的 branch_summary case，fallback 收敛为 reducer 语义 `rawSummary ?? ''`
     // （live 'Branched' 字面 fallback 放弃；此前 live 显示 'Branched'、重开派生视图为空串的
     // 行为不一致消灭）。等价性断言见 __tests__/branch-summary-equivalence.test.ts

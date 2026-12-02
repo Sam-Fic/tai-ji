@@ -27,7 +27,7 @@
  * （createSessionStore/createChatStore/createUseChat 先例），故命名 createUseSession。
  */
 import { computed, onScopeDispose } from 'vue'
-import type { BatchDeleteResult, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, ResyncReason, SessionGroup, SessionLogRecord, SessionSummary } from '@taiji/shared'
+import type { BatchDeleteResult, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, ResyncReason, SessionGroup, SessionSummary } from '@taiji/shared'
 import { triggerSessionCleanups } from '../../foundation/use-session-scoped-state'
 // [W2 权威拉取与冷读] 状态层契约（读口 liveStateOf + 唯一写口 applyLiveState）。core 侧
 // 拉取对账经此把 session.getState 的 reply 落进状态层——与状态消息（state_changed /
@@ -72,24 +72,22 @@ export interface ChatHydratePort {
    * 拉取 session 历史（session.history RPC；u4b 双预算窗口可能截断）。
    * [u6] 窗口契约字段必填（legacy historyTruncated 退役，偏差表 D7 双轨收敛），
    * 经 historyWindowFromReply 归一后随 reconcileHistory 写入 chat store 截断窗口状态。
-   * [chat-log T-a1] 快照元数据可选透传（epoch/watermark/anchorEntryId/inflight/notices/
-   * prepend；旧 runtime reply 缺省 = epoch 0 文件直读快照语义）。
+   * [chat-log filelog] 快照元数据可选透传（watermark/pathVersion/inflight/notices/
+   * fileChanges/prepend；六条规则按 pathVersion 与 ordinal 派生）。
    */
   getHistory(sessionId: string, query?: { reason?: ResyncReason }): Promise<{
     messages: Message[]
     truncated: boolean
     loadedTurns: number
     totalTurnsEstimate: number
-    epoch?: number
     watermark?: number
     pathVersion?: PathVersion
     leafEntryId?: string | null
     windowStartOrdinal?: number
     pending?: Message[]
-    anchorEntryId?: string | null
     inflight?: InflightSnapshot
-    notices?: Array<NoticeRecord | SessionLogRecord>
-    fileChanges?: Array<FileChangeRecord | SessionLogRecord>
+    notices?: NoticeRecord[]
+    fileChanges?: FileChangeRecord[]
     prepend?: boolean
   }>
   /** 该 session 是否已 hydrate（幂等检查：已回填不重复拉取） */
@@ -346,24 +344,22 @@ export function createUseSession(deps: UseSessionDeps) {
     // [u4d] 窗口状态随 reconcile 一并写入 chat store（truncated/loadedTurns/totalTurnsEstimate
     // 单点存截断窗口状态；合并语义见 store.reconcileHistory——truncated=true 窗口段覆盖、
     // 更早历史保留，false 收敛顶部条）
-    // [chat-log T-a1] 快照元数据（epoch/watermark/anchorEntryId/inflight/notices/fileChanges/prepend）
-    // 随 reply 透传 applySnapshot（旧 runtime reply 缺省 = epoch 0 文件直读快照语义；无任一
-    // 字段时不传 meta，调用形态与旧 reply 完全一致）。
-    // [chat-log T-f F7] notices = seq ≤ W 的 notice 记录段——applySnapshot 整体替换后按序
-    // 重投影（提示行不被快照替换抹掉），seq 计入已应用基线防 records 回放二次投影。
+    // [chat-log filelog] 快照元数据（watermark/pathVersion/leaf/windowStart/pending/inflight/
+    // notices/fileChanges/prepend）随 reply 透传 applySnapshot（规则 1 快照整体替换）。
+    // notices = 提示记录段——替换后按序重投影（提示行不被快照替换抹掉，core notice-record
+    // 单点，key 幂等）。
     const meta = {
-      ...(reply.epoch !== undefined && { epoch: reply.epoch }),
       ...(reply.watermark !== undefined && { watermark: reply.watermark }),
       ...(reply.pathVersion !== undefined && { pathVersion: reply.pathVersion }),
       ...(reply.leafEntryId !== undefined && { leafEntryId: reply.leafEntryId }),
       ...(reply.windowStartOrdinal !== undefined && { windowStartOrdinal: reply.windowStartOrdinal }),
       ...(reply.pending !== undefined && { pending: reply.pending }),
-      ...(reply.anchorEntryId !== undefined && { anchorEntryId: reply.anchorEntryId }),
       ...(reply.inflight !== undefined && { inflight: reply.inflight }),
       ...(reply.notices !== undefined && { notices: reply.notices }),
       ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
       ...(reply.prepend !== undefined && { prepend: reply.prepend }),
     }
+    console.log('[dbg] reconcileFromReply', sessionId, JSON.stringify(meta), reply.messages.length)
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)
     else chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply))
     void persistImagesNewestFirst(sessionId, collectImagesFromMessages(reply.messages))

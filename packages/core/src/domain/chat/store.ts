@@ -8,8 +8,8 @@ import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
 import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
+import { resetNaturalTurnEnd } from './effects/complete-streaming'
 import { applyThinkingBodySnapshot } from './effects/delta-batch'
-import { clearBindRecordState } from './effects/bind-record'
 import { noticeMessageFromRecord, shouldProjectTurnStopped } from './effects/notice-record'
 import {
   applyEntry,
@@ -43,11 +43,10 @@ import type {
   ServerMessage,
   ServerMessageMap,
   ServerMessageType,
-  SessionLogRecord,
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, noticeRecordFrame, fileChangeRecordFrame, joinBlockChunks } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, joinBlockChunks } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
 import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
@@ -106,39 +105,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——快照锚点拼接（applySnapshot 规则④）
- * 与头部前置 tick 判定的共同读法。
+ * 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——头部前置 tick 判定的读法。
  */
 function fileSideId(m: Message): string {
   return m.piEntryId ?? m.id
 }
-
-/**
- * [chat-log T-a1] 快照锚点解析（applySnapshot 规则④）：reply.anchorEntryId 是唯一锚源。
- *
- * [HISTORICAL] 过渡期的「无 anchorEntryId 回退窗口首条身份」与「整体替换时保留 liveOnly
- * system 消息」两条规则已随 T-b2 删除：runtime 快照恒携带 anchorEntryId（log-runtime 枝），
- * taiji 自产提示行改为 runtime `notice` 记录随 records 回放承载（不再需要 liveOnly 保留）。
- */
-function snapshotAnchor(snapshot: HistorySnapshot): string | null | undefined {
-  return snapshot.anchorEntryId
-}
-
-/**
- * [chat-log T-a1] 顺序门控豁免类帧类型（design.md 契约要点 4）：tool 记录（tool_call_start /
- * tool_call_end / file_changes / changeSetInvalidated）与 bind 的 seq 是 runtime 发布序——
- * 在 hook / diff 链 await 之后分配，可晚于其后 pi 事件的记录到达——不参与「appliedSeq+1」
- * 顺序门控：按 key 幂等 upsert（应用走现有 effects 的 id / toolCallId 锚定幂等路径）、不进
- * 待缺缓冲、不推进 appliedSeq。message.bind 帧类型随 identity-bind 枝登记协议帧，本集合
- * 收窄为 ServerMessageType 正式成员（T-a1 遗留的过渡期字面量集合）。
- */
-const SEQ_GATE_EXEMPT_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMessageType>([
-  'message.tool_call_start',
-  'message.tool_call_end',
-  'message.file_changes',
-  'message.changeSetInvalidated',
-  'message.bind',
-])
 
 /**
  * [chat-log filelog F-06] file-log 模式下放行到 legacy effects 的非对话投影帧：重试横幅
@@ -207,8 +178,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 执行窗口（所有 mid-turn 气泡已 complete）内保持 true。
    *
    * 写点：message_start 置位（effects/registry 经 ctx.setTurnInFlight）/ finalizeSession
-   * 复位（旧 message.complete 帧过渡期兼容收尾同点生效）/ message.epoch 翻转与快照整体
-   * 替换时按快照重算（无定时器）/ disposeSession 与 LRU 驱逐同点清理（生命周期随分区销毁）。
+   * 复位 / 快照整体替换时按快照重算（无定时器）/ disposeSession 与 LRU 驱逐同点清理
+   *（生命周期随分区销毁）。
    * Map（非 Set）+ 就地 set/delete（不做不可变整体替换）：读方 isGenerating(sid) 以
    * `.get(sid)` 建立单 key 响应式依赖——A session 的置位/复位不触发 B session 的派生重算
    * （旧 sessionStreamingFlags per-session computed 的失效收敛语义在此保持，见 D-3 R2）。
@@ -371,7 +342,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * [chat-log T-a2] turnInFlight Set 写入（不可变替换，与 pendingSend 同范式）。写点：
    * - 置位：message.message_start 记录（回合首气泡占位，effects/registry 经 ctx）。
    * - 复位：finalizeSession（turn_complete / 旧 message.complete 过渡期兼容收尾统一出口）
-   *   / message.epoch 翻转 / 快照整体替换（按快照重算）/ disposeSession + LRU 驱逐清理。
+   *   / 快照整体替换（按快照重算）/ disposeSession + LRU 驱逐清理。
    */
   function setTurnInFlight(sessionId: string, inFlight: boolean): void {
     // 就地 set/delete（响应式 Map 单 key 依赖，见分区声明）；同值 no-op 防无谓触发
@@ -463,8 +434,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       entryStates.delete(sid)
       // [chat-log T-a1] 折叠状态同点清理（重建型簿记，驱逐重进后由新快照重建）
       foldStates.delete(sid)
-      // [chat-log identity-bind] bind 待缺索引同点清理（重建型簿记，同上）
-      clearBindRecordState(sid)
       // [u4d] 截断窗口状态同点清理（重建型，驱逐重进后重 hydrate 重建）
       clearHistoryWindow(sid)
       // [session-cold-switch-perf §3.3-3] 基线前置 tick 分区同点清理（重建型事件计数，
@@ -538,13 +507,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   // ── 会话日志折叠（[chat-log T-a1] 快照 + 水位 + 记录，唯一投影来源）──
 
   /**
-   * // @data-owner #98 —— per-session 会话日志折叠状态（消费方状态 = {epoch, watermark,
-   * appliedSeq, anchorEntryId, records}，docs/chat-log/design.md 契约要点 2/4；T-c 起
-   * pendingRecords 待缺缓冲已删，理由见 store-types.ts 该字段注释）。
-   * 权威源 = runtime 会话日志（session.history 快照元数据 + 记录帧 seq），本 Map 是消费方
-   * 折叠基线：唯一写方 = applySnapshotTo（快照五规则）/ applyRecord（记录门控）；唯一读方 =
-   * 两者自身 + 测试逃生舱。非 Vue ref（[ADR-0049 例外]：factory 单例 Map，存纯折叠簿记
-   * 非响应式业务状态——投影响应式由 messages 分区承载）。disposeSession / LRU 驱逐同点清理。
+   * // @data-owner #98 —— per-session 文件即日志折叠状态（消费方状态 = {watermark,
+   * pathVersion, persistent, pending, inflight, notices, fileChanges}，docs/chat-log-filelog/
+   * design.md §4 六条规则）。
+   * 权威源 = pi 会话文件（session.history 快照 + 确认帧 ordinal），本 Map 是消费方
+   * 折叠基线：唯一写方 = applySnapshotTo（规则 1 快照整体替换）/ applyRecord（确认与提示）；
+   * 唯一读方 = 两者自身 + 测试逃生舱。非 Vue ref（[ADR-0049 例外]：factory 单例 Map，存纯
+   * 折叠簿记非响应式业务状态——投影响应式由 messages 分区承载）。disposeSession / LRU 驱逐
+   * 同点清理。
    */
   const foldStates = new Map<string, SessionFoldState>()
 
@@ -553,12 +523,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     let st = foldStates.get(sessionId)
     if (st === undefined) {
       st = {
-        epoch: 0,
         watermark: 0,
-        appliedSeq: 0,
-        anchorEntryId: null,
         inflight: undefined,
-        records: new Map(),
         persistent: new Map(),
         windowStartOrdinal: 0,
         pending: new Map(),
@@ -573,32 +539,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       foldStates.set(sessionId, st)
     }
     return st
-  }
-
-  function noticeRecordOf(record: NoticeRecord | SessionLogRecord, fallbackOrdinal: number): NoticeRecord {
-    if ('afterOrdinal' in record) return record
-    const payload = record.payload as Record<string, unknown>
-    return {
-      key: record.key,
-      kind: typeof payload['kind'] === 'string' ? payload['kind'] : record.kind,
-      text: typeof payload['text'] === 'string' ? payload['text'] : undefined,
-      variant: typeof payload['variant'] === 'string' ? payload['variant'] : undefined,
-      details: payload['details'] as Record<string, unknown> | undefined,
-      afterOrdinal: fallbackOrdinal,
-    }
-  }
-
-  function fileChangeRecordOf(record: FileChangeRecord | SessionLogRecord, fallbackOrdinal: number): FileChangeRecord {
-    if ('status' in record) return record
-    const payload = record.payload as Record<string, unknown>
-    return {
-      key: record.key,
-      status: (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
-      messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : undefined,
-      fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
-      isFullSet: payload['isFullSet'] === true,
-      afterOrdinal: fallbackOrdinal,
-    }
   }
 
   function noticePayloadOf(record: NoticeRecord): Record<string, unknown> {
@@ -816,7 +756,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       applyFileLogPrepend(sessionId, st, snapshot, window)
       return
     }
-    const incoming = snapshot.pathVersion!
+    const incoming = snapshot.pathVersion
+    if (incoming === undefined) {
+      // 运行时契约（docs/chat-log-filelog/api.md）：快照恒携带 pathVersion。缺省 = 违约帧，
+      // 整体拒绝（零状态变化，warn 可观测），不猜 instance。
+      console.warn(`[chat] file-log snapshot missing pathVersion sid=${sessionId}`)
+      return
+    }
     const watermark = snapshot.watermark ?? 0
     const local = st.pathVersion
     const samePath = local?.instance === incoming.instance && local.n === incoming.n
@@ -906,17 +852,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.pathVersion = incoming
     st.fileLogMode = true
     st.watermark = watermark
-    st.epoch = 0
-    st.appliedSeq = 0
-    st.records.clear()
-    st.notices = new Map((snapshot.notices ?? []).map((record) => {
-      const normalized = noticeRecordOf(record, st.watermark)
-      return [normalized.key, normalized]
-    }))
-    st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => {
-      const normalized = fileChangeRecordOf(record, st.watermark)
-      return [normalized.key, normalized]
-    }))
+    st.notices = new Map((snapshot.notices ?? []).map((record) => [record.key, record]))
+    st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => [record.key, record]))
     if (state === 'known-present') setTurnInFlight(sessionId, true)
     else if (state === 'known-empty') {
       // [chat-log filelog F-04] known-empty 只表达「runtime 已观察到 turn 终态（或从未见过
@@ -1174,12 +1111,25 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   function applyFileLogHint(sessionId: string, st: SessionFoldState, frame: ServerMessage): void {
     const payload = frame.payload as Record<string, unknown>
-    const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    // key = live key（新契约）；messageId = 旧字段名（兼容期保留——runtime 双发或旧单发，
+    // 两者读序不敏感，与 legacy effect 的读序一致）。
+    const key = typeof payload['key'] === 'string' && payload['key'] !== ''
+      ? payload['key']
+      : typeof payload['messageId'] === 'string' && payload['messageId'] !== ''
+        ? payload['messageId']
+        : undefined
     switch (frame.type) {
       case 'message.message_start': {
-        // filelog F-06：message_start 的 pendingSend 清理与 legacy effect 同语义——file-log
-        // 模式下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true。
+        // filelog F-06：message_start 的旁路状态清理与 legacy effect 同语义——file-log 模式
+        // 下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true、重试横幅挂满新流
+        // 输出期（auto_retry_end 在 assistant message_end 才发）、自然终态守卫不复位。
         clearPendingSend(sessionId)
+        resetNaturalTurnEnd(sessionId)
+        if (retryStates.value.has(sessionId)) {
+          const nextMap = new Map(retryStates.value)
+          nextMap.delete(sessionId)
+          retryStates.value = nextMap
+        }
         if (key === undefined) return
         if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
         if (!st.inflightMessages.has(key)) {
@@ -1409,8 +1359,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     // filelog F-06：非对话投影的提示帧放行到 legacy effects——重试横幅（auto_retry_* 写
     // retryStates）与 bash 执行态（bashStart/bashAborted 写 ephemeral executingBash）都不产
-    // 消息项，路由给 effects 注册表不会与文件确认路径的投影重复。其余帧（customStart /
-    // modelSwitch / compactionSummary 等 live 专任帧）按设计退役出对话投影，维持 default no-op。
+    // 消息项，路由给 effects 注册表不会与文件确认路径的投影重复。其余 live 专任帧
+    //（customStart / bashResult 等，设计 §7）不产消息项或已由确认承载，维持 default no-op。
     if (FILE_LOG_EFFECT_PASSTHROUGH_TYPES.has(frame.type)) {
       dispatchMessageEventTo(sessionId, frame)
       return
@@ -1419,108 +1369,24 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /**
-   * [chat-log T-a1] applySnapshot：快照应用（锚点拼接，不是合并）——对话流投影的唯一快照
-   * 入口（design.md 契约要点 3，五规则）：
-   *
-   * ① reply.epoch 缺省或为 0 → 整体替换（文件直读快照，不推进 W、不建立水位语义）；
-   * ② reply.epoch !== local.epoch → 整体替换并置 epoch（旧 epoch 记录缓冲作废）；
-   * ③ reply.watermark < local.watermark → 拒绝（warn 一条，不记正文；投影与状态不变）；
-   * ④ reply.anchorEntryId 在本地分区命中 → 锚前缀（文件侧身份严格早于锚的已加载页）保留、
-   *    锚后整体替换；未命中 → 整体替换；
-   * ⑤ 替换后把本地 seq > W 的保留记录按 seq 升序重放（它们是日志的一部分）。
-   *
-   * [chat-log T-f F7] notice 记录段（reply.notices）：整体替换后、规则⑤重放前按 seq 升序
-   * 应用（复用 effects/notice-record 单源投影，不新增折叠入口 / 不复制投影实现）——notice
-   * 不产 entry，fold 出的 messages 不含提示行，无本段则任何快照替换都抹掉它（T2 段 5「崩溃
-   * 恢复横幅同进程重连后仍在」断言红的根因）。seq 计入 appliedSeq 基线：随后的 records
-   * 回放里 seq ≤ W 的 notice 记录被 no-op 门挡下，不二次投影。
+   * applySnapshotTo：快照应用入口，按分区模式分派：
+   * - 带 pathVersion（filelog 契约，runtime 恒带）→ applyFileLogSnapshot（规则 1 整体替换，
+   *   拒绝条件在函数内判定；notices / fileChanges 记录段随整体替换按序重投影）。
+   * - 无 pathVersion（mock 传输 / 纯投影消费方的 plain 快照）→ 投影整体替换，不进折叠簿记
+   *   （[HISTORICAL] 旧「epoch 0 文件直读快照」的 plain 语义——mock 模式与纯投影装配依赖它）。
+   *   已在 filelog 模式的分区收到 plain 快照 = 运行时违约，拒绝（防两模式状态互踩）。
    */
   function applySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     if (snapshot.pathVersion !== undefined) {
       applyFileLogSnapshot(sessionId, snapshot, window)
       return
     }
-    applyLegacySnapshotTo(sessionId, snapshot, window)
-  }
-
-  function applyLegacySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
-    const st = getFoldState(sessionId)
-    const cur = messages.value.get(sessionId)?.value ?? []
-    // prepend 页（cursor 前缀段，不进 seq 空间）：前插去重，水位语义不动（「加载更早」通路
-    // 在 useChat.loadMoreHistory，不经本入口；本分支承接直接带 prepend 的快照调用）
-    if (snapshot.prepend === true) {
-      prependHistoryMut(messages, sessionId, truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m }))))
-      if (window) setHistoryWindow(sessionId, window)
-      lruTouch(sessionId)
+    if (foldStates.get(sessionId)?.fileLogMode === true || foldStates.get(sessionId)?.pathVersion !== undefined) {
+      console.warn(`[chat] plain snapshot into file-log session rejected sid=${sessionId}`)
       return
     }
-    // 规则③ 水位回退拒绝（同纪元且两侧水位已建立才可比；epoch 0 无水位语义不参与）。
-    // 拒绝 = 整张快照丢弃（warn 一条，不记正文），投影与状态不变，本地 seq > W 记录不丢。
-    const replyEpoch = typeof snapshot.epoch === 'number' && Number.isFinite(snapshot.epoch) && snapshot.epoch > 0 ? Math.floor(snapshot.epoch) : 0
-    if (
-      replyEpoch !== 0 && st.epoch !== 0 && replyEpoch === st.epoch &&
-      typeof snapshot.watermark === 'number' && Number.isFinite(snapshot.watermark) && snapshot.watermark < st.watermark
-    ) {
-      console.warn(
-        `[chat] applySnapshot rejected stale snapshot sid=${sessionId} epoch=${replyEpoch} ` +
-          `watermark=${snapshot.watermark}<local=${st.watermark}`,
-      )
-      return
-    }
-    // 规则② 纪元翻转：本地保留记录与待缺缓冲全部作废（旧 epoch 帧不跨纪元重放）；
-    // 回合在途标记一并复位（翻转后的重算源 = 随后的新纪元快照 inflight，整体替换时重算）
-    const epochChanged = replyEpoch !== 0 && replyEpoch !== st.epoch
-    if (epochChanged) {
-      st.records.clear()
-      setTurnInFlight(sessionId, false)
-    }
-    // 规则④ 锚点拼接：锚命中 → 锚前缀保留（同引用，已加载页不动）、锚后整体替换；未命中 → 整体替换
-    const anchor = snapshotAnchor(snapshot)
-    const anchorIdx = anchor ? cur.findIndex((m) => fileSideId(m) === anchor) : -1
-    const splice = anchorIdx > 0
-    const fresh = truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m })))
-    const prefix = splice ? cur.slice(0, anchorIdx) : []
-    const next = [...prefix, ...fresh]
-    commitMessages(messages, sessionId, next)
-    // 状态簿记（规则①：epoch 0 = 文件直读快照，不推进 W、不建立水位语义）
-    if (replyEpoch !== 0) {
-      st.epoch = replyEpoch
-      st.watermark = typeof snapshot.watermark === 'number' && Number.isFinite(snapshot.watermark) ? snapshot.watermark : 0
-      st.appliedSeq = epochChanged ? st.watermark : Math.max(st.appliedSeq, st.watermark)
-      st.anchorEntryId = anchor ?? null
-    }
-    st.inflight = snapshot.inflight
-    // [chat-log T-a2] 回合在途按快照重算（无定时器；整体替换时重算，设计契约要点 2）：
-    // 快照 inflight 非空（在飞块 / 运行中工具尾窗）或本地保留记录（seq > W）中存在
-    // 「其后尚无 turn_complete 的 message_start」→ true；否则 false（离线快照 / 已收尾窗口）。
-    setTurnInFlight(sessionId, snapshotSaysTurnInFlight(snapshot, st))
-    // [chat-log T-i R3] file_changes 记录段应用：整体替换后按 seq 升序过 file_changes effect
-    // （单源：经 dispatchMessageEventTo 走 effects 注册表，与 live / records 回放同一投影）——
-    // 先于 notices 段：变更集卡挂到 assistant 消息上，提示行是独立 static 项，两者互不依赖，
-    // 但记录段统一按 seq 升序应用（file_changes 的 seq 恒 ≤ W，同 notice）。
-    if (snapshot.fileChanges !== undefined && snapshot.fileChanges.length > 0) {
-      applySnapshotFileChanges(sessionId, st, snapshot.fileChanges)
-    }
-    // [chat-log T-f F7] notice 记录段应用：整体替换后按 seq 升序过 notice-record 投影
-    // （单源：经 dispatchMessageEventTo 走 effects 注册表，与 live / records 回放同一投影）。
-    // 先于规则⑤重放——notice 的 seq 恒 ≤ W（权威全量体种类），重放段是 seq > W 的记录，
-    // 次序上提示行在前；key 幂等由投影自身承担（锚前缀保留段已含同 key 行 → no-op）。
-    if (snapshot.notices !== undefined && snapshot.notices.length > 0) {
-      applySnapshotNotices(sessionId, st, snapshot.notices)
-    }
-    // 规则⑤ 重放本地 seq > W 的保留记录（按 seq 升序；appliedSeq 随重放推进）
-    if (replyEpoch !== 0) {
-      for (const seq of [...st.records.keys()]) {
-        if (seq <= st.watermark) st.records.delete(seq)
-      }
-      const replay = [...st.records.entries()].sort((a, b) => a[0] - b[0])
-      for (const [seq, rec] of replay) {
-        dispatchMessageEventTo(sessionId, rec)
-        st.appliedSeq = Math.max(st.appliedSeq, seq)
-      }
-    }
+    commitMessages(messages, sessionId, truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m }))))
     if (window) setHistoryWindow(sessionId, window)
-    lruTouch(sessionId)
   }
 
   /** applySnapshot 公共入口（重同步快照直送；窗口状态随响应编排时经 reconcileHistory / hydrate）。 */
@@ -1551,86 +1417,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /**
-   * [chat-log T-f F7] 快照 notice 记录段应用（applySnapshot 整体替换后调用）。
-   *
-   * 按 seq 升序逐条经 dispatchMessageEventTo 过 effects 注册表——notice 记录的投影单点
-   * （effects/notice-record.ts）与 live / records 回放同一实现，不在本处复制第二套。帧重建
-   * 用 shared noticeRecordFrame（生产侧 buildNoticeFrame 与 runtime recordToFrame 的同一
-   * 映射单点）。
-   *
-   * seq 计入 appliedSeq 基线（任务书 F7 契约）：notice 是权威全量体种类、seq 恒 ≤ W，而
-   * 快照簿记已把 appliedSeq 推到 ≥ W——此处取 max 是显式契约（含 epoch 0 文件直读快照
-   * 携带 notices 的兼容形态：簿记不推进 W 时由本行兜底），随后的 records 回放与 live
-   * 记录都被 no-op 门挡下，不二次投影。
-   */
-  /**
-   * [chat-log T-i R3] 快照 file_changes 记录段应用（applySnapshot 整体替换后、notices 段之前
-   * 调用）：按 seq 升序逐条经 dispatchMessageEventTo 过 effects 注册表——file_changes 记录的
-   * 投影单点（effects/registry 的 message.file_changes handler）与 live / records 回放同一实现。
-   * 帧重建用 shared fileChangeRecordFrame（runtime recordToFrame 通用映射的同形态单点）。
-   * seq 计入 appliedSeq 基线：同 notices 契约（file_changes 是权威全量体种类、seq 恒 ≤ W），
-   * 随后的 records 回放里 seq ≤ W 的同类记录被 no-op 门挡下，不二次投影；effect 侧另有
-   * messageId/hostKey 幂等 upsert 双保险。
-   */
-  function applySnapshotFileChanges(sessionId: string, st: SessionFoldState, records: readonly (SessionLogRecord | FileChangeRecord)[]): void {
-    const ordered = [...records].sort((a, b) =>
-      ('seq' in a ? a.seq : a.afterOrdinal ?? 0) - ('seq' in b ? b.seq : b.afterOrdinal ?? 0))
-    for (const record of ordered) {
-      if ('seq' in record) {
-        dispatchMessageEventTo(sessionId, fileChangeRecordFrame(record))
-        st.appliedSeq = Math.max(st.appliedSeq, record.seq)
-      } else {
-        dispatchMessageEventTo(sessionId, { type: 'message.file_changes', payload: { sessionId, ...fileChangePayloadOf(record) } })
-      }
-    }
-  }
-
-  function applySnapshotNotices(sessionId: string, st: SessionFoldState, notices: readonly (SessionLogRecord | NoticeRecord)[]): void {
-    const ordered = [...notices].sort((a, b) =>
-      ('seq' in a ? a.seq : a.afterOrdinal) - ('seq' in b ? b.seq : b.afterOrdinal))
-    for (const record of ordered) {
-      if ('seq' in record) {
-        dispatchMessageEventTo(sessionId, noticeRecordFrame(record))
-        st.appliedSeq = Math.max(st.appliedSeq, record.seq)
-      } else {
-        dispatchMessageEventTo(sessionId, { type: 'message.notice', payload: { sessionId, ...noticePayloadOf(record) } })
-      }
-    }
-  }
-
-  /**
-   * [chat-log T-a2] 快照侧回合在途重算（纯读取）：inflight 非空（blocks/tools 任一非空）
-   * 或本地保留记录（seq > W）中存在其后尚无 turn_complete 的 message_start → true。
-   * epoch 0 快照（文件直读）无 inflight、保留记录不参与（水位语义未建立）→ false。
-   */
-  function snapshotSaysTurnInFlight(snapshot: HistorySnapshot, st: SessionFoldState): boolean {
-    const inflight = snapshot.inflight
-    if (inflight && ((inflight.blocks?.length ?? 0) > 0 || (inflight.tools?.length ?? 0) > 0)) return true
-    if (st.epoch === 0) return false
-    let open = false
-    for (const seq of [...st.records.keys()].sort((a, b) => a - b)) {
-      if (seq <= st.watermark) continue
-      const type = st.records.get(seq)?.type
-      if (type === 'message.message_start') open = true
-      else if (type === 'message.turn_complete') open = false
-    }
-    return open
-  }
-
-  /**
-   * [chat-log T-a1] applyRecord：记录应用（顺序门控，design.md 契约要点 4）：
-   * - 无 seq 帧（旧 runtime / 非 record 形态）→ 兼容路径，直接按现有 effects 应用，不建水位；
-   * - 旧 epoch 帧（payload.epoch ≠ 本地 epoch）→ 一律忽略；
-   * - message.epoch → 翻转（丢弃记录缓冲与待缺缓冲；投影以随后的快照整体替换）；
-   * - 顺序门控豁免类（tool 记录 / file_changes / bind）→ 按 key 幂等 upsert，不缓冲、不推进
-   *   appliedSeq；seq > W 时保留进 records（快照替换后按序重放）；
-   * - seq ≤ W 或 seq ≤ appliedSeq → no-op；
-   * - seq > appliedSeq + 1 → 进 per-session 待缺缓冲（Map<seq, frame>，无定时器；缺段补齐
-   *   即依序应用；下一张快照替换时释放）；
-   * - 否则依序应用并推进 appliedSeq，随后排空缓冲中已连续的段。
-   *
-   * 记录应用复用现有 apply-entry reducer（message_end 的 entry 载荷）与现有 effects（单一
-   * 派生实现，不复制第二套）。
+   * applyRecord：帧应用唯一入口（文件即日志六条规则，docs/chat-log-filelog/design.md §4）。
+   * 确认（entry_appended / 带 ordinal 的 message_end）进持久层；提示帧进在途层；
+   * 提示帧白名单（auto_retry / bash 执行态）放行 legacy effects。旧记录门控机已随纪元
+   * 退役——对话事实不再有缺口判定（文件只增），seq 只属传输簿记（client.ack）。
    */
   function applyRecord(sessionId: string, frame: ServerMessage): void {
     const existing = foldStates.get(sessionId)
@@ -1641,78 +1431,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       applyFileLogRecord(sessionId, frame)
       return
     }
-    applyLegacyRecord(sessionId, frame)
-  }
-
-  function applyLegacyRecord(sessionId: string, frame: ServerMessage): void {
-    const payload = frame.payload as Record<string, unknown>
-    const seq = typeof frame.seq === 'number'
-      ? frame.seq
-      : typeof payload['seq'] === 'number'
-        ? payload['seq']
-        : undefined
-    if (typeof seq !== 'number' || !Number.isFinite(seq)) {
-      dispatchMessageEventTo(sessionId, frame)
-      return
-    }
-    const st = getFoldState(sessionId)
-    const frameEpoch = typeof payload['epoch'] === 'number' ? payload['epoch'] : undefined
-    // message.epoch 翻转：丢弃本地记录缓冲与待缺缓冲（随后的快照按规则②整体替换）。
-    // 本判定先于旧 epoch 忽略——epoch 帧自身就是纪元权威（携带新 epoch，不属「旧 epoch 帧」）。
-    if (frame.type === 'message.epoch') {
-      st.epoch = frameEpoch ?? st.epoch + 1
-      st.records.clear()
-      // [chat-log T-a2] 回合在途复位（重算源 = 随后的新纪元快照 inflight，整体替换时重算）
-      setTurnInFlight(sessionId, false)
-      // [chat-log identity-bind] 待缺 bind 索引同点作废（旧纪元帧不跨纪元重放；新纪元的
-      // bind 由重种子后的 live 帧重新到达）
-      clearBindRecordState(sessionId)
-      return
-    }
-    // 旧 epoch 帧一律忽略（纪元已翻转）
-    if (frameEpoch !== undefined && st.epoch !== 0 && frameEpoch !== st.epoch) return
-    // 顺序门控豁免类：恒即时应用（按 key 幂等 upsert，不缓冲）；恰好落在连续位
-    // （seq = appliedSeq+1）时同占序位推进 appliedSeq 并排空缓冲——豁免记录已应用即连续
-    // 前缀的一部分，不推进会卡住后续非豁免记录；缺口到达（发布序晚于其后 pi 事件，
-    // C#10）不推进——非豁免记录的连续性不被跳空破坏。
-    if (SEQ_GATE_EXEMPT_TYPES.has(frame.type)) {
-      dispatchMessageEventTo(sessionId, frame)
-      if (seq > st.watermark) st.records.set(seq, frame)
-      // 恰好落在下一序位时同占序位推进基线（豁免记录已应用即连续前缀的一部分，不推进会
-      // 让后续非豁免记录的基线判断滞后）；跳空不推进——C#10：其 seq 是 hook / diff 链
-      // await 之后的发布序，可晚于其后 pi 事件的记录，推进会把后者误判为「已应用」。
-      if (seq === st.appliedSeq + 1) st.appliedSeq = seq
-      return
-    }
-    // [chat-log T-c] 本地水位语义未建立（epoch 0 = 文件直读快照）时的基线建立：
-    // 切入链步 9′ 与 switchSession 并行发出，冷会话的 history 常先于日志种子完成而落
-    // 文件直读分支（epoch 0 = 按普通 hydrate 处理、不推进 W）；若不建基线，本条及其后
-    // 全部记录都会因 appliedSeq=0 被判「缺段」永久滞留待缺缓冲——真机形态 = 豁免类 tool
-    // 记录照常上屏、用户消息与 assistant 正文不动（「工具在动、正文不动」的撕裂）。
-    // 首条非豁免的带 epoch 记录即新纪元的连续序起点：采用其 epoch、基线设到它前一位。
-    // 置于豁免分支之后：豁免记录（tool 发布序）可能先于基线到达且 seq 更大，若由它建
-    // 基线会把其后到达的低 seq 记录误判为「已应用」而丢弃。
-    if (st.epoch === 0 && frameEpoch !== undefined && frameEpoch > 0) {
-      st.epoch = frameEpoch
-      st.appliedSeq = seq - 1
-    }
-    // no-op 门：快照已承载（seq ≤ W）或已按序应用（seq ≤ appliedSeq）
-    if (seq <= st.watermark || seq <= st.appliedSeq) return
-    // [chat-log T-c] 记录 seq 与 bus 全序计数器同一空间（api.md「出站约束」节：state /
-    // stream 类帧同样占号，只是 record 类才入日志），故日志记录的 seq 之间天然存在号段
-    // 断档——断档号属于别的 topic、永远不会被 seq-gap 回拉补齐。以「seq > appliedSeq+1
-    // 即缺段」作缓冲判据会把断档后的全部记录永久滞留待缺缓冲（真机形态：用户消息与
-    // assistant 正文不上屏，而豁免类 tool 记录照常上屏——「工具在动、正文不动」）。
-    // WS 有序投递 + runtime 单线程发布保证记录按 seq 升序到达，去重由上一行门承担；
-    // 真正丢帧的恢复走 seq-gap 回拉（回拉段 seq 同样 > appliedSeq，到达即应用）。
-    applyRecordAt(sessionId, st, seq, frame)
-  }
-
-  /** 应用一条已过门的记录：派发 + 保留 + 推进 appliedSeq。 */
-  function applyRecordAt(sessionId: string, st: SessionFoldState, seq: number, frame: ServerMessage): void {
+    // 非 filelog 分区（mock 传输 / 纯投影消费方）：帧照 legacy effects 直派发——
+    // filelog 折叠器只服务带 pathVersion 的分区，模式不混跑。
     dispatchMessageEventTo(sessionId, frame)
-    st.records.set(seq, frame)
-    st.appliedSeq = seq
   }
 
   /** message.* 帧单一出口：经 dispatchMessageEvent 查 effects/registry 执行全部副作用。 */
@@ -1728,7 +1449,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         sealStreamingAssistants,
         appendUser,
         applyEntryFrame,
-        getLastModel,
         getInflight,
         decrementInflight,
         clearInflight,
@@ -1938,16 +1658,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       entryStates.set(sessionId, buf)
     }
     buf.feed(entry)
-  }
-
-  /**
-   * 读 per-session reducer state 的模型基线（最近一条生效 model_change；无记录 = undefined）。
-   * 消费点 = message.modelSwitch 的 effect：切换行的派生依赖前置 state（上一生效模型），
-   * handler 经本方法取到与权威 state 相同的基线，再派生本条消息进 overlay。
-   * 返回的基线对象按替换更新（reducer setLastModel），读方不就地改写。
-   */
-  function getLastModel(sessionId: string): { provider: string; modelId: string } | undefined {
-    return entryStates.get(sessionId)?.state.lastModel
   }
 
   /**
@@ -2336,9 +2046,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     entryStates.delete(sessionId)
     // [chat-log T-a1] 会话日志折叠状态同点清理（快照/记录簿记随分区销毁；重进由新快照重建）
     foldStates.delete(sessionId)
-    // [chat-log identity-bind] bind 待缺索引与 warn 去重簿记同点清理（随分区销毁，重进由
-    // 新快照与 live 帧重建）
-    clearBindRecordState(sessionId)
     // [D3 closure] executingBash ephemeral 分区同点清理（bash-effects 模块级 Map 挂接本
     // 编排——session 删除无残留；形态定案理由见 bash-effects.ts 文件头注释）
     clearExecutingBash(sessionId)

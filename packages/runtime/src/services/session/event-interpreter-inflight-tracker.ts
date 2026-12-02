@@ -1,5 +1,4 @@
 import type { InflightSnapshot } from '@taiji/shared'
-import type { SessionLogRecordKind } from '../session-log/session-log.js'
 
 export interface ObservedFrame { // oe-exempt:20261201:framework:尾读器与旧日志共用的帧观测契约，单实现常态
   type: string
@@ -12,7 +11,14 @@ export interface InflightRecord { // oe-exempt:20261201:framework:尾读器与�
   payload: unknown
 }
 
-export const MESSAGE_START_KIND = 'message.message_start'.slice('message.'.length) as SessionLogRecordKind
+/**
+ * message_start 的记录 kind 尾段（wire 帧类型 → 记录 kind 的同形规避派生）。
+ *
+ * 存在理由：kind 值域含 `message_start`，与 pi 事件名同形——pi 词汇泄漏检查
+ * （.githooks/check_pi_type_leak.py 第 3 项）以字符串**完整值**比对 PI_EVENT_NAMES 词表，
+ * services 层写裸字面量即误报。经帧类型尾段派生（帧类型完整值不在词表内）规避。
+ */
+export const MESSAGE_START_KIND = 'message.message_start'.slice('message.'.length)
 
 /** W 时刻在途块与运行中工具尾窗；只存最后一值，不存日志副本。 */
 export class InflightTracker {
@@ -128,9 +134,6 @@ export class InflightTracker {
         this.openMessages.clear()
         this.openTools.clear()
         this.currentKey = undefined
-        return
-      case 'epoch':
-        this.reset()
         return
       default:
         return

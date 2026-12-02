@@ -46,12 +46,6 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhush
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
 import { CompactionNotifier } from './event-interpreter-compaction.js'
-import { appendModelChangeRecords, dispatchModelSelectSignal } from './event-interpreter-model-change-record.js'
-import {
-  flushCompactionPersistSignal,
-  isCompactionPersistSignalFrame,
-  isSmartContextNoticeEndFrame,
-} from './event-interpreter-compaction-record.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
 import { FileChangesEmissionState } from './event-interpreter-file-changes.js'
@@ -562,27 +556,6 @@ export interface EventInterpreterOptions {
    * taiji flush 的 live 入流位置与落盘位置一致（级联末）。
    */
   onAgentSettled?: (sessionId: string) => void
-  /**
-   * C1（feat-compaction-closure 分界行实时化）：get_entries 全量 entry 拉取回调（组合根注入
-   * pm.getClient(sessionId)?.getEntries()）。smart-context 落盘信号（customStart 帧的
-   * customType + details.source 双判据命中）到达时，经本通道取该 compaction entry 合成
-   * message.compactionSummary 帧（后台压缩按设计不伪造 pi 事件，分界行的 live 帧经此补发，
-   * 字段口径与 compaction_end 通路一致）。延迟解析 client：interpreter 在
-   * session 创建时构造，client 可能尚未 spawn；未注入 / client 未就绪 / 拉取失败 → 降级
-   * 不发帧（warn 留痕），重开会话仍可见分界行（reload 通路无依赖）。
-   */
-  getPiEntries?: () => Promise<readonly unknown[] | undefined>
-  /** 拉取前的会话日志纪元；用于拒绝跨 epoch 的迟到 compaction 回调。 */
-  chatLogEpoch?: () => number | undefined
-  /**
-   * chat-log 记录追加（T-b2；组合根注入 messageBus.appendChatLogRecord 的 per-session 包装）。
-   *
-   * 服务对象 = 「文件侧有 entry、live 侧无专任记录帧」的事实源（entry_appended 全类型 /
-   * message_end{system} / compaction_end / thinking_level_changed / session_info_changed）——
-   * 经 bus 的 appendChatLogRecord 在同一同步段分配 seq 并入 SessionLog（kind 'entry'），
-   * 不广播（该类记录的 live 显示各有专任帧，广播即双入流）。
-   */
-  appendChatLogEntry?: (entry: unknown, key?: string) => void
 }
 
 /** 可能改文件的工具（baseline diff 触发判定，与原 event-adapter 一致）。 */
@@ -625,7 +598,6 @@ const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
   'compaction-end': true,
   'trace-trigger': true,
   'record-reconcile-trigger': true,
-  'chat-log-entry': true,
 }
 
 function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
@@ -639,8 +611,6 @@ export class EventInterpreter {
   private currentMessageId: string | undefined
   /** [chat-log filelog F-R3] 变更集卡的宿主锚 + 内容签名去重（状态与日志单源见协作对象）。 */
   private readonly fileChanges = new FileChangesEmissionState()
-  /** [chat-log R1] 进行中的 compaction 落账续段（notice 的 message_end 挂等它，见调用点长注）。 */
-  private compactionFlush: Promise<void> | undefined
   /** 本 turn write 工具写入的 content（untracked 行数回退用，message_start 重置换新）。 */
   private writeContents: Map<string, string> = new Map()
   /**
@@ -860,73 +830,32 @@ export class EventInterpreter {
     )
   }
 
-  /**
-   * [chat-log R1] model_select 信号的持久侧落账（实现见 event-interpreter-model-change-record.ts：
-   * 补登「切换前基线 + 切换后值」两条 model_change entry 记录，必须早于同条 custom_message 的
-   * message_end 记录——消息序判据见该模块头注）。
-   */
-  private appendModelChangeRecords(frame: ServerMessage): void {
-    appendModelChangeRecords(frame, this.opts.appendChatLogEntry)
-  }
-
-
   /** 对话内容流事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
   private handleConversationEvent(ev: PiTranslatedEvent): boolean {
     switch (ev.kind) {
       case 'noop':
         return true
       case 'message':
-        // [chat-log R1] smart-context 落盘信号（customStart 载体）→ 启动续段并记住它。
-        if (ev.message.type === 'message.customStart' && isCompactionPersistSignalFrame(ev.message)) {
-          this.compactionFlush = this.flushCompactionPersistSignal(ev.message)
-          return true
-        }
-        // [chat-log R1] notice 的 message_end 挂在续段之后：pi 对同一 custom message 双发
-        // start + end（同批或跨批），文件侧落盘序是 appendCompaction 先于 appendCustomMessageEntry
-        // ——不挂等则两条提示行的相对次序与文件侧重放相反。
-        if (ev.message.type === 'message.message_end' && this.compactionFlush !== undefined
-          && isSmartContextNoticeEndFrame(ev.message)) {
-          const pending = this.compactionFlush
-          const epochTracked = this.opts.chatLogEpoch !== undefined
-          const pendingEpoch = this.opts.chatLogEpoch?.()
-          this.compactionFlush = undefined
-          const resume = (): void => {
-            if (epochTracked && this.opts.chatLogEpoch?.() !== pendingEpoch) {
-              console.warn(
-                `[event-interpreter] compaction notice message_end discarded after epoch change (${pendingEpoch} -> ${this.opts.chatLogEpoch?.()}), sid=${this.sessionId}`,
-              )
-              return
-            }
-            this.handleConversationEvent(ev)
-          }
-          void pending.then(resume, resume)
-          return true
-        }
         // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
         // 改写 payload（后写则帧已发出、前端收不到锚点）。翻译层同步附加：message 帧无 hook
         // 延迟、捕获时机无竞态；currentMessageId = message_start 翻译产物（assistantTurnStart
         // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
         // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
         if (ev.message.type === 'message.message_end') {
-          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string; key?: string; durableKey?: string }; const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
+          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string; key?: string }
+          const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
           if (anchorEntry?.message?.role === 'user') attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
           if (anchorEntry?.message?.role === 'assistant' && this.currentMessageId !== undefined) {
             anchorPayload.messageId = this.currentMessageId
             // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为
-            // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键），durableKey 是
-            // 另一字段。翻译层（event-adapter）把 host-internals 写进消息体的 taijiMsgId 同时塞
-            // 进了 key——两者对 assistant 是不同 uuid，后果是日志记录的 key 与 message_start
-            // 记录对不上：openStartOrder 与 InflightTracker 永远看不到该消息闭合 → 每张落成后
-            // 的快照都多物化一条 streaming 占位（投影重复）+ inflight 恒非空（回合被判永久在途，
-            // TurnMeta chevron 置 disabled）。本行按契约把 key 改回 live key，durableKey 原样
-            // 保留（bind 记录的锚；core 侧 rebuildAssistantOnFinalize 的锚点也随之回到 id 空间）。
+            // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键）。翻译层若把其它
+            // 身份塞进 key 会让尾读器配对簿记（openStartOrder 与 InflightTracker）看不到该
+            // 消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空。
+            // 本行按契约把 key 改回 live key。
             if (typeof anchorPayload.key === 'string' && anchorPayload.key !== this.currentMessageId) {
               anchorPayload.key = this.currentMessageId
             }
           }
-          // [chat-log R1] model_select 落账：按 pi 落盘次序补登两条 model_change entry 记录，
-          // 且必须早于同条 custom_message 的 message_end 记录（消息序判据；依据见调用模块）。
-          this.appendModelChangeRecords(ev.message)
         }
         this.send(ev.message)
         // pi1-disposition-chat-flow U4⑤（D7③ stdout 单一通路）：message_end 的 onPiEvent
@@ -946,8 +875,6 @@ export class EventInterpreter {
         this.handleSubagentBgNotify(ev.message)
         // workflow-result（run 完成）：广播 session.workflows 增量信号
         this.handleWorkflowResult(ev.message)
-        // 模型切换信号（chat-flow-v2 msw-live）：命中后广播 message.modelSwitch 帧
-        dispatchModelSelectSignal(ev.message, this.sessionId, (m) => this.send(m))
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
@@ -961,13 +888,6 @@ export class EventInterpreter {
         // 事件 payload 不进数据缓存——数据写路径唯一 = journal 派生视图重算（[W1 / D6]，
         // 上方 onRecordEntriesInvalidated JSDoc 同口径）。
         this.opts.onRecordEntriesInvalidated?.(this.sessionId, ev.customType)
-        return true
-      case 'chat-log-entry':
-        // [chat-log T-b2] 只入日志的记录追加（entry_appended 全类型 / message_end{system} /
-        // compaction_end / thinking_level_changed / session_info_changed）：经 bus 的
-        // appendChatLogRecord 同步段入 SessionLog（kind 'entry'），不广播——该类记录的 live
-        // 显示各有专任帧（见 types.ts 该 kind 注释）。未注入回调 = 无日志装配，静默 no-op。
-        this.opts.appendChatLogEntry?.(ev.entry, ev.key)
         return true
       default:
         return false
@@ -1461,28 +1381,6 @@ export class EventInterpreter {
     const payload = msg.payload as { customType?: string } | undefined
     if (payload?.customType !== WORKFLOW_RESULT_CUSTOM_TYPE) return
     this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
-  }
-
-
-  /**
-   * [chat-log R1] smart-context 落盘信号的完整续段（实现见 event-interpreter-compaction-record.ts：
-   * 拉取 compaction entry → 落 entry{type:compaction} 记录 → 发 notice 帧 → 发分界行帧）。
-   */
-  private flushCompactionPersistSignal(frame: ServerMessage): Promise<void> {
-    const deps: {
-      sessionId: string
-      send: (m: ServerMessage) => void
-      appendChatLogEntry?: (entry: unknown, key?: string) => void
-      getPiEntries?: () => Promise<readonly unknown[] | undefined>
-      currentEpoch?: () => number | undefined
-    } = {
-      sessionId: this.sessionId,
-      send: (m) => this.send(m),
-      appendChatLogEntry: this.opts.appendChatLogEntry,
-      getPiEntries: this.opts.getPiEntries,
-      currentEpoch: this.opts.chatLogEpoch,
-    }
-    return flushCompactionPersistSignal(frame, deps)
   }
 
 

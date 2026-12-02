@@ -2,7 +2,7 @@
  * CompactionNotifier — compaction 生命周期事件编排（M4 事件驱动：interpreter 唯一源）。
  *
  * [协作对象，T4 拆分] 从 event-interpreter.ts 按变化原因抽出：compaction_start/end 到 WS 帧
- * 广播（session.compacting / session.compacted / message.compactionSummary / message.error）
+ * 广播（session.compacting / session.compacted / message.error）
  * 与副作用回调（compacting 置复位 / occupancy 转移 / context 用量刷新 / trace 补充拉取）的
  * 纯同步编排自成一体，无内部状态、与 interpreter 主循环无时序耦合（case 直调、无 await）。
  * 本对象不持有 interpreter 主引用（send 与四个回调经窄依赖注入）。
@@ -38,74 +38,6 @@ export interface CompactionEndFields {
   result?: unknown
   aborted: boolean
   errorMessage?: string
-}
-
-/**
- * 落盘信号（smart-context customStart）命中的 compaction entry 判读结果：帧字段口径与
- * CompactionNotifier.onCompactionEnd 成功分支的 live 帧一致（summary/tokensBefore，消费方
- * core registry readCompactionSummary 防御读取，缺省字段不进帧）。
- */
-export interface CompactionEntryView {
-  summary?: string
-  tokensBefore?: number
-}
-
-/**
- * 从 get_entries entry 列表选落盘信号对应的 compaction entry（C1 分界行实时化，纯函数）。
- *
- * 选择序：compactionId 可定位 → 按 id 精确匹配；定位失败 / 未携带 id → 取列表尾部最近一条
- * compaction entry（信号与落盘同帧产生，尾部即本次 entry；id 查不到的已登记漂移窗口 =
- * 信号迟到时另有压缩抢先落盘，取尾部仍是「最近一次压缩」的正确呈现）。完全无 compaction
- * entry → undefined（消费方降级：不发帧、warn 留痕）。
- *
- * 入参用 unknown 数组 + 形状收窄（isRecord 式防御解析）：entry 来自 pi get_entries RPC
- * 响应，services 层不引入 infra/pi 数据模型类型依赖（PI_EVENT 常量先例——跨层只过值与形状，
- * 不过类型引用）。
- */
-export function pickCompactionEntryForSignal(
-  entries: readonly unknown[] | undefined,
-  compactionId?: string,
-): CompactionEntryView | undefined {
-  if (!entries || entries.length === 0) return undefined
-  const compactions = entries.filter(isCompactionEntryShape)
-  if (compactions.length === 0) return undefined
-  const byId = compactionId !== undefined ? compactions.find((e) => e.id === compactionId) : undefined
-  const target = byId ?? compactions[compactions.length - 1]
-  return {
-    summary: typeof target.summary === 'string' ? target.summary : undefined,
-    tokensBefore: typeof target.tokensBefore === 'number' ? target.tokensBefore : undefined,
-  }
-}
-
-/** compaction entry 最小形状收窄（pi CompactionEntry：type/id + summary/tokensBefore）。 */
-function isCompactionEntryShape(
-  entry: unknown,
-): entry is { id: unknown; summary: unknown; tokensBefore: unknown } {
-  return (
-    typeof entry === 'object' && entry !== null &&
-    (entry as { type?: unknown }).type === 'compaction' &&
-    'id' in entry
-  )
-}
-
-/**
- * [chat-log R1] 落盘信号的 compaction entry **原样**取出（供日志 `entry{type:compaction}` 记录）。
- *
- * 与 pickCompactionEntryForSignal 的分界：那个只摘 summary/tokensBefore 两个字段喂 live 分界行
- * 帧；本函数返回 pi 权威 entry 原对象（含 firstKeptEntryId / details 等），因为日志记录要经
- * core replayEntries 重放出与文件侧**同一形态**的压缩提示行——重造字段会丢 firstKeptEntryId
- * 等折叠输入。选择序与上者一致（id 精确定位 → 尾部最近一条）。
- */
-export function pickCompactionEntryForRecord(
-  entries: readonly unknown[] | undefined,
-  compactionId?: string,
-): Record<string, unknown> | undefined {
-  if (!entries || entries.length === 0) return undefined
-  const compactions = entries.filter(isCompactionEntryShape)
-  if (compactions.length === 0) return undefined
-  const byId = compactionId !== undefined ? compactions.find((e) => e.id === compactionId) : undefined
-  const target = byId ?? compactions[compactions.length - 1]
-  return target as unknown as Record<string, unknown>
 }
 
 export class CompactionNotifier {
@@ -167,28 +99,14 @@ export class CompactionNotifier {
       })
     } else {
       // 成功（result 真值）或 aborted（无 errorMessage 真值）—— 都不带 error，前端 compacted handler flush queue。
-      // 成功额外发 compactionSummary 进对话流 + applyContextUpdate 刷新 context 用量。
+      // 成功额外 applyContextUpdate 刷新 context 用量；分界行的 live 投影由尾读确认的
+      // compaction entry 承载（pi 在 emit compaction_end 前已 appendCompaction 落盘，
+      // filelog-retire 退役 message.compactionSummary 专用帧，INF-09 逐帧对照通过）。
       if (ev.result) {
         // 归因降噪（2026-09-19）：成功 compaction 即上下文前缀被重写——先标记后发帧（同
         // 同步临界段内无时序窗口；标记只影响后续样本的归因注解，不阻断本帧发送）。
         this.deps.onContextRewritten?.()
-        const r = ev.result as { summary?: string; tokensBefore?: number; estimatedTokensAfter?: number }
-        // [D2 closure] 恒发帧（原 `if (r.summary)` 真值门删除，conversation-turn-attribution-
-        // closure D2）：pi appendCompaction 无条件落盘（手动 :1432 / auto :1670），summary 缺失的
-        // 成功 compaction 旧逻辑 live 无消息、重开有 reducer fallback「上下文已压缩」行（登记
-        // 例外④）。下游已全就绪——shared CompactionSummary.summary 可选、registry
-        // readCompactionSummary 空串透传门（`s !== undefined`，实施审查 MF-1：truthiness 门会把
-        // '' 丢成 undefined 制造两侧内容分叉）+ 条件窄化、reducer `summary ?? fallback`——
-        // undefined 与 '' 两种形态各自两侧同值同路径（E4b/E4c 锁定）。
-        send({
-          type: 'message.compactionSummary',
-          payload: {
-            sessionId,
-            summary: r.summary,
-            tokensBefore: r.tokensBefore,
-            timestamp: Date.now(),
-          },
-        })
+        const r = ev.result as { estimatedTokensAfter?: number }
         if (typeof r.estimatedTokensAfter === 'number' && r.estimatedTokensAfter > 0) {
           // compact 后无 turn_end，context 用量不会自动刷新。用 pi 返回的估算值触发 applyContextUpdate。
           this.deps.onContextUpdate?.(sessionId, {

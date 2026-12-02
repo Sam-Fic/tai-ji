@@ -287,7 +287,7 @@ describe("mock-domains", () => {
     it('subscribe/unsubscribe（空快照）+ trace / systemPrompt 失败路径 + ipc-converge 写 stub', async () => {
       // [chat-log T-b2] 日志侧字段显式补齐（与 real reply 逐字段对齐）
       expect(await session.subscribe('s1')).toEqual({
-        snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], entries: [], epoch: 0, watermark: 0,
+        snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0,
         inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
         pending: [], notices: [], fileChanges: [],
       })
@@ -361,7 +361,7 @@ describe("mock-domains", () => {
       // [chat-log T-b2] 快照元数据显式补齐（托管定稿：epoch 0 = 文件直读快照语义）
       expect(await chat.getHistory('no-such')).toEqual({
         messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0,
-        epoch: 0, watermark: 0, anchorEntryId: null, inflight: { blocks: [], tools: [] },
+        watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
       })
       const got: string[] = []
       const un = chat.streamSubscribe('s-abort', (m) => got.push(m.type))

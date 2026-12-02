@@ -28,7 +28,6 @@ export interface PendingDelta { // oe-exempt:20261130:framework:ports/DI 契约�
 interface BatchAccumulator {
   blocks: Map<string, Map<string, { type: 'text' | 'thinking'; entries: Array<{ from: number; text: string }> }>>
   progress: Map<string, { key: string; contentIndex: number; bytes: number; chars: number }>
-  epoch: number
 }
 
 /** 同拍待发批；seqAt 在首条 delta offer 时取，拍尾后发的记录不该算进本批。 */
@@ -61,7 +60,7 @@ interface ConflationState {
   reclaimed: Set<string>
 }
 
-/** 合并器宿主能力：定向出站 + 广播兼容 + 在飞观测 + 纪元 / 订阅者 / seq 查询。 */
+/** 合并器宿主能力：定向出站 + 广播兼容 + 在飞观测 + 订阅者 / seq 查询。 */
 export interface DeltaBatchHost { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   /** 只向指定连接发送一帧；生产 per-client 路径不得退回全量广播。 */
   sendTo(sessionId: string, client: object, frame: ServerMessage): void
@@ -70,7 +69,6 @@ export interface DeltaBatchHost { // oe-exempt:20261130:framework:ports/DI 契�
   /** legacy 路径的 body 订阅分化。 */
   broadcastSelective(sessionId: string, pick: (client: object) => ServerMessage): void
   observe(sessionId: string, frame: ServerMessage): void
-  epochOf(sessionId: string): number
   subscribersOf(sessionId: string): Iterable<object>
   seqOf(sessionId: string): number
 }
@@ -92,7 +90,6 @@ export class DeltaBatchCoalescer {
   registerSubscriber(sessionId: string, client: object, watermark: number): void {
     const state = this.clientState(sessionId, client)
     if (watermark > state.ackedWatermark) state.ackedWatermark = watermark
-    this.pruneStaleHeld(sessionId, state)
     this.reclaimAcknowledged(sessionId, state)
     this.releaseIfAcknowledged(sessionId, client, state)
   }
@@ -109,7 +106,6 @@ export class DeltaBatchCoalescer {
     }
     const legacy = this.sessionAcks.get(sessionId)
     if (legacy !== undefined) {
-      this.pruneStaleHeld(sessionId, legacy)
       this.reclaimAcknowledged(sessionId, legacy)
       this.releaseIfAcknowledged(sessionId, undefined, legacy)
     }
@@ -150,7 +146,6 @@ export class DeltaBatchCoalescer {
       batch = {
         blocks: new Map(),
         progress: new Map(),
-        epoch: this.host.epochOf(sessionId),
         seqAt: this.host.seqOf(sessionId),
         scheduled: false,
       }
@@ -186,12 +181,12 @@ export class DeltaBatchCoalescer {
     this.pending.delete(sessionId)
     const materialized = materializeBatch(batch)
     if (materialized.deltas.length === 0 && materialized.progress.length === 0) return
-    const full = buildBatchFrame(sessionId, batch.epoch, materialized.deltas, materialized.progress)
+    const full = buildBatchFrame(sessionId, materialized.deltas, materialized.progress)
     this.host.observe(sessionId, full)
 
     const legacy = this.sessionAcks.get(sessionId)
     if (legacy !== undefined) {
-      this.flushForState(sessionId, undefined, legacy, batch.seqAt, batch.epoch, materialized)
+      this.flushForState(sessionId, undefined, legacy, batch.seqAt, materialized)
       return
     }
     let states = this.conflation.get(sessionId)
@@ -206,8 +201,7 @@ export class DeltaBatchCoalescer {
       return
     }
     for (const [client, state] of states) {
-      this.pruneStaleHeld(sessionId, state)
-      this.flushForState(sessionId, client, state, batch.seqAt, batch.epoch, materialized)
+      this.flushForState(sessionId, client, state, batch.seqAt, materialized)
     }
   }
 
@@ -216,7 +210,6 @@ export class DeltaBatchCoalescer {
     client: object | undefined,
     state: ConflationState,
     seqAt: number,
-    epoch: number,
     materialized: { deltas: Delta[]; progress: Progress[] },
   ): void {
     const prevBatchSeqAt = state.lastBatchSeqAt
@@ -226,11 +219,11 @@ export class DeltaBatchCoalescer {
       ? !state.everAcked || prevBatchSeqAt > state.ackedWatermark
       : state.everAcked && prevBatchSeqAt > state.ackedWatermark
     if (lagging) {
-      this.hold(state, seqAt, epoch, materialized.deltas, materialized.progress)
+      this.hold(state, seqAt, materialized.deltas, materialized.progress)
       return
     }
-    if (client === undefined) this.emitLegacy(sessionId, epoch, materialized.deltas, materialized.progress)
-    else this.emitTo(sessionId, client, epoch, materialized.deltas, materialized.progress)
+    if (client === undefined) this.emitLegacy(sessionId, materialized.deltas, materialized.progress)
+    else this.emitTo(sessionId, client, materialized.deltas, materialized.progress)
   }
 
   private clientState(sessionId: string, client: object): ConflationState {
@@ -256,8 +249,8 @@ export class DeltaBatchCoalescer {
     return state
   }
 
-  private hold(state: ConflationState, seqAt: number, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
-    const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), epoch, seqAt, entryCount: 0, bytes: 0 }
+  private hold(state: ConflationState, seqAt: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
+    const held: HeldBatch = state.held ?? { blocks: new Map(), progress: new Map(), seqAt, entryCount: 0, bytes: 0 }
     for (const delta of deltas) {
       let perKey = held.blocks.get(delta.key)
       if (perKey === undefined) {
@@ -273,7 +266,6 @@ export class DeltaBatchCoalescer {
       slot.entries.push({ from: delta.from, text: delta.text })
     }
     for (const p of progress) held.progress.set(`${p.key}:${p.contentIndex}`, { ...p })
-    held.epoch = epoch
     held.seqAt = Math.max(held.seqAt, seqAt)
     this.refreshHeldSize(held)
     this.trimHeld(held)
@@ -389,7 +381,6 @@ export class DeltaBatchCoalescer {
       const state = this.clientState(sessionId, client)
       state.everAcked = true
       if (watermark > state.ackedWatermark) state.ackedWatermark = watermark
-      this.pruneStaleHeld(sessionId, state)
       this.reclaimAcknowledged(sessionId, state)
       this.releaseIfAcknowledged(sessionId, client, state)
       this.pruneAuthoritativeRecords(sessionId)
@@ -404,11 +395,9 @@ export class DeltaBatchCoalescer {
     for (const [ws, state] of this.conflation.get(sessionId) ?? []) {
       state.everAcked = true
       if (watermark > state.ackedWatermark) state.ackedWatermark = watermark
-      this.pruneStaleHeld(sessionId, state)
       this.reclaimAcknowledged(sessionId, state)
       this.releaseIfAcknowledged(sessionId, ws, state)
     }
-    this.pruneStaleHeld(sessionId, legacy)
     this.reclaimAcknowledged(sessionId, legacy)
     this.releaseIfAcknowledged(sessionId, undefined, legacy)
     this.pruneAuthoritativeRecords(sessionId)
@@ -420,25 +409,21 @@ export class DeltaBatchCoalescer {
     state.held = undefined
     const materialized = materializeBatch(held)
     if (materialized.deltas.length === 0 && materialized.progress.length === 0) return
-    if (client === undefined) this.emitLegacy(sessionId, held.epoch, materialized.deltas, materialized.progress)
-    else this.emitTo(sessionId, client, held.epoch, materialized.deltas, materialized.progress)
+    if (client === undefined) this.emitLegacy(sessionId, materialized.deltas, materialized.progress)
+    else this.emitTo(sessionId, client, materialized.deltas, materialized.progress)
   }
 
-  private pruneStaleHeld(sessionId: string, state: ConflationState): void {
-    if (state.held?.epoch !== this.host.epochOf(sessionId)) state.held = undefined
-  }
-
-  private frameFor(sessionId: string, client: object, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): ServerMessage {
+  private frameFor(sessionId: string, client: object, deltas: readonly Delta[], progress: readonly Progress[]): ServerMessage {
     // 旧语义：没有任何 body.subscribe 时完整发送；只有存在订阅时才按目标连接过滤。
-    if (!this.anyBodySubscription(sessionId)) return buildBatchFrame(sessionId, epoch, deltas, progress)
+    if (!this.anyBodySubscription(sessionId)) return buildBatchFrame(sessionId, deltas, progress)
     const filtered = deltas.filter((d) =>
       d.type === 'text' || (this.bodySubs.get(client)?.get(sessionId)?.get(d.key)?.has(d.contentIndex) ?? false),
     )
-    return buildBatchFrame(sessionId, epoch, filtered, progress)
+    return buildBatchFrame(sessionId, filtered, progress)
   }
 
-  private emitTo(sessionId: string, client: object, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
-    this.host.sendTo(sessionId, client, this.frameFor(sessionId, client, epoch, deltas, progress))
+  private emitTo(sessionId: string, client: object, deltas: readonly Delta[], progress: readonly Progress[]): void {
+    this.host.sendTo(sessionId, client, this.frameFor(sessionId, client, deltas, progress))
   }
 
   private anyBodySubscription(sessionId: string): boolean {
@@ -450,12 +435,12 @@ export class DeltaBatchCoalescer {
     return false
   }
 
-  private emitLegacy(sessionId: string, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): void {
+  private emitLegacy(sessionId: string, deltas: readonly Delta[], progress: readonly Progress[]): void {
     if (!this.anyBodySubscription(sessionId)) {
-      this.host.broadcast(sessionId, buildBatchFrame(sessionId, epoch, deltas, progress))
+      this.host.broadcast(sessionId, buildBatchFrame(sessionId, deltas, progress))
       return
     }
-    this.host.broadcastSelective(sessionId, (client) => this.frameFor(sessionId, client, epoch, deltas, progress))
+    this.host.broadcastSelective(sessionId, (client) => this.frameFor(sessionId, client, deltas, progress))
   }
 
   flushBefore(sessionId: string): void {
@@ -491,12 +476,11 @@ function materializeBatch(batch: BatchAccumulator): { deltas: Delta[]; progress:
   return { deltas, progress }
 }
 
-function buildBatchFrame(sessionId: string, epoch: number, deltas: readonly Delta[], progress: readonly Progress[]): ServerMessage {
+function buildBatchFrame(sessionId: string, deltas: readonly Delta[], progress: readonly Progress[]): ServerMessage {
   return {
     type: 'message.delta_batch',
     payload: {
       sessionId,
-      epoch,
       ...(deltas.length > 0 ? { deltas } : {}),
       ...(progress.length > 0 ? { progress } : {}),
     },

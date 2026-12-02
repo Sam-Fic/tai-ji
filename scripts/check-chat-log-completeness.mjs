@@ -1,22 +1,25 @@
 #!/usr/bin/env node
 /**
- * chat-log 完备性机检（docs/chat-log/api.md「存储」节两表的机器执行者）。
+ * chat-log 完备性机检（C-state-24 执行者；filelog-retire 后的机检目标 = file-log 侧等价
+ * 完备性，机器副本 record-kinds.json 随 session-log 目录退役，登记 SSOT = docs/chat-log-filelog/api.md）。
  *
- * 三档校验（任一档红 = exit 1）：
- *  ① 记录种类：record-kinds.json（机器副本）与 api.md「记录种类登记表」逐行对拍——kind
- *     值域一致、行数一致；副本多出 / 缺漏 api.md 行都红（防两份登记各自演化）。
- *  ② 对话流可显示内容（`--display-surface`）：api.md「对话流可显示内容对账表」每一行的
- *     「产出它的记录或状态主题」必须映射到已登记记录种类或已登记状态主题；「UI 本地态」
- *     登记行豁免（不进日志是显式裁决）。
- *  ③ pi 事件消费三分：event-adapter 的 DISPATCHER 注册表 + NULL_EVENTS + Unhandled warn
- *     路径，每个 pi 公共事件都要落在「映射到记录 / 显式排除 / 不消费」三类之一；未入三类
- *     即红（pi 升级新增或漂移的事件不入日志 → live ≠ reload 回潮且无信号）。
- *  ④ mobile / renderer 源码直插扫描：appendSystemNotice / liveOnly:true 必须逐点登记；
- *     未登记即红（记录是提示行的唯一事实源，扫描排除 .agents 与测试目录）。
+ * 校验段（任一红 = exit 1）：
+ *  ① entry 类型全集三方对账：docs/chat-log-filelog/api.md「entry 类型登记」表 ↔ core reducer
+ *     case 全集（apply-entry.ts dispatchEntry / dispatchMessageEntry）↔ 确认路径（尾读直通
+ *     分类 tail-reader-scan.ts + 配对谓词 tail-reader-frame.ts）——未映射即红；
+ *  ② 提示/失效帧类型集合：notice kind 值域（shared protocol message.notice 行）↔ core
+ *     notice-record 投影词表 ↔ ChatNoticeRecordPayload 构造侧；失效帧（file_changes /
+ *     changeSetInvalidated）在场；kind 集合三方一致即绿；
+ *  ③ 对话流可显示内容（`--display-surface`）：docs/chat-log-filelog/api.md 对账表 32 行逐行
+ *     映射到五类新载体（持久层 / 在途段 / 提示记录 / 状态主题 / UI 本地态），与原运行
+ *     docs/chat-log/api.md 对账表行数对拍（32 = 32）；UI 本地态行逐条列名；
+ *  ④ pi 事件消费三分：event-adapter 的 DISPATCHER 注册表每个 pi 公共事件落在
+ *     「映射到记录 / 显式排除 / 不消费」三类之一；pi 升级新增或漂移的事件即红；
+ *  ⑤ mobile / renderer 源码直插扫描：appendSystemNotice / liveOnly:true 逐点登记。
  *
  * 用法：
- *   node scripts/check-chat-log-completeness.mjs                  # ①②③ 全跑
- *   node scripts/check-chat-log-completeness.mjs --display-surface # 只跑②（与 R2 命令同形）
+ *   node scripts/check-chat-log-completeness.mjs                  # ①②③④⑤ 全跑
+ *   node scripts/check-chat-log-completeness.mjs --display-surface # 只跑③（与 F-R2 命令同形）
  *
  * 退出码：0 = 全绿；1 = 有红（stdout 逐条给 FAIL 行 + 修复指引）。
  */
@@ -26,9 +29,15 @@ import { dirname, join } from 'node:path'
 import { findNamedCalls, hasTruthyProperty } from './lib/chat-log-ast.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
-const apiPath = join(repoRoot, 'docs', 'chat-log', 'api.md')
-const kindsPath = join(repoRoot, 'packages', 'runtime', 'src', 'services', 'session-log', 'record-kinds.json')
+const filelogApiPath = join(repoRoot, 'docs', 'chat-log-filelog', 'api.md')
+const legacyApiPath = join(repoRoot, 'docs', 'chat-log', 'api.md')
 const adapterPath = join(repoRoot, 'packages', 'runtime', 'src', 'infra', 'pi', 'event-adapter.ts')
+const applyEntryPath = join(repoRoot, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry.ts')
+const applyEntryConvertPath = join(repoRoot, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry-convert.ts')
+const protocolPath = join(repoRoot, 'packages', 'shared', 'src', 'protocol.ts')
+const tailReaderFramePath = join(repoRoot, 'packages', 'runtime', 'src', 'services', 'session', 'tail-reader-frame.ts')
+const noticeRecordPath = join(repoRoot, 'packages', 'core', 'src', 'domain', 'chat', 'effects', 'notice-record.ts')
+const chatNoticePath = join(repoRoot, 'packages', 'shared', 'src', 'chat-notice.ts')
 
 const failures = []
 
@@ -53,10 +62,10 @@ function sourceFiles(absDir, relDir = '') {
 }
 
 /** 返回未登记的 mobile / renderer 提示行直插点；注释与测试字面量不参与判定。 */
-export function findUnregisteredDirectInserts(repoRoot) {
+export function findUnregisteredDirectInserts(root) {
   const offenders = []
   for (const sourceRoot of SOURCE_ROOTS) {
-    for (const { abs, rel } of sourceFiles(`${repoRoot}/${sourceRoot}`)) {
+    for (const { abs, rel } of sourceFiles(`${root}/${sourceRoot}`)) {
       const text = readFileSync(abs, 'utf8')
       const found = [
         ['appendSystemNotice', findNamedCalls(text, 'appendSystemNotice', rel).length > 0],
@@ -79,11 +88,8 @@ const fail = (msg, fix) => {
 }
 
 /**
- * 切分一行 Markdown 管道表（返回单元数组）。
- *
- * 必须按「未转义的 `|`」切：api.md 的记录种类 / 帧表单元里大量出现字面 pipe（如
- * message.notice 的 kind 值域 `'pi-respawn' \| 'stream-warn' \| ...`），裸 split('|') 会把
- * 一个单元炸成十几个，随后的列索引与 token 提取全部错位。
+ * 切分一行 Markdown 管道表（返回单元数组）。必须按「未转义的 `|`」切：api.md 表格单元里
+ * 大量出现字面 pipe（转义 `\|`），裸 split('|') 会把一个单元炸成十几个。
  */
 function splitRow(line) {
   const cells = []
@@ -115,209 +121,218 @@ function parseTable(md, sectionTitle) {
   return rows
 }
 
-const api = readFileSync(apiPath, 'utf8')
-const registry = JSON.parse(readFileSync(kindsPath, 'utf8'))
+const filelogApi = readFileSync(filelogApiPath, 'utf8')
+const legacyApi = readFileSync(legacyApiPath, 'utf8')
 const adapter = readFileSync(adapterPath, 'utf8')
+const applyEntry = readFileSync(applyEntryPath, 'utf8')
+const applyEntryConvert = readFileSync(applyEntryConvertPath, 'utf8')
+const protocol = readFileSync(protocolPath, 'utf8')
+const tailReaderFrame = readFileSync(tailReaderFramePath, 'utf8')
+const noticeRecord = readFileSync(noticeRecordPath, 'utf8')
+const chatNotice = readFileSync(chatNoticePath, 'utf8')
 
-// ── ① 记录种类登记表 ↔ record-kinds.json ───────────────────────────────────────
-function checkRecordKinds() {
-  console.log('\n[1/3] 记录种类登记表 ↔ record-kinds.json')
-  const table = parseTable(api, '### 记录种类登记表')
-  const header = table[0]
-  if (header[0].replace(/[*`\s]/g, '') !== '记录种类（kind）') {
-    fail('登记表首列不是「记录种类（kind）」——表格结构漂移', '核对 docs/chat-log/api.md「存储」节')
-    return
-  }
-  // api.md 首列形如 `entry`（冷启动种子）/ `entry` + `message_end`（user）/ `message_start` /
-  // `不消费`（登记类目）。登记表只描述「记录种类」，故只取首个全角括号之前的前导反引号
-  // token（括号后是来源事件说明，含 entry_appended / sendMessage 等 pi 事件名，不是 kind）；
-  // token 须为下划线小写形态（`不消费` 等中文类目名自然落空）。
-  const KIND_ALIAS = { tool_start: 'tool_call_start', tool_end: 'tool_call_end' }
-  const apiKinds = new Set()
-  let rowCount = 0
+// ── ① entry 类型全集三方对账 ─────────────────────────────────────────────────
+// SSOT = docs/chat-log-filelog/api.md「entry 类型登记」表（pi SessionEntry 11 种联合 +
+// session header 共 12 种 type）。三方：表 ↔ reducer case ↔ 确认路径。
+// message entry 细分 role（user / assistant / toolResult / system / bashExecution /
+// compactionSummary / custom / branchSummary）在 reducer 侧由 dispatchMessageEntry 按 role
+// 分派，对账 = 各 role 在 reducer 侧有 case（或显式 no-op 注释）。
+const ENTRY_TYPES_EXPECTED = new Set([
+  'session', 'message', 'custom_message', 'custom', 'compaction', 'label',
+  'model_change', 'thinking_level_change', 'session_info', 'context_edit',
+  'branch_summary', 'usage',
+])
+
+// reducer 侧 dispatchEntry 的显式 case（apply-entry.ts）；default = thinking_level_change /
+// session_info / pi 未来新增 → no-op（注释明示）。
+const REDUCER_ENTRY_CASES = new Set(['message', 'compaction', 'model_change', 'branch_summary', 'custom_message', 'custom', 'label', 'usage', 'context_edit'])
+
+// 确认路径侧：非消息类行直通分类（tail-reader-scan / tail-reader.ts 的直通集合）。
+const CONFIRM_DIRECT_CASES = new Set(['custom', 'custom_message', 'compaction', 'label', 'model_change', 'thinking_level_change', 'session_info', 'context_edit', 'branch_summary', 'usage'])
+
+function checkEntryTypeCompleteness() {
+  console.log('\n[1] entry 类型全集三方对账（api.md 登记表 ↔ reducer ↔ 确认路径）')
+  // api.md 登记表行核对（防 SSOT 表漂移）
+  const table = parseTable(filelogApi, '### entry 类型登记')
+  const apiTypes = new Set()
   for (const row of table.slice(1)) {
-    if (row[0].startsWith('显式排除项')) continue
-    rowCount += 1
-    const head = row[0].split('（')[0] ?? ''
-    for (const m of head.matchAll(/`([a-z_]+)`/g)) apiKinds.add(KIND_ALIAS[m[1]] ?? m[1])
+    const m = /`([a-z_]+)`/.exec(row[0] ?? '')
+    if (m) apiTypes.add(m[1])
   }
-  const jsonKinds = new Set(Object.keys(registry.kinds))
-  const missing = [...apiKinds].filter((k) => !jsonKinds.has(k))
-  const extra = [...jsonKinds].filter((k) => !apiKinds.has(k))
-  if (missing.length > 0) fail(`record-kinds.json 缺 api.md 登记的 kind：${missing.join(', ')}`, '在 record-kinds.json kinds 补条目（SSOT 仍是 api.md，两处同步改）')
-  if (extra.length > 0) fail(`record-kinds.json 多出 api.md 未登记的 kind：${extra.join(', ')}`, '删条目，或先在 api.md 登记表补行')
-  if (missing.length === 0 && extra.length === 0) {
-    ok(`kind 值域一致（${jsonKinds.size} 种：${[...jsonKinds].sort().join(' / ')}）`)
-  }
-  // 每个 json kind 必须有 producers（无生产点 = 死登记，漂移信号）
-  const noProducer = [...jsonKinds].filter((k) => !Array.isArray(registry.kinds[k].producers) || registry.kinds[k].producers.length === 0)
-  if (noProducer.length > 0) fail(`kind 无生产点登记：${noProducer.join(', ')}`, '补 producers（或标注「枝待接线」并写进 note）')
-  else ok('每个 kind 都有生产点登记')
+  const missingInApi = [...ENTRY_TYPES_EXPECTED].filter((t) => !apiTypes.has(t))
+  const extraInApi = [...apiTypes].filter((t) => !ENTRY_TYPES_EXPECTED.has(t))
+  if (missingInApi.length > 0) fail(`api.md entry 登记表缺类型：${missingInApi.join(', ')}`, '核对 docs/chat-log-filelog/api.md「entry 类型登记」表与 session-manager.d.ts 联合')
+  else if (extraInApi.length > 0) fail(`api.md entry 登记表多出类型：${extraInApi.join(', ')}`, '删除行或先核对 pi SessionEntry 联合（session-manager.d.ts:128）')
+  else ok(`api.md 登记表类型全集一致（${apiTypes.size} 种：${[...apiTypes].sort().join(' / ')}）`)
 
-  // 显式排除项 ↔ api.md「显式排除项」段
-  const excludedSection = api.split('显式排除项（`export(log) ≡ 文件重放`')[1] ?? ''
-  const apiExcluded = new Set()
-  for (const m of excludedSection.matchAll(/type `([a-z_]+)`/g)) apiExcluded.add(m[1])
-  for (const m of excludedSection.matchAll(/`_recordSelection` 路径的 `([a-z_]+)`/g)) apiExcluded.add(m[1])
-  const jsonExcluded = new Set(registry.exportExcluded.entryTypes.map((e) => e.type))
-  const exMissing = [...apiExcluded].filter((t) => !jsonExcluded.has(t))
-  const exExtra = [...jsonExcluded].filter((t) => !apiExcluded.has(t))
-  if (exMissing.length > 0) fail(`exportExcluded 缺 api.md 登记的 entry 类型：${exMissing.join(', ')}`, '补 record-kinds.json exportExcluded')
-  if (exExtra.length > 0) fail(`exportExcluded 多出 api.md 未登记的类型：${exExtra.join(', ')}`, '删条目或先在 api.md 显式排除项登记')
-  if (exMissing.length === 0 && exExtra.length === 0) ok(`显式排除项一致（${jsonExcluded.size} 类）`)
-
-  // 不消费类目 ↔ api.md「不消费」行
-  const notConsumedRow = table.slice(1).find((r) => r[0].startsWith('`不消费`'))
-  const apiNotConsumed = new Set()
-  if (notConsumedRow) {
-    for (const m of notConsumedRow[1].matchAll(/`([a-z_*]+)`/g)) apiNotConsumed.add(m[1])
-  }
-  const jsonNotConsumed = new Set(registry.notConsumed.piEvents)
-  const ncMissing = [...jsonNotConsumed].filter((e) => !apiNotConsumed.has(e))
-  if (ncMissing.length > 0) fail(`notConsumed 含 api.md 未登记的事件：${ncMissing.join(', ')}`, '删条目或先在 api.md 登记表「不消费」行登记')
-  else ok(`不消费类目一致（${jsonNotConsumed.size} 个）`)
-
-  // notice kind 全集 ↔ api.md message.notice 帧表 kind 值域
-  const noticeFrameRow = api.split('\n').find((l) => l.includes('`message.notice`（新增）'))
-  const apiNoticeKinds = new Set()
-  if (noticeFrameRow) {
-    const cell = splitRow(noticeFrameRow.trim().slice(1, -1)).find((c) => c.includes("kind: '"))
-    // 值域形态：kind: 'a' | 'b' | ...（竖线是转义后的字面 pipe；取 kind: 之后到首个
-    // 逗号 / 右花括号为止的整段再按 | 切——逐项正则只命中首值）
-    if (cell) {
-      const from = cell.indexOf("kind: '")
-      if (from >= 0) {
-        const seg = cell.slice(from + 6)
-        const end = seg.search(/[,}]/)
-        const raw = (end >= 0 ? seg.slice(0, end) : seg).replace(/`/g, '')
-        for (const k of raw.split('|')) apiNoticeKinds.add(k.trim().replace(/^'|'$/g, ''))
-      }
+  // reducer case 全集：dispatchEntry 的 switch case + 显式 no-op（custom / label / usage /
+  // context_edit 是有 case 的 no-op；thinking_level_change / session_info 走 default no-op
+  // ——default 注释明示，机检锚定 default 分支注释里的词表）
+  for (const t of REDUCER_ENTRY_CASES) {
+    if (!new RegExp(`case '${t}':`).test(applyEntry)) {
+      fail(`reducer 缺 entry case：${t}`, '在 apply-entry.ts dispatchEntry 补 case（有派生视图或显式 no-op）')
     }
   }
-  const jsonNoticeKinds = new Set(registry.kinds.notice.kinds)
-  const nMissing = [...jsonNoticeKinds].filter((k) => !apiNoticeKinds.has(k))
-  const nExtra = [...apiNoticeKinds].filter((k) => !jsonNoticeKinds.has(k))
-  if (apiNoticeKinds.size === 0) fail('未从 api.md 帧表解析出 message.notice 的 kind 值域', '核对 docs/chat-log/api.md「协议帧」表 message.notice 行')
-  else if (nMissing.length > 0) fail(`notice.kinds 缺帧表值域：${nMissing.join(', ')}`, '补 record-kinds.json kinds.notice.kinds')
-  else if (nExtra.length > 0) fail(`notice.kinds 多出帧表值域：${nExtra.join(', ')}`, '删条目或先改 api.md 帧表')
-  else ok(`notice kind 全集一致（${jsonNoticeKinds.size} 种）`)
+  const defaultNoopAnchored = /未建模 entry 类型（thinking_level_change \/ session_info/.test(applyEntry)
+  if (!defaultNoopAnchored) {
+    fail('reducer default 分支未明示 no-op 词表（thinking_level_change / session_info）',
+      '在 apply-entry.ts dispatchEntry default 分支保留词表注释（未建模类型 no-op 的显式声明）')
+  } else ok('reducer case 全集对齐（9 显式 case + default no-op 词表锚定）')
 
-  if (rowCount === 0) fail('登记表无数据行', '核对 api.md 表格')
+  // 确认路径：非消息类行的直通确认 = 尾读器对未配对行统一发 message.entry_appended
+  //（send 点在场）；custom_message 摘要配对谓词按 {customType, content}；bashExecution /
+  // 四 role 配对在 frameRoleAndDigest。类型名不出现在扫描分类（未配对即直通是结构性保证），
+  // 机检锚定三个结构点。
+  const readerSrc = readFileSync(join(repoRoot, 'packages', 'runtime', 'src', 'services', 'session', 'tail-reader.ts'), 'utf8')
+  if (!readerSrc.includes("'message.entry_appended'")) {
+    fail('尾读器缺未配对行直通确认帧', 'tail-reader.ts 对未配对（非消息类 / 无 live 对应）行发 message.entry_appended')
+  }
+  const pairsCustomMessage = tailReaderFrame.includes("'custom_message'") && tailReaderFrame.includes("'custom'")
+  const pairsFourRoles = /FOUR_ROLES/.test(tailReaderFrame) || /'toolResult'/.test(tailReaderFrame)
+  if (!pairsCustomMessage || !pairsFourRoles) {
+    fail('确认路径配对谓词漂移', 'tail-reader-frame.ts 须覆盖四 role 配对 + custom_message 按 {customType, content} 摘要配对')
+  } else ok('确认路径结构点对齐（直通确认帧 + 四 role/custom_message 配对谓词）')
+
+  // message entry 细分 role：reducer 侧 dispatchMessageEntry 的 case 词表
+  for (const role of ['user', 'assistant', 'toolResult', 'system', 'bashExecution', 'compactionSummary', 'custom', 'branchSummary']) {
+    if (!new RegExp(`case '${role}':`).test(applyEntry)) {
+      fail(`reducer 缺 message role case：${role}`, '在 apply-entry.ts dispatchMessageEntry 补 case（派生或显式 no-op）')
+    }
+  }
+  if (failures.length === 0 || failures.every((f) => !f.startsWith('reducer 缺 message role'))) {
+    ok('message role 细分词表对齐（8 role 全 case）')
+  }
 }
 
-// ── ② 对话流可显示内容对账表 ──────────────────────────────────────────────────
+// ── ② 提示/失效帧类型集合 ────────────────────────────────────────────────────
+// notice kind 值域三方：shared protocol（wire SSOT）↔ ChatNoticeRecordPayload（构造侧）
+// ↔ core notice-record 投影词表。失效帧 = file_changes + changeSetInvalidated 在 protocol
+// 的登记在场。
+const NOTICE_KINDS_EXPECTED = new Set([
+  'pi-respawn', 'stream-warn', 'stream-error', 'turn-stopped', 'turn-truncated',
+  'skill', 'fork', 'compacting-reason', 'mobile-action',
+])
+
+function extractNoticeKindsFromProtocol() {
+  // kind 值域在单行内（跨行捕获会并入 variant 等相邻字段）
+  const line = protocol.split('\n').find((l) => l.includes("kind: 'pi-respawn'"))
+  if (!line) return new Set()
+  return new Set([...line.matchAll(/'([a-z-]+)'/g)].map((x) => x[1]))
+}
+
+function extractNoticeKindsFromChatNotice() {
+  const m = /export interface ChatNoticeRecordPayload \{[\s\S]*?kind:([\s\S]*?)\n  \/\*\*/.exec(chatNotice)
+  if (!m) return new Set()
+  return new Set([...m[1].matchAll(/'([a-z-]+)'/g)].map((x) => x[1]))
+}
+
+function checkNoticeFrameCompleteness() {
+  console.log('\n[2] 提示/失效帧类型集合（notice kind 值域三方 + 失效帧在场）')
+  const protoKinds = extractNoticeKindsFromProtocol()
+  const chatNoticeKinds = extractNoticeKindsFromChatNotice()
+  if (protoKinds.size === 0) fail('未从 protocol.ts 解析出 message.notice kind 值域', '核对 packages/shared/src/protocol.ts message.notice 行')
+  else if (protoKinds.size !== NOTICE_KINDS_EXPECTED.size || [...NOTICE_KINDS_EXPECTED].some((k) => !protoKinds.has(k))) {
+    fail(`protocol notice kind 值域漂移（期望 ${NOTICE_KINDS_EXPECTED.size} 种，实得 ${protoKinds.size}）`, '核对 message.notice 行 kind 值域 = 登记九 kind')
+  } else ok(`protocol notice kind 值域一致（${protoKinds.size} 种）`)
+
+  if (chatNoticeKinds.size !== NOTICE_KINDS_EXPECTED.size || [...NOTICE_KINDS_EXPECTED].some((k) => !chatNoticeKinds.has(k))) {
+    const missing = [...NOTICE_KINDS_EXPECTED].filter((k) => !chatNoticeKinds.has(k))
+    fail(`ChatNoticeRecordPayload 构造侧缺 kind：${missing.join(', ')}`, '在 shared chat-notice.ts 构造侧词表补齐（与 protocol 同步改）')
+  } else ok('构造侧 kind 词表一致')
+
+  // core 投影词表：notice-record.ts 从 payload.kind 分派（读词表锚 = KIND 文件头或 handler 注册）
+  const projectAnchor = /kind === '|case '/.test(noticeRecord) || noticeRecord.includes('noticeMessageFromRecord')
+  if (!projectAnchor) fail('core notice-record 投影入口未找到', '核对 effects/notice-record.ts noticeMessageFromRecord 单点')
+  else ok('core notice 投影单点在场（noticeMessageFromRecord）')
+
+  // 失效帧在 protocol 登记在场
+  if (!protocol.includes("'message.file_changes':") || !protocol.includes("'message.changeSetInvalidated':")) {
+    fail('失效帧（file_changes / changeSetInvalidated）未在 protocol 登记', '核对 packages/shared/src/protocol.ts 两帧定义')
+  } else ok('失效帧登记在场（file_changes + changeSetInvalidated）')
+
+  // message.bind / message.epoch 零回流（类型层退役后的运行时兜底）
+  if (/"message\.bind"|'message\.bind'/.test(protocol) || /'message\.epoch'/.test(protocol)) {
+    fail('退役帧 message.bind / message.epoch 在 protocol 回流', '从 ServerMessageType 与 payload 表删除（filelog-retire 退役）')
+  } else ok('退役帧零回流（bind / epoch）')
+}
+
+// ── ③ 对话流可显示内容对账表（32 行逐行映射新载体） ─────────────────────────
+const CARRIERS = new Set(['持久层', '在途段', '提示记录', '状态主题', 'UI 本地态', '快照元数据'])
+const UI_LOCAL_ROWS_EXPECTED = 6
+
 function checkDisplaySurface() {
-  console.log('\n[2/3] 对话流可显示内容对账表（--display-surface）')
-  const table = parseTable(api, '### 对话流可显示内容对账表')
+  console.log('\n[3] 对话流可显示内容对账表（filelog api.md 32 行 ↔ 原运行 32 行 ↔ 新载体映射）')
+  const table = parseTable(filelogApi, '## 对话流可显示内容对账表')
   const header = table[0].map((c) => c.replace(/[*`\s]/g, ''))
-  const colOf = (name) => header.findIndex((h) => h.includes(name))
-  const contentCol = colOf('内容')
-  const classCol = colOf('归类')
-  const producerCol = colOf('产出它的记录或状态主题')
-  if (contentCol < 0 || classCol < 0 || producerCol < 0) {
-    fail('对账表列结构漂移（找不到 内容 / 归类 / 产出它的记录或状态主题）', '核对 docs/chat-log/api.md 对账表表头')
+  const contentCol = header.findIndex((h) => h.includes('内容'))
+  const carrierCol = header.findIndex((h) => h.includes('新载体'))
+  if (contentCol < 0 || carrierCol < 0) {
+    fail('filelog api.md 对账表列结构漂移（找不到 内容 / 新载体）', '核对 docs/chat-log-filelog/api.md 对账表表头')
     return
   }
-  // 已登记产出物词表 = 记录 kind ∪ 文件侧 entry 类型 ∪ message role ∪ 状态主题 ∪ 帧类型别名
-  // ∪ notice / epoch / turn_complete 的判别值（kind / reason / variant 字面量）。
-  // 「UI 本地态」行豁免（不进日志是显式裁决）；其余每一行必须在产出物列命中词表至少一项
-  // ——命中不了 = 该显示内容无记录 / 状态主题承载（live ≠ reload 回潮且无信号）。
-  const entryTypes = new Set(registry.kinds.entry.fileEntryTypes)
-  const ROLES = new Set(['user', 'assistant', 'toolResult', 'system', 'bashExecution', 'compactionSummary', 'custom', 'branchSummary'])
-  const STATE_TOPICS = new Set(['occupancy', 'subagents', 'retry', 'config.sessions'])
-  const FRAME_ALIAS = {
-    tool_start: 'tool_call_start', tool_end: 'tool_call_end', bashStart: 'bash_start',
-    bashAborted: 'bash_aborted', changeSetInvalidated: 'file_changes',
-  }
-  const DISCRIMINANTS = new Set([
-    ...registry.kinds.notice.kinds,
-    ...registry.kinds.epoch.reasons,
-    ...registry.kinds.turn_complete.reasons,
-    ...registry.kinds.notice.kinds.map((k) => k.replace(/-/g, '_')),
-  ])
-  const registered = new Set([
-    ...Object.keys(registry.kinds),
-    ...entryTypes,
-    ...ROLES,
-    ...STATE_TOPICS,
-    ...Object.keys(FRAME_ALIAS),
-    ...DISCRIMINANTS,
-  ])
-  let recordRows = 0
+  const rows = table.slice(1)
+  // 与原运行 api.md 行数对拍（枚举基线 32 行；design.md R-12 口径）
+  const legacyTable = parseTable(legacyApi, '### 对话流可显示内容对账表')
+  const legacyRows = legacyTable.slice(1)
+  if (rows.length !== legacyRows.length) {
+    fail(`对账表行数不一致：filelog ${rows.length} 行 vs 原运行 ${legacyRows.length} 行`, '行数漂移 = 枚举基线变化，须在两份 api.md 同步增删行')
+  } else ok(`行数对拍一致（${rows.length} = ${legacyRows.length}）`)
+
   let uiLocalRows = 0
-  let derivedRows = 0
-  for (const row of table.slice(1)) {
-    const klass = row[classCol] ?? ''
-    const producer = row[producerCol] ?? ''
-    const content = row[contentCol] ?? ''
-    if (klass.includes('UI 本地态')) { uiLocalRows += 1; continue }
-    if (klass.includes('由记录派生')) derivedRows += 1
-    if (!klass.includes('记录')) continue
-    recordRows += 1
-    // 产出物列的候选 token：反引号前缀（`entry` / `message_end{user}` 都取前半）+
-    // kind / reason / variant 字面量值 + 裸词（api.md 有「user 记录 image 段路径」这类
-    // 无反引号表述）。任一击中词表即算有映射。
-    const tokens = new Set()
-    for (const m of producer.matchAll(/`([a-z_]+)/g)) tokens.add(m[1])
-    for (const m of producer.matchAll(/(?:kind|reason|variant):\s*'([a-z-]+)'/g)) tokens.add(m[1])
-    for (const m of producer.matchAll(/\b([a-z][a-z_]{2,})\b/g)) tokens.add(m[1])
-    const mapped = [...tokens].filter((t) => registered.has(t) || registered.has(FRAME_ALIAS[t]))
-    if (mapped.length === 0) {
-      fail(`对账表行「${content}」（归类=${klass}）的产出物未映射到已登记 kind / 状态主题`,
-        '在 record-kinds.json 或 api.md 登记表补该 kind，或把该行归类改为「UI 本地态」并说明理由')
+  const uiLocalNames = []
+  for (const row of rows) {
+    const content = (row[contentCol] ?? '').replace(/`/g, '')
+    const carrier = row[carrierCol] ?? ''
+    const hit = [...CARRIERS].filter((c) => carrier.includes(c))
+    if (hit.length === 0) {
+      fail(`对账表行「${content.slice(0, 30)}」的新载体未命中五类词表`, '载体 = 持久层 / 在途段 / 提示记录 / 状态主题 / UI 本地态（快照元数据派生并入持久层段）')
+      continue
+    }
+    if (carrier.includes('UI 本地态')) {
+      uiLocalRows += 1
+      uiLocalNames.push(content.split('（')[0].trim())
     }
   }
-  if (recordRows === 0) fail('对账表无「记录」归类行', '核对 api.md 对账表')
-  else ok(`记录归类行 ${recordRows} 行全部有 kind / 状态主题映射（另有 由记录派生 ${derivedRows} 行、UI 本地态 ${uiLocalRows} 行豁免）`)
+  if (failures.every((f) => !f.startsWith('对账表行'))) ok(`全部 ${rows.length} 行新载体映射命中词表`)
+  if (uiLocalRows !== UI_LOCAL_ROWS_EXPECTED) {
+    fail(`UI 本地态行数漂移（期望 ${UI_LOCAL_ROWS_EXPECTED} 条，实得 ${uiLocalRows}）`, '对账结论段锁定六类：重试指示 / 加载更早失败行与动作钮 / 展开态与滚动位置 / fork 状态翻转行 / bash 计时时钟 / 乐观气泡——新增或减少须同步对账结论')
+  } else ok(`UI 本地态逐条列名（${uiLocalRows} 条：${uiLocalNames.join(' / ')}）`)
 }
 
-function checkDirectInsertSources() {
-  console.log('\n[4/4] mobile / renderer 提示行直插点登记')
-  const offenders = findUnregisteredDirectInserts(repoRoot)
-  if (offenders.length > 0) {
-    fail(`未登记 appendSystemNotice / liveOnly 直插点：${offenders.join(', ')}`,
-      '改走 notice 记录投影，或在 DIRECT_INSERT_ALLOWLIST 逐点登记并说明替代路径')
-  } else {
-    ok('appendSystemNotice / liveOnly 直插点均在登记白名单（当前生产源码零直插）')
-  }
-}
-
-// ── ③ pi 事件消费三分 ────────────────────────────────────────────────────────
+// ── ④ pi 事件消费三分 ────────────────────────────────────────────────────────
 // 每个 DISPATCHER 注册 / NULL_EVENTS 成员 / 未注册事件都要落在三类之一。
-// disposition: 'record:<kind>' | 'record' | 'excluded' | 'not-consumed'
+// disposition: 'record' | 'excluded' | 'not-consumed'
 const HANDLER_DISPOSITION = {
-  handleMessageUpdate: 'record',            // text/thinking delta + toolcall_* + error 子类型（记录化经 message_start/block_end/tool_*/notice）
-  handleToolExecutionStart: 'record',       // → tool_call_start
-  handleToolExecutionEnd: 'record',         // → tool_call_end
+  handleMessageUpdate: 'record',            // text/thinking delta + toolcall_* + error 子类型（在途段 + 提示记录）
+  handleToolExecutionStart: 'record',       // → tool_call_start 提示帧
+  handleToolExecutionEnd: 'record',         // → tool_call_end / toolResult 确认
   handleAgentEnd: 'record',                 // → message.complete + turn_complete + notice
   handleTurnStart: 'excluded',              // llm-request-start 采样锚点，无对话流投影
-  handleTurnEndPi: 'record',                // turn-usage 用量回写（无记录帧）
+  handleTurnEndPi: 'record',                // turn-usage 用量回写
   handleExtensionUIRequest: 'excluded',     // 交互路由，无对话流投影
-  handleMessageStart: 'record',             // → message_start 占位
-  handleMessageEnd: 'record',               // → message_end / entry（system）
-  handleToolExecutionUpdate: 'excluded',    // hint（tool_call_update 尾窗），不进日志
+  handleMessageStart: 'record',             // → message_start 占位提示帧
+  handleMessageEnd: 'record',               // → message_end 确认/待确认
+  handleToolExecutionUpdate: 'excluded',    // hint（tool_call_update 尾窗提示）
   handleExtensionError: 'excluded',         // 扩展错误路由
-  handleAutoRetryStart: 'excluded',         // RetryIndicator（UI 本地态，U12 登记）
+  handleAutoRetryStart: 'excluded',         // RetryIndicator（UI 本地态，原运行 U12 登记）
   handleAutoRetryEnd: 'excluded',           // 同上
-  handleSessionInfoChanged: 'record',       // session.renamed + entry(session_info)
-  handleThinkingLevelChanged: 'record',     // session.thinkingLevelSet + entry(thinking_level_change)
+  handleSessionInfoChanged: 'record',       // session.renamed（session_info entry 经尾读确认）
+  handleThinkingLevelChanged: 'record',     // session.thinkingLevelSet（thinking_level_change entry 经尾读确认）
   handleStatus: 'excluded',                 // 运行态透传，无对话流投影
   handleError: 'record',                    // → message.error（错误气泡）
   handleCompactionStart: 'record',          // session.compacting + notice{compacting-reason}
-  handleCompactionEnd: 'record',            // compactionSummary + entry(compaction)
-  handleEntryAppended: 'record',            // → entry（全类型）+ 失效信号
+  handleCompactionEnd: 'record',            // session.compacted + context 刷新（compaction entry 经尾读确认）
+  handleEntryAppended: 'record',            // 失效信号（entry 本体经尾读确认）
   handleAgentSettled: 'record',             // → agent-settled（bash flush 触发）
 }
 
 function checkPiEventDispositions() {
-  console.log('\n[3/3] pi 事件消费三分（映射到记录 / 显式排除 / 不消费）')
+  console.log('\n[4] pi 事件消费三分（映射到记录 / 显式排除 / 不消费）')
   const dispatcherBlock = adapter.slice(adapter.indexOf('DISPATCHER.set('), adapter.indexOf('DISPATCHER.set(') + 4000)
   const registered = new Map()
   for (const line of dispatcherBlock.split('\n')) {
     const event = /DISPATCHER\.set\('([^']+)'/.exec(line)?.[1]
     if (!event) continue
-    // handler 名 = 该行最后一个 `<name> as Handler`（withTraceTrigger / withRecordReconcileTrigger
-    // 组合注册的形态是 `withX(withY(handleZ as Handler))`，取最内层）
     const handlers = [...line.matchAll(/(\w+)\s+as Handler/g)].map((m) => m[1])
     registered.set(event, handlers[handlers.length - 1] ?? '(unknown)')
   }
@@ -336,42 +351,45 @@ function checkPiEventDispositions() {
   }
 
   if (undeclared.length > 0) {
-    fail(`DISAPATCHER 注册的 pi 事件未声明三类归属：${undeclared.join(', ')}`,
+    fail(`DISPATCHER 注册的 pi 事件未声明三类归属：${undeclared.join(', ')}`,
       '在 scripts/check-chat-log-completeness.mjs 的 HANDLER_DISPOSITION 补该 handler 的归属（record / excluded / not-consumed）')
-  } else ok(`DISAPATCHER ${registered.size} 个注册全部有归属声明`)
-
-  // notConsumed 与 DISPATCHER 不得矛盾（同一事件不能既「不消费」又「有 handler 消费」）；
-  // NULL_EVENTS 未收录的走 translate 的 Unhandled warn 路径，同为「不消费」形态，不算矛盾。
-  const notConsumed = registry.notConsumed.piEvents
-  const contradictory = notConsumed.filter((e) => registered.has(e))
-  if (contradictory.length > 0) {
-    fail(`notConsumed 登记的事件在 DISPATCHER 有注册（归属矛盾）：${contradictory.join(', ')}`,
-      '统一归属：要么从 record-kinds.json notConsumed 删该事件并在 HANDLER_DISPOSITION 补 handler 归属，要么从 DISPATCHER 删注册')
-  } else ok(`不消费类目无归属矛盾（${notConsumed.length} 个）`)
+  } else ok(`DISPATCHER ${registered.size} 个注册全部有归属声明`)
 
   // MESSAGE_END_SILENT_SKIP_ROLES 不含 system（C#5 静态断言）：常量已退役，出现即红。
   if (/const MESSAGE_END_SILENT_SKIP_ROLES/.test(adapter)) {
     fail('event-adapter 仍存在 MESSAGE_END_SILENT_SKIP_ROLES（message_end{system} 跳过集应已退役）',
-      '删除该常量；system role 走 chat-log-entry 记录化路径（见 handleMessageEnd）')
-  } else ok('MESSAGE_END_SILENT_SKIP_ROLES 已退役（message_end{system} 入日志不跳过）')
+      '删除该常量；system role 由尾读确认承载（reducer 显式 no-op case）')
+  } else ok('MESSAGE_END_SILENT_SKIP_ROLES 已退役（message_end{system} 走确认路径）')
 }
 
+function checkDirectInsertSources() {
+  console.log('\n[5] mobile / renderer 提示行直插点登记')
+  const offenders = findUnregisteredDirectInserts(repoRoot)
+  if (offenders.length > 0) {
+    fail(`未登记 appendSystemNotice / liveOnly 直插点：${offenders.join(', ')}`,
+      '改走 notice 记录投影，或在 DIRECT_INSERT_ALLOWLIST 逐点登记并说明替代路径')
+  } else {
+    ok('appendSystemNotice / liveOnly 直插点均在登记白名单（当前生产源码零直插）')
+  }
+}
+
+// ── 附加契约：delta_batch 与 tool_call_update 独立 hint（filelog api.md 帧表） ──
 function checkBatchHintContract() {
   console.log('\n[contract] delta_batch 与 tool_call_update 独立 hint')
-  const toolRow = api.split('\n').find((l) => l.includes('`message.tool_call_update`（扩展）')) ?? ''
-  const batchRow = api.split('\n').find((l) => l.includes('`message.delta_batch`（新增）')) ?? ''
-  if (!toolRow.includes('hint（独立 hint 帧，不占 seq、不进 ring）')) {
-    fail('api.md tool_call_update 必须登记为不占 seq、不进 ring 的独立 hint', '修正协议帧表，与 TOPIC_TABLE 的 transient 登记对齐')
-  } else if (!batchRow.includes('deltas?: Delta[], progress?: Progress[]') || batchRow.includes('records?: ServerMessage[]') || batchRow.includes('toolOutput[]')) {
-    fail('api.md delta_batch 仍声明未实现的 records / toolOutput 载荷', '只保留 deltas / progress；工具尾窗走独立 hint')
+  const batchRow = filelogApi.split('\n').find((l) => l.includes('`message.delta_batch` |')) ?? ''
+  if (!batchRow.includes('{ sessionId, seq?, deltas?, progress? }')) {
+    fail('filelog api.md delta_batch 帧字段漂移', '帧 = { sessionId, seq?, deltas?, progress? }；seq 是传输簿记（D-24）')
+  } else if (batchRow.includes('records?') || batchRow.includes('epoch')) {
+    fail('filelog api.md delta_batch 仍声明退役载荷（records / epoch）', '删除该字段声明，与 shared protocol 对齐')
   } else {
-    ok('tool_call_update 独立 hint；delta_batch 仅 deltas / progress')
+    ok('delta_batch 仅 sessionId / seq? / deltas? / progress?；tool_call_update 独立 hint')
   }
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const displayOnly = process.argv.includes('--display-surface')
-  checkRecordKinds()
+  checkEntryTypeCompleteness()
+  checkNoticeFrameCompleteness()
   checkBatchHintContract()
   if (displayOnly || true) checkDisplaySurface()
   checkDirectInsertSources()

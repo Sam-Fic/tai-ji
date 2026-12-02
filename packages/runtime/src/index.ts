@@ -11,9 +11,8 @@ import { readRemoteAccessToken } from './infra/remote-access.js'
 // 防护（E4）在 infra/mobile-static.ts。
 import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobile-static.js'
 import { SessionService } from './services/session/session-service.js'
-// chat-log T-b1：per-session 会话日志注册表（record 帧记录化 + 种子 + 快照切源的共享实例）。
-import { SessionLogRegistry } from './services/session-log/session-log.js'
-import { buildTailReaderSnapshotView } from './services/session-log/session-log-service.js'
+// chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
+import { buildFileLogSnapshotView } from './services/session/file-log-service.js'
 import { buildSessionSnapshotReply } from './transport/session-snapshot.js'
 import { TailReaderRegistry } from './services/session/tail-reader-registry.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
@@ -475,17 +474,16 @@ async function main(): Promise<void> {
   // 首参缺省 = DEFAULT_RING_CAPACITY（1000）。D1（u8）：resolver 见上方 const（两通路共用）；
   // resolver 抛错被 resolvePathSafe 吞掉退化为「（见 runtime 日志）」占位，不打断消息流转。
   //
-  // chat-log T-b1（docs/chat-log/api.md「存储」节）：per-session 会话日志注册表在 bus 之前
-  // 构造、经第五参注入——record 类帧的 publish 同步段记录化与 hint/transient 的在飞观测都
-  // 经此落点；同一实例随后经 sessionService.setChatLog 交给种子编排（两方共享一份 Map）。
-  const sessionLogRegistry = new SessionLogRegistry()
+  // chat-log 文件即日志（docs/chat-log-filelog/api.md）：尾读器注册表在 bus 之后构造——
+  // send 走 bus.publish，推送快照经 buildFileLogSnapshotView 装配；同一实例随后经
+  // sessionService.setChatLog 交给门面（transport 消费的窄端口）。
   const messageBus = new MessageBus(undefined, { ...DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
-    resolveSessionFilePath }, undefined, sessionLogRegistry)
+    resolveSessionFilePath })
   const tailReaders = new TailReaderRegistry({
     resolveFile: (sessionId) => resolveSessionFilePath(sessionId) ?? undefined,
     send: (sessionId, frame) => messageBus.publish(sessionId, frame),
     pushSnapshot: (sessionId, snapshot) => {
-      const cut = buildTailReaderSnapshotView(snapshot, sessionLogRegistry.get(sessionId)?.epoch)
+      const cut = buildFileLogSnapshotView(snapshot)
       messageBus.publish(sessionId, { type: 'session.snapshot', payload: buildSessionSnapshotReply(sessionId, cut) })
     },
     instance: randomUUID(),
@@ -972,14 +970,6 @@ async function main(): Promise<void> {
       // EventInterpreterOptions.onCompactionContextRewritten）。与 onGenStats 同模式：
       // 闭包引用下方声明的 genStatsService，createAdapter 仅在 session 创建后调用，引用恒就绪。
       onCompactionContextRewritten: (sid) => genStatsService.markContextRewritten(sid),
-      // [chat-log T-b2] 只入日志的记录追加（entry_appended 全类型 / message_end{system} /
-      // compaction_end / thinking_level_changed / session_info_changed）：经 bus 的
-      // appendChatLogRecord 在同一同步段分配 seq 并入 SessionLog（kind 'entry'），不广播
-      // （该类记录的 live 显示各有专任帧，广播即双入流——api.md 记录种类登记表 `entry` 行）。
-      // messageBus 后置注入，闭包动态读（未注入 = 无日志装配，no-op）。
-      appendChatLogEntry: (entry, key) => {
-        messageBus.appendChatLogRecord(sessionId, { kind: 'entry', key: key ?? '', payload: entry })
-      },
       // W3：agent_end 副作用——occupancy 'settling' 转移（W1 后 label 直写兜底已随机制删除）。
       // 原 attachUsageListener agent_end 分支迁移至此。
       // W4：转发 stopReason 用于 session_end 终态判定（'error'→error，其余→done）。
@@ -1032,19 +1022,6 @@ async function main(): Promise<void> {
       onTraceSync: (sid, trigger) => {
         sessionService.syncTraceEntries(sid, trigger)
       },
-      // C1（feat-compaction-closure 分界行实时化）：smart-context 落盘信号 → get_entries 拉取
-      // compaction entry 合成对话流分界行帧。延迟解析 client：interpreter 在
-      // session 创建时构造，client 可能尚未 spawn——返回 undefined 由 interpreter 降级
-      // （不发帧、warn 留痕），不抛错。
-      getPiEntries: async () => {
-        const client = pm.getClient(sessionId)
-        if (!client) return undefined
-        const msg = await client.getEntries()
-        // GetEntriesResponse 形状（pi-session-data）：data 已由 sendCommand 归一（data ?? payload）
-        const data = msg.data as { entries?: unknown[] } | undefined
-        return data?.entries
-      },
-      chatLogEpoch: () => sessionLogRegistry.get(sessionId)?.epoch,
       // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
       // workflow-record）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
@@ -1167,14 +1144,8 @@ async function main(): Promise<void> {
   // 编排 getter）——原 getActiveDeliveryRegistry 进程内活动槽已删除，装配经本调用显式流转
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
   sessionService.setDeliveryRegistry(sessionDelivery)
-  // chat-log T-b1：会话日志门面装配（registry 与上方 messageBus 同一实例；seq port 绑 bus
-  // 的 reserveSeq——种子段与 live 帧共用同一 seqCounter 空间，不另起计数器）。
-  // 扫描 port 在 Facade 内绑 historyReader.readSeedEntries（同窗读链）。
-  sessionService.setChatLog({ registry: sessionLogRegistry, seq: messageBus, tailReaders, epochBroadcast: { broadcastEpochFrame: (sid) => {
-    if (tailReaders.has(sid)) return
-    const frame = sessionLogRegistry.epochFrame(sid)
-    if (frame !== undefined) messageBus.broadcastChatLogRecord(sid, frame)
-  } } })
+  // chat-log 文件即日志：尾读器门面装配（注册表与上方 bus 出站观察共用同一实例）。
+  sessionService.setChatLog({ tailReaders })
 
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
   // 与 sessionService.compact 实例装饰不并入：dev 线 [C2 /compact 后台化]（155e7cde9）已删除
@@ -1939,10 +1910,9 @@ async function main(): Promise<void> {
     //（reconcile 无运行时即 no-op → runtime 重启后无提交活动时槽位滞留永不收养）。实现与
     // 顺序论证见 services/session/reattach-delivery-trigger.ts。
     restore: createReattachRestore({
-      // [chat-log T-b2 纪元翻转] runtime 重启后的 reattach = 重启形态的翻转原因：已种子化的
-      // session 重种子并广播 message.epoch（重启后新进程的日志本就是从文件重种子，旧进程的
-      // 驻留记录随进程消亡——此处的翻转承载「消费方丢弃本地投影等新纪元快照」的信令）。
-      restore: (sessionId) => sessionService.restoreSession(sessionId, { epochFlip: 'runtime-restart' }),
+      // [chat-log filelog] runtime 重启后 reattach：无纪元信令——新进程 instance 必变，
+      // 消费方按快照规则 1（instance ≠ 本地）整体替换，路径信息由 pathVersion 承载。
+      restore: (sessionId) => sessionService.restoreSession(sessionId),
       ensureDeliveryRuntime: (sessionId) => { sessionDelivery.getOrCreateDelivery(sessionId) },
       reconcile: (sessionId) => sessionDelivery.reconcile(sessionId, 'pi-restored'),
       log: (message) => console.warn('[reattach]', message),

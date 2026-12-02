@@ -546,42 +546,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // 包装）收敛到本内核 [switch-race-window 修复]：原 reattach 与手动 RPC 直连 facade 绕过
     // 注册表，恢复窗口内并发的 ensureActive 快路径拿到半成品 client 误报切换失败。
     //
-    // [chat-log T-f F6 顺序契约（2026-11-30 修订，T2 实测证伪「种子排恢复之后」的形态）]
-    // 自 tail 至 head：**await 种子**（chatLogBinding.seed(sid, flip)）→ lifecycle 恢复
-    // （pi 已起、会话文件可读）→ onRestoreSuccess（发布 session.restored +
-    // notice{pi-respawn}）。两条硬约束及其依据：
-    //
-    // ① 种子必须先于 notice 发布（F6 原始契约，不变）：崩溃恢复横幅等恢复窗口内发布的
-    //    记录才进得了新纪元的日志——旧形态种子挂 facade 尾部、惰性 ensureActive 直连
-    //    ensureRestored 绕过 facade → 该路径永不种子，notice 被 recordize 的「未建日志即
-    //    no-op」门丢弃，横幅只以 live 投影存在，任何快照替换都抹掉它（T2 段 3.5
-    //    「notice{skill} 0 条」的根因）。
-    //
-    // ② 种子必须先于 lifecycle 恢复的任何 publish（本轮修订）：种子段 seq 与 message-bus
-    //    seqCounter 同一空间（SessionLogSeeder.reserveSeq），而 restore 全程 lifecycle 会
-    //    publish 一批帧（occupancy 宣告 / context 用量广播 / pi 启动事件等，新进程 reattach
-    //    实测约十余条）。runtime 重启形态（reattach，新进程）的 seq 契约 = api.md「epoch
-    //    翻转」行「驻留窗 = [epoch 记录@1, 种子段]，records[0].seq === 1」与 design.md
-    //    「runtime 重启」行「新 bus、seq 从 1 重新分配」——种子若排在这些 publish 之后，新
-    //    进程的 epoch 记录实测落到 seq 15（T2 2026-11-30 跑证），「seq 从 1 起」契约破灭；
-    //    且迟到的 epoch 记录 seq 会被渲染进程重订阅基线（lastSeenSeq = 恢复期 publish 的
-    //    seq）的 seqGate 判为已见而丢掉翻转信令。种子前移后 epoch 记录恒占新进程首个 seq，
-    //    随后的 publish 取更高号，日志段 [epoch@1, 种子段] 连续无断档。
-    //
-    // 前移不改种子内容：种子读磁盘会话文件（history-reader locateMainSessionFile →
-    //    scanSessions），与 pi 进程是否已起无依赖；restore 不清场不重写历史文件，pi 崩溃
-    //    路径的文件内容 = 最后一次 message_end 落盘的真值（在飞内容本就不在文件里），前移
-    //    后移读到同一份。种子失败不阻断恢复（显式降级：history 继续文件直读，下次激活重新
-    //    种子收敛，ADR-0190 无时间性重试），故 await 结果只作顺序保证、不作恢复成败判据。
+    // [chat-log filelog] 无种子步骤：文件即日志，恢复不搬移日志——尾读器游标从文件长度
+    // 重新得到，消费方重连后取快照（instance 必变，规则 1 自然接受并整体替换）。
+    // 崩溃恢复横幅等提示记录照常经 message-bus 发布，随快照在途段与提示段可得。
     this.respawn = new RespawnOrchestrator({
       // isActive 检查走可选调用：挂点在崩溃收敛链（onSessionExit）内，任何异常都会打断
       // exitCallbacks 多播——检查是 best-effort 优化（attemptRespawn 触发时还有复查 +
       // restore 失败链兜底），port 缺失时按「不活跃」继续，不让检查本身成为新故障源。
       isActive: (sessionId) => this.pm.hasClient?.(sessionId) ?? false,
-      restore: async (sessionId, flip) => {
-        // [chat-log T-f F6] 种子前置于 lifecycle 恢复：见上方顺序契约注释（② seq 从 1）。
-        // [chat-log T-f F6] 种子前置于 lifecycle 恢复：见上方顺序契约注释（② seq 从 1）。
-        await this.chatLogBinding.seed(sessionId, flip)
+      restore: async (sessionId) => {
         const summary = await this.lifecycle.restoreSession(sessionId)
         this.onRestoreSuccess(sessionId)
         return summary
@@ -680,7 +653,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       disposeProjection: (sessionId) => this.projection.onSessionDisposed(sessionId),
       disposeRecords: (sessionId) => this.records.onSessionDisposed(sessionId),
       clearMessageBusSession: (sessionId) => this.messageBus?.clearSession(sessionId),
-      disposeSessionLog: (sessionId) => this.chatLogBinding.dispose(sessionId),
+      disposeFileLogState: (sessionId) => this.chatLogBinding.dispose(sessionId),
     })
 
   }
@@ -855,9 +828,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.onSessionDelete = handler
   }
 
-  /** 注入 chat-log 绑定（T-b1）：扫描 port 绑本 Facade 的 historyReader（同窗读链），seq port 绑 message-bus。 */
-  setChatLog(deps: Omit<ChatLogBindingDeps, 'scanner'>): void {
-    this.chatLogBinding.bind({ ...deps, scanner: { readSeedEntries: (sid, q) => this.historyReader.readSeedEntries(sid, q) } })
+  /** 注入 chat-log 绑定（文件即日志）：尾读器注册表所有权在组合根，本 Facade 只转发。 */
+  setChatLog(deps: ChatLogBindingDeps): void {
+    this.chatLogBinding.bind(deps)
   }
 
   /** S3-W2：注入 session 创建回调（PluginService 绑 session 事件注册表投递）。 */
@@ -1026,18 +999,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 误报「切换失败但实际能进」；窗口内手动 restore 还会清场杀掉在途 pi 重开。收进注册表后
    * ensureActive 对任意来源的在途恢复 join。
    */
-  async restoreSession(sessionId: string, opts?: { epochFlip?: 'runtime-restart' | 'restore' }): Promise<SessionSummary> {
-    await this.respawn.ensureRestored(sessionId, opts?.epochFlip ?? 'restore')
+  async restoreSession(sessionId: string): Promise<SessionSummary> {
+    await this.respawn.ensureRestored(sessionId)
     const summary = this.getSummary(sessionId)
     if (!summary) {
       throw new Error(`Session ${sessionId} restored but summary unavailable`)
     }
-    // [chat-log T-f F6] chat-log 冷启动种子的唯一挂点 = 恢复内核的成功尾部（respawn 的
-    // restore 闭包内，lifecycle 恢复之后、onRestoreSuccess 之前），翻转原因由本方法经
-    // ensureRestored 透传——reattach 入口显式传 'runtime-restart'，其余恢复（手动 RPC /
-    // 惰性 ensureActive）为 'restore'。本方法不再自行调种子（双调会让翻转原因在 facade 与
-    // 内核间分家、且惰性路径本就绕过 facade——见闭包处顺序契约注释）。create / fork 等不经
-    // restore 的激活形态由 getHistory 的懒种子覆盖，revoke 由撤回编排的种子覆盖。
     return summary
   }
 
@@ -1284,9 +1251,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * [u6] getFullHistory 全量通路已退役（「加载更早」改走本方法的游标翻页，游标翻页完全替代）。
    */
   async getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number }): Promise<HistoryWindowResult> {
-    // chat-log 兜底懒种子（T-b1）：create / fork 等不经 restoreSession 的激活形态，日志在首次
-    // history 时种子化（await——本次请求即切日志，避免「已激活却回 epoch 0」的半态窗口）。
-    if (this.lifecycle.get(sessionId) !== undefined) await this.chatLogBinding.seed(sessionId)
+    // chat-log 尾读状态兜底建立：create / fork 等不经 restoreSession 的激活形态，尾读器在
+    // 首次 history 时建立（快照随本请求立即走文件装配，无半态窗口）。
+    if (this.lifecycle.get(sessionId) !== undefined) this.chatLogBinding.ensure(sessionId)
     return this.historyReader.getHistory(sessionId, query)
   }
 
@@ -1308,10 +1275,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    */
   async revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
     const reply = await this.revokeOrchestrator.revokeMessage(sessionId, targetId)
-    // 撤回成功 = 活跃路径改变 + label entry 落文件尾 → 重种子。pathVersion 由尾读检测
-    // parentId 断链时递增，seed 不重复计数。await 后再回执：renderer 的撤回后刷新紧随 reply
-    // 到达，先让新快照就绪，避免取到旧快照再被下一张替换。扫描失败不阻塞撤回回执。
-    if (reply.revoked === true) await this.chatLogBinding.seed(sessionId, 'revoke')
+    // 撤回成功 = 活跃路径改变 + label entry 落文件尾；pathVersion 由尾读检测 parentId 断链
+    // 时递增，随后的 label 行确认经文件序号回放可得，无需额外编排。
     return reply
   }
 

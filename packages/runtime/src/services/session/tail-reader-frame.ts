@@ -115,15 +115,15 @@ export function lineMatchesPending(line: TailLine, pending: PendingConfirm): boo
 
 export function frameKey(frame: ServerMessage, role: PendingRole | undefined): string {
   const payload: Record<string, unknown> = isRecord(frame.payload) ? frame.payload : {}
-  const key = payload['key'] ?? payload['messageId'] ?? payload['durableKey']
+  const key = payload['key'] ?? payload['messageId']
   if (typeof key === 'string' && key !== '') return key
   return role === 'assistant' ? '' : `m-${randomUUID()}`
 }
 
+/** 兼容字段剥除：旧 runtime 帧可能残留顶层 seq / epoch（传输簿记），确认帧不读它们。 */
 export function withoutLegacyFields(payload: Record<string, unknown>): Record<string, unknown> {
   const next = { ...payload }
   delete next['seq']
   delete next['epoch']
-  delete next['durableKey']
   return next
 }

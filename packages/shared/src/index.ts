@@ -6,9 +6,7 @@ export type {
   // renderer 消费方跨包具名消费）
   InflightBlock, InflightTool, InflightSnapshot, Delta, Progress,
   PathVersion, ConfirmedEntry, NoticeRecord, FileChangeRecord,
-  // chat-log 方案 A：会话日志记录 wire 形态（session.logDump reply；runtime SessionLog
-  // 与 transport handler 跨包具名消费）
-  SessionLogRecord, ChatLogNoticeDiagnostics,
+  ChatLogNoticeDiagnostics,
   ReplyPayloadMap,
   BashDispatchReceipt,
   BatchDeleteResult,
@@ -285,8 +283,6 @@ export {
 export {
   TRUNCATED_STOP_REASONS,
   buildNoticeFrame,
-  noticeRecordFrame,
-  fileChangeRecordFrame,
   nextNoticeKey,
   type ChatNoticeRecordPayload,
 } from './chat-notice'

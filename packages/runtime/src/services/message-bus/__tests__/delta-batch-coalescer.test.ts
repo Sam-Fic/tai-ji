@@ -32,7 +32,6 @@ function makeHost(epoch = 3, seq = 0) {
     broadcastSelective: (sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
     sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
     observe: (sid: string, frame: ServerMessage) => { rec.observed.push(frame.type) },
-    epochOf: () => epoch,
     subscribersOf: () => [] as object[],
     seqOf: () => seq,
   }
@@ -97,7 +96,6 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
       broadcastSelective: (_sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
       sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
       observe: () => { rec.observed.push('observed') },
-      epochOf: () => 1,
       subscribersOf: () => subscribers,
       seqOf: () => 0,
     }
@@ -136,7 +134,6 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
       broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.selective.push(pick(wsA)) },
       sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.targeted.push(frame) },
       observe: () => {},
-      epochOf: () => 1,
       subscribersOf: () => subscribers,
       seqOf: () => 0,
     }
@@ -156,7 +153,7 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
       broadcast: () => { throw new Error('per-client path must not broadcast') },
       sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
       broadcastSelective: () => { throw new Error('selective path not expected') },
-      observe: () => {}, epochOf: () => 1, subscribersOf: () => [a, b], seqOf: () => 0,
+      observe: () => {}, subscribersOf: () => [a, b], seqOf: () => 0,
     }
     const c = new DeltaBatchCoalescer(host)
     c.registerSubscriber('s1', a, 0)
@@ -196,7 +193,6 @@ function makeConflationHost(seq = 1) {
     sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
     broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.frames.push(pick(ws)) },
     observe: () => {},
-    epochOf: () => 0,
     subscribersOf: () => [ws],
     seqOf: () => seq,
   }
@@ -231,7 +227,7 @@ describe('C8 connection-scoped ack', () => {
       broadcast: (_sid: string, frame: ServerMessage) => { broadcast.push(frame) },
       sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
       broadcastSelective: () => { throw new Error('per-client path must not broadcast') },
-      observe: () => {}, epochOf: () => 1, subscribersOf: () => subscribers, seqOf: () => seq,
+      observe: () => {}, subscribersOf: () => subscribers, seqOf: () => seq,
     }
     const c = new DeltaBatchCoalescer(host)
     const forClient = (client: object) => targeted.filter((t) => t.client === client).map((t) => t.frame)
@@ -294,36 +290,6 @@ describe('C8 connection-scoped ack', () => {
     expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['held-B', 'live-A'])
   })
 
-  it('纪元翻转只清除各连接自己的旧 held，新批仍按各自水位决定', async () => {
-    let epoch = 1
-    const a = { id: 'a' }; const b = { id: 'b' }
-    const targeted: Array<{ client: object; frame: ServerMessage }> = []
-    const host = {
-      broadcast: () => { throw new Error('per-client path must not broadcast') },
-      sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
-      broadcastSelective: () => { throw new Error('selective path not expected') },
-      observe: () => {}, epochOf: () => epoch, subscribersOf: () => [a, b], seqOf: () => 1,
-    }
-    const c = new DeltaBatchCoalescer(host)
-    c.registerSubscriber('s1', a, 0)
-    c.registerSubscriber('s1', b, 0)
-    c.offer('s1', textDelta('a-1', 0, 'warmup'))
-    await drain()
-    targeted.length = 0
-    c.acknowledge('s1', 0, a)
-    c.acknowledge('s1', 0, b)
-    c.offer('s1', textDelta('a-1', 0, 'old'))
-    await drain()
-    epoch = 2
-    c.acknowledge('s1', 1, a)
-    expect(targeted).toEqual([])
-    c.offer('s1', textDelta('a-1', 3, 'new'))
-    await drain()
-    expect(batchDeltas(targeted.filter((t) => t.client === a).map((t) => t.frame)).map((d) => d.text)).toEqual(['new'])
-    expect(targeted.filter((t) => t.client === b)).toEqual([])
-    c.acknowledge('s1', 1, b)
-    expect(batchDeltas(targeted.filter((t) => t.client === b).map((t) => t.frame)).map((d) => d.text)).toEqual(['new'])
-  })
 
   it('4096 条上限按连接计：B 的积压不得挤占 A 的实时出站', async () => {
     const h = harness()
@@ -459,7 +425,6 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
       sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
       broadcastSelective: () => { throw new Error('selective path not expected') },
       observe: () => {},
-      epochOf: () => 0,
       subscribersOf: () => [ws],
       seqOf: () => seq,
     }
@@ -500,31 +465,6 @@ describe('DeltaBatchCoalescer ack 滞后合并', () => {
     expect(batchDeltas(rec.frames).map((d) => d.text).join('')).toBe('hello!')
   })
 
-  it('纪元翻转后旧纪元扣留批作废（pruneStaleHeld 经 epochOf 读当前纪元）', async () => {
-    let epoch = 2
-    const ws = { id: 'ws-conflation' }
-    const rec = { frames: [] as ServerMessage[] }
-    const host = {
-      broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
-      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
-      broadcastSelective: () => { throw new Error('selective path not expected') },
-      observe: () => {},
-      epochOf: () => epoch,
-      subscribersOf: () => [ws],
-      seqOf: () => 1,
-    }
-    const c = new DeltaBatchCoalescer(host)
-    c.acknowledge('s1', 0)
-    c.offer('s1', textDelta('warm', 0, 'warmup'))
-    c.flush('s1')
-    rec.frames.length = 0
-    c.offer('s1', textDelta('a-1', 0, 'he'))
-    await drain()
-    expect(rec.frames).toEqual([])
-    epoch = 3 // 纪元翻转（投影被整体替换）
-    c.acknowledge('s1', 1)
-    expect(rec.frames).toEqual([])
-  })
 
   it('dispose 丢弃扣留批（session 清场）', async () => {
     const { host, rec, primeLegacy } = makeConflationHost(1)

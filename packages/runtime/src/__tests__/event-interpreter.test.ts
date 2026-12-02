@@ -89,7 +89,7 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect(onCompactingStateChange).toHaveBeenCalledWith('s1', true)
   })
 
-  it('TC2: compaction_end{result} 成功 → compactionSummary + contextUpdate + session.compacted（无 error）+ 复位', () => {
+  it('TC2: compaction_end{result} 成功 → contextUpdate + session.compacted（无 error）+ 复位（分界行由尾读确认承载）', () => {
     const onContextUpdate = vi.fn()
     const onCompactingStateChange = vi.fn()
     const { interp, sent } = makeInterpreter({ onContextUpdate, onCompactingStateChange })
@@ -101,10 +101,8 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
       aborted: false,
     }])
 
-    // compactionSummary 进对话流
-    const summary = sent.find((m) => m.type === 'message.compactionSummary')
-    expect(summary).toBeDefined()
-    expect(summary!.payload).toMatchObject({ sessionId: 's1', summary: '压缩摘要', tokensBefore: 100 })
+    // 分界行专用帧已退役（filelog-retire，INF-09）：compaction entry 的投影由尾读确认
+    // 承载，帧缺席由类型系统保证（ServerMessageType 无该成员），运行时不断言
     // context 用量刷新（estimatedTokensAfter）
     expect(onContextUpdate).toHaveBeenCalledWith('s1', { inputTokens: 30, totalTokens: 30 })
     // session.compacted 不带 error → 前端 compacted handler flush queue
@@ -116,25 +114,6 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect(onCompactingStateChange).toHaveBeenCalledWith('s1', false)
   })
 
-  it('TC2b: compaction_end{result 无 summary} 成功（D2 closure）→ 仍恒发 compactionSummary 帧（summary 缺省透传，reducer 侧两侧同 fallback）', () => {
-    const { interp, sent } = makeInterpreter({})
-
-    interp.interpret([{
-      kind: 'compaction-end',
-      reason: 'auto',
-      result: { tokensBefore: 999 }, // summary 缺失（LLM 异常返回无摘要的成功压缩）
-      aborted: false,
-    }])
-
-    // 恒发帧（原 `if (r.summary)` 真值门已删）：payload.summary 为 undefined，下游
-    // registry/reducer 走「上下文已压缩」fallback——live 与重开（pi 无条件落盘）一致，
-    // 登记例外④消灭（等价性断言见 apply-entry-merged.test.ts 的 apply-entry-equivalence 合并节 E4b）
-    const summary = sent.find((m) => m.type === 'message.compactionSummary')
-    expect(summary).toBeDefined()
-    expect(summary!.payload).toMatchObject({ sessionId: 's1', summary: undefined, tokensBefore: 999 })
-    const compacted = sent.find((m) => m.type === 'session.compacted')
-    expect(compacted).toBeDefined()
-  })
 
   it('TC3: compaction_end aborted（无 errorMessage 真值）→ session.compacted（不带 error）+ 复位，无 compactionSummary', () => {
     const onContextUpdate = vi.fn()
@@ -142,8 +121,7 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
 
     interp.interpret([{ kind: 'compaction-end', reason: 'threshold', result: undefined, aborted: true }])
 
-    // 无 compactionSummary（压缩未发生）+ 无 message.error（非失败）
-    expect(sent.find((m) => m.type === 'message.compactionSummary')).toBeUndefined()
+    // 无 message.error（非失败）；分界行专用帧已退役（类型系统保证缺席）
     expect(sent.find((m) => m.type === 'message.error')).toBeUndefined()
     // context 不刷新
     expect(onContextUpdate).not.toHaveBeenCalled()
@@ -173,8 +151,7 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect(errMsg).toBeDefined()
     expect((errMsg!.payload as { message?: string }).message).toContain('上下文压缩失败')
     expect((errMsg!.payload as { message?: string }).message).toContain('LLM 报错')
-    // 无 compactionSummary（压缩未成功）
-    expect(sent.find((m) => m.type === 'message.compactionSummary')).toBeUndefined()
+    // 压缩未成功也无 compaction entry 落盘；分界行专用帧已退役（类型系统保证缺席）
     // context 不刷新
     expect(onContextUpdate).not.toHaveBeenCalled()
   })

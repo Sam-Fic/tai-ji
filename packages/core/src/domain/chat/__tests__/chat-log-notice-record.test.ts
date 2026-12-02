@@ -132,9 +132,9 @@ describe('message.notice 投影（chat-log T-b2）', () => {
     applyFrame('s1', 'message.notice', noticePayload('n-mobile', 'mobile-action', { text: '已停止子代理' }), 1)
     expect(store.getMessages('s1')[0]).toMatchObject({ id: 'n-mobile', role: 'system', content: '已停止子代理' })
     store.applySnapshot('s1', {
-      messages: [], epoch: 1, watermark: 1, anchorEntryId: null,
-      inflight: { blocks: [], tools: [] }, fileChanges: [],
-      notices: [{ seq: 1, epoch: 1, kind: 'notice', key: 'n-mobile', payload: noticePayload('n-mobile', 'mobile-action', { text: '已停止子代理' }) }],
+      messages: [], pathVersion: { instance: 'test', n: 0 }, watermark: 1,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, fileChanges: [],
+      notices: [{ key: 'n-mobile', kind: 'mobile-action', text: '已停止子代理', afterOrdinal: 1 }],
     })
     expect(store.getMessages('s1').map((message) => message.content)).toEqual(['已停止子代理'])
   })

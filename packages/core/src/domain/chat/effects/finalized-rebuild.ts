@@ -14,7 +14,7 @@
 import type { Message, PiMessageEntry, ThinkingBlock, ToolCall } from '@taiji/shared'
 // [chat-flow-consistency D3] live 定稿重建复用 reload 侧权威转换（collectContentParts /
 // usageField 导出共享——「live ≡ reload」构造性保持）
-import { collectContentParts, normalizeContentParts, assistantReplayError, usageField, durableKeyField } from '../apply-entry-convert'
+import { collectContentParts, normalizeContentParts, assistantReplayError, usageField } from '../apply-entry-convert'
 import { toMs } from '../apply-entry-utils'
 import { findLastAssistantIndex, findToolCallOwner } from '../chunk-processor'
 import { commitMessages } from '../mutations'
@@ -152,10 +152,6 @@ function finalizeRebuiltMessage(
     // 瞬态簿记，不得存活过定稿（与「delta 阶段残留的 thinking/toolCalls 块不得存活」同取向）。
     // 缺省即清除（spread 后的显式 undefined，toEqual 语义下 ≡ 字段缺失）。
     textChunks: undefined,
-    // [chat-log identity-bind] durable key 与 reload 侧 buildMessage 同源同点派生
-    // （消息体 taijiMsgId）——live ≡ reload 对该字段构造性成立；缺省（旧版 / 扩展未装）
-    // 不写（未绑定消息按 live key 处理，bind 记录无从命中即不回填）。
-    ...durableKeyField(entry.message),
     // endedAt = entry 落盘时刻（handleMessageEnd 以 body.timestamp 构造，与 reload 侧
     // applyEntryEndTimes 同源）；toMs 对畸形值降级 0——0 会以 nullish 穿透消费侧 ?? 回退，
     // 非 >0 不写（保持回退 timestamp 的既有缺省行为）。

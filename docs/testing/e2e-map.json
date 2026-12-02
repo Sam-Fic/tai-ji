@@ -6321,15 +6321,20 @@
     },
     {
       "id": "E2E-CHATOPS-02",
-      "summary": "chat-log 完备性机检（record-kinds.json ↔ api.md 登记表 / 对账表行映射 / pi 事件三分）：对话流可显示内容全部经日志记录承载的可机器执行对账，缺登记或无映射即红",
+      "summary": "chat-log 完备性机检（file-log 侧等价完备性：entry 类型三方对账 / 提示失效帧集合 / 对账表 32 行新载体映射 / pi 事件三分 / 直插点扫描）：对话流可显示内容全部经新载体承载的可机器执行对账，缺登记或无映射即红",
       "scope": [
-        "scripts/check-chat-log-completeness.mjs",
-        "scripts/check-chat-log-completeness.d.mts",
-        "scripts/lib/chat-log-ast.mjs",
-        "scripts/lib/chat-log-ast.d.mts",
-        "packages/runtime/src/services/session-log/record-kinds.json",
+        "docs/chat-log-filelog/api.md",
+        "docs/chat-log/api.md",
+        "packages/core/src/domain/chat/apply-entry.ts",
+        "packages/core/src/domain/chat/effects/notice-record.ts",
         "packages/runtime/src/infra/pi/event-adapter.ts",
-        "docs/chat-log/api.md"
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/shared/src/chat-notice.ts",
+        "scripts/check-chat-log-completeness.d.mts",
+        "scripts/check-chat-log-completeness.mjs",
+        "scripts/lib/chat-log-ast.d.mts",
+        "scripts/lib/chat-log-ast.mjs"
       ],
       "layer": "L1",
       "assets": [
@@ -6403,7 +6408,7 @@
     },
     {
       "id": "E2E-CHATLOG-03",
-      "summary": "chat-log 轻量探针簇 C1–C9 / S2–S5 / G2 的脱敏 fixture（midturn-7plus7 事故会话：只留 role / usage / 块长度 / 事件序 / 文件侧身份，正文以等长占位在探针内构造）——C1 midturn-reconcile 探针的快照输入；探针本体在 packages/core/probes/chat-log/ 与 packages/runtime/probes/chat-log/（以包目录为 cwd 的 node --import tsx 进程内探针，非 playwright 资产，故本 rule 只登记 fixture 数据资产）",
+      "summary": "chat-log filelog 轻量探针簇（core/runtime probes/chat-log-filelog）与存量回归探针的脱敏 fixture（midturn-7plus7 事故会话：只留 role / usage / 块长度 / 事件序 / 文件侧身份，正文以等长占位在探针内构造）——F-C1 midturn-reconcile 探针的快照输入；探针本体在 packages/core/probes/chat-log-filelog/ 与 packages/runtime/probes/chat-log-filelog/（以包目录为 cwd 的 node --import tsx 进程内探针，非 playwright 资产，故本 rule 只登记 fixture 数据资产）；原运行 chat-log 探针簇（epoch / bind / 锚点拼接 / 种子）随 filelog-retire 退役，filelog 对应探针承接",
       "scope": [
         "e2e/fixtures/chat-log/**",
         "packages/core/probes/chat-log/**",
@@ -6414,26 +6419,6 @@
         {
           "kind": "harness",
           "ref": "e2e/fixtures/chat-log/midturn-7plus7.json"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/core/probes/chat-log/offline-snapshot.mts"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/core/probes/chat-log/lru-resubscribe.mts"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/core/probes/chat-log/epoch-flip.mts"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/core/probes/chat-log/shell-entries.mts"
-        },
-        {
-          "kind": "probe",
-          "ref": "packages/runtime/probes/chat-log/resync-diagnostics.mts"
         },
         {
           "kind": "script",
@@ -6447,7 +6432,7 @@
         "runnable": false,
         "skipReason": "进程内轻量探针（node --import tsx，零 Electron / 零 token），由 acceptance.md C1–C9 / S2–S5 / G2 行按需执行，不进 playwright CI job"
       },
-      "run": "cd packages/core && node --import tsx probes/chat-log/midturn-reconcile.mts",
+      "run": "cd packages/core && node --import tsx probes/chat-log-filelog/midturn-reconcile.mts",
       "owner": "chat-log"
     },
     {
@@ -6678,13 +6663,12 @@
     },
     {
       "id": "E2E-CHATLOG-12",
-      "summary": "chat-log severity 1 断言化探针：伪造标记身份、FIFO 冷种子、notice 容量与快照 reply",
+      "summary": "chat-log severity 1 断言化探针：伪造标记身份剥除（U1 custom entry 写入契约）、FIFO 非常规文件跳过、notice 快照段字节预算与 notice.append 超限拒绝",
       "scope": [
         "extensions/taiji/host-internals/src/msg-id-mapper.ts",
         "packages/runtime/src/infra/pi/session-file-regular.ts",
         "packages/runtime/src/infra/pi/session-file-utils.ts",
         "packages/runtime/src/services/session/history-reader.ts",
-        "packages/runtime/src/services/session-log/**",
         "packages/runtime/src/transport/session-message-handler.ts",
         "packages/shared/src/constants.ts",
         "packages/shared/src/protocol.ts"
@@ -6710,9 +6694,9 @@
         "runnable": true
       },
       "run": "node --import tsx extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts && (cd packages/runtime && node --import tsx probes/chat-log/B3-prune-sev1.mts && node --import tsx probes/chat-log/B4-prune-sev1.mts)",
-      "owner": "packages/runtime/src/services/session-log",
-      "authority": "docs/chat-log/acceptance.md",
-      "note": "R2 态：上述任一 scope 路径改动时触发，三条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。"
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态：上述任一 scope 路径改动时触发，三条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。B4 断言单点 = selectSnapshotNotices（file-log-service，filelog-retire 后的裁剪单点）。"
     },
     {
       "id": "E2E-CHATLOG-13",
@@ -6830,7 +6814,7 @@
         "packages/runtime/src/services/session/skill-notice-publisher.ts",
         "packages/shared/src/chat-notice.ts",
         "packages/runtime/src/services/ports/session-chat-log.ts",
-        "packages/runtime/src/services/session-log/session-log-service.ts",
+        "packages/runtime/src/services/session/file-log-service.ts",
         "packages/runtime/src/transport/session-message-handler.ts",
         "packages/runtime/src/transport/session-leaf-verify.ts",
         "packages/runtime/probes/chat-log-filelog/**",

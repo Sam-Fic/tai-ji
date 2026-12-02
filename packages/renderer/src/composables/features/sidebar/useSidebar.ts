@@ -176,7 +176,7 @@ export function useSidebar() {
     isHydrated: (sid) => chat.isHydrated(sid),
     hydrate: (sid, messages) => chat.hydrate(sid, messages),
     // [u4d] window 透传 store reconcile——截断窗口状态 SSOT 在 chat store（N1 setHistoryTruncated 退役）
-    // [chat-log T-a1/T-f F7] meta（快照元数据 epoch/watermark/anchorEntryId/inflight/notices）必须
+    // [chat-log filelog] meta（快照元数据 watermark/pathVersion/inflight/notices/fileChanges）必须
     // 原样转发：use-session 的 reconcileFromReply 随 reply 组好 meta 传进来，壳层只做展开分区重置
     // 的编排、不做字段筛选——少转一个字段 = 该字段的设计语义静默失效（F7 实测：漏转 meta 使
     // 快照 notices 段到不了 applySnapshot，重连后崩溃恢复横幅被整体替换抹掉且不重投影）。

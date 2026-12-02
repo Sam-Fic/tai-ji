@@ -58,7 +58,6 @@ import {
 import { parseJsonl } from '../../utils/jsonl.js'
 import { isEnoent } from '../../utils/errors.js'
 import { warnOnce } from '../../utils/warn-once.js'
-import type { SeedScanResult } from '../session-log/session-log-seeder.js'
 
 /**
  * SessionHistoryReader 装配依赖（窄注入；组合接线裁定：本形状即 session-service 构造点
@@ -101,11 +100,6 @@ interface WindowReadOutcome {
 /** 空页（每次新对象：messages 数组随返回值交付，调用方可就地变更，不共享常量数组）。 */
 function emptyPage(): HistoryWindowResult {
   return { messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }
-}
-
-/** 种子扫描空产物（与空页同口径：零 entry / 零轮次）。 */
-function emptySeedScan(): SeedScanResult {
-  return { entries: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }
 }
 
 /**
@@ -351,53 +345,7 @@ export class SessionHistoryReader {
     return window.result
   }
 
-  /**
-   * 种子扫描（chat-log T-b1，api.md 挂点「冷启动种子」）：与 getHistory 同一条窗口读取链
-   * （选窗 / 校验 / 孤儿扩段逐字复用，不另写一套窗口语义），但出口是**窗口原始 entry**
-   * （剥 header + 活跃路径裁剪后）而非消息页——会话日志的种子段按 entry 记录落位，
-   * 消息派生由折叠器（core apply-entry 群）统一产出，避免第二套消息语义。
-   *
-   * 文件缺失 / 零 turn / 走兼容链 → 空种子（api.md：文件不存在（首条消息前）→ 空种子，
-   * 不报错）。截断与轮次口径随窗口携带，供日志切快照 reply 复用（种子窗即驻留窗）。
-   */
-  async readSeedEntries(sessionId: string, query?: { limitTurns?: number; maxBytes?: number }): Promise<SeedScanResult> {
-    const empty = emptySeedScan()
-    const btwFile = this.deps.resolveBtwThreadFile?.(sessionId)
-    const filePath = btwFile ?? this.locateMainSessionFile(sessionId)
-    if (filePath === undefined) return empty
-    if (this.deps.sessionStore.isRegularSessionFile?.(filePath) === false) return empty
-    if (btwFile !== undefined && !existsSync(btwFile)) {
-      console.warn(
-        `[session-history] btw line session file missing for ${sessionId}: ${btwFile} — ` +
-        'the line never flushed (pi lazy write) or was removed; chat-log seed stays empty',
-      )
-      return empty
-    }
-    const snapshot = await this.indexStore.ensureFresh(sessionId, filePath)
-    if (snapshot !== null && snapshot.turns.length > 0) {
-      const sidecar: TailReadSidecarOpts = { segmentsMetadata: await readSegmentsMetadataFile(sessionId) }
-      const window = await this.readIndexWindow(sessionId, filePath, snapshot, undefined, query, sidecar)
-      return {
-        entries: activePathEntriesOf(window.entries),
-        truncated: window.result.truncated,
-        loadedTurns: window.result.loadedTurns,
-        totalTurnsEstimate: window.result.totalTurnsEstimate,
-      }
-    }
-    // 零 turn 兼容链（索引无 user turn 边界）：尾读取窗口原始 entry——custom_message /
-    // compaction 等不产 turn 边界的内容仍在文件里，日志种子不能因索引零 turn 丢段。
-    // segments sidecar 只在消息转换时回填，种子出口是 entry 原文，故此处不读。
-    const loaded = collectTailWindowEntries(filePath, query?.limitTurns ?? HISTORY_BUDGET.RECENT_TURNS, query?.maxBytes)
-    if (loaded === null) return empty
-    return {
-      entries: activePathEntriesOf(loaded.entries),
-      truncated: loaded.truncated,
-      loadedTurns: loaded.loadedTurns,
-      totalTurnsEstimate: loaded.totalTurnsEstimate,
-    }
-  }
-
-  /** 主会话文件定位（getHistoryTailFromFile 同款 force 扫描语义，单一消费点）。 */
+    /** 主会话文件定位（getHistoryTailFromFile 同款 force 扫描语义，单一消费点）。 */
   private locateMainSessionFile(sessionId: string): string | undefined {
     return this.deps.sessionStore.scanSessions({ force: true }).find((s) => s.id === sessionId)?.filePath
   }

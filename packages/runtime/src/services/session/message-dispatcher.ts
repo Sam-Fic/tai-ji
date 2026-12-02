@@ -125,11 +125,6 @@ export class MessageDispatcher {
       getClient: (sessionId) => this.pm.getClient(sessionId),
       getMessageBus: () => this.messageBus,
       notifyHoldRelease: (sessionId) => this.delivery?.notifyHoldRelease(sessionId),
-      // [chat-log T-b2] bash_execution entry 记录化（只入日志、不广播——live 帧已承担显示）。
-      // 经 bus 的 appendChatLogRecord 同步段入 SessionLog；未装配日志时 no-op（live 帧照发）。
-      appendChatLogEntry: (sessionId, entry, key) => {
-        this.messageBus?.appendChatLogRecord?.(sessionId, { kind: 'entry', key: key ?? '', payload: entry })
-      },
     })
   }
 

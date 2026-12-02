@@ -963,14 +963,14 @@ const sessionImpl = {
   /**
    * Mock subscribe（runtime-message-bus wave:renderer-subscribe）：与 real session.subscribe 同接口。
    * mock 模式无真实 bus ring，返回空 snapshot + stateSnapshot + lastSeq=0（无历史可回放）。
-   * [chat-log T-b2] 快照元数据显式补齐（托管定稿，同 getHistory）：epoch 0 / watermark 0 /
-   * inflight 空、records 空数组——real reply 的日志侧字段在 mock 下有确定值，消费方
+   * [chat-log filelog] 快照元数据显式补齐（托管定稿，同 getHistory）：watermark 0 /
+   * inflight 空、entries 空数组——real reply 的日志侧字段在 mock 下有确定值，消费方
    * （applyRecord / applySnapshot）不因缺字段走兼容分支。
    * 不抛错——保持与 real domain 签名同构（facade 三元要求），renderer 的 reconcile 路径在 mock 下走空 snapshot + stateSnapshot。
    */
   async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
-    return { snapshot: [], stateSnapshot: [], lastSeq: 0, records: [], entries: [], epoch: 0, watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
+    return { snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
   },
 
   async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
@@ -979,9 +979,7 @@ const sessionImpl = {
       snapshot: [],
       stateSnapshot: [],
       lastSeq: 0,
-      records: [],
       entries: [],
-      epoch: 0,
       watermark: 0,
       inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
       pending: [],
@@ -1138,7 +1136,6 @@ function resolveBashMockBranch(
   }
 }
 
-let mockNoticeSeq = 0
 const chatImpl = {
   /**
    * 拉 session 历史（深拷贝 fixture，避免外部突变污染）。
@@ -1147,11 +1144,8 @@ const chatImpl = {
    * （fixture 无窗口概念，恒返回全量——与 truncated=false 一致）；类型引 real 域 HistoryQuery
    *（G4 锚定，杜绝内联形状漂移）。
    *
-   * [chat-log T-b2] 快照元数据显式补齐（托管定稿）：epoch 0（mock 无 runtime 会话日志，
-   * 语义 = 未激活 session 的文件直读快照——消费方按普通 hydrate 处理、不推进 W）+
-   * watermark 0 + anchorEntryId null + inflight 空。core 的 applySnapshot 锚点解析只读
-   * reply.anchorEntryId（T-b1 过渡期的「无锚回退窗口首条身份」已删），mock 链路不因缺字段
-   * 退化；字段显式给出而非缺省，让 mock 与 real 的 reply 形状逐字段对齐。
+   * [chat-log filelog] 快照元数据显式补齐（托管定稿）：watermark 0 + inflight 空。
+   * 字段显式给出而非缺省，让 mock 与 real 的 reply 形状逐字段对齐。
    */
   async getHistory(sessionId: string, _query?: realChatDomain.HistoryQuery): Promise<realChatDomain.HistoryResult> {
     await sleep(TIMING.ack)
@@ -1161,10 +1155,8 @@ const chatImpl = {
       truncated: false,
       loadedTurns: messages.filter((m) => m.role === 'user').length,
       totalTurnsEstimate: messages.filter((m) => m.role === 'user').length,
-      epoch: 0,
       watermark: 0,
-      anchorEntryId: null,
-      inflight: { blocks: [], tools: [] },
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
     }
   },
 
@@ -1376,13 +1368,12 @@ const chatImpl = {
   // 无任何消费方。协议侧 message.steer / message.follow_up 条目已随 runtime 通路删除同批退役。
 
   async appendNotice(sessionId: string, text: string): Promise<ServerMessageMap['notice.append']> {
-    const seq = ++mockNoticeSeq
     const key = nextNoticeKey()
     pushSession(sessionId, {
-      type: 'message.notice', seq,
-      payload: { sessionId, seq, epoch: 1, key, kind: 'mobile-action', text },
+      type: 'message.notice',
+      payload: { sessionId, key, kind: 'mobile-action', text, afterOrdinal: 0 },
     })
-    return { sessionId, seq, epoch: 1, key }
+    return { sessionId, key, afterOrdinal: 0 }
   },
 
   streamSubscribe(sessionId: string, handler: (msg: ServerMessageUnion) => void): () => void {

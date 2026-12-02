@@ -22,28 +22,6 @@ import type { IMessageBus } from '../message-bus/message-bus.js'
 import { toErrorMessage } from '../../utils/errors.js'
 import { applySessionOccupancyTransition } from './event-interpreter.js'
 
-/**
- * bash_execution 记录的 entry 形态（结构镜像 pi 落盘的 message entry，不引 pi 类型——
- * pi 词汇持有点清单止于 infra/pi，check_pi_type_leak.py 机器拦截）。
- */
-interface BashExecutionLogEntry {
-  type: 'message'
-  id: string
-  parentId: null
-  timestamp: string
-  message: {
-    role: 'bashExecution'
-    command: string
-    output: string
-    exitCode: number | null
-    cancelled: boolean
-    truncated: boolean
-    excludeFromContext: boolean
-    timestamp: number
-    fullOutputPath?: string
-  }
-}
-
 /** 生成代次 token 用的进制（base-36：数字 + 小写字母，紧凑且无符号字符）。 */
 const RANDOM_TOKEN_RADIX = 36
 /** Math.random().toString(N) 返回形如 "0.xxxx"，跳过前导 "0." 取随机段。 */
@@ -103,12 +81,6 @@ export interface BashDispatcherDeps {
    * 注册表未接线时 no-op（可选）。
    */
   notifyHoldRelease?(sessionId: string): void
-  /**
-   * [chat-log T-b2] chat-log `entry` 记录追加（只入日志、不广播）：bash_execution 记录化
-   * （api.md 登记表 bash_exec 行）。组合根注入 messageBus.appendChatLogRecord 的
-   * per-session 包装；未注入 = 无日志装配，no-op（live 帧照发）。
-   */
-  appendChatLogEntry?(sessionId: string, entry: unknown, key?: string): void
 }
 
 export class BashDispatcher {
@@ -300,7 +272,7 @@ export class BashDispatcher {
     if (activeSession && isGeneratingTurn(activeSession.occupancy?.turn)) {
       activeSession.pendingBashResults = [...(activeSession.pendingBashResults ?? []), bashResultData]
     } else {
-      this.publishBashResult(sessionId, bashResultData, bashKey)
+      this.publishBashResult(sessionId, bashResultData)
     }
   }
 
@@ -346,7 +318,7 @@ export class BashDispatcher {
       excludeFromContext: excludeFlag,
       timestamp: Date.now(),
       ...(bashKey !== undefined ? { bashKey } : {}),
-    }, bashKey)
+    })
     const bashErrMsg = { type: 'message.error' as const, payload: { sessionId, message: errMsg } }
     this.bus?.publish(sessionId, bashErrMsg)
     // 命令已执行并收尾（错误终态帧已广播）→ 'settled'（消费方不得恢复草稿）
@@ -380,35 +352,12 @@ export class BashDispatcher {
    * emit 只传单个 payload 对象（架构规则 1）。
    */
   /**
-   * bash 终态发布（双通道）：`message.bashResult` live 帧（core bashResultEffect 构造
-   * bashExecution entry 入流，live 侧维持不变）+ chat-log `entry` 记录（T-b2，api.md 登记表
-   * bash_execution 行——随 agent_settled flush 追加，快照 fold 与 records 回放都经它得到
-   * bash 行，export(log) ≡ 文件重放含 bash_execution）。
-   *
-   * 记录载荷 = 与 pi 落盘同构的 message entry（role:'bashExecution'；探针 ①：exclude 也写
-   * entry）。经 bus.appendChatLogRecord 只入日志不广播（live 帧已承担显示，广播即双行）。
-   * key = bashKey（与 bash_start 记录同键，折叠派生据此判定执行态是否已收尾）。
+   * bash 终态发布：`message.bashResult` live 帧（core bashResultEffect 构造 bashExecution
+   * entry 入流，live 侧维持不变）。pi 已把同构的 bashExecution message 行落盘（RPC 完成即
+   * 追加），重同步后的 bash 行由尾读确认承载——live 帧只承担瞬态显示，不另记日志副本。
    */
-  private publishBashResult(sessionId: string, data: PendingBashResultData, bashKey?: string): void {
-    const entry: BashExecutionLogEntry = {
-      type: 'message',
-      id: `bash-${randomTokenSuffix()}`,
-      parentId: null,
-      timestamp: new Date(data.timestamp).toISOString(),
-      message: {
-        role: 'bashExecution',
-        command: data.command,
-        output: data.output,
-        exitCode: data.exitCode,
-        cancelled: data.cancelled,
-        truncated: data.truncated,
-        excludeFromContext: data.excludeFromContext,
-        timestamp: data.timestamp,
-        ...(data.fullOutputPath !== undefined ? { fullOutputPath: data.fullOutputPath } : {}),
-      },
-    }
+  private publishBashResult(sessionId: string, data: PendingBashResultData): void {
     this.bus?.publish(sessionId, { type: 'message.bashResult' as const, payload: { sessionId, ...data } })
-    this.deps.appendChatLogEntry?.(sessionId, entry, bashKey ?? '')
   }
 
   /**

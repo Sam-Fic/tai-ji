@@ -488,7 +488,8 @@ export type PiTranslatedEvent =
   | { kind: 'agent-settled' }
   /**
    * compaction 生命周期结束（pi compaction_end）—— interpreter 唯一驱动 compaction 全部前端态：
-   * - result 真值（成功）→ message.compactionSummary + applyContextUpdate + session.compacted + 复位 occupancy.compacting
+   * - result 真值（成功）→ applyContextUpdate + session.compacted + 复位 occupancy.compacting
+   *   （分界行 live 投影由尾读确认的 compaction entry 承载，filelog-retire 退役专用帧）
    * - 无 errorMessage 真值（aborted）→ session.compacted（不带 error，前端 flush queue）+ 复位
    * - errorMessage 真值（failed）→ session.compacted{error} + message.error 对话流提示 + 复位
    *
@@ -497,22 +498,6 @@ export type PiTranslatedEvent =
    * 孤儿 end 容错：overflow 早退路径无 preceding start，end handler 复位对「本来就 false 的 occupancy.compacting」幂等无害。
    */
   | { kind: 'compaction-end'; reason: string; result?: unknown; aborted: boolean; errorMessage?: string }
-  /**
-   * chat-log 记录追加（只入日志、无 live 帧；T-b2，api.md 记录种类登记表 `entry` 行）。
-   *
-   * 服务对象 = 「文件侧有 entry、live 侧无专任记录帧」的事实源：pi `entry_appended`
-   * （extension appendEntry / virtual model state / boundary draft / _omitRecoveryAttempt /
-   * cache warmer 五处来源）、`message_end{system}`（工具集变更消息，reducer no-op 不显示）、
-   * `compaction_end` 的 compaction entry、`thinking_level_changed` / `session_info_changed`。
-   * entry 即文件 entry 原文形态（{ type, parentId, timestamp, ... }）——快照 fold 与
-   * `recordsSince` 回放都以它为准，export(log) ≡ 文件重放由此成立。
-   *
-   * 不入驻 bus 广播：该类记录的文件侧事实在 live 侧各有专任帧承载显示
-   * （custom_message → message.customStart、compaction → message.compactionSummary、
-   * bash_execution → message.bashResult），广播即双入流；投影经「快照 fold + 记录回放」
-   * 单通路交付（拉为主，ADR-0097）。
-   */
-  | { kind: 'chat-log-entry'; entry: unknown; key?: string }
   /**
    * session-trace 增量路径触发信号（design D4 / A33）—— pi 无「每次 append 都广播」的 entry
    * 事件，改用现存事件作触发：message_end / agent_settled / entry_appended（pi 原始事件名）

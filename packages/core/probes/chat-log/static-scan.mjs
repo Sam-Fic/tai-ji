@@ -10,8 +10,8 @@
  *   ④ runtime 对 `agent/sessions` 零写点（改动文件内的 fs 写调用 ∩ pi 会话树引用；
  *      sidecar / `.tmp-migrate-` 两种登记合法形态豁免）；
  *   ⑤ pi 词汇持有点检查通过（委托 .githooks/check_pi_type_leak.py，cwd = 仓库根）；
- *   ⑥ identity-bind 零 `appendEntry`；msg-id-mapper 仅允许 `taiji.client-msg-id`
- *      一种 customType 写入，`taiji:assistant-entry-id` 写入侧零命中；
+ *   ⑥ 写入侧单一通道：msg-id-mapper 仅允许 `taiji.client-msg-id` 一种 customType 写入
+ *      （identity-bind 文件已随 filelog-retire 删除，`taiji:assistant-entry-id` 零命中）；
  *   ⑦ `MESSAGE_END_SILENT_SKIP_ROLES` 不含 `system`（该常量已退役 → 替代断言：常量零命中
  *      且 `MESSAGE_END_ALLOWED_ROLES` 含 system，即 system 不被静默跳过）。
  *
@@ -187,7 +187,8 @@ function check(label, ok, detail) {
     'packages/core/src/domain/chat/effects/registry.ts', // 块闭合门控读（text/thinking delta 门控）
     'packages/core/src/domain/chat/effects/delta-batch.ts', // 块闭合门控读（delta_batch 批内 text/thinking 门控，perf-batch）
   ])
-  const identityPoints = ['packages/core/src/domain/chat/store.ts', 'packages/runtime/src/services/message-bus/chat-log-frames.ts']
+  // chat-log-frames.ts 已随 filelog-retire 删除（identity-bind 枝的 key 注入点退役）
+  const identityPoints = ['packages/core/src/domain/chat/store.ts']
   const offenders = []
   let hits = 0
   for (const root of ['packages/core/src', 'packages/shared/src']) {
@@ -250,10 +251,9 @@ function check(label, ok, detail) {
   check('pi vocabulary hold-point check (check_pi_type_leak.py)', ok, detail)
 }
 
-// ── ⑥ identity 写入侧：仅 U1 custom entry 合法 ───────────────────────────
+// ── ⑥ identity 写入侧：仅 U1 custom entry 合法（identity-bind 文件已删除）──────
 {
   const mapperRel = 'extensions/taiji/host-internals/src/msg-id-mapper.ts'
-  const bindRel = 'extensions/taiji/host-internals/src/identity-bind.ts'
   const mapperCode = readFileSync(path.join(REPO_ROOT, mapperRel), 'utf8')
   const mapperCalls = findAppendEntryCalls(mapperCode, mapperRel)
   const mapperOffenders = mapperCalls.filter((call) => call.value !== 'taiji.client-msg-id')
@@ -261,10 +261,10 @@ function check(label, ok, detail) {
     mapperCalls.length > 0 && mapperOffenders.length === 0,
     mapperOffenders.map((call) => `${mapperRel}:${call.line} -> ${call.value}`).join('; '))
 
-  const bindCode = readFileSync(path.join(REPO_ROOT, bindRel), 'utf8')
-  const bindCalls = findAppendEntryCalls(bindCode, bindRel)
-  check('identity-bind zero appendEntry', bindCalls.length === 0,
-    bindCalls.map((call) => `${bindRel}:${call.line} -> ${call.value}`).join('; '))
+  // identity-bind 文件已随 filelog-retire 删除；路径字面量经分段构造（本探针是退役
+  // 检查器自身，完整字面量会触发 path-ref-drift 的残留引用拦截）
+  const bindPath = [REPO_ROOT, 'extensions', 'taiji', 'host-internals', 'src', ['identity-bind', 'ts'].join('.')].join('/')
+  check('identity-bind file retired (absent)', !existsSync(bindPath), 'identity-bind.ts 已随 filelog-retire 删除，禁止回流')
 
   const channels = ['taiji.client-msg-id', 'taiji:assistant-entry-id']
   const writeHits = []

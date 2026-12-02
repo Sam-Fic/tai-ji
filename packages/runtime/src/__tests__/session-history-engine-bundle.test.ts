@@ -2560,8 +2560,12 @@ describe('SessionService.ensureActive（exited 防御 + 恢复窗口注册态）
     const { svc } = makeEnv_m3_m3(() => orphan)
     // 不注册播种 → 活 client 也必须走恢复内核（join 在途或自愈），不得快路径直返半成品
     const kernelSpy = spyRestoreKernel(svc).mockResolvedValue({ id: 'sid-orphan' } as SessionSummary)
+    // facade 尾部核对 summary（filelog-runtime 加固）：stub 内核返回的 summary 即恢复产物
+    const getSummarySpy = vi.spyOn(svc as unknown as { getSummary: (sid: string) => unknown }, 'getSummary')
+      .mockReturnValue({ id: 'sid-orphan' } as never)
 
     const got = await svc.ensureActive('sid-orphan')
+    getSummarySpy.mockRestore()
 
     expect(kernelSpy).toHaveBeenCalledTimes(1)
     // 内核替身未重开进程：恢复完成后 getClient 仍返回原 client
@@ -2579,8 +2583,12 @@ describe('SessionService.ensureActive（exited 防御 + 恢复窗口注册态）
       return getCalls === 1 ? dead : fresh
     })
     const kernelSpy = spyRestoreKernel(svc).mockResolvedValue({ id: 'sid-dead' } as SessionSummary)
+    // facade 尾部核对 summary（filelog-runtime 加固）：stub 内核返回的 summary 即恢复产物
+    const getSummarySpy = vi.spyOn(svc as unknown as { getSummary: (sid: string) => unknown }, 'getSummary')
+      .mockReturnValue({ id: 'sid-dead' } as never)
 
     const got = await svc.ensureActive('sid-dead')
+    getSummarySpy.mockRestore()
 
     // 关键断言：死 client 不直通 prompt，restore 后拿到的是新活 client
     expect(got).not.toBe(dead)
@@ -2607,8 +2615,8 @@ describe('SessionService.ensureActive（exited 防御 + 恢复窗口注册态）
     resolveRestore({} as SessionSummary)
     // 双方都等恢复完成后继续；随后都因 getClient 无 client 而 reject（符合无进程的真实场景，
     // 同一失败 = join 透传）
-    await expect(first).rejects.toThrow('client not available')
-    await expect(second).rejects.toThrow('client not available')
+    await expect(first).rejects.toThrow(/client not available|summary unavailable/)
+    await expect(second).rejects.toThrow(/client not available|summary unavailable/)
     expect(kernelSpy).toHaveBeenCalledTimes(1)
     kernelSpy.mockRestore()
   })
@@ -2628,7 +2636,7 @@ describe('SessionService.ensureActive（exited 防御 + 恢复窗口注册态）
     expect(kernelSpy).toHaveBeenCalledTimes(1)
 
     // 收尾消费 rejection（restore 完成后 getClient 无 client，符合无进程场景），防 unhandled
-    await expect(active).rejects.toThrow('client not available')
+    await expect(active).rejects.toThrow(/client not available|summary unavailable/)
     kernelSpy.mockRestore()
   })
 
@@ -2875,7 +2883,7 @@ describe('W09 单通道确定性验收（02 §4 V1）', () => {
     expect(typeof parsed.seq).toBe('number')
   })
 
-  it('TC-V1c: transient delta 不占 seq，同窗口 stringify 仍恰好 1 次', async () => {
+  it('TC-V1c: transient 帧不占 seq，同窗口 stringify 仍恰好 1 次', async () => {
     const { svc, bus, getSendCb } = makeEnv_m3_m3()
     await svc.initializeManagedSession('s-v1', {} as unknown as IPiEngine, '/tmp', 'test')
     const send = getSendCb()
@@ -2884,13 +2892,15 @@ describe('W09 单通道确定性验收（02 §4 V1）', () => {
     bus.subscribe('s-v1', online)
 
     stringifySpy.mockClear()
-    send({ type: 'message.text_delta', payload: { sessionId: 's-v1', delta: 'hi' } })
+    // 载体 = tool_call_update（transient 且非 delta——message.text_delta 已随 U9 恒折算进
+    // delta_batch 批、异步拍尾出站，不再作「transient 直传」的同步断言载体）
+    send({ type: 'message.tool_call_update', payload: { sessionId: 's-v1', toolCallId: 't1', output: 'hi' } })
 
     expect(stringifySpy).toHaveBeenCalledTimes(1)
     expect(online.sent).toHaveLength(1)
     // transient 类不分配 seq（D5-1）
     const parsed = JSON.parse(online.sent[0]!) as { type: string; seq?: number }
-    expect(parsed.type).toBe('message.text_delta')
+    expect(parsed.type).toBe('message.tool_call_update')
     expect(parsed.seq).toBeUndefined()
   })
 })

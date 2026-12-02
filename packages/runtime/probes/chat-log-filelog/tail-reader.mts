@@ -10,7 +10,7 @@ import type { ServerMessage } from '@taiji/shared'
 import { TailReader } from '../../src/services/session/tail-reader.js'
 import { scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '../../src/services/session/tail-reader-file.js'
 import { digestOf, frameRoleAndDigest, lineMatchesPending, messageRole } from '../../src/services/session/tail-reader-frame.js'
-import { buildTailReaderSnapshotView } from '../../src/services/session-log/session-log-service.js'
+import { buildFileLogSnapshotView } from '../../src/services/session/file-log-service.js'
 import { verifySessionLeafAfterReply } from '../../src/transport/session-leaf-verify.js'
 import type { ChatLogSnapshotView, SessionChatLogPort } from '../../src/services/ports/session-chat-log.js'
 
@@ -416,7 +416,7 @@ async function snapshotReadPolicy(): Promise<void> {
     append(file, entry('large-leaf', null, 'assistant', 'x'.repeat(TAIL_READ_INLINE_MAX_BYTES + 1024)))
     append(file, entry('leaf-tail', 'large-leaf', 'assistant', 'tail'))
     reader.tick()
-    const cut = buildTailReaderSnapshotView(reader.snapshot({ includeOversizeBodies: false, checkIdentity: false }), 0)
+    const cut = buildFileLogSnapshotView(reader.snapshot({ includeOversizeBodies: false, checkIdentity: false }))
     const published: ServerMessage[] = []
     const originalParse = JSON.parse
     let parsedLarge = false
@@ -479,7 +479,7 @@ function leafVerification(): void {
   append(file, left)
   append(file, right)
   reader.tick()
-  const cut = buildTailReaderSnapshotView(reader.snapshot(), 0)
+  const cut = buildFileLogSnapshotView(reader.snapshot())
   const pathBeforeVerify = reader.pathVersion.n
   const calls: Array<string | undefined> = []
   const port: SessionChatLogPort = {
@@ -546,7 +546,7 @@ function leafVerification(): void {
         nullHarness.reader.tick()
         append(nullFile, entry('null-root', null, 'user', 'root'))
         nullHarness.reader.tick()
-        const nullCut = buildTailReaderSnapshotView(nullHarness.reader.snapshot(), 0)
+        const nullCut = buildFileLogSnapshotView(nullHarness.reader.snapshot())
         const nullPublished: ServerMessage[] = []
         await verifySessionLeafAfterReply('probe', nullCut, {
           chatLog: {
@@ -569,7 +569,7 @@ function leafVerification(): void {
         append(branchFile, entry('branch-left', 'branch-root', 'assistant', 'left'))
         append(branchFile, entry('branch-right', 'branch-root', 'assistant', 'right'))
         branchHarness.reader.tick()
-        const branchCut = buildTailReaderSnapshotView(branchHarness.reader.snapshot(), 0)
+        const branchCut = buildFileLogSnapshotView(branchHarness.reader.snapshot())
         const branchPathBefore = branchHarness.reader.pathVersion.n
         const branchPublished: ServerMessage[] = []
         await verifySessionLeafAfterReply('probe', branchCut, {
@@ -597,7 +597,7 @@ function leafVerification(): void {
 function headerOnly(): void {
   const file = newFile()
   const { reader } = harness(file)
-  const cut = buildTailReaderSnapshotView(reader.snapshot(), 0)
+  const cut = buildFileLogSnapshotView(reader.snapshot())
   equal(cut.messages.length, 0, 'header-only snapshot is empty')
   const calls: Array<string | undefined> = []
   return verifySessionLeafAfterReply('probe', cut, {

@@ -12,7 +12,7 @@
  * 纯契约层验证；runtime 读取编排（history-reader）与 renderer 消费点引用同一类型定义。
  */
 import { describe, it, expect, expectTypeOf } from 'vitest'
-import type { ChatLogNoticeDiagnostics, ClientMessageMap, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType, SessionLogRecord } from '../protocol'
+import type { ChatLogNoticeDiagnostics, ClientMessageMap, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType } from '../protocol'
 // 跨包可达性：index.ts 对 protocol.ts 是显式 allowlist（非 export *），协议联合经包根
 // 入口 re-export（ServerMessageType 在 allowlist 内）——下游消费方按同形状导入。
 import type { ServerMessageType as ServerMessageTypeFromRoot } from '../index'
@@ -54,17 +54,15 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
       truncated: boolean
       loadedTurns: number
       totalTurnsEstimate: number
-      epoch?: number
       watermark?: number
       pathVersion?: PathVersion
       leafEntryId?: string | null
       windowStartOrdinal?: number
-      anchorEntryId?: string | null
       inflight?: InflightSnapshot
       pending?: Message[]
-      notices?: Array<NoticeRecord | SessionLogRecord>
+      notices?: NoticeRecord[]
       noticeDiagnostics?: ChatLogNoticeDiagnostics
-      fileChanges?: Array<FileChangeRecord | SessionLogRecord>
+      fileChanges?: FileChangeRecord[]
       prepend?: boolean
     }>()
     // 最小合法响应（最近窗口空页形态——零 turn 兼容分支的协议承载）
@@ -90,5 +88,16 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
   it('退役负向断言：缓存就绪通知帧名不在 ServerMessageType（经包根入口同步核对——回流即 Extract 命中非 never 编译红）', () => {
     expectTypeOf<Extract<ServerMessageType, RetiredFrameName>>().toEqualTypeOf<never>()
     expectTypeOf<Extract<ServerMessageTypeFromRoot, RetiredFrameName>>().toEqualTypeOf<never>()
+  })
+
+  it('退役负向断言：bind / epoch / modelSwitch / compactionSummary 帧名不在 ServerMessageType（filelog-retire 退役，回流即编译红）', () => {
+    // 帧名以模板字面量类型拼接持有（源码零完整字面量，与上方 RETIRED_SEGMENTS 同口径）
+    type RetiredChatFrame =
+      | `message.${'bind'}`
+      | `message.${'epoch'}`
+      | `message.${'modelSwitch'}`
+      | `message.${'compactionSummary'}`
+    expectTypeOf<Extract<ServerMessageType, RetiredChatFrame>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<ServerMessageTypeFromRoot, RetiredChatFrame>>().toEqualTypeOf<never>()
   })
 })

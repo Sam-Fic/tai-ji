@@ -371,49 +371,6 @@ interface AgentEndRuntimeExtras {
   diagnostics?: Record<string, unknown>
   errorMessage?: string
   content?: unknown
-  /** host-internals identity-bind 的 message_end 替换钩子写入消息体的 durable key（user / assistant）。 */
-  taijiMsgId?: string
-  /** host-internals identity-bind 的 agent_end 钩子按对象身份补齐的 pi entry id（user / assistant / toolResult）。 */
-  taijiEntryId?: string
-}
-
-/** 读消息体上的非空字符串字段（host-internals identity-bind 钩子产物）。 */
-function readIdentityField(message: unknown, field: 'taijiMsgId' | 'taijiEntryId'): string | undefined {
-  const v = (message as Record<string, unknown> | undefined)?.[field]
-  return typeof v === 'string' && v !== '' ? v : undefined
-}
-
-/**
- * `message.bind` 记录帧构造（chat-log identity-bind 枝，api.md「协议帧」表）。
- *
- * 来源 = public `agent_end` 帧 `messages[*]`：host-internals 的 message_end 替换钩子写
- * `taijiMsgId`（durable key）、agent_end 钩子按对象身份补 `taijiEntryId`（pi entry id）。
- * 两者齐备才产一条 bind（key = durableKey，分区内至多一次）。
- *
- * 零命中（有 taijiMsgId 无 taijiEntryId = 身份查找未命中 / 扩展旧版）→ 不产 bind + warn：
- piEntryId 留空到重启前，不按 timestamp / responseId / 正文猜（design.md 契约要点 6）。
- */
-function bindFrames(event: PiAgentEndEvent, sid: string): PiTranslatedEvent[] {
-  const frames: PiTranslatedEvent[] = []
-  for (const message of event.messages) {
-    const durableKey = readIdentityField(message, 'taijiMsgId')
-    if (durableKey === undefined) continue
-    const piEntryId = readIdentityField(message, 'taijiEntryId')
-    if (piEntryId === undefined) {
-      console.warn(
-        `[EventAdapter] agent_end message without taijiEntryId — bind skipped (identity lookup miss) sid=${sid} durableKey=${durableKey}`,
-      )
-      continue
-    }
-    frames.push({
-      kind: 'message',
-      message: {
-        type: 'message.bind' as ServerMessageType,
-        payload: { sessionId: sid, durableKey, piEntryId, source: 'agent-end' },
-      },
-    })
-  }
-  return frames
 }
 
 /**
@@ -573,9 +530,6 @@ function handleAgentEnd(event: PiAgentEndEvent, sid: string): PiTranslatedEvent[
     // [chat-log T-b2] 回合级提示 notice 记录帧（停止 / 截断）——排在 turn-end 之后，
     // interpreter 先发 message.complete + message.turn_complete 再发本帧，记录序与呈现序一致。
     ...agentEndNoticeFrames(sid, stopReason, willRetry),
-    // [chat-log identity-bind] durable key → pi entry id 绑定记录帧（排在 notice 之后：
-    // bind 是顺序门控豁免类、按 durableKey 幂等 upsert，可先于其 message_end 记录到达）
-    ...bindFrames(event, sid),
   ]
 }
 
@@ -1345,17 +1299,11 @@ function handleMessageEnd(event: PiMessageEndEvent, sid: string): PiTranslatedEv
     )
     return [{ kind: 'noop' }]
   }
-  // [chat-log T-b2] pi 1.0.0 system role（系统提示词 / 工具集变更的持久化消息）：入日志为
-  // entry 记录，不下发 live 帧（reducer case 'system' no-op，对话流不显示；下发只会让消费方
-  // 多走一次空派发）。export(log) ≡ 文件重放由此含 system（api.md 登记表 / C#5）。
+  // pi 1.0.0 system role（系统提示词 / 工具集变更的持久化消息）：不下发 live 帧
+  //（reducer case 'system' no-op，对话流不显示；下发只会让消费方多走一次空派发）。
+  // 文件行由尾读器在 turn_complete 拍统一确认（无待确认项可配对，走未配对缓冲）。
   const isSystemSilent = !isCustom && msg.role === 'system'
-  if (isSystemSilent) {
-    const tsMs = Date.now()
-    return [{
-      kind: 'chat-log-entry',
-      entry: { type: 'message', parentId: null, timestamp: new Date(tsMs).toISOString(), message: msg },
-    }]
-  }
+  if (isSystemSilent) return [{ kind: 'noop' }]
   // [chat-flow-consistency D3 修正] 合成 entry.timestamp = 到达时刻（≈ pi appendMessage 落盘
   // 时刻），不用 msg.timestamp——pi 的 message 级 timestamp 是消息开始时刻（faux 更早：播种
   // 即预创建），而 JSONL entry 级 timestamp 是追加时刻（≈ 产出结束，session-entry-mapper
@@ -1369,13 +1317,9 @@ function handleMessageEnd(event: PiMessageEndEvent, sid: string): PiTranslatedEv
     timestamp: new Date(tsMs).toISOString(),
     message: msg as PiMessageEntry['message'],
   }
-  // [chat-log identity-bind] durable key = host-internals message_end 替换钩子写进消息体的
-  // `taijiMsgId`（随 entry 持久化，api.md「消息体字段」节）：user = clientUuid（`u-<36hex>`
-  // 带标记 / `m-<uuid>` 无标记）、assistant = `a-<uuid>`。顶层冗余字段便于消费方读取
-  // （core bind 分支按它回填 piEntryId），同时作为 user 记录的 key（live key 同值——
-  // user 帧原本不带 key，记录键为空；assistant 的 live key 由 interpreter 的 messageId 携带）。
-  // 缺省（旧版 / 扩展未装）= 该消息未绑定，消费方 warn 一次后按 live key 处理，不猜。
-  const durableKey = readIdentityField(msg, 'taijiMsgId')
+  // user 消息的 live key（`u-<clientUuid>`）由 interpreter 在 message_end 转发前经
+  // user-key-registry 的内容摘要队列消费注入（D-31：delivery 提交侧登记）；assistant 的
+  // live key 同点由 currentMessageId 携带。身份不再依赖消息体字段（identity-bind [HISTORICAL] 退役）。
   const events: PiTranslatedEvent[] = [{
     kind: 'message',
     message: {
@@ -1383,7 +1327,6 @@ function handleMessageEnd(event: PiMessageEndEvent, sid: string): PiTranslatedEv
       payload: {
         sessionId: sid,
         entry,
-        ...(durableKey !== undefined ? { key: durableKey, durableKey } : {}),
       },
     },
   }]
@@ -1595,9 +1538,6 @@ function handleSessionInfoChanged(event: PiSessionInfoChangedEvent, sid: string)
         payload: { sessionId: sid, name: event.name },
       },
     },
-    // 记录形态镜像 pi 落盘的 session_info entry（session-manager appendSessionInfo：
-    // {type:'session_info', id, parentId, timestamp, name}）——reducer default no-op 不显示。
-    { kind: 'chat-log-entry', entry: { type: 'session_info', parentId: null, timestamp: new Date().toISOString(), name: event.name } },
   ]
 }
 
@@ -1611,9 +1551,6 @@ function handleThinkingLevelChanged(event: PiThinkingLevelChangedEvent, sid: str
     // 事件路径不触碰该缓存；前端即时更新走下方 session.thinkingLevelSet 帧
     { kind: 'thinking-level', level },
     { kind: 'message', message: { type: 'session.thinkingLevelSet', payload: { sessionId: sid, level } } },
-    // 记录形态镜像 pi 落盘的 thinking_level_change entry（agent-session.js:2026-2028 仅在
-    // 变化时 append + emit）——reducer default no-op 不显示。
-    { kind: 'chat-log-entry', entry: { type: 'thinking_level_change', parentId: null, timestamp: new Date().toISOString(), level } },
   ]
 }
 
@@ -1658,7 +1595,8 @@ function handleCompactionStart(event: PiCompactionStartEvent, _sid: string): PiT
  * result 类型已收紧为 PiCompactionResult（M5，S5），interpreter 运行时读 summary/tokensBefore/estimatedTokensAfter。
  */
 function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTranslatedEvent[] {
-  const result = event.result
+  // compaction entry 的 live 投影由尾读确认承载（pi 在 emit 前已 appendCompaction 落盘），
+  // 本事件只驱动 compaction 终态编排。
   return [
     {
       kind: 'compaction-end',
@@ -1666,18 +1604,6 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
       result: event.result,
       aborted: event.aborted,
       ...(event.errorMessage !== undefined ? { errorMessage: event.errorMessage } : {}),
-    },
-    {
-      kind: 'chat-log-entry',
-      entry: {
-        type: 'compaction',
-        parentId: null,
-        timestamp: new Date().toISOString(),
-        ...(result?.summary !== undefined ? { summary: result.summary } : {}),
-        ...(result?.firstKeptEntryId !== undefined ? { firstKeptEntryId: result.firstKeptEntryId } : {}),
-        ...(result?.tokensBefore !== undefined ? { tokensBefore: result.tokensBefore } : {}),
-        ...(result?.details !== undefined ? { details: result.details } : {}),
-      },
     },
   ]
 }
@@ -1698,14 +1624,9 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
  */
 function handleEntryAppended(event: PiEntryAppendedEvent, _sid: string): PiTranslatedEvent[] {
   const entry = event.entry as { type?: unknown; customType?: unknown } | null
-  // 记录化先于 customType 收窄：任何形态完好的 entry 都入日志（customType typeof 收窄只
-  // 约束下方失效信号——来源是 extension 第三方代码，对齐 handleMessageStart 先例）。
-  const events: PiTranslatedEvent[] = entry === null || typeof entry !== 'object'
-    ? []
-    : [{ kind: 'chat-log-entry', entry }]
-  if (!entry || entry.type !== 'custom' || typeof entry.customType !== 'string') return events.length > 0 ? events : [{ kind: 'noop' }]
-  events.push({ kind: 'record-entry-appended', customType: entry.customType })
-  return events
+  // entry 本体经尾读确认进投影（文件行直通），本事件只产失效信号。
+  if (!entry || entry.type !== 'custom' || typeof entry.customType !== 'string') return [{ kind: 'noop' }]
+  return [{ kind: 'record-entry-appended', customType: entry.customType }]
 }
 
 /**

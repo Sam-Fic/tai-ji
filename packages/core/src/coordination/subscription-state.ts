@@ -413,15 +413,10 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
       if (typeof msg.seq === 'number') replayedSeqs.add(msg.seq)
     }
 
-    // [chat-log T-a1] records：会话日志记录帧回放（seq > fromSeq 的 chat 事实记录，替代
-    // ring 作为 chat 记录的回放源；runtime 侧随 log-runtime 枝落地）。经同一 replay dispatcher
-    // 进入 routeInbound 管线：seqGate 去重 + dispatchSession → chat 侧 applyRecord 顺序门控
-    // （seq ≤ 水位 no-op / 缺段待缺缓冲 / 豁免类幂等 upsert）。gap=true 时 records 为空
-    //（runtime 契约：必须以整张快照替换，回放集收敛由随后的 session.history 快照承担）。
-    for (const msg of reply.records ?? []) {
-      replay(sessionId, msg)
-      if (typeof msg.seq === 'number') replayedSeqs.add(msg.seq)
-    }
+    // [chat-log filelog] entries：序号 > fromOrdinal 的活跃路径 entry 确认（直接读文件）。
+    // 经同一 replay dispatcher 进入 routeInbound 管线：dispatchSession → chat 侧 applyRecord
+    // 按 ordinal 幂等接纳。gap=true 时 entries 为空（runtime 契约：必须以整张快照替换，
+    // 回放集收敛由随后的 session.history 快照承担）。
     if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
 
     // stateSnapshot（wave:remove-bandaids）：全部 state topic 的 last-value 数组（topic 清单
@@ -449,9 +444,8 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
     const existingNow = subscriptionStates.get(sessionId)
     const prevLastSeen = existingNow?.lastSeenSeq ?? 0
     const maxSnapshotSeq = reply.snapshot.reduce((max, m) => (typeof m.seq === 'number' && m.seq > max ? m.seq : max), 0)
-    const maxRecordsSeq = (reply.records ?? []).reduce((max, m) => (typeof m.seq === 'number' && m.seq > max ? m.seq : max), 0)
     const maxStateSnapshotSeq = reply.stateSnapshot.reduce((max, m) => (typeof m.seq === 'number' && m.seq > max ? m.seq : max), 0)
-    const lastSeenSeq = Math.max(reply.lastSeq, maxSnapshotSeq, maxRecordsSeq, maxStateSnapshotSeq, prevLastSeen)
+    const lastSeenSeq = Math.max(reply.lastSeq, maxSnapshotSeq, maxStateSnapshotSeq, prevLastSeen)
     // gap 簿记清理：基线已覆盖的条目（<= lastSeenSeq）此后由常规 seq 去重接管，无独立
     // 价值，清理防慢增长；超前条目保留（live gap dispatch 的消息可能晚于本 reply 的
     // lastSeq，仍需簿记去重直到下次收敛/递进覆盖）。无残留时不写字段（state 形状最小）。

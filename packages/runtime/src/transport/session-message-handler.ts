@@ -133,8 +133,8 @@ export interface SessionHandlerContext extends MessageHandlerContext {
     /**
      * chat-log 会话日志端口（T-b1，docs/chat-log/api.md）：快照切源 / 记录回放 /
      * session.logDump 导出的转发侧。可选成员形态对齐 listSessions 先例——缺省仅出现在
-     * 测试最小 mock 中，此时全部 chat-log 字段按「无日志」降级（history epoch 0 文件
-     * 直读、subscribe records 空、logDump 空记录）。
+     * 测试最小 mock 中，此时 chat-log 字段按「无尾读状态」降级（subscribe 空确认、
+     * logDump 空记录）。
      */
     readonly chatLog?: SessionChatLogPort
     getPiEntries?(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined>
@@ -155,7 +155,7 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * chat-log 会话日志端口（T-b1，docs/chat-log/api.md）：快照切源 / 记录回放 / logDump
    * 导出的消费侧。可选成员（与 backgroundTasks / getPlanState 同族）——组合根保证注入，
    * 缺省仅出现在测试最小 mock 中，此时全部 chat-log 字段按「无日志」降级
-   * （history epoch 0 文件直读、subscribe records 空）。
+   * （subscribe 空确认、logDump 空记录）。
    */
   chatLog?: SessionChatLogPort
   /**
@@ -203,8 +203,6 @@ const CHAT_FACT_FRAME_TYPES: ReadonlySet<string> = new Set([
   'message.tool_call_start',
   'message.tool_call_end',
   'message.tool_call_update',
-  'message.bind',
-  'message.epoch',
   'message.notice',
   'message.turn_complete',
   'message.file_changes',
@@ -224,7 +222,7 @@ const CHAT_FACT_FRAME_TYPES: ReadonlySet<string> = new Set([
  *
  * 每个重同步入口（session.history / session.subscribe 回复）一条 info 级结构化日志：
  * callsite + reason（T-c：触发路径，请求体可选字段，缺省归一 'unspecified'）+ sessionId +
- * epoch / watermark / pathVersion / leafEntryId + 确认数 / notice 数 / 消息数 / 在飞计数 / gap。
+ * watermark / pathVersion / leafEntryId + 确认数 / notice 数 / 消息数 / 在飞计数 / gap。
  * 不记正文与图片（同一行内恒无 message 体）。
  *
  * 出口 = console.info：infra/logger 的 console monkey-patch 把它 tee 到同一份落盘日志
@@ -235,17 +233,14 @@ function logChatLogResync(
   facts: {
     reason: ResyncReason
     sessionId: string
-    epoch?: number
     watermark: number
     pathVersion?: { instance: string; n: number }
     leafEntryId?: string | null
     windowStartOrdinal?: number
-    anchorEntryId?: string | null
     inflight: number
     inflightBlocks: number
     inflightTools: number
     messages?: number
-    records?: number
     confirms?: number
     pending?: number
     notices?: number
@@ -309,7 +304,7 @@ export class SessionMessageHandler {
     // chat-log T-b1 验收 / 诊断 RPC：只读导出会话日志有序段（reply 同名）。
     'session.logDump': (msg, ws) => this.handleSessionLogDump(msg, ws),
     // chat-log T-b2：客户端发起的对话流提示行（mobile 壳 appendActionNotice 六类动作通知）
-    // → runtime 产 notice 记录并发布（reply 携带分配的 seq / epoch / key）。
+    // → runtime 产 notice 记录并发布（reply 携带分配的 key）。
     'notice.append': (msg, ws) => this.handleNoticeAppend(msg, ws),
     // chat-log perf-batch（P4）：思考链按需拉正文——reply 为 from:0 全量体，并把该连接的
     // 后续 message.delta_batch 标记为携带该块 delta（出站过滤，见 bus.subscribeBody）。
@@ -538,7 +533,7 @@ export class SessionMessageHandler {
     // 确保新 session 已入列表 + reply 已发出（前端可据 newSessionId 跳转）。
     // [chat-log T-b2] fork 成功反馈行记录化（api.md 登记表 notice 行 / 对账表
     // ForkNotice 行）：发布从全局 broadcast 改为 bus.publish(srcSessionId)——提示行归属源
-    // session 日志，随其快照与 records 回放（原全局广播无 session 归属，重同步靠碰运气）。
+    // 尾读器提示记录，随其快照提示段回放（原全局广播无 session 归属，重同步靠碰运气）。
     // 原帧保留（renderer useForkNoticeFeed 的 transient feed 消费方归后续枝迁移）。
     this.ctx.broadcast({
       type: 'session.forkNotice',
@@ -879,23 +874,21 @@ export class SessionMessageHandler {
     // ── chat-log T-b1（api.md 挂点「快照切 W」）：已种子化 session 的快照只从日志切
     // （W 捕获与 fold 在 chatLog.snapshot() 的同一同步段内完成——P13，本分支自切源到
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
-    // 未种子化（未激活 / 种子失败 / create·fork 尚未首次 history）= epoch 0 文件直读。
+    // 尾读状态建立前的 cursor 翻页段 = 文件直读。
     if (cursor === undefined) {
       // [chat-log filelog F-12] 请求的 limitTurns / maxBytes 透传快照装配——静默丢弃会让
       // 调用方请求的窗口参数失效（恒回落默认预算）；导航后重建的推送快照沿用同一窗口。
       const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { limitTurns, maxBytes, includeOversizeBodies: true, checkIdentity: true })
       if (cut !== undefined) {
-        // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
-        // 消息数与在飞计数。
+        // 重同步诊断记录（docs/chat-log-filelog/api.md「配置」节：恒开、不记正文）：
+        // callsite + sid + W/leaf + 消息数与在飞计数。
         logChatLogResync('session.history', {
           reason,
           sessionId,
-          epoch: cut.epoch,
           watermark: cut.watermark,
           pathVersion: cut.pathVersion,
           leafEntryId: cut.leafEntryId,
           windowStartOrdinal: cut.windowStartOrdinal,
-          anchorEntryId: cut.anchorEntryId,
           messages: cut.messages.length,
           confirms: cut.watermark + 1,
           pending: cut.pending?.length ?? 0,
@@ -926,11 +919,9 @@ export class SessionMessageHandler {
     logChatLogResync('session.history', {
       reason,
       sessionId,
-      epoch: 0,
       watermark,
       pathVersion,
       leafEntryId: null,
-      anchorEntryId: null,
       messages: messages.length,
       confirms: chatLog === undefined ? messages.length : watermark + 1,
       inflight: 0,
@@ -946,18 +937,11 @@ export class SessionMessageHandler {
       truncated: history.truncated,
       loadedTurns: history.loadedTurns,
       totalTurnsEstimate: history.totalTurnsEstimate,
-      // 文件直读快照（未激活 session / 前缀翻页段）：无日志、无水位语义。
-      epoch: 0,
+      // 文件直读快照（cursor 前缀翻页段）：无水位语义；pathVersion 只读携带，不推进水位。
       watermark,
       pathVersion,
       windowStartOrdinal,
-      // [chat-log T-b2] 锚点由生产侧给出（core 的 snapshotAnchor 只读本字段，T-a1 的
-      // 「无锚回退窗口首条身份」已删）：窗口被截断（truncated=true）时锚 = 窗口首条消息的
-      // 文件侧身份，消费方据此保留锚前已加载页；未截断 / 翻页前缀段无锚（整体替换语义）。
-      anchorEntryId: cursor === undefined && history.truncated && messages.length > 0
-        ? (messages[0]!.piEntryId ?? messages[0]!.id)
-        : null,
-      inflight: { blocks: [], tools: [] },
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
       ...(cursor !== undefined ? { prepend: true } : {}),
     })
   }
@@ -1218,31 +1202,21 @@ export class SessionMessageHandler {
     // session.snapshot 推送 / leaf 重建同一禁令；显式 session.history 是超阈值正文的唯一
     // 按需读路径）——includeOversizeBodies:false，超阈值消息经重连后的 history 刷新回填。
     const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: false, checkIdentity: true })
-    const fileLog = cut?.pathVersion !== undefined
     let entries: import('@taiji/shared').ConfirmedEntry[] = []
-    let records: ServerMessage[] = []
-    if (fileLog && chatLog !== undefined) {
+    if (cut !== undefined) {
       snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
       const windowStart = cut.windowStartOrdinal ?? 0
       const effectiveFrom = fromOrdinal ?? windowStart - 1
       if (fromOrdinal !== undefined && fromOrdinal < windowStart) gap = true
-      entries = gap ? [] : chatLog.entriesSince?.(sessionId, effectiveFrom) ?? []
-    } else if (cut !== undefined && fromSeq !== undefined && fromSeq < cut.anchorSeq) {
-      gap = true
-      records = gap ? [] : (chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? [])
-    } else {
-      records = chatLog?.recordsSince(sessionId, fromSeq ?? 0) ?? []
+      entries = gap ? [] : chatLog?.entriesSince?.(sessionId, effectiveFrom) ?? []
     }
     logChatLogResync('session.subscribe', {
       reason,
       sessionId,
-      epoch: cut?.epoch,
       watermark: cut?.watermark ?? 0,
       pathVersion: cut?.pathVersion,
       leafEntryId: cut?.leafEntryId,
       windowStartOrdinal: cut?.windowStartOrdinal,
-      anchorEntryId: cut?.anchorEntryId,
-      records: records.length,
       confirms: entries.length,
       pending: cut?.pending?.length ?? 0,
       notices: cut?.notices.length ?? 0,
@@ -1261,16 +1235,12 @@ export class SessionMessageHandler {
       stateSnapshot: result.stateSnapshot,
       lastSeq: result.lastSeq,
       gap,
-      records,
       entries,
-      epoch: cut?.epoch ?? 0,
       watermark: cut?.watermark ?? 0,
       pathVersion: cut?.pathVersion,
       leafEntryId: cut?.leafEntryId,
       windowStartOrdinal: cut?.windowStartOrdinal,
-      inflight: cut?.inflight ?? (fileLog
-        ? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
-        : { blocks: [], tools: [] }),
+      inflight: cut?.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
       pending: cut?.pending ?? [],
       notices: cut?.notices ?? [],
       noticeDiagnostics: cut?.noticeDiagnostics,
@@ -1281,9 +1251,9 @@ export class SessionMessageHandler {
   }
 
   /**
-   * session.logDump（chat-log T-b1，api.md「命令」节）：只读导出日志有序段全部记录
-   * （含 seq / epoch / kind / key），供 export(log) ≡ 文件重放对照与 bind 核对。
-   * 未种子化 session = epoch 0 空记录（现状语义，不报错）。
+   * session.logDump（docs/chat-log-filelog/api.md「命令」节）：只读导出尾读器状态
+   * （游标字节偏移、确认序列、待确认消息、键别名表），供「确认序列 ≡ 文件行」对照与诊断。
+   * 无尾读状态 = 空确认序列（现状语义，不报错）。
    */
   private async handleSessionLogDump(msg: Extract<ClientMessage, { type: 'session.logDump' }>, ws: WsType): Promise<void> {
     const { sessionId, sinceOrdinal } = msg.payload
@@ -1297,10 +1267,6 @@ export class SessionMessageHandler {
         confirms: [],
         pending: [],
         aliases: [],
-        epoch: 0,
-        anchorEntryId: null,
-        anchorSeq: 0,
-        records: [],
       }
     return this.ctx.reply(ws, msg.id, 'session.logDump', dump)
   }
@@ -1310,8 +1276,8 @@ export class SessionMessageHandler {
    * 产 notice 记录并发布。只允许 kind 'mobile-action'（taiji 自产提示由 runtime 自己产，
    * 不经本 RPC）；其余 kind 显式拒绝（invalid_payload），不静默接受越权帧。
    *
-   * 语义保持（api.md）：同 runtime 生命周期内可得（记录进 SessionLog，随 records 回放），
-   * runtime 重启后随文件重种子消失（pi 无对应 entry，一次性通知语义，U10）。
+   * 语义保持（docs/chat-log-filelog/api.md）：同 runtime 生命周期内可得（提示记录随快照
+   * 提示段回放），runtime 重启后消失（pi 无对应 entry，一次性通知语义，U10）。
    *
    * mobile 壳接线归 resync-entries 枝——本段只落 RPC 与 runtime 侧记录化。
    */
@@ -1335,8 +1301,7 @@ export class SessionMessageHandler {
       }
     }
     const chatLog = this.ctx.sessionService.chatLog
-    const tailReady = chatLog !== undefined
-      && (chatLog.hasTailState !== undefined ? chatLog.hasTailState(sessionId) : (chatLog.dump(sessionId).epoch ?? 0) > 0)
+    const tailReady = chatLog?.hasTailState?.(sessionId) ?? false
     if (chatLog === undefined || !tailReady) {
       return this.ctx.sendError(ws, NOTICE_APPEND_LOG_UNAVAILABLE, 'notice.append requires an initialized session tail reader', msg.id, { sessionId })
     }
@@ -1345,7 +1310,7 @@ export class SessionMessageHandler {
       // messageBus 未注入（理论不可达——组合根保证）：显式失败不留静默（失败要出声）。
       return this.ctx.sendError(ws, 'notice_append_unsupported', 'message bus not available', msg.id, { sessionId })
     }
-    const afterOrdinal = chatLog.watermark?.(sessionId) ?? chatLog.dump(sessionId).watermark
+    const afterOrdinal = chatLog.watermark?.(sessionId) ?? 0
     const frame = buildNoticeFrame(sessionId, {
       kind: 'mobile-action',
       text,
@@ -1383,8 +1348,8 @@ export class SessionMessageHandler {
    * （思考链点开）。reply = `{ from: 0, text, closed }` 全量体；此后该连接的
    * `message.delta_batch` 携带该块 delta（出站过滤，bus.subscribeBody）。
    *
-   * 读侧 = SessionLog 的 W 时刻在飞块全量体（InflightTracker）。无日志 / 块不在场（已定稿
-   * 清理）→ `closed: true` + 空 text：调用方以 block_end / message_end 记录为准。
+   * 读侧 = InflightTracker 的 W 时刻在飞块全量体。无尾读状态 / 块不在场（已定稿清理）→
+   * `closed: true` + 空 text：调用方以 block_end / message_end 为准。
    */
   private async handleBodySubscribe(msg: Extract<ClientMessage, { type: 'body.subscribe' }>, ws: WsType): Promise<void> {
     const { sessionId, key, contentIndex } = msg.payload

@@ -8,7 +8,7 @@ import { effectScope } from 'vue'
 import { createChatStore } from '../../../core/src/domain/chat/store.js'
 import type { SnapshotMeta } from '../../../core/src/domain/chat/store-types.js'
 import { TailReaderRegistry } from '../../src/services/session/tail-reader-registry.js'
-import { SessionLogService } from '../../src/services/session-log/session-log-service.js'
+import { FileLogService } from '../../src/services/session/file-log-service.js'
 import { SessionMessageHandler, type SessionHandlerContext } from '../../src/transport/session-message-handler.js'
 
 const SID = 'cursor-contract-session'
@@ -31,11 +31,7 @@ try {
     isActive: () => true,
   })
   tailReaders.ensure(SID).tick()
-  const chatLog = new SessionLogService({
-    tailReaders,
-    scanner: { readSeedEntries: async () => ({ entries: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }) },
-    seq: { reserveSeq: () => 0 },
-  })
+  const chatLog = new FileLogService({ tailReaders })
   const historyMessages: Message[] = entries.slice(0, 2).map((entry, index) => ({
     id: entry.id,
     piEntryId: entry.id,

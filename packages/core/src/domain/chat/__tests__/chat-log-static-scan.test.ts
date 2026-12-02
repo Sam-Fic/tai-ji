@@ -5,13 +5,11 @@ import { findAppendEntryCalls } from '../../../../../../scripts/lib/chat-log-ast
 const root = new URL('../../../../../../', import.meta.url)
 const read = (relative: string): string => readFileSync(new URL(relative, root), 'utf8')
 
-describe('chat-log static-scan 身份不变量（B6/C6）', () => {
-  it('msg-id-mapper 仅写 U1 custom entry，identity-bind 零 appendEntry', () => {
+describe('chat-log static-scan 身份不变量（filelog-retire 后）', () => {
+  it('msg-id-mapper 仅写 U1 custom entry（identity-bind 已删，无第二写入点）', () => {
     const mapper = read('extensions/taiji/host-internals/src/msg-id-mapper.ts')
     expect(findAppendEntryCalls(mapper, 'msg-id-mapper.ts').map((call) => call.value))
       .toEqual(['taiji.client-msg-id'])
-    const identityBind = read('extensions/taiji/host-internals/src/identity-bind.ts')
-    expect(findAppendEntryCalls(identityBind, 'identity-bind.ts')).toEqual([])
   })
 
   it('方括号、可选调用与本文件常量参数均识别为 appendEntry', () => {

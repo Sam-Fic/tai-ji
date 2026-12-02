@@ -1913,15 +1913,12 @@ export type ServerMessageType =
   // 两字段 additive：旧消费方忽略即退化为原行为。`message.delta_batch` 的 Delta 是同族形态。
   | 'message.thinking_start' | 'message.thinking_end'
   | 'message.tool_call_start' | 'message.tool_call_end'
-  // chat-log 方案 A 新帧（docs/chat-log/api.md「协议帧」表；log-core 段契约前移，runtime
-  // 生产点随 log-runtime / perf-batch 枝落地；core 侧 log-core 段只路由不消费）：
+  // chat-log 文件即日志新帧（docs/chat-log-filelog/api.md「协议帧」表）：
   // - block_end：块闭合全量体（pi text_end/thinking_end 时点）
-  // - bind：durable key → pi entry id 绑定（identity-bind 枝实装）
-  // - epoch：日志纪元翻转（runtime 重启 / restore / revoke / branch）
   // - notice：taiji 自产提示行记录化（skill/fork/compacting/停止截断/崩溃恢复/mobile-action 等）
   // - turn_complete：回合级终态记录（取代 core hasNaturalTurnEnd 本地态）
-  // - delta_batch：每 event-loop 拍批（transient 不进日志；perf-batch 枝实装）
-  | 'message.block_end' | 'message.bind' | 'message.epoch' | 'message.notice' | 'message.turn_complete'
+  // - delta_batch：每 event-loop 拍批（transient 提示帧；perf-batch 枝实装）
+  | 'message.block_end' | 'message.notice' | 'message.turn_complete'
   | 'message.delta_batch' | 'message.entry_appended'
   | 'message.bashStart' | 'message.bashResult' | 'message.bashAborted'
   | 'message.complete' | 'message.error' | 'message.status'
@@ -2041,8 +2038,7 @@ export type ServerMessageType =
   | 'extension:widget' | 'extension:widgetGui' | 'extension:notify'
   | 'extension:setEditorText'
   | 'extension:requestsInvalidated'
-  | 'message.compactionSummary' | 'message.branchSummary'
-  | 'message.modelSwitch'
+  | 'message.branchSummary'
   | 'message.auto_retry_start' | 'message.auto_retry_end'
   | 'message.stream_error'
   | 'message.stream_warn'
@@ -2858,19 +2854,6 @@ export interface Progress {
   chars: number
 }
 
-/**
- * 会话日志记录的 wire 形态（session.logDump reply；api.md「存储」节 LogRecord）。
- * payload = 记录载荷（帧 payload 或文件 entry 原样——调用方负责脱敏）；
- * key = 帧级幂等键（live key / toolCallId），'' = 未绑定（user 无 taijiMsgId 形态）。
- */
-export interface SessionLogRecord {
-  seq: number
-  epoch: number
-  kind: string
-  key: string
-  payload: unknown
-}
-
 /** chat-log 快照 notice 字节预算裁剪诊断；dropped* 只描述本次快照省略量。 */
 export interface ChatLogNoticeDiagnostics {
   droppedCount: number
@@ -3163,38 +3146,32 @@ export interface ServerMessageMapBase {
   //   snapshot 受 subscribe RPC 的 fromSeq 增量过滤影响，stateSnapshot 是 last-value 语义不受影响。
   // lastSeq：当前 per-session seq 计数器值，renderer 记为 lastSeenSeq 做 gap 检测基线。
   // gap：fromSeq 早于 ring 最旧 seq（旧消息已被 FIFO 淘汰）时 true，renderer 需全量重新拉取而非增量 backfill。
-  // ── chat-log 方案 A（docs/chat-log/api.md；全部可选以兼容旧 runtime reply）──
-  // records：日志中 seq > fromSeq（首订无 fromSeq 时 seq > 0）的记录帧（含 seq、epoch、key），
-  // 替代 ring 作为 chat 事实记录的回放源；snapshot 保留 ring 内非 chat 生命周期帧。
-  // epoch/watermark/inflight：订阅时点的日志纪元 / 水位 / 在飞块（消费方据此建立折叠基线；
-  // gap=true 时 records 为空、必须以整张快照（session.history）替换）。
-  // notices（chat-log T-f F7）：驻留窗内 seq ≤ W 的 notice 记录（按 seq 升序），与
-  // session.history reply 同字段同语义（投影收敛入口 = history 快照；records 回放里 seq ≤ W
-  // 的 notice 记录被消费方 no-op 门挡下，不二次投影）。
+  // ── 文件即日志（docs/chat-log-filelog/api.md「命令」节）──
+  // entries：序号 > fromOrdinal 的活跃路径 entry（直接读文件，不经 ring）；
+  // snapshot 保留 ring 内非对话生命周期帧。
+  // watermark/inflight：订阅时点的文件尾序号 / 在飞块（消费方据此建立折叠基线）。
+  // notices / fileChanges：提示记录与变更集记录段，与 session.history reply 同字段同语义。
   'session.subscribe': {
     snapshot: ServerMessage[]
     stateSnapshot: ServerMessage[]
     lastSeq: number
     gap?: boolean
-    records?: ServerMessage[]
     entries?: ConfirmedEntry[]
-    epoch?: number
     watermark?: number
     pathVersion?: PathVersion
     leafEntryId?: string | null
     windowStartOrdinal?: number
-    // [chat-log filelog F05] 文件即日志分支的整张快照段（与 session.history reply 同构）：
-    // 消费方在 ordinal 订阅路径以 session.snapshot 整体替换——gap / runtime 重启 / 路径变更
-    // 的校正单点；旧 runtime reply 缺省（可选项保持兼容）。
+    // 整张快照段（与 session.history reply 同构）：消费方在 ordinal 订阅路径以
+    // session.snapshot 整体替换——gap / runtime 重启 / 路径变更的校正单点。
     messages?: Message[]
     truncated?: boolean
     loadedTurns?: number
     totalTurnsEstimate?: number
     inflight?: InflightSnapshot
     pending?: Message[]
-    notices?: Array<NoticeRecord | SessionLogRecord>
+    notices?: NoticeRecord[]
     noticeDiagnostics?: ChatLogNoticeDiagnostics
-    fileChanges?: Array<FileChangeRecord | SessionLogRecord>
+    fileChanges?: FileChangeRecord[]
   }
   // session.commands：pi 扩展命令列表（fetchAndBroadcastCommands 广播）
   // sourceInfo 透传自 pi get_commands 的 RpcSlashCommand（SKILL.md / extension 文件路径等），可选（旧消费方向后兼容）
@@ -3438,24 +3415,9 @@ export interface ServerMessageMapBase {
   // （gen-stats.ts，设计 §3.4 唯一权威）。无值编码纪律 [HISTORICAL] 与 context.update 同源：
   // null = 无数据，0 = 真实测量值，禁止 ?? 0 编码（0 物理上可能是真值，null/0 必须可区分）。
   'session.stats_update': GenStatsFrame
-  // message.compactionSummary：上下文压缩摘要（compact 执行后推送，进对话流作 SystemNotice）。
-  // runtime event-interpreter 从 pi compaction_end 事件的 CompactionResult 提取 summary/
-  // tokensBefore 合成广播（live 帧与重载翻译同一条 reducer，C1 分界行实时化）。
-  // 前端 chat-message-effects 把它渲染成 system 消息（SystemNotice.vue「上下文已压缩」）。
-  'message.compactionSummary': { sessionId: string; summary?: string; tokensBefore?: number; timestamp?: number }
-  // message.modelSwitch：模型切换信号（chat-flow-v2）。pi setModel 成功且模型真实变化后，
-  // host-internals 扩展经隐藏 custom message 送达 runtime，runtime 广播本帧；前端合成
-  // model_change entry 喂同一 reducer（重开侧读 pi 落盘的 model_change entry，两路同形）。
-  // previous* = pi model_select 事件携带的切换前模型：pi 在新建会话时落盘的初始 model_change
-  // 不经事件送达前端，实时侧没有会话基线时靠它补上（缺省 = 扩展未带，此时首条只记基线）。
-  'message.modelSwitch': {
-    sessionId: string
-    provider?: string
-    modelId: string
-    previousProvider?: string
-    previousModelId?: string
-    timestamp?: number
-  }
+  // [chat-log filelog] message.compactionSummary / message.modelSwitch 已退役（docs/
+  // chat-log-filelog/api.md「协议帧」表「退役（对话投影职责）」行）：压缩与模型切换行统一由
+  // pi 落盘的 compaction / model_change entry 经尾读确认喂 applyEntry 承载，与重放同一路径。
   // session.state_changed：session 级状态变更（model.switch 成功后推送，含新 modelId + 当前
   // thinkingLevel）。前端据 modelId/thinkingLevel 同步 Composer 工具条。thinkingLevel optional
   // （未设置时省略）。
@@ -3739,38 +3701,33 @@ export interface ServerMessageMapBase {
     truncated: boolean
     loadedTurns: number
     totalTurnsEstimate: number
-    // ── 文件即日志（docs/chat-log-filelog/api.md；旧 epoch 字段仅兼容旧 runtime）──
-    epoch?: number
+    // ── 文件即日志（docs/chat-log-filelog/api.md「命令」节）──
     // watermark：文件尾序号；pathVersion 区分 runtime 换代与活跃路径变更。
     watermark?: number
     pathVersion?: PathVersion
     leafEntryId?: string | null
     windowStartOrdinal?: number
-    // anchorEntryId：旧 runtime 锚点兼容；新快照整体替换，不读取本字段。
-    anchorEntryId?: string | null
     // inflight：W 时刻在飞块全量体 + 运行中工具输出尾窗（runtime 已 ⊕ 进 messages，本字段
     // 供消费方辨识在飞块 / 工具尾窗门控）。
     inflight?: InflightSnapshot
     pending?: Message[]
-    // notices（chat-log T-f F7）：驻留窗内 `seq ≤ W` 的 notice 记录（按 seq 升序）。notice
-    // 不产 entry（fold 只折叠 entry 体），快照整体替换会抹掉投影里的提示行——消费方在替换
-    // 后按序应用这些 notice（core applySnapshot 复用 notice-record 单源投影，seq 计入已应用
-    // 基线，随后的 records 回放不二次投影）。缺省 / 空数组 = 无提示记录。
-    notices?: Array<NoticeRecord | SessionLogRecord>
+    // notices：提示记录段（按 afterOrdinal 升序）。notice 不产 entry，快照整体替换会抹掉
+    // 投影里的提示行——消费方在替换后按序应用（core applySnapshot 复用 notice-record 单源
+    // 投影）。缺省 / 空数组 = 无提示记录。
+    notices?: NoticeRecord[]
     // noticeDiagnostics：notice 段按累计字节预算裁剪的显式诊断（缺省 = 未裁剪）。
     noticeDiagnostics?: ChatLogNoticeDiagnostics
-    // fileChanges（chat-log T-i R3）：驻留窗内 `seq ≤ W` 的 file_changes 记录（按 seq 升序）。
-    // 变更集卡是该记录的派生态（按 messageId/hostKey 挂载），快照整体替换会抹掉挂载、records
-    // 回放又被 fromSeq 门挡下（重连后 fromSeq ≥ W）——消费方在替换后按序应用这些记录（core
-    // applySnapshot 复用 file_changes effect 单点，seq 计入已应用基线）。缺省 / 空数组 = 无。
-    fileChanges?: Array<FileChangeRecord | SessionLogRecord>
+    // fileChanges：变更集记录段（按 afterOrdinal 升序）。变更集卡是该记录的派生态
+    // （按 messageId/hostKey 挂载），快照整体替换会抹掉挂载——消费方在替换后按序应用
+    // （core applySnapshot 复用 file_changes effect 单点）。缺省 / 空数组 = 无。
+    fileChanges?: FileChangeRecord[]
     // prepend：true = messages 是 cursor 之前的一页（前缀段，不进序号空间；watermark/pathVersion 不变）。
     prepend?: boolean
   }
   'session.snapshot': ServerMessageMapBase['session.history']
-  // session.logDump（chat-log 方案 A 验收 / 诊断 RPC，docs/chat-log/api.md「命令」节）：
-  // 只读导出日志有序段全部记录（含 key / seq / kind），供 export(log) ≡ 文件重放对照；
-  // 正文原样（调用方负责脱敏）。日志不存在 = epoch 0 空记录（未激活 session 现状语义）。
+  // session.logDump（诊断 RPC，docs/chat-log-filelog/api.md「命令」节）：只读导出尾读器
+  // 状态（游标字节偏移、确认序列、待确认消息、键别名表），供「确认序列 ≡ 文件行」对照；
+  // 正文原样（调用方负责脱敏）。超阈值行遵守 ConfirmedEntry 契约，省略 entry。
   'session.logDump': {
     sessionId: string
     watermark: number
@@ -3780,18 +3737,14 @@ export interface ServerMessageMapBase {
     confirms?: ConfirmedEntry[]
     pending?: Message[]
     aliases?: Array<{ entryId: string; key: string }>
-    notices?: Array<NoticeRecord | SessionLogRecord>
-    fileChanges?: Array<FileChangeRecord | SessionLogRecord>
-    epoch?: number
-    anchorEntryId?: string | null
-    anchorSeq?: number
-    records?: SessionLogRecord[]
+    notices?: NoticeRecord[]
+    fileChanges?: FileChangeRecord[]
   }
   // body.subscribe reply：按需拉取的块正文（from 恒 0 = 全量体；closed = 块已闭合）。
   'body.subscribe': { sessionId: string; key: string; contentIndex: number; type: 'text' | 'thinking'; from: 0; text: string; closed: boolean }
-  // notice.append（chat-log 方案 A，docs/chat-log/api.md「命令」节）：reply 与 request 不同名
+  // notice.append（docs/chat-log-filelog/api.md「命令」节）：reply 与 request 不同名
   // （request 是「发起记录」、reply 是「记录身份三件套」，供调用方按 key 幂等收敛本地行）。
-  'notice.append': { sessionId: string; seq?: number; epoch?: number; key: string; afterOrdinal?: number }
+  'notice.append': { sessionId: string; key: string; afterOrdinal?: number }
   // session.switched：session.switch 的成功 reply（wave:perf-w20 R-11 瘦身——switch reply 不再
   // 无条件全量 getHistory 塞 messages，被驱逐 session 切回走显式 session.history RPC（全量），
   // LRU 内切回本就零请求）。renderer switchSession 返回 void 不读 payload，历史消费路径是
@@ -3956,11 +3909,10 @@ export interface ServerMessageMapBase {
     details?: Record<string, unknown>
     display?: boolean
   }
-  // message.message_start（chat-log 方案 A 收紧登记，原为 Record<string, unknown> 占位）：
-  // 在飞占位记录帧。messageId = 旧字段名（interpreter currentMessageId，兼容期保留）；
-  // key = runtime 分配的 live key a-<uuid>（新契约，旧名 messageId 改名目标）；可选 seq/epoch
-  // = 日志序号与纪元（runtime 记录化后携带）。
-  'message.message_start': { sessionId: string; messageId?: string; key?: string; seq?: number; epoch?: number }
+  // message.message_start（提示帧，docs/chat-log-filelog/api.md「协议帧」表）：
+  // 在飞占位提示帧。messageId = 旧字段名（interpreter currentMessageId，兼容期保留）；
+  // key = runtime 分配的 live key a-<uuid>。顶层传输 seq 由总线出站层携带（仅供 ack/合并）。
+  'message.message_start': { sessionId: string; messageId?: string; key?: string }
   // ── W21 entry 形态实时 feed（data-source-governance P3.3）──
   // message.message_end：pi message_end 事件重构的 message entry（user/assistant/toolResult/custom
   // 的持久化触发点，agent-session.ts:545-561），实时路径与文件重放（get_entries）喂同一个
@@ -3973,32 +3925,17 @@ export interface ServerMessageMapBase {
   // 消息帧携带（翻译层同步附加）；user/toolResult/custom 帧不带。文件重放路径（get_entries）
   // 无此字段——翻译层产物不入 PiMessageEntry（保持其 pi SessionEntry 结构镜像定位），
   // 锚点挂在帧顶层。
-  'message.message_end': { sessionId: string; entry?: PiMessageEntry; messageId?: string; seq?: number; epoch?: number; key?: string; durableKey?: string; piEntryId?: string; ordinal?: number; entryId?: string }
+  'message.message_end': { sessionId: string; entry?: PiMessageEntry; messageId?: string; key?: string; piEntryId?: string; ordinal?: number; entryId?: string }
   /** 文件行确认；对话事实不占总线 seq、不进 ring。 */
   'message.entry_appended': { sessionId: string; ordinal: number; entryId: string; key?: string; entry?: PiEntry; type?: string }
-  // ── chat-log 方案 A：新增记录帧（docs/chat-log/api.md「协议帧」表；runtime 生产点随
-  // log-runtime 枝落地，log-core 段契约前移 + core 侧只路由）──
-  // message.bind：durable key → pi entry id 的 1:1 绑定（api.md「协议帧」表；来源 =
-  // public agent_end 帧 messages[*].taijiEntryId，identity-bind 枝的 runtime 生产点）。
-  // 顺序门控豁免、按 durableKey 幂等 upsert（可先于其 message_end 记录到达 → 待缺缓冲）。
-  // source 取值连字符形态（taiji 侧判别值约定，同 PiTranslatedEvent 的 'turn-end' /
-  // 'compaction-end'）：api.md 该字段写的是 'turn_end' | 'agent_end'，此处按「taiji 自有
-  // 判别值不与 pi 事件名同形」的既有约定取连字符——pi 词汇泄漏检查第 3 项以字符串完整值
-  // 比对词表，同形值会在 shared / services 全域误报。
-  'message.bind': { sessionId: string; seq: number; epoch: number; durableKey: string; piEntryId: string; source: 'turn-end' | 'agent-end' }
   // message.block_end：块闭合全量体（pi text_end / thinking_end 时点）；消费方置
   // textFinalized=true（展示派生）。
-  'message.block_end': { sessionId: string; seq?: number; epoch?: number; key: string; contentIndex: number; type: 'text' | 'thinking'; text: string }
-  // message.epoch：日志纪元翻转（runtime 重启 / restore / revoke / branch）：消费方丢弃本地
-  // 投影与记录缓冲，以随后的快照整体替换；旧 epoch 帧一律忽略。
-  'message.epoch': { sessionId: string; seq: number; epoch: number; reason: 'runtime-restart' | 'restore' | 'revoke' | 'branch' }
-  // message.notice：taiji 自产提示行记录化（原 liveOnly system 直插 / 碰运气回放 → 记录）：
-  // 随快照与 records 回放，投影按 seq 折叠、key 幂等；同 runtime 生命周期内切回 / 重连可得，
-  // runtime 重启后随文件重种子消失（一次性通知语义）。
+  'message.block_end': { sessionId: string; key: string; contentIndex: number; type: 'text' | 'thinking'; text: string }
+  // message.notice：taiji 自产提示记录（提示记录，docs/chat-log-filelog/api.md「协议帧」表）：
+  // key 幂等；afterOrdinal = 挂载位置（锚定消息尚未确认时 = 当前水位，挂到持久层尾部）；
+  // 同 runtime 生命周期内切回 / 重连可得，runtime 重启后消失（一次性通知语义）。
   'message.notice': {
     sessionId: string
-    seq?: number
-    epoch?: number
     afterOrdinal?: number
     key: string
     kind: 'pi-respawn' | 'stream-warn' | 'stream-error' | 'turn-stopped' | 'turn-truncated' | 'skill' | 'fork' | 'compacting-reason' | 'mobile-action'
@@ -4008,24 +3945,23 @@ export interface ServerMessageMapBase {
   }
   // message.turn_complete：回合级终态记录（取代 core hasNaturalTurnEnd 本地态）：回合级
   // isGenerating 收尾与「迟到 aborted 不追加提示」由记录顺序派生；willRetry=true 为 attempt
-  // 级终态（不收尾、不出提示行）。seq 恒晚于本回合全部 tool 记录（agent_end 翻译点在 run 末尾）。
-  'message.turn_complete': { sessionId: string; seq?: number; epoch?: number; key: string; reason: 'stop' | 'aborted' | 'error'; stopReason?: string; willRetry?: boolean }
-  // message.delta_batch：每 event-loop 拍批（transient 不进日志、不分配 seq；perf-batch 枝实装）：
-  // records 走 seq 门控，deltas 走偏移门控（block.len === from 才追加），progress 只更新进度 chip。
-  'message.delta_batch': { sessionId: string; epoch?: number; records?: ServerMessage[]; deltas?: Delta[]; progress?: Progress[] }
+  // 级终态（不收尾、不出提示行）。按 turnKey 幂等。
+  'message.turn_complete': { sessionId: string; key: string; reason: 'stop' | 'aborted' | 'error'; stopReason?: string; willRetry?: boolean }
+  // message.delta_batch：每 event-loop 拍批（transient 提示帧；perf-batch 枝实装）：
+  // deltas 走偏移门控（block.len === from 才追加），progress 只更新进度 chip。
+  // 顶层传输 seq 由总线出站层携带（仅供 client.ack 与出站合并，core 对话规则不读）。
+  'message.delta_batch': { sessionId: string; deltas?: Delta[]; progress?: Progress[] }
   // message.tool_call_start：tool_execution_start 重构的 toolCall entry 形态（替换直译平铺
   // payload——overlay 挂 running toolCall 从 entry 读取）。contentIndex/messageId 由
-  // event-interpreter 从缓存补齐（产出顺序锚点 + 挂载目标）；turnId 恒缺省（值填充归
-  // fix-chat-flow-order 分组 wave）。
-  'message.tool_call_start': { sessionId: string; entry: PiToolCallEntryForm; seq?: number; epoch?: number; key?: string; hostKey?: string }
+  // event-interpreter 从缓存补齐（产出顺序锚点 + 挂载目标）；key = toolCallId，hostKey =
+  // 所属 assistant 的 live key。提示帧：顶层传输 seq 由总线出站层携带（仅供 ack/合并）。
+  'message.tool_call_start': { sessionId: string; entry: PiToolCallEntryForm; key?: string; hostKey?: string }
   // message.tool_call_end：tool_execution_end 重构的 toolResult message entry 形态。
   // entry.message.content 是 plugin hook 改写后的工具产出（string 或 content block 数组，
   // 与 pi 持久化 toolResult entry 同构）；isError/details 透传。前端 registry 喂
   // applyEntry（toolResult 窗口局部配对回填）+ overlay 收尾。
-  // ── chat-log 方案 A 记录帧字段（可选，兼容旧 runtime）：seq/epoch = 日志序号与纪元；
-  // key = toolCallId（幂等 upsert 键）；hostKey = 所属 assistant 的 live key。seq = runtime
-  // 发布序（hook / diff 链 await 之后分配），消费方顺序门控豁免（按 key 幂等 upsert）。
-  'message.tool_call_end': { sessionId: string; entry: PiMessageEntry; seq?: number; epoch?: number; key?: string; hostKey?: string }
+  // key = toolCallId（幂等 upsert 键）；hostKey = 所属 assistant 的 live key。
+  'message.tool_call_end': { sessionId: string; entry: PiMessageEntry; key?: string; hostKey?: string }
 
   // ── backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）──
   // 后台命令侧边栏：3 个 RPC 回执 + 1 个 session 级变更广播；全部必带 sessionId（架构规则 7）。
