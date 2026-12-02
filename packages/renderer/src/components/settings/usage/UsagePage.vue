@@ -58,10 +58,6 @@
       <p v-if="data.sessionCount > 0" class="mt-[6px] text-[length:var(--text-sm)] text-neutral-mid">{{ t('settings.usage.emptyScanned', { count: data.sessionCount }) }}</p>
     </div>
 
-    <!-- 深度分析区块（账本口径）：**独立于上方扫描口径的加载/空/错误态**——账本正是为
-         「会话已删但历史仍在」而存在，扫描到 0 个会话时它仍可能有数据（如已删会话的历史） -->
-    <UsageAnalysisSection v-if="!loading" class="mt-[16px]" />
-
     <!-- 数据态 -->
     <template v-else-if="data && agg">
       <!-- 摘要登记清单行 -->
@@ -309,6 +305,11 @@
         </div>
       </GroupCard>
     </template>
+
+    <!-- 深度分析区块（账本口径）：放在上方 v-if/v-else-if 链之外（链内插入会把后续
+         v-else-if 挂到新链上，数据态永不渲染）。账本正是为「会话已删但历史仍在」而
+         存在，扫描到 0 个会话时它仍可能有数据（如已删会话的历史） -->
+    <UsageAnalysisSection v-if="!loading" class="mt-[16px]" />
   </div>
 </template>
 

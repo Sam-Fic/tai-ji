@@ -33,6 +33,14 @@
     {
       "file": "packages/extension-protocol/src/extensions/plan/consumers.md",
       "reason": "纯文档（契约消费方清单），非可执行源码，不在任何测试加载范围"
+    },
+    {
+      "file": "packages/core/src/transport/mock/index.ts",
+      "reason": "手工维护的 mock transport 面（settings-transport-stub 的 mock 侧装配，12 域固定值应答）——无独立行为语义可测（真实链路由各域单测覆盖），同 resources/plugins vitest 装配文件的「结构性不可达面」形态"
+    },
+    {
+      "file": "packages/core/src/transport/api/domains/usage.ts",
+      "reason": "usage 域 transport API 装配点（接口→transport 委托一行式，无决策逻辑）——决策在 core domain/usage（usage-analysis-math 全测）与 runtime handler（探针组覆盖）；同 runtime/src/index.ts 组合根装配先例"
     }
   ]
 }

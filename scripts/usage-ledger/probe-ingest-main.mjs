@@ -19,13 +19,14 @@ const write = (usageInput) => writeFileSync(sessionPath, [
 ].map((l) => JSON.stringify(l)).join('\n') + '\n')
 
 write(1000)
-const { ingestSync, readAllRecords } = await import('../../packages/runtime/src/services/usage/usage-ingest-service.ts')
+const { ingestSync } = await import('../../packages/runtime/src/services/usage/usage-ingest-service.ts')
+const storeMod = await import('../../packages/runtime/src/services/usage/usage-ledger-store.ts')
 const { aggregateAnalysis } = await import('../../packages/core/src/domain/usage/usage-analysis-math.ts')
 let failures = 0
 const check = (n, c, d) => { if (!c) { console.log(`FAIL ${n} ${d ?? ''}`); failures++ } else console.log(`ok   ${n}`) }
 const totalInput = async () => {
-  const all = await readAllRecords()
-  const agg = aggregateAnalysis(all.records, { rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] })
+  const all = (await storeMod.readLedger(undefined)).records
+  const agg = aggregateAnalysis(all, { rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false, sources: ['main', 'subagent', 'workflow', 'zcode'] })
   return agg.totals.input
 }
 

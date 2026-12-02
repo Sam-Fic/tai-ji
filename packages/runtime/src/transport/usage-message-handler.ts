@@ -14,8 +14,9 @@ import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, UsageAnalysisFilter, UsageAnalysisResult } from '@taiji/shared'
 import type { MessageHandlerContext } from './message-context.js'
 import type { UsageStatsService } from '../services/usage/usage-stats-service.js'
-import { aggregateAnalysis } from '@taiji/core/domain/usage/usage-analysis-math'
-import { clearLedger, ingestSync, readAllRecords } from '../services/usage/usage-ingest-service.js'
+import { createAnalysisAggregator } from '@taiji/core/domain/usage/usage-analysis-math'
+import { clearLedger, ingestSync } from '../services/usage/usage-ingest-service.js'
+import { streamLedger } from '../services/usage/usage-ledger-store.js'
 import { toErrorMessage } from '../utils/errors.js'
 
 /** Usage handler 的上下文（共享发消息契约 + UsageStatsService） */
@@ -61,8 +62,18 @@ export class UsageMessageHandler {
         try {
           const filter = normalizeFilter(msg.payload)
           const ingest = await ingestSync()
-          const records = await readAllRecords()
-          const result = aggregateAnalysis(records.records, filter)
+          // 流式两遍聚合（不入内存全量数组：100× 规模 ≈ 537 万条，双数组驻留堆峰值
+          // 超预算一个数量级——审查 AB2）。第一遍建归属表/去重集/世代图，第二遍累积；
+          // 撕裂尾已由 ingestSync 内 readLedger+truncateTail 处理，此处读到的是干净文件。
+          const agg = createAnalysisAggregator(filter)
+          await streamLedger((record) => {
+            if (record.t === 'g') agg.addOwner(record)
+            else agg.noteEvent(record)
+          })
+          await streamLedger((record) => {
+            if (record.t !== 'g') agg.accumulate(record)
+          })
+          const result = agg.finish()
           // 入账计数与解析跳过行数透传（失败必须可见：静默少计与「无用」不可区分）
           const withIngest: UsageAnalysisResult = {
             ...result,
@@ -71,7 +82,7 @@ export class UsageMessageHandler {
               // 含未变化文件，UI 文案「入账 N 个文件」会误导，G3-16）
               files: ingest.counters.appended,
               failedFiles: ingest.counters.failed,
-              skippedLines: ingest.counters.skippedLines + records.skippedLines,
+              skippedLines: ingest.counters.skippedLines,
               errors: 0,
             },
           }

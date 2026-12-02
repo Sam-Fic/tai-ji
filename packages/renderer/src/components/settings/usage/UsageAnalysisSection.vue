@@ -265,16 +265,23 @@ function buildFilter(): UsageAnalysisFilter {
   }
 }
 
+/** 请求序号：快速连续筛选时并发 RPC 乱序返回，陈旧结果不得覆盖新筛选（C-state-16）。 */
+let loadSeq = 0
+
 async function refresh(): Promise<void> {
+  const seq = ++loadSeq
   loading.value = true
   error.value = null
   try {
-    analysis.value = await getSettingsTransport().getUsageAnalysis(buildFilter())
+    const result = await getSettingsTransport().getUsageAnalysis(buildFilter())
+    if (seq !== loadSeq) return // 已有更新请求在途，丢弃陈旧结果
+    analysis.value = result
   } catch (e) {
+    if (seq !== loadSeq) return
     // 失败显式呈现（不静默：错误信息进 error 并渲染在区块上）
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -315,11 +322,15 @@ async function requestClear(): Promise<void> {
   clearing.value = true
   try {
     await getSettingsTransport().clearUsageLedger()
-    await refresh()
-  } finally {
+  } catch (e) {
+    // 清除失败显式呈现（不静默：无 catch 会逃逸成未处理 rejection，错误永不置位，
+    // 合入点审查 BL-6 实证）；失败后不 refresh，保留当前数据避免读已删一半的状态
+    error.value = e instanceof Error ? e.message : String(e)
     clearing.value = false
+    return
   }
-  // 清除失败会让 refresh 抛出并由 refresh 的 catch 呈现（错误进 error 字段渲染）
+  clearing.value = false
+  await refresh()
 }
 
 function fmtTokens(v: number): string {

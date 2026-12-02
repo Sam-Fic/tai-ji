@@ -45,6 +45,9 @@ import {
   getSessionWorkflowDir,
   getSessionWorkflowRunsDir,
   getSessionHistoryIndexFile,
+  getUsageLedgerDir,
+  getSubagentSessionsDir,
+  getZcodeSessionDbPath,
 } from '../paths'
 
 const DATA = '/tmp/taiji-shared-test-data'
@@ -399,5 +402,34 @@ describe('getDataDir prod 值准入守卫（C-proc-26 第二支柱）', () => {
     expect(() =>
       getDataDir({ TAIJI_AGENT_DATA_DIR: PROD_ROOT, TAIJI_AGENT_PACKAGED: 'true' }),
     ).toThrow()
+  })
+})
+
+describe('用量账本与入账源路径推导（usage-ledger）', () => {
+  const ENV = { TAIJI_AGENT_DATA_DIR: '/tmp/probe-paths' } as NodeJS.ProcessEnv
+
+  it('getUsageLedgerDir = <dataDir>/usage-ledger（全局目录，不入 session 存储树）', () => {
+    expect(getUsageLedgerDir(ENV)).toBe(join('/tmp/probe-paths', 'usage-ledger'))
+  })
+
+  it('getSubagentSessionsDir = <piAgentDir>/subagents（旧布局读取面）', () => {
+    expect(getSubagentSessionsDir(ENV)).toBe(join('/tmp/probe-paths', 'agent', 'subagents'))
+  })
+
+  it('getZcodeSessionDbPath 与引擎写侧同源（ZCODE_ISOLATED_DB_SEGMENTS 拼接）', () => {
+    const p = getZcodeSessionDbPath(ENV)
+    expect(p.startsWith(join('/tmp/probe-paths', 'engines', 'zcode'))).toBe(true)
+    expect(p.endsWith('db.sqlite')).toBe(true)
+  })
+
+  it('树内 subagent 会话目录走具名函数（getSessionSubagentSessionsDir）', () => {
+    const sid = '019c0e58-7a11-7d70-bbbb-5f9d1e83a1a1'
+    expect(getSessionSubagentSessionsDir(sid, '/tmp/probe-paths')).toBe(
+      join('/tmp/probe-paths', 'ext-sessions', sid, 'subagents', 'sessions'),
+    )
+  })
+
+  it('树内具名函数对非法 sessionId throw（同域校验防穿越）', () => {
+    expect(() => getSessionSubagentSessionsDir('../escape', '/tmp/probe-paths')).toThrow()
   })
 })

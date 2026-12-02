@@ -28,16 +28,17 @@ const sessionLines = [
 writeFileSync(join(subDir, 'sessions', 's1.jsonl'), sessionLines.map((l) => JSON.stringify(l)).join('\n') + '\n')
 process.env.TAIJI_AGENT_DATA_DIR = dir
 
-const { ingestSync, readAllRecords } = await import('../../packages/runtime/src/services/usage/usage-ingest-service.ts')
+const { ingestSync } = await import('../../packages/runtime/src/services/usage/usage-ingest-service.ts')
+const storeMod = await import('../../packages/runtime/src/services/usage/usage-ledger-store.ts')
 const { aggregateAnalysis } = await import('../../packages/core/src/domain/usage/usage-analysis-math.ts')
 
 let failures = 0
 const check = (n, c, d) => { if (!c) { console.log(`FAIL ${n} ${d ?? ''}`); failures++ } else console.log(`ok   ${n}`) }
 
 const result = await ingestSync()
-const all = await readAllRecords()
-const subEvents = all.records.filter((r) => r.t !== 'g')
-const owners = all.records.filter((r) => r.t === 'g')
+const all = (await storeMod.readLedger(undefined)).records
+const subEvents = all.filter((r) => r.t !== 'g')
+const owners = all.filter((r) => r.t === 'g')
 check('subagent 会话被入账（≥2 条事件）', subEvents.length >= 2, `got ${subEvents.length}`)
 check('归属记录带 src=subagent', owners.some((o) => o.src === 'subagent'))
 check('归属记录带 eng=pi', owners.some((o) => o.eng === 'pi'))
@@ -45,7 +46,7 @@ check('归属记录带 workflow runId（从 records 读取）', owners.some((o) 
 check('工具事件带工具名', subEvents.some((e) => e.t === 't' && e.tn === 'read'))
 
 // 来源分组：workflow（run 非空）与 subagent 分开计入
-const agg = aggregateAnalysis(all.records, {
+const agg = aggregateAnalysis(all, {
   rangeDays: 0, offProv: [], isolate: null, project: null, withThinking: false, withTools: false,
   sources: ['main', 'subagent', 'workflow', 'zcode'],
 })

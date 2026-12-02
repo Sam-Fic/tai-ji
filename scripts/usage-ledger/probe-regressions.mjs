@@ -67,19 +67,19 @@ const check = (id, name, cond, detail) => {
     { type: 'message', timestamp: '2026-12-01T00:04:00.000Z', message: { role: 'assistant', provider: 'model-b', model: 'b', usage: { input: 300 } } },
   ])
   await ingest.ingestSync()
-  const all = await ingest.readAllRecords()
-  const toolRows = all.records.filter((r) => r.t === 't')
-  const owners = new Map(all.records.filter((r) => r.t === 'g').map((o) => [o.ok, o]))
+  const all = (await store.readLedger(undefined)).records
+  const toolRows = all.filter((r) => r.t === 't')
+  const owners = new Map(all.filter((r) => r.t === 'g').map((o) => [o.ok, o]))
   const toolOwner = toolRows.length ? owners.get(toolRows[toolRows.length - 1].o) : null
   check('G3-04', '增量段 toolResult 归属继承（非 unknown）', toolOwner !== null && toolOwner.m !== '(unknown)', `got ${toolOwner?.m}`)
   // ── G3-03：增量段 project 继承 ──
   check('G3-03', '增量段 project 继承（非 unknown）', toolOwner !== null && toolOwner.pr === 'proj', `got ${toolOwner?.pr}`)
   // ── G3-02：增量不产生新键（同一事件只有一个键） ──
-  const msgKeys = all.records.filter((r) => r.t === 'm').map((r) => r.k)
+  const msgKeys = all.filter((r) => r.t === 'm').map((r) => r.k)
   check('G3-02', '增量重扫不产生重复事件键', new Set(msgKeys).size === msgKeys.length, `keys=${msgKeys.join(',')}`)
   // 记录数必须等于源事件数（撞键会让后写入的被去重吃掉，记录变少）
-  const allAfter = await ingest.readAllRecords()
-  const srcEvents = allAfter.records.filter((r) => r.t === 'm').length
+  const allAfter = (await store.readLedger(undefined)).records
+  const srcEvents = allAfter.filter((r) => r.t === 'm').length
   const uniqueMsgKeys = new Set(msgKeys).size
   check('G3-02b', '事件数与唯一键数一致（行号接续未撞键）', srcEvents === uniqueMsgKeys, `events=${srcEvents} keys=${uniqueMsgKeys}`)
 }
@@ -161,11 +161,11 @@ const check = (id, name, cond, detail) => {
 
 // ── F-07 / G3-02：增量行号接续（不因重扫造新键）──
 {
-  const all = await ingest.readAllRecords()
-  const keys = all.records.map((r) => r.k)
+  const all = (await store.readLedger(undefined)).records
+  const keys = all.map((r) => r.k)
   const dupes = keys.filter((k, i) => keys.indexOf(k) !== i)
   check('F-07', '账本无重复记录键（增量接续正确）', dupes.length === 0, `dupes=${dupes.slice(0, 3).join(',')}`)
-  const lineNos = all.records.filter((r) => r.t === 'm').map((r) => Number(r.k.split(':')[2]))
+  const lineNos = all.filter((r) => r.t === 'm').map((r) => Number(r.k.split(':')[2]))
   check('F-07b', '行号为源文件真实行号（连续递增）', new Set(lineNos).size === lineNos.length, `lineNos=${lineNos.join(',')}`)
 }
 
@@ -198,8 +198,8 @@ const check = (id, name, cond, detail) => {
   const p2 = sess('b.jsonl', 'pb')
   writeFileSync(join(base, 'records', 'r2.json'), JSON.stringify({ id: 'r2', parentRunId: 'wf-B', createdAt: 999 }), 'utf8')
   await ingest.ingestSync()
-  const all = await ingest.readAllRecords()
-  const owners = all.records.filter((r) => r.t === 'g' && r.p === 'pb')
+  const all = (await store.readLedger(undefined)).records
+  const owners = all.filter((r) => r.t === 'g' && r.p === 'pb')
   check('F-08', '新 record 后新会话归新 run（缓存已失效）', owners.length > 0 && owners[owners.length - 1].run === 'wf-B', `got ${owners.map((o) => o.run).join(',')}`)
 }
 
