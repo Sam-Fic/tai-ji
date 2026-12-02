@@ -148,9 +148,14 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 
 任务根：
 - docs/remote-connect/
+- AGENTS.md
+- docs/adr/decisions.md
+- docs/testing/domain-slices/remote-access.json
 - packages/shared/src/
 - packages/runtime/src/transport/connection-manager.ts
 - packages/runtime/src/transport/__tests__/
+- packages/runtime/src/utils/connection-hints.ts
+- packages/runtime/src/utils/__tests__/connection-hints.test.ts
 - packages/runtime/src/index.ts
 - packages/runtime/test/route-coverage.test.ts
 - apps/electron/main/remote-link/
