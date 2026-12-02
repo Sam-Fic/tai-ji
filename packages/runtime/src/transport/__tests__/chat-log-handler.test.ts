@@ -184,7 +184,7 @@ describe('重同步诊断记录的 reason 字段（chat-log T-c）', () => {
       cap.restore()
     }
     expect(cap.lines).toHaveLength(1)
-    expect(cap.lines[0]).toMatchObject({ reason: 'switch-back', sid: SID, epoch: 1, watermark: 2 })
+    expect(cap.lines[0]).toMatchObject({ reason: 'switch-back', sessionId: SID, epoch: 1, watermark: 2 })
   })
 
   it('session.history：reason 缺省 = unspecified；词表外值归一 unspecified（不拒帧）', async () => {
@@ -212,7 +212,7 @@ describe('重同步诊断记录的 reason 字段（chat-log T-c）', () => {
       cap.restore()
     }
     expect(cap.lines).toHaveLength(1)
-    expect(cap.lines[0]).toMatchObject({ reason: 'runtime-restart', sid: SID })
+    expect(cap.lines[0]).toMatchObject({ reason: 'runtime-restart', sessionId: SID })
   })
 })
 
@@ -393,11 +393,11 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     const reply = h.replyOf('notice.append')!
     expect(h.errors).toEqual([])
     expect(subscriber.sent).toHaveLength(1)
-    expect(JSON.parse(subscriber.sent[0]!)).toMatchObject({ type: 'message.notice', seq: reply['seq'], payload: { key: reply['key'], epoch: reply['epoch'] } })
+    expect(JSON.parse(subscriber.sent[0]!)).toMatchObject({ type: 'message.notice', payload: { key: reply['key'], afterOrdinal: reply['afterOrdinal'] } })
     expect((h.chatLog.dump(SID).records ?? []).filter((record) => record.kind === 'notice')).toHaveLength(1)
   })
 
-  it('mobile-action → 产 notice 记录并入日志 + reply 携带 seq/epoch/key', async () => {
+  it('mobile-action → 产 notice 记录并入日志 + reply 携带 sessionId/key/afterOrdinal', async () => {
     const h = makeHarness()
     await h.handler.handleSessionMessage(
       msg('notice.append', { sessionId: SID, kind: 'mobile-action', text: '已复制到剪贴板' }),
@@ -405,14 +405,13 @@ describe('notice.append（chat-log T-b2，api.md「命令」节）', () => {
     )
     const reply = h.replyOf('notice.append')!
     expect(reply['sessionId']).toBe(SID)
-    expect(reply['epoch']).toBe(1)
-    expect(typeof reply['seq']).toBe('number')
+    expect(typeof reply['afterOrdinal']).toBe('number')
     expect(String(reply['key'])).toMatch(/^n-[0-9a-f-]{36}$/)
     // 记录入日志（kind notice、key = reply key）
     const records = (h.chatLog.dump(SID).records ?? []).filter((r) => r.kind === 'notice')
     expect(records).toHaveLength(1)
     expect(records[0]!.key).toBe(reply['key'])
-    expect(records[0]!.payload).toMatchObject({ sessionId: SID, kind: 'mobile-action', text: '已复制到剪贴板' })
+    expect(records[0]!.payload).toMatchObject({ sessionId: SID, kind: 'mobile-action', text: '已复制到剪贴板', afterOrdinal: reply['afterOrdinal'] })
     expect(h.errors).toHaveLength(0)
   })
 

@@ -34,10 +34,14 @@ export function publishSkillNotices(
   sessionId: string,
   sentText: string,
   notices: SkillNotice[],
+  afterOrdinal?: number,
+  anchorClientUuid?: string,
 ): void {
   if (notices.length === 0) return
   const matched = sentText.match(BUBBLE_ANCHOR_MARKER_RE)?.[2]
-  const clientUuid = matched !== undefined ? `u-${matched.toLowerCase()}` : undefined
+  const clientUuid = matched !== undefined
+    ? `u-${matched.toLowerCase()}`
+    : anchorClientUuid?.startsWith('u-') ? anchorClientUuid : undefined
   for (const notice of notices) {
     bus?.publish(sessionId, {
       type: 'session.skillNotice',
@@ -59,6 +63,7 @@ export function publishSkillNotices(
         skills: notice.skills,
         ...(clientUuid !== undefined ? { clientUuid } : {}),
       },
+      ...(afterOrdinal !== undefined ? { afterOrdinal } : {}),
     }))
   }
 }

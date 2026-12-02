@@ -1534,7 +1534,13 @@ export function createUseChat(deps: UseChatDeps) {
    */
   async function loadMoreHistory(sessionId: string): Promise<boolean> {
     try {
-      const oldest = chat.getMessages(sessionId)[0]
+      // filelog F06：游标取「第一条带文件序号的消息」的文件侧身份。提示行（notice）可能被
+      // 插到投影头部且没有 piEntryId——按投影首条取游标会让 cursor 变成提示行 key，
+      // runtime 按 entryId 定位未命中 → 永远返回空页，旧历史翻不出来。
+      const all = chat.getMessages(sessionId)
+      const oldestFileMessage = all.find((message) => message.ordinal !== undefined)
+      const fallback = oldestFileMessage === undefined ? all[0] : undefined
+      const oldest = oldestFileMessage ?? fallback
       const cursor = oldest ? (oldest.piEntryId ?? oldest.id) : undefined
       if (cursor === undefined) {
         // 分区为空却请求翻页（理论不可达：truncated=true 时分区非空）——防御短路

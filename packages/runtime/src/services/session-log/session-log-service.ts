@@ -222,8 +222,7 @@ export class SessionLogService implements SessionChatLogPort {
   }
 
   seed(sessionId: string, flip?: EpochFlipReason): Promise<boolean> {
-    if (flip !== undefined) this.deps.tailReaders?.bumpPathVersion(sessionId)
-    else this.deps.tailReaders?.ensure(sessionId)
+    if (flip === undefined) this.deps.tailReaders?.ensure(sessionId)
     return this.seeder.seed(sessionId, flip)
   }
 

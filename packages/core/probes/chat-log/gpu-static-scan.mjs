@@ -74,8 +74,7 @@ check('transition 不含布局触发属性', badTransitions.length === 0, badTra
 const aggregate = readFileSync(path.join(CHAT, 'process-aggregate/AggregateTape.vue'), 'utf8')
 check('AggregateTape 渐隐是 absolute / pointer-events-none 覆盖层', /agg-tape-fade pointer-events-none absolute inset-0/.test(aggregate) && /linear-gradient\(to (?:top|bottom), var\(--bg-input\)/.test(aggregate))
 const segment = readFileSync(path.join(CHAT, 'process-aggregate/SegmentToolRow.vue'), 'utf8')
-const glow = blocks(segment, /@keyframes\s+(agg-fail-glow)\s*\{/g)[0]
-check('失败辉光有 opacity 动画装饰层', glow !== undefined && /opacity\s*:/.test(glow.body) && /agg-tool-row-glow pointer-events-none absolute/.test(segment) && !/box-shadow\s*:/.test(glow.body))
+check('失败行不动效（无辉光 / 阴影动画）', !/agg-fail-glow|agg-tool-row-glow|box-shadow\s*:/.test(segment))
 
 const turn = readFileSync(path.join(CHAT, 'Turn.vue'), 'utf8')
 const motion = readFileSync(path.join(CHAT, 'process-aggregate/aggregate-motion.css'), 'utf8')

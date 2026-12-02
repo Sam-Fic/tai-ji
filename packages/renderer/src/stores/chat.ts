@@ -29,7 +29,7 @@
  * RetryIndicator.vue / QueueBubble.vue 等）。
  */
 import { defineStore } from 'pinia'
-import { createChatStore } from '@taiji/core'
+import { createChatStore, setGapHistoryRefreshPort } from '@taiji/core'
 import { extractMainSessionId } from '@taiji/shared'
 import { session as sessionApi, chat as chatApi } from '@/api'
 import { agentCallLruLinkage } from '@/composables/features/chat/agentcall-lru-linkage'
@@ -38,27 +38,7 @@ import { setupBtwReplayWatch } from './btw-replay'
 export const useChatStore = defineStore('chat', () => {
   const store = createChatStore({
     ...agentCallLruLinkage(),
-    onNeedsHistoryRefresh: (sessionId) => {
-      void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
-        store.reconcileHistory(sessionId, reply.messages, {
-          truncated: reply.truncated,
-          loadedTurns: reply.loadedTurns,
-          totalTurnsEstimate: reply.totalTurnsEstimate,
-        }, {
-          watermark: reply.watermark,
-          pathVersion: reply.pathVersion,
-          leafEntryId: reply.leafEntryId,
-          windowStartOrdinal: reply.windowStartOrdinal,
-          pending: reply.pending,
-          inflight: reply.inflight,
-          notices: reply.notices,
-          fileChanges: reply.fileChanges,
-          prepend: reply.prepend,
-        })
-      }).catch((error: unknown) => {
-        console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
-      })
-    },
+    onNeedsHistoryRefresh: refreshHistoryAfterGap,
     // [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器：core 状态机的失步/接入
     // 拉取经此执行 session.getSubagentStreamState RPC（renderer 是唯一发 RPC 的层，core
     // 不直接依赖 transport）。virtualId 三段式内嵌 mainSessionId（shared 单一实现解析）；
@@ -67,10 +47,37 @@ export const useChatStore = defineStore('chat', () => {
     subagentStreamPull: (virtualId, recordId) =>
       sessionApi.getSubagentStreamState(extractMainSessionId(virtualId), recordId),
   })
+  // [chat-log filelog F05] ordinal 订阅 gap 兜底端口：resubscribeAll 的 subscribe reply 缺
+  // 快照段（gap=true 且无 pathVersion）时由本编排拉一次 session.history 整体替换——与
+  // onNeedsHistoryRefresh 同一刷新通路（session.history 拉取是 renderer 职责，core 经端口注入）。
+  setGapHistoryRefreshPort(refreshHistoryAfterGap)
   // [M2-c btw 重载链] 重开线回放接线：drawer 选中线翻出时文件 → 分区（applyEntry 派生视图）
   setupBtwReplayWatch(store)
   return store
 })
+
+/** 重同步缺口的历史整体刷新（表外序号缺口与订阅 gap 共用编排）。 */
+function refreshHistoryAfterGap(sessionId: string): void {
+  void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
+    useChatStore().reconcileHistory(sessionId, reply.messages, {
+      truncated: reply.truncated,
+      loadedTurns: reply.loadedTurns,
+      totalTurnsEstimate: reply.totalTurnsEstimate,
+    }, {
+      watermark: reply.watermark,
+      pathVersion: reply.pathVersion,
+      leafEntryId: reply.leafEntryId,
+      windowStartOrdinal: reply.windowStartOrdinal,
+      pending: reply.pending,
+      inflight: reply.inflight,
+      notices: reply.notices,
+      fileChanges: reply.fileChanges,
+      prepend: reply.prepend,
+    })
+  }).catch((error: unknown) => {
+    console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
+  })
+}
 
 // re-export 供外部消费（测试 / 组件读常量与类型），保持原 chat.ts 的 export 形状
 export { LRU_MAX_SESSIONS } from '@taiji/core'

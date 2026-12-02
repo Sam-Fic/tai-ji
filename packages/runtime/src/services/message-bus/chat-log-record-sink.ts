@@ -21,6 +21,8 @@ export interface ChatLogRecordSinkHost { // oe-exempt:20261129:framework:ports/D
 
 export class ChatLogRecordSink {
   private frameObserver: ((sessionId: string, frame: ServerMessage) => void) | undefined
+  /** 序列化前的载荷富化钩子（filelog R15：notice/fileChanges 的 afterOrdinal 注入点）。 */
+  private frameEnricher: ((sessionId: string, frame: ServerMessage) => void) | undefined
 
   constructor(
     private readonly host: ChatLogRecordSinkHost,
@@ -30,6 +32,10 @@ export class ChatLogRecordSink {
 
   setFrameObserver(observer: (sessionId: string, frame: ServerMessage) => void): void {
     this.frameObserver = observer
+  }
+
+  setFrameEnricher(enricher: (sessionId: string, frame: ServerMessage) => void): void {
+    this.frameEnricher = enricher
   }
 
   /**
@@ -45,6 +51,10 @@ export class ChatLogRecordSink {
    */
   enrichRecordFrame(sessionId: string, frame: ServerMessage): void {
     if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
+    // [chat-log filelog R15] 序列化前富化（wire 帧携带）：notice/fileChanges 的 afterOrdinal
+    // 由尾读器水位注入——live 帧锚点与 runtime 记录（tailOrdinal）共用同一个值，重同步后
+    // 同一提示行不再移位。必须在 lookup 之前：未种子化 session 的提示帧同样需要锚点。
+    this.frameEnricher?.(sessionId, frame)
     const chatLogClass = chatLogFrameClassOf(frame.type)
     if (chatLogClass !== 'record') return
     const log = this.lookup(sessionId)

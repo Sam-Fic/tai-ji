@@ -141,6 +141,23 @@ const SEQ_GATE_EXEMPT_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMess
 ])
 
 /**
+ * [chat-log filelog F-06] file-log 模式下放行到 legacy effects 的非对话投影帧：重试横幅
+ * （auto_retry_* → retryStates）与 bash 执行态（bashStart/bashAborted → ephemeral executingBash）。
+ * 这些 effect 只写旁路状态、不产消息项，路由不会与文件确认路径的投影重复；也不触碰 turnInFlight
+ * （回合在途唯一复位点仍是 turn_complete）。customStart / modelSwitch / compactionSummary /
+ * branchSummary / bashResult 等 live 专任帧按设计退役出对话投影（design.md §7），不进本集合。
+ */
+const FILE_LOG_EFFECT_PASSTHROUGH_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMessageType>([
+  'message.auto_retry_start',
+  'message.auto_retry_end',
+  'message.bashStart',
+  'message.bashAborted',
+])
+
+/** 待确认副本与持久层的同内容比较窗口（尾部条数）——限定比较范围防历史同内容误伤。 */
+const PENDING_DEDUPE_TAIL_SIZE = 4
+
+/**
  * 构造 chat 域全部 state + actions。factory 模式与归位历史见 ./README.md。
  * 调用方需在 effectScope 上下文内执行本 factory。
  *
@@ -389,6 +406,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function getFileLogWatermark(sessionId: string): number | undefined {
     const st = foldStates.get(sessionId)
     return st?.fileLogMode === true || st?.pathVersion !== undefined ? st.watermark : undefined
+  }
+
+  /** 提示记录只读视图；依赖 messages ref，使快照替换后消费方重算（skill 记录本身不改消息）。 */
+  function getNotices(sessionId: string): readonly NoticeRecord[] {
+    void messages.value
+    return [...(foldStates.get(sessionId)?.notices.values() ?? [])]
   }
 
   /** W3 H3：session 是否在 LRU 豁免集（streaming/pending/compacting/handoff 不驱逐，AC-9）。
@@ -641,6 +664,72 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
   }
 
+  /**
+   * 消息内容签名（role + content 的稳定串）：待确认/在途副本与持久层的同消息判定键。
+   * content 可能是 string 或 Segment[]，同一进程内 JSON.stringify 稳定可比。
+   */
+  function messageContentSignature(message: Message): string {
+    return `${message.role}:${JSON.stringify(message.content ?? '')}`
+  }
+
+  function persistentTailMessages(st: SessionFoldState, limit: number): Message[] {
+    const all = persistentMessagesOf(st)
+    return all.slice(Math.max(0, all.length - limit))
+  }
+
+  /**
+   * [chat-log filelog F01 配套] 清除与持久层内容重复的**待确认**副本（快照 persistent ×
+   * 待确认层互斥）。场景：文件行已确认（确认帧可能无 key 可删——超阈值行 / turn_complete
+   * 后 flush 的无 key 确认）而同一条消息仍以 live key 滞留待确认层 → 两份并存。
+   * 判定 = 定稿副本与持久层尾部同 role 同内容逐字相同（定稿对定稿，无前缀猜测）。
+   * 比较范围限定持久层尾部，防「历史同内容消息」误伤合法的重复消息（其确认到达后自然落持久层）。
+   *
+   * 在途层不做内容前缀去重：流式正文与任何同 role 消息的前缀重合是合法形态
+   * （重复内容的连续两条 assistant——midturn fixture 的 'xxx…' 即此类），前缀匹配会误删
+   * 活气泡。known-present 快照的文件行 × 在途层互斥由 runtime 快照装配精确承担
+   * （未确认行 × 开启中 tracker 消息的摘要级排除，见 tail-reader-snapshot
+   * computePendingExclusions）；unknown 保留本地在途层是 D-24 契约（重启窗口内
+   * 本地在飞消息不丢），重叠由该消息的确认到达后收口。
+   */
+  function pruneTransientDuplicatesOfPersistent(st: SessionFoldState): void {
+    const tail = persistentTailMessages(st, PENDING_DEDUPE_TAIL_SIZE)
+    if (tail.length === 0) return
+    const signatures = new Set(tail.map(messageContentSignature))
+    for (const [key, message] of [...st.pending]) {
+      if (signatures.has(messageContentSignature(message))) st.pending.delete(key)
+    }
+  }
+
+  /**
+   * [chat-log filelog F04] 快照在途工具尾窗并入持久层宿主：assistant 已 message_end（openMessages
+   * 已闭合）而工具仍在运行时，inflight.tools 的 hostKey 只命中持久层消息——此前该段被整体丢弃，
+   * 持久层工具停留在 running 且无 outputTail，切回后运行中工具的输出尾窗丢失、后续 update 被吞。
+   * 合并 = 该 toolCall 置回 running + 写入 outputTail，并从 closedTools 撤销（种子判定在合并前跑，
+   * outputTail 会命中「有 output 即闭合」的保守种子）。
+   */
+  function mergeInflightToolsIntoPersistent(st: SessionFoldState, inflight: InflightSnapshot): void {
+    for (const tool of inflight.tools) {
+      if (tool.hostKey === undefined) continue
+      for (const [ordinal, message] of st.persistent) {
+        if (message.id !== tool.hostKey && message.piEntryId !== tool.hostKey) continue
+        const calls = message.toolCalls
+        if (calls === undefined) continue
+        const index = calls.findIndex((call) => call.id === tool.toolCallId)
+        if (index < 0) continue
+        const call = calls[index]!
+        if (call.output !== undefined && tool.outputTail === '' || call.status === 'error') continue
+        const next = [...calls]
+        next[index] = {
+          ...call,
+          status: 'running' as const,
+          ...(tool.outputTail !== '' ? { output: tool.outputTail } : {}),
+        }
+        st.persistent.set(ordinal, { ...message, toolCalls: next })
+        st.closedTools.delete(tool.toolCallId)
+      }
+    }
+  }
+
   function materializeInflightSnapshot(inflight: InflightSnapshot): Map<string, Message> {
     const result = new Map<string, Message>()
     const keys = new Set<string>(inflight.openMessages?.map((message) => message.key) ?? [])
@@ -711,6 +800,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
     st.prefixOrdinals = [...st.persistent.keys()].filter((ordinal) => ordinal < windowStart).sort((a, b) => a - b)
+    // filelog F15：prepend 先于首个快照到达时也建立 pathVersion/fileLogMode 基线——不落盘会让
+    // 后续 hint 帧回退 legacy 分支、且下一次同 pathVersion 全量快照被误判 pathChanged 丢掉已前插页。
+    st.pathVersion = incoming
+    st.fileLogMode = true
+    st.windowStartOrdinal = windowStart
     rebuildFileLogProjection(sessionId, st)
     if (window) setHistoryWindow(sessionId, window)
     lruTouch(sessionId)
@@ -782,9 +876,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       console.warn(error.message)
       persistent.delete(ordinal)
     }
+    // closedTools 种子（filelog F04 修正）：只有「有 output」或「error」才足以证明工具已闭合。
+    // 文件重放对未执行完的 toolCall 默认给 status:'completed'（无 output）——按旧判定会把
+    // 切回时仍在运行的工具误标闭合，后续 tool_call_update 全被丢弃。
     for (const message of persistent.values()) {
       for (const tool of message.toolCalls ?? []) {
-        if (tool.output !== undefined || tool.status === 'completed' || tool.status === 'error') st.closedTools.add(tool.id)
+        if (tool.output !== undefined || tool.status === 'error') st.closedTools.add(tool.id)
       }
     }
     st.windowStartOrdinal = windowStartOrdinal
@@ -799,6 +896,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     else {
       // unknown：新 runtime 未见 message_start，本地在途层原样保留，turnInFlight 不复位。
     }
+    // 在途工具尾窗并入持久层宿主（须在 closedTools 种子之后：种子按 output 保守闭合，
+    // 合并时对运行中 callId 撤销闭合）
+    mergeInflightToolsIntoPersistent(st, inflight)
+    // 快照 persistent × 临时层互斥防线（filelog F01/F02）：文件领先/重启窗口内同一条消息
+    // 可能同时在持久层与待确认/在途层——整体替换后按内容前缀清一份，投影恒单份。
+    pruneTransientDuplicatesOfPersistent(st)
     st.inflight = inflight
     st.pathVersion = incoming
     st.fileLogMode = true
@@ -815,7 +918,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       return [normalized.key, normalized]
     }))
     if (state === 'known-present') setTurnInFlight(sessionId, true)
-    else if (state === 'known-empty') setTurnInFlight(sessionId, st.pending.size > 0)
+    else if (state === 'known-empty') {
+      // [chat-log filelog F-04] known-empty 只表达「runtime 已观察到 turn 终态（或从未见过
+      // 回合开始）」——残留 pending 是待配对副本而非回合在途的事实。旧读法
+      // `pending.size > 0` 会把幽灵 pending 翻成 isGenerating=true 且没有任何复位点
+      // （确认帧不复位 turnInFlight，唯一复位点是下一个 turn_complete），切回一次即卡死。
+      setTurnInFlight(sessionId, false)
+    }
     rebuildFileLogProjection(sessionId, st)
     if (window) setHistoryWindow(sessionId, window)
     lruTouch(sessionId)
@@ -852,8 +961,20 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       && typeof rawEntry['message']['toolCallId'] === 'string') {
       st.closedTools.add(rawEntry['message']['toolCallId'])
     }
+    // 超阈值确认帧省略 entry（filelog F03/R3）：配对/确认先删临时层，随后无正文可落持久层，
+    // 正文在下次快照前从投影消失。删层前捕获临时层正文，无 entry 时提升为持久层（保留 key、
+    // 补 piEntryId/ordinal），正文不再凭空消失。
+    const aliasKeyBefore = st.aliases.get(entryId)
+    const promotedBody = (key !== undefined
+      ? st.pending.get(key) ?? st.inflightMessages.get(key)
+      : undefined)
+      ?? (aliasKeyBefore !== undefined ? st.pending.get(aliasKeyBefore) ?? st.inflightMessages.get(aliasKeyBefore) : undefined)
     removePendingAndInflight(st, key, entryId)
+    // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
+    // 否则后续快照改用 runtime alias 时同一 runtime 生命周期内消息 id 漂移。
+    if (key !== undefined) st.aliases.set(entryId, key)
     if (st.persistent.has(ordinal)) {
+      pruneTransientDuplicatesOfPersistent(st)
       rebuildFileLogProjection(sessionId, st)
       return
     }
@@ -866,6 +987,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         windowStartOrdinal: st.windowStartOrdinal,
         watermark: st.watermark,
       })
+      pruneTransientDuplicatesOfPersistent(st)
       rebuildFileLogProjection(sessionId, st)
       return
     }
@@ -912,9 +1034,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         st.persistent.set(ordinal, { ...message, id: key ?? message.id, ordinal })
         assignedOrdinals.add(ordinal)
       }
+    } else if (promotedBody !== undefined) {
+      // 超阈值行正文提升（filelog F03/R3）：确认帧无 entry 时以删层前捕获的临时层正文落持久层
+      st.persistent.set(ordinal, {
+        ...promotedBody,
+        id: key ?? promotedBody.id,
+        piEntryId: entryId,
+        ordinal,
+        status: 'complete',
+      })
     }
-    if (key !== undefined) st.aliases.set(entryId, key)
     st.watermark = Math.max(st.watermark, ordinal)
+    pruneTransientDuplicatesOfPersistent(st)
     rebuildFileLogProjection(sessionId, st)
   }
 
@@ -936,6 +1067,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const message = messageFromEntry(entry as PiEntry, key)
     if (message === undefined) return
     st.pending.set(key, message)
+    // 待确认副本与持久层互斥（filelog F-01 配套）：文件行已先确认（同内容已在持久层）时
+    // 不留第二份待确认副本（其确认帧可能无 key 可删）
+    pruneTransientDuplicatesOfPersistent(st)
     rebuildFileLogProjection(sessionId, st)
   }
 
@@ -967,6 +1101,24 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (chunks.len !== delta.from) return undefined
     const nextChunks = { chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length }
     thinking[index] = { ...block, content: joinBlockChunks(nextChunks), chunks: nextChunks }
+    return { ...message, thinking }
+  }
+
+  function applyProgressToInflight(message: Message, progress: { contentIndex: number; bytes: number; chars: number }): Message {
+    const thinking = [...(message.thinking ?? [])]
+    const index = thinking.findIndex((block) => block.contentIndex === progress.contentIndex)
+    if (index < 0) {
+      thinking.push({
+        id: `th-${message.id}-${progress.contentIndex}`,
+        content: '',
+        collapsed: false,
+        startTime: Date.now(),
+        contentIndex: progress.contentIndex,
+        progress: { bytes: progress.bytes, chars: progress.chars },
+      })
+      return { ...message, thinking }
+    }
+    thinking[index] = { ...thinking[index]!, progress: { bytes: progress.bytes, chars: progress.chars } }
     return { ...message, thinking }
   }
 
@@ -1006,6 +1158,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       st.persistent.set(ordinal, { ...message, toolCalls })
       return true
     }
+    // 待确认层宿主（filelog F07）：无序号 message_end 已把宿主移入 pending 时，工具提示
+    // 不能因「只查 inflight/persistent」而全部丢失。
+    for (const [pendingKey, message] of st.pending) {
+      if (hostKey !== undefined && message.id !== hostKey && message.piEntryId !== hostKey) continue
+      const index = message.toolCalls?.findIndex((call) => call.id === callId) ?? -1
+      if (index < 0) continue
+      const toolCalls = [...message.toolCalls!]
+      toolCalls[index] = update(toolCalls[index]!)
+      st.pending.set(pendingKey, { ...message, toolCalls })
+      return true
+    }
     return false
   }
 
@@ -1014,6 +1177,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
     switch (frame.type) {
       case 'message.message_start': {
+        // filelog F-06：message_start 的 pendingSend 清理与 legacy effect 同语义——file-log
+        // 模式下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true。
+        clearPendingSend(sessionId)
         if (key === undefined) return
         if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
         if (!st.inflightMessages.has(key)) {
@@ -1032,6 +1198,23 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       }
       case 'message.delta_batch': {
         const deltas = Array.isArray(payload['deltas']) ? payload['deltas'] as Delta[] : []
+        const progress = Array.isArray(payload['progress']) ? payload['progress'] as Array<{
+          key?: unknown
+          contentIndex?: unknown
+          bytes?: unknown
+          chars?: unknown
+        }> : []
+        for (const item of progress) {
+          if (typeof item.key !== 'string' || typeof item.contentIndex !== 'number'
+            || typeof item.bytes !== 'number' || typeof item.chars !== 'number') continue
+          const message = st.inflightMessages.get(item.key)
+          if (message === undefined) continue
+          st.inflightMessages.set(item.key, applyProgressToInflight(message, {
+            contentIndex: item.contentIndex,
+            bytes: item.bytes,
+            chars: item.chars,
+          }))
+        }
         for (const delta of deltas) {
           if (st.closedBlocks.has(`${delta.key}:${delta.contentIndex}`)) continue
           const message = st.inflightMessages.get(delta.key)
@@ -1093,8 +1276,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         const persistent = inflight === undefined && hostKey !== undefined
           ? [...st.persistent.entries()].find(([, message]) => message.id === hostKey || message.piEntryId === hostKey)
           : undefined
-        if (inflight === undefined && persistent === undefined) return
-        const host = inflight ?? persistent![1]
+        // 待确认层宿主（filelog F07）：宿主已随无序号 message_end 移入 pending 时工具照常挂载
+        const pendingHost = inflight === undefined && persistent === undefined && hostKey !== undefined
+          ? [...st.pending.entries()].find(([, message]) => message.id === hostKey || message.piEntryId === hostKey)
+          : undefined
+        if (inflight === undefined && persistent === undefined && pendingHost === undefined) return
+        const host = inflight ?? persistent![1] ?? pendingHost![1]
         const existing = host.toolCalls?.find((call) => call.id === callId)
         if (existing !== undefined && (existing.output !== undefined || existing.status === 'error')) return
         const toolCalls = existing === undefined
@@ -1109,9 +1296,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
             ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
             : call)
         if (inflight !== undefined) st.inflightMessages.set(inflight.id, { ...inflight, toolCalls })
-        else {
+        else if (persistent !== undefined) {
           hostOrdinal = persistent![0]
           st.persistent.set(hostOrdinal, { ...persistent![1], toolCalls })
+        } else {
+          st.pending.set(pendingHost![0], { ...pendingHost![1], toolCalls })
         }
         setTurnInFlight(sessionId, true)
         rebuildFileLogProjection(sessionId, st)
@@ -1121,12 +1310,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         const callId = payload['toolCallId']
         if (typeof callId !== 'string' || st.closedTools.has(callId)) return
         const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
-        const updated = updateToolCall(st, hostKey, callId, (call) => call.status === 'running' ? {
-          ...call,
-          ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
-          ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
-          ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
-        } : call)
+        // 运行判据与 closedTools 种子对称（filelog F04）：completed 且无 output 不足以证明
+        // 已闭合（文件重放默认给 completed），仍接受运行中更新
+        const updated = updateToolCall(st, hostKey, callId, (call) => call.status === 'running'
+          || (call.status === 'completed' && call.output === undefined)
+          ? {
+            ...call,
+            ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
+            ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
+            ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
+          }
+          : call)
         if (updated) rebuildFileLogProjection(sessionId, st)
         return
       }
@@ -1153,12 +1347,20 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         }
         return
       }
-      case 'message.turn_complete':
+      case 'message.turn_complete': {
+        // [chat-flow-consistency willRetry 分层] willRetry=true 是 pi 自动重试的 attempt 级
+        // 中间失败，回合仍在途——只清本 attempt 的在途气泡归属，回合级标记与在途层保持，
+        // 与 legacy finalizeTurnEffect 的 willRetry 早退同判据（filelog F-07）。
+        if (payload['willRetry'] === true) {
+          rebuildFileLogProjection(sessionId, st)
+          return
+        }
         st.inflightMessages.clear()
         st.closedBlocks.clear()
         setTurnInFlight(sessionId, false)
         rebuildFileLogProjection(sessionId, st)
         return
+      }
       case 'message.notice': {
         const noticeKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
         const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
@@ -1203,6 +1405,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (frame.type === 'message.message_end') {
       if (typeof payload['ordinal'] === 'number') applyFileLogConfirmation(sessionId, st, payload)
       else applyFileLogPendingEnd(sessionId, st, payload)
+      return
+    }
+    // filelog F-06：非对话投影的提示帧放行到 legacy effects——重试横幅（auto_retry_* 写
+    // retryStates）与 bash 执行态（bashStart/bashAborted 写 ephemeral executingBash）都不产
+    // 消息项，路由给 effects 注册表不会与文件确认路径的投影重复。其余帧（customStart /
+    // modelSwitch / compactionSummary 等 live 专任帧）按设计退役出对话投影，维持 default no-op。
+    if (FILE_LOG_EFFECT_PASSTHROUGH_TYPES.has(frame.type)) {
+      dispatchMessageEventTo(sessionId, frame)
       return
     }
     applyFileLogHint(sessionId, st, frame)
@@ -2161,6 +2371,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     hydrated,
     getMessages,
     getFileLogWatermark,
+    getNotices,
     getRetryState,
     getChangeSetStatus, setChangeSetStatus,
     markChangeSetsSuperseded,
@@ -2277,7 +2488,7 @@ export type ChatStoreReaders = Pick<
   | 'historyWindows'
   | 'submitSeqs'
   | 'baselinePrependTicks'
-  | 'getMessages' | 'getFileLogWatermark' | 'getRetryState' | 'getChangeSetStatus'
+  | 'getMessages' | 'getFileLogWatermark' | 'getNotices' | 'getRetryState' | 'getChangeSetStatus'
   | 'isHydrated' | 'isGenerating' | 'isActive' | 'isLruExempt'
   | 'isCompacting' | 'getCompactingReason' | 'isHandingOff'
   | 'sessionPhase' | 'isPendingSend'

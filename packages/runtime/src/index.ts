@@ -496,6 +496,16 @@ async function main(): Promise<void> {
     if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
     tailReaders.ensure(sessionId).observeFrame(frame)
   })
+  // [chat-log filelog R15] notice/fileChanges 的 afterOrdinal 序列化前注入：live 帧锚点与
+  // runtime 提示记录（observeFrame 的 tailOrdinal 兜底）共用同一个尾读器水位——否则 core 按
+  // 本地 W 挂载、runtime 记录按尾序号记录，重同步后同一提示行位置移位。
+  messageBus.setChatLogFrameEnricher((sessionId, frame) => {
+    if (frame.type !== 'message.notice' && frame.type !== 'message.file_changes' && frame.type !== 'message.changeSetInvalidated') return
+    const payload: unknown = frame.payload
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return
+    if ((payload as Record<string, unknown>)['afterOrdinal'] !== undefined) return
+    ;(payload as Record<string, unknown>)['afterOrdinal'] = tailReaders.ensure(sessionId).watermark
+  })
   server.setMessageBus(messageBus)
 
   // ── Phase 1: create all service instances (no cross-service deps at construction time) ──
@@ -915,6 +925,10 @@ async function main(): Promise<void> {
       send,
       beforeForward: (msg) => {
         if (msg.type === 'message.message_end') return reader().prepareMessageEnd(msg)
+        if (msg.type === 'message.notice') {
+          const payload = msg.payload as Record<string, unknown>
+          if (typeof payload['afterOrdinal'] !== 'number') payload['afterOrdinal'] = reader().watermark
+        }
         return msg
       },
       afterChatTick: () => reader().tick(),
@@ -1129,6 +1143,7 @@ async function main(): Promise<void> {
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,
+    getWatermark: (sid) => tailReaders.get(sid)?.watermark,
     // [remote-use-mobile-v2 §6.3 fallback] prompt 受理写点补发整表广播（未读「新投递」
     // 触发源）：与 handoffService 装配同款注入（server.broadcastSessionList 整表通道）。
     broadcastSessionList: () => server.broadcastSessionList(),

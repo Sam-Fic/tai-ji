@@ -154,6 +154,18 @@ export function setWatermarkAckPort(send: (sessionId: string, watermark: number)
 }
 
 /**
+ * [chat-log filelog F05] ordinal 订阅 gap 处置端口：gap=true 且 reply 无快照段可消费时，
+ * 由壳层拉一次 session.history 整体替换（缺口段只有全量快照能补）。装配点 = renderer
+ * stores/chat.ts（持 chatApi.getHistory 编排）；未装配时 gap 只依赖 reply 快照段自愈
+ * （runtime 的 filelog reply 恒带 pathVersion 快照段，本端口是 legacy reply 的兜底）。
+ */
+let gapHistoryRefreshImpl: ((sessionId: string) => void | Promise<void>) | undefined
+
+export function setGapHistoryRefreshPort(impl: (sessionId: string) => void | Promise<void>): void {
+  gapHistoryRefreshImpl = impl
+}
+
+/**
  * [chat-log conflation-ack] 回报已应用水位（api.md「命令」节 `client.ack`）。
  *
  * runtime 出站层据此判定消费方滞后并合并同块 delta（判据 = ack 事实，零定时器）。仅在水位前进时
@@ -496,6 +508,33 @@ export async function subscribeSessionFromOrdinal(
       replay(sessionId, message)
       if (typeof message.seq === 'number') replayedSeqs.add(message.seq)
     }
+    // [chat-log filelog F05] 消费 reply 的整张快照段：runtime 的 subscribe reply 携带与
+    // session.history 同构的 messages/inflight/pending/notices/fileChanges/pathVersion（文件即
+    // 日志分支）。旧实现只回放 entries，整段被丢弃——gap（entries 为空）时缺口永久跳过、
+    // runtime 重启后的 pathVersion 变更与陈旧 inflight/pending 都无从校正。以 session.snapshot
+    // 帧回放（文件快照六条规则整体替换；规则 1 三元比较天然拒绝陈旧 reply）。
+    // 仅在 reply 真的携带 messages 段时应用：缺失（旧 runtime reply / 测试 stub）不应用，
+    // 防空 messages 段把已 hydrate 的持久层整体清掉（entries 回放仍是增量回填通道）。
+    if (reply.pathVersion !== undefined && reply.messages !== undefined) {
+      replay(sessionId, {
+        type: 'session.snapshot',
+        payload: {
+          sessionId,
+          messages: reply.messages ?? [],
+          truncated: reply.truncated ?? false,
+          loadedTurns: reply.loadedTurns ?? 0,
+          totalTurnsEstimate: reply.totalTurnsEstimate ?? 0,
+          watermark: reply.watermark ?? 0,
+          pathVersion: reply.pathVersion,
+          leafEntryId: reply.leafEntryId ?? null,
+          windowStartOrdinal: reply.windowStartOrdinal,
+          inflight: reply.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+          pending: reply.pending ?? [],
+          notices: reply.notices ?? [],
+          fileChanges: reply.fileChanges ?? [],
+        },
+      } satisfies ServerMessage)
+    }
     if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
     for (const message of reply.stateSnapshot) {
       if (typeof message.seq === 'number' && replayedSeqs.has(message.seq)) continue
@@ -508,11 +547,17 @@ export async function subscribeSessionFromOrdinal(
       ...reply.stateSnapshot.map((message) => message.seq ?? 0),
       existing?.lastSeenSeq ?? 0,
     )
-    const lastOrdinal = Math.max(
-      reply.watermark ?? -1,
-      ...(reply.entries ?? []).map((entry) => entry.ordinal),
-      existing?.lastOrdinal ?? -1,
-    )
+    // [chat-log filelog F05] gap 且无快照段可消费（reply 缺 pathVersion）时不推进 lastOrdinal：
+    // 把基线推到 reply.watermark 会让缺口（windowStart 之前的段）永久跳过，后续重订阅再也拿不到。
+    // 有快照段时整张替换已交付全部 ≤ watermark 内容，推进是安全的。
+    const gapWithoutSnapshot = reply.gap === true && reply.pathVersion === undefined
+    const lastOrdinal = gapWithoutSnapshot
+      ? existing?.lastOrdinal ?? -1
+      : Math.max(
+        reply.watermark ?? -1,
+        ...(reply.entries ?? []).map((entry) => entry.ordinal),
+        existing?.lastOrdinal ?? -1,
+      )
     subscriptionStates.set(sessionId, { lastSeenSeq, lastOrdinal, subscribed: true })
     reportAppliedWatermark(sessionId)
     if (reply.gap === true && onGap !== undefined) await onGap()
@@ -633,7 +678,11 @@ export function resubscribeAll(reason?: ResyncReason): void {
         ackedWatermark: 0,
       })
       if (state.lastOrdinal !== undefined && state.lastOrdinal >= 0 && subscribeByOrdinalImpl !== undefined) {
-        void subscribeSessionFromOrdinal(sessionId, fromOrdinal, trigger).catch((e) =>
+        // [chat-log filelog F05] resubscribeAll 传 onGap：gap 时由壳层拉 session.history 整体替换
+        const onGap = gapHistoryRefreshImpl !== undefined
+          ? (): void => { void gapHistoryRefreshImpl?.(sessionId) }
+          : undefined
+        void subscribeSessionFromOrdinal(sessionId, fromOrdinal, trigger, onGap).catch((e) =>
           console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
         )
       } else {

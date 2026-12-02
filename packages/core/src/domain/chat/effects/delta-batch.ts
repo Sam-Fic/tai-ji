@@ -106,7 +106,7 @@ function applyProgress(msg: Message, p: BatchProgress): Message {
   // 新块由 ensureThinkingBlock 追加在尾部；已在场的块按 contentIndex 经 contentBlocks 定位。
   // 判据用**确保后**的 thinking 数组（不是入参 msg）——否则首条 progress（块尚不存在）会因
   // 在原 contentBlocks 里找不到锚点而早退，块永远建不起来。
-  const idx = thinking.length - 1
+  const idx = thinkingIndexByContentIndex({ ...msg, thinking, contentBlocks }, p.contentIndex)
   if (idx < 0) return msg
   const next = [...thinking]
   next[idx] = { ...next[idx]!, progress: { bytes: p.bytes, chars: p.chars } }
@@ -188,7 +188,7 @@ export const deltaBatchEffect: MessageEffectHandler = (ctx, sid, payload) => {
 export function applyThinkingBodySnapshot(msg: Message, contentIndex: number, text: string): Message {
   if (msg.textFinalized === true) return msg
   const { thinking, contentBlocks } = ensureThinkingBlock(msg, contentIndex)
-  const idx = thinking.length - 1
+  const idx = thinkingIndexByContentIndex({ ...msg, thinking, contentBlocks }, contentIndex)
   if (idx < 0) return msg
   const target = thinking[idx]!
   if (target.content === text && target.chunks !== undefined) return msg

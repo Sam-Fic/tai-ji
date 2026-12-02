@@ -56,6 +56,7 @@ import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
 import { BlockTextTracker } from './event-interpreter-block-tracker.js'
 // [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
 import { buildTurnCompleteFrame } from './event-interpreter-turn-complete.js'
+import { attachLiveUserKey, userKeyRegistry, type UserKeyRegistry } from './user-key-registry.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -413,6 +414,8 @@ export interface EventInterpreterOptions {
   cwd?: string
   /** WS 帧发送。 */
   send: (msg: ServerMessage) => void
+  /** user message_end 的 clientUuid 摘要队列；缺省用组合根共享实例。 */
+  userKeys?: UserKeyRegistry
   /** 转发前钩子：message_end 在此完成尾读配对，其余帧用于在途观测。 */
   beforeForward?: (msg: ServerMessage) => ServerMessage
   /** 本拍翻译事件全部处理后的尾读触发点；同步执行，无定时器。 */
@@ -900,8 +903,8 @@ export class EventInterpreter {
         // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
         // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
         if (ev.message.type === 'message.message_end') {
-          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string; key?: string; durableKey?: string }
-          const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown } } | undefined
+          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string; key?: string; durableKey?: string }; const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
+          if (anchorEntry?.message?.role === 'user') attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
           if (anchorEntry?.message?.role === 'assistant' && this.currentMessageId !== undefined) {
             anchorPayload.messageId = this.currentMessageId
             // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为

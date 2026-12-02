@@ -615,16 +615,13 @@ const { elapsed, startedAt, endedAt, isLive, generatedTokens } = useTurnElapsed(
   () => turnAggregates.value, () => isTurnRunning.value,
 )
 
-/** 变更集卡（W10） */
-const changeSetFileChanges = computed(() => lastAssistant.value?.fileChanges ?? [])
-const changeSetStatus = computed(() => {
-  const msg = lastAssistant.value
-  return msg ? getChangeSetStatus(props.sessionId, msg.id) : undefined
-})
-
-/** 本 session 是否可编辑 */
+/** 变更集卡（W10）：文件变更挂在工具轮 assistant，末轮纯文本 assistant 可能没有该字段。 */
+const changeSetMessage = computed(() => props.turn.assistants.reduceRight<MessageTurn['assistants'][number] | undefined>(
+  (found, message) => found ?? ((message.fileChanges?.length ?? 0) > 0 ? message : undefined), undefined,
+))
+const changeSetFileChanges = computed(() => changeSetMessage.value?.fileChanges ?? [])
+const changeSetStatus = computed(() => changeSetMessage.value === undefined ? undefined : getChangeSetStatus(props.sessionId, changeSetMessage.value.id))
 const isSessionEditable = computed(() => isActive(props.sessionId))
-
 /**
  * streaming-tail 光标显隐（IF2/ES1）：isStreaming && 末单元不是「进行中的工具活动」。
  * 末单元是聚合块且段内末成员为 running 工具 → 隐藏（聚合窗自带进行中信号，lastUnitIsRunningTool）；

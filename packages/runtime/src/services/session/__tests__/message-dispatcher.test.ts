@@ -39,6 +39,7 @@ import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { ServerMessage } from '@taiji/shared'
 import type { WorkspaceService } from '../../workspace/workspace-service.js'
 import type { SkillInjectionResult, SkillInjector, SkillNotice } from '../skill-injector.js'
+import { userKeyRegistry } from '../user-key-registry.js'
 
 const CLIENT_UUID = 'u-12345678-1234-1234-1234-1234567890ab'
 
@@ -160,6 +161,19 @@ afterEach(() => {
 const notice = (reason: SkillNotice['reason'], skills: string[]): SkillNotice => ({ reason, skills })
 
 describe('MessageDispatcher × 内核出站交接（u2）', () => {
+  it('skill chip 的无投递标记形态仍登记 u- live user key', async () => {
+    userKeyRegistry.clear('s1')
+    const h = makeHarness()
+    const text = 'chip prompt <taiji-skill name="missing"/>'
+    try {
+      await h.dispatcher.sendMessage('s1', text, undefined, CLIENT_UUID)
+      await h.flush()
+      expect(userKeyRegistry.take('s1', `INJECTED::${text}`)).toBe(CLIENT_UUID)
+    } finally {
+      userKeyRegistry.clear('s1')
+    }
+  })
+
   it('sendMessage：hook 审核原文 → 内核通道 ensureActive → inject → prompt（顺序与迁移前一致）', async () => {
     const h = makeHarness()
     const result = await h.dispatcher.sendMessage('s1', '原始 <taiji-skill name="a"/> 文本')

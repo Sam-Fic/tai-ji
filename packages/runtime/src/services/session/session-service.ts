@@ -1308,11 +1308,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    */
   async revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
     const reply = await this.revokeOrchestrator.revokeMessage(sessionId, targetId)
-    // [chat-log T-b2 纪元翻转] 撤回成功 = 活跃路径改变（树回退 + label entry 落文件尾）→
-    // 旧日志整体废弃 + 重种子 + epoch+1 + 广播 message.epoch 记录帧（api.md 挂点「epoch 翻转」）。
-    // await 后再回执：renderer 的撤回后刷新（useChat.ts:531-534）紧随 reply 到达，先让新纪元
-    // 快照就绪，避免它取到旧纪元快照再被下一张替换（多一次无谓投影抖动）。失败（扫描 /
-    // 序号空间）不阻塞撤回回执——日志保持旧纪元，下次激活重新种子收敛。
+    // 撤回成功 = 活跃路径改变 + label entry 落文件尾 → 重种子。pathVersion 由尾读检测
+    // parentId 断链时递增，seed 不重复计数。await 后再回执：renderer 的撤回后刷新紧随 reply
+    // 到达，先让新快照就绪，避免取到旧快照再被下一张替换。扫描失败不阻塞撤回回执。
     if (reply.revoked === true) await this.chatLogBinding.seed(sessionId, 'revoke')
     return reply
   }

@@ -42,6 +42,8 @@ export interface ChatNoticeRecordPayload { // oe-exempt:20261129:framework:ports
   variant?: 'restored'
   /** 结构化补充（skill 的 reason/skills、turn-truncated 的 stopReason、mobile-action 的动作详情等）。 */
   details?: Record<string, unknown>
+  /** 挂载到文件序号之后；缺省由 runtime 在发布/观察时取当前水位。 */
+  afterOrdinal?: number
 }
 
 /**
@@ -112,6 +114,7 @@ export function buildNoticeFrame(
       ...(payload.text !== undefined ? { text: payload.text } : {}),
       ...(payload.variant !== undefined ? { variant: payload.variant } : {}),
       ...(payload.details !== undefined ? { details: payload.details } : {}),
+      ...(payload.afterOrdinal !== undefined ? { afterOrdinal: payload.afterOrdinal } : {}),
     },
   } as ServerMessage
 }

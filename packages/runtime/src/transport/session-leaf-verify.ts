@@ -4,6 +4,8 @@ import { buildSessionSnapshotReply } from './session-snapshot.js'
 
 export interface SessionLeafVerifyDeps { // oe-exempt:20261202:framework:快照核对依赖契约，单实现常态
   chatLog: SessionChatLogPort
+  /** 触发请求的窗口参数（filelog F-12）：导航重建的推送快照沿用同一窗口，防默认窗口缩回覆盖请求窗口。 */
+  window?: { limitTurns?: number; maxBytes?: number }
   getPiEntries(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined>
   publish(sessionId: string, frame: ServerMessage): void
 }
@@ -72,7 +74,13 @@ export async function verifySessionLeafAfterReply(
   const current = deps.chatLog.pathVersion?.(sessionId)
   if (current !== undefined && (current.instance !== cut.pathVersion.instance || current.n !== cut.pathVersion.n)) return
   deps.chatLog.bumpPathVersion?.(sessionId)
-  const rebuilt = deps.chatLog.snapshot(sessionId, { leafEntryId: result.leafId, includeOversizeBodies: false, checkIdentity: false })
+  const rebuilt = deps.chatLog.snapshot(sessionId, {
+    leafEntryId: result.leafId,
+    ...(deps.window?.limitTurns !== undefined ? { limitTurns: deps.window.limitTurns } : {}),
+    ...(deps.window?.maxBytes !== undefined ? { maxBytes: deps.window.maxBytes } : {}),
+    includeOversizeBodies: false,
+    checkIdentity: false,
+  })
   if (rebuilt === undefined) return
   deps.publish(sessionId, {
     type: 'session.snapshot',

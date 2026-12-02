@@ -47,6 +47,7 @@
         isDead || dragging ? 'opacity-50' : '',
       ]"
       :data-testid="restoredHighlight ? 'session-item-restored-highlight' : undefined"
+      :data-session-id="session.id"
       :aria-label="ariaLabel"
       @click="emit('select', session.id)"
       @keydown="onItemKeydown"

@@ -23,6 +23,7 @@ import {
   ensureStreamSubscription,
   evictLruWithUnsubscribe,
   getPlatform,
+  setGapHistoryRefreshPort,
 } from '@taiji/core'
 import type {
   ChatApiPort,
@@ -42,7 +43,7 @@ import { createComposerInjectionStore } from '@taiji/core/domain/composer/contex
 // 队列编辑锚定判定（chat-flow-consistency D6：单锚定不变式 core 下沉，桌面 composer-shell 同源）
 import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type QueueEditStartOutcome } from '@taiji/core/domain/composer'
 import { showErrorBar } from './error-bar'
-import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
+import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { i18n } from '../i18n'
 
@@ -111,29 +112,34 @@ const sessionApiPort: SessionApiPort = {
 
 // ── store / composable 单例（模块级；移动壳单实例应用）──────────────────
 
-const chatStore = createChatStore({
-  onNeedsHistoryRefresh: (sessionId) => {
-    void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
-      chatStore.reconcileHistory(sessionId, reply.messages, {
-        truncated: reply.truncated,
-        loadedTurns: reply.loadedTurns,
-        totalTurnsEstimate: reply.totalTurnsEstimate,
-      }, {
-        watermark: reply.watermark,
-        pathVersion: reply.pathVersion,
-        leafEntryId: reply.leafEntryId,
-        windowStartOrdinal: reply.windowStartOrdinal,
-        pending: reply.pending,
-        inflight: reply.inflight,
-        notices: reply.notices,
-        fileChanges: reply.fileChanges,
-        prepend: reply.prepend,
-      })
-    }).catch((error: unknown) => {
-      console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
+/** 重同步缺口的历史整体刷新（表外序号缺口与订阅 gap 共用编排，filelog F05）。 */
+function refreshHistoryAfterGap(sessionId: string): void {
+  void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
+    chatStore.reconcileHistory(sessionId, reply.messages, {
+      truncated: reply.truncated,
+      loadedTurns: reply.loadedTurns,
+      totalTurnsEstimate: reply.totalTurnsEstimate,
+    }, {
+      watermark: reply.watermark,
+      pathVersion: reply.pathVersion,
+      leafEntryId: reply.leafEntryId,
+      windowStartOrdinal: reply.windowStartOrdinal,
+      pending: reply.pending,
+      inflight: reply.inflight,
+      notices: reply.notices,
+      fileChanges: reply.fileChanges,
+      prepend: reply.prepend,
     })
-  },
+  }).catch((error: unknown) => {
+    console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
+  })
+}
+
+const chatStore = createChatStore({
+  onNeedsHistoryRefresh: refreshHistoryAfterGap,
 })
+// [chat-log filelog F05] ordinal 订阅 gap 兜底端口（与桌面壳同语义；壳侧是唯一发 RPC 的层）
+setGapHistoryRefreshPort(refreshHistoryAfterGap)
 const sessionStore = createSessionStore()
 // [W1 会话架构四层分离] 会话运行时状态层（core 纯 factory，与 createSessionStore 同位置组装）：
 // modelId / thinkingLevel 的唯一权威落点——按会话 id 寄存，与列表成员资格无关。
@@ -701,15 +707,15 @@ export function markConnectedNow(): void {
 export async function appendActionNotice(sessionId: string, text: string): Promise<void> {
   try {
     const receipt = await chatApi.appendNotice(sessionId, text)
+    const notice: NoticeRecord = {
+      key: receipt.key,
+      kind: 'mobile-action',
+      text,
+      afterOrdinal: receipt.afterOrdinal ?? chatStore.getFileLogWatermark(sessionId) ?? 0,
+    }
     chatStore.applyRecord(sessionId, {
       type: 'message.notice',
-      payload: {
-        sessionId,
-        key: receipt.key,
-        kind: 'mobile-action',
-        text,
-        afterOrdinal: receipt.afterOrdinal ?? 0,
-      },
+      payload: { sessionId, ...notice },
     })
   } catch {
     showErrorBar(t('mobile.notices.appendFailed'))

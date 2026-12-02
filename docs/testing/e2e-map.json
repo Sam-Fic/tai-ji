@@ -6475,8 +6475,8 @@
       },
       "run": "node e2e/chat-log/display-surface-resync.mjs --repo . --artifacts-dir .run/chat-log-artifacts/display-surface-resync",
       "owner": "packages/runtime/src/services/session-log",
-      "authority": "docs/chat-log/acceptance.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/05 串行、不可并发）；PR / merge / CI 门禁不跑。覆盖面底稿 = docs/chat-log/api.md「对话流可显示内容对账表」30 行；skill 提示行的 DOM 内联面对含 <taiji-skill/> 的发送文本结构性不可达（skill-input-marker-pollution 裁决），覆盖面断在 runtime notice{kind:skill} 记录侧（对账表该行归类「记录（新）」）；background-bash 行 = 回合内收纳通知行（testid=turn-meta-folded-type-bash，显示文案是汇总形态「已处理后台任务 Ns」）。**环境前提**：bash 工具 background:true 分支在 pi 被判 subagent 时按 D14 降级走前台（isSubagentProcess = TAIJI_AGENT_SUBAGENT=1），AI agent 驱动的验收进程树常带该标记——运行须 `env -u TAIJI_AGENT_SUBAGENT`，剧本开头有守卫（标记在场即响亮失败并给该修法）。dispatching 窗口点停止依赖真实 LLM 的首 token 延迟（faux 即时响应下窗口结构性为负）：剧本经 meta.env 开 TAIJI_FAUX_TTFT_MS=600（faux 夹具的 env 门控惰性建流延迟，其他 faux 消费者零影响）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-display-surface-resync.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/display-surface-resync.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。F-R3 在六类可显示内容切回/重连/重开回归基础上，用原始 skill 标记与可见文本无标记的 skill chip 两次发送覆盖 skill_missing，断言 afterOrdinal 取发送前水位、DOM 内联行恰一份且切回后不重定位；notice.append reply 带 sessionId/afterOrdinal。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-display-surface-resync.mjs（未入 git），仓内文件是薄壳。"
     },
     {
       "id": "E2E-CHATLOG-05",
@@ -6503,8 +6503,8 @@
       },
       "run": "node e2e/chat-log/revoke-refresh.mjs --repo . --artifacts-dir .run/chat-log-artifacts/revoke-refresh",
       "owner": "packages/runtime/src/services/session-log",
-      "authority": "docs/chat-log/acceptance.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04 串行、不可并发）；PR / merge / CI 门禁不跑。撤回经产品 UI 路径驱动（hover user 气泡 → user-bubble-actions 槽内 msg-revoke-button；动作钮默认 opacity-0 + pointer-events-none，须先 hover）；turn 定位用精确 testid turn-<index>（`turn-` 前缀选择器会误命中 turn-meta-* 等同前缀元素，.last() 取到的可能不含 user 气泡——实测 hover 超时）。撤回后 history 重拉是主路径（session_tree 无事件可订阅）；「模型上下文是否不再引用被撤内容」faux 下不可证（notProvable）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-revoke-refresh.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/revoke-refresh.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-S3 断言撤回后 pathVersion.n 与 watermark 各较撤回前 +1，leafEntryId 等于文件末行 entry.id，并保留 reason=revoke 重同步诊断与投影零重复断言。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-revoke-refresh.mjs（未入 git），仓内文件是薄壳。"
     },
     {
       "id": "E2E-CHATLOG-06",
@@ -6532,8 +6532,8 @@
       },
       "run": "node e2e/chat-log/identity-bind.mjs --repo . --artifacts-dir .run/chat-log-artifacts/identity-bind",
       "owner": "extensions/taiji/host-internals/src",
-      "authority": "docs/chat-log/acceptance.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT（AI agent 驱动的验收进程树继承该标记会让 pi 判为 subagent，background bash 等分支降级——剧本开头有守卫）。durableKey 来源 = host-internals pi message_end 替换钩子写进消息体的 taijiMsgId（随 entry 持久化），piEntryId 来源 = agent_end 钩子按对象身份在 ctx.sessionManager.getBranch() 查到的 entry id。「durableKey 与 UI 用户气泡 key 同值」取磁盘侧同一事实源——segments.json sidecar 的 clientUuid（renderer 提交时与 appendUser 的乐观气泡 id 同值写入）；DOM 不暴露消息 id，不做 DOM id 注入。**u- 形态标记只由 renderer 的 needsBackfill 分支追加**（消息含非 text/slash segment 时）——纯文本 prompt 只有内核裸标记，durableKey 退化为 m-<uuid>，故剧本用 `$` 文件引用 chip 造出 file segment。bash 工具覆盖面断在 pi 会话文件 toolResult entry 上（折叠态下过程卡收进折叠，工具输出不进 DOM）。bind 先于 message_end 到达的时序边界由轻量探针 I2（packages/core/probes/chat-log/bind-conflict.mts）覆盖，不进本真机。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/identity-bind.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 identity-bind 状态] 真机 exit 0 / verdict=pass（33/33 断言，标记 BIND_OK + ZERO_CUSTOM_ENTRY；证据 .run/tree-plant/chat-log/exec/identity-bind/）。"
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-I1 按 D-31 验证 live assistant key、live/reload user key=u-、piEntryId 对齐、消息体零 taijiMsgId/taijiEntryId/taiji:assistant-entry-id、每条带标记 user 至多一条 taiji.client-msg-id custom entry、乐观气泡恰一份与 Trace 可定位。会话激活按 sid。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git），仓内文件是薄壳。"
     },
     {
       "id": "E2E-CHATLOG-07",
@@ -6598,7 +6598,7 @@
     },
     {
       "id": "E2E-CHATLOG-09",
-      "summary": "chat-log R1 export(log) ≡ 文件重放：faux 实例跑脚本化多轮（thinking + toolUse + text + steer + 失效 skill custom notice + 模型切换 + custom_message 通知族 + bash_execution + model_change + compaction + message:system 工具集声明 + 交接指令行 + 错误 assistant），回合全部结束后 session.logDump 记录经 foldLogRecords 折叠得日志侧序列，与 pi 会话文件 entries（剥 header + 活跃路径裁剪 + exportExcluded 剔除）经 replayEntries 重放得的文件侧序列逐字对照消息序列 / role / 块序 / usage（真 Electron + 真 pi + faux LLM 零 token）",
+      "summary": "chat-log-filelog F-R1：session.logDump.confirms 与 pi 会话文件逐行对照，零显式排除；确认 entry 序列与文件 entries 经同一 replayEntries 重放后逐字段等价（真 Electron + 真 pi + faux LLM 零 token）",
       "scope": [
         "packages/core/src/**",
         "packages/runtime/src/**",
@@ -6620,9 +6620,9 @@
         "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
       },
       "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/export-equiv.mjs --repo . --artifacts-dir .run/chat-log-artifacts/export-equiv",
-      "owner": "packages/runtime/src/services/session-log",
-      "authority": "docs/chat-log/acceptance.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07/08 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT（AI agent 驱动的验收进程树继承该标记会让 pi 判为 subagent，bash 工具 background:true 分支按 D14 降级走前台，custom_message 通知族不可达——剧本开头有守卫）。**两侧派生都是 SSOT 函数**：日志侧 foldLogRecords 与 session.history 快照同一函数（packages/runtime/src/services/session-log/fold.ts），文件侧 replayEntries 与冷启动 hydrate 同一函数（packages/core/src/domain/chat/apply-entry.ts）——剧本经 jiti 从仓库 TS 源码加载两者，不复制第二套派生。**显式排除以 record-kinds.json 的 exportExcluded 为唯一权威**（剧本读它不写死）：无条件四条（custom / label / usage / context_edit）按 type 排除；带条件一条（model_change 的 _recordSelection 路径）按登记条件原文求值——「virtual model 会话每次提示、不发 model_select」即「同 (provider, modelId) 无配对的 taiji:model-select custom_message」，本剧本非 virtual model 会话、切换必经 model_select，故该 model_change 留在对照集内。被排除 entry 逐条记账进 excluded-entries 附件，不静默忽略。**两侧定义性差异不参与逐字对照**（均为身份 / 墙钟语义而非内容语义，剧本头注逐条列理由）：id / piEntryId（日志侧 message_end 合成 entry 无 id——pi 在 emit 之后才分配 uuidv7；身份一致性由 durableKey = 文件侧 entry.message.taijiMsgId 承担，归 identity-bind I1）；timestamp / startTime / endTime（runtime 到达时刻 vs pi 落盘时刻）；contentBlocks[].refId / thinking[].id（由 baseId 派生，e<N> vs uuid）。对照字段 = role / status / content / thinking 序 / toolCalls / contentBlocks 序 / usage / error / bashExecution / compactionSummary / customType / details / display / modelSwitch / handoffInstruction / durableKey。差异经「最长公共前缀 + 后缀」定位分歧窗后逐条 deepDiff 打印（哪条消息 / 哪个字段 / 日志侧值 / 文件侧值），禁只打一句 mismatch。**faux 队列争抢防护**：扩展内 LLM 调用（rename-session 首轮命名、smart-context 压缩生成）与 agent 轮次吃同一条队列，故每阶段之间都等该阶段的确定性记录（session_info / compaction entry 记录）到位再发下一个 prompt。message:system 覆盖面 = 首个 assistant 轮前的 toolsAdded 系统消息（pi declareToolChanges 只在工具集真实变化时发；reducer case system no-op，两侧同为零消息，恒等）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-export-equiv.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/export-equiv.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。"
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。F-R1 以 session.logDump.confirms 为唯一确认序列：每个非 header 文件行都必须有同 ordinal/entryId/type 的确认，零显式排除；确认 entry 与文件 entries 分别经 core replayEntries 重放后，对消息数、role、块序、usage 逐字段比较。notice 无文件 entry，不参与确认序列，其重同步可得性归 F-R3。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-export-equiv.mjs（未入 git），仓内 e2e/chat-log/export-equiv.mjs 是 spawnSync 薄壳。"
     },
     {
       "id": "E2E-CHATLOG-10",
@@ -6821,8 +6821,14 @@
         "packages/runtime/src/services/session/tail-reader.ts",
         "packages/runtime/src/services/session/tail-reader-file.ts",
         "packages/runtime/src/services/session/tail-reader-snapshot.ts",
-        "packages/runtime/src/services/session/tail-reader-ordinals.ts",
+        "packages/runtime/src/services/session/tail-reader-file-index.ts",
         "packages/runtime/src/services/session/tail-reader-types.ts",
+        "packages/runtime/src/services/session/user-key-registry.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/skill-notice-publisher.ts",
+        "packages/shared/src/chat-notice.ts",
         "packages/runtime/src/services/ports/session-chat-log.ts",
         "packages/runtime/src/services/session-log/session-log-service.ts",
         "packages/runtime/src/transport/session-message-handler.ts",
@@ -6851,6 +6857,14 @@
         {
           "kind": "probe",
           "ref": "packages/runtime/probes/chat-log-filelog/pi-semantics-filelog.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/user-key.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/resync-diagnostics.mts"
         }
       ],
       "trigger": "on-diff",
@@ -6859,10 +6873,10 @@
         "runnable": false,
         "skipReason": "F-R4 启动真实 pi 子进程做语义核对（faux 零 token）；由 runtime 分支 gate 按改动范围串行执行，不进常驻 CI job"
       },
-      "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/sample-rounding.mts && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
+      "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/sample-rounding.mts && node --import tsx probes/chat-log-filelog/user-key.mts && node --import tsx probes/chat-log-filelog/resync-diagnostics.mts && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
       "owner": "packages/runtime/src/services/session",
       "authority": "docs/chat-log-filelog/acceptance.md",
-      "note": "R1 轻量探针簇，零 Electron、零 token。F-C5 覆盖生产 push/leaf 入口不解析超阈值正文、显式 history 仍取正文、空闲 snapshot 不读 header、普通追加不读 identity；sample-rounding 覆盖 3 位小数舍入边界（ms 与四分段各一个舍入点，容差 0.003ms）；cursor 探针走真实 SessionMessageHandler + SessionLogService + TailReader，断言 pathVersion/watermark/windowStartOrdinal/逐条物理 ordinal，并将真实 reply 喂给 core prependHistory 验证 prefixOrdinals/persistent/ordinal 唯一。F-N1 真机预算仍归 E2E-CHATLOG-13，初始化样本单列 initMs 不进入事件拍 p99。"
+      "note": "R1 轻量探针簇，零 Electron、零 token。覆盖采样舍入边界、U1 live/reload user key 摘要队列、F-S4 四入口诊断字段与无正文、F-C5 生产 push/leaf 读取策略、cursor reply→core prepend 集成、F-R4 pi 语义。F-N1 真机预算归 E2E-CHATLOG-13。"
     },
     {
       "id": "E2E-PIPE-32",

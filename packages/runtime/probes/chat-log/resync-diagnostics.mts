@@ -75,7 +75,7 @@ function staticChecks(): void {
   assertTrue(factsMatch !== undefined, 'static: facts shape located in the signature')
   const factsBody = factsMatch![1]!
   const fieldNames = [...factsBody.matchAll(/^\s{4}(\w+)\??:/gm)].map((m) => m[1]!)
-  const required = ['reason', 'sid', 'epoch', 'watermark', 'anchorEntryId', 'inflightBlocks', 'inflightTools']
+  const required = ['reason', 'sessionId', 'epoch', 'watermark', 'pathVersion', 'leafEntryId', 'confirms', 'inflight', 'notices', 'inflightBlocks', 'inflightTools']
   for (const key of required) assertTrue(fieldNames.includes(key), `static: facts carries ${key}`)
   const optional = ['messages', 'records', 'notices', 'gap', 'prepend']
   for (const key of optional) assertTrue(fieldNames.includes(key), `static: facts carries optional ${key}`)
@@ -93,7 +93,7 @@ function staticChecks(): void {
     if (m === null) continue
     // 调用点实参块 = 该行到下一个 `})` 收尾
     let block = line
-    for (let j = i + 1; j < Math.min(i + 16, lines.length); j += 1) {
+    for (let j = i + 1; j < Math.min(i + 32, lines.length); j += 1) {
       block += `\n${lines[j]!}`
       if (/^\s*\}\)\s*$/.test(lines[j]!)) break
     }
@@ -185,7 +185,7 @@ async function inProcessChecks(): Promise<void> {
     const { line, facts } = parsed[exp.idx]!
     assertTrue(line.includes(exp.callsite), `entry ${exp.idx}: callsite ${exp.callsite} in the log line`)
     assertEqual(facts['reason'], exp.reason, `entry ${exp.idx}: reason`)
-    assertEqual(facts['sid'], exp.sid, `entry ${exp.idx}: sessionId`)
+    assertEqual(facts['sessionId'], exp.sid, `entry ${exp.idx}: sessionId`)
     assertTrue(typeof facts['epoch'] === 'number', `entry ${exp.idx}: epoch is a number`)
     assertTrue(typeof facts['watermark'] === 'number', `entry ${exp.idx}: watermark (W) is a number`)
     assertTrue('anchorEntryId' in facts, `entry ${exp.idx}: anchorEntryId present`)

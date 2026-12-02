@@ -404,32 +404,29 @@ describe('chat-log 尾读：确定性配对竞态回归', () => {
     }
   })
 
-  it('turn_complete 对 EOF 残留 pending 输出无正文诊断', () => {
+  it('turn_complete 对 EOF 残留 pending 无序号补发后清队（filelog F-01/R16）', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-tail-drain-'))
     const file = path.join(dir, 'session.jsonl')
+    const sent: ServerMessage[] = []
     try {
       writeLines(file, [header])
       const reader = new TailReader(SID, {
         resolveFile: () => file,
-        send: () => {},
+        send: (_sessionId, frame) => sent.push(frame),
         instance: 'runtime-1',
       })
       reader.tick()
-      reader.prepareMessageEnd(endFrame(entry('assistant', 'ORPHAN-SECRET'), 'a-orphan'))
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      try {
-        reader.observeFrame({ type: 'message.turn_complete', payload: { sessionId: SID, key: 'a-orphan', reason: 'stop' } } as ServerMessage)
-        expect(warnSpy).toHaveBeenCalledWith('[tail-reader] pending after turn complete', expect.objectContaining({
-          sessionId: SID,
-          role: 'assistant',
-          key: 'a-orphan',
-          watermark: 0,
-          cursor: expect.any(Number),
-        }))
-        expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('ORPHAN-SECRET')
-      } finally {
-        warnSpy.mockRestore()
-      }
+      // 文件领先的 assistant 行尚未落盘：pending 滞留（无序号、无配对）
+      const orphanFrame = endFrame(entry('assistant', 'ORPHAN-SECRET'), 'a-orphan')
+      const prepared = reader.prepareMessageEnd(orphanFrame)
+      // 单拍内行不可见 → 无序号转发（消费方进待确认层可见），pending 保留等待配对
+      expect(prepared.payload).toMatchObject({ key: 'a-orphan' })
+      expect(prepared.payload).not.toHaveProperty('ordinal')
+      reader.observeFrame({ type: 'message.turn_complete', payload: { sessionId: SID, key: 'a-orphan', reason: 'stop' } } as ServerMessage)
+      // [chat-log filelog F-01/R16] 回合终态：残留 pending 清队（其无序号帧已在
+      // prepareMessageEnd 返回时交消费方待确认层）——防幽灵 pending 无界增长、永久卡住
+      // core 侧待确认层（其文件行晚到时由 unmatched 缓冲 + 快照整体替换收口）
+      expect(reader.dump().pending).toHaveLength(0)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
@@ -524,6 +521,8 @@ describe('tail reader 180KB hot path', () => {
       pathVersion: { instance: 'probe', n: 0 },
       alias: new Map([['e1', 'key-one']]),
       aliasRevision: 1,
+      clientUuidMap: new Map(),
+      clientUuidRevision: 0,
       tracker: new InflightTracker(),
       observedMessageStart: false,
       observedTurnComplete: false,

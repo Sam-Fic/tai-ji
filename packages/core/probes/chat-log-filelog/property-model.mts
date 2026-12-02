@@ -257,7 +257,10 @@ class ReferenceModel {
       // unknown 保留本地在途层与回合在途标记。
     } else if (snapshot.inflightState === 'known-empty') {
       this.inflight.clear()
-      this.generating = this.pending.size > 0
+      // [chat-log filelog F-04] known-empty 与回合终态同义：残留 pending 是待配对副本而非
+      // 回合在途的事实（确认帧不复位 generating，唯一复位点是下一个 turn_complete）——
+      // 旧读法 `pending.size > 0` 让幽灵 pending 把 isGenerating 永久翻真。
+      this.generating = false
     } else {
       this.inflight = new Map(snapshot.inflightMessages.map((message) => [message.id, { ...message }]))
       this.generating = true

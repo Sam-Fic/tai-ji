@@ -1,8 +1,19 @@
-import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion } from '@taiji/shared'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
+import { resolveNoticeDisplay } from '@taiji/shared'
+// paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出；Node 端从子路径 import
+import { getAttachmentsDir } from '@taiji/shared/paths'
+import { isPiSessionId } from '@taiji/shared/session-store-paths'
 import { applyEntry, createInitialChatViewState, replayEntries } from '../../../../core/src/domain/chat/apply-entry.js'
+/** reload 转换链输入的 entry 形态（从 infra/pi 函数签名派生，services 层不拼写 PiXxx 词汇）。 */
+type ReloadScopeEntry = Parameters<typeof applyEntryEndTimes>[1][number]
+type ReloadCustomEntry = Parameters<typeof backfillConvertedSegments>[1][number]
+import { applyEntryEndTimes } from '../../infra/pi/session-entry-mapper.js'
+import { backfillConvertedSegments } from '../../infra/pi/entry-tree-builder.js'
 import type { InflightTracker } from './event-interpreter-inflight-tracker.js'
-import { countUserTurns, readTailFileEntries, selectActiveEntries, selectActiveEntriesFromLeaf, selectWindowEntries } from './tail-reader-file.js'
-import type { PendingConfirm } from './tail-reader-frame.js'
+import { countUserTurns, isRecord, readTailFileEntries, selectActiveEntries, selectActiveEntriesFromLeaf, selectWindowEntries, type TailFileEntry, type TailLine } from './tail-reader-file.js'
+import { lineMatchesPending, type PendingConfirm } from './tail-reader-frame.js'
 import type { TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
 
 export interface TailReaderSnapshotSource { // oe-exempt:20261202:framework:快照纯装配输入契约，单实现常态
@@ -13,6 +24,11 @@ export interface TailReaderSnapshotSource { // oe-exempt:20261202:framework:快�
   pathVersion: PathVersion
   alias: ReadonlyMap<string, string>
   aliasRevision: number
+  clientUuidMap: ReadonlyMap<string, string>
+  clientUuidRevision: number
+  /** 已确认（配对或直通发出确认帧）的 entryId 集合：文件领先行与待确认副本互斥的判据。 */
+  confirmedEntryIds?: ReadonlySet<string>
+  confirmationsRevision?: number
   tracker: InflightTracker
   observedMessageStart: boolean
   observedTurnComplete: boolean
@@ -21,13 +37,140 @@ export interface TailReaderSnapshotSource { // oe-exempt:20261202:framework:快�
   notices: ReadonlyMap<string, NoticeRecord>
   fileChanges: ReadonlyMap<string, FileChangeRecord>
   fileCache: TailReaderFileSnapshotCache
+  /** segments.json sidecar 元数据（user 气泡结构化 segments 回填源；null = 无 sidecar 全降级）。 */
+  segmentsMetadata?: SegmentsMetadataFile | null
+  /** sidecar 新鲜度 token（mtime ms），参与快照缓存键。 */
+  segmentsMetadataMtime?: number
 }
 
 type TailReaderFileSnapshot = Pick<TailReaderSnapshot,
   'messages' | 'truncated' | 'loadedTurns' | 'totalTurnsEstimate' | 'leafEntryId' | 'windowStartOrdinal'
 >
 
-/** 只缓存文件派生视图，不保存第二份 entry 日志；游标、路径或别名变化即失效。 */
+/**
+ * segments.json sidecar 同步读取（快照装配段无 await）。文件缺失/损坏 → null（user 气泡
+ * 全降级为纯文本，与 history-reader 异步路径同语义）。mtime 一并返回作缓存新鲜度 token。
+ */
+export function readSegmentsSidecarSync(sessionId: string): { metadata: SegmentsMetadataFile | null; mtime: number } {
+  if (!isPiSessionId(sessionId)) return { metadata: null, mtime: 0 }
+  const filePath = join(getAttachmentsDir(sessionId), 'segments.json')
+  try {
+    if (!existsSync(filePath)) return { metadata: null, mtime: 0 }
+    const mtime = statSync(filePath).mtimeMs
+    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
+    if (!isRecord(parsed) || !Array.isArray(parsed['entries'])) return { metadata: null, mtime }
+    return { metadata: parsed as unknown as SegmentsMetadataFile, mtime }
+  } catch {
+    return { metadata: null, mtime: 0 }
+  }
+}
+
+/** tracker 开启中消息的累计正文（按 key 聚合 text 块）——文件行 × 在途层互斥的精确判据。 */
+function trackerOpenTexts(source: TailReaderSnapshotSource): Map<string, string> {
+  const tracked = source.tracker.snapshot()
+  const parts = new Map<string, string[]>()
+  for (const block of tracked.blocks) {
+    if (block.type !== 'text') continue
+    const list = parts.get(block.key) ?? []
+    list.push(block.text)
+    parts.set(block.key, list)
+  }
+  const texts = new Map<string, string>()
+  for (const open of tracked.openMessages ?? []) {
+    texts.set(open.key, (parts.get(open.key) ?? []).join(''))
+  }
+  return texts
+}
+
+/** 文件 entry 的 message 正文（text 部分串联；超阈值行无 body → 空串，不参与匹配）。 */
+function entryMessageText(entry: Record<string, unknown>): string {
+  const message = entry['message']
+  if (!isRecord(message)) return ''
+  const content = message['content']
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((part): part is Record<string, unknown> => isRecord(part))
+    .filter((part) => part['type'] === 'text' && typeof part['text'] === 'string')
+    .map((part) => part['text'] as string)
+    .join('')
+}
+
+/**
+ * [chat-log filelog F01] 快照 messages × 临时层互斥：窗口里满足以下任一条件的**未确认**文件行
+ * 不进 messages——该行由临时层副本承载，配对确认到达后经 D-27 落持久层：
+ * ① 与某个待确认帧命中（lineMatchesPending，含超阈值弱匹配）——pending 段承载；
+ * ② 与某个 tracker 开启中消息同 role 且 tracker 正文是该行正文的前缀——在途段承载
+ *   （pi 已在 message_end 落盘、runtime 尚未消费 end 事件的窗口；摘要级判定不误伤
+ *   「重复内容的连续两条消息」，已确认行不参与——历史同内容消息保持原位）。
+ * 每个待确认项至多排除一行，取**最后**一条命中行（待确认对应最新消息）。
+ */
+function computePendingExclusions(window: readonly TailFileEntry[], source: TailReaderSnapshotSource): Set<number> {
+  const excluded = new Set<number>()
+  if (source.pendingConfirm.length === 0 && (source.tracker.snapshot().openMessages?.length ?? 0) === 0) return excluded
+  const confirmedEntryIds = source.confirmedEntryIds
+  const openTexts = trackerOpenTexts(source)
+  const consumed = new Set<string>()
+  for (let index = window.length - 1; index >= 0; index -= 1) {
+    const item = window[index]!
+    if (confirmedEntryIds !== undefined && confirmedEntryIds.has(item.entryId)) continue
+    const line: TailLine = {
+      ordinal: item.ordinal,
+      entryId: item.entryId,
+      ...(item.type !== undefined ? { type: item.type } : {}),
+      ...(item.role !== undefined ? { role: item.role } : {}),
+      parentId: item.parentId ?? undefined,
+      bytes: item.bytes,
+      oversize: item.oversize,
+      ...(item.entry !== undefined ? { entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']> } : {}),
+    }
+    const pending = source.pendingConfirm.find((candidate) => !consumed.has(candidate.key) && lineMatchesPending(line, candidate))
+    if (pending !== undefined) {
+      excluded.add(item.ordinal)
+      consumed.add(pending.key)
+      continue
+    }
+    // tracker 开启中消息的完成体已在文件（role assistant + 前缀正文），在途副本代表它
+    if (item.role === 'assistant' && item.entry !== undefined) {
+      const entryText = entryMessageText(item.entry)
+      if (entryText !== '') {
+        for (const text of openTexts.values()) {
+          if (text !== '' && entryText.startsWith(text)) {
+            excluded.add(item.ordinal)
+            break
+          }
+        }
+      }
+    }
+  }
+  return excluded
+}
+
+/**
+ * [chat-log filelog F-05] 快照消息补齐 reload 转换链：display 覆写（'reload' 链路语义，
+ * subagent-directive 可见）→ 用户 segments sidecar 回填 → assistant endedAt 回填。
+ * 快照是 reload 语义的产物（切回 / 重连 / 冷 hydrate 都走这里），只走 applyEntry 的 live
+ * 判定会丢 segments / endedAt，并把 live 恒隐藏的定向子代理气泡错误带进快照。
+ */
+function applyReloadTransforms(messages: Message[], window: readonly TailFileEntry[], segmentsMetadata: SegmentsMetadataFile | null): void {
+  for (const message of messages) {
+    if (message.customType === undefined) continue
+    const display = resolveNoticeDisplay(message.customType, message.display, message.details, 'reload')
+    if (display !== message.display) message.display = display
+  }
+  const scoped: ReloadScopeEntry[] = []
+  const customDataEntries: ReloadCustomEntry[] = []
+  for (const item of window) {
+    if (item.entry === undefined) continue
+    const entry = item.entry as unknown as ReloadScopeEntry
+    scoped.push(entry)
+    if (entry['type'] === 'custom') customDataEntries.push(entry as unknown as ReloadCustomEntry)
+  }
+  backfillConvertedSegments(messages, customDataEntries, scoped, segmentsMetadata)
+  applyEntryEndTimes(messages, scoped)
+}
+
+/** 只缓存文件派生视图，不保存第二份 entry 日志；游标、路径、别名或待确认集变化即失效。 */
 export class TailReaderFileSnapshotCache {
   private key: string | undefined
   private value: TailReaderFileSnapshot | undefined
@@ -38,6 +181,20 @@ export class TailReaderFileSnapshotCache {
   }
 
   read(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): TailReaderFileSnapshot {
+    const confirmedEntryIds = source.confirmedEntryIds ?? new Set<string>()
+    const segmentsMetadata = source.segmentsMetadata ?? null
+    const segmentsMetadataMtime = source.segmentsMetadataMtime ?? 0
+    // 待确认集与在途开启集参与缓存键：排除了哪些行取决于当前待确认帧与 tracker 开启消息
+    //（通常为空，命中态不受影响；正文长度随 delta 变化 → 流式中的快照按新键重算）
+    let openTextTotal = 0
+    let openCount = 0
+    for (const text of trackerOpenTexts(source).values()) {
+      openCount += 1
+      openTextTotal += text.length
+    }
+    const pendingSig = source.pendingConfirm
+      .map((pending) => `${pending.key}:${pending.role}:${pending.bytes}:${pending.digestKey ?? ''}:${pending.forwarded ? 'f' : ''}`)
+      .join('|')
     const key = JSON.stringify([
       source.filePath,
       source.cursor,
@@ -46,6 +203,11 @@ export class TailReaderFileSnapshotCache {
       source.pathVersion.instance,
       source.pathVersion.n,
       source.aliasRevision,
+      source.clientUuidRevision,
+      source.confirmationsRevision ?? 0,
+      pendingSig,
+      `${openCount}:${openTextTotal}`,
+      segmentsMetadataMtime,
       query?.limitTurns,
       query?.maxBytes,
       query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
@@ -58,18 +220,27 @@ export class TailReaderFileSnapshotCache {
       leafEntryId,
     )
     const window = selectWindowEntries(active, query)
+    const excluded = computePendingExclusions(window, source)
     const ordinalByEntryId = new Map<string, number>()
     for (const item of window) ordinalByEntryId.set(item.entryId, item.ordinal)
-    const replayable = window.filter((item) => item.entry !== undefined)
+    const replayable = window.filter((item) => item.entry !== undefined && !excluded.has(item.ordinal))
     const messages = replayEntries(replayable.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
-      const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
-      const alias = message.piEntryId === undefined ? undefined : source.alias.get(message.piEntryId)
+      // [chat-log filelog R1/F-02] 派生消息（compaction / custom_message / branch_summary /
+      // model_change / bashExecution / custom role）不写 piEntryId，其 id 就是来源 entry id——
+      // 序号/别名/clientUuid 查表按 `piEntryId ?? id`，并把解析到的 entry id 回填 piEntryId
+      // （否则 core 快照按缺 ordinal 丢弃：dev 抛错、生产静默丢行，切回后这些内容全部消失）。
+      const sourceEntryId = message.piEntryId ?? message.id
+      const ordinal = ordinalByEntryId.get(sourceEntryId)
+      const alias = source.alias.get(sourceEntryId)
+      const clientUuid = source.clientUuidMap.get(sourceEntryId)
       return {
         ...message,
-        ...(alias !== undefined ? { id: alias } : {}),
+        ...(message.piEntryId === undefined && ordinal !== undefined ? { piEntryId: sourceEntryId } : {}),
+        ...(alias !== undefined || clientUuid !== undefined ? { id: alias ?? clientUuid ?? message.id } : {}),
         ...(ordinal !== undefined ? { ordinal } : {}),
       }
     })
+    applyReloadTransforms(messages, window, segmentsMetadata)
     this.key = key
     this.value = {
       messages,

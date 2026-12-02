@@ -18,9 +18,21 @@ export interface PendingConfirm { // oe-exempt:20261201:framework:尾读器内�
   key: string
   role: PendingRole
   digest: string
+  /** digest 的短哈希（FNV-1a）：快照缓存键与诊断签名用，避免长正文 digest 进键串。 */
+  digestKey?: string
   bytes: number
   frame: ServerMessage
   forwarded: boolean
+}
+
+/** FNV-1a 32 位短哈希（十六进制串）：仅作缓存键/签名，不作身份判定。 */
+export function shortDigest(value: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16)
 }
 
 export function messageRole(entry: Record<string, unknown>): PendingRole | undefined {

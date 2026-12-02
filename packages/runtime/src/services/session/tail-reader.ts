@@ -10,9 +10,9 @@ import { InflightTracker, MESSAGE_START_KIND } from './event-interpreter-infligh
 import { initializeTailFile, isRecord, readTailFileIdentityInfo, rememberRecentLine, type TailLine } from './tail-reader-file.js'
 import { scanTailFileChunk } from './tail-reader-scan.js'
 import { fileChangeRecordFromFrame, noticeRecordFromFrame } from './tail-reader-records.js'
-import { frameKey, frameRoleAndDigest, lineMatchesPending, tailLineRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
-import { buildTailReaderSnapshot, readTailReaderEntriesSince, TailReaderFileSnapshotCache, tailReaderPendingMessages } from './tail-reader-snapshot.js'
-import { TailReaderOrdinalIndex } from './tail-reader-ordinals.js'
+import { frameKey, frameRoleAndDigest, lineMatchesPending, shortDigest, tailLineRole, withoutLegacyFields, type PendingConfirm } from './tail-reader-frame.js'
+import { buildTailReaderSnapshot, readSegmentsSidecarSync, readTailReaderEntriesSince, TailReaderFileSnapshotCache, tailReaderPendingMessages } from './tail-reader-snapshot.js'
+import { TailReaderFileIndex } from './tail-reader-file-index.js'
 import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery, TailReaderTickTrigger } from './tail-reader-types.js'
 
 export type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
@@ -20,6 +20,8 @@ export { TailReaderRegistry } from './tail-reader-registry.js'
 
 const UNMATCHED_LINE_LIMIT = 256
 const SAMPLE_PRECISION = 3
+/** 同一坏行的有界跳过阈值（filelog F-03）：连续两拍仍在同一序号位 → 跳过该行越过。 */
+const MALFORMED_SKIP_STRIKES = 2
 
 /** per-session 文件尾读器；只保存游标、待确认、未配对行、别名、在途状态与提示/变更记录。 */
 export class TailReader {
@@ -38,17 +40,22 @@ export class TailReader {
   private observedMessageStart = false
   private observedTurnComplete = false
   private preparedResult: ServerMessage | undefined
+  private malformedStrikes = { ordinal: -1, count: 0 }
+  private readonly skippedMalformedOrdinals = new Set<number>()
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: TailLine[] = []
   private readonly recentLines: TailLine[] = []
   private readonly alias = new Map<string, string>()
   private aliasRevision = 0
+  /** 已向消费方发出确认（配对或直通）的 entryId 集合：快照装配排除待配对行的判据。 */
+  private readonly confirmedEntryIds = new Set<string>()
+  private confirmationsRevisionValue = 0
   private initializationMs = 0
   private readonly notices = new Map<string, NoticeRecord>()
   private readonly fileChanges = new Map<string, FileChangeRecord>()
   private readonly tracker = new InflightTracker()
   private readonly fileSnapshotCache = new TailReaderFileSnapshotCache()
-  private readonly ordinalIndex = new TailReaderOrdinalIndex()
+  private readonly fileIndex = new TailReaderFileIndex()
   private pathVersionValue: PathVersion
 
   constructor(
@@ -79,7 +86,11 @@ export class TailReader {
     this.recentLines.length = 0
     this.alias.clear()
     this.aliasRevision = 0
-    this.ordinalIndex.reset()
+    this.confirmedEntryIds.clear()
+    this.confirmationsRevisionValue = 0
+    this.skippedMalformedOrdinals.clear()
+    this.malformedStrikes = { ordinal: -1, count: 0 }
+    this.fileIndex.reset()
     this.tracker.reset()
     this.lastLineEntryId = undefined
     this.lastPiEntryId = undefined
@@ -97,7 +108,7 @@ export class TailReader {
     if (filePath === undefined) return false
     const initStarted = performance.now()
     try {
-      const state = initializeTailFile(filePath, this.pendingConfirm.length > 0, this.recentLines)
+      const state = initializeTailFile(filePath, this.recentLines)
       this.cursor = state.cursor
       this.tailOrdinal = state.tailOrdinal
       this.tailEntryId = state.tailEntryId
@@ -105,7 +116,7 @@ export class TailReader {
       this.logIdentity = state.logIdentity
       this.logFilePath = filePath
       this.lastStatSize = statSync(filePath).size
-      this.ordinalIndex.initialize(state.ordinalByEntryId, state.ordinalMapComplete)
+      this.fileIndex.initialize(state)
       this.initialized = true
       this.initializationMs = performance.now() - initStarted
       return true
@@ -132,6 +143,7 @@ export class TailReader {
       key,
       role: roleAndDigest.role,
       digest: roleAndDigest.digest,
+      digestKey: shortDigest(roleAndDigest.digest),
       bytes: roleAndDigest.bytes,
       frame,
       forwarded: false,
@@ -164,6 +176,7 @@ export class TailReader {
         key,
         role: roleAndDigest.role,
         digest: roleAndDigest.digest,
+        digestKey: shortDigest(roleAndDigest.digest),
         bytes: roleAndDigest.bytes,
         frame,
         forwarded: false,
@@ -176,6 +189,9 @@ export class TailReader {
     switch (frame.type) {
       case 'message.message_start':
         this.observedMessageStart = true
+        // 新回合开始：回合终态标志复位（filelog F-01 turn_complete flush 的前提——否则
+        // 下一回合的文件领先行会被误判「无 live 对应」提前确认，后到的 message_end 永不配对）
+        this.observedTurnComplete = false
         this.pairingFailureNotified = false
         this.tracker.onRecordAppended({ kind: MESSAGE_START_KIND, key, payload })
         break
@@ -276,7 +292,11 @@ export class TailReader {
       if (size > this.cursor) {
         let scan: ReturnType<typeof scanTailFileChunk>
         try {
-          scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size)
+          // filelog F-03：同一坏行连续 MALFORMED_SKIP_STRIKES 拍（游标仍停在它之前）→
+          // 有界跳过（坏行占序号位后越过），防持久坏行把尾读永久卡死；其余情况游标停坏行前重试
+          const skip = this.malformedStrikes.ordinal === this.tailOrdinal + 1
+            && this.malformedStrikes.count >= MALFORMED_SKIP_STRIKES
+          scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size, skip ? { malformedAction: 'skip' } : undefined)
         } catch (error) {
           console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
           return
@@ -287,13 +307,12 @@ export class TailReader {
         parseMs = scan.parseMs
         this.cursor = scan.cursor
         this.tailOrdinal = scan.tailOrdinal
-        if (scan.malformed !== undefined) {
-          console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${scan.malformed.ordinal}; cursor held before line`)
-          return
-        }
+        // 坏行**之前**的同拍有效行按正常路径处理（filelog F-03：旧实现在处理 scan.lines 之前
+        // 就因 malformed 提前返回，坏行前的合法行被整体跳过且永不补读）
         for (const line of scan.lines) {
           rememberRecentLine(this.recentLines, line)
           if (line.type === 'session') continue
+          this.fileIndex.note(line)
           if (!this.pathChangedThisTick && this.lastLineEntryId !== undefined && line.parentId !== this.lastLineEntryId) {
             this.pathChangedThisTick = true
             this.bumpPathVersion()
@@ -302,12 +321,28 @@ export class TailReader {
           if (line.entryId !== '') {
             this.tailEntryId = line.entryId
             this.lastLineEntryId = line.entryId
-            this.ordinalIndex.note(line.entryId, line.ordinal)
           }
           scannedLines.push(line)
         }
+        if (scan.malformed !== undefined) {
+          this.malformedStrikes = scan.malformed.ordinal === this.malformedStrikes.ordinal
+            ? { ordinal: scan.malformed.ordinal, count: this.malformedStrikes.count + 1 }
+            : { ordinal: scan.malformed.ordinal, count: 1 }
+          console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${scan.malformed.ordinal}; cursor held before line`)
+        } else {
+          this.malformedStrikes = { ordinal: -1, count: 0 }
+        }
+        if (scan.skippedMalformed !== undefined && scan.skippedMalformed.length > 0) {
+          for (const bad of scan.skippedMalformed) {
+            if (this.skippedMalformedOrdinals.has(bad.ordinal)) continue
+            this.skippedMalformedOrdinals.add(bad.ordinal)
+            console.warn(`[tail-reader] malformed JSON skipped after ${MALFORMED_SKIP_STRIKES} ticks sid=${this.sessionId} ordinal=${bad.ordinal}`)
+          }
+          // 跳过/恢复后推一次快照：消费方从文件重建，缺口的坏行序号位不产生确认帧
+          this.pushCurrentSnapshot()
+        }
       }
-      this.ordinalIndex.markCompleteIfScanned(this.cursor, size)
+      this.fileIndex.markCompleteIfScanned(this.cursor, size)
       for (const line of scannedLines) {
         if (chainChangedLines.has(line)) this.pushCurrentSnapshot()
         this.processLine(line, prepared)
@@ -323,12 +358,34 @@ export class TailReader {
         this.unmatchedLines.length = 0
         this.pushCurrentSnapshot()
       }
+      // [chat-log filelog F-01/R2/R4] 回合终态后的统一放行：本回合全部 message_end 已入队，
+      // 仍未配对的文件领先行（custom_message / 超阈值行 / 四 role 滞留行）不再有 live 对应——
+      // 按设计在 turn_complete / 缓冲预算处统一确认为 entry_appended（一事实一帧），不再立即确认。
+      // 确认帧先出站（core 落持久层），随后的待确认补发在 core 侧按内容去重。
+      if (this.observedTurnComplete) {
+        for (const line of this.unmatchedLines.splice(0)) {
+          if (line.confirmed === true) continue
+          this.emitConfirmation(line)
+        }
+      }
       const head = this.pendingConfirm[0]
       if (head !== undefined && this.unmatchedLines.length === 0 && !head.forwarded) {
         head.forwarded = true
         const frame = { ...head.frame, payload: withoutLegacyFields(isRecord(head.frame.payload) ? head.frame.payload : {}) }
         if (head === prepared) this.preparedResult = frame
         else this.deps.send(this.sessionId, frame)
+      }
+      // [chat-log filelog R16/F-01] 回合终态后仍滞留的待确认项：补发无序号帧（消费方进待确认
+      // 层可见），随后清队——防幽灵 pending 无界增长、永不清理。其文件行晚到时由下一拍
+      // unmatched 缓冲与快照整体替换收口。
+      if (this.observedTurnComplete && this.pendingConfirm.length > 0) {
+        const leftovers = this.pendingConfirm.splice(0)
+        for (const pending of leftovers) {
+          if (pending.forwarded) continue
+          const frame = { ...pending.frame, payload: withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {}) }
+          if (pending === prepared) this.preparedResult = frame
+          else this.deps.send(this.sessionId, frame)
+        }
       }
       const pairingIncomplete = this.observedTurnComplete
         ? this.pendingConfirm.length > 0 || this.unmatchedLines.length > 0
@@ -390,6 +447,7 @@ export class TailReader {
   private processLine(line: TailLine, prepared?: PendingConfirm): void {
     const role = tailLineRole(line)
     if (role === 'system') {
+      // system 消息 pi 静默追加、无 live message_end（设计「静默追加」面）→ 立即确认
       this.emitConfirmation(line)
       return
     }
@@ -401,17 +459,23 @@ export class TailReader {
         else this.pair(pending!, line)
         return
       }
-      if (role === 'custom') {
-        this.emitConfirmation(line)
-        return
-      }
       if (line.oversize) {
+        // [chat-log filelog R2 裁决] 超阈值行免摘要配对（正文不读）：无待确认匹配时立即确认
+        // 放行 {ordinal, entryId, type}——这是设计步骤 3 + D-17 的契约（F-C5 ⑧/⑨ 断言确认帧
+        // 存在且无 entry；「不匹配不告警、不触发整体快照」由未配对计数不含超阈值行承担）。
+        // 文件领先 + 后到 message_end 的两份风险由 core 侧待确认层内容去重收口
+        // （store.pruneTransientDuplicatesOfPersistent），runtime 不缓冲超阈值行。
         this.emitConfirmation(line)
         return
       }
+      // [chat-log filelog F-01/R4] 四 role + custom_message 文件领先 → 未配对缓冲等待配对，
+      // 不发帧不告警（设计步骤 3）。旧实现对 custom 立即确认：pi 的 _appendCustomMessage
+      // 先落盘再发事件，后到的 live message_end 因行已 confirmed 永不配对，产生持久+待确认
+      // 双份与幽灵 pending（turn 结束后 isGenerating 卡死）。
       this.unmatchedLines.push(line)
       return
     }
+    // bashExecution / 非消息类行：无 live 对应，立即确认
     this.emitConfirmation(line)
   }
 
@@ -442,6 +506,8 @@ export class TailReader {
     this.alias.set(line.entryId, pending.key)
     this.aliasRevision += 1
     line.confirmed = true
+    this.confirmedEntryIds.add(line.entryId)
+    this.confirmationsRevisionValue += 1
     const payload: Record<string, unknown> = withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {})
     payload['key'] = pending.key
     payload['ordinal'] = line.ordinal
@@ -457,6 +523,8 @@ export class TailReader {
 
   private emitConfirmation(line: TailLine): void {
     line.confirmed = true
+    if (line.entryId !== '') this.confirmedEntryIds.add(line.entryId)
+    this.confirmationsRevisionValue += 1
     this.deps.send(this.sessionId, {
       type: 'message.entry_appended',
       payload: {
@@ -476,6 +544,7 @@ export class TailReader {
   }
 
   private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
+    const sidecar = readSegmentsSidecarSync(this.sessionId)
     return buildTailReaderSnapshot(this.sessionId, {
       filePath: this.deps.resolveFile(this.sessionId),
       cursor: this.cursor,
@@ -484,6 +553,10 @@ export class TailReader {
       pathVersion: this.pathVersion,
       alias: this.alias,
       aliasRevision: this.aliasRevision,
+      clientUuidMap: this.fileIndex.clientUuids(),
+      clientUuidRevision: this.fileIndex.clientUuidRevision,
+      confirmedEntryIds: this.confirmedEntryIds,
+      confirmationsRevision: this.confirmationsRevisionValue,
       tracker: this.tracker,
       observedMessageStart: this.observedMessageStart,
       observedTurnComplete: this.observedTurnComplete,
@@ -492,6 +565,8 @@ export class TailReader {
       notices: this.notices,
       fileChanges: this.fileChanges,
       fileCache: this.fileSnapshotCache,
+      segmentsMetadata: sidecar.metadata,
+      segmentsMetadataMtime: sidecar.mtime,
     }, query)
   }
 
@@ -500,7 +575,7 @@ export class TailReader {
     this.deps.pushSnapshot(this.sessionId, this.snapshotInternal({ includeOversizeBodies: false, checkIdentity: false }))
   }
 
-  entryOrdinals(): ReadonlyMap<string, number> { return this.ordinalIndex.read(this.deps.resolveFile(this.sessionId), this.alias) }
+  entryOrdinals(): ReadonlyMap<string, number> { return this.fileIndex.readOrdinals(this.deps.resolveFile(this.sessionId), this.alias) }
 
   entriesSince(fromOrdinal: number): ConfirmedEntry[] {
     return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, fromOrdinal)

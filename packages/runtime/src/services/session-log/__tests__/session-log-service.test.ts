@@ -13,10 +13,14 @@
  *   snapshot() 在切快照时按 fold 首条消息的文件侧身份补派生锚；anchorSeq 语义不动。
  */
 import { describe, it, expect } from 'vitest'
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { SessionLogService } from '../session-log-service.js'
 import { SessionLogRegistry } from '../session-log.js'
 import type { SeedSeqPort } from '../session-log-seeder.js'
 import { MessageBus } from '../../message-bus/message-bus.js'
+import { TailReaderRegistry } from '../../session/tail-reader-registry.js'
 import type { ServerMessage } from '@taiji/shared'
 
 const USER_ENTRY = { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'hi', timestamp: 1 } }
@@ -129,6 +133,45 @@ describe('SessionLogService 已种子化', () => {
     expect(svc.snapshot('s1')).toBeUndefined()
     expect(svc.recordsSince('s1', 0)).toEqual([])
     expect(svc.dump('s1').epoch).toBe(0)
+  })
+})
+
+describe('SessionLogService 文件路径版本', () => {
+  it('撤回重种子不重复计数：尾读检测 label 断链只递增一次', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'taiji-session-log-path-version-'))
+    const file = join(dir, 'session.jsonl')
+    const header = { type: 'session', id: 'session-1', timestamp: '2026-01-01T00:00:00.000Z', cwd: dir }
+    const user = { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'hi', timestamp: 1 } }
+    const assistant = { type: 'message', id: 'e2', parentId: 'e1', timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'assistant', content: 'yo', timestamp: 2 } }
+    writeFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`)
+    try {
+      const tailReaders = new TailReaderRegistry({
+        instance: 'test-instance',
+        resolveFile: () => file,
+        send: () => {},
+      })
+      const svc = new SessionLogService({
+        registry: new SessionLogRegistry(),
+        scanner: { readSeedEntries: async () => ({ entries: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }) },
+        seq: seqStub(),
+        tailReaders,
+      })
+      expect(svc.snapshot('s1')?.pathVersion?.n).toBe(0)
+      appendFileSync(file, `${JSON.stringify({
+        type: 'custom',
+        id: 'label-1',
+        parentId: 'e1',
+        timestamp: '2026-01-01T00:00:01.000Z',
+        customType: 'taiji:revoked',
+        data: { targetId: 'e2' },
+      })}\n`)
+      await svc.seed('s1', 'revoke')
+      const snapshot = svc.snapshot('s1')
+      expect(snapshot?.pathVersion?.n).toBe(1)
+      expect(snapshot?.watermark).toBe(3)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 })
 

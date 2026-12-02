@@ -48,12 +48,17 @@ import {
 import * as pendingApi from '../transport/api/pending'
 import * as eventsApi from '../transport/api/events'
 
-/** 文件即日志事实帧由 ordinal / 六条规则门控，不参与总线 seq gap；提示帧仍可丢。 */
-const FILE_LOG_FRAME_TYPES: ReadonlySet<ServerMessage['type']> = new Set<ServerMessage['type']>([
-  'session.snapshot',
-  'message.entry_appended',
-  'message.message_end',
-])
+/**
+ * filelog F09：seq 门豁免按谓词判定——`session.snapshot` / `message.entry_appended` 与
+ * 带 ordinal 的 `message.message_end` 是文件事实帧（由 ordinal / 六条规则门控，豁免）；
+ * 无 ordinal 的 message_end 仍是 legacy 记录（必须过 seq 门推进 lastSeenSeq / 做缺口判定，
+ * 否则旧 runtime 的 seq 空间出现伪缺口或丢段不回拉）。
+ */
+function bypassesSeqGate(msg: ServerMessage): boolean {
+  if (msg.type === 'session.snapshot' || msg.type === 'message.entry_appended') return true
+  if (msg.type !== 'message.message_end') return false
+  return typeof (msg.payload as { ordinal?: unknown }).ordinal === 'number'
+}
 
 // ── 端口契约（IF1） ────────────────────────────────────────────────
 
@@ -242,7 +247,7 @@ function dispatchSessionRouted(
   events: TransportPorts['events'],
   effectsCtx: InboundEffects,
 ): void {
-  if (!FILE_LOG_FRAME_TYPES.has(msg.type) && !applySeqGap(sid, msg)) return
+  if (!bypassesSeqGate(msg) && !applySeqGap(sid, msg)) return
   if (msg.type === 'message.entry_appended' || msg.type === 'message.message_end') {
     const ordinal = (msg.payload as { ordinal?: unknown }).ordinal
     if (typeof ordinal === 'number') noteOrdinal(sid, ordinal)

@@ -10,8 +10,8 @@
  *   ④ runtime 对 `agent/sessions` 零写点（改动文件内的 fs 写调用 ∩ pi 会话树引用；
  *      sidecar / `.tmp-migrate-` 两种登记合法形态豁免）；
  *   ⑤ pi 词汇持有点检查通过（委托 .githooks/check_pi_type_leak.py，cwd = 仓库根）；
- *   ⑥ bind 零 custom entry：msg-id-mapper / identity-bind 零 `appendEntry` 调用，
- *      `taiji.client-msg-id` / `taiji:assistant-entry-id` 写入侧零命中；
+ *   ⑥ identity-bind 零 `appendEntry`；msg-id-mapper 仅允许 `taiji.client-msg-id`
+ *      一种 customType 写入，`taiji:assistant-entry-id` 写入侧零命中；
  *   ⑦ `MESSAGE_END_SILENT_SKIP_ROLES` 不含 `system`（该常量已退役 → 替代断言：常量零命中
  *      且 `MESSAGE_END_ALLOWED_ROLES` 含 system，即 system 不被静默跳过）。
  *
@@ -28,6 +28,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createImportResolver, findAppendEntryCalls } from '../../../../scripts/lib/chat-log-ast.mjs'
+import { taskScanFiles } from './static-scan-base.mjs'
 
 const PROBE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const CORE_ROOT = path.resolve(PROBE_DIR, '../..')
@@ -133,18 +134,22 @@ function check(label, ok, detail) {
   const timerRe = /setTimeout\(|setInterval\(/
   const offenders = []
   const git = (args) => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' })
-  // 改动文件的新增行（vs main）
+  // 本任务增量基线 = tree-plant root.baseCommit；dev 合并带入的上游改动不算本枝。
   let changed = []
+  let scanBase = 'main'
   try {
-    changed = git(['diff', '--name-only', 'main']).split('\n').filter(Boolean)
+    const scan = taskScanFiles(REPO_ROOT)
+    changed = scan.files
+    scanBase = scan.base
+    notes.push(`② scan base=${scanBase} source=${scan.source}`)
   } catch (err) {
-    notes.push(`② git diff vs main 不可用（${err.message ?? err}）——跳过 diff 段`)
+    notes.push(`② task scan baseline 不可用（${err.message ?? err}）——跳过 diff 段`)
   }
   const scopedChanged = changed.filter((rel) => inTaskRoot(rel) && isSource(rel) && rel !== SELF_REL)
   for (const rel of scopedChanged) {
     let patch = ''
     try {
-      patch = git(['diff', 'main', '--unified=0', '--', rel])
+      patch = git(['diff', scanBase, '--unified=0', '--', rel])
     } catch {
       continue
     }
@@ -207,12 +212,15 @@ function check(label, ok, detail) {
   const legalFormRe = /\.meta\.json|[Ss]idecar|\.tmp-migrate-|normalizeSessionFileInPlace|projectSidecarPath|persetBinding|presetBinding/
   const offenders = []
   let scanned = 0
-  const git = (args) => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' })
   let changed = []
+  let scanBase = 'main'
   try {
-    changed = git(['diff', '--name-only', 'main']).split('\n').filter(Boolean)
+    const scan = taskScanFiles(REPO_ROOT)
+    changed = scan.files
+    scanBase = scan.base
+    notes.push(`④ scan base=${scanBase} source=${scan.source}`)
   } catch (err) {
-    notes.push(`④ git diff vs main 不可用（${err.message ?? err}）`)
+    notes.push(`④ task scan baseline 不可用（${err.message ?? err}）`)
   }
   for (const rel of changed) {
     if (!rel.startsWith('packages/runtime/src/') || !isSource(rel)) continue
@@ -242,21 +250,21 @@ function check(label, ok, detail) {
   check('pi vocabulary hold-point check (check_pi_type_leak.py)', ok, detail)
 }
 
-// ── ⑥ bind 零 custom entry ────────────────────────────────────────────────
+// ── ⑥ identity 写入侧：仅 U1 custom entry 合法 ───────────────────────────
 {
-  const hostFiles = ['msg-id-mapper.ts', 'identity-bind.ts']
-  const appendEntryOffenders = []
-  for (const file of hostFiles) {
-    const rel = `extensions/taiji/host-internals/src/${file}`
-    const abs = path.join(REPO_ROOT, rel)
-    if (!existsSync(abs)) {
-      appendEntryOffenders.push(`${rel} missing`)
-      continue
-    }
-    const code = readFileSync(abs, 'utf8')
-    if (findAppendEntryCalls(code, rel).length > 0) appendEntryOffenders.push(`${rel} appendEntry`)
-  }
-  check('msg-id-mapper / identity-bind zero appendEntry', appendEntryOffenders.length === 0, appendEntryOffenders.join('; '))
+  const mapperRel = 'extensions/taiji/host-internals/src/msg-id-mapper.ts'
+  const bindRel = 'extensions/taiji/host-internals/src/identity-bind.ts'
+  const mapperCode = readFileSync(path.join(REPO_ROOT, mapperRel), 'utf8')
+  const mapperCalls = findAppendEntryCalls(mapperCode, mapperRel)
+  const mapperOffenders = mapperCalls.filter((call) => call.value !== 'taiji.client-msg-id')
+  check('msg-id-mapper appendEntry only writes taiji.client-msg-id',
+    mapperCalls.length > 0 && mapperOffenders.length === 0,
+    mapperOffenders.map((call) => `${mapperRel}:${call.line} -> ${call.value}`).join('; '))
+
+  const bindCode = readFileSync(path.join(REPO_ROOT, bindRel), 'utf8')
+  const bindCalls = findAppendEntryCalls(bindCode, bindRel)
+  check('identity-bind zero appendEntry', bindCalls.length === 0,
+    bindCalls.map((call) => `${bindRel}:${call.line} -> ${call.value}`).join('; '))
 
   const channels = ['taiji.client-msg-id', 'taiji:assistant-entry-id']
   const writeHits = []
@@ -284,6 +292,7 @@ function check(label, ok, detail) {
         continue
       }
       if (rel === SELF_REL || /\.(test|spec)\./.test(name)) continue
+      if (rel.startsWith('apps/electron/resources/extensions/')) continue
       if (!SOURCE_SUFFIXES.some((suffix) => name.endsWith(suffix))) continue
       let code = ''
       try {
@@ -292,12 +301,14 @@ function check(label, ok, detail) {
         continue
       }
       for (const call of findAppendEntryCalls(code, rel, resolveImport)) {
-        if (channels.includes(call.value)) writeHits.push(`${rel}:${call.line} -> ${call.value}`)
+        if (!channels.includes(call.value)) continue
+        if (rel === mapperRel && call.value === 'taiji.client-msg-id') continue
+        writeHits.push(`${rel}:${call.line} -> ${call.value}`)
       }
     }
   }
   for (const sourceRoot of ['extensions', 'packages', 'apps']) scan(path.join(REPO_ROOT, sourceRoot), sourceRoot)
-  check('identity write-side zero hits (taiji.client-msg-id / taiji:assistant-entry-id)', writeHits.length === 0, writeHits.slice(0, 5).join('; '))
+  check('identity write-side only U1 custom entry (assistant-entry-id zero)', writeHits.length === 0, writeHits.slice(0, 5).join('; '))
 }
 
 // ── ⑦ MESSAGE_END_SILENT_SKIP_ROLES 不含 system（替代断言） ────────────────

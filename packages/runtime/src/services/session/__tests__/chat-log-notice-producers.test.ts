@@ -102,6 +102,15 @@ describe('notice 生产点：skill / compacting-reason', () => {
     expect(registry.get(SID)!.recordsSnapshot.filter((r) => r.kind === 'notice')).toHaveLength(1)
   })
 
+  it('skill chip 的出站文本无投递标记时用 delivery entryId 补内联锚', () => {
+    const { bus, sent } = makeBus()
+    const clientUuid = 'u-11111111-2222-3333-4444-555555555555'
+    publishSkillNotices(bus, SID, 'chip prompt', [{ reason: 'skill_missing', skills: ['demo'] }], 4, clientUuid)
+    const skill = sent.find((message) => message.type === 'session.skillNotice')
+    expect(skill?.payload).toMatchObject({ sessionId: SID, clientUuid, reason: 'skill_missing' })
+    expect(notices(sent)[0]?.payload).toMatchObject({ afterOrdinal: 4, details: { clientUuid } })
+  })
+
   it('CompactionNotifier.onCompactionStart → session.compacting 帧 + notice{compacting-reason}', () => {
     const { bus, registry, sent } = makeBus()
     seed(registry, bus)

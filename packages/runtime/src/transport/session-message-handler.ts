@@ -223,8 +223,8 @@ const CHAT_FACT_FRAME_TYPES: ReadonlySet<string> = new Set([
  * 重同步诊断记录（chat-log T-b1，api.md「配置」节「重同步诊断记录」行：恒开、无开关）。
  *
  * 每个重同步入口（session.history / session.subscribe 回复）一条 info 级结构化日志：
- * callsite + reason（T-c：触发路径，请求体可选字段，缺省归一 'unspecified'）+ sid +
- * epoch / watermark / anchorEntryId + 记录数 / notice 数 / 消息数 / 在飞计数 / gap。
+ * callsite + reason（T-c：触发路径，请求体可选字段，缺省归一 'unspecified'）+ sessionId +
+ * epoch / watermark / pathVersion / leafEntryId + 确认数 / notice 数 / 消息数 / 在飞计数 / gap。
  * 不记正文与图片（同一行内恒无 message 体）。
  *
  * 出口 = console.info：infra/logger 的 console monkey-patch 把它 tee 到同一份落盘日志
@@ -234,13 +234,14 @@ function logChatLogResync(
   callsite: 'session.history' | 'session.subscribe',
   facts: {
     reason: ResyncReason
-    sid: string
+    sessionId: string
     epoch?: number
     watermark: number
     pathVersion?: { instance: string; n: number }
     leafEntryId?: string | null
     windowStartOrdinal?: number
     anchorEntryId?: string | null
+    inflight: number
     inflightBlocks: number
     inflightTools: number
     messages?: number
@@ -880,13 +881,15 @@ export class SessionMessageHandler {
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
     // 未种子化（未激活 / 种子失败 / create·fork 尚未首次 history）= epoch 0 文件直读。
     if (cursor === undefined) {
-      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { includeOversizeBodies: true, checkIdentity: true })
+      // [chat-log filelog F-12] 请求的 limitTurns / maxBytes 透传快照装配——静默丢弃会让
+      // 调用方请求的窗口参数失效（恒回落默认预算）；导航后重建的推送快照沿用同一窗口。
+      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { limitTurns, maxBytes, includeOversizeBodies: true, checkIdentity: true })
       if (cut !== undefined) {
         // 重同步诊断记录（api.md「配置」节：恒开、不记正文）：callsite + sid + W/epoch/锚 +
         // 消息数与在飞计数。
         logChatLogResync('session.history', {
           reason,
-          sid: sessionId,
+          sessionId,
           epoch: cut.epoch,
           watermark: cut.watermark,
           pathVersion: cut.pathVersion,
@@ -894,12 +897,16 @@ export class SessionMessageHandler {
           windowStartOrdinal: cut.windowStartOrdinal,
           anchorEntryId: cut.anchorEntryId,
           messages: cut.messages.length,
+          confirms: cut.watermark + 1,
           pending: cut.pending?.length ?? 0,
+          inflight: cut.inflight.blocks.length + cut.inflight.tools.length,
           inflightBlocks: cut.inflight.blocks.length,
           inflightTools: cut.inflight.tools.length,
+          notices: cut.notices.length,
+          fileChanges: cut.fileChanges.length,
         })
         const reply = this.ctx.reply(ws, msg.id, 'session.history', buildSessionSnapshotReply(sessionId, cut))
-        this.verifyLeafAfterReply(sessionId, cut)
+        this.verifyLeafAfterReply(sessionId, cut, { limitTurns, maxBytes })
         return reply
       }
     }
@@ -918,14 +925,19 @@ export class SessionMessageHandler {
       message.ordinal !== undefined && (minimum === undefined || message.ordinal < minimum) ? message.ordinal : minimum, undefined) ?? 0
     logChatLogResync('session.history', {
       reason,
-      sid: sessionId,
+      sessionId,
       epoch: 0,
       watermark,
       pathVersion,
+      leafEntryId: null,
       anchorEntryId: null,
       messages: messages.length,
+      confirms: chatLog === undefined ? messages.length : watermark + 1,
+      inflight: 0,
       inflightBlocks: 0,
       inflightTools: 0,
+      notices: 0,
+      fileChanges: 0,
       ...(cursor !== undefined ? { prepend: true } : {}),
     })
     return this.ctx.reply(ws, msg.id, 'session.history', {
@@ -950,13 +962,14 @@ export class SessionMessageHandler {
     })
   }
 
-  private verifyLeafAfterReply(sessionId: string, cut: ChatLogSnapshotView): void {
+  private verifyLeafAfterReply(sessionId: string, cut: ChatLogSnapshotView, window?: { limitTurns?: number; maxBytes?: number }): void {
     const chatLog = this.ctx.sessionService.chatLog
     const getPiEntries = this.ctx.sessionService.getPiEntries
     const bus = this.ctx.messageBus
     if (chatLog === undefined || getPiEntries === undefined || bus === undefined
       || !this.ctx.sessionService.hasActiveSession(sessionId)) return
     void verifySessionLeafAfterReply(sessionId, cut, {
+      window,
       chatLog,
       getPiEntries: (sid, since) => getPiEntries.call(this.ctx.sessionService, sid, since),
       publish: (sid, frame) => bus.publish(sid, frame),
@@ -1201,7 +1214,10 @@ export class SessionMessageHandler {
       }
     }
     // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
-    const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: true, checkIdentity: true })
+    // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /
+    // session.snapshot 推送 / leaf 重建同一禁令；显式 session.history 是超阈值正文的唯一
+    // 按需读路径）——includeOversizeBodies:false，超阈值消息经重连后的 history 刷新回填。
+    const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: false, checkIdentity: true })
     const fileLog = cut?.pathVersion !== undefined
     let entries: import('@taiji/shared').ConfirmedEntry[] = []
     let records: ServerMessage[] = []
@@ -1219,7 +1235,7 @@ export class SessionMessageHandler {
     }
     logChatLogResync('session.subscribe', {
       reason,
-      sid: sessionId,
+      sessionId,
       epoch: cut?.epoch,
       watermark: cut?.watermark ?? 0,
       pathVersion: cut?.pathVersion,
@@ -1231,6 +1247,7 @@ export class SessionMessageHandler {
       pending: cut?.pending?.length ?? 0,
       notices: cut?.notices.length ?? 0,
       fileChanges: cut?.fileChanges.length ?? 0,
+      inflight: (cut?.inflight.blocks.length ?? 0) + (cut?.inflight.tools.length ?? 0),
       inflightBlocks: cut?.inflight.blocks.length ?? 0,
       inflightTools: cut?.inflight.tools.length ?? 0,
       ...(gap ? { gap: true } : {}),
@@ -1328,16 +1345,19 @@ export class SessionMessageHandler {
       // messageBus 未注入（理论不可达——组合根保证）：显式失败不留静默（失败要出声）。
       return this.ctx.sendError(ws, 'notice_append_unsupported', 'message bus not available', msg.id, { sessionId })
     }
-    const frame = buildNoticeFrame(sessionId, { kind: 'mobile-action', text, ...(details !== undefined ? { details } : {}) })
+    const afterOrdinal = chatLog.watermark?.(sessionId) ?? chatLog.dump(sessionId).watermark
+    const frame = buildNoticeFrame(sessionId, {
+      kind: 'mobile-action',
+      text,
+      ...(details !== undefined ? { details } : {}),
+      afterOrdinal,
+    })
     bus.publish(sessionId, frame)
-    // reply = 记录身份三件套（api.md「命令」节）：调用方据此把本地直插行按 key 幂等收敛。
-    const payload = frame.payload as { key?: unknown; epoch?: unknown }
+    const payload = frame.payload as { key?: unknown }
     return this.ctx.reply(ws, msg.id, 'notice.append', {
       sessionId,
-      seq: frame.seq ?? 0,
-      epoch: typeof payload.epoch === 'number' ? payload.epoch : 0,
       key: typeof payload.key === 'string' ? payload.key : '',
-      afterOrdinal: chatLog.dump(sessionId).watermark,
+      afterOrdinal,
     })
   }
 

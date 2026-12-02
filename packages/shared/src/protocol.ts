@@ -3183,6 +3183,13 @@ export interface ServerMessageMapBase {
     pathVersion?: PathVersion
     leafEntryId?: string | null
     windowStartOrdinal?: number
+    // [chat-log filelog F05] 文件即日志分支的整张快照段（与 session.history reply 同构）：
+    // 消费方在 ordinal 订阅路径以 session.snapshot 整体替换——gap / runtime 重启 / 路径变更
+    // 的校正单点；旧 runtime reply 缺省（可选项保持兼容）。
+    messages?: Message[]
+    truncated?: boolean
+    loadedTurns?: number
+    totalTurnsEstimate?: number
     inflight?: InflightSnapshot
     pending?: Message[]
     notices?: Array<NoticeRecord | SessionLogRecord>
