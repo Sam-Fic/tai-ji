@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { aggregateAnalysis } from '@taiji/core/domain/usage/usage-analysis-math'
+import type { UsageAnalysisFilter } from '@taiji/shared'
 import { readLedger } from '../../../services/usage/usage-ledger-store.js'
 import { ingestSync } from '../../../services/usage/usage-ingest-service.js'
 
@@ -44,7 +45,7 @@ const assistant = (input: number, ts = '2026-12-01T00:01:00.000Z') => ({
   message: { role: 'assistant', provider: 'p', model: 'm', usage: { input } },
 })
 
-async function aggSources(rangeDays = 0) {
+async function aggSources(rangeDays: UsageAnalysisFilter['rangeDays'] = 0) {
   const { records } = await readLedger(undefined)
   return aggregateAnalysis(records, {
     rangeDays,

@@ -24,7 +24,28 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 
-async function seedDb(rows: { turn: object[]; tool: object[] }): Promise<void> {
+interface TurnSeed {
+  session_id: string
+  turn_id: string
+  started_at: number
+  duration_ms: number
+  input_tokens: number
+  output_tokens: number
+  reasoning_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  tool_call_count: number
+}
+interface ToolSeed {
+  id: string
+  session_id: string
+  tool_name: string
+  status: string
+  started_at: number
+  completed_at: number
+}
+
+async function seedDb(rows: { turn: TurnSeed[]; tool: ToolSeed[] }): Promise<void> {
   const dbPath = join(dir, 'engines', 'zcode', 'session-db', 'db.sqlite')
   mkdirSync(join(dbPath, '..'), { recursive: true })
   const { DatabaseSync } = (await import('node:sqlite')) as unknown as { DatabaseSync: typeof DatabaseSyncType }
@@ -38,16 +59,14 @@ async function seedDb(rows: { turn: object[]; tool: object[] }): Promise<void> {
     'CREATE TABLE tool_usage (id TEXT, session_id TEXT, tool_name TEXT, status TEXT,' +
       ' started_at REAL, completed_at REAL)',
   )
-  for (const r of rows.turn) {
-    const o = r as Record<string, unknown>
+  for (const o of rows.turn) {
     db.prepare(
       'INSERT INTO turn_usage (session_id, turn_id, started_at, duration_ms, input_tokens, output_tokens,' +
         ' reasoning_tokens, cache_read_input_tokens, cache_creation_input_tokens, tool_call_count)' +
         ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(o.session_id, o.turn_id, o.started_at, o.duration_ms, o.input_tokens, o.output_tokens, o.reasoning_tokens, o.cache_read_input_tokens, o.cache_creation_input_tokens, o.tool_call_count)
   }
-  for (const r of rows.tool) {
-    const o = r as Record<string, unknown>
+  for (const o of rows.tool) {
     db.prepare(
       'INSERT INTO tool_usage (id, session_id, tool_name, status, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?)',
     ).run(o.id, o.session_id, o.tool_name, o.status, o.started_at, o.completed_at)
