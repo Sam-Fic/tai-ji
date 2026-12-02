@@ -123,4 +123,98 @@ describe('msg-id-mapper U1 写入恢复', () => {
     expect(on.mock.calls.filter(([event]) => event === 'message_end')).toHaveLength(1)
     expect(on.mock.calls.filter(([event]) => event === 'agent_end')).toHaveLength(1)
   })
+
+  it('流式中排队多条 prompt：按队列序各归其主（FIFO 不被末个覆盖）', () => {
+    const h = createHarness()
+    // pi 1.0.0 prompt()：两次 input 钩子先于任一 user entry 落盘
+    h.input(`first ${marker(UUID)}`)
+    h.input(`second ${marker(OTHER_UUID)}`)
+    // 排队消息按序发 user message_end（消息对象不同）
+    const messageA = { role: 'user', content: [] }
+    const messageB = { role: 'user', content: [] }
+    h.fire('message_end', { type: 'message_end', message: messageA })
+    h.fire('message_end', { type: 'message_end', message: messageB })
+    // 两次 flush（宿主无 getEntries → leaf 代理逐项消费，队列序与落盘顺序对齐）
+    h.fire('message_start', { type: 'message_start' }, 'entry-A')
+    h.fire('message_start', { type: 'message_start' }, 'entry-B')
+    expect(h.appendEntry).toHaveBeenCalledTimes(2)
+    expect(h.appendEntry).toHaveBeenNthCalledWith(1, 'taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-A' })
+    expect(h.appendEntry).toHaveBeenNthCalledWith(2, 'taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'entry-B' })
+  })
+
+  it('宿主带 getEntries 时按对象身份反查精确 entry id，不再依赖 leaf 代理', () => {
+    const handlers = new Map<string, Array<(event: unknown, ctx?: unknown) => unknown>>()
+    const appendEntry = vi.fn()
+    const pi = {
+      registerCommand: vi.fn(),
+      appendEntry,
+      on: (event: string, handler: (e: unknown, ctx?: unknown) => unknown) => {
+        const list = handlers.get(event) ?? []
+        list.push(handler)
+        handlers.set(event, list)
+        return () => {}
+      },
+    } as unknown as ExtensionAPI
+    registerExtension(pi)
+    const fire = (event: string, payload: unknown, ctx: unknown): void => {
+      for (const handler of handlers.get(event) ?? []) handler(payload, ctx)
+    }
+    const entryA = { id: 'real-entry-A', message: { role: 'user', content: [] } }
+    const entryB = { id: 'real-entry-B', message: { role: 'user', content: [] } }
+    // leaf 故意指向「别的东西」（pi 排队形态下 getLeafId 不可信）
+    const ctx = { sessionManager: { getLeafId: () => 'some-other-entry', getEntries: () => [entryA, entryB] } }
+    fire('input', { type: 'input', source: 'rpc', text: `first ${marker(UUID)}` }, ctx)
+    fire('input', { type: 'input', source: 'rpc', text: `second ${marker(OTHER_UUID)}` }, ctx)
+    fire('message_end', { type: 'message_end', message: entryA.message }, ctx)
+    fire('message_end', { type: 'message_end', message: entryB.message }, ctx)
+    fire('message_start', { type: 'message_start' }, ctx)
+    fire('message_start', { type: 'message_start' }, ctx)
+    expect(appendEntry).toHaveBeenCalledTimes(2)
+    expect(appendEntry).toHaveBeenNthCalledWith(1, 'taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'real-entry-A' })
+    expect(appendEntry).toHaveBeenNthCalledWith(2, 'taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'real-entry-B' })
+  })
+
+  it('带 getEntries 但身份未命中（entry 尚未落盘）时保留队列等下一钩子，不退回 leaf', () => {
+    const handlers = new Map<string, Array<(event: unknown, ctx?: unknown) => unknown>>()
+    const appendEntry = vi.fn()
+    const pi = {
+      registerCommand: vi.fn(),
+      appendEntry,
+      on: (event: string, handler: (e: unknown, ctx?: unknown) => unknown) => {
+        const list = handlers.get(event) ?? []
+        list.push(handler)
+        handlers.set(event, list)
+        return () => {}
+      },
+    } as unknown as ExtensionAPI
+    registerExtension(pi)
+    const fire = (event: string, payload: unknown, ctx: unknown): void => {
+      for (const handler of handlers.get(event) ?? []) handler(payload, ctx)
+    }
+    const message = { role: 'user', content: [] }
+    const emptyCtx = { sessionManager: { getLeafId: () => 'stale-leaf', getEntries: () => [] } }
+    fire('input', { type: 'input', source: 'rpc', text: `task ${marker(UUID)}` }, emptyCtx)
+    fire('message_end', { type: 'message_end', message }, emptyCtx)
+    fire('message_start', { type: 'message_start' }, emptyCtx)
+    expect(appendEntry).not.toHaveBeenCalled()
+    // 落盘完成后身份命中
+    const entry = { id: 'real-entry', message }
+    const readyCtx = { sessionManager: { getLeafId: () => 'whatever', getEntries: () => [entry] } }
+    fire('turn_end', { type: 'turn_end' }, readyCtx)
+    expect(appendEntry).toHaveBeenCalledTimes(1)
+    expect(appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'real-entry' })
+  })
+
+  it('无标记的 user message_end 不占队列槽位（不与带标记项错配）', () => {
+    const h = createHarness()
+    h.input(`task ${marker(UUID)}`)
+    const unmarked = { role: 'user', content: [] }
+    const marked = { role: 'user', content: [] }
+    h.fire('message_end', { type: 'message_end', message: unmarked })
+    h.fire('message_end', { type: 'message_end', message: marked })
+    h.fire('message_start', { type: 'message_start' }, 'entry-A')
+    h.fire('message_start', { type: 'message_start' }, 'entry-B')
+    expect(h.appendEntry).toHaveBeenCalledTimes(1)
+    expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-A' })
+  })
 })
