@@ -2,7 +2,7 @@
 
 ## 背景与目标
 
-问题：taiji 已有远程访问（手机浏览器连本机 runtime），但一台 Mac 的桌面端不能访问另一台 Mac 上的 taiji。给谁用：在多台 Mac 之间切换的开发者。为什么现在做：远程访问已把 runtime 变成可被任意 WS 客户端连接的服务端，桌面端缺的是客户端一侧的连接持有方、凭据与界面；设计已批准（方案 B，main 统一网关），四项待裁决已有用户原话。本运行的评审对象 = 分支 feat-remote-connect 的盘上实现（5 笔本地提交，HEAD 401af9346）+ 本目录四文档。实现已在盘上，本设计文档的职责是把需求逐字钉成目标、把边界逐条转录、给验收出卷，而不是重新选型。
+问题：taiji 已有远程访问（手机浏览器连本机 runtime），但一台 Mac 的桌面端不能访问另一台 Mac 上的 taiji。给谁用：在多台 Mac 之间切换的开发者。为什么现在做：远程访问已把 runtime 变成可被任意 WS 客户端连接的服务端，桌面端缺的是客户端一侧的连接持有方、凭据与界面；设计已批准（方案 B，main 统一网关），四项待裁决已有用户原话。本运行的评审对象 = 分支 feat-remote-connect 的盘上实现（本地提交序列 `git log dev-0.13.8..HEAD`，含评审期间的三笔缺陷修复）+ 本目录四文档。实现已在盘上，本设计文档的职责是把需求逐字钉成目标、把边界逐条转录、给验收出卷，而不是重新选型。
 
 M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = 分支 feat-remote-connect 所实现的全部：RuntimeLink 双 target（main 统一网关）、协议增量（hostInfo / 心跳 / runtime.restart）、连接 UI（对话框三态 / 侧栏远程分组 / 状态条 / 设置远程主机页）、keychain 凭据、连接串」。验证形态原句：「远端真实两机互连（跨物理机）不在本 M1 验收范围：单机回环（127.0.0.1 起真 runtime）承载端到端验证；跨机部署属形态 A/B 的部署问题」。
 
@@ -18,14 +18,14 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 | 目标8 | 远程活跃期快照装饰：port 换代理端口并补 mode / hostInfo / linkStatus；seq、runtimeId、token 原样透传；非活跃期快照零变化 | 「\| `getRuntimeTargetSnapshot` \| 本机 supervisor 快照 \| main 侧远程连接状态（host、延迟、版本） \|」；「renderer 装配层恒定（ipc 永远注入，本地/远程差异下沉 main，`resolveConnectionMode` 不需要动）」 | 机制：装饰只在 remote 活跃期生效；idle / failed 态 decorateSnapshot 返回入参同一引用，RUNTIME_PORT 推送经同一装饰器取用。seq 不伪造（core 快照仲裁以 seq 为幂等基准，论据 A5） | B1,B2 | 来源原句（设计文档 §2 生命周期语义映射表与「连接状态单点在 main」段） |
 | 目标9 | 连接失败分类闭集：超时 / 令牌被拒 / 版本不兼容三类各有恢复动作；保留输入可重试；版本不兼容不给重试 | 「错误态（超时 / 令牌被拒 / 版本不兼容三类，保留输入、可重试、每类给恢复动作）」；「超时 → 查网络/防火墙；令牌被拒 → 回服务器查看或轮换 token；版本不兼容 → 先升级服务器端。」 | 机制：失败分类为五类闭集（原句三类 + 对端断开 + 协议错误两类实现细分），每类配专属文案；首连失败不进重连退避、不落存档、不触发迁移。文案与「保留输入」属界面，人工验收 | T2,B2 | 来源原句（设计文档 §5 流程句） |
 | 目标10 | 断线后进重连退避等待态；重连不可能收敛的失败直接进终态；上游未就绪期间带 id 的 RPC 显式失败 | 「\| `onRuntimeRestarting` \| 本机重启广播 \| 重连退避中的等待态 \|」；「\| `onRuntimeFailed` \| spawn 失败真因 \| WS 断线/认证失败/版本不兼容的分类映射 \|」 | 机制：退避 1s/2s/4s/8s 封顶、attempt 计数随状态推送；重连遇令牌被拒 / 版本不兼容 / 协议错误即 failed 终态（不无限重试）；上游未就绪时带 id 的 RPC 回 upstream_unavailable 错误信封，不悬挂。退避重连与 ADR-0190 的关系见论据 A15 | B3 | 来源原句（设计文档 §2 生命周期语义映射表） |
-| 目标11 | 连接串 `taiji-connect://<host>:<port>/<token>`，内嵌 token 明文；对话框支持粘贴整串一键填入 | 「明文 token」；「**连接串（已裁决：内嵌 token 明文）**：`taiji-connect://<host>:<port>/<token>`。服务端「远程访问」面板新增「复制连接串」；客户端对话框支持粘贴整串一键填入」 | 机制：编解码为纯函数 parseConnectionString / formatConnectionString，任一段不合法整体拒绝（不部分放行）。显式取舍：IPv6 括号形式不支持（host 以冒号定界，支持会引入转义歧义）。粘贴一键填入属界面，人工验收 | 不可机验：本轮探针集无纯函数驱动 case（续跑要求探针目录保持现状）；编解码可机验，建议补 node --import tsx 驱动 parseConnectionString 的轻量 case | 来源原句（裁决 4 与设计文档 §4 连接串段） |
+| 目标11 | 连接串 `taiji-connect://<host>:<port>/<token>`，内嵌 token 明文；对话框支持粘贴整串一键填入 | 「明文 token」；「**连接串（已裁决：内嵌 token 明文）**：`taiji-connect://<host>:<port>/<token>`。服务端「远程访问」面板新增「复制连接串」；客户端对话框支持粘贴整串一键填入」 | 机制：编解码为纯函数 parseConnectionString / formatConnectionString，任一段不合法整体拒绝（不部分放行）。显式取舍：IPv6 括号形式不支持（host 以冒号定界，支持会引入转义歧义）。粘贴一键填入属界面，人工验收 | B7 | 来源原句（裁决 4 与设计文档 §4 连接串段） |
 | 目标12 | 远程主机凭据进 keychain（Electron safeStorage），不走 renderer localStorage | 「**存储**：M1（方案 B）即进 keychain（safeStorage），不走 localStorage 阶段。」 | 机制：存档落 remote-hosts.json（main 唯一读写方，0600 原子写），token 以 safeStorage 密文入盘，renderer 列表只拿剥离 token 的视图。显式取舍：safeStorage 不可用的平台明文兜底 + 响亮告警（功能可用性优先，风险与 remote-access.json 同级）。真实 keychain 加密只能人工验收 | B1 | 来源原句（设计文档 §4 存储句） |
-| 目标13 | 连接对话框三态：表单（地址 + 令牌 / 粘贴连接串）→ 四步进度（解析地址 → 建立连接 → 验证令牌 → 读取主机信息）+ 主机身份确认 → 错误态 | 「流程：输入（地址 + token，或粘贴连接串）→ 连接中（解析地址 → 建立连接 → 验证令牌 → 读取主机信息，四步进度）→ 错误态（超时 / 令牌被拒 / 版本不兼容三类，保留输入、可重试、每类给恢复动作）→ 已连接（标题栏远程 chip：主机名 + 延迟 + 状态点；点击出主机菜单：信息 / 断开 / 管理）→ 主机管理列表（在线/离线状态、最后连接时间、编辑/移除）。」 | 机制：面板状态机由连接相位驱动（resolving / connecting / authenticating / loading / connected / failed），进度数据契约 = 状态推送序列（B1 断言）。简化实现 + 代价：每步只展示状态（进行中 / 完成），不展示耗时；代价是与基准第 3 屏「每步给出状态与耗时」的说明文字有偏差 | 不可机验：界面外观与交互需 GUI 实例观察（续跑要求探针目录保持现状，未落对照基准文件的静态扫描 case）；数据契约由 B1 覆盖 | 基准产物 docs/remote-connect/baseline/taiji-remote-connect-prototype.html 第 2 至 4 屏（.dlg 表单、.steps 四步、.hostcard 身份卡、.errcard 错误卡） |
-| 目标14 | 侧栏「远程主机」分组（未连接为空态 CTA，已连接为带「远程」徽标的分组头）+ 连接状态条（主机名 + 延迟 + 状态点，点开主机面板：信息 / 管理 / 断开） | 「入口三处：① 项目切换器「远程主机」分组（空态 CTA）② 设置 → 远程连接页（主机管理）③ 连接串导入（对话框内）。」；「已连接（标题栏远程 chip：主机名 + 延迟 + 状态点；点击出主机菜单：信息 / 断开 / 管理）」 | 机制：状态条仅 connected / reconnecting 态渲染（重连是连接态的临时降级，换警示点并显示第 N 次重试）；断开经确认弹窗。状态数据契约（主机名、延迟、重试次数）由 B1、B3、B5 断言，外观人工验收 | 不可机验：界面外观需 GUI 实例观察（未落对照基准文件的静态扫描 case）；数据契约由 B1,B3,B5 覆盖 | 基准产物 docs/remote-connect/baseline/taiji-remote-connect-prototype.html 第 1 屏（.empty-cta）与第 5 屏（.connbar、.pop、.badge-remote） |
-| 目标15 | 设置 → 远程主机页：主机列表（最后连接时间、连接 / 编辑 / 移除带确认）、添加主机（连接串粘贴 + 手动输入）、安全说明；提示文案对齐现有设置页 | 「主机管理列表（在线/离线状态、最后连接时间、编辑/移除）。」；「**风险口径不变**：持有 token 等于持有该机器上 taiji 的全部能力，桌面互连不降低这个门槛，提示文案对齐现有设置页。」 | 简化实现 + 代价：列表行不做在线 / 离线探测，只显示最后连接时间；当前连接主机经状态条显在线。代价：离线主机需点「连接」才知道是否可达（论据 A21，待裁决）。编辑不回显 token，留空即保留原值 | 不可机验：界面与文案需 GUI 实例观察（未落对照基准文件的静态扫描 case） | 基准产物 docs/remote-connect/baseline/taiji-remote-connect-prototype.html 第 6 屏（主机 / 添加主机 / 安全三张 .gcard，.warnbar 文案） |
+| 目标13 | 连接对话框三态：表单（地址 + 令牌 / 粘贴连接串）→ 四步进度（解析地址 → 建立连接 → 验证令牌 → 读取主机信息）+ 主机身份确认 → 错误态 | 「流程：输入（地址 + token，或粘贴连接串）→ 连接中（解析地址 → 建立连接 → 验证令牌 → 读取主机信息，四步进度）→ 错误态（超时 / 令牌被拒 / 版本不兼容三类，保留输入、可重试、每类给恢复动作）→ 已连接（标题栏远程 chip：主机名 + 延迟 + 状态点；点击出主机菜单：信息 / 断开 / 管理）→ 主机管理列表（在线/离线状态、最后连接时间、编辑/移除）。」 | 机制：面板状态机由连接相位驱动（resolving / connecting / authenticating / loading / connected / failed），进度数据契约 = 状态推送序列（B1 断言）。简化实现 + 代价：每步只展示状态（进行中 / 完成），不展示耗时；代价是与基准第 3 屏「每步给出状态与耗时」的说明文字有偏差 | B6（结构 / 文案 / testid 锚静态扫描）+ 人工验收点：逐值外观（.dlg 表单、.steps 四步、.hostcard 身份卡、.errcard 错误卡）需 GUI 对照 | 基准产物 docs/remote-connect/baseline/taiji-remote-connect-prototype.html 第 2 至 4 屏 |
+| 目标14 | 侧栏「远程主机」分组（未连接为空态 CTA，已连接为带「远程」徽标的分组头）+ 连接状态条（主机名 + 延迟 + 状态点，点开主机面板：信息 / 管理 / 断开） | 「入口三处：① 项目切换器「远程主机」分组（空态 CTA）② 设置 → 远程连接页（主机管理）③ 连接串导入（对话框内）。」；「已连接（标题栏远程 chip：主机名 + 延迟 + 状态点；点击出主机菜单：信息 / 断开 / 管理）」 | 机制：状态条仅 connected / reconnecting 态渲染（重连是连接态的临时降级，换警示点并显示第 N 次重试）；断开经确认弹窗。状态数据契约（主机名、延迟、重试次数）由 B1、B3、B5 断言，外观人工验收 | B6 + 人工验收点：逐值外观（.empty-cta、.connbar、.pop、.badge-remote）需 GUI 对照 | 基准产物 docs/remote-connect/baseline/taiji-remote-connect-prototype.html 第 1 屏与第 5 屏 |
+| 目标15 | 设置 → 远程主机页：主机列表（最后连接时间、连接 / 编辑 / 移除带确认）、添加主机（连接串粘贴 + 手动输入）、安全说明；提示文案对齐现有设置页 | 「主机管理列表（在线/离线状态、最后连接时间、编辑/移除）。」；「**风险口径不变**：持有 token 等于持有该机器上 taiji 的全部能力，桌面互连不降低这个门槛，提示文案对齐现有设置页。」 | 简化实现 + 代价：列表行不做在线 / 离线探测，只显示最后连接时间；当前连接主机经状态条显在线。代价：离线主机需点「连接」才知道是否可达（论据 A21，待裁决）。编辑不回显 token，留空即保留原值 | B6 + 人工验收点：逐值外观（.gcard 三卡、.warnbar 文案）需 GUI 对照 | 基准产物 docs/remote-connect/baseline/taiji-remote-connect-prototype.html 第 6 屏 |
 | 目标16 | 客户端角色与 server 角色并存：本机 runtime 照常监听，RuntimeLink 同时可连其他主机，两角色互不影响 | 「客户端角色与 server 角色并存：本机 runtime 照常监听（被人连），RuntimeLink 同时可连其他主机（去连人），两角色互不影响。」 | 机制：RuntimeLink 不触碰本机 supervisor；未连远程时零 socket / 零定时器、快照原样透传；远程活跃时本机重启仍走 supervisor 原路径 | B1,B4 | 来源原句（设计文档 §2 裁决段） |
 | 目标17 | 远程会话在桌面全功能打开（core 协议 file 面经同一 WS 通道；移动壳裁剪的部分桌面保留） | 「已连接差异面：远程模式下部分本机能力降级并有明确标记（重启 runtime → 请求远端执行；本地工作区文件桥对远程项目按 server 侧 fs 语义走 WS——core 协议已含 file 面，移动壳裁剪掉的部分桌面全量保留）。」 | 机制：帧经代理双向原样透传（代理不理解业务协议）；透传由 B1 的只读 RPC 回包断言，各面板的界面表现人工验收 | B1 | 来源原句（设计文档 §5 已连接差异面） |
-| 目标18 | 阴性目标：CSP 零改动、renderer 不发起出站 WS、token 不出 main、preload 方法面收窄为 8 个方法 | 「renderer 永远只连本机 gateway（IPC），不发起出站连接、不接触裸 token。CSP 零改动。」 | 机制：token 不出 main 由 B1 断言（列表视图无 token 字段、main 内部按 id 取记录才含 token、代理下游握手回执不带远端身份）；CSP 指令、renderer 出网字面量、preload 方法面属静态事实，应有 grep 断言 case | 不可机验：静态扫描 case 未落（续跑要求探针目录保持现状）；token 不出 main 的运行时事实由 B1 覆盖 | 来源原句（设计文档 §2「main 是客户端」段）与 packages/renderer/index.html:37 的 connect-src 指令 |
+| 目标18 | 阴性目标：CSP 零改动、renderer 不发起出站 WS、token 不出 main、preload 方法面收窄为 8 个方法 | 「renderer 永远只连本机 gateway（IPC），不发起出站连接、不接触裸 token。CSP 零改动。」 | 机制：token 不出 main 由 B1 断言（列表视图无 token 字段、main 内部按 id 取记录才含 token、代理下游握手回执不带远端身份）；CSP 指令、renderer 出网字面量、preload 方法面属静态事实，应有 grep 断言 case | B8（静态边界断言）；token 不出 main 的运行时事实由 B1 覆盖 | 来源原句（设计文档 §2「main 是客户端」段）与 packages/renderer/index.html:37 的 connect-src 指令 |
 | 目标19 | 显式取舍两条：不新增 runtime.status 帧（状态查询由 main 侧 rl:get-status 承载）；服务端「复制连接串」入口不进 M1 范围 | 「**runtime.restart / runtime.status RPC（已裁决：进 M1）**：远程目标的重启与状态查询。」；「服务端「远程访问」面板新增「复制连接串」」 | 显式取舍：范围裁决的协议增量只列 runtime.restart、用户裁决 ③ 原话只点名「rpc restart 进」，故状态查询归 rl:get-status（B1 经 getStatus 断言）。服务端面板改动不在范围裁决的 M1 清单内、分支未改该面板；代价是 M1 用户需手动拼连接串或分填地址与 token。两条归属均登记待裁决（论据 A22、A23） | B1 | 来源原句（用户裁决 ③ 与需求来源清单范围裁决） |
 
 ### 适用性表
@@ -138,7 +138,7 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 | server 心跳 | 连续 2 次 ping 无 pong | 心跳计时器判满 | 自动路径 | 同会话 | 否 | T4 |
 | hostInfo 回传 | 裸跑（无实例标识 env） | auth 成功应答 | 自动路径 | 同会话 | 是 | T5 |
 
-表外登记（有保护语义但本轮无实机 case，待补探针后入表）：主机存档的损坏容错（非法 JSON / 解密失败 / 记录不合法 → 空表 + 告警，不崩溃、不部分放行）与存档 CRUD 的 token 保留语义（编辑留空保留原值）。两行的 case 缺口已登记在 fact-check.md 的未核实风险。
+表外登记（有保护语义，由 remote-link-host-store 单测覆盖：round trip、0600 权限、密文 envelope、损坏容错、token 保留语义，共 24 条；未升格为独立实机 case，缺口登记在 acceptance.md「覆盖缺口」）：主机存档的损坏容错（非法 JSON / 解密失败 / 记录不合法 → 空表 + 告警，不崩溃、不部分放行）与存档 CRUD 的 token 保留语义（编辑留空保留原值）。
 
 ## 验收是什么
 
@@ -189,9 +189,9 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 |---|---|---|---|
 | server-protocol | runtime 侧协议增量：hostInfo 回传、心跳判死、restart 受控退出与未认证丢弃、裸跑缺省分支 | 无（主干 T1 已含同链路的正向路径） | T2,T3,T4,T5 |
 | main-gateway | main 统一网关：controller 状态机、本地代理、主机存档、rl:* 处理器与 preload 桥 | server-protocol | B1,B2,B3,B4,B5 |
-| renderer-ui | 连接对话框三态、侧栏分组与状态条、设置远程主机页、locale 双侧词条 | main-gateway | B1（相位推送契约）；其余为人工验收点 |
-| shared-contracts | 连接串编解码、rl:* 通道常量、协议登记（ClientMessageType / ServerMessageType 新成员） | 无 | 不可机验：本轮探针集无纯函数驱动 case，待补 |
-| security-boundary | CSP 零改动、renderer 不出网、token 不出 main、keychain 加密落盘 | main-gateway | B1（token 不出 main 的运行时事实）；静态扫描与存档 case 待补 |
+| renderer-ui | 连接对话框三态、侧栏分组与状态条、设置远程主机页、locale 双侧词条 | main-gateway | B1（相位推送契约）、B6（结构文案锚）；逐值外观为人工验收点 |
+| shared-contracts | 连接串编解码、rl:* 通道常量、协议登记（ClientMessageType / ServerMessageType 新成员） | 无 | B7 |
+| security-boundary | CSP 零改动、renderer 不出网、token 不出 main、keychain 加密落盘 | main-gateway | B1（token 不出 main 的运行时事实）、B8（静态边界）；存档行为由 host-store 单测覆盖、keychain 实加密为人工验收点 |
 
 说明：枝按契约新面与高风险在前排序；主干 T1 为 server 侧第一条端到端路径（真 runtime 起动 + 握手 + 受控重启），T2 至 T5 是同链路的边界情形，全部真机。主路径正确性必需的边界情形随所在枝交付，异常处理与加固同枝交付，不单独立枝。
 
