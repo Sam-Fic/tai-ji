@@ -219,4 +219,18 @@ describe('LocalProxyServer', () => {
     runtime.dropAllClients()
     await waitFor(() => instance.isUpstreamReady === false)
   })
+
+  it('detachUpstream 立即 terminate 作废 socket（哑端不残留 CLOSING——R-复审-4）', async () => {
+    await runtime.start()
+    const instance = makeProxy()
+    await instance.start()
+    const upstream = await attachBareUpstream(instance)
+    // 哑端形态：runtime 发出关闭帧并扣住 TCP（读侧暂停）→ 本端上游停 CLOSING；
+    // 此时 close() 是 no-op，socket 会挂到 30s closeTimeout——terminate 必须立即闭合
+    runtime.holdCloseAll()
+    await waitFor(() => upstream.readyState === WebSocket.CLOSING)
+    instance.detachUpstream()
+    await waitFor(() => upstream.readyState === WebSocket.CLOSED, 300)
+    await instance.stop()
+  })
 })

@@ -208,7 +208,7 @@ export class LocalProxyServer {
     })
   }
 
-  /** 摘上游（本端主动断开路径：先摘再 close，'close' 回调不再触发断线策略）。 */
+  /** 摘上游（本端主动断开路径：先摘再 terminate——作废 socket 不做关闭握手，'close' 回调不再触发断线策略）。 */
   detachUpstream(): void {
     const ws = this.upstream
     this.upstream = null
@@ -217,12 +217,14 @@ export class LocalProxyServer {
     this.onUpstreamFrame = null
     if (ws) {
       ws.removeAllListeners()
-      // 摘除业务监听后挂常驻 no-op 'error' 消费者：CONNECTING 态 close/terminate 走
-      // nextTick 异步 emit 'error'（同 controller terminateQuietly 的 F2 机制）
+      // 摘除业务监听后挂常驻 no-op 'error' 消费者：terminate 的异步 error 走 nextTick
+      // emit（同 controller terminateQuietly 的 F2 机制）
       ws.on('error', () => {})
       try {
-        if (ws.readyState === WebSocket.CONNECTING) ws.terminate()
-        else ws.close()
+        // 作废 socket 一律 terminate（同 terminateQuietly 不变量）：close() 对不应答
+        // 关闭帧的远端会挂 30s closeTimeout，disconnect 后 idle 态残留半开 socket 与
+        // 定时器（定向复审 R-复审-4）
+        ws.terminate() // R-复审-4 变异锚：摘行 → detach 退回 close()
       } catch (e) {
         this.warn(`[remote-link] detachUpstream swallow: ${e instanceof Error ? e.message : String(e)}`)
       }

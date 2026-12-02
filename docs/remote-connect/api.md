@@ -69,12 +69,12 @@ main 对上游的心跳：每 5s `ws.ping()`，pong 往返即 rttMs。
 ## 5. 存储：存档文件 remote-hosts.json
 
 - 路径：`<数据目录>/remote-hosts.json`（数据目录由 `getDataDir()` 动态推导；文件名常量在 apps/electron/main/remote-link/host-store.ts）。main 是唯一读写方，runtime 不读。
-- 权限与写入：文件 0600、父目录 0700（目录项不可被他用户枚举），原子写 + fsync（apps/electron/main/utils/atomic-write-json.ts）。写盘失败抛给调用方（invoke rejection 显形），内存表保持改前状态。
+- 权限与写入：文件 0600；父目录由本 store 新建时 0700（已存在的目录不追溯改权——应用数据目录通常先于本存档存在），原子写 + fsync（apps/electron/main/utils/atomic-write-json.ts）。写盘失败抛给调用方（invoke rejection 显形），内存表保持改前状态。
 - 文件形态两种，同一 envelope 按 `encrypted` 分流：
   - 加密可用（macOS Keychain / Windows DPAPI）：`{ "version": 1, "encrypted": true, "payload": "<base64>" }`，payload 为 safeStorage 加密后的 `JSON.stringify({ hosts })`；盘上无明文 token。
   - 加密不可用（如 Linux 无 keyring）：`{ "version": 1, "encrypted": false, "hosts": [...] }`，明文兜底，每次进程首次遇到时响亮告警；下次保存若加密恢复可用则自动转加密形态。
 - 记录形态即 `RemoteHostRecord`（见第 3 节）。
-- 读侧容错（all-or-nothing）：文件不存在 → 空表；其他读失败、非法 JSON、envelope 字段不合法、任一记录字段不合法、解密失败 → 空表 + 响亮告警（含恢复指引：重新保存主机记录将重写文件），不崩溃、不部分放行。内容损坏降级前把原文件另存同目录副本 `remote-hosts.json.corrupt.bak`（0600，每次损坏覆盖上一次）——降级后的空表一保存就会覆盖原存档，副本是手工抢救记录的唯一来源；盘上是密文而 safeStorage 变为不可用（重装 / 换户）按解密失败同路径降级。
+- 读侧容错（all-or-nothing）：文件不存在 → 空表；其他读失败、非法 JSON、envelope 字段不合法、任一记录字段不合法、解密失败 → 空表 + 响亮告警（含恢复指引：重新保存主机记录将重写文件），不崩溃、不部分放行。内容损坏降级前把原文件另存同目录副本 `remote-hosts.json.corrupt.bak`（0600，每次损坏覆盖上一次；副本位被换 FIFO 等非常规文件时跳过副本并告警，不读取）——降级后的空表一保存就会覆盖原存档，副本是手工抢救记录的唯一来源；盘上是密文而 safeStorage 变为不可用（重装 / 换户）按解密失败同路径降级。
 - 格式演进处置：envelope 带 `version: 1`；不迁移——版本不等的文件按损坏处理降级空表，重建代价 = 用户重录全部主机。
 
 ## 6. 连接串

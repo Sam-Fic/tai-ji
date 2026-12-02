@@ -8,8 +8,9 @@
  *
  * 从 RemoteLinkController 抽出成自由函数：调用点是单行（机器变异门禁摘行即转红——记账
  * 降级 ≠ 不记账，探针断言「权限恢复后重新连接一次必须落盘」）；同时让 controller 保持在
- * 行数预算内。name 缺省取远端 hostname：远端字符串无界（乙1-3），截到 REMOTE_LABEL_MAX_
- * LENGTH 再落盘——超长 name 会让下次启动的读侧复检（同一上界）按 all-or-nothing 降级整表。
+ * 行数预算内。name 缺省取远端 hostname：远端字符串无界且可为空（乙1-3 / R-复审-2），
+ * trim + 空值回退 host、再截到 REMOTE_LABEL_MAX_LENGTH 落盘——超长或空 name 都会让下次
+ * 启动的读侧复检（同一判据）按 all-or-nothing 降级整表。
  *
  * 依赖方向：archive-connected → @taiji/shared（常量）+ host-store / validators（类型）。
  * 无 electron 依赖。
@@ -31,7 +32,10 @@ export function archiveConnectedState(
   try {
     if (recordId !== null) hosts.recordConnected(recordId, now())
     if (input.kind === 'direct' && input.save) {
-      hosts.save({ name: (input.name ?? hostname).slice(0, REMOTE_LABEL_MAX_LENGTH), host, port, token })
+      // 空值兜底（定向复审 R-复审-2）：远端 hostname 可为 ''（extractHostInfo 只判类型），
+      // 空 name 落盘会让下次启动的读侧复检按 all-or-nothing 降级整表——trim 后为空回退
+      // 用 host（已过校验，非空且有上界）
+      hosts.save({ name: ((input.name ?? hostname).trim() || host).slice(0, REMOTE_LABEL_MAX_LENGTH), host, port, token })
     }
   } catch (error) {
     // best-effort 降级：记账失败显形为响亮告警并保留恢复指引，不向调用方传播——调用方

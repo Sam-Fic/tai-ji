@@ -166,6 +166,22 @@ describe('损坏容错（空表 + 不 crash）', () => {
     expect(makeStore().listViews()).toEqual([])
     expect(readFileSync(backupPath, 'utf-8')).toBe('{not json')
   })
+
+  it('副本位是 FIFO：跳过副本不阻塞（copyFileSync 开 FIFO 写端会挂起——R-复审-1）', (ctx) => {
+    writeFileSync(filePath(), '{not json', 'utf-8')
+    const backupPath = join(dataDir, CORRUPT_BACKUP_FILENAME)
+    if (!mkfifoOrSkip(ctx, backupPath)) return
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // 修复缺席时表现为挂起：copyFileSync 打开 FIFO 写端阻塞到有读取方为止
+      expect(makeStore().listViews()).toEqual([])
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('副本位'))
+      // FIFO 未被当作副本覆盖（仍是非常规文件，不产生常规文件副本）
+      expect(lstatSync(backupPath).isFIFO()).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })
 
 /** 造 FIFO 占位；平台不支持（win32 无 mkfifo / mkfifo 不可用）时跳过当前用例并返回 false。 */

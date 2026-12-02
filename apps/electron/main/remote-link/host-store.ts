@@ -268,10 +268,19 @@ export class RemoteHostStore {
    * 为什么需要：降级后的空表一保存就整文件覆盖原存档，而解密失败可能是瞬时的
    * （如 keychain 未解锁）——原字节留一份，记录才有手工抢救的来源。副本权限 0600：
    * 损坏的明文存档里可能仍有可用的 token。另存失败不阻塞降级，告警写明原文件仍在原位。
+   * 副本位被换成 FIFO / symlink-to-FIFO 时不尝试复制（copyFileSync 打开 FIFO 写端会
+   * 阻塞到有读取方——store 在 main 顶层构造，阻塞即启动卡死；P-乙2-2 同构经备份路径
+   * 复发，定向复审 R-复审-1）。
    */
   private quarantineCorruptFile(filePath: string): void {
     const backupPath = join(dirname(filePath), REMOTE_HOSTS_CORRUPT_BACKUP_FILENAME)
     try {
+      // lstat 不跟随符号链接；throwIfNoEntry=false 让「副本位不存在」（常态）照常复制
+      const backupStat = lstatSync(backupPath, { throwIfNoEntry: false })
+      if (backupStat !== undefined && !backupStat.isFile()) {
+        console.warn(`[remote-link] 损坏的 ${REMOTE_HOSTS_FILENAME} 副本位 ${REMOTE_HOSTS_CORRUPT_BACKUP_FILENAME} 不是常规文件 — 跳过副本（原文件字节仍在原位；移走或删除该文件后重启应用可再次降级存档）`)
+        return
+      }
       copyFileSync(filePath, backupPath)
       chmodSync(backupPath, REMOTE_HOSTS_FILE_MODE)
       console.warn(`[remote-link] 损坏的 ${REMOTE_HOSTS_FILENAME} 已另存副本 ${REMOTE_HOSTS_CORRUPT_BACKUP_FILENAME}（原文件字节原样保留，供手工抢救记录；下次遇到损坏文件时覆盖）`)

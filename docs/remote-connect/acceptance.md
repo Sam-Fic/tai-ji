@@ -28,6 +28,10 @@
 
 D1 出卷时（HEAD 401af9346）B1、B2、B3、B5 为红，根因是两处实现缺陷（F1 hostInfo 契约漂移、F2 握手清理未捕获异步 error）与一处探针竞态；D2 核实期间修复（提交 0349b1924），D2 乙路核实另发现 renderer 一腿恢复缺口（上游断开关下游致 core ws-client 停在 failed 终态），修复为「下游跨上游重启保持连接」（提交 96d1ce482）。当前 HEAD 全部 13 条 case 绿（T1-T5、B1-B8）。
 
+修剪（prune）波次 1 落地（提交 1e748f24e，处置表见 .run/tree-plant/rl-m1/prune-findings.json：34 fixed / 26 registered）后复测：13 条 case 全绿 + 官方门禁全绿（pre-merge 类型与 lint）；34 条 fixed 的复现探针全部转绿（NOT-REPRODUCED / PASS，退出码 0），26 条 registered 为登记裁决项、不要求转绿。
+
+定向复审（D4）发现 5 条（R-复审-1..5，波次 2 修复）：备份位 FIFO 挂起、空 hostname 落档降级整表、api.md 父目录权限声明过期、detachUpstream 对哑端残留 CLOSING、p2-2b 判定界不可判别——全部修复（记账挂起面收窄到唯一副本位、空值回退 host、文档改为「新建时 0700」、作废 socket 一律 terminate、p2-2b 收敛界取注入超时使超时/断开形态可判别），单测 +3 条（副本位 FIFO、archive 记账语义、detach terminate）。
+
 ## 覆盖缺口（登记，未入表）
 
 - 存档行为（design.md 开关与状态转移表的「表外登记」两行：round trip、0600 权限、密文 envelope、损坏容错、token 保留语义）：由 remote-link-host-store 单测 24 条覆盖（进程内），未升格为独立实机 case；真实 keychain 加密走人工验收点。
