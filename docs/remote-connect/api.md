@@ -10,10 +10,10 @@
 |---|---|---|---|
 | RL_GET_STATUS | rl:get-status | renderer → main（invoke） | 无入参；返回 RemoteLinkStatus（与推送同形） |
 | RL_STATUS_UPDATED | rl:status-updated | main → renderer（推送） | RemoteLinkStatus；相位变化与重试次数变化即时推，纯 RTT 变化按约 5 秒节流 |
-| RL_CONNECT | rl:connect | renderer → main（invoke） | 入参二选一：`{ recordId }`（按存档连，token 由 main 从存档取）或 `{ host, port, token, name?, save? }`（直连；save 缺省 false，为 true 时连接成功落存档，name 缺省取 hostInfo.hostname、截到 100 字符上界；存档落盘失败降级为响亮告警，不影响已建立的连接语义）。返回 `{ ok: true }` 或 `{ ok: false, failure: RemoteLinkFailureKind, detail: string }`；Promise 在首连终态（connected 或 failed）resolve，进度经 rl:status-updated 推送。两种形态都先清当前远程态再发起 |
-| RL_DISCONNECT | rl:disconnect | renderer → main（invoke） | 无入参；本端主动断开，不产生 failed 态；idle 态幂等 |
-| RL_RESTART_RUNTIME | rl:restart-runtime | renderer → main（invoke） | 无入参；返回 `{ ok: true }` 或 `{ ok: false, detail }`。路由：remote 活跃且上游就绪 → 发 runtime.restart 帧等 ack；remote 活跃但上游未就绪 → `ok:false`，不回落本机；非 remote 活跃 → 委托本机 supervisor 重启，失败透传真因 |
-| RL_HOSTS_LIST | rl:hosts:list | renderer → main（invoke） | 无入参；返回 RemoteHostView[]（已剥离 token） |
+| RL_CONNECT | rl:connect | renderer → main（invoke） | 入参二选一：`{ recordId }`（按存档连，token 由 main 从存档取）或 `{ host, port, token, name?, save? }`（直连；save 缺省 false，为 true 时连接成功落存档，name 缺省取 hostInfo.hostname、截到 100 字符上界；落档成功时新建记录回写为当前连接记录（rl:hosts:list 据此标「已连接」，重连热取同源）；存档落盘失败降级为响亮告警，不影响已建立的连接语义）。返回 `{ ok: true }` 或 `{ ok: false, failure: RemoteLinkFailureKind, detail: string }`；Promise 在首连终态（connected 或 failed）resolve，进度经 rl:status-updated 推送。两种形态都先清当前远程态再发起 |
+| RL_DISCONNECT | rl:disconnect | renderer → main（invoke） | 无入参；本端主动断开，不产生 failed 态；idle 态幂等。取消立即生效：连接进行中发起断开（或改连）时，在途握手 socket 被同步终止，不等连接 / 握手超时（各 10s）收敛 |
+| RL_RESTART_RUNTIME | rl:restart-runtime | renderer → main（invoke） | 无入参；返回 `{ ok: true }` 或 `{ ok: false, detail }`。路由：remote 活跃且上游就绪 → 发 runtime.restart 帧等 ack；remote 活跃但上游未就绪 → `ok:false`，不回落本机；非 remote 活跃 → 委托本机 supervisor 既有 restartRuntime 语义（本机 runtime 存活且已就绪时只广播当前目标快照、不重启进程），失败透传真因 |
+| RL_HOSTS_LIST | rl:hosts:list | renderer → main（invoke） | 无入参；返回 RemoteHostView[]（已剥离 token）。`connected` 布尔标记由 main 在 list 时刻按当前连接记录计算：按存档连、或直连 save=true 落档成功时，当前所连记录在连接期（connected / reconnecting）标 true；直连未保存或落档失败时全部记录不标 |
 | RL_HOSTS_SAVE | rl:hosts:save | renderer → main（invoke） | 入参 `{ id?, name, host, port, token? }`：无 id 为新建（token 必填，id 由 main 生成）；有 id 为编辑（name / host / port 替换，token 缺省保留原值；id 不存在抛错，不静默转新建）。返回更新后的 RemoteHostView |
 | RL_HOSTS_REMOVE | rl:hosts:remove | renderer → main（invoke） | 入参 `{ id }`；删除幂等（id 不存在为空操作）。不触碰已建立的连接；但按存档连的会话在下次重连时因凭据缺失进 failed 终态（detail 指向主机记录已删除） |
 
@@ -32,15 +32,15 @@
 | rlHostsSave | `(payload: { id?: string; name: string; host: string; port: number; token?: string }) => Promise<RemoteHostView>` |
 | rlHostsRemove | `(payload: { id: string }) => Promise<void>` |
 
-renderer 侧统一经 packages/renderer/src/lib/ipc.ts 的同名封装调用（无 IPC 环境降级：读返回 idle 空态或空清单，写一律拒绝）。M1 无界面入口调用 rlRestartRuntime（范围裁决裁剪了重启入口 UI）。
+renderer 侧统一经 packages/renderer/src/lib/ipc.ts 的同名封装调用（无 IPC 环境降级：读返回 idle 空态或空清单，写一律拒绝；唯一例外 rlDisconnect 无 IPC 时 resolve 为 no-op——断开目标本就不存在）。M1 无界面入口调用 rlRestartRuntime（范围裁决裁剪了重启入口 UI）。
 
 ## 3. 共享类型与快照扩展（SSOT = packages/shared/src/remote-link.ts、protocol.ts）
 
-- `RuntimeHostInfo`：`hostname`、`platform`、`osVersion`、`appVersion`（展示用）、`protocolVersion`（server 侧协议版本，版本协商的回答）、`runtimeId`（重启感知锚：值变化即远端换了实例）、`startedAt`（进程启动时刻，epoch ms，展示用）。
+- `RuntimeHostInfo`：`hostname`、`platform`、`osVersion`、`appVersion`（展示用）、`protocolVersion`（server 侧协议版本，版本协商的回答）、`runtimeId`（重启感知锚：值变化即远端换了实例）、`uptime`（服务端进程已运行秒数，server 侧单调计时，握手时快照——「服务端已运行」时长的推算基准）、`startedAt`（进程启动时刻，epoch ms；契约预留字段，M1 无展示点）。
 - `RemoteLinkPhase`：`idle`、`resolving`、`connecting`、`authenticating`、`loading`、`connected`、`reconnecting`、`failed`。
-- `RemoteLinkFailureKind`：`timeout`、`auth-rejected`、`version-incompatible`、`protocol-error`、`closed`。
-- `RemoteLinkStatus`：`phase` 必有；`target`（resolving 起有）、`hostInfo`（握手成功后有）、`rttMs`（有样本后有）、`reconnectAttempt`（仅 reconnecting 态）、`failure`（仅 failed 态）按相位可选。
-- `RemoteHostRecord`：`id`、`name`、`host`、`port`、`token`、`lastConnectedAt?`、`createdAt`；`RemoteHostView = Omit<RemoteHostRecord, 'token'>`（renderer 可见面的唯一形态）。
+- `RemoteLinkFailureKind`：`timeout`、`auth-rejected`、`version-incompatible`、`protocol-error`、`closed`、`record-not-found`（存档无该记录 id——首连与按存档重连热取两条路径的「记录已被删除」同归此类，提示刷新主机列表后重连）。
+- `RemoteLinkStatus`：`phase` 必有；`target`（resolving 起有）、`hostInfo`（握手成功后有）、`rttMs`（有样本后有）、`reconnectAttempt`（仅 reconnecting 态）、`failure`（仅 failed 态）按相位可选；进 failed 时清 `target` / `hostInfo`（远端重启终局路径同清 `rttMs`）——推送与 rl:get-status 拉取同口径（契约：idle / failed 无连接目标）。
+- `RemoteHostRecord`：`id`、`name`、`host`、`port`、`token`、`lastConnectedAt?`、`createdAt`；`RemoteHostView = Omit<RemoteHostRecord, 'token'> & { connected?: boolean }`（renderer 可见面的唯一形态；`connected` 语义见 rl:hosts:list 行）。
 - `RuntimeTargetSnapshot` 新增三个可选字段：`mode?: 'local' \| 'remote-proxy'`、`hostInfo?`、`linkStatus?`。本机目标恒缺省（存量产出与消费零改动）；remote 活跃期由 main 装饰：`port` 换为本地代理端口，`seq`、`runtimeId`、`token` 原样透传。
 - `CRASH_JOURNAL_KNOWN_REASONS` 新增 `requested-restart`。
 
@@ -69,7 +69,7 @@ main 对上游的心跳：每 5s `ws.ping()`，pong 往返即 rttMs。
 ## 5. 存储：存档文件 remote-hosts.json
 
 - 路径：`<数据目录>/remote-hosts.json`（数据目录由 `getDataDir()` 动态推导；文件名常量在 apps/electron/main/remote-link/host-store.ts）。main 是唯一读写方，runtime 不读。
-- 权限与写入：文件 0600；父目录由本 store 新建时 0700（已存在的目录不追溯改权——应用数据目录通常先于本存档存在），原子写 + fsync（apps/electron/main/utils/atomic-write-json.ts）。写盘失败抛给调用方（invoke rejection 显形），内存表保持改前状态。
+- 权限与写入：文件 0600 是唯一防线（token 等同远程控制凭据，禁 group/other 读取），原子写 + fsync（apps/electron/main/utils/atomic-write-json.ts）。写盘失败抛给调用方（invoke rejection 显形），内存表保持改前状态。读侧复检：明文形态（token 在盘上无 safeStorage 保护）读路径发现权限偏离 0600 即归位（归位失败只告警，不改变读取结果；密文形态内容有 safeStorage 加密保护，不做归位）。
 - 文件形态两种，同一 envelope 按 `encrypted` 分流：
   - 加密可用（macOS Keychain / Windows DPAPI）：`{ "version": 1, "encrypted": true, "payload": "<base64>" }`，payload 为 safeStorage 加密后的 `JSON.stringify({ hosts })`；盘上无明文 token。
   - 加密不可用（如 Linux 无 keyring）：`{ "version": 1, "encrypted": false, "hosts": [...] }`，明文兜底，每次进程首次遇到时响亮告警；下次保存若加密恢复可用则自动转加密形态。
@@ -83,6 +83,14 @@ main 对上游的心跳：每 5s `ws.ping()`，pong 往返即 rttMs。
 - `parseConnectionString(s): RemoteConnectParts | null`（packages/shared/src/remote-link.ts）：前缀不符、缺斜杠、缺冒号、host 为空或含空白 / 斜杠、端口非纯数字或不落 1 到 65535、token 不匹配 64 位小写 hex——任一不合法整体返回 null，不部分放行。host 判据从宽（.local mDNS 名与 hosts 文件名都合法）。IPv6 括号形式不支持。
 - `formatConnectionString(parts): string`：逆运算，纯拼接不校验（合法性归 parse，保存侧已验证）。
 - 消费入口：连接对话框「粘贴连接串」（读剪贴板）与设置页「添加主机」粘贴框，两处解析后预填地址与令牌。
+- 格式化单源：runtime 侧 `formatConnectionHints`（packages/runtime/src/utils/connection-hints.ts）复用 shared `formatConnectionString` 逐条拼接（格式恒等，测试锁定），无第二套手拼实现。
+
+### 服务端发现路径：连接串输出面（M1 唯一入口）
+
+- 输出形态：remote-access 开态的 runtime 启动时，完整连接串经 `process.stdout.write` 直写终端（常规网卡地址一条 + 无匹配网卡时 hostname 回退一条）；不进 runtime 自身日志——logger tee 经 `patchConsole` 只拦 `console.*`，stdout 直写绕过该通道（packages/runtime/src/index.ts 启动输出段）。
+- 持久化日志一律掩码：桌面形态 supervisor 把子进程 stdout 逐行转写进 main 日志前，`taiji-connect://` 串的 token 段被掩码（保留前 4 位 + `…`，不可复原，`maskConnectionTokens`，apps/electron/main/supervisor/process-control.ts）；runtime 侧 runtime-*.log 不经 tee 收串。诊断包（导出日志尾部）因此不含完整 token。
+- 依据与恢复：凭据只进一次性 stdout（面向当前用户的终端，与 Jenkins 初始密码 / Grafana / Postgres 同款惯例），持久化日志不落明文凭据。错过输出的恢复 = 重启 runtime（每次启动都重新输出）。
+- 「复制连接串」UI 入口归 M2；客户端词条已指向服务端启动输出。
 
 ## 7. 常量与时序参数
 

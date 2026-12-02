@@ -10,7 +10,7 @@
 
 | 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 | 资源 |
 |---|---|---|---|---|---|---|---|---|
-| T1 | 主干冒烟链：真 runtime 以 --remote-access 起动 → remote token 握手得 hostInfo（协议 v1、runtimeId、hostname、osVersion、appVersion、startedAt、uptime）→ 发 runtime.restart → ack 原样回填请求 id → runtime 受控退出码 193 | node docs/remote-connect/probes/runtime-upstream.mjs handshake-restart | exit:0;contains:RL-PROBE PASS runtime-upstream/handshake-restart;contains:exit code=193 | trunk |  | 真机 |  |  |
+| T1 | 主干冒烟链：真 runtime 以 --remote-access 起动 → remote token 握手得 hostInfo（协议 v1、runtimeId、hostname、osVersion、appVersion、startedAt、uptime 秒级非负，上界 1h 排 epoch-ms 混入）→ 发 runtime.restart → ack 原样回填请求 id → runtime 受控退出码 193 → 连接串凭据判据：stdout 直出完整 taiji-connect:// 串、runtime-*.log 在场（覆盖启动窗口）且不含完整 token | node docs/remote-connect/probes/runtime-upstream.mjs handshake-restart | exit:0;contains:RL-PROBE PASS runtime-upstream/handshake-restart;contains:exit code=193;contains:"uptime":;contains:RL-PROBE step ok: 连接串 stdout 直出;contains:RL-PROBE step ok: 连接串不进持久化日志 | trunk |  | 真机 |  |  |
 | T2 | 错误 remote token 握手：auth.result ok:false 带 reason、关闭码 1008；server 存活且随后正确 token 仍握手成功并携带 hostInfo | node docs/remote-connect/probes/runtime-upstream.mjs auth-rejected | exit:0;contains:RL-PROBE PASS runtime-upstream/auth-rejected;contains:close=1008 | server-protocol |  | 真机 |  |  |
 | T3 | 未认证连接发 runtime.restart：不回 ack、进程不退出；丢弃后正常握手仍成功 | node docs/remote-connect/probes/runtime-upstream.mjs restart-preauth | exit:0;contains:RL-PROBE PASS runtime-upstream/restart-preauth;contains:无 ack、进程存活 | server-protocol |  | 真机 |  |  |
 | T4 | server 心跳：不回 pong 的连接在连续 2 次 ping 无应答后被 server 断开（至少收到 2 次 ping）；同一 server 上正常回 pong 的对照连接保持打开 | node docs/remote-connect/probes/runtime-upstream.mjs heartbeat-terminate | exit:0;contains:RL-PROBE PASS runtime-upstream/heartbeat-terminate;contains:静音连接被断开 | server-protocol |  | 真机 | 60000 |  |
@@ -32,9 +32,11 @@ D1 出卷时（HEAD 401af9346）B1、B2、B3、B5 为红，根因是两处实现
 
 定向复审（D4）发现 5 条（R-复审-1..5，波次 2 修复）：备份位 FIFO 挂起、空 hostname 落档降级整表、api.md 父目录权限声明过期、detachUpstream 对哑端残留 CLOSING、p2-2b 判定界不可判别——全部修复（记账挂起面收窄到唯一副本位、空值回退 host、文档改为「新建时 0700」、作废 socket 一律 terminate、p2-2b 收敛界取注入超时使超时/断开形态可判别），单测 +3 条（副本位 FIFO、archive 记账语义、detach terminate）。
 
+对抗式审查（D4 后置波次）20 条发现（P0×1 P1×1 P2×3 P3×15），关键发现逐条核实后全部修复：P0-1 连接串落盘掩码（runtime 启动时 stdout 直出完整串、桌面形态 main 日志转写前掩码 token 段、诊断包不含完整 token）、P3-13 连接串格式化单源（runtime formatConnectionHints 复用 shared formatConnectionString）、P2-1/P2-3 双时长本地推算（「服务端已运行」= uptime + 到达后流逝秒，两行均语言中性 h:mm:ss）、P2-2/P3-3 已连接徽标随连接相位自动重拉 + 直连落档成功回写当前连接记录、P3-7 断开 / 改连取消在途握手立即生效、P3-9 failed 终态清 target/hostInfo（远端重启终局路径同清 rttMs）、P3-11 失败分类闭集新增 record-not-found、探针 T1 断言扩展（uptime 秒级 / stdout 完整串 / 日志无完整 token）。单测 +15 条（stdout 掩码 3、archive 落档 id 回写 1、controller 取消 / 改连 / record-not-found 6、徽标刷新与 uptime 推算 3、连接串单源与视图类型 2），存档单测归属 = remote-link-host-store 21 条 + remote-link-archive-connected 4 条。P3 文档类发现由本波次（文档同步）收口。修复后复测：13 条 case 全绿（T1 三项新断言实际生效：uptime 秒级、连接串 stdout 直出、持久化日志无完整 token）；全量单测 runtime 9030 / renderer 3542 / electron main 1510 / shared 27 全绿；pre-merge 类型与 lint 绿。
+
 ## 覆盖缺口（登记，未入表）
 
-- 存档行为（design.md 开关与状态转移表的「表外登记」两行：round trip、0600 权限、密文 envelope、损坏容错、token 保留语义）：由 remote-link-host-store 单测 24 条覆盖（进程内），未升格为独立实机 case；真实 keychain 加密走人工验收点。
+- 存档行为（design.md「开关与状态转移」表的表外登记其一：round trip、0600 权限、密文 envelope、损坏容错、token 保留语义与落档回写）：由 remote-link-host-store 单测 21 条 + remote-link-archive-connected 单测 4 条覆盖（进程内，共 25 条），未升格为独立实机 case；真实 keychain 加密走人工验收点。表外登记其二（相位转移：connected 改连清场、failed disconnect 回 idle）由 remote-link-controller 单测覆盖，同样未升格独立 case。
 - 外观逐值核对（样式值、尺寸、布局）：B6 只锁结构 / 文案 / testid 锚；逐值对照由人工验收点承担（对照基准原型）。
 
 ## 人工验收点
