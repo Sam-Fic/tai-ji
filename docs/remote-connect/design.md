@@ -150,9 +150,12 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 - docs/remote-connect/
 - packages/shared/src/
 - packages/runtime/src/transport/connection-manager.ts
+- packages/runtime/src/transport/__tests__/
 - packages/runtime/src/index.ts
 - packages/runtime/test/route-coverage.test.ts
 - apps/electron/main/remote-link/
+- .githooks/check-test-extremes.mjs
+- eslint.config.mjs
 - apps/electron/main/gateway/
 - apps/electron/main/interfaces.ts
 - apps/electron/main/main.ts
