@@ -17,6 +17,7 @@ import {
   getProviders,
   providerRow,
   readJsonIfExists,
+  makeUIFor,
   restartInstance,
   runtimeLogs,
   seedInstancesFile,
@@ -43,7 +44,7 @@ export const meta = {
 }
 
 export async function run(ctx) {
-  const { protocol, ev, log, dataDir, ui } = ctx
+  const { protocol, ev, log, dataDir } = ctx
   const gotchas = [
     '本剧本不用 faux：重启段会重跑 seed-faux 遇已存在 settings.json 拒绝；模板种子的有效默认（xiaomi）是 auto-fix 对照基线',
     '实例判定要求 apiKey 非空（adjudicateInstanceDefault 的启用条件）——预置实例必须带哨兵 key',
@@ -106,10 +107,11 @@ export async function run(ctx) {
       actual: `model=${state.modelId}`,
     })
 
-    // UI 正常：设置页可打开且实例行渲染（page 走第二段实例自己的 CDP——重启后端口段已换）
-    const page = await r2.instance.page()
-    await ui.click('testid=sidebar-settings')
-    await ui.click('testid=settings-nav-provider')
+    // UI 正常：设置页可打开且实例行渲染。ctx.ui 绑定 runner 第一段实例（已 stop）——
+    // 重启段用 makeUIFor 造第二段自己的 page + UI（懒连接打第一段 CDP 会 ECONNREFUSED）。
+    const { page, ui: ui2 } = await makeUIFor(r2.instance, ev, ctx.repo)
+    await ui2.click('testid=sidebar-settings')
+    await ui2.click('testid=settings-nav-provider')
     const row = page.locator('[data-testid="provider-card"]', { hasText: 'Anthropic' }).first()
     await row.waitFor({ state: 'visible', timeout: 30_000 })
     ev.assert('A: 重启后设置页 provider 列表正常渲染（实例行可见）', true, {
@@ -117,7 +119,7 @@ export async function run(ctx) {
       expected: 'provider-card(Anthropic) 可见',
       actual: '可见',
     })
-    await ui.screenshot('t5-default-model-after-restart')
+    await ui2.screenshot('t5-default-model-after-restart')
   } finally {
     await r2.instance.dispose()
   }

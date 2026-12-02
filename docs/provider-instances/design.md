@@ -120,19 +120,23 @@ api.md 回引。
 
 任务根（case 资产落点按决策 K4；运行配置与运行目录、`.gitignore` 与登记清单文件 `docs/testing/e2e-map.json` 自动在根内，不列出）：
 
-- `extensions/universal/provider-live-sync/`（注册点：实例注册并入 catalog-bridge 单点，C-ext-32 白名单内）
-- `packages/runtime/src/`（provider-instances store、凭据 resolver 第三源、listProviders 合并、删除链编排、协议应答）
-- `packages/shared/src/`（实例类型、ProviderKind 扩展、协议帧字段）
-- `packages/core/src/`（添加流表单域提交链路，provider-edit-form 同域——id 判定与生成在 runtime 侧，前端展示 RPC 返回的实际 id）
-- `packages/ui/src/`（设置页 provider 功能件：入口、启停开关、不支持提示）
-- `packages/renderer/src/`（设置页组件与降级提示态呈现）
-- `scripts/provider-instances/`（验收 scenario 与静态探针，随交付入库——K4）
-- `docs/provider-instances/`（本设计族文档）
+- `extensions/universal/provider-live-sync/` 注册点：实例注册并入 catalog-bridge 单点，C-ext-32 白名单内
+- `packages/runtime/src/` provider-instances store、凭据 resolver 第三源、listProviders 合并、删除链编排、协议应答
+- `packages/shared/src/` 实例类型、ProviderKind 扩展、协议帧字段
+- `packages/core/src/` 添加流表单域提交链路，provider-edit-form 同域——id 判定与生成在 runtime 侧，前端展示 RPC 返回的实际 id
+- `packages/ui/src/` 设置页 provider 功能件：入口、启停开关、不支持提示
+- `packages/renderer/src/` 设置页组件与降级提示态呈现
+- `scripts/provider-instances/` 验收 scenario 与静态探针，随交付入库——K4
+- `docs/provider-instances/` 本设计族文档
+- `.changeset/` 本任务 npm 发布 changesets（三份，dev-merge 门禁要求；b949945fd 起）
+- `packages/extension-protocol/src/` 跨进程路径公式 SSOT 所在包（provider-store-paths.ts，第一批 872067b64 交付）
+- `extension-dependencies.json` 扩展依赖登记（第一批变更）
+- `pnpm-lock.yaml` 第一批扩展依赖声明的 lock 跟随
 
 禁改路径：
 
-- `packages/runtime/src/generated/`——构建产物只许 `scripts/gen-builtin-providers.mjs` 重生（C-build-07 锚点族，手工编辑会被 check-pi-sync 拦）
-- `docs/DESIGN.md`——视觉设计权威，本任务无视觉范式变更，不改
+- `packages/runtime/src/generated/` 构建产物只许 scripts/gen-builtin-providers.mjs 重生（C-build-07 锚点族，手工编辑会被 check-pi-sync 拦）
+- `docs/DESIGN.md` 视觉设计权威，本任务无视觉范式变更，不改
 
 | 枝名 | 目标 | 依赖 | case |
 |---|---|---|---|

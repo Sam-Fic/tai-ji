@@ -15,6 +15,7 @@ import {
   pollModelList,
   providerRow,
   readJsonIfExists,
+  INSTANCE_LIB_URL,
 } from '../lib/pinst-common.mjs'
 
 const BASE = 'anthropic'
@@ -54,12 +55,24 @@ export async function run(ctx) {
     actual: `ids=${(baseline.providers ?? []).map((p) => p.id).join(',')}`,
   })
   const old = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-live-add-old' }, { timeoutMs: 120_000 })
-  const oldState = await protocol.call('session.getState', { sessionId: old.session?.id }, { timeoutMs: 60_000 })
-  ev.assert('B: 旧 session 创建成功（faux/faux-1）', oldState.modelId === 'faux/faux-1', {
-    channel: 'B',
-    expected: 'modelId=faux/faux-1',
-    actual: `model=${oldState.modelId}`,
-  })
+  // 默认模型绑定读用条件轮询（pi spawn 需要时间——单次读会拿到 undefined，agg-neighbor 先例同款坑）
+  const bindModel = async (sid, expected, label) => {
+    const deadline = Date.now() + 20_000
+    let modelId = null
+    for (;;) {
+      modelId = (await protocol.call('session.getState', { sessionId: sid }, { timeoutMs: 60_000 }))?.modelId ?? null
+      if (modelId === expected) break
+      if (Date.now() >= deadline) break
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    ev.assert(`B: ${label} 默认模型绑定 ${expected}`, modelId === expected, {
+      channel: 'B',
+      expected,
+      actual: String(modelId),
+    })
+    return modelId
+  }
+  await bindModel(old.session?.id, 'faux/faux-1', '旧 session')
   const mlBefore = await protocol.call('model.list', {}, { timeoutMs: 60_000 })
   ev.assert('B: 新增前 model.list 无 anthropic 模型', (modelIdsByProvider(mlBefore).get(BASE) ?? []).length === 0, {
     channel: 'B',
@@ -78,12 +91,7 @@ export async function run(ctx) {
 
   // ── 新建 session → model.list 含实例模型 ──────────────────
   const fresh = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-live-add-new' }, { timeoutMs: 120_000 })
-  const freshState = await protocol.call('session.getState', { sessionId: fresh.session?.id }, { timeoutMs: 60_000 })
-  ev.assert('B: 新建 session 成功（faux 默认不塌陷）', freshState.modelId === 'faux/faux-1', {
-    channel: 'B',
-    expected: 'modelId=faux/faux-1',
-    actual: `model=${freshState.modelId}`,
-  })
+  await bindModel(fresh.session?.id, 'faux/faux-1', '新建 session')
   const ml = await pollModelList(protocol, (m) => (modelIdsByProvider(m).get(BASE) ?? []).includes('claude-sonnet-4-5'))
   const liveModels = modelIdsByProvider(ml ?? { models: [] }).get(BASE) ?? []
   ev.assert('B: 新建 session 后 model.list 含实例模型（工厂期注册生效）', liveModels.includes('claude-sonnet-4-5'), {
@@ -94,8 +102,19 @@ export async function run(ctx) {
 
   // ── 旧会话行为面：仍可发消息（工厂期快照不塌陷） ────────────
   const sid = old.session?.id
+  // session 级帧只推给订阅者（runtime 订阅模型）——发消息前先 subscribe，否则 message.complete 永远进不了事件队列
+  await protocol.subscribe(sid, { timeoutMs: 30_000 })
   await protocol.send(sid, '旧会话存活探针')
-  const endEvt = await protocol.waitTurnEnd(sid, { timeoutMs: 90_000 })
+  let endEvt = null
+  try {
+    endEvt = await protocol.waitTurnEnd(sid, { timeoutMs: 60_000 })
+  } catch (e) {
+    // 失败取证：pi 日志尾（数据目录随 runner 清理，先抢救到证据再判失败）
+    const { readPiLogs } = await import(INSTANCE_LIB_URL)
+    const piLogs = readPiLogs(dataDir)
+    ev.attach('pi-logs-on-waittimeout', String(piLogs).slice(-3000))
+    throw e
+  }
   ev.assert('B: 旧 session 仍可完成一轮回复（K1 快照行为面）', endEvt?.type === 'message.complete', {
     channel: 'B',
     expected: 'message.complete',

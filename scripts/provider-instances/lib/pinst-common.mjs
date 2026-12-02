@@ -127,6 +127,12 @@ export async function pollModelList(protocol, predicate, { timeoutMs = 20_000, i
 export async function restartInstance(ctx, { nameSuffix = '-r2', waitReadyTimeoutMs = 120_000 } = {}) {
   const { createInstance } = await import(INSTANCE_LIB_URL)
   await ctx.instance.stop()
+  // Electron 单实例锁（requestSingleInstanceLock 按 userData=<dataDir>/electron 锁）释放
+  // 晚于端口释放：launcher 退出 ≠ Electron 主进程退出——锁未释放时第二段 Electron 拿不到锁
+  // 即 app.quit()（runtime 无锁照常起，表现为「RPC 全通但 CDP 连不上」）。等锁文件消失再起。
+  const singletonLock = path.join(ctx.dataDir, 'electron', 'SingletonLock')
+  const lockGone = await pollFileAbsent(singletonLock, { timeoutMs: 20_000 })
+  if (!lockGone) console.warn(`[pinst] SingletonLock 20s 未消失（${singletonLock}）——继续重启，第二段可能因单实例锁退出`)
   const inst2 = createInstance({
     repo: ctx.repo,
     dataDir: ctx.dataDir,
@@ -184,4 +190,24 @@ export async function waitForVisible(ui, sel, { timeoutMs = 10_000 } = {}) {
   } catch {
     return false
   }
+}
+
+/** 条件轮询等文件消失（restartInstance 的单实例锁等待；判定每轮重算）。 */
+async function pollFileAbsent(filePath, { timeoutMs, intervalMs = 300 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (!fs.existsSync(filePath)) return true
+    if (Date.now() >= deadline) return false
+    await new Promise((r) => setTimeout(r, intervalMs))
+  }
+}
+
+/**
+ * 为重启后的实例构造独立 UI 封装（ctx.ui 绑定 runner 第一段实例的 page()——stop 后
+ * 其 CDP 已死；重启段必须用新实例自己的 page + createUI）。screenshot 经传入的 ev 落 runDir。
+ */
+export async function makeUIFor(instance, ev, repo) {
+  const page = await instance.page()
+  const uiModule = await import(path.join(path.dirname(INSTANCE_LIB_URL), 'ui.mjs').replace(/\\/g, '/'))
+  return { page, ui: uiModule.createUI({ page, evidence: ev, repo }) }
 }
