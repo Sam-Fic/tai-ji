@@ -8,8 +8,8 @@
  *  1. input schema 新增 background?: boolean（D2：工具名保持 bash，只扩 schema）
  *  2. description 重写——官方文案不含 background 用法，不重写则模型永远发现不了
  *     新参数，「模型主动要求后台」的路径不可达
- *  3. background:true 分支（M2）：spawn 后台任务立即返回 task_id（D14：subagent
- *     进程内降级忽略 background，走前台同步语义）
+ *  3. background:true 分支（M2）：spawn 后台任务立即返回 task_id（subagent 与主进程
+ *     同语义——D14 全量降级已退役，见 execute 内白名单/background 分支注释）
  *  4. 白名单强制后台（M4，D3/D13）：命令命中 force-test/force-longrun/用户正则 →
  *     无视 background 参数强制后台，忽略 LLM 显式 timeout；双模式 timeout 配置注入
  *     （前台未填 → foregroundTimeoutSeconds，后台未填 → backgroundTimeoutSeconds）
@@ -596,23 +596,24 @@ export function createBashOverrideToolDefinition() {
 			ctx: ExtensionToolContext,
 		) {
 			// 配置每次 execute 读时加载（热重载契约：禁止上层缓存，同进程改配置文件
-			// 不重启即生效）。D14：subagent 降级是全量的——白名单与 background 参数
-			// 同时失效（判定一次，两个分支共用）
+			// 不重启即生效）。subagent 判定只服务 idle 前置例外（下方矩阵 A6）——
+			// 白名单与 background 分支不区分进程形态（subagent 与主进程同语义，
+			// subagent-bash-bg 事故裁决：D14 静默降级把后台请求变成无超时前台等待，
+			// 是 10h 卡死事故链的根因形态）
 			const config = loadBaseToolEnhanceConfig();
 			const subagent = isSubagentProcess();
 
 			// 白名单强制后台（D3/M4）：判定在 execute 内部、不改写 input——permission
 			// 审批的永远是原始 command/background/timeout（P1 探针结论的前提）。命中 →
-			// 强制走 background，无视 background:false/缺省（分支本体见 forcedBackgroundReply）
-			if (!subagent) {
-				const forced = forcedBackgroundReply(args, ctx, config);
-				if (forced !== undefined) return forced;
-			}
+			// 强制走 background，无视 background:false/缺省（分支本体见 forcedBackgroundReply）。
+			// subagent 与主进程同语义（原 D14 白名单降级随 background 降级一并退役）
+			const forced = forcedBackgroundReply(args, ctx, config);
+			if (forced !== undefined) return forced;
 
-			// background 分支（M2）：显式 background:true 且非 subagent 降级（D14——
-			// subagent 进程内忽略 background 走前台，保持内置同步语义）。abort/interrupt
+			// background 分支（M2）：显式 background:true（subagent 与主进程同语义——
+			// D14 静默降级已退役，见上方白名单分支注释）。abort/interrupt
 			// 不传播到后台任务（D15）：本分支不接触 signal，立即返回
-			if (args.background === true && !subagent) {
+			if (args.background === true) {
 				// timeout 优先级：LLM 显式值 > 配置默认 > 不限；无效显式值沿用
 				// pi 内置文案抛错（注入只发生在「LLM 未填 && 配置了默认」，D4）
 				const timeoutSec = resolveBackgroundTimeoutSec(args.timeout, config.backgroundTimeoutSeconds ?? undefined);
@@ -621,12 +622,12 @@ export function createBashOverrideToolDefinition() {
 			const delegate = getDelegate(ctx.cwd);
 			// 前台路径：只转发官方 schema 已识别的字段（command/timeout），background
 			// 是本包增量，官方 execute 不认识（其解构也只取这两个键，显式构造让
-			// 「本层转发侧」在代码上自解释）。subagent 降级（D14）与 background 缺省
-			// 都落到这条路径。
+			// 「本层转发侧」在代码上自解释）。background 缺省/false（主进程与 subagent
+			// 同）都落到这条路径。
 			//
 			// 前台 timeout 注入（M4/G3）：LLM 未填 && foregroundTimeoutSeconds 配置了
-			// 默认 → 注入；默认 null 不注入。注入与 subagent 降级正交——D14 只废
-			// background/白名单语义，前台默认超时是全局挂死保护
+			// 默认 → 注入；默认 null 不注入。注入与进程形态正交（主进程/subagent 同一
+			// 逻辑）——前台默认超时是全局挂死保护
 			const foregroundTimeout =
 				args.timeout !== undefined ? args.timeout : (config.foregroundTimeoutSeconds ?? undefined);
 

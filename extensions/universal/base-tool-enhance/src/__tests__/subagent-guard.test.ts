@@ -16,15 +16,24 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // 断言 #7（A6 判定）需要经 bash override 的 execute 走真实判定链——pi 工厂 mock 隔离
-const { createBashToolDefinitionMock, officialExecuteMock, agentDirRef } = vi.hoisted(() => ({
+const { createBashToolDefinitionMock, officialExecuteMock, spawnBackgroundTaskMock, agentDirRef } = vi.hoisted(() => ({
 	createBashToolDefinitionMock: vi.fn(),
 	officialExecuteMock: vi.fn(),
+	spawnBackgroundTaskMock: vi.fn(),
 	agentDirRef: { dir: "/tmp/bte-fake-agent-dir" },
 }));
 vi.mock("@earendil-works/pi-coding-agent", () => ({
 	createBashToolDefinition: createBashToolDefinitionMock,
 	getAgentDir: () => agentDirRef.dir,
 }));
+// spawnBackgroundTask mock（路由断言层）：background 分支的路由正确性在此钉死，
+// spawn 真链路（含 exit 边沿守望）归 background-lifecycle.test.ts 门控域——本文件
+// 若真 spawn 会在单测层引入真子进程 + 异步收尾泄漏（vi.mock 局部替换，
+// resolveBackgroundTimeoutSec 纯函数保持真实现）
+vi.mock("../background/spawn-background.ts", async (importOriginal) => {
+	const orig = await importOriginal<typeof import("../background/spawn-background.ts")>();
+	return { ...orig, spawnBackgroundTask: spawnBackgroundTaskMock };
+});
 
 import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
 
@@ -34,7 +43,7 @@ import { clearTaskStoreForTest, getAllTasks } from "../background/task-store.ts"
 import { isSubagentProcess } from "../background/subagent-guard.ts";
 
 describe("isSubagentProcess（subagent-guard，D4 重锚后）", () => {
-	it("TAIJI_AGENT_SUBAGENT=1 命中（引擎链 subagent → D14 background 降级前提恢复）", () => {
+	it("TAIJI_AGENT_SUBAGENT=1 命中（引擎链 subagent 标记，idle 前置例外消费前提）", () => {
 		expect(isSubagentProcess({ TAIJI_AGENT_SUBAGENT: "1" })).toBe(true);
 	});
 
@@ -48,9 +57,10 @@ describe("isSubagentProcess（subagent-guard，D4 重锚后）", () => {
 	});
 });
 
-// ── 断言 #7（foreground-idle-to-background）：子代理内机制全灭——矩阵 A6 判定：
-//    subagent 进程内无超时前台命令不包装（A5 前置例外）、不登记、白名单/background
-//    双失效（D14 全量降级语义零变化）──
+// ── 断言 #7（foreground-idle-to-background）：subagent 内 idle 路径不包装不登记──
+//    （矩阵 A6 前置例外）。白名单/background 已随 subagent-bash-bg 事故裁决放开
+//    （与主进程同语义，断言迁至 bash-tool.test.ts subagent 形态用例），本文件只钉
+//    idle 三元与 guard 判据本身──
 
 describe("A6: subagent in-process mechanisms all off (断言 #7)", () => {
 	const dataDir = mkdtempSync(join(tmpdir(), "bte-subguard-"));
@@ -69,6 +79,7 @@ describe("A6: subagent in-process mechanisms all off (断言 #7)", () => {
 	function setupFactory() {
 		createBashToolDefinitionMock.mockReset();
 		officialExecuteMock.mockReset();
+		spawnBackgroundTaskMock.mockReset();
 		createBashToolDefinitionMock.mockImplementation((_cwd: string) => ({
 			name: "bash",
 			label: "bash",
@@ -135,16 +146,31 @@ describe("A6: subagent in-process mechanisms all off (断言 #7)", () => {
 		expect(getAllTasks()).toHaveLength(0);
 	});
 
-	it("subagent + background:true + whitelist hit → both degraded (D14), native foreground", async () => {
+	it("subagent + background:true → 后台分支（与主进程同语义，D14 降级退役）", async () => {
 		process.env.TAIJI_AGENT_SUBAGENT = "1";
+		spawnBackgroundTaskMock.mockReturnValue({
+			ok: true,
+			task: {
+				taskId: "bt-sub-0001",
+				pid: 9999,
+				command: "sleep 0.05",
+				outputFile: "/tmp/x/bt-sub-0001.log",
+				registryPath: "/tmp/x/registry.json",
+				startedAt: 1,
+				state: "running",
+				ownerPiPid: process.pid,
+				sessionId: "sess-sub",
+			},
+		});
 
-		const result = await execute("npm test", { background: true });
+		const result = await execute("sleep 0.05", { background: true });
 
 		const text = (result as { content: Array<{ type: string; text?: string }> }).content[0]?.text ?? "";
-		// 白名单不生效（无 Forced to background 注记）、background 忽略 → 前台同步语义
-		expect(text).toContain("ran: npm test");
-		expect(text).not.toContain("Forced to background");
-		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+		// 立即返回后台启动回执（含 task_id），非前台同步输出（guard 真 env 判定 → 路由不再降级）
+		expect(text).toContain("task_id: bt-sub-0001");
+		expect(text).not.toContain("ran: sleep 0.05");
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
 		expect(getAllTasks()).toHaveLength(0);
 	});
 

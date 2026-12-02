@@ -1,5 +1,6 @@
 // src/__tests__/bash-tool.test.ts —— M1 前台委托回归 + M2 background 分支接入 +
-// M4 白名单强制后台（D3/D13/D14）与双模式 timeout 注入
+// M4 白名单强制后台（D3/D13）与双模式 timeout 注入 + subagent 形态同语义
+// （subagent-bash-bg 事故裁决：D14 静默降级退役，白名单/background 不再区分进程形态）
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -358,24 +359,43 @@ describe("background branch routing (M2)", () => {
 		).rejects.toThrow(/limit reached/);
 	});
 
-	it("D14: subagent process ignores background and delegates to foreground", async () => {
+	// subagent-bash-bg 事故裁决（D14 静默降级退役）：subagent 形态显式 background:true
+	// 与主进程同语义——立即返回后台启动回执，不再静默降级为无超时前台同步等待
+	it("subagent process: explicit background:true routes to background branch (same semantics as main)", async () => {
 		setupFactory();
 		isSubagentMock.mockReturnValue(true);
-		officialExecuteMock.mockResolvedValue({ content: [{ type: "text", text: "sync" }], details: undefined });
+		vi.stubEnv("TAIJI_AGENT_DATA_DIR", "/tmp/bte-fake-agent-dir");
+		spawnBackgroundTaskMock.mockReturnValue({
+			ok: true,
+			task: {
+				taskId: "bt-1724589012-a3f7",
+				pid: 12345,
+				command: "sleep 5 && echo done",
+				outputFile: "/tmp/bte-fake-agent-dir/base-tool-enhance/sess-1/bt-1724589012-a3f7.log",
+				registryPath: "/tmp/registry.json",
+				startedAt: 1,
+				state: "running",
+				ownerPiPid: process.pid,
+				sessionId: "sess-1",
+			},
+		});
 
 		const tool = createBashOverrideToolDefinition();
 		const result = await tool.execute(
-			"call-sub",
-			{ command: "echo sync", background: true },
+			"call-sub-bg",
+			{ command: "sleep 5 && echo done", background: true },
 			undefined,
 			undefined,
 			createCtx() as never,
 		);
 
-		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
-		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).toBe("sync");
+		expect(text).toContain("bt-1724589012-a3f7");
+		expect(text).toContain("pid: 12345");
+		expect(text).toContain("Output file:");
+		expect(text).not.toContain("Forced to background");
 	});
 });
 
@@ -403,7 +423,7 @@ function resultText(result: unknown): string {
 	return content[0]?.type === "text" ? (content[0].text ?? "") : "";
 }
 
-describe("whitelist force-background routing (M4, D3/D13/D14)", () => {
+describe("whitelist force-background routing (M4, D3/D13)", () => {
 	it("force-test 命中（background 缺省）→ 强制后台，result 注明 pattern 命中", async () => {
 		setupFactory();
 		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("npm test"));
@@ -515,12 +535,13 @@ describe("whitelist force-background routing (M4, D3/D13/D14)", () => {
 		expect(text).not.toContain("Forced to background");
 	});
 
-	it("D14：subagent 降级全量——白名单不生效、background 忽略、显式 timeout 前台透传", async () => {
+	// subagent 形态白名单命中 → 强制后台（与主进程同语义，D14 白名单降级退役）
+	it("subagent 形态白名单命中 → 强制后台 + 忽略显式 timeout", async () => {
 		setupFactory();
 		isSubagentMock.mockReturnValue(true);
-		officialExecuteMock.mockResolvedValue({ content: [{ type: "text", text: "sync" }], details: undefined });
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("npm test"));
 		const tool = createBashOverrideToolDefinition();
-		await tool.execute(
+		const result = await tool.execute(
 			"call-f8",
 			{ command: "npm test", background: true, timeout: 120 },
 			undefined,
@@ -528,14 +549,14 @@ describe("whitelist force-background routing (M4, D3/D13/D14)", () => {
 			createCtx() as never,
 		);
 
-		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
-		expect(officialExecuteMock).toHaveBeenCalledWith(
-			"call-f8",
-			{ command: "npm test", timeout: 120 },
-			undefined,
-			undefined,
-			expect.anything(),
-		);
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
+		const text = resultText(result);
+		expect(text).toContain("Forced to background");
+		expect(text).toContain("task_id: bt-1724589012-ffff");
+		// 显式 timeout 忽略文案在 subagent 形态同样在场（无配置默认 → 不限）
+		expect(text).toContain("Ignored explicit timeout 120s");
+		expect(text).toContain("unlimited");
 	});
 });
 
@@ -550,9 +571,45 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 		expect(officialExecuteMock).toHaveBeenCalledWith("t1", { command: "ls", timeout: 42 }, undefined, undefined, expect.anything());
 	});
 
-	it("D14 × G3 正交：subagent 降级不关前台超时注入（未填 timeout → 配置默认照常注入前台委托）", async () => {
-		// 锁行为：前台注入路径不检查 subagent（bash-tool.ts G3 语义）——降级只废
-		// background/白名单，subagent 内长命令仍受全局前台默认超时挂死保护
+	// subagent 形态后台 timeout 与主进程同优先级（显式 > 配置默认 > 不限）
+	it("subagent：background:true 显式 9 优先于配置默认 45", async () => {
+		setupFactory();
+		isSubagentMock.mockReturnValue(true);
+		useConfig({ backgroundTimeoutSeconds: 45 });
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("sleep 5"));
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute(
+			"t-sub-bg-1",
+			{ command: "sleep 5", background: true, timeout: 9 },
+			undefined,
+			undefined,
+			createCtx() as never,
+		);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith(expect.objectContaining({ timeoutSec: 9 }));
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+	});
+
+	it("subagent：background:true 未填 timeout + 配置默认 45 → 注入 spawn", async () => {
+		setupFactory();
+		isSubagentMock.mockReturnValue(true);
+		useConfig({ backgroundTimeoutSeconds: 45 });
+		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("sleep 5"));
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute(
+			"t-sub-bg-2",
+			{ command: "sleep 5", background: true },
+			undefined,
+			undefined,
+			createCtx() as never,
+		);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith(expect.objectContaining({ timeoutSec: 45 }));
+	});
+
+	it("subagent × G3：前台 timeout 注入与进程形态正交（无 background + 未填 → 配置默认照常注入）", async () => {
+		// 锁行为：前台注入路径不区分进程形态（bash-tool.ts G3 语义保留）——subagent
+		// 内长命令仍受全局前台默认超时挂死保护
 		setupFactory();
 		isSubagentMock.mockReturnValue(true);
 		useConfig({ foregroundTimeoutSeconds: 42 });
@@ -560,7 +617,7 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 		const tool = createBashOverrideToolDefinition();
 		await tool.execute(
 			"t-sub-fg",
-			{ command: "sleep 30", background: true },
+			{ command: "sleep 30" },
 			undefined,
 			undefined,
 			createCtx() as never,
@@ -574,6 +631,31 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 			undefined,
 			expect.anything(),
 		);
+	});
+
+	it("subagent idle 三元前置例外保持：无超时白名单未命中 → 官方原生无超时（矩阵 A6 不动）", async () => {
+		setupFactory();
+		isSubagentMock.mockReturnValue(true);
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute(
+			"t-sub-a6",
+			{ command: "ls" },
+			undefined,
+			undefined,
+			createCtx() as never,
+		);
+
+		// 三元首条件 subagent 命中 → 官方原生，无包装无登记（本切片不改 idle 分支）
+		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
+		expect(officialExecuteMock).toHaveBeenCalledWith(
+			"t-sub-a6",
+			{ command: "ls", timeout: undefined },
+			undefined,
+			undefined,
+			expect.anything(),
+		);
+		expect(getAllTasks()).toHaveLength(0);
 	});
 
 	it("前台：显式 7 优先于配置默认 42", async () => {
