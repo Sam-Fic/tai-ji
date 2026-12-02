@@ -50,11 +50,29 @@ describe('archiveConnectedState', () => {
   it('超长 hostname 截到 REMOTE_LABEL_MAX_LENGTH；重载可读回（读侧复检不降级）', () => {
     const store = makeStore()
     const huge = 'h'.repeat(500)
-    archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'mini.local', port: 1, token: TOKEN, save: true }, 'mini.local', 1, TOKEN, huge)
+    const createdId = archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'mini.local', port: 1, token: TOKEN, save: true }, 'mini.local', 1, TOKEN, huge)
     const view = store.listViews()[0]!
     expect(view.name.length).toBe(100)
+    expect(createdId).toBe(view.id)
     // 盘面重载：name 未超上界，读侧复检放行（否则整表降级 = R-复审-2 的同族伤害）
     expect(new RemoteHostStore({ safeStorage: fakeSafeStorage, dataDir }).listViews()).toHaveLength(1)
+  })
+
+  it('返回值 = 直连 save=true 新建的记录 id（调用方回写 activeRecordId）；record / save=false 为 null', () => {
+    const store = makeStore()
+    // direct+save：返回落档记录 id（与 listViews 同一条，重载后 id 持久一致）
+    const newId = archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'a.local', port: 1, token: TOKEN, save: true }, 'a.local', 1, TOKEN, 'n')
+    expect(newId).not.toBeNull()
+    expect(store.listViews()[0]!.id).toBe(newId)
+    expect(new RemoteHostStore({ safeStorage: fakeSafeStorage, dataDir }).listViews()[0]!.id).toBe(newId)
+
+    // 按存档连：只回写 lastConnectedAt，无新建 → null
+    const view = store.save({ name: 'x', host: '127.0.0.1', port: 2, token: TOKEN })
+    expect(archiveConnectedState(store, () => 2, view.id, { kind: 'record', recordId: view.id }, '127.0.0.1', 2, TOKEN, 'n')).toBeNull()
+
+    // 直连 save=false：不落档 → null
+    expect(archiveConnectedState(store, () => 3, null, { kind: 'direct', host: 'b.local', port: 3, token: TOKEN, save: false }, 'b.local', 3, TOKEN, 'n')).toBeNull()
+    expect(store.listViews()).toHaveLength(2)
   })
 
   it('存档写盘失败不传播（真只读目录：仅告警，best-effort 语义——R2-复审-2 修正前提）', () => {
@@ -66,10 +84,13 @@ describe('archiveConnectedState', () => {
     expect(() => store.save({ name: 'x', host: '127.0.0.1', port: 1, token: TOKEN })).toThrow()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
+      let failedId: string | null = 'sentinel'
       const ok = (): void => {
-        archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'h', port: 1, token: TOKEN, save: true }, 'h', 1, TOKEN, 'n')
+        failedId = archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'h', port: 1, token: TOKEN, save: true }, 'h', 1, TOKEN, 'n')
       }
       expect(ok).not.toThrow()
+      // 落盘失败返回 null：无记录可标（调用方 activeRecordId 保持原状）
+      expect(failedId).toBeNull()
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('存档回写失败'))
     } finally {
       warnSpy.mockRestore()

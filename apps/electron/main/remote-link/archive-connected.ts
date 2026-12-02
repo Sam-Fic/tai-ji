@@ -19,6 +19,13 @@ import { REMOTE_LABEL_MAX_LENGTH } from '@taiji/shared'
 import type { RemoteHostStore } from './host-store.js'
 import type { RlConnectInput } from './validators.js'
 
+/**
+ * 连接成功的存档记账。
+ * @returns 直连 save=true 新建记录的 id（调用方回写为会话的 activeRecordId，使
+ * 「当前会话所连记录」的清单装饰覆盖直连保存的记录）；按存档连（只回写
+ * lastConnectedAt，无新建）、直连 save=false、以及任何落档失败（best-effort，
+ * 无记录可标）返回 null。
+ */
 export function archiveConnectedState(
   hosts: RemoteHostStore,
   now: () => number,
@@ -28,20 +35,21 @@ export function archiveConnectedState(
   port: number,
   token: string,
   hostname: string,
-): void {
+): string | null {
   try {
     if (recordId !== null) hosts.recordConnected(recordId, now())
     if (input.kind === 'direct' && input.save) {
       // 空值兜底（定向复审 R-复审-2）：远端 hostname 可为 ''（extractHostInfo 只判类型），
       // 空 name 落盘会让下次启动的读侧复检按 all-or-nothing 降级整表——trim 后为空回退
       // 用 host（已过校验，非空且有上界）
-      hosts.save({ name: ((input.name ?? hostname).trim() || host).slice(0, REMOTE_LABEL_MAX_LENGTH), host, port, token })
+      return hosts.save({ name: ((input.name ?? hostname).trim() || host).slice(0, REMOTE_LABEL_MAX_LENGTH), host, port, token }).id
     }
   } catch (error) {
     // best-effort 降级：记账失败显形为响亮告警并保留恢复指引，不向调用方传播——调用方
     // 在此之后还要推进相位 / 迁移广播，异常只会造成「连接活着但界面 failed」的状态分叉
     console.warn(`[remote-link] 存档回写失败（${error instanceof Error ? error.message : String(error)}）——连接保持，本次连接时间 / 主机记录未落盘。恢复：检查数据目录权限或磁盘空间后重新连接一次`)
   }
+  return null
 }
 
 /**

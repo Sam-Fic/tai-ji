@@ -40,8 +40,8 @@ describe('常量契约', () => {
     expectTypeOf<typeof REMOTE_RESTART_ACK_FRAME_TYPE>().toMatchTypeOf<ServerMessageType>()
   })
 
-  it('RemoteHostView 是 RemoteHostRecord 剥离 token 的视图（token 不离开 main 进程）', () => {
-    expectTypeOf<RemoteHostView>().toEqualTypeOf<Omit<RemoteHostRecord, 'token'>>()
+  it('RemoteHostView 是 RemoteHostRecord 剥离 token 的视图加 A21 连接态装饰（token 不离开 main 进程）', () => {
+    expectTypeOf<RemoteHostView>().toEqualTypeOf<Omit<RemoteHostRecord, 'token'> & { connected?: boolean }>()
     expectTypeOf<RemoteHostView>().not.toHaveProperty('token')
   })
 })

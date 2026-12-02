@@ -108,6 +108,8 @@ export type RemoteLinkFailureKind =
   | 'protocol-error'
   /** 对端主动断开（本端未发起断开的前提下连接关闭） */
   | 'closed'
+  /** 存档中无该记录 id（可能已被删除）——提示刷新主机列表后重连 */
+  | 'record-not-found'
 
 /**
  * 远程连接状态快照（rl:get-status 返回与 rl:status-updated 推送的同形载荷）。
@@ -156,7 +158,11 @@ export interface RemoteHostRecord { // oe-exempt:20261201:framework:keychain 存
  * 核心之一），preload 方法面签名也以此收窄。
  */
 export type RemoteHostView = Omit<RemoteHostRecord, 'token'> & {
-  /** 当前远程会话所连记录标记（rl:hosts:list 装饰，direct 直连无记录时不存在） */
+  /**
+   * 当前远程会话所连记录标记（rl:hosts:list 装饰）：按存档连与直连 save=true 落档
+   * 成功的记录在连接期（connected / reconnecting）标 true；直连未保存（save=false）
+   * 或落档失败（无记录可标）时全部记录都不带此标记。
+   */
   connected?: boolean
 }
 

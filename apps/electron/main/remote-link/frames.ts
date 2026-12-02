@@ -2,9 +2,10 @@
  * 上游握手与帧解析纯助手（controller 的提取件）。
  *
  * 职责：wire 帧解析（JSON 对象判形）、auth.result 载荷的 hostInfo 提取与判据、
- * WS open / 首帧等待（超时分类：timeout / closed）与 RemoteLinkError 分类异常。
- * 全部无 this 依赖（await* 的代数失效检查由调用方以 stale 布尔传入——判定时点
- * 与原实现一致：listener 注册后同步判定）。
+ * WS open / 首帧等待（超时分类：timeout / closed）、RemoteLinkError 分类异常、
+ * socket 静默终止与在途握手登记簿（InFlightHandshake）。除登记簿持有一个 socket
+ * 引用外全部无 this 依赖（await* 的代数失效检查由调用方以 stale 布尔传入——判定
+ * 时点与原实现一致：listener 注册后同步判定）。
  *
  * 超时语义：connect/auth 等待窗均为远程网络调用超时（ADR-0190 白名单①），时长由
  * controller 注入（CONNECT_TIMEOUT_MS / AUTH_TIMEOUT_MS 缺省值在 controller）。
@@ -99,6 +100,56 @@ export function parseFrame(raw: string): { type: unknown; id?: unknown; payload:
 
 export function rawDataToText(data: RawData): string {
   return typeof data === 'string' ? data : data.toString()
+}
+
+/** 静默终止 socket（作废/清场路径）。摘除业务监听后必须挂一个常驻 no-op 'error'
+ * 消费者：ws 库在 CONNECTING 态 terminate() 走 process.nextTick 异步 emit 'error'
+ * （abortHandshake），无监听时该异步错误成为 uncaught exception 崩掉进程——F2 实证。 */
+export function terminateQuietly(ws: import('ws').WebSocket): void {
+  ws.removeAllListeners()
+  ws.on('error', () => {})
+  try {
+    // 一律 terminate 而非 close：close() 要等对端回关闭帧，期间挂一个 ws closeTimeout（30s）
+    // 兜底定时器——握手超时的对端正是不应答的形态，作废的握手不得把这个定时器带进 idle 态
+    ws.terminate()
+  } catch (e) {
+    // best-effort 降级：监听已摘除、传输层已死，吞掉收尾异常不影响任何调用方语义
+    console.warn(`[remote-link] terminateQuietly swallow: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/**
+ * 在途握手 socket 登记簿（P3-7 取消即时性）：handshakeOnce 创建 socket 即登记、握手
+ * 终态清空；取消/清场路径经 terminate 主动终止——裸 terminate、不摘监听，awaitOpen/
+ * awaitFirstFrame 仍挂在 socket 上，error/close 事件让握手立即以 closed 分类收敛
+ * （最长不等 connect+auth 各 10s 超时）；监听摘除与 no-op error 兜底归握手收尾的
+ * terminateQuietly（时机 = 握手 promise 已 settle 之后，摘监听不再吞掉等待事件）。
+ */
+export class InFlightHandshake { // oe-exempt:20261201:framework:在途握手 socket 登记簿（取消即时性端口），单实现是契约先行常态
+  private ws: import('ws').WebSocket | null = null
+
+  /** 握手开始时登记（创建即登记，覆盖 open 等待与 auth 等待全程）。 */
+  register(ws: import('ws').WebSocket): void {
+    this.ws = ws
+  }
+
+  /** 握手终态清空（判等防迟到清空误伤新会话已登记的新 socket）。 */
+  release(ws: import('ws').WebSocket): void {
+    if (this.ws === ws) this.ws = null
+  }
+
+  /** 主动终止在途 socket；已终态（无登记）no-op。 */
+  terminate(): void {
+    const ws = this.ws
+    if (ws === null) return
+    this.ws = null
+    try {
+      ws.terminate()
+    } catch (e) {
+      // best-effort 降级：await* 的监听仍挂着消费后续事件，吞掉收尾异常不影响调用方
+      console.warn(`[remote-link] in-flight handshake terminate swallow: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
 }
 
 /**

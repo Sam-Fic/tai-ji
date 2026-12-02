@@ -191,6 +191,26 @@ describe('RemoteLinkController', () => {
     expect('token' in views[0]!).toBe(false)
   })
 
+  it('直连 save=true：新建记录回写 activeRecordId（P3-3 / A21 裁决）——清单装饰与重连热取一致', async () => {
+    await runtime.start()
+    expect((await controller.connect({ kind: 'direct', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN, save: true })).ok).toBe(true)
+    const connectedId = controller.connectedRecordId()
+    expect(connectedId).not.toBeNull()
+    // rl:hosts:list 同形装饰：当前会话所连记录标 connected=true
+    const views = controller.hosts.listViews()
+    expect(views).toHaveLength(1)
+    expect(views.map((view) => ({ ...view, connected: view.id === connectedId }))[0]!.connected).toBe(true)
+
+    // 回写生效的重连路径：断线重连从落档记录热取三元组，恢复后仍标同一条记录
+    runtime.dropAllClients()
+    await waitFor(() => controller.getStatus().phase === 'connected')
+    expect(controller.connectedRecordId()).toBe(connectedId)
+
+    // 断开后无记录可标
+    await controller.disconnect()
+    expect(controller.connectedRecordId()).toBeNull()
+  })
+
   it('上游 WebSocket 入站帧上限 = MAX_WS_PAYLOAD_BYTES（乙3-1：远端方向同标尺）', async () => {
     await runtime.start()
     await controller.connect(direct(runtime.port))
@@ -243,6 +263,14 @@ describe('RemoteLinkController', () => {
     expect(outcome).toEqual({ ok: false, failure: 'auth-rejected', detail: expect.stringContaining('bad_token') })
     expect(controller.getStatus().phase).toBe('failed')
     expect(lastStatus().failure).toMatchObject({ kind: 'auth-rejected' })
+    // failed 推送与 rl:get-status 拉取同口径：不带 target/hostInfo/rttMs（P3-9）
+    const failedPush = statusPayloads().find((status) => status.phase === 'failed')
+    expect(failedPush).toBeDefined()
+    expect('target' in failedPush!).toBe(false)
+    expect('hostInfo' in failedPush!).toBe(false)
+    expect('rttMs' in failedPush!).toBe(false)
+    expect(controller.getStatus().target).toBeUndefined()
+    expect(controller.getStatus().hostInfo).toBeUndefined()
     // failed 不算活跃：快照装饰退回本地原样（同一引用 = 零变化红线）
     expect(controller.decorateSnapshot(snapshot)).toBe(snapshot)
     expect(controller.snapshotDecorator()).toBeNull()
@@ -286,9 +314,9 @@ describe('RemoteLinkController', () => {
     expect(controller.getStatus().phase).toBe('failed')
   })
 
-  it('recordId 不存在 → failed closed（列表刷新指引）', async () => {
+  it('recordId 不存在 → failed record-not-found（列表刷新指引）', async () => {
     const outcome = await controller.connect({ kind: 'record', recordId: 'ghost' })
-    expect(outcome).toEqual({ ok: false, failure: 'closed', detail: expect.stringContaining('ghost') })
+    expect(outcome).toEqual({ ok: false, failure: 'record-not-found', detail: expect.stringContaining('ghost') })
   })
 
   it('disconnect 回 idle：装饰器清空、快照原样、广播本地快照', async () => {
@@ -302,6 +330,26 @@ describe('RemoteLinkController', () => {
     expect(portPayloads[portPayloads.length - 1]).toBe(snapshot)
     // idle 后重复 disconnect 幂等
     await controller.disconnect()
+    expect(controller.getStatus().phase).toBe('idle')
+  })
+
+  it('连接进行中 disconnect：在途握手 socket 立即终止（P3-7：取消不等 connect/auth 超时收敛）', async () => {
+    await controller.dispose()
+    // auth 超时窗 5s >> 观察窗 1s：terminate 机制缺失时握手要挂满 5s 超时才收敛，用例必红
+    controller = makeController({ authTimeoutMs: 5_000 })
+    await runtime.start({ authDelayMs: 5_000 })
+    const connecting = controller.connect(direct(runtime.port))
+    await waitFor(() => controller.getStatus().phase === 'authenticating')
+    await waitFor(() => runtime.authCount === 1)
+    const inFlight = (controller as unknown as { handshake: { ws: WebSocket | null } }).handshake.ws
+    expect(inFlight).not.toBeNull()
+
+    const disconnecting = controller.disconnect()
+    // 底层 socket 立即关闭（1s 观察窗 << 5s 超时窗）；auth 结果从未落地
+    await waitFor(() => inFlight!.readyState === WebSocket.CLOSED, 1_000)
+    expect(runtime.authReplies).toBe(0)
+    expect(await connecting).toMatchObject({ ok: false, failure: 'closed' })
+    await disconnecting
     expect(controller.getStatus().phase).toBe('idle')
   })
 
@@ -349,6 +397,13 @@ describe('RemoteLinkController', () => {
     runtime.dropAllClients()
     await waitFor(() => controller.getStatus().phase === 'failed')
     expect(lastStatus().failure).toMatchObject({ kind: 'auth-rejected' })
+    // 重连终态（failCurrent）：旧会话的 target/hostInfo 在 connected 期已有值，
+    // failed 推送同样不得携带（P3-9——failed 归因可能正是连不上那个 host）
+    const failedPush = statusPayloads().find((status) => status.phase === 'failed')
+    expect(failedPush).toBeDefined()
+    expect('target' in failedPush!).toBe(false)
+    expect('hostInfo' in failedPush!).toBe(false)
+    expect(controller.getStatus()).toEqual({ phase: 'failed', failure: lastStatus().failure })
     expect(controller.decorateSnapshot(snapshot)).toBe(snapshot)
   })
 
@@ -564,7 +619,7 @@ describe('RemoteLinkController', () => {
       await expectSurvivesUpstreamDrop()
     })
 
-    it('重连尝试在途时改连另一主机：旧尝试的迟到失败不作废新会话（B 保持 connected）', async () => {
+    it('重连尝试在途时改连另一主机：旧尝试被终止收敛，不触碰新会话（B 保持 connected）', async () => {
       const hostB = await startSecondHost()
       try {
         await runtime.start()
@@ -576,9 +631,10 @@ describe('RemoteLinkController', () => {
         expect((await controller.connect(direct(hostB.port))).ok).toBe(true)
         expect(controller.getStatus().hostInfo?.runtimeId).toBe('remote-rt-B')
 
-        // 迟到拒绝落地（authReplies=2 = 替身已发出）之后：B 仍 connected、无迁回、无 failed
-        await waitFor(() => runtime.authReplies === 2)
-        await sample(5, () => {
+        // 改连即终止旧在途握手（P3-7）：旧尝试不再有迟到结果落地（终止 socket 的应答
+        // 无人接收，authReplies 停在 1），采样越过原应答时点（150ms）断言 B 仍
+        // connected、无迁回、无 failed
+        await sample(20, () => {
           expect(controller.getStatus()).toMatchObject({
             phase: 'connected',
             target: { port: hostB.port },
@@ -603,7 +659,7 @@ describe('RemoteLinkController', () => {
       const mark = broadcasts.length
       await controller.disconnect()
 
-      // 15 片 × 10ms 覆盖在途超时落地
+      // 15 片 × 10ms 覆盖在途握手终止收敛（P3-7：disconnect 即终止，不再等超时落地）后的余波
       await sample(15, () => {
         expect(controller.getStatus().phase).toBe('idle')
         expect(statusPhasesSince(mark)).toEqual(['idle'])
@@ -611,7 +667,7 @@ describe('RemoteLinkController', () => {
       })
     })
 
-    it('重连尝试在途时改连另一主机：旧尝试的迟到成功不把 hostInfo 串成旧主机', async () => {
+    it('重连尝试在途时改连另一主机：旧尝试被终止收敛，hostInfo 不串成旧主机', async () => {
       const hostB = await startSecondHost()
       try {
         await runtime.start()
@@ -620,8 +676,9 @@ describe('RemoteLinkController', () => {
         await enterInFlightReconnect()
         expect((await controller.connect(direct(hostB.port))).ok).toBe(true)
 
-        await waitFor(() => runtime.authReplies === 2)
-        await sample(5, () => {
+        // 改连即终止旧在途握手（P3-7）：旧尝试的成功应答无人接收（socket 已终止），
+        // 采样越过原应答时点（150ms）断言 hostInfo 不串旧主机
+        await sample(20, () => {
           expect(controller.getStatus()).toMatchObject({ phase: 'connected', hostInfo: { runtimeId: 'remote-rt-B' } })
           expect(controller.decorateSnapshot(snapshot)?.hostInfo?.runtimeId).toBe('remote-rt-B')
         })
@@ -659,14 +716,14 @@ describe('RemoteLinkController', () => {
       }
     })
 
-    it('按存档连的会话重连时记录已被删除 → failed closed（列表刷新指引），不拨旧地址', async () => {
+    it('按存档连的会话重连时记录已被删除 → failed record-not-found（列表刷新指引），不拨旧地址', async () => {
       await runtime.start()
       const view = controller.hosts.save({ name: '存档主机', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
       expect((await controller.connect({ kind: 'record', recordId: view.id })).ok).toBe(true)
       controller.hosts.remove(view.id)
       runtime.dropAllClients()
       await waitFor(() => controller.getStatus().phase === 'failed')
-      expect(lastStatus().failure).toMatchObject({ kind: 'closed', detail: expect.stringContaining('主机记录已被删除') })
+      expect(lastStatus().failure).toMatchObject({ kind: 'record-not-found', detail: expect.stringContaining('主机记录已被删除') })
       expect(runtime.authCount).toBe(1)
     })
 
