@@ -438,8 +438,8 @@ export function readTailFileEntries(
   return { entries, ...(oversizeRawByOrdinal !== undefined ? { oversizeRawByOrdinal } : {}) }
 }
 
-/** 活跃路径回溯结果（[prune B5-3]）：chainBreak 在场 = 回溯中断于 parentId 指向缺失 entry。 */
-export interface ActivePathSelection { // oe-exempt:20261202:framework:活跃路径选择契约，单实现常态
+/** [prune C7-6] 活跃路径回溯结果契约（[prune B5-3]：chainBreak 在场 = 回溯中断于 parentId 指向缺失 entry），不对外导出。 */
+interface ActivePathSelection {
   entries: TailFileEntry[]
   chainBreak?: { entryId: string; parentId: string }
 }
