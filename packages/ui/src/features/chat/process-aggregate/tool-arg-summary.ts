@@ -123,6 +123,34 @@ function appendJsonString(state: JsonPreviewState, value: string): void {
   appendJsonText(state, '"')
 }
 
+function appendJsonArray(state: JsonPreviewState, value: unknown[], depth: number, ancestors: Set<object>): void {
+  appendJsonText(state, '[')
+  for (let i = 0; i < value.length && !state.stopped; i += 1) {
+    if (i > 0) appendJsonText(state, ',')
+    appendJsonValue(state, value[i], depth + 1, ancestors)
+  }
+  appendJsonText(state, ']')
+}
+
+function appendJsonObject(state: JsonPreviewState, value: object, depth: number, ancestors: Set<object>): void {
+  appendJsonText(state, '{')
+  let first = true
+  for (const key in value) {
+    if (state.stopped) break
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue
+    if (state.nodes >= JSON_PREVIEW_MAX_NODES) {
+      appendJsonText(state, first ? '…' : ',…')
+      break
+    }
+    if (!first) appendJsonText(state, ',')
+    first = false
+    appendJsonString(state, key)
+    appendJsonText(state, ':')
+    appendJsonValue(state, (value as Record<string, unknown>)[key], depth + 1, ancestors)
+  }
+  appendJsonText(state, '}')
+}
+
 function appendJsonValue(state: JsonPreviewState, value: unknown, depth: number, ancestors: Set<object>): void {
   if (state.stopped) return
   if (state.nodes >= JSON_PREVIEW_MAX_NODES) {
@@ -151,29 +179,9 @@ function appendJsonValue(state: JsonPreviewState, value: unknown, depth: number,
 
   ancestors.add(value)
   if (Array.isArray(value)) {
-    appendJsonText(state, '[')
-    for (let i = 0; i < value.length && !state.stopped; i += 1) {
-      if (i > 0) appendJsonText(state, ',')
-      appendJsonValue(state, value[i], depth + 1, ancestors)
-    }
-    appendJsonText(state, ']')
+    appendJsonArray(state, value, depth, ancestors)
   } else {
-    appendJsonText(state, '{')
-    let first = true
-    for (const key in value) {
-      if (state.stopped) break
-      if (!Object.prototype.hasOwnProperty.call(value, key)) continue
-      if (state.nodes >= JSON_PREVIEW_MAX_NODES) {
-        appendJsonText(state, first ? '…' : ',…')
-        break
-      }
-      if (!first) appendJsonText(state, ',')
-      first = false
-      appendJsonString(state, key)
-      appendJsonText(state, ':')
-      appendJsonValue(state, (value as Record<string, unknown>)[key], depth + 1, ancestors)
-    }
-    appendJsonText(state, '}')
+    appendJsonObject(state, value, depth, ancestors)
   }
   ancestors.delete(value)
 }

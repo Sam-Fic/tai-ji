@@ -654,51 +654,71 @@ export class RemoteLinkController {
     // 摘旧上游：ack 后远端可能尚未断开，旧 socket 仍在代理上（防双连接双透传）
     this.proxy?.detachUpstream()
     this.upstream = null
-    let dialTarget: { host: string; port: number; token: string }
-    if (this.activeRecordId !== null) {
-      // 按存档连：每次重连从存档热取完整三元组——host/port/token 必须同源。只热取 token
-      // 会把轮换后的新凭据发给冻结的旧地址；只冻结地址则编辑记录后改址不生效
-      const record = this.hosts.get(this.activeRecordId)
-      if (record === null) {
-        this.failCurrent('record-not-found', '主机记录已被删除或凭据缺失，请重新发起连接')
-        return
-      }
-      dialTarget = { host: record.host, port: record.port, token: record.token }
-    } else if (this.target === null || this.activeToken === null) {
-      this.failCurrent('closed', '重连目标缺失，请重新发起连接')
+    const dial = this.resolveReconnectDialTarget()
+    if (!dial.ok) {
+      this.failCurrent(dial.kind, dial.detail)
       return
-    } else {
-      // 直连：目标与凭据冻结在 connect 时刻（没有存档可热取）
-      dialTarget = { host: this.target.host, port: this.target.port, token: this.activeToken }
     }
+    const { host, port, token } = dial.dialTarget
     const generation = ++this.generation
     try {
-      const { ws, hostInfo } = await this.handshakeOnce(dialTarget.host, dialTarget.port, dialTarget.token, false, generation)
+      const { ws, hostInfo } = await this.handshakeOnce(host, port, token, false, generation)
       if (generation !== this.generation || this.phase !== 'reconnecting') { terminateQuietly(ws); return }
       this.upstream = ws
       this.hostInfo = hostInfo
       // 状态目标跟随实际落点（按存档连的记录可能在重连前被编辑）
-      this.target = { host: dialTarget.host, port: dialTarget.port }
+      this.target = { host, port }
       this.attachUpstream(ws, generation)
       this.reconnectAttempt = 0
       if (this.activeRecordId !== null) recordConnectedBestEffort(this.hosts, () => this.now(), this.activeRecordId)
       this.setPhase('connected')
     } catch (error) {
-      if (generation !== this.generation || this.phase !== 'reconnecting') return
-      if (!(error instanceof RemoteLinkError)) {
-        this.failCurrent('protocol-error', `重连异常：${error instanceof Error ? error.message : String(error)}`)
-        return
-      }
-      // 重连不可能收敛的三类：立即终态（重试没有意义，契约：不进退避）
-      if (error.kind === 'auth-rejected' || error.kind === 'version-incompatible' || error.kind === 'protocol-error') {
-        this.failCurrent(error.kind, error.message)
-        return
-      }
-      // timeout / closed：瞬时故障形态，退避续试
-      this.reconnectAttempt += 1
-      this.pushStatus()
-      this.scheduleReconnect()
+      this.handleReconnectFailure(error, generation)
     }
+  }
+
+  /**
+   * 重连拨号目标解析。按存档连：每次重连从存档热取完整三元组——host/port/token 必须
+   * 同源。只热取 token 会把轮换后的新凭据发给冻结的旧地址；只冻结地址则编辑记录后改址
+   * 不生效。直连：目标与凭据冻结在 connect 时刻（没有存档可热取）。
+   * 解析失败（存档已删 / 直连目标缺失）返回终态归因，调用方 failCurrent。
+   */
+  private resolveReconnectDialTarget():
+    | { ok: true; dialTarget: { host: string; port: number; token: string } }
+    | { ok: false; kind: RemoteLinkFailureKind; detail: string } {
+    if (this.activeRecordId !== null) {
+      const record = this.hosts.get(this.activeRecordId)
+      if (record === null) {
+        return { ok: false, kind: 'record-not-found', detail: '主机记录已被删除或凭据缺失，请重新发起连接' }
+      }
+      return { ok: true, dialTarget: { host: record.host, port: record.port, token: record.token } }
+    }
+    if (this.target === null || this.activeToken === null) {
+      return { ok: false, kind: 'closed', detail: '重连目标缺失，请重新发起连接' }
+    }
+    return { ok: true, dialTarget: { host: this.target.host, port: this.target.port, token: this.activeToken } }
+  }
+
+  /**
+   * 重连握手失败分流：迟到结果（代数已换 / 已不在重连态）静默丢弃；非 RemoteLinkError
+   * 包装为 protocol-error 终态；重连不可能收敛的三类（auth-rejected / version-incompatible /
+   * protocol-error）立即终态（重试没有意义，契约：不进退避）；timeout / closed 是瞬时故障
+   * 形态，退避续试。
+   */
+  private handleReconnectFailure(error: unknown, generation: number): void {
+    if (generation !== this.generation || this.phase !== 'reconnecting') return
+    if (!(error instanceof RemoteLinkError)) {
+      this.failCurrent('protocol-error', `重连异常：${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    if (error.kind === 'auth-rejected' || error.kind === 'version-incompatible' || error.kind === 'protocol-error') {
+      this.failCurrent(error.kind, error.message)
+      return
+    }
+    // timeout / closed：瞬时故障形态，退避续试
+    this.reconnectAttempt += 1
+    this.pushStatus()
+    this.scheduleReconnect()
   }
 
   /**

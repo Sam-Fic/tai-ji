@@ -61,68 +61,7 @@ export class FakeRemoteRuntime {
       this.wss = wss
       wss.on('connection', (ws: WebSocket) => {
         this.clients.push(ws)
-        ws.on('message', (data: Buffer) => {
-          const text = data.toString()
-          this.forwardedFrames.push(text)
-          let parsed: unknown
-          try {
-            parsed = JSON.parse(text)
-          } catch {
-            return
-          }
-          if (parsed === null || typeof parsed !== 'object') return
-          const frame = parsed as Record<string, unknown>
-          if (frame.type === 'auth') {
-            this.lastAuthFrame = frame
-            this.authCount += 1
-            if (this.behavior.silentAfterAuth) return
-            if (this.behavior.firstFrame !== undefined) {
-              this.sendAuthReply(ws, this.behavior.firstFrame)
-              return
-            }
-            if (this.behavior.rejectAuth) {
-              this.sendAuthReply(ws, { type: 'auth.result', payload: { ok: false, reason: 'bad_token' } })
-              return
-            }
-            this.sendAuthReply(ws, {
-              type: 'auth.result',
-              payload: {
-                ok: true,
-                runtimeId: this.behavior.runtimeId ?? 'remote-rt',
-                // hostInfo 嵌套在 payload.hostInfo，对齐真 runtime 的 auth 回执构造
-                // （connection-manager buildHostInfo）——契约漂移 F1 的对齐锚
-                hostInfo: {
-                  hostname: this.behavior.hostname ?? 'remote-host',
-                  platform: 'darwin',
-                  osVersion: '25.0.0',
-                  appVersion: '0.13.7',
-                  protocolVersion: this.behavior.protocolVersion ?? REMOTE_PROTOCOL_VERSION,
-                  runtimeId: this.behavior.runtimeId ?? 'remote-rt',
-                  startedAt: 1700000000000,
-                  uptime: 3600,
-                },
-              },
-            })
-            return
-          }
-          if (frame.type === 'runtime.restart') {
-            if (this.behavior.dropOnRestart) {
-              ws.terminate()
-              return
-            }
-            if (this.behavior.ackRestart !== false) {
-              this.restartRequests.push({
-                id: typeof frame.id === 'string' ? frame.id : undefined,
-                payload: frame.payload,
-              })
-              ws.send(JSON.stringify({ type: 'runtime.restart.ack', id: frame.id, payload: {} }))
-            }
-          }
-          // 只读 RPC 同名回包（对齐真 runtime 的 session.list 语义，重连后透传断言用）
-          if (frame.type === 'session.list' && typeof frame.id === 'string') {
-            ws.send(JSON.stringify({ type: 'session.list', id: frame.id, payload: { groups: [] } }))
-          }
-        })
+        ws.on('message', (data: Buffer) => this.handleClientFrame(ws, data))
       })
       wss.on('error', (err: Error) => reject(err))
       wss.on('listening', () => {
@@ -131,6 +70,81 @@ export class FakeRemoteRuntime {
         resolve(this.port)
       })
     })
+  }
+
+  /** 解析并分发一条客户端帧（auth / runtime.restart / session.list）。 */
+  private handleClientFrame(ws: WebSocket, data: Buffer): void {
+    const text = data.toString()
+    this.forwardedFrames.push(text)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      return
+    }
+    if (parsed === null || typeof parsed !== 'object') return
+    const frame = parsed as Record<string, unknown>
+    if (frame.type === 'auth') {
+      this.handleAuthFrame(ws, frame)
+      return
+    }
+    if (frame.type === 'runtime.restart') {
+      this.handleRestartFrame(ws, frame)
+      return
+    }
+    // 只读 RPC 同名回包（对齐真 runtime 的 session.list 语义，重连后透传断言用）
+    if (frame.type === 'session.list' && typeof frame.id === 'string') {
+      ws.send(JSON.stringify({ type: 'session.list', id: frame.id, payload: { groups: [] } }))
+    }
+  }
+
+  /** auth 帧：登记 + 按注入行为应答（静默 / 换帧 / 拒绝 / 正常回执）。 */
+  private handleAuthFrame(ws: WebSocket, frame: Record<string, unknown>): void {
+    this.lastAuthFrame = frame
+    this.authCount += 1
+    if (this.behavior.silentAfterAuth) return
+    if (this.behavior.firstFrame !== undefined) {
+      this.sendAuthReply(ws, this.behavior.firstFrame)
+      return
+    }
+    if (this.behavior.rejectAuth) {
+      this.sendAuthReply(ws, { type: 'auth.result', payload: { ok: false, reason: 'bad_token' } })
+      return
+    }
+    this.sendAuthReply(ws, {
+      type: 'auth.result',
+      payload: {
+        ok: true,
+        runtimeId: this.behavior.runtimeId ?? 'remote-rt',
+        // hostInfo 嵌套在 payload.hostInfo，对齐真 runtime 的 auth 回执构造
+        // （connection-manager buildHostInfo）——契约漂移 F1 的对齐锚
+        hostInfo: {
+          hostname: this.behavior.hostname ?? 'remote-host',
+          platform: 'darwin',
+          osVersion: '25.0.0',
+          appVersion: '0.13.7',
+          protocolVersion: this.behavior.protocolVersion ?? REMOTE_PROTOCOL_VERSION,
+          runtimeId: this.behavior.runtimeId ?? 'remote-rt',
+          startedAt: 1700000000000,
+          uptime: 3600,
+        },
+      },
+    })
+  }
+
+  /** runtime.restart 帧：按注入行为断连（ack 丢失场景）或登记 + 回 ack。 */
+  private handleRestartFrame(ws: WebSocket, frame: Record<string, unknown>): void {
+    if (this.behavior.dropOnRestart) {
+      ws.terminate()
+      return
+    }
+    if (this.behavior.ackRestart !== false) {
+      this.restartRequests.push({
+        id: typeof frame.id === 'string' ? frame.id : undefined,
+        payload: frame.payload,
+      })
+      ws.send(JSON.stringify({ type: 'runtime.restart.ack', id: frame.id, payload: {} }))
+    }
   }
 
   /** 断开全部客户端连接（模拟远端 runtime 退出/断连；server 继续监听）。 */
