@@ -624,6 +624,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 判定 = 定稿副本与持久层尾部同 role 同内容逐字相同（定稿对定稿，无前缀猜测）。
    * 比较范围限定持久层尾部，防「历史同内容消息」误伤合法的重复消息（其确认到达后自然落持久层）。
    *
+   * [A3-5] 内容相同 ≠ 同一条消息：判定键必须区分「同一逻辑消息的重复呈现」（文件领先
+   * 幽灵，本函数收口对象）与「两条独立的同内容消息」（连发两次「继续」、工具对同一命令
+   * 回显同样输出）。待确认副本自带 pi entry 身份（message_end 帧 / 快照 pending 段均经
+   * applyEntry 派生，piEntryId = entry.id）时按身份裁决——持久层尾部存在同 entry id、
+   * 同 live key 绑定或该 entry 的别名绑定才判同一消息；身份不同即内容逐字相同也保留
+   *（其带序号确认到达后自然落持久层各占一位）。piEntryId 缺位的待确认副本（快照 pending
+   * 最小形态 / 乐观投递剥除）无身份可判，维持内容判定（F01core 契约面）。
+   *
    * 在途层不做内容前缀去重：流式正文与任何同 role 消息的前缀重合是合法形态
    * （重复内容的连续两条 assistant——midturn fixture 的 'xxx…' 即此类），前缀匹配会误删
    * 活气泡。known-present 快照的文件行 × 在途层互斥由 runtime 快照装配精确承担
@@ -635,8 +643,15 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const tail = persistentTailMessages(st, PENDING_DEDUPE_TAIL_SIZE)
     if (tail.length === 0) return
     const signatures = new Set(tail.map(messageContentSignature))
+    const tailEntryIds = new Set(tail.map((message) => message.piEntryId).filter((id): id is string => id !== undefined))
+    const tailIds = new Set(tail.map((message) => message.id))
+    const isSameLogicalEntry = (key: string, entryId: string): boolean =>
+      tailEntryIds.has(entryId) || tailIds.has(key) || st.aliases.get(entryId) === key
     for (const [key, message] of [...st.pending]) {
-      if (signatures.has(messageContentSignature(message))) st.pending.delete(key)
+      if (!signatures.has(messageContentSignature(message))) continue
+      const entryId = message.piEntryId
+      if (entryId !== undefined && !isSameLogicalEntry(key, entryId)) continue // A3-5-IDENTITY-GUARD
+      st.pending.delete(key)
     }
   }
 

@@ -6784,6 +6784,10 @@
           "ref": "packages/core/probes/chat-log-filelog/property.mts"
         },
         {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/pending-content-identity.mts"
+        },
+        {
           "kind": "script",
           "ref": "packages/core/probes/chat-log-filelog/mutation-runner.mts"
         }
@@ -6793,7 +6797,7 @@
       "ci": {
         "runnable": true
       },
-      "run": "cd packages/core && node --import tsx probes/chat-log-filelog/midturn-reconcile.mts && node --import tsx probes/chat-log-filelog/seq-gap-abc.mts && node --import tsx probes/chat-log-filelog/disk-ahead-of-live.mts && node --import tsx probes/chat-log-filelog/provider-identity-gap.mts && node --import tsx probes/chat-log-filelog/load-more-path.mts && node --import tsx probes/chat-log-filelog/tool-record-gate.mts && node --import tsx probes/chat-log-filelog/offline-snapshot.mts && node --import tsx probes/chat-log-filelog/inflight-tristate.mts && node --import tsx probes/chat-log-filelog/shell-entries.mts && node --import tsx probes/chat-log-filelog/lru-resubscribe.mts && node --import tsx probes/chat-log-filelog/property.mts",
+      "run": "cd packages/core && node --import tsx probes/chat-log-filelog/midturn-reconcile.mts && node --import tsx probes/chat-log-filelog/seq-gap-abc.mts && node --import tsx probes/chat-log-filelog/disk-ahead-of-live.mts && node --import tsx probes/chat-log-filelog/provider-identity-gap.mts && node --import tsx probes/chat-log-filelog/load-more-path.mts && node --import tsx probes/chat-log-filelog/tool-record-gate.mts && node --import tsx probes/chat-log-filelog/offline-snapshot.mts && node --import tsx probes/chat-log-filelog/inflight-tristate.mts && node --import tsx probes/chat-log-filelog/shell-entries.mts && node --import tsx probes/chat-log-filelog/lru-resubscribe.mts && node --import tsx probes/chat-log-filelog/property.mts && node --import tsx probes/chat-log-filelog/pending-content-identity.mts",
       "owner": "packages/core/src/domain/chat",
       "authority": "docs/chat-log-filelog/acceptance.md",
       "note": "R1 态：真实 core store/route-inbound 的进程内轻量探针，零 Electron、零 token。F-C4 序列与种子落 .run/chat-log-filelog-probes/property/；F-M1 另跑 node --import tsx probes/chat-log-filelog/mutation-runner.mts，六条规则各一个语义变异体，先 typecheck 再以属性测试断言失败击杀，日志落 .run/tree-plant/chat-log-filelog/exec/mutation/。mutation-runner 会临时改写并恢复 store.ts，不进入本条常驻 run。"
