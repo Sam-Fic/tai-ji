@@ -16,54 +16,54 @@
 
 ## 论据三分类表
 
-论据全文见 design.md「方案依赖的论据清单」。分布：事实 22 条（其中 2 条带部分不符、3 条为「缺陷已修复」的复核）、待裁决 6 条（三要素草案在 `.run/tree-plant/rl-m1/d2-乙.md` 第三节，最终裁决权在用户）。虚构 0 条。
+论据全文见 design.md「方案依赖的论据清单」。分布：事实 22 条（其中 2 条带部分不符、3 条为「缺陷已修复」的复核）、待裁决 6 条（三要素草案在 `.run/tree-plant/rl-m1/d2-乙.md` 第三节，最终裁决权在用户）。虚构 0 条。证据列 = 可解析引用（全路径:行号），说明列承载结论与偏差；逐条完整取证见 `.run/tree-plant/rl-m1/d2-甲.md` 与 `d2-乙.md`。行号口径 = HEAD 0349b1924（修复前对照行号单独标 `^`）。
 
 | 编号 | 论据 | 分类 | 证据 | 说明 |
 |---|---|---|---|---|
-| A1 | 桌面 renderer CSP 的 connect-src 硬编码为 `'self' ws://localhost:*`，禁止连非 localhost 的 WS | 事实 | packages/renderer/index.html:37 原文粘贴（d2-甲.md A1 行）；全仓 grep 仅此一处应用 CSP；分支未改该文件（diff 为空） | B8 已把「CSP 原值未放宽」固化为静态断言 |
-| A2 | 桌面 renderer 恒走本地（resolveConnectionMode 按 ipc 注入裁决），远程模式下 core 装配层零改动 | 事实 | use-connection.ts:478-481（mock 优先于 ipc）；renderer/composables/useConnection.ts:46-57 无条件注入 ipc；分支对 packages/core 的 diff 为空 | 精确表述：裁决顺序 mock 优先；非 mock 构建下桌面 renderer 恒走本地 |
-| A3 | runtime 是纯 Node 程序，可脱离 Electron 以 --remote-access --port 裸跑 | 事实 | runtime-upstream 五探针全绿（d2-乙/runtime-upstream-*.log）；构建产物对 electron 模块的命中仅 1 处注释 | 边界：探针只覆盖「进程脱离 Electron + WS 协议面」；插件目录与移动壳托管在裸跑形态未验证 |
-| A4 | server 侧鉴权只认 token 不认客户端形态（isAcceptedToken） | 事实 | connection-manager.ts:349-353、384-390 原文粘贴；无 verifyClient、无 origin 判别 | 精确表述：持有有效 token 的任意 WS 客户端可连 |
-| A5 | core 快照仲裁以 supervisor seq 为幂等基准（seq ≤ 期望即跳过） | 事实 | use-connection.ts:297-307 原文粘贴 + 仲裁单测通过；宿主亲核①比对一致 | 例外两处：failed 态豁免、auth 拒绝抑制态。「迁移 = 窗口重载」依赖的正是同 seq 被跳过 |
-| A6 | webContents.send 是 main 到 renderer 推送的唯一出口，可按通道拦截装饰 | 事实（含 1 项推断） | supervisor 广播点 :366/:413、main.ts:333 挂装饰器、send-decorator.ts:47-49 拦截实现 + 4 条单测 | 推断项：真实 Electron webContents 上覆盖 send 属性需 GUI 人工验收 |
-| A7 | Electron safeStorage 在 macOS 加密可用，密钥由 OS keychain 托管 | 事实（文档级；本机运行时未实证） | 官方文档条件句「On MacOS, returns true if Keychain is available」+ electron.d.ts:11835-11842 同句；实现有不可用分支（明文兜底 + 告警，host-store.ts:270-286） | 论据「macOS 为 true」是条件句；真实 keychain 路径人工验收 |
-| A8 | ws 库接收侧自动回 pong，ws.ping() 为协议层帧 | 事实 | ws 8.21.0 websocket.js:1251 autoPong、:388 ping 走协议层帧 + 微探针（ping 1 次 → 收 pong 1 次，无 message 事件）+ 实机 T4/B5 | |
-| A9 | classifyRuntimeExit 可新增 requested-restart，优先级在 suppressed 之后 | 事实 | runtime-supervisor.ts:81-88 原文粘贴 + 真值表单测 6 条通过（含 stopping/appQuitting 维持 suppressed） | 已落地并接线（消费侧 :509-525） |
-| A10 | REMOTE_TOKEN_HEX64 判据与 server 侧 remote token 生成判据同源 | 事实 | shared/remote-access.ts:52 正则 + store.ts:43-46 生成（randomBytes(32).hex）+ validators.ts:48-50 消费；2000 次生成全部匹配 + 大写/位数/非 hex 反例被拒 | 大写 hex 被拒（基准表单校验带 i 标志与实现不一致，见 R13） |
-| A11 | atomicWriteJsonFile 支持 mode 与 fsync 选项 | 事实 | atomic-write-json.ts:60-64 签名 + :71-74 fsync + :80 chmod；host-store.ts:277/:289 以 0600+fsync 调用；实跑产物权限 0600 | 存量偏差：缺省调用固定 0666 不受 umask 约束（该文件本分支未改，见风险 R-甲2） |
-| A12 | auth.result 的 hostInfo 为嵌套形态且是协议 SSOT；runtime 按嵌套发送；main 侧 controller 曾读平铺——首连必败（缺陷 F1） | 事实（缺陷已修复，0349b1924） | 协议 SSOT protocol.ts:2851；runtime 发送 connection-manager.ts:363-370；修复后读嵌套 frames.ts:46-52、controller.ts:513；修复前平铺读法见 `0349b1924^` | 修复后 T1/B1 全绿；「版本不等」分支曾只由单测覆盖，探针替身已同步嵌套化并由 B2 覆盖 |
-| A13 | ws 的 close/terminate 在连接未建立时异步派发 error；terminateQuietly 摘光监听致未捕获异常（缺陷 F2） | 事实（缺陷已修复，0349b1924） | ws websocket.js:304-307、:1121（nextTick emit）原文粘贴；修复后 terminateQuietly 挂常驻 no-op 'error' 消费者（controller.ts:694-699、proxy-server.ts 同款）+ 微探针复现与验证（d2-甲/a8-a13-ws-behavior.txt） | B2 timeout 用例通过 |
-| A14 | controller 单测替身发送平铺 hostInfo，与真实 runtime 不一致 | 事实（替身已嵌套化，0349b1924） | 修复前 `0349b1924^` fake-remote-runtime.ts:75-87 平铺原文；修复后 :75-92 嵌套 | 「替身未从真实源生成」修复后仍成立（手写字面量、无机械对账）——修剪 card-07 的对账点 |
-| A15 | 断线退避重连（不限次）是否属 ADR-0190 禁令中的「退避自动恢复」，需裁决 | 待裁决（事实面已核） | 禁令原文项目 AGENTS.md:85（非全局）；白名单①只放行「远程网络调用超时」不放行「重试」；盘上 5 处时间决策代码行号与原文（d2-乙.md A15 节）；仓内先例 6ede17cc1 删除 core ws-client 自动重连 | 三要素草案见 d2-乙.md 第三节；连接/握手/ack 超时落白名单①字面内，无争议 |
-| A16 | requested-restart 的自动重新拉起是否与 ADR-0122 及「意外退出不自动重启」规则冲突，需裁决 | 待裁决（事实面已核） | 规则原文项目 AGENTS.md:120（绝对句）；盘上 = 有请求的单次拉起（无时间判定、无重试循环，runtime-supervisor.ts:81-89、509-525）；例外声明只在代码注释 :31-33，规则与 ADR 无登记 | 三要素草案见 d2-乙.md；另记语义不对称：本机 restartRuntime 幂等不重启、远端 restart 总杀健康 runtime |
-| A17 | e2e 登记表的看护目录不含 docs/ | 事实（措辞收窄：docs/ 下唯一看护根是 docs/testing/domain-slices/） | select-affected-e2e.mjs:70-94 判定函数 + 实跑门禁 PASS、对照组未登记文件被红 | 探针落 docs/remote-connect/probes/ 不触发登记门禁 |
-| A18 | 全仓 lint 覆盖 docs/ 下的 .mjs | 事实 | eslint.config.mjs:23-89 ignores 无 docs、:701 覆盖 .mjs；实跑探针目录 eslint 退出 0 + 反向对照报错退出 1 | |
-| A19 | runtime 构建产物是 gitignore 的构建产物，探针运行前须先构建 | 事实 | .gitignore:10 dist/ + check-ignore 实证；缺产物对照（沙箱拷贝）五探针全 FAIL | 本次已构建（d2-甲/00-runtime-build.txt） |
-| A20 | 设计原句的 hostInfo 字段 uptime 与实现的 startedAt 不一致 | 待裁决（事实面已核） | 设计原句 6 字段（含 uptime）；实现 7 字段（startedAt + 多出 osVersion）；startedAt 消费方仅 frames 校验透传，renderer 零引用；design.md 目标2「语义等价」说明不成立（startedAt 是瞬时值，uptime 是时长；跨机时钟差直接进差值） | 三要素草案见 d2-乙.md；另有 server 侧 /health 已有 uptime 先例（connection-manager.ts:227） |
-| A21 | 设计原句的「在线/离线状态」在设置页未实现 | 待裁决（事实面已核） | RemoteLinkPage.vue:26-42 行内只有 name/host:port/lastConnectedAt；基准里该状态语义 = 当前连接态（点断开即变离线，baseline:763），design.md 目标15 读成了可达性——两种读法相反 | 三要素草案见 d2-乙.md；基准里该行还带延迟（在线 · 12ms） |
-| A22 | 服务端「复制连接串」入口的归属是边界歧义 | 待裁决（事实面已核） | 分支未改服务端面板（相关目录 diff 0 文件）；M1 清单与裁剪清单均漏登记；新增 8 条词条指向不存在的入口，且服务端现有「复制链接」产出 http 形态、客户端 parse 只认 taiji-connect:// 前缀——照词条操作必然失败 | 三要素草案见 d2-乙.md（三种收法代价已列） |
-| A23 | runtime.status RPC 的归属需裁决 | 待裁决（事实面已核） | 设计文档 §3 标题把 status 并入「已裁决：进 M1」，§6/§7 与用户原话只点名 restart；盘上无 runtime.status 帧；rl:get-status 是 main 侧链路状态缓存，非 server 侧实时状态 | 三要素草案见 d2-乙.md；server 侧已有无认证 HTTP /health 作存活查询 |
-| A24 | 需求来源清单登记的第 4 笔提交 SHA 与盘上不一致 | 事实 | reflog 实证为 amend（951d46a55 → 0ef612659，diff 仅 fake-remote-runtime.ts +153）；需求清单已更正（本运行） | 宿主裁决「amend 所致、以盘上为准」与盘上事实一致 |
-| A25 | 代理与控制器的告警出口是 console.warn，未注入 mainLogger | 事实（无约定违反，存在可追溯性缺口） | controller.ts:260、proxy-server.ts:94 裸 console.warn；mainLogger 无成文约定（eslint no-console 不辖 main、constraints.json 无规则；29 文件裸 console vs 18 文件 mainLogger）；打包版 stdout 无人收集（main-logger.ts:4-5）——告警在打包版不可追溯 | host-store.ts 另有 8 处 console.error、2 处 console.warn 同性质 |
-| A26 | dev-0.13.8 已领先分支 1 笔，评审范围应以合并基为基线（分支真实改动 55 个文件） | 事实（部分不符：55 应为 63） | rev-list 左右计数 1/6；合并基 58ce8429c；`diff dev-0.13.8...HEAD` 63 文件（55 为修复提交前口径，0349b1924 新增 8 文件）；两点 diff 混入 dev 侧 10 文件 | 范围核对按合并基三点 diff |
-| A27 | config.getTimeout 与 runtime.readiness 有登记无 handler（存量，与本特性无关） | 事实 | CLIENT_MESSAGE_TYPES 登记行 protocol.ts:486/:534；route-coverage.test.ts:42/:46 豁免注释；实机发帧回 unknown_type（d2-甲/a27-unknown-type.txt）；登记来自 9caddc1dc6（2026-11-10），本分支仅新增 runtime.restart 一行 | 探针透传断言已改用 session.list |
-| A28 | tsx 可在 node 内加载 main 侧无 electron 依赖的 TS 源；runtime-supervisor.ts 不能 | 事实（末句不符） | 七个 TS 源 tsx 加载成功；runtime-supervisor.ts 经 mobile-dist.ts 引入链报 electron 无 app 导出；不符项：classifyRuntimeExit 是导出纯函数，vitest mock electron 后可直接驱动且已有 6 条用例 | 仍需 GUI 的只剩真实 main 进程内的重新拉起与窗口重载 |
+| A1 | 桌面 renderer CSP 的 connect-src 硬编码为 self + ws://localhost:*，禁止连非 localhost 的 WS | 事实 | packages/renderer/index.html:37 | 全仓仅此一处应用 CSP；分支未改该文件。B8 已把「CSP 原值未放宽」固化为静态断言 |
+| A2 | 桌面 renderer 恒走本地（resolveConnectionMode 按 ipc 注入裁决），远程模式下 core 装配层零改动 | 事实 | packages/core/src/transport/use-connection.ts:478, packages/renderer/src/composables/useConnection.ts:46 | 裁决顺序 mock 优先于 ipc；桌面壳无条件注入 ipc，恒走本地；分支对 packages/core 的 diff 为空。B1 即 renderer 经 localhost 代理端口连接的实机形态 |
+| A3 | runtime 是纯 Node 程序，可脱离 Electron 以 --remote-access --port 裸跑 | 事实 | packages/runtime/src/utils/runtime-args.ts:79, docs/remote-connect/probes/lib.mjs:138 | runtime-upstream 五探针全绿（输出存 d2-乙/）；构建产物对 electron 模块的命中仅 1 处注释。边界：插件目录与移动壳托管在裸跑形态未验证 |
+| A4 | server 侧鉴权只认 token 不认客户端形态（isAcceptedToken） | 事实 | packages/runtime/src/transport/connection-manager.ts:349, packages/runtime/src/transport/connection-manager.ts:384 | 鉴权只比对 spawn token 与 remote token；无 verifyClient、无 origin 判别。持有有效 token 的任意 WS 客户端可连 |
+| A5 | core 快照仲裁以 supervisor seq 为幂等基准（seq ≤ 期望即跳过） | 事实 | packages/core/src/transport/use-connection.ts:297, packages/core/src/transport/__tests__/use-connection-target-arbiter.test.ts | 仲裁原文与宿主亲核①比对一致；仲裁单测通过。例外：failed 态豁免、auth 拒绝抑制态。「迁移 = 窗口重载」依赖同 seq 被跳过 |
+| A6 | webContents.send 是 main 到 renderer 推送的唯一出口，可按通道拦截装饰 | 事实 | apps/electron/main/supervisor/runtime-supervisor.ts:366, apps/electron/main/main.ts:333, apps/electron/main/remote-link/send-decorator.ts:47 | RUNTIME_PORT 广播点与装饰器实现 + 4 条单测。推断（已登记）：真实 Electron webContents 上覆盖 send 属性需 GUI 人工验收 |
+| A7 | Electron safeStorage 在 macOS 加密可用，密钥由 OS keychain 托管 | 事实 | node_modules/electron/electron.d.ts:11835, apps/electron/main/remote-link/host-store.ts:270 | 官方文档为条件句：macOS 上 Keychain 可用才返回 true；密钥由 keychain 托管。实现有不可用分支（明文兜底 + 告警）。真实 keychain 路径人工验收 |
+| A8 | ws 库接收侧自动回 pong，ws.ping() 为协议层帧 | 事实 | node_modules/ws/lib/websocket.js:1251, node_modules/ws/lib/websocket.js:388 | ws 8.21.0 接收侧 autoPong、ping 走协议层帧 + 微探针（ping 一次收 pong 一次）+ 实机 T4/B5 |
+| A9 | classifyRuntimeExit 可新增 requested-restart，优先级在 suppressed 之后 | 事实 | apps/electron/main/supervisor/runtime-supervisor.ts:81, apps/electron/main/test/runtime-supervisor.test.ts | requested-restart 分类已落地并接线（消费侧 509-525）；真值表单测 6 条通过，含 stopping/appQuitting 维持 suppressed |
+| A10 | REMOTE_TOKEN_HEX64 判据与 server 侧 remote token 生成判据同源 | 事实 | packages/shared/src/remote-access.ts:52, apps/electron/main/remote-access/store.ts:43, apps/electron/main/remote-link/validators.ts:48 | 生成（randomBytes(32).hex）与两处消费引用同一正则；2000 次生成全部匹配，大写/位数/非 hex 反例被拒。大写 hex 被拒见 R13 |
+| A11 | atomicWriteJsonFile 支持 mode 与 fsync 选项 | 事实 | apps/electron/main/utils/atomic-write-json.ts:60, apps/electron/main/remote-link/host-store.ts:277 | 签名支持 mode 与 fsync；host-store 以 0600+fsync 调用，实跑产物权限 0600。存量偏差：该工具缺省调用固定 0666（本分支未改，见风险） |
+| A12 | auth.result 的 hostInfo 为嵌套形态且是协议 SSOT；main 侧曾读平铺致首连必败（缺陷 F1） | 事实 | packages/shared/src/protocol.ts:2851, packages/runtime/src/transport/connection-manager.ts:363, apps/electron/main/remote-link/frames.ts:46 | 缺陷 F1 已修复（0349b1924）：协议 SSOT 为嵌套 hostInfo，runtime 按嵌套发送，controller 修复后读嵌套；修复前平铺读法见 0349b1924^。修复后 T1/B1 全绿 |
+| A13 | ws 的 close/terminate 在连接未建立时异步派发 error；terminateQuietly 摘光监听致未捕获异常（缺陷 F2） | 事实 | node_modules/ws/lib/websocket.js:304, node_modules/ws/lib/websocket.js:1121, apps/electron/main/remote-link/controller.ts:694 | 缺陷 F2 已修复（0349b1924）：CONNECTING 态 close/terminate 走 nextTick 异步 emit error，摘光监听致 uncaught；修复后挂常驻 no-op error 消费者 + readyState 分支（proxy-server 同款）。微探针复现与验证存证 |
+| A14 | controller 单测替身发送平铺 hostInfo，与真实 runtime 不一致 | 事实 | apps/electron/main/test/fake-remote-runtime.ts:75 | 替身已嵌套化（0349b1924），与真 runtime 对齐；「替身未从真实源生成」修复后仍成立（手写字面量、无机械对账）——修剪 card-07 的对账点 |
+| A15 | 断线退避重连（不限次）是否属 ADR-0190 禁令中的「退避自动恢复」，需裁决 | 事实 | AGENTS.md:85, docs/adr/decisions.md:1331, apps/electron/main/remote-link/controller.ts:567 | 禁令原文在项目 AGENTS.md（非全局）；白名单①只放行「远程网络调用超时」不放行「重试」；仓内先例 6ede17cc1 删除 core ws-client 自动重连。归属待裁决（三要素草案 d2-乙.md 第三节） |
+| A16 | requested-restart 的自动重新拉起是否与 ADR-0122 及「意外退出不自动重启」规则冲突，需裁决 | 事实 | AGENTS.md:120, docs/adr/decisions.md:654, apps/electron/main/supervisor/runtime-supervisor.ts:81 | 规则为绝对句「不再有任何自动重启」；盘上 = 有请求的单次拉起（无时间判定、无重试循环）；例外只在代码注释，规则与 ADR 无登记。归属待裁决（三要素草案 d2-乙.md）。另记：本机 restartRuntime 幂等不重启、远端 restart 总杀健康 runtime |
+| A17 | e2e 登记表的看护目录不含 docs/ | 事实 | scripts/select-affected-e2e.mjs:70 | 实跑门禁 PASS、对照组未登记文件被红。措辞收窄：docs/ 不是看护根；docs/ 下唯一看护根是 docs/testing/domain-slices/。探针落 docs/remote-connect/probes/ 不触发登记门禁 |
+| A18 | 全仓 lint 覆盖 docs/ 下的 .mjs | 事实 | eslint.config.mjs:23, eslint.config.mjs:701 | 全局 ignores 无 docs/ 条目、覆盖 .mjs；实跑探针目录 eslint 退出 0 + 反向对照报错退出 1 |
+| A19 | runtime 构建产物是 gitignore 的构建产物，探针运行前须先构建 | 事实 | .gitignore:10, packages/runtime/tsup.config.ts:22 | 构建产物被 gitignore；缺产物对照（沙箱拷贝）五探针全 FAIL。本次已构建（d2-甲/00-runtime-build.txt） |
+| A20 | 设计原句的 hostInfo 字段 uptime 与实现的 startedAt 不一致 | 事实 | packages/shared/src/remote-link.ts:60, packages/runtime/src/transport/connection-manager.ts:411 | 设计原句 6 字段（含 uptime）、实现 7 字段（startedAt 且多出 osVersion）；startedAt 消费方仅 frames 校验透传，renderer 零引用；「语义等价」不成立（瞬时值 vs 时长，跨机时钟差进差值）。归属待裁决（三要素草案 d2-乙.md） |
+| A21 | 设计原句的「在线/离线状态」在设置页未实现 | 事实 | packages/renderer/src/components/settings/remote-link/RemoteLinkPage.vue:26, docs/remote-connect/baseline/taiji-remote-connect-prototype.html:763 | 设置页行内只有 name/host:port/lastConnectedAt；基准语义 = 当前连接态（点断开即变离线），design.md 目标15 读成可达性——两种读法相反。归属待裁决（三要素草案 d2-乙.md）；基准该行还带延迟 |
+| A22 | 服务端「复制连接串」入口的归属是边界歧义 | 事实 | packages/shared/src/remote-link.ts:187, packages/renderer/src/components/settings/remote-access/ConnectionEntrySection.vue:137 | 分支未改服务端面板；M1 清单与裁剪清单均漏登记；8 条新增词条指向不存在的入口，服务端现有「复制链接」产出 http 形态会被客户端 parse 拒绝。归属待裁决（三要素草案 d2-乙.md） |
+| A23 | runtime.status RPC 的归属需裁决 | 事实 | packages/shared/src/ipc-channels.ts:293, apps/electron/main/gateway/remote-link-handlers.ts:40 | 盘上无 runtime.status 帧；rl:get-status 是 main 侧链路状态缓存，非 server 侧实时状态；设计文档 §3 标题与 §6/§7 及用户原话不一致。归属待裁决（三要素草案 d2-乙.md） |
+| A24 | 需求来源清单登记的第 4 笔提交 SHA 与盘上不一致 | 事实 | .run/tree-plant/rl-m1/d2-乙/git-amend-evidence-A24.txt:1 | reflog 实证为 amend（951d46a55 → 0ef612659，diff 仅 fake-remote-runtime.ts +153）；需求清单已更正（本运行）。宿主裁决「amend 所致、以盘上为准」与盘上事实一致 |
+| A25 | 代理与控制器的告警出口是 console.warn，未注入 mainLogger | 事实 | apps/electron/main/remote-link/controller.ts:260, apps/electron/main/remote-link/proxy-server.ts:94, apps/electron/main/logs/main-logger.ts:4 | 告警走裸 console（无成文约定要求 mainLogger——eslint no-console 不辖 main、constraints.json 无规则）；打包版 stdout 无人收集，告警不可追溯（风险 R8）。host-store 另有 8 处 console.error 同性质 |
+| A26 | dev-0.13.8 已领先分支 1 笔，评审范围应以合并基为基线（分支真实改动 55 个文件） | 事实 | .run/tree-plant/rl-m1/d2-甲/a26-git-baseline.txt:1 | dev-0.13.8 领先 1 笔；合并基 58ce8429c；三点 diff 63 文件（论据写 55 为修复提交前口径）；两点 diff 混入 dev 侧 10 文件。范围核对按合并基 |
+| A27 | config.getTimeout 与 runtime.readiness 有登记无 handler（存量，与本特性无关） | 事实 | packages/shared/src/protocol.ts:486, packages/runtime/test/route-coverage.test.ts:42 | config.getTimeout 与 runtime.readiness 有登记无 handler（豁免注释注明存量与清理待裁）；实机发帧回 unknown_type。登记来自 9caddc1dc6（2026-11-10），本分支仅新增 runtime.restart 一行 |
+| A28 | tsx 可在 node 内加载 main 侧无 electron 依赖的 TS 源；runtime-supervisor.ts 不能 | 事实 | docs/remote-connect/probes/controller-e2e.mjs:48, apps/electron/main/remote-link/proxy-server.ts | 七个 main 侧 TS 源 tsx 加载成功；runtime-supervisor.ts 经 mobile-dist.ts 引入链报 electron 无 app 导出。末句不符：classifyRuntimeExit 是导出纯函数，vitest mock electron 后可直接驱动且已有 6 条用例 |
 
 ## 外部接口核实表
 
 | 接口 | 形态 | 依据 | case |
 |---|---|---|---|
-| WS auth 握手（客户端 → server） | 首帧 `{type:'auth', payload:{token}}` → 回 `auth.result`，载荷 `{ok, reason?, runtimeId?, hostInfo?}`，hostInfo 嵌套 RuntimeHostInfo（7 字段） | protocol.ts:2851（协议 SSOT）+ connection-manager.ts:363-370（发送）+ frames.ts:46-52（客户端解析） | T1,T2,T5,B1,B2 |
-| runtime.restart 帧 | 已认证受理回 ack（id 回填）→ 100ms 后 exit(193)；未认证静默丢弃 | connection-manager.ts:319-322 拦截位、:455-471 处理 | T1,T3,B1 |
-| WS 心跳 | server 每 10s 协议层 ping、连续 2 次无 pong terminate；client 每 5s ping 测 RTT | connection-manager.ts:62-65、424-446 + controller.ts:664-680 | T4,B5 |
-| close code 语义（renderer 侧 core ws-client） | 任何关闭码 → failed 终态、不自动重连；1001 额外触发计划内关停文案信号 | ws-client.ts:495-505 原文粘贴 | B1,B3（下游保持连接语义的依据） |
-| upstream_unavailable envelope | 上游未就绪时带 id 的下游 RPC 回 `{type:'error', id, payload:{code:'upstream_unavailable'}}`；无 id 帧静默丢弃 | proxy-server.ts:274-276、315-323 | B3 |
-| safeStorage 三方法 | isEncryptionAvailable / encryptString / decryptString（同步，Electron 46 起移除同步形态）；macOS 条件可用，不可用走明文兜底 + 告警 | electron.d.ts:11835-11842 + host-store.ts:270-286 | 单测 24 条（替身）；真实 keychain 人工验收 |
-| webContents.send 装饰挂点 | 按通道拦截 RUNTIME_PORT 载荷装饰（send 属性覆盖） | send-decorator.ts:47-49 + 单测 4 条；真实 webContents 生效性人工验收 | B1（替身 webContents） |
-| classifyRuntimeExit | 纯函数（stopping/appQuitting → suppressed；exitCode=193 → requested-restart；否则 crash） | runtime-supervisor.ts:81-89 + 真值表单测 | 单测（vitest mock electron）；真实 main 进程行为人工验收 |
-| atomicWriteJsonFile | (path, data, {mode, fsync}) 原子写 | atomic-write-json.ts:60-80 + host-store 调用点 + 权限实跑 | 单测（0600 权限断言） |
-| parseConnectionString / formatConnectionString | 纯函数；taiji-connect://<host>:<port>/<token>，整串拒绝 | shared/remote-link.ts:175-201 | B7 |
-| resolveConnectionMode | mock → ipc → remote 三级裁决；桌面壳恒注入 ipc 故恒 local | use-connection.ts:478-481 + renderer 装配 :46-57 + 单测 | B1（renderer 经 localhost 代理端口连接的实机形态） |
+| WS auth 握手（客户端 → server） | 首帧 `{type:'auth', payload:{token}}` → `auth.result` 载荷 `{ok, reason?, runtimeId?, hostInfo?}`，hostInfo 嵌套 RuntimeHostInfo（7 字段） | packages/shared/src/protocol.ts:2851, packages/runtime/src/transport/connection-manager.ts:363, apps/electron/main/remote-link/frames.ts:46 | T1,T2,T5,B1,B2 |
+| runtime.restart 帧 | 已认证受理回 ack（id 回填）→ 100ms 后 exit(193)；未认证静默丢弃 | packages/runtime/src/transport/connection-manager.ts:319, packages/runtime/src/transport/connection-manager.ts:455 | T1,T3,B1 |
+| WS 心跳（server 判死 + client RTT） | server 每 10s ping、连续 2 次无 pong terminate；client 每 5s ping 测 RTT 入状态推送 | packages/runtime/src/transport/connection-manager.ts:424, apps/electron/main/remote-link/controller.ts:664 | T4,B5 |
+| close code 语义（renderer 侧 core ws-client） | 任何关闭码 → failed 终态、不自动重连；1001 额外触发计划内关停文案信号（下游保持连接语义的依据） | packages/core/src/transport/ws-client.ts:495 | B1,B3 |
+| upstream_unavailable envelope | 上游未就绪时带 id 的下游 RPC 回 error 信封（id 回填）；无 id 帧静默丢弃 | apps/electron/main/remote-link/proxy-server.ts:315 | B3 |
+| safeStorage 三方法 | isEncryptionAvailable / encryptString / decryptString；macOS 条件可用，不可用走明文兜底 + 告警（B1 经 host-store 真实加解密分支，替身注入；真实 keychain 人工验收） | apps/electron/main/remote-link/host-store.ts:270 | B1 |
+| webContents.send 装饰挂点 | RUNTIME_PORT 通道拦截装饰（替身 webContents 断言；真实例人工验收） | apps/electron/main/remote-link/send-decorator.ts:47, apps/electron/main/main.ts:333 | B1 |
+| classifyRuntimeExit | 纯函数分类（stopping/appQuitting → suppressed；exitCode=193 → requested-restart；否则 crash）；193 的 wire 产生点由 T1/B1 覆盖，函数本身单测 6 条、真实 main 进程行为人工验收 | apps/electron/main/supervisor/runtime-supervisor.ts:81 | T1,B1 |
+| atomicWriteJsonFile | (path, data, {mode, fsync}) 原子写（B1 save 路径经 host-store 走真实调用；0600 权限单测断言） | apps/electron/main/utils/atomic-write-json.ts:60, apps/electron/main/remote-link/host-store.ts:277 | B1 |
+| parseConnectionString / formatConnectionString | 纯函数；taiji-connect://<host>:<port>/<token>，任一段不合法整串拒绝 | packages/shared/src/remote-link.ts:175, packages/shared/src/remote-link.ts:186 | B7 |
+| resolveConnectionMode | mock → ipc → remote 三级裁决；桌面壳恒注入 ipc 故恒 local（B1 的 renderer 经 localhost 代理端口连接即该形态） | packages/core/src/transport/use-connection.ts:478, packages/renderer/src/composables/useConnection.ts:46 | B1 |
 
 每行至少被一条 case 覆盖；safeStorage 真实 keychain 与 webContents 真实例的例外写明并指向人工验收点（design.md 用户可见结果清单）。
 

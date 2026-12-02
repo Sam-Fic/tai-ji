@@ -1,4 +1,4 @@
-# 交付物 API：桌面端远程互连 M1（desktop-remote-connect）
+# API 交付面：桌面端远程互连 M1（desktop-remote-connect）
 
 > 交付物 = 分支 feat-remote-connect 的盘上实现。新增面有五类：rl:* IPC 通道族、preload 桥 8 个方法、runtime WS 协议增量、连接串格式、主机存档文件；另有快照扩展字段与共享类型、两个纯函数。无新增用户面向 CLI 命令、配置项或环境变量。
 

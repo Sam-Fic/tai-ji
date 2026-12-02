@@ -56,4 +56,4 @@ if (failures > 0) {
   console.error(`RL-PROBE FAIL appearance-static-scan: ${failures} 项未过`)
   process.exit(1)
 }
-console.log('RL-PROBE PASS appearance-static-scan: 10 组原型锚 × 组件实现锚全部对上')
+console.log('RL-PROBE PASS appearance-static-scan: 10 组原型锚 × 组件实现锚全部对上（baseline=docs/remote-connect/baseline/taiji-remote-connect-prototype.html）')
