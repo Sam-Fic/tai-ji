@@ -49,14 +49,14 @@
       </div>
 
       <div class="mt-2 flex items-center justify-between text-[length:var(--text-xs)] text-[var(--neutral-mid)]">
-        <span v-if="analysis">
+        <span v-if="error" class="text-[var(--danger)]">
+          {{ error }} —— {{ t('settings.usage.analysisErrorHint') }}
+        </span>
+        <span v-else-if="analysis">
           {{ t('settings.usage.analysisIngestMeta', { files: analysis.ingest.files, skipped: analysis.ingest.skippedLines }) }}
           <span v-if="analysis.ingest.failedFiles" class="text-[var(--danger)]">
             {{ t('settings.usage.analysisFailedSources', { n: analysis.ingest.failedFiles }) }}
           </span>
-        </span>
-        <span v-else-if="error" class="text-[var(--danger)]">
-          {{ error }} —— {{ t('settings.usage.analysisErrorHint') }}
         </span>
         <span v-else>{{ t('settings.usage.analysisLoading') }}</span>
         <Button v-if="error" variant="ghost" size="sm" @click="refresh">{{ t('settings.usage.analysisRetry') }}</Button>
