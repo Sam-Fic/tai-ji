@@ -106,9 +106,10 @@ describe('deriveParams 端口派生', () => {  it('fnv1a 稳定且 32bit 无符�
 // ── env 装配 ──────────────────────────────────────────────────────────
 
 describe('buildDevEnv 泄漏剥除与统一注入', () => {
-  it('剥除 MANDATORY 泄漏清单（ELECTRON_RUN_AS_NODE）', () => {
+  it('剥除 MANDATORY 泄漏清单（ELECTRON_RUN_AS_NODE / 引擎 nesting guard）', () => {
     const base = {
       ELECTRON_RUN_AS_NODE: '1',
+      TAIJI_AGENT_SUBAGENT: '1',
       PATH: '/usr/bin',
     }
     const env = buildDevEnv(deriveParams('t', '/tmp/i'), base)

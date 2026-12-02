@@ -38,6 +38,9 @@ export class HolderController {
   initialize(): void { this.persist() }
 
   private persist(): void {
+    // 收尾态不再落盘：pid 文件的生命周期在 maybeFinish 的 remove() 处结束，
+    // 之后的任何 persist（例如 runtime 连接的 close 事件）都会把已删文件写回。
+    if (this.state === 'shutting-down') return
     if (this.options.persist) {
       this.options.persist()
       return
@@ -84,6 +87,11 @@ export class HolderController {
           },
         })
         this.instances.set(instanceId, instance)
+        // spawn 的发起方即为该实例的自然消费者：派生后立即附着，否则它的第一帧 stdin /
+        // ack / checkpoint 会被判 HOLDER_INSTANCE_BUSY（协议层要求消费前先 attach，而运行时
+        // 侧的 spawnViaHolder 不会补发 resume——见 packages/runtime/src/infra/pi/holder-process.ts）。
+        this.runtimeConnections.add(connection)
+        instance.resume(connection)
         this.persist()
         connection.send({ type: 'spawned', instanceId, sessionId: instance.sessionId, pid: instance.pid })
         return
@@ -163,6 +171,22 @@ export class HolderController {
     this.persist()
   }
 
+  /**
+   * 外部终止信号（SIGTERM / SIGINT）→ 走与 EOF 相同的收尾序。
+   *
+   * 为什么必须处理：holder 常被两处“整群”信号裹住——dev 装配器的进程组转发
+   * （dev-instance.mjs 对 -childPid 发 SIGTERM）、系统 shutdown / logout。
+   * 不注册处理函数时 Node 默认处置直接杀进程：`onShutdownComplete` 不跑，
+   * pid 文件与 socket 残留，下一个 main 看到的是“自称活着的 holder”残骸
+   * （启动处置要多走一轮身份门 + kill 链），而契约要求 holder 自退前自行删除这两样。
+   * 收尾动作归 `beginShutdown`（实例逐个 shutdown → 全部退出后 remove pid file +
+   * 关 server + 删 socket），与 EOF 同一出口，无第二套收尾链。
+   */
+  shutdownBySignal(): void {
+    if (this.state === 'shutting-down') return
+    this.beginShutdown(0)
+  }
+
   connectionClosed(connection: RuntimeConnection): void {
     const wasLifeline = this.lifeline === connection
     this.runtimeConnections.delete(connection)
@@ -175,7 +199,13 @@ export class HolderController {
     }
     for (const instanceId of detached) this.broadcastExceptLifeline({ type: 'detached', instanceId })
     if (wasLifeline) this.beginShutdown(0)
-    else this.persist()
+    // 收尾已开始（或已完成）：不得再 persist。
+    // 收尾事件链 = shutdown → pi exit → maybeFinish（删 pid 文件 + 关 server + 退出）。
+    // runtime 连接的 'close' 与它同拍到达（main 先 stop runtime，runtime 的 socket 随后关闭），
+    // 此时 persist() 会把已经删掉的 pid 文件重新写回——磁盘上于是留下一份「自称 normal、
+    // 带 instances」的残骸，下一个 main 的启动处置多走一轮身份门 + kill 链（契约要求
+    // holder 自退前自行删除 pid 文件与 socket）。
+    else if (this.state !== 'shutting-down') this.persist()
   }
 
   private error(connection: FrameSink, code: string, instanceId?: number): void {
@@ -210,13 +240,22 @@ export class HolderController {
     process.exitCode = exitCode
     for (const instance of this.instances.values()) instance.shutdown()
     this.persist()
+    // 收尾第一步就把运行态文件拿掉（不等到 pi 全部退完）。
+    //
+    // 原因：收尾链路是「holder SIGTERM pi → pi 的 handler 清 tracked 子进程 → pi exit
+    // → maybeFinish」，而外部对整群发信号时（dev 装配器把 SIGTERM 转给 detached 进程组、
+    // 系统 shutdown 的 SIGTERM→SIGKILL）留给 holder 的窗口只有百毫秒级：实测 200ms 已
+    // 被 SIGKILL（/tmp 探针复现），此时如果还在等 pi，pid 文件与 socket 就会残留，
+    // 下一个 main 看到“自称活着”的残骸。
+    // 契约是「holder 自退前自行删除」（api.md 运行态文件节）：自退的第一个动作删除即可
+    // 满足——文件本来只是新 main 的连接提示，不是真值源。
+    this.options.pidFile.remove()
     this.maybeFinish()
   }
 
   private maybeFinish(): void {
     if (this.finished || this.state !== 'shutting-down' || this.instances.size > 0) return
     this.finished = true
-    this.options.pidFile.remove()
     this.options.onShutdownComplete?.()
   }
 }

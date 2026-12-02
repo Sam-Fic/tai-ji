@@ -77,6 +77,13 @@ async function main(): Promise<void> {
     }
   })
   process.stdin.on('end', () => controller.stdinEof())
+  // 外部终止信号（dev 装配器的进程组转发 / 系统 shutdown）→ 与 EOF 同一收尾出口。
+  // 不注册 handler 时 Node 默认处置直接杀进程，pid 文件与 socket 残留会违反
+  // 「holder 自退前自行删除」契约（主仓 main-new 的启动处置因此要多走一轮
+  // 身份门 + kill 链）。
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, () => controller.shutdownBySignal())
+  }
 
   const server = createServer((socket: Socket) => {
     let pending = ''
