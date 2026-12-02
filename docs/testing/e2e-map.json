@@ -6408,7 +6408,9 @@
         "packages/runtime/src/services/usage/**",
         "packages/core/src/domain/usage/**",
         "packages/shared/src/usage-ledger.ts",
-        "packages/renderer/src/components/settings/usage/**"
+        "packages/renderer/src/components/settings/usage/**",
+        "packages/runtime/src/transport/usage-message-handler.ts",
+        "packages/shared/src/protocol.ts"
       ],
       "layer": "L1",
       "assets": [
