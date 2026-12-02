@@ -6737,6 +6737,26 @@
       "owner": "extensions/universal/base-tool-enhance",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（subagent-bash-bg trunk 切片；acceptance T1/T2/T3 落建，运行目录 docs/acceptance.md）。触发条件 = scope 内 bte 行为面（bash-tool.ts / background spawn 链）或探针本体 diff 命中，开发期空载串行执行（真模型轮次 + 真后台进程，AGENTS.md e2e 执行准则；PR/merge/CI 门禁不跑）。形态 = 真 pi CLI（pi -ne --mode rpc --extension <bte index.ts 绝对路径> + stdin JSONL prompt）；subagent 形态 = spawn env 注入 TAIJI_AGENT_SUBAGENT=1（ext-guards 判据等价命中，fact-check A1），主进程形态不注入；每 case 自建 dataDir/agentDir/session-dir（mkdtemp 自建自清，幂等）。模型 = PROBE_MODEL 覆盖，缺省 pi --list-models 探测（偏好 glm-5.3-flash：真机验证发 JSON boolean；mimo 系把 boolean 序列化成字符串 \"true\"——schema 外形态路由不命中，主进程与 subagent 同行为，非进程形态差异）。解除通道 = 探针按 registry pid 进程组补杀：bash_output/bash_kill 为 exposure:\"deferred\"（模型不可直调，taiji 桌面经 codemode 宿主可达），裸 pi CLI 无宿主工具结构性不可达——被验事实等价（registry running 条目 → 终态转移，exit 边沿收尾写侧同源）；bash_kill 工具语义由单测（bash-tool.test.ts / background-lifecycle 门控组）与 bg-enable 枝 B3 承接。判定 = RPC 事件流 tool_execution_end 回执含 task_id/pid/Output file 且回合 « sleep 时长 + <dataDir>/ext-sessions/<sid>/background-tasks/registry.json running→终态。D14 回归信号 = subagent 形态回合超时（background:true 被降级为前台同步等待，探针必红）。"
+    },
+    {
+      "id": "E2E-PIPE-33",
+      "summary": "单测入口脚本 run-unit-affected：分支 fork 点 → 变更文件 → 所属包 + 一跳依赖方 → 影响包单测；30s 硬墙钟预算（超时杀进程判失败）",
+      "scope": [
+        "scripts/run-unit-affected.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/run-unit-affected.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/run-unit-affected.mjs --list",
+      "owner": "scripts/",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。基线 = 当前分支与父分支（main / dev-X.Y.Z）中 merge-base 最新者，纯本地事实、不依赖 push；影响面 = 变更文件所属包 + 一跳依赖方。硬预算 30s：到点杀全部子进程并 exit 1，禁止调大预算换绿灯。--list 为结构自检（发现 workspace 包 + 解析基线），真实运行按影响包执行。"
     }
   ]
 }

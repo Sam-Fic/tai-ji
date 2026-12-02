@@ -2,6 +2,8 @@
 
 > 测试体系 SSOT。AGENTS.md「测试规范」章节是规则载体，本文件补充分层策略 + 回归基线 + mock 策略 + 运行手册。两者互补不冲突。
 >
+> **执行入口**：单测 / E2E 两档；入口与墙钟预算的 SSOT = AGENTS.md「测试」节。本文件描述的分层判据、集成门控与登记表是两档内部的实现细节。
+>
 > **回归排序按功能分级**：P0 每版全量、P1 每版核心用例、P2 抽样/变更触发、P3 变更触发——分级表见 [docs/FEATURE-PRIORITIES.md](docs/FEATURE-PRIORITIES.md)（P0-P3 SSOT）。
 >
 > **各功能具体测试步骤**（MOCK/非MOCK/Playwright 调用链 + 每步期望输入输出）见 [docs/testing/](docs/testing/) 测试手册（2026-09 并册为 4 册）：

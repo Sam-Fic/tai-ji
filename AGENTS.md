@@ -123,7 +123,11 @@ bash scripts/validate-runtime-bundle.sh    # runtime bundle 深度验证
 
 ## 测试
 
-**测试档位分工 [MANDATORY]**：本地开发（feat / fix 分支与日常修复）只跑日常档 `pnpm test`（`scripts/run-daily-tests.mjs`，按 diff 分流）；重型档 `pnpm test:integration` 与全量档 `pnpm test:all` 只由 dev-merge、pr-cr-fix 流程使用。CI 各 test job 按自身口径运行，不受本地档位分工约束；tree-plant 等以 `testCommand` 驱动测试的流程，`testCommand` 同样限日常档或更窄的定向命令，禁止配重型 / 全量档。
+**测试两档 [MANDATORY]**：仓库只保留两档——**单测**与 **E2E**，不再有日常 / 重型 / 全量 / 域触发分档。
+
+- **单测**：原生 vitest。`pnpm test` = 影响包单测（`scripts/run-unit-affected.mjs`：以当前分支与父分支的 fork 点为基线，只跑变更文件所属包及其一跳依赖方；整轮 **30s 硬墙钟预算**，超时杀进程并判失败，禁止调大预算换绿灯）。`pnpm test:unit` = 全仓单测，用于 CI / 收尾。tree-plant 的 `testCommand` 缺省读 `scripts.test`，因此自动走影响包 + 30s 门禁。
+- **E2E**：playwright 行为 / 像素层与集成门控资产（`TAIJI_TEST_INTEGRATION` / `REAL_PI` / 真实进程层），单次墙钟上限 **60s**；只在 dev-merge、pr-cr-fix 与 CI 执行。
+- 本地开发与 tree-plant 只跑单测；新增测试先按 test-quality 分层判据决定单测 / E2E，真进程、真 IO、真实挂钟窗口用例不得回流单测层。
 
 **先读 [docs/TEST-STRATEGY.md](docs/TEST-STRATEGY.md)（分层/mock/回归基线 SSOT）+ [docs/testing/](docs/testing/) 对应功能文档**，复用已有 testid/调用链/踩坑经验。红线：vitest（禁 `node:test` / `tsx --test`，配置在子包 vitest.config.ts，从子包目录运行）；timer 测试用 fake timers；派编码 subagent 时 task 写明测试框架。**派发涉及写测试的 subagent 时，提示词必须附带 TEST-STRATEGY「新写测试判据」节要点**（三档判据 + 四处置通道 + 集成门控写法，或直接指路该节）——防真进程/真 IO/大预算极端形态回流单测层；提交侧防线 = `.githooks/check-test-extremes.mjs`（staged 扫描，EXEMPT 逐条带理由）+ `scripts/check-slow-tests.mjs --if-fresh`（只查相关包的新鲜 JUnit，缺失或陈旧只提示）+ `scripts/check-domain-map.mjs`（新增挂载文件登记提示）；CI 侧 = `scripts/check-slow-tests.mjs` 慢用例门禁（默认组 >2s 红，门控资产豁免）。**三视角缺一不可 [HISTORICAL]**（构建者白盒 + 使用者黑盒 + 观察者形态；每条用例至少一个用户可见 DOM 断言；spec 结构条目 = 渲染断言清单）——细则见 docs/TEST-STRATEGY.md §3。
 
