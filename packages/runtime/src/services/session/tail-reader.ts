@@ -356,6 +356,8 @@ export class TailReader {
           this.fileIndex.note(line)
           if (!this.pathChangedThisTick && this.lastLineEntryId !== undefined && line.parentId !== this.lastLineEntryId) {
             this.pathChangedThisTick = true
+            // [prune B5-3] tick 侧与装配侧共用断链签名簿：本拍已 bump 的断链，装配侧按签名去重不再递增。
+            this.handledChainBreak = `${line.entryId}->${line.parentId}`
             this.bumpPathVersion()
             chainChangedLines.add(line)
           }

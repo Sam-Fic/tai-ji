@@ -114,7 +114,7 @@ const TASK_ROOT_PREFIXES = [
   'packages/runtime/src/services/ports/', 'packages/runtime/src/transport/',
   'packages/runtime/src/infra/pi/', 'packages/runtime/src/infra/logger.ts',
   'packages/runtime/src/__tests__/', 'packages/runtime/test/',
-  'packages/runtime/src/index.ts', 'packages/ui/src/features/chat/', 'packages/ui/src/locale/',
+  'packages/runtime/src/index.ts', 'packages/runtime/src/interfaces.ts', 'packages/ui/src/features/chat/', 'packages/ui/src/locale/',
   'packages/renderer/src/composables/features/sidebar/', 'packages/renderer/src/composables/features/chat/',
   'packages/renderer/src/composables/panel/', 'packages/renderer/src/components/panel/',
   'packages/renderer/src/components/sidebar/SessionItem.vue', 'packages/renderer/src/stores/btw-replay.ts',

@@ -35,6 +35,7 @@
    "packages/runtime/src/services/session/agent-settled-fanout.ts",
    "packages/runtime/src/services/session/attachment-store.ts",
    "packages/runtime/src/services/session/chat-log-binding.ts",
+   "packages/runtime/src/services/session/chat-log-budgets.ts",
    "packages/runtime/src/services/session/create-idempotency.ts",
    "packages/runtime/src/services/session/engine-roots.ts",
    "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",

@@ -9,7 +9,8 @@
  * 原子性：cutWatermark 与 fold 在同一同步段内完成（无 await 插入），调用方
  * （handler）保证自身也处于最后一个 await 之后的同步段。
  */
-import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from '@taiji/shared'
+import { CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from '@taiji/shared'
+import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES } from './chat-log-budgets.js'
 import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView, ChatLogSnapshotQuery } from '../ports/session-chat-log.js'
 import type { TailReaderSnapshot } from './tail-reader.js'
 import type { TailReaderRegistry } from './tail-reader-registry.js'
