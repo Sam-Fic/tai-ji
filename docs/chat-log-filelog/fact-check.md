@@ -58,7 +58,7 @@
 | V-33 | FL-25： 在 runtime 的现有职责 = 其它域失效信号 + chat 记录 | 事实 | docs/chat-log-filelog/fact-check.parts/interfaces.md | 分册同编号行 |
 | V-34 | FL-26：toolResult 确认与 的幂等由 承接（） | 事实 | packages/core/src/domain/chat/apply-entry.ts:136 | 分册同编号行 |
 | V-35 | FL-27： 类型字段全集与 / / 写点 | 事实 | packages/shared/src/message.ts:802 | 分册同编号行 |
-| V-36 | FL-28：「现有 / 可承载在途三态与块全量体；随 删除后的迁移落点」 | 事实 | packages/runtime/src/services/session-log/session-log.ts:172； packages/runtime/src/services/session/event-interpreter-block-tracker.ts:13 | 分册同编号行 |
+| V-36 | FL-28：「现有 / 可承载在途三态与块全量体；随 删除后的迁移落点」 | 事实 | packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts:18（InflightTracker 迁出后挂点；原 session-log 内定义行见分册 V-36）； packages/runtime/src/services/session/event-interpreter-block-tracker.ts:13 | 分册同编号行 |
 | V-37 | FL-29：重同步入口全集 | 事实 | docs/chat-log-filelog/fact-check.parts/interfaces.md | 分册同编号行 |
 | V-38 | FL-30： 的参数形态（三参 / 四参） | 事实 | docs/chat-log-filelog/fact-check.parts/interfaces.md | 分册同编号行 |
 | V-39 | FL-31：（） | 事实 | packages/core/src/domain/chat/derive-status.ts:54 | 分册同编号行 |

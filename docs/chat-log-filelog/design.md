@@ -363,6 +363,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 - docs/testing/domain-slices/
 - docs/testing/render-sampling.md
 - docs/todo/chat-log-restart-watermark-rebase.md
+- docs/testing/zero-mock-pool.json
 
 任务根扩注：`packages/runtime/src/services/session-log/` 在根内是为了拆解退役——`InflightTracker`（定义在 `session-log.ts:172`）是交互层复用所需的居民，先迁出再删日志核心；迁出落点按包内惯例：`InflightTracker` → `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（与 `event-interpreter-block-tracker.ts` 同目录同命名）。`chatLogConfig` 仅余 `TAIJI_CHAT_LOG_ANCHOR_TURNS`（随该 env 退役，不迁）；`ChatLogDeltaMode` / `parseChatLogDeltaMode` 已随 U9 删除。`extensions/taiji/host-internals/src/identity-bind.ts` 在根内是为了删除；`packages/core/probes/chat-log/` 在根内含 `static-scan.mjs`（`:259` / `:300` 两项零写入断言随 U1 改写，见「U1 写入恢复的配套」）；`docs/chat-log/` 在根内是为了把原运行文档标为被替换并留指针；真机剧本实体住 `.agents/skills/verify-taiji/scenarios/chat-log-*.mjs`（workspace 级共享、不入 git，备份 = `refs/skills-snapshot`），经 `e2e/chat-log/*.mjs` 薄壳调用，薄壳与 fixture 在根内。生长期 D-25 扩注：`packages/renderer/src/stores/chat.ts` 承载 core `onNeedsHistoryRefresh` 端口的壳层接线；`packages/runtime/test/` 承载新协议可选字段的 bundle 契约测试；`packages/runtime/src/services/background-task/background-task-bundle.test.ts` 承载空翻译批次仍触发尾读的调用次数契约；`.agents/skills/verify-taiji/` 承载真机剧本与 runner 的就地维护（含实例清理）。
 
@@ -623,3 +624,4 @@ D1 只登记不核实；D2 三簇已按「编号 / 论据 / 分类 / 证据 + �
 | D-30（生长期 core 复核修订 2026-12-02） | acceptance F-C7 | F-C7 追加真实 runtime cursor reply → core store 集成探针，不再只证明手工构造页 | mid-ds core 复核 P0：生产 cursor 页曾缺 pathVersion/ordinal；runtime 修复后补端到端断言 |
 | D-31（生长期 verify 前置裁决 2026-12-02） | U1 写入恢复配套；acceptance F-I1 | live user key 由 runtime delivery 提交侧登记、按剥离标记后的内容摘要队列消费；重载 key 由 custom entry 提供。identity-bind 在 verify 先停写/停注册，文件删除留到 retire | mid-ds verify 分析：删除 identity-bind 后 live user key 会出现 `m-` 退化，乐观气泡无法按 key 收口 |
 | D-32（生长期 verify 范围补核 2026-12-02） | 任务根 | 增补 `packages/renderer/src/components/sidebar/SessionItem.vue`：为 F-I1 提供按 session id 激活的真实 DOM 选择器，替代 `:has-text` 子串匹配 | verify 真机场景 P1-5 需要稳定 sid 选择器；该文件是唯一生产挂点 |
+| D-33（retire 枝范围补核 2026-12-02） | 任务根 | 增补 `docs/testing/zero-mock-pool.json`：session-log 目录与其测试文件删除后，零特征共享池登记表按 hook 强制重算（`check-zero-mock-pool.mjs --update`）——登记表是派生视图，但重算结果必须随删除同一提交落盘，故入根 | pre-commit「零特征共享池检查」在本枝删除 12 个测试文件后强制重算；改动文件不在根内即门禁红 |

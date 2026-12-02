@@ -102,7 +102,7 @@
 
 ### runtime 进程内存状态（不落盘）
 
-- 位置：尾读器（建议新增 `packages/runtime/src/services/session/tail-reader.ts`）+ `InflightTracker` 的迁移落点 `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（现定义在 `session-log/session-log.ts:172`，与 `event-interpreter-block-tracker.ts` 同目录同命名）。delta 模式配置已随 U9 整体删除（无 legacy / both / batch 开关，`message.delta_batch` 是唯一形态），不存在迁移落点。
+- 位置：尾读器（建议新增 `packages/runtime/src/services/session/tail-reader.ts`）+ `InflightTracker` 的迁移落点 `packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts`（原定义在 session-log 目录内，filelog-retire 已迁出至本挂点）。delta 模式配置已随 U9 整体删除（无 legacy / both / batch 开关，`message.delta_batch` 是唯一形态），不存在迁移落点。
 - 形态：per-session `{ cursor: number, tailOrdinal: number, logIdentity: string, tailEntryId: string, pathVersion: { instance, n }, pendingConfirm: { key, role, digest, frame }[], unmatchedLines: ConfirmedEntry[], alias: Map<entryId, key>, inflight, notices: NoticeRecord[], fileChanges: FileChangeRecord[] }`。不保存任何 entry 副本（除未配对行缓冲这一有界的瞬态）。
 - 原子性：单线程事件循环内，每拍的「翻译 → 尾读 → 配对 → 转发」在同一同步段；快照装配两段式——同步段（尾读 → 文件尾为叶 → 选窗 → 附三段 → reply）无 await，leafId 核对的 `get_entries{since}` 在其后的异步段。
 - 损坏 / 漂移行为：畸形行 → warn + 游标不前进（下一拍重试，无定时器）；文件改写 → 游标重置 + `pathVersion.n` 递增 + 推送快照；配对失败 → warn + 推送快照；异步段 `get_entries` 返回 `Entry not found` → 退回最后一个 pi 已确认 entry id 重试一次（`trace-sync.ts:164-166` 判定先例），再失败或 RPC 失败 → 不做 leafId 核对 + warn，下一次快照再试。不做任何自动修复或轮询对账（ADR-0122 ⑦）。
