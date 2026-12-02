@@ -6,7 +6,8 @@
  * - session.editAndResend：畸形 clientUuid → invalid_payload，编排零调用（树操作/受理之前）
  * - delivery.submit：畸形 clientUuid → invalid_payload，受理入口零调用
  * - message.send：畸形 clientUuid → invalid_payload；缺省（undefined）放行（可选字段）
- * - session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省放行（sidecar 可选键）
+ * - session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省放行（sidecar 可选键）；
+ *   合法 u- 形态放行（R2-08 wave-4：放行面与拒绝面同测，闭合过拒变异体）
  *
  * 不覆盖：非 string / 空串等既有 invalid_payload 分支（各 handler 原有单测已锁）；
  * 查找入口（delivery.cancel/peek/edit/resync）与 targetId 不套谓词（ADR-0076 双 id 空间，
@@ -101,7 +102,7 @@ describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
     expect(sendMessage).toHaveBeenCalledWith(SID, 'E', undefined, undefined)
   })
 
-  it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行', async () => {
+  it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行；合法 u- 形态放行', async () => {
     const writeSegmentsMetadata = vi.fn(async () => undefined)
     for (const bad of BAD_UUIDS) {
       const { handler, errors } = makeHandler({ writeSegmentsMetadata })
@@ -114,5 +115,12 @@ describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
     await call(okHarness.handler, { type: 'session.writeSegments', id: 'm2', payload: { sessionId: SID, entry: { deferEntryId: 'q-1', segments: [], timestamp: 1 } } } as unknown as ClientMessage)
     expect(okHarness.errors).toHaveLength(0)
     expect(okHarness.replies).toHaveLength(1)
+    // 合法 u- 形态放行（R2-08 wave-4：闭合「凡带 clientUuid 一律拒绝」的过拒变异体——
+    // 放行面与拒绝面同测，判据行删改任一方向必红）
+    const goodHarness = makeHandler({ writeSegmentsMetadata })
+    await call(goodHarness.handler, { type: 'session.writeSegments', id: 'm3', payload: { sessionId: SID, entry: { clientUuid: GOOD_UUID, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
+    expect(goodHarness.errors).toHaveLength(0)
+    expect(goodHarness.replies).toHaveLength(1)
+    expect(writeSegmentsMetadata).toHaveBeenCalledWith(SID, expect.objectContaining({ clientUuid: GOOD_UUID }))
   })
 })
