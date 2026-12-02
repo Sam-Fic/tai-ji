@@ -207,6 +207,9 @@
 | I-44 runtime 启动 reattach | WS listen 后并行启动，不等待 | packages/runtime/src/index.ts:1896 | F-T2 |
 | I-45 runtime 既有文件活跃路径读取 | 假设文件尾即叶子；`computeActivePathEntries` 需要全量 entry | packages/runtime/src/infra/pi/session-file-utils.ts:632 | F-C5 |
 | I-46 `notice.append` RPC 注册行 | 适用性表 ③ 引用 | packages/runtime/src/transport/session-message-handler.ts:281 | F-R3 |
+| I-47 host-internals msg-id-mapper 订阅 `message_start` 钩子 | flush 触发点之一：消费待写映射队列，`userEntryId` 按对象身份反查优先、`ctx.sessionManager.getLeafId()` 代理兜底（「下一个钩子时的 getLeafId() 即 user entry id」时序假设的核实行，见 INF-06 b）；映射经 `pi.appendEntry("taiji.client-msg-id", { clientUuid, userEntryId })` 写入（写入口核实行） | extensions/taiji/host-internals/src/msg-id-mapper.ts:132 | F-I1 |
+| I-48 host-internals msg-id-mapper 订阅 `turn_end` 钩子 | 同 I-47 的 flush 触发点：回合结束时补写队列中已配对的映射 | extensions/taiji/host-internals/src/msg-id-mapper.ts:133 | F-I1 |
+| I-49 host-internals msg-id-mapper 订阅 `agent_end` 钩子 | 同 I-47 的 flush 触发点：agent 结束时补写队列余量，映射不滞留到下一回合 | extensions/taiji/host-internals/src/msg-id-mapper.ts:134 | F-I1 |
 
 ## §4 虚构处置表
 

@@ -15,10 +15,12 @@
  *     docs/chat-log/api.md 对账表行数对拍（32 = 32）；UI 本地态行逐条列名；
  *  ④ pi 事件消费三分：event-adapter 的 DISPATCHER 注册表每个 pi 公共事件落在
  *     「映射到记录 / 显式排除 / 不消费」三类之一；pi 升级新增或漂移的事件即红；
- *  ⑤ mobile / renderer 源码直插扫描：appendSystemNotice / liveOnly:true 逐点登记。
+ *  ⑤ mobile / renderer 源码直插扫描：appendSystemNotice / liveOnly 逐点登记；
+ *  ⑥ 会话事实唯一持久化落点（G2）：runtime 任务根内零「事实正文」的第二持久化写点——
+ *     落盘写点全部在非事实 sink 底册登记，会话域零 append 模式写点（B6-1）。
  *
  * 用法：
- *   node scripts/check-chat-log-completeness.mjs                  # ①②③④⑤ 全跑
+ *   node scripts/check-chat-log-completeness.mjs                  # ①②③④⑤⑥ 全跑
  *   node scripts/check-chat-log-completeness.mjs --display-surface # 只跑③（与 F-R2 命令同形）
  *
  * 退出码：0 = 全绿；1 = 有红（stdout 逐条给 FAIL 行 + 修复指引）。
@@ -33,7 +35,6 @@ const filelogApiPath = join(repoRoot, 'docs', 'chat-log-filelog', 'api.md')
 const legacyApiPath = join(repoRoot, 'docs', 'chat-log', 'api.md')
 const adapterPath = join(repoRoot, 'packages', 'runtime', 'src', 'infra', 'pi', 'event-adapter.ts')
 const applyEntryPath = join(repoRoot, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry.ts')
-const applyEntryConvertPath = join(repoRoot, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry-convert.ts')
 const protocolPath = join(repoRoot, 'packages', 'shared', 'src', 'protocol.ts')
 const tailReaderFramePath = join(repoRoot, 'packages', 'runtime', 'src', 'services', 'session', 'tail-reader-frame.ts')
 const noticeRecordPath = join(repoRoot, 'packages', 'core', 'src', 'domain', 'chat', 'effects', 'notice-record.ts')
@@ -125,7 +126,6 @@ const filelogApi = readFileSync(filelogApiPath, 'utf8')
 const legacyApi = readFileSync(legacyApiPath, 'utf8')
 const adapter = readFileSync(adapterPath, 'utf8')
 const applyEntry = readFileSync(applyEntryPath, 'utf8')
-const applyEntryConvert = readFileSync(applyEntryConvertPath, 'utf8')
 const protocol = readFileSync(protocolPath, 'utf8')
 const tailReaderFrame = readFileSync(tailReaderFramePath, 'utf8')
 const noticeRecord = readFileSync(noticeRecordPath, 'utf8')
@@ -146,9 +146,6 @@ const ENTRY_TYPES_EXPECTED = new Set([
 // reducer 侧 dispatchEntry 的显式 case（apply-entry.ts）；default = thinking_level_change /
 // session_info / pi 未来新增 → no-op（注释明示）。
 const REDUCER_ENTRY_CASES = new Set(['message', 'compaction', 'model_change', 'branch_summary', 'custom_message', 'custom', 'label', 'usage', 'context_edit'])
-
-// 确认路径侧：非消息类行直通分类（tail-reader-scan / tail-reader.ts 的直通集合）。
-const CONFIRM_DIRECT_CASES = new Set(['custom', 'custom_message', 'compaction', 'label', 'model_change', 'thinking_level_change', 'session_info', 'context_edit', 'branch_summary', 'usage'])
 
 function checkEntryTypeCompleteness() {
   console.log('\n[1] entry 类型全集三方对账（api.md 登记表 ↔ reducer ↔ 确认路径）')
@@ -373,6 +370,102 @@ function checkDirectInsertSources() {
   }
 }
 
+// ── ⑥ 会话事实唯一持久化落点（G2；prune B6-1 机检段） ────────────────────────
+// 断言：会话事实的唯一持久化落点 = pi 会话文件；runtime 任务根内零「事实正文」（entry /
+// 消息正文全文）的第二持久化写点。扫描范围 = 任务根内 runtime 域生产源码
+// （packages/runtime/src + extensions/taiji/host-internals/src，测试与探针不在判定面）；
+// 命中 fs 写调用（写意向）的文件必须在 SINGLE_SINK_ROSTER 登记非事实理由——新写点出现
+// 即红，先登记再写代码。会话域（services/session + infra/pi）另断言零 append 模式写点：
+// 对既有文件追加 = 第二日志本体（C-data-12 的姊妹约束）。
+const SINGLE_SINK_SCAN_ROOTS = ['packages/runtime/src', 'extensions/taiji/host-internals/src']
+const SINGLE_SINK_SESSION_DOMAIN = ['packages/runtime/src/services/session', 'packages/runtime/src/infra/pi']
+
+/** 非事实 sink 底册（任务根相对路径 → 非事实理由）：落盘内容均非 entry / 消息正文。 */
+const SINGLE_SINK_ROSTER = new Map([
+  // 运维与诊断文件
+  ['packages/runtime/src/infra/logger.ts', '运行日志与 pi stdout tee（诊断副本）'],
+  ['packages/runtime/src/infra/crash-journal.ts', '崩溃 journal（进程诊断行）'],
+  ['packages/runtime/src/infra/system/uncaught-policy.ts', 'uncaught 兜底日志'],
+  ['packages/runtime/src/infra/subagent-control/pid-file.ts', '子代理 pid 文件'],
+  ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],
+  ['packages/runtime/src/infra/pi/spawn-markers.ts', 'pi spawn 标记文件'],
+  // pi 会话文件本体产物（fork / 导入 / 迁移 / 归档恢复的产物即新会话文件，非第二副本）
+  ['packages/runtime/src/services/session/session-fork.ts', 'fork 产物 = 新 pi 会话文件本体'],
+  ['packages/runtime/src/services/session/import-source-zcode.ts', '导入产物 = 新 pi 会话文件本体'],
+  ['packages/runtime/src/infra/pi/session-file-utils.ts', '导入变换产物（tmp + rename）= pi 会话文件本体'],
+  ['packages/runtime/src/infra/pi/session-file-streaming.ts', '会话文件格式迁移（tmp-migrate + rename）= pi 会话文件本体'],
+  ['packages/runtime/src/services/archive/archive-service.ts', '会话归档 / 恢复（归档格式 ↔ 会话文件）'],
+  ['packages/runtime/src/services/archive/archive-paths.ts', '归档 ledger'],
+  ['packages/runtime/src/services/archive/archive-self-heal.ts', '归档自愈'],
+  ['packages/runtime/src/services/archive/archive-fixture.ts', '归档测试 fixture 构造'],
+  // 附件 / sidecar / 生命周期元数据（api.md「存储」节登记的文件副作用与派生索引）
+  ['packages/runtime/src/services/session/attachment-store.ts', '附件二进制 + 附件索引（文件副作用，不进日志）'],
+  ['packages/runtime/src/services/session/turn-index-store.ts', 'turns.json sidecar（既有存储不变项）'],
+  ['packages/runtime/src/services/session/runtime-checkpoint.ts', '会话生命周期 checkpoint（元数据，非正文）'],
+  // 通用工具与配置 / 状态存储
+  ['packages/runtime/src/utils/fs-utils.ts', '原子写工具（tmp + rename）'],
+  ['packages/runtime/src/services/quota-cache.ts', 'quota 缓存'],
+  ['packages/runtime/src/services/quota-service.ts', 'quota 密钥文件'],
+  ['packages/runtime/src/services/network-proxy-config.ts', '代理统计'],
+  ['packages/runtime/src/services/rename-session-config.ts', '改名标记文件'],
+  ['packages/runtime/src/services/extension-service.ts', '扩展 pkg.json 标记'],
+  ['packages/runtime/src/services/extension-startup-config.ts', '扩展启动配置'],
+  ['packages/runtime/src/services/tts-service.ts', 'tts 密钥文件'],
+  ['packages/runtime/src/services/provider-extras-store.ts', 'provider extras'],
+  ['packages/runtime/src/services/provider-catalog-refresh.ts', 'provider catalog'],
+  ['packages/runtime/src/services/remote-config/remote-config-fetch.ts', 'remote config'],
+  ['packages/runtime/src/services/auth/auth-storage.ts', 'auth 存储'],
+  ['packages/runtime/src/services/worktree/worktree-service.ts', 'worktree git 配置'],
+  ['packages/runtime/src/services/canvas/canvas-service.ts', 'canvas 事件 JSONL（canvas 域）'],
+])
+
+function checkSingleFactSink() {
+  console.log('\n[6] 会话事实唯一持久化落点（runtime 零事实正文第二持久化写点）')
+  if (!filelogApi.includes('会话事实的唯一持久化落点 = pi 会话文件')) {
+    fail('api.md「runtime 进程内存状态」缺唯一持久化落点声明',
+      '在 docs/chat-log-filelog/api.md 存储节声明：会话事实的唯一持久化落点 = pi 会话文件，读缓冲与缓存均为内存读状态不落盘')
+  } else {
+    ok('api.md 唯一持久化落点声明在场')
+  }
+
+  // fs 写调用（写意向）：append*/write*/createWriteStream，或 openSync 非 'r'/'rs' 模式；
+  // 注释行不参与判定（历史包袱注释里有 openSync('wx') 字样）。
+  const writeRe = /\b(appendFileSync|writeFileSync|appendFile|writeFile|createWriteStream)\(|\bopenSync\((?![^)]*['"](r|rs)['"])/
+  const offenders = []
+  const sessionAppends = []
+  const appendRe = /\b(appendFileSync|appendFile)\(|\bopenSync\([^)]*['"]a['"]/
+  let scanned = 0
+  const codeOf = (abs) => readFileSync(abs, 'utf8').split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n')
+  for (const root of SINGLE_SINK_SCAN_ROOTS) {
+    const absRoot = join(repoRoot, root)
+    if (!statSync(absRoot).isDirectory()) continue
+    for (const { abs, rel } of sourceFiles(absRoot, root)) {
+      if (/\.test\.|\.spec\./.test(rel)) continue
+      scanned += 1
+      const code = codeOf(abs)
+      if (writeRe.test(code)) {
+        if (!SINGLE_SINK_ROSTER.has(rel)) offenders.push(rel) // PRUNE-B6-1-SINGLE-SINK
+      }
+      if (SINGLE_SINK_SESSION_DOMAIN.some((dir) => rel.startsWith(`${dir}/`)) && appendRe.test(code)) {
+        sessionAppends.push(rel)
+      }
+    }
+  }
+  if (offenders.length > 0) {
+    fail(`runtime 任务根出现未登记的落盘写点：${offenders.slice(0, 5).join('; ')}`,
+      '在 SINGLE_SINK_ROSTER 登记非事实理由（内容含 entry / 消息正文即违反 G2，须改设计而不是登记）')
+  } else {
+    ok(`落盘写点全部在非事实 sink 底册（扫描 ${scanned} 个文件，底册 ${SINGLE_SINK_ROSTER.size} 项）`)
+  }
+  if (sessionAppends.length > 0) {
+    fail(`会话域出现 append 模式写点（对既有文件追加 = 第二日志本体）：${sessionAppends.slice(0, 5).join('; ')}`,
+      '会话域禁止 append pi 会话文件或其副本；写点改走 pi 平台接口或产物文件路径')
+  } else {
+    ok('会话域（services/session + infra/pi）零 append 模式写点')
+  }
+}
+
 // ── 附加契约：delta_batch 与 tool_call_update 独立 hint（filelog api.md 帧表） ──
 function checkBatchHintContract() {
   console.log('\n[contract] delta_batch 与 tool_call_update 独立 hint')
@@ -391,6 +484,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   checkEntryTypeCompleteness()
   checkNoticeFrameCompleteness()
   checkBatchHintContract()
+  checkSingleFactSink()
   if (displayOnly || true) checkDisplaySurface()
   checkDirectInsertSources()
   checkPiEventDispositions()

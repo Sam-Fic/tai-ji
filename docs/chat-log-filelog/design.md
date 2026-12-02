@@ -11,7 +11,7 @@
 | 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |
 |---|---|---|---|---|---|
 | G1 | 任意重新同步后对话流不重复、不丢在飞消息；token / 思考 / 工具计数恰好一次 | 「看看截图里面，是 #01a22231-d95f-761c-9fd3-248b30b31dd7 这个会话，为什么里面有重复的两段消息 text ？这个问题你看看之前的commit，应该修复过好几次了，但是还是没有彻底解决。详细分析下原因。」 | 机制：「彻底解决」= 消费方只有一个接纳入口、只比较一个坐标（序号），不存在合并规则；三个事故复现固定为文件 fixture + 性质测试 + 真机切回 / 重连 | F-T1, F-T2, F-C1, F-C2, F-C3, F-C4 | 基线 §七 不变量 1～6；`../chat-log/adversarial-review-k3.md` §3（8604 签名、`ABC→ABCABC`）；`../chat-log/rootcause-review.md` §5 |
-| G2 | 唯一有序日志由事实的作者持有：pi 会话文件即日志，runtime 不保存日志副本 | 「要求从根源上进行修复，不考虑预算，有无限 token，可以允许进行重构，甚至全部推翻进行重写，力求整体架构上要解决这个问题。」；「可以，你这个方案是正确的。将 dev 合并到会话分支，然后继续走 tree-plant 进行设计」 | 机制：runtime 只保存读游标、待确认、键别名、在途状态、提示记录；`session-log/` 日志核心删除（`InflightTracker` 与 delta 模式配置两个交互层居民先迁出，见「树形拆分」）；无种子、无纪元、无身份绑定 | F-S1, F-C5, F-R1 | 基线 §四 推论与 §六 三层模型；`sources.md` 裁决记录 2026-12-01 第 1 行 |
+| G2 | 唯一有序日志由事实的作者持有：pi 会话文件即日志，runtime 不保存日志副本 | 「要求从根源上进行修复，不考虑预算，有无限 token，可以允许进行重构，甚至全部推翻进行重写，力求整体架构上要解决这个问题。」；「可以，你这个方案是正确的。将 dev 合并到会话分支，然后继续走 tree-plant 进行设计」 | 机制：runtime 只保存读游标、待确认、键别名、在途状态、提示记录；runtime 内存态有界读缓冲（recentLines 64 行）与读游标 / 待确认队列属读状态，非日志副本；不落盘。`session-log/` 日志核心删除（`InflightTracker` 与 delta 模式配置两个交互层居民先迁出，见「树形拆分」）；无种子、无纪元、无身份绑定 | F-S1, F-C5, F-R1 | 基线 §四 推论与 §六 三层模型；`sources.md` 裁决记录 2026-12-01 第 1 行 |
 | G3 | 一条不变量收住全部交错，不穷举场景 | 「为什么不穷举所有可能的情况，难道没有一种可以收口统一所有场景的方案吗？这种有序+消息唯一性的方案，在计算机软件中比比皆是吧」 | 机制：派生视图 ≡ 文件活跃路径前缀（到水位 W）∪ 序号大于 W 的确认 ∪ 待确认层 ∪ 在途层；派生规则只有六条，没有第七条 | F-C4, F-M1 | 基线 §6.4（六条规则）、§七 不变量 2 |
 | G4 | 字节流下在保证顺序与唯一性的前提下优化前后端性能，思考链按字节流处理 | 「不急，继续分析，这种方案有没有性能问题，面对字节流式信息如何处理，比如思考链，有没有办法在保证顺序和唯一性的前提下，优化前后端性能」 | 机制（复用已交付交互层）：delta 拍批 + 偏移幂等 + 思考链按需拉取 + ack 合并；本设计只换底座，不另起第二套 | F-P1, F-P2, F-P4, F-K1 | `../chat-log/streaming-perf-design.md` §0～§3、§7；ADR-0205 / ADR-0206；基线采样文件 `../chat-log/baseline/perf-before.json` |
 | G5 | 同时降低 CPU 与 GPU 负担 | 「同时降低 cpu 和 gpu 负担」 | 机制：GPU 四条与采样管道复用；CPU 新增一项预算——每拍尾读（一次 stat + 增量读）p99 小于 2 ms，超过字节阈值的行只登记序号不读正文 | F-P1, F-G1, F-N1 | 基线 §十一 验收标准 5；GPU 基线截图 `../chat-log/baseline/gpu-before-dom.json` |
@@ -127,14 +127,14 @@ core（每会话派生视图）
 | 消息 | 变化 | 语义 |
 |---|---|---|
 | `session.history`（复用） | reply 字段变更：`watermark` 改为文件尾序号；新增 `pathVersion`、`leafEntryId`、`windowStartOrdinal`、`pending`；退役 `epoch`、`anchorEntryId` | 快照 = 活跃路径窗口折叠 + 在途 + 待确认 + 提示记录 + 变更集记录。reply 由快照装配的同步段产出并即时回复；leafId 核对在其后的异步段，判定导航时另推 `session.snapshot`（见「快照装配」） |
-| `session.subscribe`（复用） | 请求 `fromSeq` 改 `fromOrdinal`；reply `records` 改 `entries`（序号大于 fromOrdinal 的活跃路径 entry）；退役 `epoch` | 回放直接读文件；`gap` 只在路径版本变化时出现 |
+| `session.subscribe`（复用） | 请求 = `{ sessionId, fromOrdinal?, fromSeq?, reason? }`（`fromOrdinal` = 文件序号回放位；`fromSeq` = ring 传输 seq 回放位，非对话帧缺口判定；`reason` = 重同步诊断）；reply `records` 改 `entries`（序号大于 fromOrdinal 的活跃路径 entry）；退役 `epoch` | 回放直接读文件；`gap` 只在路径版本变化时出现 |
 | `session.snapshot`（建议新增，R→C 推送） | 载荷 = `session.history` reply | runtime 检测到路径变更 / 文件改写 / 配对失败时主动让消费方整体替换 |
 | `message.entry_appended`（建议新增） | `{sessionId, ordinal, entryId, key?, entry?}` | 确认：非消息类行、晚到的待确认行、超阈值行（无 entry）。超阈值行 = 单行字节数大于 `TAIL_READ_INLINE_MAX_BYTES`（256 KB），只带 `{ordinal, entryId, type}` |
 | `message.message_end`（扩展） | 原载荷 + `{key, ordinal?, entryId?}`；同拍配对成功时 `entry` 替换为文件 entry；退役 `seq` / `epoch` / `durableKey` | 带 ordinal 时即确认；无 ordinal 时进待确认层。配对成功的超阈值行只带 `{ordinal, entryId}`，不带 `entry` |
 | `message.notice`（扩展） | + `afterOrdinal`；退役 `seq` / `epoch` | 提示记录挂载位置；锚定消息尚未确认时 `afterOrdinal` = 当前 W（挂到当前持久层尾部） |
 | `message.message_start` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update` / `delta_batch` | 退役 `epoch`；保留传输用 `seq`（仅供 `client.ack` 与出站合并，core 对话规则不读），降为提示帧（可丢） | 只影响瞬态显示；权威体 = 确认的 entry |
 | `message.bind` / `message.epoch` | 退役 | 身份不再需要绑定；路径变化由 `pathVersion` 承载 |
-| `body.subscribe` / `client.ack` / `notice.append` / `session.logDump` | 前三者沿用；`logDump` 语义改为导出游标与确认序列 | 交互层契约不变（ADR-0205 / ADR-0206）。`notice.append` 两处补齐：reply 带 `sessionId`（对齐「所有 runtime → 前端消息带 `sessionId`」出站约束）；前置 = 会话尾读状态已建立，不满足即拒绝 + 错误 reply（错误码沿用现行 `NOTICE_APPEND_LOG_UNAVAILABLE`，`session-message-handler.ts:1241`；新设计无日志无纪元，原「日志已建立（epoch > 0）」条件改为此形态） |
+| `body.subscribe` / `client.ack` / `notice.append` / `session.logDump` | 前三者沿用；`logDump` 语义改为导出游标与确认序列 | 交互层契约不变（ADR-0205 / ADR-0206）。`notice.append` 两处补齐：reply 带 `sessionId`（对齐「所有 runtime → 前端消息带 `sessionId`」出站约束）；前置 = 会话尾读状态已建立，不满足即拒绝 + 错误 reply（错误码沿用现行 `NOTICE_APPEND_LOG_UNAVAILABLE`，`session-message-handler.ts:1334`；新设计无日志无纪元，原「日志已建立（epoch > 0）」条件改为此形态） |
 
 ##### 4. core 的派生规则（全部规则，共六条）
 
@@ -160,15 +160,15 @@ core（每会话派生视图）
 
 ##### 6. runtime 的职责
 
-**尾读器**（建议新增；复用 `TurnIndexStore` 的行解析，`turn-index-store.ts:146` `ensureFresh`、`:275` 续扫、`:317` 残尾处理，亲核；D2 前提簇：入口 `ensureFresh` 是 async 且带 sidecar 落盘，可共用的是扫描器的切行纯函数，不能共用入口——尾读要求同步、无落盘）。每个 pi 事件拍执行一次，步骤在同一同步段内完成：
+**尾读器**（建议新增；自带同步切行扫描 `tail-reader-file.ts`，不复用 `TurnIndexStore` 的入口与行解析——`turn-index-store.ts:146` `ensureFresh`、`:275` 续扫、`:317` 残尾处理，亲核；D2 前提簇：其入口 `ensureFresh` 是 async 且带 sidecar 落盘，尾读要求同步、无落盘）。每个 pi 事件拍执行一次，步骤在同一同步段内完成：
 
 1. 翻译该拍全部 pi 事件；其中的 `message_end` 进待确认队列的只有两类——消息类四 role（user / assistant / toolResult / system）与 `custom_message`，每项记 `{key, role, 内容摘要}`。摘要取值规则按类分两条：
    - 消息类四 role 按 `.message` 取：stdout 侧取 `payload.entry.message`（原始解析态消息体，不取外层 entry；runtime 在 `handleMessageEnd` 出口不改写消息体，接口簇 V-03），文件行取 `.message`。摘要在正常路径恒相等：两者是同一对象在同一同步段内的两次 `JSON.stringify`（`agent-session.js:736` 发事件、`:750` 落盘，中间无 await、无改写 `event.message` 的语句；探针实测 assistant / user / toolResult 三种 role 的 message 文本相同，V-01）。
    - `custom_message` 按 `{customType, content}` 两侧分别取值：文件行没有 `message` 字段（`appendCustomMessageEntry` 把 `customType` / `content` / `display` / `details` 复制进另一形状的 entry，`session-manager.js:947-957`），stdout 侧取 `event.message.customType` / `event.message.content`，文件行取顶层 `customType` / `content`，摘要 = 两字段的稳定哈希（V-02）。
-   - 不进待确认队列：`type:"message"` 且 `message.role:"bashExecution"` 的行由 pi 静默追加、不发 `message_end`（`agent-session.js:3102`、`:3130`），只经尾读确认直接入持久层。配对谓词限定「四 role + custom_message」，不按 `type === "message"` 判（INF-04）。
+   - 不进待确认队列：`type:"message"` 且 `message.role:"bashExecution"` 的行由 pi 静默追加、不发 `message_end`（`agent-session.js:3102`、`:3130`），只经尾读确认直接入持久层。`role:"system"` 行同静默追加面（无 live `message_end` 常态）：尾读器在进入配对前即立即确认，不进未配对缓冲（配对谓词词表 `PendingRole` 仍含 system，供 `message_end{system}` 帧到达时的队列归类）。配对谓词限定「四 role + custom_message」，不按 `type === "message"` 判（INF-04）。
 2. `stat` 文件；长度小于游标 → 走「文件改写」处置。否则 `readSync` 读 [游标, 长度)，按换行切出完整行，半行留在游标之前等下一拍。每解析出一行即赋序号 = 尾序号 + 1。
 3. 逐行处置：
-   - 畸形 JSON → warn，游标停在该行之前，本拍停止（下一拍由下一个 pi 事件重试，无定时器）。
+   - 畸形 JSON → warn，游标停在该行之前（下一拍由下一个 pi 事件重试，无定时器）；同一坏行连续 `MALFORMED_SKIP_STRIKES`（= 2，代码常量）拍未恢复 → 有界跳过：游标越过坏行序号位（该序号不产确认帧）+ warn + 推送 `session.snapshot`，消费方从文件重建——持久坏行不得把尾读永久卡死。
    - `parentId` ≠ 尾 entry id（首行除外）→ 路径变更：`pathVersion.n` 递增，先推送 `session.snapshot` 再继续。判定以「上一行 entry id」为链环，`custom` 行（含 U1 恢复后的 `taiji.client-msg-id` 映射行）是链的一环，下一条消息的 `parentId` 指向它，无需特判（INF-06 c）。
    - 消息类行 → 在待确认队列找首项：四 role 行比对 role 与摘要，`custom_message` 行比对 `customType` 与摘要；命中则配对（`alias[entryId] = key`，该 `message_end` 带 `{ordinal, entryId, entry: 文件 entry}` 转发，出队）；未命中则进未配对行缓冲（文件领先，常态），不发帧不告警。
    - `message.role:"bashExecution"` 行 → 不配对，立即发 `message.entry_appended{ordinal, entryId, entry}`。
@@ -180,11 +180,11 @@ core（每会话派生视图）
 
 **快照装配**（一个函数，`session.history` / `session.subscribe` / 推送 `session.snapshot` 三个入口共用；两段式——同步段产出快照并回复，异步段只做 leafId 核对）：
 
-- 同步段（无 await；`session.subscribe`「注册到 reply 之间无事件循环轮次」的不变量由此保住，INF-05）：① 尾读 + 配对（同上第 2～6 步）→ 尾序号、别名、在途状态均为最新，W 与 `inflight` / `pending` 在同一同步段切出；② 活跃路径暂按文件尾 entry 沿 `parentId` 回溯，非活跃 session 到此为止（leaf = 文件尾 entry，不发 RPC）；③ 从活跃路径末尾按 `limitTurns` / `maxBytes` 选窗（现有 `pickWindowRange`，`history-reader.ts:159`；其输入是文件线性序的 turn 索引，只对活跃路径 = 文件尾成立）得 `windowStartOrdinal`；④ 持久层消息 = `replayEntries(窗口内活跃路径 entry)`，`Message.id = alias[entryId] ?? clientUuidMap.get(entryId) ?? entryId`——`clientUuidMap` 是现有 `buildClientUuidMap` 两源合并的映射（`entry-tree-builder.ts:89-92`、`:117-124`），值自带 `u-` 前缀，不再加前缀；这是新增写点（现状只回填 `content`，不改 `Message.id`，`entry-tree-builder.ts:219`、`apply-entry-convert.ts:396`），配单测锁前缀（V-15）；⑤ 附 `inflight`（三态 + 块全量体 + 工具尾窗）、`pending`、`notices`、`fileChanges`、`{watermark, pathVersion, leafEntryId, windowStartOrdinal}`。reply 即此快照，不等异步段。
+- 同步段（无 await；`session.subscribe`「注册到 reply 之间无事件循环轮次」的不变量由此保住，INF-05）：① 尾读 + 配对（同上第 2～6 步）→ 尾序号、别名、在途状态均为最新，W 与 `inflight` / `pending` 在同一同步段切出；② 活跃路径暂按文件尾 entry 沿 `parentId` 回溯，非活跃 session 到此为止（leaf = 文件尾 entry，不发 RPC）；③ 从活跃路径末尾按 `limitTurns` / `maxBytes` 选窗（`readTailFileEntries` 全文件读入 + `selectWindowEntries` 切窗，`tail-reader-snapshot.ts`；文件派生窗口单槽缓存，键含文件身份与查询参数，不走 turn 索引选窗；`cursor` 前缀翻页段仍走 HistoryReader 的 `pickWindowRange`）得 `windowStartOrdinal`；④ 持久层消息 = `replayEntries(窗口内活跃路径 entry)`，`Message.id = alias[entryId] ?? clientUuidMap.get(entryId) ?? entryId`——`clientUuidMap` 是现有 `buildClientUuidMap` 两源合并的映射（`entry-tree-builder.ts:89-92`、`:117-124`），值自带 `u-` 前缀，不再加前缀；这是新增写点（现状只回填 `content`，不改 `Message.id`，`entry-tree-builder.ts:219`、`apply-entry-convert.ts:396`），配单测锁前缀（V-15）；⑤ 附 `inflight`（三态 + 块全量体 + 工具尾窗）、`pending`、`notices`、`fileChanges`、`{watermark, pathVersion, leafEntryId, windowStartOrdinal}`。reply 即此快照，不等异步段。
 - 异步段（仅活跃 session）：`await get_entries{since: 文件尾 entry id}`（尾行是 `session` header 的空会话不传 `since`；`rpc-mode.js:503-513`：通常返回空数组 + leafId，序列化量与窗口无关，`getEntries()` 的全量过滤复制在万条会话上 p50 0.069 ms / p99 0.153 ms，前提簇采样 p99 < 1 ms）取 `{entries, leafId}` 核对。leafId 与文件尾同在一条 `parentId` 链上（良性竞争：两段之间 pi 继续追加，新行经返回的 `entries` 接在文件尾之后）→ 不动 `pathVersion`，落后行由下一拍尾读补齐；leafId 与文件尾不同链（`entries` 为空而 leafId ≠ 文件尾——pi 的叶子在文件尾之前或旁支；或返回条目的链在中间断开）→ 判导航 → `pathVersion.n` 递增、按 leafId 回溯的活跃路径重新装配并广播 `session.snapshot`，消费方接受时丢弃「加载更早」已加载的前缀页（PR-03）。重新装配不走 `pickWindowRange`（turn 索引是文件线性序，对导航后的链不成立）：窗口在 `parentId` 链上现算 turn 边界，整张快照走整体替换路径；此后「加载更早」按新 `pathVersion` 重新翻页，旧前缀页不再回来（PR-05）。消费方对 reply 与推送的到达次序免疫：推送先到则 reply 的 n 更小被规则 1 拒绝，reply 先到则推送按 n 递增被接受并整体替换，两次序终态相同。
 - 降级（单一出口）：`Entry not found`（`since` 指向 pi 不认识的行——被工具命令追加的伪造行或坏行，`rpc-mode.js:508-510`）→ 退回最后一个 pi 已确认的 entry id 重试一次（复用 `trace-sync.ts:164-166` 对同一错误的判定先例）；再失败，或 RPC 本身失败（reattach 窗口内 pi 未恢复）→ 本次不做 leafId 核对，reply 保持同步段快照（按文件尾）+ warn，下一次快照再试（PR-04、PR-06）。
 
-**文件改写识别**：长度小于游标，或快照装配时首行 `id` ≠ 日志身份 → 游标置 0、尾序号置 -1、未配对行缓冲清空、`pathVersion.n` 递增、全量重读后推送 `session.snapshot`。三处整文件改写都发生在打开或 fork 时（基线事实 8），不在流式过程中。
+**文件改写识别**：长度小于游标，或快照装配时首行 `id` ≠ 日志身份 → 游标置 0、尾序号置 -1、未配对行缓冲清空、`pathVersion.n` 递增、全量重读后推送 `session.snapshot`。三处整文件改写都发生在打开或 fork 时（基线事实 8），不在流式过程中。当前检测面 = 三种形态（长度缩小 / 首行 `id` ≠ 日志身份 / `parentId` 断链）；**等长就地改写与整文件放大改写不在事件拍检测范围（登记记号 card-03/A3-3、card-03/A3-4，见「显式不做」表）；出口 = 下一次显式 `session.history` / `session.subscribe` 的身份核对重置**——窗口内残片按畸形行有界跳过，不丢已确认事实。
 
 **键别名表**：配对成功时登记 `entryId → key`。快照里 `Message.id = alias ?? clientUuidMap ?? entryId`，切回会话后 key 不变，展开态与滚动位置不丢。runtime 重启后表为空，assistant 与工具直发消息的 key 退回 entry id；带标记的 user 消息按 U1 取 `taiji.client-msg-id` 映射值，不退回。
 
@@ -394,38 +394,46 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 | 项 | 类别 | 不做会怎样 | 预计多久出问题 |
 |---|---|---|---|
 | 尾读开销预算：每会话每拍至多一次 `stat` + 一次增量 `readSync`，无新增字节时读 0 字节；每拍耗时 p99 小于 2 ms，成立条件 = 超阈值行不进 `JSON.parse`（前提簇采样：常规行 p99 在 0.07～0.9 ms，余量 ≥ 2 倍；含 1～3 MB 行全文解析 max 2.3 ms 越线，省略正文后回到 0.3 ms 内；采样只含文件侧读取与解析，RPC 往返与 WS 出站由 F-N1 真机补）；单行字节数 > `TAIL_READ_INLINE_MAX_BYTES`（= 256 KB，代码常量）的行只登记 `{ordinal, entryId, type}`，不读正文 | 性能 | 流式期每拍的文件 IO 在大文件与含图行上抖动，runtime 事件循环延迟 → delta 批迟到、流式卡顿 | 立即（首个含图长会话） |
-| 尾读失败单一降级出口：读失败 / 半行 / 畸形 JSON → warn + 游标不前进（下一拍重试）；配对失败 → 推送整体快照；异步段 `get_entries` 失败（`Entry not found` 退回最后一个 pi 已确认 entry id 重试一次，再失败或 RPC 失败）→ 不做 leafId 核对 + warn，下一次快照再试。所有尾读路径走同一个降级函数 | 可靠性 | 多入口各自降级时游标停在坏行之后静默丢确认，投影停在旧状态且无信号 | 下一次 pi 升级（≤3 个月） |
+| 尾读失败单一降级出口：读失败 / 半行 → warn + 游标不前进（下一拍重试）；畸形 JSON → warn + 游标停坏行前重试，同一坏行连续 `MALFORMED_SKIP_STRIKES`（= 2）拍未恢复 → 有界跳过 + 推送整体快照；配对失败 → 推送整体快照；异步段 `get_entries` 失败（`Entry not found` 退回最后一个 pi 已确认 entry id 重试一次，再失败或 RPC 失败）→ 不做 leafId 核对 + warn，下一次快照再试。所有尾读路径走同一个降级函数 | 可靠性 | 多入口各自降级时游标停在坏行之后静默丢确认，投影停在旧状态且无信号 | 下一次 pi 升级（≤3 个月） |
 | pi 语义登记 + 版本门禁：事件顺序 = 文件追加顺序、`message_end` 先于追加、`entry_appended` 仅 custom 类、落盘同步追加四条登记进 `docs/pi-semantics.json` 并各配探针 | 可靠性 | pi 改成异步落盘或改变顺序后，尾读拿不到或拿错序号，且无信号 | 下一次 pi 升级（≤3 个月） |
-| runtime 内存边界：只保存游标、待确认队列、未配对行缓冲、键别名表、在途状态、提示记录；不保存任何 entry 副本；未配对行缓冲有上限（超限即视为配对失败走整体快照） | 容量 | runtime 重新长成日志副本，架构回潮 | 立即（首个长会话） |
+| runtime 内存边界：只保存游标、待确认队列、未配对行缓冲、键别名表、在途状态、提示记录，以及两份有界读缓冲——`recentLines`（每会话至多 64 行（`RECENT_LINE_LIMIT = 64`，代码常量）的文件行解析正文滚动窗口，单行上界 = `TAIL_READ_INLINE_MAX_BYTES` 256 KB，供晚到 `message_end` 配对收口，确认后仍保留、随 runtime 生命周期常驻）与 `fileSnapshotCache`（单槽文件派生窗口 `messages` 缓存，键含文件身份 / 游标 / 路径版本 / 待确认与在途签名 / 查询参数，任一变化即失效）——均为内存读状态，不落盘，非日志副本；未配对行缓冲有上限（`UNMATCHED_LINE_LIMIT` = 256 行，超限即视为配对失败走整体快照） | 容量 | runtime 重新长成日志副本，架构回潮 | 立即（首个长会话） |
 | 重同步诊断记录：每个重同步入口一条 runtime 日志（callsite、sessionId、watermark、pathVersion、leafEntryId、确认数、在途数、提示数；不记正文与图片），无开关 | 可靠性 | 下一次重复事故无法归因触发器 | 下一次事故 |
 | 存储格式演进：pi 文件零新增字段，无迁移；存量 `taijiMsgId` / `taijiEntryId` 字段读侧忽略，重建代价 = 零（两字段不再有任何读者） | 可靠性（持久化格式） | 不声明则无人知道存量字段可以留着不管 | 不适用（无迁移动作；首次有人想「清理存量字段」时） |
 | 性质测试与语义变异进 CI 固定环节（R1 升级） | 业务安全 | 六条派生规则的回归没有机器防线，下一次改 core 派生即可能回潮 | 下一次改 core（≤3 个月） |
 
 ### 显式不做
 
-| 项 | 理由 | 题目提及 | 重审触发 |
-|---|---|---|---|
-| `textFinalized` 作 live-only 判据 | 对抗审查三个反证，用户否决 | 是（题目否决） | 不重审（`sources.md` 裁决记录 2026-11-28 第 1 行） |
-| B 族双日志补身份 | 仍是两条日志靠身份对齐，窗口结构性存在 | 是（题目否决） | 不重审（`sources.md` 裁决记录 2026-11-28 第 2 行） |
-| 向 pi 文件写 `taijiMsgId` / `taijiEntryId`；修改 pi 源码或 dist | 裁决 ② + `AGENTS.md:50` MANDATORY | 是（题目否决） | 不重审 |
-| 定时器、`fs.watch`、轮询文件 | ADR-0190 禁令；ADR-0122 ② 禁监视存储模拟实时 | 是（题目禁令） | 不重审 |
-| 跨 runtime 重启的 assistant live key 稳定 | 简化实现 + 代价：重启后 key 退回 entry id，回合展开态与滚动锚重置（与现状一致） | 否 | 用户报告重启后展开态丢失成为问题 |
-| 流式中 runtime 重启后在途内容重建 | stdout 上的 `message_update` 只有增量（基线事实 6），新 runtime 无从重建；在途层「未知」时消费方保留本地 | 否 | pi 的 `message_update` 改回全量消息 |
-| 无标签且其后无追加的树导航在非快照时点即时可见 | 文件不变、stdout 无事件（基线事实 7；D2 接口簇 V-11）；快照时点以 leafId 为准，追加时断链检测当场识别。当前树无无标签调用点（仅撤回一处带标签） | 否 | 新增无标签导航调用点且用户可见（重审前提：`ctx.navigateTree` 对所有已装载扩展开放、`label` 可选，INF-10） |
-| 重叠重启（runtime 重启窗口内再重启：旧实例未退、新实例已连，消费方在两个实例间翻转） | 快照接受条件「instance ≠ 本地 → 无条件接受」假设同一消费方同一时刻只连一个 runtime 实例；重叠重启概率低 | 否 | F-C10 重启用例断言「回复只来自当前实例」转红，或用户报告重启窗口内对话流在两份快照间翻转（PR-07） |
-| 提示记录跨 runtime 重启落盘 | 原运行 U10 裁决：一次性通知语义保持 | 否 | 用户要求跨重启保留提示行（届时改为 pi custom entry 再裁决） |
-| `responseId` / `timestamp` 作身份 | 上游 optional 且无唯一性契约 | 否 | pi 上游给出唯一性契约 |
-| 思考链流式期逐 token 渲染 markdown | 交互层裁决（ADR-0205 ⑤） | 否 | 用户要求流式可见思考正文逐字渲染 |
-| GPU 条目之外的视觉改动 | 题目只要求减负，不改视觉 | 否 | 用户提出视觉变更 |
-| tee 采样 | 与 logger 逐行原样写铁律冲突（原运行 A#3） | 是（题目提及的性能减负项，裁决不做） | tee 体积成为磁盘 / IO 问题且有「采样不丢记录」证据的方案 |
-| `message.text_delta` 在 subagent-tee 路径的退役 | tee 依赖逐条 `message.text_delta` 产 `subagent.stream_chunk`（B2 chunk 契约） | 否 | subagent-tee 改造为消费记录流时 |
-| subagent 虚拟分区的日志底座 | 走 `subagent-tee` 独立通路，不经 session 日志 | 否 | subagent 流式通道并入 session 日志时 |
-| fork 分支状态翻转行进日志 | 无 session 归属（源 = 全局 `config.sessions`） | 否 | 分支状态行被报告在切回后丢失 |
-| 变更集卡冷启动静态解析改为记录 | 变更集无文件对应 entry；live 侧以 `file_changes` 记录为唯一来源，重启后冷启动静态解析（登记表 #10 双管线差异不变） | 否 | `fileChanges` live ≠ reload 被报告 |
-| delta 条目级 concat | ADR-0206 未决：条目数是 P1 指标的分母 | 否 | P1 指标分母改为内容量（字符数） |
-| 超阈值行的单条序号级正文读取 RPC | 正文消费两类各有既有通道：图片走 attachment / image-cache，文本随所属 turn 窗口读（`cursor` 翻页）；单条 RPC 是第三条读路径 = 重复保险 | 否 | 超阈值行正文在对话流内不可见被报告 |
-| 存量 `taijiMsgId` 字段清理 | 读侧忽略即可；清理需改写 pi 文件，而 runtime 不写 | 否 | 字段造成解析问题 |
-| runtime 侧日志副本 / journal / 日志轮转 / 容量阈值 | 文件即日志，runtime 无日志本体 | 否 | pi 文件不再是 append-only |
+| 项 | 理由 | 代价 | 反例 | 题目提及 | 重审触发 |
+|---|---|---|---|---|---|
+| `textFinalized` 作 live-only 判据 | 对抗审查三个反证，用户否决 | — | — | 是（题目否决） | 不重审（`sources.md` 裁决记录 2026-11-28 第 1 行） |
+| B 族双日志补身份 | 仍是两条日志靠身份对齐，窗口结构性存在 | — | — | 是（题目否决） | 不重审（`sources.md` 裁决记录 2026-11-28 第 2 行） |
+| 向 pi 文件写 `taijiMsgId` / `taijiEntryId`；修改 pi 源码或 dist | 裁决 ② + `AGENTS.md:50` MANDATORY | — | — | 是（题目否决） | 不重审 |
+| 定时器、`fs.watch`、轮询文件 | ADR-0190 禁令；ADR-0122 ② 禁监视存储模拟实时 | — | — | 是（题目禁令） | 不重审 |
+| 跨 runtime 重启的 assistant live key 稳定 | 简化实现 + 代价：重启后 key 退回 entry id，回合展开态与滚动锚重置（与现状一致） | — | — | 否 | 用户报告重启后展开态丢失成为问题 |
+| 流式中 runtime 重启后在途内容重建 | stdout 上的 `message_update` 只有增量（基线事实 6），新 runtime 无从重建；在途层「未知」时消费方保留本地 | — | — | 否 | pi 的 `message_update` 改回全量消息 |
+| 无标签且其后无追加的树导航在非快照时点即时可见 | 文件不变、stdout 无事件（基线事实 7；D2 接口簇 V-11）；快照时点以 leafId 为准，追加时断链检测当场识别。当前树无无标签调用点（仅撤回一处带标签） | — | — | 否 | 新增无标签导航调用点且用户可见（重审前提：`ctx.navigateTree` 对所有已装载扩展开放、`label` 可选，INF-10） |
+| 重叠重启（runtime 重启窗口内再重启：旧实例未退、新实例已连，消费方在两个实例间翻转） | 快照接受条件「instance ≠ 本地 → 无条件接受」假设同一消费方同一时刻只连一个 runtime 实例；重叠重启概率低 | — | — | 否 | F-C10 重启用例断言「回复只来自当前实例」转红，或用户报告重启窗口内对话流在两份快照间翻转（PR-07） |
+| 提示记录跨 runtime 重启落盘 | 原运行 U10 裁决：一次性通知语义保持 | — | — | 否 | 用户要求跨重启保留提示行（届时改为 pi custom entry 再裁决） |
+| `responseId` / `timestamp` 作身份 | 上游 optional 且无唯一性契约 | — | — | 否 | pi 上游给出唯一性契约 |
+| 思考链流式期逐 token 渲染 markdown | 交互层裁决（ADR-0205 ⑤） | — | — | 否 | 用户要求流式可见思考正文逐字渲染 |
+| GPU 条目之外的视觉改动 | 题目只要求减负，不改视觉 | — | — | 否 | 用户提出视觉变更 |
+| tee 采样 | 与 logger 逐行原样写铁律冲突（原运行 A#3） | — | — | 是（题目提及的性能减负项，裁决不做） | tee 体积成为磁盘 / IO 问题且有「采样不丢记录」证据的方案 |
+| `message.text_delta` 在 subagent-tee 路径的退役 | tee 依赖逐条 `message.text_delta` 产 `subagent.stream_chunk`（B2 chunk 契约） | — | — | 否 | subagent-tee 改造为消费记录流时 |
+| subagent 虚拟分区的日志底座 | 走 `subagent-tee` 独立通路，不经 session 日志 | — | — | 否 | subagent 流式通道并入 session 日志时 |
+| fork 分支状态翻转行进日志 | 无 session 归属（源 = 全局 `config.sessions`） | — | — | 否 | 分支状态行被报告在切回后丢失 |
+| 变更集卡冷启动静态解析改为记录 | 变更集无文件对应 entry；live 侧以 `file_changes` 记录为唯一来源，重启后冷启动静态解析（登记表 #10 双管线差异不变） | — | — | 否 | `fileChanges` live ≠ reload 被报告 |
+| delta 条目级 concat | ADR-0206 未决：条目数是 P1 指标的分母 | — | — | 否 | P1 指标分母改为内容量（字符数） |
+| 超阈值行的单条序号级正文读取 RPC | 正文消费两类各有既有通道：图片走 attachment / image-cache，文本随所属 turn 窗口读（`cursor` 翻页）；单条 RPC 是第三条读路径 = 重复保险 | — | — | 否 | 超阈值行正文在对话流内不可见被报告 |
+| 存量 `taijiMsgId` 字段清理 | 读侧忽略即可；清理需改写 pi 文件，而 runtime 不写 | — | — | 否 | 字段造成解析问题 |
+| runtime 侧日志副本 / journal / 日志轮转 / 容量阈值 | 文件即日志，runtime 无日志本体 | — | — | 否 | pi 文件不再是 append-only |
+| card-02/A2-1（delta 合并器 authoritative 表按连接生命周期回收，不对单订阅者上限化） | authoritative 表以连接生命周期为界，断开即清；上限化会破坏迟到 ack 的偏移门控依据 | 上限化需重新设计迟 ack 语义并补真机回归，约一天 | 恶意订阅者 ack 一次后无限收块 → 内存线性增长直至断连；held 批上限（4096 条/1MB）不覆盖该表 | 否 | ADR-0206 迟 ack 语义重开，或订阅者断连内存增长成为用户可见问题 |
+| card-03/A3-3（已确认行等长就地改写不做事件拍检测） | 设计只声明缩长/首行 id/断链三种检测；等长改写需内容哈希核对，与「每拍至多一次 stat+一次增量读」预算冲突 | 全行哈希缓存 + 每拍核对将重写 F-N1 热路径，约两天 | 外部工具等长改写已确认行 → 实时视图与重载视图正文不一致，重启后自愈 | 否 | F-N1 预算重裁允许每拍哈希核对，或实时 / 重载正文不一致被用户报告 |
+| card-03/A3-4（整文件放大改写不做事件拍首行身份核对） | 事件拍不做首行身份核对（预算约束）；改写为更大文件由下一次显式 history/subscribe 的身份核对重置，窗口内残片按畸形行有界跳过、不丢已确认事实 | 每拍首行读违反 F-N1 p99 预算 | 整文件改写更大 → 一次误报路径变更 + 序号空间错位，直到下次显式请求才修正 | 否 | 窗口内残片被报告为可见错位，或 F-N1 预算放宽（语义出口见「文件改写识别」） |
+| card-07/C7-5（fact-check 依据列不随交付演进回写重核） | fact-check 依据列是 D2 时点核实记录，交付演进不回写；现行契约以 design/api.md 为准 | 59 个锚点逐一重核回写约半天 | 读 fact-check 旧行号核对 HEAD 代码会扑空 | 否 | 按 fact-check 行号核对 HEAD 扑空造成实际误判时批量回写 |
+| card-07/C7-7（非活跃会话浏览的强制扫盘与快照装配全文件解析不做缓存层改造） | 非活跃会话浏览走 findScannedSession 强扫是既有组合根行为；活跃会话预算由 F-N1 实测约束，不受影响 | scan 缓存层改造 + 回归约一天 | 400 会话离线浏览触发 3 次强扫 + 每次快照装配全文件解析 | 否 | 离线会话浏览延迟成为用户可见问题，或 scan 缓存层独立立项 |
+| card-07/C7-8（一拍 N 条 `message_end` 触发 N+1 次尾读不做合并） | 每条 message_end 各一拍尾读是确认及时性的正确性驱动（空翻译批次尾读契约）；无新增字节时为 stat+0 字节空转，F-N1 真机预算实测绿 | 合并为每事件循环拍一次需重证确认时序不回归 | 一拍 N 条 message_end 触发 N+1 次尾读（无新增字节时均空转） | 否 | F-N1 真机预算转红，或确认时序重证手段就绪时合并拍 |
+| card-09/C9-1（不做密钥 / 敏感内容拦截与脱敏通道） | 文件即日志忠实落盘事实原文，密钥改写破坏唯一有序事实源的正确性；输入侧防护属宿主（pi）职责，dev 阶段数据目录隔离 | 拦截层 + 边界形态回归约两天，且与事实完整性契约冲突 | 用户粘贴 sk- token → 原文入会话文件（0644） | 否 | 用户提出密钥 / 敏感内容拦截需求（输入侧防护另立项） |
+| card-09/C9-2（存储文件及父目录权限位沿用缺省，不做收紧策略） | 数据目录根 0700 已隔离；文件 0644 沿用 pi 缺省，收紧权限属部署态策略非本交付目标 | chmod 策略 + 跨平台验证约一天 | 多用户主机上同组用户可读会话文件 | 否 | 多用户主机部署成为支持场景（chmod 策略另立项） |
 
 ### 编号对照
 
@@ -442,6 +450,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 | P1-1～P1-6 / P2-1～P2-11 | `baseline/delivery-adversarial-review.md` 对现行分支登记的缺陷编号 |
 | F1～F8 / F-2026-11-30-1～17 | `../chat-log/t1-rootcause.md` 登记的缺陷发现编号 |
 | F-T / F-C / F-R / F-S / F-P / F-G / F-K / F-I / F-N / F-M | 本运行 acceptance.md 的 case 编号前缀：真机（T）、core 轻量探针（C）、runtime 侧（R）、静态与入口（S）、性能（P）、GPU（G）、ack 合并（K）、键别名（I）、尾读预算（N）、变异（M） |
+| card-NN / XN-N | 文件即日志运行 prune（攻击面复审）的发现记号：`card-NN` = 攻击卡片（01～09），`XN-N` = 发现 id（首字母 = 卡片分组字母，其余 = 卡片内序号）；登记台账 = 运行产物 `.run/prune-findings.json`（不入 git），裁决正文（理由 / 代价 / 反例）已逐字落「显式不做」表 |
 
 ## 未决点
 
