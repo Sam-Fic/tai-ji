@@ -29,7 +29,7 @@
 
 ## 验收修订
 
-- 修订 10 次（每次因改验收表或设计文档重跑 root 时留痕）
+- 修订 12 次（每次因改验收表或设计文档重跑 root 时留痕）
 - f0c7317f 未注明
 - f0c7317f 未注明
 - f0c7317f 未注明
@@ -40,6 +40,8 @@
 - f3755368 修剪波次与两轮定向复审的文档同步：api.md 第 1/4/5/8 节随实现修正（记账降级语义、keep-open 关闭行、CLOSING 信封、graceful 链 ack、存储权限与副本位语义、长度上界判据）、acceptance.md 实测记录补波次证据；实现行为以 1e748f24e/d2720b168/f3755368c 为准，prune 记录当前有效，交付内容未变
 - d7d2b548 路径引用可解析性修订：证据引用断开粘联并指向入库路径（docs/remote-connect/evidence/ 两份 D2 git 取证副本入库）、gitignore 构建产物与 .run 台账引用改为不入库形态表述、任务根陈旧路径更新、B6 contains 断言收窄到判别前缀
 - d7ad9d66 任务根补登记三个波次触及点：runtime transport 测试目录（回归测试落位）、test-extremes 门禁登记（FIFO 夹具豁免）、eslint 配置（评审产物忽略目录）——均为波次交付的合法改动面
+- aa182244 六项裁决登记与 A20/A21/A22 补丁（aa91dfab8/aa182244d）：设计文档四处裁决落定、acceptance T1 字段补 uptime、zh/en 词条改写指向启动日志、hidden-surface 白名单行号随词条漂移更新、remote-access 域切片登记新测试与 connection-hints 触发面
+- e957298b 任务根补登记五个裁决落实改动面（规则/ADR 登记、connection-hints 工具与测试、域切片登记）
 
 ## 人工验收点（未执行，交用户核对）
 
