@@ -3,7 +3,7 @@ import { RuntimeServer, type RuntimeServerOptions } from './transport/server.js'
 // desktop-remote-connect A22：启动日志连接串候选（纯拼接工具，networkInterfaces 快照由
 // 组合根注入——utils 叶子层零网络探测）。
 import { formatConnectionHints } from './utils/connection-hints.js'
-import { networkInterfaces } from 'node:os'
+import { hostname, networkInterfaces, platform, release } from 'node:os'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 // remote-access U0.1（D2/D9）：remote token 热读函数——仅 --remote-access 开态装配为
 // ConnectionManager 的 remoteTokenProvider（每次 auth 握手调用）；关态不装配零 IO。
@@ -511,6 +511,10 @@ async function main(): Promise<void> {
     // 既有 getAppVersion 解析链（构建期 tsup define env 优先 / dev 回退读 package.json），
     // 不另造入参通道；fs 回退读留组合根（transport 层零 fs）。
     appVersion: getAppVersion(),
+    // server 主机环境（desktop-remote-connect M1，RuntimeHostInfo.hostname/platform/
+    // osVersion 三字段数据源）：node:os 环境读留组合根（对齐 appVersion 的注入形态），
+    // transport 层零 node:os 直用。
+    hostEnvironment: { hostname: hostname(), platform: platform(), osVersion: release() },
     // 远程受控重启（desktop-remote-connect M1）：runtime.restart 受理后的退出走与 SIGTERM
     // 同一条 graceful shutdown 链，只是退出码换成 REMOTE_RESTART_EXIT_CODE（supervisor 按
     // 退出码分类「请求重启」）——此前传输层直接 process.exit，跳过 flush / 子进程收尾 /

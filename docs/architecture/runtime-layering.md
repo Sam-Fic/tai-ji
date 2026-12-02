@@ -62,7 +62,7 @@ packages/runtime/src/
 
 机器防线：`.githooks/check_services_infra_import.py` 拦截 services→infra 方向的 value import（白名单与基线模块清单见该脚本 docstring；约束登记 C-comm-03）。
 
-transport 层的磁盘读侧居 infra、经组合根注入：remote-access 的 remote token 热读（`infra/remote-access.ts`）与移动壳静态托管（`infra/mobile-static.ts`）由组合根以 `remoteTokenProvider` / `mobileStaticHandler` 注入 ConnectionManager——transport 层零 `node:fs` 直用（transport→infra 不建立 import，handler 边界类型在消费侧本地声明、装配点 typecheck 对账）。组合根 `index.ts` 自身的 `resolveRuntimeToken` 文件读取属装配点本地 IO，不在三层约束内。
+transport 层的磁盘读侧居 infra、经组合根注入：remote-access 的 remote token 热读（`infra/remote-access.ts`）与移动壳静态托管（`infra/mobile-static.ts`）由组合根以 `remoteTokenProvider` / `mobileStaticHandler` 注入 ConnectionManager——transport 层零 `node:fs` 直用（transport→infra 不建立 import，handler 边界类型在消费侧本地声明、装配点 typecheck 对账）。环境读侧同构居组合根：auth 应答 hostInfo 的主机环境三字段由组合根以 node:os 解析并经 `hostEnvironment` 选项注入 ConnectionManager（appVersion / runtimeId 同为注入）——transport 层零 `node:os` 直用。组合根 `index.ts` 自身的 `resolveRuntimeToken` 文件读取属装配点本地 IO，不在三层约束内。
 
 ---
 

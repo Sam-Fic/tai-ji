@@ -12,8 +12,8 @@
  *   （拒绝全部连接——组合根 env 与 token 文件都缺失且无 remote 通道的场景，见 index.ts
  *   resolveRuntimeToken 与 remoteTokenProvider 装配）。auth 成功应答回传实例标识
  *   runtimeId（connection-datasync-ssot §6.1，env 经组合根注入；缺失容忍置 null）+
- *   server 主机信息 hostInfo（desktop-remote-connect M1，RuntimeHostInfo；裸跑无实例
- *   标识时缺省）。
+ *   server 主机信息 hostInfo（desktop-remote-connect M1，RuntimeHostInfo；runtimeId /
+ *   hostEnvironment 注入数据源齐备才回传，裸跑缺省）。
  * - 远程受控重启受理（desktop-remote-connect M1）：authed 连接的 runtime.restart 帧在
  *   路由分发之前拦截（与 auth 同位），回 ack 帧后受控退出（退出码 REMOTE_RESTART_EXIT_CODE，
  *   server 侧 supervisor 按退出码分类「请求重启」重新拉起）；退出动作经 onRestartRequested
@@ -34,7 +34,6 @@
  */
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
-import { hostname, platform, release } from 'node:os'
 import { WebSocketServer, WebSocket, type WebSocket as WsType } from 'ws'
 import {
   MAX_WS_PAYLOAD_BYTES,
@@ -104,6 +103,21 @@ function tokenEquals(a: string, b: string): boolean {
 export type MobileStaticHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
 
 /**
+ * server 主机环境只读快照（desktop-remote-connect M1，RuntimeHostInfo.hostname/platform/
+ * osVersion 三字段的数据源形状）：组合根以 node:os 的 hostname()/platform()/release()
+ * 解析填充。transport 层不 import node:os——环境读留组合根，本类型只承载注入值；
+ * 字段语义 SSOT 在 shared RuntimeHostInfo。
+ */
+export interface HostEnvironment {
+  /** server 主机名（os.hostname()，展示用，已连接 chip 的主文案） */
+  hostname: string
+  /** server 操作系统平台（os.platform()，展示用） */
+  platform: string
+  /** server 系统版本（os.release()，展示用） */
+  osVersion: string
+}
+
+/**
  * 连接事件回调（由 RuntimeServer 注入）。
  * - onConnect：新连接**通过 auth 后**建立，交 broker 推送 initial state。
  * - onMessage：收到合法 ClientMessage（必然来自 authed 连接），交 server 路由（返回 Promise，错误由调用方 catch）。
@@ -156,6 +170,14 @@ export interface ConnectionManagerOptions {
    */
   appVersion?: string
   /**
+   * server 主机环境快照（desktop-remote-connect M1，RuntimeHostInfo.hostname/platform/
+   * osVersion 三字段数据源）：组合根经 node:os 解析注入——环境读留组合根，transport
+   * 层零 node:os 直用（对齐 appVersion/runtimeId 注入形态；hostname/platform/release
+   * 进程生命周期内不变，解析一次静态注入即可）。未注入（裸跑）= hostInfo 整体不回传
+   * （注入数据源缺失不造残缺形态，与 runtimeId 缺省语义一致）。
+   */
+  hostEnvironment?: HostEnvironment
+  /**
    * WS 心跳间隔毫秒（desktop-remote-connect M1）：server 侧 ping 保活的唯一时间参数，
    * 生产恒缺省（HEARTBEAT_INTERVAL_MS 10s）。仅供测试注入最小可行值（时序等待取最小，
    * 项目测试规约）——业务代码不得传此参数放大或缩小节拍。
@@ -198,6 +220,8 @@ export class ConnectionManager {
   private readonly runtimeId: string | null
   /** taiji 应用版本（RuntimeHostInfo.appVersion 数据源）；裸跑缺省见 BARE_APP_VERSION。 */
   private readonly appVersion: string
+  /** server 主机环境快照（RuntimeHostInfo 环境三字段数据源）；null = 裸跑未注入。 */
+  private readonly hostEnvironment: HostEnvironment | null
   /** WS 心跳节拍（生产恒 HEARTBEAT_INTERVAL_MS；测试可注入最小值）。 */
   private readonly heartbeatIntervalMs: number
   /** 远程受控重启的退出执行口（见 ConnectionManagerOptions.onRestartRequested）；null = 直接退出。 */
@@ -219,6 +243,7 @@ export class ConnectionManager {
     this.mobileStaticHandler = options.mobileStaticHandler ?? null
     this.runtimeId = options.runtimeId ?? null
     this.appVersion = options.appVersion ?? BARE_APP_VERSION
+    this.hostEnvironment = options.hostEnvironment ?? null
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS
     this.onRestartRequested = options.onRestartRequested ?? null
     // HTTP 超时依赖登记（code-harden P2：消除未定义性，显式声明依赖的 Node 默认值，
@@ -370,8 +395,8 @@ export class ConnectionManager {
     // 应答回传 runtimeId（connection-datasync-ssot §6.1）：客户端连接控制器与目标快照
     // 核对「连的是谁」；旧客户端只读 payload.ok 不受影响（P-1）。null = env 未注入形态。
     // hostInfo（desktop-remote-connect M1）：server 主机信息随应答回传（连接确认页 /
-    // 已连接 chip 数据源 + 版本协商 server 侧回答）。runtimeId 是 RuntimeHostInfo 必填
-    // 字段——裸跑（null）不回传 hostInfo，不造残缺形态。
+    // 已连接 chip 数据源 + 版本协商 server 侧回答）。runtimeId 与 hostEnvironment 都是
+    // RuntimeHostInfo 的注入数据源——任一缺失（裸跑）不回传 hostInfo，不造残缺形态。
     this.authedConnections.add(ws)
     this.clients.add(ws)
     ws.send(JSON.stringify({
@@ -379,7 +404,7 @@ export class ConnectionManager {
       payload: {
         ok: true,
         runtimeId: this.runtimeId,
-        hostInfo: this.runtimeId !== null ? this.buildHostInfo() : undefined,
+        hostInfo: this.hostEnvironment !== null && this.runtimeId !== null ? this.buildHostInfo() : undefined,
       },
     }))
     this.callbacks.onConnect(ws)
@@ -425,20 +450,21 @@ export class ConnectionManager {
 
   /**
    * 组装 auth ack 的 server 主机信息（desktop-remote-connect M1，RuntimeHostInfo）。
-   * 字段来源：hostname/platform/osVersion = node:os（transport 层合法内置，纯环境读）；
-   * protocolVersion = shared 契约常量（版本协商 server 侧回答）；appVersion / runtimeId
-   * = 组合根注入（见 ConnectionManagerOptions）；startedAt = 进程启动时刻
-   * （Date.now() - process.uptime()，展示用，不做跨机时序判定）。
-   * 调用约束：仅 runtimeId 非空时调用（裸跑不造残缺 hostInfo，见 auth 成功路径）。
+   * 字段来源：hostname/platform/osVersion = 组合根注入 hostEnvironment（node:os 环境读
+   * 留组合根，transport 层零 node:os 直用）；protocolVersion = shared 契约常量（版本协商
+   * server 侧回答）；appVersion / runtimeId = 组合根注入（见 ConnectionManagerOptions）；
+   * startedAt = 进程启动时刻（Date.now() - process.uptime()，展示用，不做跨机时序判定）。
+   * 调用约束：仅 runtimeId 与 hostEnvironment 双双注入时调用（裸跑不造残缺 hostInfo，
+   * 见 auth 成功路径）。
    */
   private buildHostInfo(): RuntimeHostInfo {
-    if (this.runtimeId === null) {
-      throw new Error('[runtime] buildHostInfo called without runtimeId (bare form must omit hostInfo)')
+    if (this.runtimeId === null || this.hostEnvironment === null) {
+      throw new Error('[runtime] buildHostInfo called without runtimeId/hostEnvironment (bare form must omit hostInfo)')
     }
     return {
-      hostname: hostname(),
-      platform: platform(),
-      osVersion: release(),
+      hostname: this.hostEnvironment.hostname,
+      platform: this.hostEnvironment.platform,
+      osVersion: this.hostEnvironment.osVersion,
       appVersion: this.appVersion,
       protocolVersion: REMOTE_PROTOCOL_VERSION,
       runtimeId: this.runtimeId,

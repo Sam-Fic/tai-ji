@@ -1,7 +1,8 @@
 /**
  * ConnectionManager 远程互连面单测（desktop-remote-connect M1，runtime 侧 Stream R）：
- * - auth ack 扩展 RuntimeHostInfo：字段来源逐项锚定（os 模块 / 组合根注入 / 契约常量），
- *   裸跑形态（无 runtimeId）不回传残缺 hostInfo
+ * - auth ack 扩展 RuntimeHostInfo：字段来源逐项锚定（组合根注入 hostEnvironment /
+ *   appVersion / runtimeId / 契约常量），注入数据源缺失（无 runtimeId 或无
+ *   hostEnvironment）不回传残缺 hostInfo
  * - WS 心跳：连续 2 次无 pong 断开；活连接（自动 pong）不受影响
  * - runtime.restart 受理：ack 帧（id 关联）+ 约定退出码受控退出；pre-auth 帧走丢弃策略；
  *   注入 onRestartRequested 时受控退出改经回调（组合根接 graceful shutdown 链）
@@ -11,7 +12,6 @@
  * 时序等待取最小可行值（项目测试规约）：心跳用例经 heartbeatIntervalMs 注入 10ms 节拍，
  * 生产缺省恒 10s（HEARTBEAT_INTERVAL_MS）；restart 退出延迟为生产常量 100ms（唯一等待）。
  */
-import { hostname, platform, release } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
@@ -26,6 +26,8 @@ import { ConnectionManager, type ConnectionManagerOptions } from '../connection-
 const SPAWN_TOKEN = 'f'.repeat(64)
 /** 测试注入的应用版本（与组合根注入形态同构，断言锚定透传）。 */
 const TEST_APP_VERSION = '9.9.9-test'
+/** 测试注入的主机环境（与组合根 node:os 解析形态同构，断言锚定透传）。 */
+const TEST_HOST_ENVIRONMENT = { hostname: 'test-host.example', platform: 'test-platform', osVersion: 'test-os-version' }
 /** 心跳测试节拍：3 个 tick 内可证明「连续 2 次无 pong → 断开」的最小值。 */
 const HEARTBEAT_TEST_INTERVAL_MS = 10
 
@@ -91,19 +93,20 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
   })
 
   describe('auth ack 扩展 RuntimeHostInfo', () => {
-    it('认证成功回执附完整 hostInfo（os 模块 / 注入值 / 契约常量逐字段锚定）', async () => {
+    it('认证成功回执附完整 hostInfo（hostEnvironment / appVersion / runtimeId / 契约常量逐字段锚定）', async () => {
       opened.push(await startManager(SPAWN_TOKEN, {
         runtimeId: 'test-runtime-id',
         appVersion: TEST_APP_VERSION,
+        hostEnvironment: TEST_HOST_ENVIRONMENT,
       }))
       const { authPayload } = await connectAndAuth(opened[0].port, SPAWN_TOKEN)
 
       expect(authPayload.ok).toBe(true)
       expect(authPayload.runtimeId).toBe('test-runtime-id')
       expect(authPayload.hostInfo).toEqual({
-        hostname: hostname(),
-        platform: platform(),
-        osVersion: release(),
+        hostname: TEST_HOST_ENVIRONMENT.hostname,
+        platform: TEST_HOST_ENVIRONMENT.platform,
+        osVersion: TEST_HOST_ENVIRONMENT.osVersion,
         appVersion: TEST_APP_VERSION,
         protocolVersion: REMOTE_PROTOCOL_VERSION,
         runtimeId: 'test-runtime-id',
@@ -125,6 +128,14 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       const { authPayload } = await connectAndAuth(opened[0].port, SPAWN_TOKEN)
 
       expect(authPayload).toMatchObject({ ok: true, runtimeId: null })
+      expect('hostInfo' in authPayload).toBe(false)
+    })
+
+    it('hostEnvironment 未注入（裸跑直起 runtime）→ 即使 runtimeId 在场也不回传 hostInfo（注入数据源缺失不造残缺）', async () => {
+      opened.push(await startManager(SPAWN_TOKEN, { runtimeId: 'test-runtime-id' }))
+      const { authPayload } = await connectAndAuth(opened[0].port, SPAWN_TOKEN)
+
+      expect(authPayload).toMatchObject({ ok: true, runtimeId: 'test-runtime-id' })
       expect('hostInfo' in authPayload).toBe(false)
     })
   })
