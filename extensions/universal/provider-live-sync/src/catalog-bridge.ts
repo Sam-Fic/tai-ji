@@ -23,12 +23,14 @@
  *   同步刷新前先经 `reconcile` 做一次**注册对账**：对当前 fresh 且尚未注册的
  *   provider 补 `registerProvider`（挂同一钩子）——覆盖「工厂期 expired / never-seen /
  *   损坏 → 运行中变 fresh」的跃迁；工厂返回后的注册直连注册表立即生效、无需
- *   /reload（PS-88）。
+ *   /reload（PS-88）。实例注册桥（instances-bridge.ts）经本桥的 `baseModels` 消费
+ *   同一份单拍计算作为后缀实例的模型源——两桥共用 R1 门与 session_start 对账拍，
+ *   单点约束不变（C-ext-32，包粒度白名单）。
  *
  * 失败路径映射（设计 §3.1 R1-R7，全部 fail-safe 降级不抛错）：
  * - R1 无 `TAIJI_AGENT_DATA_DIR`（原生 pi 用户）→ 入口返回 null，零文件访问、零注册；
  * - R2 缓存缺失记 debug / 损坏或不可读记 warn，两分支都按 never-seen 跳过注入；文件
- *   恢复后下一拍 tick 的注册对账重建注入（恢复路径不依赖重开会话）；
+ *   恢复后下一次 session_start 的注册对账重建注入（恢复路径不依赖重装扩展）；
  * - R3 fresh 条目缺 `api`/`baseUrl` 且同 id 无内置定义可继承 → 判据层已滤并回传
  *   `skipped`，本模块负责 warn 日志（保守档：只认同 id 继承，不从任意同 provider
  *   模型继承——兜底继承到的端点语义未经上游目录声明）；
@@ -84,8 +86,9 @@ type RefreshModelsContext = Parameters<NonNullable<ProviderConfig["refreshModels
  * `if (refreshed) { ...publish... }`——返回 undefined 即「本次不发布新列表」，注册表
  * 保留当前注入。R7 依赖的正是这个语义（宁可保留最后一份好快照，不因瞬时读失败清空
  * 可见集合），故钩子按实装语义声明，挂到 `ProviderConfig` 上时做一次显式断言。
+ * instances-bridge 的后缀实例钩子复用本类型（同款 undefined 语义）。
  */
-type RefreshModelsFn = (context: RefreshModelsContext) => Promise<ProviderModelConfig[] | undefined>;
+export type RefreshModelsFn = (context: RefreshModelsContext) => Promise<ProviderModelConfig[] | undefined>;
 
 // ──────────────────────── 缓存文件读取 ────────────────────────
 
@@ -385,6 +388,15 @@ export type CatalogOverlayBridge = {
    * 读取层已记 warn），已注册的由各自钩子按 R7 保留。
    */
   reconcile(): boolean;
+
+  /**
+   * 指定 provider 的当前可见模型集（instances-bridge 后缀实例的模型源）：重算单拍并返回
+   * 该 id 的注入集——fresh = 内置基线 ⊕ 缓存并集；expired / never-seen = 纯内置基线
+   * （R6 同款撤销语义，computeInjectionSet 对非 fresh 态恒回基线）；read-failed 或该 id
+   * 无计算结果 = null（调用方按 R7 保守语义处置：注册期退化内置快照，钩子期返回
+   * undefined 保留当前注入）。零网络：与钩子同一条 mtime 短路单拍计算路。
+   */
+  baseModels(providerId: string): ProviderModelConfig[] | null;
 };
 
 /**
@@ -415,6 +427,14 @@ export function injectCatalogOverlay(pi: ExtensionAPI): CatalogOverlayBridge | n
       const pass = runPass(state);
       if (pass.status === "read-failed") return false;
       return injectUnregistered(pi, state, pass.results);
+    },
+    baseModels: (providerId: string): ProviderModelConfig[] | null => {
+      const pass = runPass(state);
+      if (pass.status === "read-failed") return null;
+      // 计算集恒含「缓存键 ∪ 已注册」；查询两者之外的 id（实例桥指向了目录投喂从未
+      // 见过的 provider）属合法查询，按无注入返回（调用方退化内置快照）。
+      const result = pass.results.get(providerId);
+      return result === undefined ? null : toProviderModels(result.models);
     },
   };
 }
