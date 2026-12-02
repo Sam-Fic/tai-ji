@@ -112,9 +112,9 @@ catalog-bridge.ts:28-41）：
 
 | 挂点 | 职责边界（含降级行为） |
 |---|---|
-| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例省略 models 与 refreshModels（继承 base 动态定义，C1-1 官方形态）；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
+| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）+ refreshModels 钩子跟随；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
 | session_start 注册对账（reconcile，catalog-bridge 既有机制） | 对「工厂期未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同点触发零网络刷新（既有 provider-live-sync 加载时同步） |
-| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 仅附加段实例携带（pi 内置实例继承 base 定义随 base 刷新，无需自身钩子——K2 采纳 C1-1）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
+| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
 
 路径推导与 fail-safe：读侧入口判 `TAIJI_AGENT_DATA_DIR`（R1 形态：无该变量 = 原生 pi 用户 → 零文件访问、
 零注册，catalog-bridge.ts:29 同型）；同步读 API（工厂期同步工厂体内约束，catalog-bridge 同款，头注释
