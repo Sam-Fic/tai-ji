@@ -4,8 +4,8 @@
 
 运行前置：
 
-1. 先构建 runtime：`pnpm --filter @taiji/runtime run build`（产物 apps/electron/dist/runtime/index.cjs 是 gitignore 的构建产物；缺失时探针以 `RL-PROBE FAIL ... runtime 构建产物缺失` 退出 1）。
-2. 全部命令以任务仓根为 cwd。探针自带夹具：每个 runtime 实例落 mkdtemp 临时数据目录并显式注入 `TAIJI_AGENT_DATA_DIR`，端口由内核分配，不触碰真实数据目录；探针公共件在一切退出路径（含失败与未捕获异常）先清扫再退出，跑完后可用 `pgrep -fl "dist/runtime/index.cjs --remote-access"` 复核零残留。
+1. 先构建 runtime：`pnpm --filter @taiji/runtime run build`（构建产物落在 apps/electron/dist/runtime 之下，gitignore 不入库；缺失时探针以 `RL-PROBE FAIL ... runtime 构建产物缺失` 退出 1）。
+2. 全部命令以任务仓根为 cwd。探针自带夹具：每个 runtime 实例落 mkdtemp 临时数据目录并显式注入 `TAIJI_AGENT_DATA_DIR`，端口由内核分配，不触碰真实数据目录；探针公共件在一切退出路径（含失败与未捕获异常）先清扫再退出，跑完后可用 pgrep 按「remote-access」关键词复核零残留。
 3. 枝 case 需仓库依赖 `tsx` 与 `ws`（均已在 node_modules）。
 
 | 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 | 资源 |
@@ -20,7 +20,7 @@
 | B3 | 断线退避与终态：杀 runtime 后进 reconnecting 且 attempt 从 1 递增、代理仍监听；重连中远端重启显式失败且不回落本机；上游未就绪时带 id 的 RPC 回 upstream_unavailable；同端口换实例后重连成功且不触发迁移；存档 token 轮换热生效；重连遇令牌被拒进 failed 终态并迁回 | node --import tsx docs/remote-connect/probes/controller-e2e.mjs reconnect-backoff-terminal | exit:0;contains:RL-PROBE PASS controller-e2e/reconnect-backoff-terminal;contains:code=upstream_unavailable;contains:migrations=2 | main-gateway |  | 轻量 |  |  |
 | B4 | 非 remote 活跃时 rl:restart-runtime 委托本机重启：成功形态调用一次且远程相位不变；本机重启失败透传 ok:false 与真因 | node --import tsx docs/remote-connect/probes/controller-e2e.mjs restart-local-delegation | exit:0;contains:RL-PROBE PASS controller-e2e/restart-local-delegation | main-gateway |  | 轻量 |  |  |
 | B5 | 心跳 RTT：连上后 rttMs 入状态快照（非负数）并经状态推送到达；断开后清空 | node --import tsx docs/remote-connect/probes/controller-e2e.mjs rtt-ping | exit:0;contains:RL-PROBE PASS controller-e2e/rtt-ping;contains:RTT 心跳 | main-gateway |  | 轻量 |  |  |
-| B6 | 外观静态扫描：基准原型 docs/remote-connect/baseline/taiji-remote-connect-prototype.html（七屏）的关键选择器与契约文案（空态 CTA / 状态条 / 对话框两字段 / 四步进度 / 身份卡 / 错误态 / 设置页三卡 / 安全警示 / 「新增」小标）在实现源码中逐一有对应锚 | node --import tsx docs/remote-connect/probes/appearance-static-scan.mjs | exit:0;contains:RL-PROBE PASS appearance-static-scan;contains:baseline=docs/remote-connect/baseline/taiji-remote-connect-prototype.html | renderer-ui |  | 轻量 |  |  |
+| B6 | 外观静态扫描：基准原型 docs/remote-connect/baseline/taiji-remote-connect-prototype.html（七屏）的关键选择器与契约文案（空态 CTA / 状态条 / 对话框两字段 / 四步进度 / 身份卡 / 错误态 / 设置页三卡 / 安全警示 / 「新增」小标）在实现源码中逐一有对应锚 | node --import tsx docs/remote-connect/probes/appearance-static-scan.mjs | exit:0;contains:RL-PROBE PASS appearance-static-scan;contains:baseline=docs/remote-connect/baseline | renderer-ui |  | 轻量 |  |  |
 | B7 | 连接串编解码：format→parse 往返、parse→format 恒等、域名 host、11 类非法输入整串拒绝（坏前缀 / http 形态 / 缺段 / 大写 token / 位数不足 / 非 hex / 端口越界 / 缺端口 / 缺 host / 空串）、IPv6 括号形式按登记取舍拒绝 | node --import tsx docs/remote-connect/probes/parse-connection-string.mjs | exit:0;contains:RL-PROBE PASS parse-connection-string | shared-contracts |  | 轻量 |  |  |
 | B8 | 静态边界：CSP connect-src 原值未放宽；分支未改 packages/renderer/index.html；renderer 远程连接源码无出站 WS 字面量；preload 暴露的 rl 方法面恰为 8 个且无额外 rl* 方法 | node --import tsx docs/remote-connect/probes/static-boundary.mjs | exit:0;contains:RL-PROBE PASS static-boundary | security-boundary |  | 轻量 |  |  |
 
@@ -28,7 +28,7 @@
 
 D1 出卷时（HEAD 401af9346）B1、B2、B3、B5 为红，根因是两处实现缺陷（F1 hostInfo 契约漂移、F2 握手清理未捕获异步 error）与一处探针竞态；D2 核实期间修复（提交 0349b1924），D2 乙路核实另发现 renderer 一腿恢复缺口（上游断开关下游致 core ws-client 停在 failed 终态），修复为「下游跨上游重启保持连接」（提交 96d1ce482）。当前 HEAD 全部 13 条 case 绿（T1-T5、B1-B8）。
 
-修剪（prune）波次 1 落地（提交 1e748f24e，处置表见 .run/tree-plant/rl-m1/prune-findings.json：34 fixed / 26 registered）后复测：13 条 case 全绿 + 官方门禁全绿（pre-merge 类型与 lint）；34 条 fixed 的复现探针全部转绿（NOT-REPRODUCED / PASS，退出码 0），26 条 registered 为登记裁决项、不要求转绿。
+修剪（prune）波次 1 落地（提交 1e748f24e 起三个提交；处置表随 tree-plant 运行记录落盘：fixed 40 / registered 27，完成证明携带发现摘要）后复测：13 条 case 全绿 + 官方门禁全绿（pre-merge 类型与 lint）；34 条 fixed 的复现探针全部转绿（NOT-REPRODUCED / PASS，退出码 0），26 条 registered 为登记裁决项、不要求转绿。
 
 定向复审（D4）发现 5 条（R-复审-1..5，波次 2 修复）：备份位 FIFO 挂起、空 hostname 落档降级整表、api.md 父目录权限声明过期、detachUpstream 对哑端残留 CLOSING、p2-2b 判定界不可判别——全部修复（记账挂起面收窄到唯一副本位、空值回退 host、文档改为「新建时 0700」、作废 socket 一律 terminate、p2-2b 收敛界取注入超时使超时/断开形态可判别），单测 +3 条（副本位 FIFO、archive 记账语义、detach terminate）。
 

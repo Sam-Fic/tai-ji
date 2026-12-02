@@ -19,7 +19,7 @@
 
 入参判据（apps/electron/main/remote-link/validators.ts）：host 为非空字符串且不含空白、冒号、斜杠，另有 253 字符长度上界（RFC 1035 域名最大表示长度）；name / recordId / id 非空且 ≤100 字符；port 为 1 到 65535 的整数；token 匹配 `/^[0-9a-f]{64}$/`（与 server 侧 remote token 生成判据同源）。
 
-## 2. preload 桥（apps/electron/preload/preload.ts，electronAPI 新增 8 个方法）
+## 2. preload 桥（ apps/electron/preload/preload.ts，electronAPI 新增 8 个方法）
 
 | 方法 | 签名 |
 |---|---|

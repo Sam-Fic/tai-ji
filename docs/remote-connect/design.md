@@ -32,9 +32,9 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 
 | 问 | 答 | 证据 |
 |---|---|---|
-| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 三处：其一，移除主机记录会删除存档条目并原子覆盖存档文件（apps/electron/main/remote-link/host-store.ts:253）；其二，runtime.restart 使 server 端 runtime 进程以 193 退出（packages/runtime/src/transport/connection-manager.ts 的 handleRuntimeRestart），该 runtime 上的全部连接随之断开，supervisor 重新拉起；其三，目标迁移触发已加载窗口的 reload（apps/electron/main/main.ts 的 onTargetMigration 注入），renderer 内存态被丢弃。来源原句：「runtime.restart / runtime.status RPC（已裁决：进 M1）」 |
-| ② 有没有并发或共享状态？ | 有 | RemoteLinkController 的相位状态机被三类来源并发驱动：上游 ws 事件回调、重连 / 心跳 / ack 定时器、IPC 操作（apps/electron/main/remote-link/controller.ts:133 的 opChain 串行队列与 generation 代数）；代理的下游连接池共享单条上游（apps/electron/main/remote-link/proxy-server.ts:82）；主机存档为内存表 + 盘上文件（apps/electron/main/remote-link/host-store.ts:107）；server 端每连接一个心跳计时器（packages/runtime/src/transport/connection-manager.ts 的 heartbeatCleanups） |
-| ③ 有没有不可信输入或外部进程输出？ | 有 | 五类：renderer 经 IPC 传入的 unknown 载荷（apps/electron/main/remote-link/validators.ts:64）；远端 runtime 的 ws 帧（auth.result、runtime.restart.ack）；剪贴板连接串文本（parseConnectionString）；盘上存档内容（损坏容错分支 apps/electron/main/remote-link/host-store.ts:145）；runtime 子进程退出码（classifyRuntimeExit） |
+| ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 三处：其一，移除主机记录会删除存档条目并原子覆盖存档文件（见 apps/electron/main/remote-link/host-store.ts:253）；其二，runtime.restart 使 server 端 runtime 进程以 193 退出（ packages/runtime/src/transport/connection-manager.ts 的 handleRuntimeRestart），该 runtime 上的全部连接随之断开，supervisor 重新拉起；其三，目标迁移触发已加载窗口的 reload（ apps/electron/main/main.ts 的 onTargetMigration 注入），renderer 内存态被丢弃。来源原句：「runtime.restart / runtime.status RPC（已裁决：进 M1）」 |
+| ② 有没有并发或共享状态？ | 有 | RemoteLinkController 的相位状态机被三类来源并发驱动：上游 ws 事件回调、重连 / 心跳 / ack 定时器、IPC 操作（见 apps/electron/main/remote-link/controller.ts:133 的 opChain 串行队列与 generation 代数）；代理的下游连接池共享单条上游（见 apps/electron/main/remote-link/proxy-server.ts:82）；主机存档为内存表 + 盘上文件（见 apps/electron/main/remote-link/host-store.ts:107）；server 端每连接一个心跳计时器（ packages/runtime/src/transport/connection-manager.ts 的 heartbeatCleanups） |
+| ③ 有没有不可信输入或外部进程输出？ | 有 | 五类：renderer 经 IPC 传入的 unknown 载荷（见 apps/electron/main/remote-link/validators.ts:64）；远端 runtime 的 ws 帧（auth.result、runtime.restart.ack）；剪贴板连接串文本（parseConnectionString）；盘上存档内容（损坏容错分支 apps/electron/main/remote-link/host-store.ts:145）；runtime 子进程退出码（classifyRuntimeExit） |
 
 ①有，按流程选择规则走 full 流程（五类 gate + 修剪轮 + 四文档）。风险方向：破坏性操作集中在 restart 与 reload 两条链，并发风险集中在状态机的代数失效，不可信输入集中在 ws 上游帧与 IPC 载荷。
 
@@ -79,7 +79,7 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 
 下列论据只登记不核实；逐条核实与三分类（事实 / 推断 / 虚构）由下一环节在 fact-check.md 完成。D1 顺读线索写在括号内，不是核实证据。
 
-- A1 桌面 renderer 的 CSP `connect-src 'self' ws://localhost:*` 硬编码，禁止连任何非 localhost 的 WS（packages/renderer/index.html:37）——方案 B「CSP 零改动」与方案 A「必须放宽 CSP」同时成立的前提。
+- A1 桌面 renderer 的 CSP `connect-src 'self' ws://localhost:*` 硬编码，禁止连任何非 localhost 的 WS（见 packages/renderer/index.html:37）——方案 B「CSP 零改动」与方案 A「必须放宽 CSP」同时成立的前提。
 - A2 桌面 renderer 恒走本地：`resolveConnectionMode` 按 ipc 是否注入裁决，桌面壳无条件注入——远程模式下 renderer 仍连 ws://localhost:<代理端口>，core 装配层零改动（设计文档现状基线）。
 - A3 runtime 是纯 Node 程序，可脱离 Electron 以 `--remote-access --port` 裸跑——全部实机 case 与 taiji-server 形态 B 的前提（T1 至 T5 以此起动）。
 - A4 server 侧鉴权只认 token 不认客户端形态（connection-manager 的 isAcceptedToken）——任意 WS 客户端可连，main 作客户端无需 server 侧放行改动。
@@ -90,14 +90,14 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 - A9 supervisor 退出分类 `classifyRuntimeExit` 可新增 requested-restart，优先级在 suppressed 之后——stopping 或 before-quit 在场时维持 suppressed，避免双 spawn。
 - A10 `REMOTE_TOKEN_HEX64` 判据与 server 侧 remote token 生成判据同源，validators 与 parseConnectionString 复用它——防「能保存、连不上」的判据分叉。
 - A11 `atomicWriteJsonFile` 支持 mode 与 fsync 选项——存档 0600 + fsync 原子落盘的前提（apps/electron/main/utils/atomic-write-json.ts）。
-- A12 auth.result 的 hostInfo 为嵌套形态（payload.hostInfo）且这是协议 SSOT（packages/shared/src/protocol.ts 的 ServerMessageMapBase「auth.result」条目）；runtime 按嵌套发送（packages/runtime/src/transport/connection-manager.ts:365）。main 侧 controller 却读平铺形态（apps/electron/main/remote-link/frames.ts:44）——实机探针复现首连必败（缺陷发现 F1）。
-- A13 ws 的 `close()` 在连接尚未建立时触发 abortHandshake 并异步派发 error 事件（「WebSocket was closed before the connection was established」）；controller 的 terminateQuietly 先移除全部监听再 close，error 无人接住成为未捕获异常（apps/electron/main/remote-link/controller.ts:695）——握手超时路径可致 main 进程未捕获异常（缺陷发现 F2，实机探针复现）。
-- A14 controller 单测替身发送平铺 hostInfo（apps/electron/main/test/fake-remote-runtime.ts:76），与 controller 期望一致、与真实 runtime 不一致——「单测全绿、实机首连必败」的根因；替身未从真实源生成。
+- A12 auth.result 的 hostInfo 为嵌套形态（payload.hostInfo）且这是协议 SSOT（ packages/shared/src/protocol.ts 的 ServerMessageMapBase「auth.result」条目）；runtime 按嵌套发送（见 packages/runtime/src/transport/connection-manager.ts:365）。main 侧 controller 却读平铺形态（见 apps/electron/main/remote-link/frames.ts:44）——实机探针复现首连必败（缺陷发现 F1）。
+- A13 ws 的 `close()` 在连接尚未建立时触发 abortHandshake 并异步派发 error 事件（「WebSocket was closed before the connection was established」）；controller 的 terminateQuietly 先移除全部监听再 close，error 无人接住成为未捕获异常（见 apps/electron/main/remote-link/controller.ts:695）——握手超时路径可致 main 进程未捕获异常（缺陷发现 F2，实机探针复现）。
+- A14 controller 单测替身发送平铺 hostInfo（见 apps/electron/main/test/fake-remote-runtime.ts:76），与 controller 期望一致、与真实 runtime 不一致——「单测全绿、实机首连必败」的根因；替身未从真实源生成。
 - A15 ADR-0190 时间阈值判死禁令与白名单①（远程网络调用超时）：controller 的连接 / 握手 / ack 超时与两侧心跳属白名单；断线退避重连（不限次）是否属禁令中的「退避自动恢复」需裁决。
 - A16 ADR-0122 事实驱动原则第 ⑦ 条（内核不建自动重试 / 自动恢复）与项目规则「runtime 意外退出不自动重启」：requested-restart 的自动重新拉起以用户请求为前提，是否构成回潮需裁决。
 - A17 e2e 登记表的看护目录（scope 前缀与资产族目录）不含 docs/——探针落 docs/remote-connect/probes/ 不触发暂存登记门禁（docs/testing/e2e-map.json）。
 - A18 全仓 lint（`eslint .`）覆盖 docs/ 下的 .mjs（根 ignores 未排除 docs/）——探针须 lint 干净（D1 顺读线索：对探针目录跑 eslint 退出码 0）。
-- A19 runtime 构建产物 apps/electron/dist/runtime/index.cjs 是 gitignore 的构建产物——T1 至 T5 运行前须 `pnpm --filter @taiji/runtime run build`；缺产物时五条全红。
+- A19 runtime 构建产物落在 apps/electron/dist/runtime 之下（gitignore 不入库） 的构建产物——T1 至 T5 运行前须 `pnpm --filter @taiji/runtime run build`；缺产物时五条全红。
 - A20 设计原句的 hostInfo 字段 `uptime` 与实现的 `startedAt` 不一致——需裁决以哪边为准。
 - A21 设计原句「主机管理列表（在线/离线状态、最后连接时间、编辑/移除）」中的在线 / 离线状态在设置页未实现（列表行只有最后连接时间）——需裁决是否属 M1。
 - A22 设计原句「服务端「远程访问」面板新增「复制连接串」」既不在范围裁决的 M1 清单、也不在裁剪清单，分支未改该面板——边界歧义，需裁决。
@@ -181,10 +181,10 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 - packages/runtime/src/services/
 - packages/shared/src/constants.ts
 - extensions/
-- docs/design.md
-- docs/acceptance.md
-- docs/api.md
-- docs/fact-check.md
+- docs/remote-connect/design.md
+- docs/remote-connect/acceptance.md
+- docs/remote-connect/api.md
+- docs/remote-connect/fact-check.md
 
 | 枝名 | 目标 | 依赖 | case |
 |---|---|---|---|

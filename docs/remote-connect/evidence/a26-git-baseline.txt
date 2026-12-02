@@ -1,0 +1,43 @@
+### A26 · git rev-parse
+0349b1924
+f80559fab
+
+### git merge-base dev-0.13.8 HEAD
+58ce8429cb74f3aaa50cbbda13c31812daf5e6ba
+merge-base --is-ancestor dev-0.13.8 HEAD exit=1
+
+### git log --oneline dev-0.13.8..HEAD  (分支独有提交)
+0349b1924 fix(electron): align hostInfo wire parsing with server shape, quiet-terminate async error
+401af9346 fix(electron): reload-driven target migration for local<->remote switching
+0ef612659 feat(electron): RuntimeLink controller, local proxy, host store for M1
+e2c7e92de feat(renderer): remote-link connect UI for desktop remote connect M1
+9b3615cee feat(runtime): remote-link protocol increments for desktop remote connect M1
+6d07673d4 feat(shared): add remote-link contracts for desktop remote connect M1
+
+### git log --oneline HEAD..dev-0.13.8  (dev 独有提交 = dev 领先分支)
+f80559fab fix(subagents): enforce tool boundaries and collect workflow roots
+
+### git rev-list --left-right --count dev-0.13.8...HEAD
+1	6
+(左=dev 独有, 右=分支独有)
+
+### git diff --name-only dev-0.13.8...HEAD | wc -l   (合并基为基线的分支真实改动)
+      63
+
+### git diff --name-only dev-0.13.8..HEAD | wc -l   (两点 diff，混入 dev 侧)
+      73
+
+### git diff --name-only HEAD...dev-0.13.8 | wc -l   (dev 侧独有改动)
+      10
+
+### git diff --name-only HEAD...dev-0.13.8  (dev 侧独有改动清单)
+extensions/universal/pending-notifications/src/__tests__/collect-results.test.ts
+extensions/universal/pending-notifications/src/__tests__/pending-notifications.test.ts
+extensions/universal/pending-notifications/src/index.ts
+extensions/universal/pending-notifications/src/state.ts
+extensions/universal/subagent-workflow/src/host/__tests__/pi-host.test.ts
+extensions/universal/subagent-workflow/src/host/pi-host.ts
+packages/subagent-core/src/execution/__tests__/finalize-record.test.ts
+packages/subagent-core/src/execution/notify/notify-host.ts
+packages/subagent-core/src/execution/persistence/finalize-record.ts
+packages/subagent-core/src/execution/service/workflow-dispatch.ts
