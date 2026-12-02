@@ -46,8 +46,10 @@ export class TailReaderFileIndex {
 
   readOrdinals(filePath: string | undefined, alias: ReadonlyMap<string, string>): ReadonlyMap<string, number> {
     if (!this.ordinalComplete && filePath !== undefined) {
-      readTailFileEntryOrdinals(filePath, alias, this.ordinalByEntryId)
-      this.ordinalComplete = true
+      // [prune RV-9] 读失败时不完整序号表不得标 complete——标了就把「读失败折叠成空表」
+      // 固化（后续调用不再重试，按表标注的 ordinal 静默缺行）；保持不完整，下一调用重试。
+      const complete = readTailFileEntryOrdinals(filePath, alias, this.ordinalByEntryId)
+      if (complete) this.ordinalComplete = true
     }
     return this.ordinalByEntryId
   }

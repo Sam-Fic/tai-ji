@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
 import { resolveNoticeDisplay } from '@taiji/shared'
@@ -12,7 +12,7 @@ type ReloadCustomEntry = Parameters<typeof backfillConvertedSegments>[1][number]
 import { applyEntryEndTimes } from '../../infra/pi/session-entry-mapper.js'
 import { backfillConvertedSegments } from '../../infra/pi/entry-tree-builder.js'
 import type { InflightTracker } from './event-interpreter-inflight-tracker.js'
-import { countUserTurns, isRecord, readTailFileEntries, selectActiveEntries, selectActiveEntriesFromLeaf, selectWindowEntries, type TailFileEntry, type TailLine } from './tail-reader-file.js'
+import { countUserTurns, isRecord, readRegularFileSync, readTailFileEntries, selectActiveEntries, selectActiveEntriesFromLeaf, selectWindowEntries, type TailFileEntry, type TailLine } from './tail-reader-file.js'
 import { lineMatchesPending, type PendingConfirm } from './tail-reader-frame.js'
 import type { TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
 
@@ -72,14 +72,21 @@ const sidecarCache = new Map<string, SidecarCacheEntry>()
  * segments.json sidecar 同步读取（快照装配段无 await）。文件缺失/损坏 → null（user 气泡
  * 全降级为纯文本，与 history-reader 异步路径同语义）。mtime 一并返回作缓存新鲜度 token。
  * [prune C7-9] 损坏降级不再静默：首次遇到该文件版本时落一条 warn（含路径与错误类）。
+ * [prune RV-1] 常规文件守卫（与 B5-1 同构漏口封堵）：路径是渲染端可控输入，被 FIFO /
+ * 设备 / 目录占位时直接 readFileSync 会在 open 处阻塞事件循环——stat 判型 + 经
+ * readRegularFileSync（O_NONBLOCK 打开 + fstat 复核）读取，非常规文件降级 null + warn。
  */
 export function readSegmentsSidecarSync(sessionId: string): { metadata: SegmentsMetadataFile | null; mtime: number } {
   if (!isPiSessionId(sessionId)) return { metadata: null, mtime: 0 }
   const filePath = join(getAttachmentsDir(sessionId), 'segments.json')
-  let stat: { mtimeMs: number; size: number }
+  let stat: { mtimeMs: number; size: number; isFile(): boolean }
   try {
     stat = statSync(filePath)
   } catch {
+    return { metadata: null, mtime: 0 }
+  }
+  if (!stat.isFile()) { // PRUNE4-RV1-SIDECAR-REGULAR-GUARD
+    console.warn(`[tail-reader] segments sidecar is not a regular file, user bubble segments degraded to plain text path=${filePath}`)
     return { metadata: null, mtime: 0 }
   }
   const cached = sidecarCache.get(filePath)
@@ -89,12 +96,13 @@ export function readSegmentsSidecarSync(sessionId: string): { metadata: Segments
   let parsed: SegmentsMetadataFile | null = null
   let warnReason: string | undefined
   try {
-    const value: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
+    const value: unknown = JSON.parse(readRegularFileSync(filePath)) // PRUNE4-RV1-SIDECAR-REGULAR-GUARD
     if (isRecord(value) && Array.isArray(value['entries'])) parsed = value as unknown as SegmentsMetadataFile
     else warnReason = 'shape-invalid (entries array missing)'
   } catch (error) {
     // [prune C7-9] user 气泡结构化段整体降级为纯文本是可观察的数据损失，必须留痕：
     // warn 一次性（同一 (mtime,size) 只报一次，见上方缓存命中分支），含路径与错误类。
+    // [prune RV-1] 非常规文件占位（stat→open 窗口置换）同样走本降级，不阻塞事件循环。
     warnReason = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
   }
   if (warnReason !== undefined) {
@@ -224,10 +232,14 @@ function applyReloadTransforms(messages: Message[], window: readonly TailFileEnt
 export class TailReaderFileSnapshotCache {
   private key: string | undefined
   private value: TailReaderFileSnapshot | undefined
+  /** [prune RV-2] 断链诊断与值同缓存：命中态返回缓存期装配的断链（否则缓存命中的装配
+   * 看不到 chainBreak，回收门会误判「无断链」而基于坍缩窗口回收记录）。 */
+  private chainBreak: { entryId: string; parentId: string } | undefined
 
   clear(): void {
     this.key = undefined
     this.value = undefined
+    this.chainBreak = undefined
   }
 
   /**
@@ -269,7 +281,7 @@ export class TailReaderFileSnapshotCache {
       query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
       query?.includeOversizeBodies === true,
     ])
-    if (key === this.key && this.value !== undefined) return { value: this.value }
+    if (key === this.key && this.value !== undefined) return { value: this.value, chainBreak: this.chainBreak } // PRUNE4-RV2-CHAINBREAK-IN-CACHE
     const leafEntryId = query?.leafEntryId === undefined ? source.tailEntryId ?? null : query.leafEntryId
     const fileRead = readTailFileEntries(source.filePath, source.cursor, query?.includeOversizeBodies === true)
     if (fileRead.readFailed !== undefined) {
@@ -296,6 +308,17 @@ export class TailReaderFileSnapshotCache {
         if (raw === undefined) continue
         try {
           const parsed: unknown = JSON.parse(raw)
+          // [prune RV-4] B4-2 形状校验的同构补口：按需解析的行与 scanTailLine inline 分支
+          // 同守卫——message 行 message 缺失 / null / role 非字符串 / id 非字符串时按畸形行
+          // 处理（有界跳过 + warn，不进 replayEntries → applyEntry），伪造超阈值行不得让
+          // session.history 抛 TypeError。
+          if (isRecord(parsed) && parsed['type'] === 'message') { // PRUNE4-RV4-OVERSIZE-SHAPE-GUARD
+            const message = parsed['message']
+            if (!isRecord(message) || typeof message['role'] !== 'string' || typeof parsed['id'] !== 'string') {
+              console.warn(`[tail-reader] oversize line skipped malformed message shape ordinal=${item.ordinal} path=${source.filePath ?? 'unknown'}`)
+              continue
+            }
+          }
           if (isRecord(parsed)) item.entry = parsed
         } catch {
           item.entry = undefined
@@ -332,6 +355,7 @@ export class TailReaderFileSnapshotCache {
       leafEntryId,
       windowStartOrdinal: window[0]?.ordinal ?? 0,
     }
+    this.chainBreak = selection.chainBreak
     return { value: this.value, chainBreak: selection.chainBreak }
   }
 }
@@ -353,14 +377,22 @@ export function tailReaderPendingMessages(pendingConfirm: readonly PendingConfir
   return messages
 }
 
+/**
+ * 全文件序号表补扫（[prune RV-9]）：返回 false = 读失败（序号表不完整且不得标 complete，
+ * 下一调用重试）；true = 表完整。旧实现丢弃 readFailed 并让调用方把不完整序号表标
+ * ordinalComplete——读失败被折叠成「空序号表」，后续按表标注的 ordinal 静默缺行。
+ */
 export function readTailFileEntryOrdinals(
   filePath: string,
   alias: ReadonlyMap<string, string>,
   target: Map<string, number>,
-): void {
-  for (const entry of readTailReaderEntriesSince(filePath, Number.MAX_SAFE_INTEGER, alias, -1, false)) {
+): boolean {
+  const read = readTailReaderEntriesSince(filePath, Number.MAX_SAFE_INTEGER, alias, -1, false) // PRUNE4-RV9-DUMP-READFAILED
+  if (read.readFailed !== undefined) return false
+  for (const entry of read.entries) {
     target.set(entry.entryId, entry.ordinal)
   }
+  return true
 }
 
 export function buildTailReaderSnapshot(
@@ -410,26 +442,34 @@ export function buildTailReaderSnapshot(
   }
 }
 
+/**
+ * 游标前缀段确认序列读出（[prune RV-9]）：`readFailed` 在场 = 本次读失败，`entries` 不得
+ * 当「空确认序列」用——调用方必须走读失败处置（session.logDump 回错误形态、序号表不标
+ * complete），不得把读失败折叠成成功空形态。
+ */
 export function readTailReaderEntriesSince(
   filePath: string | undefined,
   cursor: number,
   alias: ReadonlyMap<string, string>,
   fromOrdinal: number,
   activeOnly = true,
-): ConfirmedEntry[] {
-  const fileEntries = readTailFileEntries(filePath, cursor).entries
-  const selection = activeOnly ? selectActiveEntries(fileEntries) : { entries: fileEntries }
+): { entries: ConfirmedEntry[]; readFailed?: string } {
+  const fileRead = readTailFileEntries(filePath, cursor)
+  if (fileRead.readFailed !== undefined) return { entries: [], readFailed: fileRead.readFailed }
+  const selection = activeOnly ? selectActiveEntries(fileRead.entries) : { entries: fileRead.entries }
   const entries = selection.entries
-  return entries
-    .filter((item) => item.ordinal > fromOrdinal)
-    .map((item) => {
-      const key = alias.get(item.entryId)
-      return {
-        ordinal: item.ordinal,
-        entryId: item.entryId,
-        ...(key !== undefined ? { key } : {}),
-        ...(item.entry !== undefined ? { entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']> } : {}),
-        ...(item.type !== undefined ? { type: item.type } : {}),
-      }
-    })
+  return {
+    entries: entries
+      .filter((item) => item.ordinal > fromOrdinal)
+      .map((item) => {
+        const key = alias.get(item.entryId)
+        return {
+          ordinal: item.ordinal,
+          entryId: item.entryId,
+          ...(key !== undefined ? { key } : {}),
+          ...(item.entry !== undefined ? { entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']> } : {}),
+          ...(item.type !== undefined ? { type: item.type } : {}),
+        }
+      }),
+  }
 }

@@ -47,6 +47,11 @@ export interface TailReaderDump { // oe-exempt:20261202:framework:诊断导出�
   pathVersion: PathVersion
   leafEntryId: string | null
   confirms: ConfirmedEntry[]
+  /**
+   * [prune RV-9] 本次导出期间的文件读失败信号（在场 = 读失败）：confirms 不完整，调用方
+   * 必须回错误形态（session_log_unreadable），不得把空 confirms 当「确认序列为空」。
+   */
+  readFailed?: string
   pending: Message[]
   aliases: Array<{ entryId: string; key: string }>
   notices: NoticeRecord[]

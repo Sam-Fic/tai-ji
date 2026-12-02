@@ -166,6 +166,7 @@
   "packages/runtime/src/services/session/__tests__/session-delivery-commands.test.ts",
   "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave1.test.ts",
   "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
+  "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts",
   "packages/runtime/src/services/session/__tests__/user-key-registry.test.ts",
   "packages/runtime/src/services/session/__tests__/session-delivery-edit.test.ts",
   "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts",

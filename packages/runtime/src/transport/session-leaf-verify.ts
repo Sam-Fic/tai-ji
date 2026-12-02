@@ -130,6 +130,14 @@ export async function verifySessionLeafAfterReply(
     checkIdentity: false,
   })
   if (rebuilt === undefined) return
+  // [prune RV-8] 导航重建遇读失败走单一降级出口（B5-2/C7-1 同一口径）：持有上一良好快照
+  // （不广播、不推空快照）+ warn——bumpPathVersion 已清空快照缓存时，重建读失败会装配出
+  // 「messages:[] + known-empty」形态，被剥掉 readFailed 后当成功快照广播会让 core 按
+  // 规则 1 整体清空对话流。恢复可读后的下次快照由正常路径收敛。
+  if (rebuilt.readFailed !== undefined) { // PRUNE4-RV8-REBUILD-READFAILED-HOLD
+    console.warn('[chat-log] leaf-verify rebuild hit a read failure; synchronous snapshot retained', { sessionId, error: rebuilt.readFailed })
+    return
+  }
   deps.publish(sessionId, {
     type: 'session.snapshot',
     payload: buildSessionSnapshotReply(sessionId, rebuilt),

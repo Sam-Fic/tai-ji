@@ -131,9 +131,11 @@ export class AttachmentStore {
    * → 后者覆盖前者（按 clientUuid 去重）；defer 条目按 deferEntryId 同款去重（flush
    * 重试重提交同条目 → 覆盖）。两条 key 空间互斥（直发链 u-<uuid> / defer 链裸 uuid），
    * 写入方二选一——按写入方自己的 key 匹配，不交叉。
+   * [prune RV-10] 返回 evicted（本次写入淘汰的最旧条目数，0 = 无淘汰）——RPC 回执据此
+   * 带原因字段；写失败仍 throw（handler sendError）。
    * atomic 写（tmp + rename），Windows EPERM/ENOTEMPTY 兜底 unlink+retry（原样搬自 main，TC3 零削弱）。
    */
-  async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void> {
+  async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }> {
     if (!sessionId) throw new Error('write-segments-metadata requires non-empty sessionId')
     try {
       // [prune B6-3] 写入侧上界（对齐 notice.append 预算形态）：sidecar 是渲染端可控输入，
@@ -166,13 +168,22 @@ export class AttachmentStore {
       const idx = entry.deferEntryId !== undefined
         ? file.entries.findIndex((e) => e.deferEntryId === entry.deferEntryId)
         : file.entries.findIndex((e) => e.clientUuid !== undefined && e.clientUuid === entry.clientUuid)
-      if (idx < 0) {
-        if (file.entries.length >= SEGMENTS_SIDECAR_MAX_ENTRIES) {
-          throw new Error(`write-segments-metadata sidecar exceeds ${SEGMENTS_SIDECAR_MAX_ENTRIES} entries`)
+      // [prune RV-10] 上界失败形态从「静默永久降级」改为 drop-oldest 淘汰：满 512 条 /
+      // 4MB 后的新条目不再恒被拒绝（客户端 fire-and-forget，拒绝 = 用户零可见信号、此后
+      // 全部结构化消息重载退化纯文本），而是从最旧条目起淘汰到新条目可写入，warn 一次
+      // （含淘汰原因与条数）；RPC 回执带 evicted 原因字段。badge 语义影响（最旧结构化段
+      // 不再重放）在 api.md「配置」节 segments sidecar 行声明。
+      let evicted = 0
+      if (idx < 0) { // PRUNE4-RV10-SIDECAR-DROP-OLDEST
+        const bytesOf = (e: SegmentsMetadataEntry): number => Buffer.byteLength(JSON.stringify(e), 'utf8')
+        while (file.entries.length >= SEGMENTS_SIDECAR_MAX_ENTRIES
+          || file.entries.reduce((sum, e) => sum + bytesOf(e), 0) + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
+          if (file.entries.length === 0) break
+          file.entries.shift()
+          evicted += 1
         }
-        const totalBytes = file.entries.reduce((sum, e) => sum + Buffer.byteLength(JSON.stringify(e), 'utf8'), 0)
-        if (totalBytes + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
-          throw new Error(`write-segments-metadata sidecar exceeds ${SEGMENTS_SIDECAR_MAX_BYTES} bytes`)
+        if (evicted > 0) {
+          console.warn(`[session-service] segments sidecar cap reached; dropped ${evicted} oldest entr${evicted === 1 ? 'y' : 'ies'} (reason=sidecar-cap-drop-oldest, limits entries=${SEGMENTS_SIDECAR_MAX_ENTRIES}/bytes=${SEGMENTS_SIDECAR_MAX_BYTES}) sid=${sessionId}`)
         }
       }
       if (idx >= 0) file.entries[idx] = entry
@@ -195,6 +206,7 @@ export class AttachmentStore {
           throw retryErr
         }
       }
+      return { evicted }
     } catch (err) {
       console.error('[session-service] writeSegmentsMetadata failed:', err)
       throw new Error('write-segments-metadata failed')

@@ -50,10 +50,21 @@ export class TailReader {
   private trackerFloorOrdinal: number | undefined
   /**
    * [prune B5-3] 已处置过的活跃路径断链签名（entryId->parentId）：同一断链状态只 warn +
-   * 递增一次 pathVersion，防持久断链随每张快照把 n 逐请求推高。文件恢复连续或断点换位
-   * （签名变化）后重新处置。
+   * 递增一次 pathVersion，防持久断链随每张快照把 n 逐请求推高。文件恢复连续（装配无
+   * chainBreak，[prune RV-6] 清签名）或断点换位（签名变化）后重新处置。
    */
   private handledChainBreak: string | undefined
+  /**
+   * [prune RV-2] A2-4 回收三条件的判定状态：① 已文件确认 = afterOrdinal ≤ 确认前沿
+   * （配对 / 直通确认推进）；② 已被至少一张快照携带 = 成功形态装配时登记的记录键集。
+   * ③（ordinal < 默认快照窗口下界）在回收点用默认装配结果判（reclaimEligible 门：
+   * 断链 / 导航 / 显式查询窗口的装配不下界回收）。三条件同时成立才可回收——确认前沿
+   * 推进本身不再触发回收（旧实现切回快照不再携带提示/变更集记录，破 api.md 对账表
+   * 「同 runtime 生命周期可得」与 F-R3）。
+   */
+  private confirmedFrontierOrdinal = -1
+  private readonly snapshotCarriedNoticeKeys = new Set<string>()
+  private readonly snapshotCarriedFileChangeKeys = new Set<string>()
   private readonly skippedMalformedOrdinals = new Set<number>()
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: TailLine[] = []
@@ -94,6 +105,9 @@ export class TailReader {
   private resetForFileRestart(): void {
     this.notices.clear()
     this.fileChanges.clear()
+    this.snapshotCarriedNoticeKeys.clear()
+    this.snapshotCarriedFileChangeKeys.clear()
+    this.confirmedFrontierOrdinal = -1
     this.pendingConfirm.length = 0
     this.unmatchedLines.length = 0
     this.recentLines.length = 0
@@ -557,7 +571,7 @@ export class TailReader {
     // 由 pi 写出（正文与 live message_end 摘要命中）——叶子核对 Entry not found 时沿它重试，
     // 不再依赖「此前某次核对恰好返回非空 entries」才在册。
     this.lastPiEntryId = line.entryId // PRUNE2-A3-2-CHAIN-REGISTER
-    this.reclaimHintsUpTo(line.ordinal) // PRUNE2-A2-4-RECLAIM
+    if (line.ordinal > this.confirmedFrontierOrdinal) this.confirmedFrontierOrdinal = line.ordinal // PRUNE2-A2-4-RECLAIM（回收条件①：确认前沿）
     const payload: Record<string, unknown> = withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {})
     payload['key'] = pending.key
     payload['ordinal'] = line.ordinal
@@ -575,7 +589,7 @@ export class TailReader {
     line.confirmed = true
     if (line.entryId !== '') this.confirmedEntryIds.add(line.entryId)
     this.confirmationsRevisionValue += 1
-    this.reclaimHintsUpTo(line.ordinal)
+    if (line.ordinal > this.confirmedFrontierOrdinal) this.confirmedFrontierOrdinal = line.ordinal // PRUNE2-A2-4-RECLAIM（回收条件①：确认前沿）
     this.deps.send(this.sessionId, {
       type: 'message.entry_appended',
       payload: {
@@ -589,20 +603,38 @@ export class TailReader {
   }
 
   /**
-   * [prune A2-4] 确认前沿之前的提示 / 变更集记录回收：afterOrdinal ≤ 本次确认 ordinal 的
-   * 记录已被消费方按序收到（live 帧广播 + 既有快照），不再随每张快照整体下发、也不在
-   * runtime 生命周期内常驻。Map 插入序 = afterOrdinal 升序（记录的 afterOrdinal 取观察
-   * 时刻的水位，单调不减），从队首判空即走，均摊 O(1)。
+   * [prune A2-4 / RV-2] 提示 / 变更集记录回收（重做后的三条件版，仅在默认窗口装配出口
+   * 评估——见 snapshotInternal 的 reclaimEligible 门）：记录只有在 ① 已文件确认
+   * （afterOrdinal ≤ 确认前沿——记录挂载的文件区间已被确认帧覆盖）× ② 已被至少一张
+   * 快照携带（成功形态装配登记，消费方确实收到过）× ③ ordinal 已低于当前默认快照窗口
+   * 下界（未来重连快照因默认预算裁剪本就不会再把它当作窗口内事实呈现）三条件同时成立
+   * 才可回收。确认前沿推进本身不触发回收——旧实现（下一条文件行确认即删）让切回/重连
+   * 快照不再携带记录，破 api.md 对账表「同 runtime 生命周期可得」与验收 case F-R3。
+   * Map 插入序 = afterOrdinal 升序（单调不减），全表线性扫描仅发生在快照装配出口
+   * （低频），确认热路径零开销。
    */
-  private reclaimHintsUpTo(ordinal: number): void {
+  private reclaimDeliveredRecords(windowStartOrdinal: number): void { // PRUNE2-A2-4-RECLAIM PRUNE4-RV2-RECLAIM-THREE-CONDITIONS
     for (const [key, record] of this.notices) {
-      if (record.afterOrdinal > ordinal) break
+      if (record.afterOrdinal > this.confirmedFrontierOrdinal) continue // ① 已文件确认
+      if (!this.snapshotCarriedNoticeKeys.has(key)) continue // ② 已被至少一张快照携带
+      if (record.afterOrdinal >= windowStartOrdinal) continue // ③ ordinal 低于当前快照窗口下界
       this.notices.delete(key)
+      this.snapshotCarriedNoticeKeys.delete(key)
     }
     for (const [key, record] of this.fileChanges) {
-      if ((record.afterOrdinal ?? -1) > ordinal) break
+      const after = record.afterOrdinal ?? -1
+      if (after > this.confirmedFrontierOrdinal) continue
+      if (!this.snapshotCarriedFileChangeKeys.has(key)) continue
+      if (after >= windowStartOrdinal) continue
       this.fileChanges.delete(key)
+      this.snapshotCarriedFileChangeKeys.delete(key)
     }
+  }
+
+  /** [prune RV-2] 成功形态快照装配即登记「已被至少一张快照携带」（回收条件②的事实源）。 */
+  private markRecordsSnapshotCarried(): void {
+    for (const key of this.notices.keys()) this.snapshotCarriedNoticeKeys.add(key)
+    for (const key of this.fileChanges.keys()) this.snapshotCarriedFileChangeKeys.add(key)
   }
 
   snapshot(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
@@ -644,6 +676,7 @@ export class TailReader {
 
   private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
     let assembled = this.assembleSnapshot(query)
+    const sawChainBreak = assembled.chainBreak !== undefined
     // [prune B5-3] 活跃路径回溯遇断链（parentId 指向缺失 entry）不静默：warn + pathVersion
     // 递增（文件身份变化语义——旧前缀页由消费方按导航处置丢弃），随后按新 pathVersion 重装配。
     // 同一断链状态（签名相同）只处置一次，防持久断链把 n 逐请求推高。
@@ -655,8 +688,35 @@ export class TailReader {
         this.bumpPathVersion()
         assembled = this.assembleSnapshot(query)
       }
+    } else if (this.handledChainBreak !== undefined) {
+      // [prune RV-6] 链恢复检测：装配回溯全程连续（无 chainBreak）= 此前登记的断链签名
+      // 已失效——清签名簿，同一断点再次断裂时重新 warn + pathVersion 递增（去重键纳入
+      // 恢复事件；旧实现只靠 resetForFileRestart 清槽，「恢复后再断」被当成已处置静默跳过，
+      // 快照在同一 n 下静默丢掉断点之前的全部历史）。
+      this.handledChainBreak = undefined // PRUNE4-RV6-CHAIN-RECOVERY-CLEAR
     }
-    const snapshot = assembled.snapshot
+    let snapshot = assembled.snapshot
+    // [prune A2-4 / RV-2] 成功形态装配登记「已被快照携带」；回收只在**默认窗口装配**上评估
+    // ——断链（活跃路径坍缩）/ 导航覆盖（leafEntryId）/ 显式窗口参数（limitTurns / maxBytes）
+    // 给出的窗口下界不代表默认重连快照的真值，据此回收会在恢复或导航回退后丢记录（破
+    // F-R3「同 runtime 生命周期可得」）。回收发生时同步裁剪本张快照的记录段（装配在回收
+    // 评估之前完成，被回收记录不得再出现在同一张快照里）。
+    if (snapshot.readFailed === undefined) {
+      this.markRecordsSnapshotCarried()
+      const reclaimEligible = !sawChainBreak && query?.leafEntryId === undefined
+        && query?.limitTurns === undefined && query?.maxBytes === undefined
+      if (reclaimEligible) { // PRUNE4-RV2-RECLAIM-THREE-CONDITIONS
+        const recordsBefore = this.notices.size + this.fileChanges.size
+        this.reclaimDeliveredRecords(snapshot.windowStartOrdinal) // PRUNE2-A2-4-RECLAIM
+        if (this.notices.size + this.fileChanges.size !== recordsBefore) {
+          snapshot = {
+            ...snapshot,
+            notices: snapshot.notices.filter((record) => this.notices.has(record.key)),
+            fileChanges: snapshot.fileChanges.filter((record) => this.fileChanges.has(record.key)),
+          }
+        }
+      }
+    }
     // [prune B5-2/C7-1] 拍内任一读失败（初始化 / stat / 身份读 / 增量读 / 全量读）都让本次
     // 装配带上失败信号——显式请求回错误形态而非静默回上一良好快照（fail-visible，
     // 消费方不得把「上一良好状态」误当当前真值）。
@@ -696,21 +756,26 @@ export class TailReader {
   entryOrdinals(): ReadonlyMap<string, number> { return this.fileIndex.readOrdinals(this.deps.resolveFile(this.sessionId), this.alias) }
 
   entriesSince(fromOrdinal: number): ConfirmedEntry[] {
-    return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, fromOrdinal)
+    return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, fromOrdinal).entries
   }
 
   confirms(sinceOrdinal = -1, activeOnly = true): ConfirmedEntry[] {
-    return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, sinceOrdinal, activeOnly)
+    return readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, sinceOrdinal, activeOnly).entries
   }
 
   dump(sinceOrdinal?: number): TailReaderDump {
     this.tick(undefined, 'dump')
+    // [prune RV-9] 诊断导出不得把读失败折叠成「空确认序列」：readFailed 在场 = 本次导出
+    // 期间文件读失败，confirms 缺席语义（空数组）不可当真值——transport 回错误形态
+    // （session_log_unreadable，对齐 history / subscribe 入口）。
+    const confirmRead = readTailReaderEntriesSince(this.deps.resolveFile(this.sessionId), this.cursor, this.alias, sinceOrdinal ?? -1, false) // PRUNE4-RV9-DUMP-READFAILED
     return {
       cursor: this.cursor,
       watermark: this.tailOrdinal,
       pathVersion: this.pathVersion,
       leafEntryId: this.tailEntryId ?? null,
-      confirms: this.confirms(sinceOrdinal, false),
+      confirms: confirmRead.entries,
+      ...(confirmRead.readFailed !== undefined ? { readFailed: confirmRead.readFailed } : {}), // PRUNE4-RV9-DUMP-READFAILED
       pending: tailReaderPendingMessages(this.pendingConfirm),
       aliases: [...this.alias.entries()].map(([entryId, key]) => ({ entryId, key })),
       notices: [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal),

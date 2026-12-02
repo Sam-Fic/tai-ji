@@ -429,8 +429,9 @@ function checkSingleFactSink() {
   }
 
   // fs 写调用（写意向）：append*/write*/createWriteStream，或 openSync 非 'r'/'rs' 模式；
-  // 注释行不参与判定（历史包袱注释里有 openSync('wx') 字样）。
-  const writeRe = /\b(appendFileSync|writeFileSync|appendFile|writeFile|createWriteStream)\(|\bopenSync\((?![^)]*['"](r|rs)['"])/
+  // O_RDONLY 常量形态（fsConstants.O_RDONLY | fsConstants.O_NONBLOCK，tail-reader 常规文件
+  // 守卫的读意向打开）与 'r'/'rs' 同义，不算写点；注释行不参与判定（历史包袱注释里有 openSync('wx') 字样）。
+  const writeRe = /\b(appendFileSync|writeFileSync|appendFile|writeFile|createWriteStream)\(|\bopenSync\((?![^)]*['"](r|rs)['"])(?![^)]*O_RDONLY)/
   const offenders = []
   const sessionAppends = []
   const appendRe = /\b(appendFileSync|appendFile)\(|\bopenSync\([^)]*['"]a['"]/

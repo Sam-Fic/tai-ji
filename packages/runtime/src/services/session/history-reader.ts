@@ -44,6 +44,7 @@ import type { ISessionStore } from '../ports/session.js'
 import type { ITurnIndexScanner } from '../ports/turn-index-scanner.js'
 import { exceedsTurnByteBudget, type TurnIndexSnapshot, type TurnIndexTurnRecord } from '../../infra/pi/turn-index-types.js'
 import { TurnIndexStore } from './turn-index-store.js'
+import { clampWindowValue } from './tail-reader-file.js'
 import {
   activePathEntriesOf,
   collectTailWindowEntries,
@@ -177,8 +178,11 @@ export function selectIndexWindow(
   query?: HistoryWindowQuery,
 ): SelectedIndexWindow {
   const turns = snapshot.turns
-  const limitTurns = query?.limitTurns ?? HISTORY_BUDGET.RECENT_TURNS
-  const maxBytes = query?.maxBytes ?? HISTORY_BUDGET.MAX_BYTES
+  // [prune RV-13] cursor 翻页形状与快照形状同口径（B6-2 钳制助手单点复用）：非有限 /
+  // 非正 / 超默认预算的 limitTurns / maxBytes 回落默认预算——旧原值直通让 1e9 把窗口放大
+  // 成整文件、NaN 得零 turn 空页。
+  const limitTurns = clampWindowValue(query?.limitTurns, HISTORY_BUDGET.RECENT_TURNS) // PRUNE4-RV13-PAGING-CLAMP
+  const maxBytes = clampWindowValue(query?.maxBytes, HISTORY_BUDGET.MAX_BYTES) // PRUNE4-RV13-PAGING-CLAMP
   const endIdx = cursorIdx ?? turns.length
   const { startIdx, loadedTurns, accBytes } = pickWindowRange(turns, endIdx, limitTurns, maxBytes)
   if (accBytes > maxBytes) {
@@ -496,8 +500,8 @@ export class SessionHistoryReader {
     return tailReadHistory(
       filePath,
       this.deps.sessionStore,
-      query?.limitTurns ?? HISTORY_BUDGET.RECENT_TURNS,
-      { cursor: query?.cursor, maxBytes: query?.maxBytes ?? HISTORY_BUDGET.MAX_BYTES },
+      clampWindowValue(query?.limitTurns, HISTORY_BUDGET.RECENT_TURNS), // PRUNE4-RV13-PAGING-CLAMP
+      { cursor: query?.cursor, maxBytes: clampWindowValue(query?.maxBytes, HISTORY_BUDGET.MAX_BYTES) }, // PRUNE4-RV13-PAGING-CLAMP
       sidecar,
     )
   }

@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import { HISTORY_BUDGET, type ConfirmedEntry } from '@taiji/shared'
 
 export const TAIL_READ_INLINE_MAX_BYTES = 262144
@@ -69,14 +69,17 @@ class TailNotRegularFileError extends Error {
 }
 
 /**
- * 常规文件守卫下的同步读（B5-1）：open 前 stat 必须 regular file，open 后 fstat 核对
- * 同一 inode 且仍 regular——两道检查之间与之后的置换（stat→open 窗口）由 fstat 兜住；
- * 通过后从该 fd 读，fd 已钉定在已验证的 regular inode 上，不存在阻塞读形态。
+ * 常规文件守卫下的同步读（B5-1，RV-5 收敛为单步原子原语）：O_NONBLOCK 打开 + fstat 复核。
+ * 真实保证：FIFO 的阻塞点在 open 本身（POSIX：O_RDONLY 打开 FIFO 在写端出现前不返回），
+ * 「先 stat 后 open」的两步形态对 stat→open 窗口内的 FIFO 置换不设防——本形态以
+ * O_NONBLOCK 打开（FIFO 无写端时 open 立即返回，事件循环绝不阻塞在 open），打开后 fstat
+ * 判定真实文件类型并核对与打开前 stat 同 inode，非常规文件抛 TailNotRegularFileError
+ * 交调用方降级出口；通过后从该 fd 读，fd 已钉定在已验证的 regular inode 上。
  */
 function withRegularFileFd<T>(filePath: string, read: (fd: number, fileSize: number) => T): T {
   const pre = statSync(filePath)
   if (!pre.isFile()) throw new TailNotRegularFileError(filePath, `stat mode=${pre.mode}`)
-  const fd = openSync(filePath, 'r')
+  const fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK) // PRUNE4-RV5-NONBLOCK-OPEN
   try {
     const post = fstatSync(fd)
     if (!post.isFile()) throw new TailNotRegularFileError(filePath, 'fstat after open')
@@ -85,6 +88,24 @@ function withRegularFileFd<T>(filePath: string, read: (fd: number, fileSize: num
   } finally {
     closeSync(fd)
   }
+}
+
+/**
+ * 常规文件守卫下的整文件同步读（RV-1 供快照装配段 sidecar 等非会话文件复用 withRegularFileFd
+ * 形态）：O_NONBLOCK 打开 + fstat 复核后才读全文；同 withRegularFileFd，非常规文件（FIFO /
+ * 设备 / 目录占位）抛 TailNotRegularFileError，绝不在 open 处阻塞事件循环。
+ */
+export function readRegularFileSync(filePath: string): string {
+  return withRegularFileFd(filePath, (fd, fileSize) => {
+    const whole = Buffer.alloc(Math.max(fileSize, 1))
+    let offset = 0
+    while (offset < fileSize) {
+      const read = readSync(fd, whole, offset, fileSize - offset, offset)
+      if (read <= 0) break
+      offset += read
+    }
+    return whole.subarray(0, offset).toString('utf8')
+  })
 }
 
 /** 剥离 UTF-8 BOM（B5-4）：带 BOM 的会话文件首行必须仍能建立日志身份。 */
@@ -488,8 +509,10 @@ export function countUserTurns(entries: readonly TailFileEntry[]): number {
  * [prune B6-2] 窗口参数钳制：非有限 / 非正数 / 超出默认预算的请求值回落默认预算——
  * NaN 序列化进缓存键为 null、1e9/1e15 这类值会把窗口放大成整文件（显式 history 的按需读
  * 随之整文件解析）。上限 = HISTORY_BUDGET 默认预算：显式请求只能收窄，不能放大。
+ * [prune RV-13] cursor 翻页形状（history-reader selectIndexWindow / tailReadCompat）与快照
+ * 形状共用本助手——同一 RPC 的两条窗口形状必须同口径。
  */
-function clampWindowValue(value: number | undefined, fallback: number): number {
+export function clampWindowValue(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0 || value > fallback) return fallback
   return value
 }

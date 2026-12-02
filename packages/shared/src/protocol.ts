@@ -3479,8 +3479,8 @@ export interface ServerMessageMapBase {
   'session.writeImage:result': { path: string; fileName: string; displayName: string; id: string; persisted: boolean }
   /** session.migrateImage:result：迁移后新路径（调用方据此更新 segment.path） */
   'session.migrateImage:result': { path: string }
-  /** session.writeSegments:result：ack 型空 payload（atomic 写成功） */
-  'session.writeSegments:result': Record<string, never>
+  /** session.writeSegments:result：ack（atomic 写成功）；触发上界淘汰时带 evicted 条数与原因（[prune RV-10] drop-oldest，缺省无淘汰） */
+  'session.writeSegments:result': { evicted?: number; reason?: string }
   /**
    * degraded=true：本次 reply 是降级形态（入参 cwd 无效等校验失败），records 仍为当前
    * 已记录列表（RPC 契约要求 pending Promise 必然 resolve）。可选字段，正常路径缺省。

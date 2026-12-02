@@ -292,7 +292,7 @@ describe('prune wave2 · A2-4 快照 fileChanges 预算 + 确认回收', () => {
     expect(fileChangesBytes).toBeLessThanOrEqual(CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES + cut.fileChanges.length)
   })
 
-  it('确认前沿推进后提示 / 变更集记录回收', () => {
+  it('[prune RV-2 重做] 确认前沿推进不回收记录（F-R3）；窗口下界越过后三条件回收', () => {
     const file = join(root, 'a24b.jsonl')
     writeFileSync(file, line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
     const { reader, sent } = makeReader(file)
@@ -302,11 +302,28 @@ describe('prune wave2 · A2-4 快照 fileChanges 预算 + 确认回收', () => {
     const internals = reader as unknown as { notices: Map<string, unknown>; fileChanges: Map<string, unknown> }
     expect(internals.notices.size).toBe(1)
     expect(internals.fileChanges.size).toBe(1)
+    // 确认前沿推进（下一条文件行确认）：记录必须仍被快照携带（切回 / 重连快照不再丢提示行，
+    // api.md 对账表「同 runtime 生命周期可得」+ F-R3）——旧实现在此处即删（RV-2 缺陷形态）。
     appendFileSync(file, line({ type: 'custom', customType: 'prune.attack', data: {}, id: 'c1', parentId: 'e1', timestamp: 't' }))
     reader.tick()
     expect(confirmedIds(sent)).toContain('c1')
+    expect(reader.snapshot().notices.length).toBe(1)
+    expect(reader.snapshot().fileChanges.length).toBe(1)
+    expect(internals.notices.size).toBe(1)
+    expect(internals.fileChanges.size).toBe(1)
+    // 三条件回收：窗口下界推进越过记录 ordinal（记录已被快照携带 + 已文件确认成立）→
+    // 下一次成功装配回收（内存有界）。追加 21 个 turn 让总 turn 数（22）超过默认预算
+    // RECENT_TURNS=20，窗口起点越过 notice 锚（ordinal 1）。
+    for (let index = 0; index < 42; index += 1) {
+      appendFileSync(file, line(messageEntry(`m-${index}`, index === 0 ? 'c1' : `m-${index - 1}`, index % 2 === 0 ? 'user' : 'assistant', `t${index}`)))
+    }
+    reader.tick()
+    const advanced = reader.snapshot()
+    expect(advanced.windowStartOrdinal).toBeGreaterThan(1)
     expect(internals.notices.size).toBe(0)
     expect(internals.fileChanges.size).toBe(0)
+    expect(advanced.notices.length).toBe(0)
+    expect(advanced.fileChanges.length).toBe(0)
   })
 })
 

@@ -55,6 +55,11 @@ export interface ChatLogDumpView {
   leafEntryId?: string | null
   cursor?: number
   confirms?: ConfirmedEntry[]
+  /**
+   * [prune RV-9] 导出期间的文件读失败信号（在场 = 读失败）：transport 必须回错误形态
+   * （session_log_unreadable），不得把空 confirms 当成功形态下发。
+   */
+  readFailed?: string
   pending?: Message[]
   aliases?: Array<{ entryId: string; key: string }>
   notices?: NoticeRecord[]

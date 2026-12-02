@@ -267,6 +267,19 @@ function resyncReasonOf(value: unknown): ResyncReason {
   return isResyncReason(value) ? value : 'unspecified'
 }
 
+/**
+ * [prune RV-14] 故障回执三段形态（现象 + 原因 + 下一步可操作动作，card-05 判据）：
+ * session_log_unreadable 的文案单列助手——history / subscribe / logDump 三入口共用同一文案。
+ */
+function sessionLogUnreadableMessage(reason: string): string {
+  return `session log read failed: ${reason}. Next steps: check the session log's file permissions and mount state, remove any non-regular file placeholder (fifo / device / directory) occupying the session path, then retry` // PRUNE4-RV14-ACTIONABLE-RECEIPT
+}
+
+/** [prune RV-14] session_not_found 同口径补可操作动作（原文案无恢复指引）。 */
+function sessionNotFoundMessage(sessionId: string): string {
+  return `session ${sessionId} does not exist in this runtime. Next steps: refresh the session list and retry; sessions deleted from disk cannot be reopened in this runtime` // PRUNE4-RV14-ACTIONABLE-RECEIPT
+}
+
 export class SessionMessageHandler {
   /**
    * session.delivery 帧发布器（D5/D7）：per-session 内核 onChange 订阅 + 全量快照发布。
@@ -882,7 +895,7 @@ export class SessionMessageHandler {
     // 旧路径每次请求在注册表留下永不 dispose 的 reader，客户端可用任意 sessionId 无界
     // 增长 runtime 内存；已销毁会话被读一次即复活僵尸 reader。
     if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE2-A1-3-SESSION-GATE
-      return this.ctx.sendError(ws, 'session_not_found', `session ${sessionId} does not exist in this runtime`, msg.id, { sessionId })
+      return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId }) // PRUNE4-RV14-ACTIONABLE-RECEIPT
     }
     // ── chat-log T-b1（api.md 挂点「快照切 W」）：已种子化 session 的快照只从日志切
     // （W 捕获与 fold 在 chatLog.snapshot() 的同一同步段内完成——P13，本分支自切源到
@@ -897,7 +910,7 @@ export class SessionMessageHandler {
         // 绝不回成功空快照（消费方按规则 1 接受会把已 hydrate 的分区整体替换为空）；
         // 消费方保留上一良好状态，恢复可读后的下次请求收敛。
         if (cut.readFailed !== undefined) {
-          return this.ctx.sendError(ws, 'session_log_unreadable', `session log read failed: ${cut.readFailed}`, msg.id, { sessionId }) // PRUNE-B5-2-ERROR-REPLY
+          return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(cut.readFailed), msg.id, { sessionId }) // PRUNE-B5-2-ERROR-REPLY PRUNE4-RV14-ACTIONABLE-RECEIPT
         }
         // 重同步诊断记录（docs/chat-log-filelog/api.md「配置」节：恒开、不记正文）：
         // callsite + sid + W/leaf + 消息数与在飞计数。
@@ -1162,10 +1175,13 @@ export class SessionMessageHandler {
 
   private async handleSessionWriteSegments(msg: Extract<ClientMessage, { type: 'session.writeSegments' }>, ws: WsType): Promise<void> {
     // segments.json sidecar atomic 写。sessionId 空拒绝。
+    // [prune RV-10] 触发上界淘汰（drop-oldest）时回执带 evicted 条数与原因字段（缺省无淘汰）。
     const { sessionId, entry } = msg.payload
     try {
-      await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
-      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', {})
+      const result = await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
+      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', result.evicted > 0
+        ? { evicted: result.evicted, reason: 'sidecar-cap-drop-oldest' }
+        : {})
     } catch (err) {
       return this.ctx.sendError(ws, 'write_segments_failed', toErrorMessage(err), msg.id, { sessionId })
     }
@@ -1193,6 +1209,12 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'subscribe_unsupported', 'message bus not available', msg.id, { sessionId })
     }
     const chatLog = this.ctx.sessionService.chatLog
+    // [prune RV-7] A1-3 存在性门的第三入口（session.subscribe）：未知 / 已销毁 id 错误回执，
+    // 不 ensure 尾读器——下方的 chatLog.snapshot() 会经 tailReaders.ensure 为任意 id 建
+    // 永不 dispose 的 reader 并登记总线订阅（已销毁会话被订阅一次即复活僵尸 reader）。
+    if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE4-RV7-SUBSCRIBE-GATE
+      return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId })
+    }
     // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
     // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /
     // session.snapshot 推送 / leaf 重建同一禁令；显式 session.history 是超阈值正文的唯一
@@ -1201,7 +1223,7 @@ export class SessionMessageHandler {
     // 绝不把读失败折叠成成功订阅空快照；消费方保留上一良好状态。
     const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: false, checkIdentity: true })
     if (cut?.readFailed !== undefined) {
-      return this.ctx.sendError(ws, 'session_log_unreadable', `session log read failed: ${cut.readFailed}`, msg.id, { sessionId })
+      return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(cut.readFailed), msg.id, { sessionId }) // PRUNE4-RV14-ACTIONABLE-RECEIPT
     }
     // delivery 域装配（D5/D7；msg-pipeline-debloat D4-4 后唯一装配入口）：subscribe
     // **之前**发一帧 session.delivery 全量快照——本次 subscribe 的 stateSnapshot 即含该帧，
@@ -1283,7 +1305,7 @@ export class SessionMessageHandler {
     const { sessionId, sinceOrdinal } = msg.payload
     // [prune A1-3] 与 session.history 同一道在场判定：未知 / 已销毁 id 错误回执，不 ensure 尾读器。
     if (this.ctx.sessionService.sessionExists?.(sessionId) === false) {
-      return this.ctx.sendError(ws, 'session_not_found', `session ${sessionId} does not exist in this runtime`, msg.id, { sessionId })
+      return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId }) // PRUNE4-RV14-ACTIONABLE-RECEIPT
     }
     const dump = this.ctx.sessionService.chatLog?.dump(sessionId, sinceOrdinal)
       ?? {
@@ -1296,6 +1318,11 @@ export class SessionMessageHandler {
         pending: [],
         aliases: [],
       }
+    // [prune RV-9] 文件不可读不回成功形态：确认序列诊断 RPC 的空 confirms 会被读成
+    // 「确认丢失」——读失败回错误形态（对齐 history / subscribe 入口的 session_log_unreadable）。
+    if (dump.readFailed !== undefined) {
+      return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(dump.readFailed), msg.id, { sessionId })
+    }
     return this.ctx.reply(ws, msg.id, 'session.logDump', dump)
   }
 
