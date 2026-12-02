@@ -46,6 +46,7 @@ const {
   mockArchive,
   mockSwitchSession,
   mockGetHistory,
+  mockEditAndResend,
   mockCommand,
 } = vi.hoisted(() => ({
   mockStreamSubscribe: vi.fn(() => vi.fn()),
@@ -54,6 +55,13 @@ const {
   mockSwitchSession: vi.fn(() => Promise.resolve()),
   mockGetHistory: vi.fn(() =>
     Promise.resolve({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
+  ),
+  mockEditAndResend: vi.fn(() =>
+    Promise.resolve({
+      sessionId: 'u5-edit-sid',
+      edited: true as const,
+      submit: { clientUuid: 'u-mock', state: 'in-flight' as const, lane: 'direct' as const },
+    }),
   ),
   mockCommand: vi.fn(),
 }))
@@ -64,7 +72,7 @@ vi.mock('@taiji/core/transport/api', async (importOriginal) => {
 })
 vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
-  return { ...actual, streamSubscribe: mockStreamSubscribe, getHistory: mockGetHistory }
+  return { ...actual, streamSubscribe: mockStreamSubscribe, getHistory: mockGetHistory, editAndResend: mockEditAndResend }
 })
 vi.mock('@taiji/core/transport/api/domains/session', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/session')>()
@@ -233,5 +241,25 @@ describe('[W2] 状态层拉取装配（sessionApiPort.getState + liveState deps�
       modelId: 'prov-w2/model-w2',
       thinkingLevel: 'high',
     })
+  })
+})
+
+// [edit-resend] ChatApiPort 树回退 RPC 装配断言（session.editAndResend 透传，桌面
+// chatApiPort 同款装配——use-composables-bundle SS2/SS3 锁的是桌面侧，本节锁移动壳端口面）
+describe('chatApiPort 装配：editAndResend 树回退 RPC 透传', () => {
+  beforeEach(() => {
+    mockEditAndResend.mockClear()
+  })
+
+  it('editAndResend 五参原样透传 chat 域（session.editAndResend，实现与桌面 chatApiPort 同构）', async () => {
+    const segments = [{ type: 'text' as const, text: 'edited' }]
+    const clientUuid = 'u-33333333-3333-4333-8333-333333333333'
+
+    await expect(
+      __testing.chatApiPort.editAndResend('u5-edit-sid', 'm-1', 'edited', clientUuid, segments),
+    ).resolves.toMatchObject({ edited: true })
+
+    expect(mockEditAndResend).toHaveBeenCalledTimes(1)
+    expect(mockEditAndResend).toHaveBeenCalledWith('u5-edit-sid', 'm-1', 'edited', clientUuid, segments)
   })
 })

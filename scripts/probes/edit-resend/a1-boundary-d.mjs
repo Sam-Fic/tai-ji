@@ -34,6 +34,48 @@ const outbound = (h) => h.promptCalls.filter((t) => typeof t === 'string' && !t.
 const hasText = (calls, needle) => calls.some((t) => String(t).startsWith(needle))
 const entryByText = (h, needle) => h.tree.entries.find((e) => e.type === 'message' && String(e.message?.content ?? '').startsWith(needle))
 
+/** ③a 先放卡住条目：它在信令前落旧 leaf，turn 置 dispatching → 二次空闲复查应拒绝。 */
+async function releaseStuckFirst(g1, g2, h) {
+  g1.resolve()
+  await waitFor(() => outbound(h).length === 1)
+  const m2Entry = entryByText(h, CONCURRENT_TEXT)
+  check('D-before: 卡住条目在信令前落在旧 leaf（parentId = 旧 assistant e3，nav 未发）',
+    m2Entry && m2Entry.parentId === 'e3' && !h.stepLog.includes('nav-signal'),
+    { parentId: m2Entry?.parentId, log: h.stepLog })
+  g2.resolve()
+}
+
+/** ③b 先放编排：nav 先回退，再放卡住条目（登记形态）。 */
+async function releaseOrchestratorFirst(g2, g1, h) {
+  g2.resolve()
+  await waitFor(() => h.stepLog.includes('nav-signal') && h.stepLog.includes('submit'))
+  g1.resolve()
+}
+
+/** D-before 断言臂：信令前二次空闲复查 busy 拒绝的零副作用面（A-01-01 wave-1 修复语义）。 */
+function assertBeforeCase(h, reply, m2Entry, chain, navIdx, editIdx, navOccupancy) {
+  check('D-before: 信令前二次空闲复查 → busy 拒绝（不再「编排剩余动作照常执行」）',
+    reply?.ok === false && reply?.error === 'busy' && reply?.reason === 'session turned busy before nav signal', reply)
+  check('D-before: 零信令零投递（nav/edit 稿均未出站）', navIdx === -1 && editIdx === -1, { navIdx, editIdx })
+  check('D-before: 零树操作（无 label 锚，树未回退）', h.tree.entries.every((e) => e.type !== 'label'), h.tree.entries.map((e) => e.type))
+  check('D-before: M2 文本仍在活跃链（树未回退，无「消息静默消失」）', !!m2Entry && chain.includes(m2Entry.id), { m2: m2Entry?.id, chain })
+  check('D-before: 零 message.error（拒绝路径零副作用）',
+    h.published.filter((m) => m?.type === 'message.error').length === 0, { published: h.published.map((m) => m?.type) })
+  check('D-before: nav 从未发出（occupancyAtPrompt 无 nav 记录）', navOccupancy === undefined, navOccupancy)
+}
+
+/** D-after 断言臂：登记形态（cancel 后出站仍发生）的顺序与终态面。 */
+function assertAfterCase(h, reply, m2Entry, editEntry, chain, navIdx, m2Idx, editIdx) {
+  check('D-after: 编辑重发 reply ok（登记形态不受修复影响）', reply?.ok === true, JSON.stringify(reply))
+  check('D-after: prompt 序（nav → M2 → 编辑稿）', navIdx < m2Idx && m2Idx < editIdx, { m2Idx, navIdx, editIdx })
+  check('D-after: M2 内核最终态 cancelled（cancel 步作废而其出站仍会发生——登记的既有暴露面）',
+    h.stateOf(M2_UUID) === 'final:cancelled', h.stateOf(M2_UUID))
+  check('D-after: M2 在活跃链上且先于编辑稿（登记形态：顺序被破）', !!m2Entry && chain.includes(m2Entry.id) && chain.indexOf(m2Entry.id) < chain.indexOf(editEntry?.id),
+    { chain })
+  check('D-after: 编辑稿落在活跃链上', !!editEntry && chain.includes(editEntry.id), { parentId: editEntry?.parentId, chain })
+  check('D-after: M2 文本在活跃链（模型可见）而内核态 cancelled（界面回滚）→ live ≠ reload', h.stateOf(M2_UUID) === 'final:cancelled' && chain.includes(m2Entry?.id))
+}
+
 async function runScenario(order) {
   const g1 = deferred() // 内核 ensureActive 首次（卡住条目 M2 的交接）
   const g2 = deferred() // 编排 ensureActive（cancel 步之后、定位之前）
@@ -50,19 +92,9 @@ async function runScenario(order) {
   const m2StateAfterCancel = h.stateOf(M2_UUID)
 
   if (order === 'before') {
-    // ③a 先放卡住条目：它在信令前落旧 leaf，turn 置 dispatching → 二次空闲复查应拒绝
-    g1.resolve()
-    await waitFor(() => outbound(h).length === 1)
-    const m2Entry = entryByText(h, CONCURRENT_TEXT)
-    check('D-before: 卡住条目在信令前落在旧 leaf（parentId = 旧 assistant e3，nav 未发）',
-      m2Entry && m2Entry.parentId === 'e3' && !h.stepLog.includes('nav-signal'),
-      { parentId: m2Entry?.parentId, log: h.stepLog })
-    g2.resolve()
+    await releaseStuckFirst(g1, g2, h)
   } else {
-    // ③b 先放编排：nav 先回退，再放卡住条目（登记形态）
-    g2.resolve()
-    await waitFor(() => h.stepLog.includes('nav-signal') && h.stepLog.includes('submit'))
-    g1.resolve()
+    await releaseOrchestratorFirst(g2, g1, h)
   }
 
   const reply = await editP
@@ -81,24 +113,9 @@ async function runScenario(order) {
   check(`${order}: 前置 — 受理后卡住期零出站`, stuckBefore)
 
   if (order === 'before') {
-    // A-01-01 wave-1 修复语义：信令前二次空闲复查命中 → busy 拒绝，零信令零树操作零投递
-    check('D-before: 信令前二次空闲复查 → busy 拒绝（不再「编排剩余动作照常执行」）',
-      reply?.ok === false && reply?.error === 'busy' && reply?.reason === 'session turned busy before nav signal', reply)
-    check('D-before: 零信令零投递（nav/edit 稿均未出站）', navIdx === -1 && editIdx === -1, { navIdx, editIdx })
-    check('D-before: 零树操作（无 label 锚，树未回退）', h.tree.entries.every((e) => e.type !== 'label'), h.tree.entries.map((e) => e.type))
-    check('D-before: M2 文本仍在活跃链（树未回退，无「消息静默消失」）', !!m2Entry && chain.includes(m2Entry.id), { m2: m2Entry?.id, chain })
-    check('D-before: 零 message.error（拒绝路径零副作用）',
-      h.published.filter((m) => m?.type === 'message.error').length === 0, { published: h.published.map((m) => m?.type) })
-    check('D-before: nav 从未发出（occupancyAtPrompt 无 nav 记录）', navOccupancy === undefined, navOccupancy)
+    assertBeforeCase(h, reply, m2Entry, chain, navIdx, editIdx, navOccupancy)
   } else {
-    check('D-after: 编辑重发 reply ok（登记形态不受修复影响）', reply?.ok === true, JSON.stringify(reply))
-    check('D-after: prompt 序（nav → M2 → 编辑稿）', navIdx < m2Idx && m2Idx < editIdx, { m2Idx, navIdx, editIdx })
-    check('D-after: M2 内核最终态 cancelled（cancel 步作废而其出站仍会发生——登记的既有暴露面）',
-      h.stateOf(M2_UUID) === 'final:cancelled', h.stateOf(M2_UUID))
-    check('D-after: M2 在活跃链上且先于编辑稿（登记形态：顺序被破）', !!m2Entry && chain.includes(m2Entry.id) && chain.indexOf(m2Entry.id) < chain.indexOf(editEntry?.id),
-      { chain })
-    check('D-after: 编辑稿落在活跃链上', !!editEntry && chain.includes(editEntry.id), { parentId: editEntry?.parentId, chain })
-    check('D-after: M2 文本在活跃链（模型可见）而内核态 cancelled（界面回滚）→ live ≠ reload', h.stateOf(M2_UUID) === 'final:cancelled' && chain.includes(m2Entry?.id))
+    assertAfterCase(h, reply, m2Entry, editEntry, chain, navIdx, m2Idx, editIdx)
   }
   h.registry.dispose(h.SID)
 }

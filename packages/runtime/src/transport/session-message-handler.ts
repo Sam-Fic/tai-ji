@@ -37,6 +37,7 @@ import type { ArchiveService } from '../services/archive/archive-service.js'
 // 编辑重发编排终态（edit-resend 设计）：type-only——实例由 SessionService 构造器组装
 // （session-service 领地），handler 经 ctx 结构读取并按 outcome 映射 reply / envelope。
 import type { EditResendOutcome } from '../services/session/edit-resend-orchestrator.js'
+import type { DeliverySubmitResult } from '../services/session/session-delivery-registry.js'
 // BusClient（wave:bus-core）：ws 适配为 bus 订阅者的最小契约 { readyState, send }。
 // ws 库的 WebSocket 天然满足，但类型不完全一致，用 as unknown as BusClient 显式标记边界（R2）。
 import type { BusClient } from '../services/message-bus/types.js'
@@ -1593,42 +1594,71 @@ export class SessionMessageHandler {
     try {
       const outcome = await editAndResend.call(this.ctx.sessionService, sessionId, targetId, content, clientUuid)
       if (!outcome.ok) {
-        if (outcome.error === 'blocked') {
-          // hook 否决：dispatcher 已广播 message.error（错误气泡，载荷含 hook 真实拒绝
-          // 原因）；c2 收敛改重拉后气泡被基线抹掉，core 在重拉前从气泡捕获原因进 toast
-          // 原因段（R1-04 wave-3）——envelope message 为静态串兜底（sendMessage 回执面
-          // 只回 'hook-blocked' 码，dispatcher 在禁改清单，原文不经此层）。
-          return this.ctx.sendError(ws, MESSAGE_BLOCKED_CODE, 'Message blocked by plugin hook', msg.id, { sessionId })
-        }
-        if (outcome.error === 'kernel-unwired') {
-          // 内核未接线（组合根异常形态）：delivery.submit handler 的 receipt 缺席分支同码。
-          return this.ctx.sendError(ws, 'delivery_unsupported', 'delivery registry not available', msg.id, { sessionId })
-        }
-        const reply: SessionEditAndResendReply = { sessionId, edited: false, error: outcome.error, reason: outcome.reason }
-        return this.ctx.reply(ws, msg.id, 'session.editAndResend', reply)
+        return this.replyEditAndResendFailure(ws, msg.id, sessionId, outcome)
       }
-      // segments 快照登记（MF-1-2 / ADR-0043，delivery.submit 同款）：受理回执后按 clientUuid
-      // 交注册表持有，cancel/drain 回草稿时随全文返回。仅接受数组形态（JSON 层可写任意形态
-      // 的防御先例）；条目已终态时注册表侧丢弃（防泄漏）。
-      if (Array.isArray(segments) && segments.length > 0) {
-        this.ctx.deliveryRegistry?.attachSegments(sessionId, outcome.receipt.clientUuid, segments)
-      }
-      const reply: SessionEditAndResendReply = {
-        sessionId,
-        edited: true,
-        submit: {
-          clientUuid: outcome.receipt.clientUuid,
-          // 条目态映射（frameStateOf cancelled → null 不映射；submit 返回时刻 cancelled
-          // 结构上不可达，映射缺席走 queued 兜底而非谎报终态——delivery.submit 同款）。
-          state: frameStateOf(outcome.receipt.state) ?? 'queued',
-          lane: frameLaneOf(outcome.receipt.lane),
-          ...(outcome.receipt.isCommand === true ? { isCommand: true } : {}),
-        },
-      }
-      return this.ctx.reply(ws, msg.id, 'session.editAndResend', reply)
+      return this.replyEditAndResendSuccess(ws, msg.id, sessionId, segments, outcome.receipt)
     } catch (e) {
       return this.reportFailure(ws, msg.id, 'edit_resend_failed', e, { scope: 'session.editAndResend', sessionId })
     }
+  }
+
+  /**
+   * editAndResend 失败臂映射（cyc 拆分，语义逐字保持）：领域码（撤回六码 + content-blocked）
+   * 走 reply 领域回执；'blocked' / 'kernel-unwired' 内部标记码翻译为 error envelope
+   *（与 delivery.submit 同码）。
+   */
+  private async replyEditAndResendFailure(
+    ws: WsType,
+    msgId: string | undefined,
+    sessionId: string,
+    outcome: Extract<EditResendOutcome, { ok: false }>,
+  ): Promise<void> {
+    if (outcome.error === 'blocked') {
+      // hook 否决：dispatcher 已广播 message.error（错误气泡，载荷含 hook 真实拒绝
+      // 原因）；c2 收敛改重拉后气泡被基线抹掉，core 在重拉前从气泡捕获原因进 toast
+      // 原因段（R1-04 wave-3）——envelope message 为静态串兜底（sendMessage 回执面
+      // 只回 'hook-blocked' 码，dispatcher 在禁改清单，原文不经此层）。
+      this.ctx.sendError(ws, MESSAGE_BLOCKED_CODE, 'Message blocked by plugin hook', msgId, { sessionId })
+      return
+    }
+    if (outcome.error === 'kernel-unwired') {
+      // 内核未接线（组合根异常形态）：delivery.submit handler 的 receipt 缺席分支同码。
+      this.ctx.sendError(ws, 'delivery_unsupported', 'delivery registry not available', msgId, { sessionId })
+      return
+    }
+    const reply: SessionEditAndResendReply = { sessionId, edited: false, error: outcome.error, reason: outcome.reason }
+    this.ctx.reply(ws, msgId, 'session.editAndResend', reply)
+  }
+
+  /**
+   * editAndResend 成功臂（cyc 拆分，语义逐字保持）：segments 快照登记 + reply 成功臂构造。
+   */
+  private replyEditAndResendSuccess(
+    ws: WsType,
+    msgId: string | undefined,
+    sessionId: string,
+    segments: unknown,
+    receipt: DeliverySubmitResult,
+  ): void {
+    // segments 快照登记（MF-1-2 / ADR-0043，delivery.submit 同款）：受理回执后按 clientUuid
+    // 交注册表持有，cancel/drain 回草稿时随全文返回。仅接受数组形态（JSON 层可写任意形态
+    // 的防御先例）；条目已终态时注册表侧丢弃（防泄漏）。
+    if (Array.isArray(segments) && segments.length > 0) {
+      this.ctx.deliveryRegistry?.attachSegments(sessionId, receipt.clientUuid, segments)
+    }
+    const reply: SessionEditAndResendReply = {
+      sessionId,
+      edited: true,
+      submit: {
+        clientUuid: receipt.clientUuid,
+        // 条目态映射（frameStateOf cancelled → null 不映射；submit 返回时刻 cancelled
+        // 结构上不可达，映射缺席走 queued 兜底而非谎报终态——delivery.submit 同款）。
+        state: frameStateOf(receipt.state) ?? 'queued',
+        lane: frameLaneOf(receipt.lane),
+        ...(receipt.isCommand === true ? { isCommand: true } : {}),
+      },
+    }
+    this.ctx.reply(ws, msgId, 'session.editAndResend', reply)
   }
 
   /**

@@ -126,6 +126,36 @@ function findMatchingBrace(text, openIdx) {
   return -1
 }
 
+/** 引号字符判定（stripComments / 字符串分派共用谓词）。 */
+function isQuote(c) {
+  return c === '"' || c === "'" || c === '`'
+}
+
+/** 行注释占位（cyc 拆分）：从 '//' 位起以空格占位到行尾（不含换行），返回 [占位文本, 新 i]。 */
+function blankLineComment(text, i, n) {
+  let buf = ''
+  while (i < n && text[i] !== '\n') {
+    buf += ' '
+    i += 1
+  }
+  return [buf, i]
+}
+
+/** 块注释占位（cyc 拆分）：'/*' 与 '*\/' 均等长占位、换行保留，返回 [占位文本, 新 i]。 */
+function blankBlockComment(text, i, n) {
+  let buf = '  '
+  i += 2
+  while (i < n && !(text[i] === '*' && text[i + 1] === '/')) {
+    buf += text[i] === '\n' ? '\n' : ' '
+    i += 1
+  }
+  if (i < n) {
+    buf += '  '
+    i += 2
+  }
+  return [buf, i]
+}
+
 /** 剔除 // 与块注释：注释区以等长空白占位（换行保留，行号/列号不变），字符串原样保留。 */
 function stripComments(text) {
   let out = ''
@@ -134,30 +164,22 @@ function stripComments(text) {
   while (i < n) {
     const c = text[i]
     const cc = i + 1 < n ? text[i + 1] : ''
-    if (c === '"' || c === "'" || c === '`') {
+    if (isQuote(c)) {
       const end = skipString(text, i)
       out += text.slice(i, end)
       i = end
       continue
     }
     if (c === '/' && cc === '/') {
-      while (i < n && text[i] !== '\n') {
-        out += ' '
-        i += 1
-      }
+      const [buf, next] = blankLineComment(text, i, n)
+      out += buf
+      i = next
       continue
     }
     if (c === '/' && cc === '*') {
-      out += '  '
-      i += 2
-      while (i < n && !(text[i] === '*' && text[i + 1] === '/')) {
-        out += text[i] === '\n' ? '\n' : ' '
-        i += 1
-      }
-      if (i < n) {
-        out += '  '
-        i += 2
-      }
+      const [buf, next] = blankBlockComment(text, i, n)
+      out += buf
+      i = next
       continue
     }
     out += c

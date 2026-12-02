@@ -477,6 +477,8 @@ export const __testing = {
   errorBarToast,
   /** SessionApiPort 装配断言出口（[u-renderer-entry] 归档 RPC 透传等端口成员形状锁定） */
   sessionApiPort,
+  /** ChatApiPort 装配断言出口（edit-resend 树回退 RPC 透传等端口成员形状锁定） */
+  chatApiPort,
 }
 
 /** 当前激活 session（响应式） */

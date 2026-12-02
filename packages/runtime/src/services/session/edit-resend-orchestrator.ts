@@ -124,6 +124,19 @@ export type EditResendOutcome =
   | { ok: true; receipt: DeliverySubmitResult }
   | { ok: false; error: RevokeMessageErrorCode | 'content-blocked' | 'blocked' | 'kernel-unwired'; reason: string }
 
+/** 阶段失败载体（拆出的编排阶段私有方法统一形态：failure.outcome 原样上抛给调用方返回）。 */
+type PhaseFailure = { ok: false; outcome: EditResendOutcome }
+
+/** 信令前校验阶段产物（成功臂 = 定位结果 + 顺取的 expectedParentId）。 */
+type PreparedRewindTarget =
+  | { ok: true; located: { entryId: string; content: string }; expectedParentId: string | null }
+  | PhaseFailure
+
+/** 受理 + 信令阶段产物（成功臂 = 内核受理回执）。 */
+type AcceptedEditDraft =
+  | { ok: true; receipt: DeliverySubmitResult }
+  | PhaseFailure
+
 function warn(...args: unknown[]): void {
   console.warn('[edit-resend-orchestrator]', ...args)
 }
@@ -180,7 +193,7 @@ export class EditResendOrchestrator {
       // 不扫 hold 后新受理条目（hold 挂起出站、释放边沿按受理序先于编辑稿出站——E-06，
       // 本就无需清扫；后置读活动集会把窗口内新受理条目误作废）。本编排自己的受理条目
       //（c2 重排后 submit 先于信令）不在本集合——快照取于受理之前。
-      const sweepEntryIds = (registry.entries(sessionId)?.active ?? []).map((e) => e.id)
+      const sweepEntryIds = this.snapshotActiveEntryIds(registry, sessionId)
       // 空闲检查（同步、无 await——occupancy 四维；core 的 isActive 早退是第一道，本判定是权威）
       if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
         return { ok: false, error: 'busy', reason: 'session busy (occupancy)' }
@@ -190,212 +203,40 @@ export class EditResendOrchestrator {
         return { ok: false, error: 'workflow-running', reason: 'session has a running workflow' }
       }
 
-      // ── 数据范围拉活 + 定位 + 信令前校验 ────────────────────────────────────────
-      let client: IPiEngine
-      try {
-        client = await this.deps.ensureActive(sessionId)
-      } catch (e) {
-        console.error(`[edit-resend-orchestrator] ensureActive failed, sid=${sessionId}`, e)
-        return { ok: false, error: 'pi-reclaimed', reason: 'ensureActive failed' }
-      }
-      const before = await readTreeSnapshot(client)
-      if (!before) {
-        warn(`nav-failed: pre-signal get_entries read failed, sid=${sessionId}, targetId=${targetId}`)
-        return { ok: false, error: 'nav-failed', reason: 'pre-signal get_entries read failed' }
-      }
-      const located = locateTarget(before, targetId)
-      if (!located) {
-        return { ok: false, error: 'no-mapping', reason: 'target not found in session file' }
-      }
-      // 目标 role=user 校验（P-07-2 / P-04-03 / A-01-06 wave-1 修复，先于任何树操作）：
-      // pi navigateTree 对非 user 目标走 else 分支把 leaf 移到目标自身（含）并追加锚落盘，
-      // 编排复核后才报 nav-failed——失败回执带持久化副作用。编辑目标恒为 user 消息 entry，
-      // 非 user 目标信令前拒绝 no-mapping（零信令零树操作）。
-      const targetEntry = before.byId.get(located.entryId)
-      if (!targetEntry || targetEntry.type !== 'message' || targetEntry.message?.role !== 'user') {
-        warn(`no-mapping: edit target is not a user message entry, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-        return { ok: false, error: 'no-mapping', reason: 'edit target is not a user message entry' }
-      }
-      // 信令前校验（用 nav 前数据）：目标不在活跃链 → 拒绝 no-mapping，不发信令、不投递
-      //（I1——与撤回的幂等成功分支不同：目标离开活跃链也可能是前序回退把 leaf 挪到了别处，
-      // 继续投递会把编辑稿挂到无关分支；重试（reply 丢失后再点）不会双发，core 重拉 history
-      // 后用户看到「编辑后的消息已发出」的事实）。
-      const pre = walkActiveChain(before)
-      if (!pre.ids.has(located.entryId)) {
-        return { ok: false, error: 'no-mapping', reason: 'target not on active chain' }
-      }
-      // 链完整性预检（P-05-02 / P-05-03 wave-1 修复）：活跃链断裂（环 / parentId 悬空）时
-      // 回退落点不可信——信令前拒绝 nav-failed 且零树操作（原形态依赖 pi 抛 Entry not found
-      // 兜底，或更恶劣：回退已落盘后复核 chain-broken 回失败回执 + 树已改动、重试 no-mapping
-      // 卡死）。
-      if (!pre.complete) {
-        warn(`nav-failed: pre-signal active chain broken/cyclic, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-        return { ok: false, error: 'nav-failed', reason: 'active chain broken pre-signal' }
-      }
-      // 顺取 expectedParentId（目标 parentId，append-only 文件中不可变——唯一取数点）
-      const expectedParentId = targetEntry.parentId ?? null
+      // ── 数据范围拉活 + 定位 + 信令前校验（阶段体见 prepareRewindTarget）─────────────
+      const prepared = await this.prepareRewindTarget(sessionId, targetId)
+      if (!prepared.ok) return prepared.outcome
 
-      // ── 内核 active 条目清扫（P-04-04 wave-1 修复：集合 = 编排入口快照内的 active id 集）──
-      // 必须在自身投递之前（防回退窗口内在途 prompt 挂到新 leaf）；置于信令前校验之后 =
-      // 「失败即拒绝」——前置拒绝（no-mapping / nav-failed / busy）不产生清扫副作用，不误作废
-      // 窗口内其他编排刚受理的条目（如前继编辑稿出站前的静默作废窗）。
-      await this.cancelAllActiveEntries(registry, sessionId, sweepEntryIds)
-      // 二次空闲复查（A-01-01 wave-1 修复；「信令前最后一道」职责由受理后复查承担——
-      // R1-01 wave-3，见下方受理段）：入口一次性 occupancy 检查可被在途窗口绕过——被
-      // cancel 判定的卡住条目在信令前恢复出站会把 turn 置 dispatching，此时发 nav 会被真
-      // pi isStreaming 拒绝且并发条目落点分裂。occupancy / active 重取，非空闲 → 释放
-      // hold 回 busy 族失败，不发信令不投递（active 重取的语义由 occupancy 承载：出站恢复
-      // 必经 markDispatchingIfIdle 先置 turn，occupancy 是忙闲唯一权威存储）。
-      if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
-        warn(`busy: occupancy turned busy before accept, sid=${sessionId}, targetId=${targetId}`)
-        return { ok: false, error: 'busy', reason: 'session turned busy before nav signal' }
-      }
-
-      // ── 受理编辑稿（c2 outbox 先行重排：受理前移到 nav 信令之前）────────────────────
-      // dispatcher.sendMessage = BeforeSend hook + submitToKernel：hook 否决在受理阶段短路
-      //（树未动、内核零条目）；受理成功即 persistBeforeAccept 同步落盘 outbox record（内核
-      // 受理即耐久），出站被 revoking hold 挂起到 finally 释放边沿——「登记窗」（nav 落盘与
-      // 内核受理之间的不可自动恢复段）结构性消除（A-02-02 / CW-4）。
-      const sent = await this.deps.sendMessage(sessionId, content, undefined, clientUuid)
-      if (sent.blocked) {
-        // hook 否决：dispatcher 已广播 message.error（错误气泡）；受理事实不成立（hook 在
-        // 内核提交之前短路），树未动零条目，handler 映射 message_blocked envelope。
-        return { ok: false, error: 'blocked', reason: 'blocked by plugin hook' }
-      }
-      if (!sent.receipt) {
-        // 内核未接线（组合根异常形态，delivery.submit handler 同款显式处理）：受理事实不成立，
-        // handler 映射 delivery_unsupported envelope。
-        return { ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' }
-      }
+      // ── 清扫 + 二次空闲复查 + 受理编辑稿（阶段体见 acceptEditDraft）─────────────────
+      const draft = await this.acceptEditDraft(registry, sessionId, targetId, sweepEntryIds, content, clientUuid)
+      if (!draft.ok) return draft.outcome
       // 受理成功记账位：此后任何失败分支 / 异常由 finally 撤销该条目（含 reason 消费）。
       acceptedClientUuid = clientUuid
 
-      // ── 受理后 occupancy 复查（R1-01 wave-3 修复，镜像 B16 形态）：c2 重排把 await
-      // sendMessage（BeforeSend hook 链，无上界——A-02-01 登记）插到 B16 二次空闲复查与
-      // 信令之间，hook 等待期内 session 转忙不被任何复查捕获：turn=generating 时信令被真
-      // pi isStreaming 拒绝、回执由 busy 漂移为 nav-failed；handingOff 维置位时信令照发、
-      // 树在交接编排在途窗口被回退（isOccupiedForTreeRewind 明示要拦的形态）。信令前对
-      // occupancy 再复查一次（同步、无 await）：非空闲 → 撤销已受理条目（finally）+ 回
-      // busy 族失败 + 零信令，「信令前最后一道」口径恢复成立。
-      if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
-        warn(`busy: occupancy turned busy after accept, sid=${sessionId}, targetId=${targetId}`)
-        return { ok: false, error: 'busy', reason: 'session turned busy after accept (pre-signal recheck)' }
-      }
+      // ── 受理后 occupancy 复查 + 回退信令（阶段体见 signalRewind）────────────────────
+      const signalled = await this.signalRewind(sessionId, targetId, prepared.located)
+      if (!signalled.ok) return signalled.outcome
 
-      // ── 回退信令（label 锚 = taiji:edited，持久化使重启后回退不复活）──────────────
-      const outcome = await this.deps.sendSystemCommand(
-        sessionId,
-        `/${TAIJI_NAV_COMMAND} ${located.entryId} ${TAIJI_NAV_LABEL_EDITED}`,
-        TAIJI_NAV_COMMAND,
-      )
-      if (outcome.kind === 'extension-missing' || outcome.kind === 'pi-reclaimed') {
-        return { ok: false, error: outcome.kind, reason: `nav command outcome: ${outcome.kind}` }
-      }
-      if (outcome.kind === 'error') {
-        // prompt 传输级失败：无法确认树状态——nav-failed（信令可能已送达 pi，树状态不确定）
-        warn(`nav-failed: nav command transport error, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, message=${outcome.message}`)
-        return { ok: false, error: 'nav-failed', reason: 'nav command transport error' }
-      }
-
-      // ── 复核（G05：回退确认只能 reply 后 get_entries 校验；通过后才放行出站）──────────
-      // 复核前重取 pi 句柄（c2 附带随手修 / CW-3 P2 假阴性消除）：pi 在编排中途单独死亡时，
-      // ensureActive 惰性重生后返回同一新句柄；信令前捕获的句柄对已死进程读必败，会把
-      // 「已成功回退」误判为 nav-failed（假阴性回执）。ensureActive 对已附着会话是幂等读取
-      //（pi 死亡时等待重生，无墙钟，ADR-0190 合规）。
-      try {
-        client = await this.deps.ensureActive(sessionId)
-      } catch (e) {
-        // 重生失败：树状态不确定（信令可能已送达临终 pi）——防御性失效 + pi-reclaimed，
-        // 已受理条目由 finally 撤销。
-        console.error(`[edit-resend-orchestrator] verify ensureActive failed, sid=${sessionId}`, e)
-        this.invalidateDerived(sessionId)
-        return { ok: false, error: 'pi-reclaimed', reason: 'verify: ensureActive failed' }
-      }
-      // [post-signal 防御性失效] 四分支全失效（acceptance B5 裁决口径——复核不过即防御性
-      // 派生态失效）：read-failed / chain-broken / parent-not-reached 为校验未能确证的不确定
-      // 态；target-on-chain 虽可证「读取时刻树未回退」，失效幂等（树未回退时全量重算收敛到
-      // 同态零副作用）——统一防御形态零成本，且消除「信令与复核读取之间树被并发改动」的
-      // 残影窗口（append-only 文件下回退后目标不可能回到活跃链，防御取向优先于冗余规避；
-      // 撤回编排的对称分支不在本枝范围，维持现状）。
-      const after = await readTreeSnapshot(client)
-      const verdict = verifyTreeRewind(after, located, expectedParentId)
-      switch (verdict) {
-        case 'ok':
-          break
-        case 'read-failed':
-          warn(`nav-failed: post-signal get_entries read failed, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-          this.invalidateDerived(sessionId)
-        return { ok: false, error: 'nav-failed', reason: 'verify: get_entries read failed' }
-        case 'chain-broken':
-          warn(`nav-failed: active chain broken/cyclic after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
-          this.invalidateDerived(sessionId)
-        return { ok: false, error: 'nav-failed', reason: 'verify: active chain broken after rewind' }
-        case 'target-on-chain':
-          warn(`nav-failed: target still on active path after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-          this.invalidateDerived(sessionId)
-        return { ok: false, error: 'nav-failed', reason: 'verify: target still on active chain' }
-        case 'parent-not-reached':
-          warn(`nav-failed: expected parent not reached after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
-          this.invalidateDerived(sessionId)
-        return { ok: false, error: 'nav-failed', reason: 'verify: expected parent not reached' }
-      }
-
-      // ── 盘面验证（P-05-01 wave-1 修复）：session 文件尾读 label 锚——pi 同步 append 落盘
-      //（_persist = appendFileSync），nav resolve 后锚应在文件尾；缺失 = 落盘失败形态（只读
-      // 文件下 pi 内存树成功而文件零变更，reply edited:true 会产出「重启后回退复活」的假成功）。
-      // 锚缺失按不确定态处置：防御性失效 + nav-failed，不放行出站。
-      if (!this.verifyLabelAnchorPersisted(sessionId, located.entryId)) {
-        warn(`nav-failed: label anchor missing from session file tail (persist failed?), sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
-        this.invalidateDerived(sessionId)
-        return { ok: false, error: 'nav-failed', reason: 'label anchor missing from session file tail' }
-      }
+      // ── 复核 + 盘面验证（阶段体见 verifyRewind；G05：回退确认只能 reply 后 get_entries
+      // 校验，通过后才放行出站）────────────────────────────────────────────────────
+      const verifyFailure = await this.verifyRewind(sessionId, targetId, prepared.located, prepared.expectedParentId)
+      if (verifyFailure) return verifyFailure
 
       // ── 派生态失效两路（复核通过后；恒配对入口同撤回 invalidateDerived 语义）─────────
       this.invalidateDerived(sessionId)
 
       succeeded = true
-      return { ok: true, receipt: sent.receipt }
+      return { ok: true, receipt: draft.receipt }
     } catch (e) {
       // 原异常记账后原样上抛（R2-01 wave-4）：升级分支据 tryError 判定让位，finally 内
       // return 不再覆盖 try 段异常。
       tryError = e
       throw e
     } finally {
-      // ── 受理条目撤销（c2）：受理成功后、成功返回前的任何失败分支 / 异常 → 既有撤销管道
-      // 取回条目（hold 仍在位时撤销——先于 endRevokeHold，撤销与释放之间无出站窗口；
-      // DeliveryReclaimError 被 isUserReclaimRejection 识别为用户意图兑现，不出错误气泡，
-      // CW-4 B 实证零出站）。撤销结果消费（R1-02 wave-3 部分修）：cancel 未兑现（终局记录
-      // 落盘失败 → 条目 failed 留守 active 集，hold 释放后 deliverOne 续走——编排侧无出站
-      // 闸可阻，根残余登记为内核 persist 失败期出站不可阻，同边界 D 族既有内核暴露面）时，
-      // reply 升级为不确定族 nav-failed + 防御性失效——不再以失败点自述（如 extension-missing
-      // 的「树未动」）回执，UI 按 nav-failed 重拉 history 收敛到磁盘事实，重试决策基于事实。
-      // 升级 reply 仅在 try 段无异常在途时生效（R2-01 wave-4：原异常优先，撤销未兑现事实
-      // 以 log 留痕随原异常上抛）。
-      let cancelNotSettled = false
-      if (acceptedClientUuid !== undefined && !succeeded) {
-        try {
-          const cancelOutcome = await registry.cancel(sessionId, acceptedClientUuid)
-          if (!cancelOutcome.cancelled) {
-            warn(`accepted entry not cancelled (kernel reconcile fallback), sid=${sessionId}, id=${acceptedClientUuid}, reason=${cancelOutcome.reason ?? 'unknown'}`)
-            cancelNotSettled = true
-          }
-        } catch (e) {
-          warn(`accepted entry cancel threw (kernel reconcile fallback), sid=${sessionId}, id=${acceptedClientUuid}`, e)
-          cancelNotSettled = true
-        }
-        if (cancelNotSettled) {
-          // 防御性失效加防护（R2-01 wave-4）：本调用是 finally 段在 endRevokeHold 之前唯一
-          // 的可抛语句，抛错会跳过 hold 释放（泄漏 = 该 session 后续提交永久 queued）——
-          // 失效失败降级为 log 留痕，endRevokeHold 必达（try/finally 全路径释放硬契约）。
-          try {
-            this.invalidateDerived(sessionId)
-          } catch (invalidationError) {
-            warn(`defensive invalidation threw during finally (hold release proceeds), sid=${sessionId}, id=${acceptedClientUuid}`, invalidationError)
-          }
-        }
-      }
-      // ── revoking hold 释放（try/finally 全路径——泄漏 = 该 session 后续提交永久 queued；
-      // 释放必须先于 finally 内的 return 覆盖，否则撤销/升级分支会跳过释放）──
+      // ── 受理条目撤销（c2，撤销管道与升级语义见 reclaimAcceptedEntryInFinally）+ revoking
+      // hold 释放（try/finally 全路径——泄漏 = 该 session 后续提交永久 queued；释放必须先于
+      // finally 内的 return 覆盖，否则撤销/升级分支会跳过释放）──
+      const cancelNotSettled = await this.reclaimAcceptedEntryInFinally(registry, sessionId, acceptedClientUuid, succeeded)
       registry.endRevokeHold(sessionId)
       if (cancelNotSettled && tryError === undefined) {
         return { ok: false, error: 'nav-failed', reason: 'accepted entry cancel failed (tree state uncertain)' }
@@ -406,6 +247,260 @@ export class EditResendOrchestrator {
         warn(`accepted entry cancel not settled (nav-failed upgrade suppressed, original exception takes priority), sid=${sessionId}, id=${acceptedClientUuid}`, tryError)
       }
     }
+  }
+
+  /**
+   * 编排入口的 active 条目 id 快照（P-04-04 清扫集合数据源；快照时机语义见调用点注释）。
+   */
+  private snapshotActiveEntryIds(registry: SessionDeliveryRegistry, sessionId: string): string[] {
+    return (registry.entries(sessionId)?.active ?? []).map((e) => e.id)
+  }
+
+  /**
+   * [编排阶段 1] 数据范围拉活 + 定位 + 信令前校验（cyc 重构拆出——判定序与返回码逐字保持
+   * 原内联段；prepareRewindTarget 只读树快照，零副作用零受理）。
+   */
+  private async prepareRewindTarget(sessionId: string, targetId: string): Promise<PreparedRewindTarget> {
+    let client: IPiEngine
+    try {
+      client = await this.deps.ensureActive(sessionId)
+    } catch (e) {
+      console.error(`[edit-resend-orchestrator] ensureActive failed, sid=${sessionId}`, e)
+      return { ok: false, outcome: { ok: false, error: 'pi-reclaimed', reason: 'ensureActive failed' } }
+    }
+    const before = await readTreeSnapshot(client)
+    if (!before) {
+      warn(`nav-failed: pre-signal get_entries read failed, sid=${sessionId}, targetId=${targetId}`)
+      return { ok: false, outcome: { ok: false, error: 'nav-failed', reason: 'pre-signal get_entries read failed' } }
+    }
+    const located = locateTarget(before, targetId)
+    if (!located) {
+      return { ok: false, outcome: { ok: false, error: 'no-mapping', reason: 'target not found in session file' } }
+    }
+    // 目标 role=user 校验（P-07-2 / P-04-03 / A-01-06 wave-1 修复，先于任何树操作）：
+    // pi navigateTree 对非 user 目标走 else 分支把 leaf 移到目标自身（含）并追加锚落盘，
+    // 编排复核后才报 nav-failed——失败回执带持久化副作用。编辑目标恒为 user 消息 entry，
+    // 非 user 目标信令前拒绝 no-mapping（零信令零树操作）。
+    const targetEntry = before.byId.get(located.entryId)
+    if (!targetEntry || targetEntry.type !== 'message' || targetEntry.message?.role !== 'user') {
+      warn(`no-mapping: edit target is not a user message entry, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
+      return { ok: false, outcome: { ok: false, error: 'no-mapping', reason: 'edit target is not a user message entry' } }
+    }
+    // 信令前校验（用 nav 前数据）：目标不在活跃链 → 拒绝 no-mapping，不发信令、不投递
+    //（I1——与撤回的幂等成功分支不同：目标离开活跃链也可能是前序回退把 leaf 挪到了别处，
+    // 继续投递会把编辑稿挂到无关分支；重试（reply 丢失后再点）不会双发，core 重拉 history
+    // 后用户看到「编辑后的消息已发出」的事实）。
+    const pre = walkActiveChain(before)
+    if (!pre.ids.has(located.entryId)) {
+      return { ok: false, outcome: { ok: false, error: 'no-mapping', reason: 'target not on active chain' } }
+    }
+    // 链完整性预检（P-05-02 / P-05-03 wave-1 修复）：活跃链断裂（环 / parentId 悬空）时
+    // 回退落点不可信——信令前拒绝 nav-failed 且零树操作（原形态依赖 pi 抛 Entry not found
+    // 兜底，或更恶劣：回退已落盘后复核 chain-broken 回失败回执 + 树已改动、重试 no-mapping
+    // 卡死）。
+    if (!pre.complete) {
+      warn(`nav-failed: pre-signal active chain broken/cyclic, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
+      return { ok: false, outcome: { ok: false, error: 'nav-failed', reason: 'active chain broken pre-signal' } }
+    }
+    // 顺取 expectedParentId（目标 parentId，append-only 文件中不可变——唯一取数点）
+    const expectedParentId = targetEntry.parentId ?? null
+    return { ok: true, located, expectedParentId }
+  }
+
+  /**
+   * [编排阶段 2] 清扫 → 二次空闲复查 → 受理编辑稿（返回内核受理回执）。时序与返回码逐字
+   * 保持原内联段；受理记账位（acceptedClientUuid）由调用方在本阶段成功返回后立即置位——
+   * 早于阶段 3（受理后复查 + 信令），保证「受理后任何失败都经 finally 撤销」的 c2 契约。
+   */
+  private async acceptEditDraft(
+    registry: SessionDeliveryRegistry,
+    sessionId: string,
+    targetId: string,
+    sweepEntryIds: readonly string[],
+    content: string,
+    clientUuid: string,
+  ): Promise<AcceptedEditDraft> {
+    // ── 内核 active 条目清扫（P-04-04 wave-1 修复：集合 = 编排入口快照内的 active id 集）──
+    // 必须在自身投递之前（防回退窗口内在途 prompt 挂到新 leaf）；置于信令前校验之后 =
+    // 「失败即拒绝」——前置拒绝（no-mapping / nav-failed / busy）不产生清扫副作用，不误作废
+    // 窗口内其他编排刚受理的条目（如前继编辑稿出站前的静默作废窗）。
+    await this.cancelAllActiveEntries(registry, sessionId, sweepEntryIds)
+    // 二次空闲复查（A-01-01 wave-1 修复；「信令前最后一道」职责由受理后复查承担——
+    // R1-01 wave-3，见下方受理段）：入口一次性 occupancy 检查可被在途窗口绕过——被
+    // cancel 判定的卡住条目在信令前恢复出站会把 turn 置 dispatching，此时发 nav 会被真
+    // pi isStreaming 拒绝且并发条目落点分裂。occupancy / active 重取，非空闲 → 释放
+    // hold 回 busy 族失败，不发信令不投递（active 重取的语义由 occupancy 承载：出站恢复
+    // 必经 markDispatchingIfIdle 先置 turn，occupancy 是忙闲唯一权威存储）。
+    if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
+      warn(`busy: occupancy turned busy before accept, sid=${sessionId}, targetId=${targetId}`)
+      return { ok: false, outcome: { ok: false, error: 'busy', reason: 'session turned busy before nav signal' } }
+    }
+
+    // ── 受理编辑稿（c2 outbox 先行重排：受理前移到 nav 信令之前）────────────────────
+    // dispatcher.sendMessage = BeforeSend hook + submitToKernel：hook 否决在受理阶段短路
+    //（树未动、内核零条目）；受理成功即 persistBeforeAccept 同步落盘 outbox record（内核
+    // 受理即耐久），出站被 revoking hold 挂起到 finally 释放边沿——「登记窗」（nav 落盘与
+    // 内核受理之间的不可自动恢复段）结构性消除（A-02-02 / CW-4）。
+    const sent = await this.deps.sendMessage(sessionId, content, undefined, clientUuid)
+    if (sent.blocked) {
+      // hook 否决：dispatcher 已广播 message.error（错误气泡）；受理事实不成立（hook 在
+      // 内核提交之前短路），树未动零条目，handler 映射 message_blocked envelope。
+      return { ok: false, outcome: { ok: false, error: 'blocked', reason: 'blocked by plugin hook' } }
+    }
+    if (!sent.receipt) {
+      // 内核未接线（组合根异常形态，delivery.submit handler 同款显式处理）：受理事实不成立，
+      // handler 映射 delivery_unsupported envelope。
+      return { ok: false, outcome: { ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' } }
+    }
+    return { ok: true, receipt: sent.receipt }
+  }
+
+  /**
+   * [编排阶段 3] 受理后 occupancy 复查 + 回退信令。时序与返回码逐字保持原内联段。
+   */
+  private async signalRewind(
+    sessionId: string,
+    targetId: string,
+    located: { entryId: string },
+  ): Promise<PhaseFailure | { ok: true }> {
+    // ── 受理后 occupancy 复查（R1-01 wave-3 修复，镜像 B16 形态）：c2 重排把 await
+    // sendMessage（BeforeSend hook 链，无上界——A-02-01 登记）插到 B16 二次空闲复查与
+    // 信令之间，hook 等待期内 session 转忙不被任何复查捕获：turn=generating 时信令被真
+    // pi isStreaming 拒绝、回执由 busy 漂移为 nav-failed；handingOff 维置位时信令照发、
+    // 树在交接编排在途窗口被回退（isOccupiedForTreeRewind 明示要拦的形态）。信令前对
+    // occupancy 再复查一次（同步、无 await）：非空闲 → 撤销已受理条目（finally）+ 回
+    // busy 族失败 + 零信令，「信令前最后一道」口径恢复成立。
+    if (isOccupiedForTreeRewind(this.deps.getSession(sessionId))) {
+      warn(`busy: occupancy turned busy after accept, sid=${sessionId}, targetId=${targetId}`)
+      return { ok: false, outcome: { ok: false, error: 'busy', reason: 'session turned busy after accept (pre-signal recheck)' } }
+    }
+
+    // ── 回退信令（label 锚 = taiji:edited，持久化使重启后回退不复活）──────────────
+    const outcome = await this.deps.sendSystemCommand(
+      sessionId,
+      `/${TAIJI_NAV_COMMAND} ${located.entryId} ${TAIJI_NAV_LABEL_EDITED}`,
+      TAIJI_NAV_COMMAND,
+    )
+    if (outcome.kind === 'extension-missing' || outcome.kind === 'pi-reclaimed') {
+      return { ok: false, outcome: { ok: false, error: outcome.kind, reason: `nav command outcome: ${outcome.kind}` } }
+    }
+    if (outcome.kind === 'error') {
+      // prompt 传输级失败：无法确认树状态——nav-failed（信令可能已送达 pi，树状态不确定）
+      warn(`nav-failed: nav command transport error, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, message=${outcome.message}`)
+      return { ok: false, outcome: { ok: false, error: 'nav-failed', reason: 'nav command transport error' } }
+    }
+    return { ok: true }
+  }
+
+  /**
+   * [编排阶段 3] 复核 + 盘面验证（复核前重取 pi 句柄 + verifyTreeRewind 四裁决 + 文件尾
+   * label 锚）。返回 null = 复核通过（调用方继续）；返回 outcome = 失败（不确定态分支已做
+   * 防御性失效）。判定序与 warn 串逐字保持原内联段。
+   */
+  private async verifyRewind(
+    sessionId: string,
+    targetId: string,
+    located: { entryId: string },
+    expectedParentId: string | null,
+  ): Promise<EditResendOutcome | null> {
+    // ── 复核（G05：回退确认只能 reply 后 get_entries 校验；通过后才放行出站）──────────
+    // 复核前重取 pi 句柄（c2 附带随手修 / CW-3 P2 假阴性消除）：pi 在编排中途单独死亡时，
+    // ensureActive 惰性重生后返回同一新句柄；信令前捕获的句柄对已死进程读必败，会把
+    // 「已成功回退」误判为 nav-failed（假阴性回执）。ensureActive 对已附着会话是幂等读取
+    //（pi 死亡时等待重生，无墙钟，ADR-0190 合规）。
+    let client: IPiEngine
+    try {
+      client = await this.deps.ensureActive(sessionId)
+    } catch (e) {
+      // 重生失败：树状态不确定（信令可能已送达临终 pi）——防御性失效 + pi-reclaimed，
+      // 已受理条目由 finally 撤销。
+      console.error(`[edit-resend-orchestrator] verify ensureActive failed, sid=${sessionId}`, e)
+      this.invalidateDerived(sessionId)
+      return { ok: false, error: 'pi-reclaimed', reason: 'verify: ensureActive failed' }
+    }
+    // [post-signal 防御性失效] 四分支全失效（acceptance B5 裁决口径——复核不过即防御性
+    // 派生态失效）：read-failed / chain-broken / parent-not-reached 为校验未能确证的不确定
+    // 态；target-on-chain 虽可证「读取时刻树未回退」，失效幂等（树未回退时全量重算收敛到
+    // 同态零副作用）——统一防御形态零成本，且消除「信令与复核读取之间树被并发改动」的
+    // 残影窗口（append-only 文件下回退后目标不可能回到活跃链，防御取向优先于冗余规避；
+    // 撤回编排的对称分支不在本枝范围，维持现状）。
+    const after = await readTreeSnapshot(client)
+    const verdict = verifyTreeRewind(after, located, expectedParentId)
+    switch (verdict) {
+      case 'ok':
+        break
+      case 'read-failed':
+        warn(`nav-failed: post-signal get_entries read failed, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
+        this.invalidateDerived(sessionId)
+        return { ok: false, error: 'nav-failed', reason: 'verify: get_entries read failed' }
+      case 'chain-broken':
+        warn(`nav-failed: active chain broken/cyclic after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
+        this.invalidateDerived(sessionId)
+        return { ok: false, error: 'nav-failed', reason: 'verify: active chain broken after rewind' }
+      case 'target-on-chain':
+        warn(`nav-failed: target still on active path after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
+        this.invalidateDerived(sessionId)
+        return { ok: false, error: 'nav-failed', reason: 'verify: target still on active chain' }
+      case 'parent-not-reached':
+        warn(`nav-failed: expected parent not reached after rewind, sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}, expectedParentId=${expectedParentId}`)
+        this.invalidateDerived(sessionId)
+        return { ok: false, error: 'nav-failed', reason: 'verify: expected parent not reached' }
+    }
+
+    // ── 盘面验证（P-05-01 wave-1 修复）：session 文件尾读 label 锚——pi 同步 append 落盘
+    //（_persist = appendFileSync），nav resolve 后锚应在文件尾；缺失 = 落盘失败形态（只读
+    // 文件下 pi 内存树成功而文件零变更，reply edited:true 会产出「重启后回退复活」的假成功）。
+    // 锚缺失按不确定态处置：防御性失效 + nav-failed，不放行出站。
+    if (!this.verifyLabelAnchorPersisted(sessionId, located.entryId)) {
+      warn(`nav-failed: label anchor missing from session file tail (persist failed?), sid=${sessionId}, targetId=${targetId}, entryId=${located.entryId}`)
+      this.invalidateDerived(sessionId)
+      return { ok: false, error: 'nav-failed', reason: 'label anchor missing from session file tail' }
+    }
+    return null
+  }
+
+  /**
+   * [finally 段] 受理条目撤销（c2）：受理成功后、成功返回前的任何失败分支 / 异常 → 既有撤销管道
+   * 取回条目（hold 仍在位时撤销——先于 endRevokeHold，撤销与释放之间无出站窗口；
+   * DeliveryReclaimError 被 isUserReclaimRejection 识别为用户意图兑现，不出错误气泡，
+   * CW-4 B 实证零出站）。撤销结果消费（R1-02 wave-3 部分修）：cancel 未兑现（终局记录
+   * 落盘失败 → 条目 failed 留守 active 集，hold 释放后 deliverOne 续走——编排侧无出站
+   * 闸可阻，根残余登记为内核 persist 失败期出站不可阻，同边界 D 族既有内核暴露面）时，
+   * reply 升级为不确定族 nav-failed + 防御性失效——不再以失败点自述（如 extension-missing
+   * 的「树未动」）回执，UI 按 nav-failed 重拉 history 收敛到磁盘事实，重试决策基于事实。
+   * 返回 cancelNotSettled 供调用方升级判定（升级 reply 仅在 try 段无异常在途时生效——
+   * R2-01 wave-4：原异常优先，撤销未兑现事实以 log 留痕随原异常上抛）。
+   */
+  private async reclaimAcceptedEntryInFinally(
+    registry: SessionDeliveryRegistry,
+    sessionId: string,
+    acceptedClientUuid: string | undefined,
+    succeeded: boolean,
+  ): Promise<boolean> {
+    let cancelNotSettled = false
+    if (acceptedClientUuid !== undefined && !succeeded) {
+      try {
+        const cancelOutcome = await registry.cancel(sessionId, acceptedClientUuid)
+        if (!cancelOutcome.cancelled) {
+          warn(`accepted entry not cancelled (kernel reconcile fallback), sid=${sessionId}, id=${acceptedClientUuid}, reason=${cancelOutcome.reason ?? 'unknown'}`)
+          cancelNotSettled = true
+        }
+      } catch (e) {
+        warn(`accepted entry cancel threw (kernel reconcile fallback), sid=${sessionId}, id=${acceptedClientUuid}`, e)
+        cancelNotSettled = true
+      }
+      if (cancelNotSettled) {
+        // 防御性失效加防护（R2-01 wave-4）：本调用是 finally 段在 endRevokeHold 之前唯一
+        // 的可抛语句，抛错会跳过 hold 释放（泄漏 = 该 session 后续提交永久 queued）——
+        // 失效失败降级为 log 留痕，endRevokeHold 必达（try/finally 全路径释放硬契约）。
+        try {
+          this.invalidateDerived(sessionId)
+        } catch (invalidationError) {
+          warn(`defensive invalidation threw during finally (hold release proceeds), sid=${sessionId}, id=${acceptedClientUuid}`, invalidationError)
+        }
+      }
+    }
+    return cancelNotSettled
   }
 
   /**

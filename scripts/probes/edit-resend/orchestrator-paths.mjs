@@ -256,6 +256,38 @@ function noSubmitObservation(h) {
   return { ok: noSubmitStep && noKernelEntry && noOutbound, detail: `submit=${!noSubmitStep} kernelActive=${full?.active?.length ?? 'n/a'} outbound=${!noOutbound}` }
 }
 
+/** B5 谓词一（cyc 拆分）：受理条目撤销面——submit 已发生、active 归零、cancel 已执行、零出站（仅 nav 信令）。 */
+function verifyFailedAcceptedCancelled(h) {
+  const full = h.registry.entries(SID)
+  return h.stepLog.includes('submit')
+    && (full?.active ?? []).length === 0
+    && h.stepLog.includes(`cancel:${EDIT_CLIENT_UUID}`)
+    && h.promptCalls.length === 1
+    && String(h.promptCalls[0]).startsWith('/__taiji_nav__')
+}
+
+/** B5 谓词二（cyc 拆分）：防御性失效两路恒配对（invalidate-records 与 invalidate-signal 相邻）。 */
+function verifyFailedInvalidationPaired(h) {
+  const invIdx = h.stepLog.indexOf('invalidate-records')
+  return h.stepLog.includes('invalidate-records') && h.stepLog.includes('invalidate-signal')
+    && Math.abs(h.stepLog.indexOf('invalidate-signal') - invIdx) <= 1
+}
+
+/** B5 断言编排（cyc 拆分：判定表达式在 verifyFailedAcceptedCancelled / verifyFailedInvalidationPaired）。 */
+function assertVerifyFailed(h, reply) {
+  const navOk = reply && reply.ok === false && reply.error === 'nav-failed'
+  // c2 受理撤销面：submit 已发生（受理先于信令）、受理条目被真实内核 cancel 撤销
+  //（active 归零）、零出站（promptCalls 只含 nav 信令）
+  const full = h.registry.entries(SID)
+  check('NAV_FAILED_ACCEPTED_CANCELLED', navOk && verifyFailedAcceptedCancelled(h), `reply=${JSON.stringify(reply)} active=${(full?.active ?? []).length} log=${JSON.stringify(h.stepLog)}`)
+  // 防御性失效：两路恒配对且发生在 nav 信令之后（post-signal 不确定态防御）
+  const navIdx = h.stepLog.indexOf('nav-signal')
+  const invIdx = h.stepLog.indexOf('invalidate-records')
+  check('DERIVED_INVALIDATED_DEFENSIVELY', verifyFailedInvalidationPaired(h) && navIdx !== -1 && invIdx > navIdx,
+    `log=${JSON.stringify(h.stepLog)}`)
+  check('HOLD_RELEASED', holdReleaseObservation(h))
+}
+
 /** 场景执行体：每场景独立 harness + 独立哨兵组。 */
 const scenarios = {
   // ── B3：信令前 get_entries 读失败 → nav-failed、不发信令、不投递、hold 释放 ──
@@ -285,23 +317,7 @@ const scenarios = {
   async 'verify-failed'() {
     const h = buildHarness({ rewindOnNav: null }) // prompt resolve 但树不变 = navigateTree 静默无效
     const reply = await h.submitEdit()
-    const navOk = reply && reply.ok === false && reply.error === 'nav-failed'
-    // c2 受理撤销面：submit 已发生（受理先于信令）、受理条目被真实内核 cancel 撤销
-    //（active 归零）、零出站（promptCalls 只含 nav 信令）
-    const full = h.registry.entries(SID)
-    const acceptedCancelled = h.stepLog.includes('submit')
-      && (full?.active ?? []).length === 0
-      && h.stepLog.includes(`cancel:${EDIT_CLIENT_UUID}`)
-    check('NAV_FAILED_ACCEPTED_CANCELLED', navOk && acceptedCancelled && h.promptCalls.length === 1
-      && String(h.promptCalls[0]).startsWith('/__taiji_nav__'), `reply=${JSON.stringify(reply)} active=${(full?.active ?? []).length} log=${JSON.stringify(h.stepLog)}`)
-    // 防御性失效：两路恒配对且发生在 nav 信令之后（post-signal 不确定态防御）
-    const navIdx = h.stepLog.indexOf('nav-signal')
-    const invIdx = h.stepLog.indexOf('invalidate-records')
-    const paired = h.stepLog.includes('invalidate-records') && h.stepLog.includes('invalidate-signal')
-      && Math.abs(h.stepLog.indexOf('invalidate-signal') - invIdx) <= 1
-    check('DERIVED_INVALIDATED_DEFENSIVELY', paired && navIdx !== -1 && invIdx > navIdx,
-      `log=${JSON.stringify(h.stepLog)}`)
-    check('HOLD_RELEASED', holdReleaseObservation(h))
+    assertVerifyFailed(h, reply)
   },
 
   // ── B6：session 有 running workflow run → workflow-running、不发信令、不投递 ──

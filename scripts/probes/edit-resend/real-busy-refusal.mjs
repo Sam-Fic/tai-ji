@@ -143,126 +143,7 @@ async function main() {
 
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-resend-b1-cwd-'))
   try {
-    await instance.launch()
-    await instance.waitReady()
-    const page = await instance.page()
-    const protocol = await instance.protocol()
-
-    // ── 建会话 + 激活（协议建会话不改变 renderer 激活态，须点侧栏行）──
-    const created = await protocol.call('session.create', { cwd, label: 'edit-resend-b1' }, { timeoutMs: 120_000 })
-    const sid = created.session?.id
-    if (!sid) throw new Error(`session.create 未返回 sessionId: ${JSON.stringify(created).slice(0, 300)}`)
-    await protocol.subscribe(sid)
-    const head = page.locator('[data-testid="default-project-head"]')
-    await head.waitFor({ state: 'visible', timeout: 30_000 })
-    const collapsed = page.locator('[data-testid="default-project-head"][data-expanded="false"]')
-    if ((await collapsed.count()) > 0) {
-      await collapsed.locator('[data-testid="default-project-anchor"]').click()
-    }
-    await page.locator('.session-item').first().waitFor({ state: 'visible', timeout: 15_000 })
-    await page.locator('.session-item').first().click({ timeout: 30_000 })
-
-    // ── 第一轮：被编辑目标（哨兵 OLD-MSG-7c1e），短回复快速收尾 ──
-    const since1 = protocol.events.length
-    await protocol.send(sid, `这是将被编辑的旧消息 ${OLD_SENTINEL}`)
-    const end1 = await protocol.waitTurnEnd(sid, { since: since1, timeoutMs: 180_000 })
-    if (!end1.ok) throw new Error(`第一轮未正常收尾: ${end1.type} stop=${end1.payload?.stopReason ?? ''}`)
-
-    // RF-3 缓解前置断言：主会话确实走 mock-http 通道（前置失败 = 装配异常，异常退出）
-    const requests = instance.mockLlm.requests
-    console.log('  [precondition] first-turn mock requests =', requests.length)
-    if (requests.length < 1) {
-      throw new Error('RF-3 命中：第一轮后 mock 请求记录为空（实例装配异常 / 模板残留 provider 抢占）')
-    }
-
-    // 目标定位：history 活跃链上的旧 user 消息（live 态 u-<uuid>，locateTarget 通道 a）
-    const hist = await protocol.history(sid, { limitTurns: 10 })
-    const oldUserMsg = (hist.messages ?? []).find(
-      (m) => m.role === 'user' && JSON.stringify(m.content ?? '').includes(OLD_SENTINEL),
-    )
-    if (!oldUserMsg?.id) throw new Error('history 未定位到被编辑 user 消息 id')
-    const targetId = oldUserMsg.id
-
-    // 目标在文件活跃链上的前置事实（供 busy 后「仍含目标」对拍）
-    const sessionFile = findSessionFile(instance.dataDir, sid)
-    if (!sessionFile) throw new Error('第一轮后未定位到 pi session JSONL 文件')
-    const before = replaySessionFile(sessionFile)
-    const oldUserEntry = findEntry(before.entries, 'user', OLD_SENTINEL)
-    if (!oldUserEntry?.id) throw new Error('session 文件未找到旧 user entry（哨兵缺失）')
-    const beforeChainIds = new Set(before.chain.map((e) => e.id))
-    if (!beforeChainIds.has(oldUserEntry.id)) throw new Error('前置异常：第一轮后目标不在活跃链')
-
-    // ── 第二轮：慢放长回复（busy 窗口）──
-    const since2 = protocol.events.length
-    const deltaBaseline = protocol.events.filter((e) => e.type === 'message.text_delta').length
-    await protocol.send(sid, `第二轮长回复请求（填充 ${TURN2_FILLER.slice(0, 8)}）`)
-    await waitForTextDeltaCount(protocol, sid, deltaBaseline, 3, { timeoutMs: 60_000 })
-    console.log('  [busy-window] 慢放 turn 流式中（3+ text_delta）')
-
-    // 零投递基线 = busy 调用时刻的请求数（text_delta 只能来自 turn 2 自身请求的响应，
-    // 该请求此刻必然已入账；此后新增请求 = 编辑尝试引发投递的证据）
-    const requestsAtBusyCall = requests.length
-
-    // ── BUSY：turn 进行中 WS 直达 session.editAndResend ──
-    const busyReply = await protocol.call(
-      'session.editAndResend',
-      { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
-      { timeoutMs: 60_000 },
-    )
-    const busyRefused =
-      busyReply?.sessionId === sid && busyReply?.edited === false && busyReply?.error === 'busy'
-
-    // ── 零副作用四合一：无新增请求 / 目标仍在活跃链 / 无 taiji:edited 锚 / 无投递产物 ──
-    const afterBusy = replaySessionFile(sessionFile)
-    const afterBusyChainIds = new Set(afterBusy.chain.map((e) => e.id))
-    const hasEditedLabel = afterBusy.entries.some((e) => e?.type === 'label' && e.label === EDIT_LABEL)
-    assert(
-      'BUSY_REFUSED_NO_NAV',
-      busyRefused &&
-        requests.length === requestsAtBusyCall &&
-        afterBusyChainIds.has(oldUserEntry.id) &&
-        !hasEditedLabel,
-      `reply=${JSON.stringify(busyReply ?? null).slice(0, 200)} 新增请求=${requests.length - requestsAtBusyCall} 目标在链=${afterBusyChainIds.has(oldUserEntry.id)} edited锚=${hasEditedLabel}`,
-    )
-
-    // ── 空闲：waitTurnEnd + occupancy idle 帧双门（事件驱动，重试前的确定性空闲证据）──
-    const end2 = await protocol.waitTurnEnd(sid, { since: since2, timeoutMs: 180_000 })
-    if (!end2.ok) throw new Error(`慢放轮未正常收尾: ${end2.type} stop=${end2.payload?.stopReason ?? ''}`)
-    await protocol.waitFor(
-      (e) =>
-        e.type === 'session.occupancy' &&
-        e.payload?.turn === 'idle' &&
-        e.payload?.compacting === false &&
-        e.payload?.bash === false &&
-        e.payload?.handingOff === false,
-      { since: since2, sessionId: sid, timeoutMs: 60_000 },
-    )
-
-    // ── RETRY：同一请求重试（同 targetId / content，新 clientUuid——每次提交新身份）──
-    const since3 = protocol.events.length
-    const retryReply = await protocol.call(
-      'session.editAndResend',
-      { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
-      { timeoutMs: 120_000 },
-    )
-    const retryAccepted = retryReply?.edited === true && typeof retryReply?.submit?.clientUuid === 'string'
-    const end3 = await protocol.waitTurnEnd(sid, { since: since3, timeoutMs: 180_000 })
-    if (!end3.ok) throw new Error(`编辑重试轮未正常收尾: ${end3.type} stop=${end3.payload?.stopReason ?? ''}`)
-
-    // 新一轮（重试触发的编辑稿）请求不含旧哨兵、含编辑哨兵
-    if (requests.length < requestsAtBusyCall + 1) {
-      fail(
-        'RETRY_AFTER_IDLE_ACCEPTED',
-        `mock 请求数=${requests.length}（期望 ≥${requestsAtBusyCall + 1}：重试轮的新请求）`,
-      )
-    } else {
-      const retryRequest = JSON.stringify(requests[requests.length - 1].messages ?? [])
-      assert(
-        'RETRY_AFTER_IDLE_ACCEPTED',
-        retryAccepted && !retryRequest.includes(OLD_SENTINEL) && retryRequest.includes(EDITED_SENTINEL),
-        `reply=${JSON.stringify(retryReply ?? null).slice(0, 200)} 末请求含旧=${retryRequest.includes(OLD_SENTINEL)} 含编辑=${retryRequest.includes(EDITED_SENTINEL)}`,
-      )
-    }
+    await runProbe(instance, cwd)
   } finally {
     await instance.dispose().catch((e) => {
       console.error('[dispose] 失败（数据目录保留定位）:', e?.message ?? e)
@@ -273,6 +154,159 @@ async function main() {
 
   console.log(failed === 0 ? 'B1 result: PASS' : `B1 result: FAIL (${failed} sentinel(s) failed)`)
   process.exit(failed === 0 ? 0 : 1)
+}
+
+/** 探针主体（cyc 拆分：阶段体见 runXxx / locateTargetEntry / assertXxx——时序逐字保持）。 */
+async function runProbe(instance, cwd) {
+  await instance.launch()
+  await instance.waitReady()
+  const page = await instance.page()
+  const protocol = await instance.protocol()
+
+  const sid = await openSession(protocol, page, cwd)
+  const { requests, targetId, sessionFile, oldUserEntry } = await setupBusyTarget(instance, protocol, sid)
+
+  const since2 = await startBusyWindow(protocol, sid)
+  const requestsAtBusyCall = requests.length
+  await callDuringBusy(protocol, sid, targetId, sessionFile, oldUserEntry, requests, requestsAtBusyCall)
+  await waitIdle(protocol, sid, since2)
+
+  await retryAfterIdle(protocol, sid, targetId, requests, requestsAtBusyCall)
+}
+
+/** 建会话 + 激活（协议建会话不改变 renderer 激活态，须点侧栏行）。 */
+async function openSession(protocol, page, cwd) {
+  const created = await protocol.call('session.create', { cwd, label: 'edit-resend-b1' }, { timeoutMs: 120_000 })
+  const sid = created.session?.id
+  if (!sid) throw new Error(`session.create 未返回 sessionId: ${JSON.stringify(created).slice(0, 300)}`)
+  await protocol.subscribe(sid)
+  const head = page.locator('[data-testid="default-project-head"]')
+  await head.waitFor({ state: 'visible', timeout: 30_000 })
+  const collapsed = page.locator('[data-testid="default-project-head"][data-expanded="false"]')
+  if ((await collapsed.count()) > 0) {
+    await collapsed.locator('[data-testid="default-project-anchor"]').click()
+  }
+  await page.locator('.session-item').first().waitFor({ state: 'visible', timeout: 15_000 })
+  await page.locator('.session-item').first().click({ timeout: 30_000 })
+  return sid
+}
+
+/** 第一轮（被编辑目标）+ RF-3 前置断言 + 目标定位（history u-<uuid> 与文件 entry 双源）。 */
+async function setupBusyTarget(instance, protocol, sid) {
+  const since1 = protocol.events.length
+  await protocol.send(sid, `这是将被编辑的旧消息 ${OLD_SENTINEL}`)
+  const end1 = await protocol.waitTurnEnd(sid, { since: since1, timeoutMs: 180_000 })
+  if (!end1.ok) throw new Error(`第一轮未正常收尾: ${end1.type} stop=${end1.payload?.stopReason ?? ''}`)
+
+  // RF-3 缓解前置断言：主会话确实走 mock-http 通道（前置失败 = 装配异常，异常退出）
+  const requests = instance.mockLlm.requests
+  console.log('  [precondition] first-turn mock requests =', requests.length)
+  if (requests.length < 1) {
+    throw new Error('RF-3 命中：第一轮后 mock 请求记录为空（实例装配异常 / 模板残留 provider 抢占）')
+  }
+
+  // 目标定位：history 活跃链上的旧 user 消息（live 态 u-<uuid>，locateTarget 通道 a）
+  const targetId = await locateHistoryTarget(protocol, sid)
+
+  // 目标在文件活跃链上的前置事实（供 busy 后「仍含目标」对拍）
+  const sessionFile = findSessionFile(instance.dataDir, sid)
+  if (!sessionFile) throw new Error('第一轮后未定位到 pi session JSONL 文件')
+  const before = replaySessionFile(sessionFile)
+  const oldUserEntry = findEntry(before.entries, 'user', OLD_SENTINEL)
+  if (!oldUserEntry?.id) throw new Error('session 文件未找到旧 user entry（哨兵缺失）')
+  const beforeChainIds = new Set(before.chain.map((e) => e.id))
+  if (!beforeChainIds.has(oldUserEntry.id)) throw new Error('前置异常：第一轮后目标不在活跃链')
+
+  return { requests, targetId, sessionFile, oldUserEntry }
+}
+
+/** history 活跃链上的旧 user 消息定位（live 态 u-<uuid>，locateTarget 通道 a）。 */
+async function locateHistoryTarget(protocol, sid) {
+  const hist = await protocol.history(sid, { limitTurns: 10 })
+  const oldUserMsg = (hist.messages ?? []).find(
+    (m) => m.role === 'user' && JSON.stringify(m.content ?? '').includes(OLD_SENTINEL),
+  )
+  if (!oldUserMsg?.id) throw new Error('history 未定位到被编辑 user 消息 id')
+  return oldUserMsg.id
+}
+
+/** 第二轮：慢放长回复（busy 窗口）。返回 since2 事件锚（waitIdle 双门输入）。 */
+async function startBusyWindow(protocol, sid) {
+  const since2 = protocol.events.length
+  const deltaBaseline = protocol.events.filter((e) => e.type === 'message.text_delta').length
+  await protocol.send(sid, `第二轮长回复请求（填充 ${TURN2_FILLER.slice(0, 8)}）`)
+  await waitForTextDeltaCount(protocol, sid, deltaBaseline, 3, { timeoutMs: 60_000 })
+  console.log('  [busy-window] 慢放 turn 流式中（3+ text_delta)')
+  return since2
+}
+
+/** BUSY 期调用 + 零副作用四合一哨兵（BUSY_REFUSED_NO_NAV）。 */
+async function callDuringBusy(protocol, sid, targetId, sessionFile, oldUserEntry, requests, requestsAtBusyCall) {
+  // 零投递基线语义：text_delta 只能来自 turn 2 自身请求的响应，该请求此刻必然已入账；
+  // 此后新增请求 = 编辑尝试引发投递的证据。
+  const busyReply = await protocol.call(
+    'session.editAndResend',
+    { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
+    { timeoutMs: 60_000 },
+  )
+  const busyRefused =
+    busyReply?.sessionId === sid && busyReply?.edited === false && busyReply?.error === 'busy'
+
+  // 零副作用四合一：无新增请求 / 目标仍在活跃链 / 无 taiji:edited 锚 / 无投递产物
+  const afterBusy = replaySessionFile(sessionFile)
+  const afterBusyChainIds = new Set(afterBusy.chain.map((e) => e.id))
+  const hasEditedLabel = afterBusy.entries.some((e) => e?.type === 'label' && e.label === EDIT_LABEL)
+  assert(
+    'BUSY_REFUSED_NO_NAV',
+    busyRefused &&
+      requests.length === requestsAtBusyCall &&
+      afterBusyChainIds.has(oldUserEntry.id) &&
+      !hasEditedLabel,
+    `reply=${JSON.stringify(busyReply ?? null).slice(0, 200)} 新增请求=${requests.length - requestsAtBusyCall} 目标在链=${afterBusyChainIds.has(oldUserEntry.id)} edited锚=${hasEditedLabel}`,
+  )
+}
+
+/** 空闲双门：waitTurnEnd + occupancy idle 帧（事件驱动，重试前的确定性空闲证据）。 */
+async function waitIdle(protocol, sid, since2) {
+  const end2 = await protocol.waitTurnEnd(sid, { since: since2, timeoutMs: 180_000 })
+  if (!end2.ok) throw new Error(`慢放轮未正常收尾: ${end2.type} stop=${end2.payload?.stopReason ?? ''}`)
+  await protocol.waitFor(
+    (e) =>
+      e.type === 'session.occupancy' &&
+      e.payload?.turn === 'idle' &&
+      e.payload?.compacting === false &&
+      e.payload?.bash === false &&
+      e.payload?.handingOff === false,
+    { since: since2, sessionId: sid, timeoutMs: 60_000 },
+  )
+}
+
+/** RETRY：同一请求重试（同 targetId / content，新 clientUuid）+ 受理哨兵。 */
+async function retryAfterIdle(protocol, sid, targetId, requests, requestsAtBusyCall) {
+  const since3 = protocol.events.length
+  const retryReply = await protocol.call(
+    'session.editAndResend',
+    { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
+    { timeoutMs: 120_000 },
+  )
+  const retryAccepted = retryReply?.edited === true && typeof retryReply?.submit?.clientUuid === 'string'
+  const end3 = await protocol.waitTurnEnd(sid, { since: since3, timeoutMs: 180_000 })
+  if (!end3.ok) throw new Error(`编辑重试轮未正常收尾: ${end3.type} stop=${end3.payload?.stopReason ?? ''}`)
+
+  // 新一轮（重试触发的编辑稿）请求不含旧哨兵、含编辑哨兵
+  if (requests.length < requestsAtBusyCall + 1) {
+    fail(
+      'RETRY_AFTER_IDLE_ACCEPTED',
+      `mock 请求数=${requests.length}（期望 ≥${requestsAtBusyCall + 1}：重试轮的新请求）`,
+    )
+    return
+  }
+  const retryRequest = JSON.stringify(requests[requests.length - 1].messages ?? [])
+  assert(
+    'RETRY_AFTER_IDLE_ACCEPTED',
+    retryAccepted && !retryRequest.includes(OLD_SENTINEL) && retryRequest.includes(EDITED_SENTINEL),
+    `reply=${JSON.stringify(retryReply ?? null).slice(0, 200)} 末请求含旧=${retryRequest.includes(OLD_SENTINEL)} 含编辑=${retryRequest.includes(EDITED_SENTINEL)}`,
+  )
 }
 
 main().catch((e) => {
