@@ -24,6 +24,9 @@ import {
   ensureRuntimeEngineRootsEnv,
   getEngineRootsSpawnEnv,
 } from '../../services/session/engine-roots.js'
+// agent-dir-bridge：设置页 agent 扫描目录注入（同漏斗，六处 spawn 一处生效；
+// 同层 infra/pi discovery-store——discovery.json SSOT 读 + env 组装单源）
+import { getDiscoveryAgentDirsSpawnEnv } from './discovery-store.js'
 // pi 会话启动门禁的损坏判定单点（用户终裁 fail-fast）：getSettingsCorruption 每次
 // 调用现查（raw 预检不经 JsonStore，检测动作自身不触发改名），保证「改坏 → 拒绝 →
 // 修复 → 放行」全程无需重启 runtime。
@@ -183,6 +186,10 @@ export class ProcessManager implements IProcessManager {
     // process.execPath 是 pi binary，矩阵① 必须用注入执行器）。键序在 DATA_DIR 之后、
     // options.env 之前（调用方显式配置仍可覆盖）。
     const engineRootsEnv = getEngineRootsSpawnEnv(this.projectRoot)
+    // agent-dir-bridge：设置页「子代理 → 加载路径」目录（JSON 数组 env，pi 壳读后
+    // 追加 user-discovery/project-discovery 两发现根）。键序在 engineRoots 之后、
+    // options.env 之前（调用方显式配置仍可覆盖）。
+    const discoveryAgentDirsEnv = getDiscoveryAgentDirsSpawnEnv(cwd)
     // B3 出站注入组（docs/architecture/env-propagation-boundary.md §5-U3）：本对象经
     // RpcClientOptions.env 传入，由 rpc-client start() 的 buildOutboundChildEnv 作为
     // extras 在过滤基座之上整体覆盖；下方 spread 键序即覆盖优先级
@@ -193,6 +200,7 @@ export class ProcessManager implements IProcessManager {
       ...pathEnv,
       ...controlEnv,
       ...engineRootsEnv,
+      ...discoveryAgentDirsEnv,
     }
     const client = new RpcClient({ cwd, sessionId, ...options, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
     try {

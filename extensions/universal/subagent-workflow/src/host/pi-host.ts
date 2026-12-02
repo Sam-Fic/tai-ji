@@ -37,7 +37,7 @@
 
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -45,10 +45,71 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 
-import type { DiscoveryRoot, HostServices } from "@zhushanwen/subagent-core";
+import type { DiscoveryRoot, HostServices, ResourceSource } from "@zhushanwen/subagent-core";
 import type { LogLevel } from "@zhushanwen/subagent-core";
 import type { NotifyDomainPorts } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+
+// ── taiji 设置页 agent 扫描目录（agent-dir-bridge） ──
+
+/** taiji 设置页「子代理 → 加载路径」目录注入 env（字面量镜像——SSOT = shared
+ *  constants DISCOVERY_AGENT_DIRS_ENV，extension 包不 import shared；runtime 侧
+ *  import 常量消费，单侧改名即静默断链，无机器对账——对齐 ENGINE_ROOTS 先例）。
+ *  export 供测试同源消费（禁测试另抄字面量）。 */
+export const DISCOVERY_AGENT_DIRS_ENV = "TAIJI_AGENT_DISCOVERY_AGENT_DIRS";
+
+interface DiscoveryAgentDirEntry {
+  path: string;
+  scope: "global" | "project";
+}
+
+/** 解析 taiji 设置页 agent 扫描目录（runtime 漏斗 ProcessManager.createSession 在
+ *  pi spawn 期注入）。runtime 侧已完成路径规范化（expandHome / 相对路径按 session
+ *  cwd resolve / 存在性过滤 / preset 成员剔除），此处只做防御性解析：坏值逐条丢弃
+ *  + warn，不阻断发现主链（对齐 ENGINE_ROOTS parse 先例「非绝对路径丢弃」；env 是
+ *  宿主写的，但 pi 进程 ambient env 可能被外部污染——乱值静默丢弃是 fail-safe）。
+ *
+ *  scope 映射遮蔽标签：global → user-discovery、project → project-discovery。
+ *  返回序 = 注入序（buildScanTargets 低→高优先级端）＝ global 段在前、project 段
+ *  在后（runtime 已按「设置页靠前胜 → LWW 靠后胜」逆序传递）。 */
+function discoveryAgentRoots(): DiscoveryRoot[] {
+  const raw = process.env[DISCOVERY_AGENT_DIRS_ENV];
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    getLogger("pi-host").warn(
+      "[pi-host] discovery agent dirs env 解析失败——整体忽略（设置页目录不进扫描范围）",
+      { reason: toErrorMessage(err) },
+    );
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    getLogger("pi-host").warn(
+      "[pi-host] discovery agent dirs env 非 JSON 数组——整体忽略（设置页目录不进扫描范围）",
+      { actual: typeof parsed },
+    );
+    return [];
+  }
+  const roots: DiscoveryRoot[] = [];
+  for (const entry of parsed) {
+    const e = entry as Partial<DiscoveryAgentDirEntry> | null;
+    const scope = e?.scope;
+    if (typeof e?.path !== "string" || !isAbsolute(e.path) || (scope !== "global" && scope !== "project")) {
+      getLogger("pi-host").warn(
+        "[pi-host] discovery agent dirs env 条目非法——丢弃该条（path 须为绝对路径、scope 限 global/project）",
+        { entry },
+      );
+      continue;
+    }
+    // satisfies ResourceSource 锁定：buildScanTargets 只认枚举字面取 hostTargets，
+    // 标签拼错/未登记 = 根静默丢弃（无报错）——类型面堵死该漂移（R-6）。
+    const source = (scope === "global" ? "user-discovery" : "project-discovery") satisfies ResourceSource;
+    roots.push({ dir: e.path, source });
+  }
+  return roots;
+}
 
 /**
  * core 包（@zhushanwen/subagent-core）agents/ 资产进 pi 发现范围的注入根（C5⑥，
@@ -177,6 +238,11 @@ function agentDirKindRoots(kind: "agents" | "workflows"): DiscoveryRoot[] {
   // 扫描静默空（损失 = 罕见场景的 npm 安装位发现；agentDir/npm 本就非 pi 官方布局）。
   const installBase = isTaijiHostInjected() ? dirname(agentDir) : agentDir;
   const roots: DiscoveryRoot[] = [
+    // 0. taiji 设置页「子代理 → 加载路径」目录（agent-dir-bridge）：runtime 漏斗
+    //    spawn 期注入，scope 映射 user-discovery/project-discovery 两槽。仅 agents
+    //    kind 消费（env 名即 AGENT_DIRS，workflows 无设置页目录语义）。序在最前 =
+    //    低优先级端——强制目录 <agentDir>/agents（user-pi 槽）遮蔽 discovery 目录。
+    ...(kind === "agents" ? discoveryAgentRoots() : []),
     // 1. user .pi/agent/<kind>/
     { dir: join(agentDir, kind), source: "user-pi" },
     // 2. npm global: <installBase>/npm/node_modules/*/<pkg>/

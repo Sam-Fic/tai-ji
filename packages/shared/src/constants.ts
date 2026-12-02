@@ -323,6 +323,26 @@ export const ENGINE_LAUNCH_ENV_KEYS = {
 } as const
 
 /**
+ * taiji 设置页「子代理 → 加载路径」目录的 pi 注入 env 名 SSOT（agent-dir-bridge）。
+ *
+ * 写入方 = `packages/runtime/src/services/session/launch-params.ts`
+ * `getDiscoveryAgentDirsSpawnEnv`（漏斗 ProcessManager.createSession 组装，六处 spawn
+ * 一处生效，import 本常量消费）；读取方 = pi 壳
+ * `extensions/universal/subagent-workflow/src/host/pi-host.ts`（extension 独立发布
+ * 体系不依赖 @taiji/shared，按字面量镜像，单侧改名即静默断链）。对齐 ENGINE_ROOTS
+ * 先例：runtime 侧 import 常量消费（非手抄）不入 cross-process-literals GROUPS
+ * （该门禁只收「各侧同串手抄」形态），一致性由本 SSOT 注释 + 壳侧镜像注释双登记。
+ *
+ * 值形态 = JSON 数组 `[{"path":"<绝对路径>","scope":"global"|"project"}]`。
+ * JSON 而非 path.delimiter 拼接：目录路径可含空格/冒号（用户自定义目录无字符约束），
+ * 分隔符拼接有歧义；scope 供 pi 壳映射 user-discovery / project-discovery 两个遮蔽
+ * 标签（global 低 / project 高，设置页「项目 > 全局」的 LWW 逆序映射）。runtime 侧
+ * 已完成路径规范化（expandHome / 相对路径按 session cwd resolve / 存在性过滤 /
+ * preset 成员剔除），pi 壳只做防御性解析。
+ */
+export const DISCOVERY_AGENT_DIRS_ENV = 'TAIJI_AGENT_DISCOVERY_AGENT_DIRS'
+
+/**
  * 模式回落事实 env 名 SSOT（F1b，设计 `mode-system-composer-density`
  * §7.5 E4 的 trace 披露面）。
  *

@@ -396,10 +396,10 @@ describe("user-extension-paths (TAIJI_EXTENSION_PATHS)", () => {
     }
   });
 
-  it("分级穷举：全部 8 个 ResourceSource 的机器/用户归属与 D3 一致", () => {
+  it("分级穷举：全部 10 个 ResourceSource 的机器/用户归属与 D3 一致", () => {
     // 封闭枚举逐值断言，防止未来新增/修改枚举值时分级边界漂移
     const machine: ResourceSource[] = ["npm", "npm-dev", "user-extension-paths", "project-pi", "project-pi-tmp", "project-agents"];
-    const user: ResourceSource[] = ["user-pi", "user-agents"];
+    const user: ResourceSource[] = ["user-pi", "user-agents", "user-discovery", "project-discovery"];
     for (const s of machine) expect(isMachineSource(s), `${s} 应为机器源`).toBe(true);
     for (const s of user) expect(isMachineSource(s), `${s} 应为用户源`).toBe(false);
   });
