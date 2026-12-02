@@ -1826,7 +1826,9 @@ async function main(): Promise<void> {
         try {
           process.stdout.write(`[remote-access] 连接串 ${hint}\n`)
         } catch {
-          // stdout 不可写（管道对端已关）：放弃本条提示，连接串随下次启动重现
+          // stdout 不可写（管道对端已关）：放弃本条提示，连接串随下次启动重现。
+          // warn 不含 token，tee 进日志无害
+          console.warn('[remote-access] 连接串提示输出失败（stdout 不可写）')
         }
       }
     }
