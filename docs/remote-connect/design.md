@@ -33,8 +33,8 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 | 问 | 答 | 证据 |
 |---|---|---|
 | ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 三处：其一，移除主机记录会删除存档条目并原子覆盖存档文件（apps/electron/main/remote-link/host-store.ts 的 remove）；其二，runtime.restart 使 server 端 runtime 进程以 193 退出（ packages/runtime/src/transport/connection-manager.ts 的 handleRuntimeRestart），该 runtime 上的全部连接随之断开，supervisor 重新拉起；其三，目标迁移触发已加载窗口的 reload（ apps/electron/main/main.ts 的 onTargetMigration 注入），renderer 内存态被丢弃。来源原句：「runtime.restart / runtime.status RPC（已裁决：进 M1）」 |
-| ② 有没有并发或共享状态？ | 有 | RemoteLinkController 的相位状态机被三类来源并发驱动：上游 ws 事件回调、重连 / 心跳 / ack 定时器、IPC 操作（apps/electron/main/remote-link/controller.ts 的 opChain 串行队列与 generation 代数）；代理的下游连接池共享单条上游（apps/electron/main/remote-link/proxy-server.ts 的 downstreams 连接池）；主机存档为内存表 + 盘上文件（apps/electron/main/remote-link/host-store.ts 的 RemoteHostStore）；server 端每连接一个心跳计时器（ packages/runtime/src/transport/connection-manager.ts 的 heartbeatCleanups） |
-| ③ 有没有不可信输入或外部进程输出？ | 有 | 五类：renderer 经 IPC 传入的 unknown 载荷（apps/electron/main/remote-link/validators.ts 的 parseRl*Input 入口）；远端 runtime 的 ws 帧（auth.result、runtime.restart.ack）；剪贴板连接串文本（parseConnectionString）；盘上存档内容（损坏容错分支 apps/electron/main/remote-link/host-store.ts 的 loadFromDisk）；runtime 子进程退出码（classifyRuntimeExit） |
+| ② 有没有并发或共享状态？ | 有 | RemoteLinkController 的相位状态机被三类来源并发驱动：上游 ws 事件回调、重连 / 心跳 / ack 定时器、IPC 操作（见 apps/electron/main/remote-link/controller.ts 的 opChain 串行队列与 generation 代数）；代理的下游连接池共享单条上游（见 apps/electron/main/remote-link/proxy-server.ts 的 downstreams 连接池）；主机存档为内存表 + 盘上文件（见 apps/electron/main/remote-link/host-store.ts 的 RemoteHostStore）；server 端每连接一个心跳计时器（ packages/runtime/src/transport/connection-manager.ts 的 heartbeatCleanups） |
+| ③ 有没有不可信输入或外部进程输出？ | 有 | 五类：renderer 经 IPC 传入的 unknown 载荷（见 apps/electron/main/remote-link/validators.ts 的 parseRl*Input 入口）；远端 runtime 的 ws 帧（auth.result、runtime.restart.ack）；剪贴板连接串文本（parseConnectionString）；盘上存档内容（损坏容错分支 apps/electron/main/remote-link/host-store.ts 的 loadFromDisk）；runtime 子进程退出码（classifyRuntimeExit） |
 
 ①有，按流程选择规则走 full 流程（五类 gate + 修剪轮 + 四文档）。风险方向：破坏性操作集中在 restart 与 reload 两条链，并发风险集中在状态机的代数失效，不可信输入集中在 ws 上游帧与 IPC 载荷。
 
@@ -90,9 +90,9 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 - A9 supervisor 退出分类 `classifyRuntimeExit` 可新增 requested-restart，优先级在 suppressed 之后——stopping 或 before-quit 在场时维持 suppressed，避免双 spawn。
 - A10 `REMOTE_TOKEN_HEX64` 判据与 server 侧 remote token 生成判据同源，validators 与 parseConnectionString 复用它——防「能保存、连不上」的判据分叉。
 - A11 `atomicWriteJsonFile` 支持 mode 与 fsync 选项——存档 0600 + fsync 原子落盘的前提（apps/electron/main/utils/atomic-write-json.ts）。
-- A12 auth.result 的 hostInfo 为嵌套形态（payload.hostInfo）且这是协议 SSOT（ packages/shared/src/protocol.ts 的 ServerMessageMapBase「auth.result」条目）；runtime 按嵌套发送（packages/runtime/src/transport/connection-manager.ts 的 buildHostInfo），main 侧 controller 按嵌套读取（apps/electron/main/remote-link/frames.ts 的 extractHostInfo）——两侧形态一致是首连成立的前提，读平铺形态的漂移即缺陷发现 F1（实机探针复现，已修复）。
-- A13 ws 的 `close()` 在连接尚未建立时触发 abortHandshake 并异步派发 error 事件（「WebSocket was closed before the connection was established」）；controller 清场统一走 terminateQuietly（apps/electron/main/remote-link/frames.ts 的 terminateQuietly：摘除业务监听后挂常驻 no-op error 消费者、一律 terminate）——异步 error 被就地消费，握手超时路径不再产生未捕获异常（缺陷发现 F2 的修复落点，实机探针当时复现）。
-- A14 controller 单测替身的 auth 回执形态与真实 runtime 同构（apps/electron/main/test/fake-remote-runtime.ts 的 sendAuthReply，hostInfo 嵌套 payload.hostInfo）——F1 的根因「替身与真实源不一致（替身平铺、真实嵌套）致单测全绿、实机首连必败」已在替身侧对齐收口。
+- A12 auth.result 的 hostInfo 为嵌套形态（payload.hostInfo）且这是协议 SSOT（ packages/shared/src/protocol.ts 的 ServerMessageMapBase「auth.result」条目）；runtime 按嵌套发送（见 packages/runtime/src/transport/connection-manager.ts 的 buildHostInfo），main 侧 controller 按嵌套读取（见 apps/electron/main/remote-link/frames.ts 的 extractHostInfo）——两侧形态一致是首连成立的前提，读平铺形态的漂移即缺陷发现 F1（实机探针复现，已修复）。
+- A13 ws 的 `close()` 在连接尚未建立时触发 abortHandshake 并异步派发 error 事件（「WebSocket was closed before the connection was established」）；controller 清场统一走 terminateQuietly（见 apps/electron/main/remote-link/frames.ts 的 terminateQuietly：摘除业务监听后挂常驻 no-op error 消费者、一律 terminate）——异步 error 被就地消费，握手超时路径不再产生未捕获异常（缺陷发现 F2 的修复落点，实机探针当时复现）。
+- A14 controller 单测替身的 auth 回执形态与真实 runtime 同构（见 apps/electron/main/test/fake-remote-runtime.ts 的 sendAuthReply，hostInfo 嵌套 payload.hostInfo）——F1 的根因「替身与真实源不一致（替身平铺、真实嵌套）致单测全绿、实机首连必败」已在替身侧对齐收口。
 - A15 ADR-0190 时间阈值判死禁令与白名单①（远程网络调用超时）：controller 的连接 / 握手 / ack 超时与两侧心跳属白名单；断线退避重连（不限次）是否属禁令中的「退避自动恢复」需裁决。
 - A16 ADR-0122 事实驱动原则第 ⑦ 条（内核不建自动重试 / 自动恢复）与项目规则「runtime 意外退出不自动重启」：requested-restart 的自动重新拉起以用户请求为前提，是否构成回潮需裁决。
 - A17 e2e 登记表的看护目录（scope 前缀与资产族目录）不含 docs/——探针落 docs/remote-connect/probes/ 不触发暂存登记门禁（docs/testing/e2e-map.json）。
@@ -143,7 +143,7 @@ M1 范围以需求来源清单的范围裁决为准，原句：「M1 范围 = �
 
 表外登记（有保护语义、由单测覆盖，未升格为独立实机 case，缺口登记在 acceptance.md「覆盖缺口」）：其一，主机存档行为——remote-link-host-store 单测 21 条（round trip、0600 权限、密文 envelope、损坏容错、token 保留语义）+ remote-link-archive-connected 单测 4 条（name 回退与截断、落档 id 回写、写盘失败不传播），共 25 条；覆盖主机存档的损坏容错（非法 JSON / 解密失败 / 记录不合法 → 空表 + 告警，不崩溃、不部分放行）与存档 CRUD 的 token 保留语义（编辑留空保留原值）。其二，相位转移两行（上表「表外登记」）——connected 改连清场重建（apps/electron/main/test/remote-link-controller.test.ts「connect 串行化：后到的 connect 先清前一个远程态」）与 failed disconnect 回 idle（同文件「disconnect 回 idle」）。
 
-renderer 一腿的切换收敛（packages/core/src/transport/use-connection.ts 快照裁决的既有行为）：切主机时旧目标的同 seq RUNTIME_PORT 推送早于 onclose 到达会被 seq 幂等行拒绝；随后 onclose 把 renderer 推进 failed 时，同 seq 快照经 failed 态豁免被接受，恢复入口不失效。
+renderer 一腿的切换收敛（见 packages/core/src/transport/use-connection.ts 快照裁决的既有行为）：切主机时旧目标的同 seq RUNTIME_PORT 推送早于 onclose 到达会被 seq 幂等行拒绝；随后 onclose 把 renderer 推进 failed 时，同 seq 快照经 failed 态豁免被接受，恢复入口不失效。
 
 ## 验收是什么
 

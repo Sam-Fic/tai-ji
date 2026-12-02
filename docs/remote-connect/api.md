@@ -87,7 +87,7 @@ main 对上游的心跳：每 5s `ws.ping()`，pong 往返即 rttMs。
 
 ### 服务端发现路径：连接串输出面（M1 唯一入口）
 
-- 输出形态：remote-access 开态的 runtime 启动时，完整连接串经 `process.stdout.write` 直写终端（常规网卡地址一条 + 无匹配网卡时 hostname 回退一条）；不进 runtime 自身日志——logger tee 经 `patchConsole` 只拦 `console.*`，stdout 直写绕过该通道（packages/runtime/src/index.ts 启动输出段）。
+- 输出形态：remote-access 开态的 runtime 启动时，完整连接串经 `process.stdout.write` 直写终端（常规网卡地址一条 + 无匹配网卡时 hostname 回退一条）；不进 runtime 自身日志——logger tee 经 `patchConsole` 只拦 `console.*`，stdout 直写绕过该通道（见 packages/runtime/src/index.ts 启动输出段）。
 - 持久化日志一律掩码：桌面形态 supervisor 把子进程 stdout 逐行转写进 main 日志前，`taiji-connect://` 串的 token 段被掩码（保留前 4 位 + `…`，不可复原，`maskConnectionTokens`，apps/electron/main/supervisor/process-control.ts）；runtime 侧 runtime-*.log 不经 tee 收串。诊断包（导出日志尾部）因此不含完整 token。
 - 依据与恢复：凭据只进一次性 stdout（面向当前用户的终端，与 Jenkins 初始密码 / Grafana / Postgres 同款惯例），持久化日志不落明文凭据。错过输出的恢复 = 重启 runtime（每次启动都重新输出）。
 - 「复制连接串」UI 入口归 M2；客户端词条已指向服务端启动输出。
