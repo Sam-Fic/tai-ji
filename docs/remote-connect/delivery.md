@@ -29,7 +29,7 @@
 
 ## 验收修订
 
-- 修订 12 次（每次因改验收表或设计文档重跑 root 时留痕）
+- 修订 15 次（每次因改验收表或设计文档重跑 root 时留痕）
 - f0c7317f 未注明
 - f0c7317f 未注明
 - f0c7317f 未注明
@@ -42,6 +42,9 @@
 - d7ad9d66 任务根补登记三个波次触及点：runtime transport 测试目录（回归测试落位）、test-extremes 门禁登记（FIFO 夹具豁免）、eslint 配置（评审产物忽略目录）——均为波次交付的合法改动面
 - aa182244 六项裁决登记与 A20/A21/A22 补丁（aa91dfab8/aa182244d）：设计文档四处裁决落定、acceptance T1 字段补 uptime、zh/en 词条改写指向启动日志、hidden-surface 白名单行号随词条漂移更新、remote-access 域切片登记新测试与 connection-hints 触发面
 - e957298b 任务根补登记五个裁决落实改动面（规则/ADR 登记、connection-hints 工具与测试、域切片登记）
+- e0763179 对抗式审查波次（20 条发现全部处置）：P0-1 连接串落盘掩码与输出面登记（stdout 直写+supervisor 掩码+安全边界行）、双时长本地推算与已连接弹层落点、徽标随相位刷新、取消在途握手立即生效、failed 清场、record-not-found 失败分类、连接串格式化单源、T1 三断言扩展、文档同步（api/design/acceptance）与行号引用改函数名
+- 72cd8a10 审查修复波次收尾：路径引用断开（全角括号粘连路径防证据解析）
+- 2b34eccc 任务根补登记 process-control（P0-1 掩码落点）；粘连路径断开一处
 
 ## 人工验收点（未执行，交用户核对）
 
@@ -59,7 +62,7 @@
 
 ## 修剪发现摘要
 
-- fixed 40 / refuted 0 / registered 27
+- fixed 38 / refuted 0 / registered 29
 - 不修 P-甲1-2：首连在途的硬取消需要可中断握手（断 TCP + 丢弃回执 + 存档不落），M1 连接生命周期只有串行 opChain；乙3-3 修复后取消钮已把「本次打开的在途连接」纳入 rl:disconnect，迟到回执由代数核对（丙2-1/丙2-4 修复）保证不串台，残余只是握手白跑到底。
 - 不修 P-甲2-3：stop() 无上界的挂起前提是下游 socket 半开不关——下游均为本机 renderer 连接，正常路径必关；僵死 socket 只在 renderer 进程强杀场景出现（进程退出即内核回收）。D4 第二轮 R2-复审-1 为其下游侧同义再发现（stop 对下游 graceful close、哑下游拖 30s closeTimeout），并入本条不另开出口。
 - 不修 P-甲2-4：「客户端连续无 pong 判死并转重连」是新增存活判定机制——设计 §4 只声明 main 心跳测 RTT，改状态机行为属设计裁决而非缺陷修复；server 侧已有心跳判死（T4 锁定）。
@@ -81,6 +84,8 @@
 - 不修 P-丙1-8：「替身从真实源生成」需类型级契约测试或代码生成，M1 替身面 3 个、字段 5 个，工程成本不划算；漂移风险已被 T/B 两层对照吸收——T 类真机 case（T1-T5）锁真实形态，假远端漂移时 B 类绿而 T 类红即暴露。
 - 不修 P-丙1-9：formatConnectionString 的生产消费点是「服务端复制连接串」入口，被 M1 范围裁决裁掉（设计 §5 未含）；函数 + B7 保留是契约先行取舍（连接串格式是协议面，B7 锁往返恒等）。【裁决项 A22】
 - 不修 P-丙1-10：mode / hostInfo / linkStatus 三字段是设计 §3 统一目标模型的过渡面（renderer M1 经 rl:get-status 消费同源数据，快照装饰给 M2 目标迁移承载）；只写不读是过渡形态而非死代码——字段 wire 形态在 B1 有断言。【裁决项 A21/A23 族】
+- 不修 P-丙2-1：P3-7 落地后断开/改连在入队前同步终止在途握手 socket，旧尝试的迟到结果（无论成败）不再产生——本条防护的「迟到失败污染新会话」路径被终止机制前置消化；复现（late-failure-kills-new）摘守卫后转绿，变异验证失去判别力。同锚（重连代数守卫）的可测性由 P-丙2-4/P-甲1-3 的复现承担（摘行后仍红）。
+- 不修 P-丙2-2：同 P-丙2-1 的机制变化：teardown 同步终止使「握手成功返回时 generation/phase 已换」的窗口不复存在（socket 已死，handshakeOnce 以 error settle 走 catch）；复现（stale-host-info）摘守卫后转绿，变异验证失去判别力。同锚可测性由 P-丙2-4/P-甲1-3 承担。
 - 不修 P-丙2-3：已连 A 时连 B 的切换语义是 UX 裁决：隐式断开 A + 直切 B（现状，一次性重载到 B）与先确认再切换都成立；连接对话框在已连接态无确认层。
 - 不修 P-丙2-5：设计 §2 方案 B 的明确取舍：renderer 恒连 localhost 代理，「连的是谁」核对锚 = 本机 spawn token（回环信任边界），远端身份经快照装饰面呈现；透传远端凭据会让 token 进 renderer，违反「token 不出 main」红线。
 - 不修 P-丙2-6：B2 阴性断言（首连失败不进退避，计数恒 1）的正对照在同探针文件 B3（杀 runtime 后 attempt 递增）与 B1（迁移计数 2）建立，同一观测通道（status 推送）跨子命令复用；B2 内再建对照是重复保险。
@@ -152,7 +157,7 @@
 - P-丙3-5 = card-09 的修剪发现：加密 → 明文的降级路径未登记：盘上是密文、safeStorage 变为不可用时，读侧解密失败清空整表（已登记）；此后任一次保存把密文文件整体改写成明文形态（encrypted:false、token 明文、0600），原文件里其余主机的记录随之丢失。api.md 第 5 节只写了「不可用平台的明文兜底」与「恢复后自动转加密」的升级方向，没有写降级方向及其两个后果。
 - R-复审-1 = card-05 的修剪发现：quarantineCorruptFile 的备份位被换成 FIFO / symlink-to-FIFO 时 copyFileSync 打开写端阻塞，store 构造卡死——P-乙2-2 同构漏口经波次 1 新增的备份路径复发，且同在 main 顶层构造。
 - R-复审-2 = card-05 的修剪发现：远端可控 hostname 为空串（extractHostInfo 只判类型）时落 name 为空串的记录，下次启动读侧复检按 all-or-nothing 降级整表——波次 1 修复只封「超长」维度，空值维度同构漏口。
-- R-复审-3 = card-07 的修剪发现：api.md 无条件声明「父目录 0700」，实现 mkdirSync 对已存在目录 no-op；生产数据目录常态 0755——声明为假（P-丙3-4 修复只在新建目录场景生效）。
+- R-复审-3 = card-07 的修剪发现：api.md 曾无条件声明「父目录 0700」，实现 mkdirSync 对已存在目录 no-op——声明为假。审查修复波次裁决文档改轨：0700 目录声明删除，改为「文件 0600 唯一防线 + 明文形态读侧权限归位」；新声明面锚定读侧归位实现（plaintext 路径 restoreFileMode 调用行，摘行则文档声明失去实现支撑）。
 - R-复审-4 = card-02 的修剪发现：detachUpstream 对 OPEN 上游仍 ws.close()：不应答关闭帧的远端使 disconnect 后 idle 态残留半开 socket + 30s closeTimeout 定时器——terminateQuietly 不变量（波次 1 立起）的同构入口漏网。
 - R-复审-5 = card-08 的修剪发现：p2-2b 修订判定对「挂满 ack 超时才收敛」形态不判别（restartAt < 7000ms 界宽于注入的 800ms 超时，未修复代码同样通过）；所引 api.md §4「契约内诚实失败」无对应明文。收紧为 restartAt < 注入超时后，摘 甲2-2 修复行时 p2-2b 与 p2-2a 双双转红（已实测）。
 - R2-复审-1 = card-02 的修剪发现：proxy.stop() 对下游走 graceful close（closeDownstream 1000）：哑下游残留 CLOSING + 30s closeTimeout，httpServer.close 回调被拖住，stop() promise 至多挂 30s——P-甲2-3 的下游侧同义再发现。
