@@ -87,7 +87,7 @@
 - RF-3（簇A R3）：真机主会话是否确实走 mock-http 通道未在实机验证（模板残留 provider 会导致 requests 为空）——触发条件：实例装配异常；缓解已落稿：T1 前置断言 `requests.length > 0`（acceptance 断言清单 T1 行）
 - RF-4（簇B R-B1）：T2 重启实例后 mock server 重建，`instance.mockLlm.requests` 变成新数组、剧本游标归零——触发条件：T2 在 stop() 之后读重启前请求记录，或重启后再发消息；缓解：重启前保存 requests 引用，重启后不发新消息
 - RF-5（簇B R-B2）：真机 case 就绪/turnEnd 等待缺省各 180s，冷启动或首次 vite 编译慢可能超预算——触发条件：冷启动慢；缓解已落稿：T2 超时已放宽至 600000，探针内按需传 `waitReady({timeoutMs})`
-- RF-6（簇B R-B3）：真机探针依赖 `.agents` symlink（不入 git）与桌面环境——触发条件：无 `.agents` 的 clone 或 CI 环境；缓解：登记 L2 + serial，不进 CI 消费面（先例 E2E-ACCEPT-01 同形态）
+- RF-6（簇B R-B3）：真机探针依赖 `.agents` symlink（不入 git）与桌面环境——触发条件：无 `.agents` 的 clone 或 CI 环境；缓解：登记 L2 + serial，不进 CI 消费面（先例 E2E-ACCEPT-01 同形态）；R2-06 wave-4 补记：B13 / B14 / B15 / B17 四条轻量 case 同样依赖 `.agents/` verify-taiji lib 与 pi 二进制（worktree 初始化即备，非 git 跟踪），acceptance.md 各行场景列已尾注声明
 - RF-7（簇B R-B4）：`FILE_APPEND_ONLY` 判据依赖 pi 不重写既有 session 文件（`_rewriteFile` 只在空文件初始化/版本迁移/分支写新文件时触发）——触发条件：探针实例用旧版本 session 文件模板或触发 fork/branch；缓解：探针自建会话即规避
 - RF-8（簇B R-B5）：`select-affected-e2e.mjs` 缺省 base `origin/main` 是残留 ref（落后 main）——触发条件：不传 `--base` 跑 `--check`；缓解：S1 与人工复跑显式 `--base main`（S1 命令已写死）
 - RF-9（簇B R-B6）：既有登记 `E2E-PLUGINPROBE-01` 的 run 字串用技能内相对路径（与 R1 同错误形态）——触发条件：有人按登记的 run 从仓库根执行；既有登记问题不属本任务，只记录不改

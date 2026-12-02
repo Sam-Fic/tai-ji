@@ -253,8 +253,8 @@
 | 编辑稿 content | trim 后以 `/` 开头（命令形态） | 提交编辑重发 | 命令通道、自动路径 | 同会话 | 是 | B13（wave-1 / P-04-01）：编排入口进 hold 前拒绝 `content-blocked`，零树操作零投递，不改写用户内容 |
 | 编辑目标 | 非 user entry（assistant / label / custom） | 提交编辑重发 | 命令通道 | 同会话 | 是 | B14（wave-1 / P-07-2 / P-04-03 / A-01-06）：信令前 role=user 校验拒绝 `no-mapping`，零信令零树操作 |
 | 活跃链 | 断裂 / 环（信令前快照判定） | 提交编辑重发 | 命令通道、自动路径 | 同会话 | 是 | B15（wave-1 / P-05-02 / P-05-03）：信令前预检拒绝 `nav-failed`，零信令零树操作（原形态依赖 pi 兜底或回退落盘后复核失败） |
-| session 忙闲 | 入口空闲但信令前转忙（在途窗口绕过，含 hook 等待窗） | 发回退信令前 | 自动路径 | 同会话 | 是 | B16（wave-1 / A-01-01；R1-01 wave-3 受理后补一次）：入口、受理前与受理后（信令前最后一道）各一次空闲复查拒绝 `busy`，不发信令不投递（受理后拒绝经 finally 撤销已受理条目） |
-| label 持久化锚 | 复核通过但 session 文件尾无锚（落盘失败形态）；session 文件非常规形态（FIFO / 目录占位，R1-03 wave-3） | 投递前 | 自动路径 | 同会话 | 是 | B17（wave-1 / P-05-01）：盘面验证拒绝 `nav-failed` + 防御性失效，不投递（原形态 edited:true 假成功）；尾读窗 64KB（锚行 + 并发追加余量，不全文读）；增信边界 fail-open 出口两处按内存复核放行——sessionFilePath 缺席（替身装配）与读侧故障（文件被删 / 权限）；非常规文件形态不 fail-open（盘面结构性不可证 → nav-failed），lstat 前置在 openSync 之前（FIFO open('r') 同步阻塞主线程） |
+| session 忙闲 | 入口空闲但信令前转忙（在途窗口绕过，含 hook 等待窗） | 发回退信令前 | 自动路径 | 同会话 | 是 | B16（wave-1 / A-01-01；R1-01 wave-3 受理后补一次；R2-05 wave-4 残余窗收窄登记）：入口、受理前与受理后各一次空闲复查拒绝 `busy`，不发信令不投递（受理后拒绝经 finally 撤销已受理条目）；受理后复查为同步判定，残余窗 = 一次 getCommands RPC 往返（复查通过后 `sendSystemCommand` 内部 `ensureActive` 与 `getCommands` 两次 await 期间；进一步消除需把复查移进投递内核——禁改，登记不修） |
+| label 持久化锚 | 复核通过但 session 文件尾无锚（落盘失败形态）；session 文件非常规形态（FIFO / 目录占位，R1-03 wave-3；符号链接按链接目标真实文件形态判定——链接到常规 JSONL 照常验证，R2-02 wave-4） | 投递前 | 自动路径 | 同会话 | 是 | B17（wave-1 / P-05-01）：盘面验证拒绝 `nav-failed` + 防御性失效，不投递（原形态 edited:true 假成功）；尾读窗 64KB（锚行 + 并发追加余量，不全文读）；增信边界 fail-open 出口两处按内存复核放行——sessionFilePath 缺席（替身装配）与读侧故障（文件被删 / 权限）；非常规文件形态不 fail-open（盘面结构性不可证 → nav-failed），statSync 前置在 openSync 之前（R2-02 wave-4 起，跟随符号链接；FIFO open('r') 同步阻塞主线程） |
 | 未送达目标 delivery.cancel reply | `cancelled:false`（竞态落败 / 拒撤） | 截断 + 重发前 | 自动路径 | 同会话 | 是 | B18（wave-1 / P-07-1 / P-08-1）：不截断不重发 + `editResendCancelRace` toast，零静默 |
 | 内核 active 条目清扫 | 编排前置拒绝（no-mapping / nav-failed / content-blocked） | cancel 步 | 自动路径 | 同会话 | 是 | B19（wave-1 / P-04-04）：清扫置于信令前校验之后、集合冻结在编排入口——前置拒绝零清扫副作用，不扫 hold 后新受理条目 |
 
