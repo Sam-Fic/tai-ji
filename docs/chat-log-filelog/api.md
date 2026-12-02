@@ -71,7 +71,7 @@
 ### Client → Runtime 的出站约束
 
 - 所有 runtime → 前端消息带 `sessionId`（AGENTS.md 关键规则 7）；`emit` 单 payload 对象（规则 1）。
-- 确认帧的顺序 = 文件序号升序（同一 WS 连接上）；提示帧不承诺与确认帧的先后（同一拍内确认帧的出站决策不晚于提示帧，ADR-0205 ② 的 `flushBefore` 顺序沿用）。
+- 确认帧按文件序号幂等接纳（每序号至多一条），不承诺全局升序：同拍内弱配对的 `message.message_end` 可晚于其后 `message.entry_appended` 出站，消费方按 ordinal 幂等接纳 + 窗口内低序号回填（design 规则 2）。提示帧不承诺与确认帧的先后（同一拍内确认帧的出站决策不晚于提示帧，ADR-0205 ② 的 `flushBefore` 顺序沿用）。
 - 对话事实帧不占总线 seq、不进 ring；总线 seq 只属于状态主题、生命周期帧、提示帧与 `client.ack` 簿记。提示帧的 `seq` 仅供出站合并与 ack，core 对话规则不读。
 
 ## 工具
