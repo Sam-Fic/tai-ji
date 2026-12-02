@@ -4,7 +4,8 @@
  * 覆盖：direct/record 连接成功路径（相位序列 / hostInfo / token 透传 / 存档回写）、
  * 失败分类（auth-rejected / version-incompatible / protocol-error / timeout / closed）、
  * 快照装饰（remote 活跃三字段 + seq 透传；idle/failed 原样引用）、断线退避重连
- * （reconnecting + attempt + 重连成功回 connected）、restart 路由（remote ack →
+ * （reconnecting + attempt + 重连成功回 connected + 重连成功后按代理登记的订阅集
+ * 代发 session.subscribe 恢复下游会话级订阅）、restart 路由（remote ack →
  * reconnecting；ack 超时 ok:false；local 委托）、RTT 推送节流、下游经代理的
  * upstream_unavailable 保护、开关在途窗口（失败清场不砸下一个会话）与重连代数
  * （在途重连的迟到结果不作废新会话 / 不污染 idle；按存档连重连热取三元组）。
@@ -387,6 +388,55 @@ describe('RemoteLinkController', () => {
       downstream.once('message', (data) => resolve(JSON.parse(data.toString()) as Record<string, unknown>))
     })
     expect(postReply.id).toBe('post-rr-1')
+    downstream.close()
+  })
+
+  it('重连成功后按代理登记的订阅集合代发 session.subscribe（退订过的 session 不代发；首连不代发）', async () => {
+    // forwardedFrames 跨用例累积（fake stop 只重置 auth 计数），首连负向断言用基线差量
+    const subscribeBaseline = runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length
+    await runtime.start()
+    expect((await controller.connect(direct(runtime.port))).ok).toBe(true)
+    // 首连时无下游订阅，不代发
+    expect(runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length).toBe(subscribeBaseline)
+    const proxyPort = controller.decorateSnapshot(snapshot)!.port
+
+    // 下游接入 + auth + 订阅 sess-A / sess-B，再退订 sess-B
+    const downstream = new WebSocket(`ws://127.0.0.1:${proxyPort}`)
+    await new Promise<void>((resolve, reject) => { downstream.on('open', () => resolve()); downstream.on('error', reject) })
+    const downstreamAuth = await new Promise<Record<string, unknown>>((resolve) => {
+      downstream.once('message', (data) => resolve(JSON.parse(data.toString()) as Record<string, unknown>))
+      downstream.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
+    })
+    expect(downstreamAuth.payload).toMatchObject({ ok: true })
+    const sendFrame = (type: string, id: string, sessionId: string): void => {
+      downstream.send(JSON.stringify({ type, id, payload: { sessionId } }))
+    }
+    sendFrame('session.subscribe', 'sub-A', 'sess-A')
+    sendFrame('session.subscribe', 'sub-B', 'sess-B')
+    await waitFor(() => runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length >= 2)
+    sendFrame('session.unsubscribe', 'unsub-B', 'sess-B')
+    // 退订帧已过代理（登记随之生效）才断上游——防帧在途被断线吞掉导致集合漂移
+    await waitFor(() => runtime.forwardedFrames.some((raw) => raw.includes('"session.unsubscribe"')))
+
+    // 断线 → 退避重连成功（下游保持 OPEN，断线策略既有裁决）
+    runtime.dropAllClients()
+    await waitFor(() => controller.getStatus().phase === 'connected')
+    expect(downstream.readyState).toBe(WebSocket.OPEN)
+
+    // 代发帧：只含仍订阅的 sess-A；id 为代理新发（非下游原 id——reply 回下游时
+    // renderer 按 id 匹配不上即丢弃，不污染 renderer 侧 RPC 簿记），sessionId 原样
+    const subscribeFramesOf = (sessionId: string): Array<Record<string, unknown>> =>
+      runtime.forwardedFrames
+        .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+        .filter((frame) => frame.type === 'session.subscribe' && (frame.payload as { sessionId?: unknown }).sessionId === sessionId)
+    await waitFor(() => subscribeFramesOf('sess-A').length >= 2)
+    const framesOfA = subscribeFramesOf('sess-A')
+    const proxied = framesOfA[framesOfA.length - 1]!
+    expect(proxied.id).toEqual(expect.any(String))
+    expect(proxied.id).not.toBe('sub-A')
+    expect(proxied.payload).toEqual({ sessionId: 'sess-A' })
+    // 退订过的 sess-B：只有下游原始帧，无代发帧
+    expect(subscribeFramesOf('sess-B')).toHaveLength(1)
     downstream.close()
   })
 

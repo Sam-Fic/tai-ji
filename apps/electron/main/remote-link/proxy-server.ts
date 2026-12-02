@@ -19,12 +19,18 @@
  *   id 原样回填）——renderer 的 pending RPC 得到显式失败而不是永久悬挂（对齐「失败
  *   显式上报」原则）；无 id 帧（订阅类）静默丢弃（对齐 runtime pre-auth drop 语义）。
  *   上游 CLOSING 窗口（关闭帧已到、TCP 未断）按未就绪处理：此时 send 必败。
+ * - 订阅意图登记：authed 下游的 session.subscribe / session.unsubscribe 帧按 payload
+ *   .sessionId 维护每连接订阅集合（透传行为不变）；上游挂接（attachUpstream，controller
+ *   首连与重连成功的唯一接线点）即按集合并集代发 session.subscribe 补建远端侧订阅——
+ *   远端对断开的上游 ws 已 unsubscribeAll，而下游不掉线（renderer 无自身重连触发器），
+ *   不代发则活跃会话的会话级推送（bus.publish 只推订阅者）静默停流。
  *
  * 多 renderer：代理持下游连接池，支持任意个 renderer 同时连（每个独立 auth）；上游
  * 单连接共享，reply 按 id 回填由 renderer 侧自行匹配，非匹配 id 被 renderer 丢弃。
  *
  * 依赖方向：proxy-server → ws + node:http + @taiji/shared（常量）。无 electron 依赖。
  */
+import { randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
 import { MAX_WS_PAYLOAD_BYTES } from '@taiji/shared'
@@ -48,10 +54,12 @@ export interface ProxySpawnAuthSource { // oe-exempt:20261201:framework:代理�
   getSpawnAuth(): { token: string; runtimeId: string | null } | null
 }
 
-/** 最小帧解析（JSON 文本帧 → {type, id?}；只用于 error envelope 的 id 回填，不做协议校验）。 */
+/** 最小帧解析（JSON 文本帧 → {type, id?, sessionId?}；用于 error envelope 的 id 回填与订阅意图登记，不做协议校验）。 */
 interface ParsedFrameHead { // oe-exempt:20261201:framework:代理帧头解析形状契约（透传协议的内部 wire 形状）
   type: unknown
   id?: unknown
+  /** payload.sessionId（存在且为非空字符串时登记；session.subscribe/unsubscribe 意图判定用）。 */
+  sessionId?: unknown
 }
 
 function parseFrameHead(raw: string): ParsedFrameHead | null {
@@ -61,6 +69,11 @@ function parseFrameHead(raw: string): ParsedFrameHead | null {
     const record = parsed as Record<string, unknown>
     const head: ParsedFrameHead = { type: record.type }
     if (typeof record.id === 'string') head.id = record.id
+    const payload = record.payload
+    if (payload !== null && typeof payload === 'object') {
+      const sessionId = (payload as Record<string, unknown>).sessionId
+      if (typeof sessionId === 'string' && sessionId.length > 0) head.sessionId = sessionId
+    }
     return head
   } catch {
     return null
@@ -71,6 +84,8 @@ function parseFrameHead(raw: string): ParsedFrameHead | null {
 interface DownstreamConnection { // oe-exempt:20261201:framework:代理下游连接池条目契约（连接池管理内部端口）
   ws: WebSocket
   authed: boolean
+  /** 该连接已登记订阅意图的 sessionId 集合（session.subscribe/unsubscribe 帧维护；连接关闭随条目一并消失）。 */
+  readonly subscriptions: Set<string>
 }
 
 /**
@@ -115,6 +130,40 @@ export class LocalProxyServer {
       if (connection.authed) count += 1
     }
     return count
+  }
+
+  /**
+   * 全部 authed 下游已订阅 sessionId 的并集（restoreSubscribedSessions 的恢复数据源）。
+   * 登记含上游未就绪窗口内到达的订阅帧——该窗口的 RPC 已回 upstream_unavailable，
+   * 但下游的订阅意图真实存在（renderer 侧订阅处理器同步注册、不随 RPC 失败撤销），
+   * 上游恢复后须补建远端订阅。只统计 authed 连接；session.unsubscribe 即删；下游
+   * 断开其条目随连接登记一并消失。
+   */
+  getSubscribedSessionIds(): string[] {
+    const union = new Set<string>()
+    for (const connection of this.downstreams.values()) {
+      if (!connection.authed) continue
+      for (const sessionId of connection.subscriptions) union.add(sessionId)
+    }
+    return [...union]
+  }
+
+  /**
+   * 按登记集合经上游代发 session.subscribe，补建远端侧订阅。触发点 = attachUpstream
+   * （controller 首连与重连成功的唯一接线点）：上游断开时远端 runtime 经
+   * ConnectionManager onDisconnect → bus.unsubscribeAll 清掉了旧上游 ws 的全部
+   * session 订阅，而代理断线策略保持下游不掉线——renderer 不经历自身断开/重连、
+   * resubscribeAll 无触发点，活跃会话的流式 delta / occupancy / 队列推送会静默停流。
+   * 首连时集合为空 = no-op；重连场景即订阅恢复。
+   * 代发帧 id 由代理新发：reply 广播回下游时 renderer pending 表无此 id，路由按未知
+   * 全局帧丢弃，不污染 renderer 侧 RPC 簿记（session 级单通道，对齐 C-comm-06）。
+   * 发送失败仅告警不抛错：调用方是上游刚接通的路径，残余缺口由下一轮断线重连自愈。
+   */
+  private restoreSubscribedSessions(): void {
+    for (const sessionId of this.getSubscribedSessionIds()) {
+      const sent = this.sendUpstream(JSON.stringify({ type: 'session.subscribe', id: randomUUID(), payload: { sessionId } }))
+      if (!sent) this.warn(`[remote-link] proxy resubscribe send failed (upstream not ready): session=${sessionId}`)
+    }
   }
 
   /** 上游就绪态（controller 的 auth 握手完成后置位；透传与下游转发的闸门）。 */
@@ -172,7 +221,9 @@ export class LocalProxyServer {
 
   /**
    * 挂上游连接（controller 的 auth 握手成功后调用；此前上游帧/下游转发均不流通）。
-   * 上游断开 → 下游保持连接不关（断线策略）+ 回调 controller。
+   * 上游断开 → 下游保持连接不关（断线策略）+ 回调 controller。挂接即恢复下游已登记
+   * 的会话订阅（首连集合为空 no-op；重连场景补建被远端 unsubscribeAll 清掉的订阅，
+   * 见 restoreSubscribedSessions）。
    */
   attachUpstream(ws: WebSocket, hooks: { onClosed: () => void; onFrame: (raw: string) => void }): void {
     this.upstream = ws
@@ -206,6 +257,7 @@ export class LocalProxyServer {
     ws.on('error', (err: Error) => {
       this.warn(`[remote-link] upstream error: ${err.message}`)
     })
+    this.restoreSubscribedSessions()
   }
 
   /** 摘上游（本端主动断开路径：先摘再 terminate——作废 socket 不做关闭握手，'close' 回调不再触发断线策略）。 */
@@ -243,7 +295,7 @@ export class LocalProxyServer {
   // ── 下游连接处理 ──────────────────────────────────────────────
 
   private handleDownstreamConnection(ws: WebSocket): void {
-    this.downstreams.set(ws, { ws, authed: false })
+    this.downstreams.set(ws, { ws, authed: false, subscriptions: new Set() })
     ws.on('message', (data: RawData) => {
       this.handleDownstreamMessage(ws, data)
     })
@@ -266,6 +318,13 @@ export class LocalProxyServer {
     }
     // authed：auth 帧重复发送静默忽略（对齐 runtime connection-manager 同语义）
     if (head?.type === 'auth') return
+    // 订阅意图登记（重连恢复链，见 getSubscribedSessionIds）：透传与否都登记——上游
+    // 未就绪窗口的订阅 RPC 已回 upstream_unavailable，意图帧不得随之丢失
+    if (head?.type === 'session.subscribe' && typeof head.sessionId === 'string') {
+      connection.subscriptions.add(head.sessionId)
+    } else if (head?.type === 'session.unsubscribe' && typeof head.sessionId === 'string') {
+      connection.subscriptions.delete(head.sessionId)
+    }
     // 透传闸门 = ready 标志开 且 socket 仍在 OPEN。上游 CLOSING 窗口（对端关闭帧已到、
     // TCP 未断）ready 标志仍是 true 但 send 必败：不开闸，带 id 的 RPC 落到下方的显式
     // 失败出口——否则被静默丢弃，renderer 的 pending 悬挂到上游 'close' 才有回音

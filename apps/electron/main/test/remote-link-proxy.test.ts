@@ -7,7 +7,9 @@
  * RPC 帧同样回 error envelope、挂上游后双向透传（多下游广播）、上游断开
  * → 全部下游关闭 + 通知回调、无 spawn 凭据 fail-closed、stop 释放。
  * 上游侧由 FakeRemoteRuntime 充当（attachUpstream 直接注入——上游 auth 握手归
- * controller，本文件只测代理的转发与下游策略）。
+ * controller，本文件只测代理的转发与下游策略）。另覆盖下游订阅意图登记
+ * （subscribe/unsubscribe 增删并集、下游断开清理、上游未就绪窗口照登记——
+ * controller 重连后代发恢复的数据源）。
  *
  * 运行：cd apps/electron/main && npx vitest run test/remote-link-proxy.test.ts
  */
@@ -232,5 +234,98 @@ describe('LocalProxyServer', () => {
     instance.detachUpstream()
     await waitFor(() => upstream.readyState === WebSocket.CLOSED, 300)
     await instance.stop()
+  })
+
+  it('订阅意图登记：subscribe 增 / unsubscribe 删，并集去重跨下游；下游断开清自己的条目（透传行为不变）', async () => {
+    await runtime.start()
+    const instance = makeProxy()
+    const port = await instance.start()
+    await attachBareUpstream(instance)
+    // forwardedFrames 跨用例累积（fake stop 只重置 auth 计数），透传计数一律用基线差量
+    const subscribeBaseline = runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length
+
+    const clientA = await connectDownstream(port)
+    const clientB = await connectDownstream(port)
+    for (const client of [clientA, clientB]) {
+      client.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
+      expect((await nextFrame(client)).type).toBe('auth.result')
+    }
+
+    // subscribe 帧照常透传到上游（登记不改变转发行为）；重复订阅同 sid 并集去重
+    clientA.send(JSON.stringify({ type: 'session.subscribe', id: 's-A', payload: { sessionId: 'sess-A' } }))
+    clientB.send(JSON.stringify({ type: 'session.subscribe', id: 's-B', payload: { sessionId: 'sess-B' } }))
+    clientB.send(JSON.stringify({ type: 'session.subscribe', id: 's-C1', payload: { sessionId: 'sess-C' } }))
+    clientB.send(JSON.stringify({ type: 'session.subscribe', id: 's-C2', payload: { sessionId: 'sess-C' } }))
+    await waitFor(() => runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length >= subscribeBaseline + 4)
+    expect([...instance.getSubscribedSessionIds()].sort()).toEqual(['sess-A', 'sess-B', 'sess-C'])
+
+    // unsubscribe 只删发起连接的条目：B 退订 sess-B 后，A 未订阅它 → 并集不再含
+    clientB.send(JSON.stringify({ type: 'session.unsubscribe', id: 'u-B', payload: { sessionId: 'sess-B' } }))
+    await waitFor(() => runtime.forwardedFrames.some((raw) => raw.includes('"session.unsubscribe"')))
+    expect([...instance.getSubscribedSessionIds()].sort()).toEqual(['sess-A', 'sess-C'])
+
+    // 下游 B 断开：其登记条目（sess-C）随连接一并消失，A 的（sess-A）保留
+    clientB.close()
+    await waitFor(() => instance.downstreamCount === 1)
+    expect(instance.getSubscribedSessionIds()).toEqual(['sess-A'])
+  })
+
+  it('上游未就绪窗口的订阅帧：不透传但登记意图（重连后补建远端订阅的数据源），带 id 仍回 upstream_unavailable', async () => {
+    await runtime.start()
+    const instance = makeProxy()
+    const port = await instance.start()
+    // 不挂上游：全程未就绪。透传负向断言用基线差量（forwardedFrames 跨用例累积）
+    const framesBaseline = runtime.forwardedFrames.length
+    const client = await connectDownstream(port)
+    client.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
+    expect((await nextFrame(client)).type).toBe('auth.result')
+
+    client.send(JSON.stringify({ type: 'session.subscribe', id: 'out-1', payload: { sessionId: 'sess-A' } }))
+    expect(await nextFrame(client)).toMatchObject({ type: 'error', id: 'out-1', payload: { code: 'upstream_unavailable' } })
+    expect(instance.getSubscribedSessionIds()).toEqual(['sess-A'])
+    expect(runtime.forwardedFrames.length).toBe(framesBaseline)
+
+    // 退订意图同样在上游未就绪窗口生效（重连后不代发已退订的 session）
+    client.send(JSON.stringify({ type: 'session.unsubscribe', id: 'out-2', payload: { sessionId: 'sess-A' } }))
+    expect(await nextFrame(client)).toMatchObject({ type: 'error', id: 'out-2', payload: { code: 'upstream_unavailable' } })
+    expect(instance.getSubscribedSessionIds()).toEqual([])
+    expect(runtime.forwardedFrames.length).toBe(framesBaseline)
+  })
+
+  it('重新挂上游即恢复下游订阅：按登记集合代发 session.subscribe（id 代理新发，下游不掉线）', async () => {
+    await runtime.start()
+    const instance = makeProxy()
+    const port = await instance.start()
+    await attachBareUpstream(instance)
+
+    const client = await connectDownstream(port)
+    client.send(JSON.stringify({ type: 'auth', payload: { token: SPAWN_TOKEN } }))
+    expect((await nextFrame(client)).type).toBe('auth.result')
+    // forwardedFrames 跨用例累积（fake stop 只重置 auth 计数），一律用基线差量
+    const subscribeBaseline = runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length
+    client.send(JSON.stringify({ type: 'session.subscribe', id: 's-1', payload: { sessionId: 'sess-A' } }))
+    client.send(JSON.stringify({ type: 'session.subscribe', id: 's-2', payload: { sessionId: 'sess-B' } }))
+    await waitFor(() => runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length >= subscribeBaseline + 2)
+
+    // 上游断开（远端侧 unsubscribeAll 发生在其连接清场上）→ 重新挂上游：代理按登记
+    // 集合代发 session.subscribe 补建远端订阅，下游保持 OPEN 不掉线
+    runtime.dropAllClients()
+    await waitFor(() => instance.isUpstreamReady === false)
+    await attachBareUpstream(instance)
+    await waitFor(() => runtime.forwardedFrames.filter((raw) => raw.includes('"session.subscribe"')).length >= subscribeBaseline + 4)
+    expect(client.readyState).toBe(WebSocket.OPEN)
+
+    const allSubscribe = runtime.forwardedFrames
+      .map((raw) => JSON.parse(raw) as Record<string, unknown>)
+      .filter((frame) => frame.type === 'session.subscribe')
+    expect(allSubscribe.length).toBe(subscribeBaseline + 4)
+    const restored = allSubscribe.slice(subscribeBaseline + 2)
+    expect(restored.map((frame) => (frame.payload as { sessionId: string }).sessionId).sort()).toEqual(['sess-A', 'sess-B'])
+    for (const frame of restored) {
+      // id 为代理新发：reply 回下游时 renderer 按 id 匹配不上即丢弃，不污染 RPC 簿记
+      expect(frame.id).toEqual(expect.any(String))
+      expect(frame.id).not.toBe('s-1')
+      expect(frame.id).not.toBe('s-2')
+    }
   })
 })
