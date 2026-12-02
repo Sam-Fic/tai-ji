@@ -17,13 +17,13 @@ providerId 恒等 → 凭据后写静默覆盖先写，不同 api key 无法共�
 | G1 | 同一内置 provider（pi 内置 + taiji 内置）可添加多个实例，不同 api key 共存，不再静默覆盖 | 「如果添加两次同一个 provider，但是 apikey 不同，会怎样？覆盖？还是创建一个新的？期望要能够支持创建多个 provider。」（M1） | 机制：「内置 provider」限定为编译期快照内置集合（pi catalog ∪ taijiExtra）；「apikey 不同」→ 每实例独立凭据字段 | T2、T3 | M1 原句；上游分析 F2（现状覆盖事实，D2 已核实）；verify-taiji 技能 settings 域 capability 契约（运行目录挂载）；真实推理连通性 = 人工验收点（见用户可见结果清单第 5 行） |
 | G2 | 实例定义与凭据存 taiji 自有文件 provider-instances.json；pi 的 models.json 保持只有官方一组 | 「存入我们自己的配置里面，不存在pi的配置里面。」（M2）＋「models.json 应该只有一组，永远是官方的一组。」（M3 规则 1） | 机制：存储单源（runtime 唯一写方）+ 阴性静态断言 | L1、L3、T2 | M2/M3 原句；裁决 D-1；运行时磁盘零污染面由 T2 的 C 通道断言覆盖；上游 F8 Route A'（已排除的相反形态） |
 | G3 | api_key 实例凭据不落 pi auth.json，经扩展注册参数内存注入 | 「只在pi运行时替换 auth.json 读到内存里的内容，这样是否可行？」（M2；该提案的「拦截文件读」手段已被用户裁决修正，其「凭据内存注入、不落 auth.json」意图由 D-2 保留） | 机制（注册参数注入）+ 显式取舍：不做任何 auth.json 文件拦截（见显式不做第 1 行） | L2、T2 | 裁决 D-2；运行时磁盘零污染面由 T2 的 C 通道断言覆盖；M4「整体方案看起来合理」批准整体方案 |
-| G4 | 实例 id 判定：首个实例沿用 base id；后续实例新建 `${provider}-{n}` 形态 id | 「auth.json 只有添加的 provider 在之前的provider中已经存在内置版了，那么就新建一组 ${provider}-{n} 这样的。」（M3 规则 2） | 机制（裁决 D-3）；后缀形态待用户确认（默认建议：允许 `baseId-<自定义后缀>` 如 anthropic-work，可读性优先，强制序号 `-2/-3` 为缺省形态）——开放点 1 | T3 | 裁决 D-3；M3 规则 2 原句 |
+| G4 | 实例 id 判定：首个实例沿用 base id；后续实例新建 `${provider}-{n}` 形态 id | 「auth.json 只有添加的 provider 在之前的provider中已经存在内置版了，那么就新建一组 ${provider}-{n} 这样的。」（M3 规则 2） | 机制（裁决 D-3）；后缀形态已裁决：强制递增序号 `${baseId}-<n>`（n 递增：anthropic-2、anthropic-3），不允许自定义后缀——开放点 1 关闭（用户裁决，回归 M3 规则 2 原话形态） | T3 | 裁决 D-3；M3 规则 2 原句；开放点 1 用户裁决（强制递增序号） |
 | G5 | OpenDesign 类 taiji 自建内置 provider（taijiExtra 附加段）纳入统一实例化逻辑 | 「还有就是像 OpenDesign 这样taiji自建的内置 provider，看看配置文件是什么，能否支持类似的逻辑，或者可能有更好的逻辑。」（M3 规则 3） | 机制（裁决 D-4）：taijiExtra 快照成员同规则；模型清单 = taiji 模板快照 ⊕ 远程元数据（非 getBuiltinModels） | B1 | 裁决 D-4；上游分析 F5（opendesign 现状，D2 已核实事实 C3-6） |
 | G6 | pi 扩展在进程启动时动态注册实例（不修改 pi 源码；注册点并入 provider-live-sync 单点） | 「做成pi扩展的动态自定义 provider 呢」（M2） | 机制：并入 catalog-bridge 同一注册点（C-ext-32 模型可见性投喂单点约束）；工厂期注册覆盖 spawn 近似回退 | T2、T6 | M2 原句；裁决 D-1；docs/constraints.json C-ext-32 |
 | G7 | 实例与 base 平级、互不污染：删除/启停/默认模型/凭据各自独立 | 「整体方案看起来合理，走 tree-plant 进入设计」（M4；批准对象 = 上游方案骨架「实例与 base 平级、凭据/额度/启停/路由全独立」） | 机制：复用现有按 id 机制；上游风险 R-a 处置 = 删除链须清 auth.json 残留条目（防 stored credential 遮蔽注入凭据） | T4、T5 | M4 原句；上游分析第 0 节骨架 + R-a |
-| G8 | 实例模型清单跟随上游动态（pi 内置走 base 动态定义继承，附加段走 taiji 模板），不冻结创建时快照 | 「整体方案看起来合理，走 tree-plant 进入设计」（M4；批准对象 = 上游骨架第 5 条「实例模型来源」） | 机制（动态跟随，分型）：pi 内置实例注册省略 models 继承 base 动态定义（C1-1 官方先例，K2 采纳）；附加段 = 模板快照⊕远程元数据 + refreshModels 钩子；待用户确认（默认建议：跟随上游动态取，避免模型清单陈旧；不接受冻结快照的存储与刷新成本）——开放点 2 | T2、B1 | 上游分析第 2 节骨架第 5 条；F6（快照完备性，推断采信）；C1-1（models 省略 = 继承 base）；T2 断言实例模型集 = base 模型集（构造性成立）、B1 附加段模板源 |
+| G8 | 实例模型清单跟随上游动态（pi 内置走 base 动态定义继承，附加段走 taiji 模板），不冻结创建时快照 | 「整体方案看起来合理，走 tree-plant 进入设计」（M4；批准对象 = 上游骨架第 5 条「实例模型来源」） | 机制（动态跟随，分型）：pi 内置实例注册省略 models 继承 base 动态定义（C1-1 官方先例，K2 采纳）；附加段 = 模板快照⊕远程元数据 + refreshModels 钩子；已裁决：按推荐确认（跟随上游动态取，避免模型清单陈旧；不接受冻结快照的存储与刷新成本）——开放点 2 关闭 | T2、B1 | 上游分析第 2 节骨架第 5 条；F6（快照完备性，推断采信）；C1-1（models 省略 = 继承 base）；T2 断言实例模型集 = base 模型集（构造性成立）、B1 附加段模板源 |
 | G9 | OAuth-only provider（openai-codex / github-copilot 等）第二账号一期不支持，入口明确提示 | 「整体方案看起来合理，走 tree-plant 进入设计」（M4；批准对象 = 上游骨架第 3 条「OAuth 实例一期不做（待用户确认）」） | 显式取舍 + 待用户确认（默认建议：一期不支持 oauth-only provider 二账号，设置页入口对该类 provider 明确提示不支持且不产生半成品实例）——开放点 3 | B4 | 上游分析第 2 节骨架第 3 条；上游会话分析（运行目录存档）不做/边界第 4 条（明确标注待确认，未终裁） |
-| G10 | zcode 引擎镜像包含实例（按现有按 id 1:1 同步规则），zcode 会话可选实例模型 | 「整体方案看起来合理，走 tree-plant 进入设计」（M4；批准对象 = 上游骨架第 6 条「路由复用现有按 id 机制」，zcode 镜像为 F7 消费方一致性的延伸） | 机制（沿用 zcode-provider-sync 按 id 1:1 映射，豁免先例形态可循）；待用户确认（默认建议：包含实例）——开放点 5 | B3 | 上游会话分析（运行目录存档）开放点 5；上游分析 F7（zcode-provider-sync 消费方，D2 已核实事实） |
+| G10 | zcode 引擎镜像包含实例（按现有按 id 1:1 同步规则），zcode 会话可选实例模型 | 「整体方案看起来合理，走 tree-plant 进入设计」（M4；批准对象 = 上游骨架第 6 条「路由复用现有按 id 机制」，zcode 镜像为 F7 消费方一致性的延伸） | 机制（沿用 zcode-provider-sync 按 id 1:1 映射，豁免先例形态可循）；已裁决：按推荐确认（包含实例）——开放点 5 关闭 | B3 | 上游会话分析（运行目录存档）开放点 5；上游分析 F7（zcode-provider-sync 消费方，D2 已核实事实） |
 
 ### 适用性表
 
@@ -31,7 +31,7 @@ providerId 恒等 → 凭据后写静默覆盖先写，不同 api key 无法共�
 |---|---|---|
 | ① 交付物有没有破坏性操作（删除、覆盖、提交调用方既有的对象）？ | 有 | 删除实例 = 不可逆删用户配置与凭据（case T4）；本功能要消灭的现状覆盖行为即破坏性操作（上游 F2：setProvider 按 id upsert `packages/runtime/src/services/provider-config-helper.ts:1683,1747`、auth.json 单槽覆盖 `auth-storage.ts:139-145`，均已经 D2 核实为事实，fact-check 论据表 F2 行）；M1「覆盖？还是创建一个新的？」 |
 | ② 有没有并发或共享状态？ | 有 | provider-instances.json 跨进程共享（runtime 唯一写方、pi 扩展进程读，上游骨架第 1 条）；多 session 共享模型目录（上游 F3 工厂期 flush + F7 listProviders 聚合）；运行中新增实例与 pi 进程生命周期的交互（上游 R-c） |
-| ③ 有没有不可信输入或外部进程输出？ | 有 | 用户输入的实例 id 自定义后缀与 api key（开放点 1）；手工编辑 models.json 与实例 id 撞名（上游 R-e）；pi 升级改 ProviderConfigInput 契约直接打在注册层（上游 R-f） |
+| ③ 有没有不可信输入或外部进程输出？ | 有 | 用户输入的 api key（实例 id 无用户输入通道：创建时由 runtime 自动判定生成——开放点 1 已裁决强制递增序号、开放点 4 已裁决无独立入口）；手工编辑 models.json 与实例 id 撞名（上游 R-e）；pi 升级改 ProviderConfigInput 契约直接打在注册层（上游 R-f） |
 
 三问全有 → full 流程。
 
@@ -40,7 +40,7 @@ providerId 恒等 → 凭据后写静默覆盖先写，不同 api key 无法共�
 | 可见结果 | 形态 | case/人工验收点 |
 |---|---|---|
 | 设置页 provider 列表出现实例行（含实例标识，与 base 行并存，计数徽标同步） | 界面 | T2、T3 |
-| 「新建实例」入口可用（入口形态按开放点 4 裁决实装：模板选择器内「新建实例」或行卡「复制为实例」，默认建议前者） | 界面 | T3 |
+| 重复添加内置 provider 自动创建实例，无独立「新建实例」入口（设置页不感知「实例」概念，只有既有「新建 provider → 选内置 provider」流程；点击创建时自动判定：base id 已占用（实例清单 ∪ auth.json keys ∪ models.json keys 三源）→ 自动生成递增序号实例 id，未占用 → 沿用 base id；用户全程无感，UI 展示 runtime 返回的实际 id） | 界面 | T3 |
 | 模型选择弹层出现实例模型行（分组于实例名下，`model-picker-item-<modelId>` 语义） | 界面 | T2 |
 | 删除实例后列表即时更新，base 与兄弟实例保留、无塌陷 | 界面 | T4 |
 | 新会话可切换到实例模型并完成对话（真实凭据打真实上游） | 界面 | 人工验收点：真实 api key live 通道发一轮对话（零 token 通道无法证明真实上游鉴权，与既有 provider 连通性人工验收同位；不进自动验收 case） |
@@ -48,7 +48,7 @@ providerId 恒等 → 凭据后写静默覆盖先写，不同 api key 无法共�
 | 运行中新增实例后，新建会话可见新实例模型 | 界面 | T6 |
 | OAuth-only provider 的「不支持多实例」提示（开放点 3 待确认：若裁决支持则本行改为 oauth 实例可用） | 界面 | B4 |
 | 扩展/存储失败时失败可见呈现（非静默丢失） | 界面 | T7 |
-| zcode 会话侧可见实例模型（开放点 5 待确认：若裁决不包含则本行删除） | 界面 | B3 |
+| zcode 会话侧可见实例模型（已裁决：按推荐确认，包含实例） | 界面 | B3 |
 
 ### 方案对比
 
@@ -71,20 +71,20 @@ provider-instances store 一处，pi 进程侧（含本功能扩展代码）对�
 与运行时输入无关），但**能被后续源码变更绕过**——开发者在非单点文件新增一条写路径即穿透防线，故 L3 同步断言
 extensions/ 侧只读且 pi-files-hygiene 枝随交付长期在库（修剪阶段对账项：防线漂移 = 红灯而非静默）。
 
-#### 关键设计决策登记（K = D1b 取态；开放点 = 沿用 D1a 默认建议）
+#### 关键设计决策登记（K = D1b 取态；开放点 = 裁决登记——1/2/4/5 已裁决落定，开放点 3 待用户最终表态）
 
-| 编号 | 决策 | 取态（默认建议） | 状态 | 理由一句话 |
+| 编号 | 决策 | 取态（已裁决取态；开放点 3 仍为默认建议） | 状态 | 理由一句话 |
 |---|---|---|---|---|
 | K1 | R-c 生效语义 | 一期「下次会话加载生效 + 设置页明示」：新实例在下次会话加载时注册（含同 pi 进程内新会话，经 provider-live-sync 既有 session_start 对账补注册——C1-2）；已运行 session 保持工厂期快照；不做任何运行中检测通道（无轮询无 watcher） | 设计定（D2 坐实：实装无运行中检测通道，src 零定时器；周期轮询 2026-11-05 commit 6ede17cc1 删除，ADR-0188 时间窗；重审触发见显式不做表） | 实装形态簇核实证实（extensions/universal/provider-live-sync/src/index.ts:2,19；核实存档簇 1 A-10、簇 2 E-7）；ADR-0190 禁周期机制、ADR-0122 禁监视存储模拟实时；AGENTS.md 等 5 处「2s 轮询」stale 文案为文档债（清单登记 fact-check 文档债节，本运行外处理） |
-| K2 | G8 模型源时点 | 分型模型源（D2 采纳 C1-1 简化）：pi 内置实例注册省略 models 与 refreshModels——models 省略 = 不替换 base 模型集，继承 base 动态定义（pi 官方文档明示形态）；附加段实例显式注册模板快照⊕远程元数据合并清单 + refreshModels 钩子在 pi 注册表刷新时重算合并集；T2 断言仍写在「注册面模型集 = base 模型集」语义上（由构造成立） | 设计定 | 官方先例零复制（@pi/dist/core/extensions/types.d.ts 示例 registerProvider 覆盖 baseUrl 即实例形态，C1-1）、模型清单无陈旧化面、G8 对 pi 内置由结构保证；钩子由 pi 自身 refresh 事件调用，是既有事件通道非轮询；不选冻结快照（开放点 2 默认建议一致：无存储与刷新成本） |
+| K2 | G8 模型源时点 | 分型模型源（D2 采纳 C1-1 简化）：pi 内置实例注册省略 models 与 refreshModels——models 省略 = 不替换 base 模型集，继承 base 动态定义（pi 官方文档明示形态）；附加段实例显式注册模板快照⊕远程元数据合并清单 + refreshModels 钩子在 pi 注册表刷新时重算合并集；T2 断言仍写在「注册面模型集 = base 模型集」语义上（由构造成立） | 设计定 | 官方先例零复制（@pi/dist/core/extensions/types.d.ts 示例 registerProvider 覆盖 baseUrl 即实例形态，C1-1）、模型清单无陈旧化面、G8 对 pi 内置由结构保证；钩子由 pi 自身 refresh 事件调用，是既有事件通道非轮询；不选冻结快照（开放点 2 已按推荐确认：无存储与刷新成本） |
 | K3 | B3 跳过语义 | 验收环境无 zcode CLI → scenario 收敛 verdict=degraded（uncovered 登记 + 证据留存，exit 0、`--strict` 才非零）；CLI 可用但镜像缺实例条目 → fail | 设计定 | 复用 verify-taiji runner 既有 degraded 判据（@verify/scripts/run.mjs:481,562），与 acceptance 惯例「fail=真失败、degraded=环境缺口」对齐，不发明第二套跳过标记 |
 | K4 | case 资产入库落点 | scenario 落 `scripts/provider-instances/scenarios/pinst-*.mjs`、静态探针落 `scripts/provider-instances/`，case 命令经 verify-taiji runner 以显式路径驱动（runner 接受任意 scenario 路径，@verify/scripts/run.mjs:62）；登记 `docs/testing/e2e-map.json`（scripts/provider-instances 聚合 ≥2 资产即成资产族之家，防漏登记门禁生效） | 设计定；acceptance.md 命令列已同步修正 | runner 只要求路径存在并直接 import（@verify/scripts/run.mjs:62-72）、仓库根 cwd 直跑即合法（@verify/scripts/lib/instance.mjs:94）；`.agents` 整体 gitignore 不入库（ADR-0086），skill 目录落点会让 case 资产脱离 git 与 finish 的入库检查 |
 | K5 | R-d 消费点全集 | 登记进 fact-check.md「未核实风险」+ 指派 D2 簇 1 全量枚举（已知清单 = 上游 F7 + known gap 两项）；枚举新增消费点 → case 表生长 | 流程安排 | F7 自标 known gap，设计期不猜全 |
-| 开放点 1 | 实例 id 后缀形态 | 允许 `baseId-<自定义后缀>`（可读性优先），序号 `-2/-3` 为缺省形态 | 待用户确认 | D1a 沿用上游建议 |
-| 开放点 2 | 实例模型清单 | 跟随上游动态取（工厂期 + refreshModels 钩子，见 K2） | 待用户确认 | 避免模型清单陈旧；不接受冻结快照的存储与刷新成本 |
+| 开放点 1 | 实例 id 后缀形态 | 强制递增序号 `${baseId}-<n>`（n 递增：anthropic-2、anthropic-3），不允许自定义后缀 | 已裁决：强制递增序号（不允许自定义后缀） | 用户裁决推翻「自定义后缀」默认建议，回归 M3 规则 2 原话「${provider}-{n}」形态 |
+| 开放点 2 | 实例模型清单 | 跟随上游动态取（工厂期 + refreshModels 钩子，见 K2） | 已裁决：按推荐确认 | 避免模型清单陈旧；不接受冻结快照的存储与刷新成本 |
 | 开放点 3 | OAuth-only 二账号 | 一期不支持 + 设置页入口明确提示（B4 守卫） | 待用户确认 | pi oauth handler 绑 base id，强行支持成本高收益不明 |
-| 开放点 4 | 设置页入口形态 | 模板选择器内「新建实例」独立入口 | 待用户确认 | 与「添加 provider」主路径同构，单一路径少分叉 |
-| 开放点 5 | zcode 镜像包含实例 | 包含（按现有按 id 1:1 规则，zai-coding-cn 类豁免先例可循） | 待用户确认 | 消费方一致性（F7），G10 已按包含登记 |
+| 开放点 4 | 设置页入口形态 | 无独立「新建实例」入口——重复添加内置 provider 自动创建实例（创建时自动判定：占用 → 递增序号 id，未占用 → 沿用 base id，用户全程无感） | 已裁决：无独立入口，创建时自动判定 | 用户裁决推翻「独立入口」默认建议；设置页不感知实例概念，判定与 id 生成落 runtime 侧 |
+| 开放点 5 | zcode 镜像包含实例 | 包含（按现有按 id 1:1 规则，zai-coding-cn 类豁免先例可循） | 已裁决：按推荐确认 | 消费方一致性（F7），G10 已按包含登记 |
 
 ### 开关与状态转移
 
@@ -97,7 +97,7 @@ api.md 回引。
 |---|---|---|---|---|---|---|
 | R1 实例 enabled（正向） | enabled=true（注册进 pi）或 false（注册层过滤、不注册） | 设置页实例行启停开关写 provider-instances.json | runtime RPC（instances store 单写方）→ 注册层按 enabled 过滤 | 停用对新会话即刻生效（新 pi 进程不再注册）；运行中 session 保持工厂期快照至该 session 结束 | 是 | 保护点：停用不删定义与凭据、base 与兄弟实例不受影响。落点：T2（启用态注册可见性同通道）；启停双向专案 = 生长项（论据枚举后 case 表生长，正向断言可并入 T2 预置面） |
 | R1b 实例 enabled（解除动作） | false → true 重新启用 | 同上开关反向写 | 同上 | 下次会话加载恢复注册 | 是 | 同正向启停行处置（T2 同案双向，解除断言随其生长项扩展）；保护点：解除通道不受停用拦截（开关自身恒可操作，无谓词锁定） |
-| R2 实例 id 唯一性与保留字（一次性语义） | id 全局唯一（实例间互异）且非保留字（`aggregation`，AGGREGATION_PROVIDER_ID 先例） | 创建时校验：撞已占用 id 或保留字 → 拒绝创建，无自动改名 | 设置页添加流校验 + runtime 写侧校验双道（创建前拦截） | 无半成品产生 | 是 | T3（id 判定与占用判定）、B2（与 models.json 撞名的运行时合成面）；保留字拒绝无专案 = 生长项（论据枚举后并入 T3 校验面）；保护点：拒绝时零文件变更，解除动作 = 用户换 id 重试即成功（换 id 通道即创建通道本身，不受拦截） |
+| R2 实例 id 唯一性与保留字（一次性语义） | id 全局唯一（实例间互异）且非保留字（`aggregation`，AGGREGATION_PROVIDER_ID 先例）；形态 = 强制递增序号 `${baseId}-<n>`（已裁决，无自定义后缀通道） | id 由 runtime 创建时自动判定生成（裁决：三源占用判定——未占用沿用 base id、已占用生成下一可用递增序号）；写侧校验保留为防线：生成 id 意外撞已占用 id 或保留字 → 拒绝创建 | runtime 写侧校验（创建前拦截；前端不重复判定，UI 只展示 RPC 返回的实际 id） | 无半成品产生 | 是 | T3（id 判定与占用判定）、B2（与 models.json 撞名的运行时合成面）；保留字拒绝无专案 = 生长项（论据枚举后并入 T3 校验面）；保护点：拒绝时零文件变更——自动判定生成使撞名结构性不可达，写侧校验为纵深防御；重试 = 重新触发创建（自动通道本身不受拦截） |
 | R3 实例与 models.json 同 id 撞名合成优先级（R-e，手工编辑态） | 同 id 双定义并存（models.json 手工条目 + 实例注册） | 启动注册时按 pi 既有优先级合成：extension 注册 config 覆盖 models.json config、stored credential（auth.json）覆盖两者 | pi 注册层既有机制（不新增判定层） | 目录来源单一确定、无双条目呈现 | 是 | B2（撞名合成优先级与无双条目呈现）；保护点：不静默删改任一侧文件内容 |
 | R4 扩展加载失败（全称失败句·调用点 1，R-b） | provider-live-sync 加载成功或失败 | 失败时全部实例从 pi 模型视图消失（可见性整体绑该扩展进程） | pi 扩展加载机制 | 失败 pi 进程内全部实例不可见 | 是 | T7（同「实例不可见但 base 可用」呈现面承载，失败可见经 T7 出口复用）。取舍：不为「扩展加载失败」单列专案——该扩展是目录投喂单点（C-ext-32），加载失败使全部 catalog 投喂同亡，属 provider-live-sync 既有故障面与既有呈现，超出本功能边界，本设计只保证实例随其消失时「不静默」。保护点：base 与 faux/直连通道不受影响、失败可见（呈现面同 T7 降级出口）；该扩展 tier=infrastructure（packages/shared/src/mandatory-extensions.json:90），产品禁用通道被 infrastructure_cannot_disable 拦截（packages/runtime/src/services/extension-service.ts:547-554），「用户禁用致实例不可见」结构性不可达——失败面收窄为加载失败/故障态（簇核实 E-6） |
 | R5 单条实例注册失败（全称失败句·调用点 2） | 逐条成功或失败 | 注册循环逐条 try-catch，失败实例跳过、不阻断其余实例；失败两态分断言（C1-3）：结构错注册期同步抛（flush 逐条 catch，不入注册集）、凭据缺失组合错不抛（compositionErrors，实例以 base 形态在册、getError 汇聚） | catalog-bridge R4 先例形态（error 日志含 pi 原文与恢复动作；失败实例不入已注册集，文件修复后注册对账自动重试） | 失败实例本会话不可见；其余实例与 base 正常 | 是 | 依扩展加载失败行形态无专案（B2 邻接 base 隔离面）；逐条隔离专案 = 生长项（枚举完成后维持，两态断言面归 T7 与生长项）；保护点：逐条隔离（失败实例不阻断其余实例与 base） |
@@ -123,7 +123,7 @@ api.md 回引。
 - `extensions/universal/provider-live-sync/`（注册点：实例注册并入 catalog-bridge 单点，C-ext-32 白名单内）
 - `packages/runtime/src/`（provider-instances store、凭据 resolver 第三源、listProviders 合并、删除链编排、协议应答）
 - `packages/shared/src/`（实例类型、ProviderKind 扩展、协议帧字段）
-- `packages/core/src/`（添加流表单域 id 判定逻辑，provider-edit-form 同域）
+- `packages/core/src/`（添加流表单域提交链路，provider-edit-form 同域——id 判定与生成在 runtime 侧，前端展示 RPC 返回的实际 id）
 - `packages/ui/src/`（设置页 provider 功能件：入口、启停开关、不支持提示）
 - `packages/renderer/src/`（设置页组件与降级提示态呈现）
 - `scripts/provider-instances/`（验收 scenario 与静态探针，随交付入库——K4）
@@ -139,7 +139,7 @@ api.md 回引。
 | trunk（主干先行） | 实例存储 store（原子写+锁+0600+宽容读）、注册点并入、添加流改造（id 判定 D-3 + 凭据落点迁移）、消费方合并（listProviders / resolver 第三源 / defaultModel 有效性源）、协议帧扩展、删除链编排、fail-visible 双出口 | — | T1、T2、T3、T4、T5、T6、T7 |
 | opendesign-support | taijiExtra 附加段实例化：模型源 = 模板快照⊕远程元数据（非 getBuiltinModels 路）、附加段凭据注入与删除链同规则 | trunk（存储与注册点落地后） | B1 |
 | failure-guards | 同 id 撞名合成优先级（R3）、保留字与占用校验拒绝语义（R2）、损坏 fail-visible 细则（R6） | trunk（id 判定与添加流） | B2（T7 为损坏主面） |
-| zcode-mirror | zcode provider 同步纳入实例（按 id 1:1 原样映射，zai-coding-cn 类豁免先例形态） | trunk（listProviders 合并实例后） | B3（开放点 5，待用户确认） |
+| zcode-mirror | zcode provider 同步纳入实例（按 id 1:1 原样映射，zai-coding-cn 类豁免先例形态） | trunk（listProviders 合并实例后） | B3（开放点 5 已裁决：包含） |
 | oauth-boundary | OAuth-only provider 新建实例拒绝 + 明示提示 + 无半成品保证 | trunk（添加流改造） | B4（开放点 3，待用户确认） |
 | pi-files-hygiene | 阴性静态断言三件随交付入库：L1 models.json 写路径域、L2 auth.json 写入口键域、L3 单写方 + extensions 只读 | trunk（存储单源落定后；断言式按定稿代码对齐，D1a 疑虑 5） | L1、L2、L3 |
 
@@ -173,12 +173,12 @@ api.md 回引。
 `M1～M4` = 上游会话分析（运行目录存档）的用户原话锚；`D-1～D-4` = 同上游会话分析的裁决记录
 （用户已批准事项）；`F1～F8` / `R-a～R-f` = 同上游会话分析登记的事实候选/已排除方案/风险清单
 （D2 三簇核实判定与证据见 fact-check.md 论据表与核实记录节）；`C-ext-32` = docs/constraints.json 约束登记
-（模型可见性投喂单点）。`R1～R12` = 本文「开关与状态转移」表行号；`K1～K5` 与开放点 = 本文关键设计决策与待确认项；
+（模型可见性投喂单点）。`R1～R12` = 本文「开关与状态转移」表行号；`K1～K5` 与开放点 = 本文关键设计决策与裁决登记项（开放点 1/2/4/5 已裁决落定、开放点 3 待用户最终表态）；
 `G1～G10` = 本文目标清单编号。修剪清单编号（card-xx/x 格式）本阶段未产生，修剪阶段出现时由本节登记对照。
 
 | 编号 | 含义 |
 |---|---|
 | R1-R12 | 本文「开关与状态转移」表行号 |
-| K1-K5、开放点 1-5 | 本文关键设计决策与待用户确认项 |
+| K1-K5、开放点 1-5 | 本文关键设计决策与裁决登记项（开放点 3 仍待用户最终表态） |
 | G1-G10 | 本文目标清单编号 |
 | <!-- 修剪清单编号对照由修剪阶段登记；外部编号语义见上方文字说明 --> |  |

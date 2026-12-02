@@ -17,7 +17,7 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 
 | RPC（新增，命名待 D3 对齐协议命名惯例） | 语义 | 失败语义 |
 |---|---|---|
-| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers/自定义 id 后缀）；id 判定按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5），撞名/保留字返回结构化拒绝原因 | 拒绝不落盘（开关表 R2） |
+| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2） |
 | config.providerInstances.update | 更新实例字段（name/baseUrl/headers/apiKey）；凭据形态校验拒绝 `!` 前缀（开关表 R12） | 校验失败不落盘 |
 | config.providerInstances.delete | 删除实例（触发删除链编排，见「挂点」前删除链清单） | 单点编排，失败 fail-visible |
 | config.providerInstances.setEnabled | 启停（写 enabled 字段，注册层过滤） | 不删定义与凭据 |
@@ -41,8 +41,8 @@ provider 列表下发协议扩展（packages/shared/src/protocol.ts:2692 `config
 
 - `ProviderKind` 增第四值 `'instance'`（现值 'catalog' | 'custom' | 'aggregation'，packages/shared/src/provider.ts:133）；
   聚合层（listProviders）标注，renderer 据此收窄操作——与 wave1 DM1 同机制。
-- `ProviderInfo` 增 `instanceOf?: ProviderId`（指向编译期快照内置 id）；前端实例行标识、按 base 分组、
-  「新建实例」入口的 base 判定都吃这个字段。
+- `ProviderInfo` 增 `instanceOf?: ProviderId`（指向编译期快照内置 id）；前端实例行标识与按 base 分组都吃这个字段
+  （无独立「新建实例」入口——创建时 base 占用判定由 runtime 侧三源完成，见 create RPC 行）。
 - 帧级 `corrupted?: boolean` 字段已有先例（models.json 损坏信号，packages/shared/src/protocol.ts:2688-2702，
   注释锚定「已隔离为 .corrupt-* 副本、提示可找回」）；实例存储损坏**定稿为同帧独立 optional 字段
   `instancesCorrupted?: boolean`，不并入既有标记**——两者用户动作指引不同（corrupted = 隔离可找回；
@@ -79,7 +79,7 @@ Schema（字段注释写「为什么是这条」）：
   "instances": [                   // 数组：实例与 base 平级（G7），顺序即设置页呈现序（不引入排序字段）
     {
       "id": "anthropic-2",         // 全链身份键（上游 F1）；首实例可 = base id（D-3：占用判定未占才沿用）；
-                                   // 后缀形态默认 baseId-<n>（开放点 1 待用户确认）；保留字 aggregation 拒绝；
+                                   // 后缀形态 = 强制递增序号 baseId-<n>（已裁决：强制递增序号，不允许自定义后缀——开放点 1 关闭）；保留字 aggregation 拒绝；
                                    // 持久化契约只增不改名（design 非功能表末行）
       "instanceOf": "anthropic",   // 必填，= 编译期快照内置 id（pi catalog ∪ taijiExtra，快照成员判定 F4）；
                                    // 只允许指向快照 id、不允许指向另一实例 id——为什么：杜绝链式实例化，删除语义与
@@ -141,7 +141,7 @@ catalog-bridge.ts:28-41）：
    pickEnabledDefaultModel → setDefaultModel，provider-config-helper.ts:1824-1827）并随
    `config.providerUpdated` / `config.defaults` 广播——惰性 auto-fix 只在下次读默认模型时发生，
    期间广播仍携带已删实例的默认，违反 T4「删除后即时更新」（簇核实 F-1 建议 5 定稿）
-7. zcode 镜像重同步（按 id 1:1 移除，开放点 5 裁决后生效；zcode-provider-sync.ts:134 豁免先例形态）
+7. zcode 镜像重同步（按 id 1:1 移除，开放点 5 已裁决：包含实例；zcode-provider-sync.ts:134 豁免先例形态）
 8. 广播 `config.providerUpdated`（protocol.ts:1877 帧族）→ 前端列表即时更新
 
 模型注册侧撤销：unregisterProvider 同步生效（上游 F3，@pi/dist/core/model-runtime.js:675-681）——pi 侧无文件残留可清，
@@ -153,7 +153,7 @@ catalog-bridge.ts:28-41）：
 |---|---|
 | R1-R12 | design.md「开关与状态转移」表行号 |
 | R-a～R-f、R-e1-R-e3 | 上游风险编号与 D1b 新增风险（fact-check.md 论据表与未核实风险节承载） |
-| K1-K5、开放点 1-5 | design.md 关键设计决策与待用户确认项 |
+| K1-K5、开放点 1-5 | design.md 关键设计决策与裁决登记项（开放点 3 仍待用户最终表态） |
 | G2/G3/G7/G8/G10 | design.md 目标清单编号 |
 | P-d、C1-x、C3-x | D2 核实判定与新发现编号（fact-check.md 论据表行内定义） |
 | T2-T7、B2、B4、L1-L3 | acceptance.md 实机 case 编号 |
