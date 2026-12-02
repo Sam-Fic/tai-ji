@@ -21,7 +21,6 @@ import type {
   UsageLedgerMessageRow,
   UsageLedgerOwnerRow,
   UsageLedgerRecord,
-  UsageLedgerMetaRow,
   UsageLedgerToolRow,
   UsageModelAnalysis,
   UsageModelToolEntry,
@@ -160,44 +159,39 @@ function toSourceTotals(metrics: MetricsLike): UsageAnalysisSourceTotals {
  * @param filter 筛选条件
  * @param now 参照「今天」（注入便于测试）
  */
-export function aggregateAnalysis(
-  records: readonly UsageLedgerRecord[],
-  filter: UsageAnalysisFilter,
-  now: Date = new Date()
-): UsageAnalysisResult {
+/**
+ * 聚合器（增量喂数形态）：runtime 侧经 streamLedger 两遍逐行喂数，事件记录**零驻留**
+ * （100× 规模 ≈ 537 万条，全量数组堆峰值超预算一个数量级——合入点审查 AB2）。
+ * 第一遍 noteEvent 建归属表与当代世代图（有界态）；第二遍 accumulate 直接累积进
+ * 分桶（按记录键首写去重）。世代图必须先于累积完成——旧世代行的判定依赖完整图，
+ * 这是两遍语义的由来；与全量版 aggregateAnalysis 行为逐位一致。
+ */
+export interface AnalysisAggregator { // oe-exempt:20261202:framework:账本聚合契约（唯一声明处，非可替代实装）
+  /** 归属元数据记录（g 型）入归属表。 */
+  addOwner(record: UsageLedgerOwnerRow): void
+  /** 第一遍：事件键登记（去重集 + 当代世代图）。 */
+  noteEvent(record: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>): void
+  /** 第二遍：事件入累积队列。 */
+  accumulate(record: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>): void
+  /** 按队序累积并投影终态（perModel/perSource/perDay/groups/...）。 */
+  finish(): UsageAnalysisResult
+}
+
+export function createAnalysisAggregator(filter: UsageAnalysisFilter, now: Date = new Date()): AnalysisAggregator {
   // 1) 归属表：`o` 引用 → 归属内容（g 型不是事件，聚合前必须分离）
   const owners = new Map<string, UsageLedgerOwnerRow>()
-  for (const record of records) {
-    if (record.t === 'g' && 'ok' in record) owners.set(record.ok, record)
-  }
   /**
-   * 2) 事件记录（g 型不是事件，必须排除——否则调用次数多算一次）+ **按记录键去重**。
-   *
    * 去重是可靠性根基（design「游标落后窗口由记录键兜底」）：游标丢失/损坏/崩溃窗
    * 会让同一源事件被追加两次（同键），聚合不去重就双计——实测 input 1000 → 2000。
-   * 首写保留（账本里的后写份内容与首写等价，保留先出现的即可）。
+   * 首写保留。流式形态下去重集仍常驻（Set<string> 远小于全量记录数组）。
    */
-  const events: Array<UsageLedgerMessageRow | UsageLedgerToolRow | UsageLedgerMetaRow> = []
   const seenKeys = new Set<string>()
-  for (const record of records) {
-    if (record.t === 'g') continue
-    if (seenKeys.has(record.k)) continue
-    seenKeys.add(record.k)
-    events.push(record)
-  }
-
   /**
    * 世代过滤（B5）：源文件被原地重写后，旧世代记录保留在账本（供审计）但**不入统计**。
-   * 判据 = 每个 fk 的当代世代（记录键出现过的最大 g）。不过滤会让重写前后的数据叠加
-   * （实测把 1000 变成 3000，用户可见数字虚高）。
+   * 判据 = 每个 fk 的当代世代（记录键出现过的最大 g，noteEvent 阶段登记）。不过滤会让
+   * 重写前后的数据叠加（实测把 1000 变成 3000，用户可见数字虚高）。
    */
   const currentGeneration = new Map<string, number>()
-  for (const record of events) {
-    const parsed = parseLedgerRecordKey(record.k)
-    if (!parsed) continue
-    const known = currentGeneration.get(parsed.fk)
-    if (known === undefined || parsed.g > known) currentGeneration.set(parsed.fk, parsed.g)
-  }
 
   const totals = zeroMetrics()
   const perProvider = new Map<string, MetricsLike>()
@@ -224,30 +218,39 @@ export function aggregateAnalysis(
   // 工具全局统计
   const toolStats = new Map<string, { calls: number; errors: number; durations: number[] }>()
 
-  for (const event of events) {
-    const owner = owners.get(event.o)
-    if (!owner) continue // 归属缺失：无法归入任何维度（诚实跳过，不猜）
-    const parsedKey = parseLedgerRecordKey(event.k)
-    if (parsedKey && currentGeneration.get(parsedKey.fk) !== parsedKey.g) continue // 旧世代不入统计
-    if (!filter.sources.includes(effectiveSource(owner))) continue
-    if (!isWithinRange(event.d, filter.rangeDays, now)) continue
-    if (filter.offProv.includes(owner.p)) continue
-    if (filter.isolate !== null && `${owner.p}/${owner.m}` !== filter.isolate) continue
-    if (filter.project !== null && owner.pr !== filter.project) continue
-    if (filter.withThinking || filter.withTools) {
-      // 思考/工具维度只存在于 assistant 事件；带筛选时非 m 型不属于该视图
-      if (event.t !== 'm') continue
-      if (filter.withThinking && event.tc === 0) continue
-      if (filter.withTools && event.tw !== true) continue
-    }
+  /** 筛选链：世代 / 来源 / 时间窗 / provider 黑名单 / 模型隔离 / 项目。 */
+  function passesFilters(
+    event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>,
+    owner: UsageLedgerOwnerRow,
+    parsedKey: { fk: string; g: number } | null
+  ): boolean {
+    if (parsedKey && currentGeneration.get(parsedKey.fk) !== parsedKey.g) return false // 旧世代不入统计
+    if (!filter.sources.includes(effectiveSource(owner))) return false
+    if (!isWithinRange(event.d, filter.rangeDays, now)) return false
+    if (filter.offProv.includes(owner.p)) return false
+    if (filter.isolate !== null && `${owner.p}/${owner.m}` !== filter.isolate) return false
+    if (filter.project !== null && owner.pr !== filter.project) return false
+    return passesThinkingToolFilter(event)
+  }
 
-    // t 型（工具事件）没有用量字段（工具本身不产生 token），按零值参与分组计数
-    const fullTokens: UsageLedgerTokens =
-      event.t === 't' ? { i: 0, o: 0, cr: 0, cw: 0, r: 0, c: 0 } : event.u
-    const token: UsageTokenBreakdown = fullTokens
-    const costUSD = fullTokens.c
+  /** 思考/工具维度筛选：只存在于 assistant 事件；带筛选时非 m 型不属于该视图。 */
+  function passesThinkingToolFilter(event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>): boolean {
+    if (!filter.withThinking && !filter.withTools) return true
+    if (event.t !== 'm') return false
+    if (filter.withThinking && event.tc === 0) return false
+    if (filter.withTools && event.tw !== true) return false
+    return true
+  }
+
+  /** 全局桶累积：totals / perSource / perRun / perProvider / perDay / groups。 */
+  function accumulateBuckets(
+    event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>,
+    owner: UsageLedgerOwnerRow,
+    token: UsageTokenBreakdown,
+    costUSD: number,
+    src: UsageSource
+  ): void {
     addMetrics(totals, token, costUSD, event.t === 'm')
-    const src = effectiveSource(owner)
     addMetrics(perSourceMetrics[src], token, costUSD, event.t === 'm')
     if (owner.run !== null) {
       const runMetrics = perRunMetrics.get(owner.run) ?? zeroMetrics()
@@ -283,32 +286,50 @@ export function aggregateAnalysis(
       addMetrics(created, token, costUSD, event.t === 'm')
       groups.set(groupKey, created)
     }
+  }
 
+  /** 每模型维度（m 型）：调用数/时长样本/思考样本。 */
+  function trackAssistantModelEvent(event: UsageLedgerMessageRow, modelKey: string): void {
+    modelCallCount.set(modelKey, (modelCallCount.get(modelKey) ?? 0) + 1)
+    // 时长缺失（旧会话/跨引擎转译）→ 该样本不参与分位数（不写 0 的理由见契约注释）
+    if (event.du !== undefined) push(modelDurations, modelKey, event.du)
+    if (event.tc > 0) {
+      modelThinkingCount.set(modelKey, (modelThinkingCount.get(modelKey) ?? 0) + 1)
+      push(modelThinkingChars, modelKey, event.th)
+    }
+  }
+
+  /** 每模型维度（t 型）：工具全局统计 + 按模型工具细分。 */
+  function trackToolModelEvent(event: UsageLedgerToolRow, modelKey: string): void {
+    const stat = toolStats.get(event.tn) ?? { calls: 0, errors: 0, durations: [] }
+    stat.calls++
+    if (event.err === true) stat.errors++
+    if (event.du !== undefined) stat.durations.push(event.du)
+    toolStats.set(event.tn, stat)
+
+    const toolsForModel = modelTools.get(modelKey) ?? new Map()
+    const entry = toolsForModel.get(event.tn) ?? { count: 0, completed: 0, errors: 0, durations: [] }
+    entry.count++
+    if (event.err === true) entry.errors++
+    else entry.completed++
+    if (event.du !== undefined) entry.durations.push(event.du)
+    toolsForModel.set(event.tn, entry)
+    modelTools.set(modelKey, toolsForModel)
+  }
+
+  /** 每模型维度累积：调用数/时长/思考/工具细分（全局+按模型）/token/成本。 */
+  function accumulateModelStats(
+    event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>,
+    owner: UsageLedgerOwnerRow,
+    token: UsageTokenBreakdown,
+    costUSD: number
+  ): void {
     const modelKey = `${owner.p}/${owner.m}`
     modelDisplay.set(modelKey, { provider: owner.p, model: owner.m })
     if (event.t === 'm') {
-      modelCallCount.set(modelKey, (modelCallCount.get(modelKey) ?? 0) + 1)
-      // 时长缺失（旧会话/跨引擎转译）→ 该样本不参与分位数（不写 0 的理由见契约注释）
-      if (event.du !== undefined) push(modelDurations, modelKey, event.du)
-      if (event.tc > 0) {
-        modelThinkingCount.set(modelKey, (modelThinkingCount.get(modelKey) ?? 0) + 1)
-        push(modelThinkingChars, modelKey, event.th)
-      }
+      trackAssistantModelEvent(event, modelKey)
     } else if (event.t === 't') {
-      const stat = toolStats.get(event.tn) ?? { calls: 0, errors: 0, durations: [] }
-      stat.calls++
-      if (event.err === true) stat.errors++
-      if (event.du !== undefined) stat.durations.push(event.du)
-      toolStats.set(event.tn, stat)
-
-      const toolsForModel = modelTools.get(modelKey) ?? new Map()
-      const entry = toolsForModel.get(event.tn) ?? { count: 0, completed: 0, errors: 0, durations: [] }
-      entry.count++
-      if (event.err === true) entry.errors++
-      else entry.completed++
-      if (event.du !== undefined) entry.durations.push(event.du)
-      toolsForModel.set(event.tn, entry)
-      modelTools.set(modelKey, toolsForModel)
+      trackToolModelEvent(event, modelKey)
     }
     const accToken = modelTokens.get(modelKey) ?? { i: 0, o: 0, cr: 0, cw: 0, r: 0 }
     accToken.i += token.i
@@ -320,71 +341,130 @@ export function aggregateAnalysis(
     modelCost.set(modelKey, (modelCost.get(modelKey) ?? 0) + costUSD)
   }
 
-  // 2) 每模型视图
-  const perModel: Record<string, UsageModelAnalysis> = {}
-  for (const key of modelDisplay.keys()) {
-    const tools: Record<string, UsageModelToolEntry> = {}
-    for (const [name, entry] of modelTools.get(key) ?? new Map()) {
+  function consumeEvent(event: Exclude<UsageLedgerRecord, UsageLedgerOwnerRow>): void {
+    if (seenKeys.has(event.k)) return
+    seenKeys.add(event.k)
+    const owner = owners.get(event.o)
+    if (!owner) return // 归属缺失：无法归入任何维度（诚实跳过，不猜）
+    const parsedKey = parseLedgerRecordKey(event.k)
+    if (!passesFilters(event, owner, parsedKey)) return
+
+    // t 型（工具事件）没有用量字段（工具本身不产生 token），按零值参与分组计数
+    const fullTokens: UsageLedgerTokens =
+      event.t === 't' ? { i: 0, o: 0, cr: 0, cw: 0, r: 0, c: 0 } : event.u
+    const token: UsageTokenBreakdown = fullTokens
+    const costUSD = fullTokens.c
+    const src = effectiveSource(owner)
+    accumulateBuckets(event, owner, token, costUSD, src)
+    accumulateModelStats(event, owner, token, costUSD)
+  }
+
+  // ---- 投影（分桶 → 终态形状）----
+
+  function project(): UsageAnalysisResult {
+    const perModel: Record<string, UsageModelAnalysis> = {}
+    for (const key of modelDisplay.keys()) {
+      const tools: Record<string, UsageModelToolEntry> = {}
+      for (const [name, entry] of modelTools.get(key) ?? new Map()) {
       // 工具名同样来自不可信输入（__proto__ 会让该工具从细分里消失，G2-F04）
-      Object.defineProperty(tools, name, { value: {
-        count: entry.count,
-        completed: entry.completed,
-        errors: entry.errors,
-        dur: describeToolDuration(entry.durations),
+        Object.defineProperty(tools, name, { value: {
+          count: entry.count,
+          completed: entry.completed,
+          errors: entry.errors,
+          dur: describeToolDuration(entry.durations),
+        }, enumerable: true, configurable: true, writable: true })
+      }
+      Object.defineProperty(perModel, key, { value: {
+        calls: modelCallCount.get(key) ?? 0,
+        tokens: modelTokens.get(key) ?? { i: 0, o: 0, cr: 0, cw: 0, r: 0 },
+        costUSD: modelCost.get(key) ?? 0,
+        thinking: {
+          count: modelThinkingCount.get(key) ?? 0,
+          chars: describeDistribution(modelThinkingChars.get(key) ?? []),
+        },
+        duration: describeDistribution(modelDurations.get(key) ?? []),
+        tools,
       }, enumerable: true, configurable: true, writable: true })
     }
-    Object.defineProperty(perModel, key, { value: {
-      calls: modelCallCount.get(key) ?? 0,
-      tokens: modelTokens.get(key) ?? { i: 0, o: 0, cr: 0, cw: 0, r: 0 },
-      costUSD: modelCost.get(key) ?? 0,
-      thinking: {
-        count: modelThinkingCount.get(key) ?? 0,
-        chars: describeDistribution(modelThinkingChars.get(key) ?? []),
-      },
-      duration: describeDistribution(modelDurations.get(key) ?? []),
-      tools,
-    }, enumerable: true, configurable: true, writable: true })
-  }
 
-  // 3) 来源汇总：键集穷举（未选中来源给零值而非缺键，前端不必判 undefined）
-  const perSource = {} as Record<UsageSource, UsageAnalysisSourceTotals>
-  for (const src of USAGE_SOURCES) perSource[src] = toSourceTotals(perSourceMetrics[src])
+    // 3) 来源汇总：键集穷举（未选中来源给零值而非缺键，前端不必判 undefined）
+    const perSource = {} as Record<UsageSource, UsageAnalysisSourceTotals>
+    for (const src of USAGE_SOURCES) perSource[src] = toSourceTotals(perSourceMetrics[src])
 
-  // 4) 按日序列（按日期升序）
-  const dayRows: UsageAnalysisDayRow[] = [...perDay.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([date, entry]) => {
-      const { reasoning: _r, ...total } = entry.total
-      return { date, total, providers: entry.providers as Record<string, UsageAnalysisScalars> }
-    })
-
-  const result: UsageAnalysisResult = {
-    generatedAt: now.getTime(),
-    ingestedAt: now.getTime(),
-    ingest: { files: 0, failedFiles: 0, skippedLines: 0, errors: 0 },
-    groups: [...groups.values()].map((g) => {
-      const { reasoning: _r, ...row } = g
-      return row
-    }),
-    perSource,
-    perModel,
-    totals,
-    // 标量视图不含 reasoning（契约 UsageAnalysisScalars 无该字段；token 五维见 perSource）
-    perProvider: Object.fromEntries(
-      [...perProvider.entries()].map(([k, v]) => {
-        const { reasoning: _r, ...scalars } = v
-        return [k, scalars]
+    // 4) 按日序列（按日期升序）
+    const dayRows: UsageAnalysisDayRow[] = [...perDay.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([date, entry]) => {
+        const { reasoning: _r, ...total } = entry.total
+        return { date, total, providers: entry.providers as Record<string, UsageAnalysisScalars> }
       })
-    ),
-    perDay: dayRows,
+
+    const result: UsageAnalysisResult = {
+      generatedAt: now.getTime(),
+      ingestedAt: now.getTime(),
+      ingest: { files: 0, failedFiles: 0, skippedLines: 0, errors: 0 },
+      groups: [...groups.values()].map((g) => {
+        const { reasoning: _r, ...row } = g
+        return row
+      }),
+      perSource,
+      perModel,
+      totals,
+      // 标量视图不含 reasoning（契约 UsageAnalysisScalars 无该字段；token 五维见 perSource）
+      perProvider: Object.fromEntries(
+        [...perProvider.entries()].map(([k, v]) => {
+          const { reasoning: _r, ...scalars } = v
+          return [k, scalars]
+        })
+      ),
+      perDay: dayRows,
+    }
+    if (filter.sources.includes('workflow')) {
+      result.perRun = Object.fromEntries(
+        [...perRunMetrics.entries()].map(([runId, metrics]) => [runId, toSourceTotals(metrics)])
+      )
+    }
+    return result
   }
-  if (filter.sources.includes('workflow')) {
-    result.perRun = Object.fromEntries(
-      [...perRunMetrics.entries()].map(([runId, metrics]) => [runId, toSourceTotals(metrics)])
-    )
+
+  return {
+    addOwner(record) {
+      owners.set(record.ok, record)
+    },
+    noteEvent(record) {
+      const parsed = parseLedgerRecordKey(record.k)
+      if (!parsed) return
+      const known = currentGeneration.get(parsed.fk)
+      if (known === undefined || parsed.g > known) currentGeneration.set(parsed.fk, parsed.g)
+    },
+    accumulate(record) {
+      return consumeEvent(record)
+    },
+    finish() {
+      return project()
+    },
   }
-  return result
 }
+
+/** 全量数组形态（薄壳）：状态独立初始化后两遍喂入，行为与流式形态逐位一致。 */
+export function aggregateAnalysis(
+  records: readonly UsageLedgerRecord[],
+  filter: UsageAnalysisFilter,
+  now: Date = new Date()
+): UsageAnalysisResult {
+  const agg = createAnalysisAggregator(filter, now)
+  // 第一遍：归属表 + 当代世代图（世代图完整是第二遍过滤正确性的前提）
+  for (const record of records) {
+    if (record.t === 'g') agg.addOwner(record)
+    else agg.noteEvent(record)
+  }
+  // 第二遍：按记录键首写去重后直接累积（事件不驻留数组）
+  for (const record of records) {
+    if (record.t !== 'g') agg.accumulate(record)
+  }
+  return agg.finish()
+}
+
 
 function push(map: Map<string, number[]>, key: string, value: number): void {
   const list = map.get(key)

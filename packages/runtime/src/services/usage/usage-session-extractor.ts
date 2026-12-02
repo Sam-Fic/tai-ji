@@ -75,6 +75,8 @@ export interface ExtractResult { // oe-exempt:20261202:framework:账本契约类
   linesScanned: number
   /** 工具调用 id → 归属键（供游标持久化，增量段 toolResult 配对用）。 */
   callOwners: Array<[string, string]>
+  /** 读取中途失败（部分结果）——true 时调用方**不得推进游标**（未解析段下次重解，BL-5）。 */
+  failed?: true
 }
 
 /**
@@ -192,6 +194,44 @@ function sameIdentity(a: OwnerIdentity, b: OwnerIdentity): boolean {
   return a.p === b.p && a.m === b.m && a.pr === b.pr
 }
 
+/** 会话文件行读取器：增量段从 startOffset 起读（0/缺省 = 全量）。 */
+function createSessionLineReader(filePath: string, startOffset: number | undefined) {
+  const stream = startOffset && startOffset > 0
+    ? createReadStream(filePath, { start: startOffset, encoding: 'utf-8' })
+    : createReadStream(filePath, { encoding: 'utf-8' })
+  const rl = createInterface({ input: stream, crlfDelay: Infinity })
+  rl.on('error', () => {})
+  return rl
+}
+
+/** 单行 JSON 解析；损坏行返回 null（调用方计跳过）。 */
+function parseJsonLine(line: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(line) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 增量段继承：cwd（session 头在文件开头，增量段读不到）+ 归属上下文（归属段与
+ * toolCallId 配对表）。返回继承的项目目录（归属 pr 非 '(unknown)' 时），否则 null。
+ */
+function seedCarriedContext(ctx: ExtractContext, owners: OwnerRegistry, callOwner: Map<string, string>): string | null {
+  const carry = ctx.carryOwner
+  if (!carry) return null
+  owners.seed(carry.ok, { p: carry.p, m: carry.m, pr: carry.pr })
+  for (const [callId, ok] of carry.callOwners ?? []) callOwner.set(callId, ok)
+  return carry.pr !== '(unknown)' ? carry.pr : null
+}
+
+/** 单行公共时序量：分支分派前逐行解析出的时间戳/日期/项目归属（任一无效则该行跳过）。 */
+interface LineTiming {
+  ts: number
+  day: string
+  project: string
+}
+
 /**
  * 提取单个会话文件的全部用量事件。
  *
@@ -199,6 +239,9 @@ function sameIdentity(a: OwnerIdentity, b: OwnerIdentity): boolean {
  * - 工具事件（t 型）**不限 usage 有无**：工具时长与错误率统计需要全部 toolResult，
  *   而多数 toolResult 不带 usage（既有页面只计「带 usage」的，那是另一条投影）；
  * - 归属元数据（g 型）按 provider/model/project 分段产出。
+ *
+ * 行处理拆分（复杂度门禁）：beginLine 解析行级公共量，dispatchEntry 按 entry.type
+ * 分派到各分支 handler——每个 handler 只做原分支块内的事，语义与合并版逐位一致。
  */
 export async function extractSessionFile(
   filePath: string,
@@ -222,202 +265,232 @@ export async function extractSessionFile(
   const callOwner = new Map<string, string>()
   let fallbackOwner: string | null = null
 
-  const stream = ctx.startOffset && ctx.startOffset > 0
-    ? createReadStream(filePath, { start: ctx.startOffset, encoding: 'utf-8' })
-    : createReadStream(filePath, { encoding: 'utf-8' })
-  const rl = createInterface({ input: stream, crlfDelay: Infinity })
-  rl.on('error', () => {})
-
+  const rl = createSessionLineReader(filePath, ctx.startOffset)
   // 增量段继承：cwd（session 头在文件开头，增量段读不到）+ 归属上下文
-  if (ctx.carryOwner) {
-    owners.seed(ctx.carryOwner.ok, { p: ctx.carryOwner.p, m: ctx.carryOwner.m, pr: ctx.carryOwner.pr })
-    for (const [callId, ok] of ctx.carryOwner.callOwners ?? []) callOwner.set(callId, ok)
-    if (ctx.carryOwner.pr !== '(unknown)') cwd = ctx.carryOwner.pr
-  }
+  cwd = seedCarriedContext(ctx, owners, callOwner)
 
-  try {
-    for await (const line of rl) {
-      if (!line.trim()) continue
-      lineNo++
-          const effectiveLineNo = (ctx.linesAlreadyProcessed ?? 0) + lineNo
-
-      let entry: Record<string, unknown>
-      try {
-        entry = JSON.parse(line) as Record<string, unknown>
-      } catch {
-        skippedLines++
-        continue
-      }
-
-      if (!foundSessionEntry && entry.type === 'session' && typeof entry.cwd === 'string') {
-        cwd = entry.cwd
-        foundSessionEntry = true
-      }
-      const project = ctx.carryOwner?.pr && cwd === ctx.carryOwner.pr ? ctx.carryOwner.pr : extractProject(cwd)
-      const ts = toEpochMs(entry.timestamp)
-      if (ts === null) {
-        skippedLines++
-        continue
-      }
-      const day = toLocalDate(entry.timestamp)
-      if (day === null) {
-        skippedLines++
-        continue
-      }
-      const key = `${ctx.fk}:${ctx.generation}:${effectiveLineNo}`
-
-      // ① assistant 主桶 → m 型
-      if (entry.type === 'message') {
-        const message = entry.message as Record<string, unknown> | undefined
-        if (message?.role === 'assistant') {
-          const provider = str(message.provider) ?? '(unknown)'
-          const model = str(message.responseModel) ?? str(message.model) ?? '(unknown)'
-          const owner = owners.resolve({ p: provider, m: model, pr: project }, ts)
-          fallbackOwner = owner
-          const usage = message.usage
-          const content = Array.isArray(message.content) ? message.content : []
-          let thinkChars = 0
-          let thinkCount = 0
-          let hasTools = false
-          for (const item of content) {
-            if (item === null || typeof item !== 'object') continue
-            const c = item as Record<string, unknown>
-            if (c.type === 'thinking') {
-              thinkCount++
-              const text = c.thinking
-              if (typeof text === 'string') thinkChars += text.length
-            } else if (c.type === 'toolCall') {
-              hasTools = true
-              const id = str(c.id)
-              if (id) callOwner.set(id, owner)
-            }
-          }
-          const row: UsageLedgerMessageRow = {
-            v: LEDGER_ROW_VERSION,
-            k: key,
-            t: 'm',
-            ts,
-            d: day,
-            o: owner,
-            th: thinkChars,
-            tc: thinkCount,
-            u: extractTokens(typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : {}),
-          }
-          const dur = typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) ? message.durationMs : null
-          if (dur !== null) row.du = dur
-          const level = str(message.thinkingLevel)
-          if (level && isThinkingLevel(level)) row.tl = level
-          if (hasTools) row.tw = true
-          events.push(row)
-          continue
-        }
-        // t 型：toolResult（不限 usage 有无）
-        if (message?.role === 'toolResult') {
-          const toolName = str(message.toolName) ?? '(unknown)'
-          const callId = str(message.toolCallId)
-          const owner = (callId ? callOwner.get(callId) : null) ?? fallbackOwner ?? owners.resolve({ p: '(unknown)', m: '(unknown)', pr: project }, ts)
-          const row: UsageLedgerToolRow = {
-            v: LEDGER_ROW_VERSION,
-            k: key,
-            t: 't',
-            ts,
-            d: day,
-            o: owner,
-            tn: toolName,
-          }
-          const toolDur = typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) ? message.durationMs : null
-          if (toolDur !== null) row.du = toolDur
-          if (message.isError === true) row.err = true
-          events.push(row)
-          continue
-        }
-      }
-
-      // ②-1 toolResult 自带 usage → c 型（compaction 虚拟桶，与既有 ② 口径一致）
-      if (entry.type === 'message') {
-        const message = entry.message as Record<string, unknown> | undefined
-        if (message?.role === 'toolResult' && message.usage) {
-          const owner = owners.resolve({ p: 'compaction', m: 'compaction', pr: project }, ts)
-          events.push({
-            v: LEDGER_ROW_VERSION,
-            k: key,
-            t: 'c',
-            ts,
-            d: day,
-            o: owner,
-            u: extractTokens(message.usage as Record<string, unknown>),
-          })
-          continue
-        }
-      }
-
-      // ③ compaction / branch_summary
-      if ((entry.type === 'compaction' || entry.type === 'branch_summary') && entry.usage) {
-        const details = entry.details as Record<string, unknown> | undefined
-        const model = str(details?.model) ?? 'compaction'
-        const owner = owners.resolve({ p: 'compaction', m: model, pr: project }, ts)
-        events.push({
-          v: LEDGER_ROW_VERSION,
-          k: key,
-          t: 'c',
-          ts,
-          d: day,
-          o: owner,
-          u: extractTokens(entry.usage as Record<string, unknown>),
-        })
-        continue
-      }
-
-      // ④ rename-session custom entry
-      if (entry.type === 'custom' && entry.customType === 'rename-session') {
-        const data = entry.data as Record<string, unknown> | undefined
-        const usage = data?.usage
-        if (typeof usage === 'object' && usage !== null) {
-          const model = str(data?.model) ?? 'rename-session'
-          const owner = owners.resolve({ p: 'rename-session', m: model, pr: project }, ts)
-          events.push({
-            v: LEDGER_ROW_VERSION,
-            k: key,
-            t: 'r',
-            ts,
-            d: day,
-            o: owner,
-            u: extractTokens(usage as Record<string, unknown>),
-          })
-          continue
-        }
-      }
-
-      // ⑤ pi usage entry
-      if (entry.type === 'usage' && typeof entry.usage === 'object' && entry.usage !== null) {
-        const provider = str(entry.provider) ?? '(unknown)'
-        const model = str(entry.model) ?? '(unknown)'
-        const owner = owners.resolve({ p: provider, m: model, pr: project }, ts)
-        events.push({
-          v: LEDGER_ROW_VERSION,
-          k: key,
-          t: 'u',
-          ts,
-          d: day,
-          o: owner,
-          u: extractTokens(entry.usage as Record<string, unknown>),
-        })
-        continue
-      }
-    }
-  } catch {
-    // 单文件读失败 → 返回已提取部分（调用方以 cwd=null + 计数归因；
-    // 不 rethrow 的理由：聚合容错优先，单个坏文件不应让整个统计页失败）
-  }
-
-  return {
+  const buildResult = (failed?: true): ExtractResult => ({
     owners: owners.owners,
     events,
     skippedLines,
     cwd,
     linesScanned: lineNo,
     callOwners: [...callOwner.entries()].slice(-MAX_CARRIED_CALL_OWNERS),
+    ...(failed ? { failed } : {}),
+  })
+
+  /** 行前导：session 头捕捉 + project/ts/day 解析；ts/day 无效 → null（行级失败）。 */
+  const beginLine = (entry: Record<string, unknown>): LineTiming | null => {
+    if (!foundSessionEntry && entry.type === 'session' && typeof entry.cwd === 'string') {
+      cwd = entry.cwd
+      foundSessionEntry = true
+    }
+    const project = ctx.carryOwner?.pr && cwd === ctx.carryOwner.pr ? ctx.carryOwner.pr : extractProject(cwd)
+    const ts = toEpochMs(entry.timestamp)
+    if (ts === null) return null
+    const day = toLocalDate(entry.timestamp)
+    if (day === null) return null
+    return { ts, day, project }
   }
+
+  /** 扫 assistant content：思考段计数/字数 + toolCall 配对登记（callOwner）。 */
+  const scanAssistantContent = (
+    content: unknown[],
+    owner: string
+  ): { thinkChars: number; thinkCount: number; hasTools: boolean } => {
+    let thinkChars = 0
+    let thinkCount = 0
+    let hasTools = false
+    for (const item of content) {
+      if (item === null || typeof item !== 'object') continue
+      const c = item as Record<string, unknown>
+      if (c.type === 'thinking') {
+        thinkCount++
+        const text = c.thinking
+        if (typeof text === 'string') thinkChars += text.length
+      } else if (c.type === 'toolCall') {
+        hasTools = true
+        const id = str(c.id)
+        if (id) callOwner.set(id, owner)
+      }
+    }
+    return { thinkChars, thinkCount, hasTools }
+  }
+
+  // ① assistant 主桶 → m 型
+  const handleAssistantMessage = (message: Record<string, unknown>, key: string, lineCtx: LineTiming): void => {
+    const provider = str(message.provider) ?? '(unknown)'
+    const model = str(message.responseModel) ?? str(message.model) ?? '(unknown)'
+    const owner = owners.resolve({ p: provider, m: model, pr: lineCtx.project }, lineCtx.ts)
+    fallbackOwner = owner
+    const usage = message.usage
+    const content = Array.isArray(message.content) ? message.content : []
+    const { thinkChars, thinkCount, hasTools } = scanAssistantContent(content, owner)
+    const row: UsageLedgerMessageRow = {
+      v: LEDGER_ROW_VERSION,
+      k: key,
+      t: 'm',
+      ts: lineCtx.ts,
+      d: lineCtx.day,
+      o: owner,
+      th: thinkChars,
+      tc: thinkCount,
+      u: extractTokens(typeof usage === 'object' && usage !== null ? (usage as Record<string, unknown>) : {}),
+    }
+    const dur = typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) ? message.durationMs : null
+    if (dur !== null) row.du = dur
+    const level = str(message.thinkingLevel)
+    if (level && isThinkingLevel(level)) row.tl = level
+    if (hasTools) row.tw = true
+    events.push(row)
+  }
+
+  // t 型：toolResult（不限 usage 有无）。自带 usage 时**除 t 行外再产一条 c 型
+  // token 行**（键加 #u 后缀）——这是单源口径②-1（classifyEntry：toolResult
+  // 带 usage → compaction 桶计 token）。若只在链尾另立 ②-1 分支，t 分支的
+  // continue 会让它成为死代码（合入点审查 BL-2 实证）；两条事件同行异键，
+  // 重扫时键稳定不双计。 */
+  const handleToolResultMessage = (message: Record<string, unknown>, key: string, lineCtx: LineTiming): void => {
+    const toolName = str(message.toolName) ?? '(unknown)'
+    const callId = str(message.toolCallId)
+    const owner = (callId ? callOwner.get(callId) : null) ?? fallbackOwner ?? owners.resolve({ p: '(unknown)', m: '(unknown)', pr: lineCtx.project }, lineCtx.ts)
+    const row: UsageLedgerToolRow = {
+      v: LEDGER_ROW_VERSION,
+      k: key,
+      t: 't',
+      ts: lineCtx.ts,
+      d: lineCtx.day,
+      o: owner,
+      tn: toolName,
+    }
+    const toolDur = typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) ? message.durationMs : null
+    if (toolDur !== null) row.du = toolDur
+    if (message.isError === true) row.err = true
+    events.push(row)
+    if (message.usage) {
+      const tokenOwner = owners.resolve({ p: COMPACTION_BUCKET, m: COMPACTION_BUCKET, pr: lineCtx.project }, lineCtx.ts)
+      events.push({
+        v: LEDGER_ROW_VERSION,
+        k: `${key}#u`,
+        t: 'c',
+        ts: lineCtx.ts,
+        d: lineCtx.day,
+        o: tokenOwner,
+        u: extractTokens(message.usage as Record<string, unknown>),
+      })
+    }
+  }
+
+  /** entry.type === 'message'：按 role 分派 assistant / toolResult；其余 role 不产事件。 */
+  const dispatchMessageEntry = (entry: Record<string, unknown>, key: string, lineCtx: LineTiming): boolean => {
+    const message = entry.message as Record<string, unknown> | undefined
+    if (message?.role === 'assistant') {
+      handleAssistantMessage(message, key, lineCtx)
+      return true
+    }
+    if (message?.role === 'toolResult') {
+      handleToolResultMessage(message, key, lineCtx)
+      return true
+    }
+    return false
+  }
+
+  // ③ compaction / branch_summary
+  const handleCompactionEntry = (entry: Record<string, unknown>, key: string, lineCtx: LineTiming): void => {
+    const details = entry.details as Record<string, unknown> | undefined
+    const model = str(details?.model) ?? 'compaction'
+    const owner = owners.resolve({ p: 'compaction', m: model, pr: lineCtx.project }, lineCtx.ts)
+    events.push({
+      v: LEDGER_ROW_VERSION,
+      k: key,
+      t: 'c',
+      ts: lineCtx.ts,
+      d: lineCtx.day,
+      o: owner,
+      u: extractTokens(entry.usage as Record<string, unknown>),
+    })
+  }
+
+  // ④ rename-session custom entry（usage 缺失时返回 false 落回主循环，与原 fall-through 一致）
+  const handleRenameSessionEntry = (entry: Record<string, unknown>, key: string, lineCtx: LineTiming): boolean => {
+    const data = entry.data as Record<string, unknown> | undefined
+    const usage = data?.usage
+    if (typeof usage !== 'object' || usage === null) return false
+    const model = str(data?.model) ?? 'rename-session'
+    const owner = owners.resolve({ p: 'rename-session', m: model, pr: lineCtx.project }, lineCtx.ts)
+    events.push({
+      v: LEDGER_ROW_VERSION,
+      k: key,
+      t: 'r',
+      ts: lineCtx.ts,
+      d: lineCtx.day,
+      o: owner,
+      u: extractTokens(usage as Record<string, unknown>),
+    })
+    return true
+  }
+
+  // ⑤ pi usage entry
+  const handleUsageEntry = (entry: Record<string, unknown>, key: string, lineCtx: LineTiming): void => {
+    const provider = str(entry.provider) ?? '(unknown)'
+    const model = str(entry.model) ?? '(unknown)'
+    const owner = owners.resolve({ p: provider, m: model, pr: lineCtx.project }, lineCtx.ts)
+    events.push({
+      v: LEDGER_ROW_VERSION,
+      k: key,
+      t: 'u',
+      ts: lineCtx.ts,
+      d: lineCtx.day,
+      o: owner,
+      u: extractTokens(entry.usage as Record<string, unknown>),
+    })
+  }
+
+  /** 按 entry.type 分派到分支 handler；返回 true = 已产事件（行处理终止）。 */
+  const dispatchEntry = (entry: Record<string, unknown>, key: string, lineCtx: LineTiming): boolean => {
+    if (entry.type === 'message') return dispatchMessageEntry(entry, key, lineCtx)
+    // （toolResult 带 usage → c 型已并入上方 t 分支内产出，见该处注释——此处不再可达）
+    if ((entry.type === 'compaction' || entry.type === 'branch_summary') && entry.usage) {
+      handleCompactionEntry(entry, key, lineCtx)
+      return true
+    }
+    if (entry.type === 'custom' && entry.customType === 'rename-session') {
+      return handleRenameSessionEntry(entry, key, lineCtx)
+    }
+    if (entry.type === 'usage' && typeof entry.usage === 'object' && entry.usage !== null) {
+      handleUsageEntry(entry, key, lineCtx)
+      return true
+    }
+    return false
+  }
+
+  try {
+    for await (const line of rl) {
+      if (!line.trim()) continue
+      lineNo++
+      const entry = parseJsonLine(line)
+      if (entry === null) {
+        skippedLines++
+        continue
+      }
+      const lineCtx = beginLine(entry)
+      if (lineCtx === null) {
+        skippedLines++
+        continue
+      }
+      const effectiveLineNo = (ctx.linesAlreadyProcessed ?? 0) + lineNo
+      const key = `${ctx.fk}:${ctx.generation}:${effectiveLineNo}`
+      if (dispatchEntry(entry, key, lineCtx)) continue
+    }
+  } catch {
+    // 单文件读失败 → 返回已提取部分 + failed 标志（调用方据此不推进游标，
+    // 未解析段下次重解——不标 failed 会让游标越权推进到 fileStat.size，
+    // 未解析段永不回补且 failed 计数不增，合入点审查 BL-5 实证）。
+    // 不 rethrow 的理由：聚合容错优先，单个坏文件不应让整个统计页失败
+    return buildResult(true)
+  }
+
+  return buildResult()
 }
 
 /**
@@ -436,50 +509,68 @@ export type ClassifyResult = { provider: string; model: string; usage: Record<st
 const COMPACTION_BUCKET = 'compaction'
 const RENAME_BUCKET = 'rename-session'
 
+/** message + assistant：m 型主桶判定（usage 缺失不命中；ts 无效 → 'skip'）。 */
+function classifyAssistantMessage(message: Record<string, unknown>, ts: number | null): ClassifyResult {
+  if (!message.usage) return null
+  if (ts === null) return 'skip'
+  return {
+    provider: str(message.provider) ?? '(unknown)',
+    model: str(message.responseModel) ?? str(message.model) ?? '(unknown)',
+    usage: message.usage as Record<string, unknown>,
+  }
+}
+
+/** message + toolResult 带 usage：压缩桶（②-1）判定。 */
+function classifyToolResultUsage(message: Record<string, unknown>, ts: number | null): ClassifyResult {
+  if (ts === null) return 'skip'
+  return { provider: COMPACTION_BUCKET, model: COMPACTION_BUCKET, usage: message.usage as Record<string, unknown> }
+}
+
+/** entry.type === 'message'：按 role 分派；其余 role 不命中。 */
+function classifyMessageEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
+  const message = entry.message as Record<string, unknown> | undefined
+  if (message?.role === 'assistant') return classifyAssistantMessage(message, ts)
+  if (message?.role === 'toolResult' && message.usage) return classifyToolResultUsage(message, ts)
+  return null
+}
+
+/** ③ compaction / branch_summary：带 usage 才命中。 */
+function classifyCompactionEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
+  if (!entry.usage) return null
+  if (ts === null) return 'skip'
+  const details = entry.details as Record<string, unknown> | undefined
+  return {
+    provider: COMPACTION_BUCKET,
+    model: str(details?.model) ?? COMPACTION_BUCKET,
+    usage: entry.usage as Record<string, unknown>,
+  }
+}
+
+/** ④ rename-session custom entry：usage 非对象不命中。 */
+function classifyRenameEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
+  const data = entry.data as Record<string, unknown> | undefined
+  const usage = data?.usage
+  if (typeof usage !== 'object' || usage === null) return null
+  if (ts === null) return 'skip'
+  return { provider: RENAME_BUCKET, model: str(data?.model) ?? RENAME_BUCKET, usage: usage as Record<string, unknown> }
+}
+
+/** ⑤ pi usage entry：usage 必为对象（调用方已判）。 */
+function classifyUsageEntry(entry: Record<string, unknown>, ts: number | null): ClassifyResult {
+  if (ts === null) return 'skip'
+  return {
+    provider: str(entry.provider) ?? '(unknown)',
+    model: str(entry.model) ?? '(unknown)',
+    usage: entry.usage as Record<string, unknown>,
+  }
+}
+
 export function classifyEntry(entry: Record<string, unknown>): ClassifyResult {
   const ts = toEpochMs(entry.timestamp)
-  if (entry.type === 'message') {
-    const message = entry.message as Record<string, unknown> | undefined
-    if (message?.role === 'assistant') {
-      if (!message.usage) return null
-      if (ts === null) return 'skip'
-      return {
-        provider: str(message.provider) ?? '(unknown)',
-        model: str(message.responseModel) ?? str(message.model) ?? '(unknown)',
-        usage: message.usage as Record<string, unknown>,
-      }
-    }
-    if (message?.role === 'toolResult' && message.usage) {
-      if (ts === null) return 'skip'
-      return { provider: COMPACTION_BUCKET, model: COMPACTION_BUCKET, usage: message.usage as Record<string, unknown> }
-    }
-    return null
-  }
-  if (entry.type === 'compaction' || entry.type === 'branch_summary') {
-    if (!entry.usage) return null
-    if (ts === null) return 'skip'
-    const details = entry.details as Record<string, unknown> | undefined
-    return {
-      provider: COMPACTION_BUCKET,
-      model: str(details?.model) ?? COMPACTION_BUCKET,
-      usage: entry.usage as Record<string, unknown>,
-    }
-  }
-  if (entry.type === 'custom' && entry.customType === 'rename-session') {
-    const data = entry.data as Record<string, unknown> | undefined
-    const usage = data?.usage
-    if (typeof usage !== 'object' || usage === null) return null
-    if (ts === null) return 'skip'
-    return { provider: RENAME_BUCKET, model: str(data?.model) ?? RENAME_BUCKET, usage: usage as Record<string, unknown> }
-  }
-  if (entry.type === 'usage' && typeof entry.usage === 'object' && entry.usage !== null) {
-    if (ts === null) return 'skip'
-    return {
-      provider: str(entry.provider) ?? '(unknown)',
-      model: str(entry.model) ?? '(unknown)',
-      usage: entry.usage as Record<string, unknown>,
-    }
-  }
+  if (entry.type === 'message') return classifyMessageEntry(entry, ts)
+  if (entry.type === 'compaction' || entry.type === 'branch_summary') return classifyCompactionEntry(entry, ts)
+  if (entry.type === 'custom' && entry.customType === 'rename-session') return classifyRenameEntry(entry, ts)
+  if (entry.type === 'usage' && typeof entry.usage === 'object' && entry.usage !== null) return classifyUsageEntry(entry, ts)
   return null
 }
 

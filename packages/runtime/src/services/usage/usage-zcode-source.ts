@@ -12,6 +12,7 @@
 import type { UsageLedgerMessageRow, UsageLedgerOwnerRow, UsageLedgerRecord, UsageLedgerToolRow } from '@taiji/shared'
 import { LEDGER_ROW_VERSION } from '@taiji/shared'
 import { getZcodeSessionDbPath } from '@taiji/shared/paths'
+import { fkFromString } from './usage-ledger-store.js'
 import { toLocalDate } from './usage-session-extractor.js'
 
 /** zcode 表级游标：记录已入账的最大 rowid（表内自增，天然单调）。 */
@@ -84,6 +85,68 @@ interface ToolUsageRow { // oe-exempt:20261201:framework:账本契约类型（�
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(v, Number.MAX_SAFE_INTEGER) : 0)
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 
+/** turn_usage 行 → m 型事件；timestamp 缺失/非法或日期无效 → null（计入跳过，不入账）。 */
+function turnRowToRecord(
+  row: TurnUsageRow & { rid?: unknown },
+  rid: number,
+  ownerFor: (sessionId: string) => string
+): UsageLedgerMessageRow | null {
+  const startedAt = row.started_at
+  // 契约：源行无 timestamp 不入账（写 0 会伪造成 1970-01-01，30 天窗下不可见）
+  if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null
+  const day = toLocalDate(startedAt)
+  if (day === null) return null
+  const sessionId = str(row.session_id) ?? '(unknown)'
+  const record: UsageLedgerMessageRow = {
+    v: LEDGER_ROW_VERSION,
+    k: `zcode-turn:${rid}`,
+    t: 'm',
+    ts: startedAt,
+    d: day,
+    o: ownerFor(sessionId),
+    th: 0,
+    tc: 0,
+    u: {
+      i: num(row.input_tokens),
+      o: num(row.output_tokens),
+      cr: num(row.cache_read_input_tokens),
+      cw: num(row.cache_creation_input_tokens),
+      r: num(row.reasoning_tokens),
+      c: 0,
+    },
+  }
+  const dur = typeof row.duration_ms === 'number' && Number.isFinite(row.duration_ms) ? row.duration_ms : null
+  if (dur !== null) record.du = dur
+  return record
+}
+
+/** tool_usage 行 → t 型事件；timestamp 缺失/非法或日期无效 → null（计入跳过，不入账）。 */
+function toolRowToRecord(
+  row: ToolUsageRow & { rid?: unknown },
+  rid: number,
+  ownerFor: (sessionId: string) => string
+): UsageLedgerToolRow | null {
+  const startedAt = row.started_at
+  if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) return null
+  const day = toLocalDate(startedAt)
+  if (day === null) return null
+  const sessionId = str(row.session_id) ?? '(unknown)'
+  const row2: UsageLedgerToolRow = {
+    v: LEDGER_ROW_VERSION,
+    k: `zcode-tool:${rid}`,
+    t: 't',
+    ts: startedAt,
+    d: day,
+    o: ownerFor(sessionId),
+    tn: str(row.tool_name) ?? '(unknown)',
+  }
+  const endMs = typeof row.completed_at === 'number' && Number.isFinite(row.completed_at) ? row.completed_at : null
+  if (endMs !== null) row2.du = Math.max(0, endMs - startedAt)
+  const status = str(row.status)
+  if (status !== null && status !== 'completed' && status !== 'success') row2.err = true
+  return row2
+}
+
 /**
  * 从 zcode 库增量读取用量。
  *
@@ -106,10 +169,12 @@ export async function ingestZcode(cursors: ZcodeCursors): Promise<ZcodeIngestRes
   const ownerFor = (sessionId: string): string => {
     const existing = ownerBySession.get(sessionId)
     if (existing) return existing.ok
-    const ok = `zcode:${sessionId}`
+    // session_id → 匿名 fk（明文标识不入账本：删会话不留可关联痕迹，案 B 语义）
+    const anon = fkFromString(sessionId)
+    const ok = `zc:${anon}`
     ownerBySession.set(sessionId, {
       v: LEDGER_ROW_VERSION,
-      k: `zcode:${sessionId}:1`,
+      k: `zc:${anon}:1`,
       t: 'g',
       ok,
       ts: 0,
@@ -136,38 +201,11 @@ export async function ingestZcode(cursors: ZcodeCursors): Promise<ZcodeIngestRes
     for (const row of turns) {
       const rid = num(row.rid)
       turnMax = Math.max(turnMax, rid)
-      const sessionId = str(row.session_id) ?? '(unknown)'
-      // 契约：源行无 timestamp 不入账（写 0 会伪造成 1970-01-01，30 天窗下不可见）
-      if (typeof row.started_at !== 'number' || !Number.isFinite(row.started_at)) {
+      const record = turnRowToRecord(row, rid, ownerFor)
+      if (record === null) {
         skippedRows++
         continue
       }
-      const startedAt = row.started_at
-      const day = toLocalDate(startedAt)
-      if (day === null) {
-        skippedRows++
-        continue
-      }
-      const record: UsageLedgerMessageRow = {
-        v: LEDGER_ROW_VERSION,
-        k: `zcode-turn:${rid}`,
-        t: 'm',
-        ts: startedAt,
-        d: day,
-        o: ownerFor(sessionId),
-        th: 0,
-        tc: 0,
-        u: {
-          i: num(row.input_tokens),
-          o: num(row.output_tokens),
-          cr: num(row.cache_read_input_tokens),
-          cw: num(row.cache_creation_input_tokens),
-          r: num(row.reasoning_tokens),
-          c: 0,
-        },
-      }
-      const dur = typeof row.duration_ms === 'number' && Number.isFinite(row.duration_ms) ? row.duration_ms : null
-      if (dur !== null) record.du = dur
       records.push(record)
     }
 
@@ -183,32 +221,12 @@ export async function ingestZcode(cursors: ZcodeCursors): Promise<ZcodeIngestRes
     for (const row of tools) {
       const rid = num(row.rid)
       toolMax = Math.max(toolMax, rid)
-      const sessionId = str(row.session_id) ?? '(unknown)'
-      if (typeof row.started_at !== 'number' || !Number.isFinite(row.started_at)) {
+      const record = toolRowToRecord(row, rid, ownerFor)
+      if (record === null) {
         skippedRows++
         continue
       }
-      const startedAt = row.started_at
-      const day = toLocalDate(startedAt)
-      if (day === null) {
-        skippedRows++
-        continue
-      }
-      const row2: UsageLedgerToolRow = {
-        v: LEDGER_ROW_VERSION,
-        k: `zcode-tool:${rid}`,
-        t: 't',
-        ts: startedAt,
-        d: day,
-        o: ownerFor(sessionId),
-        tn: str(row.tool_name) ?? '(unknown)',
-      }
-      const startMs = row.started_at
-      const endMs = typeof row.completed_at === 'number' && Number.isFinite(row.completed_at) ? row.completed_at : null
-      if (endMs !== null) row2.du = Math.max(0, endMs - startMs)
-      const status = str(row.status)
-      if (status !== null && status !== 'completed' && status !== 'success') row2.err = true
-      records.push(row2)
+      records.push(record)
     }
   } catch {
     // 库损坏/表缺失 → 空源 + unavailable（不上抛，调用方据此计数）

@@ -91,11 +91,17 @@ export function isLedgerRecord(value: unknown): value is UsageLedgerRecord {
   if (typeof v['k'] !== 'string' || typeof v['t'] !== 'string') return false
   if (!LEDGER_ROW_TYPES.includes(v['t'] as LedgerRowType)) return false
   if (!isVersionAware(v['v'])) return false
-  const t = v['t']
-  if (t === 'g') {
-    return typeof v['ok'] === 'string' && typeof v['p'] === 'string' && typeof v['m'] === 'string' && typeof v['pr'] === 'string'
-  }
-  // 事件记录：ts 必须是有限数、o 必须是字符串（聚合按 o 查归属，缺了会静默丢事件）
+  if (v['t'] === 'g') return isOwnerRecordShape(v)
+  return isEventRecordShape(v)
+}
+
+/** g 型（归属元数据）形状：四个归属字段都必须是字符串。 */
+function isOwnerRecordShape(v: Record<string, unknown>): boolean {
+  return typeof v['ok'] === 'string' && typeof v['p'] === 'string' && typeof v['m'] === 'string' && typeof v['pr'] === 'string'
+}
+
+/** 事件记录形状：ts 必须是有限数、o 必须是字符串（聚合按 o 查归属，缺了会静默丢事件）。 */
+function isEventRecordShape(v: Record<string, unknown>): boolean {
   if (typeof v['ts'] !== 'number' || !Number.isFinite(v['ts'])) return false
   if (typeof v['o'] !== 'string' || v['o'] === '') return false
   if (v['t'] !== 't') {
@@ -164,6 +170,15 @@ export function parseRecordKey(key: string): ParsedRecordKey | null {
  */
 export function fkFromPath(absPath: string): string {
   return createHash('sha256').update(absPath).digest('hex').slice(0, FK_HEX_CHARS)
+}
+
+/**
+ * 任意稳定字符串 → 匿名化 fk（与 fkFromPath 同算法）。zcode 库的 session_id 明文
+ * 具备会话身份（可与引擎库对账还原），落账本前哈希化——与案 B（无 sessionId）隐私
+ * 语义一致：删除会话后账本不留可关联的明文标识（合入点审查 AB3/DG4）。
+ */
+export function fkFromString(v: string): string {
+  return createHash('sha256').update(v).digest('hex').slice(0, FK_HEX_CHARS)
 }
 
 /** 账本目录（惰性创建）。 */
@@ -278,44 +293,77 @@ export async function readCursors(env?: NodeJS.ProcessEnv): Promise<LedgerCursor
     const raw = await readFile(cursors, 'utf8')
     const parsed = JSON.parse(raw) as unknown
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const out: LedgerCursors = {}
-    for (const [fk, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (value === null || typeof value !== 'object') continue
-      // 保留键（__zcode 等）：zcode 源的表级游标槽，形态与文件游标不同，原样透传
-      if (fk.startsWith('__')) {
-        ;(out as Record<string, unknown>)[fk] = value
-        continue
-      }
-      const c = value as Partial<LedgerCursor>
-      // 值域校验（F-16）：类型对但值非法的游标会把「纯追加」判成真 → 静默漏计；
-      // 非法即丢弃（视同损坏 → 全量回填，安全方向）。
-      if (
-        typeof c.g === 'number' && Number.isInteger(c.g) && c.g >= 1 &&
-        typeof c.offset === 'number' && Number.isInteger(c.offset) && c.offset >= 0 &&
-        typeof c.size === 'number' && Number.isInteger(c.size) && c.size >= 0 &&
-        c.offset <= c.size &&
-        typeof c.tailHash === 'string' && /^[0-9a-f]{16}$|^$/.test(c.tailHash) &&
-        typeof c.mtimeMs === 'number' && Number.isFinite(c.mtimeMs)
-      ) {
-        out[fk] = {
-          g: c.g,
-          offset: c.offset,
-          tailHash: c.tailHash,
-          size: c.size,
-          mtimeMs: c.mtimeMs,
-          ...(typeof c.linesProcessed === 'number' && Number.isInteger(c.linesProcessed) && c.linesProcessed >= 0
-            ? { linesProcessed: c.linesProcessed }
-            : {}),
-          ...(typeof c.ownerSeq === 'number' && Number.isInteger(c.ownerSeq) && c.ownerSeq >= 0 ? { ownerSeq: c.ownerSeq } : {}),
-          ...(c.owner && typeof c.owner === 'object' ? { owner: c.owner as LedgerCursor['owner'] } : {}),
-          ...(Array.isArray(c.callOwners) ? { callOwners: c.callOwners as LedgerCursor['callOwners'] } : {}),
-          ...(typeof c.source === 'string' ? { source: c.source as UsageSource } : {}),
-        }
-      }
-    }
-    return out
+    return collectValidCursors(parsed as Record<string, unknown>)
   } catch {
     return {}
+  }
+}
+
+/** 游标表收集：逐条目校验后入表（保留键原样透传；非法条目丢弃）。 */
+function collectValidCursors(parsed: Record<string, unknown>): LedgerCursors {
+  const out: LedgerCursors = {}
+  for (const [fk, value] of Object.entries(parsed)) {
+    if (value === null || typeof value !== 'object') continue
+    // 保留键（__zcode 等）：zcode 源的表级游标槽，形态与文件游标不同，原样透传
+    if (fk.startsWith('__')) {
+      ;(out as Record<string, unknown>)[fk] = value
+      continue
+    }
+    const cursor = validateCursorEntry(value)
+    if (cursor) out[fk] = cursor
+  }
+  return out
+}
+
+/** 值域校验通过后的必有字段形态（供 buildValidatedCursor 免断言取值）。 */
+type ValidatedCursorCore = Partial<LedgerCursor> & {
+  g: number
+  offset: number
+  size: number
+  tailHash: string
+  mtimeMs: number
+}
+
+/** 游标必填字段的值域（F-16）：类型对但值非法的游标会把「纯追加」判成真 → 静默漏计。 */
+function hasValidCursorCore(c: Partial<LedgerCursor>): boolean {
+  return (
+    typeof c.g === 'number' && Number.isInteger(c.g) && c.g >= 1 &&
+    typeof c.offset === 'number' && Number.isInteger(c.offset) && c.offset >= 0 &&
+    typeof c.size === 'number' && Number.isInteger(c.size) && c.size >= 0 &&
+    c.offset <= c.size
+  )
+}
+
+/** 游标尾部字段值域：尾哈希形态 + mtime 有限数。 */
+function hasValidCursorTail(c: Partial<LedgerCursor>): boolean {
+  return (
+    typeof c.tailHash === 'string' && /^[0-9a-f]{16}$|^$/.test(c.tailHash) &&
+    typeof c.mtimeMs === 'number' && Number.isFinite(c.mtimeMs)
+  )
+}
+
+/** 单条目游标值域校验 + 构造；非法返回 null（调用方丢弃 → 视同损坏全量回填，安全方向）。 */
+function validateCursorEntry(value: unknown): LedgerCursor | null {
+  const c = value as Partial<LedgerCursor>
+  if (!hasValidCursorCore(c) || !hasValidCursorTail(c)) return null
+  return buildValidatedCursor(c as ValidatedCursorCore)
+}
+
+/** 构造已校验游标：可选字段按各自值域条件并入（字段展开顺序与原实现一致）。 */
+function buildValidatedCursor(c: ValidatedCursorCore): LedgerCursor {
+  return {
+    g: c.g,
+    offset: c.offset,
+    tailHash: c.tailHash,
+    size: c.size,
+    mtimeMs: c.mtimeMs,
+    ...(typeof c.linesProcessed === 'number' && Number.isInteger(c.linesProcessed) && c.linesProcessed >= 0
+      ? { linesProcessed: c.linesProcessed }
+      : {}),
+    ...(typeof c.ownerSeq === 'number' && Number.isInteger(c.ownerSeq) && c.ownerSeq >= 0 ? { ownerSeq: c.ownerSeq } : {}),
+    ...(c.owner && typeof c.owner === 'object' ? { owner: c.owner as LedgerCursor['owner'] } : {}),
+    ...(Array.isArray(c.callOwners) ? { callOwners: c.callOwners as LedgerCursor['callOwners'] } : {}),
+    ...(typeof c.source === 'string' ? { source: c.source as UsageSource } : {}),
   }
 }
 
@@ -344,7 +392,14 @@ export async function writeCursors(cursors: LedgerCursors, env?: NodeJS.ProcessE
  * 当代 1201–1255 行全部会被判「已入账」而永久漏计——此后源文件与游标都不再变化，
  * 偏差永久留存且无任何信号。
  */
-export function maxLineNoByFk(
+/**
+ * 各 fk 的当代世代（游标优先，游标缺失/损坏的 fk 从记录键反推 max）。
+ *
+ * 游标丢失（cursors.json 损坏/清空）但账本已有该文件更高世代记录时，重解必须
+ * 接续记录键里的 max 世代——若重置为 1，重解行会被聚合层「当代 = max 世代」过滤
+ * 永久排除，该文件新数据从此不可见（合入点审查 BL-3 实证）。
+ */
+export function maxGenerationByFk(
   records: readonly UsageLedgerRecord[],
   cursors: LedgerCursors = {}
 ): Map<string, number> {
@@ -352,13 +407,20 @@ export function maxLineNoByFk(
   for (const [fk, cursor] of Object.entries(cursors)) {
     maxGenByFk.set(fk, cursor.g)
   }
-  // 游标缺失/损坏的 fk：从记录键取 max 世代（当代 = 已入账的最大世代）。
   for (const record of records) {
     const parsed = parseRecordKey(record.k)
     if (!parsed) continue
     const current = maxGenByFk.get(parsed.fk)
     if (current === undefined || parsed.g > current) maxGenByFk.set(parsed.fk, parsed.g)
   }
+  return maxGenByFk
+}
+
+export function maxLineNoByFk(
+  records: readonly UsageLedgerRecord[],
+  cursors: LedgerCursors = {}
+): Map<string, number> {
+  const maxGenByFk = maxGenerationByFk(records, cursors)
   const maxLineByFk = new Map<string, number>()
   for (const record of records) {
     const parsed = parseRecordKey(record.k)

@@ -15,17 +15,24 @@ import type { Dirent } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageLedgerRecord, UsageSource } from '@taiji/shared'
 import { getSessionsDir } from '../../infra/pi/pi-paths.js'
-import { getSubagentSessionsDir } from '@taiji/shared/paths'
-import { extractSessionFile, type ExtractResult } from './usage-session-extractor.js'
+import {
+  getSessionStoreDir,
+  getSessionSubagentSessionsDir,
+  getSubagentSessionsDir,
+  isPiSessionId,
+} from '@taiji/shared/paths'
+import { extractSessionFile, type ExtractContext, type ExtractResult } from './usage-session-extractor.js'
 import {
   appendRecords,
   fkFromPath,
+  maxGenerationByFk,
   maxLineNoByFk,
   readCursors,
   readLedger,
   tailHashAt,
   truncateTail,
   writeCursors,
+  type LedgerCursor,
   type LedgerCursors,
 } from './usage-ledger-store.js'
 import { ingestZcode } from './usage-zcode-source.js'
@@ -105,8 +112,12 @@ async function listSessionFiles(root: string): Promise<Array<{ path: string; kin
   return out
 }
 
-/** pi 引擎 subagent 会话：`<piAgentDir>/subagents/<encodeCwd>/sessions/*.jsonl`（三层固定布局）。 */
-async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
+/** pi 引擎 subagent 会话旧布局：`<piAgentDir>/subagents/<encodeCwd>/sessions/*.jsonl`（三层固定布局）。
+ *
+ * [session-store-layout-inversion] 该布局已停写（磁盘实证 2026-10 后零新增），但存量
+ * 会话的历史消耗仍在旧布局里——账本「保留历史」的语义要求两个布局都扫，旧布局停止
+ * 扫描即丢失全部存量 subagent 消耗。 */
+async function listLegacySubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
   const root = getSubagentSessionsDir()
   const out: Array<{ path: string; kind: 'jsonl' }> = []
   let dirs: Dirent[]
@@ -129,6 +140,41 @@ async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' 
     }
   }
   return out
+}
+
+/** pi 引擎 subagent 会话现役布局（存储树）：`ext-sessions/<rootSessionId>/subagents/sessions/*.jsonl`。
+ *
+ * 树内一级目录名非合法 sessionId 形态一律跳过（ADR-0141 树内遍历纪律）；records 归属
+ * 与旧布局同构（`sessions/../records`），workflowRunOf 无需分叉。 */
+async function listSubagentTreeFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
+  const root = getSessionStoreDir()
+  const out: Array<{ path: string; kind: 'jsonl' }> = []
+  let dirs: Dirent[]
+  try {
+    dirs = await readdir(root, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const dir of dirs) {
+    if (!dir.isDirectory() || !isPiSessionId(dir.name)) continue
+    const sessionsDir = getSessionSubagentSessionsDir(dir.name)
+    let files: Dirent[]
+    try {
+      files = await readdir(sessionsDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const file of files) {
+      if (file.isFile() && file.name.endsWith('.jsonl')) out.push({ path: join(sessionsDir, file.name), kind: 'jsonl' })
+    }
+  }
+  return out
+}
+
+/** subagent 源清单 = 旧布局存量 + 存储树现役（两布局同源 s-sub-pi，fk 归属一致）。 */
+async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
+  const [legacy, tree] = await Promise.all([listLegacySubagentFiles(), listSubagentTreeFiles()])
+  return [...legacy, ...tree]
 }
 
 /**
@@ -215,6 +261,144 @@ const SUBAGENT_SOURCE: IngestSource = {
   owns: isOwnedBy('subagent'),
 }
 
+/** 单个入账单元处理期间的共享环境（ingestSource 循环内不变量打包）。 */
+interface UnitProcessEnv {
+  source: IngestSource
+  cursors: LedgerCursors
+  pending: UsageLedgerRecord[]
+  counters: IngestCounters
+  /** 游标丢失时的世代下界（从账本记录键反推，见 maxGenerationByFk 的 BL-3 注释）。 */
+  recordedMaxGen: Map<string, number>
+}
+
+/** 本单元的增量解析方案（世代 / 起始偏移 / 行号基准）。 */
+interface IngestPlan {
+  generation: number
+  startOffset: number
+  lineNoBase: number
+}
+
+/**
+ * 增量判定：游标在 → 判「真追加 or 重写」得增量方案；游标丢失 → 世代从账本记录反推
+ * （max 世代，重置为 1 的重解行会被聚合层当代过滤永久排除，BL-3），全文件重解。
+ */
+async function resolveIngestPlan(
+  path: string,
+  cursor: LedgerCursor | undefined,
+  fileSize: number,
+  recordedMaxGen: Map<string, number>,
+  fk: string
+): Promise<IngestPlan> {
+  // 世代接续：游标在 → 以游标为准；游标丢失但账本已有该文件记录 → 从记录键反推
+  // max 世代（重置为 1 的重解行会被聚合层当代过滤永久排除，BL-3）；全新文件 → 1
+  let generation = cursor?.g ?? recordedMaxGen.get(fk) ?? 1
+  let startOffset = 0
+  let lineNoBase = 0
+  if (cursor) {
+    const grew = fileSize > cursor.size
+    const appendedCleanly = grew && (await readTailHash(path, cursor.offset)) === cursor.tailHash
+    if (appendedCleanly) {
+      startOffset = cursor.offset
+      // 行号基准 = 该世代已入账的行数（不是 max lineNo：lineNo 是源文件真实行号，
+      // 增量段的行号必须接着源文件走，平移会造出同事件的第二个键 → 双计 G3-02）
+      lineNoBase = cursor.linesProcessed ?? 0
+    } else {
+      // 重写嫌疑（size 缩小或尾哈希不匹配）→ 世代替换，全文件重解
+      generation = cursor.g + 1
+      startOffset = 0
+      lineNoBase = 0
+    }
+  }
+  return { generation, startOffset, lineNoBase }
+}
+
+/** 增量段继承的归属上下文（游标持久化；无继承返回 undefined）。 */
+function carriedOwnerFrom(cursor: LedgerCursor | undefined): ExtractContext['carryOwner'] {
+  const owner = cursor?.owner
+  if (!owner || !owner.ok) return undefined
+  return { ok: owner.ok, p: owner.p, m: owner.m, pr: owner.pr, callOwners: cursor?.callOwners }
+}
+
+/** 游标推进：世代/偏移/行数/归属上下文/调用配对表全部持久化（增量段与跨进程重启接续用）。 */
+async function writeUnitCursor(
+  env: UnitProcessEnv,
+  path: string,
+  fk: string,
+  cursor: LedgerCursor | undefined,
+  plan: IngestPlan,
+  fileStat: { mtimeMs: number; size: number },
+  extract: ExtractResult
+): Promise<void> {
+  const newTail = await readTailHash(path, fileStat.size)
+  const carriedOwner = cursor?.owner
+  const lastOwner = extract.owners[extract.owners.length - 1]
+  const currentOwner = lastOwner ?? (carriedOwner && carriedOwner.ok ? carriedOwner : undefined)
+  env.cursors[fk] = {
+    g: plan.generation,
+    offset: fileStat.size,
+    tailHash: newTail,
+    size: fileStat.size,
+    mtimeMs: fileStat.mtimeMs,
+    source: env.source.source,
+    // 归属上下文与行数持久化：增量段/跨进程重启都要能接续（G3-03/G3-04/G3-05）
+    linesProcessed: plan.lineNoBase + countSourceLines(extract),
+    ownerSeq: (cursor?.ownerSeq ?? 0) + extract.owners.length,
+    owner: currentOwner
+      ? { ok: currentOwner.ok, p: currentOwner.p, m: currentOwner.m, pr: currentOwner.pr }
+      : undefined,
+    callOwners: extract.callOwners,
+  }
+}
+
+/** 单个源文件的入账处理：stat → 增量判定 → 提取 → pending 追加 → 游标推进。 */
+async function processIngestUnit(unit: { path: string; kind: 'jsonl' }, env: UnitProcessEnv, seen: Set<string>): Promise<void> {
+  let fileStat: { mtimeMs: number; size: number }
+  try {
+    const s = await stat(unit.path)
+    fileStat = { mtimeMs: s.mtimeMs, size: s.size }
+  } catch {
+    // 读失败（stat 失败）：不推进游标（否则权限恢复后仍缺数据，F-09）
+    env.counters.failed++
+    return
+  }
+  const fk = fkFromPath(unit.path)
+  seen.add(fk)
+  rememberOwner(fk, env.source.source)
+  const cursor = env.cursors[fk]
+
+  if (cursor && cursor.mtimeMs === fileStat.mtimeMs && cursor.size === fileStat.size) return
+
+  const run = env.source.runOf ? await env.source.runOf(unit.path) : null
+  const plan = await resolveIngestPlan(unit.path, cursor, fileStat.size, env.recordedMaxGen, fk)
+
+  const extract = await extractSessionFile(unit.path, {
+    fk,
+    generation: plan.generation,
+    source: env.source.source,
+    engine: 'pi',
+    run,
+    startOffset: plan.startOffset,
+    ownerSeqBase: cursor?.ownerSeq ?? 0,
+    linesAlreadyProcessed: plan.lineNoBase,
+    carryOwner: carriedOwnerFrom(cursor),
+  })
+  env.counters.skippedLines += extract.skippedLines
+  // 读取中途失败：计数可见但不推进游标（未解析段下次重解；部分事件已入 pending，
+  // 重解同键由聚合层去重兑底不双计）。推进游标 = 未解析段永不回补（BL-5）。
+  if (extract.failed) {
+    env.counters.failed++
+    return
+  }
+  if (extract.events.length > 0 || extract.owners.length > 0) {
+    // 分批 push：单文件事件数可上万，`push(...arr)` 会撞 JS 实参上限（RangeError，
+    // G1-F10 实测 ≥123,776 条时统计页持续失败）
+    appendBatched(env.pending, extract.owners)
+    appendBatched(env.pending, extract.events)
+    env.counters.appended++
+  }
+  await writeUnitCursor(env, unit.path, fk, cursor, plan, fileStat, extract)
+}
+
 /**
  * 增量判定与入账。
  *
@@ -226,6 +410,8 @@ const SUBAGENT_SOURCE: IngestSource = {
  *
  * 行号基准：增量段的行号必须接续「已入账最大行号」，否则同一世代内新旧行会撞键。
  * 基准由账本记录键反推（maxLineNoByFk），不依赖游标——这是「游标可损坏」的设计前提。
+ *
+ * 单文件处理拆在 processIngestUnit（复杂度门禁）：本函数只留遍历与消失剪除编排。
  */
 export async function ingestSource(
   source: IngestSource,
@@ -238,90 +424,12 @@ export async function ingestSource(
   const units = await source.list()
   counters.scanned += units.length
   const seen = new Set<string>()
+  // 游标丢失时的世代下界（从账本记录键反推）：见 maxGenerationByFk 的 BL-3 注释。
+  const recordedMaxGen = maxGenerationByFk(ledgerRecords, cursors)
+  const env: UnitProcessEnv = { source, cursors, pending, counters, recordedMaxGen }
 
   for (const unit of units) {
-    let fileStat: { mtimeMs: number; size: number }
-    try {
-      const s = await stat(unit.path)
-      fileStat = { mtimeMs: s.mtimeMs, size: s.size }
-    } catch {
-      // 读失败（stat 失败）：不推进游标（否则权限恢复后仍缺数据，F-09）
-      counters.failed++
-      continue
-    }
-    const fk = fkFromPath(unit.path)
-    seen.add(fk)
-    rememberOwner(fk, source.source)
-    const cursor = cursors[fk]
-
-    if (cursor && cursor.mtimeMs === fileStat.mtimeMs && cursor.size === fileStat.size) continue
-
-    const run = source.runOf ? await source.runOf(unit.path) : null
-    let generation = cursor?.g ?? 1
-    let startOffset = 0
-    let lineNoBase = 0
-
-    // 归属上下文继承（增量段用；游标里持久化，跨进程/重启也可用）
-    const carriedOwner = cursor?.owner
-    const carriedCallOwners = cursor?.callOwners
-
-    if (cursor) {
-      const grew = fileStat.size > cursor.size
-      const appendedCleanly = grew && (await readTailHash(unit.path, cursor.offset)) === cursor.tailHash
-      if (appendedCleanly) {
-        startOffset = cursor.offset
-        // 行号基准 = 该世代已入账的行数（不是 max lineNo：lineNo 是源文件真实行号，
-        // 增量段的行号必须接着源文件走，平移会造出同事件的第二个键 → 双计 G3-02）
-        lineNoBase = cursor.linesProcessed ?? 0
-      } else {
-        // 重写嫌疑（size 缩小或尾哈希不匹配）→ 世代替换，全文件重解
-        generation = cursor.g + 1
-        startOffset = 0
-        lineNoBase = 0
-      }
-    }
-
-    const extract = await extractSessionFile(unit.path, {
-      fk,
-      generation,
-      source: source.source,
-      engine: 'pi',
-      run,
-      startOffset,
-      ownerSeqBase: cursor?.ownerSeq ?? 0,
-      linesAlreadyProcessed: lineNoBase,
-      carryOwner: carriedOwner && carriedOwner.ok
-        ? { ok: carriedOwner.ok, p: carriedOwner.p, m: carriedOwner.m, pr: carriedOwner.pr, callOwners: carriedCallOwners }
-        : undefined,
-    })
-    counters.skippedLines += extract.skippedLines
-
-
-    if (extract.events.length > 0 || extract.owners.length > 0) {
-      // 分批 push：单文件事件数可上万，`push(...arr)` 会撞 JS 实参上限（RangeError，
-      // G1-F10 实测 ≥123,776 条时统计页持续失败）
-      appendBatched(pending, extract.owners)
-      appendBatched(pending, extract.events)
-      counters.appended++
-    }
-    const newTail = await readTailHash(unit.path, fileStat.size)
-    const lastOwner = extract.owners[extract.owners.length - 1]
-    const currentOwner = lastOwner ?? (carriedOwner?.ok ? carriedOwner : undefined)
-    cursors[fk] = {
-      g: generation,
-      offset: fileStat.size,
-      tailHash: newTail,
-      size: fileStat.size,
-      mtimeMs: fileStat.mtimeMs,
-      source: source.source,
-      // 归属上下文与行数持久化：增量段/跨进程重启都要能接续（G3-03/G3-04/G3-05）
-      linesProcessed: lineNoBase + countSourceLines(extract),
-      ownerSeq: (cursor?.ownerSeq ?? 0) + extract.owners.length,
-      owner: currentOwner
-        ? { ok: currentOwner.ok, p: currentOwner.p, m: currentOwner.m, pr: currentOwner.pr }
-        : undefined,
-      callOwners: extract.callOwners,
-    }
+    await processIngestUnit(unit, env, seen)
   }
 
   // 源文件消失 → 剪游标（账本记录保留，统计不回退）。
@@ -457,13 +565,6 @@ async function runIngest(): Promise<IngestResult> {
     counters,
     recordCount: ledger.records.length + pending.length,
   }
-}
-
-/** 读取账本中的全部记录（供聚合层使用；含撕裂尾处理）。 */
-export async function readAllRecords(): Promise<{ records: UsageLedgerRecord[]; skippedLines: number }> {
-  const ledger = await readLedger()
-  if (ledger.truncateTo !== null) await truncateTail(ledger.truncateTo)
-  return { records: ledger.records, skippedLines: ledger.skippedLines }
 }
 
 /** 清除统计（删账本 + 游标 + 重置内存态）。 */
