@@ -9,16 +9,17 @@
  * 原子性：cutWatermark 与 fold 在同一同步段内完成（无 await 插入），调用方
  * （handler）保证自身也处于最后一个 await 之后的同步段。
  */
-import { CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES, type NoticeRecord } from '@taiji/shared'
+import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from '@taiji/shared'
 import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView, ChatLogSnapshotQuery } from '../ports/session-chat-log.js'
 import type { TailReaderSnapshot } from './tail-reader.js'
 import type { TailReaderRegistry } from './tail-reader-registry.js'
 
 /**
- * notice 快照段按逐条累计字节裁剪。单条即超预算时整条省略，绝不静默截断正文；
- * 被省略的记录仍保留在尾读器内存中，后续独立记录帧可送达，诊断字段显式报告本次损失。
+ * 快照记录段按逐条累计字节裁剪（notice 段与 fileChanges 段共用口径，[prune A2-4] 后者补齐）。
+ * 单条即超预算时整条省略，绝不静默截断正文；被省略的记录仍保留在尾读器内存中（确认前沿
+ * 之前的记录由确认路径回收），后续独立记录帧可送达，诊断字段显式报告本次损失。
  */
-export function selectSnapshotNotices<T extends NoticeRecord>(
+function selectSnapshotRecords<T>(
   records: readonly T[],
   budgetBytes: number,
 ): { notices: T[]; droppedCount: number; droppedBytes: number; budgetBytes: number } {
@@ -41,7 +42,10 @@ export function selectSnapshotNotices<T extends NoticeRecord>(
 
 /** 尾读器快照 → 端口视图（session.history / session.subscribe / session.snapshot 三入口共用）。 */
 export function buildFileLogSnapshotView(cut: TailReaderSnapshot): ChatLogSnapshotView {
-  const selectedNotices = selectSnapshotNotices(cut.notices, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
+  const selectedNotices = selectSnapshotRecords(cut.notices, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES)
+  // [prune A2-4] fileChanges 快照段补齐字节预算（对齐 notices 段形态）：reply 体积不再随
+  // 会话龄线性增长；被裁掉的记录保留在尾读器内存，确认回收前沿之外的后续快照仍可送达。
+  const selectedFileChanges = selectSnapshotRecords(cut.fileChanges, CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES)
   return {
     ...cut,
     notices: selectedNotices.notices,
@@ -50,11 +54,12 @@ export function buildFileLogSnapshotView(cut: TailReaderSnapshot): ChatLogSnapsh
       droppedBytes: selectedNotices.droppedBytes,
       budgetBytes: selectedNotices.budgetBytes,
     },
-    fileChanges: cut.fileChanges,
+    fileChanges: selectedFileChanges.notices, // PRUNE2-A2-4-FC-BUDGET
   }
 }
 
-export interface FileLogServiceDeps { // oe-exempt:20261202:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+/** [prune C7-6] 本文件装配契约，不对外导出。 */
+interface FileLogServiceDeps { // oe-exempt:20261202:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   /** 文件即日志尾读器注册表（快照与回放的唯一事实源）。 */
   tailReaders: TailReaderRegistry
 }
@@ -96,6 +101,11 @@ export class FileLogService implements SessionChatLogPort {
 
   notePiEntryId(sessionId: string, entryId: string): void {
     this.deps.tailReaders.get(sessionId)?.notePiEntryId(entryId)
+  }
+
+  /** [prune A3-2] 文件链 parentId（叶子核对 Entry not found 时沿文件链向上找 pi 认识的锚）。 */
+  fileParentEntryId(sessionId: string, entryId: string): string | undefined {
+    return this.deps.tailReaders.get(sessionId)?.fileChainParentOf(entryId)
   }
 
   /**

@@ -138,6 +138,13 @@ export interface SessionHandlerContext extends MessageHandlerContext {
      */
     readonly chatLog?: SessionChatLogPort
     getPiEntries?(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined>
+    /**
+     * [prune A1-3] 会话在场判定（内存 lifecycle 注册表 + 磁盘扫描兜底）：session.history /
+     * session.logDump 入口先判存在再取尾读状态——未知 / 已销毁 id 直接错误回执，不在注册表
+     * 留下永不 dispose 的 reader。可选成员（组合根实装 SessionService.sessionExists；缺省仅
+     * 出现在测试最小 mock，此时不做存在性拦截，对齐 chatLog 可选成员惯例）。
+     */
+    sessionExists?(sessionId: string): boolean
   }
   /** fast-handoff 编排层（session.handoff 路由用）。可选：未注入时该 case 报 unsupported。 */
   handoffService?: HandoffService
@@ -871,6 +878,12 @@ export class SessionMessageHandler {
     const { sessionId, cursor, limitTurns, maxBytes } = msg.payload
     // [chat-log T-c] 触发路径（诊断日志 reason 字段）：请求体可选，缺省 'unspecified'
     const reason = resyncReasonOf(msg.payload.reason)
+    // [prune A1-3] 会话不在场（未知 id / 已销毁）直接错误回执：绝不 ensure 尾读器——
+    // 旧路径每次请求在注册表留下永不 dispose 的 reader，客户端可用任意 sessionId 无界
+    // 增长 runtime 内存；已销毁会话被读一次即复活僵尸 reader。
+    if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE2-A1-3-SESSION-GATE
+      return this.ctx.sendError(ws, 'session_not_found', `session ${sessionId} does not exist in this runtime`, msg.id, { sessionId })
+    }
     // ── chat-log T-b1（api.md 挂点「快照切 W」）：已种子化 session 的快照只从日志切
     // （W 捕获与 fold 在 chatLog.snapshot() 的同一同步段内完成——P13，本分支自切源到
     // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
@@ -1268,6 +1281,10 @@ export class SessionMessageHandler {
    */
   private async handleSessionLogDump(msg: Extract<ClientMessage, { type: 'session.logDump' }>, ws: WsType): Promise<void> {
     const { sessionId, sinceOrdinal } = msg.payload
+    // [prune A1-3] 与 session.history 同一道在场判定：未知 / 已销毁 id 错误回执，不 ensure 尾读器。
+    if (this.ctx.sessionService.sessionExists?.(sessionId) === false) {
+      return this.ctx.sendError(ws, 'session_not_found', `session ${sessionId} does not exist in this runtime`, msg.id, { sessionId })
+    }
     const dump = this.ctx.sessionService.chatLog?.dump(sessionId, sinceOrdinal)
       ?? {
         sessionId,

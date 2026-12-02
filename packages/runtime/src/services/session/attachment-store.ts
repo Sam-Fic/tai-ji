@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import type { SegmentsMetadataEntry, SegmentsMetadataFile } from '@taiji/shared'
-import { IMAGE_LIMITS } from '@taiji/shared'
+import { IMAGE_LIMITS, SEGMENTS_SIDECAR_MAX_BYTES, SEGMENTS_SIDECAR_MAX_ENTRIES, SEGMENTS_WRITE_ENTRY_MAX_BYTES } from '@taiji/shared'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
 // Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
@@ -135,6 +135,13 @@ export class AttachmentStore {
   async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void> {
     if (!sessionId) throw new Error('write-segments-metadata requires non-empty sessionId')
     try {
+      // [prune B6-3] 写入侧上界（对齐 notice.append 预算形态）：sidecar 是渲染端可控输入，
+      // 单条序列化体积 / 累计条数 / 累计字节三道上界——超限显式拒绝（throw → handler
+      // sendError），不截断不静默丢弃；读侧（快照装配）因此解析体积有界。
+      const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') // PRUNE2-B6-3-WRITE-BOUNDS
+      if (entryBytes > SEGMENTS_WRITE_ENTRY_MAX_BYTES) {
+        throw new Error(`write-segments-metadata entry exceeds ${SEGMENTS_WRITE_ENTRY_MAX_BYTES} bytes (got ${entryBytes})`)
+      }
       const dir = getAttachmentsDir(sessionId)
       mkdirSync(dir, { recursive: true })
       const filePath = join(dir, 'segments.json')
@@ -152,11 +159,21 @@ export class AttachmentStore {
           quarantineCorruptFile(filePath, { tag: 'session-service', reason: 'segments.json malformed', cause: e })
         }
       }
+      // 累计上界只约束「追加新 key」；同 key 覆盖（去重重发）不因存量已满而拒绝。
       // 去重按写入方自己的 key（两条 key 空间互斥）：defer 条目（deferEntryId 存在）按
       // deferEntryId 匹配覆盖；直发条目按 clientUuid 匹配覆盖；新 key 追加。
       const idx = entry.deferEntryId !== undefined
         ? file.entries.findIndex((e) => e.deferEntryId === entry.deferEntryId)
         : file.entries.findIndex((e) => e.clientUuid !== undefined && e.clientUuid === entry.clientUuid)
+      if (idx < 0) {
+        if (file.entries.length >= SEGMENTS_SIDECAR_MAX_ENTRIES) {
+          throw new Error(`write-segments-metadata sidecar exceeds ${SEGMENTS_SIDECAR_MAX_ENTRIES} entries`)
+        }
+        const totalBytes = file.entries.reduce((sum, e) => sum + Buffer.byteLength(JSON.stringify(e), 'utf8'), 0)
+        if (totalBytes + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
+          throw new Error(`write-segments-metadata sidecar exceeds ${SEGMENTS_SIDECAR_MAX_BYTES} bytes`)
+        }
+      }
       if (idx >= 0) file.entries[idx] = entry
       else file.entries.push(entry)
       // atomic 写：临时文件 + rename。POSIX 同文件系统 rename 原子；

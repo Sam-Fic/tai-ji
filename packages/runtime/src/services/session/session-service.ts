@@ -1115,6 +1115,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
 
   hasActiveSession(sessionId: string): boolean { return this.pm.hasClient(sessionId) }
 
+  /**
+   * 会话在场判定（[prune A1-3]）：内存 lifecycle 注册表在册 ∨ 磁盘扫描可发现（离线会话）。
+   * session.history / session.logDump 入口据此拦截未知 / 已销毁 id——不 ensure 尾读器，
+   * 注册表不留下永不 dispose 的 reader。
+   */
+  sessionExists(sessionId: string): boolean {
+    return this.lifecycle.has(sessionId) || this.findScannedSession(sessionId) !== undefined
+  }
+
   /** 活跃 session id 列表（含公共 session，供 SkillRegistry 计算 skill 变更广播范围）。 */
   getActiveSessionIds(): string[] {
     return Array.from(this.lifecycle.keys())

@@ -427,8 +427,7 @@ async function snapshotReadPolicy(): Promise<void> {
     await verifySessionLeafAfterReply('probe', cut, {
       chatLog: {
         snapshot: (_sid, query) => reader.snapshot(query),
-        recordsSince: () => [],
-        dump: (sid, since) => reader.dump(since),
+                dump: (sid, since) => reader.dump(since),
         pathVersion: () => reader.pathVersion,
         bumpPathVersion: () => reader.bumpPathVersion(),
       },
@@ -484,8 +483,7 @@ function leafVerification(): void {
   const calls: Array<string | undefined> = []
   const port: SessionChatLogPort = {
     snapshot: (sid, query) => reader.snapshot(query),
-    recordsSince: () => [],
-    dump: (sid, since) => reader.dump(since),
+        dump: (sid, since) => reader.dump(since),
     pathVersion: () => reader.pathVersion,
     bumpPathVersion: () => reader.bumpPathVersion(),
     lastPiEntryId: () => 'root',
@@ -551,8 +549,7 @@ function leafVerification(): void {
         await verifySessionLeafAfterReply('probe', nullCut, {
           chatLog: {
             snapshot: (_sid, query) => nullHarness.reader.snapshot(query),
-            recordsSince: () => [],
-            dump: (sid, since) => nullHarness.reader.dump(since),
+                        dump: (sid, since) => nullHarness.reader.dump(since),
             pathVersion: () => nullHarness.reader.pathVersion,
             bumpPathVersion: () => nullHarness.reader.bumpPathVersion(),
           },
@@ -575,8 +572,7 @@ function leafVerification(): void {
         await verifySessionLeafAfterReply('probe', branchCut, {
           chatLog: {
             snapshot: (_sid, query) => branchHarness.reader.snapshot(query),
-            recordsSince: () => [],
-            dump: (sid, since) => branchHarness.reader.dump(since),
+                        dump: (sid, since) => branchHarness.reader.dump(since),
             pathVersion: () => branchHarness.reader.pathVersion,
             bumpPathVersion: () => branchHarness.reader.bumpPathVersion(),
           },
@@ -603,8 +599,7 @@ function headerOnly(): void {
   return verifySessionLeafAfterReply('probe', cut, {
     chatLog: {
       snapshot: (_sid, query) => reader.snapshot(query),
-      recordsSince: () => [],
-      dump: (sid, since) => reader.dump(since),
+            dump: (sid, since) => reader.dump(since),
     },
     getPiEntries: async (_sid, since) => {
       calls.push(since)

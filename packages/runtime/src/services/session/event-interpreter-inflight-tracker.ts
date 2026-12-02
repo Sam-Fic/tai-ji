@@ -1,11 +1,13 @@
 import type { InflightSnapshot } from '@taiji/shared'
 
-export interface ObservedFrame { // oe-exempt:20261201:framework:尾读器与旧日志共用的帧观测契约，单实现常态
+/** [prune C7-6] 本文件内部观测契约，不对外导出。 */
+interface ObservedFrame { // oe-exempt:20261201:framework:尾读器与旧日志共用的帧观测契约，单实现常态
   type: string
   payload: unknown
 }
 
-export interface InflightRecord { // oe-exempt:20261201:framework:尾读器与旧日志共用的记录观测契约，单实现常态
+/** [prune C7-6] 本文件内部观测契约，不对外导出。 */
+interface InflightRecord { // oe-exempt:20261201:framework:尾读器与旧日志共用的记录观测契约，单实现常态
   kind: string
   key: string
   payload: unknown
@@ -133,6 +135,11 @@ export class InflightTracker {
       case 'turn_complete':
         this.openMessages.clear()
         this.openTools.clear()
+        // [prune A2-3] 回合终态一并清两个簿记集合：openMessages 已清空后，finalizedKeys /
+        // closedBlocks 没有任何读者（blockText 只对开启中消息查询），留着就是随消息数线性
+        // 增长的常驻集合。
+        this.closedBlocks.clear() // PRUNE2-A2-3-TURN-CLEAR
+        this.finalizedKeys.clear()
         this.currentKey = undefined
         return
       default:

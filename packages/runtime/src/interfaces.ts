@@ -377,6 +377,8 @@ export interface ISessionService {
     },
   ): Promise<SessionSummary>
   hasActiveSession(sessionId: string): boolean
+  /** 会话在场判定（[prune A1-3]）：lifecycle 在册 ∨ 磁盘扫描可发现；未知 / 已销毁 id = false。 */
+  sessionExists?(sessionId: string): boolean
   getSummary(sessionId: string): SessionSummary | undefined
   /**
    * 取活跃 session 的运行时状态视图（occupancy 四维 / lastActiveAt 等可写字段；

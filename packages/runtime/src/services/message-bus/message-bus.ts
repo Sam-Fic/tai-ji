@@ -476,8 +476,19 @@ export class MessageBus implements IMessageBus {
   /**
    * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：transport 层
    * 路由到出站合并层——只更新该连接的已 ack 水位并释放其扣留批。无 reply。
+   *
+   * [prune A2-2] 会话在场判定：ack 的连接必须已订阅该会话（legacy 无连接调用 = 会话在册）。
+   * 未知 / 已销毁会话的 ack 不建立任何背压簿记（合并器的 conflation / sessionAcks 条目只在
+   * 会话清场时回收——给不存在的会话建簿记 = 永不清理的泄漏），warn + 忽略。
    */
   acknowledge(sessionId: string, watermark: number, client?: BusClient): void {
+    const present = client !== undefined
+      ? this.wsSubscriptions.get(client)?.has(sessionId) === true
+      : this.sessions.has(sessionId)
+    if (!present) {
+      console.warn('[message-bus] client.ack ignored: no subscription for the session', { sessionId, watermark }) // PRUNE2-A2-2-ACK-GATE
+      return
+    }
     this.deltaBatch.acknowledge(sessionId, watermark, client)
   }
 

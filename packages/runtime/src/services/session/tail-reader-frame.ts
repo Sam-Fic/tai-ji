@@ -12,7 +12,8 @@ const JSON_KEY_SEPARATOR_BYTES = 3
 const JSON_COMMA_BYTES = 1
 const TAIL_READ_DIGEST_MARGIN_BYTES = 4096
 
-export type PendingRole = 'user' | 'assistant' | 'toolResult' | 'system' | 'custom'
+/** [prune C7-6] 本文件内部角色词表，不对外导出。 */
+type PendingRole = 'user' | 'assistant' | 'toolResult' | 'system' | 'custom'
 
 export interface PendingConfirm { // oe-exempt:20261201:framework:尾读器内部待确认项，单实现常态
   key: string
@@ -91,7 +92,8 @@ export function frameRoleAndDigest(frame: ServerMessage): { role: PendingRole; d
   return { role, digest, bytes }
 }
 
-export function tailLineDigest(line: TailLine): string {
+/** [prune C7-6] 仅 lineMatchesPending 内部使用的行摘要缓存，不对外导出。 */
+function tailLineDigest(line: TailLine): string {
   if (line.digest !== undefined) return line.digest
   const role = tailLineRole(line)
   if (role === undefined || line.entry === undefined) return ''

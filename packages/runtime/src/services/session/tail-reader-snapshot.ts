@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
 import { resolveNoticeDisplay } from '@taiji/shared'
@@ -16,7 +16,8 @@ import { countUserTurns, isRecord, readTailFileEntries, selectActiveEntries, sel
 import { lineMatchesPending, type PendingConfirm } from './tail-reader-frame.js'
 import type { TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
 
-export interface TailReaderSnapshotSource { // oe-exempt:20261202:framework:快照纯装配输入契约，单实现常态
+/** [prune C7-6] 快照装配纯函数的输入契约，仅本文件与 tail-reader.ts 装配点使用，不对外导出。 */
+interface TailReaderSnapshotSource {
   filePath: string | undefined
   cursor: number
   tailOrdinal: number
@@ -54,21 +55,58 @@ type TailReaderFileSnapshot = Pick<TailReaderSnapshot,
 >
 
 /**
+ * segments.json sidecar 解析缓存（[prune B6-3]）：key = 文件路径，值按 mtime+size 判新鲜——
+ * 命中不再同步 readFileSync + JSON.parse 整份 sidecar（每张快照一次的重复解析随会话龄线性
+ * 变重）。解析失败（损坏）同样按 (mtime,size) 缓存，warn 随之为一次性（同一文件版本只报
+ * 一次，文件再变才复检）。缓存按插入序淘汰，容量有界。
+ */
+interface SidecarCacheEntry { // oe-exempt:20261202:framework:sidecar 解析缓存条目，单实现常态
+  mtimeMs: number
+  size: number
+  parsed: SegmentsMetadataFile | null
+}
+const SIDECAR_CACHE_CAPACITY = 32
+const sidecarCache = new Map<string, SidecarCacheEntry>()
+
+/**
  * segments.json sidecar 同步读取（快照装配段无 await）。文件缺失/损坏 → null（user 气泡
  * 全降级为纯文本，与 history-reader 异步路径同语义）。mtime 一并返回作缓存新鲜度 token。
+ * [prune C7-9] 损坏降级不再静默：首次遇到该文件版本时落一条 warn（含路径与错误类）。
  */
 export function readSegmentsSidecarSync(sessionId: string): { metadata: SegmentsMetadataFile | null; mtime: number } {
   if (!isPiSessionId(sessionId)) return { metadata: null, mtime: 0 }
   const filePath = join(getAttachmentsDir(sessionId), 'segments.json')
+  let stat: { mtimeMs: number; size: number }
   try {
-    if (!existsSync(filePath)) return { metadata: null, mtime: 0 }
-    const mtime = statSync(filePath).mtimeMs
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
-    if (!isRecord(parsed) || !Array.isArray(parsed['entries'])) return { metadata: null, mtime }
-    return { metadata: parsed as unknown as SegmentsMetadataFile, mtime }
+    stat = statSync(filePath)
   } catch {
     return { metadata: null, mtime: 0 }
   }
+  const cached = sidecarCache.get(filePath)
+  if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return { metadata: cached.parsed, mtime: cached.parsed === null ? 0 : stat.mtimeMs }
+  }
+  let parsed: SegmentsMetadataFile | null = null
+  let warnReason: string | undefined
+  try {
+    const value: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
+    if (isRecord(value) && Array.isArray(value['entries'])) parsed = value as unknown as SegmentsMetadataFile
+    else warnReason = 'shape-invalid (entries array missing)'
+  } catch (error) {
+    // [prune C7-9] user 气泡结构化段整体降级为纯文本是可观察的数据损失，必须留痕：
+    // warn 一次性（同一 (mtime,size) 只报一次，见上方缓存命中分支），含路径与错误类。
+    warnReason = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  }
+  if (warnReason !== undefined) {
+    console.warn(`[tail-reader] segments sidecar unreadable, user bubble segments degraded to plain text path=${filePath} error=${warnReason}`) // PRUNE2-C7-9-SIDECAR-WARN
+  }
+  sidecarCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, parsed }) // PRUNE2-B6-3-SIDECAR-CACHE
+  while (sidecarCache.size > SIDECAR_CACHE_CAPACITY) {
+    const oldest = sidecarCache.keys().next().value
+    if (oldest === undefined) break
+    sidecarCache.delete(oldest)
+  }
+  return { metadata: parsed, mtime: parsed === null ? 0 : stat.mtimeMs }
 }
 
 /** tracker 开启中消息的累计正文（按 key 聚合 text 块）——文件行 × 在途层互斥的精确判据。 */
@@ -197,7 +235,7 @@ export class TailReaderFileSnapshotCache {
    * 返回上一良好缓存值（或空文件视图）供调用方持有，调用方必须按「读失败」处置
    * （显式请求回错误形态、推送跳过），绝不把 entries 当真值装配成功形态快照。
    */
-  read(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): { value: TailReaderFileSnapshot; readFailed?: string } {
+  read(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): { value: TailReaderFileSnapshot; readFailed?: string; chainBreak?: { entryId: string; parentId: string } } {
     const segmentsMetadata = source.segmentsMetadata ?? null
     const segmentsMetadataMtime = source.segmentsMetadataMtime ?? 0
     // 待确认集与在途开启集参与缓存键：排除了哪些行取决于当前待确认帧与 tracker 开启消息
@@ -246,8 +284,24 @@ export class TailReaderFileSnapshotCache {
       }
       return { value: fallback, readFailed: fileRead.readFailed }
     }
-    const active = selectActiveEntriesFromLeaf(fileRead.entries, leafEntryId)
+    const selection = selectActiveEntriesFromLeaf(fileRead.entries, leafEntryId)
+    const active = selection.entries
     const window = selectWindowEntries(active, query)
+    // [prune B6-2] 超阈值正文按窗口收敛解析：只有最终窗口内的超阈值行才 JSON.parse（D-29
+    // 「显式 history 窗口是超阈值正文的独立按需读路径」）——窗口外行只保留骨架。
+    if (query?.includeOversizeBodies === true && fileRead.oversizeRawByOrdinal !== undefined) {
+      for (const item of window) {
+        if (!item.oversize || item.entry !== undefined) continue
+        const raw = fileRead.oversizeRawByOrdinal.get(item.ordinal)
+        if (raw === undefined) continue
+        try {
+          const parsed: unknown = JSON.parse(raw)
+          if (isRecord(parsed)) item.entry = parsed
+        } catch {
+          item.entry = undefined
+        }
+      }
+    }
     const excluded = computePendingExclusions(window, source)
     const ordinalByEntryId = new Map<string, number>()
     for (const item of window) ordinalByEntryId.set(item.entryId, item.ordinal)
@@ -278,7 +332,7 @@ export class TailReaderFileSnapshotCache {
       leafEntryId,
       windowStartOrdinal: window[0]?.ordinal ?? 0,
     }
-    return { value: this.value }
+    return { value: this.value, chainBreak: selection.chainBreak }
   }
 }
 
@@ -313,8 +367,11 @@ export function buildTailReaderSnapshot(
   sessionId: string,
   source: TailReaderSnapshotSource,
   query?: TailReaderSnapshotQuery,
+  /** [prune B5-3] 装配诊断出参：活跃路径回溯遇断链时由调用方落 warn + pathVersion 递增。 */
+  diag?: { chainBreak?: { entryId: string; parentId: string } },
 ): TailReaderSnapshot {
   const file = source.fileCache.read(source, query)
+  if (diag !== undefined) diag.chainBreak = file.chainBreak
   const tracked = source.tracker.snapshot()
   if (file.readFailed !== undefined) {
     // 读失败（B5-2）：不装配成功形态快照——上交错误信号，由调用方按读失败处置
@@ -361,7 +418,8 @@ export function readTailReaderEntriesSince(
   activeOnly = true,
 ): ConfirmedEntry[] {
   const fileEntries = readTailFileEntries(filePath, cursor).entries
-  const entries = activeOnly ? selectActiveEntries(fileEntries) : fileEntries
+  const selection = activeOnly ? selectActiveEntries(fileEntries) : { entries: fileEntries }
+  const entries = selection.entries
   return entries
     .filter((item) => item.ordinal > fromOrdinal)
     .map((item) => {

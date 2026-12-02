@@ -7,13 +7,10 @@ import type { ChatLogSnapshotView, SessionChatLogPort } from '../../src/services
 const SID = 'diag-session'
 const SECRET = 'DIAG_SECRET_BODY_MUST_NOT_APPEAR'
 const cut: ChatLogSnapshotView = {
-  epoch: 1,
   watermark: 7,
   pathVersion: { instance: 'diag-runtime', n: 2 },
   leafEntryId: 'diag-leaf',
   windowStartOrdinal: 3,
-  anchorEntryId: null,
-  anchorSeq: 0,
   truncated: false,
   loadedTurns: 1,
   totalTurnsEstimate: 1,
@@ -33,7 +30,6 @@ const cut: ChatLogSnapshotView = {
 const chatLog: SessionChatLogPort = {
   snapshot: () => cut,
   entriesSince: () => [1, 2, 3].map((ordinal) => ({ ordinal, entryId: `e-${ordinal}`, type: 'message' })),
-  recordsSince: () => [],
   dump: () => ({
     sessionId: SID,
     watermark: cut.watermark,

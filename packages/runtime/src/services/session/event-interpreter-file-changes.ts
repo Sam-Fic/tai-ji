@@ -18,7 +18,8 @@
 import type { FileChange } from '@taiji/shared'
 
 /** 本状态对象服务的两种帧：回合内实时与回合末全集。 */
-export type FileChangeSetEmissionStatus = 'accumulating' | 'ready'
+/** [prune C7-6] 本文件内部发射状态词表，不对外导出。 */
+type FileChangeSetEmissionStatus = 'accumulating' | 'ready'
 
 function signatureOf(changes: readonly FileChange[]): string {
   // 稳定排序：防 status Map 迭代序抖动导致同一内容算出不同签名。

@@ -75,6 +75,8 @@ export interface SessionChatLogPort { // oe-exempt:20261129:framework:ports/DI �
   bumpPathVersion?(sessionId: string): void
   lastPiEntryId?(sessionId: string): string | undefined
   notePiEntryId?(sessionId: string, entryId: string): void
+  /** [prune A3-2] 文件链 parentId：entryId 的上一跳（未知 entryId = undefined）。叶子核对回退用。 */
+  fileParentEntryId?(sessionId: string, entryId: string): string | undefined
   /** 只读导出（session.logDump）。 */
   dump(sessionId: string, sinceOrdinal?: number): ChatLogDumpView
   /**

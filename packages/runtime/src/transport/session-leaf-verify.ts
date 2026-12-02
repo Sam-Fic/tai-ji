@@ -2,7 +2,8 @@ import type { ServerMessage } from '@taiji/shared'
 import type { ChatLogSnapshotView, SessionChatLogPort } from '../services/ports/session-chat-log.js'
 import { buildSessionSnapshotReply } from './session-snapshot.js'
 
-export interface SessionLeafVerifyDeps { // oe-exempt:20261202:framework:快照核对依赖契约，单实现常态
+/** [prune C7-6] 本文件依赖契约，不对外导出。 */
+interface SessionLeafVerifyDeps { // oe-exempt:20261202:framework:快照核对依赖契约，单实现常态
   chatLog: SessionChatLogPort
   /** 触发请求的窗口参数（filelog F-12）：导航重建的推送快照沿用同一窗口，防默认窗口缩回覆盖请求窗口。 */
   window?: { limitTurns?: number; maxBytes?: number }
@@ -37,9 +38,21 @@ function isEntryNotFound(error: unknown): boolean {
   return error instanceof Error && error.message.includes('Entry not found')
 }
 
+/** [prune A3-2] 文件链向上回溯的有界跳数：会话文件是线性 append-only，正常链深远小于此；只用于找「pi 认识的锚」。 */
+const LEAF_RETRY_MAX_HOPS = 8
+
 /**
  * 同步 reply 之后的异步核对段。只读活跃 pi，不 ensureActive；
  * 文件在回复后继续增长属于良性竞争，只有 pi leaf 明确导航才翻转路径并广播新快照。
+ *
+ * [prune A1-1] 每次 await 之后复查会话在场（尾读器未 dispose）：销毁后的迟到 continuation
+ * 不得经 bumpPathVersion 的 ensure 复活僵尸 reader，也不得向已销毁会话广播。
+ *
+ * [prune A3-2] Entry not found 的回退可达化：① 退回处理链上持续登记的「最后一个 pi 已确认
+ * entry id」（配对成功即登记，见 TailReader.buildPairedFrame；核对成功也回填，见下）；
+ * ② 不在册时沿**文件链**向上找 pi 认识的锚（文件尾是 pi 不认识的行时，其 parent 必是 pi
+ * 写出的真实 entry）——两条回退都命中后，pi 叶子若在文件链上（含未知尾行的前缀段）= 文件
+ * 领先的良性竞争，不判导航、不递增 pathVersion、不重广播相同内容的快照。
  */
 export async function verifySessionLeafAfterReply(
   sessionId: string,
@@ -48,29 +61,64 @@ export async function verifySessionLeafAfterReply(
 ): Promise<void> {
   if (cut.pathVersion === undefined) return
   const fileLeaf = cut.leafEntryId ?? undefined
-  const lastPiEntryId = deps.chatLog.lastPiEntryId?.(sessionId)
+  // 在场复查（A1-1）：hasTailState 缺省成员的 mock 形态无法判定 → 按「未销毁」放行（既有行为）。
+  const disposed = (): boolean => deps.chatLog.hasTailState?.(sessionId) === false
   let result: { entries: unknown[]; leafId: string | null } | undefined
+  /** 本次核对沿文件链走过的锚（fileLeaf 起）；pi 叶子落在链上 = 良性竞争（A3-2 判据）。 */
+  let fileChain: string[] = []
   try {
     result = await deps.getPiEntries(sessionId, fileLeaf)
   } catch (error) {
-    if (!isEntryNotFound(error) || lastPiEntryId === undefined || lastPiEntryId === fileLeaf) {
+    if (!isEntryNotFound(error)) {
       console.warn('[chat-log] leaf verification failed; synchronous snapshot retained', { sessionId, error })
       return
     }
-    try {
-      result = await deps.getPiEntries(sessionId, lastPiEntryId)
-    } catch (retryError) {
-      console.warn('[chat-log] leaf verification retry failed; synchronous snapshot retained', { sessionId, error: retryError })
+    if (disposed()) return // PRUNE2-A1-1-ALIVE-RECHECK
+    const candidates: string[] = []
+    const lastPiEntryId = deps.chatLog.lastPiEntryId?.(sessionId)
+    if (lastPiEntryId !== undefined && lastPiEntryId !== fileLeaf) candidates.push(lastPiEntryId)
+    let cursorId: string | undefined = fileLeaf
+    fileChain = cursorId !== undefined ? [cursorId] : []
+    for (let hop = 0; hop < LEAF_RETRY_MAX_HOPS && cursorId !== undefined; hop += 1) {
+      const parent = deps.chatLog.fileParentEntryId?.(sessionId, cursorId) // PRUNE2-A3-2-CHAIN-RETRY
+      if (parent === undefined || fileChain.includes(parent)) break
+      cursorId = parent
+      fileChain.push(parent)
+      if (!candidates.includes(parent)) candidates.push(parent)
+    }
+    for (const since of candidates) {
+      try {
+        result = await deps.getPiEntries(sessionId, since)
+        break
+      } catch (retryError) {
+        if (!isEntryNotFound(retryError)) {
+          console.warn('[chat-log] leaf verification retry failed; synchronous snapshot retained', { sessionId, error: retryError })
+          return
+        }
+      }
+      if (disposed()) return
+    }
+    if (result === undefined) {
+      console.warn('[chat-log] leaf verification failed; synchronous snapshot retained', { sessionId, error })
       return
     }
   }
-  if (result === undefined) return
+  if (result === undefined) return // 显式请求无应答：无可核对内容，同步快照原样保留
+  if (disposed()) return // PRUNE2-A1-1-ALIVE-RECHECK
   const latestEntryId = result.entries.at(-1)
   if (latestEntryId !== undefined && typeof latestEntryId === 'object' && latestEntryId !== null
     && typeof (latestEntryId as Record<string, unknown>)['id'] === 'string') {
     deps.chatLog.notePiEntryId?.(sessionId, (latestEntryId as Record<string, unknown>)['id'] as string)
+  } else if (typeof result.leafId === 'string') {
+    // [prune A3-2] entries 为空时 pi 叶子本身也是 pi 认识的锚：回填登记，下一次核对的重试
+    // 直接可用（不再依赖「恰有非空 entries」才在册）。
+    deps.chatLog.notePiEntryId?.(sessionId, result.leafId)
   }
   if (fileTailIsAncestor(fileLeaf, result.leafId, result.entries)) return
+  // [prune A3-2] pi 叶子在文件链上（本核对的回退沿文件链走过它）= 文件领先且尾部含 pi
+  // 不认识的行——同步快照保留，不判导航（旧行为把同一状态逐请求判成导航：pathVersion
+  // 每请求 +1 并重广播内容完全相同的快照）。
+  if (fileChain.includes(result.leafId ?? '')) return // PRUNE2-A3-2-BENIGN-CHAIN
   const current = deps.chatLog.pathVersion?.(sessionId)
   if (current !== undefined && (current.instance !== cut.pathVersion.instance || current.n !== cut.pathVersion.n)) return
   deps.chatLog.bumpPathVersion?.(sessionId)

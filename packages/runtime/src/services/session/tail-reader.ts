@@ -48,6 +48,12 @@ export class TailReader {
   private readFailure: string | undefined
   /** [prune A1-2/B4-3] tracker 开启时刻的水位：ordinal ≤ 该值的行免疫快照前缀排除。 */
   private trackerFloorOrdinal: number | undefined
+  /**
+   * [prune B5-3] 已处置过的活跃路径断链签名（entryId->parentId）：同一断链状态只 warn +
+   * 递增一次 pathVersion，防持久断链随每张快照把 n 逐请求推高。文件恢复连续或断点换位
+   * （签名变化）后重新处置。
+   */
+  private handledChainBreak: string | undefined
   private readonly skippedMalformedOrdinals = new Set<number>()
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: TailLine[] = []
@@ -100,6 +106,7 @@ export class TailReader {
     this.fileIndex.reset()
     this.tracker.reset()
     this.trackerFloorOrdinal = undefined
+    this.handledChainBreak = undefined
     this.lastLineEntryId = undefined
     this.lastPiEntryId = undefined
   }
@@ -109,6 +116,11 @@ export class TailReader {
   }
 
   notePiEntryId(entryId: string): void { this.lastPiEntryId = entryId }
+
+  /** [prune A3-2] 文件链上 entryId 的 parentId（未知 entryId = undefined）；叶子核对回退沿它向上找 pi 认识的锚。 */
+  fileChainParentOf(entryId: string): string | undefined {
+    return this.fileIndex.parentOf(entryId)
+  }
 
   private initializeFromDisk(): boolean {
     if (this.initialized) return true
@@ -539,6 +551,11 @@ export class TailReader {
     line.confirmed = true
     this.confirmedEntryIds.add(line.entryId)
     this.confirmationsRevisionValue += 1
+    // [prune A3-2] 处理链上持续登记「最后一个 pi 已确认 entry id」：配对成功证明该文件行
+    // 由 pi 写出（正文与 live message_end 摘要命中）——叶子核对 Entry not found 时沿它重试，
+    // 不再依赖「此前某次核对恰好返回非空 entries」才在册。
+    this.lastPiEntryId = line.entryId // PRUNE2-A3-2-CHAIN-REGISTER
+    this.reclaimHintsUpTo(line.ordinal) // PRUNE2-A2-4-RECLAIM
     const payload: Record<string, unknown> = withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {})
     payload['key'] = pending.key
     payload['ordinal'] = line.ordinal
@@ -556,6 +573,7 @@ export class TailReader {
     line.confirmed = true
     if (line.entryId !== '') this.confirmedEntryIds.add(line.entryId)
     this.confirmationsRevisionValue += 1
+    this.reclaimHintsUpTo(line.ordinal)
     this.deps.send(this.sessionId, {
       type: 'message.entry_appended',
       payload: {
@@ -568,14 +586,32 @@ export class TailReader {
     })
   }
 
+  /**
+   * [prune A2-4] 确认前沿之前的提示 / 变更集记录回收：afterOrdinal ≤ 本次确认 ordinal 的
+   * 记录已被消费方按序收到（live 帧广播 + 既有快照），不再随每张快照整体下发、也不在
+   * runtime 生命周期内常驻。Map 插入序 = afterOrdinal 升序（记录的 afterOrdinal 取观察
+   * 时刻的水位，单调不减），从队首判空即走，均摊 O(1)。
+   */
+  private reclaimHintsUpTo(ordinal: number): void {
+    for (const [key, record] of this.notices) {
+      if (record.afterOrdinal > ordinal) break
+      this.notices.delete(key)
+    }
+    for (const [key, record] of this.fileChanges) {
+      if ((record.afterOrdinal ?? -1) > ordinal) break
+      this.fileChanges.delete(key)
+    }
+  }
+
   snapshot(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
     this.identityCheckRequested = query?.checkIdentity === true
     this.tick(undefined, this.identityCheckRequested ? 'snapshot-identity' : 'snapshot')
     return this.snapshotInternal(query)
   }
 
-  private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
+  private assembleSnapshot(query?: TailReaderSnapshotQuery): { snapshot: TailReaderSnapshot; chainBreak?: { entryId: string; parentId: string } } {
     const sidecar = readSegmentsSidecarSync(this.sessionId)
+    const diag: { chainBreak?: { entryId: string; parentId: string } } = {}
     const snapshot = buildTailReaderSnapshot(this.sessionId, {
       filePath: this.deps.resolveFile(this.sessionId),
       cursor: this.cursor,
@@ -599,8 +635,26 @@ export class TailReader {
       segmentsMetadata: sidecar.metadata,
       segmentsMetadataMtime: sidecar.mtime,
       trackerFloorOrdinal: this.trackerFloorOrdinal,
-    }, query)
+    }, query, diag)
     if (snapshot.readFailed !== undefined) this.readFailure = snapshot.readFailed
+    return { snapshot, chainBreak: diag.chainBreak }
+  }
+
+  private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
+    let assembled = this.assembleSnapshot(query)
+    // [prune B5-3] 活跃路径回溯遇断链（parentId 指向缺失 entry）不静默：warn + pathVersion
+    // 递增（文件身份变化语义——旧前缀页由消费方按导航处置丢弃），随后按新 pathVersion 重装配。
+    // 同一断链状态（签名相同）只处置一次，防持久断链把 n 逐请求推高。
+    if (assembled.chainBreak !== undefined) {
+      const signature = `${assembled.chainBreak.entryId}->${assembled.chainBreak.parentId}`
+      if (this.handledChainBreak !== signature) {
+        this.handledChainBreak = signature
+        console.warn(`[tail-reader] active-path chain break sid=${this.sessionId} entry=${assembled.chainBreak.entryId} parent=${assembled.chainBreak.parentId}; bumping path version`) // PRUNE2-B5-3-CHAIN-BREAK-SIGNAL
+        this.bumpPathVersion()
+        assembled = this.assembleSnapshot(query)
+      }
+    }
+    const snapshot = assembled.snapshot
     // [prune B5-2/C7-1] 拍内任一读失败（初始化 / stat / 身份读 / 增量读 / 全量读）都让本次
     // 装配带上失败信号——显式请求回错误形态而非静默回上一良好快照（fail-visible，
     // 消费方不得把「上一良好状态」误当当前真值）。
@@ -616,6 +670,24 @@ export class TailReader {
     // [prune B5-2/C7-1] 读失败不推快照：绝不推空快照，消费方保留上一良好状态，
     // 恢复可读后的下一拍由正常的配对/断链路径推快照收敛。
     if (snapshot.readFailed !== undefined) return
+    // [prune C7-4] runtime 主动推快照入口的重同步诊断行（api.md「重同步诊断记录」全称覆盖）：
+    // 断链 / 配对失败 / 未配对超限 / 坏行跳过 / 文件改写重启的推送在出口单点落一条结构化
+    // 日志，字段对齐 session.history / session.subscribe 两请求入口；不记正文。
+    console.info('[chat-log] resync session.snapshot', { // PRUNE2-C7-4-PUSH-DIAG
+      sessionId: this.sessionId,
+      watermark: snapshot.watermark,
+      pathVersion: snapshot.pathVersion,
+      leafEntryId: snapshot.leafEntryId,
+      windowStartOrdinal: snapshot.windowStartOrdinal,
+      messages: snapshot.messages.length,
+      confirms: snapshot.watermark + 1,
+      pending: snapshot.pending.length,
+      notices: snapshot.notices.length,
+      fileChanges: snapshot.fileChanges.length,
+      inflight: snapshot.inflight.blocks.length + snapshot.inflight.tools.length,
+      inflightBlocks: snapshot.inflight.blocks.length,
+      inflightTools: snapshot.inflight.tools.length,
+    })
     this.deps.pushSnapshot(this.sessionId, snapshot)
   }
 
