@@ -2,7 +2,8 @@
  * 探针：server 侧协议增量（直起 runtime 构建产物，裸 ws 客户端；纯 node 可跑，不经 tsx）。
  *
  * 子命令：
- *   handshake-restart   remote token 握手得 hostInfo（协议 v1）→ runtime.restart → ack → 受控退出码 193
+ *   handshake-restart   remote token 握手得 hostInfo（协议 v1，含 uptime）→ runtime.restart → ack →
+ *                       受控退出码 193；连接串凭据判据（stdout 含完整整串，runtime-*.log 无完整 token）
  *   auth-rejected       错误 remote token → auth.result ok:false + 关闭码 1008；随后正确 token 仍可握手
  *   restart-preauth     未认证连接发 runtime.restart → 不回 ack、进程不退出；随后正常握手仍成功
  *   heartbeat-terminate 不回 pong 的连接在连续 2 次 ping 无应答后被 server 主动断开；正常回 pong 的连接保持
@@ -11,6 +12,8 @@
  * 运行：node docs/remote-connect/probes/runtime-upstream.mjs <子命令>（cwd = 任务仓根）
  */
 import { release } from 'node:os'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   assert,
   assertEqual,
@@ -59,13 +62,33 @@ async function bootRuntime(cleanup, { bare = false } = {}) {
   })
   await waitFor(() => canConnect(port), { label: 'runtime 端口就绪' })
   step('runtime 端口就绪', `port=${port} pid=${runtime.pid} bare=${String(bare)}`)
-  return { port, runtime, remoteToken }
+  return { port, runtime, remoteToken, dataDir: data.dir }
+}
+
+/**
+ * 连接串凭据判据（desktop-remote-connect 审查 P0-1）：
+ * - stdout 含完整整串（A22 终端可见性本意，runtime process.stdout.write 直出）；
+ * - 持久化日志不含完整 token（runtime-*.log 不经 tee 收串；判据非空转：日志须在场
+ *   且覆盖启动窗口——含 [runtime] ready 的 tee 行）。
+ */
+async function assertConnectionStringCredential({ port, runtime, remoteToken, dataDir }) {
+  const hintPattern = new RegExp(`taiji-connect://[^:\\s]+:${port}/${remoteToken}`)
+  await waitFor(() => hintPattern.test(runtime.logs()), { label: '连接串 stdout 输出' })
+  step('连接串 stdout 直出', '完整 taiji-connect:// 串（含 token）已在 stdout 可复制')
+
+  const logsDir = join(dataDir, 'logs')
+  const logFiles = readdirSync(logsDir).filter((name) => name.startsWith('runtime-') && name.endsWith('.log'))
+  assert(logFiles.length > 0, `logs/ 无 runtime-*.log（tee 未落盘，判据失效）：${logsDir}`)
+  const logContent = logFiles.map((name) => readFileSync(join(logsDir, name), 'utf8')).join('\n')
+  assert(logContent.includes('[runtime] ready'), 'runtime-*.log 未覆盖启动窗口（缺 [runtime] ready tee 行），不含 token 断言空转')
+  assert(!logContent.includes(remoteToken), 'runtime-*.log 泄漏完整 remote token（tee 绕过/掩码未生效）')
+  step('连接串不进持久化日志', `${logFiles.length} 个 runtime-*.log 覆盖启动窗口且无完整 token`)
 }
 
 const probes = {
-  /** 主干冒烟链：握手 + hostInfo + 受控重启。 */
+  /** 主干冒烟链：握手 + hostInfo + 受控重启 + 连接串凭据判据（stdout 整串 / 日志无 token）。 */
   async 'handshake-restart'(cleanup) {
-    const { port, runtime, remoteToken } = await bootRuntime(cleanup)
+    const { port, runtime, remoteToken, dataDir } = await bootRuntime(cleanup)
     const { ws, result } = handshake(port, remoteToken)
     const frame = await result
     const payload = frame.payload
@@ -78,8 +101,11 @@ const probes = {
       assert(typeof hostInfo[key] === 'string' && hostInfo[key].length > 0, `hostInfo.${key} 应为非空字符串`)
     }
     assert(typeof hostInfo.startedAt === 'number' && hostInfo.startedAt > 0, 'hostInfo.startedAt 应为正数（epoch ms）')
+    // 上界 1h 排除 epoch-ms 形态混入（刚启动的进程 uptime 只可能是秒级小数值）
+    assert(typeof hostInfo.uptime === 'number' && hostInfo.uptime >= 0 && hostInfo.uptime < 3600,
+      `hostInfo.uptime 应为秒级非负数（实际 ${hostInfo.uptime}）`)
     assertEqual(hostInfo.osVersion, release(), 'hostInfo.osVersion 应等于本机 os.release()')
-    step('remote token 握手 + hostInfo', JSON.stringify({ protocolVersion: hostInfo.protocolVersion, runtimeId: hostInfo.runtimeId, hostname: hostInfo.hostname, appVersion: hostInfo.appVersion }))
+    step('remote token 握手 + hostInfo', JSON.stringify({ protocolVersion: hostInfo.protocolVersion, runtimeId: hostInfo.runtimeId, hostname: hostInfo.hostname, appVersion: hostInfo.appVersion, uptime: hostInfo.uptime }))
 
     ws.send(JSON.stringify({ type: 'runtime.restart', id: 'rr-1', payload: {} }))
     const ack = await nextFrame(ws, { type: 'runtime.restart.ack', label: 'runtime.restart.ack' })
@@ -89,6 +115,9 @@ const probes = {
     const { code } = await withTimeout(runtime.exit, 10_000, 'runtime 退出')
     assertEqual(code, RESTART_EXIT_CODE, '受控退出码')
     step('runtime 受控退出', `exit code=${code}`)
+
+    // 退出后读日志：优雅 shutdown 已 flush，tee 落盘内容在此刻完备
+    await assertConnectionStringCredential({ port, runtime, remoteToken, dataDir })
   },
 
   async 'auth-rejected'(cleanup) {

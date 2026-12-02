@@ -9,21 +9,25 @@
  */
 import { hostname } from 'node:os'
 import type { NetworkInterfaceInfo } from 'node:os'
+import { formatConnectionString } from '@taiji/shared'
 
 /**
  * 遍历网卡快照，每个非 internal 的 IPv4 地址产出一条
  * `taiji-connect://<address>:<port>/<token>`（IPv6 括号形态不受连接串解析支持，
  * 见 shared parseConnectionString，故不产出）；候选为空（容器 / 无常规网卡）回退
  * 一条 os.hostname() 兜底串——调用方日志恒有至少一条可试串。
+ *
+ * 串拼接 SSOT = shared formatConnectionString（与 parseConnectionString 互逆运算），
+ * 本模块只负责候选发现（网卡过滤 + 兜底），不再本地手拼形状。
  */
 export function formatConnectionHints(port: number, token: string, interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>): string[] {
   const hints: string[] = []
   for (const infos of Object.values(interfaces)) {
     for (const info of infos ?? []) {
       if (info.internal || info.family !== 'IPv4') continue
-      hints.push(`taiji-connect://${info.address}:${port}/${token}`)
+      hints.push(formatConnectionString({ host: info.address, port, token }))
     }
   }
-  if (hints.length === 0) hints.push(`taiji-connect://${hostname()}:${port}/${token}`)
+  if (hints.length === 0) hints.push(formatConnectionString({ host: hostname(), port, token }))
   return hints
 }

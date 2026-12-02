@@ -1809,7 +1809,7 @@ async function main(): Promise<void> {
   }
   console.log('[runtime] ready')
   // desktop-remote-connect A22（裁决 2026-12-02）：服务端「复制连接串」入口归 M2，M1 兜底 =
-  // 启动日志输出可直连的连接串——headless / SSH 无图形界面时用户从日志复制即连。仅开态
+  // 启动时 stdout 输出可直连的连接串——headless / SSH 无图形界面时用户从终端复制即连。仅开态
   // 输出：关态无 remote token（不读文件，零 IO），且监听面不是 LAN。token 读取失败时
   // readRemoteAccessToken 自身已响亮告警（fail-closed），此处无提示可打；每网卡 IPv4
   // 一条，无常规网卡回退 hostname 一条（formatConnectionHints 契约）。
@@ -1817,7 +1817,17 @@ async function main(): Promise<void> {
     const hintToken = readRemoteAccessToken()
     if (hintToken !== null) {
       for (const hint of formatConnectionHints(port, hintToken, networkInterfaces())) {
-        console.log(`[remote-access] 连接串 ${hint}`)
+        // 凭据不进持久化日志（业界惯例：Jenkins 初始密码 / Grafana / Postgres）：console.*
+        // 被 initLogger patchConsole tee 进 <dataDir>/logs/runtime-*.log（0644 + 随诊断包外带），
+        // 连接串内嵌 token 明文不能走该通道——process.stdout.write 直写绕过 tee（patchConsole
+        // 只拦 console.*）。stdout 一次性输出：headless 终端直出可复制，错过重启可见。
+        // 流写护栏：半关闭/destroyed 的 stdout 上 write 同步抛 EPIPE，启动横幅是 best-effort
+        // 提示，失败静默跳过（绝不让提示行打穿启动路径）。
+        try {
+          process.stdout.write(`[remote-access] 连接串 ${hint}\n`)
+        } catch {
+          // stdout 不可写（管道对端已关）：放弃本条提示，连接串随下次启动重现
+        }
       }
     }
   }

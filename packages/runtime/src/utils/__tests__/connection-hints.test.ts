@@ -8,6 +8,7 @@
 import { hostname } from 'node:os'
 import { describe, expect, it } from 'vitest'
 import type { NetworkInterfaceInfo } from 'node:os'
+import { formatConnectionString } from '@taiji/shared'
 import { formatConnectionHints } from '../connection-hints.js'
 
 const PORT = 8718
@@ -45,6 +46,14 @@ describe('formatConnectionHints（启动连接串候选）', () => {
       `taiji-connect://192.168.1.5:${PORT}/${TOKEN}`,
       `taiji-connect://10.0.0.7:${PORT}/${TOKEN}`,
     ])
+  })
+
+  it('产出与 shared formatConnectionString 逐字一致（串形状 SSOT 归 shared，消双轨）', () => {
+    const addresses = ['192.168.1.5', '10.0.0.7']
+    const hints = formatConnectionHints(PORT, TOKEN, {
+      eth0: addresses.map((address) => iface(address, 'IPv4', false)),
+    })
+    expect(hints).toEqual(addresses.map((address) => formatConnectionString({ host: address, port: PORT, token: TOKEN })))
   })
 
   it('候选为空（全 internal / 空快照）回退 hostname 兜底串', () => {
