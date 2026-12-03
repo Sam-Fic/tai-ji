@@ -13,7 +13,9 @@ export interface HolderInstanceInfo { // oe-exempt:20261201:framework:holder 协
 export type HolderFrame =
   | { type: 'hello-ok'; holderPid: number; state: string; instances: HolderInstanceInfo[] }
   | { type: 'spawned'; instanceId: number; sessionId: string; pid: number }
-  | { type: 'frames'; instanceId: number; from: number; to: number; lines: string[] }
+  // partial=true 表示本批末条是半行（背压/单批上限切片）：消费侧必须与下一批按字节
+  // 重组，不得按行补 LF（否则一条 pi 记录会被拆成多条伪记录）。
+  | { type: 'frames'; instanceId: number; from: number; to: number; lines: string[]; partial?: boolean }
   | { type: 'exit'; instanceId: number; code: number | null; signal: string | null; stderrTail: string }
   | { type: 'stderr'; instanceId: number; text: string; truncated: boolean }
   | { type: 'error'; code: string; message: string; instanceId?: number }

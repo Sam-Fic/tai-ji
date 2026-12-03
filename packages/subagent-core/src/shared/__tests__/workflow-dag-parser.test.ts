@@ -122,7 +122,7 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，设计 §3.1-3）", 
             `phases=${result.dag.phases.length} parallelGroups=${result.dag.parallelGroups.length} loops=${result.dag.loops.length}`,
           );
           expect(result.dag.nodes.length).toBeGreaterThanOrEqual(6);
-          expect(result.dag.phases.map((p) => p.name)).toContain("终局三道门禁");
+          expect(result.dag.phases.map((p) => p.name)).toContain("终局门禁");
           expect(result.dag.phases.map((p) => p.name)).toContain("条件评审修复循环");
           // pr-lifecycle 并行编排是手工分批 Promise.all(batch.map) 循环批（非 parallel()
           // 数组原语），parallelGroups 提取只认 parallel 数组形态、恒 0——并行性锚点由
