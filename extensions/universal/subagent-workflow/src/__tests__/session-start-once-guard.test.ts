@@ -45,6 +45,7 @@ vi.mock("typebox", () => ({
     String: () => ({ type: "string" }),
     Boolean: () => ({ type: "boolean" }),
     Number: () => ({ type: "number" }),
+    Null: () => ({ type: "null" }),
     Array: (items: unknown) => ({ type: "array", items }),
     Record: (key: unknown, value: unknown) => ({ type: "object", additionalProperties: value, key }),
     Unknown: () => ({ type: "unknown" }),

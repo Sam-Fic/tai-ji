@@ -16,11 +16,12 @@ describe('pi 独立升级分流', () => {
   it('版本相同走原升级支', async () => {
     const { calls, deps: value } = deps({ ...manifest, piVersion: '1.0.0' })
     expect(await executePiUpgradeDisposition(value)).toBe('app-upgrade')
-    expect(calls).toEqual(['app'])
+    // 分流只判定，不调度退出：app 支的退出由 install handler 统一编排。
+    expect(calls).toEqual([])
   })
   it('面级反例全量重启', async () => {
     const { calls, deps: value } = deps({ ...manifest, entries: [{ ...entry, decision: 'incompatible', reasons: ['face-removed:x'] }] })
     expect(await executePiUpgradeDisposition(value)).toBe('app-upgrade')
-    expect(calls).toEqual(['app'])
+    expect(calls).toEqual([])
   })
 })

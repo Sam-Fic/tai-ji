@@ -58,7 +58,7 @@ vi.mock('@taiji/shared', async (importOriginal) => {
   return { ...actual, ENV_WHITELIST_PREFIXES: ['PATH', 'HOME', 'USER', 'LANG', 'TERM'] }
 })
 
-vi.mock('@taiji/shared/paths', () => ({ getDataDir: () => '/mock/home/.taiji' }))
+vi.mock('@taiji/shared/paths', () => ({ getDataDir: () => '/mock/home/.taiji', getSessionStoreDir: () => '/mock/home/.taiji/ext-sessions' }))
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
@@ -77,6 +77,13 @@ vi.mock('../infra/pi/pi-paths.js', async (importOriginal) => {
 vi.mock('../infra/pi/pi-provider-store.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../infra/pi/pi-provider-store.js')>()
   return { ...actual, getDefaultModel: () => null }
+})
+
+// 本文件断言的是「直接 spawn」路径的出站 env；测试环境里 isPackaged() 恒 true
+// （test-guard 打包 pin），holderMode() 会走 holder 分支而不 spawn——显式置回 direct。
+vi.mock('../utils/runtime-env.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/runtime-env.js')>()
+  return { ...actual, isPackaged: () => false }
 })
 
 vi.mock('../infra/logger.js', () => ({
@@ -99,6 +106,9 @@ describe('RpcClient 出站 env 契约（U3：deny 剥除 + 基座保全）', () 
   beforeEach(() => {
     capturedEnv = null
     procExitHandlers = []
+    // 宿主若在 holder 模式（TAIJI_PI_HOLDER_SOCKET 在场），RpcClient 会走 holder 分支
+    // 而不 spawn——本文件测的是 spawn env 契约，必须先清掉该开关再断言。
+    vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '')
   })
 
   afterEach(async () => {

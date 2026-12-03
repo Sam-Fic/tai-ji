@@ -13,6 +13,7 @@ export default taijiTestConfig({
 	resolve: {
 		alias: {
 			// typebox 在测试环境用 mock（与 workflow extension 一致），真实类型由 Pi 运行时提供
+			"typebox/value": path.resolve(__dirname, "../../../node_modules/typebox/build/value/index.mjs"),
 			"typebox": path.resolve(__dirname, "mocks/typebox.ts"),
 		},
 	},

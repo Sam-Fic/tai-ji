@@ -10,13 +10,24 @@
  */
 import { vi } from "vitest";
 
-// Mock typebox（plan 工具 schema 构建依赖——单测断言走结构化桩形态）
+// Mock typebox（plan 工具 schema 构建依赖——单测断言走结构化桩形态）。
+// 契约层经 @zhushanwen/extension-protocol 聚合导出后，任何加载该包的测试都会求值
+// 契约 schema 构造器，因此桩必须覆盖契约用到的全部构造器（Literal / Union / Null /
+// Boolean / Number 等）；缺一个就在加载期 TypeError（2026-12-03 回归）。
 vi.mock("typebox", () => ({
   Type: {
-    Object: (props: Record<string, unknown>) => ({ type: "object", properties: props }),
+    Object: (props: Record<string, unknown>, opts?: Record<string, unknown>) => ({ type: "object", properties: props, ...opts }),
     String: (opts?: Record<string, unknown>) => ({ type: "string", ...opts }),
+    Number: (opts?: Record<string, unknown>) => ({ type: "number", ...opts }),
+    Boolean: (opts?: Record<string, unknown>) => ({ type: "boolean", ...opts }),
+    Null: (opts?: Record<string, unknown>) => ({ type: "null", ...opts }),
     Optional: (schema: unknown) => schema,
     Array: (item: unknown, opts?: Record<string, unknown>) => ({ type: "array", items: item, ...opts }),
+    Record: () => ({ type: "object" }),
+    Unknown: () => ({ type: "unknown" }),
+    Literal: (value: unknown) => ({ const: value }),
+    Union: (members: unknown[]) => ({ anyOf: members }),
+    Unsafe: <T>(schema: T) => schema,
   },
   Static: class {},
 }));

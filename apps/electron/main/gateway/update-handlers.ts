@@ -557,15 +557,8 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
           await deps.holder?.close()
           await deps.runtime.restartForConfigChange()
         },
-        restartApp: async (handler) => {
-          await executeCompatRestartDisposition({
-            compat: release.compat,
-            currentVersion: app.getVersion(),
-            toVersion: release.version,
-            handler: handler ?? compatibleRestartHandler,
-            scheduleQuit: () => setImmediate(() => app.quit()),
-          })
-        },
+        // app 升级支的退出调度由下方 install 流程统一编排；此处不重复调用。
+        restartApp: async () => {},
       })
       if (disposition === 'pi-only') return { triggerRestart: false, version: release.version, piOnly: true }
 
