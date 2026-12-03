@@ -209,6 +209,7 @@ describe('工厂期注册面映射', () => {
     injectProviderInstances(pi, {
       reconcile: () => false,
       baseModels: () => overlayFresh,
+      syncInstanceGateways: () => {},
     })
     const [, config] = pi.registerProvider.mock.calls[0] as [
       string,
@@ -472,10 +473,14 @@ describe('session_start 对账差集', () => {
     expect(unregisterOrder).toBeLessThan(registerOrder)
   })
 
-  it('文件未变 → 零动作返回 false（幂等）', () => {
+  it('首次对账确认工厂期排队的实例（同配置重注册，返回 true）；确认后文件未变 → 零动作返回 false（幂等）', () => {
     const { pi, bridge } = bridgeWithFile([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k' }])
+    // 工厂期只排队：pi 加载期的 registerProvider 不校验，bind 后的确认注册发生在首次对账
+    expect(bridge.reconcile()).toBe(true)
+    expect(registeredIds(pi)).toEqual([`${REAL_PROVIDER}-2`])
+    expect(pi.unregisterProvider).not.toHaveBeenCalled()
     expect(bridge.reconcile()).toBe(false)
-    expect(pi.registerProvider).not.toHaveBeenCalled()
+    expect(pi.registerProvider).toHaveBeenCalledTimes(1)
     expect(pi.unregisterProvider).not.toHaveBeenCalled()
   })
 
@@ -619,7 +624,10 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
     if (bridge === null) throw new Error('bridge must be non-null under test env')
     pi.registerProvider.mockClear()
 
+    // 首次对账 = 工厂期排队的确认注册；其后文件与域缓存未变则零动作
+    expect(bridge.reconcile()).toBe(true)
     expect(bridge.reconcile()).toBe(false)
+    pi.registerProvider.mockClear()
 
     writeMetadata({ version: 1, providers: [{ id: OPENDESIGN.id, models: [{ id: 'remote-only' }] }] })
     expect(bridge.reconcile()).toBe(true)
@@ -642,7 +650,9 @@ describe('日志可观测性', () => {
     const summary = loggerMocks.debug.mock.calls
       .map(call => String(call[0]))
       .find(text => text.includes('instances bridge loaded'))
-    expect(summary).toContain('1 registered')
+    // 工厂期只排队不校验，计数词是 queued（成败到 session_start 对账才可见）
+    expect(summary).toContain('1 queued')
+    expect(summary).not.toContain('registered')
     expect(summary).toContain('1 skipped')
     expect(summary).toContain('1 disabled')
     expect(allLogText()).not.toContain('sk-secret-value')

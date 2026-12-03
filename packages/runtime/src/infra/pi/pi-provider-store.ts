@@ -10,7 +10,7 @@
 // builtin provider catalog（QuickSetup 模板源）：sanitizeInvalidProviders 对 catalog 已知的
 // 空壳 provider 合并 models 修复而非删除（对齐 config-service 的 builtinModelsById 先例）。
 import builtinData from '../../generated/builtin-providers.json'
-import { deriveEnabled, getMergedCatalogModels, isCatalogProvider } from '../../services/provider-catalog.js'
+import { deriveEnabled, getMergedCatalogModels, hasUsableInstanceApiKey, isCatalogProvider, readInstanceModelOverride } from '../../services/provider-catalog.js'
 // U6③：id 规则与写侧共享同一谓词单点（分层说明见 provider-model-item.ts 头注释；
 // 检查白名单登记同 provider-catalog 纯函数先例）
 import { normalizeModelIdOrReject } from '../../services/provider-model-item.js'
@@ -416,27 +416,33 @@ function adjudicateOverrideDefault(
  * 时的裁定（同 adjudicateCatalogOnlyDefault 形态——不另起第二 auto-fix 链）。null =
  * 未裁定（实例不在册 / 无凭据 / 被停用 / base 模型集不可用），走 fallback。
  *
- * 有效模型集 = instanceOf 的 base 模板快照（G8：实例模型集 = base 模型集，编译期快照
- * 是注册侧 base 动态定义的同一集合投影）。凭据判定 = 实例 apiKey 直判（实例凭据唯一
- * 落点，构造性不依赖 resolver 注入）；enabled 合成实例 enabled 字段（R1）。
+ * 有效模型集 = 显式 models override（存在即整表覆盖）缺省时为 instanceOf 的 base 模板快照
+ * （G8：实例模型集 = base 模型集，编译期快照是注册侧 base 动态定义的同一集合投影）——
+ * 判定与 listProviders、pi 侧实例桥同一单点（readInstanceModelOverride），否则默认模型指向
+ * override 条目时会被误判失效并 auto-fix 改写。凭据判定 = 实例「可用凭据」直判（空串与
+ * command 形态不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；enabled 合成实例
+ * enabled 字段（R1）。
  */
 function adjudicateInstanceDefault(
   instance: ProviderInstance,
   defaultModel: string,
   isEnabled: boolean,
 ): { result: { provider: ProviderId; modelId: string }; wasFixed: boolean } | null {
-  if (instance.enabled === false || !isEnabled || !instance.apiKey) return null
+  if (instance.enabled === false || !isEnabled || !hasUsableInstanceApiKey(instance.apiKey)) return null
   const baseProviders = (builtinData.providers ?? []) as Array<{ id?: unknown; models?: Array<{ id: string }> }>
   const baseModels = baseProviders.find(p => p.id === instance.instanceOf)?.models
   if (!baseModels || baseModels.length === 0) return null
-  const found = baseModels.find(m => m.id === defaultModel)
+  const overrideIds = (readInstanceModelOverride(instance) ?? []).flatMap(m =>
+    typeof m.id === 'string' && m.id !== '' ? [m.id] : [])
+  const effectiveModels = overrideIds.length > 0 ? overrideIds : baseModels.map(m => m.id)
+  const found = effectiveModels.includes(defaultModel)
   if (found) {
     // instance.id 来自 provider-instances.json 磁盘读（反序列化边界，design D5）→ as ProviderId
     return { result: { provider: instance.id as ProviderId, modelId: defaultModel }, wasFixed: false }
   }
   // defaultModel 不在有效集（真无效），用有效集第一个
-  console.warn(`[provider-store] defaultModel "${defaultModel}" not found in instance "${instance.id}" (base: ${instance.instanceOf}), falling back to "${baseModels[0].id}"`)
-  return { result: { provider: instance.id as ProviderId, modelId: baseModels[0].id }, wasFixed: true }
+  console.warn(`[provider-store] defaultModel "${defaultModel}" not found in instance "${instance.id}" (base: ${instance.instanceOf}), falling back to "${effectiveModels[0]}"`)
+  return { result: { provider: instance.id as ProviderId, modelId: effectiveModels[0] }, wasFixed: true }
 }
 
 /**

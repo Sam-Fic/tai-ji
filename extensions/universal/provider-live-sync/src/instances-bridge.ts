@@ -19,13 +19,22 @@
  *   headers?, authHeader?}，省略 models——pi 对「models 省略」的同 id 覆写原样继承
  *   既有定义（内置目录 ⊕ models.json ⊕ 目录投喂注入，provider-composer.js
  *   applyExtension），实例只覆写凭据/端点/展示名。C1-1 官方 baseUrl-override 先例。
+ *   实例网关的落点随既有定义分两种：继承内置定义时 pi 对继承模型整体改写 baseUrl，
+ *   provider 级网关自行生效；目录投喂已为该 id 注入显式清单时（两桥共享同一个注册项），
+ *   清单条目自带 base 端点、模型级压过 provider 级——网关经 overlayBridge.syncInstanceGateways
+ *   交给目录投喂桥在清单上逐条改写（同一改写点 withGatewayBaseUrl）。
  * - **后缀实例**（id !== instanceOf，多账号常态）：applyExtension 对「无同 id 既有
  *   定义」的注册，models 省略 = **空模型集**（实装探针 2026-12-02：anthropic-2 注册
  *   {apiKey} 后 getModels = 0；C1-1 的「继承」只在同 id 覆写形态成立——设计文案把
  *   该形态外推到了后缀 id，实装不支持）。故本桥显式注册 base 的当前可见模型集
- *   （目录投喂 fresh 并集，退化 = 内置快照），并挂 refreshModels 钩子在 pi 每次
- *   注册表刷新时重取（零 IO 零网络：内置目录是进程内常量；目录投喂侧带 mtime
- *   短路）——G8「实例模型集跟随 base 动态」在后缀形态的力学可达等价实现。
+ *   （目录投喂 fresh 并集，退化 = 内置快照）⊕ 内置目录的图像 / 分类器模型，并挂
+ *   refreshModels 钩子在 pi 每次注册表刷新时重取（零 IO 零网络：内置目录是进程内
+ *   常量；目录投喂侧带 mtime 短路）——G8「实例模型集跟随 base 动态」在后缀形态的
+ *   力学可达等价实现。base 的 provider 级操作能力（classify / generateImages）不随
+ *   模型集继承——pi 组合时按 providerId 查内置 provider 作 base，后缀 id 查不到——按
+ *   模型 api 把实现委托给内置 provider 显式携带（carryBaseOperations）。实例网关
+ *   baseUrl 逐条改写模型级 baseUrl：显式清单条目自带 base 端点，只挂 provider 级网关
+ *   对请求不生效（请求打回 base 原端点，凭据却是实例网关 key）。
  * - **显式 models override**（实例条目自带非空 models 数组，schema 预留位，宽容读
  *   「存在即整表覆盖」；空数组 / 非数组视同缺省走继承——零条目覆盖是无输入的退化形
  *   态）：逐条过最小形态守卫（非空 string id，拦住「组不出可用模型」的残缺条目）
@@ -36,16 +45,20 @@
  *   = 空集——注册一律显式携带清单 = taiji 模板快照 ⊕ 远程元数据（provider-model-metadata
  *   域补丁；非 getBuiltinModels 路。计算在 taiji-extra-models.ts，读侧在
  *   taiji-extra-model-source.ts）+ provider 级 api/baseUrl 回落模板值 + refreshModels 钩子
- *   在 pi 刷新时重算合并集。实例网关 baseUrl 逐条改写模型级 baseUrl：pi 扩展注册路是
- *   模型级优先（extensionModelFromDefinition），模板模型条条自带 baseUrl，只挂 provider 级
- *   网关对请求不生效。
+ *   在 pi 刷新时重算合并集。
  *
  * 其余注册字段：api 只对附加段实例透传（回落模板协议；pi 内置实例的模型级 api 由 base
- * 模型自带）；oauth/streamSimple/images/classifiers 一期不进注册调用（api.md
- * 「ProviderConfigInput 字段域」行）。apiKey 原样透传（明文 / `$ENV` 模板由
- * pi 原生解析，C1-7）；凭据缺失的实例照常注册（C1-3：compose 期呈现错误，不炸注册）；
- * stored credential（auth.json）优先于注册 apiKey 是 pi 侧解析序（R-a），残留清理归
- * runtime 删除链，本桥不重复防御。
+ * 模型自带）；oauth / streamSimple 一期不进注册调用（api.md「ProviderConfigInput 字段域」
+ * 行）；images / classifiers 只作后缀实例对 base 能力的委托携带，不接受实例自带值。
+ * filterModels / fetchDeferred 不在 ProviderConfigInput 字段域、无从携带：内置目录里
+ * filterModels 只在 github-copilot 且仅对 OAuth 凭据生效（实例凭据只有 apiKey 形态，
+ * 对实例等于无操作），fetchDeferred 无内置 provider 定义。
+ * apiKey 原样透传（明文 / `$ENV` 模板由 pi 原生解析，C1-7）；command 形态（`!` 前缀）
+ * 读侧拒绝——开关表 R12 是注册面不变量而不只是 RPC 写侧的入参校验：文件是第二入口
+ * （手改 / 同步 / 还原），原样透传等于向 pi 注入 shell 执行通道（pi 解析该凭据时会
+ * 执行命令）。凭据缺失的实例照常注册（C1-3：compose 期呈现错误，不炸注册）；stored
+ * credential（auth.json）优先于注册 apiKey 是 pi 侧解析序（R-a），残留清理归 runtime
+ * 删除链，本桥不重复防御。
  *
  * 对账（session_start 一次读盘差集，无轮询无 watcher——ADR-0190/ADR-0122）：本桥持有
  * 「已注册实例 id → 注册面指纹」，对账时重读文件与上次加载比对：新增 → 注册；删除 /
@@ -53,6 +66,15 @@
  * → unregister + register 重灌——registerProvider 的 merge 是 defined-over-undefined，
  * 撤不掉旧字段，重建是唯一能表达「字段删除」的注册动作。文件在工厂期损坏/不可读时，
  * 对账承担恢复路径（修复后无需重装扩展，api.md 挂点表 session_start 行）。
+ *
+ * **工厂期注册是暂定的**（开关表 R5）：pi 加载期的 registerProvider 只把注册排进
+ * pending 队列，结构校验与真实注册发生在装配链 flush（逐条 try/catch，失败进 pi
+ * diagnostics），桥在那一刻拿不到成败——工厂期「调用成功」不等于「已注册」。故工厂期
+ * 的登记只算「已排队」，要到 session_start 对账做 bind 后的确认注册才算已注册
+ * （registerProvider 同步校验、失败抛错被本桥捕获）：flush 期失败的实例在对账时被重试，
+ * 确认失败即从已注册集剔除并连同 flush 可能已注册的那份配置一并撤销（注册表与已注册
+ * 集一致）；排队后注册面变化的实例先 unregister 再注册（flush 可能已把旧字段 merge 进
+ * 注册表）。
  *
  * fail-safe（对照 catalog-bridge 头注释 R1-R7 形态，全部降级不抛错）：
  * - R1 无 TAIJI_AGENT_DATA_DIR → 入口返回 null，调用方整条跳过；
@@ -63,9 +85,9 @@
  *   实例 id 重复（R2 唯一性）即整文件损坏，与本文件权威损坏信号 runtime
  *   instancesCorrupted 的判定保持一致；文件内容快照不进日志——明文凭据文件，
  *   打印内容即凭据泄漏）；
- * - R4 单条实例的字段级问题（oauth 字段 / instanceOf 既不在 pi 内置目录也不是附加段模板 /
- *   registerProvider 抛错）= 跳过该条不影响其余；失败的实例不入已注册集，对账在其条目仍
- *   有效时自动重试；
+ * - R4 单条实例的字段级问题（command 形态凭据 / oauth 字段 / instanceOf 既不在 pi 内置
+ *   目录也不是附加段模板 / registerProvider 抛错）= 跳过该条不影响其余；失败的实例不入
+ *   已注册集，对账在其条目仍有效时自动重试；
  * - 重复 id 幂等：runtime add 拒重使撞名结构性不可达；手工构造的同 id 条目按顺序
  *   注册，registerProvider merge 语义天然幂等，不做特判。
  *
@@ -81,12 +103,19 @@
 import { readFileSync } from "node:fs";
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
+import {
+	builtinProviders,
+	getBuiltinClassifierModels,
+	getBuiltinImageModels,
+	getBuiltinModels,
+	getBuiltinProviders,
+	type BuiltinProvider,
+} from "@earendil-works/pi-ai/providers/all";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { AGGREGATION_PROVIDER_ID } from "@zhushanwen/extension-protocol/aggregation";
 import { getProviderInstancesPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 
-import type { CatalogOverlayBridge, RefreshModelsFn } from "./catalog-bridge.ts";
+import { withGatewayBaseUrl, type CatalogOverlayBridge, type RefreshModelsFn } from "./catalog-bridge.ts";
 import { resolveTaijiExtraModels } from "./taiji-extra-models.ts";
 import { createTaijiExtraModelSource, type TaijiExtraModelSource } from "./taiji-extra-model-source.ts";
 import { TAIJI_EXTRA_TEMPLATES, type TaijiExtraTemplate } from "./taiji-extra-templates.ts";
@@ -260,7 +289,7 @@ function logReadFailure(read: { status: "corrupt"; reason: string } | { status: 
 	}
 }
 
-// ──────────────────────── base 模型集（后缀实例的模型源）────────────────────────
+// ──────────────────────── base 模型集与操作能力（后缀实例的显式携带源）────────────────────────
 
 /**
  * base 的当前可见模型集：目录投喂 fresh 并集（= 同 id 实例经继承看到的集合）；目录
@@ -276,19 +305,73 @@ function currentBaseModels(baseId: string, overlayBridge: CatalogOverlayBridge |
 }
 
 /**
+ * base 在内置目录里的非 chat 模型（图像 / 分类器）。显式清单会整体替换该 provider 的模型
+ * （pi applyExtension 对 config.models 的语义），不带它们，实例只剩对话模型——图像 /
+ * 分类器实现即使携带也无模型可用。
+ */
+function builtinOperationModels(baseId: string): ProviderModelConfig[] {
+	return [
+		...getBuiltinImageModels(baseId as BuiltinProvider),
+		...getBuiltinClassifierModels(baseId as BuiltinProvider),
+	] as ProviderModelConfig[];
+}
+
+/**
+ * 后缀实例的显式清单：base 当前对话模型集 ⊕ 内置目录的图像 / 分类器模型，逐条改写为
+ * 实例网关（withGatewayBaseUrl——与目录投喂清单同一个改写点；未配网关时原样返回）。
+ * 注册与 refreshModels 钩子发布都经本函数，两处清单同形。
+ */
+function suffixModelSet(baseId: string, baseChatModels: ProviderModelConfig[], gatewayBaseUrl: string | undefined): ProviderModelConfig[] {
+	return withGatewayBaseUrl([...baseChatModels, ...builtinOperationModels(baseId)], gatewayBaseUrl);
+}
+
+/**
  * 后缀实例的 refreshModels 钩子：pi 每次注册表刷新时重取 base 当前模型集（G8 动态
  * 跟随；零 IO 零网络——内置目录是进程内常量，目录投喂侧带 mtime 短路）。目录投喂
  * 读失败 → undefined = pi 保留当前注入（R7 同款：宁可保留最后一份好快照，不因瞬时
  * 读失败清空可见集合）。
  */
-function makeBaseModelsHook(baseId: string, overlayBridge: CatalogOverlayBridge | null): RefreshModelsFn {
+function makeBaseModelsHook(
+	baseId: string,
+	gatewayBaseUrl: string | undefined,
+	overlayBridge: CatalogOverlayBridge | null,
+): RefreshModelsFn {
 	return async () => {
 		if (overlayBridge === null) {
-			return getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[];
+			return suffixModelSet(baseId, getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[], gatewayBaseUrl);
 		}
 		const live = overlayBridge.baseModels(baseId);
-		return live ?? undefined;
+		return live === null ? undefined : suffixModelSet(baseId, live, gatewayBaseUrl);
 	};
+}
+
+/**
+ * base 的 provider 级操作能力显式携带：把内置 provider 的 classify / generateImages 按
+ * 模型 api 委托出去。实例以新 id 注册，pi 组合 provider 时按 providerId 查内置 provider
+ * 作 base（provider-composer.js composeModelProvider），后缀 id 查不到——stream 走通用
+ * api 实现不受影响，classify / generateImages / filterModels / fetchDeferred 却只在 base
+ * 上。凭据仍按实例 id 解析、端点取模型级 baseUrl：运行期请求 prepared 后再进这里的委托，
+ * 实现只是内置 provider 那一份。
+ */
+function carryBaseOperations(config: ProviderConfig, baseId: string): void {
+	const base = builtinProviders().find(provider => provider.id === baseId);
+	if (base === undefined) return;
+	const classify = base.classify;
+	if (classify !== undefined) {
+		const classifiers: NonNullable<ProviderConfig["classifiers"]> = {};
+		for (const api of new Set(getBuiltinClassifierModels(baseId as BuiltinProvider).map(model => model.api))) {
+			classifiers[api] = { classify: (model, context, options) => classify(model, context, options) };
+		}
+		config.classifiers = classifiers;
+	}
+	const generateImages = base.generateImages;
+	if (generateImages !== undefined) {
+		const images: NonNullable<ProviderConfig["images"]> = {};
+		for (const api of new Set(getBuiltinImageModels(baseId as BuiltinProvider).map(model => model.api))) {
+			images[api] = { generateImages: (model, context, options) => generateImages(model, context, options) };
+		}
+		config.images = images;
+	}
 }
 
 // ──────────────────────── 注册面映射 ────────────────────────
@@ -301,9 +384,33 @@ type RegistrationPlan = {
 	config: ProviderConfig;
 	/** 注册面的稳定序列化（config 字面量按固定键序构造 → JSON.stringify 确定性）。 */
 	fingerprint: string;
+	/** 实例网关（baseUrl 去空白；未配置 = undefined）。同 id 首实例经它驱动目录投喂清单的模型级改写。 */
+	gatewayBaseUrl: string | undefined;
 };
 
-type PlanResult = { status: "ok"; plan: RegistrationPlan } | { status: "skipped"; reason: string };
+type PlanResult =
+	| { status: "ok"; plan: RegistrationPlan }
+	| { status: "skipped"; reason: string; level: "warn" | "error" };
+
+/** 字段级跳过：安全边界命中（command 形态凭据）记 error，其余记 warn（调用方按 level 落日志）。 */
+function skippedPlan(level: "warn" | "error", reason: string): PlanResult {
+	return { status: "skipped", reason, level };
+}
+
+/**
+ * command 形态凭据判定（`!` 前缀）——pi 配置值语法的字面量镜像
+ * （dist/core/resolve-config-value.js isCommandConfigValue = `startsWith("!")`）。本包
+ * 依赖面不含 @zhushanwen/pi-rpc，与 runtime 读侧 isCommandCredentialValue（委托 pi-rpc
+ * 同名单源）是同一判定的两份镜像；三处对拍用例在 __tests__/instances-bridge-invariants.test.ts。
+ */
+function isCommandCredential(apiKey: string): boolean {
+	return apiKey.startsWith("!");
+}
+
+/** command 形态凭据的跳过原因（进 error 日志；只含判定与恢复动作，不含条目值）。 */
+const COMMAND_CREDENTIAL_REASON =
+	"apiKey is a command form (`!` prefix) — not registered: pi would execute it as a shell command; "
+	+ "replace the entry's apiKey with a literal key or a $ENV template, the session-start reconcile retries";
 
 /**
  * 显式 override 条目的最小形态守卫（models 数组元素 → pi 模型定义）：非空字符串 id。
@@ -336,12 +443,13 @@ function makeTaijiExtraModelsHook(
 }
 
 /**
- * 实例条目 → 注册计划。字段级问题走 skipped（R4：跳过该条不影响其余），不抛错。
+ * 实例条目 → 注册计划。字段级问题走 skipped（R4：跳过该条不影响其余）。
  * 导出供真机组合测试（instances-bridge-pi-runtime.test.ts）复用同一映射单源。
  *
- * taijiExtra = 附加段模型源（模板快照 ⊕ 远程元数据的读侧）。null = 按无补丁的纯模板注册
- * 且不挂钩子——生产入口（injectProviderInstances）恒注入，null 只服务直接调用本函数的
- * 测试与工具路径。
+ * 入参前提：经 readInstancesFile 的形态判定（describeInstanceShapeProblem）——可选字段
+ * 类型错在那一步判整文件损坏，本函数不再逐字段守卫。taijiExtra = 附加段模型源（模板
+ * 快照 ⊕ 远程元数据的读侧）。null = 按无补丁的纯模板注册且不挂钩子——生产入口
+ * （injectProviderInstances）恒注入，null 只服务直接调用本函数的测试与工具路径。
  */
 export function toRegistrationPlan(
 	instance: ProviderInstance,
@@ -352,26 +460,28 @@ export function toRegistrationPlan(
 	// api.md 明确不做表），手工编辑残留的 oauth 字段条目不注册不炸。in 判定 = 键存在
 	// 即跳过（文件里出现的 oauth 键只有残贸编辑一种来历）。
 	if ("oauth" in instance) {
-		return {
-			status: "skipped",
-			reason: "has an oauth field — oauth instances do not exist in phase 1 (runtime create rejects them); fix or remove the entry",
-		};
+		return skippedPlan(
+			"warn",
+			"has an oauth field — oauth instances do not exist in phase 1 (runtime create rejects them); fix or remove the entry",
+		);
 	}
+	// command 形态（`!` 前缀）凭据读侧拒绝（开关表 R12 是注册面不变量，不只是 RPC 写侧的
+	// 入参校验——文件是第二入口：手改 / 同步 / 还原都可写入）。原样透传等于向 pi 注入
+	// shell 执行通道：pi 解析该凭据时会真的执行这条命令。
+	if (instance.apiKey !== undefined && isCommandCredential(instance.apiKey)) return skippedPlan("error", COMMAND_CREDENTIAL_REASON);
 	const baseId = instance.instanceOf;
 	const inPiCatalog = (getBuiltinProviders() as string[]).includes(baseId);
 	// 附加段模板：instanceOf 不在 pi 内置目录时，只有命中 taijiExtra 快照成员才有模型源可注册
 	const extraTemplate = inPiCatalog ? undefined : findTaijiExtraTemplate(baseId);
 	if (!inPiCatalog && extraTemplate === undefined) {
-		return {
-			status: "skipped",
-			reason: `instanceOf "${baseId}" is neither a pi builtin catalog member nor a taijiExtra template — `
-				+ "there is no base model set to register",
-		};
+		return skippedPlan(
+			"warn",
+			`instanceOf "${baseId}" is neither a pi builtin catalog member nor a taijiExtra template — `
+			+ "there is no base model set to register",
+		);
 	}
-	// 附加段实例的网关端点：空白视同未配置（与 runtime 读侧「空白 = 未配置」同判）
-	const gatewayBaseUrl = extraTemplate !== undefined && instance.baseUrl !== undefined && instance.baseUrl.trim() !== ""
-		? instance.baseUrl
-		: undefined;
+	// 实例网关：baseUrl 非空白字符串才算配置（与 runtime 读侧「空白 = 未配置」同判）
+	const gatewayBaseUrl = instance.baseUrl !== undefined && instance.baseUrl.trim() !== "" ? instance.baseUrl : undefined;
 
 	const config: ProviderConfig = {};
 	// 展示名仅展示不参与身份判定；缺省不传 = pi merge 继承 base 名（后缀新 id 落回
@@ -381,7 +491,7 @@ export function toRegistrationPlan(
 	else if (extraTemplate !== undefined && instance.id === baseId) config.name = extraTemplate.name;
 	if (extraTemplate === undefined) {
 		// baseUrl 仅显式配置时传（省略 = 纯凭据多账号形态，同 id 继承 base 端点）
-		if (instance.baseUrl !== undefined) config.baseUrl = instance.baseUrl;
+		if (gatewayBaseUrl !== undefined) config.baseUrl = gatewayBaseUrl;
 	} else {
 		// 附加段：实例网关（空白视同未配置），缺省回落模板 provider 级端点——pi 侧没有
 		// base 端点可继承，远程追加的模型省略 baseUrl 时 pi 取 provider 级值
@@ -402,10 +512,10 @@ export function toRegistrationPlan(
 		const overrideModels: ProviderModelConfig[] = [];
 		for (const entry of instance.models) {
 			if (!isModelOverrideEntry(entry)) {
-				return {
-					status: "skipped",
-					reason: "models override contains an entry without a non-empty string id — fix or remove the entry",
-				};
+				return skippedPlan(
+					"warn",
+					"models override contains an entry without a non-empty string id — fix or remove the entry",
+				);
 			}
 			overrideModels.push(entry);
 		}
@@ -424,13 +534,14 @@ export function toRegistrationPlan(
 	} else if (instance.id !== baseId) {
 		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
 		// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
-		config.models = currentBaseModels(baseId, overlayBridge);
-		config.refreshModels = makeBaseModelsHook(baseId, overlayBridge) as ProviderConfig["refreshModels"];
+		config.models = suffixModelSet(baseId, currentBaseModels(baseId, overlayBridge), gatewayBaseUrl);
+		config.refreshModels = makeBaseModelsHook(baseId, gatewayBaseUrl, overlayBridge) as ProviderConfig["refreshModels"];
+		carryBaseOperations(config, baseId);
 	}
 
 	return {
 		status: "ok",
-		plan: { id: instance.id, baseId, config, fingerprint: JSON.stringify(config) },
+		plan: { id: instance.id, baseId, config, fingerprint: JSON.stringify(config), gatewayBaseUrl },
 	};
 }
 
@@ -452,7 +563,9 @@ function computeDesired(
 		}
 		const result = toRegistrationPlan(instance, overlayBridge, taijiExtra);
 		if (result.status === "skipped") {
-			logger.warn(`instance skipped: ${flattenForLog(instance.id)} — ${flattenForLog(result.reason)}`);
+			const line = `instance skipped: ${flattenForLog(instance.id)} — ${flattenForLog(result.reason)}`;
+			if (result.level === "error") logger.error(line);
+			else logger.warn(line);
 			skipped += 1;
 			continue;
 		}
@@ -465,16 +578,37 @@ function computeDesired(
 
 // ──────────────────────── 注册执行 ────────────────────────
 
-/** 注册单个实例（工厂期与对账共用注册体）：R4 抛错捕获在此，成功才入已注册集。 */
-function registerInstance(pi: ExtensionAPI, registered: Map<string, string>, plan: RegistrationPlan): boolean {
+/**
+ * 已注册表条目。sharesOverlayEntry = 同 id 实例（注册表条目与目录投喂共享，撤销时目录
+ * 投喂的注入一并消失）。工厂期登记的条目另在 queued 集合里（见头注释「工厂期注册是
+ * 暂定的」），对账时据此做 bind 后的确认注册。
+ */
+type RegisteredEntry = { fingerprint: string; sharesOverlayEntry: boolean };
+
+/**
+ * 注册单个实例。phase = "factory"：pi 加载期只排队不校验，调用成功只说明已排队；
+ * phase = "reconcile"：bind 后同步校验，成功即确认。两 phase 的抛错都在此捕获（R4）。
+ * 返回是否成功，以及该实例是否与目录投喂共享注册表条目（调用方据此决定是否告知
+ * 目录投喂桥重灌）。
+ */
+function registerInstance(
+	pi: ExtensionAPI,
+	registered: Map<string, RegisteredEntry>,
+	queued: Set<string>,
+	plan: RegistrationPlan,
+	phase: "factory" | "reconcile",
+): { ok: boolean; sharesOverlayEntry: boolean } {
+	const sharesOverlayEntry = plan.id === plan.baseId;
+	const modelSummary = plan.config.models === undefined ? "inherited model set" : `${plan.config.models.length} models`;
 	try {
 		pi.registerProvider(plan.id, plan.config);
-		registered.set(plan.id, plan.fingerprint);
-		logger.debug(
-			`instance registered: ${flattenForLog(plan.id)} (base ${flattenForLog(plan.baseId)}, `
-			+ `${plan.config.models === undefined ? "inherited model set" : `${plan.config.models.length} models`})`,
-		);
-		return true;
+		registered.set(plan.id, { fingerprint: plan.fingerprint, sharesOverlayEntry });
+		if (phase === "factory") queued.add(plan.id);
+		const line = `instance ${phase === "factory" ? "queued" : "registered"}: ${flattenForLog(plan.id)} `
+			+ `(base ${flattenForLog(plan.baseId)}, ${modelSummary})`;
+		if (phase === "factory") logger.debug(`${line} — provisional until the session-start reconcile confirms it`);
+		else logger.debug(line);
+		return { ok: true, sharesOverlayEntry };
 	} catch (err) {
 		// R4：结构校验失败等——不阻断其他实例的注册；失败者不入已注册集，对账自动重试
 		const message = err instanceof Error ? err.message : String(err);
@@ -483,12 +617,20 @@ function registerInstance(pi: ExtensionAPI, registered: Map<string, string>, pla
 			+ "provider-instances.json and the session-start reconcile retries it",
 		);
 		registered.delete(plan.id);
-		return false;
+		queued.delete(plan.id);
+		// 对账期失败：flush 可能已把这份配置注册进表（排队到对账之间 pi 侧条件变化），撤销
+		// 让注册表与已注册集一致；对不在表内的 id 是无副作用的空操作。
+		if (phase === "reconcile") unregisterInstance(pi, registered, plan.id);
+		return { ok: false, sharesOverlayEntry };
 	}
 }
 
-/** 撤销单个实例的注册（删除 / 停用 / 重建前半程共用）。 */
-function unregisterInstance(pi: ExtensionAPI, registered: Map<string, string>, id: string): void {
+/**
+ * 撤销单个实例的注册（删除 / 停用 / 重建前半程共用）。返回被撤销的是否为同 id 实例
+ * （注册表条目与目录投喂共享：目录投喂的注入随之消失，调用方需告知目录投喂桥重灌）。
+ */
+function unregisterInstance(pi: ExtensionAPI, registered: Map<string, RegisteredEntry>, id: string): boolean {
+	const sharesOverlayEntry = registered.get(id)?.sharesOverlayEntry ?? false;
 	try {
 		pi.unregisterProvider(id);
 	} catch (err) {
@@ -496,44 +638,78 @@ function unregisterInstance(pi: ExtensionAPI, registered: Map<string, string>, i
 		logger.error(`unregisterProvider failed for instance ${flattenForLog(id)}: ${flattenForLog(message)} — the pi-side entry may linger until the next reconcile`);
 	}
 	registered.delete(id);
+	return sharesOverlayEntry;
+}
+
+/**
+ * 把同 id 首实例的网关同步给目录投喂桥（共享注册项的模型级改写与原位重建，见
+ * catalog-bridge.syncInstanceGateways）。网关集只取当前在已注册表内的同 id 实例：工厂期
+ * 含排队者（flush 前无从知成败，按成功处理），对账后只剩确认成功的——实例注册失败时
+ * 它的网关随之撤出，目录投喂清单回到 base 端点。overlayBridge 为 null = 无共享注册项。
+ */
+function syncOverlayGateways(
+	overlayBridge: CatalogOverlayBridge | null,
+	desired: Map<string, RegistrationPlan>,
+	registered: Map<string, RegisteredEntry>,
+	touched: readonly string[],
+): void {
+	if (overlayBridge === null) return;
+	const gateways = new Map<string, string>();
+	for (const [id, plan] of desired) {
+		if (plan.id === plan.baseId && plan.gatewayBaseUrl !== undefined && registered.has(id)) {
+			gateways.set(id, plan.gatewayBaseUrl);
+		}
+	}
+	overlayBridge.syncInstanceGateways(gateways, touched);
 }
 
 /**
  * 把已注册集对齐到期望集（对账核心）：消失 / 停用 → unregister；新增 → register；
- * 指纹变化 → unregister + register 重灌（merge 撤不掉旧字段，见头注释）。返回是否有
- * 注册面变化。
+ * 指纹变化 → unregister + register 重灌（merge 撤不掉旧字段，见头注释）；工厂期排队的
+ * 实例在此做 bind 后的确认注册（成败此时才可见）。返回是否有注册面变化，以及被撤销的
+ * 同 id 实例（交目录投喂桥原位重灌）。
  */
 function reconcileTo(
 	pi: ExtensionAPI,
-	registered: Map<string, string>,
+	registered: Map<string, RegisteredEntry>,
+	queued: Set<string>,
 	desired: Map<string, RegistrationPlan>,
-): boolean {
+): { changed: boolean; touched: string[] } {
 	let removed = 0;
 	let rebuilt = 0;
 	let added = 0;
+	let confirmed = 0;
+	const touched: string[] = [];
 	for (const id of [...registered.keys()]) {
 		if (desired.has(id)) continue;
-		unregisterInstance(pi, registered, id);
+		if (unregisterInstance(pi, registered, id)) touched.push(id);
 		removed += 1;
 	}
 	for (const [id, plan] of desired) {
 		const previous = registered.get(id);
-		if (previous === plan.fingerprint) continue;
-		if (previous !== undefined) {
-			unregisterInstance(pi, registered, id);
-			rebuilt += 1;
-		} else {
+		if (previous === undefined) {
 			added += 1;
+		} else if (previous.fingerprint !== plan.fingerprint) {
+			if (unregisterInstance(pi, registered, id)) touched.push(id);
+			rebuilt += 1;
+		} else if (queued.has(id)) {
+			confirmed += 1;
+		} else {
+			continue;
 		}
-		registerInstance(pi, registered, plan);
+		const outcome = registerInstance(pi, registered, queued, plan, "reconcile");
+		// 确认失败的撤销同样清掉共享注册项
+		if (!outcome.ok && outcome.sharesOverlayEntry) touched.push(id);
 	}
-	if (removed + rebuilt + added > 0) {
+	// 排队态只活到首次对账：确认成功的已入表，失败的留待下次对账按新增重试
+	queued.clear();
+	if (removed + rebuilt + added + confirmed > 0) {
 		logger.debug(
-			`instances reconcile: ${added} registered, ${rebuilt} rebuilt, ${removed} unregistered `
-			+ `(${registered.size} active)`,
+			`instances reconcile: ${added} registered, ${rebuilt} rebuilt, ${removed} unregistered, `
+			+ `${confirmed} confirmed after load-time queueing (${registered.size} active)`,
 		);
 	}
-	return removed + rebuilt + added > 0;
+	return { changed: removed + rebuilt + added + confirmed > 0, touched };
 }
 
 // ──────────────────────── 入口 ────────────────────────
@@ -542,7 +718,8 @@ function reconcileTo(
 export type ProviderInstancesBridge = {
 	/**
 	 * 注册对账（session_start 同步调用一次；index.ts 中先于目录投喂对账，顺序理由在
-	 * index.ts）：重读 provider-instances.json 与上次加载差集 → 增量 register /
+	 * index.ts）：先确认工厂期排队的实例（bind 后的注册成败此时才可见，失败者留待下次
+	 * 重试），再重读 provider-instances.json 与上次加载差集 → 增量 register /
 	 * unregister / 重灌。损坏 / 不可读 → 不动作并保持已注册集（已注册实例继续可用，
 	 * R7 同款保守语义；恢复路径 = 文件修复后的下一次 session_start）。返回是否有
 	 * 注册面变化。
@@ -567,19 +744,22 @@ export function injectProviderInstances(
 	const filePath = getProviderInstancesPath(dataDir);
 	/** 附加段模型源（模板 ⊕ 远程元数据读侧）：构造零 IO，只在有附加段实例时才读域缓存。 */
 	const taijiExtra = createTaijiExtraModelSource(dataDir);
-	/** 已注册实例 id → 注册面指纹（对账差集的比较基准）。 */
-	const registered = new Map<string, string>();
+	/** 已注册实例 id → 指纹（对账差集的比较基准）。 */
+	const registered = new Map<string, RegisteredEntry>();
+	/** 工厂期排队、尚未经对账确认的实例 id（见头注释「工厂期注册是暂定的」）。 */
+	const queued = new Set<string>();
 
 	const read = readInstancesFile(filePath);
 	if (read.status === "corrupt" || read.status === "unreadable") {
 		logReadFailure(read, filePath);
 	} else if (read.status === "ok") {
 		const { desired, skipped, disabled } = computeDesired(read.instances, overlayBridge, taijiExtra);
-		for (const plan of desired.values()) registerInstance(pi, registered, plan);
+		for (const plan of desired.values()) registerInstance(pi, registered, queued, plan, "factory");
 		logger.debug(
-			`instances bridge loaded from ${filePath}: ${registered.size} registered, `
+			`instances bridge loaded from ${filePath}: ${registered.size} queued, `
 			+ `${skipped} skipped, ${disabled} disabled, ${read.instances.length} entries`,
 		);
+		syncOverlayGateways(overlayBridge, desired, registered, []);
 	}
 	// absent：零实例常态，安静（R2）
 
@@ -594,7 +774,9 @@ export function injectProviderInstances(
 			const { desired } = pass.status === "ok"
 				? computeDesired(pass.instances, overlayBridge, taijiExtra)
 				: { desired: new Map<string, RegistrationPlan>() };
-			return reconcileTo(pi, registered, desired);
+			const { changed, touched } = reconcileTo(pi, registered, queued, desired);
+			syncOverlayGateways(overlayBridge, desired, registered, touched);
+			return changed;
 		},
 	};
 }

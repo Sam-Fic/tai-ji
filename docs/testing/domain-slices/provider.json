@@ -65,6 +65,7 @@
     "packages/runtime/src/services/__tests__/provider-extra-model-sync.test.ts",
     "packages/runtime/src/services/__tests__/provider-extras-store.test.ts",
     "packages/runtime/src/services/__tests__/provider-importer-bundle.test.ts",
+    "packages/runtime/src/services/__tests__/provider-instance-read-side.test.ts",
     "packages/runtime/src/services/__tests__/provider-instances-service.test.ts",
     "packages/runtime/src/services/__tests__/provider-instances-store.test.ts",
     "packages/runtime/src/services/__tests__/provider-write-fields.test.ts",

@@ -27,6 +27,20 @@
  *   同一份单拍计算作为后缀实例的模型源——两桥共用 R1 门与 session_start 对账拍，
  *   单点约束不变（C-ext-32，包粒度白名单）。
  *
+ * 同 id 首实例与目录投喂**共享同一个注册项**（pi 的 registerProvider 对同 id 做
+ * defined-over-undefined merge）。共享带来两条本桥必须承担的职责（入口
+ * `syncInstanceGateways`，由实例桥在工厂期与每次对账后调用）：
+ * - **实例网关的模型级改写**：同 id 首实例配了网关（provider-instances.json 的
+ *   baseUrl）而本桥已为该 id 注入显式清单时，pi 的扩展注册路是模型级 baseUrl 优先
+ *   （extensionModelFromDefinition），清单条目自带的 base 端点会压过实例的 provider 级
+ *   网关——请求打回 base 原端点，而凭据仍是实例网关 key。故本桥对带网关的 id 在注册与
+ *   钩子发布时逐条把模型 baseUrl 改写为网关（withGatewayBaseUrl，与后缀实例 / 附加段
+ *   实例的显式携带同一改写点）。本桥未注入该 id 时无显式清单，pi 对继承模型整体改写，
+ *   provider 级网关自行生效，本桥无需参与；
+ * - **被实例侧撤销后的原位重建**：实例桥对同 id 实例的 unregister 会连本桥的注入一起
+ *   清掉，而本桥的已注册集仍记着它、对账会跳过——实例桥把被撤销的同 id 经 touched
+ *   入参告知，本桥据此重灌（两步同拍完成，无中间观察窗）。
+ *
  * 失败路径映射（设计 §3.1 R1-R7，全部 fail-safe 降级不抛错）：
  * - R1 无 `TAIJI_AGENT_DATA_DIR`（原生 pi 用户）→ 入口返回 null，零文件访问、零注册；
  * - R2 缓存缺失记 debug / 损坏或不可读记 warn，两分支都按 never-seen 跳过注入；文件
@@ -174,6 +188,12 @@ type BridgeState = {
   registered: Set<string>;
   /** 上次成功计算的 mtime 戳与结果；null = 尚未计算过。 */
   cache: { stamp: CacheStamp; results: Map<string, ComputeInjectionSetResult> } | null;
+  /**
+   * 同 id 首实例的网关（base id → 实例 baseUrl），实例桥经 syncInstanceGateways 维护。
+   * 注册与钩子发布时对该 id 的清单逐条改写模型 baseUrl（理由见头注释「同 id 首实例与
+   * 目录投喂共享同一个注册项」段）。
+   */
+  instanceGateways: Map<string, string>;
 };
 
 /**
@@ -261,9 +281,29 @@ function runPass(state: BridgeState): PassOutcome {
  * 全字段经组合后保留，唯一规范化是 headers 恒 undefined）。缺 `api`/`baseUrl`
  * 的条目已在判据层按 R3 滤掉，其余字段完整性属上游目录数据的责任——本层不发明
  * 缺省值（凭空补的 contextWindow/maxTokens 比缺字段更危险）。
+ *
+ * gatewayBaseUrl 非空时逐条改写模型 baseUrl（withGatewayBaseUrl）——同 id 首实例的网关
+ * 在本桥显式清单上的落点。
  */
-function toProviderModels(models: OverlayModel[]): ProviderModelConfig[] {
-  return models as ProviderModelConfig[];
+function toProviderModels(models: OverlayModel[], gatewayBaseUrl: string | undefined): ProviderModelConfig[] {
+	return withGatewayBaseUrl(models as ProviderModelConfig[], gatewayBaseUrl);
+}
+
+/**
+ * 实例网关的**模型级注入**（实例桥三条显式携带路与本桥的同 id 清单共用的唯一改写点）。
+ *
+ * 为什么必须逐条改写：pi 的扩展注册路取 `definition.baseUrl ?? config.baseUrl`
+ * （provider-composer.js extensionModelFromDefinition）——模型级优先于 provider 级。显式
+ * 携带的清单条目自带 base 端点（内置目录 / 模板快照 / 目录投喂条目条条带 baseUrl），
+ * 只把网关挂在 provider 级对请求不生效：请求打回 base 原端点，而凭据仍是实例网关 key。
+ * gatewayBaseUrl 为 undefined（实例未配网关）时原样返回。
+ */
+export function withGatewayBaseUrl<T extends { baseUrl?: string }>(
+	models: readonly T[],
+	gatewayBaseUrl: string | undefined,
+): T[] {
+	if (gatewayBaseUrl === undefined) return models as T[];
+	return models.map(model => ({ ...model, baseUrl: gatewayBaseUrl }));
 }
 
 // ──────────────────────── refreshModels 钩子 ────────────────────────
@@ -297,7 +337,7 @@ function makeRefreshModels(state: BridgeState, providerId: string): RefreshModel
         `catalog overlay revoked for ${providerId}: state=${result.state} — returning the builtin baseline`,
       );
     }
-    return toProviderModels(result.models);
+    return toProviderModels(result.models, state.instanceGateways.get(providerId));
   };
 }
 
@@ -324,14 +364,14 @@ function registerFreshProvider(
   }
   try {
     pi.registerProvider(providerId, {
-      models: toProviderModels(result.models),
+      models: toProviderModels(result.models, state.instanceGateways.get(providerId)),
       // 断言理由见 `RefreshModelsFn` 的类型注释：pi 声明不收 undefined，实装收（R7 靠它）
       refreshModels: makeRefreshModels(state, providerId) as ProviderConfig["refreshModels"],
     });
     state.registered.add(providerId);
     logger.debug(
       `catalog overlay injected for ${providerId}: ${result.models.length} models `
-      + "(builtin baseline ⊕ cache, state=fresh)",
+      + `(builtin baseline ⊕ cache, state=fresh${state.instanceGateways.has(providerId) ? ", model baseUrl rewritten to the instance gateway" : ""})`,
     );
     return true;
   } catch (err) {
@@ -397,6 +437,18 @@ export type CatalogOverlayBridge = {
    * undefined 保留当前注入）。零网络：与钩子同一条 mtime 短路单拍计算路。
    */
   baseModels(providerId: string): ProviderModelConfig[] | null;
+
+  /**
+   * 同步同 id 首实例的网关，并在需要时原位重灌（实例桥在工厂期与每次对账后调用）。
+   *
+   * gateways = 当前「id === instanceOf 且配了网关」的实例集（base id → 网关）；touched =
+   * 实例桥本次撤销过的同 id（共享注册项被整体清掉，本桥的注入随之消失）。对「网关有
+   * 变化」∪ touched 的 id：本桥已注册且当前 fresh → 以新网关重灌（registerProvider 的
+   * merge 保留同 id 实例已注册的凭据 / provider 级字段）；未注册的只记录网关，待本桥
+   * 对账补注册时自然带上（「工厂期 expired / never-seen → 运行中变 fresh」的跃迁不会
+   * 丢网关）。read-failed 拍不重灌：读取层已记 warn，钩子按 R7 保留当前注入。
+   */
+  syncInstanceGateways(gateways: ReadonlyMap<string, string>, touched: Iterable<string>): void;
 };
 
 /**
@@ -414,7 +466,13 @@ export function injectCatalogOverlay(pi: ExtensionAPI): CatalogOverlayBridge | n
   const taijiPath = getTaijiOverlayCachePath();
   if (taijiPath === null) return null; // R1：原生 pi 用户的 pass-through 设计态
   const storePath = getPiStorePath();
-  const state: BridgeState = { taijiPath, storePath, registered: new Set(), cache: null };
+  const state: BridgeState = {
+    taijiPath,
+    storePath,
+    registered: new Set(),
+    cache: null,
+    instanceGateways: new Map(),
+  };
 
   const outcome = runPass(state);
   // R2 的损坏/不可读分支（read-failed）：本次不注入——没有已注入的集合可保。对账入口
@@ -434,7 +492,28 @@ export function injectCatalogOverlay(pi: ExtensionAPI): CatalogOverlayBridge | n
       // 计算集恒含「缓存键 ∪ 已注册」；查询两者之外的 id（实例桥指向了目录投喂从未
       // 见过的 provider）属合法查询，按无注入返回（调用方退化内置快照）。
       const result = pass.results.get(providerId);
-      return result === undefined ? null : toProviderModels(result.models);
+      return result === undefined ? null : toProviderModels(result.models, undefined);
+    },
+    syncInstanceGateways: (gateways, touched): void => {
+      // 重灌范围 = 网关有变化的 id ∪ 被实例侧撤销的同 id（网关未变但共享注册项已被清空）
+      const stale = new Set(touched);
+      for (const [providerId, gateway] of state.instanceGateways) {
+        if (gateways.get(providerId) !== gateway) stale.add(providerId);
+      }
+      for (const [providerId, gateway] of gateways) {
+        if (state.instanceGateways.get(providerId) !== gateway) stale.add(providerId);
+      }
+      state.instanceGateways = new Map(gateways);
+      if (stale.size === 0) return;
+      const pass = runPass(state);
+      if (pass.status === "read-failed") return;
+      for (const providerId of stale) {
+        // 未注册的 id 无注入可重灌；非 fresh 态由对账按 R5/R6 处置（已注册者钩子回基线）
+        if (!state.registered.has(providerId)) continue;
+        const result = pass.results.get(providerId);
+        if (result === undefined || result.state !== "fresh") continue;
+        registerFreshProvider(pi, state, providerId, result);
+      }
     },
   };
 }

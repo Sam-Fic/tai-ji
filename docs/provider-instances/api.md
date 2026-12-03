@@ -98,14 +98,22 @@ Schema（字段注释写「为什么是这条」）：
                                    // 模型源路由才可单跳判定（模型源 = instanceOf 的 base 定义，G8）
       "name": "Anthropic 工作",    // 展示名；缺省 = base 模板名 + 实例后缀；仅展示，不参与身份判定
       "baseUrl": "...",            // 可选网关端点；缺省继承 base 定义（pi 内置端点/模板值）——与 custom provider
-                                   // 的 baseUrl 语义对齐，用户多账号场景常配不同网关
+                                   // 的 baseUrl 语义对齐，用户多账号场景常配不同网关；全空白视同未配置。
+                                   // 生效落点 = 模型级：pi 扩展注册路取「模型级 baseUrl ?? provider 级」，显式携带的
+                                   // 清单（后缀实例 / 附加段实例）条条自带 base 端点——实例桥对清单逐条改写为网关；
+                                   // 同 id 首实例继承内置定义时 provider 级网关直接生效，目录投喂已为该 id 注入
+                                   // 显式清单时由目录投喂桥做同一改写（两桥共享同一个注册项）
       "apiKey": "...",             // 实例凭据唯一落点（G3/D-2）；明文字面量；$ENV 模板原样透传（pi 侧展开，
-                                   // 与 pi catalog 凭据同语义，上游 F3）；`!` 前缀创建即拒（design 开关表 R12）
+                                   // 与 pi catalog 凭据同语义，上游 F3）——模板引用的环境变量由 runtime spawn pi
+                                   // 时按引用名放行进 pi 子进程 env（出站白名单之外按名放行，不在白名单内的变量
+                                   // 到不了 pi 就展开失败）；`!` 前缀（command 形态）写侧创建 / 更新即拒，读侧
+                                   // （pi 侧实例桥、runtime 凭据判定）同样拒绝（design 开关表 R12）
       "headers": { },              // 可选：模型级/provider 级自定义请求头透传（pi ProviderConfigInput.headers，
                                    // 上游 F3 字段域；网关自定义头场景）
       "authHeader": false,         // 可选：凭据走 Authorization 头形态透传（同上 F3 字段域）
       "models": [ ],               // 可选 override 预留位：一期添加流不产生、读侧宽容支持（存在即整表覆盖该实例
-                                   // 模型集）；裁剪 UI 不做（design 显式不做表）；字段保留只为前向兼容
+                                   // 模型集——pi 侧实例桥、runtime provider 列表实例行、默认模型有效性裁定
+                                   // 三处同一判定）；裁剪 UI 不做（design 显式不做表）；字段保留只为前向兼容
       "enabled": true              // 缺省 true；false = 注册层过滤不注册进 pi，定义与凭据保留（design 开关表 R1）
     }
   ]
@@ -133,9 +141,9 @@ catalog-bridge.ts:28-41）：
 
 | 挂点 | 职责边界（含降级行为） |
 |---|---|
-| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）+ refreshModels 钩子跟随；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
-| session_start 注册对账（reconcile，catalog-bridge 既有机制） | 对「工厂期未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同点触发零网络刷新（既有 provider-live-sync 加载时同步） |
-| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
+| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）⊕ 内置目录的图像 / 分类器模型 + base 的 classify / generateImages 委托（按模型 api，凭据仍按实例 id 解析）+ refreshModels 钩子跟随；实例网关 baseUrl 逐条改写到清单模型级（同 id 首实例的网关经目录投喂桥改写其共享注册项上的清单）；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；`!` 前缀（command 形态）凭据读侧拒绝——该实例不注册 + error 日志含恢复动作（开关表 R12，不执行 shell）；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）。工厂期注册是**暂定的**：pi 加载期的 registerProvider 只入 pending 队列不校验，桥此时只记「已排队」，成败到 session_start 对账才可见；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
+| session_start 注册对账（reconcile，catalog-bridge 既有机制） | 先对工厂期排队的实例做 bind 后的确认注册（registerProvider 此时同步校验；flush 期结构错的实例在此重试，确认失败即从已注册集剔除并撤销、error 日志含 pi 原文与恢复动作），再对「未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同 id 首实例被撤销 / 重建时通知目录投喂桥原位重灌其共享注册项上的清单（目录对账自身的已注册集仍记着该 id、会跳过）；同点触发零网络刷新（既有 provider-live-sync 加载时同步） |
+| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集，含图像 / 分类器模型，逐条带实例网关）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
 
 路径推导与 fail-safe：读侧入口判 `TAIJI_AGENT_DATA_DIR`（R1 形态：无该变量 = 原生 pi 用户 → 零文件访问、
 零注册，catalog-bridge.ts:29 同型）；同步读 API（工厂期同步工厂体内约束，catalog-bridge 同款，头注释

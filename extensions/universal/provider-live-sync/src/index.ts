@@ -37,7 +37,9 @@
  * 文件）。注册与 session_start 对账实装在 `src/instances-bridge.ts`（C-ext-32 单点：
  * 注册只发生在 provider-live-sync 包内）；对账先实例后目录——同 id 首实例与目录投喂
  * 共享注册表条目（merge 后同键），实例侧的 unregister 会连目录投喂的注入一起清掉，
- * 随后的目录对账原位重建，两步同拍完成无中间观察窗。
+ * 实例桥把被撤销的同 id 经 `overlayBridge.syncInstanceGateways` 交给目录投喂桥原位
+ * 重灌（目录对账自身的已注册集仍记着该 id、会跳过），同一步内完成无中间观察窗。
+ * 工厂期的实例注册只是排队（pi 加载期不校验），成败在 session_start 对账确认。
  *
  * 安全护栏：models.json 缺失（读出 ENOENT）时**跳过刷新**——refresh 会重读磁盘、
  * 以「无 override 的空配置」重建可用集合，配置源缺失窗口内刷新会把一次坏写放大成

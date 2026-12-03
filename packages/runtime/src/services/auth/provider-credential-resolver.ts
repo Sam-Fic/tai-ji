@@ -33,6 +33,8 @@ import type { IProviderCredentialResolver, ProviderCredentialKind, ResolvedProvi
 import type { AuthService } from './auth-service.js'
 import type { AuthStorage, Credential } from './auth-storage.js'
 import type { ProviderInstance } from '@taiji/shared'
+import { parseConfigValueTemplate, resolveConfigValueTemplate } from '@zhushanwen/pi-rpc'
+import { isCommandCredentialValue, hasUsableInstanceApiKey } from '../provider-catalog.js'
 import builtinData from '../../generated/builtin-providers.json'
 
 /** 凭据源标识（与接口返回的 source 同域）。 */
@@ -82,13 +84,8 @@ export interface ProviderCredentialResolverDeps {
   instances?: { listSync(): ProviderInstance[] }
 }
 
-const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
-
-/** `$` 之后的引用前缀长度：`$$` / `$!` 转义对与 `${` 花括号引用都是 2 个字符。 */
-const DOLLAR_PREFIX_LENGTH = 2
-
 /**
- * 单点环境变量取值（与 pi resolve-config-value.js:71-73 resolveEnvConfigValue 同语义）：
+ * 单点环境变量取值（与 pi resolve-config-value.js resolveEnvConfigValue 同语义）：
  * credential.env 优先，其次 process.env，都没有返回 undefined。
  */
 function resolveEnvValue(name: string, env?: Record<string, string>): string | undefined {
@@ -96,55 +93,13 @@ function resolveEnvValue(name: string, env?: Record<string, string>): string | u
 }
 
 /**
- * `$ENV_VAR` / `${ENV_VAR}` 模板展开（pi resolve-config-value.js:83-95 resolveTemplate 同语义）：
+ * `$ENV_VAR` / `${ENV_VAR}` 模板展开（pi resolve-config-value.js resolveTemplate 同语义）：
  * `$$` 转义字面 `$`、`$!` 转义字面 `!`、任一引用未定义则整值 undefined（pi 同：凭据不可用）。
+ * 语法解析与展开算法取自 @zhushanwen/pi-rpc config-value-template（pi resolve-config-value.js
+ * 的镜像单源）——spawn 出站 env 的实例凭据引用名收集用同一份解析，两侧语法不会漂移。
  */
 function resolveTemplate(template: string, env?: Record<string, string>): string | undefined {
-  let resolved = ''
-  let index = 0
-  while (index < template.length) {
-    const dollarIndex = template.indexOf('$', index)
-    if (dollarIndex < 0) {
-      resolved += template.slice(index)
-      break
-    }
-    resolved += template.slice(index, dollarIndex)
-    const nextChar = template[dollarIndex + 1]
-    if (nextChar === '$' || nextChar === '!') {
-      resolved += nextChar
-      index = dollarIndex + DOLLAR_PREFIX_LENGTH
-      continue
-    }
-    if (nextChar === '{') {
-      const endIndex = template.indexOf('}', dollarIndex + DOLLAR_PREFIX_LENGTH)
-      if (endIndex < 0) {
-        resolved += '$'
-        index = dollarIndex + 1
-        continue
-      }
-      const name = template.slice(dollarIndex + DOLLAR_PREFIX_LENGTH, endIndex)
-      if (!ENV_VAR_NAME_RE.test(name)) {
-        resolved += template.slice(dollarIndex, endIndex + 1)
-      } else {
-        const value = resolveEnvValue(name, env)
-        if (value === undefined) return undefined
-        resolved += value
-      }
-      index = endIndex + 1
-      continue
-    }
-    const match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(template.slice(dollarIndex + 1))
-    if (match) {
-      const value = resolveEnvValue(match[0], env)
-      if (value === undefined) return undefined
-      resolved += value
-      index = dollarIndex + 1 + match[0].length
-      continue
-    }
-    resolved += '$'
-    index = dollarIndex + 1
-  }
-  return resolved
+  return resolveConfigValueTemplate(parseConfigValueTemplate(template), name => resolveEnvValue(name, env))
 }
 
 /**
@@ -154,7 +109,7 @@ function resolveTemplate(template: string, env?: Record<string, string>): string
  * undefined（任一 env 引用未定义）→ { unsupported: 'unresolved-env' }。其余返回明文。
  */
 function resolveCredentialValue(config: string, env?: Record<string, string>): string | { unsupported: UnsupportedCredentialForm } {
-  if (config.startsWith('!')) return { unsupported: 'command' }
+  if (isCommandCredentialValue(config)) return { unsupported: 'command' }
   const resolved = resolveTemplate(config, env)
   return resolved === undefined ? { unsupported: 'unresolved-env' } : resolved
 }
@@ -248,16 +203,22 @@ function toReadKeyOutcome(
  * 「实例源只对 kind='instance' 的 id 生效」的读侧形态）。
  * `$ENV` 展开与 models.json 源同语义（resolveCredentialValue：不执行 shell、未定义
  * env 引用返 unsupported 不降级低优先源）。
+ *
+ * command 形态（`!` 前缀）在实例源是**非法凭据**而非「暂不支持」：R12 只许明文与
+ * `$ENV` 模板，写侧拒绝创建；读侧（手改 / 同步落盘的条目）同一不变量——同步存在性
+ * 判定与批量清单都不把它算作凭据（设置页不显示已配置、不作默认模型候选、zcode 镜像
+ * 不取），与 pi 侧实例桥的读侧拒绝（不注册）同一判定。回显仍返回原值，用户能在设置页
+ * 看到问题字段；保存时被写侧拒绝并给出原因。
  */
 function createInstancesSource(deps: ProviderCredentialResolverDeps): CredentialSource {
   return {
     id: 'instances',
-    hasSync: (providerId) => deps.instances?.listSync().some(i => i.id === providerId && isUsableApiKey(i.apiKey)) ?? false,
+    hasSync: (providerId) => deps.instances?.listSync().some(i => i.id === providerId && hasUsableInstanceApiKey(i.apiKey)) ?? false,
     listIdsSync: () => {
       // 批量形态单次读（B3 先例：N 个 provider 不做 N 次读盘）
       const ids = new Set<string>()
       for (const instance of deps.instances?.listSync() ?? []) {
-        if (isUsableApiKey(instance.apiKey)) ids.add(instance.id)
+        if (hasUsableInstanceApiKey(instance.apiKey)) ids.add(instance.id)
       }
       return ids
     },

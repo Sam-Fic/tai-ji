@@ -64,5 +64,14 @@ export type { PromptImageAttachment, UiResponseShape } from './commands.ts'
 export { killPiProcess, KillSignalError } from './kill-chain.ts'
 export type { KillableChild, KillOutcome } from './kill-chain.ts'
 
-export { buildPiOutboundEnv } from './env.ts'
+export { buildPiOutboundEnv, readInstanceCredentialEnvNames } from './env.ts'
 export type { BuildChildEnvFn, PiOutboundEnvOptions } from './env.ts'
+
+export {
+  parseConfigValueTemplate,
+  resolveConfigValueTemplate,
+  collectConfigValueEnvNames,
+  isCommandConfigValue,
+  instanceCredentialEnvNames,
+} from './config-value-template.ts'
+export type { ConfigValueTemplatePart } from './config-value-template.ts'

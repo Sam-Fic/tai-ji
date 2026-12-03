@@ -368,6 +368,7 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
     const result = toRegistrationPlan({ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }, null, memoryTaijiExtraSource().source)
     expect(result).toEqual({
       status: 'skipped',
+      level: 'warn',
       reason: 'instanceOf "no-such-base" is neither a pi builtin catalog member nor a taijiExtra template — there is no base model set to register',
     })
   })

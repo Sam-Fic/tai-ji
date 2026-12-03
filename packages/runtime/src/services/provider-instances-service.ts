@@ -26,7 +26,7 @@
 import { AGGREGATION_PROVIDER_ID, type ProviderId, type ProviderInstance } from '@taiji/shared'
 import type { IConfigStore } from './ports/config.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
-import { isCatalogProvider } from './provider-catalog.js'
+import { isCatalogProvider, isCommandCredentialValue } from './provider-catalog.js'
 import { isWellFormedInstanceId } from './provider-instances-store.js'
 import {
   cleanAuthCredential,
@@ -133,12 +133,14 @@ function findBuiltinTemplate(baseId: string): { id: string; name?: string; authM
 /**
  * 实例凭据形态校验（R12 + C1-7）：只收明文与 $ENV 模板二元形态。
  * - `!` 前缀（command 形态）拒绝：不向 pi 注入 shell 执行通道（taiji 侧「不执行 shell」
- *   既有红线，provider-credential-resolver RT-7#4 同源）；
+ *   既有红线，provider-credential-resolver RT-7#4 同源）。判定取 provider-catalog 的
+ *   isCommandCredentialValue——与读侧（凭据 resolver / listProviders / 默认模型裁定）同一
+ *   单点：R12 是注册面不变量，写侧与读侧各写一份就会在文件条目上分叉；
  * - `$$` / `$!` 转义对拒绝（C1-7 建议：保持「明文或 $ENV 模板」二元判定）。
  * 返回 undefined = 合法；返回 string = 结构化拒绝原因。
  */
 export function validateInstanceApiKey(apiKey: string): string | undefined {
-  if (apiKey.startsWith('!')) {
+  if (isCommandCredentialValue(apiKey)) {
     return '实例凭据不支持 ! 前缀（command 形态）——实例凭据只支持明文或 $ENV 模板'
   }
   if (apiKey.includes('$$') || apiKey.includes('$!')) {

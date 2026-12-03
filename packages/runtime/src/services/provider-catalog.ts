@@ -10,7 +10,8 @@
  * 收拢到本模块 getMergedCatalogModels 单点，展示与校验都从它取合并视图。
  */
 import builtinData from '../generated/builtin-providers.json'
-import type { BuiltinProviderTemplate } from '@taiji/shared'
+import { isCommandConfigValue } from '@zhushanwen/pi-rpc'
+import type { BuiltinProviderTemplate, ProviderInstance } from '@taiji/shared'
 import {
   getCatalogOverlayState,
   isTaijiExtraProvider,
@@ -57,6 +58,44 @@ export function isCatalogProvider(providerId: string): boolean {
 export function deriveEnabled(providerId: string, enabledModels: string[] | undefined): boolean {
   if (enabledModels == null || enabledModels.length === 0) return true
   return enabledModels.some(p => p === `${providerId}/*` || p.startsWith(`${providerId}/`))
+}
+
+// ── provider 实例读侧判据（provider-instances 设计）──────────────────────────
+//
+// 三条判据是写侧（provider-instances-service）与读侧（凭据 resolver / listProviders /
+// 默认模型裁定）共用的单点：读侧与写侧各写一份就会在「手改 / 同步落盘的条目」上分叉
+// （写侧拒绝的形态读侧照常生效）。pi 侧实例桥不能 import runtime，是它们的字面量镜像。
+
+/**
+ * command 形态判定（`!` 前缀）。凭据只许明文或 `$ENV` 模板（开关表 R12）：command 形态
+ * 等于向 pi 注入 shell 执行通道，taiji 侧也不执行 shell。形态的定义是 pi 的配置值语法
+ * （`!` 前缀 = 待执行命令，不是模板）——判定取 pi-rpc 的镜像单源 isCommandConfigValue，
+ * 不另写一份「什么叫 command 形态」。
+ */
+export function isCommandCredentialValue(apiKey: unknown): boolean {
+  return isCommandConfigValue(apiKey)
+}
+
+/**
+ * 实例是否持有可用凭据：非空字符串且非 command 形态。'' 是 schema 违规值，等同无凭据。
+ */
+export function hasUsableInstanceApiKey(apiKey: unknown): boolean {
+  return typeof apiKey === 'string' && apiKey !== '' && !isCommandCredentialValue(apiKey)
+}
+
+/**
+ * 实例 models override 的读侧判定（api.md 存储节「存在即整表覆盖该实例模型集」）：
+ * 非空数组 = 生效清单；缺失 / 空数组 / 非数组 = undefined（缺省，继承 base 模型集）。
+ *
+ * 读侧有两处（设置页 provider 列表、默认模型有效性裁定），pi 侧实例桥是第三处——三处
+ * 必须同一判定，否则设置页显示 16 个 base 模型而 pi 只认 override 的 1 个（展示可见 ≠
+ * 执行可用）。
+ */
+export function readInstanceModelOverride(
+  instance: Pick<ProviderInstance, 'models'>,
+): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(instance.models) || instance.models.length === 0) return undefined
+  return instance.models
 }
 
 // ── 「快照 ⊕ overlay」合并视图单真相（D4）────────────────────────
