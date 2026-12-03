@@ -332,3 +332,16 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | D-30（生长期 core 复核修订 2026-12-02） | F-C7 追加真实 runtime cursor reply → core store 集成探针，覆盖 pathVersion/watermark/ordinal 的生产契约 |
 | D-31（生长期 verify 前置裁决 2026-12-02） | live user key 由 delivery 提交侧按内容摘要队列提供；重载 key 由 `taiji.client-msg-id` 提供；identity-bind 在 verify 先停写/停注册，retire 再删文件 |
 | D-32（生长期 verify 范围补核 2026-12-02） | 任务根增补 `packages/renderer/src/components/sidebar/SessionItem.vue`，供 F-I1 按 session id 稳定激活 |
+
+### 编号对照
+
+本文出现的深评轮次编号与流程编号按下列含义解码。深评角色 D1～D5 的分工定义在 `sources.md` §五与 tree-plant `reference/dispatch.md`（设计 D1 / 论据核实 D2 / 攻击 D3 / 定向复审 D4 / 条件补核 D5）；其余编号家族（FL / V / E / PR / INF / C / F case 前缀 / D-NN 修订条目等）的完整对照见 `design.md`「编号对照」节，此处不重复。
+
+| 编号 | 含义 |
+|---|---|
+| D1 | 深评角色 1：设计深评——设计文稿首读，「亲核」行号登记的执行者（design.md 头注「亲核 = D1 本次读过该行」；V-17 行「D1 记 32」= D1 轮登记的对账表数据行数） |
+| D2 | 深评角色 2：论据核实——接口 / 环境 / 前提三簇事实核查的执行轮，结论汇总即本文正典（§1～§3），处置修订落 design.md「修订记录」D-01～D-23；「D2 环境簇实测」= 该轮环境簇的实测结论（分册 environment §1） |
+| D3 | 深评角色 3：攻击——九类缺陷清单对抗检查的执行轮（本文正文无直接引用，列全家族便于解码） |
+| D4 | 深评角色 4：定向复审——按攻击发现做定向复核的执行轮（同上，列全家族） |
+| D5 | 深评角色 5：条件补核——触发条件成立时才做的补核裁决（范围补核 / 任务根外文件授权 / 未覆盖项回补）；本文 INF 行「D5 条件补核」与 design.md 修订记录 D-25 / D-33 / D-34 的范围补核同属此环节 |
+| D6-4 | 非本运行编号：历史 `wave:perf-w20` 的缺陷编号，仅作为 `trace-sync.ts` 源码注释的引用原文出现在核实行（§6 前提簇；PR-04 的 fallback 先例），与本运行深评轮次无关 |

@@ -12,6 +12,7 @@ import { TailReader, type TailReaderDeps, type TailReaderSnapshot } from '../tai
 import { TailReaderRegistry } from '../tail-reader-registry.js'
 import { FileLogService } from '../file-log-service.js'
 import { initializeTailFile, scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '../tail-reader-file.js'
+import { scanTailFileChunk } from '../tail-reader-scan.js'
 import { buildFileLogSnapshotView } from '../file-log-service.js'
 import { readSegmentsSidecarSync } from '../tail-reader-snapshot.js'
 import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES } from '../chat-log-budgets.js'
@@ -249,6 +250,43 @@ describe('prune wave2 · A1-3 history / logDump 入口在场判定', () => {
   })
 })
 
+describe('prune wave2 · PRUNE6-2 零工作拍不落采样行', () => {
+  it('会话文件未建立（初始化不成立）的拍不落采样行；首个可核对拍消费 pending 旗标并落行（F-N1 空闲拍不变量）', () => {
+    // 缺陷形态（prune final 轮实测定时）：首 prompt 前 history/subscribe 的 checkIdentity 在
+    // 文件未建时置 pending 旗标，随后零工作事件拍采样 identityRequested=true 落行——采样流
+    // 「空闲拍 identityRequested=false」不变量被污染（F-N1 idle 断言红）。修复口径：采样行
+    // 只记实际执行了文件侧工作的拍；旗标延迟语义保留（B5-4/S3「能核对才裁决」）。
+    const missingFile = join(root, 'not-yet.jsonl')
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const sampleLines = (): number => debugSpy.mock.calls.filter((call) => String(call[0]).includes('[tail-reader] sample')).length
+    const reader = new TailReader('66666666-6666-4666-8666-666666666666', {
+      resolveFile: () => missingFile,
+      send: () => {},
+      instance: 'prune6-2-test',
+      isActive: () => true,
+    })
+    // 文件未建：显式身份核对置旗标 → tick 零工作 → 不落采样行
+    reader.snapshot({ checkIdentity: true })
+    reader.tick()
+    reader.tick()
+    expect(sampleLines()).toBe(0)
+    // 文件落盘：首个可核对拍消费旗标（identityRequested=true 且 bytes>0 落行），零工作旗标不再泄漏
+    writeFileSync(missingFile, line(headerLine('66666666-6666-4666-8666-666666666666')))
+    reader.tick()
+    const samples = debugSpy.mock.calls.filter((call) => String(call[0]).includes('[tail-reader] sample')).map((call) => JSON.parse(String(call[1]) ?? '{}') as { identityRequested?: boolean; bytes?: number })
+    expect(samples.length).toBe(1)
+    expect(samples[0]!.identityRequested).toBe(true)
+    expect(samples[0]!.bytes).toBeGreaterThan(0)
+    // 后续空闲拍：旗标已消费，照常落行且 identityRequested=false（空闲拍不变量恢复）
+    reader.tick()
+    const idleSamples = debugSpy.mock.calls.filter((call) => String(call[0]).includes('[tail-reader] sample')).map((call) => JSON.parse(String(call[1]) ?? '{}') as { identityRequested?: boolean; bytes?: number })
+    expect(idleSamples.length).toBe(2)
+    expect(idleSamples[1]!.identityRequested).toBe(false)
+    expect(idleSamples[1]!.bytes).toBe(0)
+    debugSpy.mockRestore()
+  })
+})
+
 describe('prune wave2 · A2-2 client.ack 在场判定', () => {
   it('未订阅连接的 ack 不建背压簿记；订阅连接的 ack 照常', () => {
     const bus = new MessageBus()
@@ -341,6 +379,79 @@ describe('prune wave2 · A2-4 快照 fileChanges 预算 + 确认回收', () => {
     expect(internals.fileChanges.size).toBe(1)
     expect(advanced.notices.map((record) => record.key)).toEqual(['n-window'])
     expect(advanced.fileChanges.length).toBe(1)
+  })
+
+  it('[PRUNE6-1-GUARD] 未锚定记录（afterOrdinal=-1，首 prompt 的 notice 形态）不回收：确认前沿推进 + 默认装配后仍随快照携带（F-T1/F-R3）', () => {
+    // 缺陷形态（prune final 轮实测定时）：notice 在尾读器首拍前发布（发送前水位 = -1，
+    // send 侧 enricher 注入），两条件版 ① 对 -1 恒真（-1 ≤ 确认前沿）② 恒满足（-1 < 任何
+    // windowStartOrdinal ≥ 0）→ 首个默认装配即回收。该记录只经 live 帧投递过一次、没有
+    // 快照会再携带它，切回快照随即丢行——破对账表「同 runtime 生命周期可得」与 F-T1/F-R3。
+    // 修复口径：①「已文件确认」要求真锚点（afterOrdinal ≥ 0），未锚定记录不回收。
+    const file = join(root, 'prune6-1.jsonl')
+    const { reader } = makeReader(file)
+    // 首拍前观察（与 send 后 publish 的真实时序同构：watermark 仍 -1）
+    reader.observeFrame({ type: 'message.notice', payload: { key: 'n-unanchored', kind: 'skill', details: { reason: 'skill_missing' } } } as never)
+    const internals = reader as unknown as { notices: Map<string, { afterOrdinal: number }> }
+    expect(internals.notices.get('n-unanchored')!.afterOrdinal).toBe(-1)
+    reader.tick()
+    // 确认前沿推进（custom 行直通确认）后默认装配：未锚定记录必须仍在册、仍随快照携带
+    appendFileSync(file, line({ type: 'custom', customType: 'prune.attack', data: {}, id: 'c1', parentId: null, timestamp: 't' }))
+    reader.tick()
+    const first = reader.snapshot()
+    expect(first.notices.map((record) => record.key)).toEqual(['n-unanchored'])
+    expect(internals.notices.size).toBe(1)
+    // 文件继续增长、窗口前移、下界稳定后多拍装配：仍不回收（runtime 生命周期常驻）
+    appendFileSync(file, line(messageEntry('m1', 'c1', 'user', 'q')))
+    appendFileSync(file, line(messageEntry('m2', 'm1', 'assistant', 'a')))
+    reader.tick()
+    expect(reader.snapshot().notices.map((record) => record.key)).toEqual(['n-unanchored'])
+    expect(internals.notices.size).toBe(1)
+    // 锚定记录（afterOrdinal ≥ 0）的回收面不变：由上方两条件版用例（n-prefix 回收）锁定。
+  })
+})
+
+describe('prune wave2 · PRUNE6-3 超阈值行零全文解码（scanTailFileChunk 骨架快路径）', () => {
+  it('超阈值行 bytes = 偏移差真实字节长（非法 UTF-8 尾不经 U+FFFD 算重）；message 类首锚 / custom 类行尾锚与 scanTailLine 同源', () => {
+    const file = join(root, 'prune6-3.jsonl')
+    const pad = 'A'.repeat(TAIL_READ_INLINE_MAX_BYTES + 4096)
+    // message 类：id/parentId 相邻锚在行首（pi 键序 { type, id, parentId, timestamp, message, ... }），
+    // pad 排在 message 之后（真实 pi 行正文都在 message 键内，512 字符窗内可取到 role）
+    const messageRaw = Buffer.from(JSON.stringify({ type: 'message', id: 'big-1', parentId: 'p0', timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'x' }], timestamp: 1 }, pad }) + '\n', 'utf8')
+    // custom 类：身份锚在行尾（data 在 id 之前，B4-5 键序）
+    const customRaw = Buffer.from(JSON.stringify({ type: 'custom', customType: 'taiji:client-msg-id', data: { pad }, userEntryId: 'u-x', clientUuid: 'c-x', id: 'cx-1', parentId: 'big-1', timestamp: 't' }) + '\n', 'utf8')
+    // 非法 UTF-8 尾（0xFF 0x80）：解码串的 byteLength 会把非法字节算重成 U+FFFD——快路径的
+    // bytes 取切行偏移差，恒等于物理字节长（旧全文解码形态在此转红）。
+    const invalidRaw = Buffer.concat([
+      Buffer.from(`{"type":"message","id":"inv-1","parentId":"cx-1","timestamp":"t","pad":"${pad}"`, 'utf8'),
+      Buffer.from([0xff, 0x80]),
+      Buffer.from(',"message":{"role":"assistant","content":[],"timestamp":1}}\n', 'utf8'),
+    ])
+    writeFileSync(file, Buffer.concat([
+      Buffer.from(headerLine(SID) + '\n', 'utf8'), // headerLine 已是行文本，勿再过 line() 双重序列化（畸形首行会卡住切行扫描）
+      messageRaw,
+      customRaw,
+      invalidRaw,
+    ]))
+    const scan = scanTailFileChunk(file, 0, -1, statSync(file).size)
+    expect(scan.lines.map((l) => l.ordinal)).toEqual([0, 1, 2, 3])
+    expect(scan.oversize).toBe(true)
+    const [header, big, custom, invalid] = scan.lines
+    expect(header!.oversize).toBe(false)
+    // message 类超阈值骨架：首锚身份 + role，字节长 = 偏移差（不含换行）
+    expect(big!.entryId).toBe('big-1')
+    expect(big!.parentId).toBe('p0')
+    expect(big!.type).toBe('message')
+    expect(big!.role).toBe('assistant')
+    expect(big!.bytes).toBe(messageRaw.length - 1)
+    // custom 类超阈值骨架：身份锚取行尾窗（B4-5），前缀窗只有 data 同形嵌套对也不误取
+    expect(custom!.entryId).toBe('cx-1')
+    expect(custom!.parentId).toBe('big-1')
+    expect(custom!.type).toBe('custom')
+    expect(custom!.bytes).toBe(customRaw.length - 1)
+    // 非法 UTF-8 尾：bytes 恒为物理字节长（旧全文解码形态 U+FFFD 算重 → 此断言转红）
+    expect(invalid!.entryId).toBe('inv-1')
+    expect(invalid!.bytes).toBe(invalidRaw.length - 1)
+    expect(invalid!.oversize).toBe(true)
   })
 })
 

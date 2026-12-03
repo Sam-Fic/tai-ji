@@ -122,7 +122,7 @@
 
 - `history-index/turns.json` sidecar（TurnIndexStore）：不变；尾读器自带同步切行扫描（`tail-reader-file.ts`），不复用 TurnIndexStore 的入口与行解析（其入口 `ensureFresh` 是 async 且带 sidecar 落盘，尾读要求同步、无落盘；前提簇 FL-12）。
 - message-bus ring：只承载非对话 stream 主题与生命周期帧。
-- 提示记录 / 变更集记录：追加写，随 runtime 生命周期（重启后消失 = 现状一次性语义）。回收只在两条件同时成立时发生（[prune A2-4/RV-2][RV2-5/RV2-6] 两条件版）：① 已文件确认（`afterOrdinal` ≤ 确认前沿）× ② ordinal 已低于「core 同路径快照保留前缀的下界」——core 在同 pathVersion 上把窗口下界之前的全部已交付消息保留为前缀（提示行不得早于锚点消息消失），故回收界对齐 core 实际保留窗口（= 本 pathVersion 已交付快照的最小 `windowStartOrdinal`，`pathVersion` 变更随 core 前缀清空一起重置），不再用 runtime 默认窗口下界；旧三条件版的「已被至少一张快照携带」与登记同调用先后执行、评估点恒真（死条件，已删）。② 只在无显式窗口参数 / 无导航覆盖 / 无断链的默认装配上评估（这些状态的出口不代表默认重连快照的真值）；确认前沿推进本身不回收，锚点消息在 core 视图里的记录在同一 pathVersion 生命周期内持续携带（对账表「同 runtime 生命周期可得」与验收 case F-R3）；锚点从未进过任何视图的记录（本 pathVersion 尚未交付过快照，或 ordinal 低于已交付窗口下界）满足①即回收，内存有界。快照 reply 的 notices / fileChanges 段各有字节预算裁剪（被裁记录保留在内存，见「配置」节两行常量）。
+- 提示记录 / 变更集记录：追加写，随 runtime 生命周期（重启后消失 = 现状一次性语义）。回收只在两条件同时成立时发生（[prune A2-4/RV-2][RV2-5/RV2-6][PRUNE6-1-GUARD] 两条件版）：① 已文件确认（`afterOrdinal` ≥ 0 且 ≤ 确认前沿——记录挂载的文件区间已被确认帧覆盖；`afterOrdinal` < 0 = 发布时尾读器尚未读到任何文件行，记录只经 live 帧一次投递、没有任何快照会再携带它，回收即让切回/重连快照永久丢行（破对账表「同 runtime 生命周期可得」与验收 case F-T1/F-R3），故未锚定记录不回收、随 runtime 生命周期常驻——实务上只有会话首拍前的提示（首 prompt 的 notice）落此形态，内存有界不受影响）× ② ordinal 已低于「core 同路径快照保留前缀的下界」——core 在同 pathVersion 上把窗口下界之前的全部已交付消息保留为前缀（提示行不得早于锚点消息消失），故回收界对齐 core 实际保留窗口（= 本 pathVersion 已交付快照的最小 `windowStartOrdinal`，`pathVersion` 变更随 core 前缀清空一起重置），不再用 runtime 默认窗口下界；旧三条件版的「已被至少一张快照携带」与登记同调用先后执行、评估点恒真（死条件，已删）。② 只在无显式窗口参数 / 无导航覆盖 / 无断链的默认装配上评估（这些状态的出口不代表默认重连快照的真值）；确认前沿推进本身不回收，锚点消息在 core 视图里的记录在同一 pathVersion 生命周期内持续携带（对账表「同 runtime 生命周期可得」与验收 case F-R3）。快照 reply 的 notices / fileChanges 段各有字节预算裁剪（被裁记录保留在内存，见「配置」节两行常量）。
 
 ## 对话流可显示内容对账表
 

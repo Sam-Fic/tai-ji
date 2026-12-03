@@ -232,6 +232,51 @@ export function scanTailLine(line: string, ordinal: number): TailLine {
       oversize: true,
     }
   }
+  return scanRegularLine(line, bytes, ordinal)
+}
+
+/**
+ * [PRUNE6-3-GUARD] 超阈值行的**零全文解码**扫行（scanTailFileChunk 字节空间切行的快路径）：
+ * 增量拍的超阈值行只消费骨架字段（type/id/role/parentId + 字节数，正文按需解析走 B6-2 的
+ * 窗口重读），整行 toString 是纯浪费——512KB 行的全文解码在 GC 压力下实测可到数十毫秒，
+ * 直接打穿事件拍 p99 < 2ms 预算（F-N1）。本路径只解码锚定窗（行首前缀 / custom 行尾窗），
+ * 字节数用切行偏移差（A3-1 口径：偏移差是真实字节长，解码串的 byteLength 对非法 UTF-8
+ * 会算重）。字段提取与 scanTailLine 的超阈值分支同源（oversizeLineFields 单点）。
+ *
+ * 窗口解码宽度 = 字符窗 × 4（UTF-8 每字符最坏 4 字节）：解码 ≥ 字符窗字节数后按字符数
+ * 截断，与「整行解码后 slice 同宽」取到同一窗口。
+ */
+const OVERSIZE_WINDOW_DECODE_SCALE = 4
+
+export function scanOversizeLineChunk(chunk: Buffer, start: number, end: number, ordinal: number): TailLine {
+  const bytes = end - start
+  const prefixDecodeEnd = Math.min(end, start + TAIL_FIELD_PREFIX_BYTES * OVERSIZE_WINDOW_DECODE_SCALE)
+  const prefix = chunk.toString('utf8', start, prefixDecodeEnd).slice(0, TAIL_FIELD_PREFIX_BYTES)
+  const type = TAIL_FIELD_TYPE_RE.exec(prefix)?.[1]
+  let fields: { type?: string; id?: string; role?: string; parentId?: string } = {}
+  if (type !== undefined) {
+    if (type === 'custom_message' || type === 'custom') {
+      // custom 类身份锚在行尾窗（B4-5）：行尾 2048 字符窗 × 4 解码后按字符数截断。
+      const tailDecodeStart = Math.max(start, end - TAIL_FIELD_CUSTOM_TAIL_BYTES * OVERSIZE_WINDOW_DECODE_SCALE)
+      const tail = chunk.toString('utf8', tailDecodeStart, end).slice(-TAIL_FIELD_CUSTOM_TAIL_BYTES)
+      fields = tailAnchoredIdentity(tail, type)
+    } else {
+      fields = oversizeLineFields(prefix)
+    }
+  }
+  return {
+    ordinal,
+    entryId: fields.id ?? '',
+    type,
+    role: fields.role,
+    parentId: fields.parentId,
+    bytes,
+    oversize: true,
+  }
+}
+
+/** 常规行（≤ 阈值）的解析与形状校验（scanTailLine 与 B6-2 窗口解析共用）。 */
+function scanRegularLine(line: string, bytes: number, ordinal: number): TailLine {
   try {
     const parsed: unknown = JSON.parse(line)
     if (!isRecord(parsed)) return { ordinal, entryId: '', bytes, oversize: false, malformed: true }

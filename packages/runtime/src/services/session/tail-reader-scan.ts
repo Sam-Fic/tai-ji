@@ -1,4 +1,4 @@
-import { readTailChunk, scanTailLine, type TailLine } from './tail-reader-file.js'
+import { readTailChunk, scanOversizeLineChunk, scanTailLine, TAIL_READ_INLINE_MAX_BYTES, type TailLine } from './tail-reader-file.js'
 
 const NEWLINE_BYTE = 0x0a
 
@@ -56,42 +56,38 @@ export function scanTailFileChunk(
   // 单独解码。先整体解码再按字符串字节数回推游标会把非法 UTF-8 字节算重（U+FFFD 占 3 字节、
   // 原字节只占 1）→ 游标越过真实 EOF → 下一拍误判「文件被整体替换」执行整读重置，或把
   // pi 的下一条正常行从半截读起当成畸形行跳过（确认永久缺失）。
-  const rawLines: string[] = []
-  const lineStarts: number[] = []
-  {
-    let lineStart = 0
-    for (let index = 0; index <= lastNewline; index += 1) {
-      if (read.chunk[index] !== NEWLINE_BYTE) continue
-      rawLines.push(complete.toString('utf8', lineStart, index)) // PRUNE2-A3-1-BYTE-SPLIT
-      lineStarts.push(lineStart)
-      lineStart = index + 1
-    }
-  }
+  // [PRUNE6-3-GUARD] 超阈值行零全文解码：行的字节长先由偏移差得出（A3-1 口径的真实字节
+  // 长），超阈值行走 scanOversizeLineChunk 骨架快路径（只解码锚定窗）——512KB 行的全文
+  // toString 在 GC 压力下实测数十毫秒，打穿事件拍 p99 < 2ms 预算（F-N1 实测定时）。
   const lines: TailLine[] = []
   const skippedMalformed: TailLine[] = []
   let nextCursor = cursor
   let nextOrdinal = tailOrdinal
   let oversize = false
-  for (let index = 0; index < rawLines.length; index += 1) {
-    const raw = rawLines[index]!
-    const lineStart = cursor + lineStarts[index]!
-    // 行的字节长度取自缓冲偏移差（不是解码串的回编码长度——非法字节经 U+FFFD 会算重）。
-    const lineBytes = index + 1 < lineStarts.length
-      ? lineStarts[index + 1]! - lineStarts[index]! - 1
-      : lastNewline - lineStarts[index]!
-    nextCursor = lineStart + lineBytes + 1
-    const line = scanTailLine(raw, nextOrdinal + 1)
+  // 行定位走 Buffer.indexOf（原生 memchr）：512KB 拍的逐字节下标循环实测 ~1ms 起步、
+  // GC 压力下放大到与全文解码同量级（F-N1 事件拍 p99 预算内不可控），原生扫描恒亚毫秒。
+  let scanFrom = 0
+  let newlineAt = read.chunk.indexOf(NEWLINE_BYTE)
+  while (newlineAt >= 0 && newlineAt <= lastNewline) {
+    const lineEnd = newlineAt
+    const lineBytes = lineEnd - scanFrom // PRUNE2-A3-1-BYTE-SPLIT（偏移差 = 真实字节长）
+    const line = lineBytes > TAIL_READ_INLINE_MAX_BYTES
+      ? scanOversizeLineChunk(read.chunk, scanFrom, lineEnd, nextOrdinal + 1)
+      : scanTailLine(complete.toString('utf8', scanFrom, lineEnd), nextOrdinal + 1)
     if (line.malformed === true) {
       if (options?.malformedAction === 'skip') {
         // 坏行占一个物理序号位后越过（序号 = 物理行位置，dump/entriesSince 与之对拍）；
         // 不产确认帧，恢复后推快照让消费方从文件重建。
         skippedMalformed.push(line)
         nextOrdinal = line.ordinal
+        nextCursor = cursor + lineEnd + 1
+        scanFrom = lineEnd + 1
+        newlineAt = read.chunk.indexOf(NEWLINE_BYTE, scanFrom)
         continue
       }
       return {
         lines,
-        cursor: lineStart,
+        cursor: cursor + scanFrom,
         tailOrdinal: nextOrdinal,
         bytesRead: read.bytesRead,
         oversize,
@@ -103,6 +99,9 @@ export function scanTailFileChunk(
     nextOrdinal = line.ordinal
     oversize ||= line.oversize
     lines.push(line)
+    nextCursor = cursor + lineEnd + 1
+    scanFrom = lineEnd + 1
+    newlineAt = read.chunk.indexOf(NEWLINE_BYTE, scanFrom)
   }
   return {
     lines,

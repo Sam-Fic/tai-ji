@@ -295,6 +295,13 @@ export class TailReader {
     const identityRequested = this.identityCheckRequested
     this.pathChangedThisTick = false
     this.readFailure = undefined
+    // [PRUNE6-2-GUARD] 采样行只记「实际执行了文件侧工作」的拍：初始化未成立 / 文件未建 /
+    // stat 失败的零工作拍不落采样行——这些拍带着 pending 的身份核对旗标快照（identityRequested
+    // = true）却没做任何读，落行会让采样流的「空闲拍 identityRequested=false」不变量被污染
+    // （F-N1 实测定时：首 prompt 前的 history/subscribe 在会话文件尚未建立时置旗标，随后
+    // 的零工作事件拍采样 identityRequested=true，验收断言转红）。旗标本体不清（B5-4/S3：
+    // 「能核对才裁决」的延迟语义保留，首个可核对的拍消费它）。
+    let measured = false
     try {
       if (!this.initializeFromDisk()) return
       const filePath = this.deps.resolveFile(this.sessionId)
@@ -311,6 +318,7 @@ export class TailReader {
         }
         return
       }
+      measured = true
       const pathChanged = filePath !== this.logFilePath
       const identityStarted = performance.now()
       const identityChanged = pathChanged || size < this.lastStatSize || identityRequested
@@ -475,19 +483,22 @@ export class TailReader {
       const initMs = this.initializationMs
       // 首次全量扫描只发生一次，单列 initMs；事件拍 p99 的 ms 不包含初始化。
       this.initializationMs = 0
-      console.debug('[tail-reader] sample', JSON.stringify({
-        sid: this.sessionId,
-        trigger,
-        identityRequested,
-        ms: Number((statMs + identityMs + readMs + parseMs).toFixed(SAMPLE_PRECISION)),
-        bytes: bytesRead + identityBytesRead,
-        oversize,
-        statMs: Number(statMs.toFixed(SAMPLE_PRECISION)),
-        identityMs: Number(identityMs.toFixed(SAMPLE_PRECISION)),
-        readMs: Number(readMs.toFixed(SAMPLE_PRECISION)),
-        parseMs: Number(parseMs.toFixed(SAMPLE_PRECISION)),
-        initMs: Number(initMs.toFixed(SAMPLE_PRECISION)),
-      }))
+      // PRUNE6-2-GUARD（零工作拍不落采样行，见上方声明处注）
+      if (measured) {
+        console.debug('[tail-reader] sample', JSON.stringify({
+          sid: this.sessionId,
+          trigger,
+          identityRequested,
+          ms: Number((statMs + identityMs + readMs + parseMs).toFixed(SAMPLE_PRECISION)),
+          bytes: bytesRead + identityBytesRead,
+          oversize,
+          statMs: Number(statMs.toFixed(SAMPLE_PRECISION)),
+          identityMs: Number(identityMs.toFixed(SAMPLE_PRECISION)),
+          readMs: Number(readMs.toFixed(SAMPLE_PRECISION)),
+          parseMs: Number(parseMs.toFixed(SAMPLE_PRECISION)),
+          initMs: Number(initMs.toFixed(SAMPLE_PRECISION)),
+        }))
+      }
     }
   }
 
@@ -612,26 +623,28 @@ export class TailReader {
   }
 
   /**
-   * [prune A2-4 / RV2-5 / RV2-6] 提示 / 变更集记录回收（两条件版，仅在默认窗口装配出口
-   * 评估——见 snapshotInternal 的 reclaimEligible 门）：记录只有在 ① 已文件确认
-   * （afterOrdinal ≤ 确认前沿——记录挂载的文件区间已被确认帧覆盖）× ② ordinal 已低于
-   * 「core 同路径快照保留前缀的下界」（retainedLowerBoundOrdinal 参数——core 在同
-   * pathVersion 上保留该下界之前的全部已交付消息，提示行不得早于锚点消息消失，RV2-6）
-   * 两条件同时成立才可回收。确认前沿推进本身不触发回收——旧实现（下一条文件行确认即删）
-   * 让切回/重连快照不再携带记录，破 api.md 对账表「同 runtime 生命周期可得」与验收 case
-   * F-R3；旧三条件版的「已被至少一张快照携带」与登记同调用先后执行、评估点恒真（RV2-5
+   * [prune A2-4 / RV2-5 / RV2-6][PRUNE6-1-GUARD] 提示 / 变更集记录回收（两条件版 + 未锚定
+   * 不回收，仅在默认窗口装配出口评估——见 snapshotInternal 的 reclaimEligible 门）：记录只
+   * 有在 ① 已文件确认（afterOrdinal ≥ 0 且 ≤ 确认前沿——记录挂载的文件区间已被确认帧覆盖；
+   * afterOrdinal < 0 = 发布时尾读器尚未读到任何文件行，记录只有 live 帧一次投递、没有快照
+   * 会再携带它，回收即让重连/切回快照永久丢行，破对账表「同 runtime 生命周期可得」与验收
+   * case F-T1/F-R3——首 prompt 的 notice 恒在此形态）× ② ordinal 已低于「core 同路径快照
+   * 保留前缀的下界」（retainedLowerBoundOrdinal 参数——core 在同 pathVersion 上保留该下界
+   * 之前的全部已交付消息，提示行不得早于锚点消息消失，RV2-6）两条件同时成立才可回收。
+   * 确认前沿推进本身不触发回收——旧实现（下一条文件行确认即删）让切回/重连快照不再携带
+   * 记录；旧三条件版的「已被至少一张快照携带」与登记同调用先后执行、评估点恒真（RV2-5
    * 死条件，已删除）。Map 插入序 = afterOrdinal 升序（单调不减），全表线性扫描仅发生在
    * 快照装配出口（低频），确认热路径零开销。
    */
   private reclaimDeliveredRecords(retainedLowerBound: number | undefined): void {
     for (const [key, record] of this.notices) {
-      if (record.afterOrdinal > this.confirmedFrontierOrdinal) continue // ① 已文件确认
+      if (record.afterOrdinal < 0 || record.afterOrdinal > this.confirmedFrontierOrdinal) continue // ① 已文件确认（未锚定不回收）PRUNE6-1-GUARD
       if (retainedLowerBound === undefined || record.afterOrdinal >= retainedLowerBound) continue // ② 低于 core 保留前缀下界 PRUNE5-RV2-6-RECLAIM-BOUND
       this.notices.delete(key)
     }
     for (const [key, record] of this.fileChanges) {
       const after = record.afterOrdinal ?? -1
-      if (after > this.confirmedFrontierOrdinal) continue // ① 已文件确认
+      if (after < 0 || after > this.confirmedFrontierOrdinal) continue // ① 已文件确认（未锚定不回收）PRUNE6-1-GUARD
       if (retainedLowerBound === undefined || after >= retainedLowerBound) continue // ② 低于 core 保留前缀下界 PRUNE5-RV2-6-RECLAIM-BOUND
       this.fileChanges.delete(key)
     }

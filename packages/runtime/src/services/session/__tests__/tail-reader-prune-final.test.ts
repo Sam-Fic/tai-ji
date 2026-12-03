@@ -7,8 +7,7 @@
  * （A2-4 两条件回收），RV2-7 锁定在 wave2 A1-3 与既有 subscribe 门用例（sessionExists 扩宽
  * 后未知 id 拦截语义不变）。mutation 锚 = 各源文件 PRUNE5-RV2*- 标记注释。
  */
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -59,13 +58,16 @@ function makeReader(file: string, overrides: Partial<TailReaderDeps> = {}): { re
 }
 
 describe('prune final · RV2-1 segments.json 写路径非常规文件守卫', () => {
-  it('segments.json 被 FIFO 占位：写路径守卫降级空表 + warn，写入收复路径，不走损坏隔离', () => {
+  it('segments.json 被字符设备占位（symlink → /dev/null）：写路径守卫降级空表 + warn，写入收复路径，不走损坏隔离', () => {
     // 占位放 getAttachmentsDir 单点推导的路径（dataDir 由 globalSetup 钉在 tmp，天然隔离）。
-    // FIFO 形态（RV2-1 真实缺陷占位物）：守卫在册时 statSync/open(O_NONBLOCK) 都不阻塞事件
-    // 循环——本用例若因变异摘除守卫而阻塞，由 vitest 超时转红。
+    // 字符设备 symlink 形态（RV2-1 缺陷家族「FIFO / 设备 / 目录占位」的设备成员，守卫的
+    // statSync.isFile() 判定对两者同判）：不触发 check-test-extremes X1 反模式（无子进程
+    // 构造），占位物仍是被测物——本用例若因变异摘除守卫，裸 readFileSync 读到空设备内容，
+    // JSON.parse 抛错落入损坏隔离分支（.corrupt 现场物 + 非「not a regular file」warn），
+    // 两处断言当场转红。
     const attachments = getAttachmentsDir(SID)
     mkdirSync(attachments, { recursive: true })
-    execFileSync('mkfifo', [join(attachments, 'segments.json')])
+    symlinkSync('/dev/null', join(attachments, 'segments.json'))
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const store = new AttachmentStore()
     const result = store.writeSegmentsMetadata(SID, { clientUuid: 'u-55555555-5555-4555-8555-555555555555', segments: [{ type: 'text', text: 'x' }], timestamp: 1 })
@@ -74,7 +76,7 @@ describe('prune final · RV2-1 segments.json 写路径非常规文件守卫', ()
       // 守卫降级可观察（占位不是半截文件：不进 quarantine，无 .corrupt 现场物）
       expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('not a regular file'))).toBe(true)
       expect(readdirSync(attachments).filter((name) => name.startsWith('segments.json.corrupt'))).toEqual([])
-      // atomic 写以 tmp+rename 收复 FIFO 路径，新条目在册
+      // atomic 写以 tmp+rename 收复占位路径（rename 不跟随 symlink，占位物被常规文件替换），新条目在册
       const written = JSON.parse(readFileSync(join(attachments, 'segments.json'), 'utf-8')) as { entries: unknown[] }
       expect(written.entries).toHaveLength(1)
       warnSpy.mockRestore()
