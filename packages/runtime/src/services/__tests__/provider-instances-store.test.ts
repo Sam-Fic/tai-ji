@@ -300,9 +300,11 @@ describe('ProviderInstancesStore', () => {
     const staleDeadWriter = `${filePath}.tmp-${NO_SUCH_PID}-0123456789ab`
     const staleMalformedPid = `${filePath}.tmp-0-0123456789ab`
     const staleLegacy = `${filePath}.tmp`
-    const inFlight = `${filePath}.tmp-${process.pid}-0123456789ab`
+    // 写方仍活的在途 tmp：另一个存活进程（测试进程的父进程）与本进程各一个
+    const inFlightOtherProcess = `${filePath}.tmp-${process.ppid}-0123456789ab`
+    const inFlightOwnProcess = `${filePath}.tmp-${process.pid}-0123456789ab`
     const unrelated = join(dir, 'quota-cache.json.tmp-1-abcdef')
-    for (const tmpPath of [staleDeadWriter, staleMalformedPid, staleLegacy, inFlight, unrelated]) {
+    for (const tmpPath of [staleDeadWriter, staleMalformedPid, staleLegacy, inFlightOtherProcess, inFlightOwnProcess, unrelated]) {
       writeFileSync(tmpPath, JSON.stringify({ apiKey: 'sk-ORPHAN-KEY-123' }), { mode: 0o600 })
     }
 
@@ -310,15 +312,17 @@ describe('ProviderInstancesStore', () => {
     expect(existsSync(staleDeadWriter)).toBe(false)
     expect(existsSync(staleMalformedPid)).toBe(false)
     expect(existsSync(staleLegacy)).toBe(false)
-    // 写方（本进程）仍活 = 写入在途：不回收，且出一行告警让「未回收」可见
-    expect(existsSync(inFlight)).toBe(true)
-    expect(lines.some(line => line.includes('按写入在途未回收') && line.includes(inFlight))).toBe(true)
+    // 写方仍活 = 写入在途：不回收；别的进程的在途 tmp 未回收出一行告警（可见），本进程的安静
+    expect(existsSync(inFlightOtherProcess)).toBe(true)
+    expect(lines.some(line => line.includes('按写入在途未回收') && line.includes(inFlightOtherProcess))).toBe(true)
+    expect(existsSync(inFlightOwnProcess)).toBe(true)
+    expect(lines.some(line => line.includes(inFlightOwnProcess))).toBe(false)
     expect(existsSync(unrelated)).toBe(true)
     expect(lines.some(line => line.includes('已回收 3 个'))).toBe(true)
     expect(lines.join('\n')).not.toContain('sk-ORPHAN-KEY-123')
     expect(result.map(i => i.id)).toEqual(['anthropic'])
     expect(readFileSync(filePath, 'utf-8')).toBe(before)
-    expect(tmpLeftovers()).toEqual([inFlight.slice(dir.length + 1), unrelated.slice(dir.length + 1)])
+    expect(tmpLeftovers()).toEqual([inFlightOtherProcess.slice(dir.length + 1), inFlightOwnProcess.slice(dir.length + 1), unrelated.slice(dir.length + 1)])
   })
 
   it('构造时目录尚不存在：无残留可回收，不物化任何文件', () => {

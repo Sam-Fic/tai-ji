@@ -164,7 +164,8 @@ function isStaleTmp(name: string, fileBase: string): boolean {
  * 回收本文件 tmp 家族的崩溃残留（构造时调用一次）：写方进程在 tmp 写成后 rename 前被杀
  * （SIGKILL / 崩溃）留下的文件含未提交的明文凭据，设置页看不到对应实例，用户无从得知
  * 该凭据仍在盘上。只处理本文件 tmp 家族的常规文件（判定见 isStaleTmp），目录不存在 = 无残留。
- * 删除与「写方仍活未回收」各出一行告警（回收结果可见）；单文件删除失败 warn 后继续，不阻塞
+ * 本进程的在途 tmp 安静跳过；别的进程仍活而在途的 tmp 未回收时出一行告警（runtime 单实例
+ * 下这只在 pid 被复用时出现，回收结果可见）；删除与单文件删除失败各出一行告警，不阻塞
  * 构造。返回删除数。
  */
 function sweepStaleTmpFiles(filePath: string): number {
@@ -186,7 +187,9 @@ function sweepStaleTmpFiles(filePath: string): number {
       const stat = statSync(tmpPath, { throwIfNoEntry: false })
       if (!stat?.isFile()) continue
       if (!isStaleTmp(name, fileBase)) {
-        console.warn(`[provider-instances-store] 原子写 tmp 的写方进程仍在，按写入在途未回收（若该进程并非写方，请手动删除）: ${tmpPath}`)
+        if (TMP_NAME_RE.exec(name)?.[2] !== String(process.pid)) {
+          console.warn(`[provider-instances-store] 原子写 tmp 的写方进程仍在，按写入在途未回收（若该进程并非写方，请手动删除）: ${tmpPath}`)
+        }
         continue
       }
       unlinkSync(tmpPath)
