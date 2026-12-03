@@ -60,7 +60,7 @@ const KEYLESS_ID = 'anthropic-4'
 const KEY_SUFFIX = 'pinst-b3-key-suffix'
 const KEY_DISABLED = 'pinst-b3-key-disabled'
 const RENAMED = 'pinst-b3 工作号'
-const PROBE_MODEL = 'claude-sonnet-4-5' // anthropic 编译期快照成员
+const PROBE_MODEL = [...ANTHROPIC_SNAPSHOT_MODELS].sort()[0] // 快照集确定性首模型（ref 解析探针，对目录改名免疫）
 /** SDK 引擎数据目录 env（preparer 以它定位 taiji 同步副本；缺 env = 回落真实文件，读不到副本）。 */
 const ENGINE_DATA_DIR_ENV = 'TAIJI_AGENT_DATA_DIR'
 

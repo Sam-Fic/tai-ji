@@ -2,10 +2,12 @@
  * T6 pinst-live-add —— 生效时机（acceptance trunk T6；R-c / K1 语义）。
  *
  * 装配：faux（零 token）。运行中经设置页写侧通道（config.providerInstances.create RPC——
- * 与设置页同一 handler）新增实例 → 新建 session 后 model.list 含新实例模型（pi 工厂期
- * 注册在新 pi 进程生效；runtime 聚合读每次读盘即时）。
+ * 与设置页同一 handler）新增实例 → 新建 session 后 model.list ⊇ base 模型集基线（实例
+ * 携带 base 当前可见集——G8；pi 工厂期注册在新 pi 进程生效；runtime 聚合读每次读盘即时）。
  * K1 语义：旧会话保持工厂期快照（不要求可见，不做改写断言——gotchas 登记）。
  */
+import { createRequire } from 'node:module'
+
 import {
   authFilePath,
   getProviders,
@@ -17,6 +19,13 @@ import {
   readJsonIfExists,
   INSTANCE_LIB_URL,
 } from '../lib/pinst-common.mjs'
+
+const require = createRequire(import.meta.url)
+/** anthropic 编译期快照模型集——base 当前可见集的确定性地板（runtime getBaseVisibleModels 同源；merged ⊇ 快照）。 */
+const ANTHROPIC_SNAPSHOT_MODELS = (() => {
+  const data = require('../../../packages/runtime/src/generated/builtin-providers.json')
+  return (data.providers ?? []).find((p) => p.id === 'anthropic')?.models?.map((m) => m.id) ?? []
+})()
 
 const BASE = 'anthropic'
 const KEY = 'pinst-t6-key-live'
@@ -33,7 +42,7 @@ export const meta = {
   },
   provable: [
     '运行中 create 成功（reply providerId=anthropic——三源未占用沿用 base id）',
-    '新建 session 后 model.list 含实例模型集（条件轮询）',
+    '新建 session 后 model.list(anthropic) ⊇ base 模型集基线（条件轮询；实例携带 base 当前可见集，对目录改名免疫）',
     '旧 session 仍可发消息（工厂期快照不塌陷——K1 语义的行为面）',
     'C：实例定义只落 provider-instances.json，零 pi 文件写入',
   ],
@@ -80,6 +89,12 @@ export async function run(ctx) {
     actual: `count=${(modelIdsByProvider(mlBefore).get(BASE) ?? []).length}`,
   })
 
+  // ── 基线：base 当前可见集（实例创建前采集） ─────────────────
+  // 本装配 base 无凭据，创建前 model.list(anthropic) 为空（上行断言面）——基线取 runtime
+  // 同源的编译期快照集（getBaseVisibleModels 地板，T2/B3 同源文件）：实例缺省模型集 =
+  // merged（快照 ⊕ fresh overlay）⊇ 快照，超集判定对目录改名与 overlay 注入双重免疫。
+  const baseModelIds = ANTHROPIC_SNAPSHOT_MODELS
+
   // ── 运行中新增实例（设置页写侧通道） ──────────────────────
   const reply = await protocol.call('config.providerInstances.create', { instanceOf: BASE, apiKey: KEY }, { timeoutMs: 60_000 })
   ev.assert('B: 运行中 create 成功且 id 沿用 base id', reply.providerId === BASE, {
@@ -89,15 +104,19 @@ export async function run(ctx) {
   })
   ev.step({ step: 'live-create', channel: 'B', exitCode: 0, stats: { providerId: reply.providerId } })
 
-  // ── 新建 session → model.list 含实例模型 ──────────────────
+  // ── 新建 session → model.list ⊇ base 模型集基线 ────────────
   const fresh = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-live-add-new' }, { timeoutMs: 120_000 })
   await bindModel(fresh.session?.id, 'faux/faux-1', '新建 session')
-  const ml = await pollModelList(protocol, (m) => (modelIdsByProvider(m).get(BASE) ?? []).includes('claude-sonnet-4-5'))
+  const ml = await pollModelList(protocol, (m) => {
+    const live = modelIdsByProvider(m).get(BASE) ?? []
+    return baseModelIds.every((id) => live.includes(id))
+  })
   const liveModels = modelIdsByProvider(ml ?? { models: [] }).get(BASE) ?? []
-  ev.assert('B: 新建 session 后 model.list 含实例模型（工厂期注册生效）', liveModels.includes('claude-sonnet-4-5'), {
+  const supersetOk = baseModelIds.every((id) => liveModels.includes(id))
+  ev.assert('B: 新建 session 后 model.list(anthropic) ⊇ base 模型集基线（实例携带 base 当前可见集，工厂期注册生效）', supersetOk, {
     channel: 'B',
-    expected: "claude-sonnet-4-5 ∈ model.list(providerId='anthropic')",
-    actual: liveModels.length > 0 ? `[${liveModels.slice(0, 6).join(',')}…]` : '轮询 20s 未出现',
+    expected: `⊇ 基线 ${baseModelIds.length} 条（编译期快照）`,
+    actual: `live=${liveModels.length} 基线=${baseModelIds.length} 超集=${supersetOk}${liveModels.length > 0 ? `；[${liveModels.slice(0, 6).join(',')}…]` : '；轮询 20s 未出现'}`,
   })
 
   // ── 旧会话行为面：仍可发消息（工厂期快照不塌陷） ────────────

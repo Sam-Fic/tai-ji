@@ -40,7 +40,6 @@ const BASE = 'anthropic'
 const SUFFIX_ID = 'anthropic-2'
 const KEY_BASE_INSTANCE = 'pinst-t2-key-base-instance'
 const KEY_SUFFIX_INSTANCE = 'pinst-t2-key-suffix-instance'
-const PROBE_MODEL = 'claude-sonnet-4-5' // anthropic 编译期快照成员（builtin-providers.json）
 
 export const meta = {
   id: 'pinst-register',
@@ -116,7 +115,7 @@ export async function run(ctx) {
   const baseModels = by.get(BASE) ?? []
   ev.assert('B: model.list 条件轮询出现 anthropic-2 模型', suffixModels.length > 0, {
     channel: 'B',
-    expected: `providerId='${SUFFIX_ID}' 模型集非空（含 ${PROBE_MODEL}）`,
+    expected: `providerId='${SUFFIX_ID}' 模型集非空（快照 ${ANTHROPIC_SNAPSHOT_MODELS.length} 条）`,
     actual: suffixModels.length > 0 ? `[${suffixModels.slice(0, 6).join(',')}${suffixModels.length > 6 ? '…' : ''}]` : '轮询 20s 未出现',
   })
   // G8 断言对齐 K2 两路力学（设计 D5 定稿）：后缀实例行显式携带 base 当前可见集（无 taiji

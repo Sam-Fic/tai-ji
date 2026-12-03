@@ -14,7 +14,10 @@
  */
 import {
   addEnabledPatterns,
+  extrasFilePath,
   getProviders,
+  modelIdsByProvider,
+  pollModelList,
   providerRow,
   readJsonIfExists,
   makeUIFor,
@@ -22,10 +25,10 @@ import {
   runtimeLogs,
   seedInstancesFile,
   settingsFilePath,
+  writeJson,
 } from '../lib/pinst-common.mjs'
 
 const BASE = 'anthropic'
-const DEFAULT_MODEL = 'claude-sonnet-4-5' // anthropic 编译期快照成员
 
 export const meta = {
   id: 'pinst-default-model',
@@ -35,7 +38,7 @@ export const meta = {
   requires: [],
   estimateSec: 240,
   provable: [
-    'config.setDefaultModel(anthropic/claude-sonnet-4-5) 后 settings.json 落盘指向实例模型',
+    'config.setDefaultModel(anthropic/<base 首模型>) 后 settings.json 落盘指向实例模型（<base 首模型> = 启动时 model.list(anthropic) 模型集排序首个，运行时推导、对目录改名免疫）',
     '重启隔离实例后 settings.json defaultProvider/defaultModel 仍指向实例模型（未 auto-fix）',
     'runtime 日志无「auto-fixed defaultModel」记录（对照 auto-fix 先例形态）',
     '重启后 session.create 以实例模型成功（默认解析走实例判定路径）',
@@ -48,11 +51,20 @@ export async function run(ctx) {
   const gotchas = [
     '本剧本不用 faux：重启段会重跑 seed-faux 遇已存在 settings.json 拒绝；模板种子的有效默认（xiaomi）是 auto-fix 对照基线',
     '实例判定要求 apiKey 非空（adjudicateInstanceDefault 的启用条件）——预置实例必须带哨兵 key',
+    '模板种子的 scopedModels 白名单在 seed 段清空（[] = 不限制）——否则 model.list 聚合只透出白名单内两条模型，anthropic 推导取数面为空',
   ]
 
   // ── 装配预置（运行中写盘） ────────────────────────────────
   seedInstancesFile(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'pinst-t5-key' }])
   addEnabledPatterns(dataDir, [`${BASE}/*`])
+  // 模板种子自带 providers.json scopedModels 白名单（钉住 zai/xiaomi 两条——faux 场景由
+  // seed-faux 先建目录而跳过模板复制，本场景无 faux 拿到全量模板）。model.list 聚合在
+  // scopedModels 非空时按白名单精确过滤，anthropic 实例模型整组不可见，默认模型推导失去
+  // 取数面。清空恢复「不限制」基线（[] = 无白名单）；本场景不测 scoped 语义。
+  const extrasPath = extrasFilePath(dataDir)
+  const extras = readJsonIfExists(extrasPath) ?? {}
+  extras.scopedModels = []
+  writeJson(extrasPath, extras)
   ev.step({ step: 'seed', channel: 'C', exitCode: 0, stats: { instances: 1 } })
 
   // ── 设实例模型为默认 ─────────────────────────────────────
@@ -62,6 +74,18 @@ export async function run(ctx) {
     expected: "kind='instance'",
     actual: String(providerRow(reply, BASE)?.kind),
   })
+  // ── 推导默认模型（base 当前可见集运行时排序首个——对目录改名免疫） ──
+  const mlBase = await pollModelList(protocol, (m) => (modelIdsByProvider(m).get(BASE) ?? []).length > 0)
+  const baseModelIds = (modelIdsByProvider(mlBase ?? { models: [] }).get(BASE) ?? []).sort()
+  ev.attach('t5-base-model-set', { count: baseModelIds.length, ids: baseModelIds })
+  if (baseModelIds.length === 0) {
+    throw new Error(
+      `blocker: 场景前置失败——model.list(${BASE}) 条件轮询 20s 无任何模型（预置实例未进 runtime 聚合），无法推导默认模型。` +
+      `检查 provider-instances.json 预置与 enabledModels pattern（${BASE}/*）是否生效`,
+    )
+  }
+  const DEFAULT_MODEL = baseModelIds[0]
+
   await protocol.call('config.setDefaultModel', { provider: BASE, modelId: DEFAULT_MODEL }, { timeoutMs: 60_000 })
   const settings1 = readJsonIfExists(settingsFilePath(dataDir)) ?? {}
   ev.assert('C: 设默认后 settings.json 落盘指向实例模型', settings1.defaultProvider === BASE && settings1.defaultModel === DEFAULT_MODEL, {
