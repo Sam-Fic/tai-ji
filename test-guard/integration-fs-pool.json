@@ -1,8 +1,8 @@
 {
   "_meta": {
-    "purpose": "真文件系统协作测试池（mkdtemp 判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）。",
-    "generatedAt": "2026-12-03T05:32:30.761Z",
-    "totalFiles": 421
+    "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
+    "generatedAt": "2026-12-03T11:35:04.592Z",
+    "totalFiles": 456
   },
   "packages": {
     "packages/core": [
@@ -25,19 +25,30 @@
       "src/__tests__/server.test.ts",
       "src/__tests__/spawn-event-adapter.test.ts",
       "src/__tests__/spawn-runner.test.ts",
-      "src/__tests__/stderr-rotation.test.ts"
+      "src/__tests__/stderr-rotation.test.ts",
+      "src/__tests__/temp-prompt.test.ts"
     ],
     "packages/runtime": [
       "src/__tests__/crash-forensics-logger.test.ts",
       "src/__tests__/crash-journal-session-lifecycle-events.test.ts",
       "src/__tests__/equivalence/attach-lifecycle.test.ts",
+      "src/__tests__/equivalence/broadcast-getstate.test.ts",
+      "src/__tests__/equivalence/chaos.test.ts",
       "src/__tests__/equivalence/completion-backflow-e2e.test.ts",
       "src/__tests__/equivalence/delivery-compaction-window-e2e.test.ts",
+      "src/__tests__/equivalence/equivalence-bundle.test.ts",
       "src/__tests__/equivalence/send-queue-e2e.test.ts",
       "src/__tests__/equivalence/session-manager-full-e2e.test.ts",
+      "src/__tests__/equivalence/thinking-level-effective-e2e.test.ts",
+      "src/__tests__/equivalence/usage-queue-commands-invalidation.test.ts",
       "src/__tests__/infra/single-instance-guard.test.ts",
+      "src/__tests__/infra/subagent-control/channel-tree.test.ts",
+      "src/__tests__/infra/subagent-control/control-server.test.ts",
       "src/__tests__/infra/subagent-control/mirror.test.ts",
+      "src/__tests__/infra/subagent-control/real-engine-integration.test.ts",
+      "src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts",
       "src/__tests__/infra/subagent-control/subagent-tee.test.ts",
+      "src/__tests__/infra/subagent-control/sweep.test.ts",
       "src/__tests__/infra/system/uncaught-policy.test.ts",
       "src/__tests__/logger-rotation.test.ts",
       "src/__tests__/logger.test.ts",
@@ -158,6 +169,7 @@
       "test/cli-error-envelope.integration.test.ts",
       "test/contract-hardening.test.ts",
       "test/domains-bundle.test.ts",
+      "test/extension-bundle.test.ts",
       "test/extension-upgrade-budget.test.ts",
       "test/git-file-bundle.test.ts",
       "test/json-store.test.ts",
@@ -176,6 +188,7 @@
       "test/recent-workspaces-real.test.ts",
       "test/scan-cache-merge.test.ts",
       "test/scan-pi-sessions-cache.test.ts",
+      "test/server-extension.test.ts",
       "test/services/quota-auth-chain.integration.test.ts",
       "test/services/quota-cache.test.ts",
       "test/services/quota-service.test.ts",
@@ -301,7 +314,11 @@
       "src/__tests__/cli-entry.test.ts"
     ],
     "packages/zcode-session-source": [
+      "src/__tests__/access.test.ts",
+      "src/__tests__/converter.test.ts",
+      "src/__tests__/driver.test.ts",
       "src/__tests__/error-contract.test.ts",
+      "src/__tests__/platform-matrix.test.ts",
       "src/__tests__/read-schema-version.test.ts",
       "src/__tests__/recovery.test.ts"
     ],
@@ -314,6 +331,10 @@
       "src/__tests__/session-db-maintenance.test.ts",
       "src/__tests__/stderr-rotation.test.ts",
       "src/__tests__/zcode-engine.abort-chain-mock.test.ts",
+      "src/__tests__/zcode-engine.abort-dispose.test.ts",
+      "src/__tests__/zcode-engine.events.test.ts",
+      "src/__tests__/zcode-engine.reasoning-errors.test.ts",
+      "src/__tests__/zcode-engine.resume-retry.test.ts",
       "src/__tests__/zcode-session-db.test.ts"
     ],
     "apps/electron": [
@@ -342,6 +363,7 @@
       "main/test/process-control-stderr-sink.test.ts",
       "main/test/proxy-config.test.ts",
       "main/test/proxy-handlers.test.ts",
+      "main/test/release-checker-upgrade-fetch.test.ts",
       "main/test/remote-access-handlers.test.ts",
       "main/test/remote-access-merged.test.ts",
       "main/test/remote-access.test.ts",
@@ -349,6 +371,7 @@
       "main/test/remote-link-controller.test.ts",
       "main/test/remote-link-handlers.test.ts",
       "main/test/remote-link-host-store.test.ts",
+      "main/test/source-resolver.test.ts",
       "main/test/types.test.ts",
       "main/test/update-self-healer.test.ts",
       "main/test/update-settings.test.ts",
@@ -358,6 +381,10 @@
       "main/test/window-state.test.ts",
       "main/update/__tests__/constants-lazy-path.test.ts",
       "main/update/__tests__/curl-download.test.ts",
+      "main/update/__tests__/download-asset-fallback.test.ts",
+      "main/update/__tests__/release-sources.test.ts",
+      "main/update/__tests__/update-handlers-local.test.ts",
+      "main/update/__tests__/upgrade-fetch.test.ts",
       "scripts/__tests__/dev-instance.test.mjs"
     ],
     "extensions/taiji/system-prompt-trace": [
@@ -415,6 +442,8 @@
       "src/__tests__/sdk-contract.test.ts"
     ],
     "extensions/universal/rename-session": [
+      "e2e/harness.test.mjs",
+      "e2e/scenarios.test.mjs",
       "src/__tests__/commands.test.ts",
       "src/__tests__/pure.test.ts"
     ],
@@ -455,9 +484,15 @@
       "src/__tests__/jsonl-run-store-runid-whitelist.test.ts",
       "src/__tests__/jsonl-run-store-settled-routing.test.ts",
       "src/__tests__/parent-child-matrix.test.ts",
+      "src/__tests__/record-mode/corruption-rejection.test.ts",
+      "src/__tests__/record-mode/rebuild-fidelity.test.ts",
       "src/__tests__/registry.test.ts",
       "src/__tests__/rfl-cli.test.ts",
+      "src/__tests__/scenario-06-record-rebuild-fidelity.test.ts",
+      "src/__tests__/scenario-25-host-projection.test.ts",
+      "src/__tests__/scenario-merged.test.ts",
       "src/__tests__/scenario-orphan-reap.test.ts",
+      "src/__tests__/scenario.test.ts",
       "src/__tests__/session-lifecycle.test.ts",
       "src/__tests__/workflow-notify-reconcile.test.ts",
       "src/__tests__/workflows-e2e.test.ts",
