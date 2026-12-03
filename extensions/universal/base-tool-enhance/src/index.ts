@@ -50,7 +50,7 @@ import { installProcessExitGuard } from "./background/process-exit-guard.ts";
 import { reconcilePendingEntries } from "./background/pending-reconcile.ts";
 import { resolveTaijiDataDir } from "./background/registry.ts";
 import { setOnTaskExit } from "./background/exit-collector.ts";
-import { countActiveTasks, getActiveTasks } from "./background/task-store.ts";
+import { getActiveTasks } from "./background/task-store.ts";
 import { setupToolErrorAudit } from "./tool-error-audit.ts";
 import { registerUserBashInterceptor } from "./user-bash-interceptor.ts";
 
@@ -82,7 +82,6 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	setActiveBackgroundTaskQuery({
 		listActiveBackgroundTasks: () =>
 			getActiveTasks().map((t) => ({ taskId: t.taskId, state: t.state })),
-		countActiveBackgroundTasks: () => countActiveTasks(),
 	});
 	// `!` 命令 user_bash 拦截（completion-signal-delivery M2 / U2，D3/D4）：extension
 	// load 时注册（事件每次 bash RPC 都发，handler 内部按包装格判定分流，fail-open

@@ -12,7 +12,6 @@ function makeQuery(taskIds: string[]): ActiveBackgroundTaskQuery {
   return {
     listActiveBackgroundTasks: () =>
       taskIds.map((taskId) => ({ taskId, state: 'running' as const })),
-    countActiveBackgroundTasks: () => taskIds.length,
   }
 }
 
@@ -47,7 +46,7 @@ describe('background-task-query-slot — 进程级槽语义（C-ext-06 形态）
     setActiveBackgroundTaskQuery(first)
     setActiveBackgroundTaskQuery(second)
     expect(getActiveBackgroundTaskQuery()).toBe(second)
-    expect(getActiveBackgroundTaskQuery()?.countActiveBackgroundTasks()).toBe(2)
+    expect(getActiveBackgroundTaskQuery()?.listActiveBackgroundTasks()).toHaveLength(2)
   })
 
   it('查询结果只含 taskId/state 只读投影（无写路径暴露）', () => {
@@ -57,11 +56,9 @@ describe('background-task-query-slot — 进程级槽语义（C-ext-06 形态）
       { taskId: 'bt-1', state: 'running' },
       { taskId: 'bt-2', state: 'running' },
     ])
-    // 接口面只有两个查询方法——结构性无写路径
+    // 接口面只有单查询方法（F07-2 裁剪后）——结构性无写路径
     const query = getActiveBackgroundTaskQuery()!
-    expect(Object.keys(query).sort()).toEqual(
-      ['countActiveBackgroundTasks', 'listActiveBackgroundTasks'].sort(),
-    )
+    expect(Object.keys(query).sort()).toEqual(['listActiveBackgroundTasks'])
   })
 
   it('reset 清槽回到缺席态（测试隔离通道）', () => {

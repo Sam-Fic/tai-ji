@@ -40,9 +40,10 @@ export interface ActiveBackgroundTaskSummary { // oe-exempt:20261203:framework:�
 export interface ActiveBackgroundTaskQuery { // oe-exempt:20261203:framework:跨扩展槽契约接口（bte 定义、structured-output 门禁消费，非单实现抽象）
   /** 全部活跃（running / killing）条目摘要，startedAt 升序无保证——排序归消费方。 */
   listActiveBackgroundTasks(): ActiveBackgroundTaskSummary[]
-  /** 活跃条目数（等价 listActiveBackgroundTasks().length，免物化数组的便利口径）。 */
-  countActiveBackgroundTasks(): number
 }
+// 历史注记（F07-2 contract-drift 裁剪）：本接口曾另有 countActiveBackgroundTasks()
+// （等价 listActiveBackgroundTasks().length 的「便利口径」）——全仓零生产消费
+// （唯一调用点 = 测试与探针），已删；接口面最小完备，数量经数组长度承载。
 
 type BackgroundTaskQuerySlot = { current: ActiveBackgroundTaskQuery | undefined }
 

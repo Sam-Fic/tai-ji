@@ -76,23 +76,21 @@ describe("assembly registers the active background task query slot (G3)", () => 
 	it("query reflects the singleton table active state (running/killing counted, terminal excluded)", () => {
 		baseToolEnhanceExtension(createMockPi() as unknown as ExtensionAPI);
 		const query = getActiveBackgroundTaskQuery()!;
-		expect(query.countActiveBackgroundTasks()).toBe(0);
+		expect(query.listActiveBackgroundTasks()).toHaveLength(0);
 
 		registerSpawnedTask(makeTask("bt-a", "running", 1));
 		registerSpawnedTask(makeTask("bt-b", "running", 2));
-		expect(query.countActiveBackgroundTasks()).toBe(2);
 		expect(query.listActiveBackgroundTasks().map((t) => t.taskId).sort()).toEqual(["bt-a", "bt-b"]);
 		expect(query.listActiveBackgroundTasks().every((t) => t.state === "running")).toBe(true);
 
 		// killing 是活跃瞬态：bash_kill 发令后仍计入（交付门禁对象）
 		markKillingIntent("bt-a", "killed");
-		expect(query.countActiveBackgroundTasks()).toBe(2);
+		expect(query.listActiveBackgroundTasks()).toHaveLength(2);
 		const killing = query.listActiveBackgroundTasks().find((t) => t.taskId === "bt-a");
 		expect(killing?.state).toBe("killing");
 
 		// 终态化后移出门禁对象
 		finalizeTask("bt-a", { exitCode: 0, reason: "killed", endedAt: 100 });
-		expect(query.countActiveBackgroundTasks()).toBe(1);
 		expect(query.listActiveBackgroundTasks().map((t) => t.taskId)).toEqual(["bt-b"]);
 	});
 
@@ -104,7 +102,6 @@ describe("assembly registers the active background task query slot (G3)", () => 
 		expect(second).not.toBe(first);
 		// 新闭包仍反映同一单例表事实源
 		registerSpawnedTask(makeTask("bt-c", "running", 3));
-		expect(second.countActiveBackgroundTasks()).toBe(1);
-		expect(second.listActiveBackgroundTasks()[0]?.taskId).toBe("bt-c");
+		expect(second.listActiveBackgroundTasks().map((t) => t.taskId)).toEqual(["bt-c"]);
 	});
 });

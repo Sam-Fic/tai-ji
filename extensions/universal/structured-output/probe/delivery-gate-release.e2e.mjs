@@ -55,7 +55,7 @@ try {
 	console.log(`[b9] spawned background task taskId=${taskId} pid=${pid}`);
 
 	await pollUntil(
-		() => rig.slotQuery().countActiveBackgroundTasks() === 1,
+		() => rig.slotQuery().listActiveBackgroundTasks().length === 1,
 		5_000,
 		"slot query sees 1 active task",
 	);
@@ -74,7 +74,7 @@ try {
 
 	// 活跃清单清空（exit 边沿终态化写侧）+ registry 终态（判定权威源，killed）
 	await pollUntil(
-		() => rig.slotQuery().countActiveBackgroundTasks() === 0,
+		() => rig.slotQuery().listActiveBackgroundTasks().length === 0,
 		30_000,
 		"slot active count drains to 0",
 	);

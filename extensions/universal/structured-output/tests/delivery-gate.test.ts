@@ -29,7 +29,6 @@ function makeQuery(taskIds: string[]): ActiveBackgroundTaskQuery {
 	return {
 		listActiveBackgroundTasks: () =>
 			taskIds.map((taskId) => ({ taskId, state: "running" as const })),
-		countActiveBackgroundTasks: () => taskIds.length,
 	};
 }
 
@@ -84,7 +83,6 @@ describe("delivery gate — workflow variant (G3)", () => {
 				{ taskId: "bt-run", state: "running" },
 				{ taskId: "bt-kill", state: "killing" },
 			],
-			countActiveBackgroundTasks: () => 2,
 		});
 		const message = checkBackgroundTaskDeliveryGate();
 		expect(message).toBeDefined();

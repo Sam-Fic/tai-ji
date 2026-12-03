@@ -57,7 +57,7 @@ try {
 	console.log(`[b8] spawned background task taskId=${taskId} pid=${pid}`);
 
 	await pollUntil(
-		() => rig.slotQuery().countActiveBackgroundTasks() === 1,
+		() => rig.slotQuery().listActiveBackgroundTasks().length === 1,
 		5_000,
 		"slot query sees 1 active task",
 	);
