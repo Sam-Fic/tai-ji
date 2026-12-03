@@ -99,6 +99,7 @@ async function drainPossibleSteerTurn(pi, baselineSettledCount) {
 }
 
 let exitCode = 0;
+let phase = "init";
 const root = makeProbeRoot("b5");
 let pi;
 try {
@@ -110,6 +111,7 @@ try {
 	pi = spawnPiSession({ root, model, subagent: true });
 
 	// turn 1：占满池
+	phase = "turn1-first-bg";
 	const turn1 = await runCompliantTurn(pi, "sleep 300", "turn1-first-bg");
 	const taskId1 = extractTaskId(turn1.texts);
 	assertCheck(Boolean(taskId1), "turn1: background start returned task_id", taskId1 ?? "(none)");
@@ -118,9 +120,11 @@ try {
 		15_000,
 		`registry running entry for ${taskId1}`,
 	);
+	phase = "release-after-turn2";
 	console.log(`[b5] turn1: taskId=${taskId1} running (pid=${running1.pid}), pool now full (max=1)`);
 
 	// turn 2：第二个后台启动被拒（A18 拒绝文案：limit reached + 最老 task_id + bash_kill 指引）
+	phase = "turn2-second-bg";
 	const turn2 = await runCompliantTurn(pi, "tail -f /dev/null", "turn2-second-bg");
 	assertCheck(turn2.texts.includes("limit reached"), "turn2: second background spawn rejected (limit reached)");
 	assertCheck(turn2.texts.includes(taskId1), "turn2: rejection names the oldest task id", taskId1);
@@ -142,6 +146,7 @@ try {
 	const settledBefore = pi.events.filter((e) => e.type === "agent_settled").length;
 	await drainPossibleSteerTurn(pi, settledBefore);
 
+	phase = "turn3-after-release";
 	// turn 3：解除后再启成功
 	const turn3 = await runCompliantTurn(pi, "sleep 300", "turn3-after-release");
 	const taskId3 = extractTaskId(turn3.texts);
@@ -158,17 +163,12 @@ try {
 	console.log("PROBE PASS B5 subagent-bg-limit");
 } catch (err) {
 	exitCode = 1;
-	console.error(`PROBE FAIL B5 subagent-bg-limit: ${err.message}`);
 	if (pi) {
 		console.error(`[b5] stderr tail: ${pi.stderrTail()}`);
 		console.error(`[b5] last events: ${pi.events.slice(-14).map((e) => e.type + (e.toolName ? `:${e.toolName}` : "")).join(",")}`);
-		for (const e of pi.events) {
-			if (e.type === "tool_execution_end") {
-				const t = (e.result?.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join(" | ");
-				console.error(`[b5] tool_end ${e.toolName} isError=${e.isError}: ${t.slice(0, 300)}`);
-			}
-		}
 	}
+	// FAIL 行放最后：门禁 outputTail 只保留末尾 500 字符，错误本体必须落在窗口内
+	console.error(`PROBE FAIL B5 subagent-bg-limit phase=${phase}: ${err.message}`);
 } finally {
 	closeProbeSession(pi, root.dataDir);
 	cleanupProbeRoot(root.root);
