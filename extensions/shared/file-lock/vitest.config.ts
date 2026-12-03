@@ -41,6 +41,9 @@ const INTEGRATION_TESTS = [
 
 export default taijiTestConfig({
 	test: {
+		// 全部测试面已入 fs 池门控（下）：默认档零收集是合法终态，exit 0
+		// （增长快照门与校准的零收集判据依赖非零收集包 exit 0）
+		passWithNoTests: true,
 		projects: [
 			{
 				// unit 默认组：除登记文件外全部测试，默认满并行
