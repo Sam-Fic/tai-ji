@@ -257,8 +257,10 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     // buildOutboundChildEnv 终态剥除。
     name: '<dataDir>/provider-instances.json 实例凭据 $ENV 模板引用的变量（按引用名动态放行）',
     injectionPath:
-      '@zhushanwen/pi-rpc buildPiOutboundEnv 显式转发（extras 带 TAIJI_AGENT_DATA_DIR 时读该目录的 '
-      + 'provider-instances.json，取启用实例 apiKey / headers 引用的变量名，值取 parentEnv、未设置不注入 '
+      'runtime spawn 装配链（infra/pi/rpc-client start）从实例清单读通道取引用名'
+      + '（pi-provider-store getProviderInstanceCredentialEnvNames → ProviderInstancesStore.listSync，'
+      + '启用实例 apiKey / headers 引用），经 @zhushanwen/pi-rpc buildPiOutboundEnv 的 instanceEnvNames '
+      + '入参按名转发（pi-rpc 不读实例清单），值取 parentEnv、未设置不注入 '
       + '→ buildOutboundChildEnv extras 合入后 deny 兜底）；模板语法与 runtime 凭据 resolver 同源'
       + '（pi-rpc config-value-template）',
     piConsumerAnchors: [

@@ -7,8 +7,8 @@
 // parseConfigValueTemplate / resolveTemplate / getTemplateEnvVarNames（逐分支镜像）。
 //
 // 为什么是单源：taiji 侧有两处消费同一套语法——runtime 凭据 resolver 的模板展开（解析 +
-// 取值，判「实例凭据是否已配置」）与 buildPiOutboundEnv 的引用名收集（只取引用名，实例
-// 凭据引用的环境变量按名单放行给 pi 子进程，由 pi 侧展开）。两处各自解析时，语法一旦
+// 取值，判「实例凭据是否已配置」）与 runtime 实例读侧的引用名收集（只取引用名，实例凭据
+// 引用的环境变量按名单放行给 pi 子进程，由 pi 侧展开）。两处各自解析时，语法一旦
 // 漂移就会出现「resolver 判已配置、pi 子进程却收不到该变量」的静默鉴权失败。放在本包：
 // resolver 所在的 runtime 依赖本包，而本包零生产依赖（tsup 无 noExternal，产物自包含），
 // 是两侧都能到达的最低层。
@@ -123,36 +123,6 @@ export function collectConfigValueEnvNames(template: string): string[] {
   const names: string[] = [];
   for (const part of parseConfigValueTemplate(template)) {
     if (part.type === "env" && !names.includes(part.name)) names.push(part.name);
-  }
-  return names;
-}
-
-/**
- * provider-instances.json 解析结果 → 实例凭据配置值引用的环境变量名。
- *
- * 取每个启用实例的 apiKey 与 headers 值（两者 pi 都按同一套配置值语法解析：apiKey 经
- * composeApiKeyAuth，headers 经 resolveHeadersOrThrow）。停用实例不注册进 pi，不取。
- * 形态不符的条目 / 字段跳过不抛——损坏的可见信号归 runtime instancesCorrupted 与 pi 侧
- * 实例桥，这里只回答「哪些变量名被引用」，值由调用方另行取。
- */
-export function instanceCredentialEnvNames(parsedInstancesFile: unknown): Set<string> {
-  const names = new Set<string>();
-  if (typeof parsedInstancesFile !== "object" || parsedInstancesFile === null) return names;
-  const instances = (parsedInstancesFile as { instances?: unknown }).instances;
-  if (!Array.isArray(instances)) return names;
-  for (const entry of instances) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const record = entry as { enabled?: unknown; apiKey?: unknown; headers?: unknown };
-    if (record.enabled === false) continue;
-    if (typeof record.apiKey === "string") {
-      for (const name of collectConfigValueEnvNames(record.apiKey)) names.add(name);
-    }
-    if (typeof record.headers === "object" && record.headers !== null && !Array.isArray(record.headers)) {
-      for (const headerValue of Object.values(record.headers as Record<string, unknown>)) {
-        if (typeof headerValue !== "string") continue;
-        for (const name of collectConfigValueEnvNames(headerValue)) names.add(name);
-      }
-    }
   }
   return names;
 }

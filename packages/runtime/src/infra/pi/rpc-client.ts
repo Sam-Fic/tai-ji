@@ -3,7 +3,7 @@ import { defineStateMachine } from '@zhushanwen/state-machine'
 import { getPiAgentDir } from './pi-paths.js'
 import { redactArgv } from './argv-redact.js'
 import { recordSpawnMarkers } from './spawn-markers.js'
-import { getDefaultModel } from './pi-provider-store.js'
+import { getDefaultModel, getProviderInstanceCredentialEnvNames } from './pi-provider-store.js'
 import type { ProviderId } from '@taiji/shared'
 // B3 出站契约唯一构建器（U3 收尾点；实现本体在 @taiji/shared，此处走 runtime 门面）
 import { buildOutboundChildEnv } from '../spawn-env.js'
@@ -364,9 +364,12 @@ export class RpcClient implements IPiEngine {
     // B3 出站契约收尾（§5-U3）：pi-rpc env 模块组装——底层白名单构建器注入 shared
     // buildOutboundChildEnv（deny 兜底剥 TAIJI_AGENT_PACKAGED/TAIJI_RUNTIME_TOKEN 语义不变），
     // extras 过滤 + TAIJI_AGENT_EXT_LOG 恒注入 + PI_CODING_AGENT_DIR 隔离（<dataDir>/agent/）。
+    // 实例凭据 `$ENV` 引用名经实例清单读通道现取后注入（pi-rpc 不读实例清单——清单读侧
+    // 只有 runtime 与 pi 侧实例桥；见 getProviderInstanceCredentialEnvNames）。
     const env = buildPiOutboundEnv({
       parentEnv: process.env,
       extras: this.options.env,
+      instanceEnvNames: getProviderInstanceCredentialEnvNames(),
       buildChildEnv: buildOutboundChildEnv,
       piAgentDir: getPiAgentDir(),
     })

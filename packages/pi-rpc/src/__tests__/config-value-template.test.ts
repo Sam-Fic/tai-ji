@@ -3,13 +3,13 @@
 // 配置值模板语法解析测试：`$VAR` / `${VAR}` 引用、`$$` / `$!` 转义、非法名与缺结束
 // 花括号的字面量回落、引用名去重保序、command 形态零引用、展开的「任一缺失即整值
 // undefined」语义。与 pi 实装的逐输入对拍在 runtime 侧（infra/pi/__tests__/
-// pi-outbound-env-instance-credentials.test.ts——pi 包不是本包依赖）。
+// config-value-template-parity.test.ts——pi 包不是本包依赖）；实例清单 → 引用名的派生
+// 在 runtime（services/__tests__/provider-instance-read-side.test.ts），本包不读实例清单。
 
 import { describe, expect, it } from 'vitest'
 
 import {
   collectConfigValueEnvNames,
-  instanceCredentialEnvNames,
   isCommandConfigValue,
   parseConfigValueTemplate,
   resolveConfigValueTemplate,
@@ -74,30 +74,5 @@ describe('resolveConfigValueTemplate', () => {
 
   it('任一引用取不到值 → 整值 undefined（凭据不可用，不产出半截值）', () => {
     expect(resolveConfigValueTemplate(parseConfigValueTemplate('$TEAM_KEY-$MISSING'), n => env[n])).toBeUndefined()
-  })
-})
-
-describe('instanceCredentialEnvNames（provider-instances.json 解析结果 → 引用名）', () => {
-  it('取启用实例的 apiKey 与 headers 值的引用名；停用实例不取', () => {
-    const names = instanceCredentialEnvNames({
-      version: 1,
-      instances: [
-        { id: 'anthropic', instanceOf: 'anthropic', apiKey: '$ANTHROPIC_API_KEY' },
-        { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'sk-literal', headers: { 'X-Team': '$TEAM_ID', 'X-Static': 'v1' } },
-        { id: 'anthropic-3', instanceOf: 'anthropic', apiKey: '$DISABLED_KEY', enabled: false },
-      ],
-    })
-    expect([...names].sort()).toEqual(['ANTHROPIC_API_KEY', 'TEAM_ID'])
-  })
-
-  it('形态不符的输入零引用、不抛错（文件缺失 / 损坏的可见信号不归本函数）', () => {
-    expect(instanceCredentialEnvNames(undefined)).toEqual(new Set())
-    expect(instanceCredentialEnvNames({ version: 1 })).toEqual(new Set())
-    expect(instanceCredentialEnvNames({ version: 1, instances: 'garbage' })).toEqual(new Set())
-    expect(instanceCredentialEnvNames({ version: 1, instances: [null, 42, { apiKey: 7, headers: 'x' }] })).toEqual(new Set())
-  })
-
-  it('command 形态的实例凭据不产生引用名', () => {
-    expect(instanceCredentialEnvNames({ version: 1, instances: [{ id: 'a', instanceOf: 'a', apiKey: '!echo $PATH' }] })).toEqual(new Set())
   })
 })

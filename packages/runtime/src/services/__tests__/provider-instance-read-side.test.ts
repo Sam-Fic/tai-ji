@@ -7,6 +7,9 @@
  *   常规解析仍返 { unsupported: 'command' }（不执行 shell、不降级低优先源），回显返回原值。
  * - models override 的读侧「存在即整表覆盖」：设置页 provider 列表的实例模型集 = override
  *   清单，缺省才回落 base 模板快照（与 pi 侧实例桥、默认模型裁定同一判定单点）。
+ * - 实例凭据 `$ENV` 引用名（pi 子进程出站 env 的按名放行名单）：取启用实例的 apiKey 与
+ *   headers，与凭据 resolver 的模板解析同源。名单到 spawn env 的链路在
+ *   infra/pi/__tests__/pi-outbound-env-instance-credentials.test.ts。
  *
  * 实例清单用内存 reader（无 fs）；resolver 构造无 IO。
  */
@@ -15,7 +18,12 @@ import type { ProviderId, ProviderInstance } from '@taiji/shared'
 import { ProviderCredentialResolver, type ProviderCredentialResolverDeps } from '../auth/provider-credential-resolver.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listProviders } from '../provider-config-helper.js'
-import { hasUsableInstanceApiKey, isCommandCredentialValue, readInstanceModelOverride } from '../provider-catalog.js'
+import {
+  hasUsableInstanceApiKey,
+  instanceCredentialEnvNames,
+  isCommandCredentialValue,
+  readInstanceModelOverride,
+} from '../provider-catalog.js'
 
 const COMMAND_KEY = '!echo ATK_CMD_EXECUTED'
 
@@ -62,6 +70,41 @@ describe('实例凭据形态判据（provider-catalog 单点）', () => {
     expect(readInstanceModelOverride({ models: [] })).toBeUndefined()
     expect(readInstanceModelOverride({})).toBeUndefined()
     expect(readInstanceModelOverride({ models: 'garbage' as unknown as Array<Record<string, unknown>> })).toBeUndefined()
+  })
+})
+
+describe('实例凭据引用名（pi 子进程出站 env 的按名放行名单）', () => {
+  it('取启用实例的 apiKey 与 headers 值的引用名并去重；停用实例、command 形态凭据、无凭据实例不取', () => {
+    const names = instanceCredentialEnvNames([
+      instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: '$ANTHROPIC_API_KEY' }),
+      instance({
+        id: 'anthropic-2',
+        instanceOf: 'anthropic',
+        apiKey: 'sk-${ANTHROPIC_API_KEY}',
+        headers: { 'X-Team': '$TEAM_ID', 'X-Static': 'v1' },
+      }),
+      instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: '$DISABLED_KEY', enabled: false }),
+      instance({ id: 'anthropic-4', instanceOf: 'anthropic', apiKey: COMMAND_KEY }),
+      instance({ id: 'anthropic-5', instanceOf: 'anthropic' }),
+    ])
+    expect(names).toEqual(new Set(['ANTHROPIC_API_KEY', 'TEAM_ID']))
+    expect(instanceCredentialEnvNames([])).toEqual(new Set())
+  })
+
+  it('与凭据 resolver 同向：resolver 判已配置所用到的模板变量必在放行名单内', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-from-login-shell')
+    try {
+      const instances = [instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: '$ANTHROPIC_API_KEY' })]
+      const resolver = makeResolver(instances)
+      await expect(resolver.resolveProviderCredential('anthropic-2')).resolves.toEqual({
+        key: 'sk-ant-from-login-shell',
+        source: 'instances',
+        kind: 'api_key',
+      })
+      expect(instanceCredentialEnvNames(instances).has('ANTHROPIC_API_KEY')).toBe(true)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 

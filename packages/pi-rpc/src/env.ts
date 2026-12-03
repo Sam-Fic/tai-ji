@@ -20,14 +20,11 @@
 // `$ENV_VAR` 模板，由 pi 进程在解析凭据时从自己的进程环境展开。白名单基座只放行前缀
 // 成员与少数具名变量，用户凭据变量（如 ANTHROPIC_API_KEY）到不了 pi 子进程——runtime
 // 侧凭据 resolver 用 runtime 进程的全量环境判「已配置」，pi 侧却鉴权失败（设置页显示
-// 已配置、会话不可用）。故在唯一出站 choke point 按引用名放行：读托管数据目录的
-// provider-instances.json，取其实例凭据引用的变量名，值从 parentEnv 取、未设置不注入。
-// deny 清单键仍由底层构建器在 extras 合入之后剥除——引用了 deny 键的实例也拿不到它。
-
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
-import { instanceCredentialEnvNames } from "./config-value-template.ts";
+// 已配置、会话不可用）。故在唯一出站 choke point 按引用名放行：引用名由调用方注入
+// （instanceEnvNames——runtime spawn 装配链从实例清单读通道现取），值从 parentEnv 取、
+// 未设置不注入。本包不读实例清单、不持有其路径：清单的读写归 runtime 与 pi 侧实例桥，
+// 本包只做「按名放行」。deny 清单键仍由底层构建器在 extras 合入之后剥除——引用了
+// deny 键的实例也拿不到它。
 
 /** 底层出站构建器形状（shared buildOutboundChildEnv / SDK 同形，DI 注入）。 */
 export type BuildChildEnvFn = (opts: {
@@ -43,41 +40,11 @@ export interface PiOutboundEnvOptions {
   buildChildEnv: BuildChildEnvFn
   /** taiji 托管 pi agent 目录（<dataDir>/agent/，pi-paths SSOT 推导后传入）。 */
   piAgentDir: string
-}
-
-/** taiji 数据目录 env 名（runtime spawn pi 时经 extras 注入；缺失 = 非 taiji 托管环境）。 */
-const TAIJI_AGENT_DATA_DIR_ENV = "TAIJI_AGENT_DATA_DIR"
-
-/**
- * provider-instances.json 文件名。路径公式的权威源是 @zhushanwen/extension-protocol
- * provider-store-paths.getProviderInstancesPath（runtime 写侧 ProviderInstancesStore 与 pi 侧
- * 实例桥同源消费）；本包零生产依赖不能 import 它，这里字面镜像文件名、基目录取 extras 的
- * TAIJI_AGENT_DATA_DIR。等值由 runtime 侧用例锁定（infra/pi/__tests__/
- * pi-outbound-env-instance-credentials.test.ts 用公式模块算路径落盘，经本构建器读回）。
- */
-const PROVIDER_INSTANCES_FILENAME = "provider-instances.json"
-
-/**
- * 托管数据目录的实例凭据引用的环境变量名。
- *
- * 文件缺失 / 不可读 / 非法 JSON = 空集（无引用可放行；损坏的可见信号归 runtime
- * instancesCorrupted 与 pi 侧实例桥的 error 日志，这里不重复记）。只读变量名——不读
- * 任何环境值，不记日志（文件含明文凭据）。
- */
-export function readInstanceCredentialEnvNames(dataDir: string): Set<string> {
-  let raw: string
-  try {
-    raw = readFileSync(join(dataDir, PROVIDER_INSTANCES_FILENAME), "utf8")
-  } catch {
-    return new Set()
-  }
-  let parsed: unknown
-  try {
-    parsed = raw.trim() === "" ? {} : JSON.parse(raw)
-  } catch {
-    return new Set()
-  }
-  return instanceCredentialEnvNames(parsed)
+  /**
+   * 实例凭据 `$ENV` 模板引用的环境变量名（调用方从实例清单读侧取得后注入；缺省 = 无引用）。
+   * 只收变量名：值由本函数从 parentEnv 取，引用名在 parentEnv 里未设置的键不注入。
+   */
+  instanceEnvNames?: Iterable<string>
 }
 
 /**
@@ -96,14 +63,11 @@ export function buildPiOutboundEnv(opts: PiOutboundEnvOptions): NodeJS.ProcessEn
     // 旧实现对 undefined extras 键跳过不写。保留跳过行为（R2 远距离爆炸防线）。
     if (value !== undefined) outboundExtras[key] = value
   }
-  // 实例凭据 `$ENV` 引用名放行：只在托管环境（extras 带 TAIJI_AGENT_DATA_DIR）读实例清单；
-  // 引用名在 parentEnv 里未设置的键不注入（pi 侧同样展开失败，与 runtime 侧判据同向）。
-  const dataDir = opts.extras?.[TAIJI_AGENT_DATA_DIR_ENV]
-  if (dataDir !== undefined && dataDir !== "") {
-    for (const name of readInstanceCredentialEnvNames(dataDir)) {
-      const value = opts.parentEnv[name]
-      if (value !== undefined) outboundExtras[name] = value
-    }
+  // 实例凭据 `$ENV` 引用名放行：名单由调用方注入；引用名在 parentEnv 里未设置的键不注入
+  // （pi 侧同样展开失败，与 runtime 侧判据同向）。
+  for (const name of opts.instanceEnvNames ?? []) {
+    const value = opts.parentEnv[name]
+    if (value !== undefined) outboundExtras[name] = value
   }
   // D4/G4 观测补齐：taiji 托管环境恒注入 extension 日志开关——extension-logger 见此
   // 变量即落盘 INFO 级日志（TAIJI_AGENT_DEBUG=1 的 DEBUG 全量语义不变，两变量并存

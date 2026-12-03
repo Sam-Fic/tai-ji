@@ -10,7 +10,7 @@
  * 收拢到本模块 getMergedCatalogModels 单点，展示与校验都从它取合并视图。
  */
 import builtinData from '../generated/builtin-providers.json'
-import { isCommandConfigValue } from '@zhushanwen/pi-rpc'
+import { collectConfigValueEnvNames, isCommandConfigValue } from '@zhushanwen/pi-rpc'
 import type { BuiltinProviderTemplate, ProviderInstance } from '@taiji/shared'
 import {
   getCatalogOverlayState,
@@ -96,6 +96,35 @@ export function readInstanceModelOverride(
 ): Array<Record<string, unknown>> | undefined {
   if (!Array.isArray(instance.models) || instance.models.length === 0) return undefined
   return instance.models
+}
+
+// ── 实例凭据引用名（pi 子进程出站 env 的按名放行名单）─────────────────────
+//
+// 实例 apiKey / headers 可以是 `$ENV_VAR` 模板，由 pi 进程从自己的进程环境展开。pi 子进程
+// env 经白名单过滤，模板引用的变量必须由 spawn 装配链按引用名放行才到得了 pi。名单的
+// 取数点 = 实例清单读通道（infra/pi/pi-provider-store getProviderInstanceCredentialEnvNames），
+// 这里只做「已读出的实例集 → 引用名」的纯派生；模板语法与凭据 resolver 同源（pi-rpc
+// config-value-template）——resolver 判「已配置」的变量与放行的变量才不会分叉。
+
+/**
+ * 实例清单 → 启用实例的 apiKey 与 headers 值里 `$ENV` 模板引用的环境变量名（去重）。
+ * 两者 pi 都按同一套配置值语法解析（apiKey 经 composeApiKeyAuth，headers 经
+ * resolveHeadersOrThrow），故两处都取。停用实例不注册进 pi，不取。command 形态
+ * （`!` 前缀）不是模板，零引用名。入参是读通道的已校验条目：文件缺失 / 损坏的降级
+ * （空清单 + 告警）归 ProviderInstancesStore 读路径。
+ */
+export function instanceCredentialEnvNames(instances: readonly ProviderInstance[]): Set<string> {
+  const names = new Set<string>()
+  for (const instance of instances) {
+    if (instance.enabled === false) continue
+    if (instance.apiKey !== undefined) {
+      for (const name of collectConfigValueEnvNames(instance.apiKey)) names.add(name)
+    }
+    for (const headerValue of Object.values(instance.headers ?? {})) {
+      for (const name of collectConfigValueEnvNames(headerValue)) names.add(name)
+    }
+  }
+  return names
 }
 
 // ── 「快照 ⊕ overlay」合并视图单真相（D4）────────────────────────

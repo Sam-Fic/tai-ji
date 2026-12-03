@@ -10,7 +10,7 @@
 // builtin provider catalog（QuickSetup 模板源）：sanitizeInvalidProviders 对 catalog 已知的
 // 空壳 provider 合并 models 修复而非删除（对齐 config-service 的 builtinModelsById 先例）。
 import builtinData from '../../generated/builtin-providers.json'
-import { deriveEnabled, getMergedCatalogModels, hasUsableInstanceApiKey, isCatalogProvider, readInstanceModelOverride } from '../../services/provider-catalog.js'
+import { deriveEnabled, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, readInstanceModelOverride } from '../../services/provider-catalog.js'
 // U6③：id 规则与写侧共享同一谓词单点（分层说明见 provider-model-item.ts 头注释；
 // 检查白名单登记同 provider-catalog 纯函数先例）
 import { normalizeModelIdOrReject } from '../../services/provider-model-item.js'
@@ -249,6 +249,16 @@ let providerInstancesReader: { listSync(): ProviderInstance[] } | undefined
 /** 注入实例清单读通道（生产 = 组合根装配期调用；测试传 undefined 恢复无实例缺省）。 */
 export function initProviderInstancesReader(reader: { listSync(): ProviderInstance[] } | undefined): void {
   providerInstancesReader = reader
+}
+
+/**
+ * 实例凭据 `$ENV` 模板引用的环境变量名（pi 子进程出站 env 按名放行的名单源）。
+ * 经注入的实例清单读通道现取（生产 = ProviderInstancesStore.listSync：每次调用读盘，
+ * 损坏 / 不可读降级空清单 + 告警，不抛）——spawn 装配链每次 start 调用，实例增删后的
+ * 新会话即生效。未注入读通道 = 无实例 = 空集。
+ */
+export function getProviderInstanceCredentialEnvNames(): Set<string> {
+  return instanceCredentialEnvNames(providerInstancesReader?.listSync() ?? [])
 }
 
 /**
