@@ -400,6 +400,7 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 | card-05/P11 | dataDir 环境变量重定向 | `TAIJI_AGENT_DATA_DIR` 可把 holder socket / pid / ack FIFO / runtime-cache 整体挪走。 | 环境变量是显式配置通道（dev 实例、测试隔离都依赖它）；prod 只采信 `~/.taiji` 树内值（C-proc-26 已有准入检查）。 | 测试与生产混用会把 pi 缓存写进测试目录（隔离反而成立）。 | 恶意设置 env 指向他人目录——同用户可写即可攻击，不新增面。 |
 | card-05/P12 | 只读目录下的失败回执 | holder 监听 EACCES 只打 `listen error` 并 exit 1，缺三段式（现象→原因→下一步）。 | 失败显式（原则⑧）已满足：退出码非 0 + stderr 有路径；三段式回执是体验增强，归 TROUBLESHOOTING §44 承载。 | 用户需查日志定位；不改变失败判定。 | 只读数据目录启动。 |
 | card-06/P15 | 零出站阴性目标 | 「除 pi 下载 / 锚定外零出站」只有静态扫描，缺运行时拦截正对照 case。 | 静态扫描（static-scan）+ 判定器探针的进程内零网络实测共同覆盖；B-PD1 的真 registry 探针是阳性对照。 | 新增运行时网络拦截器会侵入 main 进程，收益不抵复杂度。 | 判定器某路径意外发起请求——需新代码引入。 |
+| card-09/G3-C9-2 | 会话内容不做内容级脱敏 | pi stdout 原字节落 tee、stderr 原文进 holder 日志。会话正文本身就是取证与回放的事实源，内容过滤会破坏「live ≡ reload」的字节等价与故障复现。 | 凭据纪律走文件权限而非内容过滤：数据目录 0700、tee 0600、pid 文件 0600、holder stderr 日志 0600（`holder/index.ts` 显式 chmod，不依赖 umask）。 | 用户把密钥粘进对话时，密钥随会话落盘（与 pi 自身 session jsonl 同形态，不新增面）。 | 用户在同一目录下有更宽权限的遗留文件——tee 打开后恒 chmod 0600 已收敛。 |
 | card-07/G3-C7-8 | reportHash 语义 | 文档曾称 reportHash 指向落盘报告文件 sha256；实际是 canonicalJson(report) 的 sha256（与 `--out` 文件字节不同）。 | reportHash = 报告内容规范化哈希（对象键排序后 sha256），用于跨环境比对该次判定结论；文件字节哈希不作契约。 | 复核者不能直接 `shasum` 比对，需用 `judge` 复算。 | 有人按文件字节哈希校验 manifest 的 reportHash。 |
 
 ### 裁决记录

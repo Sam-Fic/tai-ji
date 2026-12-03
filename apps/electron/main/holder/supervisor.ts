@@ -117,7 +117,18 @@ export class HolderSupervisor {
       expected: { toAppVersion: context.toVersion, piBinarySha256: context.piBinarySha256 ?? currentPiBinarySha256(this.dataDir) },
       ackFifo: this.ackFifo,
     }
-    this.child!.stdin.write(`${JSON.stringify(frame)}\n`)
+    // 写成功才置位：write 返回 false 只表示内核缓冲已满（仍会投递），但同步 throw /
+    // 流已销毁表示这一帧根本没出去。此时若把 ferryEntered 置 true，before-quit 会
+    // 跳过 holder 收尾——holder 没进渡口却按渡口处理，pi 成了没人管的孤儿（card-01
+    // 在途窗口：开关/marker 已亮而动作未完成）。
+    const stdin = this.child!.stdin
+    if (stdin.destroyed || stdin.writableEnded) return false
+    try {
+      stdin.write(`${JSON.stringify(frame)}\n`)
+    } catch (error) {
+      mainLogger.warn(`[main] enter-ferry write failed: ${String(error)}`)
+      return false
+    }
     this.ferryEntered = true
     return true
   }
