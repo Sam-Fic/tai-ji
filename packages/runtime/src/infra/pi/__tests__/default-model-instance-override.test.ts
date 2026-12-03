@@ -18,7 +18,14 @@ import { join } from 'node:path'
 import type { ProviderInstance } from '@taiji/shared'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import builtinData from '../../../generated/builtin-providers.json'
-import { findValidDefaultModel, getDefaultModel, initProviderInstancesReader, setModelsPath } from '../pi-provider-store.js'
+import type { IProviderCredentialResolver } from '../../../services/ports/provider-credential-resolver.js'
+import {
+  findValidDefaultModel,
+  getDefaultModel,
+  initProviderCredentialResolver,
+  initProviderInstancesReader,
+  setModelsPath,
+} from '../pi-provider-store.js'
 import { invalidateSettingsCache, readSettings, setSettingsPath } from '../pi-settings-store.js'
 
 let dir: string
@@ -46,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   initProviderInstancesReader(undefined)
+  initProviderCredentialResolver(undefined)
   delete process.env.TAIJI_AGENT_DATA_DIR
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
@@ -88,5 +96,48 @@ describe('实例默认模型裁定：command 形态凭据 = 无凭据', () => {
     expect(outcome.result).toBeNull()
     expect(outcome.wasFixed).toBe(false)
     expect(readSettings().defaultModel).toBe(anthropicBaseModelIds[0])
+  })
+})
+
+describe('默认模型惰性兜底：停用实例不作候选，启用且带凭据的兄弟实例作候选', () => {
+  /** 凭据 resolver 替身：给定 id 一律判「凭据可解析」（停用实例的 key 仍留在文件里，同一形态）。 */
+  function injectResolver(credentialedIds: string[]): void {
+    initProviderCredentialResolver({
+      hasProviderCredential: (id: string) => credentialedIds.includes(id),
+      listCredentialBackedProviderIds: () => new Set(credentialedIds),
+      resolveProviderCredential: async () => undefined,
+      resolveProviderApiKeyRaw: async () => undefined,
+      resolveProviderBaseUrl: () => undefined,
+    } as unknown as IProviderCredentialResolver)
+  }
+
+  it('同 id 首实例被停用 → 凭据仍可解析也不被惰性兜底重选为默认（返回 null，settings 不被改写）', () => {
+    injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k', enabled: false }])
+    injectResolver(['anthropic'])
+    writeSettings('anthropic', anthropicBaseModelIds[0])
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
+    expect(readSettings().defaultProvider).toBe('anthropic')
+  })
+
+  it('default 指向已停用的后缀实例 → 惰性兜底取启用且带凭据的兄弟实例（临时展示，不写回 settings）', () => {
+    injectInstances([
+      { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k2', enabled: false },
+      { id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k3' },
+    ])
+    injectResolver(['anthropic-2', 'anthropic-3'])
+    writeSettings('anthropic-2', anthropicBaseModelIds[0])
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-3', modelId: anthropicBaseModelIds[0] }, wasFixed: false })
+    expect(readSettings().defaultProvider).toBe('anthropic-2')
+  })
+
+  it('兄弟实例无可用凭据（command 形态）或同样被停用 → 不作候选', () => {
+    injectInstances([
+      { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k2', enabled: false },
+      { id: 'anthropic-3', instanceOf: 'anthropic', apiKey: '!echo should-not-run' },
+      { id: 'anthropic-4', instanceOf: 'anthropic', apiKey: 'k4', enabled: false },
+    ])
+    injectResolver(['anthropic-2', 'anthropic-3', 'anthropic-4'])
+    writeSettings('anthropic-2', anthropicBaseModelIds[0])
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
   })
 })

@@ -1,9 +1,11 @@
 import * as fs from 'node:fs'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AGGREGATION_PROVIDER_ID, type ProviderId, type ProviderInstance } from '@taiji/shared'
+import { INTEGRATION_TESTS_ENABLED } from '../../../../../test-guard/integration-gate.ts'
 import { isWellFormedInstanceId, ProviderInstancesStore } from '../provider-instances-store.js'
 
 // 三档判据：同步逻辑（函数进、返回值出）+ 确定性完成信号（await promise）——单测层常态。
@@ -330,5 +332,135 @@ describe('ProviderInstancesStore', () => {
     const { lines } = captureWarn(() => new ProviderInstancesStore(nested).listSync())
     expect(lines).toEqual([])
     expect(existsSync(join(dir, 'nested'))).toBe(false)
+  })
+})
+
+// ── addWithId：占用判定在落盘锁内（创建编排的落盘点）────────────────────────────
+
+describe('ProviderInstancesStore addWithId', () => {
+  it('占用集 = 锁内实例 id ∪ externalOccupied；assign 据此定 id，返回实际落盘 id', async () => {
+    await store.add({ ...baseInstance })
+    const id = await store.addWithId(['openai', 'anthropic-2'], occupied => {
+      expect([...occupied].sort()).toEqual(['anthropic', 'anthropic-2', 'openai'])
+      return { id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId }
+    })
+    expect(id).toBe('anthropic-3')
+    expect(store.listSync().map(i => i.id)).toEqual(['anthropic', 'anthropic-3'])
+  })
+
+  it('assign 无视占用集给出已存在 id → 纵深防御拒重（零文件变更）', async () => {
+    await store.add({ ...baseInstance, apiKey: 'sk-keep' })
+    const before = readFileSync(filePath, 'utf-8')
+    await expect(store.addWithId([], () => ({ ...baseInstance, apiKey: 'sk-clobber' }))).rejects.toThrow(/已存在同 id 实例: anthropic/)
+    expect(readFileSync(filePath, 'utf-8')).toBe(before)
+  })
+})
+
+// ── 不可读态（R6）：读不到与读到的不是合法内容同一处置 ──────────────────────────
+// 路径被非常规文件占位或读取报错时：读侧降级（空实例 + corrupted 置位，不抛原始 errno），
+// 告警带路径 + 原因 + 恢复指引；写侧拒写（不改写、不替换该路径），同样带指引。
+
+/** 造 FIFO 占位；平台不支持（win32 无 mkfifo / mkfifo 不可用）时跳过当前用例并返回 false。 */
+function mkfifoOrSkip(ctx: { skip(reason?: string): void }, path: string): boolean {
+  if (process.platform === 'win32') {
+    ctx.skip('win32 没有 mkfifo')
+    return false
+  }
+  const made = spawnSync('mkfifo', [path])
+  if (made.status !== 0) {
+    ctx.skip(`mkfifo 不可用：${String(made.error ?? made.stderr)}`)
+    return false
+  }
+  return true
+}
+
+describe('ProviderInstancesStore 不可读态', () => {
+  it('路径是目录 → 读前判常规文件即降级：不抛、空实例、corrupted 置位；告警带路径 + 形态 + 恢复指引，目录不动', () => {
+    mkdirSync(filePath)
+    const { result, lines } = captureWarn(() => ({ list: store.listSync(), corrupted: store.isCorruptedSync() }))
+    expect(result).toEqual({ list: [], corrupted: true })
+    expect(lines).toHaveLength(2)
+    for (const line of lines) {
+      expect(line).toContain(filePath)
+      expect(line).toContain('非常规文件（目录）')
+      expect(line).toContain('恢复为普通文件后重启应用')
+    }
+    expect(lstatSync(filePath).isDirectory()).toBe(true)
+  })
+
+  it('符号链接（指向普通文件）→ lstat 不跟随：按非常规文件降级，不读链接目标', () => {
+    const target = join(dir, 'elsewhere.json')
+    writeFileSync(target, JSON.stringify({ version: 1, instances: [{ ...baseInstance, apiKey: 'sk-TARGET-KEY' }] }))
+    symlinkSync(target, filePath)
+    const { result, lines } = captureWarn(() => store.listSync())
+    expect(result).toEqual([])
+    expect(lines.join('\n')).toContain('非常规文件（symlink）')
+    expect(lines.join('\n')).not.toContain('sk-TARGET-KEY')
+    expect(lstatSync(filePath).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf-8')).toContain('sk-TARGET-KEY')
+  })
+
+  it('权限不足（mode 000）→ 读侧降级不抛 EACCES，告警带路径 + 错误码 + 恢复指引；写侧拒写带指引且文件不动；权限恢复后原内容读回', async (ctx) => {
+    if (process.getuid?.() === 0) ctx.skip('root 无视权限位：mode 000 也读得到，构不成 EACCES')
+    await store.add({ ...baseInstance, apiKey: 'sk-keep' })
+    const committed = readFileSync(filePath, 'utf-8')
+    chmodSync(filePath, 0o000)
+    try {
+      const { result, lines } = captureWarn(() => ({ list: store.listSync(), corrupted: store.isCorruptedSync() }))
+      expect(result).toEqual({ list: [], corrupted: true })
+      expect(lines.length).toBeGreaterThanOrEqual(2)
+      for (const line of lines) {
+        expect(line).toContain(filePath)
+        expect(line).toContain('EACCES（权限不足）')
+        expect(line).toContain('修复后重启应用')
+        expect(line).not.toContain('sk-keep')
+      }
+      await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(
+        /不可读，拒绝写入（读取失败（EACCES（权限不足））；该路径原样保留。恢复：/,
+      )
+      expect(statSync(filePath).mode & 0o777).toBe(0o000)
+      expect(existsSync(`${filePath}.lock`)).toBe(false)
+    } finally {
+      chmodSync(filePath, 0o600)
+    }
+    expect(readFileSync(filePath, 'utf-8')).toBe(committed)
+    expect(store.listSync()).toEqual([{ ...baseInstance, apiKey: 'sk-keep' }])
+    expect(store.isCorruptedSync()).toBe(false)
+  })
+
+  // mkfifo 是造 FIFO 占位的唯一手段（node:fs 没有建 FIFO 的 API）：真子进程调用挂集成门控。
+  // 守卫行（读前判常规文件）在目录 / symlink 用例已守住；FIFO 是唯一让同步读挂起而不报错
+  // 的形态，单独留一档证明「不挂起」本身。
+  describe.skipIf(!INTEGRATION_TESTS_ENABLED)('路径是 FIFO', () => {
+    it('同步读在 readFileSync 上永久阻塞（runtime 主进程随之冻结）→ 读前判定即降级', (ctx) => {
+      if (!mkfifoOrSkip(ctx, filePath)) return
+      // 守卫缺失时下面这次同步读阻塞到 vitest 超时
+      const { result, lines } = captureWarn(() => store.listSync())
+      expect(result).toEqual([])
+      expect(lines.join('\n')).toContain('非常规文件（FIFO）')
+    })
+  })
+})
+
+// ── 锁冲突回执：锁冲突即拒绝（不等待不重试），文案只陈述取锁失败方能判定的事实 ──
+
+describe('ProviderInstancesStore 锁冲突回执', () => {
+  it('同拍并发写：撞锁方 ELOCKED——文案说「另一写方可能仍在临界区」并指引先重试，不判定对方崩溃、不直接指引删锁；被拒方零文件变更', async () => {
+    const writers = 12
+    const settled = await Promise.allSettled(Array.from({ length: writers }, (_, i) =>
+      store.add({ id: `p-${i}`, instanceOf: 'anthropic' as ProviderId, apiKey: `k-${i}` }),
+    ))
+    const rejections = settled.flatMap(r => (r.status === 'rejected' ? [r.reason as NodeJS.ErrnoException] : []))
+    // 12 路在同一拍取锁：首路持锁期间其余路取锁必撞
+    expect(rejections.length).toBeGreaterThan(0)
+    for (const err of rejections) {
+      expect(err.code).toBe('ELOCKED')
+      expect(err.message).toContain('另一写方可能仍在临界区，本次写入未执行')
+      expect(err.message).toContain('稍后重试本次写入')
+      expect(err.message).not.toContain('已崩溃')
+      expect(err.message).not.toContain('确认无并发写入方后删除')
+    }
+    expect(store.listSync()).toHaveLength(writers - rejections.length)
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
   })
 })

@@ -9,11 +9,11 @@
  *   Step1 previewImport(source):
  *     parseProviders(source, homeDir) → ParsedProvider[](含 apiKey 明文 + _ 元数据)
  *     → createPreview(source, providers) 存缓存，得 importId
- *     → 读现有 models.json provider ids 做冲突检测
+ *     → 读现有 models.json provider ids ∪ 已占用的实例 id（调用方传入）做冲突检测
  *     → 返回脱敏 preview（_sourceName → id/name，apiKeyExtracted 布尔，conflict 标记）
  *   Step2 applyImport(importId, selectedIds):
- *     consumePreview(importId) 取完整配置（过期则 PREVIEW_EXPIRED）
- *     → apply 时再次查冲突（preview 后 models.json 可能被改）
+ *     → consumePreview(importId) 取完整配置（过期则 PREVIEW_EXPIRED）
+ *     → apply 时再次查冲突（preview 后 models.json / 实例清单可能被改）
  *     → 逐个 upsertProvider（剥离 _ 前缀元数据）
  *     → 全成功才删缓存（一次性）；部分失败保留缓存供重试（W4/W5）
  *     → 返回 ProviderImportResult（imported/skipped/failed 三态条目 + failedCount）
@@ -113,12 +113,27 @@ function orphanKeyExtracted(credentialType: ProviderPreviewOrphanItem['credentia
 }
 
 /**
+ * 冲突跳过集：models.json provider ids ∪ 其它已占用 id。占用判定是双向的——创建实例时
+ * 避开 auth.json / models.json 的 id，这两个文件的其它写入口（导入）同样要避开实例 id，
+ * 否则不变量只靠一半写路径维持（preview 与 apply 两个时点都取同一集合）。
+ */
+function collectOccupiedIds(extraOccupiedIds: readonly string[]): Set<string> {
+  const ids = new Set(getProviderNames())
+  for (const id of extraOccupiedIds) ids.add(id)
+  return ids
+}
+
+/**
  * Step1：预览导入。
  *
  * 解析源配置 → 存缓存（得 importId）→ 冲突检测 → 返回脱敏 preview。
  *
  * @param source 迁移源（pi/zcode/codex/claude）。
  * @param homeDir 用户主目录（默认 process.env.HOME || os.homedir()）。
+ * @param extraOccupiedIds models.json 之外已被 taiji 侧占用的 provider id（provider 实例清单，
+ *        provider-instances 设计的导入链挂点）。冲突跳过集 = models.json keys ∪ 本集合：
+ *        首实例的 id 就是 base id，不并入时导入凭据会直接把它写进 auth.json——pi 侧 stored
+ *        凭据优先于实例注册参数，实例文件里的原 key 静默失效而列表仍显示该实例已连接。
  * @returns 成功 { importId, preview }；源未安装 { error: { code: 'SOURCE_NOT_INSTALLED' } }。
  *
  * 安全：返回的 preview.providers 只含 apiKeyExtracted 布尔，**不含 apiKey 值**；
@@ -127,6 +142,7 @@ function orphanKeyExtracted(credentialType: ProviderPreviewOrphanItem['credentia
 export function previewImport(
   source: ProviderSource,
   homeDir: string = process.env.HOME || homedir(),
+  extraOccupiedIds: readonly string[] = [],
 ): PreviewImportSuccess | ImportError {
   const parsed = parseProviders(source, homeDir)
   if (!parsed) {
@@ -136,8 +152,8 @@ export function previewImport(
   // 存完整配置（含 apiKey 明文）到内存缓存，得 importId
   const importId = createPreview(source, parsed.providers, parsed.orphanCredentials ?? [])
 
-  // 冲突检测：读现有 models.json provider ids
-  const existingIds = new Set(getProviderNames())
+  // 冲突检测：读现有 models.json provider ids ∪ 其它已占用 id
+  const existingIds = collectOccupiedIds(extraOccupiedIds)
 
   // 构造脱敏 preview（关键：不含 apiKey 值，只留 apiKeyExtracted 布尔 + credentialType 六态）
   const items = buildPreviewItems(parsed.providers, existingIds)
@@ -552,6 +568,8 @@ function countByStatus(items: ProviderImportedItem[], status: ProviderImportedIt
  *          QuotaPreset 且凭证为明文时，写 quota { enabled: true, fetcher } 自动开启
  *          coding-plan 额度显示（导入即默认同意，用户可关闭；skipped/failed 不动）。
  *          未注入时跳过（部分测试场景）。
+ * @param extraOccupiedIds models.json 之外已被占用的 provider id（provider 实例清单）：
+ *          并入冲突跳过集，语义同 previewImport 的同名参数。
  * @returns 成功 { result }；缓存过期/不存在 { error: { code: 'PREVIEW_EXPIRED' } }；
  *          入参非法 { error: { code: 'INVALID_REQUEST' } }。
  *
@@ -564,6 +582,7 @@ export async function applyImport(
   // 不再直接持有 authStorage.set——auth.json 写入唯一入口在 AuthService。
   credentialWriter?: CredentialWriter,
   quotaExtrasStore?: QuotaExtrasWriter,
+  extraOccupiedIds: readonly string[] = [],
 ): Promise<ApplyImportSuccess | ImportError> {
   // W1：输入校验（防 WS 异常 payload 导致 crash）
   const validationError = validateApplyRequest(importId, selectedIds)
@@ -575,7 +594,7 @@ export async function applyImport(
   }
 
   // apply 时再次查冲突（preview 后 models.json 可能被改）
-  const existingIds = new Set(getProviderNames())
+  const existingIds = collectOccupiedIds(extraOccupiedIds)
   const autoEnableTargets: QuotaAutoEnableTarget[] = []
   // preset 决策权威：基线 ⊕ 远程合并视图（apply 内取一次共用，两条收集腿同表判定——
   // 与 quota-service 查询链 / 前端展示链同源，远程 presets 下发后自动开启规则同步生效）

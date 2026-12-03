@@ -92,7 +92,9 @@
  *   注册，registerProvider merge 语义天然幂等，不做特判。
  *
  * 文件读取用同步 API（readFileSync）：工厂期注册必须发生在同步的工厂函数体内（pi
- * pending 队列 flush 时机约束，catalog-bridge 同款）；文件 KB 级小文本。
+ * pending 队列 flush 时机约束，catalog-bridge 同款）；文件 KB 级小文本。读前先 lstat
+ * 判常规文件：FIFO 的同步读会阻塞 pi 主线程且无日志可见，非常规文件（FIFO / 目录 /
+ * socket / 设备 / symlink）读前即按不可读降级，不进入 readFileSync。
  *
  * 日志通道 = @zhushanwen/pi-extension-logger 的 provider-live-sync 具名 singleton
  * （与 src/index.ts、catalog-bridge.ts 同一实例）；只记 id / 计数 / 失败原因，不记
@@ -100,7 +102,7 @@
  * flattenForLog 压平：文件日志是行式拼接，内容里的换行会伪造出独立行。
  */
 
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, type Stats } from "node:fs";
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import {
@@ -168,12 +170,15 @@ function nonEmptyDataDir(): string | null {
 
 // ──────────────────────── 实例文件读取 ────────────────────────
 
-/** 单次读取态。absent 是合法态（未创建过实例的常态），不是失败。 */
+/**
+ * 单次读取态。absent 是合法态（未创建过实例的常态），不是失败。
+ * unreadable 带定位原因（文件形态或 OS 错误码，不含文件内容）——日志据此指路。
+ */
 type InstancesRead =
 	| { status: "ok"; instances: ProviderInstance[] }
 	| { status: "absent" }
 	| { status: "corrupt"; reason: string }
-	| { status: "unreadable" };
+	| { status: "unreadable"; reason: string };
 
 /** 纯对象守卫（数组不算——llm-shared isRecord 同型，避免为单一调用点引依赖）。 */
 function isRecordObject(value: unknown): value is Record<string, unknown> {
@@ -230,15 +235,39 @@ function flattenForLog(text: string): string {
 	return text.replace(/[\u0000-\u001F\u007F]/g, char => JSON.stringify(char).slice(1, -1));
 }
 
-/** 读 provider-instances.json 并按 R2 分级交由调用方记日志（absent 不记——常态安静）。 */
+/**
+ * 非常规文件的形态词（lstat 不跟随 symlink：指向普通文件的链接同样按 symlink 计）。
+ * 与 runtime provider-instances-store 的 describeFileKind 同一判定，改一侧必须同步另一侧。
+ */
+function describeFileKind(stats: Stats): string {
+	if (stats.isSymbolicLink()) return "symlink";
+	if (stats.isDirectory()) return "directory";
+	if (stats.isFIFO()) return "FIFO";
+	if (stats.isSocket()) return "socket";
+	if (stats.isBlockDevice()) return "block device";
+	if (stats.isCharacterDevice()) return "character device";
+	return "unknown file type";
+}
+
+/**
+ * 读 provider-instances.json 并按 R2 分级交由调用方记日志（absent 不记——常态安静）。
+ *
+ * 读之前先判常规文件：readFileSync 对 FIFO 不报错，而是阻塞到有写方打开为止——本函数
+ * 跑在 pi 主线程的同步工厂期与 session_start 对账里，占位成 FIFO 即整进程挂起、无日志
+ * 可见。lstat 不跟随符号链接：symlink 本身不是常规文件，按不可读降级（runtime store
+ * 同款）。stat 与 read 之间文件被删按 absent。
+ */
 function readInstancesFile(filePath: string): InstancesRead {
 	let raw: string;
 	try {
+		const stats = lstatSync(filePath, { throwIfNoEntry: false });
+		if (stats === undefined) return { status: "absent" };
+		if (!stats.isFile()) return { status: "unreadable", reason: `path is not a regular file (${describeFileKind(stats)}); replace it with a regular file` };
 		raw = readFileSync(filePath, "utf8");
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException | null)?.code;
 		if (code === "ENOENT") return { status: "absent" };
-		return { status: "unreadable" };
+		return { status: "unreadable", reason: `read failed (${code ?? "unknown error"}); check that the path is a regular file readable by the current user` };
 	}
 	let parsed: unknown;
 	try {
@@ -276,7 +305,7 @@ function readInstancesFile(filePath: string): InstancesRead {
 }
 
 /** 损坏 / 不可读的统一日志收口（工厂期与对账共用；内容快照不进日志，见头注释 R2）。 */
-function logReadFailure(read: { status: "corrupt"; reason: string } | { status: "unreadable" }, filePath: string): void {
+function logReadFailure(read: Extract<InstancesRead, { status: "corrupt" | "unreadable" }>, filePath: string): void {
 	if (read.status === "corrupt") {
 		logger.error(
 			`provider-instances file corrupt, ALL instance registrations skipped: ${filePath} (${read.reason}) `
@@ -285,7 +314,7 @@ function logReadFailure(read: { status: "corrupt"; reason: string } | { status: 
 			+ "corrupted signal is runtime's instancesCorrupted flag",
 		);
 	} else {
-		logger.warn(`provider-instances file unreadable, instance registrations skipped: ${filePath} — check file permissions`);
+		logger.warn(`provider-instances file unreadable, instance registrations skipped: ${filePath} — ${read.reason}`);
 	}
 }
 

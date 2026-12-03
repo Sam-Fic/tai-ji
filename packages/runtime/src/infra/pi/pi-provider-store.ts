@@ -500,7 +500,12 @@ function pickCredentialBackedCatalogProvider(): {
   // 链 3（D3 收尾）：遍历 39 个 builtin 候选用**批量形态**——auth.json / models.json 各单次
   // 读盘（B3 先例：消除 N+1）。未注入视为无凭据（安全降级，RT-3#5 warn 显形）。
   const credentialBackedIds = credentialResolverOrWarn('pickCredentialBackedCatalogProvider')?.listCredentialBackedProviderIds() ?? new Set<string>()
+  // 实例启停只写实例记录的 enabled 字段，凭据仍留在文件里（resolver 的实例源照常把它算作
+  // 有凭据）：同 id 首实例被停用后不注册进 pi，不能被这里重选为默认。
+  const instances = providerInstancesReader?.listSync() ?? []
+  const disabledInstanceIds = new Set(instances.filter(i => i.enabled === false).map(i => i.id))
   for (const bp of builtinProviders) {
+    if (disabledInstanceIds.has(bp.id)) continue
     const hasCredential = credentialBackedIds.has(bp.id)
     // ES3：被 enabledModels 禁用的 catalog provider 不作 default 候选（避免返回用户已禁用的 provider）。
     // deriveEnabled 复用 listProviders 的启用判定（DM3），保持「可用 provider」语义一致。
@@ -511,6 +516,16 @@ function pickCredentialBackedCatalogProvider(): {
         wasFixed: false,
       }
     }
+  }
+  // 后缀实例的 id 不在内置快照里，上面的循环看不到它们：启用且凭据可解析的实例同样是兜底
+  // 候选（否则默认模型悬空指向已停用实例时，带凭据的兄弟实例永远不被选中）。有效性交给
+  // adjudicateInstanceDefault 同一裁定（停用 / 无凭据 / 模型集为空返回 null）；传入 base 首
+  // 模型只为取得该实例有效模型集里的一个模型，命中与否返回的都是有效结果。
+  const enabledModels = getEnabledModels()
+  for (const instance of instances) {
+    const firstBaseModel = builtinProviders.find(p => p.id === instance.instanceOf)?.models?.[0]?.id ?? ''
+    const outcome = adjudicateInstanceDefault(instance, firstBaseModel, deriveEnabled(instance.id, enabledModels))
+    if (outcome) return { result: outcome.result, wasFixed: false }
   }
   return { result: null, wasFixed: false }
 }

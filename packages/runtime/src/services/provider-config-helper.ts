@@ -1816,6 +1816,7 @@ export function toggleProviderEnabled(
   credentialResolver: IProviderCredentialResolver,
   providerId: string,
   enabled: boolean,
+  instancesReader?: { listSync(): ProviderInstance[] },
 ): { newDefault?: { provider: ProviderId; modelId: string } } {
   const current = configStore.getEnabledModels()
 
@@ -1855,7 +1856,7 @@ export function toggleProviderEnabled(
     //（wave2 双源聚合 + deriveEnabled + B1 凭据优先）选新 default 并 setDefaultModel 写回，
     // 不依赖 getDefaultModel 的惰性 auto-fix（其 fallback 只扫 models.json，看不到
     // auth.json-only 的 catalog provider）。
-    const newDefault = pickEnabledDefaultModel(configStore, authStorage, extrasStore, credentialResolver, providerId)
+    const newDefault = pickEnabledDefaultModel(configStore, authStorage, extrasStore, credentialResolver, providerId, instancesReader)
     if (newDefault) {
       configStore.setDefaultModel(newDefault.provider, newDefault.modelId)
       return { newDefault }
@@ -1869,11 +1870,9 @@ export function toggleProviderEnabled(
  *
  * 复用 listProviders（wave2：catalog ∪ custom 双源聚合 + deriveEnabled 派生 enabled），
  * 避免重复实现聚合/凭据/catalog 兜底逻辑。excludedId 跳过被禁用的 provider 自身。
- * credentialResolver 必需（M2fg）：透传给 listProviders（凭据判定唯一通道）。
- * 返回 undefined 表示无可用启用 provider（UI 层 wave4 拒绝禁用最后一个）。
- *
- * export：provider-instances 删除链复用（api.md 步骤 ⑥ defaultModel 显式重选，
- * provider-config-helper.ts:1824-1827 先例同源单点——不建第二份重选逻辑）。
+ * credentialResolver 必需（M2fg）：透传给 listProviders（凭据判定唯一通道）。返回 undefined 表示无可用启用 provider（UI 层 wave4 拒绝禁用最后一个）。
+ * export：provider-instances 删除链复用（api.md 步骤 ⑥ defaultModel 显式重选，同源单点——不建第二份重选逻辑）。
+ * instancesReader（可选注入）= 实例清单读通道：传入时启用的实例进候选集（含带凭据的兄弟实例）；不传 = 零实例候选。
  */
 export function pickEnabledDefaultModel(
   configStore: IConfigStore,
@@ -1881,8 +1880,9 @@ export function pickEnabledDefaultModel(
   extrasStore: ProviderExtrasReader | undefined,
   credentialResolver: IProviderCredentialResolver,
   excludedId: string,
+  instancesReader?: { listSync(): ProviderInstance[] },
 ): { provider: ProviderId; modelId: string } | undefined {
-  const providers = listProviders(configStore, authStorage, extrasStore, credentialResolver)
+  const providers = listProviders(configStore, authStorage, extrasStore, credentialResolver, instancesReader)
   // B1：优先选有凭据（apiKeySet）的启用 provider 作 default，
   // 避免重选到无凭据的 catalog provider（用户禁用某 provider 触发重选时）。
   // 有凭据优先，找不到再 fallback 到任意启用 provider（含 ambient 认证如 bedrock）。

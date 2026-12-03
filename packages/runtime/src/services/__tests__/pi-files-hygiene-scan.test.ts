@@ -633,10 +633,12 @@ describe('登记表与真实源码', () => {
   })
 
   it('实例创建编排里物化实例进 models.json（真实源码副本）必红', () => {
+    // 创建编排的占用读在 store 锁内（addWithId），编排单元不直接调实例读通道——它的实例证据
+    // 来自形参类型（ProviderInstancesServiceDeps，decl:instance-typed），写入口照样必红
     const files = readSourceSet(REPO_ROOT, [SERVICE])
-    const mutated = files.map(file => f(file.rel, injectAfter(file.text, '  await deps.store.add(instance)', '  deps.configStore.upsertProvider(id, { apiKey: input.apiKey })')))
+    const mutated = files.map(file => f(file.rel, injectAfter(file.text, '  deps.configStore.ensureProviderInWhitelist(id)', '  deps.configStore.upsertProvider(id, { apiKey: input.apiKey })')))
     const violations = scanPiFileWrites(mutated, 'models').violations
-    expect(violations.some(v => v.unit.startsWith('createProviderInstance@') && v.sink === 'upsertProvider' && v.evidence.includes('read:listSync'))).toBe(true)
+    expect(violations.some(v => v.unit.startsWith('createProviderInstance@') && v.sink === 'upsertProvider' && v.evidence.includes('decl:instance-typed'))).toBe(true)
   })
 
   it('RPC handler 在实例编排后走通用 setProvider（真实源码副本）必红', () => {

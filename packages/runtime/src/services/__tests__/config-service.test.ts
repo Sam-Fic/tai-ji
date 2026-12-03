@@ -589,3 +589,66 @@ describe('ConfigService.getScopedModels（A8 恒注入检查）', () => {
     )
   })
 })
+
+// ── provider 实例 id 的写侧守卫（provider-instances 开关表 R8/R9）──────────────────
+// 通用通道按 id 往 auth.json / models.json 写同 id 条目会遮蔽实例凭据（pi 侧 stored 凭据
+// 优先于实例注册参数）：id 已被实例占用时在进入 setProvider 之前拒绝，零写入。
+
+describe('ConfigService 实例 id 写侧守卫', () => {
+  /** 实例 store 替身：listSync / getSync 读一张固定清单（首实例 id = base id）。 */
+  function instancesStore(ids: string[]) {
+    const instances = ids.map(id => ({ id, instanceOf: id }))
+    return {
+      listSync: () => instances,
+      getSync: (id: string) => instances.find(instance => instance.id === id),
+    }
+  }
+
+  function makeService(instances?: ReturnType<typeof instancesStore>) {
+    const mockStore = {
+      getProviderConfig: vi.fn(() => undefined),
+      upsertProvider: vi.fn(() => ({})),
+      ensureProviderInWhitelist: vi.fn(),
+      removeProvider: vi.fn(() => ({ removed: true })),
+      cleanEnabledModelsResidue: vi.fn(),
+    } as unknown as IConfigStore & { upsertProvider: ReturnType<typeof vi.fn> }
+    const auth = {
+      listCredentialIds: vi.fn(() => []),
+      hasCredentialSync: vi.fn(() => false),
+      remove: vi.fn().mockResolvedValue(undefined),
+      hasOAuth: vi.fn(() => false),
+      hasOAuthSync: vi.fn(() => false),
+    } as unknown as Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>
+    const writer: CredentialWriter & { saveCredential: ReturnType<typeof vi.fn> } = { saveCredential: vi.fn().mockResolvedValue(undefined) }
+    const svc = new ConfigService(
+      '/tmp/project', mockStore, auth, undefined, undefined, undefined, undefined, undefined,
+      instances as unknown as ConstructorParameters<typeof ConfigService>[8],
+    )
+    svc.setCredentialWriter(writer)
+    return { svc, mockStore, auth, writer }
+  }
+
+  it('setProvider 对已被实例占用的 id → 以 instance_id_occupied 拒绝（OAuth 分支与 API Key 分支共用守卫），auth.json / models.json 零写入', async () => {
+    const { svc, mockStore, auth, writer } = makeService(instancesStore(['anthropic']))
+    const rejections: unknown[] = []
+    for (const data of [{ authMethod: 'oauth' }, { apiKey: 'sk-shadowing' }]) {
+      rejections.push(svc.setProvider('anthropic', data as never).catch((error: unknown) => error))
+    }
+    for (const rejection of await Promise.all(rejections)) {
+      expect(rejection).toMatchObject({ code: 'instance_id_occupied', message: expect.stringContaining('已被 provider 实例占用') })
+    }
+    expect(writer.saveCredential).not.toHaveBeenCalled()
+    expect(auth.remove).not.toHaveBeenCalled()
+    expect(mockStore.upsertProvider).not.toHaveBeenCalled()
+  })
+
+  it('未被实例占用的 id 照常保存；未注入实例 store 时不设防（与 listProviders「未注入 = 零实例」降级一致）', async () => {
+    const occupied = makeService(instancesStore(['anthropic']))
+    await occupied.svc.setProvider('openai', { apiKey: 'sk-openai' })
+    expect(occupied.writer.saveCredential).toHaveBeenCalledWith('openai', { type: 'api_key', key: 'sk-openai' })
+
+    const bare = makeService()
+    await bare.svc.setProvider('anthropic', { apiKey: 'sk-anthropic' })
+    expect(bare.writer.saveCredential).toHaveBeenCalledWith('anthropic', { type: 'api_key', key: 'sk-anthropic' })
+  })
+})

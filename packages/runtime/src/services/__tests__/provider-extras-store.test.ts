@@ -1522,6 +1522,31 @@ describe('T11: 孤儿凭据端到端（sa3 F1 · B.3/B.4/B.6）', () => {
     expect(written.providers.zhipu).toBeDefined()
     expect(written.providers['deepseek-router']).toBeDefined()
   })
+
+  it('实例占用的 id 并入冲突跳过集：preview 标 duplicate-id，apply 跳过——凭据不写 auth.json（catalog 孤儿）、定义不写 models.json', async () => {
+    const credentialWriter = { saveCredential: vi.fn().mockResolvedValue(undefined) }
+    // 首实例的 id 就是 base id：openai（孤儿凭据）与 zhipu（组 1）已被 provider 实例占用
+    const occupied = ['openai', 'zhipu']
+    const out = previewImport('pi', undefined, occupied)
+    if (!('importId' in out)) throw new Error('preview should succeed')
+    expect(out.preview.providers.find((p) => p.id === 'zhipu')?.conflict).toBe('duplicate-id')
+    // 对照：未被实例占用的 provider 不受影响
+    expect(out.preview.providers.find((p) => p.id === 'deepseek-router')?.conflict).toBe('none')
+
+    const applyOut = await applyImport(out.importId, ['zhipu', 'deepseek-router', 'openai'], credentialWriter, undefined, occupied)
+    if (!('result' in applyOut)) throw new Error('apply should succeed')
+    const statusOf = (id: string) => applyOut.result.imported.find((item) => item.id === id)
+    expect(statusOf('zhipu')).toMatchObject({ status: 'skipped', reason: 'duplicate' })
+    expect(statusOf('openai')).toMatchObject({ status: 'skipped', reason: 'duplicate' })
+    expect(statusOf('deepseek-router')).toMatchObject({ status: 'imported' })
+    // auth.json 写通道零调用；models.json 只落未被占用的条目
+    expect(credentialWriter.saveCredential).not.toHaveBeenCalled()
+    const raw = readFileSync(fakeModelsPath, 'utf8')
+    const written = JSON.parse(raw)
+    expect(written.providers.zhipu).toBeUndefined()
+    expect(written.providers['deepseek-router']).toBeDefined()
+    expect(raw).not.toContain('sk-fake-zhipu-in-models')
+  })
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）

@@ -399,9 +399,11 @@ describe('deleteProviderInstance（删除链 R9 单点编排）', () => {
     // ④ ⑤ 白名单 pattern 与 scopedModels 残留清理
     expect(configStore.cleanEnabledModelsResidue).toHaveBeenCalledWith('anthropic-2')
     expect(extrasStore.cleanScopedModelsResidue).toHaveBeenCalledWith('anthropic-2')
-    // ⑥ default 承载被删实例 → 显式重选到剩余启用 provider（B1 凭据优先 → custom-x）
-    expect(result.newDefault).toEqual({ provider: 'custom-x', modelId: 'm2' })
-    expect(configStore.setDefaultModel).toHaveBeenCalledWith('custom-x', 'm2')
+    // ⑥ default 承载被删实例 → 显式重选到剩余启用 provider。B1 凭据优先：带 key 的兄弟实例
+    // （实例行 apiKeySet = 实例 apiKey 直判）胜过 models.json 无 apiKey 的 custom 行（它的
+    // apiKeySet 为 false，只在无凭据候选时才轮到）
+    expect(result.newDefault).toEqual({ provider: 'anthropic-3', modelId: 'claude-fable-5' })
+    expect(configStore.setDefaultModel).toHaveBeenCalledWith('anthropic-3', 'claude-fable-5')
     // 普通实例分支不触 models.json（实例不在册，R7/R8 构造不变量）
     expect(configStore.removeProvider).not.toHaveBeenCalled()
   })
@@ -535,13 +537,8 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
 
   function listWithAggregationRoute(): { ids: string[]; warnLines: string[] } {
     const extrasStore = makeExtrasStoreStub()
-    vi.mocked(extrasStore.getAggregationRoutesWithDiagnosticsSync).mockReturnValue({
-      routes: [enabledRoute],
-      scopedModels: [],
-      orphanRefs: [],
-      memberIssues: [],
-      corrupted: false,
-    })
+    // 返回形状对齐 TaijiProviderStore.getAggregationRoutesWithDiagnosticsSync 的声明（聚合层只读 routes 段）
+    vi.mocked(extrasStore.getAggregationRoutesWithDiagnosticsSync).mockReturnValue({ routes: [enabledRoute] })
     const { result, lines } = captureWarn(() => listProviders(makeConfigStoreStub(), undefined, extrasStore, makeResolverStub(), store).map(r => `${r.id}(${r.kind})`))
     return { ids: result, warnLines: lines }
   }
@@ -884,5 +881,181 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     } finally {
       rmSync(cachePath, { force: true })
     }
+  })
+})
+
+// ── defaultModel 显式重选：停用 / 删除承载默认的实例（开关表 R1）──────────────────
+// 候选 = 排除该 id 后的启用 provider（含启用的兄弟实例），有凭据者优先；不依赖
+// getDefaultModel 的惰性 auto-fix（那条链看不到启用的兄弟实例）。
+
+describe('实例变更后的 defaultModel 重选（R1）', () => {
+  const FIRST_MODEL = 'claude-fable-5'
+
+  it('停用 default 承载的后缀实例 → 显式重选到启用且带凭据的兄弟实例并写回，结果随返回值透传；预读先于 mutation（MF-2）', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-2' }))
+    await store.add(inst('anthropic-3', 'anthropic', { apiKey: 'sk-3' }))
+    const getDefaultModel = vi.fn(() => ({ provider: 'anthropic-2' as ProviderId, modelId: 'claude-sonnet-4-5' }))
+    const configStore = makeConfigStoreStub({ getDefaultModel })
+    const updateSpy = vi.spyOn(store, 'update')
+    const result = await setProviderInstanceEnabled(makeDeps({ configStore }), 'anthropic-2', false)
+    expect(result).toEqual({ ok: true, id: 'anthropic-2', newDefault: { provider: 'anthropic-3', modelId: FIRST_MODEL } })
+    expect(configStore.setDefaultModel).toHaveBeenCalledExactlyOnceWith('anthropic-3', FIRST_MODEL)
+    expect(getDefaultModel.mock.invocationCallOrder[0]).toBeLessThan(updateSpy.mock.invocationCallOrder[0])
+  })
+
+  it('停用同 id 首实例（default 承载者）→ 不重选回已停用的自身：选带凭据的启用兄弟实例', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'sk-1' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-2' }))
+    const configStore = makeConfigStoreStub({
+      getDefaultModel: vi.fn(() => ({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' })),
+    })
+    const result = await setProviderInstanceEnabled(makeDeps({ configStore }), 'anthropic', false)
+    expect(result).toEqual({ ok: true, id: 'anthropic', newDefault: { provider: 'anthropic-2', modelId: FIRST_MODEL } })
+  })
+
+  it('停用同 id 首实例且无任何候选 → 不重选回自身，也不改写默认（默认无可用承载是事实）', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'sk-1' }))
+    const configStore = makeConfigStoreStub({
+      getDefaultModel: vi.fn(() => ({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' })),
+    })
+    expect(await setProviderInstanceEnabled(makeDeps({ configStore }), 'anthropic', false)).toEqual({ ok: true, id: 'anthropic' })
+    expect(configStore.setDefaultModel).not.toHaveBeenCalled()
+  })
+
+  it('停用同 id 首实例、无带凭据的兄弟实例 → 无凭据回退：落到其余启用 provider（不重选回自身）', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'sk-1' }))
+    const configStore = makeConfigStoreStub({
+      readModels: vi.fn(() => ({ providers: { 'custom-x': { name: 'Custom', models: [{ id: 'm2', api: 'openai-completions' }] } } })),
+      getDefaultModel: vi.fn(() => ({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' })),
+    })
+    const result = await setProviderInstanceEnabled(makeDeps({ configStore }), 'anthropic', false)
+    expect(result).toEqual({ ok: true, id: 'anthropic', newDefault: { provider: 'custom-x', modelId: 'm2' } })
+  })
+
+  it('实例不是 default 承载者 → 不重选；启用（enabled=true）既不预读也不重选', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-2' }))
+    const off = makeConfigStoreStub({ getDefaultModel: vi.fn(() => ({ provider: 'openai', modelId: 'gpt-x' })) })
+    expect(await setProviderInstanceEnabled(makeDeps({ configStore: off }), 'anthropic-2', false)).toEqual({ ok: true, id: 'anthropic-2' })
+    expect(off.setDefaultModel).not.toHaveBeenCalled()
+    const on = makeConfigStoreStub({ getDefaultModel: vi.fn(() => ({ provider: 'anthropic-2', modelId: 'm' })) })
+    expect(await setProviderInstanceEnabled(makeDeps({ configStore: on }), 'anthropic-2', true)).toEqual({ ok: true, id: 'anthropic-2' })
+    expect(on.getDefaultModel).not.toHaveBeenCalled()
+    expect(on.setDefaultModel).not.toHaveBeenCalled()
+  })
+
+  it('首实例被删且承载 default → 重选到启用的兄弟实例（候选含实例源）', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'sk-1' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-2' }))
+    const configStore = makeConfigStoreStub({
+      getDefaultModel: vi.fn(() => ({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' })),
+    })
+    const result = await deleteProviderInstance(makeDeps({ configStore }), 'anthropic')
+    expect(result).toEqual({ removed: true, newDefault: { provider: 'anthropic-2', modelId: FIRST_MODEL } })
+    expect(configStore.setDefaultModel).toHaveBeenLastCalledWith('anthropic-2', FIRST_MODEL)
+  })
+})
+
+// ── 占用判定在落盘锁内（R2「自动判定生成使撞名结构性不可达」）────────────────────
+
+describe('createProviderInstance 占用判定在落盘锁内', () => {
+  /** 真实 store，仅 addWithId 推迟到 wait 之后——复现「先到者落盘完成时后到者才进锁」的交叠。 */
+  function delayedStore(wait: Promise<unknown>): ProviderInstancesServiceDeps['store'] {
+    return {
+      listSync: () => store.listSync(),
+      getSync: id => store.getSync(id),
+      add: instance => store.add(instance),
+      addWithId: async (externalOccupied, assign) => {
+        await wait
+        return store.addWithId(externalOccupied, assign)
+      },
+      update: (id, patch) => store.update(id, patch),
+      remove: id => store.remove(id),
+    }
+  }
+
+  it('交叠的两次同 base 创建：后到者进锁时先到者已落盘 → 按锁内占用集顺延到 -2，不以「已存在同 id 实例」被拒', async () => {
+    const first = createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'k-a' })
+    const firstOutcome = first.then(() => undefined, () => undefined)
+    const second = createProviderInstance(
+      makeDeps({ store: delayedStore(firstOutcome) }),
+      { instanceOf: 'anthropic' as ProviderId, apiKey: 'k-b' },
+    )
+    expect(await first).toEqual({ ok: true, id: 'anthropic' })
+    expect(await second).toEqual({ ok: true, id: 'anthropic-2' })
+    expect(store.listSync().map(i => i.id)).toEqual(['anthropic', 'anthropic-2'])
+  })
+
+  it('同拍并发创建同一 base：结果只有「各自唯一 id」或 ELOCKED（锁冲突即拒绝），不出现同 id 拒绝', async () => {
+    const settled = await Promise.allSettled(Array.from({ length: 6 }, (_, i) =>
+      createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: `k-${i}` }),
+    ))
+    for (const settledItem of settled) {
+      if (settledItem.status === 'fulfilled') expect(settledItem.value).toMatchObject({ ok: true })
+      else expect((settledItem.reason as NodeJS.ErrnoException).code).toBe('ELOCKED')
+    }
+    const ids = store.listSync().map(i => i.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+// ── 删除在途窗口：① 删记录之后到链尾之前，被删 id 对新创建视为已占用 ─────────────
+
+describe('deleteProviderInstance 删除在途窗口', () => {
+  /** 白名单 pattern 的最小语义桩：记录 pattern 增删，供断言「清理步不误伤新实例」。 */
+  function whitelistStub(initial: string[]): { configStore: IConfigStore; patterns: Set<string> } {
+    const patterns = new Set(initial)
+    const configStore = makeConfigStoreStub({
+      getEnabledModels: vi.fn(() => [...patterns]),
+      ensureProviderInWhitelist: vi.fn((id: string) => { patterns.add(`${id}/*`) }),
+      cleanEnabledModelsResidue: vi.fn((id: string) => {
+        for (const pattern of [...patterns]) {
+          if (pattern.startsWith(`${id}/`)) patterns.delete(pattern)
+        }
+      }),
+    })
+    return { configStore, patterns }
+  }
+
+  it('删除链 await 窗口内到达的同 base 创建顺延到下一序号；清理步按被删 id 寻址，新实例的白名单 pattern 存活；链尾后被删 id 恢复可复用', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
+    const { configStore, patterns } = whitelistStub(['opendesign/*', 'anthropic/*', 'anthropic-2/*'])
+    let markReached!: () => void
+    const reached = new Promise<void>(resolve => { markReached = resolve })
+    let openGate!: () => void
+    const gate = new Promise<void>(resolve => { openGate = resolve })
+    const extrasStore = {
+      ...makeExtrasStoreStub(),
+      delete: vi.fn(async () => { markReached(); await gate }),
+    } as unknown as TaijiProviderStore
+    const deps = makeDeps({ configStore, extrasStore })
+
+    const deletion = deleteProviderInstance(deps, 'anthropic-2')
+    await reached
+    const created = await createProviderInstance(deps, { instanceOf: 'anthropic' as ProviderId, apiKey: 'new' })
+    openGate()
+    expect(await deletion).toEqual({ removed: true })
+    expect(created).toEqual({ ok: true, id: 'anthropic-3' })
+    expect([...patterns]).toContain('anthropic-3/*')
+    expect([...patterns]).not.toContain('anthropic-2/*')
+    expect(await createProviderInstance(deps, { instanceOf: 'anthropic' as ProviderId, apiKey: 'again' })).toEqual({ ok: true, id: 'anthropic-2' })
+  })
+
+  it('删除链中途抛错 → 在途登记随 finally 清除，被删 id 恢复可复用', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
+    const configStore = makeConfigStoreStub({
+      cleanEnabledModelsResidue: vi.fn(() => { throw new Error('whitelist io') }),
+    })
+    await expect(deleteProviderInstance(makeDeps({ configStore }), 'anthropic-2')).rejects.toThrow('whitelist io')
+    expect(await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'new' })).toEqual({ ok: true, id: 'anthropic-2' })
+  })
+})
+
+describe('updateProviderInstance 空白串 = 清除', () => {
+  it('apiKey / baseUrl 传空白串 → 删键不落空串', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-old', baseUrl: 'https://gw.example', name: '工作号' }))
+    expect(await updateProviderInstance(makeDeps(), 'anthropic-2', { apiKey: '  ', baseUrl: ' ' })).toEqual({ ok: true, id: 'anthropic-2' })
+    expect(JSON.parse(readFileSync(instancesPath, 'utf8')).instances).toEqual([{ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, name: '工作号' }])
   })
 })

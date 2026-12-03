@@ -90,7 +90,7 @@ import {
 } from './network-proxy-config.js'
 import { loadAppConfig as loadAppConfigImpl, saveAppConfig as saveAppConfigImpl, type SaveAppConfigResult } from './app-config-store.js'
 import { isModelsStoreCorrupted as isModelsStoreCorruptedImpl } from '../infra/pi/pi-provider-store.js'
-import { SETTINGS_CORRUPTED, errorCodeOf, toErrorMessage } from '../utils/errors.js'
+import { SETTINGS_CORRUPTED, errorWithCode, errorCodeOf, toErrorMessage } from '../utils/errors.js'
 import {
   getDefaultModel as getDefaultModelImpl,
   setDefaultModel as setDefaultModelImpl,
@@ -113,9 +113,11 @@ import {
   updateProviderInstance,
   deleteProviderInstance,
   setProviderInstanceEnabled,
+  INSTANCE_ID_OCCUPIED,
   type ProviderInstancesServiceDeps,
   type CreateProviderInstanceInput,
   type UpdateProviderInstanceInput,
+  type SetProviderInstanceEnabledResult,
 } from './provider-instances-service.js'
 import {
   refreshProviderCatalogs as refreshProviderCatalogsImpl,
@@ -352,12 +354,29 @@ export class ConfigService implements IConfigService {
     return checkEnvVarsImpl(names)
   }
 
+  /**
+   * 通用 provider 写通道的实例 id 守卫（provider-instances 开关表 R8/R9 的写侧防线）：
+   * id 已被实例占用时拒绝——通用通道按 id 往 auth.json / models.json 写同 id 条目，pi 侧
+   * stored 凭据优先于实例注册参数，实例文件里的原 key 会静默失效而列表仍显示该实例
+   * 已连接。实例字段改走 updateProviderInstance。未注入实例 store = 不设防（与
+   * listProviders「未注入 = 零实例」的降级一致；生产恒注入）。
+   */
+  private assertNotInstanceId(providerId: string): void {
+    if (!this.providerInstancesStore?.getSync(providerId)) return
+    throw errorWithCode(
+      `provider id "${providerId}" 已被 provider 实例占用：通用 provider 写入会往 auth.json / models.json 写同 id 条目，`
+        + '遮蔽实例凭据（显示 ≠ 生效）。请编辑该实例行（名称 / 网关 / API Key / 请求头），或先删除该实例',
+      INSTANCE_ID_OCCUPIED,
+    )
+  }
+
   async setProvider(providerId: string, data: SetProviderInput): Promise<{ newDefault?: { provider: ProviderId; modelId: string }; quotaAutoEnabled?: boolean }> {
+    this.assertNotInstanceId(providerId)
     return setProviderImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.credentialWriter, providerId, data)
   }
 
   toggleProviderEnabled(providerId: string, enabled: boolean): { newDefault?: { provider: ProviderId; modelId: string } } {
-    return toggleProviderEnabledImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), providerId, enabled)
+    return toggleProviderEnabledImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), providerId, enabled, this.providerInstancesStore)
   }
 
   async deleteProvider(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }> {
@@ -404,7 +423,7 @@ export class ConfigService implements IConfigService {
     return deleteProviderInstance(this.instancesDeps(), providerId)
   }
 
-  async setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }> {
+  async setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<SetProviderInstanceEnabledResult> {
     return setProviderInstanceEnabled(this.instancesDeps(), providerId, enabled)
   }
 
@@ -773,16 +792,24 @@ export class ConfigService implements IConfigService {
   // preview 返回脱敏数据（只 apiKeyExtracted 布尔），完整配置暂存 preview-cache（5min TTL）。
   // 实现委托 services/migration/provider-importer（与 detectSources 同模式：纯函数 + 直接读 pi-provider-store，
   // 对齐 quota-service 的 provider 级直访先例，不经 IConfigStore port）。
+  // 冲突跳过集并入实例 id（api.md 导入链挂点）：首实例的 id 就是 base id，导入不判重会把
+  // 凭据直接写进 auth.json 遮蔽实例 key。未注入实例 store = 空集（与 listProviders 降级一致）。
+
+  /** 实例清单里的全部 id（导入冲突跳过集的实例源）。 */
+  private instanceIds(): string[] {
+    return this.providerInstancesStore?.listSync().map(instance => instance.id) ?? []
+  }
 
   previewImportProviders(source: ProviderSource): { importId: string; preview: ProviderImportPreview } | { error: { code: string; message: string } } {
-    return previewImportImpl(source, process.env.HOME || homedir())
+    return previewImportImpl(source, process.env.HOME || homedir(), this.instanceIds())
   }
 
   async applyImportProviders(importId: string, selectedIds: string[]): Promise<{ result: ProviderImportResult } | { error: { code: string; message: string } }> {
     // 第 4 参：providers.json 写通道——导入即默认同意的 coding-plan 额度显示自动开启
     // （api-key 类 preset + 明文 key 才写 quota.enabled；条件与写入语义见
     // services/quota-auto-enable.ts，与 setProvider 新增分支共用）。未注入（部分测试）时 importer 跳过写入。
-    return applyImportImpl(importId, selectedIds, this.credentialWriter, this.providerExtrasStore)
+    // 第 5 参：已占用的实例 id（冲突跳过集的实例源）。
+    return applyImportImpl(importId, selectedIds, this.credentialWriter, this.providerExtrasStore, this.instanceIds())
   }
 
   // ── System prompt config（FR-6/FR-7，ADR-0044，委托 system-prompt-config-helper）──

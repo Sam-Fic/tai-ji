@@ -2807,10 +2807,12 @@ export interface ServerMessageMapBase {
   // ── sendInitialState 推送 / domain 订阅（精确）──
   // corrupted = models.json 损坏降级态（原位文件已隔离为 .corrupt-* 副本，providers 为
   // 空骨架）——UI 据此提示「配置已隔离可找回」而非「无任何 provider」（M4/RT-3#4）。
-  // instancesCorrupted = provider-instances.json 损坏降级态（provider-instances 设计 R6）。
+  // instancesCorrupted = provider-instances.json 降级态（provider-instances 设计 R6）：
+  // 内容损坏（非法 JSON / schema 不符）或不可读（路径上是非常规文件、权限不足等读错误）。
   // 两者语义分界（合幷会迫使一处语义说谎，故独立字段不共用）：corrupted = models.json
   // 已隔离为 .corrupt-* 副本、提示可找回；instancesCorrupted = 实例文件含明文凭据，
-  // 原位保留（不清空不 rename 不隔离）、提示原位修复（docs/provider-instances/api.md）。
+  // 原位保留（不清空不 rename 不隔离）、提示原位修复；不可读时内置 provider 行照常下发，
+  // 只是实例行缺席（docs/provider-instances/api.md）。
   'config.providers': { providers: ProviderInfo[]; scopedModels?: string[]; corrupted?: boolean; instancesCorrupted?: boolean }
   // refreshed = 远程目录协商完成的 provider（304/404 也算完成）；failed 携带原因。
   // corrupt（RT-7#8）= 读到的损坏缓存源（'own' 自刷缓存 / 'pi' pi models-store，损坏

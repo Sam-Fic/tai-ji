@@ -24,6 +24,15 @@
  * instancesCorrupted 字段的数据源）；写侧锁内重读遇损坏抛错——静默基于空列表写回会
  * 覆盖坏文件中仍可恢复的用户凭据（auth-storage 写路径同语义）。
  *
+ * 读不到与读到的不是合法内容同一处置（R6 的不可读态）：路径上是非常规文件（FIFO /
+ * 目录 / socket / 设备 / symlink）或读取报错（权限等）时，读侧同样降级为空实例集 +
+ * corrupted 置位，不抛错。为什么读前先判常规文件：FIFO 的 open 不报错，同步 read 会
+ * 在调用栈里挂起到对端写入——runtime 主进程的事件循环随之冻结，任何 RPC 都无应答。
+ * 为什么读侧不抛：本 store 的同步读面被 listProviders / 凭据 resolver / 默认模型三条
+ * 主路径消费，异常上抛会让 config.providers 帧整体装配失败——base provider 行一并
+ * 消失、会话建不起来（「宁可没有记忆，不能打断对话」）。降级告警带路径 + 原因 +
+ * 恢复指引；写侧遇不可读拒写（不改写、不替换该路径），同样带指引。
+ *
  * schema 不符判据（读写两路共用一份）：条目非对象 / 缺 id 或 instanceOf / id 含控制字符
  * （身份键进日志、路径与 pattern，换行可伪造日志独立行）/ id 撞保留字 aggregation
  * （R2：聚合行的身份键不能被实例占用，否则目录同 id 撞名守卫会剔掉聚合行）/ 可选字段
@@ -42,6 +51,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -50,6 +60,7 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { AGGREGATION_PROVIDER_ID, type ProviderInstance, type ProviderInstancesFile } from '@taiji/shared'
@@ -292,10 +303,95 @@ function parseInstances(raw: string, filePath: string): { instances: ProviderIns
   return { instances: instances as ProviderInstance[], corrupted: false }
 }
 
-/** 读并解析 provider-instances.json（同步、不持锁、不物化——先例 AuthStorage 读路径）。文件不存在按空结构。 */
-function readInstancesFile(filePath: string): { instances: ProviderInstance[]; corrupted: boolean } {
-  if (!existsSync(filePath)) return { instances: [], corrupted: false }
-  return parseInstances(readFileSync(filePath, 'utf-8'), filePath)
+/** 读侧不可用的定位信息（进降级告警与拒写错误；不含文件内容）。 */
+interface InstancesReadProblem {
+  /** 原因陈述（文件形态或 OS 错误码）。 */
+  reason: string
+  /** 恢复指引（用户可执行的动作）。 */
+  recovery: string
+}
+
+/** 一次同步读的结果：problem 仅在不可读态出现（此时 instances 恒空、corrupted 恒真）。 */
+interface InstancesRead {
+  instances: ProviderInstance[]
+  corrupted: boolean
+  problem?: InstancesReadProblem
+}
+
+const ABSENT_READ: InstancesRead = { instances: [], corrupted: false }
+
+/** 读错误的通用恢复指引（权限 / 目录占位等读报错共用）。 */
+const READ_ERROR_RECOVERY = '请确认该路径是当前用户可读的普通文件（权限 0600），修复后重启应用'
+
+/** 读错误码对应的可读说明；表外的错误码原样呈现。 */
+const READ_ERROR_HINTS: Readonly<Record<string, string>> = {
+  EACCES: '权限不足',
+  EPERM: '权限不足',
+  EISDIR: '目标是目录',
+  ELOOP: '符号链接循环',
+  ENAMETOOLONG: '路径过长',
+}
+
+/** 读错误的定位描述：OS 错误码 + 可读说明（路径在告警行末尾，不再内插 errno 原文里的路径）。 */
+function describeReadError(error: unknown): string {
+  const errno = error as NodeJS.ErrnoException | null | undefined
+  const code = errno?.code
+  if (typeof code !== 'string') return error instanceof Error ? error.message : String(error)
+  const hint = READ_ERROR_HINTS[code]
+  return hint === undefined ? code : `${code}（${hint}）`
+}
+
+/** 非常规文件的形态词（lstat 不跟随 symlink：指向普通文件的链接同样按 symlink 计）。 */
+function describeFileKind(stat: Stats): string {
+  if (stat.isSymbolicLink()) return 'symlink'
+  if (stat.isDirectory()) return '目录'
+  if (stat.isFIFO()) return 'FIFO'
+  if (stat.isSocket()) return 'socket'
+  if (stat.isBlockDevice()) return '块设备'
+  if (stat.isCharacterDevice()) return '字符设备'
+  return '未知形态'
+}
+
+/**
+ * 不可读态的降级出口（读路径不抛、文件不动）：告警带路径 + 原因 + 恢复指引，返回空实例集
+ * 且 corrupted 置位——设置页经 config.providers 帧 instancesCorrupted 提示「实例不可见、
+ * 原位修复」，与损坏态同一出口，不新增第三呈现面。
+ */
+function unreadableRead(filePath: string, reason: string, recovery: string): InstancesRead {
+  console.warn(`[provider-instances-store] provider-instances.json 不可读（${reason}），按无实例处理（fail-visible：文件原位保留；${recovery}）: ${filePath}`)
+  return {
+    instances: [],
+    corrupted: true,
+    problem: { reason, recovery },
+  }
+}
+
+/**
+ * 非常规文件的降级（FIFO / 目录 / socket / 设备 / symlink）：对其同步读取要么挂起要么
+ * 报错，读前即拒——FIFO 挂起的是整个 runtime 主进程，事后无法恢复。
+ */
+function nonRegularFileRead(filePath: string, stat: Stats): InstancesRead {
+  const kind = describeFileKind(stat)
+  return unreadableRead(filePath, `路径是非常规文件（${kind}），同步读取会阻塞进程`, `请移除该路径上的${kind}，恢复为普通文件后重启应用`)
+}
+
+/**
+ * 读并解析 provider-instances.json（同步、不持锁、不物化——先例 AuthStorage 读路径）。
+ * 文件不存在按空结构；非常规文件与读报错走 unreadableRead 降级（理由见文件头）。
+ */
+function readInstancesFile(filePath: string): InstancesRead {
+  if (!existsSync(filePath)) return ABSENT_READ
+  let raw: string
+  try {
+    const stat = lstatSync(filePath, { throwIfNoEntry: false })
+    // existsSync 与 lstat 之间文件被删：按不存在，不算不可读
+    if (stat === undefined) return ABSENT_READ
+    if (!stat.isFile()) return nonRegularFileRead(filePath, stat)
+    raw = readFileSync(filePath, 'utf-8')
+  } catch (error) {
+    return unreadableRead(filePath, `读取失败（${describeReadError(error)}）`, READ_ERROR_RECOVERY)
+  }
+  return parseInstances(raw, filePath)
 }
 
 /** 原子写（唯一名 tmp + fsync + rename）+ 确保父目录。恒写 version: 1。 */
@@ -306,13 +402,16 @@ function writeInternal(filePath: string, file: ProviderInstancesFile): void {
 }
 
 /**
- * 写路径锁内重读（RMW）。与读路径共用 parseInstances 判据，损坏时抛错：静默基于空
- * 列表写回会覆盖坏文件中仍可恢复的用户凭据（读侧降级语义只服务读路径；写侧保留抛错
- * ——auth-storage degradeOnCorrupt 分叉同语义）。
+ * 写路径锁内重读（RMW）。与读路径共用 readInstancesFile 的判定：不可读（非常规文件 /
+ * 读报错）与损坏都抛错，错误带路径 + 原因 + 恢复指引。为什么抛而不降级：读侧的空列表
+ * 只是「看不见」，写侧若基于它写回，会覆盖坏文件中仍可恢复的用户凭据，或把非常规
+ * 路径整个替换掉（auth-storage degradeOnCorrupt 分叉同语义）。
  */
 function readForWrite(filePath: string): ProviderInstance[] {
-  if (!existsSync(filePath)) return []
-  const read = parseInstances(readFileSync(filePath, 'utf-8'), filePath)
+  const read = readInstancesFile(filePath)
+  if (read.problem) {
+    throw new Error(`provider-instances.json 不可读，拒绝写入（${read.problem.reason}；该路径原样保留。恢复：${read.problem.recovery}）: ${filePath}`)
+  }
   if (read.corrupted) {
     throw new Error(`provider-instances.json 损坏，拒绝写入（原文件原位保留，修复后重试）: ${filePath}`)
   }
@@ -329,8 +428,8 @@ export class ProviderInstancesStore {
   /**
    * 同步读全部实例。同步契约的消费方（listProviders 聚合层、resolver sync 形态）用；
    * 读路径不持锁、不缓存，每次调用读盘——先例 AuthStorage.listCredentialIds。
-   * 损坏降级空数组（corrupted 态经 isCorruptedSync 独立查询，fail-visible 由
-   * config.providers 帧 instancesCorrupted 承载）。
+   * 损坏与不可读均降级空数组（不抛；corrupted 态经 isCorruptedSync 独立查询，fail-visible
+   * 由 config.providers 帧 instancesCorrupted 承载）。
    */
   listSync(): ProviderInstance[] {
     return readInstancesFile(this.filePath).instances
@@ -342,8 +441,9 @@ export class ProviderInstancesStore {
   }
 
   /**
-   * 同步查损坏态（无状态纯查询：损坏是文件的事实态，每次读盘重判——不建缓存状态，
-   * ADR-0122 同步查询原则）。
+   * 同步查降级态（无状态纯查询：文件形态是事实态，每次读盘重判——不建缓存状态，
+   * ADR-0122 同步查询原则）。损坏与不可读同置位：两者对用户是同一件事——实例不可见、
+   * 原位修复后恢复。
    */
   isCorruptedSync(): boolean {
     return readInstancesFile(this.filePath).corrupted
@@ -361,6 +461,32 @@ export class ProviderInstancesStore {
       }
       instances.push(instance)
       writeInternal(this.filePath, { version: 1, instances })
+    })
+  }
+
+  /**
+   * RMW 新增实例，id 在锁内判定（创建编排的落盘点）：占用集 = 锁内重读的实例 id ∪
+   * externalOccupied（与实例文件无写序关系的只读源：auth.json keys / models.json keys）。
+   * assign 在锁内按占用集生成带最终 id 的实例，返回实际落盘的 id。
+   * 为什么占用判定必须在锁内：判定在锁外、落盘在锁内时，同一内置 provider 的两次添加
+   * 交叠会各自判出同一个 id——后到者以「已存在同 id 实例」被拒，而不是顺延到下一序号
+   * （R2「自动判定生成使撞名结构性不可达」被时序击穿）。同 id 拒绝保留为纵深防御
+   * （assign 无视占用集时兜底），拒绝时零文件变更。
+   */
+  async addWithId(
+    externalOccupied: readonly string[],
+    assign: (occupied: ReadonlySet<string>) => ProviderInstance,
+  ): Promise<string> {
+    return withFileLock(this.filePath, async () => {
+      const instances = readForWrite(this.filePath)
+      const occupied = new Set<string>([...instances.map(i => i.id), ...externalOccupied])
+      const instance = assign(occupied)
+      if (instances.some(i => i.id === instance.id)) {
+        throw new Error(`provider-instances.json 已存在同 id 实例: ${instance.id}`)
+      }
+      instances.push(instance)
+      writeInternal(this.filePath, { version: 1, instances })
+      return instance.id
     })
   }
 

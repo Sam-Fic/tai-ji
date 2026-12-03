@@ -522,6 +522,12 @@ export interface IConfigService {
   checkEnvVars(names: string[]): Record<string, boolean>
   getDefaultModel(): { provider: ProviderId; modelId: string } | null
   setDefaultModel(provider: string, modelId: string): void
+  /**
+   * 新建 / 更新 provider（通用写通道：凭据落 auth.json / models.json）。
+   * providerId 已被 provider 实例占用时拒绝（code instance_id_occupied，零文件变更）：
+   * 通用通道按 id 写同 id 条目会遮蔽实例凭据（显示 ≠ 生效），实例字段改走
+   * updateProviderInstance。
+   */
   setProvider(providerId: string, data: {
     name?: string
     type?: string
@@ -573,12 +579,18 @@ export interface IConfigService {
   }): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
   /** 删除实例（删除链 8 步单点编排；newDefault = default 承载被删实例时显式重选）。 */
   deleteProviderInstance(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
-  /** 启停实例（R1：写 enabled 字段，注册层过滤，不删定义与凭据）。 */
-  setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
   /**
-   * provider-instances.json 是否处于损坏降级态（R6 fail-visible：原位保留不清空不隔离）。
-   * 随 config.providers RPC 下发 UI（字段名 instancesCorrupted，与 corrupted 语义分界
-   * 见协议帧注释）。
+   * 启停实例（R1：写 enabled 字段，注册层过滤，不删定义与凭据）。停用的是 default 承载
+   * 实例且重选出新默认时带 newDefault（handler 据此广播 config.defaults，不读盘）。
+   */
+  setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<
+    | ({ ok: true; id: string } & { newDefault?: { provider: ProviderId; modelId: string } })
+    | { ok: false; code: string; reason: string }
+  >
+  /**
+   * provider-instances.json 是否处于降级态（R6 fail-visible：损坏或不可读，原位保留不清空
+   * 不隔离）。随 config.providers RPC 下发 UI（字段名 instancesCorrupted，与 corrupted 语义
+   * 分界见协议帧注释）。
    */
   isInstancesStoreCorrupted(): boolean
   getProvider(providerId: string): { apiKey?: string; name?: string; type?: string; baseUrl?: string; models?: unknown[]; enabled?: boolean } | undefined

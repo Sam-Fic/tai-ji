@@ -22,6 +22,7 @@
  * 不加载）；真 runtime 用例因此可以与本文件共享映射单源而不互斥。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -29,6 +30,7 @@ import type { ExtensionAPI, ProviderConfig } from '@earendil-works/pi-coding-age
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ProviderInstance } from '../instances-bridge.ts'
 import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
+import { INTEGRATION_TESTS_ENABLED } from '../../../../../test-guard/integration-gate.ts'
 
 import { injectProviderInstances } from '../instances-bridge.ts'
 
@@ -87,6 +89,20 @@ function writeInstances(instances: ProviderInstance[]): void {
 /** 已注册实例 id 集合（fake pi 的 register 调用首参投影）。 */
 function registeredIds(pi: FakePi): string[] {
   return pi.registerProvider.mock.calls.map(call => call[0] as string)
+}
+
+/** 造 FIFO 占位；平台不支持（win32 无 mkfifo / mkfifo 不可用）时跳过当前用例并返回 false。 */
+function mkfifoOrSkip(ctx: { skip(reason?: string): void }, path: string): boolean {
+  if (process.platform === 'win32') {
+    ctx.skip('win32 没有 mkfifo')
+    return false
+  }
+  const made = spawnSync('mkfifo', [path])
+  if (made.status !== 0) {
+    ctx.skip(`mkfifo 不可用：${String(made.error ?? made.stderr)}`)
+    return false
+  }
+  return true
 }
 
 function unregisteredIds(pi: FakePi): string[] {
@@ -345,13 +361,30 @@ describe('文件读取 fail-safe', () => {
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1].id duplicates'))
   })
 
-  it('路径是目录（EISDIR = 不可读）→ 跳过全部 + warn', () => {
+  it('路径是目录（非常规文件 = 不可读）→ 读前判定即跳过全部 + warn 带形态原因', () => {
     rmSync(filePath, { force: true })
     mkdirSync(filePath)
     const pi = fakePi()
     expect(injectProviderInstances(pi, null)).not.toBeNull()
     expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('unreadable'))
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('directory'))
+  })
+
+  // mkfifo 是造 FIFO 占位的唯一手段（node:fs 没有建 FIFO 的 API）：真子进程调用挂集成
+  // 门控。同一守卫行（读前判常规文件）在默认档由上面的目录用例守；FIFO 是唯一会让同步读
+  // 挂起而不是报错的形态，故单独留在门开档。
+  describe.skipIf(!INTEGRATION_TESTS_ENABLED)('路径是 FIFO', () => {
+    it('读前判定即降级、不进入 readFileSync：不挂起、零注册 + warn 带原因，对账同样不挂起', (ctx) => {
+      if (!mkfifoOrSkip(ctx, filePath)) return
+      const pi = fakePi()
+      const bridge = injectProviderInstances(pi, null)
+      // 走到这里即没有挂起：守卫缺失时上面的同步调用阻塞到 vitest 超时
+      expect(bridge).not.toBeNull()
+      expect(pi.registerProvider).not.toHaveBeenCalled()
+      expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('FIFO'))
+      expect(bridge?.reconcile()).toBe(false)
+    })
   })
 
   it('损坏文件的日志不含文件内容快照（明文凭据不进日志）', () => {

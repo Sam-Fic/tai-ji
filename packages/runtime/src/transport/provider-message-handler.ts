@@ -300,12 +300,13 @@ export class ProviderMessageHandler {
     }
     const result = await this.ctx.configService.setProviderInstanceEnabled(payload.providerId, payload.enabled)
     if (!this.replyInstanceResult(ws, msg.id, result)) return true
-    // R1：停用不删定义与凭据；default 承载停用实例的重选经 reconcile 的 getDefaultModel
-    // 兜底（内部 findValidDefaultModel 实例副路径 auto-fix 写回）并广播 config.defaults。
+    // R1：停用不删定义与凭据。default 承载被停用实例时 service 已显式重选并写回
+    // settings.json，newDefault 直接进广播（不读盘）；无重选（实例不是承载者 / 无候选）
+    // 时回落 getDefaultModel 兜底。
     this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId: payload.providerId })
     this.ctx.broadcastProviderList()
     this.mirrorAfterMutation()
-    reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated')
+    reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated', result.newDefault)
     return true
   }
 

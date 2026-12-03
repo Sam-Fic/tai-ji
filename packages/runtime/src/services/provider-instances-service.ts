@@ -13,6 +13,9 @@
  *   （pickEnabledDefaultModel）全部 import 自 provider-config-helper 同源单点；首实例
  *   （id = base id）删除直接走 removeProviderByKind catalog 分支（api.md 步骤 ② 例外行：
  *   与 UI 实际删除通道完全同构，清该 id 全部用户侧状态）。
+ * - 默认模型收敛：停用 / 删除的实例是 default 承载者时显式重选并写回 settings.json
+ *   （reselectDefault，候选含启用的兄弟实例）——不依赖 getDefaultModel 的惰性 auto-fix，
+ *   那条链不认识实例的启停，重选结果也不落盘。
  * - zcode 镜像重同步（步骤 ⑦）与列表广播（步骤 ⑧）在 transport handler 层收尾
  *   （mirrorAfterMutation / broadcastProviderList——与 setProvider/deleteProvider 同型），
  *   本编排层返回结果不含这两步。
@@ -52,6 +55,20 @@ export type ProviderInstanceErrorCode =
 export type ProviderInstanceResult =
   | { ok: true; id: string }
   | { ok: false; code: ProviderInstanceErrorCode; reason: string }
+
+/** 默认模型重选结果（default 承载被停用 / 被删实例时才有；透传 handler 广播 config.defaults）。 */
+export type InstanceDefaultReselection = { provider: ProviderId; modelId: string }
+
+/** setEnabled 的返回：成功时附带显式重选结果（无重选则不带该键）。 */
+export type SetProviderInstanceEnabledResult =
+  | ({ ok: true; id: string } & { newDefault?: InstanceDefaultReselection })
+  | Extract<ProviderInstanceResult, { ok: false }>
+
+/**
+ * 通用 provider 写通道拒收实例 id 的错误码（ConfigService.setProvider 守卫，R8/R9 写侧
+ * 防线）：通用通道按 id 往 auth.json / models.json 写同 id 条目，会遮蔽实例凭据。
+ */
+export const INSTANCE_ID_OCCUPIED = 'instance_id_occupied'
 
 /** 创建入参（协议 payload 直传；无 id 入参——id 由 runtime 生成，已裁决不允许自定义后缀）。 */
 export interface CreateProviderInstanceInput { // oe-exempt:20261202:framework:函数式编排层的入参形状类型（纯函数依赖注入先例 = provider-config-helper SetProviderInput 形态），非待扩展抽象
@@ -108,6 +125,11 @@ export interface ProviderInstancesServiceDeps { // oe-exempt:20261202:framework:
     listSync(): ProviderInstance[]
     getSync(id: string): ProviderInstance | undefined
     add(instance: ProviderInstance): Promise<void>
+    /** id 在锁内判定的落盘（创建编排用；占用集 = 锁内实例 id ∪ 调用方给的锁外只读源）。 */
+    addWithId(
+      externalOccupied: readonly string[],
+      assign: (occupied: ReadonlySet<string>) => ProviderInstance,
+    ): Promise<string>
     update(id: string, patch: Partial<Pick<ProviderInstance, 'name' | 'baseUrl' | 'apiKey' | 'headers' | 'authHeader' | 'enabled'>>): Promise<boolean>
     remove(id: string): Promise<boolean>
   }
@@ -204,16 +226,54 @@ export function describeInstancePayloadProblem(payload: unknown, allowedFields: 
   return undefined
 }
 
+/** 占用集的查询面（Set 与「Set ∪ 删除在途 id」视图共用；id 生成只消费 has）。 */
+export type OccupiedLookup = Readonly<Pick<Set<string>, 'has'>>
+
 /**
  * D-3 占用判定 + id 生成单点：三源并集（实例清单 ∪ auth.json keys ∪ models.json
  * providers keys）内未占用 → 沿用 base id；已占用 → `${baseId}-<n>` 强制递增序号
  * （n 从 2 起取下一可用值，M3 规则 2 原话形态）。
  */
-export function resolveNextInstanceId(baseId: string, occupied: ReadonlySet<string>): string {
+export function resolveNextInstanceId(baseId: string, occupied: OccupiedLookup): string {
   if (!occupied.has(baseId)) return baseId
   let n = 2
   while (occupied.has(`${baseId}-${n}`)) n++
   return `${baseId}-${n}`
+}
+
+/**
+ * 删除在途的实例 id（进程内集合；runtime 是实例文件的唯一写方）。删除链 ① 删记录之后
+ * 到清理完成之间有多个 await 窗口，其间到达的同 base 创建若复用被删 id，清理步会按 id
+ * 清掉新实例的白名单 pattern 与 extras。创建期把在途删除的 id 视为已占用——新实例顺延到
+ * 下一序号，清理步按旧 id 寻址不再误伤；删除链收尾（成功或失败）后该 id 恢复可复用
+ * （设计「删实例即删条目、无墓碑，同 id 可被后续创建复用」）。
+ */
+const retiringInstanceIds = new Set<string>()
+
+/** 占用集叠加删除在途 id 的只读视图。 */
+function withRetiring(occupied: OccupiedLookup): OccupiedLookup {
+  return { has: (candidate: string) => occupied.has(candidate) || retiringInstanceIds.has(candidate) }
+}
+
+/** 锁内生成结果的复核拒绝载体（把结构化拒绝从 store 的 assign 回调里带出，不落盘）。 */
+class InstanceRejected extends Error {
+  constructor(
+    readonly code: Extract<ProviderInstanceErrorCode, 'instance_id_reserved' | 'instance_field_invalid'>,
+    readonly reason: string,
+  ) {
+    super(reason)
+  }
+}
+
+/** 实例载荷构造（字段白名单；enabled 缺省 true 由读侧宽容读承载，不物化缺省字段）。 */
+function buildInstance(id: string, baseId: ProviderId, input: CreateProviderInstanceInput): ProviderInstance {
+  const instance: ProviderInstance = { id, instanceOf: baseId }
+  if (input.name !== undefined) instance.name = input.name
+  if (input.baseUrl !== undefined) instance.baseUrl = input.baseUrl
+  if (input.apiKey !== undefined) instance.apiKey = input.apiKey
+  if (input.headers !== undefined) instance.headers = input.headers
+  if (input.authHeader !== undefined) instance.authHeader = input.authHeader
+  return instance
 }
 
 /**
@@ -253,29 +313,33 @@ export async function createProviderInstance(
     const reason = validateInstanceApiKey(input.apiKey)
     if (reason) return { ok: false, code: 'instance_api_key_invalid', reason }
   }
-  // ⑤ 三源占用判定（P-d）：实例清单 ∪ auth.json keys ∪ models.json providers keys。
-  const occupied = new Set<string>([
-    ...deps.store.listSync().map(i => i.id),
+  // ⑤ 三源占用判定（P-d）的锁外两源：auth.json keys ∪ models.json providers keys。它们与实例
+  // 文件没有写序关系，锁外读取不构成时序缺口；实例清单这一源在 ⑦ 的锁内重读。
+  const externalOccupied = [
     ...deps.authStorage?.listCredentialIds() ?? [],
     ...Object.keys(deps.configStore.readModels().providers ?? {}),
-  ])
-  // ⑥ id 生成（D-3）+ 生成结果再校验（保留字 + 字符集，与 store 读侧同一判据）。resolveNext
-  // 结构性不撞占用、base id 是编译期快照成员，自动判定使两者结构性不可达——防线不依赖可达性。
-  const id = resolveNextInstanceId(baseId, occupied)
-  if (id === AGGREGATION_PROVIDER_ID) {
-    return { ok: false, code: 'instance_id_reserved', reason: `生成的实例 id "${id}" 撞保留字` }
+  ]
+  // ⑥ + ⑦ id 生成与落盘同在实例文件的写锁内：判定在锁外、落盘在锁内时，同一内置 provider
+  // 的两次添加交叠会各自判出同一个 id，后到者以「已存在同 id 实例」被拒而不是顺延到下一
+  // 序号（R2「自动判定生成使撞名结构性不可达」被时序击穿）。生成结果再校验（保留字 +
+  // 字符集，与 store 读侧同一判据）：resolveNext 结构性不撞占用、base id 是编译期快照
+  // 成员，自动判定使两者结构性不可达——防线不依赖可达性。
+  let id: string
+  try {
+    id = await deps.store.addWithId(externalOccupied, occupied => {
+      const candidate = resolveNextInstanceId(baseId, withRetiring(occupied))
+      if (candidate === AGGREGATION_PROVIDER_ID) {
+        throw new InstanceRejected('instance_id_reserved', `生成的实例 id "${candidate}" 撞保留字`)
+      }
+      if (!isWellFormedInstanceId(candidate)) {
+        throw new InstanceRejected('instance_field_invalid', `生成的实例 id ${JSON.stringify(candidate)} 不合法（含控制字符）`)
+      }
+      return buildInstance(candidate, baseId, input)
+    })
+  } catch (error) {
+    if (error instanceof InstanceRejected) return { ok: false, code: error.code, reason: error.reason }
+    throw error
   }
-  if (!isWellFormedInstanceId(id)) {
-    return { ok: false, code: 'instance_field_invalid', reason: `生成的实例 id ${JSON.stringify(id)} 不合法（含控制字符）` }
-  }
-  // ⑦ 落盘（字段白名单构造；enabled 缺省 true 由读侧宽容读承载，不物化缺省字段）。
-  const instance: ProviderInstance = { id, instanceOf: baseId }
-  if (input.name !== undefined) instance.name = input.name
-  if (input.baseUrl !== undefined) instance.baseUrl = input.baseUrl
-  if (input.apiKey !== undefined) instance.apiKey = input.apiKey
-  if (input.headers !== undefined) instance.headers = input.headers
-  if (input.authHeader !== undefined) instance.authHeader = input.authHeader
-  await deps.store.add(instance)
   // ⑧ 白名单 pattern 维护（簇 1 消费点 #5）：enabledModels 非空时新实例默认启用，
   // 否则白名单模式下实例模型被静默排除出会话可选集（spawn --model scope）。
   deps.configStore.ensureProviderInWhitelist(id)
@@ -283,8 +347,30 @@ export async function createProviderInstance(
 }
 
 /**
+ * defaultModel 显式重选（停用与删除共用；开关表 R1 / api.md 删除链步骤 ⑥）：仅当被停用 /
+ * 被删实例是 default 的承载者时才重选，候选 = 排除该 id 后的启用 provider（含启用的兄弟
+ * 实例），有凭据者优先。返回 undefined = 无需重选或无可用候选（settings.json 不动）。
+ */
+function reselectDefault(
+  deps: ProviderInstancesServiceDeps,
+  excludedId: string,
+  oldDefault: { provider: ProviderId; modelId: string } | null,
+): InstanceDefaultReselection | undefined {
+  if (!oldDefault || oldDefault.provider !== excludedId) return undefined
+  if (!deps.credentialResolver) {
+    throw new Error('[provider-instances] credentialResolver 未注入：实例变更后的 defaultModel 重选需要凭据解析唯一通道。恢复：组合根构造时注入 resolver')
+  }
+  const picked = pickEnabledDefaultModel(deps.configStore, deps.authStorage, deps.extrasStore, deps.credentialResolver, excludedId, deps.store)
+  if (!picked) return undefined
+  deps.configStore.setDefaultModel(picked.provider, picked.modelId)
+  return picked
+}
+
+/**
  * 更新实例（config.providerInstances.update 编排）。入参不合法（协议外键 / 类型错 /
  * 超上界）/ 目标不存在 / 凭据形态非法 → 结构化拒绝（校验失败不落盘）。
+ * apiKey 与 baseUrl 传空串（纯空白）= 清除：删键而不落空串——空串凭据在 pi 注册面与
+ * 「未配置」不同形（catalog 防线②把空串转译为删键，同语义）。
  */
 export async function updateProviderInstance(
   deps: ProviderInstancesServiceDeps,
@@ -302,7 +388,13 @@ export async function updateProviderInstance(
     const reason = validateInstanceApiKey(patch.apiKey)
     if (reason) return { ok: false, code: 'instance_api_key_invalid', reason }
   }
-  const updated = await deps.store.update(id, patch)
+  const clearApiKey = typeof patch.apiKey === 'string' && patch.apiKey.trim() === ''
+  const clearBaseUrl = typeof patch.baseUrl === 'string' && patch.baseUrl.trim() === ''
+  const updated = await deps.store.update(id, {
+    ...patch,
+    ...(clearApiKey ? { apiKey: undefined } : {}),
+    ...(clearBaseUrl ? { baseUrl: undefined } : {}),
+  })
   if (!updated) {
     return { ok: false, code: 'instance_not_found', reason: `实例 "${id}" 不存在` }
   }
@@ -312,22 +404,32 @@ export async function updateProviderInstance(
 /**
  * 启停实例（config.providerInstances.setEnabled 编排，R1）：写 enabled 字段，注册层过滤；
  * 不删定义与凭据。停用对新会话即刻生效（运行中 session 保持工厂期快照，R11）。
- * default 承载停用实例的重选走 getDefaultModel 惰性 auto-fix（handler 收尾的
- * reconcileDefaultModelAfterProviderChange 会经 getDefaultModel 兜底并广播 config.defaults）。
+ *
+ * default 承载被停用实例时显式重选（同 toggleProviderEnabled 边界 2 / 删除链步骤 ⑥ 的
+ * 同源单点 pickEnabledDefaultModel），候选含启用且带凭据的兄弟实例，结果随返回值透传
+ * handler 广播 config.defaults。为什么不交给 getDefaultModel 的惰性 auto-fix：那条链的
+ * 兜底只扫内置快照与 models.json——同 id 首实例会被凭据判定重选回自身（实例已停用、
+ * 不注册），后缀实例则无候选返回 null，handler 收尾对 null 不广播，settings.json 悬空
+ * 指向停用实例，新会话建不起来。无候选时不动 settings.json（与 toggleProviderEnabled
+ * 同语义：默认模型无可用承载是事实，由 session.create 报 MODEL_NOT_CONFIGURED）。
  */
 export async function setProviderInstanceEnabled(
   deps: ProviderInstancesServiceDeps,
   id: string,
   enabled: boolean,
-): Promise<ProviderInstanceResult> {
+): Promise<SetProviderInstanceEnabledResult> {
   if (!deps.store.getSync(id)) {
     return { ok: false, code: 'instance_not_found', reason: `实例 "${id}" 不存在` }
   }
+  // MF-2 预读 default（mutation 之前）：生产 PiConfigStore.getDefaultModel 内部会 auto-fix
+  // 写回——停用后再读，oldDefault 已被改写，「承载被停用实例」的判定就不成立了。
+  const oldDefault = enabled ? null : deps.configStore.getDefaultModel()
   const updated = await deps.store.update(id, { enabled })
   if (!updated) {
     return { ok: false, code: 'instance_not_found', reason: `实例 "${id}" 不存在` }
   }
-  return { ok: true, id }
+  const newDefault = reselectDefault(deps, id, oldDefault)
+  return newDefault ? { ok: true, id, newDefault } : { ok: true, id }
 }
 
 /** 删除链返回形态：removed = 实例记录已删；newDefault = default 承载被删实例时显式重选结果（透传 handler 广播 config.defaults）。 */
@@ -356,10 +458,15 @@ export interface DeleteProviderInstanceResult { // oe-exempt:20261202:framework:
  *  ⑦ zcode 镜像重同步 → handler 层 mirrorAfterMutation（映射输入源纳入实例 = zcode-mirror 批）
  *  ⑧ 广播 config.providerUpdated → handler 层 broadcastProviderList + reply
  *
- * 普通实例分支的 oldDefault 预读在所有 mutation 之前（MF-2 时序教训：生产
- * PiConfigStore.getDefaultModel 内部 findValidDefaultModel 会 auto-fix 写回——白名单
- * 变更后再读，oldDefault 已被重选，显式重选不可达）。首实例分支的预读由
- * removeProviderByKind catalog 分支内部自含（同一教训已在该分支修过）。
+ * 普通实例分支与首实例分支的 oldDefault 预读都在 ① 之前（MF-2 时序教训：生产
+ * PiConfigStore.getDefaultModel 内部 findValidDefaultModel 会 auto-fix 写回；记录删掉
+ * 之后才读，默认已被惰性链改写或临时兜底，「承载被删实例」的判定不成立，步骤 ⑥ 的
+ * 显式重选就不可达）。首实例分支的清理仍复用 removeProviderByKind catalog 分支（其
+ * 内部的预读发生在 ① 之后，故步骤 ⑥ 的显式重选在本文件用 ① 之前的预读另跑一次，
+ * 候选含启用的兄弟实例）。
+ *
+ * 删除在途窗口：① 到链尾之间 id 登记在 retiringInstanceIds——其间到达的同 base 创建
+ * 把它视为已占用，顺延到下一序号，清理步按 id 寻址不会误伤新实例（见该集合注释）。
  */
 export async function deleteProviderInstance(
   deps: ProviderInstancesServiceDeps,
@@ -367,57 +474,44 @@ export async function deleteProviderInstance(
 ): Promise<DeleteProviderInstanceResult> {
   const entry = deps.store.getSync(id)
   if (!entry) return { removed: false }
-  // ① 删实例记录（后续清理全部以「记录已删」为前提）
-  await deps.store.remove(id)
-
-  // 首实例（id = base id 形态）：删除语义 = 清该 id 全部用户侧状态，与 removeProviderByKind
-  // catalog 分支完全同构（C3-3）——直接复用（凭据/override/extras/白名单/scoped/default
-  // 重选内含，pi 快照定义保留，重新添加即重建）。
-  if (id === entry.instanceOf) {
-    if (!deps.credentialResolver) {
-      throw new Error('[provider-instances] credentialResolver 未注入：首实例删除链 defaultModel 重选需要凭据解析唯一通道。恢复：组合根构造时注入 resolver')
-    }
-    const result = await removeProviderByKindImpl(
-      deps.configStore,
-      deps.authStorage,
-      deps.extrasStore,
-      deps.credentialResolver,
-      id,
-      'catalog',
-      deps.quotaStateCleaner,
-    )
-    return { removed: true, newDefault: result.newDefault }
-  }
-
-  // 普通实例分支：MF-2 预读 default（所有 mutation 之前）
   const oldDefault = deps.configStore.getDefaultModel()
-  // ② 防御性清 auth.json 残留条目（不变量上不存在；存在即删，防 stored-credential
-  // 遮蔽注入凭据——C3-2 stored 存在即独占解析）
-  await cleanAuthCredential(deps.authStorage, id, `(providerInstances.delete) ${id}`)
-  // ③ extras 清理 + quota 副产物（排序约束同源单点 cleanDeleteTail）
-  await cleanDeleteTail(deps.extrasStore, deps.quotaStateCleaner, id, `(providerInstances.delete) ${id}`)
-  // ④ enabledModels 白名单 pattern 清理（`<id>/*` 与 `<id>/<model>` 全清）
-  deps.configStore.cleanEnabledModelsResidue(id)
-  // ⑤ scopedModels 残留清理（C1-6② 补条）
-  await deps.extrasStore?.cleanScopedModelsResidue(id)
-  // ⑥ defaultModel 显式重选（default 承载被删实例时；重选源 = 删除后的 listProviders
-  // 聚合——实例源已不含被删 id，构造性不会重选回自身）
-  let newDefault: DeleteProviderInstanceResult['newDefault']
-  if (oldDefault && oldDefault.provider === id) {
-    if (!deps.credentialResolver) {
-      throw new Error('[provider-instances] credentialResolver 未注入：删除链 defaultModel 重选需要凭据解析唯一通道。恢复：组合根构造时注入 resolver')
+  retiringInstanceIds.add(id)
+  try {
+    // ① 删实例记录（后续清理全部以「记录已删」为前提）
+    await deps.store.remove(id)
+
+    // 首实例（id = base id 形态）：删除语义 = 清该 id 全部用户侧状态，与 removeProviderByKind
+    // catalog 分支完全同构（C3-3）——直接复用（凭据/override/extras/白名单/scoped/default
+    // 重选内含，pi 快照定义保留，重新添加即重建）。
+    if (id === entry.instanceOf) {
+      if (!deps.credentialResolver) {
+        throw new Error('[provider-instances] credentialResolver 未注入：首实例删除链 defaultModel 重选需要凭据解析唯一通道。恢复：组合根构造时注入 resolver')
+      }
+      const result = await removeProviderByKindImpl(
+        deps.configStore,
+        deps.authStorage,
+        deps.extrasStore,
+        deps.credentialResolver,
+        id,
+        'catalog',
+        deps.quotaStateCleaner,
+      )
+      return { removed: true, newDefault: reselectDefault(deps, id, oldDefault) ?? result.newDefault }
     }
-    const picked = pickEnabledDefaultModel(
-      deps.configStore,
-      deps.authStorage,
-      deps.extrasStore,
-      deps.credentialResolver,
-      id,
-    )
-    if (picked) {
-      deps.configStore.setDefaultModel(picked.provider, picked.modelId)
-      newDefault = picked
-    }
+
+    // ② 防御性清 auth.json 残留条目（不变量上不存在；存在即删，防 stored-credential
+    // 遮蔽注入凭据——C3-2 stored 存在即独占解析）
+    await cleanAuthCredential(deps.authStorage, id, `(providerInstances.delete) ${id}`)
+    // ③ extras 清理 + quota 副产物（排序约束同源单点 cleanDeleteTail）
+    await cleanDeleteTail(deps.extrasStore, deps.quotaStateCleaner, id, `(providerInstances.delete) ${id}`)
+    // ④ enabledModels 白名单 pattern 清理（`<id>/*` 与 `<id>/<model>` 全清）
+    deps.configStore.cleanEnabledModelsResidue(id)
+    // ⑤ scopedModels 残留清理（C1-6② 补条）
+    await deps.extrasStore?.cleanScopedModelsResidue(id)
+    // ⑥ defaultModel 显式重选（default 承载被删实例时；重选源 = 删除后的 listProviders
+    // 聚合——实例源已不含被删 id，构造性不会重选回自身）
+    return { removed: true, newDefault: reselectDefault(deps, id, oldDefault) }
+  } finally {
+    retiringInstanceIds.delete(id)
   }
-  return { removed: true, newDefault }
 }
