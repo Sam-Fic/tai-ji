@@ -1,5 +1,5 @@
 /**
- * 活跃后台任务查询槽——bte 单例任务表 ↔ 消费方（structured-output 交付门禁等）
+ * 后台任务交付门禁查询槽——bte 单例任务表 ↔ 消费方（structured-output 交付门禁等）
  * 的跨 extension 进程级通道契约（subagent-bash-bg delivery-gate / G3）。
  *
  * 为什么是槽而不是依赖边：bte 与消费方之间不存在 npm 依赖边（跨扩展依赖通道
@@ -7,13 +7,23 @@
  * + globalThis（C-ext-06）防 jiti 多实例槽分裂，先例 = pi-delivery-port。
  *
  * 只读契约（设计非功能项）：接口只暴露查询方法，不暴露任何写路径——消费方不得
- * 经槽写单例表 / registry；写路径单点仍在 bte（registerSpawnedTask / finalizeTask），
- * 「每次 registry 写先经内存状态更新」不变量（task-store.ts 头部登记）不受新读方
- * 影响。
+ * 经槽写单例表 / registry；写路径单点仍在 bte（registerSpawnedTask / finalizeTask /
+ * markResultSettled），「每次 registry 写先经内存状态更新」不变量（task-store.ts
+ * 头部登记）不受新读方影响。
  *
  * 缺席语义 = 消费方放行：bte 未装 / 未 load 时无登记任务存在，无门禁对象；
  * 误实现为缺席拒绝会把独立 pi 用户「装 structured-output 不装 bte」的 workflow
  * 流程全部打断（fail-closed 错误方向）。
+ *
+ * 查询面语义（D1-1 扩面）：交付必须建立在**已结束且结果面已处置**的事实上——
+ * 「活跃」（running/killing）只是两种不可交付形态之一；任务自然退出（含 exit 1）
+ * 后的输出若从未被模型处置，交付同样建立在没看的事实上。因此查询面按两态分开
+ * 暴露，判据由消费方组合：
+ *  - listActiveBackgroundTasks（running/killing）→ 等它结束；
+ *  - listUnsettledCompletedTasks（终态且本进程从未处置）→ 先读结果或显式放弃。
+ * 「结果面已处置」的事实源 = bte 条目上的 resultSettledAt（两个写点都是模型动作：
+ * bash_output 详情读取「读过了」/ bash_kill 显式放弃「明确不要了」；事实记录而非
+ * 时间窗判据——ADR-0122：不据时间做决策，只记事实）。
  */
 
 import type { BackgroundTaskState } from './background-task'
@@ -23,7 +33,7 @@ export const BACKGROUND_TASK_QUERY_SLOT_KEY = Symbol.for(
   '@zhushanwen/extension-protocol.backgroundTaskQuery',
 )
 
-/** 单条活跃后台任务摘要（只读投影：标识 + 状态；数量经数组长度承载）。 */
+/** 单条后台任务摘要（只读投影：标识 + 状态；数量经数组长度承载）。 */
 export interface ActiveBackgroundTaskSummary { // oe-exempt:20261203:framework:跨扩展槽契约投影（bte 定义、消费方结构兼容锚，非单实现抽象）
   taskId: string
   /**
@@ -33,13 +43,25 @@ export interface ActiveBackgroundTaskSummary { // oe-exempt:20261203:framework:�
   state: BackgroundTaskState
 }
 
+/** 已结束但从未被收取的任务摘要（只读投影，字段语义同 ActiveBackgroundTaskSummary）。 */
+export interface UnsettledBackgroundTaskSummary { // oe-exempt:20261203:framework:跨扩展槽契约投影（v2 投影与既有摘要同形，消费方按状态给出不同指引）
+  taskId: string
+  /** 值域约束：实现方经终态判定过滤后只返回 exited / orphaned。 */
+  state: BackgroundTaskState
+}
+
 /**
- * 本进程活跃后台任务查询接口（只读）。实现方 = bte 装配（default(pi) 挂槽），
+ * 本进程后台任务查询接口（只读）。实现方 = bte 装配（default(pi) 挂槽），
  * 事实源 = bte 模块级单例任务表；消费方 = structured-output 交付门禁。
  */
 export interface ActiveBackgroundTaskQuery { // oe-exempt:20261203:framework:跨扩展槽契约接口（bte 定义、structured-output 门禁消费，非单实现抽象）
   /** 全部活跃（running / killing）条目摘要，startedAt 升序无保证——排序归消费方。 */
   listActiveBackgroundTasks(): ActiveBackgroundTaskSummary[]
+  /**
+   * 全部终态（exited / orphaned）且本进程**从未收取**（resultSettledAt 缺省）的条目摘要。
+   * 收取事实由 bash_output 读取时写入条目（markResultSettled），本查询只读该事实。
+   */
+  listUnsettledCompletedTasks(): UnsettledBackgroundTaskSummary[]
 }
 // 历史注记（F07-2 contract-drift 裁剪）：本接口曾另有 countActiveBackgroundTasks()
 // （等价 listActiveBackgroundTasks().length 的「便利口径」）——全仓零生产消费

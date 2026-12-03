@@ -98,6 +98,9 @@ export async function assembleGateRig({ schemaJson }) {
 	const { createBashKillToolDefinition } = await jiti.import(
 		"../../../base-tool-enhance/src/bash-kill-tool.ts",
 	);
+	const { createBashOutputToolDefinition } = await jiti.import(
+		"../../../base-tool-enhance/src/bash-output-tool.ts",
+	);
 	const { clearTaskStoreForTest } = await jiti.import(
 		"../../../base-tool-enhance/src/background/task-store.ts",
 	);
@@ -133,6 +136,8 @@ export async function assembleGateRig({ schemaJson }) {
 		soIndex,
 		tool,
 		bashKill: createBashKillToolDefinition(),
+		// D1-1：收取动作的真实入口（详情读取写 resultSettledAt 事实）
+		bashOutput: createBashOutputToolDefinition(),
 		slotQuery: getActiveBackgroundTaskQuery,
 		spawnTask: (opts) =>
 			spawnBackgroundTask({

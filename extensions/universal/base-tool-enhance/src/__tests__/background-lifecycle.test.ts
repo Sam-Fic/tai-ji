@@ -415,6 +415,38 @@ describe("bash_output tool", () => {
 		expect(detail.output).toContain("line2100");
 		expect(detail.output).not.toContain("line50\n");
 	});
+
+	// D1-1：结果面处置事实的两个写点都是模型动作——详情读取（读过了）与 bash_kill
+	// （明确不要了）；list 视图只回 task_id/state，看一眼列表不能算处置，否则门禁被
+	// 列表空转解除
+	it("detail read records the collection fact; list read does not", async () => {
+		const task = spawnOk("sleep 0.1");
+		emitFakeExit(task, 0);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+
+		await outputTool({}); // list
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+
+		await outputTool({ task_id: task.taskId }); // detail = 收取
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("bash_kill records the same settlement fact (explicit abandon counts as disposal)", async () => {
+		const task = spawnOk("sleep 60");
+		await killTool(task.taskId);
+		// 模型显式放弃 = 结果面已处置（否则 bash_kill 释放通道会被门禁的未收取腿反锁）
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("collection fact is first-read semantics and covers running tasks too", async () => {
+		const task = spawnOk("sleep 60");
+		await outputTool({ task_id: task.taskId });
+		const firstRead = getTask(task.taskId)?.resultSettledAt;
+		expect(firstRead).toBeTypeOf("number");
+		// 二次读取不覆盖首次时刻（幂等事实，不是「最近一次读」计数器）
+		await outputTool({ task_id: task.taskId });
+		expect(getTask(task.taskId)?.resultSettledAt).toBe(firstRead);
+	});
 });
 
 // ──────────────────────── 单测层：bash_kill 工具（killing intent 双侧） ────────────────────────

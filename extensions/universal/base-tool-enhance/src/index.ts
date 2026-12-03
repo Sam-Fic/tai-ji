@@ -50,7 +50,7 @@ import { installProcessExitGuard } from "./background/process-exit-guard.ts";
 import { reconcilePendingEntries } from "./background/pending-reconcile.ts";
 import { resolveTaijiDataDir } from "./background/registry.ts";
 import { setOnTaskExit } from "./background/exit-collector.ts";
-import { getActiveTasks } from "./background/task-store.ts";
+import { getActiveTasks, getUnsettledTerminalTasks } from "./background/task-store.ts";
 import { setupToolErrorAudit } from "./tool-error-audit.ts";
 import { registerUserBashInterceptor } from "./user-bash-interceptor.ts";
 
@@ -72,16 +72,19 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	pi.registerTool(createBashKillToolDefinition());
 	// 进程级收殓（D12）：只认 process 信号/退出，绝不在 session_shutdown / dispose 路径
 	installProcessExitGuard();
-	// 活跃后台任务查询槽（G3 交付门禁数据源，subagent-bash-bg delivery-gate）：本进程
-	// 单例任务表的活跃条目（running/killing）以只读摘要投影挂进程级槽（契约 =
-	// @zhushanwen/extension-protocol/background-task-query-slot，跨 extension 无依赖边，
-	// 槽先例 = pi-delivery-port）。消费方 structured-output 在 workflow 交付前经槽查询
-	// 本进程是否仍有活跃任务（有则拒绝交付并指引 bash_output/bash_kill 收敛）。只读
-	// 契约：本处只挂查询闭包，不新开任何写路径；重复 load（session 替换）同槽覆盖，
+	// 后台任务交付门禁查询槽（G3 delivery-gate，D1-1 扩面）：本进程单例任务表按两态投影
+	// 挂进程级槽（契约 = @zhushanwen/extension-protocol/background-task-query-slot，跨
+	// extension 无依赖边，槽先例 = pi-delivery-port）：① 活跃条目（running/killing）；
+	// ② 已结束但结果面从未被处置的条目（终态 ∧ resultSettledAt 缺省；处置事实的两个
+	// 写点 = bash_output 详情读取 / bash_kill 显式放弃）。消费方 structured-output 在
+	// workflow 交付前经槽查询并组合两态判据（任一非空 → 拒绝交付并指引收敛）。只读契约：
+	// 本处只挂查询闭包，不新开任何写路径；重复 load（session 替换）同槽覆盖，
 	// 幂等——事实源模块级单例表本就跨 session 替换存活，重挂仅刷新闭包指向。
 	setActiveBackgroundTaskQuery({
 		listActiveBackgroundTasks: () =>
 			getActiveTasks().map((t) => ({ taskId: t.taskId, state: t.state })),
+		listUnsettledCompletedTasks: () =>
+			getUnsettledTerminalTasks().map((t) => ({ taskId: t.taskId, state: t.state })),
 	});
 	// `!` 命令 user_bash 拦截（completion-signal-delivery M2 / U2，D3/D4）：extension
 	// load 时注册（事件每次 bash RPC 都发，handler 内部按包装格判定分流，fail-open

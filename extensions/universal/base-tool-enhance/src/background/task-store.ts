@@ -78,6 +78,29 @@ export function getActiveTasks(): BackgroundTask[] {
 	return getAllTasks().filter((t) => isActiveState(t.state));
 }
 
+/**
+ * 已结束但结果面从未被模型处置的条目（终态 ∧ resultSettledAt 缺省）——交付门禁的
+ * 第二判据面（D1-1）：任务自然退出（含 exit 1）后输出未被读过时，交付仍建立在不
+ * 存在的「已完成事实」上。
+ */
+export function getUnsettledTerminalTasks(): BackgroundTask[] {
+	return getAllTasks().filter((t) => isTerminalState(t.state) && t.resultSettledAt === undefined);
+}
+
+/**
+ * 记录「结果面已处置」事实（`resultSettledAt`）。两个调用点都是模型动作：
+ * bash_output 详情读取（读过了）/ bash_kill 显式放弃（明确不要了）。
+ * 幂等：已记录 → 不覆盖时刻（保持首次处置语义）；条目不存在（注册表回落的跨进程
+ * 条目）→ undefined。这是事实记录而非时间窗判据：唯一消费方是门禁的存在性判定
+ * （ADR-0122）。
+ */
+export function markResultSettled(taskId: string, at: number = Date.now()): BackgroundTask | undefined {
+	const task = taskTable.get(taskId);
+	if (task === undefined) return undefined;
+	if (task.resultSettledAt === undefined) task.resultSettledAt = at;
+	return task;
+}
+
 export function countActiveTasks(): number {
 	return getActiveTasks().length;
 }

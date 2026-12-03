@@ -70,6 +70,15 @@ export interface BackgroundTask {
 	durationMs?: number;
 	/** exit 边沿组装的输出尾部摘要（M3 通知用；M2 存条目不消费） */
 	tailSummary?: string;
+	/**
+	 * 模型处置该任务结果面的事实时刻（D1-1 交付门禁判据）。两个写点，都是模型动作：
+	 *  - bash_output 详情读取（真拿到输出）→ 读过了；
+	 *  - bash_kill 显式放弃（模型裁决不需要这个结论）→ 明确不要了。
+	 * 语义 = 事实记录而非时间窗判据（ADR-0122）：门禁只问「处置过没有」，从不拿这个
+	 * 时间戳做超时/宽限/排序决策。只在单例表（本进程事实源）上存在，不进 registry——
+	 * 跨进程条目本条模型读不到也 kill 不了，本进程门禁无需判它。
+	 */
+	resultSettledAt?: number;
 	/** killing intent（瞬态，终态化时消费）；终态后为 undefined */
 	intent?: KillingIntent;
 	/** 后台显式 timeout 定时器（到点 kill-tree + 标 intent timeout）；终态化时清除 */

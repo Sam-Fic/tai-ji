@@ -445,6 +445,7 @@ export {
 export type {
   ActiveBackgroundTaskQuery,
   ActiveBackgroundTaskSummary,
+  UnsettledBackgroundTaskSummary,
 } from './background-task-query-slot'
 export {
   BACKGROUND_TASK_QUERY_SLOT_KEY,

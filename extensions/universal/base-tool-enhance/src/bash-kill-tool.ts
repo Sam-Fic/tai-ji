@@ -25,7 +25,7 @@ import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { getRegistryPath, readRegistry, resolveTaijiDataDir, taskToRegistryEntry, writeRegistryEntry } from "./background/registry.ts";
-import { getAllTasks, markKillingIntent } from "./background/task-store.ts";
+import { getAllTasks, markKillingIntent, markResultSettled } from "./background/task-store.ts";
 import { isActiveState, isTerminalState, type RegistryEntry } from "./background/types.ts";
 import { buildBashKillSummary, renderBashToolResult } from "./render-result.ts";
 
@@ -153,6 +153,10 @@ export function createBashKillToolDefinition() {
 					detail: { pid: fromStore.pid, err: toErrorMessage(err) },
 				}),
 			);
+			// 显式放弃 = 模型对该任务结果面的裁决（D1-1 交付门禁的第二个处置写点）：
+			// 与 bash_output 详情读取同字段（resultSettledAt）——「我读过了」与「我不要了」
+			// 都是模型动作，门禁只问处置过没有。
+			markResultSettled(fromStore.taskId);
 			// 终态由 exit 事件边沿收尾（exit-collector，事件驱动；无轮询器）
 			const text = JSON.stringify(
 				{

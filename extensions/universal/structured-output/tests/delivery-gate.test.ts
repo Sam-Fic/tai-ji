@@ -1,12 +1,19 @@
 // tests/delivery-gate.test.ts —— G3 交付门禁行为锁（subagent-bash-bg delivery-gate）
 //
 // 覆盖四条裁决面：
-// ① workflow 变体在有活跃后台任务时拒绝交付（isError + 文案含 bash_output / bash_kill
-//   指引 + 活跃任务清单），且 details 不承载交付数据（extractParsedOutput 跳过
-//   isError 调用，被拒交付结构上不产生 parsedOutput）；
+// ① workflow 变体在有活跃后台任务时拒绝交付（isError + 文案含收取指引 + 任务清单），
+//   且 details 不承载交付数据（extractParsedOutput 跳过 isError 调用，被拒交付结构上
+//   不产生 parsedOutput）；
 // ② 活跃任务清空后放行（解除动作验证：收取完成或显式终止后同 schema 交付成功）；
 // ③ 槽缺席（bte 未装）放行——fail-closed 会打断独立安装组合；
 // ④ 日常变体（双参数自报形态）不受门禁影响——有活跃任务照常工作。
+//
+// D1-1（终态未收取也算未收集）：后台任务最常见的终局是自己跑完（含 exit 1）而不是
+// 被 kill；任务结束后输出从未被读过时交付同样建立在不存在的「已完成事实」上，
+// 故门禁判据 = 活跃 ∪ 终态未收取，两条腿各有独立断言。
+// D1-3（指引可操作）：门禁唯一运行场景是 workflow subagent 进程，那里 bash_output /
+// bash_kill 是 deferred 工具（不进模型工具表）——文案主线必须是完成通知通道，
+// codemode `tools.bash_output` 才是可执行入口。
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -25,10 +32,21 @@ const OBJECT_SCHEMA = JSON.stringify({
 	required: ["name"],
 });
 
+/** 活跃任务桩（uncollected 面空：守住两条腿各自独立）。 */
 function makeQuery(taskIds: string[]): ActiveBackgroundTaskQuery {
 	return {
 		listActiveBackgroundTasks: () =>
 			taskIds.map((taskId) => ({ taskId, state: "running" as const })),
+		listUnsettledCompletedTasks: () => [],
+	};
+}
+
+/** 终态未收取桩（活跃面空）。 */
+function makeUnsettledQuery(taskIds: string[]): ActiveBackgroundTaskQuery {
+	return {
+		listActiveBackgroundTasks: () => [],
+		listUnsettledCompletedTasks: () =>
+			taskIds.map((taskId) => ({ taskId, state: "exited" as const })),
 	};
 }
 
@@ -59,6 +77,28 @@ describe("delivery gate — workflow variant (G3)", () => {
 		expect(result.details).toBeUndefined();
 	});
 
+	// D1-1：任务已结束但结果从未被读过 —— 与「还在跑」同等拒绝
+	it("rejects with isError when a finished task's result was never collected", async () => {
+		setActiveBackgroundTaskQuery(makeUnsettledQuery(["bt-done"]));
+		const def = createWorkflowToolDefinition(OBJECT_SCHEMA);
+		const result = await def.execute("call-gate-d1", { name: "tests all passed" });
+		expect(result.isError).toBe(true);
+		const text = textOf(result);
+		expect(text).toContain("bt-done");
+		expect(text).toContain("finished but never read");
+		expect(result.details).toBeUndefined();
+	});
+
+	it("passes once the finished task's result has been collected", async () => {
+		setActiveBackgroundTaskQuery(makeUnsettledQuery(["bt-done"]));
+		const def = createWorkflowToolDefinition(OBJECT_SCHEMA);
+		// 收取动作（bash_output 详情读取）写入 resultSettledAt 事实 → 未收取面清空
+		setActiveBackgroundTaskQuery(makeQuery([]));
+		const result = await def.execute("call-gate-d1b", { name: "x" });
+		expect(result.isError).not.toBe(true);
+		expect(result.details).toEqual({ name: "x" });
+	});
+
 	it("passes once active tasks are cleared (release leg)", async () => {
 		setActiveBackgroundTaskQuery(makeQuery(["bt-1"]));
 		const def = createWorkflowToolDefinition(OBJECT_SCHEMA);
@@ -83,14 +123,27 @@ describe("delivery gate — workflow variant (G3)", () => {
 				{ taskId: "bt-run", state: "running" },
 				{ taskId: "bt-kill", state: "killing" },
 			],
+			listUnsettledCompletedTasks: () => [{ taskId: "bt-done", state: "exited" }],
 		});
 		const message = checkBackgroundTaskDeliveryGate();
 		expect(message).toBeDefined();
 		expect(message).toContain("bt-run (running)");
 		expect(message).toContain("bt-kill (killing)");
+		// 未收取终态条目单独标注（模型能区分「还在跑」与「跑完没读」）
+		expect(message).toContain("bt-done (exited, result not collected)");
 	});
 
-	it("gate check passes (undefined) on absent slot or empty active list", () => {
+	// D1-3：指引必须可操作 —— 主线是完成通知，可执行入口是 codemode tools.bash_output
+	it("guidance is actionable in the workflow subagent process (notification first, codemode reach)", () => {
+		setActiveBackgroundTaskQuery(makeUnsettledQuery(["bt-done"]));
+		const message = checkBackgroundTaskDeliveryGate() ?? "";
+		expect(message).toContain("delivered to you as a notification");
+		expect(message).toContain("tools.bash_output");
+		// 裸调用仍作为条件形态保留（工具表里有 bash_output 的宿主），但不作主线承诺
+		expect(message).toContain("If your tool list has bash_output");
+	});
+
+	it("gate check passes (undefined) on absent slot or empty task lists", () => {
 		expect(checkBackgroundTaskDeliveryGate()).toBeUndefined();
 		setActiveBackgroundTaskQuery(makeQuery([]));
 		expect(checkBackgroundTaskDeliveryGate()).toBeUndefined();

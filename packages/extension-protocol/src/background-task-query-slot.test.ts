@@ -12,6 +12,15 @@ function makeQuery(taskIds: string[]): ActiveBackgroundTaskQuery {
   return {
     listActiveBackgroundTasks: () =>
       taskIds.map((taskId) => ({ taskId, state: 'running' as const })),
+    listUnsettledCompletedTasks: () => [],
+  }
+}
+
+function makeUnsettledQuery(taskIds: string[]): ActiveBackgroundTaskQuery {
+  return {
+    listActiveBackgroundTasks: () => [],
+    listUnsettledCompletedTasks: () =>
+      taskIds.map((taskId) => ({ taskId, state: 'exited' as const })),
   }
 }
 
@@ -56,9 +65,21 @@ describe('background-task-query-slot — 进程级槽语义（C-ext-06 形态）
       { taskId: 'bt-1', state: 'running' },
       { taskId: 'bt-2', state: 'running' },
     ])
-    // 接口面只有单查询方法（F07-2 裁剪后）——结构性无写路径
+    // 接口面只有两个查询方法（F07-2 裁剪后 + D1-1 扩面）——结构性无写路径
     const query = getActiveBackgroundTaskQuery()!
-    expect(Object.keys(query).sort()).toEqual(['listActiveBackgroundTasks'])
+    expect(Object.keys(query).sort()).toEqual([
+      'listActiveBackgroundTasks',
+      'listUnsettledCompletedTasks',
+    ])
+  })
+
+  // D1-1：门禁要能区分「还在跑」与「已跑完但从未收取」——两态分开暴露，不合并成一个
+  // 混合列表（消费方需按状态给不同指引：等通知 vs 先读结果）
+  it('未收取终态面与活跃面彼此独立（同一查询实现提供两面，不互相污染）', () => {
+    setActiveBackgroundTaskQuery(makeUnsettledQuery(['bt-done']))
+    const query = getActiveBackgroundTaskQuery()!
+    expect(query.listActiveBackgroundTasks()).toEqual([])
+    expect(query.listUnsettledCompletedTasks()).toEqual([{ taskId: 'bt-done', state: 'exited' }])
   })
 
   it('reset 清槽回到缺席态（测试隔离通道）', () => {
