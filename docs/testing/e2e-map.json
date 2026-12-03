@@ -6842,6 +6842,246 @@
       "owner": "extensions/universal/structured-output",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-79 登记形态）：首用例 loadExtension（vi.resetModules + 动态 import src 全图）承担文件首载 transform，成本随宿主负载波动无确定上界（冷 2.23s / 暖缓存 694ms，跨 2s 慢用例判据）——非用例本身慢（模块图编译链，确定性同步化不适用：动态 import 是 resetModules 隔离形态的一部分），挂门控；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。[2026-12-03 subagent-bash-bg delivery-gate] 随本枝慢用例本地门禁处置表落地。"
+    },
+    {
+      "id": "E2E-INTEG-83",
+      "summary": "skill-paths 真 spawn 用例组（beforeAll 全图装载随门控下沉）",
+      "scope": [
+        "packages/runtime/test/skill-paths.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/skill-paths.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/skill-paths.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；文件级 beforeAll 无条件装载 session-service 全图，已下沉进门控 describe；门关 3 过 8 跳、门开 11 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-84",
+      "summary": "mcp-codemode ws-listen-hardening 节（真端口 + 真 WebSocket + 4000ms 超时窗）",
+      "scope": [
+        "packages/runtime/test/mcp-codemode-bundle.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/mcp-codemode-bundle.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/mcp-codemode-bundle.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；真端口监听负载下无稳定上界；门关 131 过 8 跳、门开 139 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-85",
+      "summary": "transport-bundle-1 真 socket 节（真连接握手 / 帧收发）",
+      "scope": [
+        "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/__tests__/transport-bundle-1.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；机械合并产物内真 socket describe 逐节门控；门关 25 过 55 跳、门开 80 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-86",
+      "summary": "handler-settings-bundle connection-manager.stop 子节（真 socket）",
+      "scope": [
+        "packages/runtime/src/transport/handler-settings-bundle.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/handler-settings-bundle.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/handler-settings-bundle.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；同 bundle 内 10 条 fakeWs 纯 mock 用例留默认组，仅真 socket 子节门控；门关 90 过 2 跳、门开 92 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-87",
+      "summary": "data-flow-integration 全链（真 RuntimeServer 端口 + 真 WS auth 握手 + 真实 IO 等待窗，文件级 INTEGRATION_TESTS 成员）",
+      "scope": [
+        "packages/runtime/test/data-flow-integration.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/data-flow-integration.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/data-flow-integration.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；整文件迁入 INTEGRATION_TESTS（vitest.config.ts 同 commit）；文件内全部 describe 已包 skipIf，不进 INTEGRATION_UNGATED_CARRIERS；门开 --project integration 14 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-88",
+      "summary": "rebuild-sample-fixture 样本采集器（真 Worker 线程 + 200ms 定时器余量）",
+      "scope": [
+        "packages/subagent-core/src/orchestration/__tests__/rebuild-sample-fixture.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/orchestration/__tests__/rebuild-sample-fixture.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/orchestration/__tests__/rebuild-sample-fixture.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；门关全 skip、门开 1 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-89",
+      "summary": "review-fix-loop-build 构建产物新鲜度（读构建目录与 ~/.zcode）",
+      "scope": [
+        "packages/subagent-core/src/__tests__/review-fix-loop-build.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/__tests__/review-fix-loop-build.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/__tests__/review-fix-loop-build.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；真外部目录依赖；门关 1 过 1 跳、门开 2 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-90",
+      "summary": "rfl-parity-guard 检查器黑盒自测（真脚本执行面）",
+      "scope": [
+        "packages/subagent-core/src/__tests__/rfl-parity-guard.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/__tests__/rfl-parity-guard.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/__tests__/rfl-parity-guard.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；门关 4 过 9 跳、门开 13 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-91",
+      "summary": "static-spawn-guard 真 spawn 面",
+      "scope": [
+        "packages/subagent-core/src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；门关全 skip、门开 2 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-92",
+      "summary": "run-orchestration fork/worktree 真 spawn 组",
+      "scope": [
+        "packages/subagent-core/src/execution/__tests__/run-orchestration.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/run-orchestration.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/run-orchestration.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；仅 fork/worktree 组合 3 例真 spawn/git 门控，7 例纯逻辑留默认组；门开 10 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-93",
+      "summary": "contract-suite 真 spawn 用例组（C4/C1/W6 整组 + C5 内 2 例）",
+      "scope": [
+        "packages/subagent-core/src/execution/engine/__tests__/conformance/contract-suite.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/engine/__tests__/conformance/contract-suite.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/engine/__tests__/conformance/contract-suite.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；reducer 等价性 / journal 落盘等纯逻辑留默认组；门关 2 过 6 跳、门开 8 全绿。"
+    },
+    {
+      "id": "E2E-INTEG-94",
+      "summary": "rfl-cli A7 真进程冒烟（execFile）",
+      "scope": [
+        "extensions/universal/subagent-workflow/src/__tests__/rfl-cli.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "extensions/universal/subagent-workflow/src/__tests__/rfl-cli.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-workflow exec vitest run src/__tests__/rfl-cli.test.ts",
+      "owner": "extensions/universal/subagent-workflow",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；两条 execFile 冒烟门控；门关 21 过 2 跳、门开 23 全绿。"
     }
   ]
 }

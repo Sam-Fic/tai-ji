@@ -18,6 +18,7 @@ import { LlmRetryConfig, ProviderId, ProviderInfo, RenameMode, type ServerMessag
 import { request as httpRequest, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../test-guard/integration-gate.ts';
 import { WebSocket, type WebSocket as WsType } from 'ws';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
@@ -1870,7 +1871,13 @@ function msg_m2_d1(type: string, payload: Record<string, unknown> = {}, id = 'ms
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('connection-broker-bundle', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('connection-manager.stop', () => {
+// 集成门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：本节真端口
+//（startHarness 起真 ConnectionManager + connectAndAuth 真 WebSocket auth / keep-alive
+// HTTP 连接），同批机械合并产物惯例只包 describe 顶层、不动内部结构——门关整节 skip，
+// 门开真跑。同文件 message-broker-* / resources-* 节为 fakeWs 纯 mock 快用例，留默认组。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `connection-manager.stop${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+  () => {
 describe('ConnectionManager.stop() — 连接在途时必须 resolve（挂死回归）', () => {
   let harness: Harness
   const openedClients: WsType[] = []

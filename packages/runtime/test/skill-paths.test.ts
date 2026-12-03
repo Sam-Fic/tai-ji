@@ -189,18 +189,14 @@ async function createSessionService() {
 describe('skillPaths passing chain', () => {
   let savedPackaged: string | undefined
 
-  // SessionService 模块图预加载：createSessionService 的 await import(session-service.js)
-  // 首次执行 = 全模块图 transform + 装载，安静机器 ~3s（探针实测 2.8s），gate 全量满载
-  // （257 文件 9 worker）下放大 2-3 倍——首个执行该 import 的用例独自承担这笔成本，超
-  // vitest 默认 5s testTimeout 超时（本轮 gate 失败与「2 例负载敏感 flaky」的根因）。
-  // 挪进 beforeAll 后成本计入 hookTimeout（默认 10s，此处显式 30s 留满载余量），用例内
-  // import 命中模块缓存为微秒级，超时窗内只剩业务断言。
-  beforeAll(async () => {
+  // TAIJI_AGENT_PACKAGED 删除覆盖本 describe 全部用例（含头部 3 个 RpcClient 用例，行为不变）。
+  // SessionService 模块图预加载（原文件级 beforeAll 的两个动态 import）已下沉到下方门控
+  // describe 的 beforeAll——门控关闭时该 hook 不执行，本地默认单测零装载（不再付 ~3s
+  // 全模块图冷编译，动机详注见门控 describe 内）。
+  beforeAll(() => {
     savedPackaged = process.env.TAIJI_AGENT_PACKAGED
     delete process.env.TAIJI_AGENT_PACKAGED
-    await import('../src/infra/pi/process-manager.js')
-    await import('../src/services/session/session-service.js')
-  }, 30_000)
+  })
 
   afterAll(() => {
     if (savedPackaged !== undefined) process.env.TAIJI_AGENT_PACKAGED = savedPackaged
@@ -260,10 +256,24 @@ describe('skillPaths passing chain', () => {
  * 下一例，故整簇挂门控：本地默认跳过，CI 与按改动范围触发时 TAIJI_TEST_INTEGRATION=1
  * 真跑（run 命令见 e2e-map E2E-INTEG-72）。
  * 文件头部三个 RpcClient 用例（spawn 全 mock、无 session-service 模块图）留无门控默认组。
+ * [2026-12-03 零装载下沉] 原文件级 beforeAll 的两个动态 import（process-manager /
+ * session-service 模块图预热）移入本 describe 的 beforeAll——门控关闭时本 describe
+ * 连同 hooks 一起 skip，装载成本归零；门开时预热语义不变（成本计入 hookTimeout）。
  */
   describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     `SessionService skillPaths 传递链（session-service 真模块图冷编译）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
     () => {
+    // SessionService 模块图预加载：createSessionService 的 await import(session-service.js)
+    // 首次执行 = 全模块图 transform + 装载，安静机器 ~3s（探针实测 2.8s），gate 全量满载
+    // （257 文件 9 worker）下放大 2-3 倍——首个执行该 import 的用例独自承担这笔成本，超
+    // vitest 默认 5s testTimeout 超时（本轮 gate 失败与「2 例负载敏感 flaky」的根因）。
+    // 挪进 beforeAll 后成本计入 hookTimeout（默认 10s，此处显式 30s 留满载余量），用例内
+    // import 命中模块缓存为微秒级，超时窗内只剩业务断言。
+    beforeAll(async () => {
+      await import('../src/infra/pi/process-manager.js')
+      await import('../src/services/session/session-service.js')
+    }, 30_000)
+
     it('getSkillPaths passes configured skill dirs to spawned process', async () => {
       const service = await createSessionService()
 

@@ -17,6 +17,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts';
 import { WebSocket, type WebSocket as WsType } from 'ws';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
@@ -521,7 +522,12 @@ function openStateOptions(mobileDist?: string): ConnectionManagerOptions {
 }
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('connection-manager-mobile-static', () => {
+// 集成门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：本节整节真端口
+// （ConnectionManager 起真 http server + rawRequest 真 HTTP / 真 WebSocket 握手），机械合并
+// 产物只包 describe 顶层、不动内部结构——门关整节 skip，门开真跑。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `connection-manager-mobile-static${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+  () => {
 describe('ConnectionManager mobile static hosting (U1.1)', () => {
   let dataDir: string
   let distDir: string
@@ -816,7 +822,12 @@ function remoteAccessJson(token: string, enabled = true): string {
 }
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('connection-manager-remote-access', () => {
+// 集成门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：本节整节真端口
+//（startManager_z3 起真 http server + tryAuth 真 WebSocket auth 握手），同上只包 describe
+// 顶层——门关整节 skip，门开真跑。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `connection-manager-remote-access${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+  () => {
 describe('ConnectionManager remote-access (U0.1)', () => {
   let dataDir: string
   const opened: Harness_m2[] = []
@@ -1188,7 +1199,13 @@ async function startStaticServer(distRoot: string): Promise<{ port: number; serv
 }
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('mobile-static', () => {
+// 集成门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：本节真端口
+//（startStaticServer 起真 http server + rawRequest_m2 真 HTTP），resolveMobileStaticRoot
+// 纯函数子节随整节一并门控（机械合并产物只包 describe 顶层、不动内部结构）——门关整节
+// skip，门开真跑。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `mobile-static${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+  () => {
 describe('mobile-static module (S3)', () => {
   let dataDir: string
   let distDir: string

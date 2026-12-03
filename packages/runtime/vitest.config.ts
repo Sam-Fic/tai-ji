@@ -124,6 +124,10 @@ const INTEGRATION_TESTS = [
   // 2026-12-03 单测/E2E 两目录拆分：真实 pi 双 spawn + 真 extension jiti 冷编译的
   // equivalence 文件从 real-pi 串行尾组迁入本组（faux 层与真 LLM 层均按门控执行）。
   'src/__tests__/equivalence/session-manager-full-e2e.test.ts',
+  // 2026-12-03 真端口/真 socket 用例迁集成门控批次：data-flow 全链路文件整文件迁入
+  //（真 RuntimeServer 端口 + 真 WS auth 握手 + 真实 IO 等待窗，负载下拉长无稳定上界）；
+  // 文件内全部 describe 已包 describe.skipIf，故不进 INTEGRATION_UNGATED_CARRIERS。
+  'test/data-flow-integration.test.ts',
 ] as const
 
 /**
