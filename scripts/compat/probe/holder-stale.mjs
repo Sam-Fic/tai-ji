@@ -82,7 +82,12 @@ try {
       })
       return { socket, hello: () => request({ type: 'hello', runtimeId: 'stale-probe' }), attach: async () => ({}), close: () => socket.destroy() }
     },
-    processIdentity: pid => pid === stalePid ? `${process.execPath} ${holderEntry}` : '',
+    // 身份门对 holder 用 pi-holder/index.cjs 判据；对 pi 用 `--mode rpc` 判据（与
+    // reap-orphan-pi 同族）。两个目标分别给出真实 argv 形态，避免探针把 pi 当成
+    // 无关进程而拒绝（P8 修复后的身份门要求）：
+    processIdentity: pid => pid === stalePid
+      ? `${process.execPath} ${holderEntry}`
+      : pid === stalePiPid ? `${process.execPath} pi-sim.mjs --mode rpc` : '',
     kill: pid => { killed.push(pid); kill(pid) },
   })
   await staleExited
