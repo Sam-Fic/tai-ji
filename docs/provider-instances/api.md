@@ -17,10 +17,22 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 
 | RPC（新增，命名待 D3 对齐协议命名惯例） | 语义 | 失败语义 |
 |---|---|---|
-| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2） |
-| config.providerInstances.update | 更新实例字段（name/baseUrl/headers/apiKey）；凭据形态校验拒绝 `!` 前缀（开关表 R12） | 校验失败不落盘 |
+| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2 / R10 / R12）；入参校验失败同样拒绝不落盘（`instance_field_invalid`，见下方「入参校验与字段上界」） |
+| config.providerInstances.update | 更新实例字段（name/baseUrl/headers/apiKey）；凭据形态校验拒绝 `!` 前缀（开关表 R12）；id / instanceOf 不可变——payload 携带即拒绝 | 校验失败不落盘（含入参校验失败，同下） |
 | config.providerInstances.delete | 删除实例（触发删除链编排，见「挂点」前删除链清单） | 单点编排，失败 fail-visible |
 | config.providerInstances.setEnabled | 启停（写 enabled 字段，注册层过滤） | 不删定义与凭据 |
+
+入参校验与字段上界（runtime 编排层单点，`describeInstancePayloadProblem`；上界常量 = `INSTANCE_FIELD_LIMITS`，均在
+packages/runtime/src/services/provider-instances-service.ts）：create / update 的 payload 在运行时逐字段校验，协议 payload 类型
+只是编译期约束，renderer 之外的客户端（远程互连 / 脚本）直达 RPC 时同样受检。
+
+- 字段白名单：create 只收 instanceOf + 载荷字段（name / baseUrl / apiKey / headers / authHeader），update 只收载荷字段；
+  其余键（id / instanceOf / models / enabled / 任意自定义键）一律拒绝，不静默丢弃。
+- 类型：字符串字段必须是字符串（`null` 不算未传）、authHeader 必须是布尔值、headers 必须是字符串键值对象。
+- 控制字符（U+0000–U+001F、U+007F）的字符串一律拒绝——落盘后会进入日志、HTTP 头与路径。
+- 字段上界（超限拒绝、不截断；截断会让凭据 / 端点 / 请求头静默变成另一个值）：name ≤ 200、baseUrl ≤ 2048、
+  apiKey ≤ 4096 字符；headers ≤ 64 个，头名 ≤ 256、头值 ≤ 4096 字符。
+- 校验失败的回执 = error envelope，code `instance_field_invalid`，message 为具体字段与判定。
 
 明文查看：**复用** `config.revealProviderApiKey` 既有通道（packages/runtime/src/transport/settings-message-handler.ts:188
 路由 → packages/runtime/src/transport/provider-message-handler.ts:241-252 消费 `resolveProviderApiKeyRaw`），
@@ -100,10 +112,19 @@ Schema（字段注释写「为什么是这条」）：
 }
 ```
 
-原子性与损坏行为：写走 atomicWrite（tmp + rename）+ 统一 mkdir 锁 withFileLockAsync（先例
-provider-extras-store.ts:254-258 与 ：109-113）；损坏（非法 JSON / schema 不符）→ fail-visible 原位保留，
-不清空不 rename 不自动重建（T7；与 extras-store quarantine 先例的取舍差异 = 本文件含明文凭据，
-rename 会让用户失去原位修复入口，见 design 开关表 R6）；宽容读：缺字段 = 默认值、未知字段忽略。
+原子性与损坏行为：写走原子写（唯一名 tmp `<文件名>.tmp-<pid>-<随机段>` → 写入 + fsync → rename，
+auth-storage writeFileAtomic 同模式）+ 统一 mkdir 锁 withFileLockAsync 单次取锁——锁冲突即拒绝：
+未取到锁的写请求收到 ELOCKED 错误、零文件变更，不排队不重试（并发写语义声明见 design 非功能表
+「写侧原子写 + 跨进程 mkdir 锁」行）。写方在 tmp 写成后 rename 前被杀留下的 tmp 含未提交的明文凭据，
+runtime 构造 store 时回收本文件 tmp 家族（写方进程已死或 pid 段非法即删——进程存活是事实查询，不按文件
+年龄推测；写方仍活视为写入在途不动并出一行告警）；任一步写失败先删本次 tmp 再上抛。损坏（非法 JSON / schema 不符）→
+fail-visible 原位保留，不清空不 rename 不自动重建（T7；与 extras-store quarantine 先例的取舍差异 =
+本文件含明文凭据，rename 会让用户失去原位修复入口，见 design 开关表 R6）；损坏告警只记定位信息
+（条目下标 + 字段名 + 判定），文件内容不进日志。schema 不符 = 顶层非对象 / instances 非数组 /
+条目非对象 / 缺 id 或 instanceOf / id 含控制字符 / id 撞保留字 aggregation / 可选字段
+（name / baseUrl / apiKey / headers / authHeader / enabled）类型错（含 null）/ 实例 id 重复；
+runtime 读侧与 pi 侧实例桥同一判据（桥为字面量镜像）。宽容读：缺字段 = 默认值、未知字段忽略、
+models 非数组视同缺省；类型错不在宽容范围。
 
 ## 挂点
 

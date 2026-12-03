@@ -24,6 +24,8 @@ import { defaultTaijiExtraModels } from '../zcode-provider-sync-wiring.js'
 import {
   createProviderInstance,
   deleteProviderInstance,
+  describeInstancePayloadProblem,
+  INSTANCE_FIELD_LIMITS,
   resolveNextInstanceId,
   setProviderInstanceEnabled,
   updateProviderInstance,
@@ -32,7 +34,7 @@ import {
 } from '../provider-instances-service.js'
 import { ProviderCredentialResolver } from '../auth/provider-credential-resolver.js'
 import type { ProviderCredentialResolverDeps } from '../auth/provider-credential-resolver.js'
-import type { ProviderId, ProviderInstance } from '@taiji/shared'
+import { AGGREGATION_PROVIDER_ID, type AggregationRoute, type ProviderId, type ProviderInstance } from '@taiji/shared'
 
 // 三档判据：同步逻辑 + 确定性完成信号（await store promise）——单测层常态。
 // 临时目录 mkdtempSync 自建自删（fs-guard 白名单），禁触碰真实数据目录。
@@ -125,6 +127,167 @@ describe('resolveNextInstanceId（D-3 id 生成）', () => {
     expect(resolveNextInstanceId('anthropic', new Set(['anthropic']))).toBe('anthropic-2')
     expect(resolveNextInstanceId('anthropic', new Set(['anthropic', 'anthropic-2']))).toBe('anthropic-3')
     expect(resolveNextInstanceId('anthropic', new Set(['anthropic', 'anthropic-2', 'anthropic-4']))).toBe('anthropic-3')
+  })
+})
+
+/** 静音并采集 console.warn（损坏告警的断言面 / 保持测试输出干净），fn 的返回值原样透出。 */
+function captureWarn<T>(fn: () => T): { result: T; lines: string[] } {
+  const lines: string[] = []
+  const warn = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+    lines.push(args.map(String).join(' '))
+  })
+  try {
+    return { result: fn(), lines }
+  } finally {
+    warn.mockRestore()
+  }
+}
+
+describe('createProviderInstance 入参校验（协议类型在运行时不可见：白名单 / 判型 / 上界 / 控制字符）', () => {
+  const disk = () => (existsSync(instancesPath) ? readFileSync(instancesPath, 'utf8') : '(absent)')
+
+  it('类型错（baseUrl:null|number、apiKey:null、headers:string、authHeader:"false"、name:object）→ 结构化拒绝，零落盘', async () => {
+    const badInputs: unknown[] = [
+      { instanceOf: 'openai', apiKey: 'g3-bad-shape-key', baseUrl: 42 },
+      { instanceOf: 'anthropic', baseUrl: null },
+      { instanceOf: 'anthropic', baseUrl: 123 },
+      { instanceOf: 'anthropic', apiKey: null },
+      { instanceOf: 'anthropic', apiKey: 42 },
+      { instanceOf: 'anthropic', apiKey: 'k', headers: 'not-an-object' },
+      { instanceOf: 'anthropic', apiKey: 'k', headers: { 'x-a': 1 } },
+      { instanceOf: 'anthropic', apiKey: 'k', authHeader: 'false' },
+      { instanceOf: 'anthropic', apiKey: 'k', name: { a: 1 } },
+      null,
+      ['anthropic'],
+    ]
+    for (const input of badInputs) {
+      const result = await createProviderInstance(makeDeps(), input as never)
+      // 拒绝原因可读（handler 经 sendError 透传的同一文案），不是裸 TypeError
+      expect(result).toMatchObject({ ok: false, code: 'instance_field_invalid', reason: expect.stringMatching(/必须|入参必须是对象/) })
+    }
+    expect(disk()).toBe('(absent)')
+    expect(store.listSync()).toEqual([])
+  })
+
+  it('协议外键（id / models / enabled / 自定义键）→ 拒绝不静默丢弃；拒绝原因里回显的键名经转义且限长', async () => {
+    const longKeyWithNewline = `x`.repeat(200) + '\nFORGED'
+    const badInputs: unknown[] = [
+      { instanceOf: 'anthropic', id: 'aggregation' },
+      { instanceOf: 'anthropic', models: [{ id: 'evil' }] },
+      { instanceOf: 'anthropic', enabled: false },
+      { instanceOf: 'anthropic', foo: 'bar' },
+      { instanceOf: 'anthropic', [longKeyWithNewline]: 'bar' },
+    ]
+    for (const input of badInputs) {
+      const result = await createProviderInstance(makeDeps(), input as never)
+      expect(result).toMatchObject({ ok: false, code: 'instance_field_invalid', reason: expect.stringContaining('不支持的入参字段') })
+      // 键名是调用方内容：换行被 JSON 转义、回显限长，拒绝原因进日志/回执不带原始控制字符
+      const reason = result.ok ? '' : result.reason
+      expect(reason).not.toContain('\nFORGED')
+      expect(reason.length).toBeLessThan(300)
+    }
+    expect(disk()).toBe('(absent)')
+    expect(describeInstancePayloadProblem(null, ['name'])).toBe('入参必须是对象')
+    expect(describeInstancePayloadProblem([], ['name'])).toBe('入参必须是对象')
+  })
+
+  it('字段上界：超限拒绝不截断、零落盘（2MB name + 2MB apiKey + 2000 请求头）；恰好等于上界放行', async () => {
+    const overLimit: unknown[] = [
+      { instanceOf: 'anthropic', name: 'N'.repeat(2 * 1024 * 1024) },
+      { instanceOf: 'anthropic', apiKey: 'K'.repeat(2 * 1024 * 1024) },
+      { instanceOf: 'anthropic', baseUrl: `https://gw.example/${'p'.repeat(INSTANCE_FIELD_LIMITS.baseUrlMaxLength)}` },
+      {
+        instanceOf: 'anthropic',
+        headers: Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`x-h${i}`, 'v'.repeat(1000)])),
+      },
+      { instanceOf: 'anthropic', headers: { 'x-long': 'v'.repeat(INSTANCE_FIELD_LIMITS.headerValueMaxLength + 1) } },
+    ]
+    for (const input of overLimit) {
+      const result = await createProviderInstance(makeDeps(), input as never)
+      expect(result).toMatchObject({ ok: false, code: 'instance_field_invalid', reason: expect.stringContaining('上界') })
+    }
+    expect(disk()).toBe('(absent)')
+
+    // 上界是拒绝线不是截断线：恰好等于上界的值原样落盘
+    const atLimit = await createProviderInstance(makeDeps(), {
+      instanceOf: 'anthropic' as ProviderId,
+      name: 'N'.repeat(INSTANCE_FIELD_LIMITS.nameMaxLength),
+      apiKey: 'K'.repeat(INSTANCE_FIELD_LIMITS.apiKeyMaxLength),
+      headers: Object.fromEntries(Array.from({ length: INSTANCE_FIELD_LIMITS.headersMaxCount }, (_, i) => [`x-h${i}`, 'v'])),
+    })
+    expect(atLimit).toEqual({ ok: true, id: 'anthropic' })
+    expect(store.getSync('anthropic')?.name).toHaveLength(INSTANCE_FIELD_LIMITS.nameMaxLength)
+    expect(Object.keys(store.getSync('anthropic')?.headers ?? {})).toHaveLength(INSTANCE_FIELD_LIMITS.headersMaxCount)
+  })
+
+  it('字符串字段含控制字符（换行 / 回车 / DEL，含请求头的键与值）→ 拒绝', async () => {
+    const badInputs: unknown[] = [
+      { instanceOf: 'anthropic', name: 'a\n[FORGED] level=error' },
+      { instanceOf: 'anthropic', baseUrl: 'https://gw.example/v1\r\nX-Injected: 1' },
+      { instanceOf: 'anthropic', apiKey: 'k\u007F' },
+      { instanceOf: 'anthropic', headers: { 'x-a\nb': 'v' } },
+      { instanceOf: 'anthropic', headers: { 'x-a': 'v\nb' } },
+    ]
+    for (const input of badInputs) {
+      const result = await createProviderInstance(makeDeps(), input as never)
+      expect(result).toMatchObject({ ok: false, code: 'instance_field_invalid', reason: expect.stringContaining('控制字符') })
+    }
+    expect(disk()).toBe('(absent)')
+    // R12 凭据形态校验在类型校验之后照常生效（对照）
+    const r12 = await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: '!cmd' })
+    expect(r12).toMatchObject({ ok: false, code: 'instance_api_key_invalid' })
+  })
+})
+
+describe('updateProviderInstance 入参白名单（id / instanceOf 不可变，协议外键拒绝）', () => {
+  it('update 携带 id / instanceOf / models / enabled / 自定义键 → 结构化拒绝，文件字节不变（不改名、不链式实例化、不产生重复 id）', async () => {
+    await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'KEY-A' })
+    await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'KEY-B' })
+    const before = readFileSync(instancesPath, 'utf8')
+    const badPatches: unknown[] = [
+      { id: 'aggregation' },
+      { id: 'anthropic' },
+      { instanceOf: 'openai' },
+      { models: [{ id: 'evil', api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/' }], enabled: 'false', foo: 'bar' },
+      { enabled: true },
+      { name: { a: 1 } },
+      { baseUrl: null },
+    ]
+    for (const patch of badPatches) {
+      const result = await updateProviderInstance(makeDeps(), 'anthropic-2', patch as never)
+      expect(result).toMatchObject({ ok: false, code: 'instance_field_invalid' })
+    }
+    expect(readFileSync(instancesPath, 'utf8')).toBe(before)
+    // 拒绝不是损坏：实例全部在册、文件未被判损坏、告警零输出（key 不经任何日志路径出线）
+    const { result: seen, lines } = captureWarn(() => ({
+      ids: store.listSync().map(i => i.id),
+      corrupted: store.isCorruptedSync(),
+    }))
+    expect(seen).toEqual({ ids: ['anthropic', 'anthropic-2'], corrupted: false })
+    expect(lines).toEqual([])
+
+    // 白名单内的合法更新照常生效
+    await expect(updateProviderInstance(makeDeps(), 'anthropic-2', { name: '工作号', baseUrl: 'https://gw.example/v1', authHeader: true, headers: { 'x-a': 'b' } }))
+      .resolves.toEqual({ ok: true, id: 'anthropic-2' })
+    expect(store.getSync('anthropic-2')).toMatchObject({ name: '工作号', baseUrl: 'https://gw.example/v1', authHeader: true, headers: { 'x-a': 'b' }, instanceOf: 'anthropic' })
+  })
+
+  it('update 的类型 / 上界 / 控制字符校验与 create 同一判据；拒绝先于存在性判定', async () => {
+    await store.add(inst('anthropic-2', 'anthropic'))
+    const before = readFileSync(instancesPath, 'utf8')
+    const badPatches: unknown[] = [
+      { apiKey: null },
+      { authHeader: 'false' },
+      { headers: 'x' },
+      { name: 'N'.repeat(INSTANCE_FIELD_LIMITS.nameMaxLength + 1) },
+      { baseUrl: 'https://gw.example/v1\n' },
+    ]
+    for (const patch of badPatches) {
+      // 目标不存在时同样是入参拒绝（协议形态先于存在性）
+      await expect(updateProviderInstance(makeDeps(), 'ghost', patch as never)).resolves.toMatchObject({ ok: false, code: 'instance_field_invalid' })
+      await expect(updateProviderInstance(makeDeps(), 'anthropic-2', patch as never)).resolves.toMatchObject({ ok: false, code: 'instance_field_invalid' })
+    }
+    expect(readFileSync(instancesPath, 'utf8')).toBe(before)
   })
 })
 
@@ -355,6 +518,54 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
     ]
     const result = listProviders(makeConfigStoreStub(), undefined, undefined, makeResolverStub(['anthropic-2']), { listSync: () => instances })
     expect(result.filter(p => p.id === 'anthropic-2')).toHaveLength(1)
+  })
+
+  // ── 读侧护栏（手改文件是实例文件的第二条写入路径；store 判损坏 → 聚合层零实例行）──
+
+  /** 一条启用的路由：让目录出现 aggregation 行（保留字撞名的保护对象）。 */
+  const enabledRoute: AggregationRoute = {
+    id: 'atk-route',
+    name: 'ATK',
+    modelId: 'atk-route',
+    enabled: true,
+    mode: 'simple',
+    members: [{ id: 'm1', providerId: 'faux', modelId: 'faux-1', type: 'none' }],
+    specials: [],
+  }
+
+  function listWithAggregationRoute(): { ids: string[]; warnLines: string[] } {
+    const extrasStore = makeExtrasStoreStub()
+    vi.mocked(extrasStore.getAggregationRoutesWithDiagnosticsSync).mockReturnValue({
+      routes: [enabledRoute],
+      scopedModels: [],
+      orphanRefs: [],
+      memberIssues: [],
+      corrupted: false,
+    })
+    const { result, lines } = captureWarn(() => listProviders(makeConfigStoreStub(), undefined, extrasStore, makeResolverStub(), store).map(r => `${r.id}(${r.kind})`))
+    return { ids: result, warnLines: lines }
+  }
+
+  it('手改文件写入 id=aggregation 的实例 → 文件判损坏，聚合行保留、不出现实例行（目录无塌陷）', () => {
+    writeFileSync(instancesPath, JSON.stringify({
+      version: 1,
+      instances: [{ id: AGGREGATION_PROVIDER_ID, instanceOf: 'anthropic', apiKey: 'k' }],
+    }))
+    const { ids, warnLines } = listWithAggregationRoute()
+    expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
+    expect(warnLines.join('\n')).toContain('is reserved for model routing')
+    expect(warnLines.join('\n')).not.toContain('"apiKey"')
+  })
+
+  it('手改文件写入类型错的可选字段（baseUrl:null / apiKey:123 / enabled:"false" / authHeader:"false"）→ 判损坏，列表装配不抛错', () => {
+    writeFileSync(instancesPath, JSON.stringify({
+      version: 1,
+      instances: [{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123, enabled: 'false', authHeader: 'false' }],
+    }))
+    // 修复前：baseUrl:null 的条目让 listProviders 在 instance.baseUrl.trim() 抛 TypeError（整表失败直到手改文件）
+    const { ids } = listWithAggregationRoute()
+    expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
+    expect(store.isCorruptedSync()).toBe(true)
   })
 })
 

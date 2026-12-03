@@ -51,7 +51,7 @@ C2-x（簇 2 环境）/ C3-x（簇 3 方案前提）。**虚构 0 条**（三簇
 | ③ 前提 | F5 | OpenDesign 附加段现状：定义构建期生成（TAIJI_EXTRA_PROVIDERS 14 模型全字段完备）；执行可见性必须落 models.json 实例（pi 上游 catalog 无 opendesign）；凭据走 auth.json + env 模板；远程目录刷新对附加段跳过（404 否定信号防护） | 事实 | packages/runtime/scripts/gen-builtin-providers.mjs:290； packages/runtime/scripts/gen-builtin-providers.mjs:604-605； packages/runtime/src/services/provider-config-helper.ts:1635-1656； packages/runtime/src/services/provider-config-helper.ts:1692（播种）； packages/runtime/src/services/provider-extra-model-sync.ts:91（附加段跳过）； 快照实测 43/1546/opendesign 14 模型（核实存档簇 3 F-4/C3-6） | B1 |
 | ③ 前提 | F7 | runtime 消费点清单：listProviders（catalog ∪ custom ∪ aggregation 聚合）、findValidDefaultModel/getDefaultModel auto-fix、provider-credential-resolver（auth.json → models.json）、zcode-provider-sync、model-service aggregateModels、quota 按 id + ProviderInfo 匹配、sanitizeInvalidProviders（只处理 models.json）、QuickSetup/ProviderTemplatePicker/ProviderEditBody/ProviderPage UI 族 | 事实 | packages/runtime/src/services/provider-config-helper.ts:508-549； packages/runtime/src/infra/pi/pi-provider-store.ts:530-593； packages/runtime/src/services/auth/provider-credential-resolver.ts:255-268； packages/runtime/src/services/zcode-provider-sync.ts:380-398； packages/runtime/src/services/model-service.ts:260-272； D2 全集枚举完成（35 消费点，known gap 两项闭合——核实存档簇 1 §2 消费点表） | T5、T4、B3 |
 | ③ 前提 | N10 | auth.json 权限 0600 先例：OWNER_READ_WRITE_MODE = 0o600，创建/写入/chmod 全程施加 | 推断 | packages/runtime/src/services/auth/auth-storage.ts:27,76-77,88,96（D1 登记行号，三簇未逐行复核——遗留未核项；0600 决策不依赖先例，明文凭据文件 0600 是安全自明要求） | — |
-| ③ 前提 | N11 | 原子写 + 跨进程锁 + 损坏隔离先例：atomicWrite（tmp+rename）恒写 version:1；统一 mkdir 锁 withFileLockAsync（指数退避）；quarantineCorruptFile 隔离坏文件 | 推断 | packages/runtime/src/services/provider-extras-store.ts:9-12,109-113,254-258（D1 登记行号，三簇未逐行复核——遗留未核项；模式复用自同文件实装，D3 实装 store 时顺带复核） | — |
+| ③ 前提 | N11 | 原子写 + 跨进程锁 + 损坏隔离先例：atomicWrite（tmp+rename）恒写 version:1；统一 mkdir 锁 withFileLockAsync 单次获取，锁冲突（ELOCKED）直接抛错——不排队、不重试、不退避，交叠的写请求里未取到锁的一方零文件变更、重试归调用方；quarantineCorruptFile 隔离坏文件 | 事实 | packages/runtime/src/utils/file-lock.ts:14-15,47-49,97-98（单次获取，ELOCKED 不重试不退避）； packages/runtime/src/services/provider-extras-store.ts:9-12,254-258（atomicWrite 恒写 version:1 与 quarantine 先例；修剪轮按源码复核） | — |
 | ③ 前提 | N18 | 对话流系统消息登记表 = 单一权威登记处（未登记 customType 进不了对话流，机器检查拦截）；通道三分判据 = 受众（user/agent/result） | 推断 | packages/extension-protocol/src/system-notices/registry.ts:1-10（D1 登记行号，三簇未逐行复核——遗留未核项；影响面 = design 非功能表一处措辞） | — |
 | ③ 前提 | F8-B | 已排除 Route B「catalog 家族别名」：isCatalogProvider 认 base-n 别名 → 消费点语义分叉（非测试纯调用点 18 处/5 文件、引用行 26 处——凭据归属、写策略、modelStates 保留集、overlay 刷新、quota、importer），且 pi 侧对别名 id 仍无内置定义照样要物化模型——成本收益不成立 | 事实 | rg 实测口径（核实存档簇 3 §2.6/C3-9）；分叉面实体 = packages/runtime/src/services/provider-config-helper.ts:863-893（凭据归属）、provider-importer 分路、model-service/modelStates extras | — |
 | ③ 前提 | F8-C | 已排除 Route C「拦截 auth.json 读 / 注入 CredentialStore」：CredentialStore 经宿主装配层构造（ModelRuntime.create options.credentials 缺省构造 DefaultAuthStorage；注入口 options.credentials 与 options.modelRuntime 仅装配层可达），扩展 API 面无注入通道；fs 猴补脆弱（ESM 绑定、revision 缓存）且与 pi OAuth refresh 写回互踩；用户 M2 提案已修正 | 事实 | @pi/dist/core/model-runtime.js:78-79； @pi/dist/core/agent-session-services.js:56-66； @pi/dist/core/extensions/types.d.ts（无 CredentialStore 注入 API）（核实存档簇 3 F-2/C3-1） | — |
@@ -120,7 +120,7 @@ C2-x（簇 2 环境）/ C3-x（簇 3 方案前提）。**虚构 0 条**（三簇
 
 <!-- 保留为推断的论据逐条登记：编号 / 风险一句话 / 触发条件。finish 时进结束报告。 -->
 
-登记簇范围：论据表推断行分属两簇——② 环境（F6、C2-04）与 ③ 前提（P-a、N10、N11、N18）；D2 新增推断发现见下方「遗留未核项」。
+登记簇范围：论据表推断行分属两簇——② 环境（F6、C2-04）与 ③ 前提（P-a、N10、N18）；D2 新增推断发现见下方「遗留未核项」。
 
 D2 指派缺口全部闭合（①-⑦ 对账见核实记录节）；以下为闭合登记：
 
@@ -135,7 +135,6 @@ D2 指派缺口全部闭合（①-⑦ 对账见核实记录节）；以下为闭
 - F6 快照级完备性计数：1546 模型 api 全有、baseUrl 缺 44 条、maxTokens/cost 无 null——上游会话分析实测采信，D2 未逐条复核。影响面：无（T2 断言已按簇 1 A-5 改写为「api/baseUrl 必达 + getBuiltinModels 全字段天然满足」，不依赖 F6 计数）。触发条件：D3 实装读快照生成实例模型清单遇字段缺失即暴露。
 - P-a catalog-bridge 读侧 env 门行号（:28-29）：D1 登记，三簇未逐行复核。影响面：仅「先例形态存在性」——存储单源构造保证来自本设计自身写路径约束（runtime 唯一写方 + L3 静态断言），不依赖该先例。触发条件：D3 实装触 catalog-bridge 时顺带复核。
 - N10 auth.json 0600 先例行号（:27,76-77,88,96）：决策不依赖先例（明文凭据文件 0600 是安全自明要求）。触发条件：D3 复用 AuthStorage 模式时顺带复核。
-- N11 原子写/锁/损坏隔离先例行号：模式复用自 extras-store 实装。触发条件：D3 实装 store 时顺带复核。
 - N18 system-notices 通道判据行号（registry.ts:1-10）：影响面 = design 非功能表一处措辞（设置域故障不进对话流）。触发条件：D3 若接对话流呈现时复核。
 - C2-04 p0 scenario「运行中热可见」证明力变化（推断）：断言对象是 taiji runtime 合成帧而非 pi 注册表，运行级行为未实测。触发条件：真机 case（T2/T6）观察 pi 进程内注册表时序时复核。
 

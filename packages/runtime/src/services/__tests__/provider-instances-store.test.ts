@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ProviderInstancesStore } from '../provider-instances-store.js'
-import type { ProviderId, ProviderInstance } from '@taiji/shared'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AGGREGATION_PROVIDER_ID, type ProviderId, type ProviderInstance } from '@taiji/shared'
+import { isWellFormedInstanceId, ProviderInstancesStore } from '../provider-instances-store.js'
 
 // 三档判据：同步逻辑（函数进、返回值出）+ 确定性完成信号（await promise）——单测层常态。
 // 临时目录 mkdtempSync 自建自删（fs-guard 白名单），禁触碰真实数据目录。
@@ -13,6 +14,27 @@ let filePath: string
 let store: ProviderInstancesStore
 
 const baseInstance: ProviderInstance = { id: 'anthropic', instanceOf: 'anthropic' as ProviderId }
+
+/** 捕获 console.warn 输出（损坏告警 / 回收告警的断言面），fn 的返回值原样透出。 */
+function captureWarn<T>(fn: () => T): { result: T; lines: string[] } {
+  const lines: string[] = []
+  const warn = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+    lines.push(args.map(String).join(' '))
+  })
+  try {
+    return { result: fn(), lines }
+  } finally {
+    warn.mockRestore()
+  }
+}
+
+/** 目录内的 tmp 家族残留（原子写成功后应为空）。 */
+function tmpLeftovers(): string[] {
+  return readdirSync(dir).filter(name => name.includes('.tmp'))
+}
+
+/** 必然无进程的 pid（超过各平台 pid 上限：Linux pid_max ≤ 2^22，macOS 99999）：kill(pid, 0) 恒 ESRCH，等价「写方进程已死」。 */
+const NO_SUCH_PID = 2147483647
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'pinst-store-'))
@@ -127,5 +149,182 @@ describe('ProviderInstancesStore', () => {
     writeFileSync(filePath, '{"instances":[]}')
     expect(store.listSync()).toEqual([])
     expect(store.isCorruptedSync()).toBe(false)
+  })
+
+  // ── 损坏告警脱敏：文件含明文 apiKey，日志只记定位信息 ──────────────────────
+
+  it('损坏告警不含文件内容快照（明文 key 不进日志），且每次读盘仍带定位原因与路径（fail-visible 不静默）', () => {
+    const KEY = 'sk-LEAK-CANARY-0123456789'
+    const cases: Array<{ raw: string; reason: string }> = [
+      // 条目缺 instanceOf（条目键序 id、apiKey → 旧的 120 字符快照必含 key 前段）
+      { raw: JSON.stringify({ version: 1, instances: [{ id: 'anthropic-2', apiKey: KEY }] }), reason: 'instances[0] shape' },
+      // 实例 id 重复（完整条目带 key）
+      {
+        raw: JSON.stringify({ version: 1, instances: [{ id: 'a', instanceOf: 'anthropic', apiKey: KEY }, { id: 'a', instanceOf: 'anthropic' }] }),
+        reason: 'instances[1].id duplicates',
+      },
+      // 顶层形态不符（顶层是数组，整段内容曾被快照打印）
+      { raw: JSON.stringify([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: KEY }]), reason: 'top-level shape' },
+    ]
+    for (const { raw, reason } of cases) {
+      writeFileSync(filePath, raw)
+      // 损坏态下一轮 config.providers 帧装配 = 多次读盘（listSync / isCorruptedSync / getSync）
+      const { result, lines } = captureWarn(() => ({
+        ids: new ProviderInstancesStore(filePath).listSync().map(i => i.id),
+        corrupted: store.isCorruptedSync(),
+        single: store.getSync('anthropic'),
+      }))
+      expect(result).toEqual({ ids: [], corrupted: true, single: undefined })
+      expect(lines.length).toBeGreaterThanOrEqual(3)
+      for (const line of lines) {
+        expect(line).toContain('损坏')
+        expect(line).toContain(reason)
+        expect(line).toContain(filePath)
+        expect(line).not.toContain(KEY)
+        expect(line).not.toContain('sk-LEAK')
+        expect(line).not.toContain('snapshot=')
+      }
+      // 原文件字节不动（fail-visible 原位保留）
+      expect(readFileSync(filePath, 'utf-8')).toBe(raw)
+    }
+  })
+
+  // ── 读侧 schema 判定：身份键与可选字段（手改文件是第二条写入路径）────────────
+
+  it('读侧判损坏：id 撞保留字 / id 或 instanceOf 含控制字符 / 可选字段类型错（含 null）→ 空实例 + corrupted，原因里不带出条目值', () => {
+    const badEntries: unknown[] = [
+      { id: AGGREGATION_PROVIDER_ID, instanceOf: 'anthropic', apiKey: 'k' },
+      { id: 'evil\n[provider-live-sync] FORGED level=error', instanceOf: 'anthropic', apiKey: 'k' },
+      { id: 'anthropic-2', instanceOf: 'anthropic\r\nFORGED', apiKey: 'k' },
+      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: null },
+      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: 123 },
+      { id: 'anthropic-2', instanceOf: 'anthropic', name: { a: 1 } },
+      { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123 },
+      { id: 'anthropic-2', instanceOf: 'anthropic', headers: 'x' },
+      { id: 'anthropic-2', instanceOf: 'anthropic', headers: { 'x-a': 1 } },
+      { id: 'anthropic-2', instanceOf: 'anthropic', authHeader: 'false' },
+      { id: 'anthropic-2', instanceOf: 'anthropic', enabled: 'false' },
+    ]
+    for (const bad of badEntries) {
+      const raw = JSON.stringify({ version: 1, instances: [{ id: 'ok', instanceOf: 'anthropic' }, bad] })
+      writeFileSync(filePath, raw)
+      const { result, lines } = captureWarn(() => ({
+        list: store.listSync(),
+        corrupted: store.isCorruptedSync(),
+      }))
+      expect(result).toEqual({ list: [], corrupted: true })
+      // listSync 与 isCorruptedSync 各读盘一次，各记一条告警
+      expect(lines).toHaveLength(2)
+      for (const line of lines) {
+        expect(line).toContain('instances[1]')
+        expect(line).not.toContain('evil\n')
+        expect(line).not.toContain('FORGED level')
+      }
+      expect(readFileSync(filePath, 'utf-8')).toBe(raw)
+    }
+  })
+
+  it('isWellFormedInstanceId（身份键字符集判据，读侧与写侧生成 id 复核共用）：非空、无控制字符、非保留字', () => {
+    expect(isWellFormedInstanceId('anthropic-2')).toBe(true)
+    expect(isWellFormedInstanceId('')).toBe(false)
+    expect(isWellFormedInstanceId('a\nb')).toBe(false)
+    expect(isWellFormedInstanceId('a\u007Fb')).toBe(false)
+    expect(isWellFormedInstanceId(AGGREGATION_PROVIDER_ID)).toBe(false)
+    expect(isWellFormedInstanceId(7)).toBe(false)
+  })
+
+  it('宽容读边界不变：缺字段 = 默认值、未知字段忽略、models 非数组沿用宽容 → 不判损坏', () => {
+    writeFileSync(filePath, JSON.stringify({
+      version: 1,
+      instances: [
+        { id: 'anthropic', instanceOf: 'anthropic' },
+        { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', baseUrl: '', name: '', headers: {}, authHeader: false, enabled: false, customField: 'keep', models: 'garbage' },
+      ],
+    }))
+    const { lines } = captureWarn(() => store.isCorruptedSync())
+    expect(lines).toEqual([])
+    expect(store.isCorruptedSync()).toBe(false)
+    expect(store.getSync('anthropic-2')).toMatchObject({ enabled: false, authHeader: false, customField: 'keep', models: 'garbage' })
+  })
+
+  // ── 原子写：唯一名 tmp + fsync + 失败清理 + 崩溃残留回收 ───────────────────
+
+  it('原子写：tmp 名带 pid + 随机段（两次写互不相同）、fsync 先于 rename、写后目录无 tmp 残留', async () => {
+    const originalRename = fs.renameSync
+    const tmpPaths: string[] = []
+    const fsyncCallsBeforeRename: number[] = []
+    const fsync = vi.spyOn(fs, 'fsyncSync')
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      tmpPaths.push(String(from))
+      fsyncCallsBeforeRename.push(fsync.mock.calls.length)
+      return originalRename(from, to)
+    }) as typeof fs.renameSync)
+    try {
+      await store.add({ ...baseInstance, apiKey: 'sk-a' })
+      await store.update('anthropic', { name: 'renamed' })
+    } finally {
+      rename.mockRestore()
+      fsync.mockRestore()
+    }
+    expect(tmpPaths).toHaveLength(2)
+    for (const tmpPath of tmpPaths) {
+      expect(tmpPath).toMatch(new RegExp(`^${filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.tmp-${process.pid}-[0-9a-f]{12}$`))
+    }
+    expect(tmpPaths[0]).not.toBe(tmpPaths[1])
+    // 每次写：rename 之前本进程至少新增一次 fsync（第 1 次写 ≥1，第 2 次写 > 第 1 次写）
+    expect(fsyncCallsBeforeRename[0]).toBeGreaterThanOrEqual(1)
+    expect(fsyncCallsBeforeRename[1]).toBeGreaterThan(fsyncCallsBeforeRename[0])
+    expect(tmpLeftovers()).toEqual([])
+    expect(store.getSync('anthropic')).toMatchObject({ apiKey: 'sk-a', name: 'renamed' })
+  })
+
+  it('原子写任一步失败：删除本次 tmp 再上抛（不留含明文凭据的半成品），正式文件字节不变', async () => {
+    await store.add({ ...baseInstance, apiKey: 'sk-committed' })
+    const before = readFileSync(filePath, 'utf-8')
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw new Error('ENOSPC: no space left on device')
+    })
+    try {
+      await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-UNCOMMITTED-KEY' }))
+        .rejects.toThrow('ENOSPC')
+    } finally {
+      rename.mockRestore()
+    }
+    expect(readFileSync(filePath, 'utf-8')).toBe(before)
+    expect(tmpLeftovers()).toEqual([])
+  })
+
+  it('构造时回收写中途崩溃残留的 tmp（含未提交的明文凭据）：写方进程已死 / pid 段非法 / 固定名遗留 → 删除；写方仍活的在途 tmp 与他文件 tmp 不动', async () => {
+    await store.add({ ...baseInstance, apiKey: 'sk-committed' })
+    const before = readFileSync(filePath, 'utf-8')
+    const staleDeadWriter = `${filePath}.tmp-${NO_SUCH_PID}-0123456789ab`
+    const staleMalformedPid = `${filePath}.tmp-0-0123456789ab`
+    const staleLegacy = `${filePath}.tmp`
+    const inFlight = `${filePath}.tmp-${process.pid}-0123456789ab`
+    const unrelated = join(dir, 'quota-cache.json.tmp-1-abcdef')
+    for (const tmpPath of [staleDeadWriter, staleMalformedPid, staleLegacy, inFlight, unrelated]) {
+      writeFileSync(tmpPath, JSON.stringify({ apiKey: 'sk-ORPHAN-KEY-123' }), { mode: 0o600 })
+    }
+
+    const { result, lines } = captureWarn(() => new ProviderInstancesStore(filePath).listSync())
+    expect(existsSync(staleDeadWriter)).toBe(false)
+    expect(existsSync(staleMalformedPid)).toBe(false)
+    expect(existsSync(staleLegacy)).toBe(false)
+    // 写方（本进程）仍活 = 写入在途：不回收，且出一行告警让「未回收」可见
+    expect(existsSync(inFlight)).toBe(true)
+    expect(lines.some(line => line.includes('按写入在途未回收') && line.includes(inFlight))).toBe(true)
+    expect(existsSync(unrelated)).toBe(true)
+    expect(lines.some(line => line.includes('已回收 3 个'))).toBe(true)
+    expect(lines.join('\n')).not.toContain('sk-ORPHAN-KEY-123')
+    expect(result.map(i => i.id)).toEqual(['anthropic'])
+    expect(readFileSync(filePath, 'utf-8')).toBe(before)
+    expect(tmpLeftovers()).toEqual([inFlight.slice(dir.length + 1), unrelated.slice(dir.length + 1)])
+  })
+
+  it('构造时目录尚不存在：无残留可回收，不物化任何文件', () => {
+    const nested = join(dir, 'nested', 'provider-instances.json')
+    const { lines } = captureWarn(() => new ProviderInstancesStore(nested).listSync())
+    expect(lines).toEqual([])
+    expect(existsSync(join(dir, 'nested'))).toBe(false)
   })
 })

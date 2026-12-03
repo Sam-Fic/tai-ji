@@ -19,12 +19,15 @@
  *
  * 失败语义：结构化拒绝（返回判别结构，不抛错——handler 据此 sendError 透传拒绝原因，
  * 拒绝时零文件变更，R2/R10/R12「拒绝不落盘」）；落盘路径异常上抛（server 全局 catch
- * error envelope，fail-visible）。
+ * error envelope，fail-visible）。入参校验（白名单 / 判型 / 取值上界）在本层收口：协议
+ * payload 的类型是编译期约束，运行时不可见——renderer 之外的客户端（远程互连 / 脚本）
+ * 直达 RPC 时，类型错的值原样落盘后会在读侧与 pi 注册期抛错（R4/R6「base 正常」被击穿）。
  */
 import { AGGREGATION_PROVIDER_ID, type ProviderId, type ProviderInstance } from '@taiji/shared'
 import type { IConfigStore } from './ports/config.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
 import { isCatalogProvider } from './provider-catalog.js'
+import { isWellFormedInstanceId } from './provider-instances-store.js'
 import {
   cleanAuthCredential,
   cleanDeleteTail,
@@ -43,6 +46,7 @@ export type ProviderInstanceErrorCode =
   | 'instance_api_key_invalid'
   | 'instance_id_reserved'
   | 'instance_not_found'
+  | 'instance_field_invalid'
 
 /** 实例编排判别结果：ok = 成功（id = 实际生效 id）；拒绝 = 结构化原因（零文件变更）。 */
 export type ProviderInstanceResult =
@@ -67,6 +71,36 @@ export interface UpdateProviderInstanceInput { // oe-exempt:20261202:framework:�
   headers?: Record<string, string>
   authHeader?: boolean
 }
+
+/** 实例载荷字段（create / update 共有的可携带字段）：白名单与取值判定的键集。 */
+const INSTANCE_PAYLOAD_FIELDS = ['name', 'baseUrl', 'apiKey', 'headers', 'authHeader'] as const
+type InstancePayloadField = (typeof INSTANCE_PAYLOAD_FIELDS)[number]
+
+/** create 入参白名单：instanceOf + 载荷字段。协议外键（id / models / enabled / 任意自定义键）拒绝，不静默丢弃。 */
+const CREATE_INPUT_FIELDS: readonly string[] = ['instanceOf', ...INSTANCE_PAYLOAD_FIELDS]
+/** update 入参白名单：id / instanceOf 不可变（全链身份键与实例化指向），enabled 走 setEnabled 专用 RPC，models 一期添加流不产生。 */
+const UPDATE_INPUT_FIELDS: readonly string[] = INSTANCE_PAYLOAD_FIELDS
+
+/**
+ * 实例字段上界：超限即拒绝、不截断——截断会让凭据 / 端点 / 请求头静默变成另一个值。
+ * 数量级取「合法用例远离上界、滥用（MB 级 payload）明确越界」：name 随每次
+ * config.providers 帧下发（provider 变更即广播），上界最紧；apiKey 与请求头值按网关
+ * token / JWT 形态留余量。
+ */
+export const INSTANCE_FIELD_LIMITS = {
+  nameMaxLength: 200,
+  baseUrlMaxLength: 2048,
+  apiKeyMaxLength: 4096,
+  headersMaxCount: 64,
+  headerNameMaxLength: 256,
+  headerValueMaxLength: 4096,
+} as const
+
+/** 控制字符（C0 与 DEL）：入参字符串含控制字符即拒绝——落盘后会进日志、HTTP 头与行式文本。 */
+const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/
+
+/** 拒绝原因里回显协议外键名的长度上界（键名是调用方内容，回显须经 JSON 转义且限长）。 */
+const UNKNOWN_KEY_ECHO_MAX_LENGTH = 80
 
 /** 依赖注入（结构类型最小能力面，测试桩零依赖；生产组合根注入同一批单例）。configStore 用全量 IConfigStore——首实例删除链直接复用 removeProviderByKind（入参契约）。 */
 export interface ProviderInstancesServiceDeps { // oe-exempt:20261202:framework:纯函数编排层的依赖注入形状（最小能力面结构类型，测试桩零依赖），非待扩展抽象
@@ -113,6 +147,61 @@ export function validateInstanceApiKey(apiKey: string): string | undefined {
   return undefined
 }
 
+function isPayloadObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 字符串字段判定：类型 → 控制字符 → 长度上界。返回 undefined = 合法；返回 string = 拒绝原因。 */
+function describeTextProblem(field: string, value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return `${field} 必须是字符串`
+  if (CONTROL_CHARACTERS_RE.test(value)) return `${field} 不能含控制字符`
+  if (value.length > maxLength) return `${field} 长度超过上界 ${maxLength}`
+  return undefined
+}
+
+function describeHeadersProblem(headers: unknown): string | undefined {
+  if (!isPayloadObject(headers)) return 'headers 必须是字符串键值对象'
+  const entries = Object.entries(headers)
+  if (entries.length > INSTANCE_FIELD_LIMITS.headersMaxCount) {
+    return `headers 数量超过上界 ${INSTANCE_FIELD_LIMITS.headersMaxCount}`
+  }
+  for (const [name, value] of entries) {
+    const problem = describeTextProblem('headers 的键', name, INSTANCE_FIELD_LIMITS.headerNameMaxLength)
+      ?? describeTextProblem('headers 的值', value, INSTANCE_FIELD_LIMITS.headerValueMaxLength)
+    if (problem) return problem
+  }
+  return undefined
+}
+
+/** 载荷字段 → 取值判定器。字段声明可选，undefined = 未传，不判。 */
+const PAYLOAD_FIELD_PROBLEMS: Record<InstancePayloadField, (value: unknown) => string | undefined> = {
+  name: value => describeTextProblem('name', value, INSTANCE_FIELD_LIMITS.nameMaxLength),
+  baseUrl: value => describeTextProblem('baseUrl', value, INSTANCE_FIELD_LIMITS.baseUrlMaxLength),
+  apiKey: value => describeTextProblem('apiKey', value, INSTANCE_FIELD_LIMITS.apiKeyMaxLength),
+  headers: describeHeadersProblem,
+  authHeader: value => (typeof value === 'boolean' ? undefined : 'authHeader 必须是布尔值'),
+}
+
+/**
+ * create / update 入参的运行时校验单点：白名单（协议外键拒绝）+ 判型 + 取值上界。
+ * 返回 undefined = 合法；返回 string = 结构化拒绝原因（instance_field_invalid）。
+ */
+export function describeInstancePayloadProblem(payload: unknown, allowedFields: readonly string[]): string | undefined {
+  if (!isPayloadObject(payload)) return '入参必须是对象'
+  for (const key of Object.keys(payload)) {
+    if (!allowedFields.includes(key)) {
+      return `不支持的入参字段 ${JSON.stringify(key).slice(0, UNKNOWN_KEY_ECHO_MAX_LENGTH)}（允许的字段：${allowedFields.join(' / ')}）`
+    }
+  }
+  for (const field of INSTANCE_PAYLOAD_FIELDS) {
+    const value = payload[field]
+    if (value === undefined) continue
+    const problem = PAYLOAD_FIELD_PROBLEMS[field](value)
+    if (problem) return problem
+  }
+  return undefined
+}
+
 /**
  * D-3 占用判定 + id 生成单点：三源并集（实例清单 ∪ auth.json keys ∪ models.json
  * providers keys）内未占用 → 沿用 base id；已占用 → `${baseId}-<n>` 强制递增序号
@@ -134,6 +223,10 @@ export async function createProviderInstance(
   deps: ProviderInstancesServiceDeps,
   input: CreateProviderInstanceInput,
 ): Promise<ProviderInstanceResult> {
+  // ⓪ 入参形态先于一切取值判定：白名单（协议外键拒绝）+ 判型 + 上界。instanceOf 是白名单
+  // 成员，本步不改变保留字与成员判定的结构化原因（下方 ① ② 原位）。
+  const payloadProblem = describeInstancePayloadProblem(input, CREATE_INPUT_FIELDS)
+  if (payloadProblem) return { ok: false, code: 'instance_field_invalid', reason: payloadProblem }
   const baseId = input.instanceOf
   // ① 保留字纵深防御（R2）先于快照成员判定：`aggregation` 不是快照成员，若排在成员判定
   // 之后会被 instance_base_unknown 抢先拒绝——保留字的结构化原因失真（状态转移表要求
@@ -164,10 +257,14 @@ export async function createProviderInstance(
     ...deps.authStorage?.listCredentialIds() ?? [],
     ...Object.keys(deps.configStore.readModels().providers ?? {}),
   ])
-  // ⑥ id 生成（D-3）+ 生成结果再校验（resolveNext 结构性不撞占用；保留字已在上游拦）
+  // ⑥ id 生成（D-3）+ 生成结果再校验（保留字 + 字符集，与 store 读侧同一判据）。resolveNext
+  // 结构性不撞占用、base id 是编译期快照成员，自动判定使两者结构性不可达——防线不依赖可达性。
   const id = resolveNextInstanceId(baseId, occupied)
   if (id === AGGREGATION_PROVIDER_ID) {
     return { ok: false, code: 'instance_id_reserved', reason: `生成的实例 id "${id}" 撞保留字` }
+  }
+  if (!isWellFormedInstanceId(id)) {
+    return { ok: false, code: 'instance_field_invalid', reason: `生成的实例 id ${JSON.stringify(id)} 不合法（含控制字符）` }
   }
   // ⑦ 落盘（字段白名单构造；enabled 缺省 true 由读侧宽容读承载，不物化缺省字段）。
   const instance: ProviderInstance = { id, instanceOf: baseId }
@@ -184,14 +281,18 @@ export async function createProviderInstance(
 }
 
 /**
- * 更新实例（config.providerInstances.update 编排）。目标不存在 / 凭据形态非法 → 结构化
- * 拒绝（校验失败不落盘）。
+ * 更新实例（config.providerInstances.update 编排）。入参不合法（协议外键 / 类型错 /
+ * 超上界）/ 目标不存在 / 凭据形态非法 → 结构化拒绝（校验失败不落盘）。
  */
 export async function updateProviderInstance(
   deps: ProviderInstancesServiceDeps,
   id: string,
   patch: UpdateProviderInstanceInput,
 ): Promise<ProviderInstanceResult> {
+  // 入参白名单先于存在性判定：id / instanceOf / models / enabled 与任意自定义键都是协议外键，
+  // 透传落盘会改名身份键（全链断链）、改写实例化指向（链式实例化）或注入任意模型定义。
+  const patchProblem = describeInstancePayloadProblem(patch, UPDATE_INPUT_FIELDS)
+  if (patchProblem) return { ok: false, code: 'instance_field_invalid', reason: patchProblem }
   if (!deps.store.getSync(id)) {
     return { ok: false, code: 'instance_not_found', reason: `实例 "${id}" 不存在` }
   }

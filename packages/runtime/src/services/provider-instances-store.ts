@@ -8,10 +8,14 @@
  * 本 store 的构造不变量（R7/R8 阴性断言由 pi-files-hygiene 静态扫描回归）。
  *
  * 并发安全：读-改-写全程统一 mkdir 锁 withFileLockAsync（provider-extras-store.ts 同模式，
- * 磁盘协议与 pi 内嵌锁兼容）；写走原子写（tmp + rename + chmod 0600）。
+ * 磁盘协议与 pi 内嵌锁兼容；锁冲突即抛 ELOCKED——不排队不重试，后到的写方报错，重试归
+ * 调用方）。写走原子写：唯一名 tmp（pid + 随机段）→ 写入 + fsync → rename → chmod 0600
+ * 兜底。写方进程在 tmp 写成后 rename 前被杀，tmp 原位残留且含未提交的明文凭据；唯一名
+ * 不自覆盖，故构造时回收本文件 tmp 家族的崩溃残留（sweepStaleTmpFiles），不等下一次写入。
  *
  * 安全约束：文件含明文 api key，权限 0600（auth-storage.ts OWNER_READ_WRITE_MODE 先例：
- * 写入 mode + chmod 同施）；任何路径不得打印 apiKey。
+ * 写入 mode + chmod 同施）；任何路径不得打印 apiKey——损坏告警只记定位信息（条目下标 +
+ * 字段名 + 判定），文件内容快照不进日志（pi 侧实例桥对同一判定同处置）。
  *
  * 损坏行为（api.md R6 定稿，与 extras-store quarantine 先例的刻意差异）：损坏（非法
  * JSON / schema 不符）→ fail-visible 原位保留——不清空、不 rename、不自动重建。
@@ -20,12 +24,35 @@
  * instancesCorrupted 字段的数据源）；写侧锁内重读遇损坏抛错——静默基于空列表写回会
  * 覆盖坏文件中仍可恢复的用户凭据（auth-storage 写路径同语义）。
  *
+ * schema 不符判据（读写两路共用一份）：条目非对象 / 缺 id 或 instanceOf / id 含控制字符
+ * （身份键进日志、路径与 pattern，换行可伪造日志独立行）/ id 撞保留字 aggregation
+ * （R2：聚合行的身份键不能被实例占用，否则目录同 id 撞名守卫会剔掉聚合行）/ 可选字段
+ * 类型错 / 实例 id 重复。pi 侧实例桥（extensions/universal/provider-live-sync/src/
+ * instances-bridge.ts）是本判据的字面量镜像——改这里必须同步改桥，两侧损坏判定分叉 =
+ * runtime 判损坏隐藏而桥照常注册。
+ *
  * 宽容读：缺字段 = 默认值（enabled 缺省 true 等）、未知字段忽略（读写两侧保留原条目
- * 未知键——只增不改演进，写回不丢用户手工字段）。version 恒写 1、读侧不解读。
+ * 未知键——只增不改演进，写回不丢用户手工字段）。类型错不在宽容范围：类型错的条目放行到
+ * 消费方会在下游抛错（baseUrl.trim）或被误读（enabled:"false" 视同启用），按损坏处理。
+ * version 恒写 1、读侧不解读。
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-import type { ProviderInstance, ProviderInstancesFile } from '@taiji/shared'
+import { randomBytes } from 'node:crypto'
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { AGGREGATION_PROVIDER_ID, type ProviderInstance, type ProviderInstancesFile } from '@taiji/shared'
 import { withFileLockAsync } from '../utils/file-lock.js'
 
 /** provider-instances.json 文件权限：0600 = 仅 owner 可读写（文件内容是明文 api key，见文件头安全约束） */
@@ -33,8 +60,24 @@ const OWNER_READ_WRITE_MODE = 0o600
 
 /** JSON 序列化缩进（与 pi models.json / auth.json 输出格式一致，2 空格）。 */
 const JSON_INDENT = 2
-/** 损坏 shape 诊断消息中的 JSON 快照截断长度（防超长内容刷屏日志）。 */
-const SCHEMA_SNIPPET_MAX = 120
+
+/** 原子写 tmp 名的随机段字节数：pid + 随机段使同进程多次写、跨进程并发写的 tmp 名互不碰撞（infra/subagent-control/pid-file.ts 同形态）。 */
+const TMP_RANDOM_BYTES = 6
+
+/** 原子写 tmp 家族的文件名形态：`<文件名>.tmp-<pid>-<随机十六进制>`。 */
+const TMP_NAME_RE = /^(.+)\.tmp-(\d+)-([0-9a-f]+)$/
+
+/** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝。 */
+const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/
+
+/** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
+const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
+  ['name', 'string'],
+  ['baseUrl', 'string'],
+  ['apiKey', 'string'],
+  ['authHeader', 'boolean'],
+  ['enabled', 'boolean'],
+]
 
 const EMPTY_FILE: ProviderInstancesFile = { version: 1, instances: [] }
 
@@ -64,69 +107,182 @@ function ensureFileExists(filePath: string): void {
 
 /**
  * 原子写（auth-storage writeFileAtomic 同款）：tmp 文件（0600，同目录保证 rename 同
- * 文件系统）→ rename → chmod 0600 兜底（rename 保留 tmp 的 mode，显式 chmod 使权限位
- * 不依赖实现细节）。
+ * 文件系统）→ 写入 + fsync（rename 前内容已落盘——否则断电/内核崩溃后 rename 可能先于
+ * 数据持久化，留下空文件）→ rename → chmod 0600 兜底（rename 保留 tmp 的 mode，显式
+ * chmod 使权限位不依赖实现细节）。tmp 名带 pid + 随机段：固定名在写方崩溃后留下含明文
+ * 凭据的孤儿文件且只被下一次成功写覆盖（唯一名 + 构造期回收见 sweepStaleTmpFiles）。
+ * 任一步失败即删除本次 tmp 再上抛（rename 失败留 tmp 是永久垃圾，重试调用方拿到的错误
+ * 语义不变；清理自身失败只残留一个 tmp，不掩盖原错误）。
  */
 function writeFileAtomic(filePath: string, content: string): void {
-  const tmpPath = `${filePath}.tmp`
-  writeFileSync(tmpPath, content, { encoding: 'utf-8', mode: OWNER_READ_WRITE_MODE })
-  renameSync(tmpPath, filePath)
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`
+  try {
+    const fd = openSync(tmpPath, 'wx', OWNER_READ_WRITE_MODE)
+    try {
+      writeFileSync(fd, content, 'utf-8')
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(tmpPath, filePath)
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      void 0 // 清理失败不掩盖原错误
+    }
+    throw error
+  }
   chmodSync(filePath, OWNER_READ_WRITE_MODE)
 }
 
-/**
- * 单条实例的 schema 形态校验（损坏判定）：
- * 非对象 / 缺 id / 缺 instanceOf（核心字段，缺失无法判定模型源与删除语义）即 schema 不符。
- * 可选字段（name/baseUrl/apiKey/headers/authHeader/models/enabled）缺失走宽容读默认值，
- * 未知字段忽略——不构成损坏。
- */
-function isInstanceShapeOk(entry: unknown): boolean {
-  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false
-  const record = entry as { id?: unknown; instanceOf?: unknown }
-  return typeof record.id === 'string' && record.id !== ''
-    && typeof record.instanceOf === 'string' && record.instanceOf !== ''
+/** pid 存活判定：kill(pid, 0) 空信号探测——ESRCH = 不存在；EPERM = 存在但无权限发信号，同样算存活。 */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
 }
 
-/** 损坏 warn + corrupted 置位的收口（读侧降级语义单点，不隔离不清空）。 */
-function warnCorrupt(filePath: string, snapshot: unknown, reason: string): true {
-  console.warn(`[provider-instances-store] provider-instances.json 损坏（schema 不符: ${reason}），按无实例处理（fail-visible：文件原位保留待用户修复）: ${filePath} snapshot=${JSON.stringify(snapshot)?.slice(0, SCHEMA_SNIPPET_MAX)}`)
+/**
+ * 残留判定（进程存活是事实查询，不按文件年龄推测）：固定名 tmp（固定名时代的遗留，现行
+ * 写法不再产出）恒为残留；唯一名 tmp 的写方进程已死或 pid 段非法即为残留；写方进程仍
+ * 存活 = 写入在途，不动。pid 被别的进程复用时本次不回收，该进程退出后的下次构造再回收。
+ */
+function isStaleTmp(name: string, fileBase: string): boolean {
+  if (name === `${fileBase}.tmp`) return true
+  const match = TMP_NAME_RE.exec(name)
+  if (!match || match[1] !== fileBase) return false
+  const pid = Number(match[2])
+  if (!Number.isSafeInteger(pid) || pid < 1) return true
+  return pid !== process.pid && !isProcessAlive(pid)
+}
+
+/**
+ * 回收本文件 tmp 家族的崩溃残留（构造时调用一次）：写方进程在 tmp 写成后 rename 前被杀
+ * （SIGKILL / 崩溃）留下的文件含未提交的明文凭据，设置页看不到对应实例，用户无从得知
+ * 该凭据仍在盘上。只处理本文件 tmp 家族的常规文件（判定见 isStaleTmp），目录不存在 = 无残留。
+ * 删除与「写方仍活未回收」各出一行告警（回收结果可见）；单文件删除失败 warn 后继续，不阻塞
+ * 构造。返回删除数。
+ */
+function sweepStaleTmpFiles(filePath: string): number {
+  const dir = dirname(filePath)
+  const fileBase = basename(filePath)
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    // 目录不存在（从未写过）或不可读：无残留可回收，读路径不物化任何东西
+    return 0
+  }
+  let removed = 0
+  for (const name of names) {
+    const tmpPath = join(dir, name)
+    const isFamilyMember = name === `${fileBase}.tmp` || TMP_NAME_RE.exec(name)?.[1] === fileBase
+    if (!isFamilyMember) continue
+    try {
+      const stat = statSync(tmpPath, { throwIfNoEntry: false })
+      if (!stat?.isFile()) continue
+      if (!isStaleTmp(name, fileBase)) {
+        console.warn(`[provider-instances-store] 原子写 tmp 的写方进程仍在，按写入在途未回收（若该进程并非写方，请手动删除）: ${tmpPath}`)
+        continue
+      }
+      unlinkSync(tmpPath)
+      removed += 1
+    } catch (error) {
+      // 单文件失败（权限 / 竞态删除）不影响其余残留；仍需人工处置的文件名与原因可见
+      console.warn(`[provider-instances-store] 残留 tmp 回收失败（该文件含未提交的明文凭据，请手动删除）: ${tmpPath}`, error instanceof Error ? error.message : error)
+    }
+  }
+  if (removed > 0) {
+    console.warn(`[provider-instances-store] 已回收 ${removed} 个写中途崩溃残留的 tmp 文件（含未提交的明文凭据；实例清单未受影响）: ${dir}`)
+  }
+  return removed
+}
+
+/**
+ * 实例 id 字符集判定（身份键专用；读侧损坏判定与写侧生成 id 复核共用）：非空字符串、
+ * 不含控制字符、不撞保留字 aggregation。
+ */
+export function isWellFormedInstanceId(id: unknown): id is string {
+  return typeof id === 'string' && id !== '' && !CONTROL_CHARACTERS_RE.test(id) && id !== AGGREGATION_PROVIDER_ID
+}
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 单条实例的 schema 形态判定（损坏判定单点，判据清单见文件头）。返回 null = 合法；
+ * 返回 string = 定位原因，只含条目下标之外的字段名与判定——原因进日志，条目值不进。
+ * 可选字段缺失走宽容读默认值，未知字段忽略——均不构成损坏。
+ */
+function describeInstanceShapeProblem(entry: unknown): string | null {
+  if (!isRecordObject(entry)) return 'shape (expect { id, instanceOf })'
+  const { id, instanceOf } = entry
+  if (typeof id !== 'string' || id === '') return 'shape (expect { id, instanceOf }): id must be a non-empty string'
+  if (CONTROL_CHARACTERS_RE.test(id)) return 'id contains control characters'
+  if (id === AGGREGATION_PROVIDER_ID) return `id "${AGGREGATION_PROVIDER_ID}" is reserved for model routing`
+  if (typeof instanceOf !== 'string' || instanceOf === '') return 'shape (expect { id, instanceOf }): instanceOf must be a non-empty string'
+  if (CONTROL_CHARACTERS_RE.test(instanceOf)) return 'instanceOf contains control characters'
+  for (const [field, expected] of OPTIONAL_FIELD_TYPES) {
+    const value = entry[field]
+    if (value !== undefined && typeof value !== expected) return `${field} must be a ${expected}`
+  }
+  const headers = entry.headers
+  if (headers !== undefined && !isRecordObject(headers)) return 'headers must be an object of strings'
+  if (headers !== undefined && Object.values(headers).some(value => typeof value !== 'string')) {
+    return 'headers must be an object of strings'
+  }
+  return null
+}
+
+/** 损坏 warn + corrupted 置位的收口（读侧降级语义单点，不隔离不清空）。reason 只含定位信息，不含条目值。 */
+function warnCorrupt(filePath: string, reason: string): true {
+  console.warn(`[provider-instances-store] provider-instances.json 损坏（schema 不符: ${reason}），按无实例处理（fail-visible：文件原位保留待用户修复）: ${filePath}`)
   return true
 }
 
 /**
- * 解析 + 形态判定单点（读写两路分叉共用判据）：非法 JSON / schema 不符（含实例 id
- * 重复——R2 唯一性被手工编辑破坏）→ { instances: [], corrupted: true }（原文件字节
- * 不动）；合法 → 宽容读实例集。
+ * 解析 + 形态判定单点（读写两路分叉共用判据）：非法 JSON / schema 不符（判据清单见文件头，
+ * 含实例 id 重复——R2 唯一性被手工编辑破坏）→ { instances: [], corrupted: true }（原文件
+ * 字节不动）；合法 → 宽容读实例集。
  */
 function parseInstances(raw: string, filePath: string): { instances: ProviderInstance[]; corrupted: boolean } {
   let parsed: unknown
   try {
     parsed = raw.trim() === '' ? EMPTY_FILE : JSON.parse(raw)
   } catch (cause) {
+    // JSON.parse 的语法错误消息只含位置，不含原文
     console.warn(`[provider-instances-store] provider-instances.json 损坏（非法 JSON），按无实例处理（fail-visible：文件原位保留待用户修复）: ${filePath}`, cause instanceof Error ? cause.message : cause)
     return { instances: [], corrupted: true }
   }
   // 顶层形态：object 非 array；instances 缺失 = 空数组宽容（缺字段 = 默认值）；
-  // instances 存在但非数组 = schema 不符；任一条目核心字段缺失 = schema 不符。
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { instances: [], corrupted: warnCorrupt(filePath, parsed, 'top-level shape (expect { version, instances: [] })') }
+  // instances 存在但非数组 = schema 不符；任一条目不符 = schema 不符。
+  if (!isRecordObject(parsed)) {
+    return { instances: [], corrupted: warnCorrupt(filePath, 'top-level shape (expect { version, instances: [] })') }
   }
-  const file = parsed as ProviderInstancesFile
+  const file = parsed as { instances?: unknown }
   const instances = file.instances ?? []
   if (!Array.isArray(instances)) {
-    return { instances: [], corrupted: warnCorrupt(filePath, parsed, 'instances must be an array') }
+    return { instances: [], corrupted: warnCorrupt(filePath, 'instances must be an array') }
   }
-  const badIndex = instances.findIndex(entry => !isInstanceShapeOk(entry))
-  if (badIndex >= 0) {
-    return { instances: [], corrupted: warnCorrupt(filePath, instances[badIndex], `instances[${badIndex}] shape (expect { id, instanceOf })`) }
+  for (const [index, entry] of instances.entries()) {
+    const problem = describeInstanceShapeProblem(entry)
+    if (problem !== null) {
+      return { instances: [], corrupted: warnCorrupt(filePath, `instances[${index}] ${problem}`) }
+    }
   }
   // 实例 id 全局互异（R2 唯一性）：正常路径由 add 拒重保证，手工编辑出的重复 id 属
   // schema 不符——按损坏 fail-visible（R6），不静默取其一。R3 的同 id 撞名合成只覆盖
   // 「实例 vs models.json」跨文件双定义（那是 pi 注册层既定优先级），不是文件内自相矛盾。
+  // 走到这里 id 已逐条通过字符集判定，原因里内插 id 不会把控制字符带进日志。
   const seenIds = new Set<string>()
   for (const [index, entry] of (instances as ProviderInstance[]).entries()) {
     if (seenIds.has(entry.id)) {
-      return { instances: [], corrupted: warnCorrupt(filePath, entry, `instances[${index}].id duplicates "${entry.id}" (ids must be globally unique)`) }
+      return { instances: [], corrupted: warnCorrupt(filePath, `instances[${index}].id duplicates "${entry.id}" (ids must be globally unique)`) }
     }
     seenIds.add(entry.id)
   }
@@ -139,7 +295,7 @@ function readInstancesFile(filePath: string): { instances: ProviderInstance[]; c
   return parseInstances(readFileSync(filePath, 'utf-8'), filePath)
 }
 
-/** 原子写（tmp + rename）+ 确保父目录。恒写 version: 1。 */
+/** 原子写（唯一名 tmp + fsync + rename）+ 确保父目录。恒写 version: 1。 */
 function writeInternal(filePath: string, file: ProviderInstancesFile): void {
   const dir = dirname(filePath)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
@@ -162,7 +318,10 @@ function readForWrite(filePath: string): ProviderInstance[] {
 
 /** provider-instances.json 的唯一读写者。所有写入必须经实例方法（RMW 锁内）。 */
 export class ProviderInstancesStore {
-  constructor(private readonly filePath: string) {}
+  constructor(private readonly filePath: string) {
+    // 构造 = 本文件唯一写方的启动钩子：先回收上一进程写中途崩溃残留的 tmp，再对外提供读写
+    sweepStaleTmpFiles(filePath)
+  }
 
   /**
    * 同步读全部实例。同步契约的消费方（listProviders 聚合层、resolver sync 形态）用；
@@ -204,7 +363,8 @@ export class ProviderInstancesStore {
 
   /**
    * RMW 更新实例字段（name/baseUrl/apiKey/headers/authHeader/enabled；id/instanceOf
-   * 不可变——全链身份键改名即断链，实例化指向改写即链式实例化，均不在更新域）。
+   * 不可变——全链身份键改名即断链，实例化指向改写即链式实例化，均不在更新域——入参
+   * 白名单与判型在编排层 provider-instances-service 收口，本方法只接收通过校验的 patch）。
    * 未知字段保留（只增不改演进）。条目不存在返回 false 不写（幂等）。
    */
   async update(

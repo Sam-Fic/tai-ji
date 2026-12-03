@@ -59,8 +59,9 @@
  * - R2 文件不存在 = 零实例（常态，安静）；损坏/不可读 = 跳过全部实例注册 + 日志可见
  *   （R2 变体：不静默清空、不抛错阻断扩展加载；损坏判定**镜像 runtime
  *   provider-instances-store 的 parseInstances**——非法 JSON / 顶层形态不符 / 任一条目
- *   缺 id 或 instanceOf / 实例 id 重复（R2 唯一性）即整文件损坏，与本文件权威损坏信号
- *   runtime instancesCorrupted 的判定保持一致；文件内容快照不进日志——明文凭据文件，
+ *   缺 id 或 instanceOf / id 含控制字符 / id 撞保留字 aggregation / 可选字段类型错 /
+ *   实例 id 重复（R2 唯一性）即整文件损坏，与本文件权威损坏信号 runtime
+ *   instancesCorrupted 的判定保持一致；文件内容快照不进日志——明文凭据文件，
  *   打印内容即凭据泄漏）；
  * - R4 单条实例的字段级问题（oauth 字段 / instanceOf 既不在 pi 内置目录也不是附加段模板 /
  *   registerProvider 抛错）= 跳过该条不影响其余；失败的实例不入已注册集，对账在其条目仍
@@ -73,7 +74,8 @@
  *
  * 日志通道 = @zhushanwen/pi-extension-logger 的 provider-live-sync 具名 singleton
  * （与 src/index.ts、catalog-bridge.ts 同一实例）；只记 id / 计数 / 失败原因，不记
- * apiKey 与文件内容。
+ * apiKey 与文件内容。文件来源的字符串（id / baseId）与 pi 报错原文内插日志前经
+ * flattenForLog 压平：文件日志是行式拼接，内容里的换行会伪造出独立行。
  */
 
 import { readFileSync } from "node:fs";
@@ -81,6 +83,7 @@ import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { AGGREGATION_PROVIDER_ID } from "@zhushanwen/extension-protocol/aggregation";
 import { getProviderInstancesPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 
 import type { CatalogOverlayBridge, RefreshModelsFn } from "./catalog-bridge.ts";
@@ -148,17 +151,54 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝（镜像 runtime store 同名判据）。 */
+const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/;
+
+/** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
+const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
+	["name", "string"],
+	["baseUrl", "string"],
+	["apiKey", "string"],
+	["authHeader", "boolean"],
+	["enabled", "boolean"],
+];
+
 /**
- * 单条实例的 schema 形态校验——**镜像 runtime provider-instances-store 的
- * isInstanceShapeOk**（核心字段 id/instanceOf 非空字符串；可选字段缺失走宽容读默认值，
- * 未知字段忽略）。任一条目不符 = 整文件损坏（与 runtime parseInstances 的判定一致，
- * 保证本桥的「跳过全部」与 runtime 的 instancesCorrupted 权威信号永不分叉）。id 重复
- * 同属目录矛盾（R2 唯一性），在 readInstancesFile 里与 runtime 同步判损坏。
+ * 单条实例的 schema 形态判定——**字面量镜像 runtime provider-instances-store 的
+ * describeInstanceShapeProblem**（任一条目不符 = 整文件损坏，与 runtime parseInstances 的
+ * 判定一致，保证本桥的「跳过全部」与 runtime 的 instancesCorrupted 权威信号永不分叉；
+ * 改一侧必须同步另一侧）。可选字段缺失走宽容读默认值，未知字段忽略——不构成损坏；
+ * models 的非数组形态沿用既有宽容（视同缺省），不在类型判定表内。
+ * 返回 null = 合法；返回 string = 定位原因，只含字段名与判定，不含条目值——原因进日志。
  */
-function isInstanceShapeOk(entry: unknown): boolean {
-	if (!isRecordObject(entry)) return false;
-	return typeof entry.id === "string" && entry.id !== ""
-		&& typeof entry.instanceOf === "string" && entry.instanceOf !== "";
+function describeInstanceShapeProblem(entry: unknown): string | null {
+	if (!isRecordObject(entry)) return "shape (expect { id, instanceOf })";
+	const { id, instanceOf } = entry;
+	if (typeof id !== "string" || id === "") return "shape (expect { id, instanceOf }): id must be a non-empty string";
+	if (CONTROL_CHARACTERS_RE.test(id)) return "id contains control characters";
+	if (id === AGGREGATION_PROVIDER_ID) return `id "${AGGREGATION_PROVIDER_ID}" is reserved for model routing`;
+	if (typeof instanceOf !== "string" || instanceOf === "") return "shape (expect { id, instanceOf }): instanceOf must be a non-empty string";
+	if (CONTROL_CHARACTERS_RE.test(instanceOf)) return "instanceOf contains control characters";
+	for (const [field, expected] of OPTIONAL_FIELD_TYPES) {
+		const value = entry[field];
+		if (value !== undefined && typeof value !== expected) return `${field} must be a ${expected}`;
+	}
+	const headers = entry.headers;
+	if (headers !== undefined && !isRecordObject(headers)) return "headers must be an object of strings";
+	if (headers !== undefined && Object.values(headers).some(value => typeof value !== "string")) {
+		return "headers must be an object of strings";
+	}
+	return null;
+}
+
+/**
+ * 日志压平：控制字符替换为转义形态（换行 → 字面 `\n`）。文件来源的字符串（id / baseId）
+ * 与 pi 报错原文内插日志前先过这里——extension-logger 的文件日志是行式拼接，内容里的
+ * 换行会把一条日志拆成两条，第二条以内容指定的前缀开头。
+ */
+function flattenForLog(text: string): string {
+	// 全局匹配的正则带 lastIndex 状态，不能与上面无 g 标志的判定正则共用实例
+	return text.replace(/[\u0000-\u001F\u007F]/g, char => JSON.stringify(char).slice(1, -1));
 }
 
 /** 读 provider-instances.json 并按 R2 分级交由调用方记日志（absent 不记——常态安静）。 */
@@ -185,12 +225,15 @@ function readInstancesFile(filePath: string): InstancesRead {
 	if (!Array.isArray(instances)) {
 		return { status: "corrupt", reason: "instances must be an array" };
 	}
-	const badIndex = instances.findIndex(entry => !isInstanceShapeOk(entry));
-	if (badIndex >= 0) {
-		return { status: "corrupt", reason: `instances[${badIndex}] shape (expect { id, instanceOf })` };
+	for (let index = 0; index < instances.length; index++) {
+		const problem = describeInstanceShapeProblem(instances[index]);
+		if (problem !== null) {
+			return { status: "corrupt", reason: `instances[${index}] ${problem}` };
+		}
 	}
 	// 实例 id 全局互异（R2 唯一性，镜像 runtime parseInstances）：重复 id = 整文件损坏，
 	// 不静默后写覆盖——与 runtime instancesCorrupted 权威信号保持同一判定。
+	// 走到这里 id 已逐条通过字符集判定，原因里内插 id 不会把控制字符带进日志。
 	const seenIds = new Set<string>();
 	const typed = instances as ProviderInstance[];
 	for (let index = 0; index < typed.length; index++) {
@@ -403,13 +446,13 @@ function computeDesired(
 	for (const instance of instances) {
 		if (instance.enabled === false) {
 			// 开关表 R1：enabled:false = 注册层过滤，定义与凭据保留
-			logger.debug(`instance not registered: ${instance.id} (enabled=false)`);
+			logger.debug(`instance not registered: ${flattenForLog(instance.id)} (enabled=false)`);
 			disabled += 1;
 			continue;
 		}
 		const result = toRegistrationPlan(instance, overlayBridge, taijiExtra);
 		if (result.status === "skipped") {
-			logger.warn(`instance skipped: ${instance.id} — ${result.reason}`);
+			logger.warn(`instance skipped: ${flattenForLog(instance.id)} — ${flattenForLog(result.reason)}`);
 			skipped += 1;
 			continue;
 		}
@@ -428,7 +471,7 @@ function registerInstance(pi: ExtensionAPI, registered: Map<string, string>, pla
 		pi.registerProvider(plan.id, plan.config);
 		registered.set(plan.id, plan.fingerprint);
 		logger.debug(
-			`instance registered: ${plan.id} (base ${plan.baseId}, `
+			`instance registered: ${flattenForLog(plan.id)} (base ${flattenForLog(plan.baseId)}, `
 			+ `${plan.config.models === undefined ? "inherited model set" : `${plan.config.models.length} models`})`,
 		);
 		return true;
@@ -436,7 +479,7 @@ function registerInstance(pi: ExtensionAPI, registered: Map<string, string>, pla
 		// R4：结构校验失败等——不阻断其他实例的注册；失败者不入已注册集，对账自动重试
 		const message = err instanceof Error ? err.message : String(err);
 		logger.error(
-			`registerProvider failed for instance ${plan.id}: ${message} — skipped, the entry stays in `
+			`registerProvider failed for instance ${flattenForLog(plan.id)}: ${flattenForLog(message)} — skipped, the entry stays in `
 			+ "provider-instances.json and the session-start reconcile retries it",
 		);
 		registered.delete(plan.id);
@@ -450,7 +493,7 @@ function unregisterInstance(pi: ExtensionAPI, registered: Map<string, string>, i
 		pi.unregisterProvider(id);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		logger.error(`unregisterProvider failed for instance ${id}: ${message} — the pi-side entry may linger until the next reconcile`);
+		logger.error(`unregisterProvider failed for instance ${flattenForLog(id)}: ${flattenForLog(message)} — the pi-side entry may linger until the next reconcile`);
 	}
 	registered.delete(id);
 }

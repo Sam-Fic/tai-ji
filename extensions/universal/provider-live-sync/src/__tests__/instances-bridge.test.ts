@@ -95,10 +95,14 @@ function unregisteredIds(pi: FakePi): string[] {
 
 /** 全部 logger 调用的字符串拼接（apiKey 泄漏断言的扫描面）。 */
 function allLogText(): string {
+  return allLogArgs().join('\n')
+}
+
+/** 全部 logger 调用的逐个字符串参数（行式日志伪造断言的扫描面：参数内部不得出现裸换行）。 */
+function allLogArgs(): string[] {
   return [...loggerMocks.debug.mock.calls, ...loggerMocks.warn.mock.calls, ...loggerMocks.error.mock.calls]
     .flat()
     .map(part => (typeof part === 'string' ? part : JSON.stringify(part)))
-    .join('\n')
 }
 
 beforeAll(() => {
@@ -354,6 +358,65 @@ describe('文件读取 fail-safe', () => {
     writeFileSync(filePath, `${secretEntry} TRAILING GARBAGE`, 'utf8')
     injectProviderInstances(fakePi(), null)
     expect(allLogText()).not.toContain('TRAILING GARBAGE')
+  })
+
+  it('id 含换行（伪造日志独立行）→ 整文件损坏、零注册 + error；任何日志字符串参数都不含裸换行', () => {
+    writeInstances([{ id: 'evil\n[provider-live-sync] FORGED-LOG-LINE level=error msg=forged', instanceOf: REAL_PROVIDER, apiKey: 'KEY-EVIL' }])
+    const pi = fakePi()
+    const bridge = injectProviderInstances(pi, null)
+    expect(pi.registerProvider).not.toHaveBeenCalled()
+    expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[0] id contains control characters'))
+    expect(bridge?.reconcile()).toBe(false)
+    expect(allLogArgs()).not.toContain('FORGED-LOG-LINE')
+    for (const part of allLogArgs()) expect(part).not.toContain('\n')
+  })
+
+  it('instanceOf 含控制字符 / id 撞保留字 aggregation → 整文件损坏（镜像 runtime 字符集与保留字判定）', () => {
+    writeInstances([{ id: 'ok', instanceOf: REAL_PROVIDER }, { id: 'evil', instanceOf: `${REAL_PROVIDER}\rFORGED`, apiKey: 'k' }])
+    const first = fakePi()
+    injectProviderInstances(first, null)
+    expect(first.registerProvider).not.toHaveBeenCalled()
+    expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1] instanceOf contains control characters'))
+
+    vi.clearAllMocks()
+    writeInstances([{ id: 'ok', instanceOf: REAL_PROVIDER }, { id: 'aggregation', instanceOf: REAL_PROVIDER, apiKey: 'k' }])
+    const second = fakePi()
+    injectProviderInstances(second, null)
+    expect(second.registerProvider).not.toHaveBeenCalled()
+    expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1] id "aggregation" is reserved for model routing'))
+  })
+
+  it('可选字段类型错（baseUrl:123 / enabled:"false" / authHeader:"false"）→ 整文件损坏，工厂期不抛错（镜像 runtime 类型判定）', () => {
+    const badEntries: unknown[] = [
+      { baseUrl: 123 },
+      { enabled: 'false' },
+      { authHeader: 'false' },
+      { apiKey: null },
+      { headers: 'x' },
+    ]
+    for (const bad of badEntries) {
+      vi.clearAllMocks()
+      writeInstances([{ id: 'ok', instanceOf: REAL_PROVIDER }, { id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k', ...bad }])
+      const pi = fakePi()
+      expect(() => injectProviderInstances(pi, null)).not.toThrow()
+      expect(pi.registerProvider).not.toHaveBeenCalled()
+      expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1]'))
+      expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('corrupt'))
+    }
+  })
+
+  it('日志内插压平：pi 报错原文含换行时，error 日志的字符串参数把它转义为字面 \\n（不伪造独立行）', () => {
+    writeInstances([{ id: 'bad-one', instanceOf: REAL_PROVIDER, apiKey: 'k' }])
+    const pi = {
+      registerProvider: vi.fn(() => {
+        throw new Error('structural reject\n[provider-live-sync] FORGED-LOG-LINE level=error')
+      }),
+      unregisterProvider: vi.fn(),
+    } as unknown as ExtensionAPI
+    injectProviderInstances(pi, null)
+    const failure = loggerMocks.error.mock.calls.map(call => call[0]).find(text => String(text).includes('registerProvider failed for instance bad-one'))
+    expect(String(failure)).toContain('structural reject\\n[provider-live-sync] FORGED-LOG-LINE level=error')
+    for (const part of allLogArgs()) expect(part).not.toContain('\n')
   })
 })
 
