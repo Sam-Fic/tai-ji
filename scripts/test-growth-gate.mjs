@@ -1,59 +1,71 @@
 #!/usr/bin/env node
 /**
- * test-growth-gate.mjs —— 测试耗时增长快照门（L4'）。
+ * test-growth-gate.mjs —— 测试耗时增长快照门（L4'，快照 schema v2）。
  *
- * 判什么：diff 触达包的「默认档测试文件数（files）+ 每文件套件时间（fileSeconds）+
- * 包总套件时间（suiteSeconds）」相对已提交快照的增长。补既有防线不覆盖的两类增量劣化：
- * 缓漂（每次多几个小文件）与同文件用例膨胀（往大文件里多加用例）。
+ * 判什么：三点 diff（merge-base(base, HEAD)..HEAD）触达包 ∪ 工作区依赖反向闭包包的
+ * 「默认档测试文件数（files）+ 每文件套件时间（fileSeconds median）+ 包级聚合正向
+ * delta + 运行墙钟（wallSeconds，含 pnpm 包装开销，捕捉 junit 看不见的装载时间）+
+ * 新文件时间和」相对已提交快照的增长。补既有防线不覆盖的增量劣化：缓漂、同文件
+ * 用例膨胀、分散小加量、装载时间劣化、改名/新增膨胀。
  *
- * 快照 schema（单一事实源 = scripts/test-growth-snapshot.json，随校准轮更新入库）：
- *   _meta.machineClass             标定机型号（sysctl hw.model 原值）；"PENDING-CALIBRATION"
- *                                  = 未校准占位，门恒 SKIP
- *   _meta.loadBand                 1 分钟负载上限（load1 超带 → SKIP，防负载失真污染耗时判定）
- *   _meta.noise.suiteSecondsFloor  包总量 delta 的噪声下限（超出仅 WARN 不 FAIL）
- *   _meta.noise.perPkgSuiteSecondsRange / observedMaxRange
- *                                  校准轮各包 N 连测 suiteSeconds 极差与全包最大值
- *                                  （阈值复核依据，判定链路不消费）
- *   _meta.calibratedAt / rounds    校准日期（ISO 日期）与每包连测轮数
- *   _meta.skipPkgs[]               校准时零收集的包（无基线条目；门运行时按零收集动态跳过）
- *   _meta.updates[]                放宽审计痕迹 { date, reason, keys }（带 reason 的
- *                                  accept 上调追加；防的是静默放宽，不是安全边界）
- *   packages[<pkgDir>]             { files, fileSeconds: {<测试文件>: 秒}, suiteSeconds, measuredAt }
+ * 阈值体系（自身噪声倍数，基 = 校准轮中位数与极差）：
+ *   files 增长 > +1 硬红（恰 +1 → WARN 提示并簇）
+ *   fileSeconds[f]：delta > max(0.05s, 3×range_f, 25%×median_f)
+ *   包级聚合：正向 fileSeconds delta 之和 > max(2s, 2×suiteRange, 10%×suiteSeconds)
+ *   wallSeconds 棘轮：delta > max(0.5s, 2×wallRange, 15%×wallMedian)
+ *   新文件时间和（当前有、快照无）：> max(2s, 10%×suiteSeconds)
+ *
+ * 快照 schema（v2，单一事实源 = scripts/test-growth-snapshot.json，随校准轮更新入库）：
+ *   _meta.schemaVersion           2；门运行时遇非 2 → 整体 SKIP（待重校准）
+ *   _meta.machineClass            标定机型号（sysctl hw.model 原值）；"PENDING-CALIBRATION"
+ *                                 = 未校准占位，门恒 SKIP
+ *   _meta.loadBand                1 分钟负载上限（load1 超带 → SKIP，防负载失真污染耗时判定）
+ *   _meta.calibratedAt / rounds   校准日期（ISO 日期）与每包连测轮数
+ *   _meta.skipPkgs[]              校准时零收集的包（无基线条目；门运行时出现非零收集 → needs-human）
+ *   _meta.updates[]               上调留痕 { date, reason, keys }；keys 含 '*' = 全量重校准
+ *                                 放行（--check-snapshot 的豁免标记）
+ *   packages[<pkgDir>]            { files,
+ *                                   fileSeconds: {<测试文件>: {median, range}},
+ *                                   suiteSeconds, suiteRange,
+ *                                   wallSeconds: {median, range}, measuredAt }
  *
  * 用法：
- *   node scripts/test-growth-gate.mjs [--base <ref>] [--accept] [--reason <text>] [--accept-keys <pkg,...>]
+ *   node scripts/test-growth-gate.mjs [--base <ref>]
  *   node scripts/test-growth-gate.mjs --calibrate [--rounds <n>] [--only <pkg,...>]
+ *   node scripts/test-growth-gate.mjs --check-snapshot --base <ref>
  *
- * --calibrate（校准轮，生成/续测基线快照；与 --base/--accept 族互斥）：
+ * --accept（上调放宽）语义：必须与 --reason（裁决理由）和 --accept-keys（指定包）组合，
+ * 由用户裁决后人工执行（形态见 AGENTS.md 测试节）；效果 = 把指定包条目覆写为本次测量
+ * （range 字段置 0，阈值回落地板口径）并追加 _meta.updates 留痕。常规运行（无 accept）
+ * 不写快照；首见包 / 零收集转非零判 FAIL 并输出一行 `needs-human: <原因>`（跨仓 workflow
+ * 据此短路 fixer），不自动登记基线。
+ *
+ * --calibrate（校准轮，生成/续测基线快照；与 --base / --accept 族 / --check-snapshot 互斥）：
  *   清单 = 全部带 test script 的 workspace 包（前缀族与 packageForFile 同源）；逐包 N 连测
- *   （默认 3，同包背靠背、包间串行），任一包任一轮 FAIL 即停（基线必须全绿）。每包聚合
- *   files/suiteSeconds 取轮间中位数、fileSeconds 取「全部轮次都出现的文件」的每文件中位数，
- *   极差落 _meta.noise。零收集包登记 _meta.skipPkgs 不设基线。安静窗（load1<15 且 load5<20）
- *   不满足或测量中途 load1>15 → 停止；已完成包逐包落盘（machineClass 保持 PENDING 占位，
- *   门不误启用），重跑同命令自动续测。中途负载护栏阈值 = loadBand 全局口径 15。
+ *   （默认 10，同包背靠背、包间串行），任一包任一轮 FAIL 即停（基线必须全绿）。每包
+ *   files / suiteSeconds / wallSeconds 取轮间中位数，fileSeconds 每文件取轮间中位数，
+ *   极差落条目内（suiteRange / 各 *Range）。零收集 = vitest exit 0 且无 junit；exit≠0
+ *   一律 FAIL（输出字样不作豁免）。安静窗（load1<15 且 load5<20）不满足或测量中途
+ *   load1>15 → 停止；已完成包逐包落盘（machineClass 保持 PENDING 占位，门不误启用），
+ *   重跑同命令自动续测。已校准快照拒绝重跑（重校准 = 手工把 machineClass 置回
+ *   PENDING-CALIBRATION 并清空 packages）。--only 批测永不收尾（防半量快照启用判定）。
  *
- * 退出码：0 = PASS 或 SKIP（SKIP 必 WARN 出声）；1 = FAIL / accept 拒绝；2 = 用法/环境错误。
- * 输出末行固定 `[test-growth-gate] status=PASS|SKIP|FAIL`（quality-gates 接线据此区分 PASS 与 SKIP）；
- * --calibrate 复用同一语义（完成 → PASS；安静窗/测量停止 → FAIL + 恢复动作）。
+ * --check-snapshot（快照一致性校验；与 --calibrate / --accept 族互斥，--base 必传）：
+ *   对比 <base>:scripts/test-growth-snapshot.json 与工作区快照：两侧都存在的包键内任何
+ *   数值上调，必须有覆盖该包键的 _meta.updates 条目（keys 含该包目录或 '*'），否则
+ *   exit 1。新键 / 删除键不比较。供 CI 与本地门前置调用。
+ *
+ * 退出码：0 = PASS 或 SKIP（SKIP 必 WARN 出声）；1 = FAIL / 快照一致性违反；2 = 用法/环境错误。
+ * 输出末行固定 `[test-growth-gate] status=PASS|SKIP|FAIL`（quality-gates 接线据此区分 PASS
+ * 与 SKIP）；--calibrate / --check-snapshot 复用同一语义（完成 → PASS；停止/违反 → FAIL +
+ * 恢复动作）。
  *
  * 行为要点：
- * - 环境前置：快照缺失/未校准、machineClass 不一致、负载超带 → SKIP + WARN（不判红，
- *   防跨机器/失真环境假红）；TAIJI_TEST_INTEGRATION / TAIJI_TEST_DOMAIN 非空 → 从子进程
- *   env 剥离并 WARN（两者会改变测试收集集合，默认档口径必须干净），不 SKIP。
- * - 选包：git diff --name-only <base> 按路径归属包（node 自实现，前缀见 packageForFile）；
- *   共享收集输入（domain-map / test-guard 工厂 / fs 池登记 / 根 vitest.config.ts /
- *   scripts/test-guard/*）命中 → 全包触发 + WARN（收集集合可能全体漂移，保守策略）。
- * - 测量：每触达包跑 `pnpm --filter ./<pkg> run test`（包自己的 test 入口，不绕过，避免
- *   pool/配置口径漂移）；跑前删该包 junit 并记起点，跑后校验 mtime ≥ 起点（防子集运行
- *   污染）；junit 缺失/解析失败 = 该包 FAIL；零收集包（vitest "No test files found"）
- *   登记 skip 不判失败。
- * - 判定：files 增长 > +1 FAIL（恰 +1 PASS + WARN 提示并簇）；fileSeconds 只比较两侧都
- *   存在的同名文件，delta > max(1s, 基线 20%) FAIL；suiteSeconds delta 超噪声下限仅 WARN；
- *   快照无该包条目 → 首见登记为基线（PASS + WARN 新基线）。
- * - accept 状态机：无 --reason 的 --accept 只写 min(snapshot, current)（收紧，无需理由；
- *   files/fileSeconds 逐项/suiteSeconds 取小者，快照独有文件的基线保留）；带 --reason +
- *   --accept-keys 的 accept 才允许指定包上调并追加 _meta.updates 留痕；无 reason 上调
- *   → 拒绝 exit 1。accept-keys（带 reason）覆盖的包其违规视为本次裁决已接受，不计 FAIL。
+ * - 环境前置：快照缺失 / 未校准 / schema 非 v2、machineClass 不一致、负载超带 → SKIP +
+ *   WARN（不判红，防跨机器/失真环境假红）；TAIJI_TEST_INTEGRATION / TAIJI_TEST_DOMAIN
+ *   非空 → 从子进程 env 剥离并 WARN（两者会改变测试收集集合，默认档口径必须干净），不 SKIP。
+ * - 门内不输出任何可复制的 --accept 命令形态（FAIL 修复建议、参数报错、结果消息均只给
+ *   语义与恢复方向）——防自动化 agent 从输出自抄放宽命令自绿；确需放宽由用户裁决后人工执行。
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -63,25 +75,25 @@ import { fileURLToPath } from 'node:url'
 export const SNAPSHOT_REL = 'scripts/test-growth-snapshot.json'
 
 // ── 校准轮常量 ───────────────────────────────────────────────────────────
-// 安静窗口径：1 分钟负载 <15 且 5 分钟 <20（设计 §4.7）；15 同时写进 _meta.loadBand
+// 安静窗口径：1 分钟负载 <15 且 5 分钟 <20；15 同时写进 _meta.loadBand
 // 作为门运行时的全局口径（本机安静线 1min<15）。测量中途护栏复用 15。
 const CALIB_LOAD_BAND = 15
 const CALIB_LOAD5_MAX = 20
-// 校准写入的噪声下限保持占位值（包总量 delta 仅 WARN 档）
-const CALIB_SUITE_SECONDS_FLOOR = 5
 // 校准轮的预构建：pi-subagent-cli 的门控 e2e 依赖 dist/main.js，默认档是否触达不影响，
 // 测前 build 一次保险（key = 包目录，value = pnpm --filter 的包名）。
 const PREBUILD_BY_PKG = { 'packages/pi-subagent-cli': '@zhushanwen/pi-subagent-cli' }
 
 // 共享收集输入：任一变更会漂移全部包的默认档收集集合 → 全包触发（保守，WARN 说明）。
-// 前缀 forms 与精确文件分开登记（scripts/test-guard/ 是目录段，其余是仓库根精确路径）。
+// test-guard/ 是仓库根目录段（工厂 + fs 池登记表 + 门控资产），其余是仓库根精确文件。
 const SHARED_INPUT_FILES = [
   'docs/testing/domain-map.json',
-  'test-guard/factory.ts',
-  'test-guard/integration-fs-pool.json',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'tsconfig.base.json',
   'vitest.config.ts',
 ]
-const SHARED_INPUT_PREFIXES = ['scripts/test-guard/']
+const SHARED_INPUT_PREFIXES = ['test-guard/']
 
 // 会改变 vitest 收集集合的 env（TAIJI_TEST_INTEGRATION：门控池真跑；TAIJI_TEST_DOMAIN：域触发）。
 // runtime 默认 121 文件、门开 295 文件——不剥离则测的不是默认档，快照比对失真。
@@ -89,6 +101,11 @@ const COLLECTION_ENV_KEYS = ['TAIJI_TEST_INTEGRATION', 'TAIJI_TEST_DOMAIN']
 
 // quality-gates 接线消费：从门输出区分 PASS 与 SKIP（exit 0 的两种语义）
 export const STATUS_RE = /^\[test-growth-gate\] status=(PASS|SKIP|FAIL)/m
+// needs-human 标记：首见包 / 零收集转非零等需人工裁决类 FAIL；跨仓 workflow 据此短路 fixer
+export const NEEDS_HUMAN_RE = /^\[test-growth-gate\] needs-human: /m
+
+// 放宽指引统一措辞：只给语义与去向，不给可复制命令（防自动化 agent 自抄自放宽）
+const RELAX_HINT = '确需放宽：由用户裁决后人工执行 accept（形态见 AGENTS.md 测试节）'
 
 function usageError(msg) {
   const err = new Error(`用法错误：${msg}`)
@@ -97,7 +114,9 @@ function usageError(msg) {
 }
 
 export function parseArgs(argv) {
-  const out = { base: null, accept: false, reason: null, acceptKeys: null, calibrate: false, rounds: 3, only: null }
+  const out = { base: null, accept: false, reason: null, acceptKeys: null, calibrate: false, checkSnapshot: false, rounds: 10, only: null }
+  let sawRounds = false
+  let sawOnly = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--base') {
@@ -113,30 +132,41 @@ export function parseArgs(argv) {
       if (!out.acceptKeys) throw usageError('--accept-keys 需要包目录列表（逗号分隔，如 packages/runtime）')
     } else if (a === '--calibrate') {
       out.calibrate = true
+    } else if (a === '--check-snapshot') {
+      out.checkSnapshot = true
     } else if (a === '--rounds') {
+      sawRounds = true
       const n = Number(argv[++i])
       if (!argv[i] || !Number.isInteger(n) || n < 1) throw usageError('--rounds 需要一个 ≥1 的整数（每包连测轮数）')
       out.rounds = n
     } else if (a === '--only') {
+      sawOnly = true
       out.only = argv[++i]
       if (!out.only) throw usageError('--only 需要包目录列表（逗号分隔，如 packages/runtime）——校准批次缩小用')
     } else {
-      throw usageError(`未知参数：${a}。用法：node scripts/test-growth-gate.mjs [--base <ref>] [--accept] [--reason <text>] [--accept-keys <pkg,...>] | --calibrate [--rounds <n>] [--only <pkg,...>]`)
+      throw usageError(`未知参数：${a}。用法：node scripts/test-growth-gate.mjs [--base <ref>] | --calibrate [--rounds <n>] [--only <pkg,...>] | --check-snapshot --base <ref>`)
     }
   }
   out.acceptKeys = out.acceptKeys ? out.acceptKeys.split(',').map((s) => s.trim()).filter(Boolean) : null
   out.only = out.only ? out.only.split(',').map((s) => s.trim()).filter(Boolean) : null
   if (out.calibrate) {
-    for (const [flag, set] of [['--base', out.base], ['--accept', out.accept], ['--reason', out.reason], ['--accept-keys', out.acceptKeys]]) {
-      if (set) throw usageError(`--calibrate 与 ${flag} 互斥（校准生成基线，不与门判定/accept 混用）`)
+    for (const [flag, set] of [['--base', out.base], ['--accept', out.accept], ['--reason', out.reason], ['--accept-keys', out.acceptKeys], ['--check-snapshot', out.checkSnapshot]]) {
+      if (set) throw usageError(`--calibrate 与 ${flag} 互斥（校准生成基线，不与门判定/accept/一致性检查混用）`)
+    }
+  } else if (out.checkSnapshot) {
+    if (!out.base) throw usageError('--check-snapshot 需与 --base <ref> 同用（快照一致性对比基点）')
+    for (const [flag, set] of [['--accept', out.accept], ['--reason', out.reason], ['--accept-keys', out.acceptKeys]]) {
+      if (set) throw usageError(`--check-snapshot 与 ${flag} 互斥（一致性检查只读，不写快照）`)
     }
   } else {
-    if (out.rounds !== 3) throw usageError('--rounds 需与 --calibrate 同用')
-    if (out.only) throw usageError('--only 需与 --calibrate 同用（门判定按 diff 选包，不接受手工清单）')
+    if (sawRounds) throw usageError('--rounds 需与 --calibrate 同用')
+    if (sawOnly) throw usageError('--only 需与 --calibrate 同用（门判定按 diff 选包，不接受手工清单）')
   }
-  if (out.acceptKeys && !out.accept) throw usageError('--accept-keys 需与 --accept 同用（单独传 keys 无写入动作）')
+  if (out.accept && (!out.reason || !out.acceptKeys)) {
+    throw usageError('--accept 必须同时给出 --reason（裁决理由留痕）与 --accept-keys（指定包）——放宽只接受留痕的人工裁决')
+  }
   if (out.reason && !out.accept) throw usageError('--reason 需与 --accept 同用')
-  if (out.acceptKeys && !out.reason) throw usageError('--accept-keys 指定包上调必须附 --reason "<理由>"（留痕 _meta.updates）')
+  if (out.acceptKeys && !out.accept) throw usageError('--accept-keys 需与 --accept 同用')
   return out
 }
 
@@ -193,97 +223,182 @@ export function load1FromLoadavg(raw) {
   return m ? Number(m[1]) : null
 }
 
-/** 单包判定（与快照 packages[<pkg>] 条目比较）。返回 { status, violations, warns, isBaseline }。
- *  files 增长 > +1 FAIL（恰 +1 PASS + WARN 提示并簇）；fileSeconds 阈值 = max(1s, 基线 20%)，
- *  只比较两侧都存在的同名文件（文件改名/拆分退化为 files 计数，语义靠 review）；
- *  suiteSeconds 只 WARN（总量被噪声与文件增删混合，不作主判据）；无基线 = 首见新基线。 */
-export function judgePackage(current, baseline, noise) {
+/** load5 = loadavg 原文第二个小数（darwin "{ a b c }" / linux "a b c ..."同构）。 */
+export function load5FromLoadavg(raw) {
+  const m = String(raw ?? '').match(/([0-9]+\.[0-9]+).*?([0-9]+\.[0-9]+)/)
+  return m ? Number(m[2]) : null
+}
+
+/** 偶数个取中间两值均值（轮数奇偶都可用）。 */
+export function median(nums) {
+  const s = [...nums].sort((a, b) => a - b)
+  const mid = Math.floor(s.length / 2)
+  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2
+}
+
+export function round3(n) {
+  return Math.round(n * 1000) / 1000
+}
+
+/** 工作区包清单：前缀族（packageForFile 同源）下有 package.json 的目录，读出 name /
+ *  deps/devDeps / 是否带 test script。反向闭包选包与校准清单共用这一份数据。 */
+export function collectWorkspacePkgs(deps) {
+  const families = ['packages', 'apps', 'extensions/taiji', 'extensions/universal', 'extensions/shared', 'resources/plugins']
+  const out = []
+  for (const fam of families) {
+    for (const name of deps.readdir(fam)) {
+      const dir = `${fam}/${name}`
+      const manifest = deps.readJson(`${dir}/package.json`)
+      if (!manifest) continue
+      out.push({
+        dir,
+        name: typeof manifest.name === 'string' ? manifest.name : null,
+        deps: [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})],
+        hasTest: Boolean(manifest.scripts?.test),
+      })
+    }
+  }
+  return out.sort((a, b) => (a.dir < b.dir ? -1 : 1))
+}
+
+/** 校准清单：带 test script 的 workspace 包目录（排序）。逐包校准与门测量共用
+ *  「包自己的 test 入口」口径，无 test script 的目录天然不在列。 */
+export function discoverTestPkgs(deps) {
+  return collectWorkspacePkgs(deps).filter((p) => p.hasTest).map((p) => p.dir)
+}
+
+/** 依赖反向闭包：从触达包出发，沿「谁依赖它」的边收集全部传递消费包。
+ *  反向图 = 各包 deps/devDeps 中引用的 workspace 包名（name → 目录）。
+ *  cycles / 自依赖由 visited 集合兜底。 */
+export function expandReverseClosure(touchedDirs, pkgs) {
+  const nameToDir = new Map(pkgs.filter((p) => p.name).map((p) => [p.name, p.dir]))
+  const consumers = new Map()
+  for (const p of pkgs) {
+    for (const depName of p.deps) {
+      const target = nameToDir.get(depName)
+      if (!target || target === p.dir) continue
+      if (!consumers.has(target)) consumers.set(target, new Set())
+      consumers.get(target).add(p.dir)
+    }
+  }
+  const seen = new Set(touchedDirs)
+  const queue = [...touchedDirs]
+  while (queue.length > 0) {
+    const cur = queue.pop()
+    for (const c of consumers.get(cur) ?? []) {
+      if (!seen.has(c)) {
+        seen.add(c)
+        queue.push(c)
+      }
+    }
+  }
+  return seen
+}
+
+/** 单包判定（快照 v2 条目 vs 本次测量）。返回 { status, violations, warns }。
+ *  阈值全部派生自基线自身的中位数/极差（自身噪声倍数），只比较两侧同名文件；
+ *  current 独有文件进「新文件时间和」与 files 计数。无基线的首见包由门主流程
+ *  判 needs-human，不进本函数。 */
+export function judgePackage(current, baseline) {
   const violations = []
   const warns = []
-  if (!baseline) {
-    return { status: 'PASS', violations, warns: ['新基线：快照无该包条目，本次测量登记为基线'], isBaseline: true }
-  }
+  const curMedianOf = (v) => (typeof v === 'number' ? v : (v?.median ?? 0))
+
   const fileDelta = current.files - baseline.files
   if (fileDelta > 1) {
     violations.push({
       message: `files ${baseline.files} → ${current.files}（+${fileDelta}，超 +1 阈值）`,
-      fix: '恢复动作：并簇测试文件 / 缩减新增文件数；确需放宽：node scripts/test-growth-gate.mjs --accept --reason "<理由>" --accept-keys <pkg,...>',
+      fix: `恢复动作：并簇测试文件 / 缩减新增文件数；${RELAX_HINT}`,
     })
   } else if (fileDelta === 1) {
     warns.push(`files +1（${baseline.files} → ${current.files}）：未超阈值，建议后续新增并入既有文件`)
   }
+
+  // 每文件红线 + 包级聚合（正向 delta 求和，抓分散小加量）
   const offenders = []
+  let positiveSum = 0
   for (const [name, cur] of Object.entries(current.fileSeconds ?? {})) {
     const base = baseline.fileSeconds?.[name]
-    if (base === undefined) continue
-    const threshold = Math.max(1, base * 0.2)
-    const delta = cur - base
+    if (!base) continue
+    const curMedian = curMedianOf(cur)
+    const delta = curMedian - base.median
+    if (delta > 0) positiveSum += delta
+    const threshold = Math.max(0.05, 3 * (base.range ?? 0), 0.25 * base.median)
     if (delta > threshold) {
-      offenders.push(`  ${name}：${base.toFixed(2)}s → ${cur.toFixed(2)}s（delta +${delta.toFixed(2)}s > 阈值 ${threshold.toFixed(2)}s）`)
+      offenders.push(`  ${name}：${base.median.toFixed(2)}s → ${curMedian.toFixed(2)}s（delta +${delta.toFixed(2)}s > 阈值 ${threshold.toFixed(2)}s，基线 median ${base.median}s / range ${base.range ?? 0}s）`)
     }
   }
   if (offenders.length > 0) {
     violations.push({
       message: `同文件套件耗时超阈（同文件用例膨胀检测）：\n${offenders.join('\n')}`,
-      fix: '恢复动作：缩减该文件新增用例规模 / 并簇到既有同 SUT 文件；确需放宽：--accept --reason "<理由>" --accept-keys <pkg,...>',
+      fix: `恢复动作：缩减该文件新增用例规模 / 并簇到既有同 SUT 文件；${RELAX_HINT}`,
     })
   }
-  const floor = noise?.suiteSecondsFloor
-  if (Number.isFinite(floor) && current.suiteSeconds - baseline.suiteSeconds > floor) {
-    warns.push(`suiteSeconds +${(current.suiteSeconds - baseline.suiteSeconds).toFixed(2)}s 超噪声下限 ${floor}s（仅提示，不判红）`)
+  const aggThreshold = Math.max(2, 2 * (baseline.suiteRange ?? 0), 0.10 * baseline.suiteSeconds)
+  if (positiveSum > aggThreshold) {
+    violations.push({
+      message: `包级聚合：正向 fileSeconds delta 之和 +${positiveSum.toFixed(2)}s > 阈值 ${aggThreshold.toFixed(2)}s（分散小加量检测，单文件可均在阈内）`,
+      fix: `恢复动作：并簇/缩减新增用例，避免多处小加量叠加；${RELAX_HINT}`,
+    })
   }
-  return { status: violations.length > 0 ? 'FAIL' : 'PASS', violations, warns, isBaseline: false }
+
+  // 墙钟棘轮：junit 时间不含模块装载，墙钟（含 pnpm 包装开销）是装载时间劣化的出口
+  const bw = baseline.wallSeconds
+  const cw = current.wallSeconds
+  if (bw && typeof cw === 'number') {
+    const wallDelta = cw - bw.median
+    const wallThreshold = Math.max(0.5, 2 * (bw.range ?? 0), 0.15 * bw.median)
+    if (wallDelta > wallThreshold) {
+      violations.push({
+        message: `wallSeconds 棘轮：${bw.median.toFixed(2)}s → ${cw.toFixed(2)}s（delta +${wallDelta.toFixed(2)}s > 阈值 ${wallThreshold.toFixed(2)}s）——墙钟含包装开销，junit 时间看不见的装载/启动劣化出口`,
+        fix: `恢复动作：排查顶层 import 副作用与装载路径（懒加载 / 拆测试文件）；${RELAX_HINT}`,
+      })
+    }
+  }
+
+  // 新文件时间和（当前有、快照无）：抓改名/新增膨胀通道
+  let newSum = 0
+  for (const [name, cur] of Object.entries(current.fileSeconds ?? {})) {
+    if (baseline.fileSeconds?.[name] === undefined) newSum += curMedianOf(cur)
+  }
+  const newThreshold = Math.max(2, 0.10 * baseline.suiteSeconds)
+  if (newSum > newThreshold) {
+    violations.push({
+      message: `新文件时间和 +${newSum.toFixed(2)}s > 阈值 ${newThreshold.toFixed(2)}s（快照无记录文件的时间合计——改名/新增膨胀通道）`,
+      fix: `恢复动作：新文件并入既有测试文件，或走人工裁决登记新基线；${RELAX_HINT}`,
+    })
+  }
+
+  return { status: violations.length > 0 ? 'FAIL' : 'PASS', violations, warns }
 }
 
-/** 无 reason accept 的写入规则：min(snapshot, current)。fileSeconds 逐文件取小者；
- *  快照独有文件的基线保留（删文件不抹基线，重建同名文件仍被棘轮约束）；
- *  current 独有文件不写入（写入即上调，须走 reason + accept-keys）。 */
-export function tightenEntry(baseline, current, measuredAt) {
+/** accept 覆写条目：单次测量无极差信息，range 字段置 0（阈值回落地板口径——收紧方向）。 */
+function entryFromCurrent(current, measuredAt) {
   const fileSeconds = {}
-  for (const [name, v] of Object.entries(baseline.fileSeconds ?? {})) {
-    const cur = current.fileSeconds?.[name]
-    fileSeconds[name] = cur === undefined ? v : Math.min(v, cur)
+  for (const [name, secs] of Object.entries(current.fileSeconds ?? {})) {
+    fileSeconds[name] = { median: round3(secs), range: 0 }
   }
   return {
-    files: Math.min(baseline.files, current.files),
+    files: current.files,
     fileSeconds,
-    suiteSeconds: Math.min(baseline.suiteSeconds, current.suiteSeconds),
+    suiteSeconds: round3(current.suiteSeconds),
+    suiteRange: 0,
+    wallSeconds: { median: round3(current.wallSeconds ?? 0), range: 0 },
     measuredAt,
   }
 }
 
-/** 是否存在硬指标上调（files / 同名 fileSeconds 超过快照）。suiteSeconds 是噪声量
- *  （WARN 档判据），不参与上调拒绝。 */
-export function detectRaise(baseline, current) {
-  if (current.files > baseline.files) return true
-  for (const [name, cur] of Object.entries(current.fileSeconds ?? {})) {
-    const base = baseline.fileSeconds?.[name]
-    if (base !== undefined && cur > base) return true
-  }
-  return false
-}
-
-function entryFromCurrent(current, measuredAt) {
-  return { files: current.files, fileSeconds: { ...current.fileSeconds }, suiteSeconds: current.suiteSeconds, measuredAt }
-}
-
-/** 单包测量：删 junit → 记起点 → 跑包自己的 test 入口 → 校验新鲜 → 解析。
- *  返回 { kind:'ok', current } | { kind:'skip' } | { kind:'fail', violations }。 */
+/** 单包测量：删 junit → 记起点 → 跑包自己的 test 入口（墙钟由门自测）→ 校验新鲜 → 解析。
+ *  零收集正向判定 = exit 0 且无 junit → skip；exit≠0（无论输出字样）→ FAIL。
+ *  返回 { kind:'ok', current } | { kind:'skip' } | { kind:'noscript' } | { kind:'fail', violations }。 */
 function measurePackage(deps, pkg, childEnv) {
   const pkgJson = deps.readJson(`${pkg}/package.json`)
-  if (!pkgJson || !pkgJson.scripts?.test) {
-    return {
-      kind: 'fail',
-      violations: [{
-        message: `包 ${pkg} 缺 package.json 或无 test script——增长门用包自己的 test 入口测量，不绕过。` +
-          '恢复：补 test script（vitest run + junit reporter），或确认该目录不应按包触达',
-      }],
-    }
-  }
+  if (!pkgJson || !pkgJson.scripts?.test) return { kind: 'noscript' }
   const junitRel = junitRelPathForPkg(pkg)
   deps.rmFile(junitRel)
   const startMs = deps.nowMs()
   const r = deps.exec('pnpm', ['--filter', `./${pkg}`, 'run', 'test'], '', childEnv)
+  const endMs = deps.nowMs()
   if (r.error) {
     return {
       kind: 'fail',
@@ -292,24 +407,23 @@ function measurePackage(deps, pkg, childEnv) {
       }],
     }
   }
-  const out = (r.stdout || '') + (r.stderr || '')
-  if (r.status !== 0 && out.includes('No test files found')) return { kind: 'skip' }
   if (r.status !== 0) {
-    const tail = out.trim().split('\n').slice(-8).join('\n    ')
+    const tail = outTail(r)
     return {
       kind: 'fail',
       violations: [{
-        message: `包测试运行失败（exit ${r.status}）——失败轮的 junit 不构成有效耗时证据（校准基线必须全绿；门判定拒绝红灯轮测量）。输出尾部：\n    ${tail}`,
+        message: `包测试运行失败（exit ${r.status}）——红灯轮不构成有效耗时证据（零收集的正向判定 = exit 0 且无 junit；exit≠0 一律按失败处理，输出字样不作豁免）。输出尾部：\n    ${tail}`,
         fix: `恢复：单独跑 pnpm --filter ./${pkg} run test 修至全绿后重跑本门`,
       }],
     }
   }
   const mtime = deps.mtimeMs(junitRel)
-  if (mtime === null || mtime < startMs) {
+  if (mtime === null) return { kind: 'skip' } // exit 0 且无 junit = 零收集（passWithNoTests 口径）
+  if (mtime < startMs) {
     return {
       kind: 'fail',
       violations: [{
-        message: `junit ${junitRel} 缺失或早于本轮起点（mtime=${mtime ?? '无'} < 起点 ${startMs}）——测量被污染（子集运行 / junit 未落盘）。` +
+        message: `junit ${junitRel} 早于本轮起点（mtime=${mtime} < 起点 ${startMs}）——测量被污染（子集运行 / 旧 junit 未清理）。` +
           `恢复：单独跑 pnpm --filter ./${pkg} run test 产出完整 junit 后重跑本门`,
       }],
     }
@@ -325,58 +439,42 @@ function measurePackage(deps, pkg, childEnv) {
       }],
     }
   }
-  return { kind: 'ok', current: { ...parsed, measuredAt: new Date(deps.nowMs()).toISOString() } }
+  return {
+    kind: 'ok',
+    current: {
+      ...parsed,
+      wallSeconds: Math.max(0, (endMs - startMs) / 1000),
+      measuredAt: new Date(deps.nowMs()).toISOString(),
+    },
+  }
 }
 
-// ── 校准轮（--calibrate）────────────────────────────────────────────────
-
-export function round3(n) {
-  return Math.round(n * 1000) / 1000
-}
-
-/** 偶数个取中间两值均值（轮数奇偶都可用）。 */
-export function median(nums) {
-  const s = [...nums].sort((a, b) => a - b)
-  const mid = Math.floor(s.length / 2)
-  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2
-}
-
-/** load5 = loadavg 原文第二个小数（darwin "{ a b c }" / linux "a b c ..."同构）。 */
-export function load5FromLoadavg(raw) {
-  const m = String(raw ?? '').match(/([0-9]+\.[0-9]+).*?([0-9]+\.[0-9]+)/)
-  return m ? Number(m[2]) : null
+function outTail(r) {
+  return ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-8).join('\n    ')
 }
 
 /**
- * N 轮测量聚合（校准快照条目）。files / suiteSeconds = 轮间中位数；fileSeconds 只收
- * 「全部轮次都出现」的文件（单轮时有时无 = 收集不稳定，不入表，files 计数不受影响），
- * 每文件取轮间中位数；suiteSecondsRange = 轮间极差（噪声复核依据，落 _meta.noise）。
+ * N 轮测量聚合（校准快照条目，schema v2）。files / suiteSeconds / wallSeconds = 轮间中位数；
+ * fileSeconds 只收「全部轮次都出现」的文件（单轮时有时无 = 收集不稳定，不入表），每文件取
+ * 轮间中位数；各极差（suiteRange / fileSeconds[].range / wallSeconds.range）落条目内，
+ * 直接充当判定阈值的噪声基。
  */
 export function aggregateRounds(rounds) {
   const commonNames = Object.keys(rounds[0].fileSeconds).filter((name) => rounds.every((r) => r.fileSeconds[name] !== undefined))
   const fileSeconds = {}
-  for (const name of commonNames) fileSeconds[name] = round3(median(rounds.map((r) => r.fileSeconds[name])))
+  for (const name of commonNames) {
+    const vals = rounds.map((r) => r.fileSeconds[name])
+    fileSeconds[name] = { median: round3(median(vals)), range: round3(Math.max(...vals) - Math.min(...vals)) }
+  }
   const secs = rounds.map((r) => r.suiteSeconds)
+  const walls = rounds.map((r) => r.wallSeconds ?? 0)
   return {
     files: median(rounds.map((r) => r.files)),
     fileSeconds,
     suiteSeconds: round3(median(secs)),
-    suiteSecondsRange: round3(Math.max(...secs) - Math.min(...secs)),
+    suiteRange: round3(Math.max(...secs) - Math.min(...secs)),
+    wallSeconds: { median: round3(median(walls)), range: round3(Math.max(...walls) - Math.min(...walls)) },
   }
-}
-
-/** 校准清单：packageForFile 认识的全部前缀族下带 test script 的包目录（排序）。
- *  逐包校准与门测量共用「包自己的 test 入口」口径，无 test script 的目录天然不在列。 */
-export function discoverTestPkgs(deps) {
-  const families = ['packages', 'apps', 'extensions/taiji', 'extensions/universal', 'extensions/shared', 'resources/plugins']
-  const out = []
-  for (const fam of families) {
-    for (const name of deps.readdir(fam)) {
-      const pkg = `${fam}/${name}`
-      if (deps.readJson(`${pkg}/package.json`)?.scripts?.test) out.push(pkg)
-    }
-  }
-  return out.sort()
 }
 
 /**
@@ -433,10 +531,11 @@ export function runCalibration(deps, args) {
   for (const k of polluted) delete childEnv[k]
   if (polluted.length > 0) line(`WARN 已从子进程 env 剥离 ${polluted.join(' / ')}（校准必须默认档口径）`)
 
+  snapshot._meta.schemaVersion = 2
   snapshot._meta.rounds = args.rounds
   snapshot._meta.calibrationInProgress = true
-  snapshot._meta.noise = { suiteSecondsFloor: CALIB_SUITE_SECONDS_FLOOR, ...(snapshot._meta.noise ?? {}), perPkgSuiteSecondsRange: snapshot._meta.noise?.perPkgSuiteSecondsRange ?? {} }
   snapshot._meta.skipPkgs = snapshot._meta.skipPkgs ?? []
+  delete snapshot._meta.noise // v1 遗留噪声段：v2 的噪声基在包条目内（各 *Range），整体摘除
 
   const done = pkgs.filter((p) => snapshot.packages[p] || snapshot._meta.skipPkgs.includes(p))
   const todo = pkgs.filter((p) => !done.includes(p))
@@ -495,16 +594,15 @@ export function runCalibration(deps, args) {
     }
     if (roundResults.every((r) => r === null)) {
       if (!snapshot._meta.skipPkgs.includes(pkg)) snapshot._meta.skipPkgs.push(pkg)
-      line(`包 ${pkg}：零收集（vitest No test files found）→ 登记 _meta.skipPkgs，不设基线（门运行时按零收集动态跳过）`)
+      line(`包 ${pkg}：零收集（exit 0 且无 junit）→ 登记 _meta.skipPkgs，不设基线（门运行时按零收集动态跳过）`)
     } else if (roundResults.some((r) => r === null)) {
       writeIntermediate()
       line(`status=FAIL 包 ${pkg} 零收集轮与有收集轮混合（收集集合不稳定）——测量异常，停止。恢复：核对该包 vitest include/门控标记后重跑同命令`)
       return { exitCode: 1, lines }
     } else {
       const agg = aggregateRounds(roundResults)
-      snapshot.packages[pkg] = { files: agg.files, fileSeconds: agg.fileSeconds, suiteSeconds: agg.suiteSeconds, measuredAt: new Date(deps.nowMs()).toISOString() }
-      snapshot._meta.noise.perPkgSuiteSecondsRange[pkg] = agg.suiteSecondsRange
-      line(`包 ${pkg}：files=${agg.files}，suiteSeconds=${agg.suiteSeconds}s，${args.rounds} 轮极差 ${agg.suiteSecondsRange}s`)
+      snapshot.packages[pkg] = { ...agg, measuredAt: new Date(deps.nowMs()).toISOString() }
+      line(`包 ${pkg}：files=${agg.files}，suiteSeconds=${agg.suiteSeconds}s（极差 ${agg.suiteRange}s），wallSeconds=${agg.wallSeconds.median}s（极差 ${agg.wallSeconds.range}s）`)
     }
     writeIntermediate()
   }
@@ -517,21 +615,101 @@ export function runCalibration(deps, args) {
   return { exitCode: 0, lines }
 }
 
-/** 校准收尾：写入正式 _meta（machineClass / loadBand / calibratedAt / noise 汇总），
+/** 校准收尾：写入正式 _meta（machineClass / loadBand / calibratedAt / rounds / schemaVersion），
  *  摘除中间态标记。所有包已落盘（或 todo 为空的纯续测收尾）。 */
 function finalizeCalibration(deps, snapshot, model, line) {
-  snapshot._meta.note = '增长快照基线：由 node scripts/test-growth-gate.mjs --calibrate 在标定机安静窗逐包连测生成；schema 语义见 scripts/test-growth-gate.mjs 头注释。'
+  snapshot._meta.note = '增长快照基线（schema v2）：由 node scripts/test-growth-gate.mjs --calibrate 在标定机安静窗逐包连测生成；schema 语义见 scripts/test-growth-gate.mjs 头注释。'
   snapshot._meta.machineClass = model.trim()
   snapshot._meta.loadBand = CALIB_LOAD_BAND
   snapshot._meta.calibratedAt = new Date(deps.nowMs()).toISOString().slice(0, 10)
   delete snapshot._meta.calibrationInProgress
-  const ranges = Object.values(snapshot._meta.noise.perPkgSuiteSecondsRange)
-  snapshot._meta.noise.observedMaxRange = ranges.length > 0 ? round3(Math.max(...ranges)) : 0
   deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
   const baselinePkgs = Object.keys(snapshot.packages)
-  line(`校准完成：${baselinePkgs.length} 包基线（总 files=${baselinePkgs.reduce((s, p) => s + snapshot.packages[p].files, 0)}，总 suiteSeconds=${round3(baselinePkgs.reduce((s, p) => s + snapshot.packages[p].suiteSeconds, 0))}s），零收集 skip ${snapshot._meta.skipPkgs.length} 包，最大轮间极差 ${snapshot._meta.noise.observedMaxRange}s`)
+  const totalFiles = baselinePkgs.reduce((s, p) => s + snapshot.packages[p].files, 0)
+  const totalSuite = round3(baselinePkgs.reduce((s, p) => s + snapshot.packages[p].suiteSeconds, 0))
+  const maxSuiteRange = baselinePkgs.length > 0 ? round3(Math.max(...baselinePkgs.map((p) => snapshot.packages[p].suiteRange ?? 0))) : 0
+  const maxWallRange = baselinePkgs.length > 0 ? round3(Math.max(...baselinePkgs.map((p) => snapshot.packages[p].wallSeconds?.range ?? 0))) : 0
+  line(`校准完成：${baselinePkgs.length} 包基线（总 files=${totalFiles}，总 suiteSeconds=${totalSuite}s），零收集 skip ${snapshot._meta.skipPkgs.length} 包，suiteSeconds 最大极差 ${maxSuiteRange}s，wallSeconds 最大极差 ${maxWallRange}s`)
   line(`快照已写入：${SNAPSHOT_REL}`)
   line('status=PASS 校准完成（后续门判定按此基线执行）')
+}
+
+/** 快照数值上调收集（递归数值叶比较）。只比较两侧都存在的键：ref 缺键 = 新增条目不比较；
+ *  双对象递归；双数值且 cur > ref 记上调。返回 [{ path, ref, cur }]。 */
+export function collectNumericRaises(ref, cur, path = '') {
+  const out = []
+  if (typeof ref === 'number' && typeof cur === 'number') {
+    if (cur > ref) out.push({ path, ref, cur })
+    return out
+  }
+  if (ref && cur && typeof ref === 'object' && typeof cur === 'object') {
+    for (const [k, v] of Object.entries(cur)) {
+      if (!(k in ref)) continue
+      out.push(...collectNumericRaises(ref[k], v, path ? `${path}.${k}` : k))
+    }
+  }
+  return out
+}
+
+/** 快照一致性校验（--check-snapshot）：工作区快照 vs <base>:快照。两侧都存在的包键内
+ *  任何数值上调，必须有覆盖该包键的 _meta.updates 条目（keys 含包目录或 '*' = 全量重校准
+ *  放行），否则 exit 1。只读，不写快照。 */
+export function runSnapshotCheck(deps, args) {
+  const lines = []
+  const line = (text) => lines.push(`[test-growth-gate] ${text}`)
+
+  let refText
+  try {
+    refText = deps.git(['show', `${args.base}:${SNAPSHOT_REL}`])
+  } catch (e) {
+    line(`status=PASS 无法读取 ${args.base}:${SNAPSHOT_REL}（${String(e.message).split('\n')[0]}）——对比基点尚无快照，无一致性基线可查`)
+    return { exitCode: 0, lines }
+  }
+  let refSnap
+  try {
+    refSnap = JSON.parse(refText)
+  } catch {
+    line(`用法/环境错误：${args.base}:${SNAPSHOT_REL} 不是合法 JSON，一致性比对无从进行`)
+    return { exitCode: 2, lines }
+  }
+  const curSnap = deps.readJson(SNAPSHOT_REL)
+  if (!refSnap || typeof refSnap !== 'object' || typeof refSnap.packages !== 'object' || !refSnap.packages ||
+      !curSnap || typeof curSnap !== 'object' || typeof curSnap.packages !== 'object' || !curSnap.packages) {
+    line(`用法/环境错误：快照结构不合法（工作区或 ${args.base} 侧缺 _meta/packages），一致性比对无从进行`)
+    return { exitCode: 2, lines }
+  }
+
+  const updateKeySets = (curSnap._meta?.updates ?? [])
+    .filter((u) => u && Array.isArray(u.keys))
+    .map((u) => u.keys)
+  const covered = (pkg) => updateKeySets.some((keys) => keys.includes('*') || keys.includes(pkg))
+
+  const uncovered = []
+  let coveredCount = 0
+  for (const [pkg, cur] of Object.entries(curSnap.packages)) {
+    const ref = refSnap.packages[pkg]
+    if (!ref) continue // 新键不比较
+    const raises = collectNumericRaises(ref, cur)
+    if (raises.length === 0) continue
+    if (covered(pkg)) {
+      coveredCount += 1
+      continue
+    }
+    uncovered.push({ pkg, raises })
+  }
+
+  if (uncovered.length > 0) {
+    line(`快照一致性违反：相对 ${args.base} 存在未留痕上调（须 _meta.updates 覆盖，或走人工裁决 accept）`)
+    for (const { pkg, raises } of uncovered) {
+      for (const r of raises) {
+        line(`  - ${pkg} ${r.path}：${r.ref} → ${r.cur}`)
+      }
+    }
+    line(`status=FAIL 快照相对 ${args.base} 存在未留痕上调（${uncovered.length} 包）——留痕通道：_meta.updates（keys 含 '*' 视为全量重校准放行）`)
+    return { exitCode: 1, lines }
+  }
+  line(`status=PASS 快照一致性检查通过（对比 ${args.base}；${coveredCount} 包上调已留痕覆盖，其余无数值上调）`)
+  return { exitCode: 0, lines }
 }
 
 /**
@@ -545,11 +723,15 @@ export function runGrowthGate(deps, args) {
   // ── 环境前置（SKIP 分支：不判红，WARN 出声——防假红的必要代价）──────────
   const snapshot = deps.readJson(SNAPSHOT_REL)
   if (!snapshot || typeof snapshot !== 'object' || !snapshot._meta || typeof snapshot.packages !== 'object' || !snapshot.packages) {
-    line(`status=SKIP 快照缺失或结构不合法（${SNAPSHOT_REL}）——门不判红。恢复：校准轮生成快照（machineClass/loadBand + 各包基线）`)
+    line(`status=SKIP 快照缺失或结构不合法（${SNAPSHOT_REL}）——门不判红。恢复：校准轮生成快照（schemaVersion=2 + machineClass/loadBand + 各包基线）`)
     return { exitCode: 0, lines }
   }
   if (snapshot._meta.machineClass === 'PENDING-CALIBRATION') {
     line('status=SKIP 快照未校准（machineClass=PENDING-CALIBRATION）——真实基线由校准轮登记后才启用判定')
+    return { exitCode: 0, lines }
+  }
+  if (snapshot._meta.schemaVersion !== 2) {
+    line(`status=SKIP 快照 schema v${snapshot._meta.schemaVersion ?? '?'} 待重校准（门判定要求 v2）——阈值体系与条目形状已升级，由校准轮重采后启用`)
     return { exitCode: 0, lines }
   }
   const model = deps.sysctl('hw.model')
@@ -564,7 +746,7 @@ export function runGrowthGate(deps, args) {
     return { exitCode: 0, lines }
   }
   if (load1 === null || load1 > loadBand) {
-    line(`status=SKIP 1 分钟负载超出快照带宽（load1=${load1 ?? '未知'}，loadBand=${loadBand}）——负载失真会污染耗时判定，安静窗重跑`)
+    line(`status=SKIP 1 分钟负载超出快照带宽（load1=${load1 ?? '未知'}，loadBand=${loadBand}）——负载失真会污染耗时判定，等安静窗重跑`)
     return { exitCode: 0, lines }
   }
 
@@ -574,63 +756,81 @@ export function runGrowthGate(deps, args) {
   for (const k of polluted) delete childEnv[k]
   if (polluted.length > 0) line(`WARN 已从子进程 env 剥离 ${polluted.join(' / ')}（会改变测试收集集合，快照比对必须默认档口径）`)
 
-  // ── base 与选包 ──────────────────────────────────────────────────────
-  let base = args.base
-  if (!base) {
+  // ── 三点 diff 与选包 ──────────────────────────────────────────────────
+  let baseRef = args.base
+  if (!baseRef) {
     for (const ref of ['github/main', 'main']) {
       try {
         const b = deps.git(['merge-base', ref, 'HEAD']).trim()
-        if (b) { base = b; break }
+        if (b) { baseRef = ref; break }
       } catch {
         // ref 不可解析 → 试下一个
       }
     }
-    if (!base) {
+    if (!baseRef) {
       line('用法/环境错误：--base 未传且 github/main / main 均不可解析，选包无从界定。恢复：node scripts/test-growth-gate.mjs --base <ref> 显式指定合并基点')
       return { exitCode: 2, lines }
     }
-    line(`WARN base 缺省 = merge-base(github/main, HEAD)，选包可能覆盖整条 dev 线（dev-merge / PR 收尾应显式传 merge-base 口径）`)
+    line('WARN base 缺省 = merge-base(github/main, HEAD)，选包可能覆盖整条 dev 线（dev-merge / PR 收尾应显式传 merge-base 口径）')
+  }
+  let mergeBase
+  try {
+    mergeBase = deps.git(['merge-base', baseRef, 'HEAD']).trim()
+  } catch (e) {
+    line(`用法/环境错误：git merge-base ${baseRef} HEAD 失败（${String(e.message).split('\n')[0]}）。恢复：--base 传可解析的 ref`)
+    return { exitCode: 2, lines }
   }
   let changedFiles
   try {
-    changedFiles = deps.git(['diff', '--name-only', base]).split('\n').map((s) => s.trim()).filter(Boolean)
+    changedFiles = deps.git(['diff', '--name-only', mergeBase]).split('\n').map((s) => s.trim()).filter(Boolean)
   } catch (e) {
-    line(`用法/环境错误：git diff --name-only ${base} 失败（${String(e.message).split('\n')[0]}）。恢复：--base 传可解析的 ref`)
+    line(`用法/环境错误：git diff --name-only ${mergeBase} 失败（${String(e.message).split('\n')[0]}）。恢复：--base 传可解析的 ref`)
     return { exitCode: 2, lines }
   }
-  const touchedPkgs = new Set()
+
+  const pkgs = collectWorkspacePkgs(deps)
+  const testScriptDirs = new Set(pkgs.filter((p) => p.hasTest).map((p) => p.dir))
   const sharedHits = []
+  const touchedDirs = new Set()
   for (const f of changedFiles) {
     if (sharedInputHit(f)) sharedHits.push(f)
     const pkg = packageForFile(f)
-    if (pkg) touchedPkgs.add(pkg)
+    if (pkg) touchedDirs.add(pkg)
   }
+  let selected
   if (sharedHits.length > 0) {
-    for (const k of Object.keys(snapshot.packages)) touchedPkgs.add(k)
+    selected = new Set(testScriptDirs)
     line(`WARN 共享收集输入变更（${sharedHits.join(', ')}）→ 全包触发（保守策略：默认档收集集合可能全体漂移）`)
+  } else {
+    selected = expandReverseClosure([...touchedDirs], pkgs)
   }
-  if (touchedPkgs.size === 0) {
-    line(`status=PASS base=${base} 无触达包，增长门无事可查`)
+  const noScriptPkgs = [...selected].filter((d) => !testScriptDirs.has(d)).sort()
+  const toMeasure = [...selected].filter((d) => testScriptDirs.has(d)).sort()
+  for (const p of noScriptPkgs) line(`披露跳过：${p} 无 test script 或非 workspace 包（不参与测量，不判失败）`)
+  if (selected.size === 0) {
+    line(`status=PASS base=${mergeBase} 无触达包，增长门无事可查`)
     return { exitCode: 0, lines }
   }
 
-  // ── 测量（每触达包一次运行，files 与 suiteSeconds 同源产出）───────────
+  // ── 测量（每触达包一次运行；junit 时间与墙钟同源产出）─────────────────
   const measured = new Map()
   const failures = new Map()
   const skipPkgs = []
-  for (const pkg of [...touchedPkgs].sort()) {
+  for (const pkg of toMeasure) {
     const r = measurePackage(deps, pkg, childEnv)
     if (r.kind === 'ok') measured.set(pkg, r.current)
     else if (r.kind === 'skip') skipPkgs.push(pkg)
-    else failures.set(pkg, r.violations)
+    else if (r.kind === 'fail') failures.set(pkg, r.violations)
+    else skipPkgs.push(pkg) // noscript：理论不可达（toMeasure 已按 hasTest 过滤），防御性按跳过披露
   }
-  if (skipPkgs.length > 0) line(`零收集包（登记 skip，不判失败）：${skipPkgs.join(', ')}`)
+  if (skipPkgs.length > 0) line(`零收集包（本轮无收集，不判失败）：${skipPkgs.join(', ')}`)
 
-  // ── 判定 ─────────────────────────────────────────────────────────────
+  // ── 判定（首见包 / 零收集转非零 → needs-human；accept 覆盖的违规视为已裁决）──
   const nowIso = new Date(deps.nowMs()).toISOString()
-  const keySet = args.accept && args.reason ? new Set(args.acceptKeys ?? []) : new Set()
+  const skipRegistered = new Set(snapshot._meta.skipPkgs ?? [])
+  const keySet = args.accept ? new Set(args.acceptKeys ?? []) : new Set()
   let hasFail = false
-  for (const pkg of [...touchedPkgs].sort()) {
+  for (const pkg of toMeasure) {
     const violations = failures.get(pkg)
     if (violations) {
       hasFail = true
@@ -643,69 +843,65 @@ export function runGrowthGate(deps, args) {
     }
     if (!measured.has(pkg)) continue // 零收集 skip 包
     const current = measured.get(pkg)
-    const judge = judgePackage(current, snapshot.packages[pkg], snapshot._meta.noise)
+    const baseline = snapshot.packages[pkg]
     const covered = keySet.has(pkg)
-    let verdict = 'PASS'
-    if (judge.violations.length > 0) verdict = covered ? 'FAIL→已裁决（accept 写入新基线）' : 'FAIL'
-    if (judge.violations.length > 0 && !covered) hasFail = true
-    line(`包 ${pkg}：${verdict}（files ${current.files}${snapshot.packages[pkg] ? `，快照 ${snapshot.packages[pkg].files}` : '，首见'}）`)
-    for (const v of judge.violations) {
-      line(`  - ${v.message}`)
-      if (v.fix && !covered) line(`    ${v.fix}`)
+    let needsHuman = null
+    let judge = null
+    if (skipRegistered.has(pkg)) {
+      needsHuman = `包 ${pkg} 校准时登记零收集（_meta.skipPkgs），本轮出现非零收集——收集集合漂移，需人工裁决`
+    } else if (!baseline) {
+      needsHuman = `首见包 ${pkg} 无基线条目（快照无记录）——增长门不自动登记基线，需人工裁决`
+    } else {
+      judge = judgePackage(current, baseline)
     }
-    for (const w of judge.warns) line(`  WARN ${w}`)
+    let verdict = 'PASS'
+    if (needsHuman) {
+      if (covered) {
+        verdict = '已裁决（accept 覆写）'
+      } else {
+        hasFail = true
+        verdict = 'FAIL'
+        line(`needs-human: ${needsHuman}`)
+      }
+    } else if (judge.violations.length > 0) {
+      verdict = covered ? 'FAIL→已裁决（accept 覆写）' : 'FAIL'
+      if (!covered) hasFail = true
+    }
+    line(`包 ${pkg}：${verdict}（files ${current.files}${baseline ? `，快照 ${baseline.files}` : '，首见'}）`)
+    if (judge) {
+      for (const v of judge.violations) {
+        line(`  - ${v.message}`)
+        if (v.fix) line(`    ${v.fix}`)
+      }
+      for (const w of judge.warns) line(`  WARN ${w}`)
+    }
   }
 
-  // ── 快照更新状态机 ───────────────────────────────────────────────────
-  let dirty = false
-  for (const pkg of [...touchedPkgs].sort()) {
-    const current = measured.get(pkg)
-    if (!current) continue // 测量失败 / 零收集：不写
-    const baseline = snapshot.packages[pkg]
-    if (!baseline) {
-      snapshot.packages[pkg] = entryFromCurrent(current, nowIso) // 首见登记为基线（非放宽）
-      dirty = true
+  // ── 快照更新状态机：常规运行不写快照；accept（reason + accept-keys）才覆写指定包 ──
+  if (args.accept) {
+    const written = []
+    for (const pkg of toMeasure) {
+      if (!keySet.has(pkg)) continue
+      const current = measured.get(pkg)
+      if (!current) continue // 测量失败 / 零收集：无有效测量可覆写
+      snapshot.packages[pkg] = entryFromCurrent(current, nowIso)
+      written.push(pkg)
     }
-  }
-  if (args.accept && !args.reason) {
-    const raises = [...measured.keys()].filter((pkg) => snapshot.packages[pkg] && detectRaise(snapshot.packages[pkg], measured.get(pkg)))
-    if (raises.length > 0) {
-      for (const p of raises) line(`拒绝：${p} 当前测量高于快照（上调需留痕）`)
-      line('status=FAIL 无 --reason 的 --accept 只允许收紧（写 min(snapshot, current)）；上调须 --accept --reason "<理由>" --accept-keys <pkg,...>')
-      if (dirty) deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
-      return { exitCode: 1, lines }
+    const noopKeys = (args.acceptKeys ?? []).filter((k) => !written.includes(k))
+    if (noopKeys.length > 0) line(`WARN 指定的 accept 键中本次未产生覆写（未触达 / 测量失败 / 零收集）：${noopKeys.join(', ')}`)
+    if (written.length > 0) {
+      snapshot._meta.updates = [...(snapshot._meta.updates ?? []), { date: nowIso.slice(0, 10), reason: args.reason, keys: written }]
+      deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
+      line(`accept 覆写已写盘：${written.join(', ')}（_meta.updates 已留痕；覆写条目 range 置 0，阈值回落地板口径）`)
+      line(`快照已更新：${SNAPSHOT_REL}`)
     }
-    const tightened = []
-    for (const [pkg, current] of measured) {
-      if (snapshot.packages[pkg]) {
-        snapshot.packages[pkg] = tightenEntry(snapshot.packages[pkg], current, nowIso)
-        dirty = true
-        tightened.push(pkg)
-      }
-    }
-    line(`accept 已收紧（min 原则）：${tightened.join(', ') || '无可收紧条目'}`)
-  } else if (args.accept && args.reason) {
-    for (const [pkg, current] of measured) {
-      if (!snapshot.packages[pkg]) continue // 首见基线已在上面登记
-      snapshot.packages[pkg] = keySet.has(pkg) ? entryFromCurrent(current, nowIso) : tightenEntry(snapshot.packages[pkg], current, nowIso)
-      dirty = true
-    }
-    if (keySet.size > 0) {
-      snapshot._meta.updates = [...(snapshot._meta.updates ?? []), { date: nowIso.slice(0, 10), reason: args.reason, keys: [...keySet] }]
-      dirty = true
-      line(`已按 --accept-keys 上调/覆写：${[...keySet].join(', ')}（_meta.updates 已留痕）`)
-    }
-  }
-  if (dirty) {
-    deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
-    line(`快照已更新：${SNAPSHOT_REL}`)
   }
 
   if (hasFail) {
-    line(`status=FAIL base=${base} 触达 ${touchedPkgs.size} 包，存在超阈值/测量失败条目`)
+    line(`status=FAIL base=${mergeBase} 触达 ${selected.size} 包，存在超阈值/测量失败/需人工裁决条目`)
     return { exitCode: 1, lines }
   }
-  line(`status=PASS base=${base} 触达 ${touchedPkgs.size} 包（零收集 skip ${skipPkgs.length}），无超阈值增长`)
+  line(`status=PASS base=${mergeBase} 触达 ${selected.size} 包（零收集 skip ${skipPkgs.length}，无 test script 披露 ${noScriptPkgs.length}），无超阈值增长`)
   return { exitCode: 0, lines }
 }
 
@@ -780,7 +976,11 @@ export function main(argv) {
     console.error(`[test-growth-gate] ${e.message}`)
     process.exit(e.exitCode ?? 2)
   }
-  const { exitCode, lines } = args.calibrate ? runCalibration(createGateDeps(), args) : runGrowthGate(createGateDeps(), args)
+  const { exitCode, lines } = args.checkSnapshot
+    ? runSnapshotCheck(createGateDeps(), args)
+    : args.calibrate
+      ? runCalibration(createGateDeps(), args)
+      : runGrowthGate(createGateDeps(), args)
   for (const l of lines) console.log(l)
   process.exit(exitCode)
 }

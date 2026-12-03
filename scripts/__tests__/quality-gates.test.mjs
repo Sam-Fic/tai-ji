@@ -175,8 +175,12 @@ describe('子进程命令构建（py 参数侧锚点）', () => {
 })
 
 describe('runGates 聚合编排（fake 子进程，不真跑重型命令）', () => {
-  it('全绿 → exitCode 0，全部 gate PASS（typecheck×5 + coverage/blindspot/metrics + 快速守卫族×4）', async () => {
-    const { exitCode, result } = await runGates(makeDeps(), { side: 'pr-cr-fix', base: null })
+  it('全绿 → exitCode 0，全部 gate PASS（typecheck×5 + coverage/blindspot/metrics + 快速守卫族×4 + test-growth）', async () => {
+    const { exitCode, result } = await runGates(makeDeps({
+      exec: (cmd, args) => (cmd === 'node' && args?.[0] === 'scripts/test-growth-gate.mjs'
+        ? { status: 0, stdout: '[test-growth-gate] status=PASS base=main\n', stderr: '' }
+        : { status: 0, stdout: 'Gate ok', stderr: '' }),
+    }), { side: 'pr-cr-fix', base: null })
     expect(exitCode).toBe(0)
     expect(result.verdict).toBe('pass')
     expect(result.gates.map((g) => g.name)).toEqual([
@@ -192,6 +196,7 @@ describe('runGates 聚合编排（fake 子进程，不真跑重型命令）', ()
       'test-suite:resources-plugins',
       'test-suite:builtin-ext-bundle',
       'test-suite:scripts-guards',
+      'test-growth',
     ])
     expect(result.gates.every((g) => g.status === 'PASS')).toBe(true)
   })
@@ -565,7 +570,7 @@ describe('gate 5 test-suite：快速守卫测试族（SUITES 单一登记的执�
   })
 })
 
-describe('gate 6 test-growth：增长快照门（dev-merge 侧专属接线，test-growth-gate.mjs 子进程）', () => {
+describe('gate 6 test-growth：增长快照门（dev-merge / pr-cr-fix 双通道接线，test-growth-gate.mjs 子进程）', () => {
   /** exec stub：命中增长门命令时返回注入的 status/stdout，其余命令全绿；captured 记录调用。 */
   function growthDeps(gateResult, captured = []) {
     return makeDeps({
@@ -620,14 +625,14 @@ describe('gate 6 test-growth：增长快照门（dev-merge 侧专属接线，tes
     expect(result.error.detail).toContain('github/main')
   })
 
-  it('pr-cr-fix 侧不执行（side 门控）：--only test-growth 亦跳过，base 也不为它解析', async () => {
+  it('pr-cr-fix 侧执行（双通道接线）：显式 base 透传给门', async () => {
     const captured = []
-    const deps = growthDeps({ status: 0, stdout: '[test-growth-gate] status=PASS\n', stderr: '' }, captured)
-    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['test-growth'] })
+    const deps = growthDeps({ status: 0, stdout: '[test-growth-gate] status=PASS base=dev-ref\n', stderr: '' }, captured)
+    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: 'dev-ref', only: ['test-growth'] })
     expect(exitCode).toBe(0)
-    expect(result.base).toBeNull()
-    expect(result.gates.some((g) => g.name === 'test-growth')).toBe(false)
-    expect(captured.filter((c) => c.startsWith('node scripts/test-growth-gate.mjs'))).toHaveLength(0)
+    expect(result.gates.some((g) => g.name === 'test-growth')).toBe(true)
+    expect(captured.filter((c) => c.startsWith('node scripts/test-growth-gate.mjs'))).toHaveLength(1)
+    expect(captured.find((c) => c.startsWith('node scripts/test-growth-gate.mjs'))).toContain('--base dev-ref')
   })
 
   it('spawn 失败（status null + error）→ FAIL 且 detail 含命令与恢复动作（非哑 FAIL）', async () => {

@@ -704,6 +704,18 @@ jobs:
       - name: Integration fs-pool drift check
         run: node scripts/check-integration-fs-pool.mjs
 
+      # 增长快照一致性（测试耗时防劣化 F4'.4）：快照相对基点的数值上调必须伴随
+      # _meta.updates 审计条目（防静默放宽——快照手改 / accept 不留痕均拦）。
+      # PR 事件比对 base sha（fetch-depth 1 下按需补拉），push/main 事件退化 HEAD~1；
+      # 基点无快照（首次校准前）时门内判 PASS+WARN，不误红。
+      - name: Growth snapshot consistency check
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null; then
+            BASE_SHA="HEAD~1"
+          fi
+          node scripts/test-growth-gate.mjs --check-snapshot --base "$BASE_SHA"
+
       # C-proc-11 发布范围一致性检查（docs/design/npm-publish-surface-guard.md §3.3 D2）：
       # dist 发布包 files 白名单 ↔ 构建产出双向对齐（幽灵条目 / 产物目录反向覆盖 /
       # 自包含探针 / workspace 依赖发布闭包）。dist 产物被 .gitignore、干净 checkout

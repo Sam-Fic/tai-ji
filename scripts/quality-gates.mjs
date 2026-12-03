@@ -651,8 +651,9 @@ function prepareRun(deps, args) {
   const groups = args.only ?? null
   const on = (g) => groups === null || groups.includes(g)
   const needsPy = on('coverage') || on('metrics')
-  // 增长快照门仅 dev-merge 侧执行（L4' 标定口径绑本机，pr-cr-fix 累积口径与 CI 不套用）
-  const onGrowth = side === 'dev-merge' && on('test-growth')
+  // 增长快照门双通道执行（dev-merge 与 pr-cr-fix 都在标定机上本机跑；CI 异机不接，
+  // pr 侧 base 由 pr-lifecycle 显式传目标 dev 分支，门内三点化）
+  const onGrowth = (side === 'dev-merge' || side === 'pr-cr-fix') && on('test-growth')
 
   // fail-fast：py 实体缺失在跑任何门之前报错（不静默跳过、也不白跑重型 typecheck）；
   // --only 排除 py 门时不检查（merge 阶段 1 的 typecheck,test 调用不应因 .agents 缺 py 而阻断）
@@ -718,8 +719,8 @@ export async function runGates(deps, args) {
   const gates = []
   const groups = args.only ?? null
   const on = (g) => groups === null || groups.includes(g)
-  // 增长快照门 side 门控（与 prepareRun 的 base 解析条件同式，gate 6 消费）
-  const onGrowth = args.side === 'dev-merge' && on('test-growth')
+  // 增长快照门 side 门控（双通道：dev-merge / pr-cr-fix，gate 6 消费）
+  const onGrowth = (args.side === 'dev-merge' || args.side === 'pr-cr-fix') && on('test-growth')
 
   const prep = prepareRun(deps, args)
   if (prep.abort) return prep.abort

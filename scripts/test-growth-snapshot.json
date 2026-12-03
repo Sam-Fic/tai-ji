@@ -1,5 +1,6 @@
 {
   "_meta": {
+    "schemaVersion": 1,
     "note": "增长快照基线：由 node scripts/test-growth-gate.mjs --calibrate 在标定机安静窗逐包连测生成；schema 语义见 scripts/test-growth-gate.mjs 头注释。",
     "machineClass": "Mac16,10",
     "loadBand": 15,
