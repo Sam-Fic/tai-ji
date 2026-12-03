@@ -61,7 +61,7 @@ describe("withFileLockSync", () => {
 			expect.unreachable("must throw");
 		} catch (err) {
 			expect((err as { code?: string }).code).toBe("ELOCKED");
-			expect((err as Error).message).toContain("手动删除该锁目录");
+			expect((err as Error).message).toContain("锁已被其他进程持有");
 		}
 		// 外层锁未被嵌套失败破坏，仍可正常使用
 		expect(withFileLockSync(target, () => "after")).toBe("after");

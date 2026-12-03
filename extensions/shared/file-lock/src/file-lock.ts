@@ -15,7 +15,8 @@
 // docs/architecture/data-source-registry.md §6）：
 //   - lockfile 路径 = <目标文件>.lock（双方路径一致才互斥）
 //   - realpath:false —— 目标文件不存在也可锁；不解析 symlink
-//   - 无重试：锁冲突（ELOCKED）直接抛错，恢复 = 手动删除锁目录
+//   - 崩溃残留自动恢复（BG3-01）：锁目录内属主记录（pid + start time）指向已死进程
+//     时，锁原语清理残留后有界重试一次；活锁/记录缺失仍直接 ELOCKED 抛错
 //   - release 对锁目录已被外部删除的场景静默成功（ENOENT 容忍）
 //
 // 契约：fn 内仅做既定读改写（读目标文件 + 纯内存变更 + 原子写），禁其他 I/O /
@@ -27,7 +28,8 @@ import { acquireLockSync } from "./lock-core";
 
 /**
  * 同步跨进程文件锁内执行 fn：锁冲突（ELOCKED）直接抛带 ELOCKED code 的错误
- * （文案含恢复指引：手动删除锁目录）；unlock 放 finally（fn 抛错也释放）。
+ * （文案含现场核查指引；崩溃残留的自动恢复在锁原语层——BG3-01——能到这里说明
+ * 属主活著或记录不可判）；unlock 放 finally（fn 抛错也释放）。
  *
  * 与 runtime 侧 sync 实现（packages/runtime/src/utils/file-lock.ts 的
  * withFileLockSync）同协议——同一把 lockfile（<目标文件>.lock），互斥不依赖
@@ -45,8 +47,8 @@ export function withFileLockSync<T>(
 		if (!isElocked(err)) throw err;
 		throw Object.assign(
 			new Error(
-				`[file-lock] ${resolve(filePath)}.lock 写锁获取失败：锁已被其他进程持有（持锁方可能已崩溃残留）。` +
-				`恢复指引：确认无进程正在写入后，手动删除该锁目录，再重试本次写入。`,
+				`[file-lock] ${resolve(filePath)}.lock 写锁获取失败：锁已被其他进程持有（持锁方活著或残留现场不可自动判定）。` +
+				`恢复指引：确认无进程正在写入（残留锁已由锁原语按属主死亡事实自动清理，BG3-01；能到这里的冲突属主仍活著）后重试。`,
 				// cause 挂原始 ELOCKED 错误，保留锁原语诊断信息
 				{ cause: err },
 			),
