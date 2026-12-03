@@ -6407,7 +6407,7 @@
     },
     {
       "id": "E2E-PINST-01",
-      "summary": "provider-instances 真机验收 case 族（acceptance trunk T1-T7：boot 冒烟 / 注册可见性+磁盘零污染 / add-flow id 判定 / 删除链 / 默认模型持久 / 运行中生效 / 损坏 fail-visible；branch B1：附加段 provider（opendesign，pi 内置 catalog 无此 provider）实例化——模型清单 = taiji 模板快照、逐实例凭据注入、删除链；branch B2：同 id 撞名守卫——models.json 手工条目 + 同 id 实例并存时目录单一行、pi 合成优先级（extension > models.json，stored > 两者）、两侧文件不被删改；branch B3：zcode 镜像包含实例——实例变更 write-through 重跑镜像，副本含实例条目且 key 与 provider-instances.json 一致、启停/删除按 id 1:1 对账、zcode 引擎校验链 merge 视图含实例模型（zcode CLI 缺席时按 K3 收敛 degraded）；branch B4：OAuth-only 守卫——openai-codex 实例创建结构化拒绝（instance_oauth_unsupported）、零半成品、设置页「不支持多实例」提示；verify-taiji scenario runner 起独立隔离 dev 实例，faux 零 token，触发条件 = tree-plant trunk/finish gate 与改动范围驱动）",
+      "summary": "provider-instances 真机验收 case 族（acceptance trunk T1-T7：boot 冒烟 / 注册可见性+磁盘零污染 / add-flow id 判定 / 删除链 / 默认模型持久 / 运行中生效 / 损坏 fail-visible；branch B1：附加段 provider（opendesign，pi 内置 catalog 无此 provider）实例化——模型清单 = taiji 模板快照、逐实例凭据隔离（明文回显逐实例取证；端点随 provider 定义，wire 级凭据证据在单元层）、删除链；branch B2：同 id 撞名守卫——models.json 手工条目 + 同 id 实例并存时目录单一行、凭据优先级链（stored > instances > models.json，明文回显逐层取证）、两侧文件不被删改；branch B3：zcode 镜像包含实例——实例变更 write-through 重跑镜像，副本含实例条目且 key 与 provider-instances.json 一致、启停/删除按 id 1:1 对账、zcode 引擎校验链 merge 视图含实例模型（zcode CLI 缺席时按 K3 收敛 degraded）；branch B4：OAuth-only 守卫——openai-codex 实例创建结构化拒绝（instance_oauth_unsupported）、零半成品、设置页「不支持多实例」提示；verify-taiji scenario runner 起独立隔离 dev 实例，faux 零 token，触发条件 = tree-plant trunk/finish gate 与改动范围驱动）",
       "scope": [
         "packages/runtime/src/services/provider-instances-service.ts",
         "packages/runtime/src/services/provider-instances-store.ts",
@@ -6456,7 +6456,7 @@
         {
           "kind": "harness",
           "ref": "scripts/provider-instances/lib/opendesign-gateway.mjs",
-          "note": "OpenDesign 网关替身（B1）：本机 OpenAI chat-completions 兼容服务，实例 baseUrl 指向它；留档每次请求的 authorization 头与请求体 model = 凭据注入证据面"
+          "note": "OpenDesign 网关替身（2026-12-04 设计修订后不再被 scenario 引用）：端点随 provider 定义后实例请求不经实例 baseUrl，替身无拦截点；文件保留作 lib 资产（注册引用不撤，防 e2e-map 资产链断裂）"
         },
         {
           "kind": "script",

@@ -5,29 +5,29 @@
  * 清单走不了 pi catalog getBuiltinModels 路，只能来自「taiji 模板快照 ⊕ 远程元数据」，由
  * provider-live-sync 扩展在 pi 进程工厂期显式注册——本 case 在真机上把这条链走通。
  *
- * 装配：faux（零 token；默认模型 faux/faux-1 是「无塌陷」判据的基线）+ 本机 OpenDesign
- * 网关替身（lib/opendesign-gateway.mjs）。两实例的 baseUrl 都指向替身：pi 进程的推理请求
- * 不出本机，authorization 头与请求体 model 逐条留档 = 凭据注入的直接证据。
+ * 装配：faux（零 token；默认模型 faux/faux-1 是「无塌陷」判据的基线）。实例 = 纯凭据身份
+ * （2026-12-04 设计修订）：create 只带 instanceOf + apiKey，端点永远随 provider 定义
+ * （= 模板编译期端点，非场景可控；凭据注入 wire 级证据登记在单元层 G1 用例
+ * instances-bridge-pi-runtime.test.ts），故本 case 不起网关替身、不发真实推理请求。
  *
  * 断言：
  *   B：create ×2 → providerId = opendesign / opendesign-2；config.providers 两行
- *      kind=instance、instanceOf=opendesign、apiKeySet=true
+ *      kind=instance、instanceOf=opendesign、apiKeySet=true（实例行无端点键）
  *   B：model.list 含 opendesign-2，两实例模型集 = opendesign 编译期快照集
- *   B：pi 侧真实推理——以 opendesign-2/<模板模型> 建会话发一轮，替身收到 body.model =
- *      该模板模型、authorization = Bearer <第二实例哨兵 key>；opendesign/<模板模型> 同理
- *      对应第一实例哨兵 key（逐实例凭据隔离）
- *   C：provider-instances.json 落两条定义；models.json / auth.json 无 opendesign 条目
+ *   B：凭据级双 key——明文回显通道逐实例回显各自哨兵 key（source=instances，互不串）；
+ *      以 opendesign-2/<模板模型> 与 opendesign/<模板模型> 建会话，生效模型 = 实例模型
+ *      （pi 侧注册面接受实例模型，零网络）
+ *   C：provider-instances.json 落两条定义（各带各的 key）；models.json / auth.json 无
+ *      opendesign 条目（auth.json 零写入）
  *   删除链（同 trunk T4）：删 opendesign-2 → 实例文件 / providers 行 / model.list /
- *      enabledModels pattern 同步清理，兄弟实例 opendesign 保留；再删 opendesign（首实例）→
- *      用户侧状态清空，faux 演员仍在，session.create 不塌陷
+ *      enabledModels pattern 同步清理，兄弟实例 opendesign 保留，被删 id 回显无凭据；
+ *      再删 opendesign（首实例）→ 用户侧状态清空，faux 演员仍在，session.create 不塌陷
  */
 import { createRequire } from 'node:module'
 
 import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all'
 
-import { GATEWAY_REPLY_TEXT, startOpendesignGateway } from '../lib/opendesign-gateway.mjs'
 import {
-  INSTANCE_LIB_URL,
   authFilePath,
   getProviders,
   instancesFilePath,
@@ -60,7 +60,7 @@ const PROBE_SUFFIX = SNAPSHOT.models[1]
 export const meta = {
   id: 'pinst-opendesign',
   priority: 'P0',
-  title: 'B1 OpenDesign 附加段实例化：模型清单 = taiji 模板快照 + 逐实例凭据注入 + 删除链',
+  title: 'B1 OpenDesign 附加段实例化：模型清单 = taiji 模板快照 + 逐实例凭据隔离（明文回显取证）+ 删除链',
   covers: ['settings.provider', 'model.list'],
   requires: ['faux'],
   estimateSec: 240,
@@ -70,12 +70,12 @@ export const meta = {
   provable: [
     'opendesign 不在 pi 内置 catalog；create ×2 得 opendesign / opendesign-2 两实例行（kind=instance, instanceOf=opendesign, apiKeySet）',
     'model.list 含 opendesign-2 且两实例模型集 = opendesign 编译期快照集（远程元数据无补丁时 = 纯快照）',
-    'pi 侧真实推理：两实例各自的会话打到本机网关替身，body.model = 模板模型、authorization = 各自哨兵 key',
-    'C：provider-instances.json 落两条定义；models.json / auth.json 无 opendesign 条目',
-    '删除链：删 opendesign-2 → 文件 / providers 行 / model.list / enabledModels pattern 同步清理、兄弟实例保留；删 opendesign → 用户侧状态清空、faux 演员仍在、session.create 不塌陷',
+    '凭据级双 key：明文回显逐实例回显各自哨兵 key（source=instances，互不串）；两实例各自的模型可建会话且生效模型绑定正确（pi 注册面接受，零网络）',
+    'C：provider-instances.json 落两条定义（各带各的 key）；models.json / auth.json 无 opendesign 条目（auth.json 零写入）',
+    '删除链：删 opendesign-2 → 文件 / providers 行 / model.list / enabledModels pattern 同步清理、兄弟实例保留、被删 id 回显无凭据；删 opendesign → 用户侧状态清空、faux 演员仍在、session.create 不塌陷',
   ],
   notProvable: [
-    '真实 OpenDesign 网关连通性（baseUrl 指向本机替身，哨兵 key 不发真实请求）',
+    '凭据注入的 wire 级取证（端点 = 模板编译期定义端点，非场景可控；请求出线各带各的 key 的证据在单元层 G1 用例 instances-bridge-pi-runtime.test.ts，真桥读盘 × 真 ModelRuntime）',
     '远程元数据补丁生效（远程配置当前对 opendesign 无条目；合并语义的单元层证据在 provider-live-sync 单测与 runtime 对拍用例）',
   ],
 }
@@ -94,22 +94,14 @@ async function waitSessionModel(protocol, sessionId, expected, { timeoutMs = 30_
   }
 }
 
-/** 发一轮并等 turn 结束；超时先抢救 pi 日志尾到证据（数据目录随 runner 清理）再抛。 */
-async function sendTurn(protocol, ev, dataDir, sessionId, text) {
-  const since = protocol.events.length
-  await protocol.send(sessionId, text)
-  try {
-    return await protocol.waitTurnEnd(sessionId, { since, timeoutMs: 120_000 })
-  } catch (e) {
-    const { readPiLogs } = await import(INSTANCE_LIB_URL)
-    ev.attach('pi-logs-on-waittimeout', String(readPiLogs(dataDir)).slice(-3000))
-    throw e
-  }
+/** 明文回显（config.revealProviderApiKey，ADR-0144 通道）：凭据级断言的取数面。 */
+async function revealKey(protocol, providerId) {
+  return protocol.call('config.revealProviderApiKey', { providerId }, { timeoutMs: 60_000 })
 }
 
-/** 以实例模型建会话发一轮：pi 侧注册 + 凭据注入的证据链（替身留档）。 */
-async function probeInstance(ctx, gateway, { instanceId, modelId, expectedKey }) {
-  const { protocol, ev, dataDir } = ctx
+/** 以实例模型建会话（不发送 turn）：pi 侧注册面的零网络证据——模型可绑定即注册被接受。 */
+async function probeInstanceBinding(ctx, { instanceId, modelId }) {
+  const { protocol, ev } = ctx
   const modelRef = `${instanceId}/${modelId}`
   const created = await protocol.call(
     'session.create',
@@ -122,43 +114,21 @@ async function probeInstance(ctx, gateway, { instanceId, modelId, expectedKey })
     expected: 'session.id 非空',
     actual: JSON.stringify(created.session ?? created).slice(0, 300),
   })
-  // session 级帧只推给订阅者：不订阅则 message.complete 进不了事件队列
   await protocol.subscribe(sessionId, { timeoutMs: 30_000 })
   const bound = await waitSessionModel(protocol, sessionId, modelRef)
-  ev.assert(`B: 会话生效模型 = ${modelRef}（pi 进程认得该实例模型）`, bound === modelRef, {
+  ev.assert(`B: 会话生效模型 = ${modelRef}（pi 进程认得该实例模型；端点 = 模板定义端点，零网络取证）`, bound === modelRef, {
     channel: 'B',
     expected: modelRef,
     actual: String(bound),
-  })
-
-  const end = await sendTurn(protocol, ev, dataDir, sessionId, `B1 probe ${instanceId}`)
-  ev.assert(`B: ${modelRef} 一轮回复完成`, end.type === 'message.complete' && end.payload?.stopReason !== 'error', {
-    channel: 'B',
-    expected: 'message.complete 且 stopReason != error',
-    actual: `${end.type} stopReason=${end.payload?.stopReason ?? '<none>'} msg=${String(end.payload?.message ?? '').slice(0, 200)}`,
-  })
-
-  const hit = gateway.requests.find((r) => r.model === modelId && r.authorization === `Bearer ${expectedKey}`)
-  ev.assert(`B: ${instanceId} 凭据注入——替身收到 model=${modelId} + authorization=Bearer <该实例哨兵 key>`, Boolean(hit), {
-    channel: 'B',
-    expected: `model=${modelId} authorization=Bearer ${expectedKey}`,
-    actual:
-      gateway.requests.map((r) => `${r.model} / ${r.authorization ?? '无 authorization'}`).join(' | ') || '替身未收到任何请求',
-  })
-
-  const history = await protocol.history(sessionId)
-  ev.assert(`B: ${modelRef} 回复正文经实例模型回流（history 含替身正文）`, JSON.stringify(history).includes(GATEWAY_REPLY_TEXT), {
-    channel: 'B',
-    expected: `history 含 '${GATEWAY_REPLY_TEXT}'`,
-    actual: `history 长度=${JSON.stringify(history).length}`,
   })
 }
 
 export async function run(ctx) {
   const { protocol, ev, log, dataDir } = ctx
   const gotchas = [
-    '实例 baseUrl 指向本机网关替身而非模板里的真实网关：凭据注入的证据面是替身收到的 authorization 头，哨兵 key 不出本机',
-    'model.list 是 runtime 按快照聚合的清单；pi 侧注册的证据是「以实例模型建会话 → 推理请求到达替身」',
+    '实例 = 纯凭据身份（2026-12-04 设计修订）：create 只带 instanceOf + apiKey，端点永远随 provider 定义（= 模板编译期端点，非场景可控）——本 case 不起网关替身、不发真实推理请求',
+    '凭据注入的 wire 级证据在单元层 G1 用例（instances-bridge-pi-runtime.test.ts）；真机面用明文回显通道逐实例取证（source=instances）',
+    'model.list 是 runtime 按快照聚合的清单；pi 侧注册的证据是「以实例模型建会话 → 生效模型绑定正确」（零网络）',
     'enabledModels 白名单是 faux 装配的副作用：create 自带白名单 pattern 维护，删除链负责清理（两处都断言）',
   ]
 
@@ -181,65 +151,62 @@ export async function run(ctx) {
     actual: remoteEntry ? JSON.stringify(remoteEntry).slice(0, 300) : '无',
   })
 
-  const gateway = await startOpendesignGateway()
-  ev.step({ step: 'gateway', channel: 'C', exitCode: 0, stats: { baseUrl: gateway.baseUrl } })
-  try {
-    const baseline = await getProviders(protocol)
-    ev.assert('基线：无 opendesign 行（模板无 opendesign 凭据 / models.json 条目）', !providerRow(baseline, BASE), {
-      channel: 'B',
-      expected: '无',
-      actual: `ids=${(baseline.providers ?? []).map((p) => p.id).join(',')}`,
-    })
+  const baseline = await getProviders(protocol)
+  ev.assert('基线：无 opendesign 行（模板无 opendesign 凭据 / models.json 条目）', !providerRow(baseline, BASE), {
+    channel: 'B',
+    expected: '无',
+    actual: `ids=${(baseline.providers ?? []).map((p) => p.id).join(',')}`,
+  })
 
-    // ── 添加两实例（设置页写侧通道）──────────────────────────
-    const first = await protocol.call(
-      'config.providerInstances.create',
-      { instanceOf: BASE, apiKey: KEY_FIRST, baseUrl: gateway.baseUrl },
-      { timeoutMs: 60_000 },
-    )
-    ev.assert('B: 第一次 create 的 providerId = opendesign（三源未占用沿用 base id）', first.providerId === BASE, {
-      channel: 'B',
-      expected: `providerId='${BASE}'`,
-      actual: String(first.providerId),
-    })
-    const second = await protocol.call(
-      'config.providerInstances.create',
-      { instanceOf: BASE, apiKey: KEY_SUFFIX, baseUrl: gateway.baseUrl },
-      { timeoutMs: 60_000 },
-    )
-    ev.assert('B: 第二次 create 的 providerId = opendesign-2', second.providerId === SUFFIX_ID, {
-      channel: 'B',
-      expected: `providerId='${SUFFIX_ID}'`,
-      actual: String(second.providerId),
-    })
-    ev.step({ step: 'create', channel: 'B', exitCode: 0, stats: { ids: [first.providerId, second.providerId] } })
+  // ── 添加两实例（设置页写侧通道；实例只带 key，端点随 provider 定义）──
+  const first = await protocol.call(
+    'config.providerInstances.create',
+    { instanceOf: BASE, apiKey: KEY_FIRST },
+    { timeoutMs: 60_000 },
+  )
+  ev.assert('B: 第一次 create 的 providerId = opendesign（三源未占用沿用 base id）', first.providerId === BASE, {
+    channel: 'B',
+    expected: `providerId='${BASE}'`,
+    actual: String(first.providerId),
+  })
+  const second = await protocol.call(
+    'config.providerInstances.create',
+    { instanceOf: BASE, apiKey: KEY_SUFFIX },
+    { timeoutMs: 60_000 },
+  )
+  ev.assert('B: 第二次 create 的 providerId = opendesign-2', second.providerId === SUFFIX_ID, {
+    channel: 'B',
+    expected: `providerId='${SUFFIX_ID}'`,
+    actual: String(second.providerId),
+  })
+  ev.step({ step: 'create', channel: 'B', exitCode: 0, stats: { ids: [first.providerId, second.providerId] } })
 
-    // ── B：config.providers 实例行 ───────────────────────────
-    const reply = await getProviders(protocol)
-    const rowFirst = instanceRow(reply, BASE)
-    const rowSuffix = instanceRow(reply, SUFFIX_ID)
-    ev.assert('B: config.providers 含 opendesign / opendesign-2 两实例行', Boolean(rowFirst) && Boolean(rowSuffix), {
-      channel: 'B',
-      expected: `kind=instance 行：${BASE} + ${SUFFIX_ID}`,
-      actual: `${BASE}=${rowFirst ? rowFirst.kind : '缺'} ${SUFFIX_ID}=${rowSuffix ? rowSuffix.kind : '缺'}`,
-    })
-    ev.assert('B: 两实例行 instanceOf=opendesign 且 apiKeySet=true', [rowFirst, rowSuffix].every((r) => r?.instanceOf === BASE && r?.apiKeySet === true), {
-      channel: 'B',
-      expected: `instanceOf='${BASE}' apiKeySet=true`,
-      actual: [rowFirst, rowSuffix]
-        .map((r) => `instanceOf=${String(r?.instanceOf)} apiKeySet=${String(r?.apiKeySet)}`)
-        .join(' / '),
-    })
-    ev.assert('B: 实例行 baseUrl 透传（指向网关替身）', rowFirst?.baseUrl === gateway.baseUrl && rowSuffix?.baseUrl === gateway.baseUrl, {
-      channel: 'B',
-      expected: gateway.baseUrl,
-      actual: `${String(rowFirst?.baseUrl)} / ${String(rowSuffix?.baseUrl)}`,
-    })
-    ev.assert('B: instancesCorrupted=false', reply.instancesCorrupted === false, {
-      channel: 'B',
-      expected: 'false',
-      actual: String(reply.instancesCorrupted),
-    })
+  // ── B：config.providers 实例行 ───────────────────────────
+  const reply = await getProviders(protocol)
+  const rowFirst = instanceRow(reply, BASE)
+  const rowSuffix = instanceRow(reply, SUFFIX_ID)
+  ev.assert('B: config.providers 含 opendesign / opendesign-2 两实例行', Boolean(rowFirst) && Boolean(rowSuffix), {
+    channel: 'B',
+    expected: `kind=instance 行：${BASE} + ${SUFFIX_ID}`,
+    actual: `${BASE}=${rowFirst ? rowFirst.kind : '缺'} ${SUFFIX_ID}=${rowSuffix ? rowSuffix.kind : '缺'}`,
+  })
+  ev.assert('B: 两实例行 instanceOf=opendesign 且 apiKeySet=true', [rowFirst, rowSuffix].every((r) => r?.instanceOf === BASE && r?.apiKeySet === true), {
+    channel: 'B',
+    expected: `instanceOf='${BASE}' apiKeySet=true`,
+    actual: [rowFirst, rowSuffix]
+      .map((r) => `instanceOf=${String(r?.instanceOf)} apiKeySet=${String(r?.apiKeySet)}`)
+      .join(' / '),
+  })
+  ev.assert('B: 实例行无端点键（端点随 provider 定义，实例面零端点——2026-12-04 设计修订）', rowFirst?.baseUrl === undefined && rowSuffix?.baseUrl === undefined, {
+    channel: 'B',
+    expected: '两实例行 baseUrl 均缺省',
+    actual: `${String(rowFirst?.baseUrl)} / ${String(rowSuffix?.baseUrl)}`,
+  })
+  ev.assert('B: instancesCorrupted=false', reply.instancesCorrupted === false, {
+    channel: 'B',
+    expected: 'false',
+    actual: String(reply.instancesCorrupted),
+  })
 
     // ── B：model.list = taiji 模板快照 ───────────────────────
     const ml = await pollModelList(protocol, (m) => {
@@ -265,130 +232,156 @@ export async function run(ctx) {
       actual: `first=${firstModels.length} 相等=${sameSet(firstModels, SNAPSHOT.models)}`,
     })
 
-    // ── C：落盘形态 ──────────────────────────────────────────
-    const file = readJsonIfExists(instancesFilePath(dataDir))
-    const ids = (file?.instances ?? []).map((i) => i.id)
-    ev.assert('C: provider-instances.json 落两条实例定义（instanceOf=opendesign，各带 apiKey）', ids.join(',') === `${BASE},${SUFFIX_ID}` && (file?.instances ?? []).every((i) => i.instanceOf === BASE && typeof i.apiKey === 'string'), {
-      channel: 'C',
-      expected: `[${BASE}, ${SUFFIX_ID}]`,
-      actual: `ids=[${ids.join(',')}]`,
-    })
-    const modelKeys = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
-    const authKeys = Object.keys(readJsonIfExists(authFilePath(dataDir)) ?? {})
-    ev.assert('C: models.json / auth.json 无 opendesign 条目（实例凭据零落盘）', ![BASE, SUFFIX_ID].some((id) => modelKeys.includes(id) || authKeys.includes(id)), {
-      channel: 'C',
-      expected: `两文件均无 ${BASE} / ${SUFFIX_ID} 键`,
-      actual: `models=[${modelKeys.join(',')}] auth=[${authKeys.join(',')}]`,
-    })
-    const enabled = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
-    ev.assert('C: enabledModels 含两实例 pattern（create 的白名单维护）', enabled.includes(`${BASE}/*`) && enabled.includes(`${SUFFIX_ID}/*`), {
-      channel: 'C',
-      expected: `含 '${BASE}/*' 与 '${SUFFIX_ID}/*'`,
-      actual: `[${enabled.join(',')}]`,
-    })
+  // ── C：落盘形态 ──────────────────────────────────────────
+  const file = readJsonIfExists(instancesFilePath(dataDir))
+  const ids = (file?.instances ?? []).map((i) => i.id)
+  ev.assert('C: provider-instances.json 落两条实例定义（instanceOf=opendesign，各带各的 apiKey）', ids.join(',') === `${BASE},${SUFFIX_ID}` && (file?.instances ?? []).every((i) => i.instanceOf === BASE && typeof i.apiKey === 'string'), {
+    channel: 'C',
+    expected: `[${BASE}, ${SUFFIX_ID}]`,
+    actual: `ids=[${ids.join(',')}]`,
+  })
+  ev.assert('C: 两实例凭据互不串（逐条比对哨兵值）', (file?.instances ?? []).some((i) => i.id === BASE && i.apiKey === KEY_FIRST)
+    && (file?.instances ?? []).some((i) => i.id === SUFFIX_ID && i.apiKey === KEY_SUFFIX), {
+    channel: 'C',
+    expected: `opendesign=${KEY_FIRST} / opendesign-2=${KEY_SUFFIX}`,
+    actual: (file?.instances ?? []).map((i) => `${i.id}=${String(i.apiKey)}`).join(' | '),
+  })
+  ev.assert('C: 实例条目无端点键（存量端点键随重写剥除，创建流不产生——2026-12-04 设计修订）', (file?.instances ?? []).every((i) => i.baseUrl === undefined && i.headers === undefined && i.authHeader === undefined), {
+    channel: 'C',
+    expected: '两实例条目均无 baseUrl / headers / authHeader 键',
+    actual: (file?.instances ?? []).map((i) => `${i.id}:baseUrl=${String(i.baseUrl)} headers=${String(i.headers)} authHeader=${String(i.authHeader)}`).join(' | '),
+  })
+  const modelKeys = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
+  const authKeys = Object.keys(readJsonIfExists(authFilePath(dataDir)) ?? {})
+  ev.assert('C: models.json / auth.json 无 opendesign 条目（实例凭据零落盘，auth.json 零写入）', ![BASE, SUFFIX_ID].some((id) => modelKeys.includes(id) || authKeys.includes(id)), {
+    channel: 'C',
+    expected: `两文件均无 ${BASE} / ${SUFFIX_ID} 键`,
+    actual: `models=[${modelKeys.join(',')}] auth=[${authKeys.join(',')}]`,
+  })
+  const enabled = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
+  ev.assert('C: enabledModels 含两实例 pattern（create 的白名单维护）', enabled.includes(`${BASE}/*`) && enabled.includes(`${SUFFIX_ID}/*`), {
+    channel: 'C',
+    expected: `含 '${BASE}/*' 与 '${SUFFIX_ID}/*'`,
+    actual: `[${enabled.join(',')}]`,
+  })
 
-    // ── B：pi 侧真实推理 + 逐实例凭据注入 ────────────────────
-    await probeInstance(ctx, gateway, { instanceId: SUFFIX_ID, modelId: PROBE_SUFFIX, expectedKey: KEY_SUFFIX })
-    await probeInstance(ctx, gateway, { instanceId: BASE, modelId: PROBE_FIRST, expectedKey: KEY_FIRST })
-    ev.step({ step: 'probe', channel: 'B', exitCode: 0, stats: { requests: gateway.requests.length } })
+  // ── B：凭据级双 key 回显 + pi 侧注册面（零网络）──────────
+  const revealFirst = await revealKey(protocol, BASE)
+  ev.assert('B: 明文回显 opendesign = 第一实例哨兵 key（source=instances）', revealFirst?.available === true && revealFirst.apiKey === KEY_FIRST && revealFirst.source === 'instances', {
+    channel: 'B',
+    expected: `available=true apiKey=${KEY_FIRST} source='instances'`,
+    actual: `available=${String(revealFirst?.available)} apiKey=${String(revealFirst?.apiKey)} source=${String(revealFirst?.source)}`,
+  })
+  const revealSuffix = await revealKey(protocol, SUFFIX_ID)
+  ev.assert('B: 明文回显 opendesign-2 = 第二实例哨兵 key（互不串，无交叉回落）', revealSuffix?.available === true && revealSuffix.apiKey === KEY_SUFFIX && revealSuffix.source === 'instances', {
+    channel: 'B',
+    expected: `available=true apiKey=${KEY_SUFFIX} source='instances'`,
+    actual: `available=${String(revealSuffix?.available)} apiKey=${String(revealSuffix?.apiKey)} source=${String(revealSuffix?.source)}`,
+  })
+  await probeInstanceBinding(ctx, { instanceId: SUFFIX_ID, modelId: PROBE_SUFFIX })
+  await probeInstanceBinding(ctx, { instanceId: BASE, modelId: PROBE_FIRST })
+  ev.step({ step: 'probe', channel: 'B', exitCode: 0, stats: { mode: 'binding-only（零网络）' } })
 
-    // ── 删除链 ①：后缀实例（同 trunk T4 形态）────────────────
-    const del = await protocol.call('config.providerInstances.delete', { providerId: SUFFIX_ID }, { timeoutMs: 60_000 })
-    ev.step({ step: 'delete-suffix', channel: 'B', exitCode: 0, stats: { providerId: del.providerId, deleted: del.deleted } })
-    ev.assert('B: 删除 opendesign-2 的 reply = { providerId, deleted:true }', del.providerId === SUFFIX_ID && del.deleted === true, {
-      channel: 'B',
-      expected: `providerId='${SUFFIX_ID}' deleted=true`,
-      actual: `providerId=${String(del.providerId)} deleted=${String(del.deleted)}`,
-    })
-    const afterSuffix = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
-    ev.assert('C: provider-instances.json 只剩 opendesign', afterSuffix.length === 1 && afterSuffix[0]?.id === BASE, {
+  // ── 删除链 ①：后缀实例（同 trunk T4 形态）────────────────
+  const del = await protocol.call('config.providerInstances.delete', { providerId: SUFFIX_ID }, { timeoutMs: 60_000 })
+  ev.step({ step: 'delete-suffix', channel: 'B', exitCode: 0, stats: { providerId: del.providerId, deleted: del.deleted } })
+  ev.assert('B: 删除 opendesign-2 的 reply = { providerId, deleted:true }', del.providerId === SUFFIX_ID && del.deleted === true, {
+    channel: 'B',
+    expected: `providerId='${SUFFIX_ID}' deleted=true`,
+    actual: `providerId=${String(del.providerId)} deleted=${String(del.deleted)}`,
+  })
+  const afterSuffix = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
+  ev.assert('C: provider-instances.json 只剩 opendesign', afterSuffix.length === 1 && afterSuffix[0]?.id === BASE, {
+    channel: 'C',
+    expected: `[${BASE}]`,
+    actual: `[${afterSuffix.map((i) => i.id).join(',')}]`,
+  })
+  const revealSuffixAfterDelete = await revealKey(protocol, SUFFIX_ID)
+  ev.assert('B: 被删 opendesign-2 回显无凭据（实例凭据只存实例文件，零残留零回落）', revealSuffixAfterDelete?.available === false, {
+    channel: 'B',
+    expected: 'available=false',
+    actual: `available=${String(revealSuffixAfterDelete?.available)} source=${String(revealSuffixAfterDelete?.source)}`,
+  })
+  const reply2 = await getProviders(protocol)
+  ev.assert('B: config.providers 无 opendesign-2 行，opendesign 实例行保留', !providerRow(reply2, SUFFIX_ID) && Boolean(instanceRow(reply2, BASE)), {
+    channel: 'B',
+    expected: `无 '${SUFFIX_ID}'，'${BASE}' kind=instance 行在`,
+    actual: `ids=${(reply2.providers ?? []).map((p) => `${p.id}:${p.kind}`).join(',')}`,
+  })
+  const ml2 = await pollModelList(protocol, (m) => {
+    const by = modelIdsByProvider(m)
+    return (by.get(SUFFIX_ID) ?? []).length === 0 && (by.get(BASE) ?? []).length > 0 && (by.get('faux') ?? []).includes('faux-1')
+  })
+  ev.assert('B: model.list 无 opendesign-2 模型；opendesign 模型集不变，faux 演员仍在（无塌陷）', Boolean(ml2) && sameSet(modelIdsByProvider(ml2).get(BASE) ?? [], SNAPSHOT.models), {
+    channel: 'B',
+    expected: 'suffix 空 + opendesign = 快照集 + faux-1 在',
+    actual: ml2
+      ? `suffix=${(modelIdsByProvider(ml2).get(SUFFIX_ID) ?? []).length} first=${(modelIdsByProvider(ml2).get(BASE) ?? []).length}`
+      : '轮询 20s 未收敛',
+  })
+  const enabled1 = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
+  ev.assert(
+    'C: enabledModels 无 opendesign-2 pattern，opendesign pattern 保留',
+    !enabled1.some((p) => p === `${SUFFIX_ID}/*` || p.startsWith(`${SUFFIX_ID}/`)) && enabled1.includes(`${BASE}/*`),
+    {
       channel: 'C',
-      expected: `[${BASE}]`,
-      actual: `[${afterSuffix.map((i) => i.id).join(',')}]`,
-    })
-    const reply2 = await getProviders(protocol)
-    ev.assert('B: config.providers 无 opendesign-2 行，opendesign 实例行保留', !providerRow(reply2, SUFFIX_ID) && Boolean(instanceRow(reply2, BASE)), {
-      channel: 'B',
-      expected: `无 '${SUFFIX_ID}'，'${BASE}' kind=instance 行在`,
-      actual: `ids=${(reply2.providers ?? []).map((p) => `${p.id}:${p.kind}`).join(',')}`,
-    })
-    const ml2 = await pollModelList(protocol, (m) => {
-      const by = modelIdsByProvider(m)
-      return (by.get(SUFFIX_ID) ?? []).length === 0 && (by.get(BASE) ?? []).length > 0 && (by.get('faux') ?? []).includes('faux-1')
-    })
-    ev.assert('B: model.list 无 opendesign-2 模型；opendesign 模型集不变，faux 演员仍在（无塌陷）', Boolean(ml2) && sameSet(modelIdsByProvider(ml2).get(BASE) ?? [], SNAPSHOT.models), {
-      channel: 'B',
-      expected: 'suffix 空 + opendesign = 快照集 + faux-1 在',
-      actual: ml2
-        ? `suffix=${(modelIdsByProvider(ml2).get(SUFFIX_ID) ?? []).length} first=${(modelIdsByProvider(ml2).get(BASE) ?? []).length}`
-        : '轮询 20s 未收敛',
-    })
-    const enabled1 = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
-    ev.assert(
-      'C: enabledModels 无 opendesign-2 pattern，opendesign pattern 保留',
-      !enabled1.some((p) => p === `${SUFFIX_ID}/*` || p.startsWith(`${SUFFIX_ID}/`)) && enabled1.includes(`${BASE}/*`),
-      {
-        channel: 'C',
-        expected: `无 '${SUFFIX_ID}/*'，含 '${BASE}/*'`,
-        actual: `[${enabled1.join(',')}]`,
-      },
-    )
+      expected: `无 '${SUFFIX_ID}/*'，含 '${BASE}/*'`,
+      actual: `[${enabled1.join(',')}]`,
+    },
+  )
 
-    // ── 删除链 ②：首实例（id = base id，与移除 catalog provider 同构）──
-    const del2 = await protocol.call('config.providerInstances.delete', { providerId: BASE }, { timeoutMs: 60_000 })
-    ev.step({ step: 'delete-first', channel: 'B', exitCode: 0, stats: { providerId: del2.providerId, deleted: del2.deleted } })
-    ev.assert('B: 删除 opendesign 的 reply = { providerId, deleted:true }', del2.providerId === BASE && del2.deleted === true, {
-      channel: 'B',
-      expected: `providerId='${BASE}' deleted=true`,
-      actual: `providerId=${String(del2.providerId)} deleted=${String(del2.deleted)}`,
-    })
-    const afterFirst = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
-    ev.assert('C: provider-instances.json 实例清空', afterFirst.length === 0, {
-      channel: 'C',
-      expected: '0 条',
-      actual: `[${afterFirst.map((i) => i.id).join(',')}]`,
-    })
-    const reply3 = await getProviders(protocol)
-    ev.assert('B: config.providers 无任何 opendesign 行（用户侧状态已清，聚合不再显示）', !providerRow(reply3, BASE) && !providerRow(reply3, SUFFIX_ID), {
-      channel: 'B',
-      expected: `无 '${BASE}' / '${SUFFIX_ID}'`,
-      actual: `ids=${(reply3.providers ?? []).map((p) => p.id).join(',')}`,
-    })
-    const ml3 = await pollModelList(protocol, (m) => {
-      const by = modelIdsByProvider(m)
-      return (by.get(BASE) ?? []).length === 0 && (by.get(SUFFIX_ID) ?? []).length === 0 && (by.get('faux') ?? []).includes('faux-1')
-    })
-    ev.assert('B: model.list 无 opendesign 模型，faux 演员仍在（无塌陷）', Boolean(ml3), {
-      channel: 'B',
-      expected: 'opendesign 两 id 均空 + faux-1 在',
-      actual: ml3 ? '已收敛' : '轮询 20s 未收敛',
-    })
-    const enabled2 = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
-    ev.assert('C: enabledModels 无 opendesign pattern', !enabled2.some((p) => p.startsWith(`${BASE}/`)), {
-      channel: 'C',
-      expected: `无 '${BASE}/…'`,
-      actual: `[${enabled2.join(',')}]`,
-    })
-    const modelKeys2 = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
-    const authKeys2 = Object.keys(readJsonIfExists(authFilePath(dataDir)) ?? {})
-    ev.assert('C: 删除链全程 models.json / auth.json 无 opendesign 条目', ![BASE, SUFFIX_ID].some((id) => modelKeys2.includes(id) || authKeys2.includes(id)), {
-      channel: 'C',
-      expected: '两文件均无 opendesign 键',
-      actual: `models=[${modelKeys2.join(',')}] auth=[${authKeys2.join(',')}]`,
-    })
+  // ── 删除链 ②：首实例（id = base id，与移除 catalog provider 同构）──
+  const del2 = await protocol.call('config.providerInstances.delete', { providerId: BASE }, { timeoutMs: 60_000 })
+  ev.step({ step: 'delete-first', channel: 'B', exitCode: 0, stats: { providerId: del2.providerId, deleted: del2.deleted } })
+  ev.assert('B: 删除 opendesign 的 reply = { providerId, deleted:true }', del2.providerId === BASE && del2.deleted === true, {
+    channel: 'B',
+    expected: `providerId='${BASE}' deleted=true`,
+    actual: `providerId=${String(del2.providerId)} deleted=${String(del2.deleted)}`,
+  })
+  const afterFirst = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
+  ev.assert('C: provider-instances.json 实例清空', afterFirst.length === 0, {
+    channel: 'C',
+    expected: '0 条',
+    actual: `[${afterFirst.map((i) => i.id).join(',')}]`,
+  })
+  const reply3 = await getProviders(protocol)
+  ev.assert('B: config.providers 无任何 opendesign 行（用户侧状态已清，聚合不再显示）', !providerRow(reply3, BASE) && !providerRow(reply3, SUFFIX_ID), {
+    channel: 'B',
+    expected: `无 '${BASE}' / '${SUFFIX_ID}'`,
+    actual: `ids=${(reply3.providers ?? []).map((p) => p.id).join(',')}`,
+  })
+  const ml3 = await pollModelList(protocol, (m) => {
+    const by = modelIdsByProvider(m)
+    return (by.get(BASE) ?? []).length === 0 && (by.get(SUFFIX_ID) ?? []).length === 0 && (by.get('faux') ?? []).includes('faux-1')
+  })
+  ev.assert('B: model.list 无 opendesign 模型，faux 演员仍在（无塌陷）', Boolean(ml3), {
+    channel: 'B',
+    expected: 'opendesign 两 id 均空 + faux-1 在',
+    actual: ml3 ? '已收敛' : '轮询 20s 未收敛',
+  })
+  const enabled2 = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
+  ev.assert('C: enabledModels 无 opendesign pattern', !enabled2.some((p) => p.startsWith(`${BASE}/`)), {
+    channel: 'C',
+    expected: `无 '${BASE}/…'`,
+    actual: `[${enabled2.join(',')}]`,
+  })
+  const modelKeys2 = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
+  const authKeys2 = Object.keys(readJsonIfExists(authFilePath(dataDir)) ?? {})
+  ev.assert('C: 删除链全程 models.json / auth.json 无 opendesign 条目', ![BASE, SUFFIX_ID].some((id) => modelKeys2.includes(id) || authKeys2.includes(id)), {
+    channel: 'C',
+    expected: '两文件均无 opendesign 键',
+    actual: `models=[${modelKeys2.join(',')}] auth=[${authKeys2.join(',')}]`,
+  })
 
-    // ── 行为面：删除后默认模型不塌陷 ─────────────────────────
-    const created = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-b1-after-delete' }, { timeoutMs: 120_000 })
-    const modelId = await waitSessionModel(protocol, created.session?.id, 'faux/faux-1')
-    ev.assert('B: session.create 仍成功且默认模型 = faux/faux-1', modelId === 'faux/faux-1', {
-      channel: 'B',
-      expected: 'modelId=faux/faux-1',
-      actual: `model=${String(modelId)}`,
-    })
+  // ── 行为面：删除后默认模型不塌陷 ─────────────────────────
+  const created = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-b1-after-delete' }, { timeoutMs: 120_000 })
+  const modelId = await waitSessionModel(protocol, created.session?.id, 'faux/faux-1')
+  ev.assert('B: session.create 仍成功且默认模型 = faux/faux-1', modelId === 'faux/faux-1', {
+    channel: 'B',
+    expected: 'modelId=faux/faux-1',
+    actual: `model=${String(modelId)}`,
+  })
 
-    log('B1 完成：附加段实例注册 + 模板快照清单 + 逐实例凭据注入 + 删除链断言全过')
-    return { gotchas }
-  } finally {
-    await gateway.close()
-  }
+  log('B1 完成：附加段实例注册 + 模板快照清单 + 逐实例凭据隔离（回显取证）+ 删除链断言全过')
+  return { gotchas }
 }

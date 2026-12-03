@@ -186,7 +186,7 @@ const toastStub: SettingsToast = {
 // ── transport / platform stub（core 模块级单例注入）──
 
 const setProviderSpy = vi.fn(async (_id: string, _data: SetProviderData) => ({}))
-/** provider-instances 设计：实例行保存走实例更新 RPC（字段域 = name / baseUrl / apiKey / headers / authHeader）。 */
+/** provider-instances 设计：实例行保存走实例更新 RPC（字段域 = name / apiKey；2026-12-04 修订端点/请求头出实例面）。 */
 const updateProviderInstanceSpy = vi.fn(async (_id: string, _patch: Record<string, unknown>) => ({ providerId: _id }))
 /** 显式标注返回类型：M4 场景 ⑨ 需按用例注入 results / error（类型推断会把返回值收窄成 models: never[]） */
 const discoverModelsSpy = vi.fn(async (): Promise<DiscoverModelsResponse> => ({ success: true, models: [] }))
@@ -1290,20 +1290,19 @@ describe('行级模型 Select：ctx / 策略检查透传', () => {
 })
 
 // ══ provider-instances 设计：实例行编辑体（kind='instance'）═════════════════════════════
-// 实例行与 catalog 同为「继承型」展示（类型只读 + 网关输入框），保存走实例更新 RPC；
+// 实例行与 catalog 同为「继承型」展示（类型只读），保存走实例更新 RPC；2026-12-04 设计修订：
+// 实例 = 纯凭据身份，端点 / authHeader / headers 输入整块缺席（随 provider 定义）；
 // OAuth 切换 / 模型发现 / override 编辑不提供（实例凭据只支持 API 密钥、模型清单跟随 base）。
 
 /** 实例行 fixture：后缀实例（id ≠ instanceOf），模型清单 = base 快照（无 source 标注） */
 const INSTANCE_P: ProviderInfo = {
   id: 'anthropic-2' as ProviderId,
   name: 'Anthropic-2',
-  baseUrl: 'https://gw.example.com',
   apiKeySet: true,
   authMethod: 'api_key',
   status: 'connected',
   kind: 'instance',
   instanceOf: 'anthropic' as ProviderId,
-  headers: { 'X-Test': 'v1' },
   models: [
     { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
     { id: 'claude-fable-5', name: 'Claude Fable 5' },
@@ -1311,14 +1310,15 @@ const INSTANCE_P: ProviderInfo = {
 }
 
 describe('实例行编辑体（provider-instances 设计）：保存走 updateProviderInstance', () => {
-  it('继承型展示：类型只读 + 网关输入框回填实例网关；模型清单只读（无添加入口、无 OAuth 切换、无模型发现）', async () => {
+  it('继承型展示：类型只读；端点 / authHeader / headers 输入整块缺席；模型清单只读（无添加入口、无 OAuth 切换、无模型发现）', async () => {
     wrapper = mountBody(INSTANCE_P)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="provider-edit-api-derived"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="provider-edit-endpoint"]').exists()).toBe(true)
-    const endpoint = wrapper.find<HTMLInputElement>('[data-testid="provider-edit-endpoint"]')
-    expect((endpoint.element as HTMLInputElement).value).toBe('https://gw.example.com')
+    // 2026-12-04 设计修订：端点随 provider 定义，实例编辑体无端点 / 请求头输入面
+    expect(wrapper.find('[data-testid="provider-edit-endpoint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="headers-editor"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="auth-header-switch"]').exists()).toBe(false)
     // 模型区：实例的全部模型只读呈现，徽章行数 = 模型数
     expect(wrapper.find('[data-testid="provider-models-instance"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="builtin-model-row"]')).toHaveLength(2)
@@ -1327,12 +1327,11 @@ describe('实例行编辑体（provider-instances 设计）：保存走 updatePr
     expect(wrapper.find('[data-testid="provider-instance-oauth-hint"]').exists()).toBe(true)
   })
 
-  it('改 API Key + 网关 → 保存调 updateProviderInstance（不带 models / authMethod / type），setProvider 不被调用', async () => {
+  it('改 API Key → 保存调 updateProviderInstance（只带 name / apiKey），setProvider 不被调用', async () => {
     wrapper = mountBody(INSTANCE_P)
     await flushPromises()
 
     await wrapper.find('[data-testid="provider-edit-apikey"]').setValue('sk-new-key')
-    await wrapper.find('[data-testid="provider-edit-endpoint"]').setValue('https://new-gw.example.com')
     await wrapper.find('[data-testid="provider-save-btn"]').trigger('click')
     await flushPromises()
 
@@ -1341,28 +1340,28 @@ describe('实例行编辑体（provider-instances 设计）：保存走 updatePr
     expect(id).toBe('anthropic-2')
     expect(patch).toEqual({
       name: 'Anthropic-2',
-      baseUrl: 'https://new-gw.example.com',
       apiKey: 'sk-new-key',
-      headers: { 'X-Test': 'v1' },
-      authHeader: false,
     })
     expect(setProviderSpy).not.toHaveBeenCalled()
     // 保存成功上抛 saved（wroteApiKey → 父组件走「配置完即自动启用」）
     expect(wrapper.emitted('saved')?.[0]).toEqual([{ wroteApiKey: true, quotaAutoEnabled: undefined }])
   })
 
-  it('清空网关后保存 → baseUrl 空串（runtime 归一为删键，继承 base 端点）', async () => {
+  it('仅改名称保存 → apiKey undefined（不变），载荷无端点键（端点不随实例保存）', async () => {
     wrapper = mountBody(INSTANCE_P)
     await flushPromises()
 
-    await wrapper.find('[data-testid="provider-edit-endpoint"]').setValue('')
+    await wrapper.find('[data-testid="provider-edit-name"]').setValue('Anthropic 工作号')
     await wrapper.find('[data-testid="provider-save-btn"]').trigger('click')
     await flushPromises()
 
     const [, patch] = updateProviderInstanceSpy.mock.calls[0]!
-    expect(patch.baseUrl).toBe('')
+    expect(patch.name).toBe('Anthropic 工作号')
     // 未动凭据：apiKey 为 undefined（线上 JSON 序列化后键不出现 = 不变）
     expect(patch.apiKey).toBeUndefined()
+    expect(patch.baseUrl).toBeUndefined()
+    expect(patch.headers).toBeUndefined()
+    expect(patch.authHeader).toBeUndefined()
   })
 
   it('runtime 拒绝（如 `!` 前缀凭据）→ 保存条内显示原因，不 emit saved', async () => {

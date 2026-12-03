@@ -967,7 +967,7 @@ const INSTANCE_P: ProviderInfo = {
 }
 
 describe('实例行保存（provider-instances 设计）：走 updateProviderInstance，不进 setProvider', () => {
-  it('保存 → updateProviderInstance（name / baseUrl / apiKey / headers / authHeader），setProvider 不被调用，wroteApiKey 随新 key', async () => {
+  it('保存 → updateProviderInstance（name / apiKey，2026-12-04 修订：端点与请求头随 provider 定义），setProvider 不被调用，wroteApiKey 随新 key', async () => {
     const { form } = mountForm(INSTANCE_P)
     form.draft.name = '工作号'
     form.draft.apiKey = 'sk-new'
@@ -979,34 +979,30 @@ describe('实例行保存（provider-instances 设计）：走 updateProviderIns
     expect(update).toHaveBeenCalledTimes(1)
     expect(update).toHaveBeenCalledWith('anthropic-2', {
       name: '工作号',
-      baseUrl: 'https://api.example.com',
       apiKey: 'sk-new',
-      headers: { 'X-Test': 'v1' },
-      authHeader: false,
     })
     expect(getTransport().setProvider).not.toHaveBeenCalled()
   })
 
-  it('载荷不带 type / authMethod / models（实例更新 RPC 的协议外键）', async () => {
+  it('载荷不带 baseUrl / headers / authHeader / type / authMethod / models（runtime 字段白名单拒收外键）', async () => {
     const { form, models } = mountForm(INSTANCE_P)
     // 模型清单被改动（实例行 UI 不提供模型编辑，这里只验证即便改动也不随实例保存外发）
     models.localModels.value = []
     await form.save()
 
     const patch = (getTransport().updateProviderInstance as ReturnType<typeof vi.fn>).mock.calls[0]![1] as Record<string, unknown>
-    expect(Object.keys(patch).sort()).toEqual(['apiKey', 'authHeader', 'baseUrl', 'headers', 'name'])
+    expect(Object.keys(patch).sort()).toEqual(['apiKey', 'name'])
   })
 
-  it('清除语义：清除哨兵的 apiKey 与空网关以空串发出（runtime 归一为删键），wroteApiKey=false', async () => {
+  it('清除语义：清除哨兵的 apiKey 以空串发出（runtime 归一为删键），wroteApiKey=false', async () => {
     const { form } = mountForm(INSTANCE_P)
     form.clearApiKey()
-    form.draft.baseUrl = '   '
 
     const result = await form.save()
 
     expect(result).toEqual({ ok: true, wroteApiKey: false })
     const update = getTransport().updateProviderInstance as ReturnType<typeof vi.fn>
-    expect(update.mock.calls[0]![1]).toMatchObject({ apiKey: '', baseUrl: '' })
+    expect(update.mock.calls[0]![1]).toMatchObject({ apiKey: '' })
   })
 
   it('runtime 拒绝（结构化原因）→ ok:false + actionError（save 来源）', async () => {

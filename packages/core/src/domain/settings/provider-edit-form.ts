@@ -448,18 +448,17 @@ export function createProviderEditForm(input: ProviderEditFormInputs): ProviderE
   }
 
   /**
-   * 实例行的更新载荷（config.providerInstances.update 的字段域：name / baseUrl / apiKey /
-   * headers / authHeader）。实例凭据只存实例文件、模型清单跟随 base，所以不带 type /
-   * authMethod / models——这三项只有 setProvider 才消费，发给实例更新会被协议外键校验拒绝。
-   * baseUrl 与 apiKey 的空串是「清除」（runtime 归一为删键，不落空串）；undefined = 不变。
+   * 实例行的更新载荷（config.providerInstances.update 的字段域：name / apiKey）。实例 =
+   * 纯凭据身份（2026-12-04 设计修订）：差异 = 凭据 key / 实例 id / 模型启停，端点与请求头
+   * 永远随 provider 定义——baseUrl / headers / authHeader 不进实例载荷（runtime 白名单按
+   * instance_field_invalid 拒收）。实例凭据只存实例文件、模型清单跟随 base，所以不带 type /
+   * authMethod / models——这三项只有 setProvider 才消费。apiKey 传空白串 = 清除（runtime
+   * 归一为删键，不落空串）；undefined = 不变。
    */
   function buildInstanceUpdatePayload(): Parameters<SettingsTransport['updateProviderInstance']>[1] {
     return {
       name: draft.name,
-      baseUrl: draft.baseUrl.trim(),
       apiKey: resolveApiKeyChange(),
-      headers: resolveHeadersForSave(headersBaselineForSave(), draft.headers),
-      authHeader: draft.authHeader,
     }
   }
 

@@ -24,7 +24,8 @@
         />
       </div>
 
-      <!-- 类型 + 端点（D5 派生展示，逻辑见 provider-catalog-display.ts）：catalog 类型为只读派生文案、端点为「自定义网关」可选框；custom 照旧（provider 级 api/baseUrl 是定义权威） -->
+      <!-- 类型 + 端点（D5 派生展示，逻辑见 provider-catalog-display.ts）：catalog 类型为只读派生文案、端点为「自定义网关」可选框；custom 照旧（provider 级 api/baseUrl 是定义权威）。
+           实例行无端点字段（2026-12-04 设计修订：端点随 provider 定义，实例差异 = 凭据 key / 实例 id / 模型启停），只保留类型派生只读文案 -->
       <div data-testid="provider-edit-type-field">
         <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.providerEdit.fieldType') }}<span v-if="!isInherited" class="normal-case tracking-normal">{{ t('settings.providerEdit.fieldTypeHint') }}</span></Label>
         <p v-if="isInherited" data-testid="provider-edit-api-derived" class="text-[length:var(--text-xs)] text-neutral-fg">{{ catalogApiText }}</p>
@@ -40,9 +41,11 @@
         </Select>
       </div>
 
-      <div>
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ isInherited ? t('settings.providerEdit.fieldEndpoint') : t('settings.providerEdit.fieldBaseUrl') }}</Label>
-        <template v-if="isInherited">
+      <!-- 端点 / Base URL 输入：catalog = 自定义网关可选框（写 models.json provider 级定义，合法）；
+           custom = baseUrl（定义权威）；实例行整块缺席（端点随 provider 定义，实例面无端点键） -->
+      <div v-if="!isInstance">
+        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ isCatalog ? t('settings.providerEdit.fieldEndpoint') : t('settings.providerEdit.fieldBaseUrl') }}</Label>
+        <template v-if="isCatalog">
           <Input :model-value="endpointDraft" data-testid="provider-edit-endpoint" :placeholder="t('settings.providerEdit.fieldEndpointPlaceholder')" @update:model-value="onEndpointInput" />
           <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim" data-testid="provider-edit-endpoint-hint">{{ endpointHint }}</p>
         </template>
@@ -156,8 +159,8 @@
         </Button>
       </div>
 
-      <!-- authHeader 开关 -->
-      <div class="flex items-center justify-between">
+      <!-- authHeader 开关（实例行缺席：请求头属 provider 定义层，实例载荷不带 authHeader——2026-12-04 设计修订） -->
+      <div v-if="!isInstance" class="flex items-center justify-between">
         <Label class="text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
           {{ t('settings.providerEdit.fieldAuthHeader') }}
           <span class="normal-case tracking-normal">{{ t('settings.providerEdit.authHeaderHint') }}</span>
@@ -170,8 +173,8 @@
         />
       </div>
 
-      <!-- headers 行编辑 -->
-      <div data-testid="headers-editor">
+      <!-- headers 行编辑（实例行缺席：同 authHeader，请求头不进实例面） -->
+      <div v-if="!isInstance" data-testid="headers-editor">
         <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
           {{ t('settings.providerEdit.customHeaders') }}
           <span class="normal-case tracking-normal">{{ t('settings.providerEdit.customHeadersHint') }}</span>
@@ -389,8 +392,9 @@ const { info: toastInfo, error: toastError } = useToast()
 // （追加自定义模型是 pi 原生支持的合法操作，见模板区注释）。kind 缺失当作 custom（向后兼容）。
 const isCatalog = computed(() => props.provider?.kind === 'catalog')
 // provider 实例行（provider-instances 设计）：协议 / 模型清单跟随 base，与 catalog 同为「继承型」
-// 展示（类型只读 + 网关输入框）；差别在保存走 updateProviderInstance（core form module 分流）、
-// 不提供 OAuth 切换 / 模型发现 / override 编辑。
+// 展示（类型只读）；差别在保存走 updateProviderInstance（core form module 分流）、
+// 不提供 OAuth 切换 / 模型发现 / override 编辑，且无端点 / authHeader / headers 输入
+// （2026-12-04 设计修订：实例 = 纯凭据身份，端点与请求头随 provider 定义）。
 const isInstance = computed(() => props.provider?.kind === 'instance')
 const isInherited = computed(() => isCatalog.value || isInstance.value)
 
@@ -455,9 +459,11 @@ const quota = quotaFactory?.({
 if (quota) provide(QUOTA_CONFIGURE_MODULE_KEY, quota)
 
 // catalog 展示字段（类型只读派生文案 + 端点自定义网关；设计 D5）+ 测试连接区 props 接线（M3b）
-// ——逻辑在同目录 composable（受本组件行数约束抽出；runtime 已下发派生值，此处只做展示转译）
+// ——逻辑在同目录 composable（受本组件行数约束抽出；runtime 已下发派生值，此处只做展示转译）。
+// 第 4 参传 isCatalog（非 isInherited）：端点草稿 / 网关写回只属 catalog 定义面，实例行
+// 不得经 onEndpointInput / syncBeforeSave 触碰 form.baseUrl（实例载荷无端点键）。
 const { apiText: catalogApiText, endpointDraft, endpointHint, onEndpointInput, syncBeforeSave, testDiscoverProps } =
-  useCatalogDisplay(toRef(props, 'provider'), edit, t, isInherited)
+  useCatalogDisplay(toRef(props, 'provider'), edit, t, isCatalog)
 
 // ── B-1 凭证区条件化（需 form 已就绪，故置于 useProviderEdit 之后） ──
 
