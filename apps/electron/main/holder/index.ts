@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync } from 'node:fs'
-import { createServer, type Socket } from 'node:net'
+import { createConnection, createServer, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import { createHash } from 'node:crypto'
 import { getIpcEndpoint } from '../../../../packages/runtime/src/infra/subagent-control/endpoint/index.js'
@@ -45,7 +45,6 @@ async function main(): Promise<void> {
   const endpoint = getIpcEndpoint()
   endpoint.assertAddressLength(args.socket)
   mkdirSync(dirname(args.pidFile), { recursive: true })
-  if (endpoint.leavesFileResidue) rmSync(args.socket, { force: true })
   const pidFile = new PidFileWriter(args.pidFile)
   const controller = new HolderController({ holderPid: process.pid, socketPath: args.socket,
     appVersion: process.env.TAIJI_APP_VERSION ?? 'unknown',
@@ -54,8 +53,7 @@ async function main(): Promise<void> {
     maxBufferedBytes: bufferLimit(), tree: getProcessTreeOps(), pidFile,
     onShutdownComplete: () => {
       server.close()
-      if (endpoint.leavesFileResidue) rmSync(args.socket, { force: true })
-      process.exit(process.exitCode ?? 0)
+          process.exit(process.exitCode ?? 0)
     },
   })
   let controlBuffer = ''
@@ -85,6 +83,12 @@ async function main(): Promise<void> {
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.on(signal, () => controller.shutdownBySignal())
   }
+
+  // 单实例守护（P7）：pid 文件丢失（用户删 / 回滚残留）时不能靠 unlink 换 socket 抢占——
+  // 旧 holder 仍活着且持有 pi，新 holder 把 socket 换走后旧 holder 变成连不上也收不到
+  // EOF 的残留（双 holder）。监听前先探旧地址：能连上 = 已有活 holder，本进程拒绝启动；
+  // 连不上（ECONNREFUSED / ENOENT）= 死进程遗物，删掉再监听。
+  await assertNoLiveHolder(args.socket, endpoint.leavesFileResidue)
 
   const server = createServer((socket: Socket) => {
     let pending = ''
@@ -119,6 +123,17 @@ async function main(): Promise<void> {
     process.exit(1)
   })
   server.listen(args.socket, () => controller.initialize())
+}
+
+/** 已有活监听 → 抛 HOLDER_INSTANCE_BUSY；否则清掉死进程残留地址。 */
+async function assertNoLiveHolder(socketPath: string, leavesFileResidue: boolean): Promise<void> {
+  const live = await new Promise<boolean>((resolve) => {
+    const probe = createConnection(socketPath)
+    probe.once('connect', () => { probe.destroy(); resolve(true) })
+    probe.once('error', () => { probe.destroy(); resolve(false) })
+  })
+  if (live) throw new Error('HOLDER_INSTANCE_BUSY')
+  if (leavesFileResidue) rmSync(socketPath, { force: true })
 }
 
 main().catch(error => {

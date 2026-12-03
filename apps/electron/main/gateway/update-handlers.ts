@@ -59,6 +59,7 @@ import type { UpdateErrorInfo } from '../update/types.js'
 import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
 import { writePendingUpdate, readPendingUpdate } from '../update/pending-update.js'
+import { PI_VERSION } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { getUpdateSettings, setUpdateSettings, normalizeUpdateSourcePref } from '../update/update-settings.js'
 import type { IUpdateOrchestrator, UpdateProgressCallback } from '../update/orchestrator.js'
@@ -70,6 +71,8 @@ import { classifyNetError } from '../update/net-errors.js'
 import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
 import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
+import { ensurePiRuntime } from '../update/pi-runtime-cache.js'
+import { executePiUpgradeDisposition } from '../update/pi-upgrade-disposition.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
   executeCompatRestartDisposition,
@@ -532,11 +535,39 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       }
       const { release, filePath } = preloaded
 
+
       // [SECURITY · m11] 防御纵深：install 权威源虽是 preloaded（不信任前端传入），
       // 但 preloaded 文件本身是磁盘写入侧，可能被篡改——污染的 version 会拼进下载
       // 路径与 bash 脚本单引号上下文，未校验可触发任意代码执行。与 download 路径
       // 同源白名单校验，堵「绕过 download 直改 preloaded 文件」的旁路。
       validateRelease(release)
+
+      // pi 独立升级支（B-PD9 / P17）：目标 manifest 的 piVersion 与本地已装不同且
+      // 契约判定 compatible → 只换 pi，taiji 本体不动。判定用与渡口同一份 compat
+      // 结构（缺条目 / 损坏 → 走全量重启），不在这里二次推断兼容性。
+      // 本支必须在 installUpdate 之前分流：installUpdate 会写 replacing 并 spawn 换装脚本，
+      // 一旦走到那一步 taiji 必然重启，pi-only 就名存实亡。
+      const disposition = await executePiUpgradeDisposition({
+        manifest: release.compat,
+        currentAppVersion: app.getVersion(),
+        installedPiVersion: PI_VERSION,
+        downloadPi: async (version) => { await ensurePiRuntime({ dataDir: getDataDir(), version }) },
+        restartPi: async () => {
+          // 关 holder（SIGTERM pi + 自退）后重新起 holder；runtime 重连新 holder。
+          await deps.holder?.close()
+          await deps.runtime.restartForConfigChange()
+        },
+        restartApp: async (handler) => {
+          await executeCompatRestartDisposition({
+            compat: release.compat,
+            currentVersion: app.getVersion(),
+            toVersion: release.version,
+            handler: handler ?? compatibleRestartHandler,
+            scheduleQuit: () => setImmediate(() => app.quit()),
+          })
+        },
+      })
+      if (disposition === 'pi-only') return { triggerRestart: false, version: release.version, piOnly: true }
 
       // 安装阶段 onProgress → update:progress 事件（stage='replacing'）
       const onProgress: UpdateProgressCallback = (stage, percent) => {

@@ -99,6 +99,11 @@ export function createActionsAxis(deps: ActionsAxisDeps): ActionsAxis {
           state.state.latestRelease = { ...state.state.latestRelease, version: result.version }
         }
         state.state.state = 'restarting'
+      } else if (result.piOnly) {
+        // pi 独立升级支（B-PD9）：只换 pi，taiji 本体不重启。复位到 idle 且清掉
+        // 「可升级」提示——本次 release 的 pi 部分已装好；taiji 本体版本不变。
+        state.state.state = 'idle'
+        state.state.latestRelease = null
       } else if (!state.flags.errorHandled) {
         // 未触发重启且无错误 → 复位（极少见，install 无 triggerRestart 通常伴随 error 事件）
         state.state.state = 'idle'

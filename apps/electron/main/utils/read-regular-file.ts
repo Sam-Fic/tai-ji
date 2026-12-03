@@ -10,7 +10,7 @@
  * fail-safe 分支（当全新启动、当无安装回执、当无待办标记），不抛错、不猜值。
  * 日志用固定前缀：形态异常是值得留痕的运维事实（不是常态噪音）。
  */
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, type Stats } from 'node:fs'
 
 const LOG_PREFIX = '[storage] COMPAT_UNEXPECTED_FILE_KIND'
 
@@ -21,7 +21,7 @@ export interface RegularReadOptions { // oe-exempt:20261203:framework:存储读�
   onUnexpected?: (detail: { label: string; path: string; kind: 'fifo' | 'directory' | 'other' }) => void
 }
 
-function kindOf(stats: ReturnType<typeof lstatSync>): 'fifo' | 'directory' | 'other' {
+function kindOf(stats: Stats): 'fifo' | 'directory' | 'other' {
   if (stats.isFIFO()) return 'fifo'
   if (stats.isDirectory()) return 'directory'
   return 'other'
@@ -34,7 +34,7 @@ function kindOf(stats: ReturnType<typeof lstatSync>): 'fifo' | 'directory' | 'ot
  * 启动链上没有「因为读不了而停住」这个选项。
  */
 export function readRegularFileText(file: string, options: RegularReadOptions): string | undefined {
-  let stats
+  let stats: Stats
   try {
     stats = lstatSync(file)
   } catch {

@@ -95,7 +95,11 @@ async function exportContracts(ref) {
 }
 
 async function loadDirectory(tree) {
-  const contracts = resolve(tree, CONTRACTS_PATH)
+  // 目录形态两种输入都合法：仓库根（含 packages/extension-protocol/src/contracts）与
+  // 契约目录本身（docs 的 `faces --tree <contracts dir>` / `selftest --contracts <dir>`）。
+  // 旧实现只认前者，传真实契约目录会拼出 `<dir>/packages/...` 必 ENOENT（G3-C7-7）。
+  const direct = resolve(tree, 'index.ts')
+  const contracts = existsSync(direct) ? resolve(tree) : resolve(tree, CONTRACTS_PATH)
   const files = await sourceFiles(contracts)
   if (!files.some((file) => file.endsWith('/index.ts'))) throw new Error('index missing')
   const module = await tsImport(pathToFileURL(join(contracts, 'index.ts')).href, import.meta.url)

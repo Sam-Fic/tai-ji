@@ -216,6 +216,11 @@ export interface UpdateInstallResult {
   triggerRestart: boolean
   /** 实装版本（如 '0.9.12'；读取失败等容错场景为 undefined） */
   version?: string
+  /**
+   * true = 本次只换 pi（pi 独立升级支，B-PD9）：taiji 本体不重启，pi 已重启。
+   * renderer 据此不进 restarting 态，也不显示「应用即将重启」。
+   */
+  piOnly?: boolean
 }
 
 /**
