@@ -2447,6 +2447,32 @@ else
 fi
 
 # ============================================================================
+# holder 判定器保护检查（C-proc-31）
+#   scripts/compat/probe/static-scan.mjs 是「holder 不解析 pi 协议 / 无墙钟判死」
+#   与判定器「零 pi 词汇 / 零墙钟」的唯一机器执行面（constraints C-proc-31 登记）。
+#   未挂执行点时该登记形同虚设（prune P14 实测），故按改动路径触发：
+#   scripts/compat/** 或 holder / pi 边界源码变更时跑一次静态扫描。
+#   不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+# ============================================================================
+
+COMPAT_GUARD_STAGED=$(git diff --cached --name-only -- scripts/compat/ apps/electron/main/holder/ packages/runtime/src/infra/pi/)
+if [ -n "$COMPAT_GUARD_STAGED" ]; then
+    print_section "[holder 判定器保护检查]"
+    if [ ! -f "scripts/compat/probe/static-scan.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/compat/probe/static-scan.mjs（保护检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/compat/probe/static-scan.mjs; then
+        echo -e "${RED}[ERROR] 判定器/holder 静态保护检查失败——按上方明细修正后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] holder 判定器保护检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 compat/holder 变更，跳过判定器保护检查${NC}"
+fi
+
+# ============================================================================
 # 引擎开发指南契约映射检查（docs/extensions/subagents/engine-development-guide.md §12 待建检查行落地）
 #   staged 命中指南或其映射源（errors.ts / error-codes.ts / engine-manifest.ts /
 #   contract-types.ts）或检查脚本自身时触发：scripts/check-guide-contract-projection.mjs

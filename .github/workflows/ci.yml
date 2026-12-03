@@ -521,6 +521,12 @@ jobs:
       # C-ext-31 源码级边界检查测试同批追加（bundle 门禁只查标记匹配，源码层 import
       # '@taiji/shared/paths' 回归无拦截；tmp mirror × spawnSync 直测静态/动态/多行
       # import 判定与注释、测试文件排除语义，另断言真仓当前干净，不依赖 staged 产物）。
+      # holder/判定器静态保护（C-proc-31）：pi 词汇与墙钟判死零泄漏的唯一机器面。
+      # 独立步骤并列暴露，跳过即视为失败（与下面聚合语义一致）。
+      - name: Guard - compat static scan
+        id: compat-static-scan
+        run: node scripts/compat/probe/static-scan.mjs
+
       - name: Test - scripts guards
         id: scripts-guards
         continue-on-error: true
@@ -537,6 +543,7 @@ jobs:
           if [ "${{ steps.resources-plugins.outcome }}" != "success" ]; then echo "::error title=resources-plugins::failed"; failed=1; fi
           if [ "${{ steps.builtin-ext-bundle.outcome }}" != "success" ]; then echo "::error title=builtin-ext-bundle::failed"; failed=1; fi
           if [ "${{ steps['scripts-guards'].outcome }}" != "success" ]; then echo "::error title=scripts-guards::failed"; failed=1; fi
+          if [ "${{ steps['compat-static-scan'].outcome }}" != "success" ]; then echo "::error title=compat-static-scan::failed"; failed=1; fi
           exit $failed
 
   # E2E 视觉回归（mock 层 visual-chromium）：只跑像素 diff baseline（S2 W3 交付的
