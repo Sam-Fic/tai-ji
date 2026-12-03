@@ -404,7 +404,7 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | 工具入参 `ToolDefinition.parameters` | extensions/types.d.ts:451 | `TParams extends TSchema` | **有**：pi-ai validation.js:280 `Compile + Check` | pi 自己的契约，不属本判定；佐证 typebox 在 pi 进程内可用（事实 X17） | A |
 | 工具产出 `ToolDefinition.outputSchema`（可选） | extensions/types.d.ts:462 | `TSchema` | 有则声明；结果侧是否强制校验未核实 | — | A / 未核实 |
 | RPC `get_entries` 响应 `entries: SessionEntry[]` | modes/rpc/rpc-types.d.ts:354 | TS 接口 | 无 | 落盘 custom 负载的读通道，taiji runtime 读到即裸 JSON（事实 C5 消费链） | A |
-| 下行 RPC 命令 payload（taiji → pi） | modes/rpc/rpc-types.d.ts:14（`RpcCommand` 联合，34 种 type）+ :406（`RpcExtensionUIRequest`） | TS 接口 | 无 | 本簇盘点完成：runtime 对 pi 的 17 种在用命令 type 全部落在 pi 自有联合内，taiji 自有下行类型为零；该面由 pi 版本规则（T13：版本不等 ⇒ incompatible）整体覆盖，不建单面 schema（设计文档显式不做表）；runtime 与 pi 之间新增的 holder 转发不改变 payload 内容（holder 不解析） | A（本簇盘点：`packages/runtime/src` 内 sendCommand type 字面量 17 种与 pi 联合逐项对上） |
+| 下行 RPC 命令 payload（taiji → pi） | modes/rpc/rpc-types.d.ts:14（`RpcCommand` 联合，34 种 type）+ :406（`RpcExtensionUIRequest`） | TS 接口 | 无 | 本簇盘点完成：runtime 对 pi 的 17 种在用命令 type 全部落在 pi 自有联合内，taiji 自有下行类型为零；该面不建单面 schema（设计文档显式不做表）：pi 版本契约的承载点 = C-proc-08 四包版本门禁 + `docs/pi-semantics.json` verifiedWith 探针 + manifest `piVersion` / `piAssets` 锚定（T13 已随分发解耦收窄为 pi 独立升级支，原「版本不等 ⇒ incompatible」规则退役，见「判定管线段」）；runtime 与 pi 之间新增的 holder 转发不改变 payload 内容（holder 不解析） | A（本簇盘点：`packages/runtime/src` 内 sendCommand type 字面量 17 种与 pi 联合逐项对上） |
 
 ## 挂点
 

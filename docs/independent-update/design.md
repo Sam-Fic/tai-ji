@@ -377,7 +377,7 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 | `$v` 恢复路径 | `$v` 版本化解释器已删除为判定前提（U17：判定基于真实逻辑而非版本号）；只在包含判定判 incompatible 且产品决定仍走兼容支时才启用——新读侧内嵌旧 schema 解析分支、记录带 `$v` 路由。它是非兼容发生后的处置手段，不是判定依据；本设计不实现，首次启用时登记 ADR | 否 | 第一次出现「判 incompatible 但产品决定仍走兼容支」的裁决 |
 | jsound 交叉验证 | 语义与判定器一致（`P ∧ ¬C` UNSAT）且覆盖关键词更广，但为研究原型（论据 X16）；本仓契约面全在判定器可判定子集内，自测试已与 typebox 穷举真值对拍 | 否 | 判定器自测试（B-J9）出现与穷举真值不一致 |
 | 判定器扩展到 pattern / format 的正则包含判定 | ECMA 正则含回溯引用时包含关系不可判定；本仓契约面无 pattern / format，出现即 undecidable 红灯 | 否 | 首个带 pattern / format 的契约 schema 出现（undecidable 红灯即信号） |
-| 下行 RPC 命令 payload 的 schema 化 | 本簇盘点完成：runtime 对 pi 的 RPC 命令 type 共 17 种在用（get_state / get_entries / prompt / switch_session / set_model / bash / set_thinking_level / get_session_stats / get_commands / abort_bash / steer / set_session_name / get_available_models / follow_up / get_available_thinking_levels / clear_queue / abort），全部落在 pi 自有联合 `RpcCommand`（`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-types.d.ts:14`，34 种 type）与 `RpcExtensionUIRequest`（:406）之内，taiji 自有下行类型为零；该面由 pi 版本规则（T13：版本不等 ⇒ incompatible）整体覆盖，无需单面 schema | 否 | pi 版本规则被放宽，或 taiji 首次引入自有下行 RPC 命令 type（当前为零） |
+| 下行 RPC 命令 payload 的 schema 化 | 本簇盘点完成：runtime 对 pi 的 RPC 命令 type 共 17 种在用（get_state / get_entries / prompt / switch_session / set_model / bash / set_thinking_level / get_session_stats / get_commands / abort_bash / steer / set_session_name / get_available_models / follow_up / get_available_thinking_levels / clear_queue / abort），全部落在 pi 自有联合 `RpcCommand`（`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-types.d.ts:14`，34 种 type）与 `RpcExtensionUIRequest`（:406）之内，taiji 自有下行类型为零；该面无需单面 schema（T13 已随分发解耦收窄为 pi 独立升级支，原「版本不等 ⇒ incompatible」规则退役）：pi 版本契约的承载点 = C-proc-08 四包版本门禁 + `docs/pi-semantics.json` verifiedWith 探针 + manifest `piVersion` / `piAssets` 锚定 | 否 | taiji 首次引入自有下行 RPC 命令 type（当前为零），或 pi 侧联合不再由发布组合验证覆盖 |
 | 工具产出 `details` 的 schema 化（`AgentToolResult.details`，renderer `ToolRow` 直读，事实 D4） | 按工具名键控的契约面，盘点与键名规则待做；本簇只覆盖 customType 键控的面 | 否 | 首次出现旧 pi 工具结果被新 renderer 误读的 bug |
 | 消费侧手写解析器的定理证明（LemmaScript 路线） | schema 驱动后接受集构造性等于 schema，无需证明；若选择保留手写 writer 则用穷举等价测试（契约集 ⊆ 手写接受集） | 否 | 选择保留手写 writer 且等价类规模超出可枚举范围 |
 | 兼容支在 Windows 的可用性 | Windows 运行中 exe 被锁定（事实 A12）无法原地替换：保 pi 存活与换 bundle 物理冲突，本簇不解；能力表 win32 = false（P7），兼容升级回落全量重启（B-D6 / B-D9）；解封路径 = 把 pi 二进制 + 资源 + builtin extensions 复制到 `<dataDir>/pi-runtime/<bundle 哈希>/` 运行（staged runtime cache，使 pi 不占安装目录文件锁）+ 锁文件盘点，需 Windows 真机实证。第四簇更新（P17）：解封路径随分发解耦落地——pi 二进制移出 bundle（平台 npm 包分发，落 runtime-cache），升级对 pi 运行文件零接触；CI 探针已实证 Windows 安装窗口内数据目录子进程存活（W1 / W4，A37），执行层绑定与真实升级联调仍属实现阶段验收 | 否 | 实现阶段做 Windows 真实升级联调（含执行层绑定与锁清单复核） |
@@ -387,6 +387,20 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 | GitCode release 双传（分发路线 ②） | GitCode release 附件无成熟实例（15+ 仓库探测无一带附件、换域代理 404，事实 A35）、无 gh CLI 级工具链（上传 = access_token + 华为 OBS 两步流自实现）；「国内直连」卖点已被路线 ①b 的 npmmirror 自动同步覆盖（事实 A31 / A33）；登记为 ①b 不可用时的 failover 备选 | 是（U24 初议提出 github + gitcode 双传，用户原句下半自行演进到 npm 直链：「其实更好的方案是不上传github，而是找到 npm 和 cnpm 等不同镜像平台的不同包的直接地址，可以直接拉取，同时支持国内和国外网络环境，这样更简单。」） | npmmirror 同步不可用或国内直链失效时（信号：sync API 触发后直链仍 404，或 npmjs 直连亦不可达） |
 | JS 形态分发（分发路线 ①a，上游纯 JS npm 包） | 依赖树 122 包（AWS SDK 全家桶 12 包为主体），总下载量不低于单个 Bun 二进制（45–59MB）；Bun→Node 全行为面回归（provider / OAuth / wasm / 资源目录形态全变，仅 RPC 循环实测通过，事实 A32）；登记为 ①b 不可用时的降级通道（上游 install-package.json + lock 为权威依赖清单） | 否（宿主调研候选；上游官方安装器 / 更新器走此形态） | 平台包发布链受阻时（信号：CI 发布工作流持续不可用，或上游停止发布平台二进制 / Bun 二进制在目标平台缺位） |
 | bundled 兑底（解耦后仍随安装包带一份 pi） | 违背 U24 解耦初衷（「这样就不会进我们的打包文件了」）；体积不省（安装包仍带 ~69MB）；runtime-cache 幂等下载已覆盖「本地已有版本跳过」（P18），bundle 副本与 runtime-cache 并存制造两套真值 | 否 | 首启无网投诉成为常态时（信号：用户反馈渠道在两个连续发布周期内反复出现「安装后首启卡在 pi 下载引导」类独立报告） |
+
+### 编号对照
+
+修剪阶段（prune）的攻击发现与流程内部编号的对照；本表是「登记」处置的落点，未登记的发现已在代码/测试中修复。记号 `card-NN/probe` 指向 tree-plant 缺陷检查清单编号。
+
+| 流程编号 | 来源 | 登记理由（为什么不修） | 选定读法 | 代价 | 反例 |
+|---|---|---|---|---|---|
+| card-04/P2 | holder 渡口写端隔离 | 升级脚本继承的 fd 3 是 holder stdin 写端，脚本侧可写任意 `enter-ferry`。「物理隔离即认证」只对 pi 子树成立，对脚本侧不成立；同用户信任边界内（ADR-0122 ⑩）不设防线。 | 隔离范围 = pi 子树（pi 拿不到 holder stdin 写端）；脚本侧与 main 同用户，属可信域。设计表 5 行文已改为该口径。 | 同用户恶意进程本就可直接改 pid 文件 / 连 socket，新增防线收益为零。 | 脚本被第三方代码注入并主动伪造渡口——需要先攻破升级脚本本身。 |
+| card-05/P7 | 删 pid 文件后的双 holder | 已修单实例守护（监听前探活 socket，活则拒绝启动），但「pid 文件丢失 + 旧 holder socket 已死 + pi 仍在」这一组合无第二消费者防线：holder 没有登记表可交叉验证。 | 以 socket 探活为唯一在场判据；探活失败即视为死进程遗物，清地址后启动。 | 极端组合下旧 pi 由孤儿收割（ppid=1）兜底，不在启动链上杀。 | 手工删 pid 文件、旧 holder 被 SIGKILL 且 socket 文件被删、pi 仍存活。 |
+| card-05/P10 | 路径别名矩阵 | 同一 dataDir 的尾斜杠 / symlink / 大小写变体产出不同 socket 名与缓存路径；不归一也不拒绝。 | 以 `getDataDir()` 返回值逐字拼接；不 realpath、不 case-fold。多实例隔离靠 dataDir 差异，同 dataDir 双开不支持。 | 别名形态会各起一套 holder（互不干扰，但重复下载 pi）。 | 用户用 symlink 路径启动两次同一数据目录。 |
+| card-05/P11 | dataDir 环境变量重定向 | `TAIJI_AGENT_DATA_DIR` 可把 holder socket / pid / ack FIFO / runtime-cache 整体挪走。 | 环境变量是显式配置通道（dev 实例、测试隔离都依赖它）；prod 只采信 `~/.taiji` 树内值（C-proc-26 已有准入检查）。 | 测试与生产混用会把 pi 缓存写进测试目录（隔离反而成立）。 | 恶意设置 env 指向他人目录——同用户可写即可攻击，不新增面。 |
+| card-05/P12 | 只读目录下的失败回执 | holder 监听 EACCES 只打 `listen error` 并 exit 1，缺三段式（现象→原因→下一步）。 | 失败显式（原则⑧）已满足：退出码非 0 + stderr 有路径；三段式回执是体验增强，归 TROUBLESHOOTING §44 承载。 | 用户需查日志定位；不改变失败判定。 | 只读数据目录启动。 |
+| card-06/P15 | 零出站阴性目标 | 「除 pi 下载 / 锚定外零出站」只有静态扫描，缺运行时拦截正对照 case。 | 静态扫描（static-scan）+ 判定器探针的进程内零网络实测共同覆盖；B-PD1 的真 registry 探针是阳性对照。 | 新增运行时网络拦截器会侵入 main 进程，收益不抵复杂度。 | 判定器某路径意外发起请求——需新代码引入。 |
+| card-07/G3-C7-8 | reportHash 语义 | 文档曾称 reportHash 指向落盘报告文件 sha256；实际是 canonicalJson(report) 的 sha256（与 `--out` 文件字节不同）。 | reportHash = 报告内容规范化哈希（对象键排序后 sha256），用于跨环境比对该次判定结论；文件字节哈希不作契约。 | 复核者不能直接 `shasum` 比对，需用 `judge` 复算。 | 有人按文件字节哈希校验 manifest 的 reportHash。 |
 
 ### 裁决记录
 
