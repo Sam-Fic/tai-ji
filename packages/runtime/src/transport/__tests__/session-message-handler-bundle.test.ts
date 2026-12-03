@@ -1,3 +1,159 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { SessionMessageHandler } from '../session-message-handler.js'
+import type { SessionHandlerContext } from '../session-message-handler.js'
+import { DELIVERY_PREVIEW_MAX_CHARS } from '@taiji/shared'
+import type { ClientMessage, ServerMessage } from '@taiji/shared'
+import { SessionDeliveryTopic, deliveryPreview, stripDeliveryMarkers } from '../session-delivery-topic.js'
+import { createSessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
+import type { SessionDeliveryDeps, SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
+import { MessageBus, topicOf } from '../../services/message-bus/message-bus.js'
+import type { BusClient } from '../../services/message-bus/types.js'
+import type { IManagedSessionView } from '../../services/session/types.js'
+import type { IPiEngine } from '../../services/ports/pi-engine.js'
+import type { SkillInjector, SkillInjectionResult } from '../../services/session/skill-injector.js'
+import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
+import type { EditResendOutcome } from '../../services/session/edit-resend-orchestrator.js'
+
+// 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符因外层 describe 作用域隔离。
+
+// ======================================================================
+// ← src/transport/__tests__/session-message-handler-client-uuid.test.ts
+// ======================================================================
+
+describe('session-message-handler-client-uuid', () => {
+/**
+ * 签发入口 clientUuid 形态校验单测（P-06-03 wave-2.5：runtime WS handler 边界 fail-closed，
+ * shared isMessageClientUuid 单点谓词）。
+ *
+ * 覆盖四入口的拒绝面与放行面：
+ * - session.editAndResend：畸形 clientUuid → invalid_payload，编排零调用（树操作/受理之前）
+ * - delivery.submit：畸形 clientUuid → invalid_payload，受理入口零调用
+ * - message.send：畸形 clientUuid → invalid_payload；缺省（undefined）放行（可选字段）
+ * - session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省放行（sidecar 可选键）；
+ *   合法 u- 形态放行（R2-08 wave-4：放行面与拒绝面同测，闭合过拒变异体）
+ *
+ * 不覆盖：非 string / 空串等既有 invalid_payload 分支（各 handler 原有单测已锁）；
+ * 查找入口（delivery.cancel/peek/edit/resync）与 targetId 不套谓词（ADR-0076 双 id 空间，
+ * P-06-03 分析结论——内核收养 id m- 形态会误拒，无新校验即无回归面）。
+ *
+ * Mock 边界：SessionHandlerContext 窄替身（reply/sendError 捕获 + service 桩）；不触真实
+ * 注册表与 pi。
+ *
+ * 运行：cd packages/runtime && npx vitest run src/transport/__tests__/session-message-handler-client-uuid.test.ts
+ */
+
+
+
+
+const SID = 'sess-client-uuid-guard'
+const GOOD_UUID = 'u-aaaaaaa1-1111-4111-8111-111111111111'
+const BAD_UUIDS = [
+  '../etc/passwd',
+  'u-',
+  'u-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX', // 大写 hex 非任何产生方输出
+  'u-aaaaaaa1-1111-4111-8111-1111111111', // 35 位缺段
+  'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', // 裸 uuid（session.create 幂等键空间，另一域）
+  `u-${GOOD_UUID.slice(2)}-extra`, // 超长
+]
+
+interface ErrorFrame { // oe-exempt:20261201:test:测试替身数据形状（sendError 捕获帧的单文件局部形状，非架构契约）
+  code: string
+  message: string
+  id?: string
+  details?: Record<string, unknown>
+}
+
+type Errors = ErrorFrame[]
+
+function makeHandler(service: Record<string, unknown>): { handler: SessionMessageHandler; errors: Errors; replies: { type: string; payload: Record<string, unknown> }[] } {
+  const errors: Errors = []
+  const replies: { type: string; payload: Record<string, unknown> }[] = []
+  const ctx = {
+    send: vi.fn(),
+    reply: vi.fn((_ws: unknown, _id: string | undefined, type: string, payload: Record<string, unknown>) => {
+      replies.push({ type, payload })
+    }),
+    sendError: vi.fn((_ws: unknown, code: string, message: string, id?: string, details?: Record<string, unknown>) => {
+      errors.push({ code, message, id, details })
+    }),
+    sessionService: service as unknown as SessionHandlerContext['sessionService'],
+    deliveryRegistry: {},
+  }
+  return { handler: new SessionMessageHandler(ctx as unknown as SessionHandlerContext), errors, replies }
+}
+
+async function call(handler: SessionMessageHandler, m: ClientMessage): Promise<void> {
+  await handler.handleSessionMessage(m, {} as never)
+}
+
+describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
+  it('session.editAndResend：畸形形态全闭集 → invalid_payload，编排零调用', async () => {
+    const editAndResend = vi.fn()
+    for (const bad of BAD_UUIDS) {
+      const { handler, errors } = makeHandler({ editAndResend })
+      await call(handler, { type: 'session.editAndResend', id: 'm1', payload: { sessionId: SID, targetId: GOOD_UUID, content: 'E', clientUuid: bad } } as unknown as ClientMessage)
+      expect(errors, bad).toHaveLength(1)
+      expect(errors[0]?.code, bad).toBe('invalid_payload')
+    }
+    expect(editAndResend).not.toHaveBeenCalled()
+  })
+
+  it('delivery.submit：畸形形态全闭集 → invalid_payload，受理入口零调用', async () => {
+    const sendMessage = vi.fn()
+    for (const bad of BAD_UUIDS) {
+      const { handler, errors } = makeHandler({ sendMessage })
+      await call(handler, { type: 'delivery.submit', id: 'm1', payload: { sessionId: SID, content: 'E', clientUuid: bad } } as unknown as ClientMessage)
+      expect(errors, bad).toHaveLength(1)
+      expect(errors[0]?.code, bad).toBe('invalid_payload')
+    }
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('message.send：畸形形态 → invalid_payload，受理入口零调用；缺省 clientUuid 放行', async () => {
+    const sendMessage = vi.fn(async () => ({ blocked: false, receipt: { clientUuid: GOOD_UUID, state: 'queued', lane: 'direct' } }))
+    for (const bad of BAD_UUIDS) {
+      const { handler, errors } = makeHandler({ sendMessage })
+      await call(handler, { type: 'message.send', id: 'm1', payload: { sessionId: SID, content: 'E', clientUuid: bad } } as unknown as ClientMessage)
+      expect(errors, bad).toHaveLength(1)
+      expect(errors[0]?.code, bad).toBe('invalid_payload')
+    }
+    // 可选字段：缺省 = undefined 放行（无 clientUuid 提交走内核收养发号，既有语义）
+    const okHarness = makeHandler({ sendMessage })
+    await call(okHarness.handler, { type: 'message.send', id: 'm2', payload: { sessionId: SID, content: 'E' } } as unknown as ClientMessage)
+    expect(okHarness.errors).toHaveLength(0)
+    expect(okHarness.replies).toHaveLength(1)
+    expect(sendMessage).toHaveBeenCalledWith(SID, 'E', undefined, undefined)
+  })
+
+  it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行；合法 u- 形态放行', async () => {
+    const writeSegmentsMetadata = vi.fn(async () => undefined)
+    for (const bad of BAD_UUIDS) {
+      const { handler, errors } = makeHandler({ writeSegmentsMetadata })
+      await call(handler, { type: 'session.writeSegments', id: 'm1', payload: { sessionId: SID, entry: { clientUuid: bad, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
+      expect(errors, bad).toHaveLength(1)
+      expect(errors[0]?.code, bad).toBe('invalid_payload')
+    }
+    // defer flush 链条目无 clientUuid（可选键）→ 放行
+    const okHarness = makeHandler({ writeSegmentsMetadata })
+    await call(okHarness.handler, { type: 'session.writeSegments', id: 'm2', payload: { sessionId: SID, entry: { deferEntryId: 'q-1', segments: [], timestamp: 1 } } } as unknown as ClientMessage)
+    expect(okHarness.errors).toHaveLength(0)
+    expect(okHarness.replies).toHaveLength(1)
+    // 合法 u- 形态放行（R2-08 wave-4：闭合「凡带 clientUuid 一律拒绝」的过拒变异体——
+    // 放行面与拒绝面同测，判据行删改任一方向必红）
+    const goodHarness = makeHandler({ writeSegmentsMetadata })
+    await call(goodHarness.handler, { type: 'session.writeSegments', id: 'm3', payload: { sessionId: SID, entry: { clientUuid: GOOD_UUID, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
+    expect(goodHarness.errors).toHaveLength(0)
+    expect(goodHarness.replies).toHaveLength(1)
+    expect(writeSegmentsMetadata).toHaveBeenCalledWith(SID, expect.objectContaining({ clientUuid: GOOD_UUID }))
+  })
+})
+})
+
+// ======================================================================
+// ← src/transport/__tests__/session-message-handler-delivery.test.ts
+// ======================================================================
+
+describe('session-message-handler-delivery', () => {
 /**
  * delivery.* 四 RPC + session.delivery state topic 装配测试（投递所有权内核 u3a；设计 §3.3
  * D5/D7/D9②、§3.4 错误规格表、§4 V5 断连重连重放）。
@@ -28,22 +184,18 @@
  *
  * 运行：cd packages/runtime && npx vitest run src/transport/__tests__/session-message-handler-delivery.test.ts
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { SessionMessageHandler, type SessionHandlerContext } from '../session-message-handler.js'
-import { DELIVERY_PREVIEW_MAX_CHARS } from '@taiji/shared'
-import { SessionDeliveryTopic, deliveryPreview, stripDeliveryMarkers } from '../session-delivery-topic.js'
-import {
-  createSessionDeliveryRegistry,
-  type SessionDeliveryDeps,
-  type SessionDeliveryRegistry,
-} from '../../services/session/session-delivery-registry.js'
-import { MessageBus, topicOf } from '../../services/message-bus/message-bus.js'
-import type { BusClient } from '../../services/message-bus/types.js'
-import type { IManagedSessionView } from '../../services/session/types.js'
-import type { IPiEngine } from '../../services/ports/pi-engine.js'
-import type { SkillInjector, SkillInjectionResult } from '../../services/session/skill-injector.js'
-import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
-import type { ClientMessage, ServerMessage } from '@taiji/shared'
+
+
+
+
+
+
+
+
+
+
+
+
 
 // ── 常量 / 装置 ───────────────────────────────────────────────────
 
@@ -890,3 +1042,179 @@ describe('帧 DTO 装配纯函数', () => {
 function frameUuidsOf(h: Harness): string[] {
   return frameEntries(h).map((e) => e.clientUuid)
 }
+})
+
+// ======================================================================
+// ← src/transport/__tests__/session-message-handler-edit-resend.test.ts
+// ======================================================================
+
+describe('session-message-handler-edit-resend', () => {
+/**
+ * session.editAndResend handler 的 outcome→reply/envelope 映射单测（P-07-7 wave-1 部分修复：
+ * handler 层映射面补 case——原覆盖缺口由 seam 探针 c07-handler-seam 实证形态，本套件把该
+ * 形态落成 vitest 单测进回归线；不进 acceptance 表）。
+ *
+ * 覆盖：
+ * - invalid_payload（四必填字段校验）
+ * - edit_resend_unsupported（sessionService 转发缺席防御分支）
+ * - 成功臂：reply submit 映射（frameStateOf/frameLaneOf、isCommand 透传）+ segments 快照登记
+ * - 领域失败臂七码（busy / no-mapping / extension-missing / nav-failed / pi-reclaimed /
+ *   workflow-running / content-blocked）reply 透传 + reason 短句（P-05-04）
+ * - envelope 三码：message_blocked（hook 否决）/ delivery_unsupported（内核未接线）/
+ *   edit_resend_failed（编排抛错兜底）
+ *
+ * Mock 边界：SessionHandlerContext 窄替身（reply/sendError 捕获 + sessionService.editAndResend
+ * 可控桩）；不触真实注册表与 pi（segments 登记用 attachSegments spy）。
+ *
+ * 运行：cd packages/runtime && npx vitest run src/transport/__tests__/session-message-handler-edit-resend.test.ts
+ */
+
+
+
+
+
+const SID = 'sess-edit-resend-handler'
+const TARGET = 'u-44444444-4444-4444-8444-444444444444'
+const DRAFT_UUID = 'u-55555555-5555-4555-8555-555555555555'
+
+interface Harness { // oe-exempt:20261201:test:测试 harness 参数包（单文件局部，非架构契约）
+  handler: SessionMessageHandler
+  replies: { id: string | undefined; type: string; payload: Record<string, unknown> }[]
+  errors: { code: string; message: string; id?: string; details?: Record<string, unknown> }[]
+  editAndResend: ReturnType<typeof vi.fn>
+  attachSegments: ReturnType<typeof vi.fn>
+}
+
+function makeHarness(outcome?: EditResendOutcome | Error): Harness {
+  const replies: Harness['replies'] = []
+  const errors: Harness['errors'] = []
+  const editAndResend = vi.fn(async (): Promise<EditResendOutcome> => {
+    if (outcome instanceof Error) throw outcome
+    return outcome ?? { ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'queued', lane: 'direct' } }
+  })
+  const attachSegments = vi.fn()
+  const ctx = {
+    send: vi.fn(),
+    reply: vi.fn((_ws: unknown, id: string | undefined, type: string, payload: Record<string, unknown>) => {
+      replies.push({ id, type, payload })
+    }),
+    sendError: vi.fn((_ws: unknown, code: string, message: string, id?: string, details?: Record<string, unknown>) => {
+      errors.push({ code, message, id, details })
+    }),
+    sessionService: { editAndResend } as unknown as SessionHandlerContext['sessionService'],
+    deliveryRegistry: { attachSegments },
+    nextPushId: vi.fn(() => 'push-1'),
+    broadcastSessionList: vi.fn(),
+    broadcast: vi.fn(),
+  }
+  const handler = new SessionMessageHandler(ctx as unknown as SessionHandlerContext)
+  return { handler, replies, errors, editAndResend, attachSegments }
+}
+
+function msg(payload: Record<string, unknown>, id = 'req-1'): ClientMessage {
+  return { type: 'session.editAndResend', payload, id } as unknown as ClientMessage
+}
+
+const WS = {} as never
+const BASE_PAYLOAD = { sessionId: SID, targetId: TARGET, content: '编辑后的文本', clientUuid: DRAFT_UUID }
+
+async function runEdit(h: Harness, payload: Record<string, unknown> = BASE_PAYLOAD): Promise<void> {
+  await h.handler.handleSessionMessage(msg(payload), WS)
+}
+
+describe('session.editAndResend handler：payload 校验与装配防御', () => {
+  it('缺必填字段（content 空）→ invalid_payload envelope，编排零调用', async () => {
+    const h = makeHarness()
+    await runEdit(h, { ...BASE_PAYLOAD, content: '' })
+    expect(h.replies).toHaveLength(0)
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0]?.code).toBe('invalid_payload')
+    expect(h.editAndResend).not.toHaveBeenCalled()
+  })
+
+  it('sessionService.editAndResend 缺席（最小 mock 装配）→ edit_resend_unsupported envelope', async () => {
+    const h = makeHarness()
+    ;(h.handler as unknown as { ctx: SessionHandlerContext }).ctx.sessionService.editAndResend = undefined
+    await runEdit(h)
+    expect(h.replies).toHaveLength(0)
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0]?.code).toBe('edit_resend_unsupported')
+  })
+})
+
+describe('成功臂映射', () => {
+  it('ok:true → reply edited:true + submit（frameStateOf/frameLaneOf 映射）+ segments 快照登记', async () => {
+    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'queued', lane: 'direct' } })
+    const segments = [{ type: 'text', text: '编辑后的文本' }]
+    await runEdit(h, { ...BASE_PAYLOAD, segments })
+    expect(h.errors).toHaveLength(0)
+    expect(h.replies).toHaveLength(1)
+    expect(h.replies[0]?.type).toBe('session.editAndResend')
+    expect(h.replies[0]?.payload).toEqual({
+      sessionId: SID,
+      edited: true,
+      submit: { clientUuid: DRAFT_UUID, state: 'queued', lane: 'direct' },
+    })
+    expect(h.attachSegments).toHaveBeenCalledWith(SID, DRAFT_UUID, segments)
+  })
+
+  it('isCommand 回执透传；segments 缺省零登记', async () => {
+    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true } })
+    await runEdit(h)
+    expect(h.replies[0]?.payload).toEqual({
+      sessionId: SID,
+      edited: true,
+      submit: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true },
+    })
+    expect(h.attachSegments).not.toHaveBeenCalled()
+  })
+})
+
+describe('领域失败臂（七码 reply + reason 透传）', () => {
+  const cases: Array<{ error: string; reason: string }> = [
+    { error: 'busy', reason: 'session busy (occupancy)' },
+    { error: 'no-mapping', reason: 'target not on active chain' },
+    { error: 'extension-missing', reason: 'nav command outcome: extension-missing' },
+    { error: 'nav-failed', reason: 'verify: target still on active chain' },
+    { error: 'pi-reclaimed', reason: 'ensureActive failed' },
+    { error: 'workflow-running', reason: 'session has a running workflow' },
+    { error: 'content-blocked', reason: 'edited text starts with "/" (command form rejected)' },
+  ]
+  for (const { error, reason } of cases) {
+    it(`${error} → reply edited:false（领域回执不走 envelope），reason 透传`, async () => {
+      const h = makeHarness({ ok: false, error: error as never, reason })
+      await runEdit(h)
+      expect(h.errors).toHaveLength(0)
+      expect(h.replies).toHaveLength(1)
+      expect(h.replies[0]?.type).toBe('session.editAndResend')
+      expect(h.replies[0]?.payload).toEqual({ sessionId: SID, edited: false, error, reason })
+    })
+  }
+})
+
+describe('envelope 三码（runtime 内部标记码翻译）', () => {
+  it("blocked → message_blocked envelope（hook 否决，dispatcher 已广播错误气泡）", async () => {
+    const h = makeHarness({ ok: false, error: 'blocked', reason: 'blocked by plugin hook' })
+    await runEdit(h)
+    expect(h.replies).toHaveLength(0)
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0]?.code).toBe('message_blocked')
+  })
+
+  it('kernel-unwired → delivery_unsupported envelope（组合根异常形态）', async () => {
+    const h = makeHarness({ ok: false, error: 'kernel-unwired', reason: 'delivery registry unwired' })
+    await runEdit(h)
+    expect(h.replies).toHaveLength(0)
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0]?.code).toBe('delivery_unsupported')
+  })
+
+  it('编排 throw → edit_resend_failed envelope（reportFailure 兜底）', async () => {
+    const h = makeHarness(new Error('probe: orchestrator threw'))
+    await runEdit(h)
+    expect(h.replies).toHaveLength(0)
+    expect(h.errors).toHaveLength(1)
+    expect(h.errors[0]?.code).toBe('edit_resend_failed')
+  })
+})
+})
