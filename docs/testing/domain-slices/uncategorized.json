@@ -129,7 +129,6 @@
     "packages/runtime/test/mcp-codemode-bundle.test.ts",
     "packages/runtime/test/network-proxy-stats.test.ts",
     "packages/runtime/test/quota-model-bundle.test.ts",
-    "packages/runtime/test/rpc-client-preset-args.test.ts",
     "packages/runtime/test/test-extra1.test.ts",
     "packages/runtime/test/test-extra3.test.ts",
     "packages/runtime/test/test-extra4.test.ts",
@@ -431,10 +430,6 @@
     "packages/runtime/test/quota-model-bundle.test.ts": [
       "usage",
       "provider"
-    ],
-    "packages/runtime/test/rpc-client-preset-args.test.ts": [
-      "preset",
-      "settings"
     ],
     "packages/runtime/test/contract-hardening.test.ts": [
       "plugin",

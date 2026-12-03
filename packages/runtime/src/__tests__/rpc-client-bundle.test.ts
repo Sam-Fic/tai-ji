@@ -1,9 +1,27 @@
-import { clearExitHandlers, emitPiLine, lastWrittenJson, resetRpcClientMock } from '../../test/helpers/rpc-client-mock';
+import { tmpdir } from 'node:os';
+import { KillSignalError } from '@zhushanwen/pi-rpc';
+import { clearExitHandlers, emitPiLine, emitProcError, emitProcExit, lastWrittenJson, makeKillFail, resetRpcClientMock } from '../../test/helpers/rpc-client-mock';
 import { RpcClient, type PiMessage } from '../infra/pi/rpc-client.js';
 import { fanOutSettled } from '../services/session/agent-settled-fanout.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
+
+// RT-2#6 piSessionLog.end 断言需要拿到 mock 实例：单例 mock 对象（helper 的工厂每次
+// 调用新建对象，测试侧拿不到引用）。logger 工厂取各成员并集面（createPiSessionLog 单例 +
+// writePiCrashLog / migratePiSessionLogTree / captureMemorySnapshot / isPiCrashLogEnabled /
+// EPHEMERAL_SESSION_ID_PREFIX / removeEphemeralSessionTree，覆盖 rpc-client 与
+// process-manager 的 import 面）——全文件唯一 logger mock，各成员源文件的分节声明已并入此处。
+const piSessionLogMock = vi.hoisted(() => ({ write: vi.fn(), end: vi.fn() }))
+vi.mock('../infra/logger.js', () => ({
+  createPiSessionLog: () => piSessionLogMock,
+  migratePiSessionLogTree: () => {},
+  writePiCrashLog: vi.fn(),
+  captureMemorySnapshot: () => ({ rss: 1, heapUsed: 2, heapTotal: 3, external: 4 }),
+  isPiCrashLogEnabled: () => false,
+  EPHEMERAL_SESSION_ID_PREFIX: 'ephemeral-',
+  removeEphemeralSessionTree: () => {},
+}))
 
 // ======================================================================
 // ← src/__tests__/rpc-client.test.ts
@@ -55,8 +73,7 @@ describe('rpc-client-bash', () => {
   vi.mock('../infra/pi/pi-provider-store.js', async () =>
     (await import('../../test/helpers/rpc-client-mock')).piProviderStoreModule())
 
-  vi.mock('../infra/logger.js', async () =>
-    (await import('../../test/helpers/rpc-client-mock')).loggerModule())
+  // logger mock 已并入文件顶的并集工厂（本节原 loggerModule() 声明移除，避免分节重复）
 
   // ── Tests ────────────────────────────────────────────────────────
 
@@ -210,8 +227,7 @@ describe('rpc-client-response-guard', () => {
   vi.mock('../infra/pi/pi-provider-store.js', async () =>
     (await import('../../test/helpers/rpc-client-mock')).piProviderStoreModule())
 
-  vi.mock('../infra/logger.js', async () =>
-    (await import('../../test/helpers/rpc-client-mock')).loggerModule())
+  // logger mock 已并入文件顶的并集工厂（本节原 loggerModule() 声明移除，避免分节重复）
 
   /** 等一个 macrotask，让 promise 的 settle 状态可观测（不用 fake timers——无 timer 断言需求） */
   async function nextMacrotask(): Promise<void> {
@@ -390,9 +406,429 @@ describe('fanOutSettled', () => {
     expect(warnSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('空订阅列表 → no-op 且不 warn', () => {
-    fanOutSettled(new Set(), 'sess-1')
-    expect(warnSpy).not.toHaveBeenCalled()
+    it('空订阅列表 → no-op 且不 warn', () => {
+      fanOutSettled(new Set(), 'sess-1')
+      expect(warnSpy).not.toHaveBeenCalled()
+    })
   })
-})
+});
+
+// ======================================================================
+// ← src/__tests__/rpc-client-kill-failed.test.ts
+// ======================================================================
+
+describe('rpc-client-kill-failed', () => {
+  /** EPERM 错误（Node 原生 kill 抛错形态）。 */
+  function eperm(): Error {
+    return Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  }
+
+  /** 发起一个 pending RPC（不回响应）——pending reject 断言的挂钩。返回原始 promise：
+   *  调用方不得 await 它（悬挂中），只挂断言。stdin 写是同步的，发出即可断言。 */
+  function hangOnePending(client: RpcClient): Promise<unknown> {
+    const pending: Promise<unknown> = client.bash('echo hi')
+    expect(lastWrittenJson().type).toBe('bash')
+    return pending
+  }
+
+  describe('RpcClient kill 失败语义（kill-failed 终态）', () => {
+    let client: RpcClient
+
+    beforeEach(async () => {
+      resetRpcClientMock()
+      const { RpcClient } = await import('../infra/pi/rpc-client.js')
+      client = new RpcClient({ cwd: '/project' })
+      await client.start()
+    })
+
+    afterEach(async () => {
+      try { await client.kill() } catch { /* noop */ }
+      clearExitHandlers()
+    })
+
+    it('kill EPERM → kill() reject（KillSignalError 诊断），pending 立即 reject 不悬挂', async () => {
+      const pending = hangOnePending(client)
+      // 先挂断言再触发（先例 rt2-hardening「proc error 路径 reject pending」：pending 的
+      // reject 发生在 kill() 的微任务内，事后挂接会先产生 unhandled rejection）
+      pending.catch(() => {}) // 预挂 rejection handler：reject 发生在 kill() 的微任务内，防 unhandled
+      const pendingRejected = expect(pending).rejects.toThrow('pi process kill failed')
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const restoreKillFail = makeKillFail(eperm())
+      try {
+        const killP = client.kill()
+        await expect(killP).rejects.toMatchObject({ reason: 'permission-denied', errno: 'EPERM' })
+        // kill-failed 转移驱动的 pending 收尾：错误文案带失败分型，与正常 kill 的
+        // 'pi process killed' 可区分（设计 §3.2 要点 2）
+        await expect(pending).rejects.toThrow('reason: permission-denied')
+        await pendingRejected
+        expect(errSpy.mock.calls.some((c) => String(c[0]).includes('kill failed'))).toBe(true)
+      } finally {
+        errSpy.mockRestore()
+        restoreKillFail()
+      }
+    })
+
+    it('kill-failed 后客户端不可用：sendCommand 出站拒绝', async () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const restoreKillFail = makeKillFail(eperm())
+      try {
+        await expect(client.kill()).rejects.toMatchObject({ reason: 'permission-denied' })
+        // kill-failed 是终态：进程生死不可控，客户端整体不可用
+        await expect(client.bash('echo again')).rejects.toThrow('pi process is not running')
+      } finally {
+        errSpy.mockRestore()
+        restoreKillFail()
+      }
+    })
+
+    it('kill-failed 后重复 kill → 幂等 no-op（吸收态入口短路，不重复 reject）', async () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const restoreKillFail = makeKillFail(eperm())
+      try {
+        await expect(client.kill()).rejects.toMatchObject({ reason: 'permission-denied' })
+        // 第二次 kill：吸收态幂等成功返回（destroySession 与并发清理双调场景）
+        await expect(client.kill()).resolves.toBeUndefined()
+      } finally {
+        errSpy.mockRestore()
+        restoreKillFail()
+      }
+    })
+
+    it('kill-failed 后迟到 exit：exitCallbacks 不通知（killed / kill-failed 终态抑制）+ 无双重收尾', async () => {
+      const exits: Array<[number | null, string]> = []
+      client.onExit((code, stderr) => { exits.push([code, stderr]) })
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const restoreKillFail = makeKillFail(eperm())
+      try {
+        await expect(client.kill()).rejects.toMatchObject({ reason: 'permission-denied' })
+        // 进程最终死亡（权限环境变化等）：exit 事件迟到到达
+        emitProcExit(0)
+        expect(exits).toEqual([]) // 主动杀令已下：死亡通知抑制（与 kill 成功路径同语义）
+      } finally {
+        errSpy.mockRestore()
+        restoreKillFail()
+      }
+    })
+
+    it('正常 kill 路径回归锁：成功后 exit 到达走 onExit 收尾（pending reject 文案可区分）', async () => {
+      const pending = hangOnePending(client)
+      // 先挂断言再触发（unhandled rejection 防护，同上）
+      pending.catch(() => {}) // 预挂 rejection handler：reject 发生在 kill() 的微任务内，防 unhandled
+      const pendingRejected = expect(pending).rejects.toThrow('pi process killed')
+      await client.kill() // 缺省 mock「kill 即死」：微任务内 emit exit
+      await pendingRejected
+    })
+
+    it('kill 成功路径：exit 收割落 killed 终态，exitCallbacks 不通知（与 kill-failed 同抑制语义）', async () => {
+      const exits: Array<[number | null, string]> = []
+      client.onExit((code, stderr) => { exits.push([code, stderr]) })
+      await client.kill() // 缺省 mock「kill 即死」：微任务内 emit exit，killing → killed
+      // 主动杀令收割的死亡不产生死亡通知（pending 收尾归 kill() 的 onExit rejectAll
+      // 安全网——通知抑制判据由终态词承载：exited 只从 spawned 到达）
+      expect(exits).toEqual([])
+      expect(client.exited).toBe(true) // killed 是终态：客户端不可用
+    })
+
+    it('已自然退出后再 kill → 幂等 no-op（spawned→exited 的入口短路）', async () => {
+      emitProcExit(1)
+      expect(client.exited).toBe(true)
+      await expect(client.kill()).resolves.toBeUndefined()
+    })
+  })
+
+  describe('ProcessManager.destroySession kill 失败收编（PROCESS-LEAK-RISK 活路径）', () => {
+    it('kill() reject（KillSignalError）→ catch 触发 LEAK-RISK warn，会话表清理完成，destroySession 正常返回', async () => {
+      const { ProcessManager } = await import('../infra/pi/process-manager.js')
+      const pm = new ProcessManager(tmpdir())
+      const killErr = new KillSignalError(4321, 'permission-denied', 'EPERM', undefined)
+      const fakeClient = {
+        kill: vi.fn(async () => {
+          throw killErr
+        }),
+      } as unknown as RpcClient
+      // 反射注入 processes/clientToId（private 字段经 unknown 中转，runtime/test 惯例——
+      // 先例 rpc-client-mock earlyFrameBufferOf）
+      const internals = pm as unknown as {
+        processes: Map<string, { client: RpcClient; cwd: string; createdAt: number }>
+        clientToId: Map<RpcClient, string>
+      }
+      internals.processes.set('s-kill-failed', { client: fakeClient, cwd: '/p', createdAt: Date.now() })
+      internals.clientToId.set(fakeClient, 's-kill-failed')
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        // kill 失败不炸 destroySession：会话清理照常完成，失败经 warn 上报（活路径——
+        // 修复前 kill 恒 resolve，该 catch 是死代码）
+        await expect(pm.destroySession('s-kill-failed')).resolves.toBeUndefined()
+        expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('PROCESS-LEAK-RISK'))).toBe(true)
+        expect(internals.processes.size).toBe(0)
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+  })
+});
+
+// ======================================================================
+// ← src/__tests__/rpc-client-rt2-hardening.test.ts
+// ======================================================================
+
+describe('rpc-client-rt2-hardening', () => {
+  /** 等一个 macrotask，让 promise 的 settle 状态可观测 */
+  async function nextMacrotask(): Promise<void> {
+    await new Promise((r) => setTimeout(r, 0))
+  }
+
+  /** 发起 RPC 并伪造 pi 的 response 帧（resolve / reject 都经真实 sendCommand 路径） */
+  async function respondWith(client: RpcClient, send: () => Promise<unknown>, frame: Record<string, unknown>): Promise<unknown> {
+    const p = send()
+    await Promise.resolve()
+    const sent = lastWrittenJson()
+    emitPiLine({ type: 'response', success: true, ...frame, id: sent.id })
+    return p
+  }
+
+  describe('RpcClient RT-2 加固：listener 隔离（#3b）', () => {
+    let client: RpcClient
+
+    beforeEach(async () => {
+      resetRpcClientMock()
+      piSessionLogMock.end.mockClear()
+      const { RpcClient } = await import('../infra/pi/rpc-client.js')
+      client = new RpcClient({ cwd: '/project' })
+      await client.start()
+    })
+
+    afterEach(async () => {
+      try { await client.kill() } catch { /* noop */ }
+      clearExitHandlers()
+    })
+
+    it('首个 listener 抛错不阻断后续 listener 收到本帧（隔离 + 留痕）', async () => {
+      const received: PiMessage[] = []
+      const throwing = vi.fn(() => { throw new Error('adapter boom') })
+      client.onEvent(throwing)
+      client.onEvent((msg) => { received.push(msg) })
+
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        // 修复前：listener 抛错沿 emitPiLine 调用栈同步逃逸（本行直接 throw），后续
+        // listener 丢帧且异常被 readline catch 误记「stdout parse error」
+        emitPiLine({ type: 'queue_update', steering: ['a'], followUp: [] })
+      } finally {
+        errSpy.mockRestore()
+      }
+
+      expect(throwing).toHaveBeenCalledTimes(1)
+      expect(received).toHaveLength(1)
+      expect((received[0] as { type?: string }).type).toBe('queue_update')
+    })
+
+    it('隔离日志留痕（[rpc] listener threw）', async () => {
+      client.onEvent(() => { throw new Error('boom-2') })
+      client.onEvent(() => { /* 第二 listener 收帧即返 */ })
+
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      emitPiLine({ type: 'status', status: 'idle' })
+      const logged = errSpy.mock.calls.some((c) => String(c[0]).includes('listener threw'))
+      errSpy.mockRestore()
+
+      expect(logged).toBe(true)
+    })
+  })
+
+  describe('RpcClient RT-2 加固：响应形状检查（#4）', () => {
+    let client: RpcClient
+
+    beforeEach(async () => {
+      resetRpcClientMock()
+      const { RpcClient } = await import('../infra/pi/rpc-client.js')
+      client = new RpcClient({ cwd: '/project' })
+      await client.start()
+    })
+
+    afterEach(async () => {
+      try { await client.kill() } catch { /* noop */ }
+      clearExitHandlers()
+    })
+
+    it('getCommands：data.commands 缺失 → reject malformed（不再折空数组）', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const p = client.getCommands()
+      await expect(respondWith(client, () => p, { command: 'get_commands', data: {} })).rejects.toThrow(
+        'getCommands: malformed response from pi (data.commands is not an array)',
+      )
+      warnSpy.mockRestore()
+    })
+
+    it('getCommands：data.commands 非数组 → reject malformed', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const p = client.getCommands()
+      await expect(respondWith(client, () => p, { command: 'get_commands', data: { commands: 'nope' } })).rejects.toThrow(
+        'getCommands: malformed response',
+      )
+      warnSpy.mockRestore()
+    })
+
+    it('getCommands：commands 合法空数组照常 resolve（协议异常与合法空值分流）', async () => {
+      const p = client.getCommands()
+      await expect(respondWith(client, () => p, { command: 'get_commands', data: { commands: [] } })).resolves.toEqual([])
+    })
+
+    it('getSessionStats：data 缺失 → reject malformed（不再折空对象）', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const p = client.getSessionStats()
+      // 不带 data 键的 response（pi 协议异常形态）
+      await expect(respondWith(client, () => p, { command: 'get_session_stats' })).rejects.toThrow(
+        'getSessionStats: malformed response from pi (data is not an object)',
+      )
+      warnSpy.mockRestore()
+    })
+
+    it('getSessionStats：合法 stats 对象照常 resolve', async () => {
+      const stats = { contextUsage: { tokens: null, contextWindow: 128000, percent: 0 } }
+      const p = client.getSessionStats()
+      await expect(respondWith(client, () => p, { command: 'get_session_stats', data: stats })).resolves.toEqual(stats)
+    })
+
+    // [C2 /compact 后台化] compact 形状检查三用例随 rpc-client.compact 退役（runtime 不再
+    // 直调 pi 同步 compact RPC；压缩走内部命令 → smart-context 后台管理器）。
+  })
+
+  describe('RpcClient RT-2 加固：proc error terminate 出口（#6）', () => {
+    let client: RpcClient
+
+    beforeEach(async () => {
+      resetRpcClientMock()
+      piSessionLogMock.write.mockClear()
+      piSessionLogMock.end.mockClear()
+      const { RpcClient } = await import('../infra/pi/rpc-client.js')
+      client = new RpcClient({ cwd: '/project', sessionId: 's-rt2-6' })
+      await client.start()
+    })
+
+    afterEach(async () => {
+      try { await client.kill() } catch { /* noop */ }
+      clearExitHandlers()
+    })
+
+    it('proc error（spawn ENOENT 形态，无 exit）：_exited + exitCallbacks 通知 + piSessionLog.end', async () => {
+      const exits: Array<[number | null, string]> = []
+      client.onExit((code, stderr) => { exits.push([code, stderr]) })
+      // 先写一帧 stdout，让 piSessionLog 处于「已开启」形态（end 断言有意义）
+      emitPiLine({ type: 'status', status: 'idle' })
+      expect(piSessionLogMock.write).toHaveBeenCalled()
+
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      emitProcError(new Error('spawn pi ENOENT'))
+      errSpy.mockRestore()
+
+      // 修复前：只 rejectAll——exited 不置位、exitCallbacks 永不触发（spawn 失败无 exit
+      // 事件）、piSessionLog fd 悬挂
+      expect(client.exited).toBe(true)
+      expect(exits).toHaveLength(1)
+      expect(exits[0][0]).toBeNull() // process error 路径 code = null
+      expect(piSessionLogMock.end).toHaveBeenCalled()
+    })
+
+    it('proc error 后 exit 再到场：exitCallbacks 通知恰好一次（幂等防双发）', async () => {
+      const exits: Array<[number | null, string]> = []
+      client.onExit((code, stderr) => { exits.push([code, stderr]) })
+
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      emitProcError(new Error('spawn pi ENOENT'))
+      // 运行中 error 后进程随后死亡（罕见形态）：exit 事件仍会到场
+      emitProcExit(1)
+      errSpy.mockRestore()
+
+      expect(exits).toHaveLength(1) // 先到的 error 通知生效，exit 不双发
+      expect(client.exited).toBe(true)
+    })
+
+    it('proc error 路径 reject pending RPC（不等超时）', async () => {
+      const bashPromise = client.bash('echo hi')
+      const expectation = expect(bashPromise).rejects.toThrow('pi process error: spawn pi ENOENT')
+      await nextMacrotask() // sendCommand 已写 stdin、pending 已注册
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      emitProcError(new Error('spawn pi ENOENT'))
+      errSpy.mockRestore()
+      await expectation
+    })
+  })
+});
+
+// ======================================================================
+// ← src/infra/pi/__tests__/rpc-client-disposition.test.ts
+// ======================================================================
+
+describe('rpc-client-disposition', () => {
+  async function startClient(): Promise<RpcClient> {
+    const client = new RpcClient()
+    const startP = client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    await startP
+    return client
+  }
+
+  /** 注入 prompt 响应帧（id 与最后一条请求配对，形态对齐 pi rpc-mode success 构造）。 */
+  function emitResponse(data: Record<string, unknown>): void {
+    const { id } = lastWrittenJson()
+    emitPiLine({ type: 'response', id, command: 'prompt', success: true, data })
+  }
+
+  describe('RpcClient disposition 出口挂载（B3 传递）', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      resetRpcClientMock()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      vi.spyOn(console, 'log').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    // steer/followUp 是 sendCommand 薄包装（rpc-client 直通），与 prompt 共享同一出口挂载
+    // ——参数化 (method, disposition) 单表覆盖三命令，失败消息可定位具体命令与值
+    it.each<[method: 'prompt' | 'steer' | 'followUp', disposition: string]>([
+      ['prompt', 'handled'],
+      ['prompt', 'queued'],
+      ['prompt', 'started'],
+      ['steer', 'queued'],
+      ['steer', 'handled'],
+      ['followUp', 'queued'],
+      ['followUp', 'handled'],
+    ])('%s 响应 data.disposition=%s → msg.disposition（data 原样保留）', async (method, disposition) => {
+      const client = await startClient()
+      const p = client[method]('hello')
+      emitResponse({ disposition, sessionId: 's1' })
+      const msg = await p
+      expect(msg.disposition).toBe(disposition)
+      expect(msg.data).toEqual({ disposition, sessionId: 's1' })
+      await client.kill()
+    })
+
+    it('响应无 disposition（pi 1.0.0 前 / 其余命令）：无键挂载，行为与现状一致', async () => {
+      const client = await startClient()
+      const p = client.prompt('hello')
+      emitResponse({ sessionId: 's1' })
+      const msg = await p
+      expect(msg.disposition).toBeUndefined()
+      expect(Object.prototype.hasOwnProperty.call(msg, 'disposition')).toBe(false)
+      await client.kill()
+    })
+
+    it('非法值（协议漂移）：解析 undefined + warn，不 reject 不挂键', async () => {
+      const warnSpy = vi.mocked(console.warn)
+      const client = await startClient()
+      const p = client.prompt('hello')
+      emitResponse({ disposition: 'maybe' })
+      const msg = await p
+      expect(msg.disposition).toBeUndefined()
+      expect(Object.prototype.hasOwnProperty.call(msg, 'disposition')).toBe(false)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('disposition 非法值'))
+      await client.kill()
+    })
+  })
 });

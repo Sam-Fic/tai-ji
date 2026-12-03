@@ -1,7 +1,7 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）。",
-    "generatedAt": "2026-12-03T04:58:56.545Z",
+    "generatedAt": "2026-12-03T05:32:30.761Z",
     "totalFiles": 421
   },
   "packages": {
@@ -82,7 +82,7 @@
       "src/services/__tests__/merged-catalog-three-state.test.ts",
       "src/services/__tests__/provider-catalog-refresh.test.ts",
       "src/services/__tests__/provider-config-bundle.test.ts",
-      "src/services/__tests__/provider-config-helper-route-view.test.ts",
+      "src/services/__tests__/provider-config-helper-view-bundle.test.ts",
       "src/services/__tests__/provider-extra-model-sync.test.ts",
       "src/services/__tests__/provider-extras-store.test.ts",
       "src/services/__tests__/provider-instances-service.test.ts",

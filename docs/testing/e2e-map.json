@@ -6160,26 +6160,26 @@
       "scope": [
         "scripts/probe-opendesign-catalog.mjs",
         "packages/runtime/src/services/remote-config/remote-provider-metadata.ts",
-        "packages/runtime/src/services/remote-config/__tests__/probe-opendesign-catalog.test.ts",
+        "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts",
         "scripts/probe-opendesign-catalog.d.mts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/remote-config/__tests__/probe-opendesign-catalog.test.ts"
+          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-provider-metadata.test.ts"
+          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/runtime exec vitest run src/services/remote-config/__tests__/probe-opendesign-catalog.test.ts src/services/remote-config/__tests__/remote-provider-metadata.test.ts",
+      "run": "pnpm -C packages/runtime exec vitest run src/services/remote-config/__tests__/remote-config-bundle.test.ts",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R3 态（2026-11-24 裁决：不在 GitHub Actions 跑——探测需要可用额度内的 key，且 ~100 次真实请求不适合放进 CI 的固定预算；改为本地/手动执行）。脚本 `scripts/probe-opendesign-catalog.mjs` 保留为手动工具：`OPENDESIGN_API_KEY=... node scripts/probe-opendesign-catalog.mjs` 有差异才写文件。判定语义由纯函数单测零 token 锁定（档位 map 三态 / input 模态映射 / 差异补丁形态）。运行时零探测（ADR-0190）：应用侧只消费 provider-model-metadata 域的 4h 节流拉取。"
+      "note": "R3 态（2026-11-24 裁决：不在 GitHub Actions 跑——探测需要可用额度内的 key，且 ~100 次真实请求不适合放进 CI 的固定预算；改为本地/手动执行）。脚本 `scripts/probe-opendesign-catalog.mjs` 保留为手动工具：`OPENDESIGN_API_KEY=... node scripts/probe-opendesign-catalog.mjs` 有差异才写文件。判定语义由纯函数单测零 token 锁定（档位 map 三态 / input 模态映射 / 差异补丁形态）。运行时零探测（ADR-0190）：应用侧只消费 provider-model-metadata 域的 4h 节流拉取。 [2026-12-03 remote-config 合并] 探测判定用例与模板用例已机械合并进 remote-config-bundle.test.ts（JUnit 守恒 33=33），本规则 scope/assets/run 同步指向产物。"
     },
     {
       "id": "E2E-INTEG-78",
@@ -7082,6 +7082,26 @@
       "owner": "extensions/universal/subagent-workflow",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；两条 execFile 冒烟门控；门关 21 过 2 跳、门开 23 全绿。"
+    },
+    {
+      "id": "E2E-RT-01",
+      "summary": "rpc-client args 断言族 bundle（preset-args / start-args-anchor / spawn-env 机械合并产物；默认单测层，非门控资产）",
+      "scope": [
+        "packages/runtime/test/rpc-client-args-bundle.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/rpc-client-args-bundle.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm --filter @taiji/runtime exec vitest run test/rpc-client-args-bundle.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（2026-12-03 rpc-client 族合并）：三源 spawn 参数断言同构骨架统一单工厂，JUnit 守恒 28=28；无真进程/真 IO，属默认单测层——本规则仅为防漏登记（watched root 覆盖），diff 命中即单跑 bundle。"
     }
   ]
 }
