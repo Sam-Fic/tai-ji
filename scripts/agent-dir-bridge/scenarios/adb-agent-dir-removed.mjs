@@ -65,9 +65,10 @@ export async function run(ctx) {
   try {
     // ── 1. 添加目录（同 T1） ────────────────────────────────────────
     const firstFrameDirs = await firstFrameAgentDirs(protocol)
+    // since 在 setAgentDirs 之前捕获（reply 后取会排除目标广播帧——trunk 首跑实证）
+    const sinceAdd = protocol.events.length
     const added = [...firstFrameDirs, { path: probe.dir, enabled: true, scope: 'global' }]
     await setAgentDirs(protocol, added)
-    const sinceAdd = protocol.events.length
     await waitForAgentBroadcast(protocol, (agents) => agents.some((a) => a.name === AGENT_NAME || a.id === AGENT_NAME), {
       since: sinceAdd,
       timeoutMs: 30_000,
@@ -93,13 +94,14 @@ export async function run(ctx) {
     })
 
     // ── 3. 移除：回写首帧原列表（整体覆盖） ────────────────────────
+    // since 在回写（移除）之前捕获——同款时序：移除的广播在 reply resolve 前已入 events
+    const sinceRemove = protocol.events.length
     const reply = await setAgentDirs(protocol, firstFrameDirs)
     ev.assert('B: 回写首帧原列表受理', Array.isArray(reply?.dirs), {
       channel: 'B',
       expected: 'reply dirs 为首帧原列表',
       actual: `len=${reply?.dirs?.length ?? 'n/a'} 探针在场=${(reply?.dirs ?? []).some((d) => d.path === probe.dir)}`,
     })
-    const sinceRemove = protocol.events.length
     await waitForAgentBroadcast(protocol, (agents) => !agents.some((a) => a.name === AGENT_NAME || a.id === AGENT_NAME), {
       since: sinceRemove,
       timeoutMs: 30_000,

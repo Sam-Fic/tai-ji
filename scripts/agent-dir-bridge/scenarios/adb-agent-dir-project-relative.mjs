@@ -71,6 +71,9 @@ export async function run(ctx) {
   try {
     // ── 2. 设置页写侧：首帧 dirs 原样 + 相对路径新项（project scope） ──
     const firstFrameDirs = await firstFrameAgentDirs(protocol)
+    // 写侧受理基线：config.agentDirs 广播含 probe-agents（含 preset enabled:false 项的派生视图）。
+    // since 在 setAgentDirs 之前捕获（reply 与广播是两个 ws 帧，reply 后取会排除目标帧——T1 同款）。
+    const since = protocol.events.length
     const newDirs = [...firstFrameDirs, { path: REL_DIR, enabled: true, scope: 'project' }]
     const reply = await setAgentDirs(protocol, newDirs)
     ev.assert('B: config.setAgentDirs 受理相对路径（reply 回显原值）', Array.isArray(reply?.dirs) && reply.dirs.some((d) => d.path === REL_DIR && d.scope === 'project'), {
@@ -80,7 +83,6 @@ export async function run(ctx) {
     })
 
     // 写侧受理基线：config.agentDirs 广播含 probe-agents（含 preset enabled:false 项的派生视图）
-    const since = protocol.events.length
     const dirsEvt = await protocol.waitFor(
       (e) => e.type === 'config.agentDirs' && (e.payload?.dirs ?? []).some((d) => d.path === REL_DIR),
       { since, timeoutMs: 30_000 },

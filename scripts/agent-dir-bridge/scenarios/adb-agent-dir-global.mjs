@@ -70,6 +70,10 @@ export async function run(ctx) {
   try {
     // ── 2. 设置页写侧：首帧 dirs 原样 + 新项（全局绝对路径） ────────
     const firstFrameDirs = await firstFrameAgentDirs(protocol)
+    // since 必须在 setAgentDirs 之前捕获：reply 与广播是两个 ws 帧，reply resolve 时
+    // 广播帧往往已入 events（trunk 首跑实证）——reply 后取 since 会把目标广播排除在
+    // 等待窗口外恒超时。初始推送不含探针（写入发生在本步），不会误匹配。
+    const since = protocol.events.length
     const newDirs = [...firstFrameDirs, { path: probe.dir, enabled: true, scope: 'global' }]
     const reply = await setAgentDirs(protocol, newDirs)
     ev.assert('B: config.setAgentDirs reply 回显原始入参（整体覆盖语义受理）', Array.isArray(reply?.dirs) && reply.dirs.at(-1)?.path === probe.dir, {
@@ -79,7 +83,6 @@ export async function run(ctx) {
     })
 
     // ── 3. 设置页可见基线：config.agents 广播含探针（绝对路径下可见）──
-    const since = protocol.events.length
     await waitForAgentBroadcast(protocol, (agents) => agents.some((a) => a.name === AGENT_NAME || a.id === AGENT_NAME), { since, timeoutMs: 30_000 })
     ev.assert('B: 设置页可见基线（config.agents 广播含探针 agent）', true, {
       channel: 'B',
