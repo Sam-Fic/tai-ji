@@ -678,7 +678,7 @@ describe('TaijiProviderStore', () => {
 
       // 写路径：锁冲突 fail-fast，错误附恢复指引（不静默、不接管、不等待）
       await expect(store.modify('new-entry', () => ({ quota: { enabled: true } }))).rejects.toThrow(
-        /写锁获取失败：锁被占用.*删除 .*\.lock 锁目录重试/,
+        /写锁获取失败：锁被占用.*恢复指引：稍后重试/,
       )
       // fail-fast 零写入：new-entry 未落盘，既有数据原样
       expect(store.getExtrasSync('new-entry')).toBeUndefined()
