@@ -12,7 +12,7 @@
 | 测试入口 | 运行目录任务配置 testCommand（受影响 6 包 vitest 子集；全量 `pnpm test` = scripts/run-daily-tests.mjs，package.json scripts） | 运行目录任务配置（gitignore 不入库，字段以配置为准）；package.json scripts；六包 vitest.config.ts 防线挂载与目标路径存在性（核实存档簇 2 E-1） |
 | 类型检查入口 | 各包 typecheck script（tsc/vue-tsc）+ `pnpm extensions:typecheck` | 各包 package.json typecheck 字段；根 package.json extensions:typecheck script |
 | 真机验证入口 | verify-taiji 技能（AGENTS.md 钦定唯一真机验收入口：doctor 体检、faux LLM 装配、隔离数据目录、scenario runner；实体经 workspace symlink 挂载、gitignore 不入库）；case 命令经其 runner 以显式路径驱动仓内 scenario（决策 K4：runner 接受任意 scenario 路径，resolveScenarioPath 三入口 path.resolve，:64-75） | AGENTS.md「前端调试」节；runner 形态逐行核实 = 核实存档簇 2 E-3/E-12 |
-| 登记清单 | docs/testing/e2e-map.json （pre-commit 防漏登记拦截：scripts/provider-instances/ 聚合 ≥2 资产即成资产族之家；路径写裸形态供环境盘点解析器捡出，反引号会导致 autoRoot 匹配失败） | docs/testing/e2e-map.json _meta.check；AGENTS.md「e2e 资产归宿纪律」节 |
+| 登记清单 | docs/testing/e2e-map.json、docs/testing/domain-slices/provider.json （pre-commit 防漏登记拦截：scripts/provider-instances/ 聚合 ≥2 资产即成资产族之家；路径写裸形态供环境盘点解析器捡出，反引号会导致 autoRoot 匹配失败；domain-slices 为测试-域登记 SSOT，pi-files-hygiene 枝单测登记行所在，r2 修订扩入） | docs/testing/e2e-map.json _meta.check；AGENTS.md「e2e 资产归宿纪律」节 |
 
 ## 论据三分类表
 
