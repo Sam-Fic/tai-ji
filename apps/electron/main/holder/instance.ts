@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { appendFileSync, closeSync, mkdirSync, openSync } from 'node:fs'
+import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { buildOutboundChildEnv } from '@taiji/shared'
 import type { ProcessTreeOps } from '../supervisor/process-tree/index.js'
@@ -42,6 +42,9 @@ export class HolderInstance {
     this.sessionIdValue = options.request.sessionId
     mkdirSync(dirname(options.request.sessionLogPath), { recursive: true })
     this.sessionLogFd = openSync(options.request.sessionLogPath, 'a', FILE_MODE)
+    // O_CREAT 的 mode 只在新建时生效：上一轮遗留的同名文件可能更宽（G3-C9-1）。
+    // tee 含 pi 全量原文，权限必须恒为仅属主可读写，不依赖文件旧状态。
+    try { chmodSync(options.request.sessionLogPath, FILE_MODE) } catch { /* 文件可能已被外部替换 */ }
     appendFileSync(this.sessionLogFd, `${JSON.stringify({ type: '_spawn_boundary', runtimeId: options.request.runtimeId ?? 'unknown', pid: options.request.cmd, spawnedAt: this.spawnedAt })}\n`)
     this.child = spawn(options.request.cmd, options.request.args, {
       cwd: options.request.cwd,

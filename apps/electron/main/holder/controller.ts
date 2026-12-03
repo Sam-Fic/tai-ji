@@ -47,8 +47,11 @@ export class HolderController {
     }
     this.options.pidFile.write({ holderPid: this.options.holderPid, socketPath: this.options.socketPath,
       mode: stateToMode(this.state), appVersion: this.options.appVersion,
-      piBinarySha256: this.options.piBinarySha256, mainPid: this.mainPid, expected: this.ferry?.expected,
-      ackFifo: this.ferry?.ackFifo,
+      piBinarySha256: this.options.piBinarySha256, mainPid: this.mainPid,
+      // expected / ackFifo 不落盘（G3-C8-1）：它们是 attach 的认证材料，写进同用户可读的
+      // pid 文件等于把凭据摆在门口。新 main 的 attach 身份来自 update-result.json 的
+      // 完成凭据 + 自算 pi 二进制 sha256，holder 侧只读内存里的 ferry 记录；
+      // ackFifo 路径由新 main 按固定公式推导，不需要 holder 告知。
       instances: this.snapshots().map(i => ({ instanceId: i.instanceId, sessionId: i.sessionId, pid: i.pid, attached: i.attached })) })
   }
 
