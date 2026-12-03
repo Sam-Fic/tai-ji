@@ -319,14 +319,14 @@
 
 - **差异**：POSIX Unix socket 是文件系统对象，监听后留下文件并受 104 字节路径上限约束；Windows named pipe 是内核对象，无文件残留且不受该路径上限约束。
 - **根因**：两类操作系统 IPC 对象的生命周期与寻址方式不同。
-- **判定**：`IpcEndpoint.leavesFileResidue` 决定启动探活、权限收敛与关停清扫；`assertAddressLength` 只在 Unix socket 实现执行。现有 subagent 实例地址保持含 PID 的旧公式，稳定地址由 holder 后续消费。
+- **判定**：`IpcEndpoint.leavesFileResidue` 决定启动探活、权限收敛与关停清扫；`assertAddressLength` 只在 Unix socket 实现执行。subagent 的跨重启稳定通道（subagent-control）已改用不含 PID 的固定地址；仍含 PID 的实例级地址只用于同进程生命周期内的一次性连接。holder 控制 socket 同样走稳定地址。
 - **退役条件**：出现三平台统一且无文件残留、无长度限制的 IPC 机制，并完成既有协议迁移。
 
 #### 7.11.3 换装文件锁与能力表
 
 - **差异**：Windows 运行中 exe 被文件锁阻止换装；mac 运行中 bundle 可 rename，inode 存活且路径惰性读解析新内容；Linux AppImage 挂载随主进程退出卸载，不能沿用 mac 的存活与惰性读结论。
 - **根因**：文件锁、inode 生命周期与挂载文件系统语义不同。
-- **判定**：`FsSemantics` 登记 `runningBinarySurvivesRename`、`lazyReadResolvesNewContentAfterReplace`、`fileLockBlocksReplace`、`supportsFdInheritance` 等事实；`COMPATIBLE_RESTART_CAPABILITIES` 只由 `deriveCompatRestartCapabilities(deriveFsSemantics(platform))` 派生，当前取值 darwin true / win32 false / linux false。
+- **判定**：`FsSemantics` 登记 `runningBinarySurvivesRename`、`lazyReadResolvesNewContentAfterReplace`、`fileLockBlocksReplace`、`supportsFdInheritance` 等事实；`COMPATIBLE_RESTART_CAPABILITIES` 只由 `deriveCompatRestartCapabilities(deriveFsSemantics(platform))` 派生。pi 分发解耦后新增 `piOutsideBundle=true`（三平台，CI run 46599981808 实证），派生公式改锚该单事实位，当前三平台能力表均 true；文件锁 / 挂载 / 惰性读降为升级脚本自身换装的回滚设计输入，不再约束 pi 存活。
 - **退役条件**：pi 运行文件移出 bundle 后，文件锁与挂载不再约束 pi 存活；届时按新事实位改派生公式，不手写能力表。
 
 ---

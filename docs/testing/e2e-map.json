@@ -27,12 +27,23 @@
     {
       "id": "E2E-PIDIST-01",
       "summary": "pi 平台分发：发布重打包、registry SRI、幂等缓存、首启引导与升级分流探针",
-      "scope": ["scripts/pi-dist/**"],
+      "scope": [
+        "scripts/pi-dist/**"
+      ],
       "layer": "L1",
       "assets": [
-        { "kind": "script", "ref": "scripts/pi-dist/pi-dist.mjs" },
-        { "kind": "script", "ref": "scripts/pi-dist/predownload.mjs" },
-        { "kind": "script", "ref": "scripts/pi-dist/registry-anchor.mjs" }
+        {
+          "kind": "script",
+          "ref": "scripts/pi-dist/pi-dist.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/pi-dist/predownload.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/pi-dist/registry-anchor.mjs"
+        }
       ],
       "trigger": "on-diff",
       "serial": true,
@@ -6469,6 +6480,64 @@
         "skipReason": "独立手动 workflow 按三平台 runner 承载，探针改动只提醒手动重跑，不进入现有 CI 固定环节——R2 登记"
       },
       "note": "R2 态：能力表 keepsPiAlive / piOutsideBundle 的运行层证据采集；零第三方依赖，临时目录自建自删，不触碰真实数据目录。错平台 CHECK 显式 SKIP，退出码只由 failed 决定"
+    },
+    {
+      "id": "E2E-HOLDER-02",
+      "summary": "holder 执行层真机验收：sidecar 拓扑 / 渡口存活 / 崩溃语义 12 行 / 保护行（真实 dev 实例 + faux）",
+      "scope": [
+        "apps/electron/main/holder/**",
+        "packages/runtime/src/infra/pi/holder-socket.ts",
+        "packages/runtime/src/infra/pi/holder-process.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/services/startup-reattach.ts",
+        "scripts/compat/probe/holder-live.mjs",
+        "scripts/compat/probe/lib/holder-live-core.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/holder-live.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/lib/holder-live-core.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/holder-topology.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/holder-replay.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/holder-overflow.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/holder-handshake.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/holder-stale.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/compat/probe/linux-updater-script-behavior.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/compat/probe/holder-live.mjs s9-normal-quit（其余场景串行逐个跑）",
+      "owner": "scripts/compat/probe",
+      "authority": "docs/independent-update/acceptance.md",
+      "ci": {
+        "runnable": false,
+        "skipReason": "真机独占资源：每场景起独立 dev 实例（faux + CDP + 真 holder/pi），分钟级耗时；按改动范围触发，不进 CI 固定环节——R2 登记"
+      },
+      "note": "B-H1–B-H30；真机场景必须串行空载，进程现场失败先保全日志再归因"
     }
   ]
 }
