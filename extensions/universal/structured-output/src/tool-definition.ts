@@ -6,6 +6,8 @@
  *   未声明时注入 false（D4）；非 object 根包装 {value}（P6：tool call arguments
  *   必须是 object，execute 侧对称解包））。「模型不携带 schema」从文案约束升级为
  *   结构约束——pi-ai 参数层直接按权威 schema 校验，不存在可以传错的地方（G1/G3）。
+ *   execute 前置 G3 交付门禁（subagent-bash-bg）：本进程活跃后台任务未清空 →
+ *   isError 拒绝交付并指引 bash_output/bash_kill 收敛（见 delivery-gate.ts）。
  *   description 按注册期已知的根类型条件化：object 根口径「arguments ARE the
  *   data」；非 object 根参数层实际是 {value} 包装（模型直传裸值必首调失败），
  *   文案明确告知包装契约与 value. 错误路径前缀。裸 object（D4 后只接受空对象）
@@ -23,6 +25,7 @@ import { isRecord } from "@zhushanwen/pi-ext-guards";
 import { Type } from "typebox";
 
 import { executeStructuredOutput, isObjectRootSchema } from "./execute.js";
+import { checkBackgroundTaskDeliveryGate } from "./delivery-gate.js";
 import { renderStructuredOutputResult } from "./render-result.js";
 import type { StructuredOutputRenderContext } from "./render-result.js";
 import {
@@ -165,6 +168,18 @@ export function createWorkflowToolDefinition(envSchema: string) {
 			+ "fix those fields to match this tool's parameter schema and call the tool again.",
 		parameters,
 		async execute(_toolCallId: string, params: unknown) {
+			// G3 交付门禁（subagent-bash-bg delivery-gate）：本进程活跃后台任务未清空 →
+			// 拒绝交付（isError 结果不走 throw 路径——与参数层校验失败混算会污染 F-1 归因）。
+			// 无绕过参数：交付前清空活跃任务（bash_output 收取 / bash_kill 显式放弃）是
+			// 唯一通过路径。槽缺席/已清空 → undefined 放行，D2 透传原样。
+			const gateMessage = checkBackgroundTaskDeliveryGate();
+			if (gateMessage !== undefined) {
+				return {
+					content: [{ type: "text" as const, text: gateMessage }],
+					details: undefined,
+					isError: true,
+				};
+			}
 			// D2 透传：pi-ai 参数层已按上面的 parameters（= 权威 schema）校验 + 类型矫正过
 			// arguments，execute 不做第二校验（第二校验权威是方案 A 明令禁止的形态）。
 			// 非 object 根的 {value} 解包由 executeStructuredOutput 的 workflow 分支按
