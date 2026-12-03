@@ -9,7 +9,7 @@
 //   4. 并发池满时转后台登记不被拒（开关表行 4：拒绝登记 = 标记行已打印而任务不存在 +
 //      孤儿进程——spawn 侧上限语义 = spawn 准入，非登记门）
 //
-// 用例形态判据（TEST-STRATEGY「新写测试判据」）：全部为 mock delegate + fixture pidfile
+// 用例形态判据（TEST-STRATEGY「新写测试判据」）：全部为 mock delegate + fixture 状态文件
 // 的进程内逻辑（①/② 档）；「命令进程」用本进程 pid（isPidAlive 对自身恒真，确定性
 // 存活信号，零子进程 spawn）；时间推进用 fake timers 控制 exit-watch tick，无真实等待窗口。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -101,12 +101,12 @@ function resultText(result: unknown): string {
 }
 
 /** 从包装命令串解析三文件路径组（bash-tool prepareForegroundWrap 协议形态）。 */
-function parseWrapped(command: string): { taskId: string; log: string; pidfile: string; cmdSh: string } {
+function parseWrapped(command: string): { taskId: string; log: string; statePath: string; cmdSh: string } {
 	const m = command.match(
-		/^'[^']+' --idle (\d+) --task-id (bt-\d+-[a-z0-9]{6}) --log '([^']+)' --pidfile '([^']+)' -- '([^']+)'$/,
+		/^'[^']+' --idle (\d+) --task-id (bt-\d+-[a-z0-9]{6}) --log '([^']+)' --state-file '([^']+)' -- '([^']+)'$/,
 	);
 	if (!m) throw new Error(`not a wrapped command: ${command}`);
-	return { taskId: m[2]!, log: m[3]!, pidfile: m[4]!, cmdSh: m[5]! };
+	return { taskId: m[2]!, log: m[3]!, statePath: m[4]!, cmdSh: m[5]! };
 }
 
 /** 真 wrapper 标记行形态（bin/taiji-fg-wrap 退出 printf 同款，含 {task_id:"<id>"} 同现段）。 */
@@ -119,9 +119,9 @@ function wrapperMarkerLine(taskId: string, logPath: string): string {
 }
 
 /**
- * 模拟 wrapper 静默满 idleSec 转后台：真跑 fixture（bash -c 写 pidfile/log，引号解析
+ * 模拟 wrapper 静默满 idleSec 转后台：真跑 fixture（bash -c 写状态文件/log，引号解析
  * 全真），命令进程用本进程 pid（isPidAlive 对自身恒真——确定性存活信号，零长驻子进程），
- * 返回文本携带 wrapper 标记行。C04-F1：wrapper 打印标记行的同一分支写 pidfile
+ * 返回文本携带 wrapper 标记行。C04-F1：wrapper 打印标记行的同一分支写状态文件
  * converted 位——fixture 同步双写（与 bin/taiji-fg-wrap 的 B3 分支同形），父侧判据源
  * 是该位而非 stdout 文本。
  */
@@ -130,7 +130,7 @@ function officialSimulatesIdleConversion(): void {
 		expect(args.command).toContain(resolveFgWrapScriptPath());
 		const p = parseWrapped(args.command);
 		writeFileSync(
-			p.pidfile,
+			p.statePath,
 			`${JSON.stringify({ pid: process.pid, pidStartTimeSec: Math.floor(Date.now() / 1000), converted: true })}\n`,
 			"utf8",
 		);

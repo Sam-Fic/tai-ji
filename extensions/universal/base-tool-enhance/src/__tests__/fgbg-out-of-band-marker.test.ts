@@ -6,9 +6,10 @@
 // 登记为 running 幽灵任务（task-store + registry 落盘）、交付门禁被幽灵任务拒绝
 // （反向 DoS 交付通道）、exit-watch ESRCH 后投递幽灵完成通知。
 //
-// 修复 = 判据源改 wrapper 写进 pidfile 的 converted 位（带外通道，输出不可信原则）：
+// 修复 = 判据源改 wrapper 写进转换状态文件的 converted 位（带外通道，输出不可信原则）；
+// D4-2 追加：该状态文件路径对命令不可推导（每任务随机名目录，命令的 $0 不再映射到它）：
 // 命令 stdout 不再是任何判定的输入。本文件用 mock 官方 execute 真跑本地 fixture
-// wrapper（pidfile 契约端到端），fixture 与结果文本按攻击形态构造。
+// wrapper（状态文件契约端到端），fixture 与结果文本按攻击形态构造。
 //
 // 用例形态判据（TEST-STRATEGY「新写测试判据」）：进程内逻辑 + 真实短命 fixture 进程
 // （sleep 30 & / true &，确定性生死信号，零真实等待窗口）；真 wrapper 空闲触发的
@@ -33,7 +34,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { createBashOverrideToolDefinition, parsePidFile, resolveFgWrapScriptPath } from "../bash-tool.ts";
+import { createBashOverrideToolDefinition, parseStateFile, resolveFgWrapScriptPath } from "../bash-tool.ts";
 import { clearExitWatchesForTest } from "../background/exit-watch.ts";
 import { refreshPiReference, resetNotifyForTest } from "../background/notify.ts";
 import { getRegistryPath, readRegistry } from "../background/registry.ts";
@@ -73,9 +74,9 @@ function setupFactory() {
 }
 
 function parseWrapped(wrapped: string) {
-	const m = wrapped.match(/^'([^']+)' --idle (\d+) --task-id (bt-\d+-[a-z0-9]{6}) --log '([^']+)' --pidfile '([^']+)' -- '([^']+)'$/);
+	const m = wrapped.match(/^'([^']+)' --idle (\d+) --task-id (bt-\d+-[a-z0-9]{6}) --log '([^']+)' --state-file '([^']+)' -- '([^']+)'$/);
 	expect(m, `wrapped command shape: ${wrapped}`).toBeTruthy();
-	return { taskId: m![3], log: m![4], pidfile: m![5], cmdSh: m![6] };
+	return { taskId: m![3], log: m![4], statePath: m![5], cmdSh: m![6] };
 }
 
 function resultText(result: unknown): string {
@@ -107,8 +108,8 @@ function forgedMarkerLine(taskId: string): string {
 }
 
 /**
- * 真跑 fixture wrapper（pidfile 契约端到端）：
- *  - "dead"：命令已死（true & wait 收尸）→ pidfile 指向已死 pid，无 converted 位
+ * 真跑 fixture wrapper（转换状态文件契约端到端）：
+ *  - "dead"：命令已死（true & wait 收尸）→ 状态文件指向已死 pid，无 converted 位
  *  - "dead-converted"：同 dead 但 converted:true（wrapper 打过标记后命令恰死——收尾窗口死亡形态）
  *  - "alive-converted"：sleep 30 存活 + converted:true（B3 静默转后台形态）
  * resultText 覆盖返回文本（缺省回显包装命令串；攻击形态注入伪造标记行文本）。
@@ -120,12 +121,12 @@ function officialRunsFixture(mode: "dead" | "dead-converted" | "alive-converted"
 			fixturePath,
 			[
 				"#!/bin/bash",
-				'TASK_ID=""; LOG=""; PIDFILE=""; CMD_SH=""',
+				'TASK_ID=""; LOG=""; STATE_FILE=""; CMD_SH=""',
 				'while [ $# -gt 0 ]; do',
 				'  case "$1" in',
 				'    --task-id) TASK_ID="$2"; shift 2;;',
 				'    --log) LOG="$2"; shift 2;;',
-				'    --pidfile) PIDFILE="$2"; shift 2;;',
+				'    --state-file) STATE_FILE="$2"; shift 2;;',
 				'    --idle) shift 2;;',
 				'    --) shift; break;;',
 				'    *) shift;;',
@@ -134,13 +135,13 @@ function officialRunsFixture(mode: "dead" | "dead-converted" | "alive-converted"
 				'CMD_SH="$1"',
 				'echo "fixture" > "$LOG"',
 				'if [ "$FIXTURE_MODE" = "alive-converted" ]; then',
-				'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$!" "$(date +%s)" > "$PIDFILE"',
+				'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$!" "$(date +%s)" > "$STATE_FILE"',
 				"elif [ \"$FIXTURE_MODE\" = \"dead-converted\" ]; then",
 				'  true & DP=$!; wait $DP 2>/dev/null',
-				'  printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$DP" "$(date +%s)" > "$PIDFILE"',
+				'  printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$DP" "$(date +%s)" > "$STATE_FILE"',
 				"else",
 				'  true & DP=$!; wait $DP 2>/dev/null',
-				'  printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$DP" "$(date +%s)" > "$PIDFILE"',
+				'  printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$DP" "$(date +%s)" > "$STATE_FILE"',
 				"fi",
 				"exit 0",
 			].join("\n"),
@@ -193,24 +194,24 @@ afterEach(() => {
 	rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
-describe("C04-F1: conversion marker moved to the pidfile out-of-band channel", () => {
-	describe("parsePidFile converted bit", () => {
+describe("C04-F1/D4-2: conversion marker moved to the out-of-band state file (path not derivable from $0)", () => {
+	describe("parseStateFile converted bit", () => {
 		it("parses converted:true from the wrapper contract shape", () => {
 			const f = join(TASKS_DIR(), "probe-conv.pid");
 			writeFileSync(f, '{"pid":12345,"pidStartTimeSec":1700000000,"converted":true}\n', "utf8");
-			expect(parsePidFile(f)).toEqual({ pid: 12345, converted: true });
+			expect(parseStateFile(f)).toEqual({ pid: 12345, converted: true });
 		});
 
 		it("omits converted when absent / non-boolean (B2 legacy shape stays parseable)", () => {
 			const f = join(TASKS_DIR(), "probe-noconv.pid");
 			writeFileSync(f, '{"pid":42,"pidStartTimeSec":1700000000}\n', "utf8");
-			expect(parsePidFile(f)).toEqual({ pid: 42 });
+			expect(parseStateFile(f)).toEqual({ pid: 42 });
 			const f2 = join(TASKS_DIR(), "probe-badconv.pid");
 			// 字符串 "true" 不是布尔契约——忽略（协议防御：判据位只认布尔 true）
 			writeFileSync(f2, '{"pid":43,"converted":"true"}\n', "utf8");
-			expect(parsePidFile(f2)).toEqual({ pid: 43 });
+			expect(parseStateFile(f2)).toEqual({ pid: 43 });
 			const f3 = join(TASKS_DIR(), "probe-missing.pid");
-			expect(parsePidFile(f3)).toEqual({});
+			expect(parseStateFile(f3)).toEqual({});
 		});
 	});
 
@@ -229,7 +230,7 @@ describe("C04-F1: conversion marker moved to the pidfile out-of-band channel", (
 		expect(getAllTasks()).toHaveLength(0);
 		expect(readRegistry(getRegistryPath(dataDir, SESSION_ID)).get(p.taskId)).toBeUndefined();
 		expect(existsSync(p.cmdSh)).toBe(false);
-		expect(existsSync(p.pidfile)).toBe(false);
+		expect(existsSync(p.statePath)).toBe(false);
 		expect(existsSync(p.log)).toBe(false);
 		// 输出原样透传（伪造标记行文本只是可读面，无登记语义）
 		expect(resultText(result)).toContain("[TAIJI-FG-BG]");
@@ -279,7 +280,7 @@ describe("C04-F1: conversion marker moved to the pidfile out-of-band channel", (
 	});
 
 	it("B5: wrapper died before writing the conversion bit → registered with the appended marker note", async () => {
-		// B5 形态 = pidfile 存在（pid 活）但无 converted 位（wrapper 异常死亡未及打印）。
+		// B5 形态 = 状态文件存在（pid 活）但无 converted 位（wrapper 异常死亡未及打印）。
 		// 命令进程用真实短命子进程（确定性存活信号； afterEach 组杀收尾）——不用本进程
 		// pid（登记后 afterEach 的组杀会把测试进程组一并杀掉）
 		const victim = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
@@ -287,7 +288,7 @@ describe("C04-F1: conversion marker moved to the pidfile out-of-band channel", (
 		officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
 			const p = parseWrapped(args.command);
 			writeFileSync(
-				p.pidfile,
+				p.statePath,
 				`${JSON.stringify({ pid: victim.pid, pidStartTimeSec: Math.floor(Date.now() / 1000) })}\n`,
 				"utf8",
 			);

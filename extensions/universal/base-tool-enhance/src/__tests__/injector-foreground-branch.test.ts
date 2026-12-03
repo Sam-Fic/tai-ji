@@ -2,7 +2,7 @@
 // M1，矩阵 A 判定 / 包装命令构造 / 收尾 pid 判定 / registerConvertedTask 三步登记）。
 //
 // 包装脚本集成 mock：真 wrapper（bin/taiji-fg-wrap）由 u-wrapper 并行交付，本文件用本地
-// fixture bash 脚本模拟其 pidfile 契约（officialExecute mock 真跑 fixture——包装命令串
+// fixture bash 脚本模拟其状态文件契约（officialExecute mock 真跑 fixture——包装命令串
 // 经真实 shell 解析，引号/空格路径一并覆盖），D3 真机验收做真集成。
 //
 // 断言覆盖：矩阵 A 七格分流（A5 构造包装命令串含全部参数 / A3/A4 不包装 / A7 win32
@@ -10,9 +10,10 @@
 // 三文件删除）；B5 补标记 + B3 已打印不重复补；registerConvertedTask 三步落点 + 池满
 // 登记不拒 + countActiveTasks 计入（#11）+ 超时启用接线（armBackgroundTimeout）。
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as path from "node:path";
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INTEGRATION_TESTS_ENABLED } from "../../../../../test-guard/integration-gate.ts";
@@ -34,7 +35,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import {
 	createBashOverrideToolDefinition,
-	parsePidFile,
+	parseStateFile,
+	prepareWrapFiles,
 	registerConvertedTask,
 	resolveFgWrapScriptPath,
 } from "../bash-tool.ts";
@@ -47,21 +49,26 @@ import type { BackgroundTask } from "../background/types.ts";
 const DATA_DIR = mkdtempSync(join(tmpdir(), "bte-injector-"));
 const SESSION_ID = "sess-injector";
 const TASKS_DIR = dirname(getRegistryPath(DATA_DIR, SESSION_ID));
+
+/** 正则字面量转义（tmp 路径含 `.` 等字符，直接拼进 RegExp 会漂移）。 */
+function escapeRegExp(text: string): string {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 const FIXTURE_PATH = join(DATA_DIR, "fixture-fg-wrap.sh");
 
-// fixture：模拟 taiji-fg-wrap 的 pidfile 契约（§5 部件 1 子集——写 pidfile / 日志、按
+// fixture：模拟 taiji-fg-wrap 的状态文件契约（§5 部件 1 子集——写状态文件 / 日志、按
 // FIXTURE_MODE 决定命令进程死活；alive 模式 sleep reparent 存活 = B5 兜底形态）
 writeFileSync(
 	FIXTURE_PATH,
 	[
 		"#!/bin/bash",
-		"# fixture wrapper: simulates taiji-fg-wrap pidfile contract (u-wrapper delivered in parallel)",
-		'TASK_ID=""; LOG=""; PIDFILE=""; CMD_SH=""',
+		"# fixture wrapper: simulates taiji-fg-wrap state-file contract (u-wrapper delivered in parallel)",
+		'TASK_ID=""; LOG=""; STATE_FILE=""; CMD_SH=""',
 		'while [ $# -gt 0 ]; do',
 		'  case "$1" in',
 		'    --task-id) TASK_ID="$2"; shift 2;;',
 		'    --log) LOG="$2"; shift 2;;',
-		'    --pidfile) PIDFILE="$2"; shift 2;;',
+		'    --state-file) STATE_FILE="$2"; shift 2;;',
 		'    --idle) shift 2;;',
 		'    --) shift; break;;',
 		'    *) shift;;',
@@ -70,15 +77,15 @@ writeFileSync(
 		'CMD_SH="$1"',
 		'echo "fixture wrapper: $CMD_SH" > "$LOG"',
 		'if [ "$FIXTURE_MODE" = "alive" ]; then',
-		'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$!" "$(date +%s)" > "$PIDFILE"',
+		'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$!" "$(date +%s)" > "$STATE_FILE"',
 		'elif [ "$FIXTURE_MODE" = "alive-converted" ]; then',
-		'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$!" "$(date +%s)" > "$PIDFILE"',
+		'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$!" "$(date +%s)" > "$STATE_FILE"',
 		'elif [ "$FIXTURE_MODE" = "dead-converted" ]; then',
 		'  true & DP=$!; wait $DP 2>/dev/null',
-		'  printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$DP" "$(date +%s)" > "$PIDFILE"',
+		'  printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$DP" "$(date +%s)" > "$STATE_FILE"',
 		'else',
 		'  true & DP=$!; wait $DP 2>/dev/null',
-		'  printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$DP" "$(date +%s)" > "$PIDFILE"',
+		'  printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$DP" "$(date +%s)" > "$STATE_FILE"',
 		'fi',
 	].join("\n"),
 	{ mode: 0o755 },
@@ -136,7 +143,7 @@ function officialPassthrough(): void {
 function officialPassthroughWithCapture(): { captured: () => { wrapped: string; cmdShContent: string | null } | undefined } {
 	let captured: { wrapped: string; cmdShContent: string | null } | undefined;
 	officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
-		const m = args.command.match(/^'([^']+)' --idle \d+ --task-id bt-\d+-[a-z0-9]{6} --log '[^']+' --pidfile '[^']+' -- '([^']+)'$/);
+		const m = args.command.match(/^'([^']+)' --idle \d+ --task-id bt-\d+-[a-z0-9]{6} --log '[^']+' --state-file '[^']+' -- '([^']+)'$/);
 		let cmdShContent: string | null = null;
 		if (m) {
 			try {
@@ -153,8 +160,8 @@ function officialPassthroughWithCapture(): { captured: () => { wrapped: string; 
 
 /**
  * 真实 wrapper 标记行形态（bin/taiji-fg-wrap 退出 printf 同款）：模型可读面的载体
- * 必须含 `{task_id:"<id>"}` 同现段。C04-F1 后该文本只是可读面（收尾判据源 = pidfile
- * converted 位），本 helper 用于构造「wrapper 已打印标记行」的 B3/收尾窗口死亡形态。
+ * 必须含 `{task_id:"<id>"}` 同现段。C04-F1 后该文本只是可读面（收尾判据源 = 转换状态
+ * 文件的 converted 位），本 helper 用于构造「wrapper 已打印标记行」的 B3/收尾窗口死亡形态。
  */
 function wrapperMarkerLine(taskId: string): string {
 	return (
@@ -164,7 +171,7 @@ function wrapperMarkerLine(taskId: string): string {
 	);
 }
 
-/** 官方 execute 真跑 fixture 模拟 wrapper（收尾判定用，pidfile 契约端到端）。文本缺省回显包装命令串；函数形态按本次 taskId 构造（标记行 fixture 须携带真实 task_id）。 */
+/** 官方 execute 真跑 fixture 模拟 wrapper（收尾判定用，状态文件契约端到端）。文本缺省回显包装命令串；函数形态按本次 taskId 构造（标记行 fixture 须携带真实 task_id）。 */
 function officialRunsFixture(mode: "alive" | "dead" | "alive-converted" | "dead-converted", resultTextOverride?: string | ((taskId: string) => string)): void {
 	officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
 		expect(args.command).toContain(resolveFgWrapScriptPath());
@@ -215,7 +222,7 @@ async function executeBash(command: string, extra: Record<string, unknown> = {},
 /** 包装命令串解析（shQuote 单引号形态，正则安全——tmp 路径无单引号）。 */
 function parseWrapped(wrapped: string) {
 	const m = wrapped.match(
-		/^'([^']+)' --idle (\d+) --task-id (bt-\d+-[a-z0-9]{6}) --log '([^']+)' --pidfile '([^']+)' -- '([^']+)'$/,
+		/^'([^']+)' --idle (\d+) --task-id (bt-\d+-[a-z0-9]{6}) --log '([^']+)' --state-file '([^']+)' -- '([^']+)'$/,
 	);
 	expect(m, `wrapped command shape: ${wrapped}`).toBeTruthy();
 	return {
@@ -223,7 +230,7 @@ function parseWrapped(wrapped: string) {
 		idle: m![2],
 		taskId: m![3],
 		log: m![4],
-		pidfile: m![5],
+		statePath: m![5],
 		cmdSh: m![6],
 	};
 }
@@ -294,16 +301,20 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("matrix A routing (§3.2)", () => {
 		expect(p.idle).toBe("600"); // idleBackgroundSec 默认（u-config-doc 交付）
 		expect(p.taskId).toMatch(/^bt-\d+-[a-z0-9]{6}$/); // generateTaskId 同款形态
 		expect(p.log).toBe(join(TASKS_DIR, `${p.taskId}.log`));
-		expect(p.pidfile).toBe(join(TASKS_DIR, `${p.taskId}.pid`));
+		// D4-2：状态文件落每任务随机名目录，路径与 taskId / cmd.sh 无推导关系（不可由 $0 映射）
+		expect(dirname(p.statePath)).toMatch(new RegExp(`^${escapeRegExp(TASKS_DIR)}/\\.fg-wrap-state-[0-9a-f]{16}$`));
+		expect(p.statePath).not.toBe(join(TASKS_DIR, `${p.taskId}.pid`));
+		expect(p.statePath).not.toContain(p.taskId);
 		expect(p.cmdSh).toBe(join(TASKS_DIR, `${p.taskId}.sh`));
 		// cmd.sh = 命令原文零转义（官方执行期间落盘态，mock 内捕获）
 		expect(captured()?.wrapped).toBe(wrapped.command);
 		expect(captured()?.cmdShContent).toBe("echo hi && grep -r foo .\n");
 		// 包装执行 timeout 缺省（官方无超时语义；转后台后超时归 armBackgroundTimeout）
 		expect(wrapped.timeout).toBeUndefined();
-		// passthrough 不写 pidfile → 收尾走 B2 清理（无残留）
+		// passthrough 不写状态文件 → 收尾走 B2 清理（无残留，含随机名状态目录）
 		expect(existsSync(p.cmdSh)).toBe(false);
-		expect(existsSync(p.pidfile)).toBe(false);
+		expect(existsSync(p.statePath)).toBe(false);
+		expect(existsSync(dirname(p.statePath))).toBe(false);
 		expect(existsSync(p.log)).toBe(false);
 		expect(getAllTasks()).toHaveLength(0);
 		expect(resultText(result)).toContain("ran:"); // 结果透传
@@ -353,18 +364,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("matrix A routing (§3.2)", () => {
 		expect(getAllTasks()).toHaveLength(0);
 	});
 
-	it("A6: subagent process → native execution (no wrap, no registration)", async () => {
+	it("A6: subagent process → same idle-wrap semantics as main process (idle 排除项已退役)", async () => {
 		isSubagentEnv(true);
 
 		await executeBash("sleep 30");
 
-		expect(officialExecuteMock).toHaveBeenCalledWith(
-			"call-x",
-			{ command: "sleep 30", timeout: undefined },
-			undefined,
-			undefined,
-			expect.anything(),
-		);
+		// subagent-bash-bg 裁决（tests/bash-tool.test.ts 同款断言）：subagent 形态无超时
+		// 白名单未命中 → A5 包装（不再三元短路官方原生）；收尾无状态文件 → B2 零登记
+		const wrapped = officialExecuteMock.mock.calls[0]![1] as { command: string; timeout: undefined };
+		expect(wrapped.command).toContain("taiji-fg-wrap");
+		expect(wrapped.command).toContain("--idle 600");
+		expect(wrapped.timeout).toBeUndefined();
 		expect(getAllTasks()).toHaveLength(0);
 	});
 
@@ -395,37 +405,84 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("matrix A routing (§3.2)", () => {
 	});
 });
 
+// ──────────────────── D4-2：状态文件路径对命令不可推导 ────────────────────
+//
+// 修复前的伪造面：cmd.sh 与判据文件同目录同名（<taskId>.sh → <taskId>.pid），命令一条
+// `${0%.sh}.pid` 算术即得判据文件，覆写成 {"pid":<活>,"converted":true} 即伪造转换承诺
+// （幽灵任务 + 交付门禁持续拒绝）。本组钉住「路径不可推导」这条结构性质——与运行时行为
+// 无关（行为面由 fgbg-out-of-band-marker 与 d4-pidfile-overwrite 探针覆盖）。
+describe("D4-2: wrap state file path is not derivable from the command's $0", () => {
+	it("state file lives in a random-name dir unrelated to taskId / cmd.sh", () => {
+		const files = prepareWrapFiles("echo hi", DATA_DIR, SESSION_ID);
+		try {
+			expect(path.basename(files.cmdShPath)).toBe(`${files.taskId}.sh`);
+			// ① 目录名随机（16 hex），不含 taskId
+			expect(path.basename(files.stateDir)).toMatch(/^\.fg-wrap-state-[0-9a-f]{16}$/);
+			expect(files.stateDir).not.toContain(files.taskId);
+			// ② 命令可推导的三条候选路径都不是判据源（$0 改名 / $0 换扩展名 / 目录直拼）
+			const derivable = [
+				files.cmdShPath.replace(/\.sh$/, ".pid"),
+				path.join(path.dirname(files.cmdShPath), `${files.taskId}.pid`),
+				path.join(path.dirname(files.cmdShPath), `${files.taskId}.state.json`),
+			];
+			for (const candidate of derivable) expect(files.statePath).not.toBe(candidate);
+			// ③ 判据源确实在随机目录里，且目录已创建（wrapper 直接写，不自己拼路径）
+			expect(path.dirname(files.statePath)).toBe(files.stateDir);
+			expect(existsSync(files.stateDir)).toBe(true);
+		} finally {
+			rmSync(files.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+			rmSync(files.cmdShPath, { force: true });
+			rmSync(files.logFile, { force: true });
+		}
+	});
+
+	it("two consecutive wraps get distinct random dirs (no derivable naming pattern)", () => {
+		const a = prepareWrapFiles("echo a", DATA_DIR, SESSION_ID);
+		const b = prepareWrapFiles("echo b", DATA_DIR, SESSION_ID);
+		try {
+			expect(a.stateDir).not.toBe(b.stateDir);
+			expect(path.basename(a.stateDir)).not.toBe(path.basename(b.stateDir));
+		} finally {
+			for (const f of [a, b]) {
+				rmSync(f.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+				rmSync(f.cmdShPath, { force: true });
+				rmSync(f.logFile, { force: true });
+			}
+		}
+	});
+});
+
 // ──────────────────── 收尾 pid 判定两分支（断言 #4）────────────────────
 
-describe.skipIf(!INTEGRATION_TESTS_ENABLED)("parsePidFile (wrapper pidfile protocol read side)", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)("parseStateFile (wrapper state-file protocol read side)", () => {
 	it("parses the taiji-fg-wrap JSON contract; consumes pid only (pidStartTimeSec is a wall-clock approximation, never registered)", () => {
 		const f = join(DATA_DIR, "probe-json.pid");
 		writeFileSync(f, '{"pid":12345,"pidStartTimeSec":1700000000}\n', "utf8");
-		expect(parsePidFile(f)).toEqual({ pid: 12345 });
+		expect(parseStateFile(f)).toEqual({ pid: 12345 });
 	});
 
 	it("tolerates missing pidStartTimeSec and rejects invalid fields", () => {
 		const f2 = join(DATA_DIR, "probe-pid-nostart.json");
 		writeFileSync(f2, '{"pid":42}\n', "utf8");
-		expect(parsePidFile(f2)).toEqual({ pid: 42 });
+		expect(parseStateFile(f2)).toEqual({ pid: 42 });
 		const f3 = join(DATA_DIR, "probe-pid-bad.json");
 		writeFileSync(f3, '{"pid":0,"pidStartTimeSec":1}\n', "utf8");
-		expect(parsePidFile(f3)).toEqual({});
+		expect(parseStateFile(f3)).toEqual({});
 	});
 
 	it("non-JSON / corrupt / missing content all fall back to empty (JSON 单一契约)", () => {
 		const f4 = join(DATA_DIR, "probe-pid-nonjson.pid");
 		writeFileSync(f4, "99 1700000000\n", "utf8");
-		expect(parsePidFile(f4)).toEqual({});
+		expect(parseStateFile(f4)).toEqual({});
 		const f5 = join(DATA_DIR, "probe-pid-garbage.pid");
 		writeFileSync(f5, "{corrupt json", "utf8");
-		expect(parsePidFile(f5)).toEqual({});
+		expect(parseStateFile(f5)).toEqual({});
 		const f6 = join(DATA_DIR, "probe-pid-missing.pid");
-		expect(parsePidFile(f6)).toEqual({});
+		expect(parseStateFile(f6)).toEqual({});
 	});
 });
 
-describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by state file (断言 #4)", () => {
 	it("B3/B5: command process still alive → registered as background task (files kept, marker appended)", async () => {
 		const pi = createMockPi();
 		refreshPiReference(pi as unknown as ExtensionAPI);
@@ -441,7 +498,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 		// 三文件保留（转后台任务日志是 bash_output 数据源，随会话目录清理）
 		expect(existsSync(task!.outputFile)).toBe(true);
 		expect(existsSync(join(TASKS_DIR, `${task!.taskId}.sh`))).toBe(true);
-		expect(existsSync(join(TASKS_DIR, `${task!.taskId}.pid`))).toBe(true);
+		// D4-2：转换状态文件在每任务随机名目录（路径不可由 taskId/$0 推导）
+		expect(
+			readdirSync(TASKS_DIR).some(
+				(f) => f.startsWith(".fg-wrap-state-") && existsSync(join(TASKS_DIR, f, "state.json")),
+			),
+		).toBe(true);
 		// registry running 条目含 pidStartTime（登记时同源直读 ps——与守望/超时身份校验
 		// 同一经 getProcessStartTimeSec，严格相等比对成立；fixture 的 sleep 30 真活进程）
 		const entry = readRegistry(getRegistryPath(DATA_DIR, SESSION_ID)).get(task!.taskId);
@@ -490,7 +552,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 		expect(readRegistry(getRegistryPath(DATA_DIR, SESSION_ID)).get(p.taskId)).toBeUndefined();
 		// 三文件删除（B2 无登记条目则文件无消费方，输出已官方管道完整透传）
 		expect(existsSync(p.cmdSh)).toBe(false);
-		expect(existsSync(p.pidfile)).toBe(false);
+		expect(existsSync(p.statePath)).toBe(false);
 		expect(existsSync(p.log)).toBe(false);
 		// 结果透传，无补标记
 		expect(resultText(result)).not.toContain("[TAIJI-FG-BG]");
@@ -515,14 +577,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 		expect(getAllTasks()).toHaveLength(0);
 		expect(readRegistry(getRegistryPath(DATA_DIR, SESSION_ID)).get(p.taskId)).toBeUndefined();
 		expect(existsSync(p.cmdSh)).toBe(false);
-		expect(existsSync(p.pidfile)).toBe(false);
+		expect(existsSync(p.statePath)).toBe(false);
 		expect(existsSync(p.log)).toBe(false);
 		// 结果原样透传，无补标记
 		expect(resultText(result)).not.toContain("(the wrapper exited without printing its marker)");
 		expect(pi.events.emit).not.toHaveBeenCalled();
 	});
 
-	it("pidfile missing (wrapper killed in spawn window) → no registration, best-effort cleanup, no crash", async () => {
+	it("state file missing (wrapper killed in spawn window) → no registration, best-effort cleanup, no crash", async () => {
 		officialExecuteMock.mockImplementation(async () => ({
 			content: [{ type: "text" as const, text: "wrapper died early" }],
 			details: undefined,
@@ -532,7 +594,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 
 		expect(resultText(result)).toBe("wrapper died early");
 		expect(getAllTasks()).toHaveLength(0);
-		// cmd.sh 尽力清理；目录内无本次调用残留（pidfile/log 本就不存在）
+		// cmd.sh 尽力清理；目录内无本次调用残留（状态文件/log 本就不存在）
 		expect(existsSync(join(TASKS_DIR))).toBe(true);
 	});
 
@@ -540,7 +602,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 		const pi = createMockPi();
 		refreshPiReference(pi as unknown as ExtensionAPI);
 		// wrapper 已写转换标记（converted 位）+ 打印标记行（结果含 [TAIJI-FG-BG]）+ 命令
-		// 恰在收尾窗口死亡（fixture dead-converted：pidfile 指向已收殓的 pid）——修复前
+		// 恰在收尾窗口死亡（fixture dead-converted：状态文件指向已收殓的 pid）——修复前
 		// 判死即清理三文件：标记行的 "It will notify on completion" 承诺落空（无登记无
 		// 守望无通知）、标记行引用的日志路径也被删
 		officialRunsFixture(
@@ -558,7 +620,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 		// 三文件保留：日志是标记行引用路径 + bash_output 数据源 + 通知 tail 数据源
 		expect(existsSync(task!.outputFile)).toBe(true);
 		expect(existsSync(join(TASKS_DIR, `${task!.taskId}.sh`))).toBe(true);
-		expect(existsSync(join(TASKS_DIR, `${task!.taskId}.pid`))).toBe(true);
+		// D4-2：转换状态文件在每任务随机名目录（路径不可由 taskId/$0 推导）
+		expect(
+			readdirSync(TASKS_DIR).some(
+				(f) => f.startsWith(".fg-wrap-state-") && existsSync(join(TASKS_DIR, f, "state.json")),
+			),
+		).toBe(true);
 		// 结果透传不重复补标记（wrapper 已打印 → 恰 1 处，与 B5 补标记逻辑双向闭合）
 		expect(resultText(result).match(/\[TAIJI-FG-BG\]/g)).toHaveLength(1);
 
@@ -589,10 +656,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)("execute error path catch settle (abort × 非 abort)", () => {
 	/**
-	 * mock：真跑 fixture（alive——写活 pidfile：sleep 30 存活进程）后抛错。复刻 pi
+	 * mock：真跑 fixture（alive——写活状态文件：sleep 30 存活进程）后抛错。复刻 pi
 	 * abort 组杀后的僵尸窗口：命令进程被杀但未被系统收尸，isPidAlive 仍返回 true——
 	 * 若收尾错误地走判活路径会读到活 pid 误登记（B2 缺陷形态）。onPidfile 回调捕获
-	 * fixture pid 供测试收尾清理（三文件删除后 pidfile 不再可读）。
+	 * fixture pid 供测试收尾清理（三文件删除后状态文件不再可读）。
 	 */
 	function officialRunsFixtureThenThrow(onPidfile: (pid: number) => void): void {
 		officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
@@ -610,7 +677,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("execute error path catch settle (ab
 				child.on("error", reject);
 			});
 			const p = parseWrapped(args.command);
-			const pid = parsePidFile(p.pidfile).pid;
+			const pid = parseStateFile(p.statePath).pid;
 			if (pid !== undefined) onPidfile(pid);
 			throw new Error("Bash command aborted");
 		});
@@ -634,7 +701,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("execute error path catch settle (ab
 		expect(readRegistry(getRegistryPath(DATA_DIR, SESSION_ID)).get(p.taskId)).toBeUndefined();
 		// 三文件删除（直接清理，复用 settle 判死分支逻辑）
 		expect(existsSync(p.cmdSh)).toBe(false);
-		expect(existsSync(p.pidfile)).toBe(false);
+		expect(existsSync(p.statePath)).toBe(false);
 		expect(existsSync(p.log)).toBe(false);
 		// 无通知链路任何一环（无登记 → 无 pending:register / 无守望 → 无 unregister / sendMessage）
 		expect(pi.events.emit).not.toHaveBeenCalled();
@@ -677,7 +744,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 		const pi = createMockPi();
 		refreshPiReference(pi as unknown as ExtensionAPI);
 
-		const task = registerConvertedTask({
+		const { task } = registerConvertedTask({
 			taskId: "bt-1700000000-rct001",
 			pid: 4242424, // 不可达 pid（登记不判活——判活在改写层收尾已完成）
 			command: "sleep 30 && echo done",
@@ -730,7 +797,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 		}
 		expect(countActiveTasks()).toBe(8);
 
-		const task = registerConvertedTask({
+		const { task } = registerConvertedTask({
 			taskId: "bt-1700000000-poolov",
 			pid: 4242424,
 			command: "echo overflow",
@@ -744,7 +811,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 
 	it("backgroundTimeoutSeconds wiring: armBackgroundTimeout timer armed on the converted task", () => {
 		vi.useFakeTimers();
-		const task = registerConvertedTask({
+		const { task } = registerConvertedTask({
 			taskId: "bt-1700000000-rctto1",
 			pid: 4242424,
 			command: "echo to",
@@ -759,14 +826,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 
 	it("pidStartTime source: read from the live process via getProcessStartTimeSec — identity check passes (same clock source)", () => {
 		// 回归防护（U1 同源修复）：登记值必须与守望/bash_kill/超时身份校验同一时钟源
-		// （ps lstart）。曾采信 pidfile 的 wrapper 墙钟近似值（跨秒边界比真实值大 1），
+		// （ps lstart）。曾采信状态文件的 wrapper 墙钟近似值（跨秒边界比真实值大 1），
 		// pidStartMatchesRegistered 严格相等无容差 → 守望首轮误判 pid 复用，对在跑
 		// 任务假终态 + 假完成通知（exit code unknown）+ 任务脱离可杀可查
 		const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
 		child.unref();
 		const pid = child.pid!;
 		try {
-			const task = registerConvertedTask({
+			const { task } = registerConvertedTask({
 				taskId: "bt-1700000000-rctps1",
 				pid,
 				command: "echo ps",

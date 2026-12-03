@@ -1035,7 +1035,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 			return { events: { emit: vi.fn() }, sendMessage: vi.fn(), appendEntry: vi.fn() };
 		}
 
-		/** 轮询直到 getter 产出非 undefined 值（pidfile 出现等文件系统就绪信号）。 */
+		/** 轮询直到 getter 产出非 undefined 值（状态文件出现等文件系统就绪信号）。 */
 		async function pollForValue<T>(get: () => T | undefined, deadlineMs: number, what: string): Promise<T> {
 			const deadline = Date.now() + deadlineMs;
 			for (;;) {
@@ -1059,18 +1059,23 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		}
 
 		/**
-		 * 等 pidfile 出现并返回（wrapperPid, cmdPid）：pidfile 写的是真实命令 pid（wrapper
-		 * 协议），wrapper 自身 pid = 命令的进程组 id（wrapper detached 成组长）——经
-		 * ps 查 pgid 得组长（B5 单杀 wrapper 用）。
+		 * 等转换状态文件出现并返回（wrapperPid, cmdPid）：状态文件写的是真实命令 pid
+		 * （wrapper 协议），wrapper 自身 pid = 命令的进程组 id（wrapper detached 成组长）
+		 * ——经 ps 查 pgid 得组长（B5 单杀 wrapper 用）。
+		 * D4-2：状态文件落每任务随机名目录（.fg-wrap-state-<16hex>/state.json），路径对
+		 * 命令不可推导——测试按目录前缀发现（这正是同 uid 对手也能做的扫描形态，属已接受
+		 * 信任边界，见 prepareWrapFiles 注释）。
 		 */
-		async function waitForPidfile(): Promise<{ wrapperPid: number; cmdPid: number; pidfilePath: string }> {
-			const pidfilePath = await pollForValue(() => {
-				const file = readdirSync(TASKS_DIR).find((f) => f.endsWith(".pid") && !filesBefore.has(f));
-				return file === undefined ? undefined : join(TASKS_DIR, file);
-			}, POLL_DEADLINE_MS, "pidfile to appear");
-			const cmdPid = (JSON.parse(readFileSync(pidfilePath, "utf8")) as { pid: number }).pid;
+		async function waitForPidfile(): Promise<{ wrapperPid: number; cmdPid: number; statePath: string }> {
+			const statePath = await pollForValue(() => {
+				const dir = readdirSync(TASKS_DIR).find((f) => f.startsWith(".fg-wrap-state-") && !filesBefore.has(f));
+				if (dir === undefined) return undefined;
+				const candidate = join(TASKS_DIR, dir, "state.json");
+				return existsSync(candidate) ? candidate : undefined;
+			}, POLL_DEADLINE_MS, "wrapper state file to appear");
+			const cmdPid = (JSON.parse(readFileSync(statePath, "utf8")) as { pid: number }).pid;
 			const pgid = Number.parseInt(execFileSync("ps", ["-o", "pgid=", "-p", String(cmdPid)], { encoding: "utf8" }).trim(), 10);
-			return { wrapperPid: pgid, cmdPid, pidfilePath };
+			return { wrapperPid: pgid, cmdPid, statePath };
 		}
 
 		/** 经真实 handler（格判定 + 构造）取包装 ops（门控组默认档全命中）。 */
@@ -1145,7 +1150,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 				// 三文件保留（转后台任务日志 = bash_output 数据源）
 				expect(existsSync(task!.outputFile)).toBe(true);
 				expect(existsSync(join(TASKS_DIR, `${task!.taskId}.sh`))).toBe(true);
-				expect(existsSync(join(TASKS_DIR, `${task!.taskId}.pid`))).toBe(true);
+				// D4-2：状态文件在随机名目录里，路径不可由 taskId 推导
+				expect(
+					readdirSync(TASKS_DIR).some(
+						(f) => f.startsWith(".fg-wrap-state-") && existsSync(join(TASKS_DIR, f, "state.json")),
+					),
+				).toBe(true);
 
 				// 守望收尾链可达（先例设施零重建的端到端证据）：命令自然退出后 exited + 通知
 				await pollUntilTicked(() => getTask(task!.taskId)?.state === "exited", POLL_DEADLINE_MS, "watch finalization");
@@ -1168,7 +1178,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 					signal: controller.signal,
 				});
 
-				// 等 wrapper 写 pidfile（spawn 后毫秒级窗口）取真实命令 pid，供组杀后判死断言
+				// 等 wrapper 写状态文件（spawn 后毫秒级窗口）取真实命令 pid，供组杀后判死断言
 				const { cmdPid } = await waitForPidfile();
 				expect(cmdPid).toBeGreaterThan(0);
 
@@ -1201,7 +1211,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 					onData: (chunk: Buffer) => chunks.push(chunk),
 				});
 
-				// 等 pidfile 出现后单杀 wrapper 自身（wrapper pid = 命令的 pgid，组长；单杀
+				// 等状态文件出现后单杀 wrapper 自身（wrapper pid = 命令的 pgid，组长；单杀
 				// 组长非组杀——真实命令同组存活 = B5 判定形态「wrapper 异常死亡且命令进程活着」）
 				const { wrapperPid } = await waitForPidfile();
 				process.kill(wrapperPid, "SIGKILL");

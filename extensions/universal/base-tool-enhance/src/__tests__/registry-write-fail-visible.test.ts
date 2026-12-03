@@ -159,7 +159,7 @@ describe("BG3-02: registry write failure is surfaced to the model-visible result
 		clearTaskStoreForTest();
 		clearExitWatchesForTest();
 
-		// A5 收尾路径：mock 官方 execute 真跑 fixture wrapper（写活 pidfile、无 converted
+		// A5 收尾路径：mock 官方 execute 真跑 fixture wrapper（写活状态文件、无 converted
 		// 位——B5 形态），登记写失败经结果文本显式上报
 		const tasksDir = dirname(getRegistryPath(dataDir, SESSION_ID));
 		mkdirSync(tasksDir, { recursive: true });
@@ -168,12 +168,12 @@ describe("BG3-02: registry write failure is surfaced to the model-visible result
 			fixturePath,
 			[
 				"#!/bin/bash",
-				'TASK_ID=""; LOG=""; PIDFILE=""; CMD_SH=""',
+				'TASK_ID=""; LOG=""; STATE_FILE=""; CMD_SH=""',
 				'while [ $# -gt 0 ]; do',
 				'  case "$1" in',
 				'    --task-id) TASK_ID="$2"; shift 2;;',
 				'    --log) LOG="$2"; shift 2;;',
-				'    --pidfile) PIDFILE="$2"; shift 2;;',
+				'    --state-file) STATE_FILE="$2"; shift 2;;',
 				'    --idle) shift 2;;',
 				'    --) shift; break;;',
 				'    *) shift;;',
@@ -181,7 +181,7 @@ describe("BG3-02: registry write failure is surfaced to the model-visible result
 				"done",
 				'CMD_SH="$1"',
 				'echo "fixture" > "$LOG"',
-				'sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$!" "$(date +%s)" > "$PIDFILE"',
+				'sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$!" "$(date +%s)" > "$STATE_FILE"',
 				"exit 0",
 			].join("\n"),
 			{ mode: 0o755 },

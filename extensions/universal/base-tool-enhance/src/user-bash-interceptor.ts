@@ -20,17 +20,18 @@
  * pending:register + attachExitWatch 守望 + 超时接线，bash-tool.ts 导出面）、退出
  * 感知守望与完成通知链（exit-watch.ts / notify.ts 先例交付，登记后自动接管）。
  * cmd.sh / 包装参数构造在本文件自含（bash-tool.ts 的 prepareForegroundWrap 为私有
- * 函数且不在本单元 territory；构造形态与先例逐段对齐——taskId 三文件同目录同命名、
- * 命令原文写 cmd.sh 零转义，差异只有 spawn 形态：本模块直接 spawn wrapper 参数数组
- * 而非经官方 shell 命令串，路径无 shell 解析面）。
+ * 函数且不在本单元 territory；路径组本身走 prepareWrapFiles 单点——命令原文写 cmd.sh
+ * 零转义、转换状态文件落每任务随机名目录（D4-2，路径对命令不可推导），差异只有
+ * spawn 形态：本模块直接 spawn wrapper 参数数组而非经官方 shell 命令串，路径无
+ * shell 解析面）。
  *
- * 收尾判定（exec 内，pidfile × 标记行——bash-tool.ts settleConvertedCommand 同判据）：
+ * 收尾判定（exec 内，转换状态文件 × 标记行——bash-tool.ts settleConvertedCommand 同判据）：
  *  - pid 存活（B3 静默转后台 / B5 wrapper 异常死亡但命令活着）→ registerConvertedTask
  *    登记 + onData 发用户向标记行 + resolve({ exitCode: null })
  *  - pid 判死且无标记行（B2 正常完成）→ 不登记零感知 + 三文件清理 + 透传 wrapper
  *    退出码（wrapper wait 真实命令的原样透传）
  *  - pid 判死但有标记行（收尾窗口死亡形态：命令恰在收尾窗口死亡）→ 照常登记（标记行在 = 承诺在）
- *  - pidfile 不可读 → 不登记 + 尽力清理 + 透传退出码（wrapper spawn 毫秒窗口被杀的
+ *  - 状态文件不可读 → 不登记 + 尽力清理 + 透传退出码（wrapper spawn 毫秒窗口被杀的
  *    设计已接受代价 / usage 参数错误 exit 64·66 同落此分支，错误消息经 stderr 抄送可见）
  *
  * abort 通道（D4）：exec 接收官方 signal（abortBash 控制器传入），中止时杀 wrapper
@@ -63,7 +64,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import {
 	cleanupWrapFiles,
 	FG_BG_MARKER_TAG,
-	parsePidFile,
+	parseStateFile,
 	prepareWrapFiles,
 	registerConvertedTask,
 	resolveFgWrapScriptPath,
@@ -91,7 +92,10 @@ interface UserBashWrapPlan { // oe-exempt:20261101:framework:pi user_bash 管线
 	command: string;
 	cmdShPath: string;
 	logFile: string;
-	pidfilePath: string;
+	/** 转换状态文件路径（D4-2：随机名目录下，命令的 $0 无法推导，见 prepareWrapFiles）。 */
+	statePath: string;
+	/** 状态文件所在随机名目录（清理单元，整目录删）。 */
+	stateDir: string;
 	idleSec: number;
 	dataDir: string;
 	sessionId: string;
@@ -210,8 +214,8 @@ async function execWrappedUserBash(
 			plan.taskId,
 			"--log",
 			plan.logFile,
-			"--pidfile",
-			plan.pidfilePath,
+			"--state-file",
+			plan.statePath,
 			"--",
 			plan.cmdShPath,
 		],
@@ -250,11 +254,12 @@ async function execWrappedUserBash(
 		throw new Error("aborted");
 	}
 
-	// 收尾判定（pidfile（pid × converted 转换标记位）——bash-tool settleConvertedCommand
-	// 同判据表；C04-F1：转换标记走 pidfile 带外通道，抄送流内容不作判据）
-	const { pid, converted } = parsePidFile(plan.pidfilePath);
+	// 收尾判定（状态文件（pid × converted 转换标记位）——bash-tool settleConvertedCommand
+	// 同判据表；C04-F1：转换标记走带外通道，抄送流内容不作判据；D4-2：状态文件路径对
+	// 命令不可推导，命令的 $0 → ${0%.sh} 不再映射到判据文件）
+	const { pid, converted } = parseStateFile(plan.statePath);
 	if (pid === undefined) {
-		// wrapper 在写 pidfile 前死亡（spawn 毫秒窗口被杀的设计已接受代价 / usage 参数
+		// wrapper 在写状态文件前死亡（spawn 毫秒窗口被杀的设计已接受代价 / usage 参数
 		// 错误 exit 64·66 同落此分支——错误消息已经 stderr 抄送可见）：不登记 + 尽力清理
 		cleanupWrapFiles(plan);
 		return { exitCode: exitInfo.code ?? null };

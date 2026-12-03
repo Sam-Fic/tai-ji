@@ -42,6 +42,7 @@ type WrapperRun = {
 	stdoutBuf: Buffer[];
 }
 
+/** wrapper 状态文件内容（D4-2 起文件名为 state.json，测试仍沿用 taskId.pid 自建路径）。 */
 type PidfileEntry = {
 	pid: number;
 	pidStartTimeSec: number;
@@ -71,7 +72,7 @@ function writeCmdWithIdle(name: string, body: string, idleSec: number, taskId: s
 		taskId,
 		"--log",
 		join(workDir, `${taskId}.log`),
-		"--pidfile",
+		"--state-file",
 		join(workDir, `${taskId}.pid`),
 		"--",
 		writeCmd(name, body),

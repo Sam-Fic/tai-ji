@@ -16,8 +16,9 @@
  *  5. 空闲转后台包装层（foreground-idle-to-background M1，矩阵 A5）：无超时（显式与
  *     配置注入均无）且未命中白名单、非 win32、idleBackgroundSec 非 null 的
  *     前台命令，命令原文写入 cmd.sh 后经包装脚本 taiji-fg-wrap 执行（空闲监控 + 转后
- *     台标记 + 输出落日志抄送，u-wrapper 交付物）；execute 收尾按 pidfile（pid ×
- *     converted 转换标记位，C04-F1 带外通道——命令 stdout 不作判据）
+ *     台标记 + 输出落日志抄送，u-wrapper 交付物）；execute 收尾按转换状态文件（pid ×
+ *     converted 转换标记位，C04-F1 带外通道——命令 stdout 不作判据；D4-2 该文件路径
+ *     对命令不可推导）
  *     判定——还活着（B3 静默转后台 / B5 包装异常）→ registerConvertedTask 登记 + 守
  *     望收尾；已死且无标记行（B2 正常完成）→ 不登记零感知 + 三文件清理；已死但有
  *     标记行 → 照常登记（标记行在 = 通知承诺在 = 必登记，守望首轮 ESRCH 收尾兑现通
@@ -28,6 +29,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -199,7 +201,7 @@ function forcedBackgroundReply(
  * 矩阵 A5 包装执行（execute 复杂度拆出）：包装执行 + 空闲转后台。执行本体仍是官方
  * delegate（包装命令串交官方原样跑，timeout 缺省 = 官方无超时语义；转后台后的超时 =
  * backgroundTimeoutSeconds，由 registerConvertedTask 的 armBackgroundTimeout 接线
- * 承担）。收尾统一读 pidfile 判定命令进程存活性：还活着（B3 静默转后台 / B5 包装
+ * 承担）。收尾统一读转换状态文件判定命令进程存活性：还活着（B3 静默转后台 / B5 包装
  * 异常）→ 登记；已死（B2 正常完成）→ 不登记零感知 + 三文件清理。
  *
  * B4 用户中止（abort 按进程组整组杀）前置跳过判活收尾：pi 组杀后抛错不等真实命令
@@ -231,8 +233,8 @@ async function runWrappedForegroundExecute(
 		// 收尾判据（settleConvertedCommand 注释）：标记行在 = 承诺在 = 必登记——
 		// pid 判死也不清理（收尾窗口死亡形态：命令恰在收尾窗口死亡时通知承诺
 		// 不落空；矩阵 B4「用户中止」是另一形态，见下方 catch 分支）。
-		// C04-F1：判据源 = pidfile converted 位（wrapper 写，带外通道），命令 stdout
-		// 不再参与判定——输出不可信原则
+		// C04-F1：判据源 = 状态文件 converted 位（wrapper 写，带外通道），命令 stdout
+		// 不再参与判定——输出不可信原则；D4-2：该文件路径对命令不可推导
 		const settled = settleConvertedCommand(
 			plan,
 			dataDir,
@@ -243,7 +245,7 @@ async function runWrappedForegroundExecute(
 		let out = result;
 		// B5 补标记：wrapper 未写转换标记（异常死亡未及打印标记行）时由本层补齐；B3
 		// 已写 → 透传不动（登记后结果文本透传原则：标记行已在输出内，模型直接可读）。
-		// 判据 = pidfile converted 位：wrapper 打印标记行与写转换标记是同一分支的双写
+		// 判据 = 状态文件 converted 位：wrapper 打印标记行与写转换标记是同一分支的双写
 		if (!settled.wrapperMarkerPrinted) {
 			out = appendTextToResult(out, buildConvertedMarkerNote(settled.task));
 		}
@@ -258,7 +260,7 @@ async function runWrappedForegroundExecute(
 			throw err;
 		}
 		// 非 abort 的官方 execute 抛错（spawn 失败等形态——命令进程死活未定，
-		// 判活收尾仍需执行）→ 收尾判定照走（抛错路径无 stdout 判据，恒按 pidfile
+		// 判活收尾仍需执行）→ 收尾判定照走（抛错路径无 stdout 判据，恒按状态文件
 		// pid/converted 判定），官方式错误原样上抛（不吞不改写）
 		settleConvertedCommand(
 			plan,
@@ -295,8 +297,8 @@ export function resolveFgWrapScriptPath(): string {
  * 包装脚本转后台标记行前缀（设计 §5 部件 3 三方契约）：wrapper 标记行与 B5 补标记
  * （buildConvertedMarkerNote）、user-bash 用户向标记行（USER_MARKER_NOTE）共用前缀。
  * 协议字面量单点定义，禁止第二份本地定义（双份字面量 = 协议漂移温床）。
- * C04-F1：标记行文本只是模型可读面，父侧收尾判据源 = pidfile converted 位——
- * 命令 stdout 不再作为任何判定输入。
+ * C04-F1：标记行文本只是模型可读面，父侧收尾判据源 = 状态文件 converted 位——
+ * 命令 stdout 不再作为任何判定输入（D4-2：该文件路径对命令不可推导）。
  */
 export const FG_BG_MARKER_TAG = "[TAIJI-FG-BG]";
 
@@ -312,7 +314,10 @@ interface ForegroundWrapPlan {
 	command: string;
 	cmdShPath: string;
 	logFile: string;
-	pidfilePath: string;
+	/** 转换状态文件路径（wrapper 写、改写层读；目录随机，见 prepareWrapFiles）。 */
+	statePath: string;
+	/** 转换状态文件所在目录（每任务随机名，清理时整目录删除）。 */
+	stateDir: string;
 	wrappedCommand: string;
 	idleSec: number;
 }
@@ -322,24 +327,53 @@ export interface WrapFiles {
 	taskId: string;
 	cmdShPath: string;
 	logFile: string;
-	pidfilePath: string;
+	/** 转换状态文件（pid × converted 位）路径：**对命令不可推导**（D4-2，见 prepareWrapFiles）。 */
+	statePath: string;
+	/** 状态文件所在随机名目录：wrapper 只写此目录下的 statePath，父侧只读它就定了。 */
+	stateDir: string;
 }
 
+/** 状态目录名前缀（可读标识；与命令可从 $0 推出的名字无关）。 */
+const FG_WRAP_STATE_DIR_PREFIX = ".fg-wrap-state-";
+/** 状态文件名（固定名 + 随机目录 = 路径不可推导；固定名对读侧友好）。 */
+const FG_WRAP_STATE_FILE_NAME = "state.json";
+/** 状态目录名随机段字节数（8 字节 = 64 bit 熵）。 */
+const FG_WRAP_STATE_DIR_ENTROPY_BYTES = 8;
+
 /**
- * 三文件构造（协议单点，两格共用）：taskId 预生成（--task-id 传包装脚本，--log/--pidfile
- * 路径与（可能的）登记条目共用同一 id——登记发生在收尾，包装脚本的标记行在退出时打印，
- * id 必须事前已定）；命令原文写 cmd.sh（零转义、零长度限制——bash 直接解释文件，无注入面）。
- * 「taskId 三文件同目录同命名」是 wrapper 参数与登记条目的共享契约，双份实现 = 漂移温床。
+ * 三文件构造（协议单点，两格共用）：taskId 预生成（--task-id 传包装脚本，--log 路径与
+ * （可能的）登记条目共用同一 id——登记发生在收尾，包装脚本的标记行在退出时打印，id 必须
+ * 事前已定）；命令原文写 cmd.sh（零转义、零长度限制——bash 直接解释文件，无注入面）。
+ *
+ * D4-2：转换状态文件（pid × converted 位，父侧收尾判据源）**不落在命令可推导的路径上**。
+ * 修前它是 `<tasksDir>/<taskId>.pid`——命令的 $0 就是 `<tasksDir>/<taskId>.sh`，一条
+ * `${0%.sh}.pid` 零成本算术就得到判据文件并可直接覆写成 `{pid:<活>"converted":true}`
+ * 伪造转换承诺（幽灵任务 + 交付门禁持续拒绝，D4-2 实锤）。现落地：
+ *   - 目录名 = `.fg-wrap-state-<16 hex>`（crypto 随机，与 taskId / cmd.sh 无任何推导关系）；
+ *   - 文件名 = 固定 `state.json`（读侧友好；不可推导性由目录名提供）；
+ *   - 路径经 --state-file argv 显式传给 wrapper（wrapper 不自己拼），父侧判据只读此路径。
+ * 残余（已接受边界，ADR-0122⑩ 信任边界内不设防）：同 uid 对手可 readdir 本会话的
+ * background-tasks 目录枚举出 `.fg-wrap-state-*`（或 `ps -o args= -p $PPID` 读 wrapper
+ * argv）仍能拿到路径并覆写。本修复的目标是**断开零成本 $0 映射**（一条 printf 基于自身
+ * $0 即可伪造），不是同 uid 沙箱——后者超出进程模型能力。
+ *
+ * 定义协议字面量时勿引入第二份拼装点：两格（agent A5 / user_bash）已共用本函数，
+ * 路径组任何字段的新增/改名必须同步 user-bash-interceptor 的 plan 与 wrapper 参数面。
  */
 export function prepareWrapFiles(command: string, dataDir: string, sessionId: string): WrapFiles {
 	const taskId = generateTaskId();
 	const tasksDir = dirname(getRegistryPath(dataDir, sessionId));
 	const cmdShPath = join(tasksDir, `${taskId}.sh`);
 	const logFile = join(tasksDir, `${taskId}.log`);
-	const pidfilePath = join(tasksDir, `${taskId}.pid`);
+	const stateDir = join(
+		tasksDir,
+		`${FG_WRAP_STATE_DIR_PREFIX}${randomBytes(FG_WRAP_STATE_DIR_ENTROPY_BYTES).toString("hex")}`,
+	);
+	const statePath = join(stateDir, FG_WRAP_STATE_FILE_NAME);
+	mkdirSync(stateDir, { recursive: true });
 	mkdirSync(tasksDir, { recursive: true });
 	writeFileSync(cmdShPath, command.endsWith("\n") ? command : `${command}\n`, "utf8");
-	return { taskId, cmdShPath, logFile, pidfilePath };
+	return { taskId, cmdShPath, logFile, statePath, stateDir };
 }
 
 /**
@@ -360,8 +394,8 @@ function prepareForegroundWrap(
 		files.taskId,
 		"--log",
 		shQuote(files.logFile),
-		"--pidfile",
-		shQuote(files.pidfilePath),
+		"--state-file",
+		shQuote(files.statePath),
 		"--",
 		shQuote(files.cmdShPath),
 	].join(" ");
@@ -369,25 +403,28 @@ function prepareForegroundWrap(
 }
 
 /**
- * pidfile 读取（wrapper 写、改写层读的协议载体，bin/taiji-fg-wrap 实装对齐）：单行 JSON
- * `{"pid":<n>,"pidStartTimeSec":<epoch秒>}`，读侧只消费 pid。pidStartTimeSec 不作为
- * 登记值（它是 wrapper spawn 后的墙钟近似，跨秒边界可比真实启动秒大 1；身份校验消费方
- * 与 getProcessStartTimeSec 严格相等比对无容差，采信近似值会恒失配 → 守望首轮误判
- * pid 复用、假终态+假完成通知——见 registerConvertedTask 同源直读）。解析防御：文件
- * 缺失 / JSON 损坏 / 字段非法 → pid undefined；空格分隔 `<pid> <pidStartTime>` 旧文本
- * 形态保留回退（协议漂移防御，同样只取首字段 pid）。
- * pidfile 缺失 = wrapper 在 spawn 与写 pidfile 的毫秒窗口内被杀（设计 §5 部件 1 已接受
+ * 转换状态文件读取（wrapper 写、改写层读的协议载体，bin/taiji-fg-wrap 实装对齐）：单行
+ * JSON `{"pid":<n>,"pidStartTimeSec":<epoch秒>}`（转换分支追加 `"converted":true`），
+ * 读侧只消费 pid 与 converted。pidStartTimeSec 不作为登记值（它是 wrapper spawn 后的
+ * 墙钟近似，跨秒边界可比真实启动秒大 1；身份校验消费方与 getProcessStartTimeSec 严格
+ * 相等比对无容差，采信近似值会恒失配 → 守望首轮误判 pid 复用、假终态+假完成通知——
+ * 见 registerConvertedTask 同源直读）。解析防御：文件缺失 / JSON 损坏 / 字段非法 →
+ * pid undefined（不崩溃、不误判活）。
+ *
+ * 状态文件缺失 = wrapper 在 spawn 与写状态文件的毫秒窗口内被杀（设计 §5 部件 1 已接受
  * 形态：B5 兜底对该次失效，命令进程可能残留，与 pi 原生执行中宿主崩溃的残留同级）→
  * 不登记（无 pid 可管），cmd.sh 尽力清理。
- * converted（C04-F1 带外通道）：wrapper 打印转后台标记行的同一分支同步写进 pidfile
- * 的转换事件位（true = 转换承诺在）——父侧收尾判据源，命令 stdout 不再参与判定
- * （输出不可信原则：命令可从 $0 自提 taskId 伪造标记行文本，而 pidfile 由 wrapper
- * 维护，转换事件由 wrapper 在监控循环内落盘）。缺失 → undefined（未转换）。
+ *
+ * converted（C04-F1 带外通道）：wrapper 打印转后台标记行的同一分支同步写进状态文件的
+ * 转换事件位（true = 转换承诺在）——父侧收尾判据源，命令 stdout 不再参与判定（输出
+ * 不可信原则：命令可从 $0 自提 taskId 伪造标记行文本）。D4-2：该文件路径对命令不可
+ * 推导（prepareWrapFiles 的随机名目录），修前 `$0 → ${0%.sh}.pid` 的零成本映射已断开；
+ * 残余（同 uid 对手 readdir/ps 枚举路径）属信任边界内已接受形态，登记见 prepareWrapFiles。
  */
-export function parsePidFile(pidfilePath: string): { pid?: number; converted?: boolean } {
+export function parseStateFile(statePath: string): { pid?: number; converted?: boolean } {
 	let raw: string;
 	try {
-		raw = readFileSync(pidfilePath, "utf8").trim();
+		raw = readFileSync(statePath, "utf8").trim();
 	} catch {
 		return {};
 	}
@@ -442,7 +479,7 @@ export function registerConvertedTask(opts: {
 	// pidStartTime（pid 复用防御，spawn-background M3 补写同款）：登记时同源直读
 	// getProcessStartTimeSec——与全部身份校验消费方（守望 / bash_kill / 后台超时 /
 	// reaper）同经 ps lstart，严格相等比对（pidStartMatchesRegistered 无容差）才能
-	// 成立。pidfile 的 pidStartTimeSec 是 wrapper 墙钟近似（跨秒边界可比真实值大
+	// 成立。状态文件的 pidStartTimeSec 是 wrapper 墙钟近似（跨秒边界可比真实值大
 	// 1），采信它会让守望首轮误判 pid 复用 → 对在跑任务假终态+假完成通知。登记时
 	// 进程刚经 isPidAlive 验活（改写层收尾判定），直读几乎必成；读不到省略（消费方
 	// 降级 startedAt 秒级校验兜底——floor 单调性零误跳，优于回退墙钟近似值）
@@ -478,11 +515,16 @@ export function registerConvertedTask(opts: {
 }
 
 /**
- * 三文件清理（cmd.sh/pidfile/日志，B2 无登记条目则文件无消费方，输出已经官方管道完整透传；防「调用频次 × 会话寿命」的单调累积）。对中途异常尽力而为（rmSync force，缺哪个删哪个）。
- * 导出供 user-bash-interceptor 复用（两格同一三文件协议、同一清理动作单点）。
+ * 三文件清理（cmd.sh / 日志 / 转换状态文件所在随机目录）。B2 无登记条目则文件无消费方，
+ * 输出已经官方管道完整透传；防「调用频次 × 会话寿命」的单调累积）。对中途异常尽力而为
+ * （rmSync force，缺哪个删哪个）。导出供 user-bash-interceptor 复用（两格同一协议、
+ * 同一清理动作单点）。
+ *
+ * 状态文件目录整体递归删（D4-2）：目录名随机、内容只有 state.json（接管/转化后可能残留），
+ * 整目录删是唯一完整清理面（只删本任务自己创建的目录）。目录已被外部删除时静默忽略。
  */
-export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "pidfilePath" | "logFile">): void {
-	for (const path of [files.cmdShPath, files.pidfilePath, files.logFile]) {
+export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "logFile" | "stateDir">): void {
+	for (const path of [files.cmdShPath, files.logFile]) {
 		try {
 			rmSync(path, { force: true });
 		} catch (err) {
@@ -491,25 +533,32 @@ export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "pidfilePa
 			});
 		}
 	}
+	try {
+		rmSync(files.stateDir, { recursive: true, force: true });
+	} catch (err) {
+		logger.debug("fg-wrap state dir cleanup failed (best-effort)", {
+			detail: { stateDir: files.stateDir, err: toErrorMessage(err) },
+		});
+	}
 }
 
 /**
- * execute 收尾统一判定（§4.3 登记判据 = pid 存活性 × pidfile 转换标记位，B2/B3/B5 与
- * 收尾窗口死亡形态收口；矩阵 B4「用户中止」不经此——调用方 catch 分支 abort 前置跳过
- * 判活）：
- *  - pidfile 可读且 pid 活 → 登记为后台任务（返回条目，调用方按需补标记行）
+ * execute 收尾统一判定（§4.3 登记判据 = pid 存活性 × 转换标记位，B2/B3/B5 与收尾窗口
+ * 死亡形态收口；矩阵 B4「用户中止」不经此——调用方 catch 分支 abort 前置跳过判活）：
+ *  - 状态文件可读且 pid 活 → 登记为后台任务（返回条目，调用方按需补标记行）
  *  - 判死且无转换标记（converted 非 true）→ 不登记零感知 + 删除本次三文件（B2 正常
  *    完成：输出已经官方管道完整透传，无登记条目则文件无消费方）
  *  - 判死但有转换标记（收尾窗口死亡形态）→ 照常登记：标记在 = 承诺在（"It will notify on
  *    completion"）= 必登记——无登记无守望则通知永不到来，且三文件清理会让标记行引用
  *    的日志路径落空。登记后 attachExitWatch 首轮（≤2s）ESRCH 收尾、通知兑现，退出码
  *    如实报 unknown（转后台任务退出码结构性不可得，notify.ts 已登记形态）。
- *  - pidfile 不可读（pid undefined）→ 不登记 + 尽力清理（spawn 毫秒窗口被杀的设计已
- *    接受代价；「标记在 + pidfile 缺失」真实序列不可达——转换标记写在监控循环内，
- *    前提是 pidfile 早已写毕，防御侧仍走清理：无 pid 可管，登记无载体）。
- * 转换标记位（C04-F1）= pidfile converted（wrapper 打印标记行的同一分支写入，带外
- * 通道）：返回值 wrapperMarkerPrinted 与调用方「登记后不重复补标记」逻辑形成同一
- * 判据双向闭合：标记在 = 承诺在 = 必登记；登记成功且标记未写 = 必补标记（B5）。
+ *  - 状态文件不可读（pid undefined）→ 不登记 + 尽力清理（spawn 毫秒窗口被杀的设计已
+ *    接受代价；「标记在 + 状态文件缺失」真实序列不可达——转换标记写在监控循环内，
+ *    前提是状态文件早已写毕，防御侧仍走清理：无 pid 可管，登记无载体）。
+ * 转换标记位（C04-F1）= 状态文件的 converted 位（wrapper 打印标记行的同一分支写入，
+ * 带外通道；D4-2 已让该文件路径对命令不可推导）：返回值 wrapperMarkerPrinted 与调用方
+ * 「登记后不重复补标记」逻辑形成同一判据双向闭合：标记在 = 承诺在 = 必登记；登记成功
+ * 且标记未写 = 必补标记（B5）。
  */
 function settleConvertedCommand(
 	plan: ForegroundWrapPlan,
@@ -517,7 +566,7 @@ function settleConvertedCommand(
 	sessionId: string,
 	backgroundTimeoutSec: number | undefined,
 ): { task: BackgroundTask; wrapperMarkerPrinted: boolean; registryWriteError?: string } | undefined {
-	const { pid, converted } = parsePidFile(plan.pidfilePath);
+	const { pid, converted } = parseStateFile(plan.statePath);
 	if (pid === undefined || (!isPidAlive(pid) && converted !== true)) {
 		cleanupWrapFiles(plan);
 		return undefined;
@@ -573,9 +622,9 @@ function buildRegistryWriteFailNote(error: string): string {
  * 转后台标记行的结构化判定 → 已删（C04-F1）：父侧收尾判据不再解析命令 stdout 的
  * 标记行文本——标记行文本对命令输出不可信（命令可从 $0 自提 taskId 伪造
  * `[TAIJI-FG-BG] …{task_id:"<id>"}…` 双子串行，已死命令谎报承诺 → 幽灵任务 + 幽灵
- * 完成通知，攻击探针 card04 P1 实测复现）。转换判据源 = wrapper 写进 pidfile 的
- * converted 位（带外通道，见 parsePidFile）；标记行文本仍由 wrapper 打印给模型读
- * （三方协议的可读面），但不再是任何判定的输入。
+ * 完成通知，攻击探针 card04 P1 实测复现）。转换判据源 = wrapper 写进转换状态文件的
+ * converted 位（带外通道，见 parseStateFile；D4-2 该文件路径对命令不可推导）；标记行
+ * 文本仍由 wrapper 打印给模型读（三方协议的可读面），但不再是任何判定的输入。
  */
 
 /**
