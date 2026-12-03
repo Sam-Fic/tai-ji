@@ -3,7 +3,7 @@
  * check-test-extremes.mjs —— 单测层极端形态静态检查（判据权威 = docs/TEST-STRATEGY.md
  * 「新写测试判据」节；2026-10 单测层整治后立的提交时防线）。
  *
- * 拦四类可静态判定的信号（staged 测试文件）：
+ * 拦四类可静态判定的信号（staged 测试文件，全量命中判红）：
  *   X1 真子进程调用但未挂集成门控 —— 文件调用 node:child_process 的
  *      spawn/execFile/spawnSync/execFileSync/fork，且未 import
  *      INTEGRATION_TESTS_ENABLED（test-guard/integration-gate.ts 或包内 local 副本）。
@@ -13,18 +13,37 @@
  *   X3 vi.waitFor 显式 timeout ≥1000ms —— 等待窗口无完成信号保证，1000ms 以上即第③档形态。
  *   X4 performance.now() / process.hrtime 断言素材 —— 性能水位断言（类型 g）归门控组/bench。
  *
- * 三种运行形态：
- *   无参        = hook 模式：扫 git staged 的测试文件（*.test.ts / *.test.mjs / *.spec.ts）
- *   文件路径参数 = 独立模式：只扫给定文件（自测用）
- *   --all      = 全仓模式：扫 git ls-files 的全部测试文件（EXEMPT 表盘点用）
+ * helper 双向扫描（2026-12 增量；防「把极端形态挪进 helper 绕开本检查」的逃逸）：
+ *   ① staged 测试文件 → 解析其一阶本地 import（相对路径 + 仓库常见 alias），对解析到的
+ *      测试语境 helper（__tests__|test|test-guard|fixtures|mocks|helpers|probes 等语境，
+ *      生产源码不扫——X1-X4 判据只约束测试层）做同一套信号扫描。
+ *   ② staged 非测试文件（helper）→ 反向找出一阶引用它的仓内测试文件（git grep 按
+ *      basename 检索候选后用 import 解析精确过滤），对「引用测试文件本体 + 其一阶
+ *      helper」做同一套信号扫描。
+ *   ③ 双向扫描的判红口径 = 只对「相对 HEAD 新增的命中」判红（git diff HEAD -U0 引入的
+ *      行才红；存量形态维持原豁免语义不重报，避免启用双向扫描后对既有 helper 批量重报）。
+ *      文件不在任何 git 仓库 / 不在 HEAD（新文件）/ git 失败 → 全部行按新增处理（保守判红）。
+ *      已知边界（概率防线，设计 §5.1）：只扫一阶引用；staged 新测试文件挂到存量 spawn
+ *      helper 时 helper 形态非新增，不判红——多层任一命中即拦，不做绝对证明承诺。
+ *   import 解析说明：相对路径 + alias 尽力解析（alias 表从各包 vite/vitest.config.ts 的
+ *      resolve.alias 尽力提取，静态解析不了的条目——变量值 / 复杂表达式——跳过）；
+ *      解析不了的 import（外部包、无法静态定位的 alias）一律忽略，不阻断。
  *
- * 豁免：EXEMPT 表按仓库相对路径登记，逐条附理由；命中豁免的文件跳过全部信号。
+ * 三种运行形态：
+ *   无参        = hook 模式：扫 git staged 的测试文件 + staged helper 的反向引用链
+ *   文件路径参数 = 独立模式：只扫给定文件（自测用；测试文件与 helper 同样走双向逻辑）
+ *   --all      = 全仓模式：扫 git ls-files 的全部测试文件（EXEMPT 表盘点用，不做双向）
+ *
+ * 豁免：EXEMPT 表按仓库相对路径登记，逐条附理由；命中豁免的文件跳过全部信号
+ * （既有条目均为测试文件路径，语义不变；helper 也可按路径登记新条目）。双向扫描的
+ * 产物同时受「触发测试文件」与「产物自身」两处 EXEMPT 登记约束。
  * 不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
  */
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { resolve, dirname, relative } from 'node:path'
+import { resolve, dirname, relative, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { TEST_FILE_RE } from '../scripts/test-file-patterns.mjs'
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -56,7 +75,7 @@ const STOCK = {
   'packages/subagent-core/src/orchestration/__tests__/rebuild-sample-fixture.test.ts': null,
   'packages/subagent-engine-sdk/src/__tests__/cli-entry.test.ts': null,
   'packages/ui/src/features/chat/__tests__/markdown.test.ts': null,
-  
+
   // zcode-engine.test.ts 拆分产物（abort/dispose 分片）：vi.waitFor 预算随迁自原文件的
   // 存量登记（等的是真 fake app-server 子进程的 create/send 流水，非新增形态）。
   'packages/zcode-subagent-cli/src/__tests__/zcode-engine.abort-dispose.test.ts': null,
@@ -160,12 +179,23 @@ const EXEMPT = {
   'packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts': 'real-pi 串行尾组 + REAL_PI_READY 凭证门（文件在 REAL_PI_TESTS 池，同步检查另有守卫）',
 }
 
-const TEST_FILE_RE = /\.test\.(ts|mjs)$|\.spec\.ts$/
+// L6 后缀统一：测试文件判定正则单源自 scripts/test-file-patterns.mjs（与 vitest 默认
+// include 全集对齐；本文件旧正则 /\.test\.(ts|mjs)$|\.spec\.ts$/ 漏 .test.tsx / .spec.mjs 等后缀）。
 // e2e 层（Playwright 真实 app 层）不归单测层防线管：其超时预算/真实交互属 e2e 语义，
-// 触发与登记纪律走 docs/testing/e2e-map.json，不按单测判据拦。只扫测试文件本体
-// （*.test.* / *.spec.*）——__tests__/ 下的 helper/fixture/探针不扫：门控语义由
-// 消费它们的测试文件承载（pi-fixture.ts / fake-engine.ts / probes/*.mjs 属此类）。
+// 触发与登记纪律走 docs/testing/e2e-map.json，不按单测判据拦。
 const E2E_PATH_RE = /(^|\/)e2e\//
+
+// helper 语境判定：双向扫描只作用于「测试语境里的非测试文件」（__tests__ / test / test-guard /
+// fixtures / mocks / helpers / probes 等目录段，或文件名含 helper/fixture/mock/fake/stub/probe/
+// shim 词根）。生产源码即便被测试一阶 import 也不扫——X1-X4 判据只约束测试层，扫生产源码
+// 会把 spawn/timeout/performance.now 的合法生产用法批量误报。语境之外是已知漏检面（概率防线）。
+const HELPER_EXT_RE = /\.(mts|cts|[cm]?[jt]sx?|vue)$/
+const HELPER_PATH_RE = /(^|\/)(__tests__|tests?|test-guard|fixtures|mocks|helpers|probes|fakes|stubs)\//
+const HELPER_NAME_RE = /(^|[^A-Za-z0-9])(helper|fixture|mock|fake|stub|probe|shim)s?([^A-Za-z0-9]|$)/i
+
+function isHelperArtifact(rel) {
+  return !TEST_FILE_RE.test(rel) && HELPER_EXT_RE.test(rel) && (HELPER_PATH_RE.test(rel) || HELPER_NAME_RE.test(basename(rel)))
+}
 
 const CHILD_PROC_IMPORT_RE = /from\s+['"]node:child_process['"]/
 const CHILD_PROC_CALL_RE = /\b(spawnSync|execFileSync|spawn|execFile|fork)\s*\(/
@@ -178,74 +208,487 @@ const PERF_RE = /\bperformance\.now\s*\(|\bprocess\.hrtime\b/
 
 const num = (s) => Number.parseInt(String(s).replace(/_/g, ''), 10)
 
+// —— git 增量口径（双向扫描判红用）：文件相对 HEAD 新增的行号集合 ——
+
+const toplevelCache = new Map()
+// macOS tmpdir 是符号链接（/var/... → /private/var/...）：git toplevel 返回 realpath，
+// 而调用方路径未必——所有与 git toplevel 相关的路径比较/相对化前先 canonical 化。
+function realpathOrSelf(abs) {
+  try {
+    return realpathSync(abs)
+  } catch {
+    return abs
+  }
+}
+
+function gitToplevel(dir) {
+  if (toplevelCache.has(dir)) return toplevelCache.get(dir)
+  let top = null
+  try {
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || null
+  } catch {
+    top = null
+  }
+  toplevelCache.set(dir, top)
+  return top
+}
+
+const newLinesCache = new Map()
+/**
+ * @returns {Set<number>|null} 相对 HEAD 新增的行号集合；null = 无法建立基线（不在 git 仓库 /
+ *   文件不在 HEAD / git 失败），全部行按新增处理（保守判红）
+ */
+function headNewLines(abs) {
+  if (newLinesCache.has(abs)) return newLinesCache.get(abs)
+  const result = computeHeadNewLines(abs)
+  newLinesCache.set(abs, result)
+  return result
+}
+
+function computeHeadNewLines(abs) {
+  const real = realpathOrSelf(abs)
+  const dir = dirname(real)
+  const top = gitToplevel(dir)
+  if (!top) return null
+  const relToTop = relative(top, real)
+  try {
+    // git 统一以仓库根为 cwd：diff 的 pathspec 相对 cwd 解析（相对文件目录会解析错位），
+    // HEAD: 路径恒为仓库根相对
+    execFileSync('git', ['show', `HEAD:${relToTop}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return null
+  }
+  let diff
+  try {
+    diff = execFileSync('git', ['diff', 'HEAD', '-U0', '--', relToTop], {
+      cwd: top,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch {
+    return null
+  }
+  const added = new Set()
+  for (const m of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start = Number(m[1])
+    const count = m[2] === undefined ? 1 : Number(m[2])
+    for (let i = start; i < start + count; i += 1) added.add(i)
+  }
+  return added
+}
+
+// —— import 解析（一阶本地 import；尽力而为，解析不了的一律忽略） ——
+
+/** 提取静态 import / export-from / 动态 import / require 的 specifier */
+function parseImportSpecifiers(text) {
+  const specs = new Set()
+  const patterns = [
+    /\bfrom\s*['"]([^'"]+)['"]/g,
+    /\bimport\s*['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ]
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) specs.add(m[1])
+  }
+  return [...specs]
+}
+
+const RESOLVE_SUFFIXES = [
+  '', '.ts', '.tsx', '.mts', '.cts', '.mjs', '.js', '.cjs', '.jsx',
+  '/index.ts', '/index.tsx', '/index.mts', '/index.cts', '/index.mjs', '/index.js', '/index.cjs', '/index.jsx',
+]
+
+function expandSpecifierCandidates(base) {
+  // TS 惯例：specifier 写 .js/.mjs/.cjs 实指 .ts 源（allowJs 仓内互见）；无后缀按后缀表探测
+  const stem = base.replace(/\.(js|mjs|cjs|jsx)$/, '')
+  return [...new Set([base, stem].flatMap((p) => RESOLVE_SUFFIXES.map((ext) => p + ext)))]
+}
+
+/** 「同仓文件」口径 = 位于 importer 所属 git 仓库（仓内即本仓库；自测 fixture 在临时仓库同判） */
+function isInRepoFile(abs, repoTop) {
+  if (!abs.startsWith(`${repoTop}/`)) return false
+  if (abs.includes('node_modules')) return false
+  try {
+    return statSync(abs).isFile()
+  } catch {
+    return false
+  }
+}
+
+// alias 表：从各包 vite/vitest.config.ts 的 resolve.alias 尽力提取。静态解析不了的条目
+// （值引用变量如 piStub、复杂表达式）跳过；整表构建失败（git 不可用等）退化为空表，
+// 相对路径解析不受影响。首次调用后缓存。
+let aliasTableCache = null
+function getAliasTable() {
+  if (aliasTableCache) return aliasTableCache
+  const table = []
+  try {
+    const out = execFileSync('git', ['ls-files'], { cwd: PROJECT_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    const configs = out
+      .split('\n')
+      .filter((f) => /(^|\/)(vite|vitest)\.config\.(ts|mts|mjs|js)$/.test(f))
+    for (const cfg of configs) {
+      const abs = join(PROJECT_ROOT, cfg)
+      let text
+      try {
+        text = readFileSync(abs, 'utf8')
+      } catch {
+        continue
+      }
+      try {
+        parseAliasEntries(text, dirname(abs), table)
+      } catch {
+        // 单个 config 解析失败不影响整体（尽力而为）
+      }
+    }
+  } catch {
+    // git 不可用 → 空 alias 表
+  }
+  aliasTableCache = table
+  return table
+}
+
+/** 截取 `alias:` 后平衡的 {} / [] 块文本 */
+function extractAliasBlock(text) {
+  const m = /(^|[^\w$])alias\s*:\s*([{\[])/.exec(text)
+  if (!m) return null
+  const open = m[2]
+  const close = open === '{' ? '}' : ']'
+  let depth = 0
+  for (let i = m.index + m[0].length - 1; i < text.length; i += 1) {
+    if (text[i] === open) depth += 1
+    else if (text[i] === close) {
+      depth -= 1
+      if (depth === 0) return text.slice(m.index + m[0].length - 1, i + 1)
+    }
+  }
+  return null
+}
+
+/** 模板插值 `${...resolve(__dirname|dir, 'rel')}...` 中的路径段解析为绝对路径 */
+function resolveReplacement(raw, configDir) {
+  let v = raw.replace(/\$\{[^}]*?['"]([^'"]+)['"][^}]*?\}/g, (_, p) => resolve(configDir, p))
+  if (v.includes('${')) return null // 含未解析变量（piStub 等），放弃该条
+  return v
+}
+
+function parseAliasEntries(text, configDir, table) {
+  const block = extractAliasBlock(text)
+  if (!block) return
+  // 对象形态：'@': resolve(__dirname, 'src') / "typebox": path.resolve(dir, "mocks/x.ts")
+  const resolveEntry =
+    /['"]([^'"]+)['"]\s*:\s*(?:path\.)?resolve\(\s*(?:__dirname|[A-Za-z_$][\w$]*)\s*,\s*['"]([^'"]+)['"]\s*\)/g
+  for (const m of block.matchAll(resolveEntry)) {
+    table.push({ find: m[1], target: resolve(configDir, m[2]) })
+  }
+  // 对象形态（纯字符串值）：'@taiji/shared': '../shared/src'
+  const plainEntry = /['"]([^'"]+)['"]\s*:\s*['"]([^'"]+)['"]/g
+  for (const m of block.matchAll(plainEntry)) {
+    const [, name, value] = m
+    if (table.some((e) => e.find === name)) continue
+    if (value.startsWith('.')) table.push({ find: name, target: resolve(configDir, value) })
+  }
+  // 数组形态：{ find: 'str' | /re/, replacement: '...' | `...$1` }
+  const arrayEntry =
+    /\{\s*find\s*:\s*(\/((?:[^/\\\n]|\\.)+)\/[a-z]*|['"]([^'"]+)['"])\s*,\s*replacement\s*:\s*([`'"])([\s\S]*?)\4/g
+  for (const m of block.matchAll(arrayEntry)) {
+    const regexLiteral = m[1]
+    const regexBody = m[2]
+    const stringFind = m[3]
+    const target = resolveReplacement(m[5], configDir)
+    if (target === null) continue
+    if (regexBody !== undefined) {
+      try {
+        // 保留原 flags 但去掉 g/y（有状态匹配会让 .test 跨条目漂移）
+        const flags = (regexLiteral.match(/\/([a-z]*)$/) ?? [])[1]?.replace(/[gy]/g, '') ?? ''
+        table.push({ find: new RegExp(regexBody, flags), target })
+      } catch {
+        // 非法正则跳过
+      }
+    } else if (stringFind !== undefined) {
+      table.push({ find: stringFind, target })
+    }
+  }
+}
+
+/** @returns {string|null} 解析到的仓内绝对路径；解析不了返回 null（ importer 不在任何 git 仓库时一律不解析） */
+function resolveSpecifier(spec, importerAbsRaw) {
+  // 与 git toplevel（realpath 口径）做前缀比较，importer 先 canonical 化（macOS tmpdir 符号链接）
+  const importerAbs = realpathOrSelf(importerAbsRaw)
+  const repoTop = gitToplevel(dirname(importerAbs))
+  if (!repoTop) return null
+  let base = null
+  if (spec.startsWith('.')) {
+    base = resolve(dirname(importerAbs), spec)
+  } else if (spec.startsWith('/')) {
+    // 仓库根相对形态（vite root 语义），尽力还原
+    base = join(repoTop, spec)
+  } else {
+    for (const entry of getAliasTable()) {
+      let candidate = null
+      if (typeof entry.find === 'string') {
+        if (spec === entry.find || spec.startsWith(`${entry.find}/`)) {
+          candidate = entry.target + spec.slice(entry.find.length)
+        }
+      } else if (entry.find.test(spec)) {
+        candidate = spec.replace(entry.find, entry.target)
+      }
+      if (candidate !== null && isInRepoFile(candidate, repoTop)) return candidate
+      // 别名展开后还需后缀探测（如 '@taiji/shared/paths' → src/paths.ts）
+      if (candidate !== null) {
+        const hit = expandSpecifierCandidates(candidate).find((p) => isInRepoFile(p, repoTop))
+        if (hit) return hit
+      }
+    }
+    return null // 外部包 / 无法解析的 alias → 忽略
+  }
+  return expandSpecifierCandidates(base).find((p) => isInRepoFile(p, repoTop)) ?? null
+}
+
+/** @returns {{abs: string, spec: string}[]} 一阶本地 import 解析到的仓内文件 */
+function resolveFirstOrderImports(fileAbs) {
+  let text
+  try {
+    text = readFileSync(fileAbs, 'utf8')
+  } catch {
+    return []
+  }
+  const seen = new Set([fileAbs])
+  const out = []
+  for (const spec of parseImportSpecifiers(text)) {
+    const resolved = resolveSpecifier(spec, fileAbs)
+    if (!resolved || seen.has(resolved)) continue
+    seen.add(resolved)
+    out.push({ abs: resolved, spec })
+  }
+  return out
+}
+
+/** 方向①：测试文件一阶 import 里的测试语境 helper（非测试文件本体不重复扫） */
+function resolveFirstOrderHelpers(testAbs) {
+  return resolveFirstOrderImports(testAbs)
+    .map((r) => ({ abs: r.abs, rel: relative(PROJECT_ROOT, r.abs) }))
+    .filter((r) => !E2E_PATH_RE.test(r.rel) && !TEST_FILE_RE.test(r.rel) && isHelperArtifact(r.rel))
+}
+
+// —— 反向引用（方向②）：找出仓内一阶引用本 helper 的测试文件 ——
+
+const MAX_REVERSE_CANDIDATES = 200 // basename 检索候选上限（控制 pre-commit 工作量；解析后精确过滤）
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * @returns {{abs: string, rel: string}[]} 一阶 import 引用 helperAbs 的仓内测试文件。
+ * 仓库口径 = helperAbs 所属 git 仓库（仓内即本仓库；自测 fixture 可在临时仓库）。最佳努力：
+ * 先 git grep basename（+ 反向 alias 名）取候选，再用 import 解析精确过滤；候选截断上限内。
+ */
+function findReferencingTests(helperAbs) {
+  const real = realpathOrSelf(helperAbs)
+  const top = gitToplevel(dirname(real))
+  if (!top) return []
+  const base = basename(real).replace(/\.[cm]?[jt]sx?$/, '')
+  const patterns = [`['\\"][^'\\"]*${escapeRegExp(base)}(\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs))?['\\"]`]
+  for (const entry of getAliasTable()) {
+    // 解析目标恰为本 helper 的 string alias 也作为检索词（正则 alias 无法反查，忽略）
+    if (typeof entry.find === 'string' && resolve(entry.target) === resolve(real)) {
+      patterns.push(`['\\"]${escapeRegExp(entry.find)}['\\"]`)
+    }
+  }
+  let grepOut = ''
+  try {
+    const args = ['grep', '-I', '-l', '-E']
+    for (const p of patterns.slice(0, 12)) args.push('-e', p)
+    grepOut = execFileSync('git', args, { cwd: top, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch (e) {
+    if (e.status === 1) return [] // git grep 无匹配
+    return [] // git 失败 → 反向链不可用（尽力而为）
+  }
+  const candidates = grepOut
+    .split('\n')
+    .filter((f) => TEST_FILE_RE.test(f) && !E2E_PATH_RE.test(f) && !f.includes('node_modules'))
+    .slice(0, MAX_REVERSE_CANDIDATES)
+  const refs = []
+  for (const cand of candidates) {
+    const abs = join(top, cand)
+    if (!existsSync(abs)) continue
+    const imports = resolveFirstOrderImports(abs).map((r) => r.abs)
+    if (!imports.includes(real)) continue
+    const rel = abs.startsWith(`${PROJECT_ROOT}/`) ? relative(PROJECT_ROOT, abs) : abs
+    refs.push({ abs, rel })
+  }
+  return refs
+}
+
+// —— 信号扫描：返回带行号的结构化命中（既有 staged 测试文件路径仍按全量命中判红，
+// 消费其 message 字符串；双向扫描消费 lines 做相对 HEAD 的增量过滤） ——
+
+/** 压平空白并记录压平文本 → 原文偏移映射（供命中行号定位） */
+function flattenWithMap(text) {
+  let flat = ''
+  const map = []
+  let i = 0
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      while (i < text.length && /\s/.test(text[i])) i += 1
+      flat += ' '
+      map.push(i - 1)
+    } else {
+      flat += text[i]
+      map.push(i)
+      i += 1
+    }
+  }
+  return { flat, map }
+}
+
+/**
+ * @returns {{signal: string, lines: number[], message: string}[]} 命中信号；空 = 通过
+ * （挂了集成门控的文件 = 已受 sanction：真进程调用与门控组预算（含大 timeout）属
+ * 集成组语义，其代价由 CI 慢用例门禁 + e2e-map E2E-INTEG 登记看护，不在本检查拦）
+ */
+function scanHits(rel) {
+  const abs = resolve(PROJECT_ROOT, rel)
+  if (!existsSync(abs)) return []
+  const text = readFileSync(abs, 'utf8')
+  const { flat, map } = flattenWithMap(text)
+  if (GATE_IMPORT_RE.test(flat)) return []
+  const lineStarts = [0]
+  for (let i = 0; i < text.length; i += 1) if (text[i] === '\n') lineStarts.push(i + 1)
+  const lineOf = (flatIdx) => {
+    const orig = map[Math.min(flatIdx, map.length - 1)]
+    let lo = 0
+    let hi = lineStarts.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (lineStarts[mid] <= orig) lo = mid
+      else hi = mid - 1
+    }
+    return lo + 1
+  }
+  const hits = []
+
+  const calls = [...flat.matchAll(new RegExp(CHILD_PROC_CALL_RE.source, 'g'))]
+  const imports = [...flat.matchAll(new RegExp(CHILD_PROC_IMPORT_RE.source, 'g'))]
+  if (calls.length > 0 && (imports.length > 0 || UNAMBIGUOUS_CALL_RE.test(flat))) {
+    hits.push({
+      signal: 'X1',
+      lines: [...calls, ...imports].map((m) => lineOf(m.index)),
+      message:
+        'X1 真子进程调用（node:child_process）但未挂集成门控——按 docs/TEST-STRATEGY.md「新写测试判据」挂 TAIJI_TEST_INTEGRATION 门控（import INTEGRATION_TESTS_ENABLED + describe.skipIf），或确属合法例外时在 .githooks/check-test-extremes.mjs 的 EXEMPT 表登记理由',
+    })
+  }
+
+  const x2 = [...flat.matchAll(TIMEOUT_RE)].filter((m) => m[1] !== undefined && num(m[1]) >= 5000)
+  if (x2.length > 0) {
+    hits.push({
+      signal: 'X2',
+      lines: x2.map((m) => lineOf(m.index)),
+      message: `X2 显式 timeout ≥5000ms（${x2[0][1]}）——预算膨胀不是解法：确定性化、缩数据量或挂门控（判据见 docs/TEST-STRATEGY.md「新写测试判据」）`,
+    })
+  }
+  const x3 = [...flat.matchAll(WAITFOR_TIMEOUT_RE)].filter((m) => m[1] !== undefined && num(m[1]) >= 1000)
+  if (x3.length > 0) {
+    hits.push({
+      signal: 'X3',
+      lines: x3.map((m) => lineOf(m.index)),
+      message: `X3 waitFor 显式 timeout ≥1000ms（${x3[0][1]}）——等待窗口无完成信号保证，改确定性 flush / 注入完成信号（「异步等待写法」节）`,
+    })
+  }
+  const x4 = [...flat.matchAll(new RegExp(PERF_RE.source, 'g'))]
+  if (x4.length > 0) {
+    hits.push({
+      signal: 'X4',
+      lines: x4.map((m) => lineOf(m.index)),
+      message: 'X4 performance.now()/process.hrtime 断言素材——性能水位断言（类型 g）移集成门控组或 bench，不进默认单测层',
+    })
+  }
+  return hits
+}
+
+/** 既有口径（staged 测试文件本体）：命中即红，返回 message 字符串 */
+function scanFile(rel) {
+  return scanHits(rel).map((h) => h.message)
+}
+
+/** 双向扫描口径：只对产物相对 HEAD 新增的命中判红；产物或触发测试文件被豁免则整链跳过 */
+function scanIncremental(triggerRel, artifact, report) {
+  if (EXEMPT[artifact.rel] !== undefined || EXEMPT[triggerRel] !== undefined) return
+  const hits = scanHits(artifact.rel)
+  if (hits.length === 0) return
+  const newLines = headNewLines(artifact.abs)
+  for (const hit of hits) {
+    if (newLines !== null && !hit.lines.some((l) => newLines.has(l))) continue // 存量形态不重报
+    report(
+      `${artifact.rel}|${hit.signal}`,
+      `  ${artifact.rel}\n      ${hit.message}\n      （helper 双向扫描：经 ${triggerRel} 的一阶引用关联，仅相对 HEAD 新增的形态判红）`,
+    )
+  }
+}
+
 function collectTargets(args) {
   if (args.includes('--all')) {
     const out = execFileSync('git', ['ls-files'], { cwd: PROJECT_ROOT, encoding: 'utf8' })
     return out.split('\n').filter((f) => TEST_FILE_RE.test(f) && !E2E_PATH_RE.test(f))
   }
   if (args.length > 0) return args
+  // hook 模式取全部 staged 文件（测试文件直扫 + helper 反向引用链），分区在 main 做
   const out = execFileSync(
     'git',
     ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
     { cwd: PROJECT_ROOT, encoding: 'utf8' },
   )
-  return out
-    .split('\n')
-    .filter((f) => TEST_FILE_RE.test(f) && !E2E_PATH_RE.test(f) && !f.includes('node_modules'))
-}
-
-/** @returns {string[]} 命中的信号描述（空 = 通过） */
-function scanFile(rel) {
-  const abs = resolve(PROJECT_ROOT, rel)
-  if (!existsSync(abs)) return []
-  const text = readFileSync(abs, 'utf8')
-  const flattened = text.replace(/\s+/g, ' ')
-  // 挂了集成门控的文件 = 已受 sanction：真进程调用与门控组预算（含大 timeout）属
-  // 集成组语义，其代价由 CI 慢用例门禁 + e2e-map E2E-INTEG 登记看护，不在本检查拦。
-  if (GATE_IMPORT_RE.test(flattened)) return []
-  const hits = []
-
-  const callsChildProc = CHILD_PROC_CALL_RE.test(flattened)
-  const importsChildProc = CHILD_PROC_IMPORT_RE.test(flattened)
-  if (callsChildProc && (importsChildProc || UNAMBIGUOUS_CALL_RE.test(flattened))) {
-    hits.push(
-      'X1 真子进程调用（node:child_process）但未挂集成门控——按 docs/TEST-STRATEGY.md「新写测试判据」挂 TAIJI_TEST_INTEGRATION 门控（import INTEGRATION_TESTS_ENABLED + describe.skipIf），或确属合法例外时在 .githooks/check-test-extremes.mjs 的 EXEMPT 表登记理由',
-    )
-  }
-
-  let m
-  TIMEOUT_RE.lastIndex = 0
-  while ((m = TIMEOUT_RE.exec(flattened)) !== null) {
-    if (m[1] !== undefined && num(m[1]) >= 5000) {
-      hits.push(`X2 显式 timeout ≥5000ms（${m[1]}）——预算膨胀不是解法：确定性化、缩数据量或挂门控（判据见 docs/TEST-STRATEGY.md「新写测试判据」）`)
-      break
-    }
-  }
-  WAITFOR_TIMEOUT_RE.lastIndex = 0
-  while ((m = WAITFOR_TIMEOUT_RE.exec(flattened)) !== null) {
-    if (m[1] !== undefined && num(m[1]) >= 1000) {
-      hits.push(`X3 waitFor 显式 timeout ≥1000ms（${m[1]}）——等待窗口无完成信号保证，改确定性 flush / 注入完成信号（「异步等待写法」节）`)
-      break
-    }
-  }
-  if (PERF_RE.test(flattened)) {
-    hits.push('X4 performance.now()/process.hrtime 断言素材——性能水位断言（类型 g）移集成门控组或 bench，不进默认单测层')
-  }
-  return hits
+  return out.split('\n').filter((f) => f.length > 0 && !f.includes('node_modules'))
 }
 
 function main() {
   const targets = collectTargets(process.argv.slice(2))
   const problems = []
+  const reported = new Set()
+  const report = (key, text) => {
+    if (!reported.has(key)) {
+      reported.add(key)
+      problems.push(text)
+    }
+  }
+  const testTargets = []
+  const helperTargets = []
+  let skipped = 0
   for (const raw of targets) {
     // 路径归一化：仓库内路径转仓库相对（EXEMPT 表与输出的口径），仓库外（自测
     // fixture 等）保持绝对路径。
     const abs = resolve(PROJECT_ROOT, raw)
     const rel = abs.startsWith(`${PROJECT_ROOT}/`) ? relative(PROJECT_ROOT, abs) : abs
-    if (EXEMPT[rel] !== undefined) continue
-    if (!TEST_FILE_RE.test(rel) || E2E_PATH_RE.test(rel)) continue
-    for (const hit of scanFile(rel)) problems.push(`  ${rel}\n      ${hit}`)
+    if (EXEMPT[rel] !== undefined) {
+      skipped += 1
+      continue
+    }
+    if (E2E_PATH_RE.test(rel)) continue
+    if (TEST_FILE_RE.test(rel)) testTargets.push({ abs, rel })
+    else if (isHelperArtifact(rel)) helperTargets.push({ abs, rel })
   }
+
+  // ① staged/指定测试文件：既有全量命中判红（格式与豁免语义不变）+ 一阶 helper 增量扫描
+  for (const t of testTargets) {
+    for (const hit of scanFile(t.rel)) problems.push(`  ${t.rel}\n      ${hit}`)
+    for (const h of resolveFirstOrderHelpers(t.abs)) scanIncremental(t.rel, h, report)
+  }
+  // ② staged/指定 helper：反向找一阶引用它的测试文件，对「测试文件本体 + 其一阶 helper」
+  //    按同一增量口径扫描（含 staged helper 自身的新增形态）
+  for (const h of helperTargets) {
+    for (const rt of findReferencingTests(h.abs)) {
+      scanIncremental(h.rel, rt, report)
+      for (const hh of resolveFirstOrderHelpers(rt.abs)) scanIncremental(h.rel, hh, report)
+    }
+  }
+
   if (problems.length > 0) {
     console.error('[check-test-extremes] 检出单测层极端形态（判据 = docs/TEST-STRATEGY.md「新写测试判据」）:')
     console.error(problems.join('\n'))
@@ -253,8 +696,11 @@ function main() {
     console.error('            锁或进程语义本身是被测物等合法例外，在 .githooks/check-test-extremes.mjs 的 EXEMPT 表登记理由。')
     process.exit(1)
   }
-  const skipped = targets.filter((f) => EXEMPT[f] !== undefined).length
-  console.log(`[check-test-extremes] OK（扫描 ${targets.length} 个测试文件${skipped > 0 ? `，${skipped} 个豁免` : ''}，零极端形态）`)
+  console.log(
+    `[check-test-extremes] OK（扫描 ${testTargets.length} 个测试文件` +
+      `${helperTargets.length > 0 ? ` + ${helperTargets.length} 个 helper 反向引用链` : ''}` +
+      `${skipped > 0 ? `，${skipped} 个豁免` : ''}，零极端形态）`,
+  )
 }
 
 main()

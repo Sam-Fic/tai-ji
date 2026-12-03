@@ -19,6 +19,9 @@ import { spawn } from 'node:child_process'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// L6 后缀统一：包内测试文件计数（LPT 成本）与整包集成池判定用的测试文件正则单源引用
+// （本文件旧正则 /\.(test|spec)\.(ts|tsx|mjs)$/ 漏 .js/.cjs/.jsx 系后缀；成本计算行为不变，仅后缀集合变大）
+import { TEST_FILE_RE } from './test-file-patterns.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WORKSPACE_ROOTS = ['packages', 'apps', 'extensions/taiji', 'extensions/universal', 'extensions/shared']
@@ -87,7 +90,7 @@ function listPackageTestFiles(pkgDir) {
       if (entry.name === 'node_modules' || entry.name === 'test-results' || entry.name === 'dist') continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) walk(full)
-      else if (/\.(test|spec)\.(ts|tsx|mjs)$/.test(entry.name)) out.push(full.slice(join(REPO_ROOT, pkgDir).length + 1))
+      else if (TEST_FILE_RE.test(entry.name)) out.push(full.slice(join(REPO_ROOT, pkgDir).length + 1))
     }
   }
   walk(join(REPO_ROOT, pkgDir))
