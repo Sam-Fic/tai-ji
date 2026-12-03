@@ -8,6 +8,13 @@
  *   结构约束——pi-ai 参数层直接按权威 schema 校验，不存在可以传错的地方（G1/G3）。
  *   execute 前置 G3 交付门禁（subagent-bash-bg）：本进程活跃后台任务未清空 →
  *   isError 拒绝交付并指引 bash_output/bash_kill 收敛（见 delivery-gate.ts）。
+ *   BG1-02（prune-attacks card01 probe2）：pi 1.0.0 agent 默认 toolExecution="parallel"
+ *   （agent-loop executeToolCalls：同批任一工具声明 executionMode="sequential" 即整批
+ *   顺序执行，否则并行）。未声明时同一条 assistant message 并行发出 bash
+ *   {background:true} 与 structured_output，本 execute 的同步前缀门禁检查（活跃=0 放行）
+ *   会在 bash 的 spawnBackgroundTask 登记之前的交错窗口跑完 → 测试未回即交付假结论
+ *   的通道经并行窗口重新可达。声明 sequential 后调度器串行化整批：bash 先行则登记
+ *   先于门禁检查，拒绝成立（反向顺序残余缺口见 registered 附随条目 P25-BG1-02R）。
  *   description 按注册期已知的根类型条件化：object 根口径「arguments ARE the
  *   data」；非 object 根参数层实际是 {value} 包装（模型直传裸值必首调失败），
  *   文案明确告知包装契约与 value. 错误路径前缀。裸 object（D4 后只接受空对象）
@@ -142,6 +149,12 @@ export function createWorkflowToolDefinition(envSchema: string) {
 	return {
 		name: TOOL_NAME,
 		label: "Structured Output",
+		// BG1-02（prune-attacks card01 probe2）：整批串行化（pi agent-loop
+		// executeToolCalls 的 any-sequential 语义——同批 tool calls 含本工具即顺序执行
+		// 全部；pi 实装核 node_modules @earendil-works/pi-agent-core dist/agent-loop.js
+		// hasSequentialToolCall）。交付门禁的同步前缀与 bash 后台登记不再共享并行
+		// 交错窗口：bash 先行则 spawnBackgroundTask 登记先于门禁检查，拒绝成立。
+		executionMode: "sequential" as const,
 		// 根类型条件化（与上方 parameters 包装判定同一 isObjectRootSchema，天然同源）。
 		// 保持内联 ternary + 公共尾部：prompt-quality.test.ts 按源码拼接文本断言，
 		// object 根口径字面量被逐字锁定，抽出辅助函数会破坏提取与锁定。

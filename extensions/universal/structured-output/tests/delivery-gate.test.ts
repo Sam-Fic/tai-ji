@@ -116,3 +116,49 @@ describe("delivery gate — daily variant unaffected (G3 boundary)", () => {
 		expect(result.details).toEqual({ name: "x" });
 	});
 });
+
+// BG1-02（prune-attacks card01 probe2）：pi 1.0.0 agent 默认 toolExecution="parallel"，
+// 同一条 assistant message 并行发出 bash {background:true} 与 structured_output 时，
+// 交付门禁的同步前缀（活跃=0 放行）会在 bash 的 spawnBackgroundTask 登记前的交错窗口
+// 跑完 → 交付成功且任务 running（攻击探针进程内实测复现）。修复 = workflow 变体声明
+// executionMode:"sequential"：pi agent-loop executeToolCalls 对同批任一 sequential
+// 工具走 executeToolCallsSequential（any-sequential 语义，pi 实装核
+// node_modules @earendil-works/pi-agent-core dist/agent-loop.js）——bash 先行则登记
+// 先于门禁检查，拒绝成立，并行交错窗口结构性关闭。
+describe("sequential execution declaration (BG1-02 parallel-window closure)", () => {
+	beforeEach(() => {
+		_resetBackgroundTaskQueryForTest();
+	});
+	afterEach(() => {
+		_resetBackgroundTaskQueryForTest();
+	});
+
+	/** pi agent-loop 同款判定（executeToolCalls 的 hasSequentialToolCall 抠出，语义镜像）。 */
+	function piBatchGoesSequential(toolCalls: string[], tools: Array<{ name: string; executionMode?: string }>): boolean {
+		return toolCalls.some((name) => tools.find((t) => t.name === name)?.executionMode === "sequential");
+	}
+
+	it("workflow variant declares executionMode sequential (scheduler serializes the batch)", () => {
+		const def = createWorkflowToolDefinition(OBJECT_SCHEMA);
+		expect(def.executionMode).toBe("sequential");
+	});
+
+	it("pi scheduling predicate: a batch containing workflow structured_output runs sequentially even beside bash", () => {
+		const workflowDef = createWorkflowToolDefinition(OBJECT_SCHEMA) as unknown as { name: string; executionMode?: string };
+		const bashDef = { name: "bash" }; // bash override 不声明 sequential —— any-sequential 由本工具单独触发
+		expect(piBatchGoesSequential(["bash", "structured_output"], [bashDef, workflowDef])).toBe(true);
+		// 对照：无 sequential 声明的批次（回归锚——谓词镜像不恒真）
+		expect(piBatchGoesSequential(["bash"], [bashDef])).toBe(false);
+	});
+
+	it("sequential semantics close the interleave window: registration landed before execute → gate rejects", async () => {
+		// 顺序语义下 bash（同批先序）的 spawnBackgroundTask 登记先于 structured_output
+		// execute 的同步前缀门禁检查——攻击探针的「不 await execute 先跑门禁，在其 await
+		// 点期间登记」交错形态不可达：门禁检查看到的是登记后的活跃表 → 拒绝。
+		setActiveBackgroundTaskQuery(makeQuery(["bt-landed-before-delivery"]));
+		const def = createWorkflowToolDefinition(OBJECT_SCHEMA);
+		const result = await def.execute("call-seq-1", { name: "tests all passed" });
+		expect(result.isError).toBe(true);
+		expect(textOf(result)).toContain("bt-landed-before-delivery");
+	});
+});
