@@ -1,27 +1,18 @@
 /**
- * useQuotaConfigure cookie 自动续期手动入口测试（quota cookie 刷新 U3）。
+ * useQuotaConfigure 单测合并产物（cookie 自动续期手动入口 + 用户维度参数归一化链）。
  *
- * 覆盖 module 契约新增面（view.cookieRefresh + refreshCookie 动作）：
- * - available 矩阵：cookie 形态且 fetcher 在 QUOTA_REFRESH_TARGETS 在册且类型未变；
- *   api-key 类 / 不在册（opendesign）/ 类型草稿已切换（归属失效）均不渲染入口
- * - 成功流转：running 中间态 → ok 且带导出串 → 经 transport.configureQuota
- *   （quota.configure 保存链）落盘 → 重跑 testQuery（transport.refreshQuota）
- * - 失败流转：ok:false / 保存失败 → result='fail' + error 透传；草稿与既有测试结果
- *   不动；error 缺省走 i18n 兜底（注入 t 的 T: 前缀形态）
- * - 入口不可用时动作 no-op（不发 IPC）
+ * 机械合并产物（同目录合并；源文件见各节横幅「← 原路径」）。重名顶层标识符（P/provider）
+ * 因外层 describe 作用域隔离；vi.mock 块在产物文件顶——唯一 mock 目标 '@/lib/ipc'，
+ * 两源文件同目标（params 节的原工厂是其子集，统一用 ipcRefresh.refreshQuotaCookie 单例）。
  *
- * mock 策略：SettingsTransport seam 经 makeSettingsTransportStub 注入（与
- * settings-domain-bundle 同范式，零 vi.mock 模块图替换）；唯一 vi.mock =
- * '@/lib/ipc'（refreshQuotaCookie 为 renderer→main 的 Electron IPC 封装，测试无 preload）。
- *
- * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/use-quota-configure-cookie-refresh.test.ts
+ * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/use-quota-configure-bundle.test.ts
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import type { Ref } from 'vue'
-import type { NormalizedQuotaRow, ProviderId, ProviderInfo, QuotaPreset } from '@taiji/shared'
+import type { NormalizedQuotaRow, ProviderId, ProviderInfo, QuotaConfigurePayload, QuotaPreset } from '@taiji/shared'
 import { QUOTA_PRESETS } from '@taiji/shared'
 import { provideSettingsTransport, getSettingsStore } from '@taiji/core'
 import { useQuotaStore } from '@/stores/quota'
@@ -42,6 +33,30 @@ vi.mock('@/lib/ipc', () => ({
 }))
 
 import { useQuotaConfigure } from '@/composables/features/settings/useQuotaConfigure'
+
+// ======================================================================
+// ← src/__tests__/composables/use-quota-configure-cookie-refresh.test.ts
+// ======================================================================
+
+describe('use-quota-configure-cookie-refresh', () => {
+/**
+ * useQuotaConfigure cookie 自动续期手动入口测试（quota cookie 刷新 U3）。
+ *
+ * 覆盖 module 契约新增面（view.cookieRefresh + refreshCookie 动作）：
+ * - available 矩阵：cookie 形态且 fetcher 在 QUOTA_REFRESH_TARGETS 在册且类型未变；
+ *   api-key 类 / 不在册（opendesign）/ 类型草稿已切换（归属失效）均不渲染入口
+ * - 成功流转：running 中间态 → ok 且带导出串 → 经 transport.configureQuota
+ *   （quota.configure 保存链）落盘 → 重跑 testQuery（transport.refreshQuota）
+ * - 失败流转：ok:false / 保存失败 → result='fail' + error 透传；草稿与既有测试结果
+ *   不动；error 缺省走 i18n 兜底（注入 t 的 T: 前缀形态）
+ * - 入口不可用时动作 no-op（不发 IPC）
+ *
+ * mock 策略：SettingsTransport seam 经 makeSettingsTransportStub 注入（与
+ * settings-domain-bundle 同范式，零 vi.mock 模块图替换）；唯一 vi.mock =
+ * '@/lib/ipc'（refreshQuotaCookie 为 renderer→main 的 Electron IPC 封装，测试无 preload）。
+ *
+ * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/use-quota-configure-cookie-refresh.test.ts
+ */
 
 const P = (fetcher: string): QuotaPreset | undefined => QUOTA_PRESETS.find((p) => p.fetcher === fetcher)
 
@@ -369,4 +384,123 @@ describe('useQuotaConfigure cookie 自动续期手动入口', () => {
     expect(ipcRefresh.refreshQuotaCookie).not.toHaveBeenCalled()
     expect(module.view.value.cookieRefresh.result).toBeNull()
   })
+})
+})
+
+// ======================================================================
+// ← src/__tests__/composables/use-quota-configure-params.test.ts
+// ======================================================================
+
+describe('use-quota-configure-params', () => {
+/**
+ * useQuotaConfigure 用户维度参数归一化链测试（2026-10 param 泛化）。
+ *
+ * 覆盖 buildConfigurePayload 的本地拦截与归一化分流（D13：非法输入当场拦下、不发 RPC）：
+ * - 必填 param 空草稿 → quotaParamRequired 拦截，configureQuota 不被调
+ * - param 归一化失败（opencode workspace 非法值）→ quotaParamInvalid 拦截
+ * - 合法裸 wrk_ id → 归一化成规范额度页 URL 进 configureQuota payload.params
+ * - cookie 粘贴伪影（无 k=v 对）→ quotaCookieFormatInvalid 拦截
+ *
+ * 归一化实现 SSOT 在 shared（normalizeQuotaParamValue，与 runtime fetcher 同一函数）；
+ * 本文件锁 renderer 壳层的分流与拦截接线。mock 策略与
+ * use-quota-configure-cookie-refresh.test.ts 同范式：transport stub 注入 +
+ * '@/lib/ipc' 模块 mock（测试无 preload）。
+ *
+ * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/use-quota-configure-params.test.ts
+ */
+
+const P = (fetcher: string): QuotaPreset | undefined => QUOTA_PRESETS.find((p) => p.fetcher === fetcher)
+
+function provider(overrides: Partial<Omit<ProviderInfo, 'id'>> & { id?: string } = {}): ProviderInfo {
+  const { id = 'p1', ...rest } = overrides
+  return {
+    name: 'Test Provider',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [],
+    ...rest,
+    id: id as ProviderId,
+  } as ProviderInfo
+}
+
+/** opencode-go（cookie 形态 + 单必填 param workspaceUrl，normalize=opencode-workspace）。 */
+function mountOpencode(): QuotaConfigureModule {
+  const t = vi.fn<(key: string) => string>((key) => `T:${key}`)
+  const module = useQuotaConfigure({
+    t,
+    provider: ref(provider({ quota: { enabled: true, fetcher: 'opencode-go', cookieSet: true } })),
+    preset: ref(P('opencode-go')),
+    providerOauthPresent: ref(false),
+    providerApiKeyDraft: ref(''),
+  })
+  return module
+}
+
+const configureQuotaMock = vi.fn(async (_payload: QuotaConfigurePayload) => ({ ok: true }))
+
+describe('useQuotaConfigure 用户维度参数归一化链（D13 本地拦截）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    getSettingsStore().setQuotaPresets([...QUOTA_PRESETS])
+    vi.clearAllMocks()
+    provideSettingsTransport(makeSettingsTransportStub({
+      getCachedQuota: vi.fn(async (): Promise<QuotaSnapshot> => ({ data: null, lastFetchAt: null })),
+      configureQuota: configureQuotaMock,
+    }))
+  })
+
+  it('必填 param 空草稿 → quotaParamRequired 拦截，不发 configureQuota', async () => {
+    const module = mountOpencode()
+    await flushPromises()
+    module.draft.value.params = { workspaceUrl: '   ' }
+
+    await module.saveAndTest()
+    await flushPromises()
+
+    expect(module.view.value.configureError).toBe('T:settings.providerEdit.quotaParamRequired')
+    expect(configureQuotaMock).not.toHaveBeenCalled()
+  })
+
+  it('param 归一化失败（非 URL 非 wrk_ id）→ quotaParamInvalid 拦截', async () => {
+    const module = mountOpencode()
+    await flushPromises()
+    module.draft.value.params = { workspaceUrl: 'not a url' }
+
+    await module.saveAndTest()
+    await flushPromises()
+
+    expect(module.view.value.configureError).toBe('T:settings.providerEdit.quotaParamInvalid')
+    expect(configureQuotaMock).not.toHaveBeenCalled()
+  })
+
+  it('合法裸 wrk_ id → 归一化为规范额度页 URL 进 payload.params（类型未变 cookie 保留既存）', async () => {
+    const module = mountOpencode()
+    await flushPromises()
+    module.draft.value.params = { workspaceUrl: 'wrk_abc123' }
+
+    await module.saveAndTest()
+    await flushPromises()
+
+    expect(module.view.value.configureError).toBe('')
+    expect(configureQuotaMock).toHaveBeenCalledTimes(1)
+    const payload = configureQuotaMock.mock.calls[0]![0]
+    expect(payload.params).toEqual({ workspaceUrl: 'https://opencode.ai/workspace/wrk_abc123/go' })
+    // 磁盘已配 cookie（cookieSet）且类型未变：cookie undefined = 保留既存（§7.2 构造表）
+    expect(payload.cookie).toBeUndefined()
+  })
+
+  it('cookie 粘贴伪影（无 k=v 对）→ quotaCookieFormatInvalid 拦截，不发 configureQuota', async () => {
+    const module = mountOpencode()
+    await flushPromises()
+    module.draft.value.cookie = ' ; ; '
+    module.draft.value.params = { workspaceUrl: 'wrk_abc123' }
+
+    await module.saveAndTest()
+    await flushPromises()
+
+    expect(module.view.value.configureError).toBe('T:settings.providerEdit.quotaCookieFormatInvalid')
+    expect(configureQuotaMock).not.toHaveBeenCalled()
+  })
+})
 })
