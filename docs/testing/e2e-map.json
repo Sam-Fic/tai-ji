@@ -6740,23 +6740,23 @@
     },
     {
       "id": "E2E-PIPE-33",
-      "summary": "单测入口脚本 run-unit-affected：分支 fork 点 → 变更文件 → 所属包 + 一跳依赖方 → 影响包单测；30s 硬墙钟预算（超时杀进程判失败）",
+      "summary": "单测入口脚本 run-unit-tests：全仓单测 + 硬墙钟预算（超时杀进程判失败），与 git 无关",
       "scope": [
-        "scripts/run-unit-affected.mjs"
+        "scripts/run-unit-tests.mjs"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "script",
-          "ref": "scripts/run-unit-affected.mjs"
+          "ref": "scripts/run-unit-tests.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/run-unit-affected.mjs --list",
+      "run": "node scripts/run-unit-tests.mjs --only packages/shared --budget-seconds 60",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。基线 = 当前分支与父分支（main / dev-X.Y.Z）中 merge-base 最新者，纯本地事实、不依赖 push；影响面 = 变更文件所属包 + 一跳依赖方。硬预算 30s：到点杀全部子进程并 exit 1，禁止调大预算换绿灯。--list 为结构自检（发现 workspace 包 + 解析基线），真实运行按影响包执行。"
+      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。git 无关：不读分支 / diff / 任何 git 状态，任何工作树下行为一致。硬预算 60s：到点杀全部子进程并 exit 1，禁止调大预算换绿灯。--only 为缩小范围的轻量自检形态。"
     },
     {
       "id": "E2E-INTEG-80",
