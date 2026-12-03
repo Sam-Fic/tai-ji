@@ -4,7 +4,10 @@
  * 装配：普通实例（无需 LLM）。步骤：打开设置 → settings-nav-extension → 等
  * extension-group-builtin 可见（builtin 组恒在）→ 断言 load-paths-restart-hint-extension
  * 可见且文本含「会话」→ 断言 extension-list-restart-hint 可见且文本含「会话」→ 截图；
- * 再切 settings-nav-skill，断言不出现 load-paths-restart-hint-extension（提示按页归属，不串页）。
+ * 再切 settings-nav-skill，断言 extension 页提示不可见（提示按页归属，不串页）。
+ *
+ * 注意（SettingsModal 架构约束）：已访问分区 v-show 常挂载（display:none 切换、组件
+ * 永不卸载）——「不串页」断言只能判 hidden（零 clientRects），不能判 detached。
  */
 export const meta = {
   id: 'adb-extension-restart-hint',
@@ -16,7 +19,7 @@ export const meta = {
   provable: [
     'U4：扩展页「加载路径」段出现时机提示（testid=load-paths-restart-hint-extension，文本含「会话」）',
     'U5：扩展页已安装列表区出现时机提示（testid=extension-list-restart-hint，文本含「会话」；落位不依赖用户扩展存在）',
-    '提示按页归属：切到技能页后 load-paths-restart-hint-extension 不在场（不串页）',
+    '提示按页归属：切到技能页后 extension 页提示不可见（v-show 常挂载架构下判 display:none，非 detached）',
   ],
   notProvable: ['文案可读性与措辞一致性（人读，人工验收点——zh 文案与 agent 页 agentRestartHint 同族）'],
 }
@@ -29,7 +32,7 @@ async function openSettings(ui, ev) {
 }
 
 export async function run(ctx) {
-  const { ev, log, ui } = ctx
+  const { ev, log, ui, instance } = ctx
 
   await openSettings(ui, ev)
 
@@ -61,15 +64,24 @@ export async function run(ctx) {
   await ui.screenshot('adb-t4-extension-hints.png')
   ev.step({ step: 'evidence.screenshot', exitCode: 0, stats: { file: 'adb-t4-extension-hints.png' } })
 
-  // ── 不串页：切技能页后扩展页提示不在场 ─────────────────────
+  // ── 不串页：切技能页后 extension 页提示不可见 ───────────────
+  // SettingsModal 已访问分区 v-show 常挂载——组件不卸载，判定 display:none（零 clientRects）。
   const navSkill = 'testid=settings-nav-skill'
   await ui.expectVisible(navSkill, { timeoutMs: 20_000 })
   await ui.click(navSkill)
-  await ui.expectGone(loadPathsHint, { timeoutMs: 10_000 })
-  ev.assert('提示按页归属: 技能页无 load-paths-restart-hint-extension', true, {
+  const page = await instance.page()
+  const extHidden = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="load-paths-restart-hint-extension"]')
+    return !el || el.getClientRects().length === 0
+  })
+  const skillHintVisible = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="load-paths-restart-hint-skill"]')
+    return Boolean(el) && el.getClientRects().length > 0
+  })
+  ev.assert('提示按页归属: 技能页可见而 extension 页提示不可见（display:none）', extHidden && skillHintVisible, {
     channel: 'B',
-    expected: 'gone',
-    actual: '已消失',
+    expected: 'skill hint 可见 + extension hint display:none',
+    actual: `extHidden=${extHidden} skillHintVisible=${skillHintVisible}`,
   })
 
   log('T4 完成：扩展页两处提示断言通过 + 不串页验证通过')
