@@ -110,6 +110,8 @@ PLATFORM_SITE_ALLOWLIST = {
         "引擎 SDK spawn 平台分支（既有域）",
     ("packages/runtime/src/services/background-task/*", "process-platform"):
         "runtime 后台任务平台分支（既有域）",
+    ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "process-platform"):
+        "bash 前台 idle 转后台包装层 win 回落官方原生（POSIX shell 包装脚本无 win 等价，显式 background/白名单不受影响，分歧登记 7.11）",
 }
 
 # 模式名 → 正则（只匹配「分支构造」语义，不匹配纯词表/注释引用）

@@ -633,7 +633,9 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 		);
 	});
 
-	it("subagent idle 三元前置例外保持：无超时白名单未命中 → 官方原生无超时（矩阵 A6 不动）", async () => {
+	// subagent-bash-bg 裁决（idle 半句退役）：subagent 形态无超时白名单未命中 →
+	// A5 包装（与主进程同语义），不再三元短路官方原生
+	it("subagent idle 与主进程同语义：无超时白名单未命中 → A5 包装命令串（idle 三元 subagent 项已移除）", async () => {
 		setupFactory();
 		isSubagentMock.mockReturnValue(true);
 		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
@@ -646,15 +648,13 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 			createCtx() as never,
 		);
 
-		// 三元首条件 subagent 命中 → 官方原生，无包装无登记（本切片不改 idle 分支）
+		// 包装形态：delegate 收到 wrapper 命令串（非原文），--idle 取默认 600；
+		// 收尾无标记无 pidfile → B2 清理零登记
 		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
-		expect(officialExecuteMock).toHaveBeenCalledWith(
-			"t-sub-a6",
-			{ command: "ls", timeout: undefined },
-			undefined,
-			undefined,
-			expect.anything(),
-		);
+		const wrapped = (officialExecuteMock.mock.calls[0]![1] as { command: string }).command;
+		expect(wrapped).toContain("taiji-fg-wrap");
+		expect(wrapped).toContain("--idle 600");
+		expect(wrapped).toContain("--task-id bt-");
 		expect(getAllTasks()).toHaveLength(0);
 	});
 

@@ -9,12 +9,12 @@
  *  2. description 重写——官方文案不含 background 用法，不重写则模型永远发现不了
  *     新参数，「模型主动要求后台」的路径不可达
  *  3. background:true 分支（M2）：spawn 后台任务立即返回 task_id（subagent 与主进程
- *     同语义——D14 全量降级已退役，见 execute 内白名单/background 分支注释）
+ *     同语义——原 D14 全量降级已退役，见 background/subagent-guard.ts 文件头事实记录）
  *  4. 白名单强制后台（M4，D3/D13）：命令命中 force-test/force-longrun/用户正则 →
  *     无视 background 参数强制后台，忽略 LLM 显式 timeout；双模式 timeout 配置注入
  *     （前台未填 → foregroundTimeoutSeconds，后台未填 → backgroundTimeoutSeconds）
  *  5. 空闲转后台包装层（foreground-idle-to-background M1，矩阵 A5）：无超时（显式与
- *     配置注入均无）且未命中白名单、非子代理、非 win32、idleBackgroundSec 非 null 的
+ *     配置注入均无）且未命中白名单、非 win32、idleBackgroundSec 非 null 的
  *     前台命令，命令原文写入 cmd.sh 后经包装脚本 taiji-fg-wrap 执行（空闲监控 + 转后
  *     台标记 + 输出落日志抄送，u-wrapper 交付物）；execute 收尾按 pidfile × 标记行
  *     判定——还活着（B3 静默转后台 / B5 包装异常）→ registerConvertedTask 登记 + 守
@@ -57,7 +57,6 @@ import {
 	resolveBackgroundTimeoutSec,
 	spawnBackgroundTask,
 } from "./background/spawn-background.ts";
-import { isSubagentProcess } from "./background/subagent-guard.ts";
 import { registerSpawnedTask } from "./background/task-store.ts";
 import type { BackgroundTask } from "./background/types.ts";
 import { loadBaseToolEnhanceConfig, type BaseToolEnhanceConfig } from "./config.ts";
@@ -596,22 +595,20 @@ export function createBashOverrideToolDefinition() {
 			ctx: ExtensionToolContext,
 		) {
 			// 配置每次 execute 读时加载（热重载契约：禁止上层缓存，同进程改配置文件
-			// 不重启即生效）。subagent 判定只服务 idle 前置例外（下方矩阵 A6）——
-			// 白名单与 background 分支不区分进程形态（subagent 与主进程同语义，
-			// subagent-bash-bg 事故裁决：D14 静默降级把后台请求变成无超时前台等待，
-			// 是 10h 卡死事故链的根因形态）
+			// 不重启即生效）。全部路径不区分进程形态：白名单 / background / idle 转后台
+			// 在 subagent 与主进程同语义（subagent-bash-bg 裁决：D14 全量降级退役，
+			// 事实记录见 background/subagent-guard.ts 文件头）
 			const config = loadBaseToolEnhanceConfig();
-			const subagent = isSubagentProcess();
 
 			// 白名单强制后台（D3/M4）：判定在 execute 内部、不改写 input——permission
 			// 审批的永远是原始 command/background/timeout（P1 探针结论的前提）。命中 →
 			// 强制走 background，无视 background:false/缺省（分支本体见 forcedBackgroundReply）。
-			// subagent 与主进程同语义（原 D14 白名单降级随 background 降级一并退役）
+			// subagent 与主进程同语义
 			const forced = forcedBackgroundReply(args, ctx, config);
 			if (forced !== undefined) return forced;
 
-			// background 分支（M2）：显式 background:true（subagent 与主进程同语义——
-			// D14 静默降级已退役，见上方白名单分支注释）。abort/interrupt
+			// background 分支（M2）：显式 background:true（subagent 与主进程同语义）。
+			// abort/interrupt
 			// 不传播到后台任务（D15）：本分支不接触 signal，立即返回
 			if (args.background === true) {
 				// timeout 优先级：LLM 显式值 > 配置默认 > 不限；无效显式值沿用
@@ -644,17 +641,12 @@ export function createBashOverrideToolDefinition() {
 				);
 			}
 
-			// 矩阵 A5 前置例外（全部回落官方原生，与现状逐字一致）：
-			//  - A6：子代理进程内一律官方原生执行（§4.5——不包装不登记，subagent-guard
-			//    文件头两条降级理由：结构化输出契约 + 孤儿无人收殓）
+			// 矩阵 A5 前置例外（全部回落官方原生；原 A6 子代理排除项已随 D14 降级一并
+			// 退役——subagent-bash-bg 裁决，subagent 与主进程同走包装层）：
 			//  - A7：win32 回落（包装脚本暂不支持 Windows，差距 G7，M3 波次消除）
 			//  - N3：idleBackgroundSec=null（用户显式关闭机制，opt-out 语义）
 			const idleSec = config.idleBackgroundSec;
-			if (
-				subagent ||
-				process.platform === "win32" ||
-				idleSec === null
-			) {
+			if (process.platform === "win32" || idleSec === null) {
 				return delegate.execute(
 					toolCallId,
 					{ command: args.command, timeout: undefined },

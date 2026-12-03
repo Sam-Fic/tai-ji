@@ -305,6 +305,17 @@
   minidump（`<dataDir>/crash-dumps/`，三平台都有）。
 - **退役条件**：win/linux 崩溃归因需结构化报告指针的用户反馈（届时按各平台机制另立项）。
 
+### 7.11 bash 前台 idle 转后台包装层 win 不可用（os-capability）
+
+- **差异**：`extensions/universal/base-tool-enhance` 的前台空闲转后台包装脚本（`bin/taiji-fg-wrap`，
+  POSIX shell 实装）不支持 Windows——win32 前台命令直接回落官方原生无超时执行，无 idle 兑底。
+  显式 `background:true` 与白名单强转不经包装脚本，三平台同语义（spawn 链 `shellForPlatform` 跨平台）。
+- **根因**：包装脚本依赖 POSIX 进程组 / 管道抄送语义，Windows 无等价原语；wrapping 层前置例外
+  （bash-tool.ts 矩阵 A7）显式排除 win32。
+- **判定**：接受。win32 上 idle 兑底缺失的代价 = 静默长命令前台等待（可用显式 timeout 或
+  `background:true` 绕开），非正确性问题。
+- **退役条件**：包装层 M3 波次消除 win 支持差距（设计差距 G7），或包装脚本获得跨平台实装。
+
 ---
 
 ## 八、路径与文件系统
