@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it, expect } from 'vitest'
@@ -167,6 +168,30 @@ describe('readRegistry（超集形态 + corrupt 隔离 + onLog 注入）', () =>
     }
     // 权限恢复后原内容可正常读出——读失败路径未动文件（无空表重建、无 .corrupt 隔离）
     expect(readRegistry(path).entries).toEqual([entry('bt-1')])
+  })
+
+  it('FIFO 置换 → 立即抛错不挂起（C05-F1：open 前形态钉住，非常规文件 fail-visible）', () => {
+    const dir = freshDir()
+    const path = join(dir, 'registry.json')
+    mkdirSync(dir, { recursive: true })
+    // mkfifo 由外部命令创建（Node fs 无 mkfifo 同步原语）；Windows 无该命令/语义，本用例跳过
+    if (process.platform === 'win32') return
+    const mkfifo = spawnSync('mkfifo', [path], { encoding: 'utf8' })
+    expect(mkfifo.status).toBe(0)
+    const { events, logger } = collectLogs()
+    // 修复前：readFileSync 打开 FIFO（O_RDONLY 无写者）永久阻塞（攻击探针 3s 超时强杀）
+    expect(() => readRegistry(path, logger)).toThrow(/not a regular file \(FIFO\)/)
+    expect(events).toHaveLength(1)
+    expect(events[0].event).toContain('non-regular file')
+    expect(events[0].detail).toMatchObject({ kind: 'FIFO' })
+  })
+
+  it('目录置换 → 拒绝；symlink 置换 → 拒绝（同防线覆盖其余非常规形态）', () => {
+    const dir = freshDir()
+    const dirSwap = join(dir, 'registry-as-dir.json')
+    mkdirSync(join(dir, 'swap'), { recursive: true })
+    symlinkSync(join(dir, 'swap'), dirSwap)
+    expect(() => readRegistry(dirSwap)).toThrow(/not a regular file \(symlink\)/)
   })
 })
 
