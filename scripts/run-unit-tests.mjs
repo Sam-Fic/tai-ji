@@ -130,7 +130,13 @@ const selected = onlyFilters.length
 if (onlyFilters.length > 0 && selected.length === 0) die(`--only 过滤后无匹配包：${onlyFilters.join(', ')}`)
 
 const skippedFullyGated = fullyGatedPackages(selected.map((p) => p.dir))
-const runnable = selected.filter((p) => !skippedFullyGated.has(p.dir))
+// 最长优先（LPT）调度：大包先上车，减少包级并发尾部的机器空转（削墙钟不改 CPU；
+// 代价估计 = 包内测试文件数，与真实耗时单调相关，无需历史数据）。
+const runnable = selected
+  .filter((p) => !skippedFullyGated.has(p.dir))
+  .map((p) => ({ pkg: p, cost: listPackageTestFiles(p.dir).length }))
+  .sort((a, b) => b.cost - a.cost)
+  .map((entry) => entry.pkg)
 
 console.log(`[unit] 选中 ${selected.length} 个包${budgetSeconds ? ` / 预算 ${budgetSeconds}s` : ''}：${selected.map((p) => p.dir).join(', ')}`)
 if (skippedFullyGated.size > 0) {
