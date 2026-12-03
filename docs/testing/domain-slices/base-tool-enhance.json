@@ -7,12 +7,14 @@
   "scope": {
     "extension": [
       "extensions/universal/base-tool-enhance/**",
-      "packages/extension-protocol/src/background-idle-config.ts"
+      "packages/extension-protocol/src/background-idle-config.ts",
+      "packages/extension-protocol/src/background-task-query-slot.ts"
     ]
   },
   "tests": [
     "extensions/universal/base-tool-enhance/**",
-    "packages/extension-protocol/src/background-idle-config.test.ts"
+    "packages/extension-protocol/src/background-idle-config.test.ts",
+    "packages/extension-protocol/src/background-task-query-slot.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],
