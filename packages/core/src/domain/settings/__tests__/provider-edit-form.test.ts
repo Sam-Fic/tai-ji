@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Ref } from 'vue'
 import { ref, nextTick } from 'vue'
-import type { ProviderInfo, SetProviderData } from '@taiji/shared'
+import type { ProviderId, ProviderInfo, SetProviderData } from '@taiji/shared'
 import {
   provideSettingsTransport,
   type SettingsTransport,
@@ -951,5 +951,83 @@ describe('reconcile 分流入口（SG-8：provider 变化统一经 form.reconcil
 
     expect(form.draft.name).toBe('P1-broadcast')
     expect(form.isDirty.value).toBe(false)
+  })
+})
+
+// ══ provider-instances 设计：实例行保存分流 ════════════════════════════════════════════
+// 实例凭据只存实例文件，通用 setProvider 通道按 id 往 auth.json / models.json 写同 id 条目会遮蔽
+// 实例密钥（runtime 同样拒收）——实例行保存走 updateProviderInstance，字段域 = 实例更新 RPC。
+
+/** 实例行 fixture：custom 全字段形态 + kind='instance'。 */
+const INSTANCE_P: ProviderInfo = {
+  ...makeProvider(),
+  id: 'anthropic-2' as ProviderId,
+  kind: 'instance',
+  instanceOf: 'anthropic' as ProviderId,
+}
+
+describe('实例行保存（provider-instances 设计）：走 updateProviderInstance，不进 setProvider', () => {
+  it('保存 → updateProviderInstance（name / baseUrl / apiKey / headers / authHeader），setProvider 不被调用，wroteApiKey 随新 key', async () => {
+    const { form } = mountForm(INSTANCE_P)
+    form.draft.name = '工作号'
+    form.draft.apiKey = 'sk-new'
+
+    const result = await form.save()
+
+    expect(result).toEqual({ ok: true, wroteApiKey: true })
+    const update = getTransport().updateProviderInstance as ReturnType<typeof vi.fn>
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith('anthropic-2', {
+      name: '工作号',
+      baseUrl: 'https://api.example.com',
+      apiKey: 'sk-new',
+      headers: { 'X-Test': 'v1' },
+      authHeader: false,
+    })
+    expect(getTransport().setProvider).not.toHaveBeenCalled()
+  })
+
+  it('载荷不带 type / authMethod / models（实例更新 RPC 的协议外键）', async () => {
+    const { form, models } = mountForm(INSTANCE_P)
+    // 模型清单被改动（实例行 UI 不提供模型编辑，这里只验证即便改动也不随实例保存外发）
+    models.localModels.value = []
+    await form.save()
+
+    const patch = (getTransport().updateProviderInstance as ReturnType<typeof vi.fn>).mock.calls[0]![1] as Record<string, unknown>
+    expect(Object.keys(patch).sort()).toEqual(['apiKey', 'authHeader', 'baseUrl', 'headers', 'name'])
+  })
+
+  it('清除语义：清除哨兵的 apiKey 与空网关以空串发出（runtime 归一为删键），wroteApiKey=false', async () => {
+    const { form } = mountForm(INSTANCE_P)
+    form.clearApiKey()
+    form.draft.baseUrl = '   '
+
+    const result = await form.save()
+
+    expect(result).toEqual({ ok: true, wroteApiKey: false })
+    const update = getTransport().updateProviderInstance as ReturnType<typeof vi.fn>
+    expect(update.mock.calls[0]![1]).toMatchObject({ apiKey: '', baseUrl: '' })
+  })
+
+  it('runtime 拒绝（结构化原因）→ ok:false + actionError（save 来源）', async () => {
+    ;(getTransport().updateProviderInstance as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('实例凭据不支持 ! 前缀（command 形态）'))
+    const { form } = mountForm(INSTANCE_P)
+    form.draft.apiKey = '!cat key.txt'
+
+    const result = await form.save()
+
+    expect(result).toEqual({ ok: false, wroteApiKey: false })
+    expect(form.actionError.value).toContain('! 前缀')
+    expect(form.saving.value).toBe(false)
+  })
+
+  it('名称为空仍被保存前校验拦截（与 catalog/custom 同一校验）', async () => {
+    const { form } = mountForm(INSTANCE_P)
+    form.draft.name = '   '
+
+    const result = await form.save()
+
+    expect(result).toEqual({ ok: false, wroteApiKey: false })
+    expect(getTransport().updateProviderInstance).not.toHaveBeenCalled()
   })
 })

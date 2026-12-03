@@ -7,7 +7,8 @@
  *
  * 映射表 = 设计 §3.4 错误规格表：4 个新码各有专用文案，+ provider-aggregation 2 码
  * （AGGREGATION_ROUTE_NOT_IN_SESSION / AGGREGATION_EXTENSION_DISABLED，出处 provider-aggregation
- * 设计 D1 ③/D9 ②，各有专用恢复指引文案）；**4 个既有透传码**
+ * 设计 D1 ③/D9 ②，各有专用恢复指引文案）+ provider 实例 1 码
+ * （PROVIDER_INSTANCE_NOT_IN_SESSION，出处 provider-instances 设计 K1）；**4 个既有透传码**
  * （SESSION_NOT_FOUND / MODEL_NOT_CONFIGURED / RESTORE_FAILED / BUILTIN_EXTENSIONS_MISSING）
  * 与一切未知码落 `general`（toast 文本附后端 message，用户仍能读到原始信息）。
  */
@@ -27,6 +28,8 @@ const CODE_TO_KEY: Record<string, string> = {
   // 各有专用恢复指引（扩展禁用态不落「新建会话」——新会话同样不装载扩展，指引会循环）。
   AGGREGATION_ROUTE_NOT_IN_SESSION: 'panel.panel.modelSwitch.aggregationRouteNotInSession',
   AGGREGATION_EXTENSION_DISABLED: 'panel.panel.modelSwitch.aggregationExtensionDisabled',
+  // provider 实例分型（provider-instances 设计 K1）：运行中新增实例，本会话未注册（恢复 = 新建会话）
+  PROVIDER_INSTANCE_NOT_IN_SESSION: 'panel.panel.modelSwitch.providerInstanceNotInSession',
 }
 
 /**

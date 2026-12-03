@@ -6,7 +6,9 @@
  * 三种成因由 taiji 侧两判分开：
  *   ① 模型不在注册表 → `MODEL_NOT_FOUND`（真已不存在）；
  *   ② 在注册表但 provider 无凭据 → `PROVIDER_CREDENTIAL_MISSING`；
- *   ③ 在注册表且凭据齐备 → `ENGINE_MODEL_MISSING`（快照未同步 or 配置含坏内容，双因文案 D11）。
+ *   ③ 在注册表且凭据齐备 → `ENGINE_MODEL_MISSING`（快照未同步 or 配置含坏内容，双因文案 D11）；
+ *     其中模型属于 provider 实例时先落 `PROVIDER_INSTANCE_NOT_IN_SESSION`（运行中新增实例窗口，
+ *     恢复路径 = 新建会话，provider-instances 设计 K1）。
  *
  * 共同的保守方向 = **fail-open**：无法判定时不误报更「确定」的码（未注入 configService /
  * listProviders 抛错 → 视为「在注册表 / 有凭据」→ 落双因文案，用户仍有可行动作）。
@@ -46,6 +48,22 @@ export function isModelInRegistry(
  * 保守方向（避免误报 `PROVIDER_CREDENTIAL_MISSING`）：`apiKeySet` 为 false 但 authMethod 是
  * ambient/env_var 时仍算齐备——这类凭据由 pi 运行时解析（env 引用），taiji 侧看不到值。
  */
+/**
+ * provider 是否为 provider 实例（`listProviders()` 的 kind='instance' 行，与 composer 模型列表同源）。
+ * 用于 `Model not found` 的实例分型：taiji 注册表是实例文件的磁盘派生（立即可见），pi 进程
+ * 在会话加载时才注册实例（provider-instances 设计 K1），本会话尚未注册。
+ * configService 未注入 / listProviders 抛错 → false（fail-open：落通用双因文案，不误报实例）。
+ */
+export function isProviderInstance(configService: IConfigService | null, provider: string): boolean {
+  if (!configService) return false
+  try {
+    return configService.listProviders().find((p) => p.id === provider)?.kind === 'instance'
+  } catch (e) {
+    console.warn(`[session-service] provider kind check failed (fail-open): ${provider}, ${toErrorMessage(e)}`)
+    return false
+  }
+}
+
 export function providerHasCredential(configService: IConfigService | null, provider: string): boolean {
   if (provider === AGGREGATION_PROVIDER_ID) return true
   if (!configService) return true

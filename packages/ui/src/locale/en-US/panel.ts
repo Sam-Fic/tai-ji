@@ -814,6 +814,7 @@ export default {
       engineModelMissing: 'The engine has not picked up this model yet: retry in a couple of seconds if you just changed the config; if it keeps failing, check the provider config in Settings',
       aggregationRouteNotInSession: 'This model route is not available in the current session yet (routes register when a session loads) — start a new session to use it',
       aggregationExtensionDisabled: 'The model route extension is disabled — enable it in Extension Manager first',
+      providerInstanceNotInSession: 'This instance is not available in the current session yet (instances register when a session loads) — start a new session to use it',
     },
   },
   ambiguous: {

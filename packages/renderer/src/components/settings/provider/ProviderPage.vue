@@ -74,6 +74,10 @@
           <span class="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-surface px-[5px] font-mono text-[length:var(--text-3xs)] font-bold text-[color:var(--neutral-fg-2)]">{{ channelProviders.length }}</span>
         </template>
         <div class="flex flex-col gap-[8px] p-[12px_16px]">
+        <!-- 实例生效时机明示（provider-instances 设计 K1「下次会话加载生效 + 设置页明示」）：
+             列表里有实例行时常驻一行——运行中新增的实例对已打开的会话不生效，切换会报
+             「实例在当前会话尚不可用」，设置页必须先把这件事说清 -->
+        <p v-if="hasInstanceRows" data-testid="provider-instances-next-session-hint" class="rounded-md bg-surface-2 px-3 py-1.5 text-[length:var(--text-2xs)] text-neutral-mid">{{ t('settings.provider.instanceNextSessionHint') }}</p>
         <!-- 行卡（demo .prow 形态与展开体细节见 ProviderRowCard.vue）：父侧下发每行受控态，
              动作经事件上抛回本页编排（乐观更新 / 手风琴 guard / OAuth 状态机均在本页单实例）。
              插件来源条目（D2/D5/D10）：清单家族前缀匹配命中 → 下发 pluginInfo（扩展区/动作）
@@ -89,7 +93,7 @@
           :default-model="settingsStore.defaultModel.value"
           :toggling="toggling.has(p.id)"
           :oauth-present="oauthPresenceStatus(p.id)"
-          :oauth-supported="isOauthSupported(p.id)"
+          :oauth-supported="p.kind === 'instance' ? false : isOauthSupported(p.id)"
           :quota-presets="settingsStore.quotaPresets.value"
           :plugin-info="pluginEntryOf(p.id)"
           :credential-status="pluginSource.statusOf(p.id)"
@@ -375,6 +379,12 @@ async function onQuickSetupSave({
       const shownName = res.providerId !== providerId ? res.providerId : data.name ?? res.providerId
       toast.info(t('settings.provider.builtinTemplate.toastSuccess', { name: shownName }))
     } else {
+      // provider-instances 开关表 R8：这个渠道 id 已被实例占用时，OAuth / 环境检测分支
+      // （凭据或 override 落 auth.json / models.json）会把同名条目写在实例之上，遮蔽实例
+      // 密钥（显示 ≠ 生效）。runtime 的 config.setProvider 同样拒收（instance_id_occupied），
+      // 这里前置拦截只为把原因说在动作之前；改用 API 密钥保存即走创建实例分支。
+      const occupant = props.providers.find(p => p.id === providerId && p.kind === 'instance')
+      if (occupant) return toast.error(t('settings.provider.instanceIdOccupied', { name: occupant.name }))
       const res = await transport.setProvider(providerId, data)
       showQuickSetup.value = false
       selectedTemplate.value = null
@@ -566,6 +576,8 @@ function instanceBaseNameOf(p: ProviderInfo): string | undefined {
   return props.providers.find((b) => b.id === p.instanceOf)?.name ?? p.instanceOf
 }
 
+/** 列表里是否有实例行（有则常驻「下次会话生效」提示，K1 明示义务） */
+const hasInstanceRows = computed(() => channelProviders.value.some(p => p.kind === 'instance'))
 /** 下一步引导卡（外部 spec §6.5）：至少一个渠道拥有模型时显示；无渠道（空状态）时隐藏 */
 const routeGuideVisible = computed(() => channelProviders.value.some((p) => p.models.length > 0))
 /** 已接入模型总数（引导卡文案的 {count}；spec 的「端点数」是路由页数据，接入页不可得） */

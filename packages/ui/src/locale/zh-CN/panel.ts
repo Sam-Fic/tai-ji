@@ -795,6 +795,7 @@ export default {
       engineModelMissing: '引擎未识别该模型：若刚改过配置，请稍等两秒重试；若持续失败，请到设置页检查 provider 配置',
       aggregationRouteNotInSession: '该模型路由在当前会话尚不可用（pi 在会话加载时注册路由），请新建会话后使用',
       aggregationExtensionDisabled: '模型路由扩展已被禁用，请在扩展管理中启用后使用',
+      providerInstanceNotInSession: '该实例在当前会话尚不可用（新实例在会话加载时注册），请新建会话后使用',
     },
   },
   ambiguous: {

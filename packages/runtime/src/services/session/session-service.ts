@@ -48,7 +48,7 @@ import { SessionRecords } from './session-records.js'
 import { createModelOverrideQuery } from './model-override-query.js'
 import type { OversizeAwareResult } from './session-records.js'
 import { SessionModelControl } from './session-model-control.js'
-import { isModelInRegistry, providerHasCredential } from './session-model-guards.js'
+import { isModelInRegistry, isProviderInstance, providerHasCredential } from './session-model-guards.js'
 import { SessionHistoryReader } from './history-reader.js'
 import type { HistoryFileReadResult, HistoryWindowResult } from '../session-history.js'
 import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, resolveLaunchPresetOptions } from './launch-params.js'
@@ -480,6 +480,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // 未注入 / listProviders 抛错时 fail-open，宁可落双因文案也不误报更「确定」的码）。
       isModelRegistered: (provider, modelId) => isModelInRegistry(this.configService, provider, modelId),
       hasProviderCredential: (provider) => providerHasCredential(this.configService, provider),
+      // provider-instances K1：实例分型（注册表命中但 pi 进程在会话加载时才注册实例）。
+      isProviderInstance: (provider) => isProviderInstance(this.configService, provider),
       // U3/D9 ②：路由条目分支的扩展装载态查询（extensionService 构造注入，闭包动态读
       // disabled-packages.json；未注入 extensionService 的测试构造按 fail-open 返 true）。
       isRouteExtensionLoadable: () => !(this.extensionService?.isRouteExtensionDisabled() ?? false),

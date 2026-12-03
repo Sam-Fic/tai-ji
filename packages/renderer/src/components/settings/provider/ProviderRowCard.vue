@@ -35,8 +35,8 @@
       />
 
       <!-- 供应商名称（点击展开/收起就地编辑；demo .pname = 14px / fw-mid / neutral-fg）。
-           实例行（provider-instances 设计）只读：无展开编辑体（删除/启停是仅有的行动作），
-           名称不可点、无 chevron -->
+           实例行（provider-instances 设计）同样可展开：编辑体保存走实例更新 RPC
+           （config.providerInstances.update，core form module 按 kind 分流），不进 setProvider -->
       <span
         class="flex-1 truncate text-[length:var(--text-base)] font-semibold text-neutral-fg"
         :class="rowExpandable ? 'cursor-pointer' : ''"
@@ -126,7 +126,7 @@
         <Trash2 />
       </Button>
 
-      <!-- 展开指示（demo：chevron-down 14px mid，收窄 -90°，展开归位）。实例行无展开编辑体，不渲染 -->
+      <!-- 展开指示（demo：chevron-down 14px mid，收窄 -90°，展开归位） -->
       <ChevronDown
         v-if="rowExpandable"
         class="size-[14px] shrink-0 text-neutral-mid transition-transform duration-[var(--duration-fast)]"
@@ -136,9 +136,10 @@
 
     <!-- 展开就地编辑体（R4；demo 展开体 = 行内 border-top hairline + pt 12px）。
          B-1：OAuth 态经 props/事件接线（useProviderOAuth 单实例在 ProviderPage 侧，事件
-         上抛由页面驱动共享状态机——无双 listener）。实例行结构性不渲染（rowExpandable=false
-         时 expanded 恒 false，kind 守卫为纵深防御——实例写路径必须走实例 RPC，禁进 setProvider 表单域） -->
-    <div v-if="expanded && !isInstance" class="mt-[4px] border-t border-hairline pt-[12px]" data-testid="provider-expand-body">
+         上抛由页面驱动共享状态机——无双 listener）。实例行渲染同一编辑体：ProviderEditBody
+         按 kind 收窄（无 OAuth 切换 / 模型发现 / override 编辑），保存由 core form module
+         分流到 config.providerInstances.update——实例写路径仍不进 setProvider -->
+    <div v-if="expanded" class="mt-[4px] border-t border-hairline pt-[12px]" data-testid="provider-expand-body">
       <!-- 插件凭据状态行（D5/S17：插件上报的展示映射；undefined = 未上报 → 零 DOM，
            宿主不猜测凭据状态、不显示任何失效标记——S5 负面断言对象） -->
       <div
@@ -310,10 +311,10 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-/** 实例行（provider-instances 设计）：只读行——无展开编辑体，行动作仅启停/删除（均走实例 RPC） */
+/** 实例行（provider-instances 设计）：行动作 = 启停 / 删除 / 展开编辑（均走实例 RPC） */
 const isInstance = computed(() => props.provider.kind === 'instance')
-/** 名称可点展开（新建合成行与实例行不可展开——实例无 setProvider 表单域） */
-const rowExpandable = computed(() => !props.isNew && !isInstance.value)
+/** 名称可点展开（新建合成行不可展开） */
+const rowExpandable = computed(() => !props.isNew)
 
 function statusDot(status: ProviderStatus): string {
   const map = { connected: 'bg-success', not_configured: 'bg-neutral-dim', error: 'bg-danger' }

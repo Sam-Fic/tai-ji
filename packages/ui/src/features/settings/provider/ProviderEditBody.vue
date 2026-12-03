@@ -26,8 +26,8 @@
 
       <!-- 类型 + 端点（D5 派生展示，逻辑见 provider-catalog-display.ts）：catalog 类型为只读派生文案、端点为「自定义网关」可选框；custom 照旧（provider 级 api/baseUrl 是定义权威） -->
       <div data-testid="provider-edit-type-field">
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.providerEdit.fieldType') }}<span v-if="!isCatalog" class="normal-case tracking-normal">{{ t('settings.providerEdit.fieldTypeHint') }}</span></Label>
-        <p v-if="isCatalog" data-testid="provider-edit-api-derived" class="text-[length:var(--text-xs)] text-neutral-fg">{{ catalogApiText }}</p>
+        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ t('settings.providerEdit.fieldType') }}<span v-if="!isInherited" class="normal-case tracking-normal">{{ t('settings.providerEdit.fieldTypeHint') }}</span></Label>
+        <p v-if="isInherited" data-testid="provider-edit-api-derived" class="text-[length:var(--text-xs)] text-neutral-fg">{{ catalogApiText }}</p>
         <Select v-else v-model="form.api">
           <SelectTrigger class="h-9">
             <SelectValue :placeholder="t('settings.providerEdit.selectTypePlaceholder')" />
@@ -41,8 +41,8 @@
       </div>
 
       <div>
-        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ isCatalog ? t('settings.providerEdit.fieldEndpoint') : t('settings.providerEdit.fieldBaseUrl') }}</Label>
-        <template v-if="isCatalog">
+        <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">{{ isInherited ? t('settings.providerEdit.fieldEndpoint') : t('settings.providerEdit.fieldBaseUrl') }}</Label>
+        <template v-if="isInherited">
           <Input :model-value="endpointDraft" data-testid="provider-edit-endpoint" :placeholder="t('settings.providerEdit.fieldEndpointPlaceholder')" @update:model-value="onEndpointInput" />
           <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim" data-testid="provider-edit-endpoint-hint">{{ endpointHint }}</p>
         </template>
@@ -142,8 +142,11 @@
         <p class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">
           {{ t('settings.providerEdit.apiKeyNoteKeep') }}{{ provider?.apiKeySet ? t('settings.providerEdit.apiKeyNoteClear') : '' }}
         </p>
+        <!-- 实例行：凭据只支持 API 密钥（provider-instances 开关表 R10：OAuth 实例一期不支持），
+             不提供「切换到 OAuth」——OAuth 凭据写 auth.json 同 id 条目，会遮蔽实例密钥 -->
+        <p v-if="isInstance" data-testid="provider-instance-oauth-hint" class="mt-1 text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.provider.instanceOAuthUnsupported') }}</p>
         <Button
-          v-if="oauthSupported"
+          v-if="oauthSupported && !isInstance"
           variant="ghost"
           class="mt-1.5 h-auto p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
           data-testid="auth-switch-to-oauth"
@@ -218,7 +221,9 @@
       <!-- 模型发现（纯展示块抽为 ProviderTestDiscoverSection，编排仍在 useProviderEdit）。
            props 经 useCatalogDisplay().testDiscoverProps 整体接线，派生来源见 provider-catalog-display.ts。
            2026-10-21：「测试连接」入口退役（下沉到模型行 ModelTestButton），本区只发起模型发现。 -->
+      <!-- 实例行不提供模型发现：实例模型清单跟随 base（G8），update RPC 不收 models，发现结果无处落盘 -->
       <ProviderTestDiscoverSection
+        v-if="!isInstance"
         v-bind="testDiscoverProps"
         @discover="autoDiscover"
       />
@@ -231,17 +236,18 @@
       参数 override」是 pi 原生支持的合法操作（D1 探针：builtin ∪ override 并集合并），非 C4
       禁止场景——故 catalog provider 开放自定义模型增删，保存只回传 override 条目。
     -->
-    <div class="border-t border-border" :data-testid="isCatalog ? 'provider-models-mixed' : 'provider-models-editable'">
-      <template v-if="isCatalog">
-        <!-- builtin 只读列表（徽章「内置」；编辑/删除按钮刻意缺席——C4 边界） -->
+    <div class="border-t border-border" :data-testid="isCatalog ? 'provider-models-mixed' : isInstance ? 'provider-models-instance' : 'provider-models-editable'">
+      <template v-if="isInherited">
+        <!-- 只读模型列表（catalog = builtin 条目 / 实例 = 跟随 base 的全部模型；编辑/删除按钮
+             刻意缺席——C4 边界；实例级模型清单裁剪 UI 是 provider-instances 设计的显式不做项） -->
         <div class="px-5 py-4" data-testid="provider-models-builtin">
           <Label class="mb-1.5 block text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
             {{ t('settings.providerEdit.builtinModelsLabel') }}
           </Label>
           <p class="mb-2 text-[length:var(--text-3xs)] text-neutral-dim">{{ t('settings.providerEdit.catalogModelsMixedHint') }}</p>
-          <ul v-if="builtinModels.length" class="flex flex-col gap-1">
+          <ul v-if="readonlyModels.length" class="flex flex-col gap-1">
             <li
-              v-for="m in builtinModels"
+              v-for="m in readonlyModels"
               :key="m.id"
               data-testid="builtin-model-row"
               class="flex flex-wrap items-center gap-1.5 rounded-sm bg-surface px-2.5 py-1 text-[length:var(--text-xs)] text-neutral-mid"
@@ -252,13 +258,14 @@
                 data-testid="model-badge-builtin"
                 class="ml-auto shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[9px] font-medium text-neutral-mid"
               >{{ t('settings.providerEdit.modelSourceBuiltin') }}</span>
-              <!-- 行内测试（2026-10-21 per-model 入口）：builtin 只读条目同样可测（测试不改配置） -->
+              <!-- 行内测试（2026-10-21 per-model 入口）：只读条目同样可测（测试不改配置） -->
               <ModelTestButton :model-id="m.id" />
             </li>
           </ul>
         </div>
-        <!-- override 条目（徽章「自定义」）：复用 ModelListSection 行编辑能力 + 手动添加入口 -->
+        <!-- override 条目（徽章「自定义」，仅 catalog）：复用 ModelListSection 行编辑能力 + 手动添加入口 -->
         <ModelListSection
+          v-if="isCatalog"
           v-model:show-add-model="showAddModel"
           title-key="settings.providerEdit.customModelsLabel"
           :badge-text="t('settings.providerEdit.modelSourceOverride')"
@@ -381,9 +388,16 @@ const { info: toastInfo, error: toastError } = useToast()
 // wave4 C4 边界修订（B-2）：catalog provider 的 builtin 条目只读，override 条目开放增删
 // （追加自定义模型是 pi 原生支持的合法操作，见模板区注释）。kind 缺失当作 custom（向后兼容）。
 const isCatalog = computed(() => props.provider?.kind === 'catalog')
+// provider 实例行（provider-instances 设计）：协议 / 模型清单跟随 base，与 catalog 同为「继承型」
+// 展示（类型只读 + 网关输入框）；差别在保存走 updateProviderInstance（core form module 分流）、
+// 不提供 OAuth 切换 / 模型发现 / override 编辑。
+const isInstance = computed(() => props.provider?.kind === 'instance')
+const isInherited = computed(() => isCatalog.value || isInstance.value)
 
-/** builtin 只读条目（B-2 徽章「内置」；override 条目在 localModels 内经 ModelListSection 编辑） */
-const builtinModels = computed(() => props.provider?.models.filter((m) => m.source === 'builtin') ?? [])
+/** 只读模型条目：catalog = builtin 来源条目（override 条目在 localModels 内经 ModelListSection 编辑）；实例 = 跟随 base 的全部模型 */
+const readonlyModels = computed(() => (isInstance.value
+  ? props.provider?.models ?? []
+  : props.provider?.models.filter((m) => m.source === 'builtin') ?? []))
 
 // ── Coding Plan 额度查询：自动关联 + 配置 ──
 const matchedPreset = computed(() => {
@@ -443,7 +457,7 @@ if (quota) provide(QUOTA_CONFIGURE_MODULE_KEY, quota)
 // catalog 展示字段（类型只读派生文案 + 端点自定义网关；设计 D5）+ 测试连接区 props 接线（M3b）
 // ——逻辑在同目录 composable（受本组件行数约束抽出；runtime 已下发派生值，此处只做展示转译）
 const { apiText: catalogApiText, endpointDraft, endpointHint, onEndpointInput, syncBeforeSave, testDiscoverProps } =
-  useCatalogDisplay(toRef(props, 'provider'), edit, t, isCatalog)
+  useCatalogDisplay(toRef(props, 'provider'), edit, t, isInherited)
 
 // ── B-1 凭证区条件化（需 form 已就绪，故置于 useProviderEdit 之后） ──
 

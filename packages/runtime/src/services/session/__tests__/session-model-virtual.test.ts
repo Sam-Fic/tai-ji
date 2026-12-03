@@ -73,6 +73,8 @@ function makeVirtualFixture(opts: VirtualFixtureOptions = {}) {
     // 两判走真 guards（凭据豁免与注册表判定是本文件的被测面，不经 mock 绕过）
     isModelRegistered: (provider, modelId) => isModelInRegistry(configService, provider, modelId),
     hasProviderCredential: (provider) => providerHasCredential(configService, provider),
+    // provider-instances K1：本文件只测聚合虚拟模型，实例分型恒否
+    isProviderInstance: () => false,
     isRouteExtensionLoadable: () => opts.routeExtensionLoadable ?? true,
   })
   return { control, session, markDirty, client }

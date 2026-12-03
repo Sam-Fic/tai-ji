@@ -236,7 +236,14 @@ export default {
     instanceBadge: '{base} 实例',
     // provider-instances 设计 R6 fail-visible：实例存储损坏降级态（文件原位保留、提示原位修复；
     // 与 corrupted 的「已隔离可找回」语义分界，文案不可合幷）
-    instancesCorrupted: '实例存储已损坏：provider-instances.json 原位保留（未隔离），修复该文件后重启应用即可恢复；修复前实例不可见，内置渠道不受影响。',
+    instancesCorrupted: '实例存储不可用（文件损坏或无法读取）：provider-instances.json 原位保留（未隔离），修复该文件或其权限后重启应用即可恢复；修复前实例不可见，内置渠道不受影响。',
+    // provider-instances 设计 K1（决策「下次会话加载生效 + 设置页明示」）：实例变更对已打开的会话不生效
+    instanceNextSessionHint: '实例的添加、修改与启停在下次新会话加载时生效；已打开的会话需新建会话后才能用上新实例的模型。',
+    // provider-instances 设计 R8：QuickSetup 的 OAuth / 环境检测分支落 auth.json，渠道 id 已被实例占用时前置拦截
+    // （runtime 的 config.setProvider 同样拒收，code instance_id_occupied）
+    instanceIdOccupied: '「{name}」当前以实例形态接入：这个渠道 id 已被实例占用，OAuth 登录等把凭据写进 auth.json 的保存方式会写入同名条目，遮蔽实例的 API Key（显示与实际生效不一致）。请先删除该实例，或改用 API 密钥方式为同一渠道新建实例。',
+    // 实例编辑体：实例凭据只支持 API 密钥（开关表 R10：OAuth 实例一期不支持）
+    instanceOAuthUnsupported: '实例凭据只支持 API 密钥：OAuth 登录暂不支持多实例。',
     emptyTitle: '还没有供应商',
     emptyDesc: '先添加一个渠道并选择模型，之后才能在「模型路由」中编排会话可用模型。',
     // 下一步引导卡（provider-aggregation D10 两屏架构 + 外部 spec §6.5：先接入、再编排）

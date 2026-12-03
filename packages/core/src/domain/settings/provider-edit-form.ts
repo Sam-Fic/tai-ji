@@ -4,8 +4,8 @@
  *
  * 承载：凭据/名称/端点表单草稿（form，含 D7 headers/authHeader + B-1 authMethod）+ 凭据回显
  * （眼睛按钮按需 RPC，回显值不构成 dirty/不回写）+ headers 行编辑 CRUD + isDirty 快照对比（D13）
- * + save 持久化（D15b 校验 → 防线① catalog/custom 分体系
- * → transport.setProvider）+ **provider 变化统一分流入口 reconcile（SG-8：id 变化重载表单 /
+ * + save 持久化（D15b 校验 → 防线① catalog/custom 分体系 → transport.setProvider；
+ * 实例行 → transport.updateProviderInstance，字段域 = 实例更新 RPC）+ **provider 变化统一分流入口 reconcile（SG-8：id 变化重载表单 /
  * 同 id 保留编辑态按广播对齐刷新）** + **D8 广播并发对齐的调用点**（规则纯核 =
  * provider-edit-reconcile.ts，deep watch 退化为 reconcileBroadcast 的一个调用点）。
  *
@@ -13,9 +13,9 @@
  * （并发对齐规则本体在 provider-edit-reconcile.test.ts 纯核矩阵）。
  */
 import { ref, reactive, computed, watch, type Ref, type ComputedRef } from 'vue'
-import type { ProviderInfo, SetProviderData } from '@taiji/shared'
+import type { ProviderId, ProviderInfo, SetProviderData } from '@taiji/shared'
 import { toErrorMessage } from '../../utils/error-message'
-import { getSettingsTransport } from './transport'
+import { getSettingsTransport, type SettingsTransport } from './transport'
 import type { FormSnapshot, SaveResult, Translate } from './provider-edit-types'
 import { formPatchFromProvider, reconcileBroadcast, type ProviderFormPatch } from './provider-edit-reconcile'
 import { buildModelsPayload, type ProviderEditModelsModule } from './provider-edit-models'
@@ -448,8 +448,26 @@ export function createProviderEditForm(input: ProviderEditFormInputs): ProviderE
   }
 
   /**
-   * 保存：校验 → transport.setProvider。调用方据 result.ok emit close；
-   * result.wroteApiKey 供父组件做「apikey 配置完成即自动启用」（ProviderPage afterApiKeySave）。
+   * 实例行的更新载荷（config.providerInstances.update 的字段域：name / baseUrl / apiKey /
+   * headers / authHeader）。实例凭据只存实例文件、模型清单跟随 base，所以不带 type /
+   * authMethod / models——这三项只有 setProvider 才消费，发给实例更新会被协议外键校验拒绝。
+   * baseUrl 与 apiKey 的空串是「清除」（runtime 归一为删键，不落空串）；undefined = 不变。
+   */
+  function buildInstanceUpdatePayload(): Parameters<SettingsTransport['updateProviderInstance']>[1] {
+    return {
+      name: draft.name,
+      baseUrl: draft.baseUrl.trim(),
+      apiKey: resolveApiKeyChange(),
+      headers: resolveHeadersForSave(headersBaselineForSave(), draft.headers),
+      authHeader: draft.authHeader,
+    }
+  }
+
+  /**
+   * 保存：校验 → 实例行走 transport.updateProviderInstance，其余走 transport.setProvider。
+   * 调用方据 result.ok emit close；result.wroteApiKey 供父组件做「apikey 配置完成即自动
+   * 启用」（ProviderPage afterApiKeySave）。实例行不进 setProvider：通用通道按 id 往
+   * auth.json / models.json 写同 id 条目，会遮蔽实例凭据（runtime 侧同样拒收）。
    */
   async function save(): Promise<SaveResult> {
     const validationError = validateBeforeSave()
@@ -460,6 +478,17 @@ export function createProviderEditForm(input: ProviderEditFormInputs): ProviderE
     saving.value = true
     clearActionError()
     const providerId = providerRef.value?.id ?? draft.name
+    if (providerRef.value?.kind === 'instance') {
+      try {
+        await getSettingsTransport().updateProviderInstance(providerId as ProviderId, buildInstanceUpdatePayload())
+        return { ok: true, wroteApiKey: Boolean(resolveApiKeyChange()) }
+      } catch (e) {
+        setActionError('save', toErrorMessage(e))
+        return { ok: false, wroteApiKey: false }
+      } finally {
+        saving.value = false
+      }
+    }
     // 防线①（设计 D1）：catalog / custom 的 provider 级字段分体系。kind 缺失（旧数据 / 新建态
     // 无 providerRef）按 custom 处理（自定义 provider 需要 provider 级协议）。
     const isCatalog = providerRef.value?.kind === 'catalog'

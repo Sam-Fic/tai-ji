@@ -236,7 +236,14 @@ export default {
     instanceBadge: '{base} instance',
     // provider-instances design R6 fail-visible: instance store corrupted degraded state
     // (file kept in place, hint in-place repair; distinct from corrupted's quarantine semantics)
-    instancesCorrupted: 'Instance storage is corrupted: provider-instances.json is kept in place (not quarantined). Repair the file and restart the app to recover; instances stay hidden until then, built-in providers are unaffected.',
+    instancesCorrupted: 'Instance storage is unavailable (file corrupted or unreadable): provider-instances.json is kept in place (not quarantined). Repair the file or its permissions and restart the app to recover; instances stay hidden until then, built-in providers are unaffected.',
+    // provider-instances design K1 ("takes effect on next session load + stated in Settings"): instance changes do not reach open sessions
+    instanceNextSessionHint: 'Adding, editing, enabling or disabling an instance takes effect when the next session loads; already open sessions need a new session to use the new instance models.',
+    // provider-instances design R8: the QuickSetup OAuth / env-detect branch writes auth.json; blocked up front when the channel id is occupied by an instance
+    // (runtime's config.setProvider rejects it too, code instance_id_occupied)
+    instanceIdOccupied: '"{name}" is currently connected as an instance: this channel id is occupied by an instance, and saving methods that write credentials into auth.json (OAuth login, etc.) would add an entry with the same id and shadow the instance API key (displayed and effective credentials would differ). Delete the instance first, or add another instance of the same channel with an API key.',
+    // Instance edit body: instance credentials are API keys only (switch table R10: OAuth instances are not supported in this phase)
+    instanceOAuthUnsupported: 'Instance credentials support API keys only: OAuth login for multiple instances is not supported yet.',
     emptyTitle: 'No providers yet',
     emptyDesc: 'Add a channel with models first, then orchestrate session models in Model Routing.',
     // Next-step guide card (provider-aggregation D10 two-page architecture + external spec §6.5: connect first, orchestrate later)
