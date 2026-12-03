@@ -100,6 +100,23 @@ describe('ProviderInstancesStore', () => {
     }
   })
 
+  it('实例 id 重复（R2 唯一性被手工编辑破坏）→ schema 不符按损坏 fail-visible，不静默取其一', async () => {
+    const dup = JSON.stringify({
+      version: 1,
+      instances: [
+        { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k1' },
+        { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k2' },
+      ],
+    })
+    writeFileSync(filePath, dup)
+    expect(store.listSync()).toEqual([])
+    expect(store.isCorruptedSync()).toBe(true)
+    expect(readFileSync(filePath, 'utf-8')).toBe(dup)
+    // 写路径同样拒绝（损坏即拒绝，不基于空列表写回）
+    await expect(store.add({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(/拒绝写入/)
+    expect(readFileSync(filePath, 'utf-8')).toBe(dup)
+  })
+
   it('写路径遇损坏拒绝写入（不基于空列表写回覆盖用户凭据）', async () => {
     writeFileSync(filePath, '{"version":1,"instances":[{"id":"anthropic"}]}')
     await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(/拒绝写入/)

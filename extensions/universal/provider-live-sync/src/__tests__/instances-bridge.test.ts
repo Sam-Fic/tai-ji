@@ -329,6 +329,17 @@ describe('文件读取 fail-safe', () => {
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[0] shape'))
   })
 
+  it('实例 id 重复（镜像 runtime R2 唯一性判定）→ 整文件损坏、全部跳过 + error', () => {
+    writeInstances([
+      { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'k1' },
+      { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'k2' },
+    ])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+    expect(pi.registerProvider).not.toHaveBeenCalled()
+    expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1].id duplicates'))
+  })
+
   it('路径是目录（EISDIR = 不可读）→ 跳过全部 + warn', () => {
     rmSync(filePath, { force: true })
     mkdirSync(filePath)

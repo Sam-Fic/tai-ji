@@ -147,12 +147,13 @@ describe('createProviderInstance（三源占用判定 + 结构化拒绝不落盘
     expect(store.listSync()).toEqual([])
   })
 
-  it('! 前缀凭据拒绝（R12）零落盘；保留字 base 拒绝（R2 纵深）', async () => {
+  it('! 前缀凭据拒绝（R12）零落盘；保留字 base 返回结构化 instance_id_reserved（R2 纵深，先于成员判定）', async () => {
     const r1 = await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: '!cat key' })
     expect(r1).toMatchObject({ ok: false, code: 'instance_api_key_invalid' })
     expect(store.listSync()).toEqual([])
     const r2 = await createProviderInstance(makeDeps(), { instanceOf: 'aggregation' as ProviderId })
-    expect(r2).toMatchObject({ ok: false, code: 'instance_base_unknown' })
+    expect(r2).toMatchObject({ ok: false, code: 'instance_id_reserved' })
+    expect(store.listSync()).toEqual([])
   })
 })
 
@@ -280,6 +281,50 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
   it('未注入 instancesReader → 零实例行（向后兼容降级）', () => {
     const result = listProviders(makeConfigStoreStub(), undefined, undefined, makeResolverStub())
     expect(result.every(p => p.kind !== 'instance')).toBe(true)
+  })
+
+  it('同 id 撞名（R3）：models.json 手工条目 + 实例 → 目录单一行且实例胜出（无双条目、不删改条目）', () => {
+    // R-e 手工编辑态：models.json 里手写了与实例同 id 的 custom 条目。pi 注册层的
+    // 合成优先级 = extension 注册 config 覆盖 models.json config（configuredApiKey /
+    // applyExtension），实例是生效定义 → 目录只呈现实例行。
+    const manualEntry = {
+      name: 'Manual Collision',
+      apiKey: 'models-json-key',
+      models: [{ id: 'manual-only-model', name: 'Manual Only', api: 'openai-completions' }],
+    }
+    const modelProviders = { 'anthropic-2': manualEntry }
+    const configStore = makeConfigStoreStub({ readModels: vi.fn(() => ({ providers: modelProviders })) })
+    const instances: ProviderInstance[] = [inst('anthropic-2', 'anthropic', { apiKey: 'instance-key' })]
+    const result = listProviders(configStore, undefined, undefined, makeResolverStub(), { listSync: () => instances })
+    const rows = result.filter(p => p.id === 'anthropic-2')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.kind).toBe('instance')
+    expect(rows[0]?.instanceOf).toBe('anthropic')
+    // 模型集 = 实例注册面（base 快照）；models.json 的 manual-only-model 不出现
+    const modelIds = rows[0]?.models.map(m => m.id) ?? []
+    expect(modelIds).toContain('claude-sonnet-4-5')
+    expect(modelIds).not.toContain('manual-only-model')
+    // 保护点：函数只读——models.json 条目对象原样（不静默删改任一侧）
+    expect(modelProviders['anthropic-2']).toBe(manualEntry)
+    expect(manualEntry.models[0]?.id).toBe('manual-only-model')
+  })
+
+  it('同 id 撞名（R3）：catalog 源（auth.json key）与首实例同 id → 单一行且实例胜出', () => {
+    const authStorage = { listCredentialIds: () => ['anthropic'] } as unknown as Parameters<typeof listProviders>[1]
+    const instances: ProviderInstance[] = [inst('anthropic', 'anthropic', { apiKey: 'sk-first' })]
+    const result = listProviders(makeConfigStoreStub(), authStorage, undefined, makeResolverStub(), { listSync: () => instances })
+    const rows = result.filter(p => p.id === 'anthropic')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.kind).toBe('instance')
+  })
+
+  it('防御：任意 reader 返回重复实例 id → 目录仍单一行（后写覆盖，防双卡）', () => {
+    const instances: ProviderInstance[] = [
+      inst('anthropic-2', 'anthropic', { apiKey: 'first' }),
+      inst('anthropic-2', 'anthropic', { apiKey: 'second' }),
+    ]
+    const result = listProviders(makeConfigStoreStub(), undefined, undefined, makeResolverStub(['anthropic-2']), { listSync: () => instances })
+    expect(result.filter(p => p.id === 'anthropic-2')).toHaveLength(1)
   })
 })
 

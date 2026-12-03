@@ -94,8 +94,9 @@ function warnCorrupt(filePath: string, snapshot: unknown, reason: string): true 
 }
 
 /**
- * 解析 + 形态判定单点（读写两路分叉共用判据）：非法 JSON / schema 不符 →
- * { instances: [], corrupted: true }（原文件字节不动）；合法 → 宽容读实例集。
+ * 解析 + 形态判定单点（读写两路分叉共用判据）：非法 JSON / schema 不符（含实例 id
+ * 重复——R2 唯一性被手工编辑破坏）→ { instances: [], corrupted: true }（原文件字节
+ * 不动）；合法 → 宽容读实例集。
  */
 function parseInstances(raw: string, filePath: string): { instances: ProviderInstance[]; corrupted: boolean } {
   let parsed: unknown
@@ -118,6 +119,16 @@ function parseInstances(raw: string, filePath: string): { instances: ProviderIns
   const badIndex = instances.findIndex(entry => !isInstanceShapeOk(entry))
   if (badIndex >= 0) {
     return { instances: [], corrupted: warnCorrupt(filePath, instances[badIndex], `instances[${badIndex}] shape (expect { id, instanceOf })`) }
+  }
+  // 实例 id 全局互异（R2 唯一性）：正常路径由 add 拒重保证，手工编辑出的重复 id 属
+  // schema 不符——按损坏 fail-visible（R6），不静默取其一。R3 的同 id 撞名合成只覆盖
+  // 「实例 vs models.json」跨文件双定义（那是 pi 注册层既定优先级），不是文件内自相矛盾。
+  const seenIds = new Set<string>()
+  for (const [index, entry] of (instances as ProviderInstance[]).entries()) {
+    if (seenIds.has(entry.id)) {
+      return { instances: [], corrupted: warnCorrupt(filePath, entry, `instances[${index}].id duplicates "${entry.id}" (ids must be globally unique)`) }
+    }
+    seenIds.add(entry.id)
   }
   return { instances: instances as ProviderInstance[], corrupted: false }
 }

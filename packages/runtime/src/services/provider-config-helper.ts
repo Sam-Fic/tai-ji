@@ -552,12 +552,24 @@ export function listProviders(
   // ── 实例源（provider-instances 设计 G7）：实例行追加在 routes 段之后（与 aggregation
   // 注入同型：纯磁盘派生尾部 push，provider-instances.json 顺序即呈现序）。实例与 base
   // 平级、生命周期全独立——catalog/custom 源零改动。
+  //
+  // 同 id 撞名守卫（R3 failure-guards）：手工编辑态下 models.json 可与实例同 id 双定义
+  // （R-e）。pi 注册层既有合成优先级 = extension 注册 config 覆盖 models.json config
+  // （provider-composer.js configuredApiKey / applyExtension），实例是生效定义，故目录
+  // 只呈现实例行——先把同 id 的 catalog/custom/aggregation 行剔除，再按实例文件顺序追加；
+  // 任一侧文件内容原样保留（不静默删改）。文件内重复实例 id 属 schema 不符，store 读侧已
+  // 按损坏 fail-visible 处理（不会到达这里）；对任意 reader 的防御 = Map 后写覆盖，目录
+  // 仍单行。
   const instances = instancesReader?.listSync() ?? []
-  for (const instance of instances) {
-    result.push(buildInstanceProviderInfo(instance, credentialIdSet, enabledModels, extrasAll[instance.id]))
+  const instanceIds = new Set(instances.map(instance => instance.id))
+  const deduped = result.filter(p => !instanceIds.has(p.id))
+  const instanceById = new Map<string, ProviderInstance>()
+  for (const instance of instances) instanceById.set(instance.id, instance)
+  for (const instance of instanceById.values()) {
+    deduped.push(buildInstanceProviderInfo(instance, credentialIdSet, enabledModels, extrasAll[instance.id]))
   }
 
-  return result
+  return deduped
 }
 
 // ── 模型路由配置域（provider-aggregation U1：读取入口 + 存在性校验单点） ────────────────

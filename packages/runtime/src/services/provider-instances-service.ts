@@ -135,14 +135,17 @@ export async function createProviderInstance(
   input: CreateProviderInstanceInput,
 ): Promise<ProviderInstanceResult> {
   const baseId = input.instanceOf
-  // ① instanceOf 必须是编译期快照内置 id（快照成员判定 F4；不允许指向另一实例 id——
+  // ① 保留字纵深防御（R2）先于快照成员判定：`aggregation` 不是快照成员，若排在成员判定
+  // 之后会被 instance_base_unknown 抢先拒绝——保留字的结构化原因失真（状态转移表要求
+  // 「撞保留字返回结构化拒绝原因」）。保留字对生成 id 亦拦（下方 ⑥），自动判定使两者
+  // 结构性不可达，防线不依赖可达性。
+  if (baseId === AGGREGATION_PROVIDER_ID) {
+    return { ok: false, code: 'instance_id_reserved', reason: `"${AGGREGATION_PROVIDER_ID}" 是模型路由保留 id，不能实例化` }
+  }
+  // ② instanceOf 必须是编译期快照内置 id（快照成员判定 F4；不允许指向另一实例 id——
   // 实例 id 不在快照内，本判定结构性拒绝链式实例化）。
   if (typeof baseId !== 'string' || baseId === '' || !isCatalogProvider(baseId)) {
     return { ok: false, code: 'instance_base_unknown', reason: `instanceOf "${String(baseId)}" 不是内置 provider（编译期快照成员判定失败）` }
-  }
-  // ② 保留字纵深防御（R2 写侧防线：快照无此 id，结构性不可达仍拦——防线不依赖可达性）。
-  if (baseId === AGGREGATION_PROVIDER_ID) {
-    return { ok: false, code: 'instance_id_reserved', reason: `"${AGGREGATION_PROVIDER_ID}" 是模型路由保留 id，不能实例化` }
   }
   // ③ OAuth-only provider 一期不支持（G9/B4/R10：OAuth 凭据刷新必须写回 auth.json，
   // 与实例凭据零落盘不变量冲突）。无半成品产生（创建前拦截）。

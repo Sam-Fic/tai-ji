@@ -218,3 +218,72 @@ describe('附加段实例（模板快照 ⊕ 远程元数据，pi 侧无 base �
     expectVisibleIds(rt, plan.id, refreshedIds)
   })
 })
+
+/**
+ * 同 id 撞名合成优先级（R3 / R-e，真 ModelRuntime 锁 pi 实装序，不新增判定层）：
+ * 手工编辑态下 models.json 可与实例同 id 双定义。pi 的既有合成序 = extension 注册
+ * config 覆盖 models.json config（applyExtension 的 models 整体替换 + configuredApiKey），
+ * stored credential（auth.json）覆盖两者（resolve.js stored 短路）。
+ */
+describe('同 id 撞名合成优先级（R3：extension > models.json，stored > 两者）', () => {
+  const COLLIDE_ID = `${BASE}-2`
+  const MANUAL_MODEL = 'manual-only-model'
+  const MODELS_JSON_KEY = 'models-json-key'
+  const INSTANCE_KEY = 'instance-key'
+  const STORED_KEY = 'stored-key'
+
+  function collisionModelsFile(): string {
+    const modelsPath = join(authDir, 'collision-models.json')
+    writeFileSync(modelsPath, JSON.stringify({
+      providers: {
+        [COLLIDE_ID]: {
+          name: 'Manual Collision',
+          baseUrl: 'https://manual.example/v1',
+          api: 'openai-completions',
+          apiKey: MODELS_JSON_KEY,
+          models: [{
+            id: MANUAL_MODEL,
+            name: 'Manual Only',
+            api: 'openai-completions',
+            baseUrl: 'https://manual.example/v1',
+            input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            reasoning: false,
+            contextWindow: 1024,
+            maxTokens: 128,
+          }],
+        },
+      },
+    }), 'utf8')
+    return modelsPath
+  }
+
+  function collisionAuthFile(): string {
+    return join(authDir, 'collision-auth.json')
+  }
+
+  it('注册实例 config 覆盖 models.json 同 id 定义：模型集整体替换 + 实例 apiKey 胜出', async () => {
+    const modelsPath = collisionModelsFile()
+    const rt = await ModelRuntime.create({ modelsPath, refreshOnCreate: false, authPath: collisionAuthFile() })
+    // 前置自证：models.json 条目在注册前生效（否则后置断言恒真）
+    expect(rt.getModels(COLLIDE_ID).map(model => model.id)).toEqual([MANUAL_MODEL])
+    const plan = planOrFail({ id: COLLIDE_ID, instanceOf: BASE, apiKey: INSTANCE_KEY }, null)
+    rt.registerProvider(plan.id, plan.config)
+    expectVisibleIds(rt, COLLIDE_ID, baseModelIds())
+    expect(rt.getRegisteredProviderConfig(COLLIDE_ID)?.apiKey).toBe(INSTANCE_KEY)
+    const auth = await rt.getAuth(COLLIDE_ID)
+    expect(auth?.auth.apiKey).toBe(INSTANCE_KEY)
+  })
+
+  it('stored credential（auth.json）覆盖 extension 注册 apiKey 与 models.json apiKey', async () => {
+    const modelsPath = collisionModelsFile()
+    const authPath = collisionAuthFile()
+    writeFileSync(authPath, JSON.stringify({ [COLLIDE_ID]: { type: 'api_key', key: STORED_KEY } }), 'utf8')
+    const rt = await ModelRuntime.create({ modelsPath, refreshOnCreate: false, authPath })
+    const plan = planOrFail({ id: COLLIDE_ID, instanceOf: BASE, apiKey: INSTANCE_KEY }, null)
+    rt.registerProvider(plan.id, plan.config)
+    const auth = await rt.getAuth(COLLIDE_ID)
+    expect(auth?.auth.apiKey).toBe(STORED_KEY)
+    expect(auth?.source).toBe('stored credential')
+  })
+})

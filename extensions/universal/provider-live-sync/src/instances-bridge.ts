@@ -59,8 +59,9 @@
  * - R2 文件不存在 = 零实例（常态，安静）；损坏/不可读 = 跳过全部实例注册 + 日志可见
  *   （R2 变体：不静默清空、不抛错阻断扩展加载；损坏判定**镜像 runtime
  *   provider-instances-store 的 parseInstances**——非法 JSON / 顶层形态不符 / 任一条目
- *   缺 id 或 instanceOf 即整文件损坏，与本文件权威损坏信号 runtime instancesCorrupted
- *   的判定保持一致；文件内容快照不进日志——明文凭据文件，打印内容即凭据泄漏）；
+ *   缺 id 或 instanceOf / 实例 id 重复（R2 唯一性）即整文件损坏，与本文件权威损坏信号
+ *   runtime instancesCorrupted 的判定保持一致；文件内容快照不进日志——明文凭据文件，
+ *   打印内容即凭据泄漏）；
  * - R4 单条实例的字段级问题（oauth 字段 / instanceOf 既不在 pi 内置目录也不是附加段模板 /
  *   registerProvider 抛错）= 跳过该条不影响其余；失败的实例不入已注册集，对账在其条目仍
  *   有效时自动重试；
@@ -151,7 +152,8 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
  * 单条实例的 schema 形态校验——**镜像 runtime provider-instances-store 的
  * isInstanceShapeOk**（核心字段 id/instanceOf 非空字符串；可选字段缺失走宽容读默认值，
  * 未知字段忽略）。任一条目不符 = 整文件损坏（与 runtime parseInstances 的判定一致，
- * 保证本桥的「跳过全部」与 runtime 的 instancesCorrupted 权威信号永不分叉）。
+ * 保证本桥的「跳过全部」与 runtime 的 instancesCorrupted 权威信号永不分叉）。id 重复
+ * 同属目录矛盾（R2 唯一性），在 readInstancesFile 里与 runtime 同步判损坏。
  */
 function isInstanceShapeOk(entry: unknown): boolean {
 	if (!isRecordObject(entry)) return false;
@@ -187,7 +189,18 @@ function readInstancesFile(filePath: string): InstancesRead {
 	if (badIndex >= 0) {
 		return { status: "corrupt", reason: `instances[${badIndex}] shape (expect { id, instanceOf })` };
 	}
-	return { status: "ok", instances: instances as ProviderInstance[] };
+	// 实例 id 全局互异（R2 唯一性，镜像 runtime parseInstances）：重复 id = 整文件损坏，
+	// 不静默后写覆盖——与 runtime instancesCorrupted 权威信号保持同一判定。
+	const seenIds = new Set<string>();
+	const typed = instances as ProviderInstance[];
+	for (let index = 0; index < typed.length; index++) {
+		const id = typed[index].id;
+		if (seenIds.has(id)) {
+			return { status: "corrupt", reason: `instances[${index}].id duplicates "${id}" (ids must be globally unique)` };
+		}
+		seenIds.add(id);
+	}
+	return { status: "ok", instances: typed };
 }
 
 /** 损坏 / 不可读的统一日志收口（工厂期与对账共用；内容快照不进日志，见头注释 R2）。 */
