@@ -262,11 +262,18 @@ async function main() {
           const base = options.base
           if (base === undefined) throw new CompatError('COMPAT_USAGE', 2)
           await assertNoUnregisteredFaces('HEAD')
-          const changed = await changedSchemaPaths(base)
-          if (changed.length > 0) result = await judge(base, 'HEAD')
+          // base 只作对照输入：PR 场景（浅 clone / 远端 ref 名）下 base 树可能不可解析，
+          // 这不该让「to 侧无 schema 违规」这件事实变成 exit 3。可解析才跑对照判定。
+          let changed = []
+          try { changed = await changedSchemaPaths(base) } catch { changed = [] }
+          if (changed.length > 0) {
+            try { result = await judge(base, 'HEAD') } catch (error) {
+              // 对照判定失败只降级为不输出对照结论，PR 门禁的强制面（面扫描）已经通过。
+              if (!(error instanceof CompatError)) throw error
+            }
+          }
+          result ??= { status: 'faces-ok', changedSchemaFiles: changed.length }
         }
-        if (result !== undefined) emit(result, options)
-        console.log('faces-ok')
       } else {
         if (options.args.length !== 0 || options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
         result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))

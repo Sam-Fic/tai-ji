@@ -401,6 +401,8 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 | card-05/P12 | 只读目录下的失败回执 | holder 监听 EACCES 只打 `listen error` 并 exit 1，缺三段式（现象→原因→下一步）。 | 失败显式（原则⑧）已满足：退出码非 0 + stderr 有路径；三段式回执是体验增强，归 TROUBLESHOOTING §44 承载。 | 用户需查日志定位；不改变失败判定。 | 只读数据目录启动。 |
 | card-06/P15 | 零出站阴性目标 | 「除 pi 下载 / 锚定外零出站」只有静态扫描，缺运行时拦截正对照 case。 | 静态扫描（static-scan）+ 判定器探针的进程内零网络实测共同覆盖；B-PD1 的真 registry 探针是阳性对照。 | 新增运行时网络拦截器会侵入 main 进程，收益不抵复杂度。 | 判定器某路径意外发起请求——需新代码引入。 |
 | card-09/G3-C9-2 | 会话内容不做内容级脱敏 | pi stdout 原字节落 tee、stderr 原文进 holder 日志。会话正文本身就是取证与回放的事实源，内容过滤会破坏「live ≡ reload」的字节等价与故障复现。 | 凭据纪律走文件权限而非内容过滤：数据目录 0700、tee 0600、pid 文件 0600、holder stderr 日志 0600（`holder/index.ts` 显式 chmod，不依赖 umask）。 | 用户把密钥粘进对话时，密钥随会话落盘（与 pi 自身 session jsonl 同形态，不新增面）。 | 用户在同一目录下有更宽权限的遗留文件——tee 打开后恒 chmod 0600 已收敛。 |
+| card-07/G15（目标攻击 Q2） | pr-cr-fix 本地兼容档 | pr-cr-fix skill 实体的 SKILL.md / 九 step 单源脚本都在 workspace 共享 `.agents` 里（不入 git）。CI 侧 `ci.yml` 的 `judge --pr --base` 是强制门禁，绕过 pr-cr-fix 也拦得住；本地 skill 侧只少一道即时反馈。 | 兼容档的强制面 = CI PR job；本地 skill 挂点作为体验补强，随 skill 实体下次修订一起加。 | 开发者要等 CI 才看到面扫描结果（几分钟）。 | 开发者本地改 customType 不加 schema，push 后 CI 才报。 |
+| card-08/G16（目标攻击） | 动态模板 customType 的面扫描盲区 | `appendEntry(`${extName}:log`)` 这类动态拼接在静态扫描里看不见（写死同值会红、模板不会）。动态命名无法在编译期展开成确定键，扫描只能覆盖字面量。 | 当成已知盲区：动态 customType 的兜底由 `assertContractPayload` 运行时拒绝（未知 customType 直接 throw）。 | 动态面只能在运行时暴露，不在 PR 期拦截。 | 新增 extension 用模板拼 customType 名。 |
 | card-07/G3-C7-8 | reportHash 语义 | 文档曾称 reportHash 指向落盘报告文件 sha256；实际是 canonicalJson(report) 的 sha256（与 `--out` 文件字节不同）。 | reportHash = 报告内容规范化哈希（对象键排序后 sha256），用于跨环境比对该次判定结论；文件字节哈希不作契约。 | 复核者不能直接 `shasum` 比对，需用 `judge` 复算。 | 有人按文件字节哈希校验 manifest 的 reportHash。 |
 
 ### 裁决记录

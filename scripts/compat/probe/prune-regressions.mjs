@@ -182,6 +182,15 @@ const cases = {
     assert.match(src, /chmodSync\(dirname\(args\.pidFile\), 0o700\)/)
     assert.match(src, /chmodSync\(args\.socket, 0o600\)/)
   },
+  // G15 judge --pr 的输出契约：单次 emit（曾因内层与 main 末尾各 emit 一次而重复），
+  // 且无 schema 改动时也要给出结构化结果而不是空。
+  G15() {
+    const src = read('scripts/compat/judge.mjs')
+    const start = src.indexOf('if (options.pr)')
+    const pr = src.slice(start, src.indexOf('emit(result, options)', start))
+    assert.doesNotMatch(pr, /emit\(result, options\)/, 'PR 分支不得自行 emit（main 末尾统一 emit）')
+    assert.match(src, /result \?\?= \{ status: 'faces-ok'/)
+  },
   // P19 写失败不得置 ferryEntered。
   P19() {
     const src = read('apps/electron/main/holder/supervisor.ts')
