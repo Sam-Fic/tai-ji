@@ -44,16 +44,29 @@ export async function releaseTags(to, releasesDir) {
   return [...tags].sort(compareVersions)
 }
 
-async function remoteAnchor(tag) {
-  let remote
-  try {
-    remote = git(['remote', 'get-url', 'github'])
-  } catch {
-    return undefined
+/** 仓库坐标：优先 GITHUB_REPOSITORY（CI 天然有），否则读 remote URL。 */
+function repositorySlug() {
+  const fromEnv = process.env.GITHUB_REPOSITORY
+  if (typeof fromEnv === 'string' && /^[^/]+\/[^/]+$/.test(fromEnv)) return fromEnv
+  // CI checkout 的 remote 名是 origin；本地 bare workspace 是 github。两者都认，
+  // 取不到 URL 时返回 undefined，由调用点显式告警（见 readAnchor）。
+  for (const name of ['github', 'origin']) {
+    try {
+      const match = git(['remote', 'get-url', name]).match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)
+      if (match) return match[1]
+    } catch { /* 无该 remote，试下一个 */ }
   }
-  const match = remote.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/)
-  if (!match) return undefined
-  const response = await fetch(`https://github.com/${match[1]}/releases/download/${encodeURIComponent(tag)}/manifest.json`, { signal: AbortSignal.timeout(15000) })
+  return undefined
+}
+
+async function remoteAnchor(tag) {
+  const slug = repositorySlug()
+  if (slug === undefined) {
+    // 取不到仓库坐标 = 锚定输入结构性缺失，不静默当 anchor-missing：
+    // 否则 CI 上每个 tag 都记 anchor-missing，锚定校验表面绿而实际空转。
+    throw new CompatError('COMPAT_ANCHOR_UNREADABLE', 3, [`${tag}: no github repository (remote github/origin or GITHUB_REPOSITORY)`])
+  }
+  const response = await fetch(`https://github.com/${slug}/releases/download/${encodeURIComponent(tag)}/manifest.json`, { signal: AbortSignal.timeout(15000) })
   if (response.status === 404) return undefined
   if (!response.ok) throw new CompatError('COMPAT_ANCHOR_UNREADABLE', 3, [`${tag}: HTTP ${response.status}`])
   return response.json()

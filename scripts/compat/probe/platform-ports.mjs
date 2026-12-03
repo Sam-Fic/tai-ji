@@ -16,6 +16,7 @@ import {
 } from '../../../packages/runtime/src/infra/subagent-control/paths.ts'
 import {
   COMPATIBLE_RESTART_CAPABILITIES,
+  COMPAT_PLATFORMS,
   deriveCompatRestartCapabilities,
   deriveFsSemantics,
 } from '../../../packages/shared/src/fs-semantics.ts'
@@ -167,7 +168,14 @@ function tableIsDerived() {
   const text = initializer.getText(source)
   assert.match(text, /deriveCompatRestartCapabilities\s*\(\s*deriveFsSemantics\s*\(/)
   assert.doesNotMatch(text, /\.\.\./)
-  assert.deepEqual(COMPATIBLE_RESTART_CAPABILITIES, { darwin: true, win32: false, linux: false })
+  // 「行为与收进前一致」= 同一派生公式在分发解耦前档案形态（piOutsideBundle=false）下的产出，
+  // 与收进前手写表逐项相等；而现仓表（解耦后）按当前事实位应当全 true（B-PD8）。
+  const archiveTable = Object.fromEntries(COMPAT_PLATFORMS.map((platform) => [
+    platform,
+    deriveCompatRestartCapabilities({ ...deriveFsSemantics(platform), piOutsideBundle: false }).keepsPiAlive,
+  ]))
+  assert.deepEqual(archiveTable, { darwin: true, win32: false, linux: false })
+  assert.deepEqual(COMPATIBLE_RESTART_CAPABILITIES, { darwin: true, win32: true, linux: true })
   console.log('table-is-derived=1')
   console.log('table-equal-handwritten=1')
   runSuites(join(root, 'packages/shared'), ['src/__tests__/platform-capabilities.test.ts'])
@@ -217,14 +225,18 @@ try {
     }
     console.log('probe-status=ci-probe-verified')
   } else if (mode === 'derive' && ['darwin', 'win32', 'linux'].includes(subject)) {
-    const fs = deriveFsSemantics(subject)
+    // 分发解耦前的平台端口档案（B-P5–B-P7）：pi 当时仍在 bundle 内，能力表由换装九项子问题派生。
+    // 现仓实现已解耦（piOutsideBundle=true），档案形态 = 把该事实位覆盖为 false 后走同一条派生公式，
+    // 这样分支断言的是真实派生结果，不是自备字面量。
+    const fs = { ...deriveFsSemantics(subject), piOutsideBundle: false }
     const caps = deriveCompatRestartCapabilities(fs)
     for (const key of ['runningBinarySurvivesRename', 'lazyReadResolvesNewContentAfterReplace', 'fileLockBlocksReplace', 'supportsFdInheritance']) {
       console.log(`${key}=${fs[key]}`)
     }
     console.log(`keepsPiAlive=${caps.keepsPiAlive}`)
-    console.log(`blocking-terms=${subject === 'win32' ? 'fileLockBlocksReplace' : caps.blockingTerms[0] || 'none'}`)
+    console.log(`blocking-terms=${caps.blockingTerms[0] ?? 'none'}`)
     console.log(`blocking-terms-all=${caps.blockingTerms.join(',') || 'none'}`)
+    console.log(`pi-outside-bundle=${fs.piOutsideBundle}`)
   } else if (mode === 'behavior' && subject === 'fs-semantics') {
     tableIsDerived()
   } else {

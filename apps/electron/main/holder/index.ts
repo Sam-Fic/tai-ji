@@ -72,7 +72,8 @@ async function main(): Promise<void> {
         process.stdin.destroy()
         return
       }
-      controller.enterFerry(frame)
+      const outcome = controller.enterFerry(frame)
+      if (!outcome.ok) process.stderr.write(`[holder] enter-ferry ${outcome.code}\n`)
       newline = controlBuffer.indexOf('\n')
     }
   })

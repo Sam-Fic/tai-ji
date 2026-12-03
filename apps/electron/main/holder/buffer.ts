@@ -6,6 +6,8 @@ export interface BufferedBatch { // oe-exempt:20261201:framework:holder 协议�
   from: number
   to: number
   lines: string[]
+  /** 这批的末条不是完整行（背压 / 单批上限切片）：消费侧必须与下一批按字节重组。 */
+  partial?: boolean
 }
 
 /** 字节真相只保留一份；offset 为 pi stdout 的绝对字节偏移。 */
@@ -73,16 +75,20 @@ export class ByteRingBuffer {
   }
 
   /** 整行优先：一条 pi RPC JSON 行可能远超 1MiB（系统提示词可过 M），切断会让 runtime
-   * 解析半截 JSON。只有背压暂停时才允许切未完成行——此时 stdout 已停读，行不可能再补全，
-   * 不切就永远等不到；正常流（未 pause）继续等 LF。 */
+   * 解析半截 JSON。只有两种情况允许切未完成行：
+   * ① 背压暂停——stdout 已停读，行不会自己补全，不切就永远等不到；
+   * ② 已缓存字节超过单批上限——继续等 LF 会把整个缓冲顶到上界（pause 后再也降不下来）。
+   * 切片批带 `partial: true`，消费侧按字节与下一批重组——「不丢字节」不靠补行成立。 */
   nextBatch(): BufferedBatch | undefined {
     if (this.inFlight || this.delivered >= this.head) return undefined
     const available = this.readSlice(this.delivered, this.head - this.delivered)
     const newline = available.indexOf(LF_BYTE)
-    if (newline < 0 && !this.paused) return undefined
-    const end = newline >= 0 ? newline + 1 : Math.min(available.length, HOLDER_BATCH_MAX_BYTES)
+    const oversized = available.length > HOLDER_BATCH_MAX_BYTES
+    if (newline < 0 && !this.paused && !oversized) return undefined
+    const end = newline >= 0 ? Math.min(newline + 1, HOLDER_BATCH_MAX_BYTES) : Math.min(available.length, HOLDER_BATCH_MAX_BYTES)
     const raw = available.subarray(0, end)
-    this.inFlight = { from: this.delivered, to: this.delivered + raw.length, lines: raw.toString('utf8').split('\n') }
+    const partial = raw[raw.length - 1] !== LF_BYTE
+    this.inFlight = { from: this.delivered, to: this.delivered + raw.length, lines: raw.toString('utf8').split('\n'), partial }
     this.delivered = this.inFlight.to
     return this.inFlight
   }

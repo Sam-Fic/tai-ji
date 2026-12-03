@@ -54,7 +54,7 @@ export type ClientFrame =
 export type ServerFrame =
   | { type: 'hello-ok'; holderPid: number; state: HolderState; instances: InstanceSnapshot[] }
   | { type: 'spawned'; instanceId: number; sessionId: string; pid: number }
-  | { type: 'frames'; instanceId: number; from: number; to: number; lines: string[] }
+  | { type: 'frames'; instanceId: number; from: number; to: number; lines: string[]; partial?: boolean }
   | { type: 'paused'; instanceId: number; bufferedBytes: number }
   | { type: 'resumed'; instanceId: number }
   | { type: 'detached'; instanceId: number }

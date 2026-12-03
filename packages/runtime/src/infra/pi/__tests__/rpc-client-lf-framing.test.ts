@@ -58,7 +58,7 @@ describe('holder process frame adapter', () => {
     const child = new HolderChildProcess(holder, 7, 700, data => holder.send({ type: 'stdin', instanceId: 7, data }), () => holder.send({ type: 'stdin', instanceId: 7, end: true }))
     const lines: string[] = []
     child.stdout.on('data', chunk => lines.push(chunk.toString()))
-    holder.onFrame({ type: 'frames', instanceId: 7, from: 0, to: 12, lines: ['one', 'two'] })
+    holder.onFrame({ type: 'frames', instanceId: 7, from: 0, to: 12, lines: ['one', 'two', ''] })
     expect(lines.join('')).toBe('one\ntwo\n')
     expect(sent.filter(frame => frame.type === 'ack')).toEqual([{ type: 'ack', instanceId: 7, offset: 12 }])
     expect(sent.filter(frame => frame.type === 'checkpoint')).toEqual([{ type: 'checkpoint', instanceId: 7, offset: 12 }])
@@ -75,6 +75,19 @@ describe('holder process frame adapter', () => {
     expect(fatal).toBe(1)
     expect(errors).toHaveLength(1)
     child.disconnect()
+  })
+
+  it('reassembles a batch cut mid-line instead of emitting a false record', () => {
+    const sent: Array<Record<string, unknown>> = []
+    const holder = { send: (frame: Record<string, unknown>) => sent.push(frame), close: () => {}, onFrame: (_frame: unknown) => {}, onFatal: (_error: Error) => {} } as unknown as HolderSocket
+    const child = new HolderChildProcess(holder, 9, 900, () => {}, () => {})
+    const writes: string[] = []
+    child.stdout.on('data', chunk => writes.push(chunk.toString()))
+    // 一条记录被切成两半：批 1 以 partial 结束，批 2 补齐同一行。
+    holder.onFrame({ type: 'frames', instanceId: 9, from: 0, to: 9, lines: ['{"a":'], partial: true })
+    expect(writes.join('')).toBe('')
+    holder.onFrame({ type: 'frames', instanceId: 9, from: 9, to: 15, lines: ['1}', ''], partial: false })
+    expect(writes.join('')).toBe('{"a":1}\n')
   })
 })
 

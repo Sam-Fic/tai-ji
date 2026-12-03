@@ -14,5 +14,6 @@ export const contract = {
   customType: 'managed-session-notify',
   payload: 'details' as const,
   stripUnknown: true,
+  producerSchema: DetailsSchema,
   schema: DetailsSchema,
 }

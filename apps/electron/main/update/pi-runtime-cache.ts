@@ -1,6 +1,7 @@
 /** pi runtime-cache 幂等安装：SRI → tmp → 解压校验 → rename；失败不切源、不重试。 */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs'
+import { readRegularFileText } from '../utils/read-regular-file.js'
 import { dirname, join, relative } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -61,8 +62,12 @@ function executableName(options: PiCacheOptions): string {
   return piBinaryName(options.platform ?? 'darwin', options.arch ?? 'arm64')
 }
 function readReceipt(path: string): InstallReceipt | undefined {
+  // 回执是「是否已安装」的唯一依据：FIFO 置换时同步读会挂死启动链（P6），
+  // 非常规文件当「无回执」处理——后续走下载/校验路径，不猜已安装。
+  const text = readRegularFileText(receiptPath(path), { label: 'pi-install-receipt' })
+  if (text === undefined) return undefined
   try {
-    const value: unknown = JSON.parse(readFileSync(receiptPath(path), 'utf8'))
+    const value: unknown = JSON.parse(text)
     if (value === null || typeof value !== 'object') return undefined
     const receipt = value as InstallReceipt
     if (typeof receipt.integrity !== 'string' || typeof receipt.files !== 'object') return undefined

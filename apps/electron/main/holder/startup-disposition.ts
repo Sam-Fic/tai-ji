@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import * as constants from 'node:constants'
-import { openSync, readFileSync, writeSync, closeSync } from 'node:fs'
+import { closeSync, openSync, writeSync } from 'node:fs'
 import type net from 'node:net'
 import type { FerryRejectionReason } from './protocol.js'
 import { buildOutboundChildEnv } from '@taiji/shared'
+import { readRegularFileText } from '../utils/read-regular-file.js'
 import type { HolderPidFile } from './pid-file.js'
 
 export interface HolderConnection { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
@@ -26,11 +27,14 @@ export interface StartupDispositionDeps { // oe-exempt:20261201:framework:holder
   onRejected?: (reason: string) => void
   notifyRejected?: (reason: string) => void
   onAttached?: (connection: HolderConnection) => void
+  onIdentityRejected?: (detail: string) => void
 }
 
 export async function disposeHolderAtStartup(deps: StartupDispositionDeps): Promise<'fresh' | 'attached' | 'stale-killed'> {
+  const pidFileText = readRegularFileText(deps.pidFilePath, { label: 'pid-file' })
+  if (pidFileText === undefined) return 'fresh'
   let pidFile: HolderPidFile
-  try { pidFile = JSON.parse(readFileSync(deps.pidFilePath, 'utf8')) as HolderPidFile } catch { return 'fresh' }
+  try { pidFile = JSON.parse(pidFileText) as HolderPidFile } catch { return 'fresh' }
   let connection: HolderConnection
   try { connection = await deps.connect(deps.socketPath) } catch { return 'fresh' }
   let attached = false
@@ -64,18 +68,41 @@ async function killStaleHolder(
   pidFile: HolderPidFile,
   hello: Record<string, unknown>,
 ): Promise<void> {
-  const identity = (deps.processIdentity ?? processIdentity)(Number(hello.holderPid))
-  if (!identity.includes('pi-holder/index.cjs')) throw new Error(`holder identity gate failed pid=${String(hello.holderPid)}`)
+  const identityOf = deps.processIdentity ?? processIdentity
+  const holderPid = Number(hello.holderPid)
+  if (!identityOf(holderPid).includes('pi-holder/index.cjs')) throw new Error(`holder identity gate failed pid=${String(holderPid)}`)
   const closed = new Promise<void>(resolve => connection.socket.once('close', () => resolve()))
   const kill = deps.kill ?? (pid => process.kill(pid, 'SIGKILL'))
-  for (const instance of Array.isArray(pidFile.instances) ? pidFile.instances : []) kill(Number(instance.pid))
-  kill(Number(hello.holderPid))
+  for (const instance of Array.isArray(pidFile.instances) ? pidFile.instances : []) {
+    // pid 文件只是连接提示，不是真值源：instances 里的 pid 可被同用户改写（P8）。
+    // 逐个过身份门——只有确实是 pi 进程（`--mode rpc` 或 pi 二进制名）的目标才杀，
+    // 否则记录拒绝并跳过，绝不把文件内容直接当 kill 目标。
+    const pid = Number(instance.pid)
+    if (!piIdentityHolds(identityOf, pid)) {
+      deps.onIdentityRejected?.(`pid=${pid}`)
+      process.stderr.write(`[holder] COMPAT_STALE_PID_IDENTITY_REJECTED pid=${pid}\n`)
+      continue
+    }
+    kill(pid)
+  }
+  kill(holderPid)
   await closed
 }
 
+/** pi 进程身份门：与 reap-orphan-pi 同判据族——argv 含 `--mode rpc` 或可执行名是 pi 二进制。 */
+function piIdentityHolds(identityOf: (pid: number) => string, pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
+  let command: string
+  try { command = identityOf(pid) } catch { return false }
+  if (command.trim() === '') return false
+  return command.includes('--mode rpc') || /(?:^|[/\\])(?:pi|pi-windows-x64\.exe)(?:$|['"\s])/.test(command)
+}
+
 function readUpdateCredential(file: string, version: string): boolean {
+  const text = readRegularFileText(file, { label: 'update-result' })
+  if (text === undefined) return false
   try {
-    const value = JSON.parse(readFileSync(file, 'utf8')) as { status?: unknown; version?: unknown }
+    const value = JSON.parse(text) as { status?: unknown; version?: unknown }
     return value.status === 'done' && value.version === version
   } catch { return false }
 }
@@ -92,4 +119,3 @@ export function writeFerryAck(fifo: string): void {
   }
   try { writeSync(fd, 'attached\n') } finally { closeSync(fd) }
 }
-

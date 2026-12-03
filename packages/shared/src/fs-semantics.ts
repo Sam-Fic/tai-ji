@@ -51,9 +51,25 @@ export interface CompatRestartCapabilities { // oe-exempt:20261201:framework:能
   readonly blockingTerms: readonly string[]
 }
 
+/**
+ * 分发解耦档案（pi 仍在 bundle 内，piOutsideBundle=false）的否决项顺序：
+ * 文件锁排首位——Windows 运行中 exe 被锁使安装器换装直接失败（B-P6 首要否决项），
+ * rename / 惰性读两个语义都以「换装能落地」为前提。
+ */
+const PI_IN_BUNDLE_TERMS: ReadonlyArray<readonly [string, (fs: FsSemantics) => boolean]> = [
+  ['fileLockBlocksReplace', (fs) => !fs.fileLockBlocksReplace],
+  ['runningBinarySurvivesRename', (fs) => fs.runningBinarySurvivesRename],
+  ['lazyReadResolvesNewContentAfterReplace', (fs) => fs.lazyReadResolvesNewContentAfterReplace],
+  ['supportsFdInheritance', (fs) => fs.supportsFdInheritance],
+]
+
 export function deriveCompatRestartCapabilities(fs: FsSemantics): CompatRestartCapabilities {
-  const blockingTerms = fs.piOutsideBundle ? [] : ['piOutsideBundle']
-  return { keepsPiAlive: fs.piOutsideBundle, blockingTerms }
+  // pi 在 bundle 外（分发解耦后）时换装与 pi 运行文件零接触，旧换装语义不再否决保活。
+  if (fs.piOutsideBundle) return { keepsPiAlive: true, blockingTerms: [] }
+  const blockingTerms = PI_IN_BUNDLE_TERMS
+    .filter(([, passes]) => !passes(fs))
+    .map(([name]) => name)
+  return { keepsPiAlive: blockingTerms.length === 0, blockingTerms }
 }
 
 /** 能力表的唯一产出方：每个平台值都经 FsSemantics 与唯一公式派生。 */

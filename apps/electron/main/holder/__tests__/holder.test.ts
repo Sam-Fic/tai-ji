@@ -77,11 +77,15 @@ describe('holder startup disposition', () => {
       attach,
       close: () => socket.emit('close'),
     }
+    const identities: Record<number, string> = {
+      100: 'node /bundle/dist/pi-holder/index.cjs --socket x',
+      200: 'node /bundle/pi --mode rpc --session-dir /x',
+    }
     const deps = {
       pidFilePath, socketPath: join(dir, 'holder.sock'), appVersion: '2.0.0', piBinarySha256: 'a'.repeat(64),
       updateResultPath: join(dir, 'update-result.json'), ackFifo: join(dir, 'ack.fifo'),
       connect: async () => connection,
-      processIdentity: () => 'node /bundle/dist/pi-holder/index.cjs --socket x',
+      processIdentity: (pid: number) => identities[pid] ?? '',
       kill: (pid: number) => { killed.push(pid); queueMicrotask(() => socket.emit('close')) },
       onRejected: (reason: string) => rejected.push(reason),
     }
@@ -92,6 +96,15 @@ describe('holder startup disposition', () => {
     const { deps, killed } = fixture()
     expect(await disposeHolderAtStartup(deps)).toBe('stale-killed')
     expect(killed).toEqual([200, 100])
+  })
+
+  it('forged or mismatched instance pid fails the identity gate and is not killed', async () => {
+    const { dir, deps, killed } = fixture()
+    writeFileSync(deps.pidFilePath, JSON.stringify({ holderPid: 100, instances: [{ instanceId: 1, sessionId: 'forged', pid: 999 }] }))
+    expect(await disposeHolderAtStartup(deps)).toBe('stale-killed')
+    // 只有身份门通过的 holder 被杀；instances 里那个无关 pid 不被当成目标。
+    expect(killed).toEqual([100])
+    expect(statSync(join(dir, 'run'), { throwIfNoEntry: false })).toBeDefined()
   })
 
   it('missing pid file is a fresh start', async () => {
@@ -106,6 +119,19 @@ describe('holder startup disposition', () => {
     expect(await disposeHolderAtStartup(deps)).toBe('stale-killed')
     expect(rejected).toEqual(['no-update-credential'])
     expect(killed).toEqual([200, 100])
+  })
+
+  it('an instance pid whose argv is not pi is rejected by the identity gate', async () => {
+    const { deps, killed } = fixture()
+    writeFileSync(deps.pidFilePath, JSON.stringify({ holderPid: 100, instances: [{ instanceId: 1, sessionId: 'victim', pid: 501 }] }))
+    const withVictim = {
+      ...deps,
+      processIdentity: (pid: number) => (pid === 100
+        ? 'node /bundle/dist/pi-holder/index.cjs --socket x'
+        : 'node -e setInterval(()=>{},1000)'),
+    }
+    expect(await disposeHolderAtStartup(withVictim)).toBe('stale-killed')
+    expect(killed).toEqual([100])
   })
 
   it('ferry with matching credential attaches and writes ack', async () => {

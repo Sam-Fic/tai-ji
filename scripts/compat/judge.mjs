@@ -186,26 +186,49 @@ async function manifest(options) {
     fromRange: built.fromRange,
     entries: built.entries,
   }
+  // pi 分发锚定先验后写：不一致 / registry 不可达时整份不落盘（与 compat 不写半份同口径）。
+  await verifyPiAnchorEntries(document, options['pi-registry'])
   await atomicManifest(built.path, document)
-  return { status: 'manifest-written', entries: built.entries.length, path: built.path }
+  return { status: 'manifest-written', entries: built.entries.length, path: built.path, piAnchor: document.piAssets === undefined ? 'absent' : 'verified' }
+}
+
+/**
+ * 人读通道的行折叠：reason / face 行的 customType 与反例值来自 PR 作者可写的 schema
+ * 文件名与字段值（CONTRACTS 键、enum 字面量），逐字打印会让含换行的键在终端多出
+ * 伪造行（`reportHash=deadbeef` 这类行足以让人工复核走向错误结论）。
+ * 折叠规则：换行与其它控制字符变成可见转义，单行输出；`--json` 形态不经过这里
+ * （JSON.stringify 本身转义），机器消费不受影响。
+ */
+function oneLine(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
 function emit(value, options) {
   if (options.json) console.log(JSON.stringify(value))
   else if (value.error) {
-    console.log(value.error)
-    for (const detail of value.details ?? []) console.log(detail)
+    console.log(oneLine(value.error))
+    for (const detail of value.details ?? []) console.log(oneLine(detail))
   } else if (value.decision) {
     console.log(`${value.decision}${value.fastPath ? ' (fast path)' : ''}`)
-    for (const reason of value.reasons) console.log(reason)
-    for (const face of value.faces) console.log(`${face.id}: ${face.decision}${face.fastPath ? ' (fast path)' : ''}`)
+    for (const reason of value.reasons) console.log(oneLine(reason))
+    for (const face of value.faces) console.log(`${oneLine(face.id)}: ${face.decision}${face.fastPath ? ' (fast path)' : ''}`)
     console.log(`reportHash=${value.reportHash}`)
-  } else if (value.status) console.log(value.status)
+  } else if (value.status) console.log(oneLine(value.status))
   else console.log(JSON.stringify(value, null, 2))
 }
 
 async function verifyPiAnchor(manifestPath, registry) {
   const manifest = JSON.parse(await readFile(resolve(manifestPath), 'utf8'))
+  await verifyPiAnchorEntries(manifest, registry)
+}
+
+/**
+ * pi 分发锚定（B-PD6 / G3-C7-4）：manifest 顶层带 piVersion + piAssets 时，
+ * 逐平台包向 registry 元数据复查 integrity。依据缺失（两个字段都没有）不在这里
+ * 报错，由发布链的调用点（manifest 子命令 / release.yml）显式告警；一旦带字段
+ * 就必须全部对上——「有依据但不一致」不可静默。
+ */
+async function verifyPiAnchorEntries(manifest, registry = 'https://registry.npmmirror.com') {
   if (manifest.piVersion === undefined && manifest.piAssets === undefined) return
   if (typeof manifest.piVersion !== 'string' || manifest.piAssets === null || typeof manifest.piAssets !== 'object') {
     throw new CompatError('COMPAT_PI_ANCHOR_MISMATCH', 1, ['invalid-pi-fields'])

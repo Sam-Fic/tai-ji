@@ -49,6 +49,27 @@ describe('文件系统语义与兼容重启能力派生', () => {
       )
     }
   })
+
+  it('分发解耦前档案（piOutsideBundle=false）否定决项顺序与首要否决项', () => {
+    const archive = (platform: (typeof COMPAT_PLATFORMS)[number]) =>
+      deriveCompatRestartCapabilities({ ...deriveFsSemantics(platform), piOutsideBundle: false })
+    expect(archive('darwin')).toEqual({ keepsPiAlive: true, blockingTerms: [] })
+    // win32 首要否决项 = 文件锁（运行中 exe 被锁使安装器换装直接失败）
+    expect(archive('win32')).toEqual({
+      keepsPiAlive: false,
+      blockingTerms: [
+        'fileLockBlocksReplace',
+        'runningBinarySurvivesRename',
+        'lazyReadResolvesNewContentAfterReplace',
+        'supportsFdInheritance',
+      ],
+    })
+    // linux 首要否决项 = 运行中二进制换名（AppImage 挂载随主进程退出卸载）
+    expect(archive('linux')).toEqual({
+      keepsPiAlive: false,
+      blockingTerms: ['runningBinarySurvivesRename', 'lazyReadResolvesNewContentAfterReplace'],
+    })
+  })
 })
 
 function interruptionManifest(decision: 'compatible' | 'incompatible'): CompatManifest {

@@ -180,14 +180,47 @@ jobs:
           echo "[merge] 合并后的 manifest.json："
           cat manifest.json
 
+      - name: Verify pi distribution anchors
+        shell: bash
+        run: |
+          set -euo pipefail
+          # pi 分发锚定（B-PD6）：manifest 的 piVersion/piAssets 是升级时把 pi 版本
+          # 与发行物绑定的发布依据。依据缺失 = 锚定链整条落空（不是「无锚可验」），
+          # 所以这里显式红灯，不静默当空继续。
+          node -e '
+            const fs = require("fs")
+            const manifest = JSON.parse(fs.readFileSync("release-artifacts/manifest.json", "utf8"))
+            const pinned = require("./node_modules/@earendil-works/pi-coding-agent/package.json").version
+            if (manifest.piVersion === undefined || manifest.piAssets === undefined) {
+              console.error("::error::manifest 缺 piVersion/piAssets —— build.yml 的 --pi-assets 未生效，pi 分发锚定无法成立")
+              process.exit(1)
+            }
+            if (manifest.piVersion !== pinned) {
+              console.error(`::error::manifest piVersion=${manifest.piVersion} 与本仓 pin ${pinned} 不一致`)
+              process.exit(1)
+            }
+            const entries = Object.entries(manifest.piAssets)
+            if (entries.length === 0) { console.error("::error::piAssets 为空"); process.exit(1) }
+            for (const [key, asset] of entries) {
+              if (typeof asset?.integrity !== "string" || !asset.integrity.startsWith("sha512-")) {
+                console.error(`::error::piAssets[${key}] integrity 不是 sha512 SRI`)
+                process.exit(1)
+              }
+            }
+            console.log(`pi-anchor-present=${entries.length}`)
+          '
+
       - name: Verify and write compat manifest
         shell: bash
         run: |
           set -euo pipefail
           VERSION=$(node -p "require('./apps/electron/package.json').version")
+          # manifest 子命令内置逐 entry 的 pi 资产锚定复验（registry integrity 比对），
+          # 不匹配即 exit 1，registry 不可达即 exit 3——锚定失败不落 compat。
           node scripts/compat/judge.mjs manifest \
             --manifest release-artifacts/manifest.json \
             --to "v${VERSION}" \
+            --pi-registry https://registry.npmmirror.com \
             --json
 
       - name: Read version

@@ -334,9 +334,11 @@ jobs:
           PI_VERSION=$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")
           node scripts/pi-dist/registry-anchor.mjs "$PI_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
       - name: Generate manifest
-        run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} .run/pi-dist/pi-assets.json
+        run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
         # --platform <mac|win|linux>：输出 manifest-<platform>.json（三平台并行构建各自命名，
         # 避免 release.yml 的 download-artifact merge-multiple 同名覆盖。release.yml 用 jq 合并）。
+        # --pi-assets：pi 分发锚定（piVersion / piAssets 并入 manifest 顶层），release.yml 合并后
+        # 由 judge manifest 逐 entry 复验 registry integrity（B-PD6）。
 
       # 此处原有一个 "Ad-hoc sign mac app" 步骤（scripts/sign-mac-adhoc.sh），2026-08 批次 5
       # u5d 删除。删除理由（探针 P7 实证 + CI 配置双重确认）：

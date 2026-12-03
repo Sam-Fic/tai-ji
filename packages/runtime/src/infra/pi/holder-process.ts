@@ -24,6 +24,7 @@ export class HolderChildProcess extends EventEmitter {
   exitCode: number | null = null
   signalCode: string | null = null
   killed = false
+  private pendingLine = ''
   private fatalNotified = false
 
   constructor(
@@ -47,7 +48,7 @@ export class HolderChildProcess extends EventEmitter {
       if ('instanceId' in frame && frame.instanceId !== instanceId) return
       switch (frame.type) {
         case 'frames':
-          this.writeStdout(frame.lines)
+          this.writeStdout(frame.lines, frame.partial === true)
           holder.send({ type: 'ack', instanceId, offset: frame.to })
           holder.send({ type: 'checkpoint', instanceId, offset: frame.to })
           break
@@ -66,8 +67,25 @@ export class HolderChildProcess extends EventEmitter {
     holder.onFatal = error => this.fatal(error)
   }
 
-  private writeStdout(lines: string[]): void {
-    try { for (const line of lines) this.stdout.write(`${line}\n`) } catch (error) { this.reportStreamFailure('stdout write', error) }
+  /**
+   * 重组切片批（S3「不丢字节」的结构契约）。
+   *
+   * holder 在背压暂停或单批超限时会把未完成行切开；`lines` 是切片后的按 LF 拆分结果，
+   * 末条可能只是半行。这里按「是否以 LF 结束」重建：上一批留下的尾巴与这一批首段拼回
+   * 同一条记录，拼不齐就留在 pending，不补 LF——补 LF 会在消费侧制造伪记录（多条
+   * JSON.parse 失败被丢弃）。
+   */
+  private writeStdout(lines: string[], partial: boolean): void {
+    // lines 是批内原始字节按 LF 拆分的结果，join 回去即原字节：以 LF 结尾的批末条是空串，
+    // join 保留行尾 LF；partial 批末条是半行。补任何东西都会在消费侧造出伪记录行。
+    const text = `${this.pendingLine}${lines.join('\n')}`
+    const cut = text.lastIndexOf('\n')
+    if (cut < 0) {
+      this.pendingLine = text
+      return
+    }
+    this.pendingLine = text.slice(cut + 1)
+    try { this.stdout.write(text.slice(0, cut + 1)) } catch (error) { this.reportStreamFailure('stdout write', error) }
   }
 
   private writeStderr(text: string): void {

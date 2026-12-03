@@ -23,7 +23,9 @@ const temporaryTrees = new Map()
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function git(args, cwd = process.cwd()) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trimEnd()
+  // stderr 留空：探测性调用（remote get-url / rev-parse 试错）失败是预期分支，
+  // 由调用点翻译成 CompatError；git 自身的错误文案混进人读输出会伪造行（P3 同类）。
+  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd()
 }
 
 export function isGitRef(input) {
@@ -180,16 +182,6 @@ export async function assertNoUnregisteredFaces(treeInput) {
 export async function changedSchemaPaths(base, head = 'HEAD') {
   const output = git(['diff', '--name-only', `${base}...${head}`, '--', CONTRACTS_PATH])
   return output.split('\n').filter(Boolean)
-}
-
-export async function sourcesAt(ref) {
-  const commit = resolveCommit(ref)
-  const names = git(['ls-tree', '-r', '--name-only', commit, '--', 'extensions', 'packages', 'apps']).split('\n')
-  const sources = []
-  for (const file of names.filter((name) => /\.ts$/.test(name) && !name.includes('/__tests__/') && !name.endsWith('.test.ts'))) {
-    sources.push([file, git(['show', `${commit}:${file}`])])
-  }
-  return sources
 }
 
 export function faceTable(tree) {

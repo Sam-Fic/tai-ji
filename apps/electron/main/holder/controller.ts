@@ -52,11 +52,34 @@ export class HolderController {
       instances: this.snapshots().map(i => ({ instanceId: i.instanceId, sessionId: i.sessionId, pid: i.pid, attached: i.attached })) })
   }
 
-  enterFerry(frame: EnterFerry): void {
-    if (this.state !== 'normal' || this.lifeline) this.invalidTransition('ENTER_FERRY')
+  /**
+   * 渡口入口（main 专属 stdin 控制行）。
+   *
+   * 幂等：同一份 expected 的重复注入是 no-op —— 该通道可能由 handler 重试、双击确认
+   * 或持有 fd 3 的脚本重发（通道本身只保证不可从 socket 伪造，不保证只写一次）。
+   * 重复注入若走 invalidTransition 会把渡口期的全部 pi SIGTERM 掉，那正是这条通道
+   * 唯一要避免的后果（P1）。
+   *
+   * 不同 expected 的第二次注入 = 两个升级流程互相踩，回错误并保持现渡口，
+   * 不 beginShutdown（不得为一个错误请求杀 pi）；调用方据错误码自行处置。
+   */
+  enterFerry(frame: EnterFerry): { ok: true; duplicate: boolean } | { ok: false; code: 'HOLDER_FERRY_CONFLICT' | 'HOLDER_FERRY_REJECTED' } {
+    if (this.state === 'ferry' && this.ferry) {
+      const same = this.ferry.expected.toAppVersion === frame.expected.toAppVersion
+        && this.ferry.expected.piBinarySha256 === frame.expected.piBinarySha256
+      if (same) return { ok: true, duplicate: true }
+      process.stderr.write('[holder] enter-ferry conflict: a different upgrade is already waiting\n')
+      return { ok: false, code: 'HOLDER_FERRY_CONFLICT' }
+    }
+    try {
+      if (this.state !== 'normal' || this.lifeline) this.invalidTransition('ENTER_FERRY')
+    } catch {
+      return { ok: false, code: 'HOLDER_FERRY_REJECTED' }
+    }
     this.ferry = { appVersion: frame.appVersion, expected: frame.expected, ackFifo: frame.ackFifo }
     this.state = 'ferry'
     this.persist()
+    return { ok: true, duplicate: false }
   }
 
   private invalidTransition(event: string): never {
@@ -152,6 +175,9 @@ export class HolderController {
         this.state = 'normal'
         this.lifeline = connection
         this.mainPid = frame.mainPid
+        // 接管完成即清渡口残留：expected / ackFifo 是「下一个同用户进程伪造 attach」的
+        // 全部材料（P5 的 edit-echo 反例：接管后 pid 文件只应含新值）。
+        this.ferry = undefined
         this.persist()
         connection.send({ type: 'attach-ok', instances: this.snapshots() })
         return
@@ -229,7 +255,7 @@ export class HolderController {
     if (!instance.attachedTo) return
     const batch = instance.buffer.nextBatch()
     if (!batch) return
-    instance.attachedTo.send({ type: 'frames', instanceId: instance.instanceId, from: batch.from, to: batch.to, lines: batch.lines })
+    instance.attachedTo.send({ type: 'frames', instanceId: instance.instanceId, from: batch.from, to: batch.to, lines: batch.lines, partial: batch.partial === true })
   }
 
   private onPiExit(instance: HolderInstance): void {
