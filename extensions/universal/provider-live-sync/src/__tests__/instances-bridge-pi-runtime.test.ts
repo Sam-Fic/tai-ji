@@ -6,13 +6,16 @@
  * - **后缀实例**（桥映射显式携带 base 集）→ pi 可见集 = base 内置集；同文件一并钉死
  *   「后缀 id models 省略 = 空集」的实装探针事实（2026-12-02 实测）——它是桥显式携带
  *   base 集这一映射修正的依据，pi 升级若改变该语义，此处先红（对照
- *   pi-semantics-catalog-injection.test.ts 的探针角色）。
+ *   pi-semantics-catalog-injection.test.ts 的探针角色）；
+ * - **附加段实例**（instanceOf = taijiExtra 模板，pi 内置目录无此 provider）→ 可见集 =
+ *   桥显式携带的「模板快照 ⊕ 远程元数据」清单；远程追加的残缺模型与 pi models.json 路
+ *   对同一定义组合结果逐项一致；refreshModels 钩子在真 refresh 上更新可见集。
  *
  * runtime 装配与断言助手复用 pi-runtime-testkit（每用例独立 runtime：内存 ModelsStore
  * + 不发起网络刷新 + tmp 凭据路径）。
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -20,6 +23,8 @@ import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ProviderInstance } from '../instances-bridge.ts'
 
 import { toRegistrationPlan } from '../instances-bridge.ts'
+import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
+import { memoryTaijiExtraSource } from './taiji-extra-testkit.ts'
 import { expectVisibleIds } from './pi-runtime-testkit.ts'
 
 const authDir = mkdtempSync(join(tmpdir(), 'instances-bridge-pi-'))
@@ -40,8 +45,11 @@ const baseModelIds = () => getBuiltinModels(BASE).map(model => model.id)
 
 type RegistrationPlan = Extract<ReturnType<typeof toRegistrationPlan>, { status: 'ok' }>['plan']
 
-function planOrFail(instance: ProviderInstance): RegistrationPlan {
-  const result = toRegistrationPlan(instance, null)
+function planOrFail(
+  instance: ProviderInstance,
+  taijiExtra: Parameters<typeof toRegistrationPlan>[2] = null,
+): RegistrationPlan {
+  const result = toRegistrationPlan(instance, null, taijiExtra)
   if (result.status !== 'ok') throw new Error(`expected a registration plan, got skip: ${result.reason}`)
   return result.plan
 }
@@ -99,5 +107,114 @@ describe('后缀实例（桥显式携带 base 集）', () => {
     expectVisibleIds(rt, suffixed, baseModelIds())
     rt.unregisterProvider(suffixed)
     expect([...rt.providerIds()]).not.toContain(suffixed)
+  })
+})
+
+/**
+ * 附加段实例（instanceOf = taijiExtra 模板）：pi 内置目录没有这个 provider，可见集只能
+ * 来自桥显式携带的清单——这是「非 getBuiltinModels 路」在真 ModelRuntime 上的直接证据
+ * （同文件上方 pi 内置两路的 base 定义天然存在，证明不了这一点）。
+ */
+describe('附加段实例（模板快照 ⊕ 远程元数据，pi 侧无 base 定义）', () => {
+  const OPENDESIGN = TAIJI_EXTRA_TEMPLATES[0]
+  const SUFFIX_ID = `${OPENDESIGN.id}-2`
+  const templateIds = OPENDESIGN.models.map((m) => m.id)
+
+  type RuntimeModel = ReturnType<ModelRuntime['getModels']>[number]
+
+  /** 两条注册路（扩展注册 vs models.json）组合出的模型定义的可比字段（provider/id 之外）。 */
+  function comparable(model: RuntimeModel | undefined) {
+    if (!model) throw new Error('model missing')
+    return {
+      name: model.name,
+      api: model.api,
+      baseUrl: model.baseUrl,
+      reasoning: model.reasoning,
+      input: model.input,
+      cost: model.cost,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      thinkingLevelMap: model.thinkingLevelMap,
+      compat: model.compat,
+    }
+  }
+
+  it('注册前 pi 可见集不含 opendesign（内置目录无此 provider）', async () => {
+    const rt = await newRuntime()
+    expect([...rt.providerIds()]).not.toContain(OPENDESIGN.id)
+    expect(rt.getModels(OPENDESIGN.id)).toEqual([])
+  })
+
+  it('同 id 首实例：注册映射后的 config → 可见集 = 模板快照', async () => {
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: OPENDESIGN.id, instanceOf: OPENDESIGN.id, apiKey: 'sk-test' }, memoryTaijiExtraSource().source)
+    rt.registerProvider(plan.id, plan.config)
+    expect(rt.getError()).toBeFalsy()
+    expectVisibleIds(rt, plan.id, templateIds)
+  })
+
+  it('后缀实例：可见集 = 模板快照；unregister → 注册面移除', async () => {
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'sk-test' }, memoryTaijiExtraSource().source)
+    rt.registerProvider(plan.id, plan.config)
+    expectVisibleIds(rt, plan.id, templateIds)
+    rt.unregisterProvider(plan.id)
+    expect([...rt.providerIds()]).not.toContain(plan.id)
+  })
+
+  it('远程追加的残缺模型：组合结果与 pi models.json 路径对同一定义逐项一致（缺省值对拍）', async () => {
+    // 参照：pi 原生 models.json 路（base 走的播种路径）对 `{ id }` 残缺定义的缺省值填充
+    writeFileSync(
+      join(authDir, 'ref-models.json'),
+      JSON.stringify({
+        providers: { ref: { baseUrl: OPENDESIGN.baseUrl, api: OPENDESIGN.api, apiKey: 'ref-key', models: [{ id: 'remote-only' }] } },
+      }),
+      'utf8',
+    )
+    const ref = await ModelRuntime.create({ modelsPath: join(authDir, 'ref-models.json'), refreshOnCreate: false, authPath: join(authDir, 'auth.json') })
+    const refModel = ref.getModels('ref').find((m) => m.id === 'remote-only')
+
+    const rt = await newRuntime()
+    const { source } = memoryTaijiExtraSource({ entry: { id: OPENDESIGN.id, models: [{ id: 'remote-only' }], removeModels: templateIds } })
+    const plan = planOrFail({ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'sk-test' }, source)
+    rt.registerProvider(plan.id, plan.config)
+    expect(rt.getError()).toBeFalsy()
+
+    const models = rt.getModels(plan.id)
+    expect(models.map((m) => m.id)).toEqual(['remote-only'])
+    expect(comparable(models[0])).toEqual(comparable(refModel))
+  })
+
+  it('实例网关 baseUrl：组合后每条模型 baseUrl = 网关（不只是 provider 级）', async () => {
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'sk-test', baseUrl: 'https://gw.example.com/v1' }, memoryTaijiExtraSource().source)
+    rt.registerProvider(plan.id, plan.config)
+    expect(new Set(rt.getModels(plan.id).map((m) => m.baseUrl))).toEqual(new Set(['https://gw.example.com/v1']))
+    expect(rt.getProvider(plan.id)?.baseUrl).toBe('https://gw.example.com/v1')
+  })
+
+  it('refreshModels 钩子：域缓存重写 → pi refresh 后可见集更新；读失败 → 不发布（回落注册期清单）；恢复后重新发布', async () => {
+    const { source, state } = memoryTaijiExtraSource()
+    const plan = planOrFail({ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'sk-test' }, source)
+    const rt = await newRuntime()
+    rt.registerProvider(plan.id, plan.config)
+    expectVisibleIds(rt, plan.id, templateIds)
+
+    state.entry = { id: OPENDESIGN.id, models: [{ id: 'remote-only' }], removeModels: [templateIds[0]] }
+    await rt.refresh({ allowNetwork: false })
+    const refreshedIds = [...templateIds.slice(1), 'remote-only']
+    expectVisibleIds(rt, plan.id, refreshedIds)
+
+    // 读失败：钩子返回 undefined = 本次不发布新列表。pi 的 ModelRuntime.refresh 每次先
+    // rebuildProviders（组合闭包重建，上一轮钩子发布的清单不跨 rebuild 存活），所以此刻
+    // 留下的是**注册期**清单（纯模板）——undefined 的语义是「不发布」，不是「冻结上一轮」。
+    state.status = 'degraded'
+    await rt.refresh({ allowNetwork: false })
+    expectVisibleIds(rt, plan.id, templateIds)
+
+    // 域缓存恢复 → 下一轮刷新即重新发布合并集
+    state.status = 'ok'
+    await rt.refresh({ allowNetwork: false })
+    expectVisibleIds(rt, plan.id, refreshedIds)
   })
 })

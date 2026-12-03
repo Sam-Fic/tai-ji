@@ -3,11 +3,12 @@
  *
  * 被测面 = `src/instances-bridge.ts`：R1 env 门 → 文件读取（absent / corrupt /
  * unreadable / ok，损坏判定镜像 runtime parseInstances）→ 注册面映射（同 id 省略
- * models 继承 / 后缀显式 base 集 + refreshModels 钩子 / 显式 override 透传 / oauth
- * 与非内置 base 跳过）→ session_start 对账差集（新增 / 删除 / 停用 / 修改重灌 /
- * 损坏保持 / 恢复路径）。pi 实装的组合行为断言（映射后的注册入参在真 ModelRuntime
- * 上产出的可见集）在 instances-bridge-pi-runtime.test.ts——两份分工同
- * catalog-bridge.test.ts ↔ pi-semantics-catalog-injection.test.ts。
+ * models 继承 / 后缀显式 base 集 + refreshModels 钩子 / 附加段实例显式「模板快照 ⊕
+ * 远程元数据」清单（域缓存文件真读）/ 显式 override 透传 / oauth 与未知 base 跳过）→
+ * session_start 对账差集（新增 / 删除 / 停用 / 修改重灌 / 损坏保持 / 恢复路径）。pi 实装
+ * 的组合行为断言（映射后的注册入参在真 ModelRuntime 上产出的可见集）在
+ * instances-bridge-pi-runtime.test.ts——两份分工同 catalog-bridge.test.ts ↔
+ * pi-semantics-catalog-injection.test.ts。
  *
  * 隔离方式（catalog-bridge.test.ts 同款）：
  * - env：`TAIJI_AGENT_DATA_DIR` 各用例指一个 mkdtemp 真实目录（vitest 防线的
@@ -21,12 +22,13 @@
  * 不加载）；真 runtime 用例因此可以与本文件共享映射单源而不互斥。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { dirname, join } from 'node:path'
+import type { ExtensionAPI, ProviderConfig } from '@earendil-works/pi-coding-agent'
 import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { ProviderInstance } from '../instances-bridge.ts'
+import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
 
 import { injectProviderInstances } from '../instances-bridge.ts'
 
@@ -249,15 +251,12 @@ describe('字段级跳过（跳过该条不影响其余）', () => {
     expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('oauth'))
   })
 
-  it('base 不在 pi 内置目录（opendesign / 未知 id）→ 跳过 + warn', () => {
-    writeInstances([
-      { id: 'opendesign-2', instanceOf: 'opendesign', apiKey: 'k' },
-      { id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' },
-    ])
+  it('未知 base（既非 pi 内置目录也非附加段模板）→ 跳过 + warn', () => {
+    writeInstances([{ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }])
     const pi = fakePi()
     injectProviderInstances(pi, null)
     expect(pi.registerProvider).not.toHaveBeenCalled()
-    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('not a pi builtin catalog member'))
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('is neither a pi builtin catalog member nor a taijiExtra template'))
   })
 
   it('显式 override 含 id 缺失条目 → 该实例跳过 + warn（最小形态守卫）', () => {
@@ -425,13 +424,143 @@ describe('session_start 对账差集', () => {
   })
 })
 
+// ── 附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程元数据 ─────────────────
+
+describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程元数据', () => {
+  const OPENDESIGN = TAIJI_EXTRA_TEMPLATES[0]
+  const SUFFIX_ID = `${OPENDESIGN.id}-2`
+  const templateIds = OPENDESIGN.models.map(model => model.id)
+
+  /** 域缓存路径（runtime remote-config-fetch 落盘位；dataDir 由 beforeEach 逐例重建）。 */
+  const metadataPath = () => join(dataDir, 'remote-config', 'provider-model-metadata.json')
+  /** 域缓存 mtime 显式推进：同一毫秒内连写两次 mtime 可能不变，读侧 mtime 短路会吞掉第二次写。 */
+  let stampMs = 1_700_000_000_000
+
+  /** 写域缓存 envelope（runtime 落盘形态）并把 mtime 推到下一格。 */
+  function writeMetadata(data: unknown): void {
+    mkdirSync(dirname(metadataPath()), { recursive: true })
+    writeFileSync(metadataPath(), JSON.stringify({ version: 1, checkedAt: 1, source: 'github', etags: {}, data }), 'utf8')
+    stampMs += 1000
+    utimesSync(metadataPath(), stampMs / 1000, stampMs / 1000)
+  }
+
+  function registeredConfig(pi: FakePi, id: string): ProviderConfig {
+    const call = pi.registerProvider.mock.calls.find(c => c[0] === id)
+    if (!call) throw new Error(`not registered: ${id}`)
+    return call[1] as ProviderConfig
+  }
+
+  function callHook(config: ProviderConfig): Promise<Array<{ id: string }> | undefined> {
+    const hook = config.refreshModels
+    if (!hook) throw new Error('expected a refreshModels hook')
+    return hook({} as Parameters<typeof hook>[0]) as Promise<Array<{ id: string }> | undefined>
+  }
+
+  it('域缓存缺失：同 id + 后缀实例的注册清单 = 模板快照（pi 侧无 base 定义，全部显式携带）', () => {
+    writeInstances([
+      { id: OPENDESIGN.id, instanceOf: OPENDESIGN.id, apiKey: 'k1' },
+      { id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k2' },
+    ])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+
+    expect(registeredIds(pi)).toEqual([OPENDESIGN.id, SUFFIX_ID])
+    const sameId = registeredConfig(pi, OPENDESIGN.id)
+    const suffix = registeredConfig(pi, SUFFIX_ID)
+    // 清单 = taiji 模板快照；opendesign 不在 pi 内置目录，getBuiltinModels 路恒为空集
+    expect(getBuiltinModels(OPENDESIGN.id as Parameters<typeof getBuiltinModels>[0])).toEqual([])
+    expect(sameId.models?.map(model => model.id)).toEqual(templateIds)
+    expect(suffix.models?.map(model => model.id)).toEqual(templateIds)
+    // 同 id 继承模板名与 provider 级端点/协议；凭据按实例独立
+    expect(sameId).toMatchObject({ name: OPENDESIGN.name, baseUrl: OPENDESIGN.baseUrl, api: OPENDESIGN.api, apiKey: 'k1' })
+    expect(suffix).toMatchObject({ baseUrl: OPENDESIGN.baseUrl, api: OPENDESIGN.api, apiKey: 'k2' })
+    expect(suffix.name).toBeUndefined()
+    expect(typeof suffix.refreshModels).toBe('function')
+    // 缺失 = 常态安静
+    expect(loggerMocks.warn).not.toHaveBeenCalled()
+    expect(loggerMocks.error).not.toHaveBeenCalled()
+  })
+
+  it('域缓存含补丁：注册清单 = 模板 ⊕ 补丁（远程追加条目缺省值补齐）；文件重写后钩子返回新清单', async () => {
+    writeMetadata({
+      version: 1,
+      providers: [{ id: OPENDESIGN.id, models: [{ id: 'remote-only' }], removeModels: [templateIds[1]] }],
+    })
+    writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+
+    const config = registeredConfig(pi, SUFFIX_ID)
+    const mergedIds = [templateIds[0], ...templateIds.slice(2), 'remote-only']
+    expect(config.models?.map(model => model.id)).toEqual(mergedIds)
+    expect(config.models?.at(-1)).toMatchObject({
+      name: 'remote-only', api: OPENDESIGN.api, baseUrl: OPENDESIGN.baseUrl,
+      reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 16384,
+    })
+    // mtime 未变 → 短路：钩子回同一份合并集
+    expect((await callHook(config))?.map(model => model.id)).toEqual(mergedIds)
+
+    writeMetadata({ version: 1, providers: [{ id: OPENDESIGN.id, models: [{ id: 'remote-v2' }] }] })
+    expect((await callHook(config))?.map(model => model.id)).toEqual([...templateIds, 'remote-v2'])
+  })
+
+  it('实例网关 baseUrl：provider 级与每条模型级一致', () => {
+    writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k', baseUrl: 'https://gw.example.com/v1' }])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+    const config = registeredConfig(pi, SUFFIX_ID)
+    expect(config.baseUrl).toBe('https://gw.example.com/v1')
+    expect(new Set(config.models?.map(model => model.baseUrl))).toEqual(new Set(['https://gw.example.com/v1']))
+  })
+
+  it('域缓存损坏（非法 JSON）→ 注册清单降级纯模板 + warn；钩子返回 undefined（pi 保留当前注入）', async () => {
+    mkdirSync(dirname(metadataPath()), { recursive: true })
+    writeFileSync(metadataPath(), '{ not json', 'utf8')
+    writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+
+    const config = registeredConfig(pi, SUFFIX_ID)
+    expect(config.models?.map(model => model.id)).toEqual(templateIds)
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('provider-model-metadata cache corrupt'))
+    expect(await callHook(config)).toBeUndefined()
+  })
+
+  it('域数据被 guard 拒 → 按无补丁处理（纯模板）+ warn（runtime 读侧同判定）', async () => {
+    writeMetadata({ version: 1, providers: [{ id: OPENDESIGN.id, models: [{ id: 'x', bogusKey: 1 }] }] })
+    writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+
+    const config = registeredConfig(pi, SUFFIX_ID)
+    expect(config.models?.map(model => model.id)).toEqual(templateIds)
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('rejected by its guard'))
+    expect((await callHook(config))?.map(model => model.id)).toEqual(templateIds)
+  })
+
+  it('session_start 对账：域缓存重写 → 注册面指纹变化 → unregister + register 重灌；未变则零动作', () => {
+    writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k' }])
+    const pi = fakePi()
+    const bridge = injectProviderInstances(pi, null)
+    if (bridge === null) throw new Error('bridge must be non-null under test env')
+    pi.registerProvider.mockClear()
+
+    expect(bridge.reconcile()).toBe(false)
+
+    writeMetadata({ version: 1, providers: [{ id: OPENDESIGN.id, models: [{ id: 'remote-only' }] }] })
+    expect(bridge.reconcile()).toBe(true)
+    expect(unregisteredIds(pi)).toEqual([SUFFIX_ID])
+    expect(registeredConfig(pi, SUFFIX_ID).models?.map(model => model.id)).toEqual([...templateIds, 'remote-only'])
+  })
+})
+
 // ── 可观测性 ──────────────────────────────────────────────
 
 describe('日志可观测性', () => {
   it('注册面日志含成功 / 跳过 / 停用计数，且不泄露 apiKey', () => {
     writeInstances([
       { id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'sk-secret-value' },
-      { id: 'skipped-one', instanceOf: 'opendesign', apiKey: 'sk-secret-value' },
+      { id: 'skipped-one', instanceOf: 'no-such-template', apiKey: 'sk-secret-value' },
       { id: 'off-one', instanceOf: REAL_PROVIDER, apiKey: 'sk-secret-value', enabled: false },
     ])
     injectProviderInstances(fakePi(), null)

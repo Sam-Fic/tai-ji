@@ -1,5 +1,5 @@
 /**
- * pinst 探针共享库（provider-instances 真机验收 T1-T7，scripts/provider-instances/scenarios/*）。
+ * pinst 探针共享库（provider-instances 真机验收 T1-T7 + B1，scripts/provider-instances/scenarios/*）。
  *
  * 只做装配与断言辅助：数据目录文件预置/读取（隔离实例目录内，非 mock）+ RPC reply 的
  * 语义投影 + 条件轮询。断言本体（ev.assert 调用）留在各 scenario——这里不持有判定权。
@@ -8,6 +8,7 @@
  *   provider-instances.json = <dataDir>/provider-instances.json
  *   models.json / auth.json / settings.json = <dataDir>/agent/…
  *   extras providers.json = <dataDir>/agent/config/providers.json
+ *   remote-config provider-model-metadata.json = <dataDir>/remote-config/provider-model-metadata.json
  *   runtime 日志 = <dataDir>/logs/runtime-*.log
  */
 import fs from 'node:fs'
@@ -26,6 +27,8 @@ export const modelsFilePath = (dataDir) => path.join(dataDir, 'agent', 'models.j
 export const authFilePath = (dataDir) => path.join(dataDir, 'agent', 'auth.json')
 export const settingsFilePath = (dataDir) => path.join(dataDir, 'agent', 'settings.json')
 export const extrasFilePath = (dataDir) => path.join(dataDir, 'agent', 'config', 'providers.json')
+/** 远程配置域 5 缓存（runtime remote-config-fetch 唯一写方；附加段实例模型源 = 模板快照 ⊕ 本文件补丁）。 */
+export const remoteMetadataFilePath = (dataDir) => path.join(dataDir, 'remote-config', 'provider-model-metadata.json')
 
 export function readJsonIfExists(filePath) {
   try {

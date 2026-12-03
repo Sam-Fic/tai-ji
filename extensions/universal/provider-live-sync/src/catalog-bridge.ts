@@ -190,8 +190,8 @@ export type MtimeObservation =
   | { state: "absent" }
   | { state: "unreadable" };
 
-/** stat 单个监视目标：ENOENT → absent；其它错误 → unreadable（含权限、I/O 故障）。 */
-function observeMtime(path: string): MtimeObservation {
+/** stat 单个监视目标：ENOENT → absent；其它错误 → unreadable（含权限、I/O 故障）。taiji-extra-model-source 同款复用。 */
+export function observeMtime(path: string): MtimeObservation {
   try {
     return { state: "present", mtimeMs: statSync(path).mtimeMs };
   } catch (err) {
@@ -201,8 +201,8 @@ function observeMtime(path: string): MtimeObservation {
   }
 }
 
-/** 观测态 → mtime 戳（非 present 一律 -1，与 runtime `mtimeOf` 同哨兵）。 */
-function stampOf(observation: MtimeObservation): number {
+/** 观测态 → mtime 戳（非 present 一律 -1，与 runtime `mtimeOf` 同哨兵）。taiji-extra-model-source 同款短路复用。 */
+export function stampOf(observation: MtimeObservation): number {
   return observation.state === "present" ? observation.mtimeMs : -1;
 }
 

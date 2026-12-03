@@ -31,10 +31,18 @@
  *   态）：逐条过最小形态守卫（非空 string id，拦住「组不出可用模型」的残缺条目）
  *   后透传注册（pi 官方语义「models provided: replaces all existing models」），
  *   不挂钩子——静态清单由 provider-instances.json 承载，变更走 session_start 对账。
+ * - **附加段实例**（instanceOf 是 taijiExtra 快照成员，如 opendesign；同 id 与后缀同形）：
+ *   pi 侧没有 base 定义可继承——不在 pi 内置目录，实例又零 models.json 写入，省略 models
+ *   = 空集——注册一律显式携带清单 = taiji 模板快照 ⊕ 远程元数据（provider-model-metadata
+ *   域补丁；非 getBuiltinModels 路。计算在 taiji-extra-models.ts，读侧在
+ *   taiji-extra-model-source.ts）+ provider 级 api/baseUrl 回落模板值 + refreshModels 钩子
+ *   在 pi 刷新时重算合并集。实例网关 baseUrl 逐条改写模型级 baseUrl：pi 扩展注册路是
+ *   模型级优先（extensionModelFromDefinition），模板模型条条自带 baseUrl，只挂 provider 级
+ *   网关对请求不生效。
  *
- * 其余注册字段：api 不透传（schema 不携带，模型级 api 由 base 模型自带）；
- * oauth/streamSimple/images/classifiers/refreshModels 之外的钩子不透传（一期字段域，
- * api.md「ProviderConfigInput 字段域」行）。apiKey 原样透传（明文 / `$ENV` 模板由
+ * 其余注册字段：api 只对附加段实例透传（回落模板协议；pi 内置实例的模型级 api 由 base
+ * 模型自带）；oauth/streamSimple/images/classifiers 一期不进注册调用（api.md
+ * 「ProviderConfigInput 字段域」行）。apiKey 原样透传（明文 / `$ENV` 模板由
  * pi 原生解析，C1-7）；凭据缺失的实例照常注册（C1-3：compose 期呈现错误，不炸注册）；
  * stored credential（auth.json）优先于注册 apiKey 是 pi 侧解析序（R-a），残留清理归
  * runtime 删除链，本桥不重复防御。
@@ -53,13 +61,11 @@
  *   provider-instances-store 的 parseInstances**——非法 JSON / 顶层形态不符 / 任一条目
  *   缺 id 或 instanceOf 即整文件损坏，与本文件权威损坏信号 runtime instancesCorrupted
  *   的判定保持一致；文件内容快照不进日志——明文凭据文件，打印内容即凭据泄漏）；
- * - R4 单条实例的字段级问题（oauth 字段 / instanceOf 不在 pi 内置目录 / registerProvider
- *   抛错）= 跳过该条不影响其余；失败的实例不入已注册集，对账在其条目仍有效时自动重试；
+ * - R4 单条实例的字段级问题（oauth 字段 / instanceOf 既不在 pi 内置目录也不是附加段模板 /
+ *   registerProvider 抛错）= 跳过该条不影响其余；失败的实例不入已注册集，对账在其条目仍
+ *   有效时自动重试；
  * - 重复 id 幂等：runtime add 拒重使撞名结构性不可达；手工构造的同 id 条目按顺序
  *   注册，registerProvider merge 语义天然幂等，不做特判。
- *
- * opendesign 附加段实例不在本桥范围（base 不在 pi 内置目录 → 跳过 + 告警；显式模型
- * 清单 + refreshModels 的独立注册路径归 opendesign-support 枝，design.md 裁决）。
  *
  * 文件读取用同步 API（readFileSync）：工厂期注册必须发生在同步的工厂函数体内（pi
  * pending 队列 flush 时机约束，catalog-bridge 同款）；文件 KB 级小文本。
@@ -77,6 +83,9 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { getProviderInstancesPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 
 import type { CatalogOverlayBridge, RefreshModelsFn } from "./catalog-bridge.ts";
+import { resolveTaijiExtraModels } from "./taiji-extra-models.ts";
+import { createTaijiExtraModelSource, type TaijiExtraModelSource } from "./taiji-extra-model-source.ts";
+import { TAIJI_EXTRA_TEMPLATES, type TaijiExtraTemplate } from "./taiji-extra-templates.ts";
 
 const logger = getLogger("provider-live-sync");
 
@@ -248,11 +257,41 @@ function isModelOverrideEntry(entry: unknown): entry is ProviderModelConfig {
 	return isRecordObject(entry) && typeof entry.id === "string" && entry.id !== "";
 }
 
+/** 附加段模板查找（instanceOf 命中 taijiExtra 快照成员 = pi 内置目录之外的唯一合法 base）。 */
+function findTaijiExtraTemplate(baseId: string): TaijiExtraTemplate | undefined {
+	return TAIJI_EXTRA_TEMPLATES.find((template) => template.id === baseId);
+}
+
+/**
+ * 附加段实例的 refreshModels 钩子：pi 每次注册表刷新时重算「模板 ⊕ 远程元数据」合并集
+ * （G8 动态跟随；源侧带 mtime 短路，零网络）。远程元数据不可读 → undefined = 本次不发布
+ * 新列表（R7 同款：不因瞬时读失败把可见集合改掉；pi 实装语义下保留的是注册期清单，
+ * 见 taiji-extra-model-source 头注释）。
+ */
+function makeTaijiExtraModelsHook(
+	template: TaijiExtraTemplate,
+	gatewayBaseUrl: string | undefined,
+	taijiExtra: TaijiExtraModelSource,
+): RefreshModelsFn {
+	return async () => {
+		const read = taijiExtra.currentModels(template, gatewayBaseUrl);
+		return read.status === "degraded" ? undefined : read.models;
+	};
+}
+
 /**
  * 实例条目 → 注册计划。字段级问题走 skipped（R4：跳过该条不影响其余），不抛错。
  * 导出供真机组合测试（instances-bridge-pi-runtime.test.ts）复用同一映射单源。
+ *
+ * taijiExtra = 附加段模型源（模板快照 ⊕ 远程元数据的读侧）。null = 按无补丁的纯模板注册
+ * 且不挂钩子——生产入口（injectProviderInstances）恒注入，null 只服务直接调用本函数的
+ * 测试与工具路径。
  */
-export function toRegistrationPlan(instance: ProviderInstance, overlayBridge: CatalogOverlayBridge | null): PlanResult {
+export function toRegistrationPlan(
+	instance: ProviderInstance,
+	overlayBridge: CatalogOverlayBridge | null,
+	taijiExtra: TaijiExtraModelSource | null = null,
+): PlanResult {
 	// 防御性 oauth 跳过：一期实例凭据只有 apiKey 形态（runtime create 已拒绝 oauth——
 	// api.md 明确不做表），手工编辑残留的 oauth 字段条目不注册不炸。in 判定 = 键存在
 	// 即跳过（文件里出现的 oauth 键只有残贸编辑一种来历）。
@@ -263,21 +302,37 @@ export function toRegistrationPlan(instance: ProviderInstance, overlayBridge: Ca
 		};
 	}
 	const baseId = instance.instanceOf;
-	if (!(getBuiltinProviders() as string[]).includes(baseId)) {
+	const inPiCatalog = (getBuiltinProviders() as string[]).includes(baseId);
+	// 附加段模板：instanceOf 不在 pi 内置目录时，只有命中 taijiExtra 快照成员才有模型源可注册
+	const extraTemplate = inPiCatalog ? undefined : findTaijiExtraTemplate(baseId);
+	if (!inPiCatalog && extraTemplate === undefined) {
 		return {
 			status: "skipped",
-			reason: `instanceOf "${baseId}" is not a pi builtin catalog member — taijiExtra (opendesign) `
-				+ "instances take a different registration path (opendesign-support branch, not built), "
-				+ "and unknown ids have no base model set to inherit",
+			reason: `instanceOf "${baseId}" is neither a pi builtin catalog member nor a taijiExtra template — `
+				+ "there is no base model set to register",
 		};
 	}
+	// 附加段实例的网关端点：空白视同未配置（与 runtime 读侧「空白 = 未配置」同判）
+	const gatewayBaseUrl = extraTemplate !== undefined && instance.baseUrl !== undefined && instance.baseUrl.trim() !== ""
+		? instance.baseUrl
+		: undefined;
 
 	const config: ProviderConfig = {};
 	// 展示名仅展示不参与身份判定；缺省不传 = pi merge 继承 base 名（后缀新 id 落回
 	// providerId 兜底）——不发明「base 名 + 后缀」派生（那是 runtime 读侧的展示派生域）。
+	// 附加段同 id 实例例外：pi 侧没有 base 名可继承，显式继承模板名（与「同 id 继承 base」同构）。
 	if (instance.name !== undefined) config.name = instance.name;
-	// baseUrl 仅显式配置时传（省略 = 纯凭据多账号形态，同 id 继承 base 端点）
-	if (instance.baseUrl !== undefined) config.baseUrl = instance.baseUrl;
+	else if (extraTemplate !== undefined && instance.id === baseId) config.name = extraTemplate.name;
+	if (extraTemplate === undefined) {
+		// baseUrl 仅显式配置时传（省略 = 纯凭据多账号形态，同 id 继承 base 端点）
+		if (instance.baseUrl !== undefined) config.baseUrl = instance.baseUrl;
+	} else {
+		// 附加段：实例网关（空白视同未配置），缺省回落模板 provider 级端点——pi 侧没有
+		// base 端点可继承，远程追加的模型省略 baseUrl 时 pi 取 provider 级值
+		config.baseUrl = gatewayBaseUrl ?? extraTemplate.baseUrl;
+	}
+	// 附加段：provider 级协议回落模板值（远程追加的模型省略 api 时 pi 取 provider 级值）
+	if (extraTemplate !== undefined) config.api = extraTemplate.api;
 	// apiKey 原样透传（明文 / $ENV 由 pi 原生解析；缺失照常注册 = C1-3 base 形态在册）
 	if (instance.apiKey !== undefined) config.apiKey = instance.apiKey;
 	if (instance.headers !== undefined) config.headers = instance.headers;
@@ -299,6 +354,17 @@ export function toRegistrationPlan(instance: ProviderInstance, overlayBridge: Ca
 			overrideModels.push(entry);
 		}
 		config.models = overrideModels;
+	} else if (extraTemplate !== undefined) {
+		// 附加段：同 id 与后缀一律显式清单——pi 侧没有 base 定义可继承（不在内置目录、实例
+		// 零 models.json 写入），省略 models = 空集。清单 = 模板 ⊕ 远程元数据（已按实例网关
+		// 逐条改写 baseUrl）；读侧不可用时降级为纯模板（快照好于不注册）。挂 refreshModels
+		// 钩子在 pi 刷新时重算合并集——远程元数据变化在下次刷新即生效，无需重开会话。
+		config.models = taijiExtra === null
+			? resolveTaijiExtraModels(extraTemplate, undefined, gatewayBaseUrl)
+			: taijiExtra.currentModels(extraTemplate, gatewayBaseUrl).models;
+		if (taijiExtra !== null) {
+			config.refreshModels = makeTaijiExtraModelsHook(extraTemplate, gatewayBaseUrl, taijiExtra) as ProviderConfig["refreshModels"];
+		}
 	} else if (instance.id !== baseId) {
 		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
 		// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
@@ -316,6 +382,7 @@ export function toRegistrationPlan(instance: ProviderInstance, overlayBridge: Ca
 function computeDesired(
 	instances: ProviderInstance[],
 	overlayBridge: CatalogOverlayBridge | null,
+	taijiExtra: TaijiExtraModelSource,
 ): { desired: Map<string, RegistrationPlan>; skipped: number; disabled: number } {
 	const desired = new Map<string, RegistrationPlan>();
 	let skipped = 0;
@@ -327,7 +394,7 @@ function computeDesired(
 			disabled += 1;
 			continue;
 		}
-		const result = toRegistrationPlan(instance, overlayBridge);
+		const result = toRegistrationPlan(instance, overlayBridge, taijiExtra);
 		if (result.status === "skipped") {
 			logger.warn(`instance skipped: ${instance.id} — ${result.reason}`);
 			skipped += 1;
@@ -442,6 +509,8 @@ export function injectProviderInstances(
 	const dataDir = nonEmptyDataDir();
 	if (dataDir === null) return null; // R1：原生 pi 用户的 pass-through 设计态
 	const filePath = getProviderInstancesPath(dataDir);
+	/** 附加段模型源（模板 ⊕ 远程元数据读侧）：构造零 IO，只在有附加段实例时才读域缓存。 */
+	const taijiExtra = createTaijiExtraModelSource(dataDir);
 	/** 已注册实例 id → 注册面指纹（对账差集的比较基准）。 */
 	const registered = new Map<string, string>();
 
@@ -449,7 +518,7 @@ export function injectProviderInstances(
 	if (read.status === "corrupt" || read.status === "unreadable") {
 		logReadFailure(read, filePath);
 	} else if (read.status === "ok") {
-		const { desired, skipped, disabled } = computeDesired(read.instances, overlayBridge);
+		const { desired, skipped, disabled } = computeDesired(read.instances, overlayBridge, taijiExtra);
 		for (const plan of desired.values()) registerInstance(pi, registered, plan);
 		logger.debug(
 			`instances bridge loaded from ${filePath}: ${registered.size} registered, `
@@ -467,7 +536,7 @@ export function injectProviderInstances(
 			}
 			// absent：文件被删除 = 全部实例被移除，差集语义照常撤销（把 registered 清空）
 			const { desired } = pass.status === "ok"
-				? computeDesired(pass.instances, overlayBridge)
+				? computeDesired(pass.instances, overlayBridge, taijiExtra)
 				: { desired: new Map<string, RegistrationPlan>() };
 			return reconcileTo(pi, registered, desired);
 		},

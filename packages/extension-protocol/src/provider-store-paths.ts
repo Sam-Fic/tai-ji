@@ -16,6 +16,9 @@
  *     定义与凭据（同一内置 provider 多账号共存，provider-instances 设计）。写侧 =
  *     runtime ProviderInstancesStore（唯一写方，零 pi 文件写入不变量 R7/R8）；读侧 =
  *     provider-live-sync 扩展 catalog-bridge（工厂期注册实例 provider）。
+ *   - remote-config/<domain>.json：`<dataDir>/remote-config/<domain>.json`——taiji 远程
+ *     配置域缓存 envelope。写侧 = runtime remote-config-fetch（拉取器唯一写方）；读侧 =
+ *     provider-live-sync 扩展（provider-model-metadata 域，附加段 provider 实例的模型源）。
  *
  * 为什么必须是纯模块（C-ext-31 同款约束）：pi 子树（extensions/、subagent-core）
  * 禁止 import '@taiji/shared/paths'（其 getDataDir 族内置 prod 数据目录值准入检查，
@@ -89,4 +92,22 @@ export function getQuotaCachePath(dataDir: string): string {
  */
 export function getProviderInstancesPath(dataDir: string): string {
   return joinPath(dataDir, PROVIDER_INSTANCES_FILENAME)
+}
+
+/** remote-config 域缓存目录名（runtime remote-config-fetch 落盘；pi 子树只读消费）。 */
+export const REMOTE_CONFIG_DIRNAME = 'remote-config'
+
+/**
+ * taiji 远程配置域缓存绝对路径：`<dataDir>/remote-config/<domain>.json`。
+ *
+ * 写侧 = runtime remote-config-fetch（拉取器唯一写方，tmp+rename 落盘 envelope）；读侧 =
+ * pi 子树按域只读（首个消费方 = provider-live-sync 读 provider-model-metadata 域，作为
+ * 附加段 provider 实例的模型源之一）。envelope 内 `data` 字段的域形状与 guard 归各域自己，
+ * 本公式只钉路径。
+ *
+ * @param dataDir taiji 数据根目录（runtime 传 getDataDir()；pi 子树传 TAIJI_AGENT_DATA_DIR）
+ * @param domain 远程配置域名（文件名主体，如 `provider-model-metadata`）
+ */
+export function getRemoteConfigCachePath(dataDir: string, domain: string): string {
+  return joinPath(dataDir, REMOTE_CONFIG_DIRNAME, `${domain}.json`)
 }
