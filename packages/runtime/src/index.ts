@@ -1283,6 +1283,10 @@ async function main(): Promise<void> {
     configStore,
     credentialResolver: providerCredentialResolver,
     isModelsCorrupted: isModelsStoreCorrupted,
+    // zcode 镜像纳入实例（provider-instances 设计 G10）：同一个 providerInstancesStore 单例
+    //（与 resolver 第三源 / listProviders 实例源同源）——实例变更的 write-through 重跑
+    //（provider-message-handler.mirrorAfterMutation）与本启动同步读同一份实例清单。
+    instances: providerInstancesStore,
   }
   await runZcodeProviderStartupSync(zcodeProviderSyncDeps)
   const fileService = new FileService({

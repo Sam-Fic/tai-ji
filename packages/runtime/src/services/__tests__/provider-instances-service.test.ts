@@ -1,13 +1,26 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getDataDir } from '@taiji/shared/paths'
+import { getRemoteConfigCachePath } from '@taiji/shared/provider-store-paths'
+import type { ProviderConfigView } from '../../infra/pi/pi-provider-store.js'
 import type { IConfigStore } from '../ports/config.js'
 import type { IProviderCredentialResolver } from '../ports/provider-credential-resolver.js'
 import { AuthStorage } from '../auth/auth-storage.js'
 import { ProviderInstancesStore } from '../provider-instances-store.js'
 import type { TaijiProviderStore, ProviderExtras } from '../provider-extras-store.js'
 import { listProviders } from '../provider-config-helper.js'
+import { getMergedCatalogModels } from '../provider-catalog.js'
+import {
+  instanceToProviderConfigView,
+  mapPiProvidersToZcodeRules,
+  syncZcodeProviders,
+  type InstanceBaseView,
+  type MappingModelSource,
+  type ZcodeProviderSyncDeps,
+} from '../zcode-provider-sync.js'
+import { defaultTaijiExtraModels } from '../zcode-provider-sync-wiring.js'
 import {
   createProviderInstance,
   deleteProviderInstance,
@@ -403,5 +416,262 @@ describe('resolver 第三源位次（api.md 定稿：auth.json → instances →
     await expect(noInstances.resolveProviderApiKeyRaw('anthropic-2')).resolves.toBeUndefined()
     const withInstances = new ProviderCredentialResolver(makeResolverDeps([inst('anthropic-2', 'anthropic', { apiKey: 'k' })], {}, []))
     await expect(withInstances.resolveProviderApiKeyRaw('anthropic')).resolves.toBeUndefined()
+  })
+})
+
+// zcode-mirror 枝：三档判据——实例视图合成 / 映射判定链 = 同步逻辑（①档）；编排 = await
+// store 落盘 promise（②档）。编排用例的副本写盘落本文件 mkdtempSync 目录（fs-guard 白名单）。
+describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实例合成候选视图喂同一判定链）', () => {
+  const BASE_MODELS: readonly MappingModelSource[] = [
+    { id: 'm-a', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', contextWindow: 1000 },
+    { id: 'm-b', contextWindow: 2000 },
+  ]
+  const baseView = (over: Partial<InstanceBaseView> = {}): InstanceBaseView => ({
+    models: BASE_MODELS,
+    providerApi: 'anthropic-messages',
+    providerBaseUrl: 'https://api.anthropic.com',
+    baseName: 'Anthropic',
+    ...over,
+  })
+
+  // ── 实例视图合成（纯函数）──────────────────────────────────────
+
+  it('后缀实例未配网关：模型 = base 当前清单原样（模型级端点保留），展示名 = base 模板名 + 后缀', () => {
+    const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { apiKey: 'k' }), baseView())
+    expect(view.models).toEqual(BASE_MODELS)
+    expect(view.name).toBe('Anthropic-2')
+    expect(view.baseUrl).toBe('https://api.anthropic.com')
+    expect(view.api).toBe('anthropic-messages')
+    expect(view.enabled).toBeUndefined()
+  })
+
+  it('实例 baseUrl = 该实例全部模型的生效端点（逐条改写）；空白串视同未配置', () => {
+    const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { baseUrl: 'https://gw.example/v1' }), baseView())
+    expect(view.baseUrl).toBe('https://gw.example/v1')
+    expect(view.models?.map(m => m.baseUrl)).toEqual(['https://gw.example/v1', 'https://gw.example/v1'])
+    // 合成不污染入参（base 清单对象不被改写）
+    expect(BASE_MODELS[0]?.baseUrl).toBe('https://api.anthropic.com')
+    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { baseUrl: '   ' }), baseView()).baseUrl)
+      .toBe('https://api.anthropic.com')
+  })
+
+  it('enabled:false → provider 级禁用（R1 注册层过滤的镜像面同款）；实例 name 优先于派生名；同 id 首实例用 base 模板名', () => {
+    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { enabled: false }), baseView()).enabled).toBe(false)
+    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { name: '工作号' }), baseView()).name).toBe('工作号')
+    expect(instanceToProviderConfigView(inst('anthropic', 'anthropic'), baseView()).name).toBe('Anthropic')
+    expect(instanceToProviderConfigView(inst('custom-id', 'anthropic'), baseView()).name).toBe('Anthropic-custom-id')
+  })
+
+  it('models override（schema 预留位）= 整表覆盖；空数组视同缺省继承；无有效 id 条目剔除（全残缺 = 空清单）', () => {
+    const override = instanceToProviderConfigView(
+      inst('anthropic-2', 'anthropic', { models: [{ id: 'only-model', api: 'openai-completions' }, { name: 'no id' }] }),
+      baseView(),
+    )
+    expect(override.models).toEqual([{ id: 'only-model', api: 'openai-completions', baseUrl: undefined, contextWindow: undefined, enabled: undefined }])
+    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { models: [] }), baseView()).models).toEqual(BASE_MODELS)
+    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { models: [{ id: ' ' }] }), baseView()).models).toEqual([])
+  })
+
+  // ── 映射判定链（D2 ①-⑥ 对实例不新增分支）────────────────────────
+
+  function mapInstance(view: ReturnType<typeof instanceToProviderConfigView>, over: Partial<Parameters<typeof mapPiProvidersToZcodeRules>[0]> = {}) {
+    return mapPiProvidersToZcodeRules({
+      providers: { 'anthropic-2': view },
+      credentials: new Map([['anthropic-2', { key: 'instance-key', source: 'instances', kind: 'api_key' }]]),
+      providerBaseUrlOf: () => undefined,
+      catalogModelsOf: () => undefined,
+      enabledModels: [],
+      occupiedProviderIds: new Set<string>(),
+      ...over,
+    })
+  }
+
+  it('实例经同一判定链产出条目：id / 展示名 / 凭据 / 协议 / 端点 / 模型清单同序 / per-model contextWindow', () => {
+    const result = mapInstance(instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView()))
+    expect(result.skips).toEqual([])
+    expect(result.providerOrder).toEqual(['anthropic-2'])
+    expect(result.rules).toEqual([{
+      providerId: 'anthropic-2',
+      providerName: 'Anthropic-2',
+      config: {
+        group: 'standard-personal',
+        access: { type: 'api-key', apiKey: 'instance-key' },
+        api: { type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com' },
+        personalModelIds: ['m-a', 'm-b'],
+        modelOrder: ['m-a', 'm-b'],
+      },
+    }])
+    expect(result.modelRules).toEqual([
+      { providerId: 'anthropic-2', modelId: 'm-a', config: { properties: { contextWindow: 1000 } } },
+      { providerId: 'anthropic-2', modelId: 'm-b', config: { properties: { contextWindow: 2000 } } },
+    ])
+  })
+
+  it('实例网关进 api.baseUrl（provider 级单值）；未配网关时模型级端点保留、无端点模型回落 base 快照 provider 级端点', () => {
+    // 编排层对实例 id 的 provider 级端点 = 视图 baseUrl（实例网关 ?? base 快照 provider 级端点），此处同口径供数
+    const gatewayView = instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { baseUrl: 'https://gw.example' }), baseView())
+    expect(mapInstance(gatewayView, { providerBaseUrlOf: () => gatewayView.baseUrl }).rules[0]?.config.api.baseUrl).toBe('https://gw.example')
+    const plainView = instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView())
+    expect(mapInstance(plainView, { providerBaseUrlOf: () => plainView.baseUrl }).rules[0]?.config.api.baseUrl).toBe('https://api.anthropic.com')
+    // 端点三链全空（实例未配网关 + 模型无端点 + base 快照无 provider 级端点）→ no-base-url，与其他 provider 同一判定
+    const noUrlView = instanceToProviderConfigView(inst('anthropic-2', 'x', { baseUrl: ' ' }), { models: [{ id: 'm' }] })
+    expect(mapInstance(noUrlView, { providerBaseUrlOf: () => noUrlView.baseUrl }).skips[0]?.rule).toBe('no-base-url')
+  })
+
+  it('同一判定链的跳过分支对实例同样生效：provider-disabled / no-credential / yield-to-zcode / 白名单禁用', () => {
+    const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView())
+    expect(mapInstance(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { enabled: false }), baseView())).skips[0]?.rule).toBe('provider-disabled')
+    expect(mapInstance(view, { credentials: new Map() }).skips[0]?.rule).toBe('no-credential')
+    expect(mapInstance(view, { occupiedProviderIds: new Set(['anthropic-2']) }).skips[0]?.rule).toBe('yield-to-zcode')
+    expect(mapInstance(view, { enabledModels: ['other/*'] }).skips[0]?.rule).toBe('provider-disabled')
+    // 白名单 `<id>/*` 放行实例全部模型
+    expect(mapInstance(view, { enabledModels: ['anthropic-2/*'] }).rules).toHaveLength(1)
+  })
+
+  it('翻译通道按 id 判定：id = zai-coding-cn 的首实例不映射（ADR-0142 零 key 注入），后缀实例按 1:1 映射', () => {
+    const providers: Record<string, ProviderConfigView> = {
+      'zai-coding-cn': { name: 'Zai', api: 'openai-completions', baseUrl: 'https://z.example', models: [{ id: 'm1' }] },
+      'zai-coding-cn-2': { name: 'Zai-2', api: 'openai-completions', baseUrl: 'https://z.example', models: [{ id: 'm1' }] },
+    }
+    const result = mapPiProvidersToZcodeRules({
+      providers,
+      credentials: new Map([
+        ['zai-coding-cn', { key: 'k1', source: 'instances', kind: 'api_key' }],
+        ['zai-coding-cn-2', { key: 'k2', source: 'instances', kind: 'api_key' }],
+      ]),
+      providerBaseUrlOf: id => providers[id]?.baseUrl,
+      catalogModelsOf: () => undefined,
+      enabledModels: [],
+      occupiedProviderIds: new Set<string>(),
+    })
+    expect(result.rules.map(r => r.providerId)).toEqual(['zai-coding-cn-2'])
+    expect(result.skips.map(s => s.rule)).toEqual(['translation-channel'])
+  })
+
+  // ── 编排（syncZcodeProviders：实例源进候选集 → 落盘副本）──────────────
+
+  const syncedCopyPath = () => join(dir, 'engines', 'zcode', 'pi-synced-provider-config.json')
+  interface CopyRule { providerId: string; providerName: string; config: { access: { apiKey: string }; api: { type: string; baseUrl: string }; personalModelIds: string[] } }
+  const readCopyRules = (): CopyRule[] =>
+    (JSON.parse(readFileSync(syncedCopyPath(), 'utf8')) as { config: { providerConfigRules: { providerRules: CopyRule[] } } }).config.providerConfigRules.providerRules
+
+  function makeSyncDeps(over: Partial<ZcodeProviderSyncDeps> = {}): ZcodeProviderSyncDeps {
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) },
+      instances: store,
+    } as unknown as ProviderCredentialResolverDeps)
+    return {
+      configStore: { readModels: () => ({ providers: {} }), getEnabledModels: () => [] },
+      credentialResolver: resolver,
+      paths: {
+        realProviderConfigPath: join(dir, 'zcode-home', 'provider_config.json'),
+        v2ConfigPath: join(dir, 'zcode-home', 'config.json'),
+        cliConfigPath: join(dir, 'zcode-home', 'cli-config.json'),
+        syncedCopyPath: syncedCopyPath(),
+      },
+      isModelsCorrupted: () => false,
+      getMergedCatalogModels,
+      instances: store,
+      warn: () => {},
+      ...over,
+    }
+  }
+
+  it('编排：副本含实例条目，key = provider-instances.json 实例凭据（resolver 第三源），模型集 = base 快照，协议/端点 = base', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'instance-key-2' }))
+    await store.add(inst('anthropic-3', 'anthropic', { apiKey: 'instance-key-3', baseUrl: 'https://gw.example/v1' }))
+    const outcome = await syncZcodeProviders(makeSyncDeps())
+    expect(outcome.status).toBe('written')
+    expect(outcome.ruleCount).toBe(2)
+    const rules = readCopyRules()
+    const first = rules.find(r => r.providerId === 'anthropic-2')
+    expect(first?.providerName).toBe('Anthropic-2')
+    expect(first?.config.access.apiKey).toBe('instance-key-2')
+    expect(first?.config.api).toEqual({ type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com' })
+    expect(first?.config.personalModelIds).toEqual(getMergedCatalogModels('anthropic')?.models.map(m => m.id))
+    expect(rules.find(r => r.providerId === 'anthropic-3')?.config.api.baseUrl).toBe('https://gw.example/v1')
+    // 实例与 base 凭据各自独立：两条目 key 互不相同
+    expect(rules.map(r => r.config.access.apiKey)).toEqual(['instance-key-2', 'instance-key-3'])
+  })
+
+  it('编排：停用实例（R1）与无凭据实例不产条目，skip 登记原因（候选入集只为「为何不同步」可见）', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'k2', enabled: false }))
+    await store.add(inst('anthropic-3', 'anthropic'))
+    const outcome = await syncZcodeProviders(makeSyncDeps())
+    expect(outcome.status).toBe('skipped-empty')
+    expect(outcome.skips).toEqual([
+      expect.objectContaining({ providerId: 'anthropic-2', rule: 'provider-disabled' }),
+      expect.objectContaining({ providerId: 'anthropic-3', rule: 'no-credential' }),
+    ])
+    expect(existsSync(syncedCopyPath())).toBe(false)
+  })
+
+  it('编排：未注入 instances → 实例不产条目（向后兼容降级；凭据源并集入集的实例 id 按 no-models 跳过）', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'k2' }))
+    const outcome = await syncZcodeProviders(makeSyncDeps({ instances: undefined }))
+    expect(outcome.status).toBe('skipped-empty')
+    expect(outcome.skips).toEqual([expect.objectContaining({ providerId: 'anthropic-2', rule: 'no-models' })])
+  })
+
+  it('编排：附加段实例（opendesign-2）模型清单取 getTaijiExtraModels 注入源，协议回落模板 api；未注入退化为快照模板', async () => {
+    await store.add(inst('opendesign-2', 'opendesign', { apiKey: 'od-key' }))
+    const injected = await syncZcodeProviders(makeSyncDeps({
+      getTaijiExtraModels: () => [{ id: 'remote-added-model' }, { id: 'claude-haiku-5.5', baseUrl: 'https://amr-link.open-design.ai/v1', contextWindow: 1000000 }],
+    }))
+    expect(injected.status).toBe('written')
+    const rule = readCopyRules()[0]
+    expect(rule?.config.api).toEqual({ type: 'openai-chat-completions', baseUrl: 'https://amr-link.open-design.ai/v1' })
+    expect(rule?.config.personalModelIds).toEqual(['remote-added-model', 'claude-haiku-5.5'])
+    expect(rule?.config.access.apiKey).toBe('od-key')
+
+    // 未注入：模型清单退化为合并视图 = 纯快照模板（远程追加模型缺席），条目照常产出
+    const degraded = await syncZcodeProviders(makeSyncDeps())
+    expect(degraded.status).toBe('written')
+    expect(readCopyRules()[0]?.config.personalModelIds).toEqual(getMergedCatalogModels('opendesign')?.models.map(m => m.id))
+  })
+
+  it('编排：同 id 撞名（R3）——实例视图覆盖同 id models.json 条目，实例是生效定义（key / 展示名 / 模型集均取实例注册面）', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'instance-key', name: '工作号' }))
+    const modelProviders = {
+      anthropic: { name: 'Manual Collision', apiKey: 'models-json-key', models: [{ id: 'manual-only-model', api: 'openai-completions', baseUrl: 'https://manual.example' }] },
+    }
+    const outcome = await syncZcodeProviders(makeSyncDeps({
+      configStore: { readModels: () => ({ providers: modelProviders }), getEnabledModels: () => [] },
+    }))
+    expect(outcome.status).toBe('written')
+    const rules = readCopyRules()
+    expect(rules).toHaveLength(1)
+    expect(rules[0]?.providerName).toBe('工作号')
+    expect(rules[0]?.config.access.apiKey).toBe('instance-key')
+    expect(rules[0]?.config.api.type).toBe('anthropic-messages')
+    expect(rules[0]?.config.personalModelIds).not.toContain('manual-only-model')
+    expect(rules[0]?.config.personalModelIds).toContain('claude-sonnet-4-5')
+  })
+
+  it('wiring 缺省附加段模型源：模板 ⊕ 远程元数据补丁（远程追加模型的 api/baseUrl 回落模板 provider 级值）；非附加段 id = undefined', () => {
+    expect(defaultTaijiExtraModels('anthropic')).toBeUndefined()
+    const templateIds = (getMergedCatalogModels('opendesign')?.models ?? []).map(m => m.id)
+    expect(defaultTaijiExtraModels('opendesign')?.map(m => m.id)).toEqual(templateIds)
+    // 远程元数据域缓存（runtime remote-config-fetch 落盘 envelope；路径公式与读侧同源）：追加一条省略
+    // api/baseUrl 的模型、下线一条模板模型
+    const cachePath = getRemoteConfigCachePath(getDataDir(), 'provider-model-metadata')
+    const firstTemplateId = templateIds[0] ?? ''
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(cachePath, JSON.stringify({
+      checkedAt: Date.now(),
+      data: { version: 1, providers: [{ id: 'opendesign', models: [{ id: 'remote-added-model' }], removeModels: [firstTemplateId] }] },
+    }), 'utf8')
+    try {
+      const patched = defaultTaijiExtraModels('opendesign') ?? []
+      expect(patched.map(m => m.id)).toEqual([...templateIds.slice(1), 'remote-added-model'])
+      expect(patched.find(m => m.id === 'remote-added-model')).toMatchObject({
+        api: 'openai-completions',
+        baseUrl: 'https://amr-link.open-design.ai/v1',
+      })
+    } finally {
+      rmSync(cachePath, { force: true })
+    }
   })
 })
