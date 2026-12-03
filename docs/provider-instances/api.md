@@ -163,7 +163,7 @@ Schema（字段注释写「为什么是这条」）：
 
 存储字段修订说明（2026-12-04，用户裁决）：实例的 baseUrl / headers / authHeader 三字段自本修订起移除——
 同一 provider 的多实例差异 = 凭据 key / 实例 id / 模型启停，端点与请求头永远随 provider 定义（pi 内置端点
-或 taijiExtra 模板值）。存量实例文件里已落的这三个键：读侧忽略（不判损坏、不参与解析输出），下次实例
+或 taijiExtra 模板值）。存量实例文件里已落的这三个键：读侧忽略（不论取值形态，先于类型校验剥离，不进损坏判定、不参与解析输出），下次实例
 重写时随白名单序列化剥除；需要不同端点的用户走自建 provider 入口（该入口的 baseUrl 语义不变）。
 
 原子性与损坏行为：写走原子写（唯一名 tmp `<文件名>.tmp-<pid>-<随机段>` → 写入 + fsync → rename，
@@ -186,7 +186,8 @@ symlink；或读报错如权限不足）与损坏同一出口：读侧降级为�
 「路径上没有任何条目」：悬空符号链接不算空位（existsSync 跟随链接会把它判成不存在），不沿链接在目标位置
 建文件；路径上是符号链接时首写不会把链接替换成常规文件。schema 不符 = 顶层非对象 / instances 非数组 /
 条目非对象 / 缺 id 或 instanceOf / id 含控制字符 / id 撞保留字 aggregation / 可选字段
-（name / baseUrl / apiKey / headers / authHeader / enabled）类型错（含 null）/ 实例 id 重复；
+（name / apiKey / enabled）类型错（含 null）/ 实例 id 重复；已废键（baseUrl / headers / authHeader）
+不论取值形态一律先剥再校验（2026-12-04 修订：读侧忽略，不进损坏判定）；
 runtime 读侧与 pi 侧实例桥同一判据（桥为字面量镜像）。宽容读：缺字段 = 默认值、未知字段忽略、
 models 非数组视同缺省；类型错不在宽容范围。开头的 UTF-8 BOM 同样不算损坏（编辑器保存 UTF-8 的常见
 默认；用户打开文件看到的是一份好 JSON，按损坏报会让人无从修起）——两侧读侧解析前剥除，文件字节不动，
@@ -205,9 +206,9 @@ catalog-bridge.ts:28-41）：
 
 | 挂点 | 职责边界（含降级行为） |
 |---|---|
-| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）⊕ 内置目录的图像 / 分类器模型 + base 的 classify / generateImages 委托（按模型 api，凭据仍按实例 id 解析）+ refreshModels 钩子跟随；实例网关 baseUrl 逐条改写到清单模型级（同 id 首实例的网关经目录投喂桥改写其共享注册项上的清单）；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；`!` 前缀（command 形态）凭据读侧拒绝——该实例不注册 + error 日志含恢复动作（开关表 R12，不执行 shell）；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）。工厂期注册是**暂定的**：pi 加载期的 registerProvider 只入 pending 队列不校验，桥此时只记「已排队」，成败到 session_start 对账才可见；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
+| 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）⊕ 内置目录的图像 / 分类器模型 + base 的 classify / generateImages 委托（按模型 api，凭据仍按实例 id 解析）+ refreshModels 钩子跟随；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；`!` 前缀（command 形态）凭据读侧拒绝——该实例不注册 + error 日志含恢复动作（开关表 R12，不执行 shell）；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）。工厂期注册是**暂定的**：pi 加载期的 registerProvider 只入 pending 队列不校验，桥此时只记「已排队」，成败到 session_start 对账才可见；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
 | session_start 注册对账（reconcile，catalog-bridge 既有机制） | 先对工厂期排队的实例做 bind 后的确认注册（registerProvider 此时同步校验；flush 期结构错的实例在此重试，确认失败即从已注册集剔除并撤销、error 日志含 pi 原文与恢复动作），再对「未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同 id 首实例被撤销 / 重建时通知目录投喂桥原位重灌其共享注册项上的清单（目录对账自身的已注册集仍记着该 id、会跳过）；同点触发零网络刷新（既有 provider-live-sync 加载时同步）；文件损坏 / 不可读时期望集为空——差集语义撤销全部已注册实例并记 error（工厂期对损坏文件跳过注册，对账不保留上一份注册集）：与 runtime 读侧同一裁决（R6：损坏 = 实例整体不可见），修复后下次会话加载重灌 |
-| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集，含图像 / 分类器模型，逐条带实例网关）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
+| refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集，含图像 / 分类器模型）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
 
 路径推导与 fail-safe：读侧入口判 `TAIJI_AGENT_DATA_DIR`（R1 形态：无该变量 = 原生 pi 用户 → 零文件访问、
 零注册，catalog-bridge.ts:29 同型）；同步读 API（工厂期同步工厂体内约束，catalog-bridge 同款，头注释
