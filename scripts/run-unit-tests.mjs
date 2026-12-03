@@ -73,6 +73,49 @@ function discoverPackages() {
   return packages
 }
 
+/** 包内测试文件清单（.test/.spec，剪 node_modules 与产物目录）——用于判定「整包皆在集成池」。 */
+function listPackageTestFiles(pkgDir) {
+  const out = []
+  function walk(dir) {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === 'test-results' || entry.name === 'dist') continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (/\.(test|spec)\.(ts|tsx|mjs)$/.test(entry.name)) out.push(full.slice(join(REPO_ROOT, pkgDir).length + 1))
+    }
+  }
+  walk(join(REPO_ROOT, pkgDir))
+  return out
+}
+
+/**
+ * 门控关闭时，「全部测试文件都在集成池（integration-fs-pool.json）」的包收集为零，
+ * vitest 会以 No test files found 退出 1——这不是失败，整包跳过并明示。git 无关不受影响
+ * （登记表是仓库文件）。门控开启时全量真跑，不做跳过。
+ */
+function fullyGatedPackages(dirs) {
+  if (process.env.TAIJI_TEST_INTEGRATION === '1') return new Set()
+  let registry
+  try {
+    registry = JSON.parse(readFileSync(join(REPO_ROOT, 'test-guard', 'integration-fs-pool.json'), 'utf8')).packages ?? {}
+  } catch {
+    return new Set()
+  }
+  const skip = new Set()
+  for (const dir of dirs) {
+    const files = listPackageTestFiles(dir)
+    const pooled = new Set(registry[dir] ?? [])
+    if (files.length > 0 && files.every((f) => pooled.has(f))) skip.add(dir)
+  }
+  return skip
+}
+
 const budgetSeconds = parsePositiveInt(argValue('--budget-seconds'), 60, '--budget-seconds')
 const concurrency = parsePositiveInt(argValue('--concurrency'), 3, '--concurrency')
 const onlyFilters = argValues('--only')
@@ -86,7 +129,13 @@ const selected = onlyFilters.length
   : allPackages
 if (onlyFilters.length > 0 && selected.length === 0) die(`--only 过滤后无匹配包：${onlyFilters.join(', ')}`)
 
+const skippedFullyGated = fullyGatedPackages(selected.map((p) => p.dir))
+const runnable = selected.filter((p) => !skippedFullyGated.has(p.dir))
+
 console.log(`[unit] 选中 ${selected.length} 个包${budgetSeconds ? ` / 预算 ${budgetSeconds}s` : ''}：${selected.map((p) => p.dir).join(', ')}`)
+if (skippedFullyGated.size > 0) {
+  console.log(`[unit] 整包皆在集成池、门控关闭跳过 ${skippedFullyGated.size} 个（真跑 = TAIJI_TEST_INTEGRATION=1）：${[...skippedFullyGated].join(', ')}`)
+}
 if (listOnly || selected.length === 0) process.exit(0)
 
 const startedAt = Date.now()
@@ -130,8 +179,8 @@ const budgetTimer = setTimeout(() => {
 
 function schedule() {
   if (budgetHit) return
-  while (running < concurrency && nextIndex < selected.length) {
-    const pkg = selected[nextIndex]
+  while (running < concurrency && nextIndex < runnable.length) {
+    const pkg = runnable[nextIndex]
     nextIndex += 1
     const child = spawnPackage(pkg)
     live.add(child)
@@ -154,7 +203,7 @@ function spawnPackage(pkg) {
     console.log(`[unit] ${pkg.dir} ${secs.toFixed(1)}s rc=${code}`)
     if (code !== 0) failed = true
     schedule()
-    if (running === 0 && (budgetHit || nextIndex >= selected.length)) {
+    if (running === 0 && (budgetHit || nextIndex >= runnable.length)) {
       if ((Date.now() - startedAt) / 1000 > budgetSeconds) {
         budgetHit = true
         failed = true
