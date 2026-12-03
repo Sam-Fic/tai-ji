@@ -27,7 +27,6 @@
       "src/__tests__/review-fix-loop-utils.test.ts",
       "src/__tests__/robustness-medium-batch1.test.ts",
       "src/__tests__/robustness-medium-batch2.test.ts",
-      "src/__tests__/robustness-medium-batch3.test.ts",
       "src/__tests__/run-model-switch-aggregate.test.ts",
       "src/__tests__/smoke.test.ts",
       "src/core/__tests__/host-services.test.ts",

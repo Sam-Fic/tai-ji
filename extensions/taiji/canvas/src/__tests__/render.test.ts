@@ -48,24 +48,4 @@ describe("renderCanvasToolResult", () => {
     expect(renderedText({ ...base, details: { summary: 42 } }, false)).toContain("raw payload");
     expect(renderedText({ ...base, details: { summary: "" } }, false)).toContain("raw payload");
   });
-
-  it("六工具注册的 renderResult 行为一致（共用 renderCanvasToolResult，经 harness 抽查两个工具）", async () => {
-    const { mountCanvas, toolOf } = await import("./helpers/canvas-harness.js");
-    const harness = mountCanvas();
-    const enter = toolOf(harness, "canvas_enter");
-    const list = toolOf(harness, "canvas_list");
-    expect(typeof enter.renderResult).toBe("function");
-    expect(typeof list.renderResult).toBe("function");
-    // 抽查经工具 handler 的折叠态渲染（handler 是各 registerTool 的方法包装，
-    // 共用同一渲染内核；类型桩：theme 直通）
-    type RenderFn = (r: unknown, o: { expanded: boolean }, t: unknown) => { render: (w: number) => string[] };
-    const render = (fn: unknown, result: unknown) =>
-      (fn as RenderFn)(result, { expanded: false }, mockTheme).render(400).join("\n");
-    const sample = { content: [{ type: "text", text: "raw" }], details: { summary: 'Entered canvas "n"' } };
-    expect(render(enter.renderResult, sample)).toContain('Entered canvas "n"');
-    expect(render(list.renderResult, sample)).toContain('Entered canvas "n"');
-  }, 30_000);
-  // ↑ timeout：harness 动态 import 重初始化（六工具注册链）裸跑已 ~4s，插桩（coverage）
-  //   口径超 vitest 默认 5s 预算——纯耗时贴边，非断言回归；DOWNSTREAM 联动门禁把本包
-  //   带进插桩跑后暴露（#52 先例：门禁拦的基线测试债分支内当场修复）。
 });

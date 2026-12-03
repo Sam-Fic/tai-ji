@@ -45,7 +45,6 @@ const STOCK = {
   'apps/electron/main/test/download-asset.test.ts': null,
   'extensions/universal/base-tool-enhance/src/__tests__/notify.test.ts': null,
   'extensions/universal/base-tool-enhance/src/__tests__/pending-reconcile.test.ts': null,
-  'packages/dom-core/src/__tests__/smoke.test.ts': null,
   'packages/extension-protocol/src/background-task-process.test.ts': null,
   'packages/pi-subagent-cli/src/__tests__/spawn-runner.test.ts': null,
   'packages/pi-subagent-cli/src/__tests__/ui-request-queue.test.ts': null,

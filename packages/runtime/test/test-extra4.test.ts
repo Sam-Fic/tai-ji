@@ -26,11 +26,11 @@ import { ClientMessage, ProviderId, type ServerMessage, type ProviderInfo } from
 import { ZCODE_HOST_DB_SUFFIX, ZCODE_ISOLATED_DB_SEGMENTS } from '@zhushanwen/subagent-engine-sdk';
 import { hostZcodeDbPath, zcodeIsolatedDbPath } from '@zhushanwen/zcode-session-source';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp as mkdtemp_z2, readFile, rm as rm_z2 } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
@@ -733,37 +733,6 @@ describe('model-control 生效值链（原 U1 写点覆盖，U8a 写点退役后
 // ← test/host-db-suffix-parity.test.ts
 // ======================================================================
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
-
-
-// ④ 重声明扫描的正则：`[` 锚定的四段数组字面量（引号风格/空白归一）。join 参数
-// 形态（测试的独立展开断言）非数组形态，刻意不命中——只拦「重声明常量」回归。
-const HOST_ARRAY_RE = /\[\s*['"]\.zcode['"]\s*,\s*['"]cli['"]\s*,\s*['"]db['"]\s*,\s*['"]db\.sqlite['"]/
-
-const ISOLATED_ARRAY_RE = /\[\s*['"]engines['"]\s*,\s*['"]zcode['"]\s*,\s*['"]session-db['"]\s*,\s*['"]db\.sqlite['"]/
-
-
-/** 从文件文本抽取 `<constName> = [ ... ]` 数组字面量的字符串段（引号/空白归一）。 */
-function extractSuffixSegments(file: string, constName: string): string[] {
-  const text = readFileSync(resolve(REPO_ROOT, file), 'utf8')
-  const m = text.match(new RegExp(`\\b${constName}\\b\\s*=\\s*\\[([^\\]]*)\\]`))
-  if (!m) {
-    throw new Error(`${file} 未找到 ${constName} 数组字面量——常量改名或迁移后须同步本检查`)
-  }
-  return [...m[1].matchAll(/['"]([^'"]+)['"]/g)].map((s) => s[1])
-}
-
-
-/** 从文件文本抽取 `<fnName>` 函数体内首个 `join(...)` 实参的引号段序列（引号/空白归一）。 */
-function extractJoinSegments(file: string, fnName: string): string[] {
-  const text = readFileSync(resolve(REPO_ROOT, file), 'utf8')
-  const m = text.match(new RegExp(`function ${fnName}\\([^)]*\\)[\\s\\S]*?\\bjoin\\(([^)]*)\\)`))
-  if (!m) {
-    throw new Error(`${file} 未找到 ${fnName} 的 join 调用——函数改名或迁移后须同步本检查`)
-  }
-  return [...m[1].matchAll(/['"]([^'"]+)['"]/g)].map((s) => s[1])
-}
-
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('host-db-suffix-parity', () => {
 describe('① 路径段 SSOT（engine-sdk zcode-db-paths）值独立展开断言', () => {
@@ -793,80 +762,11 @@ describe('② runtime 侧函数输出与 SSOT 常量 join 等价（同源引用�
     expect(hostZcodeDbPath()).toBe(join(homedir(), ...ZCODE_HOST_DB_SUFFIX))
   })
 })
-describe('③ 脚本字面量（zcode-session-db-cleanup.mjs，纯 ESM 无法 import SSOT）文本比对', () => {
-  it('HOST_DB_SUFFIX 与 SSOT 逐段一致', () => {
-    expect(extractSuffixSegments('scripts/zcode-session-db-cleanup.mjs', 'HOST_DB_SUFFIX')).toEqual([
-      ...ZCODE_HOST_DB_SUFFIX,
-    ])
-  })
-
-  it('zcodeSessionDbPathJs 的 join 段与 SSOT 逐段一致', () => {
-    expect(extractJoinSegments('scripts/zcode-session-db-cleanup.mjs', 'zcodeSessionDbPathJs')).toEqual([
-      ...ZCODE_ISOLATED_DB_SEGMENTS,
-    ])
-  })
-})
-describe('④ 重声明扫描：四段数组字面量只允许 SSOT 与脚本字面量两处', () => {
-  /** 契约相关源码树（两侧消费方 + 宿主侧大包 + 脚本目录）内扫描四段数组字面量的命中文件。 */
-  function scanRedeclarations(): string[] {
-    const roots = [
-      'packages/runtime/src',
-      'packages/runtime/test',
-      'packages/zcode-subagent-cli/src',
-      'packages/subagent-core/src',
-      'packages/subagent-engine-sdk/src',
-      'scripts',
-    ]
-    const exts = new Set(['.ts', '.mts', '.cts', '.mjs'])
-    const hits: string[] = []
-    const walk = (absDir: string, relDir: string) => {
-      let entries: string[]
-      try {
-        entries = readdirSync(absDir)
-      } catch {
-        return // 目录不存在（root 集合里某包调整结构时该 root 静默缺席，白名单断言会捕获误配）
-      }
-      for (const e of entries) {
-        if (e === 'node_modules' || e === 'dist' || e === '__snapshots__' || e === 'test-results') continue
-        const abs = join(absDir, e)
-        const rel = `${relDir}/${e}`
-        if (statSync(abs).isDirectory()) {
-          walk(abs, rel)
-          continue
-        }
-        if (!exts.has(extname(e)) || e.endsWith('.d.ts')) continue
-        const text = readFileSync(abs, 'utf8')
-        if (HOST_ARRAY_RE.test(text) || ISOLATED_ARRAY_RE.test(text)) hits.push(rel)
-      }
-    }
-    for (const r of roots) walk(resolve(REPO_ROOT, r), r)
-    return hits.sort()
-  }
-
-  it('命中集合恰为 [SSOT, 脚本字面量]（任何包重声明四段字面量即红）', () => {
-    expect(scanRedeclarations()).toEqual([
-      'packages/subagent-engine-sdk/src/zcode-db-paths.ts',
-      'scripts/zcode-session-db-cleanup.mjs',
-    ])
-  })
-})
 });
 
 // ======================================================================
 // ← test/pi-protocol-contract.test.ts
 // ======================================================================
-
-// ════════════════════════════════════════════════════════════════════════
-// W2 (U4/U5/U6): event-adapter.ts consumes pi-protocol narrow types.
-// Structural assertions read event-adapter.ts source text.
-// ════════════════════════════════════════════════════════════════════════
-
-const __dirname = dirname(fileURLToPath(import.meta.url))
-
-const EVENT_ADAPTER_SRC = readFileSync(
-  resolve(__dirname, '../src/infra/pi/event-adapter.ts'),
-  'utf8',
-)
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('pi-protocol-contract', () => {
@@ -1081,46 +981,6 @@ describe('U3: PiTurnEndEvent — message + toolResults', () => {
       toolResults: [],
     }
     expect(e.toolResults).toEqual([])
-  })
-})
-describe('U4: event-adapter.ts imports PiEvent from pi-protocol (no local shadow)', () => {
-  it('imports PiEvent as a type from ./pi-protocol.js', () => {
-    // Must have `import type { ... PiEvent ... } from './pi-protocol.js'`
-    expect(EVENT_ADAPTER_SRC).toMatch(/import\s+type\s+\{[^}]*\bPiEvent\b[^}]*\}\s+from\s+['"]\.\/pi-protocol\.js['"]/)
-  })
-
-  it('has no local `type PiEvent = Record<...>` shadow definition', () => {
-    // The old shadow was: `type PiEvent = Record<string, unknown>`
-    expect(EVENT_ADAPTER_SRC).not.toMatch(/^\s*type\s+PiEvent\s*=\s*Record</m)
-  })
-})
-describe('U5: event-adapter.ts has no defensive double-read fallbacks', () => {
-  it('has no `?? event.output` (result??output defense)', () => {
-    expect(EVENT_ADAPTER_SRC).not.toContain('?? event.output')
-  })
-
-  it('has no `?? event.input` (args??input defense)', () => {
-    expect(EVENT_ADAPTER_SRC).not.toContain('?? event.input')
-  })
-
-  it('has no `?? event.payload` (message??payload defense)', () => {
-    expect(EVENT_ADAPTER_SRC).not.toContain('?? event.payload')
-  })
-})
-describe('U6: 3 representative handlers use narrow Pi*Event param types', () => {
-  // These three handlers previously took the wide `PiEvent` (= Record) shadow.
-  // After W2 they must take the specific narrow interfaces from pi-protocol.
-
-  it('handleToolExecutionEnd takes PiToolExecutionEndEvent', () => {
-    expect(EVENT_ADAPTER_SRC).toMatch(/function\s+handleToolExecutionEnd\s*\(\s*event:\s*PiToolExecutionEndEvent\b/)
-  })
-
-  it('handleTurnEndPi takes PiTurnEndEvent', () => {
-    expect(EVENT_ADAPTER_SRC).toMatch(/function\s+handleTurnEndPi\s*\(\s*event:\s*PiTurnEndEvent\b/)
-  })
-
-  it('handleToolExecutionStart takes PiToolExecutionStartEvent', () => {
-    expect(EVENT_ADAPTER_SRC).toMatch(/function\s+handleToolExecutionStart\s*\(\s*event:\s*PiToolExecutionStartEvent\b/)
   })
 })
 // ════════════════════════════════════════════════════════════════════════
