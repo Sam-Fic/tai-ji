@@ -2357,7 +2357,7 @@ describe('setSubagentDefaultEngine', () => {
     // 他方（遵守锁协议的另一写方）持同一把锁
     const release = lockfile.lockSync(p, { realpath: false })
     const pending = makeRecords().setSubagentDefaultEngine('zcode')
-    await expect(pending).rejects.toThrow(/写锁获取失败：锁被占用.*\.lock 锁目录重试/)
+    await expect(pending).rejects.toThrow(/写锁获取失败：锁被占用.*恢复指引：稍后重试/)
     // 锁竞争失败零写入（不是降级无锁写）：defaultEngine 未落盘，其他字段原样
     const confDuring = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>
     expect(confDuring['defaultEngine']).toBeUndefined()
@@ -2447,7 +2447,7 @@ describe('[D5] setSubagentEngineDefaultModel', () => {
     const p = configPath()
     const release = lockfile.lockSync(p, { realpath: false })
     const pending = makeRecords().setSubagentEngineDefaultModel('zcode', 'stepfun/step-1v')
-    await expect(pending).rejects.toThrow(/写锁获取失败：锁被占用.*\.lock 锁目录重试/)
+    await expect(pending).rejects.toThrow(/写锁获取失败：锁被占用.*恢复指引：稍后重试/)
     // 锁竞争失败零写入：engineDefaults 未落盘，其他字段原样
     const confDuring = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>
     expect(confDuring['engineDefaults']).toBeUndefined()
