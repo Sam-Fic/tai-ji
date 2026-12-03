@@ -92,10 +92,10 @@ const EXEMPT = {
   // 断言目标是 readRegistry 立即抛错不挂起（修复前的缺陷形态正是挂起）；挂集成门控会让
   // 该防线本地不跑、mutation 自检失效，故登记。
   'packages/extension-protocol/src/background-task-registry-file.test.ts': 'X1 豁免：mkfifo 置换攻击形态是被测物本身（C05-F1），spawnSync 毫秒级确定性返回无等待窗口',
-  // C04-F1 断言腿（prune-attacks card04）：spawn 的是本地 fixture wrapper（pidfile 契约端到端载体），
+  // C04-F1 断言腿（prune-attacks card04）：spawn 的是本地 fixture wrapper（转换状态文件契约端到端载体），
   // dead 形态立即退出、alive 形态由 afterEach 组杀收尾——毫秒级确定性完成信号，无真实等待窗口；
   // 挂集成门控会让 C04-F1 防线本地不可跑且 mutation 自检失效，故登记。
-  'extensions/universal/base-tool-enhance/src/__tests__/fgbg-out-of-band-marker.test.ts': 'X1 豁免：fixture wrapper（pidfile 契约载体）毫秒级确定性退出，无等待窗口（C04-F1 断言腿需本地可跑）',
+  'extensions/universal/base-tool-enhance/src/__tests__/fgbg-out-of-band-marker.test.ts': 'X1 豁免：fixture wrapper（转换状态文件契约载体）毫秒级确定性退出，无等待窗口（C04-F1 断言腿需本地可跑）',
   // —— X2（+X3）coverage 全量档负载 accommodation：确定性重型用例，默认预算校准从未覆盖它们 ——
   // tts-page 两例（全控件交互回路 ~15 次 select/toggle + 词典行编辑）零等待全确定，耗时全在
   // 真实组件机制（reka-ui 弹层 + 整页表单重渲染）：无负载实测 3.3s/2.5s，coverage 档

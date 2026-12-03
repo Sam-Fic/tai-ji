@@ -473,6 +473,11 @@ export function registerConvertedTask(opts: {
 	dataDir: string;
 	sessionId: string;
 	timeoutSec?: number;
+	/**
+	 * wrapper 转换状态文件的随机名目录（prepareWrapFiles 产出）。传入后条目携带它，
+	 * 终态化时由 task-store 整目录删除（D4R-3 回收路径）；缺省 = 调用方自行负责。
+	 */
+	stateDir?: string;
 }): { task: BackgroundTask; registryWriteError?: string } {
 	const registryPath = getRegistryPath(opts.dataDir, opts.sessionId);
 	const outputFile = join(dirname(registryPath), `${opts.taskId}.log`);
@@ -495,6 +500,9 @@ export function registerConvertedTask(opts: {
 		ownerPiPid: process.pid,
 		sessionId: opts.sessionId,
 		...(pidStartTime !== undefined ? { pidStartTime } : {}),
+		// 终态回收目标（task-store finalizeTask → releaseTaskStateDir）：转后台任务的
+		// 状态目录在收尾判定读毕后无消费者，不带走就会每任务留一个目录
+		...(opts.stateDir !== undefined ? { stateDir: opts.stateDir } : {}),
 		// child 缺省：转后台命令非本进程 spawn，无 ChildProcess 句柄（exit 感知归守望）
 	};
 	if (opts.timeoutSec !== undefined) {
@@ -522,6 +530,12 @@ export function registerConvertedTask(opts: {
  *
  * 状态文件目录整体递归删（D4-2）：目录名随机、内容只有 state.json（接管/转化后可能残留），
  * 整目录删是唯一完整清理面（只删本任务自己创建的目录）。目录已被外部删除时静默忽略。
+ *
+ * 「清理后来才发生」的路径（登记了的任务）：本函数只服务「不登记」三条路（B2 正常完成 /
+ * 判死无转换标记 / abort / spawn 失败）。登记成功时日志要留作 bash_output 与通知 tail 的
+ * 数据源，不能就地删；状态目录随条目带走（registerConvertedTask 的 stateDir），由
+ * task-store 在任务终态化时整目录回收（finalizeTask → releaseTaskStateDir）——三条终态
+ * 入口（exit 边沿 / 守望 / 进程退出收殓）全覆盖，无定时器无保留期。
  */
 export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "logFile" | "stateDir">): void {
 	for (const path of [files.cmdShPath, files.logFile]) {
@@ -578,6 +592,7 @@ function settleConvertedCommand(
 		dataDir,
 		sessionId,
 		timeoutSec: backgroundTimeoutSec,
+		stateDir: plan.stateDir,
 	});
 	return {
 		task,

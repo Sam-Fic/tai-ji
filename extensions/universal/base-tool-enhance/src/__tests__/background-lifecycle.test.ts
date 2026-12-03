@@ -1066,7 +1066,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		 * 命令不可推导——测试按目录前缀发现（这正是同 uid 对手也能做的扫描形态，属已接受
 		 * 信任边界，见 prepareWrapFiles 注释）。
 		 */
-		async function waitForPidfile(): Promise<{ wrapperPid: number; cmdPid: number; statePath: string }> {
+		async function waitForStateFile(): Promise<{ wrapperPid: number; cmdPid: number; statePath: string }> {
 			const statePath = await pollForValue(() => {
 				const dir = readdirSync(TASKS_DIR).find((f) => f.startsWith(".fg-wrap-state-") && !filesBefore.has(f));
 				if (dir === undefined) return undefined;
@@ -1158,8 +1158,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 				).toBe(true);
 
 				// 守望收尾链可达（先例设施零重建的端到端证据）：命令自然退出后 exited + 通知
+				const stateDirsBefore = readdirSync(TASKS_DIR).filter((f) => f.startsWith(".fg-wrap-state-"));
 				await pollUntilTicked(() => getTask(task!.taskId)?.state === "exited", POLL_DEADLINE_MS, "watch finalization");
 				expect(getTask(task!.taskId)?.reason).toBe("natural");
+				// D4R-3：终态即回收状态目录（本轮新增的 .fg-wrap-state-* 全部消失——任务终态
+				// 由 finalizeTask 单点触发删目录，无定时器无保留期；日志仍留作 bash_output 源）
+				expect(
+					readdirSync(TASKS_DIR).filter((f) => f.startsWith(".fg-wrap-state-") && !stateDirsBefore.includes(f)),
+				).toEqual([]);
 				expect(pi.sendMessage).toHaveBeenCalled();
 				const notified = pi.sendMessage.mock.calls[0]![0] as { customType: string };
 				expect(notified.customType).toBe("background-bash");
@@ -1179,7 +1185,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 				});
 
 				// 等 wrapper 写状态文件（spawn 后毫秒级窗口）取真实命令 pid，供组杀后判死断言
-				const { cmdPid } = await waitForPidfile();
+				const { cmdPid } = await waitForStateFile();
 				expect(cmdPid).toBeGreaterThan(0);
 
 				controller.abort();
@@ -1213,7 +1219,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
 				// 等状态文件出现后单杀 wrapper 自身（wrapper pid = 命令的 pgid，组长；单杀
 				// 组长非组杀——真实命令同组存活 = B5 判定形态「wrapper 异常死亡且命令进程活着」）
-				const { wrapperPid } = await waitForPidfile();
+				const { wrapperPid } = await waitForStateFile();
 				process.kill(wrapperPid, "SIGKILL");
 
 				const result = await execPromise;

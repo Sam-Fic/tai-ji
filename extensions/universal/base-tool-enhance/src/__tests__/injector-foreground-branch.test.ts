@@ -43,7 +43,14 @@ import {
 import { clearExitWatchesForTest } from "../background/exit-watch.ts";
 import { refreshPiReference, resetNotifyForTest } from "../background/notify.ts";
 import { getRegistryPath, readRegistry } from "../background/registry.ts";
-import { clearTaskStoreForTest, countActiveTasks, getTask, getAllTasks, registerSpawnedTask } from "../background/task-store.ts";
+import {
+	clearTaskStoreForTest,
+	countActiveTasks,
+	finalizeTask,
+	getTask,
+	getAllTasks,
+	registerSpawnedTask,
+} from "../background/task-store.ts";
 import type { BackgroundTask } from "../background/types.ts";
 
 const DATA_DIR = mkdtempSync(join(tmpdir(), "bte-injector-"));
@@ -658,10 +665,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("execute error path catch settle (ab
 	/**
 	 * mock：真跑 fixture（alive——写活状态文件：sleep 30 存活进程）后抛错。复刻 pi
 	 * abort 组杀后的僵尸窗口：命令进程被杀但未被系统收尸，isPidAlive 仍返回 true——
-	 * 若收尾错误地走判活路径会读到活 pid 误登记（B2 缺陷形态）。onPidfile 回调捕获
+	 * 若收尾错误地走判活路径会读到活 pid 误登记（B2 缺陷形态）。onStatePid 回调捕获
 	 * fixture pid 供测试收尾清理（三文件删除后状态文件不再可读）。
 	 */
-	function officialRunsFixtureThenThrow(onPidfile: (pid: number) => void): void {
+	function officialRunsFixtureThenThrow(onStatePid: (pid: number) => void): void {
 		officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
 			expect(args.command).toContain(resolveFgWrapScriptPath());
 			const fixtureCommand = args.command.replace(
@@ -678,7 +685,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("execute error path catch settle (ab
 			});
 			const p = parseWrapped(args.command);
 			const pid = parseStateFile(p.statePath).pid;
-			if (pid !== undefined) onPidfile(pid);
+			if (pid !== undefined) onStatePid(pid);
 			throw new Error("Bash command aborted");
 		});
 	}
@@ -822,6 +829,30 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("registerConvertedTask (断言 #11)"
 
 		// 矩阵 C2 接线：漏接则转后台任务不受后台超时约束
 		expect(task.timeoutTimer).toBeDefined();
+	});
+
+	it("D4R-3: state dir passed at registration is reclaimed when the task hits a terminal state", () => {
+		// 转换状态目录是「每任务一个随机名目录 + state.json」——登记后无消费方，
+		// 终态即回收（task-store finalizeTask 单点，三条终态入口全覆盖）
+		const stateDir = join(TASKS_DIR, ".fg-wrap-state-00112233445566aa");
+		mkdirSync(stateDir, { recursive: true });
+		writeFileSync(join(stateDir, "state.json"), '{"pid":4242424,"converted":true}\n', "utf8");
+
+		const { task } = registerConvertedTask({
+			taskId: "bt-1700000000-reclaim1",
+			pid: 4242424,
+			command: "echo reclaim",
+			dataDir: DATA_DIR,
+			sessionId: SESSION_ID,
+			stateDir,
+		});
+		// 登记时未终态：目录仍在（收尾判定刚读过的判据载体，尚未到回收点）
+		expect(existsSync(stateDir)).toBe(true);
+
+		// 终态化（bash_kill / 守望 / 进程退出收殓三条路径均收敛到这里）→ 整目录回收
+		const finalized = finalizeTask(task.taskId, { exitCode: null, reason: "killed", endedAt: Date.now() });
+		expect(finalized?.state).toBe("exited");
+		expect(existsSync(stateDir)).toBe(false);
 	});
 
 	it("pidStartTime source: read from the live process via getProcessStartTimeSec — identity check passes (same clock source)", () => {

@@ -3,7 +3,7 @@
 // 守护对象 = A5 公理（foreground-idle-to-background）：包装层对正常完成的命令透传全部
 // 输出与真实退出码，结果与官方直跑逐字一致。测试对象是 u-wrapper（bin/taiji-fg-wrap）
 // 与 u-injector（bash-tool.ts 改写层）的真实集成形态，不是 mock——包装跑经真实改写层
-// 构造包装命令串、真 taiji-fg-wrap 执行、真实 pidfile 收尾（B2 不登记 + 三文件清理）；
+// 构造包装命令串、真 taiji-fg-wrap 执行、真实状态文件收尾（B2 不登记 + 三文件清理）；
 // 官方直跑 = pi 真工厂 createBashToolDefinition 直接 execute（对照形态，与
 // idleBackgroundSec=null 的官方原生回落路径同为官方本体，且不经 override 层任何逻辑）。
 // 两形态同进程、同 ctx（cwd / sessionId / env 同源——官方 getShellEnv() 直接继承本测试
@@ -60,7 +60,7 @@ const TRUNCATION_LINES = 3000;
 // 空 agentDir → base-tool-enhance 配置文件不存在 → 全默认（idleBackgroundSec=600，短命令
 // 不触发空闲阈值；用户机器真实 ~/.pi 配置不得影响本测试的分流判定）
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "bte-parity-agent-"));
-// 改写层三文件（cmd.sh/pidfile/日志）落点隔离
+// 改写层三文件（cmd.sh/状态文件/日志）落点隔离
 const DATA_DIR = mkdtempSync(join(tmpdir(), "bte-parity-data-"));
 // 官方 ops.exec 的 cwd（fsAccess 前置校验，必须存在）
 const CWD = mkdtempSync(join(tmpdir(), "bte-parity-cwd-"));
@@ -96,7 +96,7 @@ async function runOfficial(command: string): Promise<unknown> {
 }
 
 /**
- * 包装跑形态：经真实改写层（A5 格）→ 真 taiji-fg-wrap → 真实 pidfile 收尾。
+ * 包装跑形态：经真实改写层（A5 格）→ 真 taiji-fg-wrap → 真实状态文件收尾。
  * 附带零感知断言（V3 同族语义）：正常完成路径 B2 不登记、background-tasks/ 无本次残留。
  */
 async function runWrapped(command: string): Promise<unknown> {

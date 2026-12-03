@@ -688,7 +688,7 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 		);
 
 		// 包装形态：delegate 收到 wrapper 命令串（非原文），--idle 取默认 600；
-		// 收尾无标记无 pidfile → B2 清理零登记
+		// 收尾无标记无转换状态文件 → B2 清理零登记
 		expect(spawnBackgroundTaskMock).not.toHaveBeenCalled();
 		const wrapped = (officialExecuteMock.mock.calls[0]![1] as { command: string }).command;
 		expect(wrapped).toContain("taiji-fg-wrap");

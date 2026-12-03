@@ -79,6 +79,15 @@ export interface BackgroundTask {
 	 * 精确比较防 pid 复用误杀；读取失败省略（降级走 startedAt 秒级校验兜底）。
 	 */
 	pidStartTime?: number;
+	/**
+	 * 转后台任务专属：wrapper 转换状态文件的随机名目录（`.fg-wrap-state-<16hex>`，
+	 * 见 bash-tool prepareWrapFiles）。没有它，状态目录在任务终态后无回收路径——
+	 * 每条转换任务留一个目录 + state.json，随任务数单调增长（每目录无任何消费者）。
+	 * 只在转后台登记路径（settleConvertedCommand / user-bash-interceptor）赋值；
+	 * 登记写盘失败也照样由终态回收（条目仍在单例表、终态照走）。运行时字段，
+	 * 不序列化（不进 registry——他进程拿不到也不应该拿本会话的目录名）。
+	 */
+	stateDir?: string;
 	/** spawn 返回的 ChildProcess 引用：仅读 exitCode/signalCode（D17，见接口注释） */
 	child?: ChildProcess;
 }

@@ -137,7 +137,7 @@ describe("idle parity: subagent wraps like main process (subagent-bash-bg 裁决
 		const forwarded = (officialExecuteMock.mock.calls[0]![1] as { command: string }).command;
 		expect(forwarded).toContain("--task-id bt-");
 		expect(forwarded).toContain("--idle");
-		// 收尾无标记无 pidfile → B2 清理零登记
+		// 收尾无标记无转换状态文件 → B2 清理零登记
 		expect(getAllTasks()).toHaveLength(0);
 	});
 

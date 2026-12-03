@@ -33,7 +33,11 @@
  * 未来新增写路径（如 maintenance 类）必须保持该顺序，违反即 intent 可丢失。
  */
 
+import { rmSync } from "node:fs";
+
 import { trimTerminalEntries } from "@zhushanwen/extension-protocol/background-task";
+import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import {
 	isActiveState,
@@ -45,6 +49,8 @@ import {
 
 /** 终态条目 LRU 上限（两层存储分工：单例表与 registry 对称采用 LRU 50）。 */
 export const MAX_TERMINAL_TASKS = 50;
+
+const logger = getLogger("base-tool-enhance");
 
 const taskTable = new Map<string, BackgroundTask>();
 
@@ -107,7 +113,8 @@ export interface FinalizeOutcome {
 /**
  * 终态化（exited）：唯一终态写入口。exit 事件边沿（exit-collector）、进程退出收殓
  * 两条路径收敛到这里（bash_kill 不直接写终态——单一终态归属，「bash_kill 终态收尾
- * 的单点归属」原则）。消费 intent、清 timeout 定时器、算 durationMs、LRU 淘汰溢出终态。
+ * 的单点归属」原则）。消费 intent、清 timeout 定时器、算 durationMs、回收转换状态
+ * 目录（releaseTaskStateDir）、LRU 淘汰溢出终态。
  */
 export function finalizeTask(taskId: string, outcome: FinalizeOutcome): BackgroundTask | undefined {
 	const task = taskTable.get(taskId);
@@ -124,8 +131,31 @@ export function finalizeTask(taskId: string, outcome: FinalizeOutcome): Backgrou
 	task.tailSummary = outcome.tailSummary;
 	task.intent = undefined;
 	task.child = undefined; // 终态后不再需要 exitCode，释放 ChildProcess 引用
+	releaseTaskStateDir(task);
 	evictTerminalOverflow();
 	return task;
+}
+
+/**
+ * 转换状态目录回收（D4R-3）：转后台任务的 `.fg-wrap-state-<hex>/` 目录在终态后无任何
+ * 消费者——判据只在收尾判定那一刻被读（parseStateFile），读毕价值即耗尽。终态是本包
+ * 每条任务的唯一终结事实，因此三个终态入口（exit 事件边沿 / 守望 / 进程退出收殓）
+ * 都收敛到 finalizeTask，挂这里即全覆盖（事件驱动，无定时器／无保留期——ADR-0190）。
+ *
+ * 与 `cmd.sh` / 日志不同（那两者留作 bash_output / 通知 tail 的数据源，随会话整树回收），
+ * 状态目录形如「每任务一个目录 + 一个 state.json」，留着只会随转换任务数单调增长。
+ * 尽力而为：目录已被外部删除 / 权限异常都不影响终态落定（rmSync force + warn 留痕）。
+ */
+function releaseTaskStateDir(task: BackgroundTask): void {
+	if (task.stateDir === undefined) return;
+	try {
+		rmSync(task.stateDir, { recursive: true, force: true });
+	} catch (err) {
+		logger.warn("fg-wrap state dir cleanup failed at task finalization", {
+			detail: { taskId: task.taskId, stateDir: task.stateDir, err: toErrorMessage(err) },
+		});
+	}
+	task.stateDir = undefined;
 }
 
 /**

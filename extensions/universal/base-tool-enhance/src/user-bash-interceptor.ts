@@ -286,6 +286,8 @@ async function execWrappedUserBash(
 		dataDir: plan.dataDir,
 		sessionId: plan.sessionId,
 		timeoutSec: plan.backgroundTimeoutSec,
+		// 登记后状态目录随条目走：终态化时整目录回收（同 bash-tool settleConvertedCommand）
+		stateDir: plan.stateDir,
 	});
 	options.onData(Buffer.from(`${USER_MARKER_NOTE}\n`, "utf8"));
 	if (registryWriteError !== undefined) {
