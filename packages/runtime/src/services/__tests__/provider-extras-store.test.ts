@@ -24,7 +24,7 @@ import { deriveEnabled } from '../provider-catalog.js';
 import { deleteProvider } from '../provider-config-helper.js';
 import { TaijiProviderStore, type ProviderExtrasFile } from '../provider-extras-store.js';
 import { ProviderImportPreview, ProviderImportResult, SourceDetectResult, type AggregationRoute, type ClientMessage, type LlmRetryConfig } from '@taiji/shared';
-import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -694,21 +694,20 @@ describe('TaijiProviderStore', () => {
       expect(JSON.parse(readFileSync(file, 'utf-8')).providers['half-written']).toBeUndefined()
     })
 
-    it('unlock 失败（持锁期间 .lock 目录被外部替换为普通文件）→ warn 可观测、modify 结果仍返回', async () => {
+    it('持锁期间 .lock 目录被外部替换为普通文件 → release 递归删除静默清场、modify 结果仍返回', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
         const result = await store.modify('a', () => {
-          // fn 在锁内同步执行：此处模拟外部篡改，release 的 rmdir 将以 ENOTDIR 失败
-          //（rmdir 只忽略 ENOENT，其余错误上抛 → withFileLock 的 catch → warn 分支）
-          rmdirSync(`${file}.lock`)
+          // fn 在锁内同步执行：锁目录现含属主记录 owner.json（file-lock BG3-01 起），
+          // 旧版「rmdir 清目录→写文件→release 撞 ENOTDIR→warn」路径随释放改为
+          // 递归删除（容忍 ENOENT）而不存在——目录被换成文件同样被静默清除
+          rmSync(`${file}.lock`, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
           writeFileSync(`${file}.lock`, 'tampered', 'utf-8')
           return { authMethod: 'api_key' }
         })
         expect(result).toEqual({ authMethod: 'api_key' })
-        expect(warnSpy).toHaveBeenCalledWith(
-          '[provider-extras-store] release lock failed (continuing, lock may be compromised):',
-          expect.any(Error),
-        )
+        expect(warnSpy).not.toHaveBeenCalled()
+        expect(existsSync(`${file}.lock`)).toBe(false)
       } finally {
         warnSpy.mockRestore()
       }
