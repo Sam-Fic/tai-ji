@@ -17,7 +17,7 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, readInstanceModelOverride } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, readInstanceModelOverride } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
@@ -397,10 +397,12 @@ function buildCatalogProviderInfo(
  * 实例源单条 ProviderInfo 装配（provider-instances 设计，簇 1 消费点 #1）。
  *
  * 模型集 = 显式 models override（存在即整表覆盖该实例模型集，api.md 存储节）缺省时为
- * instanceOf 的 base 模板快照（G8：实例模型集 = base 模型集，由构造成立——注册侧 pi 内置
- * 实例继承 base 动态定义，聚合侧静态快照是同一集合的编译期投影）。override 判定与 pi 侧
- * 实例桥、默认模型裁定同一单点（readInstanceModelOverride）：只在一处实现时，设置页显示
- * 16 个 base 模型而 pi 只认 override 的 1 个——展示可见 ≠ 执行可用。
+ * instanceOf 的 base 当前可见集（G8：实例模型集 = base 模型集）——取数单点
+ * getBaseVisibleModels（pi 内置 = 快照 ⊕ fresh overlay，附加段 = 模板 ⊕ 远程元数据），与 pi
+ * 侧实例桥、zcode 镜像同一集合；读侧每次现取，目录投喂新增的模型在下一次列表读取即出现
+ * 在实例行与模型选择器。override 判定与 pi 侧实例桥、默认模型裁定同一单点
+ * （readInstanceModelOverride）：只在一处实现时，设置页显示 16 个 base 模型而 pi 只认
+ * override 的 1 个——展示可见 ≠ 执行可用。
  * 凭据判定 = credentialIdSet（resolver 第三源接入后实例 id 自动入集，与 catalog 同型）
  * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
  * 同一判据（hasUsableInstanceApiKey：空串与 command 形态不算凭据——pi 侧实例桥对 command
@@ -428,10 +430,11 @@ function buildInstanceProviderInfo(
     apiKeySet,
     authMethod: hasApiKey ? 'api_key' : undefined,
     status: apiKeySet ? 'connected' as const : 'not_configured' as const,
-    // override 条目是 pi 模型定义的宽松形态（字段全可选），转换器与 models.json 自定义模型共用
+    // override 条目是 pi 模型定义的宽松形态（字段全可选），转换器与 models.json 自定义模型共用；
+    // 缺省回落 base 当前可见集（G8 跟随源单点）
     models: overrideModels !== undefined
       ? overrideModels.map(m => toUserInfoModel(m as unknown as ConfigModelDefinition, extras?.modelStates))
-      : (builtinP?.models ?? []).map(m => toProviderModel(m, extras?.modelStates)),
+      : getBaseVisibleModels(instance.instanceOf).map(m => toProviderModel(m, extras?.modelStates)),
     enabled: instance.enabled !== false && deriveEnabled(instance.id, enabledModels),
     // 凭据词根键出线脱敏（ISSUES-2 ⑨，与 catalog/custom 同批）：refreshToken 类凭据不随协议帧下发
     headers: redactSensitiveHeaders(instance.headers),

@@ -49,6 +49,7 @@ import type {
   NetworkProxyTestResult,
   NetworkProxyValidationResult,
   AggregationRoute,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 import type { SaveAppConfigResult } from './services/app-config-store.js'
@@ -593,6 +594,12 @@ export interface IConfigService {
    * 分界见协议帧注释）。
    */
   isInstancesStoreCorrupted(): boolean
+  /**
+   * 实例文件降级态的定位信息（config.providers 帧 instancesCorruption：文件路径 + 原因 +
+   * 恢复指引，设置页损坏提示的数据源）。正常态 = null。可选成员：只读替身未实现时帧里
+   * 只有 instancesCorrupted 布尔标记，设置页回落不带定位的通用文案。
+   */
+  instancesStoreCorruption?(): ProviderInstancesCorruption | null
   getProvider(providerId: string): { apiKey?: string; name?: string; type?: string; baseUrl?: string; models?: unknown[]; enabled?: boolean } | undefined
   /**
    * models.json 是否处于损坏降级态（M4/RT-3#4）：原位文件已隔离、providers 读回空骨架。

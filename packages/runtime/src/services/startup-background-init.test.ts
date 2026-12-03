@@ -150,6 +150,52 @@ describe('runStartupBackgroundInit（D8-1 后台初始化序列）', () => {
     ])
   })
 
+  it('①b 实例删除中断续删：在 provider 迁移完成之后、其余步骤之前执行；有续删完成才触发镜像重跑', async () => {
+    const { deps, extensionService } = makeDeps()
+    const order: string[] = []
+    vi.mocked(extensionService.migrateBuiltinExtensions).mockImplementation(async () => { order.push('migrateBuiltinExtensions') })
+    const resume = vi.fn(async () => { order.push('resume'); return { resumed: ['anthropic-2'], pending: [] } })
+    const mirror = vi.fn(async () => { order.push('mirror') })
+    await runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume, zcodeProviderMirrorSync: mirror })
+    // 第一个 mirror = 迁移完成后的 S-9 重跑（fire-and-forget，主链继续前已触发）；第二个 = ①b 续删完成后的重跑
+    expect(order).toEqual(['mirror', 'resume', 'mirror', 'migrateBuiltinExtensions'])
+  })
+
+  it('①b：迁移未完成时续删不开始；没有续删完成（无登记 / 全部仍欠）不触发镜像重跑', async () => {
+    const { deps } = makeDeps()
+    h.migrateProviderConfig.mockImplementation(() => new Promise((res) => { h.deferred.resolve = res }))
+    const order: string[] = []
+    const resume = vi.fn(async () => { order.push('resume'); return { resumed: [], pending: [{ id: 'anthropic-2', reason: 'ELOCKED providers.json' }] } })
+    const mirror = vi.fn(async () => { order.push('mirror') })
+    const pending = runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume, zcodeProviderMirrorSync: mirror })
+    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(order).toEqual([])
+    h.deferred.resolve!(noopReport())
+    await pending
+    // 镜像只在迁移完成后跑了一次（S-9）：续删无成果不重跑
+    expect(order).toEqual(['mirror', 'resume'])
+  })
+
+  it('①b best-effort：续删入口抛错只 warn，序列其余步骤照常走完', async () => {
+    const { deps, calls } = makeDeps()
+    const mirror = vi.fn(async () => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await runStartupBackgroundInit({
+        ...deps,
+        resumeInterruptedInstanceDeletes: vi.fn(async () => { throw new Error('instances store boom') }),
+        zcodeProviderMirrorSync: mirror,
+      })
+      expect(warn).toHaveBeenCalledWith('[runtime] interrupted provider-instance delete resume failed:', expect.any(Error))
+    } finally {
+      warn.mockRestore()
+    }
+    expect(calls).toContain('getExtensionPaths')
+    // 镜像只在迁移完成后跑了一次（S-9）：续删抛错不重跑
+    expect(mirror).toHaveBeenCalledTimes(1)
+  })
+
   it('⑦b：getExtensionPaths + ensureDeclaredStartupConfigs 在插件初始化之后执行（序列尾部）', async () => {
     const { deps, extensionService } = makeDeps()
     await runStartupBackgroundInit(deps)

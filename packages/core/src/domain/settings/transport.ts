@@ -72,6 +72,7 @@ import type {
   PluginEventPayload,
   PluginListAvailableReply,
   PluginInfo,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 
 /**
@@ -179,8 +180,16 @@ export interface SettingsTransport {
   // ══════════════════════ 读（请求-响应）══════════════════════
 
   // ── provider / 模型 / 目录 ──
-  /** providers 快照 + scoped models 白名单（reply 未携带 scopedModels 时为 undefined，消费方检查不覆盖） */
-  listProviders(): Promise<{ providers: ProviderInfo[]; scopedModels?: string[]; instancesCorrupted?: boolean }>
+  /**
+   * providers 快照 + scoped models 白名单（reply 未携带 scopedModels 时为 undefined，消费方检查不覆盖）。
+   * instancesCorruption = 实例文件降级态的定位信息，只在 instancesCorrupted 置位时携带。
+   */
+  listProviders(): Promise<{
+    providers: ProviderInfo[]
+    scopedModels?: string[]
+    instancesCorrupted?: boolean
+    instancesCorruption?: ProviderInstancesCorruption
+  }>
   /** 聚合模型列表主动拉取（对齐 listProviders，连接后兜底防订阅时序竞态） */
   listModels(): Promise<ModelInfo[]>
   /** 内置 provider 模板（QuickSetup 模板选择器数据源） */
@@ -479,7 +488,12 @@ export interface SettingsTransport {
   // ══════════════════════ 订阅（on*，返回取消函数）══════════════════════
 
   // ── provider / 模型 / 目录 ──
-  onProviders(h: (p: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean) => void): () => void
+  onProviders(h: (
+    p: ProviderInfo[],
+    scopedModels?: string[],
+    instancesCorrupted?: boolean,
+    instancesCorruption?: ProviderInstancesCorruption,
+  ) => void): () => void
   /** 聚合模型列表（与 providers 同源，常驻订阅，model.onModels 对应） */
   onModels(h: (m: ModelInfo[]) => void): () => void
   onSkills(h: (s: SkillInfo[]) => void): () => void

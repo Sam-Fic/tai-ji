@@ -21,12 +21,7 @@ import { getDataDir } from '@taiji/shared/paths'
 import { logger } from '../infra/logger.js'
 import type { IConfigStore } from './ports/config.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
-import { getMergedCatalogModels, getTaijiExtraTemplateModels, isTaijiExtraProvider, type MergedCatalogView } from './provider-catalog.js'
-import {
-  applyProviderModelMetadata,
-  getProviderMetadataEntry,
-  loadProviderModelMetadata,
-} from './remote-config/remote-provider-metadata.js'
+import { getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, type MergedCatalogView } from './provider-catalog.js'
 import {
   readCatalogProviderEntry,
   syncZcodeProviders,
@@ -53,30 +48,22 @@ export function defaultZcodeProviderSyncPaths(): ZcodeProviderSyncPaths {
 /**
  * 附加段（taijiExtra）base 的当前模型清单 → 映射模型源（zcode-mirror 实例源的附加段供数）。
  *
- * 清单 = 快照模板 ⊕ 远程元数据补丁——与 provider-extra-model-sync 写 models.json 的合并链
- * 同源（applyProviderModelMetadata），即 pi 侧 instances-bridge 显式清单的同一集合（G8：
- * 附加段实例模型 = 模板快照 ⊕ 远程元数据）。模型级 api / baseUrl 缺省回落模板 provider 级
- * 值（桥侧 toModelDefinition 同判据：远程追加的模型可省略两字段），空 id 条目剔除。
- * 远程元数据域缓存缺失 / 损坏 = 纯模板（loadProviderModelMetadata fail-safe 返回 undefined）。
- * 非附加段 id 返回 undefined。
+ * 清单取数 = provider-catalog getBaseVisibleModels（实例模型集的跟随源单点：模板快照 ⊕
+ * 远程元数据补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合
+ * （G8：附加段实例模型 = 模板快照 ⊕ 远程元数据）；本函数只做 zcode 映射形态的换算。
+ * 模型级 api / baseUrl 缺省回落模板 provider 级值（桥侧 toModelDefinition 同判据：远程
+ * 追加的模型可省略两字段），空 id 条目已在取数点剔除。
+ * 远程元数据域缓存缺失 / 损坏 = 纯模板（loadRemoteConfig fail-safe）。非附加段 id 返回 undefined。
  */
 export function defaultTaijiExtraModels(baseId: string): MappingModelSource[] | undefined {
   if (!isTaijiExtraProvider(baseId)) return undefined
   const template = readCatalogProviderEntry(baseId)
-  const entry = getProviderMetadataEntry(loadProviderModelMetadata(), baseId)
-  return applyProviderModelMetadata(getTaijiExtraTemplateModels(baseId), entry)
-    .map((m): MappingModelSource => {
-      const id = typeof m['id'] === 'string' ? m['id'] : ''
-      const api = typeof m['api'] === 'string' && m['api'] !== '' ? m['api'] : template?.api
-      const baseUrl = typeof m['baseUrl'] === 'string' && m['baseUrl'] !== '' ? m['baseUrl'] : template?.baseUrl
-      return {
-        id,
-        api,
-        baseUrl,
-        contextWindow: typeof m['contextWindow'] === 'number' ? m['contextWindow'] : undefined,
-      }
-    })
-    .filter(m => m.id.trim() !== '')
+  return getBaseVisibleModels(baseId).map((m): MappingModelSource => ({
+    id: m.id,
+    api: m.api !== undefined && m.api !== '' ? m.api : template?.api,
+    baseUrl: m.baseUrl !== undefined && m.baseUrl !== '' ? m.baseUrl : template?.baseUrl,
+    contextWindow: m.contextWindow > 0 ? m.contextWindow : undefined,
+  }))
 }
 
 /** 组合根实际装配的三项必填；其余为测试注入点（缺省 = 生产形态）。 */

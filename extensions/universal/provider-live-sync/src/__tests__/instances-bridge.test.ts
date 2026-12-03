@@ -5,7 +5,7 @@
  * unreadable / ok，损坏判定镜像 runtime parseInstances）→ 注册面映射（同 id 省略
  * models 继承 / 后缀显式 base 集 + refreshModels 钩子 / 附加段实例显式「模板快照 ⊕
  * 远程元数据」清单（域缓存文件真读）/ 显式 override 透传 / oauth 与未知 base 跳过）→
- * session_start 对账差集（新增 / 删除 / 停用 / 修改重灌 / 损坏保持 / 恢复路径）。pi 实装
+ * session_start 对账差集（新增 / 删除 / 停用 / 修改重灌 / 损坏与不可读时撤销已注册实例 / 恢复路径）。pi 实装
  * 的组合行为断言（映射后的注册入参在真 ModelRuntime 上产出的可见集）在
  * instances-bridge-pi-runtime.test.ts——两份分工同 catalog-bridge.test.ts ↔
  * pi-semantics-catalog-injection.test.ts。
@@ -23,7 +23,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ExtensionAPI, ProviderConfig } from '@earendil-works/pi-coding-agent'
@@ -517,12 +517,33 @@ describe('session_start 对账差集', () => {
     expect(pi.unregisterProvider).not.toHaveBeenCalled()
   })
 
-  it('对账拍文件损坏 → 不动作保持已注册集（已注册实例继续可用）', () => {
+  it('对账拍文件损坏 → 与 runtime 读侧同一裁决（实例整体不可见）：撤销已注册实例 + error，不保留上一份注册集；修复后重灌', () => {
     const { pi, bridge } = bridgeWithFile([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k' }])
     writeFileSync(filePath, 'broken', 'utf8')
-    expect(bridge.reconcile()).toBe(false)
-    expect(pi.unregisterProvider).not.toHaveBeenCalled()
+    expect(bridge.reconcile()).toBe(true)
+    expect(unregisteredIds(pi)).toEqual([`${REAL_PROVIDER}-2`])
+    expect(pi.registerProvider).not.toHaveBeenCalled()
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('corrupt'))
+    // 文件仍未修复的下一拍：已注册集已空，零动作（幂等）
+    expect(bridge.reconcile()).toBe(false)
+    // 修复后的下一次对账按新增重灌（恢复路径）
+    writeInstances([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k' }])
+    expect(bridge.reconcile()).toBe(true)
+    expect(registeredIds(pi)).toEqual([`${REAL_PROVIDER}-2`])
+  })
+
+  it('对账拍路径不可读（目录占位）→ 同样撤销已注册实例 + warn 带形态原因；恢复为普通文件后重灌', () => {
+    const { pi, bridge } = bridgeWithFile([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k' }])
+    rmSync(filePath, { force: true })
+    mkdirSync(filePath)
+    expect(bridge.reconcile()).toBe(true)
+    expect(unregisteredIds(pi)).toEqual([`${REAL_PROVIDER}-2`])
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('unreadable'))
+
+    rmdirSync(filePath)
+    writeInstances([{ id: `${REAL_PROVIDER}-2`, instanceOf: REAL_PROVIDER, apiKey: 'k' }])
+    expect(bridge.reconcile()).toBe(true)
+    expect(registeredIds(pi)).toEqual([`${REAL_PROVIDER}-2`])
   })
 
   it('对账拍文件被删除 = 全部实例被移除 → 全量 unregister', () => {

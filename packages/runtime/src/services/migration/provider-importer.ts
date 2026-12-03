@@ -52,6 +52,9 @@ import { isCatalogProvider } from '../provider-catalog.js'
 // （applyProviderEntry / applyOrphanWithTemplate）都在 upsert 前接载体，防线落在写入点。
 import { applyProviderWritePolicy, type ProviderWriteKind } from '../provider-config-helper.js'
 import type { CredentialWriter } from '../auth/auth-storage.js'
+// 实例占用错误码：凭据写入前的锁内占用裁决（ConfigService 凭据写通道守卫）拒绝时按冲突跳过处置
+import { INSTANCE_ID_OCCUPIED } from '../provider-instances-store.js'
+import { errorCodeOf } from '../../utils/errors.js'
 import type { QuotaPreset } from '@taiji/shared'
 import { autoEnableQuotaDisplay, matchAutoEnablePreset, type QuotaExtrasWriter } from '../quota-auto-enable.js'
 import { listQuotaPresets } from '../quota-providers/index.js'
@@ -299,6 +302,20 @@ function toFailedImportItem(id: string, e: unknown): ProviderImportedItem {
 }
 
 /**
+ * 凭据写入被实例占用守卫拒绝（instance_id_occupied）：冲突集取值之后、凭据落盘之前实例才
+ * 落盘的竞态走到这里，按冲突跳过集的同一形态呈现（skipped / duplicate，与 preview 时的
+ * 判定同一结论）——凭据不写 auth.json，实例 key 不被遮蔽。非占用错误原样交调用方转 failed。
+ */
+function isOccupiedByInstance(e: unknown): boolean {
+  return errorCodeOf(e) === INSTANCE_ID_OCCUPIED
+}
+
+/** 实例占用的导入条目（冲突跳过形态）。 */
+function toOccupiedImportItem(id: string): ProviderImportedItem {
+  return { id, name: id, status: 'skipped', reason: 'duplicate' }
+}
+
+/**
  * catalog 分路落盘（组 1）：有 apiKey 才写 auth.json；catalog 提供定义即可用——
  * 即使无 apiKey 也标记 imported。写入异常 → failed 条目（不中断其余条目）。
  */
@@ -309,7 +326,7 @@ async function applyCatalogCredential(provider: ParsedProvider, credentialWriter
     }
     return { id: provider._sourceName, name: provider._sourceName, status: 'imported' }
   } catch (e) {
-    return toFailedImportItem(provider._sourceName, e)
+    return isOccupiedByInstance(e) ? toOccupiedImportItem(provider._sourceName) : toFailedImportItem(provider._sourceName, e)
   }
 }
 
@@ -423,12 +440,7 @@ async function applyOrphanWithTemplate(
       }
       return { id: oc.providerId, name: oc.providerId, status: 'imported' }
     } catch (e) {
-      return {
-        id: oc.providerId,
-        name: oc.providerId,
-        status: 'failed',
-        reason: e instanceof Error ? e.message : String(e),
-      }
+      return isOccupiedByInstance(e) ? toOccupiedImportItem(oc.providerId) : toFailedImportItem(oc.providerId, e)
     }
   }
 

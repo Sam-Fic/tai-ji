@@ -1810,6 +1810,7 @@ function makeBroker_m2(modelService: unknown, appInfo = { appVersion: '1.2.3', p
       // M4/RT-3#4：buildProviderListMsgs 读降级态标志（config.providers 帧新增字段）
       isModelsStoreCorrupted: vi.fn(() => false),
       isInstancesStoreCorrupted: vi.fn(() => false),
+      instancesStoreCorruption: vi.fn(((): { path: string; kind: 'corrupt'; reason: string; recovery: string } | null => null)),
       getScopedModels: vi.fn(() => []),
       loadSkills: vi.fn(() => []),
       loadAgents: vi.fn(() => []),
@@ -1826,7 +1827,7 @@ function makeBroker_m2(modelService: unknown, appInfo = { appVersion: '1.2.3', p
     projectRoot: '/test',
     appInfo,
   } as unknown as BrokerServices
-  return { broker: new ServerMessageBroker(pool, services), sent, fakeWs }
+  return { broker: new ServerMessageBroker(pool, services), sent, fakeWs, services }
 }
 
 
@@ -1976,6 +1977,36 @@ describe('ServerMessageBroker supportedLevels 接线（U5）', () => {
     const providersMsg = parseSent(sent).find((m) => m.type === 'config.providers')
     const { providers } = providersMsg!.payload as { providers: ProviderInfo[] }
     expect(providers[0].models[0].supportedLevels).toEqual(['off'])
+  })
+
+  it('broadcastProviderList：实例降级态随帧下发——instancesCorrupted 标记 + instancesCorruption 定位信息（provider-instances 设计 R6）', () => {
+    const modelService = makeAnnotatingModelService({ k3: ['off'], k2: ['off'] })
+    const { broker, sent, services } = makeBroker_m2(modelService)
+    const configService = services.configService as unknown as {
+      isInstancesStoreCorrupted: () => boolean
+      instancesStoreCorruption: () => { path: string; kind: 'corrupt'; reason: string; recovery: string } | null
+    }
+    const corruption = {
+      path: '/data/provider-instances.json',
+      kind: 'corrupt' as const,
+      reason: 'schema 不符（instances[0] enabled must be a boolean）',
+      recovery: '修正该文件的内容；修复后无需重启',
+    }
+    vi.mocked(configService.isInstancesStoreCorrupted).mockReturnValue(true)
+    vi.mocked(configService.instancesStoreCorruption).mockReturnValue(corruption)
+
+    broker.broadcastProviderList()
+
+    const providersMsg = parseSent(sent).find((m) => m.type === 'config.providers')
+    expect(providersMsg?.payload).toMatchObject({ instancesCorrupted: true, instancesCorruption: corruption })
+    // 修复后的下一次广播：标记复位、定位信息不再下发
+    vi.mocked(configService.isInstancesStoreCorrupted).mockReturnValue(false)
+    vi.mocked(configService.instancesStoreCorruption).mockReturnValue(null)
+    sent.length = 0
+    broker.broadcastProviderList()
+    const repaired = parseSent(sent).find((m) => m.type === 'config.providers')
+    expect(repaired?.payload).toMatchObject({ instancesCorrupted: false })
+    expect(repaired?.payload).not.toHaveProperty('instancesCorruption')
   })
 
   it('model.list 帧：ModelInfo 映射白名单不透传 supportedLevels（model.list 形状不变）', () => {

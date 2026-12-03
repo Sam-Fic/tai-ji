@@ -13,17 +13,45 @@
  *
  * 实例清单用内存 reader（无 fs）；resolver 构造无 IO。
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { ProviderId, ProviderInstance } from '@taiji/shared'
 import { ProviderCredentialResolver, type ProviderCredentialResolverDeps } from '../auth/provider-credential-resolver.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listProviders } from '../provider-config-helper.js'
 import {
+  getBaseVisibleModels,
+  getMergedCatalogModels,
+  getTaijiExtraTemplateModels,
   hasUsableInstanceApiKey,
   instanceCredentialEnvNames,
   isCommandCredentialValue,
   readInstanceModelOverride,
 } from '../provider-catalog.js'
+import type { CatalogOverlayState } from '../provider-catalog-refresh.js'
+import type { ProviderModelMetadataConfig } from '../remote-config/remote-provider-metadata.js'
+
+// 实例模型集跟随源（G8）的两个上游注入点：overlay 三态与远程元数据域缓存。vi.hoisted 供
+// vi.mock 工厂引用，绕开真实数据目录 IO，只验证「实例行跟随 base 当前可见集」的读侧语义
+// （model-quota-bundle 的 overlay 注入同款形态）。缺省值 = 无 overlay / 无远程数据，
+// 其余用例的取数与不注入时一致。
+const upstream = vi.hoisted(() => ({
+  overlayByProvider: {} as Record<string, CatalogOverlayState>,
+  metadata: undefined as ProviderModelMetadataConfig | undefined,
+}))
+
+vi.mock('../provider-catalog-refresh.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../provider-catalog-refresh.js')>()
+  return {
+    ...actual,
+    getCatalogOverlayState: (providerId: string): CatalogOverlayState =>
+      upstream.overlayByProvider[providerId] ?? { state: 'never-seen' },
+  }
+})
+
+vi.mock('../remote-config/remote-provider-metadata.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../remote-config/remote-provider-metadata.js')>()
+  return { ...actual, loadProviderModelMetadata: () => upstream.metadata }
+})
 
 const COMMAND_KEY = '!echo ATK_CMD_EXECUTED'
 
@@ -169,5 +197,102 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     expect(row.apiKeySet).toBe(false)
     expect(row.authMethod).toBeUndefined()
     expect(row.status).toBe('not_configured')
+  })
+})
+
+describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数单点 getBaseVisibleModels）', () => {
+  const BASE = 'anthropic'
+  const OVERLAY_MODEL = {
+    id: 'g8-overlay-new-model',
+    name: 'Claude Overlay New',
+    api: 'anthropic-messages',
+    baseUrl: 'https://api.anthropic.com',
+    reasoning: false,
+    input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200000,
+    maxTokens: 8192,
+  }
+  /** base 行要出现在目录里需凭据源命中（auth.json keys ∪ models.json keys）——这里用 auth.json id 源。 */
+  const configStore = {
+    readModels: () => ({ providers: {} }),
+    getEnabledModels: () => [],
+    ensureProviderInWhitelist: () => {},
+  } as unknown as IConfigStore
+  const authStorage = { listCredentialIds: () => [BASE] } as unknown as Parameters<typeof listProviders>[1]
+
+  function rows(instances: ProviderInstance[]) {
+    return listProviders(configStore, authStorage, undefined, makeResolver(instances), { listSync: () => instances })
+  }
+  const rowOf = (instances: ProviderInstance[], id: string) => rows(instances).find(row => row.id === id)
+
+  beforeEach(() => {
+    upstream.overlayByProvider = {}
+    upstream.metadata = undefined
+  })
+
+  it('取数单点：pi 内置 base = 合并视图（快照 ⊕ fresh overlay）；无 overlay / 非快照成员 = 快照 / 空集', () => {
+    const snapshotIds = getMergedCatalogModels(BASE)?.models.map(m => m.id) ?? []
+    expect(getBaseVisibleModels(BASE).map(m => m.id)).toEqual(snapshotIds)
+    expect(getBaseVisibleModels('not-a-catalog-provider')).toEqual([])
+
+    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
+    expect(getBaseVisibleModels(BASE).map(m => m.id)).toEqual([...snapshotIds, OVERLAY_MODEL.id])
+  })
+
+  it('目录投喂带来 base 的新模型：实例行当次读取即含该模型，与 base 行同一集合（设置页 / 模型选择器选得到）', () => {
+    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
+    const suffix = instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k' })
+    const first = instance({ id: BASE, instanceOf: BASE, apiKey: 'k' })
+
+    const baseRow = rowOf([suffix], BASE)
+    const suffixRow = rowOf([suffix], 'anthropic-2')
+    expect(baseRow?.kind).toBe('catalog')
+    expect(baseRow?.models.map(m => m.id)).toContain(OVERLAY_MODEL.id)
+    expect(suffixRow?.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
+
+    // 同 id 首实例接管 base 行（R3 同 id 撞名守卫）：模型集同样跟上
+    const [firstRow] = rows([first])
+    expect(firstRow.kind).toBe('instance')
+    expect(firstRow.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
+  })
+
+  it('overlay expired / never-seen：实例行 = 快照集（pi 侧目录投喂同样不含 overlay 条目）', () => {
+    const snapshotIds = getMergedCatalogModels(BASE)?.models.map(m => m.id) ?? []
+    for (const state of [{ state: 'expired' as const }, { state: 'never-seen' as const }]) {
+      upstream.overlayByProvider[BASE] = state
+      const row = rowOf([instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k' })], 'anthropic-2')
+      expect(row?.models.map(m => m.id)).toEqual(snapshotIds)
+    }
+  })
+
+  it('显式 models override 整表覆盖：跟随源不外溢（实例行只有 override 清单）', () => {
+    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
+    const row = rowOf(
+      [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: 'only-model' }] })],
+      'anthropic-2',
+    )
+    expect(row?.models.map(m => m.id)).toEqual(['only-model'])
+  })
+
+  it('附加段实例（opendesign）：实例行 = 模板 ⊕ 远程元数据（远程追加模型入集、下线模型出集、缺省字段补齐）', () => {
+    const templateIds = getTaijiExtraTemplateModels('opendesign').map(m => String(m.id))
+    expect(templateIds.length).toBeGreaterThan(1)
+    expect(getBaseVisibleModels('opendesign').map(m => m.id)).toEqual(templateIds)
+
+    const firstTemplateId = templateIds[0]
+    upstream.metadata = {
+      version: 1,
+      providers: [{ id: 'opendesign', models: [{ id: 'remote-added-model', contextWindow: 123456 }], removeModels: [firstTemplateId] }],
+    }
+    const row = rowOf([instance({ id: 'opendesign-2', instanceOf: 'opendesign', apiKey: 'k' })], 'opendesign-2')
+    expect(row?.models.map(m => m.id)).toEqual([...templateIds.slice(1), 'remote-added-model'])
+    expect(row?.models.at(-1)).toMatchObject({
+      id: 'remote-added-model',
+      name: 'remote-added-model',
+      reasoning: false,
+      input: ['text'],
+      contextWindow: 123456,
+    })
   })
 })

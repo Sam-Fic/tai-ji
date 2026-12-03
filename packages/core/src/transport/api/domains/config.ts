@@ -42,6 +42,7 @@ import type {
   AggregationRouteDeleted,
   AggregationRouteSaved,
   AggregationRouteView,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import { command } from '../request'
 import * as events from '../events'
@@ -52,9 +53,21 @@ import * as events from '../events'
 // scoped-model D7：reply 与 config.providers 广播同形（protocol.ts 'config.getProviders' 映射
 // ServerMessageMap['config.providers']），scopedModels 透传给 refreshProviders 消费（[] 与 undefined 语义不同：
 // [] = 空白名单，undefined = reply 未携带，由消费方检查区分）。
-export async function listProviders(): Promise<{ providers: ProviderInfo[]; scopedModels?: string[]; instancesCorrupted?: boolean }> {
+// instancesCorruption（provider-instances 设计 R6）= 实例文件降级态的定位信息，只在
+// instancesCorrupted 置位时由 runtime 携带；undefined = 正常态或通道未携带。
+export async function listProviders(): Promise<{
+  providers: ProviderInfo[]
+  scopedModels?: string[]
+  instancesCorrupted?: boolean
+  instancesCorruption?: ProviderInstancesCorruption
+}> {
   const reply = await command('config.getProviders', {})
-  return { providers: reply.providers, scopedModels: reply.scopedModels, instancesCorrupted: reply.instancesCorrupted }
+  return {
+    providers: reply.providers,
+    scopedModels: reply.scopedModels,
+    instancesCorrupted: reply.instancesCorrupted,
+    instancesCorruption: reply.instancesCorruption,
+  }
 }
 
 /**
@@ -185,10 +198,15 @@ export function discoverModels(req: {
 
 // ── 订阅-推送（sendInitialState 主动推 + 运行时广播）──
 export function onProviders(
-  handler: (providers: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean) => void,
+  handler: (
+    providers: ProviderInfo[],
+    scopedModels?: string[],
+    instancesCorrupted?: boolean,
+    instancesCorruption?: ProviderInstancesCorruption,
+  ) => void,
 ): () => void {
   return events.onGlobalType('config.providers', (msg) => {
-    handler(msg.payload.providers, msg.payload.scopedModels, msg.payload.instancesCorrupted)
+    handler(msg.payload.providers, msg.payload.scopedModels, msg.payload.instancesCorrupted, msg.payload.instancesCorruption)
   })
 }
 

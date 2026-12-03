@@ -68,6 +68,7 @@ import type {
   AggregationRouteSaved,
   AggregationRouteView,
   ExtensionUpgradeResult,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
 import { createSession, fixtureMessages, fixtureSessions, e2eTestSession } from './data'
@@ -1593,7 +1594,8 @@ const configImpl = {
     return { success: true, models: [], error: undefined }
   },
   // 订阅型（handler 类型与 real domains 对齐：facade 三元要求两侧同构）
-  onProviders: (h: (providers: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean) => void) => providersSubWithScoped.subscribe((p) => h(p.providers, p.scopedModels, false)),
+  // mock 的实例存储恒不降级：instancesCorrupted 恒 false，定位信息不携带（第四参缺省）
+  onProviders: (h: (providers: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean, instancesCorruption?: ProviderInstancesCorruption) => void) => providersSubWithScoped.subscribe((p) => h(p.providers, p.scopedModels, false)),
   onSkills: (h: (skills: SkillInfo[]) => void) => skillsSub.subscribe(h),
   onAgents: (h: (agents: AgentInfo[]) => void) => agentsSub.subscribe(h),
   onDefaults: (h: (defaultModel: string) => void) => defaultsSub.subscribe(h),

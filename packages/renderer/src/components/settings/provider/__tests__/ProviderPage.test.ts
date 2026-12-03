@@ -490,6 +490,39 @@ describe('ProviderPage', () => {
       await flushPromises()
       expect(wrapper.find('[data-testid="provider-instances-corrupted"]').exists()).toBe(false)
     })
+
+    it('instancesCorruption 携带定位信息 → 提示块内渲染文件路径（可复制）、原因与恢复指引；文案不要求重启应用', async () => {
+      const store = getSettingsStore()
+      store.instancesCorrupted.value = true
+      const corruption = {
+        path: '/data/provider-instances.json',
+        kind: 'corrupt' as const,
+        reason: '非法 JSON（Expected property name or \'}\' in JSON at position 25）',
+        recovery: '修正该文件的内容；修复后无需重启，设置页重新打开即恢复',
+      }
+      store.instancesCorruption.value = corruption
+      const writeText = vi.fn(async () => {})
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+      try {
+        wrapper = mountPage([CATALOG_P])
+        await flushPromises()
+
+        const banner = wrapper.find('[data-testid="provider-instances-corrupted"]')
+        expect(banner.find('[data-testid="provider-instances-corruption-path"]').text()).toBe(corruption.path)
+        expect(banner.find('[data-testid="provider-instances-corruption-reason"]').text()).toContain(corruption.reason)
+        expect(banner.find('[data-testid="provider-instances-corruption-recovery"]').text()).toContain(corruption.recovery)
+        expect(banner.text()).not.toContain('重启应用')
+
+        await banner.find('[data-testid="provider-instances-copy-path-btn"]').trigger('click')
+        await flushPromises()
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(corruption.path)
+        expect(useToast().toasts.value.some(item => item.message.includes('路径已复制'))).toBe(true)
+      } finally {
+        Reflect.deleteProperty(navigator, 'clipboard')
+        store.instancesCorrupted.value = false
+        store.instancesCorruption.value = null
+      }
+    })
   })
 
   describe('provider-instances: QuickSetup 创建流分流（无独立实例入口，runtime 判定 id）', () => {

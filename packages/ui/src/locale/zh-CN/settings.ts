@@ -235,8 +235,14 @@ export default {
     // provider-instances 设计：实例徽标（instanceOf 关系可见；{base} = base 展示名）
     instanceBadge: '{base} 实例',
     // provider-instances 设计 R6 fail-visible：实例存储损坏降级态（文件原位保留、提示原位修复；
-    // 与 corrupted 的「已隔离可找回」语义分界，文案不可合幷）
-    instancesCorrupted: '实例存储不可用（文件损坏或无法读取）：provider-instances.json 原位保留（未隔离），修复该文件或其权限后重启应用即可恢复；修复前实例不可见，内置渠道不受影响。',
+    // 与 corrupted 的「已隔离可找回」语义分界，文案不可合幷）。恢复时机不写「重启应用」：
+    // runtime 读侧每次读盘重新判定，修复后重开设置页即恢复（恢复指引由 runtime 随定位信息下发）
+    instancesCorrupted: '实例存储不可用（文件损坏或无法读取）：provider-instances.json 原位保留（未隔离），修复前实例不可见，内置渠道不受影响。',
+    // 降级态定位信息（runtime 下发）：文件路径可复制；原因与恢复指引是 runtime 的原文
+    instancesCorruptionReason: '原因：{reason}',
+    instancesCorruptionRecovery: '恢复：{recovery}',
+    instancesCopyPath: '复制路径',
+    instancesPathCopied: '路径已复制',
     // provider-instances 设计 K1（决策「下次会话加载生效 + 设置页明示」）：实例变更对已打开的会话不生效
     instanceNextSessionHint: '实例的添加、修改与启停在下次新会话加载时生效；已打开的会话需新建会话后才能用上新实例的模型。',
     // provider-instances 设计 R8：QuickSetup 的 OAuth / 环境检测分支落 auth.json，渠道 id 已被实例占用时前置拦截

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -344,9 +344,9 @@ describe('ProviderInstancesStore', () => {
 // ── addWithId：占用判定在落盘锁内（创建编排的落盘点）────────────────────────────
 
 describe('ProviderInstancesStore addWithId', () => {
-  it('占用集 = 锁内实例 id ∪ externalOccupied；assign 据此定 id，返回实际落盘 id', async () => {
+  it('占用集 = 锁内实例 id ∪ externalOccupied 读法的返回值；assign 据此定 id，返回实际落盘 id', async () => {
     await store.add({ ...baseInstance })
-    const id = await store.addWithId(['openai', 'anthropic-2'], occupied => {
+    const id = await store.addWithId(() => ['openai', 'anthropic-2'], occupied => {
       expect([...occupied].sort()).toEqual(['anthropic', 'anthropic-2', 'openai'])
       return { id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId }
     })
@@ -354,11 +354,94 @@ describe('ProviderInstancesStore addWithId', () => {
     expect(store.listSync().map(i => i.id)).toEqual(['anthropic', 'anthropic-3'])
   })
 
+  it('外部源在锁内取值：锁被另一写方占用时不取锁直接 ELOCKED，读法零调用（锁外取值 = 后进锁的创建拿着旧快照判占用）', async () => {
+    mkdirSync(`${filePath}.lock`)
+    const externalOccupied = vi.fn(() => ['openai'])
+    try {
+      await expect(store.addWithId(externalOccupied, () => ({ ...baseInstance }))).rejects.toMatchObject({ code: 'ELOCKED' })
+      expect(externalOccupied).not.toHaveBeenCalled()
+    } finally {
+      rmdirSync(`${filePath}.lock`)
+    }
+    // 锁释放后读法在锁内被取到：占用集含外部源
+    expect(await store.addWithId(externalOccupied, occupied => {
+      expect(occupied.has('openai')).toBe(true)
+      return { ...baseInstance }
+    })).toBe('anthropic')
+    expect(externalOccupied).toHaveBeenCalledTimes(1)
+  })
+
   it('assign 无视占用集给出已存在 id → 纵深防御拒重（零文件变更）', async () => {
     await store.add({ ...baseInstance, apiKey: 'sk-keep' })
     const before = readFileSync(filePath, 'utf-8')
-    await expect(store.addWithId([], () => ({ ...baseInstance, apiKey: 'sk-clobber' }))).rejects.toThrow(/已存在同 id 实例: anthropic/)
+    await expect(store.addWithId(() => [], () => ({ ...baseInstance, apiKey: 'sk-clobber' }))).rejects.toThrow(/已存在同 id 实例: anthropic/)
     expect(readFileSync(filePath, 'utf-8')).toBe(before)
+  })
+})
+
+// ── runIfIdNotInstance：通用写通道的占用裁决（开关表 R8「占用是双向的」的落盘点）────────
+// setProvider / 导入 / 远程同步往 auth.json 写凭据之前经此进实例文件锁：id 已被实例占用即拒绝，
+// 未占用才在同一临界区内落盘——与创建的占用判定（addWithId）互斥，两条写通道不会各留一条同 id 记录。
+
+describe('ProviderInstancesStore runIfIdNotInstance（通用写通道占用裁决）', () => {
+  it('id 已被实例占用 → 以 instance_id_occupied 拒绝，write 零执行、实例文件字节不变', async () => {
+    await store.add({ ...baseInstance, apiKey: 'sk-instance' })
+    const before = readFileSync(filePath, 'utf-8')
+    const write = vi.fn(async () => 'written')
+    await expect(store.runIfIdNotInstance('anthropic', write)).rejects.toMatchObject({
+      code: 'instance_id_occupied',
+      message: expect.stringContaining('已被 provider 实例占用'),
+    })
+    expect(write).not.toHaveBeenCalled()
+    expect(readFileSync(filePath, 'utf-8')).toBe(before)
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
+  })
+
+  it('id 未被实例占用 → write 执行并透传结果；不物化实例文件，锁目录用后即删', async () => {
+    const write = vi.fn(async () => 'written')
+    await expect(store.runIfIdNotInstance('openai', write)).resolves.toBe('written')
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(existsSync(filePath)).toBe(false)
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
+  })
+
+  it('与创建互斥：裁决持锁期间到达的创建不落盘（ELOCKED，零文件变更），裁决结束后创建可重试', async () => {
+    let locked!: () => void
+    const inLock = new Promise<void>(resolve => { locked = resolve })
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    // write 在锁内执行：它开始即裁决已持锁（事件驱动，不靠等待时长猜锁何时拿到）
+    const admission = store.runIfIdNotInstance('openai', async () => { locked(); await hold })
+    await inLock
+    await expect(store.add({ ...baseInstance })).rejects.toMatchObject({ code: 'ELOCKED' })
+    expect(store.listSync()).toEqual([])
+    release()
+    await expect(admission).resolves.toBeUndefined()
+    await expect(store.add({ ...baseInstance })).resolves.toBeUndefined()
+  })
+
+  it('write 抛错原样上抛，锁照常释放（后续写入不被卡死）', async () => {
+    const boom = new Error('auth.json write failed')
+    await expect(store.runIfIdNotInstance('openai', async () => { throw boom })).rejects.toBe(boom)
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
+    await expect(store.add({ ...baseInstance })).resolves.toBeUndefined()
+  })
+
+  it('实例文件损坏 / 不可读：按读侧降级视图（空实例集）放行，不连带拦截与之无关的 provider 保存', async () => {
+    for (const place of ['corrupt', 'directory'] as const) {
+      rmSync(filePath, { force: true, recursive: true, maxRetries: 5, retryDelay: 20 })
+      if (place === 'corrupt') writePrivate(filePath, '{truncated')
+      else mkdirSync(filePath)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const write = vi.fn(async () => 'written')
+      try {
+        await expect(store.runIfIdNotInstance('anthropic', write)).resolves.toBe('written')
+        expect(write).toHaveBeenCalledTimes(1)
+      } finally {
+        warn.mockRestore()
+      }
+      expect(existsSync(`${filePath}.lock`)).toBe(false)
+    }
   })
 })
 
@@ -380,6 +463,97 @@ function mkfifoOrSkip(ctx: { skip(reason?: string): void }, path: string): boole
   return true
 }
 
+// ── 降级态定位信息（corruptionSync）：设置页损坏提示的数据源——路径 + 原因 + 恢复指引 ──
+// 提示只说「文件损坏，修复后重启」时用户无从下手：不知道改哪个文件、哪里不对，而读侧每次
+// 读盘重新判定、并不需要重启。定位信息与同一时刻的降级告警出自同一次判定（warnCorrupt /
+// unreadableRead 同一收口），两处不会各说各话。
+
+describe('ProviderInstancesStore corruptionSync（降级态定位信息）', () => {
+  const LEAK_CANARY = 'sk-LEAK-CANARY-0123456789'
+
+  it('正常态 / 文件缺失 = null，零告警', async () => {
+    expect(captureWarn(() => store.corruptionSync())).toEqual({ result: null, lines: [] })
+    await store.add({ ...baseInstance, apiKey: 'sk-keep' })
+    expect(captureWarn(() => store.corruptionSync())).toEqual({ result: null, lines: [] })
+  })
+
+  it.each([
+    { name: '非法 JSON', raw: '{"version":1,"instances":[{', prefix: '非法 JSON（', warn: '损坏（非法 JSON）' },
+    {
+      name: 'schema 不符',
+      raw: JSON.stringify({ version: 1, instances: [{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: LEAK_CANARY }, { instanceOf: 'anthropic' }] }),
+      prefix: 'schema 不符（',
+      warn: 'schema 不符: instances[1] shape (expect { id, instanceOf }): id must be a non-empty string',
+    },
+  ])('$name → 路径 + kind corrupt + 原因 + 恢复指引；原因与降级告警同源且不含条目值；修复后下一次查询即恢复', ({ raw, prefix, warn }) => {
+    writePrivate(filePath, raw)
+    const { result, lines } = captureWarn(() => ({ corruption: store.corruptionSync(), corrupted: store.isCorruptedSync() }))
+    expect(result.corrupted).toBe(true)
+    expect(result.corruption).toMatchObject({ path: filePath, kind: 'corrupt' })
+    const reason = result.corruption?.reason ?? ''
+    expect(reason.startsWith(prefix)).toBe(true)
+    expect(reason.endsWith('）')).toBe(true)
+    expect(result.corruption?.recovery).toContain('修复后无需重启')
+    expect(result.corruption?.recovery).not.toContain('重启应用')
+    // 定位到的判定在降级告警里同样可见（同一次判定；两个查询各读盘一次、各出一行）——
+    // 非法 JSON 的解析错误消息是告警的第二个实参，schema 类原因内嵌在告警行里；
+    // 定位信息进设置页 DOM，不带明文 key
+    const located = reason.slice(prefix.length, -1)
+    expect(located).not.toBe('')
+    expect(lines).toHaveLength(2)
+    for (const line of lines) {
+      expect(line).toContain(warn)
+      expect(line).toContain(located)
+      expect(line).toContain(filePath)
+    }
+    expect(JSON.stringify(result.corruption)).not.toContain(LEAK_CANARY)
+
+    writePrivate(filePath, JSON.stringify({ version: 1, instances: [] }))
+    expect(store.corruptionSync()).toBeNull()
+  })
+
+  it('路径是目录（不可读）→ kind unreadable，原因陈述文件形态，恢复指引指向移除占位', () => {
+    mkdirSync(filePath)
+    const { result } = captureWarn(() => store.corruptionSync())
+    expect(result).toEqual({
+      path: filePath,
+      kind: 'unreadable',
+      reason: '路径是非常规文件（目录），同步读取会阻塞进程',
+      recovery: '请移除该路径上的目录，恢复为普通文件；修复后无需重启，设置页重新打开即恢复',
+    })
+  })
+
+  it('写侧拒写错误同样带定位到的原因（与读侧提示同一次判定的措辞）', async () => {
+    writePrivate(filePath, '{"version":1,"instances":[{')
+    await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(/损坏，拒绝写入（非法 JSON（/)
+    writePrivate(filePath, '{"version":1,"instances":{}}')
+    await expect(store.update('anthropic', { name: 'x' })).rejects.toThrow(/损坏，拒绝写入（schema 不符（instances must be an array）/)
+  })
+
+  it('BOM 开头的合法 JSON 不判损坏：实例可见、corruptionSync = null、零告警；下一次经 store 写入的文件不带 BOM', async () => {
+    writePrivate(filePath, `\uFEFF${JSON.stringify({ version: 1, instances: [{ ...baseInstance, apiKey: 'sk-bom' }] })}`)
+    const { result, lines } = captureWarn(() => ({
+      list: store.listSync(),
+      corrupted: store.isCorruptedSync(),
+      corruption: store.corruptionSync(),
+    }))
+    expect(result).toEqual({ list: [{ ...baseInstance, apiKey: 'sk-bom' }], corrupted: false, corruption: null })
+    expect(lines).toEqual([])
+
+    await store.update('anthropic', { name: 'renamed' })
+    expect(readFileSync(filePath, 'utf-8').charCodeAt(0)).not.toBe(0xFEFF)
+    expect(store.getSync('anthropic')).toMatchObject({ name: 'renamed', apiKey: 'sk-bom' })
+  })
+
+  it('BOM 开头的非法 JSON 仍判损坏（只剥 BOM，不掩盖内容问题）', () => {
+    writePrivate(filePath, '\uFEFF{ not json')
+    expect(captureWarn(() => ({ corrupted: store.isCorruptedSync(), corruption: store.corruptionSync() })).result).toMatchObject({
+      corrupted: true,
+      corruption: { path: filePath, kind: 'corrupt' },
+    })
+  })
+})
+
 describe('ProviderInstancesStore 不可读态', () => {
   it('路径是目录 → 读前判常规文件即降级：不抛、空实例、corrupted 置位；告警带路径 + 形态 + 恢复指引，目录不动', () => {
     mkdirSync(filePath)
@@ -389,7 +563,9 @@ describe('ProviderInstancesStore 不可读态', () => {
     for (const line of lines) {
       expect(line).toContain(filePath)
       expect(line).toContain('非常规文件（目录）')
-      expect(line).toContain('恢复为普通文件后重启应用')
+      // 恢复指引不要求重启：读侧每次读盘重新判定
+      expect(line).toContain('恢复为普通文件；修复后无需重启')
+      expect(line).not.toContain('重启应用')
     }
     expect(lstatSync(filePath).isDirectory()).toBe(true)
   })
@@ -413,7 +589,7 @@ describe('ProviderInstancesStore 不可读态', () => {
     symlinkSync(target, filePath)
     const writes = [
       () => store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' }),
-      () => store.addWithId([], () => ({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' })),
+      () => store.addWithId(() => [], () => ({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' })),
       () => store.update('anthropic', { name: 'renamed' }),
       () => store.remove('anthropic'),
     ]
@@ -436,7 +612,7 @@ describe('ProviderInstancesStore 不可读态', () => {
     await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' })).rejects.toThrow(
       /不可读，拒绝写入（路径是非常规文件（symlink）/,
     )
-    await expect(store.addWithId([], () => ({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId }))).rejects.toThrow(/非常规文件（symlink）/)
+    await expect(store.addWithId(() => [], () => ({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId }))).rejects.toThrow(/非常规文件（symlink）/)
     await expect(store.update('anthropic-2', { name: 'x' })).rejects.toThrow(/非常规文件（symlink）/)
     expect(existsSync(target)).toBe(false)
     expect(lstatSync(filePath).isSymbolicLink()).toBe(true)
@@ -456,9 +632,17 @@ describe('ProviderInstancesStore 不可读态', () => {
       for (const line of lines) {
         expect(line).toContain(filePath)
         expect(line).toContain('EACCES（权限不足）')
-        expect(line).toContain('修复后重启应用')
+        expect(line).toContain('修复后无需重启')
+        expect(line).not.toContain('重启应用')
         expect(line).not.toContain('sk-keep')
       }
+      // 定位信息（设置页提示的数据源）：kind unreadable + OS 错误码，权限恢复后下一次查询即 null
+      expect(captureWarn(() => store.corruptionSync()).result).toEqual({
+        path: filePath,
+        kind: 'unreadable',
+        reason: '读取失败（EACCES（权限不足））',
+        recovery: expect.stringContaining('修复后无需重启'),
+      })
       await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(
         /不可读，拒绝写入（读取失败（EACCES（权限不足））；该路径原样保留。恢复：/,
       )
@@ -577,5 +761,118 @@ describe('ProviderInstancesStore 锁冲突回执', () => {
     }
     expect(store.listSync()).toHaveLength(writers - rejections.length)
     expect(existsSync(`${filePath}.lock`)).toBe(false)
+  })
+})
+
+// ── 删除中断登记（恢复记录）：实例文件同目录的旁挂文件，记「清理步还欠哪些」 ──
+
+describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
+  const journalPath = (): string => `${filePath}.delete-pending.json`
+  const modeOf = (): string => (statSync(journalPath()).mode & 0o777).toString(8)
+  const firstInstanceRecord = { id: 'anthropic', firstInstance: true, oldDefault: { provider: 'anthropic', modelId: 'claude-sonnet-4-5' } }
+
+  it('无登记：读为空数组、零告警、不物化文件；清除不存在的登记同样不物化', () => {
+    const { result, lines } = captureWarn(() => store.listInterruptedDeletes())
+    expect(result).toEqual([])
+    expect(lines).toEqual([])
+    store.clearInterruptedDelete('anthropic-2')
+    expect(existsSync(journalPath())).toBe(false)
+  })
+
+  it('登记落盘 → 回读同值（同目录旁挂文件、0600、只含 id 与 default 基准不含凭据）；同 id 覆盖、多 id 并存；清除末条即删文件', () => {
+    const secondRecord = { id: 'anthropic-2', firstInstance: false, oldDefault: null }
+    const { lines } = captureWarn(() => {
+      store.recordInterruptedDelete(firstInstanceRecord)
+      store.recordInterruptedDelete(secondRecord)
+    })
+    expect(lines).toEqual([])
+    expect(journalPath()).toBe(join(dir, 'provider-instances.json.delete-pending.json'))
+    expect(modeOf()).toBe('600')
+    expect(JSON.parse(readFileSync(journalPath(), 'utf-8'))).toEqual({ version: 1, deletes: [firstInstanceRecord, secondRecord] })
+    expect(readFileSync(journalPath(), 'utf-8')).not.toContain('apiKey')
+
+    // 同 id 覆盖（首删与续删失败登记的是同一条删除）
+    const secondResumed = { ...secondRecord, oldDefault: { provider: 'anthropic-2', modelId: 'claude-fable-5' } }
+    store.recordInterruptedDelete(secondResumed)
+    expect(store.listInterruptedDeletes()).toEqual([firstInstanceRecord, secondResumed])
+
+    store.clearInterruptedDelete('anthropic')
+    expect(store.listInterruptedDeletes()).toEqual([secondResumed])
+    store.clearInterruptedDelete('anthropic-2')
+    expect(existsSync(journalPath())).toBe(false)
+    expect(tmpLeftovers()).toEqual([])
+  })
+
+  it('损坏（非法 JSON / 形态不符）→ 按无登记处理 + 告警带路径、原因与恢复动作；之后的新登记可落盘（恢复记录可用）', () => {
+    writePrivate(journalPath(), '{"version":1,"deletes":[{"id":"anthropic-2","firstInstance":"yes","oldDefault":null}]}')
+    const shape = captureWarn(() => store.listInterruptedDeletes())
+    expect(shape.result).toEqual([])
+    expect(shape.lines).toHaveLength(1)
+    expect(shape.lines[0]).toContain('删除中断登记损坏')
+    expect(shape.lines[0]).toContain('deletes[0] firstInstance must be a boolean')
+    expect(shape.lines[0]).toContain('不会自动续删')
+    expect(shape.lines[0]).toContain(journalPath())
+
+    writePrivate(journalPath(), '{"version":1,"deletes":[{')
+    const illegal = captureWarn(() => store.listInterruptedDeletes())
+    expect(illegal.result).toEqual([])
+    expect(illegal.lines[0]).toContain('非法 JSON')
+
+    // 损坏的登记被新登记覆盖（恢复记录重新可用）：覆盖前的那次读照常出一行损坏告警，写入本身零告警
+    const { lines } = captureWarn(() => store.recordInterruptedDelete(firstInstanceRecord))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('删除中断登记损坏')
+    const after = captureWarn(() => store.listInterruptedDeletes())
+    expect(after.result).toEqual([firstInstanceRecord])
+    expect(after.lines).toEqual([])
+  })
+
+  it('路径被目录占位 → 按无登记处理 + 告警；登记与清除都不替换该路径（非常规文件原样保留）', () => {
+    mkdirSync(journalPath())
+    const read = captureWarn(() => store.listInterruptedDeletes())
+    expect(read.result).toEqual([])
+    expect(read.lines.some(line => line.includes('删除中断登记不可读') && line.includes('目录') && line.includes(journalPath()))).toBe(true)
+    const write = captureWarn(() => {
+      store.recordInterruptedDelete(firstInstanceRecord)
+      store.clearInterruptedDelete('anthropic')
+    })
+    expect(statSync(journalPath()).isDirectory()).toBe(true)
+    expect(write.lines.filter(line => line.includes('删除中断登记落盘失败'))).toHaveLength(2)
+    expect(tmpLeftovers()).toEqual([])
+  })
+
+  it('原子写失败只告警不上抛（登记调用点在删除链的 catch 内，上抛会盖住原始错误）；不留 tmp', () => {
+    const originalRename = fs.renameSync
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw new Error('ENOSPC: no space left on device')
+    })
+    try {
+      const { lines } = captureWarn(() => store.recordInterruptedDelete(firstInstanceRecord))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('删除中断登记落盘失败')
+      expect(lines[0]).toContain('ENOSPC')
+      expect(lines[0]).toContain(journalPath())
+    } finally {
+      rename.mockRestore()
+    }
+    expect(originalRename).toBeInstanceOf(Function)
+    expect(existsSync(journalPath())).toBe(false)
+    expect(tmpLeftovers()).toEqual([])
+  })
+
+  it('构造时回收登记文件 tmp 家族的崩溃残留（不含凭据：告警文案不提明文凭据）；写方仍活的在途 tmp 不动', () => {
+    const staleDeadWriter = `${journalPath()}.tmp-${NO_SUCH_PID}-0123456789ab`
+    const inFlightOwnProcess = `${journalPath()}.tmp-${process.pid}-0123456789ab`
+    writeFileSync(staleDeadWriter, '{}')
+    writeFileSync(inFlightOwnProcess, '{}')
+
+    const { result, lines } = captureWarn(() => new ProviderInstancesStore(filePath).listInterruptedDeletes())
+    expect(result).toEqual([])
+    expect(existsSync(staleDeadWriter)).toBe(false)
+    expect(existsSync(inFlightOwnProcess)).toBe(true)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('已回收 1 个')
+    expect(lines[0]).toContain('不含凭据')
+    expect(lines[0]).not.toContain('明文凭据')
   })
 })

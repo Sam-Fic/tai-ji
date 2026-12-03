@@ -120,6 +120,9 @@ export class ProviderMessageHandler {
       // provider-instances 设计 R6：实例文件损坏 fail-visible 标记（与 broadcast 同标；
       // 与 corrupted 语义分界见协议帧注释）
       instancesCorrupted: this.ctx.configService.isInstancesStoreCorrupted(),
+      // 降级态定位信息（文件路径 + 原因 + 恢复指引）：设置页提示据此指向要改的文件；
+      // 只读替身未实现时缺席，设置页回落通用文案
+      instancesCorruption: this.ctx.configService.instancesStoreCorruption?.() ?? undefined,
     })
     return true
   }

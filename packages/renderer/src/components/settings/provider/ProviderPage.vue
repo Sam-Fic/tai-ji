@@ -38,16 +38,9 @@
       <span class="truncate">{{ actionError }}</span>
     </div>
 
-    <!-- 实例存储损坏降级态（provider-instances 设计 R6 fail-visible）：文件原位保留、
-         提示原位修复（与 corrupted 的「已隔离可找回」语义分界，禁合幷提示） -->
-    <div
-      v-if="settingsStore.instancesCorrupted.value"
-      data-testid="provider-instances-corrupted"
-      class="mt-[16px] flex items-start gap-1.5 rounded-md border border-[color-mix(in_oklch,var(--warn)_30%,transparent)] bg-warn-soft px-3 py-1.5 text-[length:var(--text-2xs)] text-warn"
-    >
-      <AlertCircle class="size-3.5 shrink-0 mt-[1px]" />
-      <span>{{ t('settings.provider.instancesCorrupted') }}</span>
-    </div>
+    <!-- 实例存储损坏降级态提示（provider-instances 设计 R6 fail-visible：文件原位保留、提示原位修复）：
+         独立成件 ProviderInstancesCorruptionNotice——带路径复制与定位文案，内联会顶过本文件行数上限 -->
+    <ProviderInstancesCorruptionNotice />
 
     <!-- 空状态（demo .pg-set .empty 形态：64px 虚线圆 ring + 14px/600 标题 + 13px mid 描述）。
          判据 = 过滤后的渠道列表（外部 spec §6.6：无渠道时引导去接入，并预告路由编排入口） -->
@@ -246,6 +239,7 @@ import { useAccordionGuard } from '@/composables/features/settings/useAccordionG
 import ProviderPageHeader from './ProviderPageHeader.vue'
 import ProviderRowCard from './ProviderRowCard.vue'
 import PluginProviderFlow from './PluginProviderFlow.vue'
+import ProviderInstancesCorruptionNotice from './ProviderInstancesCorruptionNotice.vue'
 import {
   usePluginProviderSource,
   type PluginEntryInfo,

@@ -64,8 +64,11 @@
  * 「已注册实例 id → 注册面指纹」，对账时重读文件与上次加载比对：新增 → 注册；删除 /
  * 停用（enabled:false = 注册层过滤，开关表 R1）→ unregisterProvider；注册面字段变化
  * → unregister + register 重灌——registerProvider 的 merge 是 defined-over-undefined，
- * 撤不掉旧字段，重建是唯一能表达「字段删除」的注册动作。文件在工厂期损坏/不可读时，
- * 对账承担恢复路径（修复后无需重装扩展，api.md 挂点表 session_start 行）。
+ * 撤不掉旧字段，重建是唯一能表达「字段删除」的注册动作。对账拍读到损坏 / 不可读时与
+ * runtime 读侧同一裁决（实例整体不可见，开关表 R6）：撤销全部已注册实例 + error/warn
+ * 日志，不保留上一份注册集（保留 = 新会话仍能选用实例模型并沿用上次读到的凭据，与设置页
+ * 「修复前实例不可见」分裂）。文件在工厂期损坏/不可读或修复后，对账承担恢复路径
+ * （修复后无需重装扩展，api.md 挂点表 session_start 行）。
  *
  * **工厂期注册是暂定的**（开关表 R5）：pi 加载期的 registerProvider 只把注册排进
  * pending 队列，结构校验与真实注册发生在装配链 flush（逐条 try/catch，失败进 pi
@@ -188,6 +191,9 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 /** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝（镜像 runtime store 同名判据）。 */
 const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/;
 
+/** UTF-8 BOM 的码点：文件开头的 BOM 在解析前剥除（runtime parseInstances 同款）。 */
+const BYTE_ORDER_MARK = 0xfeff;
+
 /** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
 const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
 	["name", "string"],
@@ -270,9 +276,12 @@ function readInstancesFile(filePath: string): InstancesRead {
 		return { status: "unreadable", reason: `read failed (${code ?? "unknown error"}); check that the path is a regular file readable by the current user` };
 	}
 	let parsed: unknown;
+	// 开头的 BOM 剥除后再解析（runtime parseInstances 同款）：编辑器保存 UTF-8 时写入 BOM 是常见
+	// 默认，文件内容是合法 JSON，按损坏处理会让 pi 侧撤掉注册而用户看到的文件没有问题。
+	const text = raw.charCodeAt(0) === BYTE_ORDER_MARK ? raw.slice(1) : raw;
 	try {
 		// 空文件按空结构宽容（runtime parseInstances 同款）
-		parsed = raw.trim() === "" ? { version: 1, instances: [] } : JSON.parse(raw);
+		parsed = text.trim() === "" ? { version: 1, instances: [] } : JSON.parse(text);
 	} catch {
 		return { status: "corrupt", reason: "invalid JSON" };
 	}
@@ -304,17 +313,22 @@ function readInstancesFile(filePath: string): InstancesRead {
 	return { status: "ok", instances: typed };
 }
 
-/** 损坏 / 不可读的统一日志收口（工厂期与对账共用；内容快照不进日志，见头注释 R2）。 */
+/**
+ * 损坏 / 不可读的统一日志收口（工厂期与对账共用；内容快照不进日志，见头注释 R2）。
+ * 两个时点的注册面动作不同：工厂期 = 零注册（跳过），对账 = 撤销已注册实例；用户可见的
+ * 损坏信号（路径 + 原因 + 恢复指引）由 runtime 的 instancesCorrupted / instancesCorruption
+ * 经设置页呈现，本日志是扩展层出口。
+ */
 function logReadFailure(read: Extract<InstancesRead, { status: "corrupt" | "unreadable" }>, filePath: string): void {
 	if (read.status === "corrupt") {
 		logger.error(
-			`provider-instances file corrupt, ALL instance registrations skipped: ${filePath} (${read.reason}) `
+			`provider-instances file corrupt, instance registrations skipped at load time and withdrawn at the session-start reconcile: ${filePath} (${read.reason}) `
 			+ "— fix the file in place (it holds credentials in plain text and is never rewritten or "
 			+ "quarantined); the session-start reconcile retries automatically. The user-facing "
 			+ "corrupted signal is runtime's instancesCorrupted flag",
 		);
 	} else {
-		logger.warn(`provider-instances file unreadable, instance registrations skipped: ${filePath} — ${read.reason}`);
+		logger.warn(`provider-instances file unreadable, instance registrations skipped or withdrawn: ${filePath} — ${read.reason}`);
 	}
 }
 
@@ -741,6 +755,22 @@ function reconcileTo(
 	return { changed: removed + rebuilt + added + confirmed > 0, touched };
 }
 
+/**
+ * 期望集为空的对账（对账拍读到 absent / corrupt / unreadable）：差集语义撤销全部已注册实例，
+ * 目录投喂桥上的网关改写同步撤回。返回是否有注册面变化。
+ */
+function reconcileToEmpty(
+	pi: ExtensionAPI,
+	registered: Map<string, RegisteredEntry>,
+	queued: Set<string>,
+	overlayBridge: CatalogOverlayBridge | null,
+): boolean {
+	const desired = new Map<string, RegistrationPlan>();
+	const { changed, touched } = reconcileTo(pi, registered, queued, desired);
+	syncOverlayGateways(overlayBridge, desired, registered, touched);
+	return changed;
+}
+
 // ──────────────────────── 入口 ────────────────────────
 
 /** 工厂期入口的返回值：session_start 注册对账入口（index.ts 接线用）。 */
@@ -749,9 +779,9 @@ export type ProviderInstancesBridge = {
 	 * 注册对账（session_start 同步调用一次；index.ts 中先于目录投喂对账，顺序理由在
 	 * index.ts）：先确认工厂期排队的实例（bind 后的注册成败此时才可见，失败者留待下次
 	 * 重试），再重读 provider-instances.json 与上次加载差集 → 增量 register /
-	 * unregister / 重灌。损坏 / 不可读 → 不动作并保持已注册集（已注册实例继续可用，
-	 * R7 同款保守语义；恢复路径 = 文件修复后的下一次 session_start）。返回是否有
-	 * 注册面变化。
+	 * unregister / 重灌。损坏 / 不可读 → 与 runtime 读侧同一裁决（实例整体不可见，开关表
+	 * R6）：撤销全部已注册实例 + error/warn 日志；恢复路径 = 文件修复后的下一次
+	 * session_start。返回是否有注册面变化。
 	 */
 	reconcile(): boolean;
 };
@@ -795,14 +825,16 @@ export function injectProviderInstances(
 	return {
 		reconcile: (): boolean => {
 			const pass = readInstancesFile(filePath);
-			if (pass.status === "corrupt" || pass.status === "unreadable") {
-				logReadFailure(pass, filePath);
-				return false;
-			}
-			// absent：文件被删除 = 全部实例被移除，差集语义照常撤销（把 registered 清空）
-			const { desired } = pass.status === "ok"
-				? computeDesired(pass.instances, overlayBridge, taijiExtra)
-				: { desired: new Map<string, RegistrationPlan>() };
+			// 损坏 / 不可读 = 实例整体不可见（开关表 R6：runtime 读侧对同一事实降级为空实例集，
+			// 设置页提示「修复前实例不可见」）。新会话加载时若保留上一份注册集，pi 侧会继续暴露
+			// 实例模型并沿用上次读到的凭据——与 runtime 的裁决分裂（设置页说不可见、新会话照常
+			// 可用）。故与「文件不存在」同一转移：收敛到空期望集，撤销全部已注册实例；错误日志照落
+			// （不静默消失），文件修复后的下一次 session_start 按新增重灌（恢复路径不变）。已运行
+			// 会话的快照保持（R11）指会话存续期间文件后来损坏且没有新的会话加载——那时没有对账。
+			if (pass.status === "corrupt" || pass.status === "unreadable") logReadFailure(pass, filePath);
+			// absent / corrupt / unreadable：期望集为空，差集语义照常撤销（把 registered 清空）
+			if (pass.status !== "ok") return reconcileToEmpty(pi, registered, queued, overlayBridge);
+			const { desired } = computeDesired(pass.instances, overlayBridge, taijiExtra);
 			const { changed, touched } = reconcileTo(pi, registered, queued, desired);
 			syncOverlayGateways(overlayBridge, desired, registered, touched);
 			return changed;

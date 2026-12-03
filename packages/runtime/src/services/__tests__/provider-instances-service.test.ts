@@ -8,6 +8,7 @@ import type { ProviderConfigView } from '../../infra/pi/pi-provider-store.js'
 import type { IConfigStore } from '../ports/config.js'
 import type { IProviderCredentialResolver } from '../ports/provider-credential-resolver.js'
 import { AuthStorage } from '../auth/auth-storage.js'
+import { ConfigService } from '../config-service.js'
 import { ProviderInstancesStore } from '../provider-instances-store.js'
 import type { TaijiProviderStore, ProviderExtras } from '../provider-extras-store.js'
 import { listProviders } from '../provider-config-helper.js'
@@ -1019,6 +1020,145 @@ describe('createProviderInstance 占用判定在落盘锁内', () => {
   })
 })
 
+// ── 跨写通道占用竞态：首实例 id 与通用写入对同一 id 的并发占用 ─────────────
+// 首实例 id = base id。创建实例与通用 provider 保存（QuickSetup）各写各的文件，没有共同临界区
+// 时两边都在对方落盘前通过检查：provider-instances.json 与 auth.json 同存一条 base id，pi 侧
+// stored 凭据优先，实例 key 被 auth.json 那条静默遮蔽。修复 = 两边的「读对方 + 写自己」同在
+// 实例文件锁内（store.addWithId 锁内读外部源 / store.runIfIdNotInstance 锁内裁决），两种先后
+// 次序各只有一个结局。真实 ConfigService + 真实 store + 真实 auth.json。
+
+describe('跨写通道占用竞态：创建实例与通用保存对同一 base id 的并发占用', () => {
+  const INSTANCE_KEY = 'INSTANCE-KEY-A'
+  const GENERIC_KEY = 'GENERIC-KEY-B'
+  const authJson = (): Record<string, { type: string; key?: string }> =>
+    JSON.parse(existsSync(authPath) ? readFileSync(authPath, 'utf-8') : '{}')
+  const passThrough = (): NonNullable<ConstructorParameters<typeof ConfigService>[8]> => ({
+    listSync: () => store.listSync(),
+    getSync: id => store.getSync(id),
+    add: instance => store.add(instance),
+    addWithId: (externalOccupied, assign) => store.addWithId(externalOccupied, assign),
+    update: (id, patch) => store.update(id, patch),
+    remove: id => store.remove(id),
+    isCorruptedSync: () => store.isCorruptedSync(),
+  })
+  /** 事件驱动闸门：到达即信号（reached），放行由测试显式触发（open → opened 兑现）；不靠等待时长制造交错。 */
+  function gate(): { reached: Promise<void>; arrive: () => void; opened: Promise<void>; open: () => void } {
+    let signal!: () => void
+    let release!: () => void
+    const reached = new Promise<void>(resolve => { signal = resolve })
+    const opened = new Promise<void>(resolve => { release = resolve })
+    return { reached, opened, arrive: () => { signal() }, open: () => { release() } }
+  }
+  /**
+   * 真实 ConfigService：真实实例 store + 真实 auth.json；凭据写通道 = 写 auth.json（生产
+   * AuthService.saveCredential 的同款落点）。configStore 用桩：setProvider 路径只读到
+   * 「无既有条目」，载荷只带 apiKey 时不物化 models.json 条目（与通用保存的真实行为一致）。
+   */
+  function makeConfigService(instancesStore: ConstructorParameters<typeof ConfigService>[8] = store): ConfigService {
+    const service = new ConfigService(
+      dir,
+      makeConfigStoreStub({
+        getProviderConfig: vi.fn(() => undefined),
+        upsertProvider: vi.fn(() => ({})),
+      }),
+      authStorage,
+      undefined,
+      undefined,
+      makeResolverStub(),
+      undefined,
+      undefined,
+      instancesStore,
+    )
+    service.setCredentialWriter({ saveCredential: (id, credential) => authStorage.set(id, credential) })
+    return service
+  }
+
+  it('通用保存先落 auth.json、创建随后才进锁（攻击者交错）→ 创建按锁内读到的占用顺延到 -2，两个 id 各持各的 key', async () => {
+    const beforeLock = gate()
+    const service = makeConfigService({
+      ...passThrough(),
+      addWithId: async (externalOccupied, assign) => { beforeLock.arrive(); await beforeLock.opened; return store.addWithId(externalOccupied, assign) },
+    })
+    const creating = service.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, apiKey: INSTANCE_KEY })
+    await beforeLock.reached
+    await service.setProvider('anthropic', { apiKey: GENERIC_KEY })
+    beforeLock.open()
+
+    expect(await creating).toEqual({ ok: true, id: 'anthropic-2' })
+    expect(authJson()).toEqual({ anthropic: { type: 'api_key', key: GENERIC_KEY } })
+    expect(store.getSync('anthropic-2')?.apiKey).toBe(INSTANCE_KEY)
+    expect(store.getSync('anthropic')).toBeUndefined()
+  })
+
+  it('入口快检通过后实例才落盘 → 凭据落盘前的锁内裁决以 instance_id_occupied 拒绝，auth.json 零写入', async () => {
+    const beforeAdmission = gate()
+    const service = makeConfigService({
+      ...passThrough(),
+      isCorruptedSync: () => store.isCorruptedSync(),
+      // 闸门设在裁决入口：快检已通过（当时无实例），裁决尚未进锁
+      runIfIdNotInstance: async <T>(id: string, write: () => Promise<T>) => {
+        beforeAdmission.arrive()
+        await beforeAdmission.opened
+        return store.runIfIdNotInstance(id, write)
+      },
+    })
+    const saving = service.setProvider('anthropic', { apiKey: GENERIC_KEY })
+    // 守卫被拆掉时 saving 不经裁决直接完成——这里不等待闸门，让后面的断言转红而不是挂死
+    await Promise.race([beforeAdmission.reached, saving])
+    expect(await service.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, apiKey: INSTANCE_KEY })).toEqual({ ok: true, id: 'anthropic' })
+    beforeAdmission.open()
+
+    await expect(saving).rejects.toMatchObject({ code: 'instance_id_occupied' })
+    expect(authJson()).toEqual({})
+    expect(store.getSync('anthropic')?.apiKey).toBe(INSTANCE_KEY)
+  })
+
+  it('无竞态对照：实例在册后通用保存被入口快检拒绝（既有行为不变）；通用保存在册后创建顺延', async () => {
+    const service = makeConfigService()
+    expect(await service.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, apiKey: INSTANCE_KEY })).toEqual({ ok: true, id: 'anthropic' })
+    await expect(service.setProvider('anthropic', { apiKey: GENERIC_KEY })).rejects.toMatchObject({ code: 'instance_id_occupied' })
+
+    const other = makeConfigService()
+    await other.setProvider('openai', { apiKey: 'sk-generic' })
+    expect(await other.createProviderInstance({ instanceOf: 'openai' as ProviderId, apiKey: 'sk-instance' })).toEqual({ ok: true, id: 'openai-2' })
+    expect(authJson()).toEqual({ openai: { type: 'api_key', key: 'sk-generic' } })
+  })
+})
+
+// ── 实例降级态查询（设置页损坏提示的数据源）：ConfigService 两个投影出自实例 store ──
+
+describe('ConfigService 实例降级态查询', () => {
+  const writeInstances = (raw: string): void => {
+    writeFileSync(instancesPath, raw, { mode: 0o600 })
+  }
+
+  it('instancesStoreCorruption 委托实例 store：降级态带路径与原因，与 isInstancesStoreCorrupted 同一次判定；修复后下一次查询即恢复', () => {
+    const service = new ConfigService(dir, makeConfigStoreStub(), authStorage, undefined, undefined, makeResolverStub(), undefined, undefined, store)
+    expect(service.instancesStoreCorruption()).toBeNull()
+    expect(service.isInstancesStoreCorrupted()).toBe(false)
+
+    writeInstances('{"version":1,"instances":[{')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(service.instancesStoreCorruption()).toMatchObject({ path: instancesPath, kind: 'corrupt' })
+      expect(service.isInstancesStoreCorrupted()).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+
+    // BOM 开头的合法文件不是降级态
+    writeInstances(`\uFEFF${JSON.stringify({ version: 1, instances: [inst('anthropic-2', 'anthropic', { apiKey: 'k' })] })}`)
+    expect(service.instancesStoreCorruption()).toBeNull()
+    expect(service.isInstancesStoreCorrupted()).toBe(false)
+  })
+
+  it('未注入实例 store → 两个查询都是「未降级」（向后兼容降级，不抛）', () => {
+    const service = new ConfigService(dir, makeConfigStoreStub(), undefined, undefined, undefined, makeResolverStub())
+    expect(service.instancesStoreCorruption()).toBeNull()
+    expect(service.isInstancesStoreCorrupted()).toBe(false)
+  })
+})
+
 // ── 删除在途窗口：① 删记录之后到链尾之前，被删 id 对新创建视为已占用 ─────────────
 
 /** 白名单 pattern 的最小语义桩：记录 pattern 增删，供断言「清理步不误伤新实例」与「残留是否清尽」。 */
@@ -1342,5 +1482,255 @@ describe('resolveProviderBaseUrl 接实例源', () => {
       expect(resolver.resolveProviderBaseUrl('anthropic')).toBe('https://api.anthropic.com')
       expect(resolver.resolveProviderBaseUrl('not-a-provider')).toBeUndefined()
     }
+  })
+})
+
+// ── 删除中断跨进程恢复：中断登记落盘为恢复记录，进程退出后下次启动按它续删 ──
+// 「重启」的模拟：进程内登记（interruptedDeletes / retiringInstanceIds）是 service 模块的
+// 模块级状态——vi.resetModules() 后重新导入得到一份空登记的新模块（= 新进程），配一个指向
+// 同一实例文件的新 store 实例。首个生命周期里中断的删除在原模块的进程内登记里不再了结
+// （了结发生在「重启后」的新模块里）；停在链上的删除用例在收尾处放行，免得后续用例的同 id
+// 删除请求并入这条在途链（deleteInflight 按 id 合并）。
+
+describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + 启动期续删）', () => {
+  const journalPath = (): string => `${instancesPath}.delete-pending.json`
+  const journal = (): unknown => JSON.parse(readFileSync(journalPath(), 'utf-8'))
+
+  /** 「重启」：空登记的新 service 模块 + 同一实例文件的新 store。healthy = 清理步全部可用的编排依赖。 */
+  async function restart() {
+    vi.resetModules()
+    const fresh = await import('../provider-instances-service.js')
+    const restartedStore = new ProviderInstancesStore(instancesPath)
+    const restartedAuthStorage = new AuthStorage(authPath)
+    const healthy = (overrides: Partial<ProviderInstancesServiceDeps> = {}): ProviderInstancesServiceDeps => ({
+      ...makeDeps(overrides),
+      store: restartedStore,
+      authStorage: restartedAuthStorage as unknown as ProviderInstancesServiceDeps['authStorage'],
+    })
+    return { fresh, restartedStore, healthy }
+  }
+
+  it('中断登记先于清理步写就、链尾清除：链在 ③ 停住时恢复记录已在盘上；放行到链尾后恢复记录删除；① 之前失败不写登记', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-SECRET-INSTANCE-KEY' }))
+    let markReached!: () => void
+    const reached = new Promise<void>(resolve => { markReached = resolve })
+    let openGate!: () => void
+    const gate = new Promise<void>(resolve => { openGate = resolve })
+    const extrasStore = {
+      ...makeExtrasStoreStub(),
+      delete: vi.fn(async () => { markReached(); await gate }),
+    } as unknown as TaijiProviderStore
+    const deps = makeDeps({ extrasStore })
+
+    const deletion = deleteProviderInstance(deps, 'anthropic-2')
+    await reached
+    expect(store.getSync('anthropic-2')).toBeUndefined()
+    expect(journal()).toEqual({ version: 1, deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: null }] })
+    expect(readFileSync(journalPath(), 'utf-8')).not.toContain('sk-SECRET-INSTANCE-KEY')
+    openGate()
+    expect(await deletion).toEqual({ removed: true })
+    expect(existsSync(journalPath())).toBe(false)
+
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'again' }))
+    const remove = vi.fn(async () => { throw Object.assign(new Error('ELOCKED provider-instances.json'), { code: 'ELOCKED' }) })
+    const failingBeforeStep1 = Object.assign(Object.create(store), { remove }) as unknown as ProviderInstancesServiceDeps['store']
+    await expect(deleteProviderInstance(makeDeps({ store: failingBeforeStep1 }), 'anthropic-2')).rejects.toMatchObject({ code: 'ELOCKED' })
+    expect(existsSync(journalPath())).toBe(false)
+  })
+
+  it('进程在清理步中途被杀（① 已落盘、清理步未完成）→ 重启后被删 id 仍视为占用；启动期续删清尽残留并删除恢复记录，id 恢复可复用', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-SECRET-INSTANCE-KEY' }))
+    const lifetime1 = whitelistStub(['opendesign/*', 'anthropic/*', 'anthropic-2/*'])
+    const scoped1 = scopedModelsStub(['anthropic-2/m1', 'custom-x/m2'])
+    // 链停在 ③（extras 清理）：重启前闸门不放行 = 进程在此被杀，调用方没等到任何结果
+    let markReached!: () => void
+    const reached = new Promise<void>(resolve => { markReached = resolve })
+    let openGate!: () => void
+    const gate = new Promise<void>(resolve => { openGate = resolve })
+    const extrasStore = {
+      ...scoped1.extrasStore,
+      delete: vi.fn(async () => { markReached(); await gate }),
+    } as unknown as TaijiProviderStore
+    const parked = deleteProviderInstance(makeDeps({ configStore: lifetime1.configStore, extrasStore }), 'anthropic-2')
+    await reached
+    expect(existsSync(journalPath())).toBe(true)
+    expect(readFileSync(journalPath(), 'utf-8')).not.toContain('sk-SECRET-INSTANCE-KEY')
+    expect([...lifetime1.patterns]).toContain('anthropic-2/*')
+    expect(scoped1.scoped.has('anthropic-2/m1')).toBe(true)
+
+    const { fresh, healthy } = await restart()
+    const lifetime2 = whitelistStub([...lifetime1.patterns])
+    const scoped2 = scopedModelsStub([...scoped1.scoped])
+    const deps2 = healthy({ configStore: lifetime2.configStore, extrasStore: scoped2.extrasStore })
+    // 续删入口尚未执行：创建期占用判定直接读恢复记录——复用被删 id 会让续删的清理步清掉新实例的白名单 pattern
+    expect(await fresh.createProviderInstance(deps2, { instanceOf: 'anthropic' as ProviderId, apiKey: 'new' })).toEqual({ ok: true, id: 'anthropic-3' })
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await fresh.resumeInterruptedDeletes(deps2)).toEqual({ resumed: ['anthropic-2'], pending: [] })
+      expect(warn.mock.calls.map(args => args.join(' ')).some(line => line.includes('已续删上次中断的实例删除 1 条') && line.includes('anthropic-2'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    expect([...lifetime2.patterns]).not.toContain('anthropic-2/*')
+    expect([...lifetime2.patterns]).toContain('anthropic-3/*')
+    expect(scoped2.scoped.has('anthropic-2/m1')).toBe(false)
+    expect(scoped2.scoped.has('custom-x/m2')).toBe(true)
+    expect(existsSync(journalPath())).toBe(false)
+    expect(await fresh.createProviderInstance(deps2, { instanceOf: 'anthropic' as ProviderId, apiKey: 'again' })).toEqual({ ok: true, id: 'anthropic-2' })
+
+    // 收尾：放行停在链上的那条删除，让原模块的在途登记了结（后续用例的同 id 删除请求不再并入它）
+    openGate()
+    expect(await parked).toEqual({ removed: true })
+  })
+
+  it('清理步抛错中断 → 重启后同 id 的删除请求是续删（removed:true），不是「无此实例」的空回；续删完成恢复记录删除', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
+    const scoped1 = scopedModelsStub(['anthropic-2/m1'])
+    scoped1.failNext()
+    await expect(deleteProviderInstance(makeDeps({ extrasStore: scoped1.extrasStore }), 'anthropic-2')).rejects.toThrow('ELOCKED providers.json')
+    expect(existsSync(journalPath())).toBe(true)
+
+    const { fresh, healthy } = await restart()
+    const scoped2 = scopedModelsStub(['anthropic-2/m1'])
+    const deps2 = healthy({ extrasStore: scoped2.extrasStore })
+    expect(await fresh.deleteProviderInstance(deps2, 'anthropic-2')).toEqual({ removed: true })
+    expect(scoped2.scoped.has('anthropic-2/m1')).toBe(false)
+    expect(existsSync(journalPath())).toBe(false)
+    expect(await fresh.deleteProviderInstance(deps2, 'anthropic-2')).toEqual({ removed: false })
+  })
+
+  it('启动期续删仍失败 → 该条留在回执 pending（带原因）、恢复记录保留、其余条目照常续删；再次启动续删完成', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
+    await store.add(inst('anthropic-4', 'anthropic', { apiKey: 'old-4' }))
+    const scoped1 = scopedModelsStub(['anthropic-2/m1', 'anthropic-4/m1'])
+    const deps1 = makeDeps({ extrasStore: scoped1.extrasStore })
+    scoped1.failNext()
+    await expect(deleteProviderInstance(deps1, 'anthropic-2')).rejects.toThrow('ELOCKED providers.json')
+    scoped1.failNext()
+    await expect(deleteProviderInstance(deps1, 'anthropic-4')).rejects.toThrow('ELOCKED providers.json')
+    const record2 = { id: 'anthropic-2', firstInstance: false, oldDefault: null }
+    const record4 = { id: 'anthropic-4', firstInstance: false, oldDefault: null }
+    expect(journal()).toEqual({ version: 1, deletes: [record2, record4] })
+
+    const first = await restart()
+    const scoped2 = scopedModelsStub(['anthropic-2/m1', 'anthropic-4/m1'])
+    // 一次性失败落在恢复记录的首条（anthropic-2）上
+    scoped2.failNext()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await first.fresh.resumeInterruptedDeletes(first.healthy({ extrasStore: scoped2.extrasStore }))).toEqual({
+        resumed: ['anthropic-4'],
+        pending: [{ id: 'anthropic-2', reason: 'ELOCKED providers.json' }],
+      })
+      expect(warn.mock.calls.map(args => args.join(' ')).some(line => line.includes('续删未完成') && line.includes('anthropic-2') && line.includes('ELOCKED providers.json'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    expect(journal()).toEqual({ version: 1, deletes: [record2] })
+    expect(scoped2.scoped.has('anthropic-2/m1')).toBe(true)
+    expect(scoped2.scoped.has('anthropic-4/m1')).toBe(false)
+
+    const second = await restart()
+    const scoped3 = scopedModelsStub(['anthropic-2/m1'])
+    const warnAgain = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await second.fresh.resumeInterruptedDeletes(second.healthy({ extrasStore: scoped3.extrasStore }))).toEqual({ resumed: ['anthropic-2'], pending: [] })
+    } finally {
+      warnAgain.mockRestore()
+    }
+    expect(existsSync(journalPath())).toBe(false)
+  })
+
+  it('首删预读的 default 基准随登记落盘：default 承载被删实例时，重启后的续删显式重选到启用的兄弟实例，续删不再读盘', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
+    const getDefaultModel = vi.fn(() => ({ provider: 'anthropic-2' as ProviderId, modelId: 'claude-sonnet-4-5' }))
+    const scoped1 = scopedModelsStub([])
+    scoped1.failNext()
+    await expect(deleteProviderInstance(
+      makeDeps({ configStore: makeConfigStoreStub({ getDefaultModel }), extrasStore: scoped1.extrasStore }),
+      'anthropic-2',
+    )).rejects.toThrow('ELOCKED providers.json')
+    expect(journal()).toEqual({
+      version: 1,
+      deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: { provider: 'anthropic-2', modelId: 'claude-sonnet-4-5' } }],
+    })
+
+    const { fresh, healthy } = await restart()
+    const getDefaultModel2 = vi.fn(() => ({ provider: 'anthropic-2' as ProviderId, modelId: 'claude-sonnet-4-5' }))
+    const configStore2 = makeConfigStoreStub({ getDefaultModel: getDefaultModel2 })
+    const scoped2 = scopedModelsStub([])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await fresh.resumeInterruptedDeletes(healthy({ configStore: configStore2, extrasStore: scoped2.extrasStore }))).toEqual({ resumed: ['anthropic-2'], pending: [] })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(configStore2.setDefaultModel).toHaveBeenCalledExactlyOnceWith('anthropic', 'claude-fable-5')
+    expect(getDefaultModel2).not.toHaveBeenCalled()
+  })
+
+  it('首实例分支：登记带首实例标记，重启后的续删走 removeProviderByKind catalog 分支（凭据残留 + extras 条目清尽，显式重选 default）', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'sk-1' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-2' }))
+    await authStorage.set('anthropic', { type: 'api_key', key: 'residue' })
+    let failWhitelist = true
+    const lifetime1 = whitelistStub(['anthropic/*', 'anthropic-2/*'], {
+      cleanEnabledModelsResidue: () => {
+        if (failWhitelist) {
+          failWhitelist = false
+          throw new Error('settings io')
+        }
+      },
+    })
+    const oldDefault = { provider: 'anthropic' as ProviderId, modelId: 'claude-sonnet-4-5' }
+    vi.mocked(lifetime1.configStore.getDefaultModel).mockReturnValue(oldDefault)
+    await expect(deleteProviderInstance(makeDeps({ configStore: lifetime1.configStore }), 'anthropic')).rejects.toThrow('settings io')
+    expect(await authStorage.get('anthropic')).toBeDefined()
+    expect(journal()).toEqual({ version: 1, deletes: [{ id: 'anthropic', firstInstance: true, oldDefault }] })
+
+    const { fresh, restartedStore, healthy } = await restart()
+    const configStore2 = makeConfigStoreStub()
+    vi.mocked(configStore2.getDefaultModel).mockReturnValue(oldDefault)
+    const extrasStore2 = makeExtrasStoreStub()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await fresh.resumeInterruptedDeletes(healthy({ configStore: configStore2, extrasStore: extrasStore2 }))).toEqual({ resumed: ['anthropic'], pending: [] })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(await authStorage.get('anthropic')).toBeUndefined()
+    expect(vi.mocked(extrasStore2.delete).mock.calls).toEqual([['anthropic']])
+    expect(configStore2.setDefaultModel).toHaveBeenCalledExactlyOnceWith('anthropic-2', 'claude-fable-5')
+    expect(restartedStore.getSync('anthropic-2')).toBeDefined()
+    expect(existsSync(journalPath())).toBe(false)
+  })
+
+  it('登记指向的 id 现为现存实例（中断后被手工写回同 id）→ 启动期不自动续删（会连带删掉它），登记保留并回执原因；显式删除该实例时整链一并了结', async () => {
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    store.recordInterruptedDelete({ id: 'anthropic-2', firstInstance: false, oldDefault: null })
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'rebuilt' }))
+
+    const { fresh, restartedStore, healthy } = await restart()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await fresh.resumeInterruptedDeletes(healthy())).toEqual({
+        resumed: [],
+        pending: [{ id: 'anthropic-2', reason: expect.stringContaining('现存实例') }],
+      })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(restartedStore.getSync('anthropic-2')).toMatchObject({ apiKey: 'rebuilt' })
+    expect(journal()).toEqual({ version: 1, deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: null }] })
+
+    expect(await fresh.deleteProviderInstance(healthy(), 'anthropic-2')).toEqual({ removed: true })
+    expect(restartedStore.getSync('anthropic-2')).toBeUndefined()
+    expect(existsSync(journalPath())).toBe(false)
   })
 })

@@ -18,7 +18,7 @@
  * 系统协作（mkdtemp）：入真文件系统协作测试池（TAIJI_TEST_INTEGRATION=1 真跑）。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -31,6 +31,10 @@ import {
 import type { CatalogOverlayBridge } from '../catalog-bridge.ts'
 import type { ProviderInstance } from '../instances-bridge.ts'
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
+// runtime ProviderInstancesStore（本桥损坏判定的 SSOT 侧）：跨包源码消费先例 =
+// packages/runtime/src/services/remote-config/__tests__/remote-provider-metadata.test.ts
+// （同款相对路径 import 对侧模块，仅为测试 import 不加依赖声明）。
+import { ProviderInstancesStore } from '../../../../../packages/runtime/src/services/provider-instances-store.ts'
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -444,5 +448,100 @@ describe('后缀实例显式携带 base 的操作能力', () => {
       expect(result.plan.config.images).toBeUndefined()
     }
     expect(sameId.plan.config.models).toBeUndefined()
+  })
+})
+
+// ── 损坏判定对拍：runtime ProviderInstancesStore ↔ 本桥（字面量镜像）──────────
+//
+// 两份损坏判定是镜像而非共享（pi 子树不能 import runtime）：runtime 判损坏 = 设置页提示
+// 「修复前实例不可见」并隐藏实例，本桥判损坏 = 零注册 / 对账撤销。判定分叉 = 一侧隐藏、
+// 另一侧照常注册（设置页说不可见、pi 仍可用的视图分裂，根因即此）。这里把同一批 fixture 分别喂给两侧，
+// 断言 corrupted 位同判、schema 类原因文本逐字相同、合法文件的实例 id 集相同。
+
+describe('损坏判定对拍：runtime ProviderInstancesStore ↔ 本桥逐 fixture 同判', () => {
+  type Fixture = {
+    name: string
+    /** 文件内容；null = 路径上是目录（不可读态）。 */
+    raw: string | null
+    /** 两侧共同的裁定：损坏（含不可读）或合法。 */
+    corrupt: boolean
+    /** 不可读态（非常规文件）：本桥走 unreadable（warn），不走 corrupt（error）。 */
+    unreadable?: boolean
+    /** 两侧原因文本的共同片段（schema 类判据逐字镜像）。 */
+    reason?: string
+    /** 合法文件的实例 id 集（两侧读出的集合必须相同）。 */
+    ids?: string[]
+  }
+
+  const entry = (id: string, extra: Record<string, unknown> = {}) => ({ id, instanceOf: BASE, apiKey: 'k', ...extra })
+  const file = (instances: unknown[]) => JSON.stringify({ version: 1, instances })
+  const fixtures: Fixture[] = [
+    { name: '合法文件', raw: file([entry(`${BASE}-2`), entry(`${BASE}-3`)]), corrupt: false, ids: [`${BASE}-2`, `${BASE}-3`] },
+    { name: '空文件', raw: '', corrupt: false, ids: [] },
+    { name: 'BOM + 合法 JSON', raw: `\uFEFF${file([entry(`${BASE}-2`)])}`, corrupt: false, ids: [`${BASE}-2`] },
+    { name: 'BOM + 非法 JSON', raw: '\uFEFF{ not json', corrupt: true },
+    { name: '非法 JSON', raw: '{ not json', corrupt: true },
+    { name: '顶层非对象', raw: '[]', corrupt: true, reason: 'top-level shape (expect { version, instances: [] })' },
+    { name: 'instances 非数组', raw: '{"version":1,"instances":{}}', corrupt: true, reason: 'instances must be an array' },
+    { name: '条目缺 instanceOf', raw: file([entry(`${BASE}-2`), { id: `${BASE}-3`, apiKey: 'k' }]), corrupt: true, reason: 'instances[1] shape (expect { id, instanceOf }): instanceOf must be a non-empty string' },
+    { name: 'id 含控制字符', raw: file([{ ...entry(`${BASE}-2`), id: `${BASE}-\n2` }]), corrupt: true, reason: 'instances[0] id contains control characters' },
+    { name: 'id 撞保留字 aggregation', raw: file([entry('aggregation')]), corrupt: true, reason: 'id "aggregation" is reserved for model routing' },
+    { name: '可选字段类型错', raw: file([entry(`${BASE}-2`, { enabled: 'false' })]), corrupt: true, reason: 'instances[0] enabled must be a boolean' },
+    { name: 'headers 非字符串键值对象', raw: file([entry(`${BASE}-2`, { headers: 'x' })]), corrupt: true, reason: 'instances[0] headers must be an object of strings' },
+    { name: '实例 id 重复', raw: file([entry(`${BASE}-2`), entry(`${BASE}-2`)]), corrupt: true, reason: 'instances[1].id duplicates' },
+    { name: '路径是目录（不可读）', raw: null, corrupt: true, unreadable: true },
+  ]
+
+  /** runtime 读侧的损坏事实：corrupted 位 + 实例 id 集 + 告警行（原因文本在内）。 */
+  function runtimeVerdict(): { corrupted: boolean; ids: string[]; text: string } {
+    const store = new ProviderInstancesStore(filePath)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const corrupted = store.isCorruptedSync()
+      return {
+        corrupted,
+        ids: store.listSync().map(instance => instance.id),
+        text: warn.mock.calls.map(call => call.map(String).join(' ')).join('\n'),
+      }
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  /** 本桥的损坏事实：工厂期读盘后的注册调用与日志（corrupt = error，unreadable = warn）。 */
+  function bridgeVerdict(): { corrupt: boolean; unreadable: boolean; ids: string[]; text: string } {
+    const pi = spyPi()
+    bridgeOf(pi)
+    const error = logText('error')
+    const warn = logText('warn')
+    return {
+      corrupt: error.includes('file corrupt'),
+      unreadable: warn.includes('file unreadable'),
+      ids: pi.registerProvider.mock.calls.map(call => String(call[0])),
+      text: `${error}\n${warn}`,
+    }
+  }
+
+  it.each(fixtures)('$name：两侧同判', (fixture) => {
+    if (fixture.raw === null) {
+      mkdirSync(filePath)
+    } else {
+      writeFileSync(filePath, fixture.raw, { encoding: 'utf8', mode: 0o600 })
+      chmodSync(filePath, 0o600)
+    }
+    const runtime = runtimeVerdict()
+    const bridge = bridgeVerdict()
+
+    expect(runtime.corrupted).toBe(fixture.corrupt)
+    expect(bridge.corrupt || bridge.unreadable).toBe(fixture.corrupt)
+    expect(bridge.unreadable).toBe(fixture.unreadable ?? false)
+    if (fixture.reason !== undefined) {
+      expect(runtime.text).toContain(fixture.reason)
+      expect(bridge.text).toContain(fixture.reason)
+    }
+    if (fixture.ids !== undefined) {
+      expect(runtime.ids).toEqual(fixture.ids)
+      expect(bridge.ids).toEqual(fixture.ids)
+    }
   })
 })

@@ -293,8 +293,10 @@ export class ServerMessageBroker implements IMessageBroker {
     // 与 corrupted 语义分界见协议帧注释（隔离可找回 vs 原位保留修复）。
     const corrupted = this.services.configService.isModelsStoreCorrupted()
     const instancesCorrupted = this.services.configService.isInstancesStoreCorrupted()
+    // instancesCorruption = 降级态定位信息（文件路径 + 原因 + 恢复指引），与 reply 侧同标
+    const instancesCorruption = this.services.configService.instancesStoreCorruption?.() ?? undefined
     return [
-      { type: 'config.providers', id: this.nextPushId(), payload: { providers, scopedModels, corrupted, instancesCorrupted } },
+      { type: 'config.providers', id: this.nextPushId(), payload: { providers, scopedModels, corrupted, instancesCorrupted, instancesCorruption } },
       { type: 'model.list', id: this.nextPushId(), payload: { models: this.services.modelService.aggregateModelsWithScoped(providers, scopedModels) } },
     ]
   }

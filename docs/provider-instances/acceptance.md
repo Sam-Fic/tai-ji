@@ -33,7 +33,7 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 | T4 | 删除链与隔离：删除 anthropic-2 → provider-instances.json 移除该实例；auth.json 无 anthropic-2 残留条目（R-a 防遮蔽）；anthropic base 与其余实例保留、model.list 目录无塌陷（faux 演员仍在） | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-delete.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-t4 --json | exit:0 | trunk | | 真机 | | taiji-dev-instance |
 | T5 | 默认模型持久（F7 auto-fix 防回归）：设实例模型为默认模型 → 重启隔离实例 → settings.json defaultModel 仍指向实例模型、未被 auto-fix 改写，UI 正常 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-default-model.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-t5 --json | exit:0 | trunk | | 真机 | | taiji-dev-instance |
 | T6 | 生效时机（R-c）：运行中经设置页新增实例 → 新建 session 的 model.list 含新实例模型（pi 工厂期注册在新 pi 进程生效）；旧 session 呈现按设计文档状态转移表登记的语义断言 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-live-add.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-t6 --json | exit:0 | trunk | | 真机 | | taiji-dev-instance |
-| T7 | 降级 fail-visible（R-b）：预置截断的 provider-instances.json（非法 JSON）启动 → base provider 与 faux 演员正常可用；实例不出现且失败信号可观察（runtime 日志行/设置页提示，呈现面按设计文档降级出口实装）；修复文件后重启恢复 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-degraded.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-t7 --json | exit:0 | trunk | | 真机 | | taiji-dev-instance |
+| T7 | 降级 fail-visible（R-b）：预置截断的 provider-instances.json（非法 JSON）启动 → base provider 与 faux 演员正常可用；实例不出现且失败信号可观察（runtime 日志行/设置页提示，呈现面按设计文档降级出口实装）；修复文件后重开设置页即恢复，无需重启 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-degraded.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-t7 --json | exit:0 | trunk | | 真机 | | taiji-dev-instance |
 | B1 | OpenDesign 附加段实例化：对 opendesign 添加两实例 → model.list 含 opendesign-2 且模型清单 = taiji 模板快照（非 pi catalog getBuiltinModels 路径）；凭据注入与删除链语义同 trunk | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-opendesign.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b1 --json | exit:0 | opendesign-support | | 真机 | | taiji-dev-instance |
 | B2 | 同 id 撞名守卫（R-e）：预置 models.json 含与实例同 id 条目 + provider-instances.json 同 id 实例 → 启动后目录来源单一确定、无双条目、base 不受影响；合成优先级按设计文档状态转移表裁决实装 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-collision.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b2 --json | exit:0 | failure-guards | | 真机 | | taiji-dev-instance |
 | B3 | zcode 镜像包含实例（开放点 5 已裁决：按推荐确认，包含实例）：预置实例 → 触发 zcode provider 同步 → zcode 侧 provider 清单含实例条目且 key 与 provider-instances.json 一致 | node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-zcode-mirror.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b3 --json | exit:0 | zcode-mirror | | 真机 | | taiji-dev-instance,zcode-cli |
@@ -67,6 +67,17 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 - 待定 case：无（B4 开放点 3 已裁决一期不支持，case 语义维持）；B3（开放点 5）已裁决按推荐确认（包含实例），case 语义不变；G10 目标行已按裁决落定。
 - G1「不同 api key 共存」的凭据生效面：T2 / T3 断言的是存储面（凭据字段各自独立）与可见性面（model.list 含实例模型），不触达「pi 最终用哪把 key」。凭据级断言落在单元层——`extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts`「G1 多账号共存」用例（真桥读盘 × 真 ModelRuntime：同 base 两个实例 id 各解析出自己的 key、请求出线各带各的 key、改其中一个实例的 key 不串到另一个、auth.json 零写入）。
 - fact-check 对账接口：上游 F1-F8/R-a-R-f 的 case 覆盖映射由 D1b 建档 fact-check.md 时逐行补「覆盖 case」列（本表已按编号预留：F7→T5、R-a→T4、R-b→T7、R-c→T6、R-e→B2、开放点 1→T3、开放点 5→B3、开放点 3→B4）。D2 定稿：case 断言与核实事实无矛盾（T2「模型集 = base 模型集」在 K2 采纳 C1-1 简化后语义不变、构造性成立），本表 case 行零改动；C1-8 负向护栏（实例行 kind='instance' 不入 catalog 刷新集）为增强建议，登记于 fact-check 论据表，D3 实装 scenario 时对齐。
+- 三视图同集合与两侧同判（单元层回归，真机 case 语义不变；下列防线只在单元层能确定性构造交错）：
+  G8——`packages/runtime/src/services/__tests__/provider-instance-read-side.test.ts`「实例模型集跟随 base 当前可见集」
+  与 `packages/runtime/src/infra/pi/__tests__/default-model-instance-override.test.ts`「实例默认模型裁定跟随 base 当前可见集」
+  （runtime 实例行 / 默认模型裁定与 pi 注册面取同一 `getBaseVisibleModels`，目录投喂新增模型当轮可见）；
+  R6——`extensions/universal/provider-live-sync/src/__tests__/instances-bridge-invariants.test.ts`「损坏判定对拍」
+  （runtime store ↔ pi 桥逐 fixture 同判，含 BOM 开头的合法文件）与同目录 `instances-bridge-pi-runtime.test.ts`
+  「损坏态收敛」（对账读到损坏 / 不可读 → pi 注册面撤销实例，修复后重灌）；
+  R6 定位信息——`provider-instances-store.test.ts`「corruptionSync」+ `packages/renderer/src/components/settings/provider/__tests__/ProviderPage.test.ts`
+  「instancesCorruption 携带定位信息」（设置页提示带路径 / 原因 / 恢复指引，不要求重启）；
+  R8——`provider-instances-service.test.ts`「跨写通道占用竞态」（创建实例与通用保存对同一 base id 的并发占用只有一个结局）；
+  R9——同文件「删除中断跨进程恢复」+ `packages/runtime/src/services/startup-background-init.test.ts`「①b」（进程退出后下次启动按恢复记录续删）。
 
 ## 编号对照
 

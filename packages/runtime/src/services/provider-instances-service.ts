@@ -32,7 +32,7 @@ import { AGGREGATION_PROVIDER_ID, type ProviderId, type ProviderInstance } from 
 import type { IConfigStore } from './ports/config.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
 import { isCatalogProvider, isCommandCredentialValue } from './provider-catalog.js'
-import { isWellFormedInstanceId } from './provider-instances-store.js'
+import { INSTANCE_ID_OCCUPIED, isWellFormedInstanceId, type InterruptedDeleteRecord } from './provider-instances-store.js'
 import {
   cleanAuthCredential,
   cleanDeleteTail,
@@ -67,10 +67,11 @@ export type SetProviderInstanceEnabledResult =
   | Extract<ProviderInstanceResult, { ok: false }>
 
 /**
- * 通用 provider 写通道拒收实例 id 的错误码（ConfigService.setProvider 守卫，R8/R9 写侧
- * 防线）：通用通道按 id 往 auth.json / models.json 写同 id 条目，会遮蔽实例凭据。
+ * 通用 provider 写通道拒收实例 id 的错误码（ConfigService.setProvider 入口快检与
+ * store.runIfIdNotInstance 锁内裁决共用）。定义与文案在 store（占用判定的归属层），
+ * 此处 re-export 保持既有 import 路径。
  */
-export const INSTANCE_ID_OCCUPIED = 'instance_id_occupied'
+export { INSTANCE_ID_OCCUPIED }
 
 /** 创建入参（协议 payload 直传；无 id 入参——id 由 runtime 生成，已裁决不允许自定义后缀）。 */
 export interface CreateProviderInstanceInput { // oe-exempt:20261202:framework:函数式编排层的入参形状类型（纯函数依赖注入先例 = provider-config-helper SetProviderInput 形态），非待扩展抽象
@@ -127,13 +128,25 @@ export interface ProviderInstancesServiceDeps { // oe-exempt:20261202:framework:
     listSync(): ProviderInstance[]
     getSync(id: string): ProviderInstance | undefined
     add(instance: ProviderInstance): Promise<void>
-    /** id 在锁内判定的落盘（创建编排用；占用集 = 锁内实例 id ∪ 调用方给的锁外只读源）。 */
+    /**
+     * id 在锁内判定的落盘（创建编排用）。入参是实例文件之外两只读源（auth.json keys /
+     * models.json keys）的读法——取值发生在锁内，与通用写通道的占用裁决（runIfIdNotInstance）
+     * 互斥；占用集 = 锁内实例 id ∪ 读法的返回值。
+     */
     addWithId(
-      externalOccupied: readonly string[],
+      externalOccupied: () => Iterable<string>,
       assign: (occupied: ReadonlySet<string>) => ProviderInstance,
     ): Promise<string>
     update(id: string, patch: Partial<Pick<ProviderInstance, 'name' | 'baseUrl' | 'apiKey' | 'headers' | 'authHeader' | 'enabled'>>): Promise<boolean>
     remove(id: string): Promise<boolean>
+    /**
+     * 删除中断登记的持久面（恢复记录，实现在 ProviderInstancesStore；测试桩可省略 = 仅进程内
+     * 登记）。listInterruptedDeletes 读全量登记——创建期占用判定与启动期续删的扫描入口；
+     * recordInterruptedDelete / clearInterruptedDelete 写穿。两者失败只告警不上抛（store 侧收口）。
+     */
+    listInterruptedDeletes?(): InterruptedDeleteRecord[]
+    recordInterruptedDelete?(record: InterruptedDeleteRecord): void
+    clearInterruptedDelete?(id: string): void
   }
   configStore: IConfigStore
   authStorage?: AuthStorageAccessors
@@ -249,27 +262,35 @@ export function resolveNextInstanceId(baseId: string, occupied: OccupiedLookup):
 }
 
 /**
- * 删除在途的实例 id（进程内集合；runtime 是实例文件的唯一写方）。删除链 ① 删记录之后
- * 到清理完成之间有多个 await 窗口，其间到达的同 base 创建若复用被删 id，清理步会按 id
- * 清掉新实例的白名单 pattern 与 extras。创建期把在途删除的 id 视为已占用——新实例顺延到
- * 下一序号，清理步按旧 id 寻址不再误伤；删除链收尾后该 id 恢复可复用（设计「删实例即删
+ * 删除在途的实例 id（进程内集合；runtime 是实例文件及其旁挂文件的唯一写方）。删除链 ① 删
+ * 记录之后到清理完成之间有多个 await 窗口，其间到达的同 base 创建若复用被删 id，清理步会
+ * 按 id 清掉新实例的白名单 pattern 与 extras。创建期把在途删除的 id 视为已占用——新实例顺延
+ * 到下一序号，清理步按旧 id 寻址不再误伤；删除链收尾后该 id 恢复可复用（设计「删实例即删
  * 条目、无墓碑，同 id 可被后续创建复用」）。收尾 = 链尾成功，或 ① 之前失败（记录未删，
  * 删除没有开始）；① 之后清理步抛错是删除中断，登记保留到续删完成（interruptedDeletes）。
+ * 上次进程退出前中断的删除不在本集合里（在途窗口不跨进程），由恢复记录承担同一占用——
+ * 创建期一并读入（见 createProviderInstance 步骤 ⑥）。
  */
 const retiringInstanceIds = new Set<string>()
 
-/** 占用集叠加删除在途 id 的只读视图。 */
-function withRetiring(occupied: OccupiedLookup): OccupiedLookup {
-  return { has: (candidate: string) => occupied.has(candidate) || retiringInstanceIds.has(candidate) }
+/** 占用集叠加删除在途 id 的只读视图。journaledDeleteIds = 恢复记录里的中断登记 id。 */
+function withRetiring(occupied: OccupiedLookup, journaledDeleteIds: readonly string[] = []): OccupiedLookup {
+  return {
+    has: (candidate: string) => occupied.has(candidate) || retiringInstanceIds.has(candidate) || journaledDeleteIds.includes(candidate),
+  }
 }
 
 /**
- * 删除中断态（进程内登记；runtime 是实例文件的唯一写方）：删除链 ① 删记录已落盘，其后
- * 的清理步抛错（providers.json 锁冲突 ELOCKED 等）。此时实例行已从列表消失，残留（视失败
- * 步次：auth.json 条目 / extras / 白名单 pattern / scopedModels / 未重选的 default）只能靠
- * 再跑一次清理步收回——再收到同 id 的删除请求时不是「无此实例」的幂等空回，而是从 ② 起
- * 续删：各清理步按 id 寻址且幂等，重跑即补齐。不落盘（无墓碑，schema 不动）：中断后进程
- * 退出的残留不在恢复范围——调用方已收到错误（失败 fail-visible），与其它落盘失败同口径。
+ * 删除中断态（进程内登记 + 持久登记，runtime 是实例文件及其旁挂文件的唯一写方）：删除链
+ * ① 删记录已落盘，其后的清理步没有跑完（抛错，如 providers.json 锁冲突 ELOCKED；或链尾
+ * 之前进程被杀）。登记在 ① 落盘之后、清理步开始之前写就——它陈述的是「清理步欠着」这个
+ * 事实，不区分欠因。此时实例行已从列表消失，残留（视失败步次：auth.json 条目 / extras /
+ * 白名单 pattern / scopedModels / 未重选的 default）只能靠再跑一次清理步收回——再收到同
+ * id 的删除请求时不是「无此实例」的幂等空回，而是从 ② 起续删：各清理步按 id 寻址且
+ * 幂等，重跑即补齐。
+ * 进程内登记随进程退出丢失：登记同时写穿到恢复记录（store.recordInterruptedDelete，
+ * provider-instances-store.ts 的 InterruptedDeleteRecord 注释），下次启动由
+ * resumeInterruptedDeletes 扫描续删。实例文件 schema 不动，登记不是墓碑——续删完成即清除。
  */
 interface InterruptedDelete {
   /** 首实例（id = base id 形态）：续删走 removeProviderByKind catalog 分支，与首删同一分支。 */
@@ -279,6 +300,38 @@ interface InterruptedDelete {
 }
 
 const interruptedDeletes = new Map<string, InterruptedDelete>()
+
+/** 恢复记录里的中断登记 id（创建期占用判定的输入；store 未提供持久面时为空——仅进程内登记）。 */
+function journaledInterruptedDeleteIds(deps: ProviderInstancesServiceDeps): string[] {
+  return deps.store.listInterruptedDeletes?.().map(record => record.id) ?? []
+}
+
+/**
+ * 恢复记录里某条中断登记。只在进程内登记缺失时查：上次进程退出前中断的删除只记在盘上。
+ * store 读侧已校验 provider 为非空字符串；ProviderId 是运行时不可见的品牌类型，此处断言。
+ */
+function readJournaledInterruptedDelete(deps: ProviderInstancesServiceDeps, id: string): InterruptedDelete | undefined {
+  const record = deps.store.listInterruptedDeletes?.().find(entry => entry.id === id)
+  if (record === undefined) return undefined
+  return {
+    firstInstance: record.firstInstance,
+    oldDefault: record.oldDefault === null
+      ? null
+      : { provider: record.oldDefault.provider as ProviderId, modelId: record.oldDefault.modelId },
+  }
+}
+
+/** 中断登记写就（内存 + 恢复记录）：删除链 ① 落盘之后立即调用，先于任何清理步。 */
+function markInterruptedDelete(deps: ProviderInstancesServiceDeps, id: string, state: InterruptedDelete): void {
+  interruptedDeletes.set(id, state)
+  deps.store.recordInterruptedDelete?.({ id, firstInstance: state.firstInstance, oldDefault: state.oldDefault })
+}
+
+/** 中断登记清除（续删完成 / 中断态了结）：内存与恢复记录同清——恢复记录留着会让下次启动多跑一遍已完成的清理。 */
+function clearInterruptedDelete(deps: ProviderInstancesServiceDeps, id: string): void {
+  interruptedDeletes.delete(id)
+  deps.store.clearInterruptedDelete?.(id)
+}
 
 /** 删除在途 promise：同 id 的并发删除与并发重试合并到同一次链（两条链并行跑清理步会互撞文件锁）。 */
 const deleteInflight = new Map<string, Promise<DeleteProviderInstanceResult>>()
@@ -341,9 +394,12 @@ export async function createProviderInstance(
     const reason = validateInstanceApiKey(input.apiKey)
     if (reason) return { ok: false, code: 'instance_api_key_invalid', reason }
   }
-  // ⑤ 三源占用判定（P-d）的锁外两源：auth.json keys ∪ models.json providers keys。它们与实例
-  // 文件没有写序关系，锁外读取不构成时序缺口；实例清单这一源在 ⑦ 的锁内重读。
-  const externalOccupied = [
+  // ⑤ 三源占用判定（P-d）的实例文件之外两源：auth.json keys ∪ models.json providers keys。
+  // 这里只装配读法，取值在 ⑦ 的锁内发生——通用写通道往 auth.json 写同 id 条目前也要进
+  // 同一把锁（store.runIfIdNotInstance），锁外取值会让「通用写入已落盘 → 创建才进锁」的
+  // 次序拿到旧快照、把 base id 判成未占用（两条写通道各留一条同 id 记录，auth.json 那条
+  // 遮蔽实例凭据）。
+  const externalOccupied = (): string[] => [
     ...deps.authStorage?.listCredentialIds() ?? [],
     ...Object.keys(deps.configStore.readModels().providers ?? {}),
   ]
@@ -352,10 +408,14 @@ export async function createProviderInstance(
   // 序号（R2「自动判定生成使撞名结构性不可达」被时序击穿）。生成结果再校验（保留字 +
   // 字符集，与 store 读侧同一判据）：resolveNext 结构性不撞占用、base id 是编译期快照
   // 成员，自动判定使两者结构性不可达——防线不依赖可达性。
+  // 恢复记录里的中断登记（上次进程退出前中断、尚未续删的删除）同样视为占用，理由与删除
+  // 在途相同：清理步按这些 id 寻址，复用会把残留过户给新实例。占用判定直接读恢复记录，
+  // 不依赖启动期续删入口是否已经执行——续删在 listen 之后才跑，期间到达的创建同样受保护。
+  const journaledDeleteIds = journaledInterruptedDeleteIds(deps)
   let id: string
   try {
     id = await deps.store.addWithId(externalOccupied, occupied => {
-      const candidate = resolveNextInstanceId(baseId, withRetiring(occupied))
+      const candidate = resolveNextInstanceId(baseId, withRetiring(occupied, journaledDeleteIds))
       if (candidate === AGGREGATION_PROVIDER_ID) {
         throw new InstanceRejected('instance_id_reserved', `生成的实例 id "${candidate}" 撞保留字`)
       }
@@ -492,10 +552,11 @@ export interface DeleteProviderInstanceResult { // oe-exempt:20261202:framework:
  * 删除在途窗口：① 到链尾之间 id 登记在 retiringInstanceIds——其间到达的同 base 创建
  * 把它视为已占用，顺延到下一序号，清理步按 id 寻址不会误伤新实例（见该集合注释）。
  *
- * 删除中断（① 之后清理步抛错）：登记中断态（interruptedDeletes），id 继续视为删除在途；
- * 再收到同 id 的删除请求时从 ② 起续删剩余清理步并返回 removed:true——不返回
- * `{ removed: false }`（那是「无此实例」的幂等空回，会把残留永久化）。重试仍失败则中断态
- * 保留，可再次重试。同 id 的并发删除 / 并发重试合并到同一次链（deleteInflight）。
+ * 删除中断（① 之后清理步抛错）：登记中断态（interruptedDeletes，同时写穿到恢复记录），
+ * id 继续视为删除在途；再收到同 id 的删除请求时从 ② 起续删剩余清理步并返回 removed:true
+ * ——不返回 `{ removed: false }`（那是「无此实例」的幂等空回，会把残留永久化）。重试仍失败
+ * 则中断态保留，可再次重试。进程退出后登记在恢复记录里，下次启动由 resumeInterruptedDeletes
+ * 扫描续删。同 id 的并发删除 / 并发重试合并到同一次链（deleteInflight）。
  */
 export function deleteProviderInstance(
   deps: ProviderInstancesServiceDeps,
@@ -512,43 +573,84 @@ export function deleteProviderInstance(
 
 async function runDelete(deps: ProviderInstancesServiceDeps, id: string): Promise<DeleteProviderInstanceResult> {
   const entry = deps.store.getSync(id)
-  const interrupted = interruptedDeletes.get(id)
+  // 进程内登记优先；缺失时查恢复记录——上次进程退出前中断的删除只记在盘上
+  const interrupted = interruptedDeletes.get(id) ?? readJournaledInterruptedDelete(deps, id)
   let firstInstance: boolean
   let oldDefault: { provider: ProviderId; modelId: string } | null
-  /** ① 删记录是否已落盘：落盘后清理步抛错才算删除中断。 */
-  let recordRemoved: boolean
   if (entry === undefined) {
     // 记录不在且无中断态 = 无此实例的幂等空回；有中断态 = 续删（① 已在上次完成）
     if (interrupted === undefined) return { removed: false }
     firstInstance = interrupted.firstInstance
     oldDefault = interrupted.oldDefault
-    recordRemoved = true
   } else {
     // 普通实例分支与首实例分支的 oldDefault 预读都在 ① 之前（MF-2 时序教训见 runDeleteTail）
     oldDefault = deps.configStore.getDefaultModel()
     firstInstance = id === entry.instanceOf
-    recordRemoved = false
   }
   retiringInstanceIds.add(id)
   try {
     if (entry !== undefined) {
       // ① 删实例记录（后续清理全部以「记录已删」为前提）
       await deps.store.remove(id)
-      recordRemoved = true
+      // ① 已落盘 = 清理步从这一刻起欠着：中断登记先于清理步写就（内存 + 恢复记录）。此后
+      // 不论是清理步抛错还是链尾之前进程被杀，同 id 的删除请求重试与下次启动都按它续删
+      markInterruptedDelete(deps, id, { firstInstance, oldDefault })
     }
     const result = await runDeleteTail(deps, id, firstInstance, oldDefault)
     // 中断期间同 id 被旁路重建（直接写 store）后整链重跑成功：中断态一并了结
-    interruptedDeletes.delete(id)
+    clearInterruptedDelete(deps, id)
     return result
   } catch (error) {
-    // ① 已落盘而清理步抛错 = 删除中断：登记中断态待续删。① 之前失败（记录未删）不算中断，
-    // 重试即一次全新删除
-    if (recordRemoved) interruptedDeletes.set(id, { firstInstance, oldDefault })
+    // ① 已落盘而清理步抛错 = 删除中断：中断态已在 ① 之后登记，保留到续删完成，错误上抛。
+    // ① 之前失败（记录未删）没有登记——不算中断，重试即一次全新删除
     throw error
   } finally {
     // 链尾（成功）或 ① 之前失败：在途登记清除。中断态保留登记——删除仍在途，直到续删完成
     if (!interruptedDeletes.has(id)) retiringInstanceIds.delete(id)
   }
+}
+
+/** 启动期续删的回执（组合根与日志消费；不进协议）。 */
+export interface InterruptedDeleteResumeReport {
+  /** 续删完成的实例 id（残留清尽，登记已清）。 */
+  resumed: string[]
+  /** 仍欠清理的实例 id 与原因——登记保留在恢复记录里，下次启动再试。 */
+  pending: Array<{ id: string; reason: string }>
+}
+
+/**
+ * 启动期续删入口（provider-instances 设计「删除中断」；组合根在 listen 后的启动后台序列里调用；
+ * ADR-0190：只在启动这一个事件点扫描恢复记录，不定时轮询）。恢复记录里的每条中断登记
+ * 各跑一次删除链：记录已不在清单 = 从 ② 起续删（runDelete 的续删分支），链尾成功即清除
+ * 该条登记；全部清除即恢复记录文件删除。
+ * 逐条串行：各链清理步共用文件锁，并行会互撞 ELOCKED（deleteInflight 注释同因）。
+ * 单条失败不上抛——其余条目照常续删，失败条目带原因留在回执的 pending 里（登记保留，
+ * 下次启动再试），由调用方决定告警与后续动作。例外不续删：登记指向的 id 现为现存实例
+ * （中断后有人手工写回同 id）——自动续删会连带删掉它，跳过并保留登记，留待该实例被显式
+ * 删除时整链重跑（runDelete 的 entry 分支）了结。
+ */
+export async function resumeInterruptedDeletes(deps: ProviderInstancesServiceDeps): Promise<InterruptedDeleteResumeReport> {
+  const report: InterruptedDeleteResumeReport = { resumed: [], pending: [] }
+  for (const { id } of deps.store.listInterruptedDeletes?.() ?? []) {
+    if (deps.store.getSync(id) !== undefined) {
+      report.pending.push({ id, reason: '该 id 现为现存实例（中断后被手工重建），未自动续删；显式删除该实例时整链一并清理' })
+      continue
+    }
+    try {
+      const result = await deleteProviderInstance(deps, id)
+      if (result.removed) report.resumed.push(id)
+      else report.pending.push({ id, reason: '删除链未执行（恢复记录里已无该条登记）' })
+    } catch (error) {
+      report.pending.push({ id, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  for (const item of report.pending) {
+    console.warn(`[provider-instances] 上次中断的实例删除续删未完成，残留仍在（下次启动自动重试）: ${item.id}（${item.reason}）`)
+  }
+  if (report.resumed.length > 0) {
+    console.warn(`[provider-instances] 已续删上次中断的实例删除 ${report.resumed.length} 条（残留清尽）: ${report.resumed.join(', ')}`)
+  }
+  return report
 }
 
 /**

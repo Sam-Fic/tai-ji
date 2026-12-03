@@ -56,7 +56,9 @@ export type {
   SubagentEngineDefaultModelMutationReply, SubagentEngineModelInfo,
   // 插件清单域（provider-plugin-access U5）：v2-plugins 清单条目 + listAvailable / catalog
   // reply 具名类型（runtime plugin-catalog service ↔ core plugin 域跨包具名消费）
-  PluginProviderFamilyMeta, PluginCatalogEntry, PluginListAvailableReply, PluginCatalogReply,
+  // ProviderInstancesCorruption = provider-instances 设计 R6：实例文件降级态定位信息（config.providers 帧
+  // instancesCorruption；runtime store 产出、core settings 域透传、设置页损坏提示消费，跨包同一形状）
+  PluginProviderFamilyMeta, PluginCatalogEntry, PluginListAvailableReply, PluginCatalogReply, ProviderInstancesCorruption,
   // provider-plugin-access D9（u-protocol 补登记）：plugin:event 广播载荷 + plugin.invoke
   // reply 信封（core plugin 域 invokePlugin/onPluginEvent 跨包具名消费）
   PluginEventPayload, PluginInvokeReply,

@@ -175,6 +175,23 @@ describe('settings-store instancesCorrupted（provider-instances 设计 R6 fail-
     store.setProviders([])
     expect(store.instancesCorrupted.value).toBe(true)
   })
+
+  it('第四参 = 降级态定位信息：标记置位时存入；标记复位即清空；置位而未携带 = null（设置页回落通用文案）', () => {
+    const store = createSettingsStore()
+    expect(store.instancesCorruption.value).toBeNull()
+    const corruption = { path: '/data/provider-instances.json', kind: 'corrupt' as const, reason: '非法 JSON（x）', recovery: '修正该文件的内容' }
+    store.setProviders([], undefined, true, corruption)
+    // ref 包裹后取回的是响应式代理：按值比较
+    expect(store.instancesCorruption.value).toEqual(corruption)
+    // 旧 runtime / 只读替身：只有布尔标记
+    store.setProviders([], undefined, true)
+    expect(store.instancesCorruption.value).toBeNull()
+    store.setProviders([], undefined, true, corruption)
+    // 修复后的推回：标记复位，定位信息不再指向旧原因
+    store.setProviders([], undefined, false, corruption)
+    expect(store.instancesCorrupted.value).toBe(false)
+    expect(store.instancesCorruption.value).toBeNull()
+  })
 })
 
 describe('getSettingsStore 惰性单例 + 注入优先', () => {

@@ -20,6 +20,11 @@ import {
   type OverlayModel,
   type CatalogOverlayState,
 } from './provider-catalog-refresh.js'
+import {
+  applyProviderModelMetadata,
+  getProviderMetadataEntry,
+  loadProviderModelMetadata,
+} from './remote-config/remote-provider-metadata.js'
 
 // taiji 附加段判据的对外消费面（实现在本层下游 provider-catalog-refresh——本模块
 // import 它，反向成环；判据与刷新守卫共用同一实现，此处 re-export 保持单一 import 点）。
@@ -147,17 +152,27 @@ const snapshotModelsById = new Map<string, CatalogModel[]>(
  * 缺省 = 不置键，消费方按 pi 语义回落（BuiltinModelSummary.api/baseUrl 已 optional）。
  */
 function overlayToCatalogModel(m: OverlayModel): CatalogModel {
+  return looseModelToCatalogModel(m as unknown as Record<string, unknown>)
+}
+
+/**
+ * 字段可缺的模型条目 → 快照模型同形（overlay 条目与远程元数据补丁追加的新模型共用：
+ * 两者的可选字段都允许缺省，归一规则只有一份——两处各写一份会在缺省值上分叉）。
+ */
+function looseModelToCatalogModel(m: Record<string, unknown>): CatalogModel {
+  const id = String(m.id)
+  const { api, baseUrl } = m
   return {
-    id: m.id,
-    name: m.name ?? m.id,
-    ...(m.api !== undefined ? { api: m.api } : {}),
-    ...(m.baseUrl !== undefined ? { baseUrl: m.baseUrl } : {}),
-    reasoning: m.reasoning ?? false,
-    input: m.input ?? ['text'],
+    id,
+    name: typeof m.name === 'string' ? m.name : id,
+    ...(typeof api === 'string' ? { api } : {}),
+    ...(typeof baseUrl === 'string' ? { baseUrl } : {}),
+    reasoning: m.reasoning === true,
+    input: Array.isArray(m.input) ? (m.input as unknown[]).filter((v): v is 'text' | 'image' => v === 'text' || v === 'image') : ['text'],
     cost: (m.cost ?? null) as CatalogModel['cost'],
     compat: (m.compat ?? null) as CatalogModel['compat'],
-    contextWindow: m.contextWindow ?? 0,
-    maxTokens: m.maxTokens ?? null,
+    contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : 0,
+    maxTokens: typeof m.maxTokens === 'number' ? m.maxTokens : null,
     thinkingLevelMap: (m.thinkingLevelMap ?? null) as CatalogModel['thinkingLevelMap'],
   }
 }
@@ -191,4 +206,35 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
     }
   }
   return { models: [...merged.values()], overlayState }
+}
+
+// ── 实例模型集的跟随源（G8：实例模型清单跟随上游动态）──────────────────────
+
+/**
+ * base 的当前可见模型集——实例缺省模型集的跟随源，runtime 读侧的取数单点（消费方 =
+ * 设置页实例行 / model.list（provider-config-helper buildInstanceProviderInfo）与默认模型
+ * 有效性裁定（pi-provider-store adjudicateInstanceDefault）；zcode 镜像的附加段供数同源）。
+ * 按 base 分型取数，与另两个视图同一集合：
+ * - pi 内置 base：合并视图（快照 ⊕ fresh overlay）——pi 侧是目录投喂 fresh 并集（同 id
+ *   实例继承、后缀实例显式携带，instances-bridge currentBaseModels），zcode 镜像取同一个
+ *   getMergedCatalogModels；
+ * - 附加段 base（taijiExtra）：模板快照 ⊕ 远程元数据补丁——pi 侧实例桥的显式清单
+ *   （taiji-extra-models）、zcode 镜像 getTaijiExtraModels 的同一集合。域缓存缺失 / 损坏
+ *   = 纯模板（loadRemoteConfig fail-safe）。
+ * 为什么必须只有一个取数点：此前 runtime 侧三处取编译期快照、另两个视图取当前可见集，
+ * 目录投喂带来 base 的新模型后说法不一——设置页实例行与模型选择器缺该模型、默认模型
+ * 指向它时被 auto-fix 改写，而 pi 侧实例已经能用它（展示可见 ≠ 执行可用）。读侧每次现取，
+ * 目录刷新后的下一次列表读取即跟上，不需要运行中检测通道（K1/R11 不变）。
+ */
+export function getBaseVisibleModels(baseId: string): CatalogModel[] {
+  if (isTaijiExtraProvider(baseId)) return taijiExtraVisibleModels(baseId)
+  return getMergedCatalogModels(baseId)?.models ?? []
+}
+
+/** 附加段 base：模板 ⊕ 远程补丁 → 快照模型同形（补丁追加的新模型只要求给 id，缺省字段按 looseModelToCatalogModel 补齐）；空 id 条目剔除。 */
+function taijiExtraVisibleModels(baseId: string): CatalogModel[] {
+  const entry = getProviderMetadataEntry(loadProviderModelMetadata(), baseId)
+  return applyProviderModelMetadata(getTaijiExtraTemplateModels(baseId), entry)
+    .filter(m => typeof m.id === 'string' && m.id.trim() !== '')
+    .map(looseModelToCatalogModel)
 }

@@ -23,6 +23,7 @@ import type { IProviderCredentialResolver } from '../ports/provider-credential-r
 import { deriveEnabled } from '../provider-catalog.js';
 import { deleteProvider } from '../provider-config-helper.js';
 import { TaijiProviderStore, type ProviderExtrasFile } from '../provider-extras-store.js';
+import { instanceIdOccupiedError } from '../provider-instances-store.js';
 import { ProviderImportPreview, ProviderImportResult, SourceDetectResult, type AggregationRoute, type ClientMessage, type LlmRetryConfig } from '@taiji/shared';
 import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1546,6 +1547,38 @@ describe('T11: 孤儿凭据端到端（sa3 F1 · B.3/B.4/B.6）', () => {
     expect(written.providers.zhipu).toBeUndefined()
     expect(written.providers['deepseek-router']).toBeDefined()
     expect(raw).not.toContain('sk-fake-zhipu-in-models')
+  })
+
+  it('冲突集取值之后实例才落盘：凭据写通道的锁内占用裁决拒绝 → 两条 catalog 分路都按 skipped/duplicate 收口；非占用错误仍是 failed', async () => {
+    // 组 1 的 catalog 分路需要一个 models.json 里的内置 provider 条目（fixture 的 zhipu /
+    // deepseek-router 都是自定义 provider，不进凭据写通道）：往假 HOME 的 pi models.json 追加
+    // anthropic（带 pi 终值协议——解析器对无协议条目按未知 api 丢弃）
+    writeFileSync(join(fakeHome, '.pi', 'agent', 'models.json'), JSON.stringify({
+      ...piModelsFixture,
+      providers: { ...piModelsFixture.providers, anthropic: { api: 'anthropic-messages', apiKey: 'sk-fake-anthropic-in-models' } },
+    }))
+    // 冲突集在 apply 入口取值时 anthropic（组 1）与 openai（孤儿凭据）尚未被实例占用；凭据落盘前
+    // 实例已落盘——ConfigService 交给导入的凭据写通道以 instance_id_occupied 拒绝
+    // （ProviderInstancesStore.runIfIdNotInstance），导入条目按冲突跳过集的同一形态呈现
+    const freshImportId = (): string => {
+      const out = previewImport('pi', undefined, [])
+      if (!('importId' in out)) throw new Error('preview should succeed')
+      return out.importId
+    }
+    const itemOf = (result: ProviderImportResult, id: string) => result.imported.find((item) => item.id === id)
+
+    const rejected = { saveCredential: vi.fn(async (id: string) => { throw instanceIdOccupiedError(id) }) }
+    const occupiedOut = await applyImport(freshImportId(), ['anthropic', 'openai'], rejected, undefined, [])
+    if (!('result' in occupiedOut)) throw new Error('apply should succeed')
+    expect(itemOf(occupiedOut.result, 'anthropic')).toEqual({ id: 'anthropic', name: 'anthropic', status: 'skipped', reason: 'duplicate' })
+    expect(itemOf(occupiedOut.result, 'openai')).toEqual({ id: 'openai', name: 'openai', status: 'skipped', reason: 'duplicate' })
+    expect(rejected.saveCredential).toHaveBeenCalledTimes(2)
+
+    // 对照：其它写入错误不被归并成 duplicate——仍是 failed 并带原始原因
+    const failing = { saveCredential: vi.fn(async () => { throw new Error('EACCES: permission denied, auth.json') }) }
+    const failedOut = await applyImport(freshImportId(), ['openai'], failing, undefined, [])
+    if (!('result' in failedOut)) throw new Error('apply should succeed')
+    expect(itemOf(failedOut.result, 'openai')).toMatchObject({ status: 'failed', reason: 'EACCES: permission denied, auth.json' })
   })
 })
 });

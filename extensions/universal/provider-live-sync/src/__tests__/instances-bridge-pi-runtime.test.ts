@@ -19,7 +19,7 @@
  * + 不发起网络刷新 + tmp 凭据路径）。
  */
 import { describe, it, expect, afterAll, afterEach, beforeEach } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -650,5 +650,77 @@ describe('G1 多账号共存：同 base 两实例凭据在生效面互异（真�
     } finally {
       globalThis.fetch = realFetch
     }
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────
+// 损坏态收敛：provider-instances.json 损坏后 runtime
+// 读侧降级为空实例集（设置页「修复前实例不可见」）。对账拍若保留上一份注册集，新会话加载后
+// pi 仍暴露实例模型并沿用上次读到的凭据——设置页说不可见、实际可用。这里对实装断言：对账拍
+// 读到损坏 / 不可读 → pi 注册面收敛到空（模型集与凭据解析都不再可用）；文件修复后的下一次
+// 对账重灌。
+// ─────────────────────────────────────────────────────────────────────
+
+describe('损坏态收敛：对账拍文件损坏 / 不可读 → pi 注册面撤销实例（与 runtime 读侧同一裁决），修复后重灌', () => {
+  const env = useBridgeEnv()
+  const SUFFIX_ID = `${BASE}-2`
+  const instanceFile = () => join(env.dataDir(), 'provider-instances.json')
+  const writeInstances = (apiKey: string) =>
+    writeFileSync(instanceFile(), JSON.stringify({ version: 1, instances: [{ id: SUFFIX_ID, instanceOf: BASE, apiKey }] }), 'utf8')
+
+  /** 真装配到「实例在册可用」：工厂期读盘 → pending flush 入表 → 对账确认。 */
+  async function startWithInstance() {
+    writeInstances('sk-before-corrupt')
+    const rt = await newRuntime()
+    const h = pendingQueueRuntime(rt)
+    const bridge = injectProviderInstances(h.pi, null)
+    if (bridge === null) throw new Error('instances bridge must be non-null under test env')
+    expect(h.flush()).toEqual([])
+    expect(bridge.reconcile()).toBe(true)
+    expectVisibleIds(rt, SUFFIX_ID, baseModelIds())
+    expect((await rt.getAuth(SUFFIX_ID))?.auth.apiKey).toBe('sk-before-corrupt')
+    return { rt, bridge }
+  }
+
+  it('对账拍非法 JSON：实例模型与凭据从注册面撤下；文件未修复的下一拍零动作；修复后重灌', async () => {
+    const { rt, bridge } = await startWithInstance()
+    writeFileSync(instanceFile(), '{truncated', 'utf8')
+    expect(bridge.reconcile()).toBe(true)
+    expect(rt.getModels(SUFFIX_ID)).toEqual([])
+    expect((await rt.getAuth(SUFFIX_ID))?.auth?.apiKey).toBeUndefined()
+
+    expect(bridge.reconcile()).toBe(false)
+    expect(rt.getModels(SUFFIX_ID)).toEqual([])
+
+    writeInstances('sk-after-repair')
+    expect(bridge.reconcile()).toBe(true)
+    expectVisibleIds(rt, SUFFIX_ID, baseModelIds())
+    expect((await rt.getAuth(SUFFIX_ID))?.auth.apiKey).toBe('sk-after-repair')
+  })
+
+  it('对账拍路径不可读（目录占位）：同样撤销；恢复为普通文件后重灌', async () => {
+    const { rt, bridge } = await startWithInstance()
+    rmSync(instanceFile(), { force: true })
+    mkdirSync(instanceFile())
+    expect(bridge.reconcile()).toBe(true)
+    expect(rt.getModels(SUFFIX_ID)).toEqual([])
+    expect((await rt.getAuth(SUFFIX_ID))?.auth?.apiKey).toBeUndefined()
+
+    rmdirSync(instanceFile())
+    writeInstances('sk-after-repair')
+    expect(bridge.reconcile()).toBe(true)
+    expectVisibleIds(rt, SUFFIX_ID, baseModelIds())
+  })
+
+  it('工厂期即损坏：零注册，对账拍仍损坏时零动作（返回 false）', async () => {
+    writeFileSync(instanceFile(), '{truncated', 'utf8')
+    const rt = await newRuntime()
+    const h = pendingQueueRuntime(rt)
+    const bridge = injectProviderInstances(h.pi, null)
+    if (bridge === null) throw new Error('instances bridge must be non-null under test env')
+    expect(h.flush()).toEqual([])
+    expect(h.calls).toEqual([])
+    expect(bridge.reconcile()).toBe(false)
+    expect(rt.getModels(SUFFIX_ID)).toEqual([])
   })
 })

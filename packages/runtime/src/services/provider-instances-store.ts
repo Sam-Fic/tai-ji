@@ -65,8 +65,29 @@ import {
   type Stats,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { AGGREGATION_PROVIDER_ID, type ProviderInstance, type ProviderInstancesFile } from '@taiji/shared'
+import {
+  AGGREGATION_PROVIDER_ID,
+  type ProviderInstance,
+  type ProviderInstancesCorruption,
+  type ProviderInstancesFile,
+} from '@taiji/shared'
 import { withFileLockAsync } from '../utils/file-lock.js'
+import { errorWithCode } from '../utils/errors.js'
+
+/**
+ * 「id 已被 provider 实例占用」的错误码（通用写通道守卫，开关表 R8/R9）：ConfigService 入口
+ * 快检与 store 锁内裁决两处判定共用一个码与一段文案——前端 / 导入链按码分派，文案只写一份。
+ */
+export const INSTANCE_ID_OCCUPIED = 'instance_id_occupied'
+
+/** 通用写通道撞实例 id 的拒绝错误（code = INSTANCE_ID_OCCUPIED；文案指向恢复动作）。 */
+export function instanceIdOccupiedError(providerId: string): ReturnType<typeof errorWithCode> {
+  return errorWithCode(
+    `provider id "${providerId}" 已被 provider 实例占用：通用 provider 写入会往 auth.json / models.json 写同 id 条目，`
+      + '遮蔽实例凭据（显示 ≠ 生效）。请编辑该实例行（名称 / 网关 / API Key / 请求头），或先删除该实例',
+    INSTANCE_ID_OCCUPIED,
+  )
+}
 
 /** provider-instances.json 文件权限：0600 = 仅 owner 可读写（文件内容是明文 api key，见文件头安全约束） */
 const OWNER_READ_WRITE_MODE = 0o600
@@ -82,6 +103,9 @@ const TMP_NAME_RE = /^(.+)\.tmp-(\d+)-([0-9a-f]+)$/
 
 /** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝。 */
 const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/
+
+/** UTF-8 BOM 的码点：文件开头的 BOM 在解析前剥除（见 parseInstances）。 */
+const BYTE_ORDER_MARK = 0xFEFF
 
 /** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
 const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
@@ -183,9 +207,10 @@ function isStaleTmp(name: string, fileBase: string): boolean {
  * 该凭据仍在盘上。只处理本文件 tmp 家族的常规文件（判定见 isStaleTmp），目录不存在 = 无残留。
  * 本进程的在途 tmp 安静跳过；别的进程仍活而在途的 tmp 未回收时出一行告警（runtime 单实例
  * 下这只在 pid 被复用时出现，回收结果可见）；删除与单文件删除失败各出一行告警，不阻塞
- * 构造。返回删除数。
+ * 构造。返回删除数。holdsSecret = 该文件家族的 tmp 是否含明文凭据（实例文件 = 是，删除
+ * 中断登记 = 否）——只决定告警文案，回收判定同一套。
  */
-function sweepStaleTmpFiles(filePath: string): number {
+function sweepStaleTmpFiles(filePath: string, holdsSecret: boolean = true): number {
   const dir = dirname(filePath)
   const fileBase = basename(filePath)
   let names: string[]
@@ -213,13 +238,138 @@ function sweepStaleTmpFiles(filePath: string): number {
       removed += 1
     } catch (error) {
       // 单文件失败（权限 / 竞态删除）不影响其余残留；仍需人工处置的文件名与原因可见
-      console.warn(`[provider-instances-store] 残留 tmp 回收失败（该文件含未提交的明文凭据，请手动删除）: ${tmpPath}`, error instanceof Error ? error.message : error)
+      console.warn(`[provider-instances-store] 残留 tmp 回收失败（${holdsSecret ? '该文件含未提交的明文凭据，请手动删除' : '该文件不含凭据，可手动删除'}）: ${tmpPath}`, error instanceof Error ? error.message : error)
     }
   }
   if (removed > 0) {
-    console.warn(`[provider-instances-store] 已回收 ${removed} 个写中途崩溃残留的 tmp 文件（含未提交的明文凭据；实例清单未受影响）: ${dir}`)
+    console.warn(`[provider-instances-store] 已回收 ${removed} 个写中途崩溃残留的 tmp 文件（${holdsSecret ? '含未提交的明文凭据；实例清单未受影响' : '删除中断登记的残留，不含凭据'}）: ${dir}`)
   }
   return removed
+}
+
+/**
+ * 删除中断的持久登记（provider-instances 设计「删除中断」）——「恢复记录」旁挂文件：路径 =
+ * 实例文件路径 + DELETE_PENDING_SUFFIX（与实例文件同目录，不另立路径公式）。记的是
+ * 「哪些实例的删除链还欠着清理步」：被删实例 id、首实例标记、首删在 ① 之前预读的 default
+ * （续删步骤 ⑥ 的判定基准）。不记凭据、不记实例字段——它不是实例文件的副本。
+ *
+ * 为什么落盘：删除链 ①（删记录）已落盘而其后清理步抛错 = 删除中断，残留（auth.json 条目 /
+ * extras / 白名单 pattern / scopedModels / 未重选的 default）只能靠再跑一次清理步收回。
+ * 进程内登记随进程退出丢失：用户收到错误后重启应用，残留就永久化了。下次启动扫描本文件
+ * 逐条续删，续删完成即清除该条；全部清除即删除本文件。它不是墓碑——登记只在清理步欠着
+ * 期间存在，不妨碍同 id 在续删完成后被复用。
+ *
+ * 读写约定：同步读-改-写、不加锁——三步之间没有 await，单进程内两次登记不可能交叠
+ * （runtime 是实例文件及其旁挂文件的唯一写方且单实例）。写走同一套原子写（writeFileAtomic），
+ * tmp 家族的崩溃残留在构造期回收（sweepStaleTmpFiles，与实例文件同一时点）。
+ *
+ * 读侧宽容：文件缺失 = 无登记；不可读（非常规文件 / 读报错）或损坏（非法 JSON / 形态不符）
+ * = 按无登记处理并告警——此时已中断的删除无法自动续删，恢复动作写在告警里。
+ */
+export interface InterruptedDeleteRecord {
+  /** 被删实例 id（清理步按它寻址）。 */
+  id: string
+  /** 首实例（id = base id 形态）：续删走 removeProviderByKind catalog 分支，与首删同一分支。 */
+  firstInstance: boolean
+  /** 首删在 ① 之前预读的 default（续删步骤 ⑥ 的判定基准）；首删时无 default = null。 */
+  oldDefault: { provider: string; modelId: string } | null
+}
+
+/** 删除中断登记文件的后缀（接在实例文件路径之后，与锁目录 `<file>.lock` 同一种派生）。 */
+const DELETE_PENDING_SUFFIX = '.delete-pending.json'
+
+/** 恢复记录的文件形态版本（恒写 1、读侧不解读，与实例文件 version 同约定）。 */
+const DELETE_PENDING_VERSION = 1
+
+function deletePendingPath(instancesPath: string): string {
+  return `${instancesPath}${DELETE_PENDING_SUFFIX}`
+}
+
+function describeDeletePendingProblem(entry: unknown): string | null {
+  if (!isRecordObject(entry) || !isWellFormedInstanceId(entry.id)) return 'expect { id, firstInstance, oldDefault } with a well-formed id'
+  if (typeof entry.firstInstance !== 'boolean') return 'firstInstance must be a boolean'
+  const oldDefault = entry.oldDefault
+  if (oldDefault === null) return null
+  if (
+    !isRecordObject(oldDefault)
+    || typeof oldDefault.provider !== 'string' || oldDefault.provider === ''
+    || typeof oldDefault.modelId !== 'string' || oldDefault.modelId === ''
+  ) {
+    return 'oldDefault must be null or { provider, modelId } of non-empty strings'
+  }
+  return null
+}
+
+/** 解析恢复记录（判据清单见 InterruptedDeleteRecord 注释）：任一条目不符 = 整份按无登记处理。 */
+function parseDeletePending(raw: string, path: string): InterruptedDeleteRecord[] {
+  const giveUp = (reason: string): InterruptedDeleteRecord[] => {
+    console.warn(`[provider-instances-store] 删除中断登记损坏（${reason}），按无登记处理——已中断的删除不会自动续删。恢复：按删除当时报错的实例 id 手动清理其残留（auth.json 同 id 条目 / extras / 白名单 pattern），再删除本文件: ${path}`)
+    return []
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (cause) {
+    return giveUp(`非法 JSON: ${cause instanceof Error ? cause.message : String(cause)}`)
+  }
+  if (!isRecordObject(parsed) || !Array.isArray(parsed.deletes)) return giveUp('top-level shape (expect { version, deletes: [] })')
+  const seenIds = new Set<string>()
+  const records: InterruptedDeleteRecord[] = []
+  for (const [index, entry] of parsed.deletes.entries()) {
+    const problem = describeDeletePendingProblem(entry)
+    if (problem !== null) return giveUp(`deletes[${index}] ${problem}`)
+    const record = entry as unknown as InterruptedDeleteRecord
+    if (seenIds.has(record.id)) return giveUp(`deletes[${index}].id duplicates "${record.id}"`)
+    seenIds.add(record.id)
+    records.push({ id: record.id, firstInstance: record.firstInstance, oldDefault: record.oldDefault })
+  }
+  return records
+}
+
+/**
+ * 读恢复记录（同步、不持锁）。读前先判常规文件（理由同 readInstancesFile：FIFO 的同步读
+ * 会挂起整个 runtime 进程）；读不到与读到的不是合法内容同一处置 = 无登记 + 告警。
+ */
+function readDeletePending(path: string): InterruptedDeleteRecord[] {
+  let raw: string
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat === undefined) return []
+    if (!stat.isFile()) {
+      console.warn(`[provider-instances-store] 删除中断登记不可读（路径是非常规文件（${describeFileKind(stat)}）），按无登记处理——已中断的删除不会自动续删。恢复：移除该路径上的${describeFileKind(stat)}后重启应用: ${path}`)
+      return []
+    }
+    raw = readFileSync(path, 'utf-8')
+  } catch (error) {
+    console.warn(`[provider-instances-store] 删除中断登记不可读（读取失败（${describeReadError(error)}）），按无登记处理——已中断的删除不会自动续删。恢复：${READ_ERROR_RECOVERY}: ${path}`)
+    return []
+  }
+  return parseDeletePending(raw, path)
+}
+
+/**
+ * 写恢复记录（同步、原子写）。空集 = 删除文件（无中断删除时不留空壳，对齐 remove 的
+ * 「无内容不产生文件」语义）。失败只告警不上抛：两个调用点一个在删除链的 catch 内（上抛会
+ * 盖住原始错误），一个在链尾成功路径（登记留在盘上只会让下次启动多跑一遍幂等清理）。
+ */
+function writeDeletePending(path: string, records: InterruptedDeleteRecord[]): void {
+  try {
+    if (records.length === 0) {
+      try {
+        unlinkSync(path)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      return
+    }
+    const dir = dirname(path)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    writeFileAtomic(path, JSON.stringify({ version: DELETE_PENDING_VERSION, deletes: records }, null, JSON_INDENT))
+  } catch (error) {
+    // best-effort：不上抛——调用点在删除链的 catch 内，上抛会盖住原始错误；进程内登记不依赖本次落盘，
+    // 登记留在盘上的后果只是下次启动多跑一遍幂等清理
+    console.warn(`[provider-instances-store] 删除中断登记落盘失败（${describeReadError(error)}）——本次进程内重试仍可续删；进程退出后未续删的残留不会自动恢复，需按实例 id 手动清理: ${path}`)
+  }
 }
 
 /**
@@ -259,40 +409,48 @@ function describeInstanceShapeProblem(entry: unknown): string | null {
   return null
 }
 
-/** 损坏 warn + corrupted 置位的收口（读侧降级语义单点，不隔离不清空）。reason 只含定位信息，不含条目值。 */
-function warnCorrupt(filePath: string, reason: string): true {
+/** 损坏 warn + 定位信息的收口（读侧降级语义单点，不隔离不清空）。reason 只含定位信息，不含条目值。
+ * 返回的定位信息随读结果带出（设置页损坏提示的数据源），与告警同一次判定——两处不会各说各话。 */
+function warnCorrupt(filePath: string, reason: string): InstancesReadProblem {
   console.warn(`[provider-instances-store] provider-instances.json 损坏（schema 不符: ${reason}），按无实例处理（fail-visible：文件原位保留待用户修复）: ${filePath}`)
-  return true
+  return { kind: 'corrupt', reason: `schema 不符（${reason}）`, recovery: CORRUPT_FILE_RECOVERY }
 }
 
 /**
  * 解析 + 形态判定单点（读写两路分叉共用判据）：非法 JSON / schema 不符（判据清单见文件头，
  * 含实例 id 重复——R2 唯一性被手工编辑破坏）→ { instances: [], corrupted: true }（原文件
  * 字节不动）；合法 → 宽容读实例集。
+ * 开头的 BOM 不算损坏：编辑器保存 UTF-8 时写入 BOM 是常见默认（Windows 记事本等），用户
+ * 打开文件看到的是一份好 JSON，按损坏报会让人无从修起。读侧剥除，文件字节不动（下一次经
+ * store 写入的文件不带 BOM）。pi 侧实例桥读同一文件，同样剥除——两侧判定不分叉。
  */
-function parseInstances(raw: string, filePath: string): { instances: ProviderInstance[]; corrupted: boolean } {
+function parseInstances(raw: string, filePath: string): InstancesRead {
+  const text = raw.charCodeAt(0) === BYTE_ORDER_MARK ? raw.slice(1) : raw
   let parsed: unknown
   try {
-    parsed = raw.trim() === '' ? EMPTY_FILE : JSON.parse(raw)
+    parsed = text.trim() === '' ? EMPTY_FILE : JSON.parse(text)
   } catch (cause) {
     // JSON.parse 的语法错误消息只含位置，不含原文
-    console.warn(`[provider-instances-store] provider-instances.json 损坏（非法 JSON），按无实例处理（fail-visible：文件原位保留待用户修复）: ${filePath}`, cause instanceof Error ? cause.message : cause)
-    return { instances: [], corrupted: true }
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    console.warn(`[provider-instances-store] provider-instances.json 损坏（非法 JSON），按无实例处理（fail-visible：文件原位保留待用户修复）: ${filePath}`, detail)
+    return { instances: [], problem: { kind: 'corrupt', reason: `非法 JSON（${detail}）`, recovery: CORRUPT_FILE_RECOVERY }, corrupted: true }
   }
   // 顶层形态：object 非 array；instances 缺失 = 空数组宽容（缺字段 = 默认值）；
   // instances 存在但非数组 = schema 不符；任一条目不符 = schema 不符。
   if (!isRecordObject(parsed)) {
-    return { instances: [], corrupted: warnCorrupt(filePath, 'top-level shape (expect { version, instances: [] })') }
+    const problem = warnCorrupt(filePath, 'top-level shape (expect { version, instances: [] })')
+    return { instances: [], problem, corrupted: true }
   }
   const file = parsed as { instances?: unknown }
   const instances = file.instances ?? []
   if (!Array.isArray(instances)) {
-    return { instances: [], corrupted: warnCorrupt(filePath, 'instances must be an array') }
+    const problem = warnCorrupt(filePath, 'instances must be an array')
+    return { instances: [], problem, corrupted: true }
   }
   for (const [index, entry] of instances.entries()) {
     const problem = describeInstanceShapeProblem(entry)
     if (problem !== null) {
-      return { instances: [], corrupted: warnCorrupt(filePath, `instances[${index}] ${problem}`) }
+      return { instances: [], problem: warnCorrupt(filePath, `instances[${index}] ${problem}`), corrupted: true }
     }
   }
   // 实例 id 全局互异（R2 唯一性）：正常路径由 add 拒重保证，手工编辑出的重复 id 属
@@ -302,22 +460,23 @@ function parseInstances(raw: string, filePath: string): { instances: ProviderIns
   const seenIds = new Set<string>()
   for (const [index, entry] of (instances as ProviderInstance[]).entries()) {
     if (seenIds.has(entry.id)) {
-      return { instances: [], corrupted: warnCorrupt(filePath, `instances[${index}].id duplicates "${entry.id}" (ids must be globally unique)`) }
+      return { instances: [], problem: warnCorrupt(filePath, `instances[${index}].id duplicates "${entry.id}" (ids must be globally unique)`), corrupted: true }
     }
     seenIds.add(entry.id)
   }
   return { instances: instances as ProviderInstance[], corrupted: false }
 }
 
-/** 读侧不可用的定位信息（进降级告警与拒写错误；不含文件内容）。 */
-interface InstancesReadProblem {
-  /** 原因陈述（文件形态或 OS 错误码）。 */
-  reason: string
-  /** 恢复指引（用户可执行的动作）。 */
-  recovery: string
-}
+/**
+ * 读侧降级态的定位信息（进降级告警、拒写错误与设置页损坏提示；不含文件内容）。形状取自
+ * 协议帧字段 ProviderInstancesCorruption 去掉路径——corruptionSync 补上路径即为帧字段。
+ * kind 区分两类降级：corrupt = 读到了内容但不是合法实例文件；unreadable = 路读不了
+ * （非常规文件 / 读报错）。两类对用户是同一件事（实例不可见），恢复动作不同（改内容 vs
+ * 改路径 / 权限），拒写错误的措辞也不同。
+ */
+type InstancesReadProblem = Pick<ProviderInstancesCorruption, 'kind' | 'reason' | 'recovery'>
 
-/** 一次同步读的结果：problem 仅在不可读态出现（此时 instances 恒空、corrupted 恒真）。 */
+/** 一次同步读的结果：problem 仅在降级态出现（此时 instances 恒空、corrupted 恒真）。 */
 interface InstancesRead {
   instances: ProviderInstance[]
   corrupted: boolean
@@ -327,7 +486,10 @@ interface InstancesRead {
 const ABSENT_READ: InstancesRead = { instances: [], corrupted: false }
 
 /** 读错误的通用恢复指引（权限 / 目录占位等读报错共用）。 */
-const READ_ERROR_RECOVERY = '请确认该路径是当前用户可读的普通文件（权限 0600），修复后重启应用'
+const READ_ERROR_RECOVERY = '请确认该路径是当前用户可读的普通文件（权限 0600）；修复后无需重启，设置页重新打开即恢复'
+
+/** 文件内容损坏的恢复指引（非法 JSON / schema 不符共用）。 */
+const CORRUPT_FILE_RECOVERY = '修正该文件的内容（或删除该文件后重新添加实例）；修复后无需重启，设置页重新打开即恢复，新会话按修复后的内容加载'
 
 /** 读错误码对应的可读说明；表外的错误码原样呈现。 */
 const READ_ERROR_HINTS: Readonly<Record<string, string>> = {
@@ -369,7 +531,7 @@ function unreadableRead(filePath: string, reason: string, recovery: string): Ins
   return {
     instances: [],
     corrupted: true,
-    problem: { reason, recovery },
+    problem: { kind: 'unreadable', reason, recovery },
   }
 }
 
@@ -379,7 +541,7 @@ function unreadableRead(filePath: string, reason: string, recovery: string): Ins
  */
 function nonRegularFileRead(filePath: string, stat: Stats): InstancesRead {
   const kind = describeFileKind(stat)
-  return unreadableRead(filePath, `路径是非常规文件（${kind}），同步读取会阻塞进程`, `请移除该路径上的${kind}，恢复为普通文件后重启应用`)
+  return unreadableRead(filePath, `路径是非常规文件（${kind}），同步读取会阻塞进程`, `请移除该路径上的${kind}，恢复为普通文件；修复后无需重启，设置页重新打开即恢复`)
 }
 
 /** 同组与其他用户的权限位（rwx 各三位）：任一位置位 = 文件对 owner 之外可读或可写。 */
@@ -410,7 +572,7 @@ function convergeFileMode(filePath: string, stat: Stats): void {
   } catch (error) {
     // best-effort：收紧失败不外抛——读路径被列表装配 / 凭据解析 / 默认模型三条主路径消费，
     // 为权限位抛错会让实例整体不可见；告警带可执行的恢复动作（chmod 600）
-    console.warn(`[provider-instances-store] provider-instances.json ${wide}且收紧失败（${describeReadError(error)}）。恢复：对该文件执行 chmod 600 后重启应用: ${filePath}`)
+    console.warn(`[provider-instances-store] provider-instances.json ${wide}且收紧失败（${describeReadError(error)}）。恢复：对该文件执行 chmod 600（读侧每次读盘重新判定，无需重启）: ${filePath}`)
     return
   }
   const after = lstatSync(filePath, { throwIfNoEntry: false })
@@ -454,11 +616,12 @@ function writeInternal(filePath: string, file: ProviderInstancesFile): void {
  */
 function readForWrite(filePath: string): ProviderInstance[] {
   const read = readInstancesFile(filePath)
-  if (read.problem) {
+  if (read.problem?.kind === 'unreadable') {
     throw new Error(`provider-instances.json 不可读，拒绝写入（${read.problem.reason}；该路径原样保留。恢复：${read.problem.recovery}）: ${filePath}`)
   }
   if (read.corrupted) {
-    throw new Error(`provider-instances.json 损坏，拒绝写入（原文件原位保留，修复后重试）: ${filePath}`)
+    const problem = read.problem ?? { reason: '内容不是合法的实例文件', recovery: '修复后重试' }
+    throw new Error(`provider-instances.json 损坏，拒绝写入（${problem.reason}；原文件原位保留。恢复：${problem.recovery}）: ${filePath}`)
   }
   return read.instances
 }
@@ -466,8 +629,10 @@ function readForWrite(filePath: string): ProviderInstance[] {
 /** provider-instances.json 的唯一读写者。所有写入必须经实例方法（RMW 锁内）。 */
 export class ProviderInstancesStore {
   constructor(private readonly filePath: string) {
-    // 构造 = 本文件唯一写方的启动钩子：先回收上一进程写中途崩溃残留的 tmp，再对外提供读写
+    // 构造 = 本文件唯一写方的启动钩子：先回收上一进程写中途崩溃残留的 tmp，再对外提供读写。
+    // 两个原子写文件各回收自己的 tmp 家族：实例文件（含明文凭据）与删除中断登记（不含凭据）
     sweepStaleTmpFiles(filePath)
+    sweepStaleTmpFiles(deletePendingPath(filePath), false)
   }
 
   /**
@@ -495,6 +660,18 @@ export class ProviderInstancesStore {
   }
 
   /**
+   * 同步查降级态的定位信息（设置页损坏提示的数据源；无状态纯查询，每次读盘重判）：路径 +
+   * 原因 + 恢复指引，正常态 = null。与 isCorruptedSync 是同一次判定的两个投影——提示只在
+   * 降级态出现，定位到的判定与同一时刻的降级告警同源（warnCorrupt / unreadableRead 同一收口）。
+   * 原因只含定位信息（条目下标 + 字段名 + 判定，或 OS 错误码），不含条目值——文件含明文
+   * api key，提示文本会进设置页 DOM。
+   */
+  corruptionSync(): ProviderInstancesCorruption | null {
+    const problem = readInstancesFile(this.filePath).problem
+    return problem === undefined ? null : { path: this.filePath, ...problem }
+  }
+
+  /**
    * RMW 新增实例（创建编排的唯一落盘点）。id 重复拒绝（写侧防线 R2：自动判定生成使
    * 撞名结构性不可达，此处纵深防御——拒绝时零文件变更）。
    */
@@ -511,20 +688,24 @@ export class ProviderInstancesStore {
 
   /**
    * RMW 新增实例，id 在锁内判定（创建编排的落盘点）：占用集 = 锁内重读的实例 id ∪
-   * externalOccupied（与实例文件无写序关系的只读源：auth.json keys / models.json keys）。
-   * assign 在锁内按占用集生成带最终 id 的实例，返回实际落盘的 id。
+   * externalOccupied——实例文件之外的两只读源（auth.json keys / models.json keys）的读法，
+   * 同样在锁内取值。assign 在锁内按占用集生成带最终 id 的实例，返回实际落盘的 id。
    * 为什么占用判定必须在锁内：判定在锁外、落盘在锁内时，同一内置 provider 的两次添加
    * 交叠会各自判出同一个 id——后到者以「已存在同 id 实例」被拒，而不是顺延到下一序号
-   * （R2「自动判定生成使撞名结构性不可达」被时序击穿）。同 id 拒绝保留为纵深防御
+   * （R2「自动判定生成使撞名结构性不可达」被时序击穿）。
+   * 为什么外部源也在锁内读：占用是跨文件的身份预留。通用写通道（setProvider / 导入）往
+   * auth.json 写同 id 条目之前同样要进这把锁（runIfIdNotInstance）；外部源若在锁外读，
+   * 「通用写入已落 auth.json → 创建才进锁」的次序下创建拿到的是旧快照，仍判 base id 未占用
+   * ——两个文件各留一条同 id 记录，auth.json 那条遮蔽实例凭据。同 id 拒绝保留为纵深防御
    * （assign 无视占用集时兜底），拒绝时零文件变更。
    */
   async addWithId(
-    externalOccupied: readonly string[],
+    externalOccupied: () => Iterable<string>,
     assign: (occupied: ReadonlySet<string>) => ProviderInstance,
   ): Promise<string> {
     return withFileLock(this.filePath, async () => {
       const instances = readForWrite(this.filePath)
-      const occupied = new Set<string>([...instances.map(i => i.id), ...externalOccupied])
+      const occupied = new Set<string>([...instances.map(i => i.id), ...externalOccupied()])
       const instance = assign(occupied)
       if (instances.some(i => i.id === instance.id)) {
         throw new Error(`provider-instances.json 已存在同 id 实例: ${instance.id}`)
@@ -533,6 +714,34 @@ export class ProviderInstancesStore {
       writeInternal(this.filePath, { version: 1, instances })
       return instance.id
     })
+  }
+
+  /**
+   * 通用写通道的占用裁决（开关表 R8「占用是双向的」的落盘点）：实例文件写锁内重读实例
+   * 清单，id 已被实例占用 → 抛 instance_id_occupied（零落盘）；未占用 → 在同一临界区内
+   * 执行 write（调用方的 auth.json 写入）。消费方 = ConfigService 交给 setProvider / 导入 /
+   * 远程同步的凭据写通道。
+   * 为什么占着实例文件锁写 auth.json：实例清单与 auth.json 的写方各自只在文件锁内看自己
+   * 那一份，入口处的一次快检与随后的落盘之间另一方的创建可以插入（首实例 id = base id：
+   * 通用保存通过了快检，实例创建同时落盘，auth.json 条目随后写入并遮蔽实例凭据）。两边的
+   * 「读对方 + 写自己」同在一把锁内后，两种先后次序各只有一个结局——通用写入先落：创建在
+   * 锁内（addWithId）读到 auth.json 占用、顺延到下一序号；创建先落：通用写入在这里被拒。
+   * 锁内读的是读侧降级视图（损坏 / 不可读 = 空实例集，与入口快检同口径）：实例文件损坏
+   * 不连带拦截与之无关的 provider 保存。加锁不物化实例文件（无实例文件时不产生文件，同
+   * remove）。write 内不得再碰实例文件——锁不可重入（嵌套取锁 ELOCKED）；auth.json 自身的
+   * 文件锁在 write 内获取，锁序恒为「实例文件 → auth.json」，反向嵌套的路径不存在。
+   */
+  async runIfIdNotInstance<T>(providerId: string, write: () => Promise<T>): Promise<T> {
+    return withFileLockAsync(
+      this.filePath,
+      { ensure: () => {}, logTag: 'provider-instances-store' },
+      async () => {
+        if (readInstancesFile(this.filePath).instances.some(instance => instance.id === providerId)) {
+          throw instanceIdOccupiedError(providerId)
+        }
+        return write()
+      },
+    )
   }
 
   /**
@@ -580,5 +789,29 @@ export class ProviderInstancesStore {
       writeInternal(this.filePath, { version: 1, instances: remaining })
     })
     return removed
+  }
+
+  /**
+   * 读删除中断登记（启动期续删的扫描入口）。无状态查询、每次读盘（ADR-0122 同步查询原则）；
+   * 文件缺失 / 不可读 / 损坏均为空数组（不可读与损坏带告警，见 readDeletePending）。
+   */
+  listInterruptedDeletes(): InterruptedDeleteRecord[] {
+    return readDeletePending(deletePendingPath(this.filePath))
+  }
+
+  /**
+   * 登记一条删除中断（同 id 覆盖）。失败只告警不上抛——调用点在删除链的 catch 内，
+   * 上抛会盖住原始错误；进程内登记不依赖本次落盘。
+   */
+  recordInterruptedDelete(record: InterruptedDeleteRecord): void {
+    const path = deletePendingPath(this.filePath)
+    const records = readDeletePending(path).filter(existing => existing.id !== record.id)
+    writeDeletePending(path, [...records, record])
+  }
+
+  /** 清除一条删除中断登记（续删完成 / 中断态了结）。失败只告警不上抛（理由同上）。 */
+  clearInterruptedDelete(id: string): void {
+    const path = deletePendingPath(this.filePath)
+    writeDeletePending(path, readDeletePending(path).filter(record => record.id !== id))
   }
 }

@@ -2803,6 +2803,23 @@ export interface PlanStateView {
   resumeHint?: 'resubmit'
 }
 
+/**
+ * provider-instances.json 降级态的定位信息（config.providers 帧的 instancesCorruption）。
+ * 数据源 = runtime ProviderInstancesStore 的同步查询，与同一时刻的降级告警同一次判定。
+ * 原因只含定位信息（条目下标 + 字段名 + 判定，或 OS 错误码），不含条目值——文件含明文
+ * api key，这段文本会进设置页 DOM。
+ */
+export interface ProviderInstancesCorruption {
+  /** 实例文件完整路径（设置页展示并可复制）。 */
+  path: string
+  /** corrupt = 读到了内容但不是合法实例文件；unreadable = 路读不了（非常规文件 / 读报错）。 */
+  kind: 'corrupt' | 'unreadable'
+  /** 原因陈述。 */
+  reason: string
+  /** 恢复指引（用户可执行的动作）。 */
+  recovery: string
+}
+
 export interface ServerMessageMapBase {
   // ── sendInitialState 推送 / domain 订阅（精确）──
   // corrupted = models.json 损坏降级态（原位文件已隔离为 .corrupt-* 副本，providers 为
@@ -2813,7 +2830,16 @@ export interface ServerMessageMapBase {
   // 已隔离为 .corrupt-* 副本、提示可找回；instancesCorrupted = 实例文件含明文凭据，
   // 原位保留（不清空不 rename 不隔离）、提示原位修复；不可读时内置 provider 行照常下发，
   // 只是实例行缺席（docs/provider-instances/api.md）。
-  'config.providers': { providers: ProviderInfo[]; scopedModels?: string[]; corrupted?: boolean; instancesCorrupted?: boolean }
+  // instancesCorruption = 降级态的定位信息（文件路径 + 原因 + 恢复指引），只在
+  // instancesCorrupted 置位时出现——设置页提示据此告诉用户改哪个文件、哪里不对、怎么恢复；
+  // 缺席 = 正常态（旧 runtime 不下发时设置页回落不带定位的通用文案）。
+  'config.providers': {
+    providers: ProviderInfo[]
+    scopedModels?: string[]
+    corrupted?: boolean
+    instancesCorrupted?: boolean
+    instancesCorruption?: ProviderInstancesCorruption
+  }
   // refreshed = 远程目录协商完成的 provider（304/404 也算完成）；failed 携带原因。
   // corrupt（RT-7#8）= 读到的损坏缓存源（'own' 自刷缓存 / 'pi' pi models-store，损坏
   // fail-safe 回退空 entries 后单独回传，不折叠进「从未见过」）；persistFailed = 本次

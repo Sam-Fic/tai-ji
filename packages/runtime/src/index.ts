@@ -1926,6 +1926,15 @@ async function main(): Promise<void> {
     // S-9：legacy provider 迁移完成后触发镜像重跑——迁移写入的配置不在启动同步快照内，
     // 不触发则副本陈旧至下次 mutation/重启。与 settings 域共用上方同一实例（串行化队列）。
     zcodeProviderMirrorSync,
+    // provider-instances 设计「删除中断」：上一进程里中断的实例删除按恢复记录续删（序列位置与
+    // 镜像重跑见 startup-background-init 步骤 ①b）。续删清掉了 auth.json 残留条目等 provider
+    // 状态：listen 后已拉过 provider 列表的 renderer 视图里还带残留行，补一次列表广播
+    // （删除链步骤 ⑧ 在 RPC handler 层，启动期没有 handler 可依托）。
+    resumeInterruptedInstanceDeletes: async () => {
+      const report = await configService.resumeInterruptedInstanceDeletes()
+      if (report.resumed.length > 0) server.broadcastProviderList()
+      return report
+    },
   })
 
   // ── remote-config 启动拉取（延迟 30s 单次）────────────────────────

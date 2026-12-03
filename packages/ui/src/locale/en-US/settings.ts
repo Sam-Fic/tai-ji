@@ -235,8 +235,16 @@ export default {
     // provider-instances design: instance badge (instanceOf visible; {base} = base display name)
     instanceBadge: '{base} instance',
     // provider-instances design R6 fail-visible: instance store corrupted degraded state
-    // (file kept in place, hint in-place repair; distinct from corrupted's quarantine semantics)
-    instancesCorrupted: 'Instance storage is unavailable (file corrupted or unreadable): provider-instances.json is kept in place (not quarantined). Repair the file or its permissions and restart the app to recover; instances stay hidden until then, built-in providers are unaffected.',
+    // (file kept in place, hint in-place repair; distinct from corrupted's quarantine semantics).
+    // No restart is promised or required: the runtime re-reads the file on every check, so
+    // recovering is a matter of fixing the file and reopening Settings (the runtime sends the
+    // recovery guidance together with the file location).
+    instancesCorrupted: 'Instance storage is unavailable (file corrupted or unreadable): provider-instances.json is kept in place (not quarantined); instances stay hidden until it is repaired, built-in providers are unaffected.',
+    // Degraded-state location details (sent by the runtime): copyable file path; reason and recovery are the runtime's own wording
+    instancesCorruptionReason: 'Reason: {reason}',
+    instancesCorruptionRecovery: 'Recovery: {recovery}',
+    instancesCopyPath: 'Copy path',
+    instancesPathCopied: 'Path copied',
     // provider-instances design K1 ("takes effect on next session load + stated in Settings"): instance changes do not reach open sessions
     instanceNextSessionHint: 'Adding, editing, enabling or disabling an instance takes effect when the next session loads; already open sessions need a new session to use the new instance models.',
     // provider-instances design R8: the QuickSetup OAuth / env-detect branch writes auth.json; blocked up front when the channel id is occupied by an instance

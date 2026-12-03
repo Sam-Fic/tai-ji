@@ -17,7 +17,7 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 
 | RPC（新增，命名待 D3 对齐协议命名惯例） | 语义 | 失败语义 |
 |---|---|---|
-| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；判定与落盘同在实例文件写锁内（实例清单在锁内重读，auth.json / models.json 两源在锁外读取；删除在途的 id 视为已占用）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2 / R10 / R12）；入参校验失败同样拒绝不落盘（`instance_field_invalid`，见下方「入参校验与字段上界」）；写入撞锁 = ELOCKED（锁冲突即拒绝，见「存储」节） |
+| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；判定与落盘同在实例文件写锁内（三源均在锁内取值；删除在途的 id 与恢复记录里尚未续删的 id 视为已占用）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2 / R10 / R12）；入参校验失败同样拒绝不落盘（`instance_field_invalid`，见下方「入参校验与字段上界」）；写入撞锁 = ELOCKED（锁冲突即拒绝，见「存储」节） |
 | config.providerInstances.update | 更新实例字段（name/baseUrl/headers/apiKey）；凭据形态校验拒绝 `!` 前缀（开关表 R12）；id / instanceOf 不可变——payload 携带即拒绝；apiKey / baseUrl 传空白串 = 清除（删键，不落空串）；调用方 = 设置页实例行的展开编辑体（实例行与内置 provider 行同样可编辑，保存走本 RPC 而非 config.setProvider） | 校验失败不落盘（含入参校验失败，同下）；目标不存在 `instance_not_found` |
 | config.providerInstances.delete | 删除实例（触发删除链编排，见「挂点」前删除链清单） | 单点编排，失败 fail-visible |
 | config.providerInstances.setEnabled | 启停（写 enabled 字段，注册层过滤）；停用的是 default 承载实例时显式重选默认模型（候选 = 其余启用 provider，含启用的兄弟实例，有凭据者优先），成功回执随 `config.defaults` 广播新默认 | 不删定义与凭据；目标不存在 `instance_not_found` |
@@ -26,6 +26,13 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 `instance_id_occupied`、零文件变更——通用通道按 id 往 auth.json / models.json 写同 id 条目，pi 侧 stored
 凭据优先于实例注册参数，实例文件里的原 key 会静默失效而列表仍显示该实例已连接（显示 ≠ 生效）。实例字段
 改经 `config.providerInstances.update`。设置页同 id 走通用添加流（OAuth 分支）时前置拦截并提示该 id 已被实例占用。
+
+入口快检之外，凭据写通道在落盘前还有一道锁内裁决（`ProviderInstancesStore.runIfIdNotInstance`）：`setProvider`、
+远程目录同步、provider 导入经 ConfigService 拿到的凭据写通道，都先在实例文件写锁内重读实例清单，id 已被
+实例占用即以同一错误码拒绝、auth.json 零写入。为什么要两道：入口快检与凭据落盘之间有 await 窗口，实例创建
+可以插入（首实例 id = base id），快检通过后 auth.json 条目照样写入并遮蔽实例凭据。创建的占用判定
+（`store.addWithId`）与这道裁决同在一把锁内——两边的「读对方 + 写自己」互斥后，通用写入先落则创建顺延到
+下一序号，创建先落则通用写入被拒，两个文件不会各留一条同 id 记录。
 
 入参校验与字段上界（runtime 编排层单点，`describeInstancePayloadProblem`；上界常量 = `INSTANCE_FIELD_LIMITS`，均在
 packages/runtime/src/services/provider-instances-service.ts）：create / update 的 payload 在运行时逐字段校验，协议 payload 类型
@@ -61,7 +68,9 @@ models.json（pi 扩展注册 config > models.json）。Key 可以从实例源�
 provider 在 preview 标 `duplicate-id`，apply 记 `skipped`（reason `duplicate`，duplicate 语义先例
 provider-importer.ts:382-383），凭据不写 auth.json、定义不写 models.json。为什么不接受撞名：首实例的 id 就是
 base id，导入凭据落 auth.json 后 pi 侧 stored 凭据独占解析，实例文件里的原 key 静默失效而列表仍显示该实例
-已连接（R8「auth.json 无 api_key 实例条目」经导入路径被击穿）。
+已连接（R8「auth.json 无 api_key 实例条目」经导入路径被击穿）。快检之后、凭据落盘之前实例才占用的，由凭据
+写通道的锁内裁决拒绝（`instance_id_occupied`）；导入链按同一语义收口——该条记 `skipped`（reason
+`duplicate`），不记 `failed`，与冲突跳过集的结果一致。
 
 provider 列表下发协议扩展（packages/shared/src/protocol.ts:2692 `config.providers` 帧消费侧扩展点）：
 
@@ -77,6 +86,13 @@ provider 列表下发协议扩展（packages/shared/src/protocol.ts:2692 `config
   不符）或不可读（路径上是非常规文件、权限不足等读错误），两者对用户是同一件事——实例行缺席、内置
   provider 行照常下发、原位修复后恢复。实现义务：字段注释写明与 corrupted
   的语义分界。设置页提示态消费（design 非功能表第 4 行存储层出口）。
+- 帧级 `instancesCorruption?: ProviderInstancesCorruption` = 降级态的定位信息，只在 `instancesCorrupted`
+  置位时随同一帧下发（`config.getProviders` reply 与 `config.providers` 广播同标）：`path`（实例文件完整
+  路径）、`kind`（`corrupt` = 读到了内容但不是合法实例文件；`unreadable` = 路读不了）、`reason`（定位到的
+  判定：非法 JSON 的解析错误 / `instances[i]` 的字段名与判定 / 文件形态或 OS 错误码）、`recovery`（恢复
+  指引）。原因只含定位信息、不含条目值——文件含明文 key，这段文本进设置页 DOM。数据源 = store 同步查询
+  `corruptionSync`，与同一时刻的降级告警出自同一次判定；旧 runtime 与只读替身不携带时设置页回落不带定位的
+  通用文案。恢复不要求重启：读侧每次读盘重新判定，修复后重开设置页即恢复，新会话按修复后的内容加载。
 
 ## 工具
 
@@ -95,6 +111,12 @@ pickEnabledDefaultModel，实例清单作为候选源注入：启用的兄弟实
 惰性兜底（findValidDefaultModel 末端的凭据优先重选）同规则：被停用实例的 id 不作候选，启用且带凭据的
 兄弟实例作候选。enabledModels 沿用既有 pattern 机制（`<id>/*`，packages/runtime/src/infra/pi/pi-enabled-models.ts:42-49、
 pattern 在 :46，上游 F1）。
+
+实例模型集的 runtime 读侧取数单点 = `getBaseVisibleModels(instanceOf)`（packages/runtime/src/services/
+provider-catalog.ts）：base 当前可见集——编译期快照 ⊕ 目录投喂 overlay；附加段 provider = 模板 ⊕ 远程元数据。
+设置页实例行与模型选择器（`listProviders` 实例行）、默认模型有效性裁定（`adjudicateInstanceDefault`）、
+zcode 镜像的附加段模型源三处取同一函数，与 pi 侧实例的 refreshModels 钩子取同一集合（G8：实例模型集 =
+base 模型集，三视图不分叉）。实例自带 `models` override 时整表覆盖该集合（存在即覆盖）。
 
 ## 存储
 
@@ -168,7 +190,15 @@ symlink；或读报错如权限不足）与损坏同一出口：读侧降级为�
 条目非对象 / 缺 id 或 instanceOf / id 含控制字符 / id 撞保留字 aggregation / 可选字段
 （name / baseUrl / apiKey / headers / authHeader / enabled）类型错（含 null）/ 实例 id 重复；
 runtime 读侧与 pi 侧实例桥同一判据（桥为字面量镜像）。宽容读：缺字段 = 默认值、未知字段忽略、
-models 非数组视同缺省；类型错不在宽容范围。
+models 非数组视同缺省；类型错不在宽容范围。开头的 UTF-8 BOM 同样不算损坏（编辑器保存 UTF-8 的常见
+默认；用户打开文件看到的是一份好 JSON，按损坏报会让人无从修起）——两侧读侧解析前剥除，文件字节不动，
+下一次经 store 写入的文件不带 BOM。
+
+旁挂的恢复记录：`<实例文件路径>.delete-pending.json`（与实例文件同目录，store 的唯一读写物，不含凭据）。
+记的是「哪些实例的删除链还欠着清理步」：被删实例 id、首实例标记、首删在步骤 1 之前预读的默认模型。删除链
+步骤 1（删记录）落盘之后、清理步开始之前写就，链尾成功即清除该条，全部清除即删除文件。读侧宽容：文件缺失 =
+无登记；损坏或不可读按无登记处理并告警（恢复动作在告警里）。它不是墓碑——登记只在清理步欠着期间存在，
+续删完成后同 id 照常可被复用。原子写 tmp 家族的崩溃残留在 store 构造期回收（与实例文件同一时点）。
 
 ## 挂点
 
@@ -178,7 +208,7 @@ catalog-bridge.ts:28-41）：
 | 挂点 | 职责边界（含降级行为） |
 |---|---|
 | 工厂期（扩展工厂函数体内，pi pending 队列 flush 于 --model 解析前，上游 F3） | 同步读 provider-instances.json → 逐实例 registerProvider(id, 注册配置 + apiKey 注入)：pi 内置实例两路力学（C1-1 D5 补核，commit 3a28c074f）——同 id 首实例省略 models 与 refreshModels（结构继承 base 动态定义），后缀实例显式携带 base 当前可见集（目录投喂 fresh 并集 ⊕ 内置快照退化）⊕ 内置目录的图像 / 分类器模型 + base 的 classify / generateImages 委托（按模型 api，凭据仍按实例 id 解析）+ refreshModels 钩子跟随；实例网关 baseUrl 逐条改写到清单模型级（同 id 首实例的网关经目录投喂桥改写其共享注册项上的清单）；附加段实例显式模型清单（模板快照⊕远程元数据）+ refreshModels 钩子；`!` 前缀（command 形态）凭据读侧拒绝——该实例不注册 + error 日志含恢复动作（开关表 R12，不执行 shell）；单条失败捕获跳过（R4 形态，开关表 R5；失败两态分断言——结构错注册期同步抛、不入注册集；凭据缺失组合错不抛、实例以 base 形态在册，C1-3）。工厂期注册是**暂定的**：pi 加载期的 registerProvider 只入 pending 队列不校验，桥此时只记「已排队」，成败到 session_start 对账才可见；文件损坏 → 全部实例跳过 + warn（R2 形态变体：不静默清空、不抛错阻断扩展加载，fail 信号走 logger error 落 appendEntry） |
-| session_start 注册对账（reconcile，catalog-bridge 既有机制） | 先对工厂期排队的实例做 bind 后的确认注册（registerProvider 此时同步校验；flush 期结构错的实例在此重试，确认失败即从已注册集剔除并撤销、error 日志含 pi 原文与恢复动作），再对「未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同 id 首实例被撤销 / 重建时通知目录投喂桥原位重灌其共享注册项上的清单（目录对账自身的已注册集仍记着该 id、会跳过）；同点触发零网络刷新（既有 provider-live-sync 加载时同步） |
+| session_start 注册对账（reconcile，catalog-bridge 既有机制） | 先对工厂期排队的实例做 bind 后的确认注册（registerProvider 此时同步校验；flush 期结构错的实例在此重试，确认失败即从已注册集剔除并撤销、error 日志含 pi 原文与恢复动作），再对「未注册的 enabled 实例」补注册——覆盖工厂期读失败的恢复路径（文件修复后无需重装扩展）；同 id 首实例被撤销 / 重建时通知目录投喂桥原位重灌其共享注册项上的清单（目录对账自身的已注册集仍记着该 id、会跳过）；同点触发零网络刷新（既有 provider-live-sync 加载时同步）；文件损坏 / 不可读时期望集为空——差集语义撤销全部已注册实例并记 error（工厂期对损坏文件跳过注册，对账不保留上一份注册集）：与 runtime 读侧同一裁决（R6：损坏 = 实例整体不可见），修复后下次会话加载重灌 |
 | refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集，含图像 / 分类器模型，逐条带实例网关）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
 
 路径推导与 fail-safe：读侧入口判 `TAIJI_AGENT_DATA_DIR`（R1 形态：无该变量 = 原生 pi 用户 → 零文件访问、
@@ -215,14 +245,20 @@ catalog-bridge.ts:28-41）：
 extras。链尾（成功）登记清除，该 id 恢复可被后续创建复用（无墓碑语义不变）；步骤 1 之前失败（记录未删）
 同样清除，重试是一次全新删除。
 
-删除中断：步骤 1 已落盘、其后的清理步抛错（如 providers.json 写锁冲突 ELOCKED）。此时实例行已从列表消失，
-残留（视失败步次：auth.json 条目 / extras / 白名单 pattern / scopedModels / 未重选的 default）只能靠再跑一次
-清理步收回——中断态登记保留（删除仍在途，该 id 继续对创建视为已占用），再收到同 id 的删除请求时从步骤 2
-起续删剩余清理步并返回 `removed: true`（各清理步按 id 寻址且幂等，重跑即补齐；步骤 6 沿用首删在步骤 1
-之前预读的 default 作判定基准），不返回 `removed: false`——那是「无此实例」的幂等空回，会把残留永久化。
-重试仍失败则中断态保留，可再次重试；同 id 的并发删除 / 并发重试合并为同一次链。中断态只在 runtime 进程内
-登记、不落盘（无墓碑，schema 不动）：中断后进程退出的残留不在恢复范围——调用方已收到错误（失败
-fail-visible）。
+删除中断：步骤 1 已落盘、其后的清理步没有跑完（抛错，如 providers.json 写锁冲突 ELOCKED；或链尾之前进程
+被杀）。此时实例行已从列表消失，残留（视失败步次：auth.json 条目 / extras / 白名单 pattern / scopedModels /
+未重选的 default）只能靠再跑一次清理步收回。中断登记在步骤 1 落盘之后、清理步开始之前写就——runtime
+进程内一份，同时落盘到恢复记录（「存储」节的旁挂文件）；它陈述的是「清理步欠着」这个事实，不区分欠因。
+中断态保留期间该 id 继续对创建视为已占用，再收到同 id 的删除请求时从步骤 2 起续删剩余清理步并返回
+`removed: true`（各清理步按 id 寻址且幂等，重跑即补齐；步骤 6 沿用首删在步骤 1 之前预读的 default 作判定
+基准），不返回 `removed: false`——那是「无此实例」的幂等空回，会把残留永久化。重试仍失败则中断态保留，
+可再次重试；同 id 的并发删除 / 并发重试合并为同一次链。
+
+启动期续删：runtime 启动后的后台初始化序列（provider 迁移之后、其余步骤之前；不定时轮询，只在启动这一个
+事件点扫描）读恢复记录，逐条串行续删。链尾成功即清除该条登记；有续删完成则重跑 zcode 镜像同步并广播一次
+provider 列表（步骤 7、8 在 RPC handler 层，启动期由组合根补做）。单条失败不上抛——登记保留、下次启动
+再试，runtime 日志告警带实例 id 与原因。登记指向的 id 现为现存实例（中断后有人手工写回同 id）时不自动
+续删，留待该实例被显式删除时整链一并了结。
 
 模型注册侧撤销：unregisterProvider 同步生效（上游 F3，@pi/dist/core/model-runtime.js:675-681）——pi 侧无文件残留可清，
 实例删除的 pi 面收敛 = 下次会话加载不再注册（运行中 session 至下次加载，R11 快照语义）。
