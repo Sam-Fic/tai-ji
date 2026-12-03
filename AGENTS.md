@@ -74,7 +74,7 @@ bash scripts/validate-runtime-bundle.sh    # runtime bundle 深度验证
 
 ## 前端调试（Playwright 连 dev app）
 
-`pnpm dev` 走 `apps/electron/scripts/dev-instance.mjs` 装配器（C-dev-01）：按 worktree 名 hash 稳定派生端口（Vite/CDP/runtime 段）与数据目录 `~/.taiji-dev/instances/<worktree>/`（`main.ts` dev 分支受控采信该实例目录，解析纯函数 = `apps/electron/main/utils/dev-data-dir.ts`；首启从只读模板 `~/.taiji-dev.template/` 白名单种子）。同 worktree 同时只能跑一个实例（Vite strictPort，第二个静默失败加载旧代码）。runtime 改动不热重载（tsx 非 watch），改 runtime 源码必须重启 `pnpm dev`；renderer 走 vite HMR。**staged 引擎副本 dev 恒重建 [F7]**：dev 的 subagent 引擎加载 gitignored 产物 `apps/electron/resources/engines/<id>/index.js`（extensions 走源码但引擎没有 dev/build 分流），`pnpm dev` 启动链已前置 `bundle-extensions.mjs` 重建，改 subagent CLI 源码后重启 dev 即生效；绕过 dev 链直接起 Electron 时须手动 `node scripts/bundle-extensions.mjs`。
+`pnpm dev` 走 `apps/electron/scripts/dev-instance.mjs` 装配器（C-dev-01）：按 worktree 名 hash 稳定派生端口（Vite/CDP/runtime 段）与数据目录 `~/.taiji-dev/instances/<worktree>/`（`main.ts` dev 分支受控采信该实例目录，解析纯函数 = `apps/electron/main/utils/dev-data-dir.ts`；首启从只读模板 `~/.taiji-dev.template/` 白名单种子）。同 worktree 同时只能跑一个实例（Vite strictPort；装配器启动前预检派生 vite 端口，被外来进程占用即 fail-fast 并报占用 PID 与恢复动作，不再静默加载占用者的页面）。runtime 改动不热重载（tsx 非 watch），改 runtime 源码必须重启 `pnpm dev`；renderer 走 vite HMR。**staged 引擎副本 dev 恒重建 [F7]**：dev 的 subagent 引擎加载 gitignored 产物 `apps/electron/resources/engines/<id>/index.js`（extensions 走源码但引擎没有 dev/build 分流），`pnpm dev` 启动链已前置 `bundle-extensions.mjs` 重建，改 subagent CLI 源码后重启 dev 即生效；绕过 dev 链直接起 Electron 时须手动 `node scripts/bundle-extensions.mjs`。
 
 **AI agent 真机验收一律走 verify-taiji 技能（唯一入口：`.agents/skills/verify-taiji/SKILL.md`）**——后台启动（`TAIJI_DEV_BACKGROUND=1` 不抢焦点）、doctor 五项体检与 CDP 实例核对（防连错实例看旧代码）、faux LLM 装配（凭证无关零 token 驱动对话）与 mock pi 文件级置换、`--fresh`/`--data-dir` 隔离用法、同 worktree 多验收窗共用实例编排、证据三件套与按 PID 清理收尾；按功能的验收剧本在 `features/`（新建任务 / 多会话管理 / 对话流式 / provider 设置 / 提问表单）。
 
@@ -100,7 +100,7 @@ bash scripts/validate-runtime-bundle.sh    # runtime bundle 深度验证
 
 **workspace / git**：
 
-10. **Worktree 创建必须走 `git-cwt`**（自动 pnpm install + Electron dist 缓存 symlink）；Vite `strictPort: true`，1420 被占则静默失败加载旧代码——`lsof -i :1420 -P` 确认端口归属
+10. **Worktree 创建必须走 `git-cwt`**（自动 pnpm install + Electron dist 缓存 symlink）；Vite `strictPort: true`；dev 装配器启动前预检派生 vite 端口，被外来进程占用即 fail-fast（报占用 PID/命令行与恢复动作，不再静默加载旧代码）——`lsof -i :<port> -P` 确认端口归属
 11. **Bare repo 模式**：唯一 remote = `github`（GitHub，push 用 `git push github HEAD:fix-xxx`）；所有 worktree 共享 `.bare` 的 refs——merge skill 发布后本地 main 即 GitHub 最新，兄弟分支纳入 main 直接 `git merge main`（纯本地，勿经 remote 绕行）；workspace root 不是 git repo，`gh` 命令带 `--repo zhushanwen321/tai-ji`；merge 脚本无 main worktree 时用 `git --git-dir` 指向 `.bare`，版本 bump push 用 `HEAD:refs/heads/main`
 
 **架构机制**：

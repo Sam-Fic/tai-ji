@@ -29,7 +29,9 @@ import {
   isRuntimeStateEntry,
   isWithinDevDataParent,
   piStageVersionMismatch,
+  portListeners,
   resolveCustomDataDir,
+  vitePortOccupiedMessage,
 } from '../dev-instance-lib.mjs'
 
 const fixtures = []
@@ -103,8 +105,37 @@ describe('deriveParams 端口派生', () => {  it('fnv1a 稳定且 32bit 无符�
   })
 })
 
-// ── env 装配 ──────────────────────────────────────────────────────────
+// ── vite 端口预检 ────────────────────────────────────────────────────
 
+describe('vite 端口预检（portListeners / vitePortOccupiedMessage）', () => {
+  it('portListeners 映射 lsof PID 与命令行（io 注入，不触真实端口）', () => {
+    const ls = portListeners(1639, {
+      owners: () => ['123', '456'],
+      cmdOf: (pid) => (pid === '123' ? 'node vite' : ''),
+    })
+    expect(ls).toEqual([
+      { pid: '123', cmd: 'node vite' },
+      { pid: '456', cmd: '' },
+    ])
+  })
+
+  it('无占用或端口 0 → 空数组（放行启动）', () => {
+    expect(portListeners(0)).toEqual([])
+    expect(portListeners(1500, { owners: () => [] })).toEqual([])
+  })
+
+  it('占用报错文案含端口、PID、命令行截断与恢复动作（不整段透传超长命令行）', () => {
+    const msg = vitePortOccupiedMessage(1639, [{ pid: '999', cmd: `${'x'.repeat(200)} --evil` }])
+    expect(msg).toContain('1639')
+    expect(msg).toContain('PID 999')
+    expect(msg).toContain('恢复动作')
+    expect(msg).toContain('--name')
+    expect(msg).toContain('不要杀他人进程')
+    expect(msg).not.toContain('--evil')
+  })
+})
+
+// ── env 装配 ──────────────────────────────────────────────────────────
 describe('buildDevEnv 泄漏剥除与统一注入', () => {
   it('剥除 MANDATORY 泄漏清单（ELECTRON_RUN_AS_NODE）', () => {
     const base = {
