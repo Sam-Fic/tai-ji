@@ -46,6 +46,7 @@ import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { truncateCommand } from "./background/command-display.ts";
+import { redactSecrets } from "./background/redact.ts";
 import { attachExitWatch } from "./background/exit-watch.ts";
 import { emitPendingRegister } from "./background/notify.ts";
 import {
@@ -139,7 +140,9 @@ function startBackgroundAndReply(
 	}
 	const { task } = spawned;
 	const lines = [
-		`Background task started: ${truncateCommand(task.command)}`,
+		// F09-1：回执是模型可见面——命令原文落 cmd.sh/registry（取证需要，见 redact.ts
+		// 文件头），但回显前脱敏，凭据不进模型上下文
+		`Background task started: ${redactSecrets(truncateCommand(task.command))}`,
 		`task_id: ${task.taskId}  pid: ${task.pid}`,
 		`Output file: ${task.outputFile}`,
 		...extraNotes,

@@ -60,6 +60,7 @@ import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { flattenToSingleLine, truncateCommand } from "./command-display.ts";
+import { redactSecrets } from "./redact.ts";
 import type { BackgroundTask, BackgroundTaskEndReason } from "./types.ts";
 
 const logger = getLogger("base-tool-enhance");
@@ -130,7 +131,7 @@ export function toPendingReason(
 export function emitPendingRegister(task: BackgroundTask): void {
 	const pi = currentPi;
 	if (pi === undefined) return;
-	const name = truncateCommand(task.command);
+	const name = redactSecrets(truncateCommand(task.command));
 	try {
 		pi.events.emit("pending:register", { id: task.taskId, type: "bash", name });
 	} catch (err) {
@@ -307,7 +308,7 @@ export type NotificationTaskLike = Pick<
  */
 export function buildNotificationContent(task: NotificationTaskLike): string {
 	const duration = formatDurationMs(task.durationMs ?? 0);
-	const command = truncateCommand(task.command);
+	const command = redactSecrets(truncateCommand(task.command));
 	let head: string;
 	if (task.reason === "timeout") {
 		head = `[background-bash] ${task.taskId} timed out (${duration}): ${command}`;
@@ -322,7 +323,8 @@ export function buildNotificationContent(task: NotificationTaskLike): string {
 	if (task.tailSummary !== undefined && task.tailSummary.length > 0) {
 		// C04-F2：输出 tail 原文压平——Last lines 行是单行协议文案，tail 多行原文不压平
 		// 时命令输出可拆行混排伪造协议行（与 spawn 返回文本的命令压平同一防线）
-		lines.push(`Last lines: ${flattenToSingleLine(task.tailSummary)}`);
+		// F09-1：压平后过脱敏——registry 的 tailSummary 仍是原文（取证源），只遮通知面
+		lines.push(`Last lines: ${redactSecrets(flattenToSingleLine(task.tailSummary))}`);
 	}
 	lines.push(`Full output: ${task.outputFile}; use bash_output {task_id:"${task.taskId}"} for details.`);
 	return lines.join("\n");
@@ -364,7 +366,9 @@ export interface BackgroundBashDetails {
 export function buildNotifyDetails(task: NotificationTaskLike): BackgroundBashDetails {
 	return {
 		taskId: task.taskId,
-		command: task.command,
+		// F09-1：details 经 event-adapter → reducer → GUI 悬停详情渲染（用户可见面），
+		// 与 content 同行业须脱敏；registry 原文不受影响
+		command: redactSecrets(task.command),
 		durationMs: task.durationMs ?? 0,
 		endReason: task.reason === "timeout" ? "timeout" : "natural",
 		exitCode: task.exitCode ?? null,
@@ -384,7 +388,7 @@ export function buildNotifyDetails(task: NotificationTaskLike): BackgroundBashDe
  * （orphaned 的 durationMs 含属主死后滞留时长，展示误导）；不谎报完成/失败。
  */
 export function buildTerminatedNotificationLine(task: Pick<NotificationTaskLike, "taskId" | "command" | "outputFile">): string {
-	const command = truncateCommand(task.command);
+	const command = redactSecrets(truncateCommand(task.command));
 	return `[background-bash] ${task.taskId} was terminated when the session went down (exit code unknown): ${command}. Output file: ${task.outputFile}; use bash_output to check the output before rerunning.`;
 }
 

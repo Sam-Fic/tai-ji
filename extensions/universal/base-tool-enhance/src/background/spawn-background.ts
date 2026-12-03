@@ -24,6 +24,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { truncateCommand } from "./command-display.ts";
 import { attachExitCollector } from "./exit-collector.ts";
 import { emitPendingRegister } from "./notify.ts";
+import { redactSecrets } from "./redact.ts";
 import { getRegistryPath, taskToRegistryEntry, writeRegistryEntry } from "./registry.ts";
 import { countActiveTasks, markKillingIntent, oldestActiveTask, registerSpawnedTask } from "./task-store.ts";
 import type { BackgroundTask } from "./types.ts";
@@ -129,7 +130,7 @@ export function spawnBackgroundTask(opts: SpawnBackgroundOptions): SpawnBackgrou
 				"Fix maxConcurrentBackground in the base-tool-enhance config.",
 			};
 		}
-		const cmd = truncateCommand(oldest.command);
+		const cmd = redactSecrets(truncateCommand(oldest.command));
 		return {
 			ok: false,
 			error:

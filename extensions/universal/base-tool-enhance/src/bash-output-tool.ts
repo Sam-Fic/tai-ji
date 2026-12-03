@@ -18,6 +18,7 @@ import { readOutputTail } from "@zhushanwen/extension-protocol/background-task";
 import { Type } from "typebox";
 
 import { truncateCommand } from "./background/command-display.ts";
+import { redactSecrets } from "./background/redact.ts";
 import { TAIL_MAX_BYTES, TAIL_MAX_LINES } from "./background/output-tail.ts";
 import { getRegistryPath, readRegistry, resolveTaijiDataDir } from "./background/registry.ts";
 import { getAllTasks } from "./background/task-store.ts";
@@ -40,11 +41,11 @@ const BASH_OUTPUT_DESCRIPTION = [
 	"Omit task_id to list known background tasks (process-wide; may include tasks started under earlier sessions).",
 ].join("\n");
 
-/** list 视图条目（command 前 80 字符截断，同内置 list 口径）。 */
+/** list 视图条目（command 前 80 字符截断，同内置 list 口径；回显前脱敏——见 redact.ts 文件头）。 */
 function toListRow(source: BackgroundTask | RegistryEntry) {
 	return {
 		task_id: source.taskId,
-		command: truncateCommand(source.command),
+		command: redactSecrets(truncateCommand(source.command)),
 		state: source.state,
 		...(source.exitCode !== undefined ? { exitCode: source.exitCode } : {}),
 		...(source.reason !== undefined ? { reason: source.reason } : {}),
@@ -102,7 +103,8 @@ function taskDetailText(task: BackgroundTask | RegistryEntry): string {
 		...(task.reason !== undefined ? { reason: task.reason } : {}),
 		startedAt: task.startedAt,
 		...(task.durationMs !== undefined ? { durationMs: task.durationMs } : {}),
-		output: tail?.text ?? "<lost>",
+		// F09-1：output 是回显面（详情视图）——.log 原文不动（取证源），只在此遮蔽
+		output: redactSecrets(tail?.text ?? "<lost>"),
 		truncated: tail?.truncated ?? false,
 		outputFile: task.outputFile,
 	};
