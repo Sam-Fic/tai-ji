@@ -33,13 +33,15 @@
  *   --side pr-cr-fix  → base = main（--base 可覆盖）——累积
  *
  * 用法：node scripts/quality-gates.mjs [--side dev-merge|pr-cr-fix] [--base <ref>] [--json]
- * 退出码：0 = 全绿；1 = 有 FAIL（typecheck / coverage / 盲区判定 / metrics fail 档）；
- *         2 = 用法/环境错误（py 实体缺失、base 无法解析、py 工具错误）
+ * 退出码：0 = 全绿；1 = 有 FAIL（typecheck / coverage / 盲区判定 / metrics fail 档 / test-growth）；
+ *         2 = 用法/环境错误（py 实体缺失、base 无法解析、py 工具错误、test-growth 用法/环境错误）
  *
  * 门清单：1 typecheck×5 / 2 coverage-gate / 3 机器盲区 / 4 metrics-gate /
- * 5 test-suite（快速守卫测试族，scripts/test-suites.mjs 单一登记，恒跑不分 side）
+ * 5 test-suite（快速守卫测试族，scripts/test-suites.mjs 单一登记，恒跑不分 side）/
+ * 6 test-growth（增长快照门，仅 --side dev-merge：L4' 测试耗时防劣化，标定口径绑本机，
+ * pr-cr-fix 累积口径与 CI runner 不在标定域，test-growth-gate.mjs 承载）
  *
- * --only <组,组>：只跑指定门组（typecheck / coverage / metrics / test；缺省全跑）。
+ * --only <组,组>：只跑指定门组（typecheck / coverage / metrics / test / test-growth；缺省全跑）。
  * 排除 coverage+metrics 时不做 py 实体检查、不解析 base（merge 阶段 1 的 pre-merge-check
  * 以 --only typecheck,test 调用——类型检查与守卫族的完整单测覆盖由阶段 2 的 PR CI 等待承担）。
  */
@@ -52,6 +54,7 @@ import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { skillDataDir } from './skill-data-dir.mjs'
 import { SUITES } from './test-suites.mjs'
+import { STATUS_RE } from './test-growth-gate.mjs'
 
 const PY_REL_DIR = join('.agents', 'skills', 'pr-cr-fix', 'scripts')
 const COVERAGE_PY = 'coverage-gate.py'
@@ -81,7 +84,7 @@ function usageError(msg) {
   return err
 }
 
-const ONLY_GROUPS = ['typecheck', 'coverage', 'metrics', 'test']
+const ONLY_GROUPS = ['typecheck', 'coverage', 'metrics', 'test', 'test-growth']
 
 export function parseGateArgs(argv) {
   const out = { side: 'pr-cr-fix', base: null, json: false, only: null }
@@ -648,6 +651,8 @@ function prepareRun(deps, args) {
   const groups = args.only ?? null
   const on = (g) => groups === null || groups.includes(g)
   const needsPy = on('coverage') || on('metrics')
+  // 增长快照门仅 dev-merge 侧执行（L4' 标定口径绑本机，pr-cr-fix 累积口径与 CI 不套用）
+  const onGrowth = side === 'dev-merge' && on('test-growth')
 
   // fail-fast：py 实体缺失在跑任何门之前报错（不静默跳过、也不白跑重型 typecheck）；
   // --only 排除 py 门时不检查（merge 阶段 1 的 typecheck,test 调用不应因 .agents 缺 py 而阻断）
@@ -671,11 +676,11 @@ function prepareRun(deps, args) {
     }
   }
 
-  // base 只被 py 门（coverage/metrics）消费；--only 排除 py 门时无需解析（也避免
-  // 在与 base 无关的环境因 ref 缺失而 exit 2）
+  // base 消费方 = py 门（coverage/metrics）+ 增长快照门（test-growth，仅 dev-merge 侧）；
+  // --only 全部排除时无需解析（也避免在与 base 无关的环境因 ref 缺失而 exit 2）
   let base = null
-  let source = 'not-selected(--only 未含 coverage/metrics)'
-  if (needsPy) {
+  let source = 'not-selected(--only 未含需要 base 的门组)'
+  if (needsPy || onGrowth) {
     const r = resolveBase({ side, explicitBase }, deps.git)
     base = r.base
     source = r.source
@@ -713,6 +718,8 @@ export async function runGates(deps, args) {
   const gates = []
   const groups = args.only ?? null
   const on = (g) => groups === null || groups.includes(g)
+  // 增长快照门 side 门控（与 prepareRun 的 base 解析条件同式，gate 6 消费）
+  const onGrowth = args.side === 'dev-merge' && on('test-growth')
 
   const prep = prepareRun(deps, args)
   if (prep.abort) return prep.abort
@@ -740,6 +747,14 @@ export async function runGates(deps, args) {
     // 5. 快速守卫测试族（test-suites.mjs 单一登记；恒跑不分 side——过期测试在
     //    dev 合入边界当天红，不再等终局 PR 第一次跑，v0.11.16 两连红的根因修复）
     if (on('test')) runTestSuiteGate(deps, gates)
+
+    // 6. 增长快照门（L4'：测试耗时防劣化；仅 dev-merge 侧执行，base 透传上方已解析
+    //    口径。SKIP 不计 FAIL——环境不匹配必 WARN 出声，由 test-growth-gate.mjs 输出
+    //    status token 区分）
+    if (onGrowth) {
+      const growthError = runTestGrowthGate(deps, base, gates)
+      if (growthError) return finish(deps, base, source, gates, growthError)
+    }
 
     const hasFail = gates.some((g) => g.status === 'FAIL')
     return { exitCode: hasFail ? 1 : 0, result: { verdict: hasFail ? 'fail' : 'pass', base, baseSource: source, gates, metrics: buildMetricsBrief(deps) } }
@@ -822,6 +837,31 @@ function typecheckFailDetail(step, r) {
       `恢复：确保 pnpm/npx 在 PATH 中（node 版本管理器环境需先加载，如 nvm.sh）`
   }
   return tailLines((r.stderr || '') + (r.stdout || ''), 30)
+}
+
+/**
+ * [runGates 拆分] gate 6：增长快照门（test-growth-gate.mjs 子进程，仅 dev-merge 侧，
+ * side 门控在 runGates）。退出码映射：0 = PASS 或 SKIP（SKIP 靠输出 status token 区分，
+ * STATUS_RE 单源自 test-growth-gate.mjs）；1 = FAIL（detail 取输出尾部）；2 = 用法/环境
+ * 错误 → 转 exit 2 中止（与 py 门工具错误同语义）。
+ */
+function runTestGrowthGate(deps, base, gates) {
+  const r = deps.exec('node', ['scripts/test-growth-gate.mjs', '--base', base], '')
+  const out = (r.stdout || '') + (r.stderr || '')
+  if (r.status === null && r.error) {
+    gates.push({
+      name: 'test-growth',
+      status: 'FAIL',
+      detail: `命令无法执行：node scripts/test-growth-gate.mjs（${r.error.message}）。恢复：确保 node 在 PATH 中（node 版本管理器环境需先加载）`,
+    })
+    return null
+  }
+  if (r.status === 2) {
+    return { exitCode: 2, error: { message: 'test-growth-gate 用法/环境错误（exit 2）', detail: tailLines(out, 30) } }
+  }
+  const status = r.status === 0 ? (out.match(STATUS_RE)?.[1] === 'SKIP' ? 'SKIP' : 'PASS') : 'FAIL'
+  gates.push({ name: 'test-growth', status, detail: tailLines(out, 20) })
+  return null
 }
 
 /**

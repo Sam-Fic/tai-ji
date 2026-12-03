@@ -6802,6 +6802,36 @@
       "note": "R2 态（fs 池迁移 2026-12-03）：登记表 = test-guard/integration-fs-pool.json（mkdtemp 判据，2026-12-03 用户裁决单测只留 mock 型）；漂移即红——缺失 = 真 fs 用例回流默认单测，过期 = 门控排除空转。恢复 = 重跑生成器并同 commit 提交登记表。CI 消费方 = ci.yml invariants「Integration fs-pool drift check」。"
     },
     {
+      "id": "E2E-PIPE-35",
+      "summary": "测试耗时增长快照门：主脚本 + 快照登记 + 单测（files/fileSeconds/suiteSeconds 相对已提交快照的增长判定，拦测试规模缓漂）",
+      "scope": [
+        "scripts/test-growth-gate.mjs",
+        "scripts/test-growth-snapshot.json",
+        "scripts/__tests__/test-growth-gate.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/test-growth-gate.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/test-growth-snapshot.json"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/test-growth-gate.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm exec vitest run scripts/__tests__/test-growth-gate.test.mjs",
+      "owner": "scripts/",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / fileSeconds / suiteSeconds）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。"
+    },
+    {
       "id": "E2E-INTEG-80",
       "summary": "registry 终态 LRU 逐出回归（TAIJI_TEST_INTEGRATION 门控；真实文件锁 RMW 链慢用例豁免登记）",
       "scope": [

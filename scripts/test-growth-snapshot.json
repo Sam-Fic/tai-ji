@@ -1,0 +1,12 @@
+{
+  "_meta": {
+    "note": "占位快照：校准轮填 machineClass / loadBand 与各包基线前，test-growth 门对任何机器恒 SKIP+WARN，不判红。schema 语义见 scripts/test-growth-gate.mjs 头注释。",
+    "machineClass": "PENDING-CALIBRATION",
+    "loadBand": null,
+    "noise": {
+      "suiteSecondsFloor": 5
+    },
+    "updates": []
+  },
+  "packages": {}
+}

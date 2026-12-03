@@ -73,6 +73,8 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-shared-module-admission.test.mjs',
   'scripts/__tests__/check-system-notice-contract.test.mjs',
   'scripts/__tests__/run-affected-e2e-ci.test.mjs',
+  // 测试耗时增长快照门单测（e2e-map E2E-PIPE-35 同批资产；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/test-growth-gate.test.mjs',
 ]
 
 /**

@@ -564,3 +564,81 @@ describe('gate 5 test-suite：快速守卫测试族（SUITES 单一登记的执�
     expect(tl.detail).toContain('spawn pnpm ENOENT')
   })
 })
+
+describe('gate 6 test-growth：增长快照门（dev-merge 侧专属接线，test-growth-gate.mjs 子进程）', () => {
+  /** exec stub：命中增长门命令时返回注入的 status/stdout，其余命令全绿；captured 记录调用。 */
+  function growthDeps(gateResult, captured = []) {
+    return makeDeps({
+      exec: (cmd, args) => {
+        captured.push([cmd, ...args].join(' '))
+        if (cmd === 'node' && args[0] === 'scripts/test-growth-gate.mjs') return gateResult
+        return { status: 0, stdout: '', stderr: '' }
+      },
+    })
+  }
+
+  it('--only 组名单接受 test-growth', () => {
+    expect(parseGateArgs(['--only', 'test-growth']).only).toEqual(['test-growth'])
+  })
+
+  it('注册：dev-merge 侧跑第六道门（门序在守卫族之后）且 base 透传给子进程命令', async () => {
+    const captured = []
+    const deps = growthDeps({ status: 0, stdout: '[test-growth-gate] status=PASS base=c0ffee0\n', stderr: '' }, captured)
+    const { exitCode, result } = await runGates(deps, { side: 'dev-merge', base: 'c0ffee0' })
+    expect(exitCode).toBe(0)
+    expect(result.verdict).toBe('pass')
+    expect(captured).toContain('node scripts/test-growth-gate.mjs --base c0ffee0')
+    expect(result.gates[result.gates.length - 1].name).toBe('test-growth')
+    expect(result.gates.find((g) => g.name === 'test-growth').status).toBe('PASS')
+  })
+
+  it('SKIP 路径：exit 0 + status=SKIP 输出（快照缺失/未校准）→ 门 status=SKIP 不计 FAIL，detail 带原因', async () => {
+    const deps = growthDeps({ status: 0, stdout: '[test-growth-gate] status=SKIP 快照未校准（machineClass=PENDING-CALIBRATION）\n', stderr: '' })
+    const { exitCode, result } = await runGates(deps, { side: 'dev-merge', base: 'c0ffee0' })
+    expect(exitCode).toBe(0)
+    expect(result.verdict).toBe('pass')
+    const gate = result.gates.find((g) => g.name === 'test-growth')
+    expect(gate.status).toBe('SKIP')
+    expect(gate.detail).toContain('快照未校准')
+  })
+
+  it('FAIL 路径：子进程 exit 1 → 门 FAIL、verdict fail exit 1，detail 带输出尾部', async () => {
+    const deps = growthDeps({ status: 1, stdout: '[test-growth-gate] - files 6 → 9（+3，超 +1 阈值）\n[test-growth-gate] status=FAIL base=x 触达 1 包\n', stderr: '' })
+    const { exitCode, result } = await runGates(deps, { side: 'dev-merge', base: 'c0ffee0' })
+    expect(exitCode).toBe(1)
+    expect(result.verdict).toBe('fail')
+    const gate = result.gates.find((g) => g.name === 'test-growth')
+    expect(gate.status).toBe('FAIL')
+    expect(gate.detail).toContain('+3')
+  })
+
+  it('exit 2（用法/环境错误）→ runGates 转 exitCode 2 环境错误（不静默计 FAIL）', async () => {
+    const deps = growthDeps({ status: 2, stdout: '[test-growth-gate] 用法/环境错误：--base 未传且 github/main / main 均不可解析\n', stderr: '' })
+    const { exitCode, result } = await runGates(deps, { side: 'dev-merge', base: null })
+    expect(exitCode).toBe(2)
+    expect(result.verdict).toBe('error')
+    expect(result.error.detail).toContain('github/main')
+  })
+
+  it('pr-cr-fix 侧不执行（side 门控）：--only test-growth 亦跳过，base 也不为它解析', async () => {
+    const captured = []
+    const deps = growthDeps({ status: 0, stdout: '[test-growth-gate] status=PASS\n', stderr: '' }, captured)
+    const { exitCode, result } = await runGates(deps, { side: 'pr-cr-fix', base: null, only: ['test-growth'] })
+    expect(exitCode).toBe(0)
+    expect(result.base).toBeNull()
+    expect(result.gates.some((g) => g.name === 'test-growth')).toBe(false)
+    expect(captured.filter((c) => c.startsWith('node scripts/test-growth-gate.mjs'))).toHaveLength(0)
+  })
+
+  it('spawn 失败（status null + error）→ FAIL 且 detail 含命令与恢复动作（非哑 FAIL）', async () => {
+    const deps = makeDeps({
+      exec: (cmd) => (cmd === 'node' ? { status: null, stdout: '', stderr: '', error: new Error('spawn node ENOENT') } : { status: 0, stdout: '', stderr: '' }),
+    })
+    const { exitCode, result } = await runGates(deps, { side: 'dev-merge', base: 'c0ffee0' })
+    expect(exitCode).toBe(1)
+    const gate = result.gates.find((g) => g.name === 'test-growth')
+    expect(gate.status).toBe('FAIL')
+    expect(gate.detail).toContain('node scripts/test-growth-gate.mjs')
+    expect(gate.detail).toContain('恢复')
+  })
+})
