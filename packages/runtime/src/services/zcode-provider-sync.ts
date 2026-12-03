@@ -428,16 +428,13 @@ export function mapPiProvidersToZcodeRules(input: ProviderMappingInput): Provide
 // （extensions/universal/provider-live-sync instances-bridge 注册计划）逐字段对齐：
 //   - 模型集 = base（instanceOf）当前模型集（G8 动态跟随）；实例自带非空 models = 整表覆盖
 //     （schema 预留位，桥侧同判据：空数组 / 非数组视同缺省）；
-//   - 端点 = 实例 baseUrl——设置时对该实例**全部**模型生效（zcode providerRule 的 api.baseUrl
-//     是 provider 级单值；桥侧对同 id 首实例与附加段实例即逐条改写模型级端点）；未设置时
-//     模型级端点 ?? base 快照 provider 级端点（schema：缺省继承 base 定义）；
+//   - 端点不随实例变（2026-12-04 设计修订：实例不携带端点覆盖，端点永远随 provider 定义）
+//     ——视图端点 = base 定义端点（base 快照 provider 级值；provider 级生效值由判定链经
+//     providerBaseUrlOf 供数），模型清单按「显式携带」力学透传，条目端点原样保留；
 //   - 协议 = 模型级 api ?? base 快照 provider 级 api；
 //   - 展示名 = 实例 name，缺省 base 模板名 + 后缀（provider-config-helper
 //     deriveInstanceDisplayName 同款派生——镜像 providerName 进 zcode 引擎模型清单的展示名）；
 //   - enabled:false = provider 级禁用（R1 注册层过滤在镜像面的同款语义）。
-// 已知两侧未收敛点（不在本枝修，登记为观察项）：pi 内置 base 的后缀实例在 pi 侧带显式
-// config.models（base 模型自带模型级 baseUrl），pi extensionModelFromDefinition 模型级优先，
-// 桥侧只挂 provider 级的实例网关对请求不生效；镜像按 schema 语义取实例网关，桥侧改写后收敛。
 // 凭据不经本节：仍走 resolver 单通道（auth.json → instances → models.json，与 pi「stored
 // credential > 注册 apiKey」生效序同序）。
 
@@ -474,15 +471,16 @@ export interface InstanceBaseView { // oe-exempt:20261203:framework:实例→候
   readonly models: readonly MappingModelSource[]
   /** base 快照 provider 级协议（模型级 api 缺省回落）。 */
   readonly providerApi?: string
-  /** base 快照 provider 级端点（实例未配网关且模型未带端点时的回落）。 */
+  /** base 快照 provider 级端点（provider 定义层；实例不携带端点覆盖）。 */
   readonly providerBaseUrl?: string
   /** base 模板名（实例展示名缺省派生的前缀）。 */
   readonly baseName?: string
 }
 
 /** 实例 models override 判定（桥侧同判据）：数组且非空 = 整表覆盖；空数组 / 非数组 = 缺省继承。
- *  条目 → 最小模型源视图；无有效 id 的残缺条目剔除——全部残缺时返回空清单（该实例在 pi 侧
- *  注册被桥跳过，镜像面以 no-models 跳过，不回落 base 清单造出 pi 侧不存在的条目）。 */
+ *  条目 → 最小模型源视图（条目为模型选择，端点不进投影——2026-12-04 设计修订）；无有效 id
+ *  的残缺条目剔除——全部残缺时返回空清单（该实例在 pi 侧注册被桥跳过，镜像面以 no-models
+ *  跳过，不回落 base 清单造出 pi 侧不存在的条目）。 */
 function instanceModelOverrideOf(instance: ProviderInstance): MappingModelSource[] | undefined {
   if (!Array.isArray(instance.models) || instance.models.length === 0) return undefined
   const overrides: MappingModelSource[] = []
@@ -492,7 +490,6 @@ function instanceModelOverrideOf(instance: ProviderInstance): MappingModelSource
     overrides.push({
       id,
       api: typeof m['api'] === 'string' ? m['api'] : undefined,
-      baseUrl: isUsableUrl(m['baseUrl']) ? m['baseUrl'] : undefined,
       contextWindow: typeof m['contextWindow'] === 'number' ? m['contextWindow'] : undefined,
       enabled: m['enabled'] === false ? false : undefined,
     })
@@ -511,20 +508,18 @@ function instanceDisplayName(instance: ProviderInstance, baseName: string | unde
 }
 
 /**
- * 实例条目 → 同步候选视图（纯函数零 IO）。模型清单已按实例网关逐条改写端点，故编排层对该
- * id 的 catalog 源返回 undefined——判定链的「override ∪ catalog」只剩 override 槽位，D2 ①-⑥
- * 对实例与 models.json 条目同一条链。
+ * 实例条目 → 同步候选视图（纯函数零 IO）。实例不携带端点覆盖（2026-12-04 设计修订）：
+ * 端点 = base 定义端点（base 快照 provider 级值），模型清单按「显式携带」力学透传。
+ * 编排层对该 id 的 catalog 源返回 undefined——判定链的「override ∪ catalog」只剩
+ * override 槽位，D2 ①-⑥ 对实例与 models.json 条目同一条链。
  */
 export function instanceToProviderConfigView(instance: ProviderInstance, base: InstanceBaseView): ProviderConfigView {
-  const gateway = isUsableUrl(instance.baseUrl) ? instance.baseUrl : undefined
-  const models = (instanceModelOverrideOf(instance) ?? base.models)
-    .map(m => (gateway === undefined ? { ...m } : { ...m, baseUrl: gateway }))
   return {
     name: instanceDisplayName(instance, base.baseName),
     api: base.providerApi,
-    baseUrl: gateway ?? base.providerBaseUrl,
+    baseUrl: base.providerBaseUrl,
     ...(instance.enabled === false ? { enabled: false } : {}),
-    models,
+    models: (instanceModelOverrideOf(instance) ?? base.models).map(m => ({ ...m })),
   }
 }
 

@@ -42,9 +42,15 @@
  * instances-bridge.ts）是本判据的字面量镜像——改这里必须同步改桥，两侧损坏判定分叉 =
  * runtime 判损坏隐藏而桥照常注册。
  *
+ * 存量端点字段（2026-12-04 设计修订）：baseUrl / headers / authHeader 三键自修订起移除出
+ * 实例面（端点与请求头属 provider 定义层）——读侧「已知但忽略」：不判损坏（含类型错）、
+ * 不进解析输出（parseInstances 剥除）；写侧白名单序列化不再输出（writeInternal 同剥除），
+ * 存量键随下次实例重写自然消失。models override 条目为模型选择（id / enabled），条目上的
+ * baseUrl 键同样剥除。pi 侧实例桥同一剥除（字面量镜像）。
+ *
  * 宽容读：缺字段 = 默认值（enabled 缺省 true 等）、未知字段忽略（读写两侧保留原条目
  * 未知键——只增不改演进，写回不丢用户手工字段）。类型错不在宽容范围：类型错的条目放行到
- * 消费方会在下游抛错（baseUrl.trim）或被误读（enabled:"false" 视同启用），按损坏处理。
+ * 消费方会被误读（enabled:"false" 视同启用），按损坏处理。
  * version 恒写 1、读侧不解读。
  */
 import { randomBytes } from 'node:crypto'
@@ -84,7 +90,7 @@ export const INSTANCE_ID_OCCUPIED = 'instance_id_occupied'
 export function instanceIdOccupiedError(providerId: string): ReturnType<typeof errorWithCode> {
   return errorWithCode(
     `provider id "${providerId}" 已被 provider 实例占用：通用 provider 写入会往 auth.json / models.json 写同 id 条目，`
-      + '遮蔽实例凭据（显示 ≠ 生效）。请编辑该实例行（名称 / 网关 / API Key / 请求头），或先删除该实例',
+      + '遮蔽实例凭据（显示 ≠ 生效）。请编辑该实例行（名称 / API Key），或先删除该实例',
     INSTANCE_ID_OCCUPIED,
   )
 }
@@ -110,11 +116,31 @@ const BYTE_ORDER_MARK = 0xFEFF
 /** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
 const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
   ['name', 'string'],
-  ['baseUrl', 'string'],
   ['apiKey', 'string'],
-  ['authHeader', 'boolean'],
   ['enabled', 'boolean'],
 ]
+
+/**
+ * 存量端点字段的剥除清单（2026-12-04 设计修订，语义见文件头「存量端点字段」段）：
+ * 实例条目上的这三个键已知但忽略——读侧剥除不判损坏，写侧不再输出。
+ */
+const LEGACY_ENDPOINT_FIELDS: readonly string[] = ['baseUrl', 'headers', 'authHeader']
+
+/**
+ * 剥除单条实例上的存量端点键（就地改写；调用方传入的都是本次解析 / 构造的新鲜对象，
+ * 无共享别名）。models override 条目为模型选择（id / enabled），条目上的 baseUrl 键
+ * 同样剥除（非对象条目不动——形态归 describeInstanceShapeProblem / 桥侧守卫管）。
+ */
+function stripLegacyEndpointFields(entry: ProviderInstance): ProviderInstance {
+  const record = entry as unknown as Record<string, unknown>
+  for (const field of LEGACY_ENDPOINT_FIELDS) delete record[field]
+  if (Array.isArray(entry.models)) {
+    for (const model of entry.models) {
+      if (isRecordObject(model)) delete model.baseUrl
+    }
+  }
+  return entry
+}
 
 const EMPTY_FILE: ProviderInstancesFile = { version: 1, instances: [] }
 
@@ -387,7 +413,8 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 /**
  * 单条实例的 schema 形态判定（损坏判定单点，判据清单见文件头）。返回 null = 合法；
  * 返回 string = 定位原因，只含条目下标之外的字段名与判定——原因进日志，条目值不进。
- * 可选字段缺失走宽容读默认值，未知字段忽略——均不构成损坏。
+ * 可选字段缺失走宽容读默认值，未知字段忽略——均不构成损坏；存量端点三键（含类型错）
+ * 同样不判损坏，交 stripLegacyEndpointFields 剥除。
  */
 function describeInstanceShapeProblem(entry: unknown): string | null {
   if (!isRecordObject(entry)) return 'shape (expect { id, instanceOf })'
@@ -400,11 +427,6 @@ function describeInstanceShapeProblem(entry: unknown): string | null {
   for (const [field, expected] of OPTIONAL_FIELD_TYPES) {
     const value = entry[field]
     if (value !== undefined && typeof value !== expected) return `${field} must be a ${expected}`
-  }
-  const headers = entry.headers
-  if (headers !== undefined && !isRecordObject(headers)) return 'headers must be an object of strings'
-  if (headers !== undefined && Object.values(headers).some(value => typeof value !== 'string')) {
-    return 'headers must be an object of strings'
   }
   return null
 }
@@ -453,6 +475,10 @@ function parseInstances(raw: string, filePath: string): InstancesRead {
       return { instances: [], problem: warnCorrupt(filePath, `instances[${index}] ${problem}`), corrupted: true }
     }
   }
+  // 存量端点三键读侧剥除（2026-12-04 设计修订）：已知但忽略——不判损坏、不进解析输出，
+  // RMW 写回的条目随之不再携带（存量键随下次实例重写自然消失）。逐条就地改写，
+  // parsed 对象是本次解析的新鲜产物，无共享别名。
+  for (const entry of instances) stripLegacyEndpointFields(entry as ProviderInstance)
   // 实例 id 全局互异（R2 唯一性）：正常路径由 add 拒重保证，手工编辑出的重复 id 属
   // schema 不符——按损坏 fail-visible（R6），不静默取其一。R3 的同 id 撞名合成只覆盖
   // 「实例 vs models.json」跨文件双定义（那是 pi 注册层既定优先级），不是文件内自相矛盾。
@@ -601,11 +627,13 @@ function readInstancesFile(filePath: string): InstancesRead {
   return parseInstances(raw, filePath)
 }
 
-/** 原子写（唯一名 tmp + fsync + rename）+ 确保父目录。恒写 version: 1。 */
+/** 原子写（唯一名 tmp + fsync + rename）+ 确保父目录。恒写 version: 1；序列化白名单
+ * 不含存量端点三键（stripLegacyEndpointFields 兜底剥除——正常路径入参已由读侧剥除）。 */
 function writeInternal(filePath: string, file: ProviderInstancesFile): void {
   const dir = dirname(filePath)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  writeFileAtomic(filePath, JSON.stringify({ ...file, version: 1 }, null, JSON_INDENT))
+  const instances = file.instances.map(stripLegacyEndpointFields)
+  writeFileAtomic(filePath, JSON.stringify({ ...file, instances, version: 1 }, null, JSON_INDENT))
 }
 
 /**
@@ -745,14 +773,14 @@ export class ProviderInstancesStore {
   }
 
   /**
-   * RMW 更新实例字段（name/baseUrl/apiKey/headers/authHeader/enabled；id/instanceOf
-   * 不可变——全链身份键改名即断链，实例化指向改写即链式实例化，均不在更新域——入参
-   * 白名单与判型在编排层 provider-instances-service 收口，本方法只接收通过校验的 patch）。
+   * RMW 更新实例字段（name/apiKey/enabled；id/instanceOf 不可变——全链身份键改名即断链，
+   * 实例化指向改写即链式实例化，均不在更新域——入参白名单与判型在编排层
+   * provider-instances-service 收口，本方法只接收通过校验的 patch）。
    * 未知字段保留（只增不改演进）。条目不存在返回 false 不写（幂等）。
    */
   async update(
     id: string,
-    patch: Partial<Pick<ProviderInstance, 'name' | 'baseUrl' | 'apiKey' | 'headers' | 'authHeader' | 'enabled'>>,
+    patch: Partial<Pick<ProviderInstance, 'name' | 'apiKey' | 'enabled'>>,
   ): Promise<boolean> {
     let updated = false
     await withFileLock(this.filePath, async () => {

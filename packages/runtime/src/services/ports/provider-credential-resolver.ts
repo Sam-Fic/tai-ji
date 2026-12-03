@@ -96,17 +96,18 @@ export interface IProviderCredentialResolver {
    * dist/core/provider-composer.js
    * `baseUrl: config.oauth === "radius" ? model.baseUrl : (config.baseUrl ?? model.baseUrl)`；
    * radius-oauth 例外分支读 model.baseUrl 而非 config.baseUrl，联动 provider 均非 radius
-   * oauth，现行为不受影响）：
-   * ① provider-instances.json 该 id 条目的 baseUrl（实例网关，provider-instances 设计）——
-   *    只对实例清单内的 id 生效，空白视同未配置；pi 侧实例桥把网关落到该实例的每条模型上，
-   *    凭据从实例源命中时请求实际打到的就是它，端点解析必须与凭据同源（显示 = 生效）。
-   * ② models.json providers[id].baseUrl（provider 级网关值）——该键经 pi-provider-store
+   * oauth，现行为不受影响）。只读 provider 定义层——2026-12-04 设计修订撤除实例源分支：
+   * 实例不携带端点覆盖（端点永远随 provider 定义），同 provider 的多实例共享同一端点，
+   * 凭据从实例源命中时端点 = base 定义端点，凭据与端点同属该 provider 的生效定义，不存在
+   * 错配（原「实例网关与凭据同源解析」随修订失效）：
+   * ① models.json providers[id].baseUrl（provider 级网关值）——该键经 pi-provider-store
    *    启动归一化（stripCatalogProviderLevelKeys）后仅在用户显式配网关（extras.gatewayBaseUrl
    *    标记）时保留，故此级读到的必是用户网关实际值；未配网关的内置 provider 此级无值。
-   *    同 id 双定义（手工编辑）时实例网关压过本级（pi 扩展注册 config > models.json）。
-   * ③ 前两级无值时回退内置 catalog（generated/builtin-providers.json）该 provider 的
+   * ② 上一级无值时回退内置 catalog（generated/builtin-providers.json）该 provider 的
    *    provider 级 baseUrl——未配网关的内置 provider，此值即 pi 实际生效值。
-   * ④ 三级皆无值 → undefined（消费方按「无生效 baseUrl」处置，不猜测默认值）。
+   * ③ 两级皆无值 → undefined（消费方按「无生效 baseUrl」处置，不猜测默认值）。
+   * 后缀实例 id（不在定义层）经 instanceOf 一跳映射到 base 再走同一两级——实例只贡献
+   * 指向，端点值恒来自定义层，不随实例变（多实例共享 base 定义端点）。
    *
    * 与凭据方法同源收敛的理由：消费方（如 TTS 供应商联动的 baseUrl 预填）需要的是
    * 「provider 实际生效值」，port 文件头已明令新场景不得再自建解析链。

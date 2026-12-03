@@ -11,9 +11,10 @@
  *   桥显式携带的「模板快照 ⊕ 远程元数据」清单；远程追加的残缺模型与 pi models.json 路
  *   对同一定义组合结果逐项一致；refreshModels 钩子在真 refresh 上更新可见集。
  * - **显式携带的完整性**（修剪轮 provider-instances-r2）：后缀实例携带 base 的 classify /
- *   generateImages 与图像 / 分类器模型；实例网关逐条落到模型级（显式清单条目自带 base
- *   端点，模型级压过 provider 级）；同 id 首实例的网关经目录投喂桥改写共享注册项上的
- *   清单；工厂期排队在对账期确认（flush 期结构校验失败可重试）。
+ *   generateImages 与图像 / 分类器模型；端点随 provider 定义（2026-12-04 设计修订：实例
+ *   不携带端点覆盖，存量端点键读侧剥除，显式清单条目自带 base 定义端点）；同 id 首实例
+ *   撤销 / 重建时目录投喂桥经 touched 原位重灌共享注册项上的清单；工厂期排队在对账期
+ *   确认（flush 期结构校验失败可重试）。
  *
  * runtime 装配与断言助手复用 pi-runtime-testkit（每用例独立 runtime：内存 ModelsStore
  * + 不发起网络刷新 + tmp 凭据路径）。
@@ -196,12 +197,15 @@ describe('附加段实例（模板快照 ⊕ 远程元数据，pi 侧无 base �
     expect(comparable(models[0])).toEqual(comparable(refModel))
   })
 
-  it('实例网关 baseUrl：组合后每条模型 baseUrl = 网关（不只是 provider 级）', async () => {
+  it('附加段实例带存量 baseUrl 键：组合后每条模型 baseUrl = 模板定义端点（实例侧无端点改写，2026-12-04 设计修订）', async () => {
     const rt = await newRuntime()
-    const plan = planOrFail({ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'sk-test', baseUrl: 'https://gw.example.com/v1' }, memoryTaijiExtraSource().source)
+    const plan = planOrFail(
+      { id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'sk-test', baseUrl: 'https://gw.example.com/v1' } as ProviderInstance,
+      memoryTaijiExtraSource().source,
+    )
     rt.registerProvider(plan.id, plan.config)
-    expect(new Set(rt.getModels(plan.id).map((m) => m.baseUrl))).toEqual(new Set(['https://gw.example.com/v1']))
-    expect(rt.getProvider(plan.id)?.baseUrl).toBe('https://gw.example.com/v1')
+    expect(new Set(rt.getModels(plan.id).map((m) => m.baseUrl))).toEqual(new Set([OPENDESIGN.baseUrl]))
+    expect(rt.getProvider(plan.id)?.baseUrl).toBe(OPENDESIGN.baseUrl)
   })
 
   it('refreshModels 钩子：域缓存重写 → pi refresh 后可见集更新；读失败 → 不发布（回落注册期清单）；恢复后重新发布', async () => {
@@ -301,16 +305,18 @@ describe('同 id 撞名合成优先级（R3：extension > models.json，stored >
 
 // ─────────────────────────────────────────────────────────────────────
 // 显式携带的完整性（修剪轮 provider-instances-r2）：composeModelProvider 按 providerId
-// 查内置 provider 作 base，后缀 id 查不到——classify / generateImages 只挂在 base 上；显式
-// 清单条目自带 base 端点，模型级 baseUrl 压过 provider 级网关。桥的携带（classifiers /
-// images 委托 + 图像 / 分类器模型 + 逐条改写）在真 runtime 上是否成立，只能对实装断言。
+// 查内置 provider 作 base，后缀 id 查不到——classify / generateImages 只挂在 base 上。桥的
+// 携带（classifiers / images 委托 + 图像 / 分类器模型）在真 runtime 上是否成立，只能对实装
+// 断言。端点语义（2026-12-04 设计修订）：实例不携带端点覆盖，显式清单条目自带 base 定义
+// 端点，请求端点 = base 定义端点、凭据 = 实例凭据。
 // ─────────────────────────────────────────────────────────────────────
 
 /** 唯一同时带 classify 与 generateImages 的内置 provider。 */
 const OPENROUTER = 'openrouter'
-const GATEWAY = 'https://gw.example.invalid/v1'
+/** openrouter 内置定义的请求端点前缀（模型级两段路径，provider 定义层值）。 */
+const OPENROUTER_ENDPOINT_PREFIX = 'https://openrouter.ai/api'
 
-describe('后缀实例：base 操作能力与实例网关（显式携带，真 ModelRuntime）', () => {
+describe('后缀实例：base 操作能力携带与端点透传（显式携带，真 ModelRuntime）', () => {
   it('openrouter-2：classify / generateImages 在册；图像 / 分类器模型可见；对话模型 id 集 = base', async () => {
     const rt = await newRuntime()
     const plan = planOrFail({ id: `${OPENROUTER}-2`, instanceOf: OPENROUTER, apiKey: 'k' })
@@ -325,9 +331,11 @@ describe('后缀实例：base 操作能力与实例网关（显式携带，真 M
     expect(rt.getModels(plan.id).map((m) => m.id)).toEqual(rt.getModels(OPENROUTER).map((m) => m.id))
   })
 
-  it('classify 与 generateImages 经委托打到实例网关并带实例凭据（fetch 桩捕获请求）', async () => {
+  it('classify 与 generateImages 经委托打到 base 定义端点并带实例凭据（fetch 桩捕获请求；存量 baseUrl 键剥除后端点不随实例变）', async () => {
     const rt = await newRuntime()
-    const plan = planOrFail({ id: `${OPENROUTER}-2`, instanceOf: OPENROUTER, apiKey: 'GATEWAY-KEY', baseUrl: GATEWAY })
+    const plan = planOrFail(
+      { id: `${OPENROUTER}-2`, instanceOf: OPENROUTER, apiKey: 'GATEWAY-KEY', baseUrl: 'https://gw.example.invalid/v1' } as ProviderInstance,
+    )
     rt.registerProvider(plan.id, plan.config)
     const seen: Array<{ url: string; authorization: string | null }> = []
     const realFetch = globalThis.fetch
@@ -350,7 +358,8 @@ describe('后缀实例：base 操作能力与实例网关（显式携带，真 M
       const images = await rt.generateImages(image, { input: [{ type: 'text', text: 'a cat' }] })
       expect(seen.length).toBeGreaterThan(0)
       for (const request of seen) {
-        expect(request.url.startsWith(GATEWAY)).toBe(true)
+        expect(request.url.startsWith(OPENROUTER_ENDPOINT_PREFIX)).toBe(true)
+        expect(request.url.startsWith('https://gw.example.invalid/v1')).toBe(false)
         expect(request.authorization).toBe('Bearer GATEWAY-KEY')
       }
       // 桩返回 500：操作以 error 结果收场（不 reject），证明请求确实发出并被实现处理
@@ -361,15 +370,16 @@ describe('后缀实例：base 操作能力与实例网关（显式携带，真 M
     }
   })
 
-  it('后缀实例网关：每条模型（含图像 / 分类器）baseUrl = 网关；钩子刷新后保持', async () => {
+  it('后缀实例端点 = base 定义端点（含图像 / 分类器，provider 级无实例端点）；钩子刷新后保持', async () => {
     const rt = await newRuntime()
-    const plan = planOrFail({ id: `${OPENROUTER}-3`, instanceOf: OPENROUTER, apiKey: 'GATEWAY-KEY', baseUrl: GATEWAY })
+    const plan = planOrFail({ id: `${OPENROUTER}-3`, instanceOf: OPENROUTER, apiKey: 'GATEWAY-KEY' })
     rt.registerProvider(plan.id, plan.config)
     const endpointsOf = () => new Set(rt.getProvider(plan.id)?.getAllModels?.().map((m) => m.baseUrl))
-    expect(endpointsOf()).toEqual(new Set([GATEWAY]))
-    expect(rt.getProvider(plan.id)?.baseUrl).toBe(GATEWAY)
+    const baseEndpoints = new Set(rt.getProvider(OPENROUTER)?.getAllModels?.().map((m) => m.baseUrl))
+    expect(endpointsOf()).toEqual(baseEndpoints)
+    expect(rt.getProvider(plan.id)?.baseUrl).toBeUndefined()
     await rt.refresh({ allowNetwork: false })
-    expect(endpointsOf()).toEqual(new Set([GATEWAY]))
+    expect(endpointsOf()).toEqual(baseEndpoints)
   })
 })
 
@@ -455,20 +465,21 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
         version: 1,
         instances: [
           { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k-good' },
-          // 显式 models override 且条目缺 api/baseUrl → pi 结构校验拒绝
-          { id: `${BASE}-3`, instanceOf: BASE, apiKey: 'k-bad', models: [{ id: 'custom-1', name: 'custom' }] },
+          { id: `${BASE}-3`, instanceOf: BASE, apiKey: 'k-bad' },
         ],
       }),
       'utf8',
     )
+    // 结构错车辆 = models.json 侧：-3 的空条目缺 baseUrl/models 等必填键（2026-12-04 设计修订后
+    // 桥不再产出会触发结构校验失败的清单——override 必填字段已按 base 目录折叠回填）。
     const modelsPath = join(dataDir, 'models.json')
-    writeFileSync(modelsPath, JSON.stringify({ providers: {} }), 'utf8')
+    writeFileSync(modelsPath, JSON.stringify({ providers: { [`${BASE}-3`]: {} } }), 'utf8')
     const rt = await ModelRuntime.create({ modelsPath, refreshOnCreate: false, authPath: join(dataDir, 'auth.json') })
     const h = pendingQueueRuntime(rt)
     const bridge = injectProviderInstances(h.pi, null)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
 
-    // 装配链 flush：-3 结构错被 pi 拒绝，-2 入表；桥此时仍把两条记作排队
+    // 装配链 flush：-3 组合期被 pi 拒绝，-2 入表；桥此时仍把两条记作排队
     expect(h.flush()).toEqual([`${BASE}-3`])
     expectVisibleIds(rt, `${BASE}-2`, baseModelIds())
     expect(rt.getModels(`${BASE}-3`)).toEqual([])
@@ -477,22 +488,19 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
     expect(bridge.reconcile()).toBe(true)
     expect(rt.getModels(`${BASE}-3`)).toEqual([])
 
-    // pi 侧条件修复：models.json 给 -3 补带 api/baseUrl 的模型作 defaults（实例文件未动）
+    // pi 侧条件修复：models.json 给 -3 补齐必填键（实例文件未动）
     writeFileSync(
       modelsPath,
       JSON.stringify({
         providers: {
-          [`${BASE}-3`]: {
-            baseUrl: 'https://example.invalid',
-            models: [{ id: 'custom-0', api: 'openai-completions', baseUrl: 'https://example.invalid' }],
-          },
+          [`${BASE}-3`]: { baseUrl: 'https://example.invalid', api: 'openai-completions', apiKey: 'models-json-key' },
         },
       }),
       'utf8',
     )
     await rt.refresh({ allowNetwork: false })
     expect(bridge.reconcile()).toBe(true)
-    expectVisibleIds(rt, `${BASE}-3`, ['custom-1'])
+    expectVisibleIds(rt, `${BASE}-3`, baseModelIds())
 
     h.calls.length = 0
     expect(bridge.reconcile()).toBe(false)
@@ -500,7 +508,7 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
   })
 })
 
-describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的网关改写（真桥 × 真 ModelRuntime）', () => {
+describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原位重灌（真桥 × 真 ModelRuntime；端点随 provider 定义，2026-12-04 设计修订）', () => {
   const env = useBridgeEnv()
   const FRESH_AT = (getBuiltinModelDataGeneratedAt() ?? 0) + 60_000
   const endpointsOf = (rt: ModelRuntime, providerId: string) => [...new Set(rt.getModels(providerId).map((m) => m.baseUrl))]
@@ -526,40 +534,41 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的网关改
     return { rt, overlayBridge, instancesBridge }
   }
 
-  it('实例网关改写目录投喂清单的每条 baseUrl；实例凭据、provider 级网关与钩子并存', async () => {
+  it('同 id 首实例（凭据覆写）与目录投喂清单并存：端点 = base 定义端点（存量 baseUrl 键剥除，实例侧无改写）', async () => {
     const dataDir = env.dataDir()
     writeOverlayCache(dataDir)
-    writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K', baseUrl: GATEWAY }])
+    writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K', baseUrl: 'https://gw.example.invalid/v1' }])
     const { rt } = await start(dataDir)
 
-    expect(endpointsOf(rt, BASE)).toEqual([GATEWAY])
+    expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
     expectVisibleIds(rt, BASE, baseModelIds())
-    expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K', baseUrl: GATEWAY })
+    expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K' })
+    expect(rt.getRegisteredProviderConfig(BASE)?.baseUrl).toBeUndefined()
     expect(typeof rt.getRegisteredProviderConfig(BASE)?.refreshModels).toBe('function')
-    // pi 自身的注册表刷新：目录投喂钩子重读缓存，改写保持
+    // pi 自身的注册表刷新：目录投喂钩子重读缓存，端点保持 base 定义值
     await rt.refresh({ allowNetwork: false })
-    expect(endpointsOf(rt, BASE)).toEqual([GATEWAY])
+    expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
   })
 
-  it('对账：同 id 实例重建后目录投喂清单原位重灌（仍带网关）；实例移除后清单回到 base 端点', async () => {
+  it('对账：同 id 实例重建后目录投喂清单原位重灌（凭据随实例更新、端点保持 base 定义值）；实例移除后定义回到 pi 内置', async () => {
     const dataDir = env.dataDir()
     writeOverlayCache(dataDir)
-    writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K', baseUrl: GATEWAY }])
+    writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K' }])
     const { rt, instancesBridge } = await start(dataDir)
 
     // 对账确认排队
     expect(instancesBridge.reconcile()).toBe(true)
-    expect(endpointsOf(rt, BASE)).toEqual([GATEWAY])
+    expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
 
     // 改 key：实例侧 unregister 清掉共享注册项，目录投喂桥经 touched 原位重灌
-    writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K2', baseUrl: GATEWAY }])
+    writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K2' }])
     expect(instancesBridge.reconcile()).toBe(true)
-    expect(endpointsOf(rt, BASE)).toEqual([GATEWAY])
+    expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
     expectVisibleIds(rt, BASE, baseModelIds())
-    expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K2', baseUrl: GATEWAY })
+    expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K2' })
     expect(typeof rt.getRegisteredProviderConfig(BASE)?.refreshModels).toBe('function')
 
-    // 移除实例：清单回到 base 端点
+    // 移除实例：定义回到 pi 内置（无注册面配置、端点为 base 定义值）
     writeInstance(dataDir, [])
     expect(instancesBridge.reconcile()).toBe(true)
     expectVisibleIds(rt, BASE, baseModelIds())

@@ -160,7 +160,7 @@ describe('R1 env 门', () => {
 // ── 工厂期：注册面映射 ──────────────────────────────────────────────
 
 describe('工厂期注册面映射', () => {
-  it('同 id 实例：省略 models（继承 base 动态集），显式字段按配置透传', () => {
+  it('同 id 实例：省略 models（继承 base 动态集），显式字段按配置透传；端点 / 请求头不进注册面（2026-12-04 设计修订——存量 baseUrl / headers / authHeader 键读侧剥除，端点随 base 定义）', () => {
     writeInstances([
       {
         id: REAL_PROVIDER,
@@ -170,7 +170,7 @@ describe('工厂期注册面映射', () => {
         apiKey: 'sk-plain',
         headers: { 'X-Team': 'taiji' },
         authHeader: true,
-      },
+      } as ProviderInstance,
     ])
     const pi = fakePi()
     injectProviderInstances(pi, null)
@@ -178,18 +178,16 @@ describe('工厂期注册面映射', () => {
     expect(pi.registerProvider).toHaveBeenCalledTimes(1)
     const [id, config] = pi.registerProvider.mock.calls[0] as [string, Parameters<ExtensionAPI['registerProvider']>[1]]
     expect(id).toBe(REAL_PROVIDER)
+    // 存量端点三键剥除：注册面 = { name, apiKey }——端点与请求头永远随 provider 定义
     expect(config).toEqual({
       name: '工作号',
-      baseUrl: 'https://gw.example.com',
       apiKey: 'sk-plain',
-      headers: { 'X-Team': 'taiji' },
-      authHeader: true,
     })
     expect(config?.models).toBeUndefined()
     expect(config?.refreshModels).toBeUndefined()
   })
 
-  it('纯凭据多账号形态：只有 apiKey 时其余键省略（baseUrl 省略 = 端点继承）', () => {
+  it('纯凭据多账号形态：只有 apiKey 时其余键省略（端点继承 base 定义，实例侧无覆盖）', () => {
     writeInstances([{ id: REAL_PROVIDER, instanceOf: REAL_PROVIDER, apiKey: 'sk-only' }])
     const pi = fakePi()
     injectProviderInstances(pi, null)
@@ -225,7 +223,7 @@ describe('工厂期注册面映射', () => {
     injectProviderInstances(pi, {
       reconcile: () => false,
       baseModels: () => overlayFresh,
-      syncInstanceGateways: () => {},
+      rebuildAfterInstanceWithdrawal: () => {},
     })
     const [, config] = pi.registerProvider.mock.calls[0] as [
       string,
@@ -234,8 +232,19 @@ describe('工厂期注册面映射', () => {
     expect(config?.models).toEqual(overlayFresh)
   })
 
-  it('显式 models override：整表覆盖原样透传，不挂 refreshModels 钩子', () => {
-    const override = [{ id: 'clipped', api: 'openai-completions', baseUrl: 'https://gw.example.com' }]
+  it('显式 models override：条目为模型选择 + 非端点字段可覆盖，必填字段（api/baseUrl）按 base 目录折叠回填，不挂 refreshModels 钩子', () => {
+    const baseModel = getBuiltinModels(REAL_PROVIDER)[0]!
+    const override = [
+      {
+        id: baseModel.id,
+        // 用户可覆盖的非端点字段
+        name: 'Clipped',
+        contextWindow: 123456,
+        // 存量端点键（读侧剥除，api/baseUrl 以 base 定义值兜底）
+        baseUrl: 'https://gw.example.com',
+        api: 'openai-completions',
+      },
+    ]
     writeInstances([{ id: `${REAL_PROVIDER}-3`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: override }])
     const pi = fakePi()
     injectProviderInstances(pi, null)
@@ -243,8 +252,39 @@ describe('工厂期注册面映射', () => {
       string,
       Parameters<ExtensionAPI['registerProvider']>[1],
     ]
-    expect(config?.models).toEqual(override)
+    expect(config?.models).toEqual([{
+      id: baseModel.id,
+      name: 'Clipped',
+      contextWindow: 123456,
+      api: 'openai-completions',
+      baseUrl: baseModel.baseUrl,
+    }])
     expect(config?.refreshModels).toBeUndefined()
+    // 条目缺 api/baseUrl 时以 base 定义值折叠（pi 注册路对模型条目 api/baseUrl 必达）
+    writeInstances([{ id: `${REAL_PROVIDER}-3`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: [{ id: baseModel.id, enabled: false }] }])
+    const pi2 = fakePi()
+    injectProviderInstances(pi2, null)
+    const [, config2] = pi2.registerProvider.mock.calls[0] as [
+      string,
+      Parameters<ExtensionAPI['registerProvider']>[1],
+    ]
+    expect(config2?.models).toEqual([{ id: baseModel.id, enabled: false, api: baseModel.api, baseUrl: baseModel.baseUrl }])
+  })
+
+  it('override 条目 id 不在 base 目录 → 丢弃该条 + warn；全部被丢弃视同缺省（继承 base 集合 + 钩子）', () => {
+    loggerMocks.warn.mockClear()
+    writeInstances([{ id: `${REAL_PROVIDER}-3`, instanceOf: REAL_PROVIDER, apiKey: 'k', models: [{ id: 'not-in-catalog', api: 'openai-completions' }] }])
+    const pi = fakePi()
+    injectProviderInstances(pi, null)
+    const [, config] = pi.registerProvider.mock.calls[0] as [
+      string,
+      Parameters<ExtensionAPI['registerProvider']>[1],
+    ]
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('not in the base catalog definition'))
+    expect(loggerMocks.warn).toHaveBeenCalledWith(expect.stringContaining('1 of 1 entries dropped'))
+    // 选择集为空 = 无输入的退化形态：走继承分支（显式携带 base 集合 + refreshModels 钩子）
+    expect(config?.models?.map(model => model.id)).toEqual(getBuiltinModels(REAL_PROVIDER).map(model => model.id))
+    expect(typeof config?.refreshModels).toBe('function')
   })
 
   it('enabled:false = 注册层过滤不注册（定义保留在文件）', () => {
@@ -420,13 +460,10 @@ describe('文件读取 fail-safe', () => {
     expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1] id "aggregation" is reserved for model routing'))
   })
 
-  it('可选字段类型错（baseUrl:123 / enabled:"false" / authHeader:"false"）→ 整文件损坏，工厂期不抛错（镜像 runtime 类型判定）', () => {
+  it('可选字段类型错（enabled:"false" / apiKey:null）→ 整文件损坏，工厂期不抛错（镜像 runtime 类型判定）；存量端点三键（含类型错）不判损坏、读侧剥除（2026-12-04 设计修订镜像）', () => {
     const badEntries: unknown[] = [
-      { baseUrl: 123 },
       { enabled: 'false' },
-      { authHeader: 'false' },
       { apiKey: null },
-      { headers: 'x' },
     ]
     for (const bad of badEntries) {
       vi.clearAllMocks()
@@ -437,6 +474,27 @@ describe('文件读取 fail-safe', () => {
       expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('instances[1]'))
       expect(loggerMocks.error).toHaveBeenCalledWith(expect.stringContaining('corrupt'))
     }
+    // 存量端点三键已知但忽略：类型错不判损坏、注册面剥除（与 runtime 读侧同一剥除；
+    // override 条目必填字段按 base 目录折叠回填）
+    vi.clearAllMocks()
+    const keptModel = getBuiltinModels(REAL_PROVIDER)[0]!
+    writeInstances([
+      {
+        id: `${REAL_PROVIDER}-2`,
+        instanceOf: REAL_PROVIDER,
+        apiKey: 'k',
+        baseUrl: 123,
+        headers: 'x',
+        authHeader: 'false',
+        models: [{ id: keptModel.id, enabled: true, baseUrl: 'https://model-gw.example/v1' }],
+      },
+    ] as unknown as ProviderInstance[])
+    const pi = fakePi()
+    expect(() => injectProviderInstances(pi, null)).not.toThrow()
+    expect(pi.registerProvider).toHaveBeenCalledTimes(1)
+    const [, config] = pi.registerProvider.mock.calls[0] as [string, Parameters<ExtensionAPI['registerProvider']>[1]]
+    expect(config).toEqual({ apiKey: 'k', models: [{ id: keptModel.id, enabled: true, api: keptModel.api, baseUrl: keptModel.baseUrl }] })
+    expect(loggerMocks.error).not.toHaveBeenCalled()
   })
 
   it('日志内插压平：pi 报错原文含换行时，error 日志的字符串参数把它转义为字面 \\n（不伪造独立行）', () => {
@@ -637,13 +695,13 @@ describe('附加段实例（taijiExtra）：模型源 = 模板快照 ⊕ 远程�
     expect((await callHook(config))?.map(model => model.id)).toEqual([...templateIds, 'remote-v2'])
   })
 
-  it('实例网关 baseUrl：provider 级与每条模型级一致', () => {
+  it('附加段实例带存量 baseUrl 键：读侧剥除——provider 级端点回落模板值，模型级端点为模板定义值（实例侧无端点改写，2026-12-04 设计修订）', () => {
     writeInstances([{ id: SUFFIX_ID, instanceOf: OPENDESIGN.id, apiKey: 'k', baseUrl: 'https://gw.example.com/v1' }])
     const pi = fakePi()
     injectProviderInstances(pi, null)
     const config = registeredConfig(pi, SUFFIX_ID)
-    expect(config.baseUrl).toBe('https://gw.example.com/v1')
-    expect(new Set(config.models?.map(model => model.baseUrl))).toEqual(new Set(['https://gw.example.com/v1']))
+    expect(config.baseUrl).toBe(OPENDESIGN.baseUrl)
+    expect(new Set(config.models?.map(model => model.baseUrl))).toEqual(new Set([OPENDESIGN.baseUrl]))
   })
 
   it('域缓存损坏（非法 JSON）→ 注册清单降级纯模板 + warn；钩子返回 undefined（pi 保留当前注入）', async () => {

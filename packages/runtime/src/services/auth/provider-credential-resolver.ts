@@ -320,19 +320,25 @@ export class ProviderCredentialResolver implements IProviderCredentialResolver {
   }
 
   /**
-   * provider 实际生效的 baseUrl（语义见 port 接口注释）。源序取 pi 实际生效序
-   * （扩展注册 config > models.json > 内置，与凭据源「instances 在 models.json 之前」同构）：
-   * ① provider-instances.json 该 id 条目的 baseUrl（实例网关；只对实例清单内的 id 生效，
-   *    空白视同未配置）——pi 侧实例桥把实例网关落到该实例的每条模型上，凭据从实例源
-   *    命中时请求实际打到的就是它；
-   * ② models.json provider 级网关值（strip 归一化后仅用户显式配网关时保留，读到即用户
-   *    网关实际值）→ ③ 内置 catalog provider 级 baseUrl（未配网关的内置 provider 此值即
+   * provider 实际生效的 baseUrl（语义见 port 接口注释）。只读 provider 定义层
+   * （2026-12-04 设计修订：实例不携带端点覆盖，同 provider 的多实例共享同一端点）：
+   * ① models.json provider 级网关值（strip 归一化后仅用户显式配网关时保留，读到即用户
+   *    网关实际值）→ ② 内置 catalog provider 级 baseUrl（未配网关的内置 provider 此值即
    *    pi 实际生效值——pi 行为锚点：1.0.0 dist/core/provider-composer.js
-   *    `config.baseUrl ?? model.baseUrl`）→ ④ 皆无 undefined。
+   *    `config.baseUrl ?? model.baseUrl`）→ ③ 皆无 undefined。
+   * 实例 id（后缀形态）不在定义层时经 instanceOf 一跳映射到 base，再走同一两级——
+   * 「Key 若从实例源命中，端点 = base 定义端点」（api.md 端点解析节修订文本）；实例只
+   * 贡献指向，端点值恒来自定义层，不随实例变。
    */
   resolveProviderBaseUrl(providerId: string): string | undefined {
-    const instanceGateway = this.deps.instances?.listSync().find(i => i.id === providerId)?.baseUrl
-    if (isUsableBaseUrl(instanceGateway)) return instanceGateway
+    const direct = this.definedBaseUrlOf(providerId)
+    if (direct !== undefined) return direct
+    const baseId = this.deps.instances?.listSync().find(i => i.id === providerId)?.instanceOf
+    return baseId === undefined ? undefined : this.definedBaseUrlOf(baseId)
+  }
+
+  /** 定义层两级解析（models.json 网关 → 内置 catalog），同 id 直查单点。 */
+  private definedBaseUrlOf(providerId: string): string | undefined {
     const gateway = this.deps.configStore.getProviderConfig(providerId)?.baseUrl
     if (isUsableBaseUrl(gateway)) return gateway
     return readCatalogProviderBaseUrl(providerId)

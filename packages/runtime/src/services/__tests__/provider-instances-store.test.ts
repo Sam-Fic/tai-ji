@@ -204,13 +204,8 @@ describe('ProviderInstancesStore', () => {
       { id: AGGREGATION_PROVIDER_ID, instanceOf: 'anthropic', apiKey: 'k' },
       { id: 'evil\n[provider-live-sync] FORGED level=error', instanceOf: 'anthropic', apiKey: 'k' },
       { id: 'anthropic-2', instanceOf: 'anthropic\r\nFORGED', apiKey: 'k' },
-      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: null },
-      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: 123 },
       { id: 'anthropic-2', instanceOf: 'anthropic', name: { a: 1 } },
       { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123 },
-      { id: 'anthropic-2', instanceOf: 'anthropic', headers: 'x' },
-      { id: 'anthropic-2', instanceOf: 'anthropic', headers: { 'x-a': 1 } },
-      { id: 'anthropic-2', instanceOf: 'anthropic', authHeader: 'false' },
       { id: 'anthropic-2', instanceOf: 'anthropic', enabled: 'false' },
     ]
     for (const bad of badEntries) {
@@ -232,6 +227,31 @@ describe('ProviderInstancesStore', () => {
     }
   })
 
+  it('存量端点三键（baseUrl / headers / authHeader，含类型错）不判损坏：已知但忽略、不进解析输出（2026-12-04 设计修订）', () => {
+    const legacyEntries: unknown[] = [
+      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: null },
+      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: 123 },
+      { id: 'anthropic-2', instanceOf: 'anthropic', headers: 'x' },
+      { id: 'anthropic-2', instanceOf: 'anthropic', headers: { 'x-a': 1 } },
+      { id: 'anthropic-2', instanceOf: 'anthropic', authHeader: 'false' },
+      { id: 'anthropic-2', instanceOf: 'anthropic', baseUrl: 'https://gw.example/v1', headers: { 'x-a': 'b' }, authHeader: true, models: [{ id: 'm1', enabled: true, baseUrl: 'https://model-gw.example/v1' }] },
+    ]
+    for (const legacy of legacyEntries) {
+      writePrivate(filePath, JSON.stringify({ version: 1, instances: [legacy] }))
+      const { lines } = captureWarn(() => store.isCorruptedSync())
+      expect(lines).toEqual([])
+      expect(store.isCorruptedSync()).toBe(false)
+      // 解析输出剥除三键；models override 条目的 baseUrl 同步剥除
+      const seen = store.getSync('anthropic-2') as unknown as Record<string, unknown>
+      const hasModels = Array.isArray((legacy as { models?: unknown }).models)
+      expect(seen).toEqual({
+        id: 'anthropic-2',
+        instanceOf: 'anthropic',
+        ...(hasModels ? { models: [{ id: 'm1', enabled: true }] } : {}),
+      })
+    }
+  })
+
   it('isWellFormedInstanceId（身份键字符集判据，读侧与写侧生成 id 复核共用）：非空、无控制字符、非保留字', () => {
     expect(isWellFormedInstanceId('anthropic-2')).toBe(true)
     expect(isWellFormedInstanceId('')).toBe(false)
@@ -241,7 +261,7 @@ describe('ProviderInstancesStore', () => {
     expect(isWellFormedInstanceId(7)).toBe(false)
   })
 
-  it('宽容读边界不变：缺字段 = 默认值、未知字段忽略、models 非数组沿用宽容 → 不判损坏', () => {
+  it('宽容读边界不变：缺字段 = 默认值、未知字段忽略、models 非数组沿用宽容 → 不判损坏；存量端点键剥除', () => {
     writePrivate(filePath, JSON.stringify({
       version: 1,
       instances: [
@@ -252,7 +272,11 @@ describe('ProviderInstancesStore', () => {
     const { lines } = captureWarn(() => store.isCorruptedSync())
     expect(lines).toEqual([])
     expect(store.isCorruptedSync()).toBe(false)
-    expect(store.getSync('anthropic-2')).toMatchObject({ enabled: false, authHeader: false, customField: 'keep', models: 'garbage' })
+    expect(store.getSync('anthropic-2')).toMatchObject({ enabled: false, customField: 'keep', models: 'garbage' })
+    // 存量端点三键剥除（不进解析输出），其余未知键保留
+    expect(store.getSync('anthropic-2')).not.toHaveProperty('baseUrl')
+    expect(store.getSync('anthropic-2')).not.toHaveProperty('headers')
+    expect(store.getSync('anthropic-2')).not.toHaveProperty('authHeader')
   })
 
   // ── 原子写：唯一名 tmp + fsync + 失败清理 + 崩溃残留回收 ───────────────────

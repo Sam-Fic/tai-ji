@@ -145,13 +145,13 @@ describe('A · 实例清单读通道 → 引用名（ProviderInstancesStore 真�
     expect(getProviderInstanceCredentialEnvNames()).toEqual(new Set(['ANTHROPIC_API_KEY', 'MINIMAX_CN_API_KEY']))
   })
 
-  it('headers 值的 $ENV 引用同样计入；停用实例与 command 形态凭据不产生引用', () => {
+  it('headers 已移除出实例面（2026-12-04 设计修订）：存量 headers 键读侧剥除，不再产生引用名；停用实例与 command 形态凭据不产生引用', () => {
     writeInstances([
       { id: 'a-2', instanceOf: 'anthropic', apiKey: 'k', headers: { 'X-Team': '$TEAM_ID', 'X-Static': 'v1' } },
       { id: 'a-3', instanceOf: 'anthropic', apiKey: '$DISABLED_KEY', enabled: false },
       { id: 'a-4', instanceOf: 'anthropic', apiKey: '!cat $HOME/.secret' },
     ])
-    expect(getProviderInstanceCredentialEnvNames()).toEqual(new Set(['TEAM_ID']))
+    expect(getProviderInstanceCredentialEnvNames()).toEqual(new Set())
   })
 
   it('实例文件缺失 / 损坏：空集、不抛（损坏的可见告警归 store 读路径）', () => {

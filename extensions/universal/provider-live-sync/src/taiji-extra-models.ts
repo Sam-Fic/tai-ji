@@ -263,15 +263,12 @@ const DEFAULT_MAX_TOKENS = 16384;
  * 合并条目 → pi 扩展注册用的完整模型定义。
  *
  * api / baseUrl：模型级优先，缺省回落模板 provider 级值（pi 对扩展注册的定义只在模型级与
- * provider 级之间取值，没有第三层）。gatewayBaseUrl 非空时覆盖**每条**模型的 baseUrl：
- * pi 的扩展注册路是模型级 baseUrl 优先于 provider 级（extensionModelFromDefinition），而
- * 模板模型条条自带 baseUrl——不逐条覆盖，实例网关就只挂在 provider 级、对请求不生效，
- * 用户配的网关被静默忽略（凭据还会被发往模板原端点）。
+ * provider 级之间取值，没有第三层）。实例网关参数随 2026-12-04 设计修订撤除——实例
+ * 不携带端点覆盖，端点永远随 provider 定义（模板 provider 级值 / 模型级值）。
  */
 export function toModelDefinition(
 	model: MergedTaijiExtraModel,
 	template: TaijiExtraTemplate,
-	gatewayBaseUrl: string | undefined,
 ): ProviderChatModelConfig {
 	const thinkingLevelMap = model.thinkingLevelMap ?? undefined;
 	const compat = model.compat ?? undefined;
@@ -280,7 +277,7 @@ export function toModelDefinition(
 		id: model.id,
 		name: model.name ?? model.id,
 		api: model.api ?? template.api,
-		baseUrl: gatewayBaseUrl ?? model.baseUrl ?? template.baseUrl,
+		baseUrl: model.baseUrl ?? template.baseUrl,
 		reasoning: model.reasoning ?? DEFAULT_REASONING,
 		input: model.input ?? DEFAULT_INPUT,
 		cost: model.cost ?? DEFAULT_COST,
@@ -294,16 +291,13 @@ export function toModelDefinition(
 
 /**
  * 附加段实例的当前模型集（模板快照 ⊕ 远程元数据，已归一为完整定义）。
- *
- * @param gatewayBaseUrl 实例的网关端点（provider-instances.json 的 baseUrl）；undefined = 用模板端点
  */
 export function resolveTaijiExtraModels(
 	template: TaijiExtraTemplate,
 	entry: ProviderModelMetadataEntry | undefined,
-	gatewayBaseUrl: string | undefined,
 ): ProviderChatModelConfig[] {
 	return mergeTemplateModels(template.models, entry)
-		.map((m) => toModelDefinition(m, template, gatewayBaseUrl));
+		.map((m) => toModelDefinition(m, template));
 }
 
 // ──────────────── 域缓存 envelope 解析（镜像 runtime remote-config-fetch 的落盘 envelope）────────────────

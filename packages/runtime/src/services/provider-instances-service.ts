@@ -78,42 +78,36 @@ export interface CreateProviderInstanceInput { // oe-exempt:20261202:framework:�
   instanceOf: ProviderId
   apiKey?: string
   name?: string
-  baseUrl?: string
-  headers?: Record<string, string>
-  authHeader?: boolean
 }
 
 /** 更新入参（id/instanceOf 不可变——全链身份键与实例化指向，均不在更新域）。 */
 export interface UpdateProviderInstanceInput { // oe-exempt:20261202:framework:同上——编排入参形状类型，非待扩展抽象
   name?: string
-  baseUrl?: string
   apiKey?: string
-  headers?: Record<string, string>
-  authHeader?: boolean
 }
 
-/** 实例载荷字段（create / update 共有的可携带字段）：白名单与取值判定的键集。 */
-const INSTANCE_PAYLOAD_FIELDS = ['name', 'baseUrl', 'apiKey', 'headers', 'authHeader'] as const
+/**
+ * 实例载荷字段（create / update 共有的可携带字段）：白名单与取值判定的键集。
+ * baseUrl / headers / authHeader 曾是载荷字段，2026-12-04 设计修订移除（端点与请求头属
+ * provider 定义层，实例差异 = 凭据 key / 实例 id / 模型启停）——携带即拒绝（instance_field_invalid）。
+ */
+const INSTANCE_PAYLOAD_FIELDS = ['name', 'apiKey'] as const
 type InstancePayloadField = (typeof INSTANCE_PAYLOAD_FIELDS)[number]
 
-/** create 入参白名单：instanceOf + 载荷字段。协议外键（id / models / enabled / 任意自定义键）拒绝，不静默丢弃。 */
+/** create 入参白名单：instanceOf + 载荷字段。协议外键（id / baseUrl / headers / authHeader / models / enabled / 任意自定义键）拒绝，不静默丢弃。 */
 const CREATE_INPUT_FIELDS: readonly string[] = ['instanceOf', ...INSTANCE_PAYLOAD_FIELDS]
 /** update 入参白名单：id / instanceOf 不可变（全链身份键与实例化指向），enabled 走 setEnabled 专用 RPC，models 一期添加流不产生。 */
 const UPDATE_INPUT_FIELDS: readonly string[] = INSTANCE_PAYLOAD_FIELDS
 
 /**
- * 实例字段上界：超限即拒绝、不截断——截断会让凭据 / 端点 / 请求头静默变成另一个值。
+ * 实例字段上界：超限即拒绝、不截断——截断会让凭据静默变成另一个值。
  * 数量级取「合法用例远离上界、滥用（MB 级 payload）明确越界」：name 随每次
- * config.providers 帧下发（provider 变更即广播），上界最紧；apiKey 与请求头值按网关
+ * config.providers 帧下发（provider 变更即广播），上界最紧；apiKey 按网关
  * token / JWT 形态留余量。
  */
 export const INSTANCE_FIELD_LIMITS = {
   nameMaxLength: 200,
-  baseUrlMaxLength: 2048,
   apiKeyMaxLength: 4096,
-  headersMaxCount: 64,
-  headerNameMaxLength: 256,
-  headerValueMaxLength: 4096,
 } as const
 
 /** 控制字符（C0 与 DEL）：入参字符串含控制字符即拒绝——落盘后会进日志、HTTP 头与行式文本。 */
@@ -137,7 +131,7 @@ export interface ProviderInstancesServiceDeps { // oe-exempt:20261202:framework:
       externalOccupied: () => Iterable<string>,
       assign: (occupied: ReadonlySet<string>) => ProviderInstance,
     ): Promise<string>
-    update(id: string, patch: Partial<Pick<ProviderInstance, 'name' | 'baseUrl' | 'apiKey' | 'headers' | 'authHeader' | 'enabled'>>): Promise<boolean>
+    update(id: string, patch: Partial<Pick<ProviderInstance, 'name' | 'apiKey' | 'enabled'>>): Promise<boolean>
     remove(id: string): Promise<boolean>
     /**
      * 删除中断登记的持久面（恢复记录，实现在 ProviderInstancesStore；测试桩可省略 = 仅进程内
@@ -203,27 +197,10 @@ function describeTextProblem(field: string, value: unknown, maxLength: number): 
   return undefined
 }
 
-function describeHeadersProblem(headers: unknown): string | undefined {
-  if (!isPayloadObject(headers)) return 'headers 必须是字符串键值对象'
-  const entries = Object.entries(headers)
-  if (entries.length > INSTANCE_FIELD_LIMITS.headersMaxCount) {
-    return `headers 数量超过上界 ${INSTANCE_FIELD_LIMITS.headersMaxCount}`
-  }
-  for (const [name, value] of entries) {
-    const problem = describeTextProblem('headers 的键', name, INSTANCE_FIELD_LIMITS.headerNameMaxLength)
-      ?? describeTextProblem('headers 的值', value, INSTANCE_FIELD_LIMITS.headerValueMaxLength)
-    if (problem) return problem
-  }
-  return undefined
-}
-
 /** 载荷字段 → 取值判定器。字段声明可选，undefined = 未传，不判。 */
 const PAYLOAD_FIELD_PROBLEMS: Record<InstancePayloadField, (value: unknown) => string | undefined> = {
   name: value => describeTextProblem('name', value, INSTANCE_FIELD_LIMITS.nameMaxLength),
-  baseUrl: value => describeTextProblem('baseUrl', value, INSTANCE_FIELD_LIMITS.baseUrlMaxLength),
   apiKey: value => describeTextProblem('apiKey', value, INSTANCE_FIELD_LIMITS.apiKeyMaxLength),
-  headers: describeHeadersProblem,
-  authHeader: value => (typeof value === 'boolean' ? undefined : 'authHeader 必须是布尔值'),
 }
 
 /**
@@ -350,10 +327,7 @@ class InstanceRejected extends Error {
 function buildInstance(id: string, baseId: ProviderId, input: CreateProviderInstanceInput): ProviderInstance {
   const instance: ProviderInstance = { id, instanceOf: baseId }
   if (input.name !== undefined) instance.name = input.name
-  if (input.baseUrl !== undefined) instance.baseUrl = input.baseUrl
   if (input.apiKey !== undefined) instance.apiKey = input.apiKey
-  if (input.headers !== undefined) instance.headers = input.headers
-  if (input.authHeader !== undefined) instance.authHeader = input.authHeader
   return instance
 }
 
@@ -457,7 +431,7 @@ function reselectDefault(
 /**
  * 更新实例（config.providerInstances.update 编排）。入参不合法（协议外键 / 类型错 /
  * 超上界）/ 目标不存在 / 凭据形态非法 → 结构化拒绝（校验失败不落盘）。
- * apiKey 与 baseUrl 传空串（纯空白）= 清除：删键而不落空串——空串凭据在 pi 注册面与
+ * apiKey 传空串（纯空白）= 清除：删键而不落空串——空串凭据在 pi 注册面与
  * 「未配置」不同形（catalog 防线②把空串转译为删键，同语义）。
  */
 export async function updateProviderInstance(
@@ -465,8 +439,10 @@ export async function updateProviderInstance(
   id: string,
   patch: UpdateProviderInstanceInput,
 ): Promise<ProviderInstanceResult> {
-  // 入参白名单先于存在性判定：id / instanceOf / models / enabled 与任意自定义键都是协议外键，
-  // 透传落盘会改名身份键（全链断链）、改写实例化指向（链式实例化）或注入任意模型定义。
+  // 入参白名单先于存在性判定：id / instanceOf / models / enabled / baseUrl / headers /
+  // authHeader 与任意自定义键都是协议外键，透传落盘会改名身份键（全链断链）、改写实例化
+  // 指向（链式实例化）、注入任意模型定义，或复活已移除的端点 / 请求头实例面（2026-12-04
+  // 设计修订：端点与请求头属 provider 定义层）。
   const patchProblem = describeInstancePayloadProblem(patch, UPDATE_INPUT_FIELDS)
   if (patchProblem) return { ok: false, code: 'instance_field_invalid', reason: patchProblem }
   if (!deps.store.getSync(id)) {
@@ -478,11 +454,9 @@ export async function updateProviderInstance(
     const reason = validateInstanceApiKey(patch.apiKey)
     if (reason) return { ok: false, code: 'instance_api_key_invalid', reason }
   }
-  const clearBaseUrl = typeof patch.baseUrl === 'string' && patch.baseUrl.trim() === ''
   const updated = await deps.store.update(id, {
     ...patch,
     ...(clearApiKey ? { apiKey: undefined } : {}),
-    ...(clearBaseUrl ? { baseUrl: undefined } : {}),
   })
   if (!updated) {
     return { ok: false, code: 'instance_not_found', reason: `实例 "${id}" 不存在` }

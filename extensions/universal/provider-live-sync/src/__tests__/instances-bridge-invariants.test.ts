@@ -9,8 +9,10 @@
  *   排队后变化 / 消失的实例先撤销再处置；
  * - **R12 command 形态凭据读侧拒绝**：不注册 + error 日志（含恢复动作、不含凭据值）；
  *   判定与 pi 实装 isCommandConfigValue 逐输入对拍（本桥是它的字面量镜像）；
- * - **实例网关的模型级注入**：后缀实例清单与钩子发布逐条改写 baseUrl；同 id 首实例的
- *   网关经 syncInstanceGateways 交给目录投喂桥（撤销 / 重建 / 确认失败三种同步形态）；
+ * - **实例不携带端点（2026-12-04 设计修订）**：存量 baseUrl / headers / authHeader 键读侧
+ *   剥除（不判损坏），注册面 = { name?, apiKey? }（+ 显式携带清单），条目端点按 base 定义
+ *   原样透传；同 id 首实例撤销 / 重建 / 确认失败时 touched 经 rebuildAfterInstanceWithdrawal
+ *   交给目录投喂桥原位重灌（共享注册项语义）；
  * - **后缀实例显式携带 base 的操作能力**：classifiers / images 按 api 委托，图像 /
  *   分类器模型进清单。
  *
@@ -173,22 +175,22 @@ function pendingQueuePi() {
   }
 }
 
-type OverlaySpy = CatalogOverlayBridge & { syncInstanceGateways: ReturnType<typeof vi.fn> }
+type OverlaySpy = CatalogOverlayBridge & { rebuildAfterInstanceWithdrawal: ReturnType<typeof vi.fn> }
 
 function spyOverlay(): OverlaySpy {
   return {
     reconcile: () => false,
     baseModels: () => null,
-    syncInstanceGateways: vi.fn(),
+    rebuildAfterInstanceWithdrawal: vi.fn(),
   } as unknown as OverlaySpy
 }
 
-/** 最近一次 syncInstanceGateways 的入参（网关集 + 被撤销的同 id）。 */
-function lastSync(overlay: OverlaySpy): { gateways: Array<[string, string]>; touched: string[] } {
-  const call = overlay.syncInstanceGateways.mock.calls.at(-1)
-  if (call === undefined) throw new Error('syncInstanceGateways was not called')
-  const [gateways, touched] = call as unknown as [Map<string, string>, Iterable<string>]
-  return { gateways: [...gateways], touched: [...touched] }
+/** 最近一次 rebuildAfterInstanceWithdrawal 的入参（被撤销的同 id）。 */
+function lastReinstate(overlay: OverlaySpy): string[] {
+  const call = overlay.rebuildAfterInstanceWithdrawal.mock.calls.at(-1)
+  if (call === undefined) throw new Error('rebuildAfterInstanceWithdrawal was not called')
+  const [touched] = call as unknown as [Iterable<string>]
+  return [...touched]
 }
 
 async function callHook(config: ProviderConfig): Promise<Array<{ baseUrl?: string }> | undefined> {
@@ -203,7 +205,9 @@ describe('R5：工厂期注册是暂定的（pi pending 队列 flush 期才校�
   it('flush 期结构校验失败的实例不在已注册集，首次对账重试；外部条件修复后的下一次对账注册成功', () => {
     writeInstances([
       { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k-good' },
-      { id: `${BASE}-3`, instanceOf: BASE, apiKey: 'k-bad', models: [{ id: 'custom-1', name: 'custom' }] },
+      // 结构错车辆 = pi 侧 reject 集（2026-12-04 设计修订后桥不再产出会触发结构校验失败的
+      // 清单：override 必填字段 api/baseUrl 已按 base 目录折叠回填，查无 id 的条目剥除）
+      { id: `${BASE}-3`, instanceOf: BASE, apiKey: 'k-bad' },
     ])
     const h = pendingQueuePi()
     const bridge = bridgeOf(h.pi)
@@ -213,7 +217,7 @@ describe('R5：工厂期注册是暂定的（pi pending 队列 flush 期才校�
     expect(logText('debug')).not.toContain('instance registered')
     expect(h.registry.size).toBe(0)
 
-    // 装配链 flush：-3 结构错被 pi 拒绝（进 diagnostics），-2 入表
+    // 装配链 flush：-3 被 pi 拒绝（进 diagnostics），-2 入表
     h.reject.add(`${BASE}-3`)
     expect(h.flush()).toEqual([`${BASE}-3`])
     expect([...h.registry]).toEqual([`${BASE}-2`])
@@ -319,98 +323,85 @@ describe('R12：command 形态凭据读侧拒绝', () => {
   })
 })
 
-// ── 实例网关：模型级注入 ──────────────────────────────────────────────
+// ── 实例不携带端点（2026-12-04 设计修订）：存量端点键剥除 + touched 原位重灌 ──────────
 
-describe('实例网关：模型级注入（显式携带力学）', () => {
-  it('后缀实例配网关：provider 级与每条模型级 baseUrl 一致，钩子发布同样改写', async () => {
+describe('实例不携带端点（2026-12-04 设计修订）', () => {
+  it('后缀实例带存量 baseUrl 键：读侧剥除——注册面无 provider 级端点，清单与钩子发布按 base 定义端点透传', async () => {
+    const baseEndpoints = getBuiltinModels(BASE).map(model => model.baseUrl)
     writeInstances([{ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k', baseUrl: GATEWAY }])
     const pi = spyPi()
     bridgeOf(pi)
     const config = registeredConfig(pi, `${BASE}-2`)
 
-    expect(config.baseUrl).toBe(GATEWAY)
+    expect(config.baseUrl).toBeUndefined()
     expect(config.models?.map(model => model.id)).toEqual(getBuiltinModels(BASE).map(model => model.id))
-    expect(new Set(config.models?.map(model => model.baseUrl))).toEqual(new Set([GATEWAY]))
+    expect(config.models?.map(model => model.baseUrl)).toEqual(baseEndpoints)
     const refreshed = await callHook(config)
-    expect(new Set(refreshed?.map(model => model.baseUrl))).toEqual(new Set([GATEWAY]))
+    expect(refreshed?.map(model => model.baseUrl)).toEqual(baseEndpoints)
   })
 
-  it('后缀实例未配网关 / baseUrl 全空白：端点继承 base（模型 baseUrl 不改写，provider 级不传）', async () => {
-    const baseEndpoints = getBuiltinModels(BASE).map(model => model.baseUrl)
-    for (const baseUrl of [undefined, '   ']) {
-      vi.clearAllMocks()
-      writeInstances([{ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k', ...(baseUrl === undefined ? {} : { baseUrl }) }])
-      const pi = spyPi()
-      bridgeOf(pi)
-      const config = registeredConfig(pi, `${BASE}-2`)
-      expect(config.baseUrl).toBeUndefined()
-      expect(config.models?.map(model => model.baseUrl)).toEqual(baseEndpoints)
-      expect((await callHook(config))?.map(model => model.baseUrl)).toEqual(baseEndpoints)
-    }
-  })
-
-  it('同 id 首实例配网关：自身省略 models（结构继承），网关经 syncInstanceGateways 交给目录投喂桥', () => {
-    writeInstances([{ id: BASE, instanceOf: BASE, apiKey: 'k', baseUrl: GATEWAY }])
+  it('同 id 首实例带存量端点三键：读侧剥除——注册面 = { name?, apiKey? }（结构继承 models），无网关同步', () => {
+    writeInstances([
+      {
+        id: BASE,
+        instanceOf: BASE,
+        apiKey: 'k',
+        baseUrl: GATEWAY,
+        headers: { 'X-Team': 'taiji' },
+        authHeader: true,
+      } as ProviderInstance,
+    ])
     const overlay = spyOverlay()
     const pi = spyPi()
     bridgeOf(pi, overlay)
 
     const config = registeredConfig(pi, BASE)
     expect(config.models).toBeUndefined()
-    expect(config.baseUrl).toBe(GATEWAY)
-    expect(lastSync(overlay)).toEqual({ gateways: [[BASE, GATEWAY]], touched: [] })
+    expect(config.baseUrl).toBeUndefined()
+    expect(config.headers).toBeUndefined()
+    expect(config.authHeader).toBeUndefined()
+    expect(overlay.rebuildAfterInstanceWithdrawal).not.toHaveBeenCalled()
   })
 
-  it('后缀实例的网关与同 id 无网关实例不进网关集（目录投喂桥只管共享注册项）', () => {
+  it('对账确认不触发重灌；同 id 实例重建 / 移除时 touched 带上它（共享注册项被清），后缀实例不进 touched', () => {
     writeInstances([
       { id: BASE, instanceOf: BASE, apiKey: 'k' },
-      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2', baseUrl: GATEWAY },
-    ])
-    const overlay = spyOverlay()
-    bridgeOf(spyPi(), overlay)
-    expect(lastSync(overlay)).toEqual({ gateways: [], touched: [] })
-  })
-
-  it('对账确认不触发网关同步形态变化；同 id 实例重建 / 移除时 touched 带上它（共享注册项被清）', () => {
-    writeInstances([
-      { id: BASE, instanceOf: BASE, apiKey: 'k', baseUrl: GATEWAY },
-      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2', baseUrl: GATEWAY },
+      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2' },
     ])
     const overlay = spyOverlay()
     const h = pendingQueuePi()
     const bridge = bridgeOf(h.pi, overlay)
     h.flush()
+    expect(overlay.rebuildAfterInstanceWithdrawal).not.toHaveBeenCalled()
 
-    // 确认注册：网关未变、无撤销
+    // 确认注册：无撤销
     bridge.reconcile()
-    expect(lastSync(overlay)).toEqual({ gateways: [[BASE, GATEWAY]], touched: [] })
+    expect(overlay.rebuildAfterInstanceWithdrawal).not.toHaveBeenCalled()
 
     // 两条都改 key → 重建；只有同 id 那条进 touched
     writeInstances([
-      { id: BASE, instanceOf: BASE, apiKey: 'k-new', baseUrl: GATEWAY },
-      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2-new', baseUrl: GATEWAY },
+      { id: BASE, instanceOf: BASE, apiKey: 'k-new' },
+      { id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2-new' },
     ])
     bridge.reconcile()
-    expect(lastSync(overlay)).toEqual({ gateways: [[BASE, GATEWAY]], touched: [BASE] })
+    expect(lastReinstate(overlay)).toEqual([BASE])
 
-    // 同 id 实例移除：网关集清空，目录投喂清单回到 base 端点
-    writeInstances([{ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2-new', baseUrl: GATEWAY }])
+    // 同 id 实例移除：共享注册项被清，目录投喂桥原位重灌
+    writeInstances([{ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2-new' }])
     bridge.reconcile()
-    expect(lastSync(overlay)).toEqual({ gateways: [], touched: [BASE] })
+    expect(lastReinstate(overlay)).toEqual([BASE])
   })
 
-  it('同 id 实例确认注册失败：它的网关撤出网关集（目录投喂清单回到 base 端点）', () => {
-    writeInstances([{ id: BASE, instanceOf: BASE, apiKey: 'k', baseUrl: GATEWAY }])
+  it('同 id 实例确认注册失败：撤销后 touched 带上它（目录投喂桥原位重灌）', () => {
+    writeInstances([{ id: BASE, instanceOf: BASE, apiKey: 'k' }])
     const overlay = spyOverlay()
     const h = pendingQueuePi()
     const bridge = bridgeOf(h.pi, overlay)
-    // 工厂期：排队者按成功处理（flush 前无从知成败）
-    expect(lastSync(overlay)).toEqual({ gateways: [[BASE, GATEWAY]], touched: [] })
     h.flush()
 
     h.reject.add(BASE)
     bridge.reconcile()
-    expect(lastSync(overlay)).toEqual({ gateways: [], touched: [BASE] })
+    expect(lastReinstate(overlay)).toEqual([BASE])
   })
 })
 
@@ -438,8 +429,14 @@ describe('后缀实例显式携带 base 的操作能力', () => {
   it('base 无操作能力 / 同 id 结构继承 / 显式 models override：不携带 classifiers 与 images', () => {
     const suffixNoOps = toRegistrationPlan({ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k' }, null)
     const sameId = toRegistrationPlan({ id: OPENROUTER, instanceOf: OPENROUTER, apiKey: 'k' }, null)
+    // override 条目 id 取 base 目录真实成员（条目必填字段按 base 目录折叠，查无 id 的条目剥除）
     const override = toRegistrationPlan(
-      { id: `${OPENROUTER}-3`, instanceOf: OPENROUTER, apiKey: 'k', models: [{ id: 'only', api: 'openai-completions', baseUrl: GATEWAY }] },
+      {
+        id: `${OPENROUTER}-3`,
+        instanceOf: OPENROUTER,
+        apiKey: 'k',
+        models: [{ id: getBuiltinModels(OPENROUTER)[0]!.id, api: 'openai-completions', baseUrl: GATEWAY }],
+      },
       null,
     )
     for (const result of [suffixNoOps, sameId, override]) {
@@ -487,7 +484,7 @@ describe('损坏判定对拍：runtime ProviderInstancesStore ↔ 本桥逐 fixt
     { name: 'id 含控制字符', raw: file([{ ...entry(`${BASE}-2`), id: `${BASE}-\n2` }]), corrupt: true, reason: 'instances[0] id contains control characters' },
     { name: 'id 撞保留字 aggregation', raw: file([entry('aggregation')]), corrupt: true, reason: 'id "aggregation" is reserved for model routing' },
     { name: '可选字段类型错', raw: file([entry(`${BASE}-2`, { enabled: 'false' })]), corrupt: true, reason: 'instances[0] enabled must be a boolean' },
-    { name: 'headers 非字符串键值对象', raw: file([entry(`${BASE}-2`, { headers: 'x' })]), corrupt: true, reason: 'instances[0] headers must be an object of strings' },
+    { name: '存量端点三键（含类型错）不判损坏', raw: file([entry(`${BASE}-2`, { baseUrl: 123, headers: 'x', authHeader: 'junk' })]), corrupt: false, ids: [`${BASE}-2`] },
     { name: '实例 id 重复', raw: file([entry(`${BASE}-2`), entry(`${BASE}-2`)]), corrupt: true, reason: 'instances[1].id duplicates' },
     { name: '路径是目录（不可读）', raw: null, corrupt: true, unreadable: true },
   ]

@@ -53,9 +53,11 @@ export type TaijiExtraModelRead =
 /**
  * 附加段模板的当前模型集查询面（instances-bridge 的注册期与 refreshModels 钩子共用）。
  * 结构类型：测试注入内存源，生产组合 = createTaijiExtraModelSource。
+ * 实例网关参数随 2026-12-04 设计修订撤除——模型级端点缺省回落模板 provider 级值
+ * （端点随 provider 定义，实例侧无覆盖）。
  */
 export type TaijiExtraModelSource = {
-	currentModels(template: TaijiExtraTemplate, gatewayBaseUrl: string | undefined): TaijiExtraModelRead;
+	currentModels(template: TaijiExtraTemplate): TaijiExtraModelRead;
 };
 
 /**
@@ -102,13 +104,13 @@ export function createTaijiExtraModelSource(dataDir: string): TaijiExtraModelSou
 	}
 
 	return {
-		currentModels: (template, gatewayBaseUrl) => {
+		currentModels: (template) => {
 			const loaded = load();
 			if (loaded.unavailable) {
-				return { status: "degraded", models: resolveTaijiExtraModels(template, undefined, gatewayBaseUrl) };
+				return { status: "degraded", models: resolveTaijiExtraModels(template, undefined) };
 			}
 			const entry = getProviderMetadataEntry(loaded.config, template.id);
-			return { status: "ok", models: resolveTaijiExtraModels(template, entry, gatewayBaseUrl) };
+			return { status: "ok", models: resolveTaijiExtraModels(template, entry) };
 		},
 	};
 }

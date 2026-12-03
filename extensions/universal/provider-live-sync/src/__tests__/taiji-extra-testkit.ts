@@ -12,8 +12,8 @@ export type MemoryTaijiExtraSource = {
   source: TaijiExtraModelSource
   /** 可变状态：改 entry 模拟域缓存重写；改 status 模拟读失败。 */
   state: { entry: ProviderModelMetadataEntry | undefined; status: TaijiExtraModelRead['status'] }
-  /** 每次 currentModels 的入参投影（模板 id + 实例网关）。 */
-  calls: Array<{ templateId: string; gateway: string | undefined }>
+  /** 每次 currentModels 的入参投影（模板 id；实例网关参数随 2026-12-04 设计修订撤除）。 */
+  calls: Array<{ templateId: string }>
 }
 
 export function memoryTaijiExtraSource(
@@ -22,11 +22,11 @@ export function memoryTaijiExtraSource(
   const state: MemoryTaijiExtraSource['state'] = { entry: initial.entry, status: initial.status ?? 'ok' }
   const calls: MemoryTaijiExtraSource['calls'] = []
   const source: TaijiExtraModelSource = {
-    currentModels: (template, gatewayBaseUrl) => {
-      calls.push({ templateId: template.id, gateway: gatewayBaseUrl })
+    currentModels: (template) => {
+      calls.push({ templateId: template.id })
       return {
         status: state.status,
-        models: resolveTaijiExtraModels(template, state.status === 'degraded' ? undefined : state.entry, gatewayBaseUrl),
+        models: resolveTaijiExtraModels(template, state.status === 'degraded' ? undefined : state.entry),
       }
     },
   }

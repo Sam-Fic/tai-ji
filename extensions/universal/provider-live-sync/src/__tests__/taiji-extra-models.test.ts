@@ -3,8 +3,9 @@
  *
  * 被测面 = 附加段 provider 实例的模型源计算：域 guard 与 envelope 解析（runtime
  * remote-provider-metadata 的镜像）/ 模板 ⊕ 远程补丁合并 / 归一为 pi 注册定义（缺省值
- * 填充 + 网关逐条改写）/ 实例桥对附加段实例的注册面映射（toRegistrationPlan 的第三入参
- * 用内存源注入——读侧 IO 的用例在 instances-bridge.test.ts，集成门控组）。
+ * 填充；实例网关逐条改写随 2026-12-04 设计修订撤除——端点随 provider 定义）/ 实例桥对
+ * 附加段实例的注册面映射（toRegistrationPlan 的第三入参用内存源注入——读侧 IO 的用例
+ * 在 instances-bridge.test.ts，集成门控组）。
  *
  * 与 runtime 侧的逐输入对拍不在这里：runtime 的 remote-provider-metadata.test.ts 持有对拍
  * 用例（runtime 测试 import 扩展侧纯函数叶子的先例形态），单侧漂移在那边红灯。
@@ -222,7 +223,7 @@ describe('mergeTemplateModels', () => {
 
 describe('toModelDefinition / resolveTaijiExtraModels', () => {
   it('远程追加的残缺条目按 pi models.json 路径缺省值补齐', () => {
-    const def = toModelDefinition({ id: 'brand-new' }, TEMPLATE, undefined)
+    const def = toModelDefinition({ id: 'brand-new' }, TEMPLATE)
     expect(def).toEqual({
       id: 'brand-new',
       name: 'brand-new',
@@ -237,15 +238,14 @@ describe('toModelDefinition / resolveTaijiExtraModels', () => {
   })
 
   it('模板全字段条目原样保留（剥 null 后不多出键）', () => {
-    const [pro, flash] = resolveTaijiExtraModels(TEMPLATE, undefined, undefined)
+    const [pro, flash] = resolveTaijiExtraModels(TEMPLATE, undefined)
     expect(pro).toEqual({ ...TEMPLATE.models[0], compat: undefined })
     expect(flash).toEqual({ ...TEMPLATE.models[1], thinkingLevelMap: undefined, compat: undefined })
   })
 
-  it('模型级 api / baseUrl 优先；缺省回落模板 provider 级值', () => {
+  it('模型级 api / baseUrl 优先；缺省回落模板 provider 级值（端点随 provider 定义，实例侧无覆盖——2026-12-04 设计修订撤除实例网关参数）', () => {
     const [custom, fallback] = resolveTaijiExtraModels(
       { ...TEMPLATE, models: [{ id: 'a', api: 'anthropic-messages', baseUrl: 'https://a.example.com' }, { id: 'b' }] },
-      undefined,
       undefined,
     )
     expect(custom.api).toBe('anthropic-messages')
@@ -254,17 +254,11 @@ describe('toModelDefinition / resolveTaijiExtraModels', () => {
     expect(fallback.baseUrl).toBe(TEMPLATE.baseUrl)
   })
 
-  it('实例网关逐条改写模型级 baseUrl（模型级优先于 provider 级，不逐条改写网关不生效）', () => {
-    const models = resolveTaijiExtraModels(TEMPLATE, { id: 'extra-demo', models: [{ id: 'new' }] }, 'https://gw.example.com/v1')
-    expect(models.map((m) => m.baseUrl)).toEqual(['https://gw.example.com/v1', 'https://gw.example.com/v1', 'https://gw.example.com/v1'])
-  })
-
   it('真实模板（opendesign）：14 条、id 序 = 快照序；补丁叠加后同步生效', () => {
     expect(templateModelIds(OPENDESIGN)).toHaveLength(14)
     const patched = resolveTaijiExtraModels(
       OPENDESIGN,
       { id: OPENDESIGN.id, models: [{ id: OPENDESIGN.models[0].id, maxTokens: 1000 }, { id: 'remote-only-model' }], removeModels: [OPENDESIGN.models[1].id] },
-      undefined,
     )
     expect(patched.map((m) => m.id)).toEqual([
       OPENDESIGN.models[0].id,
@@ -295,7 +289,7 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
     })
     expect(plan.config.models?.map((m) => m.id)).toEqual(templateModelIds(OPENDESIGN))
     expect(typeof plan.config.refreshModels).toBe('function')
-    expect(calls).toEqual([{ templateId: OPENDESIGN.id, gateway: undefined }])
+    expect(calls).toEqual([{ templateId: OPENDESIGN.id }])
   })
 
   it('后缀实例：清单同模板，name 省略（pi 落回 providerId），凭据按实例独立透传', () => {
@@ -313,16 +307,15 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
     expect(plan.config.apiKey).toBe('$TEAM_KEY')
   })
 
-  it('实例网关 baseUrl：provider 级与每条模型级一致（逐条改写）', () => {
-    const plan = planOrFail({ id: `${OPENDESIGN.id}-2`, instanceOf: OPENDESIGN.id, baseUrl: 'https://gw.example.com/v1' }, memoryTaijiExtraSource().source)
-    expect(plan.config.baseUrl).toBe('https://gw.example.com/v1')
-    expect(new Set(plan.config.models?.map((m) => m.baseUrl))).toEqual(new Set(['https://gw.example.com/v1']))
-  })
-
-  it('空白 baseUrl 视同未配置（回落模板端点）', () => {
-    const plan = planOrFail({ id: `${OPENDESIGN.id}-2`, instanceOf: OPENDESIGN.id, baseUrl: '   ' }, memoryTaijiExtraSource().source)
-    expect(plan.config.baseUrl).toBe(OPENDESIGN.baseUrl)
-    expect(new Set(plan.config.models?.map((m) => m.baseUrl))).toEqual(new Set([OPENDESIGN.baseUrl]))
+  it('实例带存量 baseUrl 键（含全空白）：读侧剥除——provider 级回落模板端点，模型级 = 模板定义值（实例侧无端点改写，2026-12-04 设计修订）', () => {
+    for (const baseUrl of ['https://gw.example.com/v1', '   ']) {
+      const plan = planOrFail(
+        { id: `${OPENDESIGN.id}-2`, instanceOf: OPENDESIGN.id, baseUrl } as Parameters<typeof planOrFail>[0],
+        memoryTaijiExtraSource().source,
+      )
+      expect(plan.config.baseUrl).toBe(OPENDESIGN.baseUrl)
+      expect(new Set(plan.config.models?.map((m) => m.baseUrl))).toEqual(new Set([OPENDESIGN.baseUrl]))
+    }
   })
 
   it('远程元数据在注册清单生效：同 id 覆盖 + 新 id 追加 + removeModels 剔除', () => {
@@ -356,10 +349,30 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
     expect(plan.config.refreshModels).toBeUndefined()
   })
 
-  it('显式 models override 优先于模板清单且不挂钩子（schema 预留位语义不变）', () => {
-    const override = [{ id: 'clipped', api: 'openai-completions', baseUrl: 'https://gw.example.com' }]
-    const plan = planOrFail({ id: `${OPENDESIGN.id}-3`, instanceOf: OPENDESIGN.id, models: override }, memoryTaijiExtraSource({ entry: { id: OPENDESIGN.id, models: [{ id: 'remote-only' }] } }).source)
-    expect(plan.config.models).toEqual(override)
+  it('显式 models override 优先于模板清单且不挂钩子：必填字段按模板清单折叠，存量 baseUrl 键剥除，查无 id 的条目丢弃 + warn', () => {
+    const templateModel = OPENDESIGN.models.find((m) => typeof m.id === 'string' && m.id !== '')!
+    const override = [
+      {
+        id: templateModel.id as string,
+        name: 'Clipped',
+        contextWindow: 123456,
+        baseUrl: 'https://gw.example.com',
+        api: 'anthropic-messages',
+      },
+      { id: 'not-in-template', api: 'openai-completions' },
+    ]
+    const { source } = memoryTaijiExtraSource({ entry: { id: OPENDESIGN.id, models: [{ id: 'remote-only' }] } })
+    const plan = planOrFail({ id: `${OPENDESIGN.id}-3`, instanceOf: OPENDESIGN.id, models: override }, source)
+    // 折叠源 = 模板 ⊕ 远程元数据合并集：查得到的条目按模板定义兜底 api/baseUrl；查不到的丢弃
+    const templateModels = resolveTaijiExtraModels(OPENDESIGN, { id: OPENDESIGN.id, models: [{ id: 'remote-only' }] })
+    const base = templateModels.find((m) => m.id === templateModel.id)!
+    expect(plan.config.models).toEqual([{
+      id: templateModel.id as string,
+      name: 'Clipped',
+      contextWindow: 123456,
+      api: 'anthropic-messages',
+      baseUrl: base.baseUrl,
+    }])
     expect(plan.config.refreshModels).toBeUndefined()
     expect(plan.config.api).toBe(OPENDESIGN.api)
   })

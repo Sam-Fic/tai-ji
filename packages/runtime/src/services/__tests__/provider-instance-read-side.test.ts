@@ -7,8 +7,9 @@
  *   常规解析仍返 { unsupported: 'command' }（不执行 shell、不降级低优先源），回显返回原值。
  * - models override 的读侧「存在即整表覆盖」：设置页 provider 列表的实例模型集 = override
  *   清单，缺省才回落 base 模板快照（与 pi 侧实例桥、默认模型裁定同一判定单点）。
- * - 实例凭据 `$ENV` 引用名（pi 子进程出站 env 的按名放行名单）：取启用实例的 apiKey 与
- *   headers，与凭据 resolver 的模板解析同源。名单到 spawn env 的链路在
+ * - 实例凭据 `$ENV` 引用名（pi 子进程出站 env 的按名放行名单）：取启用实例的 apiKey
+ *   （headers 随 2026-12-04 设计修订移除出实例面，不再有引用名），与凭据 resolver 的
+ *   模板解析同源。名单到 spawn env 的链路在
  *   infra/pi/__tests__/pi-outbound-env-instance-credentials.test.ts。
  *
  * 实例清单用内存 reader（无 fs）；resolver 构造无 IO。
@@ -102,20 +103,21 @@ describe('实例凭据形态判据（provider-catalog 单点）', () => {
 })
 
 describe('实例凭据引用名（pi 子进程出站 env 的按名放行名单）', () => {
-  it('取启用实例的 apiKey 与 headers 值的引用名并去重；停用实例、command 形态凭据、无凭据实例不取', () => {
+  it('取启用实例的 apiKey 值的引用名并去重；停用实例、command 形态凭据、无凭据实例不取；headers 已移除出实例面（2026-12-04 设计修订）不产生引用名', () => {
     const names = instanceCredentialEnvNames([
       instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: '$ANTHROPIC_API_KEY' }),
       instance({
         id: 'anthropic-2',
         instanceOf: 'anthropic',
         apiKey: 'sk-${ANTHROPIC_API_KEY}',
+        // 存量 headers 键（读侧剥除后的残留形态）：不再是引用名来源
         headers: { 'X-Team': '$TEAM_ID', 'X-Static': 'v1' },
       }),
       instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: '$DISABLED_KEY', enabled: false }),
       instance({ id: 'anthropic-4', instanceOf: 'anthropic', apiKey: COMMAND_KEY }),
       instance({ id: 'anthropic-5', instanceOf: 'anthropic' }),
     ])
-    expect(names).toEqual(new Set(['ANTHROPIC_API_KEY', 'TEAM_ID']))
+    expect(names).toEqual(new Set(['ANTHROPIC_API_KEY']))
     expect(instanceCredentialEnvNames([])).toEqual(new Set())
   })
 
@@ -177,13 +179,14 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
   }
 
-  it('显式 models override 存在即整表覆盖：实例模型集 = override 清单（不再是 base 快照的 16 个）', () => {
+  it('显式 models override 存在即整表覆盖：实例模型集 = override 清单（不再是 base 快照的 16 个）；条目为模型选择，端点不随条目携带', () => {
     const [row] = list([
-      instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'only-model', baseUrl: 'http://127.0.0.1:9/' }] }),
+      instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'only-model' }] }),
     ])
     expect(row.kind).toBe('instance')
     expect(row.models.map(m => m.id)).toEqual(['only-model'])
-    expect(row.models[0].baseUrl).toBe('http://127.0.0.1:9/')
+    // 2026-12-04 设计修订：override 条目不携带端点改写（store 读侧已剥除存量 baseUrl 键）
+    expect(row.models[0].baseUrl).toBeUndefined()
   })
 
   it('override 缺省 / 空数组：模型集 = base 模板快照', () => {

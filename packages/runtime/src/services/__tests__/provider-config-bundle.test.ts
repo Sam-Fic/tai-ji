@@ -682,12 +682,13 @@ describe('M4: catalog 展示字段（网关优先 + 派生兜底）', () => {
     expect(bedrock.baseUrl).toBeUndefined()
   })
 
-  it('b3 派生·全部空/缺省 → undefined（api 仍有派生值）', () => {
-    // azure-openai-responses：38 个模型 baseUrl 全空（host 型目录），协议单一
-    const p = displayOf('azure-openai-responses')
+  it('b3 派生·全部空/缺省 → undefined（模型级无任何非空值时端点与协议都无派生）', () => {
+    // azure：42 个模型 baseUrl 全空（host 型目录，端点靠运行期默认），协议两种混合
+    // ——baseUrl 与 api 派生同为 undefined（「api 有派生值」的单一协议面见 b1 deepseek / b2 bedrock）
+    const p = displayOf('azure')
 
     expect(p.baseUrl).toBeUndefined()
-    expect(p.api).toBe('azure-openai-responses')
+    expect(p.api).toBeUndefined()
   })
 
   it('c api 派生·混合协议 → undefined；单端点 provider 的 baseUrl 不受影响', () => {
@@ -2303,10 +2304,10 @@ describe('configure Key 联动（D4）', () => {
     expect(readStoredProviders().mimo?.baseUrl).toBe('https://token-plan-cn.xiaomimimo.com/v1')
   })
 
-  it('MiMo baseUrl 联动：Key 从实例源命中（带网关的首实例）→ 预填实例网关（真 resolver：端点与凭据同源）', async () => {
+  it('MiMo baseUrl 联动：Key 从实例源命中 → 预填 base 定义端点（2026-12-04 设计修订：实例不携带端点覆盖，凭据与端点同属该 provider 的生效定义；真 resolver）', async () => {
     const deps = makeServiceDeps()
     const instances: ProviderInstance[] = [
-      { id: 'xiaomi-token-plan-cn', instanceOf: 'xiaomi-token-plan-cn' as ProviderId, apiKey: 'sk-gateway', baseUrl: 'https://gw.example/v1' },
+      { id: 'xiaomi-token-plan-cn', instanceOf: 'xiaomi-token-plan-cn' as ProviderId, apiKey: 'sk-gateway' },
     ]
     deps.resolver = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
@@ -2317,7 +2318,8 @@ describe('configure Key 联动（D4）', () => {
     const svc = makeService_m2(deps)
     const result = await configureMimoFromProvider(svc, { baseUrl: DEFAULT_BASE_URL })
     expect(result.ok).toBe(true)
-    expect(readStoredProviders().mimo?.baseUrl).toBe('https://gw.example/v1')
+    // 端点 = 内置 catalog 的 provider 级定义值（实例侧无覆盖；存量 baseUrl 键已移除出实例面）
+    expect(readStoredProviders().mimo?.baseUrl).toBe('https://token-plan-cn.xiaomimimo.com/v1')
     expect(readFileSync(join(dir_m2, 'secrets', 'tts-mimo-apikey.txt'), 'utf-8')).toBe('sk-gateway')
   })
 

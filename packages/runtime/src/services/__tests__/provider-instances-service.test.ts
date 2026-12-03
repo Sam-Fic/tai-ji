@@ -168,16 +168,10 @@ function captureWarn<T>(fn: () => T): { result: T; lines: string[] } {
 describe('createProviderInstance 入参校验（协议类型在运行时不可见：白名单 / 判型 / 上界 / 控制字符）', () => {
   const disk = () => (existsSync(instancesPath) ? readFileSync(instancesPath, 'utf8') : '(absent)')
 
-  it('类型错（baseUrl:null|number、apiKey:null、headers:string、authHeader:"false"、name:object）→ 结构化拒绝，零落盘', async () => {
+  it('类型错（apiKey:null、apiKey:number、name:object）→ 结构化拒绝，零落盘', async () => {
     const badInputs: unknown[] = [
-      { instanceOf: 'openai', apiKey: 'g3-bad-shape-key', baseUrl: 42 },
-      { instanceOf: 'anthropic', baseUrl: null },
-      { instanceOf: 'anthropic', baseUrl: 123 },
       { instanceOf: 'anthropic', apiKey: null },
       { instanceOf: 'anthropic', apiKey: 42 },
-      { instanceOf: 'anthropic', apiKey: 'k', headers: 'not-an-object' },
-      { instanceOf: 'anthropic', apiKey: 'k', headers: { 'x-a': 1 } },
-      { instanceOf: 'anthropic', apiKey: 'k', authHeader: 'false' },
       { instanceOf: 'anthropic', apiKey: 'k', name: { a: 1 } },
       null,
       ['anthropic'],
@@ -191,12 +185,19 @@ describe('createProviderInstance 入参校验（协议类型在运行时不可�
     expect(store.listSync()).toEqual([])
   })
 
-  it('协议外键（id / models / enabled / 自定义键）→ 拒绝不静默丢弃；拒绝原因里回显的键名经转义且限长', async () => {
+  it('协议外键（id / models / enabled / baseUrl / headers / authHeader / 自定义键）→ 拒绝不静默丢弃；拒绝原因里回显的键名经转义且限长', async () => {
     const longKeyWithNewline = `x`.repeat(200) + '\nFORGED'
     const badInputs: unknown[] = [
       { instanceOf: 'anthropic', id: 'aggregation' },
       { instanceOf: 'anthropic', models: [{ id: 'evil' }] },
       { instanceOf: 'anthropic', enabled: false },
+      // baseUrl / headers / authHeader 曾是载荷字段，2026-12-04 设计修订移除（端点与请求头
+      // 属 provider 定义层）——create 携带即拒绝，零落盘
+      { instanceOf: 'anthropic', baseUrl: 'https://gw.example/v1' },
+      { instanceOf: 'anthropic', baseUrl: null },
+      { instanceOf: 'anthropic', baseUrl: 123 },
+      { instanceOf: 'anthropic', apiKey: 'k', headers: { 'x-a': 'b' } },
+      { instanceOf: 'anthropic', apiKey: 'k', authHeader: true },
       { instanceOf: 'anthropic', foo: 'bar' },
       { instanceOf: 'anthropic', [longKeyWithNewline]: 'bar' },
     ]
@@ -213,16 +214,10 @@ describe('createProviderInstance 入参校验（协议类型在运行时不可�
     expect(describeInstancePayloadProblem([], ['name'])).toBe('入参必须是对象')
   })
 
-  it('字段上界：超限拒绝不截断、零落盘（2MB name + 2MB apiKey + 2000 请求头）；恰好等于上界放行', async () => {
+  it('字段上界：超限拒绝不截断、零落盘（2MB name + 2MB apiKey）；恰好等于上界放行', async () => {
     const overLimit: unknown[] = [
       { instanceOf: 'anthropic', name: 'N'.repeat(2 * 1024 * 1024) },
       { instanceOf: 'anthropic', apiKey: 'K'.repeat(2 * 1024 * 1024) },
-      { instanceOf: 'anthropic', baseUrl: `https://gw.example/${'p'.repeat(INSTANCE_FIELD_LIMITS.baseUrlMaxLength)}` },
-      {
-        instanceOf: 'anthropic',
-        headers: Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`x-h${i}`, 'v'.repeat(1000)])),
-      },
-      { instanceOf: 'anthropic', headers: { 'x-long': 'v'.repeat(INSTANCE_FIELD_LIMITS.headerValueMaxLength + 1) } },
     ]
     for (const input of overLimit) {
       const result = await createProviderInstance(makeDeps(), input as never)
@@ -235,20 +230,16 @@ describe('createProviderInstance 入参校验（协议类型在运行时不可�
       instanceOf: 'anthropic' as ProviderId,
       name: 'N'.repeat(INSTANCE_FIELD_LIMITS.nameMaxLength),
       apiKey: 'K'.repeat(INSTANCE_FIELD_LIMITS.apiKeyMaxLength),
-      headers: Object.fromEntries(Array.from({ length: INSTANCE_FIELD_LIMITS.headersMaxCount }, (_, i) => [`x-h${i}`, 'v'])),
     })
     expect(atLimit).toEqual({ ok: true, id: 'anthropic' })
     expect(store.getSync('anthropic')?.name).toHaveLength(INSTANCE_FIELD_LIMITS.nameMaxLength)
-    expect(Object.keys(store.getSync('anthropic')?.headers ?? {})).toHaveLength(INSTANCE_FIELD_LIMITS.headersMaxCount)
+    expect(store.getSync('anthropic')?.apiKey).toHaveLength(INSTANCE_FIELD_LIMITS.apiKeyMaxLength)
   })
 
-  it('字符串字段含控制字符（换行 / 回车 / DEL，含请求头的键与值）→ 拒绝', async () => {
+  it('字符串字段含控制字符（换行 / 回车 / DEL）→ 拒绝', async () => {
     const badInputs: unknown[] = [
       { instanceOf: 'anthropic', name: 'a\n[FORGED] level=error' },
-      { instanceOf: 'anthropic', baseUrl: 'https://gw.example/v1\r\nX-Injected: 1' },
       { instanceOf: 'anthropic', apiKey: 'k\u007F' },
-      { instanceOf: 'anthropic', headers: { 'x-a\nb': 'v' } },
-      { instanceOf: 'anthropic', headers: { 'x-a': 'v\nb' } },
     ]
     for (const input of badInputs) {
       const result = await createProviderInstance(makeDeps(), input as never)
@@ -262,7 +253,7 @@ describe('createProviderInstance 入参校验（协议类型在运行时不可�
 })
 
 describe('updateProviderInstance 入参白名单（id / instanceOf 不可变，协议外键拒绝）', () => {
-  it('update 携带 id / instanceOf / models / enabled / 自定义键 → 结构化拒绝，文件字节不变（不改名、不链式实例化、不产生重复 id）', async () => {
+  it('update 携带 id / instanceOf / models / enabled / baseUrl / headers / authHeader / 自定义键 → 结构化拒绝，文件字节不变（不改名、不链式实例化、不产生重复 id、不复活已移除的端点实例面）', async () => {
     await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'KEY-A' })
     await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'KEY-B' })
     const before = readFileSync(instancesPath, 'utf8')
@@ -273,7 +264,11 @@ describe('updateProviderInstance 入参白名单（id / instanceOf 不可变，�
       { models: [{ id: 'evil', api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/' }], enabled: 'false', foo: 'bar' },
       { enabled: true },
       { name: { a: 1 } },
+      // baseUrl / headers / authHeader 曾是载荷字段，2026-12-04 设计修订移除——update 携带即拒绝
+      { baseUrl: 'https://gw.example/v1' },
       { baseUrl: null },
+      { headers: { 'x-a': 'b' } },
+      { authHeader: true },
     ]
     for (const patch of badPatches) {
       const result = await updateProviderInstance(makeDeps(), 'anthropic-2', patch as never)
@@ -289,20 +284,17 @@ describe('updateProviderInstance 入参白名单（id / instanceOf 不可变，�
     expect(lines).toEqual([])
 
     // 白名单内的合法更新照常生效
-    await expect(updateProviderInstance(makeDeps(), 'anthropic-2', { name: '工作号', baseUrl: 'https://gw.example/v1', authHeader: true, headers: { 'x-a': 'b' } }))
+    await expect(updateProviderInstance(makeDeps(), 'anthropic-2', { name: '工作号' }))
       .resolves.toEqual({ ok: true, id: 'anthropic-2' })
-    expect(store.getSync('anthropic-2')).toMatchObject({ name: '工作号', baseUrl: 'https://gw.example/v1', authHeader: true, headers: { 'x-a': 'b' }, instanceOf: 'anthropic' })
+    expect(store.getSync('anthropic-2')).toMatchObject({ name: '工作号', instanceOf: 'anthropic' })
   })
 
-  it('update 的类型 / 上界 / 控制字符校验与 create 同一判据；拒绝先于存在性判定', async () => {
+  it('update 的类型 / 上界校验与 create 同一判据；拒绝先于存在性判定', async () => {
     await store.add(inst('anthropic-2', 'anthropic'))
     const before = readFileSync(instancesPath, 'utf8')
     const badPatches: unknown[] = [
       { apiKey: null },
-      { authHeader: 'false' },
-      { headers: 'x' },
       { name: 'N'.repeat(INSTANCE_FIELD_LIMITS.nameMaxLength + 1) },
-      { baseUrl: 'https://gw.example/v1\n' },
     ]
     for (const patch of badPatches) {
       // 目标不存在时同样是入参拒绝（协议形态先于存在性）
@@ -375,7 +367,7 @@ describe('createProviderInstance（三源占用判定 + 结构化拒绝不落盘
 describe('updateProviderInstance / setProviderInstanceEnabled', () => {
   it('更新成功落盘；凭据非法拒绝；目标不存在 instance_not_found', async () => {
     await store.add(inst('anthropic-2', 'anthropic'))
-    const ok = await updateProviderInstance(makeDeps(), 'anthropic-2', { name: '工作号', baseUrl: 'https://gw' })
+    const ok = await updateProviderInstance(makeDeps(), 'anthropic-2', { name: '工作号' })
     expect(ok).toEqual({ ok: true, id: 'anthropic-2' })
     expect(store.getSync('anthropic-2')?.name).toBe('工作号')
     const bad = await updateProviderInstance(makeDeps(), 'anthropic-2', { apiKey: '!x' })
@@ -468,7 +460,7 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
   it('实例行 kind=instance + instanceOf + 模型集 = base 模板快照（G8）+ 展示名派生', () => {
     const instances: ProviderInstance[] = [
       inst('anthropic', 'anthropic', { apiKey: 'sk-1' }),
-      inst('anthropic-2', 'anthropic', { name: '工作号', baseUrl: 'https://gw' }),
+      inst('anthropic-2', 'anthropic', { name: '工作号' }),
     ]
     const configStore = makeConfigStoreStub()
     const resolver = makeResolverStub(['anthropic'])
@@ -483,7 +475,8 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
     expect(first?.models.length).toBeGreaterThan(0)
     expect(second?.kind).toBe('instance')
     expect(second?.name).toBe('工作号')
-    expect(second?.baseUrl).toBe('https://gw')
+    // 实例不携带端点（2026-12-04 设计修订：端点永远随 provider 定义，实例行无端点字段值）
+    expect(second?.baseUrl).toBeUndefined()
     expect(second?.apiKeySet).toBe(false)
     // 实例行追加在尾部（与 aggregation 注入同型）
     expect(result[result.length - 1]?.kind === 'instance' || result.some(p => p.kind === 'instance')).toBe(true)
@@ -519,7 +512,7 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
     expect(rows[0]?.instanceOf).toBe('anthropic')
     // 模型集 = 实例注册面（base 快照）；models.json 的 manual-only-model 不出现
     const modelIds = rows[0]?.models.map(m => m.id) ?? []
-    expect(modelIds).toContain('claude-sonnet-4-5')
+    expect(modelIds).toContain('claude-fable-5')
     expect(modelIds).not.toContain('manual-only-model')
     // 保护点：函数只读——models.json 条目对象原样（不静默删改任一侧）
     expect(modelProviders['anthropic-2']).toBe(manualEntry)
@@ -576,15 +569,50 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
     expect(warnLines.join('\n')).not.toContain('"apiKey"')
   })
 
-  it('手改文件写入类型错的可选字段（baseUrl:null / apiKey:123 / enabled:"false" / authHeader:"false"）→ 判损坏，列表装配不抛错', () => {
+  it('手改文件写入类型错的可选字段（apiKey:123 / enabled:"false"）→ 判损坏，列表装配不抛错', () => {
     writeFileSync(instancesPath, JSON.stringify({
       version: 1,
-      instances: [{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123, enabled: 'false', authHeader: 'false' }],
+      instances: [{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123, enabled: 'false' }],
     }))
-    // 修复前：baseUrl:null 的条目让 listProviders 在 instance.baseUrl.trim() 抛 TypeError（整表失败直到手改文件）
     const { ids } = listWithAggregationRoute()
     expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
     expect(store.isCorruptedSync()).toBe(true)
+  })
+
+  it('存量端点键（baseUrl / headers / authHeader，含类型错）→ 读侧忽略不判损坏、不进解析输出；重写后文件里三键消失（2026-12-04 设计修订）', async () => {
+    // 读侧「已知但忽略」：类型错也不判损坏，解析输出剥除三键（0600 手写，避开宽权限收敛告警）
+    writeFileSync(instancesPath, JSON.stringify({
+      version: 1,
+      instances: [{
+        id: 'anthropic-2',
+        instanceOf: 'anthropic',
+        apiKey: 'sk-1',
+        baseUrl: 123,
+        headers: 'junk',
+        authHeader: 'false',
+        models: [{ id: 'm1', enabled: true, baseUrl: 'https://model-gw.example/v1' }],
+      }],
+    }), { mode: 0o600 })
+    const { lines } = captureWarn(() => listProviders(makeConfigStoreStub(), undefined, undefined, makeResolverStub(), store))
+    expect(lines).toEqual([])
+    expect(store.isCorruptedSync()).toBe(false)
+    const seen = store.getSync('anthropic-2')
+    expect(seen).toEqual({
+      id: 'anthropic-2',
+      instanceOf: 'anthropic',
+      apiKey: 'sk-1',
+      models: [{ id: 'm1', enabled: true }],
+    })
+    // 重写后文件里三键消失（白名单序列化不再输出；models override 条目的 baseUrl 同步剥除）
+    await store.update('anthropic-2', { name: '工作号' })
+    const rewritten = JSON.parse(readFileSync(instancesPath, 'utf8')) as { instances: Array<Record<string, unknown>> }
+    expect(rewritten.instances).toEqual([{
+      id: 'anthropic-2',
+      instanceOf: 'anthropic',
+      apiKey: 'sk-1',
+      models: [{ id: 'm1', enabled: true }],
+      name: '工作号',
+    }])
   })
 })
 
@@ -666,7 +694,7 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
 
   // ── 实例视图合成（纯函数）──────────────────────────────────────
 
-  it('后缀实例未配网关：模型 = base 当前清单原样（模型级端点保留），展示名 = base 模板名 + 后缀', () => {
+  it('后缀实例：模型 = base 当前清单原样（显式携带透传，模型级端点保留），端点 = base 定义端点，展示名 = base 模板名 + 后缀', () => {
     const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { apiKey: 'k' }), baseView())
     expect(view.models).toEqual(BASE_MODELS)
     expect(view.name).toBe('Anthropic-2')
@@ -675,14 +703,20 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     expect(view.enabled).toBeUndefined()
   })
 
-  it('实例 baseUrl = 该实例全部模型的生效端点（逐条改写）；空白串视同未配置', () => {
-    const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { baseUrl: 'https://gw.example/v1' }), baseView())
-    expect(view.baseUrl).toBe('https://gw.example/v1')
-    expect(view.models?.map(m => m.baseUrl)).toEqual(['https://gw.example/v1', 'https://gw.example/v1'])
+  it('实例不携带端点覆盖（2026-12-04 设计修订）：端点 = base 定义端点，模型清单条目端点原样保留；存量 baseUrl 键剥除后同结论', () => {
+    // 实例条目不带端点：视图端点回落 base 快照 provider 级端点，模型级端点不被改写
+    const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView())
+    expect(view.baseUrl).toBe('https://api.anthropic.com')
+    expect(view.models?.map(m => m.baseUrl)).toEqual(['https://api.anthropic.com', undefined])
     // 合成不污染入参（base 清单对象不被改写）
     expect(BASE_MODELS[0]?.baseUrl).toBe('https://api.anthropic.com')
-    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { baseUrl: '   ' }), baseView()).baseUrl)
-      .toBe('https://api.anthropic.com')
+    // override 条目为模型选择：条目端点不进投影（存量 baseUrl 键由读侧剥除，投影层不读）
+    const override = instanceToProviderConfigView(
+      inst('anthropic-2', 'anthropic', { models: [{ id: 'only-model', api: 'openai-completions', baseUrl: 'https://entry-gw.example/v1' }] }),
+      baseView(),
+    )
+    expect(override.models?.map(m => m.baseUrl)).toEqual([undefined])
+    expect(override.baseUrl).toBe('https://api.anthropic.com')
   })
 
   it('enabled:false → provider 级禁用（R1 注册层过滤的镜像面同款）；实例 name 优先于派生名；同 id 首实例用 base 模板名', () => {
@@ -737,15 +771,15 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     ])
   })
 
-  it('实例网关进 api.baseUrl（provider 级单值）；未配网关时模型级端点保留、无端点模型回落 base 快照 provider 级端点', () => {
-    // 编排层对实例 id 的 provider 级端点 = 视图 baseUrl（实例网关 ?? base 快照 provider 级端点），此处同口径供数
-    const gatewayView = instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { baseUrl: 'https://gw.example' }), baseView())
-    expect(mapInstance(gatewayView, { providerBaseUrlOf: () => gatewayView.baseUrl }).rules[0]?.config.api.baseUrl).toBe('https://gw.example')
-    const plainView = instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView())
-    expect(mapInstance(plainView, { providerBaseUrlOf: () => plainView.baseUrl }).rules[0]?.config.api.baseUrl).toBe('https://api.anthropic.com')
-    // 端点三链全空（实例未配网关 + 模型无端点 + base 快照无 provider 级端点）→ no-base-url，与其他 provider 同一判定
-    const noUrlView = instanceToProviderConfigView(inst('anthropic-2', 'x', { baseUrl: ' ' }), { models: [{ id: 'm' }] })
-    expect(mapInstance(noUrlView, { providerBaseUrlOf: () => noUrlView.baseUrl }).skips[0]?.rule).toBe('no-base-url')
+  it('端点解析 = provider 定义值，不随实例变：模型级端点透传保留；无模型级端点时回落 provider 级定义值；三链全空 → no-base-url', () => {
+    // 编排层对实例 id 的 provider 级端点 = 视图 baseUrl（base 定义端点，实例侧无覆盖），此处同口径供数
+    const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView())
+    expect(mapInstance(view, { providerBaseUrlOf: () => view.baseUrl }).rules[0]?.config.api.baseUrl).toBe('https://api.anthropic.com')
+    // 无模型级端点的模型回落 provider 级定义值（models.json 网关值经 providerBaseUrlOf 供数；实例侧无端点覆盖）
+    const bareModelsView = instanceToProviderConfigView(inst('anthropic-2', 'x'), { models: [{ id: 'm' }], providerApi: 'anthropic-messages' })
+    expect(mapInstance(bareModelsView, { providerBaseUrlOf: () => 'https://models-gw.example/v1' }).rules[0]?.config.api.baseUrl).toBe('https://models-gw.example/v1')
+    // 端点三链全空（模型无端点 + provider 级定义无值）→ no-base-url，与其他 provider 同一判定
+    expect(mapInstance(bareModelsView, { providerBaseUrlOf: () => bareModelsView.baseUrl }).skips[0]?.rule).toBe('no-base-url')
   })
 
   it('同一判定链的跳过分支对实例同样生效：provider-disabled / no-credential / yield-to-zcode / 白名单禁用', () => {
@@ -809,9 +843,9 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     }
   }
 
-  it('编排：副本含实例条目，key = provider-instances.json 实例凭据（resolver 第三源），模型集 = base 快照，协议/端点 = base', async () => {
+  it('编排：副本含实例条目，key = provider-instances.json 实例凭据（resolver 第三源），模型集 = base 快照，协议/端点 = base 定义值（不随实例变）', async () => {
     await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'instance-key-2' }))
-    await store.add(inst('anthropic-3', 'anthropic', { apiKey: 'instance-key-3', baseUrl: 'https://gw.example/v1' }))
+    await store.add(inst('anthropic-3', 'anthropic', { apiKey: 'instance-key-3' }))
     const outcome = await syncZcodeProviders(makeSyncDeps())
     expect(outcome.status).toBe('written')
     expect(outcome.ruleCount).toBe(2)
@@ -821,7 +855,8 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     expect(first?.config.access.apiKey).toBe('instance-key-2')
     expect(first?.config.api).toEqual({ type: 'anthropic-messages', baseUrl: 'https://api.anthropic.com' })
     expect(first?.config.personalModelIds).toEqual(getMergedCatalogModels('anthropic')?.models.map(m => m.id))
-    expect(rules.find(r => r.providerId === 'anthropic-3')?.config.api.baseUrl).toBe('https://gw.example/v1')
+    // 兄弟实例凭据独立、端点同源：同一 base 定义端点（实例差异 = 凭据 key / 实例 id / 模型启停）
+    expect(rules.find(r => r.providerId === 'anthropic-3')?.config.api.baseUrl).toBe('https://api.anthropic.com')
     // 实例与 base 凭据各自独立：两条目 key 互不相同
     expect(rules.map(r => r.config.access.apiKey)).toEqual(['instance-key-2', 'instance-key-3'])
   })
@@ -877,7 +912,7 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     expect(rules[0]?.config.access.apiKey).toBe('instance-key')
     expect(rules[0]?.config.api.type).toBe('anthropic-messages')
     expect(rules[0]?.config.personalModelIds).not.toContain('manual-only-model')
-    expect(rules[0]?.config.personalModelIds).toContain('claude-sonnet-4-5')
+    expect(rules[0]?.config.personalModelIds).toContain('claude-fable-5')
   })
 
   it('wiring 缺省附加段模型源：模板 ⊕ 远程元数据补丁（远程追加模型的 api/baseUrl 回落模板 provider 级值）；非附加段 id = undefined', () => {
@@ -1414,19 +1449,19 @@ describe('deleteProviderInstance 删除中断与续删', () => {
 })
 
 describe('updateProviderInstance 空白串 = 清除', () => {
-  it('apiKey / baseUrl 传空白串 → 删键不落空串', async () => {
-    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-old', baseUrl: 'https://gw.example', name: '工作号' }))
-    expect(await updateProviderInstance(makeDeps(), 'anthropic-2', { apiKey: '  ', baseUrl: ' ' })).toEqual({ ok: true, id: 'anthropic-2' })
+  it('apiKey 传空白串 → 删键不落空串', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-old', name: '工作号' }))
+    expect(await updateProviderInstance(makeDeps(), 'anthropic-2', { apiKey: '  ' })).toEqual({ ok: true, id: 'anthropic-2' })
     expect(JSON.parse(readFileSync(instancesPath, 'utf8')).instances).toEqual([{ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, name: '工作号' }])
   })
 })
 
-// ── resolveProviderBaseUrl 接实例源：端点解析与凭据同源 ──────────────────────────
-// 消费方 = tts-service 的 MiMo baseUrl 预填（按 Key 带入命中的 id 取端点）。Key 可以从实例源
-// 命中（首实例 id = base id）；端点解析若不读实例源，预填的是 base 上游端点——凭据属于实例
-// 网关，请求却打到上游（显示 A、实际用 B 的端点版）。
+// ── resolveProviderBaseUrl：端点解析只走 provider 定义层（2026-12-04 设计修订）──
+// 消费方 = tts-service 的 MiMo baseUrl 预填（按 Key 带入命中的 id 取端点）。Key 可以从
+// 实例源命中（首实例 id = base id）；实例不携带端点覆盖，端点 = base 定义端点（models.json
+// provider 级网关 → 内置 catalog），凭据与端点同属该 provider 的生效定义，不存在错配。
 
-describe('resolveProviderBaseUrl 接实例源', () => {
+describe('resolveProviderBaseUrl（provider 定义层两级）', () => {
   /** xiaomi-token-plan-cn 在内置 catalog 的 provider 级端点（未配网关时的实际生效值）。 */
   const CLUSTER = 'https://token-plan-cn.xiaomimimo.com/v1'
 
@@ -1445,36 +1480,28 @@ describe('resolveProviderBaseUrl 接实例源', () => {
     })
   }
 
-  it('实例带网关 → Key 命中实例源，端点 = 实例网关（首实例 id = base id 与后缀实例同规则）', async () => {
+  it('Key 命中实例源（首实例 id = base id 与后缀实例同规则）→ 端点 = base 定义端点，不随实例变', async () => {
     const resolver = makeRealResolver([
-      inst('xiaomi-token-plan-cn', 'xiaomi-token-plan-cn', { apiKey: 'gw-key', baseUrl: 'https://gw.example/v1' }),
-      inst('xiaomi-token-plan-cn-2', 'xiaomi-token-plan-cn', { apiKey: 'gw-key-2', baseUrl: 'https://gw-2.example/v1' }),
+      inst('xiaomi-token-plan-cn', 'xiaomi-token-plan-cn', { apiKey: 'gw-key' }),
+      inst('xiaomi-token-plan-cn-2', 'xiaomi-token-plan-cn', { apiKey: 'gw-key-2' }),
     ])
     await expect(resolver.resolveProviderCredential('xiaomi-token-plan-cn')).resolves.toEqual({ key: 'gw-key', source: 'instances', kind: 'api_key' })
-    expect(resolver.resolveProviderBaseUrl('xiaomi-token-plan-cn')).toBe('https://gw.example/v1')
-    expect(resolver.resolveProviderBaseUrl('xiaomi-token-plan-cn-2')).toBe('https://gw-2.example/v1')
+    // 同 provider 的多实例共享同一端点（实例侧无端点覆盖——存量实例条目也不再有 baseUrl 分支）
+    expect(resolver.resolveProviderBaseUrl('xiaomi-token-plan-cn')).toBe(CLUSTER)
+    expect(resolver.resolveProviderBaseUrl('xiaomi-token-plan-cn-2')).toBe(CLUSTER)
   })
 
-  it('实例未配网关 / 网关纯空白 → 回落既有两级（models.json 网关 → 内置 catalog）', () => {
+  it('实例源命中不压过 models.json 网关：端点取 provider 定义层第 ① 级（models.json 网关 → 内置 catalog）', () => {
     const resolver = makeRealResolver(
-      [inst('xiaomi-token-plan-cn', 'xiaomi-token-plan-cn', { apiKey: 'k' }), inst('xiaomi', 'xiaomi', { apiKey: 'k', baseUrl: '   ' })],
+      [inst('xiaomi', 'xiaomi', { apiKey: 'k' })],
       { xiaomi: { baseUrl: 'https://models-gw.example/v1' } },
     )
-    expect(resolver.resolveProviderBaseUrl('xiaomi-token-plan-cn')).toBe(CLUSTER)
     expect(resolver.resolveProviderBaseUrl('xiaomi')).toBe('https://models-gw.example/v1')
   })
 
-  it('同 id 双定义（手工编辑 R3）：实例网关压过 models.json 网关（pi 扩展注册 config > models.json）', () => {
-    const resolver = makeRealResolver(
-      [inst('xiaomi', 'xiaomi', { apiKey: 'k', baseUrl: 'https://instance-gw.example/v1' })],
-      { xiaomi: { baseUrl: 'https://models-gw.example/v1' } },
-    )
-    expect(resolver.resolveProviderBaseUrl('xiaomi')).toBe('https://instance-gw.example/v1')
-  })
-
-  it('非实例 id 与未注入实例源：既有两级行为不变（models.json 网关 → 内置 catalog → 未知 id 为 undefined）', () => {
+  it('非实例 id 与未注入实例源：同一两级行为（models.json 网关 → 内置 catalog → 未知 id 为 undefined）', () => {
     const modelsProviders = { 'custom-x': { baseUrl: 'https://custom-gw.example/v1' } }
-    const withInstances = makeRealResolver([inst('anthropic-2', 'anthropic', { baseUrl: 'https://anthropic-gw.example/v1' })], modelsProviders)
+    const withInstances = makeRealResolver([inst('anthropic-2', 'anthropic', { apiKey: 'k' })], modelsProviders)
     const withoutInstances = makeRealResolver(undefined, modelsProviders)
     for (const resolver of [withInstances, withoutInstances]) {
       expect(resolver.resolveProviderBaseUrl('custom-x')).toBe('https://custom-gw.example/v1')

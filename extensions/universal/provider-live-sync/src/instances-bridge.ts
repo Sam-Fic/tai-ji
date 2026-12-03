@@ -14,15 +14,13 @@
  * （跨进程 SSOT，runtime 写侧同源消费）；基址 = TAIJI_AGENT_DATA_DIR（catalog-bridge
  * 同款 R1 门：缺失 = 原生 pi 用户 → 零文件访问、零注册，不回退到家目录猜测）。
  *
- * 注册形态分型（api.md 挂点表 + K2/C1-1，含**实装探针修正**）：
- * - **同 id 实例**（id === instanceOf，首实例常态）：注册 {name?, baseUrl?, apiKey?,
- *   headers?, authHeader?}，省略 models——pi 对「models 省略」的同 id 覆写原样继承
- *   既有定义（内置目录 ⊕ models.json ⊕ 目录投喂注入，provider-composer.js
- *   applyExtension），实例只覆写凭据/端点/展示名。C1-1 官方 baseUrl-override 先例。
- *   实例网关的落点随既有定义分两种：继承内置定义时 pi 对继承模型整体改写 baseUrl，
- *   provider 级网关自行生效；目录投喂已为该 id 注入显式清单时（两桥共享同一个注册项），
- *   清单条目自带 base 端点、模型级压过 provider 级——网关经 overlayBridge.syncInstanceGateways
- *   交给目录投喂桥在清单上逐条改写（同一改写点 withGatewayBaseUrl）。
+ * 注册形态分型（api.md 挂点表 + K2/C1-1，含**实装探针修正**；2026-12-04 设计修订：
+ * 实例 = 纯凭据身份——端点 baseUrl 与请求头 headers 移除出实例面，端点永远随 provider
+ * 定义（pi 内置端点或 taijiExtra 模板值），实例差异 = 凭据 key / 实例 id / 模型启停）：
+ * - **同 id 实例**（id === instanceOf，首实例常态）：注册 {name?, apiKey?}，省略 models
+ *   ——pi 对「models 省略」的同 id 覆写原样继承既有定义（内置目录 ⊕ models.json ⊕
+ *   目录投喂注入，provider-composer.js applyExtension），实例只覆写凭据/展示名，端点随
+ *   base 定义的既有生效值（C1-1 官方注册先例的凭据覆写形态）。
  * - **后缀实例**（id !== instanceOf，多账号常态）：applyExtension 对「无同 id 既有
  *   定义」的注册，models 省略 = **空模型集**（实装探针 2026-12-02：anthropic-2 注册
  *   {apiKey} 后 getModels = 0；C1-1 的「继承」只在同 id 覆写形态成立——设计文案把
@@ -32,13 +30,17 @@
  *   常量；目录投喂侧带 mtime 短路）——G8「实例模型集跟随 base 动态」在后缀形态的
  *   力学可达等价实现。base 的 provider 级操作能力（classify / generateImages）不随
  *   模型集继承——pi 组合时按 providerId 查内置 provider 作 base，后缀 id 查不到——按
- *   模型 api 把实现委托给内置 provider 显式携带（carryBaseOperations）。实例网关
- *   baseUrl 逐条改写模型级 baseUrl：显式清单条目自带 base 端点，只挂 provider 级网关
- *   对请求不生效（请求打回 base 原端点，凭据却是实例网关 key）。
+ *   模型 api 把实现委托给内置 provider 显式携带（carryBaseOperations）。清单按
+ *   「显式携带」力学透传：条目自带 base 定义端点，实例侧不做任何端点改写（端点随
+ *   provider 定义，2026-12-04 修订撤除原实例网关模型级改写）。
  * - **显式 models override**（实例条目自带非空 models 数组，schema 预留位，宽容读
  *   「存在即整表覆盖」；空数组 / 非数组视同缺省走继承——零条目覆盖是无输入的退化形
- *   态）：逐条过最小形态守卫（非空 string id，拦住「组不出可用模型」的残缺条目）
- *   后透传注册（pi 官方语义「models provided: replaces all existing models」），
+ *   态）：逐条过最小形态守卫（非空 string id，拦住「组不出可用模型」的残缺条目）。
+ *   条目为模型选择（id / enabled）+ 用户可覆盖的非端点字段，条目上的存量端点键
+ *   （baseUrl）剥除（2026-12-04 修订；与 runtime 读侧同一剥除）；pi 注册路要求模型条目
+ *   api/baseUrl 必达（validateExtensionProvider throw 面），必填字段按模型 id 从 base
+ *   目录定义折叠回填（base 目录查不到的 id 丢弃该条 + warn，全部丢弃视同缺省走继承）。
+ *   折叠后透传注册（pi 官方语义「models provided: replaces all existing models」），
  *   不挂钩子——静态清单由 provider-instances.json 承载，变更走 session_start 对账。
  * - **附加段实例**（instanceOf 是 taijiExtra 快照成员，如 opendesign；同 id 与后缀同形）：
  *   pi 侧没有 base 定义可继承——不在 pi 内置目录，实例又零 models.json 写入，省略 models
@@ -120,7 +122,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { AGGREGATION_PROVIDER_ID } from "@zhushanwen/extension-protocol/aggregation";
 import { getProviderInstancesPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 
-import { withGatewayBaseUrl, type CatalogOverlayBridge, type RefreshModelsFn } from "./catalog-bridge.ts";
+import { type CatalogOverlayBridge, type RefreshModelsFn } from "./catalog-bridge.ts";
 import { resolveTaijiExtraModels } from "./taiji-extra-models.ts";
 import { createTaijiExtraModelSource, type TaijiExtraModelSource } from "./taiji-extra-model-source.ts";
 import { TAIJI_EXTRA_TEMPLATES, type TaijiExtraTemplate } from "./taiji-extra-templates.ts";
@@ -146,10 +148,7 @@ export type ProviderInstance = {
 	/** 必填，= 编译期快照内置 id（pi catalog ∪ taijiExtra），不允许指向另一实例 id。 */
 	instanceOf: string;
 	name?: string;
-	baseUrl?: string;
 	apiKey?: string;
-	headers?: Record<string, string>;
-	authHeader?: boolean;
 	/** 可选 override 预留位（一期添加流不产生）；读侧宽容支持（存在即整表覆盖）。 */
 	models?: Record<string, unknown>[];
 	/** 缺省 true；false = 注册层过滤不注册进 pi。 */
@@ -197,18 +196,42 @@ const BYTE_ORDER_MARK = 0xfeff;
 /** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
 const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
 	["name", "string"],
-	["baseUrl", "string"],
 	["apiKey", "string"],
-	["authHeader", "boolean"],
 	["enabled", "boolean"],
 ];
+
+/**
+ * 存量端点字段的剥除清单（2026-12-04 设计修订的字面量镜像，与 runtime
+ * provider-instances-store 的 stripLegacyEndpointFields 同一判定——改一侧必须同步另一侧）：
+ * baseUrl / headers / authHeader 三键自修订起移除出实例面，读侧已知但忽略——不判损坏
+ * （含类型错）、不进解析输出。
+ */
+const LEGACY_ENDPOINT_FIELDS: readonly string[] = ["baseUrl", "headers", "authHeader"];
+
+/**
+ * 剥除单条条目上的存量端点键（就地改写；调用方传入的是本次解析的新鲜对象）。实例条目
+ * 与 models override 条目共用（override 条目的 models 键不存在，循环体自然跳过）——
+ * override 条目为模型选择（id / enabled），条目上的 baseUrl 键同样剥除。
+ */
+function stripLegacyEndpointFields<T extends object>(entry: T): T {
+	const record = entry as Record<string, unknown>;
+	for (const field of LEGACY_ENDPOINT_FIELDS) delete record[field];
+	const models = (entry as ProviderInstance).models;
+	if (Array.isArray(models)) {
+		for (const model of models) {
+			if (isRecordObject(model)) delete model.baseUrl;
+		}
+	}
+	return entry;
+}
 
 /**
  * 单条实例的 schema 形态判定——**字面量镜像 runtime provider-instances-store 的
  * describeInstanceShapeProblem**（任一条目不符 = 整文件损坏，与 runtime parseInstances 的
  * 判定一致，保证本桥的「跳过全部」与 runtime 的 instancesCorrupted 权威信号永不分叉；
  * 改一侧必须同步另一侧）。可选字段缺失走宽容读默认值，未知字段忽略——不构成损坏；
- * models 的非数组形态沿用既有宽容（视同缺省），不在类型判定表内。
+ * 存量端点三键（含类型错）不判损坏，交 stripLegacyEndpointFields 剥除；models 的非数组
+ * 形态沿用既有宽容（视同缺省），不在类型判定表内。
  * 返回 null = 合法；返回 string = 定位原因，只含字段名与判定，不含条目值——原因进日志。
  */
 function describeInstanceShapeProblem(entry: unknown): string | null {
@@ -222,11 +245,6 @@ function describeInstanceShapeProblem(entry: unknown): string | null {
 	for (const [field, expected] of OPTIONAL_FIELD_TYPES) {
 		const value = entry[field];
 		if (value !== undefined && typeof value !== expected) return `${field} must be a ${expected}`;
-	}
-	const headers = entry.headers;
-	if (headers !== undefined && !isRecordObject(headers)) return "headers must be an object of strings";
-	if (headers !== undefined && Object.values(headers).some(value => typeof value !== "string")) {
-		return "headers must be an object of strings";
 	}
 	return null;
 }
@@ -298,6 +316,9 @@ function readInstancesFile(filePath: string): InstancesRead {
 			return { status: "corrupt", reason: `instances[${index}] ${problem}` };
 		}
 	}
+	// 存量端点三键读侧剥除（2026-12-04 设计修订，与 runtime 读侧同一剥除）：不判损坏、
+	// 不进解析输出。逐条就地改写，parsed 对象是本次解析的新鲜产物。
+	for (const entry of instances) stripLegacyEndpointFields(entry as ProviderInstance);
 	// 实例 id 全局互异（R2 唯一性，镜像 runtime parseInstances）：重复 id = 整文件损坏，
 	// 不静默后写覆盖——与 runtime instancesCorrupted 权威信号保持同一判定。
 	// 走到这里 id 已逐条通过字符集判定，原因里内插 id 不会把控制字符带进日志。
@@ -360,12 +381,13 @@ function builtinOperationModels(baseId: string): ProviderModelConfig[] {
 }
 
 /**
- * 后缀实例的显式清单：base 当前对话模型集 ⊕ 内置目录的图像 / 分类器模型，逐条改写为
- * 实例网关（withGatewayBaseUrl——与目录投喂清单同一个改写点；未配网关时原样返回）。
- * 注册与 refreshModels 钩子发布都经本函数，两处清单同形。
+ * 后缀实例的显式清单：base 当前对话模型集 ⊕ 内置目录的图像 / 分类器模型，按
+ * 「显式携带」力学透传（条目自带 base 定义端点，实例侧不做端点改写——2026-12-04
+ * 设计修订撤除原实例网关模型级改写）。注册与 refreshModels 钩子发布都经本函数，
+ * 两处清单同形。
  */
-function suffixModelSet(baseId: string, baseChatModels: ProviderModelConfig[], gatewayBaseUrl: string | undefined): ProviderModelConfig[] {
-	return withGatewayBaseUrl([...baseChatModels, ...builtinOperationModels(baseId)], gatewayBaseUrl);
+function suffixModelSet(baseId: string, baseChatModels: ProviderModelConfig[]): ProviderModelConfig[] {
+	return [...baseChatModels, ...builtinOperationModels(baseId)];
 }
 
 /**
@@ -376,15 +398,14 @@ function suffixModelSet(baseId: string, baseChatModels: ProviderModelConfig[], g
  */
 function makeBaseModelsHook(
 	baseId: string,
-	gatewayBaseUrl: string | undefined,
 	overlayBridge: CatalogOverlayBridge | null,
 ): RefreshModelsFn {
 	return async () => {
 		if (overlayBridge === null) {
-			return suffixModelSet(baseId, getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[], gatewayBaseUrl);
+			return suffixModelSet(baseId, getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[]);
 		}
 		const live = overlayBridge.baseModels(baseId);
-		return live === null ? undefined : suffixModelSet(baseId, live, gatewayBaseUrl);
+		return live === null ? undefined : suffixModelSet(baseId, live);
 	};
 }
 
@@ -393,8 +414,9 @@ function makeBaseModelsHook(
  * 模型 api 委托出去。实例以新 id 注册，pi 组合 provider 时按 providerId 查内置 provider
  * 作 base（provider-composer.js composeModelProvider），后缀 id 查不到——stream 走通用
  * api 实现不受影响，classify / generateImages / filterModels / fetchDeferred 却只在 base
- * 上。凭据仍按实例 id 解析、端点取模型级 baseUrl：运行期请求 prepared 后再进这里的委托，
- * 实现只是内置 provider 那一份。
+ * 上。凭据仍按实例 id 解析、端点随 base 定义的模型级 / provider 级值（实例侧无端点覆盖
+ * ——2026-12-04 设计修订）：运行期请求 prepared 后再进这里的委托，实现只是内置
+ * provider 那一份。
  */
 function carryBaseOperations(config: ProviderConfig, baseId: string): void {
 	const base = builtinProviders().find(provider => provider.id === baseId);
@@ -427,8 +449,6 @@ type RegistrationPlan = {
 	config: ProviderConfig;
 	/** 注册面的稳定序列化（config 字面量按固定键序构造 → JSON.stringify 确定性）。 */
 	fingerprint: string;
-	/** 实例网关（baseUrl 去空白；未配置 = undefined）。同 id 首实例经它驱动目录投喂清单的模型级改写。 */
-	gatewayBaseUrl: string | undefined;
 };
 
 type PlanResult =
@@ -476,13 +496,34 @@ function findTaijiExtraTemplate(baseId: string): TaijiExtraTemplate | undefined 
  */
 function makeTaijiExtraModelsHook(
 	template: TaijiExtraTemplate,
-	gatewayBaseUrl: string | undefined,
 	taijiExtra: TaijiExtraModelSource,
 ): RefreshModelsFn {
 	return async () => {
-		const read = taijiExtra.currentModels(template, gatewayBaseUrl);
+		const read = taijiExtra.currentModels(template);
 		return read.status === "degraded" ? undefined : read.models;
 	};
+}
+
+/**
+ * base 目录定义索引（模型 id → 该模型的目录定义）：override 条目的必填字段折叠源。
+ * pi 内置 base = 内置目录对话 ⊕ 图像 ⊕ 分类器模型；附加段 base = 模板 ⊕ 远程元数据合并集
+ * （taijiExtra 缺席时退纯模板）。查无该 id 的条目不可折叠（见 toRegistrationPlan override 支）。
+ */
+function baseModelDefinitionIndex(
+	baseId: string,
+	extraTemplate: TaijiExtraTemplate | undefined,
+	taijiExtra: TaijiExtraModelSource | null,
+): Map<string, ProviderModelConfig> {
+	const models: ProviderModelConfig[] = extraTemplate === undefined
+		? [
+				...(getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[]),
+				...(getBuiltinImageModels(baseId as BuiltinProvider) as ProviderModelConfig[]),
+				...(getBuiltinClassifierModels(baseId as BuiltinProvider) as ProviderModelConfig[]),
+			]
+		: taijiExtra === null
+			? resolveTaijiExtraModels(extraTemplate, undefined)
+			: taijiExtra.currentModels(extraTemplate).models;
+	return new Map(models.map((model) => [model.id, model]));
 }
 
 /**
@@ -523,36 +564,33 @@ export function toRegistrationPlan(
 			+ "there is no base model set to register",
 		);
 	}
-	// 实例网关：baseUrl 非空白字符串才算配置（与 runtime 读侧「空白 = 未配置」同判）
-	const gatewayBaseUrl = instance.baseUrl !== undefined && instance.baseUrl.trim() !== "" ? instance.baseUrl : undefined;
-
 	const config: ProviderConfig = {};
 	// 展示名仅展示不参与身份判定；缺省不传 = pi merge 继承 base 名（后缀新 id 落回
 	// providerId 兜底）——不发明「base 名 + 后缀」派生（那是 runtime 读侧的展示派生域）。
 	// 附加段同 id 实例例外：pi 侧没有 base 名可继承，显式继承模板名（与「同 id 继承 base」同构）。
 	if (instance.name !== undefined) config.name = instance.name;
 	else if (extraTemplate !== undefined && instance.id === baseId) config.name = extraTemplate.name;
-	if (extraTemplate === undefined) {
-		// baseUrl 仅显式配置时传（省略 = 纯凭据多账号形态，同 id 继承 base 端点）
-		if (gatewayBaseUrl !== undefined) config.baseUrl = gatewayBaseUrl;
-	} else {
-		// 附加段：实例网关（空白视同未配置），缺省回落模板 provider 级端点——pi 侧没有
-		// base 端点可继承，远程追加的模型省略 baseUrl 时 pi 取 provider 级值
-		config.baseUrl = gatewayBaseUrl ?? extraTemplate.baseUrl;
-	}
+	// 端点不进实例注册面（2026-12-04 设计修订）：pi 内置实例端点随 base 定义（继承内置
+	// 定义时 provider 级值自行生效）；附加段回落模板 provider 级端点——pi 侧没有 base
+	// 端点可继承，远程追加的模型省略 baseUrl 时 pi 取 provider 级值。
+	if (extraTemplate !== undefined) config.baseUrl = extraTemplate.baseUrl;
 	// 附加段：provider 级协议回落模板值（远程追加的模型省略 api 时 pi 取 provider 级值）
 	if (extraTemplate !== undefined) config.api = extraTemplate.api;
-	// apiKey 原样透传（明文 / $ENV 由 pi 原生解析；缺失照常注册 = C1-3 base 形态在册）
+	// apiKey 原样透传（明文 / $ENV 由 pi 原生解析；缺失照常注册 = C1-3 base 形态在册）。
+	// headers / authHeader 随 2026-12-04 设计修订移除出实例面，不进注册调用。
 	if (instance.apiKey !== undefined) config.apiKey = instance.apiKey;
-	if (instance.headers !== undefined) config.headers = instance.headers;
-	if (instance.authHeader !== undefined) config.authHeader = instance.authHeader;
 
 	if (Array.isArray(instance.models) && instance.models.length > 0) {
-		// 显式 override（schema 预留位，宽容读）：整表覆盖语义透传，不挂钩子。逐条最小
-		// 形态守卫（非空 string id）既是 pi 注册期校验的前置过滤，也拦住「id 缺失也能
-		// 组出残缺模型」的 pi 侧盲区；字段完整性仍由 pi validateExtensionProvider 兑底
-		// （R4 抛错跳过）。非数组形态宽容读为缺省（手工编辑残贸 → 继承 base 集合）。
+		// 显式 override（schema 预留位，宽容读）：整表覆盖语义透传，不挂钩子。条目为模型
+		// 选择（id / enabled）+ 用户可覆盖的非端点字段；pi 注册路要求模型条目 api/baseUrl
+		// 必达（validateExtensionProvider 的 throw 面），而存量端点键（baseUrl）已随
+		// 2026-12-04 设计修订剥除——必填字段按模型 id 从 base 目录定义折叠回填
+		// （api/baseUrl 等以 base 定义值兜底，条目自带值优先）。base 目录查不到的模型 id
+		// 丢弃该条 + warn（不 throw、不静默当有效）；全部条目被丢弃 = 选择集为空，与空数组
+		// 同一退化形态（视同缺省，走下方继承分支）。非数组形态宽容读为缺省。
+		const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra);
 		const overrideModels: ProviderModelConfig[] = [];
+		let dropped = 0;
 		for (const entry of instance.models) {
 			if (!isModelOverrideEntry(entry)) {
 				return skippedPlan(
@@ -560,31 +598,58 @@ export function toRegistrationPlan(
 					"models override contains an entry without a non-empty string id — fix or remove the entry",
 				);
 			}
-			overrideModels.push(entry);
+			const stripped = stripLegacyEndpointFields(entry);
+			const base = baseDefinitions.get(stripped.id);
+			if (base === undefined) {
+				dropped += 1;
+				logger.warn(
+					`models override entry dropped: ${flattenForLog(instance.id)}/${flattenForLog(stripped.id)} — `
+					+ "the id is not in the base catalog definition, and required fields (api/baseUrl) fold from "
+					+ "that definition; fix or remove the entry",
+				);
+				continue;
+			}
+			overrideModels.push({
+				...stripped,
+				api: stripped.api ?? base.api,
+				baseUrl: stripped.baseUrl ?? base.baseUrl,
+			});
 		}
-		config.models = overrideModels;
-	} else if (extraTemplate !== undefined) {
-		// 附加段：同 id 与后缀一律显式清单——pi 侧没有 base 定义可继承（不在内置目录、实例
-		// 零 models.json 写入），省略 models = 空集。清单 = 模板 ⊕ 远程元数据（已按实例网关
-		// 逐条改写 baseUrl）；读侧不可用时降级为纯模板（快照好于不注册）。挂 refreshModels
-		// 钩子在 pi 刷新时重算合并集——远程元数据变化在下次刷新即生效，无需重开会话。
-		config.models = taijiExtra === null
-			? resolveTaijiExtraModels(extraTemplate, undefined, gatewayBaseUrl)
-			: taijiExtra.currentModels(extraTemplate, gatewayBaseUrl).models;
-		if (taijiExtra !== null) {
-			config.refreshModels = makeTaijiExtraModelsHook(extraTemplate, gatewayBaseUrl, taijiExtra) as ProviderConfig["refreshModels"];
+		if (dropped > 0) {
+			logger.warn(
+				`models override for instance ${flattenForLog(instance.id)}: ${dropped} of ${instance.models.length} `
+				+ "entries dropped (ids not in the base catalog definition)",
+			);
 		}
-	} else if (instance.id !== baseId) {
-		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
-		// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
-		config.models = suffixModelSet(baseId, currentBaseModels(baseId, overlayBridge), gatewayBaseUrl);
-		config.refreshModels = makeBaseModelsHook(baseId, gatewayBaseUrl, overlayBridge) as ProviderConfig["refreshModels"];
-		carryBaseOperations(config, baseId);
+		if (overrideModels.length > 0) {
+			config.models = overrideModels;
+		}
+	}
+	if (config.models === undefined) {
+		if (extraTemplate !== undefined) {
+			// 附加段：同 id 与后缀一律显式清单——pi 侧没有 base 定义可继承（不在内置目录、实例
+			// 零 models.json 写入），省略 models = 空集。清单 = 模板 ⊕ 远程元数据（模型级端点
+			// 缺省回落模板 provider 级值，实例侧无端点改写）；读侧不可用时降级为纯模板（快照
+			// 好于不注册）。挂 refreshModels 钩子在 pi 刷新时重算合并集——远程元数据变化在
+			// 下次刷新即生效，无需重开会话。
+			config.models = taijiExtra === null
+				? resolveTaijiExtraModels(extraTemplate, undefined)
+				: taijiExtra.currentModels(extraTemplate).models;
+			if (taijiExtra !== null) {
+				config.refreshModels = makeTaijiExtraModelsHook(extraTemplate, taijiExtra) as ProviderConfig["refreshModels"];
+			}
+		} else if (instance.id !== baseId) {
+			// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
+			// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
+			config.models = suffixModelSet(baseId, currentBaseModels(baseId, overlayBridge));
+			config.refreshModels = makeBaseModelsHook(baseId, overlayBridge) as ProviderConfig["refreshModels"];
+			carryBaseOperations(config, baseId);
+		}
 	}
 
 	return {
 		status: "ok",
-		plan: { id: instance.id, baseId, config, fingerprint: JSON.stringify(config), gatewayBaseUrl },
+		plan: { id: instance.id, baseId, config, fingerprint: JSON.stringify(config) },
 	};
 }
 
@@ -685,25 +750,13 @@ function unregisterInstance(pi: ExtensionAPI, registered: Map<string, Registered
 }
 
 /**
- * 把同 id 首实例的网关同步给目录投喂桥（共享注册项的模型级改写与原位重建，见
- * catalog-bridge.syncInstanceGateways）。网关集只取当前在已注册表内的同 id 实例：工厂期
- * 含排队者（flush 前无从知成败，按成功处理），对账后只剩确认成功的——实例注册失败时
- * 它的网关随之撤出，目录投喂清单回到 base 端点。overlayBridge 为 null = 无共享注册项。
+ * 把被实例侧撤销过的同 id 交目录投喂桥原位重灌（共享注册项被实例 unregister 整体清掉，
+ * 而目录投喂桥的已注册集仍记着它、对账会跳过——见 catalog-bridge 的
+ * rebuildAfterInstanceWithdrawal）。overlayBridge 为 null = 无共享注册项。
  */
-function syncOverlayGateways(
-	overlayBridge: CatalogOverlayBridge | null,
-	desired: Map<string, RegistrationPlan>,
-	registered: Map<string, RegisteredEntry>,
-	touched: readonly string[],
-): void {
-	if (overlayBridge === null) return;
-	const gateways = new Map<string, string>();
-	for (const [id, plan] of desired) {
-		if (plan.id === plan.baseId && plan.gatewayBaseUrl !== undefined && registered.has(id)) {
-			gateways.set(id, plan.gatewayBaseUrl);
-		}
-	}
-	overlayBridge.syncInstanceGateways(gateways, touched);
+function reinstateOverlayEntries(overlayBridge: CatalogOverlayBridge | null, touched: readonly string[]): void {
+	if (overlayBridge === null || touched.length === 0) return;
+	overlayBridge.rebuildAfterInstanceWithdrawal(touched);
 }
 
 /**
@@ -756,8 +809,9 @@ function reconcileTo(
 }
 
 /**
- * 期望集为空的对账（对账拍读到 absent / corrupt / unreadable）：差集语义撤销全部已注册实例，
- * 目录投喂桥上的网关改写同步撤回。返回是否有注册面变化。
+ * 期望集为空的对账（对账拍读到 absent / corrupt / unreadable）：差集语义撤销全部已注册实例
+ * （pro-02 损坏收敛），被撤销的同 id 交目录投喂桥原位重灌（共享注册项恢复，网关改写随
+ * 2026-12-04 设计修订撤除——重灌的就是目录投喂清单本身）。返回是否有注册面变化。
  */
 function reconcileToEmpty(
 	pi: ExtensionAPI,
@@ -767,7 +821,7 @@ function reconcileToEmpty(
 ): boolean {
 	const desired = new Map<string, RegistrationPlan>();
 	const { changed, touched } = reconcileTo(pi, registered, queued, desired);
-	syncOverlayGateways(overlayBridge, desired, registered, touched);
+	reinstateOverlayEntries(overlayBridge, touched);
 	return changed;
 }
 
@@ -818,7 +872,6 @@ export function injectProviderInstances(
 			`instances bridge loaded from ${filePath}: ${registered.size} queued, `
 			+ `${skipped} skipped, ${disabled} disabled, ${read.instances.length} entries`,
 		);
-		syncOverlayGateways(overlayBridge, desired, registered, []);
 	}
 	// absent：零实例常态，安静（R2）
 
@@ -836,7 +889,7 @@ export function injectProviderInstances(
 			if (pass.status !== "ok") return reconcileToEmpty(pi, registered, queued, overlayBridge);
 			const { desired } = computeDesired(pass.instances, overlayBridge, taijiExtra);
 			const { changed, touched } = reconcileTo(pi, registered, queued, desired);
-			syncOverlayGateways(overlayBridge, desired, registered, touched);
+			reinstateOverlayEntries(overlayBridge, touched);
 			return changed;
 		},
 	};
