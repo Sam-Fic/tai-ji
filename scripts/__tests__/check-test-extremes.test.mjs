@@ -8,10 +8,12 @@ import { fileURLToPath } from 'node:url'
 /**
  * check-test-extremes.mjs 黑盒自测：四类信号（X1 真子进程未挂门控 / X2 显式大
  * timeout / X3 waitFor 长 timeout / X4 performance.now）的正反例 + 豁免表 + e2e 层
- * 排除 + helper 双向扫描（增量判红口径）+ L6 后缀统一。独立模式（显式路径参数）
- * 驱动，不依赖 staged 状态。判据权威 = docs/TEST-STRATEGY.md「新写测试判据」节。
+ * 排除 + helper 双向扫描（增量判红口径）+ L6 后缀统一 + P1-6 三条绕过配方的回归
+ * 锁定（A 两提交顺序 --untracked / B src/testing/ 残余声明 / C 门控符号仅 import
+ * 不再免检）。独立模式（显式路径参数）驱动，不依赖 staged 状态。判据权威 =
+ * docs/TEST-STRATEGY.md「新写测试判据」节。
  *
- * 双向扫描用例在临时 git 仓库里驱动（增量判红口径需要真实 git HEAD 上下文）；
+ * 双向扫描与绕过配方用例在临时 git 仓库里驱动（增量判红口径需要真实 git HEAD 上下文）；
  * 仓库 mkdtemp 自建自删，不触碰本仓库的 git 状态。
  */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -92,15 +94,41 @@ describe('check-test-extremes 判定行为', () => {
     expect(r.out).toContain('X1')
   })
 
-  it('X1 反例：同形态但文件 import INTEGRATION_TESTS_ENABLED → 放行', () => {
+  it('X1 反例：同形态但文件实际挂门控（skipIf(!INTEGRATION_TESTS_ENABLED) 包裹）→ 放行', () => {
     const f = writeFixture('x1-gated.test.ts', [
       "import { spawn } from 'node:child_process'",
       "import { INTEGRATION_TESTS_ENABLED } from '../../test-guard/integration-gate.ts'",
       "import { describe, it } from 'vitest'",
-      'void INTEGRATION_TESTS_ENABLED void spawn',
+      "describe.skipIf(!INTEGRATION_TESTS_ENABLED)('x', () => { it('spawns', () => { spawn('node', ['-e', '']) }) })",
     ])
     const r = runChecker([f])
     expect(r.status).toBe(0)
+  })
+
+  it('绕过 C 回归：仅 import 门控符号、无实际 skipIf 包裹 → 不再整文件免检（判红）', () => {
+    const f = writeFixture('gate-import-only.test.ts', [
+      "import { spawn } from 'node:child_process'",
+      "import { INTEGRATION_TESTS_ENABLED } from '../../test-guard/integration-gate.ts'",
+      "import { describe, it } from 'vitest'",
+      'void INTEGRATION_TESTS_ENABLED',
+      "describe('x', () => { it('spawns', () => { spawn('node', ['-e', '']) }) })",
+    ])
+    const r = runChecker([f])
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('X1')
+  })
+
+  it('绕过 C 变体：skipIf 实参不含门控符号 → 免检不成立（取实际判定，非同文件共现）', () => {
+    const f = writeFixture('skipif-other-arg.test.ts', [
+      "import { spawn } from 'node:child_process'",
+      "import { INTEGRATION_TESTS_ENABLED } from '../../test-guard/integration-gate.ts'",
+      "import { describe, it } from 'vitest'",
+      'void INTEGRATION_TESTS_ENABLED',
+      "describe.skipIf(process.platform === 'win32')('x', () => { it('spawns', () => { spawn('node', ['-e', '']) }) })",
+    ])
+    const r = runChecker([f])
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('X1')
   })
 
   it('X2 正例：显式 timeout 30_000 → exit 1；4000 放行', () => {
@@ -227,6 +255,38 @@ describe('check-test-extremes helper 双向扫描（增量判红）', () => {
     ])
     const r = runChecker([test])
     expect(r.status).toBe(0)
+  })
+
+  it('绕过 A 回归：helper staged、引用它的测试文件未跟踪 → git grep --untracked 命中', () => {
+    const repo = makeGitRepo('extremes-bypass-a-')
+    // 两提交顺序绕过的第一步形态：引用 helper 的测试文件只写盘不 add（未跟踪）。
+    // tracked-only 检索找不到它 → 反向链断头（修复前行为）；--untracked 后命中。
+    writeIn(repo, '__tests__/late.test.ts', [
+      "import { run } from './spawn-helper'",
+      "import { describe, it, expect } from 'vitest'",
+      "describe('late', () => { it('runs', () => { expect(run()).toBeUndefined() }) })",
+    ])
+    writeIn(repo, '__tests__/spawn-helper.ts', SPAWN_HELPER_LINES)
+    gitIn(repo, ['add', '__tests__/spawn-helper.ts'])
+    const r = runChecker([join(repo, '__tests__', 'spawn-helper.ts')])
+    expect(r.status).toBe(1)
+    expect(r.out).toContain('spawn-helper.ts')
+    expect(r.out).toContain('X1')
+  })
+
+  it('绕过 B 锁定（设计声明残余）：helper 放 src/testing/ 生产语境目录 → 不扫', () => {
+    const repo = makeGitRepo('extremes-bypass-b-')
+    writeIn(repo, 'src/testing/integration-setup.ts', SPAWN_HELPER_LINES)
+    const test = writeIn(repo, '__tests__/bypass-b.test.ts', [
+      "import { run } from '../src/testing/integration-setup'",
+      "import { describe, it, expect } from 'vitest'",
+      "describe('b', () => { it('runs', () => { expect(run()).toBeUndefined() }) })",
+    ])
+    // 现状 = 设计声明的残余（HELPER_PATH_RE 语境名单不含 src/testing/，文件名无
+    // helper 词根即不入 helper 目标集）。此用例锁定该边界不回归；若未来扩语境
+    // 名单，应改断言而非删用例。
+    expect(runChecker([test]).status).toBe(0)
+    expect(runChecker([join(repo, 'src', 'testing', 'integration-setup.ts')]).status).toBe(0)
   })
 })
 

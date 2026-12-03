@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { STAGED_TEST_RE, findJunitFiles, packageForTestFile } from '../check-slow-tests.mjs'
+import { TEST_FILE_RE } from '../test-file-patterns.mjs'
+import { findJunitFiles, packageForTestFile } from '../check-slow-tests.mjs'
 
 let tmpRoots = []
 
@@ -12,12 +13,14 @@ afterEach(() => {
 })
 
 describe('staged 测试文件识别', () => {
-  it('覆盖注册表约定的四种后缀', () => {
-    for (const file of ['a.test.ts', 'a.test.tsx', 'a.spec.ts', 'a.test.mjs']) {
-      expect(STAGED_TEST_RE.test(file), file).toBe(true)
+  it('--if-fresh 过滤与单源常量 TEST_FILE_RE 同源（vitest include 全集后缀）', () => {
+    // L6 后缀统一：本检查的 staged 过滤改引 scripts/test-file-patterns.mjs 单源常量，
+    // 不再自带旧正则；此处锁定 import 接线与常量语义，防退回私有副本
+    for (const file of ['a.test.ts', 'a.test.tsx', 'a.spec.ts', 'a.test.mjs', 'a.spec.mjs', 'a.test.js', 'a.spec.cjs']) {
+      expect(TEST_FILE_RE.test(file), file).toBe(true)
     }
-    for (const file of ['a.ts', 'a.spec.tsx', 'a.test.js']) {
-      expect(STAGED_TEST_RE.test(file), file).toBe(false)
+    for (const file of ['a.ts', 'a.test.js.bak', 'a.testdata.ts']) {
+      expect(TEST_FILE_RE.test(file), file).toBe(false)
     }
   })
 

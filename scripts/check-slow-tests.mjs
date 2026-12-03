@@ -21,6 +21,10 @@ import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { relative, join, resolve, dirname } from 'node:path'
 import { execSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+// L6 后缀统一：测试文件判定正则单源自 scripts/test-file-patterns.mjs（与 vitest 默认
+// include 全集对齐；本文件旧正则 /(?:\.test\.(?:ts|tsx|mjs)|\.spec\.ts)$/ 漏 .spec.mjs
+// / .js 系后缀——新后缀文件的慢用例不经 --if-fresh 过滤门）
+import { TEST_FILE_RE } from './test-file-patterns.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -32,9 +36,6 @@ if (!Number.isFinite(MAX_MS) || MAX_MS <= 0) {
   process.exit(2)
 }
 const IF_FRESH = args.includes('--if-fresh')
-
-/** 与 domain-slices 登记的四种测试文件后缀保持一致。 */
-export const STAGED_TEST_RE = /(?:\.test\.(?:ts|tsx|mjs)|\.spec\.ts)$/
 
 /** staged 测试文件 → junit 落点所属包；扩展包与 Electron 主进程不是一级目录。 */
 export function packageForTestFile(file) {
@@ -80,7 +81,7 @@ function freshJunitFilter(junitFiles) {
   try {
     staged = execSync('git diff --cached --name-only --diff-filter=ACMR', { cwd: ROOT, encoding: 'utf-8' })
       .split('\n')
-      .filter((f) => STAGED_TEST_RE.test(f))
+      .filter((f) => TEST_FILE_RE.test(f))
   } catch {
     return { pass: true, files: [] }
   }

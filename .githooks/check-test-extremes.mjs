@@ -5,9 +5,11 @@
  *
  * 拦四类可静态判定的信号（staged 测试文件，全量命中判红）：
  *   X1 真子进程调用但未挂集成门控 —— 文件调用 node:child_process 的
- *      spawn/execFile/spawnSync/execFileSync/fork，且未 import
- *      INTEGRATION_TESTS_ENABLED（test-guard/integration-gate.ts 或包内 local 副本）。
- *      判据第③档：真进程面必须挂 TAIJI_TEST_INTEGRATION 门控（或登记 EXEMPT 说明合法例外）。
+ *      spawn/execFile/spawnSync/execFileSync/fork，且文件内无
+ *      skipIf(...INTEGRATION_TESTS_ENABLED...) 实际门控包裹调用（仅 import 门控符号
+ *      不免检——P1-6 绕过 C 收紧；门控符号载体 = test-guard/integration-gate.ts 或
+ *      包内 local 副本）。判据第③档：真进程面必须挂 TAIJI_TEST_INTEGRATION 门控
+ *      （或登记 EXEMPT 说明合法例外）。
  *   X2 显式 timeout ≥5000ms —— `(test)?Timeout[:=]` 数值 ≥5000（含下划线数字 30_000）。
  *      预算膨胀是负载症状的止痛药；需要的不是预算，是确定性化或挂门控。
  *   X3 vi.waitFor 显式 timeout ≥1000ms —— 等待窗口无完成信号保证，1000ms 以上即第③档形态。
@@ -17,9 +19,10 @@
  *   ① staged 测试文件 → 解析其一阶本地 import（相对路径 + 仓库常见 alias），对解析到的
  *      测试语境 helper（__tests__|test|test-guard|fixtures|mocks|helpers|probes 等语境，
  *      生产源码不扫——X1-X4 判据只约束测试层）做同一套信号扫描。
- *   ② staged 非测试文件（helper）→ 反向找出一阶引用它的仓内测试文件（git grep 按
- *      basename 检索候选后用 import 解析精确过滤），对「引用测试文件本体 + 其一阶
- *      helper」做同一套信号扫描。
+ *   ② staged 非测试文件（helper）→ 反向找出一阶引用它的仓内测试文件（git grep
+ *      --untracked 按 basename 检索候选——未跟踪的新测试文件也纳入，防「helper 先
+ *      提交、测试文件写好未 add」的两提交顺序绕过（P1-6 A）——候选再用 import 解析
+ *      精确过滤），对「引用测试文件本体 + 其一阶 helper」做同一套信号扫描。
  *   ③ 双向扫描的判红口径 = 只对「相对 HEAD 新增的命中」判红（git diff HEAD -U0 引入的
  *      行才红；存量形态维持原豁免语义不重报，避免启用双向扫描后对既有 helper 批量重报）。
  *      文件不在任何 git 仓库 / 不在 HEAD（新文件）/ git 失败 → 全部行按新增处理（保守判红）。
@@ -200,8 +203,12 @@ function isHelperArtifact(rel) {
 const CHILD_PROC_IMPORT_RE = /from\s+['"]node:child_process['"]/
 const CHILD_PROC_CALL_RE = /\b(spawnSync|execFileSync|spawn|execFile|fork)\s*\(/
 const UNAMBIGUOUS_CALL_RE = /\b(spawnSync|execFileSync)\s*\(/
-const GATE_IMPORT_RE =
-  /import\s*\{[^{}]*\bINTEGRATION_TESTS_ENABLED\b[^{}]*\}\s*from\s+['"][^'"]*integration-gate(\.local)?(\.ts)?['"]/
+// 门控免检判定（P1-6 绕过 C 收紧）：仅 import 门控符号不再整文件免检——须文件内
+// 存在 skipIf( 实参引用 INTEGRATION_TESTS_ENABLED 的实际门控包裹调用（压平文本上
+// 匹配，括号平衡近似容一层嵌套，同 WAITFOR_TIMEOUT_RE 风格）。区间级精确归属（只免
+// 门控 describe/test 块内的信号）不做：regex 解析不了块平衡，同文件门控区间外的
+// 信号仍随整文件放行——与一阶引用边界同级的概率防线。
+const GATED_WRAP_RE = /skipIf\s*\((?:[^()]|\([^()]*\))*?INTEGRATION_TESTS_ENABLED/
 const TIMEOUT_RE = /\b(?:test)?[Tt]imeout\s*[:=]\s*(\d[\d_]*)/g
 const WAITFOR_TIMEOUT_RE = /waitFor\((?:[^()]|\([^()]*\))*?timeout\s*:\s*(\d[\d_]*)/g
 const PERF_RE = /\bperformance\.now\s*\(|\bprocess\.hrtime\b/
@@ -488,7 +495,8 @@ function escapeRegExp(s) {
 /**
  * @returns {{abs: string, rel: string}[]} 一阶 import 引用 helperAbs 的仓内测试文件。
  * 仓库口径 = helperAbs 所属 git 仓库（仓内即本仓库；自测 fixture 可在临时仓库）。最佳努力：
- * 先 git grep basename（+ 反向 alias 名）取候选，再用 import 解析精确过滤；候选截断上限内。
+ * 先 git grep --untracked basename（+ 反向 alias 名）取候选（未跟踪新测试文件也纳入，
+ * P1-6 绕过 A），再用 import 解析精确过滤；候选截断上限内。
  */
 function findReferencingTests(helperAbs) {
   const real = realpathOrSelf(helperAbs)
@@ -504,7 +512,9 @@ function findReferencingTests(helperAbs) {
   }
   let grepOut = ''
   try {
-    const args = ['grep', '-I', '-l', '-E']
+    // --untracked：未跟踪的新测试文件也纳入反向检索（P1-6 绕过 A——helper 先提交、
+    // 引用它的测试文件写好未 add 时，tracked-only 检索断掉反向链）；ignore 文件仍排除
+    const args = ['grep', '--untracked', '-I', '-l', '-E']
     for (const p of patterns.slice(0, 12)) args.push('-e', p)
     grepOut = execFileSync('git', args, { cwd: top, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
   } catch (e) {
@@ -559,7 +569,9 @@ function scanHits(rel) {
   if (!existsSync(abs)) return []
   const text = readFileSync(abs, 'utf8')
   const { flat, map } = flattenWithMap(text)
-  if (GATE_IMPORT_RE.test(flat)) return []
+  // 门控免检 = 存在 skipIf(...INTEGRATION_TESTS_ENABLED...) 实际门控包裹调用（仅
+  // import 门控符号不满足——P1-6 绕过 C 收紧）
+  if (GATED_WRAP_RE.test(flat)) return []
   const lineStarts = [0]
   for (let i = 0; i < text.length; i += 1) if (text[i] === '\n') lineStarts.push(i + 1)
   const lineOf = (flatIdx) => {
