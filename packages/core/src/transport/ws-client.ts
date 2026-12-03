@@ -716,7 +716,8 @@ function noteParsedInboundFrame(parsed: unknown): void {
  * 入站消息运行时形状检查（MF-5：替代 `JSON.parse(...) as ServerMessage` unsafe cast）。
  * 仅做最小形状校验：type 为字符串 + payload 非 null。不验证 type 是否在已知 ServerMessageType
  * 联合内（未知 type 由下游 dispatcher 兜底分支处理），避免过度收紧静默丢弃合法 runtime 消息。
- * ServerMessage 的 payload 恒为对象（pong / session.writeSegments:result 为 Record<string,never>={}），
+ * ServerMessage 的 payload 恒为对象（pong 为空对象；session.writeSegments:result 按
+ * protocol.ts 携带可选 { evicted, reason } 回执，[prune RV2-12] 与其类型登记一致），
  * 故 payload!=null 不会误杀任何合法变体。
  */
 function isServerMessage(x: unknown): x is ServerMessage {

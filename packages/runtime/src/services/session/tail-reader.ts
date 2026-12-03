@@ -55,16 +55,24 @@ export class TailReader {
    */
   private handledChainBreak: string | undefined
   /**
-   * [prune RV-2] A2-4 回收三条件的判定状态：① 已文件确认 = afterOrdinal ≤ 确认前沿
-   * （配对 / 直通确认推进）；② 已被至少一张快照携带 = 成功形态装配时登记的记录键集。
-   * ③（ordinal < 默认快照窗口下界）在回收点用默认装配结果判（reclaimEligible 门：
-   * 断链 / 导航 / 显式查询窗口的装配不下界回收）。三条件同时成立才可回收——确认前沿
-   * 推进本身不再触发回收（旧实现切回快照不再携带提示/变更集记录，破 api.md 对账表
-   * 「同 runtime 生命周期可得」与 F-R3）。
+   * [prune A2-4 / RV2-5 / RV2-6] 提示 / 变更集记录回收的判定状态（两条件版）：
+   * ① 已文件确认 = afterOrdinal ≤ 确认前沿（配对 / 直通确认推进）——确认前沿推进本身
+   * 不触发回收（旧实现切回快照不再携带提示/变更集记录，破 api.md 对账表「同 runtime
+   * 生命周期可得」与 F-R3）；② ordinal 低于「core 同路径快照保留前缀的下界」
+   * （retainedLowerBoundOrdinal）——core 对同 pathVersion 快照把窗口下界之前的既有消息
+   * 整段保留为前缀（提示行不早于锚点消息消失），回收界对齐 core 实际保留窗口，不再用
+   * runtime 默认窗口下界（RV2-6）。旧三条件版的「已被至少一张快照携带」与登记同调用
+   * 先后执行、评估点恒真（RV2-5 死条件，已删除）。
    */
   private confirmedFrontierOrdinal = -1
-  private readonly snapshotCarriedNoticeKeys = new Set<string>()
-  private readonly snapshotCarriedFileChangeKeys = new Set<string>()
+  /**
+   * [prune RV2-6] 当前 pathVersion 上已随快照交付给 core 的最小 windowStartOrdinal：core
+   * 在同路径上保留低于窗口下界的已交付消息（直到 pathVersion 变更整体重建才清空），因此
+   * afterOrdinal ≥ 该下界的记录其锚点消息仍在消费方视图里，不可回收；undefined = 本
+   * pathVersion 尚未交付过任何快照（锚点从未进过任何视图，满足①即可回收）。pathVersion
+   * 递增（文件重启 / 断链）时 core 前缀整体清空，本界随之重置。
+   */
+  private retainedLowerBoundOrdinal: number | undefined
   private readonly skippedMalformedOrdinals = new Set<number>()
   private readonly pendingConfirm: PendingConfirm[] = []
   private readonly unmatchedLines: TailLine[] = []
@@ -100,13 +108,14 @@ export class TailReader {
   bumpPathVersion(): void {
     this.pathVersionValue = { ...this.pathVersionValue, n: this.pathVersionValue.n + 1 }
     this.fileSnapshotCache.clear()
+    // pathVersion 递增 = core 侧 pathChanged（前缀整体清空重建）：保留前缀下界随之重置
+    // （[prune RV2-6] 本界的 pathVersion 作用域）。
+    this.retainedLowerBoundOrdinal = undefined
   }
 
   private resetForFileRestart(): void {
     this.notices.clear()
     this.fileChanges.clear()
-    this.snapshotCarriedNoticeKeys.clear()
-    this.snapshotCarriedFileChangeKeys.clear()
     this.confirmedFrontierOrdinal = -1
     this.pendingConfirm.length = 0
     this.unmatchedLines.length = 0
@@ -603,38 +612,29 @@ export class TailReader {
   }
 
   /**
-   * [prune A2-4 / RV-2] 提示 / 变更集记录回收（重做后的三条件版，仅在默认窗口装配出口
+   * [prune A2-4 / RV2-5 / RV2-6] 提示 / 变更集记录回收（两条件版，仅在默认窗口装配出口
    * 评估——见 snapshotInternal 的 reclaimEligible 门）：记录只有在 ① 已文件确认
-   * （afterOrdinal ≤ 确认前沿——记录挂载的文件区间已被确认帧覆盖）× ② 已被至少一张
-   * 快照携带（成功形态装配登记，消费方确实收到过）× ③ ordinal 已低于当前默认快照窗口
-   * 下界（未来重连快照因默认预算裁剪本就不会再把它当作窗口内事实呈现）三条件同时成立
-   * 才可回收。确认前沿推进本身不触发回收——旧实现（下一条文件行确认即删）让切回/重连
-   * 快照不再携带记录，破 api.md 对账表「同 runtime 生命周期可得」与验收 case F-R3。
-   * Map 插入序 = afterOrdinal 升序（单调不减），全表线性扫描仅发生在快照装配出口
-   * （低频），确认热路径零开销。
+   * （afterOrdinal ≤ 确认前沿——记录挂载的文件区间已被确认帧覆盖）× ② ordinal 已低于
+   * 「core 同路径快照保留前缀的下界」（retainedLowerBoundOrdinal 参数——core 在同
+   * pathVersion 上保留该下界之前的全部已交付消息，提示行不得早于锚点消息消失，RV2-6）
+   * 两条件同时成立才可回收。确认前沿推进本身不触发回收——旧实现（下一条文件行确认即删）
+   * 让切回/重连快照不再携带记录，破 api.md 对账表「同 runtime 生命周期可得」与验收 case
+   * F-R3；旧三条件版的「已被至少一张快照携带」与登记同调用先后执行、评估点恒真（RV2-5
+   * 死条件，已删除）。Map 插入序 = afterOrdinal 升序（单调不减），全表线性扫描仅发生在
+   * 快照装配出口（低频），确认热路径零开销。
    */
-  private reclaimDeliveredRecords(windowStartOrdinal: number): void { // PRUNE2-A2-4-RECLAIM PRUNE4-RV2-RECLAIM-THREE-CONDITIONS
+  private reclaimDeliveredRecords(retainedLowerBound: number | undefined): void {
     for (const [key, record] of this.notices) {
       if (record.afterOrdinal > this.confirmedFrontierOrdinal) continue // ① 已文件确认
-      if (!this.snapshotCarriedNoticeKeys.has(key)) continue // ② 已被至少一张快照携带
-      if (record.afterOrdinal >= windowStartOrdinal) continue // ③ ordinal 低于当前快照窗口下界
+      if (retainedLowerBound === undefined || record.afterOrdinal >= retainedLowerBound) continue // ② 低于 core 保留前缀下界 PRUNE5-RV2-6-RECLAIM-BOUND
       this.notices.delete(key)
-      this.snapshotCarriedNoticeKeys.delete(key)
     }
     for (const [key, record] of this.fileChanges) {
       const after = record.afterOrdinal ?? -1
-      if (after > this.confirmedFrontierOrdinal) continue
-      if (!this.snapshotCarriedFileChangeKeys.has(key)) continue
-      if (after >= windowStartOrdinal) continue
+      if (after > this.confirmedFrontierOrdinal) continue // ① 已文件确认
+      if (retainedLowerBound === undefined || after >= retainedLowerBound) continue // ② 低于 core 保留前缀下界 PRUNE5-RV2-6-RECLAIM-BOUND
       this.fileChanges.delete(key)
-      this.snapshotCarriedFileChangeKeys.delete(key)
     }
-  }
-
-  /** [prune RV-2] 成功形态快照装配即登记「已被至少一张快照携带」（回收条件②的事实源）。 */
-  private markRecordsSnapshotCarried(): void {
-    for (const key of this.notices.keys()) this.snapshotCarriedNoticeKeys.add(key)
-    for (const key of this.fileChanges.keys()) this.snapshotCarriedFileChangeKeys.add(key)
   }
 
   snapshot(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
@@ -688,26 +688,36 @@ export class TailReader {
         this.bumpPathVersion()
         assembled = this.assembleSnapshot(query)
       }
-    } else if (this.handledChainBreak !== undefined) {
-      // [prune RV-6] 链恢复检测：装配回溯全程连续（无 chainBreak）= 此前登记的断链签名
-      // 已失效——清签名簿，同一断点再次断裂时重新 warn + pathVersion 递增（去重键纳入
-      // 恢复事件；旧实现只靠 resetForFileRestart 清槽，「恢复后再断」被当成已处置静默跳过，
-      // 快照在同一 n 下静默丢掉断点之前的全部历史）。
+    } else if (this.handledChainBreak !== undefined
+      && query?.leafEntryId === undefined // PRUNE5-RV2-8-NAV-KEEP-SIGNED
+      && assembled.snapshot.readFailed === undefined
+      && this.readFailure === undefined) {
+      // [prune RV-6][RV2-8 收窄] 链恢复检测只在「文件状态真实恢复」时清签名簿：默认窗口
+      // 装配（无导航覆盖）全程连续（无 chainBreak）且本次装配无读失败 = 此前登记的断链
+      // 签名已失效——清签名簿，同一断点再次断裂时重新 warn + pathVersion 递增。导航到
+      // 完好分支的装配（leafEntryId 覆盖，其路径无断链不代表默认叶已恢复）与瞬时读失败
+      // 的装配（读失败装配不产 chainBreak，但文件真实状态未知）都**不**清——否则默认叶
+      // 仍断链的会话在下一张默认快照把同一断点重新处置（重复 warn + 双 pathVersion bump，
+      // 消费方随之丢弃已加载前缀页），B5-3 同签名去重失效（RV2-8 复现的两类误清）。
+      // 文件身份重启路径由 resetForFileRestart 清槽，不依赖本分支。
       this.handledChainBreak = undefined // PRUNE4-RV6-CHAIN-RECOVERY-CLEAR
     }
     let snapshot = assembled.snapshot
-    // [prune A2-4 / RV-2] 成功形态装配登记「已被快照携带」；回收只在**默认窗口装配**上评估
-    // ——断链（活跃路径坍缩）/ 导航覆盖（leafEntryId）/ 显式窗口参数（limitTurns / maxBytes）
-    // 给出的窗口下界不代表默认重连快照的真值，据此回收会在恢复或导航回退后丢记录（破
-    // F-R3「同 runtime 生命周期可得」）。回收发生时同步裁剪本张快照的记录段（装配在回收
-    // 评估之前完成，被回收记录不得再出现在同一张快照里）。
+    // [prune A2-4 / RV2-5 / RV2-6] 成功形态装配更新「core 保留前缀下界」（core 会把本张
+    // 快照窗口下界之前的既有消息保留为前缀，且本张窗口消息交付后也终将成为前缀——下界只
+    // 降不升）；回收只在**默认窗口装配**上评估——断链（活跃路径坍缩）/ 导航覆盖（leafEntryId）
+    // / 显式窗口参数（limitTurns / maxBytes）的装配出口不代表默认重连快照的真值，据此回收
+    // 会在恢复或导航回退后丢记录（破 F-R3「同 runtime 生命周期可得」）。回收发生时同步
+    // 裁剪本张快照的记录段（装配在回收评估之前完成，被回收记录不得再出现在同一张快照里）。
     if (snapshot.readFailed === undefined) {
-      this.markRecordsSnapshotCarried()
+      if (this.retainedLowerBoundOrdinal === undefined || snapshot.windowStartOrdinal < this.retainedLowerBoundOrdinal) {
+        this.retainedLowerBoundOrdinal = snapshot.windowStartOrdinal // PRUNE5-RV2-5-BOUND-TRACK
+      }
       const reclaimEligible = !sawChainBreak && query?.leafEntryId === undefined
         && query?.limitTurns === undefined && query?.maxBytes === undefined
-      if (reclaimEligible) { // PRUNE4-RV2-RECLAIM-THREE-CONDITIONS
+      if (reclaimEligible) {
         const recordsBefore = this.notices.size + this.fileChanges.size
-        this.reclaimDeliveredRecords(snapshot.windowStartOrdinal) // PRUNE2-A2-4-RECLAIM
+        this.reclaimDeliveredRecords(this.retainedLowerBoundOrdinal) // PRUNE2-A2-4-RECLAIM PRUNE4-RV2-RECLAIM-BOUND-GATE
         if (this.notices.size + this.fileChanges.size !== recordsBefore) {
           snapshot = {
             ...snapshot,

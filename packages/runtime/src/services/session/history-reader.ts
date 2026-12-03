@@ -31,7 +31,7 @@
  * 失败态已全部删除——没有后台全量消息结果，因此没有第二次全量精化合并。已删符号的
  * 权威清单 = 设计文档 §3.1「退役映射」段（本文件不残留任何旧符号字面，机器 grep 门可证）。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SegmentsMetadataFile } from '@taiji/shared'
@@ -46,8 +46,6 @@ import { exceedsTurnByteBudget, type TurnIndexSnapshot, type TurnIndexTurnRecord
 import { TurnIndexStore } from './turn-index-store.js'
 import { clampWindowValue } from './tail-reader-file.js'
 import {
-  activePathEntriesOf,
-  collectTailWindowEntries,
   convertWindowEntries,
   filterObjectEntries,
   makeMalformedLineWatcher,
@@ -349,7 +347,7 @@ export class SessionHistoryReader {
     return window.result
   }
 
-    /** 主会话文件定位（getHistoryTailFromFile 同款 force 扫描语义，单一消费点）。 */
+  /** 主会话文件定位（getHistoryTailFromFile 同款 force 扫描语义，单一消费点）。 */
   private locateMainSessionFile(sessionId: string): string | undefined {
     return this.deps.sessionStore.scanSessions({ force: true }).find((s) => s.id === sessionId)?.filePath
   }
@@ -500,8 +498,8 @@ export class SessionHistoryReader {
     return tailReadHistory(
       filePath,
       this.deps.sessionStore,
-      clampWindowValue(query?.limitTurns, HISTORY_BUDGET.RECENT_TURNS), // PRUNE4-RV13-PAGING-CLAMP
-      { cursor: query?.cursor, maxBytes: clampWindowValue(query?.maxBytes, HISTORY_BUDGET.MAX_BYTES) }, // PRUNE4-RV13-PAGING-CLAMP
+      clampWindowValue(query?.limitTurns, HISTORY_BUDGET.RECENT_TURNS), // RV-13 同口径（标记锚在 selectIndexWindow 的声明行）
+      { cursor: query?.cursor, maxBytes: clampWindowValue(query?.maxBytes, HISTORY_BUDGET.MAX_BYTES) },
       sidecar,
     )
   }
@@ -542,11 +540,33 @@ export class SessionHistoryReader {
  * 所在的历史读取链对这类 id 的语义是通用链空页静默降级——sidecar 缺失（null）恰是该降级的
  * 一部分，不是可 fail-fast 的异常。
  */
+/**
+ * [prune RV2-2] 异步读前置常规文件守卫：segments.json 被 FIFO / 设备占位时 await readFile
+ * 的 open 在 libuv 线程池线程上永久阻塞（每个被卡请求占死一线程、无错误回执，默认 4 线程被
+ * 四个会话命中后全 runtime 的异步 fs 停摆）——stat 判常规文件才放行异步读，占位走 history
+ * 降级路径（warnOnce 留痕 + 返回 null 全降级占位文本）。ENOENT / stat 失败不在本判定收口
+ * （ENOENT = 文件未建立的常态；其余 stat 错误交 readFile 的既有错误分级，warn 文案可归因）。
+ */
+function isRegularSidecarOrAbsent(filePath: string): boolean {
+  let stat: { isFile(): boolean }
+  try {
+    stat = statSync(filePath)
+  } catch {
+    return true
+  }
+  if (stat.isFile()) return true
+  warnOnce(
+    filePath,
+    `[history-reader] segments.json sidecar 非常规文件占位，跳过异步读（防线程池阻塞），本次全降级为占位文本：${filePath}`,
+  )
+  return false
+}
+
 async function readSegmentsMetadataFile(sessionId: string): Promise<SegmentsMetadataFile | null> {
   if (!isPiSessionId(sessionId)) return null
   const filePath = join(getAttachmentsDir(sessionId), 'segments.json')
   try {
-    if (!existsSync(filePath)) return null
+    if (!isRegularSidecarOrAbsent(filePath)) return null // PRUNE5-RV2-2-ASYNC-RF-GUARD
     const raw = await readFile(filePath, 'utf-8')
     const parsed = JSON.parse(raw) as SegmentsMetadataFile
     if (!parsed || !Array.isArray(parsed.entries)) {
@@ -559,7 +579,7 @@ async function readSegmentsMetadataFile(sessionId: string): Promise<SegmentsMeta
     }
     return parsed
   } catch (e) {
-    // RT-5#6：读失败不留痕则降级不可归因；ENOENT（existsSync 后 TOCTOU 删除窗口）保持
+    // RT-5#6：读失败不留痕则降级不可归因；ENOENT（守卫后 TOCTOU 删除窗口）保持
     // 安静，其余（EACCES/半截 JSON 等）warn 一次（按路径去重）
     if (!isEnoent(e)) {
       warnOnce(

@@ -16,6 +16,24 @@ import { countUserTurns, isRecord, readRegularFileSync, readTailFileEntries, sel
 import { lineMatchesPending, type PendingConfirm } from './tail-reader-frame.js'
 import type { TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
 
+/**
+ * 超阈值行按需解析的身份一致性判定（[prune RV2-10]）：解析产物顶层 id 与行骨架 entryId
+ * （oversizeLineFields 首/尾锚）一致才放行。重复 id 键下 JSON.parse 末键获胜，可与骨架锚
+ * 分歧——伪造行借分歧产出 id 不在序号表的消息（缺 ordinal 快照消息：core 开发壳
+ * applySnapshot 抛错、生产壳静默丢行）。不一致 = 畸形行：本函数落一条可归因 warn（骨架
+ * 锚 vs 解析产物），调用方有界跳过；解析产物非对象同样视为不一致（inline 分支的
+ * malformed 口径）。
+ */
+function checkOversizeIdConsistent(parsed: unknown, item: TailFileEntry, filePath: string | undefined): boolean {
+  if (!isRecord(parsed)) return false
+  const parsedId = parsed['id']
+  const consistent = typeof parsedId === 'string' ? parsedId === item.entryId : item.entryId === ''
+  if (!consistent) {
+    console.warn(`[tail-reader] oversize line skipped id mismatch (skeleton vs parsed) ordinal=${item.ordinal} skeleton=${item.entryId === '' ? '(none)' : item.entryId} parsed=${typeof parsedId === 'string' ? parsedId : '(none)'} path=${filePath ?? 'unknown'}`)
+  }
+  return consistent
+}
+
 /** [prune C7-6] 快照装配纯函数的输入契约，仅本文件与 tail-reader.ts 装配点使用，不对外导出。 */
 interface TailReaderSnapshotSource {
   filePath: string | undefined
@@ -85,7 +103,7 @@ export function readSegmentsSidecarSync(sessionId: string): { metadata: Segments
   } catch {
     return { metadata: null, mtime: 0 }
   }
-  if (!stat.isFile()) { // PRUNE4-RV1-SIDECAR-REGULAR-GUARD
+  if (!stat.isFile()) { // PRUNE4-RV1-SIDECAR-STAT-GATE
     console.warn(`[tail-reader] segments sidecar is not a regular file, user bubble segments degraded to plain text path=${filePath}`)
     return { metadata: null, mtime: 0 }
   }
@@ -319,6 +337,12 @@ export class TailReaderFileSnapshotCache {
               continue
             }
           }
+          // [prune RV2-10] 身份一致性核对：按需解析产物的 id 必须与行骨架 entryId 一致
+          // （oversizeLineFields 的首/尾锚与 JSON.parse 在重复 id 键下可分歧——伪造行带末位
+          // 异 id 让 replay 产出缺 ordinal 的快照消息：core 开发壳 applySnapshot 抛错、生产
+          // 壳静默丢行）。骨架无锚（entryId 空）而解析产物带 id 同样视为不一致；两侧都无
+          // id 的非 message 行不经本判定（applyEntry 既有语义承担）。
+          if (!checkOversizeIdConsistent(parsed, item, source.filePath)) continue // PRUNE5-RV2-10-ID-MATCH-GUARD
           if (isRecord(parsed)) item.entry = parsed
         } catch {
           item.entry = undefined

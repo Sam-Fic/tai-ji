@@ -6,12 +6,14 @@ const { loggerMock } = vi.hoisted(() => ({
 vi.mock('@zhushanwen/pi-extension-logger', () => ({ getLogger: () => loggerMock }))
 
 import registerExtension from '../index'
-import { __pendingClientUuidCountForTest, __resetPendingClientUuidForTest } from '../msg-id-mapper'
+import { __resetPendingClientUuidForTest } from '../msg-id-mapper'
 import type { ExtensionAPI, ExtensionContext, InputEvent } from '@earendil-works/pi-coding-agent'
 
 const UUID = 'u-123e4567-e89b-12d3-a456-426614174000'
 const OTHER_UUID = 'u-123e4567-e89b-12d3-a456-426614174111'
 const marker = (uuid: string): string => `<!--taiji:msg:${uuid}-->`
+/** 上限压测的提交数（远超实现上限即可；断言从观察到的拒新 warn 数推导，不复制上限魔数）。 */
+const OVERCAP_INPUT_COUNT = 40
 
 /** pi 持久化的 user message 形态（content 为 text 块数组；文本 = input 钩子 transform 后的提交文本）。 */
 const userMessage = (text: string): { role: string; content: Array<{ type: string; text: string }> } => ({
@@ -82,20 +84,22 @@ describe('msg-id-mapper U1 写入恢复', () => {
     expect(h.appendEntry).not.toHaveBeenCalled()
   })
 
-  it('落盘内容与提交摘要不匹配时不捕获；内容一致后写入', () => {
+  it('pi 改写落盘文本（摘要不命中）仍按队列顺序捕获：图片提示追加形态', () => {
     const h = createHarness()
     h.input(`task ${marker(UUID)}`)
-    // 内容不匹配（无标记消息 / 图形界输入等）不捕获队列项
-    h.fire('message_end', { type: 'message_end', message: userMessage('unrelated text') })
-    h.fire('message_start', { type: 'message_start', message: { role: 'assistant' } }, leafCtx('user-entry'))
-    expect(h.appendEntry).not.toHaveBeenCalled()
-    h.fire('turn_end', { type: 'turn_end' }, leafCtx('user-entry'))
-    expect(h.appendEntry).not.toHaveBeenCalled()
-    // 内容一致（真实落盘）才捕获并写入
-    h.fire('message_end', { type: 'message_end', message: userMessage('task') })
+    // pi 1.0.0 在 input 钩子后给带图提示追加归一化提示（RV2-3 真机形态）→ 落盘文本摘要 ≠ 提交摘要
+    h.fire('message_end', { type: 'message_end', message: userMessage('task\n\n[Image: original 2400x2400, displayed at 2000x2000]') })
     h.fire('agent_end', { type: 'agent_end', messages: [] }, leafCtx('user-entry'))
     expect(h.appendEntry).toHaveBeenCalledTimes(1)
     expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'user-entry' })
+  })
+
+  it('队列空时无标记落盘消息为 no-op（无槽可补，不写映射）', () => {
+    const h = createHarness()
+    expect(h.input('plain prompt')).toEqual({ action: 'continue' })
+    h.fire('message_end', { type: 'message_end', message: userMessage('plain prompt') })
+    h.fire('message_start', { type: 'message_start', message: { role: 'assistant' } }, leafCtx('user-entry'))
+    expect(h.appendEntry).not.toHaveBeenCalled()
   })
 
   it('agent_end 是 abort 兜底，成功后重复钩子不重复写', () => {
@@ -213,20 +217,20 @@ describe('msg-id-mapper U1 写入恢复', () => {
     expect(appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'real-entry' })
   })
 
-  it('无标记的 user message_end 不占队列槽位（不与带标记项错配）', () => {
+  it('无摘要证据的落盘消息按队列顺序捕获队头（顺序捕获为主，RV2-3）', () => {
     const h = createHarness()
     h.input(`task ${marker(UUID)}`)
     h.fire('message_end', { type: 'message_end', message: userMessage('unmarked local input') })
-    h.fire('message_end', { type: 'message_end', message: userMessage('task') })
     h.fire('message_start', { type: 'message_start' }, leafCtx('entry-A'))
-    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-B'))
+    // 顺序捕获兜底把队头绑到本条落盘消息（taiji 全量 rpc 提示均带标记，无标记落盘只出现在
+    // 摘要被 pi 改写的形态；摘要无证据时按序绑定 = pre-RV3 基线行为）
     expect(h.appendEntry).toHaveBeenCalledTimes(1)
     expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-A' })
   })
 })
 
-describe('msg-id-mapper 幽灵防护（prune RV-3）', () => {
-  it('永不落盘的队头（pi 拒绝 prompt）不错位后继映射：按摘要跳过幽灵直配后继', () => {
+describe('msg-id-mapper 幽灵防护（prune RV2-3/RV2-4 重做：惰性跳头 + 队列上限）', () => {
+  it('永不落盘的队头（pi 拒绝 prompt）被更深的精确匹配证伪：跳过并清除，后继映射不错位', () => {
     const h = createHarness()
     h.input(`first ${marker(UUID)}`) // 提交后 pi 拒绝（无模型 / 无凭据）：永不落盘
     h.input(`second ${marker(OTHER_UUID)}`)
@@ -234,8 +238,10 @@ describe('msg-id-mapper 幽灵防护（prune RV-3）', () => {
     h.fire('message_start', { type: 'message_start' }, leafCtx('entry-second'))
     expect(h.appendEntry).toHaveBeenCalledTimes(1)
     expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'entry-second' })
-    // 幽灵仍滞留（未达清除窗），后继落盘照常各归其主
-    expect(__pendingClientUuidCountForTest()).toBe(1)
+    // 幽灵清除有可观察痕迹（惰性跳头 warn 一次）
+    expect(loggerMock.warn).toHaveBeenCalledTimes(1)
+    expect(String(loggerMock.warn.mock.calls[0]?.[0])).toContain('purged ghost pending mappings')
+    // 清除后后继落盘照常各归其主
     h.input(`third ${marker(UUID)}`)
     h.fire('message_end', { type: 'message_end', message: userMessage('third') })
     h.fire('message_start', { type: 'message_start' }, leafCtx('entry-third'))
@@ -253,30 +259,39 @@ describe('msg-id-mapper 幽灵防护（prune RV-3）', () => {
     expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'entry-p3' })
   })
 
-  it('连续 3 个 turn 边界未被捕获的条目判幽灵清除，warn 一次', () => {
+  it('无 turn 计数清除：幽灵在无匹配证据时不随 turn 边界消失（RV2-4：合法排队项可跨 k 个边界）', () => {
     const h = createHarness()
-    h.input(`first ${marker(UUID)}`) // 永不落盘
-    for (let boundary = 0; boundary < 2; boundary += 1) {
+    // one-at-a-time steering：第 3 条 steer 要跨 3 个 turn_end 才落盘——任何按边界计数的
+    // 清除窗都会误清；顺序捕获 + 惰性跳头下幽灵只在更深的精确匹配出现时才清除
+    h.input(`first ${marker(UUID)}`)
+    h.input(`second ${marker(OTHER_UUID)}`)
+    for (let boundary = 0; boundary < 6; boundary += 1) {
       h.fire('turn_end', { type: 'turn_end' })
-      expect(__pendingClientUuidCountForTest()).toBe(1)
+      h.fire('agent_end', { type: 'agent_end', messages: [] })
     }
-    h.fire('turn_end', { type: 'turn_end' })
-    expect(__pendingClientUuidCountForTest()).toBe(0)
-    expect(loggerMock.warn).toHaveBeenCalledTimes(1)
-    expect(String(loggerMock.warn.mock.calls[0]?.[0])).toContain('purged ghost pending mappings')
+    expect(h.appendEntry).not.toHaveBeenCalled()
+    expect(loggerMock.warn).not.toHaveBeenCalled()
+    // 落盘后两条各归其主（无幽灵误清、无错位）
+    h.fire('message_end', { type: 'message_end', message: userMessage('first') })
+    h.fire('message_end', { type: 'message_end', message: userMessage('second') })
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-A'))
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-B'))
+    expect(h.appendEntry).toHaveBeenNthCalledWith(1, 'taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-A' })
+    expect(h.appendEntry).toHaveBeenNthCalledWith(2, 'taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'entry-B' })
   })
 
-  it('捕获即脱离幽灵计数：排队项跨越 2 个边界后落盘仍各归其主（真机 C8-1 时序）', () => {
+  it('队列长度上限：触顶后拒新（warn + 不入队），映射总量与拒绝数守恒', () => {
     const h = createHarness()
-    h.input(`first ${marker(UUID)}`)
-    // 排队当回合终态：turn_end + agent_end 成对（合法条目最多跨这 2 个边界）
-    h.fire('turn_end', { type: 'turn_end' })
-    h.fire('agent_end', { type: 'agent_end', messages: [] })
-    expect(__pendingClientUuidCountForTest()).toBe(1)
-    // 下一回合 user 落盘 → 捕获 → message_start 写映射
-    h.fire('message_end', { type: 'message_end', message: userMessage('first') })
-    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-first'))
-    expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-first' })
-    expect(loggerMock.warn).not.toHaveBeenCalled()
+    const total = OVERCAP_INPUT_COUNT
+    for (let index = 0; index < total; index += 1) h.input(`p${index} ${marker(UUID)}`)
+    // 拒新可观察痕迹：cap warn 逐次留痕；映射写入总量 = 提交数 - 拒绝数（上限值不进断言，
+    // 由实现单源决定）
+    const capWarns = loggerMock.warn.mock.calls.filter((call) => String(call[0]).includes('queue at cap')).length
+    expect(capWarns).toBeGreaterThan(0)
+    for (let index = 0; index < total; index += 1) {
+      h.fire('message_end', { type: 'message_end', message: userMessage(`p${index}`) })
+      h.fire('message_start', { type: 'message_start' }, leafCtx(`entry-${index}`))
+    }
+    expect(h.appendEntry).toHaveBeenCalledTimes(total - capWarns)
   })
 })

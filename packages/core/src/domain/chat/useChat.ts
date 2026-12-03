@@ -217,6 +217,15 @@ export const EXTENSION_COMMAND_ERROR_RATE_LIMIT_MS = 60_000
 const extensionCommandErrorLastShownAt = new Map<string, number>()
 
 /**
+ * [prune RV2-12] segments sidecar 淘汰可见诊断的每会话一次去重（sessionId 集合）：淘汰是
+ * 有界降级（最旧条目让位新条目），连发写入会连续触发回执——toast 只在该会话首次淘汰时弹，
+ * 结构化 warn 每次都留痕。清理挂点：resetChatModuleStateForTest（与同文件其余模块级集合
+ * 同模式）。
+ */
+// taste:allow-no-data-owner W24-EX-C 同类（进程内展示层去重集合，非数据一致性事实）
+const segmentsSidecarEvictionWarned = new Set<string>()
+
+/**
  * [RD-1#9 / R1-B12 双轨收敛] 未列 session.* 帧类型的一次性 dev warn（观测补齐，非行为变更）。
  *
  * streamSubscribe 回调的 session.* switch default 对「有意 no-op」的帧（exited/restored/
@@ -269,6 +278,9 @@ export function resetChatModuleStateForTest(): void {
   // 上一用例的命令条目/限频状态带进下一用例的 handled/孤儿对账/toast 断言）
   handledDeliveryTargets.clear()
   extensionCommandErrorLastShownAt.clear()
+  // [prune RV2-12] 清 sidecar 淘汰可见诊断去重集合（残留成员会让下一用例的「首次淘汰弹
+  // toast」断言因上一用例已弹过而静默失效）
+  segmentsSidecarEvictionWarned.clear()
   // [u4d] 截断窗口状态随 chat store per-instance，无需模块级 reset
   // [投递所有权内核 u3b] 清内核派生视图 + morph 段（测试间不 reset 会把上一用例的
   // session.delivery 派生视图带进下一用例的回执/morph 断言）
@@ -999,11 +1011,24 @@ export function createUseChat(deps: UseChatDeps) {
     // 异步 fire-and-forget：失败 console.warn 不阻断（sidecar 丢失只是降级为占位文本，非硬错误）。
     // landing 态 session 尚未创建时（sessionId 为占位）不写——submitFirstMessage 在 session.create 后
     // 调 chat.send，send 内部 appendUser 用已创建的 newSid，故 submitSegments 收到的 sessionId 恒有效。
+    // [prune RV2-12] 回执消费：sidecar 上界 drop-oldest（evicted > 0）= 最旧结构化段重载不再
+    // 回填（badge 退化占位文本）——升级为可见诊断（toast.warning，每会话一次防刷屏 + 结构化
+    // warn 留痕），不再只落 runtime 日志。
     if (needsBackfill && sessionId) {
       deps
         .writeSegments({
           sessionId,
           entry: { clientUuid, segments, timestamp: Date.now() },
+        })
+        .then((receipt) => {
+          if (receipt === undefined || receipt === null) return
+          const evicted = typeof receipt.evicted === 'number' ? receipt.evicted : 0
+          if (evicted <= 0) return
+          const reason = typeof receipt.reason === 'string' ? receipt.reason : 'unknown'
+          console.warn(`[useChat] segments sidecar evicted oldest entries (badge backfill degraded) sessionId=${sessionId} evicted=${evicted} reason=${reason}`)
+          if (segmentsSidecarEvictionWarned.has(sessionId)) return
+          segmentsSidecarEvictionWarned.add(sessionId)
+          deps.toast.warning(deps.t('composable.segmentsSidecarEvicted', { count: evicted })) // PRUNE5-RV2-12-VISIBLE-DIAG
         })
         .catch((e) => console.warn('[useChat] writeSegments failed:', e))
     }

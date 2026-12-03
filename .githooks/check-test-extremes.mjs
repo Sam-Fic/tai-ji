@@ -98,6 +98,11 @@ const EXEMPT = {
   // 集成进程依赖——同步建一个 FIFO 即返回，确定性无外部服务；挂集成门控会让默认档失去
   // 该防御回归（FIFO 挂起回归正是要在默认档常态验证的）。
   'packages/runtime/src/__tests__/model-switch-history.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（FIFO 降级防御回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
+  // tail-reader-prune-final 的 RV2-1 用例（prune final 回归）：execFileSync('mkfifo') 构造
+  // segments.json 的 FIFO 占位本身是被测物（写路径常规文件守卫的缺陷形态即 FIFO，断言
+  // 「守卫降级 + warn + atomic 写收复占位」——目录占位无法表达收复语义），同步系统调用、
+  // 确定性零外部依赖；挂集成门控会让默认档失去该防御回归。
+  'packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts': 'X1 豁免：execFileSync(mkfifo) 构造 segments.json FIFO 占位本身是被测物（写路径守卫降级 + 占位收复防御回归，prune RV2-1），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
   // —— ④ performance.now 非断言性消费：轮询时钟（fake Date 用例下 Date.now 冻结的替代），非性能断言 ——
   // —— 检查器黑盒自测（spawn 检查脚本本体，亚秒级） ——
   'scripts/__tests__/check-test-extremes.test.mjs': '本检查器黑盒自测（spawn 检查器本体，单处 <300ms）',

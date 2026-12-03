@@ -292,38 +292,55 @@ describe('prune wave2 · A2-4 快照 fileChanges 预算 + 确认回收', () => {
     expect(fileChangesBytes).toBeLessThanOrEqual(CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES + cut.fileChanges.length)
   })
 
-  it('[prune RV-2 重做] 确认前沿推进不回收记录（F-R3）；窗口下界越过后三条件回收', () => {
+  it('[prune RV-2/RV2-5/RV2-6 两条件版] 确认前沿推进不回收记录（F-R3）；仅「已文件确认 × ordinal 低于 core 保留前缀下界」的记录回收', () => {
+    // 首装配窗口起点 > 0（22 turn > 默认预算 RECENT_TURNS=20）：前缀区（ordinal 0..W0）
+    // 从未进任何已交付视图 —— 锚在那里的记录满足「低于 core 保留前缀下界」，可回收；
+    // 窗口内锚（≥ 已交付窗口下界）随锚点消息在视图里持续携带（RV2-6：不再用默认窗口下界）。
     const file = join(root, 'a24b.jsonl')
-    writeFileSync(file, line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+    const turns: string[] = [line(headerLine(SID))]
+    for (let index = 0; index < 44; index += 1) {
+      turns.push(line(messageEntry(`p-${index}`, index === 0 ? null : `p-${index - 1}`, index % 2 === 0 ? 'user' : 'assistant', `t${index}`)))
+    }
+    writeFileSync(file, turns.join(''))
     const { reader, sent } = makeReader(file)
     reader.tick()
-    reader.observeFrame({ type: 'message.notice', payload: { key: 'n-1', kind: 'skill', text: 'held' } } as never)
-    reader.observeFrame({ type: 'message.file_changes', payload: { key: 'h-1', messageId: 'h-1', fileChanges: [], isFullSet: true } } as never)
+    const first = reader.snapshot()
+    const windowStart = first.windowStartOrdinal
+    expect(windowStart).toBeGreaterThan(0)
+    // 观察两类记录：锚在前缀区（afterOrdinal=0，从未交付）与锚在窗口内（afterOrdinal=已交付
+    // 窗口下界，边界形态）。fileChanges 记录的锚恒为观察时刻水位（fileChangeRecordFromFrame
+    // 不读 payload.afterOrdinal）——窗口内锚，不在可回收集合，用于核对不误回收。
+    reader.observeFrame({ type: 'message.notice', payload: { key: 'n-prefix', kind: 'skill', text: 'prefix-anchored', afterOrdinal: 0 } } as never)
+    reader.observeFrame({ type: 'message.notice', payload: { key: 'n-window', kind: 'skill', text: 'window-anchored', afterOrdinal: windowStart } } as never)
+    reader.observeFrame({ type: 'message.file_changes', payload: { key: 'h-window', messageId: 'h-window', fileChanges: [], isFullSet: true } } as never)
     const internals = reader as unknown as { notices: Map<string, unknown>; fileChanges: Map<string, unknown> }
-    expect(internals.notices.size).toBe(1)
+    expect(internals.notices.size).toBe(2)
     expect(internals.fileChanges.size).toBe(1)
-    // 确认前沿推进（下一条文件行确认）：记录必须仍被快照携带（切回 / 重连快照不再丢提示行，
-    // api.md 对账表「同 runtime 生命周期可得」+ F-R3）——旧实现在此处即删（RV-2 缺陷形态）。
-    appendFileSync(file, line({ type: 'custom', customType: 'prune.attack', data: {}, id: 'c1', parentId: 'e1', timestamp: 't' }))
+    // 条件① 未满足（确认前沿尚未推进）：默认装配不回收任何记录——②满足也不回收。
+    expect(reader.snapshot().notices.length).toBe(2)
+    // 确认前沿推进（custom 行直通确认）：窗口内锚记录必须仍被快照携带（切回 / 重连快照不再
+    // 丢提示行，api.md 对账表「同 runtime 生命周期可得」+ F-R3——旧实现在此处即删，RV-2 缺陷
+    // 形态）；前缀区锚记录按两条件回收（内存有界）。
+    appendFileSync(file, line({ type: 'custom', customType: 'prune.attack', data: {}, id: 'c1', parentId: `p-43`, timestamp: 't' }))
     reader.tick()
     expect(confirmedIds(sent)).toContain('c1')
-    expect(reader.snapshot().notices.length).toBe(1)
-    expect(reader.snapshot().fileChanges.length).toBe(1)
+    const after = reader.snapshot()
+    expect(after.notices.map((record) => record.key)).toEqual(['n-window'])
+    expect(after.fileChanges.length).toBe(1)
     expect(internals.notices.size).toBe(1)
     expect(internals.fileChanges.size).toBe(1)
-    // 三条件回收：窗口下界推进越过记录 ordinal（记录已被快照携带 + 已文件确认成立）→
-    // 下一次成功装配回收（内存有界）。追加 21 个 turn 让总 turn 数（22）超过默认预算
-    // RECENT_TURNS=20，窗口起点越过 notice 锚（ordinal 1）。
+    // 文件继续增长、窗口前移：窗口内锚记录不随窗口推进消失（core 把窗口下界之前的已交付
+    // 消息保留为前缀，锚点消息仍在视图——旧 ③「低于默认窗口下界」口径会在此误回收，RV2-6）。
     for (let index = 0; index < 42; index += 1) {
       appendFileSync(file, line(messageEntry(`m-${index}`, index === 0 ? 'c1' : `m-${index - 1}`, index % 2 === 0 ? 'user' : 'assistant', `t${index}`)))
     }
     reader.tick()
     const advanced = reader.snapshot()
-    expect(advanced.windowStartOrdinal).toBeGreaterThan(1)
-    expect(internals.notices.size).toBe(0)
-    expect(internals.fileChanges.size).toBe(0)
-    expect(advanced.notices.length).toBe(0)
-    expect(advanced.fileChanges.length).toBe(0)
+    expect(advanced.windowStartOrdinal).toBeGreaterThan(windowStart)
+    expect(internals.notices.size).toBe(1)
+    expect(internals.fileChanges.size).toBe(1)
+    expect(advanced.notices.map((record) => record.key)).toEqual(['n-window'])
+    expect(advanced.fileChanges.length).toBe(1)
   })
 })
 

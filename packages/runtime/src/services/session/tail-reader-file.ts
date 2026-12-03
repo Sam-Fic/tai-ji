@@ -59,13 +59,19 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  * 非常规文件占位/置换（会话路径被 FIFO / 字符设备 / socket / 目录占用）的拒绝信号。
  * 调用方按各自降级出口处置（初始化失败 / 读失败保持游标），绝不对其做 readSync——
  * FIFO / 设备上的同步 read 永不返回 EOF，会挂死整个 runtime 事件循环。
- * [prune C7-6] 仅本文件内抛出与捕获，不对外导出。
+ * [prune C7-6] 类本体不导出；跨文件降级出口用下方谓词判定（attachment-store 写路径
+ * [prune RV2-1] 复用同一守卫族，不做字符串匹配式判型）。
  */
 class TailNotRegularFileError extends Error {
   constructor(filePath: string, reason: string) {
     super(`not a regular file path=${filePath} (${reason})`)
     this.name = 'TailNotRegularFileError'
   }
+}
+
+/** 非常规文件占位错误判定（[prune RV2-1] 跨模块降级出口共用，类本体保持模块私有）。 */
+export function isNotRegularFileError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TailNotRegularFileError'
 }
 
 /**
@@ -91,21 +97,30 @@ function withRegularFileFd<T>(filePath: string, read: (fd: number, fileSize: num
 }
 
 /**
+ * fd 上的整段循环读（[prune RV2-13] 单点实现：initializeTailFile / readTailFileEntries /
+ * readRegularFileSync 三处此前各持一份逐 token 相同的「按 fileSize 循环 readSync」副本，
+ * jscpd 生产口径该文件 clone 非零——收敛为本助手后副本归零）。读 [0, want) 区间（want 缺省
+ * = fileSize 整文件；传入 cursor 即只读前缀段），EOF 提前收口。
+ */
+function readFullyFromFd(fd: number, fileSize: number, want: number = fileSize): Buffer {
+  const bounded = Math.min(Math.max(want, 0), fileSize)
+  const whole = Buffer.alloc(Math.max(bounded, 1))
+  let offset = 0
+  while (offset < bounded) {
+    const read = readSync(fd, whole, offset, bounded - offset, offset) // PRUNE5-RV2-13-READ-LOOP
+    if (read <= 0) break
+    offset += read
+  }
+  return whole.subarray(0, offset)
+}
+
+/**
  * 常规文件守卫下的整文件同步读（RV-1 供快照装配段 sidecar 等非会话文件复用 withRegularFileFd
  * 形态）：O_NONBLOCK 打开 + fstat 复核后才读全文；同 withRegularFileFd，非常规文件（FIFO /
  * 设备 / 目录占位）抛 TailNotRegularFileError，绝不在 open 处阻塞事件循环。
  */
 export function readRegularFileSync(filePath: string): string {
-  return withRegularFileFd(filePath, (fd, fileSize) => {
-    const whole = Buffer.alloc(Math.max(fileSize, 1))
-    let offset = 0
-    while (offset < fileSize) {
-      const read = readSync(fd, whole, offset, fileSize - offset, offset)
-      if (read <= 0) break
-      offset += read
-    }
-    return whole.subarray(0, offset).toString('utf8')
-  })
+  return withRegularFileFd(filePath, (fd, fileSize) => readFullyFromFd(fd, fileSize).toString('utf8'))
 }
 
 /** 剥离 UTF-8 BOM（B5-4）：带 BOM 的会话文件首行必须仍能建立日志身份。 */
@@ -268,16 +283,7 @@ export function initializeTailFile(
 ): TailFileInitialization {
   // B5-1：open 前后双检（stat regular → open → fstat 同 inode regular）后经 fd 读全量——
   // 路径被 FIFO/设备/目录占位时抛 TailNotRegularFileError 走初始化失败降级出口，绝不阻塞读。
-  const buffer = withRegularFileFd(filePath, (fd, fileSize) => { // PRUNE-B5-1-FD-GUARD
-    const whole = Buffer.alloc(Math.max(fileSize, 1))
-    let offset = 0
-    while (offset < fileSize) {
-      const read = readSync(fd, whole, offset, fileSize - offset, offset)
-      if (read <= 0) break
-      offset += read
-    }
-    return whole.subarray(0, offset)
-  })
+  const buffer = withRegularFileFd(filePath, (fd, fileSize) => readFullyFromFd(fd, fileSize)) // PRUNE-B5-1-FD-GUARD
   const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
   const lines = stripUtf8Bom(buffer.subarray(0, completeEnd).toString('utf8')).split('\n')
   if (lines.at(-1) === '') lines.pop()
@@ -414,17 +420,8 @@ export function readTailFileEntries(
   try {
     // B5-1：常规文件守卫下的有界读（open 前 stat + open 后 fstat 同 inode 双检）；
     // 只读 cursor 前缀段（快照窗口 = 游标前的文件前缀，filelog 设计）。
-    const buffer = withRegularFileFd(filePath, (fd, fileSize) => {
-      const want = cursor > 0 ? Math.min(fileSize, cursor) : 0
-      const whole = Buffer.alloc(Math.max(want, 1))
-      let offset = 0
-      while (offset < want) {
-        const read = readSync(fd, whole, offset, want - offset, offset)
-        if (read <= 0) break
-        offset += read
-      }
-      return whole.subarray(0, offset)
-    })
+    const buffer = withRegularFileFd(filePath, (fd, fileSize) =>
+      readFullyFromFd(fd, fileSize, cursor > 0 ? Math.min(fileSize, cursor) : 0))
     text = stripUtf8Bom(buffer.toString('utf8'))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [] }

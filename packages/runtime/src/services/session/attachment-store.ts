@@ -14,13 +14,14 @@
  * 日志前缀保留 `[session-service]`（G3 行为等价：错误诊断流也是可观察行为，
  * 迁出不改写日志归属——与 quarantineCorruptFile 的 tag 同理）。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import type { SegmentsMetadataEntry, SegmentsMetadataFile } from '@taiji/shared'
 import { IMAGE_LIMITS } from '@taiji/shared'
 import { SEGMENTS_SIDECAR_MAX_BYTES, SEGMENTS_SIDECAR_MAX_ENTRIES, SEGMENTS_WRITE_ENTRY_MAX_BYTES } from './chat-log-budgets.js'
+import { isNotRegularFileError, readRegularFileSync } from './tail-reader-file.js'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
 // Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
@@ -148,18 +149,28 @@ export class AttachmentStore {
       const dir = getAttachmentsDir(sessionId)
       mkdirSync(dir, { recursive: true })
       const filePath = join(dir, 'segments.json')
-      // 读已有（文件不存在 → 空；损坏 → 隔离现场后降级为空，best-effort 不阻断写入）
+      // 读已有（文件不存在 → 空；损坏 → 隔离现场后降级为空，best-effort 不阻断写入；
+      // 非常规文件占位 → 守卫拒绝后降级为空，不隔离不阻塞）
       let file: SegmentsMetadataFile = { version: 1, entries: [] }
       if (existsSync(filePath)) {
         try {
-          const raw = readFileSync(filePath, 'utf-8')
+          const raw = readRegularFileSync(filePath) // PRUNE5-RV2-1-WRITE-RF-GUARD
           const parsed = JSON.parse(raw) as SegmentsMetadataFile
           if (parsed && Array.isArray(parsed.entries)) file = parsed
         } catch (e) {
-          // D1c 损坏隔离（integrity-hardening.md §3.1）：半截文件先 rename .corrupt-<ts>
-          // 保留取证再降级为空——否则下方写入把「半截」合法化成「全空」，历史 segments
-          // 永久丢失且不可恢复（与 JsonStore 共用同一 quarantine 实现，避免行为漂移）
-          quarantineCorruptFile(filePath, { tag: 'session-service', reason: 'segments.json malformed', cause: e })
+          // [prune RV2-1] 写路径与快照侧同守卫族：segments.json 被 FIFO / 设备 / 目录占位时，
+          // 裸 readFileSync 的 open 会挂死整个 runtime 事件循环（本函数每条结构化消息必经）——
+          // readRegularFileSync 的 O_NONBLOCK 打开 + fstat 复核让占位在 open 处即被拒绝，
+          // 降级为空后由下方 atomic 写以 tmp+rename 收复路径（占位物被常规文件替换）。
+          // 占位不是「半截文件」，不进隔离（quarantine 会把 FIFO 改名保留成 .corrupt 现场物）。
+          if (isNotRegularFileError(e)) {
+            console.warn(`[session-service] segments sidecar is not a regular file, existing entries degraded to empty before write path=${filePath} error=${e instanceof Error ? e.message : String(e)}`)
+          } else {
+            // D1c 损坏隔离（integrity-hardening.md §3.1）：半截文件先 rename .corrupt-<ts>
+            // 保留取证再降级为空——否则下方写入把「半截」合法化成「全空」，历史 segments
+            // 永久丢失且不可恢复（与 JsonStore 共用同一 quarantine 实现，避免行为漂移）
+            quarantineCorruptFile(filePath, { tag: 'session-service', reason: 'segments.json malformed', cause: e })
+          }
         }
       }
       // 累计上界只约束「追加新 key」；同 key 覆盖（去重重发）不因存量已满而拒绝。

@@ -1020,9 +1020,10 @@ const sessionImpl = {
     await sleep(TIMING.ack)
     return { path: payload.fromPath }
   },
-  /** Mock writeSegments：ack 型 stub resolve（void）。 */
-  async writeSegments(_payload: { sessionId: string; entry: import('@taiji/shared').SegmentsMetadataEntry }): Promise<void> {
+  /** Mock writeSegments：ack 型 stub（无淘汰 = 空回执，与 protocol 回执形状同构 [prune RV2-12]）。 */
+  async writeSegments(_payload: { sessionId: string; entry: import('@taiji/shared').SegmentsMetadataEntry }): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
     await sleep(TIMING.ack)
+    return {}
   },
   // ── 导入会话（import-session U5 → sess-session-import u-foundation 多源扩展；与
   //     real domain 同接口，门面三元要求两侧同构；r1-S19：payload 类型 import shared

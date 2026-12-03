@@ -523,12 +523,15 @@ export function migrateImage(payload: {
 }): Promise<{ path: string }> {
   return command('session.migrateImage', payload)
 }
-/** 追加/覆盖 segments.json sidecar（atomic 写） */
-export async function writeSegments(payload: {
+/** 追加/覆盖 segments.json sidecar（atomic 写）。回执携带淘汰信息（[prune RV-10/RV2-12]：
+ * sidecar 上界 drop-oldest 触发时 evicted = 本次写入淘汰的最旧条目数、reason = 淘汰原因；
+ * 缺省 = 无淘汰。调用方不得丢弃回执——淘汰意味着最旧结构化段重载不再回填，消费方据此
+ * 上浮可见诊断）。 */
+export function writeSegments(payload: {
   sessionId: string
   entry: import('@taiji/shared').SegmentsMetadataEntry
-}): Promise<void> {
-  await command('session.writeSegments', payload)
+}): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
+  return command('session.writeSegments', payload)
 }
 
 // ── session-trace（design D4，trace-ui 单元）──

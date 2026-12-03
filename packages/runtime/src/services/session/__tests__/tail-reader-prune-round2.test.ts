@@ -1,7 +1,7 @@
 /**
  * prune round 2 回归（.run/prune-review-findings.json RV-* 条目的仓内锁定）：
  * RV-1 / RV-4 / RV-5 / RV-6 / RV-7 / RV-8 / RV-9 / RV-10 / RV-13 / RV-14。
- * RV-2 锁定在 tail-reader-prune-wave2.test.ts（A2-4 三条件回收），RV-3 锁定在
+ * RV-2 锁定在 tail-reader-prune-wave2.test.ts（A2-4 两条件回收，RV2-5/RV2-6 口径），RV-3 锁定在
  * extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts（摘要捕获 + 幽灵清除）。
  * mutation 锚 = 各源文件 PRUNE4-RV*- 标记注释；摘除任一保护行须转红（复跑清单见
  * .run/prune-review-probes.json 与 .run/tree-plant/chat-log-filelog/exec/prune-round2-report.md）。

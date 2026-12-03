@@ -298,7 +298,7 @@ describe("mock-domains", () => {
       const img = await session.writeImage({ sessionId: 's1', base64: 'x', mimeType: 'image/png', name: 'n.png' })
       expect(img.persisted).toBe(true)
       expect((await session.migrateImage({ fromPath: '/a', sessionId: 's1', fileName: 'a' })).path).toBe('/a')
-      await expect(session.writeSegments({ sessionId: 's1', entry: {} as never })).resolves.toBeUndefined()
+      await expect(session.writeSegments({ sessionId: 's1', entry: {} as never })).resolves.toEqual({})
       const cand = await session.importCandidates({} as never)
       expect(cand.total).toBe(0)
       await expect(session.importSession({} as never)).rejects.toMatchObject({ code: 'import_source_missing' })

@@ -143,8 +143,10 @@ export interface ChatApiPort {
  * renderer api/domains/session.writeSegments。
  * [defer segments 化] entry 类型改用 shared SegmentsMetadataEntry（原内联结构）——
  * defer flush 链条目写 deferEntryId（无 clientUuid），直发链仍写 clientUuid。
+ * [prune RV2-12] 回执携带淘汰信息（ServerMessageMap['session.writeSegments:result']：
+ * evicted / reason，缺省无淘汰）——调用方消费回执上浮可见诊断，不得 fire-and-forget 丢弃。
  */
 export type WriteSegmentsFn = (payload: {
   sessionId: string
   entry: SegmentsMetadataEntry
-}) => Promise<void>
+}) => Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']>

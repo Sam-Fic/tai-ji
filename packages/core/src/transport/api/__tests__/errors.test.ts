@@ -681,7 +681,7 @@ describe("domains", () => {
       await expect(session.migrateImage({ fromPath: '/f', sessionId: 's1', fileName: 'n.png' })).resolves.toEqual({ path: '/p2' })
       expect(mockCommand.mock.calls[1][0]).toBe('session.migrateImage')
 
-      await expect(session.writeSegments({ sessionId: 's1', entry: { id: 'e' } as never })).resolves.toBeUndefined()
+      await expect(session.writeSegments({ sessionId: 's1', entry: { id: 'e' } as never })).resolves.toEqual({})
       expect(mockCommand.mock.calls[2][0]).toBe('session.writeSegments')
     })
 

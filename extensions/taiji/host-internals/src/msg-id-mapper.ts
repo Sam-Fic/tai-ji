@@ -2,33 +2,33 @@
  * Client UUID ↔ user entry ID mapping.
  *
  * taiji appends `<!--taiji:msg:u-<uuid>-->` to RPC prompts. The input hook strips
- * every marker, queues the client UUID together with a digest of the submitted
- * text, and returns the stripped text (what pi persists). After the user message
- * is persisted, the next message_start / turn_end / agent_end hook writes a
- * custom entry that maps the client UUID to the persisted user entry ID.
+ * every marker and queues the client UUID together with a digest of the submitted
+ * text, then returns the stripped text. After a user message is persisted, the
+ * next message_start / turn_end / agent_end hook writes a custom entry that maps
+ * the client UUID to the persisted user entry ID.
  *
  * Pending state is a module-level FIFO queue because the input and lifecycle hooks
  * are registered by the same singleton extension instance. pi 1.0.0 prompt() runs
  * the input hook at submit time and only persists queued user entries later, so
  * several markers can be pending at once (steer/followUp while streaming) — a
  * single slot let the last marker overwrite earlier ones and bound every mapping
- * to the wrong entry (prune B4-1/C8-1). Two orderings keep the queue aligned with
- * persistence order:
- * - Capture matches by content digest, not strictly by queue head (prune RV-3):
- *   a queued prompt can legitimately never persist (pi rejects the prompt after
- *   the input hook — no model / no credentials — or taiji cancels a queued entry
- *   and re-submits it under the same id). Strict head binding let one dead head
- *   shift every later mapping by one for the pi process lifetime. The user
- *   message_end hook computes the persisted text digest and captures the nearest
- *   uncaptured queue item with the same digest, so dropped prompts never receive
- *   a binding meant for their successor.
- * - Flush consumes every captured item in queue order instead of halting at an
- *   uncaptured head, so mappings are written in persistence order even when a
- *   ghost sits before resolved items. The leaf-id fallback (hosts without
- *   `getEntries()`) still consumes one queue item per flush.
- * Ghosts (queue items whose digest matched no persisted message) are purged
- * after GHOST_TURN_LIMIT consecutive turn boundaries without a capture, with one
- * warning per purge, so the queue stays memory-bounded.
+ * to the wrong entry (prune B4-1/C8-1). Queue ↔ persistence alignment (prune
+ * RV2-3/RV2-4 重做，基线 = pre-RV3 顺序捕获 + 惰性跳头)：
+ * - 顺序捕获为主：落盘 user entry 先尝试按提交摘要匹配队头；摘要不命中时扫描更深的
+ *   队列项，仍不命中则按队列顺序把队头绑定到本条落盘消息。摘要只作幽灵证据，不作
+ *   捕获前提——pi 1.0.0 在 input 钩子之后还会改写持久化文本（图片归一化提示追加 /
+ *   `/skill:` 展开落盘为 `<skill …>` 块 / 提示模板展开），改写后摘要恒不等，纯摘要
+ *   捕获让这些合法提示永不绑定（RV2-3 复现的真实缺陷）。
+ * - 惰性跳头清幽灵：仅当更深的队列项与落盘 entry 摘要精确匹配（队头不匹配）时，才
+ *   判定队头起的前缀是永不落盘的幽灵（pi 拒绝 prompt / 撤销收回），整段清除并 warn
+ *   一次后绑定匹配项。不做基于 turn 计数的定时清除——pi 的 steering 队列默认
+ *   one-at-a-time，同一 run 内第 k 条排队项要跨 k 个 turn_end 才落盘，任何按边距计数
+ *   的清除窗都会误清合法排队项（RV2-4 复现：第 3 条 steer 在轮到自己的 turn_end 上被
+ *   GHOST_TURN_LIMIT=3 清除，pi 随后照常落盘，映射永不写入）。无匹配证据时幽灵保留
+ *   在队列里，由队列长度上限兜底内存。
+ * - 队列长度上限：入队时超限 warn + 拒新（标记仍剥离，条目不排队 = 该提示重载不回填
+ *   映射，方向安全）。幽灵只能在「撤销重投」这类场景逐条积累，上限把最坏情况收敛为
+ *   有界降级而非无界增长。
  */
 
 import type {
@@ -49,20 +49,17 @@ const TAG_MATCH = /<!--taiji:msg:(u-[0-9a-fA-F-]{36})-->/
 const TAG_STRIP = /<!--taiji:msg:u-[0-9a-fA-F-]{36}-->/g
 const ENTRY_TYPE = 'taiji.client-msg-id'
 /**
- * 幽灵判定窗（prune RV-3，最小可行值）：合法排队项至多跨越 2 个 turn 边界即被捕获——
- * pi 在同一回合终态成对触发 turn_end 与 agent_end（真机 C8-1 实测：流式期间排队的 prompt
- * 在这两个边界之后才落盘），下一回合的 user message_end 即捕获；连续 3 个边界仍未被任何
- * 落盘 user 消息按摘要命中的条目 = 永不落盘的幽灵（pi 拒绝 prompt / 撤销收回），清除。
+ * 待落盘映射队列长度上限（prune RV2-4，最小可行值）：同时排队的 steer/followUp 远小于
+ * 此值；上限只兜「幽灵只进不出」的最坏积累（撤销重投风暴），触顶 = 该提示不排队不映射
+ * （标记仍剥离），warn 一次可归因。
  */
-const GHOST_TURN_LIMIT = 3
+const MAX_PENDING_CLIENT_UUID_QUEUE = 32
 
-/** 一条待落盘映射：clientUuid 与提交内容摘要在 input（排队时刻）入队，userMessage 由 user message_end 按摘要捕获。 */
+/** 一条待落盘映射：clientUuid 与提交内容摘要在 input（排队时刻）入队，userMessage 由 user message_end 捕获。 */
 interface PendingUserMapping { // oe-exempt:20261201:framework:模块内部队列项，单实现常态
   clientUuid: string
   digest: string
   userMessage?: object
-  /** 连续未捕获的 turn 边界数（幽灵判定窗计数，捕获即归零意义——捕获项直接出队）。 */
-  unmatchedTurns: number
 }
 
 let pendingMappings: PendingUserMapping[] = []
@@ -124,11 +121,6 @@ export function __resetPendingClientUuidForTest(): void {
   pendingMappings = []
 }
 
-/** Test-only introspection for the module-level handoff queue (pending item count). */
-export function __pendingClientUuidCountForTest(): number {
-  return pendingMappings.length
-}
-
 export function registerMsgIdMapper(pi: ExtensionAPI): void {
   pi.on('input', (event: InputEvent) => {
     try {
@@ -136,7 +128,15 @@ export function registerMsgIdMapper(pi: ExtensionAPI): void {
       const clientUuid = extractClientUuid(event.text)
       if (clientUuid === undefined) return { action: 'continue' as const }
       const submitted = event.text.replace(TAG_STRIP, '').trimEnd()
-      pendingMappings.push({ clientUuid, digest: digestOf(submitted), unmatchedTurns: 0 }) // PRUNE-B4-1-QUEUE-GUARD
+      // 队列长度上限（prune RV2-4）：超限 warn + 拒新，标记仍剥离（提示照常提交，只是
+      // 重载不回填映射）。幽灵只能在撤销重投场景逐条积累，上限兜住最坏内存与错位规模。
+      if (pendingMappings.length >= MAX_PENDING_CLIENT_UUID_QUEUE) { // PRUNE5-RV2-4-QUEUE-CAP-GUARD
+        logger.warn('pending client-uuid queue at cap; prompt submitted without mapping tracking', {
+          detail: `cap=${MAX_PENDING_CLIENT_UUID_QUEUE} clientUuid=${clientUuid}`,
+        })
+        return { action: 'transform' as const, text: submitted }
+      }
+      pendingMappings.push({ clientUuid, digest: digestOf(submitted) }) // PRUNE-B4-1-QUEUE-GUARD
       return { action: 'transform' as const, text: submitted }
     } catch (error) {
       logger.error('input hook error', { detail: String(error) })
@@ -149,42 +149,40 @@ export function registerMsgIdMapper(pi: ExtensionAPI): void {
       if (event.message.role !== 'user') return undefined
       const message = event.message as unknown
       if (typeof message !== 'object' || message === null) return undefined
-      // FIFO 对齐（prune RV-3）：按落盘内容摘要匹配最近的未捕获队列项（不严格限队头）——
-      // 永不落盘的排队项（pi 拒绝 prompt / 撤销收回）不再把后继消息的绑定整体错一位；
-      // 摘要不命中（无标记消息、本地图形界输入等）不捕获、不占用队列项，直接忽略。
       const digest = digestOf(messageTextOf(message))
-      const slot = pendingMappings.find((item) => item.userMessage === undefined && item.digest === digest) // PRUNE4-RV3-DIGEST-MATCH
-      if (slot !== undefined) slot.userMessage = message
+      const headIndex = pendingMappings.findIndex((item) => item.userMessage === undefined)
+      if (headIndex < 0) return undefined
+      // ① 顺序捕获（主形态）：队头摘要命中 = 队头即本条落盘消息。
+      if (pendingMappings[headIndex]!.digest === digest) {
+        pendingMappings[headIndex]!.userMessage = message
+        return undefined
+      }
+      // ② 惰性跳头（prune RV2-3）：更深的未捕获队列项与落盘 entry 摘要精确匹配 = 队头起
+      // 的前缀是永不落盘的幽灵（pi 拒绝 prompt / 撤销收回）——整段清除 + warn 一次后绑定
+      // 匹配项。无此证据不动队头（不按 turn 计数定时清除，RV2-4）。
+      const deeperIndex = pendingMappings.findIndex((item) => item.userMessage === undefined && item.digest === digest)
+      if (deeperIndex > headIndex) {
+        pendingMappings.splice(headIndex, deeperIndex - headIndex) // PRUNE5-RV2-3-GHOST-SKIP-GUARD
+        logger.warn('purged ghost pending mappings skipped by a deeper exact match', {
+          detail: `count=${deeperIndex - headIndex}`,
+        })
+        pendingMappings[headIndex]!.userMessage = message
+        return undefined
+      }
+      // ③ 顺序捕获兜底：摘要不命中 = pi 在 input 钩子后改写了持久化文本（图片归一化提示
+      // 追加 / `/skill:` 展开为 `<skill …>` 块 / 提示模板展开），按队列顺序绑定队头——
+      // 摘要只作幽灵证据，不作捕获前提（RV2-3：纯摘要捕获让改写类提示永不绑定）。
+      pendingMappings[headIndex]!.userMessage = message // PRUNE5-RV2-3-ORDER-CAPTURE-GUARD
     } catch (error) {
       logger.error('message_end hook error', { detail: String(error) })
     }
     return undefined
   })
 
-  const flush = (ctx: ExtensionContext, turnBoundary: boolean): void => {
+  const flush = (ctx: ExtensionContext): void => {
     try {
       const sessionManager = (ctx as { sessionManager: HostSessionManager | undefined }).sessionManager
-      // 幽灵清除（prune RV-3）：turn 边界推进未捕获条目的等待计数，连续 GHOST_TURN_LIMIT
-      // 个 turn 边界无捕获 = 永不落盘的幽灵（pi 拒绝 prompt / 撤销收回的条目），整批清除
-      // 并 warn 一次；捕获随消息落盘发生，合法排队项至多跨 1 个 turn 边界，永不误清。
-      if (turnBoundary) { // PRUNE4-RV3-GHOST-PURGE
-        let purged = 0
-        pendingMappings = pendingMappings.filter((item) => {
-          if (item.userMessage !== undefined) return true
-          item.unmatchedTurns += 1
-          if (item.unmatchedTurns >= GHOST_TURN_LIMIT) {
-            purged += 1
-            return false
-          }
-          return true
-        })
-        if (purged > 0) {
-          logger.warn('purged ghost pending mappings that never matched a persisted user message', {
-            detail: `count=${purged} ghostTurnLimit=${GHOST_TURN_LIMIT}`,
-          })
-        }
-      }
-      // 按队列序消费**已捕获**项：未捕获项（含队头幽灵）不再阻塞后继已落盘消息的映射写入；
+      // 按队列序消费**已捕获**项：未捕获项（含队头幽灵）不阻塞后继已落盘消息的映射写入；
       // 已捕获项之间保持队列序 = 落盘序（捕获按落盘顺序发生）。已捕获但身份反查尚未出结果
       // （entry 尚未可见）时停止，保持已捕获段「落盘顺序 = 写入顺序」。写入成功才出队
       // （appendEntry 抛错 / 身份未出都保留 pending，下一钩子幂等重试）。leaf 代理一次 flush
@@ -211,7 +209,7 @@ export function registerMsgIdMapper(pi: ExtensionAPI): void {
     }
   }
 
-  pi.on('message_start', (_event: MessageStartEvent, ctx: ExtensionContext) => flush(ctx, false))
-  pi.on('turn_end', (_event: TurnEndEvent, ctx: ExtensionContext) => flush(ctx, true))
-  pi.on('agent_end', (_event: AgentEndEvent, ctx: ExtensionContext) => flush(ctx, true))
+  pi.on('message_start', (_event: MessageStartEvent, ctx: ExtensionContext) => flush(ctx))
+  pi.on('turn_end', (_event: TurnEndEvent, ctx: ExtensionContext) => flush(ctx))
+  pi.on('agent_end', (_event: AgentEndEvent, ctx: ExtensionContext) => flush(ctx))
 }

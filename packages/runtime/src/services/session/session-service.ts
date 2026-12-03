@@ -1116,12 +1116,20 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   hasActiveSession(sessionId: string): boolean { return this.pm.hasClient(sessionId) }
 
   /**
-   * 会话在场判定（[prune A1-3]）：内存 lifecycle 注册表在册 ∨ 磁盘扫描可发现（离线会话）。
-   * session.history / session.logDump 入口据此拦截未知 / 已销毁 id——不 ensure 尾读器，
-   * 注册表不留下永不 dispose 的 reader。
+   * 会话在场判定（[prune A1-3][RV2-7]）：内存 lifecycle 注册表在册 ∨ 磁盘扫描可发现（离线
+   * 主会话）∨ btw 域登记在案。session.history / session.subscribe / session.logDump 入口
+   * 据此拦截未知 / 已销毁 id——不 ensure 尾读器，注册表不留下永不 dispose 的 reader。
+   * btw 线在 runtime 重启后只由 BtwService.rebuildFromDisk() 进注册表（不 registerSession、
+   * 不在 sessions/ 扫描范围），用户续问重新附着之前 lifecycle 与 scanSessions 都查不到——
+   * 旧判定对持久化过的 btw 线恒 false，选中线时的 session.subscribe / session.history 被
+   * 存在性门误拦（session_not_found），线的历史与 live 流都拿不到。btw 注册表条目由磁盘
+   * 扫描建立（线文件在盘即登记），登记在案 ≡ 磁盘上有该会话文件；尾读器对未知路径有安全
+   * 语义（读失败降级），放行 ensure 不会为占位 id 建立持久状态。
    */
   sessionExists(sessionId: string): boolean {
-    return this.lifecycle.has(sessionId) || this.findScannedSession(sessionId) !== undefined
+    return this.lifecycle.has(sessionId)
+      || this.findScannedSession(sessionId) !== undefined
+      || this.btwService?.getLine?.(sessionId) !== undefined // PRUNE5-RV2-7-BTW-EXISTS
   }
 
   /** 活跃 session id 列表（含公共 session，供 SkillRegistry 计算 skill 变更广播范围）。 */
