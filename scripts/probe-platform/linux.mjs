@@ -584,15 +584,17 @@ function ppidOf(pid) {
 
 // ── L5 后代枚举回归（同构逻辑 + 源锚点对拍）───────────────────────────────────────
 
-await tap.check('L5-a: source anchor — getDescendantPids form intact in process-control.ts', async () => {
+await tap.check('L5-a: source anchor — getDescendantPids form intact in process-tree/posix.ts', async () => {
   // 同构复制体的漂移防线：源实现关键形态（pgrep -P / BFS 队列）被改动时此处红灯，
-  // 提示 L5-b / L5-c 的复制体需重新同步。
-  assertSourceAnchor('apps/electron/main/supervisor/process-control.ts', [
+  // 提示 L5-b / L5-c 的复制体需重新同步。源实现已按跨平台端口收进
+  // supervisor/process-tree/posix.ts（platform-ports 枝），锚点跟着实现走。
+  assertSourceAnchor('apps/electron/main/supervisor/process-tree/posix.ts', [
     "'pgrep'",
     "'-P'",
-    'function getDescendantPids',
     'queue.shift()',
-    'killProcessTree',
+  ])
+  assertSourceAnchor('apps/electron/main/supervisor/process-tree/index.ts', [
+    'createProcessTreeOps',
   ])
 })
 

@@ -194,11 +194,15 @@ await tap.check('W3-a: named pipe server/client connect + bidirectional messages
   server.close()
 })
 
-await tap.check('W3-b: pipe naming anchor — getControlSocketPath win32 form intact in paths.ts', async () => {
-  assertSourceAnchor('packages/runtime/src/infra/subagent-control/paths.ts', [
-    String.raw`\\\\.\\pipe\\taiji-subagent-`,
-    'win32',
-    'getControlSocketPath',
+await tap.check('W3-b: pipe naming anchor — named-pipe endpoint win32 form intact', async () => {
+  // 命名形态的单一产出方已按 IPC 端口收进 endpoint/named-pipe.ts（platform-ports 枝），
+  // 锚点跟着实现走，不再盯旧的 paths.ts 散点。
+  assertSourceAnchor('packages/runtime/src/infra/subagent-control/endpoint/named-pipe.ts', [
+    String.raw`\\\\.\\pipe\\taiji-` + '${family}',
+    'stableDataDirKey',
+  ])
+  assertSourceAnchor('packages/runtime/src/infra/subagent-control/endpoint/index.ts', [
+    'createIpcEndpoint',
   ])
 })
 
