@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, rmSync } from 'node:fs'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -45,6 +45,9 @@ async function main(): Promise<void> {
   const endpoint = getIpcEndpoint()
   endpoint.assertAddressLength(args.socket)
   mkdirSync(dirname(args.pidFile), { recursive: true })
+  // 权限收敛（C-proc-31 / G3-C9-4）：路径权限不依赖进程 umask。同用户信任边界成立的前提
+  // 是「别的用户进不来」——umask 0 时 run 目录与 socket 会成 777，同机任意用户可连 holder。
+  if (endpoint.leavesFileResidue) chmodSync(dirname(args.pidFile), 0o700)
   const pidFile = new PidFileWriter(args.pidFile)
   const controller = new HolderController({ holderPid: process.pid, socketPath: args.socket,
     appVersion: process.env.TAIJI_APP_VERSION ?? 'unknown',
@@ -122,7 +125,11 @@ async function main(): Promise<void> {
     pidFile.remove()
     process.exit(1)
   })
-  server.listen(args.socket, () => controller.initialize())
+  server.listen(args.socket, () => {
+    // socket 文件由内核创建，同样受 umask 影响；监听成功后再收敛为仅属主可连接。
+    if (endpoint.leavesFileResidue) { try { chmodSync(args.socket, 0o600) } catch { /* best-effort：文件可能已被替换 */ } }
+    controller.initialize()
+  })
 }
 
 /** 已有活监听 → 抛 HOLDER_INSTANCE_BUSY；否则清掉死进程残留地址。 */
