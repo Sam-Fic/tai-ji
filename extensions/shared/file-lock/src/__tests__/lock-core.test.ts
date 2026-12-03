@@ -257,6 +257,60 @@ describe("dead-owner residual lock auto-recovery（BG3-01）", () => {
 		expect(fs.existsSync(lockPath)).toBe(true);
 	});
 
+	it("接管 CAS 原地进行：锁目录（inode）全程不动，回收名残留随 release 清掉（D4-1）", async () => {
+		const lockPath = `${target}.lock`;
+		// 死属主残留：pid 复用形态（活 pid + 不匹配 start time → ps 慢路径）
+		fs.mkdirSync(lockPath, { recursive: true });
+		fs.writeFileSync(ownerFileOf(lockPath), `${JSON.stringify({ pid: process.pid, pidStartTimeSec: 1 })}\n`, "utf-8");
+		const inodeBefore = fs.statSync(lockPath).ino;
+
+		const release = acquireLockSync(target);
+		try {
+			// 关键不变量（D4-1）：规范锁路径的目录 inode 与接管前一致——没有「删/搬走目录再
+			// mkdir」的空窗（空窗会让并发恢复者把新锁当残留搬走 → 双持）
+			expect(fs.statSync(lockPath).ino).toBe(inodeBefore);
+			// 接管者的属主记录已就位；被接管的旧记录以回收名留在目录内（释放侧清）
+			expect(JSON.parse(fs.readFileSync(ownerFileOf(lockPath), "utf-8"))).toMatchObject({ pid: process.pid });
+			const reclaimed = fs.readdirSync(lockPath).filter((f) => f.startsWith("owner.json.reclaimed-"));
+			expect(reclaimed).toHaveLength(1);
+		} finally {
+			release();
+		}
+		// 释放 = 整目录递归删（回收名残留一并清掉，不留需要人工清理的残渣）
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it("并发接管同一残留锁：恰一个胜者，其余保守 ELOCKED（D4-1 双持面闭合）", async () => {
+		const lockPath = `${target}.lock`;
+		fs.mkdirSync(lockPath, { recursive: true });
+		fs.writeFileSync(ownerFileOf(lockPath), `${JSON.stringify({ pid: process.pid, pidStartTimeSec: 1 })}\n`, "utf-8");
+
+		// 同进程并发用「先抢 CAS 再模拟第二个接管者」表达：第一个 acquire 成功后，第二个
+		// acquire 读到的是活属主（本进程 + 真实 start time）→ 保守 ELOCKED。若接管实现退回
+		// 「删目录再 mkdir」，第二个 acquire 会把第一个的新锁当残留删掉并再拿一把（双持）。
+		const release = acquireLockSync(target);
+		try {
+			expect(() => acquireLockSync(target)).toThrow(/Lock file is already being held/);
+			const owner = JSON.parse(fs.readFileSync(ownerFileOf(lockPath), "utf-8")) as { pid: number };
+			expect(owner.pid).toBe(process.pid);
+		} finally {
+			release();
+		}
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it("回收名残留（上次接管后进程被杀）不阻任何路径：再次 acquire 与 release 均正常", () => {
+		const lockPath = `${target}.lock`;
+		fs.mkdirSync(lockPath, { recursive: true });
+		// 现场 = 接管到一半被杀：活者的属主记录 + 遗留回收名文件
+		fs.writeFileSync(ownerFileOf(lockPath), `${JSON.stringify({ pid: process.pid, pidStartTimeSec: 1 })}\n`, "utf-8");
+		fs.writeFileSync(path.join(lockPath, "owner.json.reclaimed-1-deadbeef"), `${JSON.stringify({ pid: 1 })}\n`, "utf-8");
+
+		const release = acquireLockSync(target);
+		release();
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
 	it("release 同步清掉锁目录与属主记录（先删记录再 rmdir）", async () => {
 		const release = await acquireLock(target);
 		const lockPath = `${target}.lock`;

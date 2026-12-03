@@ -10,15 +10,22 @@
 // 磁盘协议（与 proper-lockfile@4.1.2 的互斥面兼容——pi 内嵌版互斥同一把锁）：
 //   - 锁文件 = path.resolve(目标) + '.lock' 目录（mkdir 原子上锁）。realpath:false 分支：
 //     仅字符串绝对化（path.resolve），不解析 symlink
-//   - 锁目录内写属主记录 owner.json {"pid", "pidStartTimeSec"}（BG3-01）：mkdir 成功后
-//     立即写入；释放（release / exit hook）先删属主记录再 rmdir。互斥面不变——互斥
-//     仍锚定锁目录存在性本身；属主记录是残留锁自动恢复的判据载体（见下），
-//     proper-lockfile 形态的锁目录（无本记录）保守不动
+//   - 锁目录内写属主记录 owner.json {"pid", "pidStartTimeSec"}（BG3-01）：mkdir 成功前
+//     先把 start time 读好（ps lstart），mkdir 成功后立即写盘。互斥面不变——互斥仍锚定
+//     锁目录存在性本身；属主记录是残留锁自动恢复的判据载体（见下），proper-lockfile
+//     形态的锁目录（无本记录）保守不动
 //   - mkdir EEXIST → 读属主记录：属主进程死亡（kill(pid,0) ESRCH 或 start time 不匹配
-//     = pid 复用）→ 清理残留锁目录后有界重试一次；仍失败抛 ELOCKED（BG3-01：判定锚定
-//     确定性事实——属主已死——而非时间窗，ADR-0190 锁语义白名单内的事实驱动恢复）。
-//     属主记录缺失/损坏/属主活著 → 保守 ELOCKED 不动（不判断死、不夺活跃锁）
-//   - 释放 = 删属主记录 + rmdir，均容忍 ENOENT（照抄 removeLock）
+//     = pid 复用）→ **原地接管**：把 owner.json rename 到唯一回收名作为接管 CAS（同一
+//     源文件的 rename 只成功一次 → 并发恢复恰有一个胜者，其余 ENOENT 落败走保守
+//     ELOCKED），胜者校验回收回来的记录确为刚判死那条后，在同一把锁目录里写自己的属主
+//     记录完成获取（BG3-01：判定锚定确定性事实——属主已死——而非时间窗，ADR-0190 锁
+//     语义白名单内的事实驱动恢复）。属主记录缺失/损坏/属主活著 → 保守 ELOCKED 不动
+//   - 接管 CAS 落在目录内的属主记录上，**不 rename/不删除锁目录本身**（D4-1）：锁目录
+//     一旦被搬走或删除，规范路径就出现空窗，第二个恢复者可能把先胜者刚 mkdir 的新锁当
+//     残留搬走（或赶在它 mkdir 之前抢建）→ 双方同时认定持锁。目录始终在场 + 属主记录
+//     单次 rename CAS，使 mkdir 互斥面从创建到释放连续不断；清场（含回收名残留）只发生
+//     在释放侧（持有者独占，见下）
+//   - 释放 = 递归删锁目录（含 owner.json 与接管回收名残留），容忍 ENOENT
 //   - graceful exit 兜底：process.on('exit') 配对删属主记录 + rmdirSync，避免优雅退出
 //     后锁残留。覆盖范围边界：'exit' 只覆盖正常退出与 process.exit；信号默认终止
 //     （SIGINT/SIGTERM 无 handler）与 SIGKILL 崩溃场景 'exit' 不触发——残留锁由下一次
@@ -36,9 +43,10 @@
 // background-task-process 的 isPidAlive / getProcessStartTimeSec 逐字同构镜像（
 // 跨包一致性与 runtime reaper 同域——镜像注释即登记；镜像漂移属缺陷）。
 
-import { mkdirSync, rmdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { mkdir, rmdir, unlink } from "node:fs/promises";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 
 /** async release 函数：释放锁目录（幂等；锁目录已消失时静默成功）。 */
@@ -65,6 +73,8 @@ function elocked(target: string): Error {
 
 /** 锁目录内属主记录文件名（记录 {"pid","pidStartTimeSec"}，写在锁目录内随目录同生共死）。 */
 const OWNER_FILE_NAME = "owner.json";
+/** 随机段字节数（随回收名用：6 字节 = 48 bit，够避同进程并发恢复的落点碰撞）。 */
+const RECLAIM_RANDOM_BYTES = 6;
 
 /** 属主记录最小结构（pid 必填；start time 读不到时省略——判活降级为仅 kill(pid,0)）。 */
 interface LockOwnerInfo {
@@ -115,11 +125,11 @@ function ownerIsDead(owner: LockOwnerInfo): boolean {
 	return actual !== undefined && actual !== owner.pidStartTimeSec;
 }
 
-/** 读锁目录内属主记录；缺失/损坏/字段非法 → undefined（调用方保守不动）。 */
-function readOwnerInfo(lockfilePath: string): LockOwnerInfo | undefined {
+/** 读单个属主记录文件（路径即文件，非目录）——接管回收名复用同一解析/校验面。 */
+function readOwnerInfoAt(ownerFilePath: string): LockOwnerInfo | undefined {
 	let raw: string;
 	try {
-		raw = readFileSync(join(lockfilePath, OWNER_FILE_NAME), "utf8").trim();
+		raw = readFileSync(ownerFilePath, "utf8").trim();
 	} catch {
 		return undefined;
 	}
@@ -140,12 +150,19 @@ function readOwnerInfo(lockfilePath: string): LockOwnerInfo | undefined {
 }
 
 /**
- * 写属主记录（acquire 成功后立即调）：本进程 pid + 当前 start time。写失败不阻断
- * 持锁（互斥本体已成立）；代价 = 本进程崩溃残留时读侧属主信息缺失保守不动（恢复
- * 退回人工删锁），失败留 stderr 痕（零依赖约束无 logger）。
+ * 读锁目录内属主记录；缺失/损坏/字段非法 → undefined（调用方保守不动）。
+ * 实现委托 readOwnerInfoAt（单份 JSON 解析/校验面）。
  */
-function writeOwnerInfo(lockfilePath: string): void {
-	const pidStartTimeSec = readPidStartTimeSecMirror(process.pid);
+function readOwnerInfo(lockfilePath: string): LockOwnerInfo | undefined {
+	return readOwnerInfoAt(join(lockfilePath, OWNER_FILE_NAME));
+}
+
+/**
+ * 写属主记录（mkdir 成功后立即调）：本进程 pid + 锁前读好的 start time。写失败不阻断
+ * 持锁（互斥本体已成立）；代价 = 本进程崩溃残留时读侧属主信息缺失保守不动（恢复退回
+ * 人工删锁），失败留 stderr 痕（零依赖约束无 logger）。
+ */
+function writeOwnerInfo(lockfilePath: string, pidStartTimeSec: number | undefined): void {
 	const owner: LockOwnerInfo = { pid: process.pid, ...(pidStartTimeSec !== undefined ? { pidStartTimeSec } : {}) };
 	try {
 		writeFileSync(join(lockfilePath, OWNER_FILE_NAME), `${JSON.stringify(owner)}\n`, "utf8");
@@ -157,21 +174,61 @@ function writeOwnerInfo(lockfilePath: string): void {
 }
 
 /**
- * 残留锁清理判定（BG3-01）：属主记录可读且属主已死 → 递归删锁目录（含属主记录）
- * 返回 true；属主记录缺失（proper-lockfile 形态 / 旧版残留）/ 属主活著 / 删失败 →
- * false（保守不动）。返回 true 后调用方有界重试 acquire 一次。
+ * 接管回收名（owner.json 被 rename 到此名后即意味着本进程赢得接管 CAS）。唯一性是
+ * 防同进程并发恢复的落点碰撞：CAS 的排他性由**源文件**（owner.json 只能被搬走一次）
+ * 提供，不依赖目标名。
+ */
+function reclaimPathOf(lockfilePath: string): string {
+	return join(lockfilePath, `${OWNER_FILE_NAME}.reclaimed-${process.pid}-${randomBytes(RECLAIM_RANDOM_BYTES).toString("hex")}`);
+}
+
+/** 两条属主记录的同一性（pid + start time）：接管胜者用它确认搬走的不是别人刚写的活锁。 */
+function isSameOwner(a: LockOwnerInfo, b: LockOwnerInfo): boolean {
+	return a.pid === b.pid && a.pidStartTimeSec === b.pidStartTimeSec;
+}
+
+/**
+ * 残留锁接管判定（BG3-01 + D4-1）：属主记录可读且属主已死 → 以「rename owner.json 到
+ * 唯一回收名」作为接管 CAS 原地接管锁目录；返回 true = 本进程现已是该锁的属主（调用方
+ * 无需再 mkdir）。owner 记录缺失/损坏/属主活著/接管 CAS 落败 → false（调用方保守
+ * ELOCKED，不判断死、不夺活跃锁）。
+ *
+ * 不搬锁目录本身：目录一旦空出，规范路径就出现「谁先 mkdir 谁持锁」的窗口，第二个
+ * 恢复者可能把先胜者刚建的新锁当残留搬走/删除 → 双持（D4-1 实锤形态）。因此：
+ *   - CAS 源 = 目录内 owner.json（rename 对同一源只成功一次，并发恢复天然单胜者）；
+ *   - 二次校验 = 回收文件内容仍等于判死时读到的记录（判死含 ps ~6ms 慢路径，期间属主
+ *     记录被另一恢复者换掉时此处识破 → 把回收名还原回 owner.json 后落败，不误删活锁）；
+ *   - 清场 = 只在释放侧（持有者独占时递归删目录），旧目录残留的回收名不阻任何路径。
  */
 function cleanupDeadOwnerLock(lockfilePath: string): boolean {
 	const owner = readOwnerInfo(lockfilePath);
 	if (owner === undefined || !ownerIsDead(owner)) return false;
+	const ownerFile = join(lockfilePath, OWNER_FILE_NAME);
+	const reclaimFile = reclaimPathOf(lockfilePath);
 	try {
-		rmSync(lockfilePath, { recursive: true, force: true });
+		renameSync(ownerFile, reclaimFile);
 	} catch (err) {
-		process.stderr.write(
-			`[file-lock] dead-owner lock cleanup failed for ${lockfilePath}: ${errCode(err) ?? err}\n`,
-		);
+		// ENOENT = 另一恢复者已赢得 CAS（owner.json 已被搬走）或属主已优雅释放 → 落败
+		if (errCode(err) !== "ENOENT") {
+			process.stderr.write(
+				`[file-lock] dead-owner lock takeover failed for ${lockfilePath}: ${errCode(err) ?? err}\n`,
+			);
+		}
 		return false;
 	}
+	const reclaimedOwner = readOwnerInfoAt(reclaimFile);
+	if (reclaimedOwner === undefined || !isSameOwner(reclaimedOwner, owner)) {
+		// 搬走的不是刚判死那条：把记录放回、不接管（宁不夺勿双持）
+		try {
+			renameSync(reclaimFile, ownerFile);
+		} catch (err) {
+			process.stderr.write(
+				`[file-lock] takeover rollback failed for ${lockfilePath}: ${errCode(err) ?? err}\n`,
+			);
+		}
+		return false;
+	}
+	// 接管成功：回收名留待释放侧随目录一起清（持有者独占期，见头注释）
 	return true;
 }
 
@@ -193,23 +250,20 @@ const activeLocks = new Set<string>();
 let exitHookInstalled = false;
 
 /**
- * 进程退出点配对清理（模块级注册一次）：exit handler 内只能同步操作，用 rmdirSync。
+ * 进程退出点配对清理（模块级注册一次）：exit handler 内只能同步操作，用 rmSync 递归。
  * 单把锁清理失败不阻断其余锁清理——进程已终止，无恢复动作；零依赖约束下无 logger，
  * 失败经内置 stderr 留痕（锁残留由人工删除恢复，见头注释覆盖范围边界）。
+ *
+ * 递归删（而非 unlink 属主记录 + rmdir）：接管过的锁目录里还躺着 owner.json.reclaimed-*
+ * 回收名残留（D4-1），非递归 rmdir 会 ENOTEMPTY；递归删除在本进程持有期间是独占的。
  */
 function installExitHook(): void {
 	if (exitHookInstalled) return;
 	exitHookInstalled = true;
 	process.on("exit", () => {
 		for (const lockfilePath of activeLocks) {
-			// 先删属主记录再 rmdir（目录非空 rmdir 会 ENOTEMPTY）；均容 ENOENT
 			try {
-				unlinkSync(join(lockfilePath, OWNER_FILE_NAME));
-			} catch {
-				/* ENOENT 容忍（已不存在） */
-			}
-			try {
-				rmdirSync(lockfilePath);
+				rmSync(lockfilePath, { recursive: true, force: true });
 			} catch (err) {
 				// 进程已终止，无恢复动作；留痕不阻断其余锁清理（残留锁由下一次 acquire
 				// 按属主死亡事实自动恢复，BG3-01）
@@ -222,15 +276,14 @@ function installExitHook(): void {
 	});
 }
 
-/** 单次释放（删属主记录 + rmdir，均容忍 ENOENT——照抄 removeLock 容忍面）。 */
+/**
+ * 单次释放（递归删锁目录，容忍 ENOENT）。递归而非 unlink+rmdir 的原因：接管后目录内
+ * 留有 owner.json.reclaimed-* 回收名（D4-1），且释放发生在持有者独占期（属主记录表明
+ * 本进程活著，任何恢复者都会保守不动），删整目录不会波及他人。
+ */
 async function removeLockAsync(lockfilePath: string): Promise<void> {
 	try {
-		await unlink(join(lockfilePath, OWNER_FILE_NAME));
-	} catch (err) {
-		if (errCode(err) !== "ENOENT") throw err;
-	}
-	try {
-		await rmdir(lockfilePath);
+		await rm(lockfilePath, { recursive: true, force: true });
 	} catch (err) {
 		if (errCode(err) !== "ENOENT") throw err;
 	}
@@ -239,12 +292,7 @@ async function removeLockAsync(lockfilePath: string): Promise<void> {
 /** removeLockAsync 的同步版。 */
 function removeLockSync(lockfilePath: string): void {
 	try {
-		unlinkSync(join(lockfilePath, OWNER_FILE_NAME));
-	} catch (err) {
-		if (errCode(err) !== "ENOENT") throw err;
-	}
-	try {
-		rmdirSync(lockfilePath);
+		rmSync(lockfilePath, { recursive: true, force: true });
 	} catch (err) {
 		if (errCode(err) !== "ENOENT") throw err;
 	}
@@ -266,32 +314,31 @@ function makeRelease(lockfilePath: string): LockRelease {
 /**
  * 单次获取跨进程锁：成功返回 release（幂等）；锁被活著的属主持有时抛 code:"ELOCKED"
  * 错误（ELOCKED 不做自动重试循环——冲突即失败，重试编排属消费方）。崩溃残留（属主
- * 记录可读且属主已死）由本原语清理后有界重试一次（BG3-01，判定锚定属主死亡事实）。
+ * 记录可读且属主已死）由本原语**原地接管**（BG3-01 / D4-1：属主记录 rename CAS，单
+ * 胜者，不搬锁目录）。
+ *
+ * start time 在 mkdir 前读：ps lstart（~6ms）原本夹在 mkdir 与写属主记录之间，拉出「锁
+ * 已建立但无属主记录」的宽窗（D4-1 双持窗口的一半）；提到锁前读后 mkdir 后只剩一次
+ * writeFileSync，窗口降到与「mkdir 后未及写属主」同级的微秒级已接受形态。
  */
 export async function acquireLock(filePath: string): Promise<LockRelease> {
 	const target = resolveTarget(filePath);
 	const lockfilePath = lockPathOf(target);
 	await ensureParentDir(target);
 	installExitHook();
+	const pidStartTimeSec = readPidStartTimeSecMirror(process.pid);
 	let acquired = false;
 	try {
 		await mkdir(lockfilePath);
 		acquired = true;
 	} catch (err) {
 		if (errCode(err) !== "EEXIST") throw err;
-		// BG3-01：属主已死（SIGKILL 崩溃残留）→ 清理残留锁后有界重试一次；重试仍冲突
-		// 归 ELOCKED。属主活著/记录缺失 → 保守不动（不判活锁死、不夺 proper-lockfile 形态）
-		if (cleanupDeadOwnerLock(lockfilePath)) {
-			try {
-				await mkdir(lockfilePath);
-				acquired = true;
-			} catch (retryErr) {
-				if (errCode(retryErr) !== "EEXIST") throw retryErr;
-			}
-		}
+		// BG3-01/D4-1：属主已死（SIGKILL 残留 / pid 复用）→ 接管 CAS（单胜者）；落败或
+		// 不可判现场（属主活著 / 记录缺失损坏）→ 保守 ELOCKED
+		acquired = cleanupDeadOwnerLock(lockfilePath);
 	}
 	if (!acquired) throw elocked(target);
-	writeOwnerInfo(lockfilePath);
+	writeOwnerInfo(lockfilePath, pidStartTimeSec);
 	activeLocks.add(lockfilePath);
 	return makeRelease(lockfilePath);
 }
@@ -304,25 +351,18 @@ export function acquireLockSync(filePath: string): () => void {
 	const lockfilePath = lockPathOf(target);
 	mkdirSync(dirname(target), { recursive: true });
 	installExitHook();
+	const pidStartTimeSec = readPidStartTimeSecMirror(process.pid);
 	let acquired = false;
 	try {
 		mkdirSync(lockfilePath);
 		acquired = true;
 	} catch (err) {
 		if (errCode(err) !== "EEXIST") throw err;
-		// BG3-01：属主已死（SIGKILL 崩溃残留）→ 清理残留锁后有界重试一次；重试仍冲突
-		// 归 ELOCKED。属主活著/记录缺失 → 保守不动（不判活锁死、不夺 proper-lockfile 形态）
-		if (cleanupDeadOwnerLock(lockfilePath)) {
-			try {
-				mkdirSync(lockfilePath);
-				acquired = true;
-			} catch (retryErr) {
-				if (errCode(retryErr) !== "EEXIST") throw retryErr;
-			}
-		}
+		// BG3-01/D4-1：属主已死 → 接管 CAS（单胜者）；落败/不可判 → 保守 ELOCKED
+		acquired = cleanupDeadOwnerLock(lockfilePath);
 	}
 	if (!acquired) throw elocked(target);
-	writeOwnerInfo(lockfilePath);
+	writeOwnerInfo(lockfilePath, pidStartTimeSec);
 	activeLocks.add(lockfilePath);
 	let released = false;
 	return () => {

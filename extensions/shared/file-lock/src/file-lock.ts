@@ -15,8 +15,9 @@
 // docs/architecture/data-source-registry.md §6）：
 //   - lockfile 路径 = <目标文件>.lock（双方路径一致才互斥）
 //   - realpath:false —— 目标文件不存在也可锁；不解析 symlink
-//   - 崩溃残留自动恢复（BG3-01）：锁目录内属主记录（pid + start time）指向已死进程
-//     时，锁原语清理残留后有界重试一次；活锁/记录缺失仍直接 ELOCKED 抛错
+//   - 崩溃残留自动恢复（BG3-01 / D4-1）：锁目录内属主记录（pid + start time）指向已死
+//     进程时，锁原语以「属主记录 rename CAS」原地接管该锁目录（并入自己的属主记录）；
+//     活锁/记录缺失/L 并发接管落败仍直接 ELOCKED 抛错
 //   - release 对锁目录已被外部删除的场景静默成功（ENOENT 容忍）
 //
 // 契约：fn 内仅做既定读改写（读目标文件 + 纯内存变更 + 原子写），禁其他 I/O /
