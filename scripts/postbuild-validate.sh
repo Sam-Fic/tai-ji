@@ -409,6 +409,15 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
             FAILED=1
         fi
 
+        # C-proc-32 第二道防线：产物 Resources/pi（旧 bundle 内 pi 目录）必须不存在。
+        # extraResources 卸下后若仍残留该目录 = 打包配置回归或 stage 残留被带上。
+        if [ -d "$APP_PATH/Contents/Resources/pi" ]; then
+            echo -e "  ${RED}✗${NC} 产物含 Resources/pi 目录（pi 必须只在 runtime-cache）"
+            FAILED=1
+        else
+            echo -e "  ${GREEN}✓${NC} 产物不含 Resources/pi"
+        fi
+
         # extraResources: 在线 pi payload 或首启引导状态。预下载失败不阻断产物。
         PI_INSTALLER="$APP_PATH/Contents/Resources/pi-installer"
         PI_STATUS="$PI_INSTALLER/status.json"

@@ -243,11 +243,22 @@ if [ -f "$EB_YML" ]; then
     fi
 fi
 
-# ── 7. resources/pi symlink 检查 ───────────────────────────────────
-# pi 已移出 extraResources；dev stage 链接不参与打包，不再作为 preflight 门禁。
+# ── 7. 产物零 pi 断言（C-proc-32）─────────────────────────────────
+# pi 二进制不在 bundle：extraResources 只允许 resources/pi-installer（在线构建的
+# 预下载 payload），禁止任何 resources/pi 条目。这里对配置做结构断言，打包后由
+# postbuild-validate.sh 对产物再查一次（两道防线，同一事实位）。
 echo ""
-echo -e "${BLUE}[7/10] resources/pi symlink check...${NC}"
-echo -e "  ${GREEN}✓ pi 不在 Electron bundle 中，跳过 dev stage 链接检查${NC}"
+echo -e "${BLUE}[7/10] pi outside bundle...${NC}"
+if grep -qE '^[[:space:]]*-[[:space:]]*from:[[:space:]]*resources/pi/?([[:space:]]|$)' apps/electron/electron-builder.yml; then
+    echo -e "  ${RED}✗ FATAL: electron-builder.yml 仍有 resources/pi 的 extraResources 条目${NC}"
+    echo -e "  ${YELLOW}  FIX: 删除该条目；pi 平台包由安装器预下载到 runtime-cache，不进 bundle${NC}"
+    FAILED=1
+else
+    echo -e "  ${GREEN}✓ extraResources 无 resources/pi 条目${NC}"
+fi
+if ! grep -q 'from: resources/pi-installer' apps/electron/electron-builder.yml; then
+    echo -e "  ${YELLOW}  WARN: 未找到 resources/pi-installer 条目——在线安装器预下载 payload 不会随包分发${NC}"
+fi
 
 # ── 8. 磁盘空间检查 ────────────────────────────────────────────────
 echo ""
