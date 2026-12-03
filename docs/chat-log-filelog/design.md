@@ -435,6 +435,10 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 | card-07/C7-8（一拍 N 条 `message_end` 触发 N+1 次尾读不做合并） | 每条 message_end 各一拍尾读是确认及时性的正确性驱动（空翻译批次尾读契约）；无新增字节时为 stat+0 字节空转，F-N1 真机预算实测绿 | 合并为每事件循环拍一次需重证确认时序不回归 | 一拍 N 条 message_end 触发 N+1 次尾读（无新增字节时均空转） | 否 | F-N1 真机预算转红，或确认时序重证手段就绪时合并拍 |
 | card-09/C9-1（不做密钥 / 敏感内容拦截与脱敏通道） | 文件即日志忠实落盘事实原文，密钥改写破坏唯一有序事实源的正确性；输入侧防护属宿主（pi）职责，dev 阶段数据目录隔离 | 拦截层 + 边界形态回归约两天，且与事实完整性契约冲突 | 用户粘贴 sk- token → 原文入会话文件（0644） | 否 | 用户提出密钥 / 敏感内容拦截需求（输入侧防护另立项） |
 | card-09/C9-2（存储文件及父目录权限位沿用缺省，不做收紧策略） | 数据目录根 0700 已隔离；文件 0644 沿用 pi 缺省，收紧权限属部署态策略非本交付目标 | chmod 策略 + 跨平台验证约一天 | 多用户主机上同组用户可读会话文件 | 否 | 多用户主机部署成为支持场景（chmod 策略另立项） |
+| card-05/6（尾读阈值不引入 env 配置面） | 尾读器族零 `process.env` 读取已静态核实（card-05-static.mjs），阈值保持代码常量；env 化引入配置登记与双档位测试负担 | env 化 + 配置登记 + 回归约一天 | 部署侧需要按环境调整尾读阈值 | 否 | 部署侧提出按环境调整尾读阈值需求 |
+| card-07/3-real-machine（攻击轮不复跑 11 条真机 case） | 攻击纪律禁止占用 acceptance「资源」列声明的资源键；真机回归由 verify 枝门禁与 finish 全量重跑承担 | 攻击轮自建 11 条真机实例约一天 | 真机侧行为与进程内探针结论分歧 | 否 | finish 全量真机绿之后仍有真机回归被报告 |
+| card-07/7-real-host（WS 服务端 + 组合根实走未做） | 需要应用实例资源键；RPC 语义已由进程内真实 SessionMessageHandler 实走覆盖 | 组合根装配实走环境约半天 | 组合根装配缺陷导致 RPC 行为分歧 | 否 | F-T 系真机红或组合根装配面被改动 |
+| card-07/8-D3-non-ENOENT（statSync 非 ENOENT 错误注入未做） | macOS 权限位无法构造 EACCES 场景；非 ENOENT 读错误已由统一降级出口（读失败 → warn + 持有状态 + 错误回执）承担 | Linux 容器注入环境约半天 | EACCES / EBUSY 场景出现且降级出口失守 | 否 | 非 ENOENT stat 错误被用户报告 |
 
 ### 编号对照
 
@@ -452,6 +456,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 | F1～F8 / F-2026-11-30-1～17 | `../chat-log/t1-rootcause.md` 登记的缺陷发现编号 |
 | F-T / F-C / F-R / F-S / F-P / F-G / F-K / F-I / F-N / F-M | 本运行 acceptance.md 的 case 编号前缀：真机（T）、core 轻量探针（C）、runtime 侧（R）、静态与入口（S）、性能（P）、GPU（G）、ack 合并（K）、键别名（I）、尾读预算（N）、变异（M） |
 | card-NN / XN-N | 文件即日志运行 prune（攻击面复审）的发现记号：`card-NN` = 攻击卡片（01～09），`XN-N` = 发现 id（首字母 = 卡片分组字母，其余 = 卡片内序号）；登记台账 = 运行产物 `.run/prune-findings.json`（不入 git），裁决正文（理由 / 代价 / 反例）已逐字落「显式不做」表 |
+| card-NN / 探针号（如 card-05/6、card-07/3-real-machine） | prune 覆盖回报的探针记号：清单「探针形态」小节的检查项在攻击轮未执行或执行受限时登记进「显式不做」表；探针全集与逐项回报 = 运行产物 `.run/prune-coverage.json`（不入 git） |
 
 ## 未决点
 
