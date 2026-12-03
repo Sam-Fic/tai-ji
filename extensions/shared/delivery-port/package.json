@@ -26,11 +26,11 @@
     "@zhushanwen/pi-extension-logger": "workspace:*"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.0.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
     "@zhushanwen/session-delivery": "workspace:*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.0.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
     "@zhushanwen/session-delivery": "workspace:*",
     "@types/node": "^24.0.0",
     "@vitest/coverage-v8": "^4.1.9",

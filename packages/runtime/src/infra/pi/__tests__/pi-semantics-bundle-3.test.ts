@@ -307,19 +307,34 @@ describe.skipIf(!CODE_DIST || !AGENT_CORE_DIST)(
       expect(agentLoop.length, 'agent-loop.js 读取为空——dist 布局变化，更新本探针路径').toBeGreaterThan(0)
     })
 
-    it('语义①：prompt() isStreaming 分支内 steer 路径走 _queueSteer 入队（busy 不拒绝）', () => {
+    it('语义①：prompt() streaming 分支内 steer 路径经 _queuePrompt 分流至 _queueSteer 入队（busy 不拒绝）', () => {
       const promptWin = methodWindow(agentSession, 'async prompt(text, options) {')
       expect(
         promptWin,
         'PS-58 装置漂移：prompt(text, options) 方法窗口提取为空——方法签名改名/改形，复核后更新 methodWindow 参数',
       ).not.toBe('')
-      const isStreamingIdx = promptWin.indexOf('if (this.isStreaming)')
-      const steerIdx = promptWin.indexOf('await this._queueSteer(')
+      // 1.8.0：isStreaming 分支不再直调 _queueSteer，统一转 _queuePrompt(text, images, options)，
+      // 由 options.streamingBehavior 分流（'followUp' → _queueFollowUp，其余 → _queueSteer）。
+      // 「busy 不拒绝」由两段共同承担：prompt() 在 isStreaming 时恒入队不抛；_queuePrompt 只在
+      // 缺 streamingBehavior 时 throw，带 behavior（delivery 内核恒带 'steer'）即入队。
+      const isStreamingIdx = promptWin.indexOf('if (this.isStreaming) {')
+      const queuePromptIdx = promptWin.indexOf('await this._queuePrompt(')
       expect(
-        isStreamingIdx !== -1 && steerIdx !== -1 && isStreamingIdx < steerIdx,
-        'PS-58 漂移：prompt() 的 isStreaming 分支内不再有 _queueSteer 入队调用——busy + steer 语义变化' +
-          '（改为拒绝/改走 followUp/异步丢弃），delivery 内核 steer 投递的 busy 兜底失效，injected→settled ' +
+        isStreamingIdx !== -1 && queuePromptIdx !== -1 && isStreamingIdx < queuePromptIdx,
+        'PS-58 漂移：prompt() 的 isStreaming 分支不再经 _queuePrompt 入队——busy + steer 语义变化' +
+          '（改为拒绝/异步丢弃），delivery 内核 steer 投递的 busy 兜底失效，injected→settled ' +
           '兑现链须重审。恢复动作：复核 agent-session.js prompt() 分支后更新本探针与 PS-58',
+      ).toBe(true)
+      const queuePromptWin = methodWindow(agentSession, 'async _queuePrompt(text, images, options) {')
+      expect(
+        queuePromptWin,
+        'PS-58 装置漂移：_queuePrompt 方法窗口提取为空——入队分流方法改名/改形，复核后更新 methodWindow 参数',
+      ).not.toBe('')
+      expect(
+        queuePromptWin.includes('await this._queueSteer(text, images);'),
+        'PS-58 漂移：_queuePrompt 不再把 steer 分流到 _queueSteer——steer 入队路径改写/丢失' +
+          '（改走 followUp 或直接丢弃），busy 窗口的 steer 消息存活与排空时机须重审。' +
+          '恢复动作：复核 _queuePrompt 分流后更新本探针与 PS-58',
       ).toBe(true)
     })
 
@@ -769,8 +784,8 @@ describe.skipIf(SKIP_REASON_m2_m2_d1 !== '')(
       })
     })
 
-    // ── ② anthropic-messages：content_block_start 建块播报 / delta 按 index 查块 + 类型检查 ──
-    describe('anthropic-messages：delta 分支按 index 查块 + 类型检查（块只在 start 分支创建）', () => {
+    // ── ② anthropic-messages：content_block_start 建块播报 / delta 经 openBlock 取已开块 + 类型检查 ──
+    describe('anthropic-messages：delta 分支经 openBlock 取已开块 + 类型检查（块只在 start 分支创建）', () => {
       const src = read('anthropic-messages.js')
       const startBranch = src.slice(src.indexOf('else if (event.type === "content_block_start") {'), src.indexOf('else if (event.type === "content_block_delta") {'))
 
@@ -779,14 +794,62 @@ describe.skipIf(SKIP_REASON_m2_m2_d1 !== '')(
         expect(startBranch).toContain('type: "text_start"')
         expect(startBranch).toContain('type: "thinking_start"')
         expect(startBranch).toContain('type: "toolcall_start"')
-        // blocks = output.content 别名存在（delta 查块与 start 建块同一数组）
-        expect(src).toContain('const blocks = output.content;')
+        // 1.8.0：delta 站的「同源块」不再是 `const blocks = output.content;` 别名 + findIndex，而是
+        // openBlocks Map——start 分支登记 anthropic index → { contentIndex, arguments? }，delta 站经
+        // openBlock(index) 取回同一 content 块。登记点与建块点一一对应（text / thinking /
+        // redacted_thinking / tool_use 四种 content_block 类型都登记），delta 才可能取到块。
+        expect(
+          allIndices(src, 'openBlocks.set(event.index,').length,
+          'PS-47 漂移：anthropic-messages 的 openBlocks 登记点不足 4 处（text / thinking / redacted_thinking / ' +
+          'tool_use）——start 建块与 delta 取块不再同源，复核 anthropic-messages.js 流式实现',
+        ).toBeGreaterThanOrEqual(4)
+        expect(
+          src.includes('const open = openBlock(event.index);'),
+          'PS-47 漂移：delta 站不再经 openBlock(event.index) 取已开块——取块机制改形，复核 anthropic-messages.js',
+        ).toBe(true)
       })
 
-      it('delta 站点全部前置 findIndex 查块 + block 类型检查（无块不产 delta）', () => {
-        assertEveryPrecededBy(src, 'type: "text_delta"', ['block && block.type === "text"'], 400, 'anthropic text_delta')
-        assertEveryPrecededBy(src, 'type: "thinking_delta"', ['block && block.type === "thinking"'], 400, 'anthropic thinking_delta')
-        assertEveryPrecededBy(src, 'type: "toolcall_delta"', ['block && block.type === "toolCall"'], 400, 'anthropic toolcall_delta')
+      it('delta 站点全部前置已开块取回 + block 类型检查（无块不产 delta）', () => {
+        // 1.8.0：`output.content.find(b => b.index === ...)` 式查块 → openBlock(event.index) 从
+        // openBlocks Map 取 { contentIndex, block }；无块时 open === undefined，
+        // `open?.block.type === "..."` 短路为 false → 不产 delta。
+        // 等价性（防线未松动）：凡产 delta 必有同类型块，而块只在 content_block_start 分支创建、
+        // 创建即播报对应 *_start——即「delta 前必先有对应 *_start」的原保证，只是判据从
+        // 「数组 findIndex + block && 判空」变为「Map 取回 + 可选链判空 + 类型判等」。
+        // 两道防线分开钉：取块入口在 delta 分支头（三个站点共用），类型检查逐站点各自成立——
+        // 合并成一个「任一在场即可」的谓词会让类型检查只剩 1 项，漏站点失检查也不红。
+        const deltaBranch = src.slice(
+          src.indexOf('else if (event.type === "content_block_delta") {'),
+          src.indexOf('else if (event.type === "content_block_stop") {'),
+        )
+        expect(deltaBranch, 'PS-47 漂移：content_block_delta 分支切片为空——复核 anthropic-messages.js 结构').not.toBe('')
+        const openIdx = deltaBranch.indexOf('const open = openBlock(event.index);')
+        expect(
+          openIdx !== -1 && openIdx < deltaBranch.indexOf('type: "text_delta"'),
+          'PS-47 漂移：delta 分支不再在入口统一经 openBlock(event.index) 取已开块——取块机制改形，' +
+            '复核 anthropic-messages.js',
+        ).toBe(true)
+        assertEveryPrecededBy(
+          deltaBranch,
+          'type: "text_delta"',
+          ['open?.block.type === "text"'],
+          400,
+          'anthropic text_delta',
+        )
+        assertEveryPrecededBy(
+          deltaBranch,
+          'type: "thinking_delta"',
+          ['open?.block.type === "thinking"'],
+          400,
+          'anthropic thinking_delta',
+        )
+        assertEveryPrecededBy(
+          deltaBranch,
+          'type: "toolcall_delta"',
+          ['open?.block.type === "toolCall"'],
+          400,
+          'anthropic toolcall_delta',
+        )
       })
     })
 
@@ -806,16 +869,23 @@ describe.skipIf(SKIP_REASON_m2_m2_d1 !== '')(
 
       it('text delta 无块先建块播报 text_start；toolcall delta 前置既有 toolCall 块检查；thinking 分支含建块播报', () => {
         expect(deltaFn, 'PS-47 漂移：handleContentBlockDelta 切片为空——复核 bedrock-converse-stream.js 结构').not.toBe('')
+        // 1.8.0：无块判据从 `if (!block)` 改为 `if (!open)`（open 是 openBlocks Map 的登记项，
+        // 比「content 里是否有块」更严格——登记后块必然存在，语义等价且更紧）
         expect(
-          /if \(!block\) \{[\s\S]{0,250}type: "text_start"[\s\S]{0,200}type: "text_delta"/.test(deltaFn),
+          /if \(!open\) \{[\s\S]{0,400}type: "text_start"[\s\S]{0,200}type: "text_delta"/.test(deltaFn),
           'PS-47 漂移：text delta 不再走「无块先建块播报 text_start」路径，复核 handleContentBlockDelta',
         ).toBe(true)
         expect(
-          /else if \(delta\?\.toolUse && block\?\.type === "toolCall"\) \{[\s\S]{0,400}type: "toolcall_delta"/.test(deltaFn),
+          // 1.8.0：分支条件在 `block?.type === "toolCall"` 之外追加 `&& open?.arguments !== undefined`
+          // （toolcall delta 需要 arguments 流对象 append，块本身仍必须存在且是 toolCall）——
+          // 「既有 toolCall 块检查」这一前提未变，故条件尾部的 `) {` 改为可变（容许追加合取项）
+          /else if \(delta\?\.toolUse && block\?\.type === "toolCall"[\s\S]{0,80}?\{[\s\S]{0,400}type: "toolcall_delta"/.test(
+            deltaFn,
+          ),
           'PS-47 漂移：toolcall delta 失去既有 toolCall 块检查（块由 start 处理器创建并播报）——复核 handleContentBlockDelta',
         ).toBe(true)
         expect(
-          /else if \(delta\?\.reasoningContent\) \{[\s\S]*?if \(!thinkingBlock\) \{[\s\S]{0,300}type: "thinking_start"/.test(deltaFn),
+          /else if \(delta\?\.reasoningContent\) \{[\s\S]*?if \(!open\) \{[\s\S]{0,400}type: "thinking_start"/.test(deltaFn),
           'PS-47 漂移：reasoning 分支不再「无 thinking 块先建块播报 thinking_start」——复核 handleContentBlockDelta',
         ).toBe(true)
       })

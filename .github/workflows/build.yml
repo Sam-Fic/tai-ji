@@ -81,7 +81,7 @@ jobs:
       # 与 scripts/prepare-pi-resources.sh 默认值对齐（1.0.0），避免 CI 打包内置旧 pi。
       # 该值受 scripts/check-pi-sync.mjs S1 检查（pre-commit 按路径触发 + ci.yml invariants），
       # 与根 package.json 声明不一致时会被拦截。
-      PI_VERSION: '1.0.0'
+      PI_VERSION: '1.8.0'
 
     steps:
       - uses: actions/checkout@v4

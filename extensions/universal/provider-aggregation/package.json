@@ -33,13 +33,13 @@
     "@zhushanwen/pi-extension-logger": "workspace:*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.0.0",
+    "@earendil-works/pi-ai": "1.8.0",
     "@taiji/shared": "workspace:*",
     "@vitest/coverage-v8": "^4.1.9",
     "vitest": "^4.1.8"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.0.0"
+    "@earendil-works/pi-coding-agent": "^1.8.0"
   },
   "scripts": {
     "typecheck": "npx tsc --noEmit",

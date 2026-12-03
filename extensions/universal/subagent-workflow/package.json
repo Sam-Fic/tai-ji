@@ -74,9 +74,9 @@
     "@zhushanwen/zcode-subagent-cli": "workspace:*"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.0.0",
-    "@earendil-works/pi-coding-agent": "^1.0.0",
-    "@earendil-works/pi-tui": "^1.0.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "@zhushanwen/pi-pending-notifications": "workspace:*",
     "@zhushanwen/pi-structured-output": "workspace:*",
     "typebox": "1.3.27"
