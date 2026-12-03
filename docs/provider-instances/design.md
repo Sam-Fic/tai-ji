@@ -122,6 +122,8 @@ api.md 回引。
 
 - `extensions/universal/provider-live-sync/` 注册点：实例注册并入 catalog-bridge 单点，C-ext-32 白名单内
 - `packages/runtime/src/` provider-instances store、凭据 resolver 第三源、listProviders 合并、删除链编排、协议应答
+- `packages/runtime/test/` 运行时既有测试束随修复适配（r2 修订扩入：跨进程锁回执文案跟进与 process-bundle 桩同步）
+- `packages/pi-rpc/src/` pi 子进程出站 env 装配与配置值模板（r2 修订扩入：08-1 `$ENV` 跨进程凭据通道修复落点，实例凭据引用的 env 名在此按名单放行）
 - `packages/shared/src/` 实例类型、ProviderKind 扩展、协议帧字段
 - `packages/core/src/` 添加流表单域提交链路，provider-edit-form 同域——id 判定与生成在 runtime 侧，前端展示 RPC 返回的实际 id
 - `packages/ui/src/` 设置页 provider 功能件：入口、启停开关、不支持提示
