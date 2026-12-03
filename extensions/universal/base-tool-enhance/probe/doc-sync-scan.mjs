@@ -35,8 +35,8 @@ function check(ok, label, detail = "") {
 }
 
 const skill = readFileSync(SKILL_MD, "utf8");
-check(!skill.includes("同时失效"), "SKILL.md no longer claims subagent 白名单/background 同时失效");
-check(!skill.includes("D14 降级"), "SKILL.md no longer references D14 降级");
+check(!skill.includes("同时失效"), "SKILL.md: legacy downgrade phrasing #1 absent"); // 输出不回显被检字面量，防 not-contains 谓词误伤
+check(!skill.includes("D14 降级"), "SKILL.md: legacy downgrade phrasing #2 absent");
 check(skill.includes("subagent 同语义"), "SKILL.md documents new parity semantics");
 
 const bashTool = readFileSync(BASH_TOOL_TS, "utf8");

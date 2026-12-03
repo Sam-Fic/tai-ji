@@ -125,7 +125,10 @@ try {
 	assertCheck(turn2.texts.includes("limit reached"), "turn2: second background spawn rejected (limit reached)");
 	assertCheck(turn2.texts.includes(taskId1), "turn2: rejection names the oldest task id", taskId1);
 	assertCheck(turn2.texts.includes("bash_kill"), "turn2: rejection carries bash_kill guidance");
-	assertCheck(!/task_id:\s*bt-\d+-[a-z0-9]{6}/.test(turn2.texts.replace(`bash_kill {task_id:"${taskId1}"}`, "")), "turn2: no new task_id issued");
+	// 断言语义：turn2 不得签发新 task_id——先删除已知旧 id 的全部出现（任意引号/空格形态，
+	// 模型复述拒绝文案的形态不可控），再查剩余文本里是否还有别的 task_id 签发
+	const withoutOldId = turn2.texts.split(taskId1).join("");
+	assertCheck(!/task_id[:=]\s*"?bt-\d+-[a-z0-9]{6}/.test(withoutOldId), "turn2: no new task_id issued");
 	console.log(`[b5] turn2: rejected with oldest=${taskId1} + bash_kill guidance`);
 
 	// 解除：补杀 turn 1 任务 → 终态；排空可能的 steer turn（有界）
