@@ -17,8 +17,8 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 
 | RPC（新增，命名待 D3 对齐协议命名惯例） | 语义 | 失败语义 |
 |---|---|---|
-| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name/baseUrl/headers；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；判定与落盘同在实例文件写锁内（三源均在锁内取值；删除在途的 id 与恢复记录里尚未续删的 id 视为已占用）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2 / R10 / R12）；入参校验失败同样拒绝不落盘（`instance_field_invalid`，见下方「入参校验与字段上界」）；写入撞锁 = ELOCKED（锁冲突即拒绝，见「存储」节） |
-| config.providerInstances.update | 更新实例字段（name/baseUrl/headers/apiKey）；凭据形态校验拒绝 `!` 前缀（开关表 R12）；id / instanceOf 不可变——payload 携带即拒绝；apiKey / baseUrl 传空白串 = 清除（删键，不落空串）；调用方 = 设置页实例行的展开编辑体（实例行与内置 provider 行同样可编辑，保存走本 RPC 而非 config.setProvider） | 校验失败不落盘（含入参校验失败，同下）；目标不存在 `instance_not_found` |
+| config.providerInstances.create | 创建实例（入参含 instanceOf、凭据、可选 name；无 id 入参——已裁决：不允许自定义后缀，id 由 runtime 生成）；id 判定与生成在 runtime 侧按 D-3 占用规则（三源 = 实例清单 ∪ auth.json keys ∪ models.json keys，簇核实 P-d/C3-5；三源均为 runtime 读取物，前端不重复判定）：base id 未占用 → 沿用 base id，已占用 → 自动生成强制递增序号 `${baseId}-<n>`（n 取下一可用值，已裁决）；判定与落盘同在实例文件写锁内（三源均在锁内取值；删除在途的 id 与恢复记录里尚未续删的 id 视为已占用）；撞保留字返回结构化拒绝原因；RPC 返回实际生成的 id，UI 展示实际结果 | 拒绝不落盘（开关表 R2 / R10 / R12）；入参校验失败同样拒绝不落盘（`instance_field_invalid`，见下方「入参校验与字段上界」）；写入撞锁 = ELOCKED（锁冲突即拒绝，见「存储」节） |
+| config.providerInstances.update | 更新实例字段（name/apiKey）；凭据形态校验拒绝 `!` 前缀（开关表 R12）；id / instanceOf 不可变——payload 携带即拒绝；apiKey 传空白串 = 清除（删键，不落空串）；调用方 = 设置页实例行的展开编辑体（实例行与内置 provider 行同样可编辑，保存走本 RPC 而非 config.setProvider） | 校验失败不落盘（含入参校验失败，同下）；目标不存在 `instance_not_found` |
 | config.providerInstances.delete | 删除实例（触发删除链编排，见「挂点」前删除链清单） | 单点编排，失败 fail-visible |
 | config.providerInstances.setEnabled | 启停（写 enabled 字段，注册层过滤）；停用的是 default 承载实例时显式重选默认模型（候选 = 其余启用 provider，含启用的兄弟实例，有凭据者优先），成功回执随 `config.defaults` 广播新默认 | 不删定义与凭据；目标不存在 `instance_not_found` |
 
@@ -38,12 +38,13 @@ catalog/custom 语义（凭据落 auth.json、models.json override）与实例�
 packages/runtime/src/services/provider-instances-service.ts）：create / update 的 payload 在运行时逐字段校验，协议 payload 类型
 只是编译期约束，renderer 之外的客户端（远程互连 / 脚本）直达 RPC 时同样受检。
 
-- 字段白名单：create 只收 instanceOf + 载荷字段（name / baseUrl / apiKey / headers / authHeader），update 只收载荷字段；
-  其余键（id / instanceOf / models / enabled / 任意自定义键）一律拒绝，不静默丢弃。
-- 类型：字符串字段必须是字符串（`null` 不算未传）、authHeader 必须是布尔值、headers 必须是字符串键值对象。
+- 字段白名单：create 只收 instanceOf + 载荷字段（name / apiKey），update 只收载荷字段（name / apiKey）；
+  其余键（id / instanceOf / models / enabled / baseUrl / headers / authHeader / 任意自定义键）一律拒绝，不静默丢弃。
+  baseUrl / headers / authHeader 曾是实例载荷字段，2026-12-04 设计修订移除（端点与请求头属 provider 定义层，
+  实例差异 = 凭据 key / 实例 id / 模型启停；存量实例文件里的这些键读侧忽略、下次重写剥除，不判损坏）。
+- 类型：字符串字段必须是字符串（`null` 不算未传）。
 - 控制字符（U+0000–U+001F、U+007F）的字符串一律拒绝——落盘后会进入日志、HTTP 头与路径。
-- 字段上界（超限拒绝、不截断；截断会让凭据 / 端点 / 请求头静默变成另一个值）：name ≤ 200、baseUrl ≤ 2048、
-  apiKey ≤ 4096 字符；headers ≤ 64 个，头名 ≤ 256、头值 ≤ 4096 字符。
+- 字段上界（超限拒绝、不截断；截断会让凭据静默变成另一个值）：name ≤ 200、apiKey ≤ 4096 字符。
 - 校验失败的回执 = error envelope，code `instance_field_invalid`，message 为具体字段与判定。
 
 明文查看：**复用** `config.revealProviderApiKey` 既有通道（packages/runtime/src/transport/settings-message-handler.ts:188
@@ -58,10 +59,9 @@ hasProviderCredential / listIds / zcode 凭据）须与 pi 生效序同序才能
 同批补第三源登记行（约定落代码单源）。远程可达性裁决沿 ADR-0144（connection-manager.ts:301），实例明文不放宽。
 
 端点解析与凭据同源：`resolveProviderBaseUrl`（消费方 = tts-service 的 MiMo baseUrl 预填，按 Key 带入命中的
-id 取端点）同样读实例源——① provider-instances.json 该 id 条目的 baseUrl（实例网关；只对实例清单内的 id
-生效，空白视同未配置）→ ② models.json provider 级网关值 → ③ 内置 catalog；同 id 双定义时实例网关压过
-models.json（pi 扩展注册 config > models.json）。Key 可以从实例源命中（首实例 id = base id）：端点若不读
-实例源，预填的是 base 上游端点，而凭据属于实例网关。
+id 取端点）读 provider 定义层——① models.json provider 级网关值 → ② 内置 catalog；实例不参与端点解析
+（2026-12-04 设计修订：实例不携带端点覆盖，同 provider 的多实例共享同一端点——Key 若从实例源命中，
+端点 = base 定义端点，凭据与端点同属该 provider 的生效定义，不存在错配）。
 
 导入链挂点（簇核实 C1-6）：provider-importer 冲突跳过集 existingIds = models.json keys（getProviderNames）
 ∪ 实例清单的 id（ConfigService 在 preview 与 apply 两个时点各取一次同一集合）。裁决 = 跳过：撞实例 id 的
@@ -143,12 +143,6 @@ Schema（字段注释写「为什么是这条」）：
                                    // 只允许指向快照 id、不允许指向另一实例 id——为什么：杜绝链式实例化，删除语义与
                                    // 模型源路由才可单跳判定（模型源 = instanceOf 的 base 定义，G8）
       "name": "Anthropic 工作",    // 展示名；缺省 = base 模板名 + 实例后缀；仅展示，不参与身份判定
-      "baseUrl": "...",            // 可选网关端点；缺省继承 base 定义（pi 内置端点/模板值）——与 custom provider
-                                   // 的 baseUrl 语义对齐，用户多账号场景常配不同网关；全空白视同未配置。
-                                   // 生效落点 = 模型级：pi 扩展注册路取「模型级 baseUrl ?? provider 级」，显式携带的
-                                   // 清单（后缀实例 / 附加段实例）条条自带 base 端点——实例桥对清单逐条改写为网关；
-                                   // 同 id 首实例继承内置定义时 provider 级网关直接生效，目录投喂已为该 id 注入
-                                   // 显式清单时由目录投喂桥做同一改写（两桥共享同一个注册项）
       "apiKey": "...",             // 实例凭据唯一落点（G3/D-2）；明文字面量；$ENV 模板原样透传（pi 侧展开，
                                    // 与 pi catalog 凭据同语义，上游 F3）——模板引用的环境变量由 runtime spawn pi
                                    // 时按引用名放行进 pi 子进程 env（出站白名单之外按名放行，不在白名单内的变量
@@ -156,17 +150,21 @@ Schema（字段注释写「为什么是这条」）：
                                    // （pi 侧实例桥、runtime 凭据判定）同样拒绝（design 开关表 R12）；
                                    // 空串 / 纯空白串不是凭据：create 即拒（不配置凭据 = 省略本字段），
                                    // update 传空白串 = 清除（删键）
-      "headers": { },              // 可选：模型级/provider 级自定义请求头透传（pi ProviderConfigInput.headers，
-                                   // 上游 F3 字段域；网关自定义头场景）
-      "authHeader": false,         // 可选：凭据走 Authorization 头形态透传（同上 F3 字段域）
       "models": [ ],               // 可选 override 预留位：一期添加流不产生、读侧宽容支持（存在即整表覆盖该实例
                                    // 模型集——pi 侧实例桥、runtime provider 列表实例行、默认模型有效性裁定
-                                   // 三处同一判定）；裁剪 UI 不做（design 显式不做表）；字段保留只为前向兼容
+                                   // 三处同一判定）；override 条目为模型选择（id / enabled），不携带端点改写
+                                   //（2026-12-04 设计修订：端点属 provider 定义层）；裁剪 UI 不做（design 显式
+                                   // 不做表）；字段保留只为前向兼容
       "enabled": true              // 缺省 true；false = 注册层过滤不注册进 pi，定义与凭据保留（design 开关表 R1）
     }
   ]
 }
 ```
+
+存储字段修订说明（2026-12-04，用户裁决）：实例的 baseUrl / headers / authHeader 三字段自本修订起移除——
+同一 provider 的多实例差异 = 凭据 key / 实例 id / 模型启停，端点与请求头永远随 provider 定义（pi 内置端点
+或 taijiExtra 模板值）。存量实例文件里已落的这三个键：读侧忽略（不判损坏、不参与解析输出），下次实例
+重写时随白名单序列化剥除；需要不同端点的用户走自建 provider 入口（该入口的 baseUrl 语义不变）。
 
 原子性与损坏行为：写走原子写（唯一名 tmp `<文件名>.tmp-<pid>-<随机段>` → 写入 + fsync → rename，
 auth-storage writeFileAtomic 同模式）+ 统一 mkdir 锁 withFileLockAsync 单次取锁——锁冲突即拒绝：
