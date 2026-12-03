@@ -58,6 +58,7 @@
     "packages/runtime/src/services/__tests__/aggregation-new-route-binding.test.ts",
     "packages/runtime/src/services/__tests__/merged-catalog-three-state.test.ts",
     "packages/runtime/src/services/__tests__/model-quota-bundle.test.ts",
+    "packages/runtime/src/services/__tests__/pi-files-hygiene-scan.test.ts",
     "packages/runtime/src/services/__tests__/provider-catalog-refresh.test.ts",
     "packages/runtime/src/services/__tests__/provider-config-helper-builtin-bundle.test.ts",
     "packages/runtime/src/services/__tests__/provider-config-helper-view-bundle.test.ts",

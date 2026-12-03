@@ -118,7 +118,7 @@ api.md 回引。
 
 ## 树形拆分
 
-任务根（case 资产落点按决策 K4；运行配置与运行目录、`.gitignore` 与登记清单文件 `docs/testing/e2e-map.json` 自动在根内，不列出）：
+任务根（case 资产落点按决策 K4；运行配置与运行目录、`.gitignore` 与登记清单文件 `docs/testing/e2e-map.json`、`docs/testing/domain-slices/`（测试-域登记 SSOT，pi-files-hygiene 枝单测登记所需，r2 修订扩入）自动在根内，不列出）：
 
 - `extensions/universal/provider-live-sync/` 注册点：实例注册并入 catalog-bridge 单点，C-ext-32 白名单内
 - `packages/runtime/src/` provider-instances store、凭据 resolver 第三源、listProviders 合并、删除链编排、协议应答
