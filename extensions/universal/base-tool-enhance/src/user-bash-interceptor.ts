@@ -67,21 +67,12 @@ import {
 	prepareWrapFiles,
 	registerConvertedTask,
 	resolveFgWrapScriptPath,
-	textHasFgBgMarker,
 } from "./bash-tool.ts";
 import { isSubagentProcess } from "./background/subagent-guard.ts";
-import { resolveTaijiDataDir } from "./background/registry.ts";
+import { REGISTRY_WRITE_FAILED_TAG, resolveTaijiDataDir } from "./background/registry.ts";
 import { loadBaseToolEnhanceConfig } from "./config.ts";
 
 const logger = getLogger("base-tool-enhance");
-
-/**
- * 标记行旁路检测的滚动窗口（字符数；标记行纯 ASCII，与字节窗口等效）：wrapper 标记行
- * 单行 printf 一次写入（≤ PIPE_BUF 原子到达，长约数百字符含日志路径），保留流末尾该
- * 量级即可覆盖完整行并容忍读侧 chunk 边界切分；同时给持续流式输出命令（B1 抄送直通
- * exec 生命周期）的字符串累积封顶内存。
- */
-const MARKER_DETECT_WINDOW = 8192;
 
 /**
  * 用户向标记行（D3 产品形态①：bash 气泡 output 尾部的转后台去向说明）。与 wrapper
@@ -227,13 +218,6 @@ async function execWrappedUserBash(
 		{ cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] },
 	);
 
-	// 收尾窗口死亡形态判据的标记行旁路检测：wrapper 标记行经 stdout 抄送流到达 onData，是否已发
-	// 在管道上检测（exec 无 result 对象可查——与 bash-tool resultHasFgBgMarker 同判据
-	// 不同载体）。判定走 textHasFgBgMarker 结构化形态（标记前缀 + 本任务 task_id 同现）：
-	// 命令输出恰含 "[TAIJI-FG-BG]" 字面量不再误置位；读侧滚动窗口见 MARKER_DETECT_WINDOW
-	let markerWindow = "";
-	let hasMarker = false;
-
 	// abort 通道（RL5/V7）：中止杀 wrapper 进程组（killProcessTree 组杀语义——wrapper
 	// 是 detached 组长，真实命令同组一并死）→ 抛官方式 aborted（executor catch
 	// signal.aborted → cancelled: true 组装）——用户中止无登记（agent 侧同款语义 =
@@ -253,11 +237,7 @@ async function execWrappedUserBash(
 				cleanupWrapFiles(plan);
 				reject(err);
 			});
-			child.stdout?.on("data", (chunk: Buffer) => {
-				markerWindow = (markerWindow + chunk.toString("utf8")).slice(-MARKER_DETECT_WINDOW);
-				if (!hasMarker && textHasFgBgMarker(markerWindow, plan.taskId)) hasMarker = true;
-				options.onData(chunk);
-			});
+			child.stdout?.on("data", (chunk: Buffer) => options.onData(chunk));
 			child.stderr?.on("data", (chunk: Buffer) => options.onData(chunk));
 			child.once("exit", (code, signal) => resolve({ code, signal }));
 		},
@@ -270,15 +250,16 @@ async function execWrappedUserBash(
 		throw new Error("aborted");
 	}
 
-	// 收尾判定（pidfile × 标记行——bash-tool settleConvertedCommand 同判据表）
-	const { pid } = parsePidFile(plan.pidfilePath);
+	// 收尾判定（pidfile（pid × converted 转换标记位）——bash-tool settleConvertedCommand
+	// 同判据表；C04-F1：转换标记走 pidfile 带外通道，抄送流内容不作判据）
+	const { pid, converted } = parsePidFile(plan.pidfilePath);
 	if (pid === undefined) {
 		// wrapper 在写 pidfile 前死亡（spawn 毫秒窗口被杀的设计已接受代价 / usage 参数
 		// 错误 exit 64·66 同落此分支——错误消息已经 stderr 抄送可见）：不登记 + 尽力清理
 		cleanupWrapFiles(plan);
 		return { exitCode: exitInfo.code ?? null };
 	}
-	if (!isPidAlive(pid) && !hasMarker) {
+	if (!isPidAlive(pid) && converted !== true) {
 		// B2 正常完成：输出已经抄送管道完整透传，不登记零感知 + 三文件清理 +
 		// 透传 wrapper wait 的真实退出码
 		cleanupWrapFiles(plan);
@@ -287,12 +268,13 @@ async function execWrappedUserBash(
 	// 登记转后台（同进程直调登记链——registerConvertedTask 内部完成单例表 + registry +
 	// pending:register + 守望 + 超时接线），三形态同一条登记路径：
 	//  - B3 静默转后台 / B5 wrapper 异常死亡但命令存活（pid 活）
-	//  - 收尾窗口死亡形态：命令恰在收尾窗口死亡但 wrapper 已打标记行（标记行在 =
+	//  - 收尾窗口死亡形态：命令恰在收尾窗口死亡但 wrapper 已写转换标记（标记在 =
 	//    通知承诺在 = 必登记，守望首轮 ESRCH 兑现通知）
-	// 登记后 onData 补发用户向标记行（恒一次，B3/B5 与收尾窗口死亡形态不分叉）→ resolve({ exitCode:
+	// 登记后 onData 补发用户向标记行（恒一次，B3/B5 与收尾窗口死亡形态不分叉）；
+	// BG3-02：registry 登记写失败经 onData 显式上报用户（不静默）→ resolve({ exitCode:
 	// null })（官方组装层呈现 exitCode undefined + cancelled false，AS11；bash 通道占用
 	// 随 RPC 返回复位——既有 release 路径自然结果，D3）
-	registerConvertedTask({
+	const { registryWriteError } = registerConvertedTask({
 		taskId: plan.taskId,
 		pid,
 		command: plan.command,
@@ -301,5 +283,13 @@ async function execWrappedUserBash(
 		timeoutSec: plan.backgroundTimeoutSec,
 	});
 	options.onData(Buffer.from(`${USER_MARKER_NOTE}\n`, "utf8"));
+	if (registryWriteError !== undefined) {
+		options.onData(
+			Buffer.from(
+				`${REGISTRY_WRITE_FAILED_TAG} 后台任务已受理，但登记文件落盘失败（本会话内仍可查看/停止，重启后记录与自动收殓缺失）：${registryWriteError}\n`,
+				"utf8",
+			),
+		);
+	}
 	return { exitCode: null };
 }

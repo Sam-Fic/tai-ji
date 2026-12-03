@@ -99,7 +99,7 @@ export interface SpawnBackgroundOptions {
 }
 
 export type SpawnBackgroundResult =
-	| { ok: true; task: BackgroundTask }
+	| { ok: true; task: BackgroundTask; registryWriteError?: string }
 	| { ok: false; error: string };
 
 function shellForPlatform(): { shell: string; args: string[] } {
@@ -220,11 +220,19 @@ export function spawnBackgroundTask(opts: SpawnBackgroundOptions): SpawnBackgrou
 	// 不再依赖本包扫描）；emit 失败同样无害（peer 未加载/引用未注入时无 listener，
 	// 通知链路缺失不影响任务本体）
 	registerSpawnedTask(task);
-	writeRegistryEntry(registryPath, taskToRegistryEntry(task));
+	const registryWrite = writeRegistryEntry(registryPath, taskToRegistryEntry(task));
 	emitPendingRegister(task);
 	// exit 事件边沿挂接（事件驱动感知，ADR-0122 改造后无轮询器）
 	attachExitCollector(task);
-	return { ok: true, task };
+	// BG3-02：registry 写失败显式带出到工具结果（startBackgroundAndReply 拼显式失败
+	// 行上报模型，ADR-0122⑧）——不阻断（任务已 spawn 且内存表已登记，bash_output /
+	// bash_kill 全程可用），也不再静默丢失（bash_output 历史 / 重启记录 / reaper 收殓
+	// 三通道随静默缺失）
+	return {
+		ok: true,
+		task,
+		...(registryWrite.success ? {} : { registryWriteError: registryWrite.error }),
+	};
 }
 
 /**

@@ -16,7 +16,8 @@
  *  5. 空闲转后台包装层（foreground-idle-to-background M1，矩阵 A5）：无超时（显式与
  *     配置注入均无）且未命中白名单、非 win32、idleBackgroundSec 非 null 的
  *     前台命令，命令原文写入 cmd.sh 后经包装脚本 taiji-fg-wrap 执行（空闲监控 + 转后
- *     台标记 + 输出落日志抄送，u-wrapper 交付物）；execute 收尾按 pidfile × 标记行
+ *     台标记 + 输出落日志抄送，u-wrapper 交付物）；execute 收尾按 pidfile（pid ×
+ *     converted 转换标记位，C04-F1 带外通道——命令 stdout 不作判据）
  *     判定——还活着（B3 静默转后台 / B5 包装异常）→ registerConvertedTask 登记 + 守
  *     望收尾；已死且无标记行（B2 正常完成）→ 不登记零感知 + 三文件清理；已死但有
  *     标记行 → 照常登记（标记行在 = 通知承诺在 = 必登记，守望首轮 ESRCH 收尾兑现通
@@ -47,6 +48,7 @@ import { attachExitWatch } from "./background/exit-watch.ts";
 import { emitPendingRegister } from "./background/notify.ts";
 import {
 	getRegistryPath,
+	REGISTRY_WRITE_FAILED_TAG,
 	resolveTaijiDataDir,
 	taskToRegistryEntry,
 	writeRegistryEntry,
@@ -134,20 +136,29 @@ function startBackgroundAndReply(
 		throw new Error(spawned.error);
 	}
 	const { task } = spawned;
+	const lines = [
+		`Background task started: ${truncateCommand(task.command)}`,
+		`task_id: ${task.taskId}  pid: ${task.pid}`,
+		`Output file: ${task.outputFile}`,
+		...extraNotes,
+		`Completion is auto-notified — DO NOT bash sleep while waiting. On-demand check: bash_output {task_id:"${task.taskId}"} (or omit task_id to list all tasks); terminate with bash_kill {task_id:"${task.taskId}"}.`,
+	];
+	let isError = false;
+	// BG3-02（ADR-0122⑧）：registry 登记写失败显式上报模型（此前静默吞掉，模型以
+	// 「task_id 已返回 = 登记已落盘」——bash_output 历史 / 重启记录 / runtime reaper
+	// 收殓三通道静默缺失）。任务本体已在跑且内存表已登记（task_id 照常可用），
+	// isError 标记失败但指引不重试（重试 spawn 会产生重复任务）
+	if (spawned.registryWriteError !== undefined) {
+		lines.push(
+			`${REGISTRY_WRITE_FAILED_TAG}: the task IS running (task_id above), but persisting its registry entry failed: ${spawned.registryWriteError}. `
+				+ "It remains manageable via bash_output/bash_kill, but it will not survive a restart and the runtime reaper cannot collect it. Do NOT spawn it again — manage the existing task.",
+		);
+		isError = true;
+	}
 	return {
-		content: [
-			{
-				type: "text" as const,
-				text: [
-					`Background task started: ${truncateCommand(task.command)}`,
-					`task_id: ${task.taskId}  pid: ${task.pid}`,
-					`Output file: ${task.outputFile}`,
-					...extraNotes,
-					`Completion is auto-notified — DO NOT bash sleep while waiting. On-demand check: bash_output {task_id:"${task.taskId}"} (or omit task_id to list all tasks); terminate with bash_kill {task_id:"${task.taskId}"}.`,
-				].join("\n"),
-			},
-		],
+		content: [{ type: "text" as const, text: lines.join("\n") }],
 		details: undefined as undefined,
+		...(isError ? { isError: true as const } : {}),
 	};
 }
 
@@ -219,35 +230,41 @@ async function runWrappedForegroundExecute(
 		);
 		// 收尾判据（settleConvertedCommand 注释）：标记行在 = 承诺在 = 必登记——
 		// pid 判死也不清理（收尾窗口死亡形态：命令恰在收尾窗口死亡时通知承诺
-		// 不落空；矩阵 B4「用户中止」是另一形态，见下方 catch 分支）
-		const converted = settleConvertedCommand(
+		// 不落空；矩阵 B4「用户中止」是另一形态，见下方 catch 分支）。
+		// C04-F1：判据源 = pidfile converted 位（wrapper 写，带外通道），命令 stdout
+		// 不再参与判定——输出不可信原则
+		const settled = settleConvertedCommand(
 			plan,
 			dataDir,
 			sessionId,
 			config.backgroundTimeoutSeconds ?? undefined,
-			resultHasFgBgMarker(result, plan.taskId),
 		);
-		// B5 补标记：wrapper 未及打印标记行（异常死亡）时由本层补齐；B3 已打印
-		// → 透传不动（登记后结果文本透传原则：标记行已在输出内，模型直接可读）。
-		// 与 settle 的 hasMarker 判据双向闭合：标记行在 = 必登记；登记且无标记 = 必补
-		if (converted !== undefined && !resultHasFgBgMarker(result, plan.taskId)) {
-			return appendTextToResult(result, buildConvertedMarkerNote(converted));
+		if (settled === undefined) return result;
+		let out = result;
+		// B5 补标记：wrapper 未写转换标记（异常死亡未及打印标记行）时由本层补齐；B3
+		// 已写 → 透传不动（登记后结果文本透传原则：标记行已在输出内，模型直接可读）。
+		// 判据 = pidfile converted 位：wrapper 打印标记行与写转换标记是同一分支的双写
+		if (!settled.wrapperMarkerPrinted) {
+			out = appendTextToResult(out, buildConvertedMarkerNote(settled.task));
 		}
-		return result;
+		// BG3-02（ADR-0122⑧）：registry 登记写失败显式上报模型（不静默吞）
+		if (settled.registryWriteError !== undefined) {
+			out = appendTextToResult(out, buildRegistryWriteFailNote(settled.registryWriteError));
+		}
+		return out;
 	} catch (err) {
 		if (signal?.aborted === true) {
 			cleanupWrapFiles(plan);
 			throw err;
 		}
 		// 非 abort 的官方 execute 抛错（spawn 失败等形态——命令进程死活未定，
-		// 判活收尾仍需执行）→ 收尾判定照走（抛错路径无 result 可判标记，恒
-		// hasMarker=false 走 pid 判定），官方式错误原样上抛（不吞不改写）
+		// 判活收尾仍需执行）→ 收尾判定照走（抛错路径无 stdout 判据，恒按 pidfile
+		// pid/converted 判定），官方式错误原样上抛（不吞不改写）
 		settleConvertedCommand(
 			plan,
 			dataDir,
 			sessionId,
 			config.backgroundTimeoutSeconds ?? undefined,
-			false,
 		);
 		throw err;
 	}
@@ -275,9 +292,11 @@ export function resolveFgWrapScriptPath(): string {
 }
 
 /**
- * 包装脚本转后台标记行前缀（设计 §5 部件 3 三方契约；B5 补标记判据 = wrapper 已打印则不重复补）。
- * 协议字面量单点定义：user-bash-interceptor 的用户向标记行与管道旁路检测经本导出复用，
- * 禁止第二份本地定义（双份字面量 = 协议漂移温床）。
+ * 包装脚本转后台标记行前缀（设计 §5 部件 3 三方契约）：wrapper 标记行与 B5 补标记
+ * （buildConvertedMarkerNote）、user-bash 用户向标记行（USER_MARKER_NOTE）共用前缀。
+ * 协议字面量单点定义，禁止第二份本地定义（双份字面量 = 协议漂移温床）。
+ * C04-F1：标记行文本只是模型可读面，父侧收尾判据源 = pidfile converted 位——
+ * 命令 stdout 不再作为任何判定输入。
  */
 export const FG_BG_MARKER_TAG = "[TAIJI-FG-BG]";
 
@@ -360,8 +379,12 @@ function prepareForegroundWrap(
  * pidfile 缺失 = wrapper 在 spawn 与写 pidfile 的毫秒窗口内被杀（设计 §5 部件 1 已接受
  * 形态：B5 兜底对该次失效，命令进程可能残留，与 pi 原生执行中宿主崩溃的残留同级）→
  * 不登记（无 pid 可管），cmd.sh 尽力清理。
+ * converted（C04-F1 带外通道）：wrapper 打印转后台标记行的同一分支同步写进 pidfile
+ * 的转换事件位（true = 转换承诺在）——父侧收尾判据源，命令 stdout 不再参与判定
+ * （输出不可信原则：命令可从 $0 自提 taskId 伪造标记行文本，而 pidfile 由 wrapper
+ * 维护，转换事件由 wrapper 在监控循环内落盘）。缺失 → undefined（未转换）。
  */
-export function parsePidFile(pidfilePath: string): { pid?: number } {
+export function parsePidFile(pidfilePath: string): { pid?: number; converted?: boolean } {
 	let raw: string;
 	try {
 		raw = readFileSync(pidfilePath, "utf8").trim();
@@ -379,7 +402,8 @@ export function parsePidFile(pidfilePath: string): { pid?: number } {
 		const parsed: unknown = JSON.parse(raw);
 		if (isRecord(parsed)) {
 			const pid = toPid(parsed.pid);
-			if (pid !== undefined) return { pid };
+			const converted = parsed.converted === true ? true : undefined;
+			if (pid !== undefined) return { pid, ...(converted !== undefined ? { converted } : {}) };
 		}
 	} catch (err) {
 		// JSON 损坏 → {}（协议防御路径）；warn 留痕（taste/no-silent-catch）
@@ -393,7 +417,8 @@ export function parsePidFile(pidfilePath: string): { pid?: number } {
  * （B3 静默转后台 / B5 包装异常兜底）时的登记入口。三步对齐 spawnBackgroundTask 登记
  * 链路（spawn-background.ts 范式）：
  *   ① registerSpawnedTask（内存单例表，运行时权威）
- *   ② writeRegistryEntry（registry 落盘 running 条目）
+ *   ② writeRegistryEntry（registry 落盘 running 条目；失败经返回值 registryWriteError
+ *     带出，BG3-02——登记失败显式上报模型，不静默）
  *   ③ emitPendingRegister（pending:register emit——session_start 差集对账前提）
  * 不挂 attachExitCollector（转后台命令非本进程 child，无 exit 事件边沿）——退出感知
  * 由 exit-watch.ts 的 pid 守望承载（attachExitWatch，部件 5）。
@@ -411,7 +436,7 @@ export function registerConvertedTask(opts: {
 	dataDir: string;
 	sessionId: string;
 	timeoutSec?: number;
-}): BackgroundTask {
+}): { task: BackgroundTask; registryWriteError?: string } {
 	const registryPath = getRegistryPath(opts.dataDir, opts.sessionId);
 	const outputFile = join(dirname(registryPath), `${opts.taskId}.log`);
 	// pidStartTime（pid 复用防御，spawn-background M3 补写同款）：登记时同源直读
@@ -439,11 +464,17 @@ export function registerConvertedTask(opts: {
 		armBackgroundTimeout(task, opts.timeoutSec);
 	}
 	registerSpawnedTask(task);
-	writeRegistryEntry(registryPath, taskToRegistryEntry(task));
+	// BG3-02：registry 写失败不阻断登记链（内存表 + 守望 + pending emit 照走——任务
+	// 已接管），但失败显式带出（返回值 registryWriteError），由调用方拼进模型可见
+	// 结果（ADR-0122⑧；不重试——时间平抑红线）
+	const registryWrite = writeRegistryEntry(registryPath, taskToRegistryEntry(task));
 	emitPendingRegister(task);
 	// 退出感知守望（部件 5）：2s 轮询 pid，ESRCH / pid 复用 → finalize 链收尾
 	attachExitWatch(task);
-	return task;
+	return {
+		task,
+		...(registryWrite.success ? {} : { registryWriteError: registryWrite.error }),
+	};
 }
 
 /**
@@ -463,34 +494,35 @@ export function cleanupWrapFiles(files: Pick<WrapFiles, "cmdShPath" | "pidfilePa
 }
 
 /**
- * execute 收尾统一判定（§4.3 登记判据 = pid 存活性 × 标记行，B2/B3/B5 与收尾窗口
- * 死亡形态收口；矩阵 B4「用户中止」不经此——调用方 catch 分支 abort 前置跳过判活）：
+ * execute 收尾统一判定（§4.3 登记判据 = pid 存活性 × pidfile 转换标记位，B2/B3/B5 与
+ * 收尾窗口死亡形态收口；矩阵 B4「用户中止」不经此——调用方 catch 分支 abort 前置跳过
+ * 判活）：
  *  - pidfile 可读且 pid 活 → 登记为后台任务（返回条目，调用方按需补标记行）
- *  - 判死且无标记行 → 不登记零感知 + 删除本次三文件（B2 正常完成：输出已经官方
- *    管道完整透传，无登记条目则文件无消费方）
- *  - 判死但有标记行（收尾窗口死亡形态）→ 照常登记：标记行在 = 承诺在（"It will notify on
+ *  - 判死且无转换标记（converted 非 true）→ 不登记零感知 + 删除本次三文件（B2 正常
+ *    完成：输出已经官方管道完整透传，无登记条目则文件无消费方）
+ *  - 判死但有转换标记（收尾窗口死亡形态）→ 照常登记：标记在 = 承诺在（"It will notify on
  *    completion"）= 必登记——无登记无守望则通知永不到来，且三文件清理会让标记行引用
  *    的日志路径落空。登记后 attachExitWatch 首轮（≤2s）ESRCH 收尾、通知兑现，退出码
  *    如实报 unknown（转后台任务退出码结构性不可得，notify.ts 已登记形态）。
  *  - pidfile 不可读（pid undefined）→ 不登记 + 尽力清理（spawn 毫秒窗口被杀的设计已
- *    接受代价；「标记行在 + pidfile 缺失」真实序列不可达——标记打印在监控循环内，
+ *    接受代价；「标记在 + pidfile 缺失」真实序列不可达——转换标记写在监控循环内，
  *    前提是 pidfile 早已写毕，防御侧仍走清理：无 pid 可管，登记无载体）。
- * hasMarker 与调用方「登记后不重复补标记」逻辑形成同一判据双向闭合：标记行在 = 承诺在
- * = 必登记；登记成功且无标记行 = 必补标记（B5）。
+ * 转换标记位（C04-F1）= pidfile converted（wrapper 打印标记行的同一分支写入，带外
+ * 通道）：返回值 wrapperMarkerPrinted 与调用方「登记后不重复补标记」逻辑形成同一
+ * 判据双向闭合：标记在 = 承诺在 = 必登记；登记成功且标记未写 = 必补标记（B5）。
  */
 function settleConvertedCommand(
 	plan: ForegroundWrapPlan,
 	dataDir: string,
 	sessionId: string,
 	backgroundTimeoutSec: number | undefined,
-	hasMarker: boolean,
-): BackgroundTask | undefined {
-	const { pid } = parsePidFile(plan.pidfilePath);
-	if (pid === undefined || (!isPidAlive(pid) && !hasMarker)) {
+): { task: BackgroundTask; wrapperMarkerPrinted: boolean; registryWriteError?: string } | undefined {
+	const { pid, converted } = parsePidFile(plan.pidfilePath);
+	if (pid === undefined || (!isPidAlive(pid) && converted !== true)) {
 		cleanupWrapFiles(plan);
 		return undefined;
 	}
-	return registerConvertedTask({
+	const { task, registryWriteError } = registerConvertedTask({
 		taskId: plan.taskId,
 		pid,
 		command: plan.command,
@@ -498,6 +530,11 @@ function settleConvertedCommand(
 		sessionId,
 		timeoutSec: backgroundTimeoutSec,
 	});
+	return {
+		task,
+		wrapperMarkerPrinted: converted === true,
+		...(registryWriteError !== undefined ? { registryWriteError } : {}),
+	};
 }
 
 /** B5 补标记（设计 §3.2 失败路径）：wrapper 异常死亡未及打印标记行时，由改写层在结果尾部补齐（命令仍在跑、日志路径、查询/终止用法）。 */
@@ -523,20 +560,23 @@ function appendTextToResult<T extends AgentToolResult<unknown>>(result: T, note:
 }
 
 /**
- * 转后台标记行的结构化判定：文本须同时含标记行前缀与本任务 task_id（`{task_id:"<id>"}`
- * 形态——wrapper 标记行（bin/taiji-fg-wrap 退出 printf）与 B5 补标记（buildConvertedMarkerNote）
- * 两个写侧同形态携带）才判真。裸子串包含判据会被命令输出恰含 "[TAIJI-FG-BG]" 字面量误置位
- * （wrapper 抄送流把命令输出原样透传进 result/onData）→ 已死命令被判「标记行在 = 承诺在」
- * 误登记 → 幽灵完成通知；task_id 每次包装预生成（generateTaskId），命令输出无法偶然同现。
+ * BG3-02（ADR-0122⑧）：registry 登记写失败的可读上报行——登记失败显式上报模型，
+ * 不再静默吞 {success:false}；任务本体已在跑（bash_output/bash_kill 全程可用），
+ * 文案如实告知持久化缺失的后果面（重启丢失 / reaper 不可收殓）。
  */
-export function textHasFgBgMarker(text: string, taskId: string): boolean {
-	return text.includes(FG_BG_MARKER_TAG) && text.includes(`{task_id:"${taskId}"}`);
+function buildRegistryWriteFailNote(error: string): string {
+	return `${REGISTRY_WRITE_FAILED_TAG}: the conversion was registered in-process, but persisting its registry entry failed: ${error}. `
+		+ "The task stays manageable via bash_output/bash_kill in this session, but it will not survive a restart and the runtime reaper cannot collect it.";
 }
 
-/** 工具结果是否已含本任务的 wrapper 标记（收尾判定本身走 pidfile，此处仅判 B5 补标记的必要性——已打印则透传不动）。 */
-function resultHasFgBgMarker(result: AgentToolResult<unknown>, taskId: string): boolean {
-	return result.content.some((block) => block.type === "text" && textHasFgBgMarker(block.text, taskId));
-}
+/**
+ * 转后台标记行的结构化判定 → 已删（C04-F1）：父侧收尾判据不再解析命令 stdout 的
+ * 标记行文本——标记行文本对命令输出不可信（命令可从 $0 自提 taskId 伪造
+ * `[TAIJI-FG-BG] …{task_id:"<id>"}…` 双子串行，已死命令谎报承诺 → 幽灵任务 + 幽灵
+ * 完成通知，攻击探针 card04 P1 实测复现）。转换判据源 = wrapper 写进 pidfile 的
+ * converted 位（带外通道，见 parsePidFile）；标记行文本仍由 wrapper 打印给模型读
+ * （三方协议的可读面），但不再是任何判定的输入。
+ */
 
 /**
  * 构建 bash override 的 ToolDefinition。

@@ -121,7 +121,9 @@ function wrapperMarkerLine(taskId: string, logPath: string): string {
 /**
  * 模拟 wrapper 静默满 idleSec 转后台：真跑 fixture（bash -c 写 pidfile/log，引号解析
  * 全真），命令进程用本进程 pid（isPidAlive 对自身恒真——确定性存活信号，零长驻子进程），
- * 返回文本携带 wrapper 标记行。
+ * 返回文本携带 wrapper 标记行。C04-F1：wrapper 打印标记行的同一分支写 pidfile
+ * converted 位——fixture 同步双写（与 bin/taiji-fg-wrap 的 B3 分支同形），父侧判据源
+ * 是该位而非 stdout 文本。
  */
 function officialSimulatesIdleConversion(): void {
 	officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
@@ -129,7 +131,7 @@ function officialSimulatesIdleConversion(): void {
 		const p = parseWrapped(args.command);
 		writeFileSync(
 			p.pidfile,
-			`${JSON.stringify({ pid: process.pid, pidStartTimeSec: Math.floor(Date.now() / 1000) })}\n`,
+			`${JSON.stringify({ pid: process.pid, pidStartTimeSec: Math.floor(Date.now() / 1000), converted: true })}\n`,
 			"utf8",
 		);
 		writeFileSync(p.log, `${wrapperMarkerLine(p.taskId, p.log)}\nconverted command output\n`, "utf8");

@@ -164,7 +164,8 @@ child_pid=$!
 # date 语法分裂 + locale 脆弱）不值当；秒级精度下近似值与进程真实启动时刻几乎总同秒，
 # pid 复用防御的精确身份校验由消费方按 getProcessStartTimeSec 复核。
 pid_spawn_ms=$(now_ms)
-printf '{"pid":%d,"pidStartTimeSec":%d}\n' "$child_pid" "$((pid_spawn_ms / 1000))" >"$PIDFILE_PATH"
+pid_start_sec=$((pid_spawn_ms / 1000))
+printf '{"pid":%d,"pidStartTimeSec":%d}\n' "$child_pid" "$pid_start_sec" >"$PIDFILE_PATH"
 
 idle_threshold_ms=$((IDLE_SEC * 1000))
 log_offset=0
@@ -188,9 +189,13 @@ while true; do
 		last_byte_ms="$now"
 	fi
 
-	# B3：空闲累积超阈值（真实时钟静默时长，非轮次计数）→ 不杀命令，打印标记行，exit 0
+	# B3：空闲累积超阈值（真实时钟静默时长，非轮次计数）→ 不杀命令，打印标记行，exit 0。
+	# C04-F1 带外通道：转换事件先写进 pidfile（converted 位，父侧收尾判据源——父侧不再
+	# 解析命令 stdout 的标记行文本：命令可从 $0 自提 taskId 伪造标记行），后打印标记行
+	# （模型可读面）。同一分支双写，两通道一致性由本脚本维护。
 	if [ $((now - last_byte_ms)) -ge "$idle_threshold_ms" ]; then
 		elapsed_s=$(( (now - last_byte_ms) / 1000 ))
+		printf '{"pid":%d,"pidStartTimeSec":%d,"converted":true}\n' "$child_pid" "$pid_start_sec" >"$PIDFILE_PATH"
 		printf '[TAIJI-FG-BG] Command moved to background after %ds without output — still running, NOT finished (no exit code yet). Full log: %s Check: bash_output {task_id:"%s"}; terminate: bash_kill {task_id:"%s"}. It will notify on completion — DO NOT bash sleep while waiting.\n' "$elapsed_s" "$LOG_PATH" "$TASK_ID" "$TASK_ID"
 		exit 0
 	fi

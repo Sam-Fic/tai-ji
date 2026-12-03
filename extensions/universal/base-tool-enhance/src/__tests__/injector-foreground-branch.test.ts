@@ -71,6 +71,11 @@ writeFileSync(
 		'echo "fixture wrapper: $CMD_SH" > "$LOG"',
 		'if [ "$FIXTURE_MODE" = "alive" ]; then',
 		'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$!" "$(date +%s)" > "$PIDFILE"',
+		'elif [ "$FIXTURE_MODE" = "alive-converted" ]; then',
+		'  sleep 30 & printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$!" "$(date +%s)" > "$PIDFILE"',
+		'elif [ "$FIXTURE_MODE" = "dead-converted" ]; then',
+		'  true & DP=$!; wait $DP 2>/dev/null',
+		'  printf \'{"pid":%d,"pidStartTimeSec":%d,"converted":true}\\n\' "$DP" "$(date +%s)" > "$PIDFILE"',
 		'else',
 		'  true & DP=$!; wait $DP 2>/dev/null',
 		'  printf \'{"pid":%d,"pidStartTimeSec":%d}\\n\' "$DP" "$(date +%s)" > "$PIDFILE"',
@@ -147,9 +152,9 @@ function officialPassthroughWithCapture(): { captured: () => { wrapped: string; 
 }
 
 /**
- * 真实 wrapper 标记行形态（bin/taiji-fg-wrap 退出 printf 同款）：结构化标记判定
- * （bash-tool textHasFgBgMarker）消费的载体必须含 `{task_id:"<id>"}` 同现段——
- * fixture 只写 "[TAIJI-FG-BG]" 前缀的简化形态会被判为非标记（正是防误置位语义）。
+ * 真实 wrapper 标记行形态（bin/taiji-fg-wrap 退出 printf 同款）：模型可读面的载体
+ * 必须含 `{task_id:"<id>"}` 同现段。C04-F1 后该文本只是可读面（收尾判据源 = pidfile
+ * converted 位），本 helper 用于构造「wrapper 已打印标记行」的 B3/收尾窗口死亡形态。
  */
 function wrapperMarkerLine(taskId: string): string {
 	return (
@@ -160,7 +165,7 @@ function wrapperMarkerLine(taskId: string): string {
 }
 
 /** 官方 execute 真跑 fixture 模拟 wrapper（收尾判定用，pidfile 契约端到端）。文本缺省回显包装命令串；函数形态按本次 taskId 构造（标记行 fixture 须携带真实 task_id）。 */
-function officialRunsFixture(mode: "alive" | "dead", resultTextOverride?: string | ((taskId: string) => string)): void {
+function officialRunsFixture(mode: "alive" | "dead" | "alive-converted" | "dead-converted", resultTextOverride?: string | ((taskId: string) => string)): void {
 	officialExecuteMock.mockImplementation(async (_id: string, args: { command: string }) => {
 		expect(args.command).toContain(resolveFgWrapScriptPath());
 		const fixtureCommand = args.command.replace(
@@ -458,13 +463,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 	it("B3 already-marked result is passed through untouched (no duplicate marker)", async () => {
 		const pi = createMockPi();
 		refreshPiReference(pi as unknown as ExtensionAPI);
-		officialRunsFixture("alive", (taskId) => `ran: ...\n${wrapperMarkerLine(taskId)}`);
+		// C04-F1：wrapper 打印标记行的同一分支写 converted 位（alive-converted 形态）——
+		// 判据源是该位而非结果文本
+		officialRunsFixture("alive-converted", (taskId) => `ran: ...\n${wrapperMarkerLine(taskId)}`);
 
 		const result = await executeBash("sleep 30");
 
 		expect(getAllTasks()).toHaveLength(1);
 		const text = resultText(result);
-		expect(text.match(/\[TAIJI-FG-BG\]/g)).toHaveLength(1); // wrapper 已打印 → 不重复补
+		expect(text.match(/\[TAIJI-FG-BG\]/g)).toHaveLength(1); // wrapper 已打（converted 位在）→ 不重复补
 		expect(text).not.toContain("(the wrapper exited without printing its marker)");
 		void pi;
 	});
@@ -529,15 +536,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)("settle by pidfile (断言 #4)", () 
 		expect(existsSync(join(TASKS_DIR))).toBe(true);
 	});
 
-	it("收尾窗口死亡形态: 标记行存在 + pid 已死 → 照常登记 + 日志保留 + 守望通知兑现（exit code unknown），结果不重复补标记", { timeout: 20_000 }, async () => {
+	it("收尾窗口死亡形态: 转换标记位在 + pid 已死 → 照常登记 + 日志保留 + 守望通知兑现（exit code unknown），结果不重复补标记", { timeout: 20_000 }, async () => {
 		const pi = createMockPi();
 		refreshPiReference(pi as unknown as ExtensionAPI);
-		// wrapper 已打印标记行（结果含 [TAIJI-FG-BG]）+ 命令恰在收尾窗口死亡
-		// （fixture dead：pidfile 指向已收殓的 pid）——修复前判死即清理三文件：
-		// 标记行的 "It will notify on completion" 承诺落空（无登记无守望无通知）、
-		// 标记行引用的日志路径也被删
+		// wrapper 已写转换标记（converted 位）+ 打印标记行（结果含 [TAIJI-FG-BG]）+ 命令
+		// 恰在收尾窗口死亡（fixture dead-converted：pidfile 指向已收殓的 pid）——修复前
+		// 判死即清理三文件：标记行的 "It will notify on completion" 承诺落空（无登记无
+		// 守望无通知）、标记行引用的日志路径也被删
 		officialRunsFixture(
-			"dead",
+			"dead-converted",
 			(taskId) => `ran: ...\n${wrapperMarkerLine(taskId)}`,
 		);
 

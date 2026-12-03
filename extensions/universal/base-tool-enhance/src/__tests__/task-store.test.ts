@@ -186,7 +186,7 @@ describe("converted registration co-resides with spawn registration", () => {
 			command: "echo converted",
 			dataDir: CONVERT_DATA_DIR,
 			sessionId: "session-conv",
-		});
+		}).task;
 
 		// 两类条目同表共存（registerSpawnedTask 调用点 = spawnBackgroundTask + registerConvertedTask）
 		expect(getTask(converted.taskId)?.state).toBe("running");
@@ -203,7 +203,7 @@ describe("converted registration co-resides with spawn registration", () => {
 			command: "echo conv",
 			dataDir: CONVERT_DATA_DIR,
 			sessionId: "session-conv",
-		});
+		}).task;
 
 		markKillingIntent(converted.taskId, "killed");
 		expect(getTask(converted.taskId)?.state).toBe("killing");

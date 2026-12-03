@@ -45,6 +45,8 @@ type WrapperRun = {
 type PidfileEntry = {
 	pid: number;
 	pidStartTimeSec: number;
+	/** C04-F1 带外通道：B3 转换分支写入（B2/初始态无此字段）。 */
+	converted?: boolean;
 }
 
 /** 各用例当前在跑的包装脚本 pid（detached spawn → 包装脚本为其进程组组长），afterEach 整组清理 */
@@ -243,6 +245,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 						`^\\[TAIJI-FG-BG\\] Command moved to background after \\d+s without output — still running, NOT finished \\(no exit code yet\\)\\. Full log: ${escapeRegExp(logPath)} Check: bash_output \\{task_id:"${taskId}"\\}; terminate: bash_kill \\{task_id:"${taskId}"\\}\\. It will notify on completion — DO NOT bash sleep while waiting\\.$`,
 					),
 				);
+				// C04-F1 带外通道：转换事件同步写进 pidfile（父侧收尾判据源——标记行文本
+				// 只是模型可读面，不再作为任何判定输入）
+				expect(readPidfile("timing").converted).toBe(true);
 			},
 		);
 
