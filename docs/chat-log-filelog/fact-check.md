@@ -10,12 +10,12 @@
 
 | 项 | 内容 | 依据 |
 |---|---|---|
-| 测试入口 | 子包 vitest：`pnpm --filter @taiji/shared\|@taiji/core\|@taiji/runtime\|@taiji/ui exec vitest run src`（运行配置 testCommand 已装配）；运行配置另有 testTimeoutMs 900000 | 「已装配」只对命令形态成立。配置原样的第 5 分片 `@taiji/renderer` 是空操作（包名实为 `@taiji/frontend`，pnpm 打印「No projects matched the filters」后 exit 0），renderer 测试被静默跳过——宿主已修正为实名（E-02）。七分片实测 passed 数与耗时（探针 `shards-summary.log`）：shared 68 文件 / 1065 用例 / 2.12 s；core 119 / 3116（+4 todo）/ 5.12 s；runtime 三目录 76 / 2327（+8 skipped）/ 7.47 s；ui 46 / 664 / 6.95 s；renderer（包名修正对照）151 文件 / 3489 用例 / 24.35 s；mobile-renderer 40 文件 / 384 用例 / 8.12 s；host-internals 4 / 35 / 0.95 s。修正后整链约 55 s，远小于 testTimeoutMs。环境簇实测时 renderer 2 例、mobile-renderer 1 例失败，均为陈旧断言（`useSidebar.test.ts:173`、`useGlobalShortcuts-forward-keys.test.ts:480`、`chat-screen.test.ts:282`），已由宿主修复转绿〔renderer 3489/3489、mobile 384/384〕。runtime 分片原三前缀漏 `src/transport/`（11 个测试文件）——宿主已追加 `src/transport`；`src/__tests__/`（65 个）未纳入。**已知残余**：每段 `\| tail -n 6` 在 runtime 分片看不到 `Test Files / Tests` 汇总行（汇总后仍有 `A1 PASS…A24 PASS` 与 JUNIT 行占满窗口），仅观测性，不阻断（E-04） |
+| 测试入口 | 子包 vitest：`pnpm --filter @taiji/shared\|@taiji/core\|@taiji/runtime\|@taiji/ui exec vitest run src`（运行配置 testCommand 已装配）；运行配置另有 testTimeoutMs 900000 | 「已装配」只对命令形态成立。配置原样的第 5 分片 `@taiji/renderer` 是空操作（包名实为 `@taiji/frontend`，pnpm 打印「No projects matched the filters」后 exit 0），renderer 测试被静默跳过——宿主已修正为实名（E-02）。七分片实测 passed 数与耗时（探针 `shards-summary.log`）：shared 68 文件 / 1065 用例 / 2.12 s；core 119 / 3116（+4 todo）/ 5.12 s；runtime 三目录 76 / 2327（+8 skipped）/ 7.47 s；ui 46 / 664 / 6.95 s；renderer（包名修正对照）151 文件 / 3489 用例 / 24.35 s；mobile-renderer 40 文件 / 384 用例 / 8.12 s；host-internals 4 / 35 / 0.95 s。修正后整链约 55 s，远小于 testTimeoutMs。环境簇实测时 renderer 2 例、mobile-renderer 1 例失败，均为陈旧断言（见 packages/renderer/src/__tests__/composables/useSidebar.test.ts:173、 packages/renderer/src/__tests__/shell/useGlobalShortcuts-forward-keys.test.ts:480、 packages/mobile-renderer/src/screens/__tests__/chat-screen.test.ts:282），已由宿主修复转绿〔renderer 3489/3489、mobile 384/384〕。runtime 分片原三前缀漏 `src/transport/`（11 个测试文件）——宿主已追加 `src/transport`；`src/__tests__/`（65 个）未纳入。**已知残余**：每段 `\| tail -n 6` 在 runtime 分片看不到 `Test Files / Tests` 汇总行（汇总后仍有 `A1 PASS…A24 PASS` 与 JUNIT 行占满窗口），仅观测性，不阻断（E-04） |
 | 类型检查入口 | 子包 `typecheck` 脚本（shared/core/runtime 用 tsc，ui/renderer/mobile-renderer 用 vue-tsc）；运行配置 typecheckCommand 装配四包 | 脚本形态 = 事实（E-07）。「装配四包」与配置不符：配置有 7 个过滤名（六过滤链 + host-internals），renderer 同样因包名错被跳过——宿主已修正为 `@taiji/frontend`（E-08 / E-09）。基线全绿（E-10）。耗时三个数字：配置原样链 27.31 s + host-internals 3.77 s；包名修正链 29.5 s。逐包分解：shared 1.85 s / core 3.77 s / runtime 15.42 s / ui 5.21 s / renderer 8.43 s / mobile-renderer 4.23 s / host-internals 3.77 s。任务书记「三段」，配置实际两段（一条六过滤链 + host-internals `exec tsc`）。`sources.md` 本行「装配四包」未同步（不在本次可写范围） |
-| 真机验证入口 | `.agents/skills/verify-taiji/`（剧本经 runner 驱动：`node <verify-taiji>/run.mjs` 或仓内薄壳 `e2e/chat-log/*.mjs`；直接 `node <scenario>.mjs` 是假绿——剧本只导出 meta 与 run(ctx)，直跑退出码 0 零断言〔D2 环境簇实测〕；退出码 fail=1 / degraded=0，verdict.json 落 artifactsDir）+ `select-affected-e2e` 选择受影响 case；原运行已交付 10 个 chat-log 真机场景（e2e/chat-log/ ↔ verify-taiji/scenarios/chat-log-*.mjs ↔ e2e-map 登记） | 目录、退出码主语义、verdict 落点、10 场景三向对应均为事实（E-12～E-15）。原登记「`node <scenario>.mjs`」= 虚构：直跑 exit 0、输出 0 字节（E-11），宿主已改写本行（runner 假绿修正）。补全：`--strict` 时 degraded=2，参数非法 / scenario 不存在 = 2；`select-affected-e2e` 默认 base `origin/main` 是陈旧 ref（仓库只有 `github` remote），范围核对须显式 `--base`；e2e-map CHATLOG 域实为 12 条 rule（10 条 L2.5 + 2 条 L1，第 12 条唯一 `ci.runnable: true`），10 指真机场景数 |
+| 真机验证入口 | `.agents/skills/verify-taiji/`（剧本经 runner 驱动：`node <verify-taiji>/run.mjs` 或仓内薄壳 `e2e/chat-log/*.mjs`；直接 `node <scenario>.mjs` 是假绿——剧本只导出 meta 与 run(ctx)，直跑退出码 0 零断言〔D2 环境簇实测〕；退出码 fail=1 / degraded=0，verdict.json 落 artifactsDir）+ `select-affected-e2e` 选择受影响 case；原运行已交付 10 个 chat-log 真机场景（e2e/chat-log/ ↔ .agents/skills/verify-taiji/scenarios/ 的 chat-log-* 场景实体 ↔ e2e-map 登记） | 目录、退出码主语义、verdict 落点、10 场景三向对应均为事实（E-12～E-15）。原登记「`node <scenario>.mjs`」= 虚构：直跑 exit 0、输出 0 字节（E-11），宿主已改写本行（runner 假绿修正）。补全：`--strict` 时 degraded=2，参数非法 / scenario 不存在 = 2；`select-affected-e2e` 默认 base `origin/main` 是陈旧 ref（仓库只有 `github` remote），范围核对须显式 `--base`；e2e-map CHATLOG 域实为 12 条 rule（10 条 L2.5 + 2 条 L1，第 12 条唯一 `ci.runnable: true`），10 指真机场景数 |
 | 登记清单 | `docs/testing/e2e-map.json`（校验 `node scripts/validate-e2e-map.mjs`；pre-commit `--staged` 防漏登记）、`docs/constraints.json`（`node scripts/validate-constraints.mjs`）、`docs/architecture/data-source-registry.md`、`scripts/check-session-hidden-surface.mjs`（hidden 字段登记）、`.githooks/check_platform_divergences.py`（平台分支登记）；pre-commit 全量门禁在提交时强制 | 六项全部在场且基线绿（E-20～E-26）。四登记脚本实测：`validate-e2e-map.mjs` exit 0 / 0.052 s（245 条 rule）；`validate-constraints.mjs` exit 0 / 0.047 s（168 条）；`check-session-hidden-surface.mjs` exit 0 / 0.371 s；`check_platform_divergences.py` exit 0 / 0.056 s；另 `select-affected-e2e.mjs --staged` 0.055 s、`--check` 0.175 s（117 / 245）。pre-commit 接线位置已定位，生效钩子与 HEAD 的 `install-hooks.sh` 内嵌主体逐字节一致（E-26）。两处语义精确化：`--staged` 防漏登记归属 `select-affected-e2e.mjs`（E-21）；`check-session-hidden-surface.mjs` 的职责是会话 `hidden` 字段退场 + `surface` 读取点白名单，新增代码出现名为 `hidden` / `surface` 的键或属性访问即红（E-24）。清单外三项与设计直接相关的机检：`check-pi-semantics.mjs`（新增四条登记须过门禁）、`check-chat-log-completeness.mjs`（C-state-24 的 hook）、`check-cross-process-literals.mjs`（U1 恢复写入必经）（E-31） |
 
-环境事实（root 应带上）：pi 1.0.0 三重一致（`node_modules` 包版本 = `1.0.0`；`<workspace>/.pi-binary-cache/` 含 `pi-1.0.0-darwin-arm64`；`scripts/prepare-pi-resources.sh:17` `PI_VERSION="${1:-1.0.0}"`；根 `package.json:41` 与 `packages/runtime/package.json:37` 均精确版本）（E-27）。
+环境事实（root 应带上）：pi 1.0.0 三重一致（`node_modules` 包版本 = `1.0.0`；`<workspace>/.pi-binary-cache/` 含 `pi-1.0.0-darwin-arm64`； scripts/prepare-pi-resources.sh:17 `PI_VERSION="${1:-1.0.0}"`；根 package.json:41 与 packages/runtime/package.json:37 均精确版本）（E-27）。
 
 ## 论据三分类表
 
@@ -218,7 +218,7 @@
 | 编号 | 虚构内容 | 依赖它的设计位置 | 处置 |
 |---|---|---|---|
 | V-02（接口） | stdout 帧与文件行的 `message` 对 `custom_message` 也是同一对象，可按 role + 摘要配对 | design.md 尾读器步骤 1、步骤 3「消息类行」 | 已改：配对取值规则按类分两条，`custom_message` 按 `{customType, content}` 两侧分别取值（D-01） |
-| V-08（接口） | FL-23 列出的九处都是 `navigateTree` 调用点，是否带标签待 D2 | design.md 层归属取舍「活跃路径核对」行、R-2、R-11、FL-23 | 已改：实际调用仅 `host-commands.ts:67` 一处且带标签 `taiji:revoked`，其余 11 处是注释；核对维持必做，理由改为防未来扩展（D-02、D-14） |
+| V-08（接口） | FL-23 列出的九处都是 `navigateTree` 调用点，是否带标签待 D2 | design.md 层归属取舍「活跃路径核对」行、R-2、R-11、FL-23 | 已改：实际调用仅 extensions/taiji/host-internals/src/host-commands.ts:67 一处且带标签 `taiji:revoked`，其余 11 处是注释；核对维持必做，理由改为防未来扩展（D-02、D-14） |
 | V-09（接口） | 「pi RPC 暴露的导航入口带标签」 | design.md 状态转移表「无标签树导航、其后无追加」行 | 已改：RPC 无导航命令，导航只经扩展命令上下文 `ctx.navigateTree`（`label` 可选）（D-02） |
 | V-15（接口） | 「user 的 key 经现有 `buildClientUuidMap` 得 `u-<clientUuid>`」是现有行为 | design.md 同步段 ④；api.md 命令/对账表 user 行、`ConfirmedEntry` | 已改：`Message.id = alias ?? clientUuidMap.get(entryId) ?? entryId`，映射值自带 `u-` 前缀，写明为新增写点并配单测锁前缀（D-03） |
 | V-22（接口） | `applyRecordAt` 承载记录门控与纪元分支；core 有待缺缓冲 | design.md 适用性表 ①、主干内容、派生规则节末句、FL-16；api.md 挂点表 core 投影折叠器行 | 已改：门控与纪元分支标 `applyRecord`（716-778），`applyRecordAt` 不改；删除清单去掉「待缺缓冲」（D-07） |
@@ -255,7 +255,7 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 | PR-01 | 超阈值行无法参与摘要配对，每条含图 toolResult 误报整体快照 | 已采纳：超阈值行免配对，按 role + 字节数量级与待确认队列头弱匹配，不匹配不告警不触发整体快照（D-10） |
 | PR-02 | `afterOrdinal` 对尚未确认的锚定消息无值可取 | 已采纳：锚未知时 `afterOrdinal` 取当前 W，提示记录挂到当前持久层尾部，状态转移表补行（D-11） |
 | PR-03 | leafId 取数与同步尾读之间的 await 间隙会把良性竞争误判成导航 | 已采纳：尾读在前的两段式；异步段以 `get_entries{since: 文件尾 entry id}` 返回的 `{entries, leafId}` 判定——leafId 与文件尾同链（良性竞争）不动 `pathVersion`，不同链判导航、递增 n、丢前缀页、广播新快照（D-08）。口径说明：分册 PR-03 原文「leafId 是文件尾祖先 = 良性」对应「取数在前、尾读在后」的旧次序；两段式改为尾读在后之后，良性竞争的形态是「返回 `entries` 非空、leafId 在文件尾之后」，而「`entries` 为空且 leafId 是文件尾祖先」只可能是导航到祖先节点，按判导航处理。设计正文按此写「同链 / 不同链」，未沿用「祖先」方向词，宿主如要回到原文口径改一个词即可 |
-| PR-04 | `get_entries{since}` 对未知 `since` 返回 `Entry not found`，前段失败无降级 | 已采纳：退回最后一个 pi 已确认 entry id 重试一次（复用 `trace-sync.ts:164-166` 先例），再失败 → 无 leafId 核对 + warn，下一次快照再试（D-08） |
+| PR-04 | `get_entries{since}` 对未知 `since` 返回 `Entry not found`，前段失败无降级 | 已采纳：退回最后一个 pi 已确认 entry id 重试一次（复用 packages/runtime/src/services/session/trace-sync.ts:164-166 先例），再失败 → 无 leafId 核对 + warn，下一次快照再试（D-08） |
 | PR-05 | 导航后的活跃路径没有现成选窗函数 | 已采纳：导航后走整体替换路径，窗口在 `parentId` 链上现算，不依赖 `pickWindowRange`；与「加载更早」前缀页按 pathVersion 丢弃的衔接写明（D-12） |
 | PR-06 | reattach 窗口内 `get_entries` 失败的处置未写 | 已采纳：与 PR-04 合并为同一降级出口（RPC 失败 → 不做核对 + warn）（D-08） |
 | PR-07 | 重叠重启时消费方在两个 runtime 实例间翻转 | 登记不立即做：显式不做表补行，重审触发 = F-C10「回复只来自当前实例」转红或用户报告（D-13） |
@@ -271,12 +271,12 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 
 | 簇 | 位置 | 原文（逐字） | 比对结果 |
 |---|---|---|---|
-| 接口 | `dist/core/agent-session.js:736` | `this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);` | 一致（V-01 静态链起点：公开事件同步发出） |
-| 接口 | `dist/core/session-manager.js:947-949` | `appendCustomMessageEntry(customType, content, display, details) {` / `const entry = {` / `type: "custom_message",` | 一致（I-05 / V-02：custom 消息复制进另一形状的 entry，`:947-957` 整段无 `message` 字段） |
-| 前提 | `packages/core/src/domain/chat/derive-status.ts:54` | `export const TURN_IN_FLIGHT_STATUSES: ReadonlySet<DerivedStatus> = new Set([`（`:54-58`：`'streaming'` / `'waiting'` / `'retrying'`） | 一致（FL-31 / R-3 原文） |
-| 前提 | `packages/runtime/src/services/session/trace-sync.ts:164-166` | ` * 判定 getEntries(since) 的 "Entry not found" 错误（wave:perf-w20 D6-4 fallback 触发条件）。` / ` *` / ` * pi 实测文案（2026-08-16，pi 0.84.0）：`Entry not found: <since-id>`——E 大写 not 小写` | 一致（PR-04 的 fallback 先例：注释块描述的即 `Entry not found` 判定与降级触发条件） |
+| 接口 | node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:736 | `this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);` | 一致（V-01 静态链起点：公开事件同步发出） |
+| 接口 | node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:947-949 | `appendCustomMessageEntry(customType, content, display, details) {` / `const entry = {` / `type: "custom_message",` | 一致（I-05 / V-02：custom 消息复制进另一形状的 entry，`:947-957` 整段无 `message` 字段） |
+| 前提 | packages/core/src/domain/chat/derive-status.ts:54 | `export const TURN_IN_FLIGHT_STATUSES: ReadonlySet<DerivedStatus> = new Set([`（`:54-58`：`'streaming'` / `'waiting'` / `'retrying'`） | 一致（FL-31 / R-3 原文） |
+| 前提 | packages/runtime/src/services/session/trace-sync.ts:164-166 | ` * 判定 getEntries(since) 的 "Entry not found" 错误（wave:perf-w20 D6-4 fallback 触发条件）。` / ` *` / ` * pi 实测文案（2026-08-16，pi 0.84.0）：`Entry not found: <since-id>`——E 大写 not 小写` | 一致（PR-04 的 fallback 先例：注释块描述的即 `Entry not found` 判定与降级触发条件） |
 
-附带核对：`packages/core/probes/chat-log/static-scan.mjs:259` 与 `:300` 两行原文与 I-41 一致；`dist/core/session-manager.d.ts:128` 的 `SessionEntry` 联合为 11 个成员（`SessionMessageEntry` / `ThinkingLevelChangeEntry` / `ModelChangeEntry` / `UsageEntry` / `CompactionEntry` / `BranchSummaryEntry` / `CustomEntry` / `CustomMessageEntry` / `ContextEditEntry` / `LabelEntry` / `SessionInfoEntry`），加文件首行 `type:"session"` header 共 12 种 type 字面量——与 I-07「12 种」、V-41「联合 11 种加 header 共 12」口径一致；`api.md`「entry 类型登记」表按此登记。
+附带核对：packages/core/probes/chat-log/static-scan.mjs:259 与 `:300` 两行原文与 I-41 一致； node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts:128 的 `SessionEntry` 联合为 11 个成员（`SessionMessageEntry` / `ThinkingLevelChangeEntry` / `ModelChangeEntry` / `UsageEntry` / `CompactionEntry` / `BranchSummaryEntry` / `CustomEntry` / `CustomMessageEntry` / `ContextEditEntry` / `LabelEntry` / `SessionInfoEntry`），加文件首行 `type:"session"` header 共 12 种 type 字面量——与 I-07「12 种」、V-41「联合 11 种加 header 共 12」口径一致；`api.md`「entry 类型登记」表按此登记。
 
 ## §7 与基线 / 原运行的冲突清单
 
@@ -284,15 +284,15 @@ INF-01～INF-10（接口簇）与 PR-01～PR-10（前提簇）全量。「处置
 
 | 编号 | 冲突对象 | 一方写法 | 核实结果 | 处置（本文定稿） |
 |---|---|---|---|---|
-| C-01 | `baseline/filelog-first-principles.md:256` | 「对话流可显示内容对账表 31 行」 | 原运行 `docs/chat-log/api.md` 第 102～133 行为 32 个数据行（V-17） | 全文口径统一 32（design.md R-12、api.md 对账表引言，D-15）；基线该处待修剪环节改 32 |
-| C-02 | `design.md:247` | 「pi RPC 暴露的导航入口带标签」 | RPC 无导航命令（V-09） | 改为「pi RPC 无导航命令；导航只经扩展命令上下文，`label` 可选」（D-02） |
-| C-03 | `design.md:74`、FL-23 | 九处「`navigateTree` 调用点」 | 实际调用点仅 `host-commands.ts:67` 一处，带标签；其余为注释（V-08） | 改写调用点清单；无标签导航在当前树不可达（D-02、D-14） |
-| C-04 | `design.md:165`（FL-10） | stdout 帧与文件行「同一 message 对象」对 custom_message 也成立 | custom_message 文件行无 `message` 字段（V-02） | custom 类改按 `{customType, content}` 取摘要（D-01） |
-| C-05 | `design.md:28`、`:288`、`:300`、`:367` | 「删除 `session-log/` 全部」 | `delta-batch-bus.ts:12` 值引用 `session-log/config.js`；`InflightTracker` 在 `session-log.ts:172`（V-36、V-44） | 删除清单改「拆解退役」：两个交互层居民先迁出再删日志核心，落点 `services/session/event-interpreter-inflight-tracker.ts` 与 `services/message-bus/delta-batch-config.ts`（D-04） |
-| C-06 | `design.md:288`、FL-16 | 删除「待缺缓冲」 | 该缓冲已删除（`store-types.ts:51`）；记录门控在 `applyRecord`（V-22） | 删除清单去掉该项；改写对象改 `applyRecord`（D-07） |
-| C-07 | `design.md:180`、`api.md:106` | 「经现有 `buildClientUuidMap` 得 `u-<clientUuid>`」 | 现有映射只回填 `content`，不改 `Message.id`；映射值已带 `u-` 前缀（V-15） | 写明为新增写点，且不再加前缀（D-03） |
-| C-08 | `api.md:44`、`design.md:171` | 非消息类行含「bash_execution」 | 无此 entry 类型；形态为 `message` + `role:"bashExecution"`（V-41） | 改写清单；该类行走直接确认、不进配对（D-05、D-18） |
-| C-09 | `api.md:25` | `notice.append` reply `{ key, afterOrdinal }` | 现状 reply 含 `sessionId`、`seq`、`epoch`；现状要求日志已建立（V-42） | reply 补回 `sessionId`；写明前置条件的新形态（D-06、D-16） |
+| C-01 | docs/chat-log-filelog/baseline/filelog-first-principles.md:256 | 「对话流可显示内容对账表 31 行」 | 原运行 `docs/chat-log/api.md` 第 102～133 行为 32 个数据行（V-17） | 全文口径统一 32（design.md R-12、api.md 对账表引言，D-15）；基线该处待修剪环节改 32 |
+| C-02 | design.md:247 | 「pi RPC 暴露的导航入口带标签」 | RPC 无导航命令（V-09） | 改为「pi RPC 无导航命令；导航只经扩展命令上下文，`label` 可选」（D-02） |
+| C-03 | design.md:74、FL-23 | 九处「`navigateTree` 调用点」 | 实际调用点仅 extensions/taiji/host-internals/src/host-commands.ts:67 一处，带标签；其余为注释（V-08） | 改写调用点清单；无标签导航在当前树不可达（D-02、D-14） |
+| C-04 | design.md:165（FL-10） | stdout 帧与文件行「同一 message 对象」对 custom_message 也成立 | custom_message 文件行无 `message` 字段（V-02） | custom 类改按 `{customType, content}` 取摘要（D-01） |
+| C-05 | design.md:28、`:288`、`:300`、`:367` | 「删除 `session-log/` 全部」 | packages/runtime/src/services/message-bus/delta-batch-bus.ts:12 值引用 `session-log/config.js`；`InflightTracker` 在 `session-log.ts` 第 172 行（V-36、V-44） | 删除清单改「拆解退役」：两个交互层居民先迁出再删日志核心，落点 `services/session/event-interpreter-inflight-tracker.ts` 与 `services/message-bus/delta-batch-config.ts`（D-04） |
+| C-06 | design.md:288、FL-16 | 删除「待缺缓冲」 | 该缓冲已删除（见 packages/core/src/domain/chat/store-types.ts:51）；记录门控在 `applyRecord`（V-22） | 删除清单去掉该项；改写对象改 `applyRecord`（D-07） |
+| C-07 | design.md:180、 api.md:106 | 「经现有 `buildClientUuidMap` 得 `u-<clientUuid>`」 | 现有映射只回填 `content`，不改 `Message.id`；映射值已带 `u-` 前缀（V-15） | 写明为新增写点，且不再加前缀（D-03） |
+| C-08 | api.md:44、 design.md:171 | 非消息类行含「bash_execution」 | 无此 entry 类型；形态为 `message` + `role:"bashExecution"`（V-41） | 改写清单；该类行走直接确认、不进配对（D-05、D-18） |
+| C-09 | api.md:25 | `notice.append` reply `{ key, afterOrdinal }` | 现状 reply 含 `sessionId`、`seq`、`epoch`；现状要求日志已建立（V-42） | reply 补回 `sessionId`；写明前置条件的新形态（D-06、D-16） |
 
 ### §7.2 前提簇 R-12
 

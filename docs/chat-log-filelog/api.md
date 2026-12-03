@@ -23,7 +23,7 @@
 | `session.logDump`（复用，语义变更） | C → R | `{ sessionId, sinceOrdinal? }` | `{ sessionId, watermark, pathVersion, leafEntryId, cursor: number, confirms: ConfirmedEntry[], pending: Message[], aliases: { entryId, key }[], notices: NoticeRecord[], fileChanges: FileChangeRecord[] }` | 导出尾读器状态：游标字节偏移、确认序列（序号 > sinceOrdinal 的文件物理行全集，含非活跃分支）、待确认消息、键别名表、提示记录与变更集记录（与 `session.history` reply 同字段同语义；导出原始内存状态，不经快照段字节预算裁剪）。请求会话不在场（未知 id / 已销毁）→ 错误 reply（`sendError` 形态，错误码 `session_not_found`，details `{ sessionId }`），与 `session.history` 同一道在场判定（[prune A1-3]）。文件读失败 → 错误 reply（错误码 `session_log_unreadable`，文案含下一步恢复动作，[prune RV-9/RV-14]），绝不回成功空 confirms。供 F-R1「确认序列 ≡ 文件行」对照与 F-T1 诊断；只读，正文原样（调用方负责脱敏）。超阈值行遵守 `ConfirmedEntry` 契约，省略 `entry` |
 | `body.subscribe`（沿用） | C → R | `{ sessionId, key, contentIndex }` | `{ sessionId, key, contentIndex, type, from: 0, text, closed }` | 按需拉取某块正文；reply 带 `sessionId`（对齐出站约束）并为 `from:0` 全量体，此后该连接的 `message.delta_batch` 携带该块 delta；`closed=true` = 块已闭合或所属消息已定稿（ADR-0205 偏差 ③） |
 | `client.ack`（沿用，无 reply） | C → R | `{ sessionId, watermark: number }` | — | 消费方每应用一批推进水位的 seq 帧回报一次。**watermark 取值源 = `SubscriptionState.lastSeenSeq`（总线 seq，传输簿记，与文件序号无关）**。runtime 出站层据此判定消费方滞后并合并同块 delta：上一条批产生时的 record seq 位置 > 已回水位即扣留；被扣留的批可能晚于其后同拍发布的记录出站，正确性由确认权威体 + 消费方偏移门保证（ADR-0206 偏差 ②）。连接未订阅的会话 / 未知或已销毁会话的 ack → warn + 忽略，不在合并器建滞后簿记（[prune A2-2]；簿记只在会话在册订阅上维护，会话清场时回收） |
-| `notice.append`（沿用，前置条件改写） | C → R | `{ sessionId, kind: 'mobile-action', text, details? }` | `{ sessionId, key, afterOrdinal }` | 移动壳动作通知 → runtime 产 `notice` 记录并发布；只允许 `mobile-action` 一种 kind。**前置条件**：会话尾读状态已建立（runtime 已持有该会话的尾读游标与尾序号）；不满足 → 拒绝，错误 reply（`sendError` 形态，错误码沿用现行 `NOTICE_APPEND_LOG_UNAVAILABLE`，`session-message-handler.ts:1361`）。reply 带 `sessionId`（对齐「所有 runtime → 前端消息带 `sessionId`」出站约束，接口簇 V-42）；`afterOrdinal` 取当前水位（锚定兜底规则同 `NoticeRecord`） |
+| `notice.append`（沿用，前置条件改写） | C → R | `{ sessionId, kind: 'mobile-action', text, details? }` | `{ sessionId, key, afterOrdinal }` | 移动壳动作通知 → runtime 产 `notice` 记录并发布；只允许 `mobile-action` 一种 kind。**前置条件**：会话尾读状态已建立（runtime 已持有该会话的尾读游标与尾序号）；不满足 → 拒绝，错误 reply（`sendError` 形态，错误码沿用现行 `NOTICE_APPEND_LOG_UNAVAILABLE`：packages/runtime/src/transport/session-message-handler.ts:1361）。reply 带 `sessionId`（对齐「所有 runtime → 前端消息带 `sessionId`」出站约束，接口簇 V-42）；`afterOrdinal` 取当前水位（锚定兜底规则同 `NoticeRecord`） |
 
 共享类型（建议新增，`packages/shared/src/protocol.ts`）：
 
@@ -33,22 +33,22 @@
 
 ### entry 类型登记（pi 会话文件 12 种 type，确认路径按此对账）
 
-口径 = `node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts:128` 的 `SessionEntry` 联合 11 种，加文件首行 `type:"session"` 的 header 共 12 种 type 字面量；没有 `bash_execution` 这个 entry 类型（接口簇 I-07 / V-41）。F-R2 ① 的三方对账（pi 落盘类型 ↔ reducer case ↔ 确认路径）以本表为设计侧底稿。
+口径 = node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts:128 的 `SessionEntry` 联合 11 种，加文件首行 `type:"session"` 的 header 共 12 种 type 字面量；没有 `bash_execution` 这个 entry 类型（接口簇 I-07 / V-41）。F-R2 ① 的三方对账（pi 落盘类型 ↔ reducer case ↔ 确认路径）以本表为设计侧底稿。
 
 | type | 形态要点（`session-manager.d.ts` 各接口） | 尾读确认路径 | 配对 |
 |---|---|---|---|
-| `session` | 文件首行 header（`session-manager.js:697-704`），`id` = 会话 id；`getEntries()` 把它过滤掉（`:1108`） | 不进尾读序号（首行除外）；`id` 作日志身份；尾行是 header 时不传 `get_entries.since` | 不配对 |
-| `message` | `{ type, id, parentId, timestamp, message }`；`message.role` 含 user / assistant / toolResult / system / bashExecution | user / assistant / toolResult 行配对后带 `key`；`role:"bashExecution"` 行（pi 静默追加，不发 `message_end`，`agent-session.js:3102` / `:3130`）与 `role:"system"` 行（同静默追加面，无 live `message_end` 常态）不进配对、不进未配对缓冲，尾读器直接发 `message.entry_appended{ordinal, entryId, entry}` | user / assistant / toolResult 按 role + 摘要配对（配对谓词词表 `PendingRole` 含 system）；bashExecution / system 不配对 |
-| `custom_message` | `{ type, customType, content, display, details?, id, parentId, timestamp }`——无 `message` 字段、无 `role`（`session-manager.js:947-957`） | 有 live 对应（`message_end` role `custom`）时配对；无 live 对应时直接发 `message.entry_appended` | 按 `customType` + `{customType, content}` 摘要配对 |
-| `custom` | `{ type, customType, data?, id, parentId, timestamp }`（含 U1 恢复后的 `taiji.client-msg-id` 映射行） | 直接发 `message.entry_appended{ordinal, entryId, entry}`；reducer no-op（`apply-entry.ts:775`） | 不配对；`parentId` 断链判定把它算作链环 |
+| `session` | 文件首行 header（见 node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:697-704），`id` = 会话 id；`getEntries()` 把它过滤掉（`:1108`） | 不进尾读序号（首行除外）；`id` 作日志身份；尾行是 header 时不传 `get_entries.since` | 不配对 |
+| `message` | `{ type, id, parentId, timestamp, message }`；`message.role` 含 user / assistant / toolResult / system / bashExecution | user / assistant / toolResult 行配对后带 `key`；`role:"bashExecution"` 行（pi 静默追加，不发 `message_end`：node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js:3102 / `:3130`）与 `role:"system"` 行（同静默追加面，无 live `message_end` 常态）不进配对、不进未配对缓冲，尾读器直接发 `message.entry_appended{ordinal, entryId, entry}` | user / assistant / toolResult 按 role + 摘要配对（配对谓词词表 `PendingRole` 含 system）；bashExecution / system 不配对 |
+| `custom_message` | `{ type, customType, content, display, details?, id, parentId, timestamp }`——无 `message` 字段、无 `role`（见 node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:947-957） | 有 live 对应（`message_end` role `custom`）时配对；无 live 对应时直接发 `message.entry_appended` | 按 `customType` + `{customType, content}` 摘要配对 |
+| `custom` | `{ type, customType, data?, id, parentId, timestamp }`（含 U1 恢复后的 `taiji.client-msg-id` 映射行） | 直接发 `message.entry_appended{ordinal, entryId, entry}`；reducer no-op（见 packages/core/src/domain/chat/apply-entry.ts:775） | 不配对；`parentId` 断链判定把它算作链环 |
 | `compaction` | `{ summary, firstKeptEntryId, tokensBefore, details?, usage?, fromHook?, systemMessage? }`（实测 188～233 KB，阈值以下全文） | 直接发 `message.entry_appended` | 不配对 |
-| `label` | `{ targetId, label }`，`parentId` = 导航后的叶子（`session-manager.js:1038-1046`） | 直接发 `message.entry_appended`；其到达即断链检测的触发点 | 不配对 |
+| `label` | `{ targetId, label }`，`parentId` = 导航后的叶子（见 node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:1038-1046） | 直接发 `message.entry_appended`；其到达即断链检测的触发点 | 不配对 |
 | `model_change` | `{ provider, modelId }`（含 `_recordSelection` 路径） | 直接发 `message.entry_appended` | 不配对 |
 | `thinking_level_change` | `{ thinkingLevel }` | 直接发 `message.entry_appended` | 不配对 |
 | `session_info` | `{ name? }` | 直接发 `message.entry_appended`；reducer no-op | 不配对 |
 | `context_edit` | `{ targetId, replacement }` | 直接发 `message.entry_appended`；reducer no-op | 不配对 |
 | `branch_summary` | `{ fromId, summary, details?, usage?, fromHook? }` | 直接发 `message.entry_appended` | 不配对 |
-| `usage` | `{ kind, provider, model, usage, note? }`（`appendUsage`，`session-manager.js:864-878`；D1 清单漏列，接口簇 V-46） | 直接发 `message.entry_appended` | 不配对 |
+| `usage` | `{ kind, provider, model, usage, note? }`（`appendUsage`：node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:864-878；D1 清单漏列，接口簇 V-46） | 直接发 `message.entry_appended` | 不配对 |
 
 任一 type 的单行字节数超过 `TAIL_READ_INLINE_MAX_BYTES` 时，确认帧退化为 `{ordinal, entryId, type}`（无 `entry`）。
 
@@ -66,7 +66,7 @@
 | 新增 | `message.entry_appended` | `{ sessionId, ordinal, entryId, type?, key?, entry? }` = 一条确认，两种形态。**正常（单行字节数 ≤ `TAIL_READ_INLINE_MAX_BYTES`，256 KB）带 `entry`**：用于非消息类行（custom / custom_message 无 live 对应 / compaction / label / model_change / thinking_level_change / session_info / context_edit / branch_summary / usage）、`message.role:"bashExecution"` 行、晚到的待确认行（带 `key`，消费方按 key 把待确认层同一条移入持久层）。**超阈值（> 256 KB）只带 `{sessionId, ordinal, entryId, type}`**，`entry` 省略、不进 `JSON.parse`；正文不单开读取 RPC——图片经既有 attachment / image-cache 通道可得，文本随所属 turn 窗口读（`cursor` 翻页）可得（design.md 显式不做表）；超阈值行与 `message_end` 弱匹配命中时另带 `key`。`entry` 的形态按「entry 类型登记」表：`custom_message` 行是 `{ type, customType, content, display, details, id, parentId, timestamp }`，没有 `message` 字段；`custom` 行是 `{ type, customType, data, id, parentId, timestamp }` |
 | 新增 | `session.snapshot` | 载荷 = `session.history` reply。runtime 检测到路径变更（断链 / 异步段 leafId 与文件尾不同链，此时快照按 leafId 回溯的活跃路径重新装配、窗口在 `parentId` 链上现算）、文件改写、配对失败时主动推送；消费方按规则 1 接受并整体替换，与在途 reply 的到达次序无关（规则 1 的 n 比较保证两次序终态相同） |
 | 退役 | `message.bind`、`message.epoch` | 身份不再需要绑定；路径变化由 `pathVersion` 承载，不存在独立翻转记录 |
-| 退役（对话投影职责） | `message.modelSwitch`、`message.compactionSummary`、`message.customStart`、`message.bashResult` 及 pi 自身 `entry_appended` 事件的 chat 记录职责 | 这些行统一由确认的 entry 经 `applyEntry` 承载，与重放同一路径。D2 已核产点与消费点（接口簇 V-32；前提簇 FL-24）：`bashResult` 与 `customStart` 已走 `applyEntryFrame`，退役只是去掉中间步；`modelSwitch` / `compactionSummary` 有独立 effect，退役前须确认 `model_change` / `compaction` entry 经 `applyEntry` 产出同一 Message（`apply-entry.ts:762-766` 有 case），逐帧对照归 filelog-retire 枝起点（INF-09）；其它域（plan 等）的失效信号职责不变 |
+| 退役（对话投影职责） | `message.modelSwitch`、`message.compactionSummary`、`message.customStart`、`message.bashResult` 及 pi 自身 `entry_appended` 事件的 chat 记录职责 | 这些行统一由确认的 entry 经 `applyEntry` 承载，与重放同一路径。D2 已核产点与消费点（接口簇 V-32；前提簇 FL-24）：`bashResult` 与 `customStart` 已走 `applyEntryFrame`，退役只是去掉中间步；`modelSwitch` / `compactionSummary` 有独立 effect，退役前须确认 `model_change` / `compaction` entry 经 `applyEntry` 产出同一 Message（见 packages/core/src/domain/chat/apply-entry.ts:762-766 有 case），逐帧对照归 filelog-retire 枝起点（INF-09）；其它域（plan 等）的失效信号职责不变 |
 
 ### Client → Runtime 的出站约束
 
@@ -97,9 +97,9 @@
 
 ### pi 会话文件：新增字段 = 无
 
-- runtime 对会话文件零写点（C-data-12 边界沿用，F-S1 静态扫描）。唯一写方 = pi 进程（`session-manager.js:812` `appendFileSync`，亲核）。
+- runtime 对会话文件零写点（C-data-12 边界沿用，F-S1 静态扫描）。唯一写方 = pi 进程（见 node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js:812 `appendFileSync`，亲核）。
 - `message.taijiMsgId` / `message.taijiEntryId` 的写入侧退役（`identity-bind.ts` 删除）。开发数据目录中存量字段读侧忽略、不清理（design.md 未决点 U8）。
-- user 消息重载后的 key 来源按 design.md 未决点 U1 裁决（宿主 2026-12-01 采纳）：恢复 dev-0.13.8 的 `taiji.client-msg-id` custom entry 写入（相对批准基线零新增），完整形态见 design.md「U1 写入恢复的配套」。runtime 对会话文件仍零写点——该 custom entry 由 host-internals 扩展经 `pi.appendEntry` 写入；`static-scan.mjs:259` / `:300` 两项断言改为「仅允许这一条 custom entry 写入」。
+- user 消息重载后的 key 来源按 design.md 未决点 U1 裁决（宿主 2026-12-01 采纳）：恢复 dev-0.13.8 的 `taiji.client-msg-id` custom entry 写入（相对批准基线零新增），完整形态见 design.md「U1 写入恢复的配套」。runtime 对会话文件仍零写点——该 custom entry 由 host-internals 扩展经 `pi.appendEntry` 写入； packages/core/probes/chat-log/static-scan.mjs:259 / `:300` 两项断言改为「仅允许这一条 custom entry 写入」。
 - 文件被第三方改写时的行为见 design.md §6「文件改写识别」。
 
 ### runtime 进程内存状态（不落盘）
@@ -111,7 +111,7 @@
   - `fileSnapshotCache`：单槽缓存，值 = 最近一次装配的文件派生窗口 `messages`（快照 `messages` 段），键 = 文件路径 / 游标 / 尾序号 / 路径版本 / 别名与 `clientUuid` 版本 / 待确认签名 / 在途开启签名 / segments 元数据 mtime / 查询参数（`limitTurns` / `maxBytes` / `leafEntryId` / `includeOversizeBodies`）的组合键，任一成分变化即失效重算；文件快照读失败时保留上一良好值供「读失败」处置，不写入新值。仅内存，随会话常驻、尾读状态销毁时释放。
   - `unmatchedLines`：未配对行缓冲，至多 `UNMATCHED_LINE_LIMIT` = 256 行，超限 = warn + 清空缓冲 + 推送整体快照。
 - 原子性：单线程事件循环内，每拍的「翻译 → 尾读 → 配对 → 转发」在同一同步段；快照装配两段式——同步段（尾读 → 文件尾为叶 → 选窗 → 附四段 → reply）无 await，leafId 核对的 `get_entries{since}` 在其后的异步段。
-- 损坏 / 漂移行为：畸形行 → warn + 游标停在该行之前（下一拍重试，无定时器）；同一坏行连续 `MALFORMED_SKIP_STRIKES`（= 2，代码常量）拍未恢复 → 有界跳过（游标越过坏行序号位，该序号不产确认帧）+ warn + 推送 `session.snapshot`，防止持久坏行把尾读永久卡死；文件改写 → 游标重置 + `pathVersion.n` 递增 + 推送快照；配对失败 → warn + 推送快照；异步段 `get_entries` 返回 `Entry not found` → 退回最后一个 pi 已确认 entry id 重试一次（`trace-sync.ts:164-166` 判定先例），再失败或 RPC 失败 → 不做 leafId 核对 + warn，下一次快照再试。不做任何自动修复或轮询对账（ADR-0122 ⑦）。
+- 损坏 / 漂移行为：畸形行 → warn + 游标停在该行之前（下一拍重试，无定时器）；同一坏行连续 `MALFORMED_SKIP_STRIKES`（= 2，代码常量）拍未恢复 → 有界跳过（游标越过坏行序号位，该序号不产确认帧）+ warn + 推送 `session.snapshot`，防止持久坏行把尾读永久卡死；文件改写 → 游标重置 + `pathVersion.n` 递增 + 推送快照；配对失败 → warn + 推送快照；异步段 `get_entries` 返回 `Entry not found` → 退回最后一个 pi 已确认 entry id 重试一次（见 packages/runtime/src/services/session/trace-sync.ts:164-166 判定先例），再失败或 RPC 失败 → 不做 leafId 核对 + warn，下一次快照再试。不做任何自动修复或轮询对账（ADR-0122 ⑦）。
 - 持久化：pi 会话文件是唯一持久化。runtime 重启后游标从文件长度重新得到，无种子步骤。
 
 ### 消费方状态（core，per-session，随分区销毁）
@@ -126,7 +126,7 @@
 
 ## 对话流可显示内容对账表
 
-枚举基线 = 原运行 `../chat-log/api.md` 第 102～133 行（32 个数据行；D2 接口簇 V-17 已对账：该区间无表头、无分隔行，`awk` 计数 32，派发口径「31 行」与基线第 256 行「31 行」为误计，全文口径统一 32）。每行从原四选一归类改归到新载体，载体五选一：**持久层**（确认的 entry 经 `applyEntry`）/ **在途段**（runtime 最后一值 + 提示帧）/ **提示记录**（runtime append-only 记录）/ **状态主题**（last-value，经 stateSnapshot）/ **UI 本地态**（显式登记，不进协议）。机检 = `scripts/check-chat-log-completeness.mjs --display-surface`（F-R2）；新增显示内容先在此登记再写代码。「来源」列的行号 D2 三簇均未覆盖，归 filelog-retire 枝 F-R2 机检落地时核对。
+枚举基线 = 原运行 `../chat-log/api.md` 第 102～133 行（32 个数据行；D2 接口簇 V-17 已对账：该区间无表头、无分隔行，`awk` 计数 32，派发口径「31 行」与基线第 256 行「31 行」为误计，全文口径统一 32）。每行从原四选一归类改归到新载体，载体五选一：**持久层**（确认的 entry 经 `applyEntry`）/ **在途段**（runtime 最后一值 + 提示帧）/ **提示记录**（runtime append-only 记录）/ **状态主题**（last-value，经 stateSnapshot）/ **UI 本地态**（显式登记，不进协议）。机检 = scripts/check-chat-log-completeness.mjs --display-surface（F-R2）；新增显示内容先在此登记再写代码。「来源」列的行号 D2 三簇均未覆盖，归 filelog-retire 枝 F-R2 机检落地时核对。
 
 | 内容 | 来源 | 新载体 | 快照与重同步后是否可得 | 覆盖 case |
 |---|---|---|---|---|
@@ -171,13 +171,13 @@
 |---|---|---|---|
 | 每拍尾读 | `packages/runtime/src/infra/pi/event-adapter.ts` `DISPATCHER` 出口与 `packages/runtime/src/services/session/event-interpreter.ts` 每拍入口（新增调用点；与 `delta_batch` 同拍） | 翻译完该拍全部事件后、转发前调用尾读器；只产出确认与在途更新，不折叠投影 | 读失败 / 半行 → warn + 游标不前进（单一降级出口，下一拍由下一个 pi 事件重试）；畸形行 → warn + 游标停坏行前重试，同一坏行连续 `MALFORMED_SKIP_STRIKES`（2）拍未恢复 → 有界跳过（越过坏行序号位，不产确认帧）+ 推送 `session.snapshot` |
 | 确认配对 | 尾读器（建议新增 `packages/runtime/src/services/session/tail-reader.ts`） | 待确认队列 × 新增行配对，谓词按类分两条：四 role 行比对 role + 摘要（按文件行 `.message` 取），`custom_message` 行比对 `customType` + `{customType, content}` 摘要（文件行无 `message` 字段）；维护键别名表；文件领先进未配对缓冲；`message.role:"bashExecution"` 行与超阈值行不参与摘要配对（超阈值行只按 role + 字节数量级与队头弱匹配） | 配对失败 / 缓冲超限 → warn + 推送 `session.snapshot`，不猜；超阈值弱匹配不命中 → 不告警、不推快照 |
-| 快照装配 | `packages/runtime/src/transport/session-message-handler.ts:885`（`handleSessionHistory`）、`handleSessionSubscribe`、推送入口三处共用一个装配函数 | 两段式。同步段（无 await）：尾读 → 活跃路径（文件尾为叶）→ 选窗 → 折叠 → 附四段 → reply。选窗 = 全文件读 `readTailFileEntries` + `selectWindowEntries` 按 `limitTurns` / `maxBytes` 切窗（`tail-reader-snapshot.ts`，文件派生窗口单槽缓存）；`cursor` 前缀翻页段走 HistoryReader 的 `pickWindowRange`（文件直读 + turn 索引，既有路径不变）；导航重建的窗口在 `parentId` 链上现算。异步段（仅活跃 session）：`await get_entries{since: 文件尾 entry id}` 取 leafId 核对 | 文件不存在（首条消息前）→ 空快照 + 在途段，不报错；非活跃 session 不调 pi；异步段失败走单一降级出口（见下两行） |
+| 快照装配 | packages/runtime/src/transport/session-message-handler.ts:885（`handleSessionHistory`）、`handleSessionSubscribe`、推送入口三处共用一个装配函数 | 两段式。同步段（无 await）：尾读 → 活跃路径（文件尾为叶）→ 选窗 → 折叠 → 附四段 → reply。选窗 = 全文件读 `readTailFileEntries` + `selectWindowEntries` 按 `limitTurns` / `maxBytes` 切窗（`tail-reader-snapshot.ts`，文件派生窗口单槽缓存）；`cursor` 前缀翻页段走 HistoryReader 的 `pickWindowRange`（文件直读 + turn 索引，既有路径不变）；导航重建的窗口在 `parentId` 链上现算。异步段（仅活跃 session）：`await get_entries{since: 文件尾 entry id}` 取 leafId 核对 | 文件不存在（首条消息前）→ 空快照 + 在途段，不报错；非活跃 session 不调 pi；异步段失败走单一降级出口（见下两行） |
 | 活跃路径核对 | 快照装配异步段 + 尾读断链检测 | leafId 与文件尾同在一条 `parentId` 链上（良性竞争）→ 不动 `pathVersion`；leafId 与文件尾不同链（`entries` 为空而 leafId ≠ 文件尾，或返回条目断链）→ 判导航：`pathVersion.n` 递增、按 leafId 回溯重新装配（窗口在 `parentId` 链上现算，不调用 `pickWindowRange`）、广播 `session.snapshot`，消费方接受时丢弃已加载前缀页；尾读：新行 `parentId` ≠ 尾 entry id（`custom` 行算链环）→ `pathVersion.n` 递增、先推快照再发确认；快照装配回溯活跃路径遇 `parentId` 悬空断链（历史行就地改 id）→ 「active-path chain break」warn + `pathVersion.n` 递增 + 按新 `pathVersion` 重装配，同一断链签名只处置一次；文件链恢复连续（装配无断链）即清签名簿，同一断点再次断裂重新处置（[prune B5-3/RV-6]） | `Entry not found` → 退回处理链登记的最后一个 pi 已确认 entry id 重试一次；不在册时沿文件链向上找 pi 认识的锚（有界 8 跳），pi 叶子落在文件链上 = 文件领先（良性，不判导航）[prune A3-2]；再失败或 RPC 失败（reattach 窗口）→ 不做核对、保持同步段快照 + warn，下一次快照再试；尾行是 header → 不传 `since` |
 | 文件改写识别 | 尾读器 + 快照装配 | 长度小于游标 / 首行 entry id ≠ 日志身份 → 游标置 0、全量重读、`pathVersion.n` 递增、推送快照 | — |
 | 提示记录发布点 | 沿用现行九个 notice 生产点、`turn_complete`、`file_changes`、`bash_start` / `bash_aborted`、`notice.append` RPC | 帧去 `seq` / `epoch`；`notice` 增 `afterOrdinal`（锚定消息未确认时取当前水位）；append-only | 构造失败 → warn + 丢弃该条（单一降级出口）；`notice.append` 前置不满足 → 拒绝 + 错误 reply |
 | transport 出站批与合并 | `packages/runtime/src/transport/session-message-handler.ts` 发送层（现行，不改） | 每 event-loop 拍合批；`flushBefore` 保证确认帧的出站决策不晚于同拍提示帧；按 `client.ack` 滞后合并同块 delta | 队列异常 → 退化为逐帧直发（不丢确认，提示可丢） |
-| core 入站 | `packages/core/src/coordination/route-inbound.ts:225`（`applySeqGap`）、`packages/core/src/coordination/subscription-state.ts:257`（`evalSeqGap`）、`:357`（`subscribeSession`） | 对话事实不再有缺口判定（文件只增）；总线 seq 缺口判定只剩非对话 stream 主题职责；`subscribeSession` 携带 `fromOrdinal = W` | — |
-| core 投影折叠器 | `packages/core/src/domain/chat/store.ts:1427`（`applySnapshotTo`）、`:1473`（`applyRecord`）、`:1396`（`applyFileLogRecord`） | 六条派生规则（design.md §4）；`applyRecord` 是帧应用唯一入口（filelog 分区分派 `applyFileLogRecord`：确认进持久层、提示帧进记录层、提示帧白名单放行 legacy effects；非 filelog 分区照 legacy effects 直派发），`applySnapshotTo` 重写快照五规则（整体替换 + 删除锚拼接）；开发模式「持久层每序号至多一条」断言 | 表外转移按 design.md §4 三类处置 |
+| core 入站 | packages/core/src/coordination/route-inbound.ts:225（`applySeqGap`）、 packages/core/src/coordination/subscription-state.ts:257（`evalSeqGap`）、`:357`（`subscribeSession`） | 对话事实不再有缺口判定（文件只增）；总线 seq 缺口判定只剩非对话 stream 主题职责；`subscribeSession` 携带 `fromOrdinal = W` | — |
+| core 投影折叠器 | packages/core/src/domain/chat/store.ts:1427（`applySnapshotTo`）、`:1473`（`applyRecord`）、`:1396`（`applyFileLogRecord`） | 六条派生规则（design.md §4）；`applyRecord` 是帧应用唯一入口（filelog 分区分派 `applyFileLogRecord`：确认进持久层、提示帧进记录层、提示帧白名单放行 legacy effects；非 filelog 分区照 legacy effects 直派发），`applySnapshotTo` 重写快照五规则（整体替换 + 删除锚拼接）；开发模式「持久层每序号至多一条」断言 | 表外转移按 design.md §4 三类处置 |
 | 两壳与 btw 入口 | 桌面 `packages/renderer/src/composables/features/sidebar/useSidebar.ts`（`registerAuxiliaryRefresh`）；mobile `packages/mobile-renderer/src/App.vue` connected watch 经 `shell/app-runtime.ts`；btw `packages/renderer/src/stores/btw-replay.ts` | 三条入口只调用 `session.history` + `session.subscribe(fromOrdinal=W)`；适配层对快照 reply 单对象透传（不再逐段转发）；btw 头注改为文件即日志语义 | 失败 → warn，下次时机重试（现状） |
 | 重同步诊断记录 | 现行调用点（切入链步 9 / `refreshHistory` / 撤回后刷新 / 回放）→ runtime 日志 | 字段定死：callsite、sessionId、watermark、pathVersion、leafEntryId、确认数、在途数、提示数；不记正文 | 写失败不影响主链 |
 | pi 语义登记 | `docs/pi-semantics.json` + 探针（`guard.test` 路径） | 四条语义各配探针；`scripts/check-pi-semantics.mjs` 四包版本一致门禁 | 检查红 = pi 升级未重验，按 C-proc-08 处置 |
