@@ -6757,6 +6757,26 @@
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。基线 = 当前分支与父分支（main / dev-X.Y.Z）中 merge-base 最新者，纯本地事实、不依赖 push；影响面 = 变更文件所属包 + 一跳依赖方。硬预算 30s：到点杀全部子进程并 exit 1，禁止调大预算换绿灯。--list 为结构自检（发现 workspace 包 + 解析基线），真实运行按影响包执行。"
+    },
+    {
+      "id": "E2E-INTEG-80",
+      "summary": "registry 终态 LRU 逐出回归（TAIJI_TEST_INTEGRATION 门控；真实文件锁 RMW 链慢用例豁免登记）",
+      "scope": [
+        "extensions/universal/base-tool-enhance/src/__tests__/registry.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "extensions/universal/base-tool-enhance/src/__tests__/registry.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-base-tool-enhance exec vitest run src/__tests__/registry.test.ts（domain 档：TAIJI_TEST_DOMAIN=base-tool-enhance 同前缀）",
+      "owner": "extensions/universal/base-tool-enhance",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-79 登记形态）：LRU 逐出语义需真实文件锁 RMW 链（55 次锁内读改写全真，mock 会绕过被测语义），孤跑 3.15s 超 2s 慢用例判据且成本随宿主负载波动——语义同 E2E-INTEG-79 先例（非用例本身慢，真 IO 水位），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。[2026-12-03 subagent-bash-bg delivery-gate] 随 delivery-gate 枝慢用例本地门禁处置表落地（确定性同步化/缩数据量不适用：LRU cap 50 需 >50 条真实写入方能证明逐出）。"
     }
   ]
 }
