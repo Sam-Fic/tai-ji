@@ -36,6 +36,7 @@ import type {
 	ExtensionContext,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
+import { setActiveBackgroundTaskQuery } from "@zhushanwen/extension-protocol";
 import { bindDeliveryPort, createPiDeliveryPortHost, dispatchResumeReconcile } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
@@ -49,6 +50,7 @@ import { installProcessExitGuard } from "./background/process-exit-guard.ts";
 import { reconcilePendingEntries } from "./background/pending-reconcile.ts";
 import { resolveTaijiDataDir } from "./background/registry.ts";
 import { setOnTaskExit } from "./background/exit-collector.ts";
+import { countActiveTasks, getActiveTasks } from "./background/task-store.ts";
 import { setupToolErrorAudit } from "./tool-error-audit.ts";
 import { registerUserBashInterceptor } from "./user-bash-interceptor.ts";
 
@@ -70,6 +72,18 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	pi.registerTool(createBashKillToolDefinition());
 	// 进程级收殓（D12）：只认 process 信号/退出，绝不在 session_shutdown / dispose 路径
 	installProcessExitGuard();
+	// 活跃后台任务查询槽（G3 交付门禁数据源，subagent-bash-bg delivery-gate）：本进程
+	// 单例任务表的活跃条目（running/killing）以只读摘要投影挂进程级槽（契约 =
+	// @zhushanwen/extension-protocol/background-task-query-slot，跨 extension 无依赖边，
+	// 槽先例 = pi-delivery-port）。消费方 structured-output 在 workflow 交付前经槽查询
+	// 本进程是否仍有活跃任务（有则拒绝交付并指引 bash_output/bash_kill 收敛）。只读
+	// 契约：本处只挂查询闭包，不新开任何写路径；重复 load（session 替换）同槽覆盖，
+	// 幂等——事实源模块级单例表本就跨 session 替换存活，重挂仅刷新闭包指向。
+	setActiveBackgroundTaskQuery({
+		listActiveBackgroundTasks: () =>
+			getActiveTasks().map((t) => ({ taskId: t.taskId, state: t.state })),
+		countActiveBackgroundTasks: () => countActiveTasks(),
+	});
 	// `!` 命令 user_bash 拦截（completion-signal-delivery M2 / U2，D3/D4）：extension
 	// load 时注册（事件每次 bash RPC 都发，handler 内部按包装格判定分流，fail-open
 	// 返回 undefined 走官方执行）；转后台登记链同进程可达（task-store 模块级单例）
