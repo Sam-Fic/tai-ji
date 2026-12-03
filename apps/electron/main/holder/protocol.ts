@@ -10,6 +10,8 @@ export type FerryRejectionReason = 'version-mismatch' | 'sha-mismatch' | 'holder
 export interface InstanceSnapshot { // oe-exempt:20261201:framework:holder 协议数据契约，单实现是当前进程本体形态
   instanceId: number
   sessionId: string
+  /** relabel 前的历史 sessionId（create 路径 tempId → 真实 id 的窗口内仍可命中）。 */
+  aliases?: string[]
   pid: number
   spawnedAt: number
   checkpoint: number

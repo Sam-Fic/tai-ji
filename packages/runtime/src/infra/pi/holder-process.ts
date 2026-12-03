@@ -165,5 +165,7 @@ export function holderMode(): 'holder' | 'direct' {
 }
 
 export function findHolderInstance(instances: HolderInstanceInfo[], sessionId: string): HolderInstanceInfo | undefined {
-  return instances.find(instance => instance.sessionId === sessionId && !instance.attached)
+  // aliases 覆盖 relabel 窗口：create 路径 tempId 起 pi、读到真实 id 后才 relabel，
+  // 窗口内按任一 id 查询都必须命中同一实例，否则会重复 spawn（G3-C8-3）。
+  return instances.find(instance => (instance.sessionId === sessionId || instance.aliases?.includes(sessionId)) && !instance.attached)
 }

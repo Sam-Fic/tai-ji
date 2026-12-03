@@ -23,6 +23,8 @@ export interface StartupDispositionDeps { // oe-exempt:20261201:framework:holder
   ackFifo: string
   connect: (socketPath: string) => Promise<HolderConnection>
   processIdentity?: (pid: number) => string
+  /** 进程父 pid（归属校验用；缺省走 ps）。 */
+  parentPidOf?: (pid: number) => number
   kill?: (pid: number) => void
   onRejected?: (reason: string) => void
   notifyRejected?: (reason: string) => void
@@ -83,6 +85,15 @@ async function killStaleHolder(
       process.stderr.write(`[holder] COMPAT_STALE_PID_IDENTITY_REJECTED pid=${pid}\n`)
       continue
     }
+    // 归属门：pi 的父必须是这个 holder。`--mode rpc` 是 taiji spawn 的**所有** pi 的
+    // 共同特征（G3-C8-2），只查 argv 会把别的 dataDir / 别的实例的 pi 当成本 holder 的
+    // 子进程杀掉。pid 文件可伪造，但 fork 关系伪造不了。
+    const parent = (deps.parentPidOf ?? parentPidOf)(pid)
+    if (parent !== holderPid) {
+      deps.onIdentityRejected?.(`pid=${pid}:parent=${parent}`)
+      process.stderr.write(`[holder] COMPAT_STALE_PID_OWNERSHIP_REJECTED pid=${pid} parent=${parent} holder=${holderPid}\n`)
+      continue
+    }
     kill(pid)
   }
   kill(holderPid)
@@ -105,6 +116,11 @@ function readUpdateCredential(file: string, version: string): boolean {
     const value = JSON.parse(text) as { status?: unknown; version?: unknown }
     return value.status === 'done' && value.version === version
   } catch { return false }
+}
+
+function parentPidOf(pid: number): number {
+  const value = execFileSync('ps', ['-p', String(pid), '-o', 'ppid='], { encoding: 'utf8', env: buildOutboundChildEnv({ parentEnv: process.env }) })
+  return Number(value.trim())
 }
 
 function processIdentity(pid: number): string {

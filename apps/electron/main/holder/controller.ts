@@ -168,8 +168,10 @@ export class HolderController {
       case 'attach': {
         const reason = this.attachRejection(frame)
         if (reason) {
+          // 非渡口状态收到 attach = 陌生连接在试探（同用户任意进程都能连 socket）。
+          // 只拒绝这一条连接，不 beginShutdown——否则一帧 attach 就能杀光全部 pi
+          // （2026-12-03 攻击实测）。真正的异常渡口由 startup-disposition 侧判定。
           connection.send({ type: 'attach-rejected', reason })
-          this.beginShutdown(1)
           return
         }
         this.state = 'normal'

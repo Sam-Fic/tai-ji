@@ -35,6 +35,7 @@ export class HolderInstance {
   private readonly descendants: number[]
   private shuttingDown = false
   private sessionIdValue: string
+  private readonly sessionAliases = new Set<string>()
 
   constructor(readonly options: HolderInstanceOptions) {
     this.buffer = new ByteRingBuffer()
@@ -78,15 +79,25 @@ export class HolderInstance {
   get instanceId(): number { return this.options.instanceId }
   get sessionId(): string { return this.sessionIdValue }
 
-  /** create 路径先拿临时 id 起 pi，读到真实 session id 后由 runtime relabel；
-   * holder 的实例键必须跟着改，否则 runtime 重启按真实 id 找不到可接管的 pi。 */
-  relabel(sessionId: string): void { this.sessionIdValue = sessionId }
+  /**
+   * create 路径先拿临时 id 起 pi，读到真实 session id 后由 runtime relabel；
+   * holder 的实例键必须跟着改，否则 runtime 重启按真实 id 找不到可接管的 pi。
+   *
+   * 历史 id 保留为别名：relabel 帧发出到 holder 落盘之间有一个窗口（帧在途 / 落盘失败），
+   * 窗口内新 runtime 若按真实 id 查询会 miss 并重复 spawn 同一个 pi（G3-C8-3）。
+   * 快照带上 aliases，接回查找对 aliases 也命中。
+   */
+  relabel(sessionId: string): void {
+    if (sessionId !== this.sessionIdValue) this.sessionAliases.add(this.sessionIdValue)
+    this.sessionIdValue = sessionId
+  }
+  get aliases(): string[] { return [...this.sessionAliases] }
   get pid(): number { return this.child.pid! }
   get head(): number { return this.buffer.head }
   get checkpointOffset(): number { return this.buffer.checkpoint }
 
   snapshot(): InstanceSnapshot {
-    return { instanceId: this.instanceId, sessionId: this.sessionId, pid: this.pid,
+    return { instanceId: this.instanceId, sessionId: this.sessionId, aliases: this.aliases, pid: this.pid,
       spawnedAt: this.spawnedAt, checkpoint: this.checkpointOffset, head: this.head,
       paused: this.paused, attached: this.attachedTo !== undefined }
   }

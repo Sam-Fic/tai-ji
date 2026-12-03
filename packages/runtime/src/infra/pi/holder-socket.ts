@@ -3,6 +3,8 @@ import { createConnection, type Socket } from 'node:net'
 export interface HolderInstanceInfo { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
   instanceId: number
   sessionId: string
+  /** relabel 前的历史 sessionId（create 路径 tempId → 真实 id 的窗口内仍可命中）。 */
+  aliases?: string[]
   pid: number
   checkpoint: number
   head: number

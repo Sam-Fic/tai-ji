@@ -86,6 +86,8 @@ describe('holder startup disposition', () => {
       updateResultPath: join(dir, 'update-result.json'), ackFifo: join(dir, 'ack.fifo'),
       connect: async () => connection,
       processIdentity: (pid: number) => identities[pid] ?? '',
+      // 归属门：fixture 里 holder=100，实例 pid 200 是它的子进程。
+      parentPidOf: (pid: number) => (pid === 200 ? 100 : 1),
       kill: (pid: number) => { killed.push(pid); queueMicrotask(() => socket.emit('close')) },
       onRejected: (reason: string) => rejected.push(reason),
     }
@@ -189,6 +191,7 @@ describe('holder state machine', () => {
     controller.enterFerry({ type: 'enter-ferry', appVersion: '1', expected: { toAppVersion: '2', piBinarySha256: 'a'.repeat(64) }, ackFifo: join(dir, 'fifo') })
     controller.handle({ send: frame => frames.push(frame) }, { type: 'attach', appVersion: '1', piBinarySha256: 'a'.repeat(64) })
     expect(frames).toEqual([{ type: 'attach-rejected', reason: 'version-mismatch' }])
-    expect(controller.currentState).toBe('shutting-down')
+    // 拒绝只作用于这一条连接：一帧 attach 不得把渡口期全部 pi 杀掉（G3-C8-4）。
+    expect(controller.currentState).toBe('ferry')
   })
 })
