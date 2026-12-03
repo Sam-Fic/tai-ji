@@ -434,3 +434,16 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | runtime `packages/runtime/src/infra/pi/rpc-client.ts:397`（spawn）/ `:467`（stdout 行读取）/ `:723`（sendRaw）/ `:1176`（kill） | 改经 holder socket：spawn → `spawn` 帧；行读取 → `frames`；sendRaw → `stdin` 帧；kill → `kill` 帧；`wireProcessHandlers` 的三流 'error' 接线改为 socket 'error' / 'close' 接线（close = 致命） | socket 不可用 → `HOLDER_SOCKET_UNAVAILABLE` 显式失败，不回退直连 spawn（否则两个 pi 父模型并存） |
 | runtime `packages/runtime/src/services/startup-reattach.ts:4` restore 路径 | 先 `hello` 查 holder 已持有实例，有则 `resume`（接管），无则 `spawn`（现状） | — |
 | runtime `packages/runtime/src/index.ts:1735` 信号接线处 | 增加 `process.on('disconnect', () => shutdown('disconnect'))`（U20 行 7：main 崩溃 → runtime 自退） | 无 IPC 通道（CLI / 测试直跑）时事件不触发，行为不变 |
+
+### 编号对照
+
+| 编号 | 含义 |
+|---|---|
+| P1–P21 | 设计裁决编号（见 design.md「裁决记录」） |
+| T13 | 「pi 版本不等即 incompatible」的原判定规则（已随分发解耦收窄为 pi 独立升级支） |
+| S1–S9 | 执行层九项子问题 |
+| A1–A37 | 设计依据的事实编号 |
+| B-* | acceptance.md 的验收 case 编号 |
+| card-NN | tree-plant 缺陷检查清单编号 |
+| G3-C7/C8/C9 | 修剪阶段各组的发现编号前缀 |
+| U1–U27 | 用户消息条目编号 |

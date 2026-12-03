@@ -109,3 +109,28 @@ fixture 目录约定：`t01`–`t06`、`t13`、`t15`–`t17` 为 trunk 用例；
 | B-PD9 | T13 收窄后的升级处置分流（P17 / P18）：目标 manifest `piVersion` ≠ 本地已装版本且 decision = compatible → pi 独立升级支（只下载新 pi + 重启 pi，taiji 本体不动，不触发全量退出）；`piVersion` 相同 → 渡口路径不变（keepsPiAlive 逻辑不受影响）；含面级反例的 incompatible → 仍全量重启 | node --import tsx scripts/compat/probe/pi-upgrade-disposition.mjs | exit:0;contains:pi-only-upgrade=1;contains:ferry-unchanged=1;contains:face-incompatible-full-restart=1 | pi-dist | | 轻量 | | |
 | B-PD10 | registry 源选择——auto 无代理并行探测（第五簇，P20，source-resolver 同构决策表）：探针本地起两 registry 主域假源（fixture http server）——变体① npmjs 域连接拒绝（mock 不可达）、npmmirror 域对探测请求应答 → `resolveRegistryOrder` 产出 [npmmirror, npmjs]（可达者排前）；变体② 两域均应答 → 均可达 npmjs 优先（tie-break）产出 [npmjs, npmmirror]；变体③ 两域均不可达 → 回退 [npmjs, npmmirror]；探测请求形态断言 = GET + `Range: bytes=0-0`（无 HEAD 请求）；顺序表首位源下载失败 → 显式失败上报、观察窗内零自动切源请求（不自动切源重试，ADR-0190） | node --import tsx scripts/compat/probe/pi-dist-registry-order.mjs | exit:0;contains:variant1-order=npmmirror,npmjs;contains:variant2-tie-break=npmjs-first;contains:variant3-fallback=npmjs,npmmirror;contains:probe-method=get-range;contains:no-head-request=1;contains:first-fail-explicit=1;contains:auto-source-switch-requests=0 | pi-dist | | 轻量 | | |
 | B-PD11 | registry 探测不翻转既有下载偏好（第五簇，P20 继承 source-resolver disableFlagPersistence 语义）：fixture 数据目录预置既有下载源偏好与下载引擎 flag → 探测两域均不可达（连续探测两次）→ 断言既有偏好 / flag 逐字不变；第二次探测重新发起网络请求（请求计数 ≥ 2——无结果缓存）；探测结果不落盘（fixture 目录无探测结果文件） | node --import tsx scripts/compat/probe/pi-dist-registry-order.mjs flag-persistence | exit:0;contains:pref-unchanged=1;contains:flag-unchanged=1;contains:fresh-probe-twice=1;contains:probe-result-not-persisted=1 | pi-dist | | 轻量 | | |
+
+### 编号对照
+
+本文出现的流程内部编号（背景知识为零的读者可据此解码）：
+
+| 编号 | 含义 |
+|---|---|
+| T1–T17 | trunk 判定用例（`scripts/compat/fixtures/t*/` 下的 before/after 树对） |
+| B-C* | 契约面 / judge 枝用例 |
+| B-S* | 产出点断言与 schema 消费枝用例 |
+| B-J* | 包含判定器与自测试枝用例 |
+| B-D* | 升级弹框三态与处置分流用例 |
+| B-H* | holder 执行层用例（进程拓扑、崩溃语义、渡口、linux 脚本） |
+| B-P* | 跨平台端口用例（三端口的实现选择、行为对拍、能力表派生） |
+| B-PD* | pi 分发用例（下载、锚定、查找链、能力表、升级分流、registry 选源） |
+| P1–P21 | 设计裁决编号（决策点与其取舍，见 design.md「裁决记录」） |
+| S1–S9 | 执行层九项子问题（pi 父进程、stdin、stdout、孤儿收割、二进制替换、控制 socket、接回语义、Windows、正典退出） |
+| A1–A37 | 事实编号（设计所依据的实测或源码事实） |
+| X1–X21 | 调研结论编号（方案对比引用的外部证据） |
+| E1–E4 | 执行层候选方案编号 |
+| U1–U27 | 用户消息编号（用户原话的条目指针） |
+| G1–G9 | 目标编号（用户目标拆解） |
+| card-NN | tree-plant 缺陷检查清单编号（修剪阶段的九类清单） |
+| G3-C7/C8/C9 | 修剪阶段各组发现的编号前缀 |
+| Q1–Q3 | 目标攻击节点提出的问题编号 |
