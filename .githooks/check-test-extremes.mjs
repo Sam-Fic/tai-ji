@@ -48,16 +48,8 @@ const STOCK = {
   'packages/extension-protocol/src/background-task-process.test.ts': null,
   'packages/pi-subagent-cli/src/__tests__/spawn-runner.test.ts': null,
   'packages/pi-subagent-cli/src/__tests__/ui-request-queue.test.ts': null,
-  'packages/runtime/src/infra/infra-root-bundle.test.ts': null,
-  'packages/runtime/src/infra/system/trash.test.ts': null,
-  'packages/runtime/src/services/session/__tests__/session-cascade-bundle.test.ts': null,
-  'packages/runtime/src/services/worktree/worktree-bundle.test.ts': null,
   'packages/runtime/test/cli-error-envelope.integration.test.ts': null,
   'packages/runtime/test/network-proxy-stats.test.ts': null,
-  'packages/runtime/src/services/plugin-service/__tests__/plugin-rpc-server.test.ts': null,
-  'packages/runtime/test/server-extension.test.ts': null,
-  'packages/runtime/test/process-bundle.test.ts': null,
-  'packages/runtime/test/test-extra1.test.ts': null,
   'packages/subagent-core/src/execution/__tests__/execute-nesting.test.ts': null,
   'packages/subagent-core/src/execution/engine/__tests__/conformance/contract-suite.test.ts': null,
   'packages/subagent-core/src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts': null,
@@ -97,6 +89,17 @@ const EXEMPT = {
   'packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts': 'X2+X3 豁免（15s/waitFor 10s）：canvas 异步组件导入落定 + tick 活跃集合基线 delta 断言，coverage 全量档负载下超默认预算（存量，dev-0.13.2 未改动线同档复现）；tick 断言已确定性化（基线 delta 免疫外来显示 tick），余下为负载 accommodation，用例零时间等待',
   // payload 字段 timeout:30000 是 extension_ui_request 的业务数据（fixture），非测试超时预算
   'packages/pi-subagent-cli/src/__tests__/spawn-event-adapter.test.ts': 'X2 误报：30000 是 UI 请求 payload 的业务 timeout 字段（fixture 数据），非测试超时预算',
+  // —— STOCK 三波处置（2026-12-03）误报细目：断言的「生产超时选项值」与 mock 实例方法命中 ——
+  // trash 5s 是断言的生产 execFileSync timeout 选项（锁 D4-3 量级契约），非测试预算；
+  // child_process/fs/os 全 vi.mock，零真进程零真 fs（junit 实测 max 0.04s）
+  'packages/runtime/src/infra/system/trash.test.ts': 'X2 误报：5000 是断言的 trash CLI 生产 execFileSync timeout 选项值（D4-3 量级契约），非测试预算；文件内 child_process/fs 全 vi.mock',
+  // spawn 命中是 node-pty vi.mock 的实例方法调用（svc.spawn，pty 全 mock）；execFileSync
+  // vi.fn 兜底锁零子进程；real fs 仅 tmp 小文件确定性落盘（毫秒级）
+  'packages/runtime/src/services/session/__tests__/session-cascade-bundle.test.ts': 'X1 误报：spawn 命中是 node-pty vi.mock 实例方法调用（svc.spawn），execFileSync 已 vi.fn 兜底，零真子进程；real fs 仅 tmp 小文件',
+  // Config API 的业务 fixture 值（configStore.set('timeout', 5000) 断言配置读写透传），非测试预算
+  'packages/runtime/src/services/plugin-service/__tests__/plugin-rpc-server.test.ts': 'X2 误报：5000 是 Config API 业务 fixture 值（configStore.set 断言读写透传），非测试预算；RPC client / worker port 全 mock',
+  // 10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算
+  'packages/runtime/test/test-extra1.test.ts': 'X2 误报：10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算；execFile 全 mock',
   // —— ④ performance.now 非断言性消费：确定性时钟 mock（X4 假阳性：performance.now 被 vi.spyOn 全控，非真实计时断言） ——
   'packages/ui/src/primitives/__tests__/sheet.test.ts': 'Sheet 拖拽手势测试的时钟全控 mock——happy-dom 的 PointerEvent 构造函数自身消费 performance.now() 做 timeStamp，须 spyOn mock 后事件构造与 handler 共享同一时钟源，速度 = dy/durationMs 断言才确定性成立；是确定性化手段，非性能水位断言',
   // transport-local.test.ts 已删（382c73f6f 用例合并入 engine-client.test.ts，该文件挂
