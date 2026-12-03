@@ -91,18 +91,22 @@ export interface IProviderCredentialResolver {
   ): Promise<{ apiKey: string; source: 'auth.json' | 'instances' | 'models.json' } | undefined>
 
   /**
-   * 解析 provider 实际生效的 baseUrl（同步；两级数据源，对齐 pi 实际生效解析序
-   * provider-composer 的 `config.baseUrl ?? model.baseUrl` 覆盖式网关语义——pi 行为锚点：
-   * @earendil-works/pi-coding-agent@1.0.0 dist/core/provider-composer.js
+   * 解析 provider 实际生效的 baseUrl（同步；对齐 pi 实际生效解析序 provider-composer 的
+   * 覆盖式网关语义——pi 行为锚点：@earendil-works/pi-coding-agent@1.0.0
+   * dist/core/provider-composer.js
    * `baseUrl: config.oauth === "radius" ? model.baseUrl : (config.baseUrl ?? model.baseUrl)`；
    * radius-oauth 例外分支读 model.baseUrl 而非 config.baseUrl，联动 provider 均非 radius
    * oauth，现行为不受影响）：
-   * ① models.json providers[id].baseUrl（provider 级网关值）——该键经 pi-provider-store
+   * ① provider-instances.json 该 id 条目的 baseUrl（实例网关，provider-instances 设计）——
+   *    只对实例清单内的 id 生效，空白视同未配置；pi 侧实例桥把网关落到该实例的每条模型上，
+   *    凭据从实例源命中时请求实际打到的就是它，端点解析必须与凭据同源（显示 = 生效）。
+   * ② models.json providers[id].baseUrl（provider 级网关值）——该键经 pi-provider-store
    *    启动归一化（stripCatalogProviderLevelKeys）后仅在用户显式配网关（extras.gatewayBaseUrl
    *    标记）时保留，故此级读到的必是用户网关实际值；未配网关的内置 provider 此级无值。
-   * ② 第一级无值时回退内置 catalog（generated/builtin-providers.json）该 provider 的
+   *    同 id 双定义（手工编辑）时实例网关压过本级（pi 扩展注册 config > models.json）。
+   * ③ 前两级无值时回退内置 catalog（generated/builtin-providers.json）该 provider 的
    *    provider 级 baseUrl——未配网关的内置 provider，此值即 pi 实际生效值。
-   * ③ 两级皆无值 → undefined（消费方按「无生效 baseUrl」处置，不猜测默认值）。
+   * ④ 三级皆无值 → undefined（消费方按「无生效 baseUrl」处置，不猜测默认值）。
    *
    * 与凭据方法同源收敛的理由：消费方（如 TTS 供应商联动的 baseUrl 预填）需要的是
    * 「provider 实际生效值」，port 文件头已明令新场景不得再自建解析链。

@@ -14,8 +14,10 @@
  * 不自覆盖，故构造时回收本文件 tmp 家族的崩溃残留（sweepStaleTmpFiles），不等下一次写入。
  *
  * 安全约束：文件含明文 api key，权限 0600（auth-storage.ts OWNER_READ_WRITE_MODE 先例：
- * 写入 mode + chmod 同施）；任何路径不得打印 apiKey——损坏告警只记定位信息（条目下标 +
- * 字段名 + 判定），文件内容快照不进日志（pi 侧实例桥对同一判定同处置）。
+ * 写入 mode + chmod 同施）；读路径发现既存文件对同组 / 其他用户开放了权限位时收紧到
+ * 0600（convergeFileMode），收紧失败只告警不阻断读。任何路径不得打印 apiKey——损坏告警
+ * 只记定位信息（条目下标 + 字段名 + 判定），文件内容快照不进日志（pi 侧实例桥对同一判定
+ * 同处置）。
  *
  * 损坏行为（api.md R6 定稿，与 extras-store quarantine 先例的刻意差异）：损坏（非法
  * JSON / schema 不符）→ fail-visible 原位保留——不清空、不 rename、不自动重建。
@@ -106,14 +108,18 @@ async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<
 }
 
 /** 锁前保证文件存在（0600；对齐 auth-storage / extras-store 的 ensure 惯例——物化空
- * 结构是对齐统一锁惯例而非加锁前置条件）。同时确保父目录存在。 */
+ * 结构是对齐统一锁惯例而非加锁前置条件）。同时确保父目录存在。
+ *
+ * 物化前先以 lstat 判「路径上没有任何条目」——这是写路径的第一次 open，与读路径同一
+ * 判法（lstat 不跟随 symlink）。为什么不用 existsSync：它跟随链接，悬空链接（目标尚不
+ * 存在）被判成「文件不存在」，随后的 writeFileSync 沿链接在目标位置凭空建出文件。路径上
+ * 已有条目（含非常规文件）时这里不物化也不判形态，交给锁内重读 readForWrite 统一拒写。 */
 function ensureFileExists(filePath: string): void {
   const dir = dirname(filePath)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  if (!existsSync(filePath)) {
-    writeFileSync(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), { encoding: 'utf-8', mode: OWNER_READ_WRITE_MODE })
-    chmodSync(filePath, OWNER_READ_WRITE_MODE)
-  }
+  if (lstatSync(filePath, { throwIfNoEntry: false }) !== undefined) return
+  writeFileSync(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), { encoding: 'utf-8', mode: OWNER_READ_WRITE_MODE })
+  chmodSync(filePath, OWNER_READ_WRITE_MODE)
 }
 
 /**
@@ -328,6 +334,7 @@ const READ_ERROR_HINTS: Readonly<Record<string, string>> = {
   EACCES: '权限不足',
   EPERM: '权限不足',
   EISDIR: '目标是目录',
+  ENOTDIR: '路径的某一级是文件而不是目录',
   ELOOP: '符号链接循环',
   ENAMETOOLONG: '路径过长',
 }
@@ -375,18 +382,56 @@ function nonRegularFileRead(filePath: string, stat: Stats): InstancesRead {
   return unreadableRead(filePath, `路径是非常规文件（${kind}），同步读取会阻塞进程`, `请移除该路径上的${kind}，恢复为普通文件后重启应用`)
 }
 
+/** 同组与其他用户的权限位（rwx 各三位）：任一位置位 = 文件对 owner 之外可读或可写。 */
+const GROUP_OR_OTHER_MODE = 0o077
+
+/** 权限位掩码（rwx 九位，不含文件类型与 setuid/setgid/sticky 位）与其八进制三位文本形态：告警回显原 mode（如 644）。 */
+const PERMISSION_MODE_BITS = 0o777
+const OCTAL_RADIX = 8
+const MODE_TEXT_LENGTH = 3
+
+/**
+ * 宽权限收敛（0600 契约的读侧落点）：路径上是常规文件、且对同组 / 其他用户开放了任何
+ * 权限位（手工创建、备份还原的 0644 等）时收紧到 0600。为什么落在读路径：这类文件不是
+ * 本 store 写出的，首次经 store 写入前没有别的时机收紧，期间同机其他用户可读明文 api key。
+ * 收紧成功出一行告警（改了用户文件的权限位，须可观测）。收紧失败（属主不是当前用户等）
+ * 不阻断读：告警带路径 + 原因 + 恢复指引，实例照常可见。
+ *
+ * chmod 不报错但权限位没变 = 该文件系统不认权限位（Windows 上常规文件恒报 0666，访问控制
+ * 归 ACL；store 自己写出的文件在这里同样收不到 0600）：无可收敛，也不是用户能修的状态，
+ * 不告警。判定只看事实（回读一次），不判断平台。
+ */
+function convergeFileMode(filePath: string, stat: Stats): void {
+  if ((stat.mode & GROUP_OR_OTHER_MODE) === 0) return
+  const mode = (stat.mode & PERMISSION_MODE_BITS).toString(OCTAL_RADIX).padStart(MODE_TEXT_LENGTH, '0')
+  const wide = `权限过宽（${mode}，同组或其他用户可读；文件含明文 api key）`
+  try {
+    chmodSync(filePath, OWNER_READ_WRITE_MODE)
+  } catch (error) {
+    // best-effort：收紧失败不外抛——读路径被列表装配 / 凭据解析 / 默认模型三条主路径消费，
+    // 为权限位抛错会让实例整体不可见；告警带可执行的恢复动作（chmod 600）
+    console.warn(`[provider-instances-store] provider-instances.json ${wide}且收紧失败（${describeReadError(error)}）。恢复：对该文件执行 chmod 600 后重启应用: ${filePath}`)
+    return
+  }
+  const after = lstatSync(filePath, { throwIfNoEntry: false })
+  if (after === undefined || (after.mode & GROUP_OR_OTHER_MODE) !== 0) return
+  console.warn(`[provider-instances-store] provider-instances.json ${wide}，已收紧为 0600: ${filePath}`)
+}
+
 /**
  * 读并解析 provider-instances.json（同步、不持锁、不物化——先例 AuthStorage 读路径）。
- * 文件不存在按空结构；非常规文件与读报错走 unreadableRead 降级（理由见文件头）。
+ * 路径上没有条目按空结构（lstat 不跟随 symlink：悬空链接同样算「有条目」，走非常规文件
+ * 降级——existsSync 会把它判成不存在，写路径随之把链接当成可物化的空位）；非常规文件与
+ * 读报错走 unreadableRead 降级（理由见文件头）；常规文件权限过宽先收敛到 0600
+ * （convergeFileMode，失败不阻断读）。
  */
 function readInstancesFile(filePath: string): InstancesRead {
-  if (!existsSync(filePath)) return ABSENT_READ
   let raw: string
   try {
     const stat = lstatSync(filePath, { throwIfNoEntry: false })
-    // existsSync 与 lstat 之间文件被删：按不存在，不算不可读
     if (stat === undefined) return ABSENT_READ
     if (!stat.isFile()) return nonRegularFileRead(filePath, stat)
+    convergeFileMode(filePath, stat)
     raw = readFileSync(filePath, 'utf-8')
   } catch (error) {
     return unreadableRead(filePath, `读取失败（${describeReadError(error)}）`, READ_ERROR_RECOVERY)

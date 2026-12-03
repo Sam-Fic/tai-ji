@@ -14,7 +14,7 @@ import { getQuotaFetcher, listQuotaPresets as listQuotaPresets_mock } from '../q
 import { QuotaService } from '../quota-service.js';
 import { canonicalSerialize, enforceTtsCacheFifoCap, splitIntoChunks, wrapWavHeader } from '../tts-audio.js';
 import { TtsService, TtsServiceError, type TtsConfigureResult } from '../tts-service.js';
-import { MAX_SPEAK_CHARS, QuotaFetchOutcome, QuotaFetcherConfig, TTS_CACHE_MAX_BYTES, TTS_CACHE_MAX_FILES, TtsCapabilities, TtsConfig, TtsFormModel, TtsProviderId, type ClientMessage, type InternalSpeechRequest, type ProviderQuotaFetcher, type QuotaPreset } from '@taiji/shared';
+import { MAX_SPEAK_CHARS, QuotaFetchOutcome, QuotaFetcherConfig, TTS_CACHE_MAX_BYTES, TTS_CACHE_MAX_FILES, TtsCapabilities, TtsConfig, TtsFormModel, TtsProviderId, type ClientMessage, type InternalSpeechRequest, type ProviderId, type ProviderInstance, type ProviderQuotaFetcher, type QuotaPreset } from '@taiji/shared';
 import { getTtsCacheDir } from '@taiji/shared/paths';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2301,6 +2301,24 @@ describe('configure Key 联动（D4）', () => {
     const svc = makeService_m2(deps)
     await configureMimoFromProvider(svc, { baseUrl: DEFAULT_BASE_URL })
     expect(readStoredProviders().mimo?.baseUrl).toBe('https://token-plan-cn.xiaomimimo.com/v1')
+  })
+
+  it('MiMo baseUrl 联动：Key 从实例源命中（带网关的首实例）→ 预填实例网关（真 resolver：端点与凭据同源）', async () => {
+    const deps = makeServiceDeps()
+    const instances: ProviderInstance[] = [
+      { id: 'xiaomi-token-plan-cn', instanceOf: 'xiaomi-token-plan-cn' as ProviderId, apiKey: 'sk-gateway', baseUrl: 'https://gw.example/v1' },
+    ]
+    deps.resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) } as unknown as IConfigStore,
+      instances: { listSync: () => instances },
+    })
+    const svc = makeService_m2(deps)
+    const result = await configureMimoFromProvider(svc, { baseUrl: DEFAULT_BASE_URL })
+    expect(result.ok).toBe(true)
+    expect(readStoredProviders().mimo?.baseUrl).toBe('https://gw.example/v1')
+    expect(readFileSync(join(dir_m2, 'secrets', 'tts-mimo-apikey.txt'), 'utf-8')).toBe('sk-gateway')
   })
 
   it('MiniMax 不联动 baseUrl（默认值保留）', async () => {

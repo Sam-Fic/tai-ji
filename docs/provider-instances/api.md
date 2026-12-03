@@ -50,6 +50,12 @@ hasProviderCredential / listIds / zcode 凭据）须与 pi 生效序同序才能
 「auth.json → models.json → instances」建议（簇核实 F-1）。实现义务：resolver 头注释 sources 声明段
 同批补第三源登记行（约定落代码单源）。远程可达性裁决沿 ADR-0144（connection-manager.ts:301），实例明文不放宽。
 
+端点解析与凭据同源：`resolveProviderBaseUrl`（消费方 = tts-service 的 MiMo baseUrl 预填，按 Key 带入命中的
+id 取端点）同样读实例源——① provider-instances.json 该 id 条目的 baseUrl（实例网关；只对实例清单内的 id
+生效，空白视同未配置）→ ② models.json provider 级网关值 → ③ 内置 catalog；同 id 双定义时实例网关压过
+models.json（pi 扩展注册 config > models.json）。Key 可以从实例源命中（首实例 id = base id）：端点若不读
+实例源，预填的是 base 上游端点，而凭据属于实例网关。
+
 导入链挂点（簇核实 C1-6）：provider-importer 冲突跳过集 existingIds = models.json keys（getProviderNames）
 ∪ 实例清单的 id（ConfigService 在 preview 与 apply 两个时点各取一次同一集合）。裁决 = 跳过：撞实例 id 的
 provider 在 preview 标 `duplicate-id`，apply 记 `skipped`（reason `duplicate`，duplicate 语义先例
@@ -94,7 +100,11 @@ pattern 在 :46，上游 F1）。
 
 位置：`<dataDir>/provider-instances.json`（路径推导走既有 dataDir 动态推导函数，禁硬编码——仓库路径红线；
 具体推导函数落点待 D3 对齐 `packages/shared/src/paths.ts` 惯例）。权限 0600（明文 api key；先例
-auth-storage.ts:27 OWNER_READ_WRITE_MODE，写入 mode + chmod 同施 ：76-77,:88,:96）。
+auth-storage.ts:27 OWNER_READ_WRITE_MODE，写入 mode + chmod 同施 ：76-77,:88,:96）。读路径发现既存文件对
+同组 / 其他用户开放了权限位（手工创建、备份还原的 0644 等）时收紧到 0600 并出一行告警；收紧失败
+（属主不是当前用户等）只告警不阻断读，告警带路径 + 原因 + 恢复指引。chmod 不报错但权限位不变 = 文件
+系统不认权限位（Windows 上常规文件恒报 0666，访问控制归 ACL，store 自己写出的文件同样收不到 0600）：
+无可收敛，不告警；判定只看回读事实，不判断平台。
 
 Schema（字段注释写「为什么是这条」）：
 
@@ -121,7 +131,9 @@ Schema（字段注释写「为什么是这条」）：
                                    // 与 pi catalog 凭据同语义，上游 F3）——模板引用的环境变量由 runtime spawn pi
                                    // 时按引用名放行进 pi 子进程 env（出站白名单之外按名放行，不在白名单内的变量
                                    // 到不了 pi 就展开失败）；`!` 前缀（command 形态）写侧创建 / 更新即拒，读侧
-                                   // （pi 侧实例桥、runtime 凭据判定）同样拒绝（design 开关表 R12）
+                                   // （pi 侧实例桥、runtime 凭据判定）同样拒绝（design 开关表 R12）；
+                                   // 空串 / 纯空白串不是凭据：create 即拒（不配置凭据 = 省略本字段），
+                                   // update 传空白串 = 清除（删键）
       "headers": { },              // 可选：模型级/provider 级自定义请求头透传（pi ProviderConfigInput.headers，
                                    // 上游 F3 字段域；网关自定义头场景）
       "authHeader": false,         // 可选：凭据走 Authorization 头形态透传（同上 F3 字段域）
@@ -150,7 +162,9 @@ symlink；或读报错如权限不足）与损坏同一出口：读侧降级为�
 读面被列表装配 / 凭据解析 / 默认模型三条主路径消费，异常上抛会让 config.providers 帧整体装配失败、会话建不起来。
 读前先以 lstat 判常规文件（不跟随符号链接）：FIFO 的同步读不报错而是挂起调用线程，runtime 主进程与 pi
 主线程都会因此冻结，非常规文件在读之前即按不可读降级。写侧遇损坏或不可读一律拒绝写入（不基于空列表
-写回、不替换该路径），错误带同一份恢复指引。schema 不符 = 顶层非对象 / instances 非数组 /
+写回、不替换该路径），错误带同一份恢复指引。写路径的第一次 open（锁前物化空结构）之前同样以 lstat 判
+「路径上没有任何条目」：悬空符号链接不算空位（existsSync 跟随链接会把它判成不存在），不沿链接在目标位置
+建文件；路径上是符号链接时首写不会把链接替换成常规文件。schema 不符 = 顶层非对象 / instances 非数组 /
 条目非对象 / 缺 id 或 instanceOf / id 含控制字符 / id 撞保留字 aggregation / 可选字段
 （name / baseUrl / apiKey / headers / authHeader / enabled）类型错（含 null）/ 实例 id 重复；
 runtime 读侧与 pi 侧实例桥同一判据（桥为字面量镜像）。宽容读：缺字段 = 默认值、未知字段忽略、
@@ -198,7 +212,17 @@ catalog-bridge.ts:28-41）：
 
 删除在途：步骤 1 到链尾之间有多个 await 窗口，其间被删 id 登记为「删除在途」——这段时间到达的同 base
 创建把它视为已占用、顺延到下一序号；清理步（2–5）按被删的 id 寻址，不会清掉新实例的白名单 pattern 与
-extras。链尾（成功或失败）登记清除，该 id 恢复可被后续创建复用（无墓碑语义不变）。
+extras。链尾（成功）登记清除，该 id 恢复可被后续创建复用（无墓碑语义不变）；步骤 1 之前失败（记录未删）
+同样清除，重试是一次全新删除。
+
+删除中断：步骤 1 已落盘、其后的清理步抛错（如 providers.json 写锁冲突 ELOCKED）。此时实例行已从列表消失，
+残留（视失败步次：auth.json 条目 / extras / 白名单 pattern / scopedModels / 未重选的 default）只能靠再跑一次
+清理步收回——中断态登记保留（删除仍在途，该 id 继续对创建视为已占用），再收到同 id 的删除请求时从步骤 2
+起续删剩余清理步并返回 `removed: true`（各清理步按 id 寻址且幂等，重跑即补齐；步骤 6 沿用首删在步骤 1
+之前预读的 default 作判定基准），不返回 `removed: false`——那是「无此实例」的幂等空回，会把残留永久化。
+重试仍失败则中断态保留，可再次重试；同 id 的并发删除 / 并发重试合并为同一次链。中断态只在 runtime 进程内
+登记、不落盘（无墓碑，schema 不动）：中断后进程退出的残留不在恢复范围——调用方已收到错误（失败
+fail-visible）。
 
 模型注册侧撤销：unregisterProvider 同步生效（上游 F3，@pi/dist/core/model-runtime.js:675-681）——pi 侧无文件残留可清，
 实例删除的 pi 面收敛 = 下次会话加载不再注册（运行中 session 至下次加载，R11 快照语义）。

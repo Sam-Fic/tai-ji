@@ -19,7 +19,7 @@
  * + 不发起网络刷新 + tmp 凭据路径）。
  */
 import { describe, it, expect, afterAll, afterEach, beforeEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -565,5 +565,90 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的网关改
     expectVisibleIds(rt, BASE, baseModelIds())
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
     expect(rt.getRegisteredProviderConfig(BASE)?.apiKey).toBeUndefined()
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────
+// G1 多账号共存的凭据生效面（修剪轮 provider-instances-r2）：存储面（文件里两实例凭据字段
+// 各自独立）与可见性面（model.list 含实例模型）都不碰「pi 最终用哪把 key」——桥若把同 base
+// 的两个实例注册成同一把 key，那两面的 case 照样全绿。这里对实装断言两层：ModelRuntime 的
+// 凭据解析（getAuth）与请求出线时携带的 key（fetch 桩，零 token）。
+// ─────────────────────────────────────────────────────────────────────
+
+describe('G1 多账号共存：同 base 两实例凭据在生效面互异（真桥读盘 × 真 ModelRuntime）', () => {
+  const env = useBridgeEnv()
+  const SUFFIX_ID = `${BASE}-2`
+  const KEY_A = 'sk-instance-a-G1'
+  const KEY_B = 'sk-instance-b-G1'
+  const firstModelId = () => baseModelIds()[0]
+
+  /** 真装配：实例桥读盘 → pending 队列 flush 入注册表 → session_start 对账确认。凭据路径落在本用例的数据目录。 */
+  async function start(instances: Array<Record<string, unknown>>) {
+    const dataDir = env.dataDir()
+    writeFileSync(join(dataDir, 'provider-instances.json'), JSON.stringify({ version: 1, instances }), 'utf8')
+    const authPath = join(dataDir, 'auth.json')
+    const rt = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false, authPath })
+    const h = pendingQueueRuntime(rt)
+    const bridge = injectProviderInstances(h.pi, null)
+    if (bridge === null) throw new Error('instances bridge must be non-null under test env')
+    expect(h.flush()).toEqual([])
+    expect(bridge.reconcile()).toBe(true)
+    return { dataDir, rt, bridge, authPath }
+  }
+
+  it('pi 对两个实例 id 各解析出自己的 key；改其中一个实例的 key 不串到另一个；auth.json 零写入', async () => {
+    const { rt, bridge, authPath } = await start([
+      { id: BASE, instanceOf: BASE, apiKey: KEY_A },
+      { id: SUFFIX_ID, instanceOf: BASE, apiKey: KEY_B },
+    ])
+    expectVisibleIds(rt, BASE, baseModelIds())
+    expectVisibleIds(rt, SUFFIX_ID, baseModelIds())
+    expect((await rt.getAuth(BASE))?.auth.apiKey).toBe(KEY_A)
+    expect((await rt.getAuth(SUFFIX_ID))?.auth.apiKey).toBe(KEY_B)
+    // 实例凭据唯一落点是实例文件：pi 的 auth.json 不出现任何实例条目
+    expect(existsSync(authPath) ? readFileSync(authPath, 'utf8') : '').not.toMatch(/sk-instance/)
+
+    // 改后缀实例的 key：只有它换 key，同 base 的另一把不变（不同 api key 共存，不再静默覆盖）
+    const dataDir = env.dataDir()
+    writeFileSync(
+      join(dataDir, 'provider-instances.json'),
+      JSON.stringify({ version: 1, instances: [{ id: BASE, instanceOf: BASE, apiKey: KEY_A }, { id: SUFFIX_ID, instanceOf: BASE, apiKey: 'sk-instance-b-rotated' }] }),
+      'utf8',
+    )
+    expect(bridge.reconcile()).toBe(true)
+    expect((await rt.getAuth(SUFFIX_ID))?.auth.apiKey).toBe('sk-instance-b-rotated')
+    expect((await rt.getAuth(BASE))?.auth.apiKey).toBe(KEY_A)
+  })
+
+  it('请求出线：两个实例各发一次请求，携带的 key 各是各的（fetch 桩捕获请求头，零 token）', async () => {
+    const { rt } = await start([
+      { id: BASE, instanceOf: BASE, apiKey: KEY_A },
+      { id: SUFFIX_ID, instanceOf: BASE, apiKey: KEY_B },
+    ])
+    const seenHeaders: string[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      seenHeaders.push(JSON.stringify([...request.headers.entries()]))
+      return new Response(JSON.stringify({ error: { message: 'stub' } }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+    try {
+      for (const [providerId, ownKey, otherKey] of [[BASE, KEY_A, KEY_B], [SUFFIX_ID, KEY_B, KEY_A]] as const) {
+        const model = rt.getModel(providerId, firstModelId())
+        if (!model) throw new Error(`model ${firstModelId()} missing on ${providerId}`)
+        const sent = await rt.streamSimple(model, { messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }] }, {}).result()
+        // 桩返回 500：请求确实发出并被实现处理（不是凭据缺失的本地拒绝）
+        expect(sent.stopReason).toBe('error')
+        expect(seenHeaders).toHaveLength(1)
+        expect(seenHeaders[0]).toContain(ownKey)
+        expect(seenHeaders[0]).not.toContain(otherKey)
+        seenHeaders.length = 0
+      }
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 })

@@ -65,6 +65,7 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
 
 - 目标 → case 落点全表：G1→T2/T3；G2→L1/L3（+T2 真机 C 通道）；G3→L2（+T2/T4 真机 C 通道）；G4→T3；G5→B1；G6→T2/T6；G7→T4/T5；G8→T2/B1；G9→B4；G10→B3。无「不可机验」目标行；唯一不可自动机验子项 = 真实推理连通性（G1 子项），登记为人工验收点（用户可见结果清单第 5 行）。
 - 待定 case：无（B4 开放点 3 已裁决一期不支持，case 语义维持）；B3（开放点 5）已裁决按推荐确认（包含实例），case 语义不变；G10 目标行已按裁决落定。
+- G1「不同 api key 共存」的凭据生效面：T2 / T3 断言的是存储面（凭据字段各自独立）与可见性面（model.list 含实例模型），不触达「pi 最终用哪把 key」。凭据级断言落在单元层——`extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts`「G1 多账号共存」用例（真桥读盘 × 真 ModelRuntime：同 base 两个实例 id 各解析出自己的 key、请求出线各带各的 key、改其中一个实例的 key 不串到另一个、auth.json 零写入）。
 - fact-check 对账接口：上游 F1-F8/R-a-R-f 的 case 覆盖映射由 D1b 建档 fact-check.md 时逐行补「覆盖 case」列（本表已按编号预留：F7→T5、R-a→T4、R-b→T7、R-c→T6、R-e→B2、开放点 1→T3、开放点 5→B3、开放点 3→B4）。D2 定稿：case 断言与核实事实无矛盾（T2「模型集 = base 模型集」在 K2 采纳 C1-1 简化后语义不变、构造性成立），本表 case 行零改动；C1-8 负向护栏（实例行 kind='instance' 不入 catalog 刷新集）为增强建议，登记于 fact-check 论据表，D3 实装 scenario 时对齐。
 
 ## 编号对照

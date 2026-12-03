@@ -35,6 +35,12 @@ function tmpLeftovers(): string[] {
   return readdirSync(dir).filter(name => name.includes('.tmp'))
 }
 
+/** 手工 fixture 按契约权限 0600 落盘：默认 0644 会在首次读盘触发权限收敛告警，混进只断言损坏告警的用例。 */
+function writePrivate(path: string, raw: string): void {
+  writeFileSync(path, raw, { mode: 0o600 })
+  chmodSync(path, 0o600)
+}
+
 /** 必然无进程的 pid（超过各平台 pid 上限：Linux pid_max ≤ 2^22，macOS 99999）：kill(pid, 0) 恒 ESRCH，等价「写方进程已死」。 */
 const NO_SUCH_PID = 2147483647
 
@@ -169,7 +175,7 @@ describe('ProviderInstancesStore', () => {
       { raw: JSON.stringify([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: KEY }]), reason: 'top-level shape' },
     ]
     for (const { raw, reason } of cases) {
-      writeFileSync(filePath, raw)
+      writePrivate(filePath, raw)
       // 损坏态下一轮 config.providers 帧装配 = 多次读盘（listSync / isCorruptedSync / getSync）
       const { result, lines } = captureWarn(() => ({
         ids: new ProviderInstancesStore(filePath).listSync().map(i => i.id),
@@ -209,7 +215,7 @@ describe('ProviderInstancesStore', () => {
     ]
     for (const bad of badEntries) {
       const raw = JSON.stringify({ version: 1, instances: [{ id: 'ok', instanceOf: 'anthropic' }, bad] })
-      writeFileSync(filePath, raw)
+      writePrivate(filePath, raw)
       const { result, lines } = captureWarn(() => ({
         list: store.listSync(),
         corrupted: store.isCorruptedSync(),
@@ -236,7 +242,7 @@ describe('ProviderInstancesStore', () => {
   })
 
   it('宽容读边界不变：缺字段 = 默认值、未知字段忽略、models 非数组沿用宽容 → 不判损坏', () => {
-    writeFileSync(filePath, JSON.stringify({
+    writePrivate(filePath, JSON.stringify({
       version: 1,
       instances: [
         { id: 'anthropic', instanceOf: 'anthropic' },
@@ -400,6 +406,44 @@ describe('ProviderInstancesStore 不可读态', () => {
     expect(readFileSync(target, 'utf-8')).toContain('sk-TARGET-KEY')
   })
 
+  it('符号链接（指向普通文件）→ 写侧拒写：四个写入口都不替换链接，目标字节不变', async () => {
+    const target = join(dir, 'elsewhere.json')
+    const targetBytes = JSON.stringify({ version: 1, instances: [{ ...baseInstance, apiKey: 'sk-TARGET-KEY' }] })
+    writeFileSync(target, targetBytes)
+    symlinkSync(target, filePath)
+    const writes = [
+      () => store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' }),
+      () => store.addWithId([], () => ({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' })),
+      () => store.update('anthropic', { name: 'renamed' }),
+      () => store.remove('anthropic'),
+    ]
+    for (const write of writes) {
+      await expect(write()).rejects.toThrow(/不可读，拒绝写入（路径是非常规文件（symlink）/)
+    }
+    // 首写被替换的形态不出现：路径上仍是链接，用户维护的那份目标文件原样
+    expect(lstatSync(filePath).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf-8')).toBe(targetBytes)
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
+  })
+
+  it('悬空符号链接 → 写侧不在链接目标位置凭空建文件：拒写、链接原样、目标仍不存在', async () => {
+    // 目标父目录存在（加密卷 / dotfiles 托管形态）：existsSync 跟随链接判「不存在」，
+    // 旧实现在这里沿链接 writeFileSync 建出目标文件
+    const vaultDir = join(dir, 'vault')
+    mkdirSync(vaultDir)
+    const target = join(vaultDir, 'real.json')
+    symlinkSync(target, filePath)
+    await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-NEW' })).rejects.toThrow(
+      /不可读，拒绝写入（路径是非常规文件（symlink）/,
+    )
+    await expect(store.addWithId([], () => ({ id: 'anthropic-3', instanceOf: 'anthropic' as ProviderId }))).rejects.toThrow(/非常规文件（symlink）/)
+    await expect(store.update('anthropic-2', { name: 'x' })).rejects.toThrow(/非常规文件（symlink）/)
+    expect(existsSync(target)).toBe(false)
+    expect(lstatSync(filePath).isSymbolicLink()).toBe(true)
+    expect(readdirSync(vaultDir)).toEqual([])
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
+  })
+
   it('权限不足（mode 000）→ 读侧降级不抛 EACCES，告警带路径 + 错误码 + 恢复指引；写侧拒写带指引且文件不动；权限恢复后原内容读回', async (ctx) => {
     if (process.getuid?.() === 0) ctx.skip('root 无视权限位：mode 000 也读得到，构不成 EACCES')
     await store.add({ ...baseInstance, apiKey: 'sk-keep' })
@@ -439,6 +483,77 @@ describe('ProviderInstancesStore 不可读态', () => {
       expect(result).toEqual([])
       expect(lines.join('\n')).toContain('非常规文件（FIFO）')
     })
+  })
+})
+
+// ── 权限收敛：既存宽权限文件（手工创建 / 备份还原的 0644）读路径收紧到 0600 ──────────
+// 0600 契约此前只落在写路径（写入 mode + chmod）；不经 store 写出的宽权限文件在首次写入前
+// 对同机其他用户可读。读路径发现即收紧；收紧失败只告警不阻断读。
+
+describe('ProviderInstancesStore 权限收敛', () => {
+  const modeOf = () => (statSync(filePath).mode & 0o777).toString(8)
+  const handmade = (mode: number) => {
+    writeFileSync(filePath, JSON.stringify({ version: 1, instances: [{ ...baseInstance, apiKey: 'sk-handmade' }] }))
+    chmodSync(filePath, mode)
+  }
+
+  // Windows 的 mode 位不表达访问控制（常规文件恒报 0666），收敛在产品侧不做，断言面同样不成立
+  describe.skipIf(process.platform === 'win32')('POSIX 权限位', () => {
+    it.each(['644', '640', '604', '666'] as const)('手工 %s 文件 → 读到实例且收紧为 600；一行告警可观测，之后的读不再告警', (mode) => {
+      handmade(Number.parseInt(mode, 8))
+      const first = captureWarn(() => ({ list: store.listSync(), mode: modeOf() }))
+      expect(first.result).toEqual({ list: [{ ...baseInstance, apiKey: 'sk-handmade' }], mode: '600' })
+      expect(first.lines).toHaveLength(1)
+      expect(first.lines[0]).toContain('权限过宽')
+      expect(first.lines[0]).toContain(mode)
+      expect(first.lines[0]).toContain('已收紧为 0600')
+      expect(first.lines[0]).toContain(filePath)
+      expect(first.lines[0]).not.toContain('sk-handmade')
+      expect(captureWarn(() => [store.listSync(), store.isCorruptedSync(), store.getSync('anthropic')]).lines).toEqual([])
+    })
+
+    it('收紧失败（EPERM：属主不是当前用户）→ 不阻断读：实例照常可见，告警带路径 + 原因 + 恢复指引，权限保持原样', async () => {
+      handmade(0o644)
+      const chmod = vi.spyOn(fs, 'chmodSync').mockImplementation(() => {
+        throw Object.assign(new Error(`EPERM: operation not permitted, chmod '${filePath}'`), { code: 'EPERM' })
+      })
+      try {
+        const { result, lines } = captureWarn(() => ({ list: store.listSync(), corrupted: store.isCorruptedSync(), mode: modeOf() }))
+        expect(result).toEqual({ list: [{ ...baseInstance, apiKey: 'sk-handmade' }], corrupted: false, mode: '644' })
+        expect(lines).toHaveLength(2)
+        for (const line of lines) {
+          expect(line).toContain('权限过宽')
+          expect(line).toContain('收紧失败')
+          expect(line).toContain('EPERM')
+          expect(line).toContain('chmod 600')
+          expect(line).toContain(filePath)
+          expect(line).not.toContain('sk-handmade')
+        }
+        expect(await store.getSync('anthropic')).toEqual({ ...baseInstance, apiKey: 'sk-handmade' })
+      } finally {
+        chmod.mockRestore()
+      }
+    })
+
+    it('chmod 不报错但权限位不变（文件系统不认权限位，如 Windows 恒报 0666）→ 无可收敛：不告警、不阻断读', () => {
+      handmade(0o644)
+      const chmod = vi.spyOn(fs, 'chmodSync').mockImplementation(() => {})
+      try {
+        const { result, lines } = captureWarn(() => ({ list: store.listSync(), mode: modeOf() }))
+        expect(result).toEqual({ list: [{ ...baseInstance, apiKey: 'sk-handmade' }], mode: '644' })
+        expect(chmod).toHaveBeenCalledTimes(1)
+        expect(lines).toEqual([])
+      } finally {
+        chmod.mockRestore()
+      }
+    })
+  })
+
+  it.each(['600', '400'] as const)('仅属主权限位（%s）不触碰：零告警、mode 不变', (mode) => {
+    handmade(Number.parseInt(mode, 8))
+    const { result, lines } = captureWarn(() => ({ ids: store.listSync().map(i => i.id), mode: modeOf() }))
+    expect(result).toEqual({ ids: ['anthropic'], mode })
+    expect(lines).toEqual([])
   })
 })
 
