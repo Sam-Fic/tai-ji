@@ -6487,6 +6487,45 @@
       "note": "场景脚本不可独立执行（export meta/run 供 runner 加载）——统一入口 = .agents/skills/verify-taiji/scripts/run.mjs （命令形态见 run）；case 语义与判据契约 = docs/provider-instances/acceptance.md T1-T7 行 + B1 行（pinst-opendesign，附加段实例）+ B2 行（pinst-collision，同 id 撞名守卫）+ B3 行（pinst-zcode-mirror，zcode 镜像包含实例 + 启停/删除按 id 对账；验收环境无 zcode CLI 时场景返回 uncovered，runner verdict=degraded、exit 0）+ B4 行（pinst-oauth-guard，OAuth-only 拒绝 + 提示 + 零半成品）"
     },
     {
+      "id": "E2E-PINST-02",
+      "summary": "provider-instances 阴性静态扫描（acceptance branch pi-files-hygiene L1-L3：L1 runtime 生产代码的 models.json 写入入口不出现在处理实例数据的函数里 / L2 auth.json 凭据写入入口不出现在处理实例数据的函数里 / L3 provider-instances.json 路径引用者全部登记角色、写方恰好一个、组合根只把路径喂给写方构造器、extensions/ 读侧零变更调用且位于投喂单点包 provider-live-sync；TypeScript 语法级 AST 判定，直跑 node，零进程零 token；触发条件 = 扫描对象（runtime 生产代码 / provider-live-sync src / 路径公式模块）或脚本自身 diff）",
+      "scope": [
+        "packages/runtime/src/**",
+        "extensions/universal/provider-live-sync/src/**",
+        "packages/extension-protocol/src/provider-store-paths.ts",
+        "scripts/provider-instances/static-pi-files-clean.mjs",
+        "scripts/provider-instances/static-single-writer.mjs",
+        "scripts/provider-instances/lib/pi-files-hygiene-scan.mjs",
+        "scripts/provider-instances/lib/pi-file-write-scan.mjs",
+        "scripts/provider-instances/lib/single-writer-scan.mjs",
+        "scripts/provider-instances/lib/source-ast.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/provider-instances/static-pi-files-clean.mjs",
+          "note": "L1 / L2 轻量静态（--check models 输出哨兵词 models-json-clean；--check auth 输出 auth-json-clean）"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/provider-instances/static-single-writer.mjs",
+          "note": "L3 轻量静态（输出哨兵词 single-writer-ok）"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/provider-instances/lib/pi-files-hygiene-scan.mjs",
+          "note": "命令行入口与导出面；判定实现在同目录 pi-file-write-scan.mjs（L1 / L2）与 single-writer-scan.mjs（L3），语法树取点工具 source-ast.mjs。命令行入口的文件集与登记表可注入"
+        }
+      ],
+      "owner": "packages/runtime/src/services",
+      "authority": "docs/provider-instances/acceptance.md",
+      "run": "node scripts/provider-instances/static-pi-files-clean.mjs --check models && node scripts/provider-instances/static-pi-files-clean.mjs --check auth && node scripts/provider-instances/static-single-writer.mjs",
+      "trigger": "on-diff",
+      "serial": false,
+      "note": "R2 态（on-diff × L1：CI e2e-on-diff job 经 run-affected-e2e-ci.mjs 执行；tree-plant branch / finish gate 直跑 acceptance 命令）。判定读源码写路径形态、不读运行时数据，是回归防线不是运行时强制：发现违规 exit 1；扫描器自身故障 exit 2（参数错误、依赖缺失、零文件、检测器漂移——登记的写入口 / 实例读通道 / 编排入口零命中时不出通过结论；金丝雀自检不通过——内建违规样本未被检出或合法样本被误报；扫描对象有语法错误）。每次运行先过金丝雀自检再扫真实代码。L1-L3 行替代的真机路径 = E2E-PINST-01 的 T2 / T4 C 通道磁盘断言，两边并存"
+    },
+    {
       "id": "E2E-AGENTDIRBRIDGE-01",
       "summary": "agent-dir-bridge 真机验收 case 族（acceptance trunk T1-T6：T1 全局绝对目录正向 / T2 项目相对目录按 session cwd resolve / T3 移除反向无残留 / T4 扩展页时机提示 DOM / T5 技能页两层语义提示+子代理页回归 / T6 轻量静态 locale+组件引用；T1-T3 mock-http 零 token 通道抽 <available_subagents> 段，T4/T5 真机 DOM，verify-taiji scenario runner 起独立隔离 dev 实例；触发条件 = tree-plant trunk/finish gate 与改动范围驱动）",
       "scope": [
