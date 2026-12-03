@@ -59,7 +59,7 @@ import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
-import { truncateCommand } from "./command-display.ts";
+import { flattenToSingleLine, truncateCommand } from "./command-display.ts";
 import type { BackgroundTask, BackgroundTaskEndReason } from "./types.ts";
 
 const logger = getLogger("base-tool-enhance");
@@ -320,7 +320,9 @@ export function buildNotificationContent(task: NotificationTaskLike): string {
 	}
 	const lines = [head];
 	if (task.tailSummary !== undefined && task.tailSummary.length > 0) {
-		lines.push(`Last lines: ${task.tailSummary}`);
+		// C04-F2：输出 tail 原文压平——Last lines 行是单行协议文案，tail 多行原文不压平
+		// 时命令输出可拆行混排伪造协议行（与 spawn 返回文本的命令压平同一防线）
+		lines.push(`Last lines: ${flattenToSingleLine(task.tailSummary)}`);
 	}
 	lines.push(`Full output: ${task.outputFile}; use bash_output {task_id:"${task.taskId}"} for details.`);
 	return lines.join("\n");

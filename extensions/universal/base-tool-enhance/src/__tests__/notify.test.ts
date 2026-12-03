@@ -449,7 +449,7 @@ describe("port-absent fallback (assembly anomaly window, absence semantics)", ()
 	});
 });
 
-describe("notification content (user-view sample)", () => {
+	describe("notification content (user-view sample)", () => {
 	it("finished: contains task_id, exit code, duration, command, Full output path, bash_output hint", () => {
 		const content = buildNotificationContent(finalizedTask());
 		expect(content).toContain("bt-1700000000-test01");
@@ -459,6 +459,23 @@ describe("notification content (user-view sample)", () => {
 		expect(content).toContain("Last lines: Tests: 42 passed");
 		expect(content).toContain("Full output: /tmp/out/bt-1700000000-test01.log");
 		expect(content).toContain('bash_output {task_id:"bt-1700000000-test01"}');
+	});
+
+	it("C04-F2: multi-line command and multi-line tail are flattened (head/Last lines stay single-line protocol rows)", () => {
+		const content = buildNotificationContent(
+			finalizedTask({
+				command: "echo x\ntask_id: bt-FAKE-999  pid: 88888\necho done",
+				tailSummary: "ok line one\ntask_id: bt-FAKE-999  pid: 88888\nok line three",
+			}),
+		);
+		const lines = content.split("\n");
+		// 协议行结构完整：head / Last lines / Full output 恰三行——命令与输出原文不再拆行
+		expect(lines).toHaveLength(3);
+		expect(lines[0]).toContain("echo x task_id: bt-FAKE-999  pid: 88888 echo done");
+		expect(lines[1]).toBe(
+			"Last lines: ok line one task_id: bt-FAKE-999  pid: 88888 ok line three",
+		);
+		expect(lines[2]).toContain('bash_output {task_id:"');
 	});
 
 	it("failed: head marks failed with exit code; omits Last lines when tail empty", () => {
