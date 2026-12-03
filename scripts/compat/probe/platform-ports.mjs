@@ -175,7 +175,8 @@ function tableIsDerived() {
     deriveCompatRestartCapabilities({ ...deriveFsSemantics(platform), piOutsideBundle: false }).keepsPiAlive,
   ]))
   assert.deepEqual(archiveTable, { darwin: true, win32: false, linux: false })
-  assert.deepEqual(COMPATIBLE_RESTART_CAPABILITIES, { darwin: true, win32: true, linux: true })
+  // 当前实现解耦后：能力位 = pi 在 bundle 外 ∧ 渡口物理可用；只有 mac 三项全满足。
+  assert.deepEqual(COMPATIBLE_RESTART_CAPABILITIES, { darwin: true, win32: false, linux: false })
   console.log('table-is-derived=1')
   console.log('table-equal-handwritten=1')
   runSuites(join(root, 'packages/shared'), ['src/__tests__/platform-capabilities.test.ts'])
@@ -215,13 +216,17 @@ try {
   } else if (mode === 'behavior' && subject === 'ipc-endpoint') {
     ipcBehavior()
   } else if (mode === 'derive-all-post-dist') {
+    // 解耦后能力位的合取项 = pi 在 bundle 外 ∧ 渡口物理可用（宿主 fd 继承 ∧ 升级脚本
+    // 携带 fd 3）。只有 mac 三项全满足；win32 无 fd 继承、linux 脚本不带渡口（目标攻击 Q1：
+    // 否则弹框在 win/linux 谎称「重启不中断 pi」）。
+    const expected = { darwin: true, win32: false, linux: false }
     for (const platform of ['darwin', 'win32', 'linux']) {
       const fs = deriveFsSemantics(platform)
       assert.equal(fs.piOutsideBundle, true)
-      assert.deepEqual(deriveCompatRestartCapabilities(fs), { keepsPiAlive: true, blockingTerms: [] })
-      assert.equal(COMPATIBLE_RESTART_CAPABILITIES[platform], true)
+      assert.equal(deriveCompatRestartCapabilities(fs).keepsPiAlive, expected[platform])
+      assert.equal(COMPATIBLE_RESTART_CAPABILITIES[platform], expected[platform])
       console.log(`piOutsideBundle:${platform}=true`)
-      console.log(`keepsPiAlive:${platform}=true`)
+      console.log(`keepsPiAlive:${platform}=${expected[platform]}`)
     }
     console.log('probe-status=ci-probe-verified')
   } else if (mode === 'derive' && ['darwin', 'win32', 'linux'].includes(subject)) {

@@ -8,6 +8,12 @@ export interface FsSemantics { // oe-exempt:20261201:framework:跨进程文件�
   readonly fileLockBlocksReplace: boolean
   readonly supportsFdInheritance: boolean
   readonly piOutsideBundle: boolean
+  /**
+   * 该平台的升级脚本是否携带渡口写端（fd 3）并在成功路径阻塞等 ack。
+   * 这是「换装不影响 pi」之外的另一半事实：pi 要活过 main 退出，只能靠渡口把
+   * holder 的生命线交给升级脚本。模板不带 fd 3 的平台无法进入渡口，能力位必须为否。
+   */
+  readonly updaterCarriesFerryFd: boolean
 }
 
 export const COMPAT_PLATFORMS = ['darwin', 'win32', 'linux'] as const satisfies readonly CompatPlatform[]
@@ -23,6 +29,7 @@ export function deriveFsSemantics(platform: CompatPlatform): FsSemantics {
         fileLockBlocksReplace: false,
         supportsFdInheritance: true,
         piOutsideBundle: true,
+        updaterCarriesFerryFd: true,
       }
     case 'win32':
       return {
@@ -32,6 +39,7 @@ export function deriveFsSemantics(platform: CompatPlatform): FsSemantics {
         fileLockBlocksReplace: true,
         supportsFdInheritance: false,
         piOutsideBundle: true,
+        updaterCarriesFerryFd: false,
       }
     case 'linux':
       return {
@@ -41,6 +49,9 @@ export function deriveFsSemantics(platform: CompatPlatform): FsSemantics {
         fileLockBlocksReplace: false,
         supportsFdInheritance: true,
         piOutsideBundle: true,
+        // linux 升级脚本模板只有 PID 等待 + 换装 + done，没有 fd 3 继承与 ack FIFO
+        // （updater-script.ts LINUX_UPDATER_TEMPLATE）；能力位因此必须为否。
+        updaterCarriesFerryFd: false,
       }
   }
 }
@@ -65,7 +76,17 @@ const PI_IN_BUNDLE_TERMS: ReadonlyArray<readonly [string, (fs: FsSemantics) => b
 
 export function deriveCompatRestartCapabilities(fs: FsSemantics): CompatRestartCapabilities {
   // pi 在 bundle 外（分发解耦后）时换装与 pi 运行文件零接触，旧换装语义不再否决保活。
-  if (fs.piOutsideBundle) return { keepsPiAlive: true, blockingTerms: [] }
+  // 但「换装不碰 pi」只是必要条件：pi 还要靠渡口活过 main 退出，而渡口的物理前提是
+  // 升级脚本继承 holder stdin 写端（fd 3）。宿主没有 fd 继承（win32）或升级脚本不携带
+  // 该 fd（linux 模板）时，渡口根本不会发生——此时承诺「不中断 pi」就是把用户的目标
+  // 反着实现（目标攻击 Q1）。supportsFdInheritance 因此始终是合取项。
+  if (fs.piOutsideBundle) {
+    const blockingTerms = [
+      ...(fs.supportsFdInheritance ? [] : ['supportsFdInheritance']),
+      ...(fs.updaterCarriesFerryFd ? [] : ['updaterCarriesFerryFd']),
+    ]
+    return { keepsPiAlive: blockingTerms.length === 0, blockingTerms }
+  }
   const blockingTerms = PI_IN_BUNDLE_TERMS
     .filter(([, passes]) => !passes(fs))
     .map(([name]) => name)

@@ -20,6 +20,7 @@ describe('文件系统语义与兼容重启能力派生', () => {
       fileLockBlocksReplace: false,
       supportsFdInheritance: true,
       piOutsideBundle: true,
+      updaterCarriesFerryFd: true,
     })
     expect(deriveCompatRestartCapabilities(deriveFsSemantics('darwin'))).toEqual({
       keepsPiAlive: true,
@@ -27,22 +28,22 @@ describe('文件系统语义与兼容重启能力派生', () => {
     })
   })
 
-  it('win32：pi 在 bundle 外，文件锁不再否决 pi 保活', () => {
+  it('win32：pi 虽在 bundle 外，但宿主无 fd 继承 → 渡口不可用，能力位为否', () => {
     expect(deriveCompatRestartCapabilities(deriveFsSemantics('win32'))).toEqual({
-      keepsPiAlive: true,
-      blockingTerms: [],
+      keepsPiAlive: false,
+      blockingTerms: ['supportsFdInheritance', 'updaterCarriesFerryFd'],
     })
   })
 
-  it('linux：pi 在数据目录，挂载语义不再否决 pi 保活', () => {
+  it('linux：pi 虽在数据目录，但升级脚本不携带渡口 fd → 能力位为否', () => {
     expect(deriveCompatRestartCapabilities(deriveFsSemantics('linux'))).toEqual({
-      keepsPiAlive: true,
-      blockingTerms: [],
+      keepsPiAlive: false,
+      blockingTerms: ['updaterCarriesFerryFd'],
     })
   })
 
-  it('能力表逐项等于唯一公式，三平台均锚定 piOutsideBundle', () => {
-    expect(COMPATIBLE_RESTART_CAPABILITIES).toEqual({ darwin: true, win32: true, linux: true })
+  it('能力表逐项等于唯一公式：解耦后仍需渡口可用（fd 继承 + 脚本携带 fd）', () => {
+    expect(COMPATIBLE_RESTART_CAPABILITIES).toEqual({ darwin: true, win32: false, linux: false })
     for (const platform of COMPAT_PLATFORMS) {
       expect(COMPATIBLE_RESTART_CAPABILITIES[platform]).toBe(
         deriveCompatRestartCapabilities(deriveFsSemantics(platform)).keepsPiAlive,

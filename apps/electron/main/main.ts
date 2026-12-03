@@ -77,7 +77,7 @@ import { ReleaseChecker } from './release-checker.js'
 import { resolveSourceOrder } from './update/source-resolver.js'
 import { HolderSupervisor } from './holder/supervisor.js'
 import { setHolderStdinFdProvider } from './update/platform-updater.js'
-import { hydratePiFromInstaller } from './update/pi-guidance.js'
+import { hydratePiFromInstaller, predownloadPi } from './update/pi-guidance.js'
 import { MockReleaseChecker, DEV_MOCK_UPDATE_ENABLED } from './dev/mock-release-checker.js'
 import { updateOrchestrator } from './update/orchestrator.js'
 import { maybeRollbackInterruptedUpdate, cleanupCompletedUpdate } from './update/update-self-healer.js'
@@ -438,9 +438,16 @@ app.whenReady().then(async () => {
   // （确保 .app bundle 已恢复到可用态再创建窗口，避免加载半截 app 崩溃）
   await maybeRollbackInterruptedUpdate()
 
-  // 打包态首启先把随包 pi 原子落入 runtime-cache；离线/失败只登记引导，不自动下载。
+  // 打包态首启：安装包不带 pi payload 时（用户裁决：pi 严格不进安装包），首启主动
+  // 从平台 npm 包下载到 runtime-cache；失败只登记引导由用户重试（不自动重试/退避，
+  // ADR-0190）。带 payload 的构建（预下载形态）仍先做包内原子水合。
   // dev 保持 resources/pi 查找链，不消费安装器 payload。
-  if (!isDev) hydratePiFromInstaller(getDataDir(), process.resourcesPath)
+  if (!isDev) {
+    const hydrated = hydratePiFromInstaller(getDataDir(), process.resourcesPath)
+    if (!hydrated.ready && hydrated.reason === 'pi-not-bundled') {
+      void predownloadPi(getDataDir())
+    }
+  }
 
   // 清理已完成/失败的升级产物（done/failed/rolled-back/no-op 终态）：删除残留的 170MB zip、
   // preloaded/pending 元信息、updater 脚本日志等，避免磁盘占用与下次启动误恢复「已下载」态。

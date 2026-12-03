@@ -111,7 +111,9 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       upload-artifacts: true
-      pi-predownload: '1'
+      # pi 二进制严格不进安装包（用户裁决）：安装后由首启从平台 npm 包下载到
+      # <dataDir>/runtime-cache/；安装包只带 status.json（state=not-bundled）与引导页。
+      pi-predownload: '0'
       version: ${{ inputs.version }}
 
   # ── 汇总产物，创建 GitHub Release ──────────────────────────
