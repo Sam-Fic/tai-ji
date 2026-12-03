@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -145,6 +145,23 @@ describe('createProviderInstance（三源占用判定 + 结构化拒绝不落盘
     const result = await createProviderInstance(makeDeps(), { instanceOf: 'openai-codex' as ProviderId })
     expect(result).toMatchObject({ ok: false, code: 'instance_oauth_unsupported' })
     expect(store.listSync()).toEqual([])
+  })
+
+  it('OAuth-only 拒绝发生在落盘前：已有实例文件字节不变，非 oauth-only 反向通道可用（B4 保护点）', async () => {
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'sk-existing' }))
+    const before = readFileSync(instancesPath, 'utf8')
+    const rejected = await createProviderInstance(makeDeps(), {
+      instanceOf: 'openai-codex' as ProviderId,
+      apiKey: 'sk-codex',
+    })
+    expect(rejected.ok).toBe(false)
+    // 结构化原因可见（handler 经 sendError 透传的同一文案），非静默失败
+    expect(rejected.ok ? '' : rejected.reason).toContain('暂不支持多实例')
+    expect(readFileSync(instancesPath, 'utf8')).toBe(before)
+    expect(store.listSync().map(i => i.id)).toEqual(['anthropic-2'])
+    // 反向对照：同一编排入口对非 oauth-only base 正常创建（拒绝面只作用于 oauth-only）
+    const accepted = await createProviderInstance(makeDeps(), { instanceOf: 'anthropic' as ProviderId, apiKey: 'sk-ok' })
+    expect(accepted).toEqual({ ok: true, id: 'anthropic' })
   })
 
   it('! 前缀凭据拒绝（R12）零落盘；保留字 base 返回结构化 instance_id_reserved（R2 纵深，先于成员判定）', async () => {

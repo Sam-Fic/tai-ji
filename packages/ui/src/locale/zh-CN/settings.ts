@@ -410,7 +410,7 @@ export default {
       envVarCustomPlaceholder: '输入环境变量名（如 MY_OPENAI_KEY）',
       envUnsupported: '该模板不支持环境变量方式',
       // F1：认证方式分支文案（§6.3）
-      oauthOnlyHint: '此模板需 OAuth 登录，Phase 2 支持',
+      oauthInstanceUnsupported: 'OAuth 登录 provider 暂不支持多实例（第二账号）；重新登录会替换当前账号凭据',
       oauthSupportedHint: '支持 OAuth 登录（Phase 2）',
       ambientHint: '使用云凭证（ADC / AWS 凭证），无需填写 Key',
       save: '保存',

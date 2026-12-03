@@ -411,7 +411,7 @@ export default {
       envVarCustomPlaceholder: 'Enter env var name (e.g. MY_OPENAI_KEY)',
       envUnsupported: 'This template does not support env var',
       // F1: auth-mode branch copy (§6.3)
-      oauthOnlyHint: 'This template requires OAuth login (Phase 2)',
+      oauthInstanceUnsupported: 'OAuth providers do not support multiple instances (second account) yet; signing in again replaces the current account credential',
       oauthSupportedHint: 'OAuth login supported (Phase 2)',
       ambientHint: 'Uses cloud credentials (ADC / AWS), no key needed',
       save: 'Save',

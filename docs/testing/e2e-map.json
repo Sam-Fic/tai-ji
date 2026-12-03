@@ -6407,12 +6407,13 @@
     },
     {
       "id": "E2E-PINST-01",
-      "summary": "provider-instances 真机验收 case 族（acceptance trunk T1-T7：boot 冒烟 / 注册可见性+磁盘零污染 / add-flow id 判定 / 删除链 / 默认模型持久 / 运行中生效 / 损坏 fail-visible；branch B1：附加段 provider（opendesign，pi 内置 catalog 无此 provider）实例化——模型清单 = taiji 模板快照、逐实例凭据注入、删除链；branch B2：同 id 撞名守卫——models.json 手工条目 + 同 id 实例并存时目录单一行、pi 合成优先级（extension > models.json，stored > 两者）、两侧文件不被删改；verify-taiji scenario runner 起独立隔离 dev 实例，faux 零 token，触发条件 = tree-plant trunk/finish gate 与改动范围驱动）",
+      "summary": "provider-instances 真机验收 case 族（acceptance trunk T1-T7：boot 冒烟 / 注册可见性+磁盘零污染 / add-flow id 判定 / 删除链 / 默认模型持久 / 运行中生效 / 损坏 fail-visible；branch B1：附加段 provider（opendesign，pi 内置 catalog 无此 provider）实例化——模型清单 = taiji 模板快照、逐实例凭据注入、删除链；branch B2：同 id 撞名守卫——models.json 手工条目 + 同 id 实例并存时目录单一行、pi 合成优先级（extension > models.json，stored > 两者）、两侧文件不被删改；branch B4：OAuth-only 守卫——openai-codex 实例创建结构化拒绝（instance_oauth_unsupported）、零半成品、设置页「不支持多实例」提示；verify-taiji scenario runner 起独立隔离 dev 实例，faux 零 token，触发条件 = tree-plant trunk/finish gate 与改动范围驱动）",
       "scope": [
         "packages/runtime/src/services/provider-instances-service.ts",
         "packages/runtime/src/services/provider-instances-store.ts",
         "packages/runtime/src/infra/pi/pi-provider-store.ts",
         "extensions/universal/provider-live-sync/**",
+        "packages/ui/src/features/settings/provider/ProviderQuickSetup.vue",
         "scripts/provider-instances/**"
       ],
       "layer": "L2.5",
@@ -6462,6 +6463,10 @@
         {
           "kind": "script",
           "ref": "scripts/provider-instances/scenarios/pinst-collision.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/provider-instances/scenarios/pinst-oauth-guard.mjs"
         }
       ],
       "owner": "packages/runtime/src/services",
@@ -6470,10 +6475,10 @@
         "runnable": false,
         "skipReason": "真机验收资产：每场景起独立 dev 实例驱动 provider instances RPC 全链，按改动范围触发（on-diff），不进 CI 固定环节"
       },
-      "run": "for s in boot register add-flow delete default-model live-add degraded; do node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-$s.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-$s --json; done; node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-opendesign.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b1 --json; node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-collision.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b2 --json",
+      "run": "for s in boot register add-flow delete default-model live-add degraded; do node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-$s.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-$s --json; done; node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-opendesign.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b1 --json; node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-collision.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b2 --json; node .agents/skills/verify-taiji/scripts/run.mjs scripts/provider-instances/scenarios/pinst-oauth-guard.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/dev-0.13.8/pinst-b4 --json",
       "trigger": "on-diff",
       "serial": true,
-      "note": "场景脚本不可独立执行（export meta/run 供 runner 加载）——统一入口 = .agents/skills/verify-taiji/scripts/run.mjs （命令形态见 run）；case 语义与判据契约 = docs/provider-instances/acceptance.md T1-T7 行 + B1 行（pinst-opendesign，附加段实例）+ B2 行（pinst-collision，同 id 撞名守卫）"
+      "note": "场景脚本不可独立执行（export meta/run 供 runner 加载）——统一入口 = .agents/skills/verify-taiji/scripts/run.mjs （命令形态见 run）；case 语义与判据契约 = docs/provider-instances/acceptance.md T1-T7 行 + B1 行（pinst-opendesign，附加段实例）+ B2 行（pinst-collision，同 id 撞名守卫）+ B4 行（pinst-oauth-guard，OAuth-only 拒绝 + 提示 + 零半成品）"
     },
     {
       "id": "E2E-AGENTDIRBRIDGE-01",

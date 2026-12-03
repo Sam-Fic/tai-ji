@@ -95,6 +95,26 @@ describe('认证 radio 条件渲染（TC1）', () => {
   })
 })
 
+describe('OAuth-only 多实例边界（B4 / G9）', () => {
+  // 入口提示单源 = oauth-only 模板（runtime create 拒绝的结构化原因在同一语义上：
+  // instance_oauth_unsupported）。提示常显，不拦截首账号 OAuth 流程。
+  it('oauth 模板：显示「不支持多实例」提示（i18n key 经 mock 原样渲染）', async () => {
+    const w = await mountSetup({ template: tpl({ authMode: 'oauth', envVars: [] }) })
+    const hint = query('[data-testid="oauth-instance-unsupported"]')
+    expect(hint).toBeTruthy()
+    expect(hint!.textContent).toContain('settings.provider.builtinTemplate.oauthInstanceUnsupported')
+    w.unmount()
+  })
+
+  it('api_key / both / ambient 模板：不显示该提示（非 oauth-only 通道不受拦截）', async () => {
+    for (const authMode of ['api_key', 'both', 'ambient'] as const) {
+      const w = await mountSetup({ template: tpl({ authMode, envVars: authMode === 'ambient' ? [] : ['TEST_API_KEY'] }) })
+      expect(query('[data-testid="oauth-instance-unsupported"]')).toBeNull()
+      w.unmount()
+    }
+  })
+})
+
 describe('初始认证方式默认回退（resolveInitialAuthMethod 默认链）', () => {
   it('api_key 模式且无 envVars → 默认明文（plaintext 兜底，不落 env）', async () => {
     const w = await mountSetup({ template: tpl({ authMode: 'api_key', envVars: [] }) })

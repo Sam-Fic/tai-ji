@@ -160,6 +160,19 @@ function onOAuthLogin(): void {
         </span>
       </div>
 
+      <!-- OAuth-only 多实例边界（provider-instances 设计 G9/B4，oauth-boundary）：一期实例
+           凭据零落 pi 文件，而 OAuth 刷新必须写回 auth.json——第二账号在入口处结构性拒绝
+           （runtime instance_oauth_unsupported）。提示常显于 oauth-only 模板，避免用户把
+           「重新登录」误当第二账号通道：重新登录只会替换当前账号凭据。 -->
+      <div
+        v-if="template.authMode === 'oauth'"
+        class="flex items-start gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[length:var(--text-2xs)] text-warn"
+        data-testid="oauth-instance-unsupported"
+      >
+        <AlertCircle class="mt-px size-3.5 shrink-0" />
+        <span>{{ t('settings.provider.builtinTemplate.oauthInstanceUnsupported') }}</span>
+      </div>
+
       <!-- 认证方式（demo auth-options，radio 四选一） -->
       <div class="flex flex-col gap-2">
         <Label class="text-[length:var(--text-2xs)] font-semibold uppercase tracking-wide text-neutral-mid">
