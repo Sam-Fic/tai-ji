@@ -125,7 +125,7 @@ bash scripts/validate-runtime-bundle.sh    # runtime bundle 深度验证
 
 **测试两档 [MANDATORY]**：仓库只保留两档——**单测**与 **E2E**，不再有日常 / 重型 / 全量 / 域触发分档。
 
-- **单测**：原生 vitest。`pnpm test` = 全仓单测（`scripts/run-unit-tests.mjs`：跑全部带 test 脚本的 workspace 包；整轮 **60s 硬墙钟预算**，超时杀进程并判失败，禁止调大预算换绿灯）。**执行与 git 无关 [MANDATORY]**：入口不读分支、不读 diff、不读任何 git 状态，任何分支、detached HEAD、脏工作树下行为完全一致。tree-plant 的 `testCommand` 缺省读 `scripts.test`，因此自动走全仓 + 60s 门禁。
+- **单测**：原生 vitest，**只测 mock 型逻辑**。`pnpm test` = 全仓单测（`scripts/run-unit-tests.mjs`：跑全部带 test 脚本的 workspace 包；整轮 **60s 硬墙钟预算**，超时杀进程并判失败，禁止调大预算换绿灯）。**执行与 git 无关 [MANDATORY]**：入口不读分支、不读 diff、不读任何 git 状态，任何分支、detached HEAD、脏工作树下行为完全一致。tree-plant 的 `testCommand` 缺省读 `scripts.test`，因此自动走全仓 + 60s 门禁。真文件系统协作测试（mkdtemp 判据）整体门控化：登记表 `test-guard/integration-fs-pool.json`（生成器 `scripts/gen-integration-fs-pool.mjs`、漂移检查 `scripts/check-integration-fs-pool.mjs`、工厂注入 = `test-guard/factory.ts`），门控关闭时不收集，CI 与 `TAIJI_TEST_INTEGRATION=1` 真跑。
 - **E2E**：playwright 行为 / 像素层与集成门控资产（`TAIJI_TEST_INTEGRATION` / `REAL_PI` / 真实进程层），单次墙钟上限 **60s**；只在 dev-merge、pr-cr-fix 与 CI 执行。
 - 本地开发与 tree-plant 只跑单测；新增测试先按 test-quality 分层判据决定单测 / E2E，真进程、真 IO、真实挂钟窗口用例不得回流单测层。
 

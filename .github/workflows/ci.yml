@@ -396,9 +396,53 @@ jobs:
 
       - name: Test
         run: pnpm --filter @zhushanwen/state-machine run test
+        env:
+          TAIJI_TEST_INTEGRATION: '1'
 
       - name: Slow-case gate (default track)
         run: node scripts/check-slow-tests.mjs
+
+  # 真文件系统测试池缺口补跑（2026-12-03 fs 池迁移）：8 个无独立 test job 的包，其池
+  # 文件（mkdtemp 判据，登记 = test-guard/integration-fs-pool.json，漂移检查 =
+  # scripts/check-integration-fs-pool.mjs）只在门控开启时收集——本 job 是它们唯一的
+  # CI 真跑场所。runtime / renderer / electron / extensions 各自 test job 已带门控，
+  # 不在本 job 重复。
+  test-integration-pool:
+    name: Test (integration pool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Test (integration pool, gate on)
+        run: >-
+          pnpm --no-bail --workspace-concurrency=2
+          --filter ./packages/core
+          --filter ./packages/extension-protocol
+          --filter ./packages/session-core
+          --filter ./packages/shared
+          --filter ./packages/subagent-core
+          --filter ./packages/subagent-engine-sdk
+          --filter ./packages/zcode-session-source
+          --filter ./packages/zcode-subagent-cli
+          run test
+        env:
+          TAIJI_TEST_INTEGRATION: '1'
+          TAIJI_SKIP_REAL_PI: '1'
 
   test-extensions:
     name: Test (extensions)
@@ -653,6 +697,12 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
+
+      # 真文件系统测试池登记表漂移检查（权威源 = test-guard/integration-fs-pool.json，
+      # 生成器 = scripts/gen-integration-fs-pool.mjs）：新增 mkdtemp 测试文件漏登记或
+      # 登记过期即红——漏登记 = 真 fs 用例回流默认单测，违反「单测只留 mock 型」裁决。
+      - name: Integration fs-pool drift check
+        run: node scripts/check-integration-fs-pool.mjs
 
       # C-proc-11 发布范围一致性检查（docs/design/npm-publish-surface-guard.md §3.3 D2）：
       # dist 发布包 files 白名单 ↔ 构建产出双向对齐（幽灵条目 / 产物目录反向覆盖 /
