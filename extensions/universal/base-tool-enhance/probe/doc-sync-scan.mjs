@@ -8,6 +8,8 @@
  *   ④ subagent-guard.ts 处置符合裁决：文件删除（无消费方形态）或头注释载明
  *      「降级已退役（subagent-bash-bg 裁决）」事实记录（有消费方形态——现行：
  *      user-bash-interceptor 的 `!` 通道包装格判定）。
+ *   ⑤ 阴性断言的正对照腿（F08-2）：内嵌 legacy 样本文本跑同一 not-contains 谓词
+ *      必须转红——证明扫描谓词非恒真（若 legacy 文本回归，本探针必红）。
  *
  * 替代真机路径的说明：T1/T2/B1 已真机覆盖新语义，本探针只做文本层对账。
  *
@@ -24,6 +26,27 @@ const BASH_TOOL_TS = join(PKG_ROOT, "src/bash-tool.ts");
 const SUBAGENT_GUARD_TS = join(PKG_ROOT, "src/background/subagent-guard.ts");
 const USER_BASH_INTERCEPTOR_TS = join(PKG_ROOT, "src/user-bash-interceptor.ts");
 
+/**
+ * 降级描述的 not-contains 谓词（①的两条核心字面，单点抽出——正对照腿复用同一谓词，
+ * 防「谓词本身恒真」的假阴性防线）。返回 true = 命中 legacy 文本（扫描必须红）。
+ */
+function containsLegacyDowngradePhrasing(text) {
+	return text.includes("同时失效") || text.includes("D14 降级");
+}
+
+/**
+ * 正对照 fixture：base 版 SKILL.md 第 60 行的同族 legacy 句式（F08-2——攻击侧
+ * git show 核实该文本真实存在过；此处内嵌同字面样本，扫描谓词对其必须命中）。
+ * 探针输出不回显命中字面量所在行（not-contains 谓词不回显被检字面量的原则同样适用于
+ * fixture 自身——fixture 仅供谓词自检，不进入控制台输出）。
+ */
+const LEGACY_FIXTURE_TEXT = [
+	"## 降级行为",
+	"",
+	"当子代理形态下 bash 与交付门禁同时失效时，进入 D14 降级路径。",
+	"",
+].join("\n");
+
 let failed = 0;
 function check(ok, label, detail = "") {
 	if (!ok) {
@@ -35,8 +58,13 @@ function check(ok, label, detail = "") {
 }
 
 const skill = readFileSync(SKILL_MD, "utf8");
-check(!skill.includes("同时失效"), "SKILL.md: legacy downgrade phrasing #1 absent"); // 输出不回显被检字面量，防 not-contains 谓词误伤
-check(!skill.includes("D14 降级"), "SKILL.md: legacy downgrade phrasing #2 absent");
+check(!containsLegacyDowngradePhrasing(skill), "SKILL.md: legacy downgrade phrasing absent"); // 输出不回显被检字面量，防 not-contains 谓词误伤
+// F08-2 正对照腿：同一谓词对内嵌 legacy 样本文本必须命中（非恒真证明——阴性断言的
+// 判据自检；谓词恒真（永不命中）时本腿红）
+check(
+	containsLegacyDowngradePhrasing(LEGACY_FIXTURE_TEXT),
+	"positive control: legacy fixture trips the scan (predicate is not vacuously true)",
+);
 check(skill.includes("subagent 同语义"), "SKILL.md documents new parity semantics");
 
 const bashTool = readFileSync(BASH_TOOL_TS, "utf8");
