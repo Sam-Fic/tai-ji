@@ -651,7 +651,7 @@ const sessionsDirMock = vi.hoisted(() => ({ value: '/mock/not-yet-initialized' }
 // [session-cold-switch-perf §3.3-2] restoreSession 消费预热槽：槽空回退现状 spawn 链时
 // 「顺带补位」会经同一构造链再调一次 pm.createSession（后台），使 spawnOptions 的
 // toHaveBeenCalledTimes(1) 与 mock.calls[0] 取值错位。槽本体由
-// src/__tests__/warmup-pi-slot.test.ts 覆盖，此处 mock 恒空槽（take 恒 empty、零补位）。
+// src/__tests__/session-lifecycle-restore-seeding.test.ts（warmup-pi-slot 节）覆盖，此处 mock 恒空槽（take 恒 empty、零补位）。
 vi.mock('../warmup-pi-slot.js', () => {
   return {
     WARMUP_SLOT_SESSION_ID: 'warmup-pi-slot',

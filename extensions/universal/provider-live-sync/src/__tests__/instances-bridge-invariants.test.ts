@@ -34,7 +34,7 @@ import type { CatalogOverlayBridge } from '../catalog-bridge.ts'
 import type { ProviderInstance } from '../instances-bridge.ts'
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
 // runtime ProviderInstancesStore（本桥损坏判定的 SSOT 侧）：跨包源码消费先例 =
-// packages/runtime/src/services/remote-config/__tests__/remote-provider-metadata.test.ts
+// packages/runtime/src/services/remote-config/__tests__/remote-config2-bundle.test.ts
 // （同款相对路径 import 对侧模块，仅为测试 import 不加依赖声明）。
 import { ProviderInstancesStore } from '../../../../../packages/runtime/src/services/provider-instances-store.ts'
 
