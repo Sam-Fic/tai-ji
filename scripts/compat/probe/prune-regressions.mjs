@@ -157,10 +157,13 @@ const cases = {
   // G3-C8-4 陌生 attach 只拒连接，不杀光。
   'G3-C8-4'() {
     const src = read('apps/electron/main/holder/controller.ts')
-    const attach = src.slice(src.indexOf("case 'attach':"), src.indexOf("case 'attach':") + 600)
+    const attach = src.slice(src.indexOf("case 'attach':"), src.indexOf("case 'attach':") + 700)
     assert.match(attach, /connection\.send\(\{ type: 'attach-rejected', reason \}\)/)
-    const rejectedBlock = attach.slice(0, attach.indexOf('this.state = \'normal\''))
-    assert.doesNotMatch(rejectedBlock, /beginShutdown\(1\)/)
+    // 双分支语义：渡口态身份不符必须杀光自退（B-H24）；杀光必须被 ferry 条件守护——
+    // 非渡口的陌生 attach 绝不走到 beginShutdown（G3-C8-4：一帧 attach 杀光全部 pi）。
+    assert.match(attach, /if \(this\.state === 'ferry'\) this\.beginShutdown\(1\)/)
+    const nonFerry = attach.slice(0, attach.indexOf("if (this.state === 'ferry')"))
+    assert.doesNotMatch(nonFerry, /beginShutdown/)
   },
   // G3-C9-1 tee 权限恒 0600。
   'G3-C9-1'() {
