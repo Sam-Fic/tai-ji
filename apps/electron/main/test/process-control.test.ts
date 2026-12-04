@@ -14,6 +14,7 @@
  * 运行：cd apps/electron/main && npx vitest run test/process-control.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { getDescendantPids } from '../supervisor/process-control.js'
 
 // electron mock：process-control 顶层 import { app }（仅 spawnRuntimeProcess/getStderrSink
 // 路径触达，本测试不调用，但模块加载需要可解析的 electron）
@@ -36,18 +37,6 @@ vi.mock('node:child_process', () => ({
   execSync: execSyncMock,
 }))
 
-// 动态 import：确保 mock 先于模块加载生效
-let loaded: Promise<typeof import('../supervisor/process-control.js')> | undefined
-
-/**
- * 只加载一次：端口实现每次按当前 `process.platform` 取（无模块级缓存），因此改
- * platform 后无需 `vi.resetModules()` 重载整张模块图——重载一次要 16s，会顶穿单用例
- * 预算（2026-12-03 实测）。mock 由 vi.mock 的 hoisted 工厂对同一模块实例持续生效。
- */
-async function loadModule() {
-  loaded ??= import('../supervisor/process-control.js')
-  return await loaded
-}
 
 /** pgrep 抛错形态构造（execFileSync 失败：错误对象带 status=exit code / code=spawn 错误）。 */
 function pgrepError(props: { status?: number; code?: string }): Error {
@@ -80,7 +69,6 @@ describe('getDescendantPids', () => {
 
   it('win32 平台 → 返回 [] 且不触 pgrep（taskkill 树终止由独立路径负责）', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
-    const { getDescendantPids } = await loadModule()
 
     expect(getDescendantPids(1234)).toEqual([])
     expect(execFileSyncMock).not.toHaveBeenCalled()
@@ -88,7 +76,6 @@ describe('getDescendantPids', () => {
 
   it('parentPid 为 0 / NaN → 返回 []（ falsy 检查，不触 pgrep）', async () => {
     stubPgrepPlatform()
-    const { getDescendantPids } = await loadModule()
 
     expect(getDescendantPids(0)).toEqual([])
     expect(getDescendantPids(NaN)).toEqual([])
@@ -105,7 +92,6 @@ describe('getDescendantPids', () => {
       if (pid === '333') throw pgrepError({ status: 1 }) // 孙辈无子进程：exit 1
       throw new Error(`unexpected pgrep query: ${pid}`)
     })
-    const { getDescendantPids } = await loadModule()
 
     expect(getDescendantPids(100)).toEqual([111, 222, 333])
     // 全程无真实错误（exit 1 静默）
@@ -120,7 +106,6 @@ describe('getDescendantPids', () => {
       if (pid === '111' || pid === '222') throw pgrepError({ status: 1 })
       throw new Error(`unexpected pgrep query: ${pid}`)
     })
-    const { getDescendantPids } = await loadModule()
 
     expect(getDescendantPids(100)).toEqual([111, 222])
     expect(warnSpy).not.toHaveBeenCalled()
@@ -135,7 +120,6 @@ describe('getDescendantPids', () => {
       if (pid === '300') throw pgrepError({ status: 1 })
       throw new Error(`unexpected pgrep query: ${pid}`)
     })
-    const { getDescendantPids } = await loadModule()
 
     // root 即无子进程：结果为空但不抛、不 warn
     expect(getDescendantPids(100)).toEqual([])
@@ -157,7 +141,6 @@ describe('getDescendantPids', () => {
     execFileSyncMock.mockImplementation(() => {
       throw pgrepError({ code: 'ENOENT' })
     })
-    const { getDescendantPids } = await loadModule()
 
     expect(getDescendantPids(100)).toEqual([])
     expect(warnSpy).not.toHaveBeenCalled()
@@ -168,7 +151,6 @@ describe('getDescendantPids', () => {
     execFileSyncMock.mockImplementation(() => {
       throw pgrepError({ status: 2 })
     })
-    const { getDescendantPids } = await loadModule()
 
     expect(getDescendantPids(100)).toEqual([])
     expect(warnSpy).toHaveBeenCalledTimes(1)
@@ -182,7 +164,6 @@ describe('getDescendantPids', () => {
       if (pid === '100') throw pgrepError({ status: 1 })
       throw new Error(`unexpected pgrep query: ${pid}`)
     })
-    const { getDescendantPids } = await loadModule()
 
     getDescendantPids(100)
     expect(execFileSyncMock).toHaveBeenCalledTimes(1)

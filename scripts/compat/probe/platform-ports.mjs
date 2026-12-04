@@ -33,7 +33,10 @@ function tempDir(prefix) {
 }
 
 function runSuites(cwd, files) {
-  const result = spawnSync(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', ...files, '--pool=threads'], {
+  const result =   // 不强制 --pool=threads：threads 池共享进程内模块图，platform 改写 + execFileSync mock
+  // 的时序在该池下偶发失效（2026-12-04 实测 2/21 红）；各包 vitest config 默认 pool
+  // （forks，文件级隔离）下 21/21 稳定绿——对齐包 config 的已验证运行形态。
+  spawnSync(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', ...files], {
     cwd,
     encoding: 'utf8',
     env: { ...process.env, TAIJI_AGENT_DATA_DIR: tempDir('platform-ports-data-') },
