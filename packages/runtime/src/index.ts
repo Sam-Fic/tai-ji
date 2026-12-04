@@ -1,5 +1,5 @@
 // coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts / infra/remote-access-wiring.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
-import { RuntimeServer, type RuntimeServerOptions } from './transport/server.js'
+import { RuntimeServer } from './transport/server.js'
 import { hostname, platform, release } from 'node:os'
 // remote-access 装配决策 helper（U0.1 三字段 / A22 连接串兜底输出；决策逻辑本体在
 // infra/remote-access-wiring.ts 可测模块——组合根只调用于装配点）。
