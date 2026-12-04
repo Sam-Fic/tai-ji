@@ -571,8 +571,23 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
 /** 真实 LLM 层驱动尝试上限（1 + 2 重试，历史真实构建形态） */
 const MAX_REAL_ATTEMPTS = 3
 
+/**
+ * 全链硬预算（runRealToolChain 进入 → turn_end 到手的总时长上限；须小于用例 150s 外层
+ * 超时）。逐等待点超时（STEP_TIMEOUT_MS / busy 护栏）单看有界，但合法路径的**累积极值**
+ * 远超外层：每轮 60s marker 等待 × 3 轮 + attempt≥2 prompt 的 busy 收敛（护栏 poll 60s +
+ * abort/drain 各 60s）——满并行负载下 LLM 轮次饱和饿死（vitest.config.ts 调度契约实证：
+ * 单跑 15.8s 的用例满并行 301s 顶满超时）时必然穿顶，外层 150s 会把「仍在合法等待中」的
+ * 用例盲杀成无诊断挂死（U9-S4 全量偶发红的形态）。预算耗尽 → 当场抛
+ * ChainBudgetExceededError（携步骤/耗时/已见事件类型），不再进入下一个长等待；错误经
+ * runRealToolChain 既有 catch 面收尾（fx.dispose + cleanup）后上抛。
+ */
+const REAL_CHAIN_BUDGET_MS = 120_000
+
 /** marker action → 工具名（turn_end.toolResults 的匹配键） */
 const TOOL_BY_ACTION = { archive: 'archive_session', delete: 'delete_session' } as const
+
+/** 全链硬预算耗尽哨兵：重试护栏的 timeout-catch 必须放行（预算已死，不得再进下一轮等待）。 */
+class ChainBudgetExceededError extends Error {}
 
 /** runRealToolChain 装配选项 */
 interface RealChainOptions {
@@ -623,6 +638,9 @@ interface RealToolChain {
  * 抛（人身约束违反不进重试）。任一步失败先收尾（fx.dispose + cleanup）再抛。
  */
 async function runRealToolChain(options: RealChainOptions): Promise<RealToolChain> {
+  // 全链硬预算 deadline 自函数入口计（含 spawn / 凭证探测 / 冷启动的全部前置开销）——
+  // 最坏总时长 = 预算 120s + dispose/rmSync 收尾数秒 < 用例外层 150s，严格不穿顶。
+  const chainDeadline = Date.now() + REAL_CHAIN_BUDGET_MS
   const savedDataDir = process.env.TAIJI_AGENT_DATA_DIR
   const dataRoot = mkdtempSync(join(tmpdir(), 'u9-smoke-data-'))
   process.env.TAIJI_AGENT_DATA_DIR = dataRoot
@@ -657,9 +675,42 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
     agentDefaultTools: options.defaultTools,
   })
 
+  // 全链硬预算面（见 REAL_CHAIN_BUDGET_MS 注释）：全部长等待点经 withinChainBudget
+  // 收口——单个 await 各自有界（60s 步超时 / busy 护栏），但合法路径累积极值数百秒，
+  // 缺的就是这道总闸。
+  const seenTypesNote = (): string =>
+    [...new Set(fx.collectEvents().map((e) => e.type))].join(', ') || '(none)'
+
+  /**
+   * 有界失败路径：预算内放行原 promise（急切求值，时序与裸 await 逐字节一致）；预算耗尽
+   * → 当场抛带诊断的明确错误（步骤名 + 已见事件类型），不再进入下一个长等待。race 败者
+   * 脱离后的 rejection 经 catch(() => {}) 吸收（防 unhandled rejection 二次炸 worker）；
+   * 预算 timer 在 finally 清除，胜者路径零残留。
+   */
+  const withinChainBudget = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
+    const budgetError = (why: string): ChainBudgetExceededError =>
+      new ChainBudgetExceededError(
+        `[u9-e2e] real-LLM 全链硬预算（${REAL_CHAIN_BUDGET_MS / 1000}s）${why}于步骤「${step}」，` +
+          `拒绝继续等待（否则外层 150s 盲杀成无诊断挂死）；已见事件类型：${seenTypesNote()}`,
+      )
+    const remainingMs = chainDeadline - Date.now()
+    if (remainingMs <= 0) throw budgetError('已耗尽')
+    const inner = run()
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined
+    const budgetHit = new Promise<never>((_, reject) => {
+      budgetTimer = setTimeout(() => reject(budgetError('等待超出')), remainingMs)
+    })
+    void inner.catch(() => {})
+    try {
+      return await Promise.race([inner, budgetHit])
+    } finally {
+      clearTimeout(budgetTimer)
+    }
+  }
+
   try {
     // ── 1. 父 pi 真实 sessionId（归属校验的 parentAgentSessionId 权威源）──
-    const state = await fx.sendCommand('get_state')
+    const state = await withinChainBudget('get_state', () => fx.sendCommand('get_state'))
     const stateData = state.data as { sessionId?: string } | undefined
     const parentSessionId = stateData?.sessionId
     if (!parentSessionId) throw new Error(`get_state 未返回 sessionId: ${JSON.stringify(state.data)}`)
@@ -755,21 +806,26 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
     for (; attempts < MAX_REAL_ATTEMPTS && uiRequest === undefined; attempts++) {
       const buildInstruction = options.instructions[Math.min(attempts, options.instructions.length - 1)]
       const mark = fx.markEvents()
-      await fx.sendCommand('prompt', { message: buildInstruction(childId) }, 10_000)
+      // prompt 的 RPC 超时只有 10s，但 busy 护栏（attempt≥2 收敛上一轮）合法路径可达
+      // poll 60s + abort/drain 各 60s——是本链最大的单点预算消耗，一并收口。
+      await withinChainBudget(`attempt ${attempts + 1} prompt`, () =>
+        fx.sendCommand('prompt', { message: buildInstruction(childId) }, 10_000))
       // 命中集合：accept/violation action 的 marker 请求（工具调用本体）或本轮 agent_end（未调工具）
       let ev: PiStreamEvent | undefined
       try {
-        ev = await fx.waitForEvent(
-          (e) => {
-            const action = markerActionOf(e)
-            return (
-              (action !== undefined && (options.acceptActions.includes(action as 'archive' | 'delete') || options.violationActions?.includes(action as 'archive' | 'delete') === true))
-              || e.type === 'agent_end'
-            )
-          },
-          { timeoutMs: STEP_TIMEOUT_MS, since: mark },
-        )
-      } catch {
+        ev = await withinChainBudget(`attempt ${attempts + 1} waitForEvent`, () =>
+          fx.waitForEvent(
+            (e) => {
+              const action = markerActionOf(e)
+              return (
+                (action !== undefined && (options.acceptActions.includes(action as 'archive' | 'delete') || options.violationActions?.includes(action as 'archive' | 'delete') === true))
+                || e.type === 'agent_end'
+              )
+            },
+            { timeoutMs: STEP_TIMEOUT_MS, since: mark },
+          ))
+      } catch (e) {
+        if (e instanceof ChainBudgetExceededError) throw e // 预算已死，重试护栏不得接管
         continue // 单次等待超时（如模型陷入别的工具）→ 重试护栏接管（busy guard 先收敛上一轮）
       }
       if (ev?.type === 'agent_end') continue // 本轮未调工具 → 换加硬指令重试
@@ -788,16 +844,19 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
 
     // ── 6. 真实翻译/路由/处理：pi stdout 原始事件 → translate → interpreter → handler ──
     interpreter.interpret(translate(uiRequest as unknown as PiEvent, parentSessionId))
-    await handling
+    // handler 链路本体毫秒级（fake delete 同步 resolve + respond 同步 stdin 写），但本
+    // await 是全链唯一无显式超时的等待点——纳入预算收口，挂死形态不可能从这里漏网。
+    await withinChainBudget('handler.handle', () => handling)
 
     // ── 7. 等 pi 侧工具返回（turn_end.toolResults 携带目标工具产出）──
     const toolName = TOOL_BY_ACTION[uiRequestAction]
-    const toolResultEvent = await fx.waitForEvent(
-      (e) => e.type === 'turn_end'
-        && Array.isArray(e.toolResults)
-        && e.toolResults.some((tr) => (tr as { toolName?: string }).toolName === toolName),
-      { timeoutMs: STEP_TIMEOUT_MS },
-    )
+    const toolResultEvent = await withinChainBudget('waitForEvent(turn_end)', () =>
+      fx.waitForEvent(
+        (e) => e.type === 'turn_end'
+          && Array.isArray(e.toolResults)
+          && e.toolResults.some((tr) => (tr as { toolName?: string }).toolName === toolName),
+        { timeoutMs: STEP_TIMEOUT_MS },
+      ))
 
     console.log(`[u9-e2e] ${uiRequestAction} real-LLM chain: attempts=${attempts}`)
     return {
