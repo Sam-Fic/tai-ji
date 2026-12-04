@@ -530,6 +530,11 @@
       "directory": "extensions/universal/provider-live-sync",
       "dependsOn": [
         {
+          "package": "@zhushanwen/extension-protocol",
+          "type": "package",
+          "reason": "代码层静态 import REFRESH_MODELS_COMMAND（src/index.ts top-level import——按需刷新内部命令名的跨包单源，写侧 = 本包 registerCommand、读侧 = runtime SessionModelControl 自愈触发）；名字错配会静默双向失效（runtime 发一条无人注册的命令、扩展注册一条无人调用的命令，两边都不报错），故必须同源而非字面量锤定，缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
           "package": "@zhushanwen/pi-extension-logger",
           "type": "package",
           "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import——轮询日志走共享 logger 双通道：error 落 pi.appendEntry 持久化 + TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志，不依赖 pi 不捕获的 extension stderr），缺失时模块加载抛 Cannot find module，是强依赖"

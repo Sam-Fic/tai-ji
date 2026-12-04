@@ -887,7 +887,7 @@
     },
     {
       "id": "E2E-MODELS-02",
-      "summary": "provider-live-sync 真机链：运行中新增/删除 provider·模型·凭据 → 可直接切换（真实 pi 进程 + 本地 mock LLM，零外网）",
+      "summary": "provider-live-sync 真机链：运行中新增/删除 provider·模型·凭据 → 经刷新命令即时可直接切换（真实 pi 进程 + 本地 mock LLM，零外网零 token）",
       "scope": [
         "extensions/universal/provider-live-sync/**",
         "packages/runtime/src/services/session/session-model-control.ts",
@@ -906,7 +906,7 @@
       "run": "node scripts/verify-provider-live-sync.mjs",
       "owner": "extensions/universal/provider-live-sync",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "faux 层：真实 pi 二进制 + 真实扩展 + 本地 mock LLM（OpenAI chat-completions 流式，随机端口）——零 token 零外网；断言基线（新增前 Model not found）/ 新增后可直接切换 + get_state 真生效 / model_change 落 JSONL / 删除生效且其它模型无塌陷 / 扩展日志。验收结果与测试时序陷阱记录在设计过程档案（已随 .tmp 清理，git 可追溯）"
+      "note": "faux 层：真实 pi 二进制 + 真实扩展 + 本地 mock LLM（OpenAI chat-completions 流式，随机端口）——零 token 零外网。定序契约：刷新经内部命令 `/__taiji_refresh_models__` 触发，按 `prompt` RPC 回执判定完成（pi 在扩展命令 handler 返回后才发该回执），脚本内不用 sleep 排时序。断言基线（新增前 Model not found）/ 刷新后可直接切换 + get_state 真生效 / model_change 落 JSONL / 生成中刷新不打断当前轮且内容完整 / 删除生效且其它模型无塌陷 / 扩展日志出现 host-triggered refresh。"
     },
     {
       "id": "E2E-PLUGINCONTRACT-01",

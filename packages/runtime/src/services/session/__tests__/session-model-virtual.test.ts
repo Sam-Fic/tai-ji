@@ -74,6 +74,7 @@ function makeVirtualFixture(opts: VirtualFixtureOptions = {}) {
     isModelRegistered: (provider, modelId) => isModelInRegistry(configService, provider, modelId),
     hasProviderCredential: (provider) => providerHasCredential(configService, provider),
     isRouteExtensionLoadable: () => opts.routeExtensionLoadable ?? true,
+    refreshModelSnapshot: vi.fn(async () => ({ kind: 'refreshed' as const })),
   })
   return { control, session, markDirty, client }
 }

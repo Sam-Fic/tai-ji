@@ -125,6 +125,7 @@ describe('aggregation-new-route-binding（A8/RL8 运行时序列）', () => {
       isModelRegistered: (provider, modelId) => isModelInRegistry(configService, provider, modelId),
       hasProviderCredential: (provider) => providerHasCredential(configService, provider),
       isRouteExtensionLoadable: () => true,
+      refreshModelSnapshot: vi.fn(async () => ({ kind: 'refreshed' as const })),
     })
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

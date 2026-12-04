@@ -253,6 +253,10 @@ export type {
 // 读侧 = runtime event-interpreter 分诊）──
 export { MODEL_SELECT_CUSTOM_TYPE } from './extensions/model-select'
 
+// ── ./extensions/model-refresh：模型快照刷新内部命令名（单源：写侧 = provider-live-sync
+// 注册 handler，读侧 = runtime SessionModelControl 按需触发；名字错配会静默双向失效）──
+export { REFRESH_MODELS_COMMAND, REFRESH_MODELS_COMMAND_NAME } from './extensions/model-refresh'
+
 // ── ./system-notices：对话流系统消息登记表（规则即代码）──
 // 写侧（各扩展 sendMessage / appendEntry）与读侧（runtime 分诊 / core 覆写 / ui 渲染）共用
 // 同一张表：新增一条系统消息先登记，未登记的 customType 由
