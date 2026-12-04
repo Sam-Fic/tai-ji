@@ -234,8 +234,9 @@ export async function ingestZcode(cursors: ZcodeCursors): Promise<ZcodeIngestRes
   } finally {
     try {
       db.close()
-    } catch {
-      // 已关闭（或引擎已退出关闭）——清理动作失败不改变入账结果
+    } catch (err) {
+      // 已关闭（或引擎已退出关闭）——清理动作失败不改变入账结果，仅记录可观测
+      console.error('usage-zcode-source: db.close failed:', err)
     }
   }
 

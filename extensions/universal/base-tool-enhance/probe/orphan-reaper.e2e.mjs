@@ -26,8 +26,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const HERE = import.meta.dirname;
@@ -71,7 +70,6 @@ const root = makeProbeRoot("b11");
 let orphanTask = null;
 try {
 	const { spawn } = await import("node:child_process");
-	const { writeFileSync } = await import("node:fs");
 	const dataDir = root.dataDir;
 	const agentDir = join(dataDir, "agent"); // runtime 契约入参：getPiAgentDir() = <dataDir>/agent，reaper 剥一层取 dataDir
 

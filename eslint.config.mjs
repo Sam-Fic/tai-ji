@@ -220,7 +220,9 @@ export default [
       // [usage-ledger 契约单元 2026-12-02] 账本域出口（1 行 export）使折算行数 560 → 561
       // 微超，按「微超即提额、保留软上限告警」先例提到 561（同 index.ts 既有 560 条注释
       // 记录的同型处理）。真正的治理方向是 barrel 按域拆分，属独立重构任务，不在契约单元内做。
-      'max-lines': ['warn', { max: 561, skipBlankLines: true, skipComments: true }],
+      // [gate static-gate 2026-12-04] dev-0.13.8 集成线出口追加后折算 563 > 561 微超——
+      // 同型提额 565，软上限保留，超限即再暴露，勿再增行。
+      'max-lines': ['warn', { max: 565, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
@@ -1047,8 +1049,10 @@ export default [
     // provider-config-helper / engine-client 同型）。提额而非 off：保留软上限告警，超限即再暴露。
     // [session-cold-switch-perf u1] historyReader 帧出口/激活挂点两行接线，净代码行 667 > 665
     // → 提额 670（同款微超即提额；软上限保留）。
+    // [gate static-gate 2026-12-04] dev-0.13.8 集成线（usage-ledger / edit-resend 等）合并后
+    // 折算 679 > 670 微超——同型提额 680，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 670, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 680, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] [u7a 生产补挂 2026-09-12] EngineClient 是引擎协议客户端唯一聚合点

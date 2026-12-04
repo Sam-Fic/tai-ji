@@ -27,7 +27,6 @@ let snapshot
 
 beforeAll(() => {
   fixtureRoot = mkdtempSync(join(tmpdir(), 'fs-pool-scan-fixture-'))
-  const pkgRoot = join(fixtureRoot, PKG)
   writeTree(fixtureRoot, {
     // 包发现依赖 package.json；alias 表来自包根 vitest.config.ts 的文本解析（不执行）
     [`${PKG}/package.json`]: JSON.stringify({ name: 'demo' }),

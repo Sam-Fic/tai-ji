@@ -192,10 +192,10 @@ const check = (id, name, cond, detail) => {
     ].join('\n') + '\n', 'utf8')
     return p
   }
-  const p1 = sess('a.jsonl', 'pa')
+  sess('a.jsonl', 'pa')
   writeFileSync(join(base, 'records', 'r1.json'), JSON.stringify({ id: 'r1', parentRunId: 'wf-A', createdAt: 1 }), 'utf8')
   await ingest.ingestSync()
-  const p2 = sess('b.jsonl', 'pb')
+  sess('b.jsonl', 'pb')
   writeFileSync(join(base, 'records', 'r2.json'), JSON.stringify({ id: 'r2', parentRunId: 'wf-B', createdAt: 999 }), 'utf8')
   await ingest.ingestSync()
   const all = (await store.readLedger(undefined)).records

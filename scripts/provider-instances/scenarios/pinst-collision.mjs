@@ -35,7 +35,6 @@ import {
   modelsFilePath,
   openSettingsProviderPage,
   pollModelList,
-  providerRow,
   readJsonIfExists,
   restartInstance,
   sameSet,
@@ -129,7 +128,7 @@ async function probeInstanceBinding({ protocol, ev, repo }) {
 }
 
 export async function run(ctx) {
-  const { protocol, ev, log, dataDir } = ctx
+  const { ev, log, dataDir } = ctx
   const gotchas = [
     '撞名双定义是手工编辑态（R-e）：创建流的三源占用判定正常不会生成已占用 id，本 case 直接写盘构造',
     '实例 = 纯凭据身份（2026-12-04 设计修订）：seed 只带 id/instanceOf/apiKey/name，端点随 pi 内置 groq 定义（非场景可控）——凭据优先级的 wire 级证据在单元层，真机面用明文回显通道逐层取证（source 标注）',

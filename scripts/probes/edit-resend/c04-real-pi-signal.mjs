@@ -116,8 +116,6 @@ try {
   await pi.call('prompt', { message: 'EDITED-TEXT' })
   await pi.waitSettled(m)
   data = await rig.getEntries(pi)
-  const editedUser = data.entries.find((e) => e.type === 'message' && e.message.role === 'user' && textOf(e).includes('EDITED-TEXT'))
-  const chainAfterEdit = activeChain(data.entries, data.leafId)
   fact('R2_RAW_EDIT_REWIND_BASELINE', `${summarize(data.entries.slice(-5), data.leafId)}`)
   // 下一轮：用户文本 = 旧分支 assistant 的 nav 信令 → 叶切回旧分支
   r = await pi.call('prompt', { message: `/__taiji_nav__ ${A2.id}` })

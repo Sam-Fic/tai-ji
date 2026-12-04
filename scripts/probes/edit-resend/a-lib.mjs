@@ -119,7 +119,9 @@ export function buildHarness(opts = {}) {
   let navRewindTarget = opts.navRewindTarget // {target,parent} 缺省 = 目标 e2 → e1
 
   const client = {
-    prompt: async (text, _images, behavior) => {
+    // 内核 prompt(text, images, behavior) 三参形态：本 mock 只消费 text，images/behavior
+    // 不进签名（JS 多余实参安全忽略——探针面无 images/behavior 消费点）
+    prompt: async (text) => {
       const isNav = typeof text === 'string' && text.startsWith('/__taiji_nav__')
       const kind = isNav ? 'nav' : 'outbound'
       stepLog.push(isNav ? 'nav-signal' : 'outbound-prompt')

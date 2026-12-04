@@ -32,7 +32,7 @@ const storeMod = await import('../../packages/runtime/src/services/usage/usage-l
 let failures = 0
 const check = (n, c, d) => { if (!c) { console.log(`FAIL ${n} ${d ?? ''}`); failures++ } else console.log(`ok   ${n}`) }
 
-const first = await ingestSync()
+await ingestSync()
 const rec1 = (await storeMod.readLedger(undefined)).records
 const z1 = rec1.filter((r) => r.t !== 'g' && String(r.k).startsWith('zcode-'))
 check('首次入账 6 条 zcode 记录（3 turn + 3 tool）', z1.length === 6, `got ${z1.length}`)

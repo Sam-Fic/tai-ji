@@ -23,7 +23,7 @@
  *                                                        # （新增清单/受影响包统计；出现
  *                                                        # 收缩项 = 判据回归，exit 1）
  */
-import { writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { writeFileSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scanFsPool } from './integration-fs-pool-scan.mjs'

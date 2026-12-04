@@ -22,7 +22,7 @@
  *   pnpm --filter @taiji/runtime exec tsx <abs>/c08-real-pi-identity.mjs
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -35,7 +35,7 @@ const { createMockLlm } = await import(join(repo, '.agents', 'skills', 'verify-t
 const { EditResendOrchestrator } = await import(pathToFileURL(join(runtimeSrc, 'services', 'session', 'edit-resend-orchestrator.ts')).href)
 const { createSessionDeliveryRegistry } = await import(pathToFileURL(join(runtimeSrc, 'services', 'session', 'session-delivery-registry.ts')).href)
 const { MessageDispatcher } = await import(pathToFileURL(join(runtimeSrc, 'services', 'session', 'message-dispatcher.ts')).href)
-const { locateTarget, readTreeSnapshot, walkActiveChain } = await import(pathToFileURL(join(runtimeSrc, 'services', 'session', 'session-tree-snapshot.ts')).href)
+const { locateTarget, readTreeSnapshot } = await import(pathToFileURL(join(runtimeSrc, 'services', 'session', 'session-tree-snapshot.ts')).href)
 
 const SID = 'probe-real-pi-s1'
 const results = []

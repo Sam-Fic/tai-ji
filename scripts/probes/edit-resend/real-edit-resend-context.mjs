@@ -126,12 +126,6 @@ function replaySessionFile(sessionFile) {
   return { entries, byId, chain, complete }
 }
 
-function entryText(entry) {
-  if (!entry || entry.type !== 'message') return ''
-  const c = entry.message?.content
-  return typeof c === 'string' ? c : JSON.stringify(c ?? '')
-}
-
 function findEntry(entries, role, needle) {
   return entries.find(
     (e) => e?.type === 'message' && e.message?.role === role && JSON.stringify(e.message?.content ?? '').includes(needle),

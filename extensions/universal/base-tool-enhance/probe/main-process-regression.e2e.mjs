@@ -32,7 +32,6 @@ import {
 	readAllEntries,
 	resolveProbeModel,
 	spawnPiSession,
-	toolStarts,
 	writeBteConfig,
 } from "./lib/pi-rpc.mjs";
 

@@ -254,13 +254,11 @@ export async function extractSessionFile(
   let foundSessionEntry = false
   let lineNo = 0
   /**
-   * 增量解析时行号从 1 开始也正确：记录键含世代与行号，但**增量段的行在源文件里
-   * 的真实行号不是 1**。为避免「同一世代内行号冲突」（增量段第 1 行 vs 首次全量
-   * 的第 1 行），增量段要求调用方先读出「已入账最大行号」并在 ctx 内以它为基准。
-   * 简化实现：全量解析（startOffset=0）时行号即真实行号；增量段由调用方保证
-   * generation 递增或行号基准正确（本实现由 ingest 侧保证）。
+   * 增量段行号纪律：记录键含世代与行号，但**增量段的行在源文件里的真实行号不是
+   * 1**。为避免「同一世代内行号冲突」（增量段第 1 行 vs 首次全量的第 1 行），增量段
+   * 的行号基准由调用方经 ctx.linesAlreadyProcessed 传入（下方 effectiveLineNo 处应用，
+   * ingest 侧持久化在游标 linesProcessed）。
    */
-  const lineNoBase = ctx.ownerSeqBase !== undefined ? 0 : 0
   /** toolCallId → 归属键：toolResult 到达时按 id 配对归属（配不上诚实回退）。 */
   const callOwner = new Map<string, string>()
   let fallbackOwner: string | null = null

@@ -75,6 +75,8 @@ function elocked(target: string): Error {
 const OWNER_FILE_NAME = "owner.json";
 /** 随机段字节数（随回收名用：6 字节 = 48 bit，够避同进程并发恢复的落点碰撞）。 */
 const RECLAIM_RANDOM_BYTES = 6;
+/** 毫秒 → 秒换算除数（ps lstart 解析毫秒折算 epoch 秒用）。 */
+const MS_PER_SECOND = 1_000;
 
 /** 属主记录最小结构（pid 必填；start time 读不到时省略——判活降级为仅 kill(pid,0)）。 */
 interface LockOwnerInfo {
@@ -110,7 +112,7 @@ function readPidStartTimeSecMirror(pid: number): number | undefined {
 	}
 	if (result.error || result.status !== 0 || !result.stdout) return undefined;
 	const ms = Date.parse(result.stdout.trim());
-	return Number.isNaN(ms) ? undefined : Math.floor(ms / 1_000);
+	return Number.isNaN(ms) ? undefined : Math.floor(ms / MS_PER_SECOND);
 }
 
 /**

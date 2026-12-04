@@ -25,7 +25,6 @@ import {
   singleTurnSession,
 } from '../lib/adb-common.mjs'
 
-const PROVIDER = 'mockllm'
 const MODEL = 'mock-1'
 const AGENT_NAME = 'adb-probe-project'
 const REL_DIR = 'probe-agents'
@@ -55,10 +54,9 @@ export const meta = {
 
 export async function run(ctx) {
   const { protocol, ev, log, dataDir, instance } = ctx
-  const gotchas = [
-    '相对路径写侧不做存在性检查（partitionByScope 豁免）——受理基线 = config.agentDirs 广播含 probe-agents',
-    'L-A3：相对路径下 config.agents 广播不可见（设置页假阴性），本 case 不做该基线断言',
-  ]
+  // 注意事项：相对路径写侧不做存在性检查（partitionByScope 豁免）——受理基线 =
+  // config.agentDirs 广播含 probe-agents；L-A3：相对路径下 config.agents 广播不可见
+  //（设置页假阴性），本 case 不做该基线断言。
 
   // ── 1. 临时 git 仓 + probe-agents/adb-probe-project.md ──────────
   const probe = makeProbeGitRepo('adb-t2-repo', REL_DIR, AGENT_NAME, 'agent-dir-bridge T2 项目相对目录探针')

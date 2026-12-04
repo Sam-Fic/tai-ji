@@ -31,7 +31,6 @@ const EDITED_TEXT = 'EDITED-MSG-9d2f 编辑后的文本'
 const CONCURRENT_TEXT = 'CONCURRENT-MSG 并发消息'
 
 const outbound = (h) => h.promptCalls.filter((t) => typeof t === 'string' && !t.startsWith('/__taiji_nav__'))
-const hasText = (calls, needle) => calls.some((t) => String(t).startsWith(needle))
 const entryByText = (h, needle) => h.tree.entries.find((e) => e.type === 'message' && String(e.message?.content ?? '').startsWith(needle))
 
 /** ③a 先放卡住条目：它在信令前落旧 leaf，turn 置 dispatching → 二次空闲复查应拒绝。 */
@@ -89,7 +88,6 @@ async function runScenario(order) {
   // ② 编辑重发：置位 hold → 空闲检查（此刻 idle）→ cancel 步把 M2 作废 → 卡在编排 ensureActive
   const editP = h.orchestrator.editAndResend(h.SID, TARGET_UUID, EDITED_TEXT, EDIT_UUID)
   await waitFor(() => h.stepLog.includes('orch-ensure'))
-  const m2StateAfterCancel = h.stateOf(M2_UUID)
 
   if (order === 'before') {
     await releaseStuckFirst(g1, g2, h)

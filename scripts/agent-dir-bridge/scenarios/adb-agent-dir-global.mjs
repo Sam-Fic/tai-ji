@@ -11,7 +11,6 @@
  * 探针目录路径含空格（R-2：验证 JSON env 拼接对含空格路径无歧义）。
  */
 import fs from 'node:fs'
-import path from 'node:path'
 
 import {
   attachEvidence,
@@ -25,7 +24,6 @@ import {
   waitForAgentBroadcast,
 } from '../lib/adb-common.mjs'
 
-const PROVIDER = 'mockllm'
 const MODEL = 'mock-1'
 const AGENT_NAME = 'adb-probe-global'
 
@@ -53,11 +51,10 @@ export const meta = {
 
 export async function run(ctx) {
   const { protocol, ev, log, dataDir, instance, repo } = ctx
-  const gotchas = [
-    '「经设置页添加」= 设置页写侧通道（config.setAgentDirs 与设置页同一 handler）；设置页渲染面不在本运行范围',
-    'config.setAgentDirs 是整体覆盖语义——「追加」= 连接首帧 config.agentDirs 的 dirs 原样 + 新项一起发送',
-    'mock 请求 model 是裸 id（mock-1）——全形 mockllm/mock-1 恒匹配不到（C1 定案）',
-  ]
+  // 注意事项：「经设置页添加」= 设置页写侧通道（config.setAgentDirs 与设置页同一 handler），
+  // 设置页渲染面不在本运行范围；config.setAgentDirs 是整体覆盖语义——「追加」= 连接首帧
+  // config.agentDirs 的 dirs 原样 + 新项一起发送；mock 请求 model 是裸 id（mock-1）——
+  // 全形 mockllm/mock-1 恒匹配不到（C1 定案）。
 
   // ── 1. 探针目录（路径含空格）+ 探针 agent .md ──────────────────
   const probe = makeProbeAgentDir('adb-t1 probe dir', AGENT_NAME, 'agent-dir-bridge T1 全局绝对目录探针')

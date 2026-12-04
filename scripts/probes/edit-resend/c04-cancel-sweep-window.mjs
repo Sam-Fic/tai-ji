@@ -49,7 +49,6 @@ async function runScenario(label, second) {
     ],
     leafId: 'e4',
   }
-  let promptCount = 0
   const client = {
     async prompt(text) {
       prompts.push(text)
@@ -61,7 +60,6 @@ async function runScenario(label, second) {
         tree.leafId = label.id
         return { disposition: 'handled' }
       }
-      promptCount += 1
       // 出站抵达 pi 之后 view 才转 busy——本场景的竞态窗正是「出站前」
       return { disposition: 'started' }
     },

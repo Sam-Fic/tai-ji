@@ -22,7 +22,6 @@ import {
   waitForAgentBroadcast,
 } from '../lib/adb-common.mjs'
 
-const PROVIDER = 'mockllm'
 const MODEL_A = 'mock-a'
 const MODEL_B = 'mock-b'
 const AGENT_NAME = 'adb-probe-global'
@@ -53,11 +52,10 @@ export const meta = {
 
 export async function run(ctx) {
   const { protocol, ev, log, dataDir, instance } = ctx
-  const gotchas = [
-    'session A/B 必须不同 mock 模型——同模型共享队列游标（mock-llm.mjs），B 首轮会拿到 A 的第二条 step',
-    '探针目录为自定义绝对目录：preset 成员移除对清单无效（core 硬编码槽照扫）',
-    '回写用连接首帧 dirs 原列表（派生视图含 preset enabled:false 项，回灌安全——partitionByScope 跳过 enabled:false）',
-  ]
+  // 注意事项：session A/B 必须不同 mock 模型——同模型共享队列游标（mock-llm.mjs），
+  // B 首轮会拿到 A 的第二条 step；探针目录为自定义绝对目录：preset 成员移除对清单无效
+  //（core 硬编码槽照扫）；回写用连接首帧 dirs 原列表（派生视图含 preset enabled:false 项，
+  // 回灌安全——partitionByScope 跳过 enabled:false）。
 
   const probe = makeProbeAgentDir('adb-t3 probe dir', AGENT_NAME, 'agent-dir-bridge T3 移除反向探针')
   ev.step({ step: 'probe.setup', exitCode: 0, stats: { probeDir: probe.dir, mdPath: probe.mdPath } })

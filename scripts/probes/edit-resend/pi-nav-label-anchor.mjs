@@ -399,7 +399,7 @@ try {
   const chain12 = activeChain(data12.entries, data12.leafId)
   const revived = data12.entries.filter((e) => chain12.includes(e.id) && e.type === 'message' && ['user', 'assistant'].includes(e.message.role))
   check('P12/G07 replay: no user/assistant on active chain after restart (old messages do not revive), chain ends at label', revived.length === 0 && chain12[chain12.length - 1] === fileTailId, chain12)
-  const r12 = await pi.call('prompt', { message: 'AFTER-RESTART' })
+  await pi.call('prompt', { message: 'AFTER-RESTART' })
   await pi.waitSettled(0)
   await sleep(200)
   const data12b = await getEntries(pi)

@@ -133,7 +133,7 @@ try {
 			return blob.includes("[background-bash]") && blob.includes(taskId) && blob.includes("finished");
 		}, NOTIFY_WAIT_MS, `notification evidence for ${taskId} ([background-bash] + finished)`);
 		notifySeen = true;
-	} catch (err) {
+	} catch {
 		console.error(`[b4] notification evidence NOT observed within ${NOTIFY_WAIT_MS / 1000}s — dumping failure evidence chain (A17 verdict material):`);
 		dumpEvidence(pi, beforeCount);
 	}

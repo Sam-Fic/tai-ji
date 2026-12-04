@@ -26,7 +26,6 @@ import {
   appendRecords,
   fkFromPath,
   maxGenerationByFk,
-  maxLineNoByFk,
   readCursors,
   readLedger,
   tailHashAt,
@@ -173,8 +172,12 @@ async function listSubagentTreeFiles(): Promise<Array<{ path: string; kind: 'jso
 
 /** subagent 源清单 = 旧布局存量 + 存储树现役（两布局同源 s-sub-pi，fk 归属一致）。 */
 async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
-  const [legacy, tree] = await Promise.all([listLegacySubagentFiles(), listSubagentTreeFiles()])
-  return [...legacy, ...tree]
+  // 两布局是独立数据源，各自内部已按目录级降级（读失败返回空集）——allSettled 允许
+  // 单边失败继续入账另一边，与文件级「数据点缺失可观测但不断链」语义一致。
+  const [legacy, tree] = await Promise.allSettled([listLegacySubagentFiles(), listSubagentTreeFiles()])
+  const legacyFiles = legacy.status === 'fulfilled' ? legacy.value : []
+  const treeFiles = tree.status === 'fulfilled' ? tree.value : []
+  return [...legacyFiles, ...treeFiles]
 }
 
 /**
@@ -408,8 +411,10 @@ async function processIngestUnit(unit: { path: string; kind: 'jsonl' }, env: Uni
  * 3. 其余（size 缩小 / 哈希不匹配 / mtime 变）→ 世代 +1、全文件重解
  * 4. 文件消失 → 剪游标（账本记录保留，这是「删除会话统计不丢」的实现点）
  *
- * 行号基准：增量段的行号必须接续「已入账最大行号」，否则同一世代内新旧行会撞键。
- * 基准由账本记录键反推（maxLineNoByFk），不依赖游标——这是「游标可损坏」的设计前提。
+ * 行号基准：增量段的行号必须接续「已入账行数」，否则同一世代内新旧行会撞键。
+ * 基准持久化在游标 linesProcessed（writeUnitCursor 写入），经 extractSessionFile 的
+ * linesAlreadyProcessed 承接；游标丢失 → 全文件重解，世代从账本记录反推
+ *（maxGenerationByFk，BL-3），重解行靠记录键去重。
  *
  * 单文件处理拆在 processIngestUnit（复杂度门禁）：本函数只留遍历与消失剪除编排。
  */
@@ -418,8 +423,7 @@ export async function ingestSource(
   cursors: LedgerCursors,
   ledgerRecords: readonly UsageLedgerRecord[],
   pending: UsageLedgerRecord[],
-  counters: IngestCounters,
-  maxLineNo: Map<string, number>
+  counters: IngestCounters
 ): Promise<void> {
   const units = await source.list()
   counters.scanned += units.length
@@ -535,11 +539,10 @@ async function runIngest(): Promise<IngestResult> {
   if (ledger.truncateTo !== null) await truncateTail(ledger.truncateTo)
 
   const cursors = await readCursors()
-  const maxLineNo = maxLineNoByFk(ledger.records, cursors)
   const pending: UsageLedgerRecord[] = []
 
-  await ingestSource(MAIN_SOURCE, cursors, ledger.records, pending, counters, maxLineNo)
-  await ingestSource(SUBAGENT_SOURCE, cursors, ledger.records, pending, counters, maxLineNo)
+  await ingestSource(MAIN_SOURCE, cursors, ledger.records, pending, counters)
+  await ingestSource(SUBAGENT_SOURCE, cursors, ledger.records, pending, counters)
 
   // zcode 源（游标与文件游标同一次原子写，见 ZCODE_CURSOR_KEY 注释）
   const storedZcode = (cursors[ZCODE_CURSOR_KEY] as unknown as ZcodeCursorSlot | undefined) ?? {
@@ -579,18 +582,19 @@ async function runIngest(): Promise<IngestResult> {
 export async function clearLedger(): Promise<{ clearedAt: number }> {
   // 排到串行队尾：任何在途入账完成后才执行清除（G3-11）
   return enqueueSerial(async () => {
-  const { unlink } = await import('node:fs/promises')
-  const { getUsageLedgerDir } = await import('@taiji/shared/paths')
-  const { join } = await import('node:path')
-  const dir = getUsageLedgerDir()
-  for (const name of ['ledger.jsonl', 'cursors.json']) {
-    try {
-      await unlink(join(dir, name))
-    } catch {
-      /* 不存在即已完成（幂等） */
+    const { unlink } = await import('node:fs/promises')
+    const { getUsageLedgerDir } = await import('@taiji/shared/paths')
+    const { join } = await import('node:path')
+    const dir = getUsageLedgerDir()
+    for (const name of ['ledger.jsonl', 'cursors.json']) {
+      try {
+        await unlink(join(dir, name))
+      } catch (err) {
+      // 不存在即已完成（幂等）；其余错误（权限等）上抛，不清除假成功
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      }
     }
-  }
-  return { clearedAt: Date.now() }
+    return { clearedAt: Date.now() }
   })
 }
 

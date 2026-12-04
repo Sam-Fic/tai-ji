@@ -60,8 +60,8 @@ import type { DeliverySubmitResult, SessionDeliveryRegistry } from './session-de
 import type { SystemCommandOutcome } from './message-dispatcher.js'
 
 /** 盘面验证的文件尾读窗（字节）：锚是 nav resolve 前的最后一条落盘 entry，窗口只需覆盖
- * 锚行与其后少量并发追加；64KB 对 JSONL 行宽（消息行可含富文本）留足余量且不全文读。 */
-const LABEL_ANCHOR_TAIL_WINDOW_BYTES = 64 * 1024
+ * 锚行与其后少量并发追加；64KB（65_536）对 JSONL 行宽（消息行可含富文本）留足余量且不全文读。 */
+const LABEL_ANCHOR_TAIL_WINDOW_BYTES = 65_536
 
 /**
  * 编排依赖（窄注入，测试可 mock；组合根在 session-service 装配）。前七项与
@@ -178,7 +178,7 @@ export class EditResendOrchestrator {
     }
     // ── 入口同步临界区（置位先行，封 check-then-act 缝隙；与撤回互斥——另一撤回/编辑在途即 busy）──
     if (!registry.beginRevokeHold(sessionId)) {
-        return { ok: false, error: 'busy', reason: 'another revoke/edit orchestration in progress' }
+      return { ok: false, error: 'busy', reason: 'another revoke/edit orchestration in progress' }
     }
     // 受理记账位（c2 重排）：置位 = sendMessage 已受理（内核条目已创建、outbox record 已
     // 耐久落盘）；置位后任何失败分支 / 异常经 finally 撤销该条目。succeeded 单独记——
