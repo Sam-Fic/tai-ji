@@ -286,18 +286,43 @@ function describeFileKind(stats: Stats): string {
  * 可见。lstat 不跟随符号链接：symlink 本身不是常规文件，按不可读降级（runtime store
  * 同款）。stat 与 read 之间文件被删按 absent。
  */
-function readInstancesFile(filePath: string): InstancesRead {
-	let raw: string;
+/** 读文件原文：不存在 = absent；非常规文件 / 读失败 = unreadable；成功 = raw 原文。 */
+function readRawInstances(filePath: string): { raw: string } | { read: InstancesRead } {
 	try {
 		const stats = lstatSync(filePath, { throwIfNoEntry: false });
-		if (stats === undefined) return { status: "absent" };
-		if (!stats.isFile()) return { status: "unreadable", reason: `path is not a regular file (${describeFileKind(stats)}); replace it with a regular file` };
-		raw = readFileSync(filePath, "utf8");
+		if (stats === undefined) return { read: { status: "absent" } };
+		if (!stats.isFile()) return { read: { status: "unreadable", reason: `path is not a regular file (${describeFileKind(stats)}); replace it with a regular file` } };
+		return { raw: readFileSync(filePath, "utf8") };
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException | null)?.code;
-		if (code === "ENOENT") return { status: "absent" };
-		return { status: "unreadable", reason: `read failed (${code ?? "unknown error"}); check that the path is a regular file readable by the current user` };
+		if (code === "ENOENT") return { read: { status: "absent" } };
+		return { read: { status: "unreadable", reason: `read failed (${code ?? "unknown error"}); check that the path is a regular file readable by the current user` } };
 	}
+}
+
+/** 逐条形态判定（describeInstanceShapeProblem），返回首个问题或 null。 */
+function firstShapeProblem(instances: unknown[]): string | null {
+	for (let index = 0; index < instances.length; index++) {
+		const problem = describeInstanceShapeProblem(instances[index]);
+		if (problem !== null) return `instances[${index}] ${problem}`;
+	}
+	return null;
+}
+
+/** 实例 id 全局互异（R2 唯一性，镜像 runtime parseInstances）：重复 id = 整文件损坏原因。 */
+function duplicateIdReason(typed: ProviderInstance[]): string | null {
+	const seenIds = new Set<string>();
+	for (let index = 0; index < typed.length; index++) {
+		const id = typed[index].id;
+		// 走到这里 id 已逐条通过字符集判定，原因里内插 id 不会把控制字符带进日志。
+		if (seenIds.has(id)) return `instances[${index}].id duplicates "${id}" (ids must be globally unique)`;
+		seenIds.add(id);
+	}
+	return null;
+}
+
+/** 解析并校验文件内容（BOM 剥除 / 空文件宽容 / 顶层与条目形态 / 唯一性）。 */
+function parseInstancesPayload(raw: string): InstancesRead {
 	let parsed: unknown;
 	// 开头的 BOM 剥除后再解析（runtime parseInstances 同款）：编辑器保存 UTF-8 时写入 BOM 是常见
 	// 默认，文件内容是合法 JSON，按损坏处理会让 pi 侧撤掉注册而用户看到的文件没有问题。
@@ -315,28 +340,23 @@ function readInstancesFile(filePath: string): InstancesRead {
 	if (!Array.isArray(instances)) {
 		return { status: "corrupt", reason: "instances must be an array" };
 	}
-	for (let index = 0; index < instances.length; index++) {
-		const problem = describeInstanceShapeProblem(instances[index]);
-		if (problem !== null) {
-			return { status: "corrupt", reason: `instances[${index}] ${problem}` };
-		}
-	}
+	const shapeProblem = firstShapeProblem(instances);
+	if (shapeProblem !== null) return { status: "corrupt", reason: shapeProblem };
 	// 存量端点三键读侧剥除（2026-12-04 设计修订，与 runtime 读侧同一剥除）：不判损坏、
 	// 不进解析输出。逐条就地改写，parsed 对象是本次解析的新鲜产物。
 	for (const entry of instances) stripLegacyEndpointFields(entry as ProviderInstance);
 	// 实例 id 全局互异（R2 唯一性，镜像 runtime parseInstances）：重复 id = 整文件损坏，
 	// 不静默后写覆盖——与 runtime instancesCorrupted 权威信号保持同一判定。
-	// 走到这里 id 已逐条通过字符集判定，原因里内插 id 不会把控制字符带进日志。
-	const seenIds = new Set<string>();
 	const typed = instances as ProviderInstance[];
-	for (let index = 0; index < typed.length; index++) {
-		const id = typed[index].id;
-		if (seenIds.has(id)) {
-			return { status: "corrupt", reason: `instances[${index}].id duplicates "${id}" (ids must be globally unique)` };
-		}
-		seenIds.add(id);
-	}
+	const dupReason = duplicateIdReason(typed);
+	if (dupReason !== null) return { status: "corrupt", reason: dupReason };
 	return { status: "ok", instances: typed };
+}
+
+function readInstancesFile(filePath: string): InstancesRead {
+	const outcome = readRawInstances(filePath);
+	if ("read" in outcome) return outcome.read;
+	return parseInstancesPayload(outcome.raw);
 }
 
 /**
@@ -562,11 +582,8 @@ function isChatModel(model: ProviderModelConfig): boolean {
  * 快照 ⊕ 远程元数据的读侧）。null = 按无补丁的纯模板注册且不挂钩子——生产入口
  * （injectProviderInstances）恒注入，null 只服务直接调用本函数的测试与工具路径。
  */
-export function toRegistrationPlan(
-	instance: ProviderInstance,
-	overlayBridge: CatalogOverlayBridge | null,
-	taijiExtra: TaijiExtraModelSource | null = null,
-): PlanResult {
+/** 条目级前置守卫：oauth 残留 / command 凭据 → skipped。返回 null = 通过。 */
+function entryLevelRejection(instance: ProviderInstance): PlanResult | null {
 	// 防御性 oauth 跳过：一期实例凭据只有 apiKey 形态（runtime create 已拒绝 oauth——
 	// api.md 明确不做表），手工编辑残留的 oauth 字段条目不注册不炸。in 判定 = 键存在
 	// 即跳过（文件里出现的 oauth 键只有残贸编辑一种来历）。
@@ -580,17 +597,26 @@ export function toRegistrationPlan(
 	// 入参校验——文件是第二入口：手改 / 同步 / 还原都可写入）。原样透传等于向 pi 注入
 	// shell 执行通道：pi 解析该凭据时会真的执行这条命令。
 	if (instance.apiKey !== undefined && isCommandCredential(instance.apiKey)) return skippedPlan("error", COMMAND_CREDENTIAL_REASON);
-	const baseId = instance.instanceOf;
+	return null;
+}
+
+/** base 模型源判定：pi 内置目录成员或 taijiExtra 模板；都不是 = 无源可注册（skipped 原因）。 */
+function resolveBaseSource(baseId: string): { extraTemplate: TaijiExtraTemplate | undefined } | { skip: PlanResult } {
 	const inPiCatalog = (getBuiltinProviders() as string[]).includes(baseId);
 	// 附加段模板：instanceOf 不在 pi 内置目录时，只有命中 taijiExtra 快照成员才有模型源可注册
 	const extraTemplate = inPiCatalog ? undefined : findTaijiExtraTemplate(baseId);
 	if (!inPiCatalog && extraTemplate === undefined) {
-		return skippedPlan(
+		return { skip: skippedPlan(
 			"warn",
 			`instanceOf "${baseId}" is neither a pi builtin catalog member nor a taijiExtra template — `
 			+ "there is no base model set to register",
-		);
+		) };
 	}
+	return { extraTemplate };
+}
+
+/** 注册 config 的身份与端点面：展示名 / 端点 / 协议 / apiKey。 */
+function buildConfigIdentity(instance: ProviderInstance, baseId: string, extraTemplate: TaijiExtraTemplate | undefined): ProviderConfig {
 	const config: ProviderConfig = {};
 	// 展示名仅展示不参与身份判定；缺省不传 = pi merge 继承 base 名（后缀新 id 落回
 	// providerId 兜底）——不发明「base 名 + 后缀」派生（那是 runtime 读侧的展示派生域）。
@@ -606,70 +632,121 @@ export function toRegistrationPlan(
 	// apiKey 原样透传（明文 / $ENV 由 pi 原生解析；缺失照常注册 = C1-3 base 形态在册）。
 	// headers / authHeader 随 2026-12-04 设计修订移除出实例面，不进注册调用。
 	if (instance.apiKey !== undefined) config.apiKey = instance.apiKey;
+	return config;
+}
 
-	if (Array.isArray(instance.models) && instance.models.length > 0) {
-		// 显式 override（schema 预留位，宽容读）：整表覆盖语义透传，不挂钩子。条目为模型
-		// 选择（id / enabled）+ 用户可覆盖的非端点字段；pi 注册路要求模型条目 api/baseUrl
-		// 必达（validateExtensionProvider 的 throw 面），而存量端点键（baseUrl）已随
-		// 2026-12-04 设计修订剥除——条目按模型 id 折叠到 base 目录的完整定义上（条目自带值
-		// 优先，没带的字段随 base 定义）。base 目录查不到的模型 id 丢弃该条 + warn（不
-		// throw、不静默当有效）。非数组形态宽容读为缺省。
-		const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra, overlayBridge);
-		const overrideModels: ProviderModelConfig[] = [];
-		let dropped = 0;
-		for (const entry of instance.models) {
-			if (!isModelOverrideEntry(entry)) {
-				return skippedPlan(
-					"warn",
-					"models override contains an entry without a non-empty string id — fix or remove the entry",
-				);
-			}
-			const stripped = stripLegacyEndpointFields(entry);
-			const base = baseDefinitions.get(stripped.id);
-			if (base === undefined) {
-				dropped += 1;
-				logger.warn(
-					`models override entry dropped: ${flattenForLog(instance.id)}/${flattenForLog(stripped.id)} — `
-					+ "the id is not in the base catalog definition, and required fields (api/baseUrl) fold from "
-					+ "that definition; fix or remove the entry",
-				);
-				continue;
-			}
-			overrideModels.push(foldSelectionEntry(base, stripped as Record<string, unknown>));
+/** 显式 override 条目折叠：非法条目 = skipped 原因；base 查无 = 丢弃计数。 */
+function foldOverrideEntries(
+	instance: ProviderInstance,
+	baseDefinitions: Map<string, ProviderModelConfig>,
+): { models: ProviderModelConfig[] } | { skip: PlanResult } {
+	const overrideModels: ProviderModelConfig[] = [];
+	let dropped = 0;
+	for (const entry of instance.models ?? []) {
+		if (!isModelOverrideEntry(entry)) {
+			return { skip: skippedPlan(
+				"warn",
+				"models override contains an entry without a non-empty string id — fix or remove the entry",
+			) };
 		}
-		if (dropped > 0) {
+		const stripped = stripLegacyEndpointFields(entry);
+		const base = baseDefinitions.get(stripped.id);
+		if (base === undefined) {
+			dropped += 1;
 			logger.warn(
-				`models override for instance ${flattenForLog(instance.id)}: ${dropped} of ${instance.models.length} `
-				+ "entries dropped (ids not in the base catalog definition)",
+				`models override entry dropped: ${flattenForLog(instance.id)}/${flattenForLog(stripped.id)} — `
+				+ "the id is not in the base catalog definition, and required fields (api/baseUrl) fold from "
+				+ "that definition; fix or remove the entry",
 			);
+			continue;
 		}
-		// 对话模型选择集为空（只选到操作模型，或全部查无）= 与空数组同一退化形态：视同缺省
-		// 走继承。runtime 读侧不建模操作模型，它的选择集此时为空并回落继承；本侧若照注册，
-		// 同一份清单在两个视图的可见模型不同（runtime = base 全量，pi = 仅操作模型）。
-		if (overrideModels.some(isChatModel)) {
-			config.models = overrideModels;
+		overrideModels.push(foldSelectionEntry(base, stripped as Record<string, unknown>));
+	}
+	if (dropped > 0) {
+		logger.warn(
+			`models override for instance ${flattenForLog(instance.id)}: ${dropped} of ${instance.models?.length ?? 0} `
+			+ "entries dropped (ids not in the base catalog definition)",
+		);
+	}
+	return { models: overrideModels };
+}
+
+/** models 显式 override 分支（整表覆盖语义透传，不挂钩子）。 */
+function applyModelsOverride(
+	instance: ProviderInstance,
+	config: ProviderConfig,
+	baseId: string,
+	extraTemplate: TaijiExtraTemplate | undefined,
+	overlayBridge: CatalogOverlayBridge | null,
+	taijiExtra: TaijiExtraModelSource | null,
+): PlanResult | null {
+	// 显式 override（schema 预留位，宽容读）：整表覆盖语义透传，不挂钩子。条目为模型
+	// 选择（id / enabled）+ 用户可覆盖的非端点字段；pi 注册路要求模型条目 api/baseUrl
+	// 必达（validateExtensionProvider 的 throw 面），而存量端点键（baseUrl）已随
+	// 2026-12-04 设计修订剥除——条目按模型 id 折叠到 base 目录的完整定义上（条目自带值
+	// 优先，没带的字段随 base 定义）。base 目录查不到的模型 id 丢弃该条 + warn（不
+	// throw、不静默当有效）。非数组形态宽容读为缺省。
+	const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra, overlayBridge);
+	const folded = foldOverrideEntries(instance, baseDefinitions);
+	if ("skip" in folded) return folded.skip;
+	// 对话模型选择集为空（只选到操作模型，或全部查无）= 与空数组同一退化形态：视同缺省
+	// 走继承。runtime 读侧不建模操作模型，它的选择集此时为空并回落继承；本侧若照注册，
+	// 同一份清单在两个视图的可见模型不同（runtime = base 全量，pi = 仅操作模型）。
+	if (folded.models.some(isChatModel)) {
+		config.models = folded.models;
+	}
+	return null;
+}
+
+/** models 缺省分支：附加段显式清单（⊕ refreshModels 钩子）或后缀形态携带 base 当前集。 */
+function applyInheritedModels(
+	instance: ProviderInstance,
+	config: ProviderConfig,
+	baseId: string,
+	extraTemplate: TaijiExtraTemplate | undefined,
+	overlayBridge: CatalogOverlayBridge | null,
+	taijiExtra: TaijiExtraModelSource | null,
+): void {
+	if (extraTemplate !== undefined) {
+		// 附加段：同 id 与后缀一律显式清单——pi 侧没有 base 定义可继承（不在内置目录、实例
+		// 零 models.json 写入），省略 models = 空集。清单 = 模板 ⊕ 远程元数据（模型级端点
+		// 缺省回落模板 provider 级值，实例侧无端点改写）；读侧不可用时降级为纯模板（快照
+		// 好于不注册）。挂 refreshModels 钩子在 pi 刷新时重算合并集——远程元数据变化在
+		// 下次刷新即生效，无需重开会话。
+		config.models = taijiExtra === null
+			? resolveTaijiExtraModels(extraTemplate, undefined)
+			: taijiExtra.currentModels(extraTemplate).models;
+		if (taijiExtra !== null) {
+			config.refreshModels = makeTaijiExtraModelsHook(extraTemplate, taijiExtra) as ProviderConfig["refreshModels"];
 		}
+	} else if (instance.id !== baseId) {
+		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
+		// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
+		config.models = suffixModelSet(baseId, currentBaseModels(baseId, overlayBridge));
+		config.refreshModels = makeBaseModelsHook(baseId, overlayBridge) as ProviderConfig["refreshModels"];
+		carryBaseOperations(config, baseId);
+	}
+}
+
+export function toRegistrationPlan(
+	instance: ProviderInstance,
+	overlayBridge: CatalogOverlayBridge | null,
+	taijiExtra: TaijiExtraModelSource | null = null,
+): PlanResult {
+	const rejection = entryLevelRejection(instance);
+	if (rejection !== null) return rejection;
+	const baseId = instance.instanceOf;
+	const source = resolveBaseSource(baseId);
+	if ("skip" in source) return source.skip;
+	const extraTemplate = source.extraTemplate;
+
+	const config = buildConfigIdentity(instance, baseId, extraTemplate);
+	if (Array.isArray(instance.models) && instance.models.length > 0) {
+		const overrideResult = applyModelsOverride(instance, config, baseId, extraTemplate, overlayBridge, taijiExtra);
+		if (overrideResult !== null) return overrideResult;
 	}
 	if (config.models === undefined) {
-		if (extraTemplate !== undefined) {
-			// 附加段：同 id 与后缀一律显式清单——pi 侧没有 base 定义可继承（不在内置目录、实例
-			// 零 models.json 写入），省略 models = 空集。清单 = 模板 ⊕ 远程元数据（模型级端点
-			// 缺省回落模板 provider 级值，实例侧无端点改写）；读侧不可用时降级为纯模板（快照
-			// 好于不注册）。挂 refreshModels 钩子在 pi 刷新时重算合并集——远程元数据变化在
-			// 下次刷新即生效，无需重开会话。
-			config.models = taijiExtra === null
-				? resolveTaijiExtraModels(extraTemplate, undefined)
-				: taijiExtra.currentModels(extraTemplate).models;
-			if (taijiExtra !== null) {
-				config.refreshModels = makeTaijiExtraModelsHook(extraTemplate, taijiExtra) as ProviderConfig["refreshModels"];
-			}
-		} else if (instance.id !== baseId) {
-			// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
-			// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
-			config.models = suffixModelSet(baseId, currentBaseModels(baseId, overlayBridge));
-			config.refreshModels = makeBaseModelsHook(baseId, overlayBridge) as ProviderConfig["refreshModels"];
-			carryBaseOperations(config, baseId);
-		}
+		applyInheritedModels(instance, config, baseId, extraTemplate, overlayBridge, taijiExtra);
 	}
 
 	return {

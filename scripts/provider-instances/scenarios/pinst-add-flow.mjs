@@ -51,14 +51,8 @@ async function createInstance(protocol, ev, stepName, payload) {
   return reply
 }
 
-export async function run(ctx) {
-  const { protocol, ev, log, dataDir } = ctx
-  const gotchas = [
-    '创建时自动判定 id（无自定义 id 入参——协议无 id 字段，已裁决不允许自定义后缀）',
-    '三源占用判定含模板种子的 xiaomi-token-plan-cn（auth.json/models.json 在场）——不影响 anthropic 的占用态',
-  ]
-
-  // ── 基线：anthropic 三源未占用 ─────────────────────────────
+/** 基线：anthropic 三源未占用（providers / auth.json / models.json / 实例文件）。 */
+async function assertBaseline({ protocol, ev, dataDir }) {
   const baseline = await getProviders(protocol)
   ev.assert('基线：config.providers 无 anthropic 实例行', !providerRow(baseline, BASE), {
     channel: 'B',
@@ -77,15 +71,16 @@ export async function run(ctx) {
     expected: '文件不存在',
     actual: fs.existsSync(instancesFilePath(dataDir)) ? '存在' : '不存在',
   })
+}
 
-  // ── 第 1 次创建：沿用 base id ──────────────────────────────
+/** 第 1 次创建：id 沿用 base id + 实例文件恰 1 条（id/instanceOf/apiKey 正确）。 */
+async function createFirst({ protocol, ev, dataDir }) {
   const r1 = await createInstance(protocol, ev, 'create.first', { instanceOf: BASE, apiKey: KEY_1, name: 'pinst-t3 first' })
   ev.assert('B: 第 1 次创建 id 沿用 base id（reply providerId=anthropic）', r1.providerId === BASE, {
     channel: 'B',
     expected: `providerId='${BASE}'（未占用沿用）`,
     actual: String(r1.providerId),
   })
-
   const file1 = readJsonIfExists(instancesFilePath(dataDir))
   ev.assert('C: provider-instances.json 恰 1 条实例', Array.isArray(file1?.instances) && file1.instances.length === 1, {
     channel: 'C',
@@ -98,15 +93,16 @@ export async function run(ctx) {
     expected: `id/instanceOf='${BASE}' apiKey='${KEY_1}'`,
     actual: JSON.stringify({ id: e1.id, instanceOf: e1.instanceOf, apiKey: e1.apiKey }),
   })
+}
 
-  // ── 第 2 次创建：anthropic-2 强制递增 ───────────────────────
+/** 第 2 次创建：id = anthropic-2 强制递增 + 两实例凭据各自独立。 */
+async function createSecond({ protocol, ev, dataDir }) {
   const r2 = await createInstance(protocol, ev, 'create.second', { instanceOf: BASE, apiKey: KEY_2 })
   ev.assert('B: 第 2 次创建 id = anthropic-2（强制递增序号形态）', r2.providerId === `${BASE}-2`, {
     channel: 'B',
     expected: `providerId='${BASE}-2'`,
     actual: String(r2.providerId),
   })
-
   const file2 = readJsonIfExists(instancesFilePath(dataDir))
   const two = file2?.instances ?? []
   const k1 = two.find((i) => i.id === BASE)?.apiKey
@@ -116,8 +112,10 @@ export async function run(ctx) {
     expected: `2 条实例，apiKey 分别为 '${KEY_1}'/'${KEY_2}'`,
     actual: `length=${two.length} k1=${k1} k2=${k2}`,
   })
+}
 
-  // ── B：列表可见 + 白名单 pattern 维护 + model.list 可见 ─────
+/** B：列表可见 + 白名单 pattern 维护 + model.list 可见。 */
+async function assertVisibility({ protocol, ev, dataDir }) {
   const after = await getProviders(protocol)
   const row1 = providerRow(after, BASE)
   const row2 = providerRow(after, `${BASE}-2`)
@@ -139,6 +137,19 @@ export async function run(ctx) {
     expected: 'anthropic-2 模型集非空',
     actual: ml ? `count=${(modelIdsByProvider(ml).get(`${BASE}-2`) ?? []).length}` : '轮询 20s 未出现',
   })
+}
+
+export async function run(ctx) {
+  const { log } = ctx
+  const gotchas = [
+    '创建时自动判定 id（无自定义 id 入参——协议无 id 字段，已裁决不允许自定义后缀）',
+    '三源占用判定含模板种子的 xiaomi-token-plan-cn（auth.json/models.json 在场）——不影响 anthropic 的占用态',
+  ]
+
+  await assertBaseline(ctx)
+  await createFirst(ctx)
+  await createSecond(ctx)
+  await assertVisibility(ctx)
 
   log('T3 完成：id 判定 + 凭据独立 + 可见性断言全过')
   return { gotchas }

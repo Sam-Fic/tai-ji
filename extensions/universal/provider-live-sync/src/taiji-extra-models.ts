@@ -128,24 +128,35 @@ function isOptionalHeadersValid(value: unknown): boolean {
 	return Object.values(value).every((x) => typeof x === "string");
 }
 
-/** 单模型补丁校验：未知键 / 空 id / 各字段类型。 */
-function isModelPatchValid(model: unknown): model is ProviderModelPatch {
-	if (!isPlainObject(model)) return false;
+/** 补丁形状与字符串面字段：对象 + 非空 id + 无未知键 + 各 string 可选字段。 */
+function isModelPatchShapeValid(model: Record<string, unknown>): boolean {
 	if (!isNonEmptyString(model.id)) return false;
 	if (Object.keys(model).some((k) => !PATCH_KEYS.has(k))) return false;
 	return (
 		isOptionalField(model.name, "string")
 		&& isOptionalField(model.api, "string")
 		&& isOptionalField(model.baseUrl, "string")
-		&& (model.contextWindow === undefined || isPositiveInt(model.contextWindow))
-		&& (model.maxTokens === undefined || isPositiveInt(model.maxTokens))
 		&& isOptionalField(model.reasoning, "boolean")
+	);
+}
+
+/** 补丁数值与结构面字段：窗口 / token 上限 / 输入形态 / thinking 映射 / compat / cost / headers。 */
+function isModelPatchFieldsValid(model: Record<string, unknown>): boolean {
+	return (
+		(model.contextWindow === undefined || isPositiveInt(model.contextWindow))
+		&& (model.maxTokens === undefined || isPositiveInt(model.maxTokens))
 		&& isOptionalInputValid(model.input)
 		&& isOptionalThinkingLevelMapValid(model.thinkingLevelMap)
 		&& (model.compat === undefined || isPlainObject(model.compat))
 		&& isOptionalCostValid(model.cost)
 		&& isOptionalHeadersValid(model.headers)
 	);
+}
+
+/** 单模型补丁校验：未知键 / 空 id / 各字段类型。 */
+function isModelPatchValid(model: unknown): model is ProviderModelPatch {
+	if (!isPlainObject(model)) return false;
+	return isModelPatchShapeValid(model) && isModelPatchFieldsValid(model);
 }
 
 /** provider 段校验：键集 / 非空 id / models 数组逐条 / 模型 id 不重复 / removeModels 形状。 */

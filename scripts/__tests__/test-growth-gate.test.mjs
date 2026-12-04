@@ -617,6 +617,13 @@ describe('runGrowthGate：判定 / 测量失败 / needs-human / 不写快照', (
     expect(lines.join('\n')).toContain('零收集')
     expect(lines.join('\n')).toContain('status=PASS')
   })
+  it('零收集正向判定：exit 0 + junit 零 <testsuite>（taijiTestConfig DEFAULTS 注入 reporter 的空收集落盘形态）→ 同样披露 skip', () => {
+    const { deps } = fakeDeps(singlePkgOpts({ junitByPkg: { 'packages/runtime': '<testsuites name="vitest tests" tests="0" failures="0" errors="0" time="0">\n</testsuites>\n' } }))
+    const { exitCode, lines } = runGrowthGate(deps, gateArgs())
+    expect(exitCode).toBe(0)
+    expect(lines.join('\n')).toContain('零收集')
+    expect(lines.join('\n')).toContain('status=PASS')
+  })
   it('exit≠0（无论有无 "No test files found" 字样）→ FAIL，零收集字样不再豁免', () => {
     const { deps } = fakeDeps(singlePkgOpts({ junitByPkg: {}, execResults: { 'packages/runtime': { status: 1, stdout: 'No test files found, exiting with code 1', stderr: '' } } }))
     const { exitCode, lines } = runGrowthGate(deps, gateArgs())

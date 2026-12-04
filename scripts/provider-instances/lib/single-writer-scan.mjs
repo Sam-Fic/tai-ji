@@ -251,6 +251,41 @@ function collectExportedNames(ts, sf) {
   return exported
 }
 
+/** 透明包装（括号 / 断言族）：路径值只是被包了一层， climbing 穿过后语义不变。 */
+function isTransparentWrapper(ts, p) {
+  return ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isTypeAssertionExpression(p) || ts.isSatisfiesExpression(p)
+}
+
+/** 终点判定：值直接被消费的两种去处（调用实参 / 变量初始化式）。返回 null = 不是终点。 */
+function directUseResult(ts, p, current) {
+  if (ts.isCallExpression(p) && p.arguments.includes(current)) return { kind: 'call-argument', call: p }
+  if (ts.isVariableDeclaration(p) && p.initializer === current) return { kind: 'binding' }
+  return null
+}
+
+/** 穿透判定：值只是流经（模板串 / 字符串拼接 / 三元分支），返回继续向上爬的节点或 null。 */
+function climbThroughParent(ts, p, current) {
+  if (ts.isTemplateSpan(p) && p.expression === current) return p.parent
+  if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.PlusToken && (p.left === current || p.right === current)) return p
+  if (ts.isConditionalExpression(p) && (p.whenTrue === current || p.whenFalse === current)) return p
+  return null
+}
+
+/** 单步爬升判定：返回 { result } = 终点（终点语义）；{ next } = 继续向上爬的节点；{} = 不是可识别去处。 */
+function climbStep(ts, current) {
+  const p = current.parent
+  if (p === undefined || p === null) return { result: { kind: 'other' } }
+  const direct = directUseResult(ts, p, current)
+  if (direct !== null) return { result: direct }
+  const through = climbThroughParent(ts, p, current)
+  if (through !== null) return { next: through }
+  if (isTransparentWrapper(ts, p)) {
+    if (p.expression !== current) return { result: { kind: 'other' } }
+    return { next: p }
+  }
+  return {}
+}
+
 /**
  * 从路径值所在节点向上穿过透明包装（括号 / 断言 / 模板串 / 字符串拼接 / 三元分支），返回它
  * 最终被放进了什么：某个调用的实参、某个变量声明的初始化式，或其他位置。
@@ -258,28 +293,10 @@ function collectExportedNames(ts, sf) {
 function climbToUse(ts, node) {
   let current = node
   for (;;) {
-    const p = current.parent
-    if (p === undefined || p === null) return { kind: 'other' }
-    if (ts.isCallExpression(p) && p.arguments.includes(current)) return { kind: 'call-argument', call: p }
-    if (ts.isVariableDeclaration(p) && p.initializer === current) return { kind: 'binding' }
-    if (ts.isTemplateSpan(p) && p.expression === current) {
-      current = p.parent
-      continue
-    }
-    if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isTypeAssertionExpression(p) || ts.isSatisfiesExpression(p)) {
-      if (p.expression !== current) return { kind: 'other' }
-      current = p
-      continue
-    }
-    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.PlusToken && (p.left === current || p.right === current)) {
-      current = p
-      continue
-    }
-    if (ts.isConditionalExpression(p) && (p.whenTrue === current || p.whenFalse === current)) {
-      current = p
-      continue
-    }
-    return { kind: 'other' }
+    const step = climbStep(ts, current)
+    if (step.result !== undefined) return step.result
+    if (step.next === undefined) return { kind: 'other' }
+    current = step.next
   }
 }
 
@@ -326,6 +343,12 @@ function findReaderPathEscapes(ts, sf) {
   for (const [name, declaration] of taintedDeclarations) {
     if (exportedNames.has(name)) report(declaration, `路径名 ${name} 被模块导出——其他模块可经它拿到路径，读侧不得外传路径`)
   }
+  reportReaderUses(ts, sf, locals, taintedNames, report)
+  return escapes
+}
+
+/** 路径值使用点报告：路径公式调用结果 / 被污染名的非名位使用，流向非法去处即 report。 */
+function reportReaderUses(ts, sf, locals, taintedNames, report) {
   const checkUse = (use, what, at) => {
     const callee = calleeOf(ts, use.call)
     if (callee !== null) {
@@ -342,16 +365,20 @@ function findReaderPathEscapes(ts, sf) {
       if (use.kind === 'call-argument') checkUse(use, '路径公式调用结果', node)
       else if (use.kind === 'other') report(node, '路径公式调用结果未进入读原语 / 本文件函数 / 日志行')
     } else if (ts.isIdentifier(node) && taintedNames.has(node.text) && !isNamePosition(ts, node)) {
-      // 被调用（路径不是函数）与作为成员访问的对象（filePath.endsWith(…) 之类字符串方法）都不是把路径交出去
-      if (ts.isCallExpression(node.parent) && node.parent.expression === node) return
-      if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) return
-      if (ts.isElementAccessExpression(node.parent) && node.parent.expression === node) return
-      const use = climbToUse(ts, node)
-      if (use.kind === 'call-argument') checkUse(use, `路径变量 ${node.text}`, node)
-      else if (use.kind === 'other') report(node, `路径变量 ${node.text} 未进入读原语 / 本文件函数 / 日志行`)
+      reportTaintedIdentifierUse(ts, node, checkUse, report)
     }
   })
-  return escapes
+}
+
+/** 单个被污染标识符的使用点判读：被调用 / 成员访问对象不算外流，其余按去处判。 */
+function reportTaintedIdentifierUse(ts, node, checkUse, report) {
+  // 被调用（路径不是函数）与作为成员访问的对象（filePath.endsWith(…) 之类字符串方法）都不是把路径交出去
+  if (ts.isCallExpression(node.parent) && node.parent.expression === node) return
+  if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) return
+  if (ts.isElementAccessExpression(node.parent) && node.parent.expression === node) return
+  const use = climbToUse(ts, node)
+  if (use.kind === 'call-argument') checkUse(use, `路径变量 ${node.text}`, node)
+  else if (use.kind === 'other') report(node, `路径变量 ${node.text} 未进入读原语 / 本文件函数 / 日志行`)
 }
 
 /** 路径公式模块须声明全部登记的函数与常量（防登记表指向只剩转出口的空壳）。 */
@@ -385,11 +412,10 @@ function declaredDefinitionSymbols(ts, sf) {
  *   reader-path-escapes          读侧文件把路径交给读原语 / 本文件函数 / 日志行之外的去处
  *   reader-outside-feed-package  extensions/ 下引用者不在投喂单点包内
  */
-export function scanSingleWriter(files, registry = PATH_ROLE_REGISTRY) {
-  const ts = loadTypeScript()
+/** 逐文件解析 + 路径指称收集（模板只做文本级指称；解析失败文件以文本级指称兜底防盲区）。 */
+function collectParseAndReferences(ts, files, parseProblems) {
   const present = new Map()
   const references = new Map()
-  const parseProblems = []
   for (const file of files) {
     const textRefCount = countTextPathReferences(file.text)
     if (isTemplateFile(file.rel)) {
@@ -409,9 +435,11 @@ export function scanSingleWriter(files, registry = PATH_ROLE_REGISTRY) {
       references.set(file.rel, [{ kind: 'literal', line: 0 }])
     }
   }
-  const violations = []
-  const push = (rule, file, detail, at) => violations.push({ rule, file, detail, ...(at ?? {}) })
+  return { present, references }
+}
 
+/** 登记表对账：未登记引用者 / 登记文件缺席 / 登记角色失效（写方除外）。 */
+function checkRegistryReconciliation(ts, registry, present, references, push) {
   for (const rel of references.keys()) {
     if (!(rel in registry)) push('unregistered-reference', rel, `引用 provider-instances.json 路径的生产文件未登记角色（指称 ${references.get(rel).length} 处）`)
   }
@@ -423,59 +451,102 @@ export function scanSingleWriter(files, registry = PATH_ROLE_REGISTRY) {
     const referencesPath = references.has(rel) || containsPathFormulaCall(ts, present.get(rel))
     if (entry.role !== 'writer' && !referencesPath) push('registry-entry-stale', rel, `登记为 ${entry.role} 的文件已不引用 provider-instances.json 路径`)
   }
+}
 
+/** 写方角色判定：恰一个写方 + 写方类在 + 真有变更调用。 */
+function checkWriterRole(ts, registry, present, push) {
   const writers = Object.entries(registry).filter(([, entry]) => entry.role === 'writer')
   if (writers.length !== 1) push('writer-count', writers.map(([rel]) => rel).join(', ') || '(无)', `登记的写方共 ${writers.length} 个，必须恰好一个`)
+  for (const [rel, entry] of Object.entries(registry)) {
+    const sf = present.get(rel)
+    if (sf === undefined || entry.role !== 'writer') continue
+    const mutators = listMutatorCalls(ts, sf)
+    if (!declaresClass(ts, sf, WRITER_CLASS_NAME)) push('writer-class-missing', rel, `写方文件未声明 class ${WRITER_CLASS_NAME}`)
+    if (mutators.length === 0) push('writer-inert', rel, '写方文件内没有任何 fs 变更调用——登记表指向的名字已不写文件')
+  }
+}
 
+/** 组合根逃逸判定：路径公式调用必须直接喂给写方构造器；公式名被当值传递也红。 */
+function checkCompositionRole(ts, registry, present, references, push) {
+  for (const [rel, entry] of Object.entries(registry)) {
+    const sf = present.get(rel)
+    if (sf === undefined || entry.role !== 'composition') continue
+    const reportedKinds = new Set()
+    for (const r of references.get(rel) ?? []) {
+      if (INSTANCES_PATH_SYMBOLS.functionNames.includes(r.kind) || reportedKinds.has(r.kind)) continue
+      reportedKinds.add(r.kind)
+      push('composition-rebuilds-path', rel, `组合根引用 ${r.kind === 'literal' ? '路径字面量' : r.kind}——路径只能由公式函数产出并直接喂给 ${WRITER_CLASS_NAME} 构造器`, r)
+    }
+    reportCompositionEscapes(ts, sf, rel, push)
+  }
+}
+
+/** 组合根语法树走查（composition-rebuilds-path 之外的第二个逃逸通道：公式调用落错位 / 公式名被传值）。 */
+function reportCompositionEscapes(ts, sf, rel, push) {
+  visitAllNodes(ts, sf, (node) => {
+    if (ts.isCallExpression(node) && isPathFormulaCall(ts, node)) {
+      if (!feedsWriterConstructor(ts, node)) push('composition-path-escaped', rel, `路径公式调用未直接作为 new ${WRITER_CLASS_NAME}(…) 的实参`, positionOf(ts, sf, node))
+    } else if (isFormulaNameValueUse(ts, sf, node)) {
+      push('composition-path-escaped', rel, `路径公式被当作值传递，未直接调用并喂给 new ${WRITER_CLASS_NAME}(…)`, positionOf(ts, sf, node))
+    }
+  })
+}
+
+/** 公式调用是否直接作为 new <写方类>(…) 的实参。 */
+function feedsWriterConstructor(ts, call) {
+  const parent = call.parent
+  return parent !== undefined && parent !== null && ts.isNewExpression(parent)
+    && ts.isIdentifier(parent.expression) && parent.expression.text === WRITER_CLASS_NAME
+    && parent.arguments !== undefined && parent.arguments.includes(call)
+}
+
+/** 公式函数名的非调用 / 非 import / 非名位出现 = 被当值传递。 */
+function isFormulaNameValueUse(ts, sf, node) {
+  return ts.isIdentifier(node) && formulaFunctionNames(ts, sf).has(node.text)
+    && !(ts.isCallExpression(node.parent) && node.parent.expression === node) && !ts.isImportSpecifier(node.parent) && !isNamePosition(ts, node)
+}
+
+/** 定义 / 读侧角色判定（变更调用与路径外流）。 */
+function checkDefinitionAndReaderRoles(ts, registry, present, push) {
   for (const [rel, entry] of Object.entries(registry)) {
     const sf = present.get(rel)
     if (sf === undefined) continue
-    const mutators = listMutatorCalls(ts, sf)
-    if (entry.role === 'writer') {
-      if (!declaresClass(ts, sf, WRITER_CLASS_NAME)) push('writer-class-missing', rel, `写方文件未声明 class ${WRITER_CLASS_NAME}`)
-      if (mutators.length === 0) push('writer-inert', rel, '写方文件内没有任何 fs 变更调用——登记表指向的名字已不写文件')
-      continue
-    }
     if (entry.role === 'definition') {
-      for (const m of mutators) push('definition-mutates', rel, `路径公式模块出现变更调用 ${m.name}`, m)
+      for (const m of listMutatorCalls(ts, sf)) push('definition-mutates', rel, `路径公式模块出现变更调用 ${m.name}`, m)
       const declared = declaredDefinitionSymbols(ts, sf)
       for (const name of [...INSTANCES_PATH_SYMBOLS.functionNames, ...INSTANCES_PATH_SYMBOLS.constantNames]) {
         if (!declared.has(name)) push('definition-incomplete', rel, `未声明 "${name}"`)
       }
       continue
     }
-    if (entry.role === 'composition') {
-      const reportedKinds = new Set()
-      for (const r of references.get(rel) ?? []) {
-        if (INSTANCES_PATH_SYMBOLS.functionNames.includes(r.kind) || reportedKinds.has(r.kind)) continue
-        reportedKinds.add(r.kind)
-        push('composition-rebuilds-path', rel, `组合根引用 ${r.kind === 'literal' ? '路径字面量' : r.kind}——路径只能由公式函数产出并直接喂给 ${WRITER_CLASS_NAME} 构造器`, r)
-      }
-      visitAllNodes(ts, sf, (node) => {
-        if (ts.isCallExpression(node) && isPathFormulaCall(ts, node)) {
-          const parent = node.parent
-          const feedsConstructor = parent !== undefined && parent !== null && ts.isNewExpression(parent)
-            && ts.isIdentifier(parent.expression) && parent.expression.text === WRITER_CLASS_NAME
-            && parent.arguments !== undefined && parent.arguments.includes(node)
-          if (!feedsConstructor) push('composition-path-escaped', rel, `路径公式调用未直接作为 new ${WRITER_CLASS_NAME}(…) 的实参`, positionOf(ts, sf, node))
-        } else if (ts.isIdentifier(node) && formulaFunctionNames(ts, sf).has(node.text)
-          && !(ts.isCallExpression(node.parent) && node.parent.expression === node) && !ts.isImportSpecifier(node.parent) && !isNamePosition(ts, node)) {
-          push('composition-path-escaped', rel, `路径公式被当作值传递，未直接调用并喂给 new ${WRITER_CLASS_NAME}(…)`, positionOf(ts, sf, node))
-        }
-      })
-      continue
-    }
     if (entry.role === 'reader') {
-      for (const m of mutators) push('reader-mutates', rel, `读侧文件出现变更调用 ${m.name}`, m)
+      for (const m of listMutatorCalls(ts, sf)) push('reader-mutates', rel, `读侧文件出现变更调用 ${m.name}`, m)
       for (const e of findReaderPathEscapes(ts, sf)) push('reader-path-escapes', rel, e.detail, e)
     }
   }
+}
 
+/** extensions/ 下引用者必须在投喂单点包内（第二投喂点拦截）。 */
+function checkFeedPackageClosure(registry, push) {
   for (const [rel, entry] of Object.entries(registry)) {
     if (rel.startsWith('extensions/') && !rel.startsWith(EXTENSION_FEED_PACKAGE_PREFIX)) {
       push('reader-outside-feed-package', rel, `extensions/ 下引用实例路径的文件（${entry.role}）不在投喂单点包 ${EXTENSION_FEED_PACKAGE_PREFIX} 内`)
     }
   }
+}
+
+export function scanSingleWriter(files, registry = PATH_ROLE_REGISTRY) {
+  const ts = loadTypeScript()
+  const parseProblems = []
+  const { present, references } = collectParseAndReferences(ts, files, parseProblems)
+  const violations = []
+  const push = (rule, file, detail, at) => violations.push({ rule, file, detail, ...(at ?? {}) })
+
+  checkRegistryReconciliation(ts, registry, present, references, push)
+  checkWriterRole(ts, registry, present, push)
+  checkCompositionRole(ts, registry, present, references, push)
+  checkDefinitionAndReaderRoles(ts, registry, present, push)
+  checkFeedPackageClosure(registry, push)
 
   return {
     violations,

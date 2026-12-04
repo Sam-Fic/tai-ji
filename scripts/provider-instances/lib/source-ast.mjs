@@ -161,21 +161,38 @@ export function boundIdentifiers(ts, nameNode) {
   return []
 }
 
+/** 绑定名父节点（变量 / 参数 / 绑定元素 / import 子句族）：名可带 propertyName 别名。 */
+function isBindingNameParent(ts, p) {
+  return ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p)
+}
+
+/** 成员名父节点（属性访问 / 限定名 / 属性与方法面）：名固定取 name 位。 */
+function isMemberNameParent(ts, p) {
+  return ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p) || ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p)
+    || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isGetAccessor(p) || ts.isSetAccessor(p)
+}
+
+/** 声明名父节点（函数 / 类 / 接口 / 类型别名 / 枚举）：名固定取 name 位。 */
+function isDeclarationNameParent(ts, p) {
+  return ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassDeclaration(p) || ts.isInterfaceDeclaration(p) || ts.isTypeAliasDeclaration(p) || ts.isEnumDeclaration(p)
+}
+
+/** 类型位父节点（类型引用 / type query / 谓词 / 带实参类型表达式）：整个子树都是类型位。 */
+function isTypePositionParent(ts, p) {
+  return ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p) || ts.isTypePredicateNode(p) || ts.isExpressionWithTypeArguments(p)
+}
+
 /** 标识符处在声明名位置（变量名 / 参数名 / import 子句 / 属性名 / 类型引用）时不代表对变量的值引用。 */
 export function isNamePosition(ts, node) {
   const p = node.parent
   if (p === undefined || p === null) return false
-  if (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p)) {
+  if (isBindingNameParent(ts, p)) {
     return p.name === node || p.propertyName === node
   }
-  if (ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p) || ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p)
-    || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isGetAccessor(p) || ts.isSetAccessor(p)) {
+  if (isMemberNameParent(ts, p) || isDeclarationNameParent(ts, p)) {
     return p.name === node
   }
-  if (ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassDeclaration(p) || ts.isInterfaceDeclaration(p) || ts.isTypeAliasDeclaration(p) || ts.isEnumDeclaration(p)) {
-    return p.name === node
-  }
-  return ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p) || ts.isTypePredicateNode(p) || ts.isExpressionWithTypeArguments(p)
+  return isTypePositionParent(ts, p)
 }
 
 

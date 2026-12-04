@@ -111,20 +111,8 @@ export const meta = {
   ],
 }
 
-export async function run(ctx) {
-  const { protocol, ev, log, dataDir } = ctx
-  const gotchas = [
-    'enabledModels 白名单是 faux 装配的副作用——不追加 `<id>/*` pattern 时实例被白名单整组过滤（deriveEnabled），镜像按 provider-disabled 跳过',
-    'zcode 侧同 id 让位：真实 ~/.zcode 配置已有同名条目时 pi 映射让位（⑥ yield-to-zcode），副本不含该 id——本 case 用递增序号形态 id，真实配置出现同名的概率可忽略',
-  ]
-
-  // 真实引擎读侧函数（内建目录定位同时是 K3 的环境事实门）
-  const engine = await import(ENGINE_PREPARER_URL)
-  const builtinCatalogPath = engine.locateZcodeBuiltinCatalog()
-  const copyPath = engine.piSyncedProviderConfigPath(dataDir)
-  ev.step({ step: 'zcode.env', channel: 'C', exitCode: 0, stats: { builtinCatalogPath: builtinCatalogPath ?? null, copyPath } })
-
-  // ── 1. 预置实例（隔离数据目录内写盘） ───────────────────────────
+/** 预置实例（隔离数据目录内写盘）+ 触发实例变更 write-through（顺带把 anthropic-2 改展示名）。 */
+async function seedAndTrigger({ protocol, ev, dataDir }) {
   seedInstancesFile(dataDir, [
     { id: SUFFIX_ID, instanceOf: BASE, apiKey: KEY_SUFFIX },
     { id: DISABLED_ID, instanceOf: BASE, apiKey: KEY_DISABLED, enabled: false },
@@ -133,18 +121,16 @@ export async function run(ctx) {
   addEnabledPatterns(dataDir, [`${SUFFIX_ID}/*`, `${DISABLED_ID}/*`, `${KEYLESS_ID}/*`])
   ev.step({ step: 'seed', channel: 'C', exitCode: 0, stats: { instances: 3, base: BASE } })
 
-  // ── 2. 触发：实例变更 write-through（顺带把 anthropic-2 展示名改成实例 name） ──
   const update = await protocol.call(
     'config.providerInstances.update',
     { providerId: SUFFIX_ID, name: RENAMED },
     { timeoutMs: 60_000 },
   )
   ev.step({ step: 'trigger.update', channel: 'B', exitCode: 0, stats: { providerId: update?.providerId } })
+}
 
-  // ── 3. 副本断言（核心：实例条目 + key 一致） ──────────────────────
-  const first = await pollCopyRules(copyPath, (rules) => ruleOf(rules, SUFFIX_ID) !== undefined)
-  const suffixRule = ruleOf(first.rules, SUFFIX_ID)
-  ev.attach('b3-copy-after-trigger', { ids: first.rules.map((r) => r?.providerId), suffixRule })
+/** 副本条目在场与凭据一致断言。 */
+function assertSuffixRulePresence(ev, dataDir, first, suffixRule) {
   ev.assert('C: 触发同步后镜像副本含 anthropic-2 实例条目', first.hit, {
     channel: 'C',
     expected: `providerRules 含 providerId='${SUFFIX_ID}'`,
@@ -156,6 +142,10 @@ export async function run(ctx) {
     expected: `access.apiKey = provider-instances.json apiKey（${storedSuffixKey === undefined ? '缺失' : '已落盘'}）`,
     actual: suffixRule === undefined ? '条目不存在' : `一致=${suffixRule?.config?.access?.apiKey === storedSuffixKey}`,
   })
+}
+
+/** 副本条目形状断言（展示名 + 模型集 + 协议端点）。 */
+function assertSuffixRuleShape(ev, suffixRule) {
   ev.assert('C: anthropic-2 展示名 = 实例 name（镜像 providerName）', suffixRule?.providerName === RENAMED, {
     channel: 'C',
     expected: RENAMED,
@@ -174,6 +164,10 @@ export async function run(ctx) {
     expected: 'anthropic-messages @ https://api.anthropic.com',
     actual: `${String(suffixRule?.config?.api?.type)} @ ${String(suffixRule?.config?.api?.baseUrl)}`,
   })
+}
+
+/** 副本排除面与权限断言（停用 / 无凭据不产条目 + 0600）。 */
+function assertCopyExclusions(ev, first, copyPath) {
   ev.assert('C: 停用实例 anthropic-3 不产条目（R1：enabled:false = 注册层过滤的镜像面同款）', ruleOf(first.rules, DISABLED_ID) === undefined, {
     channel: 'C',
     expected: `副本不含 ${DISABLED_ID}`,
@@ -190,76 +184,81 @@ export async function run(ctx) {
     expected: '0600',
     actual: copyMode === null ? '副本不存在' : copyMode.toString(8),
   })
+}
 
-  const uncovered = []
-  if (builtinCatalogPath === undefined) {
-    // K3：环境无 zcode CLI——zcode 侧消费面不可证，登记 uncovered（runner → degraded，exit 0）
-    ev.attach('b3-zcode-cli-absent', {
-      builtinCatalog: null,
-      hint: 'ZCODE_BUILTIN_PROVIDER_CONFIG_FILE 与 ~/.zcode/v2/runtime/provider 扫描均未命中 zcode-builtin.json',
-    })
-    uncovered.push('zcode 侧消费面（引擎校验链 merge(真实, 副本) 视图含实例条目 / 实例模型 ref 可解析）：环境无 zcode CLI（内建目录定位失败）')
-  }
+/** 副本核心断言（实例条目 + key 一致 + 名字/模型集/端点 + 停用/无凭据不产条目 + 0600）。 */
+async function assertCopyEntry({ ev, dataDir }, copyPath) {
+  const first = await pollCopyRules(copyPath, (rules) => ruleOf(rules, SUFFIX_ID) !== undefined)
+  const suffixRule = ruleOf(first.rules, SUFFIX_ID)
+  ev.attach('b3-copy-after-trigger', { ids: first.rules.map((r) => r?.providerId), suffixRule })
+  assertSuffixRulePresence(ev, dataDir, first, suffixRule)
+  assertSuffixRuleShape(ev, suffixRule)
+  assertCopyExclusions(ev, first, copyPath)
+}
 
-  /** zcode 侧断言（引擎校验链读 merge 视图）：presentId = 应在视图的实例（providerName = 其镜像展示名）；absentId = 应已移除的实例。 */
-  const assertZcodeSide = (presentId, providerName, absentId) => {
-    // preparer 以 env 定位 taiji 同步副本——窗口内指向本隔离数据目录，用完恢复
-    const previous = process.env[ENGINE_DATA_DIR_ENV]
-    process.env[ENGINE_DATA_DIR_ENV] = dataDir
-    let listed
+/** preparer env 窗口内读 zcode 引擎视图（list / resolve / merge key），返回取证数据。 */
+function readZcodeEngineView(engine, copyPath, dataDir, presentId) {
+  // preparer 以 env 定位 taiji 同步副本——窗口内指向本隔离数据目录，用完恢复
+  const previous = process.env[ENGINE_DATA_DIR_ENV]
+  process.env[ENGINE_DATA_DIR_ENV] = dataDir
+  try {
+    const listed = engine.listZcodeModels()
     let resolvedRef
-    let mergedKey
     let resolveError
     try {
-      listed = engine.listZcodeModels()
-      try {
-        resolvedRef = engine.resolveZcodeModelRef(`${presentId}/${PROBE_MODEL}`)
-      } catch (e) {
-        resolveError = e
-      }
-      const realJson = readJsonIfExists(engine.defaultPersonalProviderConfigPath())
-      const merged = engine.mergePersonalProviderConfig(realJson, readJsonIfExists(copyPath))
-      mergedKey = (merged?.config?.providerConfigRules?.providerRules ?? []).find((r) => r?.providerId === presentId)?.config?.access?.apiKey
-    } finally {
-      if (previous === undefined) delete process.env[ENGINE_DATA_DIR_ENV]
-      else process.env[ENGINE_DATA_DIR_ENV] = previous
+      resolvedRef = engine.resolveZcodeModelRef(`${presentId}/${PROBE_MODEL}`)
+    } catch (e) {
+      resolveError = e
     }
-    const presentModels = listed.filter((m) => m.id.startsWith(`${presentId}/`))
-    const absentModels = listed.filter((m) => m.id.startsWith(`${absentId}/`))
-    ev.step({ step: 'zcode.consumer', channel: 'B', exitCode: 0, stats: { listed: listed.length, presentId, presentModels: presentModels.length } })
-    ev.assert(`zcode 侧：引擎校验链清单（merge(真实, 副本) 视图）含 ${presentId} 实例模型全集`,
-      JSON.stringify(presentModels.map((m) => m.id.slice(presentId.length + 1))) === JSON.stringify(ANTHROPIC_SNAPSHOT_MODELS), {
-      channel: 'B',
-      expected: `${presentId}/<快照 ${ANTHROPIC_SNAPSHOT_MODELS.length} 条>`,
-      actual: `${presentModels.length} 条`,
-    })
-    ev.assert(`zcode 侧：${presentId} 镜像展示名进清单（每条 name =「${providerName} · <模型>」）`,
-      presentModels.length > 0 && presentModels.every((m) => m.name === `${providerName} · ${m.id.slice(presentId.length + 1)}`), {
-      channel: 'B',
-      expected: `name = ${providerName} · <model>`,
-      actual: String(presentModels[0]?.name),
-    })
-    ev.assert(`zcode 侧：实例模型 ref 可解析（${presentId}/${PROBE_MODEL}，zcode 会话可选实例模型）`,
-      resolvedRef === `${presentId}/${PROBE_MODEL}`, {
-      channel: 'B',
-      expected: `${presentId}/${PROBE_MODEL}`,
-      actual: resolveError ? `ZcodePrepareError: ${resolveError.message.slice(0, 200)}` : String(resolvedRef),
-    })
-    ev.assert(`zcode 侧：视图内 ${presentId} 条目 key 与 provider-instances.json 一致`, mergedKey === storedApiKeyOf(dataDir, presentId), {
-      channel: 'C',
-      expected: 'merge 视图条目 apiKey = provider-instances.json apiKey',
-      actual: `一致=${mergedKey === storedApiKeyOf(dataDir, presentId)}`,
-    })
-    ev.assert(`zcode 侧：${absentId} 不在视图（按 id 1:1 移除 / 未启用）`, absentModels.length === 0, {
-      channel: 'B',
-      expected: `0 条 ${absentId}/* 模型`,
-      actual: `${absentModels.length} 条`,
-    })
+    const realJson = readJsonIfExists(engine.defaultPersonalProviderConfigPath())
+    const merged = engine.mergePersonalProviderConfig(realJson, readJsonIfExists(copyPath))
+    const mergedKey = (merged?.config?.providerConfigRules?.providerRules ?? []).find((r) => r?.providerId === presentId)?.config?.access?.apiKey
+    return { listed, resolvedRef, resolveError, mergedKey }
+  } finally {
+    if (previous === undefined) delete process.env[ENGINE_DATA_DIR_ENV]
+    else process.env[ENGINE_DATA_DIR_ENV] = previous
   }
+}
 
-  if (builtinCatalogPath !== undefined) assertZcodeSide(SUFFIX_ID, RENAMED, DISABLED_ID)
+/** zcode 侧断言（引擎校验链读 merge 视图）：presentId = 应在视图的实例（providerName = 其镜像展示名）；absentId = 应已移除的实例。 */
+function assertZcodeSide(engine, copyPath, ctx, presentId, providerName, absentId) {
+  const { ev, dataDir } = ctx
+  const { listed, resolvedRef, resolveError, mergedKey } = readZcodeEngineView(engine, copyPath, dataDir, presentId)
+  const presentModels = listed.filter((m) => m.id.startsWith(`${presentId}/`))
+  const absentModels = listed.filter((m) => m.id.startsWith(`${absentId}/`))
+  ev.step({ step: 'zcode.consumer', channel: 'B', exitCode: 0, stats: { listed: listed.length, presentId, presentModels: presentModels.length } })
+  ev.assert(`zcode 侧：引擎校验链清单（merge(真实, 副本) 视图）含 ${presentId} 实例模型全集`,
+    JSON.stringify(presentModels.map((m) => m.id.slice(presentId.length + 1))) === JSON.stringify(ANTHROPIC_SNAPSHOT_MODELS), {
+    channel: 'B',
+    expected: `${presentId}/<快照 ${ANTHROPIC_SNAPSHOT_MODELS.length} 条>`,
+    actual: `${presentModels.length} 条`,
+  })
+  ev.assert(`zcode 侧：${presentId} 镜像展示名进清单（每条 name =「${providerName} · <模型>」）`,
+    presentModels.length > 0 && presentModels.every((m) => m.name === `${providerName} · ${m.id.slice(presentId.length + 1)}`), {
+    channel: 'B',
+    expected: `name = ${providerName} · <model>`,
+    actual: String(presentModels[0]?.name),
+  })
+  ev.assert(`zcode 侧：实例模型 ref 可解析（${presentId}/${PROBE_MODEL}，zcode 会话可选实例模型）`,
+    resolvedRef === `${presentId}/${PROBE_MODEL}`, {
+    channel: 'B',
+    expected: `${presentId}/${PROBE_MODEL}`,
+    actual: resolveError ? `ZcodePrepareError: ${resolveError.message.slice(0, 200)}` : String(resolvedRef),
+  })
+  ev.assert(`zcode 侧：视图内 ${presentId} 条目 key 与 provider-instances.json 一致`, mergedKey === storedApiKeyOf(dataDir, presentId), {
+    channel: 'C',
+    expected: 'merge 视图条目 apiKey = provider-instances.json apiKey',
+    actual: `一致=${mergedKey === storedApiKeyOf(dataDir, presentId)}`,
+  })
+  ev.assert(`zcode 侧：${absentId} 不在视图（按 id 1:1 移除 / 未启用）`, absentModels.length === 0, {
+    channel: 'B',
+    expected: `0 条 ${absentId}/* 模型`,
+    actual: `${absentModels.length} 条`,
+  })
+}
 
-  // ── 4a. R1 启用：副本新增该实例条目 ─────────────────────────────
+/** R1 启用：setEnabled(true) 后副本新增该实例条目（key 一致 + 缺省展示名派生）。 */
+async function assertEnableFlow({ protocol, ev, dataDir }, copyPath) {
   const enable = await protocol.call(
     'config.providerInstances.setEnabled',
     { providerId: DISABLED_ID, enabled: true },
@@ -279,8 +278,10 @@ export async function run(ctx) {
     expected: 'Anthropic-3',
     actual: String(enabledRule?.providerName),
   })
+}
 
-  // ── 4b. 删除链步骤 ⑦：副本按 id 1:1 移除 ───────────────────────
+/** 删除链步骤 ⑦：副本按 id 1:1 移除，实例文件同步移除。 */
+async function assertDeleteChain({ protocol, ev, dataDir }, copyPath) {
   const del = await protocol.call('config.providerInstances.delete', { providerId: SUFFIX_ID }, { timeoutMs: 60_000 })
   ev.step({ step: 'delete', channel: 'B', exitCode: 0, stats: { providerId: del?.providerId, deleted: del?.deleted } })
   const removed = await pollCopyRules(copyPath, (rules) => ruleOf(rules, SUFFIX_ID) === undefined)
@@ -296,8 +297,10 @@ export async function run(ctx) {
     expected: `instances 不含 ${SUFFIX_ID}`,
     actual: `[${storedAfterDelete.join(',')}]`,
   })
+}
 
-  // ── 5. B：引擎模型清单派生（zcode 会话可选实例模型） ─────────────────
+/** B：引擎模型清单派生（engineModels.zcode 含启用实例全集、不含已删实例）。 */
+async function assertEngineModels({ protocol, ev }) {
   const engineConfig = await protocol.call('session.getSubagentEngineConfig', {}, { timeoutMs: 60_000 })
   const zcodeModels = (engineConfig?.engineModels?.zcode ?? []).map((m) => m.id)
   const liveIds = zcodeModels.filter((id) => id.startsWith(`${DISABLED_ID}/`)).map((id) => id.slice(DISABLED_ID.length + 1))
@@ -312,9 +315,44 @@ export async function run(ctx) {
     expected: `0 条 ${SUFFIX_ID}/*`,
     actual: `${zcodeModels.filter((id) => id.startsWith(`${SUFFIX_ID}/`)).length} 条`,
   })
+}
+
+export async function run(ctx) {
+  const { ev, log, dataDir } = ctx
+  const gotchas = [
+    'enabledModels 白名单是 faux 装配的副作用——不追加 `<id>/*` pattern 时实例被白名单整组过滤（deriveEnabled），镜像按 provider-disabled 跳过',
+    'zcode 侧同 id 让位：真实 ~/.zcode 配置已有同名条目时 pi 映射让位（⑥ yield-to-zcode），副本不含该 id——本 case 用递增序号形态 id，真实配置出现同名的概率可忽略',
+  ]
+
+  // 真实引擎读侧函数（内建目录定位同时是 K3 的环境事实门）
+  const engine = await import(ENGINE_PREPARER_URL)
+  const builtinCatalogPath = engine.locateZcodeBuiltinCatalog()
+  const copyPath = engine.piSyncedProviderConfigPath(dataDir)
+  ev.step({ step: 'zcode.env', channel: 'C', exitCode: 0, stats: { builtinCatalogPath: builtinCatalogPath ?? null, copyPath } })
+
+  await seedAndTrigger(ctx)
+
+  // ── 3. 副本断言（核心：实例条目 + key 一致） ──────────────────────
+  await assertCopyEntry(ctx, copyPath)
+
+  const uncovered = []
+  if (builtinCatalogPath === undefined) {
+    // K3：环境无 zcode CLI——zcode 侧消费面不可证，登记 uncovered（runner → degraded，exit 0）
+    ev.attach('b3-zcode-cli-absent', {
+      builtinCatalog: null,
+      hint: 'ZCODE_BUILTIN_PROVIDER_CONFIG_FILE 与 ~/.zcode/v2/runtime/provider 扫描均未命中 zcode-builtin.json',
+    })
+    uncovered.push('zcode 侧消费面（引擎校验链 merge(真实, 副本) 视图含实例条目 / 实例模型 ref 可解析）：环境无 zcode CLI（内建目录定位失败）')
+  }
+
+  if (builtinCatalogPath !== undefined) assertZcodeSide(engine, copyPath, ctx, SUFFIX_ID, RENAMED, DISABLED_ID)
+
+  await assertEnableFlow(ctx, copyPath)
+  await assertDeleteChain(ctx, copyPath)
+  await assertEngineModels(ctx)
 
   // ── 6. zcode 侧终态：启用后的实例在视图、已删实例不在 ─────────────
-  if (builtinCatalogPath !== undefined) assertZcodeSide(DISABLED_ID, 'Anthropic-3', SUFFIX_ID)
+  if (builtinCatalogPath !== undefined) assertZcodeSide(engine, copyPath, ctx, DISABLED_ID, 'Anthropic-3', SUFFIX_ID)
 
   log(uncovered.length > 0
     ? `B3 完成（degraded）：runtime 侧镜像断言全过；zcode 侧消费面未覆盖——${uncovered.join('；')}`

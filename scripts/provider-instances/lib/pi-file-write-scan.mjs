@@ -142,23 +142,26 @@ function propertyNameText(ts, node) {
  *   field:instanceOf       读 / 写 instanceOf 字段
  */
 function collectInstanceEvidence(ts, node, typedNames, out) {
-  if (ts.isCallExpression(node)) {
-    const callee = calleeOf(ts, node)
-    if (callee !== null) {
-      if (callee.receiver !== null && INSTANCE_READ_METHODS.has(callee.name)) out.add(`read:${callee.name}`)
-      if (INSTANCE_ORCHESTRATION_CALLS.has(callee.name)) out.add(`orchestration:${callee.name}`)
-    }
-    return
-  }
-  if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-    if (node.type !== undefined && typeNodeMentionsInstance(ts, node.type)) out.add('decl:instance-typed')
-    return
-  }
+  if (ts.isCallExpression(node)) return collectCallEvidence(ts, node, out)
+  if (ts.isVariableDeclaration(node) || ts.isParameter(node)) return collectDeclEvidence(ts, node, out)
   if (ts.isPropertyAccessExpression(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
     if (propertyNameText(ts, node) === INSTANCE_FIELD_NAME) out.add('field:instanceOf')
     return
   }
   if (ts.isIdentifier(node) && typedNames.has(node.text) && !isNamePosition(ts, node)) out.add('ref:instance-typed')
+}
+
+/** 调用证据：实例读取方法（成员调用）与编排入口调用名。 */
+function collectCallEvidence(ts, node, out) {
+  const callee = calleeOf(ts, node)
+  if (callee === null) return
+  if (callee.receiver !== null && INSTANCE_READ_METHODS.has(callee.name)) out.add(`read:${callee.name}`)
+  if (INSTANCE_ORCHESTRATION_CALLS.has(callee.name)) out.add(`orchestration:${callee.name}`)
+}
+
+/** 声明证据：带类型注解的变量 / 参数，类型提到实例类型。 */
+function collectDeclEvidence(ts, node, out) {
+  if (node.type !== undefined && typeNodeMentionsInstance(ts, node.type)) out.add('decl:instance-typed')
 }
 
 /** 文件内全部单元：模块顶层（null）+ 每个单元容器（嵌套单元各自成单元）。 */

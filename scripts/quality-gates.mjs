@@ -711,6 +711,40 @@ function prepareRun(deps, args) {
   }
 }
 
+/** [runGates 拆分] gate 2-3：coverage-gate（py）+ 机器盲区判定（消费 coverage.json；
+ *  py fail 时产物仍在，判定照跑并叠加明细）。返回首个中止 error 或 null。 */
+function runCoverageBlindspotGates(deps, on, base, gates) {
+  if (!on('coverage')) return null
+  const covError = runCoverageGate(deps, base, gates)
+  if (covError) return covError
+  return runBlindspotGate(deps, gates)
+}
+
+/** [runGates 拆分] gate 1-6 按选中组依序执行（fail-fast：各中止类 error 即返回）。 */
+function runSelectedGates(deps, on, onGrowth, base, gates) {
+  // 1. typecheck 五处（自跑）
+  if (on('typecheck')) runTypecheckGates(deps, gates)
+  // 2-3. coverage-gate（py）+ 机器盲区判定
+  const coverageError = runCoverageBlindspotGates(deps, on, base, gates)
+  if (coverageError) return coverageError
+  // 4. metrics-gate（py；coverage 之后——消费同 base coverage.json）
+  if (on('metrics')) {
+    const metricsError = runMetricsGate(deps, base, gates)
+    if (metricsError) return metricsError
+  }
+  // 5. 快速守卫测试族（test-suites.mjs 单一登记；恒跑不分 side——过期测试在
+  //    dev 合入边界当天红，不再等终局 PR 第一次跑，v0.11.16 两连红的根因修复）
+  if (on('test')) runTestSuiteGate(deps, gates)
+  // 6. 增长快照门（L4'：测试耗时防劣化；仅 dev-merge 侧执行，base 透传上方已解析
+  //    口径。SKIP 不计 FAIL——环境不匹配必 WARN 出声，由 test-growth-gate.mjs 输出
+  //    status token 区分）
+  if (onGrowth) {
+    const growthError = runTestGrowthGate(deps, base, gates)
+    if (growthError) return growthError
+  }
+  return null
+}
+
 /**
  * 聚合编排。返回 { exitCode, result }——result 可直接 --json 序列化；
  * 人可读输出由调用方（main）按 result.gates 渲染。
@@ -727,35 +761,8 @@ export async function runGates(deps, args) {
   const { base, source, release } = prep
 
   try {
-    // 1. typecheck 五处（自跑）
-    if (on('typecheck')) runTypecheckGates(deps, gates)
-
-    // 2. coverage-gate（py）+ 3. 机器盲区判定（消费 coverage.json；py fail 时产物仍在，判定照跑并叠加明细）
-    if (on('coverage')) {
-      const covError = runCoverageGate(deps, base, gates)
-      if (covError) return finish(deps, base, source, gates, covError)
-
-      const blindspotError = runBlindspotGate(deps, gates)
-      if (blindspotError) return finish(deps, base, source, gates, blindspotError)
-    }
-
-    // 4. metrics-gate（py；coverage 之后——消费同 base coverage.json）
-    if (on('metrics')) {
-      const metricsError = runMetricsGate(deps, base, gates)
-      if (metricsError) return finish(deps, base, source, gates, metricsError)
-    }
-
-    // 5. 快速守卫测试族（test-suites.mjs 单一登记；恒跑不分 side——过期测试在
-    //    dev 合入边界当天红，不再等终局 PR 第一次跑，v0.11.16 两连红的根因修复）
-    if (on('test')) runTestSuiteGate(deps, gates)
-
-    // 6. 增长快照门（L4'：测试耗时防劣化；仅 dev-merge 侧执行，base 透传上方已解析
-    //    口径。SKIP 不计 FAIL——环境不匹配必 WARN 出声，由 test-growth-gate.mjs 输出
-    //    status token 区分）
-    if (onGrowth) {
-      const growthError = runTestGrowthGate(deps, base, gates)
-      if (growthError) return finish(deps, base, source, gates, growthError)
-    }
+    const error = runSelectedGates(deps, on, onGrowth, base, gates)
+    if (error) return finish(deps, base, source, gates, error)
 
     const hasFail = gates.some((g) => g.status === 'FAIL')
     return { exitCode: hasFail ? 1 : 0, result: { verdict: hasFail ? 'fail' : 'pass', base, baseSource: source, gates, metrics: buildMetricsBrief(deps) } }

@@ -318,16 +318,24 @@ export class LocalProxyServer {
     }
     // authed：auth 帧重复发送静默忽略（对齐 runtime connection-manager 同语义）
     if (head?.type === 'auth') return
-    // 订阅意图登记（重连恢复链，见 getSubscribedSessionIds）：透传与否都登记——上游
-    // 未就绪窗口的订阅 RPC 已回 upstream_unavailable，意图帧不得随之丢失
+    this.trackSubscriptionIntent(connection, head)
+    this.forwardWhenUpstreamReady(ws, head, text)
+  }
+
+  /** 订阅意图登记（重连恢复链，见 getSubscribedSessionIds）：透传与否都登记——上游
+   *  未就绪窗口的订阅 RPC 已回 upstream_unavailable，意图帧不得随之丢失。 */
+  private trackSubscriptionIntent(connection: DownstreamConnection, head: ParsedFrameHead | null): void {
     if (head?.type === 'session.subscribe' && typeof head.sessionId === 'string') {
       connection.subscriptions.add(head.sessionId)
     } else if (head?.type === 'session.unsubscribe' && typeof head.sessionId === 'string') {
       connection.subscriptions.delete(head.sessionId)
     }
-    // 透传闸门 = ready 标志开 且 socket 仍在 OPEN。上游 CLOSING 窗口（对端关闭帧已到、
-    // TCP 未断）ready 标志仍是 true 但 send 必败：不开闸，带 id 的 RPC 落到下方的显式
-    // 失败出口——否则被静默丢弃，renderer 的 pending 悬挂到上游 'close' 才有回音
+  }
+
+  /** 透传闸门 = ready 标志开 且 socket 仍在 OPEN。上游 CLOSING 窗口（对端关闭帧已到、
+   *  TCP 未断）ready 标志仍是 true 但 send 必败：不开闸，带 id 的 RPC 落到显式失败出口
+   *  ——否则被静默丢弃，renderer 的 pending 悬挂到上游 'close' 才有回音。 */
+  private forwardWhenUpstreamReady(ws: WebSocket, head: ParsedFrameHead | null, text: string): void {
     let forwardable = this.upstreamReady
     if (this.upstream?.readyState !== WebSocket.OPEN) forwardable = false
     if (forwardable) {

@@ -60,14 +60,8 @@ export const meta = {
   notProvable: ['实例凭据真实推理连通性（哨兵 key 不发真实请求，人工验收点）'],
 }
 
-export async function run(ctx) {
-  const { protocol, ev, log, dataDir, ui } = ctx
-  const gotchas = [
-    '预置发生在实例运行中：runtime 读路径每次读盘所以即时生效；pi 侧注册在新 pi 进程工厂期（新建 session）生效',
-    'enabledModels 白名单是 faux 装配的副作用——不追加 pattern 时实例会被白名单整组过滤（deriveEnabled）',
-  ]
-
-  // ── 装配预置（隔离实例目录内写盘） ──────────────────────────
+/** 装配预置（隔离实例目录内写盘）：同 id + 后缀两实例 + base 候选 + 白名单。 */
+function seedPreset({ ev, dataDir }) {
   seedInstancesFile(dataDir, [
     { id: BASE, instanceOf: BASE, apiKey: KEY_BASE_INSTANCE, name: 'Anthropic (pinst-t2 same-id)' },
     { id: SUFFIX_ID, instanceOf: BASE, apiKey: KEY_SUFFIX_INSTANCE },
@@ -75,8 +69,10 @@ export async function run(ctx) {
   addAuthEntry(dataDir, BASE, 'pinst-t2-base-key') // base 入 catalog 候选集（auth.json keys ∪ models.json ∩ 快照）
   addEnabledPatterns(dataDir, [`${BASE}/*`, `${SUFFIX_ID}/*`])
   ev.step({ step: 'seed', channel: 'C', exitCode: 0, stats: { instances: 2, base: BASE } })
+}
 
-  // ── B：config.providers 实例行 ─────────────────────────────
+/** B：config.providers 实例行形状（kind / instanceOf / apiKeySet / 展示名 / 未损坏）。 */
+async function assertProviderRows({ protocol, ev }) {
   const reply = await getProviders(protocol)
   const instanceRow = providerRow(reply, SUFFIX_ID)
   ev.assert('B: config.providers 含 anthropic-2 实例行', Boolean(instanceRow), {
@@ -104,8 +100,10 @@ export async function run(ctx) {
     expected: 'false',
     actual: String(reply.instancesCorrupted),
   })
+}
 
-  // ── B：model.list 实例模型 + 模型集 = base 模型集（G8） ──────
+/** B：model.list 实例模型 + 模型集 = base 模型集（G8）。 */
+async function assertModelList({ protocol, ev }) {
   const ml = await pollModelList(protocol, (m) => {
     const by = modelIdsByProvider(m)
     return (by.get(SUFFIX_ID) ?? []).length > 0 && (by.get(BASE) ?? []).length > 0
@@ -132,8 +130,10 @@ export async function run(ctx) {
     expected: 'suffix 每条模型都在 base 集内',
     actual: `suffix=${suffixModels.length} base=${baseModels.length} 子集=${subsetOk}`,
   })
+}
 
-  // ── C：磁盘零污染（本方案核心断言） ────────────────────────
+/** C：磁盘零污染（models.json / auth.json 无实例条目）。 */
+function assertDiskUnpolluted({ ev, dataDir }) {
   const modelsJson = JSON.parse(fs.readFileSync(modelsFilePath(dataDir), 'utf8'))
   const modelKeys = Object.keys(modelsJson.providers ?? {})
   ev.assert('C: models.json 无实例 provider 条目', !modelKeys.includes(BASE) && !modelKeys.includes(SUFFIX_ID), {
@@ -148,17 +148,11 @@ export async function run(ctx) {
     expected: `无 '${SUFFIX_ID}' 键`,
     actual: `keys=[${authKeys.join(',')}]`,
   })
+}
 
-  // ── session（faux 默认模型不塌陷） ─────────────────────────
-  const created = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-register' }, { timeoutMs: 120_000 })
-  const state = await protocol.call('session.getState', { sessionId: created.session?.id }, { timeoutMs: 60_000 })
-  ev.assert('B: session.create 成功（默认 faux/faux-1 未受实例注入影响）', state.modelId === 'faux/faux-1', {
-    channel: 'B',
-    expected: 'modelId=faux/faux-1',
-    actual: `model=${state.modelId}`,
-  })
-
-  // ── A：设置页 provider 列表实例行 ──────────────────────────
+/** A：设置页 provider 列表实例行（导航 + 实例徽标可见），返回 page 供弹层段续用。 */
+async function assertSettingsInstanceRow(ctx, ev) {
+  const { ui } = ctx
   const page = await ctx.instance.page()
   // 导航触发 config.refreshProviderCatalogs → broadcast（含新实例行）→ 列表渲染
   const opened = await openSettingsProviderPage(ui, 'testid=provider-list-header')
@@ -175,8 +169,25 @@ export async function run(ctx) {
     actual: '可见',
   })
   await ui.screenshot('t2-provider-list-instance-row')
+  return page
+}
 
-  // ── A：模型弹层实例组 ─────────────────────────────────────
+/** 打开模型选择器：聚合态走聚合钮，展开态按演员名文本点触发钮。 */
+async function openModelPicker(page) {
+  // 聚合态触发钮（composer-model-thinking-aggregate）；展开态（fit 未聚合）按模型名文本定位触发钮。
+  const aggregateBtn = page.locator('[data-testid="composer-model-thinking-aggregate"]')
+  try {
+    await aggregateBtn.waitFor({ state: 'visible', timeout: 5_000 })
+    await aggregateBtn.click()
+  } catch {
+    // 展开态触发钮文本 = currentName = model.name（seed 演员名 'Faux 1 (reasoning off)'），非裸 id
+    await page.locator('[data-testid="composer-bar"] button', { hasText: 'Faux 1' }).first().click()
+  }
+}
+
+/** A：模型弹层实例组（关设置 → 进会话 → 开模型选择器 → Anthropic-2 组可见）。 */
+async function assertModelPickerGroup(ctx, ev, page) {
+  const { ui } = ctx
   // 关设置弹层（RPC 建会话不切 UI 激活——agg-neighbor-surfaces 同款坑：侧栏点会话行进聊天视图）
   await ui.click('testid=settings-close-btn')
   await ui.expectGone('testid=settings-nav-provider', { timeoutMs: 20_000 })
@@ -189,15 +200,7 @@ export async function run(ctx) {
   }
   await ui.click(rowSel)
   await ui.expectVisible('testid=composer-box', { timeoutMs: 20_000 })
-  // 聚合态触发钮（composer-model-thinking-aggregate）；展开态（fit 未聚合）按模型名文本定位触发钮。
-  const aggregateBtn = page.locator('[data-testid="composer-model-thinking-aggregate"]')
-  try {
-    await aggregateBtn.waitFor({ state: 'visible', timeout: 5_000 })
-    await aggregateBtn.click()
-  } catch {
-    // 展开态触发钮文本 = currentName = model.name（seed 演员名 'Faux 1 (reasoning off)'），非裸 id
-    await page.locator('[data-testid="composer-bar"] button', { hasText: 'Faux 1' }).first().click()
-  }
+  await openModelPicker(page)
   const pickerPanel = page.locator('[data-testid="model-picker-panel"]')
   await pickerPanel.waitFor({ state: 'visible', timeout: 15_000 })
   // 组标题文本 = provider 展示名（Anthropic-2，deriveInstanceDisplayName 派生），非裸 id
@@ -210,6 +213,31 @@ export async function run(ctx) {
   })
   await ui.screenshot('t2-model-picker-instance-group')
   await page.keyboard.press('Escape')
+}
+
+export async function run(ctx) {
+  const { protocol, ev, log } = ctx
+  const gotchas = [
+    '预置发生在实例运行中：runtime 读路径每次读盘所以即时生效；pi 侧注册在新 pi 进程工厂期（新建 session）生效',
+    'enabledModels 白名单是 faux 装配的副作用——不追加 pattern 时实例会被白名单整组过滤（deriveEnabled）',
+  ]
+
+  seedPreset(ctx)
+  await assertProviderRows(ctx)
+  await assertModelList(ctx)
+  assertDiskUnpolluted(ctx)
+
+  // ── session（faux 默认模型不塌陷） ─────────────────────────
+  const created = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-register' }, { timeoutMs: 120_000 })
+  const state = await protocol.call('session.getState', { sessionId: created.session?.id }, { timeoutMs: 60_000 })
+  ev.assert('B: session.create 成功（默认 faux/faux-1 未受实例注入影响）', state.modelId === 'faux/faux-1', {
+    channel: 'B',
+    expected: 'modelId=faux/faux-1',
+    actual: `model=${state.modelId}`,
+  })
+
+  const page = await assertSettingsInstanceRow(ctx, ev)
+  await assertModelPickerGroup(ctx, ev, page)
 
   log(`T2 完成：实例行 + 模型集跟随 + 磁盘零污染断言全过`)
   return { gotchas }

@@ -52,14 +52,8 @@ export const meta = {
   notProvable: [],
 }
 
-export async function run(ctx) {
-  const { protocol, ev, log, dataDir } = ctx
-  const gotchas = [
-    'auth.json 的 anthropic-2 残留是刻意预置（模拟手工编辑残留）——不变量上创建流不会写 auth.json，删除链步骤②是纵深防御',
-    'anthropic base 的 auth.json 条目同时是 catalog 候选集预置与「base 凭据不误删」的对照面',
-  ]
-
-  // ── 装配预置 ─────────────────────────────────────────────
+/** 装配预置：三实例 + base/残留哨兵 auth + extras 条目 + 白名单 pattern。 */
+function seedPreset({ ev, dataDir }) {
   seedInstancesFile(dataDir, [
     { id: BASE, instanceOf: BASE, apiKey: 'pinst-t4-key-base' },
     { id: VICTIM, instanceOf: BASE, apiKey: 'pinst-t4-key-victim' },
@@ -70,8 +64,10 @@ export async function run(ctx) {
   addExtrasEntry(dataDir, VICTIM, { authMethod: 'api_key' })
   addEnabledPatterns(dataDir, [`${BASE}/*`, `${VICTIM}/*`, `${SIBLING}/*`])
   ev.step({ step: 'seed', channel: 'C', exitCode: 0, stats: { instances: 3, victim: VICTIM } })
+}
 
-  // ── 基线 ────────────────────────────────────────────────
+/** 基线：model.list 含 victim 模型（预置生效），auth.json 残留哨兵在位。 */
+async function assertBaseline({ protocol, ev, dataDir }) {
   const ml0 = await pollModelList(protocol, (m) => (modelIdsByProvider(m).get(VICTIM) ?? []).length > 0)
   ev.assert('基线：model.list 含 anthropic-2 模型（预置生效）', Boolean(ml0), {
     channel: 'B',
@@ -84,14 +80,16 @@ export async function run(ctx) {
     expected: '残留哨兵在',
     actual: String(authBefore[VICTIM]?.key ?? '缺'),
   })
+}
 
-  // ── 删除 ────────────────────────────────────────────────
+/** 删除 + 步骤①②③④：实例文件 / auth 残留 / extras / enabledModels pattern 同步清理。 */
+async function deleteAndAssertFileChain({ protocol, ev, dataDir }) {
   const del = await protocol.call('config.providerInstances.delete', { providerId: VICTIM }, { timeoutMs: 60_000 })
   ev.step({ step: 'delete', channel: 'B', exitCode: 0, stats: { providerId: del.providerId, deleted: del.deleted } })
 
-  // ① 实例文件
+  // ① provider-instances.json
   const after = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
-  ev.assert('C: provider-instances.json 只剩 anthropic / anthropic-3', after.length === 2 && after.every((i) => i.id !== VICTIM) && after.some((i) => i.id === BASE) && after.some((i) => i.id === SIBLING), {
+  ev.assert('C: provider-instances.json 只剩 anthropic 与 anthropic-3', after.length === 2 && after.every((i) => i.id === BASE || i.id === SIBLING), {
     channel: 'C',
     expected: `[${BASE}, ${SIBLING}]`,
     actual: `[${after.map((i) => i.id).join(',')}]`,
@@ -130,8 +128,10 @@ export async function run(ctx) {
       actual: `[${enabled.join(',')}]`,
     },
   )
+}
 
-  // ⑤ 列表 + model.list 无塌陷
+/** ⑤ 列表 + model.list 无塌陷（victim 消失，base / 兄弟 / faux 保留）。 */
+async function assertListNoCollapse({ protocol, ev }) {
   const reply = await getProviders(protocol)
   ev.assert('B: config.providers 无 anthropic-2 行', !providerRow(reply, VICTIM), {
     channel: 'B',
@@ -164,8 +164,11 @@ export async function run(ctx) {
       ? `victim=${(byAfter.get(VICTIM) ?? []).length} sibling=${(byAfter.get(SIBLING) ?? []).length} faux=${(byAfter.get('faux') ?? []).length}`
       : '轮询 20s 未收敛',
   })
+}
 
-  // ⑥ 行为面：session.create 仍成功
+/** ⑥⑦ 行为面 + models.json 零污染复核。 */
+async function assertBehaviorAndModelsClean(ctx) {
+  const { protocol, ev, dataDir } = ctx
   const created = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-delete' }, { timeoutMs: 120_000 })
   const state = await protocol.call('session.getState', { sessionId: created.session?.id }, { timeoutMs: 60_000 })
   ev.assert('B: session.create 仍成功（删除后行为面无塌陷）', state.modelId === 'faux/faux-1', {
@@ -173,14 +176,26 @@ export async function run(ctx) {
     expected: 'modelId=faux/faux-1',
     actual: `model=${state.modelId}`,
   })
-
-  // ⑦ models.json 零污染复核（删除链也不得物化实例条目）
   const modelKeys = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
   ev.assert('C: 删除链后 models.json 仍无实例条目', !modelKeys.includes(VICTIM) && !modelKeys.includes(BASE), {
     channel: 'C',
     expected: '无实例键',
     actual: `[${modelKeys.join(',')}]`,
   })
+}
+
+export async function run(ctx) {
+  const { log } = ctx
+  const gotchas = [
+    'auth.json 的 anthropic-2 残留是刻意预置（模拟手工编辑残留）——不变量上创建流不会写 auth.json，删除链步骤②是纵深防御',
+    'anthropic base 的 auth.json 条目同时是 catalog 候选集预置与「base 凭据不误删」的对照面',
+  ]
+
+  seedPreset(ctx)
+  await assertBaseline(ctx)
+  await deleteAndAssertFileChain(ctx)
+  await assertListNoCollapse(ctx)
+  await assertBehaviorAndModelsClean(ctx)
 
   log(`T4 完成：${VICTIM} 删除链全步断言通过`)
   return { gotchas }

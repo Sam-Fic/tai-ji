@@ -64,14 +64,8 @@ async function expectRejected(protocol, type, payload, { timeoutMs = 60_000 } = 
   }
 }
 
-export async function run(ctx) {
-  const { protocol, ev, log, dataDir } = ctx
-  const gotchas = [
-    'openai-codex 是编译期快照唯一 authMode=oauth 成员；anthropic 是 authMode=both（支持 api_key），作反向对照',
-    'UI 段只打开 QuickSetup 不点保存——提示读取本身不得触达实例存储（字节比对）',
-  ]
-
-  // ── 反向对照先建：anthropic 实例（同一编排入口可用） ─────────────
+/** 反向对照先建：anthropic 实例（同一编排入口可用），返回拒绝前的实例文件字节基线。 */
+async function createControlInstance({ protocol, ev, dataDir }) {
   const control = await protocol.call(
     'config.providerInstances.create',
     { instanceOf: CONTROL_BASE, apiKey: CONTROL_KEY, name: 'pinst-b4 control' },
@@ -91,8 +85,11 @@ export async function run(ctx) {
       expected: `instances.length=1 apiKey='${CONTROL_KEY}'`,
       actual: `length=${fileBeforeJson.instances?.length} apiKey=${fileBeforeJson.instances?.[0]?.apiKey}`,
     })
+  return fileBefore
+}
 
-  // ── B：oauth-only 创建被结构化拒绝 ──────────────────────────────
+/** B：oauth-only 创建被结构化拒绝（拒绝码 + 可操作提示 + 冲突原因点名）。 */
+async function assertStructuredRejection(protocol, ev) {
   const rejection = await expectRejected(protocol, 'config.providerInstances.create', {
     instanceOf: OAUTH_ONLY,
     apiKey: OAUTH_KEY,
@@ -121,8 +118,10 @@ export async function run(ctx) {
     expected: 'message 含 auth.json 与 openai-codex',
     actual: message,
   })
+}
 
-  // ── C：零半成品（字节不变 + 三文件无残留） ─────────────────────
+/** C：零半成品（字节不变 + 实例/auth/models 三文件无 openai-codex 残留）。 */
+function assertNoHalfWritten({ ev, dataDir }, fileBefore) {
   const fileAfter = readRaw(instancesFilePath(dataDir))
   ev.assert('C: provider-instances.json 字节不变（拒绝发生在落盘前）', fileAfter === fileBefore, {
     channel: 'C',
@@ -148,8 +147,10 @@ export async function run(ctx) {
     expected: `models.json providers 不含 ${OAUTH_ONLY}`,
     actual: `models=[${modelKeys.join(',')}]`,
   })
+}
 
-  // ── B：目录面无双条目 / 无幽灵实例行 ────────────────────────────
+/** B：目录面无双条目 / 无幽灵实例行。 */
+async function assertDirectoryNoGhost(protocol, ev) {
   const providersReply = await getProviders(protocol)
   const rows = providersReply.providers ?? []
   ev.step({ step: 'config.getProviders', channel: 'B', stats: { count: rows.length } })
@@ -164,8 +165,10 @@ export async function run(ctx) {
     expected: `0 行 kind=instance 且 id/instanceOf=${OAUTH_ONLY}`,
     actual: `count=${ghostInstances.length}`,
   })
+}
 
-  // ── A：设置页入口提示（只读，不保存） ──────────────────────────
+/** A：设置页 oauth-only 模板的 QuickSetup 提示（只读，不保存）。 */
+async function assertQuickSetupHint(ctx, ev, dataDir, fileBefore) {
   const { page, ui } = await makeUIFor(ctx.instance, ev, ctx.repo)
   const opened = await openSettingsProviderPage(ui, 'testid=provider-list-header')
   ev.assert('A: 设置页 provider 页打开（条件重试导航）', opened, {
@@ -212,6 +215,20 @@ export async function run(ctx) {
     expected: '与对照创建后字节相同',
     actual: fileAfterUi === fileBefore ? '相同' : '已变化',
   })
+}
+
+export async function run(ctx) {
+  const { protocol, ev, log } = ctx
+  const gotchas = [
+    'openai-codex 是编译期快照唯一 authMode=oauth 成员；anthropic 是 authMode=both（支持 api_key），作反向对照',
+    'UI 段只打开 QuickSetup 不点保存——提示读取本身不得触达实例存储（字节比对）',
+  ]
+
+  const fileBefore = await createControlInstance(ctx)
+  await assertStructuredRejection(protocol, ev)
+  assertNoHalfWritten(ctx, fileBefore)
+  await assertDirectoryNoGhost(protocol, ev)
+  await assertQuickSetupHint(ctx, ev, ctx.dataDir, fileBefore)
 
   log('B4 完成：oauth-only 结构化拒绝 + 零半成品 + 设置页不支持提示断言全过')
   return { gotchas }

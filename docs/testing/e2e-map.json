@@ -4443,6 +4443,10 @@
         {
           "kind": "spec",
           "ref": "extensions/shared/file-lock/src/__tests__/lock-core.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "extensions/shared/file-lock/src/__tests__/lock-core-mock.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -4450,7 +4454,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-file-lock exec vitest run src/__tests__/lock-core.test.ts",
       "owner": "extensions/shared/file-lock",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 文件级集成组成员（同 E2E-INTEG-51 的登记形态：integration 串行尾组 + describe 门控）。触发条件 = 锁核心 diff 命中。断言本质 = 子进程持锁退出后 exit hook 清锁需真实退出（其余 lock-core 用例留默认组）；serial=真 的理由 = 真子进程 spawn（strip-types 编译窗）。CI test-extensions job 已带 env=1。"
+      "note": "R2 态 + 文件级集成组成员（同 E2E-INTEG-51 的登记形态：integration 串行尾组 + describe 门控）。触发条件 = 锁核心 diff 命中。断言本质 = 子进程持锁退出后 exit hook 清锁需真实退出（其余 lock-core 用例留默认组）；serial=真 的理由 = 真子进程 spawn（strip-types 编译窗）。CI test-extensions job 已带 env=1。 默认档 mock 型同伴（lock-core-mock.test.ts，fs 全替身，2026-12-04 覆盖率门补齐新增行测量面）同挂本 rule scope。"
     },
     {
       "id": "E2E-INTEG-53",

@@ -660,18 +660,8 @@ function collectTargets(args) {
   return out.split('\n').filter((f) => f.length > 0 && !f.includes('node_modules'))
 }
 
-function main() {
-  const targets = collectTargets(process.argv.slice(2))
-  const problems = []
-  const reported = new Set()
-  const report = (key, text) => {
-    if (!reported.has(key)) {
-      reported.add(key)
-      problems.push(text)
-    }
-  }
-  const testTargets = []
-  const helperTargets = []
+/** 路径归一化 + 分桶：EXEMPT 计 skipped，e2e 跳过，其余分测试 / helper 两桶。 */
+function partitionTargets(targets, testTargets, helperTargets) {
   let skipped = 0
   for (const raw of targets) {
     // 路径归一化：仓库内路径转仓库相对（EXEMPT 表与输出的口径），仓库外（自测
@@ -686,6 +676,22 @@ function main() {
     if (TEST_FILE_RE.test(rel)) testTargets.push({ abs, rel })
     else if (isHelperArtifact(rel)) helperTargets.push({ abs, rel })
   }
+  return skipped
+}
+
+function main() {
+  const targets = collectTargets(process.argv.slice(2))
+  const problems = []
+  const reported = new Set()
+  const report = (key, text) => {
+    if (!reported.has(key)) {
+      reported.add(key)
+      problems.push(text)
+    }
+  }
+  const testTargets = []
+  const helperTargets = []
+  const skipped = partitionTargets(targets, testTargets, helperTargets)
 
   // ① staged/指定测试文件：既有全量命中判红（格式与豁免语义不变）+ 一阶 helper 增量扫描
   for (const t of testTargets) {

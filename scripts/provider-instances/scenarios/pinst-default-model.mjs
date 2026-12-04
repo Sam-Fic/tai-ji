@@ -46,15 +46,8 @@ export const meta = {
   notProvable: [],
 }
 
-export async function run(ctx) {
-  const { protocol, ev, log, dataDir } = ctx
-  const gotchas = [
-    '本剧本不用 faux：重启段会重跑 seed-faux 遇已存在 settings.json 拒绝；模板种子的有效默认（xiaomi）是 auto-fix 对照基线',
-    '实例判定要求 apiKey 非空（adjudicateInstanceDefault 的启用条件）——预置实例必须带哨兵 key',
-    '模板种子的 scopedModels 白名单在 seed 段清空（[] = 不限制）——否则 model.list 聚合只透出白名单内两条模型，anthropic 推导取数面为空',
-  ]
-
-  // ── 装配预置（运行中写盘） ────────────────────────────────
+/** 装配预置（运行中写盘）：实例 + 白名单 + 清空模板种子的 scopedModels 白名单。 */
+function seedPreset({ ev, dataDir }) {
   seedInstancesFile(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'pinst-t5-key' }])
   addEnabledPatterns(dataDir, [`${BASE}/*`])
   // 模板种子自带 providers.json scopedModels 白名单（钉住 zai/xiaomi 两条——faux 场景由
@@ -66,8 +59,10 @@ export async function run(ctx) {
   extras.scopedModels = []
   writeJson(extrasPath, extras)
   ev.step({ step: 'seed', channel: 'C', exitCode: 0, stats: { instances: 1 } })
+}
 
-  // ── 设实例模型为默认 ─────────────────────────────────────
+/** 设实例模型为默认：实例行在 + 推导默认模型（base 可见集排序首个）+ 落盘指向。 */
+async function setInstanceDefault({ protocol, ev, dataDir }) {
   const reply = await getProviders(protocol)
   ev.assert('B: config.providers 含 anthropic 实例行（预置生效）', providerRow(reply, BASE)?.kind === 'instance', {
     channel: 'B',
@@ -94,8 +89,11 @@ export async function run(ctx) {
     actual: `${settings1.defaultProvider}/${settings1.defaultModel}`,
   })
   ev.step({ step: 'set-default', channel: 'B', exitCode: 0, stats: { default: `${BASE}/${DEFAULT_MODEL}` } })
+  return DEFAULT_MODEL
+}
 
-  // ── 重启（同数据目录裸起新实例） ──────────────────────────
+/** 重启（同数据目录裸起新实例），返回重启段句柄。 */
+async function restartForAssertion(ctx, ev) {
   ev.step({ step: 'restart.begin', channel: 'C', exitCode: 0, stats: {} })
   const r2 = await restartInstance(ctx)
   ev.assert('C: 重启后 doctor GREEN', r2.doctor.ok, {
@@ -103,47 +101,71 @@ export async function run(ctx) {
     expected: 'GREEN',
     actual: (r2.doctor.checks ?? []).map((c) => `${c.name}:${c.status}`).join(' | '),
   })
-  try {
-    // ── 重启后断言：默认未被改写 ──────────────────────────
-    const settings2 = readJsonIfExists(settingsFilePath(dataDir)) ?? {}
-    ev.assert('C: 重启后 settings.json 仍指向实例模型（auto-fix 未改写）', settings2.defaultProvider === BASE && settings2.defaultModel === DEFAULT_MODEL, {
-      channel: 'C',
-      expected: `${BASE}/${DEFAULT_MODEL}（未改写）`,
-      actual: `${settings2.defaultProvider}/${settings2.defaultModel}`,
-    })
-    const logs = runtimeLogs(dataDir)
-    ev.assert('C: runtime 日志无 auto-fixed defaultModel 记录', !logs.includes('auto-fixed defaultModel'), {
-      channel: 'C',
-      expected: '无 auto-fix 行',
-      actual: logs.includes('auto-fixed defaultModel') ? '发现 auto-fix 行（回归！）' : '无',
-    })
-    const reply2 = await getProviders(r2.protocol)
-    ev.assert('B: 重启后实例行仍在', providerRow(reply2, BASE)?.kind === 'instance', {
-      channel: 'B',
-      expected: "kind='instance'",
-      actual: String(providerRow(reply2, BASE)?.kind),
-    })
-    const created = await r2.protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-default-model' }, { timeoutMs: 120_000 })
-    const state = await r2.protocol.call('session.getState', { sessionId: created.session?.id }, { timeoutMs: 60_000 })
-    ev.assert('B: 重启后 session.create 以实例模型成功（默认解析未回退）', state.modelId === `${BASE}/${DEFAULT_MODEL}`, {
-      channel: 'B',
-      expected: `modelId=${BASE}/${DEFAULT_MODEL}`,
-      actual: `model=${state.modelId}`,
-    })
+  return r2
+}
 
-    // UI 正常：设置页可打开且实例行渲染。ctx.ui 绑定 runner 第一段实例（已 stop）——
-    // 重启段用 makeUIFor 造第二段自己的 page + UI（懒连接打第一段 CDP 会 ECONNREFUSED）。
-    const { page, ui: ui2 } = await makeUIFor(r2.instance, ev, ctx.repo)
-    await ui2.click('testid=sidebar-settings')
-    await ui2.click('testid=settings-nav-provider')
-    const row = page.locator('[data-testid="provider-card"]', { hasText: 'Anthropic' }).first()
-    await row.waitFor({ state: 'visible', timeout: 30_000 })
-    ev.assert('A: 重启后设置页 provider 列表正常渲染（实例行可见）', true, {
-      channel: 'A',
-      expected: 'provider-card(Anthropic) 可见',
-      actual: '可见',
-    })
-    await ui2.screenshot('t5-default-model-after-restart')
+/** 重启后断言：默认未被改写（settings / 日志 / 实例行 / session 解析）。 */
+async function assertDefaultPreserved(ctx, ev, dataDir, r2, defaultModel) {
+  const settings2 = readJsonIfExists(settingsFilePath(dataDir)) ?? {}
+  ev.assert('C: 重启后 settings.json 仍指向实例模型（auto-fix 未改写）', settings2.defaultProvider === BASE && settings2.defaultModel === defaultModel, {
+    channel: 'C',
+    expected: `${BASE}/${defaultModel}（未改写）`,
+    actual: `${settings2.defaultProvider}/${settings2.defaultModel}`,
+  })
+  const logs = runtimeLogs(dataDir)
+  ev.assert('C: runtime 日志无 auto-fixed defaultModel 记录', !logs.includes('auto-fixed defaultModel'), {
+    channel: 'C',
+    expected: '无 auto-fix 行',
+    actual: logs.includes('auto-fixed defaultModel') ? '发现 auto-fix 行（回归！）' : '无',
+  })
+  const reply2 = await getProviders(r2.protocol)
+  ev.assert('B: 重启后实例行仍在', providerRow(reply2, BASE)?.kind === 'instance', {
+    channel: 'B',
+    expected: "kind='instance'",
+    actual: String(providerRow(reply2, BASE)?.kind),
+  })
+  const created = await r2.protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-default-model' }, { timeoutMs: 120_000 })
+  const state = await r2.protocol.call('session.getState', { sessionId: created.session?.id }, { timeoutMs: 60_000 })
+  ev.assert('B: 重启后 session.create 以实例模型成功（默认解析未回退）', state.modelId === `${BASE}/${defaultModel}`, {
+    channel: 'B',
+    expected: `modelId=${BASE}/${defaultModel}`,
+    actual: `model=${state.modelId}`,
+  })
+}
+
+/** UI 正常：设置页可打开且实例行渲染（第二段自己的 page + UI）。 */
+async function assertSettingsRendered(ctx, ev, r2) {
+  // UI 正常：设置页可打开且实例行渲染。ctx.ui 绑定 runner 第一段实例（已 stop）——
+  // 重启段用 makeUIFor 造第二段自己的 page + UI（懒连接打第一段 CDP 会 ECONNREFUSED）。
+  const { page, ui: ui2 } = await makeUIFor(r2.instance, ev, ctx.repo)
+  await ui2.click('testid=sidebar-settings')
+  await ui2.click('testid=settings-nav-provider')
+  const row = page.locator('[data-testid="provider-card"]', { hasText: 'Anthropic' }).first()
+  await row.waitFor({ state: 'visible', timeout: 30_000 })
+  ev.assert('A: 重启后设置页 provider 列表正常渲染（实例行可见）', true, {
+    channel: 'A',
+    expected: 'provider-card(Anthropic) 可见',
+    actual: '可见',
+  })
+  await ui2.screenshot('t5-default-model-after-restart')
+}
+
+export async function run(ctx) {
+  const { ev, log, dataDir } = ctx
+  const gotchas = [
+    '本剧本不用 faux：重启段会重跑 seed-faux 遇已存在 settings.json 拒绝；模板种子的有效默认（xiaomi）是 auto-fix 对照基线',
+    '实例判定要求 apiKey 非空（adjudicateInstanceDefault 的启用条件）——预置实例必须带哨兵 key',
+    '模板种子的 scopedModels 白名单在 seed 段清空（[] = 不限制）——否则 model.list 聚合只透出白名单内两条模型，anthropic 推导取数面为空',
+  ]
+
+  seedPreset(ctx)
+  const defaultModel = await setInstanceDefault(ctx)
+
+  // ── 重启（同数据目录裸起新实例） ──────────────────────────
+  const r2 = await restartForAssertion(ctx, ev)
+  try {
+    await assertDefaultPreserved(ctx, ev, dataDir, r2, defaultModel)
+    await assertSettingsRendered(ctx, ev, r2)
   } finally {
     await r2.instance.dispose()
   }
