@@ -601,6 +601,9 @@ describe('ConfigService 实例 id 写侧守卫', () => {
     return {
       listSync: () => instances,
       getSync: (id: string) => instances.find(instance => instance.id === id),
+      // assertNotInstanceId 入口快检先问实例文件是否降级（store 契约的必需方法），缺了会在
+      // 守卫处抛 TypeError 掩盖断言目标；本节只测占用裁决，替身恒为健康态
+      isCorruptedSync: () => false,
     }
   }
 
