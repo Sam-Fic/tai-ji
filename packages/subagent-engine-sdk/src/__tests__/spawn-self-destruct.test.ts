@@ -98,11 +98,16 @@ describe("spawnEngineChild", () => {
     expect(exitCode).toBe(0);
   }, 30_000);
 
-  it("abort signal → 完整杀链（SIGCONT 前置 + SIGTERM → grace → SIGKILL）：默认行为子进程被 SIGTERM 终止", async () => {
-    // 接线用例：锁定 abort → 信号终止主路径（默认 SIGTERM 行为的子进程在 grace
-    // 窗内即死，signal 形态 = "SIGTERM"）。SIGKILL 升级语义本体由 kill-chain.test
-    // 承载（30s 真实窗口不在进程级测试里等）；SIGCONT 前置无法从父侧观测信号序列，
-    // 由 spawn.ts 实装注释 + safeKill 幂等包裹保障。
+  it("abort signal → 完整杀链（SIGCONT 前置 + SIGTERM+SIGKILL 背靠背）：默认行为子进程以信号形态终止", async () => {
+    // 接线用例：锁定 abort → 信号终止主路径（子进程以信号形态死，不悬挂、不干净
+    // 退出）。杀链 = SIGCONT 前置 + SIGTERM+SIGKILL 背靠背、无等待升级窗——grace
+    // 窗已随时间机制删除（spawn.ts signal 选项注释 + kill-chain.ts killChain 单源）。
+    // 两信号微秒级先后发出：子进程若在两发之间被调度处理 SIGTERM 则死于 SIGTERM；
+    // 两信号同时挂起时内核先派编号最小的挂起信号（SIGKILL 9 < SIGTERM 15）则死于
+    // SIGKILL。死亡落在哪一个由调度时序决定（负载越高越接近必然 SIGKILL），是平台
+    // 事实而非回归——进程级接线层只锁「信号形态终止」，信号序列本体由 kill-chain.test
+    // 承载（fake child 逐项断言）；SIGCONT 前置无法从父侧观测信号序列，由 spawn.ts
+    // 实装注释 + safeKill 幂等包裹保障。
     const env = buildEngineChildEnv({}, { dataDir: "/d" });
     const usePosix = process.platform !== "win32";
     const controller = new AbortController();
@@ -120,7 +125,8 @@ describe("spawnEngineChild", () => {
     });
     controller.abort();
     const exitSignal = await Promise.race([exited, failure]);
-    expect(exitSignal).toBe("SIGTERM");
+    // 信号形态非 null = 走了杀链；悬挂（abort 未接线）由 15s 用例超时兜底出声
+    expect(exitSignal).not.toBeNull();
   }, 15_000);
 });
 
