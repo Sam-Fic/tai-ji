@@ -833,7 +833,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/subagent-core && npx vitest run src/execution/__tests__/logger-quiet-suite.test.ts src/execution/__tests__/conversation-continuation.test.ts",
+      "run": "cd packages/subagent-core && TAIJI_TEST_INTEGRATION=1 npx vitest run src/execution/__tests__/logger-quiet-suite.test.ts src/execution/__tests__/conversation-continuation.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "pi-workflow-run-resource-model §4.1 V8 登记行（2026-09-27 U6）：通过标准 = 同一 record id 多轮、session 文件同 id 历史连续、callId 核对每条独立结果照旧（复用键 = name，对齐 zcode 平台语义；续聊 = revive 拉起，决策 7）。当前登记 = 成员复用通道的 mock 锁（复用池命中/未命中/跨 round 连续 + revive 续写链）+ 能力本体 fan-out（同名 agent() 剧本载体，asset 锚 = 被验能力本体先例同 E2E-BATCH-01）；真机复核已完成（2026-09-27 D3 A8，E2E-BATCH-11 spec 承载：member-pool register 恰 1 + v2 条目对 + ask ×2 completed；多轮介质证据 = member-pool 单 register 帧结构性证明第二调用未新建 record——workflow 成员 revive 续轮不经 chat 域 continuation，无 record-round-started 帧，为已知实现语义）。"
@@ -1027,7 +1027,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/check-rfl-parity.mjs && cd packages/subagent-core && npx vitest run src/__tests__/review-fix-loop-utils.test.ts src/__tests__/review-fix-loop-script.test.ts src/__tests__/review-fix-loop-shared.test.ts src/__tests__/review-fix-loop-build.test.ts",
+      "run": "node scripts/check-rfl-parity.mjs && cd packages/subagent-core && TAIJI_TEST_INTEGRATION=1 npx vitest run src/__tests__/review-fix-loop-utils.test.ts src/__tests__/review-fix-loop-script.test.ts src/__tests__/review-fix-loop-shared.test.ts src/__tests__/review-fix-loop-build.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态：循环协议行为由 utils/script/shared 三测试件零 token 锁定（含 disputed 通道用例与 contentRepairLoop mock-ctx 全路径，经 run 命令执行，不重复登记为 asset——共享基建目录防聚合泛化）。双版本同源保障两层：① 单源生成管线（2026-10-23 起）——zcode 产物（workflows/review-fix-loop.dwf.ts，构建同步 ~/.zcode saved）与 pi 产物（review-fix-loop.js）由 workflows/src/（shared 机制段 + 双壳模板）经 scripts/build-review-fix-loop.mjs 拼装，产物一致性由 review-fix-loop-build.test.ts 机器锁定；② check-rfl-parity.mjs 机器锁步（结构骨架 = 调度层 7 项标记 + 问题清单层两侧共有标记 normIssueId/titlesCompatible/TITLE_MATCH_MIN + planReviewerOrder 行为对账 + 排列不变量，zcode 副本缺失时 SKIP；问题清单层语义差异以检查脚本头部登记清单为准——D1 延续条目 title 权威已随单源化对齐：inheritCarryoverFields 单源段两侧共用）。真机验证 = 真实 PR 流水线 run（2026-09-23 PR #19 四轮：disputed 通道协议在 R4 首跑收敛，maxRounds 收窄下 round-2 复核 16/16 fixed）"
@@ -1067,7 +1067,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm --filter @zhushanwen/zcode-session-source exec vitest run src/__tests__/read-schema-version.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/zcode-session-source exec vitest run src/__tests__/read-schema-version.test.ts",
       "owner": "packages/zcode-session-source",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "单测层（无集成门控、非 slow-sqlite 组）：假驱动下开库门禁先过合法版本行、诊断面再读不可用形态（非对象 / 空串）断言返 undefined 不回填假值；与 E2E-INTEG-42（同文件 sqlite-access.ts 的错误契约集成层）分层不重叠——本规则锁纯逻辑分流，真库 I/O 语义归集成层"
@@ -1776,7 +1776,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd extensions/universal/subagent-workflow && npx vitest run src/__tests__/scenario- src/__tests__/record-mode/ src/interface/tool/__tests__/tool-workflow-resume.test.ts src/interface/command/__tests__/commands-resume.test.ts && cd ../../../packages/subagent-core && npx vitest run src/orchestration/__tests__/resume-orchestration.test.ts src/orchestration/__tests__/resume-replay-validation.test.ts src/orchestration/__tests__/resume-tier-budget.test.ts src/orchestration/__tests__/review-fix-loop-scriptpath-failfast.test.ts",
+      "run": "cd extensions/universal/subagent-workflow && TAIJI_TEST_INTEGRATION=1 npx vitest run src/__tests__/scenario- src/__tests__/record-mode/ src/interface/tool/__tests__/tool-workflow-resume.test.ts src/interface/command/__tests__/commands-resume.test.ts && cd ../../../packages/subagent-core && TAIJI_TEST_INTEGRATION=1 npx vitest run src/orchestration/__tests__/resume-orchestration.test.ts src/orchestration/__tests__/resume-replay-validation.test.ts src/orchestration/__tests__/resume-tier-budget.test.ts src/orchestration/__tests__/review-fix-loop-scriptpath-failfast.test.ts",
       "owner": "extensions/universal/subagent-workflow",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（来源设计 workflow-run-resume-revision §4 e2e 影响面「场景 1-25 新族」行——设计档案在 .tmp 不入库，authority 回退 TEST-STRATEGY 三态锚点，E2E-MODELREF-01 同款先例；登记零实现依赖复审 F3 的校验由 u4b 完成收尾）。触发范围 = resume/record 链路（壳 interface/jsonl-run-store + core orchestration/resume-run/run-events）改动时按改动范围跑。分层形态：进程内真 resumeRun + 真 WorkerHost + 真 record IO，LLM 层 = faux runner（AgentRunner 协议替身，派发捕获 + 行为队列），崩溃前置态经生产 journal 写入器 seed——写侧载荷完整：dispatchRunCreated 写 scriptSource 全文、dispatchAgentSettled 写 result 全文（全文写入随 terminal-actions 闭环，真跑 runWorkflow 产生的流与夹具构造的流同构可换，夹具构造形态是可控性选择——scenario-kit.ts 头注现行措辞）。场景 24（D14 args 不一致拒绝）驱动壳层入口 actionResume（D14 校验唯一所在层），其余场景直驱 core resumeScenarioRun。scenario-22/25 各含环境门段（节点级默认 skip），门段触发范围拆分至 E2E-RESUME-02/03（同 asset 重复引用，E2E-EQUIV-01/02 拆分先例）；record-mode 单 spec（损坏拒绝/重建保真合并件 record-integrity.test.ts）与夹具四件（helpers/scenario-kit/driver-resume/driver-session-reader）随族登记——driver-* 为 tsx 子进程 driver（D16 ③ 跨包断言载体）。core 三件 = resumeRun 编排原语 / replay 校验增强 / 恢复计划计数与预算算式。[ADR-0099] 修订：resume 只复用已提交结果（档 1 补收通道删除，恢复链不读取子代理会话文件），原 E2E-RESUME-02（真实会话文件档位门段）随之退役——scenario-22 现锁「已提交调用零 token 回放 + 未完成调用真实重派 + 不合成补收帧」；interface 两件 = workflow tool resume action（D14 单元层）+ /workflows 命令 resume verb 契约"
@@ -1820,7 +1820,7 @@
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "前置：TAIJI_DEV_BACKGROUND=1 pnpm dev（AGENTS.md 前端调试规约）+ node apps/electron/scripts/dev-instance.mjs --print 取本实例 CDP 端口，剧本在窗口内构造 interrupted run。执行：cd extensions/universal/subagent-workflow && TAIJI_E2E_HOST_PROJECTION_CDP=<cdp-port> npx vitest run src/__tests__/scenario-probes.test.ts（env 缺省时门段 skip 不 fail）",
+      "run": "前置：TAIJI_DEV_BACKGROUND=1 pnpm dev（AGENTS.md 前端调试规约）+ node apps/electron/scripts/dev-instance.mjs --print 取本实例 CDP 端口，剧本在窗口内构造 interrupted run。执行：cd extensions/universal/subagent-workflow && TAIJI_TEST_INTEGRATION=1 TAIJI_E2E_HOST_PROJECTION_CDP=<cdp-port> npx vitest run src/__tests__/scenario-probes.test.ts（env 缺省时门段 skip 不 fail）",
       "owner": "extensions/universal/subagent-workflow",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "E2E-RESUME-01 同资产（scenario-25）的门段触发范围拆分。设计 §4 场景 25 行：真机 dev app 环境断 GUI workflow 列表；断言范围 = 列表文案字面量「已中断（可续跑）」（非「运行中」）+ resume 后恢复 running 呈现——色调已由 state-tone-lock L1 锁死，托盘桶归类（interrupted 计 ended 桶）不进真机断言（D2 宿主派生视图④登记不覆盖理由）。scope = 文案标签单源链（shared WORKFLOW_RUN_OUTCOME_LABELS → events-projection 派生 → tray-tone 消费）+ spec 自身。数据范围断言（中断形态条目契约 / 概览链三态 / session-reader 家族链）归 E2E-RESUME-01 常规跑，无门"
@@ -2687,7 +2687,7 @@
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "pnpm -C packages/runtime exec vitest run src/__tests__/infra/subagent-control && pnpm -C packages/pi-subagent-cli exec vitest run src/__tests__/prompt-ack.test.ts src/__tests__/spawn-runner.test.ts",
+      "run": "pnpm -C packages/runtime exec vitest run src/__tests__/infra/subagent-control && TAIJI_TEST_INTEGRATION=1 pnpm -C packages/pi-subagent-cli exec vitest run src/__tests__/prompt-ack.test.ts src/__tests__/spawn-runner.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/adr/decisions.md",
       "note": "R2 态：M3 传输契约（EngineTransport / control 消息 / 通道树 / sweep / tee / raw mirror）与回执语义（prompt ack）的机器回归测试——真实引擎子进程 + 假 pi，零 GUI/真实 LLM；A13 真机层（E2E-BATCH-01/03/04）在有人窗口按改动范围跑"
@@ -2900,7 +2900,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/session-delivery test && pnpm -C packages/runtime exec vitest run src/services/session/__tests__/delivery-resync-crash-retry.test.ts src/services/session/__tests__/session-projection-bundle.test.ts",
+      "run": "pnpm -C packages/session-delivery test && TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run src/services/session/__tests__/delivery-resync-crash-retry.test.ts src/services/session/__tests__/session-projection-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "统一投递波 4 双层口径的 mock 层（零 token，可进 CI）：覆盖 A9 全部断言点。真实进程层 = E2E-DELIVERY-02（设计 §6 波 4 增补：双层都跑，真实进程层为「应用崩溃重启后未送达消息自动重新入队」的验收判据）"
@@ -4544,7 +4544,7 @@
       "trigger": "on-diff",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "serial": false,
-      "run": "pnpm -C packages/runtime exec vitest run test/retry-rules-config-message-handler.test.ts src/services/remote-config/__tests__/remote-config2-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run test/retry-rules-config-message-handler.test.ts src/services/remote-config/__tests__/remote-config2-bundle.test.ts",
       "owner": "packages/runtime",
       "note": "subagent-observability §3.3.12 特性域的 mock 层（零 token，可进 CI）：断言本质 = handler 对服务层调用的消息形态契约（校验失败 sendError 不 reply 不广播 / 成功 reply 读回终态 + broadcast 同帧）+ 服务层读回退与写校验。settings UI 面由 renderer settings-transport-adapter 转发矩阵单测承接（packages/renderer，非看护目录）；真实进程层当前无登记，落建时同 commit 增补 rule（先例 E2E-DELIVERY-01/02 双层口径）。"
     },
@@ -4617,7 +4617,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm --filter @taiji/runtime exec vitest run test/plugin-catalog.test.ts test/plugin-catalog-rpc.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/plugin-catalog.test.ts test/plugin-catalog-rpc.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（2026-10-24 u-catalog/u-protocol 交付登记）。plugin-catalog-rpc 同时覆盖 listAvailable/catalog 的 runtime 注册段（RPC 通路接线）。"
@@ -4742,7 +4742,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && npx vitest run test/git-file-bundle.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/git-file-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "测试整合批 2 合并产物（6 个源文件并入，来源分节注释见产物头；preset-sidecar-io 与 scan-external 两节因 mock 工厂导出集截断 / 被测对象不同未并入）。runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记。 wave3 收尾：session-file-utils.test.ts 并入 git-file-bundle.test.ts（同目录零 mock 对），asset/run 同步重指。"
@@ -4762,7 +4762,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && npx vitest run test/domains-bundle.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/domains-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "round5-g 收尾波合并产物（event-adapter-new-events / -extension / -message-stream / -toolresult 四源节，来源分节注释见产物头），与 src/infra/pi/__tests__/event-adapter.test.ts（C07 产物，协议翻译域）为同被测对象的两个分层产物。防漏门禁对新增文件要求 rule 覆盖而登记。"
@@ -4782,7 +4782,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && npx vitest run test/plugin-service-bundle.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/plugin-service-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "round5-g 收尾波合并产物（plugin-commands-views / plugin-modal-headeraction-contract / plugin-esm-loader-argv 三源节，来源分节注释见产物头）。防漏门禁对新增文件要求 rule 覆盖而登记。"
@@ -4802,7 +4802,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/subagent-core && npx vitest run src/execution/__tests__/manifest-store-suite.test.ts",
+      "run": "cd packages/subagent-core && TAIJI_TEST_INTEGRATION=1 npx vitest run src/execution/__tests__/manifest-store-suite.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "round5-g 合并产物（manifest-parentid / manifest-store-tmp-recovery / records-cwd-isolation / run-terminal-manifest 四源节，来源清单见产物头）。防漏门禁对新增文件要求 rule 覆盖而登记。"
@@ -5188,7 +5188,7 @@
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "ENGINE_CONFORMANCE_LIVE=1 pnpm --filter @zhushanwen/zcode-subagent-cli exec vitest run src/__tests__/zcode-engine.live.test.ts && ENGINE_CONFORMANCE_LIVE=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts",
+      "run": "ENGINE_CONFORMANCE_LIVE=1 pnpm --filter @zhushanwen/zcode-subagent-cli exec vitest run src/__tests__/zcode-engine.live.test.ts && TAIJI_TEST_INTEGRATION=1 ENGINE_CONFORMANCE_LIVE=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts",
       "owner": "packages/zcode-subagent-cli",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "手动门登记（非 TAIJI_TEST_INTEGRATION 族 env：门控 = ENGINE_CONFORMANCE_LIVE，方向与集成门控相反——本地按需跑、CI 不跑，需引擎已装 + 有效凭据 + 公网可达，缺省 ZCODE_E2E_MODEL / PI_LIVE_MODEL 指定真调模型；trigger=on-diff 仅声明「scope 内引擎适配层 diff 命中才需重跑」，实际执行为手动 / 验收节点，登记口径同 E2E-UPDATER-01 的 E2E 档先例）。两包 conformance live 是同一资产族，合一条 rule 双 asset（zcode-subagent-cli 覆盖 schema 全链 3 例；subagent-core 跑 conformance 最小子集 4 例）；两文件已各自独立 live 池（两包 vitest.config.ts）：可手动以 --project '!live' 排除该池（当前全量入口 test 脚本未接该旗标，env 未设时收集即 skip 的 7 条计数仍进全量输出），显式路径单独跑不受影响。断言本质 = 引擎适配层对真实引擎进程的真实调用链不变量（事件流不变量 + 关键终态，不做逐字段 diff）。serial=真 的理由 = 公网真调模型，重载荷 + 速率敏感。"
@@ -5354,7 +5354,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/plugin-registry-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/plugin-registry-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：9 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -5374,7 +5374,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/preset-pi-store-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/preset-pi-store-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：4 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -5454,7 +5454,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/session-scanner-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/session-scanner-bundle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：5 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -5752,7 +5752,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/s2-session-entry-diff.mjs --self-check && cd packages/shared && npx vitest run src/execution/__tests__/s2-diff-tool.test.ts src/execution/__tests__/baseline.test.ts",
+      "run": "node scripts/s2-session-entry-diff.mjs --self-check && cd packages/shared && TAIJI_TEST_INTEGRATION=1 npx vitest run src/execution/__tests__/s2-diff-tool.test.ts src/execution/__tests__/baseline.test.ts",
       "owner": "scripts",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（按改动范围触发）：u-m0 交付的 S2 diff 白名单工具防回归面——工具本体或基线清单单源被改坏时本条红（--self-check 覆盖清单读取/增量算法/unknown 判定；s2-diff-tool.test.ts 覆盖黑盒 spawn 与判定语义，其 X1 豁免登记见 .githooks/check-test-extremes.mjs——进程语义即被测对象；baseline.test.ts 锁清单内容语义——设计点名写点登记与各规则 verdict/allowIn，防单条写点删除或 verdict 翻转静默漂移）。真机消费方 = verify-taiji A2 剧本两时点（M3 波次首验），剧本侧届时引用本登记。"
@@ -6170,7 +6170,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm --filter @taiji/runtime exec vitest run test/extension-upgrade-budget.test.ts test/npm-installer-tarball-stall.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/extension-upgrade-budget.test.ts test/npm-installer-tarball-stall.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态：npm 安装器/升级链 diff 命中时跑。budget 用例 = fake timers 推进预算窗口（默认组快用例）；接线用例 = fake installer 捕获 installNpm opts 断言 timeout+budgetMs 同传。tarball stall 文件同 scope 复跑（默认组 6 条快用例，门控 3 条 skip 不拖时）。serial=false：无真实传输依赖，loopback header 到达有 flushIo 确定性等待。"
