@@ -9,7 +9,7 @@ import type { IConfigStore } from '../ports/config.js'
 import type { IProviderCredentialResolver } from '../ports/provider-credential-resolver.js'
 import { AuthStorage } from '../auth/auth-storage.js'
 import { ConfigService } from '../config-service.js'
-import { ProviderInstancesStore } from '../provider-instances-store.js'
+import { ProviderInstancesStore, guardCredentialWriter } from '../provider-instances-store.js'
 import type { TaijiProviderStore, ProviderExtras } from '../provider-extras-store.js'
 import { listProviders } from '../provider-config-helper.js'
 import { getMergedCatalogModels, resolveInstanceModels } from '../provider-catalog.js'
@@ -212,6 +212,22 @@ describe('createProviderInstance 入参校验（协议类型在运行时不可�
     expect(disk()).toBe('(absent)')
     expect(describeInstancePayloadProblem(null, ['name'])).toBe('入参必须是对象')
     expect(describeInstancePayloadProblem([], ['name'])).toBe('入参必须是对象')
+  })
+
+  it('类型错（baseUrl:123 / baseUrl:null）→ create 入口结构化拒绝零落盘：拒绝线在载荷校验单点，不经由下游 baseUrl.trim 抛错', async () => {
+    // baseUrl 曾是载荷字段，2026-12-04 设计修订移除（端点与请求头属 provider 定义层）——
+    // 类型错的值若绕过入口校验单点会原样落盘，runtime 装配面（instance.baseUrl.trim）与
+    // 扩展工厂期才会抛 TypeError，届时 config.getProviders / model.list 全 handler_error。
+    const badInputs: unknown[] = [
+      { instanceOf: 'anthropic', baseUrl: 123 },
+      { instanceOf: 'anthropic', baseUrl: null },
+    ]
+    for (const input of badInputs) {
+      const result = await createProviderInstance(makeDeps(), input as never)
+      expect(result).toMatchObject({ ok: false, code: 'instance_field_invalid', reason: expect.stringContaining('不支持的入参字段') })
+    }
+    expect(disk()).toBe('(absent)')
+    expect(store.listSync()).toEqual([])
   })
 
   it('字段上界：超限拒绝不截断、零落盘（2MB name + 2MB apiKey）；恰好等于上界放行', async () => {
@@ -1174,6 +1190,35 @@ describe('跨写通道占用竞态：创建实例与通用保存对同一 base i
     expect(await other.createProviderInstance({ instanceOf: 'openai' as ProviderId, apiKey: 'sk-instance' })).toEqual({ ok: true, id: 'openai-2' })
     expect(authJson()).toEqual({ openai: { type: 'api_key', key: 'sk-generic' } })
   })
+
+  it('快检与落盘点裁决之间创建插队落盘（快检拿到旧快照）→ 凭据写通道的锁内裁决以 instance_id_occupied 拒绝，auth.json 零写入', async () => {
+    // 入口快检（assertNotInstanceId，同步读）与凭据落盘点的锁内裁决（runIfIdNotInstance）之间
+    // 没有共同临界区——快检通过后实例创建仍可插队落盘，权威判定必须落在锁内那次重读上。
+    // 回放该次序：getSync 首调返回快检时刻的旧快照（实例尚未在册），其后转调真实 store；
+    // 锁内裁决读的是真实实例文件，不受回放影响。凭据写通道按生产同款接线（组合根
+    // guardCredentialWriter 包装 AuthService.saveCredential 后回填）。
+    let entryCheckReplayed = false
+    const service = makeConfigService({
+      ...passThrough(),
+      getSync: (id: string) => {
+        if (!entryCheckReplayed) {
+          entryCheckReplayed = true
+          return undefined // 快检时刻的旧快照：实例尚未在册
+        }
+        return store.getSync(id)
+      },
+    })
+    service.setCredentialWriter(guardCredentialWriter(store, {
+      saveCredential: (id, credential) => authStorage.set(id, credential),
+    }))
+
+    // 创建先落盘（首实例 id = base id 形态，真实实例文件在册）
+    expect(await service.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, apiKey: INSTANCE_KEY })).toEqual({ ok: true, id: 'anthropic' })
+
+    // 通用保存：快检拿到旧快照通过，凭据落盘点的锁内裁决读到同 id 实例 → 拒绝，auth.json 零写入
+    await expect(service.setProvider('anthropic', { apiKey: GENERIC_KEY })).rejects.toMatchObject({ code: 'instance_id_occupied' })
+    expect(authJson()).toEqual({})
+  })
 })
 
 // ── 实例降级态查询（设置页损坏提示的数据源）：ConfigService 两个投影出自实例 store ──
@@ -1271,6 +1316,69 @@ describe('deleteProviderInstance 删除在途窗口', () => {
     expect(created).toEqual({ ok: true, id: 'anthropic-3' })
     expect([...patterns]).toContain('anthropic-3/*')
     expect([...patterns]).not.toContain('anthropic-2/*')
+    expect(await createProviderInstance(deps, { instanceOf: 'anthropic' as ProviderId, apiKey: 'again' })).toEqual({ ok: true, id: 'anthropic-2' })
+  })
+
+  it('create 先入册（入口的恢复记录快照尚无登记）、删除链后启动 → 锁内生成按在途登记顺延，清理步不误伤新实例', async () => {
+    // 创建入口对恢复记录只快照一次（journaledDeleteIds 取值先于一切 await）：删除链晚于创建
+    // 入口启动时，锁内生成的占用判定不能依赖那份空快照——在途登记是唯一能拦住「快照已过时、
+    // ① 又已删记录」窗口的防线。恢复记录三面照常透传（journal 与内存登记并存时本行为不变）。
+    await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
+    await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'old' }))
+    const { configStore, patterns } = whitelistStub(['opendesign/*', 'anthropic/*', 'anthropic-2/*'])
+    let createArrived!: () => void
+    const createArrivedP = new Promise<void>(resolve => { createArrived = resolve })
+    let openCreate!: () => void
+    const createGate = new Promise<void>(resolve => { openCreate = resolve })
+    let tailReached!: () => void
+    const tailReachedP = new Promise<void>(resolve => { tailReached = resolve })
+    let openTail!: () => void
+    const tailGate = new Promise<void>(resolve => { openTail = resolve })
+    const extrasStore = {
+      ...makeExtrasStoreStub(),
+      delete: vi.fn(async () => { tailReached(); await tailGate }),
+    } as unknown as TaijiProviderStore
+    const deps = makeDeps({
+      configStore,
+      extrasStore,
+      store: {
+        listSync: () => store.listSync(),
+        getSync: id => store.getSync(id),
+        add: instance => store.add(instance),
+        addWithId: async (externalOccupied, assign) => {
+          createArrived()
+          await createGate
+          return store.addWithId(externalOccupied, assign)
+        },
+        update: (id, patch) => store.update(id, patch),
+        remove: id => store.remove(id),
+        isCorruptedSync: () => store.isCorruptedSync(),
+        recordInterruptedDelete: record => store.recordInterruptedDelete(record),
+        listInterruptedDeletes: () => store.listInterruptedDeletes(),
+        clearInterruptedDelete: id => store.clearInterruptedDelete(id),
+      },
+    })
+
+    // create 先入册：入口处的恢复记录快照为空（删除链尚未启动），落盘悬在闸外
+    const creating = createProviderInstance(deps, { instanceOf: 'anthropic' as ProviderId, apiKey: 'new' })
+    await createArrivedP
+    // 删除链后启动：中断登记写就（恢复记录 + 内存），① 删记录，清理步闸口悬着——在途窗口全开
+    const deletion = deleteProviderInstance(deps, 'anthropic-2')
+    await tailReachedP
+    try {
+      // 放行创建的锁内生成：journaledDeleteIds 快照是空的，占用判定只剩在途登记可拦
+      openCreate()
+      expect(await creating).toEqual({ ok: true, id: 'anthropic-3' })
+      // 新实例的凭据与白名单 pattern 都在：清理步按被删 id 寻址，没有把残留过户给新实例
+      expect(store.getSync('anthropic-3')?.apiKey).toBe('new')
+      expect([...patterns]).toContain('anthropic-3/*')
+    } finally {
+      // 断言失败也要放行并收干删除链：中断登记是模块级单例，悬链会把中断态泄漏进后续测试
+      openTail()
+      await deletion.catch(() => {})
+    }
+    expect(await deletion).toEqual({ removed: true })
+    // 链尾后被删 id 恢复可复用
     expect(await createProviderInstance(deps, { instanceOf: 'anthropic' as ProviderId, apiKey: 'again' })).toEqual({ ok: true, id: 'anthropic-2' })
   })
 

@@ -252,12 +252,12 @@ describe('工厂期注册面映射', () => {
       string,
       Parameters<ExtensionAPI['registerProvider']>[1],
     ]
+    // base 定义整体打底（字段集随 pi 目录演进而增，不冻结字面量），条目字段覆盖其上
     expect(config?.models).toEqual([{
-      id: baseModel.id,
+      ...baseModel,
       name: 'Clipped',
       contextWindow: 123456,
       api: 'openai-completions',
-      baseUrl: baseModel.baseUrl,
     }])
     expect(config?.refreshModels).toBeUndefined()
     // 条目缺 api/baseUrl 时以 base 定义值折叠（pi 注册路对模型条目 api/baseUrl 必达）
@@ -268,7 +268,7 @@ describe('工厂期注册面映射', () => {
       string,
       Parameters<ExtensionAPI['registerProvider']>[1],
     ]
-    expect(config2?.models).toEqual([{ id: baseModel.id, enabled: false, api: baseModel.api, baseUrl: baseModel.baseUrl }])
+    expect(config2?.models).toEqual([{ ...baseModel, enabled: false }])
   })
 
   it('override 条目 id 不在 base 目录 → 丢弃该条 + warn；全部被丢弃视同缺省（继承 base 集合 + 钩子）', () => {
@@ -493,7 +493,8 @@ describe('文件读取 fail-safe', () => {
     expect(() => injectProviderInstances(pi, null)).not.toThrow()
     expect(pi.registerProvider).toHaveBeenCalledTimes(1)
     const [, config] = pi.registerProvider.mock.calls[0] as [string, Parameters<ExtensionAPI['registerProvider']>[1]]
-    expect(config).toEqual({ apiKey: 'k', models: [{ id: keptModel.id, enabled: true, api: keptModel.api, baseUrl: keptModel.baseUrl }] })
+    // 条目模型级网关 baseUrl 已剥除：baseUrl（与其余元数据）随 base 定义折叠
+    expect(config).toEqual({ apiKey: 'k', models: [{ ...keptModel, enabled: true }] })
     expect(loggerMocks.error).not.toHaveBeenCalled()
   })
 
