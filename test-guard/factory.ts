@@ -119,7 +119,9 @@ export function guardProjectSetup<T extends ProjectTestFragment>(test: T): T & {
   return {
     ...test,
     setupFiles: [FS_GUARD_PATH, ENV_PURITY_PATH, ...(test.setupFiles ?? [])],
-    ...fsPoolExclude(test.exclude),
+    // test.exclude 经 Record<string, unknown> 交叉解析为 unknown——resources/plugins
+    // 的 tsc（strict 全开，CI TypeCheck-builtin-plugins 步）拦直传；Array.isArray 收窄
+    ...fsPoolExclude(Array.isArray(test.exclude) ? test.exclude : undefined),
   }
 }
 
