@@ -5,6 +5,7 @@
  * 同一结局，否则「mock 通过、真实运行必拒」会把分歧推迟到运行时才暴露。
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
+import type { ProviderId } from '@taiji/shared'
 import { config, setMockTiming, resetMockTiming } from '../index'
 
 beforeEach(() => {
@@ -27,8 +28,8 @@ describe('mock 实例 create/update：协议外键拒绝与 runtime 同判据', 
   })
 
   it('白名单内字段（instanceOf / name / apiKey）照常接受', async () => {
-    const created = await config.createProviderInstance({ instanceOf: 'anthropic', name: '工作号', apiKey: 'sk-1' })
+    const created = await config.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, name: '工作号', apiKey: 'sk-1' })
     expect(created.providerId).toEqual(expect.stringMatching(/^anthropic(-\d+)?$/))
-    await expect(config.updateProviderInstance(created.providerId, { name: '改名' })).resolves.toMatchObject({ providerId: created.providerId })
+    await expect(config.updateProviderInstance(created.providerId as ProviderId, { name: '改名' })).resolves.toMatchObject({ providerId: created.providerId })
   })
 })
