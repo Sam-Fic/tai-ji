@@ -118,6 +118,52 @@ export function junitSuiteSeconds(junitPath) {
   return { pkgKey, seconds, suites, cases }
 }
 
+/** 单份 junit 的包总耗时判定（junit 缺失 / 包未登记 = 披露不判定）。 */
+function judgePackageJunit(entries, p, lines, packageResults) {
+  const junit = resolve(ROOT, p)
+  if (!existsSync(junit)) {
+    lines.push(`junit 缺失（不判定）：${p}`)
+    return
+  }
+  const { pkgKey, seconds, suites, cases } = junitSuiteSeconds(junit)
+  const entry = entries.find((e) => e.key === pkgKey)
+  if (!entry) {
+    lines.push(`包 ${pkgKey}：未登记预算（不判定，披露）——suiteSeconds=${seconds.toFixed(3)}s`)
+    packageResults.push({ key: pkgKey, status: 'unregistered', seconds: Number(seconds.toFixed(3)) })
+    return
+  }
+  const status = seconds <= entry.budgetMinutes * 60 ? 'pass' : 'fail'
+  lines.push(`包 ${pkgKey}：${status}——suiteSeconds=${seconds.toFixed(3)}s / budget=${entry.budgetMinutes}min`)
+  packageResults.push({
+    key: pkgKey,
+    status,
+    seconds: Number(seconds.toFixed(3)),
+    budget: entry.budgetMinutes * 60,
+    ...(status === 'fail'
+      ? { top: { suites: suites.slice(0, 3), cases: cases.slice(0, 5) } }
+      : {}),
+  })
+}
+
+/** 单道 gate 的墙钟固定值判定（gate 未登记 / 缺 --wall-seconds 证据 = 披露不判定）。 */
+function judgeGateInput(entries, g, lines, gateResults) {
+  const entry = entries.find((e) => e.key === g.gate)
+  if (!entry) {
+    lines.push(`gate ${g.gate}：未登记固定预算（不判定，披露）${g.wallSeconds !== null ? `——wallSeconds=${g.wallSeconds}s` : '（无 timing 证据）'}`)
+    gateResults.push({ gate: g.gate, status: 'unregistered', wallSeconds: g.wallSeconds })
+    return
+  }
+  if (g.wallSeconds === null || !Number.isFinite(g.wallSeconds)) {
+    lines.push(`gate ${g.gate}：缺 --wall-seconds 证据（不判定，披露）`)
+    gateResults.push({ gate: g.gate, status: 'no-evidence', budget: entry.budgetMinutes * 60 })
+    return
+  }
+  const budget = entry.budgetMinutes * 60
+  const status = g.wallSeconds <= budget ? 'pass' : 'fail'
+  lines.push(`gate ${g.gate}：${status}——wallSeconds=${g.wallSeconds}s / budget=${entry.budgetMinutes}min`)
+  gateResults.push({ gate: g.gate, status, wallSeconds: g.wallSeconds, budget })
+}
+
 /** --budgets 对账主流程（判定口径见文件头）。 */
 function budgetsMain() {
   const entries = loadBudgetRegistry()
@@ -125,50 +171,8 @@ function budgetsMain() {
   const packageResults = []
   const gateResults = []
 
-  for (const p of budgetJunitPaths) {
-    const junit = resolve(ROOT, p)
-    if (!existsSync(junit)) {
-      lines.push(`junit 缺失（不判定）：${p}`)
-      continue
-    }
-    const { pkgKey, seconds, suites, cases } = junitSuiteSeconds(junit)
-    const entry = entries.find((e) => e.key === pkgKey)
-    if (!entry) {
-      lines.push(`包 ${pkgKey}：未登记预算（不判定，披露）——suiteSeconds=${seconds.toFixed(3)}s`)
-      packageResults.push({ key: pkgKey, status: 'unregistered', seconds: Number(seconds.toFixed(3)) })
-      continue
-    }
-    const budget = entry.budgetMinutes * 60
-    const status = seconds <= budget ? 'pass' : 'fail'
-    lines.push(`包 ${pkgKey}：${status}——suiteSeconds=${seconds.toFixed(3)}s / budget=${entry.budgetMinutes}min`)
-    packageResults.push({
-      key: pkgKey,
-      status,
-      seconds: Number(seconds.toFixed(3)),
-      budget: entry.budgetMinutes * 60,
-      ...(status === 'fail'
-        ? { top: { suites: suites.slice(0, 3), cases: cases.slice(0, 5) } }
-        : {}),
-    })
-  }
-
-  for (const g of budgetGateInputs) {
-    const entry = entries.find((e) => e.key === g.gate)
-    if (!entry) {
-      lines.push(`gate ${g.gate}：未登记固定预算（不判定，披露）${g.wallSeconds !== null ? `——wallSeconds=${g.wallSeconds}s` : '（无 timing 证据）'}`)
-      gateResults.push({ gate: g.gate, status: 'unregistered', wallSeconds: g.wallSeconds })
-      continue
-    }
-    if (g.wallSeconds === null || !Number.isFinite(g.wallSeconds)) {
-      lines.push(`gate ${g.gate}：缺 --wall-seconds 证据（不判定，披露）`)
-      gateResults.push({ gate: g.gate, status: 'no-evidence', budget: entry.budgetMinutes * 60 })
-      continue
-    }
-    const budget = entry.budgetMinutes * 60
-    const status = g.wallSeconds <= budget ? 'pass' : 'fail'
-    lines.push(`gate ${g.gate}：${status}——wallSeconds=${g.wallSeconds}s / budget=${entry.budgetMinutes}min`)
-    gateResults.push({ gate: g.gate, status, wallSeconds: g.wallSeconds, budget })
-  }
+  for (const p of budgetJunitPaths) judgePackageJunit(entries, p, lines, packageResults)
+  for (const g of budgetGateInputs) judgeGateInput(entries, g, lines, gateResults)
 
   const judged = [...packageResults, ...gateResults].filter((r) => r.status === 'pass' || r.status === 'fail')
   let verdict
