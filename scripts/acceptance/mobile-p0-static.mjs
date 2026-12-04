@@ -173,7 +173,7 @@ const SHEET_NAME_EXPECTED = [
 /** M2-2 裁决点用例名钉住（重构改名 = 本检红，须同 commit 更新登记；判据列定名见各行） */
 const SHEET_MANAGER_NAMED_CASES = [
   // M2-2① 管理器契约（判别载荷 / 同名幂等不重放 / 焦点起点 / 三分支守卫）
-  [PATHS.sheetManagerTests, ['同名重开幂等：载荷更新不重放', '焦点起点记忆', 'closeSheet 只清槽位', 'closeAutoFocus 三分支守卫']],
+  [PATHS.sheetManagerTests, ['同名重开幂等：载荷更新不重放', '焦点起点记忆', 'closeSheet 只清槽位', 'closeAutoFocus 三分支守卫', 'sheetPayloadOf 判别收窄', '分支①', '单槽覆盖']],
   // M2-2② 类型层断言文件（openSheet('subagentDetail') 编译错锚——词表封闭）
   [PATHS.sheetManagerTypes, ["openSheet('subagentDetail')"]],
   // M2-2③ App 级挂载 + 守卫绑定 + 消费方关闭两挂点
