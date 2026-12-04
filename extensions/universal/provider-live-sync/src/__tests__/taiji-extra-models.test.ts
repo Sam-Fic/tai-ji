@@ -366,13 +366,11 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
     // 折叠源 = 模板 ⊕ 远程元数据合并集：查得到的条目按模板定义兜底 api/baseUrl；查不到的丢弃
     const templateModels = resolveTaijiExtraModels(OPENDESIGN, { id: OPENDESIGN.id, models: [{ id: 'remote-only' }] })
     const base = templateModels.find((m) => m.id === templateModel.id)!
-    expect(plan.config.models).toEqual([{
-      id: templateModel.id as string,
-      name: 'Clipped',
-      contextWindow: 123456,
-      api: 'anthropic-messages',
-      baseUrl: base.baseUrl,
-    }])
+    // 选择条目以 base 完整定义为底折叠（元数据 compat / cost / reasoning 等不丢），条目同型字段值优先；
+    // 存量端点键（baseUrl）由读侧剥除，条目带的 gw.example 不进折叠结果
+    expect(plan.config.models).toEqual([
+      { ...base, name: 'Clipped', contextWindow: 123456, api: 'anthropic-messages' },
+    ])
     expect(plan.config.refreshModels).toBeUndefined()
     expect(plan.config.api).toBe(OPENDESIGN.api)
   })

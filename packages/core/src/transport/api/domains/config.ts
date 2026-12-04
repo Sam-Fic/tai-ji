@@ -348,16 +348,13 @@ export function createProviderInstance(input: {
   instanceOf: ProviderId
   apiKey?: string
   name?: string
-  baseUrl?: string
-  headers?: Record<string, string>
-  authHeader?: boolean
 }): Promise<{ providerId: string }> {
   return command('config.providerInstances.create', input)
 }
 
 export function updateProviderInstance(
   providerId: ProviderId,
-  patch: { name?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string>; authHeader?: boolean },
+  patch: { name?: string; apiKey?: string },
 ): Promise<{ providerId: string }> {
   return command('config.providerInstances.update', { providerId, ...patch })
 }

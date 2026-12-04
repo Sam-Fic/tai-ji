@@ -1710,6 +1710,11 @@ describe('M2c: 组合根 providerCredentialResolver 装配接线（源码级 + q
     // 生产形态：resolver 的 auth.json 明文路径经 AuthService.getCredential（index.ts 同款装配）
     const authService = new AuthService({
       authStorage,
+      // 写通道替身 = 直写 authStorage.set（本测试不涉实例占用守卫）
+      credentialWriter: {
+        saveCredential: (providerId: string, credential: import('../src/services/auth/auth-storage.js').Credential) =>
+          authStorage.set(providerId, credential),
+      },
       getOAuthConfig: () => undefined,
       broadcast: () => {},
       nextPushId: () => '1',

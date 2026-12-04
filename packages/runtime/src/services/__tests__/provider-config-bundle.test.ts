@@ -461,9 +461,11 @@ describe('M1b: setProvider 接线（防线②③ 经 applyProviderWritePolicy �
       // 凭据写通道与生产装配同构：AuthService（saveCredential = authStorage.set）回填
       const { AuthService } = await import('../auth/auth-service.js')
       type AuthServiceDeps = import('../auth/auth-service.js').AuthServiceDeps
+      type Credential = import('../auth/auth-storage.js').Credential
       svc.setCredentialWriter(
         new AuthService({
           authStorage: auth as unknown as AuthServiceDeps['authStorage'],
+          credentialWriter: { saveCredential: (providerId: string, credential: Credential) => (auth.set as (id: string, c: Credential) => Promise<void>)(providerId, credential) },
           getOAuthConfig: () => undefined,
           broadcast: () => {},
           nextPushId: () => '1',

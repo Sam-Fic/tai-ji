@@ -3,7 +3,8 @@
  *
  * 断言面：默认模型有效性裁定对实例的「有效模型集」与「可用凭据」两条读侧判据——
  * - 显式 models override 存在即整表覆盖：default 指向 override 条目时原样存活（不 auto-fix
- *   改写 settings.json），指向 override 之外的 base 模型时按 override 首项 auto-fix；
+ *   改写 settings.json），指向 override 之外的 base 模型时按 override 首项 auto-fix；条目 id
+ *   不在 base 当前可见集的丢弃（与 pi 侧实例桥同一判定链），畸形条目 = 该实例不作默认候选；
  * - command 形态（`!` 前缀）凭据的实例按无凭据处置（与 listProviders、pi 侧实例桥读侧拒绝
  *   同一结论）：不裁定，走 fallback；
  * - 有效模型集跟随 base 当前可见集（G8）：目录投喂 fresh 带来的新模型设为实例默认时原样存活
@@ -18,7 +19,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ProviderInstance } from '@taiji/shared'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import builtinData from '../../../generated/builtin-providers.json'
 import type { IProviderCredentialResolver } from '../../../services/ports/provider-credential-resolver.js'
 import {
@@ -65,28 +66,52 @@ function injectInstances(instances: Array<{ id: string; instanceOf: string } & P
 }
 
 describe('实例默认模型裁定：models override 读侧整表覆盖', () => {
+  /** override 选中 / 未选中的两个真实 base 模型（选择条目必须解析到 base 当前定义）。 */
+  const SELECTED = anthropicBaseModelIds[0]!
+  const UNSELECTED = anthropicBaseModelIds.find(id => id !== SELECTED)!
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  beforeEach(() => {
+    consoleWarn.mockClear()
+  })
+
   it('default 指向 override 条目 → 原样存活（wasFixed:false，settings 不被改写）', () => {
-    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'only-model' }] }])
-    writeSettings('anthropic-2', 'only-model')
-    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: 'only-model' }, wasFixed: false })
-    expect(getDefaultModel()).toEqual({ provider: 'anthropic-2', modelId: 'only-model' })
-    expect(readSettings().defaultModel).toBe('only-model')
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED }] }])
+    writeSettings('anthropic-2', SELECTED)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: SELECTED }, wasFixed: false })
+    expect(getDefaultModel()).toEqual({ provider: 'anthropic-2', modelId: SELECTED })
+    expect(readSettings().defaultModel).toBe(SELECTED)
   })
 
   it('default 指向 override 之外的 base 模型 → 按有效集（override）首项 auto-fix', () => {
-    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'only-model' }] }])
-    const baseOnly = anthropicBaseModelIds.find(id => id !== 'only-model')
-    if (baseOnly === undefined) throw new Error('anthropic base snapshot unexpectedly empty')
-    writeSettings('anthropic-2', baseOnly)
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED }] }])
+    writeSettings('anthropic-2', UNSELECTED)
     const outcome = findValidDefaultModel()
-    expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: 'only-model' })
+    expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: SELECTED })
     expect(outcome.wasFixed).toBe(true)
+  })
+
+  it('override 条目 id 不在 base 当前可见集（pi 侧实例桥同样丢弃该条）→ 全部丢弃视同缺省继承：default 指向它判失效并 auto-fix', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'ghost-model' }] }])
+    writeSettings('anthropic-2', 'ghost-model')
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: SELECTED })
+    expect(outcome.wasFixed).toBe(true)
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('丢弃 1 of 1 个条目'))
+  })
+
+  it('override 含畸形条目 → 该实例不作默认候选（pi 侧实例桥同样跳过注册）：返回 null、settings 不被改写', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [null] as unknown as ProviderInstance['models'] }])
+    writeSettings('anthropic-2', SELECTED)
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
+    expect(readSettings().defaultModel).toBe(SELECTED)
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('含畸形条目'))
   })
 
   it('override 缺省：default 指向 base 模型原样存活（行为回归不变）', () => {
     injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' }])
-    writeSettings('anthropic-2', anthropicBaseModelIds[0])
-    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: anthropicBaseModelIds[0] }, wasFixed: false })
+    writeSettings('anthropic-2', SELECTED)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: SELECTED }, wasFixed: false })
   })
 })
 

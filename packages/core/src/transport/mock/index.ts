@@ -1392,6 +1392,22 @@ export const chat: ChatDomain = chatImpl
 function cloneFixtureProviders() {
   return fixtureProviders.map((p) => ({ ...p, models: p.models.map((m) => ({ ...m })) }))
 }
+/**
+ * 实例 create / update 载荷的协议外键拒绝（与 runtime describeInstancePayloadProblem 同一
+ * 判据：白名单外的键拒绝、不静默丢弃）。为什么 mock 也要拒：实例的端点与请求头不在实例面，
+ * runtime 对 baseUrl / headers / authHeader 等键统一 instance_field_invalid——mock 若静默
+ * 接受，同一载荷就会「mock 通过、真实 RPC 必拒」。
+ */
+function rejectInstancePayloadForeignKeys(payload: Record<string, unknown>, allowedFields: readonly string[]): void {
+  for (const key of Object.keys(payload)) {
+    if (!allowedFields.includes(key)) {
+      throw Object.assign(
+        new Error(`不支持的入参字段 ${JSON.stringify(key)}（允许的字段：${allowedFields.join(' / ')}）`),
+        { code: 'instance_field_invalid' },
+      )
+    }
+  }
+}
 // 带 scopedModels 的 providers 广播（config.providers payload 扩展）
 const providersSubWithScoped = makeMockSubscription(() => ({
   providers: cloneFixtureProviders(),
@@ -1650,15 +1666,15 @@ const configImpl = {
   // provider-instances 设计：实例 CRUD 四 RPC mock（与 real 域同构）。mock 无 auth.json /
   // models.json 独立源，占用判定只看 fixtureProviders（与 runtime 三源判定同型简化）。
   // 实例行模型集继承 base fixture 行（pi 内置实例继承 base 动态定义的 mock 对应）。
+  // 载荷白名单与 runtime 同判据（协议外键以 instance_field_invalid 拒绝，不静默丢弃）：
+  // 同一载荷在 mock 与真实 runtime 必须同一结局，否则「mock 通过、真实 RPC 必拒」。
   async createProviderInstance(input: {
     instanceOf: ProviderId
     apiKey?: string
     name?: string
-    baseUrl?: string
-    headers?: Record<string, string>
-    authHeader?: boolean
   }): Promise<{ providerId: string }> {
     await sleep(TIMING.ack)
+    rejectInstancePayloadForeignKeys(input, ['instanceOf', 'name', 'apiKey'])
     const occupied = new Set(fixtureProviders.map((p) => p.id as string))
     let id = input.instanceOf as string
     if (occupied.has(id)) {
@@ -1676,20 +1692,19 @@ const configImpl = {
       models: (base?.models ?? []).map((m) => ({ ...m })),
       kind: 'instance',
       instanceOf: input.instanceOf,
-      ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
     })
     broadcastProviders()
     return { providerId: id }
   },
   async updateProviderInstance(
     providerId: ProviderId,
-    patch: { name?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string>; authHeader?: boolean },
+    patch: { name?: string; apiKey?: string },
   ): Promise<{ providerId: string }> {
     await sleep(TIMING.ack)
+    rejectInstancePayloadForeignKeys(patch, ['name', 'apiKey'])
     const target = fixtureProviders.find((p) => p.id === providerId)
     if (target) {
       if (patch.name !== undefined) target.name = patch.name
-      if (patch.baseUrl !== undefined) target.baseUrl = patch.baseUrl
       if (patch.apiKey !== undefined) target.apiKeySet = patch.apiKey.length > 0
     }
     broadcastProviders()

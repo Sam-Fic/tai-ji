@@ -35,13 +35,18 @@
  *   provider 定义，2026-12-04 修订撤除原实例网关模型级改写）。
  * - **显式 models override**（实例条目自带非空 models 数组，schema 预留位，宽容读
  *   「存在即整表覆盖」；空数组 / 非数组视同缺省走继承——零条目覆盖是无输入的退化形
- *   态）：逐条过最小形态守卫（非空 string id，拦住「组不出可用模型」的残缺条目）。
- *   条目为模型选择（id / enabled）+ 用户可覆盖的非端点字段，条目上的存量端点键
- *   （baseUrl）剥除（2026-12-04 修订；与 runtime 读侧同一剥除）；pi 注册路要求模型条目
- *   api/baseUrl 必达（validateExtensionProvider throw 面），必填字段按模型 id 从 base
- *   目录定义折叠回填（base 目录查不到的 id 丢弃该条 + warn，全部丢弃视同缺省走继承）。
- *   折叠后透传注册（pi 官方语义「models provided: replaces all existing models」），
- *   不挂钩子——静态清单由 provider-instances.json 承载，变更走 session_start 对账。
+ *   态）：逐条过最小形态守卫（非空 string id，拦住「组不出可用模型」的残缺条目；任一条目
+ *   畸形 = 该实例跳过，R4）。条目为模型选择（id / enabled）+ 用户可覆盖的非端点字段，
+ *   条目上的存量端点键（baseUrl / headers / authHeader）剥除（2026-12-04 修订；与 runtime
+ *   读侧同一剥除）。解析与 runtime 的 resolveInstanceModels 是同一判定链的字面量镜像：
+ *   条目 id 必须在 base 当前定义里解析到（对话模型 = 目录投喂当拍并集，退化 = 内置快照；
+ *   另含内置目录的图像 / 分类器模型），解析到的条目以 base 完整定义为底折叠（只带 {id}
+ *   的选择也是完整模型，operation type 不丢），必填字段 api / baseUrl 随之成立；查无 id
+ *   的条目丢弃 + warn，全部丢弃视同缺省走继承。折叠后透传注册（pi 官方语义「models
+ *   provided: replaces all existing models」），不挂钩子——静态清单由 provider-instances.json
+ *   承载，变更走 session_start 对账。runtime 不建模 pi 的图像 / 分类器操作模型：选择集里
+ *   没有对话模型时（只选了操作模型或全部查无）同样视同缺省走继承，两侧的对话模型集才
+ *   是同一集合。
  * - **附加段实例**（instanceOf 是 taijiExtra 快照成员，如 opendesign；同 id 与后缀同形）：
  *   pi 侧没有 base 定义可继承——不在 pi 内置目录，实例又零 models.json 写入，省略 models
  *   = 空集——注册一律显式携带清单 = taiji 模板快照 ⊕ 远程元数据（provider-model-metadata
@@ -505,25 +510,47 @@ function makeTaijiExtraModelsHook(
 }
 
 /**
- * base 目录定义索引（模型 id → 该模型的目录定义）：override 条目的必填字段折叠源。
- * pi 内置 base = 内置目录对话 ⊕ 图像 ⊕ 分类器模型；附加段 base = 模板 ⊕ 远程元数据合并集
- * （taijiExtra 缺席时退纯模板）。查无该 id 的条目不可折叠（见 toRegistrationPlan override 支）。
+ * base 目录定义索引（模型 id → 该模型的目录定义）：override 条目的折叠源，与 runtime
+ * resolveInstanceModels 的解析源是同一集合——pi 内置 base 的对话模型 = 目录投喂当拍
+ * 并集（currentBaseModels；与 runtime getBaseVisibleModels 的「快照 ⊕ fresh overlay」同集），
+ * 另含内置目录的图像 / 分类器模型（pi 的操作模型，runtime 不建模，只在本侧解析）；
+ * 附加段 base = 模板 ⊕ 远程元数据合并集（taijiExtra 缺席时退纯模板）。查无该 id 的条目
+ * 不可折叠（见 toRegistrationPlan override 支）。
  */
 function baseModelDefinitionIndex(
 	baseId: string,
 	extraTemplate: TaijiExtraTemplate | undefined,
 	taijiExtra: TaijiExtraModelSource | null,
+	overlayBridge: CatalogOverlayBridge | null,
 ): Map<string, ProviderModelConfig> {
-	const models: ProviderModelConfig[] = extraTemplate === undefined
-		? [
-				...(getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[]),
-				...(getBuiltinImageModels(baseId as BuiltinProvider) as ProviderModelConfig[]),
-				...(getBuiltinClassifierModels(baseId as BuiltinProvider) as ProviderModelConfig[]),
-			]
+	const chatModels: ProviderModelConfig[] = extraTemplate === undefined
+		? currentBaseModels(baseId, overlayBridge)
 		: taijiExtra === null
 			? resolveTaijiExtraModels(extraTemplate, undefined)
 			: taijiExtra.currentModels(extraTemplate).models;
+	const models = extraTemplate === undefined ? suffixModelSet(baseId, chatModels) : chatModels;
 	return new Map(models.map((model) => [model.id, model]));
+}
+
+/**
+ * 条目折叠到 base 完整定义上：base 定义打底，条目自带且非 undefined 的键覆盖（模型选择
+ * id / enabled 与用户可覆盖的非端点字段），条目没带的字段随 base 定义——operation type、
+ * context / cost 等元数据全量保留，只带 { id } 的选择也是一条完整模型。
+ */
+function foldSelectionEntry(base: ProviderModelConfig, entry: Record<string, unknown>): ProviderModelConfig {
+	const folded: ProviderModelConfig = { ...base };
+	for (const [field, value] of Object.entries(entry)) {
+		if (value !== undefined) Object.assign(folded, { [field]: value });
+	}
+	return folded;
+}
+
+/**
+ * 对话模型判定：pi 内置目录的对话模型带 type "chat"；目录投喂追加的模型不带 type
+ * （pi-ai Model.type 对对话模型可省）。带 image / classifier 的是操作模型。
+ */
+function isChatModel(model: ProviderModelConfig): boolean {
+	return model.type === undefined || model.type === "chat";
 }
 
 /**
@@ -584,11 +611,10 @@ export function toRegistrationPlan(
 		// 显式 override（schema 预留位，宽容读）：整表覆盖语义透传，不挂钩子。条目为模型
 		// 选择（id / enabled）+ 用户可覆盖的非端点字段；pi 注册路要求模型条目 api/baseUrl
 		// 必达（validateExtensionProvider 的 throw 面），而存量端点键（baseUrl）已随
-		// 2026-12-04 设计修订剥除——必填字段按模型 id 从 base 目录定义折叠回填
-		// （api/baseUrl 等以 base 定义值兜底，条目自带值优先）。base 目录查不到的模型 id
-		// 丢弃该条 + warn（不 throw、不静默当有效）；全部条目被丢弃 = 选择集为空，与空数组
-		// 同一退化形态（视同缺省，走下方继承分支）。非数组形态宽容读为缺省。
-		const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra);
+		// 2026-12-04 设计修订剥除——条目按模型 id 折叠到 base 目录的完整定义上（条目自带值
+		// 优先，没带的字段随 base 定义）。base 目录查不到的模型 id 丢弃该条 + warn（不
+		// throw、不静默当有效）。非数组形态宽容读为缺省。
+		const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra, overlayBridge);
 		const overrideModels: ProviderModelConfig[] = [];
 		let dropped = 0;
 		for (const entry of instance.models) {
@@ -609,11 +635,7 @@ export function toRegistrationPlan(
 				);
 				continue;
 			}
-			overrideModels.push({
-				...stripped,
-				api: stripped.api ?? base.api,
-				baseUrl: stripped.baseUrl ?? base.baseUrl,
-			});
+			overrideModels.push(foldSelectionEntry(base, stripped as Record<string, unknown>));
 		}
 		if (dropped > 0) {
 			logger.warn(
@@ -621,7 +643,10 @@ export function toRegistrationPlan(
 				+ "entries dropped (ids not in the base catalog definition)",
 			);
 		}
-		if (overrideModels.length > 0) {
+		// 对话模型选择集为空（只选到操作模型，或全部查无）= 与空数组同一退化形态：视同缺省
+		// 走继承。runtime 读侧不建模操作模型，它的选择集此时为空并回落继承；本侧若照注册，
+		// 同一份清单在两个视图的可见模型不同（runtime = base 全量，pi = 仅操作模型）。
+		if (overrideModels.some(isChatModel)) {
 			config.models = overrideModels;
 		}
 	}

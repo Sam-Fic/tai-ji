@@ -77,6 +77,7 @@ import {
   type ProviderInstancesCorruption,
   type ProviderInstancesFile,
 } from '@taiji/shared'
+import type { CredentialWriter } from './auth/auth-storage.js'
 import { withFileLockAsync } from '../utils/file-lock.js'
 import { errorWithCode } from '../utils/errors.js'
 
@@ -93,6 +94,64 @@ export function instanceIdOccupiedError(providerId: string): ReturnType<typeof e
       + '遮蔽实例凭据（显示 ≠ 生效）。请编辑该实例行（名称 / API Key），或先删除该实例',
     INSTANCE_ID_OCCUPIED,
   )
+}
+
+/**
+ * 实例文件降级态（损坏 / 不可读）下的拒写错误——通用写通道的入口快检、锁内裁决与本 store 自身
+ * 的写路径共用一份文案（路径 + 原因 + 恢复指引）。为什么通用写通道也拒绝：读不出完整的实例
+ * 清单就证明不了「该 id 未被实例占用」，按空实例集放行后通用凭据落盘，文件修复那一刻同 id
+ * 实例重新可见即被遮蔽——安全依据读取失败不得降级成空值。corruption = 设置页损坏提示的同一
+ * 份定位信息；调用方只有布尔降级态时传 null，用通用原因与恢复指引。
+ */
+export function instanceStoreDegradedError(corruption: ProviderInstancesCorruption | null): Error {
+  const state = corruption?.kind === 'unreadable' ? '不可读' : '损坏'
+  const reason = corruption?.reason ?? '内容不是合法的实例文件，或路径不可读'
+  const recovery = corruption?.recovery ?? `${CORRUPT_FILE_RECOVERY}；路径不可读时：${READ_ERROR_RECOVERY}`
+  return new Error(`provider-instances.json ${state}，拒绝写入（${reason}；原文件原位保留。恢复：${recovery}）: ${corruption?.path ?? 'provider-instances.json'}`)
+}
+
+/**
+ * 通用 provider 写通道的占用守卫包装（单对象，组合根构造一次后交给全部 auth.json 写消费方：
+ * setProvider 的 apiKey 保存 / provider 导入 / legacy 迁移 / OAuth 登录）：saveCredential 落盘前
+ * 在实例文件写锁内裁决 id 是否已被实例占用（runIfIdNotInstance）——占用或实例文件降级即拒绝、
+ * 零落盘。为什么守卫在写通道上而不在各消费方：消费方有五个、守卫点只能有一个，少包一处就
+ * 留一条绕过占用裁决的 auth.json 写入口（OAuth 完成直写 authStorage.set 即先例）。
+ */
+export function guardCredentialWriter(
+  store: Pick<ProviderInstancesStore, 'runIfIdNotInstance'>,
+  writer: CredentialWriter,
+): CredentialWriter {
+  return {
+    saveCredential: (providerId, credential) =>
+      store.runIfIdNotInstance(providerId, () => writer.saveCredential(providerId, credential)),
+  }
+}
+
+/**
+ * 通用 provider 写通道的在途登记（进程内，模块级）：ConfigService.setProvider 自入口起、到整次
+ * 保存结束止，目标 id 在此登记；创建实例的占用判定把在途 id 并入占用集——通用保存进行中到达
+ * 的创建顺延到下一序号。为什么需要登记：一次保存跨多个 await（凭据 / providers.json /
+ * models.json 依次落盘），models.json 条目落盘之前实例清单、auth.json、models.json 三源都
+ * 看不到这次写入，创建会在保存的中途插入并占用同一个 id，随后落盘的 models.json 条目遮蔽它。
+ * 反向次序（创建先落）由各落盘点的锁内裁决拒绝。引用计数：同 id 的并发保存各自登记、各自释放。
+ */
+const inflightGenericProviderWrites = new Map<string, number>()
+
+/** 以「通用 provider 写通道在途」身份执行 write：登记先于一切 await，finally 释放（成功 / 失败同）。 */
+export async function runAsGenericProviderWrite<T>(providerId: string, write: () => Promise<T>): Promise<T> {
+  inflightGenericProviderWrites.set(providerId, (inflightGenericProviderWrites.get(providerId) ?? 0) + 1)
+  try {
+    return await write()
+  } finally {
+    const remaining = (inflightGenericProviderWrites.get(providerId) ?? 1) - 1
+    if (remaining <= 0) inflightGenericProviderWrites.delete(providerId)
+    else inflightGenericProviderWrites.set(providerId, remaining)
+  }
+}
+
+/** 通用 provider 写通道在途的 id（创建实例占用判定的进程内来源）。 */
+export function genericProviderWritesInflight(): string[] {
+  return [...inflightGenericProviderWrites.keys()]
 }
 
 /** provider-instances.json 文件权限：0600 = 仅 owner 可读写（文件内容是明文 api key，见文件头安全约束） */
@@ -285,6 +344,10 @@ function sweepStaleTmpFiles(filePath: string, holdsSecret: boolean = true): numb
  * 逐条续删，续删完成即清除该条；全部清除即删除本文件。它不是墓碑——登记只在清理步欠着
  * 期间存在，不妨碍同 id 在续删完成后被复用。
  *
+ * 登记先于 ① 写就：① 的提交（原子写 rename）到登记落盘之间进程退出，记录已删而内存与恢复
+ * 记录都没有登记，残留同样永久化——登记放在 ① 之后封不住这条窗口。代价是盘上可能留下一条
+ * ① 未提交的登记（① 失败，或其间的进程退出）：启动扫描按「实例记录仍在」识别并撤回。
+ *
  * 读写约定：同步读-改-写、不加锁——三步之间没有 await，单进程内两次登记不可能交叠
  * （runtime 是实例文件及其旁挂文件的唯一写方且单实例）。写走同一套原子写（writeFileAtomic），
  * tmp 家族的崩溃残留在构造期回收（sweepStaleTmpFiles，与实例文件同一时点）。
@@ -374,28 +437,21 @@ function readDeletePending(path: string): InterruptedDeleteRecord[] {
 }
 
 /**
- * 写恢复记录（同步、原子写）。空集 = 删除文件（无中断删除时不留空壳，对齐 remove 的
- * 「无内容不产生文件」语义）。失败只告警不上抛：两个调用点一个在删除链的 catch 内（上抛会
- * 盖住原始错误），一个在链尾成功路径（登记留在盘上只会让下次启动多跑一遍幂等清理）。
+ * 写恢复记录（同步、原子写；失败上抛，处置归两个调用点）。空集 = 删除文件（无中断删除时
+ * 不留空壳，对齐 remove 的「无内容不产生文件」语义）。
  */
-function writeDeletePending(path: string, records: InterruptedDeleteRecord[]): void {
-  try {
-    if (records.length === 0) {
-      try {
-        unlinkSync(path)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-      return
+function persistDeletePending(path: string, records: InterruptedDeleteRecord[]): void {
+  if (records.length === 0) {
+    try {
+      unlinkSync(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const dir = dirname(path)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    writeFileAtomic(path, JSON.stringify({ version: DELETE_PENDING_VERSION, deletes: records }, null, JSON_INDENT))
-  } catch (error) {
-    // best-effort：不上抛——调用点在删除链的 catch 内，上抛会盖住原始错误；进程内登记不依赖本次落盘，
-    // 登记留在盘上的后果只是下次启动多跑一遍幂等清理
-    console.warn(`[provider-instances-store] 删除中断登记落盘失败（${describeReadError(error)}）——本次进程内重试仍可续删；进程退出后未续删的残留不会自动恢复，需按实例 id 手动清理: ${path}`)
+    return
   }
+  const dir = dirname(path)
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  writeFileAtomic(path, JSON.stringify({ version: DELETE_PENDING_VERSION, deletes: records }, null, JSON_INDENT))
 }
 
 /**
@@ -644,12 +700,9 @@ function writeInternal(filePath: string, file: ProviderInstancesFile): void {
  */
 function readForWrite(filePath: string): ProviderInstance[] {
   const read = readInstancesFile(filePath)
-  if (read.problem?.kind === 'unreadable') {
-    throw new Error(`provider-instances.json 不可读，拒绝写入（${read.problem.reason}；该路径原样保留。恢复：${read.problem.recovery}）: ${filePath}`)
-  }
   if (read.corrupted) {
-    const problem = read.problem ?? { reason: '内容不是合法的实例文件', recovery: '修复后重试' }
-    throw new Error(`provider-instances.json 损坏，拒绝写入（${problem.reason}；原文件原位保留。恢复：${problem.recovery}）: ${filePath}`)
+    const problem = read.problem ?? { kind: 'corrupt' as const, reason: '内容不是合法的实例文件', recovery: '修复后重试' }
+    throw instanceStoreDegradedError({ path: filePath, ...problem })
   }
   return read.instances
 }
@@ -747,24 +800,26 @@ export class ProviderInstancesStore {
   /**
    * 通用写通道的占用裁决（开关表 R8「占用是双向的」的落盘点）：实例文件写锁内重读实例
    * 清单，id 已被实例占用 → 抛 instance_id_occupied（零落盘）；未占用 → 在同一临界区内
-   * 执行 write（调用方的 auth.json 写入）。消费方 = ConfigService 交给 setProvider / 导入 /
-   * 远程同步的凭据写通道。
+   * 执行 write（调用方的 auth.json / models.json 写入）。消费方 = guardCredentialWriter 包装
+   * 的凭据写通道与 setProvider 的 models.json 落盘点；调用方在途期间目标 id 另经
+   * runAsGenericProviderWrite 登记，创建实例据此顺延。
    * 为什么占着实例文件锁写 auth.json：实例清单与 auth.json 的写方各自只在文件锁内看自己
    * 那一份，入口处的一次快检与随后的落盘之间另一方的创建可以插入（首实例 id = base id：
    * 通用保存通过了快检，实例创建同时落盘，auth.json 条目随后写入并遮蔽实例凭据）。两边的
    * 「读对方 + 写自己」同在一把锁内后，两种先后次序各只有一个结局——通用写入先落：创建在
    * 锁内（addWithId）读到 auth.json 占用、顺延到下一序号；创建先落：通用写入在这里被拒。
-   * 锁内读的是读侧降级视图（损坏 / 不可读 = 空实例集，与入口快检同口径）：实例文件损坏
-   * 不连带拦截与之无关的 provider 保存。加锁不物化实例文件（无实例文件时不产生文件，同
-   * remove）。write 内不得再碰实例文件——锁不可重入（嵌套取锁 ELOCKED）；auth.json 自身的
-   * 文件锁在 write 内获取，锁序恒为「实例文件 → auth.json」，反向嵌套的路径不存在。
+   * 锁内读的是写路径同一份判定（readForWrite）：损坏 / 不可读一律拒绝，不按空实例集放行——空集
+   * 证明不了 id 未被占用，放行后落盘的通用凭据在文件修复那一刻遮蔽同 id 实例（文案见
+   * instanceStoreDegradedError）。加锁不物化实例文件（无实例文件时不产生文件，同 remove）。
+   * write 内不得再碰实例文件——锁不可重入（嵌套取锁 ELOCKED）；auth.json 自身的文件锁在
+   * write 内获取，锁序恒为「实例文件 → auth.json」，反向嵌套的路径不存在。
    */
   async runIfIdNotInstance<T>(providerId: string, write: () => Promise<T>): Promise<T> {
     return withFileLockAsync(
       this.filePath,
       { ensure: () => {}, logTag: 'provider-instances-store' },
       async () => {
-        if (readInstancesFile(this.filePath).instances.some(instance => instance.id === providerId)) {
+        if (readForWrite(this.filePath).some(instance => instance.id === providerId)) {
           throw instanceIdOccupiedError(providerId)
         }
         return write()
@@ -828,18 +883,33 @@ export class ProviderInstancesStore {
   }
 
   /**
-   * 登记一条删除中断（同 id 覆盖）。失败只告警不上抛——调用点在删除链的 catch 内，
-   * 上抛会盖住原始错误；进程内登记不依赖本次落盘。
+   * 登记一条删除中断（同 id 覆盖）。落盘失败上抛：登记先于删除链步骤 ① 写就（步骤 ① 的提交
+   * 与登记写就之间的崩溃窗口由这个次序封住），登记写不下就没有「中断后可续删」的凭据，删除
+   * 不得开始——错误带路径 + 原因 + 恢复指引，此时实例文件零变更。
    */
   recordInterruptedDelete(record: InterruptedDeleteRecord): void {
     const path = deletePendingPath(this.filePath)
     const records = readDeletePending(path).filter(existing => existing.id !== record.id)
-    writeDeletePending(path, [...records, record])
+    try {
+      persistDeletePending(path, [...records, record])
+    } catch (error) {
+      throw new Error(
+        `删除中断登记落盘失败（${describeReadError(error)}），删除未开始。恢复：确认该路径可写后重试删除: ${path}`,
+        { cause: error },
+      )
+    }
   }
 
-  /** 清除一条删除中断登记（续删完成 / 中断态了结）。失败只告警不上抛（理由同上）。 */
+  /** 清除一条删除中断登记（续删完成 / 中断态了结）。失败只告警不上抛：登记留在盘上的后果只是下次启动多跑一遍幂等清理。 */
   clearInterruptedDelete(id: string): void {
     const path = deletePendingPath(this.filePath)
-    writeDeletePending(path, readDeletePending(path).filter(record => record.id !== id))
+    const records = readDeletePending(path).filter(record => record.id !== id)
+    try {
+      persistDeletePending(path, records)
+    } catch (error) {
+      // best-effort 降级：清除失败不阻断调用方（续删链 / ① 未提交撤回）——登记留在盘上的
+      // 后果只是下次启动多跑一遍幂等清理，不丢不损数据
+      console.warn(`[provider-instances-store] 删除中断登记清除失败（${describeReadError(error)}）——登记留在盘上，下次启动会多跑一遍幂等清理: ${path}`)
+    }
   }
 }

@@ -6,7 +6,9 @@
  *   入参校验）：resolver 的同步存在性 / 批量清单与 listProviders 的 connected 判定同一结论，
  *   常规解析仍返 { unsupported: 'command' }（不执行 shell、不降级低优先源），回显返回原值。
  * - models override 的读侧「存在即整表覆盖」：设置页 provider 列表的实例模型集 = override
- *   清单，缺省才回落 base 模板快照（与 pi 侧实例桥、默认模型裁定同一判定单点）。
+ *   清单，缺省才回落 base 当前可见集（与 pi 侧实例桥、默认模型裁定同一判定单点
+ *   resolveInstanceModels）；条目是模型选择——按 id 在 base 当前定义里解析并以完整定义折叠，
+ *   查无 id 丢弃，畸形条目按单实例隔离。
  * - 实例凭据 `$ENV` 引用名（pi 子进程出站 env 的按名放行名单）：取启用实例的 apiKey
  *   （headers 随 2026-12-04 设计修订移除出实例面，不再有引用名），与凭据 resolver 的
  *   模板解析同源。名单到 spawn env 的链路在
@@ -60,6 +62,22 @@ function instance(partial: { id: string; instanceOf: string } & Partial<Omit<Pro
   return { ...partial, instanceOf: partial.instanceOf as ProviderId }
 }
 
+/** 期望值的独立投影（ProviderInfo.models 元素形状，与被测映射同字段集；断言用，不复用被测代码）。 */
+function toProviderModelOf(m: { id: string; name?: string; api?: string; baseUrl?: string; reasoning?: boolean; input: string[]; contextWindow?: number; maxTokens?: number | null; thinkingLevelMap?: unknown; compat?: unknown }): Record<string, unknown> {
+  return {
+    id: m.id,
+    name: m.name,
+    api: m.api,
+    baseUrl: m.baseUrl,
+    reasoning: m.reasoning,
+    input: m.input.filter((v): v is 'text' | 'image' => v === 'text' || v === 'image'),
+    contextWindow: m.contextWindow,
+    maxTokens: m.maxTokens ?? undefined,
+    thinkingLevelMap: m.thinkingLevelMap ?? undefined,
+    compat: m.compat ?? undefined,
+  }
+}
+
 function makeResolver(instances: ProviderInstance[]): ProviderCredentialResolver {
   const deps: ProviderCredentialResolverDeps = {
     authService: { getCredential: vi.fn(async () => undefined) },
@@ -110,8 +128,9 @@ describe('实例凭据引用名（pi 子进程出站 env 的按名放行名单�
         id: 'anthropic-2',
         instanceOf: 'anthropic',
         apiKey: 'sk-${ANTHROPIC_API_KEY}',
-        // 存量 headers 键（读侧剥除后的残留形态）：不再是引用名来源
-        headers: { 'X-Team': '$TEAM_ID', 'X-Static': 'v1' },
+        // 存量 headers 键（读侧剥除后的残留形态）：不再是引用名来源（键已不在实例类型上，经
+        // object 展开注入 = 文件里手改残留的同形态）
+        ...({ headers: { 'X-Team': '$TEAM_ID', 'X-Static': 'v1' } } as object),
       }),
       instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: '$DISABLED_KEY', enabled: false }),
       instance({ id: 'anthropic-4', instanceOf: 'anthropic', apiKey: COMMAND_KEY }),
@@ -179,14 +198,85 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
   }
 
-  it('显式 models override 存在即整表覆盖：实例模型集 = override 清单（不再是 base 快照的 16 个）；条目为模型选择，端点不随条目携带', () => {
+  /** anthropic 快照的两个真实模型：选择条目必须解析到 base 当前定义。 */
+  const ANTHROPIC_BASE = getBaseVisibleModels('anthropic')
+  const SELECTED = ANTHROPIC_BASE[0]!
+  const UNSELECTED = ANTHROPIC_BASE[1]!
+
+  it('显式 models override 存在即整表覆盖：实例模型集 = override 清单（不再是 base 快照的全部）；条目为模型选择，端点随 base 定义不随条目携带', () => {
     const [row] = list([
-      instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'only-model' }] }),
+      instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id }] }),
     ])
     expect(row.kind).toBe('instance')
-    expect(row.models.map(m => m.id)).toEqual(['only-model'])
+    expect(row.models.map(m => m.id)).toEqual([SELECTED.id])
     // 2026-12-04 设计修订：override 条目不携带端点改写（store 读侧已剥除存量 baseUrl 键）
-    expect(row.models[0].baseUrl).toBeUndefined()
+    expect(row.models[0].baseUrl).toBe(SELECTED.baseUrl)
+  })
+
+  it('选择条目以 base 完整定义为底折叠：只带 { id } 的选择也是完整模型（name / reasoning / input / context / maxTokens 等元数据不丢），同型字段条目值优先', () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const [row] = list([
+        instance({
+          id: 'anthropic-2',
+          instanceOf: 'anthropic',
+          apiKey: 'k',
+          models: [{ id: SELECTED.id, name: 'Renamed by selection', contextWindow: 123456 }, { id: UNSELECTED.id, enabled: false }],
+        }),
+      ])
+      const [renamed, plain] = row.models
+      // 条目覆盖的两个字段取条目值
+      expect(renamed).toMatchObject({ id: SELECTED.id, name: 'Renamed by selection', contextWindow: 123456 })
+      // 其余字段随 base 定义（TR-5：元数据不丢）
+      expect(renamed).toMatchObject({ api: SELECTED.api, reasoning: SELECTED.reasoning, input: SELECTED.input, maxTokens: SELECTED.maxTokens ?? undefined })
+      expect(renamed).not.toHaveProperty('enabled')
+      // 只带 { id, enabled } 的选择 = base 完整定义 + 模型启停
+      expect(plain).toEqual({ ...toProviderModelOf(UNSELECTED), enabled: false })
+      // 类型错的选择值在 runtime 读侧忽略（字段保持 base 定义值；pi 侧由注册期结构校验裁决）
+      const [typed] = list([
+        instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id, input: 'text', contextWindow: 'huge' }] }),
+      ])
+      expect(typed.models[0]).toMatchObject({ input: SELECTED.input, contextWindow: SELECTED.contextWindow })
+    } finally {
+      consoleWarn.mockRestore()
+    }
+  })
+
+  it('选择条目 id 不在 base 当前可见集 → 丢弃该条 + 告警；全部丢弃视同缺省（继承 base 当前可见集，与 pi 侧实例桥同一结论）', () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const [ghostOnly] = list([
+        instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'ghost-model' }] }),
+      ])
+      expect(ghostOnly.models.map(m => m.id)).toEqual(ANTHROPIC_BASE.map(m => m.id))
+      const [partial] = list([
+        instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id }, { id: 'ghost-model' }] }),
+      ])
+      expect(partial.models.map(m => m.id)).toEqual([SELECTED.id])
+      expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('丢弃 1 of 2 个条目'))
+    } finally {
+      consoleWarn.mockRestore()
+    }
+  })
+
+  it('override 含畸形条目（null / 缺 id / 非对象）→ 该实例单实例隔离：不出行，其余实例与 base 行照常（R5；pi 侧实例桥同样跳过注册）', () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const healthy = instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k3' })
+      const base = instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k0' })
+      for (const malformed of [null, { api: 'anthropic-messages' }, 'garbage', []]) {
+        const rows = list([
+          instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [malformed] as unknown as ProviderInstance['models'] }),
+          healthy,
+          base,
+        ])
+        // 实例行按实例文件顺序追加（隔离行不出现在任何位置）：healthy 与同 id 首实例 base 行照常
+        expect(rows.map(row => row.id)).toEqual(['anthropic-3', 'anthropic'])
+      }
+      expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('含畸形条目'))
+    } finally {
+      consoleWarn.mockRestore()
+    }
   })
 
   it('override 缺省 / 空数组：模型集 = base 模板快照', () => {
@@ -269,13 +359,25 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
     }
   })
 
-  it('显式 models override 整表覆盖：跟随源不外溢（实例行只有 override 清单）', () => {
+  it('显式 models override 整表覆盖：实例行只有 override 清单（跟随源不外溢）；可选 id = base 当前可见集（含目录投喂带来的新模型）', () => {
     upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
+    const snapshotModelId = getMergedCatalogModels(BASE)!.models.find(m => m.id !== OVERLAY_MODEL.id)!.id
     const row = rowOf(
-      [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: 'only-model' }] })],
+      [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: OVERLAY_MODEL.id }, { id: snapshotModelId }] })],
       'anthropic-2',
     )
-    expect(row?.models.map(m => m.id)).toEqual(['only-model'])
+    expect(row?.models.map(m => m.id)).toEqual([OVERLAY_MODEL.id, snapshotModelId])
+    // overlay 过期后同一份清单：overlay 条目已不在 base 当前定义里 → 丢弃，只剩快照条目
+    upstream.overlayByProvider[BASE] = { state: 'expired' }
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(rowOf(
+        [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: OVERLAY_MODEL.id }, { id: snapshotModelId }] })],
+        'anthropic-2',
+      )?.models.map(m => m.id)).toEqual([snapshotModelId])
+    } finally {
+      consoleWarn.mockRestore()
+    }
   })
 
   it('附加段实例（opendesign）：实例行 = 模板 ⊕ 远程元数据（远程追加模型入集、下线模型出集、缺省字段补齐）', () => {

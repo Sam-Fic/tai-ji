@@ -189,7 +189,7 @@ import { readExtrasWithFallback } from './services/migration/provider-extras-mig
 import { runProviderExtrasMigration } from './services/migration/run-extras-migration.js'
 import { migrateProviderEnabledToWhitelist } from './services/migration/legacy-provider-migration.js'
 import { TaijiProviderStore } from './services/provider-extras-store.js'
-import { ProviderInstancesStore } from './services/provider-instances-store.js'
+import { ProviderInstancesStore, guardCredentialWriter } from './services/provider-instances-store.js'
 import { getProviderInstancesPath } from '@taiji/shared/provider-store-paths'
 import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
 // M3（relay-spawn-transport §3.4.3）：subagent control server——引擎进程 spawn 权收归
@@ -638,6 +638,14 @@ async function main(): Promise<void> {
   // AuthStorage（OAuth 路径 B）：auth.json 在 pi agent 目录（与 models.json 同路径，与 pi 读取侧一致）。
   // ConfigService 用它做 I9 清理①（setProvider 保存 apiKey 时清 auth.json oauth）+ I8（deleteProvider 清 auth.json）。
   const authStorage = new AuthStorage(join(configStore.getPiAgentDir(), 'auth.json'))
+  // auth.json 凭据写通道（provider-instances 开关表 R8「占用是双向的」）：实例占用守卫包装的单
+  // 对象，全部 auth.json 写消费方拿到的都是它——setProvider 的 apiKey 保存 / provider 导入
+  //（经 ConfigService.setCredentialWriter 注入的 AuthService.saveCredential）、legacy 迁移
+  //（runStartupBackgroundInit）、OAuth 登录（AuthService 构造注入）各只有这一条写路径。
+  // 落盘前在实例文件写锁内裁决 id 是否已被实例占用，占用或实例文件降级即拒绝、零落盘。
+  const authCredentialWriter = guardCredentialWriter(providerInstancesStore, {
+    saveCredential: (providerId, credential) => authStorage.set(providerId, credential),
+  })
   // D3 链 3 接线（M2c）：凭据解析唯一通道实例 + 模块级 init 注入（检查点 5 首选形态——
   // pi-provider-store 的消费点是模块级函数，构造参数到不了）。
   // 装配序契约：本行位于上方全部迁移/清洗之后、**全部 service 装配与 server.start 之前**，
@@ -1257,6 +1265,7 @@ async function main(): Promise<void> {
   // 经 server.setServices 注入到 handler（settings-message-handler 的 config.oauthLogin/oauthCancel）。
   const authService = new AuthService({
     authStorage,
+    credentialWriter: authCredentialWriter,
     getOAuthConfig: (providerId) => configService.listBuiltinProviders().find(p => p.id === providerId)?.oauthConfig,
     broadcast: (msg) => server.broadcast(msg),
     nextPushId: () => server.nextPushId(),
@@ -1265,9 +1274,9 @@ async function main(): Promise<void> {
     // 以便落盘断言（本文件不可 import：import 即执行 main()）。
     clearApiKey: clearProviderApiKey,
   })
-  // A1-4 收尾：auth.json 写入唯一入口 = AuthService.saveCredential。AuthService 依赖
-  // configService（getOAuthConfig），构造在 configService 之后——setter 回填（回填前无
-  // RPC 处理，server.start 在全部装配后，无窗口期）。
+  // A1-4 收尾：auth.json 写入唯一入口 = AuthService.saveCredential（内部经上方带实例占用守卫
+  // 的 authCredentialWriter）。AuthService 依赖 configService（getOAuthConfig），构造在
+  // configService 之后——setter 回填（回填前无 RPC 处理，server.start 在全部装配后，无窗口期）。
   configService.setCredentialWriter(authService)
   // engine-provider-unification §3.3 D1：pi→zcode provider 启动同步。时序下界 =
   // sanitizeInvalidProviders 之后（同为「启动时一次性配置自愈」先例位）；实际落点在
@@ -1906,8 +1915,9 @@ async function main(): Promise<void> {
   void runStartupBackgroundInit({
     configStore,
     authStorage,
-    // A1-4 收尾：legacy step1 迁移的 apiKey 写 auth.json 经 AuthService（唯一写入口）
-    credentialWriter: authService,
+    // A1-4 收尾：legacy step1 迁移的 apiKey 写 auth.json 经带实例占用守卫的凭据写通道
+    //（与 AuthService.saveCredential 背后同一个对象）
+    credentialWriter: authCredentialWriter,
     extensionService,
     pm,
     appInfo,

@@ -10,7 +10,7 @@
 // builtin provider catalog（QuickSetup 模板源）：sanitizeInvalidProviders 对 catalog 已知的
 // 空壳 provider 合并 models 修复而非删除（对齐 config-service 的 builtinModelsById 先例）。
 import builtinData from '../../generated/builtin-providers.json'
-import { deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, readInstanceModelOverride } from '../../services/provider-catalog.js'
+import { deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, resolveInstanceModels } from '../../services/provider-catalog.js'
 // U6③：id 规则与写侧共享同一谓词单点（分层说明见 provider-model-item.ts 头注释；
 // 检查白名单登记同 provider-catalog 纯函数先例）
 import { normalizeModelIdOrReject } from '../../services/provider-model-item.js'
@@ -424,15 +424,18 @@ function adjudicateOverrideDefault(
 /**
  * findValidDefaultModel 副路径：实例 id（provider-instances 设计）无 models.json 条目
  * 时的裁定（同 adjudicateCatalogOnlyDefault 形态——不另起第二 auto-fix 链）。null =
- * 未裁定（实例不在册 / 无凭据 / 被停用 / 有效模型集为空），走 fallback。
+ * 未裁定（实例不在册 / 无凭据 / 被停用 / override 含畸形条目 / 有效模型集为空），走 fallback。
  *
- * 有效模型集 = 显式 models override（存在即整表覆盖）缺省时为 instanceOf 的 base 当前
- * 可见集（G8 跟随源单点 getBaseVisibleModels：pi 内置 = 快照 ⊕ fresh overlay，附加段 =
- * 模板 ⊕ 远程元数据）——与 listProviders 实例行、pi 侧实例桥同一集合。为什么不能取编译期
- * 快照：目录投喂新增的模型 pi 侧实例已经可用、用户也可以把它设成默认，快照裁定会把它判
- * 失效并 auto-fix 改写 settings.json（T5 防回归面）。凭据判定 = 实例「可用凭据」直判（空串与
- * command 形态不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；enabled 合成实例
- * enabled 字段（R1）。
+ * 有效模型集与设置页实例行、zcode 镜像、pi 侧实例桥同一判定链（resolveInstanceModels）：
+ * 显式 models override 是模型选择——条目按 id 在 base 当前定义里解析，解析不到的条目丢弃
+ * （pi 侧无从折叠 api / baseUrl，同样丢弃），全部丢弃视同缺省继承；缺省 = instanceOf 的
+ * base 当前可见集（G8 跟随源单点 getBaseVisibleModels：pi 内置 = 快照 ⊕ fresh overlay，
+ * 附加段 = 模板 ⊕ 远程元数据）。为什么不能各判各的：任意 override id 都当有效默认时，
+ * 默认模型指向 pi 侧并未注册的模型（显示 ≠ 生效）；为什么缺省不能取编译期快照：目录投喂
+ * 新增的模型 pi 侧实例已经可用、用户也可以把它设成默认，快照裁定会把它判失效并 auto-fix
+ * 改写 settings.json（T5 防回归面）。凭据判定 = 实例「可用凭据」直判（空串与 command 形态
+ * 不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；enabled 合成实例 enabled 字段
+ * （R1）。
  */
 function adjudicateInstanceDefault(
   instance: ProviderInstance,
@@ -440,8 +443,9 @@ function adjudicateInstanceDefault(
   isEnabled: boolean,
 ): { result: { provider: ProviderId; modelId: string }; wasFixed: boolean } | null {
   if (instance.enabled === false || !isEnabled || !hasUsableInstanceApiKey(instance.apiKey)) return null
-  const overrideIds = (readInstanceModelOverride(instance) ?? []).flatMap(m =>
-    typeof m.id === 'string' && m.id !== '' ? [m.id] : [])
+  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf))
+  if (resolved.state === 'malformed') return null
+  const overrideIds = resolved.state === 'selection' ? resolved.models.map(m => m.id) : []
   const effectiveModels = overrideIds.length > 0 ? overrideIds : getBaseVisibleModels(instance.instanceOf).map(m => m.id)
   if (effectiveModels.length === 0) return null
   const found = effectiveModels.includes(defaultModel)

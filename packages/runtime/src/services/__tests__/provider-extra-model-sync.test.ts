@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IConfigStore } from '../ports/config.js'
 import type { ProviderExtras } from '../provider-extras-store.js'
-import type { ProviderExtrasAccessors } from '../provider-config-helper.js'
+import type { ProviderExtrasAccessors, SetProviderInput } from '../provider-config-helper.js'
 
 let dataDir: string
 
@@ -69,6 +69,18 @@ function makeExtrasStore(): ProviderExtrasAccessors {
   }
 }
 
+/**
+ * sync 的写入口替身：直连 setProvider 实现（与生产 ConfigService.setProvider 相比只少实例占用
+ * 守卫——无凭据写通道、不传占用裁决），断言面仍是 configStore.upsertProvider 收到的合并结果。
+ * 每次调用一份新的 extrasStore（与改造前各调用点各建一份的形态一致）。
+ */
+async function syncViaSetProvider(mod: typeof import('../provider-extra-model-sync.js'), configStore: IConfigStore) {
+  const extrasStore = makeExtrasStore()
+  const { setProvider } = await import('../provider-config-helper.js')
+  const passthrough = (providerId: string, data: SetProviderInput) => setProvider(configStore, undefined, extrasStore, undefined, providerId, data)
+  return mod.syncTaijiExtraProviderModels({ configStore, extrasStore, setProvider: passthrough })
+}
+
 // 首载成本预热（同 remote-config 家族测试注释）：本模块经 provider-catalog 连带装载
 // builtin-providers.json 快照（1546 models），首次 import 的 transform/解析开销约 3-8s，
 // 全部记在第一个用例头上（慢用例门禁按 testcase time 判定，阈值 2s）。钩子里先加载一次，
@@ -91,10 +103,7 @@ describe('syncTaijiExtraProviderModels', () => {
       },
     })
     const mod = await loadFresh()
-    const result = await mod.syncTaijiExtraProviderModels({
-      configStore: store,
-      extrasStore: makeExtrasStore(),
-    })
+    const result = await syncViaSetProvider(mod, store)
 
     expect(result.updatedProviders).toEqual(['opendesign'])
     expect(upserts).toHaveLength(1)
@@ -121,7 +130,7 @@ describe('syncTaijiExtraProviderModels', () => {
   it('模板 null 值键不落盘（thinkingLevelMap 里的 null 档保留，其余字段不写 null）', async () => {
     const { store, upserts } = makeConfigStore({ opendesign: { models: [] } })
     const mod = await loadFresh()
-    await mod.syncTaijiExtraProviderModels({ configStore: store, extrasStore: makeExtrasStore() })
+    await syncViaSetProvider(mod, store)
     const models = upserts[0].entry.models as Array<Record<string, unknown>>
 
     // glm-5.3-flashx 的 medium 档为 null（端点显式拒绝）→ thinkingLevelMap 内层 null 保留
@@ -140,7 +149,7 @@ describe('syncTaijiExtraProviderModels', () => {
       'my-custom': { models: [{ id: 'x', name: 'X', api: 'openai-completions', reasoning: false, input: ['text'], contextWindow: 1000, maxTokens: 100 }] },
     })
     const mod = await loadFresh()
-    const result = await mod.syncTaijiExtraProviderModels({ configStore: store, extrasStore: makeExtrasStore() })
+    const result = await syncViaSetProvider(mod, store)
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
   })
@@ -148,7 +157,7 @@ describe('syncTaijiExtraProviderModels', () => {
   it('models.json 无该 provider 条目 → 不创建（未添加的 provider 不出现在 pi 加载源）', async () => {
     const { store, upserts } = makeConfigStore({})
     const mod = await loadFresh()
-    const result = await mod.syncTaijiExtraProviderModels({ configStore: store, extrasStore: makeExtrasStore() })
+    const result = await syncViaSetProvider(mod, store)
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
   })
@@ -156,10 +165,10 @@ describe('syncTaijiExtraProviderModels', () => {
   it('幂等：同步写盘后再跑一次 → 无变化 no-op（零写盘，防 mtime 抖动触发广播）', async () => {
     const { store, upserts } = makeConfigStore({ opendesign: { models: [] } })
     const mod = await loadFresh()
-    await mod.syncTaijiExtraProviderModels({ configStore: store, extrasStore: makeExtrasStore() })
+    await syncViaSetProvider(mod, store)
     expect(upserts).toHaveLength(1)
 
-    const second = await mod.syncTaijiExtraProviderModels({ configStore: store, extrasStore: makeExtrasStore() })
+    const second = await syncViaSetProvider(mod, store)
     expect(second.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(1)
   })

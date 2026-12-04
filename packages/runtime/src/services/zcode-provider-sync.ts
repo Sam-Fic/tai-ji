@@ -47,7 +47,7 @@ import type {
   IProviderCredentialResolver,
   ResolvedProviderCredential,
 } from './ports/provider-credential-resolver.js'
-import { deriveEnabled, isTaijiExtraProvider, type MergedCatalogView } from './provider-catalog.js'
+import { deriveEnabled, isTaijiExtraProvider, resolveInstanceModels, type MergedCatalogView } from './provider-catalog.js'
 import builtinData from '../generated/builtin-providers.json'
 
 // ── 类型（副本条目形态：对齐真实 ~/.zcode/v2/provider_config.json 个人条目，锚点 5）──
@@ -426,11 +426,13 @@ export function mapPiProvidersToZcodeRules(input: ProviderMappingInput): Provide
 // 实例条目合成为一份 ProviderConfigView，喂给与 models.json 条目完全相同的判定链（D2 ①-⑥
 // 不新增分支）。合成语义取 api.md 存储 schema 的实例字段语义，与 pi 侧注册面
 // （extensions/universal/provider-live-sync instances-bridge 注册计划）逐字段对齐：
-//   - 模型集 = base（instanceOf）当前模型集（G8 动态跟随）；实例自带非空 models = 整表覆盖
-//     （schema 预留位，桥侧同判据：空数组 / 非数组视同缺省）；
+//   - 模型集经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定、pi 侧实例桥
+//     同一判定链）：缺省 = base（instanceOf）当前模型集（G8 动态跟随）；实例自带 models 是
+//     模型选择——条目按 id 在 base 当前模型集里解析并折叠，解析不到的条目丢弃，全部丢弃
+//     视同缺省；含畸形条目（非对象 / id 不是非空字符串）的实例不进镜像（pi 侧同样跳过注册）；
 //   - 端点不随实例变（2026-12-04 设计修订：实例不携带端点覆盖，端点永远随 provider 定义）
 //     ——视图端点 = base 定义端点（base 快照 provider 级值；provider 级生效值由判定链经
-//     providerBaseUrlOf 供数），模型清单按「显式携带」力学透传，条目端点原样保留；
+//     providerBaseUrlOf 供数），模型清单按「显式携带」力学透传，条目端点 = base 定义端点；
 //   - 协议 = 模型级 api ?? base 快照 provider 级 api；
 //   - 展示名 = 实例 name，缺省 base 模板名 + 后缀（provider-config-helper
 //     deriveInstanceDisplayName 同款派生——镜像 providerName 进 zcode 引擎模型清单的展示名）；
@@ -467,7 +469,7 @@ export function readCatalogProviderEntry(providerId: string): CatalogProviderEnt
  * 合并视图（快照 ⊕ overlay）；附加段 base = getTaijiExtraModels（模板快照 ⊕ 远程元数据）。
  */
 export interface InstanceBaseView { // oe-exempt:20261203:framework:实例→候选视图纯函数的入参形状（依赖注入载体，单实现常态）
-  /** base 当前模型清单（实例未带 models override 时的模型源）。 */
+  /** 该实例的模型清单（编排层经 resolveInstanceModels 解析：继承 = base 当前模型集；选择集 = 按 id 解析折叠的条目）。 */
   readonly models: readonly MappingModelSource[]
   /** base 快照 provider 级协议（模型级 api 缺省回落）。 */
   readonly providerApi?: string
@@ -475,26 +477,6 @@ export interface InstanceBaseView { // oe-exempt:20261203:framework:实例→候
   readonly providerBaseUrl?: string
   /** base 模板名（实例展示名缺省派生的前缀）。 */
   readonly baseName?: string
-}
-
-/** 实例 models override 判定（桥侧同判据）：数组且非空 = 整表覆盖；空数组 / 非数组 = 缺省继承。
- *  条目 → 最小模型源视图（条目为模型选择，端点不进投影——2026-12-04 设计修订）；无有效 id
- *  的残缺条目剔除——全部残缺时返回空清单（该实例在 pi 侧注册被桥跳过，镜像面以 no-models
- *  跳过，不回落 base 清单造出 pi 侧不存在的条目）。 */
-function instanceModelOverrideOf(instance: ProviderInstance): MappingModelSource[] | undefined {
-  if (!Array.isArray(instance.models) || instance.models.length === 0) return undefined
-  const overrides: MappingModelSource[] = []
-  for (const m of instance.models) {
-    const id = typeof m['id'] === 'string' ? m['id'] : ''
-    if (id.trim() === '') continue
-    overrides.push({
-      id,
-      api: typeof m['api'] === 'string' ? m['api'] : undefined,
-      contextWindow: typeof m['contextWindow'] === 'number' ? m['contextWindow'] : undefined,
-      enabled: m['enabled'] === false ? false : undefined,
-    })
-  }
-  return overrides
 }
 
 /** 实例展示名：实例 name → base 模板名 + 后缀（同 id 首实例无后缀段，恒用 base 模板名）。 */
@@ -519,7 +501,7 @@ export function instanceToProviderConfigView(instance: ProviderInstance, base: I
     api: base.providerApi,
     baseUrl: base.providerBaseUrl,
     ...(instance.enabled === false ? { enabled: false } : {}),
-    models: (instanceModelOverrideOf(instance) ?? base.models).map(m => ({ ...m })),
+    models: base.models.map(m => ({ ...m })),
   }
 }
 
@@ -796,10 +778,13 @@ async function resolveCredentialsForSync(
  * 「实例源」段）。base 模型清单按实例家族取数——pi 内置 = catalog 合并视图单点；附加段 =
  * getTaijiExtraModels（模板快照 ⊕ 远程元数据；未注入退化为合并视图 = 纯快照模板）。同一
  * base 的多实例共用一次取数（附加段源读域缓存，按 baseId 本次运行内去重——无跨运行状态）。
+ * 实例 models override 经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定、
+ * pi 侧实例桥同一判定链）：含畸形条目的实例不进镜像（pi 侧同样跳过注册），该 id 的
+ * models.json 条目照常进候选——两个视图同一结论。
  * 文件损坏 / 缺失由 store 读侧收敛为空清单（fail-visible 归 config.providers 帧
  * instancesCorrupted，不在镜像面重复告警）。
  */
-function instanceProviderConfigViews(deps: ZcodeProviderSyncDeps): Map<string, ProviderConfigView> {
+function instanceProviderConfigViews(deps: ZcodeProviderSyncDeps, warn: (message: string) => void): Map<string, ProviderConfigView> {
   const views = new Map<string, ProviderConfigView>()
   const baseModelsByBaseId = new Map<string, readonly MappingModelSource[]>()
   for (const instance of deps.instances?.listSync() ?? []) {
@@ -810,9 +795,20 @@ function instanceProviderConfigViews(deps: ZcodeProviderSyncDeps): Map<string, P
       baseModels = isTaijiExtraProvider(baseId) ? deps.getTaijiExtraModels?.(baseId) ?? merged : merged
       baseModelsByBaseId.set(baseId, baseModels)
     }
+    const resolved = resolveInstanceModels(instance, baseModels)
+    if (resolved.state === 'malformed') {
+      warn(`[zcode-provider-sync] 实例 ${JSON.stringify(instance.id)} 的 models override 含畸形条目，不进镜像（pi 侧实例桥同样跳过注册）`)
+      continue
+    }
     const entry = readCatalogProviderEntry(baseId)
     views.set(instance.id, instanceToProviderConfigView(instance, {
-      models: baseModels,
+      models: resolved.models.map((m): MappingModelSource => ({
+        id: m.id,
+        api: m.api,
+        baseUrl: m.baseUrl,
+        contextWindow: m.contextWindow,
+        ...(m.enabled !== undefined ? { enabled: m.enabled } : {}),
+      })),
       providerApi: entry?.api,
       providerBaseUrl: entry?.baseUrl,
       baseName: entry?.name,
@@ -940,7 +936,8 @@ export async function syncZcodeProviders(deps: ZcodeProviderSyncDeps): Promise<Z
   // 与上方 oauth 型条目同款）；实例视图**覆盖**同 id 的 models.json 条目——手工编辑态下两者
   // 可同 id 双定义（R-e），pi 注册层合成优先级 = 扩展注册覆盖 models.json，实例是生效定义
   // （listProviders 同款裁决：目录只呈现实例行）。赋值同走 defineProperty（理由同上）。
-  const instanceViews = instanceProviderConfigViews(deps)
+  // 被隔离的实例（override 含畸形条目）不产出视图：其 id 的 models.json 条目照常进候选。
+  const instanceViews = instanceProviderConfigViews(deps, warn)
   for (const [id, view] of instanceViews) {
     Object.defineProperty(providers, id, { value: view, enumerable: true, configurable: true, writable: true })
   }
@@ -951,11 +948,11 @@ export async function syncZcodeProviders(deps: ZcodeProviderSyncDeps): Promise<Z
   const mapping = mapPiProvidersToZcodeRules({
     providers,
     credentials,
-    // 实例 id：provider 级端点只取实例视图（实例网关 ?? base 快照 provider 级端点），不走
-    // resolver 两级回退——后缀实例不在 models.json / 快照内；同 id 首实例也不继承 base 的
+    // 实例 id：provider 级端点只取实例视图（base 快照 provider 级端点——实例不携带端点覆盖），
+    // 不走 resolver 两级回退——后缀实例不在 models.json / 快照内；同 id 首实例也不继承 base 的
     // models.json 网关（pi 侧实例注册面与 models.json 条目的网关是两个独立配置）。
     providerBaseUrlOf: id => (instanceViews.has(id) ? instanceViews.get(id)?.baseUrl : deps.credentialResolver.resolveProviderBaseUrl(id)),
-    // 实例 id 的 catalog 源为空：实例模型清单已整体落在视图的 override 槽位（含网关改写）。
+    // 实例 id 的 catalog 源为空：实例模型清单已整体落在视图的 override 槽位。
     catalogModelsOf: id => (instanceViews.has(id) ? undefined : catalogViewToModelSources(deps.getMergedCatalogModels(id))),
     enabledModels,
     occupiedProviderIds: occupied.all,

@@ -103,6 +103,121 @@ export function readInstanceModelOverride(
   return instance.models
 }
 
+// ── 实例模型集的解析单点（runtime 三个读方共用；pi 侧实例桥是字面量镜像）──────────
+//
+// override 条目是模型选择（id / enabled），不是重新声明一个模型。解析规则（设置页实例行 /
+// 默认模型裁定 / zcode 镜像 / pi 注册面同一判定链）：
+// - 条目 id 必须能在 base 当前定义里解析到，解析到的条目以 base 完整定义为底折叠——只带
+//   {id} 的选择在四个视图里是同一个完整模型（name / reasoning / input / cost 等不丢）；
+// - 解析不到的条目丢弃并告警，全部丢弃视同缺省（继承 base 当前可见集）；
+// - 条目不是带非空字符串 id 的对象 = 该实例的 override 畸形，按单实例隔离（不出行、不作
+//   默认候选、不进镜像），其余实例与 base 行不受影响。
+// 为什么必须只有一个解析函数：各读方各判各的会分叉——runtime 把任意 id 当有效模型展示，
+// pi 侧因 api / baseUrl 无从折叠而丢弃并回落继承（设置页显示 1 个模型、pi 注册另一组）。
+
+/** override 条目的最小形态判据（与 pi 侧实例桥 isModelOverrideEntry 同一判据）：带非空字符串 id 的对象；返回其 id，畸形返回 undefined。 */
+function modelOverrideEntryId(entry: unknown): string | undefined {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
+  const id = (entry as { id?: unknown }).id
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/** 存量端点三键：不进折叠结果（条目不携带端点与请求头改写，端点随 provider 定义）。 */
+const SELECTION_ENDPOINT_KEYS: ReadonlySet<string> = new Set(['baseUrl', 'headers', 'authHeader'])
+
+/**
+ * 选择条目可覆盖的字段及其声明类型。为什么只收同型值：条目是手改文件的第二入口，类型错
+ * 的值（如 input: "text"）进了展示映射会让整张 provider 列表抛错，逐条隔离被击穿；类型不符
+ * 的条目值在 runtime 读侧忽略，该字段保持 base 定义值（pi 侧由注册期结构校验裁决）。
+ */
+const SELECTION_FIELD_TYPES: Readonly<Record<string, 'string' | 'boolean' | 'number' | 'array' | 'object'>> = {
+  id: 'string',
+  name: 'string',
+  api: 'string',
+  reasoning: 'boolean',
+  input: 'array',
+  cost: 'object',
+  contextWindow: 'number',
+  maxTokens: 'number',
+  thinkingLevelMap: 'object',
+  compat: 'object',
+  enabled: 'boolean',
+}
+
+function isSelectionFieldValue(field: string, value: unknown): boolean {
+  const expected = SELECTION_FIELD_TYPES[field]
+  if (expected === undefined) return false
+  if (expected === 'array') return Array.isArray(value)
+  if (expected === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return typeof value === expected
+}
+
+/** 以 base 定义为底折叠选择条目（与 pi 侧实例桥同一折叠规则）：端点三键不进模型，其余同型字段条目值优先。 */
+function foldSelectionEntry<T extends { id: string }>(base: T, entry: Record<string, unknown>): T & { enabled?: boolean } {
+  const folded: Record<string, unknown> = { ...base }
+  for (const [field, value] of Object.entries(entry)) {
+    if (!SELECTION_ENDPOINT_KEYS.has(field) && isSelectionFieldValue(field, value)) folded[field] = value
+  }
+  return folded as T & { enabled?: boolean }
+}
+
+/** 日志内插的文件来源字符串：JSON 转义压平控制字符（换行不能伪造出独立日志行）。 */
+function quotedForLog(value: string): string {
+  return JSON.stringify(value)
+}
+
+/**
+ * 实例模型集的解析结果。inherit = 继承 base 当前可见集（override 缺省，或选择集里没有能
+ * 解析到的条目）；selection = 整表覆盖该实例模型集（顺序 = 选择顺序）；malformed = override
+ * 含畸形条目，该实例按单实例隔离。
+ */
+export type InstanceModelResolution<T extends { id: string }> =
+  | { state: 'inherit'; models: T[] }
+  | { state: 'selection'; models: Array<T & { enabled?: boolean }> }
+  | { state: 'malformed' }
+
+/**
+ * 实例模型集解析（纯函数）：override 条目按 id 在 baseModels 里解析并折叠。
+ * baseModels = base 当前可见集（调用方取数：pi 内置 = getBaseVisibleModels 合并视图，附加段 =
+ * 模板 ⊕ 远程元数据；zcode 镜像传自己的映射模型源形态）。
+ */
+export function resolveInstanceModels<T extends { id: string }>(
+  instance: Pick<ProviderInstance, 'id' | 'instanceOf' | 'models'>,
+  baseModels: readonly T[],
+): InstanceModelResolution<T> {
+  const entries = readInstanceModelOverride(instance)
+  if (entries === undefined) return { state: 'inherit', models: [...baseModels] }
+  const baseById = new Map(baseModels.map(model => [model.id, model]))
+  const selected: Array<T & { enabled?: boolean }> = []
+  const dropped: string[] = []
+  for (const entry of entries) {
+    const id = modelOverrideEntryId(entry)
+    if (id === undefined) {
+      console.warn(
+        `[provider-catalog] 实例 ${quotedForLog(instance.id)} 的 models override 含畸形条目（条目不是对象，或 id 不是非空字符串），`
+        + '该实例不出行、不作默认候选、不进镜像（pi 侧实例桥同样跳过注册）——修正或删除该条目后恢复',
+      )
+      return { state: 'malformed' }
+    }
+    const base = baseById.get(id)
+    if (base === undefined) {
+      dropped.push(id)
+      continue
+    }
+    selected.push(foldSelectionEntry(base, entry as Record<string, unknown>))
+  }
+  if (dropped.length > 0) {
+    console.warn(
+      `[provider-catalog] 实例 ${quotedForLog(instance.id)}（base ${quotedForLog(instance.instanceOf)}）的 models override 丢弃 `
+      + `${dropped.length} of ${entries.length} 个条目（id 不在 base 当前可见模型集内，必填字段无从折叠）: `
+      + dropped.map(quotedForLog).join(', '),
+    )
+  }
+  return selected.length > 0
+    ? { state: 'selection', models: selected }
+    : { state: 'inherit', models: [...baseModels] }
+}
+
 // ── 实例凭据引用名（pi 子进程出站 env 的按名放行名单）─────────────────────
 //
 // 实例 apiKey 可以是 `$ENV_VAR` 模板，由 pi 进程从自己的进程环境展开。pi 子进程

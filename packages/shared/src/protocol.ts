@@ -1377,21 +1377,17 @@ export interface ClientMessageMap {
   'config.removeProviderByKind': { providerId: ProviderId; kind: 'catalog' | 'custom' }
   // provider-instances 设计（api.md 读写面）：实例 CRUD 专用 RPC。create/update 凭据形态
   // 只收明文与 $ENV 模板（`!` 前缀 runtime 拒绝，R12）；instanceOf 必须是编译期快照内置 id。
+  // 载荷字段只有 name / apiKey（create 另带 instanceOf）：端点 baseUrl 与请求头属 provider
+  // 定义层，不在实例面——携带即被 runtime 以 instance_field_invalid 拒绝，故类型不声明。
   'config.providerInstances.create': {
     instanceOf: ProviderId
     apiKey?: string
     name?: string
-    baseUrl?: string
-    headers?: Record<string, string>
-    authHeader?: boolean
   }
   'config.providerInstances.update': {
     providerId: ProviderId
     name?: string
-    baseUrl?: string
     apiKey?: string
-    headers?: Record<string, string>
-    authHeader?: boolean
   }
   'config.providerInstances.delete': { providerId: ProviderId }
   'config.providerInstances.setEnabled': { providerId: ProviderId; enabled: boolean }

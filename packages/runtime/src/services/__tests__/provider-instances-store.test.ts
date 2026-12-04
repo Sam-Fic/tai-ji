@@ -451,7 +451,7 @@ describe('ProviderInstancesStore runIfIdNotInstance（通用写通道占用裁�
     await expect(store.add({ ...baseInstance })).resolves.toBeUndefined()
   })
 
-  it('实例文件损坏 / 不可读：按读侧降级视图（空实例集）放行，不连带拦截与之无关的 provider 保存', async () => {
+  it('实例文件损坏 / 不可读：fail-closed 拒绝（空实例集证明不了 id 未被占用，放行落盘的通用凭据在文件修复那一刻遮蔽同 id 实例），write 零执行、文件原样', async () => {
     for (const place of ['corrupt', 'directory'] as const) {
       rmSync(filePath, { force: true, recursive: true, maxRetries: 5, retryDelay: 20 })
       if (place === 'corrupt') writePrivate(filePath, '{truncated')
@@ -459,8 +459,10 @@ describe('ProviderInstancesStore runIfIdNotInstance（通用写通道占用裁�
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const write = vi.fn(async () => 'written')
       try {
-        await expect(store.runIfIdNotInstance('anthropic', write)).resolves.toBe('written')
-        expect(write).toHaveBeenCalledTimes(1)
+        await expect(store.runIfIdNotInstance('anthropic', write)).rejects.toThrow(
+          /provider-instances\.json (损坏|不可读)，拒绝写入（.+恢复：/,
+        )
+        expect(write).not.toHaveBeenCalled()
       } finally {
         warn.mockRestore()
       }
@@ -668,7 +670,7 @@ describe('ProviderInstancesStore 不可读态', () => {
         recovery: expect.stringContaining('修复后无需重启'),
       })
       await expect(store.add({ id: 'anthropic-2', instanceOf: 'anthropic' as ProviderId })).rejects.toThrow(
-        /不可读，拒绝写入（读取失败（EACCES（权限不足））；该路径原样保留。恢复：/,
+        /不可读，拒绝写入（读取失败（EACCES（权限不足））；原文件原位保留。恢复：/,
       )
       expect(statSync(filePath).mode & 0o777).toBe(0o000)
       expect(existsSync(`${filePath}.lock`)).toBe(false)
@@ -851,31 +853,28 @@ describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
     expect(after.lines).toEqual([])
   })
 
-  it('路径被目录占位 → 按无登记处理 + 告警；登记与清除都不替换该路径（非常规文件原样保留）', () => {
+  it('路径被目录占位 → 读侧按无登记处理 + 告警；登记写不下即上抛（登记先于删除链 ① 写就，写不下登记删除不得开始）；清除仍只告警（登记留在盘上只会多跑一遍幂等清理）', () => {
     mkdirSync(journalPath())
     const read = captureWarn(() => store.listInterruptedDeletes())
     expect(read.result).toEqual([])
     expect(read.lines.some(line => line.includes('删除中断登记不可读') && line.includes('目录') && line.includes(journalPath()))).toBe(true)
-    const write = captureWarn(() => {
-      store.recordInterruptedDelete(firstInstanceRecord)
-      store.clearInterruptedDelete('anthropic')
-    })
+    expect(() => store.recordInterruptedDelete(firstInstanceRecord)).toThrow(
+      /删除中断登记落盘失败（EISDIR（目标是目录）），删除未开始。恢复：/,
+    )
     expect(statSync(journalPath()).isDirectory()).toBe(true)
-    expect(write.lines.filter(line => line.includes('删除中断登记落盘失败'))).toHaveLength(2)
+    const clear = captureWarn(() => store.clearInterruptedDelete('anthropic'))
+    expect(statSync(journalPath()).isDirectory()).toBe(true)
+    expect(clear.lines.filter(line => line.includes('删除中断登记清除失败'))).toHaveLength(1)
     expect(tmpLeftovers()).toEqual([])
   })
 
-  it('原子写失败只告警不上抛（登记调用点在删除链的 catch 内，上抛会盖住原始错误）；不留 tmp', () => {
+  it('原子写失败上抛、删除不得开始（登记先于删除链 ① 写就，写不下登记就没有「中断后可续删」的凭据）；不留 tmp', () => {
     const originalRename = fs.renameSync
     const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
       throw new Error('ENOSPC: no space left on device')
     })
     try {
-      const { lines } = captureWarn(() => store.recordInterruptedDelete(firstInstanceRecord))
-      expect(lines).toHaveLength(1)
-      expect(lines[0]).toContain('删除中断登记落盘失败')
-      expect(lines[0]).toContain('ENOSPC')
-      expect(lines[0]).toContain(journalPath())
+      expect(() => store.recordInterruptedDelete(firstInstanceRecord)).toThrow(/删除中断登记落盘失败.*删除未开始/)
     } finally {
       rename.mockRestore()
     }

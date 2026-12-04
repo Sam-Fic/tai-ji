@@ -16,8 +16,9 @@
 // 无 pi agent 目录隔离需求——PI_CODING_AGENT_DIR 全局一份，无隔离池；现行登记
 // constraints.json C-ext-15）。
 //
-// 实例凭据的 `$ENV` 引用名放行（provider-instances 设计）：实例 apiKey / headers 可以是
-// `$ENV_VAR` 模板，由 pi 进程在解析凭据时从自己的进程环境展开。白名单基座只放行前缀
+// 实例凭据的 `$ENV` 引用名放行（provider-instances 设计）：实例 apiKey 可以是 `$ENV_VAR`
+// 模板，由 pi 进程在解析凭据时从自己的进程环境展开（实例不携带请求头，引用名只来自 apiKey）。
+// 白名单基座只放行前缀
 // 成员与少数具名变量，用户凭据变量（如 ANTHROPIC_API_KEY）到不了 pi 子进程——runtime
 // 侧凭据 resolver 用 runtime 进程的全量环境判「已配置」，pi 侧却鉴权失败（设置页显示
 // 已配置、会话不可用）。故在唯一出站 choke point 按引用名放行：引用名由调用方注入

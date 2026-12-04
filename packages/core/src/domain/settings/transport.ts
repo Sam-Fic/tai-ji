@@ -313,14 +313,11 @@ export interface SettingsTransport {
     instanceOf: ProviderId
     apiKey?: string
     name?: string
-    baseUrl?: string
-    headers?: Record<string, string>
-    authHeader?: boolean
   }): Promise<{ providerId: string }>
   /** 更新实例字段（id/instanceOf 不可变）；目标不存在 / 凭据形态非法 reject；reply 回显 providerId */
   updateProviderInstance(
     providerId: ProviderId,
-    patch: { name?: string; baseUrl?: string; apiKey?: string; headers?: Record<string, string>; authHeader?: boolean },
+    patch: { name?: string; apiKey?: string },
   ): Promise<{ providerId: string }>
   /** 删除实例（runtime 删除链单点编排）；列表更新经 config.providers 广播推回；reply 回显 providerId */
   deleteProviderInstance(providerId: ProviderId): Promise<{ providerId: string }>

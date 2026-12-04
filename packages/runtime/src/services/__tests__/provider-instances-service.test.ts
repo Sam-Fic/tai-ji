@@ -12,7 +12,7 @@ import { ConfigService } from '../config-service.js'
 import { ProviderInstancesStore } from '../provider-instances-store.js'
 import type { TaijiProviderStore, ProviderExtras } from '../provider-extras-store.js'
 import { listProviders } from '../provider-config-helper.js'
-import { getMergedCatalogModels } from '../provider-catalog.js'
+import { getMergedCatalogModels, resolveInstanceModels } from '../provider-catalog.js'
 import {
   instanceToProviderConfigView,
   mapPiProvidersToZcodeRules,
@@ -594,7 +594,9 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
       }],
     }), { mode: 0o600 })
     const { lines } = captureWarn(() => listProviders(makeConfigStoreStub(), undefined, undefined, makeResolverStub(), store))
-    expect(lines).toEqual([])
+    // 端点三键「已知但忽略」不判损坏；override 条目 m1 查无 id（不在 base 当前可见集）→ 恰一条丢弃告警（TR-4 判定链），无损坏 / 降级告警
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('丢弃 1 of 1 个条目')
     expect(store.isCorruptedSync()).toBe(false)
     const seen = store.getSync('anthropic-2')
     expect(seen).toEqual({
@@ -703,19 +705,19 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     expect(view.enabled).toBeUndefined()
   })
 
-  it('实例不携带端点覆盖（2026-12-04 设计修订）：端点 = base 定义端点，模型清单条目端点原样保留；存量 baseUrl 键剥除后同结论', () => {
+  it('实例不携带端点覆盖（2026-12-04 设计修订）：端点 = base 定义端点；模型清单恒 = 注入 base 参数（override 解析单点在编排层 resolveInstanceModels，投影层不读实例 models）', () => {
     // 实例条目不带端点：视图端点回落 base 快照 provider 级端点，模型级端点不被改写
     const view = instanceToProviderConfigView(inst('anthropic-2', 'anthropic'), baseView())
     expect(view.baseUrl).toBe('https://api.anthropic.com')
     expect(view.models?.map(m => m.baseUrl)).toEqual(['https://api.anthropic.com', undefined])
     // 合成不污染入参（base 清单对象不被改写）
     expect(BASE_MODELS[0]?.baseUrl).toBe('https://api.anthropic.com')
-    // override 条目为模型选择：条目端点不进投影（存量 baseUrl 键由读侧剥除，投影层不读）
+    // 实例自带 models 不在本函数消费（编排层解析后的清单经 InstanceBaseView.models 注入）
     const override = instanceToProviderConfigView(
       inst('anthropic-2', 'anthropic', { models: [{ id: 'only-model', api: 'openai-completions', baseUrl: 'https://entry-gw.example/v1' }] }),
       baseView(),
     )
-    expect(override.models?.map(m => m.baseUrl)).toEqual([undefined])
+    expect(override.models?.map(m => m.id)).toEqual(['m-a', 'm-b'])
     expect(override.baseUrl).toBe('https://api.anthropic.com')
   })
 
@@ -726,14 +728,25 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
     expect(instanceToProviderConfigView(inst('custom-id', 'anthropic'), baseView()).name).toBe('Anthropic-custom-id')
   })
 
-  it('models override（schema 预留位）= 整表覆盖；空数组视同缺省继承；无有效 id 条目剔除（全残缺 = 空清单）', () => {
+  it('models override（schema 预留位）：视图清单恒 = 注入 base 参数；override 的解析与隔离在编排层 resolveInstanceModels（与 pi 桥同一判定链）', () => {
+    // 实例自带 models（含畸形条目）不被投影层消费——编排层解析后的清单经 InstanceBaseView.models 注入
     const override = instanceToProviderConfigView(
       inst('anthropic-2', 'anthropic', { models: [{ id: 'only-model', api: 'openai-completions' }, { name: 'no id' }] }),
       baseView(),
     )
-    expect(override.models).toEqual([{ id: 'only-model', api: 'openai-completions', baseUrl: undefined, contextWindow: undefined, enabled: undefined }])
+    expect(override.models).toEqual(BASE_MODELS.map(m => ({ ...m })))
     expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { models: [] }), baseView()).models).toEqual(BASE_MODELS)
-    expect(instanceToProviderConfigView(inst('anthropic-2', 'anthropic', { models: [{ id: ' ' }] }), baseView()).models).toEqual([])
+    // 编排层解析判定（与 pi 桥同一单点）：畸形条目（非对象 / id 缺失）= malformed，该实例不进镜像；查无 id 丢弃 → 全部丢弃视同缺省
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(resolveInstanceModels(inst('anthropic-2', 'anthropic', { models: [{ name: 'no id' }] }), BASE_MODELS).state).toBe('malformed')
+      expect(resolveInstanceModels(inst('anthropic-2', 'anthropic', { models: [{ id: 'ghost' }] }), BASE_MODELS)).toEqual({
+        state: 'inherit',
+        models: [...BASE_MODELS],
+      })
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   // ── 映射判定链（D2 ①-⑥ 对实例不新增分支）────────────────────────
@@ -1125,12 +1138,12 @@ describe('跨写通道占用竞态：创建实例与通用保存对同一 base i
     expect(store.getSync('anthropic')).toBeUndefined()
   })
 
-  it('入口快检通过后实例才落盘 → 凭据落盘前的锁内裁决以 instance_id_occupied 拒绝，auth.json 零写入', async () => {
+  it('入口快检通过后在途登记先于一切 await 写就 → 保存中途插入的创建按在途集顺延（竞态窗口被结构性封死），保存随后合法落盘', async () => {
     const beforeAdmission = gate()
     const service = makeConfigService({
       ...passThrough(),
       isCorruptedSync: () => store.isCorruptedSync(),
-      // 闸门设在裁决入口：快检已通过（当时无实例），裁决尚未进锁
+      // 闸门设在裁决入口：快检已通过（当时无实例），保存登记在途、落盘悬而未决
       runIfIdNotInstance: async <T>(id: string, write: () => Promise<T>) => {
         beforeAdmission.arrive()
         await beforeAdmission.opened
@@ -1140,12 +1153,15 @@ describe('跨写通道占用竞态：创建实例与通用保存对同一 base i
     const saving = service.setProvider('anthropic', { apiKey: GENERIC_KEY })
     // 守卫被拆掉时 saving 不经裁决直接完成——这里不等待闸门，让后面的断言转红而不是挂死
     await Promise.race([beforeAdmission.reached, saving])
-    expect(await service.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, apiKey: INSTANCE_KEY })).toEqual({ ok: true, id: 'anthropic' })
+    // 创建的占用判定并入了在途登记集：base id 在保存进行中不可被创建占用，顺延到下一序号
+    expect(await service.createProviderInstance({ instanceOf: 'anthropic' as ProviderId, apiKey: INSTANCE_KEY })).toEqual({ ok: true, id: 'anthropic-2' })
     beforeAdmission.open()
 
-    await expect(saving).rejects.toMatchObject({ code: 'instance_id_occupied' })
-    expect(authJson()).toEqual({})
-    expect(store.getSync('anthropic')?.apiKey).toBe(INSTANCE_KEY)
+    // anthropic 始终无实例占用：保存合法完成（创建与保存各持各的 id，两条记录不冲突）
+    await saving
+    expect(authJson()).toEqual({ anthropic: { type: 'api_key', key: GENERIC_KEY } })
+    expect(store.getSync('anthropic-2')?.apiKey).toBe(INSTANCE_KEY)
+    expect(store.getSync('anthropic')).toBeUndefined()
   })
 
   it('无竞态对照：实例在册后通用保存被入口快检拒绝（既有行为不变）；通用保存在册后创建顺延', async () => {
@@ -1596,7 +1612,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(await fresh.resumeInterruptedDeletes(deps2)).toEqual({ resumed: ['anthropic-2'], pending: [] })
+      expect(await fresh.resumeInterruptedDeletes(deps2)).toEqual({ resumed: ['anthropic-2'], pending: [], withdrawn: [] })
       expect(warn.mock.calls.map(args => args.join(' ')).some(line => line.includes('已续删上次中断的实例删除 1 条') && line.includes('anthropic-2'))).toBe(true)
     } finally {
       warn.mockRestore()
@@ -1653,6 +1669,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
       expect(await first.fresh.resumeInterruptedDeletes(first.healthy({ extrasStore: scoped2.extrasStore }))).toEqual({
         resumed: ['anthropic-4'],
         pending: [{ id: 'anthropic-2', reason: 'ELOCKED providers.json' }],
+        withdrawn: [],
       })
       expect(warn.mock.calls.map(args => args.join(' ')).some(line => line.includes('续删未完成') && line.includes('anthropic-2') && line.includes('ELOCKED providers.json'))).toBe(true)
     } finally {
@@ -1666,7 +1683,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     const scoped3 = scopedModelsStub(['anthropic-2/m1'])
     const warnAgain = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(await second.fresh.resumeInterruptedDeletes(second.healthy({ extrasStore: scoped3.extrasStore }))).toEqual({ resumed: ['anthropic-2'], pending: [] })
+      expect(await second.fresh.resumeInterruptedDeletes(second.healthy({ extrasStore: scoped3.extrasStore }))).toEqual({ resumed: ['anthropic-2'], pending: [], withdrawn: [] })
     } finally {
       warnAgain.mockRestore()
     }
@@ -1694,7 +1711,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     const scoped2 = scopedModelsStub([])
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(await fresh.resumeInterruptedDeletes(healthy({ configStore: configStore2, extrasStore: scoped2.extrasStore }))).toEqual({ resumed: ['anthropic-2'], pending: [] })
+      expect(await fresh.resumeInterruptedDeletes(healthy({ configStore: configStore2, extrasStore: scoped2.extrasStore }))).toEqual({ resumed: ['anthropic-2'], pending: [], withdrawn: [] })
     } finally {
       warn.mockRestore()
     }
@@ -1727,7 +1744,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     const extrasStore2 = makeExtrasStoreStub()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(await fresh.resumeInterruptedDeletes(healthy({ configStore: configStore2, extrasStore: extrasStore2 }))).toEqual({ resumed: ['anthropic'], pending: [] })
+      expect(await fresh.resumeInterruptedDeletes(healthy({ configStore: configStore2, extrasStore: extrasStore2 }))).toEqual({ resumed: ['anthropic'], pending: [], withdrawn: [] })
     } finally {
       warn.mockRestore()
     }
@@ -1738,7 +1755,7 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     expect(existsSync(journalPath())).toBe(false)
   })
 
-  it('登记指向的 id 现为现存实例（中断后被手工写回同 id）→ 启动期不自动续删（会连带删掉它），登记保留并回执原因；显式删除该实例时整链一并了结', async () => {
+  it('登记指向的 id 现为现存实例（中断后被手工写回同 id）→ 登记陈述的「① 已提交」不成立：撤回登记、不清任何残留（自动续删会连带删掉现存实例）；显式删除该实例时整链重跑', async () => {
     await store.add(inst('anthropic', 'anthropic', { apiKey: 'base' }))
     store.recordInterruptedDelete({ id: 'anthropic-2', firstInstance: false, oldDefault: null })
     await store.add(inst('anthropic-2', 'anthropic', { apiKey: 'rebuilt' }))
@@ -1748,14 +1765,16 @@ describe('deleteProviderInstance 删除中断跨进程恢复（恢复记录 + �
     try {
       expect(await fresh.resumeInterruptedDeletes(healthy())).toEqual({
         resumed: [],
-        pending: [{ id: 'anthropic-2', reason: expect.stringContaining('现存实例') }],
+        pending: [],
+        withdrawn: ['anthropic-2'],
       })
     } finally {
       warn.mockRestore()
     }
     expect(restartedStore.getSync('anthropic-2')).toMatchObject({ apiKey: 'rebuilt' })
-    expect(journal()).toEqual({ version: 1, deletes: [{ id: 'anthropic-2', firstInstance: false, oldDefault: null }] })
+    expect(existsSync(journalPath())).toBe(false)
 
+    // 显式删除 = 整链重跑（记录在册，走首删分支），残留与新实例一并清尽
     expect(await fresh.deleteProviderInstance(healthy(), 'anthropic-2')).toEqual({ removed: true })
     expect(restartedStore.getSync('anthropic-2')).toBeUndefined()
     expect(existsSync(journalPath())).toBe(false)

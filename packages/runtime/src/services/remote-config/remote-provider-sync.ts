@@ -9,18 +9,16 @@
  * - 用户从本清单添加的 provider：models.json 里同 custom 形态落盘，extras 记
  *   remoteSource 标记（「参与远程模型更新」的唯一判据）；远程清单变化 → 按「同 id
  *   覆盖 + 新 id 追加 + 不删除本地」合并写盘（写路径 = setProvider，复用全部既有
- *   防线：mergeProviderModel / applyModelsWritePolicy / modelStates 保留）。
+ *   防线：mergeProviderModel / applyModelsWritePolicy / modelStates 保留；入口 =
+ *   注入的 ConfigService.setProvider，实例占用守卫随入口带入）。
  * - 用户手动添加的 custom provider 无 remoteSource 标记，不参与任何自动更新。
  */
 import type { IConfigStore } from '../ports/config.js'
-import type { CredentialWriter } from '../auth/auth-storage.js'
 import type {
-  AuthStorageAccessors,
   ProviderExtrasAccessors,
   ProviderExtrasServiceDeps,
   SetProviderInput,
 } from '../provider-config-helper.js'
-import { setProvider as setProviderImpl } from '../provider-config-helper.js'
 import { refreshRemoteConfig } from './remote-config-fetch.js'
 import {
   DOMAIN,
@@ -53,8 +51,8 @@ export interface RemoteProviderSyncDeps { // oe-exempt:20261019:framework:taiji 
   /** sync 实际消费面（生产形态 = ConfigService 持有的全量 extras 能力的子集；setProvider
    * 形参位要求 ProviderExtrasAccessors 全集，故含 cleanScopedModelsResidue no-op 能力）。 */
   extrasStore?: ProviderExtrasAccessors & Pick<ProviderExtrasServiceDeps, 'readAllSync'>
-  authStorage?: AuthStorageAccessors
-  credentialWriter?: CredentialWriter
+  /** provider 保存入口（生产 = ConfigService.setProvider：实例占用守卫三道都在它上面，与 UI 保存同一通道）。 */
+  setProvider: (providerId: string, data: SetProviderInput) => Promise<unknown>
 }
 
 export interface RemoteProviderSyncResult { // oe-exempt:20261019:framework:taiji 远程配置域内形状/依赖注入面——接口先立单实现常态（本仓架构偏好），W3 quota-fetchers 域将复用同族形状
@@ -113,9 +111,7 @@ export async function syncRemoteProviderModels(deps: RemoteProviderSyncDeps): Pr
     })
     if (noChange) continue
 
-    await setProviderImpl(deps.configStore, deps.authStorage, deps.extrasStore, deps.credentialWriter, providerId, {
-      models: models as NonNullable<SetProviderInput['models']>,
-    })
+    await deps.setProvider(providerId, { models: models as NonNullable<SetProviderInput['models']> })
     result.updatedProviders.push(providerId)
   }
   return result

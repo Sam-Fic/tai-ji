@@ -972,10 +972,25 @@ export default [
   // 1240→1400 同型提额 1100 保留软上限告警，超限即再暴露，勿再增行。
   // [gate static-gate 2026-11] taiji-extra 实例种子段（seedTaijiExtraInstanceModels +
   // env-var 凭据模板，净增 68 物理行）入列后折算 1125 > 1100——同型提额 1150，拆分方向不变。
+  // [provider-instances-r2 fix-wave7 2026-12] models.json 落盘点占用裁决 + override 解析读侧
+  // 收敛（resolveInstanceModels 消费点 + InstanceOccupancyGuard 类型 + setProvider 裁决形参），
+  // 折算 1156 > 1150——同型提额 1200，拆分方向不变；软上限保留，超限即再暴露，勿再增行。
   {
     files: ['packages/runtime/src/services/provider-config-helper.ts'],
     rules: {
-      'max-lines': ['warn', { max: 1150, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 1200, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // provider-instances 唯一读写者（实例文件原子写 + 三源占用裁决 + 删除链与中断登记）：
+  // 职责内聚于单文件（api.md 删除链 8 步与占用原语同源），拆分属独立重构任务。
+  // [provider-instances-r2 fix-wave7 2026-12] 通用写通道占用守卫（guardCredentialWriter /
+  // runAsGenericProviderWrite 在途登记 + fail-closed 降级拒写）入列后折算 514 > 500——
+  // 微超即提额先例（declarative-engine 519→540 同型）抬到 540。提额而非 off：保留软上限
+  // 告警，超限即再暴露，勿再增行。
+  {
+    files: ['packages/runtime/src/services/provider-instances-store.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
     },
   },
   // declarative-engine：quota fetcher 声明式执行引擎（5 家平台 fetcher 的受限原语解释器），

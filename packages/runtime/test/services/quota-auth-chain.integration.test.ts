@@ -39,8 +39,14 @@ beforeEach(() => {
   }, null, 2))
   authJsonPath = join(agentDir, 'auth.json')
   extrasStore = new TaijiProviderStore(join(agentDir, 'config', 'providers.json'))
+  const authStorage = new AuthStorage(authJsonPath)
   authService = new AuthService({
-    authStorage: new AuthStorage(authJsonPath),
+    authStorage,
+    // 写通道替身 = 直写 authStorage.set（本测试不涉实例占用守卫）
+    credentialWriter: {
+      saveCredential: (providerId: string, credential: import('../../src/services/auth/auth-storage.js').Credential) =>
+        authStorage.set(providerId, credential),
+    },
     getOAuthConfig: () => undefined,
     broadcast: () => {},
     nextPushId: () => '1',

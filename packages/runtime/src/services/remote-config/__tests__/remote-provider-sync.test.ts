@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IConfigStore } from '../../ports/config.js'
 import type { ProviderExtras } from '../../provider-extras-store.js'
-import type { ProviderExtrasAccessors, ProviderExtrasServiceDeps } from '../../provider-config-helper.js'
+import type { ProviderExtrasAccessors, ProviderExtrasServiceDeps, SetProviderInput } from '../../provider-config-helper.js'
 
 let dataDir: string
 
@@ -81,6 +81,15 @@ function makeExtrasStore(markers: Record<string, { remoteSource?: string; modelS
   }
 }
 
+/**
+ * sync 的写入口替身：直连 setProvider 实现（与生产 ConfigService.setProvider 相比只少实例占用
+ * 守卫——无凭据写通道、不传占用裁决），断言面仍是 configStore.upsertProvider 收到的合并结果。
+ */
+async function passthroughSetProvider(configStore: IConfigStore, extrasStore?: ProviderExtrasAccessors) {
+  const { setProvider } = await import('../../provider-config-helper.js')
+  return (providerId: string, data: SetProviderInput) => setProvider(configStore, undefined, extrasStore, undefined, providerId, data)
+}
+
 // 首载成本预热（同 remote-config-fetch.test.ts 注释）：本文件动态 import 会连带装载
 // builtin-providers.json 快照，首次解析约 2-4s，全部记在第一个用例头上（慢用例阈值 2s）。
 // hook 超时显式放宽：这是**装载成本**（builtin-providers.json 快照 1546 models 的首次
@@ -139,9 +148,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
       ] },
     })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual(['taiji-relay'])
     expect(upserts).toHaveLength(1)
@@ -160,9 +171,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
     mockFetch200(remoteConfig([]))
     const { store, upserts } = makeConfigStore({ 'taiji-relay': { models: [{ id: 'm1' }] } })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
@@ -172,9 +185,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
     mockFetch200(remoteConfig([ENTRY]))
     const { store, upserts } = makeConfigStore({ 'my-custom': { models: [{ id: 'm1' }] } })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'my-custom': {} })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'my-custom': {} }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
@@ -186,9 +201,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
       'taiji-relay': { models: [{ id: 'm1', name: 'M1' }] },
     })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
@@ -202,9 +219,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
       'taiji-relay': { models: [{ id: 'm1', name: 'M1', reasoning: false, input: ['text'], contextWindow: 0 }] },
     })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
@@ -216,9 +235,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
       'taiji-relay': { models: [{ id: 'm1', name: 'M1', reasoning: false, input: ['text'], contextWindow: 0 }] },
     })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual(['taiji-relay'])
     expect(upserts).toHaveLength(1)
@@ -230,9 +251,11 @@ describe('syncRemoteProviderModels 合并写盘', () => {
     mockFetch200({ version: 1, providers: 'broken' })
     const { store, upserts } = makeConfigStore({ 'taiji-relay': { models: [{ id: 'm1' }] } })
     const { sync: mod } = await loadFresh()
+    const extrasStore = makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } })
     const result = await mod.syncRemoteProviderModels({
       configStore: store,
-      extrasStore: makeExtrasStore({ 'taiji-relay': { remoteSource: 'taiji-relay' } }),
+      extrasStore,
+      setProvider: await passthroughSetProvider(store, extrasStore),
     })
     expect(result.updatedProviders).toEqual([])
     expect(result.fetchReason).toBe('invalid')
@@ -243,7 +266,7 @@ describe('syncRemoteProviderModels 合并写盘', () => {
     mockFetch200(remoteConfig([ENTRY]))
     const { store, upserts } = makeConfigStore({ 'taiji-relay': { models: [{ id: 'm1' }] } })
     const { sync: mod } = await loadFresh()
-    const result = await mod.syncRemoteProviderModels({ configStore: store })
+    const result = await mod.syncRemoteProviderModels({ configStore: store, setProvider: await passthroughSetProvider(store) })
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
   })

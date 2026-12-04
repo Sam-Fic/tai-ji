@@ -154,7 +154,7 @@ describe('runStartupBackgroundInit（D8-1 后台初始化序列）', () => {
     const { deps, extensionService } = makeDeps()
     const order: string[] = []
     vi.mocked(extensionService.migrateBuiltinExtensions).mockImplementation(async () => { order.push('migrateBuiltinExtensions') })
-    const resume = vi.fn(async () => { order.push('resume'); return { resumed: ['anthropic-2'], pending: [] } })
+    const resume = vi.fn(async () => { order.push('resume'); return { resumed: ['anthropic-2'], pending: [], withdrawn: [] } })
     const mirror = vi.fn(async () => { order.push('mirror') })
     await runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume, zcodeProviderMirrorSync: mirror })
     // 第一个 mirror = 迁移完成后的 S-9 重跑（fire-and-forget，主链继续前已触发）；第二个 = ①b 续删完成后的重跑
@@ -165,7 +165,7 @@ describe('runStartupBackgroundInit（D8-1 后台初始化序列）', () => {
     const { deps } = makeDeps()
     h.migrateProviderConfig.mockImplementation(() => new Promise((res) => { h.deferred.resolve = res }))
     const order: string[] = []
-    const resume = vi.fn(async () => { order.push('resume'); return { resumed: [], pending: [{ id: 'anthropic-2', reason: 'ELOCKED providers.json' }] } })
+    const resume = vi.fn(async () => { order.push('resume'); return { resumed: [], pending: [{ id: 'anthropic-2', reason: 'ELOCKED providers.json' }], withdrawn: [] } })
     const mirror = vi.fn(async () => { order.push('mirror') })
     const pending = runStartupBackgroundInit({ ...deps, resumeInterruptedInstanceDeletes: resume, zcodeProviderMirrorSync: mirror })
     await Promise.resolve()

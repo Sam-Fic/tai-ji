@@ -248,6 +248,10 @@ export interface ProviderInfo {
 /**
  * provider-instances.json 单条实例（provider-instances 设计，schema 权威 =
  * docs/provider-instances/api.md 存储节）。字段注释写「为什么是这条」。
+ *
+ * 端点不在实例面：baseUrl / headers / authHeader 不属于实例（端点与请求头属 provider 定义层，
+ * 同一 provider 的多实例共享同一端点）。存量文件里的这三个键由读侧剥除、下次重写时不再
+ * 输出，故本类型不声明它们——实例不携带端点覆盖由类型收口。
  */
 export interface ProviderInstance {
   /**
@@ -265,20 +269,15 @@ export interface ProviderInstance {
   instanceOf: ProviderId
   /** 展示名；缺省 = base 模板名 + 实例后缀（读侧派生）；仅展示，不参与身份判定。 */
   name?: string
-  /** 可选网关端点；缺省继承 base 定义（pi 内置端点/模板值）——多账号场景常配不同网关。 */
-  baseUrl?: string
   /**
    * 实例凭据唯一落点（G3/D-2）：明文字面量；$ENV 模板原样透传（pi 侧展开）；`!` 前缀
    * 创建即拒（R12——不向 pi 注入 shell 执行通道）。不落 pi auth.json。
    */
   apiKey?: string
-  /** 可选：模型级/provider 级自定义请求头透传（pi ProviderConfigInput.headers 字段域）。 */
-  headers?: Record<string, string>
-  /** 可选：凭据走 Authorization 头形态透传（pi ProviderConfigInput.authHeader 字段域）。 */
-  authHeader?: boolean
   /**
    * 可选 override 预留位：一期添加流不产生、读侧宽容支持（存在即整表覆盖该实例模型集）；
-   * 裁剪 UI 不做。字段保留只为前向兼容（只增不改演进）。
+   * 条目为模型选择（id / enabled），必填字段按 base 当前定义折叠。裁剪 UI 不做。
+   * 字段保留只为前向兼容（只增不改演进）。
    */
   models?: Array<Record<string, unknown>>
   /**
