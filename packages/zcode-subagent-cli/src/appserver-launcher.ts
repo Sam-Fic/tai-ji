@@ -65,7 +65,9 @@ export const ZCODE_APPSERVER_LAUNCHER_NAME = "appserver-launcher.cjs";
  * env 契约：ZCODE_ENG_CLI_PATH（zcode.cjs 绝对路径，必填）、
  * ZCODE_ENG_V2_CONFIG（v2 config 路径，缺省 ~/.zcode/v2/config.json）、
  * ZCODE_ENG_PROVIDER_CONFIG（taiji 同步副本路径——D3 切换后语义收窄：补注入段
- * 读取源 + 真实 provider_config.json 拦截分支的副本源；未设 = 拦截分支不激活）。
+ * 读取源 + 真实 provider_config.json 拦截分支的副本源；未设 = 拦截分支不激活）、
+ * ZCODE_ENG_PLATFORM_OVERRIDE / ZCODE_ENG_ARCH_OVERRIDE（内建目录派生的平台变体
+ * 注入——测试面专用，缺省 = process.platform/process.arch，生产链路恒缺省）。
  */
 export const APPSERVER_LAUNCHER_SOURCE = `'use strict';
 // zcode app-server fs 拦截 wrapper（由 zcode-subagent-cli appserver-launcher 落盘生成）
@@ -321,10 +323,15 @@ if (!process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE) {
     const providerRoot = path.join(os.homedir(), '.zcode', 'v2', 'runtime', 'provider');
     // 平台目录双命名：Node 形态 <plat>-<arch>（darwin-arm64）与桌面 app 的 Rust
     // arch 命名（darwin-aarch64/linux-x86_64）并存——按平台前缀收集子目录，
-    // 精确形态排最先（向后兼容自建布局），Rust 变体按字典序跟后逐个尝试
-    const exact = process.platform + '-' + process.arch;
+    // 精确形态排最先（向后兼容自建布局），Rust 变体按字典序跟后逐个尝试。
+    // 平台取值可注入（ZCODE_ENG_PLATFORM_OVERRIDE / ZCODE_ENG_ARCH_OVERRIDE，
+    // 测试面专用）：缺省 = 运行时平台（生产行为零变化），真进程测试注入 darwin
+    // 变体名使 fixture 在任何宿主平台（含 CI linux）复现同一派生语义
+    const targetPlat = process.env.ZCODE_ENG_PLATFORM_OVERRIDE || process.platform;
+    const targetArch = process.env.ZCODE_ENG_ARCH_OVERRIDE || process.arch;
+    const exact = targetPlat + '-' + targetArch;
     const platDirs = fs.readdirSync(providerRoot, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && d.name.startsWith(process.platform + '-'))
+      .filter((d) => d.isDirectory() && d.name.startsWith(targetPlat + '-'))
       .map((d) => d.name)
       .sort((a, b) => {
         if ((a === exact) !== (b === exact)) return a === exact ? -1 : 1;
