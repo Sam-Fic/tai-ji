@@ -1,5 +1,11 @@
 # @zhushanwen/pi-extension-logger
 
+## 0.7.1
+
+### Patch Changes
+
+- 68771ad47: Internal test configuration alignment; no runtime behavior change.
+
 ## 0.7.0
 
 ### Minor Changes

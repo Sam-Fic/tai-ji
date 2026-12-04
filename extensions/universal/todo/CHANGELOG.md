@@ -1,5 +1,11 @@
 # @zhushanwen/pi-todo
 
+## 0.11.12
+
+### Patch Changes
+
+- 68771ad47: Align todo tool types with the pi-schema contract (Static import moved from typebox to pi-schema).
+
 ## 0.11.11
 
 ### Patch Changes

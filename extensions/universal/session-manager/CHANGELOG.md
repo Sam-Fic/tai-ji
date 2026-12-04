@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-manager
 
+## 0.8.3
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.8.2
 
 ### Patch Changes
