@@ -19,12 +19,22 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import App from '../App.vue'
 import { i18n } from '../i18n'
+import { Sheet } from '@taiji/ui'
 import { sessionStore } from '../shell/app-runtime'
 import { createMobilePlatformAdapter } from '../platform/mobile-platform-adapter'
 import { bootstrap } from '../bootstrap'
 // 连接视图态（W6 起本体在 shell/connection-view；直改 ref 驱动视图断言的操纵形态不变）
 import { hasConnectedOnce, shellConnectionState } from '../shell/connection-view'
-import { navigateRoute, resetRouteForTesting } from '../shell/route'
+import { navigateRoute, resetRouteForTesting, shellRoute } from '../shell/route'
+import {
+  activeSheet,
+  closeSheet,
+  openSheet,
+  resetSheetManagerForTesting,
+  sheetFocusAnchor,
+  type ToolDetailSheetPayload,
+} from '../shell/sheet-manager'
+import type { SessionGroup, SessionSummary } from '@taiji/shared'
 
 // vitest 运行时 cwd 即包根（vitest.config.ts 所在目录）
 const pkgRoot = process.cwd()
@@ -301,5 +311,175 @@ describe('TC-8: AC5 Tailwind 样式入口（U1.6 P0 防回归）', () => {
     const config = readFileSync(resolve(pkgRoot, 'tailwind.config.ts'), 'utf-8')
     expect(config).toContain("./src/**/*.{vue,ts,tsx}")
     expect(config).toContain("../ui/src/**/*.{vue,ts}")
+  })
+})
+
+// ── mobile-v3 P0 枝 1（sheet-manager-typed）：App 级挂载 + 焦点守卫 + 消费方关闭 ──────
+// 管理器自身契约（判别联合/单槽/起点/守卫三分支纯逻辑）归 sheet-manager.test.ts；此处锁
+// 壳级接线：占位 Sheet 挂载单槽驱动、close-auto-focus 绑定（实例 emit → 守卫同一函数）、
+// 消费方关闭两挂点（路由离开 popstate 同源 / config.sessions 成员资格——T1b 真机焦点与
+// 系统返回链路归后续真机枝，本套件单测层等价断言）。
+describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消费方关闭', () => {
+  const toolPayload: ToolDetailSheetPayload = { sessionId: 'sid-branch1', messageId: 'msg-1', toolCallId: 'tc-1' }
+
+  function summary(id: string, status: SessionSummary['status']): SessionSummary {
+    return { id, label: `会话-${id}`, cwd: '/tmp/project', status, lastActiveAt: 1 }
+  }
+
+  function groupOf(...sessions: SessionSummary[]): SessionGroup[] {
+    return sessions.map((s) => ({ cwd: s.cwd, sessions: [s] }))
+  }
+
+  /** 占位 Sheet 组件实例（class prop 区分——Sheet 族多实例共存，按槽定位） */
+  function placeholderSheet(wrapper: ReturnType<typeof mountApp>, slot: 'tool-detail' | 'diff-review') {
+    const found = wrapper.findAllComponents(Sheet).filter((w) => w.props().class === `mobile-sheet-${slot}`)
+    expect(found).toHaveLength(1)
+    return found[0]!
+  }
+
+  /** Portal 内容在 body（Sheet teleport 到 body，不在 wrapper 内）——统一 body 查询 */
+  function bodyEl(testid: string): Element | null {
+    return document.body.querySelector(`[data-testid="${testid}"]`)
+  }
+
+  /** 推进 reka Presence 退场收尾（happy-dom 无真实动画事件，closed 态元素滞留待 animationend） */
+  async function finishSheetExit(): Promise<void> {
+    await nextTick()
+    for (const el of document.body.querySelectorAll('[data-state="closed"]')) {
+      el.dispatchEvent(new Event('animationend'))
+    }
+    await nextTick()
+  }
+
+  let wrapper: ReturnType<typeof mountApp> | null = null
+  let focusButtons: HTMLButtonElement[] = []
+
+  beforeEach(() => {
+    resetRouteForTesting()
+    resetSheetManagerForTesting()
+    shellConnectionState.value = 'connected'
+    hasConnectedOnce.value = true
+    sessionStore.applySnapshot({ groups: [] })
+    sessionStore.setActiveId(null)
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    // 手动 append 的焦点按钮摘除（不整体清 body——动画中 Portal 元素被外部清空会打崩
+    // 未完成的 Vue patch；unmount 自己负责 teleport 清理）
+    for (const b of focusButtons) b.remove()
+    focusButtons = []
+    resetRouteForTesting()
+    resetSheetManagerForTesting()
+    shellConnectionState.value = 'connecting'
+    hasConnectedOnce.value = false
+    sessionStore.applySnapshot({ groups: [] })
+    sessionStore.setActiveId(null)
+  })
+
+  it('toolDetail / diffReview 占位 Sheet 挂载：单槽驱动开合（载荷槽即普通槽——同一互斥面）', async () => {
+    wrapper = mountApp()
+    await nextTick()
+    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+
+    openSheet('toolDetail', toolPayload)
+    await nextTick()
+    expect(bodyEl('sheet-tool-detail-placeholder')).not.toBeNull()
+    expect(bodyEl('sheet-title')?.textContent).toBe('Tool detail')
+
+    // 单槽覆盖：diffReview 顶掉 toolDetail（同一互斥面，不叠层）
+    openSheet('diffReview', { sessionId: 'sid-branch1', messageId: 'msg-2' })
+    await finishSheetExit()
+    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+    expect(bodyEl('sheet-diff-review-placeholder')).not.toBeNull()
+    expect(activeSheet.value).toBe('diffReview')
+
+    closeSheet()
+    await finishSheetExit()
+    expect(bodyEl('sheet-diff-review-placeholder')).toBeNull()
+  })
+
+  it('closeAutoFocus 三分支守卫绑定：占位实例 emit → sheet-manager 同一守卫函数（分支①/②/③）', async () => {
+    wrapper = mountApp()
+    await nextTick()
+    const trigger = document.createElement('button')
+    const other = document.createElement('button')
+    document.body.append(trigger, other)
+    focusButtons = [trigger, other]
+
+    // 分支①：槽位已被新 Sheet 占据（被顶掉槽的关闭波）→ 只拦不聚焦，起点留给新槽关闭波；
+    // 焦点由新 Sheet 的 openAutoFocus 接管（面板自动聚焦）
+    trigger.focus()
+    openSheet('toolDetail', toolPayload)
+    openSheet('diffReview', { sessionId: 'sid-branch1', messageId: 'msg-2' })
+    await nextTick()
+    const evt1 = new Event('closeAutoFocus', { cancelable: true })
+    const pd1 = vi.spyOn(evt1, 'preventDefault')
+    placeholderSheet(wrapper, 'tool-detail').vm.$emit('closeAutoFocus', evt1)
+    expect(pd1).toHaveBeenCalledTimes(1)
+    expect(sheetFocusAnchor.value).toBe(trigger) // 起点未消费，留给新槽关闭波
+    expect((document.activeElement as HTMLElement).className).toContain('mobile-sheet-diff-review') // 新 Sheet openAutoFocus 接管，守卫未抢焦点
+
+    // 分支②：全关且起点存活 → preventDefault + 手动归还起点（显式 other.focus() 占住当前
+    // 焦点，证明归还目标 = 起点（trigger）而非保持当前焦点）
+    closeSheet()
+    other.focus()
+    await nextTick()
+    const evt2 = new Event('closeAutoFocus', { cancelable: true })
+    const pd2 = vi.spyOn(evt2, 'preventDefault')
+    placeholderSheet(wrapper, 'diff-review').vm.$emit('closeAutoFocus', evt2)
+    expect(pd2).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(trigger)
+
+    // 分支③：无起点（已归还消费）→ 不拦
+    const evt3 = new Event('closeAutoFocus', { cancelable: true })
+    const pd3 = vi.spyOn(evt3, 'preventDefault')
+    placeholderSheet(wrapper, 'diff-review').vm.$emit('closeAutoFocus', evt3)
+    expect(pd3).not.toHaveBeenCalled()
+  })
+
+  it('消费方关闭 · 路由离开 chat（popstate 返回与验身失效同源 shellRoute watch）：会话上下文槽关闭，无载荷槽不受影响', async () => {
+    sessionStore.setActiveId('sid-branch1')
+    wrapper = mountApp()
+    await nextTick()
+    navigateRoute('chat')
+    await nextTick()
+    openSheet('toolDetail', toolPayload)
+    await nextTick()
+    expect(bodyEl('sheet-tool-detail-placeholder')).not.toBeNull()
+
+    // 离开 chat（popstate 真链路收敛于同一 shellRoute 状态源；直接置态等价驱动）
+    shellRoute.value = 'sessions'
+    await finishSheetExit()
+    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+    expect(activeSheet.value).toBeNull()
+
+    // 负向：无载荷槽（form）不随路由关闭（既有 Sheet 行为零变化）
+    openSheet('form')
+    await nextTick()
+    shellRoute.value = 'activity'
+    await nextTick()
+    expect(activeSheet.value).toBe('form')
+  })
+
+  it('消费方关闭 · config.sessions 成员资格：载荷会话被外部删除（列表不含）即关闭；在册不动', async () => {
+    sessionStore.applySnapshot({ groups: groupOf(summary('sid-branch1', 'idle')) })
+    wrapper = mountApp()
+    await nextTick()
+    openSheet('toolDetail', toolPayload)
+    await nextTick()
+    expect(bodyEl('sheet-tool-detail-placeholder')).not.toBeNull()
+
+    // 在册（列表仍含载荷 sid）：不关
+    sessionStore.applySnapshot({ groups: groupOf(summary('sid-branch1', 'idle'), summary('sid-other', 'done')) })
+    await nextTick()
+    expect(activeSheet.value).toBe('toolDetail')
+
+    // 外部删除（列表广播不含载荷 sid）：关
+    sessionStore.applySnapshot({ groups: groupOf(summary('sid-other', 'done')) })
+    await finishSheetExit()
+    expect(activeSheet.value).toBeNull()
+    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
   })
 })

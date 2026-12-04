@@ -13,6 +13,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { DialogContent } from 'reka-ui'
 import Sheet from '../sheet/Sheet.vue'
 
 async function mountSheet(props: Record<string, unknown> = {}, slots: Record<string, string> = {}) {
@@ -110,5 +111,19 @@ describe('Sheet（spec §6.3 底部浮层）', () => {
   it('open=false：面板不挂载', async () => {
     await mountSheet({ open: false })
     expect(document.body.querySelector('[data-testid="sheet-content"]')).toBeNull()
+  })
+
+  it('closeAutoFocus 透传：reka DialogContent 的关闭焦点事件经 Sheet emit 到消费方（无人监听时 reka 缺省行为不变——桌面同用本组件零影响）', async () => {
+    const wrapper = await mountSheet()
+    // 手动从 reka DialogContent 实例派发内部 closeAutoFocus emit，验证透传链到消费方
+    // （不依赖 reka 内部卸载时序；teleport 内组件 findAllComponents 可达——组件树查询非 DOM 查询）
+    const contents = wrapper.findAllComponents(DialogContent)
+    expect(contents.length).toBeGreaterThan(0)
+    const evt = new Event('closeAutoFocus')
+    contents[0]!.vm.$emit('closeAutoFocus', evt)
+    await flushPromises()
+    const emitted = wrapper.emitted('closeAutoFocus')
+    expect(emitted).toBeTruthy()
+    expect(emitted?.[0]?.[0]).toBe(evt)
   })
 })

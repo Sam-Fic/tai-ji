@@ -14,14 +14,14 @@
  * 不写任何文件、零 npm 依赖（node 内置模块）。
  *
  * 检 id × 实现状态（acceptance.md S1/S2-3 与 M1/D1/D2/D3-1..3/R1/R3-1/P1/P2-01）：
- *   shared-unchanged            已实现（本枝 snapshot-baseline，S1 桌面零回归文件级证据）
- *   chat-view-deps-frozen       已实现（本枝 snapshot-baseline，S2-3 ChatViewDeps 键集冻结）
- *   sheet-vocabulary            未实现（后续枝 sheet-manager-typed，M1）
+ *   shared-unchanged            已实现（枝 0 snapshot-baseline，S1 桌面零回归文件级证据）
+ *   chat-view-deps-frozen       已实现（枝 0 snapshot-baseline，S2-3 ChatViewDeps 键集冻结）
+ *   sheet-vocabulary            已实现（枝 1 sheet-manager-typed，M1：SheetName 词表封闭）
  *   tool-detail-wiring          未实现（后续枝 tool-detail-sheet，D1）
  *   tool-output-readonly        未实现（后续枝 tool-detail-sheet，D2）
  *   sheets-readonly             未实现（后续枝 diff-review-sheet，R1）
  *   pending-predicate-parity    未实现（后续枝 pending-entries，P1）
- *   sheet-manager-named-tests   未实现（后续枝 sheet-manager-typed，M2-2）
+ *   sheet-manager-named-tests   已实现（枝 1 sheet-manager-typed，M2-2：裁决点用例名钉住）
  *   tool-detail-status-vocabulary 未实现（后续枝 tool-detail-sheet，D3-1）
  *   tool-detail-plain-render    未实现（后续枝 tool-detail-sheet，D3-2）
  *   tool-detail-named-tests     未实现（后续枝 tool-detail-sheet，D3-3）
@@ -49,6 +49,10 @@ const PATHS = {
   markdownRenderer: `${UI_CHAT}/MarkdownRenderer.vue`,
   processAggregateDir: `${UI_CHAT}/process-aggregate`,
   mobileMessageStream: 'packages/mobile-renderer/src/views/MobileMessageStream.vue',
+  sheetManager: 'packages/mobile-renderer/src/shell/sheet-manager.ts',
+  sheetManagerTests: 'packages/mobile-renderer/src/shell/__tests__/sheet-manager.test.ts',
+  sheetManagerTypes: 'packages/mobile-renderer/src/shell/__tests__/sheet-manager.types.ts',
+  mobileShellSpec: 'packages/mobile-renderer/src/__tests__/mobile-shell.spec.ts',
 }
 
 /** S1 禁改清单（相对基线零 diff；本枝零产品代码——桌面渲染路径字节不变的证据） */
@@ -151,6 +155,31 @@ function extractBlockKeys(relPath, startLineRe) {
   return { ok: true, keys }
 }
 
+// ── 登记：十三检 id 表（实现映射 + 后续枝骨架） ─────────────────────────
+
+/** SheetName 预期九名（枝 1 后形态：删 subagentDetail 死项，新增 toolDetail/diffReview 载荷槽） */
+const SHEET_NAME_EXPECTED = [
+  'newTask',
+  'sessionActions',
+  'form',
+  'permission',
+  'model',
+  'command',
+  'subagentList',
+  'toolDetail',
+  'diffReview',
+]
+
+/** M2-2 裁决点用例名钉住（重构改名 = 本检红，须同 commit 更新登记；判据列定名见各行） */
+const SHEET_MANAGER_NAMED_CASES = [
+  // M2-2① 管理器契约（判别载荷 / 同名幂等不重放 / 焦点起点 / 三分支守卫）
+  [PATHS.sheetManagerTests, ['同名重开幂等：载荷更新不重放', '焦点起点记忆', 'closeSheet 只清槽位', 'closeAutoFocus 三分支守卫']],
+  // M2-2② 类型层断言文件（openSheet('subagentDetail') 编译错锚——词表封闭）
+  [PATHS.sheetManagerTypes, ["openSheet('subagentDetail')"]],
+  // M2-2③ App 级挂载 + 守卫绑定 + 消费方关闭两挂点
+  [PATHS.mobileShellSpec, ['closeAutoFocus 三分支守卫绑定', '消费方关闭 · 路由离开 chat', '消费方关闭 · config.sessions 成员资格']],
+]
+
 // ── 检查实现 ─────────────────────────────────────────────────────────
 
 /**
@@ -218,17 +247,58 @@ function checkChatViewDepsFrozen() {
   return { ok: true }
 }
 
+/**
+ * sheet-vocabulary（M1）：SheetName 词表封闭。
+ * ① 词表联合成员 = 预期九名（比对集合相等，缺/多均红）；② 词表成员无 subagentDetail
+ * （死项已删——SubagentSheet 两级推进在组件内不占槽；注释/文案提及合法，不在集合断言面）。
+ */
+function checkSheetVocabulary() {
+  let src
+  try {
+    src = readFileSync(resolve(REPO_ROOT, PATHS.sheetManager), 'utf-8')
+  } catch {
+    return { ok: false, reason: `${PATHS.sheetManager} 不存在` }
+  }
+  const actual = [...src.matchAll(/^\s*\| '([A-Za-z]+)'\s*$/gm)].map((m) => m[1])
+  const missing = SHEET_NAME_EXPECTED.filter((n) => !actual.includes(n))
+  const extra = actual.filter((n) => !SHEET_NAME_EXPECTED.includes(n))
+  if (missing.length > 0 || extra.length > 0) {
+    const parts = []
+    if (missing.length > 0) parts.push(`缺失：${missing.join(', ')}`)
+    if (extra.length > 0) parts.push(`多出：${extra.join(', ')}`)
+    return { ok: false, reason: `SheetName 词表偏离预期九名——${parts.join('；')}` }
+  }
+  return { ok: true }
+}
+
+/**
+ * sheet-manager-named-tests（M2-2）：验收判据的用例名钉住（grep 断言三个测试文件存在
+ * 裁决点名的用例名；改名须同 commit 更新 SHEET_MANAGER_NAMED_CASES 登记）。
+ */
+function checkSheetManagerNamedTests() {
+  for (const [relPath, needles] of SHEET_MANAGER_NAMED_CASES) {
+    const abs = resolve(REPO_ROOT, relPath)
+    if (!existsSync(abs)) return { ok: false, reason: `${relPath} 不存在` }
+    const src = readFileSync(abs, 'utf-8')
+    const missing = needles.filter((n) => !src.includes(n))
+    if (missing.length > 0) {
+      return { ok: false, reason: `${relPath} 缺裁决点用例名：${missing.join(' / ')}` }
+    }
+  }
+  return { ok: true }
+}
+
 // ── 登记：十三检 id 表（实现映射 + 后续枝骨架） ─────────────────────────
 
 const CHECKS = {
   'shared-unchanged': { impl: checkSharedUnchanged },
   'chat-view-deps-frozen': { impl: checkChatViewDepsFrozen },
-  'sheet-vocabulary': { pendingBranch: 'sheet-manager-typed' },
+  'sheet-vocabulary': { impl: checkSheetVocabulary },
   'tool-detail-wiring': { pendingBranch: 'tool-detail-sheet' },
   'tool-output-readonly': { pendingBranch: 'tool-detail-sheet' },
   'sheets-readonly': { pendingBranch: 'diff-review-sheet' },
   'pending-predicate-parity': { pendingBranch: 'pending-entries' },
-  'sheet-manager-named-tests': { pendingBranch: 'sheet-manager-typed' },
+  'sheet-manager-named-tests': { impl: checkSheetManagerNamedTests },
   'tool-detail-status-vocabulary': { pendingBranch: 'tool-detail-sheet' },
   'tool-detail-plain-render': { pendingBranch: 'tool-detail-sheet' },
   'tool-detail-named-tests': { pendingBranch: 'tool-detail-sheet' },
