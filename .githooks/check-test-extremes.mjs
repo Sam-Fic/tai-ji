@@ -230,6 +230,21 @@ function realpathOrSelf(abs) {
   }
 }
 
+// git commit 运行 hook 时注入 GIT_DIR（worktree gitdir）；git 对「GIT_DIR 已设、
+// GIT_WORK_TREE 未设」的裁决是 cwd 即 worktree 顶层——本文件按调用方 cwd 解析仓库的
+// git 子进程（rev-parse/show/diff/grep 的 cwd = 被扫文件目录或仓库根）在该环境下拿到
+// 的「顶层」是调用目录本身，相对 HEAD 基线解析错位（git show 128 → headNewLines
+// 返回 null → 存量形态按保守全红上报，双向扫描的增量语义失效）。git 子进程统一剥离
+// 仓库定位三变量，保留 GIT_INDEX_FILE（--cached 须读到本次提交的真实索引）；各调用
+// cwd 均在仓内，discovery 经 .git 文件解析回同一仓库。
+function repoDiscoveryEnv() {
+  const env = { ...process.env }
+  delete env.GIT_DIR
+  delete env.GIT_WORK_TREE
+  delete env.GIT_COMMON_DIR
+  return env
+}
+
 function gitToplevel(dir) {
   if (toplevelCache.has(dir)) return toplevelCache.get(dir)
   let top = null
@@ -237,6 +252,7 @@ function gitToplevel(dir) {
     top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd: dir,
       encoding: 'utf8',
+      env: repoDiscoveryEnv(),
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim() || null
   } catch {
@@ -267,7 +283,7 @@ function computeHeadNewLines(abs) {
   try {
     // git 统一以仓库根为 cwd：diff 的 pathspec 相对 cwd 解析（相对文件目录会解析错位），
     // HEAD: 路径恒为仓库根相对
-    execFileSync('git', ['show', `HEAD:${relToTop}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    execFileSync('git', ['show', `HEAD:${relToTop}`], { cwd: top, encoding: 'utf8', env: repoDiscoveryEnv(), stdio: ['ignore', 'pipe', 'ignore'] })
   } catch {
     return null
   }
@@ -276,6 +292,7 @@ function computeHeadNewLines(abs) {
     diff = execFileSync('git', ['diff', 'HEAD', '-U0', '--', relToTop], {
       cwd: top,
       encoding: 'utf8',
+      env: repoDiscoveryEnv(),
       maxBuffer: 16 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
     })
@@ -338,7 +355,7 @@ function getAliasTable() {
   if (aliasTableCache) return aliasTableCache
   const table = []
   try {
-    const out = execFileSync('git', ['ls-files'], { cwd: PROJECT_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    const out = execFileSync('git', ['ls-files'], { cwd: PROJECT_ROOT, encoding: 'utf8', env: repoDiscoveryEnv(), maxBuffer: 64 * 1024 * 1024 })
     const configs = out
       .split('\n')
       .filter((f) => /(^|\/)(vite|vitest)\.config\.(ts|mts|mjs|js)$/.test(f))
@@ -518,7 +535,7 @@ function findReferencingTests(helperAbs) {
     // 引用它的测试文件写好未 add 时，tracked-only 检索断掉反向链）；ignore 文件仍排除
     const args = ['grep', '--untracked', '-I', '-l', '-E']
     for (const p of patterns.slice(0, 12)) args.push('-e', p)
-    grepOut = execFileSync('git', args, { cwd: top, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    grepOut = execFileSync('git', args, { cwd: top, encoding: 'utf8', env: repoDiscoveryEnv(), maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
   } catch (e) {
     if (e.status === 1) return [] // git grep 无匹配
     return [] // git 失败 → 反向链不可用（尽力而为）
@@ -649,7 +666,7 @@ function scanIncremental(triggerRel, artifact, report) {
 
 function collectTargets(args) {
   if (args.includes('--all')) {
-    const out = execFileSync('git', ['ls-files'], { cwd: PROJECT_ROOT, encoding: 'utf8' })
+    const out = execFileSync('git', ['ls-files'], { cwd: PROJECT_ROOT, encoding: 'utf8', env: repoDiscoveryEnv() })
     return out.split('\n').filter((f) => TEST_FILE_RE.test(f) && !E2E_PATH_RE.test(f))
   }
   if (args.length > 0) return args
@@ -657,7 +674,7 @@ function collectTargets(args) {
   const out = execFileSync(
     'git',
     ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
-    { cwd: PROJECT_ROOT, encoding: 'utf8' },
+    { cwd: PROJECT_ROOT, encoding: 'utf8', env: repoDiscoveryEnv() },
   )
   return out.split('\n').filter((f) => f.length > 0 && !f.includes('node_modules'))
 }

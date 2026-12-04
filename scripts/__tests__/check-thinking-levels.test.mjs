@@ -4,7 +4,8 @@
  *
  * 组织方式照同辈 check-publish-surface.test.mjs 惯例：纯函数直测 + tmpdir fixture，
  * 不依赖/不修改真实仓库词表文件。CLI 集成用例把检查脚本复制到 tmp mirror 运行：
- * - 权威源（pi-ai dist/types.d.ts）经 node_modules symlink 指向真实实装包——import.meta.resolve
+ * - 权威源（pi-ai dist types；readPiAiDtsText 统一处理 re-export 壳形态）经
+ *   node_modules symlink 指向真实实装包——import.meta.resolve
  *   默认 realpath 解析，脚本向上爬包根的逻辑与真实仓库运行完全同构；
  * - 两个比对面词表（宿主侧 subagent-core THINKING_ORDER + 前端派生源 shared
  *   PI_THINKING_LEVELS）是测试生成的 fixture（成员集从真实权威源动态提取，pi 升级不破测试）：
@@ -23,6 +24,7 @@ import {
   extractModelThinkingLevel,
   extractConstListMembers,
   resolvePiAiRoot,
+  readPiAiDtsText,
 } from '../check-thinking-levels.mjs'
 import { setDiff } from '../lib/guard-report.mjs'
 import { createMirrorRoot, writeFilesAndInstallGuard } from './helpers/guard-mirror.mjs'
@@ -37,7 +39,9 @@ const PI_AI_ROOT = (() => {
   return r.root
 })()
 const REAL_MEMBERS = (() => {
-  const dts = readFileSync(join(PI_AI_ROOT, 'dist', 'types.d.ts'), 'utf-8')
+  // 与 main() 同一条读源路径（readPiAiDtsText：1.8.0 起 types.d.ts 是 re-export 壳，
+  // 跟随 re-export 合并 providers/model-schema.d.ts）——读源形态变化只适配一处。
+  const dts = readPiAiDtsText({ root: PI_AI_ROOT })
   const extracted = extractModelThinkingLevel(dts)
   if (extracted.error) throw new Error(`权威源提取失败：${extracted.error}`)
   return extracted.values
