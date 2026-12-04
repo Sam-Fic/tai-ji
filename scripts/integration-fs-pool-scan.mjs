@@ -3,6 +3,8 @@
  *
  * 生成器（scripts/gen-integration-fs-pool.mjs）与漂移检查器（scripts/check-integration-fs-pool.mjs）
  * 必须引用本模块做实况扫描——两处各扫各的会让登记表与实况口径分叉，漂移检查立刻红灯。
+ * 覆盖率门的「池内轨道」分桶（coverage-gate.py，CLI 入口 `node 本文件 --subjects`）同样
+ * 只消费本模块导出，不在 Python 侧复制 import 解析语义。
  *
  * 入池判据（闭包，dev-0.13.8 测试耗时防劣化设计 §4 第 5 步）：
  *   1. 测试文件本体命中 MARKER（mkdtemp 调用）→ 直接入池；
@@ -25,6 +27,7 @@
  */
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { TEST_FILE_RE } from './test-file-patterns.mjs'
 
 export const MARKER = /mkdtemp(Sync)?\(/
@@ -306,4 +309,76 @@ export function scanFsPool(repoRoot) {
     }
   }
   return { packages, totalFiles, warnings, packageCount: workspacePackages.length }
+}
+
+/**
+ * 池内测试文件的一阶本地 import 全集——覆盖率门「池内轨道」分桶的唯一数据源。
+ *
+ * 消费方：scripts/integration-fs-pool-scan.mjs --subjects（stdout JSON）→ coverage-gate.py。
+ * 成员判定与 scanFsPool 同口径（judgeTestFile）；对每个入池测试用同一 resolveSpecifier
+ * 解析其全部一阶本地 import，得到的仓内文件集合 = 该测试真实驱动的源码面（subjects）。
+ * 覆盖率门据此把「默认档未覆盖但专属测试在池内」的新增行分入池内轨道桶（分类不折算：
+ * 不把池内执行折成默认档覆盖，只退出比率分母并在报告披露；口径裁决 2026-12-04，
+ * 依据 = TEST-STRATEGY「新写测试判据」单测只留 mock 型 + 池 _meta 入池判据机器推导）。
+ *
+ * @returns {{packages: Record<string, Record<string, string[]>>, warnings: string[]}}
+ *   packages[包目录][测试文件包相对路径] = subjects（包相对源码路径，升序去重，不含测试文件）。
+ */
+export function poolSubjects(repoRoot) {
+  const warnings = []
+  const contentCache = new Map()
+  const readText = (abs) => {
+    if (contentCache.has(abs)) return contentCache.get(abs)
+    let text = null
+    try {
+      text = readFileSync(abs, 'utf8')
+    } catch {
+      text = null
+    }
+    contentCache.set(abs, text)
+    return text
+  }
+  const markerCache = new Map()
+  const hasMarker = (abs) => {
+    if (markerCache.has(abs)) return markerCache.get(abs)
+    const text = readText(abs)
+    const hit = text !== null && MARKER.test(text)
+    markerCache.set(abs, hit)
+    return hit
+  }
+
+  const packages = {}
+  for (const { pkgDir, abs: pkgRoot } of collectWorkspacePackages(repoRoot)) {
+    const aliasEntries = buildPackageAliasTable(pkgRoot)
+    const files = []
+    walkTestFiles(pkgRoot, pkgRoot, files)
+    const relOf = (abs) => (abs.startsWith(`${pkgRoot}/`) ? abs.slice(pkgRoot.length + 1) : abs)
+    const ctx = { repoRoot, aliasEntries, readText, hasMarker, relOf, warn: (msg) => warnings.push(`[${pkgDir}] ${msg}`) }
+    for (const f of files) {
+      if (!judgeTestFile(f.abs, ctx).pooled) continue
+      const text = readText(f.abs)
+      if (text === null) continue
+      const subjects = new Set()
+      for (const spec of parseImportSpecifiers(text)) {
+        const { resolved } = resolveSpecifier(spec, f.abs, repoRoot, aliasEntries)
+        if (resolved === null || resolved === f.abs) continue
+        const rel = relOf(resolved)
+        if (TEST_FILE_RE.test(rel.split('/').pop() ?? '')) continue // 测试文件不是「被测面」
+        subjects.add(rel)
+      }
+      if (subjects.size > 0) {
+        ;(packages[pkgDir] ??= {})[f.rel] = [...subjects].sort()
+      }
+    }
+  }
+  return { packages, warnings }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  if (process.argv[2] !== '--subjects') {
+    console.error('用法：node scripts/integration-fs-pool-scan.mjs --subjects [repoRoot]')
+    process.exit(2)
+  }
+  const repoRoot = process.argv[3] ? resolve(process.argv[3]) : process.cwd()
+  process.stdout.write(JSON.stringify(poolSubjects(repoRoot)))
 }
