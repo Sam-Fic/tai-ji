@@ -9,7 +9,7 @@ pi 扩展注册挂点（pi 消费）。行号引用已按 D2 三簇核实定稿�
 ## 命令
 
 runtime RPC 读写面。**取舍：新增专用 RPC，不复用 config.setProvider / config.removeProviderByKind（UI 实际删除通道，ProviderPage.vue:570；config.deleteProvider 为向后兼容并存入口，两入口共享删除前置件）**——理由：既有写侧按
-kind 分流（`config.removeProviderByKind` 的 kind 判别，packages/shared/src/protocol.ts:1329-1330），
+kind 分流（`config.removeProviderByKind` 的 kind 判别， packages/shared/src/protocol.ts:1329-1330），
 catalog/custom 语义（凭据落 auth.json、models.json override）与实例语义（凭据落自有文件、零 pi 文件写入）
 在写策略上正交；塞进既有 handler 会让「实例」成为第三种 kind 混入 catalog 写策略链，handler 膨胀且破坏
 「实例写路径零 pi 文件」的构造保证（design 开关表 R7/R8）。列表查询**不新增**：实例行走既有
@@ -47,16 +47,16 @@ packages/runtime/src/services/provider-instances-service.ts）：create / update
 - 字段上界（超限拒绝、不截断；截断会让凭据静默变成另一个值）：name ≤ 200、apiKey ≤ 4096 字符。
 - 校验失败的回执 = error envelope，code `instance_field_invalid`，message 为具体字段与判定。
 
-明文查看：**复用** `config.revealProviderApiKey` 既有通道（packages/runtime/src/transport/settings-message-handler.ts:188
+明文查看：**复用** `config.revealProviderApiKey` 既有通道（ packages/runtime/src/transport/settings-message-handler.ts:188
 路由 → packages/runtime/src/transport/provider-message-handler.ts:241-252 消费 `resolveProviderApiKeyRaw`），
 不新增第二明文通道——前提 = 凭据 resolver 第三源（provider-instances store，只读消费）接入
-`resolveProviderApiKeyRaw`（源优先级单点 = sources 数组，provider-credential-resolver.ts:255-268）。
+`resolveProviderApiKeyRaw`（源优先级单点 = sources 数组， packages/runtime/src/services/auth/provider-credential-resolver.ts:255-268）。
 **第三源位次定稿：auth.json → instances → models.json（插位次 2）**——pi 实际生效序 = stored（auth.json）
-> 扩展注册 apiKey > models.json apiKey（@pi/dist/core/provider-composer.js:208-210），resolver 四消费形态（reveal /
+> 扩展注册 apiKey > models.json apiKey（ node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js:208-210），resolver 四消费形态（reveal /
 hasProviderCredential / listIds / zcode 凭据）须与 pi 生效序同序才能守住「显示 = 生效」；错序在撞名异常态
 （首实例 id=base id 且 base 为 custom 条目、或手工编辑 R-e）会产生「显示 A、实际用 B」。D2 撤销初稿
 「auth.json → models.json → instances」建议（簇核实 F-1）。实现义务：resolver 头注释 sources 声明段
-同批补第三源登记行（约定落代码单源）。远程可达性裁决沿 ADR-0144（connection-manager.ts:301），实例明文不放宽。
+同批补第三源登记行（约定落代码单源）。远程可达性裁决沿 ADR-0144 的连接管理器判据（connection-manager.ts 的 301 行），实例明文不放宽。
 
 端点解析与凭据同源：`resolveProviderBaseUrl`（消费方 = tts-service 的 MiMo baseUrl 预填，按 Key 带入命中的
 id 取端点）读 provider 定义层——① models.json provider 级网关值 → ② 内置 catalog；实例不参与端点解析
@@ -66,19 +66,19 @@ id 取端点）读 provider 定义层——① models.json provider 级网关值
 导入链挂点（簇核实 C1-6）：provider-importer 冲突跳过集 existingIds = models.json keys（getProviderNames）
 ∪ 实例清单的 id（ConfigService 在 preview 与 apply 两个时点各取一次同一集合）。裁决 = 跳过：撞实例 id 的
 provider 在 preview 标 `duplicate-id`，apply 记 `skipped`（reason `duplicate`，duplicate 语义先例
-provider-importer.ts:382-383），凭据不写 auth.json、定义不写 models.json。为什么不接受撞名：首实例的 id 就是
+ packages/runtime/src/services/migration/provider-importer.ts:382-383），凭据不写 auth.json、定义不写 models.json。为什么不接受撞名：首实例的 id 就是
 base id，导入凭据落 auth.json 后 pi 侧 stored 凭据独占解析，实例文件里的原 key 静默失效而列表仍显示该实例
 已连接（R8「auth.json 无 api_key 实例条目」经导入路径被击穿）。快检之后、凭据落盘之前实例才占用的，由凭据
 写通道的锁内裁决拒绝（`instance_id_occupied`）；导入链按同一语义收口——该条记 `skipped`（reason
 `duplicate`），不记 `failed`，与冲突跳过集的结果一致。
 
-provider 列表下发协议扩展（packages/shared/src/protocol.ts:2692 `config.providers` 帧消费侧扩展点）：
+provider 列表下发协议扩展（ packages/shared/src/protocol.ts:2692 `config.providers` 帧消费侧扩展点）：
 
-- `ProviderKind` 增第四值 `'instance'`（现值 'catalog' | 'custom' | 'aggregation'，packages/shared/src/provider.ts:133）；
+- `ProviderKind` 增第四值 `'instance'`（现值 'catalog' | 'custom' | 'aggregation'， packages/shared/src/provider.ts:133）；
   聚合层（listProviders）标注，renderer 据此收窄操作——与 wave1 DM1 同机制。
 - `ProviderInfo` 增 `instanceOf?: ProviderId`（指向编译期快照内置 id）；前端实例行标识与按 base 分组都吃这个字段
   （无独立「新建实例」入口——创建时 base 占用判定由 runtime 侧三源完成，见 create RPC 行）。
-- 帧级 `corrupted?: boolean` 字段已有先例（models.json 损坏信号，packages/shared/src/protocol.ts:2688-2702，
+- 帧级 `corrupted?: boolean` 字段已有先例（models.json 损坏信号， packages/shared/src/protocol.ts:2688-2702，
   注释锚定「已隔离为 .corrupt-* 副本、提示可找回」）；实例存储损坏**定稿为同帧独立 optional 字段
   `instancesCorrupted?: boolean`，不并入既有标记**——两者用户动作指引不同（corrupted = 隔离可找回；
   instancesCorrupted = 原位保留、提示原位修复，合并会迫使一处语义说谎）；命名与同帧多源损坏限定先例
@@ -101,7 +101,7 @@ provider 列表下发协议扩展（packages/shared/src/protocol.ts:2692 `config
 ## 配置
 
 不新增 settings.json 键。实例默认模型沿用既有 `defaultModel`（settings.json）——前提 = 实例 id 进入
-findValidDefaultModel 有效性判定源（packages/runtime/src/infra/pi/pi-provider-store.ts:530 主函数；
+findValidDefaultModel 有效性判定源（ packages/runtime/src/infra/pi/pi-provider-store.ts:530 主函数；
 :581-593 getDefaultModel auto-fix 写回面；:422 是 adjudicateOverrideDefault 注释行——簇核实 F-1 建议 3 修正），
 接入形态定稿：主函数取 models.providers 判定处（:556）叠加实例模型集查询（实例在册 → 按实例模型集裁定，
 同 catalogOnly 副路径形态），不另起第二 auto-fix 链；否则用户选实例模型为默认会被静默改写进 settings.json
@@ -109,7 +109,7 @@ findValidDefaultModel 有效性判定源（packages/runtime/src/infra/pi/pi-prov
 pickEnabledDefaultModel，实例清单作为候选源注入：启用的兄弟实例进候选、有凭据者优先、被停用的实例不进
 候选），结果写回 settings.json 并随 `config.defaults` 广播；无候选时不改写 settings.json。
 惰性兜底（findValidDefaultModel 末端的凭据优先重选）同规则：被停用实例的 id 不作候选，启用且带凭据的
-兄弟实例作候选。enabledModels 沿用既有 pattern 机制（`<id>/*`，packages/runtime/src/infra/pi/pi-enabled-models.ts:42-49、
+兄弟实例作候选。enabledModels 沿用既有 pattern 机制（`<id>/*`， packages/runtime/src/infra/pi/ packages/runtime/src/infra/pi/pi-enabled-models.ts:42-49、
 pattern 在 :46，上游 F1）。
 
 实例模型集的 runtime 读侧取数单点 = `getBaseVisibleModels(instanceOf)`（packages/runtime/src/services/
@@ -122,7 +122,7 @@ base 模型集，三视图不分叉）。实例自带 `models` override 时整�
 
 位置：`<dataDir>/provider-instances.json`（路径推导走既有 dataDir 动态推导函数，禁硬编码——仓库路径红线；
 具体推导函数落点待 D3 对齐 `packages/shared/src/paths.ts` 惯例）。权限 0600（明文 api key；先例
-auth-storage.ts:27 OWNER_READ_WRITE_MODE，写入 mode + chmod 同施 ：76-77,:88,:96）。读路径发现既存文件对
+ packages/runtime/src/services/auth/auth-storage.ts:27 OWNER_READ_WRITE_MODE，写入 mode + chmod 同施 ：76-77,:88,:96）。读路径发现既存文件对
 同组 / 其他用户开放了权限位（手工创建、备份还原的 0644 等）时收紧到 0600 并出一行告警；收紧失败
 （属主不是当前用户等）只告警不阻断读，告警带路径 + 原因 + 恢复指引。chmod 不报错但权限位不变 = 文件
 系统不认权限位（Windows 上常规文件恒报 0666，访问控制归 ACL，store 自己写出的文件同样收不到 0600）：
@@ -132,7 +132,7 @@ Schema（字段注释写「为什么是这条」）：
 
 ```jsonc
 {
-  "version": 1,                    // 恒写 1、读侧不解读：对齐 extras-store 文件形态先例（provider-extras-store.ts:254-258
+  "version": 1,                    // 恒写 1、读侧不解读：对齐 extras-store 文件形态先例（ packages/runtime/src/services/provider-extras-store.ts:254-258
                                    // 恒写 version:1）；版本化迁移框架已在显式不做表，演进由宽容读策略承载
   "instances": [                   // 数组：实例与 base 平级（G7），顺序即设置页呈现序（不引入排序字段）
     {
@@ -202,7 +202,7 @@ models 非数组视同缺省；类型错不在宽容范围。开头的 UTF-8 BOM
 ## 挂点
 
 pi 扩展挂点（并入 provider-live-sync catalog-bridge 单点，C-ext-32；失败路径全部对齐其 R1-R7 fail-safe 形态，
-catalog-bridge.ts:28-41）：
+ extensions/universal/provider-live-sync/src/catalog-bridge.ts:28-41）：
 
 | 挂点 | 职责边界（含降级行为） |
 |---|---|
@@ -211,7 +211,7 @@ catalog-bridge.ts:28-41）：
 | refreshModels 钩子（pi 注册表 refresh 时由 pi 调用，非轮询） | 附加段实例与 pi 内置后缀实例携带（后缀实例经钩子动态跟随 base 当前可见集，含图像 / 分类器模型）；pi 内置同 id 首实例结构继承 base 定义随 base 刷新，无需自身钩子（K2 采纳 C1-1，D5 补核两路力学，commit 3a28c074f）；pi 注册表刷新时重算模板快照⊕远程元数据合并集（mtime 短路，G8 动态跟随）；不构成新增实例的检测通道（新实例仍走下次会话加载，K1/R11）；读失败返回 undefined 保留当前注入（R7 形态） |
 
 路径推导与 fail-safe：读侧入口判 `TAIJI_AGENT_DATA_DIR`（R1 形态：无该变量 = 原生 pi 用户 → 零文件访问、
-零注册，catalog-bridge.ts:29 同型）；同步读 API（工厂期同步工厂体内约束，catalog-bridge 同款，头注释
+零注册， extensions/universal/provider-live-sync/src/catalog-bridge.ts:29 同型）；同步读 API（工厂期同步工厂体内约束，catalog-bridge 同款，头注释
 「文件读取用同步 API」段）；读前以 lstat 判常规文件——非常规文件（FIFO / 目录 / socket / 设备 / symlink）
 按不可读跳过并记 warn（带路径与形态原因），不进入同步读：FIFO 的同步读会挂起 pi 主线程，会话起不来。
 
@@ -227,17 +227,17 @@ catalog-bridge.ts:28-41）：
    条目 + extras 条目 + enabledModels 与 scopedModels 残留 + defaultModel 重选），pi 内置/快照定义保留
    （簇核实 C3-3/C3-4）；config.deleteProvider 为向后兼容并存入口，与其共享 removeProviderCore +
    cleanAuthCredential + cleanDeleteTail 前置件
-3. extras 清理：provider-extras-store.ts:302 `delete(providerId)`（TaijiProviderStore 唯一写口，
+3. extras 清理： packages/runtime/src/services/provider-extras-store.ts:302 `delete(providerId)`（TaijiProviderStore 唯一写口，
    RMW 锁内——簇核实 F-1 建议 4 定稿）
-4. enabledModels 白名单 pattern `<id>/*` 清理（pi-enabled-models.ts:42-49 形态）
-5. scopedModels 残留清理：extrasStore.cleanScopedModelsResidue（provider-extras-store.ts:341，
+4. enabledModels 白名单 pattern `<id>/*` 清理（ packages/runtime/src/infra/pi/pi-enabled-models.ts:42-49 形态）
+5. scopedModels 残留清理：extrasStore.cleanScopedModelsResidue（ packages/runtime/src/services/provider-extras-store.ts:341，
    removeProviderCore 删除链 shared 前置既有件——簇核实 C1-6② 补条）
 6. defaultModel **显式重选**：删除实例记录后显式跑一次同型重选（先例 = toggleProviderEnabled 的
-   pickEnabledDefaultModel → setDefaultModel，provider-config-helper.ts:1824-1827）并随
+   pickEnabledDefaultModel → setDefaultModel（ packages/runtime/src/services/provider-config-helper.ts:1824-1827））并随
    `config.providerUpdated` / `config.defaults` 广播——惰性 auto-fix 只在下次读默认模型时发生，
    期间广播仍携带已删实例的默认，违反 T4「删除后即时更新」（簇核实 F-1 建议 5 定稿）
-7. zcode 镜像重同步（按 id 1:1 移除，开放点 5 已裁决：包含实例；zcode-provider-sync.ts:134 豁免先例形态）
-8. 广播 `config.providerUpdated`（protocol.ts:1877 帧族）→ 前端列表即时更新
+7. zcode 镜像重同步（按 id 1:1 移除，开放点 5 已裁决：包含实例；豁免先例形态 packages/runtime/src/services/zcode-provider-sync.ts:134）
+8. 广播 `config.providerUpdated`（帧族登记 packages/shared/src/protocol.ts:1950、载荷 3782）→ 前端列表即时更新
 
 删除在途：步骤 1 到链尾之间有多个 await 窗口，其间被删 id 登记为「删除在途」——这段时间到达的同 base
 创建把它视为已占用、顺延到下一序号；清理步（2–5）按被删的 id 寻址，不会清掉新实例的白名单 pattern 与
@@ -259,7 +259,7 @@ provider 列表（步骤 7、8 在 RPC handler 层，启动期由组合根补做
 再试，runtime 日志告警带实例 id 与原因。登记指向的 id 现为现存实例（中断后有人手工写回同 id）时不自动
 续删，留待该实例被显式删除时整链一并了结。
 
-模型注册侧撤销：unregisterProvider 同步生效（上游 F3，@pi/dist/core/model-runtime.js:675-681）——pi 侧无文件残留可清，
+模型注册侧撤销：unregisterProvider 同步生效（上游 F3 的撤销同步 node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js:675-681）——pi 侧无文件残留可清，
 实例删除的 pi 面收敛 = 下次会话加载不再注册（运行中 session 至下次加载，R11 快照语义）。
 
 ## 编号对照
