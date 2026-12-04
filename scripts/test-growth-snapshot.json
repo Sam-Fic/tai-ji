@@ -9,7 +9,16 @@
       "extensions/shared/file-lock"
     ],
     "loadBand": 15,
-    "calibratedAt": "2026-12-03"
+    "calibratedAt": "2026-12-03",
+    "updates": [
+      {
+        "date": "2026-12-04",
+        "reason": "2026-12-04 用户裁决接受校准：file-lock 按增量覆盖率义务新增默认档测试，收集集合与快照 _meta.skipPkgs（校准期零收集）漂移；skipPkgs 随测试集合演化更新，非基线放宽",
+        "keys": [
+          "extensions/shared/file-lock"
+        ]
+      }
+    ]
   },
   "packages": {
     "apps/electron": {
@@ -4855,6 +4864,22 @@
         "range": 5.564
       },
       "measuredAt": "2026-12-03T14:38:23.390Z"
+    },
+    "extensions/shared/file-lock": {
+      "files": 1,
+      "fileSeconds": {
+        "src/__tests__/lock-core-mock.test.ts": {
+          "median": 0.007,
+          "range": 0
+        }
+      },
+      "suiteSeconds": 0.007,
+      "suiteRange": 0,
+      "wallSeconds": {
+        "median": 0.677,
+        "range": 0
+      },
+      "measuredAt": "2026-12-04T08:20:50.282Z"
     }
   }
 }
