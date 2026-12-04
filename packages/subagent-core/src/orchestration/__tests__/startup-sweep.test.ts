@@ -364,7 +364,8 @@ describe("startupSweep 枚举换源三形态（[D16⑥] 检查点 8）", () => {
 //   - 命中处置 = 失联轮收条补写（interrupted-by-restart + swept 附注）+ manifest
 //     快照刷新（executionStatus=idle + 收编停因——占用判据与计数摘除）；
 //   - pending 结清 lost 的发射位 = session reattach 侧对账 sweep（runtime 进程无
-//     appendEntry 通道）——判据事实位断言在 sweep-binding.test.ts（u3 同批）。
+//     appendEntry 通道）——判据事实位断言在 logger-quiet-suite.test.ts 的 sweep-binding
+//     来源节（u3 同批）。
 describe("startupSweep 合并清点 record 半边（subagent-observability §3.3.4）", () => {
   let agentRoot: string;
   let log: SweepLogChannel;
