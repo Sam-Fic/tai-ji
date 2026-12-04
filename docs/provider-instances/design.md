@@ -135,6 +135,7 @@ api.md 回引。
 - `packages/extension-protocol/src/` 跨进程路径公式 SSOT 所在包（provider-store-paths.ts，第一批 872067b64 交付）
 - `extension-dependencies.json` 扩展依赖登记（第一批变更）
 - `pnpm-lock.yaml` 第一批扩展依赖声明的 lock 跟随
+- `eslint.config.mjs` 根级 lint 规则提额登记：wave-7 config-helper 超行拆分后的 max-lines 上限登记落点（cbced2111 起），交付伴生的工具面登记，不承载产品语义
 
 禁改路径：
 
