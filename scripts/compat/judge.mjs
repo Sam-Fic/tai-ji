@@ -269,9 +269,14 @@ async function main() {
           let changed = []
           try { changed = await changedSchemaPaths(base) } catch { changed = [] }
           if (changed.length > 0) {
-            try { result = await judge(base, 'HEAD') } catch (error) {
-              // 对照判定失败只降级为不输出对照结论，PR 门禁的强制面（面扫描）已经通过。
-              if (!(error instanceof CompatError)) throw error
+            // PR 门禁必须保留 undecidable / no-schema 的红：吞掉它们等于把「判定器不能判」
+            // 降级成放行（U12 / P3：最终 PR 合并前必须拦截未定档）。base 侧不可解析才降级
+            // 为不输出对照结论，判定器自身的 exit 3 一律透传。
+            try {
+              result = await judge(base, 'HEAD')
+            } catch (error) {
+              if (error instanceof CompatError && error.code !== 'COMPAT_SCHEMA_UNLOADABLE') throw error
+              result = { status: 'faces-ok', changedSchemaFiles: changed.length, comparisonSkipped: error.code }
             }
           }
           result ??= { status: 'faces-ok', changedSchemaFiles: changed.length }
