@@ -1,17 +1,24 @@
 /**
- * 配置热重读集成测试（RL4 / 验收 A4；T3 定名 aggregation-hot-reload.test）。
+ * hot-reload-quota-bundle.test.ts —— provider-aggregation 集成池合并产物（integration-merge
+ * batch-small-b）。
  *
- * 覆盖断言（impl-plan A4 行）：mtime 重注册幂等（编辑替换）/ 求值前重读不新增注册
- * （新 id 忽略，D1 ③）/ 删除 = 保持注册 + 闭包显式失败（D9/AS22）/ 损坏隔离呈报 +
- * 扩展保持旧注册 / 停用与文件消失的闭包失败态 / 同 id 重建恢复链 / session_start
- * 对账（新增 id 补注册 + contextWindow 元数据补齐）/ 零配置零注册 / route 闭包端到端
- * （物理模型解析 + D7 档位映射 + D6 修订 retry 透传与终局 failover）/ 链内失败计数
- * （failures）删除态与 session 维度收口（残留计数不把 fail-fast 误判预算用尽）。
+ * 共同被测业务模块：providers.json 配置文件的 watched 行为两半边——热重读/删除/停用/损坏
+ * 隔离与 route 闭包端到端（index.ts 主图）+ quota-cache.json 种子消费接线（quota-cache-reader）。
+ * 两文件 mock 并集为零 vi.mock（仅 vi.spyOn logger + mock pi/ctx 夹具）、时钟逐字同构
+ * （同款 NOW fake timers 锚 + T1/T2/T3 mtime 序列）、mkdtemp 同前缀——helper 取 hot-reload 段
+ * 为共享底座，quota 段仅保留其独有 helper（writeQuotaCache / quotaRouteRequest /
+ * quotaRouteVia / setup，routeRequest→quotaRouteRequest、routeVia→quotaRouteVia 重命名，
+ * 两段 route 请求目标路由 id 不同：route-a vs quota-route）。顶层正文按来源文件 describe
+ * 纯前缀分节，it 层名零改动；两段原文件级 beforeEach/afterEach（mkdtemp + fake timers）
+ * 合并为单一文件级钩子，每用例终态与原各文件独立运行逐项一致。
  *
  * 形态（TEST-STRATEGY 三档判据）：真实 fs 限 os.tmpdir() 白名单内 mkdtemp 自建自删；
- * 确定性同步化——mtime 用 utimesSync 显式错开（不依赖真实时钟精度，判据 i 类处置），
- * 求值墙钟用 fake timers 固定（时间注入）；pi 侧用 mock（无真子进程）。全同步无等待
- * 窗口，高负载下耗时与单测常态一致。
+ * 确定性同步化——mtime 用 utimesSync 显式错开（不依赖真实时钟精度），求值墙钟用 fake
+ * timers 固定；pi 侧用 mock（无真子进程）。全同步无等待窗口。
+ *
+ * 来源：
+ *   - src/__tests__/aggregation-hot-reload.test.ts（33 用例，skip 0）
+ *   - src/__tests__/quota-wiring.test.ts（8 用例，skip 0）
  */
 
 import { mkdtempSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -22,13 +29,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext, ExtensionVirtualModel, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { AGGREGATION_PROVIDER_ID, type AggregationTimeWindowTable } from "@taiji/shared";
+import { AGGREGATION_PROVIDER_ID, AGGREGATION_QUOTA_FRESHNESS_MS, type AggregationTimeWindowTable } from "@taiji/shared";
 
 import providerAggregationFactory from "../index.ts";
 
 // ── fixture ──────────────────────────────────────────────────────────────────
 
-/** 固定求值墙钟：2026-11-02（周一）10:00 本地时间。 */
+/** 固定求值墙钟：2026-11-02（周一）10:00 本地时间（两来源同值，fake timers 锚点）。 */
 const NOW = new Date(2026, 10, 2, 10, 0, 0)
 
 /** 显式错开的 mtime 序列（确定性驱动 mtime 门，不依赖真实时钟精度）。 */
@@ -117,10 +124,12 @@ function routeRequest(overrides?: Partial<ModelRouteRequest>): ModelRouteRequest
 
 let tmpDir: string
 let configPath: string
+let quotaCachePath: string
 
 beforeEach(() => {
-	tmpDir = mkdtempSync(join(tmpdir(), "provider-aggregation-test-"))
+	tmpDir = mkdtempSync(join(tmpdir(), "provider-aggregation-bundle-"))
 	configPath = join(tmpDir, "providers.json")
+	quotaCachePath = join(tmpDir, "quota-cache.json")
 	vi.useFakeTimers({ now: NOW })
 })
 
@@ -156,6 +165,8 @@ function routeVia(registered: Map<string, ExtensionVirtualModel>, routeId: strin
 	if (result instanceof Promise) throw new Error("route closure must be synchronous for this fixture")
 	return { modelId: result.model.id, thinkingLevel: result.thinkingLevel, state: result.state }
 }
+
+// ======== 来源：aggregation-hot-reload.test.ts ========
 
 // ── 工厂期注册与 session_start 对账 ──────────────────────────────────────────
 
@@ -751,3 +762,138 @@ describe("链内失败计数（failures）删除态与 session 维度收口", ()
 function findSpyCalls(ctx: ExtensionContext): Array<[string, string]> {
 	return (ctx.modelRegistry.find as ReturnType<typeof vi.fn>).mock.calls as Array<[string, string]>
 }
+
+// ======== 来源：quota-wiring.test.ts ========
+
+const PROVIDER = "zhipu"
+
+const ROUTE = {
+	id: "quota-route",
+	name: "Quota Route",
+	modelId: "quota-route",
+	enabled: true,
+	mode: "advanced",
+	members: [
+		{ id: "ep-a", providerId: PROVIDER, modelId: "glm", type: "quota", quota: { thresholdPercent: 80 } },
+		{ id: "ep-b", providerId: "opencode-go", modelId: "zai-glm", type: "none" },
+	],
+	specials: [],
+} as const
+
+/** quota-cache.json 种子形态（与 runtime QuotaCache 磁盘形态一致——quota-cache-reader.ts 镜像）。 */
+function quotaSeed(percent: number, lastFetchAt: number, resetSecs: Array<number | null> = [null, null, null]): string {
+	return JSON.stringify({
+		providers: {
+			[PROVIDER]: {
+				data: { label: "seed", wins: resetSecs.map(resetSec => ({ pct: percent, resetSec })) },
+				lastFetchAt,
+			},
+		},
+	})
+}
+
+function writeQuotaCache(content: string, mtimeMs: number): void {
+	writeFileSync(quotaCachePath, content, "utf8")
+	utimesSync(quotaCachePath, new Date(mtimeMs), new Date(mtimeMs))
+}
+
+/** 求值 route 闭包（命中端点的物理模型 id）。 */
+function quotaRouteVia(registered: Map<string, ExtensionVirtualModel>, ctx: ExtensionContext): string {
+	const definition = registered.get(`${AGGREGATION_PROVIDER_ID}/${ROUTE.id}`)
+	expect(definition).toBeDefined()
+	const result = definition?.route(quotaRouteRequest(), ctx)
+	if (result instanceof Promise) throw new Error("route closure must be synchronous for this fixture")
+	return result.model.id
+}
+
+/** quota 段 route 请求（目标路由 = ROUTE.id；与 hot-reload 段 routeRequest 的默认 route-a 不同）。 */
+function quotaRouteRequest(): ModelRouteRequest {
+	return {
+		model: { provider: AGGREGATION_PROVIDER_ID, id: ROUTE.id } as unknown as Model,
+		thinkingLevel: "off",
+		reason: "user",
+		messages: [],
+	}
+}
+
+/** 装配扩展（config routes + quotaCachePath 注入）。 */
+function setup(): Map<string, ExtensionVirtualModel> {
+	writeConfig([ROUTE], T1)
+	const { pi, registered } = createMockPi()
+	providerAggregationFactory(pi, { configPath, quotaCachePath })
+	return registered
+}
+
+// ── 接线断言 ─────────────────────────────────────────────────────────────────
+
+describe("额度快照接线（D3/SC5 M2）", () => {
+	it("新鲜种子（pct=20 即剩余 80）+ 阈值 80 → 剩余换算 ≥ threshold 判满足，命中额度端点（矩阵行 4）", () => {
+		const registered = setup()
+		writeQuotaCache(quotaSeed(20, NOW.getTime() - 1_000), T1)
+		expect(quotaRouteVia(registered, createMockCtx())).toBe("glm")
+	})
+
+	it("剩余 80 < 阈值 100 → 额度端点落选切换兜底端点（矩阵行 5，V3 恒耗尽技巧单测半边）", () => {
+		const registered = setup()
+		writeQuotaCache(quotaSeed(20, NOW.getTime() - 1_000), T1)
+		const ctx = createMockCtx()
+		expect(quotaRouteVia(registered, ctx)).toBe("glm")
+		// 编辑阈值 100（mtime 错开）：下一请求按新定义求值 → 剩余 80 < 100 落选 → 兜底 ep-b
+		writeConfig([{ ...ROUTE, members: [{ id: "ep-a", providerId: PROVIDER, modelId: "glm", type: "quota", quota: { thresholdPercent: 100 } }, { id: "ep-b", providerId: "opencode-go", modelId: "zai-glm", type: "none" }] }], T2)
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+	})
+
+	it("数据不新鲜（超 AGGREGATION_QUOTA_FRESHNESS_MS）→ 快照不含该 provider → fail-open 命中（矩阵行 6）", () => {
+		const registered = setup()
+		writeQuotaCache(quotaSeed(90, NOW.getTime() - AGGREGATION_QUOTA_FRESHNESS_MS - 1), T1)
+		// 已用 90 → 剩余 10 < 阈值 80（若数据新鲜会落选），但数据过期判未知 → 该端点不因额度落选
+		expect(quotaRouteVia(registered, createMockCtx())).toBe("glm")
+	})
+
+	it("resetSec 跨窗（重置点已过）→ 快照判未知 → fail-open 命中（RL3 联合判定）", () => {
+		const registered = setup()
+		// lastFetchAt 60s 前（仍在 600s 新鲜窗内），resetSec=30 → 重置点（取数后 30s）已过
+		// → 快照描述已结束周期的余量 → 判未知（pct=90 若新鲜会按剩余 10 < 80 落选）
+		writeQuotaCache(quotaSeed(90, NOW.getTime() - 60_000, [30, null, null]), T1)
+		expect(quotaRouteVia(registered, createMockCtx())).toBe("glm")
+	})
+
+	it("文件缺失 → 快照空 → fail-open 命中（fail-open 语义保持）", () => {
+		const registered = setup()
+		expect(quotaRouteVia(registered, createMockCtx())).toBe("glm")
+	})
+
+	it("文件损坏（非 JSON）→ 快照空 fail-open + warn 呈报一次（签名消费不重复报）", () => {
+		const registered = setup()
+		const warnSpy = vi.spyOn(getLogger("provider-aggregation"), "warn")
+		writeQuotaCache("this is not json {", T1)
+		const ctx = createMockCtx()
+		expect(quotaRouteVia(registered, ctx)).toBe("glm")
+		expect(quotaRouteVia(registered, ctx)).toBe("glm")
+		const quotaWarns = warnSpy.mock.calls.filter(([msg]) => String(msg).includes("quota cache"))
+		expect(quotaWarns).toHaveLength(1)
+	})
+
+	it("mtime 门：内容变而 mtime 未变 → 不重读，上一快照继续生效（SI3 信号与目标同源）", () => {
+		const registered = setup()
+		writeQuotaCache(quotaSeed(20, NOW.getTime() - 1_000), T1)
+		const ctx = createMockCtx()
+		expect(quotaRouteVia(registered, ctx)).toBe("glm")
+		// 覆写内容（pct 90 即剩余 10，若重读会落选）但 mtime 拨回 T1——写侧原子写必然更新
+		// mtime，此形态只在测试里构造：门未触发 = 不重读 = 快照仍是 pct 20 → 继续命中 ep-a。
+		writeQuotaCache(quotaSeed(90, NOW.getTime() - 1_000), T1)
+		expect(quotaRouteVia(registered, ctx)).toBe("glm")
+		// mtime 真变化（T3）→ 重读 pct 90（剩余 10 < 80）→ 落选切兜底
+		writeQuotaCache(quotaSeed(90, NOW.getTime() - 1_000), T3)
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+	})
+
+	it("pct 非有限数值（null = 无限/未订阅）→ 不投影 = 未知 fail-open 命中", () => {
+		const registered = setup()
+		writeFileSync(quotaCachePath, JSON.stringify({
+			providers: { [PROVIDER]: { data: { label: "seed", wins: [{ pct: null, resetSec: null }] }, lastFetchAt: NOW.getTime() - 1_000 } },
+		}), "utf8")
+		utimesSync(quotaCachePath, new Date(T1), new Date(T1))
+		expect(quotaRouteVia(registered, createMockCtx())).toBe("glm")
+	})
+})

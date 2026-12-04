@@ -35,8 +35,7 @@ import { guardProjectSetup, taijiTestConfig } from "../../../test-guard/factory.
  *   成员须同 commit 更新 e2e-map.json 与 docs/TEST-STRATEGY.md「集成测试门控约定」。
  */
 const INTEGRATION_TESTS = [
-	"src/__tests__/file-lock.test.ts",
-	"src/__tests__/lock-core.test.ts",
+	"src/__tests__/lock-protocol-bundle.test.ts",
 ] as const;
 
 export default taijiTestConfig({

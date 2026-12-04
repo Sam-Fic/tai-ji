@@ -1,8 +1,18 @@
 /**
- * WT1-WT5/WT7: 配置加载/保存/mtime 缓存测试（委托 llm-shared 泛型 config）
+ * config-extension-bundle.test.ts —— permission 集成池合并产物（integration-merge
+ * batch-small-b）。
  *
- * 用真实 fs + 临时目录（os.tmpdir + 随机子目录），PI_CODING_AGENT_DIR 指向临时目录隔离，
- * 配置文件路径 = <temp>/config/permission-ext-config.json（llm-shared getConfigPath 推导）。
+ * 共同被测业务模块：权限扩展的 config 加载/保存/mtime 缓存（config.ts，委托 llm-shared
+ * 泛型 config）+ 扩展入口接线（index.ts 工厂）。两段共用同一 PI_CODING_AGENT_DIR 临时目录
+ * 夹具形态，合并为单一 beforeEach/afterEach（每用例终态与原各文件独立运行逐项一致：
+ * mkdtemp 新目录 + env 指向 + config/ 子目录预建 + clearConfigCache + 用后恢复原 env 值）。
+ * mock 相容：config 段的 @zhushanwen/pi-extension-logger mock 保持文件级——extension 段经
+ * index.ts 的 logger.warn 消费面同样落 mock（该段无 logger 断言，行为不变）。顶层正文按
+ * 来源文件 describe 纯前缀分节，it 层名零改动。
+ *
+ * 来源：
+ *   - src/__tests__/config.test.ts（18 用例，skip 0）
+ *   - src/__tests__/extension.test.ts（5 用例，skip 0）
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,11 +37,17 @@ import {
 	saveConfig,
 } from "../config.js";
 
+// Mock Pi SDK 模块（extension.ts import 的 @earendil-works/pi-coding-agent 类型在 node_modules 有完整定义，
+// 这里 import 工厂函数，用 mock pi 调用它）
+import permissionExtension from "../index.js";
+
 let tempDir: string;
 let configPath: string;
+let originalAgentDirEnv: string | undefined;
 
 beforeEach(() => {
-	tempDir = mkdtempSync(join(tmpdir(), "pi-perm-test-"));
+	tempDir = mkdtempSync(join(tmpdir(), "pi-perm-bundle-"));
+	originalAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = tempDir;
 	mkdirSync(join(tempDir, "config"), { recursive: true });
 	configPath = join(tempDir, "config", "permission-ext-config.json");
@@ -39,10 +55,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	delete process.env.PI_CODING_AGENT_DIR;
+	if (originalAgentDirEnv === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDirEnv;
 	rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 	clearConfigCache();
 });
+
+// ======== 来源：config.test.ts ========
 
 describe("WT1: 默认配置生成（首次无配置文件）", () => {
 	it("文件不存在时创建默认配置并返回", () => {
@@ -295,5 +314,167 @@ describe("[MIGRATION] legacy config 降级告警（ensureConfigFile 兜底）", 
 		expect(loggerMock.warn).not.toHaveBeenCalledWith(
 			expect.stringContaining("Legacy config detected"),
 		);
+	});
+});
+
+// ======== 来源：extension.test.ts ========
+
+/** 最小 mock：只记录 registerCommand 和 on 调用 */
+interface MockPi {
+	registerCommand: (name: string, options: unknown) => void;
+	on: (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => void;
+}
+
+interface RecordedCall { // oe-exempt:20261105:test:测试夹具单实现接口（fake harness 形态，Rule of Three 不适用）
+	name: string;
+	options: unknown;
+}
+
+function createMockPi(): {
+	pi: MockPi;
+	registerCommandCalls: RecordedCall[];
+	eventHandlers: Map<string, Array<(event?: unknown, ctx?: unknown) => unknown>>;
+} {
+	const registerCommandCalls: RecordedCall[] = [];
+	const eventHandlers = new Map<string, Array<(event?: unknown, ctx?: unknown) => unknown>>();
+
+	const pi: MockPi = {
+		registerCommand(name: string, options: unknown) {
+			registerCommandCalls.push({ name, options });
+		},
+		on(event: string, handler: (event?: unknown, ctx?: unknown) => unknown) {
+			if (!eventHandlers.has(event)) {
+				eventHandlers.set(event, []);
+			}
+			eventHandlers.get(event)!.push(handler);
+		},
+	};
+
+	return { pi, registerCommandCalls, eventHandlers };
+}
+
+/** 提取 handler options 的类型（运行时 duck typing） */
+interface CommandOptions {
+	description: string;
+	handler: (args: string, ctx: { ui: { notify: (message: string, level: string) => void } }) => void;
+}
+
+describe("WT8: 扩展入口注册", () => {
+	it("permissionExtension(pi) 注册 /permission 命令和事件处理器", () => {
+		const { pi, registerCommandCalls, eventHandlers } = createMockPi();
+
+		// 不应 throw
+		expect(() => permissionExtension(pi)).not.toThrow();
+
+		// 注册了 permission 命令
+		const permCommand = registerCommandCalls.find((c) => c.name === "permission");
+		expect(permCommand).toBeDefined();
+		const opts = permCommand!.options as CommandOptions;
+		expect(opts.description).toBeTruthy();
+		expect(typeof opts.handler).toBe("function");
+
+		// 注册了 session_start 事件
+		expect(eventHandlers.has("session_start")).toBe(true);
+
+		// 注册了 tool_call 事件（W1 占位）
+		expect(eventHandlers.has("tool_call")).toBe(true);
+
+		// W1 不注册 statusline（ctx.ui.setFooter 的 TUI Component 推到 W6）
+		expect(eventHandlers.has("statusline")).toBe(false);
+	});
+
+	it("permission 命令 handler 调用时返回状态消息（无参数）", () => {
+		const { pi, registerCommandCalls } = createMockPi();
+		permissionExtension(pi);
+
+		const permCommand = registerCommandCalls.find((c) => c.name === "permission");
+		const opts = permCommand!.options as CommandOptions;
+		const notifyCalls: Array<{ message: string; level: string }> = [];
+		const mockCtx = {
+			ui: {
+				notify(message: string, level: string) {
+					notifyCalls.push({ message, level });
+				},
+			},
+		};
+
+		opts.handler("", mockCtx);
+
+		expect(notifyCalls).toHaveLength(1);
+		expect(notifyCalls[0].message).toContain("Current mode");
+		expect(notifyCalls[0].message).toContain("yolo"); // 默认模式
+		expect(notifyCalls[0].level).toBe("info");
+	});
+
+	it("permission 命令切换模式后 handler 显示新模式", () => {
+		const { pi, registerCommandCalls } = createMockPi();
+		permissionExtension(pi);
+
+		const permCommand = registerCommandCalls.find((c) => c.name === "permission");
+		const opts = permCommand!.options as CommandOptions;
+		const notifyCalls: Array<{ message: string; level: string }> = [];
+		const mockCtx = {
+			ui: {
+				notify(message: string, level: string) {
+					notifyCalls.push({ message, level });
+				},
+			},
+		};
+
+		// 切换到 strict（会触发 saveConfig，但 saveConfig 写真实路径，这里用临时配置）
+		// 用 /permission status 避免写文件
+		opts.handler("status", mockCtx);
+		expect(notifyCalls[0].message).toContain("mode:");
+	});
+});
+
+describe("WT9: tool_call handler（W5 三层管道接入）", () => {
+	it("tool_call handler 存在且返回 Promise（不 throw）", () => {
+		const { pi, eventHandlers } = createMockPi();
+		permissionExtension(pi);
+
+		const toolCallHandlers = eventHandlers.get("tool_call")!;
+		expect(toolCallHandlers.length).toBe(1);
+
+		// 调用 handler 应该不 throw，且返回 Promise（W5 handler 是 async）
+		const result = toolCallHandlers[0](
+			{ toolName: "bash", input: { command: "rm -rf /" } },
+			{ mode: "yolo", cwd: "/tmp", ui: { notify() {}, select() { return Promise.resolve(undefined); }, custom() { return Promise.resolve(undefined); } } },
+		);
+		expect(result).toBeInstanceOf(Promise);
+	});
+
+	it("对被规则放行的工具调用返回 undefined（不 block）", async () => {
+		const { pi, eventHandlers } = createMockPi();
+		permissionExtension(pi);
+
+		const handler = eventHandlers.get("tool_call")![0] as (
+			event: unknown,
+			ctx: unknown,
+		) => Promise<unknown>;
+
+		// 注：handler 实际读取磁盘上的 config/permission-ext-config.json（无法从测试注入 config）。
+		// 默认 user config 含 allow 规则 `python *`（user-1），故 `python script.py` 命中 allow → resolve undefined。
+		// 此前测试断言「yolo 放行任意命令（含 git push --force）」依赖磁盘 config.mode==='yolo'，
+		// 但 config 已改为 auto 且 bd-005 危险规则即使 yolo 之外的模式会拦截 force push。
+		// 这里改为断言「命中 allow 规则的命令被放行」，验证 handler 放行路径稳定可重现。
+		const mockCtx = {
+			mode: "yolo" as const,
+			cwd: "/tmp",
+			ui: {
+				notify() {},
+				select() {
+					return Promise.resolve(undefined);
+				},
+				custom() {
+					return Promise.resolve(undefined);
+				},
+			},
+		};
+
+		// 命中 user-1 allow 规则（pattern: "python *"）→ 放行
+		await expect(
+			handler({ toolName: "bash", input: { command: "python script.py" } }, mockCtx),
+		).resolves.toBeUndefined();
 	});
 });

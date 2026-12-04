@@ -172,7 +172,7 @@ async function handleContinuation(
 	// pending 检查：有活跃 background subagent/workflow 时不发 continuation。
 	// [W4 读侧过滤①消费口] 传当前 session 基准：fork 继承的父级注册残留不进差集
 	// （检查不幻 defer）；设计 D4「读侧过滤一刀」在本消费口的落地（W6 探针实测
-	// registry-fork-filter.test.ts 证不传则虚增，A9② 验收标准）。
+	// logger-quiet-suite.test.ts 的 registry-fork-filter 来源节证不传则虚增，A9② 验收标准）。
 	const pendingOps = countActiveFromEntries(entries, {
 		currentSessionId: ctx.sessionManager.getSessionId(),
 	});
