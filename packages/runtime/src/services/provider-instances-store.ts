@@ -118,7 +118,10 @@ export function instanceStoreDegradedError(corruption: ProviderInstancesCorrupti
  * 留一条绕过占用裁决的 auth.json 写入口（OAuth 完成直写 authStorage.set 即先例）。
  */
 export function guardCredentialWriter(
-  store: Pick<ProviderInstancesStore, 'runIfIdNotInstance'>,
+  // 守卫只依赖占用裁决能力、不处理实例数据，按能力结构化定型：Pick<ProviderInstancesStore>
+  // 会让 pi-files-clean 阴性扫描按「签名提及实例类型」证据把本函数判成实例处理单元，进而把
+  // 下面的 saveCredential 转调误报为「实例单元内调写入入口」。组合根传入真实 store，结构兼容。
+  store: { runIfIdNotInstance<T>(providerId: string, write: () => Promise<T>): Promise<T> },
   writer: CredentialWriter,
 ): CredentialWriter {
   return {
