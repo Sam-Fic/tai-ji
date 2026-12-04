@@ -92,6 +92,11 @@ const EXEMPT = {
   // 断言目标是 readRegistry 立即抛错不挂起（修复前的缺陷形态正是挂起）；挂集成门控会让
   // 该防线本地不跑、mutation 自检失效，故登记。
   'packages/extension-protocol/src/integration-fs-bundle.test.ts': 'X1 豁免：mkfifo 置换攻击形态是被测物本身（C05-F1），spawnSync 毫秒级确定性返回无等待窗口',
+  // --budgets 对账模式（E2E-PIPE-35 同族）：execFileSync(node, [check-slow-tests.mjs, ...]) 的
+  // 断言目标 = 检查器 CLI 自身的退出码三态与 --json 输出契约——被测物就是这次子进程调用的
+  // 结果，node 冷启动毫秒级、fixture 全在 tmpdir，零外部依赖零等待窗口；挂集成门控会让
+  // workflow 消费方的契约回归脱离默认档防线。
+  'scripts/__tests__/check-slow-tests.test.mjs': 'X1 豁免：execFileSync 调 check-slow-tests.mjs 自身，CLI 退出码与 --json 契约是被测物（E2E-PIPE-35 同族），毫秒级确定性零等待',
   // —— X2（+X3）coverage 全量档负载 accommodation：确定性重型用例，默认预算校准从未覆盖它们 ——
   // tts-page 两例（全控件交互回路 ~15 次 select/toggle + 词典行编辑）零等待全确定，耗时全在
   // 真实组件机制（reka-ui 弹层 + 整页表单重渲染）：无负载实测 3.3s/2.5s，coverage 档
