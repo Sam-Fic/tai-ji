@@ -4311,7 +4311,9 @@ describe('sanitizeInvalidProviders', () => {
     const models = repaired.models as Array<{ id: string; baseUrl?: string }>
     expect(models.length).toBeGreaterThan(0)
     expect(models[0].id).toBe('claude-fable-5')
-    expect(models[0].baseUrl).toBe('https://opencode.ai/zen')
+    // 断言值随 builtin-providers.json 快照同源维护（生成器 = 上游 pi-ai catalog 数据；
+    // 断言意图 = 合并后的模型级 baseUrl 来自 catalog，具体值以当前快照为准）
+    expect(models[0].baseUrl).toBe('https://opencode.ai/inference/anthropic')
     // 修复后不再无效（pi 0.84.1 组合层可通过）
     expect(isInvalidProvider(repaired as PiProviderConfig)).toBe(false)
     // 幂等：第二次调用不再修复/删除（修复结果已是合法条目）
