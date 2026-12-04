@@ -284,8 +284,8 @@ holder 的 stdio：stdin = 生命线（main 持写端；holder 挂 data 监听�
 - extensions/shared/
 - extensions/universal/
 - extensions/taiji/
-- apps/electron/main/update 目录
-- apps/electron/main/holder 目录
+- apps/electron/main/update/
+- apps/electron/main/holder/
 - apps/electron/main/supervisor/
 - apps/electron/main/main.ts
 - apps/electron/main/interfaces.ts
