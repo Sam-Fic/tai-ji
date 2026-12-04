@@ -47,6 +47,7 @@ import {
 	getActiveTasks,
 	getTask,
 	markKillingIntent,
+	registerSpawnedTask,
 } from "../background/task-store.ts";
 import type { BackgroundTask } from "../background/types.ts";
 
@@ -156,6 +157,16 @@ function finalizedTask(overrides: Partial<BackgroundTask> = {}): BackgroundTask 
 		tailSummary: "Tests: 42 passed",
 		...overrides,
 	};
+}
+
+/**
+ * 把终态条目登记进单例表并返回（处置事实写在单例表条目上——冷造条目不入表时
+ * markResultSettled 返回 undefined，测试就测不到写入点）。
+ */
+function registerFinalizedEntry(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
+	const task = finalizedTask(overrides);
+	registerSpawnedTask(task);
+	return task;
 }
 
 /** port 注入消息（host.sendMessage 首参——deliveryId 追加断言入口）。 */
@@ -408,6 +419,78 @@ describe("exit-edge notification via delivery port (⑧⑨, unified-delivery wav
 			"background task notify retry skipped: delivery port absent on re-acquire; recovered by reconcile fallback",
 			{ detail: { taskId: "bt-1700000000-test01" } },
 		);
+	});
+});
+
+describe("delivery fact on completion notification (N1: delivered == collected)", () => {
+	it("port.accepted: the delivered notification settles the result face (gate leg clears)", () => {
+		const host = attachPort();
+		const task = registerFinalizedEntry({ taskId: "bt-n1-accepted", exitCode: 1 });
+
+		handleTaskExit(task);
+
+		expect(host.sendMessage).toHaveBeenCalledTimes(1);
+		// 通知本体已带命令/退出码/尾部输出 → 结果确实到模型手里
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("port.swallowed (idempotent hit): still the same notification delivery, so still settled", () => {
+		const host = attachPort();
+		const task = registerFinalizedEntry({ taskId: "bt-n1-swallowed", exitCode: 0 });
+
+		handleTaskExit(task);
+		handleTaskExit(task);
+
+		// 第二次走幂等吞分支（同 taskId 已受理），不再注入但处置事实仍在
+		expect(host.sendMessage).toHaveBeenCalledTimes(1);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("port.rejected (both attempts): delivery failed → result face stays unsettled", () => {
+		const host = attachPort(
+			createPortHost({
+				appendEntry: vi.fn(() => {
+					throw new Error("session file unwritable");
+				}),
+			}),
+		);
+		const task = registerFinalizedEntry({ taskId: "bt-n1-rejected", exitCode: 1 });
+
+		handleTaskExit(task);
+
+		expect(host.sendMessage).not.toHaveBeenCalled();
+		// 结果没到手 → 门禁继续拦住（rejected 不是收取，只有送达才是）
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+	});
+
+	it("direct-send fallback (port absent) settles only when sendMessage returns", () => {
+		const pi = createMockPi();
+		attach(pi);
+		const settledTask = registerFinalizedEntry({ taskId: "bt-n1-direct-ok" });
+
+		handleTaskExit(settledTask);
+
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		expect(getTask(settledTask.taskId)?.resultSettledAt).toBeTypeOf("number");
+
+		// 兜底 throw（旧 bus 已 dispose 窗口）→ 没送达 → 不写处置事实
+		pi.sendMessage.mockImplementationOnce(() => {
+			throw new Error("stale bus");
+		});
+		const failedTask = registerFinalizedEntry({ taskId: "bt-n1-direct-throw" });
+		handleTaskExit(failedTask);
+
+		expect(getTask(failedTask.taskId)?.resultSettledAt).toBeUndefined();
+	});
+
+	it("killed tasks never notify and never settle by notification (single-point rule intact)", () => {
+		const host = attachPort();
+		const task = registerFinalizedEntry({ taskId: "bt-n1-killed", reason: "killed", exitCode: null });
+
+		handleTaskExit(task);
+
+		expect(host.sendMessage).not.toHaveBeenCalled();
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
 	});
 });
 

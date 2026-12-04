@@ -87,7 +87,7 @@ import { setOnTaskExit } from "../background/exit-collector.ts";
 import { getRegistryPath, readRegistry, taskToRegistryEntry, writeRegistryEntry } from "../background/registry.ts";
 import type { BackgroundTask, RegistryEntry } from "../background/types.ts";
 import { DEFAULT_MAX_CONCURRENT_BACKGROUND, spawnBackgroundTask } from "../background/spawn-background.ts";
-import { clearTaskStoreForTest, getActiveTasks, getTask, markKillingIntent } from "../background/task-store.ts";
+import { clearTaskStoreForTest, countEvictedUnsettledTasks, getActiveTasks, getTask, markKillingIntent, markResultSettled } from "../background/task-store.ts";
 import { reapBackgroundTasksNow, resetProcessExitGuardForTest } from "../background/process-exit-guard.ts";
 import { handleUserBash } from "../user-bash-interceptor.ts";
 
@@ -490,9 +490,41 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 	it("already exited task → killed:false with exit code", async () => {
 		const task = spawnOk("sleep 0.1");
 		emitFakeExit(task, 0);
+		const result = JSON.parse(await killTool(task.taskId)) as { killed: boolean; reason: string; hint?: string };
+		expect(result.killed).toBe(false);
+		expect(result.reason).toBe("already finished (exit 0); result marked as abandoned");
+		expect(result.hint).toContain("no kill signal was sent");
+	});
+
+	// N2：已终态任务上 bash_kill 必须写处置事实，否则「显式放弃」在未处置面的主体
+	// 形态（已退出未读）上不可用，门禁永久 BLOCKED
+	it("bash_kill on a finished task writes the settlement fact (gate leg releases)", async () => {
+		const task = spawnOk("sleep 0.1");
+		emitFakeExit(task, 1);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+
+		await killTool(task.taskId);
+
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+		expect(getTask(task.taskId)?.state).toBe("exited");
+	});
+
+	it("bash_kill on a running task still settles (existing channel unchanged)", async () => {
+		const task = spawnOk("sleep 60");
+		await killTool(task.taskId);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("bash_kill on a task whose pid already died writes the settlement fact too", async () => {
+		const task = spawnOk("sleep 60");
+		// 进程已死但 exit 边沿未到（窄窗形态）
+		fakePids.set(task.pid, { alive: false });
 		const result = JSON.parse(await killTool(task.taskId)) as { killed: boolean; reason: string };
 		expect(result.killed).toBe(false);
-		expect(result.reason).toBe("already exited (code 0)");
+		expect(result.reason).toContain("result marked as abandoned");
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+		// 未发 kill 信号（进程已死，宁不杀）
+		expect(killTreeCalls).not.toContain(task.pid);
 	});
 
 	it("P0-2.1: registry-only running entry (other pi process) → cross-process rejection, no kill signal", async () => {
@@ -516,7 +548,7 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 		expect(killTreeCalls).not.toContain(foreignPid); // 未发 kill 信号
 	});
 
-	it("P0-2.1: registry terminal entry → already exited（回落限定终态，终态不可 kill）", async () => {
+	it("P0-2.1: registry terminal entry → already finished（回落限定终态，终态不可 kill）", async () => {
 		const sid = "sess-p0-kill";
 		writeRegistryEntry(
 			getRegistryPath(DATA_DIR, sid),
@@ -530,7 +562,8 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 		);
 		const result = JSON.parse(await killTool("bt-foreign-done", sid)) as { killed: boolean; reason: string };
 		expect(result.killed).toBe(false);
-		expect(result.reason).toBe("already exited");
+		expect(result.reason).toContain("already finished");
+		expect(result.reason).toContain("not a task of this process");
 	});
 
 	it("P0-2.2: pidStartTime mismatch (pid reuse suspected) → refuse kill", async () => {

@@ -5,6 +5,11 @@
  *   A) 未收取 → 交付必须被拒（expired: isError + 文案含 finished-but-never-read 标记）；
  *   B) 真实 bash_output 详情读取该任务（收取动作）→ 同 schema 交付放行。
  *
+ * 未收取件的构造（N1 后的口径）：**通知送达即算接收**（notify.ts 主路径写
+ * resultSettledAt），所以「跑完没读」的现形态 = 通知未被送出（投递拒收 / 通道失效）。
+ * 本探针用 notifyUnavailable 把两条投递通道都置为失败，构造生产上真实残存的未读窗口；
+ * 「通知已送达就放行」那条腿由 delivery-gate-notified.e2e.mjs 锁定。
+ *
  * 判定读对外可观察事实：工具返回错误标记与文案、槽两态计数、registry 终态。
  * 用法：node extensions/universal/structured-output/probe/delivery-gate-finished.e2e.mjs
  */
@@ -34,7 +39,7 @@ let rig = null;
 try {
 	process.env.TAIJI_AGENT_DATA_DIR = root.dataDir;
 
-	rig = await assembleGateRig({ schemaJson: SCHEMA });
+	rig = await assembleGateRig({ schemaJson: SCHEMA, notifyUnavailable: true });
 
 	// 失败的自然退出：exit 1，模型从未读它的输出
 	const task = rig.spawnTask({

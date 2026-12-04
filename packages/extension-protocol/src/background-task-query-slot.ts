@@ -20,10 +20,13 @@
  * 后的输出若从未被模型处置，交付同样建立在没看的事实上。因此查询面按两态分开
  * 暴露，判据由消费方组合：
  *  - listActiveBackgroundTasks（running/killing）→ 等它结束；
- *  - listUnsettledCompletedTasks（终态且本进程从未处置）→ 先读结果或显式放弃。
- * 「结果面已处置」的事实源 = bte 条目上的 resultSettledAt（两个写点都是模型动作：
- * bash_output 详情读取「读过了」/ bash_kill 显式放弃「明确不要了」；事实记录而非
- * 时间窗判据——ADR-0122：不据时间做决策，只记事实）。
+ *  - listUnsettledCompletedTasks（终态且本进程从未处置）→ 先读结果或显式放弃；
+ *  - countEvictedUnsettledTasks（可选）→ 内存上限淘汰掉的未读条目累计数，供文案
+ *    如实说明「视野之外还有 N 条」。
+ * 「结果面已处置」的事实源 = bte 条目上的 resultSettledAt（写点全是「结果确实到达
+ * 模型」的事实：完成通知送达 / bash_output 详情读取「读过了」/ bash_kill 显式放弃
+ * 「明确不要了」（含对已终态任务的放弃）；enforcement 不是时间窗判据——ADR-0122：
+ * 不据时间做决策，只记事实）。
  */
 
 import type { BackgroundTaskState } from './background-task'
@@ -60,8 +63,21 @@ export interface ActiveBackgroundTaskQuery { // oe-exempt:20261203:framework:跨
   /**
    * 全部终态（exited / orphaned）且本进程**从未收取**（resultSettledAt 缺省）的条目摘要。
    * 收取事实由 bash_output 读取时写入条目（markResultSettled），本查询只读该事实。
+   *
+   * 视野边界：实现方可能对终态条目设内存上限（bte = LRU 50）。被淘汰的未读条目不在
+   * 本列表里——其事实由 countEvictedUnsettledTasks 承载，消费方不得把空数组当成
+   * 「全部已读」。
    */
   listUnsettledCompletedTasks(): UnsettledBackgroundTaskSummary[]
+  /**
+   * 累计因容量淘汰而从未读取结果的终态条目数（可选；实现方不提供 = 无容量代价，
+   * 缺席按 0 处理）。淘汰是内存上限的必然代价，但静默丢掉「有结果没交到模型手里」
+   * 的事实不行——实现方在淘汰那一刻 warn 留痕，并经本方法把累计数交给门禁，
+   * 使拒绝文案能告知模型「有 N 条结果已因容量被丢弃」。
+   *
+   * 语义是累计事实（只增不减，进程级），不是当前存量：它不能被用来反推仍可读的任务。
+   */
+  countEvictedUnsettledTasks?(): number
 }
 // 历史注记（F07-2 contract-drift 裁剪）：本接口曾另有 countActiveBackgroundTasks()
 // （等价 listActiveBackgroundTasks().length 的「便利口径」）——全仓零生产消费

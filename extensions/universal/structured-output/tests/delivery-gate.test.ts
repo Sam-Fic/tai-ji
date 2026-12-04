@@ -14,7 +14,11 @@
 // D1-3（指引可操作）：门禁唯一运行场景是 workflow subagent 进程，那里 bash_output /
 // bash_kill 是 deferred 工具（不进模型工具表）——文案主线必须是完成通知通道，
 // codemode `tools.bash_output` 才是可执行入口。
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+// N1/N2（解除通道自洽）：通知送达与 bash_kill 显式放弃都写同一个处置事实，测试侧以
+// 「处置后未收取面清空 → 放行」的同一形态验证；N3（文案长度）：整条必须塞进 steer 的
+// 500 字符截断预算，否则可执行指令在回灌时被切掉；N4（容量淘汰）：淘汰事实可选经槽
+// 暴露，有可处置任务时写进文案、无任务时 stderr 留痕一次。
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	_resetBackgroundTaskQueryForTest,
@@ -23,7 +27,11 @@ import {
 	type ActiveBackgroundTaskQuery,
 } from "@zhushanwen/extension-protocol";
 
-import { checkBackgroundTaskDeliveryGate } from "../src/delivery-gate.js";
+import {
+	_resetEvictionWarningForTest,
+	checkBackgroundTaskDeliveryGate,
+	STEER_SAFE_MESSAGE_CHARS,
+} from "../src/delivery-gate.js";
 import { createDailyToolDefinition, createWorkflowToolDefinition } from "../src/tool-definition.js";
 
 const OBJECT_SCHEMA = JSON.stringify({
@@ -57,9 +65,11 @@ function textOf(result: { content: Array<{ type: string; text?: string }> }): st
 describe("delivery gate — workflow variant (G3)", () => {
 	beforeEach(() => {
 		_resetBackgroundTaskQueryForTest();
+		_resetEvictionWarningForTest();
 	});
 	afterEach(() => {
 		_resetBackgroundTaskQueryForTest();
+		_resetEvictionWarningForTest();
 	});
 
 	it("rejects with isError + guidance when active tasks exist", async () => {
@@ -119,28 +129,100 @@ describe("delivery gate — workflow variant (G3)", () => {
 
 	it("gate check lists task states in the message", () => {
 		setActiveBackgroundTaskQuery({
+			listActiveBackgroundTasks: () => [{ taskId: "bt-run", state: "running" }],
+			listUnsettledCompletedTasks: () => [{ taskId: "bt-done", state: "exited" }],
+		});
+		const message = checkBackgroundTaskDeliveryGate();
+		expect(message).toBeDefined();
+		expect(message).toContain("bt-run (running)");
+		// 未收取终态条目单独标注（模型能区分「还在跑」与「跑完没读」）
+		expect(message).toContain("bt-done (exited, result not collected)");
+	});
+
+	it("lists at most two task ids, then counts the rest (N3 budget guard)", () => {
+		setActiveBackgroundTaskQuery({
 			listActiveBackgroundTasks: () => [
 				{ taskId: "bt-run", state: "running" },
 				{ taskId: "bt-kill", state: "killing" },
 			],
 			listUnsettledCompletedTasks: () => [{ taskId: "bt-done", state: "exited" }],
 		});
-		const message = checkBackgroundTaskDeliveryGate();
-		expect(message).toBeDefined();
-		expect(message).toContain("bt-run (running)");
-		expect(message).toContain("bt-kill (killing)");
-		// 未收取终态条目单独标注（模型能区分「还在跑」与「跑完没读」）
-		expect(message).toContain("bt-done (exited, result not collected)");
+		const message = checkBackgroundTaskDeliveryGate() ?? "";
+		expect(message).toContain("bt-run (running), bt-kill (killing)");
+		expect(message).toContain("+1 more");
+		expect(message).not.toContain("bt-done");
 	});
 
 	// D1-3：指引必须可操作 —— 主线是完成通知，可执行入口是 codemode tools.bash_output
 	it("guidance is actionable in the workflow subagent process (notification first, codemode reach)", () => {
 		setActiveBackgroundTaskQuery(makeUnsettledQuery(["bt-done"]));
 		const message = checkBackgroundTaskDeliveryGate() ?? "";
-		expect(message).toContain("delivered to you as a notification");
+		expect(message).toContain("completion notification");
+		expect(message).toContain("counts as collected");
 		expect(message).toContain("tools.bash_output");
-		// 裸调用仍作为条件形态保留（工具表里有 bash_output 的宿主），但不作主线承诺
-		expect(message).toContain("If your tool list has bash_output");
+		expect(message).toContain("tools.bash_kill");
+	});
+
+	// N3：turn_end steer 按 500 字符截断——整条文案必须塞得进，否则可执行指令被切掉
+	it(`guidance fits the steer truncation budget (<= ${STEER_SAFE_MESSAGE_CHARS} chars)`, () => {
+		const MANY = 12;
+		setActiveBackgroundTaskQuery({
+			listActiveBackgroundTasks: () =>
+				Array.from({ length: MANY }, (_, i) => ({ taskId: `bt-running-${i}`, state: "running" as const })),
+			listUnsettledCompletedTasks: () =>
+				Array.from({ length: MANY }, (_, i) => ({ taskId: `bt-finished-${i}`, state: "exited" as const })),
+		});
+		const message = checkBackgroundTaskDeliveryGate() ?? "";
+		expect(message.length).toBeLessThanOrEqual(STEER_SAFE_MESSAGE_CHARS);
+		// 截断预算内同时保住：可执行入口 + 真实 taskId + 收敛方向
+		expect(message).toContain("tools.bash_output");
+		expect(message).toContain("bt-running-0");
+		expect(message).toContain("+22 more");
+	});
+
+	// N4：终态 LRU 淘汰掉的未读结果不在门禁视野里，但也不能静默
+	it("evicted-unread count is surfaced in the message when other tasks still block delivery", () => {
+		setActiveBackgroundTaskQuery({
+			...makeUnsettledQuery(["bt-done"]),
+			countEvictedUnsettledTasks: () => 3,
+		});
+		const message = checkBackgroundTaskDeliveryGate() ?? "";
+		expect(message).toContain("3 unread result(s) evicted from memory");
+	});
+
+	it("evicted-unread count alone does not block delivery but leaves a stderr trace once", () => {
+		const writes: string[] = [];
+		const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+			writes.push(String(chunk));
+			return true;
+		});
+		try {
+			setActiveBackgroundTaskQuery({
+				...makeQuery([]),
+				countEvictedUnsettledTasks: () => 2,
+			});
+			// 已不可读 → 不构成继续拒绝的理由（模型无从收敛）
+			expect(checkBackgroundTaskDeliveryGate()).toBeUndefined();
+			expect(writes.join("")).toContain("2 finished background result(s) were evicted");
+			// 单次留痕（不是轮询，也不是每次调用刷一条）
+			expect(checkBackgroundTaskDeliveryGate()).toBeUndefined();
+			expect(writes).toHaveLength(1);
+			// 累计数增长 → 补一条（持续淘汰不被首次留痕淹没）
+			setActiveBackgroundTaskQuery({
+				...makeQuery([]),
+				countEvictedUnsettledTasks: () => 7,
+			});
+			expect(checkBackgroundTaskDeliveryGate()).toBeUndefined();
+			expect(writes).toHaveLength(2);
+			expect(writes[1]).toContain("7 finished background result(s) were evicted");
+		} finally {
+			writeSpy.mockRestore();
+		}
+	});
+
+	it("query without the optional eviction counter behaves as zero (back-compat)", () => {
+		setActiveBackgroundTaskQuery(makeQuery([]));
+		expect(checkBackgroundTaskDeliveryGate()).toBeUndefined();
 	});
 
 	it("gate check passes (undefined) on absent slot or empty task lists", () => {

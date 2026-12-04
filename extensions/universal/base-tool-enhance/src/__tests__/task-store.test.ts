@@ -7,11 +7,16 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 // registerConvertedTask（bash-tool.ts 第二登记点）经顶层 import 链引用 pi 工厂——
 // 轻量 mock 隔离（本文件只测登记表语义，不触官方工厂行为）
-const { createBashToolDefinitionMock } = vi.hoisted(() => ({
+const { createBashToolDefinitionMock, loggerMock } = vi.hoisted(() => ({
 	createBashToolDefinitionMock: vi.fn(),
+	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock("@earendil-works/pi-coding-agent", () => ({
 	createBashToolDefinition: createBashToolDefinitionMock,
+}));
+// 淘汰留痕断言面（N4）：warn 逐条可数——不得静默丢弃未读结果
+vi.mock("@zhushanwen/pi-extension-logger", () => ({
+	getLogger: () => loggerMock,
 }));
 
 import { registerConvertedTask } from "../bash-tool.ts";
@@ -19,9 +24,11 @@ import { generateTaskId } from "../background/spawn-background.ts";
 import {
 	clearTaskStoreForTest,
 	countActiveTasks,
+	countEvictedUnsettledTasks,
 	finalizeTask,
 	MAX_TERMINAL_TASKS,
 	markKillingIntent,
+	markResultSettled,
 	registerSpawnedTask,
 	getAllTasks,
 	getActiveTasks,
@@ -30,6 +37,13 @@ import {
 import type { BackgroundTask } from "../background/types.ts";
 
 const CONVERT_DATA_DIR = mkdtempSync(join(tmpdir(), "bte-taskstore-conv-"));
+
+/** 淘汰留痕调用（按生产方首参前缀过滤，避免其他 warn 噪声混入计数）。 */
+function evictedWarnCalls(): unknown[][] {
+	return loggerMock.warn.mock.calls.filter((call) =>
+		(call[0] as string).startsWith("finished background task evicted by LRU"),
+	);
+}
 
 function makeTask(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
 	return {
@@ -48,6 +62,7 @@ function makeTask(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
 
 afterEach(() => {
 	clearTaskStoreForTest();
+	loggerMock.warn.mockClear();
 });
 
 afterAll(() => {
@@ -169,6 +184,38 @@ describe("terminal LRU eviction (cap 50)", () => {
 		}
 		expect(getTask(active.taskId)).toBeDefined();
 		expect(getTask(active.taskId)?.state).toBe("running");
+	});
+
+	// N4：淘汰掉「未读结果」不能静默——未读计数累加 + 逐条 warn 留痕；
+	// 已读（resultSettledAt 已写）的条目被淘汰不算事实丢失，不计入。
+	it("evicting an unread terminal task increments the counter and warns per task", () => {
+		expect(countEvictedUnsettledTasks()).toBe(0);
+		const OVERFLOW = 3;
+		const created: BackgroundTask[] = [];
+		for (let i = 0; i < MAX_TERMINAL_TASKS + OVERFLOW; i++) {
+			const task = makeTask({ startedAt: 1000 + i });
+			created.push(task);
+			registerSpawnedTask(task);
+			finalizeTask(task.taskId, { exitCode: 1, reason: "natural", endedAt: 2000 + i });
+		}
+		expect(countEvictedUnsettledTasks()).toBe(OVERFLOW);
+		const evictionWarns = evictedWarnCalls();
+		expect(evictionWarns).toHaveLength(OVERFLOW);
+		expect(evictionWarns[0]?.[1]).toMatchObject({
+			detail: { taskId: created[0].taskId, limit: MAX_TERMINAL_TASKS, evictedUnsettledTotal: 1 },
+		});
+	});
+
+	it("evicting already-read terminal tasks does NOT count as a lost result", () => {
+		for (let i = 0; i < MAX_TERMINAL_TASKS + 1; i++) {
+			const task = makeTask({ startedAt: 1000 + i });
+			registerSpawnedTask(task);
+			finalizeTask(task.taskId, { exitCode: 0, reason: "natural", endedAt: 2000 + i });
+			// 每条都在淘汰前被视为已处置（通知送达 / 详情读取）
+			markResultSettled(task.taskId, 3000 + i);
+		}
+		expect(countEvictedUnsettledTasks()).toBe(0);
+		expect(evictedWarnCalls()).toHaveLength(0);
 	});
 });
 

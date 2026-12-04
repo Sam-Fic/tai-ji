@@ -55,6 +55,21 @@ const logger = getLogger("base-tool-enhance");
 const taskTable = new Map<string, BackgroundTask>();
 
 /**
+ * 因容量被淘汰时仍未读的终态条目计数（进程级累计，N4）。
+ *
+ * 存在的理由：LRU 是内存上限，但它会连带把「跑完了、模型没看过」的结果从门禁视野
+ * 里抹掉——淘汰本身不可能避免（否则长会话无界增长），但静默抹掉不行。淘汰那一刻
+ * 记 warn，并把累计数经查询槽交给门禁，使「有 N 条未读结果因容量被淘汰」在拒绝
+ * 文案里能被模型看到。这是事实记录（发生过几次淘汰）而非时间窗判据（ADR-0122）。
+ */
+let evictedUnsettledCount = 0;
+
+/** 累计因容量淘汰而未读的终态条目数（门禁文案与排障共用；只增不减，进程级）。 */
+export function countEvictedUnsettledTasks(): number {
+	return evictedUnsettledCount;
+}
+
+/**
  * 登记新任务（条目唯一入口；调用点 = spawn-background.ts 的 spawnBackgroundTask 与
  * bash-tool.ts 的 registerConvertedTask，见文件头「条目唯一来源」）。
  * 同 taskId 已存在 = 编码错误（task_id 含 ts+rand 保证全局唯一），防御性覆盖并保留
@@ -82,17 +97,22 @@ export function getActiveTasks(): BackgroundTask[] {
  * 已结束但结果面从未被模型处置的条目（终态 ∧ resultSettledAt 缺省）——交付门禁的
  * 第二判据面（D1-1）：任务自然退出（含 exit 1）后输出未被读过时，交付仍建立在不
  * 存在的「已完成事实」上。
+ *
+ * 视野边界（N4）：条目受终态 LRU（MAX_TERMINAL_TASKS）约束，被淘汰的未读条目不再
+ * 出现在这里——淘汰那一刻的 warn 与累计数（countEvictedUnsettledTasks）是该事实的
+ * 唯一宿主，消费方必须同时读它，不能把「列表为空」当成「全部已读」。
  */
 export function getUnsettledTerminalTasks(): BackgroundTask[] {
 	return getAllTasks().filter((t) => isTerminalState(t.state) && t.resultSettledAt === undefined);
 }
 
 /**
- * 记录「结果面已处置」事实（`resultSettledAt`）。两个调用点都是模型动作：
- * bash_output 详情读取（读过了）/ bash_kill 显式放弃（明确不要了）。
+ * 记录「结果面已处置」事实（`resultSettledAt`）。写点全都是「结果确实到达模型」的
+ * 事实：完成通知送达（notify.ts 的 port 受理 / 直发兜底，N1）、bash_output 详情读取
+ * （读过了）、bash_kill 显式放弃（明确不要了，含对已终态任务的放弃，N2）。
  * 幂等：已记录 → 不覆盖时刻（保持首次处置语义）；条目不存在（注册表回落的跨进程
- * 条目）→ undefined。这是事实记录而非时间窗判据：唯一消费方是门禁的存在性判定
- * （ADR-0122）。
+ * 条目 / 已被 LRU 淘汰的条目）→ undefined。这是事实记录而非时间窗判据：唯一消费方
+ * 是门禁的存在性判定（ADR-0122）。
  */
 export function markResultSettled(taskId: string, at: number = Date.now()): BackgroundTask | undefined {
 	const task = taskTable.get(taskId);
@@ -185,13 +205,32 @@ function releaseTaskStateDir(task: BackgroundTask): void {
  * 终态条目超上限时按 endedAt 升序淘汰最老（LRU；endedAt 缺失退 startedAt）。
  * 裁剪纯函数单点在 protocol trimTerminalEntries（ext-simplify-13：与 registry 写侧、
  * runtime registry-write 共用同一实现，本地上限经 MAX_TERMINAL_TASKS 传参）。
+ *
+ * 淘汰前的可观测义务（N4）：被淘汰且 `resultSettledAt` 缺省的条目 = 「跑完了、结果
+ * 从未到手」的事实被内存上限丢弃——逐条 warn（taskId + 累计数 + 上限），并累加
+ * evictedUnsettledCount 供门禁文案提示。无定时器、无额外存储（ADR-0190）。
  */
 function evictTerminalOverflow(): void {
 	const kept = trimTerminalEntries(getAllTasks(), MAX_TERMINAL_TASKS);
 	if (kept.length === taskTable.size) return;
 	const keptIds = new Set(kept.map((t) => t.taskId));
 	for (const id of [...taskTable.keys()]) {
-		if (!keptIds.has(id)) taskTable.delete(id);
+		if (keptIds.has(id)) continue;
+		const evicted = taskTable.get(id);
+		if (evicted !== undefined && evicted.resultSettledAt === undefined) {
+			evictedUnsettledCount += 1;
+			logger.warn(
+				"finished background task evicted by LRU capacity before its result was read; delivery gate can no longer see it",
+				{
+					detail: {
+						taskId: id,
+						limit: MAX_TERMINAL_TASKS,
+						evictedUnsettledTotal: evictedUnsettledCount,
+					},
+				},
+			);
+		}
+		taskTable.delete(id);
 	}
 }
 
@@ -201,4 +240,5 @@ export function clearTaskStoreForTest(): void {
 		if (task.timeoutTimer !== undefined) clearTimeout(task.timeoutTimer);
 	}
 	taskTable.clear();
+	evictedUnsettledCount = 0;
 }

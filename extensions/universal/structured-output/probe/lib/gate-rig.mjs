@@ -65,7 +65,7 @@ export async function pollUntil(predicate, timeoutMs, label) {
 	}
 }
 
-function createMockPi(label) {
+function createMockPi(label, options = {}) {
 	const registeredTools = [];
 	return {
 		label,
@@ -73,9 +73,15 @@ function createMockPi(label) {
 		registerTool: (def) => registeredTools.push(def),
 		registerCommand: () => {},
 		on: () => () => {},
-		appendEntry: () => {},
+		appendEntry: () => {
+			if (options.notifyUnavailable) throw new Error("probe: session journal unwritable (forced)");
+		},
 		events: { emit: () => {}, on: () => () => {} },
-		sendMessage: () => {},
+		sendMessage: () => {
+			// notifyUnavailable = 通知通道失效形态（投递永远无回执 → 结果面保持未处置）。
+			// N1 后「通知送达」本身就是收取事实，因此「已退出未读」形态只能在不送达时构造。
+			if (options.notifyUnavailable) throw new Error("probe: notify channel unavailable (forced)");
+		},
 	};
 }
 
@@ -84,7 +90,8 @@ function createMockPi(label) {
  * spawnBackgroundTask 直调、structured-output 工具定义共享同一 task-store 单例表
  * 与同一进程级槽——与生产同进程语义一致）。
  */
-export async function assembleGateRig({ schemaJson }) {
+export async function assembleGateRig({ schemaJson, notifyUnavailable = false }) {
+	const mockPiOptions = { notifyUnavailable };
 	// jiti 入口锚在本文件（structured-output/probe/lib/），相对路径可同时达
 	// 本包 src 与兄弟扩展 bte src。
 	const jiti = createJiti(import.meta.url);
@@ -101,19 +108,19 @@ export async function assembleGateRig({ schemaJson }) {
 	const { createBashOutputToolDefinition } = await jiti.import(
 		"../../../base-tool-enhance/src/bash-output-tool.ts",
 	);
-	const { clearTaskStoreForTest } = await jiti.import(
+	const { clearTaskStoreForTest, registerSpawnedTask, finalizeTask } = await jiti.import(
 		"../../../base-tool-enhance/src/background/task-store.ts",
 	);
 	const { getActiveBackgroundTaskQuery } = await jiti.import("@zhushanwen/extension-protocol");
 
 	// ① bte 真实装配（挂槽在本进程即刻生效）
-	const btePi = createMockPi("bte");
+	const btePi = createMockPi("bte", mockPiOptions);
 	bteDefault(btePi);
 
 	// ② structured-output 真实装配（PI_WORKFLOW_SCHEMA 注入权威 schema → workflow 变体）
 	const prevSchema = process.env.PI_WORKFLOW_SCHEMA;
 	process.env.PI_WORKFLOW_SCHEMA = schemaJson;
-	const soPi = createMockPi("structured-output");
+	const soPi = createMockPi("structured-output", mockPiOptions);
 	try {
 		soDefault(soPi);
 	} finally {
@@ -145,6 +152,9 @@ export async function assembleGateRig({ schemaJson }) {
 				...opts,
 			}),
 		clearTaskStore: clearTaskStoreForTest,
+		// 直驱单例表（隔离机制探针用：绕过 spawn/exit 边沿，构造无通知送达的终态条目）
+		registerSpawnedTask,
+		finalizeTask,
 	};
 }
 

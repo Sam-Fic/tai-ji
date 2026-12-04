@@ -46,6 +46,14 @@
  * silent 声明）：reason:"killed" 只 emit unregister——kill 调用方就在当前 turn 等结果，
  * 双发是噪音。
  *
+ * 处置事实写点（交付门禁 resultSettledAt，N1）：通知**送达即算结果已到模型手里**——
+ * 通知本体含命令 / 退出码 / 尾部输出，模型据此就能交付，不必再调一次读取工具。
+ * 三个写点：① port.deliver 返回 accepted 或 swallowed（同幂等键已受理 = 同一条通知
+ * 已入队）；② port 缺席直发兜底的 sendMessage 成功返回；③ 既有两处模型动作
+ * （bash_output 详情读取 / bash_kill 显式放弃）。rejected（persist-failed / disposed）
+ * 与兜底 throw 一律不写——投递失败 = 结果没到手。这是事实记录而非时间窗判据
+ * （ADR-0122）：只回答「这条通知发出去了没有」。
+ *
  * peer 版本门槛（D16 独立安装场景）——运行时检测**降级为静态声明**：pi 0.84.1 的
  * ExtensionAPI/ExtensionContext 均无「枚举已加载 extensions」接口（types.d.ts 全文
  * 核实，LoadExtensionsResult 是 loader 内部结果不经 pi 暴露），EventBus 探针式握手
@@ -61,6 +69,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { flattenToSingleLine, truncateCommand } from "./command-display.ts";
 import { redactSecrets } from "./redact.ts";
+import { markResultSettled } from "./task-store.ts";
 import type { BackgroundTask, BackgroundTaskEndReason } from "./types.ts";
 
 const logger = getLogger("base-tool-enhance");
@@ -198,7 +207,10 @@ function deliverTaskFinishedNotification(task: BackgroundTask): void {
 				{ detail: { taskId: task.taskId, reason: receipt.reason } },
 			);
 			retryDeliverOnce(task, envelope);
+			return;
 		}
+		// 送达即处置事实（swallowed = 同幂等键此前已受理过一次，同一条通知已入队）
+		markResultSettled(task.taskId);
 		return;
 	}
 	// port 缺席（装配异常窗口）：直发兜底（at-most-once 降级代价见文件头）。
@@ -270,6 +282,8 @@ function sendDirectFallback(task: BackgroundTask): void {
 			},
 			{ deliverAs: "steer", triggerTurn: true },
 		);
+		// 直达入队成功 = 通知已交给模型；throw 分支不写（发送失败即结果没到手）
+		markResultSettled(task.taskId);
 	} catch (err) {
 		// 旧 bus 已 dispose（session 替换毫秒窗口）——降级日志，不中断后续收尾（文件头 D17）
 		logger.warn("background task notify direct fallback sendMessage failed (stale bus?); notification skipped, later tasks unaffected", {
