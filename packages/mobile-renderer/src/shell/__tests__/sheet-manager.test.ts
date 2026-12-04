@@ -24,8 +24,8 @@ import {
 
 const toolPayload: ToolDetailSheetPayload = {
   sessionId: 'sid-tool',
-  messageId: 'msg-1',
   toolCallId: 'tc-1',
+  toolCallSiblingIds: ['tc-1', 'tc-2'],
 }
 
 describe('Sheet 单例互斥（§6.13）', () => {
@@ -118,7 +118,7 @@ describe('判别联合载荷（mobile-v3 P0 枝 1）', () => {
     expect(sheetSessionIdOf()).toBeNull()
     openSheet('toolDetail', toolPayload)
     expect(sheetSessionIdOf()).toBe('sid-tool')
-    openSheet('diffReview', { sessionId: 'sid-diff', messageId: 'msg-2' })
+    openSheet('diffReview', { sessionId: 'sid-diff', filePath: 'src/app.ts' })
     expect(sheetSessionIdOf()).toBe('sid-diff')
     openSheet('model')
     expect(sheetSessionIdOf()).toBeNull()

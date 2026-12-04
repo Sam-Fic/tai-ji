@@ -4,7 +4,10 @@
  * 抽自 Turn.vue 的局部 copy 逻辑，供 Turn（user/summary 复制）、MarkdownRenderer
  * （代码块复制）等复用，消除复制反馈态逻辑重复。单一真相源。
  *
- * - navigator.clipboard.writeText 写入剪贴板（失败静默，catch 吞错——非关键路径）。
+ * - navigator.clipboard.writeText 写入剪贴板；**写入成功才置 copied 反馈态**（mobile-v3 P0
+ *   R-①-2：旧形态先发起写入再同步置反馈且吞错——权限拒绝（NotAllowedError）时按钮仍显
+ *   「已复制」= 假成功；现写入失败静默不置位，反馈以写入成功为准。桌面剪贴板恒可用，
+ *   桌面无可见变化）。
  * - copied ref 记录最近复制的 key，COPIED_FEEDBACK_MS 后清除；连续复制时后者覆盖前者的定时。
  */
 import { ref } from 'vue'
@@ -22,15 +25,18 @@ export function useCopy() {
     // 访问 .writeText 即抛 TypeError，.catch 接不住同步 throw；先检查静默降级
     // （对齐 OAuthDialog onCopyCode 的 !clipboard 分支先例）。
     if (!navigator.clipboard) return
-    navigator.clipboard.writeText(text).catch(() => {
-      /* 剪贴板失败静默：非关键路径，不阻塞 UI */
+    // 反馈以写入成功为准：成功分支置 key 并起反馈窗；失败分支静默不置位
+    // （权限拒绝等不假成功——旧形态先置位后吞错的修复，R-①-2）。
+    navigator.clipboard.writeText(text).then(() => {
+      copied.value = key
+      if (resetTimer) clearTimeout(resetTimer)
+      resetTimer = setTimeout(() => {
+        // 仅当仍是本次 key 时才清，避免被更新的 copy 覆盖
+        if (copied.value === key) copied.value = null
+      }, COPIED_FEEDBACK_MS)
+    }, () => {
+      /* 写入失败静默：不置反馈态（非关键路径，不阻塞 UI、不假成功） */
     })
-    copied.value = key
-    if (resetTimer) clearTimeout(resetTimer)
-    resetTimer = setTimeout(() => {
-      // 仅当仍是本次 key 时才清，避免被更新的 copy 覆盖
-      if (copied.value === key) copied.value = null
-    }, COPIED_FEEDBACK_MS)
   }
 
   return { copied, copy }

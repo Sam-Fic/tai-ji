@@ -25,6 +25,8 @@ export * from './block-icon'
 export * from './format-utils'
 export * from './slash-icons'
 export { toolArgFieldText, toolArgSummaryText } from './process-aggregate/tool-arg-summary'
+// 工具详情目标行/参数折叠纯函数（零重依赖；renderer 旧路径 shim 与移动壳 ToolDetailSheet 共用实现）
+export * from './tool-call-detail-target'
 // rail 节点摘要 memo（TurnRail 渲染与 useMessageStreamRail 派生视图恒等判定共用的单一 WeakMap）
 export { railMemoFor, resetRailFreezeSlot } from './rail-turn-memo'
 // 类型

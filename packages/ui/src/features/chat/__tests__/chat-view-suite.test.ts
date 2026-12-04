@@ -1194,21 +1194,24 @@ describe('useCopy', () => {
     vi.useRealTimers()
   })
 
-  it('正常路径：writeText resolve → copied 置 key', () => {
+  it('正常路径：writeText resolve → copied 置 key（反馈以写入成功为准）', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     const { copied, copy } = useCopy()
     copy('hello', 'k1')
     expect(writeText).toHaveBeenCalledWith('hello')
-    expect(copied.value).toBe('k1')
+    await vi.waitFor(() => expect(copied.value).toBe('k1'))
   })
 
-  it('writeText reject：静默吞错（.catch），反馈态照常置位', () => {
-    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+  it('writeText reject（NotAllowedError）：copied 不置位（反馈以写入成功为准，R-①-2 不假成功）', async () => {
+    const writeText = vi.fn().mockRejectedValue(new DOMException('denied', 'NotAllowedError'))
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     const { copied, copy } = useCopy()
     expect(() => copy('hello', 'k1')).not.toThrow()
-    expect(copied.value).toBe('k1')
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(copied.value).toBeNull()
   })
 
   it('非安全上下文（clipboard undefined）：检查早退不抛错、不置 copied 反馈', () => {
@@ -1220,15 +1223,16 @@ describe('useCopy', () => {
     expect(copied.value).toBeNull()
   })
 
-  it('反馈清除：COPIED_FEEDBACK_MS 后 copied 归 null；连续复制重置定时', () => {
+  it('反馈清除：COPIED_FEEDBACK_MS 后 copied 归 null；连续复制重置定时', async () => {
     vi.useFakeTimers()
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
     const { copied, copy } = useCopy()
     copy('a', 'k1')
     copy('b', 'k2')
+    await vi.advanceTimersByTimeAsync(0)
     expect(copied.value).toBe('k2')
-    vi.advanceTimersByTime(2000)
+    await vi.advanceTimersByTimeAsync(2000)
     expect(copied.value).toBeNull()
   })
 })

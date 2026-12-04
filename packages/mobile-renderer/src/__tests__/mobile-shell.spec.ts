@@ -320,7 +320,7 @@ describe('TC-8: AC5 Tailwind 样式入口（U1.6 P0 防回归）', () => {
 // 消费方关闭两挂点（路由离开 popstate 同源 / config.sessions 成员资格——T1b 真机焦点与
 // 系统返回链路归后续真机枝，本套件单测层等价断言）。
 describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消费方关闭', () => {
-  const toolPayload: ToolDetailSheetPayload = { sessionId: 'sid-branch1', messageId: 'msg-1', toolCallId: 'tc-1' }
+  const toolPayload: ToolDetailSheetPayload = { sessionId: 'sid-branch1', toolCallId: 'tc-1', toolCallSiblingIds: ['tc-1'] }
 
   function summary(id: string, status: SessionSummary['status']): SessionSummary {
     return { id, label: `会话-${id}`, cwd: '/tmp/project', status, lastActiveAt: 1 }
@@ -378,20 +378,21 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     sessionStore.setActiveId(null)
   })
 
-  it('toolDetail / diffReview 占位 Sheet 挂载：单槽驱动开合（载荷槽即普通槽——同一互斥面）', async () => {
+  it('toolDetail / diffReview Sheet 挂载：单槽驱动开合（载荷槽即普通槽——同一互斥面）', async () => {
     wrapper = mountApp()
     await nextTick()
-    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+    expect(bodyEl('tool-detail-sheet')).toBeNull()
 
     openSheet('toolDetail', toolPayload)
     await nextTick()
-    expect(bodyEl('sheet-tool-detail-placeholder')).not.toBeNull()
-    expect(bodyEl('sheet-title')?.textContent).toBe('Tool detail')
+    // 枝 2 真实组件替换占位：内容节点 = tool-detail-sheet（载荷 id 不在 store → 空态分支）
+    expect(bodyEl('tool-detail-sheet')).not.toBeNull()
+    expect(bodyEl('sheet-title')?.textContent).toBe('Tool call · tc-1')
 
     // 单槽覆盖：diffReview 顶掉 toolDetail（同一互斥面，不叠层）
-    openSheet('diffReview', { sessionId: 'sid-branch1', messageId: 'msg-2' })
+    openSheet('diffReview', { sessionId: 'sid-branch1', filePath: 'src/app.ts' })
     await finishSheetExit()
-    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+    expect(bodyEl('tool-detail-sheet')).toBeNull()
     expect(bodyEl('sheet-diff-review-placeholder')).not.toBeNull()
     expect(activeSheet.value).toBe('diffReview')
 
@@ -412,7 +413,7 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     // 焦点由新 Sheet 的 openAutoFocus 接管（面板自动聚焦）
     trigger.focus()
     openSheet('toolDetail', toolPayload)
-    openSheet('diffReview', { sessionId: 'sid-branch1', messageId: 'msg-2' })
+    openSheet('diffReview', { sessionId: 'sid-branch1', filePath: 'src/app.ts' })
     await nextTick()
     const evt1 = new Event('closeAutoFocus', { cancelable: true })
     const pd1 = vi.spyOn(evt1, 'preventDefault')
@@ -447,12 +448,12 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     await nextTick()
     openSheet('toolDetail', toolPayload)
     await nextTick()
-    expect(bodyEl('sheet-tool-detail-placeholder')).not.toBeNull()
+    expect(bodyEl('tool-detail-sheet')).not.toBeNull()
 
     // 离开 chat（popstate 真链路收敛于同一 shellRoute 状态源；直接置态等价驱动）
     shellRoute.value = 'sessions'
     await finishSheetExit()
-    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+    expect(bodyEl('tool-detail-sheet')).toBeNull()
     expect(activeSheet.value).toBeNull()
 
     // 负向：无载荷槽（form）不随路由关闭（既有 Sheet 行为零变化）
@@ -469,7 +470,7 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     await nextTick()
     openSheet('toolDetail', toolPayload)
     await nextTick()
-    expect(bodyEl('sheet-tool-detail-placeholder')).not.toBeNull()
+    expect(bodyEl('tool-detail-sheet')).not.toBeNull()
 
     // 在册（列表仍含载荷 sid）：不关
     sessionStore.applySnapshot({ groups: groupOf(summary('sid-branch1', 'idle'), summary('sid-other', 'done')) })
@@ -480,6 +481,6 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     sessionStore.applySnapshot({ groups: groupOf(summary('sid-other', 'done')) })
     await finishSheetExit()
     expect(activeSheet.value).toBeNull()
-    expect(bodyEl('sheet-tool-detail-placeholder')).toBeNull()
+    expect(bodyEl('tool-detail-sheet')).toBeNull()
   })
 })

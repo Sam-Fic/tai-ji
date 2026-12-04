@@ -31,22 +31,22 @@
 
 import { computed, ref, type Ref } from 'vue'
 
-/** 工具详情 Sheet 载荷（枝 2 填充消费；本枝定契约） */
+/** 工具详情 Sheet 载荷（mobile-v3 P0 枝 2 消费；形状 = api.md 契约表） */
 export interface ToolDetailSheetPayload {
   /** 载荷归属会话（消费方关闭挂点按此判 config.sessions 成员资格） */
   readonly sessionId: string
-  /** 所属消息（同消息内 sibling 工具切换，枝 2 消费） */
-  readonly messageId: string
-  /** 工具调用 id（载荷主键） */
+  /** 工具调用 id（载荷主键；详情面板按 id 现查 store，running → completed 翻转实时跟随） */
   readonly toolCallId: string
+  /** 窗口内兄弟工具行 id 序（打开时刻过程卡展开体窗口行序；详情头部 ‹ › 步进在序内移动） */
+  readonly toolCallSiblingIds: readonly string[]
 }
 
-/** 变更集审查 Sheet 载荷（枝 3 填充消费；本枝定契约） */
+/** 变更集审查 Sheet 载荷（mobile-v3 P0 枝 3 填充消费；形状 = api.md 契约表——messageId 无消费方不预留） */
 export interface DiffReviewSheetPayload {
   /** 载荷归属会话（消费方关闭挂点按此判 config.sessions 成员资格） */
   readonly sessionId: string
-  /** 变更集所属消息（变更集状态与文件清单渲染源，枝 3 消费） */
-  readonly messageId: string
+  /** 定位文件（缺省 = 变更集首文件；文件 rail 由 filePath 反查所属变更集消息） */
+  readonly filePath?: string
 }
 
 /** 带载荷 Sheet 的载荷表（载荷形状单一来源；新增带载荷 Sheet 先扩此表再扩 SheetName） */

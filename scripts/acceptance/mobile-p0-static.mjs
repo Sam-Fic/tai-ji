@@ -17,19 +17,20 @@
  *   shared-unchanged            已实现（枝 0 snapshot-baseline，S1 桌面零回归文件级证据）
  *   chat-view-deps-frozen       已实现（枝 0 snapshot-baseline，S2-3 ChatViewDeps 键集冻结）
  *   sheet-vocabulary            已实现（枝 1 sheet-manager-typed，M1：SheetName 词表封闭）
- *   tool-detail-wiring          未实现（后续枝 tool-detail-sheet，D1）
- *   tool-output-readonly        未实现（后续枝 tool-detail-sheet，D2）
+ *   tool-detail-wiring          未实现（后续枝 diff-review-sheet 补 detail 路由后收编；
+ *                               toolCall 半已由 tool-detail-named-tests 的 deps 用例钉住）
+ *   tool-output-readonly        已实现（枝 2 tool-detail-sheet，D2：只读与截断标注静态事实）
  *   sheets-readonly             未实现（后续枝 diff-review-sheet，R1）
  *   pending-predicate-parity    未实现（后续枝 pending-entries，P1）
  *   sheet-manager-named-tests   已实现（枝 1 sheet-manager-typed，M2-2：裁决点用例名钉住）
- *   tool-detail-status-vocabulary 未实现（后续枝 tool-detail-sheet，D3-1）
- *   tool-detail-plain-render    未实现（后续枝 tool-detail-sheet，D3-2）
- *   tool-detail-named-tests     未实现（后续枝 tool-detail-sheet，D3-3）
+ *   tool-detail-status-vocabulary 已实现（枝 2 tool-detail-sheet，D3-1：四状态词表）
+ *   tool-detail-plain-render    已实现（枝 2 tool-detail-sheet，D3-2：纯文本渲染/谓词/零定时器）
+ *   tool-detail-named-tests     已实现（枝 2 tool-detail-sheet，D3-3：裁决点用例名钉住）
  *   diff-review-named-tests     未实现（后续枝 diff-review-sheet，R3-1）
  *   pending-row-derivation      未实现（后续枝 pending-entries，P2-01）
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -53,6 +54,13 @@ const PATHS = {
   sheetManagerTests: 'packages/mobile-renderer/src/shell/__tests__/sheet-manager.test.ts',
   sheetManagerTypes: 'packages/mobile-renderer/src/shell/__tests__/sheet-manager.types.ts',
   mobileShellSpec: 'packages/mobile-renderer/src/__tests__/mobile-shell.spec.ts',
+  toolDetailSheet: 'packages/mobile-renderer/src/features/ToolDetailSheet.vue',
+  toolDetailConstants: 'packages/mobile-renderer/src/features/tool-detail-sheet-constants.ts',
+  toolCallLookup: 'packages/mobile-renderer/src/features/tool-call-lookup.ts',
+  localeZh: 'packages/mobile-renderer/src/locales/zh-CN.ts',
+  localeEn: 'packages/mobile-renderer/src/locales/en-US.ts',
+  mobileRendererSrc: 'packages/mobile-renderer/src',
+  uiSrc: 'packages/ui/src',
 }
 
 /** S1 禁改清单（相对基线零 diff；本枝零产品代码——桌面渲染路径字节不变的证据） */
@@ -288,20 +296,188 @@ function checkSheetManagerNamedTests() {
   return { ok: true }
 }
 
+// ── 枝 2 tool-detail-sheet 四检（D2 / D3-1 / D3-2 / D3-3）───────────────────────────
+
+/** 收集目录下全部测试文件的 it(/test( 用例标题（递归；node_modules 与 fixture 不入） */
+const TEST_FILE_RE = /\.(test|spec)\.(ts|mts|cts|js|mjs)$/
+const TEST_TITLE_RE = /\b(?:it|test)\(\s*[`'"]([^`'"]+)[`'"]/g
+
+function collectTestTitles(absDir) {
+  const titles = []
+  if (!existsSync(absDir)) return titles
+  const stack = [absDir]
+  while (stack.length > 0) {
+    const dir = stack.pop()
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = resolve(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === '__fixtures__') continue
+        stack.push(full)
+      } else if (TEST_FILE_RE.test(entry.name)) {
+        const src = readFileSync(full, 'utf-8')
+        for (const m of src.matchAll(TEST_TITLE_RE)) {
+          titles.push(m[1])
+        }
+      }
+    }
+  }
+  return titles
+}
+
+/**
+ * tool-output-readonly（D2）：工具输出只读与截断标注的静态事实。
+ * ① ToolDetailSheet.vue 含 outputTruncated 防御性分支且消费 mobile.toolDetail.truncated 键；
+ * ② 零全文补读 RPC（session.read / file.read 零出现——同桌面同上限，不做全文补读，裁决 B6）；
+ * ③ 折叠常量 OUTPUT_FOLD_CHARS 在常量文件存在且被 Sheet 消费；
+ * ④ 复制按钮以 navigator.clipboard 存在性为渲染条件（Q4=A）。
+ */
+function checkToolOutputReadonly() {
+  const sheet = readFileSync(resolve(REPO_ROOT, PATHS.toolDetailSheet), 'utf-8')
+  for (const [needle, label] of [
+    ['outputTruncated', 'outputTruncated 分支'],
+    ["t('mobile.toolDetail.truncated')", 'mobile.toolDetail.truncated 键消费'],
+    ['hasClipboard', 'clipboard 存在性渲染条件'],
+    ['navigator.clipboard', 'navigator.clipboard 能力判定'],
+  ]) {
+    if (!sheet.includes(needle)) return { ok: false, reason: `${PATHS.toolDetailSheet} 缺 ${label}（${needle}）` }
+  }
+  for (const forbidden of ['session.read', 'file.read']) {
+    if (sheet.includes(forbidden)) {
+      return { ok: false, reason: `${PATHS.toolDetailSheet} 出现全文补读 RPC「${forbidden}」（裁决 B6：不做全文补读）` }
+    }
+  }
+  const constants = readFileSync(resolve(REPO_ROOT, PATHS.toolDetailConstants), 'utf-8')
+  if (!constants.includes('OUTPUT_FOLD_CHARS')) {
+    return { ok: false, reason: `${PATHS.toolDetailConstants} 缺折叠常量 OUTPUT_FOLD_CHARS` }
+  }
+  if (!sheet.includes('OUTPUT_FOLD_CHARS')) {
+    return { ok: false, reason: `${PATHS.toolDetailSheet} 未消费 OUTPUT_FOLD_CHARS（折叠判据不在场）` }
+  }
+  return { ok: true }
+}
+
+/**
+ * tool-detail-status-vocabulary（D3-1）：四状态词表。
+ * ① ToolDetailSheet.vue 对四键均有消费（四态无落空）；② end_not_received 不落
+ * tool-detail-error 分支（错误条 v-if 只认 status === 'error'）；③ 四状态键双侧在场。
+ */
+function checkToolDetailStatusVocabulary() {
+  const sheet = readFileSync(resolve(REPO_ROOT, PATHS.toolDetailSheet), 'utf-8')
+  const statusKeys = ['statusRunning', 'statusCompleted', 'statusError', 'statusEndNotReceived']
+  const missingKeys = statusKeys.filter((k) => !sheet.includes(`mobile.toolDetail.${k}`))
+  if (missingKeys.length > 0) {
+    return { ok: false, reason: `ToolDetailSheet 缺四状态键消费：${missingKeys.join(', ')}` }
+  }
+  const errorIdx = sheet.indexOf('tool-detail-error')
+  if (errorIdx < 0) {
+    return { ok: false, reason: 'ToolDetailSheet 缺 tool-detail-error 渲染分支' }
+  }
+  // 错误条 v-if 属性与 testid 不同行：回扫至多 6 行找携带条件的 v-if 行
+  const before = sheet.slice(Math.max(0, errorIdx - 600), errorIdx).split('\n').slice(-6)
+  const vifLine = [...before].reverse().find((l) => l.includes('v-if'))
+  if (vifLine === undefined) {
+    return { ok: false, reason: 'tool-detail-error 分支缺 v-if 条件' }
+  }
+  if (!vifLine.includes("tool.status === 'error'")) {
+    return { ok: false, reason: `tool-detail-error v-if 非 status==='error' 单判：${vifLine.trim()}` }
+  }
+  if (vifLine.includes('end_not_received')) {
+    return { ok: false, reason: 'end_not_received 落入 tool-detail-error 分支（未确认 ≠ 失败）' }
+  }
+  for (const [relPath, label] of [
+    [PATHS.localeZh, 'zh-CN'],
+    [PATHS.localeEn, 'en-US'],
+  ]) {
+    const src = readFileSync(resolve(REPO_ROOT, relPath), 'utf-8')
+    const missing = statusKeys.filter((k) => !src.includes(`${k}:`))
+    if (missing.length > 0) {
+      return { ok: false, reason: `${label} locale 缺四状态键：${missing.join(', ')}` }
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * tool-detail-plain-render（D3-2）：纯文本渲染 + 查看差异谓词 + 时间红线。
+ * ① 零 v-html / innerHTML / outerHTML（子进程文本一律文本插值）；② 查看差异谓词同一
+ * 函数内同时含 toolName ∈ {write, edit} 与 input.path 非空 string 判定；③ 零
+ * setTimeout / setInterval（禁定时刷新 store，ADR-0190）；④ 复制只经 ui useCopy 且
+ * Sheet 内无第二份剪贴板写入。
+ */
+function checkToolDetailPlainRender() {
+  const sheet = readFileSync(resolve(REPO_ROOT, PATHS.toolDetailSheet), 'utf-8')
+  // 剥注释后扫禁词（文件头「零 v-html」设计注记属文档非用法——判据只认代码面）
+  const code = sheet
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .split('\n')
+    .map((l) => (l.includes('//') && !l.includes('://') ? l.slice(0, l.indexOf('//')) : l))
+    .join('\n')
+  for (const forbidden of ['v-html', 'innerHTML', 'outerHTML']) {
+    if (code.includes(forbidden)) {
+      return { ok: false, reason: `ToolDetailSheet 出现「${forbidden}」（子进程文本必须文本插值）` }
+    }
+  }
+  const lines = sheet.split('\n')
+  const fnStart = lines.findIndex((l) => l.includes('diffTargetPath'))
+  if (fnStart < 0) return { ok: false, reason: '缺 diffTargetPath 谓词函数（查看差异渲染判据单源）' }
+  const fnBody = lines.slice(fnStart, fnStart + 14).join('\n')
+  for (const [needle, label] of [
+    ["'write'", 'toolName write 分支'],
+    ["'edit'", 'toolName edit 分支'],
+    ["typeof path === 'string'", 'input.path string 判定'],
+    ["path !== ''", 'input.path 非空判定'],
+  ]) {
+    if (!fnBody.includes(needle)) {
+      return { ok: false, reason: `查看差异谓词缺「${label}」（同一函数内须同时判定 toolName 与 input.path）` }
+    }
+  }
+  for (const timer of ['setTimeout', 'setInterval']) {
+    if (code.includes(timer)) {
+      return { ok: false, reason: `ToolDetailSheet 出现「${timer}」（禁定时刷新 store，ADR-0190）` }
+    }
+  }
+  if (!code.includes('useCopy')) {
+    return { ok: false, reason: '复制参数未经 ui useCopy（反馈以写入成功为准，R-①-2）' }
+  }
+  if (/clipboard\s*\.\s*writeText/.test(code)) {
+    return { ok: false, reason: 'ToolDetailSheet 内出现第二份剪贴板写入（复制只经 ui useCopy）' }
+  }
+  return { ok: true }
+}
+
+/**
+ * tool-detail-named-tests（D3-3）：工具详情裁决点用例名钉住（R-① 单测承载层）。
+ * 在 mobile-renderer 与 ui 两包 __tests__ 的 it(/test( 标题中按关键字钉住；行为由
+ * testCommand 全量执行承载。reject（ui useCopy 写入成功才置位）归 ui 包用例。
+ */
+function checkToolDetailNamedTests() {
+  const titles = [
+    ...collectTestTitles(resolve(REPO_ROOT, PATHS.mobileRendererSrc)),
+    ...collectTestTitles(resolve(REPO_ROOT, PATHS.uiSrc)),
+  ]
+  for (const keyword of ['truncated', 'unavailable', '状态', 'clipboard', 'deps', 'reject']) {
+    if (!titles.some((title) => title.includes(keyword))) {
+      return { ok: false, reason: `missing:${keyword}（两包 __tests__ 用例标题中零命中——缺用例补用例）` }
+    }
+  }
+  return { ok: true }
+}
+
 // ── 登记：十三检 id 表（实现映射 + 后续枝骨架） ─────────────────────────
 
 const CHECKS = {
   'shared-unchanged': { impl: checkSharedUnchanged },
   'chat-view-deps-frozen': { impl: checkChatViewDepsFrozen },
   'sheet-vocabulary': { impl: checkSheetVocabulary },
-  'tool-detail-wiring': { pendingBranch: 'tool-detail-sheet' },
-  'tool-output-readonly': { pendingBranch: 'tool-detail-sheet' },
+  'tool-detail-wiring': { pendingBranch: 'diff-review-sheet（toolCall 半已由 tool-detail-named-tests 的 deps 用例钉住）' },
+  'tool-output-readonly': { impl: checkToolOutputReadonly },
   'sheets-readonly': { pendingBranch: 'diff-review-sheet' },
   'pending-predicate-parity': { pendingBranch: 'pending-entries' },
   'sheet-manager-named-tests': { impl: checkSheetManagerNamedTests },
-  'tool-detail-status-vocabulary': { pendingBranch: 'tool-detail-sheet' },
-  'tool-detail-plain-render': { pendingBranch: 'tool-detail-sheet' },
-  'tool-detail-named-tests': { pendingBranch: 'tool-detail-sheet' },
+  'tool-detail-status-vocabulary': { impl: checkToolDetailStatusVocabulary },
+  'tool-detail-plain-render': { impl: checkToolDetailPlainRender },
+  'tool-detail-named-tests': { impl: checkToolDetailNamedTests },
   'diff-review-named-tests': { pendingBranch: 'diff-review-sheet' },
   'pending-row-derivation': { pendingBranch: 'pending-entries' },
 }

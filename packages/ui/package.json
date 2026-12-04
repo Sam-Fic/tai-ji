@@ -47,6 +47,14 @@
       "types": "./src/features/chat/mermaid.ts",
       "import": "./src/features/chat/mermaid.ts"
     },
+    "./features/chat/tool-call-detail-target": {
+      "types": "./src/features/chat/tool-call-detail-target.ts",
+      "import": "./src/features/chat/tool-call-detail-target.ts"
+    },
+    "./features/chat/useCopy": {
+      "types": "./src/features/chat/composables/useCopy.ts",
+      "import": "./src/features/chat/composables/useCopy.ts"
+    },
     "./locale": {
       "types": "./src/locale/index.ts",
       "import": "./src/locale/index.ts"

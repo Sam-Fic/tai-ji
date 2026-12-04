@@ -32,19 +32,30 @@ export const rejectMissingPayload = openSheet('toolDetail') // oe-exempt:2026120
 // @ts-expect-error 无载荷槽不接受 payload
 export const rejectPayloadOnPlainSlot = openSheet('form', { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
   sessionId: 's',
-  messageId: 'm',
   toolCallId: 't',
+  toolCallSiblingIds: ['t'],
 })
 
-// @ts-expect-error toolDetail payload 形状门禁（缺 toolCallId）
-export const rejectPartialToolPayload = openSheet('toolDetail', { sessionId: 's', messageId: 'm' }) // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+// @ts-expect-error toolDetail payload 形状门禁（缺 toolCallSiblingIds）
+export const rejectPartialToolPayload = openSheet('toolDetail', { sessionId: 's', toolCallId: 't' }) // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+
+export function rejectMutateSiblingIds(): boolean { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+  openSheet('toolDetail', { sessionId: 's', toolCallId: 't', toolCallSiblingIds: ['t'] })
+  const p = sheetPayloadOf('toolDetail')
+  if (p === undefined) return false
+  // @ts-expect-error toolCallSiblingIds readonly（步进序打开后不可变）
+  return p.toolCallSiblingIds.push('x') > 0
+}
 
 // @ts-expect-error diffReview payload 不接受 toolDetail 形状成员（判别载荷互斥）
 export const rejectCrossPayload = openSheet('diffReview', { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
   sessionId: 's',
-  messageId: 'm',
   toolCallId: 't',
+  toolCallSiblingIds: ['t'],
 })
+
+// @ts-expect-error diffReview 载荷不预留 messageId（无消费方不预留——载荷只留 sessionId + filePath?）
+export const rejectDiffMessageId = openSheet('diffReview', { sessionId: 's', messageId: 'm' }) // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
 
 // ── 正向：词表九员 + 判别收窄 ──────────────────────────────────────────────
 
@@ -61,7 +72,7 @@ export const allNames: SheetName[] = [ // oe-exempt:20261205:test:类型断言�
 ]
 
 export const payloadNarrowedOk: boolean = (() => { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
-  openSheet('toolDetail', { sessionId: 's', messageId: 'm', toolCallId: 't' })
+  openSheet('toolDetail', { sessionId: 's', toolCallId: 't', toolCallSiblingIds: ['t'] })
   const p = sheetPayloadOf('toolDetail')
   if (p === undefined) return false
   const tool: ToolDetailSheetPayload = p // 收窄断言：sheetPayloadOf('toolDetail') → ToolDetailSheetPayload
@@ -69,9 +80,9 @@ export const payloadNarrowedOk: boolean = (() => { // oe-exempt:20261205:test:�
 })()
 
 export const stateNarrowedOk: boolean = (() => { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
-  openSheet('diffReview', { sessionId: 's', messageId: 'm' })
+  openSheet('diffReview', { sessionId: 's', filePath: 'src/app.ts' })
   const s = sheetState.value
   if (s === null || s.name !== 'diffReview') return false
   const diff: DiffReviewSheetPayload = s.payload // 判别收窄断言：name 判 member 后 payload 成员可直取
-  return diff.messageId === 'm'
+  return diff.filePath === 'src/app.ts'
 })()

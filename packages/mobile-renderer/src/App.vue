@@ -49,6 +49,8 @@ import {
   closeSheet,
   handleSheetCloseAutoFocus,
   openSheet,
+  sheetSessionIdOf,
+  sheetState,
 } from './shell/sheet-manager'
 import { useVisualViewport } from './shell/use-visual-viewport'
 import BottomNav from './components/BottomNav.vue'
@@ -63,6 +65,7 @@ import PermissionSheet from './features/PermissionSheet.vue'
 import SessionsScreen from './screens/SessionsScreen.vue'
 import SettingsScreen from './screens/SettingsScreen.vue'
 import SubagentSheet from './features/SubagentSheet.vue'
+import ToolDetailSheet from './features/ToolDetailSheet.vue'
 import ErrorBar from './views/ErrorBar.vue'
 
 // 权限审批状态（companion-bridge bus 订阅驱动；§6.18 降级分支 = 恒全局呈现，无归属一等分支）
@@ -173,6 +176,14 @@ watch(() => permission.error, (e) => {
 function onTaskCreated(): void {
   closeSheet()
   navigateRoute('chat')
+}
+
+// 工具详情「查看差异」→ diffReview 槽（同槽替换，mobile-v3 P0 枝 2 G6）。直达不经
+// openDrawer('detail') 变更集白名单——工具详情的文件不必在变更集内（design G6 / api.md
+// 挂点节）；载荷 sessionId 取槽位现值（替换后 diffReview 归属同一会话）。
+function onToolDetailOpenDiff(filePath: string): void {
+  const sid = sheetSessionIdOf()
+  if (sid !== null) openSheet('diffReview', { sessionId: sid, filePath })
 }
 
 // 子代理行直落详情（u-activity 进行中屏上抛）：记直落目标 + 打开 subagentList 槽——
@@ -354,23 +365,20 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @close="closeSheet()"
     />
 
-    <!-- 工具详情 / 变更集审查（mobile-v3 P0 枝 1：载荷判别联合槽位 + 焦点链接线占位；
-         枝 2/3 以真实组件替换占位内容。close-auto-focus 三分支守卫统一经 sheet-manager
-         出口——槽位已被新 Sheet 占据只拦不聚焦 / 全关归还起点 / 无起点 reka 缺省） -->
-    <Sheet
+    <!-- 工具详情（mobile-v3 P0 枝 2：真实组件替换占位；载荷取自 sheetState 名匹配时非空）。
+         变更集审查 Sheet 占位不动（归枝 3 diff-review-sheet）。close-auto-focus 三分支守卫
+         统一经 sheet-manager 出口——槽位已被新 Sheet 占据只拦不聚焦 / 全关归还起点 /
+         无起点 reka 缺省。@open-diff 直达 diffReview 槽（不经变更集白名单——工具详情
+         「查看差异」的文件不必在变更集内，design G6）。 -->
+    <ToolDetailSheet
       :open="activeSheet === 'toolDetail'"
-      :title="t('mobile.sheet.toolDetailTitle')"
-      class="mobile-sheet-tool-detail"
-      @update:open="(v: boolean) => { if (!v) closeSheet() }"
+      :session-id="sheetState?.name === 'toolDetail' ? sheetState.payload.sessionId : ''"
+      :tool-call-id="sheetState?.name === 'toolDetail' ? sheetState.payload.toolCallId : ''"
+      :tool-call-sibling-ids="sheetState?.name === 'toolDetail' ? sheetState.payload.toolCallSiblingIds : []"
+      @close="closeSheet()"
+      @open-diff="onToolDetailOpenDiff"
       @close-auto-focus="handleSheetCloseAutoFocus"
-    >
-      <p
-        class="text-[length:var(--m-text-sub)] text-neutral-mid"
-        data-testid="sheet-tool-detail-placeholder"
-      >
-        {{ t('mobile.sheet.placeholder') }}
-      </p>
-    </Sheet>
+    />
     <Sheet
       :open="activeSheet === 'diffReview'"
       :title="t('mobile.sheet.diffReviewTitle')"

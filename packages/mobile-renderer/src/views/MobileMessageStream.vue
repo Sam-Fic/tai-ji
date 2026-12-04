@@ -32,6 +32,7 @@ import {
 } from '@taiji/ui/features/chat/markdown-incremental'
 import type { Message } from '@taiji/shared'
 import { chatStore, createTurnExpansion, useChatInstance } from '../shell/app-runtime'
+import { openSheet } from '../shell/sheet-manager'
 import { renderMermaidPlaceholder } from '../shell/mermaid-placeholder'
 
 const props = defineProps<{ sessionId: string }>()
@@ -71,11 +72,23 @@ const deps: ChatViewDeps = {
   editAndResend: () => {},
   onForkAsk: () => {},
   onHandoffAsk: () => {},
-  openDrawer: () => {},
+  // [mobile-v3 P0 枝 2] toolCall 路由：成员行 → toolDetail Sheet（ui AggregateExpandedBody
+  // 既有 openDrawer 通路，兄弟序 = 窗口行序）。detail 路由（变更集卡 / Markdown 链接 →
+  // diffReview）归枝 3 diff-review-sheet 接线；其余 tab（doc 等）无对应容器不开——
+  // 移动壳不造空 Sheet（spec §10.10）。
+  openDrawer: (tab, opts) => {
+    if (tab === 'toolCall' && opts?.toolCallId !== undefined) {
+      openSheet('toolDetail', {
+        sessionId: props.sessionId,
+        toolCallId: opts.toolCallId,
+        toolCallSiblingIds: opts.toolCallSiblingIds ?? [],
+      })
+    }
+  },
   onFileClick: () => {},
-  // [MF-12] 单步详情能力：移动壳无右抽屉（上面的 openDrawer 是 no-op）→ 显式声明无能力，
-  // 过程卡成员行转禁用态 + title 提示，不再静默吞点击（docs/todo/mobile-tool-call-detail-carrier.md）
-  supportsToolDetail: false,
+  // [mobile-v3 P0 枝 2] 成员行详情能力：toolDetail Sheet 载体在本壳（G2——成员行恢复
+  // 可点，不再禁用态；docs/todo/mobile-tool-call-detail-carrier.md 落定案）
+  supportsToolDetail: true,
   // 浮层浏览器为桌面壳能力（display-containers §7.4）；移动壳无浮层容器，降级系统浏览器
   openBrowser: (url) => {
     window.open(url, '_blank', 'noopener')
