@@ -128,6 +128,13 @@ const INTEGRATION_TESTS = [
   //（真 RuntimeServer 端口 + 真 WS auth 握手 + 真实 IO 等待窗，负载下拉长无稳定上界）；
   // 文件内全部 describe 已包 describe.skipIf，故不进 INTEGRATION_UNGATED_CARRIERS。
   'test/data-flow-integration.test.ts',
+  // 2026-12-04 fs-pool 首轮 env=1 全包运行并发踩踏批次：两文件单独跑全绿、全包并行红，
+  // 属套件内并发干扰（非测试/产品缺陷），按文件级集成组登记进本表走 integration 通道。
+  // 两文件同时是 test-guard/integration-fs-pool.json 在册成员（工厂级门控排除：门控关闭
+  // 时各 project exclude 注入、不收集），按 docs/TEST-STRATEGY.md「真文件系统测试池」节
+  // 豁免 e2e-map 逐条登记，不受本表头 e2e-map 登记义务约束。
+  'src/__tests__/wiring-bundle.test.ts',
+  'src/services/__tests__/provider-instances-store.test.ts',
 ] as const
 
 /**
@@ -144,6 +151,13 @@ const INTEGRATION_TESTS = [
  */
 const INTEGRATION_UNGATED_CARRIERS = [
   'src/__tests__/equivalence/usage-queue-commands-invalidation.test.ts',
+  // 2026-12-04 fs-pool 首轮批次（与 INTEGRATION_TESTS 尾部两成员同批）：两文件内含
+  // 未包门控的裸 it 用例，按 check-integration-carriers 的载体登记义务登记本表。
+  // 注意：两文件同为 fs-pool 在册成员，门控关闭时工厂级 exclude（integration-fs-pool
+  // 全表注入各 project）优先于本表 include → 实际不收集（「单测只留 mock 型」裁决的
+  // 既定行为），本登记只满足成员表-载体表自洽，不改变门控关闭档收集面。
+  'src/__tests__/wiring-bundle.test.ts',
+  'src/services/__tests__/provider-instances-store.test.ts',
 ] as const
 
 /** integration project 的 include：门控开 = 全部成员；门控关 = 只留非门控载体。
