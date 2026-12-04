@@ -27,7 +27,7 @@
 // 语义天然互斥）；条↔Sheet 联动断言归 D3 验收（A6）。
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Button } from '@taiji/ui'
+import { Button, Sheet } from '@taiji/ui'
 import {
   mobilePermissionTransport,
   useMobileDialogRequests,
@@ -44,7 +44,12 @@ import {
 } from './shell/app-runtime'
 import { connectionBannerI18nKey, hasConnectedOnce, shellConnectionState } from './shell/connection-view'
 import { navigateRoute, shellRoute, type ChatSourceDomain } from './shell/route'
-import { activeSheet, closeSheet, openSheet } from './shell/sheet-manager'
+import {
+  activeSheet,
+  closeSheet,
+  handleSheetCloseAutoFocus,
+  openSheet,
+} from './shell/sheet-manager'
 import { useVisualViewport } from './shell/use-visual-viewport'
 import BottomNav from './components/BottomNav.vue'
 import ActivityScreen from './screens/ActivityScreen.vue'
@@ -348,5 +353,37 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       :initial-subagent-id="subagentDetailTarget"
       @close="closeSheet()"
     />
+
+    <!-- 工具详情 / 变更集审查（mobile-v3 P0 枝 1：载荷判别联合槽位 + 焦点链接线占位；
+         枝 2/3 以真实组件替换占位内容。close-auto-focus 三分支守卫统一经 sheet-manager
+         出口——槽位已被新 Sheet 占据只拦不聚焦 / 全关归还起点 / 无起点 reka 缺省） -->
+    <Sheet
+      :open="activeSheet === 'toolDetail'"
+      :title="t('mobile.sheet.toolDetailTitle')"
+      class="mobile-sheet-tool-detail"
+      @update:open="(v: boolean) => { if (!v) closeSheet() }"
+      @close-auto-focus="handleSheetCloseAutoFocus"
+    >
+      <p
+        class="text-[length:var(--m-text-sub)] text-neutral-mid"
+        data-testid="sheet-tool-detail-placeholder"
+      >
+        {{ t('mobile.sheet.placeholder') }}
+      </p>
+    </Sheet>
+    <Sheet
+      :open="activeSheet === 'diffReview'"
+      :title="t('mobile.sheet.diffReviewTitle')"
+      class="mobile-sheet-diff-review"
+      @update:open="(v: boolean) => { if (!v) closeSheet() }"
+      @close-auto-focus="handleSheetCloseAutoFocus"
+    >
+      <p
+        class="text-[length:var(--m-text-sub)] text-neutral-mid"
+        data-testid="sheet-diff-review-placeholder"
+      >
+        {{ t('mobile.sheet.placeholder') }}
+      </p>
+    </Sheet>
   </div>
 </template>

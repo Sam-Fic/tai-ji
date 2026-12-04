@@ -8,15 +8,16 @@
 // 依赖方向：本模块 → app-runtime（既有导出 activeSessionId / deleteSession）/ sheet-manager
 // / core transport events——app-runtime 不反向 import 本模块（消费方 SessionsScreen /
 // SessionActionsSheet / u-activity 直接 import 本模块）。
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { deriveSessionStatus, getPlatform } from '@taiji/core'
 import type { DeriveStatusChat, DerivedStatus } from '@taiji/core'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 import { onGlobalType } from '@taiji/core/transport/api'
 import type { SessionSummary } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
-import { activeSessionId, deleteSession } from './app-runtime'
-import { closeSheet } from './sheet-manager'
+import { activeSessionId, deleteSession, sessionList } from './app-runtime'
+import { closeSheet, sheetSessionIdOf } from './sheet-manager'
+import { shellRoute } from './route'
 
 // 未读 diff 基线（上一帧 config.sessions 快照的 lastActiveAt/status，diff 的比较源；基线
 // 无条目的首见会话另走落盘 lastVisitedAt 播种，见 seedUnreadFromLastVisited）。
@@ -283,6 +284,21 @@ export async function deleteSessionWithCascade(id: string): Promise<void> {
   await deleteSession(id)
   closeSheet()
 }
+
+// ── 会话上下文 Sheet 的消费方关闭挂点（§7.1 Sheet 生命周期联动，消费方事件点职责）──────
+// toolDetail/diffReview 载荷含 sessionId，会话上下文消失即失义；manager 不反向 watch
+// （依赖方向：manager 是被消费的槽位），两挂点在本消费方模块：① 离开 chat（popstate
+// 返回与验身失效转移同源——shellRoute watch 单点覆盖两条转移路径）；② config.sessions
+// 成员资格（外部删除——列表广播不含载荷 sid 即失义）。本地删除路径已有
+// deleteSessionWithCascade 收尾 closeSheet（§7.1「当前会话删除，sheet-manager 一律关闭」）。
+// 其余槽（无载荷槽）两挂点均不触碰——既有 Sheet 行为零变化。
+watch(shellRoute, (_to, from) => {
+  if (from === 'chat' && sheetSessionIdOf() !== null) closeSheet()
+})
+watch(sessionList, (list) => {
+  const sid = sheetSessionIdOf()
+  if (sid !== null && !list.some((s) => s.id === sid)) closeSheet()
+})
 
 // 删除级联注册（销毁语义，与 turnExpansionMap/queueEditAnchorMap 同款注册形态）：
 // ① localStorage lastVisitedAt 条目摘除（§7.1 防随创建/删除循环单调累积）；

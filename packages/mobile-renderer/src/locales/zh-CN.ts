@@ -101,6 +101,9 @@ export default {
       permissionDeny: '拒绝',
       permissionApprove: '允许',
       permissionSubmitFailed: '提交失败，请重试',
+      toolDetailTitle: '工具详情',
+      diffReviewTitle: '变更集审查',
+      placeholder: '内容建设中',
     },
     model: {
       title: '模型与思考',

@@ -99,6 +99,9 @@ export default {
       permissionDeny: 'Deny',
       permissionApprove: 'Allow',
       permissionSubmitFailed: 'Submit failed — please retry',
+      toolDetailTitle: 'Tool detail',
+      diffReviewTitle: 'Diff review',
+      placeholder: 'Content coming soon',
     },
     model: {
       title: 'Model & thinking',

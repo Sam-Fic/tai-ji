@@ -13,7 +13,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import type { SessionSummary } from '@taiji/shared'
 import SessionActionsSheet from '../SessionActionsSheet.vue'
 import { i18n } from '../../i18n'
-import { resetSheetManagerForTesting, activeSheet } from '../../shell/sheet-manager'
+import { resetSheetManagerForTesting, activeSheet, openSheet } from '../../shell/sheet-manager'
 
 const { restoreSessionMock, renameSessionMock, deleteCascadeMock } = vi.hoisted(() => ({
   restoreSessionMock: vi.fn<() => Promise<void>>(),
@@ -54,7 +54,7 @@ beforeEach(() => {
   renameSessionMock.mockReset().mockResolvedValue(undefined)
   deleteCascadeMock.mockReset().mockResolvedValue(undefined)
   resetSheetManagerForTesting()
-  activeSheet.value = 'sessionActions'
+  openSheet('sessionActions')
 })
 
 afterEach(() => {
