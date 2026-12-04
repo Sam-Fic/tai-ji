@@ -517,7 +517,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     expect(readState(stateFile).filter((e) => e.ev === "boot")).toHaveLength(2);
   }, 15_000);
 
-  it("close() 后调 shutdown()：await close 发起的同一杀链，resolve 不早于进程退出（幂等——同一 promise）", async () => {
+  it("close() 后调 shutdown()：await close 发起的同一杀链（resolve 于杀链发出时点），进程退出由 finalize 收口（幂等——同一 promise）", async () => {
     const { conn, stateFile } = makeConnection();
     await conn.request("test/echo", {});
     const pid = conn.pid;
@@ -528,8 +528,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     });
     await shutdownPromise;
     expect(shutdownSettled).toBe(true);
-    // killChain 挂 exit 事件 resolve（Node exit 前已收尸）——shutdown resolve 时进程
-    // 必已退出：kill(0) 探活抛 ESRCH 即「resolve 不早于杀链完成」的机制性证据
+    // [6ede17cc1 后契约] shutdown resolve 于杀链发出时点、不等待进程退出——
+    // ESRCH 证据改挂 finalize（alive false = exit 事件已收口）之后：kill(0) 探活
+    // 抛 ESRCH 即「杀链确实收尾了进程」的机制性证据
+    expect(await waitFor(() => !conn.alive)).toBe(true);
     expect(() => process.kill(pid ?? -1, 0)).toThrow(/ESRCH/);
     // 幂等：再次 shutdown 复用同一 promise，无新杀链、无新进程
     await conn.shutdown();

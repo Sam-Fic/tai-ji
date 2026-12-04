@@ -650,8 +650,16 @@ export class ZcodeEngine implements EnginePort {
    * 触发（本方法先于 shutdown 订阅；channel 的订阅在构造期更早——其 failAllTurns
    * 先于本 promise resolve 执行）。纯事件等待（原 HARVEST_GRACE 时间兜底 race 已随
    * 时间机制删除）。
+   * 已终态连接（!alive：从未 spawn / 已被杀链或崩溃收割）不存在未来的 close 事件
+   * ——等待将永挂，直接退订收口（channel.dispose 的在途 turn 收割兜底对已收割
+   * 连接是幂等 no-op）。alive 检查与订阅间无 await：同步块内 close 事件不可能
+   * 中途错过。
    */
   private async shutdownRuntimeAndDisposeChannel(rt: AppServerRuntime): Promise<void> {
+    if (!rt.conn.alive) {
+      rt.channel.dispose();
+      return;
+    }
     const harvested = new Promise<void>((resolve) => {
       const off = rt.conn.onClose(() => {
         off();

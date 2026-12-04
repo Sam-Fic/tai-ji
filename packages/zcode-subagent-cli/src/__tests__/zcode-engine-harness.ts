@@ -63,9 +63,8 @@ export function registerZcodeEngineHarness(): void {
   });
 
   afterEach(async () => {
-    // 先收割残留引擎、再复原 env stub：engine.dispose() 的 HARVEST_GRACE 兜底窗同样
-    // 走注入缝（用例体注入的短窗必须在 teardown 期仍有效，否则每个残留引擎回落到
-    // 默认 1000ms 等待——时间会被记到用例头上）。
+    // 先收割残留引擎、再复原 env stub：dispose 纯事件收口（活进程等 close 事件，
+    // 已终态连接立即返回——无时间兜底窗，teardown 挂死即用例体进程收口链有 bug）。
     for (const engine of engines.splice(0)) await engine.dispose().catch(() => undefined);
     vi.unstubAllEnvs(); // abort grace / harvest grace 注入缝等 env stub 逐用例复原（不泄漏到同文件后续用例）
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
