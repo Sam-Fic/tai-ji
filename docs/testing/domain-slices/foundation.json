@@ -72,6 +72,7 @@
       "packages/runtime/src/infra/logger.ts",
       "packages/runtime/src/infra/crash-journal.ts",
       "packages/runtime/src/infra/crash-correlation.ts",
+      "packages/runtime/src/infra/remote-access-wiring.ts",
       "packages/runtime/src/services/message-bus/**",
       "packages/runtime/src/services/skill-registry.ts",
       "packages/runtime/src/services/scanners/**",

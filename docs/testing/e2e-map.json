@@ -7128,6 +7128,26 @@
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（2026-12-03 rpc-client 族合并）：三源 spawn 参数断言同构骨架统一单工厂，JUnit 守恒 28=28；无真进程/真 IO，属默认单测层——本规则仅为防漏登记（watched root 覆盖），diff 命中即单跑 bundle。"
+    },
+    {
+      "id": "E2E-BATCH-16",
+      "summary": "workflow 派发登记单元层（notify-once 派发侧参数锁，L1 单测资产登记防漏）：executeWorkflowAgent 注册 record 后 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId) 三参齐——collectRootId = parentRunId（run 键归属）。默认档 mock 型单测（WorkflowDispatch 直构 + journal 替身，零落盘）；fs 集成池内的行为守护主体 = workflow-dispatch-override.test.ts（默认档覆盖率测量不可见，本 rule 补默认档触达）",
+      "scope": [
+        "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "authority": "docs/TEST-STRATEGY.md#subagent-轮收条事实化与债权结清",
+      "serial": false,
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-pending-register.test.ts",
+      "owner": "packages/subagent-core"
     }
   ]
 }
