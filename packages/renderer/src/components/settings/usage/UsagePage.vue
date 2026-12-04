@@ -305,6 +305,11 @@
         </div>
       </GroupCard>
     </template>
+
+    <!-- 深度分析区块（账本口径）：放在上方 v-if/v-else-if 链之外（链内插入会把后续
+         v-else-if 挂到新链上，数据态永不渲染）。账本正是为「会话已删但历史仍在」而
+         存在，扫描到 0 个会话时它仍可能有数据（如已删会话的历史） -->
+    <UsageAnalysisSection v-if="!loading" class="mt-[16px]" />
   </div>
 </template>
 
@@ -326,6 +331,7 @@ import { useToast } from '@/composables/useToast'
 import type { UsageStatsResult } from '@taiji/shared'
 
 import UsageLedger from './UsageLedger.vue'
+import UsageAnalysisSection from './UsageAnalysisSection.vue'
 import UsageDailyChart from './UsageDailyChart.vue'
 import UsageHeatCalendar from './UsageHeatCalendar.vue'
 import UsageModelRank from './UsageModelRank.vue'

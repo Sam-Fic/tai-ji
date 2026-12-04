@@ -67,6 +67,9 @@ function toFullExtensionAPI(partial: ReturnType<typeof createMockPi>): Extension
     registerMessageRenderer: vi.fn(),
     registerEntryRenderer: vi.fn(),
     registerMarkdownTransformer: vi.fn(),
+    // pi 1.8.0 新增成员补齐（b712d624a 升级所致）：生产零改动，fixture 形状对齐
+    registerToolRenderer: vi.fn(),
+    appendUsage: vi.fn(),
     // sendUserMessage：src 已不调用（steer 改走 sendMessage custom message），仅作
     // ExtensionAPI 必选成员补齐；sendMessage 不在此重复定义——createMockPi 的可断言
     // spy 经 ...partial 透传。

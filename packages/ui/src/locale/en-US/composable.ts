@@ -25,6 +25,24 @@ export default {
   revokeNavFailed: 'Revoke incomplete — please retry',
   revokePiReclaimed: 'Session process was reclaimed and could not be restored — please retry',
   revokeWorkflowRunning: 'Background task running — finish or stop it before revoking',
+  // [edit-resend] edit-and-resend failure toasts (mapping table = core useChat
+  // EDIT_RESEND_ERROR_TOAST_KEYS, 1:1 with the revoke keys + content-blocked / cancel-race
+  // keys added in the wave-1 fixes; copy says "edit", never "revoke" — the user-facing
+  // action is editing). {msg} = reason segment (P-05-04 wave-1: runtime reply reason /
+  // envelope message, falling back to the code name when absent)
+  editResendBusy: 'Generating — stop the turn before editing and resending ({msg})',
+  editResendNoMapping: 'Message cannot be edited and resent. Try refreshing the conversation and retry. ({msg})',
+  editResendExtensionMissing: 'Edit-resend component not ready — restart the session ({msg})',
+  editResendNavFailed: 'Edit and resend incomplete — please retry ({msg})',
+  editResendPiReclaimed: 'Session process was reclaimed and could not be restored — please retry ({msg})',
+  editResendWorkflowRunning: 'Background task running — finish or stop it before editing and resending ({msg})',
+  // [edit-resend wave-1] content-blocked (P-04-01): edited text starting with "/" would be
+  // executed as an internal command (tree rewind / forged audit anchors); runtime rejects it
+  // before acceptance — copy tells the user to drop the leading slash
+  editResendContentBlocked: 'Edited text cannot start with "/" (it would run as an internal command) — adjust it and retry ({msg})',
+  // [edit-resend wave-1] P-07-1: cancel of the pending entry was refused (delivered mid-click /
+  // not found / persist failed) → no truncate, no resend; retry routes to the tree-rewind path
+  editResendCancelRace: 'Message state just changed — click edit and resend again ({msg})',
 
   // Receipt unreachable (disconnect / timeout): the command may have started — never say
   // "failed" (invites a re-run = double execution); recovery = check the conversation first.

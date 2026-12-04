@@ -1157,6 +1157,74 @@ describe('撤回信号广播（插件镜像重建路径：与派生态失效恒�
   })
 })
 
+// 复核裁决臂（verifyTreeRewind 五分支在撤回编排的落点——read-failed / chain-broken /
+// parent-not-reached 三臂此前无单测投影，defensive-invalidate 语义由本组锁定；ok 与
+// target-on-chain 两臂既有用例已覆盖，不重复）。
+describe('⑤ 复核裁决臂（read-failed / chain-broken / parent-not-reached）', () => {
+  it('nav 后 get_entries 抛错 → read-failed 臂：nav-failed + 防御性失效 + 无信号', async () => {
+    const h = makeRevokeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    const t = standardTree()
+    h.setTree(t.entries, t.leafId)
+    // 信令前首次读正常放行；信令后复核读抛错（pi 临终 rpc dead 形态）
+    const originalGetEntries = h.client.getEntries
+    let reads = 0
+    h.client.getEntries = vi.fn(async () => {
+      reads += 1
+      if (reads >= 2) throw new Error('rpc dead')
+      return originalGetEntries()
+    })
+
+    const reply = await h.revoke('e2')
+    expect(reply).toEqual({ sessionId: SID, revoked: false, error: 'nav-failed' })
+    // read-failed = 不确定态 → 防御性失效（records 失效 + 信号广播恒配对各一次）
+    expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledWith(SID)
+  })
+
+  it('nav 后活跃链断裂（leaf parentId 悬空）→ chain-broken 臂：nav-failed + 防御性失效 + 无信号', async () => {
+    const h = makeRevokeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    const t = standardTree()
+    h.setTree(t.entries, t.leafId)
+    // 复核读换断裂树：leaf e9 指向不存在的 parent（walkActiveChain complete=false）
+    const originalGetEntries = h.client.getEntries
+    let reads = 0
+    h.client.getEntries = vi.fn(async () => {
+      reads += 1
+      if (reads >= 2) return { data: { entries: [msgEntry('e9', 'missing-parent', 'assistant', '断链叶')], leafId: 'e9' } }
+      return originalGetEntries()
+    })
+
+    const reply = await h.revoke('e2')
+    expect(reply).toEqual({ sessionId: SID, revoked: false, error: 'nav-failed' })
+    // chain-broken = 不确定态 → 防御性失效（恒配对各一次）
+    expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledWith(SID)
+  })
+
+  it('nav 后链完整但 expected parent 未到达（另立根链）→ parent-not-reached 臂：nav-failed + 防御性失效 + 无信号', async () => {
+    const h = makeRevokeHarness({ rewind: { target: 'e2', parent: 'e1' } })
+    const t = standardTree()
+    h.setTree(t.entries, t.leafId)
+    // 复核读换「完整但不达 e1」的链：独立根 e9（parentId null），目标 e2 与 e1 均不在链上
+    const originalGetEntries = h.client.getEntries
+    let reads = 0
+    h.client.getEntries = vi.fn(async () => {
+      reads += 1
+      if (reads >= 2) return { data: { entries: [msgEntry('e9', null, 'assistant', '另立根链叶')], leafId: 'e9' } }
+      return originalGetEntries()
+    })
+
+    const reply = await h.revoke('e2')
+    expect(reply).toEqual({ sessionId: SID, revoked: false, error: 'nav-failed' })
+    // parent-not-reached = 不确定态 → 防御性失效（恒配对各一次）
+    expect(h.invalidateSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledTimes(1)
+    expect(h.signalSpy).toHaveBeenCalledWith(SID)
+  })
+})
+
 describe('① 空闲检查四维判定（handingOff 纳入 busy——交接期撤回拦截）', () => {
   it('handingOff=true（turn idle，交接置位到 settle 窗口）→ busy，prompt 零调用', async () => {
     const h = makeRevokeHarness({ view: { occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: true } } })

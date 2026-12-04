@@ -134,7 +134,7 @@ export type ServiceMessage<K extends ServiceMessageKey = ServiceMessageKey> = {
 }[K]
 
 /**
- * messageKey 词表（机器化检查用：`service.test.ts` 断言「词典 key 集合 ⊇ 本表 + tray.title」）。
+ * messageKey 词表（机器化检查用：`scheduler-runtime-bundle.test.ts` 断言「词典 key 集合 ⊇ 本表 + tray.title」）。
  * RESULT_RENDERERS 的映射类型已提供编译期穷尽校验；本数组供测试与词典对账。
  */
 export const SERVICE_MESSAGE_KEYS: readonly ServiceMessageKey[] = [

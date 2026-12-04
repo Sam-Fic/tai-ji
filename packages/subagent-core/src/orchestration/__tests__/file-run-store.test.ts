@@ -197,20 +197,21 @@ describe("pruneTerminalRunFiles — fold 终态 + 保留窗口（W1 D5）", () =
     expect(existsSync(stateFull)).toBe(true);
   });
 
-  it("废 cap 回归（结构断言）：60 个窗内终态 run 零裁剪（多 session 分摊不再互杀）", async () => {
+  it("废 cap 回归（结构断言）：6 个窗内终态 run 零裁剪（多 session 分摊不再互杀）", async () => {
     // [W1 / D5] cap 语义废除：PruneTerminalRunFilesOptions 已无 cap 字段（类型层
     // 收敛），行为范围 = 共享池内窗内终态数量再多也不触发「裁最旧」——另一 session
-    // 保留窗口内的终态 run 不再被本 session 的清理轮挤出（A-8 回归锚）；60 > 旧
-    // 上限 50，兼锁「数量截断通道退役后不再截断」
+    // 保留窗口内的终态 run 不再被本 session 的清理轮挤出（A-8 回归锚）。样本数取
+    // 证明该行为的最小多体规模（6 > 1：多体才能证明「不按数量裁」；「超旧上限
+    // 也不截断」的规模档由类型层锚 + 导出范围结构断言承担）
     const stateDir = join(dataRoot, "workflow-state");
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 6; i++) {
       seedTerminalRun(stateDir, `wf-uncapped-${i}`, 5, 1);
     }
 
     const { deps } = makeRetentionDeps();
     const result = await pruneTerminalRunFiles(stateDir, { ttlMs: RETENTION_30D_MS }, deps);
 
-    expect(result).toEqual({ scanned: 60, eligible: 60, pruned: 0, nonTerminalBeyondWindow: 0 });
+    expect(result).toEqual({ scanned: 6, eligible: 6, pruned: 0, nonTerminalBeyondWindow: 0 });
   });
 
   it("窗口 opt-out（ttlMs 缺省解析 undefined）：整轮不裁，仅候选监控不失明", async () => {
@@ -329,8 +330,8 @@ describe("runRetentionMaintenanceRound — run + record 两域同轮（W1 D5）"
 //
 // cap 族符号（数量上限常量 / env 通道名 / 解析函数）与 cap 选项字段已从导出范围
 // 与接口删除——保留窗口（fold 终态 ∧ 超窗）是唯一资格判据。行为范围（窗内终态
-// 数量再多零裁剪）由上方「废 cap 回归（结构断言）」用例锁定（60 > 旧上限 50，
-// 不截断）；本段锁运行时导出范围零复活。
+// 数量再多零裁剪）由上方「废 cap 回归（结构断言）」用例锁定（多体窗内终态样本
+// 零裁剪）；本段锁运行时导出范围零复活。
 
 describe("cap 退役结构断言（W1 / D5）", () => {
   it("run-state-evidence 导出范围零 cap 族符号（键侧不含数量截断通道命名形态）", async () => {

@@ -156,6 +156,15 @@ export const AGGREGATION_ROUTE_NOT_IN_SESSION = 'AGGREGATION_ROUTE_NOT_IN_SESSIO
 export const AGGREGATION_EXTENSION_DISABLED = 'AGGREGATION_EXTENSION_DISABLED'
 
 /**
+ * pi 报 `Model not found`、模型属于 provider 实例（taiji 注册表命中 = 实例文件磁盘派生立即可见），
+ * 且本会话的 pi 进程没有它——即「运行中新增实例」窗口（provider-instances 设计 K1 / 开关表 R11）：
+ * 实例在会话加载时注册，已运行的会话保持工厂期快照，没有运行中检测通道。
+ * 用户侧：「该实例在当前会话尚不可用，请新建会话后使用」。不并入 ENGINE_MODEL_MISSING：
+ * 那条双因文案的「稍等重试」对本情形是错的——等到会话结束也不会可用。
+ */
+export const PROVIDER_INSTANCE_NOT_IN_SESSION = 'PROVIDER_INSTANCE_NOT_IN_SESSION'
+
+/**
  * pi `set_model` RPC 的「模型未找到」错误文本前缀（pi 实装唯一可用判据，1.0.0 复核）。
  *
  * 权威源：`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js`

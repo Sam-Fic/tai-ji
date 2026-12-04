@@ -5,6 +5,7 @@
 // 来源：
 //   - test/remote-access-credentials.test.ts（2 用例，skip 0）
 //   - test/remote-access-spawn-args.test.ts（5 用例，skip 0）
+//   - desktop-remote-connect 审查 P0-1 链②：dev 转写 [runtime:out] 连接串 token 掩码
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync, statSync } from 'node:fs'
@@ -254,4 +255,37 @@ describe("remote-access-spawn-args", () => {
       'utf-8',
     )
   }
+});
+
+// ======== 来源：desktop-remote-connect 审查 P0-1 链②（dev 转写掩码） ========
+describe('remote-access-stdout-masking', () => {
+  async function loadModule() {
+    return await import('../supervisor/process-control.js')
+  }
+
+  it('含连接串的行：token 段掩码为保留前 4 位 + …，scheme/host/port 保持原样', async () => {
+    const { maskConnectionTokens } = await loadModule()
+    const token = 'a'.repeat(60) + 'bcde'
+    const masked = maskConnectionTokens(`[remote-access] 连接串 taiji-connect://192.168.1.5:8718/${token}`)
+    expect(masked).toBe('[remote-access] 连接串 taiji-connect://192.168.1.5:8718/aaaa…')
+    expect(masked).not.toContain(token)
+  })
+
+  it('同一行多条串逐个掩码；串后紧贴的其他文本不被吞', async () => {
+    const { maskConnectionTokens } = await loadModule()
+    const tokenA = '1'.repeat(64)
+    const tokenB = 'f'.repeat(64)
+    const masked = maskConnectionTokens(
+      `taiji-connect://10.0.0.7:9000/${tokenA}（共 2 条） taiji-connect://myhost.local:9001/${tokenB}`,
+    )
+    expect(masked).toBe('taiji-connect://10.0.0.7:9000/1111…（共 2 条） taiji-connect://myhost.local:9001/ffff…')
+    expect(masked).not.toContain(tokenA)
+    expect(masked).not.toContain(tokenB)
+  })
+
+  it('无连接串的行原样透传（普通日志不受影响）', async () => {
+    const { maskConnectionTokens } = await loadModule()
+    const line = '[runtime] ready startup breakdown: listen=1.2ms'
+    expect(maskConnectionTokens(line)).toBe(line)
+  })
 });

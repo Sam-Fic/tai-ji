@@ -82,6 +82,7 @@ import {
 import { useNavigationStore } from '@/stores/navigation'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
 import { useSidebarStore } from '@/stores/sidebar'
+import { NARROW_WINDOW_MAX_WIDTH_PX } from '@taiji/shared'
 import { resetAppBootstrap, useSidebar } from '@/composables/features/sidebar/useSidebar'
 import { useChatStore } from '@/stores/chat'
 import { usePanelStore } from '@/stores/panel'
@@ -314,6 +315,14 @@ function mountHost() {
 }
 
 describe('useNarrowWindowCollapse（demo shell spec §3.6，两事实源合成）', () => {
+  it('媒体查询串由 shared 阈值拼出（NARROW_WINDOW_MAX_WIDTH_PX 单一来源，渲染层无字面量分叉）', () => {
+    installFakeMatchMedia(false)
+    const wrapper = mountHost()
+    const queries = vi.mocked(globalThis.matchMedia).mock.calls.map((call) => call[0])
+    expect(queries).toEqual([`(max-width: ${NARROW_WINDOW_MAX_WIDTH_PX}px)`])
+    wrapper.unmount()
+  })
+
   it('首屏即窄窗（matches=true）→ 挂载即折叠（视口强制位生效）', () => {
     installFakeMatchMedia(true)
     const wrapper = mountHost()

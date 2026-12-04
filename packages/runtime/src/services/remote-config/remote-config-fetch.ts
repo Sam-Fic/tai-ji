@@ -12,8 +12,9 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
+import { getRemoteConfigCachePath } from '@taiji/shared/provider-store-paths'
 import { logger } from '../../infra/logger.js'
 
 export const REMOTE_CONFIG_BASE_URL =
@@ -97,7 +98,8 @@ export interface RemoteRefreshOutcome<T> { // oe-exempt:20261019:framework:taiji
 }
 
 function remoteCachePath(domain: RemoteConfigDomain): string {
-  return join(getDataDir(), 'remote-config', `${domain}.json`)
+  // 公式本体 = @taiji/shared/provider-store-paths（跨进程唯一权威源，pi 扩展只读侧同源消费）
+  return getRemoteConfigCachePath(getDataDir(), domain)
 }
 
 /** 落盘缓存解析：文件缺失 → null；JSON/结构损坏 → null + warn（fail-safe 回退）。 */

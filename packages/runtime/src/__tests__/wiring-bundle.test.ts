@@ -800,6 +800,18 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     contract: 'excluded',
     rationale: '动作类（取消进行中的 handoff：runtime client.abort + 清 listener/timer/inflight）：reply message.status ack（与 message.abort 同模式），无配置状态生效值概念',
   },
+  {
+    type: 'session.revokeMessage',
+    branch: 'non-mutation',
+    contract: 'excluded',
+    rationale: '会话树内回退撤回编排（消息撤回设计 D2）：reply SessionRevokeMessageReply 终态联合（revoked:true 携带消息原文供回填草稿；revoked:false 失败码闭集），权威状态由树快照与 delivery 投影通道承载，无配置状态生效值回显概念',
+  },
+  {
+    type: 'session.editAndResend',
+    branch: 'non-mutation',
+    contract: 'excluded',
+    rationale: '会话树回退 + 重发编排（edit-resend 设计）：reply SessionEditAndResendReply 终态联合（成功 submit 与 delivery.submit 同构，权威收敛由 delivery 投影通道承担；失败 error 闭集 + reason 供失败 toast），无配置状态生效值回显概念',
+  },
 ]
 
 
@@ -856,7 +868,7 @@ const MUTATION_DOMAINS = ['session', 'model', 'preset', 'config', 'mcp', 'subage
  * 先 grep 本表避免漏配；误命中读类/动作类时以 excluded 显式登记排除理由（特性非缺陷）。
  */
 const MUTATION_VERB_PREFIXES = [
-  'set', 'rename', 'switch', 'create', 'update', 'delete', 'remove', 'record', 'save', 'import',
+  'set', 'rename', 'switch', 'create', 'update', 'delete', 'remove', 'edit', 'revoke', 'record', 'save', 'import',
   'fork', 'handoff', 'clear', 'reset', 'toggle', 'enable', 'disable', 'add', 'abort', 'force',
 ] as const
 
@@ -4299,7 +4311,9 @@ describe('sanitizeInvalidProviders', () => {
     const models = repaired.models as Array<{ id: string; baseUrl?: string }>
     expect(models.length).toBeGreaterThan(0)
     expect(models[0].id).toBe('claude-fable-5')
-    expect(models[0].baseUrl).toBe('https://opencode.ai/zen')
+    // 断言值随 builtin-providers.json 快照同源维护（生成器 = 上游 pi-ai catalog 数据；
+    // 断言意图 = 合并后的模型级 baseUrl 来自 catalog，具体值以当前快照为准）
+    expect(models[0].baseUrl).toBe('https://opencode.ai/inference/anthropic')
     // 修复后不再无效（pi 0.84.1 组合层可通过）
     expect(isInvalidProvider(repaired as PiProviderConfig)).toBe(false)
     // 幂等：第二次调用不再修复/删除（修复结果已是合法条目）

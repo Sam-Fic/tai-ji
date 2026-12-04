@@ -42,6 +42,7 @@ import type {
   AggregationRouteDeleted,
   AggregationRouteSaved,
   AggregationRouteView,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import { command } from '../request'
 import * as events from '../events'
@@ -52,9 +53,21 @@ import * as events from '../events'
 // scoped-model D7：reply 与 config.providers 广播同形（protocol.ts 'config.getProviders' 映射
 // ServerMessageMap['config.providers']），scopedModels 透传给 refreshProviders 消费（[] 与 undefined 语义不同：
 // [] = 空白名单，undefined = reply 未携带，由消费方检查区分）。
-export async function listProviders(): Promise<{ providers: ProviderInfo[]; scopedModels?: string[] }> {
+// instancesCorruption（provider-instances 设计 R6）= 实例文件降级态的定位信息，只在
+// instancesCorrupted 置位时由 runtime 携带；undefined = 正常态或通道未携带。
+export async function listProviders(): Promise<{
+  providers: ProviderInfo[]
+  scopedModels?: string[]
+  instancesCorrupted?: boolean
+  instancesCorruption?: ProviderInstancesCorruption
+}> {
   const reply = await command('config.getProviders', {})
-  return { providers: reply.providers, scopedModels: reply.scopedModels }
+  return {
+    providers: reply.providers,
+    scopedModels: reply.scopedModels,
+    instancesCorrupted: reply.instancesCorrupted,
+    instancesCorruption: reply.instancesCorruption,
+  }
 }
 
 /**
@@ -184,9 +197,16 @@ export function discoverModels(req: {
 }
 
 // ── 订阅-推送（sendInitialState 主动推 + 运行时广播）──
-export function onProviders(handler: (providers: ProviderInfo[], scopedModels?: string[]) => void): () => void {
+export function onProviders(
+  handler: (
+    providers: ProviderInfo[],
+    scopedModels?: string[],
+    instancesCorrupted?: boolean,
+    instancesCorruption?: ProviderInstancesCorruption,
+  ) => void,
+): () => void {
   return events.onGlobalType('config.providers', (msg) => {
-    handler(msg.payload.providers, msg.payload.scopedModels)
+    handler(msg.payload.providers, msg.payload.scopedModels, msg.payload.instancesCorrupted, msg.payload.instancesCorruption)
   })
 }
 
@@ -319,6 +339,32 @@ export function toggleProviderEnabled(providerId: ProviderId, enabled: boolean):
 // （向后兼容保留），renderer 按 kind 调对应 RPC。reply config.providerUpdated。
 export function removeProviderByKind(providerId: ProviderId, kind: 'catalog' | 'custom'): Promise<void> {
   return command('config.removeProviderByKind', { providerId, kind })
+}
+
+// ── provider-instances 设计（api.md 读写面）：实例 CRUD 四 RPC（与 catalog/custom 写策略正交，
+// 实例写路径零 pi 文件）。id 判定与生成在 runtime 侧（三源占用判定），create reply 的
+// providerId = 实际生成的 id，UI 展示实际结果（禁止用入参 base id 充当结果）。
+export function createProviderInstance(input: {
+  instanceOf: ProviderId
+  apiKey?: string
+  name?: string
+}): Promise<{ providerId: string }> {
+  return command('config.providerInstances.create', input)
+}
+
+export function updateProviderInstance(
+  providerId: ProviderId,
+  patch: { name?: string; apiKey?: string },
+): Promise<{ providerId: string }> {
+  return command('config.providerInstances.update', { providerId, ...patch })
+}
+
+export function deleteProviderInstance(providerId: ProviderId): Promise<{ providerId: string }> {
+  return command('config.providerInstances.delete', { providerId })
+}
+
+export function setProviderInstanceEnabled(providerId: ProviderId, enabled: boolean): Promise<{ providerId: string }> {
+  return command('config.providerInstances.setEnabled', { providerId, enabled })
 }
 
 export function setSkill(skill: SkillInfo): Promise<void> {

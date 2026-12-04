@@ -36,6 +36,7 @@ import type {
 	ExtensionContext,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
+import { setActiveBackgroundTaskQuery } from "@zhushanwen/extension-protocol";
 import { bindDeliveryPort, createPiDeliveryPortHost, dispatchResumeReconcile } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
@@ -49,6 +50,7 @@ import { installProcessExitGuard } from "./background/process-exit-guard.ts";
 import { reconcilePendingEntries } from "./background/pending-reconcile.ts";
 import { resolveTaijiDataDir } from "./background/registry.ts";
 import { setOnTaskExit } from "./background/exit-collector.ts";
+import { countEvictedUnsettledTasks, getActiveTasks, getUnsettledTerminalTasks } from "./background/task-store.ts";
 import { setupToolErrorAudit } from "./tool-error-audit.ts";
 import { registerUserBashInterceptor } from "./user-bash-interceptor.ts";
 
@@ -70,6 +72,24 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	pi.registerTool(createBashKillToolDefinition());
 	// 进程级收殓（D12）：只认 process 信号/退出，绝不在 session_shutdown / dispose 路径
 	installProcessExitGuard();
+	// 后台任务交付门禁查询槽（G3 delivery-gate，D1-1 扩面）：本进程单例任务表按两态投影
+	// 挂进程级槽（契约 = @zhushanwen/extension-protocol/background-task-query-slot，跨
+	// extension 无依赖边，槽先例 = pi-delivery-port）：① 活跃条目（running/killing）；
+	// ② 已结束但结果面从未被处置的条目（终态 ∧ resultSettledAt 缺省；处置事实的写点 =
+	// 完成通知送达（notify.ts）/ bash_output 详情读取 / bash_kill 显式放弃，含对已终态
+	// 任务的放弃）。消费方 structured-output 在 workflow 交付前经槽查询并组合两态判据
+	// （任一非空 → 拒绝交付并指引收敛）。视野边界（N4）：终态 LRU 淘汰的未读条目不再出现
+	// 在列表里，淘汰事实经 countEvictedUnsettledTasks() 一并暴露——消费方不得把「列表
+	// 为空」当成「全部已读」。只读契约：
+	// 本处只挂查询闭包，不新开任何写路径；重复 load（session 替换）同槽覆盖，
+	// 幂等——事实源模块级单例表本就跨 session 替换存活，重挂仅刷新闭包指向。
+	setActiveBackgroundTaskQuery({
+		listActiveBackgroundTasks: () =>
+			getActiveTasks().map((t) => ({ taskId: t.taskId, state: t.state })),
+		listUnsettledCompletedTasks: () =>
+			getUnsettledTerminalTasks().map((t) => ({ taskId: t.taskId, state: t.state })),
+		countEvictedUnsettledTasks: () => countEvictedUnsettledTasks(),
+	});
 	// `!` 命令 user_bash 拦截（completion-signal-delivery M2 / U2，D3/D4）：extension
 	// load 时注册（事件每次 bash RPC 都发，handler 内部按包装格判定分流，fail-open
 	// 返回 undefined 走官方执行）；转后台登记链同进程可达（task-store 模块级单例）

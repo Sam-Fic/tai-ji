@@ -11,7 +11,7 @@
 | 1 | 常驻 / 重复播放的 SVG transform 动画必须挂 HTML 包装层并真提合成层（`translateZ(0)` 或 `will-change: transform`），禁止直接挂在 lucide / 内联 SVG 根上；一次性用户触发切换过渡（≤320ms、transform-only，如折叠箭头 90° 旋转）豁免（过渡结束即静止，无可累积成本） | Chromium 不合成 SVG transform，挂 SVG 根 = 每帧主线程重绘矢量；实测侧栏 logo 单项 idle CPU ~30%，14px spinner 9.3% GPU helper → 提层后 2.7%（只加 will-change 不提层无效） | `scripts/check-animation-source-guards.mjs`（TaijiLogo 形态判据 + translateZ/animation 同元素守卫）；TaijiLogo / ActivityStrip / PanelHeader / App.vue 同构 | style.css「旋转动画容器合成层提升」注记 |
 | 2 | 常驻（无终点等待态）动画一律静态化：working / compacting / pending / retrying / 下载中 / 等用户回答等分钟-小时级状态，图标静态 + 语义靠字形 / 颜色承担；旋转只保留给秒-分钟级真实推进态（streaming、restarting） | 打包版后台跑期间 GPU helper 54-60% + renderer 85%；「一直有动画在跑」是布尔事实——全停才掉到地板，单项停零收益（dev 消融实测） | `scripts/check-animation-source-guards.mjs` 12 条判据（常驻动画零残留 / SessionItem 静态空心环等）；pre-commit staged 触发 | sessionStatus.ts 状态表 `animation` 字段 + `[perf:animation]` 注记 |
 | 3 | 呼吸弧 loader 只允许两层形态：外层 HTML 容器单层旋转（可合成）+ SVG 弧段静态固定相位；SVG 弧段动画（dasharray 呼吸 / 摆动）与 offset-path 路径求解动效禁用 | stroke 几何逐帧重绘不可合成——实测流式场景只停 `.ld-arc` 一条，GPU helper 37.9% → 24.7%；offset-path 每帧路径求解是最贵形态 | `scripts/check-animation-source-guards.mjs`；RunningBlockIcon / Composer 挂点 | style.css `.ld-arc` 退役注记 |
-| 4 | 窗口后台化 / 失焦暂停全部 CSS 动画并置 `backdrop-filter: none`（`<html>.app-hidden`） | `backgroundThrottling:false`（E1）的代价对冲：后台窗口无限动画照跑满帧 GPU 空转；判据 = `document.hidden ∨ !document.hasFocus()`，事件驱动零定时器 | `src/__tests__/boot/hidden-animation-pause.test.ts`；style.css `.app-hidden` 块 | hidden-animation-pause.ts |
+| 4 | 窗口后台化 / 失焦暂停持续 CSS 动画并置 `backdrop-filter: none`（`<html>.app-hidden`）；对话内容的一次性入场动画必须继续播完 | `backgroundThrottling:false`（E1）的代价对冲：后台窗口无限动画照跑满帧 GPU 空转；判据 = `document.hidden ∨ !document.hasFocus()`，事件驱动零定时器。内容入场从透明帧起播，暂停会永久隐藏新内容 | `src/__tests__/boot/hidden-animation-pause.test.ts`；`e2e/visual/hidden-animation-pause.spec.ts`；style.css `.app-hidden` 块 | hidden-animation-pause.ts |
 | 5 | shiki 必须 JS 正则引擎，禁回落 Oniguruma WASM；主线程降级路径与 Worker 共用同一装配导出（产物逐字节一致） | CSP `script-src 'self'` 拦 `WebAssembly.instantiate` → 全部 markdown 渲染静默降级纯文本（2026-08-21 v0.9.3 线上事故） | `.githooks/check_csp_compatibility.py`（源码级）+ postbuild-validate.sh（产物级） | shiki-highlight-core.ts 头注 |
 | 6 | EdgeFade 渐焦只允许对话流及同族场景（经 MessageStream 复用）消费 | 防装饰性 blur / mask 面积扩散 | `.githooks/check_edge_fade_scope.mjs`（ALLOWLIST 逐条附理由） | EdgeFade.vue 消费范围门禁注释 |
 | 7 | chat messages 必须 shallowRef + 不可变替换（新对象 → 新数组 → Map.set），禁止 mutate 字段、禁止改回 reactive 深解包 | 深响应式代理曾致 70-500MB 内存压力；这是性能决策不是风格偏好——WeakMap 引用恒等 memo（§3）也依赖它成立 | taste-lint / CR checklist；ADR-0039 / ADR-0041 | chat store.ts + mutations.ts 写 helper 单点 |
@@ -65,7 +65,7 @@
 |---|------|------|
 | 1 | 数据同步拉为主推补充（ADR-0097）；推送减频用指纹跳推（ADR-0070：稳定字段不变不推，时间流逝不是状态变化）；功能域禁止推送补偿逻辑（constraints 红灯） | 推是性能提示允许丢失；逐域补偿是恶性循环 |
 | 2 | 冷切查看与执行解耦（ADR-0178/0180）：getHistory 尾读快路径 + turn 边界索引增量续扫；执行就绪预热空 pi 单槽（ADR-0179，一次性消费 + 失败即空槽） | 「全量完成才返回」绑死首屏；预热省 spawn 段且失效自动退回现状路径 |
-| 3 | 主窗口 `backgroundThrottling: false`，代价由 §1-4 `.app-hidden` 对冲 | 后台 timer throttling 把 setTimeout 拉到 ~1s，发消息后切窗口是核心场景（对齐 VSCode/Cursor） |
+| 3 | 主窗口 `backgroundThrottling: false`，代价由 §1-4 `.app-hidden` 对冲；内容入场动画例外，必须后台播完以保证可见 | 后台 timer throttling 把 setTimeout 拉到 ~1s，发消息后切窗口是核心场景（对齐 VSCode/Cursor） |
 | 4 | TTFT 口径锚定 pi `turn_start`、聚合用 p50（ADR-0085） | 度量口径漂移 = 优化评估失真 |
 | 5 | renderer 原则上事件驱动；新增轮询是审查点（上位规则见 ADR-0190 时间机制禁令） | perf-signals 订阅与定时器信号 |
 

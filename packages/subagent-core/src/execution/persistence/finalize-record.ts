@@ -230,7 +230,7 @@ export async function doFinalizeRecord(
   // ⑤ 注册对账 sweep 补发（registry-reconcile/reconcile-sweep.ts）。进程退出本身
   // 永远不是注销理由（subagent-service disposeAllRecords 的 emit 属①——其同批
   // completeLegacyClosed+archive 终态化）。
-  deps.emitUnregister(record.id, status);
+  deps.emitUnregister(record.id, record.outcome ?? "unknown");
 
   // [F-5 修复] 宿主侧终态收尾钩子（chat 轮路由注销的单一汇聚点，见 FinalizeDeps
   // .onFinalized 注释）。fire-and-forget：钩子失败不阻断收尾（闭包内自查）。

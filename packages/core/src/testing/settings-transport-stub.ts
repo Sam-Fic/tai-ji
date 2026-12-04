@@ -156,6 +156,20 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     })),
     getCodemodeEnabled: vi.fn(async () => ({ enabled: true, corruption: null })),
     getUsageStats: vi.fn(async () => ({ rows: [], scannedAt: 0, sessionCount: 0, skippedLines: 0 })),
+    getUsageAnalysis: vi.fn(async () => ({
+      generatedAt: 0, ingestedAt: 0,
+      ingest: { files: 0, failedFiles: 0, skippedLines: 0, errors: 0 },
+      groups: [],
+      perSource: {
+        main: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        subagent: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        workflow: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        zcode: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+      },
+      perModel: {}, totals: { calls: 0, messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0 },
+      perProvider: {}, perDay: [],
+    })),
+    clearUsageLedger: vi.fn(async () => ({ clearedAt: 0 })),
     getSubagentEngineConfig: vi.fn(async () => ({ engines: ['pi'], defaultEngine: 'pi', engineModels: {}, engineDefaults: {} })),
     getCachedQuota: vi.fn(async () => ({ data: null, lastFetchAt: null })),
     refreshQuota: vi.fn(async () => ({ data: null, lastFetchAt: null })),
@@ -169,6 +183,13 @@ export function makeSettingsTransportStub(overrides: SettingsTransportStubOverri
     setDefaultModel: vi.fn(async () => {}),
     toggleProviderEnabled: vi.fn(async () => {}),
     removeProviderByKind: vi.fn(async () => {}),
+    // provider-instances 设计：实例 CRUD 四 RPC 中性默认（create/update/delete/setEnabled
+    // reply 均回显 providerId——用例需要真实 id 语义时自行 override；入参可选——中性可调用
+    // 契约测试无参调用不抛）
+    createProviderInstance: vi.fn(async (input?: { instanceOf?: string }) => ({ providerId: input?.instanceOf ?? 'stub' })),
+    updateProviderInstance: vi.fn(async () => ({ providerId: 'stub' })),
+    deleteProviderInstance: vi.fn(async () => ({ providerId: 'stub' })),
+    setProviderInstanceEnabled: vi.fn(async () => ({ providerId: 'stub' })),
     setSkillDirs: vi.fn(async () => {}),
     setAgentDirs: vi.fn(async () => {}),
     setExtensionDirs: vi.fn(async () => {}),

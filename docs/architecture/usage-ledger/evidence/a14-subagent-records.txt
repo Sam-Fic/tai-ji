@@ -1,0 +1,6 @@
+# A14: subagent 记录与主会话归属键（抽样核对）
+# records/*.json 字段: id, rootSessionId, agentName, status, executionStatus, closedReason,
+#   createdAt, completedAt, task, slug, model, engine, origin, parentRunId, stepIndex, eventsStamp
+# 实测样例: rootSessionId="01a1356c-a274-72ec-9618-e37a59761bf5", engine="zcode",
+#   origin="workflow", parentRunId="wf-1791897682007-0wbea6", model="zai-coding-plan/GLM-5.3-Flash"
+# 结论: 归属四元组（rootSessionId/parentRunId/origin/engine）齐全，可支撑来源分组与 workflow 归因

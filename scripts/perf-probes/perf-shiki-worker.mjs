@@ -89,7 +89,7 @@ await cdp.send('Profiler.start')
 const profilerStartWall = Date.now()
 console.log('[probe] profiler started, sending prompt...')
 
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 const sendWall = Date.now()
 console.log('[probe] prompt submitted, streaming window running...')

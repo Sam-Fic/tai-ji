@@ -15,11 +15,9 @@
       "packages/runtime/src/services/quota-cache.ts",
       "packages/runtime/src/services/quota-auto-enable.ts",
       "packages/runtime/src/services/quota-providers/**",
-      "packages/runtime/src/services/quota-params.ts",
       "packages/runtime/src/services/session/gen-stats-service.ts",
       "packages/runtime/src/services/session/gen-stats-model-keys.ts",
       "packages/runtime/src/services/session/gen-stats-store.ts",
-      "packages/runtime/src/services/session/gen-stats-model-keys.ts",
       "packages/runtime/src/services/session/event-interpreter-gen-stats.ts",
       "packages/runtime/src/transport/usage-message-handler.ts",
       "packages/runtime/src/transport/quota-message-handler.ts",
@@ -33,15 +31,11 @@
       "packages/renderer/src/components/panel/ComposerMetricsAggregate.vue",
       "packages/renderer/src/components/panel/ContextUsageRing.vue",
       "packages/renderer/src/components/panel/PlanQuotaFloatPanel.vue",
-      "packages/renderer/src/composables/features/model/quota-call-monitor.ts"
+      "packages/renderer/src/composables/features/model/quota-call-monitor.ts",
+      "packages/renderer/src/components/settings/usage/**"
     ],
     "shared": [
-      "packages/shared/src/gen-stats.ts",
-      "packages/shared/src/usage-stats.ts",
-      "packages/shared/src/quota-presets.ts",
-      "packages/shared/src/quota-types.ts",
-      "packages/shared/src/quota-refresh-targets.ts",
-      "packages/shared/src/quota-call-refresh.ts"
+      "packages/shared/src/usage-ledger.ts"
     ]
   },
   "tests": [
@@ -70,7 +64,9 @@
     "packages/runtime/src/services/session/__tests__/gen-stats-service-member-read.test.ts",
     "packages/runtime/src/services/__tests__/quota-call-refresh-config.test.ts",
     "packages/renderer/src/__tests__/composables/quota-call-monitor.test.ts",
-    "packages/runtime/src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts"
+    "packages/runtime/src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts",
+    "packages/core/src/domain/usage/__tests__/usage-analysis-math.test.ts",
+    "packages/runtime/src/__tests__/transport/usage-message-handler.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

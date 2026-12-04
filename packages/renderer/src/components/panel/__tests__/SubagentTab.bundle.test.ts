@@ -614,6 +614,50 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(closeDrawerIfTabsEmpty).not.toHaveBeenCalled()
   })
 
+  it('短名化 + 悬停完整引用：record.agent 是 .md 绝对路径 → tab 与头部显示短名，HoverCopy 携带完整 ref', async () => {
+    const agentRef = '/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/coder.md'
+    recordsListDyn = () => [{ ...subagentRecordFixture, agent: agentRef }]
+    const wrapper = mountTab()
+    await select('subagent:main-1:sa-1')
+
+    // tab 条与标题栏都是短名
+    const tabName = wrapper.find('[data-testid="drawer-subagent-tab-label-0"]')
+    expect(tabName.exists()).toBe(true)
+    expect(tabName.text()).toBe('coder · work')
+    const head = wrapper.find('[data-testid="drawer-subagent-head-agent"]')
+    expect(head.text()).toBe('coder')
+    // 悬停浮层正文 = 完整引用（挂载于 body，不需要真的悬停——HoverCopy 的 text prop 即数据源）
+    expect(wrapper.findComponent({ name: 'HoverCopy' }).props('text')).toBe(agentRef)
+    // 长路径不进行内 DOM（窄 tab 不被挤爆）
+    expect(tabName.text()).not.toContain('/Applications')
+  })
+
+  it('agentcall 域同款短名化：call.agent 为路径时 tab 显示 basename', async () => {
+    workflowRecordsFixture = [
+      {
+        runId: 'wf-1',
+        scriptName: 'flow',
+        status: 'running',
+        startedAt: '2026-10-06T00:00:00Z',
+        agentCalls: [
+          {
+            id: 0,
+            agent: '/abs/agents/reviewer.md',
+            status: 'running',
+            sessionId: 'sa-wf-1',
+            memberRecordId: 'sa-wf-1',
+          },
+        ],
+      },
+    ]
+    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
+    const wrapper = mountTab()
+    await nextTick()
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="drawer-subagent-head-agent"]').text()).toBe('reviewer')
+  })
+
   it('关空定向清除（N-1）：close 至空态时 clearSubagentSelection 以 focused sid 调用（键与 tab 分区同源）', async () => {
     const { useSubagentDrawerTabs } = await import('@/composables/panel/useSubagentDrawerTabs')
     const tabsApi = useSubagentDrawerTabs({

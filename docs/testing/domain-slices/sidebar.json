@@ -1,6 +1,6 @@
 {
   "name": "sidebar",
-  "summary": "侧栏与会话列表（renderer sidebar 容器/useSidebar 族/sidebar store；W2-B 冻结 8 挂载件，含 shell/ 目录下的 sidebar-resize-handle）",
+  "summary": "侧栏与会话列表（renderer sidebar 容器/useSidebar 族/sidebar store；W2-B 冻结 8 挂载件，含 shell/ 目录下的 sidebar-resize-handle 与窄窗展开提示 useSidebarNarrowExpandHint）",
   "layers": [
     "renderer"
   ],
@@ -8,7 +8,8 @@
     "renderer": [
       "packages/renderer/src/components/sidebar/**",
       "packages/renderer/src/composables/features/sidebar/**",
-      "packages/renderer/src/stores/sidebar.ts"
+      "packages/renderer/src/stores/sidebar.ts",
+      "packages/renderer/src/composables/shell/useSidebarNarrowExpandHint.ts"
     ]
   },
   "tests": [
@@ -24,7 +25,9 @@
     "packages/renderer/src/__tests__/composables/useSidebar.test.ts",
     "packages/renderer/src/__tests__/useSidebar-delete-cleanup.test.ts",
     "packages/renderer/src/__tests__/composables/sidebar-actions-bundle.test.ts",
-    "packages/renderer/src/__tests__/composables/session-switch-veil.test.ts"
+    "packages/renderer/src/__tests__/composables/session-switch-veil.test.ts",
+    "packages/renderer/src/__tests__/shell/sidebar-narrow-expand-hint.test.ts",
+    "packages/renderer/src/components/remote-link/__tests__/RemoteLinkSidebar.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

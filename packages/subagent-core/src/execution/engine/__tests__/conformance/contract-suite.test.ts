@@ -19,6 +19,15 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+// 集成测试门控（TAIJI_TEST_INTEGRATION）：C4 abort / C1 probe / C5 read 帧往返 /
+// W6 SIGTERM 各组 spawn 真引擎子进程（fake 引擎 CLI fixture），本地默认跳过
+// （SSOT = test-guard/integration-gate.ts）；C5 的 reducer 等价性与 journal 落盘
+// 形态两组纯逻辑用例留默认组。
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../../../test-guard/integration-gate.ts";
+
+/** 门控 describe 名后缀（门控关闭时显示 skip 理由，开启时零后缀）。 */
+const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
+
 import { EngineSdkError } from "@zhushanwen/subagent-engine-sdk";
 
 import type { AgentCallOpts } from "../../../../shared/agent-call-types.ts";
@@ -48,7 +57,7 @@ const FIXTURE = join(FIXTURE_DIR, "smoke-run.fixture.json");
 
 
 
-describe("conformance C4：abort 行为（协议黑盒：cancel 帧 + 引擎收敛）", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协议黑盒：cancel 帧 + 引擎收敛）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
 
   let dataDir: string;
 
@@ -156,7 +165,7 @@ function assertProbeShape(report: ProbeReport): void {
   }
 }
 
-describe("conformance C1：probe 形状（协议黑盒：RemoteEngine × fake 引擎）", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C1：probe 形状（协议黑盒：RemoteEngine × fake 引擎）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
 
   let dataDir: string;
 
@@ -262,6 +271,9 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
     expect(live.usage?.total).toBe(15);
   });
 
+  // 协议帧往返两用例 spawn 真引擎子进程 → 挂集成门控（TAIJI_TEST_INTEGRATION）；
+  // reducer 等价性与 journal 落盘形态为纯逻辑，留默认组。
+  describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`协议 read 帧往返（真 spawn）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
   it("协议 read 帧往返：正常 handle → SessionView 结构（协议层形状）", async () => {
     const client = new EngineClient({
       engineId: "fake",
@@ -309,6 +321,7 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
     } finally {
       await client.dispose();
     }
+  });
   });
 
   it("journal 落盘形态与 live 事件序列逐项相等（协议层回放复用的落盘通路）", async () => {
@@ -361,7 +374,7 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
 const STDERR_SAMPLE =
   "HEAD-OF-STDERR-SAMPLE|" + "x".repeat(400) + "|TAIL-OF-STDERR-SAMPLE";
 
-describe("[W6/D5 前置闸] 引擎进程被 SIGTERM → run 终态 failed（禁 completed 谎报）", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`[W6/D5 前置闸] 引擎进程被 SIGTERM → run 终态 failed（禁 completed 谎报）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
 
   let dataDir: string;
   let pidFile: string;

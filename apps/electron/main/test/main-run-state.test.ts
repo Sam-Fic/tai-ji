@@ -54,6 +54,17 @@ vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
   net: { fetch: vi.fn() },
   BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn(() => []) }),
+  // main.ts 顶层 RemoteHostStore 装配（desktop-remote-connect M1）消费 safeStorage：
+  // 本文件聚焦 run 目录运行态，伪实现（roundtrip 可逆）即可，零 keychain 交互
+  safeStorage: {
+    isEncryptionAvailable: () => true,
+    encryptString: (plainText: string) => Buffer.from(`enc:${plainText}`, 'utf-8'),
+    decryptString: (encrypted: Buffer) => {
+      const text = encrypted.toString('utf-8')
+      if (!text.startsWith('enc:')) throw new Error('decryption key unavailable')
+      return text.slice('enc:'.length)
+    },
+  },
 }))
 
 /** runtime supervisor 可控桩：isRunning / stop 行为逐用例注入。 */

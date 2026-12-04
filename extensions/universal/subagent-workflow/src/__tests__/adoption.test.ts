@@ -15,7 +15,7 @@
 // jsonl-run-store-session-file.test.ts（测试审计裁决：被测对象是 JsonlRunStore
 // 本体行为的条目随归属走）。
 //
-// mock 手法对齐既有测试：seam 直测对齐 session-lifecycle.test.ts（resetModules +
+// mock 手法对齐既有测试：seam 直测对齐 session-lifecycle-merged.test.ts（resetModules +
 // 用例内动态 import setupSessionLifecycle——oncePerProcess 检查 Map 是模块级状态；
 // 双 Service 经访问器槽注入 fake）；handler 级对齐
 // workflow-events.test.ts（真 setupWorkflowDomain 全链，不 mock

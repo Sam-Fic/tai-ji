@@ -17,6 +17,7 @@ import type {
   Message,
   Segment,
   ServerMessageUnion,
+  SessionEditAndResendReply,
   BashDispatchReceipt,
 } from '@taiji/shared'
 import { isNotDeliveredError } from '../../errors'
@@ -130,6 +131,32 @@ export function submitDelivery(
     ...(segments && segments.length > 0 ? { segments } : {}),
   }
   return sendCommand('delivery.submit', payload)
+}
+
+/**
+ * 编辑重发（session.editAndResend RPC，edit-resend 设计）：已送达 / 无内核条目目标的
+ * 「树内回退 + 重发」单 RPC（runtime EditResendOrchestrator 编排，与 delivery.edit 在途
+ * 条目原位编辑是两个功能，Q3）。targetId = 被编辑 user 消息 id 原样（live `u-<uuid>` /
+ * pi entryId 双空间，分派定位在 runtime）；content = 编辑后文本；clientUuid = 新消息 id。
+ * reply 判别字段 edited：成功臂 submit 与 delivery.submit reply 同构（内核出站在 hold
+ * 释放边沿发生）；失败臂 error 复用撤回六码闭集 + content-blocked + reason 短句。segments
+ * 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理——零生产者参数删除）。
+ */
+export function editAndResend(
+  sessionId: string,
+  targetId: string,
+  content: string,
+  clientUuid: string,
+  segments?: Segment[],
+): Promise<SessionEditAndResendReply> {
+  const payload = {
+    sessionId,
+    targetId,
+    content,
+    clientUuid,
+    ...(segments && segments.length > 0 ? { segments } : {}),
+  }
+  return sendCommand('session.editAndResend', payload)
 }
 
 /**

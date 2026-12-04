@@ -42,7 +42,7 @@ export type ProviderCredentialKind = 'api_key' | 'oauth'
 
 /** resolveProviderCredential 的成功形态（明文 key + 命中源 + 凭据形态判别）。 */
 export type ResolvedProviderCredential =
-  | { key: string; source: 'auth.json' | 'models.json'; kind: ProviderCredentialKind }
+  | { key: string; source: 'auth.json' | 'instances' | 'models.json'; kind: ProviderCredentialKind }
   | { unsupported: UnsupportedCredentialForm }
 
 export interface IProviderCredentialResolver {
@@ -62,12 +62,15 @@ export interface IProviderCredentialResolver {
 
   /**
    * 解析 provider 的生效明文凭据。
-   * 源优先级：auth.json（catalog 凭据所在）→ models.json providers[id].apiKey（custom 凭据所在）。
+   * 源优先级（provider-instances 设计定稿）：auth.json（catalog 凭据所在）→
+   * provider-instances.json（实例凭据唯一落点，位次 2）→ models.json providers[id].apiKey
+   * （custom 凭据所在）。位次与 pi 实际生效序同序（stored > 扩展注册 apiKey >
+   * models.json apiKey）守「显示 = 生效」。
    * - 命中高优先源但形态不支持（command / unresolved-env）→ 返回 { unsupported } 判别
    *   结构，**不降级**读低优先源（显式配置错误被低优先源静默掩盖比报错更糟）。
    * - 全源未命中 → undefined（无凭据）。
    * - kind 恒填：auth.json 的 oauth 条目 → 'oauth'（短时 token，不可当静态 key 下发），
-   *   其余（auth.json api_key / models.json apiKey）→ 'api_key'。
+   *   其余（auth.json api_key / 实例 apiKey / models.json apiKey）→ 'api_key'。
    */
   resolveProviderCredential(providerId: string): Promise<ResolvedProviderCredential | undefined>
 
@@ -85,21 +88,26 @@ export interface IProviderCredentialResolver {
    */
   resolveProviderApiKeyRaw(
     providerId: string,
-  ): Promise<{ apiKey: string; source: 'auth.json' | 'models.json' } | undefined>
+  ): Promise<{ apiKey: string; source: 'auth.json' | 'instances' | 'models.json' } | undefined>
 
   /**
-   * 解析 provider 实际生效的 baseUrl（同步；两级数据源，对齐 pi 实际生效解析序
-   * provider-composer 的 `config.baseUrl ?? model.baseUrl` 覆盖式网关语义——pi 行为锚点：
-   * @earendil-works/pi-coding-agent@1.0.0 dist/core/provider-composer.js
+   * 解析 provider 实际生效的 baseUrl（同步；对齐 pi 实际生效解析序 provider-composer 的
+   * 覆盖式网关语义——pi 行为锚点：@earendil-works/pi-coding-agent@1.0.0
+   * dist/core/provider-composer.js
    * `baseUrl: config.oauth === "radius" ? model.baseUrl : (config.baseUrl ?? model.baseUrl)`；
    * radius-oauth 例外分支读 model.baseUrl 而非 config.baseUrl，联动 provider 均非 radius
-   * oauth，现行为不受影响）：
+   * oauth，现行为不受影响）。只读 provider 定义层——2026-12-04 设计修订撤除实例源分支：
+   * 实例不携带端点覆盖（端点永远随 provider 定义），同 provider 的多实例共享同一端点，
+   * 凭据从实例源命中时端点 = base 定义端点，凭据与端点同属该 provider 的生效定义，不存在
+   * 错配（原「实例网关与凭据同源解析」随修订失效）：
    * ① models.json providers[id].baseUrl（provider 级网关值）——该键经 pi-provider-store
    *    启动归一化（stripCatalogProviderLevelKeys）后仅在用户显式配网关（extras.gatewayBaseUrl
    *    标记）时保留，故此级读到的必是用户网关实际值；未配网关的内置 provider 此级无值。
-   * ② 第一级无值时回退内置 catalog（generated/builtin-providers.json）该 provider 的
+   * ② 上一级无值时回退内置 catalog（generated/builtin-providers.json）该 provider 的
    *    provider 级 baseUrl——未配网关的内置 provider，此值即 pi 实际生效值。
    * ③ 两级皆无值 → undefined（消费方按「无生效 baseUrl」处置，不猜测默认值）。
+   * 后缀实例 id（不在定义层）经 instanceOf 一跳映射到 base 再走同一两级——实例只贡献
+   * 指向，端点值恒来自定义层，不随实例变（多实例共享 base 定义端点）。
    *
    * 与凭据方法同源收敛的理由：消费方（如 TTS 供应商联动的 baseUrl 预填）需要的是
    * 「provider 实际生效值」，port 文件头已明令新场景不得再自建解析链。

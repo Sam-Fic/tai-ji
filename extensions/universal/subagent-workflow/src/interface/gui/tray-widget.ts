@@ -29,7 +29,7 @@ import {
   type GuiContext,
   type HostContainerAction,
 } from "@zhushanwen/extension-protocol";
-import { getSubagentService, type SubagentRecord } from "@zhushanwen/subagent-core";
+import { displayAgentName, getSubagentService, type SubagentRecord } from "@zhushanwen/subagent-core";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { t, readUiLocale, type UiLocale } from "../../i18n.ts";
@@ -76,8 +76,15 @@ function rowStatusOf(record: SubagentRecord): "running" | "done" | "failed" | un
 }
 
 /** 行主名（composer-tray-protocol D8 富行迁移，demo v3 .cname 规格）：label 只放
- *  agent 名——slug 与失败分类迁 subLabel 副文本位，不再「 · 」拼接单行文本。 */
+ *  agent 名——slug 与失败分类迁 subLabel 副文本位，不再「 · 」拼接单行文本。
+ *  显示值取 basename 短名（record.agent 是 `.md` 绝对路径，长路径挤占行宽）；
+ *  完整引用经 fullLabel 进悬停浮层/复制（host ListTree 消费）。 */
 function rowLabelOf(record: SubagentRecord): string {
+  return displayAgentName(record.agent);
+}
+
+/** 行完整文本（悬停/复制用）：数据层原文不动——record.agent 即 agent ref 绝对路径。 */
+function rowFullLabelOf(record: SubagentRecord): string {
   return record.agent;
 }
 
@@ -160,6 +167,7 @@ function traySegment(records: readonly SubagentRecord[], locale: UiLocale): GuiC
         items: [
           {
             label: rowLabelOf(record),
+            fullLabel: rowFullLabelOf(record),
             status: rowStatusOf(record),
             depth: 0,
             // 空串 = 无副文本/无行内操作 → 字段缺省（与 confirm「空串 = 未声明」同口径，

@@ -89,7 +89,17 @@ registerHooks({
   // vitest/打包链宽松），Node 严格 ESM 拒绝——load hook 把 json 短路成 ESM default export
   //（与 resolve hook 同款「不动源文件」哲学）。
   load(url, _context, nextLoad) {
-    if (url.endsWith('.json')) {
+    // 作用域必须限定在本仓 src（shared / runtime / extension-protocol / state-machine）：
+    // 早期版本对所有 .json 无条件改写，1.8.0 起 pi-ai -> pi-schema 引入了 ajv，而 ajv 的
+    // CJS 侧用 require() 读自己的 dist/refs/*.json——被这条 hook 改写成 ESM 后立刻炸
+    //（SyntaxError: Unexpected token 'export'）。只改写我们自己的源码 JSON 即可满足
+    // 「shared/src 的 json import 缺 with { type: 'json' }」这个原始诉求。
+    const isRepoSource =
+      url.startsWith(RUNTIME_SRC_URL_PREFIX) ||
+      url.startsWith(EXTENSION_PROTOCOL_SRC_URL_PREFIX) ||
+      url.startsWith(SHARED_SRC_URL_PREFIX) ||
+      url.startsWith(STATE_MACHINE_SRC_URL_PREFIX)
+    if (isRepoSource && url.endsWith('.json')) {
       return {
         format: 'module',
         shortCircuit: true,

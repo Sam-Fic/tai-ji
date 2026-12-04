@@ -760,8 +760,11 @@ vi.mock('../src/infra/pi/pi-paths.js', () => ({
 }))
 
 
+// rpc-client start 链另从本模块取实例凭据引用名（getProviderInstanceCredentialEnvNames）：
+// 本桩不能展开真模块——同文件对 pi-paths.js 是不完整桩，真模块初始化会取 getSettingsPath
 vi.mock('../src/infra/pi/pi-provider-store.js', () => ({
   getDefaultModel: () => ({ provider: 'test', modelId: 'test-model' }),
+  getProviderInstanceCredentialEnvNames: () => new Set<string>(),
 }))
 
 

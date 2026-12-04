@@ -11,6 +11,9 @@
  *   - 'taiji:revoked'：LabelEntry 撤回信号，runtime 侧以 custom entry 补记失效，
  *     host-internals 扩展（host-commands 模块）消费（scheduler-manager 面板撤回镜像链
  *     已随任务库方案 B 退役，不再登记）
+ *   - 'taiji:edited'：LabelEntry 编辑重发审计锚（edit-resend 表 3 N1），runtime 侧
+ *     TAIJI_NAV_LABEL_EDITED 拼回退信令（edit-resend-orchestrator），host-internals 扩展
+ *     （host-commands 模块）闭集校验消费
  *
  * 检查逻辑（TypeScript 编译器 API 语法级 AST 解析，同 check-chat-ops-sync.mjs
  * 惯例）：对每个登记文件提取代码字符串字面量集合（模板串无插值形态同算；注释
@@ -47,7 +50,9 @@ const GROUPS = [
     literal: 'taiji.client-msg-id',
     files: [
       'packages/runtime/src/infra/pi/entry-tree-builder.ts',
-      'packages/runtime/src/services/session/revoke-orchestrator.ts',
+      // 2026-12-01 edit-resend：locateTarget 纯函数自 revoke-orchestrator 搬入共享模块，
+      // 消费点（CLIENT_MSG_ID_TYPE）随迁，runtime 侧登记文件随之改指（edit-resend 设计表 1 A-rt-class）
+      'packages/runtime/src/services/session/session-tree-snapshot.ts',
       'extensions/taiji/host-internals/src/msg-id-mapper.ts',
     ],
   },
@@ -55,6 +60,15 @@ const GROUPS = [
     literal: 'taiji:revoked',
     files: [
       'packages/runtime/src/services/session/revoke-orchestrator.ts',
+      'extensions/taiji/host-internals/src/host-commands.ts',
+    ],
+  },
+  {
+    // 2026-12-01 edit-resend（Q1）：taiji:edited 与撤回同形态——shared 协议常量
+    // （TAIJI_NAV_LABEL_EDITED）与 host-internals 闭集同构手抄，登记双文件对拍
+    literal: 'taiji:edited',
+    files: [
+      'packages/shared/src/protocol.ts',
       'extensions/taiji/host-internals/src/host-commands.ts',
     ],
   },

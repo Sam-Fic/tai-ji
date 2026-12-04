@@ -16,6 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createClaimLedger,
+  settleDeliveryReceipt,
   type ClaimLedger,
   type ClaimLedgerDeps,
   type RespondTarget,
@@ -514,5 +515,31 @@ describe('D10-E 结构性（附E E1-E8）', () => {
     expect(d.targets).toHaveLength(0) // 均无 watch → 无应答对象（死亡批量仍即时删除）
     expect(d.terminated.map((v) => v.notifyId).sort()).toEqual(['sm-p9-c', 'sm-p9-c-lt'])
     expect(l.count()).toBe(0) // 任意未终结（含 fulfilled）全批终结删除
+  })
+})
+
+describe('D2 受理回执分派（settleDeliveryReceipt，组合根 onSettledMessage 裁决体）', () => {
+  const msgOf = (meta?: Record<string, unknown>) => ({ payload: {} as never, meta }) as never
+
+  it('delivered → markInjected（受领入账）', () => {
+    const ledger = makeLedger()
+    ledger.arm({ parentSid: P, notifyId: 'n-1', kind: 'claim', sessionId: S })
+    settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-1', parentSid: P }), 'delivered')
+    expect(ledger.getClaim(P, 'n-1')?.state).toBe('injected')
+  })
+
+  it('rejected → disarmDeliveryFailed（投递失败路径解除）', () => {
+    const ledger = makeLedger()
+    ledger.arm({ parentSid: P, notifyId: 'n-2', kind: 'claim', sessionId: S })
+    settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-2', parentSid: P }), 'rejected')
+    expect(ledger.getClaim(P, 'n-2')).toBeUndefined()
+  })
+
+  it('meta 缺 notifyId / parentSid（非通知消息）零动作不抛', () => {
+    const ledger = makeLedger()
+    expect(() => settleDeliveryReceipt(ledger, msgOf(undefined), 'delivered')).not.toThrow()
+    expect(() => settleDeliveryReceipt(ledger, msgOf({ notifyId: 42, parentSid: P }), 'delivered')).not.toThrow()
+    expect(() => settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-3' }), 'delivered')).not.toThrow()
+    expect(ledger.count()).toBe(0)
   })
 })

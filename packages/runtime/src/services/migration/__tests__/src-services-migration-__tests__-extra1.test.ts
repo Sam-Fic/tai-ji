@@ -451,7 +451,10 @@ describe('provider-importer', () => {
     expect(item.builtinTemplateMatched).toBe(true)
     expect(item.modelCount).toBeGreaterThan(0) // 真实 builtin JSON：openai 38 个模型
     expect(item.modelNames!.length).toBeGreaterThan(0)
-    expect(item.modelNames![0]).toBe('gpt-4') // 真实模板第一个 model id
+    // 不钉具体首项模型名：内置模板的模型目录跟随 pi-ai catalog 升级而变
+    //（1.0.0 首项 gpt-4 → 1.8.0 首项 chat-latest）。本用例锁的是「modelNames 由
+    // 内置模板填充且与 modelCount 一致」，钉死模型名只会把升级变成一次手工改测试。
+    expect(item.modelNames).toHaveLength(item.modelCount)
     expect(item.apiKeyExtracted).toBe(true)
 
     // 脱敏红线（B.5）：孤儿凭据的明文 key 不进 preview 序列化

@@ -150,8 +150,12 @@ export function useQuickSetupForm(
     return false
   })
 
-  /** footer hint key（spec §4.1 规格文案列，有意偏离 demo 的明文/env 态） */
+  /** footer hint key（spec §4.1 规格文案列，有意偏离 demo 的明文/env 态）。
+   *  provider-instances 设计：快照内置模板（非 remoteSource）的明文凭据落实例存储
+   *  provider-instances.json（创建流走 providerInstances.create），models.json 文案
+   *  只对 remoteSource 模板成立——按模板类型分流，不向用户报错误存储位置。 */
   const footerHintKey = computed(() => {
+    if (authMethod.value === 'plaintext' && !template.value.remoteSource) return 'footerHintPlaintextInstance'
     return {
       plaintext: 'footerHintPlaintext',
       env: 'footerHintEnv',

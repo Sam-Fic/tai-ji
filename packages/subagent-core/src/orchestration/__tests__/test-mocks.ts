@@ -177,6 +177,10 @@ export function mkPi(
     getFlag: vi.fn(() => undefined),
     registerMessageRenderer: vi.fn(),
     registerEntryRenderer: vi.fn(),
+    // pi 1.8.0 新增成员补齐（b712d624a 升级所致；结构对齐 structured-output mock-pi-fixture）：
+    // pre-commit C-proc-23 typecheck 检出的 fixture 形状漂移，生产零改动
+    registerToolRenderer: vi.fn(),
+    appendUsage: vi.fn(),
     sendMessage: vi.fn(),
     sendUserMessage: vi.fn(),
     appendEntry,

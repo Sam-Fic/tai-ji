@@ -1,16 +1,17 @@
 /**
  * Composer E2E —— 渲染 + 「添加内容」菜单入口（01-chat-panel-composer.md §2（Composer））。
  *
- * [R3 退役 2026-09-15] CF-2/CF-3/CF-6（# 文件候选 inline 触发/过滤/chip 插入）已删除：
+ * [R3 退役 2026-09-15] CF-2/CF-3（# 文件候选 inline 触发/过滤/chip 插入）已删除：
  * composer 符号体系已改为 # session / $ file（ComposerInput.vue session-trigger / file-trigger），
  * 敲 #auth 触发 session 候选而非文件候选，断言永挂。git 可追溯。
  *
  * 覆盖用例：
  * - E2E-CF-1: composer 渲染（输入区可见）+ 工具条左簇任务托盘挂载（D1）
- * - E2E-CF-4: + 菜单只剩「附件」「命令」（# 文件改走 inline，@ 引用废弃）
- * - E2E-CF-5: landing 态（无 session）无 composer 菜单入口（左簇 landing 卸载判据）；托盘同判据隐藏（D1）
+ * - E2E-CF-4: + 菜单含「附件」「图片」「命令」，不含「文件」「引用」
+ * - E2E-CF-5: landing 态显示「添加内容」按钮，菜单含「附件」「图片」但不含「命令」；托盘为 0（D1）
  * - E2E-CF-6: 非默认模式会话（launchPresetId='builtin:session-dispatch'）→ 只读模式 chip +
  *   流顶声明行（u4/u5 已落地，本用例为回归断言——见下方用例注释）
+ * - E2E-CF-7: 对话流激活 session 后，+ →「附件」→ file chip 插入输入区且路径与 mock 选择结果一致
  *
  * [2026-09-16 composer-task-tray] 工具条结构断言复核：托盘插在 `+ 添加` 菜单之后、
  * composer.toolbar 挂载点之前（设计 D1），不改变本 spec 原有断言范围（输入区 / + 菜单 portal
@@ -21,6 +22,8 @@
  * - CommandPopover portal 到 body，全局查命令 button
  * - SegmentedTab 按钮文本带计数，用正则前缀匹配
  */
+import path from 'node:path'
+import os from 'node:os'
 import { test, expect } from './fixtures/launch-app'
 
 /**
@@ -56,7 +59,7 @@ test.describe('Composer 渲染与菜单入口 E2E', () => {
     await expect(page.getByTestId('composer-tray')).toBeVisible({ timeout: 5_000 })
   })
 
-  test('E2E-CF-4: + 菜单只剩「附件」「命令」（无文件/引用入口）', async ({ page }) => {
+  test('E2E-CF-4: + 菜单含「附件」「图片」「命令」（无文件/引用入口）', async ({ page }) => {
     await activateSession(page)
     // [2026-10-19 左簇浮层优化后形态] 触发钮原生 title 退役、改 aria-label
     // （AddMenuPopover.vue :aria-label="t('panel.composer.addContent')"），按 role + name 定位
@@ -65,6 +68,7 @@ test.describe('Composer 渲染与菜单入口 E2E', () => {
     // 命令项 accessible name 含 hint「/」（命令 /），用正则前缀匹配
     const menu = page.getByRole('dialog')
     await expect(menu.getByRole('button', { name: /^附件/ })).toBeVisible({ timeout: 5_000 })
+    await expect(menu.getByRole('button', { name: /^图片/ })).toBeVisible()
     await expect(menu.getByRole('button', { name: /^命令/ })).toBeVisible()
     // 不含「文件」（改走 inline）和「引用」（@ 废弃）
     expect(await menu.getByRole('button', { name: /文件/ }).count()).toBe(0)
@@ -89,14 +93,33 @@ test.describe('Composer 渲染与菜单入口 E2E', () => {
     await expect(page.getByTestId('mode-declaration-row')).toBeVisible({ timeout: 5_000 })
   })
 
-  test('E2E-CF-5: landing 态无 composer 菜单入口（左簇 landing 卸载）+ 托盘同判据隐藏', async ({ page }) => {
+  test('E2E-CF-7: 对话流 + 菜单选择附件后插入路径一致的 file chip', async ({ electronApp, page }) => {
+    await activateSession(page)
+    const filePath = path.join(os.tmpdir(), 'taiji-e2e-attachment.txt')
+    await electronApp.evaluate(({ ipcMain }, pickedPath) => {
+      ipcMain.removeHandler('pick-file')
+      ipcMain.handle('pick-file', async () => ({ canceled: false, path: pickedPath }))
+    }, filePath)
+
+    await page.getByRole('button', { name: /添加内容/ }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /^附件/ }).click()
+
+    const fileChip = page.getByRole('textbox').locator('[data-chip-type="file"]')
+    await expect(fileChip).toBeVisible()
+    await expect(fileChip).toHaveAttribute('data-chip-path', filePath)
+  })
+
+  test('E2E-CF-5: landing 态显示「添加内容」按钮（仅附件/图片，无命令）+ 托盘为 0', async ({ page }) => {
     // 不激活 session，保持 landing 态。等 landing composer 渲染
+    await expect(page.getByTestId('new-task-landing')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('composer-box')).toBeVisible({ timeout: 10_000 })
     // 任务托盘与指标聚合按钮同判据（D1）：landing 无 session → 不挂载（零视觉噪音）
     await expect(page.getByTestId('composer-tray')).toHaveCount(0)
-    // [r4 landing 对齐修复后契约] 「+」挂载判据 = sessionId && !subagent（Composer.vue
-    // 左簇 v-if，注释：原 AddMenuPopover 无 sessionId 检查致空态左下角多出「+」，已修）——
-    // landing 无 session 不渲染菜单入口；session 态菜单形态（附件/命令两项）由 CF-4 守门
-    await expect(page.getByRole('button', { name: /添加内容/ })).toHaveCount(0)
+    // landing 保留附件/图片入口，仅隐藏会话专属的「命令」项
+    await page.getByRole('button', { name: /添加内容/ }).click()
+    const menu = page.getByRole('dialog')
+    await expect(menu.getByRole('button', { name: /^附件/ })).toBeVisible({ timeout: 5_000 })
+    await expect(menu.getByRole('button', { name: /^图片/ })).toBeVisible()
+    await expect(menu.getByRole('button', { name: /^命令/ })).toHaveCount(0)
   })
 })

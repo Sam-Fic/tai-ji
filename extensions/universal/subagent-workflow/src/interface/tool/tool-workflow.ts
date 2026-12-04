@@ -39,7 +39,8 @@ import {
 
 const logger = getLogger("tool-workflow");
 import { Text } from "@earendil-works/pi-tui";
-import { type Static, Type } from "typebox";
+import { Type } from "typebox";
+import type { Static } from "@earendil-works/pi-schema";
 
 import { SLUG_MAX_LENGTH } from "@zhushanwen/subagent-core";
 import { THINKING_ORDER } from "@zhushanwen/subagent-core";

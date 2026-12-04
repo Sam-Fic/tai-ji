@@ -396,9 +396,53 @@ jobs:
 
       - name: Test
         run: pnpm --filter @zhushanwen/state-machine run test
+        env:
+          TAIJI_TEST_INTEGRATION: '1'
 
       - name: Slow-case gate (default track)
         run: node scripts/check-slow-tests.mjs
+
+  # 真文件系统测试池缺口补跑（2026-12-03 fs 池迁移）：8 个无独立 test job 的包，其池
+  # 文件（mkdtemp 判据，登记 = test-guard/integration-fs-pool.json，漂移检查 =
+  # scripts/check-integration-fs-pool.mjs）只在门控开启时收集——本 job 是它们唯一的
+  # CI 真跑场所。runtime / renderer / electron / extensions 各自 test job 已带门控，
+  # 不在本 job 重复。
+  test-integration-pool:
+    name: Test (integration pool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Test (integration pool, gate on)
+        run: >-
+          pnpm --no-bail --workspace-concurrency=2
+          --filter ./packages/core
+          --filter ./packages/extension-protocol
+          --filter ./packages/session-core
+          --filter ./packages/shared
+          --filter ./packages/subagent-core
+          --filter ./packages/subagent-engine-sdk
+          --filter ./packages/zcode-session-source
+          --filter ./packages/zcode-subagent-cli
+          run test
+        env:
+          TAIJI_TEST_INTEGRATION: '1'
+          TAIJI_SKIP_REAL_PI: '1'
 
   test-extensions:
     name: Test (extensions)
@@ -519,7 +563,7 @@ jobs:
       - name: Test - scripts guards
         id: scripts-guards
         continue-on-error: true
-        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs
+        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs
 
       # 解掩蔽（同 lint job 聚合语义）：五个测试/门步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红。
@@ -653,6 +697,24 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
+
+      # 真文件系统测试池登记表漂移检查（权威源 = test-guard/integration-fs-pool.json，
+      # 生成器 = scripts/gen-integration-fs-pool.mjs）：新增 mkdtemp 测试文件漏登记或
+      # 登记过期即红——漏登记 = 真 fs 用例回流默认单测，违反「单测只留 mock 型」裁决。
+      - name: Integration fs-pool drift check
+        run: node scripts/check-integration-fs-pool.mjs
+
+      # 增长快照一致性（测试耗时防劣化 F4'.4）：快照相对基点的数值上调必须伴随
+      # _meta.updates 审计条目（防静默放宽——快照手改 / accept 不留痕均拦）。
+      # PR 事件比对 base sha（fetch-depth 1 下按需补拉），push/main 事件退化 HEAD~1；
+      # 基点无快照（首次校准前）时门内判 PASS+WARN，不误红。
+      - name: Growth snapshot consistency check
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null; then
+            BASE_SHA="HEAD~1"
+          fi
+          node scripts/test-growth-gate.mjs --check-snapshot --base "$BASE_SHA"
 
       # C-proc-11 发布范围一致性检查（docs/design/npm-publish-surface-guard.md §3.3 D2）：
       # dist 发布包 files 白名单 ↔ 构建产出双向对齐（幽灵条目 / 产物目录反向覆盖 /

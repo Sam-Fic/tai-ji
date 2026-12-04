@@ -29,7 +29,7 @@
         variant="ghost"
         size="icon"
         class="nav-btn h-[30px] w-[34px] rounded-sm text-neutral-dim hover:bg-surface-hover hover:text-neutral-fg"
-        :title="sidebar.collapsed ? t('panel.header.toggleSidebarExpand') : t('panel.header.toggleSidebarCollapse')"
+        :title="sidebarToggleTitle"
         :aria-label="t('panel.header.toggleSidebarAria')"
         data-testid="sidebar-collapse-toggle"
         @click="sidebar.toggleCollapsed()"
@@ -218,6 +218,15 @@ async function onNewTask(): Promise<void> {
  * 非全屏留 pl-[88px] 让位 traffic-light（红黄绿 x8~60）；全屏红黄绿 OS 隐藏，header pl-3.5 不让位。
  */
 const showChrome = computed(() => sidebar.collapsed)
+
+/**
+ * 侧栏开关钮悬停文案：窄窗强制收起态下说明原因与恢复方法（此时点击只记展开意图，
+ * 另由 useSidebarNarrowExpandHint 弹提示，#79）；其余按当前形态取展开/收起。
+ */
+const sidebarToggleTitle = computed(() => {
+  if (sidebar.viewportNarrow) return t('panel.header.sidebarNarrowTooltip')
+  return sidebar.collapsed ? t('panel.header.toggleSidebarExpand') : t('panel.header.toggleSidebarCollapse')
+})
 
 /** 当前状态对应的语义图标配置（icon / color / animation） */
 const iconConfig = computed(() => STATUS_ICON[props.status])

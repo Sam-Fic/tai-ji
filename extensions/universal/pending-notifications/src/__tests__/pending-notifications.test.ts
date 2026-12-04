@@ -350,6 +350,32 @@ describe("pendingNotificationsExtension factory", () => {
 			);
 		});
 
+		it("register event 带 collectRootId → 落盘并归一化读回", async () => {
+			fireSessionStart(setup);
+
+			setup.handlers.pendingRegister!({
+				id: "member-1",
+				type: "subagent",
+				name: "member",
+				collectRootId: "run-1",
+			});
+
+			const regCall = setup.appendEntryMock.mock.calls.find((c) => c[0] === "pending:register");
+			expect(regCall![1]).toMatchObject({ id: "member-1", collectRootId: "run-1" });
+			expect(countActiveFromEntries(setup.entries as unknown[]).entries[0].collectRootId).toBe("run-1");
+			expect(await getCount(setup)).toBe(1);
+		});
+
+		it("register event 的 collectRootId 为空串或非 string → 不落盘", () => {
+			fireSessionStart(setup);
+			setup.handlers.pendingRegister!({ id: "empty-root", collectRootId: "" });
+			setup.handlers.pendingRegister!({ id: "bad-root", collectRootId: 42 });
+
+			const registerCalls = setup.appendEntryMock.mock.calls.filter((c) => c[0] === "pending:register");
+			expect(registerCalls).toHaveLength(2);
+			for (const call of registerCalls) expect("collectRootId" in call[1]).toBe(false);
+		});
+
 		it("U6: duplicate register event → ignored（只落盘一条）", async () => {
 			fireSessionStart(setup);
 

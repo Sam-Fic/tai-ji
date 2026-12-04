@@ -1,14 +1,10 @@
-// coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
+// coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts / infra/remote-access-wiring.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
 import { RuntimeServer } from './transport/server.js'
+import { hostname, platform, release } from 'node:os'
+// remote-access 装配决策 helper（U0.1 三字段 / A22 连接串兜底输出；决策逻辑本体在
+// infra/remote-access-wiring.ts 可测模块——组合根只调用于装配点）。
+import { buildRemoteAccessListenOptions, printRemoteConnectionHints } from './infra/remote-access-wiring.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
-// remote-access U0.1（D2/D9）：remote token 热读函数——仅 --remote-access 开态装配为
-// ConnectionManager 的 remoteTokenProvider（每次 auth 握手调用）；关态不装配零 IO。
-// 层位：文件 IO 居 infra（runtime-layering.md §2 transport 层不碰 node:fs）。
-import { readRemoteAccessToken } from './infra/remote-access.js'
-// remote-access D3/E5（S3 拆分）：移动壳静态托管——开态判定（remoteAccess 判据 → dist
-// 探测 → handler 构造）收敛在组合根（见 main() Transport layer 装配段），实现与穿越
-// 防护（E4）在 infra/mobile-static.ts。
-import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobile-static.js'
 import { SessionService } from './services/session/session-service.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
@@ -36,7 +32,8 @@ import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from
 import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
 // 词形映射、respond 回执与死亡收尾序列助手自 session-manager-handler 模块复用（各自单点）。
-import { createClaimLedger, type DeathCause } from './services/session/notify-claims.js'
+// D2 受理回执分派 = settleDeliveryReceipt（同模块导出的可测裁决体，组合根只透传）。
+import { createClaimLedger, settleDeliveryReceipt, type DeathCause } from './services/session/notify-claims.js'
 import {
   collectStderrTail,
   deliverRespondTargets,
@@ -83,12 +80,12 @@ import { appendProcessEscapeLog, isContainedStreamError } from './infra/system/u
 import { trash, trashDirectory } from './infra/system/trash.js'
 
 import { ProcessManager } from './infra/pi/process-manager.js'
-import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
+import { getProviderConfig, clearProviderApiKey, initProviderCredentialResolver, initAggregationRouteAvailabilityCheck, initProviderInstancesReader, cleanLeakedPackages, sanitizeInvalidProviders, isModelsStoreCorrupted, readModels } from './infra/pi/pi-provider-store.js'
 // engine-provider-unification u2：pi→zcode provider 启动同步接线（路径拼装 + D7 降级
 // 包装收敛在该模块——组合根 import 即执行 main()，降级分支抽独立模块才可单测，
 // run-extras-migration 同族先例）。
 import { createZcodeProviderMirrorSync, runZcodeProviderStartupSync, type ZcodeProviderStartupSyncDeps } from './services/zcode-provider-sync-wiring.js'
-import { getExtensionsDir, getNpmDir, getTmpDir, getProviderExtrasPath } from './infra/pi/pi-paths.js'
+import { getExtensionsDir, getNpmDir, getTmpDir, getProviderExtrasPath, getConfigDir } from './infra/pi/pi-paths.js'
 import { getPiGlobalAgentDir, syncBundledResources } from './infra/pi/pi-maintenance.js'
 import { runCodemodeStartupMigration } from './infra/pi/pi-codemode-settings.js'
 import { PiConfigStore } from './infra/pi/pi-config-store.js'
@@ -171,7 +168,7 @@ import { runStartupBackgroundInit } from './services/startup-background-init.js'
 import { runStartupReattach } from './services/startup-reattach.js'
 // connection-datasync-ssot §6.1：实例标识 env 名（TAIJI_RUNTIME_ID，supervisor spawn 时
 // 与 token 同点注入；env 名 SSOT 在 shared，禁字面量）。
-import { RUNTIME_ID_ENV } from '@taiji/shared'
+import { REMOTE_RESTART_EXIT_CODE, RUNTIME_ID_ENV } from '@taiji/shared'
 // u17（设计 §6.12）：spawn 清单读侧在 infra SSOT（读写同模块）；组合根注入给 services 层
 // （D6c port 纪律——reap/startup-background-init 不直接 import infra）。
 import { readSpawnMarkerList, sweepStaleSpawnMarkerTmpFiles } from './infra/pi/spawn-markers.js'
@@ -182,6 +179,8 @@ import { readExtrasWithFallback } from './services/migration/provider-extras-mig
 import { runProviderExtrasMigration } from './services/migration/run-extras-migration.js'
 import { migrateProviderEnabledToWhitelist } from './services/migration/legacy-provider-migration.js'
 import { TaijiProviderStore } from './services/provider-extras-store.js'
+import { ProviderInstancesStore, guardCredentialWriter } from './services/provider-instances-store.js'
+import { getProviderInstancesPath } from '@taiji/shared/provider-store-paths'
 import { getEngineRootsSpawnEnv } from './services/session/engine-roots.js'
 // M3（relay-spawn-transport §3.4.3）：subagent control server——引擎进程 spawn 权收归
 // runtime 的承接面（u-m3-control）。env 注入在 process-manager（getControlSpawnEnv，
@@ -369,6 +368,7 @@ async function initControlServerOrExit(projectRoot: string, messageBus: MessageB
   }
 }
 
+
 async function main(): Promise<void> {
   const { port, projectRoot, builtinPluginsDir, remoteAccess, mobileDist } = parseArgs()
   const effectiveRoot = projectRoot ?? process.cwd()
@@ -428,26 +428,27 @@ async function main(): Promise<void> {
   const pm = new ProcessManager(effectiveRoot)
 
   // Transport layer
-  // remote-access U0.1 装配（D1/D2/D3/D9）：
-  // - host：开态绑 0.0.0.0（LAN 可达，桌面 localhost 天然被覆盖）；关态 undefined =
-  //   ConnectionManager 默认 127.0.0.1（与现状逐字节一致）。
-  // - remoteTokenProvider：仅开态装配——每次 auth 握手热读 remote-access.json（轮换
-  //   文件即生效）；关态不装配，ConnectionManager 不持有读取通道（零文件 IO，且不读
-  //   任何 env——D9 ambient 免疫，本设计新增 env 键 = 0）。
-  // - mobileStaticHandler（S3 挂载裁决上移组合根）：remoteAccess 开态才探测 dist
-  //   （E5 时序等价：启动期一次 statSync，现状在 ConnectionManager 构造器内执行、
-  //   上移后在本行执行，同为 index 装配期）、探测通过才构造 handler 注入；关态
-  //   resolveMobileStaticRoot 首行短路（零探测副作用零日志）——mobileDist 单独出现
-  //   （手工只传 --mobile-dist 不开 flag）不构成开态。静态实现/穿越防护（E4）在
-  //   mobile-static.ts，ConnectionManager 只按「是否注入 handler」分派。
-  const mobileStaticRoot = resolveMobileStaticRoot({ remoteAccess, mobileDist })
+  // remote-access U0.1 装配（D1/D2/D3/D9）：host / remoteTokenProvider / mobileStaticHandler
+  // 三字段语义见 buildRemoteAccessListenOptions（装配决策收敛在该 helper）。
   const server = new RuntimeServer(port, projectRoot, runtimeToken, {
-    host: remoteAccess ? '0.0.0.0' : undefined,
-    remoteTokenProvider: remoteAccess ? readRemoteAccessToken : undefined,
-    mobileStaticHandler: mobileStaticRoot !== null ? createMobileStaticHandler(mobileStaticRoot) : undefined,
+    ...buildRemoteAccessListenOptions(remoteAccess, mobileDist),
     // 实例标识（connection-datasync-ssot §6.1）：auth 成功应答回传；env 缺失（裸跑）
     // 容忍置 null，不 fail-closed——见 resolveRuntimeId。
     runtimeId: resolveRuntimeId(),
+    // 应用版本（desktop-remote-connect M1，RuntimeHostInfo.appVersion 数据源）：复用
+    // 既有 getAppVersion 解析链（构建期 tsup define env 优先 / dev 回退读 package.json），
+    // 不另造入参通道；fs 回退读留组合根（transport 层零 fs）。
+    appVersion: getAppVersion(),
+    // server 主机环境（desktop-remote-connect M1，RuntimeHostInfo.hostname/platform/
+    // osVersion 三字段数据源）：node:os 环境读留组合根（对齐 appVersion 的注入形态），
+    // transport 层零 node:os 直用。
+    hostEnvironment: { hostname: hostname(), platform: platform(), osVersion: release() },
+    // 远程受控重启（desktop-remote-connect M1）：runtime.restart 受理后的退出走与 SIGTERM
+    // 同一条 graceful shutdown 链，只是退出码换成 REMOTE_RESTART_EXIT_CODE（supervisor 按
+    // 退出码分类「请求重启」）——此前传输层直接 process.exit，跳过 flush / 子进程收尾 /
+    // 日志落盘。shutdown 声明在下方：闭包只在 server.start 之后的协议帧上被调用，恒就绪
+    // （先声明后构造的同款形态，见 resolveSessionFilePath）。
+    onRestartRequested: () => void shutdown('runtime.restart', REMOTE_RESTART_EXIT_CODE),
   })
 
   // MessageBus 单例（wave:runtime-wiring）：per-session 消息广播核心。
@@ -496,6 +497,9 @@ async function main(): Promise<void> {
   const configStore = new PiConfigStore()
   // TaijiProviderStore：config/providers.json 唯一读写者（组合根单例，下方注入迁移/ConfigService/QuotaService）。
   const providerExtrasStore = new TaijiProviderStore(getProviderExtrasPath())
+  // ProviderInstancesStore：provider-instances.json 唯一读写者（provider-instances 设计，
+  // 组合根单例；路径公式 SSOT = getProviderInstancesPath，含明文凭据 → store 内部 0600）。
+  const providerInstancesStore = new ProviderInstancesStore(getProviderInstancesPath(getConfigDir()))
   // step2（provider 级 enabled → enabledModels 白名单）先于 A1-2：A1-2 会剥除 enabled
   // 字段，先跑保住启停语义。后台序列的 migrateProviderConfig 会再调 step2，幂等 no-op。
   await migrateProviderEnabledToWhitelist(configStore)
@@ -560,6 +564,14 @@ async function main(): Promise<void> {
   // AuthStorage（OAuth 路径 B）：auth.json 在 pi agent 目录（与 models.json 同路径，与 pi 读取侧一致）。
   // ConfigService 用它做 I9 清理①（setProvider 保存 apiKey 时清 auth.json oauth）+ I8（deleteProvider 清 auth.json）。
   const authStorage = new AuthStorage(join(configStore.getPiAgentDir(), 'auth.json'))
+  // auth.json 凭据写通道（provider-instances 开关表 R8「占用是双向的」）：实例占用守卫包装的单
+  // 对象，全部 auth.json 写消费方拿到的都是它——setProvider 的 apiKey 保存 / provider 导入
+  //（经 ConfigService.setCredentialWriter 注入的 AuthService.saveCredential）、legacy 迁移
+  //（runStartupBackgroundInit）、OAuth 登录（AuthService 构造注入）各只有这一条写路径。
+  // 落盘前在实例文件写锁内裁决 id 是否已被实例占用，占用或实例文件降级即拒绝、零落盘。
+  const authCredentialWriter = guardCredentialWriter(providerInstancesStore, {
+    saveCredential: (providerId, credential) => authStorage.set(providerId, credential),
+  })
   // D3 链 3 接线（M2c）：凭据解析唯一通道实例 + 模块级 init 注入（检查点 5 首选形态——
   // pi-provider-store 的消费点是模块级函数，构造参数到不了）。
   // 装配序契约：本行位于上方全部迁移/清洗之后、**全部 service 装配与 server.start 之前**，
@@ -572,8 +584,13 @@ async function main(): Promise<void> {
     authService: { getCredential: (providerId: string) => authService.getCredential(providerId) },
     authStorage,
     configStore,
+    // 实例凭据第三源（provider-instances 设计；位次 2，理由见 resolver sources 声明段）
+    instances: providerInstancesStore,
   })
   initProviderCredentialResolver(providerCredentialResolver)
+  // provider-instances 设计：findValidDefaultModel 的实例副路径判定源（模块级 init，同上
+  // 先例；装配序早于任何 findValidDefaultModel 调用）。
+  initProviderInstancesReader(providerInstancesStore)
   // U3/D4 ④ 路由默认可用性判定注入（模块级 init，同上先例）：default 承载路由条目时
   // findValidDefaultModel 的聚合分支经本判定 pass-through / fallback 重选。判定 =
   // 路由条目存在且 enabled（routes 段，extras store 磁盘权威）且路由扩展未禁用（D9 ③——
@@ -586,9 +603,10 @@ async function main(): Promise<void> {
   })
   // providerExtrasStore 注入：setProvider 的 authMethod 改写 providers.json（A1-5 写侧切换）。
   // providerCredentialResolver（D3 链 5 接线）：listProviders 的凭据判定经唯一通道批量 sync 版。
+  // providerInstancesStore（provider-instances 设计）：实例 CRUD + listProviders 实例源。
   // 第 7 参 undefined = quotaStateCleaner 占位（QuotaService 构造后经 setQuotaStateCleaner
   // 后置回填，同 setCredentialWriter 模式）；第 8 参 codemodeSettings（codemode 设计 D1）。
-  const configService = new ConfigService(effectiveRoot, configStore, authStorage, providerExtrasStore, llmRetrySettings, providerCredentialResolver, undefined, codemodeSettings)
+  const configService = new ConfigService(effectiveRoot, configStore, authStorage, providerExtrasStore, llmRetrySettings, providerCredentialResolver, undefined, codemodeSettings, providerInstancesStore)
   // ADR-0021 §1 一次性迁移：旧版本 skill 路径存在 settings.json.skills，
   // 首启用时提升为 discovery.json SSOT。幂等：discovery 已有数据则 no-op。
   // D8-1 位置判断（perf W29，06 §5 m-7 结论）：保持 listen 前同步执行——
@@ -1093,17 +1111,7 @@ async function main(): Promise<void> {
     // 触发源）：与 handoffService 装配同款注入（server.broadcastSessionList 整表通道）。
     broadcastSessionList: () => server.broadcastSessionList(),
     // notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
-    onSettledMessage: (_sid, msg, outcome) => {
-      const meta = msg.meta
-      const notifyId = typeof meta?.notifyId === 'string' ? meta.notifyId : undefined
-      const parentSid = typeof meta?.parentSid === 'string' ? meta.parentSid : undefined
-      if (notifyId === undefined || parentSid === undefined) return
-      if (outcome === 'delivered') {
-        claimLedger.markInjected(parentSid, notifyId)
-      } else {
-        claimLedger.disarmDeliveryFailed(parentSid, notifyId)
-      }
-    },
+    onSettledMessage: (_sid, msg, outcome) => settleDeliveryReceipt(claimLedger, msg, outcome),
   },
   // [A1 接线] skill 注入映射源与 dispatcher/records 共源（sessionService.skillSource
   // 晚绑定占位——下方 SkillRegistry 构造后 bind，三个注入挂点一份映射源，D7 单权威）。
@@ -1183,6 +1191,7 @@ async function main(): Promise<void> {
   // 经 server.setServices 注入到 handler（settings-message-handler 的 config.oauthLogin/oauthCancel）。
   const authService = new AuthService({
     authStorage,
+    credentialWriter: authCredentialWriter,
     getOAuthConfig: (providerId) => configService.listBuiltinProviders().find(p => p.id === providerId)?.oauthConfig,
     broadcast: (msg) => server.broadcast(msg),
     nextPushId: () => server.nextPushId(),
@@ -1191,9 +1200,9 @@ async function main(): Promise<void> {
     // 以便落盘断言（本文件不可 import：import 即执行 main()）。
     clearApiKey: clearProviderApiKey,
   })
-  // A1-4 收尾：auth.json 写入唯一入口 = AuthService.saveCredential。AuthService 依赖
-  // configService（getOAuthConfig），构造在 configService 之后——setter 回填（回填前无
-  // RPC 处理，server.start 在全部装配后，无窗口期）。
+  // A1-4 收尾：auth.json 写入唯一入口 = AuthService.saveCredential（内部经上方带实例占用守卫
+  // 的 authCredentialWriter）。AuthService 依赖 configService（getOAuthConfig），构造在
+  // configService 之后——setter 回填（回填前无 RPC 处理，server.start 在全部装配后，无窗口期）。
   configService.setCredentialWriter(authService)
   // engine-provider-unification §3.3 D1：pi→zcode provider 启动同步。时序下界 =
   // sanitizeInvalidProviders 之后（同为「启动时一次性配置自愈」先例位）；实际落点在
@@ -1209,6 +1218,10 @@ async function main(): Promise<void> {
     configStore,
     credentialResolver: providerCredentialResolver,
     isModelsCorrupted: isModelsStoreCorrupted,
+    // zcode 镜像纳入实例（provider-instances 设计 G10）：同一个 providerInstancesStore 单例
+    //（与 resolver 第三源 / listProviders 实例源同源）——实例变更的 write-through 重跑
+    //（provider-message-handler.mirrorAfterMutation）与本启动同步读同一份实例清单。
+    instances: providerInstancesStore,
   }
   await runZcodeProviderStartupSync(zcodeProviderSyncDeps)
   const fileService = new FileService({
@@ -1794,6 +1807,9 @@ async function main(): Promise<void> {
     exitOnListenFailure(err, port)
   }
   console.log('[runtime] ready')
+  // desktop-remote-connect A22（裁决 2026-12-02）：M1 兜底连接串输出，仅开态——
+  // 输出契约与凭据日志规避见 printRemoteConnectionHints。
+  if (remoteAccess) printRemoteConnectionHints(port)
   // listen 就绪信令（启动竞争修复）：经 spawn 时开设的 IPC 通道通知主进程
   // supervisor——supervisor 收到才向 renderer 广播连接目标快照，保证 renderer
   // 发起连接时端口必然已 listen。修复的形态：旧时序「spawn 成功即广播快照」下
@@ -1825,8 +1841,9 @@ async function main(): Promise<void> {
   void runStartupBackgroundInit({
     configStore,
     authStorage,
-    // A1-4 收尾：legacy step1 迁移的 apiKey 写 auth.json 经 AuthService（唯一写入口）
-    credentialWriter: authService,
+    // A1-4 收尾：legacy step1 迁移的 apiKey 写 auth.json 经带实例占用守卫的凭据写通道
+    //（与 AuthService.saveCredential 背后同一个对象）
+    credentialWriter: authCredentialWriter,
     extensionService,
     pm,
     appInfo,
@@ -1845,6 +1862,15 @@ async function main(): Promise<void> {
     // S-9：legacy provider 迁移完成后触发镜像重跑——迁移写入的配置不在启动同步快照内，
     // 不触发则副本陈旧至下次 mutation/重启。与 settings 域共用上方同一实例（串行化队列）。
     zcodeProviderMirrorSync,
+    // provider-instances 设计「删除中断」：上一进程里中断的实例删除按恢复记录续删（序列位置与
+    // 镜像重跑见 startup-background-init 步骤 ①b）。续删清掉了 auth.json 残留条目等 provider
+    // 状态：listen 后已拉过 provider 列表的 renderer 视图里还带残留行，补一次列表广播
+    // （删除链步骤 ⑧ 在 RPC handler 层，启动期没有 handler 可依托）。
+    resumeInterruptedInstanceDeletes: async () => {
+      const report = await configService.resumeInterruptedInstanceDeletes()
+      if (report.resumed.length > 0) server.broadcastProviderList()
+      return report
+    },
   })
 
   // ── remote-config 启动拉取（延迟 30s 单次）────────────────────────

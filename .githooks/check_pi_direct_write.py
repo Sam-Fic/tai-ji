@@ -183,6 +183,32 @@ ALLOWLIST: dict[str, str] = {
     # 判定独立性取数源）+ selftest tmp 树 fixture/点检记录构造（mkdtemp，禁触真实
     # 数据目录），均非 pi session JSONL 本体；删除动作经 trashDirectory 端口。
     "scripts/sweep-orphan-session-dirs.mjs": "存量孤儿清扫脚本：点检记录 + selftest tmp 树 fixture 三写点（登记表 §4 ㉑）",
+    # 登记表 §4 ㉒（edit-resend R1-08 wave-3，探针迁入仓内）：真机探针装配向 mkdtemp
+    # tmp 树写 pi 配置 models.json / settings.json（pi 进程启动前装配，非 session
+    # JSONL 本体）。
+    "scripts/probes/edit-resend/_realpi-lib.mjs": "edit-resend 真机探针装配：tmp 树 pi 配置两写点（登记表 §4 ㉒）",
+    "scripts/probes/edit-resend/c08-real-pi-identity.mjs": "edit-resend 真机探针装配：tmp 树 pi 配置两写点（登记表 §4 ㉒）",
+    # 登记表 §4 ㉓（edit-resend wave-4，探针迁入仓内）：真/合成双模探针向 mkdtemp
+    # tmp 树写 pi 配置 models.json / settings.json 与 synthetic 扩展 fixture（pi
+    # 进程启动前装配，非 session JSONL 本体）。
+    "scripts/probes/edit-resend/pi-nav-label-anchor.mjs": "edit-resend 探针 fixture：tmp 树 pi 配置两写点 + synthetic 扩展 fixture（登记表 §4 ㉓）",
+    # 登记表 §4 ㉒（usage-ledger）：验收探针在 mkdtemp tmp 树内构造合成 session JSONL
+    # 夹具（TAIJI_AGENT_DATA_DIR 指向 tmp），禁触真实数据目录；真实 jsonl 唯一写方仍是 pi。
+    "scripts/usage-ledger/probe-sources.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-regressions.mjs": "usage-ledger 回归探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-budget.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-clear.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-cursor-corrupt.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-ingest-main.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-ledger-idempotent.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-quantile-math.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-single-flight.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-source-grouping.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-torn-tail.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/probe-zcode-rowid.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/static-error-visible.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/static-no-leak.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/usage-ledger/static-no-poll.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
 }
 
 # ---------------------------------------------------------------------------
@@ -210,6 +236,13 @@ ALLOWLIST_STMT_PATTERNS: dict[str, tuple[re.Pattern, ...]] = {
     # 登记表 §4 ㉑：三写点均为裸 writeFileSync( 形态（点检记录 / mkFile fixture / selftest 记录）
     "scripts/sweep-orphan-session-dirs.mjs": (
         re.compile(r"\bwriteFileSync\s*\("),
+    ),
+    # 登记表 §4 ㉒：两写点均为 writeFileSync(join(agentDir, …)) 形态（tmp 树 pi 配置装配）
+    "scripts/probes/edit-resend/_realpi-lib.mjs": (
+        re.compile(r"\bwriteFileSync\s*\(\s*join\s*\(\s*agentDir"),
+    ),
+    "scripts/probes/edit-resend/c08-real-pi-identity.mjs": (
+        re.compile(r"\bwriteFileSync\s*\(\s*join\s*\(\s*agentDir"),
     ),
 }
 

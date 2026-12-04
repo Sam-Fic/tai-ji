@@ -33,8 +33,7 @@
     "packages/core/src/domain/settings/**",
     "packages/renderer/src/__tests__/components/settings/settings-nav-derivation.test.ts",
     "packages/renderer/src/__tests__/composables/settings-domain-bundle.test.ts",
-    "packages/renderer/src/__tests__/composables/use-quota-configure-cookie-refresh.test.ts",
-    "packages/renderer/src/__tests__/composables/use-quota-configure-params.test.ts",
+    "packages/renderer/src/__tests__/composables/use-quota-configure-bundle.test.ts",
     "packages/renderer/src/__tests__/provider-builtin-ui.test.ts",
     "packages/renderer/src/__tests__/settings/**",
     "packages/renderer/src/components/settings/**",
@@ -44,7 +43,8 @@
     "packages/ui/src/features/settings/**",
     "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
     "packages/core/src/transport/api/__tests__/config-quota-call-refresh-domain.test.ts",
-    "packages/renderer/src/__tests__/components/settings/UsagePage-quota-threshold.test.ts"
+    "packages/renderer/src/__tests__/components/settings/UsagePage-quota-threshold.test.ts",
+    "packages/renderer/src/components/settings/remote-link/__tests__/RemoteLinkPage.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

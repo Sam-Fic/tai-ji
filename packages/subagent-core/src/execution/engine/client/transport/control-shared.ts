@@ -58,7 +58,7 @@ export type ControlChannelOpenResult = {
   pid?: number;
 };
 
-/** RuntimeControlClient 构造参数（时间窗/上限可注入小值，测试用）。 */
+/** RuntimeControlClient 构造参数（上限可注入小值，测试用；无时间窗——见文件头上限节）。 */
 export type RuntimeControlClientOptions = {
   socketPath: string;
   hostKind: string;

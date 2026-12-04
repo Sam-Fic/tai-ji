@@ -4,7 +4,14 @@
  * 源优先级单点声明（四种读取形态共享，见本文件 ProviderCredentialResolver 构造器里的 sources 数组，
  * 数组顺序即优先级）：
  *   1. auth.json（经 AuthService / AuthStorage 通道，catalog 凭据所在）
- *   2. models.json providers[id].apiKey（custom 凭据所在）
+ *   2. provider-instances.json（实例凭据唯一落点，provider-instances 设计；只对实例清单
+ *      内的 id 生效——实例源读不到非实例 id）
+ *   3. models.json providers[id].apiKey（custom 凭据所在）
+ *
+ * 实例源位次 2 的理由（簇 1 F-1 定稿）：pi 实际生效序 = stored（auth.json）> 扩展注册
+ * apiKey > models.json apiKey，resolver 四消费形态（reveal / hasProviderCredential /
+ * listIds / zcode 凭据）须与 pi 生效序同序才能守住「显示 = 生效」；错序在撞名异常态
+ * （首实例 id=base id 且 base 为 custom 条目、或手工编辑 R-e）会产生「显示 A、实际用 B」。
  *
  * 构造无 IO：全部读取懒发生（hasProviderCredential / listCredentialBackedProviderIds /
  * resolveProviderCredential / resolveProviderApiKeyRaw / resolveProviderBaseUrl 被调用时才读盘）——这是组合根装配时序的前提：
@@ -25,10 +32,13 @@ import type { IConfigStore } from '../ports/config.js'
 import type { IProviderCredentialResolver, ProviderCredentialKind, ResolvedProviderCredential, UnsupportedCredentialForm } from '../ports/provider-credential-resolver.js'
 import type { AuthService } from './auth-service.js'
 import type { AuthStorage, Credential } from './auth-storage.js'
+import type { ProviderInstance } from '@taiji/shared'
+import { parseConfigValueTemplate, resolveConfigValueTemplate } from '@zhushanwen/pi-rpc'
+import { isCommandCredentialValue, hasUsableInstanceApiKey } from '../provider-catalog.js'
 import builtinData from '../../generated/builtin-providers.json'
 
 /** 凭据源标识（与接口返回的 source 同域）。 */
-type CredentialSourceId = 'auth.json' | 'models.json'
+type CredentialSourceId = 'auth.json' | 'instances' | 'models.json'
 
 /**
  * 单个凭据源的四种读取形态。
@@ -66,15 +76,16 @@ export interface ProviderCredentialResolverDeps {
   authStorage: Pick<AuthStorage, 'hasCredentialSync' | 'listCredentialIds'>
   /** models.json 读（readModels 批量单次读 / getProviderConfig 单点） */
   configStore: Pick<IConfigStore, 'readModels' | 'getProviderConfig'>
+  /**
+   * provider-instances.json 读通道（provider-instances 设计，第三源位次 2）。可选注入：
+   * 未注入 = 无实例源（向后兼容降级——测试装配不破；生产组合根恒注入）。最小能力面
+   * 结构类型，读路径每次单次读盘（B3 同口径）。
+   */
+  instances?: { listSync(): ProviderInstance[] }
 }
 
-const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
-
-/** `$` 之后的引用前缀长度：`$$` / `$!` 转义对与 `${` 花括号引用都是 2 个字符。 */
-const DOLLAR_PREFIX_LENGTH = 2
-
 /**
- * 单点环境变量取值（与 pi resolve-config-value.js:71-73 resolveEnvConfigValue 同语义）：
+ * 单点环境变量取值（与 pi resolve-config-value.js resolveEnvConfigValue 同语义）：
  * credential.env 优先，其次 process.env，都没有返回 undefined。
  */
 function resolveEnvValue(name: string, env?: Record<string, string>): string | undefined {
@@ -82,55 +93,13 @@ function resolveEnvValue(name: string, env?: Record<string, string>): string | u
 }
 
 /**
- * `$ENV_VAR` / `${ENV_VAR}` 模板展开（pi resolve-config-value.js:83-95 resolveTemplate 同语义）：
+ * `$ENV_VAR` / `${ENV_VAR}` 模板展开（pi resolve-config-value.js resolveTemplate 同语义）：
  * `$$` 转义字面 `$`、`$!` 转义字面 `!`、任一引用未定义则整值 undefined（pi 同：凭据不可用）。
+ * 语法解析与展开算法取自 @zhushanwen/pi-rpc config-value-template（pi resolve-config-value.js
+ * 的镜像单源）——spawn 出站 env 的实例凭据引用名收集用同一份解析，两侧语法不会漂移。
  */
 function resolveTemplate(template: string, env?: Record<string, string>): string | undefined {
-  let resolved = ''
-  let index = 0
-  while (index < template.length) {
-    const dollarIndex = template.indexOf('$', index)
-    if (dollarIndex < 0) {
-      resolved += template.slice(index)
-      break
-    }
-    resolved += template.slice(index, dollarIndex)
-    const nextChar = template[dollarIndex + 1]
-    if (nextChar === '$' || nextChar === '!') {
-      resolved += nextChar
-      index = dollarIndex + DOLLAR_PREFIX_LENGTH
-      continue
-    }
-    if (nextChar === '{') {
-      const endIndex = template.indexOf('}', dollarIndex + DOLLAR_PREFIX_LENGTH)
-      if (endIndex < 0) {
-        resolved += '$'
-        index = dollarIndex + 1
-        continue
-      }
-      const name = template.slice(dollarIndex + DOLLAR_PREFIX_LENGTH, endIndex)
-      if (!ENV_VAR_NAME_RE.test(name)) {
-        resolved += template.slice(dollarIndex, endIndex + 1)
-      } else {
-        const value = resolveEnvValue(name, env)
-        if (value === undefined) return undefined
-        resolved += value
-      }
-      index = endIndex + 1
-      continue
-    }
-    const match = /^[A-Za-z_][A-Za-z0-9_]*/.exec(template.slice(dollarIndex + 1))
-    if (match) {
-      const value = resolveEnvValue(match[0], env)
-      if (value === undefined) return undefined
-      resolved += value
-      index = dollarIndex + 1 + match[0].length
-      continue
-    }
-    resolved += '$'
-    index = dollarIndex + 1
-  }
-  return resolved
+  return resolveConfigValueTemplate(parseConfigValueTemplate(template), name => resolveEnvValue(name, env))
 }
 
 /**
@@ -140,7 +109,7 @@ function resolveTemplate(template: string, env?: Record<string, string>): string
  * undefined（任一 env 引用未定义）→ { unsupported: 'unresolved-env' }。其余返回明文。
  */
 function resolveCredentialValue(config: string, env?: Record<string, string>): string | { unsupported: UnsupportedCredentialForm } {
-  if (config.startsWith('!')) return { unsupported: 'command' }
+  if (isCommandCredentialValue(config)) return { unsupported: 'command' }
   const resolved = resolveTemplate(config, env)
   return resolved === undefined ? { unsupported: 'unresolved-env' } : resolved
 }
@@ -228,6 +197,42 @@ function toReadKeyOutcome(
   return typeof value === 'string' ? { key: value, kind: 'api_key' } : value
 }
 
+/**
+ * 实例凭据第三源（provider-instances 设计；位次 2，理由见文件头 sources 声明段）。
+ * 只对实例清单内的 id 生效：实例源读不到非实例 id（清单判定的结构性边界，api.md
+ * 「实例源只对 kind='instance' 的 id 生效」的读侧形态）。
+ * `$ENV` 展开与 models.json 源同语义（resolveCredentialValue：不执行 shell、未定义
+ * env 引用返 unsupported 不降级低优先源）。
+ *
+ * command 形态（`!` 前缀）在实例源是**非法凭据**而非「暂不支持」：R12 只许明文与
+ * `$ENV` 模板，写侧拒绝创建；读侧（手改 / 同步落盘的条目）同一不变量——同步存在性
+ * 判定与批量清单都不把它算作凭据（设置页不显示已配置、不作默认模型候选、zcode 镜像
+ * 不取），与 pi 侧实例桥的读侧拒绝（不注册）同一判定。回显仍返回原值，用户能在设置页
+ * 看到问题字段；保存时被写侧拒绝并给出原因。
+ */
+function createInstancesSource(deps: ProviderCredentialResolverDeps): CredentialSource {
+  return {
+    id: 'instances',
+    hasSync: (providerId) => deps.instances?.listSync().some(i => i.id === providerId && hasUsableInstanceApiKey(i.apiKey)) ?? false,
+    listIdsSync: () => {
+      // 批量形态单次读（B3 先例：N 个 provider 不做 N 次读盘）
+      const ids = new Set<string>()
+      for (const instance of deps.instances?.listSync() ?? []) {
+        if (hasUsableInstanceApiKey(instance.apiKey)) ids.add(instance.id)
+      }
+      return ids
+    },
+    readKey: async (providerId) => {
+      const apiKey = deps.instances?.listSync().find(i => i.id === providerId)?.apiKey
+      return isUsableApiKey(apiKey) ? toReadKeyOutcome(resolveCredentialValue(apiKey)) : undefined
+    },
+    readRawApiKey: async (providerId) => {
+      const apiKey = deps.instances?.listSync().find(i => i.id === providerId)?.apiKey
+      return isUsableApiKey(apiKey) ? { key: apiKey } : undefined
+    },
+  }
+}
+
 function createModelsJsonSource(deps: ProviderCredentialResolverDeps): CredentialSource {
   return {
     id: 'models.json',
@@ -264,7 +269,8 @@ export class ProviderCredentialResolver implements IProviderCredentialResolver {
 
   constructor(deps: ProviderCredentialResolverDeps) {
     this.deps = deps
-    this.sources = [createAuthJsonSource(deps), createModelsJsonSource(deps)]
+    // 源优先级单点声明（api.md 定稿）：auth.json → instances（位次 2）→ models.json。
+    this.sources = [createAuthJsonSource(deps), createInstancesSource(deps), createModelsJsonSource(deps)]
   }
 
   hasProviderCredential(providerId: string): boolean {
@@ -302,7 +308,7 @@ export class ProviderCredentialResolver implements IProviderCredentialResolver {
    */
   async resolveProviderApiKeyRaw(
     providerId: string,
-  ): Promise<{ apiKey: string; source: 'auth.json' | 'models.json' } | undefined> {
+  ): Promise<{ apiKey: string; source: CredentialSourceId } | undefined> {
     for (const source of this.sources) {
       const outcome = await source.readRawApiKey(providerId)
       if (outcome === undefined) continue
@@ -314,12 +320,25 @@ export class ProviderCredentialResolver implements IProviderCredentialResolver {
   }
 
   /**
-   * 两级数据源（语义见 port 接口注释）：① models.json provider 级网关值（strip 归一化后
-   * 仅用户显式配网关时保留，读到即用户网关实际值）→ ② 内置 catalog provider 级 baseUrl
-   * （未配网关的内置 provider 此值即 pi 实际生效值——pi 行为锚点：1.0.0
-   * dist/core/provider-composer.js `config.baseUrl ?? model.baseUrl`）→ ③ 皆无 undefined。
+   * provider 实际生效的 baseUrl（语义见 port 接口注释）。只读 provider 定义层
+   * （2026-12-04 设计修订：实例不携带端点覆盖，同 provider 的多实例共享同一端点）：
+   * ① models.json provider 级网关值（strip 归一化后仅用户显式配网关时保留，读到即用户
+   *    网关实际值）→ ② 内置 catalog provider 级 baseUrl（未配网关的内置 provider 此值即
+   *    pi 实际生效值——pi 行为锚点：1.0.0 dist/core/provider-composer.js
+   *    `config.baseUrl ?? model.baseUrl`）→ ③ 皆无 undefined。
+   * 实例 id（后缀形态）不在定义层时经 instanceOf 一跳映射到 base，再走同一两级——
+   * 「Key 若从实例源命中，端点 = base 定义端点」（api.md 端点解析节修订文本）；实例只
+   * 贡献指向，端点值恒来自定义层，不随实例变。
    */
   resolveProviderBaseUrl(providerId: string): string | undefined {
+    const direct = this.definedBaseUrlOf(providerId)
+    if (direct !== undefined) return direct
+    const baseId = this.deps.instances?.listSync().find(i => i.id === providerId)?.instanceOf
+    return baseId === undefined ? undefined : this.definedBaseUrlOf(baseId)
+  }
+
+  /** 定义层两级解析（models.json 网关 → 内置 catalog），同 id 直查单点。 */
+  private definedBaseUrlOf(providerId: string): string | undefined {
     const gateway = this.deps.configStore.getProviderConfig(providerId)?.baseUrl
     if (isUsableBaseUrl(gateway)) return gateway
     return readCatalogProviderBaseUrl(providerId)

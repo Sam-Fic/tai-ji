@@ -235,7 +235,7 @@ await send('Tracing.start', {
 console.log('[gpu-probe] tracing started (record-continuously), sending prompt...')
 
 const t0 = Date.now()
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 console.log('[gpu-probe] prompt submitted')
 

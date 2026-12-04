@@ -106,10 +106,11 @@ const JSON_INDENT = 2
 const SCHEMA_SNIPPET_MAX = 120
 
 /**
- * 跨进程写锁：锁协议（统一 mkdir 锁 @zhushanwen/pi-file-lock/core 参数 + 指数退避
- * 重试）单点在 utils/file-lock.ts 的 withFileLockAsync（与 AuthStorage 同模式，
- * 磁盘协议与 pi 内嵌锁兼容同一把锁）——pi 侧/多实例并发写 providers.json 时 RMW
- * 后写者基于陈旧读覆盖先写者。旧版锁的 onCompromised 保活检测已随锁统一移除
+ * 跨进程写锁：锁协议（统一 mkdir 锁 @zhushanwen/pi-file-lock/core 参数，单次取锁）
+ * 单点在 utils/file-lock.ts 的 withFileLockAsync（与 AuthStorage 同模式，磁盘协议与
+ * pi 内嵌锁兼容同一把锁）——pi 侧/多实例并发写 providers.json 时 RMW 后写者基于陈旧读
+ * 覆盖先写者。锁冲突即拒绝：取不到锁的写请求收到 ELOCKED 错误、零文件变更，不排队、
+ * 不重试、不退避（重试归调用方）。旧版锁的 onCompromised 保活检测已随锁统一移除
  * （无 compromise 检测，行为变化声明见 file-lock.ts 模块头）。锁前 ensureFileExists
  * 建空结构（写路径专用；读路径不持锁不物化文件）。
  */

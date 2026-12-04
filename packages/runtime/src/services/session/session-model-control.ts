@@ -26,6 +26,7 @@ import {
   ENGINE_MODEL_MISSING,
   AGGREGATION_ROUTE_NOT_IN_SESSION,
   AGGREGATION_EXTENSION_DISABLED,
+  PROVIDER_INSTANCE_NOT_IN_SESSION,
   PI_MODEL_NOT_FOUND_PREFIX,
 } from '../../utils/errors.js'
 import { logger } from '../../infra/logger.js'
@@ -106,6 +107,11 @@ export interface SessionModelControlDeps {
    */
   hasProviderCredential(provider: string): boolean
   /**
+   * provider 是否为 provider 实例（`configService.listProviders()` 的 kind='instance' 行）。
+   * 实例分型的判据：未注入实现时 fail-open 返 false（宁落双因文案，不误报「实例未注册」）。
+   */
+  isProviderInstance(provider: string): boolean
+  /**
    * 模型路由扩展是否装载（U3/D9 ② 禁用态分型）：runtime 侧解析结果与 pi 进程装载态一致
    * （装载过滤本就发生在 runtime spawn 编排——extension-filter 对 loadable=false 的 feature
    * 层扩展不进 pi 进程）。生产 = ExtensionService 禁用态查询；未注入实现时按 fail-open
@@ -161,6 +167,8 @@ export class SessionModelControl {
    *    - 路由条目且扩展已装载 → `AGGREGATION_ROUTE_NOT_IN_SESSION`（运行中新建窗口：
    *      taiji 注册表是磁盘派生即时可见、pi 进程在会话加载时注册，D1 ③ 时点差）；
    *    - 物理模型无凭据 → `PROVIDER_CREDENTIAL_MISSING`；
+   *    - provider 实例（运行中新增实例窗口：实例在会话加载时注册，本会话没有）→
+   *      `PROVIDER_INSTANCE_NOT_IN_SESSION`（指引「新建会话」）；
    *    - 其余 → `ENGINE_MODEL_MISSING`（双因文案）。
    * 非命中文本的错误原样返回（不吞、不重包）。
    */
@@ -196,6 +204,13 @@ export class SessionModelControl {
       return errorWithCode(
         `provider has no credential: ${provider} (pi said: ${toErrorMessage(e)})`,
         PROVIDER_CREDENTIAL_MISSING,
+      )
+    }
+    if (this.deps.isProviderInstance(provider)) {
+      return errorWithCode(
+        `provider instance not registered in this session yet: ${target} (pi said: ${toErrorMessage(e)}; `
+        + 'instances register when a session loads — start a new session to use it)',
+        PROVIDER_INSTANCE_NOT_IN_SESSION,
       )
     }
     return errorWithCode(

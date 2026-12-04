@@ -294,6 +294,15 @@ export interface TreeItem {
    */
   subLabel?: string
   /**
+   * 完整文本（用于悬停展示与复制；显示值仍走 label）：label 常是截断后的短名
+   * （如 subagent 行的 `coder`——数据层 record.agent 是 `/abs/.../coder.md` 绝对路径），
+   * 悬停浮层与复制按钮需要未经压缩的原文。缺省 = 该行不可悬停/不可复制（旧行为）。
+   *
+   * **降级契约**：同 subLabel——不认识本字段的旧宿主按字段忽略，行只显示 label，
+   * 非错误状态（可选字段新增不 bump PROTOCOL_VERSION）。
+   */
+  fullLabel?: string
+  /**
    * 状态文字覆盖（D2/D3 渲染序第一档）：推送方自带的状态标签文字（如
    * 「已中断（可续跑）」），优先于宿主按 status 封闭枚举的 i18n 映射（第二档）；
    * 两档皆无的行不渲染状态标签（维持纯文本行）。

@@ -129,7 +129,9 @@ export class RuleEditorComponent extends Container {
 
 	override render(width: number): string[] {
 		const innerWidth = Math.max(0, width - BORDER_OVERHEAD);
-		let inner = super.render(innerWidth);
+		// 1.6.0 起 render() 返回 readonly string[]（Container 未变时返回同一缓存数组）；
+		// _injectFocusIndicator 按索引改写，必须先复制——就地改写父层缓存数组会污染后续渲染。
+		let inner = [...super.render(innerWidth)];
 
 		// custom form 焦点指示（M4）：当前焦点字段的标签加 ▶ 前缀
 		if (this.stage === "fill" && this.fillKind === "custom") {

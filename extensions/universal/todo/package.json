@@ -34,9 +34,9 @@
     "@zhushanwen/pi-session-path": "workspace:*"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.0.0",
-    "@earendil-works/pi-tui": "^1.0.0",
-    "@earendil-works/pi-ai": "^1.0.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
     "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {

@@ -159,6 +159,41 @@ describe('settings-store 配置域字段初值', () => {
   })
 })
 
+describe('settings-store instancesCorrupted（provider-instances 设计 R6 fail-visible）', () => {
+  it('初值 false；setProviders 第三参置位/复位（config.providers 帧字段推回）', () => {
+    const store = createSettingsStore()
+    expect(store.instancesCorrupted.value).toBe(false)
+    store.setProviders([], undefined, true)
+    expect(store.instancesCorrupted.value).toBe(true)
+    store.setProviders([], undefined, false)
+    expect(store.instancesCorrupted.value).toBe(false)
+  })
+
+  it('第三参 undefined（旧 runtime 通道未携带）→ 不覆盖已有值，同 scoped 语义', () => {
+    const store = createSettingsStore()
+    store.setProviders([], undefined, true)
+    store.setProviders([])
+    expect(store.instancesCorrupted.value).toBe(true)
+  })
+
+  it('第四参 = 降级态定位信息：标记置位时存入；标记复位即清空；置位而未携带 = null（设置页回落通用文案）', () => {
+    const store = createSettingsStore()
+    expect(store.instancesCorruption.value).toBeNull()
+    const corruption = { path: '/data/provider-instances.json', kind: 'corrupt' as const, reason: '非法 JSON（x）', recovery: '修正该文件的内容' }
+    store.setProviders([], undefined, true, corruption)
+    // ref 包裹后取回的是响应式代理：按值比较
+    expect(store.instancesCorruption.value).toEqual(corruption)
+    // 旧 runtime / 只读替身：只有布尔标记
+    store.setProviders([], undefined, true)
+    expect(store.instancesCorruption.value).toBeNull()
+    store.setProviders([], undefined, true, corruption)
+    // 修复后的推回：标记复位，定位信息不再指向旧原因
+    store.setProviders([], undefined, false, corruption)
+    expect(store.instancesCorrupted.value).toBe(false)
+    expect(store.instancesCorruption.value).toBeNull()
+  })
+})
+
 describe('getSettingsStore 惰性单例 + 注入优先', () => {
   it('两次调用返回同一实例；provideSettingsStore 注入后返回注入实例', () => {
     const a = getSettingsStore()

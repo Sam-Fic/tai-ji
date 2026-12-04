@@ -70,6 +70,18 @@ export interface BackgroundTask {
 	durationMs?: number;
 	/** exit 边沿组装的输出尾部摘要（M3 通知用；M2 存条目不消费） */
 	tailSummary?: string;
+	/**
+	 * 结果面已处置的事实时刻（D1-1 交付门禁判据）。写点全部是「结果确实到达模型」的
+	 * 事实（缺一不可）：
+	 *  - 完成通知送达（notify.ts：port.deliver accepted/swallowed、或 port 缺席时直发
+	 *    sendMessage 成功）——通知本就带了命令/退出码/尾部输出；
+	 *  - bash_output 详情读取（真拿到输出）→ 读过了；
+	 *  - bash_kill 显式放弃（模型裁决不需要这个结论）→ 明确不要了（含对已终态任务的放弃）。
+	 * 语义 = 事实记录而非时间窗判据（ADR-0122）：门禁只问「处置过没有」，从不拿这个
+	 * 时间戳做超时/宽限/排序决策。只在单例表（本进程事实源）上存在，不进 registry——
+	 * 跨进程条目本条模型读不到也 kill 不了，本进程门禁无需判它。
+	 */
+	resultSettledAt?: number;
 	/** killing intent（瞬态，终态化时消费）；终态后为 undefined */
 	intent?: KillingIntent;
 	/** 后台显式 timeout 定时器（到点 kill-tree + 标 intent timeout）；终态化时清除 */
@@ -79,6 +91,15 @@ export interface BackgroundTask {
 	 * 精确比较防 pid 复用误杀；读取失败省略（降级走 startedAt 秒级校验兜底）。
 	 */
 	pidStartTime?: number;
+	/**
+	 * 转后台任务专属：wrapper 转换状态文件的随机名目录（`.fg-wrap-state-<16hex>`，
+	 * 见 bash-tool prepareWrapFiles）。没有它，状态目录在任务终态后无回收路径——
+	 * 每条转换任务留一个目录 + state.json，随任务数单调增长（每目录无任何消费者）。
+	 * 只在转后台登记路径（settleConvertedCommand / user-bash-interceptor）赋值；
+	 * 登记写盘失败也照样由终态回收（条目仍在单例表、终态照走）。运行时字段，
+	 * 不序列化（不进 registry——他进程拿不到也不应该拿本会话的目录名）。
+	 */
+	stateDir?: string;
 	/** spawn 返回的 ChildProcess 引用：仅读 exitCode/signalCode（D17，见接口注释） */
 	child?: ChildProcess;
 }

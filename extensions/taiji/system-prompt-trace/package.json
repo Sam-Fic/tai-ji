@@ -30,7 +30,7 @@
     "test": "vitest run --pool=threads"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.0.0"
+    "@earendil-works/pi-coding-agent": "^1.8.0"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.9",

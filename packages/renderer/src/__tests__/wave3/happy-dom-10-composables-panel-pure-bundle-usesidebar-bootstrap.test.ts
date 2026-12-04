@@ -259,6 +259,10 @@ describe('modelSwitchToastKey —— code → i18n key 单点映射', () => {
     expect(modelSwitchToastKey(err('ENGINE_MODEL_MISSING'))).toBe('panel.panel.modelSwitch.engineModelMissing')
   })
 
+  it('provider 实例码 PROVIDER_INSTANCE_NOT_IN_SESSION → 专用文案 key（运行中新增实例：恢复路径 = 新建会话）', () => {
+    expect(modelSwitchToastKey(err('PROVIDER_INSTANCE_NOT_IN_SESSION'))).toBe('panel.panel.modelSwitch.providerInstanceNotInSession')
+  })
+
   it('4 个既有透传码 → general（toast 文本含后端 message，不新增 key）', () => {
     for (const code of ['SESSION_NOT_FOUND', 'MODEL_NOT_CONFIGURED', 'RESTORE_FAILED', 'BUILTIN_EXTENSIONS_MISSING']) {
       expect(modelSwitchToastKey(err(code))).toBe('panel.panel.modelSwitch.general')

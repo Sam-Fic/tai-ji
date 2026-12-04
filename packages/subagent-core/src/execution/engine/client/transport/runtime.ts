@@ -43,7 +43,14 @@ import type {
   EngineTransportOpenResult,
 } from "./types.ts";
 
-/** RuntimeEngineTransport 构造参数（时间窗/上限透传共享客户端；测试注入小值）。 */
+/**
+ * RuntimeEngineTransport 构造参数（上限透传共享客户端；测试注入小值）。
+ *
+ * 握手/开启/关闭无时间窗（ADR-0190 本地等待族全退役）：本端不设 connect/hello/open/close
+ * 超时，终局事实源只有应答帧与连接死亡——超时裁决归 runtime（engine_open_failed
+ * {engine_open_timeout}、hello 超时销毁连接、engine_close 宽限到期杀组回 engine_closed）。
+ * 故此处不接受时间窗参数：接受却不生效会让调用方误以为有兜底。
+ */
 export type RuntimeEngineTransportOptions = {
   /** 引擎 id（诊断日志）。 */
   readonly engineId: string;
@@ -53,10 +60,6 @@ export type RuntimeEngineTransportOptions = {
   readonly baseEnv?: Record<string, string | undefined>;
   /** stderr 出口（engine_closed 的 stderrTail 回宿主环形缓冲；缺省丢弃）。 */
   readonly onStderr?: (chunk: string) => void;
-  readonly connectTimeoutMs?: number;
-  readonly helloTimeoutMs?: number;
-  readonly openTimeoutMs?: number;
-  readonly closeGraceMs?: number;
   readonly maxFrameBytes?: number;
   readonly channelQueueMaxBytes?: number;
   readonly channelQueueMaxFrames?: number;
@@ -75,7 +78,7 @@ function parseDepth(value: string | undefined): number | undefined {
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-/** 共享控制客户端选项装配（未注入的时间窗/上限不落键，透传客户端缺省）。 */
+/** 共享控制客户端选项装配（未注入的上限不落键，透传客户端缺省）。 */
 function buildControlClientOptions(
   opts: RuntimeEngineTransportOptions,
   socketPath: string,
@@ -87,10 +90,6 @@ function buildControlClientOptions(
     // 不得占用真根 run 的连接——runtime 首 open 定根后不可换绑）。
     rootSessionId,
     hostKind: opts.hostKind,
-    ...(opts.connectTimeoutMs !== undefined ? { connectTimeoutMs: opts.connectTimeoutMs } : {}),
-    ...(opts.helloTimeoutMs !== undefined ? { helloTimeoutMs: opts.helloTimeoutMs } : {}),
-    ...(opts.openTimeoutMs !== undefined ? { openTimeoutMs: opts.openTimeoutMs } : {}),
-    ...(opts.closeGraceMs !== undefined ? { closeGraceMs: opts.closeGraceMs } : {}),
     ...(opts.maxFrameBytes !== undefined ? { maxFrameBytes: opts.maxFrameBytes } : {}),
     ...(opts.channelQueueMaxBytes !== undefined
       ? { channelQueueMaxBytes: opts.channelQueueMaxBytes } : {}),
@@ -202,8 +201,9 @@ export class RuntimeEngineTransport implements EngineTransport {
   }
 
   /**
-   * 优雅关闭本通道：engine_close → engine_closed 或 closeGraceMs 宽限（只放弃该通道，
-   * 不关共享连接）。已终局/从未 open 的调用幂等 resolve（不重复发帧）。
+   * 优雅关闭本通道：engine_close → 等 runtime 回 engine_closed（纯事件驱动，无时间宽限：
+   * runtime 不回帧且连接保持时本 promise 不收口）。收口只影响本通道，不关共享连接。
+   * 已终局/从未 open 的调用幂等 resolve（不重复发帧）。
    */
   async close(reason = "engine channel close"): Promise<void> {
     if (this.closePromise !== undefined) return this.closePromise;

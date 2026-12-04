@@ -14,7 +14,7 @@
 # find-pi-executable 按 process.arch 解析同名文件）。缺省 = uname -m 宿主检测。
 set -euo pipefail
 
-PI_VERSION="${1:-1.0.0}"
+PI_VERSION="${1:-1.8.0}"
 shift || true
 
 # 可选 --arch 覆盖（见 usage 注释）

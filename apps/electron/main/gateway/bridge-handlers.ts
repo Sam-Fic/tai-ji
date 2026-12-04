@@ -51,7 +51,10 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
   // ── runtime 连接目标（只读 supervisor 状态）───────────────────
   // connection-datasync-ssot §6.1：连接目标快照单一权威读口——{seq, runtimeId, port, token}
   // 并置只读 supervisor 状态；未启动返回 null（renderer 连接控制器进等待态）。
-  ipcMain.handle(GET_RUNTIME_TARGET_SNAPSHOT, () => deps.runtime.targetSnapshot)
+  // remote 活跃期（desktop-remote-connect M1）经 remoteLink.decorateSnapshot 装饰：
+  // port=本地代理端口 + mode/hostInfo/linkStatus 三字段；local 态（含未注入）原样返回
+  // 同一引用——现有 supervisor 快照链路行为零变化。
+  ipcMain.handle(GET_RUNTIME_TARGET_SNAPSHOT, () => deps.remoteLink?.decorateSnapshot(deps.runtime.targetSnapshot) ?? deps.runtime.targetSnapshot)
   // RD-3#2：启动失败真因拉取（同款只读 supervisor 状态）。
   // runtime-error 推送可能早于 renderer 订阅安装（boot 竞态，webContents.send 静默丢失）
   // ——renderer 连接编排 init 时主动拉取，徒劳自动重试短路 + 连接屏显示真实原因。

@@ -44,6 +44,9 @@
          挡不住启动期加载；首开设置才拉取设置页树 chunk（首次触发才出现在 Network）。
          装载失败直接进错误态（自动重试已删，见 script 注释）。 -->
     <SettingsModal v-if="settingsOpen" :key="settingsRetryKey" v-model:open="settingsOpen" :initial-section="settingsSection" />
+    <!-- 远程连接对话框（remote-connect M1）全局单例：开合态 = remote-link store（入口三处
+         派发：侧栏空态 CTA / 设置页连接与添加主机 / 错误面板管理项）。Dialog Portal 自带 Teleport。 -->
+    <RemoteLinkDialog />
     <!-- workflow-viz overlay 全局单例容器（workflow-visualization U6/D8）：关闭态壳 v-if
          不渲染（DOM 零痕迹，像素轨基线安全）；盖全屏跨双 pane，绑定发起 pane 的 session。 -->
     <WorkflowVizOverlayHost />
@@ -58,6 +61,7 @@ import { useSessionStore } from '@/stores/session'
 import { getChromeCaps, usePlatformChrome, useTopEdgeHover } from '@/composables/effects/usePlatformChrome'
 import { useSettingsShell } from '@/composables/shell/useSettingsShell'
 import { useNarrowWindowCollapse } from '@/composables/shell/useNarrowWindowCollapse'
+import { useSidebarNarrowExpandHint } from '@/composables/shell/useSidebarNarrowExpandHint'
 import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 import { useSettingsErrorEsc } from '@/composables/shell/useSettingsErrorEsc'
 import AppNavControls from './AppNavControls.vue'
@@ -66,6 +70,7 @@ import AsideRegion from './AsideRegion.vue'
 import SidebarResizeHandle from './SidebarResizeHandle.vue'
 import MainPanel from './MainPanel.vue'
 import WorkflowVizOverlayHost from '@/components/panel/workflow-viz/overlay/WorkflowVizOverlayHost.vue'
+import RemoteLinkDialog from '@/components/remote-link/RemoteLinkDialog.vue'
 import AsyncErrorFallback from '@/components/ui/AsyncErrorFallback.vue'
 import { createLazyChunkRetry } from '@/components/ui/lazy-chunk-retry'
 import { useSidebarStore } from '@/stores/sidebar'
@@ -134,9 +139,14 @@ const chromeCaps = getChromeCaps()
 // core 零 DOM；壳持 platform/transport 注入 + DOM 副作用。幂等（core 模块级单例）。
 useSettingsShell()
 
-// 窄窗自动折叠（demo shell spec §3.6）：≤960px 进入断点折叠侧栏、离开不强制展开、
-// 首屏窄窗同步折叠；折叠态真源与持久化归 sidebar store，本 composable 只写该单键。
+// 窄窗自动折叠（demo shell spec §3.6）：视口宽 ≤ 窄窗阈值（shared NARROW_WINDOW_MAX_WIDTH_PX）
+// 进入断点折叠侧栏、离开不强制展开、首屏窄窗同步折叠；折叠态真源与持久化归 sidebar store，
+// 本 composable 只写该单键。
 useNarrowWindowCollapse()
+
+// 窄窗展开提示（#79）：强制收起态下点展开只记意图、界面不变，这里把 store 的展开请求计数
+// 转成 toast 告知拉宽窗口；仅用户点击时触发，进入窄窗不自动弹。
+useSidebarNarrowExpandHint()
 
 // 导航栈指针变化 → 同步 session.activeId + panel 载入（shell spec §八.5 G3-003「历史状态正确恢复」）。
 // 覆盖 ⌘[/⌘] 与 AppNavControls 后退/前进：pointer 变后若落在 chat+sessionId 条目，恢复该 session 到 panel。

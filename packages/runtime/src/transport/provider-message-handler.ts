@@ -62,6 +62,10 @@ export class ProviderMessageHandler {
       ['config.deleteProvider', (ws, msg) => this.handleDeleteProvider(ws, msg as Extract<ClientMessage, { type: 'config.deleteProvider' }>)],
       ['config.toggleProviderEnabled', (ws, msg) => this.handleToggleProviderEnabled(ws, msg as Extract<ClientMessage, { type: 'config.toggleProviderEnabled' }>)],
       ['config.removeProviderByKind', (ws, msg) => this.handleRemoveProviderByKind(ws, msg as Extract<ClientMessage, { type: 'config.removeProviderByKind' }>)],
+      ['config.providerInstances.create', (ws, msg) => this.handleCreateProviderInstance(ws, msg as Extract<ClientMessage, { type: 'config.providerInstances.create' }>)],
+      ['config.providerInstances.update', (ws, msg) => this.handleUpdateProviderInstance(ws, msg as Extract<ClientMessage, { type: 'config.providerInstances.update' }>)],
+      ['config.providerInstances.delete', (ws, msg) => this.handleDeleteProviderInstance(ws, msg as Extract<ClientMessage, { type: 'config.providerInstances.delete' }>)],
+      ['config.providerInstances.setEnabled', (ws, msg) => this.handleSetProviderInstanceEnabled(ws, msg as Extract<ClientMessage, { type: 'config.providerInstances.setEnabled' }>)],
       ['config.checkEnvVars', (ws, msg) => this.handleCheckEnvVars(ws, msg as Extract<ClientMessage, { type: 'config.checkEnvVars' }>)],
       ['config.revealProviderApiKey', (ws, msg) => this.handleRevealProviderApiKey(ws, msg as Extract<ClientMessage, { type: 'config.revealProviderApiKey' }>)],
       ['config.detectSources', (ws, msg) => this.handleDetectSources(ws, msg as Extract<ClientMessage, { type: 'config.detectSources' }>)],
@@ -113,6 +117,12 @@ export class ProviderMessageHandler {
       scopedModels: this.ctx.configService.getScopedModels(),
       // M4/RT-3#4：models.json 损坏降级态透传给 UI（与 broadcast 侧 buildProviderListMsgs 同标）
       corrupted: this.ctx.configService.isModelsStoreCorrupted(),
+      // provider-instances 设计 R6：实例文件损坏 fail-visible 标记（与 broadcast 同标；
+      // 与 corrupted 语义分界见协议帧注释）
+      instancesCorrupted: this.ctx.configService.isInstancesStoreCorrupted(),
+      // 降级态定位信息（文件路径 + 原因 + 恢复指引）：设置页提示据此指向要改的文件；
+      // 只读替身未实现时缺席，设置页回落通用文案
+      instancesCorruption: this.ctx.configService.instancesStoreCorruption?.() ?? undefined,
     })
     return true
   }
@@ -205,6 +215,101 @@ export class ProviderMessageHandler {
     this.ctx.broadcastProviderList()
     this.mirrorAfterMutation()
     reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-deleted', removeResult.newDefault)
+    return true
+  }
+
+  // ── provider-instances 设计：实例 CRUD 四 RPC（api.md 读写面定稿）──
+  // reply 统一复用 config.providerUpdated 帧（与 setProvider/deleteProvider 同型）；
+  // create 的 providerId = runtime 三源占用判定生成的实际 id（UI 展示实际结果）。
+  // 结构化拒绝（ok:false）→ sendError 透传拒绝原因（拒绝时零文件变更，R2/R10/R12）。
+  // 删除链步骤 ⑦（zcode 镜像重同步）= mirrorAfterMutation；步骤 ⑧（广播）=
+  // broadcastProviderList + reconcile（与 setProvider/deleteProvider 收尾同型）。
+  /** 结构化拒绝时发 error envelope 并返回 false；成功时返回 true（类型谓词窄化 result 供后续 reply 消费）。 */
+  private replyInstanceResult(
+    ws: WsType,
+    msgId: string | undefined,
+    result: { ok: true; id: string } | { ok: false; code: string; reason: string },
+  ): result is { ok: true; id: string } {
+    if (!result.ok) {
+      this.ctx.sendError(ws, result.code, result.reason, msgId)
+      return false
+    }
+    return true
+  }
+
+  private async handleCreateProviderInstance(
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'config.providerInstances.create' }>,
+  ): Promise<boolean> {
+    const payload = msg.payload as { instanceOf?: unknown } | undefined
+    if (typeof payload?.instanceOf !== 'string' || payload.instanceOf === '') {
+      this.ctx.sendError(ws, 'invalid_payload', 'config.providerInstances.create requires a non-empty "instanceOf" string', msg.id)
+      return true
+    }
+    const result = await this.ctx.configService.createProviderInstance(payload as unknown as Parameters<IConfigService['createProviderInstance']>[0])
+    if (!this.replyInstanceResult(ws, msg.id, result)) return true
+    this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId: result.id })
+    this.ctx.broadcastProviderList()
+    this.mirrorAfterMutation()
+    reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated')
+    return true
+  }
+
+  private async handleUpdateProviderInstance(
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'config.providerInstances.update' }>,
+  ): Promise<boolean> {
+    const payload = msg.payload as { providerId?: unknown } | undefined
+    if (typeof payload?.providerId !== 'string' || payload.providerId === '') {
+      this.ctx.sendError(ws, 'invalid_payload', 'config.providerInstances.update requires a non-empty "providerId" string', msg.id)
+      return true
+    }
+    const { providerId, ...patch } = payload as { providerId: string } & Parameters<IConfigService['updateProviderInstance']>[1]
+    const result = await this.ctx.configService.updateProviderInstance(providerId, patch)
+    if (!this.replyInstanceResult(ws, msg.id, result)) return true
+    this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId })
+    this.ctx.broadcastProviderList()
+    this.mirrorAfterMutation()
+    reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated')
+    return true
+  }
+
+  private async handleDeleteProviderInstance(
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'config.providerInstances.delete' }>,
+  ): Promise<boolean> {
+    const providerId = (msg.payload as { providerId?: unknown } | undefined)?.providerId
+    if (typeof providerId !== 'string' || providerId === '') {
+      this.ctx.sendError(ws, 'invalid_payload', 'config.providerInstances.delete requires a non-empty "providerId" string', msg.id)
+      return true
+    }
+    // 删除链单点编排（api.md ①→⑧）：①-⑥ 在 service，⑦ 镜像 + ⑧ 广播在本收尾。
+    const delResult = await this.ctx.configService.deleteProviderInstance(providerId)
+    this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId, deleted: true })
+    this.ctx.broadcastProviderList()
+    this.mirrorAfterMutation()
+    reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-deleted', delResult.newDefault)
+    return true
+  }
+
+  private async handleSetProviderInstanceEnabled(
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'config.providerInstances.setEnabled' }>,
+  ): Promise<boolean> {
+    const payload = msg.payload as { providerId?: unknown; enabled?: unknown } | undefined
+    if (typeof payload?.providerId !== 'string' || payload.providerId === '' || typeof payload.enabled !== 'boolean') {
+      this.ctx.sendError(ws, 'invalid_payload', 'config.providerInstances.setEnabled requires "providerId" string and "enabled" boolean', msg.id)
+      return true
+    }
+    const result = await this.ctx.configService.setProviderInstanceEnabled(payload.providerId, payload.enabled)
+    if (!this.replyInstanceResult(ws, msg.id, result)) return true
+    // R1：停用不删定义与凭据。default 承载被停用实例时 service 已显式重选并写回
+    // settings.json，newDefault 直接进广播（不读盘）；无重选（实例不是承载者 / 无候选）
+    // 时回落 getDefaultModel 兜底。
+    this.ctx.reply(ws, msg.id, 'config.providerUpdated', { providerId: payload.providerId })
+    this.ctx.broadcastProviderList()
+    this.mirrorAfterMutation()
+    reconcileDefaultModelAfterProviderChange(this.ctx, 'provider-updated', result.newDefault)
     return true
   }
 

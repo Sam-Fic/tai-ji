@@ -268,10 +268,14 @@ fi
 #     .githooks/check-test-blind-wait.mjs（豁免登记表 BLIND_WAIT_EXEMPT 同文件）。
 #     按 R1 惯例不设独立 SKIP 开关，走 SKIP_ALL_CHECKS。
 # ============================================================================
-TEST_BLIND_WAIT_STAGED=$(echo "$STAGED_FILES" | grep -E "\.(test|spec)\.tsx?$" || true)
-if [ -n "$TEST_BLIND_WAIT_STAGED" ]; then
+# 预筛取消（F6'.1 / P2-14）：shell 侧旧正则 /\.(test|spec)\.tsx?$/ 漏 .mjs/.cjs/.js
+# 系后缀，新后缀测试文件命中不了即绕过本检查。staged 清单全量传给检查器，检查器
+# 按测试文件判定常量自筛非测试文件；有参形态只扫传入文件，STAGED_FILES 为空时不调
+# （检查器无参形态 = 全仓扫描，非 hook 语义）。
+if [ -n "$STAGED_FILES" ]; then
     echo -e "${BLUE}[INFO] 运行测试盲等形态检查...${NC}"
-    if ! node .githooks/check-test-blind-wait.mjs $TEST_BLIND_WAIT_STAGED; then
+    # shellcheck disable=SC2086 —— 仓内路径无空格，词切分即文件列表
+    if ! node .githooks/check-test-blind-wait.mjs $STAGED_FILES; then
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
@@ -2543,34 +2547,32 @@ echo -e "${GREEN}[OK] 测试 flake 卫生检查通过${NC}"
 
 # ============================================================================
 # 单测层极端形态静态检查（判据权威 = docs/TEST-STRATEGY.md「新写测试判据」节）
-#   staged 命中测试文件（*.test.ts / *.test.mjs / *.spec.ts，排除 e2e/ 层与
-#   node_modules）时扫描四类信号：X1 真子进程调用未挂集成门控 / X2 显式
-#   timeout ≥5000ms / X3 waitFor 显式 timeout ≥1000ms / X4 performance.now
-#   断言素材。豁免 = 检查器内 EXEMPT 表（存量登记 + 合法例外，逐条带理由）。
-#   结果侧兜底 = CI 慢用例门禁 scripts/check-slow-tests.mjs。不设独立 SKIP_*
-#   开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+#   扫描四类信号：X1 真子进程调用未挂集成门控 / X2 显式 timeout ≥5000ms /
+#   X3 waitFor 显式 timeout ≥1000ms / X4 performance.now 断言素材。豁免 =
+#   检查器内 EXEMPT 表（存量登记 + 合法例外，逐条带理由）。结果侧兜底 = CI
+#   慢用例门禁 scripts/check-slow-tests.mjs。不设独立 SKIP_* 开关（R1 后惯例，
+#   总开关 SKIP_ALL_CHECKS 兜底）。
+#   预筛取消（F6'.1 / P1-6）：shell 侧旧正则漏新后缀（.spec.mjs / .test.tsx 等），
+#   且「无测试文件 staged」时不调检查器 → staged helper 的反向引用链扫描成死
+#   代码。现无条件调用，检查器 hook 模式（无参）自行取 staged 清单并按测试文件
+#   判定常量分区（排除 e2e/ 层与 node_modules），空跑实测 0.04-0.06s。
 # ============================================================================
 
 TEST_EXTREMES_CHECKER=".githooks/check-test-extremes.mjs"
-TEST_EXTREMES_STAGED=$(echo "$STAGED_FILES" | grep -E "\.test\.(ts|mjs)$|\.spec\.ts$" | grep -v "node_modules" | grep -v "^e2e/" || true)
 
 print_section "[单测层极端形态检查]"
 if [ ! -f "$TEST_EXTREMES_CHECKER" ]; then
     echo -e "${RED}[ERROR] 找不到检查脚本 $TEST_EXTREMES_CHECKER${NC}"
     exit 1
 fi
-if [ -n "$TEST_EXTREMES_STAGED" ]; then
-    # if ! 形态跑 checker：set -e 下非零退出会先于 EXIT_CODE=$? 捕获终止本 hook
-    if ! node "$TEST_EXTREMES_CHECKER"; then
-        echo ""
-        echo -e "${RED}[ERROR] 单测层极端形态检查失败${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
-    fi
-    echo -e "${GREEN}[OK] 单测层极端形态检查通过${NC}"
-else
-    echo -e "${GREEN}[OK] staged 无测试文件，跳过极端形态扫描${NC}"
+# if ! 形态跑 checker：set -e 下非零退出会先于 EXIT_CODE=$? 捕获终止本 hook
+if ! node "$TEST_EXTREMES_CHECKER"; then
+    echo ""
+    echo -e "${RED}[ERROR] 单测层极端形态检查失败${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
 fi
+echo -e "${GREEN}[OK] 单测层极端形态检查通过${NC}"
 
 # ============================================================================
 # Provider 凭据读取单通道检查（C-proc-14/15，catalog-provider-field-authority §3.3 D3/D6）

@@ -337,7 +337,10 @@ describe('process-aggregate-block failure visibility: card head and failed row a
     const expanded = await mountExpanded({ ...segment, followedByText: true });
     expect(expanded.find('[data-testid="agg-summary-failed"]').text()).toBe('含 1 次失败');
     const failRow = expanded.findAll('[data-testid="agg-tool-row"]')[1];
-    expect(failRow.find('[data-testid="agg-tool-failed"]').text()).toBe('失败');
+    expect(failRow.find('[data-testid="agg-tool-failed"]').text()).toContain('失败');
+    expect(failRow.classes()).not.toContain('agg-tool-row--failed');
+    expect(failRow.find('[data-testid="agg-tool-failed"] [aria-hidden="true"]').classes()).toContain('size-[7px]');
+    expect(failRow.find('[data-testid="agg-tool-exit"]').text()).toBe('exit 1');
   });
 });
 
@@ -696,6 +699,18 @@ describe('process-aggregate-block expanded body (flat units)', () => {
     const edit = makeToolFlat({ toolName: 'edit', input: { path: '/tmp/a.ts' }, diffStat: { additions: 12, deletions: 8 } });
     const wrapper = await mountExpanded(makeSegment([edit], { followedByText: true }));
     expect(wrapper.find('[data-testid="agg-tool-diffstat"]').text()).toBe('+12 −8');
+  });
+
+  it('bash 结构化退出码优先；非 bash 即使有 details.exitCode 也不伪造退出码', async () => {
+    const structured = await mountExpanded(makeSegment([
+      makeToolFlat({ toolName: 'bash', status: 'error', error: 'exit 1', details: { exitCode: 127 } }),
+      makeToolFlat({ toolName: 'read', status: 'error', details: { exitCode: 2 } }),
+    ], { followedByText: true }));
+    const rows = structured.findAll('[data-testid="agg-tool-row"]');
+    expect(rows[0].find('[data-testid="agg-tool-exit"]').text()).toBe('exit 127');
+    expect(rows[1].find('[data-testid="agg-tool-exit"]').exists()).toBe(false);
+    expect(rows[1].text()).not.toContain('exit 2');
+    structured.unmount();
   });
 
   it('agentgraph 成员独立成行（类型表外安全降级 = 原样成行，AX4）', async () => {

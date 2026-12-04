@@ -34,13 +34,25 @@
         @update:model-value="emit('toggle-enabled', $event)"
       />
 
-      <!-- 供应商名称（点击展开/收起就地编辑；demo .pname = 14px / fw-mid / neutral-fg） -->
+      <!-- 供应商名称（点击展开/收起就地编辑；demo .pname = 14px / fw-mid / neutral-fg）。
+           实例行（provider-instances 设计）同样可展开：编辑体保存走实例更新 RPC
+           （config.providerInstances.update，core form module 按 kind 分流），不进 setProvider -->
       <span
-        class="flex-1 cursor-pointer truncate text-[length:var(--text-base)] font-semibold text-neutral-fg"
-        role="button"
-        :aria-expanded="expanded"
-        @click="emit('toggle', provider.id)"
+        class="flex-1 truncate text-[length:var(--text-base)] font-semibold text-neutral-fg"
+        :class="rowExpandable ? 'cursor-pointer' : ''"
+        :role="rowExpandable ? 'button' : undefined"
+        :aria-expanded="rowExpandable ? expanded : undefined"
+        @click="rowExpandable && emit('toggle', provider.id)"
       >{{ isNew ? t('settings.provider.newProvider') : provider.name }}</span>
+
+      <!-- 实例标识徽章（provider-instances 设计：instanceOf 关系可见，与 base 行并存可辨）。
+           首实例（id = instanceOf，base 行不存在、自身即该渠道唯一行）不展示——关系退化，
+           徽标是纯噪音；递增序号实例才承载「谁的实例」信息 -->
+      <span
+        v-if="!isNew && isInstance && instanceOfName !== undefined && provider.id !== provider.instanceOf"
+        data-testid="provider-instance-badge"
+        class="inline-flex h-[18px] shrink-0 items-center rounded-full border border-border bg-surface-2 px-[7px] text-[length:var(--text-2xs)] font-semibold text-neutral-mid"
+      >{{ t('settings.provider.instanceBadge', { base: instanceOfName }) }}</span>
 
       <!-- 插件来源标记（D1 终态样例「WorkBuddy · 插件」：来源类型在列表可辨） -->
       <span
@@ -116,6 +128,7 @@
 
       <!-- 展开指示（demo：chevron-down 14px mid，收窄 -90°，展开归位） -->
       <ChevronDown
+        v-if="rowExpandable"
         class="size-[14px] shrink-0 text-neutral-mid transition-transform duration-[var(--duration-fast)]"
         :class="expanded ? '' : '-rotate-90'"
       />
@@ -123,7 +136,9 @@
 
     <!-- 展开就地编辑体（R4；demo 展开体 = 行内 border-top hairline + pt 12px）。
          B-1：OAuth 态经 props/事件接线（useProviderOAuth 单实例在 ProviderPage 侧，事件
-         上抛由页面驱动共享状态机——无双 listener） -->
+         上抛由页面驱动共享状态机——无双 listener）。实例行渲染同一编辑体：ProviderEditBody
+         按 kind 收窄（无 OAuth 切换 / 模型发现 / override 编辑），保存由 core form module
+         分流到 config.providerInstances.update——实例写路径仍不进 setProvider -->
     <div v-if="expanded" class="mt-[4px] border-t border-hairline pt-[12px]" data-testid="provider-expand-body">
       <!-- 插件凭据状态行（D5/S17：插件上报的展示映射；undefined = 未上报 → 零 DOM，
            宿主不猜测凭据状态、不显示任何失效标记——S5 负面断言对象） -->
@@ -216,7 +231,7 @@
 </template>
 
 <script setup lang="ts">
-import { inject, provide, watch } from 'vue'
+import { computed, inject, provide, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -263,6 +278,8 @@ const props = defineProps<{
   /** 该渠道的路由引用投影（provider-aggregation U5 补呈现 · spec §6.3 行摘要 / §6.4 引用区；
    *  undefined = 引用数据未到位（首拉中/失败）→ 两处呈现整体零 DOM，不渲染错态） */
   routeRefs?: AggregationProviderRouteRefs
+  /** 实例行 base 展示名（provider-instances 设计：instanceOf 徽标文案用；非实例行恒 undefined） */
+  instanceOfName?: string
 }>()
 
 const emit = defineEmits<{
@@ -293,6 +310,11 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/** 实例行（provider-instances 设计）：行动作 = 启停 / 删除 / 展开编辑（均走实例 RPC） */
+const isInstance = computed(() => props.provider.kind === 'instance')
+/** 名称可点展开（新建合成行不可展开） */
+const rowExpandable = computed(() => !props.isNew)
 
 function statusDot(status: ProviderStatus): string {
   const map = { connected: 'bg-success', not_configured: 'bg-neutral-dim', error: 'bg-danger' }

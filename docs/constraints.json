@@ -3541,6 +3541,26 @@
           "hook": ".githooks/check_platform_divergences.py"
         }
       ]
+    },
+    {
+      "id": "C-proc-31",
+      "summary": "已送达消息的会话树变更必须经 runtime 树回退编排（edit-resend Q9）：凡把已送达（或无投递内核条目）user 消息移出活跃链的功能（撤回 / 编辑重发 / 未来的重新生成等同类），必须在 runtime 编排内完成「定位 → 树回退信令 → get_entries 复核 → 再投递」（RevokeOrchestrator / EditResendOrchestrator 同族，revoking hold 临界区 + 复核谓词 + label 持久化锚），禁止只截断 renderer/core 内存消息数组后按普通发送投递——新 prompt 会挂在旧 leaf 之下，被移除消息仍留在模型上下文（界面不显示但模型可见，edit-resend 修复的原始缺陷形态）。未送达条目的取消（delivery.cancel + 普通发送）不属树变更，不受本条约束；机制权威 = ADR-0076（navigateTree 树内回退 + 信令旁路 + label 持久化锚）",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/renderer/src/composables/features/chat/**"
+      ],
+      "authority": [
+        "adr/decisions.md#ADR-0076"
+      ],
+      "dimensions": [
+        "arch-boundary"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
     }
   ]
 }

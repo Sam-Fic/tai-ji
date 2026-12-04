@@ -87,7 +87,7 @@ import { setOnTaskExit } from "../background/exit-collector.ts";
 import { getRegistryPath, readRegistry, taskToRegistryEntry, writeRegistryEntry } from "../background/registry.ts";
 import type { BackgroundTask, RegistryEntry } from "../background/types.ts";
 import { DEFAULT_MAX_CONCURRENT_BACKGROUND, spawnBackgroundTask } from "../background/spawn-background.ts";
-import { clearTaskStoreForTest, getActiveTasks, getTask, markKillingIntent } from "../background/task-store.ts";
+import { clearTaskStoreForTest, countEvictedUnsettledTasks, getActiveTasks, getTask, markKillingIntent, markResultSettled } from "../background/task-store.ts";
 import { reapBackgroundTasksNow, resetProcessExitGuardForTest } from "../background/process-exit-guard.ts";
 import { handleUserBash } from "../user-bash-interceptor.ts";
 
@@ -415,6 +415,38 @@ describe("bash_output tool", () => {
 		expect(detail.output).toContain("line2100");
 		expect(detail.output).not.toContain("line50\n");
 	});
+
+	// D1-1：结果面处置事实的两个写点都是模型动作——详情读取（读过了）与 bash_kill
+	// （明确不要了）；list 视图只回 task_id/state，看一眼列表不能算处置，否则门禁被
+	// 列表空转解除
+	it("detail read records the collection fact; list read does not", async () => {
+		const task = spawnOk("sleep 0.1");
+		emitFakeExit(task, 0);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+
+		await outputTool({}); // list
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+
+		await outputTool({ task_id: task.taskId }); // detail = 收取
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("bash_kill records the same settlement fact (explicit abandon counts as disposal)", async () => {
+		const task = spawnOk("sleep 60");
+		await killTool(task.taskId);
+		// 模型显式放弃 = 结果面已处置（否则 bash_kill 释放通道会被门禁的未收取腿反锁）
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("collection fact is first-read semantics and covers running tasks too", async () => {
+		const task = spawnOk("sleep 60");
+		await outputTool({ task_id: task.taskId });
+		const firstRead = getTask(task.taskId)?.resultSettledAt;
+		expect(firstRead).toBeTypeOf("number");
+		// 二次读取不覆盖首次时刻（幂等事实，不是「最近一次读」计数器）
+		await outputTool({ task_id: task.taskId });
+		expect(getTask(task.taskId)?.resultSettledAt).toBe(firstRead);
+	});
 });
 
 // ──────────────────────── 单测层：bash_kill 工具（killing intent 双侧） ────────────────────────
@@ -458,9 +490,41 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 	it("already exited task → killed:false with exit code", async () => {
 		const task = spawnOk("sleep 0.1");
 		emitFakeExit(task, 0);
+		const result = JSON.parse(await killTool(task.taskId)) as { killed: boolean; reason: string; hint?: string };
+		expect(result.killed).toBe(false);
+		expect(result.reason).toBe("already finished (exit 0); result marked as abandoned");
+		expect(result.hint).toContain("no kill signal was sent");
+	});
+
+	// N2：已终态任务上 bash_kill 必须写处置事实，否则「显式放弃」在未处置面的主体
+	// 形态（已退出未读）上不可用，门禁永久 BLOCKED
+	it("bash_kill on a finished task writes the settlement fact (gate leg releases)", async () => {
+		const task = spawnOk("sleep 0.1");
+		emitFakeExit(task, 1);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeUndefined();
+
+		await killTool(task.taskId);
+
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+		expect(getTask(task.taskId)?.state).toBe("exited");
+	});
+
+	it("bash_kill on a running task still settles (existing channel unchanged)", async () => {
+		const task = spawnOk("sleep 60");
+		await killTool(task.taskId);
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+	});
+
+	it("bash_kill on a task whose pid already died writes the settlement fact too", async () => {
+		const task = spawnOk("sleep 60");
+		// 进程已死但 exit 边沿未到（窄窗形态）
+		fakePids.set(task.pid, { alive: false });
 		const result = JSON.parse(await killTool(task.taskId)) as { killed: boolean; reason: string };
 		expect(result.killed).toBe(false);
-		expect(result.reason).toBe("already exited (code 0)");
+		expect(result.reason).toContain("result marked as abandoned");
+		expect(getTask(task.taskId)?.resultSettledAt).toBeTypeOf("number");
+		// 未发 kill 信号（进程已死，宁不杀）
+		expect(killTreeCalls).not.toContain(task.pid);
 	});
 
 	it("P0-2.1: registry-only running entry (other pi process) → cross-process rejection, no kill signal", async () => {
@@ -484,7 +548,7 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 		expect(killTreeCalls).not.toContain(foreignPid); // 未发 kill 信号
 	});
 
-	it("P0-2.1: registry terminal entry → already exited（回落限定终态，终态不可 kill）", async () => {
+	it("P0-2.1: registry terminal entry → already finished（回落限定终态，终态不可 kill）", async () => {
 		const sid = "sess-p0-kill";
 		writeRegistryEntry(
 			getRegistryPath(DATA_DIR, sid),
@@ -498,7 +562,8 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 		);
 		const result = JSON.parse(await killTool("bt-foreign-done", sid)) as { killed: boolean; reason: string };
 		expect(result.killed).toBe(false);
-		expect(result.reason).toBe("already exited");
+		expect(result.reason).toContain("already finished");
+		expect(result.reason).toContain("not a task of this process");
 	});
 
 	it("P0-2.2: pidStartTime mismatch (pid reuse suspected) → refuse kill", async () => {
@@ -1035,7 +1100,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 			return { events: { emit: vi.fn() }, sendMessage: vi.fn(), appendEntry: vi.fn() };
 		}
 
-		/** 轮询直到 getter 产出非 undefined 值（pidfile 出现等文件系统就绪信号）。 */
+		/** 轮询直到 getter 产出非 undefined 值（状态文件出现等文件系统就绪信号）。 */
 		async function pollForValue<T>(get: () => T | undefined, deadlineMs: number, what: string): Promise<T> {
 			const deadline = Date.now() + deadlineMs;
 			for (;;) {
@@ -1059,18 +1124,23 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		}
 
 		/**
-		 * 等 pidfile 出现并返回（wrapperPid, cmdPid）：pidfile 写的是真实命令 pid（wrapper
-		 * 协议），wrapper 自身 pid = 命令的进程组 id（wrapper detached 成组长）——经
-		 * ps 查 pgid 得组长（B5 单杀 wrapper 用）。
+		 * 等转换状态文件出现并返回（wrapperPid, cmdPid）：状态文件写的是真实命令 pid
+		 * （wrapper 协议），wrapper 自身 pid = 命令的进程组 id（wrapper detached 成组长）
+		 * ——经 ps 查 pgid 得组长（B5 单杀 wrapper 用）。
+		 * D4-2：状态文件落每任务随机名目录（.fg-wrap-state-<16hex>/state.json），路径对
+		 * 命令不可推导——测试按目录前缀发现（这正是同 uid 对手也能做的扫描形态，属已接受
+		 * 信任边界，见 prepareWrapFiles 注释）。
 		 */
-		async function waitForPidfile(): Promise<{ wrapperPid: number; cmdPid: number; pidfilePath: string }> {
-			const pidfilePath = await pollForValue(() => {
-				const file = readdirSync(TASKS_DIR).find((f) => f.endsWith(".pid") && !filesBefore.has(f));
-				return file === undefined ? undefined : join(TASKS_DIR, file);
-			}, POLL_DEADLINE_MS, "pidfile to appear");
-			const cmdPid = (JSON.parse(readFileSync(pidfilePath, "utf8")) as { pid: number }).pid;
+		async function waitForStateFile(): Promise<{ wrapperPid: number; cmdPid: number; statePath: string }> {
+			const statePath = await pollForValue(() => {
+				const dir = readdirSync(TASKS_DIR).find((f) => f.startsWith(".fg-wrap-state-") && !filesBefore.has(f));
+				if (dir === undefined) return undefined;
+				const candidate = join(TASKS_DIR, dir, "state.json");
+				return existsSync(candidate) ? candidate : undefined;
+			}, POLL_DEADLINE_MS, "wrapper state file to appear");
+			const cmdPid = (JSON.parse(readFileSync(statePath, "utf8")) as { pid: number }).pid;
 			const pgid = Number.parseInt(execFileSync("ps", ["-o", "pgid=", "-p", String(cmdPid)], { encoding: "utf8" }).trim(), 10);
-			return { wrapperPid: pgid, cmdPid, pidfilePath };
+			return { wrapperPid: pgid, cmdPid, statePath };
 		}
 
 		/** 经真实 handler（格判定 + 构造）取包装 ops（门控组默认档全命中）。 */
@@ -1145,11 +1215,22 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 				// 三文件保留（转后台任务日志 = bash_output 数据源）
 				expect(existsSync(task!.outputFile)).toBe(true);
 				expect(existsSync(join(TASKS_DIR, `${task!.taskId}.sh`))).toBe(true);
-				expect(existsSync(join(TASKS_DIR, `${task!.taskId}.pid`))).toBe(true);
+				// D4-2：状态文件在随机名目录里，路径不可由 taskId 推导
+				expect(
+					readdirSync(TASKS_DIR).some(
+						(f) => f.startsWith(".fg-wrap-state-") && existsSync(join(TASKS_DIR, f, "state.json")),
+					),
+				).toBe(true);
 
 				// 守望收尾链可达（先例设施零重建的端到端证据）：命令自然退出后 exited + 通知
+				const stateDirsBefore = readdirSync(TASKS_DIR).filter((f) => f.startsWith(".fg-wrap-state-"));
 				await pollUntilTicked(() => getTask(task!.taskId)?.state === "exited", POLL_DEADLINE_MS, "watch finalization");
 				expect(getTask(task!.taskId)?.reason).toBe("natural");
+				// D4R-3：终态即回收状态目录（本轮新增的 .fg-wrap-state-* 全部消失——任务终态
+				// 由 finalizeTask 单点触发删目录，无定时器无保留期；日志仍留作 bash_output 源）
+				expect(
+					readdirSync(TASKS_DIR).filter((f) => f.startsWith(".fg-wrap-state-") && !stateDirsBefore.includes(f)),
+				).toEqual([]);
 				expect(pi.sendMessage).toHaveBeenCalled();
 				const notified = pi.sendMessage.mock.calls[0]![0] as { customType: string };
 				expect(notified.customType).toBe("background-bash");
@@ -1168,8 +1249,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 					signal: controller.signal,
 				});
 
-				// 等 wrapper 写 pidfile（spawn 后毫秒级窗口）取真实命令 pid，供组杀后判死断言
-				const { cmdPid } = await waitForPidfile();
+				// 等 wrapper 写状态文件（spawn 后毫秒级窗口）取真实命令 pid，供组杀后判死断言
+				const { cmdPid } = await waitForStateFile();
 				expect(cmdPid).toBeGreaterThan(0);
 
 				controller.abort();
@@ -1201,9 +1282,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 					onData: (chunk: Buffer) => chunks.push(chunk),
 				});
 
-				// 等 pidfile 出现后单杀 wrapper 自身（wrapper pid = 命令的 pgid，组长；单杀
+				// 等状态文件出现后单杀 wrapper 自身（wrapper pid = 命令的 pgid，组长；单杀
 				// 组长非组杀——真实命令同组存活 = B5 判定形态「wrapper 异常死亡且命令进程活着」）
-				const { wrapperPid } = await waitForPidfile();
+				const { wrapperPid } = await waitForStateFile();
 				process.kill(wrapperPid, "SIGKILL");
 
 				const result = await execPromise;

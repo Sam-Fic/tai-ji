@@ -153,7 +153,11 @@ const stubs = {
   // Composer 子组件（ComposerInput 保留 mock，badge 保留真实）
   ComposerInput: ComposerInputMock,
   CommandPopover: defineComponent({ name: 'CommandPopover', template: '<div><slot /></div>' }),
-  AddMenuPopover: SIMPLE,
+  AddMenuPopover: defineComponent({
+    name: 'AddMenuPopover',
+    props: { showCommand: { type: Boolean, default: true } },
+    template: '<button data-testid="add-menu-trigger" :data-show-command="String(showCommand)" />',
+  }),
   ContextChipsBar: SIMPLE,
   ContextCapacityPopover: SIMPLE,
   ModelSelectPopover: SIMPLE,
@@ -187,10 +191,27 @@ describe('首屏冒烟（TC19）', () => {
 
     // 使用者视角：composer 输入区真实在 DOM（Landing 内嵌的 Composer 子树）
     expect(wrapper.find('[data-testid="composer-input"]').exists()).toBe(true)
+    // 使用者视角：landing 附件/图片入口存在，命令项由 showCommand=false 过滤
+    const addMenu = wrapper.find('[data-testid="add-menu-trigger"]')
+    expect(addMenu.exists()).toBe(true)
+    expect(addMenu.attributes('data-show-command')).toBe('false')
     // AC12：composer-box 容器（chip 行宿主：已附上下文 ContextChipsBar 渲染位）存在
     expect(wrapper.find('[data-testid="composer-box"]').exists()).toBe(true)
     // Landing 顶部元信息 chip（spec §3.1）
     expect(wrapper.find('[data-testid="chip-directory"]').exists()).toBe(true)
+  })
+})
+
+describe('会话态附件入口', () => {
+  it('panel session 态保留附件入口并启用命令项', () => {
+    const wrapper = mount(Panel, {
+      props: { panelId: 'panel-root', sessionId: 'session-A', sessionLabel: 'session-A', sessionDir: '', status: 'done' },
+      global: { stubs },
+    })
+    const addMenu = wrapper.find('[data-testid="add-menu-trigger"]')
+    expect(addMenu.exists()).toBe(true)
+    expect(addMenu.attributes('data-show-command')).toBe('true')
+    wrapper.unmount()
   })
 })
 

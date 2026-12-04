@@ -69,7 +69,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 
-import { createPiHostServices, createPiNotifyDomainPorts, resolveGrandchildExtensionPaths } from "../pi-host.ts";
+import { createPiHostServices, createPiNotifyDomainPorts, DISCOVERY_AGENT_DIRS_ENV, resolveGrandchildExtensionPaths } from "../pi-host.ts";
 
 beforeEach(() => {
   vi.mocked(getAgentDir).mockClear();
@@ -77,6 +77,7 @@ beforeEach(() => {
   vi.mocked(countActiveFromEntries).mockReset();
   vi.mocked(getDeliveryPort).mockReset();
   delete process.env.PI_CODING_AGENT_DIR;
+  delete process.env[DISCOVERY_AGENT_DIRS_ENV];
 });
 
 afterEach(() => {
@@ -107,7 +108,7 @@ describe("createPiHostServices.discoveryRoots（与现推导逐项一致）", ()
     process.argv = argvSaved;
   });
 
-  it("agents 四根：user-pi → npm → npm-dev → core 包父目录（C5⑥，source npm 追加末位）", () => {
+  it("agents 四根：user-pi → npm → npm-dev → core 包父目录（C5⑥，source npm 追加末位；无 discovery env 基线）", () => {
     stubAgentDir();
     const roots = createPiHostServices().discoveryRoots?.().agents;
 
@@ -183,6 +184,100 @@ describe("createPiHostServices.discoveryRoots（与现推导逐项一致）", ()
 
     expect(second?.[0].dir).toBe(join(secondCallDir, "agents"));
     expect(first?.[0].dir).not.toBe(second?.[0].dir);
+  });
+});
+
+describe("createPiHostServices.discoveryRoots（agent-dir-bridge：taiji 设置页 agent 扫描目录注入）", () => {
+  const AGENT_DIR = "/fake/agent-dir";
+  const argvSaved = process.argv;
+
+  function stubAgentDir(): void {
+    vi.mocked(getAgentDir).mockReturnValue(AGENT_DIR);
+  }
+
+  beforeEach(() => {
+    process.argv = ["node", "/pi", "--mode", "rpc"];
+    stubAgentDir();
+  });
+
+  afterEach(() => {
+    process.argv = argvSaved;
+    delete process.env[DISCOVERY_AGENT_DIRS_ENV];
+  });
+
+  it("env 两条（global+project）→ agents 六根：user-discovery → project-discovery 在最前（低优先级端，强制目录遮蔽 discovery 目录），原四根序不变", () => {
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = JSON.stringify([
+      { path: "/custom/global-agents", scope: "global" },
+      { path: "/proj/.claude/agents", scope: "project" },
+    ]);
+
+    const roots = createPiHostServices().discoveryRoots?.().agents;
+
+    const require = createRequire(import.meta.url);
+    const anchor = require.resolve("@zhushanwen/subagent-core/workflows/README.md");
+    const coreParent = dirname(dirname(dirname(anchor)));
+
+    expect(roots).toEqual([
+      { dir: "/custom/global-agents", source: "user-discovery" },
+      { dir: "/proj/.claude/agents", source: "project-discovery" },
+      { dir: join(AGENT_DIR, "agents"), source: "user-pi" },
+      { dir: join(AGENT_DIR, "npm", "node_modules"), source: "npm" },
+      { dir: join(AGENT_DIR, "extensions"), source: "npm-dev" },
+      { dir: coreParent, source: "npm" },
+    ]);
+  });
+
+  it("env 内序透传不重排：global 段在前、project 段在后（runtime 已按设置页 LWW 逆序反转，壳只映射标签）", () => {
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = JSON.stringify([
+      { path: "/g/second", scope: "global" },
+      { path: "/g/first", scope: "global" },
+      { path: "/p/second", scope: "project" },
+      { path: "/p/first", scope: "project" },
+    ]);
+
+    const roots = createPiHostServices().discoveryRoots?.().agents ?? [];
+
+    expect(roots.slice(0, 4).map((r) => r.dir)).toEqual(["/g/second", "/g/first", "/p/second", "/p/first"]);
+  });
+
+  it("env 只影响 agents kind：workflows 仍四根（env 名即 AGENT_DIRS，workflows 无设置页目录语义）", () => {
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = JSON.stringify([{ path: "/custom/global-agents", scope: "global" }]);
+
+    const roots = createPiHostServices().discoveryRoots?.().workflows ?? [];
+
+    expect(roots.map((r) => r.source)).toEqual(["user-pi", "npm", "npm-dev", "npm"]);
+  });
+
+  it("坏值防御：非 JSON / 非 JSON 数组整体忽略（warn + 空），非法条目逐条丢弃、合法条目保留", () => {
+    const warnFn = vi.fn();
+    vi.mocked(getLogger).mockReturnValue({ warn: warnFn, error: vi.fn(), debug: vi.fn() });
+
+    // 非 JSON
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = "not-json{";
+    expect(createPiHostServices().discoveryRoots?.().agents?.[0].source).toBe("user-pi");
+
+    // 非 JSON 数组
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = JSON.stringify({ path: "/x", scope: "global" });
+    expect(createPiHostServices().discoveryRoots?.().agents?.[0].source).toBe("user-pi");
+
+    // 非法条目（相对路径 / scope 非法 / path 非字符串）丢弃，合法条目保留
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = JSON.stringify([
+      { path: "relative/path", scope: "global" },
+      { path: "/abs/ok", scope: "galaxy" },
+      { path: 42, scope: "global" },
+      { path: "/abs/kept", scope: "project" },
+    ]);
+    const roots = createPiHostServices().discoveryRoots?.().agents ?? [];
+    expect(roots.slice(0, 1)).toEqual([{ dir: "/abs/kept", source: "project-discovery" }]);
+    expect(warnFn).toHaveBeenCalled();
+  });
+
+  it("用户目录不存在也照注入（runtime 已做存在性过滤，壳不二次预检——扫描器对不存在目录静默跳过）", () => {
+    process.env[DISCOVERY_AGENT_DIRS_ENV] = JSON.stringify([{ path: "/definitely/missing/dir", scope: "global" }]);
+
+    const roots = createPiHostServices().discoveryRoots?.().agents ?? [];
+
+    expect(roots[0]).toEqual({ dir: "/definitely/missing/dir", source: "user-discovery" });
   });
 });
 
@@ -329,9 +424,9 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     }
   }
 
-  it("宿主形态：受管三根内的扩展继承（白名单池），剔除名单四包照常剔除", () => {
+  it("宿主形态：受管三根内的扩展继承（白名单池），剔除名单照常剔除", () => {
     // taiji 宿主形态：runtime spawn 主 pi 时 --extension = 受管集（staged 三根内）+ discovery 外挂混排。
-    // [白名单] 孙进程只继承受管池内的扩展，再剔除「需人裁决 / 无生命周期」的四类；
+    // [白名单] 孙进程只继承受管池内的扩展，再剔除「需人裁决 / 无生命周期 / 主 agent 专属」的包；
     // discovery 外挂（~/.pi/agent/extensions/...）不在三根 → 不继承（2026-10-21/22 外挂事故回归锚点）。
     const argv = [
       "node", "/pi",
@@ -339,6 +434,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow",
       "--extension=/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-structured-output",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-goal",
+      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-session-manager",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-network-proxy",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-plan",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-canvas",
@@ -353,7 +449,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
     ]);
   });
 
-  it("宿主形态 dev 源码布局：受管池继承 + 剔除 dev 分组形态的 plan/canvas/goal/scheduler", () => {
+  it("宿主形态 dev 源码布局：受管池继承 + 剔除 dev 分组形态的交互/会话管理/调度包", () => {
     // dev 下 runtime extension-service 下发的是源码目录（extensions/<group>/<pkg>，②-b 根）。
     const argv = [
       "node", "/pi",
@@ -365,6 +461,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/repo/extensions/taiji/canvas",
       "--extension", "/repo/extensions/universal/goal",
       "--extension", "/repo/extensions/universal/scheduler",
+      "--extension", "/repo/extensions/universal/session-manager",
       "--extension", "/repo/extensions/taiji/system-prompt",
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([

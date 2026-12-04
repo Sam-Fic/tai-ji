@@ -15,13 +15,15 @@
  *
  * 模块拆分：实现体分布于 ajv-validator.ts（编译缓存）/
  * schema-guards.ts（形态检查）/ execute.ts（校验编排）/ tool-definition.ts（工具定义）/
- * workflow-hook.ts（唯一装配入口 + steer 文案）/ loop-gate.ts（记账状态机）。
+ * delivery-gate.ts（G3 交付门禁）/ workflow-hook.ts（唯一装配入口 + steer 文案）/
+ * loop-gate.ts（记账状态机）。
  * 本文件仅剩 entry 装配与 re-export。
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { executeStructuredOutput } from "./execute.js";
+import { checkBackgroundTaskDeliveryGate } from "./delivery-gate.js";
 import {
 	createDailyToolDefinition,
 	createWorkflowToolDefinition,
@@ -38,6 +40,7 @@ export {
 	executeStructuredOutput,
 	createDailyToolDefinition,
 	createWorkflowToolDefinition,
+	checkBackgroundTaskDeliveryGate,
 	ENV_SCHEMA,
 	SO_SCHEMA_SIZE_WARN_BYTES,
 };

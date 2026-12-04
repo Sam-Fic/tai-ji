@@ -324,7 +324,7 @@ export class WorkflowDispatch {
       parentRunId,
       stepIndex,
     });
-    this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent);
+    this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent, parentRunId);
     // [U4 决策 9] 登记（每个 name 仅首次派发时一次；续聊 revive 复用同一映射不发新
     // 事件）。写入序红线在池内：先 append 登记事件、后改内存池；append 失败 fail-fast
     //（不留无 journal 证据的内存孤项）。

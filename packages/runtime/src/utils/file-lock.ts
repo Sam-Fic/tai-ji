@@ -72,12 +72,18 @@ function isElocked(err: unknown): boolean {
 /**
  * 锁冲突（ELOCKED）统一错误出口：文案带恢复指引、cause 挂原始锁原语错误、code 归一
  * 'ELOCKED'（消费方按 code 判定）。sync/async 两版共用一份文案，改指引只动这里。
+ *
+ * 文案只陈述取锁失败方能判定的事实。跨进程 mkdir 锁不携带属主信息，「锁目录存在」
+ * 只说明另一写方可能仍在临界区：同进程两个写请求交叠、双窗口同拍写同一文件都会落到
+ * 这里，常态下对方毫秒级就释放。把冲突说成「持锁方已崩溃」并指引删锁，等于诱导用户
+ * 在对方写入途中删掉锁目录，两个写方同时进临界区互踩。恢复指引因此分两步：先稍后
+ * 重试；确认没有任何进程在写该文件（如上次写进程异常退出后的残留）才删锁目录。
  */
 function throwLockConflict(filePath: string, cause: unknown): never {
   throw Object.assign(
     new Error(
-      `[file-lock] ${filePath} 写锁获取失败：锁被占用（持锁方临界区异常或已崩溃）。` +
-      `恢复指引：确认无并发写入方后删除 ${filePath}.lock 锁目录重试。`,
+      `[file-lock] ${filePath} 写锁获取失败：锁被占用（另一写方可能仍在临界区，本次写入未执行）。` +
+      `恢复指引：稍后重试本次写入；仅当确认没有任何进程在写该文件时（如上次写进程异常退出后残留），才删除 ${filePath}.lock 锁目录。`,
       { cause },
     ),
     { code: 'ELOCKED' },

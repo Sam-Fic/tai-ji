@@ -19,6 +19,19 @@ import { mount } from '@vue/test-utils'
 const { tSpy } = vi.hoisted(() => ({ tSpy: vi.fn((k) => k) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: tSpy }) }))
 
+// 重组件子树 mock（减装减轻，保语义）：MarkdownRenderer 连带 mermaid 渲染链、lucide 图标
+// 渲染在本文件全部 mount 里已被 stubs 替换，断言只看 t-spy / 按钮 testid / disabled——模块
+// 级 mock 只是把这条链从 import 与 worker 首挂载的惰性初始化里摘掉。不摘则整包并发轮里
+// 首用例冷初始化会被 CPU 争用拉长（实测尖峰 48-85ms），越过 test-growth 门 0.05s 地板阈
+// （基线 median 0.022s）。
+vi.mock('../MarkdownRenderer.vue', () => ({ default: { name: 'MarkdownRenderer', setup: () => () => null } }))
+vi.mock('@lucide/vue', async (importOriginal) => {
+  const { h } = await import('vue')
+  const iconStub = { setup: () => () => h('i') }
+  const names = ['ArrowRight', 'Check', 'Copy', 'FileText', 'Pencil', 'Undo2', 'GitFork', 'HandHelping', 'Loader2', 'Square', 'Volume2']
+  return { ...(await importOriginal()), ...Object.fromEntries(names.map((k) => [k, iconStub])) }
+})
+
 import UserBubble from '../UserBubble.vue'
 import TurnSummary from '../TurnSummary.vue'
 import { mockChatProvide } from './helpers'

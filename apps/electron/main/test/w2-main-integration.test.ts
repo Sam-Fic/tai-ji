@@ -18,7 +18,7 @@
  * Mock 策略：纯函数单测（net-errors / error-log / types），不依赖 electron 运行时。
  * 运行：cd apps/electron/main && npx vitest run test/w2-main-integration.test.ts
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -43,10 +43,22 @@ function readSource(relPath: string): string {
   return readFileSync(path.join(PROJECT_ROOT, relPath), 'utf-8')
 }
 
+// ── 共享模块装载（每模块一次）────────────────────────────────────
+// 本文件无 vi.resetModules，各用例重复动态 import 本就命中同一模块实例——此处仅
+// 把装载收敛为文件级一次。constants 路径全部延迟求值（调用时才经 getDataDir()
+// 解析 env，见 constants.ts [HISTORICAL] 延迟求值不变量），装载早于用例的
+// TAIJI_AGENT_DATA_DIR 注入不影响行为。末节的 update-handlers / upgrade-fetch
+// electron 相关模块图仍留在该 describe 级装载，保持「快用例零加载」的次序。
+const { UpdateError, UPDATE_ERROR_MESSAGES } = await import('../update/types.js')
+const { classifyNetError } = await import('../update/net-errors.js')
+const { appendUpdateError } = await import('../update/error-log.js')
+const { getUpdateErrorLog } = await import('../update/constants.js')
+const { resolveProxyUrl } = await import('../update/proxy-config.js')
+const shared = await import('@taiji/shared')
+
 // ── W2-update-error-type ──────────────────────────────────────────
 describe('W2-update-error-type UpdateError rawCause 字段', () => {
   it('W2-update-error-type 构造时注入 rawCause', async () => {
-    const { UpdateError } = await import('../update/types.js')
     const err = new UpdateError('test', 'downloading', 'UPDATE_NETWORK_FAILED', 'EHOSTUNREACH')
     expect(err.rawCause).toBe('EHOSTUNREACH')
     expect(err.errorCode).toBe('UPDATE_NETWORK_FAILED')
@@ -55,20 +67,17 @@ describe('W2-update-error-type UpdateError rawCause 字段', () => {
   })
 
   it('W2-update-error-type rawCause 可选，缺省为 undefined', async () => {
-    const { UpdateError } = await import('../update/types.js')
     const err = new UpdateError('test', 'downloading')
     expect(err.rawCause).toBeUndefined()
   })
 
   it('W2-update-error-type UPDATE_PROXY_UNREACHABLE 映射表条目存在', async () => {
-    const { UPDATE_ERROR_MESSAGES } = await import('../update/types.js')
     expect(UPDATE_ERROR_MESSAGES.UPDATE_PROXY_UNREACHABLE).toBeDefined()
     expect(UPDATE_ERROR_MESSAGES.UPDATE_PROXY_UNREACHABLE.message).toContain('EHOSTUNREACH')
     expect(UPDATE_ERROR_MESSAGES.UPDATE_PROXY_UNREACHABLE.suggestion).toContain('本地网络')
   })
 
   it('W2-update-error-type toUserFriendly 返回 suggestion', async () => {
-    const { UpdateError } = await import('../update/types.js')
     const err = new UpdateError('test', 'downloading', 'UPDATE_PROXY_UNREACHABLE', 'cause')
     const info = err.toUserFriendly()
     expect(info.code).toBe('UPDATE_PROXY_UNREACHABLE')
@@ -77,7 +86,6 @@ describe('W2-update-error-type UpdateError rawCause 字段', () => {
 
   // B3-a：classifyNetError 带码 message 经映射表转中文后码不丢——补 (CODE) 后缀
   it('W2-update-error-type toUserFriendly 映射表中文文案补回错误码后缀', async () => {
-    const { UpdateError } = await import('../update/types.js')
     // classifyNetError 网络分支的 message 形态（英文 + errno 括号后缀）
     const err = new UpdateError(
       'network connection failed (ETIMEDOUT)',
@@ -89,7 +97,6 @@ describe('W2-update-error-type UpdateError rawCause 字段', () => {
   })
 
   it('W2-update-error-type toUserFriendly 映射表已含错误码时不重复拼接', async () => {
-    const { UpdateError } = await import('../update/types.js')
     const err = new UpdateError(
       '无法连接代理 (EHOSTUNREACH)',
       'downloading',
@@ -111,7 +118,6 @@ describe('W2-update-error-type UpdateError rawCause 字段', () => {
 // ── W2-testProxy-structured ────────────────────────────────────────
 describe('W2-testProxy-structured testProxyConnection 结构化返回', () => {
   it('W2-testProxy-structured EHOSTUNREACH 私网代理返回 code + suggestion', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const cause = Object.assign(new Error('connect EHOSTUNREACH 192.168.1.202:7890'), {
       code: 'EHOSTUNREACH',
     })
@@ -153,7 +159,6 @@ describe('W2-testProxy-structured testProxyConnection 结构化返回', () => {
 // ── W2-testProxy-other-errors ─────────────────────────────────────
 describe('W2-testProxy-other-errors 其他错误码分类', () => {
   it('W2-testProxy-other-errors ECONNREFUSED → UPDATE_NETWORK_FAILED', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7890'), {
       code: 'ECONNREFUSED',
     })
@@ -164,14 +169,12 @@ describe('W2-testProxy-other-errors 其他错误码分类', () => {
   })
 
   it('W2-testProxy-other-errors 407 Proxy Authentication → UPDATE_PROXY_ERROR', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const err = new Error('Proxy Authentication Required: 407')
     const result = classifyNetError(err, 'downloading')
     expect(result.errorCode).toBe('UPDATE_PROXY_ERROR')
   })
 
   it('W2-testProxy-other-errors AbortError → UPDATE_NETWORK_TIMEOUT', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const err = new Error('The operation was aborted')
     err.name = 'AbortError'
     const result = classifyNetError(err, 'downloading')
@@ -179,7 +182,6 @@ describe('W2-testProxy-other-errors 其他错误码分类', () => {
   })
 
   it('W2-testProxy-other-errors ECONNRESET → UPDATE_NETWORK_FAILED', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
     const outer = Object.assign(new Error('fetch failed'), { cause })
     const result = classifyNetError(outer, 'downloading')
@@ -199,7 +201,6 @@ describe('W2-testProxy-other-errors 其他错误码分类', () => {
 // ── W2-download-classify ──────────────────────────────────────────
 describe('W2-download-classify download-asset 单段 fetch 分类', () => {
   it('W2-download-classify classifyNetError 收敛 EHOSTUNREACH 分类', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const cause = Object.assign(new Error('connect EHOSTUNREACH 203.0.113.1:7890'), {
       code: 'EHOSTUNREACH',
     })
@@ -210,14 +211,12 @@ describe('W2-download-classify download-asset 单段 fetch 分类', () => {
   })
 
   it('W2-download-classify classifyNetError 收敛未知错误 → UPDATE_NETWORK_FAILED', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const err = new Error('some unknown error')
     const result = classifyNetError(err, 'downloading')
     expect(result.errorCode).toBe('UPDATE_NETWORK_FAILED')
   })
 
   it('W2-download-classify classifyNetError 处理无 cause 的 Error', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const err = new Error('fetch failed')
     const result = classifyNetError(err, 'downloading')
     expect(result.errorCode).toBe('UPDATE_NETWORK_FAILED')
@@ -234,7 +233,6 @@ describe('W2-download-classify download-asset 单段 fetch 分类', () => {
 // ── W2-downloadPart-classify ──────────────────────────────────────
 describe('W2-downloadPart-classify downloadPart 分类', () => {
   it('W2-downloadPart-classify classifyNetError 对流中断错误做分类', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const cause = Object.assign(new Error('other side closed'), {
       code: 'UND_ERR_SOCKET',
     })
@@ -245,7 +243,6 @@ describe('W2-downloadPart-classify downloadPart 分类', () => {
   })
 
   it('W2-downloadPart-classify classifyNetError ETIMEDOUT 分类', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const cause = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
     const outer = Object.assign(new Error('fetch failed'), { cause })
     const result = classifyNetError(outer, 'downloading')
@@ -264,8 +261,6 @@ describe('W2-downloadPart-classify downloadPart 分类', () => {
 // ── W2-handler-error-log ──────────────────────────────────────────
 describe('W2-handler-error-log appendUpdateError 落盘', () => {
   it('W2-handler-error-log appendUpdateError 写入 JSONL 文件', async () => {
-    const { appendUpdateError } = await import('../update/error-log.js')
-    const { getUpdateErrorLog } = await import('../update/constants.js')
     appendUpdateError({
       at: new Date().toISOString(),
       source: 'test-proxy',
@@ -285,8 +280,6 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
   })
 
   it('W2-handler-error-log appendUpdateError 多次追加', async () => {
-    const { appendUpdateError } = await import('../update/error-log.js')
-    const { getUpdateErrorLog } = await import('../update/constants.js')
     for (let i = 0; i < 5; i++) {
       appendUpdateError({
         at: new Date().toISOString(),
@@ -300,7 +293,6 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
   })
 
   it('W2-handler-error-log 代理 URL 解析收敛到 proxy-config.resolveProxyUrl（SSOT）', async () => {
-    const { resolveProxyUrl } = await import('../update/proxy-config.js')
     expect(resolveProxyUrl({ mode: 'manual', httpProxy: 'http://127.0.0.1:7890' }))
       .toBe('http://127.0.0.1:7890')
     expect(resolveProxyUrl({ mode: 'disabled' })).toBeUndefined()
@@ -345,12 +337,10 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
 // ── W2-preload-types ──────────────────────────────────────────────
 describe('W2-preload-types 类型签名含 suggestion', () => {
   it('W2-preload-types UpdateErrorPayload 类型包含 suggestion', async () => {
-    const shared = await import('@taiji/shared')
     expect(shared).toBeDefined()
   })
 
   it('W2-preload-types testProxy 返回类型包含 code 和 suggestion', async () => {
-    const { classifyNetError } = await import('../update/net-errors.js')
     const err = Object.assign(new Error('fetch failed'), {
       cause: Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }),
     })
@@ -399,8 +389,6 @@ describe('W2-preload-types 类型签名含 suggestion', () => {
 // ── W2-integration-log-file ───────────────────────────────────────
 describe('W2-integration-log-file JSONL 写入 + 轮转', () => {
   it('W2-integration-log-file 轮转：超 512KB 时重命名 .log.1', async () => {
-    const { appendUpdateError } = await import('../update/error-log.js')
-    const { getUpdateErrorLog } = await import('../update/constants.js')
     const errorLogPath = getUpdateErrorLog()
     const bigData = 'x'.repeat(600 * 1024)
     mkdirSync(path.dirname(errorLogPath), { recursive: true })
@@ -418,10 +406,7 @@ describe('W2-integration-log-file JSONL 写入 + 轮转', () => {
   })
 
   it('W2-integration-log-file JSONL 每行可解析', async () => {
-    const { appendUpdateError } = await import('../update/error-log.js')
-    const { getUpdateErrorLog } = await import('../update/constants.js')
     if (existsSync(getUpdateErrorLog())) {
-      const { unlinkSync } = await import('node:fs')
       unlinkSync(getUpdateErrorLog())
     }
     appendUpdateError({
@@ -459,9 +444,9 @@ describe('W2-integration-log-file JSONL 写入 + 轮转', () => {
 // 排序说明（物理顺序保持在文件末尾；历史注释按「路径 import 期固化」解释排序，
 // 延迟求值后该理由已失真）：错误日志路径经 getUpdateErrorLog() 延迟求值，文件级
 // beforeEach 为每个用例各自设 TAIJI_AGENT_DATA_DIR（独立 tmp 目录）+ afterEach rmSync
-// 清场，动态 import 每次现取路径，各用例落盘互不串扰。本 describe 经 dynamic import
-// 加载 update-handlers → error-log/constants 模块图，其记录写在自身用例的 tmp 内，
-// 末尾仍由自身 unlink 兜底清理，此后无任何消费者。
+// 清场，各用例落盘互不串扰。update-handlers → upgrade-fetch electron 相关模块图经
+// describe 级 beforeAll 装载（此前用例零加载，保持末节装载次序），handler 记录写在
+// 自身用例的 tmp 内，末尾仍由自身 unlink 兜底清理，此后无任何消费者。
 const capturedHandlers = new Map<string, (...args: unknown[]) => unknown>()
 
 vi.mock('electron', () => ({
@@ -474,11 +459,18 @@ vi.mock('electron', () => ({
 }))
 
 describe('W2-testProxy-public-hostunreach 公网 EHOSTUNREACH 代理语境话术', () => {
-  afterEach(async () => {
+  let upgradeFetch: typeof import('../update/upgrade-fetch.js')
+  let updateHandlers: typeof import('../gateway/update-handlers.js')
+
+  beforeAll(async () => {
+    upgradeFetch = await import('../update/upgrade-fetch.js')
+    updateHandlers = await import('../gateway/update-handlers.js')
+  })
+
+  afterEach(() => {
     vi.unstubAllGlobals()
-    // 还原 curl runner 注入（避免污染同 worker 后续用例；动态 import 保持模块图惰性加载语义）
-    const { __setCurlRunnerForTest } = await import('../update/upgrade-fetch.js')
-    __setCurlRunnerForTest(undefined)
+    // 还原 curl runner 注入（避免污染同 worker 后续用例）
+    upgradeFetch.__setCurlRunnerForTest(undefined)
   })
 
   it('W2-testProxy-public-hostunreach 公网代理 EHOSTUNREACH 返回代理语境话术 + 检查代理指引', async () => {
@@ -489,8 +481,7 @@ describe('W2-testProxy-public-hostunreach 公网 EHOSTUNREACH 代理语境话术
     // u6（update-network-resilience D5/D8）：testProxyConnection 换 upgradeFetch 双引擎后，
     // undici 失败会降级真实 spawn 系统 curl（联网且慢）。注入假 curl runner 模拟 curl 亦
     // 连接失败（exit 7），保持本用例离线、确定性（双失败 → undici 侧分类语义不变）
-    const { __setCurlRunnerForTest } = await import('../update/upgrade-fetch.js')
-    __setCurlRunnerForTest(() => ({ exitCode: 7, stdout: '', stderr: 'curl: (7) Failed to connect' }))
+    upgradeFetch.__setCurlRunnerForTest(() => ({ exitCode: 7, stdout: '', stderr: 'curl: (7) Failed to connect' }))
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -499,8 +490,7 @@ describe('W2-testProxy-public-hostunreach 公网 EHOSTUNREACH 代理语境话术
     )
     // vi.mock('electron') 捕获 update:testProxy handler 真实调用：直接断言
     // testProxyConnection 返回值的覆写行为，而非仅源码字符串匹配。
-    const { registerUpdateHandlers } = await import('../gateway/update-handlers.js')
-    registerUpdateHandlers({} as never)
+    updateHandlers.registerUpdateHandlers({} as never)
     const handler = capturedHandlers.get('update:testProxy')!
     // ipcMain.handle 的 handler 签名是 (event, payload)：首位传 event 占位
     const result = (await handler({}, {
@@ -525,7 +515,6 @@ describe('W2-testProxy-public-hostunreach 公网 EHOSTUNREACH 代理语境话术
     expect(result.suggestion).not.toContain('本地网络')
 
     // 兜底清理：清掉本用例经 handler 落在 update-error.log 路径上的记录
-    const { getUpdateErrorLog } = await import('../update/constants.js')
     if (existsSync(getUpdateErrorLog())) unlinkSync(getUpdateErrorLog())
   })
 })

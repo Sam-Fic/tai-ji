@@ -136,14 +136,13 @@
         :data-slot-model-thinking="density.slots.modelThinking"
         class="composer-bar flex flex-nowrap items-center justify-end gap-0 px-2.5 pb-2.5 mt-1.5"
       >
-        <!-- 左簇（landing 不渲染：demo ComposerBar 同判据「左簇挂载 = 有 session」，空态卸载——
-             r4 landing 对齐修复：原 AddMenuPopover 无 sessionId 检查，空态左下角多出一颗「+」）：
+        <!-- 左簇（subagent 不渲染；landing 仅保留 `+` 附件/图片入口，会话专属组件各自门控）：
              `+`（序 0，不退化不裁剪）/ btw 旁路提问（序 0，退化序登记见
              use-composer-bar-density COMPOSER_BTW_BUTTON_DEGRADATION_ORDER）/ 任务托盘
              （左簇唯一聚合入口：aggregated 时单图标按钮承载托盘分段 + 插件 toolbar）/
              展开态插件 toolbar 挂载点 -->
-        <div v-if="sessionId && !subagent" data-composer-cluster="left" class="flex min-w-0 shrink-0 items-center gap-[4px]">
-          <AddMenuPopover @select="onAddSelect" />
+        <div v-if="!subagent" data-composer-cluster="left" class="flex min-w-0 shrink-0 items-center gap-[4px]">
+          <AddMenuPopover :show-command="sessionId !== null" @select="onAddSelect" />
           <!-- plugin headerAction 挂载点（demo 裁决落点 = composer 左簇、「+」之后；用户裁决
                2026-10-06）。显隐由 hidden 管线唯一裁决：无任务插件推 hidden=true → 列表构建层
                剔除，零 DOM 不渲染；无声明同样零 DOM。密度归属（demo composer-bar spec §2.1/§4.2

@@ -23,8 +23,9 @@ import type { IProviderCredentialResolver } from '../ports/provider-credential-r
 import { deriveEnabled } from '../provider-catalog.js';
 import { deleteProvider } from '../provider-config-helper.js';
 import { TaijiProviderStore, type ProviderExtrasFile } from '../provider-extras-store.js';
+import { instanceIdOccupiedError } from '../provider-instances-store.js';
 import { ProviderImportPreview, ProviderImportResult, SourceDetectResult, type AggregationRoute, type ClientMessage, type LlmRetryConfig } from '@taiji/shared';
-import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -678,7 +679,7 @@ describe('TaijiProviderStore', () => {
 
       // 写路径：锁冲突 fail-fast，错误附恢复指引（不静默、不接管、不等待）
       await expect(store.modify('new-entry', () => ({ quota: { enabled: true } }))).rejects.toThrow(
-        /写锁获取失败：锁被占用.*删除 .*\.lock 锁目录重试/,
+        /写锁获取失败：锁被占用.*恢复指引：稍后重试/,
       )
       // fail-fast 零写入：new-entry 未落盘，既有数据原样
       expect(store.getExtrasSync('new-entry')).toBeUndefined()
@@ -694,21 +695,20 @@ describe('TaijiProviderStore', () => {
       expect(JSON.parse(readFileSync(file, 'utf-8')).providers['half-written']).toBeUndefined()
     })
 
-    it('unlock 失败（持锁期间 .lock 目录被外部替换为普通文件）→ warn 可观测、modify 结果仍返回', async () => {
+    it('持锁期间 .lock 目录被外部替换为普通文件 → release 递归删除静默清场、modify 结果仍返回', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
         const result = await store.modify('a', () => {
-          // fn 在锁内同步执行：此处模拟外部篡改，release 的 rmdir 将以 ENOTDIR 失败
-          //（rmdir 只忽略 ENOENT，其余错误上抛 → withFileLock 的 catch → warn 分支）
-          rmdirSync(`${file}.lock`)
+          // fn 在锁内同步执行：锁目录现含属主记录 owner.json（file-lock BG3-01 起），
+          // 旧版「rmdir 清目录→写文件→release 撞 ENOTDIR→warn」路径随释放改为
+          // 递归删除（容忍 ENOENT）而不存在——目录被换成文件同样被静默清除
+          rmSync(`${file}.lock`, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
           writeFileSync(`${file}.lock`, 'tampered', 'utf-8')
           return { authMethod: 'api_key' }
         })
         expect(result).toEqual({ authMethod: 'api_key' })
-        expect(warnSpy).toHaveBeenCalledWith(
-          '[provider-extras-store] release lock failed (continuing, lock may be compromised):',
-          expect.any(Error),
-        )
+        expect(warnSpy).not.toHaveBeenCalled()
+        expect(existsSync(`${file}.lock`)).toBe(false)
       } finally {
         warnSpy.mockRestore()
       }
@@ -1523,6 +1523,63 @@ describe('T11: 孤儿凭据端到端（sa3 F1 · B.3/B.4/B.6）', () => {
     expect(written.providers.zhipu).toBeDefined()
     expect(written.providers['deepseek-router']).toBeDefined()
   })
+
+  it('实例占用的 id 并入冲突跳过集：preview 标 duplicate-id，apply 跳过——凭据不写 auth.json（catalog 孤儿）、定义不写 models.json', async () => {
+    const credentialWriter = { saveCredential: vi.fn().mockResolvedValue(undefined) }
+    // 首实例的 id 就是 base id：openai（孤儿凭据）与 zhipu（组 1）已被 provider 实例占用
+    const occupied = ['openai', 'zhipu']
+    const out = previewImport('pi', undefined, occupied)
+    if (!('importId' in out)) throw new Error('preview should succeed')
+    expect(out.preview.providers.find((p) => p.id === 'zhipu')?.conflict).toBe('duplicate-id')
+    // 对照：未被实例占用的 provider 不受影响
+    expect(out.preview.providers.find((p) => p.id === 'deepseek-router')?.conflict).toBe('none')
+
+    const applyOut = await applyImport(out.importId, ['zhipu', 'deepseek-router', 'openai'], credentialWriter, undefined, occupied)
+    if (!('result' in applyOut)) throw new Error('apply should succeed')
+    const statusOf = (id: string) => applyOut.result.imported.find((item) => item.id === id)
+    expect(statusOf('zhipu')).toMatchObject({ status: 'skipped', reason: 'duplicate' })
+    expect(statusOf('openai')).toMatchObject({ status: 'skipped', reason: 'duplicate' })
+    expect(statusOf('deepseek-router')).toMatchObject({ status: 'imported' })
+    // auth.json 写通道零调用；models.json 只落未被占用的条目
+    expect(credentialWriter.saveCredential).not.toHaveBeenCalled()
+    const raw = readFileSync(fakeModelsPath, 'utf8')
+    const written = JSON.parse(raw)
+    expect(written.providers.zhipu).toBeUndefined()
+    expect(written.providers['deepseek-router']).toBeDefined()
+    expect(raw).not.toContain('sk-fake-zhipu-in-models')
+  })
+
+  it('冲突集取值之后实例才落盘：凭据写通道的锁内占用裁决拒绝 → 两条 catalog 分路都按 skipped/duplicate 收口；非占用错误仍是 failed', async () => {
+    // 组 1 的 catalog 分路需要一个 models.json 里的内置 provider 条目（fixture 的 zhipu /
+    // deepseek-router 都是自定义 provider，不进凭据写通道）：往假 HOME 的 pi models.json 追加
+    // anthropic（带 pi 终值协议——解析器对无协议条目按未知 api 丢弃）
+    writeFileSync(join(fakeHome, '.pi', 'agent', 'models.json'), JSON.stringify({
+      ...piModelsFixture,
+      providers: { ...piModelsFixture.providers, anthropic: { api: 'anthropic-messages', apiKey: 'sk-fake-anthropic-in-models' } },
+    }))
+    // 冲突集在 apply 入口取值时 anthropic（组 1）与 openai（孤儿凭据）尚未被实例占用；凭据落盘前
+    // 实例已落盘——ConfigService 交给导入的凭据写通道以 instance_id_occupied 拒绝
+    // （ProviderInstancesStore.runIfIdNotInstance），导入条目按冲突跳过集的同一形态呈现
+    const freshImportId = (): string => {
+      const out = previewImport('pi', undefined, [])
+      if (!('importId' in out)) throw new Error('preview should succeed')
+      return out.importId
+    }
+    const itemOf = (result: ProviderImportResult, id: string) => result.imported.find((item) => item.id === id)
+
+    const rejected = { saveCredential: vi.fn(async (id: string) => { throw instanceIdOccupiedError(id) }) }
+    const occupiedOut = await applyImport(freshImportId(), ['anthropic', 'openai'], rejected, undefined, [])
+    if (!('result' in occupiedOut)) throw new Error('apply should succeed')
+    expect(itemOf(occupiedOut.result, 'anthropic')).toEqual({ id: 'anthropic', name: 'anthropic', status: 'skipped', reason: 'duplicate' })
+    expect(itemOf(occupiedOut.result, 'openai')).toEqual({ id: 'openai', name: 'openai', status: 'skipped', reason: 'duplicate' })
+    expect(rejected.saveCredential).toHaveBeenCalledTimes(2)
+
+    // 对照：其它写入错误不被归并成 duplicate——仍是 failed 并带原始原因
+    const failing = { saveCredential: vi.fn(async () => { throw new Error('EACCES: permission denied, auth.json') }) }
+    const failedOut = await applyImport(freshImportId(), ['openai'], failing, undefined, [])
+    if (!('result' in failedOut)) throw new Error('apply should succeed')
+    expect(itemOf(failedOut.result, 'openai')).toMatchObject({ status: 'failed', reason: 'EACCES: permission denied, auth.json' })
+  })
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
@@ -2026,8 +2083,8 @@ describe('config-service-model-source', () => {
       // 其余 builtin 条目标 'builtin'（混合列表：override 存在时未被覆盖的内置条目仍在，
       // 对齐 pi 真实行为 design D1 探针——旧「override 非空即整体替换」与 pi 漂移）
       expect(bySource('builtin')).not.toContain('glm-5.3')
-      expect(bySource('builtin')).toContain('glm-4.6v')
       expect(bySource('builtin')).toContain('glm-5.3-flash')
+      expect(bySource('builtin')).toContain('glm-5.4')
       // 同 id 不重复出现（覆盖而非并列）
       expect(models.filter(m => m.id === 'glm-5.3')).toHaveLength(1)
       // 覆盖条目取 override 定义值
