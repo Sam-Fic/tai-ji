@@ -1,4 +1,4 @@
-import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup } from '../../../test-guard/factory.ts'
+import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup, fsPoolExclude } from '../../../test-guard/factory.ts'
 
 // main 进程纯函数测试。
 // main/ 不在 workspace 包内（非 renderer/runtime/shared），但 vitest 已 hoist 到根 node_modules，
@@ -8,6 +8,12 @@ import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup } from '../../../
 // factory 统一注入，main/test/ 下的自包含副本已删除）：globalSetup（root 级，对所有池生效）
 // = TAIJI_AGENT_DATA_DIR 钉 tmp + 真实数据目录白名单 fail-fast；fs-guard 切面仅 guarded 池
 // 显式挂载（projects 内 setupFiles 不继承 root 级，见 runtime/vitest.config.ts 同款注释）。
+//
+// fs-pool 门控排除（test-guard/integration-fs-pool.json，工厂单点装载）对**全部三个
+// project** 生效：vitest projects 语义下 project 的 exclude 不继承根级，inline project
+// （legacy/live）必须在自身片段显式并入 fsPoolExclude()——门控关闭（TAIJI_TEST_INTEGRATION
+// 未设）时池内文件零收集；门开启时工厂不注入、照常收集。fs-guard 切面仍仅 guarded 池
+// 挂载（legacy/live 的豁免登记见 scripts/check-vitest-guard.mjs PROJECT_GUARD_EXEMPT）。
 //
 // 分池（形态对齐 packages/runtime/vitest.config.ts 的 projects 先例；vitest 4 调度契约：
 // groups 之间严格串行，先主组后尾组）：
@@ -87,6 +93,9 @@ export default taijiTestConfig({
             'gateway/__tests__/**/*.test.ts',
             '../scripts/__tests__/**/*.test.mjs',
           ],
+          // fs-pool 门控排除（inline project 不继承根级 exclude，见文件头；有意不挂
+          // fs-guard，故不经 guardProjectSetup，只并入池排除）
+          ...fsPoolExclude(),
         },
       },
       {
@@ -95,6 +104,11 @@ export default taijiTestConfig({
           // --project '!live' 排除本池，见文件头 live 池契约注释）
           name: 'live',
           include: ['test/updater.e2e.test.ts'],
+          // fs-pool 门控排除（inline project 不继承根级 exclude，见文件头）：updater.e2e
+          // 在登记表内，门控关闭时本池零收集；E2E 档真跑入口（TAIJI_E2E_UPDATER=1 +
+          // 显式路径）须同时设 TAIJI_TEST_INTEGRATION=1 抬起排除，见 e2e-map
+          // E2E-UPDATER-01
+          ...fsPoolExclude(),
         },
       },
     ],

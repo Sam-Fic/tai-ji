@@ -13,7 +13,9 @@
  * 形态放行、单 fs 形态违规），静态侧由该脚本检查，动态形状由本文件锁定。
  */
 import { describe, expect, it } from 'vitest'
-import { ENV_PURITY_PATH, FS_GUARD_PATH, GLOBAL_SETUP_PATH, guardProjectSetup, taijiTestConfig } from './factory.ts'
+import { defaultExclude } from 'vitest/config'
+import { ENV_PURITY_PATH, FS_GUARD_PATH, GLOBAL_SETUP_PATH, fsPoolExclude, guardProjectSetup, taijiTestConfig } from './factory.ts'
+import { INTEGRATION_TESTS_ENABLED } from './integration-gate.ts'
 
 describe('taijiTestConfig 双防线挂载（root 级）', () => {
   it('setupFiles 同时含 fs-guard 与 env-purity，且 fs-guard 在前', () => {
@@ -51,5 +53,30 @@ describe('guardProjectSetup 双防线挂载（project 级——projects 内不�
     expect(fragment.setupFiles.indexOf('./project-setup.ts')).toBeGreaterThan(
       fragment.setupFiles.indexOf(FS_GUARD_PATH),
     )
+  })
+
+  it('池排除与 fsPoolExclude 同源（单一装载点，防两套 exclude 装载逻辑分叉）', () => {
+    const fragment = guardProjectSetup({ include: ['src/**/*.test.ts'] })
+    expect(fragment.exclude).toEqual(fsPoolExclude().exclude)
+  })
+})
+
+describe('fsPoolExclude 注入片段（inline project 的池排除——不经 guardProjectSetup 的 project 专用）', () => {
+  it.skipIf(INTEGRATION_TESTS_ENABLED)(
+    '门控关闭：defaultExclude 在场 + 池登记路径并入 + 用户 exclude 追加在后，不挂 setupFiles',
+    () => {
+      const fragment = fsPoolExclude(['user-excluded/**'])
+      const exclude = fragment.exclude!
+      expect(exclude).toEqual(expect.arrayContaining(defaultExclude))
+      expect(exclude.length).toBeGreaterThan(defaultExclude.length) // 池登记表在册条目已并入
+      const poolEntry = exclude[defaultExclude.length]
+      expect(poolEntry).toMatch(/^\//) // 仓库根绝对路径（工厂装载口径）
+      expect(exclude[exclude.length - 1]).toBe('user-excluded/**')
+      expect(fragment.setupFiles).toBeUndefined()
+    },
+  )
+
+  it.skipIf(!INTEGRATION_TESTS_ENABLED)('门控开启：不注入 exclude 键（池文件照常收集）', () => {
+    expect(fsPoolExclude()).toEqual({})
   })
 })
