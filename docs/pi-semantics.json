@@ -1712,7 +1712,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/plan/src/__tests__/tool.test.ts"
+      "test": "extensions/universal/plan/src/__tests__/tool-bundle.test.ts"
     },
     "verifiedWith": "1.8.0"
   },

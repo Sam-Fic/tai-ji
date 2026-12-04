@@ -91,11 +91,7 @@ const EXEMPT = {
   // 非「真进程面」用例——mkfifo 由 spawnSync 一次调出（毫秒级确定性返回，无进程等待窗口），
   // 断言目标是 readRegistry 立即抛错不挂起（修复前的缺陷形态正是挂起）；挂集成门控会让
   // 该防线本地不跑、mutation 自检失效，故登记。
-  'packages/extension-protocol/src/background-task-registry-file.test.ts': 'X1 豁免：mkfifo 置换攻击形态是被测物本身（C05-F1），spawnSync 毫秒级确定性返回无等待窗口',
-  // C04-F1 断言腿（prune-attacks card04）：spawn 的是本地 fixture wrapper（转换状态文件契约端到端载体），
-  // dead 形态立即退出、alive 形态由 afterEach 组杀收尾——毫秒级确定性完成信号，无真实等待窗口；
-  // 挂集成门控会让 C04-F1 防线本地不可跑且 mutation 自检失效，故登记。
-  'extensions/universal/base-tool-enhance/src/__tests__/fgbg-out-of-band-marker.test.ts': 'X1 豁免：fixture wrapper（转换状态文件契约载体）毫秒级确定性退出，无等待窗口（C04-F1 断言腿需本地可跑）',
+  'packages/extension-protocol/src/integration-fs-bundle.test.ts': 'X1 豁免：mkfifo 置换攻击形态是被测物本身（C05-F1），spawnSync 毫秒级确定性返回无等待窗口',
   // —— X2（+X3）coverage 全量档负载 accommodation：确定性重型用例，默认预算校准从未覆盖它们 ——
   // tts-page 两例（全控件交互回路 ~15 次 select/toggle + 词典行编辑）零等待全确定，耗时全在
   // 真实组件机制（reka-ui 弹层 + 整页表单重渲染）：无负载实测 3.3s/2.5s，coverage 档
@@ -109,8 +105,9 @@ const EXEMPT = {
   // 渲染树里其他组件的显示 tick——进程级 setInterval spy 的在途混入，非本组件泄漏）；
   // 等待/预算放宽是负载 accommodation，两用例本身零时间等待。
   'packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts': 'X2+X3 豁免（15s/waitFor 10s）：canvas 异步组件导入落定 + tick 活跃集合基线 delta 断言，coverage 全量档负载下超默认预算（存量，dev-0.13.2 未改动线同档复现）；tick 断言已确定性化（基线 delta 免疫外来显示 tick），余下为负载 accommodation，用例零时间等待',
-  // payload 字段 timeout:30000 是 extension_ui_request 的业务数据（fixture），非测试超时预算
-  'packages/pi-subagent-cli/src/__tests__/spawn-event-adapter.test.ts': 'X2 误报：30000 是 UI 请求 payload 的业务 timeout 字段（fixture 数据），非测试超时预算',
+  // spawn-event-adapter.test.ts 已并入 spawn-runner.test.ts（round-G spawn 链四合一）——
+  // 原 X2 误报键（30000 是 UI 请求 payload 业务字段）随内容迁移，由 spawn-runner 的 STOCK
+  // 存量条目继续覆盖，无独立豁免义务。
   // —— STOCK 三波处置（2026-12-03）误报细目：断言的「生产超时选项值」与 mock 实例方法命中 ——
   // trash 5s 是断言的生产 execFileSync timeout 选项（锁 D4-3 量级契约），非测试预算；
   // child_process/fs/os 全 vi.mock，零真进程零真 fs（junit 实测 max 0.04s）

@@ -17,6 +17,7 @@
   ],
   "packages": {
     "subagent-core": [
+      "src/__tests__/batch-script.test.ts",
       "src/__tests__/builtin-workflows-structure.test.ts",
       "src/__tests__/derive-closed-display-parity.test.ts",
       "src/__tests__/fan-out-script.test.ts",

@@ -105,7 +105,7 @@
     "packages/extension-protocol/src/core/**",
     "packages/extension-protocol/src/extensions/ui-form/ui-form.test.ts",
     "packages/extension-protocol/src/helpers.test.ts",
-    "packages/extension-protocol/src/output-tail.test.ts",
+    "packages/extension-protocol/src/integration-fs-bundle.test.ts",
     "packages/extension-protocol/src/pending-entries.test.ts",
     "packages/extension-protocol/src/system-notices/**",
     "packages/pi-rpc/src/__tests__/**",

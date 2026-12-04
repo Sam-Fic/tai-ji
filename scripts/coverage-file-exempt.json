@@ -28,7 +28,7 @@
     },
     {
       "file": "packages/zcode-session-source/src/sqlite-driver.ts",
-      "reason": "bun 驱动分支在 node 层结构性不可达（bun:sqlite 仅 bun 运行时存在）——bun 层由 pre-commit「bun 驱动双跑」检查（bunx vitest 全绿）覆盖，node 层由 driver.test.ts 覆盖；两层合计覆盖，单层文件级数字不适用"
+      "reason": "bun 驱动分支在 node 层结构性不可达（bun:sqlite 仅 bun 运行时存在）——bun 层由 pre-commit「bun 驱动双跑」检查（bunx vitest 全绿）覆盖，node 层由 access.test.ts 覆盖；两层合计覆盖，单层文件级数字不适用"
     },
     {
       "file": "packages/extension-protocol/src/extensions/plan/consumers.md",
