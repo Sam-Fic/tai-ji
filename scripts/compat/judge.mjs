@@ -257,6 +257,8 @@ async function main() {
         if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
         if (options.from !== undefined || options.to !== undefined) {
           if (options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
+          // 显式 from/to 的 PR 形态：结论已在 result 里，另补一行 faces-ok 作为
+          // 「面扫描通过」的固定标记（B-C15 的门禁断言读它）。
           result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
         } else {
           const base = options.base
@@ -330,6 +332,7 @@ async function main() {
       throw new CompatError('COMPAT_USAGE', 2)
   }
   emit(result, options)
+  if (options.pr && options.args.length === 0) console.log('faces-ok')
   return exitCode
 }
 

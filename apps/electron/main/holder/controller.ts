@@ -174,10 +174,13 @@ export class HolderController {
       case 'attach': {
         const reason = this.attachRejection(frame)
         if (reason) {
-          // 非渡口状态收到 attach = 陌生连接在试探（同用户任意进程都能连 socket）。
-          // 只拒绝这一条连接，不 beginShutdown——否则一帧 attach 就能杀光全部 pi
-          // （2026-12-03 攻击实测）。真正的异常渡口由 startup-disposition 侧判定。
           connection.send({ type: 'attach-rejected', reason })
+          // 两种语义必须分开（B-H24 vs G3-C8-4）：
+          // ① 渡口状态下身份不符 = 异常渡口：本次升级无法安全接管，杀光 pi 后自退，
+          //    由 main 记 COMPAT_FERRY_REJECTED 并向用户显式上报（B-H24 保护行）。
+          // ② 非渡口状态收到 attach = 陌生连接在试探（同用户任意进程都能连 socket）：
+          //    只拒绝这一条连接，绝不杀光——否则一帧 attach 就能杀掉全部 pi。
+          if (this.state === 'ferry') this.beginShutdown(1)
           return
         }
         this.state = 'normal'

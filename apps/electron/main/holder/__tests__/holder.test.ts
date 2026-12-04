@@ -191,7 +191,8 @@ describe('holder state machine', () => {
     controller.enterFerry({ type: 'enter-ferry', appVersion: '1', expected: { toAppVersion: '2', piBinarySha256: 'a'.repeat(64) }, ackFifo: join(dir, 'fifo') })
     controller.handle({ send: frame => frames.push(frame) }, { type: 'attach', appVersion: '1', piBinarySha256: 'a'.repeat(64) })
     expect(frames).toEqual([{ type: 'attach-rejected', reason: 'version-mismatch' }])
-    // 拒绝只作用于这一条连接：一帧 attach 不得把渡口期全部 pi 杀掉（G3-C8-4）。
-    expect(controller.currentState).toBe('ferry')
+    // 渡口期身份不符 = 异常渡口：本次升级无法安全接管，杀光 pi 后自退（B-H24）。
+    // 与之相对，非渡口状态的陌生 attach 只拒连接、不杀光（G3-C8-4），见下一条用例。
+    expect(controller.currentState).toBe('shutting-down')
   })
 })

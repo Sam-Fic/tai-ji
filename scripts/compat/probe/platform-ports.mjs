@@ -107,10 +107,15 @@ async function processTreeBehavior() {
     console.log('isSafeToKill-equal=1')
     ops.killTree(child.pid, actual)
     await exited
+    // 孙进程收到 SIGTERM 后退出可能晚于直接子进程：按事件轮询等它消失（条件等待，
+    // 不判死、不设墙钟阈值——超时只用于让探针不无限等）。
+    const isAlive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+    for (const pid of [seen.get('child'), seen.get('grandchild')]) {
+      const deadline = Date.now() + 5000
+      while (isAlive(pid) && Date.now() < deadline) await new Promise(r => setTimeout(r, 25))
+    }
     for (const pid of [child.pid, seen.get('child'), seen.get('grandchild')]) {
-      let alive = true
-      try { process.kill(pid, 0) } catch { alive = false }
-      assert.equal(alive, false, `pid ${pid} survived killTree`)
+      assert.equal(isAlive(pid), false, `pid ${pid} survived killTree`)
     }
     console.log('kill-tree-clean=1')
   } finally {
@@ -126,12 +131,15 @@ async function processTreeBehavior() {
 function ipcBehavior() {
   const base = tempDir('platform-ports-ipc-')
   const dirs = [join(base, 'a'), join(base, 'nested-data-directory', 'b'), join(base, '深度目录', 'c')]
-  const pid = String(process.pid)
+  // S6 起控制通道改用跨重启稳定的固定地址（不含 pid）：端口实现与既有
+  // getControlSocketPath 必须产出同一路径（「收进前行为一致」的当前基线）。
   for (const dataDir of dirs) {
-    assert.equal(createIpcEndpoint('darwin').addressFor(dataDir, 'subagent', pid), `${dataDir}/run/subagent-${pid}.sock`)
-    assert.equal(createIpcEndpoint('linux').addressFor(dataDir, 'subagent', pid), `${dataDir}/run/subagent-${pid}.sock`)
-    assert.equal(getControlSocketPath(dataDir), `${dataDir}/run/subagent-${pid}.sock`)
-    assert.equal(createIpcEndpoint('win32').addressFor(dataDir, 'subagent', pid), `\\\\.\\pipe\\taiji-subagent-${pid}`)
+    const posix = createIpcEndpoint('darwin').addressFor(dataDir, 'subagent-control')
+    assert.equal(createIpcEndpoint('linux').addressFor(dataDir, 'subagent-control'), posix)
+    assert.equal(getControlSocketPath(dataDir), posix)
+    assert.ok(posix.endsWith('/run/subagent-control.sock'), posix)
+    const win = createIpcEndpoint('win32').addressFor(dataDir, 'subagent-control')
+    assert.ok(win.startsWith('\\\\.\\pipe\\taiji-subagent-control-'), win)
   }
   console.log('socket-path-equal=1')
   console.log('pipe-name-equal=1')

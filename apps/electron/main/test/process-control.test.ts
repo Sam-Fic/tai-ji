@@ -27,15 +27,26 @@ vi.mock('electron', () => ({
 
 // execFileSync mock（vi.hoisted：vi.mock 工厂内引用）
 const execFileSyncMock = vi.hoisted(() => vi.fn())
+const execSyncMock = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
   execFileSync: execFileSyncMock,
+  // process-tree/posix.ts 另 import execSync（safe-kill 名字表路径）；缺它会在
+  // 端口实现被真正加载时拿到 undefined（platform-ports 枝引入的新依赖面）。
+  execSync: execSyncMock,
 }))
 
 // 动态 import：确保 mock 先于模块加载生效
+let loaded: Promise<typeof import('../supervisor/process-control.js')> | undefined
+
+/**
+ * 只加载一次：端口实现每次按当前 `process.platform` 取（无模块级缓存），因此改
+ * platform 后无需 `vi.resetModules()` 重载整张模块图——重载一次要 16s，会顶穿单用例
+ * 预算（2026-12-03 实测）。mock 由 vi.mock 的 hoisted 工厂对同一模块实例持续生效。
+ */
 async function loadModule() {
-  vi.resetModules()
-  return await import('../supervisor/process-control.js')
+  loaded ??= import('../supervisor/process-control.js')
+  return await loaded
 }
 
 /** pgrep 抛错形态构造（execFileSync 失败：错误对象带 status=exit code / code=spawn 错误）。 */
@@ -43,6 +54,8 @@ function pgrepError(props: { status?: number; code?: string }): Error {
   return Object.assign(new Error('pgrep failed'), props)
 }
 
+// 该文件首个用例承担整张模块图的冷加载（electron mock + 端口实现 + 日志/远端依赖），
+// 实测 5-16s；测试基建预算不属于产品墙钟机制，按 TEST-STRATEGY「集成门控写法」给文件级预算。
 describe('getDescendantPids', () => {
   let originalPlatform: PropertyDescriptor | undefined
   let warnSpy: ReturnType<typeof vi.spyOn>
