@@ -925,6 +925,12 @@ describe("zcode-routing", () => {
  * U-A1 压缩终态（D1 三层分工：action 功能语义唯一承载点 = 枚举 description；
  * 工具 description 只留定位 + 边界；guidelines 只留纪律）。重新生成：
  * tsx 起 extension 捕获 registerTool 的 parameters 后 JSON.stringify。
+ *
+ * `"~optional":true` 只出现在 scope / format / granularity / source / what：这五个
+ * 属性声明为 `Type.Optional(StringEnum(...))`，`~optional` 是 typebox 标记可选的键。
+ * pi-ai 的 StringEnum 返回普通对象而非 TypeBox 类型，typebox 复制普通对象时把该键
+ * 变成可枚举，于是进 JSON；`Type.*` 构造的属性上该键不可枚举，不进 JSON。
+ * 它是序列化形态，不是工具参数。
  */
   const SCHEMA_SNAPSHOT =
     '{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["find","famil'
@@ -939,21 +945,22 @@ describe("zcode-routing", () => {
       + 'e":"string","description":"detail/extract: turn range \\"T013-T015\\" or \\"T013\\"."},"turn":{"type":"s'
       + 'tring","description":"expand: turn \\"T013\\"."},"pattern":{"type":"string","description":"search: sub'
       + 'string or regex."},"scope":{"type":"string","enum":["all","user","assistant","toolResult"],"descript'
-      + 'ion":"search: filter scope. Default all."},"format":{"type":"string","enum":["outline","full","famil'
-      + 'y"],"description":"export: materialized form. Default outline."},"includeToolResult":{"type":"boolea'
-      + 'n","description":"detail/export: include toolResult text. Default false."},"includeThinking":{"type"'
-      + ':"boolean","description":"detail: include thinking blocks. Default false."},"allBranches":{"type":"b'
-      + 'oolean","description":"outline/export: include abandoned side-branches. Default false."},"granularit'
-      + 'y":{"type":"string","enum":["turn","entry"],"description":"outline: turn-level or entry-flat. Defaul'
-      + 't turn."},"cwd":{"type":"string","description":"find: filter by cwd."},"source":{"type":"string","en'
-      + 'um":["main","subagent"],"description":"\\"main\\" = sessions/, \\"subagent\\" = subagents/. Default both'
-      + '."},"limit":{"type":"number","minimum":1,"description":"find/search: max results (default 20). resul'
-      + 't: max chars per item (default 8000, truncated with pointer)."},"what":{"type":"string","enum":["use'
-      + 'r-messages","commands","files","commits","tool-results"],"description":"extract: what to pull (requi'
-      + 'red)."},"tool":{"type":"string","description":"extract: filter by tool name (e.g. \\"bash\\")."},"runI'
-      + 'd":{"type":"string","description":"workflow: focus one run (omit = all)."},"recursive":{"type":"bool'
-      + 'ean","description":"family: nested execution tree. Default false (flat)."},"includeSubagents":{"type'
-      + '":"boolean","description":"doctor: also scan the subagent session root. Default false."}}}';
+      + 'ion":"search: filter scope. Default all.","~optional":true},"format":{"type":"string","enum":["outli'
+      + 'ne","full","family"],"description":"export: materialized form. Default outline.","~optional":true},"'
+      + 'includeToolResult":{"type":"boolean","description":"detail/export: include toolResult text. Default '
+      + 'false."},"includeThinking":{"type":"boolean","description":"detail: include thinking blocks. Default'
+      + ' false."},"allBranches":{"type":"boolean","description":"outline/export: include abandoned side-bran'
+      + 'ches. Default false."},"granularity":{"type":"string","enum":["turn","entry"],"description":"outline'
+      + ': turn-level or entry-flat. Default turn.","~optional":true},"cwd":{"type":"string","description":"f'
+      + 'ind: filter by cwd."},"source":{"type":"string","enum":["main","subagent"],"description":"\\"main\\" ='
+      + ' sessions/, \\"subagent\\" = subagents/. Default both.","~optional":true},"limit":{"type":"number","mi'
+      + 'nimum":1,"description":"find/search: max results (default 20). result: max chars per item (default 8'
+      + '000, truncated with pointer)."},"what":{"type":"string","enum":["user-messages","commands","files","'
+      + 'commits","tool-results"],"description":"extract: what to pull (required).","~optional":true},"tool":'
+      + '{"type":"string","description":"extract: filter by tool name (e.g. \\"bash\\")."},"runId":{"type":"str'
+      + 'ing","description":"workflow: focus one run (omit = all)."},"recursive":{"type":"boolean","descripti'
+      + 'on":"family: nested execution tree. Default false (flat)."},"includeSubagents":{"type":"boolean","de'
+      + 'scription":"doctor: also scan the subagent session root. Default false."}}}';
 
   describe('session_read schema 快照（D4：不加任何工具参数，逐字节一致）', () => {
     it('TypeBox schema JSON 序列化与基线快照逐字节一致', () => {
