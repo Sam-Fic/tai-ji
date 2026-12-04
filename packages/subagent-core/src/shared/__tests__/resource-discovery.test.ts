@@ -163,6 +163,9 @@ describe("discoverResources (async)", () => {
     const discoveryDir = path.join(ws, "discovery-global");
     const projectDiscoveryDir = path.join(ws, "discovery-project");
     const userPiDir = path.join(ws, ".pi-agents-host");
+    // user-discovery 槽独占 stem：同名条目被 user-pi 遮蔽后会离开清单（last-writer-wins
+    // 合并按 stem 覆盖），只有独占条目能证明该槽确实被扫描
+    writeFile(discoveryDir, "discovery-only.md", "discovery-only-body");
     writeFile(discoveryDir, "from-discovery.md", "discovery-body");
     writeFile(projectDiscoveryDir, "from-project-discovery.md", "project-body");
     writeFile(userPiDir, "from-discovery.md", "user-pi-body");
@@ -177,7 +180,7 @@ describe("discoverResources (async)", () => {
     });
     const bySource = (source: string) => result.find((r) => r.source === source);
     expect(bySource("project-discovery")?.available).toBe(true);
-    expect(result.some((r) => r.source === "user-discovery")).toBe(true);
+    expect(bySource("user-discovery")?.available).toBe(true);
     // user-pi 与 user-discovery 同名 → 靠后的 user-pi 胜（强制目录遮蔽 discovery 槽）
     const shadowed = result.find((r) => path.basename(r.path) === "from-discovery.md");
     expect(shadowed?.source).toBe("user-pi");
