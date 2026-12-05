@@ -327,13 +327,14 @@ jobs:
         working-directory: apps/electron
         run: find dist/builder-output -type f 2>/dev/null || echo 'No output directory'
 
-      - name: Generate sha256 manifest
-        shell: bash
       - name: Resolve pi platform anchors
+        shell: bash
         run: |
           PI_VERSION=$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")
           node scripts/pi-dist/registry-anchor.mjs "$PI_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
+
       - name: Generate manifest
+        shell: bash
         run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
         # --platform <mac|win|linux>：输出 manifest-<platform>.json（三平台并行构建各自命名，
         # 避免 release.yml 的 download-artifact merge-multiple 同名覆盖。release.yml 用 jq 合并）。
