@@ -73,10 +73,10 @@ test('R3: 同行尾注释 @data-owner P1 → 通过', () => {
   expect(messages).toHaveLength(0);
 });
 
-test('R3: 引用不存在的登记条目 #99 → 报错（条目必须真实——登记表解析驱动）', () => {
-  const messages = lint('// @data-owner #99\nconst cache = new Map()\n');
+test('R3: 引用不存在的登记条目 #990 → 报错（条目必须真实——登记表解析驱动）', () => {
+  const messages = lint('// @data-owner #990\nconst cache = new Map()\n');
   expect(messages).toHaveLength(1);
-  expect(messages[0].message).toMatch(/#99/);
+  expect(messages[0].message).toMatch(/#990/);
 });
 
 test('R3: 函数作用域内声明（非模块级）→ 通过', () => {
