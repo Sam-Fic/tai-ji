@@ -101,8 +101,23 @@ jobs:
           # merge 无增量时为 no-op（Already up to date），push 同样空操作——
           # force dispatch 因此安全
           if ! git merge --no-edit -m "chore: sync upstream ${UPSTREAM_REPO} main @ ${UP_SHORT}" upstream/main; then
-            echo "::error::合并冲突——检查上游是否改动了 fork 专有文件（.github/workflows/build-deb.yml / sync-upstream.yml），需人工处理"
-            exit 1
+            # 已知冲突面：fork 把 .github/workflows 钉在 fork 侧版本（GITHUB_TOKEN 无
+            # workflows 权限），所以上游每次再改这些文件，都会与钉住的版本构成
+            # 「双方都改过」的冲突。这里只在冲突**全部**落在 .github/workflows 内时，
+            # 按设计取 fork 侧版本继续合并；任何其它路径的冲突一律 fail-fast 交人工。
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            echo "冲突文件："
+            printf '%s\n' "$CONFLICTS"
+            OUTSIDE="$(printf '%s\n' "$CONFLICTS" | grep -v '^\.github/workflows/' || true)"
+            if [ -n "$OUTSIDE" ]; then
+              echo "::error::存在 .github/workflows 之外的冲突，需人工处理："
+              printf '%s\n' "$OUTSIDE"
+              exit 1
+            fi
+            echo "冲突仅在 .github/workflows 内：保留 fork 侧版本并继续合并"
+            git checkout --ours -- .github/workflows
+            git add -- .github/workflows
+            git commit --no-edit
           fi
           # GITHUB_TOKEN 无 workflows 权限，无法推送 .github/workflows 下的变更，
           # 故合并后把工作流目录恢复成 fork 侧版本（保留 build-deb.yml / sync-upstream.yml）。
