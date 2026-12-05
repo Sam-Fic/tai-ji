@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./contracts": {
+      "types": "./src/contracts-entry.ts",
+      "import": "./src/contracts-entry.ts"
+    },
     "./background-task": {
       "types": "./src/background-task-entry.ts",
       "import": "./src/background-task-entry.ts"
@@ -36,6 +40,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./contracts": {
+        "types": "./dist/contracts-entry.d.ts",
+        "import": "./dist/contracts-entry.js"
       },
       "./background-task": {
         "types": "./dist/background-task-entry.d.ts",

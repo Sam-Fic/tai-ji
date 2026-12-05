@@ -30,8 +30,9 @@
 // 翻译为 pi sendMessage steer 档 + triggerTurn）。
 
 import { getLogger } from "../../core/logger.ts";
-import { assertDetails, SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, SUBAGENT_BG_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol";
-import type { SubagentBgNotifyProducer } from "@zhushanwen/extension-protocol";
+import { assertDetails, SUBAGENT_BG_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
+import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import type { SubagentBgNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
 import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
 import {
   getNotifyDomainPorts,

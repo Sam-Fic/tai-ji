@@ -24,7 +24,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CompatContractViolation } from "@zhushanwen/extension-protocol";
+import { CompatContractViolation } from "@zhushanwen/extension-protocol/contracts";
 import { killProcessTree } from "@zhushanwen/extension-protocol/background-task";
 import {
 	_resetDeliveryPortForTest,

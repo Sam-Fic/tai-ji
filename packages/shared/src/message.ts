@@ -4,7 +4,8 @@ import type { Segment } from './segments'
 import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
-import { CONTRACTS, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, CompatContractViolation, assertDetails, systemNoticeOf, SubagentBgNotifyRecordSchema } from '@zhushanwen/extension-protocol'
+import { CONTRACTS, CompatContractViolation, assertDetails, SubagentBgNotifyRecordSchema } from '@zhushanwen/extension-protocol/contracts'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 

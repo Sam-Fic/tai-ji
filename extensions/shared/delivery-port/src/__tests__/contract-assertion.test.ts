@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { CompatContractViolation } from '@zhushanwen/extension-protocol'
+import { CompatContractViolation } from '@zhushanwen/extension-protocol/contracts'
 import { createDeliveryPort } from '../delivery-port'
 import type { DeliveryPortHost } from '../types'
 

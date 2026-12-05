@@ -21,7 +21,7 @@ import { DELIVERY_PORT_SLOT_KEY, type DeliveryEnvelope } from "@zhushanwen/pi-de
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
-import { CompatContractViolation } from "@zhushanwen/extension-protocol";
+import { CompatContractViolation } from "@zhushanwen/extension-protocol/contracts";
 import { notifyDone } from "../workflow-notify.ts";
 import { WORKFLOW_DONE_NOTIFY_ID_PREFIX } from "../workflow-notify.ts";
 

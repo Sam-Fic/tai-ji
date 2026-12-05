@@ -18,6 +18,7 @@ pi extension 跨层契约包：类型 + helper 函数 + 共享行为原语，零
   - 完整子协议清单以 `src/index.ts` 导出为准
 - `pending-entries` —— pending 事件流差集核心（register 去重 + unregister 抵消，纯算法）
 - `background-task` —— base-tool-enhance 后台任务 `registry.json` 文件契约
+- 子出口 `@zhushanwen/extension-protocol/contracts` —— contracts 域公共符号（`CONTRACTS` 双 schema 索引 + 产出点断言 + 单契约常量；94 schema 模块全量索引，不进 index 桶出口——裸名 barrel 消费方结构性不付 contracts 冷载成本）
 - 子出口 `@zhushanwen/extension-protocol/background-task` —— 后台任务行为原语（进程处置 / registry 文件 IO / output tail，含 node 内建依赖，不进 index 桶出口）
 - 子出口 `@zhushanwen/extension-protocol/scheduler-store` —— scheduler 任务库快照文件契约（路径推导 `schedulerStoreFilePath` + 读改写原语，含 node 内建依赖，不进 index 桶出口）
 

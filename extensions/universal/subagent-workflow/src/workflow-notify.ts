@@ -36,8 +36,9 @@ import { runSettledOutcomeToDoneReason, type RunSettlementRecord } from "./jsonl
 // 模块级 logger（与 session-lifecycle.ts / index.ts 同 component 名）
 const logger = getLogger("subagents");
 
-import { assertDetails, WORKFLOW_RESULT_CUSTOM_TYPE, WORKFLOW_RESULT_CONTRACT } from "@zhushanwen/extension-protocol";
-import type { WorkflowResultProducer } from "@zhushanwen/extension-protocol";
+import { assertDetails, WORKFLOW_RESULT_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
+import { WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import type { WorkflowResultProducer } from "@zhushanwen/extension-protocol/contracts";
 
 // ── 常量 ─────────────────────────────────────────────────────
 

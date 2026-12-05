@@ -21,7 +21,7 @@
 // 重提仍失败恢复责任移交对账边沿的事实判据兜底（notify-reconcile 三入口编排，
 // warn 文案带 recovered 指引——RL9/RL11 同族）。
 
-import { CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, assertDetails } from "@zhushanwen/extension-protocol";
+import { CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, assertDetails } from "@zhushanwen/extension-protocol/contracts";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";

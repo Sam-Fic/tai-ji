@@ -86,7 +86,7 @@ import {
   DELIVERY_PORT_ACK_VERSION,
   DELIVERY_PORT_OUTBOX_VERSION,
   assertContractPayload,
-} from "@zhushanwen/extension-protocol";
+} from "@zhushanwen/extension-protocol/contracts";
 
 import {
   ACK_CUSTOM_TYPE,

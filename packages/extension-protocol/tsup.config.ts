@@ -1,9 +1,11 @@
 import { defineConfig } from 'tsup'
 
 export default defineConfig({
-  // index 桶出口（纯契约/纯算法）+ background-task / scheduler-store 子出口
-  // （后两者含 node 内建依赖，不进桶出口——浏览器消费方结构性不触达 node 内建）
-  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts'],
+  // index 桶出口（纯契约/纯算法）+ 子出口：background-task / scheduler-store
+  // （含 node 内建依赖，不进桶出口——浏览器消费方结构性不触达 node 内建）与
+  // contracts（94 schema 模块全量索引，不进桶出口——裸名 barrel 消费方结构性
+  // 不付 contracts 冷载成本）
+  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts'],
   format: ['esm'],
   dts: true,
   clean: true,

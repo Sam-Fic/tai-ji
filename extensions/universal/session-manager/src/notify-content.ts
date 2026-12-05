@@ -11,7 +11,7 @@
 // 重启收尾路径 = pending:register 三键的 name。两条路径都汇入本函数的 params.label，
 // deathSeq 后 kind 不再决定文案（D3 例外2 内容确定性）。
 
-import { MANAGED_SESSION_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol";
+import { MANAGED_SESSION_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 
 /** managed session 完成通知的送达 customType（契约索引单源）。 */
 export const MANAGED_SESSION_NOTIFY_CUSTOM_TYPE = MANAGED_SESSION_NOTIFY_CONTRACT.customType;
@@ -77,7 +77,7 @@ export interface ManagedNotifyDetails {
 	 * sessionId 为诊断冗余，缺席不影响消费。
 	 */
 	sessionId?: string;
-	reason: import("@zhushanwen/extension-protocol").ManagedSessionNotifyProducer["reason"];
+	reason: import("@zhushanwen/extension-protocol/contracts").ManagedSessionNotifyProducer["reason"];
 	/** 批内处理完毕笔数（runtime fulfillsN 直供，缺省回退批长——见 watch-coordinator） */
 	fulfills: number;
 	label: string;

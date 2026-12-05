@@ -73,10 +73,9 @@
  * 清观测点），差集收尾无条件执行（幂等语义不依赖补投成败，两者无隐藏耦合）。
  */
 
+import { PENDING_UNREGISTER_CONTRACT, assertDetails } from "@zhushanwen/extension-protocol/contracts";
 import {
 	BACKGROUND_TASK_ID_PREFIX,
-	PENDING_UNREGISTER_CONTRACT,
-	assertDetails,
 	collectActivePendingIds,
 	mapReasonToStatus,
 } from "@zhushanwen/extension-protocol";

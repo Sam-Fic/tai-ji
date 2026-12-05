@@ -8,7 +8,7 @@
 // schema 携带真实约束且断言通路真拒违规载荷。alias 若回落 mock，此处即红。
 import { describe, expect, it } from "vitest";
 
-import { assertContractPayload, CompatContractViolation, CONTRACTS } from "@zhushanwen/extension-protocol";
+import { assertContractPayload, CompatContractViolation, CONTRACTS } from "@zhushanwen/extension-protocol/contracts";
 
 describe("typebox alias 保真（构造与校验同源真包）", () => {
 	it("本包解析位的 Type 构造保留约束选项与 required 语义", async () => {

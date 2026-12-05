@@ -62,7 +62,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { assertDetails, BACKGROUND_BASH_CONTRACT } from "@zhushanwen/extension-protocol";
+import { assertDetails, BACKGROUND_BASH_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import type { DeliveryDeliverOptions, DeliveryEnvelope } from "@zhushanwen/pi-delivery-port";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";

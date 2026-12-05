@@ -26,7 +26,7 @@
 //   contents 捕获极简版，改名 makeContentProbePort 消歧（本文件富版保留原名）。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CompatContractViolation } from "@zhushanwen/extension-protocol";
+import { CompatContractViolation } from "@zhushanwen/extension-protocol/contracts";
 
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },

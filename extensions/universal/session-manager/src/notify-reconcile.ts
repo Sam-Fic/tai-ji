@@ -100,10 +100,10 @@
 // 幂等：补投受理成功后投递日志条目（id + collectKey）与送达痕迹抵消判据，
 // 下一边沿不再命中；跨边沿重复对账天然收敛。
 
+import type { ManagedSessionNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
 import {
 	PENDING_UNREGISTER_ENTRY_TYPE,
 	scanPendingEntries,
-	type ManagedSessionNotifyProducer,
 } from "@zhushanwen/extension-protocol";
 import {
 	collectJournaledDeliveryIds,

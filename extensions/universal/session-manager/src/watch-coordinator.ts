@@ -31,7 +31,7 @@ import {
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
-import type { ManagedSessionNotifyProducer } from "@zhushanwen/extension-protocol";
+import type { ManagedSessionNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
 import { buildManagedNotifyContent, type ManagedNotifyDetails } from "./notify-content.ts";
 import { recordManagedNotify } from "./notify-delivery.ts";
 
