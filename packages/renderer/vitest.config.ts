@@ -75,7 +75,11 @@ export default taijiTestConfig({
       '@': resolve(__dirname, 'src'),
       '@taiji/shared': resolve(__dirname, '../shared/src'),
       '@taiji/core': resolve(__dirname, '../core/src'),
-      '@taiji/ui': resolve(__dirname, '../ui/src'),
+      // 尾部 $ = 精确匹配（vite alias 约定）：裸 '@taiji/ui' 别名到 ui src，子路径
+      // （@taiji/ui/features/chat/diff-view 等）走 node_modules exports 解析——前缀匹配
+      // 会把子路径错误落地到 src 同名文件（diff-view 无对应文件即解析失败，mobile-v3
+      // P0 枝 3 DiffView 迁移实测；exports 与生产构建一致才是唯一正解）。
+      '@taiji/ui$': resolve(__dirname, '../ui/src'),
       // reka-ui 桶装载削减（仅测试侧）：'reka-ui' → 瘦入口 shim（12 个在用组件子树的
       // 逐文件 re-export，见 shim 文件头）。dist/index.js 桶每测试文件装载 ~280ms
       // （265 文件合计 ~75s CPU，装载成本第一热点，数据见 .tmp/round4-a-import-durations.md）；

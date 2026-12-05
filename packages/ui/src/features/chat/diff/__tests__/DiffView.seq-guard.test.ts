@@ -8,16 +8,18 @@
  *   （旧行为：watch async 回调无人 catch，静默丢高亮/炸渲染帧）
  *
  * highlightCode mock（区别化返回标记识别新旧结果）；parseDiff/extToLang 走真实纯函数。
- * 运行：cd packages/renderer && npx vitest run src/components/panel/detail-renderers/__tests__/DiffView.seq-guard.test.ts
+ * 运行：cd packages/ui && npx vitest run src/features/chat/diff/__tests__/DiffView.seq-guard.test.ts
+ * （mobile-v3 P0 枝 3 随 DiffView 自 renderer 迁入；mock 相对路径与 DiffView 内部
+ * `../markdown` 解析到同一文件，拦截语义不变）
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import DiffView from '@/components/panel/detail-renderers/DiffView.vue'
+import DiffView from '../DiffView.vue'
 
 const mockHighlight = vi.hoisted(() => vi.fn())
 
-vi.mock('@taiji/ui/features/chat/markdown', () => ({
+vi.mock('../../markdown', () => ({
   highlightCode: mockHighlight,
 }))
 

@@ -18,7 +18,7 @@ import { createPinia, setActivePinia } from 'pinia'
 // [chat-flow-process-aggregate U3] Block 转发壳退役：方案 a 改直挂 ToolRow（deep import，
 // vitest alias 与 typecheck-test paths 双通道覆盖 @taiji/ui/*）。
 import { Turn } from '@taiji/ui'
-import ToolRow from '@taiji/ui/features/chat/ToolRow.vue'
+import ToolRow from '../../../../ui/src/features/chat/ToolRow.vue'
 import { mockChatProvide } from '@/__tests__/helpers/chat-view-deps'
 import MessageStream from '@/components/panel/MessageStream.vue'
 import { useChatStore } from '@/stores/chat'

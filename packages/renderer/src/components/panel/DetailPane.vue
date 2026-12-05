@@ -317,7 +317,7 @@ import { extToLang } from '@/composables/logic/file-type'
 import { resolvePreviewPath } from '@/lib/path-utils'
 import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import CodeBlock from '@/components/panel/detail-renderers/CodeBlock.vue'
-import DiffView from '@/components/panel/detail-renderers/DiffView.vue'
+import { DiffView } from '@taiji/ui/features/chat/diff-view'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 
 const { t } = useI18n()

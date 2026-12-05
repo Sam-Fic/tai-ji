@@ -67,7 +67,6 @@
     "packages/renderer/src/components/panel/__tests__/Panel.dead-diagnostics-export.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
     "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
-    "packages/renderer/src/components/panel/detail-renderers/__tests__/DiffView.seq-guard.test.ts",
     "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
     "packages/renderer/src/components/panel/__tests__/terminal-cell-measure.test.ts",
     "packages/renderer/src/composables/panel/__tests__/composition-guard.test.ts"

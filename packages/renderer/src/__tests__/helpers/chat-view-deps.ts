@@ -12,4 +12,6 @@
  * - 容器 mount（MessageStream/DetailPane 壳已自 provide 真 deps）：
  *   vi.mock('@/composables/panel/useChatViewDeps', () => ({ useChatViewDeps: () => mockDepsInline }))
  */
-export { createMockDeps as createMockChatDeps, mockChatProvide } from '@taiji/ui/features/chat/__tests__/helpers'
+// 跨包相对导入（ui 测试 helpers 不经 ui exports 暴露——包内测试资产；
+// renderer vitest 的 '@taiji/ui' alias 改精确匹配后子路径走 exports，此处不再可达）
+export { createMockDeps as createMockChatDeps, mockChatProvide } from '../../../../ui/src/features/chat/__tests__/helpers'

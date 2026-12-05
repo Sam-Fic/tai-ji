@@ -27,7 +27,7 @@
 // 语义天然互斥）；条↔Sheet 联动断言归 D3 验收（A6）。
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Button, Sheet } from '@taiji/ui'
+import { Button } from '@taiji/ui'
 import {
   mobilePermissionTransport,
   useMobileDialogRequests,
@@ -66,6 +66,7 @@ import SessionsScreen from './screens/SessionsScreen.vue'
 import SettingsScreen from './screens/SettingsScreen.vue'
 import SubagentSheet from './features/SubagentSheet.vue'
 import ToolDetailSheet from './features/ToolDetailSheet.vue'
+import DiffReviewSheet from './features/DiffReviewSheet.vue'
 import ErrorBar from './views/ErrorBar.vue'
 
 // 权限审批状态（companion-bridge bus 订阅驱动；§6.18 降级分支 = 恒全局呈现，无归属一等分支）
@@ -379,19 +380,15 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @open-diff="onToolDetailOpenDiff"
       @close-auto-focus="handleSheetCloseAutoFocus"
     />
-    <Sheet
+    <!-- 变更集审查（mobile-v3 P0 枝 3：真组件替换占位；载荷取自 sheetState 名匹配时非空）。
+         只读承接物：footer 仅关闭，无采纳/写回动作（G9）；数据面 git.diff/file.read 双查询
+         RPC（G8，loader 状态机内收敛）；@close 直达 closeSheet（与 toolDetail 同范式）。 -->
+    <DiffReviewSheet
       :open="activeSheet === 'diffReview'"
-      :title="t('mobile.sheet.diffReviewTitle')"
-      class="mobile-sheet-diff-review"
-      @update:open="(v: boolean) => { if (!v) closeSheet() }"
+      :session-id="sheetState?.name === 'diffReview' ? sheetState.payload.sessionId : ''"
+      :file-path="sheetState?.name === 'diffReview' ? sheetState.payload.filePath : undefined"
+      @close="closeSheet()"
       @close-auto-focus="handleSheetCloseAutoFocus"
-    >
-      <p
-        class="text-[length:var(--m-text-sub)] text-neutral-mid"
-        data-testid="sheet-diff-review-placeholder"
-      >
-        {{ t('mobile.sheet.placeholder') }}
-      </p>
-    </Sheet>
+    />
   </div>
 </template>

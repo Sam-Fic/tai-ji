@@ -192,7 +192,13 @@ describe('TC-5: AC5 providePlatform/getPlatform 注入链路通（经 bootstrap�
     useConnection().teardown()
     disconnect()
     __resetPlatformForTesting()
-    document.getElementById('app')?.remove()
+    // bootstrap createApp(App).mount('#app') 的 Vue 实例必须 unmount——只 remove 节点会留下
+    // 存活 App（sheet-manager 模块单例变化时它仍 teleport 渲染到 body，污染后续用例；
+    // mobile-v3 P0 枝 3 的 diffReview 内容焦点断言因此误命中幽灵实例）。根元素上的
+    // __vue_app__ 是 createApp().mount() 落的实例句柄（Vue 运行时约定）。
+    const appEl = document.getElementById('app') as (HTMLElement & { __vue_app__?: { unmount(): void } }) | null
+    appEl?.__vue_app__?.unmount()
+    appEl?.remove()
     vi.unstubAllGlobals()
   })
 
@@ -389,16 +395,17 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     expect(bodyEl('tool-detail-sheet')).not.toBeNull()
     expect(bodyEl('sheet-title')?.textContent).toBe('Tool call · tc-1')
 
-    // 单槽覆盖：diffReview 顶掉 toolDetail（同一互斥面，不叠层）
+    // 单槽覆盖：diffReview 顶掉 toolDetail（同一互斥面，不叠层；枝 3 真实组件替换占位——
+    // 开槽即 loading 态，未连 WS 时 command 未送达 reject 收敛 error 态，root testid 在场）
     openSheet('diffReview', { sessionId: 'sid-branch1', filePath: 'src/app.ts' })
     await finishSheetExit()
     expect(bodyEl('tool-detail-sheet')).toBeNull()
-    expect(bodyEl('sheet-diff-review-placeholder')).not.toBeNull()
+    expect(bodyEl('diff-review-sheet')).not.toBeNull()
     expect(activeSheet.value).toBe('diffReview')
 
     closeSheet()
     await finishSheetExit()
-    expect(bodyEl('sheet-diff-review-placeholder')).toBeNull()
+    expect(bodyEl('diff-review-sheet')).toBeNull()
   })
 
   it('closeAutoFocus 三分支守卫绑定：占位实例 emit → sheet-manager 同一守卫函数（分支①/②/③）', async () => {
@@ -420,7 +427,11 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     placeholderSheet(wrapper, 'tool-detail').vm.$emit('closeAutoFocus', evt1)
     expect(pd1).toHaveBeenCalledTimes(1)
     expect(sheetFocusAnchor.value).toBe(trigger) // 起点未消费，留给新槽关闭波
-    expect((document.activeElement as HTMLElement).className).toContain('mobile-sheet-diff-review') // 新 Sheet openAutoFocus 接管，守卫未抢焦点
+    // 新 Sheet openAutoFocus 接管（焦点在 diffReview 内容内），守卫未抢焦点（枝 3 真实组件
+    // 替换占位：首个可聚焦 = rail chip）。遍历断言——TC-4/5 bootstrap 修复前曾以存活实例
+    // 污染 body（双 sheet-content），遍历形态对残余副本鲁棒；守卫单源证明 = sheet-manager.test。
+    const reviewContents = [...document.body.querySelectorAll('[data-testid="diff-review-sheet"]')]
+    expect(reviewContents.some((n) => n.contains(document.activeElement))).toBe(true)
 
     // 分支②：全关且起点存活 → preventDefault + 手动归还起点（显式 other.focus() 占住当前
     // 焦点，证明归还目标 = 起点（trigger）而非保持当前焦点）

@@ -1,26 +1,33 @@
-// ToolDetailSheet 组件级单测（mobile-v3 P0 枝 2；acceptance D2 / D3-1..3 的单测承载层）。
+// ToolDetailSheet / DiffReviewSheet 组件级单测（mobile-v3 P0 枝 2/3；acceptance D2 / D3-1..3 /
+// R3-1 的单测承载层）。
 //
-// 锁定四组行为（用例名按探针 tool-detail-named-tests 关键字钉住：truncated / unavailable /
-// 状态 / clipboard / deps；reject 用例在 ui 包 chat-view-suite.test.ts——useCopy 所有权归 ui）：
-// ① 四状态词表（含 end_not_received 不冒称失败）+ running → completed 实时翻转同一节点；
-// ② outputTruncated 防御性标注分支（真机恒 false，A77——pi 内置工具 50KB 自截 < entry
-//    64KB 阈值、store 4KB 层只追加文本 marker 不置 flag）；输出 8KB 折叠按 code unit
-//    不切坏代理对；③ 空态（工具不存在可关闭，不空白面板）；④ 复制入口仅安全上下文渲染；
-// ⑤ MobileMessageStream provide 的 deps：能力声明 + openDrawer('toolCall') → toolDetail
-//    载荷路由（负面：未知 tab 不开 Sheet）。
+// 锁定行为（用例名按探针 tool-detail-named-tests / diff-review-named-tests 关键字钉住：
+// truncated / unavailable / 状态 / clipboard / deps / reject + stale / unmerged / relative /
+// fold / rail / session / basename / 恒等；density 用例在 ui 包 chat-density.test.ts——
+// ChangeSetCard 所有权归 ui）：
+// ① ToolDetailSheet：四状态词表（含 end_not_received 不冒称失败）+ running → completed
+//    实时翻转同一节点；outputTruncated 防御性标注分支；输出 8KB 折叠按 code unit；空态；
+//    复制入口仅安全上下文渲染；deps 能力声明 + openDrawer toolCall/detail 分流。
+// ② DiffReviewSheet：loader 状态机（stale 守卫 / unmerged 直读 / reject 兜底链 / session
+//    跨会话残留）；git-path 相对化；rail 反查与徽标；fold 400 行边界；预览 truncated 标注。
+// ③ changeset-markdown-env：双集合（basename）+ Set 引用恒等记忆（增量缓存不失稳）。
 //
 // mock 策略（对齐 command-sheet.test 先例）：app-runtime 全模块 fake（零真 store / 零连接
-// ——chatStore.getMessages 为用例受控源）；markdown 渲染两子路径 fake（MobileMessageStream
-// deps 桥接在空消息下不被调用，只断链路导入零重库）。Sheet 原语走真实 reka（焦点链语义
-// 不在本文件断言面，归 sheet-manager.test / 真机 T1b）。
+// ——chatStore.getMessages 为用例受控源；sessionList 为受控 cwd 源）；markdown 渲染两子路径
+// fake（highlightCode 同文件 fake——DiffView 高亮降级为 mock 产物，shiki 不进本文件模块图）；
+// core git/file 域 RPC fake（loader 生产装配桩——用例受控回包/拒绝）。Sheet 原语走真实 reka。
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick } from 'vue'
-import type { Message, ToolCall } from '@taiji/shared'
+import { nextTick, ref } from 'vue'
+import type { Message, ToolCall, SessionSummary, FileChange } from '@taiji/shared'
 import ToolDetailSheet from '../ToolDetailSheet.vue'
+import DiffReviewSheet from '../DiffReviewSheet.vue'
 import MobileMessageStream from '../../views/MobileMessageStream.vue'
 import { i18n } from '../../i18n'
 import { foldOutputText, OUTPUT_FOLD_CHARS } from '../tool-detail-sheet-constants'
+import { createDiffReviewLoader } from '../diff-review-loader'
+import { relativeToCwd, isChangesetPathIn } from '../git-path'
+import { createChangesetMarkdownEnv } from '../changeset-markdown-env'
 import { ChatViewDepsKey } from '@taiji/ui'
 import {
   closeSheet,
@@ -31,17 +38,24 @@ import {
 // ── app-runtime 全模块 fake（零真 store；getMessages 为用例受控源——ref 载体，
 // 现查 computed 的响应式依赖与真 store 同构）
 
-const holder = vi.hoisted(() => ({ messagesRef: undefined as unknown as { value: Message[] } }))
+const holder = vi.hoisted(() => ({
+  messagesRef: undefined as unknown as { value: Message[] },
+  sessionsRef: undefined as unknown as { value: SessionSummary[] },
+}))
 
 vi.mock('../../shell/app-runtime', async () => {
   const { ref } = await import('vue')
   const messagesRef = ref<Message[]>([])
   holder.messagesRef = messagesRef
+  const sessionsRef = ref<SessionSummary[]>([])
+  holder.sessionsRef = sessionsRef
   return {
     chatStore: {
       getMessages: () => messagesRef.value,
       getHistoryWindow: () => undefined,
+      getChangeSetStatus: () => undefined,
     },
+    sessionList: sessionsRef,
     createTurnExpansion: () => ({ isExpanded: () => false, toggle: () => {} }),
     useChatInstance: {
       abortBash: vi.fn(),
@@ -51,10 +65,23 @@ vi.mock('../../shell/app-runtime', async () => {
   }
 })
 
-// markdown 渲染两子路径 fake（deps 桥接在空消息下不被调用；只让 MobileMessageStream
-// 的模块导入零重库——katex / markdown-it / shiki 不进本文件模块图）
+// core git/file 域 RPC fake（DiffReviewSheet 生产装配桩——用例受控回包/拒绝）
+const rpc = vi.hoisted(() => ({
+  getDiff: (async () => ({ patch: '', binary: false })) as (sid: string, path: string) => Promise<{ patch: string; binary: boolean }>,
+  readFile: (async () => ({ content: '', truncated: false })) as (path: string, sid: string) => Promise<{ content: string; truncated: boolean }>,
+}))
+vi.mock('@taiji/core/transport/api/domains/git', () => ({
+  getDiff: (sid: string, path: string) => rpc.getDiff(sid, path),
+}))
+vi.mock('@taiji/core/transport/api/domains/file', () => ({
+  read: (path: string, sid: string) => rpc.readFile(path, sid),
+}))
+
+// markdown 渲染两子路径 fake（deps 桥接在空消息下不被调用；highlightCode 同文件 fake——
+// DiffView 模块导入经相对路径解析到同一文件，高亮降级为 mock 产物，shiki 不进本文件模块图）
 vi.mock('@taiji/ui/features/chat/markdown', () => ({
   renderMarkdownSegments: () => [],
+  highlightCode: async (code: string) => `<b>${code}</b>`,
 }))
 vi.mock('@taiji/ui/features/chat/markdown-incremental', () => ({
   createIncrementalRenderCache: () => ({ boundary: 0, prefixText: '', prefixSegments: [], nextSegId: 0 }),
@@ -100,6 +127,28 @@ function allBody(testid: string): NodeListOf<HTMLElement> {
   return document.body.querySelectorAll(`[data-testid="${testid}"]`)
 }
 
+/** assistant 消息 + 变更集条目（DiffReviewSheet rail 反查受控源） */
+function assistantWithChangeset(fileChanges: FileChange[]): Message {
+  seq += 1
+  return { id: `m-${seq}`, role: 'assistant', content: '', status: 'complete', fileChanges, timestamp: 1_000 }
+}
+
+function setCwd(cwd: string): void {
+  holder.sessionsRef.value = [{ id: 'sid-review', label: 'r', cwd, status: 'idle', lastActiveAt: 1 }]
+}
+
+type DiffReviewProps = InstanceType<typeof DiffReviewSheet>['$props']
+
+async function mountDiffReview(props: Partial<DiffReviewProps> = {}): Promise<VueWrapper> {
+  const wrapper = mount(DiffReviewSheet, {
+    props: { open: true, sessionId: 'sid-review', ...props },
+    global: { plugins: [i18n] },
+    attachTo: document.body,
+  })
+  await flushPromises()
+  return wrapper
+}
+
 type SheetProps = InstanceType<typeof ToolDetailSheet>['$props']
 
 async function mountSheet(props: Partial<SheetProps> = {}): Promise<VueWrapper> {
@@ -130,6 +179,9 @@ let wrapper: VueWrapper | null = null
 beforeEach(() => {
   resetSheetManagerForTesting()
   holder.messagesRef.value = []
+  holder.sessionsRef.value = []
+  rpc.getDiff = vi.fn(async () => ({ patch: '', binary: false }))
+  rpc.readFile = vi.fn(async () => ({ content: '', truncated: false }))
   // 断言词表锚 zh-CN（与真机 T1 locale 同侧；happy-dom navigator.language 为 en）
   ;(i18n.global.locale as unknown as { value: string }).value = 'zh-CN'
 })
@@ -380,5 +432,375 @@ describe('MobileMessageStream deps（能力声明与 openDrawer 路由）', () =
     closeSheet()
     deps.openDrawer('doc', { filePath: '/tmp/x.ts' })
     expect(sheetState.value).toBeNull()
+  })
+})
+
+// ── ⑥ git-path 相对化与白名单匹配（R3-1「relative」单测承载，G8 / R-03）────────────
+
+describe('git-path（diff RPC 前置相对化）', () => {
+  it('relative：relativeToCwd cwd 内绝对→相对 / 相对原样 / cwd 外原样不产 .. 穿越；symlink 形态不抛错', () => {
+    // cwd 内绝对 → 相对
+    expect(relativeToCwd('/tmp/proj', '/tmp/proj/src/app.ts')).toBe('src/app.ts')
+    // 相对原样
+    expect(relativeToCwd('/tmp/proj', 'src/app.ts')).toBe('src/app.ts')
+    // cwd 外原样返回（不产 `..` 穿越）——交由 runtime 守门 reject → file.read 兜底
+    expect(relativeToCwd('/tmp/proj', '/etc/hosts')).toBe('/etc/hosts')
+    expect(relativeToCwd('/tmp/proj', '/tmp/proj-other/x.ts')).toBe('/tmp/proj-other/x.ts')
+    // macOS tmpdir symlink 形态（/private/var vs /var）词法不命中 → 原样，不抛错不产穿越
+    expect(relativeToCwd('/var/folders/abc/T/proj', '/private/var/folders/abc/T/proj/src/a.ts')).toBe('/private/var/folders/abc/T/proj/src/a.ts')
+    // 空串防御
+    expect(relativeToCwd('', 'src/a.ts')).toBe('src/a.ts')
+  })
+
+  it('relative：isChangesetPathIn 白名单匹配——相对与绝对（经 cwd 相对化）均命中，变更集外不命中', () => {
+    const paths = ['src/app.ts', 'README.md']
+    expect(isChangesetPathIn('/tmp/proj', 'src/app.ts', paths)).toBe(true)
+    expect(isChangesetPathIn('/tmp/proj', '/tmp/proj/src/app.ts', paths)).toBe(true)
+    expect(isChangesetPathIn('/tmp/proj', 'package.json', paths)).toBe(false)
+    expect(isChangesetPathIn('/tmp/proj', '/etc/hosts', paths)).toBe(false)
+  })
+})
+
+// ── ⑦ diff-review-loader 状态机（R3-1 stale / unmerged / reject / session 单测承载）──
+
+describe('diff-review-loader（状态机 + stale 守卫）', () => {
+  function makeLoader(overrides: { cwd?: string } = {}) {
+    const calls: Array<{ api: 'diff' | 'read'; path: string }> = []
+    const loader = createDiffReviewLoader(
+      {
+        getDiff: async (_sid, path) => {
+          calls.push({ api: 'diff', path })
+          return rpc.getDiff(_sid, path)
+        },
+        readFile: async (path, _sid) => {
+          calls.push({ api: 'read', path })
+          return rpc.readFile(path, _sid)
+        },
+        cwdOf: () => overrides.cwd ?? '/tmp/proj',
+      },
+      'sid-review',
+    )
+    return { loader, calls }
+  }
+
+  it('stale：文件 A 加载中切到 B，B 先回包、A 后回包 → state 恒为 B（序号守卫丢弃旧回包）', async () => {
+    setCwd('/tmp/proj')
+    let resolveA!: (v: { patch: string; binary: boolean }) => void
+    rpc.getDiff = vi.fn((_sid: string, path: string): Promise<{ patch: string; binary: boolean }> => {
+      if (path === 'a.ts') return new Promise((resolve) => { resolveA = resolve })
+      return Promise.resolve({ patch: '@@ -1,1 +1,1 @@\n-b\n+b2\n', binary: false })
+    })
+    const { loader } = makeLoader()
+    loader.load('/tmp/proj/a.ts')
+    loader.load('/tmp/proj/b.ts')
+    await flushPromises()
+    // B 先回包落位
+    expect(loader.state.value.kind).toBe('diff')
+    expect(loader.state.value.kind === 'diff' ? loader.state.value.path : '').toBe('/tmp/proj/b.ts')
+    // A 的回包后到 → 丢弃（不回写）
+    resolveA({ patch: '@@ -1,1 +1,1 @@\n-x\n+a\n', binary: false })
+    await flushPromises()
+    expect(loader.state.value.kind === 'diff' ? loader.state.value.path : '').toBe('/tmp/proj/b.ts')
+    expect(loader.state.value.kind === 'diff' ? loader.state.value.patch : '').toContain('b2')
+  })
+
+  it('unmerged：load(p, "unmerged") 不调 getDiff 直读预览（防御性死分支，A52）', async () => {
+    setCwd('/tmp/proj')
+    rpc.readFile = vi.fn(async () => ({ content: 'merged-content', truncated: false }))
+    const { loader, calls } = makeLoader()
+    loader.load('/tmp/proj/x.ts', 'unmerged')
+    await flushPromises()
+    const s = loader.state.value
+    expect(s.kind).toBe('preview')
+    expect(s.kind === 'preview' ? s.reason : '').toBe('unmerged')
+    expect(s.kind === 'preview' ? s.content : '').toBe('merged-content')
+    // 零 git.diff 调用（直读分支不查询 diff）
+    expect(calls.filter((c) => c.api === 'diff')).toHaveLength(0)
+  })
+
+  it('reject：getDiff reject → file.read 预览 git-error；readFile 再 reject → error 态透传 message（零 unhandled rejection）', async () => {
+    setCwd('/tmp/proj')
+    // 兜底链：diff reject → read 成功 → preview git-error
+    rpc.getDiff = vi.fn(async () => { throw new Error('path_not_allowed') })
+    rpc.readFile = vi.fn(async () => ({ content: 'fallback-body', truncated: false }))
+    const first = makeLoader()
+    first.loader.load('/tmp/proj/a.ts')
+    await flushPromises()
+    const s1 = first.loader.state.value
+    expect(s1.kind).toBe('preview')
+    expect(s1.kind === 'preview' ? s1.reason : '').toBe('git-error')
+    expect(s1.kind === 'preview' ? s1.content : '').toBe('fallback-body')
+    // 相对化后调用：绝对 input.path 以相对形态达 RPC（R-03 symlink 误拒规避）
+    expect(first.calls.every((c) => c.path === 'a.ts')).toBe(true)
+
+    // 双 reject → error 态（message 透传，不空白面板）
+    rpc.readFile = vi.fn(async () => { throw new Error('out_of_cwd') })
+    const second = makeLoader()
+    second.loader.load('/tmp/proj/a.ts')
+    await flushPromises()
+    const s2 = second.loader.state.value
+    expect(s2.kind).toBe('error')
+    expect(s2.kind === 'error' ? s2.message : '').toBe('out_of_cwd')
+  })
+
+  it('session：S1 加载完成后以 S2 打开另一文件 → 同帧 loading（loader 按会话独立，seq 不串扰）', async () => {
+    setCwd('/tmp/proj')
+    rpc.getDiff = vi.fn(async () => ({ patch: '@@ -1,1 +1,1 @@\n-a\n+b\n', binary: false }))
+    const { loader } = makeLoader()
+    loader.load('/tmp/proj/a.ts')
+    await flushPromises()
+    expect(loader.state.value.kind).toBe('diff')
+    // 打开 S2（新 loader 实例——sheet 按 sessionId 重建）：同帧同步落 loading
+    const s2 = createDiffReviewLoader(
+      { getDiff: async () => ({ patch: '', binary: false }), readFile: async () => ({ content: '', truncated: false }), cwdOf: () => '/tmp/proj-2' },
+      'sid-2',
+    )
+    s2.load('/tmp/proj-2/b.ts')
+    expect(s2.state.value.kind).toBe('loading')
+    expect(s2.state.value.kind === 'loading' ? s2.state.value.path : '').toBe('/tmp/proj-2/b.ts')
+    await flushPromises()
+    // S1 的 loader state 不被 S2 触达
+    expect(loader.state.value.kind).toBe('diff')
+  })
+})
+
+// ── ⑧ DiffReviewSheet 渲染（R3-1 rail / fold / truncated / session-DOM 单测承载）────
+
+describe('DiffReviewSheet（rail 反查 / fold 边界 / 预览标注 / 会话切换）', () => {
+  function patchOfLines(n: number): string {
+    const lines = Array.from({ length: n }, (_, i) => `+line-${i + 1}`)
+    return `@@ -1,${n} +1,${n} @@\n${lines.join('\n')}`
+  }
+
+  it('rail：反查 messages 含当前文件的最近 assistant——[t1{a,b},t2{a,c}] 打开 a → chips{a,c}、pressed a、徽标取 t2；不在任何 fileChanges → 恰 1 chip 无徽标', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = [
+      assistantWithChangeset([
+        { filePath: 'a.ts', status: 'modified', addLines: 1, delLines: 1 },
+        { filePath: 'b.ts', status: 'added' },
+      ]),
+      assistantWithChangeset([
+        { filePath: 'a.ts', status: 'modified', addLines: 2, delLines: 0 },
+        { filePath: 'c.ts', status: 'deleted', delLines: 3 },
+      ]),
+    ]
+    rpc.getDiff = vi.fn(async () => ({ patch: patchOfLines(2), binary: false }))
+    wrapper = await mountDiffReview({ filePath: '/tmp/proj/a.ts' })
+    // 反查命中 t2（最近含 a 的消息）→ rail = t2 的 fileChanges
+    const chips = allBody('diff-review-rail')[0]?.querySelectorAll('button')
+    expect(chips?.length).toBe(2)
+    expect(bodyEl('diff-review-file-a.ts')?.getAttribute('aria-pressed')).toBe('true')
+    expect(bodyEl('diff-review-file-c.ts')).not.toBeNull()
+    // 徽标取 t2：a 的 +2 −0、c 的 −3（文件头行数同源）
+    expect(bodyEl('diff-review-file-a.ts')?.textContent).toContain('M')
+    // 关闭钮 emit close（footer 仅关闭）
+    const closeBtn = bodyEl('diff-review-close')
+    expect(closeBtn).not.toBeNull()
+    closeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    expect(wrapper!.emitted('close')).toHaveLength(1)
+
+    // 不在任何 fileChanges → 恰 1 chip 无徽标（反查 miss 形态）
+    wrapper!.unmount()
+    document.body.innerHTML = ''
+    rpc.getDiff = vi.fn(async () => ({ patch: patchOfLines(1), binary: false }))
+    wrapper = await mountDiffReview({ filePath: '/tmp/proj/orphan.ts' })
+    const single = allBody('diff-review-rail')[0]?.querySelectorAll('button')
+    expect(single?.length).toBe(1)
+    expect(bodyEl('diff-review-badge')).toBeNull()
+  })
+
+  it('fold：DIFF_FOLD_LINES=400 边界——400 行不折叠、401 行折叠、展开后全量', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = []
+    // 400 行（hunk 头 + 399 行体）：不折叠
+    rpc.getDiff = vi.fn(async () => ({ patch: patchOfLines(399), binary: false }))
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    expect(bodyEl('diff-review-expand')).toBeNull()
+    const lines400 = document.body.querySelectorAll('.diff-view [data-line]').length
+    expect(lines400).toBe(400)
+    wrapper!.unmount()
+    document.body.innerHTML = ''
+
+    // 401 行：折叠（渲染行 ≤ 400）+ 展开全部 → 全量
+    rpc.getDiff = vi.fn(async () => ({ patch: patchOfLines(400), binary: false }))
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    expect(bodyEl('diff-review-expand')).not.toBeNull()
+    const linesFolded = document.body.querySelectorAll('.diff-view [data-line]').length
+    expect(linesFolded).toBeLessThanOrEqual(400)
+    await clickTestid('diff-review-expand')
+    const linesFull = document.body.querySelectorAll('.diff-view [data-line]').length
+    expect(linesFull).toBe(401)
+    expect(bodyEl('diff-review-expand')).toBeNull()
+  })
+
+  it('truncated：预览态 truncated=true 渲染「内容已截断」标注；false 不渲染', async () => {
+    setCwd('/tmp/proj')
+    rpc.getDiff = vi.fn(async () => ({ patch: '', binary: false }))
+    rpc.readFile = vi.fn(async () => ({ content: 'body-line', truncated: true }))
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    expect(bodyEl('diff-review-preview')?.textContent).toContain('body-line')
+    expect(bodyEl('diff-review-truncated')?.textContent).toContain('内容已截断')
+    // 中性预览文案（G8：不冒称「新文件」）
+    expect(bodyEl('diff-review-state')?.textContent).toContain('无差异 · 显示文件内容')
+    wrapper!.unmount()
+    document.body.innerHTML = ''
+    rpc.readFile = vi.fn(async () => ({ content: 'body-line', truncated: false }))
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    expect(bodyEl('diff-review-truncated')).toBeNull()
+  })
+
+  it('unmerged：变更集 unmerged 条目 U 徽标 aria-label = locale 键（防御性分支词表在场）', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = [assistantWithChangeset([{ filePath: 'conflict.ts', status: 'unmerged' }])]
+    rpc.readFile = vi.fn(async () => ({ content: 'conflict-body', truncated: false }))
+    wrapper = await mountDiffReview({ filePath: 'conflict.ts' })
+    const badge = bodyEl('diff-review-badge')
+    expect(badge).not.toBeNull()
+    expect(badge!.getAttribute('aria-label')).toBe('未合并冲突')
+    expect(badge!.textContent).toBe('U')
+    // 直读预览态（不调 getDiff——A52 防御性死分支）
+    expect(bodyEl('diff-review-preview')).not.toBeNull()
+  })
+
+  it('session：跨会话切换同帧收敛——DOM 不含上一会话路径与 rail 内容', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = [assistantWithChangeset([{ filePath: 'old-a.ts', status: 'modified' }])]
+    rpc.getDiff = vi.fn(async () => ({ patch: patchOfLines(1), binary: false }))
+    wrapper = await mountDiffReview({ sessionId: 'sid-s1', filePath: 'old-a.ts' })
+    expect(bodyEl('diff-review-sheet')?.textContent).toContain('old-a.ts')
+    // 切到 S2：messages 换分区 + 载荷换文件 → 同一 flush 内 loading，DOM 无 S1 路径
+    holder.messagesRef.value = [assistantWithChangeset([{ filePath: 'new-b.ts', status: 'modified' }])]
+    rpc.getDiff = vi.fn((): Promise<{ patch: string; binary: boolean }> => new Promise(() => {})) // S2 挂起（loading 态钉住）
+    wrapper!.setProps({ sessionId: 'sid-s2', filePath: 'new-b.ts' })
+    await nextTick()
+    await flushPromises()
+    const text = bodyEl('diff-review-sheet')?.textContent ?? ''
+    expect(text).not.toContain('old-a.ts')
+    expect(bodyEl('diff-review-file-new-b.ts')).not.toBeNull()
+  })
+
+  it('binary：git.diff binary → 二进制态（diff 行零渲染），切出再切回仍 binary', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = [assistantWithChangeset([
+      { filePath: 'logo.png', status: 'modified' },
+      { filePath: 'a.ts', status: 'modified' },
+    ])]
+    rpc.getDiff = vi.fn(async (_sid: string, path: string) =>
+      path === 'logo.png' ? { patch: 'Binary files differ', binary: true } : { patch: patchOfLines(1), binary: false })
+    wrapper = await mountDiffReview({ filePath: 'logo.png' })
+    expect(bodyEl('diff-review-binary')?.textContent).toContain('二进制文件')
+    expect(document.body.querySelector('.diff-view')).toBeNull()
+    // 切到 a.ts（diff 态）再切回（binary 随文件重算）
+    await clickTestid('diff-review-file-a.ts')
+    expect(document.body.querySelector('.diff-view')).not.toBeNull()
+    await clickTestid('diff-review-file-logo.png')
+    expect(bodyEl('diff-review-binary')).not.toBeNull()
+    expect(document.body.querySelector('.diff-view')).toBeNull()
+  })
+})
+
+// ── ⑨ changeset-markdown-env（R3-1 basename / 恒等 单测承载，G10 / R-②-1）──────────
+
+describe('changeset-markdown-env（双集合 + Set 引用记忆）', () => {
+  function envOf(messages: Message[]) {
+    const source = ref<Message[]>(messages)
+    return createChangesetMarkdownEnv(source)
+  }
+
+  it('basename：双集合——含 / 路径入 filePaths、根级变更文件 basename 入 localFiles；空变更集两空集', () => {
+    const env = envOf([
+      assistantWithChangeset([
+        { filePath: 'src/app.ts', status: 'modified' },
+        { filePath: 'README.md', status: 'modified' },
+      ]),
+    ])
+    expect([...env.value.filePaths].sort()).toEqual(['README.md', 'src/app.ts'])
+    expect([...env.value.localFiles].sort()).toEqual(['README.md', 'app.ts'])
+
+    // 空变更集：两空 Set（collectPathHits 对空集关闭识别——与空 env 形态逐字相等）
+    const empty = envOf([{ id: 'm-x', role: 'assistant', content: '', status: 'complete', timestamp: 1 }])
+    expect(empty.value.filePaths.size).toBe(0)
+    expect(empty.value.localFiles.size).toBe(0)
+  })
+
+  it('恒等：同 messages 引用两读 toBe；流式 delta 重建数组仍 toBe；新增文件 not.toBe 且旧 Set 不被原地改', async () => {
+    const source = ref<Message[]>([assistantWithChangeset([{ filePath: 'src/app.ts', status: 'modified' }])])
+    const env = createChangesetMarkdownEnv(source)
+    const first = env.value
+    expect(env.value).toBe(first) // computed 缓存
+    expect(env.value.filePaths).toBe(first.filePaths)
+    // 流式 delta：messages 数组重建但 fileChanges 内容不变 → Set 引用恒等（isCacheStable 不失稳）
+    source.value = [...source.value]
+    expect(env.value.filePaths).toBe(first.filePaths)
+    expect(env.value.localFiles).toBe(first.localFiles)
+    // 变更集新增文件 → 新 Set 引用；旧 Set 不被原地改
+    const oldFilePaths = first.filePaths
+    source.value = [assistantWithChangeset([{ filePath: 'src/app.ts', status: 'modified' }, { filePath: 'README.md', status: 'modified' }])]
+    const second = env.value
+    expect(second.filePaths).not.toBe(oldFilePaths)
+    expect([...oldFilePaths]).toEqual(['src/app.ts'])
+    // 引用恒等 = 增量缓存不失稳的机理层保证：isCacheStable（markdown-incremental，模块
+    // 私有）按 env 三项引用比较（c.envFilePaths !== env?.filePaths …）——Set 引用不变 →
+    // 比较恒假 → 前缀缓存保留、前缀段引用跨帧不变；Set 换引用 → 判定失稳就地重置。
+    // 本层锁「env 引用恒等」，比较器行为由 ui 包 markdown-incremental 测试承载。
+  })
+})
+
+// ── ⑩ deps detail 路由与 loadFileCandidates（R3-1 deps 半；G7 / G10 / R-②-1）───────
+
+describe('MobileMessageStream deps（detail 路由与变更集候选）', () => {
+  function depsOf(wrapper: VueWrapper): {
+    openDrawer: (tab: string, opts?: { toolCallId?: string; toolCallSiblingIds?: readonly string[]; filePath?: string }) => void
+    loadFileCandidates: (sid: string, basename?: string) => Array<{ path: string; name: string; type: string }>
+  } {
+    const instance = (wrapper.vm as unknown as { $: { provides: Record<symbol, unknown> } }).$
+    return instance.provides[ChatViewDepsKey as symbol] as never
+  }
+
+  it('deps：openDrawer("detail") 变更集白名单——命中开 diffReview（相对与绝对均命中）；不命中不开（不造空 Sheet）', () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = [assistantWithChangeset([{ filePath: 'src/app.ts', status: 'modified' }])]
+    wrapper = mount(MobileMessageStream, {
+      props: { sessionId: 'sid-review' },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    const deps = depsOf(wrapper)
+    // 相对形态（变更集卡文件行 / 卡头 / .md-filepath）
+    deps.openDrawer('detail', { filePath: 'src/app.ts' })
+    expect(sheetState.value?.name).toBe('diffReview')
+    expect(sheetState.value?.name === 'diffReview' ? sheetState.value.payload : null).toEqual({ sessionId: 'sid-review', filePath: 'src/app.ts' })
+    closeSheet()
+    // 绝对形态（Markdown ④路相对 href 经 resolveHrefPath）——cwd 相对化后命中
+    deps.openDrawer('detail', { filePath: '/tmp/proj/src/app.ts' })
+    expect(sheetState.value?.name).toBe('diffReview')
+    closeSheet()
+    // 不命中：不开（spec §10.10 不造空 Sheet）
+    deps.openDrawer('detail', { filePath: 'package.json' })
+    deps.openDrawer('detail', { filePath: '/etc/hosts' })
+    deps.openDrawer('detail', {})
+    expect(sheetState.value).toBeNull()
+  })
+
+  it('deps：loadFileCandidates 从当前变更集返回候选——basename 匹配 / 无 basename 全量（R-②-1）', () => {
+    holder.messagesRef.value = [assistantWithChangeset([
+      { filePath: 'src/app.ts', status: 'modified' },
+      { filePath: 'README.md', status: 'modified' },
+    ])]
+    wrapper = mount(MobileMessageStream, {
+      props: { sessionId: 'sid-review' },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    })
+    const deps = depsOf(wrapper)
+    // 裸 basename 命中根级变更文件（歧义浮层候选源）
+    const readme = deps.loadFileCandidates('sid-review', 'README.md')
+    expect(readme).toEqual([{ path: 'README.md', name: 'README.md', type: 'file' }])
+    // 无 basename = 全量
+    const all = deps.loadFileCandidates('sid-review')
+    expect(all.map((c) => c.path).sort()).toEqual(['README.md', 'src/app.ts'])
+    // 不在变更集的 basename → 空候选（不造假入口）
+    expect(deps.loadFileCandidates('sid-review', 'package.json')).toEqual([])
   })
 })

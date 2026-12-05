@@ -17,16 +17,15 @@
  *   shared-unchanged            已实现（枝 0 snapshot-baseline，S1 桌面零回归文件级证据）
  *   chat-view-deps-frozen       已实现（枝 0 snapshot-baseline，S2-3 ChatViewDeps 键集冻结）
  *   sheet-vocabulary            已实现（枝 1 sheet-manager-typed，M1：SheetName 词表封闭）
- *   tool-detail-wiring          未实现（后续枝 diff-review-sheet 补 detail 路由后收编；
- *                               toolCall 半已由 tool-detail-named-tests 的 deps 用例钉住）
+ *   tool-detail-wiring          已实现（枝 3 diff-review-sheet，D1：detail 路由 + 变更集白名单）
  *   tool-output-readonly        已实现（枝 2 tool-detail-sheet，D2：只读与截断标注静态事实）
- *   sheets-readonly             未实现（后续枝 diff-review-sheet，R1）
+ *   sheets-readonly             已实现（枝 3 diff-review-sheet，R1：两 Sheet 零写 RPC + 降级链）
  *   pending-predicate-parity    未实现（后续枝 pending-entries，P1）
  *   sheet-manager-named-tests   已实现（枝 1 sheet-manager-typed，M2-2：裁决点用例名钉住）
  *   tool-detail-status-vocabulary 已实现（枝 2 tool-detail-sheet，D3-1：四状态词表）
  *   tool-detail-plain-render    已实现（枝 2 tool-detail-sheet，D3-2：纯文本渲染/谓词/零定时器）
  *   tool-detail-named-tests     已实现（枝 2 tool-detail-sheet，D3-3：裁决点用例名钉住）
- *   diff-review-named-tests     未实现（后续枝 diff-review-sheet，R3-1）
+ *   diff-review-named-tests     已实现（枝 3 diff-review-sheet，R3-1：裁决点用例名钉住）
  *   pending-row-derivation      未实现（后续枝 pending-entries，P2-01）
  */
 import { spawnSync } from 'node:child_process'
@@ -57,6 +56,9 @@ const PATHS = {
   toolDetailSheet: 'packages/mobile-renderer/src/features/ToolDetailSheet.vue',
   toolDetailConstants: 'packages/mobile-renderer/src/features/tool-detail-sheet-constants.ts',
   toolCallLookup: 'packages/mobile-renderer/src/features/tool-call-lookup.ts',
+  diffReviewSheet: 'packages/mobile-renderer/src/features/DiffReviewSheet.vue',
+  diffReviewLoader: 'packages/mobile-renderer/src/features/diff-review-loader.ts',
+  gitPath: 'packages/mobile-renderer/src/features/git-path.ts',
   localeZh: 'packages/mobile-renderer/src/locales/zh-CN.ts',
   localeEn: 'packages/mobile-renderer/src/locales/en-US.ts',
   mobileRendererSrc: 'packages/mobile-renderer/src',
@@ -464,21 +466,158 @@ function checkToolDetailNamedTests() {
   return { ok: true }
 }
 
+/**
+ * tool-detail-wiring（D1）：成员行能力与 detail 路由的静态事实。
+ * ① MobileMessageStream 零 supportsToolDetail:false 与 openDrawer 空函数（能力声明在场）；
+ * ② openDrawer 分流含 toolCall / detail 两支且分别调 openSheet('toolDetail'…) /
+ *    openSheet('diffReview'…)；③ detail 支有变更集白名单匹配（isChangesetPathIn +
+ *    collectChangesetPaths——相对化后与变更集路径集合比对，G10 分流处）；
+ * ④ tool-call-lookup 调 core findToolCallOwner（无第二份遍历实现）。
+ */
+function checkToolDetailWiring() {
+  const stream = readFileSync(resolve(REPO_ROOT, PATHS.mobileMessageStream), 'utf-8')
+  if (stream.includes('supportsToolDetail: false')) {
+    return { ok: false, reason: `${PATHS.mobileMessageStream} 仍声明 supportsToolDetail: false（成员行禁用态未下线）` }
+  }
+  if (stream.includes('openDrawer: () => {}')) {
+    return { ok: false, reason: `${PATHS.mobileMessageStream} openDrawer 仍为空函数（路由未接线）` }
+  }
+  const detailIdx = stream.indexOf("tab === 'detail'")
+  if (detailIdx < 0) {
+    return { ok: false, reason: 'openDrawer 缺 detail 分支（变更集卡 / Markdown 链接入口未接线）' }
+  }
+  if (!stream.includes("tab === 'toolCall'") || !stream.includes("openSheet('toolDetail'")) {
+    return { ok: false, reason: 'openDrawer 缺 toolCall 分支或未调 openSheet(\'toolDetail\')' }
+  }
+  if (!stream.includes("openSheet('diffReview'")) {
+    return { ok: false, reason: "openDrawer detail 分支未调 openSheet('diffReview')" }
+  }
+  // detail 分支前有白名单匹配（分流处先判定再开——不命中不开，spec §10.10）
+  const wiring = stream.slice(0, detailIdx)
+  if (!wiring.includes('isChangesetPathIn') || !wiring.includes('collectChangesetPaths')) {
+    return { ok: false, reason: "openDrawer('detail') 分流缺变更集白名单匹配（isChangesetPathIn + collectChangesetPaths 须在分流前在场）" }
+  }
+  const lookup = readFileSync(resolve(REPO_ROOT, PATHS.toolCallLookup), 'utf-8')
+  if (!lookup.includes('findToolCallOwner')) {
+    return { ok: false, reason: `${PATHS.toolCallLookup} 未调 core findToolCallOwner（第二份遍历实现）` }
+  }
+  return { ok: true }
+}
+
+/**
+ * sheets-readonly（R1）：两 Sheet 只读与降级链的静态事实。
+ * ① ToolDetailSheet / DiffReviewSheet / diff-review-loader 零写 RPC 字样（stage/unstage/
+ *    commit/checkout/createBranch/editAndResend/revokeMessage/abort）；
+ * ② core git/file 域导入面收敛：git 域仅 getDiff、file 域仅 read；
+ * ③ diff-review-loader 含请求序号 stale 守卫、unmerged / binary / reject 三条降级分支，
+ *    且调 git.diff / file.read 前经 git-path.ts 相对化；
+ * ④ DiffReviewSheet footer 仅关闭（footer 槽内单 Button）；locales 零采纳/放弃类 key。
+ */
+function checkSheetsReadonly() {
+  const files = [PATHS.toolDetailSheet, PATHS.diffReviewSheet, PATHS.diffReviewLoader]
+  for (const relPath of files) {
+    let src
+    try {
+      src = readFileSync(resolve(REPO_ROOT, relPath), 'utf-8')
+    } catch {
+      return { ok: false, reason: `${relPath} 不存在` }
+    }
+    for (const forbidden of ['stage(', 'unstage(', 'commit(', 'checkout(', 'createBranch', 'editAndResend', 'revokeMessage', 'abort(', "'git.stage'", "'git.unstage'", "'git.commit'", "'git.checkout'"]) {
+      if (src.includes(forbidden)) {
+        return { ok: false, reason: `${relPath} 出现写 RPC 字样「${forbidden}」（只读承接物，R1）` }
+      }
+    }
+  }
+  // core 域导入面：git 域仅 getDiff / status，file 域仅 read（loader + sheet 装配面收敛）
+  const loaderSrc = readFileSync(resolve(REPO_ROOT, PATHS.diffReviewLoader), 'utf-8')
+  const sheetSrc = readFileSync(resolve(REPO_ROOT, PATHS.diffReviewSheet), 'utf-8')
+  for (const [src, label] of [[loaderSrc, PATHS.diffReviewLoader], [sheetSrc, PATHS.diffReviewSheet]]) {
+    for (const m of src.matchAll(/from '@taiji\/core\/transport\/api\/domains\/(git|file)'/g)) {
+      // 导入名单取同一 import 语句的具名段（回扫至行首 import）
+      const end = m.index ?? 0
+      const start = src.lastIndexOf('import', end)
+      const stmt = src.slice(start, end + m[0].length)
+      const names = [...stmt.matchAll(/\{([^}]*)\}/g)].flatMap((n) => n[1].split(',')).map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean)
+      const allowed = m[1] === 'git' ? ['getDiff', 'status'] : ['read']
+      const extra = names.filter((n) => !allowed.includes(n))
+      if (extra.length > 0) {
+        return { ok: false, reason: `${label} 自 ${m[1]} 域导入越面：${extra.join(', ')}（git 域仅 getDiff/status，file 域仅 read）` }
+      }
+    }
+  }
+  // 降级链 + stale 守卫（请求序号）+ 相对化前置
+  if (!loaderSrc.includes('let seq = 0') || !loaderSrc.includes('seq !== current')) {
+    return { ok: false, reason: 'diff-review-loader 缺请求序号 stale 守卫（旧回包丢弃）' }
+  }
+  for (const branch of ["'unmerged'", 'binary', 'empty-diff', 'git-error', "kind: 'error'"]) {
+    if (!loaderSrc.includes(branch)) {
+      return { ok: false, reason: `diff-review-loader 缺降级分支「${branch}」（unmerged/binary/空 patch/reject 兜底链）` }
+    }
+  }
+  if (!loaderSrc.includes("from './git-path'") || !loaderSrc.includes('relativeToCwd(')) {
+    return { ok: false, reason: 'diff-review-loader 调 RPC 前未经 git-path relativeToCwd 相对化（R-03）' }
+  }
+  // footer 仅关闭：footer 槽内单 Button（diff-review-close）
+  const footerIdx = sheetSrc.indexOf('template #footer')
+  if (footerIdx < 0) {
+    return { ok: false, reason: 'DiffReviewSheet 缺 footer 槽（关闭钮缺席）' }
+  }
+  const footer = sheetSrc.slice(footerIdx, footerIdx + 800)
+  const footerButtons = (footer.match(/<Button/g) ?? []).length
+  if (footerButtons !== 1 || !footer.includes('diff-review-close')) {
+    return { ok: false, reason: `DiffReviewSheet footer 非单关闭钮（${footerButtons} 个 Button；采纳/写回类动作越面）` }
+  }
+  // locales 零采纳/放弃类 key（diffReview 块内）
+  for (const [relPath, label] of [[PATHS.localeZh, 'zh-CN'], [PATHS.localeEn, 'en-US']]) {
+    const src = readFileSync(resolve(REPO_ROOT, relPath), 'utf-8')
+    const blockIdx = src.indexOf('diffReview: {')
+    if (blockIdx < 0) return { ok: false, reason: `${label} locale 缺 mobile.diffReview 块` }
+    const block = src.slice(blockIdx, src.indexOf('},', src.indexOf('close:', blockIdx)))
+    for (const word of ['采纳', '放弃', '写回', 'approve', 'discard', 'revert']) {
+      if (block.toLowerCase().includes(word.toLowerCase())) {
+        return { ok: false, reason: `${label} locale diffReview 块出现采纳/放弃类词「${word}」（只读 Sheet 无动作词表）` }
+      }
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * diff-review-named-tests（R3-1）：diff 审阅裁决点用例名钉住。
+ * mobile-renderer 关键字（stale / unmerged / reject / relative / fold / rail / session /
+ * truncated / basename / 恒等）钉在 mobile-renderer src 测试目录（collectTestTitles 递归
+ * 收集 it/test 标题）；ui 关键字（density——ChangeSetCard 双密度行为分流）钉在 ui
+ * features/chat 测试目录。行为由 testCommand 全量执行承载（R-②-3 改形：定向单测不入 acceptance）。
+ */
+function checkDiffReviewNamedTests() {
+  const mobileTitles = collectTestTitles(resolve(REPO_ROOT, PATHS.mobileRendererSrc))
+  const uiChatTitles = collectTestTitles(resolve(REPO_ROOT, `${PATHS.uiSrc}/features/chat`))
+  for (const keyword of ['stale', 'unmerged', 'reject', 'relative', 'fold', 'rail', 'session', 'truncated', 'basename', '恒等']) {
+    if (!mobileTitles.some((title) => title.includes(keyword))) {
+      return { ok: false, reason: `missing:${keyword}（mobile-renderer __tests__ 用例标题中零命中——缺用例补用例）` }
+    }
+  }
+  if (!uiChatTitles.some((title) => title.includes('density'))) {
+    return { ok: false, reason: 'missing:density（ui features/chat __tests__ 用例标题中零命中——ChangeSetCard 双密度用例缺席）' }
+  }
+  return { ok: true }
+}
+
 // ── 登记：十三检 id 表（实现映射 + 后续枝骨架） ─────────────────────────
 
 const CHECKS = {
   'shared-unchanged': { impl: checkSharedUnchanged },
   'chat-view-deps-frozen': { impl: checkChatViewDepsFrozen },
   'sheet-vocabulary': { impl: checkSheetVocabulary },
-  'tool-detail-wiring': { pendingBranch: 'diff-review-sheet（toolCall 半已由 tool-detail-named-tests 的 deps 用例钉住）' },
+  'tool-detail-wiring': { impl: checkToolDetailWiring },
   'tool-output-readonly': { impl: checkToolOutputReadonly },
-  'sheets-readonly': { pendingBranch: 'diff-review-sheet' },
+  'sheets-readonly': { impl: checkSheetsReadonly },
   'pending-predicate-parity': { pendingBranch: 'pending-entries' },
   'sheet-manager-named-tests': { impl: checkSheetManagerNamedTests },
   'tool-detail-status-vocabulary': { impl: checkToolDetailStatusVocabulary },
   'tool-detail-plain-render': { impl: checkToolDetailPlainRender },
   'tool-detail-named-tests': { impl: checkToolDetailNamedTests },
-  'diff-review-named-tests': { pendingBranch: 'diff-review-sheet' },
+  'diff-review-named-tests': { impl: checkDiffReviewNamedTests },
   'pending-row-derivation': { pendingBranch: 'pending-entries' },
 }
 

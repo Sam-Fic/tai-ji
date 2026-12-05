@@ -60,17 +60,9 @@
         <span v-else class="w-10 shrink-0 select-none px-1 text-right text-[color-mix(in_oklch,var(--neutral-dim)_60%,transparent)]"></span>
         <!-- +/- 符号槽 -->
         <span class="w-4 shrink-0 select-none text-center" :class="signClass(line)">{{ sign(line) }}</span>
-        <!-- 代码内容：shiki 高亮片段 v-html，降级纯文本。
-             eslint vue/no-v-html 块级禁用：shiki codeToHtml 转义所有非 token 文本（只发 scoped span），
-             输出 XSS 安全，与 MarkdownRenderer/CodeBlock 同论证。 -->
-        <!-- eslint-disable vue/no-v-html -->
-        <span
-          v-if="line.html"
-          class="diff-code min-w-0 flex-1 whitespace-pre-wrap break-all"
-          :class="line.type === 'context' ? 'text-[color-mix(in_oklch,var(--neutral-fg)_80%,transparent)]' : ''"
-          v-html="line.html"
-        />
-        <!-- eslint-enable vue/no-v-html -->
+        <!-- 代码内容：shiki 高亮片段 v-html，降级纯文本。 -->
+        <!-- eslint-disable-next-line vue/no-v-html -- shiki codeToHtml 转义所有非 token 文本，与 MarkdownRenderer/CodeBlock 同论证 -->
+        <span v-if="line.html" class="diff-code min-w-0 flex-1 whitespace-pre-wrap break-all" :class="line.type === 'context' ? 'text-[color-mix(in_oklch,var(--neutral-fg)_80%,transparent)]' : ''" v-html="line.html" />
         <!-- 字符级 diff：配对的 del/add 行有 segments，按 segment 渲染纯文本 + 字符级背景 -->
         <span
           v-else-if="line.segments"
@@ -105,9 +97,9 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitCompare } from '@lucide/vue'
-import { parseDiff, type ParsedDiff, type DiffHunk, type DiffLine, type DiffSegment } from '@/composables/logic/parseDiff'
-import { highlightCode } from '@taiji/ui/features/chat/markdown'
-import { extToLang } from '@/composables/logic/file-type'
+import { parseDiff, type ParsedDiff, type DiffHunk, type DiffLine, type DiffSegment } from './parseDiff'
+import { highlightCode } from '../markdown'
+import { extToLang } from './file-type'
 
 const { t } = useI18n()
 
