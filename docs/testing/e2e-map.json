@@ -7198,6 +7198,29 @@
       "serial": false,
       "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-pending-register.test.ts src/orchestration/__tests__/pending-revival-register.test.ts",
       "owner": "packages/subagent-core"
+    },
+    {
+      "id": "E2E-UI-SLIM-01",
+      "summary": "ui-slim shim 符号对账（裸 '@taiji/ui' 瘦入口 vs 全部具名消费）：vite ssr 缺导出静默 undefined，缺口静态拦——消费面（renderer/ui src）或 shim 本体漂移即红",
+      "scope": [
+        "scripts/check-ui-slim-symbols.mjs",
+        "packages/renderer/src/__tests__/helpers/ui-slim.ts",
+        "packages/renderer/vitest.config.ts",
+        "packages/renderer/src/**/__tests__/**",
+        "packages/ui/src/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-ui-slim-symbols.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-ui-slim-symbols.mjs",
+      "owner": "packages/renderer",
+      "authority": "scripts/check-ui-slim-symbols.mjs"
     }
   ]
 }
