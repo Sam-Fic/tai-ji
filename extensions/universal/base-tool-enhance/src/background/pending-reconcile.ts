@@ -75,6 +75,8 @@
 
 import {
 	BACKGROUND_TASK_ID_PREFIX,
+	PENDING_UNREGISTER_CONTRACT,
+	assertDetails,
 	collectActivePendingIds,
 	mapReasonToStatus,
 } from "@zhushanwen/extension-protocol";
@@ -192,12 +194,17 @@ export async function reconcilePendingEntries(
 		try {
 			// status 经 protocol mapReasonToStatus 单点映射（ext-simplify-17 D10）：与
 			// pending-notifications unregister listener 同一函数——原 status === reason 的
-			// identity 假设在非 identity reason（budget_limited→failed 等）上会静默漂移
-			pi.appendEntry("pending:unregister", {
+			// identity 假设在非 identity reason（budget_limited→failed 等）上会静默漂移。
+			// C-ext-33 产出点断言：appendEntry 是 pending:unregister 的唯一权威写路径
+			// （文件头），内联字面量不设防 = 载荷漂移静默写 transcript；断言放在 try 内，
+			// 违例走下方既有 warn + 下一 session_start 重试通道，fail-visible 不中断对账。
+			const unregisterData = {
 				id,
 				reason: pendingReason,
 				status: mapReasonToStatus(pendingReason),
-			});
+			};
+			assertDetails(PENDING_UNREGISTER_CONTRACT.producerSchema, PENDING_UNREGISTER_CONTRACT.customType, unregisterData);
+			pi.appendEntry(PENDING_UNREGISTER_CONTRACT.customType, unregisterData);
 		} catch (err) {
 			logger.warn("reconcile appendEntry failed; retry on next session_start", {
 				detail: { id, err: toErrorMessage(err) },

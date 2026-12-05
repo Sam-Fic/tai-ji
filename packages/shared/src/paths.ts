@@ -204,6 +204,14 @@ export function getPiSessionsDir(dataDir?: string): string {
   return join(dataDir ?? getDataDir(), 'agent', 'sessions')
 }
 
+/** pi 平台包运行文件版本缓存（引擎级目录，不进入 session 树）。 */
+export function getPiRuntimeCacheDir(dataDir?: string, version?: string): string {
+  if (version !== undefined && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
+  return version === undefined
+    ? join(dataDir ?? getDataDir(), 'runtime-cache')
+    : join(dataDir ?? getDataDir(), 'runtime-cache', `pi-${version}`)
+}
+
 // 纯公式符号转发（公式本体在 session-store-paths.ts）：保持既有 import 路径
 // （'@taiji/shared/paths'）的消费方零改动；pi 子树新消费请直接 import 纯模块。
 export {

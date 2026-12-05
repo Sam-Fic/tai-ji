@@ -15,11 +15,12 @@ import {
   deriveClosedDisplay,
   parseBackgroundBashDetails,
   parseBgNotifyDetails,
+  parseManagedSessionNotify,
   parseWorkflowResultNotify,
 } from '@taiji/shared'
 import type { BgNotifyRecord, Message } from '@taiji/shared'
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）
-import { WORKFLOW_RESULT_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { MANAGED_SESSION_NOTIFY_CONTRACT, WORKFLOW_RESULT_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 /** bg-notify 单条记录的成败三态（D5 判据输出）：成功 / 失败 / 中性（取消、判据不可得）。 */
 export type NotifyOutcome = 'success' | 'failed' | 'neutral'
@@ -88,30 +89,6 @@ function judgeBgNotifyRecord(record: BgNotifyRecord): NotifyOutcome {
   }
 }
 
-/**
- * managed-session-notify details 防御解析（notify-once D9 提取口径）：key = details.notifyId
- * （批身份折叠的现行承载 = managed 域合批条目与保留边界批形态——传输层攒批窗已随
- * ADR-0160③ 整机制退役删除，payload 到达本解析时恒单条即一批，无 items 展开逻辑）；
- * outcome = reason/status
- * 映射 completed→success / failed→failed / 其余（stopped/cancelled 等）→neutral。
- * notifyId 缺失/空串、reason 与 status 双缺席 → null（消费侧降级 unparsed，不崩溃）。
- */
-function parseManagedSessionNotify(details: unknown): { notifyId: string; outcome: NotifyOutcome } | null {
-  if (typeof details !== 'object' || details === null || Array.isArray(details)) return null
-  const d = details as Record<string, unknown>
-  const notifyId = d['notifyId']
-  if (typeof notifyId !== 'string' || notifyId === '') return null
-  const raw =
-    typeof d['reason'] === 'string'
-      ? d['reason']
-      : typeof d['status'] === 'string'
-        ? d['status']
-        : null
-  if (raw === null) return null
-  const outcome: NotifyOutcome = raw === 'completed' ? 'success' : raw === 'failed' ? 'failed' : 'neutral'
-  return { notifyId, outcome }
-}
-
 /** 隐藏通知消息 → record 列表（D5 record 口径）：subagent-bg-notify single→1 /
  *  batch→items.length；workflow-result→1（去重键 details.runId）；managed-session-notify→1
  *  （去重键 details.notifyId，D9）。message 级 parse null
@@ -131,7 +108,7 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
       unparsed: 0,
     }
   }
-  if (msg.customType === 'managed-session-notify') {
+  if (msg.customType === MANAGED_SESSION_NOTIFY_CONTRACT.customType) {
     const parsed = parseManagedSessionNotify(msg.details)
     if (!parsed) return { records: [], unparsed: 1 }
     return {
@@ -326,7 +303,7 @@ export function deriveFoldedNoticeRows(messages: Message[]): FoldedNoticeRow[] {
       if (row) rows.push(row)
       continue
     }
-    if (custom === 'managed-session-notify') {
+    if (custom === MANAGED_SESSION_NOTIFY_CONTRACT.customType) {
       const row = managedNoticeRow(msg)
       if (row) rows.push(row)
       continue

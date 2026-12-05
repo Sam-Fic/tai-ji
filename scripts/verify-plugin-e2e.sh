@@ -395,7 +395,10 @@ TAIJI_RUNTIME_TOKEN="$WS_AUTH_TOKEN" TAIJI_AGENT_DATA_DIR="$DATA_DIR" node "$TSX
 RUNTIME_PID=$!
 
 READY=false
-for _ in $(seq 1 40); do
+# readiness 预算 = 测试基建断言上限（非产品判死）：runtime 启动后的 background init 含
+# 插件激活 + pi 版本探测，实测在 pre-commit 并行门禁负载下可超过 20s（单跑约 18s）。
+# 60s 是给真进程冷启动的观测窗口，不是产品侧时间决策。
+for _ in $(seq 1 120); do
   if curl -s --max-time 1 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"'; then
     READY=true
     break
@@ -463,9 +466,11 @@ ws.onopen = () => {
 
 const runFlow = async () => {
   try {
-    // ── A: boot 自动激活（等待激活完成，最多 15s；含 SEC-A3/A5 的 evil-c/d）──
+    // ── A: boot 自动激活（等待激活完成，最多 90s；含 SEC-A3/A5 的 evil-c/d）──
+    // 预算 = 测试基建观测窗口（非产品判死）：pre-commit 并行门禁负载下 background init
+    // 的插件激活可明显超过 15s，提前进入 E 会让 approve 与 boot 激活叠加（实测 18.6s）。
     let plugins = []
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 90; i++) {
       plugins = await listPlugins()
       const minimal = plugins.find((p) => p.pluginId === 'e2e-minimal')
       const hook = plugins.find((p) => p.pluginId === 'e2e-hook')

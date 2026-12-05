@@ -401,6 +401,21 @@ export {
   allCanvasActions,
 } from './extensions/canvas/matrix'
 
+// ── contracts：customType 双 schema 索引与产出点断言 ──
+export { CONTRACTS } from './contracts/index'
+export type { ContractCustomType, ExtensionLogCustomType, ExtensionLogName } from './contracts/index'
+export { assertDetails, assertContractPayload, CompatContractViolation } from './contracts/assert'
+export { DELIVERY_PORT_ACK_VERSION } from './contracts/delivery-port-ack'
+export { DELIVERY_PORT_OUTBOX_VERSION } from './contracts/delivery-port-outbox'
+export { SubagentBgNotifyRecordSchema, SubagentBgNotifyContract as SUBAGENT_BG_NOTIFY_CONTRACT } from './contracts/subagent-bg-notify'
+export { WorkflowResultContract as WORKFLOW_RESULT_CONTRACT } from './contracts/workflow-result'
+export { ManagedSessionNotifyContract as MANAGED_SESSION_NOTIFY_CONTRACT } from './contracts/managed-session-notify'
+export { BackgroundBashContract as BACKGROUND_BASH_CONTRACT } from './contracts/background-bash'
+export { PendingUnregisterContract as PENDING_UNREGISTER_CONTRACT } from './contracts/pending__unregister'
+export type { SubagentBgNotifyProducer } from './contracts/subagent-bg-notify'
+export type { WorkflowResultProducer } from './contracts/workflow-result'
+export type { ManagedSessionNotifyProducer } from './contracts/managed-session-notify'
+
 // ── pending-entries 差集核心（pending 事件流落盘形态语义：register 去重 + unregister 抵消；纯算法零 node 依赖）──
 export type {
   CollectPendingIdsOptions,

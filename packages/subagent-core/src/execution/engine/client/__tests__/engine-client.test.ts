@@ -25,8 +25,6 @@ import type { ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  CONTROL_ENV_ROOT_SESSION_ID,
-  CONTROL_ENV_SOCKET,
   ENGINE_TRANSPORT_ERROR_RECOVERY,
   EngineSdkError,
   getLogger,
@@ -859,13 +857,6 @@ describe("engine-client", () => {
   describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     `EngineClient 真进程全链（W2 冒烟）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
     () => {
-      /** standalone 形态 env（剥 control 两键，键名 SDK 单源）——见 makeRealClient 注。 */
-      function standaloneEnv(): NodeJS.ProcessEnv {
-        const { [CONTROL_ENV_SOCKET]: _socket, [CONTROL_ENV_ROOT_SESSION_ID]: _root, ...rest } =
-          process.env;
-        return rest;
-      }
-
       function makeRealClient(
         overrides: Partial<ConstructorParameters<typeof EngineClient>[0]> = {},
       ): EngineClient {
@@ -877,13 +868,11 @@ describe("engine-client", () => {
           hostVersion: "test-host-1.0",
           dataDir,
           envPrefixes: [],
-          // 真链组验证 local spawn 面（standalone 形态）：从 baseEnv 剥掉宿主注入的
-          // control env（键名单源 = SDK control-env）。否则从 taiji 桌面 runtime 的
-          // 会话里跑本测试（bash 继承 TAIJI_SUBAGENT_CONTROL_*）时 transport 谓词
-          // 选中 RuntimeEngineTransport——控制通道握手一样到 ready，但没有本地子
-          // 进程：enginePid undefined、killAll 无进程组可收（5s 超时）。CI 与普通
-          // shell 无该 env，此前未暴露。
-          baseEnv: standaloneEnv(),
+          // 本地 spawn env（剥除宿主托管 control env——见 local-spawn-env.ts 头注）：
+          // 缺省回落 process.env，托管态跑测（TaiJi 内派生的测试进程宿主 env 携带
+          // control 两键）会误选 runtime transport——引擎改由外层 runtime spawn，
+          // 真进程链断言面（enginePid / pidfile / 进程组收割）全部换位，W2 用例必红。
+          baseEnv: localSpawnEnv(),
           ...overrides,
         });
       }

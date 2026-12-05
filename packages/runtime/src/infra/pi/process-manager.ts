@@ -5,6 +5,7 @@ import { execSync } from 'node:child_process'
 // 临时 id 生成走 core 唯一入口（禁直调 crypto.randomUUID，secure context/Node 版本防御）
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 import { RpcClient, type RpcClientOptions } from './rpc-client.js'
+import { findHolderInstance, holderMode, listHolderInstances, type HolderInstanceInfo } from './holder-process.js'
 import { getConfigDir } from './pi-paths.js'
 import { assertPiSessionFile } from './session-attach-assert.js'
 import type { IProcessManager } from '../../services/ports/pi-engine.js'
@@ -41,6 +42,27 @@ interface ManagedProcess {
   cwd: string
 }
 
+/** spawn 失败转译：可识别的 spawn/ENOENT 类失败换成带恢复指引的可操作错误，其余原样透传。
+ *  刻意用字符串匹配（非 isEnoent）：这里要同时捕获 spawn ENOENT 与子进程 spawn
+ *  失败两类错误（后者不一定是带 .code 的 errno），D20 的结构化 isEnoent 不适用。 */
+function rethrowSpawnFailure(e: unknown, piPath: string): never {
+  const msg = toErrorMessage(e)
+  if (msg.includes('spawn') || msg.includes('ENOENT')) {
+    if (isPackaged()) {
+      throw new Error(
+        `Failed to start bundled pi process. The application installation may be corrupted. `
+        + `Attempted binary: ${piPath}. Original error: ${msg}`,
+      )
+    }
+    throw new Error(
+      `Failed to start pi process. Ensure pi is installed globally (npm i -g @earendil-works/pi-coding-agent). `
+      + `Searched: PATH, ~/.nvm/versions/*/bin/pi, /usr/local/bin/pi. `
+      + `Original error: ${msg}`,
+    )
+  }
+  throw e
+}
+
 /**
  * Manages pi subprocess lifecycles. Each session gets its own
  * isolated pi process spawned via `pi --mode rpc`.
@@ -52,6 +74,7 @@ export class ProcessManager implements IProcessManager {
   private piPath: string | null = null
   private piPathPromise: Promise<string> | null = null
   private piVersionCache: string | null = null
+  private readonly heldResumes = new Map<string, number>()
 
   constructor(private readonly projectRoot: string) {
     // 懒初始化：不在构造函数中执行同步 I/O，避免阻塞事件循环
@@ -154,6 +177,11 @@ export class ProcessManager implements IProcessManager {
    * Spawn a new pi subprocess for the given session.
    * If a process already exists for this sessionId it is killed first.
    */
+  /** startup reattach 的 hello 查询结果在此登记，restore 的 createSession 消费一次。 */
+  primeHolderResume(sessionId: string, instance: HolderInstanceInfo): void {
+    this.heldResumes.set(sessionId, instance.instanceId)
+  }
+
   async createSession(sessionId: string, cwd: string, options?: RpcClientOptions): Promise<RpcClient> {
     // pi 会话启动门禁（见方法上方 JSDoc）：损坏时零副作用拒绝，进程未 spawn。
     this.assertSettingsReadableForSpawn()
@@ -163,66 +191,13 @@ export class ProcessManager implements IProcessManager {
     }
 
     const piPath = await this.getPiPath()
-
-    // Inject discovered pi directory into PATH so spawn('pi', ...) resolves
-    const piDir = piPath !== 'pi' ? join(piPath, '..') : undefined
-    const pathEnv: Record<string, string> = {}
-    if (piDir) {
-      pathEnv.PATH = `${piDir}${pathDelimiter}${process.env.PATH ?? ''}`
-    }
-
-    // TAIJI_AGENT_DATA_DIR 显式注入：pi 主会话进程内的 extension（subagent-workflow
-    // engine 层 journal/隔离池）需要与 runtime 同源的 dataDir。dev 模式下 Electron
-    // 已设置该 env、经 TAIJI_ 白名单透传成立；prod 默认路径（~/.taiji）下 runtime
-    // 进程 env 没有该变量（shared getDataDir 缺省时不写 env），透传链断——故此处
-    // 用 getConfigDir()（读同一 env + 同一缺省）显式补齐。放 spread 首位，
-    // options?.env 仍可覆盖。
-    // M3 control env（设计 §3.3 D4 env × spawn 点矩阵 main pi 行）：SOCKET（transport
-    // 选择键）+ ROOT_SESSION_ID 初值（create 路径为 temp id，连接归属权威 = 第一个
-    // engine_open 帧，本键无权威消费方——矩阵完备性注入，见 getControlSpawnEnv 注释）。
-    const controlEnv = getControlSpawnEnv(sessionId)
-    // W9 引擎 env（设计 §3.7 路径传递）：staged 引擎根绝对路径显式注入（不 cwd 探测）
-    // + 打包态执行器 TAIJI_AGENT_ENGINE_NODE/ELECTRON_RUN_AS_NODE（pi 扩展宿主的
-    // process.execPath 是 pi binary，矩阵① 必须用注入执行器）。键序在 DATA_DIR 之后、
-    // options.env 之前（调用方显式配置仍可覆盖）。
-    const engineRootsEnv = getEngineRootsSpawnEnv(this.projectRoot)
-    // agent-dir-bridge：设置页「子代理 → 加载路径」目录（JSON 数组 env，pi 壳读后
-    // 追加 user-discovery/project-discovery 两发现根）。键序在 engineRoots 之后、
-    // options.env 之前（调用方显式配置仍可覆盖）。
-    const discoveryAgentDirsEnv = getDiscoveryAgentDirsSpawnEnv(cwd)
-    // B3 出站注入组（docs/architecture/env-propagation-boundary.md §5-U3）：本对象经
-    // RpcClientOptions.env 传入，由 rpc-client start() 的 buildOutboundChildEnv 作为
-    // extras 在过滤基座之上整体覆盖；下方 spread 键序即覆盖优先级
-    // （DATA_DIR < PATH 补齐 < control 两键 < 调用方 options.env），与组装迁入构建器前
-    // 逐键一致。PI_CODING_AGENT_DIR 由 rpc-client 在构建器输出之上追加（同迁移前）。
-    const injectionEnv: Record<string, string> = {
-      TAIJI_AGENT_DATA_DIR: getConfigDir(),
-      ...pathEnv,
-      ...controlEnv,
-      ...engineRootsEnv,
-      ...discoveryAgentDirsEnv,
-    }
-    const client = new RpcClient({ cwd, sessionId, ...options, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
+    const injectionEnv = this.buildSpawnInjectionEnv(piPath, sessionId, cwd)
+    const held = await this.resolveHeldInstance(sessionId, options)
+    const client = new RpcClient({ cwd, ...options, sessionId, holderSessionId: sessionId, holderInstanceId: held?.instanceId ?? options?.holderInstanceId, env: { ...injectionEnv, ...options?.env }, piCommand: piPath !== 'pi' ? piPath : undefined })
     try {
       await client.start()
     } catch (e) {
-      const msg = toErrorMessage(e)
-      // 刻意用字符串匹配（非 isEnoent）：这里要同时捕获 spawn ENOENT 与子进程 spawn
-      // 失败两类错误（后者不一定是带 .code 的 errno），D20 的结构化 isEnoent 不适用。
-      if (msg.includes('spawn') || msg.includes('ENOENT')) {
-        if (isPackaged()) {
-          throw new Error(
-            `Failed to start bundled pi process. The application installation may be corrupted. `
-            + `Attempted binary: ${piPath}. Original error: ${msg}`,
-          )
-        }
-        throw new Error(
-          `Failed to start pi process. Ensure pi is installed globally (npm i -g @earendil-works/pi-coding-agent). `
-          + `Searched: PATH, ~/.nvm/versions/*/bin/pi, /usr/local/bin/pi. `
-          + `Original error: ${msg}`,
-        )
-      }
-      throw e
+      rethrowSpawnFailure(e, piPath)
     }
 
     // Listen for unexpected exits to notify upper layer.
@@ -263,6 +238,60 @@ export class ProcessManager implements IProcessManager {
     this.clientToId.set(client, sessionId)
 
     return client
+  }
+
+  /**
+   * spawn 注入 env 组装。键序即覆盖优先级：
+   * DATA_DIR < PATH 补齐 < control 两键 < 引擎 env，调用方 options.env 最终覆盖。
+   *
+   * - PATH：pi 可执行文件所在目录前置（spawn('pi', ...) 解析）。
+   * - TAIJI_AGENT_DATA_DIR 显式注入：pi 主会话进程内的 extension（subagent-workflow
+   *   engine 层 journal/隔离池）需要与 runtime 同源的 dataDir。dev 模式下 Electron
+   *   已设置该 env、经 TAIJI_ 白名单透传成立；prod 默认路径（~/.taiji）下 runtime
+   *   进程 env 没有该变量（shared getDataDir 缺省时不写 env），透传链断——故此处
+   *   用 getConfigDir()（读同一 env + 同一缺省）显式补齐。
+   * - M3 control env（设计 §3.3 D4 env × spawn 点矩阵 main pi 行）：SOCKET（transport
+   *   选择键）+ ROOT_SESSION_ID 初值（create 路径为 temp id，连接归属权威 = 第一个
+   *   engine_open 帧，本键无权威消费方——矩阵完备性注入，见 getControlSpawnEnv 注释）。
+   * - W9 引擎 env（设计 §3.7 路径传递）：staged 引擎根绝对路径显式注入（不 cwd 探测）
+   *   + 打包态执行器 TAIJI_AGENT_ENGINE_NODE/ELECTRON_RUN_AS_NODE（pi 扩展宿主的
+   *   process.execPath 是 pi binary，矩阵① 必须用注入执行器）。
+   * - B3 出站注入组（docs/architecture/env-propagation-boundary.md §5-U3）：本对象经
+   *   RpcClientOptions.env 传入，由 rpc-client start() 的 buildOutboundChildEnv 作为
+   *   extras 在过滤基座之上整体覆盖。PI_CODING_AGENT_DIR 由 rpc-client 在构建器输出之上追加。
+   */
+  private buildSpawnInjectionEnv(piPath: string, sessionId: string, cwd?: string): Record<string, string> {
+    const piDir = piPath !== 'pi' ? join(piPath, '..') : undefined
+    const pathEnv: Record<string, string> = {}
+    if (piDir) {
+      pathEnv.PATH = `${piDir}${pathDelimiter}${process.env.PATH ?? ''}`
+    }
+    const controlEnv = getControlSpawnEnv(sessionId)
+    const engineRootsEnv = getEngineRootsSpawnEnv(this.projectRoot)
+    // agent-dir-bridge：设置页「子代理 → 加载路径」目录（JSON 数组 env，pi 壳读后追加
+    // user-discovery/project-discovery 两发现根）。cwd 缺省不注入（调用方无 cwd 语义时
+    // 两发现根退化为 pi 默认，与不传一致）。
+    const discoveryAgentDirsEnv = cwd ? getDiscoveryAgentDirsSpawnEnv(cwd) : {}
+    return {
+      TAIJI_AGENT_DATA_DIR: getConfigDir(),
+      ...pathEnv,
+      ...controlEnv,
+      ...engineRootsEnv,
+      ...discoveryAgentDirsEnv,
+    }
+  }
+
+  /**
+   * holder 实例归属解析（startup reattach 的 hello 查询结果优先）：
+   * primeHolderResume 登记的实例先登记先消费（消费一次即删）；未登记时按 holder 模式
+   * 向 holder 查询本 sessionId 的实例（非 holder 模式 / 空 sessionId 不查）。
+   */
+  private async resolveHeldInstance(sessionId: string, options?: RpcClientOptions): Promise<{ instanceId: number } | undefined> {
+    const primedInstanceId = this.heldResumes.get(sessionId)
+    this.heldResumes.delete(sessionId)
+    if (primedInstanceId !== undefined) return { instanceId: primedInstanceId }
+    if (holderMode() !== 'holder' || !sessionId) return undefined
+    return findHolderInstance(await listHolderInstances(process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`), sessionId)
   }
 
   /**

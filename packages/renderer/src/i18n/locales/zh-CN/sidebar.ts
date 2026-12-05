@@ -42,6 +42,13 @@ export default {
     restart: '重启',
     restartInstall: '重启并安装更新',
     confirmInstall: '新版本 v{version} 已下载完成。立即重启将中断当前所有任务（包括正在进行的 AI 会话），确定继续吗？',
+    confirmInstallKeptAlive: '新版本 v{version} 已下载完成。重启应用不会中断 pi，正在进行的任务会继续运行，确定继续吗？',
+    confirmInstallIncompatible: '新版本 v{version} 与当前运行环境不兼容，或无法确认兼容性。升级需要完全退出应用，当前所有任务（包括正在进行的 AI 会话）都会中断，确定继续吗？',
+    piInterruptionKeptAlive: '重启不中断 pi',
+    piInterruptionInterrupted: '兼容升级，但当前执行层尚未就绪，重启会中断 pi',
+    piInterruptionFullExit: '需完全退出应用',
+    exitAndUpgrade: '退出并升级',
+    postpone: '稍后',
     installLater: '稍后再说',
     installNow: '立即重启安装',
     retry: '重试',
@@ -59,6 +66,8 @@ export default {
     upgradeFailedSwap: '替换应用失败，请检查磁盘空间后重试',
     upgradeFailedAppRunning: '升级因应用未退出而中断，请重启应用后重试',
     upgradeFailedInstaller: '安装程序执行失败，请重新下载更新',
+    // 升级渡口拒绝（COMPAT_FERRY_REJECTED，main 只发结构化 errorCode；renderer 按 reason 统一一条）
+    upgradeFerryRejected: '升级后无法保留会话，已重新启动 pi',
     // RM2.3：限流退避中的非侵入提示（非错误，不进 error 态；多源后信号泛化为全源限流）
     rateLimited: '更新检查服务限流，约 2 小时内暂停自动检查',
     staleRelease: '检测到更新的版本，已为你刷新更新信息',

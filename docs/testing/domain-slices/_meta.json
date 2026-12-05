@@ -17,6 +17,7 @@
     "packages/extension-protocol/src/core/**",
     "packages/extension-protocol/src/pending-entries.ts",
     "packages/extension-protocol/src/system-notices/**",
+    "packages/extension-protocol/src/contracts/**",
     "packages/state-machine/src/**",
     "packages/core/src/transport/**"
   ],

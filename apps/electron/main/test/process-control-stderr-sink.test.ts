@@ -17,9 +17,17 @@
  * 模块级单例（stderrSink/stderrSinkFile/stderrSinkBytes）经 vi.resetModules + 动态
  * import 在用例间隔离——sink 建流失败用例不得被前序用例已建成的 sink 污染。
  *
+ * 慢用例门控（TAIJI_TEST_INTEGRATION，登记 = e2e-map E2E-INTEG-80）：建流失败用例依赖
+ * 真实 fs IO（logs 路径注入普通文件 → 真 mkdirSync EEXIST 失败路径），且每用例
+ * vi.resetModules() + 动态重导 process-control 模块图（单例隔离的设计前提，不可静态化）
+ * ——首跑用例承担全链转换成本、随宿主负载波动无确定上界（孤跑 2.54s 超慢用例 2s 判据，
+ * 非用例本身慢，语义同 E2E-INTEG-78「模块图重评估成本」先例）。整文件挂门控：本地默认
+ * 组跳过、CI env=1 真跑。
+ *
  * 运行：cd apps/electron/main && npx vitest run test/process-control-stderr-sink.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../test-guard/integration-gate.ts'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -88,7 +96,12 @@ async function loadModule() {
   return await import('../supervisor/process-control.js')
 }
 
-describe('打包态 stderr 兜底通道可观测性（spawnRuntimeProcess 全链，打包分支）', () => {
+/** 门控 describe 标题：集成门控关闭时把 skip 理由注入标题（显式可见，不静默消失）。 */
+function gatedTitle(name: string): string {
+  return name + (INTEGRATION_TESTS_ENABLED ? '' : `｜skip：${INTEGRATION_TESTS_SKIP_REASON}`)
+}
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(gatedTitle('打包态 stderr 兜底通道可观测性（spawnRuntimeProcess 全链，打包分支）'), () => {
   let tmpDataDir: string
   let originalResourcesPath: PropertyDescriptor | undefined
   let logSpy: ReturnType<typeof vi.spyOn>
@@ -196,7 +209,7 @@ describe('打包态 stderr 兜底通道可观测性（spawnRuntimeProcess 全链
 // runtime 在 WS listen 成功后经 IPC 发 {type:'runtime-ready'}；spawnRuntimeProcess
 // 挂 child 'message' 监听，仅透传该类型给 onReady 回调（supervisor 收齐才组装快照 +
 // 广播）。本组锁定：透传行为、非 ready 消息忽略、stdio 第 4 项 ipc 通道开设。
-describe('spawnRuntimeProcess listen-ready 信令透传', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(gatedTitle('spawnRuntimeProcess listen-ready 信令透传'), () => {
   let tmpDataDir: string
   let originalResourcesPath: PropertyDescriptor | undefined
   let logSpy: ReturnType<typeof vi.spyOn>

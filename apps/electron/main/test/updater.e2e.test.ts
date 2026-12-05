@@ -381,7 +381,10 @@ describe('updater-script-integration-e2e', () => {
    * 重启语义由字符串断言覆盖——open 无 -n 已在单测断言）。
    */
   function stripOpenLine(script: string): string {
-    return script.replace(/^open "\$APP"$/m, 'echo "[test] skip open (would launch GUI)"')
+    return script
+      .replace(/^open "\$APP" 3<&-$/m, 'echo "[test] skip open (would launch GUI)"')
+    // S5b 渡口等待无需再剥：等待块仅在 ferryWait=true 时生成（dmg-r1-8），本套件
+    // makeMacVars 恒为非渡口（ferryWait=false）→ 脚本只含 S5b skipped 日志行。
   }
 
 
@@ -403,9 +406,13 @@ describe('updater-script-integration-e2e', () => {
       sha256: opts.sha256,
       logPath: path.join(tmpDir, 'updater.log'),
       resultPath: path.join(tmpDir, 'update-result.json'),
+      ackFlag: path.join(tmpDir, 'pi-holder-ferry-ack'),
       appName: binaryName,
       targetVersion: opts.targetVersion ?? '0.9.0-integration',
       parentPid: opts.parentPid ?? '9999999',
+      // 本套件全部场景按非渡口升级跑（无 holder 无 ack 写者）：ferryWait=false →
+      // S5b 只剩 skipped 日志行，等待块不生成（dmg-r1-8）。
+      ferryWait: false,
     }
   }
 

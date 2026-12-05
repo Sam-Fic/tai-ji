@@ -18,7 +18,7 @@
  * resetCardUpdateHarness 复位，与原 vi.hoisted 文件内单例语义一致）。
  */
 import { vi } from 'vitest'
-import type { LatestReleaseInfo, ProxyTestResult, UpdateSettings } from '@taiji/shared'
+import type { CompatDecision, LatestReleaseInfo, ProxyTestResult, UpdateSettings } from '@taiji/shared'
 import type { AppUpdateControllerInternal } from '@/composables/features/settings/useAppUpdate'
 import type { UpdateAppState } from '@/composables/features/settings/use-app-update-state'
 import { createMemoryAppUpdateIpc } from './update-ipc-mock'
@@ -58,7 +58,7 @@ const IDLE_STATE: UpdateAppState = {
 }
 
 /** 构造测试用 LatestReleaseInfo（真实契约 shape，composables/useAppUpdate.test.ts 同款） */
-export function makeCardRelease(version: string): LatestReleaseInfo {
+export function makeCardRelease(version: string, decision?: CompatDecision): LatestReleaseInfo {
   return {
     version,
     tagName: `v${version}`,
@@ -66,6 +66,21 @@ export function makeCardRelease(version: string): LatestReleaseInfo {
     publishedAt: '2026-07-01T00:00:00Z',
     htmlUrl: 'https://example.com/release',
     assets: {},
+    compat: decision ? {
+      schemaVersion: 1,
+      canonicalVersion: 1,
+      generatedBy: 'test',
+      fromRange: 1,
+      entries: [{
+        fromVersion: __APP_VERSION__.replace(/^v/, ''),
+        decision,
+        reasons: [],
+        fastPath: true,
+        faces: [],
+        reportHash: 'a'.repeat(64),
+        chain: [],
+      }],
+    } : undefined,
   }
 }
 

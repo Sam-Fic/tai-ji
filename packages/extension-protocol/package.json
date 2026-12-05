@@ -58,7 +58,8 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
-    "@zhushanwen/state-machine": "workspace:*"
+    "@zhushanwen/state-machine": "workspace:*",
+    "typebox": "1.3.27"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.9",

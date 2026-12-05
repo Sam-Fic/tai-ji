@@ -161,7 +161,9 @@ function makeRun(shape: FakeRunShape): WorkflowRun {
   }
   return {
     runId: shape.runId,
-    spec: {},
+    // workflow-result 契约（producerSchema）要求 name 必填：生产值 = spec.scriptName，
+    // 空 spec 会让产出点断言在通知步抛 COMPAT_PRODUCER_SCHEMA_VIOLATION。
+    spec: { scriptName: "test-workflow" },
     state: {
       reason: shape.reason,
       scriptResult: shape.scriptResult,
@@ -206,7 +208,7 @@ function makeLifecycleResult(
     sessionId,
     store: {
       dispose: storeDisposeSpy,
-      settledRecordOf: () => ({ outcome: "completed", settledAt: 0 }),
+      settledRecordOf: () => ({ outcome: "done", settledAt: 0 }),
       // 对账入口（D8②）settledRecordOf 旁的第二判据源：loadRuns 回调真实执行时读。
       // 生产 JsonlRunStore 两成员成对在座；fixture 缺 loadAll 时对账回调体内执行即 TypeError。
       loadAll: async () => [],
@@ -886,7 +888,7 @@ function makeEnv(): EnvHarness {
     state: { runsDir: "/tmp/run-settled-test-session", runs },
     // [W2/V1 D1 第 7 行] 终局记录查询注入（生产 = JsonlRunStore.settledRecordOf；
     // 直测按 makeRun 的 completed 形态给帧同源记录）
-    settledRecordOf: () => ({ outcome: "completed", settledAt: 0 }),
+    settledRecordOf: () => ({ outcome: "done", settledAt: 0 }),
     lsRef: { lastSessionId: "sess-run-settled" },
   };
   return {
@@ -1233,7 +1235,7 @@ function mockReconcileExecutesCallbacks(): void {
     loadRuns: () => Promise<unknown[]>;
   }) => {
     // 判据源可执行：settledRecordOf 读 fixture store 终局记录、loadRuns 读全量 runs
-    expect(opts.settledRecordOf("probe")).toMatchObject({ outcome: "completed" });
+    expect(opts.settledRecordOf("probe")).toMatchObject({ outcome: "done" });
     await expect(opts.loadRuns()).resolves.toEqual([]);
     return {
       scanned: 0,

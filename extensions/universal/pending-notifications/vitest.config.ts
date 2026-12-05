@@ -12,8 +12,11 @@ export default taijiTestConfig({
 	},
 	resolve: {
 		alias: {
-			// typebox 在测试环境用 mock（与 workflow extension 一致），真实类型由 Pi 运行时提供
-			"typebox": path.resolve(__dirname, "mocks/typebox.ts"),
+			// typebox 用真实包（与 subagent-workflow 一致）：契约层 assert.ts 用真实 Value 校验，
+			// 若 Type 构造走丢约束的 mock（minLength/required 等），校验跑在降级 schema 上出假绿，
+			// 真机才 fail-fast。alias 真包让「构造」与「校验」同源。
+			"typebox/value": path.resolve(__dirname, "../../../node_modules/typebox/build/value/index.mjs"),
+			"typebox": path.resolve(__dirname, "../../../node_modules/typebox/build/index.mjs"),
 		},
 	},
 });

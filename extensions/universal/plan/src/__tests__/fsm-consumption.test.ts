@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// 共享 mock 布景（typebox / pi-ai / execution-notice / exec-skills / widget）：
+// 共享 mock 布景（pi-ai / execution-notice / exec-skills / widget）：
 // 首行 import 保证注册先于 ../command.js / ../tool.js 加载。
 // node:fs 不走 test-setup-fs-mock 全桩：本文件读路径透传真实现（模板发现依赖真实目录），
 // 破坏性写单独打桩——见下方本地 mock

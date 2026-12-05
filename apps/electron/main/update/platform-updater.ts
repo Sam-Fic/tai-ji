@@ -23,9 +23,10 @@ import { spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, writeFileSync, accessSync } from 'node:fs'
 import constants from 'node:constants'
 import path from 'node:path'
-import type { LatestReleaseInfo } from '@taiji/shared'
-import { buildOutboundChildEnv } from '@taiji/shared'
+import type { CompatPlatform, LatestReleaseInfo } from '@taiji/shared'
+import { buildOutboundChildEnv, COMPATIBLE_RESTART_CAPABILITIES } from '@taiji/shared'
 import {
+  getHolderFerryAckFlagPath,
   getLinuxUpdaterLogPath,
   getLinuxUpdaterScriptPath,
   getUpdateDir,
@@ -36,11 +37,24 @@ import {
   getWinUpdaterLogPath,
   getWinUpdaterScriptPath,
 } from './constants.js'
+import { resolveCompatDisposition } from './compat-restart.js'
 import { buildLinuxUpdaterScript, buildUpdaterScript } from './updater-script.js'
 import { buildWinUpdaterCmd } from './win-updater-cmd.js'
 import { UpdateError, UpdateUnsupportedError } from './types.js'
 import type { UpdateScriptRef } from './types.js'
 import { macDmgAssetKeyForArch } from './pick-platform-asset.js'
+
+let holderStdinFdProvider: (() => number | undefined) | undefined
+
+/** main 组合根注入；orchestrator 与 PlatformUpdater 签名保持不变。 */
+export function setHolderStdinFdProvider(provider: (() => number | undefined) | undefined): void {
+  holderStdinFdProvider = provider
+}
+
+function updaterStdio(): 'ignore' | ['ignore', 'ignore', 'ignore', number] {
+  const fd = holderStdinFdProvider?.()
+  return fd === undefined ? 'ignore' : ['ignore', 'ignore', 'ignore', fd]
+}
 
 /** updater 脚本文件权限（rwxr-xr-x）：写盘 + chmod 共用，确保 detached bash 可执行。 */
 const UPDATER_SCRIPT_MODE = 0o755
@@ -108,24 +122,38 @@ export class MacUpdater implements PlatformUpdater {
     // 正确下载被错误回滚）。download-asset.ts 的下载期校验已小写化。
     const sha256 = release.assets[macDmgAssetKeyForArch(process.arch)]?.sha256?.toLowerCase()
     if (!sha256) throw new UpdateError('mac asset missing sha256', 'downloading')
+    // 渡口收尾开关（dmg-r1-8）：S5b 等待与 fd3 继承同开关注入——仅此升级确定走渡口
+    // （compat 条目 compatible ∧ 平台能力位 true ∧ holder 运行中拿得到 stdin fd）时生成。
+    // 判据与 update:install 的 executeCompatRestartDisposition enterFerry 前提对齐
+    // （handler 绑定前提在生产装配里与 holder 在场同源：holder 不在运行，enterFerry
+    // 也必然失败）。非渡口升级若照旧生成等待：ack 唯一写入点 = attach-ok，无 attach
+    // 即无写者 → detached 脚本在 S5b 永久轮等（泄漏）；若照旧继承 fd3：脚本存活会
+    // 吊住 holder stdin 不落 EOF，before-quit 的 holder.close() 永不返回 = 退出链
+    // 死锁。两处必须一并关断，且 ferryWait=true ⟹ fd3 已继承（同一 stdio 求值结果
+    // 推导，不允许两次独立求值劈叉）。
+    const ferryUpgradable = resolveCompatDisposition(release.compat, app.getVersion()).disposition === 'compatible'
+      && (COMPATIBLE_RESTART_CAPABILITIES[process.platform as CompatPlatform] ?? false)
+    const stdio = ferryUpgradable ? updaterStdio() : 'ignore'
     const script = buildUpdaterScript({
       appBundle,
       dmgPath: downloadedFilePath,
       sha256,
       logPath: getUpdaterLogPath(),
       resultPath: getUpdateResultFile(),
+      ackFlag: getHolderFerryAckFlagPath(),
       appName: 'TaiJi',
       targetVersion: release.version,
-      // u1a 模板契约：脚本用 kill -0 等待本进程退出（PID 制，上限 60s）；
+      // 模板契约：脚本用 kill -0 无上限等待本进程退出；
       // 缺失时 buildUpdaterScript 直接 throw，不静默跳过等待。
       parentPid: String(process.pid),
+      ferryWait: ferryUpgradable && stdio !== 'ignore',
     })
     mkdirSync(getUpdateDir(), { recursive: true })
     writeFileSync(getUpdaterScriptPath(), script, { mode: UPDATER_SCRIPT_MODE })
     chmodSync(getUpdaterScriptPath(), UPDATER_SCRIPT_MODE)
     spawn('bash', [getUpdaterScriptPath()], {
       detached: true,
-      stdio: 'ignore',
+      stdio,
       // C-proc-09：出站契约构建器组装 env（与 win NSIS 路径对齐），deny 兜底剥
       // TAIJI_AGENT_PACKAGED 等 dev-shell 残留标志，防拉起的新 app 实例被污染判定
       env: buildOutboundChildEnv({ parentEnv: process.env }),

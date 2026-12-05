@@ -111,6 +111,9 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       upload-artifacts: true
+      # pi 二进制严格不进安装包（用户裁决）：安装后由首启从平台 npm 包下载到
+      # <dataDir>/runtime-cache/；安装包只带 status.json（state=not-bundled）与引导页。
+      pi-predownload: '0'
       version: ${{ inputs.version }}
 
   # ── 汇总产物，创建 GitHub Release ──────────────────────────
@@ -130,6 +133,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
 
       # npm 产物契约 gate 已前移为独立 fail-fast job（npm-contract-gate），此处不再重复。
 
@@ -161,11 +176,54 @@ jobs:
           # jq -s 把多个 JSON 对象 slurp 成数组：
           #   version / releasedAt 取第一份（三平台构建自同一 package.json，值一致）
           #   assets 取所有平台 assets 的并集（mac/win/linux 各自的 .dmg/.exe/.AppImage 等）
-          jq -s '{ version: .[0].version, releasedAt: .[0].releasedAt, assets: (map(.assets) | add) }' \
+          jq -s '{ version: .[0].version, releasedAt: .[0].releasedAt, piVersion: .[0].piVersion, piAssets: .[0].piAssets, assets: (map(.assets) | add) }' \
             manifest-*.json > manifest.json
           rm -f manifest-*.json
           echo "[merge] 合并后的 manifest.json："
           cat manifest.json
+
+      - name: Verify pi distribution anchors
+        shell: bash
+        run: |
+          set -euo pipefail
+          # pi 分发锚定（B-PD6）：manifest 的 piVersion/piAssets 是升级时把 pi 版本
+          # 与发行物绑定的发布依据。依据缺失 = 锚定链整条落空（不是「无锚可验」），
+          # 所以这里显式红灯，不静默当空继续。
+          node -e '
+            const fs = require("fs")
+            const manifest = JSON.parse(fs.readFileSync("release-artifacts/manifest.json", "utf8"))
+            const pinned = require("./node_modules/@earendil-works/pi-coding-agent/package.json").version
+            if (manifest.piVersion === undefined || manifest.piAssets === undefined) {
+              console.error("::error::manifest 缺 piVersion/piAssets —— build.yml 的 --pi-assets 未生效，pi 分发锚定无法成立")
+              process.exit(1)
+            }
+            if (manifest.piVersion !== pinned) {
+              console.error(`::error::manifest piVersion=${manifest.piVersion} 与本仓 pin ${pinned} 不一致`)
+              process.exit(1)
+            }
+            const entries = Object.entries(manifest.piAssets)
+            if (entries.length === 0) { console.error("::error::piAssets 为空"); process.exit(1) }
+            for (const [key, asset] of entries) {
+              if (typeof asset?.integrity !== "string" || !asset.integrity.startsWith("sha512-")) {
+                console.error(`::error::piAssets[${key}] integrity 不是 sha512 SRI`)
+                process.exit(1)
+              }
+            }
+            console.log(`pi-anchor-present=${entries.length}`)
+          '
+
+      - name: Verify and write compat manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./apps/electron/package.json').version")
+          # manifest 子命令内置逐 entry 的 pi 资产锚定复验（registry integrity 比对），
+          # 不匹配即 exit 1，registry 不可达即 exit 3——锚定失败不落 compat。
+          node scripts/compat/judge.mjs manifest \
+            --manifest release-artifacts/manifest.json \
+            --to "v${VERSION}" \
+            --pi-registry https://registry.npmmirror.com \
+            --json
 
       - name: Read version
         id: changelog

@@ -101,10 +101,10 @@ describe('constants 延迟求值（module-eager-binding 回归守护）', () => 
   it('源码守护：constants.ts 不得出现模块级路径常量（防回潮）', () => {
     const src = readFileSync(CONSTANTS_SRC, 'utf-8')
     expect(src).not.toMatch(
-      /export const (UPDATE_DIR|UPDATE_RESULT_FILE|PENDING_UPDATE_FILE|PRELOADED_UPDATE_FILE|UPDATE_SETTINGS_FILE|UPDATER_SCRIPT_PATH|LINUX_UPDATER_SCRIPT_PATH|UPDATER_LOG_PATH|LINUX_UPDATER_LOG_PATH|WIN_UPDATER_SCRIPT_PATH|WIN_UPDATER_LOG_PATH|UPDATE_ERROR_LOG|UPDATER_PID_FILE)\b/,
+      /export const (UPDATE_DIR|UPDATE_RESULT_FILE|PENDING_UPDATE_FILE|PRELOADED_UPDATE_FILE|UPDATE_SETTINGS_FILE|UPDATER_SCRIPT_PATH|LINUX_UPDATER_SCRIPT_PATH|UPDATER_LOG_PATH|LINUX_UPDATER_LOG_PATH|WIN_UPDATER_SCRIPT_PATH|WIN_UPDATER_LOG_PATH|UPDATE_ERROR_LOG|UPDATER_PID_FILE|HOLDER_FERRY_ACK_FIFO_PATH)\b/,
     )
     // 派生结构必须经 getUpdateDir（而非各自独立 join(getDataDir(), 'update') 双写）：
-    // 12 = 13 个路径函数中除 getUpdateDir 自身（经 getDataDir）外的全部派生函数
-    expect(src.match(/path\.join\(getUpdateDir\(\),/g)).toHaveLength(12)
+    // 13 = 14 个路径函数中除 getUpdateDir 自身（经 getDataDir）外的全部派生函数
+    expect(src.match(/path\.join\(getUpdateDir\(\),/g)).toHaveLength(13)
   })
 })

@@ -24,6 +24,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CompatContractViolation } from "@zhushanwen/extension-protocol";
 import { killProcessTree } from "@zhushanwen/extension-protocol/background-task";
 import {
 	_resetDeliveryPortForTest,
@@ -642,6 +643,13 @@ describe("notification details (D1 schema + deliveryId append; business fields b
 
 	it("durationMs 缺省归 0：必需字段恒为 number（消费侧解析器才不判 null）", () => {
 		expect(buildNotifyDetails(finalizedTask({ durationMs: undefined })).durationMs).toBe(0);
+	});
+
+	// C-ext-33 产出点断言接线锁：buildNotifyDetails 是三路（port 主投 / 直发兜底 /
+	// 对账补投）共用的 details 唯一构造单点，断言在函数体内——载荷漂移（如 taskId 空
+	// 串违反 minLength:1）必须在此显式失败，而不是静默写 transcript。
+	it("C-ext-33 fail-fast: details 载荷漂移（taskId 违反 producerSchema）即 throw CompatContractViolation", () => {
+		expect(() => buildNotifyDetails(finalizedTask({ taskId: "" }))).toThrow(CompatContractViolation);
 	});
 });
 

@@ -1,0 +1,133 @@
+name: Platform Capability Probe
+
+# 跨平台 OS 机制探针（independent-update 能力表 keepsPiAlive / piOutsideBundle 的运行层
+# 证据采集）。手动触发；三平台 job 与 build.yml 构建矩阵同 runner 镜像（pi 二进制本来就在
+# 这些 runner 上 staged，同环境同置信度）。
+#
+# 探针脚本零依赖（node: 内置 only），不跑 pnpm install——checkout + node 即可跑。
+# 纪律：runner 上严禁触碰真实 ~/.taiji —— 探针全部临时文件 mkdtemp 自建自删
+# （scripts/probe-platform/lib.mjs 纪律段）。
+# SKIP 语义：环境不可用（缺 FUSE / 缺 NSIS / 下载失败 / 错平台）的 CHECK 输出
+# [SKIP: reason] 并独立计数，退出码 0 = 无 failed；failed > 0 时 job 红。
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Platforms to probe: mac / linux / win / all'
+        required: false
+        default: 'all'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-platform
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: probe (macos)
+    # contains 是子串匹配：mac 也命中 macos 写法
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'mac') }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run darwin probe
+        run: |
+          set -o pipefail
+          node scripts/probe-platform/darwin.mjs | tee probe-tap.txt
+      - name: Upload TAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-tap-macos
+          path: probe-tap.txt
+          retention-days: 7
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## macOS probe result"
+            echo '```'
+            grep -E '^(ok|not ok|TAP suite|# )' probe-tap.txt || echo '(no TAP output captured)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: probe (linux)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install AppImage runtime dependency
+        run: sudo apt-get update && sudo apt-get install -y libfuse2
+      - name: Run linux probe
+        run: |
+          set -o pipefail
+          node scripts/probe-platform/linux.mjs | tee probe-tap.txt
+      - name: Upload TAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-tap-linux
+          path: probe-tap.txt
+          retention-days: 7
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Linux probe result"
+            echo '```'
+            grep -E '^(ok|not ok|TAP suite|# )' probe-tap.txt || echo '(no TAP output captured)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: probe (windows)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'win') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run windows probe
+        run: |
+          set -o pipefail
+          node scripts/probe-platform/windows.mjs | tee probe-tap.txt
+      - name: Upload TAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-tap-windows
+          path: probe-tap.txt
+          retention-days: 7
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Windows probe result"
+            echo '```'
+            grep -E '^(ok|not ok|TAP suite|# )' probe-tap.txt || echo '(no TAP output captured)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

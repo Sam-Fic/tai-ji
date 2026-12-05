@@ -88,6 +88,7 @@
   "tests": [
     "packages/core/src/domain/chat/**",
     "packages/core/src/domain/session/**",
+    "packages/shared/src/__tests__/contract-consumers.test.ts",
     "packages/renderer/src/__tests__/chat-panel-bundle.test.ts",
     "packages/renderer/src/__tests__/chat-store-reset.test.ts",
     "packages/renderer/src/__tests__/components/MessageStream-truncated-bar.test.ts",

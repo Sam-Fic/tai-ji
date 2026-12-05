@@ -79,14 +79,15 @@
     },
     {
       "id": "C-pi-04",
-      "summary": "pi 严格打包内置（Bun 编译二进制），无系统回退，缺失/启动失败即 fatal error",
+      "summary": "pi 供给形态 = 平台包分发 + 数据目录 runtime-cache 单源（bundle 零 pi 目录），packaged 查找链 runtime-cache → PATH 仅显式降级、双缺显式报错；pi 版本锚定应用、升级随应用走——分发与查找链实施细节登记 C-proc-32",
       "scope": [
         "apps/electron/**",
         "packages/runtime/src/**"
       ],
       "authority": [
         "adr/decisions.md#ADR-0005",
-        "adr/decisions.md#ADR-0006"
+        "adr/decisions.md#ADR-0006",
+        "adr/decisions.md#ADR-0203"
       ],
       "dimensions": [
         "electron-build"
@@ -94,7 +95,7 @@
       "enforcement": [
         {
           "type": "machine",
-          "hook": "prepare-pi-resources.sh"
+          "hook": "scripts/compat/probe/pi-dist-lookup.mjs"
         },
         {
           "type": "review",
@@ -3559,6 +3560,103 @@
         {
           "type": "review",
           "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-ext-33",
+      "summary": "custom 负载产出点单一入口：pi extension 写入 session 的 custom entry details/data 必须经 @zhushanwen/extension-protocol 的 assertDetails（delivery-port.deliver 单一入口包装 + notifier/直发兜底单独断言），禁止绕过契约 schema 直写；违反即 COMPAT_PRODUCER_SCHEMA_VIOLATION fail-fast，不写 session、不降级。新增 customType 必须先登记 CONTRACTS（contracts-index-sync 扫描 unsynced=0）",
+      "scope": [
+        "extensions/**",
+        "packages/extension-protocol/src/contracts/**"
+      ],
+      "authority": [
+        "../AGENTS.md",
+        "independent-update/api.md#契约-schema-约定",
+        "adr/decisions.md#ADR-0203"
+      ],
+      "dimensions": [
+        "extension-api",
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "scripts/compat/probe/producer-assert.mjs"
+        },
+        {
+          "type": "machine",
+          "hook": "scripts/compat/probe/contracts-index-sync.mjs"
+        },
+        {
+          "type": "review",
+          "agent": "review-extension-api"
+        }
+      ]
+    },
+    {
+      "id": "C-proc-33",
+      "summary": "holder 执行层边界：holder 进程不解析 pi 协议（LF 分帧透传原字节）、不写任何 process.platform 分叉（只消费 ProcessTreeOps/IpcEndpoint 端口）、生死判定只用 stdin EOF / socket close / pi exit 事件（禁 setTimeout/setInterval/Date.now 参与判死或自动恢复）；main 专属控制（enter-ferry）只走 stdin 管道，socket 收到即 HOLDER_UNKNOWN_FRAME",
+      "scope": [
+        "apps/electron/main/holder/**",
+        "packages/runtime/src/infra/pi/holder-socket.ts",
+        "packages/runtime/src/infra/pi/holder-process.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts"
+      ],
+      "authority": [
+        "../AGENTS.md",
+        "independent-update/api.md#holder-协议-执行层-e1-实现归-holder-枝",
+        "adr/decisions.md#ADR-0203"
+      ],
+      "dimensions": [
+        "arch-boundary",
+        "business-logic"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "scripts/compat/probe/static-scan.mjs"
+        },
+        {
+          "type": "machine",
+          "hook": ".githooks/check_platform_divergences.py"
+        },
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-proc-32",
+      "summary": "pi 运行文件只在数据目录 runtime-cache：electron-builder extraResources 禁止携带 resources/pi（打包产物零 pi 目录）；find-pi-executable packaged 链 = runtime-cache/pi-<版本>/ → PATH，两处都缺时显式报错同时提及两者；平台分发经 @zhushanwen/pi-binary-<platform>-<arch>，integrity 以 registry dist.integrity 校验，失败显式上报不自动重试/不自动切源",
+      "scope": [
+        "apps/electron/electron-builder.yml",
+        "apps/electron/main/update/**",
+        "packages/runtime/src/infra/pi/find-pi-executable.ts",
+        "scripts/pi-dist/**"
+      ],
+      "authority": [
+        "../AGENTS.md",
+        "independent-update/api.md#pi-分发协议",
+        "adr/decisions.md#ADR-0203"
+      ],
+      "dimensions": [
+        "electron-build",
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "scripts/compat/probe/pi-dist-lookup.mjs"
+        },
+        {
+          "type": "machine",
+          "hook": "scripts/preflight-check.sh"
+        },
+        {
+          "type": "review",
+          "agent": "review-electron-build"
         }
       ]
     }

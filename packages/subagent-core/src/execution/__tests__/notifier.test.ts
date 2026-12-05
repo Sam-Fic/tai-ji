@@ -26,6 +26,7 @@
 //   contents 捕获极简版，改名 makeContentProbePort 消歧（本文件富版保留原名）。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CompatContractViolation } from "@zhushanwen/extension-protocol";
 
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -871,5 +872,16 @@ describe("[§3.3.7①] 迁移期回落：轮收条缺席（无轮事实字段）
     notifier.notify(roundRecord({ result: "legacy reply" }));
     expect(fake.contents[0]).toContain("completed. Reply:\nlegacy reply");
     notifier.dispose();
+  });
+});
+
+describe("notifier producer contract", () => {
+  it("asserts the final payload before direct-send fallback", () => {
+    resetNotifyDomainForTests();
+    const host = { ...makeHost(), sendMessage: vi.fn() };
+    const notifier = createNotifier(host);
+    const invalid = { id: "a", status: "paused", agent: "x", startedAt: 1 } as unknown as Parameters<typeof notifier.notify>[0];
+    expect(() => notifier.notify(invalid)).toThrowError(CompatContractViolation);
+    expect(host.sendMessage).not.toHaveBeenCalled();
   });
 });

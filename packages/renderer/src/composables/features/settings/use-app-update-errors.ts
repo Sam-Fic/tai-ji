@@ -3,6 +3,7 @@
  *
  * 消费方：
  * - resolveErrorSuggestion → useAppUpdate.ts 的 subscribeProgress（onUpdateError SSOT 分支）
+ * - resolveErrorMessage → useAppUpdate.ts 的 subscribeProgress（onUpdateError SSOT 分支）
  * - resolveFailedToastKey → use-app-update-launch.ts 的 checkLaunchResult（启动失败 toast）
  *
  * 依赖：@/i18n 的 module-level t（非 setup 同步上下文用不了 useI18n()，
@@ -15,6 +16,22 @@ const t = i18n.global.t
 
 /** 不支持当前平台的错误码（main 侧 platform-updater 抛出，preload 透传） */
 export const UNSUPPORTED_ERROR_CODE = 'UPDATE_UNSUPPORTED_PLATFORM'
+
+/**
+ * 升级渡口拒绝错误码前缀（main 侧 HolderSupervisor.notifyRejected 推送；后缀 reason
+ * 值域 = FerryRejectionReason 协议枚举 + 'no-update-credential'，统一一条文案不细分）。
+ */
+const FERRY_REJECTED_PREFIX = 'COMPAT_FERRY_REJECTED:'
+
+/**
+ * 错误 payload → 用户可见文案。errorCode 命中 renderer 映射（渡口拒绝）时以 i18n 文案
+ * 替代 main 下发 message——main 进程不持 UI 文案（design.md 双语承诺，en-US 用户不得
+ * 收到固定中文）；未命中映射的 payload 透传 message（既有行为，网络类错误等）。
+ */
+export function resolveErrorMessage(payload: UpdateErrorPayload): string {
+  if (payload.errorCode?.startsWith(FERRY_REJECTED_PREFIX)) return t('sidebar.update.upgradeFerryRejected')
+  return payload.message
+}
 
 /**
  * 升级失败原因码 → i18n key 后缀（A-D1，G3：失败 toast 带具体原因+恢复指引）。
