@@ -936,7 +936,9 @@ interface PendingBaseline {
   activeIds: Set<string>;
   /** 注册条目 id → type 原样（protocol 首见规则单点；归一化归 pending 消费方）。 */
   registerTypes: Map<string, string>;
-  /** 已注销集（unregister entry id 全局抵消）。 */
+  /** 已注销集（含任一次 unregister；对未申报 reviveEpoch 的登记全局抵消、对申报
+   *  条目按世代上界判定——见 protocol applyPendingDiff）。第四态判据必须叠加
+   *  activeIds（活跃集），见 collectArm 分支序。 */
   unregisteredIds: Set<string>;
   /** 注销条目 id → status（写侧经 mapReasonToStatus 已映射落盘；畸形不收）。 */
   unregisterStatus: Map<string, MappedPendingStatus>;

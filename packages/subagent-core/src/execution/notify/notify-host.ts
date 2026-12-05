@@ -78,14 +78,23 @@ export interface NotifyHost {
   notifyClosed(record: ExecutionRecord, emptyBody?: boolean): void;
   /**
    * pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。
-   *
-   * [复活登记] `revived` = true 申报「该 id 的这一世是复活登记（终态翻活续跑）」——
-   * 落盘带 reviveEpoch，差集按世代抵消判定，早世代注销不再永久抵消本世（否则
-   * 运行中实体在 pending 差集里结构性缺席，goal 防线据此放行 continuation）。
-   * 首次登记（新建 record / 新 run）不传。语义与本仓库「复活原语」一一对应：
-   * coldLookupForAction / reviveWorkflowMemberRecord / resurrectClosed 之后的登记。
+   * 只覆盖「id 首次出生」的登记（新建 record / 新 run）。
    */
-  emitPendingRegister(id: string, name?: string, collectRootId?: string, revived?: boolean): void;
+  emitPendingRegister(id: string, name?: string, collectRootId?: string): void;
+  /**
+   * [复活登记] 终态翻活续跑的 pending:register 补发（reviveEpoch 申报）——revive 是
+   * 「同一 id 重新进入运行态」，差集按世代抵消判定，早世代注销不再永久抵消本世
+   * （否则运行中实体在 pending 差集里结构性缺席，goal 防线据此放行 continuation）。
+   *
+   * 载荷装配单点（collectRootId = record.parentRunId 的归并约定只在此一处）。
+   * 发射缝与配对注销（判据 = 「确定会跑」的写点）：
+   *   - chat 域 markRoundStarted（RecordStore 注入位）——轮终 markRoundIdle 注销配对；
+   *   - workflow 成员复用 tryReviveWorkflowMember——成员终局注销配对；
+   *   - run resume（resume-run）——run 终局注销配对。
+   * close / model-switch 对归档 record 的冷查（markResurrected）**不发**——不跑轮、
+   * 无配对注销，发了就是永久活跃幻影（goal 永久 defer）。
+   */
+  emitPendingReviveRegister(record: ExecutionRecord): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
   /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
@@ -120,7 +129,6 @@ function emitPendingRegister(
   id: string,
   name?: string,
   collectRootId?: string,
-  revived?: boolean,
 ): void {
   bestEffortPiCall(pi, "pending:register emit", (active) => {
     active.events.emit("pending:register", {
@@ -128,8 +136,21 @@ function emitPendingRegister(
       type: "subagent",
       name: name ? displayAgentName(name) : id,
       ...(collectRootId !== undefined ? { collectRootId } : {}),
-      // 复活登记申报（见接口注释；缺省省略键——首登形态载荷逐字不变）
-      ...(revived === true ? { reviveEpoch: true } : {}),
+    });
+  });
+}
+
+/** 复活登记载荷装配单点（语义见接口 emitPendingReviveRegister）——单条事件承载
+ *  reviveEpoch 申报（申报必须在登记事件自身上，差集世代判据按「该 id 第 n 条
+ *  register」计数，拆两条会被 listener 的重复注册门吞掉）。 */
+function emitPendingReviveRegister(pi: PiLike | null, record: ExecutionRecord): void {
+  bestEffortPiCall(pi, "pending:revive-register emit", (active) => {
+    active.events.emit("pending:register", {
+      id: record.id,
+      type: "subagent",
+      name: displayAgentName(record.agent),
+      ...(record.parentRunId !== undefined ? { collectRootId: record.parentRunId } : {}),
+      reviveEpoch: true,
     });
   });
 }
@@ -340,8 +361,12 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       notifier.notify(notify);
     },
 
-    emitPendingRegister(id: string, name?: string, collectRootId?: string, revived?: boolean): void {
-      emitPendingRegister(deps.getPi(), id, name, collectRootId, revived);
+    emitPendingRegister(id: string, name?: string, collectRootId?: string): void {
+      emitPendingRegister(deps.getPi(), id, name, collectRootId);
+    },
+
+    emitPendingReviveRegister(record: ExecutionRecord): void {
+      emitPendingReviveRegister(deps.getPi(), record);
     },
 
     emitPendingUnregister(id: string, reason: string): void {

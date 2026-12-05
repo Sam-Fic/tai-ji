@@ -423,6 +423,18 @@ describe("pendingNotificationsExtension factory", () => {
 			expect("reviveEpoch" in registerCalls[0][1]).toBe(false);
 		});
 
+		it("id 仍活跃时的复活申报被丢弃（同世重复广播——合法复活前必然已注销）", async () => {
+			fireSessionStart(setup);
+			setup.handlers.pendingRegister!({ id: "sa-4", type: "subagent", name: "worker" });
+			// 无注销：id 仍活跃 → 复活申报是冗余广播，丢弃（防世代无界膨胀）
+
+			setup.handlers.pendingRegister!({ id: "sa-4", type: "subagent", name: "worker", reviveEpoch: true });
+
+			const registerCalls = setup.appendEntryMock.mock.calls.filter((c) => c[0] === "pending:register");
+			expect(registerCalls).toHaveLength(1);
+			expect(await getCount(setup)).toBe(1);
+		});
+
 		it("复活世收尾注销 → 差集归零（注销落盘形态不携带世代申报）", async () => {
 			fireSessionStart(setup);
 			setup.handlers.pendingRegister!({ id: "sa-3", type: "subagent", name: "worker" });

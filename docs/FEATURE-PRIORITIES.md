@@ -127,7 +127,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | provider-live-sync | universal | **P0** | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；目录投喂（catalog overlay）同挂于此包——投喂的 overlay-only 模型对新会话不可见（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁） |
 | provider-aggregation（@zhushanwen/pi-provider-aggregation） | universal | P1 | 模型路由扩展（tier=feature 可禁用，opt-in 不强拉全体装载）。挂掉/禁用后果：未配置路由的用户零影响；运行中已绑定会话不受影响；重开会话按 resume 回落物理模型正常出话——路由自动切换能力失效、已绑定用户需手动换模型（降手动可恢复，故障契约按 P0 fail-fast 执行，ADR-0192）。§2「模型路由」功能行按最高级用例判 P0（被绑定后路由故障直接影响模型控制主链）；本包行按挂掉后果判 P1（主链完整、路由能力失效） |
 | system-prompt | taiji | P1 | 挂了 agent 裸人格、所有会话质量崩 |
-| pending-notifications | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付） |
+| pending-notifications | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |
 | plan | universal | P2 | 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择（2026-09-24 状态机显式化后行为描述核对：挂掉后果不变，P 级语义不变） |
 | session-reader | universal | P2 | 通知链依赖（2026-09-21 起覆盖 zcode 引擎 subagent 回读；挂掉后果不变，zcode 引擎自身 P2 封顶） |
 | smart-context | universal | P2 | 压缩生成接管 + 后台化（ADR-0182）。挂掉后果：压缩退回 pi 原生同步行为——阻塞对话但功能不丢（接管失效时 pi 内置自动压缩兜底） |

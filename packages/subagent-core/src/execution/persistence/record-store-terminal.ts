@@ -69,13 +69,6 @@ export interface TerminalCtx {
    * undefined = 水合 no-op，与纯内存测试形态对齐）。
    */
   foldOf: (id: string) => RecordEventFoldState | undefined;
-  /**
-   * [复活登记] 终态翻活续跑的 pending:register 补发（revived 申报）——revive 是
-   * 「同一 id 重新进入运行态」，差集必须重新计入它（否则 goal 的 agent_end 防线读到
-   * 空差集，放行 continuation）。注入位与 pendingUnregister 同源（RecordStore 单点
-   * 装配，SubagentService 构造点 setPendingReviveRegister）。
-   */
-  emitPendingReviveRegister: (record: ExecutionRecord) => void;
   notifyChange: () => void;
 }
 
@@ -245,9 +238,12 @@ export function markResurrectedImpl(record: ExecutionRecord, wasClosed: boolean,
   }
   resurrectClosed(record);
   ctx.register(record);
-  // [复活登记] 冷查复活（message 冷续聊 / workflow 成员重建）的 pending 重新登记：
-  // 翻活 = 该 id 重新进入运行态，差集须重新计入（走 reviveEpoch 世代抵消）。
-  ctx.emitPendingReviveRegister(record);
+  // [复活登记 · 设计注] markResurrected 是一切冷查动作（message / close / setModel）
+  // 共用的原语，**不在**这里发复活登记——close 与 model switch 对归档 record 的冷查
+  // 不跑任何轮，没有配对注销，在此发射会留下永久活跃 pending（goal 永久 defer 的
+  // 镜像卡死）。复活登记的发射缝 = 「确定会跑轮」的写点：chat 域 markRoundStarted
+  // （轮终注销配对）/ workflow 成员复用（tryReviveWorkflowMember，成员终局注销配对）
+  // / run resume（resume-run，run 终局注销配对）。
 }
 
 /**

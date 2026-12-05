@@ -238,10 +238,14 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 
 		// 重复注册忽略（U6）：entries 已有该 id 的 register entry（无论注销与否）即
 		// 跳过——写侧判断与落盘同源（同一份 entries），无第二份状态可分歧。
-		// 复活申报例外：带 reviveEpoch 的条目就是要写第二条 register（世代推进），
-		// 落盘后差集由世代抵消判据接住；这里只拦「同世代重复」——同一 id 已有一条
-		// 活跃 register 且本条也申报复活时，仍放行（复活登记是该 id 的第二世，不是
-		// 重复广播；重复广播不会申报 reviveEpoch）。
+		// 复活申报例外（reviveEpoch）：终态翻活续跑的同一 id 第二世，必须落盘否则
+		// 差集漏计运行中实体（2026-12 事故根因）。守卫 = id 仍活跃时申报视为同世
+		// 重复广播丢弃——合法复活前必然已注销（未注销 = 差集本就计它，再登记只会
+		// 让世代无界膨胀）；放行守卫通过者，世代抵消判据在差集本体接住。
+		if (parsed.reviveEpoch && isPendingActive(currentEntries(), parsed.id)) {
+			debugLog("debug", "listener: pending:register ignored (revival declared but id already active)", { id: parsed.id });
+			return;
+		}
 		if (!parsed.reviveEpoch && hasPendingId(currentEntries(), parsed.id)) {
 			debugLog("debug", "listener: pending:register ignored (duplicate)", { id: parsed.id });
 			return;
@@ -594,7 +598,17 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
 			? { collectRootId: d.collectRootId }
 			: {}),
-		...(d.reviveEpoch === true ? { reviveEpoch: true as const } : {}),
+		...(d.reviveEpoch === true
+			? { reviveEpoch: true as const }
+			// [C-proc-21 留痕] 申报面畸形值（非布尔 true）按未申报落盘 = 全局抵消语义
+			// ——事故级静默退化必须留痕（对照 unregister reason 畸形的 warn 先例）。
+			// 本函数是模块级 helper（debugLog 在工厂闭包内），留痕走共享 logger。
+			: d.reviveEpoch !== undefined
+				? (logger.warn(
+						"[pending-notifications] reviveEpoch malformed (non-true) → treated as undeclared",
+						{ detail: { id: d.id, value: d.reviveEpoch } },
+					), {})
+				: {}),
 	};
 }
 

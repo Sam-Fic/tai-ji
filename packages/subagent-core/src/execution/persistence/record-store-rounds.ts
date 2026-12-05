@@ -97,6 +97,13 @@ export interface RoundsCtx {
   writeDerivedManifest: (record: ExecutionRecord) => void;
   /** pending-notifications 轮终注销（发射点②；未注入时容器侧 no-op）。 */
   emitPendingUnregister: (id: string, status: string) => void;
+  /**
+   * [复活登记] 轮始 pending:register 补发（reviveEpoch 申报；未注入时容器侧 no-op）。
+   * 与 emitPendingUnregister 同点成对——轮始在册、轮终注销，复活续跑期间差集恒计入
+   * 该 record（goal 防线判据）。首世登记已被 createRecordForMode 发射，listener 侧
+   * 对「id 仍活跃」的复活申报去重（同世重复广播），故首轮不产生第二条 entry。
+   */
+  emitPendingReviveRegister: (record: ExecutionRecord) => void;
   reportRecordTransition: (record: ExecutionRecord) => void;
   /**
    * [W1 / D3 表行 3/4] record 事件追加注入位（markRoundStarted 的
@@ -214,6 +221,10 @@ export function markRoundStartedImpl(id: string, ctx: RoundsCtx): boolean {
   // manifest 快照通道会漏判续轮在途形态）。写的是派生视图（缓存性质，幂等无害，
   // 同⑫口径）。轮终写点（markRoundIdle）刷 idle 与本写点成对。
   ctx.writeDerivedManifest(rec);
+  // [复活登记] 轮始补发（reviveEpoch 申报）——续轮 / revive 轮 / reopen 后首轮都在
+  // 此进入「轮在飞」态，与簿记⑧的轮终注销成对。listener 侧对「id 仍活跃」的复活
+  // 申报去重（同世重复广播），首轮不产生第二条 entry。
+  ctx.emitPendingReviveRegister(rec);
   ctx.reportRecordTransition(rec);
   ctx.notifyChange();
   return true;

@@ -25,12 +25,13 @@
  * 判据形状（为什么不是「后登记优先」）：同 id 的 register 与 unregister 是两条
  * **无因果链**的 entry（登记在 register listener、注销在轮终 / 终态化 / 对账 sweep，
  * 各自 appendEntry，时序不可保证）。按盘上顺序仲裁会误复活「先注销后登记」的正常
- * 收尾残留。故判据 = **申报人在申报时点自述的世代**：
- *  - 注销方申报时，记「该 id 此刻在册的世代数」为它的抵消上界（它只覆盖已知世代）；
- *  - 登记方申报时，其世代 = 该 id 此前全部申报世代的计数。
+ * 收尾残留。故判据 = **世号计数**（「第几次登记」是可数事实，申报只表达「本条是
+ * 复活登记」）：
+ *  - 登记条目的世号 = 该 id 第 n 条 register（与申报无关，见 absorbRegisterEntry）；
+ *  - 注销的抵消上界 = 它落盘时点该 id 已在册的世数（位置计数事实，注销方无需申报）。
  * 真复活形态天生满足「注销上界 < 登记世号」（注销落盘时这一世尚未登记，故未覆盖）；
  * 「登记后注销」的正常收尾形态，上界 ≥ 世号 → 抵消成立。判据两端都不需要读对方的
- * 盘上位置、也不依赖谁先写——注销方无需申报任何东西（上界是其落盘时点的可数事实）。
+ * 盘上位置、也不依赖谁先写。
  *
  * 零 node 依赖（纯算法），进 index 桶出口。
  */
@@ -50,7 +51,7 @@ export interface CollectPendingIdsOptions {
 /** scanPendingEntries 的结果：register 原始 data 列表 + 已注销 id 集 + collect 字段映射视图。 */
 export interface PendingEntriesScan {
   /**
-   * register 原始 data 流水。epoch = 本条登记的世代序号（同一 id 的第 n 条申报
+   * register 原始 data 流水。epoch = 本条登记的世号（同一 id 的第 n 条
    * reviveEpoch 的条目取 n，普通条目取当时计数）——差集本体据此逐条判「它是否已被
    * 某个注销覆盖」，不能只看该 id 的最终世代（早世代的注销仍应抵消早世代登记）。
    */
@@ -110,8 +111,8 @@ export function scanPendingEntries(entries: readonly unknown[]): PendingEntriesS
     unregisterSettlements: new Map(),
   }
   const seenRegisterIds = new Set<string>()
-  // 世代计数需按盘上顺序累计（「申报时点此前已申报了多少次」是相对量），故扫描本体
-  // 保留对 scan.*Epochs 的读写，不复用首见集合。
+  // 世号按盘上顺序累计（「第 n 条登记」是顺序量），故扫描本体保留对 scan.*Epochs
+  // 的读写，不复用首见集合。
   for (const raw of entries) {
     if (!raw || typeof raw !== 'object') continue
     const entry = raw as { customType?: unknown; data?: unknown }
@@ -150,9 +151,10 @@ function absorbRegisterEntry(
 
 /** unregister 条目处置：抵消集 / 抵消世代上界 / status 视图 / 结清视图（字段视图跳过空串 id；status 仅收词表成员不虚构终态；结清视图读 reason 事实——§3.3.6 权威通道不经 status 旧映射档，词表外 reason 解析为 unknown 照常入视图 fail-visible，非 string reason 是畸形 data 不入视图不抹除前值）。
  *
- * 世代上界（reviveEpoch 申报档）：注销方自述「我抵消此刻在册的全部世代」——上界取
- * 该 id 此刻已申报的世代数。未申报（历史形态）记正无穷 = 全局抵消，语义与旧版逐字
- * 等价。同 id 多条注销取最大上界：收紧前一条会凭空复活已结清的旧世代（安全侧是放宽）。 */
+ * 世代上界 = 本条注销落盘时点该 id 已在册的世数（位置计数事实——注销方无需申报，
+ * 见 applyPendingDiff 判据）。未申报复活的登记条目仍按 unregisteredIds 全局抵消，
+ * 故本视图只对申报条目生效。同 id 多条注销取最大上界：收紧前一条会凭空复活已结清
+ * 的旧世（安全侧是放宽）。 */
 function absorbUnregisterEntry(scan: PendingEntriesScan, data: Record<string, unknown>): void {
   if (typeof data.id !== 'string') return
   scan.unregisteredIds.add(data.id)

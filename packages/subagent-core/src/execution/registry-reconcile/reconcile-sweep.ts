@@ -224,8 +224,6 @@ interface ActiveRegisterEntry {
 interface RegisterDataLike {
   id?: unknown;
   type?: unknown;
-  /** 复活登记申报（差集按世代抵消；本文件按盘上先后重放，见 collectActiveRegisterEntries 注）。 */
-  reviveEpoch?: unknown;
 }
 
 function isRegisterDataLike(v: unknown): v is RegisterDataLike {
@@ -237,10 +235,15 @@ function isRegisterDataLike(v: unknown): v is RegisterDataLike {
  * 保留）。文件不可读（首条 assistant 前未 flush / 被删）返回空集——sweep 空跑，
  * 下次触发点重试。坏行跳过（append 中途崩溃的截断行）。
  *
- * 复活登记（`reviveEpoch` 申报）与注销的抵消按盘上先后（= 世代）重放：replay 到
- * 复活条目即把该 id 重新放回差集（同一 id 的第二世），replay 到该世收尾的注销再摘掉。
- * 该文件只产「可能活跃」候选集，最终是否真活跃由 lookupRecordState 判据裁决——把
- * 可能世界放大到候选面是安全侧（判据不会把活跃 record 补注销，见头注保守性）。
+ * 候选集判据 = **recency**（register 放入 / unregister 摘除的盘上先后重放），与
+ * protocol 差集本体（世代上界判据，见 pending-entries.ts）**不是同一规则**：对
+ * 「注销后同 id 再来一条未申报 register」等形态，本文件判候选、protocol 判注销
+ * （protocol 差分穷举实证 sweep ⊇ protocol、窄方向 0 例——不会漏掉真活跃实体）。
+ * 方向安全性：本文件只产「可能活跃」候选集，最终是否真活跃由 lookupRecordState /
+ * findRunSettlementEvidence 判据裁决（判据不会把活跃 record 补注销，见头注保守性），
+ * 宽方向只多查/多补一条幂等注销。登记为显式偏差（impl-plan §5 同族先例），不在此
+ * 重复实现 protocol 的世代判据——本文件是低频全量扫描，若需逐字对齐应改为消费
+ * protocol 差集（结构性收敛另行裁决）。
  */
 export function collectActiveRegisterEntries(sessionFile: string): ActiveRegisterEntry[] {
   let content: string;
@@ -266,11 +269,7 @@ export function collectActiveRegisterEntries(sessionFile: string): ActiveRegiste
     const id = entry.data.id;
     if (typeof id !== "string") continue;
     if (entry.customType === "pending:register") {
-      const revived = entry.data.reviveEpoch === true;
-      // 复活登记（reviveEpoch 申报）重新计入；同一个 id 后续再被注销时（该世收尾）
-      // 由 unregister 分支把它摘掉——recency 语义与差集本体的世代抵消等价。
       registers.set(id, typeof entry.data.type === "string" ? entry.data.type : undefined);
-      if (revived) unregistered.delete(id);
     } else if (entry.customType === "pending:unregister") {
       unregistered.add(id);
       registers.delete(id);

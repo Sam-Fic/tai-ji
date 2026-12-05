@@ -594,13 +594,12 @@ export class ChatRounds {
       reviveClosedRecord: (rec) => {
         // D4 revive 宿主侧：register（跨重启重建后不在内存的形态）+ 迁移上报
         //（W16 类外状态写点同构——entry 落盘，live/reload 视图同步）。
+        // [复活登记] 不在此发射——续跑轮的复活登记由轮始写点（markRoundStarted 的
+        // emitPendingReviveRegister 注入位）统一承接：与轮终注销同点成对，且覆盖
+        // onMessage / drain / reopen 三入口；此处发射会对「消息打断在途轮（D2，
+        // 无翻边发生）」的续聊误发幻影登记。
         this.deps.getStore().register(rec);
         this.deps.getStore().reportRecordTransition(rec);
-        // [复活登记] message 续聊把 idle record 翻回 running = 重新进入运行态，
-        // pending 注册必须补发（reviveEpoch 申报——差集按世代抵消重新计入）。
-        // 缺此条即 2026-12 事故形态：续跑期间差集为空，goal 判定「无活跃任务」
-        // 放行 continuation，形成「有空闲就催、催了停不下来」的死循环。
-        this.deps.getNotifyHost().emitPendingRegister(rec.id, rec.agent, rec.parentRunId, true);
       },
       // [U4 / §3.2.3] reopen 降级原语接线：锚失效 → store.markReopened（同 id 带
       // 历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘）。
