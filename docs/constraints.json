@@ -79,14 +79,15 @@
     },
     {
       "id": "C-pi-04",
-      "summary": "pi 严格打包内置（Bun 编译二进制），无系统回退，缺失/启动失败即 fatal error",
+      "summary": "pi 供给形态 = 平台包分发 + 数据目录 runtime-cache 单源（bundle 零 pi 目录），packaged 查找链 runtime-cache → PATH 仅显式降级、双缺显式报错；pi 版本锚定应用、升级随应用走——分发与查找链实施细节登记 C-proc-32",
       "scope": [
         "apps/electron/**",
         "packages/runtime/src/**"
       ],
       "authority": [
         "adr/decisions.md#ADR-0005",
-        "adr/decisions.md#ADR-0006"
+        "adr/decisions.md#ADR-0006",
+        "adr/decisions.md#ADR-0201"
       ],
       "dimensions": [
         "electron-build"
@@ -94,7 +95,7 @@
       "enforcement": [
         {
           "type": "machine",
-          "hook": "prepare-pi-resources.sh"
+          "hook": "scripts/compat/probe/pi-dist-lookup.mjs"
         },
         {
           "type": "review",

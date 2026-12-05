@@ -7,8 +7,8 @@
 
 ## 进程与外部依赖
 
-### ADR-0005 / ADR-0006 pi 供给与打包形态（部分有效）
-pi 以独立可执行文件随应用打包（`Resources/pi/pi-<plat>-<arch>`，dev 由 `scripts/prepare-pi-resources.sh` 预置同源产物）。打包态严格 bundled-only：二进制缺失即 throw fatal（`packages/runtime/src/infra/pi/find-pi-executable.ts`），不回退系统 pi——版本一致性、升级随应用走。dev 态允许 PATH/nvm 兜底（仅开发便利）。登记 C-pi-04。
+### ADR-0005 / ADR-0006 pi 供给与版本锚定（部分有效）
+pi 不随应用打包（bundle 零 pi 目录）：经 `@zhushanwen/pi-binary-<platform>-<arch>` 平台包按需下载到 `<dataDir>/runtime-cache/pi-<version>/`，packaged 查找链 = runtime-cache → PATH（PATH 仅显式降级，两处都缺时显式报错；实装 `packages/runtime/src/infra/pi/find-pi-executable.ts`）。pi 版本锚定应用（PI_VERSION）、升级随应用走；pi 独立升级支与渡口语义见 ADR-0201。dev 态仍由 `scripts/prepare-pi-resources.sh` 预置 `apps/electron/resources/pi`，并允许 PATH/nvm 兜底（仅开发便利）。登记 C-pi-04；分发与查找链实施细节登记 C-proc-32。
 
 ### ADR-0009 数据目录与 pi 完全隔离
 应用数据目录 `~/.taiji/` 与 pi 原生目录 `~/.pi/agent/` 完全隔离，扩展/技能/配置互不污染；路径一律从 `packages/shared/src/paths.ts` 的 `getConfigDir()`/`getPiAgentDir()` 动态推导，禁止硬编码（pre-commit 检查）。登记 C-pi-06。
