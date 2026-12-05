@@ -213,7 +213,8 @@ const IN_PROGRESS_DERIVED: ReadonlySet<DerivedStatus> = new Set([
  * - dead 恒特判（进程态权威于对话派生，v1 SessionListItem 同语义，归「最近」组）；
  * - 未订阅（无消息历史，9 态判定输入不完备——v1 把 active 摘要误派生为 done 的缺陷
  *   core#1 的修复面）：先问待办覆盖（hasBlockingOverlay——与已订阅分支同一注入读口，
- *   待回答条与会话行 pill 同源同帧，§11.3），为真返 'waiting'；否则按
+ *   待回答条与会话行 pill 同源同帧，§11.3；permission 分量按 activeSessionId 推断归属，
+ *   推断形态裁决登记 docs/todo/mobile-permission-pending-attribution.md），为真返 'waiting'；否则按
  *   SessionSummary.status 二分，active → 'active'（进行中组）、
  *   error/stopped 原样、idle/done → 'done'（历史会话缺省显示，与 deriveStatus 未 hydrate
  *   兜底分支同映射）；

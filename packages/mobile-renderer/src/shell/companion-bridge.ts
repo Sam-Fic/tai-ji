@@ -541,7 +541,8 @@ export function usePendingTodoSummary(): ComputedRef<PendingTodoSummary> {
 // permission 源（§11.3 同源补全）：权限请求协议性无 sessionId（runtime permissionRequest
 // 广播 payload 无会话归属），待授权条只在当前打开的会话呈现——pill 归属取同一 activeSessionId，
 // 条与 pill 同读一个 reactive 布尔同帧翻转。显式取舍：后台会话的权限请求不在其行上显 waiting
-// （与条的行为一致；桌面同源 crossSession 分区对后台会话也显 waiting，归属语义差异已登记）。
+// （与条的行为一致；桌面同源 crossSession 分区对后台会话也显 waiting，归属语义差异登记见
+// docs/todo/mobile-permission-pending-attribution.md——推断形态已裁决接受 + 广播补 sessionId 后退出）。
 registerOverlayPendingReader((sid) => {
   const requests = formRequestsBySid.get(sid) ?? []
   if (requests.some((r) => r.form === true || r.planReview === true)) return true

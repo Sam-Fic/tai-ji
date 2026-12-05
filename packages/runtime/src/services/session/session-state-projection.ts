@@ -233,6 +233,7 @@ export class SessionStateProjection {
    * 后台落盘信号 tokensAfter 两路汇聚）；清除点 = pi 真值到达（fetch 挂钩 / fetchContext）+
    * onSessionDisposed。模型切换不清（token 估算不随窗口变；服务时窗口取自当次 pi 随附值）。
    */
+  // @data-owner #3（data-source-registry.md）：主表 #3「上下文用量」的 compaction 估算写点载体——估算登记/清除语义与登记表该行 2026-12-05 修订段同批维护（检查项 5 双向锁定）
   private readonly compactionContextEstimates = new Map<string, number>()
   /**
    * W2：按会话 id 的权威状态查询薄服务（session.getState 后端）。构造期固定（deps 全部

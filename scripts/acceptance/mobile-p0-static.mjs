@@ -20,7 +20,7 @@
  *   tool-detail-wiring          已实现（枝 3 diff-review-sheet，D1：detail 路由 + 变更集白名单）
  *   tool-output-readonly        已实现（枝 2 tool-detail-sheet，D2：只读与截断标注静态事实）
  *   sheets-readonly             已实现（枝 3 diff-review-sheet，R1：两 Sheet 零写 RPC + 降级链）
- *   pending-predicate-parity    已实现（枝 4 pending-entries，P1：待处理同源三断言）
+ *   pending-predicate-parity    已实现（枝 4 pending-entries，P1：待处理同源断言 + M3 permission 分量补面）
  *   sheet-manager-named-tests   已实现（枝 1 sheet-manager-typed，M2-2：裁决点用例名钉住）
  *   tool-detail-status-vocabulary 已实现（枝 2 tool-detail-sheet，D3-1：四状态词表）
  *   tool-detail-plain-render    已实现（枝 2 tool-detail-sheet，D3-2：纯文本渲染/谓词/零定时器）
@@ -65,6 +65,8 @@ const PATHS = {
   uiSrc: 'packages/ui/src',
   companionBridge: 'packages/mobile-renderer/src/shell/companion-bridge.ts',
   sessionsRuntime: 'packages/mobile-renderer/src/shell/sessions-runtime.ts',
+  pendingTodos: 'packages/mobile-renderer/src/features/pending-todos.ts',
+  chatScreen: 'packages/mobile-renderer/src/screens/ChatScreen.vue',
   formRequestChannel: 'packages/ui/src/extension-host/form-request-channel.ts',
 }
 
@@ -619,6 +621,10 @@ function assertSheetFooterAndLocales(sheetSrc) {
  *    注入口（待办读口）→ 'waiting'；
  * ③ overlay 读口 companion-bridge registerOverlayPendingReader 含 permission pending 源
  *    （permissionController.state.pending，归属活跃会话 activeSessionId）。
+ * ④ permission 分量三处一致（2026-12-05 must-fix M3 补面）：permissionPending=true 时
+ *    徽标 count=1（pending-todos 计数式）、行 pill waiting（③ 读口归属推断行，经 ② pill
+ *    派生同帧）、审批条可见（ChatScreen v-if 同布尔）。归属推断形态裁决登记
+ *    docs/todo/mobile-permission-pending-attribution.md。
  * 轻量形态替代的真机路径 = 条与 pill 同帧（T3 承接；permission 同帧由 T3b ②③ 承接）。
  */
 function checkPendingPredicateParity() {
@@ -651,6 +657,18 @@ function checkPendingPredicateParity() {
   const readerSrc = bridge.slice(readerIdx, readerIdx + 900)
   if (!readerSrc.includes('permissionController.state.pending') || !readerSrc.includes('activeSessionId')) {
     return { ok: false, reason: 'overlay 读口缺 permission pending 源或未归属 activeSessionId（条与 pill 同读口断裂）' }
+  }
+  // ④ permission 分量三处一致（M3 补面）：徽标 count=1 + 审批条可见 + pill 归属推断行
+  if (!readerSrc.includes('pending && sid === activeSessionId.value')) {
+    return { ok: false, reason: 'overlay 读口 permission 分量缺 activeSessionId 归属推断行（条与 pill 同布尔同帧断裂，登记 docs/todo/mobile-permission-pending-attribution.md）' }
+  }
+  const todos = readFileSync(resolve(REPO_ROOT, PATHS.pendingTodos), 'utf-8')
+  if (!todos.includes('permissionCount: input.permissionPending ? 1 : 0')) {
+    return { ok: false, reason: '徽标计数式缺 permissionCount: input.permissionPending ? 1 : 0（permissionPending=true → count=1 断裂）' }
+  }
+  const chat = readFileSync(resolve(REPO_ROOT, PATHS.chatScreen), 'utf-8')
+  if (!chat.includes('v-if="permissionPending"')) {
+    return { ok: false, reason: 'ChatScreen 审批条缺 v-if="permissionPending"（permissionPending=true 条可见断链）' }
   }
   return { ok: true }
 }
