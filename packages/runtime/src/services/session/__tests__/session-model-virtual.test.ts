@@ -76,6 +76,7 @@ function makeVirtualFixture(opts: VirtualFixtureOptions = {}) {
     // provider-instances K1：本文件只测聚合虚拟模型，实例分型恒否
     isProviderInstance: () => false,
     isRouteExtensionLoadable: () => opts.routeExtensionLoadable ?? true,
+    refreshModelSnapshot: vi.fn(async () => ({ kind: 'refreshed' as const })),
   })
   return { control, session, markDirty, client }
 }

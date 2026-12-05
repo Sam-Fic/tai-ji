@@ -689,7 +689,7 @@ describe('session_start 接线 —— 加载时对账 + 一次零网络本地刷
     const registerProvider = vi.fn<(provider: string, config: ProviderConfig) => void>()
     const refresh = vi.fn(async () => ({ aborted: false, errors: new Map() }))
     const on = vi.fn()
-    providerLiveSync({ on, appendEntry: vi.fn(), registerProvider } as unknown as ExtensionAPI)
+    providerLiveSync({ on, appendEntry: vi.fn(), registerProvider, registerCommand: vi.fn() } as unknown as ExtensionAPI)
     expect(registerProvider).not.toHaveBeenCalled() // 工厂期 R5：expired 不注入
     rewriteCatalogPinned(MTIME_T1)
 

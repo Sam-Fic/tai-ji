@@ -59,6 +59,7 @@
       "packages/runtime/src/services/session/session-list-query.ts",
       "packages/runtime/src/services/session/session-message-count.ts",
       "packages/runtime/src/services/session/session-model-control.ts",
+      "packages/runtime/src/services/session/model-snapshot-refresh.ts",
       "packages/runtime/src/services/session/session-model-guards.ts",
       "packages/runtime/src/services/session/session-records.ts",
       "packages/runtime/src/services/session/session-rename-fanout.ts",
@@ -182,7 +183,9 @@
     "packages/shared/src/__tests__/session-occupancy.test.ts",
     "packages/shared/src/__tests__/session-types.test.ts",
     "packages/shared/src/__tests__/session.test.ts",
-    "packages/ui/src/features/chat/**"
+    "packages/ui/src/features/chat/**",
+    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
+    "packages/runtime/src/services/session/__tests__/model-snapshot-refresh.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [

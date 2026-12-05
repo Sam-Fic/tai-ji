@@ -176,6 +176,23 @@ export function resolveWorkerCap({ headDone, unstartedAfter, cores, concurrency 
   return Math.max(2, Math.floor(cores / concurrency))
 }
 
+/** 快照 wallSeconds → median（旧形态直数透传，对象形态取 median 字段）。 */
+function snapshotWallMedian(wall) {
+  return typeof wall === 'object' && wall !== null ? wall.median : wall
+}
+
+/**
+ * 单个快照包条目 → { median, files }（纯函数面；非对象 entry 两个字段均 undefined）。
+ * 拆出本函数只为把 entry 合法性判定从 parseSnapshotWalls 摘走（metrics-gate 阈值 maxCyclomatic=15）。
+ */
+function snapshotEntryMetrics(entry) {
+  const isObject = entry !== null && typeof entry === 'object'
+  return {
+    median: isObject ? snapshotWallMedian(entry.wallSeconds) : undefined,
+    files: isObject ? entry.files : undefined,
+  }
+}
+
 /**
  * 增长快照文档 → { walls: 包墙钟 median 表, secondsPerFile: 汇总每文件秒数 }（纯函数面）。
  * secondsPerFile 是 LPT 成本的单位归一系数：快照未覆盖的包按它把文件数折算成秒，
@@ -189,9 +206,7 @@ export function parseSnapshotWalls(doc) {
   let wallSum = 0
   let fileSum = 0
   for (const [dir, entry] of Object.entries(doc?.packages ?? {})) {
-    const wall = entry && typeof entry === 'object' ? entry.wallSeconds : undefined
-    const median = typeof wall === 'object' && wall !== null ? wall.median : wall
-    const files = entry && typeof entry === 'object' ? entry.files : undefined
+    const { median, files } = snapshotEntryMetrics(entry)
     if (typeof median === 'number' && median > 0) walls[dir] = median
     if (typeof median === 'number' && median > 0 && typeof files === 'number' && files > 0) {
       wallSum += median
