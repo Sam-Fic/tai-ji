@@ -29,6 +29,6 @@ export function assertContractPayload(payload: { customType: string; details?: u
   // 无 details/data 的空载荷面没有业务对象可校验：① schema 无 required（如 scheduler
   // 派发）；② contract 显式登记 allowAbsentPayload（background-bash 收殓补投简报——
   // 收殓时点无时长/成败事实可报，不谎报裁决；登记处见 background-bash.ts）。
-  if (value === undefined && (contract.allowAbsentPayload === true || Object.keys((contract.producerSchema as { required?: Record<string, unknown> }).required ?? {}).length === 0)) return
+  if (value === undefined && (contract.allowAbsentPayload === true || ((contract.producerSchema as { required?: string[] }).required?.length ?? 0) === 0)) return
   assertDetails(contract.producerSchema, payload.customType, value)
 }
