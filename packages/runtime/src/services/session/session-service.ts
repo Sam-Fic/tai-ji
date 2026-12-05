@@ -1429,6 +1429,16 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.projection.applyContextUpdate(sessionId, inputTokens, totalTokens)
   }
 
+  /**
+   * 压缩事实点的上下文估算登记（语义与两个事实源见 session-state-projection
+   * .applyCompactionContextEstimate；组合根经 EventInterpreterOptions.onCompactionContextEstimate
+   * 注入消费）。压缩后无新 turn 窗口内 context.update 服务估算值而非无值占位帧
+   * （否则前端 composer 上下文用量「已用」显示 0）。
+   */
+  applyCompactionContextEstimate(sessionId: string, estimatedTokens: number): void {
+    this.projection.applyCompactionContextEstimate(sessionId, estimatedTokens)
+  }
+
   /** turn_end 单 turn 副作用（project sidecar 兜底；语义注释随实现迁 session-state-projection.ts）。 */
   handleTurnUsageSideEffects(sessionId: string): void {
     this.projection.handleTurnUsageSideEffects(sessionId)
@@ -1752,7 +1762,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 查询 pi 当前上下文占用（get_session_stats.contextUsage），返回 context.update payload。
    * 用于 session 恢复后拉取用量——pi 从历史估算，重启后旧 session 也能显示当前占用。
    * 复用 context.update 契约（inputTokens/contextLimit/usagePercent）。
-   * contextUsage.tokens=null（compaction 后未跑新 turn）或 session 未激活时返回 null。
+   * contextUsage.tokens=null（compaction 后未跑新 turn）时返回压缩估算合成 payload
+   * （有估算则推算值，无则 null）；session 未激活时抛。
    * usagePercent 可选（[RT-4#7] 无值纪律：pi percent=null 时字段缺省不折 0——「未知」
    * 与「真 0%」不可混淆；wire 契约 context.update 的 usagePercent 本就可选，字段缺失 = 无值）。
    * @throws session 未激活或 pi rpc 失败时抛（调用方 try-catch）
@@ -1769,8 +1780,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // 产生新 assistant usage 才能算出真实 context 占用）。
     // 此时不应 fallback 到 tokens.total——那是 session 全生命周期的 token 累加
     // （含 cacheRead），远大于当前 context 占用，会显示荒谬的百分比（如 compact 后 978%）。
-    // 正确行为：返回 null，前端不显示 ctx 用量，等用户发消息后 turn_end 刷成精确值。
+    // null 分支的兜底序：压缩估算（compaction 落盘现场的推算值，见 projection
+    // resolveFetchContextFallback）> null（前端显无值，等用户发消息后 turn_end 刷成精确值）。
     if (cu && cu.tokens != null) {
+      // pi 真值到达：压缩估算（若有）失效——服务序「pi 真值 > 压缩估算 > 无值」（估算语义
+      // 见 session-state-projection.compactionContextEstimates）。
+      this.projection.clearCompactionContextEstimate(sessionId)
       // W10：restore 拉取写点 = usage 失效源（session 激活后 context 权威值可能已变——markDirty
       // 防抖重新拉取 get_session_stats 快照刷新 usage 实例，快照是 inputTokens 唯一数据源）。
       // 旧外部 setter 缓存回写已删：switchModel → broadcastSessionState 读实例快照，
@@ -1782,7 +1797,10 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
         usagePercent: cu.percent != null ? Math.round(cu.percent) : undefined,
       }
     }
-    return null
+    // tokens=null（压缩后无新 turn）：压缩估算在场则合成推算 payload（「已用」显示压缩后
+    // 推算值而非无值——前端把无值渲染成 used=0）；无估算维持 null 语义。与广播路径的
+    // 估算帧同源同值（同一条估算事实，两路不各算各的，合成逻辑单点在 projection）。
+    return this.projection.resolveFetchContextFallback(sessionId, cu)
   }
 
   /**

@@ -132,6 +132,7 @@
     "packages/runtime/src/services/__tests__/startup-reattach.test.ts",
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
     "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
+    "packages/runtime/src/services/session/__tests__/compaction-context-estimate.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-hold-waiters-lifecycle.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
     "packages/runtime/src/services/session/__tests__/edit-resend-orchestrator.test.ts",

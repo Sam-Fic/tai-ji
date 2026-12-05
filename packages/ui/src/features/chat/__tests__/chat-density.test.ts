@@ -14,15 +14,16 @@
  *
  * 运行：cd packages/ui && npx vitest run src/features/chat/__tests__/chat-density.test.ts
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mount } from '@vue/test-utils'
-import { ChatView } from '@taiji/ui'
+import { ChatView, ChatViewDepsKey } from '@taiji/ui'
 import type { Message } from '@taiji/shared'
 import { mockChatProvide } from './helpers'
 import ThinkingRow from '../ThinkingRow.vue'
 import BlockScrollBox from '../BlockScrollBox.vue'
+import ChangeSetCard from '../ChangeSetCard.vue'
 
 const FIXTURE_DIR = join(__dirname, '__fixtures__')
 
@@ -142,4 +143,69 @@ describe('ChatView density（remote-use-mobile-v2 §6.2）', () => {
     expect(desktop.find('[data-testid="block-scroll-viewport"]').attributes('style')).toContain('var(--block-scroll-max-height)')
     expect(mobile.find('[data-testid="block-scroll-viewport"]').attributes('style')).toContain('var(--m-scroll-expand)')
   })
+})
+
+// ── ChangeSetCard 双密度（mobile-v3 P0 枝 3，R3-1「density」单测承载：G7 / G17）──────
+// 桌面分支字节不变由上方快照承载；本组锁双密度行为分流：桌面 = 初值收起 / 卡头 = 折叠
+// 开关（openDrawer 零调用）/ 无折叠 chevron；移动 = 初值展开 / 卡头 = 打开首文件 diff /
+// chevron 折叠且零 openDrawer、aria-label 随折叠态翻转（@click.stop 不冒泡）。
+
+describe('ChangeSetCard density（变更集卡双密度行为分流）', () => {
+  const fileChanges = [
+    { filePath: 'src/app.ts', status: 'modified' as const, addLines: 2, delLines: 1 },
+    { filePath: 'README.md', status: 'added' as const },
+  ]
+
+  function mountCard(density: 'desktop' | 'mobile') {
+    const openDrawer = vi.fn()
+    const wrapper = mount(ChangeSetCard, {
+      props: { fileChanges, sessionId: 's1' },
+      global: { provide: { [ChatViewDepsKey as symbol]: { openDrawer, ...(density === 'mobile' ? { density } : {}) } } },
+    })
+    return { wrapper, openDrawer }
+  }
+
+  it('density：桌面初值收起、卡头 = 折叠开关（openDrawer 零调用）、无 change-set-toggle 节点', async () => {
+    const { wrapper, openDrawer } = mountCard('desktop')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="change-set-toggle"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="change-set-header"]').trigger('click')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
+    expect(openDrawer).not.toHaveBeenCalled()
+    // 再点：折叠回去（开关语义）
+    await wrapper.find('[data-testid="change-set-header"]').trigger('click')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(false)
+    expect(openDrawer).not.toHaveBeenCalled()
+  })
+
+  it('density：移动初值展开、卡头点击打开首文件 diff（折叠态不变）、toggle 只折叠且零 openDrawer、aria-label 翻转', async () => {
+    const { wrapper, openDrawer } = mountCard('mobile')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
+    // 卡头点击 = 打开首文件（不折叠）
+    await wrapper.find('[data-testid="change-set-header"]').trigger('click')
+    expect(openDrawer).toHaveBeenCalledTimes(1)
+    expect(openDrawer).toHaveBeenCalledWith('detail', { filePath: 'src/app.ts' })
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
+    // chevron 只折叠 / 展开不打开 diff；aria-label 随折叠态翻转
+    const toggle = wrapper.find('[data-testid="change-set-toggle"]')
+    expect(toggle.attributes('aria-label')).toBe('common.collapse')
+    await toggle.trigger('click')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(false)
+    expect(openDrawer).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="change-set-toggle"]').attributes('aria-label')).toBe('common.expand')
+    await wrapper.find('[data-testid="change-set-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="change-set-file"]').exists()).toBe(true)
+    expect(openDrawer).toHaveBeenCalledTimes(1)
+  })
+
+  it('density：fileChanges 为空卡不渲染（两密度一致）', () => {
+    const desktop = mount(ChangeSetCard, { props: { fileChanges: [], sessionId: 's1' }, global: { provide: { [ChatViewDepsKey as symbol]: { openDrawer: vi.fn() } } } })
+    expect(wrapperExists(desktop)).toBe(false)
+    const mobile = mount(ChangeSetCard, { props: { fileChanges: [], sessionId: 's1' }, global: { provide: { [ChatViewDepsKey as symbol]: { openDrawer: vi.fn(), density: 'mobile' } } } })
+    expect(wrapperExists(mobile)).toBe(false)
+  })
+
+  function wrapperExists(wrapper: ReturnType<typeof mount>): boolean {
+    return wrapper.find('[data-testid="change-set-card"]').exists()
+  }
 })

@@ -6238,7 +6238,8 @@
         "scripts/acceptance/msw-replay.mjs",
         "scripts/acceptance/msw-live.mjs",
         "scripts/acceptance/msw-mid.mjs",
-        "scripts/acceptance/msw-icon.mjs"
+        "scripts/acceptance/msw-icon.mjs",
+        "scripts/acceptance/mobile-p0-static.mjs"
       ],
       "layer": "L2.5",
       "assets": [
@@ -6289,6 +6290,10 @@
         {
           "kind": "probe",
           "ref": "scripts/acceptance/msw-icon.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "scripts/acceptance/mobile-p0-static.mjs"
         }
       ],
       "trigger": "on-diff",

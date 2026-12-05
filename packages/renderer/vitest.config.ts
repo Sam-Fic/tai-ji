@@ -82,6 +82,10 @@ export default taijiTestConfig({
       // import 而 shim 未导出时 import 期即报错（fail-fast）。子路径（'@taiji/ui/features/...'
       // 等）不走本规则，由下一条目录前缀改写承接（与原行为一致）。
       { find: /^@taiji\/ui$/, replacement: resolve(__dirname, 'src/__tests__/helpers/ui-slim.ts') },
+      // exports 别名子路径（无同名文件的包导出）：前缀改写假设子路径=文件路径，会落到不存在
+      // 的路径（mobile-v3 P0 枝 3 实测：diff-view 实体在 diff/view.ts）——精确别名承接，须与
+      // ui package.json exports 同步维护（新增别名子路径时同步加规则）。
+      { find: /^@taiji\/ui\/features\/chat\/diff-view$/, replacement: resolve(__dirname, '../ui/src/features/chat/diff/view.ts') },
       { find: '@taiji/ui', replacement: resolve(__dirname, '../ui/src') },
       { find: '@', replacement: resolve(__dirname, 'src') },
       { find: '@taiji/shared', replacement: resolve(__dirname, '../shared/src') },

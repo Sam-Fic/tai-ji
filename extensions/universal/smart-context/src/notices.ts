@@ -352,6 +352,7 @@ export function buildCompactFailureDetails(input: CompactFailureNoticeInput): Sm
 export function sendCompactionPersistSignal(
 	pi: Pick<ExtensionAPI, "sendMessage">,
 	compactionId: string | undefined,
+	tokensAfter?: number,
 ): void {
 	try {
 		pi.sendMessage(
@@ -359,7 +360,10 @@ export function sendCompactionPersistSignal(
 				customType: SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
 				content: "",
 				display: false,
-				details: { source: COMPACTION_ENTRY_APPENDED_SOURCE, compactionId },
+				// tokensAfter：压缩后上下文估算（落盘现场 pi 同款公式）——runtime 在「压缩后无新
+				// turn」窗口内用它服务 context.update 估算帧（否则前端「已用」显示 0）；读不到投影
+				// 时缺省，runtime 维持无值占位帧语义。
+				details: { source: COMPACTION_ENTRY_APPENDED_SOURCE, compactionId, ...(tokensAfter !== undefined && { tokensAfter }) },
 			},
 			{ triggerTurn: false },
 		);

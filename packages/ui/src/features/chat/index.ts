@@ -25,6 +25,12 @@ export * from './block-icon'
 export * from './format-utils'
 export * from './slash-icons'
 export { toolArgFieldText, toolArgSummaryText } from './process-aggregate/tool-arg-summary'
+// 工具详情目标行/参数折叠纯函数（零重依赖；renderer 旧路径 shim 与移动壳 ToolDetailSheet 共用实现）
+export * from './tool-call-detail-target'
+// diff 渲染纯函数（parseDiff / file-type，零重依赖；mobile-v3 P0 枝 3 自 renderer 提升）——
+// DiffView 组件不经此处导出（shiki 重库，走 ./features/chat/diff-view 子路径）
+export * from './diff/parseDiff'
+export * from './diff/file-type'
 // rail 节点摘要 memo（TurnRail 渲染与 useMessageStreamRail 派生视图恒等判定共用的单一 WeakMap）
 export { railMemoFor, resetRailFreezeSlot } from './rail-turn-memo'
 // 类型

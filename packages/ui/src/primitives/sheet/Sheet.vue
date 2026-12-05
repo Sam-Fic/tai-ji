@@ -45,7 +45,15 @@ const props = withDefaults(
   { description: undefined, hideTitle: false, class: undefined },
 )
 
-const emit = defineEmits<{ (e: 'update:open', value: boolean): void }>()
+const emit = defineEmits<{
+  (e: 'update:open', value: boolean): void
+  /**
+   * 关闭波焦点归还裁决透传（reka closeAutoFocus；event 可 preventDefault）。消费方监听时
+   * 压掉缺省归还自行接理（移动壳 Sheet 族经 sheet-manager 三分支守卫消费——见
+   * handleSheetCloseAutoFocus）；无人监听时 reka 缺省行为不变（桌面同用本组件，零影响）。
+   */
+  (e: 'closeAutoFocus', event: Event): void
+}>()
 
 // ── 拖拽关闭（spec §6.3）─────────────────────────────────────────
 // 指针下拉 → 面板 translateY 跟随；松手按位移/速度裁决关闭或回弹。
@@ -97,6 +105,7 @@ function onPointerUp(): void {
         :style="sheetStyle"
         :aria-label="props.hideTitle ? props.title : undefined"
         data-testid="sheet-content"
+        @closeAutoFocus="emit('closeAutoFocus', $event)"
       >
         <div
           class="sheet-grip-zone flex h-[26px] flex-none cursor-grab touch-none items-center justify-center"

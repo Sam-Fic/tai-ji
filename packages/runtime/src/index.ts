@@ -977,6 +977,12 @@ async function main(): Promise<void> {
         // 事件参数不再进任何 payload）。竞态保护由单一数据源结构保证（见该方法注释）。
         sessionService.applyContextUpdate(sid, ctxData.inputTokens, ctxData.totalTokens)
       },
+      // 压缩事实点的上下文估算登记（compaction_end 的 estimatedTokensAfter / smart-context
+      // 落盘信号的 tokensAfter 两路汇聚）：压缩后无新 turn 窗口内 context.update 服务估算值
+      // 而非无值占位帧（否则前端 composer 上下文用量「已用」显示 0）。markDirty 在登记内完成。
+      onCompactionContextEstimate: (sid, estimatedTokens) => {
+        sessionService.applyCompactionContextEstimate(sid, estimatedTokens)
+      },
       // W3：turn_end 单 turn 副作用（原 attachUsageListener turn_end 分支迁移至此，经中间事件链路触发；
       // W1 后 label 持久化移交 pi set_session_name RPC，此处承载 project sidecar 兜底）。
       onTurnUsage: (sid) => sessionService.handleTurnUsageSideEffects(sid),

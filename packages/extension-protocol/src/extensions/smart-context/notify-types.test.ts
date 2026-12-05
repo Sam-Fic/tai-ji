@@ -12,6 +12,7 @@ describe('parseCompactionPersistSignal', () => {
   it('命中：source 为落盘信号词，compactionId 为串 → 原样带出', () => {
     expect(parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE, compactionId: 'c-1' })).toEqual({
       compactionId: 'c-1',
+      tokensAfter: undefined,
     })
   })
 
@@ -19,6 +20,24 @@ describe('parseCompactionPersistSignal', () => {
     expect(parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE })).toEqual({ compactionId: undefined })
     expect(parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE, compactionId: 7 })).toEqual({
       compactionId: undefined,
+    })
+  })
+
+  it('tokensAfter 有限数 → 原样带出；缺失/非数/NaN/Infinity → undefined（runtime 维持占位帧语义，不猜）', () => {
+    expect(
+      parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE, compactionId: 'c-1', tokensAfter: 100_200 }),
+    ).toEqual({ compactionId: 'c-1', tokensAfter: 100_200 })
+    expect(parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE, tokensAfter: 'x' })).toEqual({
+      compactionId: undefined,
+      tokensAfter: undefined,
+    })
+    expect(parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE, tokensAfter: Number.NaN })).toEqual({
+      compactionId: undefined,
+      tokensAfter: undefined,
+    })
+    expect(parseCompactionPersistSignal({ source: COMPACTION_ENTRY_APPENDED_SOURCE, tokensAfter: Infinity })).toEqual({
+      compactionId: undefined,
+      tokensAfter: undefined,
     })
   })
 

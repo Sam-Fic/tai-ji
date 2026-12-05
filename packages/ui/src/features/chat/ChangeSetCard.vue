@@ -8,11 +8,12 @@
     默认收起——用户点击 header 展开，展开后点击文件行在 DrawerPanel detail tab 查看 diff。
   -->
   <div v-if="fileChanges.length > 0" class="change-set-card bg-surface rounded-card" data-testid="change-set-card">
-    <!-- header：点击折叠/展开 -->
+    <!-- header：点击折叠/展开（桌面）；移动密度 = 打开变更集首文件 diff（design G7：
+         整卡入口，桌面分支字节不变——点击分流与折叠 chevron 均 density 门控） -->
     <div
       class="flex cursor-pointer select-none items-center gap-2 px-3 py-2"
       data-testid="change-set-header"
-      @click="toggleCollapsed"
+      @click="onHeaderClick"
     >
       <ChevronRight class="size-3 shrink-0 text-neutral-mid transition-transform" :class="collapsed ? '' : 'rotate-90'" />
       <FileEdit class="size-3.5 shrink-0 text-info" />
@@ -25,6 +26,18 @@
         <span class="text-success">+{{ totalAdd }}</span>
         <span class="text-danger">-{{ totalDel }}</span>
       </span>
+      <!-- 折叠 chevron：移动专属（卡头已用于打开 diff，折叠需独立目标；桌面密度
+           v-if 不进入，桌面 DOM 无此节点——normalizeRenderedHtml 剥注释，占位注释不影响快照） -->
+      <Button
+        v-if="isMobileDensity"
+        variant="ghost"
+        class="size-6 shrink-0 p-0"
+        :aria-label="collapsed ? t('common.expand') : t('common.collapse')"
+        data-testid="change-set-toggle"
+        @click.stop="toggleCollapsed"
+      >
+        <ChevronRight class="size-3" :class="collapsed ? '' : 'rotate-90'" />
+      </Button>
     </div>
 
     <!-- 展开详情：文件清单（点击行 → DrawerPanel detail tab 查看 diff） -->
@@ -54,7 +67,8 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, ExternalLink, FileEdit } from '@lucide/vue'
 import type { FileChange, ChangeSetStatus } from '@taiji/shared'
-import { useChatViewDeps } from './chat-view-deps'
+import { useChatViewDeps, useChatDensity } from './chat-view-deps'
+import { Button } from '../../primitives/button'
 
 const { t } = useI18n()
 
@@ -66,15 +80,33 @@ const props = defineProps<{
 }>()
 
 /**
- * 默认收起。用 userToggled 跟踪用户是否手动操作过——
- * status prop 变化（accumulating→ready）时不干扰用户已设的折叠态。
+ * 密度门控（mobile-v3 P0 枝 3，design G7 / G17）：移动密度三处分支——默认展开（逐文件
+ * +/- 可见，spec §9.2.3）、卡头点击 = 打开首文件 diff（整卡入口）、卡头内折叠 chevron
+ * （卡头已用于开 diff，折叠需独立目标）。桌面密度三处均不进入：初值收起、卡头 = 折叠
+ * 开关、无 chevron 节点——桌面分支字节不变（快照 + T5 双证）。
  */
-const collapsed = ref(true)
+const isMobileDensity = useChatDensity() === 'mobile'
+
+/**
+ * 移动密度默认展开（文件行直接可见——真机 T2 无需先点卡头）；桌面默认收起（现状不变）。
+ * userToggled 跟踪用户是否手动操作过——status prop 变化时不干扰用户已设的折叠态。
+ */
+const collapsed = ref(!isMobileDensity)
 const userToggled = ref(false)
 
 function toggleCollapsed(): void {
   userToggled.value = true
   collapsed.value = !collapsed.value
+}
+
+/** 卡头点击：移动 = 打开首文件 diff（整卡入口，spec §10.10）；桌面 = 折叠开关（现状） */
+function onHeaderClick(): void {
+  if (isMobileDensity) {
+    const first = props.fileChanges[0]
+    if (first) openDrawer('detail', { filePath: first.filePath })
+    return
+  }
+  toggleCollapsed()
 }
 
 /** 状态 badge 文案（响应式：status 变化时重算） */
@@ -123,7 +155,7 @@ function changeBadgeClass(status: FileChange['status']): string {
   }[status]
 }
 
-/** 点击文件行 → 打开 DrawerPanel detail tab，强制 diff 模式展示该文件 */
+/** 点击文件行 → 打开 DrawerPanel detail tab，强制 diff 模式展示该文件（移动壳同 tab 路由到 diffReview Sheet） */
 const { openDrawer } = useChatViewDeps()
 function onClickFile(filePath: string): void {
   openDrawer('detail', { filePath })

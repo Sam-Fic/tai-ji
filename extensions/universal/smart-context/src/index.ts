@@ -389,14 +389,16 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 			result,
 			snapshot,
 			{
-				onPersisted: (entryId) => {
+				onPersisted: (entryId, tokensAfter) => {
 					resetFiredThresholds();
 					debugLog(`fired thresholds reset after background compaction (sessionId=${snapshot.sessionId})`);
 					// C1 分界行实时化：落盘信号挂在「落盘成功」事实点（本回调在 appendCompaction
 					// 成功后的同一同步帧内、guardStaleCtx 之中，非 stale 由外层保证），不在终局
 					// 回调点（settle 已跨 await 且不带 entryId）。发送失败由 sendCompactionPersistSignal
 					// 内吞留痕（上抛会把已落盘的压缩改记失败，见该函数注释）。
-					sendCompactionPersistSignal(pi, entryId);
+					// tokensAfter 同帧并入信号：runtime 在「压缩后无新 turn」窗口内用它服务
+					// context.update 估算帧（否则前端「已用」显示 0）。
+					sendCompactionPersistSignal(pi, entryId, tokensAfter);
 				},
 				onInflated: (firstKeptEntryId) => {
 					state.takeover.inflatedSegments.add(firstKeptEntryId);
@@ -408,9 +410,9 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	// ── 后台压缩终局通知（U5：D6 补偿的呈现半边）──
 	// 每个终局点恰一条通知（cancelled 事件取消不发——D3 取消非失败）：validated → 完成
 	// 通知（压缩前后 token 数与模式）；inflated/dropped/empty/error → 失败通知不静默，
-	// 熔断达到阈值时文案附加「自动触发已暂停」。压缩后 token 口径：estimatedTokensAfter
-	// （pi 原生可填）优先，缺省按「压缩前 − 被压段 + 摘要」估算（chars/4 口径与收缩校验
-	// 同源）。异步收尾时 session 可能已替换——guardStaleCtx 分诊，stale 静默降级。本回调
+	// 熔断达到阈值时文案附加「自动触发已暂停」。压缩后 token 口径：落盘现场的 pi 同款估算
+	// （settlement.tokensAfter，与 runtime context.update 估算帧同源同值）优先，缺省依次回退
+	// pi 原生 estimatedTokensAfter、「压缩前 − 被压段 + 摘要」粗算（chars/4 口径与收缩校验同源）。异步收尾时 session 可能已替换——guardStaleCtx 分诊，stale 静默降级。本回调
 	// 抛错（非 stale 的上抛语义）由 compact-handler 的 settle 内吞留痕：通知失败不得把已
 	// validated 的压缩改记失败并无谓递增熔断计数。
 	const onBackgroundSettled = (settlement: BackgroundTaskSettlement): void => {
@@ -421,8 +423,13 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 				return;
 			}
 			const shadowed = settlement.shadowedTokens ?? 0;
+			// 压缩后 token 口径：落盘现场的 pi 同款估算（settlement.tokensAfter，与 runtime
+			// context.update 估算帧同源同值）优先；缺省（读不到投影）依次回退 pi 原生
+			// estimatedTokensAfter、「压缩前 − 被压段 + 摘要」粗算（chars/4 口径与收缩校验同源）。
 			const tokensAfter =
-				result.estimatedTokensAfter ?? Math.max(0, result.tokensBefore - shadowed + estimateTextTokens(result.summary));
+				settlement.tokensAfter
+				?? result.estimatedTokensAfter
+				?? Math.max(0, result.tokensBefore - shadowed + estimateTextTokens(result.summary));
 			const text = buildCompactCompleteNotice({
 				mode: settlement.mode,
 				tokensBefore: result.tokensBefore,

@@ -5,12 +5,16 @@ import { AnsiStub, GuiStub, MdStub, makeToolCall, mockChatProvide, mountToolRow 
 import ToolRow from '../ToolRow.vue';
 import ThinkingRow from '../ThinkingRow.vue';
 import TextRow from '../TextRow.vue';
+import DiffView from '../diff/DiffView.vue';
 import { ArrowRight, BookOpen, ChevronRight, Lightbulb, Pencil, Search, SquareFunction, SquareTerminal, Users, Workflow } from '@lucide/vue';
 import type { MessageStatus, ToolCall } from '@taiji/shared';
 import { BLOCK_ICON_LUCIDE, RUNNING_LOADER_SVG, getBlockIcon } from '@taiji/ui';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { h, nextTick } from 'vue';
+import { computeInlineDiff, diffCharsLCS, parseDiff, type DiffHunk } from '../diff/parseDiff';
+import { detectFileKind, extToLang } from '../diff/file-type';
+import { buildToolCallTarget, paramKeysOf, stripReadFooter, readRangeMeta } from '../tool-call-detail-target';
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
 
 // ======================================================================
@@ -1168,5 +1172,389 @@ describe('RunningBlockIcon', () => {
     const wrapper = mount(RunningBlockIcon, { props: { kind: 'tool-other' } })
     expect(wrapper.find('.rbi-breathe').exists()).toBe(true)
     expect(wrapper.find('svg').exists()).toBe(true)
+  })
+})
+
+// ======================================================================
+// ← DiffView.seq-guard.test.ts（diff 域：异步高亮序号检查 RD-2#2）
+//   + diff 域补测（parseDiff / file-type / tool-call-detail-target / DiffView 挂载行为）
+//   mobile-v3 P0 枝 3 随 DiffView 自 renderer 迁入。vi.mock 相对路径从 diff/__tests__
+//   改写为 chat/__tests__ 视角（与 DiffView 内部 `../markdown` 解析到同一文件，拦截
+//   语义不变）；本文件其余节不消费 markdown.ts（chat/index.ts barrel 不导出 markdown
+//   渲染链），全量替换 mock 不影响既有节。
+// ======================================================================
+
+const mockHighlight = vi.hoisted(() => vi.fn())
+
+vi.mock('../markdown', () => ({
+  highlightCode: mockHighlight,
+}))
+
+/** 最小 unified diff：1 hunk = hunk 头 + context + 未配对 add（未配对行才会走 shiki 高亮）；
+ *  尾部不带 \n（尾部空行会生成第 3 个有 newNo 的 context 行，干扰行号槽计数） */
+function patchOf(contextLine: string, addLine: string): string {
+  return `@@ -1,2 +1,3 @@\n ${contextLine}\n+${addLine}`
+}
+
+afterEach(() => {
+  mockHighlight.mockReset()
+  mockHighlight.mockImplementation(async (code: string) => `<b>${code}</b>`)
+})
+
+// ── DiffView 异步高亮序号检查（原 DiffView.seq-guard.test.ts）──
+
+describe('DiffView — 异步高亮序号检查（RD-2#2）', () => {
+  it('patch 切换后旧循环迟到结果不写入（seq 检查），新 patch 内容保持权威', async () => {
+    let resolveOld!: (html: string) => void
+    mockHighlight.mockImplementation((code: string) => {
+      // 旧 patch 首行的高亮挂起（模拟慢 shiki 首调），其余立即返回
+      if (code === 'const alpha = 1') {
+        return new Promise<string>((resolve) => { resolveOld = resolve })
+      }
+      return Promise.resolve(`<b>${code}</b>`)
+    })
+    const wrapper = mount(DiffView, {
+      props: { patch: patchOf('const alpha = 1', 'const alpha2 = 2'), path: 'a.ts' },
+    })
+    await flushPromises()
+    // 切到新 patch：新循环全部完成落位
+    await wrapper.setProps({ patch: patchOf('const beta = 1', 'const beta2 = 2') })
+    await flushPromises()
+    expect(wrapper.text()).toContain('const beta = 1')
+    // 旧 patch 首行此时才迟到完成 → 必须被序号检查丢弃
+    resolveOld('<b>STALE-ALPHA-CONTENT</b>')
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.html()).not.toContain('STALE-ALPHA-CONTENT')
+    expect(wrapper.text()).toContain('const beta2 = 2')
+    wrapper.unmount()
+  })
+
+  it('高亮抛错 → renderFailed 横幅显形 + 内容降级纯文本仍渲染（不静默、不炸渲染帧）', async () => {
+    mockHighlight.mockRejectedValue(new Error('shiki down'))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mount(DiffView, {
+      props: { patch: patchOf('const alpha = 1', 'const alpha2 = 2'), path: 'a.ts' },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diff-highlight-failed"]').exists()).toBe(true)
+    // 降级分支：原始行内容仍以纯文本渲染（+/- 语义色分支不依赖高亮结果）
+    expect(wrapper.text()).toContain('const alpha = 1')
+    expect(wrapper.text()).toContain('const alpha2 = 2')
+    expect(warnSpy).toHaveBeenCalled()
+    warnSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('失败后新 patch 正常高亮：renderFailed 复位（错误态不跨 patch 残留）', async () => {
+    mockHighlight.mockRejectedValueOnce(new Error('shiki down'))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mount(DiffView, {
+      props: { patch: patchOf('const alpha = 1', 'const alpha2 = 2'), path: 'a.ts' },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diff-highlight-failed"]').exists()).toBe(true)
+    await wrapper.setProps({ patch: patchOf('const beta = 1', 'const beta2 = 2') })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diff-highlight-failed"]').exists()).toBe(false)
+    expect(wrapper.html()).toContain('<b>const beta = 1</b>')
+    warnSpy.mockRestore()
+    wrapper.unmount()
+  })
+})
+
+// ── DiffView 挂载行为（FR-5 行号注入 / 空态 / 字符级 segment 渲染）──
+
+describe('DiffView — 行号点击注入与空态（FR-5 / 空 patch）', () => {
+  it('newNo 行号点击 emit lineInject（path + newNo）；纯 del 行与 injectable=false 不可点', async () => {
+    const wrapper = mount(DiffView, {
+      props: { patch: patchOf('const kept = 1', 'const beta = 2'), path: 'src/a.ts' },
+    })
+    await flushPromises()
+    // context（newNo=1）与 add（newNo=2）两行可点击；del 行（本 patch 无）不可点
+    const clickable = wrapper.findAll('.cursor-pointer')
+    expect(clickable.length).toBe(2)
+    await clickable[0].trigger('click')
+    expect(wrapper.emitted('lineInject')).toEqual([[{ path: 'src/a.ts', lineNo: 1 }]])
+    await clickable[1].trigger('click')
+    const emissions = wrapper.emitted('lineInject')
+    expect(emissions?.[1]).toEqual([{ path: 'src/a.ts', lineNo: 2 }])
+    // data-line 标记 newNo（DetailPane 选区反推行号，FR-4）
+    expect(wrapper.find('[data-line="2"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    // injectable=false（trace 块复用）：无点击 affordance，newNo 槽为静态 span
+    const staticWrapper = mount(DiffView, {
+      props: { patch: patchOf('const kept = 1', 'const beta = 2'), path: 'src/a.ts', injectable: false },
+    })
+    await flushPromises()
+    expect(staticWrapper.findAll('.cursor-pointer').length).toBe(0)
+    staticWrapper.unmount()
+
+    // 纯 del patch：newNo undefined → 无可点槽（注入 :L<oldNo> 语义错误，指向被删行）
+    const delOnly = mount(DiffView, {
+      props: { patch: '@@ -1,1 +0,0 @@\n-gone', path: 'src/a.ts' },
+    })
+    await flushPromises()
+    expect(delOnly.findAll('.cursor-pointer').length).toBe(0)
+    expect(delOnly.find('[data-line=""]').exists()).toBe(true)
+    delOnly.unmount()
+  })
+
+  it('无 props.path 时点击防御性不发 emit（onLineClick 兜底分支）', async () => {
+    const wrapper = mount(DiffView, {
+      props: { patch: patchOf('const kept = 1', 'const beta = 2') },
+    })
+    await flushPromises()
+    const clickable = wrapper.findAll('.cursor-pointer')
+    expect(clickable.length).toBeGreaterThan(0)
+    await clickable[0].trigger('click')
+    expect(wrapper.emitted('lineInject')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('空 patch → 空态分支（无 diff-view 容器，占位 icon 在场）', () => {
+    const wrapper = mount(DiffView, { props: { patch: '' } })
+    expect(wrapper.find('.diff-view').exists()).toBe(false)
+    expect(wrapper.find('svg').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('配对 del/add 行走字符级 segment 渲染（跳过 shiki，强背景色落在变更片段）', async () => {
+    // 配对行（del 后紧跟 add）有 segments → highlightCode 不被调用；context 行仍走高亮。
+    // 变更须是真替换（双方各有独占字符）——纯插入的 del 行 LCS 全覆盖无 del 段。
+    mockHighlight.mockClear()
+    const wrapper = mount(DiffView, {
+      props: { patch: '@@ -1,3 +1,3 @@\n const kept = 1\n-const alpha = 1\n+const beta = 1', path: 'a.ts' },
+    })
+    await flushPromises()
+    // del 行 del 段 / add 行 add 段含各自独占字符（LCS 回溯切分点不唯一，不锚精确文本：
+    // 锚不变式 = 段序列拼接还原整行内容）
+    const delSegs = wrapper.findAll('.bg-diff-del-strong')
+    const addSegs = wrapper.findAll('.bg-diff-add-strong')
+    expect(delSegs.length).toBe(1)
+    expect(addSegs.length).toBe(1)
+    expect(delSegs[0].text()).toMatch(/^alph/)
+    expect(addSegs[0].text()).toMatch(/^bet/)
+    expect(delSegs[0].element.parentElement?.textContent).toBe('const alpha = 1')
+    expect(addSegs[0].element.parentElement?.textContent).toBe('const beta = 1')
+    // 配对行不走 shiki：mock 只收到 context 行一次
+    expect(mockHighlight).toHaveBeenCalledTimes(1)
+    expect(mockHighlight.mock.calls[0][0]).toBe('const kept = 1')
+    wrapper.unmount()
+  })
+})
+
+// ── parseDiff 纯函数（unified diff 解析）──
+
+describe('parseDiff — hunk/行分类与行号计数', () => {
+  it('空 patch 与纯文件头（无 hunk）→ hunks 空（DiffView 渲染空态）', () => {
+    expect(parseDiff('')).toEqual({ hunks: [] })
+    expect(parseDiff('diff --git a/x.ts b/x.ts\nindex 123..456 100644\n--- a/x.ts\n+++ b/x.ts\n')).toEqual({ hunks: [] })
+  })
+
+  it('hunk 头解析 oldStart/newStart；行分类推进计数（context 双计数 / add 仅 newNo / del 仅 oldNo）', () => {
+    const patch = '@@ -10,3 +20,3 @@\n context line\n-added line\n kept after add\n'
+    const { hunks } = parseDiff(patch)
+    expect(hunks.length).toBe(1)
+    expect(hunks[0].oldStart).toBe(10)
+    expect(hunks[0].newStart).toBe(20)
+    const [hunkHead, context, del, kept] = hunks[0].lines
+    expect(hunkHead.type).toBe('hunk')
+    expect(hunkHead.content).toBe('@@ -10,3 +20,3 @@')
+    expect(context).toMatchObject({ type: 'context', oldNo: 10, newNo: 20, content: 'context line' })
+    expect(del).toMatchObject({ type: 'del', oldNo: 11, content: 'added line' })
+    expect(del.newNo).toBeUndefined()
+    expect(kept).toMatchObject({ type: 'context', oldNo: 12, newNo: 21, content: 'kept after add' })
+  })
+
+  it('单数 hunk 头（无逗号计数）可解析；空行视作 context（content 补空串，双计数推进）', () => {
+    const { hunks } = parseDiff('@@ -1 +1 @@\n ctx\n\n+tail\n')
+    expect(hunks[0].oldStart).toBe(1)
+    expect(hunks[0].newStart).toBe(1)
+    const [, ctx, blank, add] = hunks[0].lines
+    expect(ctx).toMatchObject({ type: 'context', oldNo: 1, newNo: 1 })
+    expect(blank).toMatchObject({ type: 'context', oldNo: 2, newNo: 2, content: '' })
+    expect(add).toMatchObject({ type: 'add', newNo: 3 })
+  })
+
+  it('hunk 内无法识别行（\ No newline…）降级 meta 原样保留且不推进计数', () => {
+    const { hunks } = parseDiff('@@ -1,2 +1,2 @@\n-kept\n\\ No newline at end of file\n+kept\n')
+    const [, del, meta, add] = hunks[0].lines
+    expect(meta).toMatchObject({ type: 'meta', content: '\\ No newline at end of file' })
+    expect(del).toMatchObject({ type: 'del', oldNo: 1 })
+    // meta 不推进计数：del 之后 add 行 newNo 从 hunk 起始计（1），oldNo 停在 2
+    expect(add).toMatchObject({ type: 'add', newNo: 1 })
+    expect(add.oldNo).toBeUndefined()
+  })
+})
+
+describe('diffCharsLCS — 字符级 LCS 段', () => {
+  it('相同串 → 单 normal 段；空串边界 → 整段 add / del', () => {
+    expect(diffCharsLCS('abc', 'abc')).toEqual([{ text: 'abc', kind: 'normal' }])
+    expect(diffCharsLCS('', 'new')).toEqual([{ text: 'new', kind: 'add' }])
+    expect(diffCharsLCS('gone', '')).toEqual([{ text: 'gone', kind: 'del' }])
+  })
+
+  it('单字符替换 → del/add/normal 三段（相邻同类合并）；长行超阈值退化为整行级', () => {
+    expect(diffCharsLCS('cat', 'bat')).toEqual([
+      { text: 'c', kind: 'del' },
+      { text: 'b', kind: 'add' },
+      { text: 'at', kind: 'normal' },
+    ])
+    const a = 'x'.repeat(600)
+    const b = 'y'.repeat(600)
+    expect(diffCharsLCS(a, b)).toEqual([
+      { text: a, kind: 'del' },
+      { text: b, kind: 'add' },
+    ])
+  })
+})
+
+describe('computeInlineDiff — del/add 配对写回 segments', () => {
+  it('等量配对：del 行视角保留 normal+del 段、add 行视角保留 normal+add 段', () => {
+    const hunk: DiffHunk = {
+      oldStart: 1,
+      newStart: 1,
+      lines: [
+        { type: 'del', oldNo: 1, content: 'const ab = 1' },
+        { type: 'add', newNo: 1, content: 'const ac = 1' },
+      ],
+    }
+    computeInlineDiff(hunk)
+    const delLine = hunk.lines[0]
+    const addLine = hunk.lines[1]
+    expect(delLine.segments?.some((s) => s.kind === 'del' && s.text === 'b')).toBe(true)
+    expect(delLine.segments?.some((s) => s.kind === 'add')).toBe(false)
+    expect(addLine.segments?.some((s) => s.kind === 'add' && s.text === 'c')).toBe(true)
+    expect(addLine.segments?.some((s) => s.kind === 'del')).toBe(false)
+  })
+
+  it('多 del 少 add 取较小值配对（多余 del 无 segments）；纯删除不配对', () => {
+    const hunk: DiffHunk = {
+      oldStart: 1,
+      newStart: 1,
+      lines: [
+        { type: 'del', oldNo: 1, content: 'aaa' },
+        { type: 'del', oldNo: 2, content: 'bbb' },
+        { type: 'add', newNo: 1, content: 'aac' },
+      ],
+    }
+    computeInlineDiff(hunk)
+    expect(hunk.lines[0].segments).toBeDefined()
+    expect(hunk.lines[1].segments).toBeUndefined()
+    expect(hunk.lines[2].segments).toBeDefined()
+
+    const pureDel: DiffHunk = { oldStart: 1, newStart: 1, lines: [{ type: 'del', oldNo: 1, content: 'x' }] }
+    computeInlineDiff(pureDel)
+    expect(pureDel.lines[0].segments).toBeUndefined()
+  })
+})
+
+// ── file-type 纯函数（扩展名 → 渲染类别 / shiki 语言）──
+
+describe('detectFileKind — 扩展名 → FileKind', () => {
+  it('markdown / image / code / text 四类映射（大小写归一 + 多段路径 + dotfile）', () => {
+    expect(detectFileKind('README.md')).toBe('markdown')
+    expect(detectFileKind('notes.markdown')).toBe('markdown')
+    expect(detectFileKind('doc.mdx')).toBe('markdown')
+    expect(detectFileKind('a/b/logo.PNG')).toBe('image')
+    expect(detectFileKind('icon.svg')).toBe('image')
+    expect(detectFileKind('photo.jpeg')).toBe('image')
+    expect(detectFileKind('deep/dir/app.ts')).toBe('code')
+    expect(detectFileKind('comp.vue')).toBe('code')
+    expect(detectFileKind('pkg.json')).toBe('code')
+    expect(detectFileKind('build.makefile')).toBe('code')
+    expect(detectFileKind('no-ext')).toBe('text')
+    expect(detectFileKind('Dockerfile')).toBe('text')
+    expect(detectFileKind('.eslintrc')).toBe('text')
+    expect(detectFileKind('.eslintrc.js')).toBe('code')
+    expect(detectFileKind('unknown.rare')).toBe('text')
+  })
+})
+
+describe('extToLang — 扩展名 → shiki 语言名', () => {
+  it('映射命中（含多别名归一）与未覆盖 fallback typescript', () => {
+    expect(extToLang('a.ts')).toBe('typescript')
+    expect(extToLang('A.MTS')).toBe('typescript')
+    expect(extToLang('b.mjs')).toBe('javascript')
+    expect(extToLang('c.vue')).toBe('vue')
+    expect(extToLang('d.py')).toBe('python')
+    expect(extToLang('e.kt')).toBe('java')
+    expect(extToLang('f.zsh')).toBe('bash')
+    expect(extToLang('g.yml')).toBe('yaml')
+    expect(extToLang('h.xml')).toBe('html')
+    expect(extToLang('i.scss')).toBe('css')
+    expect(extToLang('j.cc')).toBe('cpp')
+    expect(extToLang('.dockerfile')).toBe('docker')
+    expect(extToLang('no-ext')).toBe('typescript')
+    expect(extToLang('README.md')).toBe('typescript')
+    expect(extToLang('unknown.rare')).toBe('typescript')
+  })
+})
+
+// ── tool-call-detail-target 纯函数（目标行 / 参数折叠 / read 行段）──
+
+describe('buildToolCallTarget — 目标行五分支（分支序 = demo）', () => {
+  it('command 优先；url 剥 scheme 切 host/rest（根路径 rest=/）', () => {
+    expect(buildToolCallTarget({ command: 'ls -la', url: 'https://x.com' }, null)).toEqual({ kind: 'command', text: 'ls -la' })
+    const urlFull = buildToolCallTarget({ url: 'https://api.example.com/v1/chat?x=1' }, null)
+    expect(urlFull).toMatchObject({ kind: 'url', host: 'api.example.com', rest: '/v1/chat?x=1' })
+    const urlRoot = buildToolCallTarget({ url: 'https://example.com' }, null)
+    expect(urlRoot).toMatchObject({ kind: 'url', host: 'example.com', rest: '/' })
+  })
+
+  it('pattern 分支：带 path 时附 pathTarget（dir/base 拆分），无 path 只显 pattern', () => {
+    const withPath = buildToolCallTarget({ pattern: 'pwc', path: 'src/app' }, null)
+    expect(withPath?.kind).toBe('pattern')
+    const patternTarget = withPath as { kind: 'pattern'; text: string; pathTarget?: { dir: string; base: string } }
+    expect(patternTarget.text).toBe('pwc')
+    expect(patternTarget.pathTarget?.base).toBe('app')
+    expect(patternTarget.pathTarget?.dir).toContain('src')
+    expect(buildToolCallTarget({ pattern: 'pwc' }, null)).toEqual({ kind: 'pattern', text: 'pwc', pathTarget: undefined })
+  })
+
+  it('path 分支（toolArgFieldText 命中 path）；text 分支（query 摘要 / string input 原样）；无摘要 → null', () => {
+    const pathTarget = buildToolCallTarget({ path: 'src/app/main.ts' }, makeToolCall({ input: { path: 'src/app/main.ts' } }))
+    expect(pathTarget).toMatchObject({ kind: 'path', base: 'main.ts' })
+    expect(buildToolCallTarget({ query: 'router hooks' }, makeToolCall({ input: { query: 'router hooks' } }))).toEqual({ kind: 'text', text: 'router hooks' })
+    expect(buildToolCallTarget({}, makeToolCall({ input: 'raw-string' }))).toEqual({ kind: 'text', text: 'raw-string' })
+    expect(buildToolCallTarget({}, null)).toBeNull()
+    expect(buildToolCallTarget({ custom: 'x' }, makeToolCall({ input: { custom: 'x' } }))).toBeNull()
+  })
+})
+
+describe('paramKeysOf — 参数折叠键（目标行已承载键不计）', () => {
+  it('command / pattern+path / query-code 承载键扣除', () => {
+    expect(paramKeysOf({ command: 'ls', timeout: 5 })).toEqual(['timeout'])
+    expect(paramKeysOf({ pattern: 'x', path: 'a/b.ts', ignoreCase: true })).toEqual(['ignoreCase'])
+    expect(paramKeysOf({ code: 'let x', extra: 1 })).toEqual(['extra'])
+    expect(paramKeysOf({ query: 'q' })).toEqual([])
+    expect(paramKeysOf({})).toEqual([])
+  })
+})
+
+describe('stripReadFooter / readRangeMeta — read 输出行段', () => {
+  it('三种截断脚注形态剥离（footer 保留返回）；无 footer 仅清尾部换行', () => {
+    const showing = stripReadFooter('line1\nline2\n[Showing lines 1-2 of 10 (2 filtered).]\n')
+    expect(showing.content).toBe('line1\nline2')
+    expect(showing.footer).toBe('[Showing lines 1-2 of 10 (2 filtered).]')
+    const more = stripReadFooter('a\n[3 more lines in file. list truncated]')
+    expect(more.content).toBe('a')
+    expect(more.footer).toContain('more lines in file')
+    const exceeds = stripReadFooter('x\n[Line 5 is beyond file end and exceeds max lines]')
+    expect(exceeds.content).toBe('x')
+    expect(exceeds.footer).toContain('exceeds')
+    const plain = stripReadFooter('code\n')
+    expect(plain).toEqual({ content: 'code' })
+  })
+
+  it('readRangeMeta：offset 缺省 1 / 非法值归 1 / 空内容 undefined', () => {
+    expect(readRangeMeta({}, 'a\nb\nc')).toBe('L1–3')
+    expect(readRangeMeta({ offset: 10 }, 'a\nb')).toBe('L10–11')
+    expect(readRangeMeta({ offset: 0 }, 'a')).toBe('L1–1')
+    expect(readRangeMeta({ offset: -3 }, 'a')).toBe('L1–1')
+    expect(readRangeMeta({ offset: 'x' }, 'a')).toBe('L1–1')
+    expect(readRangeMeta({}, '')).toBeUndefined()
   })
 })

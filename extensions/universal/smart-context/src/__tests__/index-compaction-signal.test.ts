@@ -164,6 +164,33 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 		expect((notice as [{ details?: { source?: string } }])[0].details?.source).toBe("compact-complete");
 	});
 
+	it("投影可读 → 信号 details 携带 tokensAfter（runtime 无值窗口 context.update 估算帧的数据源；pi 同款公式 Σ estimateTokens）", async () => {
+		callSameModelCompactionMock.mockResolvedValue({ ok: true, text: "bg summary", usage: { input: 1, output: 2 } });
+		const mock = createMockPi();
+		const entries = [makeUserEntry("e1", null), makeAssistantEntry("e2", "e1"), makeUserEntry("e3", "e2"), makeAssistantEntry("e4", "e3"), makeUserEntry("e5", "e4")];
+		smartContextExtension(mock.pi);
+		const ctx = makeCtx(entries);
+		// 压缩后投影可读（appendCompaction 后含摘要 + 保留段）：pi estimateTokens chars/4 口径
+		//（BIG = 30_000 chars → 7500 tokens/条；system 空串 0）。
+		(ctx.sessionManager as { buildSessionProjection?: unknown }).buildSessionProjection = () => ({
+			messages: [
+				{ role: "system", content: "" },
+				{ role: "user", content: [{ type: "text", text: BIG }] },
+				{ role: "assistant", content: [{ type: "text", text: BIG }] },
+			],
+		});
+		fireSessionStart(mock, ctx);
+
+		settle(mock, ctx);
+		await vi.waitFor(() => {
+			expect(mock.sendMessage.mock.calls.filter(isPersistSignal)).toHaveLength(1);
+		});
+
+		const signal = mock.sendMessage.mock.calls.find(isPersistSignal)!;
+		const [message] = signal as [{ details: { tokensAfter?: number } }];
+		expect(message.details.tokensAfter).toBe(7_500 * 2);
+	});
+
 	it("生成空结果（empty 终局）→ 无落盘信号（失败通知照旧）", async () => {
 		callSameModelCompactionMock.mockResolvedValue({ ok: false, text: "", error: "boom" });
 		const mock = createMockPi();

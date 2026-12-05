@@ -2,7 +2,7 @@ import { chatViewDepsModule } from '@/__tests__/helpers/chat-stream-mount';
 import DetailPane from '@/components/panel/DetailPane.vue';
 import GitPanel from '@/components/panel/GitPanel.vue';
 import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue';
-import DiffView from '@/components/panel/detail-renderers/DiffView.vue';
+import { DiffView } from '@taiji/ui/features/chat/diff-view';
 import ToolDetailRenderer from '@/components/panel/detail-renderers/ToolDetailRenderer.vue';
 import { Button } from '@/components/ui/button';
 import { PopoverTrigger } from '@/components/ui/popover';
@@ -44,6 +44,8 @@ vi.mock('@/composables/features/file-tree/useDetailPane', () => ({
 vi.mock('@/composables/useCopy', () => ({
   useCopy: () => ({ copied: ref(null), copy: vi.fn() }),
 }))
+// mobile-v3 P0 枝 3：DiffView 已迁 @taiji/ui/features/chat/diff-view（内部 import 相对路径，
+// 不再经本 shim；DetailPane/ReadFileCode 的 extToLang 仍走 shim——mock 对它们继续生效）
 vi.mock('@/composables/logic/file-type', () => ({ extToLang: () => 'ts' }))
 vi.mock('@/lib/path-utils', () => ({ resolvePreviewPath: () => ({ absolute: '/cwd/src/foo.ts' }) }))
 vi.mock('@/components/panel/detail-renderers/CodeBlock.vue', () => ({
