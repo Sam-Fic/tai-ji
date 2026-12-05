@@ -577,7 +577,13 @@ async function renderFallbackFull(
   if (cache) resetIncrementalCache(cache, env)
   let localId = 0
   for (const s of tailSegments) s.segId = cache ? cache.nextSegId++ : localId++
-  return { prefixSegments: [], tailSegments, stableBoundary: 0, mode: 'fallback-full' }
+  return {
+    prefixSegments: [],
+    tailSegments,
+    stableBoundary: 0,
+    mode: 'fallback-full',
+    cancelled: cache?.shikiCancelled === true,
+  }
 }
 
 /** segId 分配载体：有缓存走 cache.nextSegId（跨帧单调不复用）；无缓存用本地计数器 */
@@ -729,7 +735,7 @@ export async function renderIncremental(
   const c = cache ?? null
   if (content.trim() === '') {
     if (c) resetIncrementalCache(c, env)
-    return { prefixSegments: [], tailSegments: [], stableBoundary: 0, mode: 'incremental' }
+    return { prefixSegments: [], tailSegments: [], stableBoundary: 0, mode: 'incremental', cancelled: c?.shikiCancelled === true }
   }
 
   const scan = scanMarkdownBlocks(content)
@@ -746,5 +752,11 @@ export async function renderIncremental(
   const ids: SegIdSource = { cache: c, localId: 0 }
   const prefixSegments = await resolvePrefixSegments(content, boundary, ids, env)
   const tailSegments = await buildTailSegments(content, boundary, scan, finalize, env, ids)
-  return { prefixSegments, tailSegments, stableBoundary: boundary, mode: 'incremental' }
+  return {
+    prefixSegments,
+    tailSegments,
+    stableBoundary: boundary,
+    mode: 'incremental',
+    cancelled: c?.shikiCancelled === true,
+  }
 }

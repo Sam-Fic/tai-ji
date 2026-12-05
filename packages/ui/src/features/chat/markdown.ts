@@ -57,7 +57,7 @@ import type { HighlighterCore } from 'shiki/core'
 // 随装配迁至该模块。
 import {
   createShikiHighlighter,
-  highlightWithHighlighter,
+  highlightMemoized,
 } from './shiki-highlight-core'
 import { HIGHLIGHT_CANCELLED, resolveFenceHighlights } from './shiki-highlight-client'
 import type { MarkdownEnv, MarkdownSegment } from './markdown-types'
@@ -107,7 +107,9 @@ function encodeBase64(text: string): string {
  * 返回双主题 HTML（带 --shiki-dark/--shiki-light 变量的 span），未知语言 fallback typescript。
  */
 function highlightShikiSync(hl: HighlighterCore, code: string, lang: string): string {
-  return highlightWithHighlighter(hl, code, lang)
+  // highlightMemoized：与 worker 主路径共用产物 memo 层（shiki-highlight-core）——
+  // 两路径产物仍逐字节一致（同一高亮函数 + 同一缓存条目），降级路径同样免重复高亮
+  return highlightMemoized(hl, code, lang)
 }
 
 // ── fence 高亮预解析（批3 B-worker：worker 化主干）────────────────────────────

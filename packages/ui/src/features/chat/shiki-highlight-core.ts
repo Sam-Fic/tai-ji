@@ -17,6 +17,7 @@
 import { createHighlighterCore } from 'shiki/core'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 import type { HighlighterCore, ThemeRegistration } from 'shiki/core'
+import { createHighlightMemo } from './shiki-highlight-memo'
 // fine-grained 静态 grammar import（release 附件体积优化批三 §3.2.1）：解析依赖扁平
 // node_modules（node-linker=hoisted，ADR-0032）。禁止 import bash.mjs / shell.mjs——
 // 它们只是 shellscript 的别名 re-export；bash/shell 由 shellscript grammar 自带
@@ -140,6 +141,21 @@ export function highlightWithHighlighter(hl: HighlighterCore, code: string, lang
     // 未知语言/解析失败：返回空串，调用方降级为 <pre><code> 纯文本
     return ''
   }
+}
+
+// ── 高亮产物 memo（跨调用渲染管线缓存层）───────────────────────────────
+
+/**
+ * 模块级默认 memo 实例：worker 主路径（shiki-highlight-worker）与主线程降级路径
+ * （markdown.ts highlightShikiSync）的唯一消费入口，机制本体在 shiki-highlight-memo.ts
+ * （工厂形态：高亮函数注入，两路径同一实现 ⟹ 产物逐字节一致；架构定位与容量治理
+ * 见该文件头注释；缓存载体登记于该文件 @data-owner #58 ⑥）。
+ */
+const defaultHighlightMemo = createHighlightMemo(highlightWithHighlighter)
+
+/** 带产物 memo 的高亮入口：worker 主路径与主线程降级路径的唯一高亮消费函数。 */
+export function highlightMemoized(hl: HighlighterCore, code: string, lang: string): string {
+  return defaultHighlightMemo.get(hl, code, lang)
 }
 
 // ── worker 高亮协议（主线程客户端与 worker 共用的消息类型 SSOT）───────────────

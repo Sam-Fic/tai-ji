@@ -463,3 +463,97 @@ describe('useChatViewDeps — 产物预检与源码读取接线（chat-html-supp
     await expect(deps.readArtifact('/data/artifacts/s1/gone.html')).rejects.toThrow('not_found')
   })
 })
+
+describe('useChatViewDeps — 渲染产物 memo（chat-stream-flicker 抖动修复）', () => {
+  /** 稳定段产物 mock（每用例重设，段引用断言用） */
+  function stubResult(prefix: Array<{ type: 'text'; content: string; segId?: number }>) {
+    mockRenderIncremental.mockResolvedValue({ prefixSegments: prefix, tailSegments: [], stableBoundary: 5, mode: 'incremental', cancelled: false })
+  }
+
+  it('finalize 帧命中：同 content+sid 第二次调用不再渲染，段引用恒等（空态帧结构性消除的数据源）', async () => {
+    const deps = assemble(ref('s1'))
+    const seg = { type: 'text' as const, content: '<p>a</p>', segId: 0 }
+    stubResult([seg])
+    const r1 = await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    const r2 = await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(1) // 第二次命中 memo
+    expect(r2.prefixSegments).toBe(r1.prefixSegments) // 同一数组引用（v-for segId key 复用 DOM）
+    expect(r2.stableBoundary).toBe(r1.stableBoundary)
+    expect(r2.mode).toBe('incremental')
+  })
+
+  it('streaming 帧（finalizeOpenFence 缺省）不查不写 memo：两帧都走渲染，后续 finalize 帧仍 miss', async () => {
+    const deps = assemble(ref('s1'))
+    stubResult([])
+    await deps.renderMarkdownIncremental('body', null, 's1')
+    await deps.renderMarkdownIncremental('body', null, 's1')
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(2) // streaming 帧恒渲染（内容未定形）
+    await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(3) // streaming 帧不写 memo → finalize 帧仍走渲染
+  })
+
+  it('content 变化 → 键变 miss 重渲染（编辑重发场景）', async () => {
+    const deps = assemble(ref('s1'))
+    stubResult([])
+    await deps.renderMarkdownIncremental('v1', null, 's1', { finalizeOpenFence: true })
+    await deps.renderMarkdownIncremental('v2', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancelled 结果不写入 memo（组件卸载取消的产物含纯文本降级 fence，写入即永久污染）', async () => {
+    const deps = assemble(ref('s1'))
+    mockRenderIncremental.mockResolvedValueOnce({
+      prefixSegments: [], tailSegments: [], stableBoundary: 0, mode: 'incremental', cancelled: true,
+    })
+    await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    stubResult([{ type: 'text', content: '<p>full</p>' }])
+    const r2 = await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(2) // cancelled 未污染缓存 → 第二次仍渲染
+    expect(r2.cancelled).toBe(false)
+    // 第二次（完整产物）已写入 → 第三次命中
+    await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(2)
+  })
+
+  it('切 session → memo 清空（旧 session 条目不跨会话复用）', async () => {
+    const sid = ref('s1')
+    const deps = assemble(sid)
+    stubResult([])
+    await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    sid.value = 's2'
+    await nextTick()
+    await flushPromises() // 切 session 触发 refreshLocalFiles（mockLoad 默认空集，不赋值）
+    await deps.renderMarkdownIncremental('body', null, 's2', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(2)
+  })
+
+  it('白名单变化（切到有文件的 session → refreshLocalFiles 赋新 Set）→ memo 清空', async () => {
+    const sid = ref('s1')
+    const deps = assemble(sid)
+    stubResult([])
+    await deps.renderMarkdownIncremental('body', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(1)
+    mockLoad.mockResolvedValueOnce([fileNode('x.ts', 'x.ts')]) // s2 有文件 → 白名单赋新引用 → 清空
+    sid.value = 's2'
+    await nextTick()
+    await flushPromises()
+    await deps.renderMarkdownIncremental('body', null, 's2', { finalizeOpenFence: true })
+    // 若未清空，旧条目虽按键隔离不命中，但白名单 watch 清空是独立防线；此处断言的是
+    // 「赋新引用后同 content 渲染照常走」（清空后无残留脏命中）
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(2)
+  })
+
+  it('LRU 封顶 64 条：超限淘汰最旧条目', async () => {
+    const deps = assemble(ref('s1'))
+    stubResult([])
+    for (let i = 0; i < 65; i++) {
+      await deps.renderMarkdownIncremental(`body-${i}`, null, 's1', { finalizeOpenFence: true })
+    }
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(65)
+    await deps.renderMarkdownIncremental('body-0', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(66) // body-0 已被挤出 → 重渲染
+    // 最近条目仍命中
+    await deps.renderMarkdownIncremental('body-0', null, 's1', { finalizeOpenFence: true })
+    expect(mockRenderIncremental).toHaveBeenCalledTimes(66)
+  })
+})

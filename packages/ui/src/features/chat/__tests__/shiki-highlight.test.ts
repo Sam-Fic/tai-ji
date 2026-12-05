@@ -319,6 +319,8 @@ describe('shiki-highlight-worker 协议', () => {
     vi.doMock('../shiki-highlight-core', () => ({
       createShikiHighlighter: vi.fn(() => Promise.resolve({ tag: 'fake-hl' })),
       highlightWithHighlighter: vi.fn((_hl, code, lang) => `HL(${lang}):${code}`),
+      // worker 主路径消费 memo 入口（产物 memo 层，chat-stream-flicker）：mock 直通语义保持本组用例断言不变
+      highlightMemoized: vi.fn((_hl, code, lang) => `HL(${lang}):${code}`),
     }))
     const posted: unknown[] = []
     const selfObj = globalThis.self as unknown as { postMessage: (m: unknown) => void; onmessage: ((e: { data: unknown }) => void) | null }
@@ -355,6 +357,7 @@ describe('shiki-highlight-worker 协议', () => {
     vi.doMock('../shiki-highlight-core', () => ({
       createShikiHighlighter: vi.fn(() => Promise.resolve({ tag: 'fake-hl' })),
       highlightWithHighlighter: vi.fn((_hl, code) => { if (code === 'bad') throw new Error('boom'); return `HL:${code}` }),
+      highlightMemoized: vi.fn((_hl, code) => { if (code === 'bad') throw new Error('boom'); return `HL:${code}` }),
     }))
     const posted: unknown[] = []
     const selfObj = globalThis.self as unknown as { postMessage: (m: unknown) => void; onmessage: ((e: { data: unknown }) => void) | null }
@@ -375,6 +378,7 @@ describe('shiki-highlight-worker 协议', () => {
     vi.doMock('../shiki-highlight-core', () => ({
       createShikiHighlighter: createSpy,
       highlightWithHighlighter: vi.fn((_hl, code) => `HL:${code}`),
+      highlightMemoized: vi.fn((_hl, code) => `HL:${code}`),
     }))
     const posted: unknown[] = []
     const selfObj = globalThis.self as unknown as { postMessage: (m: unknown) => void; onmessage: ((e: { data: unknown }) => void) | null }
@@ -422,5 +426,64 @@ describe('页面隐藏取消在途高亮', () => {
     const p2 = resolveFenceHighlights([{ code: 'b', lang: 'typescript' }])
     respondResults(worker, ['h'])
     await expect(p2).resolves.toEqual(['h'])
+  })
+})
+
+// ── 取消标志链路（渲染产物 memo 拒写判据，chat-stream-flicker）───────────────
+describe('取消标志链路（渲染产物 memo 拒写判据，chat-stream-flicker）', () => {
+  beforeEach(() => {
+    // shiki/core stub：主线程降级通道产物（与 worker 通道产物可区分）
+    vi.doMock('shiki/core', () => ({
+      createHighlighterCore: vi.fn(() =>
+        Promise.resolve({
+          codeToHtml: vi.fn(() => MAIN_HTML),
+          getLoadedLanguages: () => ['typescript'],
+        }),
+      ),
+    }))
+    // 恢复 core 真模块：文件内前序 describe（worker 协议）的 doMock 跨 describe 泄漏
+    // （vitest doMock 注册不随 resetModules/作用域清除），不恢复则 createShikiHighlighter
+    // 仍是 init-boom reject 版，getHighlighter 直接炸（主线程补高亮通道不可达）
+    vi.doMock('../shiki-highlight-core', async (importOriginal) => {
+      return await importOriginal<typeof import('../shiki-highlight-core')>()
+    })
+  })
+
+  it('组取消（组件卸载态）置位 cache.shikiCancelled → renderIncremental 返回 cancelled:true', async () => {
+    vi.resetModules()
+    const { renderIncremental, createIncrementalRenderCache } = await import('../markdown-incremental')
+    const { cancelShikiHighlightGroup } = await import('../shiki-highlight-client')
+    const cache = createIncrementalRenderCache()
+    const promise = renderIncremental('```ts\nconst a = 1\n```\n', cache, undefined, { finalizeOpenFence: true })
+    await waitForWorker() // 等 job 注册进组再取消
+    cancelShikiHighlightGroup(cache)
+    const result = await promise
+    expect(result.cancelled).toBe(true)
+  })
+
+  it('页面隐藏取消（cancelAllShikiHighlights）不置位标志：产物完整（主线程同步补高亮）', async () => {
+    vi.resetModules()
+    const { renderIncremental, createIncrementalRenderCache } = await import('../markdown-incremental')
+    const { cancelAllShikiHighlights } = await import('../shiki-highlight-client')
+    const cache = createIncrementalRenderCache()
+    const promise = renderIncremental('```ts\nconst a = 1\n```\n', cache, undefined, { finalizeOpenFence: true })
+    await waitForWorker()
+    cancelAllShikiHighlights()
+    const result = await promise
+    expect(result.cancelled).toBe(false) // 完整产物可安全入缓存
+    // 单 fence 文档的 fence 段走 prefixSegments（boundary 覆盖至 EOF）；拼 content 断言
+    // （JSON.stringify 会转义引号，破坏子串匹配）
+    const allHtml = [...result.prefixSegments, ...result.tailSegments].map((s) => s.content).join('')
+    expect(allHtml).toContain(MAIN_HTML)
+  })
+
+  it('未取消路径 cancelled 为 false（正常产物可入 memo）', async () => {
+    vi.resetModules()
+    const { renderIncremental, createIncrementalRenderCache } = await import('../markdown-incremental')
+    const cache = createIncrementalRenderCache()
+    const promise = renderIncremental('```ts\nconst a = 1\n```\n', cache, undefined, { finalizeOpenFence: true })
+    respondResults(await waitForWorker(), [WORKER_HTML])
+    const result = await promise
+    expect(result.cancelled).toBe(false)
   })
 })
