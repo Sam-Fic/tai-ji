@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { parse } from 'yaml'
 import { serve, makeTarball, integrity, temp } from './pi-dist-lib.mjs'
 import { preparePiInstaller } from '../../pi-dist/electron-before-pack.mjs'
 import { ensurePiRuntime } from '../../../apps/electron/main/update/pi-runtime-cache.ts'
@@ -43,9 +44,12 @@ try {
   assert.equal(JSON.parse(readFileSync(join(output, 'status.json'), 'utf8')).state, 'ready')
 
   const require = createRequire(import.meta.url)
+  // app-builder-lib/out/ 深路径是 electron-builder 内部模块（非公开 API），探测目的就是
+  // 验证生产打包链的真实 filter 语义，不能脚本内复刻；版本钉定见根 package.json
+  // devDependencies——升级 electron-builder 时必须同步核对 app-builder-lib 同版本列车、
+  // out/fileMatcher.js 深路径与 FileMatcher 构造签名漂移。
   const { FileMatcher } = require('app-builder-lib/out/fileMatcher.js')
-  const { load } = require('js-yaml')
-  const config = load(readFileSync(join(root, 'apps/electron/electron-builder.yml'), 'utf8'))
+  const config = parse(readFileSync(join(root, 'apps/electron/electron-builder.yml'), 'utf8'))
   const resource = config.extraResources.find((entry) => entry.to === 'pi-installer')
   assert.ok(resource)
   const matcher = new FileMatcher(join(projectDir, resource.from), resource.to, (pattern) => pattern, resource.filter)

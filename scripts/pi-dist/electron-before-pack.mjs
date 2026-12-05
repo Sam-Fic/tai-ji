@@ -4,9 +4,14 @@ import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // electron-builder 26.x 的 PackContext 无 projectDir 顶层键，仓库根经 packager 取；
-// PackContext.arch 是 builder-util Arch 数字枚举（arm64=3），须反向映射回字符串名。
-import { Arch } from 'builder-util'
+// PackContext.arch 是 builder-util Arch 数字枚举，须反向映射回字符串名。
 import { PI_VERSION } from '../../packages/shared/src/pi-distribution.ts'
+
+// builder-util 是 electron-builder 的传递依赖（未被任何 package.json 声明，仅经 hoisted
+// node_modules 掩蔽），枚举映射落本表摆脱 import——builder-util/out/arch.js 26.x：
+// ia32=0 x64=1 armv7l=2 arm64=3 universal=4；升级 electron-builder 时同步核对枚举值漂移。
+// 未知枚举值映射为 undefined，经下方平台白名单检查抛 pi-installer-platform-unsupported。
+const ARCH_NAME_BY_ID = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal' }
 
 function writeStatus(output, status) {
   mkdirSync(output, { recursive: true })
@@ -37,7 +42,7 @@ export async function preparePiInstaller(context, options = {}) {
   let dataDir
   try {
     const platform = { darwin: 'darwin', mac: 'darwin', win: 'win32', win32: 'win32', linux: 'linux' }[context.electronPlatformName]
-    const arch = Arch[context.arch]
+    const arch = ARCH_NAME_BY_ID[context.arch]
     if (!platform || !['arm64', 'x64'].includes(arch)) throw new Error('pi-installer-platform-unsupported')
     const version = options.version ?? PI_VERSION
     if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
