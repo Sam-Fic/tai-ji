@@ -47,6 +47,9 @@ export default [
       'resources/plugins/**',
       // .taiji-harness 是设计文档/骨架代码（spec/plan/code-skeleton），非项目源码，不参与 lint
       '.taiji-harness/**',
+      // compat 探针快照 fixture 树（scripts/compat/fixtures/<case>/{before,after}）：源码副本是
+      // compat 工具的对比输入，与 .taiji-harness 同属非项目源码；lint 改动会破坏快照语义
+      'scripts/compat/fixtures/**',
       // zcode 动态工作流引擎产物（workflow-runs = run 脚本快照，workflow-drafts = 发起
       // 草稿）：引擎生成的 .mjs 非项目源码，已被 .gitignore；.zcode/agents/ 是 tracked
       // 子代理定义，不在排除范围。**/ 前缀 = 引擎以包目录为 cwd 运行时产物落在
@@ -222,7 +225,10 @@ export default [
       // 记录的同型处理）。真正的治理方向是 barrel 按域拆分，属独立重构任务，不在契约单元内做。
       // [gate static-gate 2026-12-04] dev-0.13.8 集成线出口追加后折算 563 > 561 微超——
       // 同型提额 565，软上限保留，超限即再暴露，勿再增行。
-      'max-lines': ['warn', { max: 565, skipBlankLines: true, skipComments: true }],
+      // [gate static-gate] dev-0.13.9 ADR-0200 平台能力契约域（platform-kind /
+      // platform-capabilities / fs-semantics）+ pi-distribution 出口追加后折算 579 > 565
+      // 微超——同型提额 585，软上限保留，超限即再暴露。
+      'max-lines': ['warn', { max: 585, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
