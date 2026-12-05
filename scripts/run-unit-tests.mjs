@@ -226,11 +226,15 @@ function resolveSpawnPlan(pkg, testScript, workerCap) {
     // （→ No test files found 误红，教训见本行注释）。
     const scriptArgs = runtimeWrapper ? [] : trimmed.split(/\s+/).slice(1)
     const capArgs = workerCap ? ['--maxWorkers', String(workerCap)] : []
+    // 用例/钩子墙钟超时放宽（R-O）：性能判定已解耦为进程树 CPU（负载无关）， vitest 默认
+    // 5s 用例墙钟在并发负载下会误杀慢启动用例（实测 load1≈20-30 时单测 3-5 倍墙钟膨胀，
+    // 5s 阈值被 0.05s 级噪声击穿）——墙钟只兜真挂死，判死与告警都走 CPU 口径。
+    const timeoutArgs = ['--testTimeout=30000', '--hookTimeout=30000']
     return {
       command: process.execPath,
       args: runtimeWrapper
-        ? [join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs'), ...scriptArgs, ...capArgs]
-        : [VITEST_ENTRY, ...scriptArgs, ...capArgs],
+        ? [join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs'), ...scriptArgs, ...capArgs, ...timeoutArgs]
+        : [VITEST_ENTRY, ...scriptArgs, ...capArgs, ...timeoutArgs],
       cwd: join(REPO_ROOT, pkg.dir),
     }
   }
