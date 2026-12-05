@@ -47,7 +47,7 @@ import { createRealAppUpdateIpc } from './use-app-update-ipc'
 import type { AppUpdateIpc } from './use-app-update-ipc'
 import { createUpdateState } from './use-app-update-state'
 import type { UpdateStateContainer } from './use-app-update-state'
-import { UNSUPPORTED_ERROR_CODE, resolveErrorSuggestion } from './use-app-update-errors'
+import { UNSUPPORTED_ERROR_CODE, resolveErrorSuggestion, resolveErrorMessage } from './use-app-update-errors'
 import { createCheckAxis } from './use-app-update-check'
 import type { CheckSource } from './use-app-update-check'
 import { createActionsAxis } from './use-app-update-actions'
@@ -178,13 +178,14 @@ export function createAppUpdateController(
         void checkForUpdate(true, 'auto')
       } else {
         st.state.state = 'error'
-        st.state.errorMessage = e.message
+        // errorCode 命中 renderer 映射（渡口拒绝）时以 i18n 文案替代 main 下发 message（双语承诺）
+        st.state.errorMessage = resolveErrorMessage(e)
         // D9：网络/代理类错误在 main suggestion 末尾追加手动下载逃生通道指引
         st.state.errorSuggestion = resolveErrorSuggestion(e)
         // D4：失败 toast 触发点在 onUpdateError 回调
         // toast 只弹摘要（message），suggestion 太长不进 toast，留在 hover 浮层/设置页
         const { error: toastError } = useToast()
-        toastError(e.message)
+        toastError(st.state.errorMessage)
       }
       st.flags.errorHandled = true
     })

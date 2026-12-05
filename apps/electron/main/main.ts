@@ -279,7 +279,10 @@ const runtime = new RuntimeSupervisor()
 const holder = new HolderSupervisor({ notifyRejected: reason => {
   const win = ctx.mainWindow
   if (win && !win.isDestroyed()) win.webContents.send('update:error', {
-    stage: 'replacing', message: '升级后无法保留会话，已重新启动 pi', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
+    stage: 'replacing',
+    // UI 文案不进 main（design.md 双语承诺 + 分层职责）：reason 经 errorCode 结构化传输，
+    // renderer 按 COMPAT_FERRY_REJECTED 前缀映射 i18n 文案（use-app-update-errors.resolveErrorMessage）
+    message: '', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
   })
 } })
 setHolderStdinFdProvider(() => holder.stdinFd)

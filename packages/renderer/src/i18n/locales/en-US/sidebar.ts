@@ -69,6 +69,8 @@ export default {
     upgradeFailedSwap: 'Failed to replace the app. Check disk space and retry',
     upgradeFailedAppRunning: 'Update interrupted because the app did not quit. Restart and retry',
     upgradeFailedInstaller: 'The installer failed. Please download the update again',
+    // Update ferry rejection (COMPAT_FERRY_REJECTED, main sends structured errorCode only; one unified copy across reasons)
+    upgradeFerryRejected: 'Sessions could not be kept across the upgrade; pi has been restarted',
     // RM2.3: non-intrusive hint while rate-limit backoff is active (not an error state; generalized to all-source rate limiting with multi-source)
     rateLimited: 'Update check service is rate limited; auto-check paused for about 2 hours',
     staleRelease: 'A newer version was detected; update info refreshed',

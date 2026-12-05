@@ -322,6 +322,19 @@ describe('useAppUpdate', () => {
     stop()
   })
 
+  it('onUpdateError 渡口拒绝（COMPAT_FERRY_REJECTED）→ errorMessage 取 i18n 文案而非 main 下发 message（双语承诺）', () => {
+    toastFns.error.mockClear()
+    const { result, stop } = setupAppUpdate()
+    // main 侧不持 UI 文案：message 置空，仅结构化 errorCode（reason 后缀不细分文案）
+    ipc.fireError({ stage: 'replacing', message: '', errorCode: 'COMPAT_FERRY_REJECTED:version-mismatch' })
+
+    expect(result.state.state).toBe('error')
+    expect(result.state.errorMessage).toBe('升级后无法保留会话，已重新启动 pi')
+    // toast 与行内文案同源（都来自 renderer i18n 映射）
+    expect(toastFns.error).toHaveBeenCalledWith('升级后无法保留会话，已重新启动 pi')
+    stop()
+  })
+
   it('onUpdateError 触发 error toast，只弹摘要不弹 suggestion（单参数）', () => {
     setupAppUpdate()
     // toastFns 为模块级 hoisted spy（不被 beforeEach 重置），用例内先清零隔离
