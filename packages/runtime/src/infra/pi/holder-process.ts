@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
+import { PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 import { HolderSocket, holderFatal, type HolderInstanceInfo } from './holder-socket.js'
 import { isPackaged } from '../../utils/runtime-env.js'
 
@@ -47,11 +48,15 @@ export class HolderChildProcess extends EventEmitter {
     holder.onFrame = frame => {
       if ('instanceId' in frame && frame.instanceId !== instanceId) return
       switch (frame.type) {
-        case 'frames':
-          this.writeStdout(frame.lines, frame.partial === true)
+        case 'frames': {
+          // checkpoint 必须落在本批最后一个完整 LF 边界（E1 契约「checkpoint 是 pi 事件
+          // 边界」）：partial 批的 frame.to 是背压/单批上限的行中切片点，直接回它会让
+          // discardThrough 回收半行字节，ferry 接管重放从半行开始 JSON.parse 失败丢弃。
+          const boundary = this.writeStdout(frame.lines, frame.to)
           holder.send({ type: 'ack', instanceId, offset: frame.to })
-          holder.send({ type: 'checkpoint', instanceId, offset: frame.to })
+          if (boundary !== undefined) holder.send({ type: 'checkpoint', instanceId, offset: boundary })
           break
+        }
         case 'stderr': this.writeStderr(frame.text); break
         case 'exit':
           this.exitCode = frame.code
@@ -68,24 +73,31 @@ export class HolderChildProcess extends EventEmitter {
   }
 
   /**
-   * 重组切片批（S3「不丢字节」的结构契约）。
+   * 重组切片批（S3「不丢字节」的结构契约），并返回本批最后一个完整 LF 边界的绝对字节
+   * 偏移（checkpoint 安全续读点）；批内无完整行时返回 undefined（checkpoint 延迟到
+   * 完整帧再落）。
    *
    * holder 在背压暂停或单批超限时会把未完成行切开；`lines` 是切片后的按 LF 拆分结果，
    * 末条可能只是半行。这里按「是否以 LF 结束」重建：上一批留下的尾巴与这一批首段拼回
    * 同一条记录，拼不齐就留在 pending，不补 LF——补 LF 会在消费侧制造伪记录（多条
    * JSON.parse 失败被丢弃）。
    */
-  private writeStdout(lines: string[], partial: boolean): void {
+  private writeStdout(lines: string[], batchTo: number): number | undefined {
     // lines 是批内原始字节按 LF 拆分的结果，join 回去即原字节：以 LF 结尾的批末条是空串，
     // join 保留行尾 LF；partial 批末条是半行。补任何东西都会在消费侧造出伪记录行。
-    const text = `${this.pendingLine}${lines.join('\n')}`
+    const batch = lines.join('\n')
+    const text = `${this.pendingLine}${batch}`
     const cut = text.lastIndexOf('\n')
     if (cut < 0) {
       this.pendingLine = text
-      return
+      return undefined
     }
     this.pendingLine = text.slice(cut + 1)
     try { this.stdout.write(text.slice(0, cut + 1)) } catch (error) { this.reportStreamFailure('stdout write', error) }
+    // 边界绝对偏移 = 批尾偏移 − 边界之后的尾段字节数。offset 是 pi stdout 的字节水位而
+    // lines 是字符串（多字节 UTF-8 下 char 数 ≠ 字节数），必须按字节长度回扣。尾段整段
+    // 属于本批（pendingLine 按构造不含 LF，最后一个 LF 恒在批内）。
+    return batchTo - Buffer.byteLength(this.pendingLine, 'utf8')
   }
 
   private writeStderr(text: string): void {
@@ -111,8 +123,9 @@ export class HolderChildProcess extends EventEmitter {
   }
 
   resume(): void { this.holder.send({ type: 'resume', instanceId: this.instanceId }) }
-  /** create 路径 tempId → pi 真实 session id：holder 实例键同步改，重启才能按真实 id 接管。 */
-  relabel(sessionId: string): void { this.holder.send({ type: 'relabel', instanceId: this.instanceId, sessionId }) }
+  /** create 路径 tempId → pi 真实 session id：holder 实例键同步改，重启才能按真实 id 接管；
+   *  sessionLogPath 在场时 holder 同步迁移 tee 树（tempId 树 → 真实 id 树，卡死证据不滞留孤儿树）。 */
+  relabel(sessionId: string, sessionLogPath?: string): void { this.holder.send({ type: 'relabel', instanceId: this.instanceId, sessionId, sessionLogPath }) }
   disconnect(): void { this.holder.close() }
 
   private fatal(error: Error): void {
@@ -161,7 +174,7 @@ export async function resumeViaHolder(instanceId: number, runtimeId: string): Pr
 }
 
 export function holderMode(): 'holder' | 'direct' {
-  return isPackaged() || process.env.TAIJI_PI_HOLDER_SOCKET ? 'holder' : 'direct'
+  return isPackaged() || process.env[PI_HOLDER_SOCKET_ENV] ? 'holder' : 'direct'
 }
 
 export function findHolderInstance(instances: HolderInstanceInfo[], sessionId: string): HolderInstanceInfo | undefined {

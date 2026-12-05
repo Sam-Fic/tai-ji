@@ -46,7 +46,10 @@ export type ClientFrame =
   | { type: 'hello'; runtimeId: string }
   | ({ type: 'spawn' } & SpawnRequest)
   | { type: 'resume'; instanceId: number }
-  | { type: 'relabel'; instanceId: number; sessionId: string }
+  | { type: 'relabel'; instanceId: number; sessionId: string;
+     /** relabel 后 tee 的新落点（runtime 按 SSOT 推导；缺省 = 旧实例沿用原 tee 路径——
+      *  旧 runtime → 新 holder 的版本窗口内字段缺席，holder 跳过迁移，行为同旧版）。 */
+     sessionLogPath?: string }
   | { type: 'ack'; instanceId: number; offset: number }
   | { type: 'checkpoint'; instanceId: number; offset: number }
   | { type: 'stdin'; instanceId: number; data?: string; end?: boolean }
@@ -119,7 +122,8 @@ function relabelFrame(value: Record<string, unknown>): ClientFrame | null {
   const instanceId = value.instanceId
   const sessionId = value.sessionId
   if (typeof instanceId !== 'number' || typeof sessionId !== 'string') return null
-  return { type: 'relabel', instanceId, sessionId }
+  if (value.sessionLogPath !== undefined && typeof value.sessionLogPath !== 'string') return null
+  return { type: 'relabel', instanceId, sessionId, sessionLogPath: value.sessionLogPath as string | undefined }
 }
 
 // resume / kill（同形：仅 instanceId）；ack / checkpoint（instanceId + offset）按帧类型

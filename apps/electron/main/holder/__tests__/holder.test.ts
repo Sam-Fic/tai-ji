@@ -1,10 +1,11 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ByteRingBuffer, ByteTailBuffer } from '../buffer.js'
 import { HolderController } from '../controller.js'
+import { relocateSessionLogTree } from '../instance.js'
 import { PidFileWriter } from '../pid-file.js'
 import { parseClientFrame, parseEnterFerry } from '../protocol.js'
 import type { ProcessTreeOps } from '../../supervisor/process-tree/index.js'
@@ -60,6 +61,69 @@ describe('holder protocol', () => {
     expect(parseClientFrame('{"type":"hello","runtimeId":"r1"}')).toEqual({ type: 'hello', runtimeId: 'r1' })
     expect(parseEnterFerry(JSON.stringify({ type: 'enter-ferry', appVersion: '1', expected: { toAppVersion: '2', piBinarySha256: 'a'.repeat(64) }, ackFifo: '/tmp/fifo' }))?.type).toBe('enter-ferry')
   })
+
+  it('relabel 帧接受可选 sessionLogPath 并透传；缺省形态保持兼容（旧 runtime → 新 holder）', () => {
+    expect(parseClientFrame('{"type":"relabel","instanceId":1,"sessionId":"real-id"}')).toEqual({ type: 'relabel', instanceId: 1, sessionId: 'real-id' })
+    expect(parseClientFrame('{"type":"relabel","instanceId":1,"sessionId":"real-id","sessionLogPath":"/x/logs/pi.jsonl"}'))
+      .toEqual({ type: 'relabel', instanceId: 1, sessionId: 'real-id', sessionLogPath: '/x/logs/pi.jsonl' })
+    expect(parseClientFrame('{"type":"relabel","instanceId":1,"sessionId":"real-id","sessionLogPath":42}')).toBeNull()
+  })
+})
+
+describe('holder session log relocate（relabel tee 树迁移，dmg-r1-4）', () => {
+  it('logs 全部条目（含归档代）迁到真实 id 树，tempId 树整树回收', () => {
+    const dir = temp()
+    const oldLogs = join(dir, 'ext-sessions', 'temp-id-1', 'logs')
+    const newLogs = join(dir, 'ext-sessions', 'real-id-1', 'logs')
+    mkdirSync(oldLogs, { recursive: true })
+    writeFileSync(join(oldLogs, 'pi-2026-01-01.jsonl'), '{"type":"_spawn_boundary"}\n')
+    writeFileSync(join(oldLogs, 'pi-2026-01-01.jsonl.1.gz'), 'gz-archive')
+    relocateSessionLogTree(join(oldLogs, 'pi-2026-01-01.jsonl'), join(newLogs, 'pi-2026-01-01.jsonl'))
+    expect(readFileSync(join(newLogs, 'pi-2026-01-01.jsonl'), 'utf8')).toContain('_spawn_boundary')
+    expect(readFileSync(join(newLogs, 'pi-2026-01-01.jsonl.1.gz'), 'utf8')).toBe('gz-archive')
+    // tempId 树整树回收：logs/ 与 <tempId>/ 父目录均不存在（空壳不残留成 ext-sessions 孤儿）
+    expect(existsSync(join(dir, 'ext-sessions', 'temp-id-1'))).toBe(false)
+  })
+
+  it('tempId 树有兄弟域时：logs 迁走并回收，父目录保留不越权删（ADR-0141 安全条件）', () => {
+    const dir = temp()
+    const oldTree = join(dir, 'ext-sessions', 'temp-id-2')
+    mkdirSync(join(oldTree, 'logs'), { recursive: true })
+    mkdirSync(join(oldTree, 'attachments'), { recursive: true })
+    writeFileSync(join(oldTree, 'logs', 'pi-2026-01-01.jsonl'), 'line\n')
+    writeFileSync(join(oldTree, 'attachments', 'a.png'), 'png')
+    relocateSessionLogTree(
+      join(oldTree, 'logs', 'pi-2026-01-01.jsonl'),
+      join(dir, 'ext-sessions', 'real-id-2', 'logs', 'pi-2026-01-01.jsonl'),
+    )
+    expect(readFileSync(join(dir, 'ext-sessions', 'real-id-2', 'logs', 'pi-2026-01-01.jsonl'), 'utf8')).toBe('line\n')
+    expect(existsSync(join(oldTree, 'logs'))).toBe(false)
+    // 兄弟域数据原样保留：整树回收归会话删除链，迁移不越权
+    expect(readFileSync(join(oldTree, 'attachments', 'a.png'), 'utf8')).toBe('png')
+  })
+
+  it('同名冲突：冲突文件留旧树、对侧文件不覆盖、父目录保留（未迁空不回收）', () => {
+    const dir = temp()
+    const oldLogs = join(dir, 'ext-sessions', 'temp-id-3', 'logs')
+    const newLogs = join(dir, 'ext-sessions', 'real-id-3', 'logs')
+    mkdirSync(oldLogs, { recursive: true })
+    mkdirSync(newLogs, { recursive: true })
+    writeFileSync(join(oldLogs, 'pi-2026-01-01.jsonl'), 'old\n')
+    writeFileSync(join(newLogs, 'pi-2026-01-01.jsonl'), 'new\n')
+    relocateSessionLogTree(join(oldLogs, 'pi-2026-01-01.jsonl'), join(newLogs, 'pi-2026-01-01.jsonl'))
+    expect(readFileSync(join(newLogs, 'pi-2026-01-01.jsonl'), 'utf8')).toBe('new\n')
+    expect(readFileSync(join(oldLogs, 'pi-2026-01-01.jsonl'), 'utf8')).toBe('old\n')
+    expect(existsSync(join(dir, 'ext-sessions', 'temp-id-3'))).toBe(true)
+  })
+
+  it('旧树无 logs/（无 tee 产生）→ no-op 不抛，也不建空壳新树', () => {
+    const dir = temp()
+    expect(() => relocateSessionLogTree(
+      join(dir, 'ext-sessions', 'temp-id-4', 'logs', 'pi-2026-01-01.jsonl'),
+      join(dir, 'ext-sessions', 'real-id-4', 'logs', 'pi-2026-01-01.jsonl'),
+    )).not.toThrow()
+    expect(existsSync(join(dir, 'ext-sessions', 'real-id-4'))).toBe(false)
+  })
 })
 
 describe('holder startup disposition', () => {
@@ -83,7 +147,7 @@ describe('holder startup disposition', () => {
     }
     const deps = {
       pidFilePath, socketPath: join(dir, 'holder.sock'), appVersion: '2.0.0', piBinarySha256: 'a'.repeat(64),
-      updateResultPath: join(dir, 'update-result.json'), ackFifo: join(dir, 'ack.fifo'),
+      updateResultPath: join(dir, 'update-result.json'), ackFlagPath: join(dir, 'update', 'pi-holder-ferry-ack'),
       connect: async () => connection,
       processIdentity: (pid: number) => identities[pid] ?? '',
       // 归属门：fixture 里 holder=100，实例 pid 200 是它的子进程。
@@ -139,14 +203,22 @@ describe('holder startup disposition', () => {
   it('ferry with matching credential attaches and writes ack', async () => {
     const { dir, deps, killed } = fixture('ferry', async () => ({ type: 'attach-ok' }))
     writeFileSync(join(dir, 'update-result.json'), JSON.stringify({ status: 'done', version: '2.0.0' }))
-    // FIFO 无读者时 ENXIO 是合法跳过；此处只断言未杀 holder。
+    // attach 完成 → ack 标志文件落盘（脚本 S5b 轮读的事实源）；此处只断言未杀 holder。
     expect(await disposeHolderAtStartup(deps)).toBe('attached')
     expect(killed).toEqual([])
+    expect(existsSync(join(dir, 'update', 'pi-holder-ferry-ack'))).toBe(true)
   })
 
-  it('ack open without a reader is a no-op', () => {
+  it('ack 标志原子落盘（tmp+rename）；写失败落 updater.log 不静默', () => {
     const dir = temp()
-    expect(() => writeFerryAck(join(dir, 'missing.fifo'))).not.toThrow()
+    const logPath = join(dir, 'updater.log')
+    writeFerryAck(join(dir, 'update', 'pi-holder-ferry-ack'), logPath)
+    expect(existsSync(join(dir, 'update', 'pi-holder-ferry-ack'))).toBe(true)
+    // 目录不可写（update 路径被文件占据）→ 写失败留痕，不抛出
+    mkdirSync(join(dir, 'blocked'), { recursive: true })
+    writeFileSync(join(dir, 'blocked-file'), 'x')
+    writeFerryAck(join(dir, 'blocked-file', 'nested', 'ack'), logPath)
+    expect(readFileSync(logPath, 'utf8')).toContain('ferry-ack write failed')
   })
 })
 

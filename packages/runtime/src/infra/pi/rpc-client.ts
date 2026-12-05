@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { join } from 'node:path'
 import { defineStateMachine } from '@zhushanwen/state-machine'
 import { getPiAgentDir } from './pi-paths.js'
-import { getSessionStoreDir } from '@taiji/shared/paths'
+import { getSessionLogsDir } from '@taiji/shared/paths'
 import { redactArgv } from './argv-redact.js'
 import { recordSpawnMarkers } from './spawn-markers.js'
 import { getDefaultModel } from './pi-provider-store.js'
@@ -167,9 +168,25 @@ function toStringArray(v: unknown): string[] {
   return v.filter((x): x is string => typeof x === 'string')
 }
 
-function holderSessionLogPath(sessionId?: string): string {
-  const name = sessionId ?? `holder-anonymous-${process.pid}`
-  return `${getSessionStoreDir()}/${name}/logs/pi-${new Date().toISOString().slice(0, HOLDER_LOG_DATE_LENGTH)}.jsonl`
+/**
+ * holder 模式 pi stdout tee 落点（架构约定 #4，域 11 会话存储树 logs/ 域）。
+ *
+ * 路径推导走 shared SSOT 具名函数 getSessionLogsDir（内部 assertPiSessionId 同域校验：
+ * 非法形态 id 直接 throw，堵路径穿越与逃逸出 `<root>/<sessionId>/` 分区的写入）——
+ * 禁手拼 `<storeDir>/<name>/logs/` 模板（dmg-r1-5：曾绕过 SSOT 与校验门，且匿名 fallback
+ * 产出 `holder-anonymous-<pid>` 无归属树，tee 证据对不上任何会话）。
+ *
+ * sessionId 缺失 = fail-visible 抛错拒绝 spawn（不再静默落匿名树）：pm.createSession 的
+ * 全部真实链路都携带非空 sessionId（tempId / btw tempKey / warmup 槽 id / pi 真实 id），
+ * 走到缺失分支即编程错误，直接暴露而不是落一棵无人归属的诊断树。
+ *
+ * 文件名日期段与 direct 模式 createPiSessionLog 同构（`pi-<YYYY-MM-DD>.jsonl`）。
+ */
+function holderSessionLogPath(sessionId: string | undefined): string {
+  if (!sessionId) {
+    throw new Error('[rpc] holder spawn requires sessionId: pi stdout tee path cannot be derived without a session id')
+  }
+  return join(getSessionLogsDir(sessionId), `pi-${new Date().toISOString().slice(0, HOLDER_LOG_DATE_LENGTH)}.jsonl`)
 }
 
 // ── pi 进程生命周期状态机（kill-chain-architecture §3.2）────────────────────
@@ -330,7 +347,12 @@ export class RpcClient implements IPiEngine {
    */
   retargetSessionLog(newSessionId: string): void {
     if (this.proc && 'relabel' in this.proc && typeof this.proc.relabel === 'function') {
-      this.proc.relabel(newSessionId)
+      // holder 模式 tee fd 由 holder 持有（下方 piSessionLog 恒 null——tee 仅 direct 模式在
+      // runtime 侧建流）：tee 树 tempId → 真实 id 的迁移随 relabel 帧交 holder 同步 rename
+      //（fd 开着 POSIX rename 安全，fd 跟 inode 走）。缺这步 = pi 卡死诊断证据永久滞留
+      // tempId 树、真实树缺失，删除会话后 tempId 树成孤儿（dmg-r1-4）。迁移失败的降级
+      // （证据留旧树）由 holder 侧 relocateSessionLogTree best-effort 留痕，不阻断 relabel。
+      this.proc.relabel(newSessionId, this.options.sessionId !== newSessionId ? holderSessionLogPath(newSessionId) : undefined)
     }
     if (!this.piSessionLog || this.options.sessionId === newSessionId) return
     this.piSessionLog.end()
@@ -416,7 +438,8 @@ export class RpcClient implements IPiEngine {
         ? await spawnViaHolder({
           sessionId: this.options.holderSessionId ?? this.options.sessionId ?? `anonymous-${process.pid}-${Date.now()}`,
           cmd: piCmd, args, cwd: spawnCwd, env: env as Record<string, string>,
-          sessionLogPath: this.options.sessionId ? holderSessionLogPath(this.options.sessionId) : holderSessionLogPath(),
+          // sessionId 缺失时 holderSessionLogPath fail-visible 抛错（拒绝 spawn），匿名 tee 树已退役
+          sessionLogPath: holderSessionLogPath(this.options.sessionId),
         }, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
         : await resumeViaHolder(this.options.holderInstanceId, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
     } else {

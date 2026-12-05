@@ -60,14 +60,19 @@ describe('RpcClient.start() holder 分支', () => {
     await waitFor(() => server!.allFrames().some((f) => f.type === 'kill'))
   })
 
-  it('retargetSessionLog：holder 实例键 relabel 转发（tempId → pi 真实 id）', async () => {
+  it('retargetSessionLog：holder 实例键 relabel 转发（tempId → pi 真实 id），帧携带新 tee 落点', async () => {
     const client = await holderModeClient('temp-id-2')
     client.retargetSessionLog('real-id-2')
     await waitFor(() => server!.allFrames().some((f) => f.type === 'relabel'))
+    // relabel 帧携带真实 id 树新 tee 落点：holder 据此同步 rename tee 树（dmg-r1-4），
+    // 否则卡死诊断证据永久滞留 tempId 树（holder 模式 runtime 侧 piSessionLog 恒 null，
+    // direct 模式的 migratePiSessionLogTree 迁移通道在 holder 模式不可达）。
+    const expectedDate = new Date().toISOString().slice(0, 10)
     expect(server!.allFrames().find((f) => f.type === 'relabel')).toEqual({
       type: 'relabel',
       instanceId: 1,
       sessionId: 'real-id-2',
+      sessionLogPath: `${getSessionStoreDir()}/real-id-2/logs/pi-${expectedDate}.jsonl`,
     })
     await client.kill()
     await waitFor(() => server!.allFrames().some((f) => f.type === 'kill'))

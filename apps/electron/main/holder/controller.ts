@@ -162,7 +162,9 @@ export class HolderController {
   private handleRelabel(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'relabel' }>): void {
     const instance = this.instances.get(frame.instanceId)
     if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-    instance.relabel(frame.sessionId)
+    // sessionLogPath 在场 = runtime 已按 SSOT 推导出真实 id 树新落点：实例键与 tee 树同步改
+    //（迁移失败由 relocateSessionLogTree best-effort 留痕，不阻断 relabel 主路径）。
+    instance.relabel(frame.sessionId, frame.sessionLogPath)
     this.persist()
   }
 
