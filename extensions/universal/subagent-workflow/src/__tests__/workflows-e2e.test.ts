@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import * as os from 'node:os'
 import { dirname, join } from 'node:path'
 import * as path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Budget } from '@zhushanwen/subagent-core/orchestration/models/budget.ts'
 import { Trace } from '@zhushanwen/subagent-core/orchestration/models/trace.ts'
 import { type RunSpec } from '@zhushanwen/subagent-core/orchestration/models/run-spec.ts'
@@ -2885,6 +2885,20 @@ describe("review-fix-loop-e2e", () => {
     "review-fix-loop 真链 e2e（真实 worker thread + 真实 git）" +
       (INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""),
     () => {
+      // 实现侧 git 子进程（统一 commit 的 add/commit 在 worker 内 execFileSync，
+      // new Worker 默认拷贝主线程 process.env）不钉 locale 时，zh 机器上 git 报错
+      // 为中文（macOS LANG 未设时 git gettext 回落系统中文），MF-1-1b 的
+      // 'Unable to create' 断言失真——与上方 gitEnv() 同一设计（只钉 git 子进程
+      // 输出语言，断言语义不变）；vitest isolate per file，窗口限于本 describe。
+      const savedLcAll = process.env.LC_ALL;
+      beforeAll(() => {
+        process.env.LC_ALL = "C";
+      });
+      afterAll(() => {
+        if (savedLcAll === undefined) delete process.env.LC_ALL;
+        else process.env.LC_ALL = savedLcAll;
+      });
+
       it(
         "E2E-1：defer 跨轮传递 + R2 prompt 对账段 + clean 终止（§7.2 1/3）",
         async () => {
