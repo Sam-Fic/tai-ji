@@ -81,7 +81,11 @@ import {
   type MappedPendingStatus,
   type ResolvedSettlementReason,
 } from "@zhushanwen/extension-protocol";
-import { assertContractPayload } from "@zhushanwen/extension-protocol";
+import {
+  DELIVERY_PORT_ACK_VERSION,
+  DELIVERY_PORT_OUTBOX_VERSION,
+  assertContractPayload,
+} from "@zhushanwen/extension-protocol";
 
 import {
   ACK_CUSTOM_TYPE,
@@ -200,13 +204,13 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
       // 持久终局未写入 → state.ackedIds 不登记（内存派生数据只在落盘成功后登记），
       // 错误上抛由内核包装分型错误 DeliveryAckPersistError——内核不登记内存终态、条目
       // 留守非终态（恢复后可能重投，at-least-once 显式接受），本层不吞咽。
-      host.appendEntry(ACK_CUSTOM_TYPE, { v: 2, id });
+      host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id });
       state.ackedIds.add(id);
     },
     discard(id: string): void {
       // forget 失败条目的持久标记：append-only 介质下与 ack 同列（outcome:"discarded"），
       // 重放差集同判「不再重投」。port 半区 retain 为主，本路径仅显式覆写 forget 可达。
-      host.appendEntry(ACK_CUSTOM_TYPE, { v: 2, id, outcome: "discarded" });
+      host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id, outcome: "discarded" });
       state.ackedIds.add(id);
     },
     loadUndelivered(): readonly DeliveryStoreRecord[] {
@@ -426,7 +430,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
       try {
         // 终局写一次（一条条目一个终局，逐键展开共享）；ackedIds 增量登记使差集
         // 重放同列已完结（与 delivered 同列，读侧不区分 outcome 值）。
-        host.appendEntry(ACK_CUSTOM_TYPE, { v: 2, id: rec.id, outcome: "collected" });
+        host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id: rec.id, outcome: "collected" });
         state.ackedIds.add(rec.id);
       } catch (err) {
         warn(`delivery-port collect terminal write failed; entry may replay as push (id=${rec.id})`, err);
@@ -694,7 +698,7 @@ export function createDeliveryPort(
   function persistOutboxRecord(record: JournalRecord): boolean {
     try {
       host.appendEntry(OUTBOX_CUSTOM_TYPE, {
-        v: 2,
+        v: DELIVERY_PORT_OUTBOX_VERSION,
         id: record.id,
         timing: record.timing,
         payload: record.payload,
