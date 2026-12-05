@@ -59,6 +59,12 @@ import {
 // 冷路径埋点落点（设计 §3.1「可观测」栏）：runtime logger，与 patched console 同源同文件。
 import { logger } from '../../infra/logger.js'
 
+// 压缩估算帧的百分比换算常数（两个语义分开命名，不共用一个 100）：
+// PERCENT_MULTIPLIER = 比例→百分数的 ×100 换算；PERCENT_CAP = Math.min 封顶——估算越过
+// 窗口的极端形态不产 >100 的荒谬百分数（语义见 publishContextEstimateFrame 头注释）。
+const PERCENT_MULTIPLIER = 100
+const PERCENT_CAP = 100
+
 /**
  * per-session ReplicatedState 实例组（W7 + W8 data-source-governance，四实例）。
  *
@@ -614,7 +620,7 @@ export class SessionStateProjection {
    */
   private publishContextEstimateFrame(sessionId: string, estimatedTokens: number, contextWindow: number): void {
     if (!this.deps.hasSession(sessionId)) return
-    const usagePercent = Math.min(Math.round((estimatedTokens / contextWindow) * 100), 100)
+    const usagePercent = Math.min(Math.round((estimatedTokens / contextWindow) * PERCENT_MULTIPLIER), PERCENT_CAP)
     const msg: ServerMessage = {
       type: 'context.update',
       id: `ctx_${Date.now()}`,
@@ -641,7 +647,7 @@ export class SessionStateProjection {
     return {
       inputTokens: estimate,
       contextLimit: contextWindow,
-      usagePercent: contextWindow > 0 ? Math.min(Math.round((estimate / contextWindow) * 100), 100) : undefined,
+      usagePercent: contextWindow > 0 ? Math.min(Math.round((estimate / contextWindow) * PERCENT_MULTIPLIER), PERCENT_CAP) : undefined,
     }
   }
 
