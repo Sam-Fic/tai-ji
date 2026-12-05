@@ -1,5 +1,11 @@
 # @zhushanwen/pi-ask-user
 
+## 7.4.12
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 7.4.11
 
 ### Patch Changes

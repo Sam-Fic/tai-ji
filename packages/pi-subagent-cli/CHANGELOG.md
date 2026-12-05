@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-cli
 
+## 0.12.1
+
+### Patch Changes
+
+- 68771ad47: chore: refresh dependency range (triggered by @zhushanwen/pi-rpc@1.4.0 → @zhushanwen/pi-rpc@1.5.0, @zhushanwen/subagent-engine-sdk@0.14.0 → @zhushanwen/subagent-engine-sdk@0.14.1)
+
 ## 0.12.0
 
 ### Minor Changes

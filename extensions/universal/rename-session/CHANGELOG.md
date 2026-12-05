@@ -1,5 +1,11 @@
 # @zhushanwen/pi-rename-session
 
+## 0.14.12
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.14.11
 
 ### Patch Changes

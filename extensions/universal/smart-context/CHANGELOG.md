@@ -1,5 +1,11 @@
 # @zhushanwen/pi-smart-context
 
+## 0.6.1
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.6.0
 
 ### Minor Changes

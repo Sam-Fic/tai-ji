@@ -1,5 +1,11 @@
 # @zhushanwen/pi-scheduler
 
+## 0.14.5
+
+### Patch Changes
+
+- 68771ad47: Comment-only maintenance: update internal test carrier references. No runtime behavior change.
+
 ## 0.14.4
 
 ### Patch Changes

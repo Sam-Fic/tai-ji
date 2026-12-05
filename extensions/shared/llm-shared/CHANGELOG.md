@@ -1,5 +1,11 @@
 # @zhushanwen/pi-llm-shared
 
+## 0.13.2
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.13.1
 
 ### Patch Changes
