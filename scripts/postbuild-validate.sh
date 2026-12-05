@@ -570,7 +570,6 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
         "$WIN_UNPACKED/dist/runtime/plugin-bootstrap.cjs" \
         "$WIN_UNPACKED/dist/runtime/plugin-bootstrap-process.cjs" \
         "$WIN_UNPACKED/dist/runtime/plugin-esm-loader.cjs" \
-        "$WIN_RESOURCES/pi/pi-windows-x64.exe" \
         "$WIN_RESOURCES/bin/taiji-settings" \
         "$WIN_RESOURCES/mobile-dist/index.html"; do
         if [ -f "$required" ]; then
@@ -580,6 +579,14 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
             FAILED=1
         fi
     done
+    # C-proc-32 第二道防线：产物 resources/pi（旧 bundle 内 pi 目录）必须不存在
+    # （与 macOS 段同口径——pi 严格不进安装包，只在 runtime-cache/首启下载）。
+    if [ -d "$WIN_RESOURCES/pi" ]; then
+        echo -e "  ${RED}✗${NC} 产物含 resources/pi 目录（pi 必须只在 runtime-cache）"
+        FAILED=1
+    else
+        echo -e "  ${GREEN}✓${NC} 产物不含 resources/pi"
+    fi
     # builtin pi extensions（Windows 同 mac 校验，复用 verify-staged；--engines-dir 同扫引擎产物 C-ext-31）
     WIN_BUILTIN="$WIN_RESOURCES/extensions/@zhushanwen"
     if [ -d "$WIN_BUILTIN" ]; then
@@ -665,7 +672,6 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
             "$LINUX_ROOT/$LINUX_EXECUTABLE" \
             "$LINUX_UNPACKED/dist/runtime/index.cjs" \
             "$LINUX_UNPACKED/dist/runtime/plugin-bootstrap.cjs" \
-            "$LINUX_RESOURCES/pi/pi-linux-x64" \
             "$LINUX_RESOURCES/bin/taiji-settings" \
             "$LINUX_RESOURCES/mobile-dist/index.html"; do
             if [ -f "$required" ]; then
@@ -675,6 +681,14 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
                 FAILED=1
             fi
         done
+        # C-proc-32 第二道防线：产物 resources/pi（旧 bundle 内 pi 目录）必须不存在
+        # （与 macOS 段同口径——pi 严格不进安装包，只在 runtime-cache/首启下载）。
+        if [ -d "$LINUX_RESOURCES/pi" ]; then
+            echo -e "  ${RED}✗${NC} 产物含 resources/pi 目录（pi 必须只在 runtime-cache）"
+            FAILED=1
+        else
+            echo -e "  ${GREEN}✓${NC} 产物不含 resources/pi"
+        fi
     fi
     # builtin pi extensions（Linux 同 mac/win 校验，复用 verify-staged；--engines-dir 同扫引擎产物
     # C-ext-31）。builtin 迁移 npm 包化（2026-08）时 mac/win 补了本校验、linux 覆盖丢失
