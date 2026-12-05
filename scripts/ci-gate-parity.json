@@ -67,8 +67,9 @@
       "reason": "小包纯类型面（秒级），CI TypeCheck job 为权威执行面；本地未接——缺口候选（同 shared）"
     },
     "typecheck::TypeCheck - extension-protocol": {
-      "kind": "ci-only",
-      "reason": "pre-commit vue-tsc 段覆盖其 staged 前端消费面；包级全量 tsc（tsconfig 含测试文件，跨层契约包唯一编译期信号）仅 CI——缺口候选（同 shared）"
+      "kind": "local",
+      "surfaces": [{ "surface": "quality-gates", "anchor": "typecheck:extension-protocol" }],
+      "note": "dev-merge 边界 quality-gates typecheck 五处在列（跨层契约包，tsconfig 含测试文件）；pr-cr-fix 侧经 gate-suite 的 growth 门间接走 quality-gates 时同样执行"
     },
     "typecheck::TypeCheck - subagent-engine-sdk": {
       "kind": "local",
