@@ -165,6 +165,17 @@ export function hasInstalledPi(dataDir: string | undefined, version: string): bo
   return receipt?.version === version && isPiCacheValid(target, receipt.integrity)
 }
 
+/**
+ * pi-only 分流基准：runtime-cache 本地实装版本（P17「比对 runtime-cache 本地已装版本」）。
+ * 目标版本已装（回执 + 全量复验通过）→ 判相等落 app-upgrade 支——编译期 PI_VERSION 常量
+ * 作基准会让 pi-only 成功后的每次重试都判「未装」重杀全部 pi，pi-bump release 的
+ * installUpdate 分支也永不可达；目标未装时才回退常量（本 app 捆绑基线版本）。
+ */
+export function resolveInstalledPiVersion(dataDir: string | undefined, targetPiVersion: string | undefined): string {
+  if (targetPiVersion !== undefined && hasInstalledPi(dataDir, targetPiVersion)) return targetPiVersion
+  return PI_VERSION
+}
+
 export function prunePiRuntimeCache(dataDir: string | undefined): void {
   const root = getPiRuntimeCacheDir(dataDir)
   if (!existsSync(root)) return

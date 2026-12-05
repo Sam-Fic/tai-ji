@@ -7,7 +7,8 @@
 # 3. tsup noExternal 与 runtime dependencies 一致性
 # 4. electron-builder.yml 结构完整性
 # 5. artifactName 固定名检查（不含 ${version}，支持自动升级 + releases/latest/download 静态 URL）
-# 6. asarUnpack 与 files 一致性（防止 files 排除 dist/runtime）
+# 6. asarUnpack 与 files 一致性（dist/runtime 与 dist/pi-holder 逐目标三断言，防止
+#    files 排除/漏包含或 asarUnpack 漏配）
 # 7. resources/pi 无外部 symlink（含 gitignored 的 dev 缓存链接——electron-builder 从磁盘拷贝，
 #    gitignored 不豁免；逻辑单一源 = scripts/check-pi-resources-links.mjs）
 # 8. 磁盘空间
@@ -213,34 +214,46 @@ echo ""
 echo -e "${BLUE}[6/10] asarUnpack vs files consistency...${NC}"
 
 if [ -f "$EB_YML" ]; then
-    if grep -q "asarUnpack" "$EB_YML" && grep -q "dist/runtime" "$EB_YML"; then
-        echo -e "  ${GREEN}✓ runtime 在 asarUnpack 中${NC}"
-    else
-        echo -e "  ${RED}✗ runtime 未配置在 asarUnpack 中${NC}"
-        FAILED=1
-    fi
+    # asarUnpack / files 段内容提取：从目标键行到下一个列 0 非空行（顶层键/列 0 注释）
+    # 之间，跳过块内缩进注释。比整文件 grep 精确——asarUnpack 段与 files 段存在同名
+    # 条目，整文件 grep 会互相顶替（目标只出现在 files 段而 asarUnpack 漏配时误报绿，
+    # 反之亦然），段内提取后两段各自独立断言。
+    UNPACK_BLOCK=$(awk '/^asarUnpack:/{f=1;next} f && /^[[:space:]]+#/{next} f && /^[^[:space:]]/{f=0} f' "$EB_YML")
+    FILES_BLOCK=$(awk '/^files:/{f=1;next} f && /^[[:space:]]+#/{next} f && /^[^[:space:]]/{f=0} f' "$EB_YML")
 
-    # 致命：files 中排除 dist/runtime 会导致 asarUnpack 无文件可解压
-    # 排除 YAML 注释行（以 # 开头）
-    if grep -v '^[[:space:]]*#' "$EB_YML" | grep -qE '!dist/runtime'; then
-        echo -e "  ${RED}✗ FATAL: files 规则排除了 dist/runtime，asarUnpack 将失效${NC}"
-        echo -e "  ${YELLOW}  FIX: 删除 files 中的 '!dist/runtime/**/*'，让 asarUnpack 处理${NC}"
-        FAILED=1
-    else
-        echo -e "  ${GREEN}✓ files 未排除 dist/runtime${NC}"
-    fi
+    # 逐目标三断言：asarUnpack 段包含 / files 未排除 / files 显式包含（AND 关系，
+    # 任一缺失都静默无产物——2026-05-31 `!dist/runtime` 排除致 DMG 无法启动的事故
+    # 形态对 pi-holder 同样成立，故两目标共用同一组配对断言）。
+    for target in dist/runtime dist/pi-holder; do
+        if printf '%s\n' "$UNPACK_BLOCK" | grep -q "$target"; then
+            echo -e "  ${GREEN}✓${NC} $target 在 asarUnpack 中"
+        else
+            echo -e "  ${RED}✗${NC} $target 未配置在 asarUnpack 中"
+            FAILED=1
+        fi
 
-    # 致命：files 必须显式包含 dist/runtime，否则 asarUnpack 无文件可 unpack
-    # electron-builder 的 files 和 asarUnpack 是 AND 关系。
-    # "? 匹配可选的左双引号——同时支持 `- dist/runtime/**/*` 与 `- "dist/runtime/**/*"`
-    # 两种 YAML 引号形式（之前只匹配无引号写法，导致用引号包裹的合法配置被误判缺失）。
-    if grep -v '^[[:space:]]*#' "$EB_YML" | grep -qE '^[[:space:]]*-[[:space:]]+"?dist/runtime/'; then
-        echo -e "  ${GREEN}✓ files 显式包含 dist/runtime${NC}"
-    else
-        echo -e "  ${RED}✗ FATAL: files 未显式包含 dist/runtime，asarUnpack 将静默失败${NC}"
-        echo -e "  ${YELLOW}  FIX: 在 files 中添加 '- dist/runtime/**/*'${NC}"
-        FAILED=1
-    fi
+        # 致命：files 中排除该目标会导致 asarUnpack 无文件可解压
+        # （限定 files 段内判定，防其它段同形字样误报/漏报）
+        if printf '%s\n' "$FILES_BLOCK" | grep -qE "!$target"; then
+            echo -e "  ${RED}✗${NC} FATAL: files 规则排除了 $target，asarUnpack 将失效"
+            echo -e "  ${YELLOW}  FIX: 删除 files 中的 '!$target/**/*'，让 asarUnpack 处理${NC}"
+            FAILED=1
+        else
+            echo -e "  ${GREEN}✓${NC} files 未排除 $target"
+        fi
+
+        # 致命：files 必须显式包含该目标，否则 asarUnpack 无文件可 unpack
+        # electron-builder 的 files 和 asarUnpack 是 AND 关系。
+        # "? 匹配可选的左双引号——同时支持无引号与双引号两种 YAML 形式
+        # （只匹配单一种写法会导致合法配置被误判缺失）。
+        if printf '%s\n' "$FILES_BLOCK" | grep -qE "^[[:space:]]*-[[:space:]]+\"?$target/"; then
+            echo -e "  ${GREEN}✓${NC} files 显式包含 $target"
+        else
+            echo -e "  ${RED}✗${NC} FATAL: files 未显式包含 $target，asarUnpack 将静默失败"
+            echo -e "  ${YELLOW}  FIX: 在 files 中添加 '- $target/**/*'${NC}"
+            FAILED=1
+        fi
+    done
 fi
 
 # ── 7. 产物零 pi 断言（C-proc-32）─────────────────────────────────

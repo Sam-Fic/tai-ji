@@ -3,7 +3,8 @@
 #
 # 检查项：
 # 1. 产物存在性（dmg/exe/AppImage）
-# 2. macOS/Windows unpacked app 结构（main executable, asar, runtime, native resources）
+# 2. macOS/Windows/Linux unpacked app 结构（main executable, asar, runtime, pi-holder,
+#    native resources, pi-installer——status.json 存在性/state 合法性/ready payload 三平台同口径）
 # 3. asar 内容正确性
 # 4. renderer/mobile WASM chunk 检查（CSP 能力防线：产物级拦截依赖暗藏的可执行 WASM）
 # 5. 产物大小合理性
@@ -85,6 +86,61 @@ check_staged_engines() {
 # 用法: check_wasm_chunks <产物 assets 目录> <对应 index.html> <产物标签> <构建命令提示>
 # CSP script-src 放行 eval/wasm 时该能力合法，跳过；否则白名单外含 WebAssembly
 # 的 chunk 即失败（防「依赖暗藏 WASM → CSP CompileError → 功能静默降级」）。
+# pi-installer 校验（win/linux 与 mac 同口径的共用部分；mac 段额外保留 Mach-O 架构与
+# symlink 逐项断言）。beforePack（electron-builder.yml 平台无关挂线）无条件落 status.json
+# （预下载关闭时 state=not-bundled），因此 status.json 缺失 = beforePack 未执行，直接红。
+# ready payload 布局 = pi-<version>/{piBinaryName(platform,arch), .pi-install.json,
+# .pi-package.tgz}（ensurePiRuntime 安装树拷贝，二进制名锚 packages/shared/src/pi-distribution.ts）。
+# 用法: check_pi_installer <resources_dir> <pi_platform> <arch>
+#   pi_platform ∈ darwin|win32|linux（piBinaryName 口径），arch ∈ arm64|x64
+check_pi_installer() {
+    local res_dir="$1" pi_platform="$2" pi_arch="$3"
+    local installer="$res_dir/pi-installer"
+    local status="$installer/status.json"
+    if [ ! -f "$status" ]; then
+        echo -e "  ${RED}✗${NC} pi-installer/status.json 缺失（beforePack 未执行）"
+        return 1
+    fi
+    local state
+    state=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(s.state ?? ""))' "$status" 2>/dev/null || true)
+    local failed=0
+    case "$state" in
+        ready)
+            local version
+            if ! version=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!/^\d+\.\d+\.\d+$/.test(s.version ?? "")) process.exit(1); process.stdout.write(s.version)' "$status" 2>/dev/null) || [ -z "$version" ]; then
+                echo -e "  ${RED}✗${NC} pi-installer ready 状态 version 缺失或非法"
+                failed=1
+            else
+                local pi_dir="$installer/pi-$version" bin_name payload_file
+                case "$pi_platform" in
+                    win32) bin_name="pi-windows-$pi_arch.exe" ;;
+                    *)     bin_name="pi-$pi_platform-$pi_arch" ;;
+                esac
+                for payload_file in "$pi_dir/$bin_name" "$pi_dir/.pi-install.json" "$pi_dir/.pi-package.tgz"; do
+                    if [ -f "$payload_file" ]; then
+                        echo -e "  ${GREEN}✓${NC} pi-installer ready payload: ${payload_file#$installer/}"
+                    else
+                        echo -e "  ${RED}✗${NC} pi-installer ready payload 缺失: ${payload_file#$installer/}"
+                        failed=1
+                    fi
+                done
+            fi
+            ;;
+        pending|not-bundled)
+            echo -e "  ${GREEN}✓${NC} pi installer state=${state}（首启引导）"
+            ;;
+        *)
+            echo -e "  ${RED}✗${NC} pi installer 状态非法或 status.json 不可解析: $state"
+            failed=1
+            ;;
+    esac
+    if [ -d "$installer/tmp" ]; then
+        echo -e "  ${RED}✗${NC} pi installer 残留 staging: $installer/tmp"
+        failed=1
+    fi
+    return "$failed"
+}
+
 check_wasm_chunks() {
     local dist_assets="$1" index_html="$2" label="$3" build_hint="$4"
     if [ ! -d "$dist_assets" ]; then
@@ -361,6 +417,18 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
             FAILED=1
         fi
 
+        # pi-holder 进程 bundle（vite lib build → dist/pi-holder/index.cjs，经 asarUnpack
+        # 解包）。files 排除/漏包含或 asarUnpack 漏配时 electron-builder 静默无产物——
+        # 打包成功但运行期 holder bundle not found（2026-05-31 `!dist/runtime` 排除致
+        # DMG 无法启动的同形态事故）。三平台同断言（win/linux 见各自 required 清单）。
+        PI_HOLDER_ENTRY="$APP_PATH/Contents/Resources/app.asar.unpacked/dist/pi-holder/index.cjs"
+        if [ -f "$PI_HOLDER_ENTRY" ]; then
+            echo -e "  ${GREEN}✓${NC} pi-holder/index.cjs"
+        else
+            echo -e "  ${RED}✗${NC} app.asar.unpacked/dist/pi-holder/index.cjs 缺失（build:holder 漏跑 或 electron-builder.yml files/asarUnpack 漏配）"
+            FAILED=1
+        fi
+
         # node-pty helperPath guard — 防 postinstall patch 静默失效
         # scripts/fix-node-pty-permissions.sh 给 node-pty lib/unixTerminal.js 加
         # helperPath 二次 asar 替换 guard（等价上游 PR #924）。该 patch 用 grep
@@ -458,7 +526,7 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
                     fi
                     ;;
                 pending|not-bundled)
-                    echo -e "  ${GREEN}✓${NC} pi installer state=$PI_STATE（首启引导）"
+                    echo -e "  ${GREEN}✓${NC} pi installer state=${PI_STATE}（首启引导）"
                     ;;
                 *)
                     echo -e "  ${RED}✗${NC} pi installer 状态非法: $PI_STATE"
@@ -570,6 +638,7 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
         "$WIN_UNPACKED/dist/runtime/plugin-bootstrap.cjs" \
         "$WIN_UNPACKED/dist/runtime/plugin-bootstrap-process.cjs" \
         "$WIN_UNPACKED/dist/runtime/plugin-esm-loader.cjs" \
+        "$WIN_UNPACKED/dist/pi-holder/index.cjs" \
         "$WIN_RESOURCES/bin/taiji-settings" \
         "$WIN_RESOURCES/mobile-dist/index.html"; do
         if [ -f "$required" ]; then
@@ -586,6 +655,11 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
         FAILED=1
     else
         echo -e "  ${GREEN}✓${NC} 产物不含 resources/pi"
+    fi
+    # pi-installer（与 mac 同口径：status.json 存在 / state 合法 / ready payload 齐 / 无 tmp
+    # staging 残留。win/linux 段此前零 pi-installer 校验，三平台验证深度不对称）。
+    if ! check_pi_installer "$WIN_RESOURCES" win32 x64; then
+        FAILED=1
     fi
     # builtin pi extensions（Windows 同 mac 校验，复用 verify-staged；--engines-dir 同扫引擎产物 C-ext-31）
     WIN_BUILTIN="$WIN_RESOURCES/extensions/@zhushanwen"
@@ -672,6 +746,7 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
             "$LINUX_ROOT/$LINUX_EXECUTABLE" \
             "$LINUX_UNPACKED/dist/runtime/index.cjs" \
             "$LINUX_UNPACKED/dist/runtime/plugin-bootstrap.cjs" \
+            "$LINUX_UNPACKED/dist/pi-holder/index.cjs" \
             "$LINUX_RESOURCES/bin/taiji-settings" \
             "$LINUX_RESOURCES/mobile-dist/index.html"; do
             if [ -f "$required" ]; then
@@ -688,6 +763,10 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
             FAILED=1
         else
             echo -e "  ${GREEN}✓${NC} 产物不含 resources/pi"
+        fi
+        # pi-installer（与 mac/win 同口径，见 check_pi_installer 头注）
+        if ! check_pi_installer "$LINUX_RESOURCES" linux x64; then
+            FAILED=1
         fi
     fi
     # builtin pi extensions（Linux 同 mac/win 校验，复用 verify-staged；--engines-dir 同扫引擎产物
