@@ -3,6 +3,9 @@
 import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+// electron-builder 26.x 的 PackContext 无 projectDir 顶层键，仓库根经 packager 取；
+// PackContext.arch 是 builder-util Arch 数字枚举（arm64=3），须反向映射回字符串名。
+import { Arch } from 'builder-util'
 import { PI_VERSION } from '../../packages/shared/src/pi-distribution.ts'
 
 function writeStatus(output, status) {
@@ -24,7 +27,7 @@ async function predownloadToStaging(dataDir, version, platform, arch) {
 }
 
 export async function preparePiInstaller(context, options = {}) {
-  const output = options.output ?? join(context.projectDir, 'resources', 'pi-installer')
+  const output = options.output ?? join(context.packager.projectDir, 'resources', 'pi-installer')
   rmSync(output, { recursive: true, force: true })
   if (process.env.TAIJI_PI_PREDOWNLOAD !== '1') {
     writeStatus(output, { state: 'not-bundled' })
@@ -34,7 +37,7 @@ export async function preparePiInstaller(context, options = {}) {
   let dataDir
   try {
     const platform = { darwin: 'darwin', mac: 'darwin', win: 'win32', win32: 'win32', linux: 'linux' }[context.electronPlatformName]
-    const arch = context.arch
+    const arch = Arch[context.arch]
     if (!platform || !['arm64', 'x64'].includes(arch)) throw new Error('pi-installer-platform-unsupported')
     const version = options.version ?? PI_VERSION
     if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')

@@ -10,7 +10,9 @@ executableName: TaiJi
 directories:
   output: dist/builder-output
 asar: true
-beforePack: ../../scripts/pi-dist/electron-before-pack.mjs
+# electron-builder 26.x 拒绝加载 workspace root 外的相对路径 hook 模块（resolveFunction
+# realpath 前缀检查，仓库根 ../../scripts/ 不在射程）——指向 projectDir 内薄壳 re-export。
+beforePack: ./scripts/before-pack.mjs
 files:
   - dist/main/**/*
   - dist/preload/**/*

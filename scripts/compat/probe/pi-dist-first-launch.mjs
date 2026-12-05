@@ -15,7 +15,8 @@ const projectDir = join(fixture, 'apps', 'electron')
 const output = join(projectDir, 'resources', 'pi-installer')
 const dataDir = join(fixture, 'data')
 const resourcesPath = join(projectDir, 'resources')
-const context = { projectDir, electronPlatformName: 'darwin', arch: 'arm64' }
+// 形态对齐 electron-builder 真实 PackContext：projectDir 经 packager 携带，arch 是 Arch 数字枚举（arm64=3）。
+const context = { packager: { projectDir }, electronPlatformName: 'darwin', arch: 3 }
 const version = '1.0.0'
 const binary = `pi-${version}/pi-darwin-arm64`
 const fixtureTar = makeTarball(fixture, version)
@@ -119,7 +120,7 @@ try {
   }
   assert.doesNotMatch(readFileSync(join(root, 'scripts/pi-dist/electron-before-pack.mjs'), 'utf8'), /setTimeout|setInterval/)
   // 构建 hook 由真实 electron-builder 文件加载形态执行，不能只在 tsx 探针里成立。
-  execFileSync(process.execPath, ['--input-type=module', '-e', `const { default: hook } = await import(${JSON.stringify(join(root, 'scripts/pi-dist/electron-before-pack.mjs'))}); await hook(${JSON.stringify({ ...context, projectDir: join(fixture, 'plain-node') })});`], { env: { ...process.env, TAIJI_PI_PREDOWNLOAD: '' } })
+  execFileSync(process.execPath, ['--input-type=module', '-e', `const { default: hook } = await import(${JSON.stringify(join(root, 'scripts/pi-dist/electron-before-pack.mjs'))}); await hook(${JSON.stringify({ ...context, packager: { projectDir: join(fixture, 'plain-node') } })});`], { env: { ...process.env, TAIJI_PI_PREDOWNLOAD: '' } })
   assert.equal(JSON.parse(readFileSync(join(fixture, 'plain-node/resources/pi-installer/status.json'), 'utf8')).state, 'not-bundled')
   console.log('plain-node-hook-load=1')
 
