@@ -157,18 +157,27 @@ describe("空 turn 去抖", () => {
 // 必须在旧注销之后重新计入活跃。
 
 describe("复活登记重新计入活跃（reviveEpoch 申报）", () => {
-	/** 首世登记 → 轮终注销 → 复活登记（终态翻活续跑的同一 id 第二世）。 */
-	function pushRevivedCycle(h: FakeHarness, id = "sa-1"): void {
-		h.entries.push(pendingRegisterEntry(id));
-		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id, reason: "completed" } });
-		h.entries.push({ type: "custom", customType: "pending:register", data: { id, type: "subagent", name: "worker", reviveEpoch: true } });
-	}
-
-	it("复活登记（register → unregister → register(reviveEpoch)）→ defer，不发 continuation", async () => {
+	/**
+	 * 首世登记 → 轮终注销 → 复活登记（终态翻活续跑的同一 id 第二世）的完整现场。
+	 * 两条用例共用同一现场构造，差异只在后续追加（该世收尾注销 vs 不再注销）。
+	 */
+	function makeRevivedHarness(id = "sa-1"): { h: FakeHarness; session: GoalSession } {
 		const h = makeHarness();
 		const session = createGoalSession();
 		session.state = makeRunningState();
-		pushRevivedCycle(h);
+		h.entries.push(pendingRegisterEntry(id));
+		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id, reason: "completed" } });
+		h.entries.push({ type: "custom", customType: "pending:register", data: { id, type: "subagent", name: "worker", reviveEpoch: true } });
+		return { h, session };
+	}
+
+/** 该世收尾：登记世之后落一条注销（抵消复活的第二世）。 */
+	function pushSettle(h: FakeHarness, id = "sa-1"): void {
+		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id, reason: "completed" } });
+	}
+
+	it("复活登记（register → unregister → register(reviveEpoch)）→ defer，不发 continuation", async () => {
+		const { h, session } = makeRevivedHarness();
 
 		await runTurn(h, session, { tokenDelta: 200 });
 		expect(followUpSends(h)).toHaveLength(0); // 复活后在跑 → defer
@@ -176,15 +185,12 @@ describe("复活登记重新计入活跃（reviveEpoch 申报）", () => {
 	});
 
 	it("复活登记所在世收尾注销后 → 差集归零，continuation 恢复发送", async () => {
-		const h = makeHarness();
-		const session = createGoalSession();
-		session.state = makeRunningState();
-		pushRevivedCycle(h);
+		const { h, session } = makeRevivedHarness();
 
 		await runTurn(h, session, { tokenDelta: 200 });
 		expect(followUpSends(h)).toHaveLength(0); // 在跑 → defer
 
-		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id: "sa-1", reason: "completed" } });
+		pushSettle(h);
 		await runTurn(h, session, { tokenDelta: 200 });
 		expect(followUpSends(h)).toHaveLength(1); // 该世收尾 → 差集空 → 续发
 	});
