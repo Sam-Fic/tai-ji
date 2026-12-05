@@ -223,9 +223,9 @@ interface NotifyDomainPorts {
 
 **D4：双形态构建——TS 源供 workspace、dist 双格式供 npm；闭包内包 bundle 进 CJS 产物（选定）**
 
-- **采用**：包形态对齐 `extension-protocol` 先例（`main: src/index.ts` + exports conditions）；tsup 产出 ESM + CJS 双 dist。**关键点**：zsw 是 CJS（node ≥20），而 core 依赖的 `extension-protocol` npm dist 仅 ESM（.mjs）——CJS `require()` 加载 ESM 在 node 20 不可靠，因此 core 的 dist 构建将 `extension-protocol`（运行时侧仅常量）**bundle 进产物**（tsup noExternal），不让它以外部 ESM 依赖形态出现在 require 链上。**事实注记（一致性审查 r2 回写）**：noExternal 是防御性边界——当前 5 个 entry 闭包无 protocol 运行时引用（唯一运行时 import 点 `engine-discovery.ts` 仅由 pi 壳经 `./` 通配深路径消费），实测 dist 产物 protocol 常量 0 命中、`index.cjs` 外部 require 仅 ajv/fs/os/path；未来 entry 闭包一旦引入 protocol 运行时引用，该边界即强制 bundle 而非外部依赖。
+- **采用**：包形态对齐 `extension-protocol` 先例（`main: src/index.ts` + exports conditions）；tsup 产出 ESM + CJS 双 dist。**关键点**：zsw 是 CJS（node ≥20），而 core 依赖的 `extension-protocol` npm dist 仅 ESM（.mjs）——CJS `require()` 加载 ESM 在 node 20 不可靠，因此 core 的 dist 构建将 `extension-protocol`（运行时侧仅常量）**bundle 进产物**（tsup noExternal），不让它以外部 ESM 依赖形态出现在 require 链上。**事实注记**：noExternal 是生效边界（非防御性占位）——pending 复活登记接线起（notify-host / reconcile-sweep / orchestration lifecycle / resume-run 四处 protocol 常量值导入，均在档 1 index entry 静态闭包内），protocol 常量实际进档 1 bundle：实测 dist 产物 protocol 常量命中、`index.cjs` 对 extension-protocol 零外部 require（非 node 外部依赖仅 `@zhushanwen/subagent-engine-sdk` / ajv / yaml / proper-lockfile / acorn）；删除该边界即把 ESM-only 的 protocol external 化、CJS require 链断链。
 - **不采用**：①要求 zsw 迁 ESM——改造面失控；②core 仅出 ESM——zsw 全部 CJS require 链失效。
-- **证据**：`packages/extension-protocol/package.json` exports 的 dist 为 .mjs（✅实测）；zsw `package.json` `"type": "commonjs"`、`engines: node>=20`（✅实测）。**探针 ⛔ 实施期门**：在 node 20 真机 require core 的 CJS dist 跑一次 smoke（r2 核实：当前 entry 闭包无 protocol 运行时引用，该探针不压 bundle 边界——bundle 边界的真实压测面待未来 entry 引入 protocol 运行时引用时成立）。降级路径：若 bundle 边界出问题（如 protocol 后续加了运行时代码），退守方案是 core dist 全量 bundle 闭包内全部非 node 依赖——体积可控（ajv/yaml 已是 extension 运行时依赖量级）。
+- **证据**：`packages/extension-protocol/package.json` exports 的 dist 为 .mjs（✅实测）；zsw `package.json` `"type": "commonjs"`、`engines: node>=20`（✅实测）。**探针 ⛔ 实施期门**：在 node 20 真机 require core 的 CJS dist 跑一次 smoke（entry 闭包已实际引用 protocol 运行时常量，该探针即压 bundle 边界：require 失败 = noExternal 边界失效）。降级路径：若 bundle 边界出问题（如 protocol 后续加了运行时代码），退守方案是 core dist 全量 bundle 闭包内全部非 node 依赖——体积可控（ajv/yaml 已是 extension 运行时依赖量级）。
 - **效果**：目标 5 的发布前提；双宿主消费形态都成立。
 
 **D5：版本与公共 API 契约（选定）**
@@ -335,7 +335,7 @@ interface NotifyDomainPorts {
 **待验证检查点（实施期必须实证，不预设结论）**：
 
 1. `ui-request-handler-factory.ts`（execution/ 内唯一 pi ExtensionContext 类型触点）的切面归属：泛化为中立 UI 上下文类型进 core，还是随 GUI 交互件划归 pi 壳——Phase 1 实施时按其被依赖方向定（若仅 interface 层消费则划壳）。
-2. D4 的 CJS require 链：node 20 真机 smoke（r2 核实：当前 entry 闭包无 protocol 运行时引用，探针不压 bundle 边界），失败走「全量 bundle 闭包」降级。
+2. D4 的 CJS require 链：node 20 真机 smoke（entry 闭包已实际引用 protocol 运行时常量，探针压 bundle 边界），失败走「全量 bundle 闭包」降级。
 3. D7 的 zsw 存量 record 兼容覆盖范围（2c 前调研）。
 4. core dist 的 d.ts 生成与 exports conditions 映射（先例 extension-protocol 的构建配置可直接参照，但 CJS 是首例）。
 5. worker thread 链路对 HostServices 的零依赖断言（D2 推理依据实测：`orchestration/launcher.ts` 的 agent-call 经 postMessage 回主线程执行，AgentRunner 在主线程）——用现有 worker-exit/workflow-e2e 测试族加一条断言探针。**（已落地 + r2 收紧注记）**断言经 D9-① 闭包检查产品化承载（pre-commit 路径触发），且实现收紧为 worker 入口子图到达任何 core `src/` 源码即拦（staged 资产自包含判据——builtin staged 布局无 src/），非仅 host-services/notify-ports 两文件，同时封死模块改名后断言 fail-open 的缝隙。降级路径：若断言翻车（worker 内确需宿主服务），退守 D2 不采用方案②——HostServices 经 worker 构造参数以「可序列化的宿主调用描述」传递（worker 内只发消息，宿主侧执行），core 接口不变。
