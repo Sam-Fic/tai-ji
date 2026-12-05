@@ -1,110 +1,38 @@
 // src/execution/__tests__/workflow-dispatch-pending-register.test.ts
 //
-// workflow 派发登记（notify-once 派发侧 pending:register）的默认档守护：executeWorkflowAgent
-// 注册 record 后经 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId)
-// 上报——第三参 collectRootId = parentRunId（run 键归属，pending-notifications 簇收口的
-// 归属键）。
+// workflow 派发出生登记（notify-once 派发侧 pending:register）的默认档守护：
+// executeWorkflowAgent 注册 record 后经 notifyHost.emitPendingRegister(record.id,
+// record.agent, parentRunId) 上报——第三参 collectRootId = parentRunId（run 键归属，
+// pending-notifications 簇收口的归属键）。复活成员登记用例在
+// orchestration/__tests__/pending-revival-register.test.ts（合簇文件），harness 单点
+// 在 ./helpers/workflow-dispatch-pending-harness.ts（ duplication 去重）。
 //
-// 为什么单开默认档文件：workflow 派发链的行为守护主体 workflow-dispatch-override.test.ts
-// 在 fs 集成池登记表内（test-guard/integration-fs-pool.json），默认档覆盖率测量不可见；
-// 派发登记行在默认档 lcov 需有触达（增量覆盖率义务）。
-//
-// 替身形态（2026-12-03 裁决「单测只留 mock 型」）：WorkflowDispatch 直构 + deps 全
-// mock + journal 模块替身——零 mkdtemp 零落盘（与 override 测试的 SubagentService 全链
-// harness 分野：那里锁编排语义，这里只锁登记上报参数）。pi 路由同步短路
-//（routeEngineForHost callEngine='pi' 免探直返，routing.ts:302）使全链无需真引擎。
+// 为什么单开默认档文件：行为守护主体 workflow-dispatch-override.test.ts 在 fs 集成
+// 池登记表内，默认档覆盖率测量不可见；派发登记行在默认档 lcov 需有触达（增量覆盖
+// 率义务）。pi 路由同步短路（routeEngineForHost callEngine='pi' 免探直返）使全链
+// 无需真引擎。
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { loggerMock } = vi.hoisted(() => ({
-  loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+const mocks = vi.hoisted(() => ({
+  logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  journal: { onEvent: vi.fn(), backfillHandle: vi.fn(), close: vi.fn(async () => {}) },
 }));
-vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
+vi.mock("../../core/logger.ts", () => ({ getLogger: () => mocks.logger }));
 
-// journal 替身：wireEventJournal 返回零落盘假体（默认档红线——测试不触真实数据目录）
+// journal 替身：零落盘假体（默认档红线——测试不触真实数据目录）
 vi.mock("../engine/common/event-journal-wiring.ts", () => ({
   wireEventJournal: vi.fn((input: { taskId: string }) => ({
-    onEvent: vi.fn(),
-    backfillHandle: vi.fn(),
+    ...mocks.journal,
     path: `<journal:${input.taskId}>`,
-    close: vi.fn(async () => {}),
   })),
 }));
 
-import type { EnginePort, EngineRunResult, RunContext } from "../engine/port.ts";
-import { DEFAULT_ENGINE_ID } from "../engine/registry.ts";
-import type { AgentOutcome } from "../engine/types.ts";
-import { createRecord } from "../persistence/execution-record.ts";
 import {
-  WorkflowDispatch,
-  type WorkflowDispatchDeps,
-  type MemberReviveOutcome,
-} from "../service/workflow-dispatch.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
-import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
-import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
-import type { ResolvedIdentity } from "../service/record-access.ts";
-import type { NotifyHost } from "../notify/notify-host.ts";
-import type { StreamSink } from "../assembly/stream-sink.ts";
-import type { UiRequestObservability } from "../ui/ui-request-observability.ts";
-import type { MemberReusePoolIo } from "../service/member-reuse-pool.ts";
-import type { ModelConfigService } from "../assembly/model-config-service.ts";
-
-const PARENT_RUN_ID = "run-pending-reg";
-
-function makeDeps(): { deps: WorkflowDispatchDeps; emitPendingRegister: ReturnType<typeof vi.fn> } {
-  const identity: ResolvedIdentity = {
-    agent: "general-purpose",
-    agentConfig: undefined,
-    resolved: { model: undefined, thinkingLevel: undefined },
-  };
-  const outcome: AgentOutcome = { engineId: DEFAULT_ENGINE_ID, content: "done" };
-  const engineRunResult = { handle: { data: { sessionRef: "sess-1" } }, outcome } as unknown as EngineRunResult;
-  const engine = {
-    id: DEFAULT_ENGINE_ID,
-    capabilities: () => ({}),
-    run: vi.fn(async () => engineRunResult),
-  } as unknown as EnginePort;
-
-  const record: ExecutionRecord = {
-    ...createRecord("sa-pending-it", {
-      agent: "general-purpose",
-      mode: "background",
-      task: "调研 A",
-      slug: "research-a",
-      startedAt: 0,
-    }),
-    origin: "workflow",
-    parentRunId: PARENT_RUN_ID,
-  };
-
-  const emitPendingRegister = vi.fn();
-  const notifyHost = { emitPendingRegister } as unknown as NotifyHost;
-  const deps: WorkflowDispatchDeps = {
-    assertReady: () => {},
-    getExecNesting: () => ({ depth: 0 }) as unknown as ExecutionNestingContext,
-    getModelService: () =>
-      ({ assertGlobalConfigReadable: () => {}, getAgentConfig: () => undefined, getGlobalConfig: () => ({ defaultEngine: "pi" }) }) as unknown as ModelConfigService,
-    resolveChatEnginePort: () => engine,
-    resolveIdentity: vi.fn(async () => identity),
-    resolveIdentityForEngine: vi.fn(() => identity),
-    createRecordForMode: () => record,
-    getNotifyHost: () => notifyHost,
-    getStreamSink: () => null,
-    getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,
-    getSessionRootId: () => null,
-    acquirePoolOrFinalize: vi.fn(async () => undefined),
-    outcomeToAgentResult: vi.fn((): AgentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
-    settleOneShotOutcome: vi.fn(async () => {}),
-    finalizeFailed: vi.fn(async (): Promise<AgentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
-    releaseRoundResources: vi.fn(),
-    reviveMemberRecord: vi.fn((): MemberReviveOutcome => ({ kind: "missing" })),
-    getModelOverride: vi.fn(() => undefined),
-    rebuildRunOverride: vi.fn(async () => undefined),
-  };
-  return { deps, emitPendingRegister };
-}
+  makeDispatchPendingHarness,
+  pendingRegisterOpts,
+  PARENT_RUN_ID,
+} from "./helpers/workflow-dispatch-pending-harness.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -112,11 +40,9 @@ afterEach(() => {
 
 describe("workflow 派发登记（pending:register 派发侧，默认档守护）", () => {
   it("record 注册后的 pending:register 载荷三参齐：id / agent 名 / collectRootId = parentRunId（run 键归属）", async () => {
-    const { deps, emitPendingRegister } = makeDeps();
-    const dispatch = new WorkflowDispatch(deps);
+    const { deps, dispatch, emitPendingRegister } = makeDispatchPendingHarness();
 
-    const opts: AgentCallOpts = { prompt: "调研 A", description: "research-a" };
-    const result = await dispatch.executeWorkflowAgent(opts, PARENT_RUN_ID);
+    const result = await dispatch.executeWorkflowAgent(pendingRegisterOpts(), PARENT_RUN_ID);
 
     // 派发成功走通（引擎 outcome 直映射 WorkflowAgentResult），失败分支未触发
     expect(result.content).toBe("done");

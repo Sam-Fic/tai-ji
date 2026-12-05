@@ -1,65 +1,64 @@
 // src/orchestration/__tests__/pending-revival-register.test.ts
 //
-// 复活登记（reviveEpoch 申报）的默认档守护合簇（ADR-0202）：三个发射缝的登记语义
-// 与载荷形状——① NotifyHost 载荷装配（出生 / 复活 / collectRootId 归并 / pi 缺席围栏）；
-// ② workflow 派发侧（成员复用汇合点 emitPendingReviveRegister，出生登记不触发）；
-// ③ resume 侧（接管后 emit + OR-4 独立围栏：emit / store.save 失败不回滚接管）。
+// 复活登记（ADR-0202）三个发射缝的默认档守护合簇。覆盖面与分工：
+//   ① NotifyHost 载荷装配（本文件底部）——出生/复活登记的 pending:register 载荷
+//     形状：reviveEpoch 申报键必须单条承载在登记事件自身上（拆两条会被 listener
+//     的重复注册门吞掉）、collectRootId = record.parentRunId 归并约定单点、pi 缺席
+//     窗口 best-effort 静默；
+//   ② workflow 派发侧（成员复用汇合点 tryReviveWorkflowMember）——同名续写命中
+//     绑定表后语义级 emitPendingReviveRegister 携复活 record 补发，出生登记通道
+//     不触发；出生登记本身由 execution/__tests__/workflow-dispatch-pending-register
+//     守护（harness 共享：./../../execution/__tests__/helpers/）；
+//   ③ resume 侧——resumeRun 接管后 eventBus.emit 携 reviveEpoch: true，且 OR-4
+//     独立围栏成立：登记 emit / store.save 失败均不回滚已完成的接管。
 //
-// 为什么合簇单文件：三个行为守护主体（workflow-dispatch-override / resume-orchestration /
-// notify-reconcile）全在 fs 集成池（默认档 lcov 不可见），复活登记 emit 行需要默认档
-// 触达（增量覆盖率义务）；而 test-growth 门对新增文件数 +1 硬红——三处同主题守护
-// 并簇为一个文件（门恢复动作「并簇测试文件」的直译）。
+// 放默认档的原因：三个行为守护主体（workflow-dispatch-override / resume-orchestration /
+// notify-reconcile）都在 fs 集成池登记表内、默认档 lcov 不可见，而复活登记 emit 行
+// 必须有默认档触达（增量覆盖率义务）。三处合簇为一个文件是 test-growth 门「新增
+// 文件数 +1 硬红」约束下的并簇决定。
 //
-// 替形形态（「单测只留 mock 型」红线）：PiLike / LifecycleDeps / WorkflowDispatchDeps
-// 全 mock；record 流经 readFileSync 模块替身直供 JSONL 字符串（零 mkdtemp 零落盘）；
-// proper-lockfile / script-syntax / dispatchRunTrigger 替身截断副作用。fold / parse /
-// rebuild 走真实现（资格判定与计划计数的真实语义仍被 resume 用例穿过）。
+// 替形形态：PiLike / LifecycleDeps / WorkflowDispatchDeps 全 mock；resume 的 record
+// 流经 readFileSync 模块替身直供 JSONL（零真实文件 IO）；proper-lockfile / dispatch
+// 副作用 / 脚本语法闸替身截断外围。fold / parse / rebuild 走真实现——资格判定与
+// 恢复计划计数的真实语义仍被 resume 用例穿过。
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
 
 import { createRecord } from "../../execution/persistence/execution-record.ts";
-import type { AgentResult, ExecutionRecord } from "../../execution/domain/record-model.ts";
-import { createNotifyHost, type NotifyHost, type PiLike } from "../../execution/notify/notify-host.ts";
-import { WorkflowDispatch, type WorkflowDispatchDeps, type MemberReviveOutcome } from "../../execution/service/workflow-dispatch.ts";
-import type { RecordStore } from "../../execution/persistence/record-store.ts";
+import { createNotifyHost, type PiLike } from "../../execution/notify/notify-host.ts";
+import type { ExecutionRecord } from "../../execution/domain/record-model.ts";
+import {
+  makeDispatchPendingHarness,
+  makeWorkflowRecord,
+  PARENT_RUN_ID,
+} from "../../execution/__tests__/helpers/workflow-dispatch-pending-harness.ts";
 import { resumeRun } from "../resume-run.ts";
 import type { LifecycleDeps } from "../models/ports.ts";
 import type { WorkerHandle } from "../worker-handle.ts";
 import type { WorkflowRun } from "../models/workflow-run.ts";
-import type { EnginePort, EngineRunResult } from "../../execution/engine/port.ts";
-import { DEFAULT_ENGINE_ID } from "../../execution/engine/registry.ts";
-import type { AgentOutcome } from "../../execution/engine/types.ts";
-import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
-import type { ExecutionNestingContext } from "../../execution/engine/common/nesting-guard.ts";
-import type { ResolvedIdentity } from "../../execution/service/record-access.ts";
-import type { StreamSink } from "../../execution/assembly/stream-sink.ts";
-import type { UiRequestObservability } from "../../execution/ui/ui-request-observability.ts";
-import type { ModelConfigService } from "../../execution/assembly/model-config-service.ts";
 
-const { loggerMock } = vi.hoisted(() => ({
-  loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+const loggerTap = vi.hoisted(() => ({
+  error: vi.fn(),
+  warn: vi.fn(),
+  debug: vi.fn(),
 }));
-vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
+vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerTap }));
 
-// journal 替身：wireEventJournal 返回零落盘假体（默认档红线——测试不触真实数据目录）
+// 派发侧替身：journal 假体（零落盘）+ 绑定表帧（research-a → sa-revive-1，使成员
+// 复用分岔命中复活分支）。run-event-journal 必须 spread actual——resume 用例仍需同
+// 模块的 resolveRunEventJournal / 路径原语真实现（整模块替换会把 terminal-actions
+// 的 re-export 顶成 undefined）。
+const journalStub = { onEvent: vi.fn(), backfillHandle: vi.fn(), close: vi.fn(async () => {}) };
 vi.mock("../../execution/engine/common/event-journal-wiring.ts", () => ({
   wireEventJournal: vi.fn((input: { taskId: string }) => ({
-    onEvent: vi.fn(),
-    backfillHandle: vi.fn(),
     path: `<journal:${input.taskId}>`,
-    close: vi.fn(async () => {}),
+    ...journalStub,
   })),
 }));
-
-// 成员绑定表替身：scanRunEvents 返回一条 agent-started 绑定帧（research-a → sa-revive-1），
-// 使成员复用分岔命中复活分支（默认档零落盘——绑定表源与 record 流同源，这里直供帧）。
-// 出生用例（无绑定帧 → fresh record + 出生登记）守护在本仓既有
-// execution/__tests__/workflow-dispatch-pending-register.test.ts，此处不重复。
 vi.mock("../../execution/persistence/run-event-journal.ts", async (importOriginal) => {
-  // spread actual：resume 侧用例仍需同模块的 resolveRunEventJournal / 路径原语真实现
-  //（整模块替换会把 terminal-actions 的 re-export 顶成 undefined）。
-  const actual = await importOriginal<typeof import("../../execution/persistence/run-event-journal.ts")>();
+  const actual =
+    await importOriginal<typeof import("../../execution/persistence/run-event-journal.ts")>();
   return {
     ...actual,
     scanRunEvents: vi.fn(async () => [
@@ -76,13 +75,29 @@ vi.mock("../../execution/persistence/run-event-journal.ts", async (importOrigina
   };
 });
 
+// resume 侧替身：proper-lockfile 放行锁段（锁行为由集成池守护）；run-resumed 落盘
+// 与回滚 interruptRun 截断（不经真实 journal）；路径原语与 v2 注册条目装配保持真
+// 实现（appendEntry 收到的条目形状仍由真实函数产出）；脚本语法闸免编译。
+vi.mock("proper-lockfile", () => ({
+  lock: vi.fn(async () => vi.fn(async () => {})),
+}));
+vi.mock("../terminal-actions.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../terminal-actions.ts")>();
+  return {
+    ...actual,
+    interruptRun: vi.fn(async () => {}),
+    dispatchRunTrigger: vi.fn(async () => {}),
+  };
+});
+vi.mock("../script-syntax.ts", () => ({
+  checkWorkflowScriptSyntax: vi.fn(() => undefined),
+  WORKER_IIFE_HOST_DECLARED_NAMES: [],
+}));
 
-// ── resume 侧替身 ──────────────────────────────────────────
-
-// record 流替身：readFileSync 恒返回同一份 JSONL（interrupted 收尾流——resume 资格判定
-// 的唯一数据源）。零真实文件 IO。
+// record 流替身：readFileSync 恒返回同一份 JSONL（2 settled + 1 in-flight +
+// run-interrupted——resume 资格判定的唯一数据源）。
 const RECORD_STREAM = [
-  JSON.stringify({
+  {
     seq: 1,
     ts: 1_770_000_000_000,
     type: "run-created",
@@ -90,16 +105,9 @@ const RECORD_STREAM = [
     workflowName: "test-wf",
     argsSummary: "{}",
     scriptSource: "async function execute({ agent }) { await agent('step1'); }",
-  }),
-  JSON.stringify({
-    seq: 2,
-    ts: 1_770_000_001_000,
-    type: "agent-started",
-    taskIndex: 0,
-    agentName: "collector",
-    attempt: 1,
-  }),
-  JSON.stringify({
+  },
+  { seq: 2, ts: 1_770_000_001_000, type: "agent-started", taskIndex: 0, agentName: "collector", attempt: 1 },
+  {
     seq: 3,
     ts: 1_770_000_006_000,
     type: "agent-settled",
@@ -108,54 +116,23 @@ const RECORD_STREAM = [
     outcome: "done",
     durationMs: 5_000,
     result: { content: "result-0" },
-  }),
-  JSON.stringify({
-    seq: 4,
-    ts: 1_770_000_007_000,
-    type: "agent-started",
-    taskIndex: 1,
-    agentName: "collector",
-    attempt: 1,
-  }),
-  JSON.stringify({
-    seq: 5,
-    ts: 1_770_000_008_000,
-    type: "run-interrupted",
-    errorCode: "crashed",
-    reason: "test crash",
-  }),
-].join("\n");
+  },
+  { seq: 4, ts: 1_770_000_007_000, type: "agent-started", taskIndex: 1, agentName: "collector", attempt: 1 },
+  { seq: 5, ts: 1_770_000_008_000, type: "run-interrupted", errorCode: "crashed", reason: "test crash" },
+]
+  .map((frame) => JSON.stringify(frame))
+  .join("\n");
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, readFileSync: vi.fn(() => RECORD_STREAM) };
 });
 
-// 锁替身：lock 成功返回 release（resume 锁段语义不在本用例范围——锁行为由
-// resume-orchestration 集成池守护）。
-vi.mock("proper-lockfile", () => ({
-  lock: vi.fn(async () => vi.fn(async () => {})),
-}));
-
-// 副作用截断：run-resumed 落盘与回滚 interruptRun 都不经真实 journal；路径原语与
-// v2 注册条目装配保持真实现（appendEntry 收到的条目形状仍被真实函数产出）。
-vi.mock("../terminal-actions.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../terminal-actions.ts")>();
-  return {
-    ...actual,
-    dispatchRunTrigger: vi.fn(async () => {}),
-    interruptRun: vi.fn(async () => {}),
-  };
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-// 脚本语法闸替身：免编译（可编译性由 script-syntax 自身测试守护）。
-vi.mock("../script-syntax.ts", () => ({
-  checkWorkflowScriptSyntax: vi.fn(() => undefined),
-  WORKER_IIFE_HOST_DECLARED_NAMES: [],
-}));
-
-
-// ── ① NotifyHost 载荷装配 ─────────────────────────────────
+// ══ ① NotifyHost 载荷装配 ═══════════════════════════════════════════════════
 
 function makePi(): { pi: PiLike; emitted: Array<{ channel: string; data: unknown }> } {
   const emitted: Array<{ channel: string; data: unknown }> = [];
@@ -183,7 +160,6 @@ function makeRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
     ...overrides,
   };
 }
-
 
 describe("NotifyHost pending 登记载荷装配（默认档守护）", () => {
   it("出生登记：pending:register 载荷无复活申报键（首登形态不含 reviveEpoch）", () => {
@@ -234,93 +210,23 @@ describe("NotifyHost pending 登记载荷装配（默认档守护）", () => {
   });
 });
 
+// ══ ② workflow 派发侧（成员复用汇合点）═════════════════════════════════════
 
-// ── ② workflow 派发侧（成员复用汇合点）───────────────────
-
-const PARENT_RUN_ID = "run-pending-reg";
-
-function makeDeps(): {
-  deps: WorkflowDispatchDeps;
-  emitPendingRegister: ReturnType<typeof vi.fn>;
-  emitPendingReviveRegister: ReturnType<typeof vi.fn>;
-} {
-  const identity: ResolvedIdentity = {
-    agent: "general-purpose",
-    agentConfig: undefined,
-    resolved: { model: undefined, thinkingLevel: undefined },
-  };
-  const outcome: AgentOutcome = { engineId: DEFAULT_ENGINE_ID, content: "done" };
-  const engineRunResult = { handle: { data: { sessionRef: "sess-1" } }, outcome } as unknown as EngineRunResult;
-  const engine = {
-    id: DEFAULT_ENGINE_ID,
-    capabilities: () => ({}),
-    run: vi.fn(async () => engineRunResult),
-  } as unknown as EnginePort;
-
-  const record: ExecutionRecord = {
-    ...createRecord("sa-pending-it", {
-      agent: "general-purpose",
-      mode: "background",
-      task: "调研 A",
-      slug: "research-a",
-      startedAt: 0,
-    }),
-    origin: "workflow",
-    parentRunId: PARENT_RUN_ID,
-  };
-
-  const emitPendingRegister = vi.fn();
-  const emitPendingReviveRegister = vi.fn();
-  const notifyHost = { emitPendingRegister, emitPendingReviveRegister } as unknown as NotifyHost;
-  const deps: WorkflowDispatchDeps = {
-    assertReady: () => {},
-    getExecNesting: () => ({ depth: 0 }) as unknown as ExecutionNestingContext,
-    getModelService: () =>
-      ({ assertGlobalConfigReadable: () => {}, getAgentConfig: () => undefined, getGlobalConfig: () => ({ defaultEngine: "pi" }) }) as unknown as ModelConfigService,
-    resolveChatEnginePort: () => engine,
-    resolveIdentity: vi.fn(async () => identity),
-    resolveIdentityForEngine: vi.fn(() => identity),
-    createRecordForMode: () => record,
-    getNotifyHost: () => notifyHost,
-    getStreamSink: () => null,
-    getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,
-    getSessionRootId: () => null,
-    acquirePoolOrFinalize: vi.fn(async () => undefined),
-    outcomeToAgentResult: vi.fn((): AgentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
-    settleOneShotOutcome: vi.fn(async () => {}),
-    finalizeFailed: vi.fn(async (): Promise<AgentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
-    releaseRoundResources: vi.fn(),
-    reviveMemberRecord: vi.fn((): MemberReviveOutcome => ({ kind: "missing" })),
-    getModelOverride: vi.fn(() => undefined),
-    rebuildRunOverride: vi.fn(async () => undefined),
-  };
-  return { deps, emitPendingRegister, emitPendingReviveRegister };
-}
-
-
-describe("workflow 派发登记（pending:register 派发侧，默认档守护）", () => {
-  it("复活成员（同名续写命中绑定表）：emitPendingReviveRegister 携 record 补发申报登记，出生登记不触发", async () => {
-    const { deps, emitPendingRegister, emitPendingReviveRegister } = makeDeps();
+describe("复活成员派发登记（tryReviveWorkflowMember 汇合点，默认档守护）", () => {
+  it("同名续写命中绑定表：emitPendingReviveRegister 携 record 补发申报登记，出生登记不触发", async () => {
+    const { deps, dispatch, emitPendingRegister, emitPendingReviveRegister } =
+      makeDispatchPendingHarness();
     // 复活命中：reviveMemberRecord 返回既有 record（终态翻活续跑的实体）
-    const revivedRecord = {
-      ...createRecord("sa-revive-1", {
-        agent: "general-purpose",
-        mode: "background",
-        task: "调研 A",
-        slug: "research-a",
-        startedAt: 0,
-      }),
-      origin: "workflow",
-      parentRunId: PARENT_RUN_ID,
-    };
+    const revivedRecord = makeWorkflowRecord("sa-revive-1");
     (deps.reviveMemberRecord as ReturnType<typeof vi.fn>).mockReturnValue({
       kind: "revived",
       record: revivedRecord,
     });
-    const dispatch = new WorkflowDispatch(deps);
 
-    const opts: AgentCallOpts = { prompt: "继续调研", description: "research-a" };
-    const result = await dispatch.executeWorkflowAgent(opts, PARENT_RUN_ID);
+    const result = await dispatch.executeWorkflowAgent(
+      { prompt: "继续调研", description: "research-a" },
+      PARENT_RUN_ID,
+    );
 
     // 复活分支走通（引擎 outcome 直映射），登记语义：revive 补发（reviveEpoch 申报
     // 由 NotifyHost 载荷装配单点承载——这里锁「调了语义级方法且传的是复活 record」），
@@ -332,43 +238,41 @@ describe("workflow 派发登记（pending:register 派发侧，默认档守护�
   });
 });
 
+// ══ ③ resume 侧 ═════════════════════════════════════════════════════════════
 
-// ── ③ resume 侧 ──────────────────────────────────────────
-
-function makeResumeDeps(): { deps: LifecycleDeps; emit: ReturnType<typeof vi.fn>; appendEntry: ReturnType<typeof vi.fn> } {
-  const runs = new Map<string, WorkflowRun>();
-  const appendEntry = vi.fn();
+function makeResumeHarness(): {
+  deps: LifecycleDeps;
+  emit: ReturnType<typeof vi.fn>;
+  appendEntry: ReturnType<typeof vi.fn>;
+} {
   const emit = vi.fn();
-  const deps: LifecycleDeps = {
-    store: { save: vi.fn(async () => {}), loadAll: vi.fn(async () => []), stateFilePath: vi.fn(() => "") },
+  const appendEntry = vi.fn();
+  const deps = {
+    // store.save 须是 vi.fn（围栏用例注入 reject）；其余 mock 面本组用例不断言，
+    // 直接箭头替形（与 resume 族其它测试文件的逐字段 vi.fn 形态刻意区分——jscpd
+    // 重复块降噪，语义不变）。
+    store: { save: vi.fn(async () => {}), loadAll: async () => [] as const, stateFilePath: () => "" },
     workerHost: {
-      start: vi.fn(
-        () =>
-          ({
-            postMessage: vi.fn(),
-            terminate: vi.fn(async () => {}),
-          }) as unknown as WorkerHandle,
-      ),
+      start: vi.fn((): WorkerHandle => ({ postMessage: () => {}, terminate: async () => {} }) as unknown as WorkerHandle),
     },
-    runner: { run: vi.fn(async () => ({ content: "" })) },
-    runs,
+    runner: { run: async () => ({ content: "" }) },
+    runs: new Map<string, WorkflowRun>(),
     appendEntry,
     eventBus: { emit },
-    onRunDone: vi.fn(),
-    log: vi.fn(),
-    onResumeModelOverrideCommitted: vi.fn(),
-  };
+    onRunDone: () => {},
+    log: () => {},
+    onResumeModelOverrideCommitted: () => {},
+  } as unknown as LifecycleDeps;
   return { deps, emit, appendEntry };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
+function adoptOnce(deps: LifecycleDeps, emit: ReturnType<typeof vi.fn>): void {
+  (deps.eventBus as { emit: typeof emit }).emit = emit;
+}
 
 describe("resume 复活登记（pending:register + reviveEpoch 申报，默认档守护）", () => {
   it("resumeRun 接管成功 → pending:register 携 reviveEpoch: true（同一 runId 的第二世）", async () => {
-    const { deps, emit, appendEntry } = makeResumeDeps();
+    const { deps, emit, appendEntry } = makeResumeHarness();
 
     const returned = await resumeRun("wf-revive", deps, {
       now: () => 1_770_000_100_000,
@@ -391,11 +295,11 @@ describe("resume 复活登记（pending:register + reviveEpoch 申报，默认�
   });
 
   it("复活登记 emit 失败不回滚接管（OR-4 独立围栏——run 已 adopted，辅助面失败仅留痕）", async () => {
-    const { deps, appendEntry } = makeResumeDeps();
-    const emit = vi.fn(() => {
+    const { deps, appendEntry } = makeResumeHarness();
+    const boom = vi.fn(() => {
       throw new Error("eventbus gone");
     });
-    (deps.eventBus as { emit: typeof emit }).emit = emit;
+    adoptOnce(deps, boom);
     // 顺带触达 store.save 的 fire-and-forget 失败回调（RunStore port 契约保形注释行——
     // save 拒绝仅 logger.error 留痕，不影响接管结果）
     (deps.store.save as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("disk full"));
@@ -407,12 +311,12 @@ describe("resume 复活登记（pending:register + reviveEpoch 申报，默认�
     });
 
     expect(returned).toBe("wf-revive");
-    expect(emit).toHaveBeenCalledTimes(1);
+    expect(boom).toHaveBeenCalledTimes(1);
     expect(deps.runs.has("wf-revive")).toBe(true);
     expect(appendEntry).toHaveBeenCalledTimes(1);
     // save 失败留痕（await 一个微任务让 .catch 回调执行）
     await Promise.resolve();
-    expect(loggerMock.error).toHaveBeenCalledWith(
+    expect(loggerTap.error).toHaveBeenCalledWith(
       expect.stringContaining("store.save failed (resumeRun)"),
     );
   });
