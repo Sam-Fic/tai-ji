@@ -80,7 +80,9 @@ export function isPiCredentialMissingError(e: unknown): boolean {
 
 /**
  * 快照刷新结果（三态而非布尔）：
- * - `refreshed` —— 命令已送达且 pi 侧 handler 完成（刷新已生效）；
+ * - `refreshed` —— 命令已送达且 pi 侧 handler 已返回。注意这不等于「刷新已生效」：handler
+ *   内部失败被扩展 try/catch 收容仅落日志、不改回执，pi 照发回执——所以 `refreshed` 后的
+ *   `set_model` 重试本身就是事后校验（model-snapshot-refresh.ts 同款口径）；
  * - `channel-missing` —— 刷新命令未注册（扩展未启用）——「通道没装」与「刷了没修好」
  *   是两个不同的用户处境，日志与降级决策必须能区分，所以不压成 boolean；
  * - `failed` —— 会话拉活失败或传输级错误。
@@ -108,7 +110,8 @@ export interface SessionModelControlDeps {
   ensureActive(sessionId: string): Promise<IPiEngine>
   /**
    * 按需重载 pi 的模型快照（扩展内部命令通道，见 `REFRESH_MODELS_COMMAND`）。
-   * 返回的 `refreshed` 等价于「pi 已重读磁盘配置并重建可用集合」（无网络，零墙钟）。
+   * `refreshed` = 命令 handler 已返回（内部失败被收容仅落日志、不改回执），重试
+   * `set_model` 即事后校验（无网络，零墙钟）。
    * 组合根注入为 `MessageDispatcher.sendSystemCommand` 的薄包装。
    */
   refreshModelSnapshot(sessionId: string): Promise<RefreshModelSnapshotOutcome>
@@ -262,8 +265,9 @@ export class SessionModelControl {
    *
    * 自愈形态：**先刷新一次快照，再重试一次**。刷新有确定性完成回执——runtime 侧
    * `refreshModelSnapshot` 走 `sendSystemCommand`（pi 内部命令），而 pi 的 `prompt` RPC 回执由
-   * `preflightResult` 在扩展命令 handler **返回之后**才发出，故 `kind === 'refreshed'` 等价于
-   * 「刷新已完成」。零定时器、零轮询、零墙钟（ADR-0122 / ADR-0190）。
+   * `preflightResult` 在扩展命令 handler **返回之后**才发出，故 `kind === 'refreshed'` = handler
+   * 已返回（handler 内部失败被扩展 try/catch 收容仅落日志、不改回执——此刻回执不改写，重试
+   * `set_model` 即事后校验）。零定时器、零轮询、零墙钟（ADR-0122 / ADR-0190）。
    *
    * 只重试一次：刷新已把磁盘最新配置读进 pi，第二次仍失败说明是配置本身的问题（或凭据注入
    * 失败），再刷再试是空转。不命中可自愈形态时不刷新——避免给「模型真的不存在」「缺凭据」
@@ -364,8 +368,15 @@ export class SessionModelControl {
    * 排队保的是「刷新副作用不交错」，不是「结果共享」。
    */
   private async runExclusiveSwitch(sessionId: string, run: () => Promise<string>): Promise<string> {
-    const previous = this.switchInFlight.get(sessionId)
-    if (previous) await previous.catch(() => undefined)
+    // 循环重读而非单次快照：A 在飞时 B、C 同拍到达都捕获 previous=A；若只 await 一次，
+    // A 落定后 B、C 的续体会并发续跑（≥3 深排队串行化静默失效）。逐轮重读 Map 直至无人
+    // 排队：先恢复者（B）在同一次微任务同步段内 run()+set，后恢复者（C）重读即捕到 B——
+    // 任意排队深度都严格串行。join 只保副作用不交错，不共享结果/错误（见上）。
+    for (;;) {
+      const previous = this.switchInFlight.get(sessionId)
+      if (!previous) break
+      await previous.catch(() => undefined)
+    }
 
     const current = run()
     this.switchInFlight.set(sessionId, current)

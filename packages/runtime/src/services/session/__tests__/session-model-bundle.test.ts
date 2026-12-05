@@ -395,6 +395,36 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
     expect(setModel).toHaveBeenCalledTimes(2)
   })
 
+  it('同 session ≥3 深并发切换严格串行（循环重读 Map，排队方不并发续跑）', async () => {
+    const fixture = makeFixture()
+    const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+    let inFlight = 0
+    let maxConcurrent = 0
+    let releaseFirst: (() => void) | undefined
+    setModel.mockImplementation(async () => {
+      inFlight++
+      maxConcurrent = Math.max(maxConcurrent, inFlight)
+      if (!releaseFirst) {
+        // 首笔挂起，制造 B、C 同拍捕获同一个 previous 的深排队窗口
+        await new Promise<void>((resolve) => { releaseFirst = resolve })
+      }
+      inFlight--
+    })
+
+    const first = fixture.control.switchModel('s1', 'p1' as ProviderId, 'a')
+    const second = fixture.control.switchModel('s1', 'p1' as ProviderId, 'b')
+    const third = fixture.control.switchModel('s1', 'p1' as ProviderId, 'c')
+
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1))
+    releaseFirst?.()
+    await expect(first).resolves.toBeDefined()
+    await expect(second).resolves.toBeDefined()
+    await expect(third).resolves.toBeDefined()
+    expect(setModel).toHaveBeenCalledTimes(3)
+    // 任意时刻最多一笔在飞 = 深排队不并发（单次快照读实现下 B、C 会同拍续跑，此值变 2）
+    expect(maxConcurrent).toBe(1)
+  })
+
   it('前一笔切换失败不污染后一笔（排队方按自己的参数重跑）', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

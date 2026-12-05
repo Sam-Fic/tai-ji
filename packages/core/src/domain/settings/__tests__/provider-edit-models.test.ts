@@ -196,7 +196,7 @@ describe('新增模型出厂默认值（DEFAULT_NEW_MODEL 单源）', () => {
    * - 1M 上下文（最高档）：自定义/代理端点几乎都是大窗口模型，给小值会让长会话提前触发压缩；
    * - 双模态：pi 无独立 capabilities 字段，视觉能力 = input 含 'image'；漏勾会让图片被静默按
    *   纯文本处理；
-   * - all-levels：对应 thinkingLevelMap undefined = pi 全 7 档可用（on-off 仅 2 档）。
+   * - all-levels：对应 thinkingLevelMap undefined = pi 默认五档 off~high 可用（on-off 仅 2 档）。
    */
   it('出厂即 1M / 文本+图片 / 全档位 / reasoning 显式 true', () => {
     const m = mountModels()
@@ -209,7 +209,7 @@ describe('新增模型出厂默认值（DEFAULT_NEW_MODEL 单源）', () => {
     expect(m.newModel.thinking).toBe('all-levels')
   })
 
-  it('出厂 all-levels 落盘 thinkingLevelMap = undefined（= pi 全档位可用）', () => {
+  it('出厂 all-levels 落盘 thinkingLevelMap = undefined（= pi 默认五档 off~high 可用）', () => {
     const m = mountModels()
     m.newModel.name = 'full-levels'
     m.addModel()

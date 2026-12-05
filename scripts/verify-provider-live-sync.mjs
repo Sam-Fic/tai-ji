@@ -15,7 +15,8 @@
  * 定序契约（本脚本的核心，与旧版最重要的差异）：
  * 刷新由**内部命令**触发并按**回执**定序，**不用 sleep 排时序**。pi 的 `prompt` RPC 响应由
  * `preflightResult` 在扩展命令 handler **返回之后**才发出，所以「`prompt` 收到成功响应」
- * 严格等价于「刷新已完成」——这条正是 runtime 自愈链依赖的语义，也是本脚本要锁死的东西。
+ * 命令 handler 已返回（handler 内部失败被扩展 try/catch 收容仅落日志、不改回执），
+ * 重试 `set_model` 即事后校验——这条正是 runtime 自愈链依赖的语义，也是本脚本要锁死的东西。
  *
  * 场景：
  *   1. 启动 pi（agent dir 里既无 models.json、也无该 provider 痕迹）→ 记基线：
@@ -201,7 +202,8 @@ const results = []
  *
  * 为什么 await 的是 prompt 响应而不是「等一会儿再看」：pi 的 `case "prompt"` 把响应放在
  * `preflightResult` 回调里，而 `prompt()` 内部先 `await this._tryExecuteExtensionCommand(text)`
- * ——回调在扩展命令 handler 返回后才被调用。所以这条响应 = 刷新已完成的确定性信号。
+ * ——回调在扩展命令 handler 返回后才被调用。所以这条响应 = handler 已返回（内部失败被
+ * 收容仅落日志、不改回执），重试 `set_model` 即事后校验。
  */
 async function refreshSnapshot(timeoutMs = 30000) {
   const res = await rpc('prompt', { message: `/${REFRESH_MODELS_COMMAND}` }, timeoutMs)

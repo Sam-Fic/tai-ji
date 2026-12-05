@@ -54,9 +54,10 @@ export type ThinkingStrategy = 'all-levels' | 'on-off' | 'high-max'
  * - `inputTypes: ['text','image']` —— pi 无独立 capabilities/vision 字段，视觉能力判据 = 模型
  *   `input` 数组含 `'image'`。默认给双模态，避免用户手加视觉模型后忘了勾选：此时 pi 会在收到
  *   图片时按纯文本处理（丢图不报错，静默降级）。
- * - `thinking: 'all-levels'` —— `all-levels` 对应 `thinkingLevelMap: undefined`，即 pi
- *   `getSupportedThinkingLevels` 在 reasoning=true 时返回全 7 档（off/minimal/low/medium/high/
- *   xhigh/max）。`on-off` 仅 2 档、`high-max` 仅 3 档，都不是「全部」。
+ * - `thinking: 'all-levels'` —— `all-levels` 对应 `thinkingLevelMap: undefined`，pi
+ *   `getSupportedThinkingLevels` 在 reasoning=true 且 map 为 undefined 时实返 5 档
+ *   （off/minimal/low/medium/high；xhigh/max 需显式映射，要最高档选 high-max 策略）。
+ *   `on-off` 仅 2 档，all-levels 已是可选策略里最宽的。
  * - `reasoning: true` —— 必须是显式 true：pi 两级门控首关 `if (!model.reasoning) return ["off"]`，
  *   undefined 与 false 同结果（档位全被钳回 off，事故 B 根因）。all-levels 策略下 watch 的
  *   「非 all-levels 才强制 true」分支不触发，故初值必须自己置 true。

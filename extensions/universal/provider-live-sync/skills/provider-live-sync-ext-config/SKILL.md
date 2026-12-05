@@ -107,3 +107,5 @@ provider 没有刷新钩子，单靠刷新重建不了注入），再触发同�
   目录数据不完整（条目缺 `api` / `baseUrl`）或 pi 结构校验失败——`skipped` 等下次设置页目录
   刷新带来完整数据；`registerProvider failed` 按日志里的缓存路径排查数据源，修复后下次目录刷新
   重写缓存即自动重试注册（重新加载会话同样重试）。
+
+pi 行为锚点（刷新链语义 / 目录投喂 / R1 门）登记于 `docs/pi-semantics.json`（PS-49 / PS-71 / PS-88）。
