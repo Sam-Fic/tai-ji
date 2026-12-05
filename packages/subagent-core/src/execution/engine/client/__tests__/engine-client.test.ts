@@ -868,6 +868,11 @@ describe("engine-client", () => {
           hostVersion: "test-host-1.0",
           dataDir,
           envPrefixes: [],
+          // 本地 spawn env（剥除宿主托管 control env——见 local-spawn-env.ts 头注）：
+          // 缺省回落 process.env，托管态跑测（TaiJi 内派生的测试进程宿主 env 携带
+          // control 两键）会误选 runtime transport——引擎改由外层 runtime spawn，
+          // 真进程链断言面（enginePid / pidfile / 进程组收割）全部换位，W2 用例必红。
+          baseEnv: localSpawnEnv(),
           ...overrides,
         });
       }
@@ -1968,7 +1973,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         TAIJI_SUBAGENT_CONTROL_SOCKET: server.socketPath,
         TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-rt-1",
       },
-      closeGraceMs: 60,
       ...overrides,
     });
   }
@@ -2153,19 +2157,40 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(server.frames.filter((f) => f.kind === K.engineClose)).toHaveLength(1);
     });
 
-    it("engine_close 宽限：server 不回 engine_closed → close 在宽限后放弃该通道（不关共享连接）", async () => {
+    it("engine_close 无时间窗：runtime 不回 engine_closed → close 保持挂起；回帧到达即收口且只收口本通道（共享连接与旁通道不受影响）", async () => {
       const server = await startServer();
       server.autoCloseOnEngineClose = false;
-      const transport = makeTransport(server, { closeGraceMs: 60 });
+      const transport = makeTransport(server);
       await transport.open(makeSpec());
-      const startedAt = Date.now();
-      await transport.close();
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(40);
-      // 共享连接仍活（通道放弃不影响连接）：第二次 open 复用同一连接成功
-      const again = makeTransport(server);
-      await again.open(makeSpec());
+      // 旁通道与被关通道共享同一连接：证明「只收口本通道」需要连接上另有持引用的通道
+      const bystander = makeTransport(server);
+      const bystanderFrames: string[] = [];
+      bystander.onFrame((line) => bystanderFrames.push(line));
+      await bystander.open(makeSpec());
       expect(server.connectionCount).toBe(1);
-      await again.close();
+
+      let closed = false;
+      const closing = transport.close().then(() => {
+        closed = true;
+      });
+      // engine_close 已送达 runtime 而 engine_closed 未回：关闭等待不收口
+      //（本端无时间宽限——ADR-0190，静默不判定；runtime 宽限到期杀组后回帧才收口）
+      await waitForSocket(() => server.frames.some((f) => f.kind === K.engineClose && f.channelId === "ch-1"), "engine_close sent");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(closed).toBe(false);
+      // 挂起期间共享连接照常可用（旁通道帧投递不受在途 close 影响）
+      server.sendEngineFrame("ch-2", "still-alive");
+      await waitForSocket(() => bystanderFrames.length === 1, "bystander frame while close pending");
+      expect(bystanderFrames).toEqual(["still-alive"]);
+
+      // runtime 侧收口回帧（宽限到期杀组，control-server terminateChannel → killed_by_control）
+      // = 关闭等待的唯一事实源
+      server.sendEngineClosed("ch-1", { reason: "killed_by_control" });
+      await closing;
+      expect(server.connectionCount).toBe(1);
+
+      server.autoCloseOnEngineClose = true;
+      await bystander.close();
     });
   });
 
@@ -2248,14 +2273,42 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   });
 
   describe("传输错误码面（验收②）", () => {
-    it("engine_open_timeout：runtime 迟不回应答 → open 以超时码 reject", async () => {
+    /**
+     * runtime open 超时裁决的回包形态（control-server abortOpening → engine_open_failed
+     * {engine_open_timeout}）：客户端无 open 时间窗（ADR-0190），超时码只能由 runtime 帧裁决。
+     */
+    function openTimeoutFailedFrame(id: unknown): FakeFrame {
+      return {
+        v: SUBAGENT_CONTROL_PROTOCOL_VERSION,
+        kind: K.engineOpenFailed,
+        id,
+        code: "engine_open_timeout",
+        message: "engine_open timed out after 10000ms",
+        recovery: "Check the engine executor and entryPath; retry with a fresh request id.",
+      };
+    }
+
+    it("engine_open_timeout：静默 runtime 不在本端判超时（open 挂起）；runtime 裁决超时帧 → open 以超时码 reject", async () => {
       const server = await startServer();
       server.holdOpen = true;
-      const transport = makeTransport(server, { openTimeoutMs: 50 });
-      await expect(transport.open(makeSpec())).rejects.toMatchObject({ code: "engine_open_timeout" });
+      const silent = makeTransport(server);
+      let settled = false;
+      silent.open(makeSpec()).then(
+        () => { settled = true; },
+        () => { settled = true; },
+      );
+      // 本端无 open 时间窗（ADR-0190）：engine_open 已送达而应答未回 = 保持挂起
+      await waitForSocket(() => server.frames.some((f) => f.kind === K.engineOpen), "engine_open sent");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+
+      server.holdOpen = false;
+      server.onEngineOpen = (socket, frame) => server.sendControl(socket, openTimeoutFailedFrame(frame.id));
+      const adjudicated = makeTransport(server);
+      await expect(adjudicated.open(makeSpec())).rejects.toMatchObject({ code: "engine_open_timeout" });
     });
 
-    it("迟到 engine_opened（本端已超时）→ 丢弃并补发 engine_close（不让 runtime 留下无人认领的通道）", async () => {
+    it("迟到 engine_opened（本端 pending 已被 runtime 失败裁决清掉）→ 丢弃并补发 engine_close（不让 runtime 留下无人认领的通道）", async () => {
       const server = await startServer();
       server.holdOpen = true;
       const client = new RuntimeControlClient({
@@ -2264,9 +2317,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       });
       await client.connect();
       const handlers: ControlChannelHandlers = { onFrame: () => {}, onExit: () => {}, onError: () => {} };
-      await expect(client.openChannel(makeSpec(), { rootSessionId: "sess-1" }, handlers))
-        .rejects.toMatchObject({ code: "engine_open_timeout" });
+      const opening = client.openChannel(makeSpec(), { rootSessionId: "sess-1" }, handlers);
+      await waitForSocket(() => server.frames.some((f) => f.kind === K.engineOpen), "engine_open sent");
       const openId = server.frames.find((f) => f.kind === K.engineOpen)?.id;
+      // pending 被清的可达路径 = runtime 对该 open 先作失败裁决（本端已无 open 超时窗）
+      server.sendToAll(openTimeoutFailedFrame(openId));
+      await expect(opening).rejects.toMatchObject({ code: "engine_open_timeout" });
       server.sendToAll({ v: 1, kind: K.engineOpened, id: openId, channelId: "ch-late", pid: process.pid });
       await waitForSocket(
         () => server.frames.some((f) => f.kind === K.engineClose && f.channelId === "ch-late"),
@@ -2369,6 +2425,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       }
       expect(errors[0]?.code).toBe("engine_backpressure_overflow");
       expect(transport.writeFrame(payload)).toBe(false);
+      // 通道终止时补发的 engine_close 积压在被暂停的连接上：恢复读取后 runtime 才能回
+      // engine_closed（关闭等待无时间宽限——ADR-0190，不恢复则 close 永不收口）
+      server.resumeConnections();
       await transport.close();
     });
 
@@ -2390,7 +2449,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await transport.close();
     });
 
-    it("engine_transport_unavailable：socket 不存在 / hello 超时（connect/hello 失败面，不静默 local）", async () => {
+    it("engine_transport_unavailable：socket 不存在 / hello 被挂起后 runtime 销毁连接（connect/hello 失败面 = socket 关闭，不静默 local）", async () => {
       const server = await startServer();
       const missing = new RuntimeEngineTransport({
         engineId: "fake",
@@ -2399,13 +2458,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
           TAIJI_SUBAGENT_CONTROL_SOCKET: join(tmpdir(), `u-m3-rt-missing-${process.pid}.sock`),
           TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-rt-1",
         },
-        connectTimeoutMs: 500,
       });
       await expect(missing.open(makeSpec())).rejects.toMatchObject({ code: "engine_transport_unavailable" });
 
+      // hello 失败事实源 = socket 关闭（本端无 hello 时间窗——ADR-0190）：runtime 的
+      // hello 超时裁决是销毁连接（control-server destroyConnection），测试替身执行同一动作
       server.holdHello = true;
-      const transport = makeTransport(server, { helloTimeoutMs: 60 });
-      await expect(transport.open(makeSpec())).rejects.toMatchObject({ code: "engine_transport_unavailable" });
+      const transport = makeTransport(server);
+      const opening = transport.open(makeSpec());
+      await waitForSocket(() => server.frames.some((f) => f.kind === K.hello), "hello sent");
+      server.destroyConnections();
+      await expect(opening).rejects.toMatchObject({ code: "engine_transport_unavailable" });
     });
 
     it("hello_reject version → engine_protocol_mismatch（D9 版本矩阵）", async () => {
