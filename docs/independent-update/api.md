@@ -162,8 +162,8 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | 项 | 接口 |
 |---|---|
 | holder 进程 | main 以 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 派生  packages/create-taiji-plugin/src/index.cjs （与 runtime 同机制，`apps/electron/main/holder/` 打包产物，electron-builder `asarUnpack` 增加 `dist/pi-holder/**/*`）；argv：`--socket <path> --pid-file <path> --data-dir <dir>`；env 经 `buildSafeEnv`，不注入任何 token（认证靠通道隔离） |
-| stdin（生命线 + main 专属控制） | main 持写端；holder 挂 `data` 监听使流 flowing（否则 Node 不递送 'end'，事实 A14）；控制帧为一行 JSON：`{"type":"enter-ferry","appVersion":"0.14.0","expected":{"toAppVersion":"0.14.1","piBinarySha256":"<64 hex>"},"ackFifo":"<dataDir>/update/pi-holder-ferry.fifo"}`；写端全部关闭 = EOF = 生命线结束；渡口期间升级脚本以 `stdio[3]` 共持写端（ apps/electron/main/update/platform-updater.ts:125  的 spawn 由 `stdio: 'ignore'` 改为 `['ignore','ignore','ignore', fd]`，fd 提供者由 main 启动时注入，orchestrator 零改动） |
-| stdout / stderr | holder 日志；main 以 runtime stderr sink 同形态落盘 `<dataDir>/logs/pi-holder-stderr.log`（pi stderr 亦经此落盘） |
+| stdin（生命线 + main 专属控制） | main 持写端；holder 挂 `data` 监听使流 flowing（否则 Node 不递送 'end'，事实 A14）；控制帧为一行 JSON：`{"type":"enter-ferry","appVersion":"0.14.0","expected":{"toAppVersion":"0.14.1","piBinarySha256":"<64 hex>"}}`；写端全部关闭 = EOF = 生命线结束；渡口期间升级脚本以 `stdio[3]` 共持写端（ apps/electron/main/update/platform-updater.ts:125  的 spawn 由 `stdio: 'ignore'` 改为 `['ignore','ignore','ignore', fd]`，fd 提供者由 main 启动时注入，orchestrator 零改动） |
+| stdout / stderr | holder 日志；main 以 runtime stderr sink 同形态按天分桶落盘 `<dataDir>/logs/pi-holder-stderr-<date>.log`（date+size 双策略轮转，见「运行态文件」行；pi stderr 亦经此落盘） |
 | 控制 socket | 经 `IpcEndpoint.addressFor(dataDir, 'pi-holder')` 构造（「跨平台端口」章）：POSIX `<dataDir>/run/pi-holder.sock`、 win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`，路径固定不含 pid，监听前 `assertAddressLength`；协议 = LF 分隔 JSON（与 pi rpc jsonl 同形， node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/jsonl.js:18  的对端），一行一帧；pi stdout 行作为字符串原样放在帧的 `lines[]` 内，holder 不解析 |
 | 连接角色 | runtime 连接：发协议帧（hello / resume / ack / checkpoint / stdin / spawn / kill）；main 连接（仅启动期）：发 `attach`。`enter-ferry` 不在 socket 协议内（收到即 `HOLDER_UNKNOWN_FRAME`） |
 
@@ -199,10 +199,10 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 
 | 文件 | 写者 | 内容与约定 |
 |---|---|---|
-| `<dataDir>/run/pi-holder.json` | holder（唯一写者，tmp + rename，0600） | `{ holderPid, socketPath, mode: "normal" \| "ferry", appVersion, piBinarySha256, mainPid, expected?: { toAppVersion, piBinarySha256 }, ackFifo?, instances: [ { instanceId, sessionId, pid } ], updatedAt }`；新 main 只当连接提示，处置以 `hello` 自报状态或 `ps` 身份门为准；holder 自退前删除（best-effort） |
+| `<dataDir>/run/pi-holder.json` | holder（唯一写者，tmp + rename，0600） | `{ holderPid, socketPath, mode: "normal" \| "ferry", appVersion, piBinarySha256, mainPid, expected?: { toAppVersion, piBinarySha256 }, instances: [ { instanceId, sessionId, pid } ], updatedAt }`；新 main 只当连接提示，处置以 `hello` 自报状态或 `ps` 身份门为准；holder 自退前删除（best-effort） |
 | `<dataDir>/run/pi-holder.sock` | holder（listen 前.unlink 旧文件） | 控制 socket；残留文件 connect 得 ECONNREFUSED → 当无 holder |
-| `<dataDir>/logs/pi-holder-stderr.log` | main（stderr sink） | holder / pi stderr；size 轮转复用 runtime stderr sink 策略 |
-| `<dataDir>/update/pi-holder-ferry.fifo` | enter-ferry 帧字段（协议保持；ack 通道已迁标志文件） | 旧渡口 ack FIFO 的协议字段遗留：holder 仅记录不读写；残留无害 |
+| `<dataDir>/logs/pi-holder-stderr-<date>.log`（按天分桶） | main（stderr sink，仅打包态） | holder / pi stderr；date+size 双策略轮转复用 runtime stderr sink 策略（跨天 end 旧流惰性开新日期流不 rename；size 达 `readMainLogMaxBytes` 等旧流 flush 完成后 rename `.1` 单代）；超龄清理随 log-retention `pi-` 前缀族承接 |
+| `<dataDir>/update/pi-holder-ferry.fifo` | —（无写方；`EnterFerry.ackFifo` 为 [HISTORICAL] 退役字段：main 不再发送，holder 解析即丢弃不回传） | 旧渡口 ack FIFO 单发机制的遗留：ack 通道已迁标志文件（下行）；残留磁盘旧 FIFO 文件无消费方，无害 |
 | `<dataDir>/update/pi-holder-ferry-ack` | 新 main（writeFerryAck，tmp+rename 原子写；失败落 updater.log 留痕） | 渡口 ack 标志文件：attach 完成事实持久化，mac 升级脚本 S5b 轮读（替代 FIFO 单发——FIFO 写有 ENXIO/ENOENT 竞态且单发丢失即永久等） |
 
 ### 渡口序列要点（细节见设计文档「执行层设计」节）
@@ -217,7 +217,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 
 | 项 | 变更 |
 |---|---|
-| mac 模板（ apps/electron/main/update/updater-script.ts  MAC 段；S5 333–343） | `open "$APP"` 343 → `open "$APP" 3<&-`；新增 S5b：`[ -p "$ACK_FIFO" ] \|\| mkfifo "$ACK_FIFO"`，`read -r ack < "$ACK_FIFO"`（阻塞读 = 内核事件等待，无墙钟），日志 `[stage] S5b ferry-ack wait` / `ferry-ack received`；`fail()` 226–230 不变（直接 exit → fd 3 关闭 → holder 收 pi）。模板变量 `{{ACK_FIFO}}` = `<dataDir>/update/pi-holder-ferry.fifo`（常量在 update/constants.ts） |
+| mac 模板（ apps/electron/main/update/updater-script.ts  MAC 段；S5 333–343） | `open "$APP"` 343 → `open "$APP" 3<&-`；S5b 按 ferryWait 生成期二选一拼接：`{{FERRY_ACK_WAIT_BLOCK}}` 在脚本生成期替换为 ack 标志文件轮读块（渡口升级：`rm -f "$ACK_FLAG"` 清残留 + 双出口轮等「ack 在场或 holder pid `kill -0` 消亡即收」，存在性轮询无墙钟上限）或非渡口跳过行（脚本文本不含等待码），日志 `[stage] S5b ferry-ack wait` / `ferry-ack received`；`fail()` 226–230 不变（直接 exit → fd 3 关闭 → holder 收 pi）。模板变量 `{{ACK_FLAG}}` = `<dataDir>/update/pi-holder-ferry-ack`（常量在 update/constants.ts） |
 | linux 模板 PID 等待与 mac 统一（ apps/electron/main/update/updater-script.ts  LINUX_UPDATER_TEMPLATE 351 起；U21「linux 升级脚本有既有 60s 等待上限，改了。」） | 现状 398–410：`wait_loops` 计数（403）、 `-gt 120` → `fail "app still running"`（406–407），120 × 0.5s = 60s 墙钟——ADR-0190 存量清查漏项（mac S0b 241–249 已无上限，注释 242「等父退出无上限（时间机制删除裁决）」）。改为与 mac S0b 同形：`while kill -0 "$PARENT_PID" 2>/dev/null; do sleep 0.5; done`——删计数、删比较、删失败分支；头部注释 349–350「PID 等待 + 60s 超时 abort」改写为「PID 等待无上限（时间机制删除裁决）」；`PARENT_PID` 缺失的 `fail "internal error"`（399–402）保留——那是契约违反不是时间判定。linux 不走渡口（能力表 false），不加 fd 3 / FIFO；后台拉起 `"{{APP_IMAGE_PATH}}" &`（448）不变 |
 | 两平台统一后的等待语义 | 脚本等父进程退出 = 事件驱动（`kill -0` 失败即出循环），无上限；父进程存活期间 ` update-result.json` 不写 failed；父进程退出后 sha256 → 备份 → 换装 → done。挂死由用户强制退出收终（ADR-0190）。case：B-H29（模板静态：无计数 / `-gt` / `timeout` / `app still running`）、 B-H30（行为：父进程存活期间持续等待不写 failed，父进程退出后走到 done） |
 
@@ -427,7 +427,7 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | main ` apps/electron/main/release-checker.ts:187-203` `buildLatestReleaseInfo` | 显式字段表构造 `LatestReleaseInfo`、不 spread 外部对象；须新增 `compat` 显式字段透出解析结果（缺 compat 时为 undefined，不补默认值） | 不接入 → compat 不进 `LatestReleaseInfo`（B-C7） |
 | 孤儿收割判据 | 不改；登记约束：holder 持有的 pi ppid = holder ≠ 1，天然不命中四条合取（S4）；holder 死后 pi ppid = 1 照收（backstop）；`reclaimOwnStaleRuntime`（ apps/electron/main/supervisor/port-discoverer.ts:171 ）只杀 runtime 子树，残留 holder 由启动期处置（api.md「渡口序列要点」5） | — |
 | main before-quit 链（ apps/electron/main/main.ts:453 ；现有 `runtime.stop()` 链 :479） | 在 `runtime.stop()` 之后挂 holder 收尾：非升级退出 → `holder.stdin.end()` + await holder exit（与 await runtime exit 同形）；升级（兼容支已写 enter-ferry）→ 跳过 holder 收尾 | holder 挂起不退 → app 退出挂起，用户强制退出收终（ADR-0190）；下次启动残留处置兼底（表 5） |
-| main 启动期（派生 runtime 之前）holder 处置 | 读 pid 文件 → connect → `hello`：ferry 且有升级凭（` update-result.json` status = done 且 version = 本版本）→ `attach` → ack FIFO → 派生 runtime；否则 stale → `ps` 身份门 → SIGKILL → 等 socket 关 → 新 holder | connect 失败 = 无 holder，全新启动；不等待不定时 |
+| main 启动期（派生 runtime 之前）holder 处置 | 读 pid 文件 → connect → `hello`：ferry 且有升级凭（` update-result.json` status = done 且 version = 本版本）→ `attach` → 写 ack 标志文件（`writeFerryAck`）→ 派生 runtime；否则 stale → `ps` 身份门 → SIGKILL → 等 socket 关 → 新 holder | connect 失败 = 无 holder，全新启动；不等待不定时 |
 |  apps/electron/main/update/platform-updater.ts:125  脚本 spawn | `stdio: 'ignore'` → `['ignore','ignore','ignore', holderStdinWriteFd]`（fd 提供者由 main 启动时注入 platform-updater 模块，orchestrator 零改动）；仅 mac / linux 脚本（win 不走渡口） | 提供者未注入（holder 未运行）→ 退回 `stdio: 'ignore'`，升级仍可进行但不保 pi |
 | mac 升级脚本模板（ apps/electron/main/update/updater-script.ts:343  `open` 行） | `open "$APP" 3<&-`；S5b ack 标志文件轮读（`{{ACK_FLAG}}` 模板变量 = `<dataDir>/update/pi-holder-ferry-ack`，常量在 ` update/constants.ts`） | 轮读 = 事件等待，无墙钟上限；`fail()` 路径不变 |
 | linux 升级脚本模板 PID 等待段（ apps/electron/main/update/updater-script.ts:398 ） | 删 `wait_loops` 计数与 `-gt 120 → fail "app still running"` 分支，循环体与 mac S0b 同形（U21「linux 升级脚本有既有 60s 等待上限，改了。」）；头部注释「60s 超时 abort」同步改写；linux 不进渡口（能力表 false），不加 fd 3 / FIFO（B-H29 / B-H30） | 父进程永不退出 → 脚本持续等待，由用户强制退出收终（ADR-0190）；不再有 60s 放弃路径 |
