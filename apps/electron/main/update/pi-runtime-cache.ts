@@ -33,10 +33,14 @@ export type InstalledPi = {
   version: string
   downloaded: boolean
 }
+// 回执文件条目两代形态：v2 对象含 size 抽查基线；legacy 纯 sha256 字符串（旧版安装写入，
+// 无基线可查，常态校验按回执信任，待下次安装自然升级 v2）。
+type InstallReceiptFile = { sha256: string; size: number }
 type InstallReceipt = {
   version: string
   integrity: string
-  files: Record<string, string>
+  files: Record<string, string | InstallReceiptFile>
+  package?: { size: number }
 }
 const RECEIPT = '.pi-install.json'
 const PACKAGE = '.pi-package.tgz'
@@ -82,18 +86,54 @@ function listFiles(root: string, dir = root): string[] {
   })
 }
 
-/** 纯本地复验 registry SRI 与每个解压文件；不发出网络请求。 */
+/**
+ * 常态复验：回执结构 + registry SRI 一致 + 树成员对账 + 逐文件 size 抽查，纯 readdir/stat，
+ * 不读任何文件内容。内容级全量 sha256 只保留在下载完成（installPiRuntime 落盘前）与水合
+ * 完成（verifyPiCacheContent）各一次——回执本身就是那次 SRI 级复验的凭据，常态读取不逐
+ * 字节重验：本函数挂在每次 PI_GET_GUIDANCE / pi-only 分流 / install 前置判定上，整树重读
+ * （pi 二进制 + tarball ~100MB）会同步阻塞主进程事件循环（dmg-r1-15）。
+ * 抽查维度不用 mtime：before-pack 暂存与首启水合两段 cpSync 均不保 mtime（node 24 实测
+ * mtimeMs 漂移），mtime 基线会把每个水合安装判成损坏 → 每次启动重水合；size 经拷贝链不变。
+ */
 export function isPiCacheValid(path: string, integrity: string): boolean {
   const receipt = readReceipt(path)
   if (!receipt || receipt.integrity !== integrity || !sri(integrity)) return false
   try {
-    if (!sri(integrity)) return false
-    const tarball = join(path, PACKAGE)
-    const actual = `sha512-${digest(readFileSync(tarball))}`
-    if (!sri(actual) || receipt.integrity !== actual) return false
     const files = listFiles(path)
     if (files.length !== Object.keys(receipt.files).length) return false
-    return files.every((file) => receipt.files[relative(path, file)] === sha256File(file))
+    const tarball = join(path, PACKAGE)
+    if (receipt.package) {
+      if (statSync(tarball).size !== receipt.package.size) return false
+    } else if (!existsSync(tarball)) {
+      // legacy 回执无 package size 基线：至少保住「tarball 在位」的旧语义（缺失即无效）。
+      return false
+    }
+    return files.every((file) => {
+      const entry = receipt.files[relative(path, file)]
+      // legacy 字符串条目无 size 基线：按回执信任；其余形态（含损坏写入的非对象条目）
+      // 走 size 对账，基线缺失即无效。
+      return entry !== undefined && (typeof entry === 'string' || statSync(file).size === entry.size)
+    })
+  } catch { return false }
+}
+
+/**
+ * 内容级全量复验（tarball sha512 + 逐文件 sha256 对回执自洽）；纯本地不发网络请求。
+ * 只在下载/水合完成时调用一次，不进常态校验路径（见 isPiCacheValid 注释）。
+ */
+export function verifyPiCacheContent(path: string): boolean {
+  const receipt = readReceipt(path)
+  if (!receipt || !sri(receipt.integrity)) return false
+  try {
+    const tarball = join(path, PACKAGE)
+    if (`sha512-${digest(readFileSync(tarball))}` !== receipt.integrity) return false
+    const files = listFiles(path)
+    if (files.length !== Object.keys(receipt.files).length) return false
+    return files.every((file) => {
+      const entry = receipt.files[relative(path, file)]
+      const expected = typeof entry === 'string' ? entry : entry?.sha256
+      return expected !== undefined && sha256File(file) === expected
+    })
   } catch { return false }
 }
 
@@ -251,8 +291,10 @@ async function installPiRuntime({ options, version, target, metadata, fetchImpl,
     for (const required of ['theme', 'export-html']) {
       if (!existsSync(join(extracted, required))) throw new Error(`pi-package-resource-missing:${required}`)
     }
-    const files = Object.fromEntries(listFiles(extracted).map((file) => [relative(extracted, file), sha256File(file)]))
-    const receipt: InstallReceipt = { version, integrity: metadata.integrity, files }
+    // 下载完成时的一次性 SRI 级复验就在这里：逐文件 sha256（内容身份）+ size（常态抽查
+    // 基线）一次测得，tarball size 随 package 基线落回执；此后常态校验只对账不再重读。
+    const files = Object.fromEntries(listFiles(extracted).map((file) => [relative(extracted, file), { sha256: sha256File(file), size: statSync(file).size }]))
+    const receipt: InstallReceipt = { version, integrity: metadata.integrity, files, package: { size: statSync(tarball).size } }
     writeFileSync(receiptPath(extracted), JSON.stringify(receipt), { mode: 0o600 })
     renameSync(tarball, join(extracted, PACKAGE))
     chmodSync(binary, EXECUTABLE_MODE)
