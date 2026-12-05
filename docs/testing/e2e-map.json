@@ -891,7 +891,7 @@
     },
     {
       "id": "E2E-MODELS-02",
-      "summary": "provider-live-sync 真机链：运行中新增/删除 provider·模型·凭据 → 可直接切换（真实 pi 进程 + 本地 mock LLM，零外网）",
+      "summary": "provider-live-sync 真机链：运行中新增/删除 provider·模型·凭据 → 经刷新命令即时可直接切换（真实 pi 进程 + 本地 mock LLM，零外网零 token）",
       "scope": [
         "extensions/universal/provider-live-sync/**",
         "packages/runtime/src/services/session/session-model-control.ts",
@@ -910,7 +910,7 @@
       "run": "node scripts/verify-provider-live-sync.mjs",
       "owner": "extensions/universal/provider-live-sync",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "faux 层：真实 pi 二进制 + 真实扩展 + 本地 mock LLM（OpenAI chat-completions 流式，随机端口）——零 token 零外网；断言基线（新增前 Model not found）/ 新增后可直接切换 + get_state 真生效 / model_change 落 JSONL / 删除生效且其它模型无塌陷 / 扩展日志。验收结果与测试时序陷阱记录在设计过程档案（已随 .tmp 清理，git 可追溯）"
+      "note": "faux 层：真实 pi 二进制 + 真实扩展 + 本地 mock LLM（OpenAI chat-completions 流式，随机端口）——零 token 零外网。定序契约：刷新经内部命令 `/__taiji_refresh_models__` 触发，按 `prompt` RPC 回执判定完成（pi 在扩展命令 handler 返回后才发该回执），脚本内不用 sleep 排时序。断言基线（新增前 Model not found）/ 刷新后可直接切换 + get_state 真生效 / model_change 落 JSONL / 生成中刷新不打断当前轮且内容完整 / 删除生效且其它模型无塌陷 / 扩展日志出现 host-triggered refresh。"
     },
     {
       "id": "E2E-PLUGINCONTRACT-01",
@@ -6775,7 +6775,7 @@
     },
     {
       "id": "E2E-PIPE-35",
-      "summary": "测试耗时增长快照门 + 统一测试文件正则常量 + fs 池闭包判据：主脚本 + 快照登记 + 单测 + 常量模块 + fs 池扫描模块（files/fileSeconds/suiteSeconds 相对已提交快照的增长判定，拦测试规模缓漂） + 耗时预算登记 SSOT（test-budgets.json，数字只由用户裁决修改）",
+      "summary": "测试耗时增长快照门 + 统一测试文件正则常量 + fs 池闭包判据：主脚本 + 快照登记 + 单测 + 常量模块 + fs 池扫描模块（files/cpuSeconds 相对已提交快照的增长判定，拦测试规模缓漂） + 耗时预算登记 SSOT（test-budgets.json，数字只由用户裁决修改）",
       "scope": [
         "scripts/test-growth-gate.mjs",
         "scripts/test-growth-snapshot.json",
@@ -6817,7 +6817,7 @@
       "run": "pnpm exec vitest run scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / fileSeconds / suiteSeconds）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。 scripts/test-file-patterns.mjs = 全仓测试文件正则单一常量（extremes/blind-wait/runner 同源引用，fs 池脚本后续批次接入）。 scripts/integration-fs-pool-scan.mjs = fs 池闭包判据唯一同源实现（本体 mkdtemp 或一阶本地 import 命中即入池），gen 与 check 同源引用。"
+      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / cpuSeconds 进程树 CPU，负载无关）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。 scripts/test-file-patterns.mjs = 全仓测试文件正则单一常量（extremes/blind-wait/runner 同源引用，fs 池脚本后续批次接入）。 scripts/integration-fs-pool-scan.mjs = fs 池闭包判据唯一同源实现（本体 mkdtemp 或一阶本地 import 命中即入池），gen 与 check 同源引用。"
     },
     {
       "id": "E2E-INTEG-80",

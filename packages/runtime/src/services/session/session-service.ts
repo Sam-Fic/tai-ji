@@ -100,6 +100,7 @@ import { SessionEntryRemovalOrchestrator, runDestroyStepIsolated } from './sessi
 // Seat 实例由 u3 组合根创建后 setter 注入，本模块不持有创建权（不引入运行时依赖环）。
 import { RespawnOrchestrator } from './pi-respawn.js'
 import { MessageDispatcher, type SystemCommandOutcome } from './message-dispatcher.js'
+import { refreshModelSnapshotViaCommand } from './model-snapshot-refresh.js'
 // [A1 接线] skill 注入映射源（skill-reload-nondestructive D7）：records/dispatcher 的
 // SkillInjector 共享同一晚绑定占位，组合根在 SkillRegistry 构造后 bind 真源（构造顺序环
 // 见 LateBoundSkillSource 注释）。
@@ -485,6 +486,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // U3/D9 ②：路由条目分支的扩展装载态查询（extensionService 构造注入，闭包动态读
       // disabled-packages.json；未注入 extensionService 的测试构造按 fail-open 返 true）。
       isRouteExtensionLoadable: () => !(this.extensionService?.isRouteExtensionDisabled() ?? false),
+      // 按需重载 pi 模型快照（自愈链唯一刷新入口）：编排见 model-snapshot-refresh.ts。
+      // 晚绑定——dispatcher 在 assembleSubmodules 中晚于本构造赋值。
+      refreshModelSnapshot: (sessionId) => refreshModelSnapshotViaCommand(
+        this.dispatcher ? (sid, line, req) => this.dispatcher.sendSystemCommand(sid, line, req) : undefined,
+        sessionId,
+      ),
     })
     // history 读编排域（S6 迁出、turn-boundary-index 落位 history-reader.ts）：deps 窄注入——pm（在场性
     // 查询 + 兼容链）与 sessionStore（定位/转换链）。[组合接线裁定] 构造点签名冻结：TurnIndexStore

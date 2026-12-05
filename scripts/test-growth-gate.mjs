@@ -1,33 +1,37 @@
 #!/usr/bin/env node
 /**
- * test-growth-gate.mjs —— 测试耗时增长快照门（L4'，快照 schema v2）。
+ * test-growth-gate.mjs —— 测试耗时增长快照门（快照 schema v3，进程树 CPU 口径）。
  *
  * 判什么：三点 diff（merge-base(base, HEAD)..HEAD）触达包 ∪ 工作区依赖反向闭包包的
- * 「默认档测试文件数（files）+ 每文件套件时间（fileSeconds median）+ 包级聚合正向
- * delta + 运行墙钟（wallSeconds，含 pnpm 包装开销，捕捉 junit 看不见的装载时间）+
- * 新文件时间和」相对已提交快照的增长。补既有防线不覆盖的增量劣化：缓漂、同文件
- * 用例膨胀、分散小加量、装载时间劣化、改名/新增膨胀。
+ * 「默认档测试文件数（files）+ 进程树 CPU 总量（cpuSeconds = user+sys）」相对已提交
+ * 快照的增长。补既有防线不覆盖的增量劣化：缓漂、同文件用例膨胀、分散小加量、
+ * 装载时间劣化、改名/新增膨胀。
+ *
+ * 判定口径（2026-12-05 用户裁决，与 run-unit-tests.mjs 同源：负载无关的客观 CPU 值）：
+ * 墙钟受并发负载（另一台会话跑门禁/索引）影响可膨胀数倍，进程树 CPU 不受影响——
+ * 本门因此永久摆脱安静窗（负载带宽）依赖：校准不需要安静窗，门运行时不看负载。
+ * CPU 棘轮一个口径同时覆盖 v2 的三轴（逐文件套件时间 / 包级聚合 / 墙钟棘轮）：
+ * 同文件膨胀、分散小加量、装载劣化都在进程树 CPU 总量里显形。
+ *
+ * CPU 证据链：包命令用 /usr/bin/time -l -o <报告> 包裹（wait4 rusage 覆盖整棵已收割
+ * 子树 pnpm→vitest→workers，短命子进程不丢），报告落 gitignored 的 test-results/，
+ * 读侧 parseTimeReport 复用 scripts/run-unit-tests.mjs 实现（禁止第二份实现）。
+ * /usr/bin/time 不可用或报告缺失/不可解析 → FAIL（fail-visible，校准与门都要求
+ * CPU 证据，不做墙钟降级）。
  *
  * 阈值体系（自身噪声倍数，基 = 校准轮中位数与极差）：
  *   files 增长 > +1 硬红（恰 +1 → WARN 提示并簇）
- *   fileSeconds[f]：delta > max(0.05s, 3×range_f, 25%×median_f)
- *   包级聚合：正向 fileSeconds delta 之和 > max(2s, 2×suiteRange, 10%×suiteSeconds)
- *   wallSeconds 棘轮：delta > max(0.5s, 2×wallRange, 15%×wallMedian)
- *   新文件时间和（当前有、快照无）：> max(2s, 10%×suiteSeconds)
+ *   cpuSeconds 棘轮：delta > max(2s, 2×cpuRange, 10%×cpuMedian)
  *
- * 快照 schema（v2，单一事实源 = scripts/test-growth-snapshot.json，随校准轮更新入库）：
- *   _meta.schemaVersion           2；门运行时遇非 2 → 整体 SKIP（待重校准）
+ * 快照 schema（v3，单一事实源 = scripts/test-growth-snapshot.json，随校准轮更新入库）：
+ *   _meta.schemaVersion           3；门运行时遇非 3 → 整体 SKIP（待重校准）
  *   _meta.machineClass            标定机型号（sysctl hw.model 原值）；"PENDING-CALIBRATION"
  *                                 = 未校准占位，门恒 SKIP
- *   _meta.loadBand                1 分钟负载上限（load1 超带 → SKIP，防负载失真污染耗时判定）
  *   _meta.calibratedAt / rounds   校准日期（ISO 日期）与每包连测轮数
  *   _meta.skipPkgs[]              校准时零收集的包（无基线条目；门运行时出现非零收集 → needs-human）
  *   _meta.updates[]               上调留痕 { date, reason, keys }；keys 含 '*' = 全量重校准
  *                                 放行（--check-snapshot 的豁免标记）
- *   packages[<pkgDir>]            { files,
- *                                   fileSeconds: {<测试文件>: {median, range}},
- *                                   suiteSeconds, suiteRange,
- *                                   wallSeconds: {median, range}, measuredAt }
+ *   packages[<pkgDir>]            { files, cpuSeconds: {median, range}, measuredAt }
  *
  * 用法：
  *   node scripts/test-growth-gate.mjs [--base <ref>]
@@ -36,18 +40,18 @@
  *
  * --accept（上调放宽）语义：必须与 --reason（裁决理由）和 --accept-keys（指定包）组合，
  * 由用户裁决后人工执行（形态见 AGENTS.md 测试节）；效果 = 把指定包条目覆写为本次测量
- * （range 字段置 0，阈值回落地板口径）并追加 _meta.updates 留痕。常规运行（无 accept）
- * 不写快照；首见包 / 零收集转非零判 FAIL 并输出一行 `needs-human: <原因>`（跨仓 workflow
- * 据此短路 fixer），不自动登记基线。
+ * （cpuSeconds.range 字段置 0，阈值回落地板口径）并追加 _meta.updates 留痕。常规运行
+ * （无 accept）不写快照；首见包 / 零收集转非零判 FAIL 并输出一行 `needs-human: <原因>`
+ * （跨仓 workflow 据此短路 fixer），不自动登记基线。
  *
  * --calibrate（校准轮，生成/续测基线快照；与 --base / --accept 族 / --check-snapshot 互斥）：
  *   清单 = 全部带 test script 的 workspace 包（前缀族与 packageForFile 同源）；逐包 N 连测
  *   （默认 10，同包背靠背、包间串行），任一包任一轮 FAIL 即停（基线必须全绿）。每包
- *   files / suiteSeconds / wallSeconds 取轮间中位数，fileSeconds 每文件取轮间中位数，
- *   极差落条目内（suiteRange / 各 *Range）。零收集 = vitest exit 0 且无 junit；exit≠0
- *   一律 FAIL（输出字样不作豁免）。安静窗（load1<15 且 load5<20）不满足或测量中途
- *   load1>15 → 停止；已完成包逐包落盘（machineClass 保持 PENDING 占位，门不误启用），
- *   重跑同命令自动续测。已校准快照拒绝重跑（重校准 = 手工把 machineClass 置回
+ *   files / cpuSeconds 取轮间中位数，cpuSeconds 极差落条目内（判定阈值的噪声基）。
+ *   零收集 = vitest exit 0 且无 junit；exit≠0 一律 FAIL（输出字样不作豁免）。CPU 口径
+ *   负载无关，无安静窗前置（这正是 v3 摆脱负载带宽依赖的目的）。已完成包逐包落盘
+ *   （machineClass 保持 PENDING 占位，门不误启用），重跑同命令自动续测。已校准快照
+ *   拒绝重跑（重校准 = 手工把 machineClass 置回
  *   PENDING-CALIBRATION 并清空 packages）。--only 批测永不收尾（防半量快照启用判定）。
  *
  * --check-snapshot（快照一致性校验；与 --calibrate / --accept 族互斥，--base 必传）：
@@ -61,24 +65,28 @@
  * 恢复动作）。
  *
  * 行为要点：
- * - 环境前置：快照缺失 / 未校准 / schema 非 v2、machineClass 不一致、负载超带 → SKIP +
- *   WARN（不判红，防跨机器/失真环境假红）；TAIJI_TEST_INTEGRATION / TAIJI_TEST_DOMAIN
+ * - 环境前置：快照缺失 / 未校准 / schema 非 v3、machineClass 不一致 → SKIP + WARN
+ *   （不判红，防跨机器假红）；CPU 口径负载无关，无安静窗 / 负载带宽 SKIP（v2 语义退役）。
+ *   TAIJI_TEST_INTEGRATION / TAIJI_TEST_DOMAIN
  *   非空 → 从子进程 env 剥离并 WARN（两者会改变测试收集集合，默认档口径必须干净），不 SKIP。
  * - 门内不输出任何可复制的 --accept 命令形态（FAIL 修复建议、参数报错、结果消息均只给
  *   语义与恢复方向）——防自动化 agent 从输出自抄放宽命令自绿；确需放宽由用户裁决后人工执行。
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// CPU 报告解析单源复用（runner 主路径同一解析器，禁止第二份实现）
+import { parseTimeReport } from './run-unit-tests.mjs'
 
 export const SNAPSHOT_REL = 'scripts/test-growth-snapshot.json'
 
 // ── 校准轮常量 ───────────────────────────────────────────────────────────
-// 安静窗口径：1 分钟负载 <15 且 5 分钟 <20；15 同时写进 _meta.loadBand
-// 作为门运行时的全局口径（本机安静线 1min<15）。测量中途护栏复用 15。
-const CALIB_LOAD_BAND = 15
-const CALIB_LOAD5_MAX = 20
+// CPU 计时包装：本门全部时间判定走进程树 CPU（user+sys），负载无关无安静窗；
+// v2 的负载带宽常量（CALIB_LOAD_BAND / CALIB_LOAD5_MAX）随安静窗全链退役。
+const TIME_BIN = '/usr/bin/time'
+const TIME_REPORT_DIR = 'test-results'
+export const TIME_REPORT_REL = `${TIME_REPORT_DIR}/growth-gate.time`
 // 校准轮的预构建：pi-subagent-cli 的门控 e2e 依赖 dist/main.js，默认档是否触达不影响，
 // 测前 build 一次保险（key = 包目录，value = pnpm --filter 的包名）。
 const PREBUILD_BY_PKG = { 'packages/pi-subagent-cli': '@zhushanwen/pi-subagent-cli' }
@@ -213,37 +221,14 @@ export function junitRelPathForPkg(pkg) {
   return `${pkg}/test-results/vitest-junit.xml`
 }
 
-/** junit XML → { files, fileSeconds, suiteSeconds }；零 <testsuite> 元素 = null（零收集轮的
+/** junit XML → { files }（files = <testsuite> 元素数；schema v3 判定只需要文件计数，
+ *  v2 的逐文件套件时间轴已随 CPU 棘轮退役）。零 <testsuite> 元素 = null（零收集轮的
  *  空表单——junit reporter 经 taijiTestConfig DEFAULTS 统一注入后空收集也落盘 tests="0"，
  *  由调用方按零收集 skip 判读）。零依赖正则解析，不引新依赖。 */
 export function parseJunitXml(xml) {
-  const fileSeconds = {}
-  let files = 0
-  let suiteSeconds = 0
-  for (const m of xml.matchAll(/<testsuite\b[^>]*>/g)) {
-    const tag = m[0]
-    files += 1
-    const name = tag.match(/\bname="([^"]*)"/)?.[1] ?? '(unnamed)'
-    const time = tag.match(/\btime="([0-9]+(?:\.[0-9]+)?)"/)
-    const secs = time ? Number(time[1]) : 0
-    fileSeconds[name] = secs
-    suiteSeconds += secs
-  }
+  const files = [...xml.matchAll(/<testsuite\b[^>]*>/g)].length
   if (files === 0) return null
-  return { files, fileSeconds, suiteSeconds: Math.round(suiteSeconds * 1000) / 1000 }
-}
-
-/** 从 loadavg 原文提取 1 分钟负载。darwin sysctl 形如 "{ 12.34 5.67 8.90 }"，
- *  linux /proc/loadavg 形如 "0.12 0.34 0.56 1/123 45"——首个小数即 1 分钟值。 */
-export function load1FromLoadavg(raw) {
-  const m = String(raw ?? '').match(/([0-9]+\.[0-9]+)/)
-  return m ? Number(m[1]) : null
-}
-
-/** load5 = loadavg 原文第二个小数（darwin "{ a b c }" / linux "a b c ..."同构）。 */
-export function load5FromLoadavg(raw) {
-  const m = String(raw ?? '').match(/([0-9]+\.[0-9]+).*?([0-9]+\.[0-9]+)/)
-  return m ? Number(m[2]) : null
+  return { files }
 }
 
 /** 偶数个取中间两值均值（轮数奇偶都可用）。 */
@@ -312,8 +297,6 @@ export function expandReverseClosure(touchedDirs, pkgs) {
   return seen
 }
 
-const curMedianOf = (v) => (typeof v === 'number' ? v : (v?.median ?? 0))
-
 /** files 计数红线（> +1 违规，恰 +1 WARN 提示并簇）。 */
 function judgeFileCount(current, baseline, violations, warns) {
   const fileDelta = current.files - baseline.files
@@ -327,115 +310,68 @@ function judgeFileCount(current, baseline, violations, warns) {
   }
 }
 
-/** 每文件红线 + 包级聚合（正向 delta 求和，抓分散小加量）。 */
-function judgeFileSeconds(current, baseline, violations) {
-  const offenders = []
-  let positiveSum = 0
-  for (const [name, cur] of Object.entries(current.fileSeconds ?? {})) {
-    const base = baseline.fileSeconds?.[name]
-    if (!base) continue
-    const curMedian = curMedianOf(cur)
-    const delta = curMedian - base.median
-    if (delta > 0) positiveSum += delta
-    const threshold = Math.max(0.05, 3 * (base.range ?? 0), 0.25 * base.median)
-    if (delta > threshold) {
-      offenders.push(`  ${name}：${base.median.toFixed(2)}s → ${curMedian.toFixed(2)}s（delta +${delta.toFixed(2)}s > 阈值 ${threshold.toFixed(2)}s，基线 median ${base.median}s / range ${base.range ?? 0}s）`)
-    }
-  }
-  if (offenders.length > 0) {
+/** CPU 棘轮：delta > max(2s, 2×cpuRange, 10%×cpuMedian) → 红。一个口径同时覆盖原三轴
+ *  （v2 的逐文件套件时间 / 包级聚合 / 墙钟棘轮）：同文件膨胀、分散小加量、装载劣化
+ *  都在进程树 CPU 总量里显形，且负载无关。 */
+function judgeCpuRatchet(current, baseline, violations) {
+  const bc = baseline.cpuSeconds
+  const cc = current.cpuSeconds
+  if (!bc || typeof cc !== 'number') return
+  const delta = cc - bc.median
+  const threshold = Math.max(2, 2 * (bc.range ?? 0), 0.10 * bc.median)
+  if (delta > threshold) {
     violations.push({
-      message: `同文件套件耗时超阈（同文件用例膨胀检测）：\n${offenders.join('\n')}`,
-      fix: `恢复动作：缩减该文件新增用例规模 / 并簇到既有同 SUT 文件；${RELAX_HINT}`,
-    })
-  }
-  const aggThreshold = Math.max(2, 2 * (baseline.suiteRange ?? 0), 0.10 * baseline.suiteSeconds)
-  if (positiveSum > aggThreshold) {
-    violations.push({
-      message: `包级聚合：正向 fileSeconds delta 之和 +${positiveSum.toFixed(2)}s > 阈值 ${aggThreshold.toFixed(2)}s（分散小加量检测，单文件可均在阈内）`,
-      fix: `恢复动作：并簇/缩减新增用例，避免多处小加量叠加；${RELAX_HINT}`,
+      message: `cpuSeconds 棘轮：${bc.median.toFixed(2)}s → ${cc.toFixed(2)}s（delta +${delta.toFixed(2)}s > 阈值 ${threshold.toFixed(2)}s，基线 median ${bc.median}s / range ${bc.range ?? 0}s）——进程树 CPU 总量超阈（同文件膨胀/分散小加量/装载劣化都在此显形，负载无关）`,
+      fix: `恢复动作：缩减新增用例规模 / 并簇到既有文件 / 排查顶层 import 装载开销；${RELAX_HINT}`,
     })
   }
 }
 
-/** 墙钟棘轮：junit 时间不含模块装载，墙钟（含 pnpm 包装开销）是装载时间劣化的出口。 */
-function judgeWallRatchet(current, baseline, violations) {
-  const bw = baseline.wallSeconds
-  const cw = current.wallSeconds
-  if (!bw || typeof cw !== 'number') return
-  const wallDelta = cw - bw.median
-  const wallThreshold = Math.max(0.5, 2 * (bw.range ?? 0), 0.15 * bw.median)
-  if (wallDelta > wallThreshold) {
-    violations.push({
-      message: `wallSeconds 棘轮：${bw.median.toFixed(2)}s → ${cw.toFixed(2)}s（delta +${wallDelta.toFixed(2)}s > 阈值 ${wallThreshold.toFixed(2)}s）——墙钟含包装开销，junit 时间看不见的装载/启动劣化出口`,
-      fix: `恢复动作：排查顶层 import 副作用与装载路径（懒加载 / 拆测试文件）；${RELAX_HINT}`,
-    })
-  }
-}
-
-/** 新文件时间和（当前有、快照无）：抓改名/新增膨胀通道。 */
-function judgeNewFiles(current, baseline, violations) {
-  let newSum = 0
-  for (const [name, cur] of Object.entries(current.fileSeconds ?? {})) {
-    if (baseline.fileSeconds?.[name] === undefined) newSum += curMedianOf(cur)
-  }
-  const newThreshold = Math.max(2, 0.10 * baseline.suiteSeconds)
-  if (newSum > newThreshold) {
-    violations.push({
-      message: `新文件时间和 +${newSum.toFixed(2)}s > 阈值 ${newThreshold.toFixed(2)}s（快照无记录文件的时间合计——改名/新增膨胀通道）`,
-      fix: `恢复动作：新文件并入既有测试文件，或走人工裁决登记新基线；${RELAX_HINT}`,
-    })
-  }
-}
-
-/** 单包判定（快照 v2 条目 vs 本次测量）。返回 { status, violations, warns }。
- *  阈值全部派生自基线自身的中位数/极差（自身噪声倍数），只比较两侧同名文件；
- *  current 独有文件进「新文件时间和」与 files 计数。无基线的首见包由门主流程
- *  判 needs-human，不进本函数。 */
+/** 单包判定（快照 v3 条目 vs 本次测量）。返回 { status, violations, warns }。
+ *  阈值全部派生自基线自身的中位数/极差（自身噪声倍数）。files 计数 + CPU 棘轮
+ *  两轴：CPU 棘轮一个口径同时覆盖原三轴（同文件膨胀/分散小加量/装载劣化都在
+ *  进程树 CPU 总量里显形，且负载无关）。无基线的首见包由门主流程判 needs-human，
+ *  不进本函数。 */
 export function judgePackage(current, baseline) {
   const violations = []
   const warns = []
   judgeFileCount(current, baseline, violations, warns)
-  judgeFileSeconds(current, baseline, violations)
-  judgeWallRatchet(current, baseline, violations)
-  judgeNewFiles(current, baseline, violations)
+  judgeCpuRatchet(current, baseline, violations)
   return { status: violations.length > 0 ? 'FAIL' : 'PASS', violations, warns }
 }
 
-/** accept 覆写条目：单次测量无极差信息，range 字段置 0（阈值回落地板口径——收紧方向）。 */
+/** accept 覆写条目：单次测量无极差信息，cpuSeconds.range 字段置 0（阈值回落地板口径——收紧方向）。 */
 function entryFromCurrent(current, measuredAt) {
-  const fileSeconds = {}
-  for (const [name, secs] of Object.entries(current.fileSeconds ?? {})) {
-    fileSeconds[name] = { median: round3(secs), range: 0 }
-  }
   return {
     files: current.files,
-    fileSeconds,
-    suiteSeconds: round3(current.suiteSeconds),
-    suiteRange: 0,
-    wallSeconds: { median: round3(current.wallSeconds ?? 0), range: 0 },
+    cpuSeconds: { median: round3(current.cpuSeconds ?? 0), range: 0 },
     measuredAt,
   }
 }
 
-/** 单包测量：删 junit → 记起点 → 跑包自己的 test 入口（墙钟由门自测）→ 校验新鲜 → 解析。
+/** 单包测量：删 junit 与 CPU 报告 → 记起点 → /usr/bin/time 包裹跑包自己的 test 入口
+ *  （wait4 rusage = 进程树 CPU）→ 读 CPU 报告 → 校验 junit 新鲜 → 装配 { files, cpuSeconds }。
  *  零收集正向判定 = exit 0 且无 junit，或 junit 落盘但零 <testsuite>（taijiTestConfig
  *  DEFAULTS 统一注入 junit reporter 后，空收集轮也会落盘 tests="0" 的空表单——全集成门控
  *  包的默认档合法终态，口径与各包 vitest config「默认档零收集是合法终态」注释一致）→ skip；
- *  exit≠0（无论输出字样）→ FAIL。
+ *  exit≠0（无论输出字样）→ FAIL；CPU 报告缺失/不可解析 → FAIL（fail-visible：校准与门
+ *  都要求 CPU 证据，不做墙钟降级）。
  *  返回 { kind:'ok', current } | { kind:'skip' } | { kind:'noscript' } | { kind:'fail', violations }。 */
 function measurePackage(deps, pkg, childEnv) {
   const pkgJson = deps.readJson(`${pkg}/package.json`)
   if (!pkgJson || !pkgJson.scripts?.test) return { kind: 'noscript' }
   const junitRel = junitRelPathForPkg(pkg)
   deps.rmFile(junitRel)
+  deps.ensureDir?.(TIME_REPORT_DIR)
+  deps.rmFile(TIME_REPORT_REL)
   const startMs = deps.nowMs()
-  const r = deps.exec('pnpm', ['--filter', `./${pkg}`, 'run', 'test'], '', childEnv)
+  const r = deps.exec(TIME_BIN, ['-l', '-o', TIME_REPORT_REL, 'pnpm', '--filter', `./${pkg}`, 'run', 'test'], '', childEnv)
   const endMs = deps.nowMs()
   if (r.error) {
     return {
       kind: 'fail',
       violations: [{
-        message: `pnpm 执行异常（${r.error.message}）：${pkg} 未能测量（status=${r.status ?? '无'}）。常见根因：spawnSync 输出管道溢出（ENOBUFS，测试输出超 maxBuffer）或 pnpm 不在 PATH。恢复：前者核对该包 stderr 刷屏源，后者确保 node 版本管理器环境已加载`,
+        message: `CPU 计时包装执行异常（${r.error.message}）：${pkg} 未能测量（status=${r.status ?? '无'}）。常见根因：/usr/bin/time 不在预期路径（非 BSD time 环境）或 spawnSync 输出管道溢出（ENOBUFS，测试输出超 maxBuffer）。恢复：前者核对 /usr/bin/time 可用性（本门要求 CPU 证据，不做墙钟降级），后者核对该包 stderr 刷屏源`,
       }],
     }
   }
@@ -449,12 +385,22 @@ function measurePackage(deps, pkg, childEnv) {
       }],
     }
   }
-  return judgeFreshJunit(deps, pkg, junitRel, startMs, endMs)
+  const reportText = deps.readText(TIME_REPORT_REL)
+  const cpuSeconds = reportText === null ? null : parseTimeReport(reportText)?.total ?? null
+  if (typeof cpuSeconds !== 'number' || !Number.isFinite(cpuSeconds)) {
+    return {
+      kind: 'fail',
+      violations: [{
+        message: `CPU 报告缺失或不可解析（${TIME_REPORT_REL}）——进程树 CPU 证据不可得，本门不做墙钟降级。常见根因：/usr/bin/time 不可用（非 BSD time 环境）或报告文件被外部清除。恢复：核对 /usr/bin/time -l -o <file> true 可产出报告后重跑本门`,
+      }],
+    }
+  }
+  return judgeFreshJunit(deps, pkg, junitRel, startMs, endMs, cpuSeconds)
 }
 
-/** 新鲜 junit 判读（exit 0 之后）：缺失 / 零 testsuite = 零收集 skip；早于起点 = 污染 FAIL；
- *  有 testsuite = 有效测量。 */
-function judgeFreshJunit(deps, pkg, junitRel, startMs, endMs) {
+/** 新鲜 junit 判读 + cpuSeconds 装配（exit 0 之后）：缺失 / 零 testsuite = 零收集 skip；
+ *  早于起点 = 污染 FAIL；有 testsuite = 有效测量（files + cpuSeconds，schema v3 current）。 */
+function judgeFreshJunit(deps, pkg, junitRel, startMs, endMs, cpuSeconds) {
   const mtime = deps.mtimeMs(junitRel)
   if (mtime === null) return { kind: 'skip' } // exit 0 且无 junit = 零收集（passWithNoTests 口径）
   if (mtime < startMs) {
@@ -472,8 +418,8 @@ function judgeFreshJunit(deps, pkg, junitRel, startMs, endMs) {
   return {
     kind: 'ok',
     current: {
-      ...parsed,
-      wallSeconds: Math.max(0, (endMs - startMs) / 1000),
+      files: parsed.files,
+      cpuSeconds,
       measuredAt: new Date(deps.nowMs()).toISOString(),
     },
   }
@@ -484,26 +430,14 @@ function outTail(r) {
 }
 
 /**
- * N 轮测量聚合（校准快照条目，schema v2）。files / suiteSeconds / wallSeconds = 轮间中位数；
- * fileSeconds 只收「全部轮次都出现」的文件（单轮时有时无 = 收集不稳定，不入表），每文件取
- * 轮间中位数；各极差（suiteRange / fileSeconds[].range / wallSeconds.range）落条目内，
- * 直接充当判定阈值的噪声基。
+ * N 轮测量聚合（校准快照条目，schema v3）。files / cpuSeconds = 轮间中位数；
+ * cpuSeconds 极差落条目内，直接充当判定阈值的噪声基（CPU 口径负载无关）。
  */
 export function aggregateRounds(rounds) {
-  const commonNames = Object.keys(rounds[0].fileSeconds).filter((name) => rounds.every((r) => r.fileSeconds[name] !== undefined))
-  const fileSeconds = {}
-  for (const name of commonNames) {
-    const vals = rounds.map((r) => r.fileSeconds[name])
-    fileSeconds[name] = { median: round3(median(vals)), range: round3(Math.max(...vals) - Math.min(...vals)) }
-  }
-  const secs = rounds.map((r) => r.suiteSeconds)
-  const walls = rounds.map((r) => r.wallSeconds ?? 0)
+  const cpus = rounds.map((r) => r.cpuSeconds ?? 0)
   return {
     files: median(rounds.map((r) => r.files)),
-    fileSeconds,
-    suiteSeconds: round3(median(secs)),
-    suiteRange: round3(Math.max(...secs) - Math.min(...secs)),
-    wallSeconds: { median: round3(median(walls)), range: round3(Math.max(...walls) - Math.min(...walls)) },
+    cpuSeconds: { median: round3(median(cpus)), range: round3(Math.max(...cpus) - Math.min(...cpus)) },
   }
 }
 
@@ -545,12 +479,6 @@ function resolveCalibrationPkgs(deps, args, line) {
   return { pkgs }
 }
 
-/** 安静窗判读：load1<15 且 load5<20（失真负载测出的基线会把噪声固化进快照）。 */
-function quietWindowLoad(deps) {
-  const rawAvg = deps.loadAvg?.()
-  return { load1: load1FromLoadavg(rawAvg), load5: load5FromLoadavg(rawAvg) }
-}
-
 /** 校准侧收集集合改变器剥离（与门测量同口径：默认档；WARN 措辞按校准语境）。 */
 function stripCalibrationEnv(deps, line) {
   const childEnv = { ...deps.env }
@@ -562,15 +490,9 @@ function stripCalibrationEnv(deps, line) {
 
 /** 单包校准（预构建 + N 连测 + 分类落盘）。返回
  *  { outcome:'ok' } | { outcome:'stop', exitCode }（stop 的明细行已由本函数经 line 披露；
- *  中间态落盘由调用方统一承担）。 */
+ *  中间态落盘由调用方统一承担）。CPU 口径负载无关，无测量中途负载护栏（v2 语义退役）。 */
 function calibratePackage(deps, pkg, args, snapshot, childEnv, line) {
   const writeIntermediate = () => deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
-  const mid1 = load1FromLoadavg(deps.loadAvg?.())
-  if (mid1 !== null && mid1 > CALIB_LOAD_BAND) {
-    writeIntermediate()
-    line(`status=FAIL 测量中途负载升高（load1=${mid1} > ${CALIB_LOAD_BAND}）——已落盘包保留，未测包停止。恢复：负载降后重跑同命令自动续测`)
-    return { outcome: 'stop', exitCode: 1 }
-  }
   const prebuild = PREBUILD_BY_PKG[pkg]
   if (prebuild) {
     line(`预构建 ${pkg}（pnpm --filter ${prebuild} build）：其门控 e2e 依赖 dist 产物，测前 build 一次保险`)
@@ -602,7 +524,7 @@ function calibratePackage(deps, pkg, args, snapshot, childEnv, line) {
   } else {
     const agg = aggregateRounds(results)
     snapshot.packages[pkg] = { ...agg, measuredAt: new Date(deps.nowMs()).toISOString() }
-    line(`包 ${pkg}：files=${agg.files}，suiteSeconds=${agg.suiteSeconds}s（极差 ${agg.suiteRange}s），wallSeconds=${agg.wallSeconds.median}s（极差 ${agg.wallSeconds.range}s）`)
+    line(`包 ${pkg}：files=${agg.files}，cpuSeconds=${agg.cpuSeconds.median}s（极差 ${agg.cpuSeconds.range}s）`)
   }
   writeIntermediate()
   return { outcome: 'ok' }
@@ -625,23 +547,14 @@ function runCalibrationRounds(deps, pkg, args, childEnv) {
   return { results, failViolations, failRound }
 }
 
-/** 安静窗判读：load1<15 且 load5<20 不满足 = FAIL 行 + exit 1（基线必须安静窗测）。 */
-function ensureQuietWindow(deps, line) {
-  const { load1, load5 } = quietWindowLoad(deps)
-  if (load1 === null || load5 === null || load1 >= CALIB_LOAD_BAND || load5 >= CALIB_LOAD5_MAX) {
-    line(`status=FAIL 安静窗不满足（load1=${load1 ?? '未知'} / load5=${load5 ?? '未知'}，要求 1min<${CALIB_LOAD_BAND} 且 5min<${CALIB_LOAD5_MAX}）——基线必须安静窗测。恢复：负载降后重跑同命令（已落盘包自动跳过，不重测）`)
-    return null
-  }
-  return { load1, load5 }
-}
-
-/** 校准中间态 _meta 装配：schema v2 / rounds / inProgress / skipPkgs / 摘除 v1 noise。 */
+/** 校准中间态 _meta 装配：schema v3 / rounds / inProgress / skipPkgs / 摘除 v1/v2 遗留段。 */
 function applyCalibrationMeta(snapshot, args) {
-  snapshot._meta.schemaVersion = 2
+  snapshot._meta.schemaVersion = 3
   snapshot._meta.rounds = args.rounds
   snapshot._meta.calibrationInProgress = true
   snapshot._meta.skipPkgs = snapshot._meta.skipPkgs ?? []
-  delete snapshot._meta.noise // v1 遗留噪声段：v2 的噪声基在包条目内（各 *Range），整体摘除
+  delete snapshot._meta.noise // v1 遗留噪声段：v3 的噪声基在包条目内（cpuSeconds.range），整体摘除
+  delete snapshot._meta.loadBand // v2 负载带宽段：CPU 口径负载无关，整体退役
 }
 
 /** 续测分区：已落盘（有基线或登记零收集）跳过，其余待测。 */
@@ -691,10 +604,6 @@ export function runCalibration(deps, args) {
   if (pkgRes.error !== undefined) return { exitCode: pkgRes.error, lines }
   const pkgs = pkgRes.pkgs
 
-  // 安静窗前置：load1<15 且 load5<20（失真负载测出的基线会把噪声固化进快照）
-  const quiet = ensureQuietWindow(deps, line)
-  if (quiet === null) return { exitCode: 1, lines }
-
   // 收集集合改变器剥离（与门测量同口径：默认档）
   const childEnv = stripCalibrationEnv(deps, line)
 
@@ -704,7 +613,7 @@ export function runCalibration(deps, args) {
     const r = finishEmptyTodo(deps, args, snapshot, model, line)
     return { exitCode: r.exitCode, lines }
   }
-  line(`安静窗满足（load1=${quiet.load1} / load5=${quiet.load5}），开始逐包 ${args.rounds} 连测（包间串行）`)
+  line(`开始逐包 ${args.rounds} 连测（包间串行；进程树 CPU 口径，负载无关无安静窗）`)
 
   for (const pkg of todo) {
     const r = calibratePackage(deps, pkg, args, snapshot, childEnv, line)
@@ -715,21 +624,20 @@ export function runCalibration(deps, args) {
   return { exitCode: r.exitCode, lines }
 }
 
-/** 校准收尾：写入正式 _meta（machineClass / loadBand / calibratedAt / rounds / schemaVersion），
- *  摘除中间态标记。所有包已落盘（或 todo 为空的纯续测收尾）。 */
+/** 校准收尾：写入正式 _meta（machineClass / calibratedAt / rounds / schemaVersion），
+ *  摘除中间态标记与 v2 负载带宽段。所有包已落盘（或 todo 为空的纯续测收尾）。 */
 function finalizeCalibration(deps, snapshot, model, line) {
-  snapshot._meta.note = '增长快照基线（schema v2）：由 node scripts/test-growth-gate.mjs --calibrate 在标定机安静窗逐包连测生成；schema 语义见 scripts/test-growth-gate.mjs 头注释。'
+  snapshot._meta.note = '增长快照基线（schema v3，进程树 CPU 口径）：由 node scripts/test-growth-gate.mjs --calibrate 在标定机逐包连测生成，CPU 负载无关无安静窗；schema 语义见 scripts/test-growth-gate.mjs 头注释。'
   snapshot._meta.machineClass = model.trim()
-  snapshot._meta.loadBand = CALIB_LOAD_BAND
   snapshot._meta.calibratedAt = new Date(deps.nowMs()).toISOString().slice(0, 10)
   delete snapshot._meta.calibrationInProgress
+  delete snapshot._meta.loadBand // v2 遗留：CPU 口径负载无关，负载带宽整体退役
   deps.writeText(SNAPSHOT_REL, `${JSON.stringify(snapshot, null, 2)}\n`)
   const baselinePkgs = Object.keys(snapshot.packages)
   const totalFiles = baselinePkgs.reduce((s, p) => s + snapshot.packages[p].files, 0)
-  const totalSuite = round3(baselinePkgs.reduce((s, p) => s + snapshot.packages[p].suiteSeconds, 0))
-  const maxSuiteRange = baselinePkgs.length > 0 ? round3(Math.max(...baselinePkgs.map((p) => snapshot.packages[p].suiteRange ?? 0))) : 0
-  const maxWallRange = baselinePkgs.length > 0 ? round3(Math.max(...baselinePkgs.map((p) => snapshot.packages[p].wallSeconds?.range ?? 0))) : 0
-  line(`校准完成：${baselinePkgs.length} 包基线（总 files=${totalFiles}，总 suiteSeconds=${totalSuite}s），零收集 skip ${snapshot._meta.skipPkgs.length} 包，suiteSeconds 最大极差 ${maxSuiteRange}s，wallSeconds 最大极差 ${maxWallRange}s`)
+  const totalCpu = round3(baselinePkgs.reduce((s, p) => s + (snapshot.packages[p].cpuSeconds?.median ?? 0), 0))
+  const maxCpuRange = baselinePkgs.length > 0 ? round3(Math.max(...baselinePkgs.map((p) => snapshot.packages[p].cpuSeconds?.range ?? 0))) : 0
+  line(`校准完成：${baselinePkgs.length} 包基线（总 files=${totalFiles}，总 cpuSeconds=${totalCpu}s），零收集 skip ${snapshot._meta.skipPkgs.length} 包，cpuSeconds 最大极差 ${maxCpuRange}s`)
   line(`快照已写入：${SNAPSHOT_REL}`)
   line('status=PASS 校准完成（后续门判定按此基线执行）')
 }
@@ -827,39 +735,30 @@ export function runSnapshotCheck(deps, args) {
   return { exitCode: 0, lines }
 }
 
-/** 快照结构面：存在 + _meta/packages 齐 + 已校准 + schema v2。不满足返回 SKIP exitCode。 */
+/** 快照结构面：存在 + _meta/packages 齐 + 已校准 + schema v3。不满足返回 SKIP exitCode。 */
 function gateSnapshotReady(deps, line) {
   const snapshot = deps.readJson(SNAPSHOT_REL)
   if (!snapshot || typeof snapshot !== 'object' || !snapshot._meta || typeof snapshot.packages !== 'object' || !snapshot.packages) {
-    line(`status=SKIP 快照缺失或结构不合法（${SNAPSHOT_REL}）——门不判红。恢复：校准轮生成快照（schemaVersion=2 + machineClass/loadBand + 各包基线）`)
+    line(`status=SKIP 快照缺失或结构不合法（${SNAPSHOT_REL}）——门不判红。恢复：校准轮生成快照（schemaVersion=3 + machineClass + 各包基线）`)
     return { skip: 0 }
   }
   if (snapshot._meta.machineClass === 'PENDING-CALIBRATION') {
     line('status=SKIP 快照未校准（machineClass=PENDING-CALIBRATION）——真实基线由校准轮登记后才启用判定')
     return { skip: 0 }
   }
-  if (snapshot._meta.schemaVersion !== 2) {
-    line(`status=SKIP 快照 schema v${snapshot._meta.schemaVersion ?? '?'} 待重校准（门判定要求 v2）——阈值体系与条目形状已升级，由校准轮重采后启用`)
+  if (snapshot._meta.schemaVersion !== 3) {
+    line(`status=SKIP 快照 schema v${snapshot._meta.schemaVersion ?? '?'} 待重校准（门判定要求 v3）——口径已切换墙钟→进程树 CPU，阈值体系与条目形状已升级，由校准轮重采后启用`)
     return { skip: 0 }
   }
   return { snapshot }
 }
 
-/** 标定机与负载面：机器型号一致 + loadBand 已登记 + load1 在带宽内。 */
+/** 标定机一致：增长判定只在标定机有效，其他机器（含 CI runner）不套用。
+ *  负载带宽检查已随 CPU 口径退役（负载无关）：v2 的 loadBand 缺失 / load1 超带 SKIP 全部删除。 */
 function gateMachineReady(deps, snapshot, line) {
   const model = deps.sysctl('hw.model')
   if (!model || model.trim() !== snapshot._meta.machineClass) {
     line(`status=SKIP 机器型号不一致（快照 ${snapshot._meta.machineClass}，本机 ${model || '未知'}）——增长判定只在标定机有效，其他机器（含 CI runner）不套用`)
-    return { skip: 0 }
-  }
-  const loadBand = snapshot._meta.loadBand
-  const load1 = load1FromLoadavg(deps.loadAvg?.())
-  if (!Number.isFinite(loadBand)) {
-    line('status=SKIP 快照未校准（_meta.loadBand 缺失）——负载带宽未登记，耗时不可比')
-    return { skip: 0 }
-  }
-  if (load1 === null || load1 > loadBand) {
-    line(`status=SKIP 1 分钟负载超出快照带宽（load1=${load1 ?? '未知'}，loadBand=${loadBand}）——负载失真会污染耗时判定，等安静窗重跑`)
     return { skip: 0 }
   }
   return {}
@@ -1123,16 +1022,7 @@ function createGateDeps() {
       const r = spawn('sysctl', ['-n', name])
       return r.status === 0 ? (r.stdout ?? '').trim() : null
     },
-    loadAvg: () => {
-      // Linux 直读 /proc/loadavg；macOS 无 /proc，读失败回落 sysctl——不写显式平台
-      // 分支（平台分歧门禁），两种格式的首个浮点数都是 load1，解析端无差别
-      try {
-        return readFileSync('/proc/loadavg', 'utf-8')
-      } catch {
-        const r = spawn('sysctl', ['-n', 'vm.loadavg'])
-        return r.status === 0 ? (r.stdout ?? '') : null
-      }
-    },
+    ensureDir: (rel) => mkdirSync(join(root, rel), { recursive: true }),
     env: process.env,
   }
 }
