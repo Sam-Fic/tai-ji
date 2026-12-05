@@ -157,14 +157,18 @@ describe("空 turn 去抖", () => {
 // 必须在旧注销之后重新计入活跃。
 
 describe("复活登记重新计入活跃（reviveEpoch 申报）", () => {
-	/** 未注销的登记（首世） */
+	/** 首世登记 → 轮终注销 → 复活登记（终态翻活续跑的同一 id 第二世）。 */
+	function pushRevivedCycle(h: FakeHarness, id = "sa-1"): void {
+		h.entries.push(pendingRegisterEntry(id));
+		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id, reason: "completed" } });
+		h.entries.push({ type: "custom", customType: "pending:register", data: { id, type: "subagent", name: "worker", reviveEpoch: true } });
+	}
+
 	it("复活登记（register → unregister → register(reviveEpoch)）→ defer，不发 continuation", async () => {
 		const h = makeHarness();
 		const session = createGoalSession();
 		session.state = makeRunningState();
-		h.entries.push(pendingRegisterEntry("sa-1"));
-		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id: "sa-1", reason: "completed" } });
-		h.entries.push({ type: "custom", customType: "pending:register", data: { id: "sa-1", type: "subagent", name: "worker", reviveEpoch: true } });
+		pushRevivedCycle(h);
 
 		await runTurn(h, session, { tokenDelta: 200 });
 		expect(followUpSends(h)).toHaveLength(0); // 复活后在跑 → defer
@@ -175,9 +179,7 @@ describe("复活登记重新计入活跃（reviveEpoch 申报）", () => {
 		const h = makeHarness();
 		const session = createGoalSession();
 		session.state = makeRunningState();
-		h.entries.push(pendingRegisterEntry("sa-1"));
-		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id: "sa-1", reason: "completed" } });
-		h.entries.push({ type: "custom", customType: "pending:register", data: { id: "sa-1", type: "subagent", name: "worker", reviveEpoch: true } });
+		pushRevivedCycle(h);
 
 		await runTurn(h, session, { tokenDelta: 200 });
 		expect(followUpSends(h)).toHaveLength(0); // 在跑 → defer
