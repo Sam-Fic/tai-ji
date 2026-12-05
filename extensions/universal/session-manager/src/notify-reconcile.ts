@@ -103,6 +103,7 @@
 import {
 	PENDING_UNREGISTER_ENTRY_TYPE,
 	scanPendingEntries,
+	type ManagedSessionNotifyProducer,
 } from "@zhushanwen/extension-protocol";
 import {
 	collectJournaledDeliveryIds,
@@ -120,17 +121,30 @@ const logger = getLogger("session-manager");
 const NOTIFY_CUSTOM_TYPE = MANAGED_SESSION_NOTIFY_CUSTOM_TYPE;
 
 /**
+ * managed 通知 details.reason 词表（单源 = 契约 ManagedSessionNotifyProducerSchema
+ * 的封闭 7 值 Literal Union——与消费侧同源，词表外值在 producer 断言即拒）。
+ */
+type ManagedNotifyReason = ManagedSessionNotifyProducer["reason"];
+
+/**
  * 应投递类注销 reason 词表（watch-coordinator 攒批窗入窗词表的同源清单——
  * flushBatch 投递后按原词注销的五类；exception2 早退批与防御批按同词注销）。
  * 在册 = 该键的新闻已被 watch 应答处理（应投递而未送达候选的必要事实）。
+ * 构造参数按 ManagedNotifyReason 校验（词表拼写漂移编译期拦），成员判定按
+ * string 收（判据源是落盘原词，非信任格式）。
  */
-const DELIVERABLE_UNREGISTER_REASONS: ReadonlySet<string> = new Set([
+const DELIVERABLE_UNREGISTER_REASONS: ReadonlySet<string> = new Set<ManagedNotifyReason>([
 	"completed",
 	"failed",
 	"stopped",
 	"exited",
 	"deleted",
 ]);
+
+/** 词表成员守卫：命中即收窄到契约 reason 词表（补投 details 直通 producer 断言的前置）。 */
+function isDeliverableUnregisterReason(reason: string): reason is ManagedNotifyReason {
+	return DELIVERABLE_UNREGISTER_REASONS.has(reason);
+}
 
 /** 死亡新闻类 reason（死亡槽去重的范围词表——死亡对排除只作用于这两类）。 */
 const DEATH_NEWS_REASONS: ReadonlySet<string> = new Set(["exited", "deleted"]);
@@ -235,7 +249,8 @@ export function collectDeliveredDeathPairs(entries: readonly unknown[]): Set<str
 export interface ManagedReconcileNotifyDetails { // oe-exempt:20261101:framework:跨包不可达的同形结构副本（权威源 packages/subagent-core notify-reconcile.ts，载体关系登记文件头），域侧映射随本设计交付
 
 	notifyId: string;
-	reason: string;
+	/** 契约封闭 7 值词表（补投与主路径共用 producer 断言，词表外值投递即拒） */
+	reason: ManagedNotifyReason;
 	fulfills: number;
 	label: string;
 }
@@ -249,7 +264,7 @@ export interface ManagedReconcileNotifyDetails { // oe-exempt:20261101:framework
 export function buildManagedReconcileBriefing(
 	notifyId: string,
 	label: string,
-	reason: string,
+	reason: ManagedNotifyReason,
 ): { content: string; details: ManagedReconcileNotifyDetails } {
 	return {
 		content: `Managed session "${label}" finished with status "${reason}".`,
@@ -299,8 +314,8 @@ export interface NotifyReconcileResult { // oe-exempt:20261101:framework:跨包�
 function prefilterManagedCandidates(
 	scan: ReturnType<typeof scanPendingEntries>,
 	unregisterReasons: ReadonlyMap<string, string>,
-): Array<{ notifyId: string; label: string; reason: string }> {
-	const prefiltered: Array<{ notifyId: string; label: string; reason: string }> = [];
+): Array<{ notifyId: string; label: string; reason: ManagedNotifyReason }> {
+	const prefiltered: Array<{ notifyId: string; label: string; reason: ManagedNotifyReason }> = [];
 	for (const { data } of scan.registerEntries) {
 		const notifyId = stringField(data, "id");
 		if (notifyId === undefined) continue;
@@ -308,7 +323,7 @@ function prefilterManagedCandidates(
 		const reason = unregisterReasons.get(notifyId);
 		if (reason === undefined) continue;
 		if (SILENT_UNREGISTER_REASONS.has(reason)) continue;
-		if (!DELIVERABLE_UNREGISTER_REASONS.has(reason)) continue;
+		if (!isDeliverableUnregisterReason(reason)) continue;
 		const name = stringField(data, "name");
 		prefiltered.push({ notifyId, label: name ?? notifyId, reason });
 	}
@@ -325,7 +340,7 @@ function prefilterManagedCandidates(
 function reconcileOneManagedCandidate(deps: {
 	reason: string;
 	submitNotify: (notifyId: string, content: string, details: ManagedReconcileNotifyDetails) => boolean;
-}, candidate: { notifyId: string; label: string; reason: string }, deliveredIds: ReadonlySet<string>, deathPairs: ReadonlySet<string>, journaledIds: ReadonlySet<string>, result: NotifyReconcileResult): void {
+}, candidate: { notifyId: string; label: string; reason: ManagedNotifyReason }, deliveredIds: ReadonlySet<string>, deathPairs: ReadonlySet<string>, journaledIds: ReadonlySet<string>, result: NotifyReconcileResult): void {
 	const facts: ReconcileNotifyFacts = {
 		isTerminal: true, // 预检已保证：已注销 ∧ reason 应投递类
 		excludedByOrigin: false, // 预检已保证：域过滤命中 ∧ 非静默注销类
