@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 import { HolderSocket, holderFatal, type HolderInstanceInfo } from './holder-socket.js'
-import { isPackaged } from '../../utils/runtime-env.js'
 
 export interface HolderSpawnRequest { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
   sessionId: string
@@ -173,8 +172,14 @@ export async function resumeViaHolder(instanceId: number, runtimeId: string): Pr
     () => holder.send({ type: 'stdin', instanceId, end: true }))
 }
 
+/** holder 模式唯一判据 = main 注入的 holder socket env 在场（单一事实源，打包态不兜底）。
+ *  main attach 成功才写 env、attach 失败显式删 env（main.ts bootstrap），env 缺席即直连
+ *  可达（pi 由 runtime 持有）。打包态曾以 isPackaged() 兜底判 holder（dmg-r1-5）：
+ *  attach 失败后 spawnViaHolder 对缺地址 throw HOLDER_SOCKET_UNAVAILABLE → holderFatal
+ *  → 首个 createSession 杀掉整个 runtime，直连降级构造性不可达。stdin EOF 生命线等
+ *  同一事实的判定一律消费本函数，禁再按裸 env 分叉。 */
 export function holderMode(): 'holder' | 'direct' {
-  return isPackaged() || process.env[PI_HOLDER_SOCKET_ENV] ? 'holder' : 'direct'
+  return process.env[PI_HOLDER_SOCKET_ENV] ? 'holder' : 'direct'
 }
 
 export function findHolderInstance(instances: HolderInstanceInfo[], sessionId: string): HolderInstanceInfo | undefined {

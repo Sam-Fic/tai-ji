@@ -66,10 +66,15 @@ function instance(overrides: Partial<HolderInstanceInfo>): HolderInstanceInfo {
 }
 
 describe('holderMode / findHolderInstance（纯逻辑面）', () => {
-  it('holderMode：holder socket env 在场 → holder；缺席（且非打包态）→ direct', () => {
+  it('holderMode：唯一判据 = holder socket env 在场（打包态不兜底——attach 失败删 env 后直连可达）', () => {
     vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '/tmp/x.sock')
     expect(holderMode()).toBe('holder')
     vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '')
+    expect(holderMode()).toBe('direct')
+    // dmg-r1-5 回归：打包态 + env 缺席（main attach 失败显式删 env）必须直连，不得以
+    // isPackaged 兜底判 holder——否则 spawnViaHolder 对缺地址 throw → holderFatal →
+    // 首个 createSession 杀掉整个 runtime。
+    vi.stubEnv('TAIJI_AGENT_PACKAGED', '1')
     expect(holderMode()).toBe('direct')
   })
 

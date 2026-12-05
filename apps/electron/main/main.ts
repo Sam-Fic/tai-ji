@@ -373,12 +373,15 @@ async function bootstrapMainWindow(): Promise<void> {
   // 启动 runtime（mock 模式跳过）
   if (!isDev || holder.enabled) {
     // attach 链硬失败（socket 中途断连 / 身份门失败 / holder spawn 失败）不再让 bootstrap
-    // 链 unhandled rejection 挂死：跳过 holder（不设 env → runtime 直连模式，pi 由 runtime
-    // 持有），应用可用性优先，失败细节留 main 日志。
+    // 链 unhandled rejection 挂死：跳过 holder（显式删 env → runtime holderMode() 直连模式，
+    // pi 由 runtime 持有），应用可用性优先，失败细节留 main 日志。env 是 runtime holder
+    // 模式唯一判据（写/删各一处均在本块）：删是必须动作而非「不设」——bootstrap 可重入
+    // （activate / second-instance），上一轮 attach 成功的残留 env 必须摘除。
     try {
       await holder.attachIfNeeded()
       process.env[PI_HOLDER_SOCKET_ENV] = holder.socketPath
     } catch (error) {
+      delete process.env[PI_HOLDER_SOCKET_ENV]
       console.error(`[main] holder attach failed, continuing without holder: ${errorText(error)}`)
     }
   }

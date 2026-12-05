@@ -173,7 +173,7 @@ import { setHolderFatalHandler } from './infra/pi/holder-socket.js'
 import { findHolderInstance, holderMode, listHolderInstances } from './infra/pi/holder-process.js'
 // connection-datasync-ssot §6.1：实例标识 env 名（TAIJI_RUNTIME_ID，supervisor spawn 时
 // 与 token 同点注入；env 名 SSOT 在 shared，禁字面量）。
-import { RUNTIME_ID_ENV, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
+import { RUNTIME_ID_ENV } from '@taiji/shared'
 // u17（设计 §6.12）：spawn 清单读侧在 infra SSOT（读写同模块）；组合根注入给 services 层
 // （D6c port 纪律——reap/startup-background-init 不直接 import infra）。
 import { readSpawnMarkerList, sweepStaleSpawnMarkerTmpFiles } from './infra/pi/spawn-markers.js'
@@ -439,13 +439,13 @@ function cleanupLegacyWoolCatalog(): void {
 
 /** 信号 / 生命线接入（shutdown 闭包由 main 注入）：SIGINT/SIGTERM、holder 模式的 stdin
  *  EOF（父进程死亡的第二条确定性信号——main 持有 runtime stdin 写端，main 死 → EOF；
- *  只在 holder 模式启用——该 env 是「pi 由 holder 持有、runtime 必须靠 main 生命线存活」
- *  的显式声明；独立 runtime / plugin e2e 不设它，stdin 的 EOF 只是「文件读完」）、
- *  Electron 父进程 IPC disconnect。 */
+ *  只在 holder 模式启用——判定与 holderMode() 同源（holder socket env 在场 = main
+ *  显式声明「pi 由 holder 持有、runtime 必须靠 main 生命线存活」；独立 runtime /
+ *  plugin e2e 不设它，stdin 的 EOF 只是「文件读完」）、Electron 父进程 IPC disconnect。 */
 function wireShutdownSignalHandlers(shutdown: (signal: string, exitCode?: number) => Promise<void>): void {
   process.on('SIGINT', () => shutdown('SIGINT'))
   process.on('SIGTERM', () => shutdown('SIGTERM'))
-  if (process.env[PI_HOLDER_SOCKET_ENV] !== undefined) {
+  if (holderMode() === 'holder') {
     try {
       const stdinIsPipe = fs.fstatSync(0).isFIFO() || fs.fstatSync(0).isSocket()
       if (stdinIsPipe) {

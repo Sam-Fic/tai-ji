@@ -79,8 +79,10 @@ vi.mock('../infra/pi/pi-provider-store.js', async (importOriginal) => {
   return { ...actual, getDefaultModel: () => null }
 })
 
-// 本文件断言的是「直接 spawn」路径的出站 env；测试环境里 isPackaged() 恒 true
-// （test-guard 打包 pin），holderMode() 会走 holder 分支而不 spawn——显式置回 direct。
+// 本文件断言的是「直接 spawn」路径的出站 env；宿主链路可能泄漏 TAIJI_AGENT_PACKAGED=1
+// （打包 taiji 内跑测），钉回非打包态让 pi 可执行解析走 dev 分支。holderMode 与打包态
+// 已解耦（唯一判据 = holder socket env 在场），spawn 路由由 beforeEach 清空
+// TAIJI_PI_HOLDER_SOCKET 单独钉 direct。
 vi.mock('../utils/runtime-env.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/runtime-env.js')>()
   return { ...actual, isPackaged: () => false }
