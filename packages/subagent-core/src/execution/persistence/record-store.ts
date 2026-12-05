@@ -568,7 +568,8 @@ export class RecordStore {
   }
 
   /**
-   * 注入复活登记闭包（markResurrected 尾部的 pending:register 补发，见字段注释）。
+   * 注入复活登记闭包（markRoundStarted 轮始的 pending:register 补发，reviveEpoch
+   * 申报——发射缝选择依据见字段注释）。
    * 装配点 = SubagentService 构造器（与 setPendingUnregister 同点、同一宿主通道）。
    */
   setPendingReviveRegister(fn: ((record: ExecutionRecord) => void) | undefined): void {
