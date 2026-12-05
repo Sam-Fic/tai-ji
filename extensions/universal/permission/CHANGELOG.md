@@ -1,5 +1,11 @@
 # @zhushanwen/pi-permission
 
+## 1.6.16
+
+### Patch Changes
+
+- 68771ad47: Fix rule-editor rendering corruption with pi-tui >= 1.6.0: `Container.render()` now returns a shared cached array, and the focus-indicator injection mutated it in place, polluting subsequent renders — the render lines are copied before mutation.
+
 ## 1.6.15
 
 ### Patch Changes

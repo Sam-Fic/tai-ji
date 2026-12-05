@@ -1,5 +1,11 @@
 # @zhushanwen/pi-delivery-port
 
+## 0.4.7
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.4.6
 
 ### Patch Changes

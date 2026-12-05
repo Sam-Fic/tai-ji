@@ -12,7 +12,8 @@
     "runtime": [
       "packages/runtime/src/infra/remote-access.ts",
       "packages/runtime/src/transport/connection-manager.ts",
-      "packages/runtime/src/utils/connection-hints.ts"
+      "packages/runtime/src/utils/connection-hints.ts",
+      "packages/runtime/src/infra/remote-access-wiring.ts"
     ],
     "electron": [
       "apps/electron/main/remote-access/**",

@@ -42,7 +42,10 @@ interface DatabaseLike { // oe-exempt:20261201:framework:账本契约类型（�
 /** 动态加载 node:sqlite（Node 24 内置；不可用时返回 null 而非崩）。 */
 async function openDatabase(path: string): Promise<DatabaseLike | null> {
   try {
-    const mod = (await import('node:sqlite')) as unknown as {
+    // 字面量 specifier 会被 esbuild CJS 输出剥成裸名 import("sqlite")（Node 动态
+    // import 裸名不走内置 fallback）——变量间接规避，同 zcode-subagent-cli reader.ts
+    const sqliteModuleId = 'node:sqlite'
+    const mod = (await import(sqliteModuleId)) as unknown as {
       DatabaseSync?: new (p: string, opts?: { readOnly?: boolean }) => DatabaseLike
     }
     if (!mod.DatabaseSync) return null

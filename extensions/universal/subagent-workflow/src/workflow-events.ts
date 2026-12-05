@@ -856,7 +856,7 @@ export function setupWorkflowDomain(
   //  workflow-script tool 走 state.registry 直供不经 lazyDeps）
   //
   //  属性访问触发 deps 检查 + makeDeps 求值（每属性独立，createLazy 原语转发；
-  //  检查失败 throw——pi tool 框架转译为 tool 错误结果，session-lifecycle.test.ts
+  //  检查失败 throw——pi tool 框架转译为 tool 错误结果，session-lifecycle-merged.test.ts
   //  锁定消息子串）。
   // ════════════════════════════════════════════════════════════
   const resolveDeps = (): LauncherDeps => resolveDepsFor(lsRef.lastSessionId);

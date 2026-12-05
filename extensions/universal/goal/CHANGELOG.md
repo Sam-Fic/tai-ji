@@ -1,5 +1,11 @@
 # @zhushanwen/pi-goal
 
+## 0.17.4
+
+### Patch Changes
+
+- 68771ad47: Comment-only maintenance: update internal test carrier references. No runtime behavior change.
+
 ## 0.17.3
 
 ### Patch Changes

@@ -33,10 +33,9 @@ import { taijiTestConfig, guardProjectSetup } from '../../test-guard/factory.ts'
 
 /** slow-sqlite 串行尾组登记表：真实 sqlite I/O 慢文件（门控 + 串行隔离，见文件头）。 */
 const SLOW_SQLITE_TESTS = [
-  // 四级恢复阶梯（WAL 留证 / 平台矩阵 / L3 快照拷贝）——sqlite 损坏与 WAL 恢复语义，
-  // mock 不可替代（整治清单判 a 类）
-  'src/__tests__/recovery.test.ts',
-  // 错误注入 + 真库容错（parseRowData 契约 / candidatesByteSize / 假驱动错误收尾）
+  // 错误注入 + 真库容错 + 四级恢复阶梯（parseRowData 契约 / candidatesByteSize /
+  // 假驱动错误收尾 / WAL 留证 / 平台矩阵 / L3 快照拷贝）——sqlite 错误契约与损坏 /
+  // WAL 恢复语义，mock 不可替代（整治清单判 a 类）
   'src/__tests__/error-contract.test.ts',
 ] as const
 

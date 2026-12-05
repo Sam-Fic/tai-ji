@@ -16,6 +16,18 @@
  *     （mtime ≥ staged 文件 mtime，即改完真跑过）的包；junit 缺失或陈旧的包黄字
  *     跳过不拦（防陈旧数据误拦与「未跑测试不许提交」的过度强制）；无测试文件
  *     staged 时静默通过
+ *
+ * --budgets 模式（与默认慢用例模式互斥）：测试耗时预算事后对账（SSOT =
+ * scripts/test-budgets.json，预算数字只由用户裁决修改）。用法：
+ *   node scripts/check-slow-tests.mjs --budgets scripts/test-budgets.json
+ *     [--tier plain|coverage] [--json]
+ *     [--junit <pkg>/test-results/vitest-junit.xml]...      包总耗时判定（testsuite time 求和）
+ *     [--gate <name> [--wall-seconds <n>]]...               gate 墙钟固定值判定
+ *     [--ran-package <pkg>]...                              披露所跑包（影响 gate 判定资格披露）
+ *   判定（登记条目 key 精确匹配包相对路径 / gate 名）：包 suites 总和 ≤ budgetMinutes*60；
+ *   未登记 = 不判定逐项披露（exit 0）；全部无可判定项 = verdict skip；任一超 = fail（exit 1）；
+ *   登记文件缺失/结构非法 = exit 2。--json 输出单一 JSON 对象（verdict/reason/packages/
+ *   gates/lines），供 workflow 门禁结构化消费；缺省人读文本。
  */
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { relative, join, resolve, dirname } from 'node:path'
@@ -36,6 +48,154 @@ if (!Number.isFinite(MAX_MS) || MAX_MS <= 0) {
   process.exit(2)
 }
 const IF_FRESH = args.includes('--if-fresh')
+
+// ── --budgets 模式参数 ──
+const budgetsIdx = args.indexOf('--budgets')
+const BUDGETS_REGISTRY = budgetsIdx >= 0 ? args[budgetsIdx + 1] : null
+const JSON_OUT = args.includes('--json')
+const tierIdx = args.indexOf('--tier')
+const TIER = tierIdx >= 0 ? args[tierIdx + 1] : 'plain'
+const budgetJunitPaths = []
+for (let i = 0; i < args.length; i++) if (args[i] === '--junit') budgetJunitPaths.push(args[i + 1])
+const budgetGateInputs = []
+for (let i = 0; i < args.length; i++) {
+  if (args[i] !== '--gate') continue
+  const gate = args[i + 1]
+  let wallSeconds = null
+  if (args[i + 2] === '--wall-seconds') { wallSeconds = Number(args[i + 3]); i += 3 }
+  budgetGateInputs.push({ gate, wallSeconds })
+}
+const ranPackages = []
+for (let i = 0; i < args.length; i++) if (args[i] === '--ran-package') ranPackages.push(args[i + 1])
+
+/** 登记表加载与结构校验（非法 = exit 2，不自动重试）。 */
+function loadBudgetRegistry() {
+  let raw
+  try {
+    raw = readFileSync(resolve(ROOT, BUDGETS_REGISTRY), 'utf8')
+  } catch {
+    console.error(`[check-slow-tests] 登记文件不可读：${BUDGETS_REGISTRY}`)
+    process.exit(2)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (e) {
+    console.error(`[check-slow-tests] 登记文件非法 JSON：${BUDGETS_REGISTRY}（${e.message}）`)
+    process.exit(2)
+  }
+  const entries = parsed?._meta?.entries
+  if (!Array.isArray(entries)) {
+    console.error(`[check-slow-tests] 登记文件结构非法：${BUDGETS_REGISTRY}（_meta.entries 需为数组）`)
+    process.exit(2)
+  }
+  for (const e of entries) {
+    if (typeof e?.key !== 'string' || e.key === '' || !Number.isFinite(e?.budgetMinutes) || e.budgetMinutes <= 0) {
+      console.error(`[check-slow-tests] 登记文件结构非法：条目需含非空 key 与正数 budgetMinutes（${JSON.stringify(e)}）`)
+      process.exit(2)
+    }
+  }
+  return entries
+}
+
+/** 单份 junit 的包键 + testsuite 时间总和（<testsuites> 根不计，只加每文件 <testsuite>）。 */
+export function junitSuiteSeconds(junitPath) {
+  const pkgKey = relative(ROOT, dirname(dirname(junitPath)))
+  const xml = readFileSync(junitPath, 'utf8')
+  let seconds = 0
+  const suites = []
+  const cases = []
+  for (const m of xml.matchAll(/<testsuite\s[^>]*name="([^"]*)"[^>]*time="([0-9.]+)"/g)) {
+    const secs = Number(m[2])
+    seconds += secs
+    suites.push({ name: m[1], seconds: secs })
+  }
+  for (const m of xml.matchAll(/<testcase\s+classname="([^"]*)"\s+name="([^"]*)"\s+time="([0-9.]+)"/g)) {
+    cases.push({ classname: m[1], name: m[2], seconds: Number(m[3]) })
+  }
+  suites.sort((a, b) => b.seconds - a.seconds)
+  cases.sort((a, b) => b.seconds - a.seconds)
+  return { pkgKey, seconds, suites, cases }
+}
+
+/** 单份 junit 的包总耗时判定（junit 缺失 / 包未登记 = 披露不判定）。 */
+function judgePackageJunit(entries, p, lines, packageResults) {
+  const junit = resolve(ROOT, p)
+  if (!existsSync(junit)) {
+    lines.push(`junit 缺失（不判定）：${p}`)
+    return
+  }
+  const { pkgKey, seconds, suites, cases } = junitSuiteSeconds(junit)
+  const entry = entries.find((e) => e.key === pkgKey)
+  if (!entry) {
+    lines.push(`包 ${pkgKey}：未登记预算（不判定，披露）——suiteSeconds=${seconds.toFixed(3)}s`)
+    packageResults.push({ key: pkgKey, status: 'unregistered', seconds: Number(seconds.toFixed(3)) })
+    return
+  }
+  const status = seconds <= entry.budgetMinutes * 60 ? 'pass' : 'fail'
+  lines.push(`包 ${pkgKey}：${status}——suiteSeconds=${seconds.toFixed(3)}s / budget=${entry.budgetMinutes}min`)
+  packageResults.push({
+    key: pkgKey,
+    status,
+    seconds: Number(seconds.toFixed(3)),
+    budget: entry.budgetMinutes * 60,
+    ...(status === 'fail'
+      ? { top: { suites: suites.slice(0, 3), cases: cases.slice(0, 5) } }
+      : {}),
+  })
+}
+
+/** 单道 gate 的墙钟固定值判定（gate 未登记 / 缺 --wall-seconds 证据 = 披露不判定）。 */
+function judgeGateInput(entries, g, lines, gateResults) {
+  const entry = entries.find((e) => e.key === g.gate)
+  if (!entry) {
+    lines.push(`gate ${g.gate}：未登记固定预算（不判定，披露）${g.wallSeconds !== null ? `——wallSeconds=${g.wallSeconds}s` : '（无 timing 证据）'}`)
+    gateResults.push({ gate: g.gate, status: 'unregistered', wallSeconds: g.wallSeconds })
+    return
+  }
+  if (g.wallSeconds === null || !Number.isFinite(g.wallSeconds)) {
+    lines.push(`gate ${g.gate}：缺 --wall-seconds 证据（不判定，披露）`)
+    gateResults.push({ gate: g.gate, status: 'no-evidence', budget: entry.budgetMinutes * 60 })
+    return
+  }
+  const budget = entry.budgetMinutes * 60
+  const status = g.wallSeconds <= budget ? 'pass' : 'fail'
+  lines.push(`gate ${g.gate}：${status}——wallSeconds=${g.wallSeconds}s / budget=${entry.budgetMinutes}min`)
+  gateResults.push({ gate: g.gate, status, wallSeconds: g.wallSeconds, budget })
+}
+
+/** --budgets 对账主流程（判定口径见文件头）。 */
+function budgetsMain() {
+  const entries = loadBudgetRegistry()
+  const lines = [`tier=${TIER}`, `registry=${BUDGETS_REGISTRY}`]
+  const packageResults = []
+  const gateResults = []
+
+  for (const p of budgetJunitPaths) judgePackageJunit(entries, p, lines, packageResults)
+  for (const g of budgetGateInputs) judgeGateInput(entries, g, lines, gateResults)
+
+  const judged = [...packageResults, ...gateResults].filter((r) => r.status === 'pass' || r.status === 'fail')
+  let verdict
+  let reason
+  if (judged.some((r) => r.status === 'fail')) {
+    verdict = 'fail'
+    reason = '存在超预算项（详见 packages/gates 的 fail 条目与 lines）；正面修法见 pr-cr-fix SKILL 耗时预算门禁节，禁止抬高预算数字（改预算须用户裁决）'
+  } else if (judged.length === 0) {
+    verdict = 'skip'
+    reason = `登记表无适用于本次对账的条目（tier=${TIER}，包 ${budgetJunitPaths.length} 个 / gate ${budgetGateInputs.length} 道全部未登记或缺证据）——不阻塞，接线随门禁改造补登记`
+  } else {
+    verdict = 'pass'
+    reason = `全部判定项在预算内（${judged.length} 项）`
+  }
+
+  if (JSON_OUT) {
+    console.log(JSON.stringify({ verdict, reason, packages: packageResults, gates: gateResults, lines }))
+  } else {
+    for (const l of lines) console.log(`[check-slow-tests] ${l}`)
+    console.log(`[check-slow-tests] ${verdict.toUpperCase()}：${reason}`)
+  }
+  process.exit(verdict === 'fail' ? 1 : 0)
+}
 
 /** staged 测试文件 → junit 落点所属包；扩展包与 Electron 主进程不是一级目录。 */
 export function packageForTestFile(file) {
@@ -112,6 +272,7 @@ function freshJunitFilter(junitFiles) {
 }
 
 function main() {
+  if (BUDGETS_REGISTRY !== null) budgetsMain()
   let junitFiles = findJunitFiles(ROOT, [])
   if (IF_FRESH) {
     const filter = freshJunitFilter(junitFiles)

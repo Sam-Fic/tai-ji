@@ -1,18 +1,10 @@
-// coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
-import { RuntimeServer, type RuntimeServerOptions } from './transport/server.js'
-// desktop-remote-connect A22：启动日志连接串候选（纯拼接工具，networkInterfaces 快照由
-// 组合根注入——utils 叶子层零网络探测）。
-import { formatConnectionHints } from './utils/connection-hints.js'
-import { hostname, networkInterfaces, platform, release } from 'node:os'
+// coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts / infra/remote-access-wiring.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
+import { RuntimeServer } from './transport/server.js'
+import { hostname, platform, release } from 'node:os'
+// remote-access 装配决策 helper（U0.1 三字段 / A22 连接串兜底输出；决策逻辑本体在
+// infra/remote-access-wiring.ts 可测模块——组合根只调用于装配点）。
+import { buildRemoteAccessListenOptions, printRemoteConnectionHints } from './infra/remote-access-wiring.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
-// remote-access U0.1（D2/D9）：remote token 热读函数——仅 --remote-access 开态装配为
-// ConnectionManager 的 remoteTokenProvider（每次 auth 握手调用）；关态不装配零 IO。
-// 层位：文件 IO 居 infra（runtime-layering.md §2 transport 层不碰 node:fs）。
-import { readRemoteAccessToken } from './infra/remote-access.js'
-// remote-access D3/E5（S3 拆分）：移动壳静态托管——开态判定（remoteAccess 判据 → dist
-// 探测 → handler 构造）收敛在组合根（见 main() Transport layer 装配段），实现与穿越
-// 防护（E4）在 infra/mobile-static.ts。
-import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobile-static.js'
 import { SessionService } from './services/session/session-service.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
@@ -40,10 +32,8 @@ import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from
 import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
 // 词形映射、respond 回执与死亡收尾序列助手自 session-manager-handler 模块复用（各自单点）。
-import { createClaimLedger, type ClaimLedger, type DeathCause } from './services/session/notify-claims.js'
-// notify-once D2 受理回执（settleDeliveryReceipt 助手参数类型；DeliveryMessage 形状 SSOT
-// = 投递内核，组合根只透传 meta.notifyId / meta.parentSid）。
-import type { DeliveryMessage } from '@zhushanwen/session-delivery'
+// D2 受理回执分派 = settleDeliveryReceipt（同模块导出的可测裁决体，组合根只透传）。
+import { createClaimLedger, settleDeliveryReceipt, type DeathCause } from './services/session/notify-claims.js'
 import {
   collectStderrTail,
   deliverRespondTargets,
@@ -378,70 +368,6 @@ async function initControlServerOrExit(projectRoot: string, messageBus: MessageB
   }
 }
 
-/**
- * remote-access U0.1 装配（D1/D2/D3/D9）——RuntimeServer 监听选项的远程访问三字段：
- * - host：开态绑 0.0.0.0（LAN 可达，桌面 localhost 天然被覆盖）；关态 undefined =
- *   ConnectionManager 默认 127.0.0.1（与现状逐字节一致）。
- * - remoteTokenProvider：仅开态装配——每次 auth 握手热读 remote-access.json（轮换
- *   文件即生效）；关态不装配，ConnectionManager 不持有读取通道（零文件 IO，且不读
- *   任何 env——D9 ambient 免疫，本设计新增 env 键 = 0）。
- * - mobileStaticHandler（S3 挂载裁决上移组合根）：remoteAccess 开态才探测 dist
- *   （E5 时序等价：启动期一次 statSync，同为 index 装配期）、探测通过才构造 handler
- *   注入；关态 resolveMobileStaticRoot 首行短路（零探测副作用零日志）——mobileDist
- *   单独出现（手工只传 --mobile-dist 不开 flag）不构成开态。静态实现/穿越防护（E4）
- *   在 mobile-static.ts，ConnectionManager 只按「是否注入 handler」分派。
- */
-function buildRemoteAccessListenOptions(remoteAccess: boolean, mobileDist: string | undefined): RuntimeServerOptions {
-  const mobileStaticRoot = resolveMobileStaticRoot({ remoteAccess, mobileDist })
-  return {
-    host: remoteAccess ? '0.0.0.0' : undefined,
-    remoteTokenProvider: remoteAccess ? readRemoteAccessToken : undefined,
-    mobileStaticHandler: mobileStaticRoot !== null ? createMobileStaticHandler(mobileStaticRoot) : undefined,
-  }
-}
-
-/**
- * notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
- * delivered → markInjected（受领入账）；rejected → 投递失败路径 disarmDeliveryFailed。
- * meta 缺 notifyId/parentSid（非通知消息）零动作。
- */
-function settleDeliveryReceipt(claimLedger: ClaimLedger, msg: DeliveryMessage, outcome: 'delivered' | 'rejected'): void {
-  const meta = msg.meta
-  const notifyId = typeof meta?.notifyId === 'string' ? meta.notifyId : undefined
-  const parentSid = typeof meta?.parentSid === 'string' ? meta.parentSid : undefined
-  if (notifyId === undefined || parentSid === undefined) return
-  if (outcome === 'delivered') {
-    claimLedger.markInjected(parentSid, notifyId)
-  } else {
-    claimLedger.disarmDeliveryFailed(parentSid, notifyId)
-  }
-}
-
-/**
- * desktop-remote-connect A22（裁决 2026-12-02）：服务端「复制连接串」入口归 M2，M1 兜底 =
- * 启动时 stdout 输出可直连的连接串——headless / SSH 无图形界面时用户从终端复制即连。
- * token 读取失败时 readRemoteAccessToken 自身已响亮告警（fail-closed），此处无提示可打；
- * 每网卡 IPv4 一条，无常规网卡回退 hostname 一条（formatConnectionHints 契约）。
- */
-function printRemoteConnectionHints(port: number): void {
-  const hintToken = readRemoteAccessToken()
-  if (hintToken === null) return
-  for (const hint of formatConnectionHints(port, hintToken, networkInterfaces())) {
-    // 凭据不进持久化日志（业界惯例：Jenkins 初始密码 / Grafana / Postgres）：console.*
-    // 被 initLogger patchConsole tee 进 <dataDir>/logs/runtime-*.log（0644 + 随诊断包外带），
-    // 连接串内嵌 token 明文不能走该通道——process.stdout.write 直写绕过 tee（patchConsole
-    // 只拦 console.*）。stdout 一次性输出：headless 终端直出可复制，错过重启可见。
-    // 流写护栏：半关闭/destroyed 的 stdout 上 write 同步抛 EPIPE，启动横幅是 best-effort
-    // 提示，失败静默跳过（绝不让提示行打穿启动路径）。
-    try {
-      process.stdout.write(`[remote-access] 连接串 ${hint}\n`)
-    } catch {
-      // stdout 不可写（管道对端已关）：放弃本条提示，连接串随下次启动重现。
-      // warn 不含 token，tee 进日志无害
-      console.warn('[remote-access] 连接串提示输出失败（stdout 不可写）')
-    }
-  }
-}
 
 async function main(): Promise<void> {
   const { port, projectRoot, builtinPluginsDir, remoteAccess, mobileDist } = parseArgs()

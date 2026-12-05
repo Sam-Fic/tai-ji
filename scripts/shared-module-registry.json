@@ -190,6 +190,10 @@
       "purpose": "远程访问配置契约 SSOT：remote-access.json 的文件名与内容形态，main（写入侧：生成/轮换 token、开关状态落盘）与 runtime（读取侧：每次 WS auth 握手热读 remote token 入鉴权集合）两端共用，禁止复制定义。"
     },
     {
+      "file": "remote-link.ts",
+      "purpose": "桌面端远程互连契约 SSOT（desktop-remote-connect 设计 M1 共享契约骨架）：帧类型/协议版本常量/连接串编解码纯函数——Electron main RuntimeLink（唯一连接持有方）、runtime（受控重启帧）、renderer（整包 import 无 node 依赖）三条流共同 import 本模块，禁止本地重抄形状（形状分叉 = main 产出 renderer 读缺字段 / 客户端发帧 server 不识别的静默断裂）。"
+    },
+    {
       "file": "retry-rules.ts",
       "purpose": "LLM 重试规则域（类型 + 校验 + 判定管线纯函数 SSOT，subagent-observability §3.3.12）。"
     },

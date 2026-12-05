@@ -41,7 +41,8 @@ const BLIND_WAIT_EXEMPT = {
   'packages/subagent-core/src/orchestration/__tests__/script-lint.test.ts':
     'setTimeout 出现在被静态分析的 fixture 源码字符串中（测试输入，非执行代码）',
   // CDP 轮询循环间隔，且用例被 it.skipIf(TAIJI_E2E_HOST_PROJECTION_CDP) 门控默认跳过
-  'extensions/universal/subagent-workflow/src/__tests__/scenario-25-host-projection.test.ts':
+  // （scenario-25-host-projection.test.ts 已并入 scenario-probes.test.ts，键随迁）
+  'extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts':
     'CDP 条件轮询间隔 + 用例经 it.skipIf 门控',
   // waitFor helper：每轮先查条件再 sleep，超时预算 + flake 归因注释——仓内条件轮询标准形态
   'apps/electron/main/test/updater.test.ts': 'waitFor helper 条件轮询间隔（updater-script-integration 并入产物后随迁，round5-g）',

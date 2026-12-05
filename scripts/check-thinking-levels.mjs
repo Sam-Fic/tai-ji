@@ -185,6 +185,24 @@ export function resolvePiAiRoot() {
   }
 }
 
+/**
+ * 读取权威源 dts 全文（入参 = pi-ai 包根）。1.8.0 起 dist/types.d.ts 退化为 re-export 壳
+ * （`export type {... ModelThinkingLevel ...} from "./providers/model-schema.ts"`），
+ * 定义本体搬进 providers/model-schema.d.ts——跟随 re-export 把该文件文本合并进提取源
+ * （类型别名可能跨文件引用）。main() 与 check-thinking-levels.test.mjs 权威源读取共用
+ * 本函数：形态变化时两处同步适配，不再各养一套读源逻辑。
+ */
+export function readPiAiDtsText(piAiRoot) {
+  const dtsPath = join(piAiRoot.root, 'dist', 'types.d.ts')
+  let dtsText = readFileSync(dtsPath, 'utf-8')
+  const reexport = dtsText.match(/from\s+["'](\.\/providers\/model-schema\.[jt]s)["']/)
+  if (reexport && !/export\s+type\s+ModelThinkingLevel\s*=/.test(dtsText)) {
+    const resolved = join(piAiRoot.root, 'dist', 'providers', 'model-schema.d.ts')
+    if (existsSync(resolved)) dtsText = `${dtsText}\n${readFileSync(resolved, 'utf-8')}`
+  }
+  return dtsText
+}
+
 // ── main()：CLI 直跑才执行（vitest import 纯函数导出时不触发扫描/exit，check-publish-surface 先例）──
 
 function main() {
@@ -203,15 +221,9 @@ function main() {
     )
     process.exit(1)
   }
-  // 1.8.0：dist/types.d.ts 退化为 re-export 壳（`export type {... ModelThinkingLevel ...}
-  // from "./providers/model-schema.ts"`），定义本体搬进 providers/model-schema.d.ts。
-  // 这里跟随 re-export 取到真实定义文件；两处文本一并参与提取（别名可能跨文件引用）。
-  let dtsText = readFileSync(dtsPath, 'utf-8')
-  const reexport = dtsText.match(/from\s+["'](\.\/providers\/model-schema\.[jt]s)["']/)
-  if (reexport && !/export\s+type\s+ModelThinkingLevel\s*=/.test(dtsText)) {
-    const resolved = join(piAiRoot.root, 'dist', 'providers', 'model-schema.d.ts')
-    if (existsSync(resolved)) dtsText = `${dtsText}\n${readFileSync(resolved, 'utf-8')}`
-  }
+  // 1.8.0：dist/types.d.ts 退化为 re-export 壳，定义本体搬进 providers/model-schema.d.ts
+  // （跟随逻辑见 readPiAiDtsText）。
+  const dtsText = readPiAiDtsText(piAiRoot)
   const piAiVersion = JSON.parse(readFileSync(join(piAiRoot.root, 'package.json'), 'utf-8')).version
 
   const extracted = extractModelThinkingLevel(dtsText)

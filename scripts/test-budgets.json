@@ -1,0 +1,14 @@
+{
+  "_meta": {
+    "purpose": "测试耗时预算登记 SSOT（pr-cr-fix SKILL「耗时预算门禁」）。数字只由用户裁决修改，任何 gate 失败都不构成改数字的理由。检查器接线随门禁改造（dev-merge / pr-cr-fix 集成轨）落地——本文件先承担唯一登记职责。",
+    "entries": [
+      {
+        "key": "full-suite-integration-wall",
+        "scope": "全量含池墙钟：pnpm test:integration + extensions 全量（TAIJI_TEST_INTEGRATION=1，本机顺序执行）",
+        "budgetMinutes": 5,
+        "ruledBy": "用户 2026-12-04（「预算数字先放5分钟」）",
+        "basis": "2026-12-04 本机（10 核 mac）实测区间 4m40s–8m。超 5 分钟的部分靠集成组合并分析（减少重复 dev 进程启动 / import）压回，登记日合并分析尚未实施——预算如实从紧登记，不按当前可达值放水"
+      }
+    ]
+  }
+}

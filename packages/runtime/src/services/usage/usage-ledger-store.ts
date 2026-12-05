@@ -382,17 +382,6 @@ export async function writeCursors(cursors: LedgerCursors, env?: NodeJS.ProcessE
 }
 
 /**
- * 每个 fk 的「当代世代内最大已入账行号」。
- *
- * **[MANDATORY 世代 scoping]**：先取 per-fk 当代 g（游标有效时以游标 g 为准，游标
- * 缺失/损坏时从记录键取 max g），再在**该 g 内**取 max lineNo。
- *
- * 为什么不能直接跨世代取 max lineNo：文件被原地重写后（B5），旧世代可能留有远大于
- * 当代行数的行号（例如旧世代 5000 行、当代 1200 行）。若用跨世代 max 当跳过阈值，
- * 当代 1201–1255 行全部会被判「已入账」而永久漏计——此后源文件与游标都不再变化，
- * 偏差永久留存且无任何信号。
- */
-/**
  * 各 fk 的当代世代（游标优先，游标缺失/损坏的 fk 从记录键反推 max）。
  *
  * 游标丢失（cursors.json 损坏/清空）但账本已有该文件更高世代记录时，重解必须
@@ -416,6 +405,17 @@ export function maxGenerationByFk(
   return maxGenByFk
 }
 
+/**
+ * 每个 fk 的「当代世代内最大已入账行号」。
+ *
+ * **[MANDATORY 世代 scoping]**：先取 per-fk 当代 g（游标有效时以游标 g 为准，游标
+ * 缺失/损坏时从记录键取 max g），再在**该 g 内**取 max lineNo。
+ *
+ * 为什么不能直接跨世代取 max lineNo：文件被原地重写后（B5），旧世代可能留有远大于
+ * 当代行数的行号（例如旧世代 5000 行、当代 1200 行）。若用跨世代 max 当跳过阈值，
+ * 当代 1201–1255 行全部会被判「已入账」而永久漏计——此后源文件与游标都不再变化，
+ * 偏差永久留存且无任何信号。
+ */
 export function maxLineNoByFk(
   records: readonly UsageLedgerRecord[],
   cursors: LedgerCursors = {}

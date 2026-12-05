@@ -10,7 +10,7 @@
  * - s-zcode：zcode 引擎库 turn_usage/tool_usage（只读 SQL，pi 会话文件里没有）
  */
 
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, stat, unlink } from 'node:fs/promises'
 import type { Dirent } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageLedgerRecord, UsageSource } from '@taiji/shared'
@@ -19,6 +19,7 @@ import {
   getSessionStoreDir,
   getSessionSubagentSessionsDir,
   getSubagentSessionsDir,
+  getUsageLedgerDir,
   isPiSessionId,
 } from '@taiji/shared/paths'
 import { extractSessionFile, type ExtractContext, type ExtractResult } from './usage-session-extractor.js'
@@ -395,8 +396,8 @@ async function processIngestUnit(unit: { path: string; kind: 'jsonl' }, env: Uni
   if (extract.events.length > 0 || extract.owners.length > 0) {
     // 分批 push：单文件事件数可上万，`push(...arr)` 会撞 JS 实参上限（RangeError，
     // G1-F10 实测 ≥123,776 条时统计页持续失败）
-    appendBatched(env.pending, extract.owners)
-    appendBatched(env.pending, extract.events)
+    appendAll(env.pending, extract.owners)
+    appendAll(env.pending, extract.events)
     env.counters.appended++
   }
   await writeUnitCursor(env, unit.path, fk, cursor, plan, fileStat, extract)
@@ -465,7 +466,10 @@ async function readTailHash(path: string, offset: number): Promise<string> {
     const stream = crs(path, { start, end: Math.max(start, offset - 1) })
     stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
     stream.on('error', () => resolve(''))
-    stream.on('end', () => resolve(tailHashAt(Buffer.concat(chunks).toString('utf8'), Buffer.concat(chunks).toString('utf8').length)))
+    stream.on('end', () => {
+      const content = Buffer.concat(chunks).toString('utf8')
+      resolve(tailHashAt(content, content.length))
+    })
   })
 }
 
@@ -570,7 +574,6 @@ async function runIngest(): Promise<IngestResult> {
   }
 }
 
-/** 清除统计（删账本 + 游标 + 重置内存态）。 */
 /**
  * 清除账本（与在途入账互斥）。
  *
@@ -582,9 +585,6 @@ async function runIngest(): Promise<IngestResult> {
 export async function clearLedger(): Promise<{ clearedAt: number }> {
   // 排到串行队尾：任何在途入账完成后才执行清除（G3-11）
   return enqueueSerial(async () => {
-    const { unlink } = await import('node:fs/promises')
-    const { getUsageLedgerDir } = await import('@taiji/shared/paths')
-    const { join } = await import('node:path')
     const dir = getUsageLedgerDir()
     for (const name of ['ledger.jsonl', 'cursors.json']) {
       try {
@@ -599,15 +599,10 @@ export async function clearLedger(): Promise<{ clearedAt: number }> {
 }
 
 /**
- * 分批插入（避免 `push(...arr)` 的实参上限 RangeError）。
- *
- * JS 引擎对单次调用的实参数有上限（约 10 万级），大文件一次 push 会抛
- * RangeError: Maximum call stack size exceeded——统计页会持续失败直到该文件被改。
+ * 追加全部元素（逐条 push，不用 `push(...items)` spread：单文件事件数可上万，一次
+ * 调用的实参数超过 JS 引擎上限会抛 RangeError——统计页持续失败直到该文件被改
+ *（G1-F10 实测 ≥123,776 条）。
  */
-function appendBatched<T>(target: T[], items: readonly T[]): void {
-  const CHUNK = 5000
-  for (let i = 0; i < items.length; i += CHUNK) {
-    const end = Math.min(i + CHUNK, items.length)
-    for (let j = i; j < end; j++) target.push(items[j] as T)
-  }
+function appendAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item)
 }

@@ -80,6 +80,26 @@ function withFsPoolExclude(userExclude: unknown): string[] | undefined {
 type ProjectTestFragment = { setupFiles?: string[] } & Record<string, unknown>
 
 /**
+ * fs-pool 门控排除的 project 级注入片段（展开进 project 的 `test` 字面量）。
+ *
+ * vitest projects 语义下 project 的 exclude **不**继承根级（与 setupFiles 不继承同源，
+ * inline project 只接收自己的 `test` 片段）——不经 guardProjectSetup 挂载的 project
+ * 必须在自身片段显式并入，否则门控关闭时真 fs 池文件照常收集（2026-12-04
+ * apps/electron main legacy/live 漏洞：33 个池内文件默认档真跑）。供**有意不挂
+ * fs-guard** 的 project 专用（豁免登记见 scripts/check-vitest-guard.mjs
+ * PROJECT_GUARD_EXEMPT）：只并入池排除，不挂 setupFiles；需要 fs-guard 切面的
+ * project 仍走 guardProjectSetup（其内部同用本注入，exclude 单一装载点）。
+ *
+ * ```ts
+ * projects: [{ test: { name: 'legacy', include: [...], ...fsPoolExclude() } }]
+ * ```
+ */
+export function fsPoolExclude(userExclude?: string[]): { exclude?: string[] } {
+  const exclude = withFsPoolExclude(userExclude)
+  return exclude ? { exclude } : {}
+}
+
+/**
  * project 级防线挂载助手。
  *
  * vitest projects 语义下 project 内 setupFiles **不**继承 root 级（实测 setup 0ms 不
@@ -96,11 +116,12 @@ type ProjectTestFragment = { setupFiles?: string[] } & Record<string, unknown>
  * project 须在该检查内登记豁免）。
  */
 export function guardProjectSetup<T extends ProjectTestFragment>(test: T): T & { setupFiles: string[]; exclude?: string[] } {
-  const exclude = withFsPoolExclude(test.exclude)
   return {
     ...test,
     setupFiles: [FS_GUARD_PATH, ENV_PURITY_PATH, ...(test.setupFiles ?? [])],
-    ...(exclude ? { exclude } : {}),
+    // test.exclude 经 Record<string, unknown> 交叉解析为 unknown——resources/plugins
+    // 的 tsc（strict 全开，CI TypeCheck-builtin-plugins 步）拦直传；Array.isArray 收窄
+    ...fsPoolExclude(Array.isArray(test.exclude) ? test.exclude : undefined),
   }
 }
 

@@ -413,7 +413,7 @@ export async function runSessionReaderProbe(
 // （TAIJI_TEST_INTEGRATION）。kit 本体保持 tsx 形态不动（门控开启时真跑，对拍语义
 // 不变）——门控落在消费用例上（it.skipIf，本文件无 skipIf 载体）。消费点清单
 //（新增消费须同步挂门控）：
-// - scenario-06-record-rebuild-fidelity.test.ts：overview-interrupted /
-//   overview-corrupt-tolerant
-// - scenario-25-host-projection.test.ts：overview-interrupted / overview-resumed /
-//   family-files
+// - scenario-probes.test.ts 场景 6 来源节（原 scenario-06-record-rebuild-fidelity.test.ts）：
+//   overview-interrupted / overview-corrupt-tolerant
+// - scenario-probes.test.ts 场景 25 来源节（原 scenario-25-host-projection.test.ts）：
+//   overview-interrupted / overview-resumed / family-files

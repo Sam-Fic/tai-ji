@@ -115,12 +115,6 @@ function zeroMetrics(): MetricsLike {
 }
 
 /**
- * 累加一条事件的标量。
- *
- * `calls` 只对 assistant 事件（m 型）加 1：契约里 calls = 模型调用次数，与 messages
- * （计入事件条数，含工具事件）不是同一维度（G3-05 实测用户看到 3 次调用而实际 1 次）。
- */
-/**
  * 饱和加法：结果一旦溢出非有限值即钳到上限。
  *
  * 为什么必须做：单条 1e308 是合法有限数（入账侧放行），两条相加即 Infinity；
@@ -133,6 +127,12 @@ function saturatingAdd(current: number, delta: number): number {
   return Number.MAX_SAFE_INTEGER
 }
 
+/**
+ * 累加一条事件的标量。
+ *
+ * `calls` 只对 assistant 事件（m 型）加 1：契约里 calls = 模型调用次数，与 messages
+ * （计入事件条数，含工具事件）不是同一维度（G3-05 实测用户看到 3 次调用而实际 1 次）。
+ */
 function addMetrics(target: MetricsLike, token: UsageTokenBreakdown, costUSD: number, isAssistantCall: boolean): void {
   if (isAssistantCall) target.calls += 1
   target.messages += 1

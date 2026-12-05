@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-reader
 
+## 0.15.4
+
+### Patch Changes
+
+- 68771ad47: Align session_read tool parameter types with the pi-schema contract (schema-derived Static instead of a hand-written interface; runtime narrowing unchanged).
+
 ## 0.15.3
 
 ### Patch Changes

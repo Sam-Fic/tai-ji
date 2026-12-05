@@ -1,0 +1,66 @@
+/**
+ * remote-access 装配决策 helper（desktop-remote-connect M1/A22 / notify-once 邻接装配面）。
+ *
+ * 从组合根 index.ts 抽出的可测决策逻辑：index.ts 是 import 即执行 main() 的组合根
+ *（coverage-file-gate-exempt 的豁免前提 = 决策逻辑在可直测模块、本文件只剩构造注入与
+ * 回调接线），决策 helper 留在组合根内违反该前提且默认档不可测——按
+ * utils/connection-hints 同款「组合根决策逻辑下沉可测模块」形态迁出，行为零变化。
+ * 层位：infra（协作者 remote-access / mobile-static 同层；transport 仅 type-only
+ * 依赖方向豁免；services 层不可达——services→infra value import 被分层检查拦截）。
+ *
+ * 本模块零进程副作用 import（不执行 main）：测试可安全 import。
+ */
+import { networkInterfaces } from 'node:os'
+
+import type { RuntimeServerOptions } from '../transport/server.js'
+import { readRemoteAccessToken } from '../infra/remote-access.js'
+import { createMobileStaticHandler, resolveMobileStaticRoot } from '../infra/mobile-static.js'
+import { formatConnectionHints } from '../utils/connection-hints.js'
+
+/**
+ * remote-access U0.1 装配（D1/D2/D3/D9）——RuntimeServer 监听选项的远程访问三字段：
+ * - host：开态绑 0.0.0.0（LAN 可达，桌面 localhost 天然被覆盖）；关态 undefined =
+ *   ConnectionManager 默认 127.0.0.1（与现状逐字节一致）。
+ * - remoteTokenProvider：仅开态装配——每次 auth 握手热读 remote-access.json（轮换
+ *   文件即生效）；关态不装配，ConnectionManager 不持有读取通道（零文件 IO，且不读
+ *   任何 env——D9 ambient 免疫，本设计新增 env 键 = 0）。
+ * - mobileStaticHandler（S3 挂载裁决上移组合根）：remoteAccess 开态才探测 dist
+ *   （E5 时序等价：启动期一次 statSync，同为 index 装配期）、探测通过才构造 handler
+ *   注入；关态 resolveMobileStaticRoot 首行短路（零探测副作用零日志）——mobileDist
+ *   单独出现（手工只传 --mobile-dist 不开 flag）不构成开态。静态实现/穿越防护（E4）
+ *   在 mobile-static.ts，ConnectionManager 只按「是否注入 handler」分派。
+ */
+export function buildRemoteAccessListenOptions(remoteAccess: boolean, mobileDist: string | undefined): RuntimeServerOptions {
+  const mobileStaticRoot = resolveMobileStaticRoot({ remoteAccess, mobileDist })
+  return {
+    host: remoteAccess ? '0.0.0.0' : undefined,
+    remoteTokenProvider: remoteAccess ? readRemoteAccessToken : undefined,
+    mobileStaticHandler: mobileStaticRoot !== null ? createMobileStaticHandler(mobileStaticRoot) : undefined,
+  }
+}
+
+/**
+ * desktop-remote-connect A22（裁决 2026-12-02）：服务端「复制连接串」入口归 M2，M1 兜底 =
+ * 启动时 stdout 输出可直连的连接串——headless / SSH 无图形界面时用户从终端复制即连。
+ * token 读取失败时 readRemoteAccessToken 自身已响亮告警（fail-closed），此处无提示可打；
+ * 每网卡 IPv4 一条，无常规网卡回退 hostname 一条（formatConnectionHints 契约）。
+ */
+export function printRemoteConnectionHints(port: number): void {
+  const hintToken = readRemoteAccessToken()
+  if (hintToken === null) return
+  for (const hint of formatConnectionHints(port, hintToken, networkInterfaces())) {
+    // 凭据不进持久化日志（业界惯例：Jenkins 初始密码 / Grafana / Postgres）：console.*
+    // 被 initLogger patchConsole tee 进 <dataDir>/logs/runtime-*.log（0644 + 随诊断包外带），
+    // 连接串内嵌 token 明文不能走该通道——process.stdout.write 直写绕过 tee（patchConsole
+    // 只拦 console.*）。stdout 一次性输出：headless 终端直出可复制，错过重启可见。
+    // 流写护栏：半关闭/destroyed 的 stdout 上 write 同步抛 EPIPE，启动横幅是 best-effort
+    // 提示，失败静默跳过（绝不让提示行打穿启动路径）。
+    try {
+      process.stdout.write(`[remote-access] 连接串 ${hint}\n`)
+    } catch {
+      // stdout 不可写（管道对端已关）：放弃本条提示，连接串随下次启动重现。
+      // warn 不含 token，tee 进日志无害
+      console.warn('[remote-access] 连接串提示输出失败（stdout 不可写）')
+    }
+  }
+}

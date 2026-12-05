@@ -463,7 +463,7 @@ rl.on("line", (line) => {
     const sessionDir = join(rootDir, "sessions");
     fs.mkdirSync(sessionDir, { recursive: true });
     // 文件名取 pi npm 入口词形 cli.js：getPiInvocation 分支 1 资格 = pi 入口白名单
-    // （basename 精确匹配；staged 引擎入口不得复现的防回归用例见 pi-invocation.test.ts）
+    // （basename 精确匹配；staged 引擎入口不得复现的防回归用例见 spawn-runner.test.ts getPiInvocation describe）
     const scriptPath = join(rootDir, "cli.js");
     fs.writeFileSync(scriptPath, FAKE_PI_SCRIPT);
     process.env.FAKE_PI_MODE = mode;
