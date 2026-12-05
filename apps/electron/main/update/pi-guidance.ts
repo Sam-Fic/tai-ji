@@ -1,4 +1,6 @@
-/** 首启 pi 引导标记与主进程编排；失败只记原因，等待用户动作。 */
+/** 首启 pi 引导标记与主进程编排；失败只记原因，等待用户动作。
+ *  版本锚点只认 @taiji/shared 的 PI_VERSION 常量：宿主 shell 的同名 ambient env 一律不读——
+ *  env 劈叉会让引导按 env 版本查 runtime-cache 而 runtime 按常量版本找 pi，装机缺失被引导条隐藏。 */
 import { accessSync, constants, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PI_VERSION, piBinaryName } from '@taiji/shared'
@@ -20,7 +22,7 @@ export function emitPiGuidance(guidance: PiGuidance | null): void {
 }
 function markerPath(dataDir?: string): string { return join(dataDir ?? process.env.TAIJI_AGENT_DATA_DIR ?? '', PI_GUIDANCE_MARKER) }
 export function readPiGuidance(dataDir?: string): PiGuidance | null {
-  if (dataDir && hasInstalledPi(dataDir, process.env.PI_VERSION ?? PI_VERSION)) return null
+  if (dataDir && hasInstalledPi(dataDir, PI_VERSION)) return null
   const path = markerPath(dataDir)
   if (!path) return null
   const text = readRegularFileText(path, { label: 'pi-setup-pending' })
@@ -40,7 +42,7 @@ export function markPiSetupPending(reason: string, dataDir?: string): void {
   // 固定名 tmp（会读到对方半截内容）；崩溃残留由后续写在 rename 前后自行清理。
   const tmp = `${path}.${process.pid}.tmp`
   try {
-    writeFileSync(tmp, JSON.stringify({ state: 'pending', reason, version: process.env.PI_VERSION ?? PI_VERSION }), { mode: 0o600 })
+    writeFileSync(tmp, JSON.stringify({ state: 'pending', reason, version: PI_VERSION }), { mode: 0o600 })
     renameSync(tmp, path)
   } catch (error) {
     // 本次失败（含崩溃前残留的旧 tmp）不把半份内容留在目录里：清理后再上抛。
@@ -91,7 +93,7 @@ function validateExecutable(path: string): void {
 
 /** 首启只消费随包 payload；不访问网络，失败由用户显式重试。 */
 export function hydratePiFromInstaller(dataDir: string, resourcesPath: string): PiInstallerHydrationResult {
-  const version = process.env.PI_VERSION ?? PI_VERSION
+  const version = PI_VERSION
   try {
     const target = getPiRuntimeCacheDir(dataDir, version)
     if (hasInstalledPi(dataDir, version)) {
