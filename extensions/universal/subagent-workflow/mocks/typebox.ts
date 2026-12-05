@@ -1,11 +1,9 @@
 /**
- * Mock for typebox (typebox)
- *
- * 契约层（packages/extension-protocol/src/contracts）经包聚合导出后，任何 import
- * @zhushanwen/extension-protocol 的扩展都会加载它，因此本 mock 必须覆盖契约用到的
- * 全部 Type 构造器（Literal / Union / Null / Boolean / Array / Optional / Object /
- * String / Number）。缺一个就在加载期 TypeError——真实校验仍由 Pi 运行时提供，
- * 这里只保证 schema 形状可序列化。
+ * 失真对照样本（非测试桩，不参与运行）：本包 vitest alias 已指向真实 typebox
+ * （node_modules），本文件不再是 alias 目标，也不被本包任何代码加载；唯一消费者
+ * 是 structured-output 包的 cross-package-contract.test.ts——经相对路径直读本文件，
+ * 以「丢约束 mock 形态」（Object 不生成 required、String 丢 options）作失真对照，
+ * 防各包 alias 回落到弱 mock 后构造与校验不同源的假绿重新出现。勿改回 alias 目标。
  */
 export const Type = {
 	Object: (properties: Record<string, unknown>, options?: Record<string, unknown>) =>
