@@ -8,7 +8,9 @@
 // 探针锚（scripts/acceptance/mobile-p0-static.mjs sheet-manager-named-tests 按名钉住）：
 // openSheet('subagentDetail') 在类型层编译错（词表封闭——subagentDetail 死项已删）。
 import {
+  activeSheet,
   openSheet,
+  sheetFocusAnchor,
   sheetPayloadOf,
   sheetState,
   type DiffReviewSheetPayload,
@@ -57,7 +59,30 @@ export const rejectCrossPayload = openSheet('diffReview', { // oe-exempt:2026120
 // @ts-expect-error diffReview 载荷不预留 messageId（无消费方不预留——载荷只留 sessionId + filePath?）
 export const rejectDiffMessageId = openSheet('diffReview', { sessionId: 's', messageId: 'm' }) // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
 
-// ── 正向：词表九员 + 判别收窄 ──────────────────────────────────────────────
+// ── 只读视图（M2-1 负向锚：activeSheet 退化为可写 Ref → 消费方直接赋值绕过单源，
+//    锚行不再报错 → vue-tsc "Unused '@ts-expect-error' directive" 红）──────────
+
+export function rejectWriteActiveSheet(): void { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+  // @ts-expect-error activeSheet 是只读视图（写入口只有 openSheet/closeSheet 单源）
+  activeSheet.value = 'form'
+}
+
+export function rejectWriteFocusAnchor(el: HTMLElement): void { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+  // @ts-expect-error sheetFocusAnchor 是只读视图（起点记录只发生在 open 边沿内部）
+  sheetFocusAnchor.value = el
+}
+
+// ── 正向：无载荷槽 payload 恒 undefined（M2-1：判别联合不开放 Record 化）──────
+
+export const plainSlotPayloadUndefined: boolean = (() => { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+  openSheet('form')
+  const s = sheetState.value
+  if (s === null || s.name !== 'form') return false
+  const p: undefined = s.payload // 判别收窄：无载荷槽 payload 类型恒 undefined
+  return p === undefined
+})()
+
+// ── 正向：词表九员 + 判别收窄 ────────────────────────────────────────────────
 
 export const allNames: SheetName[] = [ // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
   'newTask',

@@ -19,6 +19,8 @@ export function useCopy() {
   /** 最近复制的 key（null = 无反馈态）；调用方用它切换 Copy/Check 图标 */
   const copied = ref<string | null>(null)
   let resetTimer: ReturnType<typeof setTimeout> | null = null
+  /** 最后一次发起序号：成功回调只认最新发起——并发双写时先发后至的成功不覆写反馈态 */
+  let issueSeq = 0
 
   function copy(text: string, key: string): void {
     // 非安全上下文（LAN http，如移动壳远程访问）navigator.clipboard 为 undefined——同步
@@ -27,7 +29,11 @@ export function useCopy() {
     if (!navigator.clipboard) return
     // 反馈以写入成功为准：成功分支置 key 并起反馈窗；失败分支静默不置位
     // （权限拒绝等不假成功——旧形态先置位后吞错的修复，R-①-2）。
+    // 发起序号判重（card-02-1）：writeText 并发时后发起者序号更大——先发后至的成功回调
+    // 不覆写反馈态（剪贴板实际内容是最后一次写入，「已复制」必须跟随最后一次发起）。
+    const ticket = ++issueSeq
     navigator.clipboard.writeText(text).then(() => {
+      if (ticket !== issueSeq) return // 迟到成功：已有更新的写入发起，不覆写
       copied.value = key
       if (resetTimer) clearTimeout(resetTimer)
       resetTimer = setTimeout(() => {

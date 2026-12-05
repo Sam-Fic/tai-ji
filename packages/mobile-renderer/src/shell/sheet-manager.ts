@@ -161,7 +161,9 @@ export function handleSheetCloseAutoFocus(event: Event): void {
   const anchor = consumeSheetFocusAnchor()
   if (anchor !== null && anchor.isConnected) {
     event.preventDefault()
-    anchor.focus()
+    // preventScroll：起点常已随虚拟滚动移出视口——裸 focus() 会把消息流滚回触发行
+    // （阅读位置丢失），归还只还原焦点不改变滚动位置（design G15 / T1b ④）。
+    anchor.focus({ preventScroll: true })
   }
 }
 

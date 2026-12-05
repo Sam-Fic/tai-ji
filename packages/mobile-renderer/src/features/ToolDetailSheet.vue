@@ -61,9 +61,12 @@ const currentId = computed(
 const tool = computed<ToolCall | null>(() => findToolCall(messages.value, currentId.value))
 
 watch(
-  () => props.toolCallId,
-  (id) => {
-    const idx = props.toolCallSiblingIds.indexOf(id)
+  // 载荷三元组整体观测（card-01-1）：同 id 携新兄弟表重开（同名幂等更新载荷 / Sheet 开着
+  // 时撤回兄弟行）时游标按新表重定位——只观测 id 会沿用旧游标指向邻位工具；open 依赖
+  // 覆盖 App.vue 关闭清载荷（id→''/siblings→[]）后的重开重定位。
+  () => [props.toolCallId, props.toolCallSiblingIds, props.open] as const,
+  ([id, ids]) => {
+    const idx = ids.indexOf(id)
     stepIndex.value = idx >= 0 ? idx : 0
     expanded.value = false
   },
@@ -225,7 +228,7 @@ function onOpenDiff(): void {
     class="mobile-sheet-tool-detail"
     @update:open="(v: boolean) => { if (!v) emit('close') }"
   >
-    <div v-if="props.open" class="flex min-h-0 flex-col" data-testid="tool-detail-sheet">
+    <div class="flex min-h-0 flex-col" data-testid="tool-detail-sheet">
       <!-- 空态：工具不存在（消息被撤回 / 窗口变化）——非空白面板，可关闭（G5） -->
       <div
         v-if="tool === null"

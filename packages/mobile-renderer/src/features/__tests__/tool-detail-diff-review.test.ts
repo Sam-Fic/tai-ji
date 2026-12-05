@@ -347,6 +347,25 @@ describe('ToolDetailSheet 空态与兄弟步进', () => {
     expect(bodyEl('tool-detail-open-diff')).toBeNull()
     expect(bodyEl('tool-detail-error')).not.toBeNull()
   })
+
+  it('重定位：同 id 携新兄弟表（同名幂等更新载荷 / 开着时撤回兄弟行）游标按新表重定位——不沿用旧游标指邻位（card-01-1）', async () => {
+    await setMessages([
+      assistantWith(
+        toolCall({ id: 'tc-a', toolName: 'read' }),
+        toolCall({ id: 'tc-b', toolName: 'bash' }),
+        toolCall({ id: 'tc-c', toolName: 'write', input: { path: '/tmp/p/x.ts', content: 'hi' } }),
+      ),
+    ])
+    wrapper = await mountSheet({ toolCallId: 'tc-b', toolCallSiblingIds: ['tc-a', 'tc-b', 'tc-c'] })
+    expect(bodyEl('tool-detail-count')?.textContent?.trim()).toBe('2 / 3')
+    expect(bodyEl('sheet-title')?.textContent).toContain('bash')
+    // 撤回 tc-a：兄弟表变 [tc-b, tc-c]，载荷 id 不变（同名幂等更新）——游标必须重定位到
+    // 新表内的载荷位（旧形态只观测 id 不触发，游标沿用 1 → currentId 钳位指向 tc-c）
+    await wrapper!.setProps({ toolCallSiblingIds: ['tc-b', 'tc-c'] })
+    await flushPromises()
+    expect(bodyEl('tool-detail-count')?.textContent?.trim()).toBe('1 / 2')
+    expect(bodyEl('sheet-title')?.textContent).toContain('bash')
+  })
 })
 
 // ── ④ 复制入口（Q4=A；clipboard 能力判定）────────────────────────────────────
@@ -502,6 +521,61 @@ describe('diff-review-loader（状态机 + stale 守卫）', () => {
     await flushPromises()
     expect(loader.state.value.kind === 'diff' ? loader.state.value.path : '').toBe('/tmp/proj/b.ts')
     expect(loader.state.value.kind === 'diff' ? loader.state.value.patch : '').toContain('b2')
+  })
+
+  it('stale reject：过期目标的 getDiff reject 不发起兑底 file.read（catch 分支先比对 seq——零多余 RPC，card-01-2/08-2）', async () => {
+    setCwd('/tmp/proj')
+    let rejectA!: (e: Error) => void
+    rpc.getDiff = vi.fn((_sid: string, path: string): Promise<{ patch: string; binary: boolean }> => {
+      if (path === 'a.ts') return new Promise((_resolve, rej) => { rejectA = rej })
+      return Promise.resolve({ patch: '@@ -1,1 +1,1 @@\n-b\n+b2\n', binary: false })
+    })
+    rpc.readFile = vi.fn(async () => ({ content: 'should-not-be-read', truncated: false }))
+    const { loader, calls } = makeLoader()
+    loader.load('/tmp/proj/a.ts')
+    loader.load('/tmp/proj/b.ts')
+    await flushPromises()
+    expect(loader.state.value.kind).toBe('diff')
+    // A 迟到 reject（已过期）：catch 分支先比对 seq，不再对已切走的目标发起兑底读
+    rejectA(new Error('path_not_allowed'))
+    await flushPromises()
+    expect(calls.filter((c) => c.api === 'read')).toHaveLength(0)
+    expect(loader.state.value.kind).toBe('diff')
+    expect(loader.state.value.kind === 'diff' ? loader.state.value.path : '').toBe('/tmp/proj/b.ts')
+  })
+
+  it('error 分类（card-05-3）：code 提取——FileError 联合字面量 / Node errno（EISDIR）映射；白名单外 code 缺省透传原文', async () => {
+    setCwd('/tmp/proj')
+    const mkErr = (msg: string, code?: string) => Object.assign(new Error(msg), code === undefined ? {} : { code })
+    // FileError（runtime 文件域）：permission_denied → 映射
+    rpc.getDiff = vi.fn(async () => { throw mkErr('permission_denied', 'permission_denied') })
+    rpc.readFile = vi.fn(async () => { throw mkErr('permission_denied', 'permission_denied') })
+    const first = makeLoader()
+    first.loader.load('/tmp/proj/a.ts')
+    await flushPromises()
+    const s1 = first.loader.state.value
+    expect(s1.kind).toBe('error')
+    expect(s1.kind === 'error' ? s1.code : undefined).toBe('permission_denied')
+    // Node errno：EISDIR → is_directory（目录占位形态不再透传英文 errno 原文）
+    const eisdir = mkErr('EISDIR: illegal operation on a directory, read', 'EISDIR')
+    rpc.getDiff = vi.fn(async () => { throw eisdir })
+    rpc.readFile = vi.fn(async () => { throw eisdir })
+    const second = makeLoader()
+    second.loader.load('/tmp/proj/a.ts')
+    await flushPromises()
+    const s2 = second.loader.state.value
+    expect(s2.kind).toBe('error')
+    expect(s2.kind === 'error' ? s2.code : undefined).toBe('is_directory')
+    // 白名单外（无 code）→ code 缺省，message 透传原文（不产假归类）
+    rpc.getDiff = vi.fn(async () => { throw mkErr('some raw failure') })
+    rpc.readFile = vi.fn(async () => { throw mkErr('some raw failure') })
+    const third = makeLoader()
+    third.loader.load('/tmp/proj/a.ts')
+    await flushPromises()
+    const s3 = third.loader.state.value
+    expect(s3.kind).toBe('error')
+    expect(s3.kind === 'error' ? s3.code : undefined).toBeUndefined()
+    expect(s3.kind === 'error' ? s3.message : '').toBe('some raw failure')
   })
 
   it('unmerged：load(p, "unmerged") 不调 getDiff 直读预览（防御性死分支，A52）', async () => {
@@ -698,6 +772,39 @@ describe('DiffReviewSheet（rail 反查 / fold 边界 / 预览标注 / 会话切
     expect(bodyEl('diff-review-binary')).not.toBeNull()
     expect(document.body.querySelector('.diff-view')).toBeNull()
   })
+
+  it('重开复位（card-08-1）：展开态随关闭复位——关闭重开同一路径回折叠初值（防护不被重开路径绕过）', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = []
+    rpc.getDiff = vi.fn(async () => ({ patch: patchOfLines(400), binary: false }))
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    expect(bodyEl('diff-review-expand')).not.toBeNull() // 首开：折叠 + 展开全部
+    await clickTestid('diff-review-expand')
+    expect(bodyEl('diff-review-expand')).toBeNull() // 正对照：展开后按钮消失
+    // App.vue 常驻挂载关闭序列：载荷清空（open=false / sessionId='' / filePath=undefined）→ 重开同一路径
+    await wrapper!.setProps({ open: false, sessionId: '', filePath: undefined })
+    await flushPromises()
+    await wrapper!.setProps({ open: true, sessionId: 'sid-review', filePath: 'a.ts' })
+    await flushPromises(); await nextTick(); await flushPromises()
+    // currentPath 未变（同路径重开）——复位由关闭边沿（watch open=false）承载
+    expect(bodyEl('diff-review-expand')).not.toBeNull() // 回到折叠初值
+    expect(document.body.querySelectorAll('.diff-view [data-line]').length).toBeLessThanOrEqual(400)
+  })
+
+  it('错误回执三段（card-05-3）：现象前缀 + code 映射原因 + 动作指引——errno 原文不直达用户', async () => {
+    setCwd('/tmp/proj')
+    holder.messagesRef.value = []
+    const eisdir = Object.assign(new Error('EISDIR: illegal operation on a directory, read'), { code: 'EISDIR' })
+    rpc.getDiff = vi.fn(async () => { throw eisdir })
+    rpc.readFile = vi.fn(async () => { throw eisdir })
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    const err = bodyEl('diff-review-error')
+    expect(err).not.toBeNull()
+    expect(err?.textContent).toContain('无法加载差异') // 现象段
+    expect(err?.textContent).toContain('路径是目录') // 原因段（code 映射）
+    expect(err?.textContent).not.toContain('EISDIR') // errno 原文不直达用户
+    expect(err?.textContent).toContain('可关闭后重试') // 动作段（页内关闭钮指引）
+  })
 })
 
 // ── ⑨ changeset-markdown-env（R3-1 basename / 恒等 单测承载，G10 / R-②-1）──────────
@@ -744,6 +851,24 @@ describe('changeset-markdown-env（双集合 + Set 引用记忆）', () => {
     // 私有）按 env 三项引用比较（c.envFilePaths !== env?.filePaths …）——Set 引用不变 →
     // 比较恒假 → 前缀缓存保留、前缀段引用跨帧不变；Set 换引用 → 判定失稳就地重置。
     // 本层锁「env 引用恒等」，比较器行为由 ui 包 markdown-incremental 测试承载。
+  })
+
+  it('键无碰撞（card-03-2）：含换行路径与两普通路径映射不同键——集合实际已变时不得复用旧 Set', () => {
+    // 旧键形 [..].sort().join('\n') 使 [a, b] 与 ["a\nb"] 同键——白名单口径与变更集不符
+    const source = ref<Message[]>([
+      assistantWithChangeset([{ filePath: 'a', status: 'modified' }, { filePath: 'b', status: 'modified' }]),
+    ])
+    const env = createChangesetMarkdownEnv(source)
+    const first = env.value
+    // 变更集变为单条含换行路径（POSIX 合法文件名）：键必须变化，重喆集合
+    source.value = [assistantWithChangeset([{ filePath: 'a\nb', status: 'modified' }])]
+    const second = env.value
+    expect(second.filePaths).not.toBe(first.filePaths)
+    expect([...second.filePaths]).toEqual(['a\nb'])
+    expect([...second.localFiles]).toEqual(['a\nb']) // basename 无 / 即原样
+    // 正向：同集合重建数组仍复用（JSON 键不改恒等语义）
+    source.value = [...source.value]
+    expect(env.value.filePaths).toBe(second.filePaths)
   })
 })
 

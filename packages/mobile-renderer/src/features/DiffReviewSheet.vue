@@ -20,7 +20,7 @@ import { read as readFileDomain } from '@taiji/core/transport/api/domains/file'
 import type { FileChange } from '@taiji/shared'
 import { chatStore, sessionList } from '../shell/app-runtime'
 import { relativeToCwd } from './git-path'
-import { createDiffReviewLoader, DIFF_FOLD_LINES, type DiffLoaderState, type LoadStatus } from './diff-review-loader'
+import { createDiffReviewLoader, DIFF_FOLD_LINES, type DiffErrorKind, type DiffLoaderState, type LoadStatus } from './diff-review-loader'
 
 const props = defineProps<{
   open: boolean
@@ -150,6 +150,12 @@ watch(currentPath, () => {
   foldExpanded.value = false
 })
 
+// 关闭复位展开态（card-08-1）：常驻实例的实例级态不跨关闭存活——重开同一路径回折叠初值
+// （防护不被重开路径绕过）；跨会话切换经 open 翻转自然覆盖（关闭边沿必然先发生）。
+watch(() => props.open, (open) => {
+  if (!open) foldExpanded.value = false
+})
+
 /** 折叠后的 patch（超阈值截前 DIFF_FOLD_LINES 非空行——展开前不全量挂载，spec §10.10） */
 const renderPatch = computed(() => {
   if (state.value.kind !== 'diff') return ''
@@ -199,6 +205,24 @@ const stateLine = computed(() => {
 const description = computed(() => t('mobile.diffReview.description', { count: railEntries.value.length }))
 
 const sheetTitle = computed(() => t('mobile.diffReview.title'))
+
+// 错误回执三段（card-05-3）：现象（前缀）+ 原因（code 映射 i18n，无映射透传原文）+ 动作
+// （页内关闭钮指引）。映射表白名单——白名单外不产假归类，透传原始 message。
+const ERROR_KIND_KEYS: Record<DiffErrorKind, string> = {
+  is_directory: 'mobile.diffReview.errorIsDirectory',
+  not_found: 'mobile.diffReview.errorNotFound',
+  permission_denied: 'mobile.diffReview.errorPermission',
+  out_of_cwd: 'mobile.diffReview.errorOutOfCwd',
+}
+
+const errorLine = computed(() => {
+  if (state.value.kind !== 'error') return ''
+  const s = state.value
+  const reason = s.code !== undefined ? t(ERROR_KIND_KEYS[s.code]) : s.message
+  return [t('mobile.diffReview.error'), reason, t('mobile.diffReview.errorHint')]
+    .filter((seg) => seg !== '')
+    .join(' ')
+})
 </script>
 
 <template>
@@ -209,7 +233,7 @@ const sheetTitle = computed(() => t('mobile.diffReview.title'))
     class="mobile-sheet-diff-review"
     @update:open="(v: boolean) => { if (!v) emit('close') }"
   >
-    <div v-if="props.open && props.sessionId !== ''" data-testid="diff-review-sheet">
+    <div data-testid="diff-review-sheet">
       <!-- 文件 rail（多文件切换；chip = Button 键盘可达，pressed 自动可见） -->
       <div ref="railEl" class="mb-2 flex gap-1.5 overflow-x-auto pb-1" data-testid="diff-review-rail">
         <Button
@@ -273,9 +297,9 @@ const sheetTitle = computed(() => t('mobile.diffReview.title'))
         {{ t('mobile.diffReview.binary') }}
       </p>
 
-      <!-- 错误态（双 reject 显式错误，不空白面板） -->
+      <!-- 错误态（双 reject 显式错误三段回执：现象 + 原因 + 动作，不空白面板） -->
       <div v-else-if="state.kind === 'error'" class="rounded-sm bg-danger-soft p-2 text-[length:var(--m-text-sub)] text-danger" role="alert" data-testid="diff-review-error">
-        {{ state.message === '' ? t('mobile.diffReview.error') : `${t('mobile.diffReview.error')} ${state.message}` }}
+        {{ errorLine }}
       </div>
     </div>
 

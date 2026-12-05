@@ -1235,4 +1235,23 @@ describe('useCopy', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(copied.value).toBeNull()
   })
+
+  it('并发双写：先发后至的成功回调不覆写反馈态（最后一次发起判重——反馈跟随剪贴板实际内容）', async () => {
+    // A 先发起但写入挂起；B 后发起先成功——A 的迟到成功不得把反馈拉回 key-a
+    //（否则后点的按钮「已复制」被撤回、先点的按钮反显已复制，而剪贴板是最后一次写入）。
+    let resolveA!: () => void
+    const writeText = vi.fn((text: string) =>
+      text === 'a' ? new Promise<void>((resolve) => { resolveA = resolve }) : Promise.resolve(),
+    )
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const { copied, copy } = useCopy()
+    copy('a', 'key-a')
+    copy('b', 'key-b')
+    await vi.waitFor(() => expect(copied.value).toBe('key-b'))
+    resolveA() // A 迟到成功
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(copied.value).toBe('key-b') // 不被覆写
+  })
 })

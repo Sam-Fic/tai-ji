@@ -5,6 +5,7 @@ import { createMobilePlatformAdapter } from '../platform/mobile-platform-adapter
 import TokenInputView from '../shell/TokenInputView.vue';
 import { chatStore, sessionStore } from '../shell/app-runtime';
 import { __testing } from '../shell/companion-bridge';
+import { activeSheet, openSheet, resetSheetManagerForTesting } from '../shell/sheet-manager';
 import { hasConnectedOnce, shellConnectionState } from '../shell/connection-view';
 import { renderMermaidPlaceholder } from '../shell/mermaid-placeholder';
 import MobileMessageStream from '../views/MobileMessageStream.vue';
@@ -236,6 +237,81 @@ describe('A16: safe-area 布局类挂载（DOM 断言，TC-1 形态）', () => {
   })
 
 
+})
+
+// ======================================================================
+// ← mobile-sheet-closeautofocus-wiring.test.ts（mobile-v3 P0 剪枝修复回归）
+// ======================================================================
+
+// 消费方关闭守卫接线（closeAutoFocus 三分支守卫经 sheet-manager 出口）：
+// ① 六个既有特性 Sheet 同绑 @close-auto-focus（api.md 挂点声明——经 Vue「未声明 emit 的
+//    监听器透传到单根 <Sheet>」生效；判别形态 = 逐 Sheet 名断言其挂载段含绑定，全文件
+//    任一命中不构成通过，card-07-2）；② App 级 watch(activeSessionId) 防御层：切换会话
+//    关闭会话上下文两 Sheet（G16 / spec §8.1 第 6 条，不经路由转移的会话切换形态不残留
+//    僵尸 Sheet，card-07-16）。
+describe('Sheet closeAutoFocus 接线（六既有 Sheet 同绑 + 活跃会话切换防御层）', () => {
+  let wrapper: ReturnType<typeof mountApp> | null = null
+
+  function mountApp() {
+    return mount(App, { global: { plugins: [i18n] } })
+  }
+
+  beforeEach(() => {
+    shellConnectionState.value = 'connecting'
+    hasConnectedOnce.value = false
+    sessionStore.setActiveId(null)
+    resetSheetManagerForTesting()
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    shellConnectionState.value = 'connecting'
+    hasConnectedOnce.value = false
+    sessionStore.setActiveId(null)
+    resetSheetManagerForTesting()
+  })
+
+  it('六既有特性 Sheet 逐节点各带 @close-auto-focus（card-07-2：逐 Sheet 名判别，任一缺失即红）', () => {
+    const src = readFileSync(resolve(__dirname, '../App.vue'), 'utf8')
+    for (const name of ['FormSheet', 'PermissionSheet', 'NewTaskSheet', 'ModelSheet', 'CommandSheet', 'SubagentSheet']) {
+      const i = src.indexOf(`<${name}`)
+      expect(i, `${name} 挂载点在场`).toBeGreaterThanOrEqual(0)
+      const j = src.indexOf('/>', i)
+      expect(src.slice(i, j < 0 ? i + 800 : j), `${name} 缺 @close-auto-focus`).toContain('@close-auto-focus')
+    }
+  })
+
+  it('防御层（card-07-16）：toolDetail 打开态切换会话 → Sheet 关闭（不经路由转移的会话切换形态）', async () => {
+    wrapper = mountApp()
+    sessionStore.setActiveId(SID)
+    await flushPromises()
+    openSheet('toolDetail', { sessionId: SID, toolCallId: 'tc-1', toolCallSiblingIds: ['tc-1'] })
+    await flushPromises()
+    expect(activeSheet.value).toBe('toolDetail')
+    sessionStore.setActiveId('sid-other')
+    await flushPromises()
+    expect(activeSheet.value).toBeNull() // 僅尸 Sheet 不残留
+  })
+
+  it('防御层（card-07-16）：diffReview 同式关闭；无载荷槽（form）不受该挂点触碰', async () => {
+    wrapper = mountApp()
+    sessionStore.setActiveId(SID)
+    await flushPromises()
+    openSheet('diffReview', { sessionId: SID, filePath: 'a.ts' })
+    await flushPromises()
+    expect(activeSheet.value).toBe('diffReview')
+    sessionStore.setActiveId('sid-other')
+    await flushPromises()
+    expect(activeSheet.value).toBeNull()
+    // form 槽（无载荷，非会话上下文槽）切换会话不关
+    openSheet('form')
+    await flushPromises()
+    expect(activeSheet.value).toBe('form')
+    sessionStore.setActiveId('sid-third')
+    await flushPromises()
+    expect(activeSheet.value).toBe('form')
+  })
 })
 
 // ======================================================================

@@ -198,9 +198,14 @@ describe('closeAutoFocus 三分支守卫（Q4-A）', () => {
     other.focus() // reka 缺省归还的触发元素已被顶替：守卫应归还起点而非保持当前焦点
     const evt = new Event('closeAutoFocus', { cancelable: true })
     const pd = vi.spyOn(evt, 'preventDefault')
+    const focusSpy = vi.spyOn(trigger, 'focus')
     handleSheetCloseAutoFocus(evt)
     expect(pd).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(trigger) // 归还起点
+    // 归还不滚动（G15 / T1b ④）：起点常已随虚拟滚动移出视口——裸 focus() 会把消息流
+    // 滚回触发行（阅读位置丢失），归还必须携 preventScroll。
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
     expect(sheetFocusAnchor.value).toBeNull() // 归还消费后清
   })
 

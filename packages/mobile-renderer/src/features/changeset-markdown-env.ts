@@ -23,9 +23,13 @@ function basenameOf(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path
 }
 
-/** 排序拼接串（记忆键：串相等 ⇔ 路径集合相等——排序消除消息顺序抖动） */
+/**
+ * 排序后 JSON 序列化串（记忆键：串相等 ⇔ 路径集合相等——排序消除消息顺序抖动；
+ * JSON.stringify 对路径内的换行等控制字符转义，消 join('\n') 的跨元素拼接碰撞——
+ * 路径 [a, b] 与含换行路径 ["a\nb"] 映射不同键，card-03-2）。
+ */
 function memoKeyOf(paths: string[]): string {
-  return [...paths].sort().join('\n')
+  return JSON.stringify([...paths].sort())
 }
 
 /**

@@ -36,10 +36,17 @@ export type DiffLoaderState =
   | { kind: 'diff'; patch: string; path: string }
   | { kind: 'preview'; content: string; truncated: boolean; reason: PreviewReason; path: string }
   | { kind: 'binary'; path: string }
-  | { kind: 'error'; message: string; path: string }
+  | { kind: 'error'; message: string; code?: DiffErrorKind; path: string }
 
 /** FileChange.status 子集（loader 只关心是否走 unmerged 直读分支） */
 export type LoadStatus = 'added' | 'modified' | 'deleted' | 'unmerged'
+
+/**
+ * 错误回执可辨识种类（card-05-3 三段化：组件按此映射 i18n 原因段；无映射透传原文）。
+ * 来源两族：FileError.code（runtime 文件域联合字面量，file-error.ts）+ Node errno
+ * 异常 code（libuv 直抛，如 EISDIR）。
+ */
+export type DiffErrorKind = 'is_directory' | 'not_found' | 'permission_denied' | 'out_of_cwd'
 
 export interface DiffReviewLoaderDeps { // oe-exempt:20261205:framework:ports 契约——deps 注入接口，单测桩替换的生产/测试双实现形态（接口先立单实现常态）
   /** git.diff 查询（path = 相对 cwd 形态；注入以便单测桩替换） */
@@ -86,7 +93,9 @@ export function createDiffReviewLoader(deps: DiffReviewLoaderDeps, sessionId: st
     try {
       diff = await deps.getDiff(sessionId, relPath)
     } catch {
-      // git.diff reject → file.read 兜底预览（'git-error'）
+      // stale 先检查（card-01-2/08-2）：已切走的过期目标不再发起兜底 file.read——
+      // 状态层零脏写同时调用层也不多一次无效 RPC（与成功分支同一序号检查）
+      if (seq !== current) return
       await readPreview(current, filePath, 'git-error')
       return
     }
@@ -110,7 +119,7 @@ export function createDiffReviewLoader(deps: DiffReviewLoaderDeps, sessionId: st
       state.value = { kind: 'preview', content: read.content, truncated: read.truncated, reason, path: filePath }
     } catch (e) {
       if (seq !== current) return
-      state.value = { kind: 'error', message: errorMessageOf(e), path: filePath }
+      state.value = { kind: 'error', message: errorMessageOf(e), code: errorKindOf(e), path: filePath }
     }
   }
 
@@ -120,4 +129,20 @@ export function createDiffReviewLoader(deps: DiffReviewLoaderDeps, sessionId: st
 function errorMessageOf(e: unknown): string {
   if (e instanceof Error) return e.message
   return String(e)
+}
+
+/**
+ * 错误→可辨识种类（card-05-3 三段化：现象段前缀 / 原因段按 code 映射 i18n / 动作段指引）。
+ * 优先 FileError.code（联合字面量），其次 Node errno 异常 code（EISDIR 等系统错误均携
+ * code 属性）；白名单外返回 undefined——组件透传原始 message，不产假归类。
+ */
+function errorKindOf(e: unknown): DiffErrorKind | undefined {
+  if (!(e instanceof Error)) return undefined
+  const code = (e as { code?: unknown }).code
+  if (typeof code !== 'string') return undefined
+  if (code === 'permission_denied' || code === 'out_of_cwd' || code === 'not_found') return code
+  if (code === 'EISDIR') return 'is_directory'
+  if (code === 'ENOENT') return 'not_found'
+  if (code === 'EACCES' || code === 'EPERM') return 'permission_denied'
+  return undefined
 }

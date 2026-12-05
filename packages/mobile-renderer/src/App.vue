@@ -172,6 +172,15 @@ watch(() => permission.error, (e) => {
   if (e) pendingPermissionAction = null
 })
 
+// ── 消费方关闭·防御层（G16 / spec §8.1 第 6 条，api.md 声明挂点落 App.vue）──────
+// 切换会话关闭会话上下文两 Sheet（toolDetail / diffReview 载荷含 sessionId，会话上下文
+// 消失即失义）。UI 路径切换会话必经路由离开（sessions-runtime watch(shellRoute) 已覆
+// 盖），本挂点为声明的防御层：不经路由转移的会话切换形态不残留僵尸 Sheet。判会话上下文
+// 槽经 sheetSessionIdOf（无载荷槽恒 null，其余槽行为不变，对齐 sessions-runtime 两挂点）。
+watch(activeSessionId, () => {
+  if (sheetSessionIdOf() !== null) closeSheet()
+})
+
 // 新建任务入口统一走 openSheet('newTask')（SessionsScreen 上抛 + 聊天空态入口共用）；
 // 创建完成关槽 + 切入聊天（u-shell-skeleton 立契的迁移落位）。
 function onTaskCreated(): void {
@@ -330,6 +339,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @submit="onSheetSubmit"
       @cancel="onSheetCancel"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 权限审批（无归属一等分支：恒全局呈现，§6.18 降级分支） -->
     <PermissionSheet
@@ -341,21 +351,24 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @approve="onPermissionApprove"
       @deny="onPermissionDeny"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 新建任务（§6.12 项目 chip 主路径 + 手输兜底） -->
-    <NewTaskSheet :open="activeSheet === 'newTask'" @close="closeSheet()" @created="onTaskCreated" />
+    <NewTaskSheet :open="activeSheet === 'newTask'" @close="closeSheet()" @created="onTaskCreated" @close-auto-focus="handleSheetCloseAutoFocus" />
     <!-- 模型与思考档切换（§7.2 七值四段映射） -->
     <ModelSheet
       v-if="activeSessionId"
       :open="activeSheet === 'model'"
       :session-id="activeSessionId"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 命令面板（§6.13 插入输入框语义，不直接执行） -->
     <CommandSheet
       :open="activeSheet === 'command'"
       :session-id="activeSessionId"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 ActivityScreen 上抛） -->
     <SubagentSheet
@@ -364,6 +377,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       :session-id="activeSessionId"
       :initial-subagent-id="subagentDetailTarget"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
 
     <!-- 工具详情（mobile-v3 P0 枝 2：真实组件替换占位；载荷取自 sheetState 名匹配时非空）。
