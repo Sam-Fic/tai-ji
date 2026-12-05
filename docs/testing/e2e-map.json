@@ -6720,23 +6720,28 @@
     },
     {
       "id": "E2E-PIPE-33",
-      "summary": "单测入口脚本 run-unit-tests：全仓单测 + 硬墙钟预算（超时杀进程判失败），与 git 无关",
+      "summary": "单测入口脚本 run-unit-tests：全仓单测 + CPU 预算判定（进程树 user+sys，负载无关）+ 600s 挂死兑底，与 git 无关",
       "scope": [
-        "scripts/run-unit-tests.mjs"
+        "scripts/run-unit-tests.mjs",
+        "scripts/__tests__/run-unit-tests.test.mjs"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "script",
           "ref": "scripts/run-unit-tests.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/run-unit-tests.test.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/run-unit-tests.mjs --only packages/shared --budget-seconds 60",
+      "run": "node scripts/run-unit-tests.mjs --only packages/shared --hang-seconds 600",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。git 无关：不读分支 / diff / 任何 git 状态，任何工作树下行为一致。硬预算 60s：到点杀全部子进程并 exit 1，禁止调大预算换绿灯。--only 为缩小范围的轻量自检形态。"
+      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。git 无关：不读分支 / diff / 任何 git 状态，任何工作树下行为一致。性能判定 = CPU 时间核算（scripts/run-unit-tests.mjs 的 CPU_BUDGET_SECONDS SSOT，调大须用户裁决）——2026-12-05 硬墙钟预算退役（负载下墙钟膨胀致门禁连续假失败）；墙钟唯一角色 = 挂死兑底 --hang-seconds。--only 为缩小范围的轻量自检形态。"
     },
     {
       "id": "E2E-PIPE-34",
