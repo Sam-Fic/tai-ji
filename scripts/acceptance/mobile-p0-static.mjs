@@ -631,46 +631,61 @@ function checkPendingPredicateParity() {
   const bridge = readFileSync(resolve(REPO_ROOT, PATHS.companionBridge), 'utf-8')
   const channel = readFileSync(resolve(REPO_ROOT, PATHS.formRequestChannel), 'utf-8')
   const sessions = readFileSync(resolve(REPO_ROOT, PATHS.sessionsRuntime), 'utf-8')
-  // ① 计数谓词与队首谓词同式（form === true 字面双侧；planReview 侧队首走 isPlanReviewFrame——
-  // 其本体 = req.planReview === true（form-protocol），与 bridge 计数字面同式）
+  for (const reason of [assertPendingCountHeadParity(bridge, channel), assertUnsubscribedOverlayRead(sessions), assertPermissionOverlaySource(bridge)]) {
+    if (reason) return { ok: false, reason }
+  }
+  return { ok: true }
+}
+
+/** ①：计数谓词与队首谓词同式（form === true 字面双侧；planReview 侧队首走 isPlanReviewFrame——
+ *  其本体 = req.planReview === true（form-protocol），与 bridge 计数字面同式）。 */
+function assertPendingCountHeadParity(bridge, channel) {
   const countPred = bridge.includes('r.planReview === true') && bridge.includes('r.form === true')
   const headFormPred = channel.includes('r.form === true')
   const headPlanPred = channel.includes('isPlanReviewFrame') || channel.includes('.planReview === true')
   if (!countPred || !headFormPred || !headPlanPred) {
-    return { ok: false, reason: `计数谓词与队首谓词不同式：bridge 计数=${countPred} channel form=${headFormPred} planReview=${headPlanPred}（分类谓词必须同式）` }
+    return `计数谓词与队首谓词不同式：bridge 计数=${countPred} channel form=${headFormPred} planReview=${headPlanPred}（分类谓词必须同式）`
   }
-  // ② 未订阅分支读 hasBlockingOverlay 注入口（mobileRowStatusOf 函数体内：未订阅分支与已订阅分支同一注入）
+  return null
+}
+
+/** ②：未订阅分支读 hasBlockingOverlay 注入口（mobileRowStatusOf 函数体内：未订阅分支与已订阅分支同一注入）。 */
+function assertUnsubscribedOverlayRead(sessions) {
   const fnIdx = sessions.indexOf('export function mobileRowStatusOf')
-  if (fnIdx < 0) return { ok: false, reason: 'sessions-runtime 缺 mobileRowStatusOf 函数' }
+  if (fnIdx < 0) return 'sessions-runtime 缺 mobileRowStatusOf 函数'
   const fnSrc = sessions.slice(fnIdx, sessions.indexOf('\n}', fnIdx))
   const unsubIdx = fnSrc.indexOf('!deps.isSubscribed')
   const overlayIdx = fnSrc.indexOf('deps.hasBlockingOverlay(s.id)')
   if (unsubIdx < 0 || overlayIdx < 0 || overlayIdx < unsubIdx) {
-    return { ok: false, reason: 'mobileRowStatusOf 未订阅分支未先问 deps.hasBlockingOverlay（待办读口未并入未订阅派生）' }
+    return 'mobileRowStatusOf 未订阅分支未先问 deps.hasBlockingOverlay（待办读口未并入未订阅派生）'
   }
   if (!fnSrc.includes("return 'waiting'")) {
-    return { ok: false, reason: 'mobileRowStatusOf 未订阅分支缺 waiting 返回（pill 同源派生缺位）' }
+    return 'mobileRowStatusOf 未订阅分支缺 waiting 返回（pill 同源派生缺位）'
   }
-  // ③ overlay 读口含 permission pending 源（归属活跃会话）
+  return null
+}
+
+/** ③④：overlay 读口含 permission pending 源（归属活跃会话）+ permission 分量三处一致
+ *  （徽标 count=1 + 审批条可见 + pill 归属推断行；M3 补面）。 */
+function assertPermissionOverlaySource(bridge) {
   const readerIdx = bridge.indexOf('registerOverlayPendingReader(')
-  if (readerIdx < 0) return { ok: false, reason: 'companion-bridge 缺 registerOverlayPendingReader 接线' }
+  if (readerIdx < 0) return 'companion-bridge 缺 registerOverlayPendingReader 接线'
   const readerSrc = bridge.slice(readerIdx, readerIdx + 900)
   if (!readerSrc.includes('permissionController.state.pending') || !readerSrc.includes('activeSessionId')) {
-    return { ok: false, reason: 'overlay 读口缺 permission pending 源或未归属 activeSessionId（条与 pill 同读口断裂）' }
+    return 'overlay 读口缺 permission pending 源或未归属 activeSessionId（条与 pill 同读口断裂）'
   }
-  // ④ permission 分量三处一致（M3 补面）：徽标 count=1 + 审批条可见 + pill 归属推断行
   if (!readerSrc.includes('pending && sid === activeSessionId.value')) {
-    return { ok: false, reason: 'overlay 读口 permission 分量缺 activeSessionId 归属推断行（条与 pill 同布尔同帧断裂，登记 docs/todo/mobile-permission-pending-attribution.md）' }
+    return 'overlay 读口 permission 分量缺 activeSessionId 归属推断行（条与 pill 同布尔同帧断裂，登记 docs/todo/mobile-permission-pending-attribution.md）'
   }
   const todos = readFileSync(resolve(REPO_ROOT, PATHS.pendingTodos), 'utf-8')
   if (!todos.includes('permissionCount: input.permissionPending ? 1 : 0')) {
-    return { ok: false, reason: '徽标计数式缺 permissionCount: input.permissionPending ? 1 : 0（permissionPending=true → count=1 断裂）' }
+    return '徽标计数式缺 permissionCount: input.permissionPending ? 1 : 0（permissionPending=true → count=1 断裂）'
   }
   const chat = readFileSync(resolve(REPO_ROOT, PATHS.chatScreen), 'utf-8')
   if (!chat.includes('v-if="permissionPending"')) {
-    return { ok: false, reason: 'ChatScreen 审批条缺 v-if="permissionPending"（permissionPending=true 条可见断链）' }
+    return 'ChatScreen 审批条缺 v-if="permissionPending"（permissionPending=true 条可见断链）'
   }
-  return { ok: true }
+  return null
 }
 
 /**
