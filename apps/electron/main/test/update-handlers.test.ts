@@ -534,6 +534,80 @@ describe('compatible restart disposition', () => {
     vi.restoreAllMocks()
   })
 
+  it('holder 绑定 + 渡口降级信号 → 不 throw，退出调度照常执行（dmg-r2-3）', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const enterFerry = vi.fn(async () => ({ ok: false as const, reason: 'not-stdin-commandable' as const }))
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
+      release: { ...FIXTURE, compat: COMPAT }, filePath: '/tmp/pre.zip',
+    })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate: vi.fn(async () => ({ triggerRestart: true })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      holder: { enterFerry, stdinCommandable: false },
+      compatibleRestartCapabilities: { [process.platform]: true },
+    } as never)
+
+    // 能力按 holder 实时形态如实降级：接管形态（stdin 不可命令）不可渡，不承诺保活
+    await expect(handlers.get('update:getCompatibleRestartCapability')!({}, {})).resolves.toEqual({ keepsPiAlive: false })
+    // 修复前：enterFerry false → throw，install 被阻断且 scheduleQuit 不执行；
+    // 修复后：降级信号回落全量重启支，install 正常返回、退出调度照常。
+    await expect(handlers.get('update:install')!({}, {})).resolves.toBeTruthy()
+    expect(enterFerry).toHaveBeenCalledWith({ toVersion: '0.9.0' })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('COMPAT_FERRY_UNAVAILABLE:not-stdin-commandable'))
+    expect(quit).toBeTypeOf('function')
+    quit!()
+    expect(app.quit).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  })
+
+  it('holder 绑定 + stdin 命令形态在世 → keepsPiAlive 如实为 true（dmg-r2-3）', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    registerUpdateHandlers({
+      getMainWindow: () => mockMainWindow as never,
+      holder: { enterFerry: vi.fn(), stdinCommandable: true },
+      compatibleRestartCapabilities: { [process.platform]: true },
+    } as never)
+
+    await expect(handlers.get('update:getCompatibleRestartCapability')!({}, {})).resolves.toEqual({ keepsPiAlive: true })
+  })
+
+  it('绑定 handler 抛错 → fail-visible 留痕后仍调度退出（dmg-r2-3）', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
+      release: { ...FIXTURE, compat: COMPAT }, filePath: '/tmp/pre.zip',
+    })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate: vi.fn(async () => ({ triggerRestart: true })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      compatibleRestartHandler: { onCompatibleRestart: vi.fn(async () => { throw new Error('ferry boom') }) },
+      compatibleRestartCapabilities: { [process.platform]: true },
+    } as never)
+
+    // 修复前：handler 异常无 catch，scheduleQuit 被跳过，升级卡死在「已替换未退出」；
+    // 修复后：留痕 + fallback=full-restart，退出调度照常。
+    await expect(handlers.get('update:install')!({}, {})).resolves.toBeTruthy()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('COMPAT_RESTART_HANDLER_FAILED'))
+    expect(quit).toBeTypeOf('function')
+    quit!()
+    expect(app.quit).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  })
+
   it('incompatible 不调用兼容 handler，仍安排现状退出', async () => {
     handlers.clear()
     vi.clearAllMocks()

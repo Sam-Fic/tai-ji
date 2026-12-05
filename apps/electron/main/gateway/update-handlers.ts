@@ -465,14 +465,28 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   })
   const compatibleRestartHandler: CompatibleRestartHandler = deps.compatibleRestartHandler ?? (deps.holder ? {
     onCompatibleRestart: async context => {
-      const entered = await deps.holder!.enterFerry({ toVersion: context.toVersion })
-      if (!entered) throw new Error('COMPAT_EXECUTION_LAYER_UNAVAILABLE: holder is not running')
+      const outcome = await deps.holder!.enterFerry({ toVersion: context.toVersion })
+      // 渡口降级信号（attach 接管态 / stdin 不可命令 / 写失败，dmg-r2-3）不是执行层
+      // 断裂：显式回落全量重启支，正常返回让 compat-restart 的 scheduleQuit 照常执行
+      // —— throw 会跳过退出调度，升级安装被永久阻断（连续第二次升级必报错的根因）。
+      // pi 不保活的实情经 warn 留痕；能力查询侧 keepsPiAlive 已按 holder 实时形态降级。
+      if (!outcome.ok) console.warn(`[update] COMPAT_FERRY_UNAVAILABLE:${outcome.reason}; fallback=full-restart`)
     },
   } : DEFAULT_COMPATIBLE_RESTART_HANDLER)
   const compatibleRestartCapability: CompatibleRestartCapability = getCompatibleRestartCapability(
     compatibleRestartHandler,
     deps.compatibleRestartCapabilities,
   )
+  // 能力按 holder 实时形态回报（dmg-r2-3）：绑定实现是 holder 时，渡口可行走以 stdin
+  // 命令形态实时判定——attach 接管态（child 恒 null）不可渡，keepsPiAlive 如实降为
+  // false。renderer 已按 capability 动态渲染，能力如实后 UI 自动跟随。
+  const holderBoundRestart = deps.compatibleRestartHandler === undefined && deps.holder !== undefined
+  const liveCompatibleRestartCapability = (): CompatibleRestartCapability => {
+    if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive && !deps.holder!.stdinCommandable) {
+      return { keepsPiAlive: false }
+    }
+    return compatibleRestartCapability
+  }
 
   // ── update:check（w2：检测最新版）──────────────────────────────
   // 返回 UpdateCheckResult（RM2.3 信号透传）：info=null 时经 rateLimited 区分
@@ -694,7 +708,7 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
 
   // ── update:getCompatibleRestartCapability（只读能力查询）──────────
   ipcMain.handle(UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY, async (): Promise<CompatibleRestartCapability> => {
-    return compatibleRestartCapability
+    return liveCompatibleRestartCapability()
   })
 
   // ── update:getSettings（读取升级设置）──────────────────────────

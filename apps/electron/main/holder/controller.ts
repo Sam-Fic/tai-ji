@@ -77,9 +77,12 @@ export class HolderController {
       process.stderr.write('[holder] enter-ferry conflict: a different upgrade is already waiting\n')
       return { ok: false, code: 'HOLDER_FERRY_CONFLICT' }
     }
-    try {
-      if (this.state !== 'normal' || this.lifeline) this.invalidTransition('ENTER_FERRY')
-    } catch {
+    // 拒绝路径回 REJECTED 不杀 pi（dmg-r2-3）：非 normal 态 / 已有接管 lifeline 时这次
+    // 渡口请求不成立——invalidTransition 的 beginShutdown(1) 会把渡口要保的全部 pi
+    // 杀光，与通道目的相反。supervisor 侧 stdin 门禁与接管形态分诊接线后，本分支从
+    // 不可达防御变成可达路径；与 enter-ferry 冲突同语义：拒绝即答，调用方自行处置。
+    if (this.state !== 'normal' || this.lifeline) {
+      process.stderr.write(`[holder] enter-ferry rejected: state=${this.state}${this.lifeline ? ' + lifeline attached' : ''}\n`)
       return { ok: false, code: 'HOLDER_FERRY_REJECTED' }
     }
     this.ferry = { appVersion: frame.appVersion, expected: frame.expected }

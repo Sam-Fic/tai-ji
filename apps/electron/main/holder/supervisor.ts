@@ -29,6 +29,11 @@ export interface HolderSupervisorOptions { // oe-exempt:20261201:framework:holde
   notifyRejected?: (reason: string) => void
 }
 
+/** enterFerry 分诊信号（dmg-r2-3）：ok=false 的 reason 是升级链降级支的判别依据。 */
+export type EnterFerryOutcome =
+  | { ok: true }
+  | { ok: false; reason: 'not-stdin-commandable' | 'stdin-unwritable' }
+
 export class HolderSupervisor {
   readonly socketPath: string
   readonly pidFilePath: string
@@ -61,6 +66,16 @@ export class HolderSupervisor {
   }
 
   get ferry(): boolean { return this.ferryEntered }
+
+  /**
+   * 渡口 stdin 命令形态实时判定（能力查询消费，dmg-r2-3）：child 在场且 stdin 可写
+   * 才可经 stdin 走渡口；attach 接管形态（adoptedConnection 在场、child 恒 null）
+   * 没有可写的控制行，渡口不可行走——keepsPiAlive 必须如实降级，不承诺做不到的保活。
+   */
+  get stdinCommandable(): boolean {
+    const stdin = this.child?.stdin
+    return this.isRunning && stdin !== undefined && !stdin.destroyed && !stdin.writableEnded
+  }
 
   /**
    * pi-only 升级链重开（update-handlers restartPi 唯一消费方）：close() 收尾后重置
@@ -135,8 +150,17 @@ export class HolderSupervisor {
     await waitForHolderReady(child as unknown as ChildProcessWithoutNullStreams, this.pidFilePath)
   }
 
-  async enterFerry(context: { toVersion: string; piBinarySha256?: string }): Promise<boolean> {
-    if (!this.isRunning || this.ferryEntered) return false
+  /**
+   * 渡口准入分诊（dmg-r2-3）：ok=false 按原因降级，调用方显式回落全量重启支，
+   * 不得把降级信号当「执行层不可用」错误抛出阻断安装。'not-stdin-commandable'
+   * 覆盖 attach 接管形态（child 恒 null）与 holder 缺位两种形态——stdin 是渡口
+   * 唯一合法控制通道，没有 child 就没有可写的控制行。
+   */
+  async enterFerry(context: { toVersion: string; piBinarySha256?: string }): Promise<EnterFerryOutcome> {
+    // 幂等（holder 侧同语义：同 expected 重复注入回 ok）：渡口帧已写出即认为已进渡口，
+    // 重复触发回 ok=true 且不重写帧——回降级信号会让调用方误报 fallback=full-restart。
+    if (this.ferryEntered) return { ok: true }
+    if (!this.isRunning) return { ok: false, reason: 'not-stdin-commandable' }
     const frame: EnterFerry = {
       type: 'enter-ferry',
       appVersion: this.options.appVersion ?? app.getVersion(),
@@ -147,15 +171,15 @@ export class HolderSupervisor {
     // 跳过 holder 收尾——holder 没进渡口却按渡口处理，pi 成了没人管的孤儿（card-01
     // 在途窗口：开关/marker 已亮而动作未完成）。
     const stdin = this.child!.stdin
-    if (stdin.destroyed || stdin.writableEnded) return false
+    if (stdin.destroyed || stdin.writableEnded) return { ok: false, reason: 'stdin-unwritable' }
     try {
       stdin.write(`${JSON.stringify(frame)}\n`)
     } catch (error) {
       mainLogger.warn(`[main] enter-ferry write failed: ${String(error)}`)
-      return false
+      return { ok: false, reason: 'stdin-unwritable' }
     }
     this.ferryEntered = true
-    return true
+    return { ok: true }
   }
 
   async close(): Promise<void> {
@@ -168,6 +192,10 @@ export class HolderSupervisor {
         await closed
       }
       await waitForFileRemoval(this.pidFilePath)
+      // 与非 adopted 分支同口径收尾 sink（dmg-r2-5）：restart() 在接管形态走本分支后
+      // 会经 attachIfNeeded→start()→openSink 重建 sink，旧流不 end+close 就是 fd 泄漏
+      // 且 sinkFile/sinkBytes/sinkDate 不复位。旧 child 已死无写者，end+close 安全。
+      await this.closeSink()
       return
     }
     if (!this.isRunning) {
@@ -303,7 +331,18 @@ export async function connectHolder(socketPath: string): Promise<HolderConnectio
     buffer += chunk
     let newline = buffer.indexOf('\n')
     while (newline >= 0) {
-      const frame = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>
+      let frame: Record<string, unknown>
+      try {
+        frame = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>
+      } catch (error) {
+        // 坏帧不逸出（dmg-r2-6）：JSON.parse 异常从 EventEmitter handler 逸出会成为
+        // uncaughtException，当前 data 事件中断、在途 hello/attach 等待者永不 settle。
+        // 消费帧边界后跳过坏帧并留痕；等待者仍由 close/error 的 failPending 兜底。
+        mainLogger.warn(`[main] holder frame parse failed, skipped: ${String(error)}`)
+        buffer = buffer.slice(newline + 1)
+        newline = buffer.indexOf('\n')
+        continue
+      }
       buffer = buffer.slice(newline + 1)
       if (typeof frame.type === 'string' && DISPOSITION_REPLY_TYPES.has(frame.type)) {
         pending.shift()?.resolve(frame)

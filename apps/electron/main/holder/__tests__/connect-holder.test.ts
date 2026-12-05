@@ -35,9 +35,11 @@ function temp(): string {
 }
 
 /** 应答脚本驱动的最小 holder 服务器（LF 分帧 JSON，按帧类型逐条回写应答；
- *  closeOn 中的帧类型收到后直接断连不回帧，模拟 holder 死亡形态）。 */
-function scriptedServer(responses: Record<string, unknown[]>, closeOn: string[] = []) {
+ *  closeOn 中的帧类型收到后直接断连不回帧，模拟 holder 死亡形态；rawOnConnect
+ *  在连接建立后先写原始行（不等请求），模拟 holder 推坏帧形态）。 */
+function scriptedServer(responses: Record<string, unknown[]>, closeOn: string[] = [], rawOnConnect: string[] = []) {
   const server = createServer((socket: Socket) => {
+    for (const line of rawOnConnect) socket.write(line)
     let buffer = ''
     socket.on('data', (chunk: Buffer) => {
       buffer += chunk.toString('utf8')
@@ -84,6 +86,19 @@ describe('connectHolder 收口语义（经真实 socket）', () => {
     const connection = await connectHolder(socketPath)
     await connection.hello()
     await expect(connection.attach('3.0.0', 'a'.repeat(64))).rejects.toThrow('holder socket closed')
+    connection.close()
+  })
+
+  it('holder 单帧非法 JSON → 跳过坏帧不逸出，后续合法应答仍收口（dmg-r2-6）', async () => {
+    const socketPath = await scriptedServer({
+      hello: [{ type: 'hello-ok', holderPid: 9, state: 'normal', instances: [] }],
+    }, [], ['{broken json\n'])
+    const connection = await connectHolder(socketPath)
+    // 修复前：坏帧 JSON.parse 异常从 data handler 逸出为 uncaughtException，
+    // 当前 data 事件中断、在途 hello 等待者永不 settle（vitest 记 Unhandled Error 判红）；
+    // 修复后：坏帧被消费边界跳过并留痕，在途请求照常收口。
+    const hello = await connection.hello()
+    expect(hello.type).toBe('hello-ok')
     connection.close()
   })
 

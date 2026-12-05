@@ -144,11 +144,19 @@ export async function executeCompatRestartDisposition(deps: {
       fallback = 'full-restart'
       warn('[update] COMPAT_EXECUTION_LAYER_UNBOUND; fallback=full-restart')
     } else {
-      await deps.handler.onCompatibleRestart({
-        fromVersion: resolved.entry.fromVersion,
-        toVersion: deps.toVersion,
-      })
-      handlerCalled = true
+      try {
+        await deps.handler.onCompatibleRestart({
+          fromVersion: resolved.entry.fromVersion,
+          toVersion: deps.toVersion,
+        })
+        handlerCalled = true
+      } catch (error) {
+        // handler 故障 fail-visible 留痕后仍调度退出（dmg-r2-3）：升级必须继续安装，
+        // 退出调度不得因保活执行层异常被跳过——否则升级卡死在「已替换未退出」，
+        // 用户没有出路。保活没走成的实情经 warn 如实呈现（pi 随全量重启退出）。
+        fallback = 'full-restart'
+        warn(`[update] COMPAT_RESTART_HANDLER_FAILED: ${String(error)}; fallback=full-restart`)
+      }
     }
   }
   deps.scheduleQuit()

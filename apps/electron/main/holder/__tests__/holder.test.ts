@@ -254,6 +254,25 @@ describe('holder state machine', () => {
     expect(finished).toBe(false)
   })
 
+  it('接管后（normal + lifeline）enter-ferry 回 REJECTED 不杀 pi（dmg-r2-3）', () => {
+    const dir = temp()
+    const pidFile = new PidFileWriter(join(dir, 'run', 'pi-holder.json'))
+    let finished = false
+    const controller = new HolderController({ holderPid: 123, socketPath: join(dir, 'holder.sock'), appVersion: '1',
+      piBinarySha256: 'a'.repeat(64), maxBufferedBytes: 1024, tree, pidFile, onShutdownComplete: () => { finished = true } })
+    controller.enterFerry({ type: 'enter-ferry', appVersion: '1', expected: { toAppVersion: '2', piBinarySha256: 'a'.repeat(64) }, ackFifo: join(dir, 'fifo') })
+    const frames: unknown[] = []
+    controller.handle({ send: frame => frames.push(frame) }, { type: 'attach', appVersion: '2', piBinarySha256: 'a'.repeat(64), mainPid: 456 })
+    expect(controller.currentState).toBe('normal')
+
+    // 修复前：拒绝路径走 invalidTransition → beginShutdown(1)，渡口要保的全部 pi 被杀；
+    // 修复后：拒绝即答（与 enter-ferry 冲突同语义），不进收尾、pi 不动。
+    const outcome = controller.enterFerry({ type: 'enter-ferry', appVersion: '1', expected: { toAppVersion: '3', piBinarySha256: 'a'.repeat(64) }, ackFifo: join(dir, 'fifo') })
+    expect(outcome).toEqual({ ok: false, code: 'HOLDER_FERRY_REJECTED' })
+    expect(controller.currentState).toBe('normal')
+    expect(finished).toBe(false)
+  })
+
   it('rejects an attach whose version differs from the in-memory ferry record', () => {
     const dir = temp()
     const pidFile = new PidFileWriter(join(dir, 'run', 'pi-holder.json'))
