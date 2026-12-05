@@ -69,7 +69,9 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	mapReasonToStatus as mapReasonToStatusImpl,
+	PENDING_REGISTER_ENTRY_TYPE,
 	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_UNREGISTER_ENTRY_TYPE,
 	scanPendingFields,
 } from "@zhushanwen/extension-protocol";
 import {
@@ -229,7 +231,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 	}
 
 	// ── EventBus 监听：pending:register ─────────────────────
-	unsubscribers.push(pi.events.on("pending:register", (data: unknown) => {
+	unsubscribers.push(pi.events.on(PENDING_REGISTER_ENTRY_TYPE, (data: unknown) => {
 		debugLog("debug", "listener: pending:register received", data);
 		const parsed = parseRegisterEvent(data);
 		if (!parsed) {
@@ -256,7 +258,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 
 		// 写入侧无条件省略 expiresAt：三类型全 process 档（无 TTL 概念），读取侧
 		// 同样不读该键，两侧共同兑现豁免。
-		safeAppendEntry("pending:register", {
+		safeAppendEntry(PENDING_REGISTER_ENTRY_TYPE, {
 			id: parsed.id,
 			type: parsed.type,
 			name: parsed.name,
@@ -266,15 +268,17 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			// 无标记条目形状不变——非 managed 注册零字段增量）
 			...(parsed.kind ? { kind: parsed.kind } : {}),
 			...(parsed.collectRootId ? { collectRootId: parsed.collectRootId } : {}),
-			// 复活世代申报透传（缺申报 = 历史全局抵消语义，见文件头「复活登记」）
-			...(parsed.reviveEpoch ? { reviveEpoch: true } : {}),
+			// 复活世代申报透传（缺申报 = 历史全局抵消语义，见文件头「复活登记」）；
+			// 键名经协议常量计算（字面量简写会在常量改名后静默携带旧键——TS 对
+			// spread 不做多余属性检查，申报退化全局抵消无编译期拦截）
+			...(parsed.reviveEpoch ? { [PENDING_REVIVE_EPOCH_KEY]: true } : {}),
 		});
 
 		debugLog("debug", "listener: pending:register appended", { id: parsed.id });
 	}));
 
 	// ── EventBus 监听：pending:unregister ───────────────────
-	unsubscribers.push(pi.events.on("pending:unregister", (data: unknown) => {
+	unsubscribers.push(pi.events.on(PENDING_UNREGISTER_ENTRY_TYPE, (data: unknown) => {
 		debugLog("debug", "listener: pending:unregister received", data);
 		const parsed = parseUnregisterEvent(data);
 		if (!parsed) {
@@ -296,7 +300,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
-		safeAppendEntry("pending:unregister", {
+		safeAppendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
 			id: parsed.id,
 			reason: parsed.reason,
 			status,
@@ -581,8 +585,10 @@ interface ParsedRegister {
 	name: string;
 	kind?: PendingKind;
 	collectRootId?: string;
-	/** 复活登记申报（写侧自述「这次是该 id 的第二世」——差集按世代抵消）。 */
-	reviveEpoch?: true;
+	/** 复活登记申报（写侧自述「这次是该 id 的第二世」——差集按世代抵消）。
+	 *  键名经协议常量映射锁定（第二拷贝字面量会让常量改名后 typecheck 全绿而
+	 *  落盘/接口各持旧键——申报静默退化全局抵消），单源兑现编译期可验证。 */
+	[PENDING_REVIVE_EPOCH_KEY]?: true;
 }
 
 /** 复活申报键的落盘形态归一：true → 申报键透传；其余非缺省值 = 畸形申报（落盘按

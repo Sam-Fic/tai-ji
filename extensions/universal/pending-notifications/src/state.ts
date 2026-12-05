@@ -191,7 +191,8 @@ export function hasPendingId(entries: unknown[], id: string): boolean {
 }
 
 /**
- * 写侧前置判断②：id 是否活跃（有 register 且无任何 unregister）。
+ * 写侧前置判断②：id 是否活跃（最新登记世代未被注销覆盖；复活登记后早世注销
+ * 不抵消最新世——世代抵消口径，与差集本体同源）。
  * unregister listener 落盘前判断用（U8 未知/已注销 id 忽略）；构造性一致：
  * bte 对账直接 appendEntry 的注销与事件落盘的注销落在同一份 entries 上，
  * 任一发送方重复 unregister 均被本前置判断拦截，天然不重复落盘。
