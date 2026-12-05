@@ -2,7 +2,8 @@
 // DiffReviewSheet —— 变更集审查底部 Sheet（mobile-v3 P0 枝 3；spec §10.10 / §12.4）。
 //
 // 只读承接物（G9）：无采纳 / 放弃 / 写回动作，footer 仅「关闭」；数据面 = git.diff
-// RPC（空 patch 降级 file.read 预览，与桌面 useDetailPane 同源同语义，G8）——降级链与
+// RPC（空 patch 降级 file.read 预览，与桌面 useDetailPane 同语义；git-error 降级仅移动侧
+// 保留 preview 形态且诚实标注错因，桌面落 error 态——见 diff-review-loader 头注释）——降级链与
 // stale 守卫在 diff-review-loader 状态机（本组件只做装配与呈现）。多文件 rail =
 // 反查 messages 中 fileChanges 含当前文件的最近 assistant 消息（api.md 契约；找不到 →
 // rail 仅该文件无徽标——工具详情「查看差异」直达的文件不必在变更集内，G6）。
@@ -192,11 +193,11 @@ function badgeLabel(status: FileChange['status']): string {
   }
 }
 
-/** 状态说明行（四态互斥：diff=只读 / preview=无差异说明 / binary / error 各自独占节点） */
+/** 状态说明行（四态互斥：diff=只读 / preview=按成因（git-error 单独文案，不冒称「无差异」）/ binary / error 各自独占节点） */
 const stateLine = computed(() => {
   const s = state.value
   if (s.kind === 'diff') return t('mobile.diffReview.readOnly')
-  if (s.kind === 'preview') return t('mobile.diffReview.previewNoDiff')
+  if (s.kind === 'preview') return s.reason === 'git-error' ? t('mobile.diffReview.gitErrorFallback') : t('mobile.diffReview.previewNoDiff')
   if (s.kind === 'binary') return t('mobile.diffReview.binary')
   return ''
 })
@@ -285,9 +286,11 @@ const errorLine = computed(() => {
         </div>
       </template>
 
-      <!-- 预览态：中性说明（「无差异 · 显示文件内容」，不冒称「新文件」）+ 文件内容 -->
+      <!-- 预览态：按成因出文案（empty-diff/unmerged = 中性「无差异」；git-error = 诚实降级
+           文案 + 错因摘要小字，只读无动作）+ 文件内容 -->
       <template v-else-if="state.kind === 'preview'">
         <p class="mb-2 text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="diff-review-state">{{ stateLine }}</p>
+        <p v-if="state.gitError" class="mb-2 font-mono text-[length:var(--text-xs)] break-all text-neutral-dim" data-testid="diff-review-git-error">{{ state.gitError }}</p>
         <pre class="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-sm bg-bg-input p-2 font-mono text-[length:var(--text-xs)] leading-[1.5] text-neutral-fg" data-testid="diff-review-preview">{{ state.content }}</pre>
         <p v-if="state.truncated" class="mt-1 text-[length:var(--m-text-sub)] text-neutral-dim" data-testid="diff-review-truncated">{{ t('mobile.diffReview.previewTruncated') }}</p>
       </template>

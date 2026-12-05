@@ -604,6 +604,8 @@ describe('diff-review-loader（状态机 + stale 守卫）', () => {
     expect(s1.kind).toBe('preview')
     expect(s1.kind === 'preview' ? s1.reason : '').toBe('git-error')
     expect(s1.kind === 'preview' ? s1.content : '').toBe('fallback-body')
+    // git 错因摘要随 preview 一并携带（诚实降级，M1）：catch 绑定的 message 不丢失
+    expect(s1.kind === 'preview' ? s1.gitError : '').toBe('path_not_allowed')
     // 相对化后调用：绝对 input.path 以相对形态达 RPC（R-03 symlink 误拒规避）
     expect(first.calls.every((c) => c.path === 'a.ts')).toBe(true)
 
@@ -735,6 +737,27 @@ describe('DiffReviewSheet（rail 反查 / fold 边界 / 预览标注 / 会话切
     expect(badge!.textContent).toBe('U')
     // 直读预览态（不调 getDiff——A52 防御性死分支）
     expect(bodyEl('diff-review-preview')).not.toBeNull()
+  })
+
+  it('git-error 诚实降级（M1）：getDiff reject → 状态行出 gitErrorFallback 文案（非「无差异」）+ 错因摘要小字', async () => {
+    setCwd('/tmp/proj')
+    rpc.getDiff = vi.fn(async () => { throw new Error('path_not_allowed: outside session cwd') })
+    rpc.readFile = vi.fn(async () => ({ content: 'fallback-body', truncated: false }))
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    const stateText = bodyEl('diff-review-state')?.textContent ?? ''
+    expect(stateText).toContain('差异读取失败 · 显示文件内容')
+    // 不冒称「无差异」（假断言修复点：git 错因整链可追溯）
+    expect(stateText).not.toContain('无差异 · 显示文件内容')
+    // 错因摘要小字（只读无动作，与状态行同帧呈现）
+    expect(bodyEl('diff-review-git-error')?.textContent).toContain('path_not_allowed')
+    // empty-diff 成因不受影响：仍出 previewNoDiff 原文案，无错因小字
+    rpc.getDiff = vi.fn(async () => ({ patch: '', binary: false }))
+    rpc.readFile = vi.fn(async () => ({ content: 'empty-body', truncated: false }))
+    wrapper!.unmount()
+    document.body.innerHTML = ''
+    wrapper = await mountDiffReview({ filePath: 'a.ts' })
+    expect(bodyEl('diff-review-state')?.textContent).toContain('无差异 · 显示文件内容')
+    expect(bodyEl('diff-review-git-error')).toBeNull()
   })
 
   it('session：跨会话切换同帧收敛——DOM 不含上一会话路径与 rail 内容', async () => {

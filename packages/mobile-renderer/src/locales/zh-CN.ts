@@ -111,6 +111,7 @@ export default {
       fileStatusDeleted: '删除',
       fileStatusUnmerged: '未合并冲突',
       previewNoDiff: '无差异 · 显示文件内容',
+      gitErrorFallback: '差异读取失败 · 显示文件内容',
       previewTruncated: '内容已截断',
       loading: '加载中…',
       binary: '二进制文件 · 无差异视图',

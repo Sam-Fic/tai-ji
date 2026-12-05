@@ -2,7 +2,9 @@
  * diffReview Sheet 数据加载状态机（mobile-v3 P0 枝 3，design G8 /「开关与状态转移」
  * diff 数据态四行；acceptance R1 / R3-1）。
  *
- * 降级链（与桌面 useDetailPane 同源同语义）：
+ * 降级链（桌面 useDetailPane 的 git.diff catch 直接落 error 态 + error message；移动侧
+ * 保留 preview 降级但诚实标注 git 错因——git-error 成因的 preview 携带 gitError 错因摘要，
+ * Sheet 按 reason 单独出文案，不冒称「无差异」）：
  * - unmerged → 直接 file.read 预览（防御性死分支：runtime 把 unmerged 映射为 modified
  *   （A52，file-change-reconciler SIX_TO_FOUR），真机不可达——静态检 + 单测承载）；
  * - git.diff 相对路径调用（git-path.ts relativeToCwd——词法守门无 realpath 归一，macOS
@@ -34,7 +36,7 @@ export type DiffLoaderState =
   | { kind: 'idle' }
   | { kind: 'loading'; path: string }
   | { kind: 'diff'; patch: string; path: string }
-  | { kind: 'preview'; content: string; truncated: boolean; reason: PreviewReason; path: string }
+  | { kind: 'preview'; content: string; truncated: boolean; reason: PreviewReason; path: string; gitError?: string }
   | { kind: 'binary'; path: string }
   | { kind: 'error'; message: string; code?: DiffErrorKind; path: string }
 
@@ -92,11 +94,13 @@ export function createDiffReviewLoader(deps: DiffReviewLoaderDeps, sessionId: st
     let diff: { patch: string; binary: boolean }
     try {
       diff = await deps.getDiff(sessionId, relPath)
-    } catch {
+    } catch (e) {
       // stale 先检查（card-01-2/08-2）：已切走的过期目标不再发起兜底 file.read——
-      // 状态层零脏写同时调用层也不多一次无效 RPC（与成功分支同一序号检查）
+      // 状态层零脏写同时调用层也不多一次无效 RPC（与成功分支同一序号检查）。
+      // git 错因摘要随 preview 一并携带（诚实降级：不冒称「无差异」）；本文件无日志
+      // 出口，不打日志只携带（错因呈现归 Sheet）
       if (seq !== current) return
-      await readPreview(current, filePath, 'git-error')
+      await readPreview(current, filePath, 'git-error', errorMessageOf(e))
       return
     }
     if (seq !== current) return // stale：目标已切换，丢弃
@@ -111,12 +115,12 @@ export function createDiffReviewLoader(deps: DiffReviewLoaderDeps, sessionId: st
     state.value = { kind: 'diff', patch: diff.patch, path: filePath }
   }
 
-  /** 预览读取（empty-diff / unmerged / git-error 三成因共用；reject → error 态） */
-  async function readPreview(current: number, filePath: string, reason: PreviewReason): Promise<void> {
+  /** 预览读取（empty-diff / unmerged / git-error 三成因共用；reject → error 态）；gitError 仅 git-error 成因携带 */
+  async function readPreview(current: number, filePath: string, reason: PreviewReason, gitError?: string): Promise<void> {
     try {
       const read = await deps.readFile(relativeToCwd(deps.cwdOf(sessionId), filePath), sessionId)
       if (seq !== current) return // stale：丢弃
-      state.value = { kind: 'preview', content: read.content, truncated: read.truncated, reason, path: filePath }
+      state.value = { kind: 'preview', content: read.content, truncated: read.truncated, reason, path: filePath, gitError }
     } catch (e) {
       if (seq !== current) return
       state.value = { kind: 'error', message: errorMessageOf(e), code: errorKindOf(e), path: filePath }

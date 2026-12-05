@@ -109,6 +109,7 @@ export default {
       fileStatusDeleted: 'Deleted',
       fileStatusUnmerged: 'Unmerged conflict',
       previewNoDiff: 'No diff · showing file content',
+      gitErrorFallback: 'Diff unavailable · showing file content',
       previewTruncated: 'Content truncated',
       loading: 'Loading…',
       binary: 'Binary file · no diff view',
