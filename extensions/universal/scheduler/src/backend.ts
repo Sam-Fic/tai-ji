@@ -181,6 +181,10 @@ export class PiSchedulerBackend implements SchedulerBackend {
     }
     // port 缺席（base-tool-enhance session_start 装配异常 / 版本混装窗口，生产不可达
     // 常态）：直发兜底——与迁移前 sendMessage 原路径逐字一致（at-most-once），warn 即修复信号。
+    // C-ext-33 产出点断言豁免（details 结构性缺席）：本通道 payload 无 details
+    // （pi-scheduler:dispatched 契约 = 空对象 schema、无 required；port 主路径经
+    // assertContractPayload 的空载荷面分支放行），直发与主路径同 payload、无新增
+    // 漂移面，无业务对象可校验，不设 assertDetails。
     logger.warn(
       'delivery port not bound - scheduler dispatch falls back to direct send (no dedupe / no durability; check base-tool-enhance session_start bindDeliveryPort wiring)',
       { idempotencyKey },
