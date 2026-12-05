@@ -142,7 +142,7 @@ vi.mock('../src/services/session-history.js', async (importOriginal) => {
 // 槽空回退现状 spawn 链时会「顺带补位」——补位 spawn 经同一构造链再调一次 pm.createSession
 //（后台 fire-and-forget），会吃掉 stubNextCreatedClient 的 mockResolvedValueOnce 槽位并
 // 使 spawn 计数 +1。本文件钉的是 restore 主链语义；槽本体（三道检查/补位/让位）由
-// src/__tests__/warmup-pi-slot.test.ts 覆盖，此处 mock 为恒空槽（take 恒 empty、零补位）。
+// src/__tests__/session-lifecycle-restore-seeding.test.ts（warmup-pi-slot 节）覆盖，此处 mock 为恒空槽（take 恒 empty、零补位）。
 vi.mock('../src/services/session/warmup-pi-slot.js', () => {
   return {
     WARMUP_SLOT_SESSION_ID: 'warmup-pi-slot',

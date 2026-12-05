@@ -23,6 +23,22 @@ export default {
   revokeNavFailed: '撤回未完成，请重试',
   revokePiReclaimed: '会话进程已回收，恢复失败请重试',
   revokeWorkflowRunning: '后台任务运行中，完成或停止后再撤回',
+  // [edit-resend] 编辑重发失败 toast 文案（映射表 = core useChat 的
+  // EDIT_RESEND_ERROR_TOAST_KEYS，撤回六键一一对应 + content-blocked / cancel race 两键
+  // wave-1 修复新增；文案指向编辑，不写「撤回」——失败的动作用户感知是「编辑」）。
+  // {msg} = 原因段（P-05-04 wave-1：runtime reply reason / envelope message，缺席回退码名）
+  editResendBusy: '生成中，停止后再编辑重发（{msg}）',
+  editResendNoMapping: '该消息不支持编辑重发，可尝试刷新对话流后重试（{msg}）',
+  editResendExtensionMissing: '编辑重发组件未就绪，建议重启会话（{msg}）',
+  editResendNavFailed: '编辑重发未完成，请重试（{msg}）',
+  editResendPiReclaimed: '会话进程已回收，恢复失败请重试（{msg}）',
+  editResendWorkflowRunning: '后台任务运行中，完成或停止后再编辑重发（{msg}）',
+  // [edit-resend wave-1] content-blocked（P-04-01）：编辑稿以 `/` 开头会被会话当内部命令
+  // 执行（树回退/审计锚伪造），runtime 受理前拒绝——文案指引用户去掉行首斜杠
+  editResendContentBlocked: '编辑内容不能以「/」开头（会被当作内部命令），请调整后再重试（{msg}）',
+  // [edit-resend wave-1] P-07-1：未送达条目收回被拒（点击瞬间已送达/条目不在册/持久化失败）
+  // → 不截断不重发，指引重新发起（重试将按已送达形态路由树回退编排）
+  editResendCancelRace: '消息状态已变化，请重新点击编辑重发（{msg}）',
 
   // 回执不可达（断连/超时收不到 reply）：命令可能已执行——不得说「失败」（会诱导重发双执行），
   // 恢复动作 = 先看对话流确认后再决定是否重跑

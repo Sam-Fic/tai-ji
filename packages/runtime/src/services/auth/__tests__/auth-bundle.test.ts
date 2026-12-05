@@ -35,6 +35,8 @@ let authService: AuthService
 function makeAuthService(): AuthService {
   return new AuthService({
     authStorage,
+    // 写通道替身 = 直写 authStorage.set（本节无实例 store，不设占用守卫；守卫的用例见 provider-instances-service）
+    credentialWriter: { saveCredential: (providerId: string, credential: Credential) => authStorage.set(providerId, credential) },
     getOAuthConfig: () => undefined,
     broadcast: vi.fn(),
     nextPushId: vi.fn(() => 'evt-test'),
@@ -115,6 +117,23 @@ describe('A1-4 验收 3：saveCredential 写通道（唯一写入口）', () => 
     await authService.saveCredential('deepseek', { type: 'api_key', key: 'sk-loop' })
     await expect(authService.getCredential('deepseek')).resolves.toEqual({ type: 'api_key', key: 'sk-loop' })
   })
+
+  it('saveCredential 只委托注入的 credentialWriter，不直接持有 authStorage.set（守卫在写通道上的前提）', async () => {
+    const saveCredential = vi.fn<(providerId: string, credential: Credential) => Promise<void>>(async () => undefined)
+    const svc = new AuthService({
+      authStorage,
+      credentialWriter: { saveCredential },
+      getOAuthConfig: () => undefined,
+      broadcast: vi.fn(),
+      nextPushId: vi.fn(() => 'evt-test'),
+      clearApiKey: vi.fn(),
+    })
+    await svc.saveCredential('zai-coding-cn', { type: 'api_key', key: 'sk-delegated' })
+    expect(saveCredential).toHaveBeenCalledTimes(1)
+    expect(saveCredential).toHaveBeenCalledWith('zai-coding-cn', { type: 'api_key', key: 'sk-delegated' })
+    // 替身不落盘 → auth.json 无此条目：证明落盘面只有注入的写通道一个
+    expect(readAuthRaw()['zai-coding-cn']).toBeUndefined()
+  })
 })
 describe('A1-4 验收 3（全链路）：setProvider catalog apiKey → AuthService → auth.json 落盘', () => {
   it('catalog provider 保存 apiKey 经 credentialWriter（AuthService）写 auth.json，models.json 不物化条目', async () => {
@@ -156,22 +175,28 @@ const OAUTH_CONFIG: BuiltinOAuthConfig = {
 }
 
 
-function makeDeps(overrides?: Partial<AuthServiceDeps>): AuthServiceDeps & { events: ServerMessage[] } {
+/** set = auth.json 落盘面的替身（credentialWriter 背后那一个写入口；用例经 deps.set 断言落盘调用）。 */
+type AuthDepsForTest = AuthServiceDeps & { events: ServerMessage[]; set: ReturnType<typeof vi.fn<(providerId: string, credential: Credential) => Promise<void>>> }
+
+function makeDeps(overrides?: Partial<AuthServiceDeps>): AuthDepsForTest {
   const events: ServerMessage[] = []
-  const authStorage: Pick<AuthServiceDeps['authStorage'], 'get' | 'getAll' | 'set' | 'remove' | 'hasOAuth'> = {
+  const set = vi.fn<(providerId: string, credential: Credential) => Promise<void>>(async () => undefined)
+  const authStorage: AuthServiceDeps['authStorage'] = {
     get: vi.fn(async () => undefined),
     getAll: vi.fn(async () => ({})),
-    set: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
     hasOAuth: vi.fn(async () => false),
   }
   return {
     authStorage,
+    // 写通道替身：落盘面只有 set 一个（守卫拒绝的用例在 provider-instances-service 测试）
+    credentialWriter: { saveCredential: async (providerId: string, credential: Credential) => { await set(providerId, credential) } },
     getOAuthConfig: vi.fn((id: string) => (id === 'xai' ? OAUTH_CONFIG : undefined)),
     broadcast: vi.fn((msg: ServerMessage) => events.push(msg)),
     nextPushId: vi.fn(() => 'evt-1'),
     clearApiKey: vi.fn(),
     events,
+    set,
     ...overrides,
   }
 }
@@ -213,7 +238,7 @@ describe('AuthService.login', () => {
     }, { interval: 1 })
 
     expect(runOAuthLogin).toHaveBeenCalledWith('xai', OAUTH_CONFIG, expect.any(Object), expect.any(AbortSignal))
-    expect(deps.authStorage.set).toHaveBeenCalledWith('xai', expect.objectContaining({ type: 'oauth', access: 'at' }))
+    expect(deps.set).toHaveBeenCalledWith('xai', expect.objectContaining({ type: 'oauth', access: 'at' }))
     // I9 both 清理②：OAuth 成功 → 清 models.json apiKey
     expect(deps.clearApiKey).toHaveBeenCalledWith('xai')
     // 事件顺序：deviceCode → success
@@ -247,7 +272,7 @@ describe('AuthService.login', () => {
     expect(deps.events.find((e) => e.type === 'auth.error')?.payload).toEqual({
       providerId: 'xai', message: 'OAuth device code expired',
     })
-    expect(deps.authStorage.set).not.toHaveBeenCalled()
+    expect(deps.set).not.toHaveBeenCalled()
     expect(deps.clearApiKey).not.toHaveBeenCalled()
   })
 
@@ -260,7 +285,7 @@ describe('AuthService.login', () => {
     svc.login('xai', onAuthenticated)
     await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledTimes(1), { interval: 1 })
     // 回调时点 = 凭据已落盘 + 成功事件已广播（消费方按 auth.json 现状重跑）
-    expect(deps.authStorage.set).toHaveBeenCalled()
+    expect(deps.set).toHaveBeenCalled()
     expect(deps.events.some((e) => e.type === 'auth.success')).toBe(true)
     expect(deps.events[deps.events.length - 1]?.type).toBe('auth.success')
   })
@@ -304,6 +329,26 @@ describe('AuthService.login', () => {
     }, { interval: 1 })
     const serialized = JSON.stringify(deps.events)
     expect(serialized).not.toContain('SUPER-SECRET-TOKEN')
+  })
+
+  it('OAuth 完成写盘经注入的凭据写通道：守卫以 instance_id_occupied 拒绝 → 推 auth.error（文案即恢复动作），不广播 success、不清 apiKey', async () => {
+    // 设备码等待期间 base id 被实例占用：凭据不得落 auth.json（落盘即遮蔽实例凭据）
+    const occupied = Object.assign(new Error('provider id "xai" 已被 provider 实例占用：请编辑该实例行，或先删除该实例'), { code: 'instance_id_occupied' })
+    const deps = makeDeps({
+      credentialWriter: { saveCredential: async () => { throw occupied } },
+    })
+    const svc = new AuthService(deps)
+    vi.mocked(runOAuthLogin).mockImplementation(async () => oauthCred())
+
+    svc.login('xai')
+    await vi.waitFor(() => {
+      expect(deps.events.some((e) => e.type === 'auth.error')).toBe(true)
+    }, { interval: 1 })
+
+    expect(deps.events.find((e) => e.type === 'auth.error')?.payload).toEqual({ providerId: 'xai', message: occupied.message })
+    expect(deps.events.some((e) => e.type === 'auth.success')).toBe(false)
+    expect(deps.clearApiKey).not.toHaveBeenCalled()
+    expect(deps.set).not.toHaveBeenCalled()
   })
 })
 describe('AuthService.cancel', () => {
@@ -412,7 +457,7 @@ describe('AuthService.cancel', () => {
 
     // flow 在 abort 后带着已获取的 token 返回：不得写 auth.json / 清 apiKey / 广播 success
     await vi.waitFor(() => {
-      expect(deps.authStorage.set).not.toHaveBeenCalled()
+      expect(deps.set).not.toHaveBeenCalled()
       expect(deps.clearApiKey).not.toHaveBeenCalled()
       expect(deps.events.some((e) => e.type === 'auth.success')).toBe(false)
     }, { interval: 1 })
@@ -427,7 +472,7 @@ describe('AuthService.cancel', () => {
     const svc = new AuthService(deps)
     // 模拟 proper-lockfile 锁等待：set() 挂起直到测试主动释放（cancel 期间凭据已写盘）
     let releaseSet: (() => void) | undefined
-    vi.mocked(deps.authStorage.set as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+    deps.set.mockImplementation(async () => {
       await new Promise<void>((resolve) => {
         releaseSet = resolve
       })
@@ -437,7 +482,7 @@ describe('AuthService.cancel', () => {
     svc.login('xai')
     // flow 已进入 set() 锁等待（凭据已写盘，broadcast 前）
     await vi.waitFor(() => {
-      expect(deps.authStorage.set).toHaveBeenCalledWith('xai', expect.objectContaining({ type: 'oauth' }))
+      expect(deps.set).toHaveBeenCalledWith('xai', expect.objectContaining({ type: 'oauth' }))
     }, { interval: 1 })
     expect(svc.cancel('xai')).toEqual({ cancelled: true })
     // 释放锁：set() 返回后必须复查 abort——不得清 apiKey / 广播 success，且移除刚写入的凭据

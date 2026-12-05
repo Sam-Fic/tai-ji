@@ -326,6 +326,16 @@ export class BtwService {
    */
   private readonly registry = new Map<string, BtwLineRecord>()
 
+  /**
+   * 同主会话 createLine 的串行闸门链尾（键 = mainSid）。线目录按主会话共享
+   * （getBtwThreadDir(mainSid) 单目录），fork 引导的失败清理以「调用前快照之外」为
+   * 删除集——并发两次创建时，晚失败方的清理集会包含先完成方已登记的 sessionFile
+   * （rmSync 删活跃线文件 = 线进程续写已 unlink 的 inode，重启扫描消失、线不 restore，
+   * 静默数据丢失）。串行化使「快照之外」与已登记集构造性不相交（btw-fork-exec
+   * removeForkResidue 边界③的代码保证，非时序声称）。跨 mainSid 无共享目录，不排队。
+   */
+  private readonly createChainTails = new Map<string, Promise<void>>()
+
   constructor(private readonly deps: BtwServiceDeps) {
   }
 
@@ -446,8 +456,14 @@ export class BtwService {
   // ── 创建（D3 三分支）──
 
   /**
-   * 创建 btw 线：源检查 →（分支①）pi 原生 fork 或（分支②）回落无 fork 新建 →
-   * 惰性 spawn 线进程 → 附着/读回 → registerSession(surface:'btw') → 注册表登记。
+   * 创建 btw 线（同主会话串行闸门）：源检查 →（分支①）pi 原生 fork 或（分支②）回落
+   * 无 fork 新建 → 惰性 spawn 线进程 → 附着/读回 → registerSession(surface:'btw') →
+   * 注册表登记。
+   *
+   * 串行化（createChainTails）：同 mainSid 的调用按到达序排队——前驱完成（成功或失败）
+   * 后才进入创建编排。排队只排序不传播失败（前驱异常不阻断后续创建）；调用方各拿
+   * 各的结果/异常。线目录按主会话共享，fork 失败清理的删除集（基线快照之外）依赖
+   * 「调用期间无并发写者」才与已登记集不相交（removeForkResidue 边界③的代码保证）。
    *
    * 全程零触碰主会话进程与主会话文件（P-no-abort 结构面：主 turn 不可能被本路径
    * 打断——真机断言归 S7 真实进程层）；零直写线会话文件（fork 文件由 pi 写、
@@ -457,6 +473,24 @@ export class BtwService {
    * 快照 kind 纯判定归 resolveSnapshotKind、spawn/附着/登记归 spawnAndRegisterLine。
    */
   async createLine(req: BtwCreateRequest): Promise<BtwCreateResult> {
+    const { mainSid } = req
+    const prevTail = this.createChainTails.get(mainSid) ?? Promise.resolve()
+    let releaseNext!: () => void
+    const myTail = new Promise<void>(resolve => { releaseNext = resolve })
+    this.createChainTails.set(mainSid, myTail)
+    try {
+      await prevTail
+      return await this.createLineEnqueued(req)
+    } finally {
+      // 本调用（成功或失败）完成才放行下一个；链尾仍指向自己才回收（被后续调用
+      // 接链后不清除他人登记，防 Map 条目泄漏的幂等收尾）。
+      releaseNext()
+      if (this.createChainTails.get(mainSid) === myTail) this.createChainTails.delete(mainSid)
+    }
+  }
+
+  /** createLine 排队后的创建编排（原实现体；串行闸门见 createLine）。 */
+  private async createLineEnqueued(req: BtwCreateRequest): Promise<BtwCreateResult> {
     const { mainSid, cwd } = req
     const threadDir = getBtwThreadDir(mainSid)
     const label = req.label ?? basename(cwd)

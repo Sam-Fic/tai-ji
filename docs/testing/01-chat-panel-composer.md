@@ -56,6 +56,8 @@ testid 以组件 template 内 `data-testid` / `test-id` 属性为准（下表为
 | `submit-btn` | CreateBranchModal.vue | 新建分支提交按钮 |
 | `composer-box` | Composer.vue | composer 容器（Landing + Panel 态都有） |
 | `msg-revoke-button` | packages/ui `UserBubble.vue` | hover user 气泡显示；生成中 `aria-disabled=true` + title「生成中，停止后可撤回」（消息撤回，ADR-0076） |
+| `msg-edit-button` | packages/ui `UserBubble.vue` | hover user 气泡显示（仅最后一条 user turn、非生成中）；点击进入编辑态（编辑重发 edit-resend） |
+| `user-bubble-edit-composer` / `user-bubble-edit-cancel` / `user-bubble-edit-submit` | renderer `UserBubbleEditComposer.vue` | 编辑态简化 composer 容器 / 取消 / 提交（已有条目补登记） |
 
 ## 4. 状态机（useNewTaskFlow）
 
@@ -368,7 +370,8 @@ testid 以组件 template 内 data-testid 属性为准。
 | `tray-native-panel` | 面板容器（`data-kind` = 面板类型；`data-pinned` = pin 态） |
 | `tray-panel-tabs` / `tray-panel-tab-{running|ended}` / `tray-panel-tab-count-{bucket}` | 分桶筛选槽（进行中 / 已结束两桶） |
 | `tray-bash-row` / `tray-subagent-row` / `tray-workflow-row` | 各面板行（行内操作仅 pin 态） |
-| `tray-widget-button` / `tray-widget-panel` / `tray-widget-panel-progress-fill` | 协议 widget 区条目与面板（todo / goal） |
+| `tray-widget-button` / `tray-widget-panel` / `tray-widget-panel-progress-fill` | 协议 widget 区条目与面板（todo / goal / subagent / workflow） |
+| `list-tree-full-{i}-content` / `-text` / `-copy` | 协议 list-tree 行的悬停浮层（`TreeItem.fullLabel` 声明时：显示完整文本 + 复制按钮；缺省 = 无该浮层） |
 
 **模式可见性（chip + 声明行）**：
 

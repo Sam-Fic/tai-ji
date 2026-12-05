@@ -70,6 +70,7 @@ import {
 	hasPendingId,
 	isPendingActive,
 	normalizePendingType,
+	resolveCollectRootIds,
 	type PendingEntry,
 	type PendingKind,
 	type PendingStatus,
@@ -140,7 +141,7 @@ interface CollectToolDetails {
 const COLLECT_RESULTS_DESCRIPTION = [
 	"Block and batch-collect results of background async operations (workflow / subagent / bash background tasks / managed session claims), instead of receiving one notification per completion.",
 	"Returns collected (entries: {id, type, outcome, content, details}), stillOpen (not collected: {id, note?}) and errors (unknown ids, listed individually without blocking the known subset).",
-	"ids: target operation ids (as returned when dispatching background tasks). Omitted = every active pending operation of the current session, EXCLUDING managed-session lifetime claims (alive-markers that only settle when the session dies — waiting on them would hang indefinitely) and registrations inherited from a forked parent session.",
+	"ids: target operation ids (as returned when dispatching background tasks). Workflow member ids are resolved to their workflow run id, so the main session collects the run's aggregated result. Omitted = every active pending operation of the current session, EXCLUDING managed-session lifetime claims (alive-markers that only settle when the session dies — waiting on them would hang indefinitely) and registrations inherited from a forked parent session.",
 	"A managed-session batched notification matched by any of its keys returns one entry per key of that batch (same payload shared). Collecting an already-collected id again returns its snapshot (no duplicate injection). Interruption (user abort) returns normally with the arrived subset.",
 	"Do NOT use this tool as a liveness or status check — it blocks the current turn until all awaited results arrive. Immediate status queries go to pending_notifications (list).",
 	"DO NOT omit ids when you only care about specific operations — the default wait set blocks on every active non-lifetime pending operation of this session at once.",
@@ -239,6 +240,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			// lifetime 债权标记落盘透传（result-collect 设计 §3.4 kind 读取链写侧落点；
 			// 无标记条目形状不变——非 managed 注册零字段增量）
 			...(parsed.kind ? { kind: parsed.kind } : {}),
+			...(parsed.collectRootId ? { collectRootId: parsed.collectRootId } : {}),
 		});
 
 		debugLog("debug", "listener: pending:register appended", { id: parsed.id });
@@ -368,7 +370,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 		// − 跨 session 残留，currentSessionId 空串回退同款）。
 		let waitKeys: string[];
 		if (params.ids) {
-			waitKeys = [...new Set(params.ids)];
+			waitKeys = resolveCollectRootIds(entries, params.ids, currentSessionId);
 		} else {
 			waitKeys = computeCollectWaitKeys(entries, currentSessionId);
 		}
@@ -551,6 +553,7 @@ interface ParsedRegister {
 	type: PendingType;
 	name: string;
 	kind?: PendingKind;
+	collectRootId?: string;
 }
 
 /** 解析 pending:register 事件 data（容错缺失/类型错误字段） */
@@ -566,6 +569,9 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		// lifetime 标记白名单解析（result-collect 设计 §3.4；未知值不透传 = 缺省
 		// send 债权语义，与 normalizeRegisterEntry 读取侧白名单同口径防漂移）
 		...(d.kind === "lifetime" ? { kind: "lifetime" as const } : {}),
+		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
+			? { collectRootId: d.collectRootId }
+			: {}),
 	};
 }
 

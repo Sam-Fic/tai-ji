@@ -38,6 +38,10 @@ export default {
     toggleSidebarExpand: '展开侧栏',
     toggleSidebarCollapse: '收起侧栏',
     toggleSidebarAria: '切换侧栏',
+    // 窄窗强制收起态（视口宽不大于窄窗阈值）下侧栏开关钮的悬停文案与点击提示（#79）：
+    // 此时点击只记展开意图，拉宽窗口后自动展开
+    sidebarNarrowTooltip: '窗口太窄，侧栏已自动收起；拉宽窗口后自动展开',
+    sidebarNarrowHint: '侧栏因窗口太窄已收起。把窗口拉宽，侧栏会自动展开。',
     back: '后退',
     forward: '前进',
     // session JSONL 文件名按钮（PanelHeader，2026-10-14 用户裁决回归）：点击复制磁盘绝对路径
@@ -791,6 +795,7 @@ export default {
       engineModelMissing: '引擎未能加载该模型：已自动刷新模型配置但仍失败，通常是 provider 配置有误，请到设置页检查该模型定义与 API Key',
       aggregationRouteNotInSession: '该模型路由在当前会话尚不可用（pi 在会话加载时注册路由），请新建会话后使用',
       aggregationExtensionDisabled: '模型路由扩展已被禁用，请在扩展管理中启用后使用',
+      providerInstanceNotInSession: '该实例在当前会话尚不可用（新实例在会话加载时注册），请新建会话后使用',
     },
   },
   ambiguous: {

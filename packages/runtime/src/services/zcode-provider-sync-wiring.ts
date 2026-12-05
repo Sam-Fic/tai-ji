@@ -14,15 +14,18 @@
  */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { ProviderInstance } from '@taiji/shared'
 import { ZCODE_PI_SYNCED_PROVIDER_CONFIG_SEGMENTS } from '@zhushanwen/subagent-engine-sdk'
 import { getDataDir } from '@taiji/shared/paths'
 // logger 是 C-comm-03 文档登记受控例外（横切关注点，port 化只增加无意义间接层）
 import { logger } from '../infra/logger.js'
 import type { IConfigStore } from './ports/config.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
-import { getMergedCatalogModels, type MergedCatalogView } from './provider-catalog.js'
+import { getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, type MergedCatalogView } from './provider-catalog.js'
 import {
+  readCatalogProviderEntry,
   syncZcodeProviders,
+  type MappingModelSource,
   type ZcodeProviderSyncOutcome,
   type ZcodeProviderSyncPaths,
 } from './zcode-provider-sync.js'
@@ -42,6 +45,27 @@ export function defaultZcodeProviderSyncPaths(): ZcodeProviderSyncPaths {
   }
 }
 
+/**
+ * 附加段（taijiExtra）base 的当前模型清单 → 映射模型源（zcode-mirror 实例源的附加段供数）。
+ *
+ * 清单取数 = provider-catalog getBaseVisibleModels（实例模型集的跟随源单点：模板快照 ⊕
+ * 远程元数据补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合
+ * （G8：附加段实例模型 = 模板快照 ⊕ 远程元数据）；本函数只做 zcode 映射形态的换算。
+ * 模型级 api / baseUrl 缺省回落模板 provider 级值（桥侧 toModelDefinition 同判据：远程
+ * 追加的模型可省略两字段），空 id 条目已在取数点剔除。
+ * 远程元数据域缓存缺失 / 损坏 = 纯模板（loadRemoteConfig fail-safe）。非附加段 id 返回 undefined。
+ */
+export function defaultTaijiExtraModels(baseId: string): MappingModelSource[] | undefined {
+  if (!isTaijiExtraProvider(baseId)) return undefined
+  const template = readCatalogProviderEntry(baseId)
+  return getBaseVisibleModels(baseId).map((m): MappingModelSource => ({
+    id: m.id,
+    api: m.api !== undefined && m.api !== '' ? m.api : template?.api,
+    baseUrl: m.baseUrl !== undefined && m.baseUrl !== '' ? m.baseUrl : template?.baseUrl,
+    contextWindow: m.contextWindow > 0 ? m.contextWindow : undefined,
+  }))
+}
+
 /** 组合根实际装配的三项必填；其余为测试注入点（缺省 = 生产形态）。 */
 export interface ZcodeProviderStartupSyncDeps { // oe-exempt:20261012:framework:接线 DI 契约,单实现常态
   readonly configStore: Pick<IConfigStore, 'readModels' | 'getEnabledModels'>
@@ -55,6 +79,14 @@ export interface ZcodeProviderStartupSyncDeps { // oe-exempt:20261012:framework:
   readonly paths?: ZcodeProviderSyncPaths
   /** catalog 合并视图单点（缺省 = getMergedCatalogModels 直传）。 */
   readonly getMergedCatalogModels?: (providerId: string) => MergedCatalogView | undefined
+  /**
+   * provider-instances.json 读通道（provider-instances 设计 G10：zcode 镜像纳入实例）。可选注入：
+   * 未注入 = 实例不进同步候选集（向后兼容降级——测试装配不破；生产组合根恒注入，与 resolver
+   * 第三源 / listProviders 实例源同一个 store 单例）。
+   */
+  readonly instances?: { listSync(): ProviderInstance[] }
+  /** 附加段 base 模型清单单点（缺省 = defaultTaijiExtraModels 直传）。 */
+  readonly getTaijiExtraModels?: (baseId: string) => readonly MappingModelSource[] | undefined
   /** 日志通道（缺省 = logger，warn/info 同落 runtime 日志文件）。 */
   readonly log?: { warn(message: string): void; info(message: string): void }
   /**
@@ -92,6 +124,8 @@ export async function runZcodeProviderStartupSync(
       paths,
       isModelsCorrupted: deps.isModelsCorrupted,
       getMergedCatalogModels: deps.getMergedCatalogModels ?? getMergedCatalogModels,
+      ...(deps.instances ? { instances: deps.instances } : {}),
+      getTaijiExtraModels: deps.getTaijiExtraModels ?? defaultTaijiExtraModels,
       warn: message => log.warn(message),
     })
     if (outcome.status === 'written') {

@@ -18,6 +18,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
+// 集成测试门控（TAIJI_TEST_INTEGRATION）：两组用例均 spawn 真子进程跑
+// scripts/check-engine-spawn-guard.mjs，本地默认跳过（SSOT =
+// test-guard/integration-gate.ts）。整文件属门控（用例级 skipIf 形态，文件留 main 组）。
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../../../test-guard/integration-gate.ts";
+
+/** 门控 describe 名后缀（门控关闭时显示 skip 理由，开启时零后缀）。 */
+const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
+
 const execFileAsync = promisify(execFile);
 const GUARD = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -31,7 +39,7 @@ afterEach(() => {
   tmpRoots = [];
 });
 
-describe("静态断言：引擎包任务子进程必经 spawnEngineChild", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`静态断言：引擎包任务子进程必经 spawnEngineChild${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
   it("正例：两引擎包 src 干净且存在 spawnEngineChild 消费点", async () => {
     const { stdout } = await execFileAsync("node", [GUARD]);
     expect(stdout).toContain("[engine-spawn-guard] PASS");

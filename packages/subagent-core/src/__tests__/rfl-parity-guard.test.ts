@@ -21,6 +21,14 @@ import { promisify } from "node:util";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+// 集成测试门控（TAIJI_TEST_INTEGRATION）：检查器黑盒自测逐用例 spawn 真子进程
+// （node scripts/check-rfl-parity.mjs），本地默认跳过（SSOT =
+// test-guard/integration-gate.ts）；下方 A14 身份对齐算法组为纯逻辑，留默认组。
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../test-guard/integration-gate.ts";
+
+/** 门控 describe 名后缀（门控关闭时显示 skip 理由，开启时零后缀）。 */
+const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
+
 /** Node 内置 TS 类型擦除（.dwf.ts 是 TS，不能直接 import）：包一层便于统一改写。 */
 function stripTypeScriptTypesForTest(code: string): string {
   return stripTs(code, { mode: "strip" });
@@ -125,7 +133,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
-describe("check-rfl-parity.mjs（双实现锁步检查行为）", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`check-rfl-parity.mjs（双实现锁步检查行为）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
   it("两侧一致 → exit 0（夹具即真实 pi 源码，验证检查对真实形态恒绿）", async () => {
     const zcode = buildZcodeFixture(dir);
     const res = await runGuard({ PI_RFL: piCopy, ZCODE_RFL: zcode, RFL_REQUIRE_ZCODE: "1" });

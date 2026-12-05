@@ -35,6 +35,16 @@
  * 零网络刷新，由注册时携带的 `refreshModels` 钩子重读缓存返回新并集。实装在
  * `src/catalog-bridge.ts`。
  *
+ * 实例注册（第三个职责，provider-instances 设计挂点）：taiji 的 provider 实例定义
+ * （`<dataDir>/provider-instances.json`，runtime 唯一写方）经同一工厂期
+ * `pi.registerProvider` 注入，让同一内置 provider 多账号共存（凭据内存注入，不落 pi
+ * 文件）。注册与 session_start 对账实装在 `src/instances-bridge.ts`（C-ext-32 单点：
+ * 注册只发生在 provider-live-sync 包内）；对账先实例后目录——同 id 首实例与目录投喂
+ * 共享注册表条目（merge 后同键），实例侧的 unregister 会连目录投喂的注入一起清掉，
+ * 实例桥把被撤销的同 id 经 `overlayBridge.rebuildAfterInstanceWithdrawal` 交给目录投喂
+ * 桥原位重灌（目录对账自身的已注册集仍记着该 id、会跳过），同一步内完成无中间观察窗。
+ * 工厂期的实例注册只是排队（pi 加载期不校验），成败在 session_start 对账确认。
+ *
  * 安全护栏：models.json 缺失（读出 ENOENT）时**跳过刷新**——refresh 会重读磁盘、
  * 以「无 override 的空配置」重建可用集合，配置源缺失窗口内刷新会把一次坏写放大成
  * 用户自定义 provider 的真正丢失（引擎保留 spawn 期快照；文件写回后的下一次会话
@@ -59,6 +69,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { REFRESH_MODELS_COMMAND } from "@zhushanwen/extension-protocol";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import { injectCatalogOverlay, type CatalogOverlayBridge } from "./catalog-bridge.ts";
+import { injectProviderInstances } from "./instances-bridge.ts";
 
 /** pi 的 models.json 授权源文件名（加载时同步的存在性护栏判据）。 */
 const MODELS_JSON = "models.json";
@@ -137,9 +148,18 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
   // 统一 flush，晚于 `--model` 解析就覆盖不了 spawn 近似回退。返回 null = 非 taiji 托管
   // 环境（R1），注册对账整条不挂。
   const overlayBridge: CatalogOverlayBridge | null = injectCatalogOverlay(pi);
+  // 实例注册（provider-instances 设计挂点）：同一工厂期、同一 R1 门（两者同空同非空）；
+  // overlay 先行——后缀实例的初始模型集取目录投喂当拍的 base 并集。
+  const instancesBridge = injectProviderInstances(pi, overlayBridge);
 
   pi.on("session_start", async (_event, sessionCtx) => {
     try {
+      // 实例对账先行：删除/停用/改字段的实例 unregister 时会同键清掉目录投喂的注入
+      // （同 id 首实例与目录投喂共享注册表条目），随后的目录对账原位重建——两步同拍
+      // 完成，无中间观察窗。
+      if (instancesBridge !== null) instancesBridge.reconcile();
+
+      // 共用同步链（内部含注册对账 D5 → models.json 缺失护栏 → 零网络刷新）。
       await syncModelSnapshot(sessionCtx.modelRegistry, overlayBridge, "session start");
     } catch (err) {
       // 同步失败不阻断会话启动：下次 session_start 重试。

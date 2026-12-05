@@ -123,7 +123,7 @@ export interface RunContextParams {
    * 身份 env；见 SDK `identity-env.ts` 的 `SUBAGENT_IDENTITY_ENV`）。
    *
    * 为什么是信封而不是三个平铺键：`slug` 与 task 侧 `description` 是同一语义的两种写法，
-   * 平铺进 ctx 会撞 wire 层绝对条款「同一语义不得 task/ctx 双写」（`wire-field-locks.test.ts`
+   * 平铺进 ctx 会撞 wire 层绝对条款「同一语义不得 task/ctx 双写」（src/protocol/wire-field-locks.ts
    * 的 `keyof AgentCallOpts & keyof RunContextParams = never`）；信封把「record 身份」立成
    * 一个独立概念（与「怎么执行这次调用」的 task 面正交），也给后续身份字段一个归处。
    *

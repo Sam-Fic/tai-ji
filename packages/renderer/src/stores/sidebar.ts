@@ -18,6 +18,11 @@
  * 最终 collapsed 对外只读。窄窗自动收起因此是纯视口驱动的临时形态：用户没表达过收起意图时，
  * 放宽窗口自动弹回；表达过（userCollapsed=true）则保持收起。
  *
+ * 窄窗内的展开请求（#79）：强制收起态下点展开只能记意图、界面不变（collapsed 恒真），
+ * 用户看到的是「按钮没反应」。toggleCollapsed 在该态每次调用把 narrowExpandRequestCount +1
+ * （单调计数，不清零），壳层 useSidebarNarrowExpandHint 据此弹提示告知拉宽窗口；store 自身
+ * 不做 UI。非窄窗态 toggle 不动该计数。
+ *
  * [HISTORICAL] 单字段混装缺陷：collapsed 曾是单一 ref，窄窗自动收起与手动切换共写同一位并
  * 全部落盘——离开断点后无人写回展开（不弹回），且视口临时态污染用户偏好持久化（从未点过
  * 收起钮的用户刷新后仍折叠）。拆分两事实源后该类补偿逻辑结构性不存在。
@@ -104,6 +109,12 @@ export const useSidebarStore = defineStore('sidebar', () => {
   const userCollapsed = ref(loadCollapsed())
   /** 视口强制位：唯一写手 = useNarrowWindowCollapse（挂载即查 + matchMedia change）。不持久化。 */
   const viewportNarrow = ref(false)
+  /**
+   * 窄窗展开请求计数：强制收起态下 toggleCollapsed 每次调用 +1（唯一增点；单调、不清零、
+   * 不持久化）。只读消费方 = useSidebarNarrowExpandHint（转 toast）。计数形态让重复点击
+   * 每次都触发 watch，无需消费方回写清零。
+   */
+  const narrowExpandRequestCount = ref(0)
   /** 最终折叠态（只读派生）：用户意图收起 OR 视口强制收起。 */
   const collapsed = computed(() => userCollapsed.value || viewportNarrow.value)
   /** 展开宽度（px）：唯一写手 = SidebarResizeHandle 的 setWidth。持久化时点归写手（拖动结束/键盘）。 */
@@ -122,11 +133,31 @@ export const useSidebarStore = defineStore('sidebar', () => {
     persistSideWidth(widthPx.value)
   }
 
-  /** 用户意图切换（收起/展开按钮 + ⌘B）：对当前可见形态取反写意图位，不直接写最终 collapsed——
-   *  窄窗强制收起态下点开 → 意图=展开（放宽后弹回）；点合 → 意图=收起（放宽后保持收起）。 */
+  /**
+   * 用户意图切换（收起/展开按钮 + ⌘B + 命令面板 + 搜索面板）：对当前可见形态取反写意图位，
+   * 不直接写最终 collapsed。
+   * 窄窗强制收起态下可见形态恒为「展开」：每次点击都表达展开意图（意图=展开，放宽后弹回），
+   * 同时 narrowExpandRequestCount +1 交壳层给可见提示——否则界面对点击零反应。
+   * 非窄窗态点合 → 意图=收起（放宽后保持收起）。
+   */
   function toggleCollapsed(): void {
+    if (viewportNarrow.value) {
+      userCollapsed.value = false
+      narrowExpandRequestCount.value += 1
+      return
+    }
     userCollapsed.value = !collapsed.value
   }
 
-  return { activeTab, userCollapsed, viewportNarrow, collapsed, widthPx, setWidth, persistWidth, toggleCollapsed }
+  return {
+    activeTab,
+    userCollapsed,
+    viewportNarrow,
+    narrowExpandRequestCount,
+    collapsed,
+    widthPx,
+    setWidth,
+    persistWidth,
+    toggleCollapsed,
+  }
 })

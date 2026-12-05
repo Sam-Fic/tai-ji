@@ -56,6 +56,8 @@ import type {
   RenameMode,
   RenameStyle,
   UsageStatsResult,
+  UsageAnalysisFilter,
+  UsageAnalysisResult,
   UiLocale,
   Segment,
   ArchiveSummary,
@@ -66,6 +68,7 @@ import type {
   AggregationRouteSaved,
   AggregationRouteView,
   ExtensionUpgradeResult,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
 import { createSession, fixtureMessages, fixtureSessions, e2eTestSession } from './data'
@@ -402,12 +405,22 @@ const timers = new Set<ReturnType<typeof setTimeout>>()
 // runtime transport 与本 mock 同源同值，原「注释互指」双定义删除）。
 
 /**
- * 已广播 in-flight 投递条目、且流式序列尚未走完的 session（abort 终态帧依据）。
+ * 已广播 in-flight 投递条目、且流式序列尚未走完的 session（abort 终态帧依据 + cancelDelivery
+ * 的「本 mock 已受理未终局」判定源——P-07-8 wave-1 门面对齐：对自身受理的条目如实回
+ * cancelled:true + 全文，对未知条目维持 cancelled:false）。
  * submitDelivery 登记、runSendStream settle（complete 或 aborted 中断退出）时清除——
  * abort 据此区分「有在途投递可补终态帧」与「流已自然走完」（后者 abort 不补帧，保持既有行为）。
  */
-// taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途投递条目跟踪（abort 终态帧依据，非 GUI 数据）
-const inflightDeliveryEntries = new Map<string, { clientUuid: string; preview: string }>()
+// taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途投递条目跟踪（abort 终态帧依据 + cancel 判定源，非 GUI 数据）
+const inflightDeliveryEntries = new Map<string, { clientUuid: string; preview: string; text: string }>()
+
+/**
+ * 已被 cancelDelivery 收回的条目（sessionId → clientUuid 集）：runSendStream 的取消检查点位
+ * 据此中断该条目的流式序列（收回后继续产出 assistant 回复 = 伪造「已撤条目仍有回合」事实，
+ * 真实内核对 queued 条目收回后永不投递）。流 settle 后随条目清理。
+ */
+// taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：被收回条目集（流中断依据，非 GUI 数据）
+const cancelledDeliveryEntries = new Map<string, Set<string>>()
 
 /** 在途 sleep 的 resolve 句柄（__clearTimers teardown 时统一 settle，防在途 runSendStream 永久悬挂在 await sleep） */
 // taste:allow-no-data-owner W24-EX-D（VITE_MOCK 测试基建，登记草稿）：在途 sleep resolve 句柄（teardown settle 用，非 GUI 数据）
@@ -1220,6 +1233,8 @@ const chatImpl = {
    * session.delivery 快照帧（direct/in-flight）供前端派生视图/morph 链路在 mock 模式可见。
    * 内核状态机不在 mock 层复刻（真实形态由 runtime 侧 u2/u3a 提供）——mock 只保证
    * 「提交 → 快照帧 → 回执」三帧在 mock 模式可达。
+   * [P-07-8 wave-1 门面对齐] 受理回执 state 回 'queued'（真 runtime 受理回执同款——受理时刻
+   * 条目未出站；快照帧仍回 in-flight 供演示），漂移的受理态不再与 P-07-1 的 reply 消费叠加。
    */
   async submitDelivery(
     sessionId: string,
@@ -1237,9 +1252,9 @@ const chatImpl = {
         entries: [{ clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), state: 'in-flight', lane: 'direct' }],
       },
     })
-    // 登记在途条目（abort 终态帧依据）：流序列 settle（complete 或 cancelled 退出）即清，
-    // 避免流走完后 session 再 abort 被误补 failed 帧。
-    inflightDeliveryEntries.set(sessionId, { clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS) })
+    // 登记在途条目（abort 终态帧依据 + cancelDelivery 判定源）：流序列 settle（complete 或
+    // cancelled 退出）即清，避免流走完后 session 再 abort 被误补 failed 帧。
+    inflightDeliveryEntries.set(sessionId, { clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), text })
     // [受理先于执行] 流启动推迟到 reply 之后（宏任务）：真实通道里 runtime 回受理 ack 后
     // pi 才开跑（受理事实先于执行事实）；mock 的同步 fire-and-forget 曾让 assistant 首事件
     // 抢在 reply 前落 chat store——appendUser（reply 后上屏）被排到 assistant 之后，分组
@@ -1252,7 +1267,7 @@ const chatImpl = {
         emit,
         sleep,
         pushSession,
-        isCancelled: (s) => cancelled.has(s),
+        isCancelled: (s) => cancelled.has(s) || cancelledDeliveryEntries.get(s)?.has(clientUuid) === true,
         TIMING,
       })
         .catch((e) => {
@@ -1262,9 +1277,27 @@ const chatImpl = {
           if (inflightDeliveryEntries.get(sessionId)?.clientUuid === clientUuid) {
             inflightDeliveryEntries.delete(sessionId)
           }
+          cancelledDeliveryEntries.get(sessionId)?.delete(clientUuid)
         })
     }, 0)
-    return { clientUuid, state: 'in-flight', lane: 'direct' }
+    return { clientUuid, state: 'queued', lane: 'direct' }
+  },
+
+  /**
+   * [edit-resend Q8 裁决] mock 门面最小委托既有 mock submitDelivery（mock 层如实回复受理
+   * 语义）：mock 无服务端树回退编排，编辑重发在 mock 模式下退化为普通提交演示（submitDelivery
+   * 同一 runSendStream 流），reply 包装为 edited:true + 受理回执。完整流式模拟不做（显式
+   * 不做表）；targetId 在 mock 无消费方（无树语义可回退）。
+   */
+  async editAndResend(
+    sessionId: string,
+    _targetId: string,
+    content: string,
+    clientUuid: string,
+    segments?: Segment[],
+  ): Promise<import('@taiji/shared').SessionEditAndResendReply> {
+    const submit = await this.submitDelivery(sessionId, content, clientUuid, undefined, segments)
+    return { sessionId, edited: true, submit }
   },
 
   /**
@@ -1281,6 +1314,22 @@ const chatImpl = {
    */
   async cancelDelivery(sessionId: string, clientUuid: string): Promise<ServerMessageMap['delivery.cancel']> {
     await sleep(TIMING.ack)
+    // [P-07-8 wave-1 门面对齐] 回执形态对齐真 runtime：本 mock 受理且未终局的条目如实回
+    // cancelled:true + 全文（真 queued 条目收回同款——cancelDelivery reply 契约 §3.4/D7），
+    // 撤销意图兑现为流中断 + 派生视图帧清条目；未知条目维持 cancelled:false + reason（mock
+    // 无内核持有，不伪造收回事实）。恒 false 的旧形态会与 P-07-1 的 reply 消费叠加——
+    // 编辑重发未送达分支在 mock 下永远走「竞态落败」拒绝。
+    const pending = inflightDeliveryEntries.get(sessionId)
+    if (pending?.clientUuid === clientUuid) {
+      inflightDeliveryEntries.delete(sessionId)
+      if (!cancelledDeliveryEntries.has(sessionId)) cancelledDeliveryEntries.set(sessionId, new Set())
+      cancelledDeliveryEntries.get(sessionId)!.add(clientUuid)
+      emit(sessionId, {
+        type: 'session.delivery',
+        payload: { sessionId, entries: [] },
+      })
+      return { clientUuid, cancelled: true, content: pending.text }
+    }
     return { clientUuid, cancelled: false, reason: `mock: no kernel backing for ${sessionId}` }
   },
 
@@ -1342,6 +1391,22 @@ export const chat: ChatDomain = chatImpl
 // fixture 快照深拷贝（provider 与 model 层各自展开）——mock 快照隔离策略单点
 function cloneFixtureProviders() {
   return fixtureProviders.map((p) => ({ ...p, models: p.models.map((m) => ({ ...m })) }))
+}
+/**
+ * 实例 create / update 载荷的协议外键拒绝（与 runtime describeInstancePayloadProblem 同一
+ * 判据：白名单外的键拒绝、不静默丢弃）。为什么 mock 也要拒：实例的端点与请求头不在实例面，
+ * runtime 对 baseUrl / headers / authHeader 等键统一 instance_field_invalid——mock 若静默
+ * 接受，同一载荷就会「mock 通过、真实 RPC 必拒」。
+ */
+function rejectInstancePayloadForeignKeys(payload: Record<string, unknown>, allowedFields: readonly string[]): void {
+  for (const key of Object.keys(payload)) {
+    if (!allowedFields.includes(key)) {
+      throw Object.assign(
+        new Error(`不支持的入参字段 ${JSON.stringify(key)}（允许的字段：${allowedFields.join(' / ')}）`),
+        { code: 'instance_field_invalid' },
+      )
+    }
+  }
 }
 // 带 scopedModels 的 providers 广播（config.providers payload 扩展）
 const providersSubWithScoped = makeMockSubscription(() => ({
@@ -1545,7 +1610,8 @@ const configImpl = {
     return { success: true, models: [], error: undefined }
   },
   // 订阅型（handler 类型与 real domains 对齐：facade 三元要求两侧同构）
-  onProviders: (h: (providers: ProviderInfo[], scopedModels?: string[]) => void) => providersSubWithScoped.subscribe((p) => h(p.providers, p.scopedModels)),
+  // mock 的实例存储恒不降级：instancesCorrupted 恒 false，定位信息不携带（第四参缺省）
+  onProviders: (h: (providers: ProviderInfo[], scopedModels?: string[], instancesCorrupted?: boolean, instancesCorruption?: ProviderInstancesCorruption) => void) => providersSubWithScoped.subscribe((p) => h(p.providers, p.scopedModels, false)),
   onSkills: (h: (skills: SkillInfo[]) => void) => skillsSub.subscribe(h),
   onAgents: (h: (agents: AgentInfo[]) => void) => agentsSub.subscribe(h),
   onDefaults: (h: (defaultModel: string) => void) => defaultsSub.subscribe(h),
@@ -1596,6 +1662,67 @@ const configImpl = {
     const idx = fixtureProviders.findIndex((p) => p.id === providerId)
     if (idx >= 0) fixtureProviders.splice(idx, 1)
     broadcastProviders()
+  },
+  // provider-instances 设计：实例 CRUD 四 RPC mock（与 real 域同构）。mock 无 auth.json /
+  // models.json 独立源，占用判定只看 fixtureProviders（与 runtime 三源判定同型简化）。
+  // 实例行模型集继承 base fixture 行（pi 内置实例继承 base 动态定义的 mock 对应）。
+  // 载荷白名单与 runtime 同判据（协议外键以 instance_field_invalid 拒绝，不静默丢弃）：
+  // 同一载荷在 mock 与真实 runtime 必须同一结局，否则「mock 通过、真实 RPC 必拒」。
+  async createProviderInstance(input: {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+  }): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    rejectInstancePayloadForeignKeys(input, ['instanceOf', 'name', 'apiKey'])
+    const occupied = new Set(fixtureProviders.map((p) => p.id as string))
+    let id = input.instanceOf as string
+    if (occupied.has(id)) {
+      let n = 2
+      while (occupied.has(`${input.instanceOf as string}-${n}`)) n++
+      id = `${input.instanceOf as string}-${n}`
+    }
+    const base = fixtureProviders.find((p) => p.id === input.instanceOf)
+    fixtureProviders.push({
+      id: id as ProviderId,
+      name: input.name ?? `${base?.name ?? input.instanceOf}（实例）`,
+      apiKeySet: Boolean(input.apiKey),
+      status: input.apiKey ? 'connected' : 'not_configured',
+      enabled: true,
+      models: (base?.models ?? []).map((m) => ({ ...m })),
+      kind: 'instance',
+      instanceOf: input.instanceOf,
+    })
+    broadcastProviders()
+    return { providerId: id }
+  },
+  async updateProviderInstance(
+    providerId: ProviderId,
+    patch: { name?: string; apiKey?: string },
+  ): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    rejectInstancePayloadForeignKeys(patch, ['name', 'apiKey'])
+    const target = fixtureProviders.find((p) => p.id === providerId)
+    if (target) {
+      if (patch.name !== undefined) target.name = patch.name
+      if (patch.apiKey !== undefined) target.apiKeySet = patch.apiKey.length > 0
+    }
+    broadcastProviders()
+    return { providerId }
+  },
+  async deleteProviderInstance(providerId: ProviderId): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    const idx = fixtureProviders.findIndex((p) => p.id === providerId)
+    if (idx >= 0) fixtureProviders.splice(idx, 1)
+    broadcastProviders()
+    return { providerId }
+  },
+  async setProviderInstanceEnabled(providerId: ProviderId, enabled: boolean): Promise<{ providerId: string }> {
+    await sleep(TIMING.ack)
+    const target = fixtureProviders.find((p) => p.id === providerId)
+    if (target) target.enabled = enabled
+    broadcastProviders()
+    return { providerId }
   },
   /**
    * 设默认模型（W3 协议 config.setDefaultModel 的 mock 对齐）。
@@ -2394,7 +2521,58 @@ const MOCK_USAGE_CACHE_WRITE_TOKENS = 500
 const MOCK_USAGE_COST_USD = 0.42
 const MOCK_USAGE_MESSAGES = 26
 const MOCK_USAGE_SESSION_COUNT = 2
+/** mock 分析视图的调用数（带思考筛选时较小，模拟思考事件子集）。 */
+const MOCK_ANALYSIS_CALLS_ALL = 26
+const MOCK_ANALYSIS_CALLS_THINKING = 12
 const usageImpl = {
+  async getUsageAnalysis(filter: UsageAnalysisFilter): Promise<UsageAnalysisResult> {
+    await sleep(TIMING.ack)
+    const model = 'claude-sonnet-4.5'
+    const provider = 'anthropic'
+    const calls = filter.withThinking ? MOCK_ANALYSIS_CALLS_THINKING : MOCK_ANALYSIS_CALLS_ALL
+    const tokens = { i: MOCK_USAGE_INPUT_TOKENS, o: MOCK_USAGE_OUTPUT_TOKENS, cr: MOCK_USAGE_CACHE_READ_TOKENS, cw: MOCK_USAGE_CACHE_WRITE_TOKENS, r: 1200 }
+    return {
+      generatedAt: Date.now(),
+      ingestedAt: Date.now(),
+      ingest: { files: MOCK_USAGE_SESSION_COUNT, failedFiles: 0, skippedLines: 0, errors: 0 },
+      groups: [{
+        date: '2026-09-24', provider, model, project: 'mock-project', src: 'main' as const,
+        calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD,
+      }],
+      perSource: {
+        main: { calls, tokens, costUSD: MOCK_USAGE_COST_USD },
+        subagent: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        workflow: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+        zcode: { calls: 0, tokens: { i: 0, o: 0, cr: 0, cw: 0, r: 0 }, costUSD: 0 },
+      },
+      perModel: {
+        [`${provider}/${model}`]: {
+          calls,
+          tokens,
+          costUSD: MOCK_USAGE_COST_USD,
+          thinking: { count: 12, chars: { p50: 1200, p95: 3200, min: 200, max: 4800, avg: 1500 } },
+          duration: { p50: 2400, p95: 8200, min: 800, max: 12000, avg: 3100 },
+          tools: {
+            read: { count: 18, completed: 18, errors: 0, dur: { p50: 320, p95: 800, max: 1200 } },
+            bash: { count: 6, completed: 5, errors: 1, dur: { p50: 4200, p95: 9000, max: 12000 } },
+          },
+        },
+      },
+      totals: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
+      perProvider: {
+        [provider]: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
+      },
+      perDay: [{
+        date: '2026-09-24',
+        total: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD },
+        providers: { [provider]: { calls, messages: calls, input: tokens.i, output: tokens.o, cacheRead: tokens.cr, cacheWrite: tokens.cw, costUSD: MOCK_USAGE_COST_USD } },
+      }],
+    }
+  },
+  async clearUsageLedger(): Promise<{ clearedAt: number }> {
+    await sleep(TIMING.ack)
+    return { clearedAt: Date.now() }
+  },
   async getUsageStats(): Promise<UsageStatsResult> {
     await sleep(TIMING.ack)
     const metrics = {

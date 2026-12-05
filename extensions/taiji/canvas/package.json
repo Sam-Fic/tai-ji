@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-canvas",
-  "version": "0.4.14",
+  "version": "0.4.15",
   "description": "Problem-solving canvas toolface for pi: six deferred canvas_* tools bridging the agent to the taiji runtime CanvasService via the CANVAS_MARKER select channel (problem-solve-canvas)",
   "type": "module",
   "main": "index.ts",
@@ -34,9 +34,9 @@
     "test": "vitest run --pool=threads"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.0.0",
-    "@earendil-works/pi-coding-agent": "^1.0.0",
-    "@earendil-works/pi-tui": "^1.0.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {

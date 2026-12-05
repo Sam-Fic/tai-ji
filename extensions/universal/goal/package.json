@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-goal",
-  "version": "0.17.3",
+  "version": "0.17.4",
   "description": "Codex-style /goal command for Pi — persistent goal-driven autonomous loop with evidence-based completion, token budget, agent-reported blocking, and steering templates.",
   "type": "module",
   "main": "src/index.ts",
@@ -25,9 +25,9 @@
     "index.ts"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.0.0",
-    "@earendil-works/pi-coding-agent": "^1.0.0",
-    "@earendil-works/pi-tui": "^1.0.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "@zhushanwen/pi-pending-notifications": "workspace:*",
     "typebox": "1.3.27"
   },

@@ -33,6 +33,19 @@ export default taijiTestConfig({
     env: {
       VITE_MOCK: 'true',
     },
+    // 依赖预打包（2026-12-03 接线，用户裁决「有利于耗时且无日常开发副作用即可」）：
+    // A/B 实测（load 67-88，vitest 4.1.9）——wall 84.8s → 49-54s（-40%，两跑零失败），
+    // CPU 持平（预打包消的是模块解析等待不是算力）；renderer 是全量轮关键路径
+    // （186.5s 总墙钟中独占 126.5s），本项是全仓墙钟的最大单点杠杆。
+    // web 形态 wall 更低但首跑出现 1 例未定性失败，故取稳定的 ssr 形态。
+    // 数据与口径 = 会话实验（对照组 152 文件 3534 用例三形态全绿）。
+    deps: {
+      optimizer: {
+        ssr: {
+          enabled: true,
+        },
+      },
+    },
     // coverage gate（方法论见 docs/TEST-STRATEGY.md §7「覆盖率与 coverage gate」）。
     // 测量域 = 全量档（--coverage 运行不套挂载排除，见 isCoverageRun 注释）。
     // 2026-08-20 重校准：PR #185 大量重构扩大全量分母，旧基线（2026-06 S3-W1：Stmts72.34/Branch61.79/

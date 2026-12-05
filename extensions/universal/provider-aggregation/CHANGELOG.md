@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-aggregation
 
+## 0.2.5
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.2.4
 
 ### Patch Changes

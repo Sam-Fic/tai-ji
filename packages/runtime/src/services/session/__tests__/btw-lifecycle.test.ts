@@ -20,7 +20,7 @@ import { getSessionBtwDir, getSessionStoreDir } from '@taiji/shared/paths'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, appendFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /**
  * 线进程生命周期（btw-question D1）：惰性 spawn / 闲置 30min destroy /
@@ -404,6 +404,49 @@ describe('btw-create-branches', () => {
       await svc.createLine({ mainSid: MAIN_SID, cwd: CWD, label: '提问-自定义' })
       expect(h.registered[0].label).toBe('提问-自定义')
     })
+
+    it('同主会话并发 createLine → 串行闸门：前驱完成前不进 fork 编排（清理边界③代码保证）', async () => {
+      const { forkFile } = stubCleanSource()
+      h.state = { sessionId: 'sid-f1', sessionFile: forkFile }
+      const order: string[] = []
+      let releaseFirst!: () => void
+      const gate = new Promise<void>(resolve => { releaseFirst = resolve })
+      const fork = vi.fn(async () => {
+        order.push('enter')
+        if (fork.mock.calls.length === 1) await gate // 首次挂起（模拟引导耗时）
+        order.push('exit')
+        return forkFile
+      })
+      h.deps.forkSession = fork
+
+      const first = svc.createLine({ mainSid: MAIN_SID, cwd: CWD })
+      const second = svc.createLine({ mainSid: MAIN_SID, cwd: CWD })
+      for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r))
+      // 首次挂起期间，第二次调用不得进入 fork 编排——同线目录无并发引导/清理
+      expect(order).toEqual(['enter'])
+
+      releaseFirst()
+      const settled = await Promise.allSettled([first, second])
+      expect(order).toEqual(['enter', 'exit', 'enter', 'exit']) // 第二次在首次完成后才开始
+      expect(settled.every(r => r.status === 'fulfilled')).toBe(true)
+    })
+
+    it('前驱失败（spawn 收尸路径抛错）→ 调用方收到异常，后续同主会话创建不被阻断', async () => {
+      const { forkFile } = stubCleanSource()
+      h.state = { sessionId: 'sid-f1', sessionFile: forkFile }
+      const baseCreate = h.deps.processes.createSession
+      const failingCreate = vi.fn(async (...args: Parameters<typeof baseCreate>) => {
+        if (failingCreate.mock.calls.length === 1) throw new Error('pm exploded') // 仅首次失败（实现体执行时本次调用已计入 calls）
+        return baseCreate(...args)
+      })
+      h.deps.processes.createSession = failingCreate
+
+      await expect(svc.createLine({ mainSid: MAIN_SID, cwd: CWD })).rejects.toThrow('pm exploded')
+      // 串行只排序不传播失败：前驱异常不影响后续创建走完全链
+      const second = await svc.createLine({ mainSid: MAIN_SID, cwd: CWD })
+      expect(second.sessionId).toBe('sid-f1')
+      expect(svc.listLines(MAIN_SID).map(l => l.piSessionId)).toEqual(['sid-f1'])
+    })
   })
 
   describe('分支②：源不存在/为空 → 回落无 fork 新建（落点 = 线目录 + 无快照标记）', () => {
@@ -535,7 +578,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     vi.restoreAllMocks()
   })
 
-  /** 写 fake pi 脚本（node shebang；把 argv 落盘供断言；行为由 mode 决定）。 */
+  /** 写 fake pi 脚本（node shebang；把 argv 落盘供断言；行为由 body 决定）。 */
   function writeFakePi(name: string, body: string): string {
     const file = join(scriptDir, name)
     writeFileSync(file, `#!/usr/bin/env node\nconst fs = require('node:fs')\nconst args = process.argv.slice(2)\nfs.writeFileSync(${JSON.stringify(join(scriptDir, name + '.argv'))}, JSON.stringify(args))\n${body}\n`)
@@ -543,51 +586,72 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     return file
   }
 
-  const sleepCode = (ms: number) => `setTimeout(() => {}, ${ms})`
+  /**
+   * RPC 握手响应器（fake pi 的标准尾段）：读 stdin 行，见 get_state 即回
+   * success=true + sessionFile=declaredExpr；stdin 结束符触发自退（exitCode）。
+   * 这是对 pi rpc-mode 帧形状的镜像（id 原样回带、type:"response"）。
+   */
+  const rpcResponder = (declaredExpr: string, exitCode: number): string => `
+    let pending = ''
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', chunk => {
+      pending += chunk
+      let nl
+      while ((nl = pending.indexOf('\\n')) !== -1) {
+        const line = pending.slice(0, nl)
+        pending = pending.slice(nl + 1)
+        if (!line.trim()) continue
+        let frame
+        try { frame = JSON.parse(line) } catch { continue }
+        if (frame && frame.type === 'get_state') {
+          process.stdout.write(JSON.stringify({ id: frame.id, type: 'response', command: 'get_state', success: true, data: { sessionFile: ${declaredExpr} } }) + '\\n')
+        }
+      }
+    })
+    process.stdin.on('end', () => process.exit(${exitCode}))
+  `
 
-  describe('forkViaCliPi：一次性 fork bootstrap 机制', () => {
-    it('探测到线目录内新增 .jsonl 即返回（pre-existing 文件不误认）+ argv 双旗标原样传递', async () => {
+  describe('forkViaCliPi：一次性 fork bootstrap 机制（RPC 握手交付）', () => {
+    it('get_state 回应即交付：返回声明路径（pre-existing 文件不误认）+ argv 双旗标原样传递', async () => {
       const threadDir = join(fx, 'threadA')
       mkdirSync(threadDir, { recursive: true })
       writeFileSync(join(threadDir, 'pre-existing.jsonl'), '{}\n') // 已有文件
       const src = join(fx, 'src.jsonl')
-      writeFileSync(src, '{"type":"session"}\n')
+      writeFileSync(src, '{"type":"session","id":"src"}\n{"type":"message","id":"e1"}\n')
+      const declared = join(threadDir, '2026T_fresh.jsonl')
       const script = writeFakePi('ok.js', `
         const dir = args[args.indexOf('--session-dir') + 1]
         fs.mkdirSync(dir, { recursive: true })
-        setTimeout(() => {
-          fs.writeFileSync(dir + '/2026T_fresh.jsonl', '{"type":"session","id":"fresh"}\\n')
-        }, 30)
-        // 自终止 2s（非 5s）：就绪投递丢失时 death 分支的交付物事实查询回收也要落在
-        // vitest 默认 5s 用例预算内（子进程 boot 本身在满载下可达秒级）
-        ${sleepCode(2000)}
+        fs.writeFileSync(${JSON.stringify(declared)}, '{"type":"session","id":"fresh"}\\n')
+        ${rpcResponder(JSON.stringify(declared), 0)}
       `)
 
       const got = await forkViaCliPi({ piCommand: script, sourceFile: src, threadDir, cwd: fx })
 
-      expect(got).toBe(join(threadDir, '2026T_fresh.jsonl')) // 新文件，不是 pre-existing
+      expect(got).toBe(declared) // pi 声明的交付物，不是目录里已有的文件
       const argv = JSON.parse(readFileSync(join(scriptDir, 'ok.js.argv'), 'utf8')) as string[]
       expect(argv).toEqual(['--mode', 'rpc', '--fork', src, '--session-dir', threadDir])
     })
 
-    it('投递先序反转形态：交付物落盘 + 子进程即刻退出（watch 事件与 exit 任意先序）→ 仍按 fork 成功返回', async () => {
-      // v0.13.4 CI 满载 flake 回归锚：fs.watch 与子进程事件走不同内核通道，满载下投递
-      // 先序不定——旧实现按「death 赢得 race」误回落 no-source。fake pi 同步写交付物后
-      // 立即自然退出（无保活窗），death 分支的交付物事实查询（优先序契约）保证任意
-      // 投递先序下结果一致；本用例无等待窗，watch 通道任一失效仍有 exit 信号兜底收口。
+    it('回应前退出（写完文件但未回应即 exit 0）→ fork_failed + 残留被清（交付只能由 pi 声明）', async () => {
+      // 旧实现的回归锚形态反转：v0.13.4 满载 flake 修复靠「exit 先到也查交付物」救回；
+      // 握手交付下 exit-无回应 = pi 没声明交付，宿主不得从目录里猜——写完的文件按本次
+      // 残留删除，防止下次启动目录扫描把它登记成线（issue #80 第二条登记路径）。
       const threadDir = join(fx, 'threadB')
       mkdirSync(threadDir, { recursive: true })
       const src = join(fx, 'src-race.jsonl')
-      writeFileSync(src, '{"type":"session"}\n')
+      writeFileSync(src, '{"type":"session","id":"src"}\n{"type":"message","id":"e1"}\n')
       const script = writeFakePi('race.js', `
         const dir = args[args.indexOf('--session-dir') + 1]
         fs.mkdirSync(dir, { recursive: true })
         fs.writeFileSync(dir + '/2026T_race.jsonl', '{"type":"session","id":"race"}\\n')
+        // 不注册 stdin 响应器 → 不回应，进程自然退出（exit 0）
       `)
 
-      const got = await forkViaCliPi({ piCommand: script, sourceFile: src, threadDir, cwd: fx })
-
-      expect(got).toBe(join(threadDir, '2026T_race.jsonl'))
+      await expect(
+        forkViaCliPi({ piCommand: script, sourceFile: src, threadDir, cwd: fx }),
+      ).rejects.toMatchObject({ code: 'fork_failed', message: expect.stringContaining('exited (code 0)') })
+      expect(readdirSync(threadDir).filter(f => f.endsWith('.jsonl'))).toEqual([]) // 残留已清
     })
 
     it('bootstrap 异常退出（无文件）→ BtwError fork_failed 携带 stderr（调用方回落分支②）', async () => {
@@ -607,7 +671,39 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   })
 
   describe('createLine 默认 fork 装配链（resolvePiCommand → forkViaCliPi → 附着）', () => {
-    it('deps 未注入 forkSession 时走 CLI bootstrap 全链', async () => {
+    /**
+     * 非原子交付 fake pi（issue #80 验收 1 的回归输入）：先 openSync 建出 0 字节
+     * .jsonl（旧实现的「文件出现即 SIGTERM」会在此窗口截断——无信号后该形态对宿主
+     * 不可见），≥100ms 后才写 header + 逐条复制源 entry，写完才武装 stdin 响应器
+     * （更早到达的 get_state 留在管道缓冲）。交付物由声明承载，不再依赖文件可见时机。
+     */
+    function writeNonAtomicForkPi(name: string): string {
+      return writeFakePi(name, `
+        const dir = args[args.indexOf('--session-dir') + 1]
+        const src = args[args.indexOf('--fork') + 1]
+        const counterFile = ${JSON.stringify(scriptDir)} + '/counter'
+        const prev = fs.existsSync(counterFile) ? fs.readFileSync(counterFile, 'utf8') : '0'
+        const n = (parseInt(prev, 10) || 0) + 1
+        fs.writeFileSync(counterFile, String(n))
+        const file = dir + '/2026T_cli_' + n + '.jsonl'
+        const sid = 'cli-' + n
+        fs.mkdirSync(dir, { recursive: true })
+        const fd = fs.openSync(file, 'w')
+        setTimeout(() => {
+          const header = JSON.stringify({ type: 'session', version: 3, id: sid, timestamp: 't', cwd: process.cwd() })
+          const entries = fs.readFileSync(src, 'utf8').split('\\n')
+            .map(l => l.trim()).filter(l => l)
+            .map(l => JSON.parse(l))
+            .filter(o => o.type !== 'session')
+            .map(o => JSON.stringify(o))
+          fs.writeSync(fd, header + '\\n' + entries.join('\\n') + (entries.length ? '\\n' : ''))
+          fs.closeSync(fd)
+          ${rpcResponder('file', 0)}
+        }, 100)
+      `)
+    }
+
+    it('非原子写 fake pi × 5 次 createLine 全链：完整 fork 登记、无 0 字节残留、无截断误登记', async () => {
       const h: BtwHarness = makeHarness()
       const svc = new BtwService(h.deps)
       try {
@@ -615,45 +711,92 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         const cwd = join(fx, 'proj')
         mkdirSync(cwd, { recursive: true })
         const src = join(fx, 'src.jsonl')
-        writeFileSync(src, '{"type":"session","id":"main"}\n{"type":"message","id":"e1"}\n')
+        const srcEntries = [
+          { type: 'message', id: 'e1', message: { role: 'user', content: [{ type: 'text', text: 'q1' }] } },
+          { type: 'message', id: 'e2', message: { role: 'assistant', content: [{ type: 'text', text: 'a1' }] } },
+        ]
+        writeFileSync(src, [
+          JSON.stringify({ type: 'session', version: 3, id: 'main', timestamp: 't', cwd }),
+          ...srcEntries.map(e => JSON.stringify(e)),
+        ].join('\n') + '\n')
+        h.deps.resolvePiCommand = () => writeNonAtomicForkPi('chain.js')
+        h.deps.forkSession = undefined // 强制走默认 CLI 链
+
+        for (let i = 1; i <= 5; i++) {
+          const mainSid = `main-cli-${i}`
+          h.deps.resolveMainSessionFile = vi.fn(() => src)
+          const threadDir = getBtwThreadDir(mainSid)
+          const forkFile = join(threadDir, `2026T_cli_${i}.jsonl`)
+          // get_state 读回须与 fork header id 一致（附着一致性检查）
+          h.state = { sessionId: `cli-${i}`, sessionFile: forkFile }
+
+          const res = await svc.createLine({ mainSid, cwd })
+
+          // 回落原因前置：describe 级 warn spy 吞掉了 fork bootstrap 的回落日志，走到回落时
+          // 先把底层原因顶进断言差异，否则只剩 snapshotKind 不匹配这一条黑盒现象
+          const fallbackWarn = vi.mocked(console.warn).mock.calls.map(c => String(c[0]))
+            .find(m => m.includes('falling back to no-snapshot line'))
+          expect(fallbackWarn, `第 ${i} 次创建回落 no-source，底层原因见 actual`).toBeUndefined()
+
+          expect(res).toMatchObject({ sessionId: `cli-${i}`, snapshotKind: 'forked', sessionFilePath: forkFile })
+          expect(existsSync(forkFile)).toBe(true)
+          // 无 0 字节残留：线目录恰一个 .jsonl 且非空（非原子 open 的 0 字节窗口已被内容覆盖）
+          expect(readdirSync(threadDir).filter(f => f.endsWith('.jsonl'))).toEqual([`2026T_cli_${i}.jsonl`])
+          expect(readFileSync(forkFile, 'utf8').length).toBeGreaterThan(0)
+          // 完整性（issue #80 更正③ 的前缀口径）：源全部记录按序构成 fork 文件 header 后的
+          // 前缀（两边解析再序列化后比较），不能比条数——完整 fork 可多 pi 追加记录
+          const forkLines = readFileSync(forkFile, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+          expect(forkLines[0]).toMatchObject({ id: `cli-${i}`, type: 'session' })
+          expect(forkLines.slice(1, 1 + srcEntries.length).map(l => JSON.stringify(l))).toEqual(srcEntries.map(e => JSON.stringify(e)))
+          expect(h.spawned.at(-1)!.client.switchSession).toHaveBeenCalledWith(forkFile)
+          expect(h.registered.at(-1)).toMatchObject({ id: `cli-${i}`, surface: 'btw' })
+        }
+
+        // argv 双旗标原样传递（V2① 同款组合）
+        const argv = JSON.parse(readFileSync(join(scriptDir, 'chain.js.argv'), 'utf8')) as string[]
+        expect(argv).toEqual(['--mode', 'rpc', '--fork', src, '--session-dir', getBtwThreadDir('main-cli-5')])
+      } finally {
+        svc.dispose()
+      }
+    })
+
+    it('回应后异常退出（exit 3）：登记不发生（回落 no-source）+ 声明文件残留被清 + 重启扫描不登记', async () => {
+      const h: BtwHarness = makeHarness()
+      const svc = new BtwService(h.deps)
+      try {
+        const cwd = join(fx, 'proj2')
+        mkdirSync(cwd, { recursive: true })
+        const src = join(fx, 'src2.jsonl')
+        writeFileSync(src, '{"type":"session","id":"main2"}\n{"type":"message","id":"e1"}\n')
         h.deps.resolveMainSessionFile = vi.fn(() => src)
-        const threadDir = getBtwThreadDir(MAIN_SID)
-        const forkFile = join(threadDir, '2026T_cli.jsonl')
-        // fake pi：双旗标启动后往线目录交付带 header 的 fork 文件（id=cli），随后保活待收。
-        // 交付必须原子：先写非 .jsonl 临时名，再 rename 成 .jsonl。forkViaCliPi 以「线目录
-        // 出现新增 .jsonl」为就绪信号并随即 SIGTERM 收进程；子进程没有 SIGTERM 监听时该
-        // 信号立即终止进程，非原子写在 open 与 write 之间被杀会留下 0 字节文件 →
-        // readSessionHeader 判 unparsable → 回落 no-source，结果取决于 kill 与 write 的先序。
-        // 原子交付下「.jsonl 可见」与「内容写完」同一时刻成立，就绪信号到达即证明交付完成。
-        const chainBody = `
+        h.deps.forkSession = undefined // 强制走默认 CLI 链
+        h.deps.resolvePiCommand = () => writeFakePi('exit3.js', `
           const dir = args[args.indexOf('--session-dir') + 1]
           fs.mkdirSync(dir, { recursive: true })
-          setTimeout(() => {
-            fs.writeFileSync(dir + '/2026T_cli.part', JSON.stringify({type:'session',id:'cli',cwd:${JSON.stringify(cwd)}}) + '\\n')
-            fs.renameSync(dir + '/2026T_cli.part', dir + '/2026T_cli.jsonl')
-          }, 20)
-          ${sleepCode(2000)} // 自终止 2s：death 事实查询回收路径须落在 vitest 默认用例预算内（同 ok.js）
-        `
-        h.deps.resolvePiCommand = () => writeFakePi('chain.js', chainBody)
-        // get_state 读回须与 fork header id 一致（附着一致性检查）
-        h.state = { sessionId: 'cli', sessionFile: forkFile }
-        h.deps.forkSession = undefined // 强制走默认 CLI 链
+          const file = dir + '/2026T_exit3.jsonl'
+          fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id: 'exit3', timestamp: 't', cwd: process.cwd() }) + '\\n')
+          ${rpcResponder('file', 3)}
+        `)
+        h.state = { sessionId: 'exit3', sessionFile: join(fx, 't', 'exit3-line.jsonl') }
 
         const res = await svc.createLine({ mainSid: MAIN_SID, cwd })
 
-        // 回落原因前置：describe 级 warn spy 吞掉了 fork bootstrap 的回落日志，走到回落时
-        // 先把底层原因顶进断言差异，否则只剩 snapshotKind 不匹配这一条黑盒现象
+        expect(res.snapshotKind).toBe('no-source') // 登记不发生：不按 forked 登记
+        // warn 原因分层：回落原因 = 引导失败（带退出码），不是「源不可用」
         const fallbackWarn = vi.mocked(console.warn).mock.calls.map(c => String(c[0]))
           .find(m => m.includes('falling back to no-snapshot line'))
-        expect(fallbackWarn, 'CLI bootstrap 链回落 no-source，底层原因见 actual').toBeUndefined()
-
-        expect(res).toMatchObject({ sessionId: 'cli', snapshotKind: 'forked', sessionFilePath: forkFile })
-        expect(existsSync(forkFile)).toBe(true)
-        expect(h.spawned[0].client.switchSession).toHaveBeenCalledWith(forkFile)
-        expect(h.registered[0]).toMatchObject({ id: 'cli', surface: 'btw' })
-        // argv 双旗标原样传递（V2① 同款组合）
-        const argv = JSON.parse(readFileSync(join(scriptDir, 'chain.js.argv'), 'utf8')) as string[]
-        expect(argv).toEqual(['--mode', 'rpc', '--fork', src, '--session-dir', threadDir])
+        expect(fallbackWarn).toBeDefined()
+        expect(fallbackWarn).toContain('exited (code 3)')
+        // 残留被清：线目录零 .jsonl（声明的文件已删，重启目录扫描不会把它登记成线）
+        expect(readdirSync(getBtwThreadDir(MAIN_SID)).filter(f => f.endsWith('.jsonl'))).toEqual([])
+        // 重启形态：全新实例目录扫描，无 exit3 条目（第二条登记路径被堵住）
+        const svc2 = new BtwService(h.deps)
+        try {
+          const rebuilt = svc2.rebuildFromDisk()
+          expect(rebuilt.map(r => r.piSessionId)).not.toContain('exit3')
+        } finally {
+          svc2.dispose()
+        }
       } finally {
         svc.dispose()
       }
@@ -818,6 +961,68 @@ describe('btw-pi-fork-semantics', () => {
       expect(inspectSourceState(clean)).toEqual({ state: 'ok', hasDanglingToolCall: false })
     })
   })
+
+  // ══ 真实 pi 进程级 RPC 握手探针（pi 升级漂移防线；集成门控）══
+  //
+  // forkViaCliPi 的交付判定建立在 pi rpc-mode 的进程级语义上（PS-51 登记的三断言）：
+  //   ① RPC 命令只在启动流程末尾处理（--fork 的 forkFrom 在此之前已完成）；
+  //   ② get_state 回应携带 sessionFile = 本次 fork 写出的文件；
+  //   ③ stdin 读到结束符 → 自身关停流程 → exit 0。
+  // pi 升级若漂移（回应形状改 / stdin EOF 不退 / fork 不再同步完成），本探针以
+  // 「fork 文件前缀 ≠ 源」或 forkViaCliPi 直接失败暴露。宿主不做运行时内容比对
+  // （issue #80 裁决点③：每次 fork 多读一遍文件的成本对不上保护范围），漂移防线
+  // 就是本探针 + PS-51 锚点行号复审。
+  describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+    `真实 pi 进程级握手探针${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+    () => {
+      /**
+       * 定位真实 pi（生产 dev 形态优先）：从 cwd 向上找 apps/electron/resources/pi 的
+       * prepare 产物二进制（与打包同源）；缺失时跳过（探针静默跳过 = 防线缺失，所以
+       * CI worktree 由 setup-worktree.sh 保证产物在场）。
+       */
+      function resolveRealPi(): string | undefined {
+        const binary = process.platform === 'win32'
+          ? `pi-windows-${process.arch}.exe`
+          : `pi-${process.platform}-${process.arch}`
+        let cur = process.cwd()
+        for (let i = 0; i < 8; i++) {
+          const candidate = join(cur, 'apps', 'electron', 'resources', 'pi', binary)
+          if (existsSync(candidate)) return candidate
+          const parent = dirname(cur)
+          if (parent === cur) return undefined
+          cur = parent
+        }
+        return undefined
+      }
+
+      const realPi = resolveRealPi()
+
+      it.skipIf(!realPi)('真实 pi --fork：get_state 回应交付 + stdin EOF 自退 exit 0 + fork 文件前缀 = 源', async () => {
+        const root = tmp()
+        const srcEntries = cleanEntries()
+        const src = writeSessionFile(root, 'probe-src.jsonl', {
+          type: 'session', version: 3, id: 'probe-main-001', timestamp: '2026-12-01T00:00:00.000Z', cwd: root,
+        }, srcEntries)
+        const threadDir = join(root, 'thread-probe')
+
+        // 生产同款入口：forkViaCliPi 全链（含握手、stdin EOF 自退、退出码 0 门槛——
+        // 任一不满足它直接抛 fork_failed，探针随之红）
+        const got = await forkViaCliPi({ piCommand: realPi!, sourceFile: src, threadDir, cwd: root })
+
+        expect(got.startsWith(threadDir)).toBe(true)
+        expect(got.endsWith('.jsonl')).toBe(true)
+        const forkLines = readFileSync(got, 'utf8')
+        expect(forkLines.endsWith('\n')).toBe(true) // 以换行结束（逐行 append 的产物形态）
+        const parsed = forkLines.trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+        expect(parsed[0]).toMatchObject({ type: 'session' })
+        expect((parsed[0] as { id: string }).id).not.toBe('probe-main-001') // 新 id
+        // 前缀判定（不能比条数：完整 fork 比源多 pi 自己追加的设置记录，探针基线 32/32
+        // 实测多 1 条 thinking_level_change——issue #80 探针更正③）
+        expect(parsed.slice(1, 1 + srcEntries.length).map(l => JSON.stringify(l)))
+          .toEqual(srcEntries.map(e => JSON.stringify(e)))
+      }, 30_000)
+    },
+  )
 })
 
 // ════════════════ 来源: btw-registry.test.ts ════════════════

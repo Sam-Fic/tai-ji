@@ -12,6 +12,7 @@
       "packages/ui/src/overlays/**",
       "packages/ui/src/primitives/dialog/**",
       "packages/ui/src/primitives/select/**",
+      "packages/ui/src/primitives/hover-card/**",
       "packages/ui/src/rendering-protocol/**"
     ],
     "core": [

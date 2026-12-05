@@ -72,8 +72,8 @@ export function createSettingsLifecycle() {
     // ——await 段（getSystem/setSystem）失败时回滚本地订阅，避免重试重复注册双 handler
     // （RD-3#10：失败可重试，不再被 initialized 先置位吞为 no-op）。
     const localUnsubs: Array<() => void> = []
-    localUnsubs.push(transport.onProviders((p, scopedModels) => {
-      store.setProviders(p, scopedModels)
+    localUnsubs.push(transport.onProviders((p, scopedModels, instancesCorrupted, instancesCorruption) => {
+      store.setProviders(p, scopedModels, instancesCorrupted, instancesCorruption)
     }))
     // models 与 providers 同源（sendInitialState 同 step 推、provider 增删同广播），故常驻订阅
     localUnsubs.push(transport.onModels((m) => { store.models.value = m }))
@@ -132,8 +132,8 @@ export function createSettingsLifecycle() {
   async function refreshProviders(): Promise<void> {
     const store = getSettingsStore()
     try {
-      const { providers, scopedModels } = await getSettingsTransport().listProviders()
-      store.setProviders(providers, scopedModels)
+      const { providers, scopedModels, instancesCorrupted, instancesCorruption } = await getSettingsTransport().listProviders()
+      store.setProviders(providers, scopedModels, instancesCorrupted, instancesCorruption)
     // eslint-disable-next-line taste/no-silent-catch -- 拉取失败不阻塞 UI：onProviders 订阅会兜底推回最新数据，无需打扰用户
     } catch (e) {
       console.warn('[settings] listProviders 失败，依赖订阅兜底', e)

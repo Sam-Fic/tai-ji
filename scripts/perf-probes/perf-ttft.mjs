@@ -124,7 +124,7 @@ async function measureOnce (rt, sid, { walk, walkLeadMs, walkStress }) {
     if (walkLeadMs > 0) await sleep(walkLeadMs)
   }
   const t0 = Date.now()
-  await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid: crypto.randomUUID() }, 30000)
+  await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid: `u-${crypto.randomUUID()}` }, 30000)
   const sendWall = Date.now()
   const { firstStart, firstDelta } = await waitFirstFrame(rt, sid, t0, 180_000)
   const after = countGitignoreCompiles()

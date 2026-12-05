@@ -10,7 +10,8 @@
  * 收拢到本模块 getMergedCatalogModels 单点，展示与校验都从它取合并视图。
  */
 import builtinData from '../generated/builtin-providers.json'
-import type { BuiltinProviderTemplate } from '@taiji/shared'
+import { collectConfigValueEnvNames, isCommandConfigValue } from '@zhushanwen/pi-rpc'
+import type { BuiltinProviderTemplate, ProviderInstance } from '@taiji/shared'
 import {
   getCatalogOverlayState,
   isTaijiExtraProvider,
@@ -19,6 +20,11 @@ import {
   type OverlayModel,
   type CatalogOverlayState,
 } from './provider-catalog-refresh.js'
+import {
+  applyProviderModelMetadata,
+  getProviderMetadataEntry,
+  loadProviderModelMetadata,
+} from './remote-config/remote-provider-metadata.js'
 
 // taiji 附加段判据的对外消费面（实现在本层下游 provider-catalog-refresh——本模块
 // import 它，反向成环；判据与刷新守卫共用同一实现，此处 re-export 保持单一 import 点）。
@@ -59,6 +65,185 @@ export function deriveEnabled(providerId: string, enabledModels: string[] | unde
   return enabledModels.some(p => p === `${providerId}/*` || p.startsWith(`${providerId}/`))
 }
 
+// ── provider 实例读侧判据（provider-instances 设计）──────────────────────────
+//
+// 三条判据是写侧（provider-instances-service）与读侧（凭据 resolver / listProviders /
+// 默认模型裁定）共用的单点：读侧与写侧各写一份就会在「手改 / 同步落盘的条目」上分叉
+// （写侧拒绝的形态读侧照常生效）。pi 侧实例桥不能 import runtime，是它们的字面量镜像。
+
+/**
+ * command 形态判定（`!` 前缀）。凭据只许明文或 `$ENV` 模板（开关表 R12）：command 形态
+ * 等于向 pi 注入 shell 执行通道，taiji 侧也不执行 shell。形态的定义是 pi 的配置值语法
+ * （`!` 前缀 = 待执行命令，不是模板）——判定取 pi-rpc 的镜像单源 isCommandConfigValue，
+ * 不另写一份「什么叫 command 形态」。
+ */
+export function isCommandCredentialValue(apiKey: unknown): boolean {
+  return isCommandConfigValue(apiKey)
+}
+
+/**
+ * 实例是否持有可用凭据：非空字符串且非 command 形态。'' 是 schema 违规值，等同无凭据。
+ */
+export function hasUsableInstanceApiKey(apiKey: unknown): boolean {
+  return typeof apiKey === 'string' && apiKey !== '' && !isCommandCredentialValue(apiKey)
+}
+
+/**
+ * 实例 models override 的读侧判定（api.md 存储节「存在即整表覆盖该实例模型集」）：
+ * 非空数组 = 生效清单；缺失 / 空数组 / 非数组 = undefined（缺省，继承 base 模型集）。
+ *
+ * 读侧有两处（设置页 provider 列表、默认模型有效性裁定），pi 侧实例桥是第三处——三处
+ * 必须同一判定，否则设置页显示 16 个 base 模型而 pi 只认 override 的 1 个（展示可见 ≠
+ * 执行可用）。
+ */
+export function readInstanceModelOverride(
+  instance: Pick<ProviderInstance, 'models'>,
+): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(instance.models) || instance.models.length === 0) return undefined
+  return instance.models
+}
+
+// ── 实例模型集的解析单点（runtime 三个读方共用；pi 侧实例桥是字面量镜像）──────────
+//
+// override 条目是模型选择（id / enabled），不是重新声明一个模型。解析规则（设置页实例行 /
+// 默认模型裁定 / zcode 镜像 / pi 注册面同一判定链）：
+// - 条目 id 必须能在 base 当前定义里解析到，解析到的条目以 base 完整定义为底折叠——只带
+//   {id} 的选择在四个视图里是同一个完整模型（name / reasoning / input / cost 等不丢）；
+// - 解析不到的条目丢弃并告警，全部丢弃视同缺省（继承 base 当前可见集）；
+// - 条目不是带非空字符串 id 的对象 = 该实例的 override 畸形，按单实例隔离（不出行、不作
+//   默认候选、不进镜像），其余实例与 base 行不受影响。
+// 为什么必须只有一个解析函数：各读方各判各的会分叉——runtime 把任意 id 当有效模型展示，
+// pi 侧因 api / baseUrl 无从折叠而丢弃并回落继承（设置页显示 1 个模型、pi 注册另一组）。
+
+/** override 条目的最小形态判据（与 pi 侧实例桥 isModelOverrideEntry 同一判据）：带非空字符串 id 的对象；返回其 id，畸形返回 undefined。 */
+function modelOverrideEntryId(entry: unknown): string | undefined {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
+  const id = (entry as { id?: unknown }).id
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/** 存量端点三键：不进折叠结果（条目不携带端点与请求头改写，端点随 provider 定义）。 */
+const SELECTION_ENDPOINT_KEYS: ReadonlySet<string> = new Set(['baseUrl', 'headers', 'authHeader'])
+
+/**
+ * 选择条目可覆盖的字段及其声明类型。为什么只收同型值：条目是手改文件的第二入口，类型错
+ * 的值（如 input: "text"）进了展示映射会让整张 provider 列表抛错，逐条隔离被击穿；类型不符
+ * 的条目值在 runtime 读侧忽略，该字段保持 base 定义值（pi 侧由注册期结构校验裁决）。
+ */
+const SELECTION_FIELD_TYPES: Readonly<Record<string, 'string' | 'boolean' | 'number' | 'array' | 'object'>> = {
+  id: 'string',
+  name: 'string',
+  api: 'string',
+  reasoning: 'boolean',
+  input: 'array',
+  cost: 'object',
+  contextWindow: 'number',
+  maxTokens: 'number',
+  thinkingLevelMap: 'object',
+  compat: 'object',
+  enabled: 'boolean',
+}
+
+function isSelectionFieldValue(field: string, value: unknown): boolean {
+  const expected = SELECTION_FIELD_TYPES[field]
+  if (expected === undefined) return false
+  if (expected === 'array') return Array.isArray(value)
+  if (expected === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return typeof value === expected
+}
+
+/** 以 base 定义为底折叠选择条目（与 pi 侧实例桥同一折叠规则）：端点三键不进模型，其余同型字段条目值优先。 */
+function foldSelectionEntry<T extends { id: string }>(base: T, entry: Record<string, unknown>): T & { enabled?: boolean } {
+  const folded: Record<string, unknown> = { ...base }
+  for (const [field, value] of Object.entries(entry)) {
+    if (!SELECTION_ENDPOINT_KEYS.has(field) && isSelectionFieldValue(field, value)) folded[field] = value
+  }
+  return folded as T & { enabled?: boolean }
+}
+
+/** 日志内插的文件来源字符串：JSON 转义压平控制字符（换行不能伪造出独立日志行）。 */
+function quotedForLog(value: string): string {
+  return JSON.stringify(value)
+}
+
+/**
+ * 实例模型集的解析结果。inherit = 继承 base 当前可见集（override 缺省，或选择集里没有能
+ * 解析到的条目）；selection = 整表覆盖该实例模型集（顺序 = 选择顺序）；malformed = override
+ * 含畸形条目，该实例按单实例隔离。
+ */
+export type InstanceModelResolution<T extends { id: string }> =
+  | { state: 'inherit'; models: T[] }
+  | { state: 'selection'; models: Array<T & { enabled?: boolean }> }
+  | { state: 'malformed' }
+
+/**
+ * 实例模型集解析（纯函数）：override 条目按 id 在 baseModels 里解析并折叠。
+ * baseModels = base 当前可见集（调用方取数：pi 内置 = getBaseVisibleModels 合并视图，附加段 =
+ * 模板 ⊕ 远程元数据；zcode 镜像传自己的映射模型源形态）。
+ */
+export function resolveInstanceModels<T extends { id: string }>(
+  instance: Pick<ProviderInstance, 'id' | 'instanceOf' | 'models'>,
+  baseModels: readonly T[],
+): InstanceModelResolution<T> {
+  const entries = readInstanceModelOverride(instance)
+  if (entries === undefined) return { state: 'inherit', models: [...baseModels] }
+  const baseById = new Map(baseModels.map(model => [model.id, model]))
+  const selected: Array<T & { enabled?: boolean }> = []
+  const dropped: string[] = []
+  for (const entry of entries) {
+    const id = modelOverrideEntryId(entry)
+    if (id === undefined) {
+      console.warn(
+        `[provider-catalog] 实例 ${quotedForLog(instance.id)} 的 models override 含畸形条目（条目不是对象，或 id 不是非空字符串），`
+        + '该实例不出行、不作默认候选、不进镜像（pi 侧实例桥同样跳过注册）——修正或删除该条目后恢复',
+      )
+      return { state: 'malformed' }
+    }
+    const base = baseById.get(id)
+    if (base === undefined) {
+      dropped.push(id)
+      continue
+    }
+    selected.push(foldSelectionEntry(base, entry as Record<string, unknown>))
+  }
+  if (dropped.length > 0) {
+    console.warn(
+      `[provider-catalog] 实例 ${quotedForLog(instance.id)}（base ${quotedForLog(instance.instanceOf)}）的 models override 丢弃 `
+      + `${dropped.length} of ${entries.length} 个条目（id 不在 base 当前可见模型集内，必填字段无从折叠）: `
+      + dropped.map(quotedForLog).join(', '),
+    )
+  }
+  return selected.length > 0
+    ? { state: 'selection', models: selected }
+    : { state: 'inherit', models: [...baseModels] }
+}
+
+// ── 实例凭据引用名（pi 子进程出站 env 的按名放行名单）─────────────────────
+//
+// 实例 apiKey 可以是 `$ENV_VAR` 模板，由 pi 进程从自己的进程环境展开。pi 子进程
+// env 经白名单过滤，模板引用的变量必须由 spawn 装配链按引用名放行才到得了 pi。名单的
+// 取数点 = 实例清单读通道（infra/pi/pi-provider-store getProviderInstanceCredentialEnvNames），
+// 这里只做「已读出的实例集 → 引用名」的纯派生；模板语法与凭据 resolver 同源（pi-rpc
+// config-value-template）——resolver 判「已配置」的变量与放行的变量才不会分叉。
+// （实例 headers 字段随 2026-12-04 设计修订移除出实例面，不再有 headers 模板引用名。）
+
+/**
+ * 实例清单 → 启用实例的 apiKey 值里 `$ENV` 模板引用的环境变量名（去重）。
+ * 停用实例不注册进 pi，不取。command 形态（`!` 前缀）不是模板，零引用名。
+ * 入参是读通道的已校验条目：文件缺失 / 损坏的降级（空清单 + 告警）归
+ * ProviderInstancesStore 读路径。
+ */
+export function instanceCredentialEnvNames(instances: readonly ProviderInstance[]): Set<string> {
+  const names = new Set<string>()
+  for (const instance of instances) {
+    if (instance.enabled === false) continue
+    if (instance.apiKey !== undefined) {
+      for (const name of collectConfigValueEnvNames(instance.apiKey)) names.add(name)
+    }
+  }
+  return names
+}
+
 // ── 「快照 ⊕ overlay」合并视图单真相（D4）────────────────────────
 
 /** 快照模型索引（providerId → 快照 models）。JSON import 即内存常驻，构建零 IO。 */
@@ -79,17 +264,27 @@ const snapshotModelsById = new Map<string, CatalogModel[]>(
  * 缺省 = 不置键，消费方按 pi 语义回落（BuiltinModelSummary.api/baseUrl 已 optional）。
  */
 function overlayToCatalogModel(m: OverlayModel): CatalogModel {
+  return looseModelToCatalogModel(m as unknown as Record<string, unknown>)
+}
+
+/**
+ * 字段可缺的模型条目 → 快照模型同形（overlay 条目与远程元数据补丁追加的新模型共用：
+ * 两者的可选字段都允许缺省，归一规则只有一份——两处各写一份会在缺省值上分叉）。
+ */
+function looseModelToCatalogModel(m: Record<string, unknown>): CatalogModel {
+  const id = String(m.id)
+  const { api, baseUrl } = m
   return {
-    id: m.id,
-    name: m.name ?? m.id,
-    ...(m.api !== undefined ? { api: m.api } : {}),
-    ...(m.baseUrl !== undefined ? { baseUrl: m.baseUrl } : {}),
-    reasoning: m.reasoning ?? false,
-    input: m.input ?? ['text'],
+    id,
+    name: typeof m.name === 'string' ? m.name : id,
+    ...(typeof api === 'string' ? { api } : {}),
+    ...(typeof baseUrl === 'string' ? { baseUrl } : {}),
+    reasoning: m.reasoning === true,
+    input: Array.isArray(m.input) ? (m.input as unknown[]).filter((v): v is 'text' | 'image' => v === 'text' || v === 'image') : ['text'],
     cost: (m.cost ?? null) as CatalogModel['cost'],
     compat: (m.compat ?? null) as CatalogModel['compat'],
-    contextWindow: m.contextWindow ?? 0,
-    maxTokens: m.maxTokens ?? null,
+    contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : 0,
+    maxTokens: typeof m.maxTokens === 'number' ? m.maxTokens : null,
     thinkingLevelMap: (m.thinkingLevelMap ?? null) as CatalogModel['thinkingLevelMap'],
   }
 }
@@ -123,4 +318,35 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
     }
   }
   return { models: [...merged.values()], overlayState }
+}
+
+// ── 实例模型集的跟随源（G8：实例模型清单跟随上游动态）──────────────────────
+
+/**
+ * base 的当前可见模型集——实例缺省模型集的跟随源，runtime 读侧的取数单点（消费方 =
+ * 设置页实例行 / model.list（provider-config-helper buildInstanceProviderInfo）与默认模型
+ * 有效性裁定（pi-provider-store adjudicateInstanceDefault）；zcode 镜像的附加段供数同源）。
+ * 按 base 分型取数，与另两个视图同一集合：
+ * - pi 内置 base：合并视图（快照 ⊕ fresh overlay）——pi 侧是目录投喂 fresh 并集（同 id
+ *   实例继承、后缀实例显式携带，instances-bridge currentBaseModels），zcode 镜像取同一个
+ *   getMergedCatalogModels；
+ * - 附加段 base（taijiExtra）：模板快照 ⊕ 远程元数据补丁——pi 侧实例桥的显式清单
+ *   （taiji-extra-models）、zcode 镜像 getTaijiExtraModels 的同一集合。域缓存缺失 / 损坏
+ *   = 纯模板（loadRemoteConfig fail-safe）。
+ * 为什么必须只有一个取数点：此前 runtime 侧三处取编译期快照、另两个视图取当前可见集，
+ * 目录投喂带来 base 的新模型后说法不一——设置页实例行与模型选择器缺该模型、默认模型
+ * 指向它时被 auto-fix 改写，而 pi 侧实例已经能用它（展示可见 ≠ 执行可用）。读侧每次现取，
+ * 目录刷新后的下一次列表读取即跟上，不需要运行中检测通道（K1/R11 不变）。
+ */
+export function getBaseVisibleModels(baseId: string): CatalogModel[] {
+  if (isTaijiExtraProvider(baseId)) return taijiExtraVisibleModels(baseId)
+  return getMergedCatalogModels(baseId)?.models ?? []
+}
+
+/** 附加段 base：模板 ⊕ 远程补丁 → 快照模型同形（补丁追加的新模型只要求给 id，缺省字段按 looseModelToCatalogModel 补齐）；空 id 条目剔除。 */
+function taijiExtraVisibleModels(baseId: string): CatalogModel[] {
+  const entry = getProviderMetadataEntry(loadProviderModelMetadata(), baseId)
+  return applyProviderModelMetadata(getTaijiExtraTemplateModels(baseId), entry)
+    .filter(m => typeof m.id === 'string' && m.id.trim() !== '')
+    .map(looseModelToCatalogModel)
 }

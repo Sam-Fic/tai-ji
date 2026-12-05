@@ -34,7 +34,7 @@ const rt = await connectRuntime(dataDir)
 const cdp = await connectRendererCdp(cdpPort)
 await ensureGuiOnSession(cdp, sid)
 
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 console.log('[probe] prompt submitted, waiting for message.complete...')
 const done = await waitForSessionComplete(rt, sid, timeoutMs)

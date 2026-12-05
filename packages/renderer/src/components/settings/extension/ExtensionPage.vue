@@ -29,7 +29,9 @@
 
     <!-- 加载路径（Phase 4）：共享 LoadPaths 组件，kind=extension。
          extension 的「优先级」语义因资源类型而异（tool 靠前生效、hook 全部执行），
-         故措辞用「加载顺序」而非优先级；新会话生效，无需重启提示。
+         故措辞用「加载顺序」而非优先级。[agent-dir-bridge] 时机提示由 LoadPaths 内
+         extension 分支承载（spawn 期 --extension argv 定集，运行中会话静默持有旧集
+         ——原「新会话生效，无需重启提示」注释与发现 B 相悖，已修）。
          不复用 SettingsResourcePage：extension 的实体列表模型与 skill/agent 不同（安装多步流、来源标签）。 -->
     <div class="mb-[16px]">
       <LoadPaths

@@ -14,7 +14,12 @@
  * 合法持有点清单（ADR D5①）中 services 层不留文案驻留。
  */
 
-/** pi prompt() busy 类确定性拒绝原文（语义登记 PS-22，verifiedWith 以 pi-semantics.json 为准；探针锁检查——manual 压缩窗口拒绝）。 */
+/** pi prompt() busy 类确定性拒绝原文前缀（语义登记 PS-22，verifiedWith 以 pi-semantics.json 为准；探针锁检查——manual 压缩窗口拒绝）。
+ *
+ * 刻意保留**不含句尾引导语的前缀**：pi 1.8.0 的原文是
+ * `Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.`，
+ * 前缀在 1.0.0 → 1.8.0 之间未变，句尾引导语变过（且将来还可能再变）。
+ * 识别走 includes(前缀)，句尾变化不影响分型；探针断言原文**包含**本前缀即可。 */
 export const PI_REJECTION_COMPACTING = 'Cannot submit a prompt while compaction is in progress'
 
 /** pi prompt() busy 类确定性拒绝原文（语义登记 PS-23，verifiedWith 以 pi-semantics.json 为准；探针锁检查——isStreaming 无 streamingBehavior 拒绝）。 */

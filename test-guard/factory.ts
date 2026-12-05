@@ -28,9 +28,12 @@
  * `include` **不做**默认：vitest 自带默认 glob 比 `src/__tests__/**` 宽，给默认会静默
  * 缩小未声明 include 的包的扫描范围，各包必须显式声明自己的收集范围。
  */
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, type ViteUserConfig } from 'vitest/config'
+import { defineConfig, defaultExclude, type ViteUserConfig } from 'vitest/config'
+
+import { INTEGRATION_TESTS_ENABLED } from './integration-gate.ts'
 
 const GUARD_DIR = fileURLToPath(new URL('.', import.meta.url))
 export const GLOBAL_SETUP_PATH = join(GUARD_DIR, 'global-setup.ts')
@@ -44,8 +47,57 @@ const DEFAULTS = {
   outputFile: { junit: './test-results/vitest-junit.xml' },
 }
 
+/**
+ * 真文件系统协作测试池（2026-12-03 用户裁决：单测只留 mock 型）。
+ *
+ * 登记表 = test-guard/integration-fs-pool.json（生成器 scripts/gen-integration-fs-pool.mjs，
+ * 判据 mkdtemp；漂移检查 scripts/check-integration-fs-pool.mjs）。门控关闭时把这些文件
+ * 注入所有 config（根级与每个 project 片段）的 exclude——默认单测不收集、不付装载成本；
+ * 门控开启（TAIJI_TEST_INTEGRATION=1，CI 与本地手动）时不注入，文件照常收集真跑。
+ * exclude 用仓库根绝对路径全量注入（各包 include 本就不会匹配他包路径，多注入无害），
+ * 换取工厂无需感知「当前 config 属于哪个包」。注入时显式铺 defaultExclude，防止覆盖
+ * vitest 自带的 node_modules 等默认排除。
+ */
+const FS_POOL_EXCLUDE: string[] = (() => {
+  if (INTEGRATION_TESTS_ENABLED) return []
+  try {
+    const doc = JSON.parse(readFileSync(join(GUARD_DIR, 'integration-fs-pool.json'), 'utf8'))
+    const repoRoot = resolve(GUARD_DIR, '..')
+    return Object.entries(doc.packages ?? {})
+      .flatMap(([pkgDir, files]) => (files as string[]).map((rel) => join(repoRoot, pkgDir, rel)))
+  } catch {
+    // 登记表缺失时不得静默改变收集行为：退化为不注入（等同门控开启）。
+    return []
+  }
+})()
+
+function withFsPoolExclude(userExclude: unknown): string[] | undefined {
+  if (FS_POOL_EXCLUDE.length === 0) return undefined
+  return [...defaultExclude, ...FS_POOL_EXCLUDE, ...((userExclude as string[] | undefined) ?? [])]
+}
+
 /** projects 数组内单个 project 的 `test` 片段最小形状（其余字段原样透传）。 */
 type ProjectTestFragment = { setupFiles?: string[] } & Record<string, unknown>
+
+/**
+ * fs-pool 门控排除的 project 级注入片段（展开进 project 的 `test` 字面量）。
+ *
+ * vitest projects 语义下 project 的 exclude **不**继承根级（与 setupFiles 不继承同源，
+ * inline project 只接收自己的 `test` 片段）——不经 guardProjectSetup 挂载的 project
+ * 必须在自身片段显式并入，否则门控关闭时真 fs 池文件照常收集（2026-12-04
+ * apps/electron main legacy/live 漏洞：33 个池内文件默认档真跑）。供**有意不挂
+ * fs-guard** 的 project 专用（豁免登记见 scripts/check-vitest-guard.mjs
+ * PROJECT_GUARD_EXEMPT）：只并入池排除，不挂 setupFiles；需要 fs-guard 切面的
+ * project 仍走 guardProjectSetup（其内部同用本注入，exclude 单一装载点）。
+ *
+ * ```ts
+ * projects: [{ test: { name: 'legacy', include: [...], ...fsPoolExclude() } }]
+ * ```
+ */
+export function fsPoolExclude(userExclude?: string[]): { exclude?: string[] } {
+  const exclude = withFsPoolExclude(userExclude)
+  return exclude ? { exclude } : {}
+}
 
 /**
  * project 级防线挂载助手。
@@ -63,15 +115,23 @@ type ProjectTestFragment = { setupFiles?: string[] } & Record<string, unknown>
  * config，逐一校验 project 条目是否经本助手或显式 FS_GUARD_PATH 覆盖；有意不挂的
  * project 须在该检查内登记豁免）。
  */
-export function guardProjectSetup<T extends ProjectTestFragment>(test: T): T & { setupFiles: string[] } {
-  return { ...test, setupFiles: [FS_GUARD_PATH, ENV_PURITY_PATH, ...(test.setupFiles ?? [])] }
+export function guardProjectSetup<T extends ProjectTestFragment>(test: T): T & { setupFiles: string[]; exclude?: string[] } {
+  return {
+    ...test,
+    setupFiles: [FS_GUARD_PATH, ENV_PURITY_PATH, ...(test.setupFiles ?? [])],
+    // test.exclude 经 Record<string, unknown> 交叉解析为 unknown——resources/plugins
+    // 的 tsc（strict 全开，CI TypeCheck-builtin-plugins 步）拦直传；Array.isArray 收窄
+    ...fsPoolExclude(Array.isArray(test.exclude) ? test.exclude : undefined),
+  }
 }
 
 export function taijiTestConfig(config: ViteUserConfig = {}): ViteUserConfig {
   const userTest = (config.test ?? {}) as ViteUserConfig['test'] & {
     globalSetup?: string[]
     setupFiles?: string[]
+    exclude?: string[]
   }
+  const rootExclude = withFsPoolExclude(userTest.exclude)
   return defineConfig({
     ...config,
     test: {
@@ -82,6 +142,7 @@ export function taijiTestConfig(config: ViteUserConfig = {}): ViteUserConfig {
       // 身份贯穿族）在用户 setup/用例可见前剥除——语义基线「测试进程 = 根进程」。与
       // globalSetup 不同，setupFiles 在每个 worker 测试进程内运行，净化确定性生效。
       setupFiles: [FS_GUARD_PATH, ENV_PURITY_PATH, ...(userTest.setupFiles ?? [])],
+      ...(rootExclude ? { exclude: rootExclude } : {}),
     } as ViteUserConfig['test'],
   })
 }

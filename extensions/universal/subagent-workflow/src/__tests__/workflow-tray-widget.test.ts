@@ -106,6 +106,8 @@ describe("buildWorkflowTrayWidget —— 树构造（使用者视角）", () => 
     // 逐项对账（旧单行拼接 `ship · v2 · 2/3` 的信息全集）
     expect(running[0].label).toBe("ship");
     expect(running[0].subLabel).toBe("v2 · 2/3");
+    // 悬停/复制用完整文本 = 脚本绝对路径（fixture 约定 `/abs/<scriptName>.js`）
+    expect(running[0].fullLabel).toBe("/abs/ship.js");
   });
 
   it("done(completed) run → 已结束段（status=done）；interrupted run 落已结束段、pause 图标 + statusLabel 覆盖字（D3/D8，RL5）", () => {

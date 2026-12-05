@@ -18,7 +18,7 @@
  * （写失败时条目停留 running 的降级决策在锁壳），不在本模块。
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import {
@@ -73,6 +73,22 @@ export function corruptPathFor(registryPath: string): string {
 }
 
 /**
+ * 非常规文件形态描述（lstat 不跟随 symlink）：regular file → undefined（放行）；
+ * 其余返回形态词（错误文案与 warn detail 消费）。stat 失败由调用方上抛。
+ */
+function nonRegularKind(registryPath: string): string | undefined {
+  const st = lstatSync(registryPath)
+  if (st.isFile()) return undefined
+  if (st.isSymbolicLink()) return 'symlink'
+  if (st.isDirectory()) return 'directory'
+  if (st.isFIFO()) return 'FIFO'
+  if (st.isSocket()) return 'socket'
+  if (st.isBlockDevice()) return 'block device'
+  if (st.isCharacterDevice()) return 'character device'
+  return 'non-regular file'
+}
+
+/**
  * 读取 registry 全量条目 + 损坏标记（runtime 现形态为超集；extension 侧 Map 形态
  * 由各侧薄壳派生）。UI 读侧需要区分「真的空表」与「损坏被隔离的空表」。
  *
@@ -85,6 +101,28 @@ export function corruptPathFor(registryPath: string): string {
  */
 export function readRegistry(registryPath: string, onLog?: RegistryFileLogFn): { entries: BackgroundTaskRegistryEntry[]; corrupted: boolean } {
   if (!existsSync(registryPath)) return { entries: [], corrupted: false }
+  // 非常规文件前置拒绝（prune-attacks card05 P6a）：registry.json 被置换为 FIFO/目录/
+  // symlink/设备时，readFileSync 打开 FIFO（O_RDONLY 无写者）永久阻塞——bash_output /
+  // bash_kill / 后台化登记三条共用链全部挂起（A22 同通道）。lstat 在 open 前钉住
+  // 路径形态（不跟随 symlink——置换形态一律拒绝，保守方向），非常规文件 fail-visible
+  // 上抛（与下方读失败同通道），不再挂起。合法路径上 registry.json 由 tmp+rename
+  // 原子写维护恒为真文件，symlink 形态不可达。
+  let kind: string | undefined
+  try {
+    kind = nonRegularKind(registryPath)
+  } catch (err) {
+    onLog?.('warn', 'registry stat failed; propagating to caller', { path: registryPath, err })
+    throw err
+  }
+  if (kind !== undefined) {
+    const err = new Error(
+      `registry path is not a regular file (${kind}); refusing to open it ` +
+        `(a swapped FIFO/device would block the reader forever). Path: ${registryPath}. ` +
+        'Recovery: remove or replace the swapped path, then retry.',
+    )
+    onLog?.('warn', 'registry read blocked: non-regular file at registry path', { path: registryPath, kind })
+    throw err
+  }
   let raw: string
   try {
     raw = readFileSync(registryPath, 'utf8')

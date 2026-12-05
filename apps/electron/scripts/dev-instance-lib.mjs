@@ -8,6 +8,7 @@
 // 修改派生算法/泄漏清单必须同步 __tests__/dev-instance.test.mjs（端口联动是
 // C-build-08 的事故类：端口/数据目录静默错配 → 验收证据绑错 worktree）。
 
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -59,6 +60,41 @@ export function resolveCustomDataDir(value, opts = {}) {
     )
   }
   return resolved
+}
+
+// ── vite 端口预检 ─────────────────────────────────────────────────
+
+/**
+ * TCP LISTEN 端口占用者查询（一次性事实查询，非轮询——ADR-0190 合规）。
+ * 返回 [{pid, cmd}]，无占用/lsof 不可用 = []；owners/cmdOf 注入供测试。
+ *
+ * 背景（2026-12-04 pinst 撞车实证）：派生端口被其他 worktree 进程占用时，strictPort 的
+ * vite 静默退出、waitForVite 立即直通，Electron 静默加载占用者的页面——真机验收拿到错
+ * 页面且 doctor 全绿。装配期预检把这类撞车变成 fail-fast。
+ */
+export function portListeners(port, opts = {}) {
+  if (!port) return []
+  const owners = opts.owners ?? ((p) => {
+    const r = spawnSync('lsof', ['-ti', `tcp:${p}`, '-sTCP:LISTEN', '-P'], { encoding: 'utf8', timeout: 10_000 })
+    return r.status === 0 ? r.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : []
+  })
+  const cmdOf = opts.cmdOf ?? ((pid) => {
+    const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 10_000 })
+    return r.status === 0 ? r.stdout.trim() : ''
+  })
+  return owners(port).map((pid) => ({ pid: String(pid), cmd: cmdOf(pid) }))
+}
+
+/** vite 派生端口被占的 fail-fast 报错文案：端口、占用 PID、命令行（截断 120）、恢复动作。 */
+export function vitePortOccupiedMessage(port, listeners) {
+  const owners = listeners
+    .map((l) => `PID ${l.pid}: ${(l.cmd || '<命令行不可读>').slice(0, 120)}`)
+    .join('\n  ')
+  return [
+    `[dev-instance] vite 派生端口被占用: ${port}——继续启动会静默加载占用者的页面（Vite strictPort 静默退出 + waitForVite 直通），启动拦截。占用者:`,
+    `  ${owners}`,
+    `恢复动作：换实例名重派端口（--name <新名> 或 TAIJI_DEV_INSTANCE_NAME=<新名>）或等占用者退出后重试；不要杀他人进程。`,
+  ].join('\n')
 }
 
 /** workspace AGENTS.md「Dev 与子进程环境变量隔离 MANDATORY」泄漏清单。

@@ -12,7 +12,11 @@
   ],
   "scope": {
     "extension": [
-      "extensions/universal/subagent-workflow/src/**"
+      "extensions/universal/subagent-workflow/src/**",
+      "extensions/universal/structured-output/src/delivery-gate.ts",
+      "extensions/universal/structured-output/probe/delivery-gate-reject.e2e.mjs",
+      "extensions/universal/structured-output/probe/delivery-gate-release.e2e.mjs",
+      "extensions/universal/structured-output/probe/lib/gate-rig.mjs"
     ],
     "core": [
       "packages/subagent-core/src/**",
@@ -61,8 +65,7 @@
     "packages/extension-protocol/src/extensions/subagent-journal/**",
     "packages/extension-protocol/src/extensions/subagent-projection/predicates.test.ts",
     "packages/pi-subagent-cli/src/**",
-    "packages/renderer/src/__tests__/composables/useExtensionHostBridge-container-navigation.test.ts",
-    "packages/renderer/src/__tests__/composables/useExtensionHostBridge-host-commands.test.ts",
+    "packages/renderer/src/__tests__/composables/use-extension-host-bridge-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/useSubagentTabData.test.ts",
     "packages/renderer/src/__tests__/panel/session-trace/trace-i18n.test.ts",
     "packages/renderer/src/__tests__/panel/session-trace/trace-inspector.test.ts",
@@ -93,7 +96,8 @@
     "packages/shared/src/__tests__/workflow.test.ts",
     "packages/subagent-core/src/**",
     "packages/subagent-engine-sdk/src/**",
-    "packages/zcode-subagent-cli/src/**"
+    "packages/zcode-subagent-cli/src/**",
+    "extensions/universal/structured-output/tests/delivery-gate.test.ts"
   ],
   "sharedBy": {},
   "contracts": [

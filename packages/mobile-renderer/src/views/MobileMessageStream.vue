@@ -158,7 +158,11 @@ watch(
 )
 
 const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
-const isSessionActive = computed(() => chatStore.isActive(props.sessionId))
+// turnInFlight（ChatView 折叠门 prop，ADR-0201 相位契约 = core TURN_IN_FLIGHT_STATUSES：
+// streaming/waiting/retrying）移动壳刻意不传，走 ChatView 缺省 false——chatStore.isActive
+// 是「会话活跃」（isGenerating ∨ pendingSend，含 pending 空窗），与相位契约同名异义，喂入
+// 即埋「pending 空窗保持末位回合展开」的分叉（ADR-0201 否决行为）；移动壳无 derivedStatus
+// 相位源，接线须待该信号可用，不得以 isActive 代偿。
 
 // ── 加载更早（A2：core loadMoreHistory 游标翻页消费 + TruncatedHistoryBar 接线）────
 // 显隐与「已加载最近 N 轮」的唯一来源 = store 截断窗口状态（per-session 分区），
@@ -215,7 +219,7 @@ async function handleLoadMore(): Promise<void> {
           :loading="loadingMore"
           @load="handleLoadMore"
         />
-        <ChatView :messages="messages" :session-id="sessionId" :is-session-active="isSessionActive" />
+        <ChatView :messages="messages" :session-id="sessionId" />
       </div>
     </div>
     <!-- [§5.1] 回到最新浮钮：上滑阅读（!nearBottom）时浮出，≥44px 触控目标（--m-tap 档）；

@@ -2,6 +2,7 @@
 // 测试框架 vitest（禁 node:test / tsx --test）。
 import { describe, it, expect } from 'vitest'
 import { generateBuiltinProviders, readPiAiVersion } from '../gen-builtin-providers.mjs'
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import snapshot from '../../src/generated/builtin-providers.json'
 
 describe('gen-builtin-providers', () => {
@@ -11,11 +12,16 @@ describe('gen-builtin-providers', () => {
   // models: Object.values(TYPESAFE_CLASSIFIER_MODELS) 拍平为空数组），modelCount === 0 是实装事实。
   const ZERO_MODEL_PROVIDERS = new Set(['typesafe'])
 
-  // pi-ai 1.0.0 catalog 42 个 + taiji 附加段（gen 脚本 TAIJI_EXTRA_PROVIDERS，当前仅 opendesign）
-  const CATALOG_PROVIDER_COUNT = 42
+  // taiji 附加段（gen 脚本 TAIJI_EXTRA_PROVIDERS，当前仅 opendesign）
   const EXTRA_PROVIDER_IDS = ['opendesign']
+  // catalog 数量从 pi-ai **实装**读取而非写死：provider 集合随 pi-ai 升级而变
+  //（1.0.0 = 42 / 1.8.0 = 43：azure-openai-responses 并入 azure、新增
+  // qwen-token-plan-individual-cn 等）。写死会把「升级 pi」与「改测试常量」绑成一次
+  // 手工操作，且漏改时红在数字上而非真实形态差异。t1 真正断言的是
+  //「生成输出 = 实装 catalog ∪ 附加段」，不是某个固定数字。
+  const CATALOG_PROVIDER_COUNT = builtinProviders().length
 
-  it('t1: 生成 43 个内置 provider（pi-ai 1.0.0 catalog 42 + taiji 附加段）', () => {
+  it('t1: 生成 N 个内置 provider（pi-ai catalog + taiji 附加段）', () => {
     expect(providers).toHaveLength(CATALOG_PROVIDER_COUNT + EXTRA_PROVIDER_IDS.length)
   })
 
@@ -103,7 +109,7 @@ describe('gen-builtin-providers', () => {
   it('t7: 非 ambient provider 中 models 非空（排除 google-vertex/amazon-bedrock，typesafe 豁免）', () => {
     const ambient = new Set(['google-vertex', 'amazon-bedrock'])
     const nonAmbient = providers.filter((p) => !ambient.has(p.id))
-    // 42 - 2 ambient + 1 taiji 附加（opendesign）= 41 个，除实装空目录的 typesafe 外每个 modelCount > 0
+    // catalog - 2 ambient + 1 taiji 附加（opendesign），除实装空目录的 typesafe 外每个 modelCount > 0
     expect(nonAmbient).toHaveLength(CATALOG_PROVIDER_COUNT - ambient.size + EXTRA_PROVIDER_IDS.length)
     for (const p of nonAmbient) {
       if (ZERO_MODEL_PROVIDERS.has(p.id)) {

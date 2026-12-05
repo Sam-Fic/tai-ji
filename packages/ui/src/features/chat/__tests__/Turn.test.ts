@@ -149,7 +149,7 @@ const MdInlineStub = {
 
 function mountTurn(opts: {
   turn?: MessageTurn
-  isSessionActive?: boolean
+  turnInFlight?: boolean
   isLastTurn?: boolean
   isExpanded?: (key: string) => boolean
 } = {}) {
@@ -157,7 +157,7 @@ function mountTurn(opts: {
     props: {
       turn: opts.turn ?? makeTurn(),
       sessionId: SID,
-      ...(opts.isSessionActive !== undefined ? { isSessionActive: opts.isSessionActive } : {}),
+      ...(opts.turnInFlight !== undefined ? { turnInFlight: opts.turnInFlight } : {}),
       ...(opts.isLastTurn !== undefined ? { isLastTurn: opts.isLastTurn } : {}),
     },
     global: {
@@ -195,7 +195,7 @@ const traceTopBlocks = (wrapper: { findAll: (s: string) => UnitWrapperLike[] }) 
 
 describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开全显 / 工作态不受开关影响）', () => {
   it('非末位 turn（isLastTurn=false）折叠态 → 仅末位正文：聚合块与过程细节不渲染', () => {
-    const wrapper = mountTurn({ isSessionActive: true, isLastTurn: false })
+    const wrapper = mountTurn({ turnInFlight: true, isLastTurn: false })
     // 折叠态唯一单元 = 末位正文（fallback 时序 [text, thinking, tool]——聚合块收起不渲染）
     const blocks = traceTopBlocks(wrapper)
     expect(blocks.length).toBe(1)
@@ -215,7 +215,7 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
         [{ kind: 'thinking' }, { kind: 'tool', toolName: 'read', status: 'running' }],
         { assistantStatus: 'streaming' },
       ),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     const blocks = traceTopBlocks(wrapper)
@@ -235,7 +235,7 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
     // :key 保活元素复用，happy-dom 下不重启动画）。Turn 单元 wrapper 不再承载入场类。
     const working = mountTurn({
       turn: makeSeqTurn([{ kind: 'text', content: '流式正文' }], { assistantStatus: 'streaming' }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     expect(working.find('[data-testid="block-text"]').classes()).toContain('agg-text-enter')
@@ -248,12 +248,12 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
         assistantStatus: 'complete',
         textFinalized: true,
       }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     expect(waiting.find('[data-testid="block-text"]').classes()).not.toContain('agg-text-enter')
     // 历史回合挂载（virtua 卸载重挂载形态）：turnWorking=false 快照 → 无动画类，不重放
-    const settled = mountTurn({ isSessionActive: false, isLastTurn: false })
+    const settled = mountTurn({ turnInFlight: false, isLastTurn: false })
     expect(settled.find('[data-testid="block-text"]').classes()).not.toContain('agg-text-enter')
   })
 
@@ -269,7 +269,7 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
         ],
         { assistantStatus: 'complete', isStreaming: false },
       ),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: false,
       isExpanded: () => true,
     })
@@ -300,7 +300,7 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
           { id: 'a1', role: 'assistant', content: '', status: 'error', error: '连接断开，执行结果未确认', timestamp: NOW },
         ],
       }),
-      isSessionActive: false,
+      turnInFlight: false,
       isLastTurn: true,
     })
     // 折叠态唯一单元 = 空正文 text 宿主（fallback：content 空但 error 非空仍产块）
@@ -332,12 +332,12 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
     const turn = () =>
       makeTurn({ isStreaming: false, hasFoldable: true, foldedNotices })
     // 折叠（默认）：明细行区不渲染
-    const folded = mountTurn({ turn: turn(), isSessionActive: false, isLastTurn: true })
+    const folded = mountTurn({ turn: turn(), turnInFlight: false, isLastTurn: true })
     expect(folded.find('[data-testid="turn-folded-notices"]').exists()).toBe(false)
     // 展开：明细行区渲染，行内容 = core 派生的 subagent 明细（agent + result + 耗时）
     const expanded = mountTurn({
       turn: turn(),
-      isSessionActive: false,
+      turnInFlight: false,
       isLastTurn: true,
       isExpanded: () => true,
     })
@@ -368,7 +368,7 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
     const expanded = { on: false }
     const wrapper = mountTurn({
       turn: makeFoldTurn(),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: false,
       isExpanded: () => expanded.on,
     })
@@ -408,7 +408,7 @@ describe('chat-flow-process-aggregate 工作态: D2 正文原生 + 段摘要', (
   it('D2: 多正文交替回合工作态 → 每条正文原生渲染（不并入计数摘要），聚合块按段在场', () => {
     const wrapper = mountTurn({
       turn: alternatingTurn(),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     // 顶层 5 单元：[agg1, text1, agg2, text2, agg3]（末段开放无后继正文）
@@ -432,10 +432,10 @@ describe('chat-flow-process-aggregate 工作态: D2 正文原生 + 段摘要', (
     // 工作态下展开开关不改变单元形态
     const unitShape = (w: ReturnType<typeof mountTurn>) =>
       traceTopBlocks(w).map((b) => b.classes().includes('trace-blk--text'))
-    const offState = mountTurn({ turn: alternatingTurn(), isSessionActive: true, isLastTurn: true })
+    const offState = mountTurn({ turn: alternatingTurn(), turnInFlight: true, isLastTurn: true })
     const onState = mountTurn({
       turn: alternatingTurn(),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
       isExpanded: () => true,
     })
@@ -450,7 +450,7 @@ describe('chat-flow-process-aggregate 工作态: D2 正文原生 + 段摘要', (
   it('已完成段在工作态显摘要行（followedByText 封闭），末段窗口进行中', () => {
     const wrapper = mountTurn({
       turn: alternatingTurn(),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     const blocks = traceTopBlocks(wrapper)
@@ -470,7 +470,7 @@ describe('chat-flow-process-aggregate 工作态: D2 正文原生 + 段摘要', (
         { kind: 'tool', toolName: 'bash' },
         { kind: 'text', content: '结论' },
       ], { assistantStatus: 'streaming' }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     // 窗口切片与收编行随聚合块形态退役：5 过程块收 1 个聚合块 + 1 正文（占位与步骤数解耦）
@@ -486,7 +486,7 @@ describe('chat-flow-process-aggregate 工作态: D2 正文原生 + 段摘要', (
         { kind: 'tool', toolName: 'bash', status: 'error' },
         { kind: 'text', content: '结论' },
       ]),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: false,
       isExpanded: () => true,
     })
@@ -555,14 +555,14 @@ describe('turn-attribution W4: trigger 起点行 + turn 内 notice', () => {
   }
 
   it('W4-T1: trigger turn（user:null + trigger:bg-notify）工作态 → 起点行渲染且含从文案，UserBubble 不渲染；落成态起点行退役（数据收进轮头行）', () => {
-    const wrapper = mountTurn({ turn: makeTriggerTurn(), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: makeTriggerTurn(), turnInFlight: true, isLastTurn: true })
     const row = wrapper.find('[data-testid="turn-trigger-bgnotify"]')
     expect(row.exists()).toBe(true)
     expect(row.text()).toContain('已继续处理')
     // 非 user 气泡：起点行是弱化元信息行，不冒充用户发言
     expect(wrapper.findComponent(UserBubble).exists()).toBe(false)
     // 落成态（settle）：聚合行摘除，收纳数据改道 TurnMeta 折叠标签
-    const settled = mountTurn({ turn: makeTriggerTurn(), isSessionActive: false, isLastTurn: true })
+    const settled = mountTurn({ turn: makeTriggerTurn(), turnInFlight: false, isLastTurn: true })
     expect(settled.find('[data-testid="turn-trigger-bgnotify"]').exists()).toBe(false)
   })
 
@@ -603,7 +603,7 @@ describe('turn-attribution W4: trigger 起点行 + turn 内 notice', () => {
   it('W4-N3: trigger turn 也可携带 notices（后台续跑期间跑过 `!` 命令）——起点行与 notice 共存', () => {
     const wrapper = mountTurn({
       turn: makeTriggerTurn({ notices: [bashNotice('bash-t1')] }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify"]').exists()).toBe(true)
@@ -644,7 +644,7 @@ describe('U6 D5: trigger 起点行聚合渲染', () => {
   }
 
   it('D5-ICON1: failedCount>0 → 图标 warn（TriangleAlert）且失败分句渲染', () => {
-    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(['success', 'failed'], { count: 3, failedCount: 1 })), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(['success', 'failed'], { count: 3, failedCount: 1 })), turnInFlight: true, isLastTurn: true })
     const icon = wrapper.find('[data-testid="turn-trigger-bgnotify-icon"]')
     expect(icon.classes()).toContain('text-warn')
     expect(wrapper.findComponent(TriangleAlert).exists()).toBe(true)
@@ -653,7 +653,7 @@ describe('U6 D5: trigger 起点行聚合渲染', () => {
   })
 
   it('D5-ICON2: failedCount===0 且 neutralCount>0 → 图标中性（Bell，不冒充成功）', () => {
-    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(['success', 'neutral'], { count: 2, neutralCount: 1 })), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(['success', 'neutral'], { count: 2, neutralCount: 1 })), turnInFlight: true, isLastTurn: true })
     const icon = wrapper.find('[data-testid="turn-trigger-bgnotify-icon"]')
     expect(icon.classes()).toContain('text-neutral-mid')
     expect(wrapper.findComponent(Bell).exists()).toBe(true)
@@ -662,7 +662,7 @@ describe('U6 D5: trigger 起点行聚合渲染', () => {
   })
 
   it('D5-ICON3: 全成功 → 图标 success（CheckCircle2）', () => {
-    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(['success', 'success'])), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(['success', 'success'])), turnInFlight: true, isLastTurn: true })
     const icon = wrapper.find('[data-testid="turn-trigger-bgnotify-icon"]')
     expect(icon.classes()).toContain('text-success')
     expect(wrapper.findComponent(CheckCircle2).exists()).toBe(true)
@@ -673,7 +673,7 @@ describe('U6 D5: trigger 起点行聚合渲染', () => {
       turn: makeSummaryTurn(
         summaryOf(['success', 'failed', 'neutral'], { count: 3, durationMs: 1_563_000 }),
       ),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify-count"]').text()).toBe('3 个后台任务完成')
@@ -698,7 +698,7 @@ describe('U6 D5: trigger 起点行聚合渲染', () => {
   it('D5-EMPTY: count===0（全解析失败/中性）→ 不渲染计数段与点列，从文案不带前导点', () => {
     const wrapper = mountTurn({
       turn: makeSummaryTurn({ count: 0, failedCount: 0, neutralCount: 2, outcomes: [] }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify-count"]').exists()).toBe(false)
@@ -712,22 +712,22 @@ describe('U6 D5: trigger 起点行聚合渲染', () => {
 
   it('D5-DOTS: >8 条去重记录只显计数（点列不渲染）', () => {
     const outcomes: NotifySummary['outcomes'] = new Array(9).fill('success')
-    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(outcomes)), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: makeSummaryTurn(summaryOf(outcomes)), turnInFlight: true, isLastTurn: true })
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify-dots"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify-count"]').text()).toBe('9 个后台任务完成')
   })
 
   it('D5-DURATION: 无含值记录不渲染耗时 meta；秒级/时级格式与设计样本一致', () => {
-    const noDuration = mountTurn({ turn: makeSummaryTurn(summaryOf(['success'])), isSessionActive: true, isLastTurn: true })
+    const noDuration = mountTurn({ turn: makeSummaryTurn(summaryOf(['success'])), turnInFlight: true, isLastTurn: true })
     expect(noDuration.find('[data-testid="turn-trigger-bgnotify-duration"]').exists()).toBe(false)
-    const seconds = mountTurn({ turn: makeSummaryTurn(summaryOf(['success'], { durationMs: 45_000 })), isSessionActive: true, isLastTurn: true })
+    const seconds = mountTurn({ turn: makeSummaryTurn(summaryOf(['success'], { durationMs: 45_000 })), turnInFlight: true, isLastTurn: true })
     expect(seconds.find('[data-testid="turn-trigger-bgnotify-duration"]').text()).toBe('45s')
-    const hours = mountTurn({ turn: makeSummaryTurn(summaryOf(['success'], { durationMs: 3_723_000 })), isSessionActive: true, isLastTurn: true })
+    const hours = mountTurn({ turn: makeSummaryTurn(summaryOf(['success'], { durationMs: 3_723_000 })), turnInFlight: true, isLastTurn: true })
     expect(hours.find('[data-testid="turn-trigger-bgnotify-duration"]').text()).toBe('1h02m03s')
   })
 
   it('D5-NOSUMMARY: 无 notifySummary（历史 turn / 空载体）→ 行形态回到无聚合态（只有图标 + 从文案）', () => {
-    const wrapper = mountTurn({ turn: makeSummaryTurn(undefined), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: makeSummaryTurn(undefined), turnInFlight: true, isLastTurn: true })
     // 无聚合值：行仍渲染（trigger 语义），但不带任何聚合段
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify-count"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="turn-trigger-bgnotify-duration"]').exists()).toBe(false)
@@ -761,7 +761,7 @@ describe('聚合块接线: 键稳定性两方向 + v-memo 完整性', () => {
     // 开放段（无收尾正文）：工作态窗口进行中
     const wrapper = mountTurn({
       turn: makeBashChainTurn({ completed: 3, running: true, trailingText: false }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     const agg1 = wrapper.find('[data-testid="process-aggregate"]')
@@ -780,7 +780,7 @@ describe('聚合块接线: 键稳定性两方向 + v-memo 完整性', () => {
   it('方向②（段封闭）：新正文到达使段转完成 → 聚合块节点不变（键段首定位），原地窗口转摘要行', async () => {
     const wrapper = mountTurn({
       turn: makeBashChainTurn({ completed: 3, running: true, trailingText: false }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     const agg1 = wrapper.find('[data-testid="process-aggregate"]')
@@ -801,7 +801,7 @@ describe('聚合块接线: 键稳定性两方向 + v-memo 完整性', () => {
   it('新段出现：既有聚合块键稳定（前段节点不变），新段以新键追加单元', async () => {
     const wrapper = mountTurn({
       turn: makeSeqTurn([{ kind: 'tool', toolName: 'bash' }, { kind: 'text', content: '一段' }], { assistantStatus: 'streaming' }),
-      isSessionActive: true,
+      turnInFlight: true,
       isLastTurn: true,
     })
     const first = wrapper.find('[data-testid="process-aggregate"]').element
@@ -851,7 +851,7 @@ describe('聚合块接线: 键稳定性两方向 + v-memo 完整性', () => {
       }
     }
     // 非工作态 + 展开形态（折叠态聚合块不渲染，摘要行断言需先展开）
-    const wrapper = mountTurn({ turn: makeDoneTurn(r1Of('completed')), isSessionActive: false, isExpanded: () => true })
+    const wrapper = mountTurn({ turn: makeDoneTurn(r1Of('completed')), turnInFlight: false, isExpanded: () => true })
     // 完成段默认摘要行：初始 0 失败 → 失败标记不渲染
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agg-summary-failed"]').exists()).toBe(false)
@@ -1050,7 +1050,7 @@ function twoAssistantTurnWithSwitch(over: Partial<MessageTurn> = {}): MessageTur
 
 describe('chat-flow-v2 G9: 模型切换行 trace 按序锚插入', () => {
   it('回合内切换行插在新模型正文之前（正文一 → 切换行 → 正文二），trace 区单条', () => {
-    const wrapper = mountTurn({ turn: twoAssistantTurnWithSwitch(), isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn: twoAssistantTurnWithSwitch(), turnInFlight: true, isLastTurn: true })
     const blocks = traceTopBlocks(wrapper)
     expect(blocks.length).toBe(3)
     expect(blocks[0].text()).toContain('第一段')
@@ -1071,13 +1071,13 @@ describe('chat-flow-v2 G9: 模型切换行 trace 按序锚插入', () => {
         bashExecution: { command: 'echo hi', output: 'hi', exitCode: 0, cancelled: false, truncated: false, timestamp: NOW + 500 },
       },
     ]
-    const wrapper = mountTurn({ turn, isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn, turnInFlight: true, isLastTurn: true })
     expect(traceTopBlocks(wrapper).length).toBe(3)
     expect(wrapper.findAll('[data-testid="turn-inline-bash"]')).toHaveLength(1)
   })
 
   it('折叠态：正文收敛末位一条，切换行保持原位恒显（在末位正文之前）', () => {
-    const wrapper = mountTurn({ turn: twoAssistantTurnWithSwitch(), isSessionActive: false, isLastTurn: false })
+    const wrapper = mountTurn({ turn: twoAssistantTurnWithSwitch(), turnInFlight: false, isLastTurn: false })
     const blocks = traceTopBlocks(wrapper)
     expect(blocks.length).toBe(2)
     expect(blocks[0].attributes()['data-testid']).toBe('turn-switch-notice')
@@ -1091,7 +1091,7 @@ describe('chat-flow-v2 G9: 模型切换行 trace 按序锚插入', () => {
 describe('chat-flow-v2 G9 长叶: 切换行序锚边界', () => {
   it('锚越界（大于 assistant 数，防御形态）：行殿后不抛，正文全显', () => {
     const turn = twoAssistantTurnWithSwitch({ switchAfter: { sw1: 9 } })
-    const wrapper = mountTurn({ turn, isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn, turnInFlight: true, isLastTurn: true })
     const blocks = traceTopBlocks(wrapper)
     expect(blocks.length).toBe(3)
     expect(blocks[0].text()).toContain('第一段')
@@ -1102,7 +1102,7 @@ describe('chat-flow-v2 G9 长叶: 切换行序锚边界', () => {
   it('缺锚字段（undefined，旧数据防御形态）：行殿后', () => {
     const turn = twoAssistantTurnWithSwitch()
     delete turn.switchAfter
-    const wrapper = mountTurn({ turn, isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn, turnInFlight: true, isLastTurn: true })
     const blocks = traceTopBlocks(wrapper)
     expect(blocks.length).toBe(3)
     expect(blocks[2].attributes()['data-testid']).toBe('turn-switch-notice')
@@ -1116,7 +1116,7 @@ describe('chat-flow-v2 G9 长叶: 切换行序锚边界', () => {
     }
     turn.notices = [turn.notices![0]!, sw2]
     turn.switchAfter = { sw1: 1, sw2: 2 }
-    const wrapper = mountTurn({ turn, isSessionActive: true, isLastTurn: true })
+    const wrapper = mountTurn({ turn, turnInFlight: true, isLastTurn: true })
     const blocks = traceTopBlocks(wrapper)
     expect(blocks.length).toBe(4)
     expect(blocks[0].text()).toContain('第一段')

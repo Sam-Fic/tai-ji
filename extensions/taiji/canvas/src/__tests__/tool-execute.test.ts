@@ -166,6 +166,18 @@ describe("canvas_edit 五 action 分派", () => {
     });
   });
 
+  it("词表外 action → editRequestOf 收窄兜底分支（noImplicitReturns）报词表错误", async () => {
+    await withExtLogEnv("1", async () => {
+      const edit = toolOf(harness, "canvas_edit");
+      // 词表外 action 在 execute 契约门（isCanvasMarkerRequest）与 pi 层 schema 校验处
+      // 已被拦截；此处直击组装层的 default 收窄兜底（报告完整词表）。
+      await expect(
+        edit.execute("t1", { action: "teleport" } as never, undefined, undefined, harness.ctx),
+      ).rejects.toThrow(/grow\/patch\/select\/transition\/comment-respond/);
+      expect(harness.selectMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("action 与参数块缺失 → 结构化错误（五 action 各自报块名）", async () => {
     await withExtLogEnv("1", async () => {
       const edit = toolOf(harness, "canvas_edit");

@@ -29,7 +29,8 @@ import type {
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { type Static, Type } from "typebox";
+import { Type } from "typebox";
+import type { Static } from "@earendil-works/pi-schema";
 
 import {
   guiComponent,
@@ -278,8 +279,12 @@ export function registerWorkflowScriptTool(
       };
     },
 
-    renderCall(args: ScriptParams, theme: Theme, _context?: unknown) {
-      const label = `workflow-script ${args.action}`;
+    // 宽入参（同下方 renderResult 的逆变理由）：pi 侧 renderCall 的 args 声明为
+    // Static<TParams>，而 pi-schema 的 Static 对 StringEnum 节点推出 unknown（TypeBoxStatic
+    // 不识别 pi-schema 的 Schema<T> 品牌），窄 ScriptParams 会逆变失配。本 handler 只读
+    // action/name 两个展示字段，运行时形状由 pi 层 schema 校验保证。
+    renderCall(args: { action: unknown; name?: string }, theme: Theme, _context?: unknown) {
+      const label = `workflow-script ${String(args.action)}`;
       const name = args.name ?? "";
       const text =
         theme.fg("toolTitle", theme.bold(`${label} `)) + theme.fg("accent", name);

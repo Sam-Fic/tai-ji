@@ -1,0 +1,10 @@
+[A2] rows=1000000 m=400000 t=600000 parseErrors=0
+[A2] avgRowBytes=228.6 fileBytes=229636972 (219.0 MiB) genMs=1092
+[A2] rebuildMs=1239 linesPerSec=807238 throughputMBps=176.8 (claim: 1500-3000ms @ ~233MB)
+[A6] heapBaseMB=4.0 heapFinalMB=25.6 retainedDeltaMB=21.7 (gc-forced; claim upper bound ~100MB@100x)
+[A6] valueArrays: count=720 values=1800000 rawMB=13.7 (8B/number)
+[A6] accumulators: groups=21600
+[A6] heapGrowthSamplesMB=57.4,33.4,33.5,67.4,35.4,69.2,32.5,57.2,63.3,79.3
+[A9] groups=21600 avgGroupRowBytes=229.9 groupsJsonBytes=4965522 (4.74 MiB)
+[A9] fullResponseBytes=4980622 (4.75 MiB) incl perModel(8x12 tools)/perDay(90)/perProvider(6) (claim ~5.4MB; threshold 10MB)
+[cleanup] removed /var/folders/3p/d4mx1j_j5s7bn3_03x48kpkw0000gn/T/usage-ledger-probe-d5NjWg exists=false

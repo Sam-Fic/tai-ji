@@ -323,6 +323,26 @@ export const ENGINE_LAUNCH_ENV_KEYS = {
 } as const
 
 /**
+ * taiji 设置页「子代理 → 加载路径」目录的 pi 注入 env 名 SSOT（agent-dir-bridge）。
+ *
+ * 写入方 = `packages/runtime/src/services/session/launch-params.ts`
+ * `getDiscoveryAgentDirsSpawnEnv`（漏斗 ProcessManager.createSession 组装，六处 spawn
+ * 一处生效，import 本常量消费）；读取方 = pi 壳
+ * `extensions/universal/subagent-workflow/src/host/pi-host.ts`（extension 独立发布
+ * 体系不依赖 @taiji/shared，按字面量镜像，单侧改名即静默断链）。对齐 ENGINE_ROOTS
+ * 先例：runtime 侧 import 常量消费（非手抄）不入 cross-process-literals GROUPS
+ * （该门禁只收「各侧同串手抄」形态），一致性由本 SSOT 注释 + 壳侧镜像注释双登记。
+ *
+ * 值形态 = JSON 数组 `[{"path":"<绝对路径>","scope":"global"|"project"}]`。
+ * JSON 而非 path.delimiter 拼接：目录路径可含空格/冒号（用户自定义目录无字符约束），
+ * 分隔符拼接有歧义；scope 供 pi 壳映射 user-discovery / project-discovery 两个遮蔽
+ * 标签（global 低 / project 高，设置页「项目 > 全局」的 LWW 逆序映射）。runtime 侧
+ * 已完成路径规范化（expandHome / 相对路径按 session cwd resolve / 存在性过滤 /
+ * preset 成员剔除），pi 壳只做防御性解析。
+ */
+export const DISCOVERY_AGENT_DIRS_ENV = 'TAIJI_AGENT_DISCOVERY_AGENT_DIRS'
+
+/**
  * 模式回落事实 env 名 SSOT（F1b，设计 `mode-system-composer-density`
  * §7.5 E4 的 trace 披露面）。
  *
@@ -514,3 +534,34 @@ export const TTS_CACHE_MAX_BYTES: number = 512 * 1024 * 1024
  * 漏登记则随 spawn 链泄漏到全部 pi 子进程 env。
  */
 export const RUNTIME_ID_ENV = 'TAIJI_RUNTIME_ID' as const
+
+// ── 窗口布局跨进程常量（issue #79：首启默认窗口宽度须落在窄窗阈值之上）──
+
+/**
+ * 窄窗口阈值（CSS px，即 DIP）：视口宽度不大于此值时侧栏被视口强制收起
+ * （renderer useNarrowWindowCollapse 的 matchMedia max-width；demo Workbench.vue
+ * narrowMq 同值，DESIGN.md 的窄窗降级布局按此断点编写）。
+ *
+ * 单一来源：main 进程与渲染层分处两个进程，窄窗判定（渲染层）与首启默认窗口宽度下限
+ * （main，DEFAULT_MIN_WINDOW_WIDTH_PX）必须同读一个数——两个数字各自成立时无人对
+ * 两者的关系负责，首启会直接落进强制收起态（#79）。消费方禁另写字面量。
+ */
+export const NARROW_WINDOW_MAX_WIDTH_PX = 960
+
+/**
+ * 窄窗口阈值之上的默认宽度余量（px）。默认宽度恰压在阈值上时，Windows 125%/150%
+ * 缩放下逻辑像素与物理像素的换算有舍入（推断，未真机核实），渲染层量到的视口宽
+ * 可能落回阈值以内；40 同时让默认宽度与 e2e 启动器的安全视口宽 1000 取同一个数。
+ */
+const NARROW_WINDOW_FLOOR_MARGIN_PX = 40
+
+/**
+ * 首启默认窗口宽度下限（px）= 窄窗口阈值 + 余量。
+ *
+ * 约束：没有用户历史时由应用给出的窗口尺寸必须落在完整形态（侧栏展开）。首启尺寸
+ * 会在关窗时写进 window-state.json，成为从不调窗用户的长期尺寸；下限不高于阈值时
+ * 这些用户每次启动都是强制收起态，而窄窗内的展开按钮不生效（#79）。
+ * 不变量「下限 > 阈值」由 __tests__/constants.test.ts 守卫。唯一消费方 = main
+ * window-state.ts defaultSizeFor；恢复路径下限与 BrowserWindow minWidth 不用此值。
+ */
+export const DEFAULT_MIN_WINDOW_WIDTH_PX = NARROW_WINDOW_MAX_WIDTH_PX + NARROW_WINDOW_FLOOR_MARGIN_PX

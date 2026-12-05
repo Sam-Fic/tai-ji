@@ -23,12 +23,23 @@
  *   同步刷新前先经 `reconcile` 做一次**注册对账**：对当前 fresh 且尚未注册的
  *   provider 补 `registerProvider`（挂同一钩子）——覆盖「工厂期 expired / never-seen /
  *   损坏 → 运行中变 fresh」的跃迁；工厂返回后的注册直连注册表立即生效、无需
- *   /reload（PS-88）。
+ *   /reload（PS-88）。实例注册桥（instances-bridge.ts）经本桥的 `baseModels` 消费
+ *   同一份单拍计算作为后缀实例的模型源——两桥共用 R1 门与 session_start 对账拍，
+ *   单点约束不变（C-ext-32，包粒度白名单）。
+ *
+ * 同 id 首实例与目录投喂**共享同一个注册项**（pi 的 registerProvider 对同 id 做
+ * defined-over-undefined merge）。共享带来一条本桥必须承担的职责（入口
+ * `rebuildAfterInstanceWithdrawal`，由实例桥在每次对账后对被撤销的同 id 调用）：
+ * - **被实例侧撤销后的原位重建**：实例桥对同 id 实例的 unregister 会连本桥的注入一起
+ *   清掉，而本桥的已注册集仍记着它、对账会跳过——实例桥把被撤销的同 id 经 touched
+ *   入参告知，本桥据此重灌（两步同拍完成，无中间观察窗）。实例不携带端点覆盖
+ *   （2026-12-04 设计修订），原「实例网关的模型级改写」职责随修订撤除——清单按
+ *   「显式携带」力学透传，条目自带 base 定义端点，实例侧不做端点改写。
  *
  * 失败路径映射（设计 §3.1 R1-R7，全部 fail-safe 降级不抛错）：
  * - R1 无 `TAIJI_AGENT_DATA_DIR`（原生 pi 用户）→ 入口返回 null，零文件访问、零注册；
  * - R2 缓存缺失记 debug / 损坏或不可读记 warn，两分支都按 never-seen 跳过注入；文件
- *   恢复后下一拍 tick 的注册对账重建注入（恢复路径不依赖重开会话）；
+ *   恢复后下一次 session_start 的注册对账重建注入（恢复路径不依赖重装扩展）；
  * - R3 fresh 条目缺 `api`/`baseUrl` 且同 id 无内置定义可继承 → 判据层已滤并回传
  *   `skipped`，本模块负责 warn 日志（保守档：只认同 id 继承，不从任意同 provider
  *   模型继承——兜底继承到的端点语义未经上游目录声明）；
@@ -84,8 +95,9 @@ type RefreshModelsContext = Parameters<NonNullable<ProviderConfig["refreshModels
  * `if (refreshed) { ...publish... }`——返回 undefined 即「本次不发布新列表」，注册表
  * 保留当前注入。R7 依赖的正是这个语义（宁可保留最后一份好快照，不因瞬时读失败清空
  * 可见集合），故钩子按实装语义声明，挂到 `ProviderConfig` 上时做一次显式断言。
+ * instances-bridge 的后缀实例钩子复用本类型（同款 undefined 语义）。
  */
-type RefreshModelsFn = (context: RefreshModelsContext) => Promise<ProviderModelConfig[] | undefined>;
+export type RefreshModelsFn = (context: RefreshModelsContext) => Promise<ProviderModelConfig[] | undefined>;
 
 // ──────────────────────── 缓存文件读取 ────────────────────────
 
@@ -187,8 +199,8 @@ export type MtimeObservation =
   | { state: "absent" }
   | { state: "unreadable" };
 
-/** stat 单个监视目标：ENOENT → absent；其它错误 → unreadable（含权限、I/O 故障）。 */
-function observeMtime(path: string): MtimeObservation {
+/** stat 单个监视目标：ENOENT → absent；其它错误 → unreadable（含权限、I/O 故障）。taiji-extra-model-source 同款复用。 */
+export function observeMtime(path: string): MtimeObservation {
   try {
     return { state: "present", mtimeMs: statSync(path).mtimeMs };
   } catch (err) {
@@ -198,8 +210,8 @@ function observeMtime(path: string): MtimeObservation {
   }
 }
 
-/** 观测态 → mtime 戳（非 present 一律 -1，与 runtime `mtimeOf` 同哨兵）。 */
-function stampOf(observation: MtimeObservation): number {
+/** 观测态 → mtime 戳（非 present 一律 -1，与 runtime `mtimeOf` 同哨兵）。taiji-extra-model-source 同款短路复用。 */
+export function stampOf(observation: MtimeObservation): number {
   return observation.state === "present" ? observation.mtimeMs : -1;
 }
 
@@ -252,7 +264,8 @@ function runPass(state: BridgeState): PassOutcome {
  * 返回的宽松 JSON）」的共同可读面上界（该类型注释即此定位），运行时对象是完整
  * 模型定义。pi 的组合入口 `extensionModelFromDefinition` 只补 `api`/`baseUrl`，
  * 其余字段经 `{...definition}` 原样透传（`dist/core/provider-composer.js:135`），
- * 故此处不做字段重建。
+ * 故此处不做字段重建；条目按「显式携带」力学透传，实例侧端点改写随 2026-12-04
+ * 设计修订撤除（端点随 provider 定义）。
  *
  * 等价性由 U4 的 SDK 契约测试锁定（`__tests__/sdk-contract.test.ts`：Model 对象
  * 全字段经组合后保留，唯一规范化是 headers 恒 undefined）。缺 `api`/`baseUrl`
@@ -260,7 +273,7 @@ function runPass(state: BridgeState): PassOutcome {
  * 缺省值（凭空补的 contextWindow/maxTokens 比缺字段更危险）。
  */
 function toProviderModels(models: OverlayModel[]): ProviderModelConfig[] {
-  return models as ProviderModelConfig[];
+	return models as ProviderModelConfig[];
 }
 
 // ──────────────────────── refreshModels 钩子 ────────────────────────
@@ -385,6 +398,27 @@ export type CatalogOverlayBridge = {
    * 读取层已记 warn），已注册的由各自钩子按 R7 保留。
    */
   reconcile(): boolean;
+
+  /**
+   * 指定 provider 的当前可见模型集（instances-bridge 后缀实例的模型源）：重算单拍并返回
+   * 该 id 的注入集——fresh = 内置基线 ⊕ 缓存并集；expired / never-seen = 纯内置基线
+   * （R6 同款撤销语义，computeInjectionSet 对非 fresh 态恒回基线）；read-failed 或该 id
+   * 无计算结果 = null（调用方按 R7 保守语义处置：注册期退化内置快照，钩子期返回
+   * undefined 保留当前注入）。零网络：与钩子同一条 mtime 短路单拍计算路。
+   */
+  baseModels(providerId: string): ProviderModelConfig[] | null;
+
+  /**
+   * 被实例侧撤销的同 id 原位重灌（实例桥在每次对账后对 touched 非空时调用）。
+   *
+   * touched = 实例桥本次撤销过的同 id（共享注册项被实例 unregister 整体清掉，本桥的
+   * 注入随之消失，而本桥的已注册集仍记着它、自身对账会跳过）。对每个 touched id：
+   * 本桥已注册且当前 fresh → 重灌（registerProvider 的 merge 不回填已注销条目，
+   * 重灌即恢复目录投喂清单；实例侧端点改写随 2026-12-04 设计修订撤除，重灌的就是
+   * 清单本身）；未注册的 id 无注入可重灌、非 fresh 态由本桥对账按 R5/R6 处置。
+   * read-failed 拍不重灌：读取层已记 warn，钩子按 R7 保留当前注入。
+   */
+  rebuildAfterInstanceWithdrawal(touched: Iterable<string>): void;
 };
 
 /**
@@ -402,7 +436,12 @@ export function injectCatalogOverlay(pi: ExtensionAPI): CatalogOverlayBridge | n
   const taijiPath = getTaijiOverlayCachePath();
   if (taijiPath === null) return null; // R1：原生 pi 用户的 pass-through 设计态
   const storePath = getPiStorePath();
-  const state: BridgeState = { taijiPath, storePath, registered: new Set(), cache: null };
+  const state: BridgeState = {
+    taijiPath,
+    storePath,
+    registered: new Set(),
+    cache: null,
+  };
 
   const outcome = runPass(state);
   // R2 的损坏/不可读分支（read-failed）：本次不注入——没有已注入的集合可保。对账入口
@@ -415,6 +454,29 @@ export function injectCatalogOverlay(pi: ExtensionAPI): CatalogOverlayBridge | n
       const pass = runPass(state);
       if (pass.status === "read-failed") return false;
       return injectUnregistered(pi, state, pass.results);
+    },
+    baseModels: (providerId: string): ProviderModelConfig[] | null => {
+      const pass = runPass(state);
+      if (pass.status === "read-failed") return null;
+      // 计算集恒含「缓存键 ∪ 已注册」；查询两者之外的 id（实例桥指向了目录投喂从未
+      // 见过的 provider）属合法查询，按无注入返回（调用方退化内置快照）。
+      const result = pass.results.get(providerId);
+      return result === undefined ? null : toProviderModels(result.models);
+    },
+    rebuildAfterInstanceWithdrawal: (touched): void => {
+      // 重灌范围 = 被实例侧撤销的同 id（共享注册项已被清空；实例网关改写随 2026-12-04
+      // 设计修订撤除，重灌的就是目录投喂清单本身）
+      const stale = new Set(touched);
+      if (stale.size === 0) return;
+      const pass = runPass(state);
+      if (pass.status === "read-failed") return;
+      for (const providerId of stale) {
+        // 未注册的 id 无注入可重灌；非 fresh 态由对账按 R5/R6 处置（已注册者钩子回基线）
+        if (!state.registered.has(providerId)) continue;
+        const result = pass.results.get(providerId);
+        if (result === undefined || result.state !== "fresh") continue;
+        registerFreshProvider(pi, state, providerId, result);
+      }
     },
   };
 }

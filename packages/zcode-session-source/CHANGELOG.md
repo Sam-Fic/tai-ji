@@ -1,5 +1,11 @@
 # @zhushanwen/zcode-session-source
 
+## 0.2.12
+
+### Patch Changes
+
+- 68771ad47: Comment-only maintenance: update coverage-exempt carrier references. No runtime behavior change.
+
 ## 0.2.11
 
 ### Patch Changes

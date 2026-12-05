@@ -443,6 +443,21 @@ export {
   isBackgroundTaskRegistryEntry,
 } from './background-task'
 
+// ── background-task-query-slot 协议（活跃后台任务查询槽：bte 单例任务表 ↔ 消费方
+// （structured-output 交付门禁）跨 extension 进程级通道；纯类型 + Symbol + Reflect，
+// 无 node 内建依赖，进桶出口）──
+export type {
+  ActiveBackgroundTaskQuery,
+  ActiveBackgroundTaskSummary,
+  UnsettledBackgroundTaskSummary,
+} from './background-task-query-slot'
+export {
+  BACKGROUND_TASK_QUERY_SLOT_KEY,
+  setActiveBackgroundTaskQuery,
+  getActiveBackgroundTaskQuery,
+  _resetBackgroundTaskQueryForTest,
+} from './background-task-query-slot'
+
 // ── background-idle-config 协议（base-tool-enhance 空闲转后台阈值 idleBackgroundSec 跨层契约；配置权威在 extension，runtime 静默判定矩阵 T 公式消费同一实现）──
 export {
   DEFAULT_IDLE_BACKGROUND_SEC,

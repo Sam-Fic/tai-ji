@@ -1599,7 +1599,7 @@ describe("workflow-notify", () => {
   // 降级不外抛；非 stale 错误原样上抛（同一错误实例，检查不吞真实 bug）；正常路径
   // 参数透传零变化（A2 负面验证的单测）。sendDelivery 半边（同链路家族同判，
   // 被测入口是 session-lifecycle 的 bindLedgerHostAndRecover seam）已迁
-  // session-lifecycle.test.ts。形态对齐 ext-guards guard-stale-ctx.test.ts；分诊无
+  // session-lifecycle-merged.test.ts。形态对齐 ext-guards guard-stale-ctx.test.ts；分诊无
   // isCtxStale 注入（与生产接入一致，文案兜底由 PS-30 门禁检查）。
 
   describe("notifyDone stale ctx 检查（guardStaleCtx 接入）", () => {

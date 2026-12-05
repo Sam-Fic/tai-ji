@@ -806,9 +806,16 @@ export function createSessionDeliveryRegistry(
    * transcript 比对收尾属时间窗扫描，已随命令终局事件化退役）。
    */
 
-  /** 唤醒该 session 全部持有期等待者（边沿到达；幂等——无等待者 no-op）。 */
+  /**
+   * 唤醒该 session 全部持有期等待者（边沿到达；幂等——无等待者 no-op）。
+   * [A-02-03 wave-2.5] 唤醒后清空集合（快照 → clear → 逐个唤醒）：resolver 已 resolve 即
+   * 不可重挂（waitDeliverable 重新等边沿时 add 新 resolver），持有已 resolve 的引用只会让
+   * Set 随运行时寿命单调增长；clear 后同批唤醒语义不变（唤醒是幂等边沿）。
+   */
   function notifyWaiters(state: RuntimeState): void {
-    for (const wake of [...state.holdWaiters]) wake()
+    const waiters = [...state.holdWaiters]
+    state.holdWaiters.clear()
+    for (const wake of waiters) wake()
   }
 
   /**
@@ -2129,6 +2136,9 @@ export function createSessionDeliveryRegistry(
       const rt = runtimes.get(sessionId)
       if (!rt) return
       rt.disposed = true
+      // dispose 同清（A-02-03 wave-2.5；R1-14 wave-3 核实收编）：清空由上方 notifyWaiters
+      // 内的快照→clear→唤醒承载——dispose 同步执行、两步之间无可插入等待者的同步点
+      //（resolver 续体走微任务），独立二次 clear 是空操作重复保险，不保留。
       notifyWaiters(rt) // disposed 后等待者不悬挂（B3：唤醒后循环首查 disposed 即返回）
       rt.unsubClient?.()
       rt.unsubSettled?.()

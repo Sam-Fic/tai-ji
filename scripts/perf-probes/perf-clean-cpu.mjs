@@ -282,7 +282,7 @@ try {
   // 必须先 session.subscribe，否则收不到该 session 的 message.* 广播帧（此前靠
   // waitForSessionComplete 内部的 subscribe 隐式完成；改成游标扫 rt.events 后必须显式订阅）。
   await rt.call('session.subscribe', { sessionId: sid }, 30000)
-  const clientUuid = crypto.randomUUID()
+  const clientUuid = `u-${crypto.randomUUID()}`
   await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
   sendWall = Date.now()
   console.log('[clean-cpu] prompt submitted, streaming window running...')

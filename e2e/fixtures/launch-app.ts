@@ -77,10 +77,11 @@ function assertMockRendererBundle(): void {
  * 行为 E2E 的标准窗口几何（renderer 视口尺寸，DIP）。
  *
  * 行为 spec 按标准三栏布局（侧栏可见）编写，该布局只在窗口宽于窄窗断点
- * （renderer useNarrowWindowCollapse：matchMedia max-width 960px）时存在。窗口几何不钉死时
- * 它取决于 runner 的主屏：主进程首启默认尺寸按 workArea 比例取值、下限 800×600
- * （window-state.ts defaultSizeFor），小屏 runner 取到下限即落入窄窗断点 → 侧栏被视口强制折叠，
- * 凡断言侧栏内元素的用例整批失败。1200×800 = 行为 spec 既有用例的验证基准几何。
+ * （renderer useNarrowWindowCollapse：matchMedia max-width = @taiji/shared NARROW_WINDOW_MAX_WIDTH_PX）
+ * 时存在。窗口几何不钉死时它取决于 runner 的主屏：主进程首启默认尺寸按 workArea 比例取值、
+ * 宽度下限 1000（window-state.ts defaultSizeFor，高于断点），但主屏 workArea 宽不足 1000 的
+ * runner 上窗口被压进屏内仍会落入窄窗断点 → 侧栏被视口强制折叠，凡断言侧栏内元素的用例整批失败。
+ * 1200×800 = 行为 spec 既有用例的验证基准几何。
  */
 const E2E_WINDOW_CONTENT_SIZE = { width: 1200, height: 800 } as const
 

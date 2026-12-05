@@ -20,6 +20,8 @@
         v-if="item.state === 'ready' && item.path"
         :src="thumbSrc(item.path)"
         :alt="`tool-result-${i + 1}`"
+        loading="lazy"
+        decoding="async"
         data-testid="tool-image"
         class="tool-image max-h-[120px] max-w-[200px] rounded-md border border-neutral-dim object-cover"
         @error="onImgError(i)"

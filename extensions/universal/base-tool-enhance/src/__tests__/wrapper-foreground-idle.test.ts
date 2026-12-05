@@ -21,7 +21,7 @@
 //   N1（§6.2 / 验收 A13）持续输出刷新空闲计时不转后台  → 「N1 持续输出…」用例（idle 2 + 每秒 echo × 4s）
 //   退出码透传 / stdin 立即 EOF / V3 命令集            → 各自独立用例
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,9 +42,12 @@ type WrapperRun = {
 	stdoutBuf: Buffer[];
 }
 
-type PidfileEntry = {
+/** wrapper 状态文件（--state-file 指向的 state.json）内容。 */
+type WrapStateEntry = {
 	pid: number;
 	pidStartTimeSec: number;
+	/** C04-F1 带外通道：B3 转换分支写入（B2/初始态无此字段）。 */
+	converted?: boolean;
 }
 
 /** 各用例当前在跑的包装脚本 pid（detached spawn → 包装脚本为其进程组组长），afterEach 整组清理 */
@@ -62,6 +65,8 @@ function writeCmd(name: string, body: string): string {
 }
 
 function writeCmdWithIdle(name: string, body: string, idleSec: number, taskId: string): string[] {
+	const stateDir = join(workDir, `.fg-wrap-state-${taskId}`);
+	mkdirSync(stateDir, { recursive: true });
 	return [
 		"--idle",
 		String(idleSec),
@@ -69,11 +74,16 @@ function writeCmdWithIdle(name: string, body: string, idleSec: number, taskId: s
 		taskId,
 		"--log",
 		join(workDir, `${taskId}.log`),
-		"--pidfile",
-		join(workDir, `${taskId}.pid`),
+		"--state-file",
+		join(stateDir, "state.json"),
 		"--",
 		writeCmd(name, body),
 	];
+}
+
+/** 状态文件路径（与 writeCmdWithIdle 同一落点：随机名目录 + 固定 state.json）。 */
+function statePathOf(taskId: string): string {
+	return join(workDir, `.fg-wrap-state-${taskId}`, "state.json");
 }
 
 /** spawn 包装脚本（detached 复刻官方 spawn 的进程组结构：wrapper 为组长，真实命令同组） */
@@ -113,8 +123,8 @@ function killWrapperGroup(pid: number): void {
 	}
 }
 
-function readPidfile(taskId: string): PidfileEntry {
-	const raw = JSON.parse(readFileSync(join(workDir, `${taskId}.pid`), "utf8")) as PidfileEntry;
+function readStateFile(taskId: string): WrapStateEntry {
+	const raw = JSON.parse(readFileSync(statePathOf(taskId), "utf8")) as WrapStateEntry;
 	return raw;
 }
 
@@ -243,11 +253,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 						`^\\[TAIJI-FG-BG\\] Command moved to background after \\d+s without output — still running, NOT finished \\(no exit code yet\\)\\. Full log: ${escapeRegExp(logPath)} Check: bash_output \\{task_id:"${taskId}"\\}; terminate: bash_kill \\{task_id:"${taskId}"\\}\\. It will notify on completion — DO NOT bash sleep while waiting\\.$`,
 					),
 				);
+				// C04-F1 带外通道：转换事件同步写进状态文件（父侧收尾判据源——标记行文本
+				// 只是模型可读面，不再作为任何判定输入）
+				expect(readStateFile("timing").converted).toBe(true);
 			},
 		);
 
 		it(
-			"idle 触发转后台后命令存活且日志持续增长（断言 #1 + #6：SIGPIPE 规避回归防护 + pidfile 内容）",
+			"idle 触发转后台后命令存活且日志持续增长（断言 #1 + #6：SIGPIPE 规避回归防护 + 状态文件内容）",
 			{ timeout: USEC_TIMEOUT },
 			async () => {
 				const run = await runWrapper(
@@ -258,8 +271,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 				expect(run.code).toBe(0);
 				expect(run.stdout).toContain("start");
 
-				// pidfile：真实命令 pid + 启动时间（spawn 后写）
-				const entry = readPidfile("alive");
+				// 状态文件：真实命令 pid + 启动时间（spawn 后写）
+				const entry = readStateFile("alive");
 				expect(Number.isInteger(entry.pid)).toBe(true);
 				expect(Number.isInteger(entry.pidStartTimeSec)).toBe(true);
 
@@ -356,14 +369,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 			},
 		);
 
-		it("pidfile 与抄送基线在命令正常完成路径仍写有内容（B2 形态：透传后 pidfile 残留由改写层收尾删除）", { timeout: USEC_TIMEOUT }, async () => {
-			// B2 正常完成形态：包装脚本透传退出码退出；pidfile/cmd.sh/日志三文件的删除归
-			// execute 改写层收尾（u-injector 域），本脚本只保证自己写有 pidfile 可供其判定
+		it("状态文件与抄送基线在命令正常完成路径仍写有内容（B2 形态：透传后状态目录残留由改写层收尾删除）", { timeout: USEC_TIMEOUT }, async () => {
+			// B2 正常完成形态：包装脚本透传退出码退出；cmd.sh / 日志 / 状态目录的删除归
+			// execute 改写层收尾（u-injector 域），本脚本只保证自己写有状态文件可供其判定
 			const run = await runWrapper(writeCmdWithIdle("cmd.sh", "echo done-quick", 2, "quick"));
 			expect(run.code).toBe(0);
 			expect(run.stdout).toContain("done-quick");
-			expect(existsSync(join(workDir, "quick.pid"))).toBe(true);
-			const entry = readPidfile("quick");
+			expect(existsSync(statePathOf("quick"))).toBe(true);
+			const entry = readStateFile("quick");
 			expect(Number.isInteger(entry.pid)).toBe(true);
 		});
 

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-system-prompt
 
+## 1.4.3
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 1.4.2
 
 ### Patch Changes

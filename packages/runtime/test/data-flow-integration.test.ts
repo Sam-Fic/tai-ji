@@ -11,9 +11,18 @@
  * - DF-3: 工具进度更新
  * - DF-4: Extension 列表管理
  * - DF-5: Extension 启用/禁用
+ *
+ * 集成门控说明（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：
+ * 整文件真端口 / 真 WebSocket 全链路（createWSFixture 经 startOnFreePort 起真 RuntimeServer
+ * + connectClient 真 WS auth 握手 + waitForWs 真实 IO 等待窗），负载下拉长无稳定上界，
+ * [2026-12-03] 整文件迁入集成组（路径登记 vitest.config.ts INTEGRATION_TESTS）：文件内全部
+ * describe 经 describe.skipIf 门控——门关本地默认跳过且不进 main 收集（INTEGRATION_TESTS
+ * 成员被 main exclude，门关时 integration project 也不收集 = 零装载），门开真跑
+ * （run 命令带 TAIJI_TEST_INTEGRATION=1 --project integration）。
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts'
 import { WebSocket } from 'ws'
 
 import type { ServerMessage } from '@taiji/shared'
@@ -268,7 +277,7 @@ async function createWSFixture(extensionService?: object): Promise<WSFixture> {
 // DF-1: Extension UI 请求-响应
 // ══════════════════════════════════════════════════════════════════
 
-describe('DF-1: Extension UI 请求-响应 (EventAdapter → Server → RpcClient)', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (EventAdapter → Server → RpcClient)${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let fixture: WSFixture
 
   beforeEach(async () => {
@@ -419,7 +428,7 @@ describe('DF-1: Extension UI 请求-响应 (EventAdapter → Server → RpcClien
 
 // ── DF-1 超时路径 (fake timers, 不启动 server) ────────────────────
 
-describe('DF-1: Extension UI 超时路径', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 超时路径${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let server: RuntimeServer
   let sessionService: SessionService
 
@@ -483,7 +492,7 @@ describe('DF-1: Extension UI 超时路径', () => {
 // DF-2: Extension 错误转发 (EventAdapter translate)
 // ══════════════════════════════════════════════════════════════════
 
-describe('DF-2: Extension 错误转发 (EventAdapter → server broadcast)', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-2: Extension 错误转发 (EventAdapter → server broadcast)${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let fixture: WSFixture
 
   beforeEach(async () => {
@@ -533,7 +542,7 @@ describe('DF-2: Extension 错误转发 (EventAdapter → server broadcast)', () 
 // DF-3: 工具进度更新 (EventAdapter translate)
 // ══════════════════════════════════════════════════════════════════
 
-describe('DF-3: 工具进度更新 (EventAdapter → server broadcast)', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-3: 工具进度更新 (EventAdapter → server broadcast)${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let fixture: WSFixture
 
   beforeEach(async () => {
@@ -584,7 +593,7 @@ describe('DF-3: 工具进度更新 (EventAdapter → server broadcast)', () => {
 // DF-4: Extension 列表管理 (WS → Server → ExtensionService → WS)
 // ══════════════════════════════════════════════════════════════════
 
-describe('DF-4: Extension 列表管理', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-4: Extension 列表管理${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let server: RuntimeServer
   let ws: WebSocket
   let mockExtensionService: {
@@ -693,7 +702,7 @@ describe('DF-4: Extension 列表管理', () => {
 // DF-5: Extension 启用/禁用 (WS → Server → ExtensionService.toggle → WS)
 // ══════════════════════════════════════════════════════════════════
 
-describe('DF-5: Extension 启用/禁用', () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-5: Extension 启用/禁用${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let server: RuntimeServer
   let ws: WebSocket
   let mockExtensionService: {

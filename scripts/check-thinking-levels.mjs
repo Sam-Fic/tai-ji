@@ -57,6 +57,19 @@ const DESIGN_DOC_18 = 'docs/architecture/ext-simplify-18-shared-adoption.md'
 export function extractModelThinkingLevel(dtsText) {
   const root = dtsText.match(/export\s+type\s+ModelThinkingLevel\s*=\s*([\s\S]*?);/)
   if (!root) return { error: 'types.d.ts 中未找到 export type ModelThinkingLevel 定义（pi-ai 源码形态变化？）' }
+  // 1.8.0 形态：`export type ModelThinkingLevel = Static<typeof ModelThinkingLevelSchema>;`
+  // ——联合成员不再写在类型别名里，而由 schema 常量承载。此时字面量联合直接在
+  // schema 声明的 `Schema<...>` 类型参数里（`export declare const ModelThinkingLevelSchema:
+  // Schema<"high" | "low" | ...>`），从那里取。
+  if (/^\s*Static\s*</.test(root[1])) {
+    const ref = root[1].match(/Static\s*<\s*typeof\s+([A-Za-z_$][\w$]*)\s*>/)
+    if (!ref) return { error: 'ModelThinkingLevel 走 Static<...> 形态但取不到 schema 引用（pi-ai 形态变化？）' }
+    const schemaDecl = dtsText.match(
+      new RegExp(`export\\s+declare\\s+const\\s+${ref[1]}\\s*:\\s*[^;]*?Schema\\s*<([\\s\\S]*?)>\\s*;`),
+    )
+    if (!schemaDecl) return { error: `未找到 ${ref[1]} 的 Schema<...> 声明（pi-ai 形态变化？）` }
+    return expandUnion(schemaDecl[1], dtsText, new Set(['ModelThinkingLevel']))
+  }
   return expandUnion(root[1], dtsText, new Set(['ModelThinkingLevel']))
 }
 
@@ -172,6 +185,24 @@ export function resolvePiAiRoot() {
   }
 }
 
+/**
+ * 读取权威源 dts 全文（入参 = pi-ai 包根）。1.8.0 起 dist/types.d.ts 退化为 re-export 壳
+ * （`export type {... ModelThinkingLevel ...} from "./providers/model-schema.ts"`），
+ * 定义本体搬进 providers/model-schema.d.ts——跟随 re-export 把该文件文本合并进提取源
+ * （类型别名可能跨文件引用）。main() 与 check-thinking-levels.test.mjs 权威源读取共用
+ * 本函数：形态变化时两处同步适配，不再各养一套读源逻辑。
+ */
+export function readPiAiDtsText(piAiRoot) {
+  const dtsPath = join(piAiRoot.root, 'dist', 'types.d.ts')
+  let dtsText = readFileSync(dtsPath, 'utf-8')
+  const reexport = dtsText.match(/from\s+["'](\.\/providers\/model-schema\.[jt]s)["']/)
+  if (reexport && !/export\s+type\s+ModelThinkingLevel\s*=/.test(dtsText)) {
+    const resolved = join(piAiRoot.root, 'dist', 'providers', 'model-schema.d.ts')
+    if (existsSync(resolved)) dtsText = `${dtsText}\n${readFileSync(resolved, 'utf-8')}`
+  }
+  return dtsText
+}
+
 // ── main()：CLI 直跑才执行（vitest import 纯函数导出时不触发扫描/exit，check-publish-surface 先例）──
 
 function main() {
@@ -190,7 +221,9 @@ function main() {
     )
     process.exit(1)
   }
-  const dtsText = readFileSync(dtsPath, 'utf-8')
+  // 1.8.0：dist/types.d.ts 退化为 re-export 壳，定义本体搬进 providers/model-schema.d.ts
+  // （跟随逻辑见 readPiAiDtsText）。
+  const dtsText = readPiAiDtsText(piAiRoot)
   const piAiVersion = JSON.parse(readFileSync(join(piAiRoot.root, 'package.json'), 'utf-8')).version
 
   const extracted = extractModelThinkingLevel(dtsText)

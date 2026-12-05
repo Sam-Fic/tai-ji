@@ -46,7 +46,7 @@ const gapBefore = countLogLines(dataDir, 'renderer-console', GAP_RE)
 const roBefore = countLogLines(dataDir, 'renderer-error', RO_RE)
 console.log(`[probe] snapshot before: gap=${gapBefore} ro=${roBefore}`)
 
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 console.log('[probe] prompt submitted, waiting for message.complete...')
 

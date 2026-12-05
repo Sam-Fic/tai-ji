@@ -84,7 +84,7 @@ async function runRound(sid, stubWorker) {
     console.log('[probe] window.Worker stubbed (main-thread fallback round)')
   }
   await ensureGuiOnSession(cdp, sid)
-  await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid: crypto.randomUUID() }, 30000)
+  await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid: `u-${crypto.randomUUID()}` }, 30000)
   const endFrame = await waitForSessionComplete(rt, sid, timeoutMs)
   if (!endFrame) throw new Error(`stream not complete for ${sid}`)
   console.log(`[probe] ${sid} stream complete: ${endFrame.type}`)

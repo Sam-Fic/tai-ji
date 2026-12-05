@@ -112,8 +112,9 @@ export interface MessageTurn {
    * 文本是否正在流式生成（turn 级信号：回合内末位 assistant 处于 streaming，或 subagent
    * 强制态）。[chat-flow-consistency D2] 不再以末位回合短路——双工作态过渡期旧回合保持
    * true，驱动 Turn 工作态展开、TurnRail loader、计时与虚拟列表钉住。
-   * 语义仅「文本正在流式生成」——ask-user 等待期间 message 已 complete → false，但对话仍在
-   * 进行中（该信号由 session 级 isSessionActive 表达）。CW wave session-active-ssot T4。
+   * 语义仅「文本正在流式生成」——ask-user 等待期间 message 已 complete → false，但回合仍
+   * 在飞（折叠门由 isLastTurn ∧ turnInFlight 相位补齐，chat-turn-fold 2026-12-01 裁决；
+   * core TURN_IN_FLIGHT_STATUSES 单点）。
    */
   isStreaming: boolean
   /** 是否有展开入口（thinking/toolCall 块 / 正文块数 > 1 / 收纳完成通知任一命中；

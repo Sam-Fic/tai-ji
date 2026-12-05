@@ -27,12 +27,15 @@ vi.mock("@earendil-works/pi-ai", () => ({
 
 // Mock execution-notice（statically imported since 06-u1）：handlePlanComplete 打桩，
 // GOAL_FAILURE_RECOVERY 与真实实现同文案——failure 断言在 completeResultText 里消费它
-// （enter.test.ts 的空对象形态是其本地特例，不入本 helper）
+// （enter.test.ts 的空对象形态是其本地特例，不入本 helper）。其余导出展开 actual 走真
+// （extractPlanSteps / buildPlanSuccessCriteria）——与 pi-exec-skills 同款 partial 形态；
+// tool-bundle 载体内 templates 对齐守卫消费真 extractPlanSteps，不展开会拿到 undefined
 vi.mock("../execution-notice.js", async () => {
-  const { GOAL_FAILURE_RECOVERY } = await vi.importActual<typeof import("../execution-notice.js")>("../execution-notice.js");
+  const actual = await vi.importActual<typeof import("../execution-notice.js")>("../execution-notice.js");
   return {
+    ...actual,
     handlePlanComplete: vi.fn(),
-    GOAL_FAILURE_RECOVERY,
+    GOAL_FAILURE_RECOVERY: actual.GOAL_FAILURE_RECOVERY,
   };
 });
 

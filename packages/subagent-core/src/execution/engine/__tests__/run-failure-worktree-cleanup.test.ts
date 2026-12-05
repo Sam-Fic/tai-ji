@@ -90,6 +90,8 @@ describe("契约⑤：run 期失败路径清理前置副作用（worktree）", (
       "gc",
     );
     expect(cleanup).toHaveBeenCalledTimes(1);
-    expect(emitUnregister).toHaveBeenCalledWith("sa-w3-cleanup", "closed");
+    // U3 C-outcome（completeLegacyClosed 唯一写入点）后，注销第二参 = record.outcome
+    // 派生终态而非 status 形参——fixture 无 error + closedReason "gc" → deriveOutcome = "completed"。
+    expect(emitUnregister).toHaveBeenCalledWith("sa-w3-cleanup", "completed");
   });
 });

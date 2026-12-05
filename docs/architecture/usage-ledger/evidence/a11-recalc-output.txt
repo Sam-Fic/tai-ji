@@ -1,0 +1,8 @@
+# A11 重算：三类入账源全接入（用户裁决 2026-12-01「都要记录」）
+# 命令: node /tmp/budget2.mjs（主会话 agent/sessions + subagent agent/subagents 逐行 parse 并按瘦身 schema 投影）
+# 输出:
+# main: events=11582 projectedMB=1.4 bytes/ev=127 rawMB=136.7
+# subagent: events=42183 projectedMB=4.9 bytes/ev=123 rawMB=346.1
+# TOTAL events=53765 projectedMB=6.3 avgB=124
+# 100x projected = 634 MB  (limit 1024 MB)
+# 明细: subagent raw 346.1MB -> 4.9MB, 压缩比 75x（/tmp/ratio.mjs 另测 75.2x / 114B per record）

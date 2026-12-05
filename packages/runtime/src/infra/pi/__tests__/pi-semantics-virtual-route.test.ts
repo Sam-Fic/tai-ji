@@ -159,10 +159,17 @@ describe.skipIf(!PI_DIST)(
       const win = methodWindowUntil(MAIN_SRC, 'const createRuntime = async (', 'time("createRuntime")')
       expect(win, 'PS-99 漂移：createRuntime 结构变化——复核 PS-99 锚点 dist/main.js').not.toBe('')
       const servicesIdx = win.indexOf('await createAgentSessionServices(')
-      const scopeIdx = win.indexOf('await resolveModelScope(modelPatterns, modelRuntime')
+      // 1.8.0 改名：resolveModelScope → resolveModelScopeWithDiagnostics（正文 `return
+      // resolveModelScopeFromModels(patterns, await modelRuntime.getAvailable(...))`）；
+      // 消费点分两段——:736 scopedModels 解析、:743 buildSessionOptions 里 resolveCliModel
+      // 再按 --model/--provider 消费同一 modelRuntime。
+      const scopeIdx = win.indexOf('await resolveModelScopeWithDiagnostics(modelPatterns, modelRuntime')
       const optionsIdx = win.indexOf('buildSessionOptions(parsed, scopedModels')
       expect(servicesIdx, 'PS-99 漂移：services 创建点消失——复核 PS-99').toBeGreaterThanOrEqual(0)
-      expect(scopeIdx, 'PS-99 漂移：resolveModelScope 消费点消失——复核 PS-99').toBeGreaterThanOrEqual(0)
+      expect(
+        scopeIdx,
+        'PS-99 漂移：resolveModelScopeWithDiagnostics 消费点消失（1.0.0 名为 resolveModelScope）——复核 PS-99',
+      ).toBeGreaterThanOrEqual(0)
       expect(optionsIdx, 'PS-99 漂移：buildSessionOptions 消费点消失——复核 PS-99').toBeGreaterThanOrEqual(0)
       expect(
         servicesIdx < scopeIdx && servicesIdx < optionsIdx,

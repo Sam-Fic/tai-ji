@@ -90,14 +90,28 @@
       class="max-h-[var(--bash-output-max-height)] overflow-auto px-2 py-1 font-mono text-[length:var(--text-xs)] leading-relaxed text-neutral-mid"
       data-testid="bash-output"
     >
-      <pre class="whitespace-pre font-mono">{{ bash?.output }}</pre>
-      <!-- W4：消费 truncated 字段——pi 对超长输出截断时返回 truncated:true，显示截断标记（前端只显示，不自行截断）。
-           灰阶化（§13.2-D）：截断标记改 neutral-dim italic -->
+      <pre class="whitespace-pre font-mono">{{ displayOutput }}</pre>
+      <!-- pi 截断与本地预览截断分别显示事实；展开后本地截断事实消失，pi 截断标记保留。
+           仅截断渲染文本，不回写 store/output。灰阶化（§13.2-D）：标记改 neutral-dim italic。 -->
       <div
-        v-if="bash?.truncated"
-        class="mt-1 text-[length:var(--text-2xs)] italic leading-none text-neutral-dim"
-        data-testid="bash-output-truncated"
-      >{{ t('panel.message.bashOutputTruncated') }}</div>
+        v-if="isLocallyTruncated || isOutputTruncated"
+        class="mt-1 flex items-center justify-end gap-2"
+      >
+        <span
+          v-if="isOutputTruncated"
+          class="text-[length:var(--text-2xs)] italic leading-none text-neutral-dim"
+          data-testid="bash-output-truncated"
+        >{{ t('panel.message.bashOutputTruncated') }}</span>
+        <Button
+          v-if="isLocallyTruncated"
+          variant="ghost"
+          size="sm"
+          class="h-auto p-0 text-[length:var(--text-xs)] leading-none text-neutral-dim hover:text-neutral-fg"
+          data-testid="bash-output-toggle"
+          :aria-expanded="isExpanded"
+          @click="isExpanded = !isExpanded"
+        >{{ isExpanded ? t('panel.message.collapse') : t('panel.message.expand') }}</Button>
+      </div>
     </div>
     <p
       v-else-if="!isStreaming && !hasOutput"
@@ -108,8 +122,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { truncateToUtf8Prefix } from '@taiji/core/domain/chat'
 import { SquareTerminal } from '@lucide/vue'
 // 经 primitives 子模块直接导入而非 @taiji/ui 顶层 barrel：本组件被 Turn.vue 直接
 // 引用且经 features/chat barrel 再导出，顶层 barrel 自引用会封住
@@ -129,6 +144,9 @@ const props = defineProps<{
 const { t } = useI18n()
 const { abortBash } = useChatViewDeps()
 
+/** 本地展示预算：仅限制单个 composer bash 结果气泡的渲染文本，不改 store 原文。 */
+const BASH_OUTPUT_DISPLAY_MAX_BYTES = 65_536
+
 // [cw wave w3] virtua ListItem 内部 RO 观测根元素，应用层无需自行上报高度。
 
 const bash = computed(() => props.message.bashExecution)
@@ -138,6 +156,11 @@ const isStreaming = computed(() => props.message.status === 'streaming')
 const isTimeout = computed(() => props.message.error === 'timeout')
 const isCancelled = computed(() => bash.value?.cancelled === true)
 const hasOutput = computed(() => !!bash.value?.output)
+const isExpanded = ref(false)
+const previewOutput = computed(() => truncateToUtf8Prefix(bash.value?.output ?? '', BASH_OUTPUT_DISPLAY_MAX_BYTES))
+const isLocallyTruncated = computed(() => previewOutput.value !== (bash.value?.output ?? ''))
+const displayOutput = computed(() => isExpanded.value ? (bash.value?.output ?? '') : previewOutput.value)
+const isOutputTruncated = computed(() => bash.value?.truncated === true || (isLocallyTruncated.value && !isExpanded.value))
 
 /**
  * exitCode 标签颜色（灰阶化 §13.2-D）：

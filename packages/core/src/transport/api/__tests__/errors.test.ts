@@ -1070,8 +1070,16 @@ describe("domains", () => {
       const onDefaults = vi.fn(); config.onDefaults(onDefaults)
 
       const byType = Object.fromEntries(subs)
+      // instancesCorrupted 第三参透传（provider-instances 设计：payload 未携带 = undefined，
+      // 携带 = 原值；settings-store 侧 undefined 不覆盖已有值）
       byType['config.providers']({ payload: { providers: [1], scopedModels: ['m'] } })
-      expect(onProviders).toHaveBeenCalledWith([1], ['m'])
+      expect(onProviders).toHaveBeenCalledWith([1], ['m'], undefined, undefined)
+      byType['config.providers']({ payload: { providers: [2], instancesCorrupted: true } })
+      expect(onProviders).toHaveBeenCalledWith([2], undefined, true, undefined)
+      // instancesCorruption 第四参透传（降级态定位信息：路径 + 原因 + 恢复指引）
+      const corruption = { path: '/data/provider-instances.json', kind: 'corrupt' as const, reason: '非法 JSON（x）', recovery: 'r' }
+      byType['config.providers']({ payload: { providers: [3], instancesCorrupted: true, instancesCorruption: corruption } })
+      expect(onProviders).toHaveBeenLastCalledWith([3], undefined, true, corruption)
       byType['config.skills']({ payload: { skills: [2] } })
       expect(onSkills).toHaveBeenCalledWith([2])
       byType['config.agents']({ payload: { agents: [3] } })

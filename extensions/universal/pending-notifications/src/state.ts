@@ -59,6 +59,8 @@ export interface PendingEntry {
 	sessionId: string;
 	/** managed 债权分类标记（可选；无标记 = send 债权缺省语义，见 PendingKind） */
 	kind?: PendingKind;
+	/** collect 收集根（workflow member 归并到 parent run；缺省 = 自身 id） */
+	collectRootId?: string;
 }
 
 /** countActiveFromEntries 的过滤选项。 */
@@ -122,7 +124,48 @@ export function computeCollectWaitKeys(entries: unknown[], currentSessionId: str
 		entries,
 		currentSessionId ? { currentSessionId } : undefined,
 	).entries;
-	return active.filter((entry) => entry.kind !== "lifetime").map((entry) => entry.id);
+	return resolveCollectRootIds(
+		entries,
+		active.filter((entry) => entry.kind !== "lifetime").map((entry) => entry.id),
+		currentSessionId,
+	);
+}
+
+/**
+ * 显式 collect ids 的收集根归并。register 首见建索引；仅当前 session 的
+ * subagent member 可映射到首见存在且同属当前 session 的 workflow 根。
+ * 任一校验失败或未命中映射时保留原 id。
+ */
+export function resolveCollectRootIds(
+	entries: unknown[],
+	ids: readonly string[],
+	currentSessionId: string,
+): string[] {
+	const firstRegisterById = new Map<string, Record<string, unknown>>();
+	for (const { data } of scanPendingEntries(entries).registerEntries) {
+		if (typeof data.id !== "string" || firstRegisterById.has(data.id)) continue;
+		firstRegisterById.set(data.id, data);
+	}
+
+	const belongsToCurrentSession = (data: Record<string, unknown>): boolean =>
+		!currentSessionId ||
+		data.sessionId === undefined ||
+		data.sessionId === currentSessionId;
+
+	return [
+		...new Set(
+			ids.map((id) => {
+				const member = firstRegisterById.get(id);
+				if (!member || member.type !== "subagent") return id;
+				const rootId = member.collectRootId;
+				if (typeof rootId !== "string" || rootId.length === 0) return id;
+				if (!belongsToCurrentSession(member)) return id;
+				const root = firstRegisterById.get(rootId);
+				if (!root || root.type !== "workflow" || !belongsToCurrentSession(root)) return id;
+				return rootId;
+			}),
+		),
+	];
 }
 
 /**
@@ -216,5 +259,8 @@ function normalizeRegisterEntry(data: Record<string, unknown>, currentSessionId:
 		sessionId: typeof data.sessionId === "string" ? data.sessionId : currentSessionId,
 	};
 	if (data.kind === "lifetime") entry.kind = "lifetime";
+	if (typeof data.collectRootId === "string" && data.collectRootId.length > 0) {
+		entry.collectRootId = data.collectRootId;
+	}
 	return entry;
 }

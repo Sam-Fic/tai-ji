@@ -82,10 +82,15 @@ vi.mock('electron', () => {
 
 // window-state 持久化 stub：隔离 IO（load 恒 null → 走默认比例尺寸），attach 计数。
 // window-state.ts 自身有完整单测（公式/clamp/防抖），此处只验证 factory 的挂载门。
+// 最小窗口尺寸导出取哨兵值（与真实 800×600 不同）：factory 把 BrowserWindow minWidth/minHeight
+// 接到 window-state 常量而非字面量，接线断了（写死 800）本文件的行为断言即红；真实值由
+// window-state.test.ts 的恢复 clamp 用例锁定。
 vi.mock('../window/window-state.js', () => ({
   createMainWindowStatePersistence: () => ({ load: () => null, attach: attachSpy }),
   pickInitialSize: (_workArea: unknown, persisted: unknown) =>
     persisted ? { width: 1000, height: 700 } : { width: 1190, height: 780 },
+  WINDOW_MIN_WIDTH: 840,
+  WINDOW_MIN_HEIGHT: 640,
 }))
 
 /** 平台 stub（保存/还原 descriptor，防跨用例污染）。 */
@@ -166,8 +171,9 @@ describe('window-factory: 跨平台窗口装饰（全屏原生/自绘分流，�
         // mock workArea 1920×1040：round(1920×0.62)=1190 / round(1040×0.75)=780
         expect(opts.width).toBe(1190)
         expect(opts.height).toBe(780)
-        expect(opts.minWidth).toBe(800)
-        expect(opts.minHeight).toBe(600)
+        // 最小窗口尺寸 = window-state 导出的哨兵值（见上方 mock 注释），不是 factory 内的字面量
+        expect(opts.minWidth).toBe(840)
+        expect(opts.minHeight).toBe(640)
       } finally {
         restore()
       }

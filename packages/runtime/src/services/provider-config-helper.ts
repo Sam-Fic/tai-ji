@@ -8,7 +8,7 @@
 // wave 2（WC1）：import inline 方式消费 generated JSON——tsup bundle 把 JSON 打进 index.cjs，
 // 避免运行时 fs/路径解析（打包后 asar 路径问题）。tsc 类型检查需 resolveJsonModule（tsconfig.json 已加）。
 import builtinData from '../generated/builtin-providers.json'
-import { type ProviderInfo, type BuiltinProviderTemplate, type ProviderId } from '@taiji/shared'
+import { type ProviderInfo, type BuiltinProviderTemplate, type ProviderId, type ProviderInstance } from '@taiji/shared'
 import type {
   AggregationMember,
   AggregationMemberIssue,
@@ -17,14 +17,14 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, resolveInstanceModels } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
 import { normalizeModelIdOrReject } from './provider-model-item.js'
 export { normalizeModelIdOrReject }
 import type { IConfigStore, ConfigModelDefinition, ConfigProviderConfig, UpsertProviderResult } from './ports/config.js'
-import type { AuthStorage, CredentialWriter } from './auth/auth-storage.js'
+import type { CredentialWriter } from './auth/auth-storage.js'
 import type { TaijiProviderStore, ProviderExtras } from './provider-extras-store.js'
 import { readAllExtrasWithFallback, type ProviderExtrasReader } from './migration/provider-extras-migration.js'
 import { pickModelCapabilityFields } from './model-mapper.js'
@@ -35,75 +35,24 @@ import { listRemoteProviderTemplates } from './remote-config/remote-provider-tem
 // D4 ③ 保留 id 拒绝：带 code Error 经 server 全局 catch 透传 error envelope（errors.ts L4 通路）
 import { errorWithCode } from '../utils/errors.js'
 
-/** auth.json 存储能力（ConfigService 注入，与 ConfigService 构造函数 authStorage 同构）。
- * 不含 'set'——写入唯一经 credentialWriter（A1-4 收尾，AuthService.saveCredential）。
- * export：remote-provider-sync 的 deps 面复用同一形状（防漂移）。
- */
-export type AuthStorageAccessors = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>
-
-/**
- * providers.json 存储能力（ConfigService 注入，A1-5 写侧切换）。
- * getExtrasSync：modelStates 清理的写入检查先读（避免无谓写盘/空条目）。
- * cleanScopedModelsResidue：scoped-model——删除链清顶层 scopedModels 中该 provider 条目。
- */
-export type ProviderExtrasAccessors = Pick<TaijiProviderStore, 'modify' | 'getExtrasSync' | 'cleanScopedModelsResidue'>
-
-/**
- * providers.json 删除链清理能力（deleteProvider / removeProviderByKind 消费）。
- * M5-05「清残留」不变式扩展到 extras：delete 清 per-provider extras 条目
- * （quota/modelStates/authMethod 不残留，同 id 重建不静默继承旧配置）；
- * cleanScopedModelsResidue（scoped-model）清顶层 scopedModels 的 `providerId/` 前缀条目。
- */
-export type ProviderExtrasDeleter = Pick<TaijiProviderStore, 'delete' | 'cleanScopedModelsResidue'>
-
-/**
- * ConfigService 构造器注入的 providers.json 全量能力（五类能力组合，能力分域语义见
- * 各自类型注释）：写（modify）/ 读（getExtrasSync+readAllSync 双读回退）/ 删除链清理
- * （delete + cleanScopedModelsResidue）/ scopedModels 顶层读写 / routes 域读写
- * （provider-aggregation U9——与 scopedModels 同为顶层域，能力对称扩展）。
- */
-export type ProviderExtrasServiceDeps = ProviderExtrasAccessors & ProviderExtrasDeleter & ProviderExtrasReader
-  & Pick<TaijiProviderStore, 'getScopedModelsSync' | 'modifyScopedModels'>
-  & Pick<TaijiProviderStore, 'getAggregationRoutesWithDiagnosticsSync' | 'modifyAggregationRoutes'>
-
-/**
- * quota 副产物清理回调（D12/改动 5，生产形态 = QuotaService.clearProviderState 绑定）。
- * 清除内容：`secrets/<pid>-{cookie,apikey}.txt` 明文 + 内存 lastFailure/lastFetchTime
- * + 额度缓存条目。经 ConfigService.setQuotaStateCleaner 后置回填——ConfigService 不反依赖
- * QuotaService（后者构造依赖前者）；删除链在 extras 条目确认清除后才调用（排序约束见
- * cleanDeleteTail）。
- */
-export type QuotaStateCleaner = (providerId: string) => Promise<void>
-
-/** setProvider 的入参形状（原 ConfigService.setProvider 内联类型提取，逐字一致）。 */
-export type SetProviderInput = {
-  name?: string
-  type?: string
-  apiKey?: string
-  authMethod?: 'api_key' | 'oauth' | 'env_var' | 'ambient'
-  /** taiji 远程清单来源标记（remote-config 域 1；QuickSetup 从 taiji 模板创建时回传）。 */
-  remoteSource?: string
-  baseUrl?: string
-  /** provider 级自定义请求头（B-4a，pi ProviderConfigSchema 内字段）。 */
-  headers?: Record<string, string>
-  /** 是否把 apiKey 写入 Authorization header（B-4a，pi ProviderConfigSchema 内字段）。 */
-  authHeader?: boolean
-  models?: Array<string | { id: string; name?: string; api?: string; baseUrl?: string; reasoning?: boolean; maxTokens?: number; contextWindow?: number; input?: Array<'text' | 'image'>; thinkingLevelMap?: Record<string, string | null>; enabled?: boolean; cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; tiers?: Array<{ inputTokensAbove: number; input: number; output: number; cacheRead: number; cacheWrite: number }> }; headers?: Record<string, string>; compat?: Record<string, unknown> }>
-  enabled?: boolean
-}
-
+// ports 类型抽至 provider-config-ports.ts（本文件行数预算）；原路径 re-export 保持
+// import 路径不变（消费方零改动）。
+import type { AuthStorageAccessors, ProviderExtrasAccessors, ProviderExtrasDeleter, QuotaStateCleaner, SetProviderInput } from './provider-config-ports.js'
+export type { AuthStorageAccessors, ProviderExtrasAccessors, ProviderExtrasDeleter, ProviderExtrasServiceDeps, QuotaStateCleaner, SetProviderInput } from './provider-config-ports.js'
 /**
  * BuiltinModelSummary → ProviderInfo.models 元素形状（T9 合并兜底用）。
  * 差异：BuiltinModelSummary.input 是 string[]（恒输出 11 键），ProviderInfo 元素 input 是
  * Array<'text' | 'image'>——过滤 + null→undefined 归一。
  * A1-3：builtin 副本同样应用 modelStates（providers.json 模型启停对 catalog 内置模型
  * 生效）；有值才设 enabled（与 builtin 模板无 enabled 字段的现状一致，消费方
- * `enabled !== false` 兼容 undefined）。
+ * `enabled !== false` 兼容 undefined）。实例 models override 的选择条目自带 enabled（模型
+ * 选择字段）：providers.json modelStates 优先，其次条目 enabled，都缺省不设键。
  */
 function toProviderModel(
-  m: BuiltinProviderTemplate['models'][number],
+  m: BuiltinProviderTemplate['models'][number] & { enabled?: boolean },
   modelStates?: Record<string, { enabled: boolean }>,
 ): ProviderInfo['models'][number] {
+  const stateEnabled = modelStates?.[m.id]?.enabled
   return {
     id: m.id,
     name: m.name,
@@ -115,7 +64,7 @@ function toProviderModel(
     maxTokens: m.maxTokens ?? undefined,
     thinkingLevelMap: m.thinkingLevelMap ?? undefined,
     compat: m.compat ?? undefined,
-    ...(modelStates?.[m.id] !== undefined ? { enabled: modelStates[m.id].enabled } : {}),
+    ...(stateEnabled !== undefined ? { enabled: stateEnabled } : m.enabled !== undefined ? { enabled: m.enabled } : {}),
   }
 }
 
@@ -446,6 +395,65 @@ function buildCatalogProviderInfo(
   }
 }
 
+/**
+ * 实例源单条 ProviderInfo 装配（provider-instances 设计，簇 1 消费点 #1）。
+ *
+ * 模型集经 resolveInstanceModels 单点解析（与默认模型裁定、zcode 镜像、pi 侧实例桥同一
+ * 判定链）：显式 models override 是模型选择——条目按 id 在 base 当前可见集里解析并折叠，
+ * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = instanceOf 的 base 当前可见集（G8：实例
+ * 模型集 = base 模型集），取数单点 getBaseVisibleModels（pi 内置 = 快照 ⊕ fresh overlay，
+ * 附加段 = 模板 ⊕ 远程元数据）。读侧每次现取，目录投喂新增的模型在下一次列表读取即出现
+ * 在实例行与模型选择器。
+ * override 含畸形条目（非对象 / id 不是非空字符串）→ 返回 undefined：该实例按单实例隔离
+ * （pi 侧实例桥同样跳过注册），其余实例与 base 行照常——一条坏条目不打穿整张列表。
+ * 凭据判定 = credentialIdSet（resolver 第三源接入后实例 id 自动入集，与 catalog 同型）
+ * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
+ * 同一判据（hasUsableInstanceApiKey：空串与 command 形态不算凭据——pi 侧实例桥对 command
+ * 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离）。
+ * enabled 合成：实例 enabled 字段（R1 注册层过滤语义）∧ enabledModels 白名单派生（DM3）
+ * ——停用实例（enabled:false）不注册进 pi，列表必须显示停用，不能只看白名单。
+ * api 字段不派生：实例模型继承 base、各模型 api 可能不同，谎报统一值会误导前端；
+ * undefined = 「按模型分发」展示语义（与 catalog 混合协议同型）。
+ * 实例不携带端点与请求头（端点属 provider 定义层）：行上不带 baseUrl / headers / authHeader。
+ */
+function buildInstanceProviderInfo(
+  instance: ProviderInstance,
+  credentialIdSet: Set<string>,
+  enabledModels: string[],
+  extras: ProviderExtras | undefined,
+): ProviderInfo | undefined {
+  const builtinP = builtinProvidersById.get(instance.instanceOf)
+  const hasApiKey = hasUsableInstanceApiKey(instance.apiKey)
+  const apiKeySet = credentialIdSet.has(instance.id) || hasApiKey
+  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf))
+  if (resolved.state === 'malformed') return undefined
+  return {
+    id: instance.id as ProviderId,
+    name: instance.name ?? deriveInstanceDisplayName(instance, builtinP),
+    apiKeySet,
+    authMethod: hasApiKey ? 'api_key' : undefined,
+    status: apiKeySet ? 'connected' as const : 'not_configured' as const,
+    models: resolved.models.map(m => toProviderModel(m, extras?.modelStates)),
+    enabled: instance.enabled !== false && deriveEnabled(instance.id, enabledModels),
+    kind: 'instance' as const,
+    instanceOf: instance.instanceOf,
+    quota: extras?.quota,
+  }
+}
+
+/**
+ * 实例展示名缺省派生（schema：缺省 = base 模板名 + 实例后缀；仅展示不参与身份判定）：
+ * 首实例（id = base id）无后缀段 → 恒用 base 模板名；递增序号实例（<base>-<n>）→
+ * `<base 模板名>-<n>`。id 与 instanceOf 前缀形态异常（手工编辑）时整 id 兑底。
+ */
+function deriveInstanceDisplayName(instance: ProviderInstance, builtinP: BuiltinProviderTemplate | undefined): string {
+  const baseName = builtinP?.name ?? instance.instanceOf
+  if (instance.id === instance.instanceOf) return baseName
+  const prefix = `${instance.instanceOf}-`
+  const suffix = instance.id.startsWith(prefix) ? instance.id.slice(prefix.length) : instance.id
+  return `${baseName}-${suffix}`
+}
+
 /** custom 源单条 ProviderInfo 装配（listProviders custom 循环体提取，行为逐字保持）。 */
 function buildCustomProviderInfo(
   id: string,
@@ -510,6 +518,11 @@ export function listProviders(
   authStorage: AuthStorageAccessors | undefined,
   extrasStore: (ProviderExtrasReader & Partial<AggregationRoutesInjector>) | undefined,
   credentialResolver: IProviderCredentialResolver,
+  /**
+   * 实例清单读通道（provider-instances 设计，簇 1 消费点 #1）。最小能力接口（结构类型，
+   * 测试桩零依赖）。未注入 = 零实例行（向后兼容降级——测试装配不破；生产组合根恒注入）。
+   */
+  instancesReader?: { listSync(): ProviderInstance[] },
 ): ProviderInfo[] {
   const models = configStore.readModels()
   const enabledModels = configStore.getEnabledModels()
@@ -545,7 +558,28 @@ export function listProviders(
   const aggregationProvider = buildAggregationProviderInfo(aggregationRoutes, result)
   if (aggregationProvider) result.push(aggregationProvider)
 
-  return result
+  // ── 实例源（provider-instances 设计 G7）：实例行追加在 routes 段之后（与 aggregation
+  // 注入同型：纯磁盘派生尾部 push，provider-instances.json 顺序即呈现序）。实例与 base
+  // 平级、生命周期全独立——catalog/custom 源零改动。
+  //
+  // 同 id 撞名守卫（R3 failure-guards）：手工编辑态下 models.json 可与实例同 id 双定义
+  // （R-e）。pi 注册层既有合成优先级 = extension 注册 config 覆盖 models.json config
+  // （provider-composer.js configuredApiKey / applyExtension），实例是生效定义，故目录
+  // 只呈现实例行——先把同 id 的 catalog/custom/aggregation 行剔除，再按实例文件顺序追加；
+  // 任一侧文件内容原样保留（不静默删改）。文件内重复实例 id 属 schema 不符，store 读侧已
+  // 按损坏 fail-visible 处理（不会到达这里）；对任意 reader 的防御 = Map 后写覆盖，目录
+  // 仍单行。被隔离的实例（override 含畸形条目）不出行：其 id 的 catalog/custom 行照常
+  // 呈现——pi 侧该实例同样未注册，models.json 定义照常加载，两个视图同一结论。
+  const instances = instancesReader?.listSync() ?? []
+  const instanceById = new Map<string, ProviderInstance>()
+  for (const instance of instances) instanceById.set(instance.id, instance)
+  const instanceRows: ProviderInfo[] = []
+  for (const instance of instanceById.values()) {
+    const row = buildInstanceProviderInfo(instance, credentialIdSet, enabledModels, extrasAll[instance.id])
+    if (row) instanceRows.push(row)
+  }
+  const instanceIds = new Set(instanceRows.map(row => row.id))
+  return [...result.filter(p => !instanceIds.has(p.id)), ...instanceRows]
 }
 
 // ── 模型路由配置域（provider-aggregation U1：读取入口 + 存在性校验单点） ────────────────
@@ -1661,6 +1695,12 @@ function providerWriteKind(providerId: string): 'catalog' | 'custom' {
 }
 
 /**
+ * models.json 落盘前的实例占用裁决（ProviderInstancesStore.runIfIdNotInstance 的能力面）：
+ * 实例文件写锁内重读实例清单，id 已被实例占用或实例文件降级即抛错（零落盘），否则执行 write。
+ */
+export type InstanceOccupancyGuard = <T>(providerId: string, write: () => Promise<T>) => Promise<T>
+
+/**
  * 新建 / 更新 provider（wave3 边界1 白名单检查 + I9 auth.json 清理 + catalog 分体系）。
  * 纯函数：configStore / authStorage / extrasStore / credentialWriter 经参数注入
  * （原 ConfigService.setProvider 逐字搬迁）。
@@ -1670,6 +1710,10 @@ function providerWriteKind(providerId: string): 'catalog' | 'custom' {
  * QuotaService.configure → providers.json）。**例外**：新建分支额度显示自动开启经 extrasStore 写 quota（quota-auto-enable.ts）。
  * A1-4 收尾：catalog apiKey 写入经 credentialWriter（AuthService.saveCredential），
  * 不再直接持有 authStorage.set。
+ * 实例占用（provider-instances 开关表 R8「占用是双向的」）：credentialWriter 自带守卫（auth.json
+ * 落盘前在实例文件写锁内裁决）；models.json 落盘点经 runIfIdNotInstance 做同一裁决——不带
+ * apiKey 的保存只写 models.json，没有凭据写通道那道守卫，id 若已被实例占用，落盘的同 id
+ * 条目会遮蔽实例。缺省（不传）= 该落盘点不设防，供无实例 store 的构造点与测试替身。
  */
 export async function setProvider(
   configStore: IConfigStore,
@@ -1678,6 +1722,7 @@ export async function setProvider(
   credentialWriter: CredentialWriter | undefined,
   providerId: string,
   data: SetProviderInput,
+  runIfIdNotInstance?: InstanceOccupancyGuard,
 ): Promise<{ newDefault?: { provider: ProviderId; modelId: string }; quotaAutoEnabled?: boolean }> {
   // wave3：existingConfig===undefined 判定「新建 provider」（边界1 白名单检查用）
   const existingConfig = configStore.getProviderConfig(providerId)
@@ -1745,7 +1790,11 @@ export async function setProvider(
   //     与验收场景 A'/5）。设计 D1③ 的「对既有条目是 no-op 而非删除」指**不删除既有条目**
   //     （用户全清空后旧条目仍在盘上、由 D2 启动清洗接管），不是「既有条目跳过写盘」。
   if (!shouldSkipUpsert(skipUpsert, existingConfig)) {
-    result = configStore.upsertProvider(providerId, merged)
+    // models.json 落盘点进实例占用裁决：与凭据写通道同一把实例文件写锁、同一拒绝码；未传裁决
+    //（测试替身 / 无实例 store）保持同步 upsert，不引入 await
+    result = runIfIdNotInstance
+      ? await runIfIdNotInstance(providerId, async () => configStore.upsertProvider(providerId, merged))
+      : configStore.upsertProvider(providerId, merged)
   }
   // 边界1（wave3 TC5 / C2）+ coding-plan 额度显示自动开启：拆分至 provisionNewProvider
   //（检查与自动开启的语义/时序契约见其注释——await 在返回前完成，toast 只报真实写入）。
@@ -1782,6 +1831,7 @@ export function toggleProviderEnabled(
   credentialResolver: IProviderCredentialResolver,
   providerId: string,
   enabled: boolean,
+  instancesReader?: { listSync(): ProviderInstance[] },
 ): { newDefault?: { provider: ProviderId; modelId: string } } {
   const current = configStore.getEnabledModels()
 
@@ -1821,7 +1871,7 @@ export function toggleProviderEnabled(
     //（wave2 双源聚合 + deriveEnabled + B1 凭据优先）选新 default 并 setDefaultModel 写回，
     // 不依赖 getDefaultModel 的惰性 auto-fix（其 fallback 只扫 models.json，看不到
     // auth.json-only 的 catalog provider）。
-    const newDefault = pickEnabledDefaultModel(configStore, authStorage, extrasStore, credentialResolver, providerId)
+    const newDefault = pickEnabledDefaultModel(configStore, authStorage, extrasStore, credentialResolver, providerId, instancesReader)
     if (newDefault) {
       configStore.setDefaultModel(newDefault.provider, newDefault.modelId)
       return { newDefault }
@@ -1835,17 +1885,19 @@ export function toggleProviderEnabled(
  *
  * 复用 listProviders（wave2：catalog ∪ custom 双源聚合 + deriveEnabled 派生 enabled），
  * 避免重复实现聚合/凭据/catalog 兜底逻辑。excludedId 跳过被禁用的 provider 自身。
- * credentialResolver 必需（M2fg）：透传给 listProviders（凭据判定唯一通道）。
- * 返回 undefined 表示无可用启用 provider（UI 层 wave4 拒绝禁用最后一个）。
+ * credentialResolver 必需（M2fg）：透传给 listProviders（凭据判定唯一通道）。返回 undefined 表示无可用启用 provider（UI 层 wave4 拒绝禁用最后一个）。
+ * export：provider-instances 删除链复用（api.md 步骤 ⑥ defaultModel 显式重选，同源单点——不建第二份重选逻辑）。
+ * instancesReader（可选注入）= 实例清单读通道：传入时启用的实例进候选集（含带凭据的兄弟实例）；不传 = 零实例候选。
  */
-function pickEnabledDefaultModel(
+export function pickEnabledDefaultModel(
   configStore: IConfigStore,
   authStorage: AuthStorageAccessors | undefined,
   extrasStore: ProviderExtrasReader | undefined,
   credentialResolver: IProviderCredentialResolver,
   excludedId: string,
+  instancesReader?: { listSync(): ProviderInstance[] },
 ): { provider: ProviderId; modelId: string } | undefined {
-  const providers = listProviders(configStore, authStorage, extrasStore, credentialResolver)
+  const providers = listProviders(configStore, authStorage, extrasStore, credentialResolver, instancesReader)
   // B1：优先选有凭据（apiKeySet）的启用 provider 作 default，
   // 避免重选到无凭据的 catalog provider（用户禁用某 provider 触发重选时）。
   // 有凭据优先，找不到再 fallback 到任意启用 provider（含 ambient 认证如 bedrock）。
@@ -1872,8 +1924,10 @@ function pickEnabledDefaultModel(
  * mkdir 锁 @zhushanwen/pi-file-lock/core，无 compromise 检测）是真异步，
  * fire-and-forget 时锁尚未获取、auth.json 未改写，紧随其后的 broadcastProviderList
  * → listProviders 会读到旧凭据，导致 catalog provider 删除后首次广播仍含该 provider。
+ *
+ * export：provider-instances 删除链复用（api.md 步骤 ② 防御性残留清理，R-a 纵深防御）。
  */
-async function cleanAuthCredential(
+export async function cleanAuthCredential(
   authStorage: AuthStorageAccessors | undefined,
   providerId: string,
   ctx: string,
@@ -1929,8 +1983,11 @@ async function cleanProviderExtras(
  * 清理回调失败只 warn 不阻断删除主流程（对齐 cleanAuthCredential / cleanProviderExtras 既有
  * 语义）；extras 未确认清除时整段跳过。三处落点（deleteProvider 尾 + removeProviderByKind 的
  * catalog / custom 两分支尾）共享本函数，避免排序逻辑写三遍（设计 §7.3 改动 5）。
+ *
+ * export：provider-instances 删除链复用（api.md 步骤 ③ extras 清理 + quota 副产物，
+ * 排序约束同源单点）。
  */
-async function cleanDeleteTail(
+export async function cleanDeleteTail(
   extrasStore: ProviderExtrasDeleter | undefined,
   quotaStateCleaner: QuotaStateCleaner | undefined,
   providerId: string,

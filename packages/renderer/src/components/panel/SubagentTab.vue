@@ -29,7 +29,7 @@
       role="tablist"
     >
       <div
-        v-for="tabVid in openTabs"
+        v-for="(tabVid, tabIdx) in openTabs"
         :key="tabVid"
         data-testid="drawer-subagent-tab-item"
         :data-vid="tabVid"
@@ -43,12 +43,19 @@
             ? 'border-border bg-surface-hover text-neutral-fg'
             : 'border-border bg-bg-input text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
         "
-        :title="tabLabel(tabVid)"
         @click="onTabActivate(tabVid)"
         @keydown.enter.prevent="onTabActivate(tabVid)"
         @keydown.space.prevent="onTabActivate(tabVid)"
       >
-        <span class="max-w-36 truncate">{{ tabLabel(tabVid) }}</span>
+        <!-- 名称：显示短名（tabLabel），悬停出完整 agent 引用 + 复制（HoverCopy 触发元素
+             即本 span，as-child 零额外 DOM）；行点击/键盘激活仍归外层 tab div。 -->
+        <HoverCopy
+          :text="tabFullLabel(tabVid) ?? tabLabel(tabVid)"
+          :label="t('panel.sideDrawer.subagentAgentRef')"
+          :testid="`drawer-subagent-tab-name-${tabIdx}`"
+        >
+          <span class="max-w-36 truncate" :data-testid="`drawer-subagent-tab-label-${tabIdx}`">{{ tabLabel(tabVid) }}</span>
+        </HoverCopy>
         <Button
           variant="ghost"
           data-testid="drawer-subagent-tab-close"
@@ -79,9 +86,17 @@
            （demo panel 12px + sub-head 0 2px 6px 折算）。 -->
       <div class="flex shrink-0 items-center gap-2 px-3.5 pb-1.5 pt-2">
         <Bot class="size-3.5 shrink-0 text-neutral-dim" />
-        <span class="min-w-0 truncate font-mono text-xs font-medium text-neutral-fg">
-          {{ subagentMeta?.agent ?? 'subagent' }}
-        </span>
+        <!-- agent 名：短名显示（subagentMeta.agent），悬停完整引用（subagentMeta.agentRef）
+             + 复制。触发元素 = 本 span（HoverCopy as-child 零额外 DOM）。 -->
+        <HoverCopy
+          :text="subagentMeta?.agentRef ?? subagentMeta?.agent ?? 'subagent'"
+          :label="t('panel.sideDrawer.subagentAgentRef')"
+          testid="drawer-subagent-head-agent"
+        >
+          <span class="min-w-0 truncate font-mono text-xs font-medium text-neutral-fg" data-testid="drawer-subagent-head-agent">
+            {{ subagentMeta?.agent ?? 'subagent' }}
+          </span>
+        </HoverCopy>
         <span v-if="subagentMeta?.slug" class="min-w-0 shrink-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-dim">
           · {{ subagentMeta.slug }}
         </span>
@@ -249,7 +264,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertCircle, Bot, ChevronDown, Clock, TriangleAlert, X } from '@lucide/vue'
-import { Button } from '@taiji/ui'
+import { Button, HoverCopy } from '@taiji/ui'
 import { useSubagentSelection } from '@taiji/core/domain/drawer'
 import { usePanelStore } from '@/stores/panel'
 import { useChatStore } from '@/stores/chat'
@@ -264,7 +279,7 @@ import {
   isAgentCallVirtualId,
   extractAgentCallSessionId,
 } from '@/stores/workflow'
-import type { ProviderId, SubagentRecord, WorkflowAgentCall } from '@taiji/shared'
+import type { ProviderId, SubagentRecord } from '@taiji/shared'
 import MessageStream from './MessageStream.vue'
 import Composer from './Composer.vue'
 import { COMPOSER_BAND_CLASS } from './composer-band'
@@ -279,11 +294,8 @@ import { useSubagentTabData } from '@/composables/panel/useSubagentTabData'
 import { useSubagentDrawerTabs } from '@/composables/panel/useSubagentDrawerTabs'
 // subagent-model-switch §7.1（U1）：执行模型切换（回执写状态禁乐观写）+ 标签读取规则
 // （thinking 槽取值同源 composable 纯函数——热切回执档位优先，回退启动盖章值）
-import {
-  resolveSubagentThinkingLevel,
-  useSubagentModel,
-  useSubagentModelSourceBadge,
-} from '@/composables/features/subagent/useSubagentModel'
+import { useSubagentModel, useSubagentModelSourceBadge } from '@/composables/features/subagent/useSubagentModel'
+import { useSubagentHeaderMeta } from '@/composables/features/subagent/useSubagentHeaderMeta'
 
 const { t } = useI18n()
 const panelStore = usePanelStore()
@@ -293,70 +305,18 @@ const workflowStore = useWorkflowStore()
 
 const { selectedSubagentId } = useSubagentSelection()
 
-/** tab 条文案（agent · slug；record 缺失降级 'subagent'）。 */
-function tabLabel(vid: string): string {
-  const meta = isSubagentVirtualId(vid) ? subagentRecordMeta(vid) : agentCallHeaderMeta(vid)
-  const base = meta?.agent ?? 'subagent'
-  return meta?.slug ? `${base} · ${meta.slug}` : base
-}
-
-// 切换编排（回执写状态在 composable；displayOf 供 thinking 槽与 modelDisplay 消费）
+// ── 执行模型切换（subagent-model-switch §7.1，U1）：回执写状态禁乐观写；displayOf 供
+// thinking 槽与标题栏派生视图共用（同一份回执态读取）。
 const { setSubagentModel, displayOf } = useSubagentModel()
 
-/** 从 workflowStore records 查找指定 acsId 的 agent call（agentcall 入口的元信息来源） */
-function findAgentCall(acsId: string): WorkflowAgentCall | undefined {
-  const mainSessionId = panelStore.focusedSessionId
-  if (!mainSessionId) return undefined
-  for (const wf of workflowStore.getRecordsBySession(mainSessionId)) {
-    const call = wf.agentCalls.find((c) => c.sessionId === acsId)
-    if (call) return call
-  }
-  return undefined
-}
-
-/** 标题栏元信息形状（chat record 与 agentcall 快照两视图共用的派生视图）。 */
-type SubagentHeaderMeta = { agent: string; slug?: string; meta?: string; engine?: string; stopReason?: string }
-
-/** 三段式虚拟 id（chat 域 record）的标题栏元信息。 */
-function subagentRecordMeta(vid: string): SubagentHeaderMeta | null {
-  const mainSessionId = extractMainSessionId(vid)
-  const subId = extractSubagentId(vid)
-  const record = subagentStore.getRecordsBySession(mainSessionId).find((r) => r.subagentId === subId)
-  if (!record) return null
-  // 模型槽位移交 modelDisplay（标签读取规则四分支），meta 只余 thinking 档位：
-  // §6.4 展示口径——热切回执生效档位（展示态）优先，回退启动盖章值（record.thinkingLevel）。
-  const thinkingLevel = resolveSubagentThinkingLevel(displayOf(record.subagentId), record.thinkingLevel)
-  return {
-    agent: record.agent,
-    slug: record.slug || undefined,
-    meta: thinkingLevel ? `thinking ${thinkingLevel}` : undefined,
-    engine: record.engine || undefined,
-    // 停因词（U8b §3.2.8）：有值即派生——idle 与 A-lite 轮终 running-resumable 均携带
-    // 合法停因；「为什么停」一句话解释，不参与资格判定
-    stopReason: record.stopReason,
-  }
-}
-
-/** 两段式虚拟 id（agentcall 快照）的标题栏元信息。 */
-function agentCallHeaderMeta(vid: string): SubagentHeaderMeta | null {
-  const call = findAgentCall(extractAgentCallSessionId(vid))
-  if (!call) return null
-  return {
-    agent: call.agent,
-    // model 'default' 不显示（占位值不展示，语义沿用退役的侧栏工作流详情视图）；
-    // 成员 record 在场时模型标签由 ModelSelectPopover 承载（switchRecord 非空），
-    // 本 meta 槽仅在 record 缺失降级态显示 call.model
-    meta: call.model && call.model !== 'default' ? call.model : undefined,
-  }
-}
-
-/** 标题栏元信息（响应式：records 变化时重算）。chatMeta = 三段式虚拟 id 的 record；agentcall 两段式 = null。 */
-const subagentMeta = computed<SubagentHeaderMeta | null>(() => {
-  const vid = activeTab.value
-  if (!vid) return null
-  if (isSubagentVirtualId(vid)) return subagentRecordMeta(vid)
-  if (isAgentCallVirtualId(vid)) return agentCallHeaderMeta(vid)
-  return null
+/** 标题栏元信息 / tab 文案派生视图（短名显示 + 完整 agent 引用悬停）——取数与显示口径
+ *  单点在 useSubagentHeaderMeta（两类虚拟 id 各自的数据源差异在 composable 内收敛）。 */
+const { findAgentCall, subagentMeta, tabLabel, tabFullLabel } = useSubagentHeaderMeta({
+  activeTab: () => activeTab.value ?? null,
+  focusedSessionId: () => panelStore.focusedSessionId ?? null,
+  recordsOf: (sid) => subagentStore.getRecordsBySession(sid),
+  workflowRecordsOf: (sid) => workflowStore.getRecordsBySession(sid),
+  displayOf,
 })
 
 /** 当前选中的 chat 域 record（对话流与头部元信息语义；agentcall 两段式 = null——

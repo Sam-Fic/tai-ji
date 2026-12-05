@@ -44,6 +44,12 @@ import { withFileLockSync } from "@zhushanwen/pi-file-lock";
 
 import type { BackgroundTask, RegistryEntry } from "./types.ts";
 
+/**
+ * registry 写失败模型可见上报文案前缀（BG3-02）：spawn/转后台两条登记路径写失败时
+ * 拼进工具结果（显式失败行），模型不再以「task_id 已返回 = 登记已落盘」。
+ */
+export const REGISTRY_WRITE_FAILED_TAG = "REGISTRY WRITE FAILED";
+
 const logger = getLogger("base-tool-enhance");
 
 /** protocol registry 原语 → 本包 logger 适配（corrupt 隔离 warn 是排障生命线）。 */
@@ -130,10 +136,14 @@ export function taskToRegistryEntry(task: BackgroundTask): RegistryEntry {
  * 写入/更新单条 registry 条目（锁内 RMW：读全量 → 合并同 id 覆盖 → 终态 LRU 50 →
  * 原子写；读 / 裁剪 / 序列化 / 原子写由 protocol 原语承担）。任务登记（running）、
  * killing intent、终态三条路径共用。
- * 失败返回 {success:false}——调用方按「写不进则条目停留 running，runtime 收殓
- * 兜底」处理（M2 只 warn，不重试不阻断主流程）。读失败（protocol readRegistry
- * 抛错）同走本 catch：停止写回、绝不在读失败的空表视图上合并写回（空表重建唯一
- * 登记文件 = 静默丢失全部既有条目）。
+ * 失败返回 {success:false, error}：登记路径（spawnBackgroundTask /
+ * registerConvertedTask）必须消费并把失败显式上报到模型可见结果（BG3-02，
+ * ADR-0122⑧ 失败显式上报——静默吞掉会让模型以「task_id 已返回 = 登记已落盘」，
+ * bash_output 历史 / 重启后记录 / runtime reaper 收殓三通道同时缺失）；非登记路径
+ * （kill / timeout / 收殓）保持「条目停留 running，runtime 收殓兑底」的降级语义
+ * （warn 留痕，不重试不阻断主流程）。读失败（protocol readRegistry 抛错）同走本
+ * catch：停止写回、绝不在读失败的空表视图上合并写回（空表重建唯一登记文件 =
+ * 静默丢失全部既有条目）。
  */
 export function writeRegistryEntry(
 	registryPath: string,

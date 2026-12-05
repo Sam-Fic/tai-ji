@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-scheduler",
-  "version": "0.14.4",
+  "version": "0.14.5",
   "type": "module",
   "main": "index.ts",
   "taiji": {
@@ -22,7 +22,7 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "@earendil-works/pi-tui": "^1.0.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "@vitest/coverage-v8": "^4.1.9",
     "fast-check": "^4.9.0",
     "vitest": "^4.1.8"
@@ -34,9 +34,9 @@
     "vitest.config.ts"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.0.0",
-    "@earendil-works/pi-coding-agent": "^1.0.0",
-    "@earendil-works/pi-tui": "^1.0.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "typebox": "1.3.27"
   },
   "peerDependenciesMeta": {

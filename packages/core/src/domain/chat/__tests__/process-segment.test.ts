@@ -12,7 +12,8 @@
  * 运行：cd packages/core && npx vitest run src/domain/chat/__tests__/process-segment.test.ts
  */
 import { describe, it, expect } from 'vitest'
-import { flattenTurnBlocks, splitProcessSegments } from '../trace-window'
+import { deriveProcessSegmentsIncremental, flattenTurnBlocks, splitProcessSegments } from '../trace-window'
+import type { ProcessSegmentDerivation } from '../trace-window'
 import type { ProcessSegment, ProcessToolGroup } from '../process-segment'
 import type { Message, ThinkingBlock, ToolCall } from '@taiji/shared'
 
@@ -48,7 +49,7 @@ type BlockDesc = string | ThinkingBlock | ToolCall
 
 /** 单 assistant Message：按 desc 顺序解出 contentBlocks（新引用——拍平 memo 按 Message 引用
  *  缓存，流式模拟必须每步重建 Message，原地 mutate 会命中旧值）。 */
-function makeTurn(descs: BlockDesc[], id = 'a1'): Message {
+function makeTurn(descs: BlockDesc[], id = 'a1', status: Message['status'] = 'complete'): Message {
   const thinking: ThinkingBlock[] = []
   const tools: ToolCall[] = []
   const blocks: Array<{ type: 'thinking' | 'toolCall' | 'text'; refId: string }> = []
@@ -69,7 +70,7 @@ function makeTurn(descs: BlockDesc[], id = 'a1'): Message {
     id,
     role: 'assistant',
     content: hasText ? '正文' : '',
-    status: 'complete',
+    status,
     timestamp: 0,
     thinking: thinking.length ? thinking : undefined,
     toolCalls: tools.length ? tools : undefined,
@@ -285,6 +286,150 @@ describe('三态判定输入（RL2）', () => {
     const segs = splitOf([['正文', makeTool()]])
     expect(segs[0].followedByText).toBe(false)
     expect(segs[0].members).toHaveLength(1)
+  })
+})
+
+// ── 增量派生复用 ─────────────────────────────────────────────────────
+
+describe('增量过程段派生', () => {
+  function derive(descs: BlockDesc[], previous?: ProcessSegmentDerivation): ProcessSegmentDerivation {
+    return deriveProcessSegmentsIncremental(flattenTurnBlocks([makeTurn(descs)]), previous)
+  }
+
+  function deriveAssistants(msgs: Message[], previous?: ProcessSegmentDerivation): ProcessSegmentDerivation {
+    return deriveProcessSegmentsIncremental(flattenTurnBlocks(msgs), previous)
+  }
+
+  /** 完整结构等价：id / members / units / groups / counts / followedByText 全部对拍全量切段。 */
+  function expectEquivalent(result: ProcessSegmentDerivation): void {
+    expect(result.segments).toEqual(splitProcessSegments(result.blocks))
+  }
+
+  it('尾部追加只重算开放尾段，已封闭段逐对象复用', () => {
+    const first = makeTool({ id: 'r1' })
+    const tail = makeTool({ id: 'b1' })
+    const before = derive([first, '正文一', tail])
+    const snapshot = JSON.stringify(before.segments)
+    const tailThinking = makeThinking({ id: 'tail' })
+    const after = derive([first, '正文一', tail, tailThinking], before)
+    expect(after.segments).toHaveLength(2)
+    expect(after.segments[0]).toBe(before.segments[0])
+    expect(after.segments[1]).not.toBe(before.segments[1])
+    expect(after.segments[1].members.map((m) => m.block.ref)).toEqual([before.segments[1].members[0].block.ref, after.blocks[3].block.ref])
+    expect(after.segments[1].followedByText).toBe(false)
+    expectEquivalent(after)
+    expect(JSON.stringify(before.segments)).toBe(snapshot)
+
+    const appendedTail = makeTool({ id: 'b2' })
+    const closed = derive([first, '正文一', tail, tailThinking, '正文二', appendedTail], before)
+    expect(closed.segments).toHaveLength(3)
+    expect(closed.segments[0]).toBe(before.segments[0])
+    expect(closed.segments[1].followedByText).toBe(true)
+    expect(closed.segments[2].members.map((m) => m.block.ref)).toEqual([appendedTail])
+    expectEquivalent(closed)
+  })
+
+  it('既有段 dirty 且旧尾段已封闭：追加后缀独立成段，toolC 可见', () => {
+    const toolA = makeTool({ id: 'toolA' })
+    const toolB = makeTool({ id: 'toolB' })
+    const before = derive([toolA, '正文一', toolB, '正文二'])
+    const toolAUpdated = { ...toolA, status: 'error' as const, endTime: 10 }
+    const toolC = makeTool({ id: 'toolC' })
+    const after = derive([toolAUpdated, '正文一', toolB, '正文二', toolC], before)
+
+    expect(after.segments).toHaveLength(3)
+    expect(after.segments[0]).not.toBe(before.segments[0])
+    expect(after.segments[0].counts.failedCount).toBe(1)
+    expect(after.segments[1]).toBe(before.segments[1])
+    expect(after.segments[2].members.map((m) => m.block.ref)).toEqual([toolC])
+    expect(after.segments[2].units).toEqual([{ kind: 'group', group: after.segments[2].groups[0] }])
+    expectEquivalent(after)
+  })
+
+  it('非尾成员 status 翻转只重算所在段', () => {
+    const first = makeTool({ id: 'r1' })
+    const rest: BlockDesc[] = ['正文一', makeTool({ id: 'b1' }), '正文二', makeTool({ id: 'r2' })]
+    const before = derive([first, ...rest])
+    const after = derive([{ ...first, status: 'error', endTime: 10 }, ...rest], before)
+    expect(after.segments[0]).not.toBe(before.segments[0])
+    expect(after.segments[0].counts.failedCount).toBe(1)
+    expect(after.segments[1]).toBe(before.segments[1])
+    expect(after.segments[2]).toBe(before.segments[2])
+    expectEquivalent(after)
+  })
+
+  it('text 内容变化但边界不变时复用全部段', () => {
+    const first = makeTool({ id: 'r1' })
+    const tail = makeTool({ id: 'b1' })
+    const before = derive([first, '正文一', tail])
+    const after = derive([first, '正文一已更新', tail], before)
+    expect(after.segments).toHaveLength(2)
+    after.segments.forEach((seg, i) => expect(seg).toBe(before.segments[i]))
+    expectEquivalent(after)
+  })
+
+  it('新 text 封闭开放尾段时更新 followedByText，且不修改旧段', () => {
+    const first = makeTool({ id: 'r1' })
+    const tail = makeTool({ id: 'b1' })
+    const before = derive([first, '正文一', tail])
+    const oldTail = before.segments[1]
+    const after = derive([first, '正文一', tail, '正文二'], before)
+    expect(after.segments[0]).toBe(before.segments[0])
+    expect(after.segments[1]).not.toBe(oldTail)
+    expect(after.segments[1].followedByText).toBe(true)
+    expect(oldTail.followedByText).toBe(false)
+    expectEquivalent(after)
+  })
+
+  it('assistantStatus 变化：同一 assistant 跨 text 的所有段一起更新，其他 assistant 段复用', () => {
+    const toolA = makeTool({ id: 'toolA' })
+    const toolB = makeTool({ id: 'toolB' })
+    const toolC = makeTool({ id: 'toolC' })
+    const before = deriveAssistants([
+      makeTurn([toolA, '正文一', toolB, '正文二'], 'a1'),
+      makeTurn([toolC], 'a2', 'streaming'),
+    ])
+    const after = deriveAssistants([
+      makeTurn([toolA, '正文一', toolB, '正文二'], 'a1', 'error'),
+      makeTurn([toolC], 'a2', 'streaming'),
+    ], before)
+
+    expect(after.segments).toHaveLength(3)
+    expect(after.segments[0]).not.toBe(before.segments[0])
+    expect(after.segments[1]).not.toBe(before.segments[1])
+    expect(after.segments[0].members.every((m) => m.assistantStatus === 'error')).toBe(true)
+    expect(after.segments[1].members.every((m) => m.assistantStatus === 'error')).toBe(true)
+    expect(after.segments[2]).toBe(before.segments[2])
+    expectEquivalent(after)
+  })
+
+  it('结构漂移（assistantId 或块种类变化）回退全量 split', () => {
+    const tool = makeTool({ id: 'toolA' })
+    const before = derive([tool, '正文'])
+
+    const assistantDrift = deriveAssistants([makeTurn([tool, '正文'], 'a2')], before)
+    expect(assistantDrift.segments).toEqual(splitProcessSegments(assistantDrift.blocks))
+    expect(assistantDrift.segments[0]).not.toBe(before.segments[0])
+    expectEquivalent(assistantDrift)
+
+    const kindDrift = derive([makeThinking({ id: 'thinkingA' }), '正文'], before)
+    expect(kindDrift.segments).toEqual(splitProcessSegments(kindDrift.blocks))
+    expect(kindDrift.segments[0]).not.toBe(before.segments[0])
+    expectEquivalent(kindDrift)
+  })
+
+  it('块数收缩或 flatIndex 不连续时回退全量 split', () => {
+    const before = derive([makeTool({ id: 'r1' }), '正文一', makeTool({ id: 'b1' })])
+    const shrunk = derive([makeTool({ id: 'r1' }), '正文一'], before)
+    expect(shrunk.segments).toEqual(splitProcessSegments(shrunk.blocks))
+    expect(shrunk.segments[0]).not.toBe(before.segments[0])
+    expectEquivalent(shrunk)
+
+    const gappedBlocks = before.blocks.map((fb, i) => i === 2 ? { ...fb, flatIndex: 9 } : fb)
+    const gapped = deriveProcessSegmentsIncremental(gappedBlocks, before)
+    expect(gapped.segments).toEqual(splitProcessSegments(gapped.blocks))
+    expect(gapped.segments[0]).not.toBe(before.segments[0])
+    expectEquivalent(gapped)
   })
 })
 

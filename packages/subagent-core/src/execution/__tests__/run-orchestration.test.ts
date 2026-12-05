@@ -27,6 +27,15 @@ import * as path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// 集成测试门控（TAIJI_TEST_INTEGRATION）：fork/worktree 组合用例真 spawn（runSpawn
+// 未 mock）+ 真 git（worktreeManager.create），本地默认跳过（SSOT =
+// test-guard/integration-gate.ts）；create-await 竞态用例与 taskSpecWithModel /
+// withWorktreeCwd 组为纯逻辑，留默认组。
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
+
+/** 门控 describe 名后缀（门控关闭时显示 skip 理由，开启时零后缀）。 */
+const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
+
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
@@ -72,6 +81,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
   // run-spawn-integration），因此 case 验证「不抛 requires fork」而非「执行完成」：
   // 执行越过 worktree 创建后在后续步骤（worktreeManager.create 调 git / runSpawn 调
   // spawn）抛与 fork/worktree 无关的错。用 try/catch 断言抛出的不是 requires fork。
+  // 真进程依赖（真 spawn / 真 git）→ 挂集成门控（TAIJI_TEST_INTEGRATION）。
   // ============================================================
 
   /** 构造已就绪的 service（initSession + initModel 注入 ctxModel，使 resolveIdentity 不因 model 拗错）。 */
@@ -93,6 +103,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     return service;
   }
 
+  describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`fork/worktree 组合真执行（真 spawn / 真 git）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
   it("worktree:true + fork:false → 解耦后不抛 'requires fork'（worktree 独立于 fork）", async () => {
     const service = makeReadyService();
     // 解耦后 worktree:true+fork:false 不再 throw requires fork（worktreeManager.create 只看 worktree）
@@ -143,6 +154,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
       // guard 放行：抛出的错误绝不能是 "requires fork"
       expect((err as Error).message).not.toMatch(/requires fork/);
     }
+  });
   });
 
   // ============================================================

@@ -291,6 +291,9 @@ export async function runSendStream(
   deps: SendStreamDeps
 ): Promise<void> {
   const { nextId, emit, sleep, isCancelled, TIMING } = deps;
+  // [P-07-8 wave-1] 已收回/已取消条目零回合：cancelDelivery 收回（或 session abort）后不再
+  // 开流——真内核 queued 条目收回后永不投递，首帧前检查与各阶段 helper 的取消检查点同口径。
+  if (isCancelled(sessionId)) return;
   const messageId = nextId("m");
   // 哨兵词 'md-table' → markdown 宽表回复（列宽地板 e2e 检查数据源，见 TABLE_REPLY）；
   // 其余走固定回复。表格前留空行：段落到表格显式分块，避免依赖 GFM 的段落中断行为。

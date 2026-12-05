@@ -35,12 +35,14 @@ import { guardProjectSetup, taijiTestConfig } from "../../../test-guard/factory.
  *   成员须同 commit 更新 e2e-map.json 与 docs/TEST-STRATEGY.md「集成测试门控约定」。
  */
 const INTEGRATION_TESTS = [
-	"src/__tests__/file-lock.test.ts",
-	"src/__tests__/lock-core.test.ts",
+	"src/__tests__/lock-protocol-bundle.test.ts",
 ] as const;
 
 export default taijiTestConfig({
 	test: {
+		// 全部测试面已入 fs 池门控（下）：默认档零收集是合法终态，exit 0
+		// （增长快照门与校准的零收集判据依赖非零收集包 exit 0）
+		passWithNoTests: true,
 		projects: [
 			{
 				// unit 默认组：除登记文件外全部测试，默认满并行

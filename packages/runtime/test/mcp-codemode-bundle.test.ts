@@ -36,6 +36,7 @@ import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts';
 import { WebSocket } from 'ws';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
@@ -2307,7 +2308,12 @@ describe('ExtensionService', () => {
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('ws-listen-hardening', () => {
+// 集成门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：本节每条用例
+// 真端口 listen + 真 WebSocket 握手（connectAndAuth 4000ms 超时窗），负载下拉长无稳定上界，
+// 移出默认单测层——门关时整节 skip，门开真跑。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `ws-listen-hardening${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+  () => {
 describe('SEC-U2 WS transport hardening (loopback + maxPayload + auth handshake)', () => {
   let cleanup: Array<() => Promise<void>> = []
 

@@ -28,6 +28,7 @@ import type {
   SystemPromptConfig,
   TerminalConfig,
   QuotaCallRefreshConfig,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import { getPlatform } from '../../platform/port'
 import { updateSystem } from './system-storage'
@@ -91,6 +92,20 @@ export function createSettingsStore() {
    * 数据来自 config.providers 广播 / config.getProviders reply 的 scopedModels 字段。
    */
   const scopedModels = ref<string[]>([])
+  /**
+   * 实例存储损坏降级态（provider-instances 设计 R6 fail-visible）：provider-instances.json
+   * 非法 JSON / schema 不符时 runtime 原位保留文件、实例整体不可见，随 config.providers 帧
+   * instancesCorrupted 下发。与 corrupted（models.json 隔离可找回）语义分界：本标记 = 提示
+   * 原位修复。false = 未损坏 / 旧 runtime 通道未携带。
+   */
+  const instancesCorrupted = ref(false)
+  /**
+   * 实例存储降级态的定位信息（文件路径 + 原因 + 恢复指引），随 config.providers 帧
+   * instancesCorruption 下发——设置页提示据此告诉用户改哪个文件、哪里不对、怎么恢复。
+   * 只在 instancesCorrupted 置位时有值；null = 正常态，或通道未携带定位信息（旧 runtime /
+   * 只读替身），此时设置页回落不带定位的通用文案。
+   */
+  const instancesCorruption = ref<ProviderInstancesCorruption | null>(null)
 
   // ── Actions（纯写入；订阅生命周期在 settings-lifecycle）──
 
@@ -158,11 +173,20 @@ export function createSettingsStore() {
   /**
    * 写入 providers 权威快照（广播 / getProviders reply 推回）。
    * scoped 检查（reply + 广播双通道同一语义）：undefined = 通道未携带（旧 runtime），
-   * 不覆盖已有值，由 config.providers 广播兜底推回。
+   * 不覆盖已有值，由 config.providers 广播兜底推回。instancesCorrupted 同语义。
+   * instancesCorruption 只随降级态存在：标记复位即清空（修复后的下一次推回不再指向旧原因）；
+   * 标记置位而通道未携带定位信息时为 null，设置页回落通用文案。
    */
-  function setProviders(next: ProviderInfo[], scoped?: string[]): void {
+  function setProviders(
+    next: ProviderInfo[],
+    scoped?: string[],
+    nextInstancesCorrupted?: boolean,
+    nextInstancesCorruption?: ProviderInstancesCorruption,
+  ): void {
     providers.value = next
     if (scoped !== undefined) scopedModels.value = scoped
+    if (nextInstancesCorrupted !== undefined) instancesCorrupted.value = nextInstancesCorrupted
+    instancesCorruption.value = instancesCorrupted.value ? nextInstancesCorruption ?? null : null
   }
 
   /** 写入 quota presets 合并视图（config.listQuotaPresets 拉取推回；远程更新时整体替换）。 */
@@ -227,6 +251,10 @@ export function createSettingsStore() {
     terminalConfig,
     quotaCallRefresh,
     scopedModels,
+    // 实例存储损坏降级态（provider-instances 设计 R6 fail-visible；config.providers 帧携带）
+    instancesCorrupted,
+    // 降级态定位信息（文件路径 + 原因 + 恢复指引；只在 instancesCorrupted 置位时有值）
+    instancesCorruption,
     // quota presets 合并视图（remote-config 域 2）
     quotaPresets,
     // actions（纯写入）

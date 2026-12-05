@@ -747,7 +747,7 @@ textarea {
 
 /* 窗口后台化/失焦动画暂停（boot/hidden-animation-pause.ts 挂载 .app-hidden；与
    backgroundThrottling:false 正交——该设置保住 setTimeout 基础设施，代价是后台窗口
-   CSS 动画照跑满帧 GPU 空转。全仓无 animationend 依赖，暂停/恢复无计时副作用）。
+   CSS 动画照跑满帧 GPU 空转。持续动画暂停/恢复无计时副作用）。
    触发条件 = document.hidden ∨ 窗口失焦（2026-11 [perf:animation] 增补：原实现只认
    document.hidden，切到别的 app / 窗口被遮但未最小化时动画照跑，与实测一致）。
    backdrop-filter 也一并置 none：窗口不可见/不在前台时 blur 的合成成本纯属浪费
@@ -758,6 +758,20 @@ textarea {
   animation-play-state: paused !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+/* 对话内容的一次性入场动画从 opacity:0 起播，失焦时暂停会把新内容永久留在透明帧。
+   这些动画均有终点，后台播完即静止；让它们继续完成不恢复持续动画的 GPU 空转。
+   新增内容入场动画必须同步登记此处，真实 Chromium 回归见
+   e2e/visual/hidden-animation-pause.spec.ts。 */
+.app-hidden .agg-text-enter,
+.app-hidden .agg-enter,
+.app-hidden .agg-body-in,
+.app-hidden .agg-row-in,
+.app-hidden .agg-think-tx,
+.app-hidden .animate-notice-in,
+.app-hidden .trace--just-done .trace-blk {
+  animation-play-state: running !important;
 }
 
 /* ============================================================

@@ -156,6 +156,36 @@ describe("discoverResources (async)", () => {
     expect(result[0]?.available).toBe(true);
   });
 
+  it("agent-dir-bridge 两槽（user-discovery / project-discovery）注入 → 各自 source 扫描 + 先于 user-pi（遮蔽序）", async () => {
+    // 设置页「子代理 → 加载路径」漏斗：runtime spawn 期经 env 注入两槽 hostRoots。
+    // 同名遮蔽按 targets 序 last-writer-wins（靠后胜）：user-discovery < project-discovery
+    // < user-pi，故 user-pi 同名时覆盖两槽条目（<agentDir>/agents 强制目录遮蔽语义）。
+    const discoveryDir = path.join(ws, "discovery-global");
+    const projectDiscoveryDir = path.join(ws, "discovery-project");
+    const userPiDir = path.join(ws, ".pi-agents-host");
+    // user-discovery 槽独占 stem：同名条目被 user-pi 遮蔽后会离开清单（last-writer-wins
+    // 合并按 stem 覆盖），只有独占条目能证明该槽确实被扫描
+    writeFile(discoveryDir, "discovery-only.md", "discovery-only-body");
+    writeFile(discoveryDir, "from-discovery.md", "discovery-body");
+    writeFile(projectDiscoveryDir, "from-project-discovery.md", "project-body");
+    writeFile(userPiDir, "from-discovery.md", "user-pi-body");
+    const result = await discoverResources({
+      kind: "agents",
+      workspaceRoot: ws,
+      hostRoots: [
+        { dir: discoveryDir, source: "user-discovery" },
+        { dir: projectDiscoveryDir, source: "project-discovery" },
+        { dir: userPiDir, source: "user-pi" },
+      ],
+    });
+    const bySource = (source: string) => result.find((r) => r.source === source);
+    expect(bySource("project-discovery")?.available).toBe(true);
+    expect(bySource("user-discovery")?.available).toBe(true);
+    // user-pi 与 user-discovery 同名 → 靠后的 user-pi 胜（强制目录遮蔽 discovery 槽）
+    const shadowed = result.find((r) => path.basename(r.path) === "from-discovery.md");
+    expect(shadowed?.source).toBe("user-pi");
+  });
+
   it("discovers workflows with tmp source (async)", async () => {
     writeFile(path.join(ws, ".pi", "workflows"), "build.js", "x");
     writeFile(path.join(ws, ".pi", "workflows", ".tmp"), "temp.js", "x");
@@ -396,10 +426,10 @@ describe("user-extension-paths (TAIJI_EXTENSION_PATHS)", () => {
     }
   });
 
-  it("分级穷举：全部 8 个 ResourceSource 的机器/用户归属与 D3 一致", () => {
+  it("分级穷举：全部 10 个 ResourceSource 的机器/用户归属与 D3 一致", () => {
     // 封闭枚举逐值断言，防止未来新增/修改枚举值时分级边界漂移
     const machine: ResourceSource[] = ["npm", "npm-dev", "user-extension-paths", "project-pi", "project-pi-tmp", "project-agents"];
-    const user: ResourceSource[] = ["user-pi", "user-agents"];
+    const user: ResourceSource[] = ["user-pi", "user-agents", "user-discovery", "project-discovery"];
     for (const s of machine) expect(isMachineSource(s), `${s} 应为机器源`).toBe(true);
     for (const s of user) expect(isMachineSource(s), `${s} 应为用户源`).toBe(false);
   });

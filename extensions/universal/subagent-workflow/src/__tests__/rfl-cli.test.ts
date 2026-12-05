@@ -21,6 +21,8 @@ import { promisify } from "node:util";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
+
 const RFL_PATH = join(__dirname, "..", "..", "scripts", "rfl.mjs");
 const run = promisify(execFile);
 
@@ -262,7 +264,11 @@ describe("A7 rfl CLI smoke（list/stats/trends/clean，进程内 + 真进程冒�
     });
   });
 
-  describe("A7 rfl CLI 真进程冒烟（execFile 真 node）", () => {
+  // 真 node 子进程冒烟走集成门控（spawn execFile 在 CPU 满载下无稳定上界，本地默认跳过）
+  describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+    "A7 rfl CLI 真进程冒烟（execFile 真 node）" +
+      (INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""),
+    () => {
     it("list：真 node 子进程执行 rfl.mjs，stdout 列出两 run 的 runId/terminated/rounds", async () => {
       writeRun("repo-a", "wf-old-1", fixtureState({
         startedAt: "2026-07-01T10:00:00.000Z", terminated: "clean",

@@ -124,6 +124,7 @@ describe('aggregation-new-route-binding（A8/RL8 运行时序列）', () => {
       ensureActive: vi.fn(async () => client as unknown as IPiEngine),
       isModelRegistered: (provider, modelId) => isModelInRegistry(configService, provider, modelId),
       hasProviderCredential: (provider) => providerHasCredential(configService, provider),
+      isProviderInstance: () => false,
       isRouteExtensionLoadable: () => true,
       refreshModelSnapshot: vi.fn(async () => ({ kind: 'refreshed' as const })),
     })
