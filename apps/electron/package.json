@@ -20,6 +20,7 @@
     "build:main": "vite build --config vite.config.main.ts",
     "build:holder": "vite build --config vite.config.holder.ts",
     "typecheck:holder": "tsc -p tsconfig.holder.json",
+    "typecheck:main": "tsc -p tsconfig.main.json",
     "build:preload": "vite build --config vite.config.preload.ts",
     "build": "pnpm run build:pre && electron-builder --publish never",
     "build:pre": "node ../../scripts/check-pi-resources-links.mjs --fix && pnpm run prepare-builtin-extensions && node ../../scripts/verify-staged-extensions.mjs && pnpm run prepare-builtin-plugins && pnpm run build:runtime && pnpm run build:vite && pnpm run build:mobile && pnpm run build:main && pnpm run build:holder && pnpm run build:preload",

@@ -2478,6 +2478,50 @@ else
 fi
 
 # ============================================================================
+# custom 负载契约双门检查（C-ext-33，ADR-0201 产出断言面）
+#   C-ext-33 在 constraints.json 登记了两个 machine 执行点，此前全仓零调用方——
+#   「登记 machine 而无调用方」即 core 域边界 gate 段（C-state-04，2026-09-20 R1）
+#   同款缺陷形态：红灯不拦截提交，声明与磁盘事实漂移。按改动路径触发：
+#   ① contracts-index-sync.mjs：CONTRACTS 登记表 ↔ 磁盘契约文件 ↔ 全仓生产码
+#      customType 字面量三方对账（unsynced=0 门禁——新增 customType 必先登记，
+#      否则产出点直写静默入 transcript）；
+#   ② producer-assert.mjs：断言面自检探针（合法载荷放行 / 非法载荷
+#      COMPAT_PRODUCER_SCHEMA_VIOLATION / 未登记 customType COMPAT_NO_SCHEMA /
+#      根 barrel re-export 同源）。契约源是 .ts（相对 import 无扩展名），裸 node
+#      ESM 拒解析，两脚本均经 tsx/esm api tsImport 加载契约源。
+#   触发范围 = constraints.json / extension-protocol contracts / extensions 生产码
+#   / 两探针自身（C-ext-33 scope = extensions/** + contracts/**）。CI 面在
+#   invariants job 同源直调（无 staged 上下文即全量等价拦截）。
+#   不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
+# ============================================================================
+
+CONTRACT_SYNC_STAGED=$(git diff --cached --name-only -- docs/constraints.json packages/extension-protocol/src/contracts/ extensions/ scripts/compat/probe/contracts-index-sync.mjs scripts/compat/probe/producer-assert.mjs)
+if [ -n "$CONTRACT_SYNC_STAGED" ]; then
+    print_section "[custom 负载契约双门检查（C-ext-33）]"
+    if [ ! -f "scripts/compat/probe/contracts-index-sync.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/compat/probe/contracts-index-sync.mjs（契约对账脚本被删除）${NC}"
+        exit 1
+    fi
+    if [ ! -f "scripts/compat/probe/producer-assert.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/compat/probe/producer-assert.mjs（断言探针被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/compat/probe/contracts-index-sync.mjs .; then
+        echo -e "${RED}[ERROR] 契约登记表失同步（unsynced>0）——按上方明细同 commit 登记新 customType 到 CONTRACTS 后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    if ! node scripts/compat/probe/producer-assert.mjs .; then
+        echo -e "${RED}[ERROR] 契约断言面自检失败——extension-protocol assert/barrel 行为与 C-ext-33 契约漂移，按上方断言明细修正后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] custom 负载契约双门通过（登记表同步 + 断言面自检）${NC}"
+else
+    echo -e "${GREEN}[OK] 无契约登记/扩展生产码变更，跳过契约双门检查${NC}"
+fi
+
+# ============================================================================
 # 引擎开发指南契约映射检查（docs/extensions/subagents/engine-development-guide.md §12 待建检查行落地）
 #   staged 命中指南或其映射源（errors.ts / error-codes.ts / engine-manifest.ts /
 #   contract-types.ts）或检查脚本自身时触发：scripts/check-guide-contract-projection.mjs
@@ -3167,6 +3211,7 @@ echo -e "  ${GREEN}[+]${NC} i18n CJK 残留检测（.vue 模板不得含硬编�
 echo -e "  ${GREEN}[+]${NC} i18n locale 双侧 key 对齐检查（zh-CN === en-US）"
 echo -e "  ${GREEN}[+]${NC} 文档 emoji 检测（README 系禁装饰 emoji；release.sh 复用校验 release notes）"
 echo -e "  ${GREEN}[+]${NC} pi 边界可靠性护栏（G1 语义登记检查 / G3 档位差分探针 / G4 subagent 通道禁则）"
+echo -e "  ${GREEN}[+]${NC} custom 负载契约双门（C-ext-33：contracts-index-sync 登记表三方对账 + producer-assert 断言面自检，extensions/contracts 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} thinking 档位词表比对检查（ext-simplify-17 D5：pi-ai ModelThinkingLevel ↔ llm-shared / pi-rpc 副本）"
 echo -e "  ${GREEN}[+]${NC} capability 清单 ↔ 渲染白名单对拍检查（chat-html-support D1：ALLOWED_TAGS/ATTR ↔ 能力段清单常量）"
 echo -e "  ${GREEN}[+]${NC} 产物目录公式双实现对拍检查（chat-html-support D7：shared getSessionArtifactsDir ↔ system-prompt 镜像常量/正则）"

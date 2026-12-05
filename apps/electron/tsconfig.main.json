@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["main/**/*.ts"],
+  "exclude": ["main/holder/**", "main/**/__tests__/**", "main/test/**", "main/**/*.test.ts", "main/vitest.config.ts"]
+}

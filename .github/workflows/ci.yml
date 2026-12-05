@@ -198,6 +198,15 @@ jobs:
         continue-on-error: true
         run: pnpm --filter @taiji/electron run typecheck:holder
 
+      # main 域独立 typecheck（tsconfig.main.json，main/** 除 holder/tests——holder 已由
+      # 上一步覆盖）：main gateway/supervisor/update 生产码同样不在任何包级 tsconfig
+      # include 里，构建走 vite build（esbuild 只剥类型不查类型），缺本步则断链调用点
+      # 零编译期信号存活到运行时（S8 修复：本步是 main 域编译期的唯一机器信号）。
+      - name: TypeCheck - main (electron)
+        id: typecheck-main
+        continue-on-error: true
+        run: pnpm --filter @taiji/electron run typecheck:main
+
       # 解掩蔽（同 lint job 聚合语义）：多个 typecheck 步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红——一次 run 暴露全部编译期失败；前置步骤
       #（checkout / 安装依赖）失败即止仍正确。
@@ -219,6 +228,7 @@ jobs:
           if [ "${{ steps.typecheck-pi-extensions.outcome }}" != "success" ]; then echo "::error title=TypeCheck-pi-extensions::failed"; failed=1; fi
           if [ "${{ steps.typecheck-builtin-plugins.outcome }}" != "success" ]; then echo "::error title=TypeCheck-builtin-plugins::failed"; failed=1; fi
           if [ "${{ steps.typecheck-holder.outcome }}" != "success" ]; then echo "::error title=TypeCheck-holder::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-main.outcome }}" != "success" ]; then echo "::error title=TypeCheck-main::failed"; failed=1; fi
           exit $failed
 
   # SDK 类型同步 job 已删除（D28 方向反转，2026-09-05）：plugin-sdk/src/types.ts
@@ -712,6 +722,24 @@ jobs:
         continue-on-error: true
         run: python3 .githooks/check_env_whitelist_sync.py
 
+      # C-ext-33 custom 负载契约双门（与 pre-commit 同源直调，CI 无 staged 上下文
+      # 即全量等价拦截，D7 通则）：
+      # ① contracts-index-sync：CONTRACTS 登记表 ↔ 磁盘契约文件 ↔ 全仓生产码
+      #    customType 字面量三方对账（unsynced=0 门禁——新增 customType 必先登记）；
+      # ② producer-assert：断言面自检探针（合法载荷放行 / 非法载荷
+      #    COMPAT_PRODUCER_SCHEMA_VIOLATION / 未登记 customType COMPAT_NO_SCHEMA /
+      #    根 barrel re-export 与 contracts 侧同一实现）。契约源是 .ts，探针经
+      #    tsx/esm api tsImport 加载（与 ① 同通路）。
+      - name: Contract index sync guard (C-ext-33)
+        id: contracts-index-sync
+        continue-on-error: true
+        run: node scripts/compat/probe/contracts-index-sync.mjs .
+
+      - name: Producer assert probe (C-ext-33)
+        id: producer-assert
+        continue-on-error: true
+        run: node scripts/compat/probe/producer-assert.mjs .
+
       # 非 workspace 结构接线对账（S1，PR #20 组 D 改为检查；与 pre-commit 结构接线段同源——
       # D7 通则：pre-commit 之外的 CI 面同源拦截，防本地 hook 被绕过）
       # .agents 实体已脱离 git 跟踪（workspace 根单一实体 + worktree symlink，ADR 见
@@ -1037,6 +1065,8 @@ jobs:
           failed=0
           if [ "${{ steps.publish-surface.outcome }}" != "success" ]; then echo "::error title=publish-surface::failed"; failed=1; fi
           if [ "${{ steps.env-whitelist.outcome }}" != "success" ]; then echo "::error title=env-whitelist::failed"; failed=1; fi
+          if [ "${{ steps.contracts-index-sync.outcome }}" != "success" ]; then echo "::error title=contracts-index-sync::failed"; failed=1; fi
+          if [ "${{ steps.producer-assert.outcome }}" != "success" ]; then echo "::error title=producer-assert::failed"; failed=1; fi
           if [ "${{ steps.structure-wiring.outcome }}" != "success" ]; then echo "::error title=structure-wiring::failed"; failed=1; fi
           if [ "${{ steps.layering-registry.outcome }}" != "success" ]; then echo "::error title=layering-registry::failed"; failed=1; fi
           if [ "${{ steps.path-whitelist.outcome }}" != "success" ]; then echo "::error title=path-whitelist::failed"; failed=1; fi
