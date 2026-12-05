@@ -149,6 +149,12 @@ export function verifyParity(ciSteps, registry, surfaceContents) {
       if (typeof entry.reason !== "string" || entry.reason.trim() === "") {
         errors.push(`${key}: kind=${kind} 须给非空 reason（CI-only 豁免与纯基建步必须留痕，跳过不得静默）`);
       }
+      if (kind === "ci-only" && typeof entry.structural !== "boolean") {
+        errors.push(
+          `${key}: kind=ci-only 须显式声明 structural 布尔值（true = 结构性 CI-only 终态，` +
+            "登记表 _meta.gapCandidates 载 2026-12-05 用户裁决终态清单；false = 缺口候选待本地化裁决）",
+        );
+      }
     }
   }
   return errors;

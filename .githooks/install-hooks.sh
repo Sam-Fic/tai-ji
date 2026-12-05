@@ -1290,14 +1290,17 @@ fi
 
 ENGINE_SDK_BOUNDARY_CHECKER=".githooks/check-engine-sdk-boundary.mjs"
 ENGINE_PACKAGE_BOUNDARY_CHECKER="scripts/check-engine-package-boundary.mjs"
+# W9 第三支（CI invariants Engine boundary 步同源；缺口候选收编 2026-12-05）：spawn
+# 守卫与 SDK/引擎包边界同一触发面，链式执行保持同段语义。
+ENGINE_SPAWN_GUARD_CHECKER="packages/subagent-core/scripts/check-engine-spawn-guard.mjs"
 
 print_section "[引擎包边界检查]"
 echo -e "${BLUE}[INFO] 运行引擎 SDK / 引擎包边界检查...${NC}"
 
-if [ ! -f "$ENGINE_SDK_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_PACKAGE_BOUNDARY_CHECKER" ]; then
-    echo -e "${YELLOW}[WARN] 找不到检查脚本（$ENGINE_SDK_BOUNDARY_CHECKER / $ENGINE_PACKAGE_BOUNDARY_CHECKER）${NC}"
+if [ ! -f "$ENGINE_SDK_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_PACKAGE_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_SPAWN_GUARD_CHECKER" ]; then
+    echo -e "${YELLOW}[WARN] 找不到检查脚本（$ENGINE_SDK_BOUNDARY_CHECKER / $ENGINE_PACKAGE_BOUNDARY_CHECKER / $ENGINE_SPAWN_GUARD_CHECKER）${NC}"
 else
-    node "$ENGINE_SDK_BOUNDARY_CHECKER" && node "$ENGINE_PACKAGE_BOUNDARY_CHECKER"
+    node "$ENGINE_SDK_BOUNDARY_CHECKER" && node "$ENGINE_PACKAGE_BOUNDARY_CHECKER" && node "$ENGINE_SPAWN_GUARD_CHECKER"
     EXIT_CODE=$?
 
     if [ $EXIT_CODE -ne 0 ]; then
@@ -2740,6 +2743,82 @@ if echo "$CI_GATE_PARITY_STAGED" | grep -qE "^\.github/workflows/ci\.yml$|^scrip
     echo -e "${GREEN}[OK] CI 门禁覆盖对账通过${NC}"
 else
     echo -e "${GREEN}[OK] 无 CI 门禁面相关变更，跳过覆盖对账${NC}"
+fi
+
+# ============================================================================
+# fs 池登记表漂移检查（CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   无条件运行（实测 ~0.1s，与 CI 全量核对同语义）：磁盘 mkdtemp 闭包与登记表双向
+#   对账，新增池测试文件漏登记 / 登记过期即红——防真 fs 用例回流默认单测（「单测只留
+#   mock 型」裁决的登记侧机器门）。无条件 = 不设触发面漏网（新增池文件而登记表未
+#   staged 的形态照样拦）。
+# ============================================================================
+print_section "[fs 池登记表漂移检查]"
+if [ ! -f "scripts/check-integration-fs-pool.mjs" ]; then
+    echo -e "${RED}[ERROR] 找不到 scripts/check-integration-fs-pool.mjs（检查脚本被删除）${NC}"
+    exit 1
+fi
+if ! node scripts/check-integration-fs-pool.mjs; then
+    echo -e "${RED}[ERROR] fs 池登记漂移未通过——按上方明细处置（node scripts/gen-integration-fs-pool.mjs 重算登记）后重试${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+echo -e "${GREEN}[OK] fs 池登记表漂移检查通过${NC}"
+
+# ============================================================================
+# testid 对账器（D13 红灯①，CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   无条件运行（实测 ~0.02s）：e2e spec 引用的 data-testid × renderer DOM 实现双向
+#   对账，spec 引用悬空即红（已知悬空在脚本 KNOWN_DANGLING 显式登记豁免）。
+# ============================================================================
+print_section "[testid 对账器]"
+if [ ! -f "scripts/check-testid-parity.mjs" ]; then
+    echo -e "${RED}[ERROR] 找不到 scripts/check-testid-parity.mjs（检查脚本被删除）${NC}"
+    exit 1
+fi
+if ! node scripts/check-testid-parity.mjs; then
+    echo -e "${RED}[ERROR] testid 对账未通过——按上方明细处置（补 DOM 实现或在脚本 KNOWN_DANGLING 登记豁免）后重试${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+echo -e "${GREEN}[OK] testid 对账器通过${NC}"
+
+# ============================================================================
+# 历史读取读模型防回流（RL1，CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   无条件运行（实测 ~0.5s）：退役通知协议裸词与 runtime 旧链符号零回流 + 历史读取
+#   编排不引用 pi get_entries——脚本自身全量扫描，与 CI 同语义无触发面缺口。
+# ============================================================================
+print_section "[历史读取读模型防回流]"
+if [ ! -f "scripts/check-history-read-model.mjs" ]; then
+    echo -e "${RED}[ERROR] 找不到 scripts/check-history-read-model.mjs（检查脚本被删除）${NC}"
+    exit 1
+fi
+if ! node scripts/check-history-read-model.mjs; then
+    echo -e "${RED}[ERROR] 历史读取读模型防回流检查未通过——按上方明细处置后重试${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+echo -e "${GREEN}[OK] 历史读取读模型防回流检查通过${NC}"
+
+# ============================================================================
+# vitest alias ↔ tsconfig paths 镜像对账（CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   staged 命中任一 vitest.config / tsconfig 时触发（实测 ~1.7s，触发面窄）：深路径
+#   alias 与静态解析 paths 的镜像缺失曾一次产生 138 条 unresolved-import 假阳性
+#   （PR #198）——漂移在改动配置的提交现场拦截。
+# ============================================================================
+ALIAS_TS_CONFIG_STAGED=$(git diff --cached --name-only -- '**/vitest.config.ts' '**/tsconfig*.json' 'tsconfig.json')
+if [ -n "$ALIAS_TS_CONFIG_STAGED" ]; then
+    print_section "[vitest alias ↔ tsconfig 镜像对账]"
+    if [ ! -f "scripts/check-alias-tsconfig-sync.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-alias-tsconfig-sync.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-alias-tsconfig-sync.mjs; then
+        echo -e "${RED}[ERROR] alias ↔ tsconfig paths 镜像对账未通过——按上方明细补镜像或登记豁免后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] vitest alias ↔ tsconfig 镜像对账通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 vitest/tsconfig 配置变更，跳过镜像对账${NC}"
 fi
 
 # ============================================================================
