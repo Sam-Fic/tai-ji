@@ -33,21 +33,43 @@ function isAnchor(anchor) {
     && (anchor.commit === undefined || typeof anchor.commit === 'string')
 }
 
-function isEntry(entry) {
+function isEntryLinks(entry) {
+  return Array.isArray(entry.faces) && entry.faces.every(isFace)
+    && Array.isArray(entry.chain) && entry.chain.every(isChainLink)
+    && (entry.anchors === undefined || (Array.isArray(entry.anchors) && entry.anchors.every(isAnchor)))
+}
+
+function isEntryHead(entry) {
   return isRecord(entry)
     && typeof entry.fromVersion === 'string' && VERSION.test(entry.fromVersion)
     && (entry.decision === 'compatible' || entry.decision === 'incompatible')
     && isStringArray(entry.reasons)
     && typeof entry.fastPath === 'boolean'
-    && Array.isArray(entry.faces) && entry.faces.every(isFace)
     && typeof entry.reportHash === 'string' && SHA256.test(entry.reportHash)
-    && Array.isArray(entry.chain) && entry.chain.every(isChainLink)
-    && (entry.anchors === undefined || (Array.isArray(entry.anchors) && entry.anchors.every(isAnchor)))
+}
+
+function isEntry(entry) {
+  return isEntryHead(entry) && isEntryLinks(entry)
 }
 
 function isPiAssets(value) {
   return isRecord(value) && Object.values(value).every((asset) =>
     isRecord(asset) && typeof asset.integrity === 'string' && typeof asset.tarball === 'string')
+}
+
+// compat 段本体（schemaVersion/canonicalVersion/generatedBy/fromRange/entries）。
+function isCompatCore(compat) {
+  return compat.schemaVersion === 1 && compat.canonicalVersion === 1
+    && typeof compat.generatedBy === 'string'
+    && typeof compat.fromRange === 'number' && Number.isInteger(compat.fromRange) && compat.fromRange >= 1
+    && Array.isArray(compat.entries) && compat.entries.every(isEntry)
+}
+
+// 可选字段（commit/piVersion/piAssets）：缺席合法，在场必须类型正确。
+function hasValidCompatOptionalFields(compat) {
+  return (compat.commit === undefined || typeof compat.commit === 'string')
+    && (compat.piVersion === undefined || typeof compat.piVersion === 'string')
+    && (compat.piAssets === undefined || isPiAssets(compat.piAssets))
 }
 
 /** 返回 { ok: true } 或 { ok: false, error }；error 与 Dispose 错误码同词表。 */
@@ -56,13 +78,7 @@ export function validateManifest(manifest) {
     return { ok: false, error: 'COMPAT_MANIFEST_MISSING' }
   }
   const compat = manifest.compat
-  if (compat.schemaVersion !== 1 || compat.canonicalVersion !== 1
-    || typeof compat.generatedBy !== 'string'
-    || typeof compat.fromRange !== 'number' || !Number.isInteger(compat.fromRange) || compat.fromRange < 1
-    || !Array.isArray(compat.entries) || !compat.entries.every(isEntry)
-    || (compat.commit !== undefined && typeof compat.commit !== 'string')
-    || (compat.piVersion !== undefined && typeof compat.piVersion !== 'string')
-    || (compat.piAssets !== undefined && !isPiAssets(compat.piAssets))) {
+  if (!isCompatCore(compat) || !hasValidCompatOptionalFields(compat)) {
     return { ok: false, error: 'COMPAT_MANIFEST_INVALID' }
   }
   return { ok: true }

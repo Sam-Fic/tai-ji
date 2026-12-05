@@ -121,52 +121,65 @@ async function buildManifest(options) {
   }
   const entries = []
   for (const from of fromTags) {
-    const fromIndex = allTags.indexOf(from)
-    const linkTags = allTags.slice(fromIndex, toIndex + 1)
-    for (const tag of linkTags) {
-      try {
-        resolveCommit(tag)
-      } catch {
-        throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tag-missing:${tag}`])
-      }
-      try {
-        await loadTree(tag)
-      } catch (error) {
-        if (error?.code === 'COMPAT_SCHEMA_UNLOADABLE') throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tree-missing:${tag}`])
-        throw error
-      }
-    }
-    const anchors = []
-    for (const tag of linkTags.slice(0, -1)) anchors.push(await readAnchor(releasesDir, tag))
-    const chain = []
-    for (let index = 0; index < linkTags.length - 1; index += 1) {
-      const linkFrom = linkTags[index]
-      const linkTo = linkTags[index + 1]
-      const report = await getReport(linkFrom, linkTo)
-      chain.push({
-        fromVersion: versionOf(linkFrom),
-        toVersion: versionOf(linkTo),
-        decision: report.decision,
-        reasons: report.reasons,
-        source: 'computed',
-        fastPath: report.fastPath,
-        reportHash: report.reportHash,
-      })
-    }
-    const direct = await judge(from, to, { checkDrift: false, scan: false })
-    const badLinks = chain.filter((link) => link.decision === 'incompatible')
-    entries.push({
-      fromVersion: versionOf(from),
-      decision: badLinks.length > 0 ? 'incompatible' : 'compatible',
-      reasons: badLinks.flatMap((link) => link.reasons),
-      fastPath: direct.fastPath,
-      faces: direct.faces,
-      chain,
-      anchors,
-      reportHash: reportHash({ from, to, chain }),
-    })
+    entries.push(await buildManifestEntry({ from, allTags, toIndex, to, getReport, releasesDir }))
   }
   return { path, entries, fromRange, to }
+}
+
+async function assertChainTagsResolvable(linkTags) {
+  for (const tag of linkTags) {
+    try {
+      resolveCommit(tag)
+    } catch {
+      throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tag-missing:${tag}`])
+    }
+    try {
+      await loadTree(tag)
+    } catch (error) {
+      if (error?.code === 'COMPAT_SCHEMA_UNLOADABLE') throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tree-missing:${tag}`])
+      throw error
+    }
+  }
+}
+
+async function buildChainLinks(linkTags, getReport) {
+  const chain = []
+  for (let index = 0; index < linkTags.length - 1; index += 1) {
+    const linkFrom = linkTags[index]
+    const linkTo = linkTags[index + 1]
+    const report = await getReport(linkFrom, linkTo)
+    chain.push({
+      fromVersion: versionOf(linkFrom),
+      toVersion: versionOf(linkTo),
+      decision: report.decision,
+      reasons: report.reasons,
+      source: 'computed',
+      fastPath: report.fastPath,
+      reportHash: report.reportHash,
+    })
+  }
+  return chain
+}
+
+async function buildManifestEntry({ from, allTags, toIndex, to, getReport, releasesDir }) {
+  const fromIndex = allTags.indexOf(from)
+  const linkTags = allTags.slice(fromIndex, toIndex + 1)
+  await assertChainTagsResolvable(linkTags)
+  const anchors = []
+  for (const tag of linkTags.slice(0, -1)) anchors.push(await readAnchor(releasesDir, tag))
+  const chain = await buildChainLinks(linkTags, getReport)
+  const direct = await judge(from, to, { checkDrift: false, scan: false })
+  const badLinks = chain.filter((link) => link.decision === 'incompatible')
+  return {
+    fromVersion: versionOf(from),
+    decision: badLinks.length > 0 ? 'incompatible' : 'compatible',
+    reasons: badLinks.flatMap((link) => link.reasons),
+    fastPath: direct.fastPath,
+    faces: direct.faces,
+    chain,
+    anchors,
+    reportHash: reportHash({ from, to, chain }),
+  }
 }
 
 async function manifest(options) {
@@ -247,98 +260,120 @@ async function verifyPiAnchorEntries(manifest, registry = 'https://registry.npmm
   }
 }
 
+// 命令表分发：每个子命令一个 handler，返回 { result, exitCode }（默认 exitCode 0；
+// selftest 是唯一约定 exit code 的命令）。未知命令与原 switch default 同义 = COMPAT_USAGE。
+const commands = {
+  judge: runJudgeCommand,
+  faces: runFacesCommand,
+  selftest: runSelftestCommand,
+  manifest: runManifestCommand,
+  'anchor-verify': runAnchorVerifyCommand,
+  explain: runExplainCommand,
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2))
-  let result
-  let exitCode = 0
-  switch (options.command) {
-    case 'judge': {
-      if (options.pr) {
-        if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-        if (options.from !== undefined || options.to !== undefined) {
-          if (options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
-          // 显式 from/to 的 PR 形态：结论已在 result 里，另补一行 faces-ok 作为
-          // 「面扫描通过」的固定标记（B-C15 的门禁断言读它）。
-          result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
-        } else {
-          const base = options.base
-          if (base === undefined) throw new CompatError('COMPAT_USAGE', 2)
-          await assertNoUnregisteredFaces('HEAD')
-          // base 只作对照输入：PR 场景（浅 clone / 远端 ref 名）下 base 树可能不可解析，
-          // 这不该让「to 侧无 schema 违规」这件事实变成 exit 3。可解析才跑对照判定。
-          let changed = []
-          try { changed = await changedSchemaPaths(base) } catch { changed = [] }
-          if (changed.length > 0) {
-            // PR 门禁必须保留 undecidable / no-schema 的红：吞掉它们等于把「判定器不能判」
-            // 降级成放行（U12 / P3：最终 PR 合并前必须拦截未定档）。base 侧不可解析才降级
-            // 为不输出对照结论，判定器自身的 exit 3 一律透传。
-            try {
-              result = await judge(base, 'HEAD')
-            } catch (error) {
-              if (error instanceof CompatError && error.code !== 'COMPAT_SCHEMA_UNLOADABLE') throw error
-              result = { status: 'faces-ok', changedSchemaFiles: changed.length, comparisonSkipped: error.code }
-            }
-          }
-          result ??= { status: 'faces-ok', changedSchemaFiles: changed.length }
-        }
-      } else {
-        if (options.args.length !== 0 || options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
-        result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
-        if (options.out !== undefined) {
-          await mkdir(dirname(resolve(options.out)), { recursive: true })
-          await writeFile(resolve(options.out), `${JSON.stringify(result)}\n`)
-        }
-      }
-      break
-    }
-    case 'faces': {
-      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      result = faceTable(await loadTree(requireOption(options, 'tree')))
-      break
-    }
-    case 'selftest': {
-      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      result = runSelftest(await loadTree(requireOption(options, 'contracts')))
-      if (result.mismatches > 0) {
-        exitCode = 1
-        result.status = 'selftest-failed'
-      }
-      break
-    }
-    case 'manifest':
-      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      result = await manifest(options)
-      break
-    case 'anchor-verify': {
-      if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
-      const from = requireOption(options, 'from')
-      const anchorCommit = requireOption(options, 'anchor-commit')
-      if (resolveCommit(from) !== anchorCommit) throw new CompatError('COMPAT_ANCHOR_MISMATCH', 1, [from])
-      if (options.manifest !== undefined || options['anchor-manifest-sha256'] !== undefined) {
-        await verifyAnchorFile(requireOption(options, 'manifest'), options['anchor-manifest-sha256'])
-        await verifyPiAnchor(requireOption(options, 'manifest'), options['pi-registry'] ?? 'https://registry.npmmirror.com')
-      }
-      result = { status: 'anchor-matched' }
-      break
-    }
-    case 'explain': {
-      if (options.args.length !== 1) throw new CompatError('COMPAT_USAGE', 2)
-      const explanations = {
-        compatible: '产出集包含于消费接受集。',
-        incompatible: '产出集未被消费接受集包含；reasons 给出具体反例。',
-        undecidable: 'schema 超出判定器能力；列出的关键词必须改写或扩展判定器。',
-        'no-schema': 'customType 未登记契约 schema；须补 schema 与 CONTRACTS 索引。',
-      }
-      if (!Object.hasOwn(explanations, options.args[0])) throw new CompatError('COMPAT_USAGE', 2)
-      result = { status: options.args[0], explanation: explanations[options.args[0]] }
-      break
-    }
-    default:
-      throw new CompatError('COMPAT_USAGE', 2)
-  }
+  const run = commands[options.command]
+  if (run === undefined) throw new CompatError('COMPAT_USAGE', 2)
+  const { result, exitCode = 0 } = await run(options)
   emit(result, options)
   if (options.pr && options.args.length === 0) console.log('faces-ok')
   return exitCode
+}
+
+async function runJudgeCommand(options) {
+  if (options.pr) return judgePrCommand(options)
+  return judgePlainCommand(options)
+}
+
+async function judgePlainCommand(options) {
+  if (options.args.length !== 0 || options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
+  const result = await judge(requireOption(options, 'from'), requireOption(options, 'to'))
+  if (options.out !== undefined) {
+    await mkdir(dirname(resolve(options.out)), { recursive: true })
+    await writeFile(resolve(options.out), `${JSON.stringify(result)}\n`)
+  }
+  return { result, exitCode: 0 }
+}
+
+async function judgePrCommand(options) {
+  if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+  if (options.from !== undefined || options.to !== undefined) {
+    if (options.base !== undefined) throw new CompatError('COMPAT_USAGE', 2)
+    // 显式 from/to 的 PR 形态：结论已在 result 里，另补一行 faces-ok 作为
+    // 「面扫描通过」的固定标记（B-C15 的门禁断言读它）。
+    return { result: await judge(requireOption(options, 'from'), requireOption(options, 'to')), exitCode: 0 }
+  }
+  return { result: await judgePrBaseCommand(options), exitCode: 0 }
+}
+
+async function judgePrBaseCommand(options) {
+  const base = options.base
+  if (base === undefined) throw new CompatError('COMPAT_USAGE', 2)
+  await assertNoUnregisteredFaces('HEAD')
+  // base 只作对照输入：PR 场景（浅 clone / 远端 ref 名）下 base 树可能不可解析，
+  // 这不该让「to 侧无 schema 违规」这件事实变成 exit 3。可解析才跑对照判定。
+  let changed = []
+  try { changed = await changedSchemaPaths(base) } catch { changed = [] }
+  let result
+  if (changed.length > 0) {
+    // PR 门禁必须保留 undecidable / no-schema 的红：吞掉它们等于把「判定器不能判」
+    // 降级成放行（U12 / P3：最终 PR 合并前必须拦截未定档）。base 侧不可解析才降级
+    // 为不输出对照结论，判定器自身的 exit 3 一律透传。
+    try {
+      result = await judge(base, 'HEAD')
+    } catch (error) {
+      if (error instanceof CompatError && error.code !== 'COMPAT_SCHEMA_UNLOADABLE') throw error
+      result = { status: 'faces-ok', changedSchemaFiles: changed.length, comparisonSkipped: error.code }
+    }
+  }
+  result ??= { status: 'faces-ok', changedSchemaFiles: changed.length }
+  return result
+}
+
+async function runFacesCommand(options) {
+  if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+  return { result: faceTable(await loadTree(requireOption(options, 'tree'))), exitCode: 0 }
+}
+
+async function runSelftestCommand(options) {
+  if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+  const result = runSelftest(await loadTree(requireOption(options, 'contracts')))
+  if (result.mismatches > 0) {
+    result.status = 'selftest-failed'
+    return { result, exitCode: 1 }
+  }
+  return { result, exitCode: 0 }
+}
+
+async function runManifestCommand(options) {
+  if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+  return { result: await manifest(options), exitCode: 0 }
+}
+
+async function runAnchorVerifyCommand(options) {
+  if (options.args.length !== 0) throw new CompatError('COMPAT_USAGE', 2)
+  const from = requireOption(options, 'from')
+  const anchorCommit = requireOption(options, 'anchor-commit')
+  if (resolveCommit(from) !== anchorCommit) throw new CompatError('COMPAT_ANCHOR_MISMATCH', 1, [from])
+  if (options.manifest !== undefined || options['anchor-manifest-sha256'] !== undefined) {
+    await verifyAnchorFile(requireOption(options, 'manifest'), options['anchor-manifest-sha256'])
+    await verifyPiAnchor(requireOption(options, 'manifest'), options['pi-registry'] ?? 'https://registry.npmmirror.com')
+  }
+  return { result: { status: 'anchor-matched' }, exitCode: 0 }
+}
+
+const explanations = {
+  compatible: '产出集包含于消费接受集。',
+  incompatible: '产出集未被消费接受集包含；reasons 给出具体反例。',
+  undecidable: 'schema 超出判定器能力；列出的关键词必须改写或扩展判定器。',
+  'no-schema': 'customType 未登记契约 schema；须补 schema 与 CONTRACTS 索引。',
+}
+
+async function runExplainCommand(options) {
+  if (options.args.length !== 1) throw new CompatError('COMPAT_USAGE', 2)
+  if (!Object.hasOwn(explanations, options.args[0])) throw new CompatError('COMPAT_USAGE', 2)
+  return { result: { status: options.args[0], explanation: explanations[options.args[0]] }, exitCode: 0 }
 }
 
 try {

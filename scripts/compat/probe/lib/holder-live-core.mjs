@@ -527,11 +527,23 @@ export function watchAckFifo(fifo) {
  */
 export function auditFrames(text) {
   const rows = text.split('\n').filter((l) => l.trim().startsWith('{'))
+  const parsed = parseTeeRows(rows)
+  const orderViolations = countOrderViolations(parsed)
+  const duplicateEnvelopes = countDuplicateEnvelopes(parsed.map((row) => JSON.stringify(row)))
+  return { rows: rows.length, orderViolations, duplicateEnvelopes, parsed: parsed.length }
+}
+
+// 半行（写入中）容忍：解析失败的行静默丢弃（tee append 单写者，半行只出现在尾部写入窗口）。
+function parseTeeRows(rows) {
   const parsed = []
   for (const line of rows) {
     try { parsed.push(JSON.parse(line)) } catch { /* 半行（写入中）*/ }
   }
-  const envelopes = parsed.map((row) => JSON.stringify(row))
+  return parsed
+}
+
+// message_start / message_end 配对审计：end 无对应 open = 乱序。
+function countOrderViolations(parsed) {
   let orderViolations = 0
   let openStart = null
   for (const row of parsed) {
@@ -541,13 +553,18 @@ export function auditFrames(text) {
       openStart = null
     }
   }
+  return orderViolations
+}
+
+// 重复消费审计：同一 envelope（规范化 JSON）第二次出现 = 重复投递。
+function countDuplicateEnvelopes(envelopes) {
   const firstSeen = new Map()
   let duplicateEnvelopes = 0
   for (const [index, envelope] of envelopes.entries()) {
     if (!firstSeen.has(envelope)) firstSeen.set(envelope, index)
     else duplicateEnvelopes += 1
   }
-  return { rows: rows.length, orderViolations, duplicateEnvelopes, parsed: parsed.length }
+  return duplicateEnvelopes
 }
 
 // ── B 段：探针自持组合根（upgrade-compatible） ──────────────────────

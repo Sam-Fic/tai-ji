@@ -85,39 +85,97 @@ export function isFerryExpected(value: unknown): value is FerryExpected {
     && /^[a-f0-9]{64}$/.test(value.piBinarySha256)
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((item) => typeof item === 'string')
+}
+
+function isSpawnRequest(value: Record<string, unknown>): value is SpawnRequest & Record<string, unknown> {
+  return typeof value.sessionId === 'string'
+    && typeof value.cmd === 'string'
+    && isStringArray(value.args)
+    && typeof value.cwd === 'string'
+    && isStringRecord(value.env)
+    && typeof value.sessionLogPath === 'string'
+    && (value.runtimeId === undefined || typeof value.runtimeId === 'string')
+}
+
+function helloFrame(value: Record<string, unknown>): ClientFrame | null {
+  const runtimeId = value.runtimeId
+  if (typeof runtimeId !== 'string') return null
+  return { type: 'hello', runtimeId }
+}
+
+function spawnFrame(value: Record<string, unknown>): ClientFrame | null {
+  if (!isSpawnRequest(value)) return null
+  return { type: 'spawn', sessionId: value.sessionId, cmd: value.cmd, args: value.args,
+    cwd: value.cwd, env: value.env, sessionLogPath: value.sessionLogPath, runtimeId: value.runtimeId }
+}
+
+function relabelFrame(value: Record<string, unknown>): ClientFrame | null {
+  const instanceId = value.instanceId
+  const sessionId = value.sessionId
+  if (typeof instanceId !== 'number' || typeof sessionId !== 'string') return null
+  return { type: 'relabel', instanceId, sessionId }
+}
+
+// resume / kill（同形：仅 instanceId）；ack / checkpoint（instanceId + offset）按帧类型
+// 参数化生成同构 guard，帧 type 字段取表键（与原 if 分支的 t === 键值逐一对应）。
+function instanceIdFrame(type: 'resume' | 'kill') {
+  return (value: Record<string, unknown>): ClientFrame | null => {
+    const instanceId = value.instanceId
+    if (typeof instanceId !== 'number') return null
+    return { type, instanceId }
+  }
+}
+
+function offsetFrame(type: 'ack' | 'checkpoint') {
+  return (value: Record<string, unknown>): ClientFrame | null => {
+    const instanceId = value.instanceId
+    const offset = value.offset
+    if (typeof instanceId !== 'number' || typeof offset !== 'number') return null
+    return { type, instanceId, offset }
+  }
+}
+
+function stdinFrame(value: Record<string, unknown>): ClientFrame | null {
+  const instanceId = value.instanceId
+  if (typeof instanceId !== 'number') return null
+  if (value.data !== undefined && typeof value.data !== 'string') return null
+  if (value.end !== undefined && typeof value.end !== 'boolean') return null
+  return { type: 'stdin', instanceId, data: value.data as string | undefined, end: value.end as boolean | undefined }
+}
+
+function attachFrame(value: Record<string, unknown>): ClientFrame | null {
+  const appVersion = value.appVersion
+  const piBinarySha256 = value.piBinarySha256
+  if (typeof appVersion !== 'string' || typeof piBinarySha256 !== 'string') return null
+  if (value.mainPid !== undefined && typeof value.mainPid !== 'number') return null
+  return { type: 'attach', appVersion, piBinarySha256, mainPid: value.mainPid as number | undefined }
+}
+
+// 表驱动分发：键即帧 type，guard 负责该类型的字段校验与构造（Map 防原型键越权）。
+const clientFrameGuards = new Map<string, (value: Record<string, unknown>) => ClientFrame | null>([
+  ['hello', helloFrame],
+  ['spawn', spawnFrame],
+  ['resume', instanceIdFrame('resume')],
+  ['kill', instanceIdFrame('kill')],
+  ['relabel', relabelFrame],
+  ['ack', offsetFrame('ack')],
+  ['checkpoint', offsetFrame('checkpoint')],
+  ['stdin', stdinFrame],
+  ['attach', attachFrame],
+])
+
 export function parseClientFrame(line: string): ClientFrame | null {
   let value: unknown
   try { value = JSON.parse(line) } catch { return null }
   if (!isRecord(value) || typeof value.type !== 'string') return null
-  const t = value.type
-  if (t === 'hello' && typeof value.runtimeId === 'string') return { type: t, runtimeId: value.runtimeId }
-  if (t === 'spawn' && typeof value.sessionId === 'string' && typeof value.cmd === 'string'
-    && Array.isArray(value.args) && value.args.every(a => typeof a === 'string')
-    && typeof value.cwd === 'string' && isRecord(value.env)
-    && Object.values(value.env).every(v => typeof v === 'string')
-    && typeof value.sessionLogPath === 'string'
-    && (value.runtimeId === undefined || typeof value.runtimeId === 'string')) {
-    return { type: t, sessionId: value.sessionId, cmd: value.cmd, args: value.args,
-      cwd: value.cwd, env: value.env as Record<string, string>, sessionLogPath: value.sessionLogPath,
-      runtimeId: value.runtimeId as string | undefined }
-  }
-  if ((t === 'resume' || t === 'kill') && typeof value.instanceId === 'number') return { type: t, instanceId: value.instanceId }
-  if (t === 'relabel' && typeof value.instanceId === 'number' && typeof value.sessionId === 'string') {
-    return { type: t, instanceId: value.instanceId, sessionId: value.sessionId }
-  }
-  if ((t === 'ack' || t === 'checkpoint') && typeof value.instanceId === 'number' && typeof value.offset === 'number') {
-    return { type: t, instanceId: value.instanceId, offset: value.offset }
-  }
-  if (t === 'stdin' && typeof value.instanceId === 'number'
-    && (value.data === undefined || typeof value.data === 'string')
-    && (value.end === undefined || typeof value.end === 'boolean')) {
-    return { type: t, instanceId: value.instanceId, data: value.data as string | undefined, end: value.end as boolean | undefined }
-  }
-  if (t === 'attach' && typeof value.appVersion === 'string' && typeof value.piBinarySha256 === 'string'
-    && (value.mainPid === undefined || typeof value.mainPid === 'number')) {
-    return { type: t, appVersion: value.appVersion, piBinarySha256: value.piBinarySha256, mainPid: value.mainPid as number | undefined }
-  }
-  return null
+  const guard = clientFrameGuards.get(value.type)
+  return guard === undefined ? null : guard(value)
 }
 
 export function parseEnterFerry(line: string): EnterFerry | null {

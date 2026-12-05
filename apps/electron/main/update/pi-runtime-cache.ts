@@ -110,18 +110,29 @@ export async function fetchPiRegistryMetadata(
     signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
   })
   if (!response.ok) throw new Error(`registry-metadata-failed:${response.status}`)
+  const body: unknown = JSON.parse(Buffer.concat(await readBodyWithLimit(response)).toString('utf8'))
+  return parseRegistryVersion(body, version)
+}
+
+// 响应体限长读取（MAX_METADATA_KIB 上限防御膨胀响应），分块聚合。结构化 reader 类型
+// 同时兼容 global/undici 两套 Response。
+async function readBodyWithLimit(response: { body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }> } } | null }): Promise<Buffer[]> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('registry-metadata-empty')
   const chunks: Buffer[] = []
   let size = 0
   while (true) {
     const { done, value } = await reader.read()
-    if (done) break
+    if (done || value === undefined) break
     size += value.byteLength
     if (size > MAX_METADATA_KIB * BYTES_PER_KIB * BYTES_PER_KIB) throw new Error('registry-metadata-too-large')
     chunks.push(Buffer.from(value))
   }
-  const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  return chunks
+}
+
+// registry 元数据形状链：body → versions → entry[version] → dist，逐层 fail-visible。
+function parseRegistryVersion(body: unknown, version: string): RegistryVersion {
   if (body === null || typeof body !== 'object') throw new Error('registry-metadata-invalid')
   const versions = (body as { versions?: unknown }).versions
   if (versions === null || typeof versions !== 'object') throw new Error('registry-version-missing')
@@ -129,7 +140,11 @@ export async function fetchPiRegistryMetadata(
   if (entry === null || typeof entry !== 'object') throw new Error('registry-version-missing')
   const dist = (entry as { dist?: unknown }).dist
   if (dist === null || typeof dist !== 'object') throw new Error('registry-dist-missing')
-  const { integrity, tarball } = dist as { integrity?: unknown; tarball?: unknown }
+  return validateRegistryDist(dist as { integrity?: unknown; tarball?: unknown })
+}
+
+function validateRegistryDist(dist: { integrity?: unknown; tarball?: unknown }): RegistryVersion {
+  const { integrity, tarball } = dist
   if (typeof integrity !== 'string' || !integrity.startsWith('sha512-') || !sri(integrity)) throw new Error('registry-integrity-invalid')
   if (typeof tarball !== 'string' || !/^https?:\/\//.test(tarball)) throw new Error('registry-tarball-invalid')
   return { integrity, tarball }
@@ -172,17 +187,8 @@ export function resolvePiHostTarget(): { platform: PiPlatform; arch: PiArch } {
 }
 
 export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<InstalledPi> {
-  const version = options.version ?? PI_VERSION
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
-  const host = resolvePiHostTarget()
-  const platform = options.platform ?? host.platform
-  const arch = options.arch ?? host.arch
-  if (!['arm64', 'x64'].includes(arch)) throw new Error('pi-arch-unsupported')
-  const pkg = piPackageName(platform, arch)
-  const target = getPiRuntimeCacheDir(options.dataDir, version)
-  const bases = { ...REGISTRY_BASES, ...options.registryBases }
+  const { version, platform, arch, pkg, target } = resolvePiTarget(options)
   if (hasInstalledPi(options.dataDir, version)) {
-    const target = getPiRuntimeCacheDir(options.dataDir, version)
     return { path: target, executable: join(target, executableName(options)), version, downloaded: false }
   }
   const order = options.order ?? await resolveRegistryOrder(platform, arch)
@@ -190,10 +196,33 @@ export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<Ins
   if (!source) throw new Error('pi-registry-order-empty')
   const proxyUrl = options.proxyUrl ?? resolveProxyUrl(readProxyConfig())
   const fetchImpl = options.fetchImpl ?? fetch
-  const metadata = await fetchPiRegistryMetadata(source, pkg, version, fetchImpl, proxyUrl, bases[source])
+  const metadata = await fetchPiRegistryMetadata(source, pkg, version, fetchImpl, proxyUrl, { ...REGISTRY_BASES, ...options.registryBases }[source])
   if (existsSync(target) && isPiCacheValid(target, metadata.integrity)) {
     return { path: target, executable: join(target, executableName(options)), version, downloaded: false }
   }
+  return installPiRuntime({ options, version, target, metadata, fetchImpl, proxyUrl })
+}
+
+/** 版本 / 平台 / 包名 / 缓存目标解析（含版本与 arch 值域 fail-fast）。 */
+function resolvePiTarget(options: PiCacheOptions): { version: string; platform: PiPlatform; arch: PiArch; pkg: string; target: string } {
+  const version = options.version ?? PI_VERSION
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('pi-version-invalid')
+  const host = resolvePiHostTarget()
+  const platform = options.platform ?? host.platform
+  const arch = options.arch ?? host.arch
+  if (!['arm64', 'x64'].includes(arch)) throw new Error('pi-arch-unsupported')
+  return { version, platform, arch, pkg: piPackageName(platform, arch), target: getPiRuntimeCacheDir(options.dataDir, version) }
+}
+
+/** SRI → tmp staging → 解压校验 → 原子 rename；finally 清 staging，成功后 prune 旧版本。 */
+async function installPiRuntime({ options, version, target, metadata, fetchImpl, proxyUrl }: {
+  options: PiCacheOptions
+  version: string
+  target: string
+  metadata: RegistryVersion
+  fetchImpl: typeof fetch
+  proxyUrl: string | undefined
+}): Promise<InstalledPi> {
   mkdirSync(dirname(target), { recursive: true })
   const staging = mkdtempSync(join(dirname(target), '.pi-download-'))
   try {

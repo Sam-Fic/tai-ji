@@ -59,35 +59,53 @@ for (const tree of ['extensions', 'packages', 'apps']) {
   for (const file of await walk(join(root, tree))) {
     if (file.startsWith(contractDir)) continue
     const source = ts.createSourceFile(file, await readFile(file, 'utf8'), ts.ScriptTarget.Latest, true)
-    const constants = new Map()
-    function collect(node) {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)) constants.set(node.name.text, node.initializer.text)
-      ts.forEachChild(node, collect)
-    }
-    collect(source)
-    function visit(node) {
-      if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'customType' && ts.isStringLiteralLike(node.initializer)) {
-        const id = node.initializer.text
-        productionIds.add(id)
-        if (!ids.has(id)) unsynced.push('production-unindexed:' + id)
-      }
-      if (ts.isCallExpression(node) && node.expression.getText(source) === 'appendEntry' && node.arguments[0]) {
-        const arg = node.arguments[0]
-        const id = ts.isStringLiteralLike(arg) ? arg.text : ts.isIdentifier(arg) ? constants.get(arg.text) : undefined
-        if (id) {
-          productionIds.add(id)
-          if (!ids.has(id)) unsynced.push(id)
-        }
-      }
-      if (ts.isCallExpression(node) && ['getLogger', 'createLogger'].includes(node.expression.getText(source)) && ts.isStringLiteralLike(node.arguments[0])) {
-        const id = node.arguments[0].text + ':log'
-        productionIds.add(id)
-        if (!ids.has(id)) unsynced.push(id)
-      }
-      ts.forEachChild(node, visit)
-    }
-    visit(source)
+    const constants = collectStringConstants(source)
+    visit(source, source, constants)
   }
+}
+
+// 字符串字面量常量表（customType 标识符引用处的解析源）：`const X = 'id'` → appendEntry(X)。
+function collectStringConstants(source) {
+  const constants = new Map()
+  function collect(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)) constants.set(node.name.text, node.initializer.text)
+    ts.forEachChild(node, collect)
+  }
+  collect(source)
+  return constants
+}
+
+// 属性赋值形态：`{ customType: 'literal' }`。
+function visitCustomTypeAssignment(node, source) {
+  if (!(ts.isPropertyAssignment(node) && node.name.getText(source) === 'customType' && ts.isStringLiteralLike(node.initializer))) return
+  const id = node.initializer.text
+  productionIds.add(id)
+  if (!ids.has(id)) unsynced.push('production-unindexed:' + id)
+}
+
+// 调用形态：appendEntry('literal' | IDENT)（IDENT 经常量表解析）。
+function visitAppendEntryCall(node, source, constants) {
+  if (!(ts.isCallExpression(node) && node.expression.getText(source) === 'appendEntry' && node.arguments[0])) return
+  const arg = node.arguments[0]
+  const id = ts.isStringLiteralLike(arg) ? arg.text : ts.isIdentifier(arg) ? constants.get(arg.text) : undefined
+  if (!id) return
+  productionIds.add(id)
+  if (!ids.has(id)) unsynced.push(id)
+}
+
+// 调用形态：getLogger('x') / createLogger('x') → 'x:log'。
+function visitLoggerCall(node, source) {
+  if (!(ts.isCallExpression(node) && ['getLogger', 'createLogger'].includes(node.expression.getText(source)) && ts.isStringLiteralLike(node.arguments[0]))) return
+  const id = node.arguments[0].text + ':log'
+  productionIds.add(id)
+  if (!ids.has(id)) unsynced.push(id)
+}
+
+function visit(node, source, constants) {
+  visitCustomTypeAssignment(node, source)
+  visitAppendEntryCall(node, source, constants)
+  visitLoggerCall(node, source)
+  ts.forEachChild(node, (child) => visit(child, source, constants))
 }
 for (const id of ids) if (!productionIds.has(id)) unsynced.push('production-missing:' + id)
 console.log('faces=' + ids.size)

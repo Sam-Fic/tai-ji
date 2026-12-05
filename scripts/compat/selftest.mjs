@@ -12,56 +12,101 @@ function literals(schema) {
   return null
 }
 
+const NEW_VALUE = '__selftest_new__'
+
+function mutateEnumAdd(target) {
+  const values = literals(target)
+  if (values === null) return
+  const value = values.some((entry) => entry === NEW_VALUE) ? '__selftest_other__' : NEW_VALUE
+  if (Array.isArray(target.anyOf)) target.anyOf.push({ type: typeof value === 'string' ? 'string' : 'number', const: value })
+  else if (Array.isArray(target.enum)) target.enum.push(value)
+  else target.anyOf = [{ ...target }, { type: 'string', const: value }]
+  delete target.const
+}
+
+function mutateEnumRemove(target) {
+  const values = literals(target)
+  if (values === null || values.length <= 1) return
+  if (Array.isArray(target.anyOf)) target.anyOf.pop()
+  else if (Array.isArray(target.enum)) target.enum.pop()
+  else delete target.const
+}
+
+function mutateConst(target) {
+  const values = literals(target)
+  if (values === null) return
+  const value = values[0]
+  target.const = typeof value === 'string' ? `${value}-changed` : typeof value === 'number' ? value + 1 : !value
+  delete target.enum
+  delete target.anyOf
+}
+
+const typeCycle = ['string', 'number', 'integer', 'boolean', 'null']
+
+function mutateType(target) {
+  if (Object.hasOwn(target, 'const') || Object.hasOwn(target, 'anyOf') || Object.hasOwn(target, 'enum')) return
+  const current = target.type ?? 'unknown'
+  target.type = typeCycle[(typeCycle.indexOf(current) + 1) % typeCycle.length] ?? 'string'
+  if (target.type === 'unknown') delete target.type
+}
+
+function mutateRequiredAdd(next, key) {
+  if (!(next.required ?? []).includes(key)) next.required = [...(next.required ?? []), key]
+}
+
+function mutateRequiredRemove(next, key) {
+  next.required = (next.required ?? []).filter((field) => field !== key)
+}
+
+function mutateOptionalAdd(next, key) {
+  next.properties[key] = { type: 'string' }
+}
+
+function mutateOptionalRemove(next, key) {
+  delete next.properties[key]
+  next.required = (next.required ?? []).filter((field) => field !== key)
+}
+
+function mutateAdditionalProperties(next) {
+  next.additionalProperties = !(next.additionalProperties === false)
+}
+
+// 字段级变异（作用在 properties[key] 上）与 schema 级变异（作用在整份 schema 上）分表。
+// 键 = 原 operations 数组的字面量；enum-add/union-add、enum-remove/union-remove 同实现。
+const propertyMutations = {
+  'enum-add': mutateEnumAdd,
+  'union-add': mutateEnumAdd,
+  'enum-remove': mutateEnumRemove,
+  'union-remove': mutateEnumRemove,
+  const: mutateConst,
+  type: mutateType,
+}
+const schemaMutations = {
+  'required-add': mutateRequiredAdd,
+  'required-remove': mutateRequiredRemove,
+  'optional-add': mutateOptionalAdd,
+  'optional-remove': mutateOptionalRemove,
+  additionalProperties: mutateAdditionalProperties,
+}
+const mutationOrder = ['enum-add', 'enum-remove', 'const', 'type', 'required-add', 'required-remove', 'optional-add', 'optional-remove', 'additionalProperties', 'union-add', 'union-remove']
+
+function applyMutation(next, target, key, operation) {
+  const mutateProperty = propertyMutations[operation]
+  if (mutateProperty !== undefined) {
+    mutateProperty(target)
+    return
+  }
+  schemaMutations[operation](next, key)
+}
+
 function mutate(schema) {
   const variants = []
   const add = (value) => variants.push(clone(value))
   if (!schema || typeof schema !== 'object') return variants
   for (const key of Object.keys(schema.properties ?? {})) {
-    for (const operation of ['enum-add', 'enum-remove', 'const', 'type', 'required-add', 'required-remove', 'optional-add', 'optional-remove', 'additionalProperties', 'union-add', 'union-remove']) {
+    for (const operation of mutationOrder) {
       const next = clone(schema)
-      const target = next.properties[key]
-      if (operation === 'enum-add' || operation === 'union-add') {
-        const values = literals(target)
-        if (values !== null) {
-          const value = values.some((entry) => entry === '__selftest_new__') ? '__selftest_other__' : '__selftest_new__'
-          if (Array.isArray(target.anyOf)) target.anyOf.push({ type: typeof value === 'string' ? 'string' : 'number', const: value })
-          else if (Array.isArray(target.enum)) target.enum.push(value)
-          else target.anyOf = [{ ...target }, { type: 'string', const: value }]
-          delete target.const
-        }
-      } else if (operation === 'enum-remove' || operation === 'union-remove') {
-        const values = literals(target)
-        if (values !== null && values.length > 1) {
-          if (Array.isArray(target.anyOf)) target.anyOf.pop()
-          else if (Array.isArray(target.enum)) target.enum.pop()
-          else delete target.const
-        }
-      } else if (operation === 'const') {
-        if (literals(target) !== null) {
-          const value = literals(target)[0]
-          target.const = typeof value === 'string' ? `${value}-changed` : typeof value === 'number' ? value + 1 : !value
-          delete target.enum
-          delete target.anyOf
-        }
-      } else if (operation === 'type') {
-        if (!Object.hasOwn(target, 'const') && !Object.hasOwn(target, 'anyOf') && !Object.hasOwn(target, 'enum')) {
-          const types = ['string', 'number', 'integer', 'boolean', 'null']
-          const current = target.type ?? 'unknown'
-          target.type = types[(types.indexOf(current) + 1) % types.length] ?? 'string'
-          if (target.type === 'unknown') delete target.type
-        }
-      } else if (operation === 'required-add') {
-        if (!(next.required ?? []).includes(key)) next.required = [...(next.required ?? []), key]
-      } else if (operation === 'required-remove') {
-        next.required = (next.required ?? []).filter((field) => field !== key)
-      } else if (operation === 'optional-add') {
-        next.properties[key] = { type: 'string' }
-      } else if (operation === 'optional-remove') {
-        delete next.properties[key]
-        next.required = (next.required ?? []).filter((field) => field !== key)
-      } else if (operation === 'additionalProperties') {
-        next.additionalProperties = !(next.additionalProperties === false)
-      }
+      applyMutation(next, next.properties[key], key, operation)
       add(next)
     }
   }
@@ -102,59 +147,82 @@ function truth(producer, consumer, values) {
   }
 }
 
+function combineSchemas(left, right) {
+  const combined = clone(left)
+  for (const [key, value] of Object.entries(right.properties ?? {})) {
+    combined.properties[key] = clone(value)
+    if (right.required?.includes(key) && !combined.required?.includes(key)) combined.required = [...(combined.required ?? []), key]
+    if (!right.required?.includes(key)) combined.required = (combined.required ?? []).filter((field) => field !== key)
+  }
+  combined.additionalProperties = right.additionalProperties
+  return combined
+}
+
+const VARIANT_LIMIT = 2500
+
+function expandVariants(face) {
+  const single = [face.schema, ...mutate(face.schema)]
+  const unique = [...new Map(single.map((schema) => [canonicalJson(schema), schema])).values()]
+  const pool = [...new Map([...unique, ...unique.flatMap((schema) => mutate(schema))].map((schema) => [canonicalJson(schema), schema])).values()]
+  const variants = [...pool]
+  for (const left of pool) {
+    for (const right of pool) {
+      if (variants.length >= VARIANT_LIMIT) break
+      variants.push(combineSchemas(left, right))
+    }
+    if (variants.length >= VARIANT_LIMIT) break
+  }
+  return variants
+}
+
+const EXAMPLE_BUDGET = 20
+
+// 单个变异 schema 的判定；返回 true = example 预算耗尽，调用方须立即停止。
+// state = { pairs, mismatches, counterexamplesVerified, examples }，原地累加。
+function judgeVariant(face, producer, schema, state) {
+  const consumerFace = { ...face, schema }
+  const values = valuesForPair(producer, schema)
+  const expected = truth(producer, schema, values)
+  let actual
+  try {
+    actual = subsume(face, consumerFace, face.stripUnknown)
+  } catch (error) {
+    state.mismatches += 1
+    state.examples.push({ id: face.id, schema, error: error.message })
+    return state.examples.length >= EXAMPLE_BUDGET
+  }
+  state.pairs += 1
+  const decision = actual.reasons.length === 0 ? 'compatible' : 'incompatible'
+  if ((decision === 'compatible') !== expected.compatible) {
+    state.mismatches += 1
+    state.examples.push({ id: face.id, expected: expected.compatible ? 'compatible' : 'incompatible', actual: decision, reasons: actual.reasons })
+  } else if (decision === 'incompatible') {
+    verifyCounterexamples(face, producer, schema, actual, state)
+  }
+  return state.examples.length >= EXAMPLE_BUDGET
+}
+
+function verifyCounterexamples(face, producer, schema, actual, state) {
+  const verified = actual.counterexamples.filter(({ value }) => Value.Check(producer, value) && !Value.Check(schema, value))
+  state.counterexamplesVerified += verified.length
+  if (verified.length === 0) {
+    state.mismatches += 1
+    state.examples.push({ id: face.id, error: 'counterexample-not-verified', reasons: actual.reasons })
+  }
+}
+
+function selftestResult(state) {
+  const { pairs, mismatches, counterexamplesVerified, examples } = state
+  return examples.length > 0 ? { pairs, mismatches, counterexamplesVerified, examples } : { pairs, mismatches, counterexamplesVerified }
+}
+
 export function runSelftest(tree) {
-  let pairs = 0
-  let mismatches = 0
-  let counterexamplesVerified = 0
-  const examples = []
+  const state = { pairs: 0, mismatches: 0, counterexamplesVerified: 0, examples: [] }
   for (const face of tree.faces) {
     const producer = face.producerSchema
-    const single = [face.schema, ...mutate(face.schema)]
-    const unique = [...new Map(single.map((schema) => [canonicalJson(schema), schema])).values()]
-    const pool = [...new Map([...unique, ...unique.flatMap((schema) => mutate(schema))].map((schema) => [canonicalJson(schema), schema])).values()]
-    const variants = [...pool]
-    for (const left of pool) {
-      for (const right of pool) {
-        if (variants.length >= 2500) break
-        const combined = clone(left)
-        for (const [key, value] of Object.entries(right.properties ?? {})) {
-          combined.properties[key] = clone(value)
-          if (right.required?.includes(key) && !combined.required?.includes(key)) combined.required = [...(combined.required ?? []), key]
-          if (!right.required?.includes(key)) combined.required = (combined.required ?? []).filter((field) => field !== key)
-        }
-        combined.additionalProperties = right.additionalProperties
-        variants.push(combined)
-      }
-      if (variants.length >= 2500) break
-    }
-    for (const schema of variants) {
-      const consumerFace = { ...face, schema }
-      const values = valuesForPair(producer, schema)
-      const expected = truth(producer, schema, values)
-      let actual
-      try {
-        actual = subsume(face, consumerFace, face.stripUnknown)
-      } catch (error) {
-        mismatches += 1
-        examples.push({ id: face.id, schema, error: error.message })
-        if (examples.length >= 20) return { pairs, mismatches, counterexamplesVerified, examples }
-        continue
-      }
-      pairs += 1
-      const decision = actual.reasons.length === 0 ? 'compatible' : 'incompatible'
-      if ((decision === 'compatible') !== expected.compatible) {
-        mismatches += 1
-        examples.push({ id: face.id, expected: expected.compatible ? 'compatible' : 'incompatible', actual: decision, reasons: actual.reasons })
-      } else if (decision === 'incompatible') {
-        const verified = actual.counterexamples.filter(({ value }) => Value.Check(producer, value) && !Value.Check(schema, value))
-        counterexamplesVerified += verified.length
-        if (verified.length === 0) {
-          mismatches += 1
-          examples.push({ id: face.id, error: 'counterexample-not-verified', reasons: actual.reasons })
-        }
-      }
-      if (examples.length >= 20) return { pairs, mismatches, counterexamplesVerified, examples }
+    for (const schema of expandVariants(face)) {
+      if (judgeVariant(face, producer, schema, state)) return selftestResult(state)
     }
   }
-  return { pairs, mismatches, counterexamplesVerified, ...(examples.length > 0 ? { examples } : {}) }
+  return selftestResult(state)
 }

@@ -96,81 +96,14 @@ export class HolderController {
 
   handle(connection: RuntimeConnection, frame: ClientFrame): void {
     switch (frame.type) {
-      case 'hello':
-        connection.runtimeId = frame.runtimeId
-        this.runtimeConnections.add(connection)
-        connection.send({ type: 'hello-ok', holderPid: this.options.holderPid, state: this.state, instances: this.snapshots() })
-        return
-      case 'spawn': {
-        if (this.state === 'shutting-down') { this.error(connection, 'HOLDER_SHUTTING_DOWN'); return }
-        const instanceId = this.nextInstanceId++
-        const instance = new HolderInstance({ instanceId, request: frame, maxBufferedBytes: this.options.maxBufferedBytes,
-          tree: this.options.tree, ownPid: this.options.holderPid,
-          onExit: exited => this.onPiExit(exited),
-          onOutput: output => this.pump(output),
-          onPause: paused => this.broadcastExceptLifeline({ type: 'paused', instanceId: paused.instanceId, bufferedBytes: paused.head - paused.checkpointOffset }),
-          onResume: resumed => this.broadcastExceptLifeline({ type: 'resumed', instanceId: resumed.instanceId }),
-          onStderr: (output, text) => {
-            process.stderr.write(text)
-            output.attachedTo?.send({ type: 'stderr', instanceId: output.instanceId, text, truncated: false })
-          },
-        })
-        this.instances.set(instanceId, instance)
-        // spawn 的发起方即为该实例的自然消费者：派生后立即附着，否则它的第一帧 stdin /
-        // ack / checkpoint 会被判 HOLDER_INSTANCE_BUSY（协议层要求消费前先 attach，而运行时
-        // 侧的 spawnViaHolder 不会补发 resume——见 packages/runtime/src/infra/pi/holder-process.ts）。
-        this.runtimeConnections.add(connection)
-        instance.resume(connection)
-        this.persist()
-        connection.send({ type: 'spawned', instanceId, sessionId: instance.sessionId, pid: instance.pid })
-        return
-      }
-      case 'relabel': {
-        const instance = this.instances.get(frame.instanceId)
-        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-        instance.relabel(frame.sessionId)
-        this.persist()
-        return
-      }
-      case 'resume': {
-        const instance = this.instances.get(frame.instanceId)
-        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-        if (instance.attachedTo) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
-        this.runtimeConnections.add(connection)
-        instance.resume(connection)
-        this.persist()
-        this.pump(instance)
-        return
-      }
-      case 'ack': {
-        const instance = this.instances.get(frame.instanceId)
-        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-        if (instance.attachedTo !== connection) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
-        instance.acknowledge(frame.offset)
-        return
-      }
-      case 'checkpoint': {
-        const instance = this.instances.get(frame.instanceId)
-        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-        if (instance.attachedTo !== connection) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
-        instance.checkpoint(frame.offset)
-        this.persist()
-        return
-      }
-      case 'stdin': {
-        const instance = this.instances.get(frame.instanceId)
-        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-        if (instance.attachedTo !== connection) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
-        if (frame.end) instance.endStdin()
-        else if (frame.data !== undefined) instance.writeStdin(frame.data)
-        return
-      }
-      case 'kill': {
-        const instance = this.instances.get(frame.instanceId)
-        if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
-        instance.kill()
-        return
-      }
+      case 'hello': return this.handleHello(connection, frame)
+      case 'spawn': return this.handleSpawn(connection, frame)
+      case 'relabel': return this.handleRelabel(connection, frame)
+      case 'resume': return this.handleResume(connection, frame)
+      case 'ack': return this.handleAck(connection, frame)
+      case 'checkpoint': return this.handleCheckpoint(connection, frame)
+      case 'stdin': return this.handleStdin(connection, frame)
+      case 'kill': return this.handleKill(connection, frame)
       case 'attach': {
         const reason = this.attachRejection(frame)
         if (reason) {
@@ -194,6 +127,82 @@ export class HolderController {
         return
       }
     }
+  }
+
+  private handleHello(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'hello' }>): void {
+    connection.runtimeId = frame.runtimeId
+    this.runtimeConnections.add(connection)
+    connection.send({ type: 'hello-ok', holderPid: this.options.holderPid, state: this.state, instances: this.snapshots() })
+  }
+
+  private handleSpawn(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'spawn' }>): void {
+    if (this.state === 'shutting-down') { this.error(connection, 'HOLDER_SHUTTING_DOWN'); return }
+    const instanceId = this.nextInstanceId++
+    const instance = new HolderInstance({ instanceId, request: frame, maxBufferedBytes: this.options.maxBufferedBytes,
+      tree: this.options.tree, ownPid: this.options.holderPid,
+      onExit: exited => this.onPiExit(exited),
+      onOutput: output => this.pump(output),
+      onPause: paused => this.broadcastExceptLifeline({ type: 'paused', instanceId: paused.instanceId, bufferedBytes: paused.head - paused.checkpointOffset }),
+      onResume: resumed => this.broadcastExceptLifeline({ type: 'resumed', instanceId: resumed.instanceId }),
+      onStderr: (output, text) => {
+        process.stderr.write(text)
+        output.attachedTo?.send({ type: 'stderr', instanceId: output.instanceId, text, truncated: false })
+      },
+    })
+    this.instances.set(instanceId, instance)
+    // spawn 的发起方即为该实例的自然消费者：派生后立即附着，否则它的第一帧 stdin /
+    // ack / checkpoint 会被判 HOLDER_INSTANCE_BUSY（协议层要求消费前先 attach，而运行时
+    // 侧的 spawnViaHolder 不会补发 resume——见 packages/runtime/src/infra/pi/holder-process.ts）。
+    this.runtimeConnections.add(connection)
+    instance.resume(connection)
+    this.persist()
+    connection.send({ type: 'spawned', instanceId, sessionId: instance.sessionId, pid: instance.pid })
+  }
+
+  private handleRelabel(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'relabel' }>): void {
+    const instance = this.instances.get(frame.instanceId)
+    if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+    instance.relabel(frame.sessionId)
+    this.persist()
+  }
+
+  private handleResume(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'resume' }>): void {
+    const instance = this.instances.get(frame.instanceId)
+    if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+    if (instance.attachedTo) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
+    this.runtimeConnections.add(connection)
+    instance.resume(connection)
+    this.persist()
+    this.pump(instance)
+  }
+
+  private handleAck(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'ack' }>): void {
+    const instance = this.instances.get(frame.instanceId)
+    if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+    if (instance.attachedTo !== connection) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
+    instance.acknowledge(frame.offset)
+  }
+
+  private handleCheckpoint(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'checkpoint' }>): void {
+    const instance = this.instances.get(frame.instanceId)
+    if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+    if (instance.attachedTo !== connection) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
+    instance.checkpoint(frame.offset)
+    this.persist()
+  }
+
+  private handleStdin(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'stdin' }>): void {
+    const instance = this.instances.get(frame.instanceId)
+    if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+    if (instance.attachedTo !== connection) { this.error(connection, 'HOLDER_INSTANCE_BUSY', frame.instanceId); return }
+    if (frame.end) instance.endStdin()
+    else if (frame.data !== undefined) instance.writeStdin(frame.data)
+  }
+
+  private handleKill(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'kill' }>): void {
+    const instance = this.instances.get(frame.instanceId)
+    if (!instance) { this.error(connection, 'HOLDER_INSTANCE_NOT_FOUND', frame.instanceId); return }
+    instance.kill()
   }
 
   private attachRejection(frame: Extract<ClientFrame, { type: 'attach' }>): FerryRejectionReason | undefined {

@@ -70,16 +70,22 @@ function isAnchor(value: unknown): value is CompatAnchor {
     && (value.commit === undefined || typeof value.commit === 'string')
 }
 
-function isEntry(value: unknown): value is CompatEntry {
-  return isRecord(value)
-    && typeof value.fromVersion === 'string' && VERSION.test(value.fromVersion)
+function isEntryLinks(value: Record<string, unknown>) {
+  return Array.isArray(value.faces) && value.faces.every(isFace)
+    && Array.isArray(value.chain) && value.chain.every(isChainLink)
+    && (value.anchors === undefined || (Array.isArray(value.anchors) && value.anchors.every(isAnchor)))
+}
+
+function isEntryHead(value: Record<string, unknown>) {
+  return typeof value.fromVersion === 'string' && VERSION.test(value.fromVersion)
     && (value.decision === 'compatible' || value.decision === 'incompatible')
     && isStringArray(value.reasons)
     && typeof value.fastPath === 'boolean'
-    && Array.isArray(value.faces) && value.faces.every(isFace)
     && typeof value.reportHash === 'string' && SHA256.test(value.reportHash)
-    && Array.isArray(value.chain) && value.chain.every(isChainLink)
-    && (value.anchors === undefined || (Array.isArray(value.anchors) && value.anchors.every(isAnchor)))
+}
+
+function isEntry(value: unknown): value is CompatEntry {
+  return isRecord(value) && isEntryHead(value) && isEntryLinks(value)
 }
 
 function isPiAssets(value: unknown): boolean {

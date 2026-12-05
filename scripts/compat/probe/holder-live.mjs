@@ -137,15 +137,8 @@ async function s9NormalQuit(ctx) {
 
 // ── 场景 crash-renderer（B-H10 / B-H11 / B-H12） ────────────────────
 
-async function crashRenderer(ctx) {
-  const bundle = await launchInstance(evidence, { scenario: 'crash-renderer', responses: bgBashResponses })
-  ctx.track(bundle)
-  const { proto, sessionId } = await sessionWithTurn(evidence, bundle.instance, '起后台任务')
-  const bgPids = await until(() => {
-    const pids = bgOf(bundle)
-    return pids.length > 0 ? pids : undefined
-  }, { label: '后台 bash 进程出现' })
-
+// 崩溃前进程拓扑快照（pi / holder / runtime pid + runtime 端口监听者），附证据。
+async function snapshotBeforeRendererCrash(bundle, bgPids) {
   const before = { pi: pidsOf(bundle, 'pi'), holder: pidsOf(bundle, 'holder'), runtime: pidsOf(bundle, 'runtime') }
   const { instance: snapBefore } = await holderLatestInstance(bundle.socketPath)
   const runtimePortBefore = readJson(path.join(bundle.dataDir, 'runtime-instance.json'))?.port
@@ -153,10 +146,13 @@ async function crashRenderer(ctx) {
   evidence.attach('ps-before-renderer-crash',
     snapshotOf([...before.pi, ...before.holder, ...before.runtime, ...bgPids]))
   evidence.attach('holder-instance-before', snapBefore ?? null)
+  return { before, snapBefore, runtimePortBefore, runtimeListenersBefore }
+}
 
-  // renderer 崩溃：直接 SIGKILL 本实例 renderer 进程。
-  // 不用 CDP Page.crash：页面崩溃后 Playwright 的 page/CDP 句柄一起失效，后续 fetch / 等待
-  // 会挂到探针超时（实测）。ps 身份门按 user-data-dir 匹配本实例，避免误杀其他 Electron。
+// renderer 崩溃：直接 SIGKILL 本实例 renderer 进程。
+// 不用 CDP Page.crash：页面崩溃后 Playwright 的 page/CDP 句柄一起失效，后续 fetch / 等待
+// 会挂到探针超时（实测）。ps 身份门按 user-data-dir 匹配本实例，避免误杀其他 Electron。
+function killInstanceRenderers(bundle) {
   const rendererPids = psSnapshot()
     .filter((row) => row.command.includes('--type=renderer')
       && row.command.includes(`--user-data-dir=${path.join(bundle.dataDir, 'electron')}`))
@@ -164,11 +160,15 @@ async function crashRenderer(ctx) {
   if (rendererPids.length === 0) throw new ProbeFailure('未找到本实例 renderer 进程', { dataDir: bundle.dataDir })
   for (const pid of rendererPids) process.kill(pid, 'SIGKILL')
   evidence.step({ step: 'renderer-crash', command: 'SIGKILL renderer pid', stats: { pids: rendererPids } })
+}
 
+// 崩溃后稳定性断言：runtime / pi / holder 三维 pid 不变 + holder 回 normal + runtime-failed
+// 未广播 + WS 不重连 + pi 仍被 holder 持有。
+async function assertStabilityAfterRendererCrash(bundle, before, snapBefore, runtimePortBefore, runtimeListenersBefore) {
   const after = { pi: pidsOf(bundle, 'pi'), holder: pidsOf(bundle, 'holder'), runtime: pidsOf(bundle, 'runtime') }
   check('runtime-pid-unchanged', runtimeListenersBefore.length > 0
     && portListeners(runtimePortBefore).join(',') === runtimeListenersBefore.join(','),
-    `before=${runtimeListenersBefore.join(',')} after=${portListeners(runtimePortBefore).join(',')}`)
+  `before=${runtimeListenersBefore.join(',')} after=${portListeners(runtimePortBefore).join(',')}`)
   check('pi-pid-unchanged', Boolean(snapBefore) && isAlive(snapBefore.pid),
     `before=${snapBefore?.pid ?? '-'} after=${(await holderLatestInstance(bundle.socketPath).catch(() => ({ instance: undefined }))).instance?.pid ?? '-'}`)
   check('holder-pid-unchanged', before.holder.length > 0 && after.holder.join(',') === before.holder.join(','),
@@ -185,11 +185,26 @@ async function crashRenderer(ctx) {
   const listeners = portListeners(runtimePort)
   check('ws-no-reconnect', listeners.length === runtimeListenersBefore.length
     && listeners.join(',') === runtimeListenersBefore.join(','),
-    `port=${runtimePort} before=${runtimeListenersBefore.join(',')} after=${listeners.join(',')}`)
+  `port=${runtimePort} before=${runtimeListenersBefore.join(',')} after=${listeners.join(',')}`)
 
-  // pi 续有帧：holder 仍持该实例；写一帧给 pi 后 stdout 经 holder 缓冲继续增长
+  // pi 续有帧：holder 仍持该实例
   check('pi-still-held-by-holder', Boolean(snapBefore) && isAlive(snapBefore.pid),
     `holderInstance=${JSON.stringify(snapBefore)}`)
+}
+
+async function crashRenderer(ctx) {
+  const bundle = await launchInstance(evidence, { scenario: 'crash-renderer', responses: bgBashResponses })
+  ctx.track(bundle)
+  const { proto, sessionId } = await sessionWithTurn(evidence, bundle.instance, '起后台任务')
+  const bgPids = await until(() => {
+    const pids = bgOf(bundle)
+    return pids.length > 0 ? pids : undefined
+  }, { label: '后台 bash 进程出现' })
+
+  const { before, snapBefore, runtimePortBefore, runtimeListenersBefore } = await snapshotBeforeRendererCrash(bundle, bgPids)
+  killInstanceRenderers(bundle)
+  await assertStabilityAfterRendererCrash(bundle, before, snapBefore, runtimePortBefore, runtimeListenersBefore)
+
   // runtime 仍 attached：经真实 runtime prompt 驱动一轮（直发 holder stdin 会被单消费者
   // 守卫拒成 HOLDER_INSTANCE_BUSY）。faux 剧本有多轮步骤，足以产生新帧。
   const sinceNudge = proto.events.length
@@ -417,9 +432,9 @@ async function quitMain(ctx) {
 
 // ── 场景 upgrade-compatible（B-H19 / B-H20 / B-H21） ────────────────
 
-async function upgradeCompatible(ctx) {
-  ensureHolderBundle()
-  const runId = evidence.runId
+// 升级沙箱准备：app 版本（生产 version 单一源）+ pi 二进制 sha256 + 数据目录重建 +
+// faux 预置（真 pi + 零 token LLM 演员）。
+function prepareUpgradeSandbox(runId) {
   // app 版本取 apps/electron/package.json（生产 version 单一源）
   const appVersion = JSON.parse(readText(path.join(REPO, 'apps/electron/package.json'))).version
   // pi 二进制 sha256 走生产 currentPiBinarySha256（单一实现，不在此重写逻辑）
@@ -427,10 +442,50 @@ async function upgradeCompatible(ctx) {
   const dataDir = path.join(DEV_DATA_PARENT, `verify-holder-upgrade-${runId}`)
   fs.rmSync(dataDir, { recursive: true, force: true })
   for (const dir of ['run', 'logs', 'update']) fs.mkdirSync(path.join(dataDir, dir), { recursive: true })
-  // faux 预置（真 pi + 零 token LLM 演员）
   execFileSync(process.execPath,
     [path.join(SKILL_SCRIPTS, 'seed-faux.mjs'), REPO, dataDir, writeResponsesFile(multiTurnResponses()), '--force'],
     { stdio: ['ignore', 'pipe', 'pipe'] })
+  return { appVersion, piSha, dataDir }
+}
+
+// 能力表（shared 的派生出表）读出 + 三平台全真断言。
+function assertCompatibleRestartCapabilities() {
+  const capTable = JSON.parse(runTsx(`
+const m = await import('./packages/shared/src/index.ts')
+console.log(JSON.stringify(m.COMPATIBLE_RESTART_CAPABILITIES))`.trim())
+    .split('\n').filter((l) => l.trim().startsWith('{')).pop() ?? '{}')
+  evidence.attach('capability-table', { capTable })
+  check('capability-true', capTable.darwin === true && capTable.win32 === true && capTable.linux === true,
+    `table=${JSON.stringify(capTable)}`)
+  return capTable
+}
+
+// ④ 新 main 接管 = 生产协议序列（identity compare + attach + ack FIFO）。
+// 不 import startup-disposition.ts：它经 @taiji/shared 的 ESM 相对导入在探针 eval 上下文
+// 解析失败（实测 Cannot find module shared/src/protocol）；这里直接走同一 holder 协议，
+// 并把连接保留为新生命线。
+async function attachNewMainLifeline(main, ferryExpect) {
+  fs.mkdirSync(path.dirname(main.updateResultPath), { recursive: true })
+  fs.writeFileSync(main.updateResultPath, JSON.stringify({ status: 'done', version: ferryExpect.toAppVersion }))
+  // 真实升级脚本会先 `[ -p ] || mkfifo`；探针无脚本，按同一契约建 FIFO。
+  if (!fs.existsSync(main.ackFifo)) execFileSync('mkfifo', [main.ackFifo])
+  const ackWatch = watchAckFifo(main.ackFifo)
+  const { reply: attachReply } = await holderAttach(main.socketPath, {
+    appVersion: ferryExpect.toAppVersion, piBinarySha256: ferryExpect.piBinarySha256,
+  })
+  evidence.step({ step: 'startup-disposition', command: 'holder attach (production frame)', stats: { reply: attachReply.type } })
+  evidence.assert('startup-disposition-attached', attachReply.type === 'attach-ok', { actual: String(attachReply.type) })
+  if (attachReply.type !== 'attach-ok') throw new ProbeFailure(`渡口 attach 未成功（${String(attachReply.type)}）`, { attachReply })
+  writeAckFifo(main.ackFifo)
+  const ack = await until(() => ackWatch.received ?? undefined, { label: 'ack FIFO 收到 attached' })
+  ackWatch.stop()
+  check('ferry-ack-received', ack === 'attached', `ack=${ack}`)
+}
+
+async function upgradeCompatible(ctx) {
+  ensureHolderBundle()
+  const runId = evidence.runId
+  const { appVersion, piSha, dataDir } = prepareUpgradeSandbox(runId)
 
   boundary('electron-instance', 'probe-held-composition-root',
     'holder / runtime / pi 全是生产实现与真进程；探针承担 main 角色（真 Electron 新实例需真实换装）')
@@ -447,14 +502,7 @@ async function upgradeCompatible(ctx) {
   evidence.attach('holder-pid', { holderPid, appVersion, piSha })
   evidence.assert('holder-enabled', Boolean(holderPid), { actual: `holderPid=${holderPid}` })
 
-  // 能力表（shared 的派生出表）
-  const capTable = JSON.parse(runTsx(`
-const m = await import('./packages/shared/src/index.ts')
-console.log(JSON.stringify(m.COMPATIBLE_RESTART_CAPABILITIES))`.trim())
-    .split('\n').filter((l) => l.trim().startsWith('{')).pop() ?? '{}')
-  evidence.attach('capability-table', { capTable })
-  check('capability-true', capTable.darwin === true && capTable.win32 === true && capTable.linux === true,
-    `table=${JSON.stringify(capTable)}`)
+  assertCompatibleRestartCapabilities()
 
   // 起 runtime（生产源码 + holder 模式）
   const rt1Port = await pickRuntimePort(3400)
@@ -516,27 +564,8 @@ console.log(JSON.stringify(m.COMPATIBLE_RESTART_CAPABILITIES))`.trim())
   check('pi-pid-same', piBefore.length > 0 && piAfterKill.join(',') === piBefore.join(','),
     `before=${piBefore.join(',')} after=${piAfterKill.join(',')}`)
 
-  // ④ 新 main 接管 = 生产协议序列（identity compare + attach + ack FIFO）。
-  // 不 import startup-disposition.ts：它经 @taiji/shared 的 ESM 相对导入在探针 eval 上下文
-  // 解析失败（实测 Cannot find module shared/src/protocol）；这里直接走同一 holder 协议，
-  // 并把连接保留为新生命线。
-  fs.mkdirSync(path.dirname(main.updateResultPath), { recursive: true })
-  fs.writeFileSync(main.updateResultPath, JSON.stringify({ status: 'done', version: ferryExpect.toAppVersion }))
-  // 真实升级脚本会先 `[ -p ] || mkfifo`；探针无脚本，按同一契约建 FIFO。
-  if (!fs.existsSync(main.ackFifo)) execFileSync('mkfifo', [main.ackFifo])
-  const ackWatch = watchAckFifo(main.ackFifo)
-  const { socket: attachedSocket, reply: attachReply } = await holderAttach(main.socketPath, {
-    appVersion: ferryExpect.toAppVersion, piBinarySha256: ferryExpect.piBinarySha256,
-  })
-  evidence.step({ step: 'startup-disposition', command: 'holder attach (production frame)', stats: { reply: attachReply.type } })
-  evidence.assert('startup-disposition-attached', attachReply.type === 'attach-ok', { actual: String(attachReply.type) })
-  if (attachReply.type !== 'attach-ok') throw new ProbeFailure(`渡口 attach 未成功（${String(attachReply.type)}）`, { attachReply })
-  writeAckFifo(main.ackFifo)
-  const ack = await until(() => ackWatch.received ?? undefined, { label: 'ack FIFO 收到 attached' })
-  ackWatch.stop()
-  check('ferry-ack-received', ack === 'attached', `ack=${ack}`)
-
-  // ⑤ holder 回 normal（pid 文件 + 自报双面）
+  // ④ 新 main 接管（生产协议序列）→ ⑤ holder 回 normal（pid 文件 + 自报双面）
+  await attachNewMainLifeline(main, ferryExpect)
   const helloNormal = await until(async () => {
     const hello = await holderHello(main.socketPath)
     return hello.state === 'normal' ? hello : undefined
