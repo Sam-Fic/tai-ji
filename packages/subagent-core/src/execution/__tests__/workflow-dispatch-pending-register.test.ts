@@ -31,6 +31,22 @@ vi.mock("../engine/common/event-journal-wiring.ts", () => ({
   })),
 }));
 
+// 成员绑定表替身：scanRunEvents 返回一条 agent-started 绑定帧（research-a → sa-revive-1），
+// 使成员复用分岔命中复活分支（默认档零落盘——绑定表源与 record 流同源，这里直供帧）。
+vi.mock("../persistence/run-event-journal.ts", () => ({
+  scanRunEvents: vi.fn(async () => [
+    {
+      seq: 2,
+      ts: 1_770_000_000_000,
+      type: "agent-started",
+      taskIndex: 0,
+      agentName: "research-a",
+      attempt: 1,
+      memberRecordId: "sa-revive-1",
+    },
+  ]),
+}));
+
 import type { EnginePort, EngineRunResult, RunContext } from "../engine/port.ts";
 import { DEFAULT_ENGINE_ID } from "../engine/registry.ts";
 import type { AgentOutcome } from "../engine/types.ts";
@@ -53,7 +69,11 @@ import type { ModelConfigService } from "../assembly/model-config-service.ts";
 
 const PARENT_RUN_ID = "run-pending-reg";
 
-function makeDeps(): { deps: WorkflowDispatchDeps; emitPendingRegister: ReturnType<typeof vi.fn> } {
+function makeDeps(): {
+  deps: WorkflowDispatchDeps;
+  emitPendingRegister: ReturnType<typeof vi.fn>;
+  emitPendingReviveRegister: ReturnType<typeof vi.fn>;
+} {
   const identity: ResolvedIdentity = {
     agent: "general-purpose",
     agentConfig: undefined,
@@ -80,7 +100,8 @@ function makeDeps(): { deps: WorkflowDispatchDeps; emitPendingRegister: ReturnTy
   };
 
   const emitPendingRegister = vi.fn();
-  const notifyHost = { emitPendingRegister } as unknown as NotifyHost;
+  const emitPendingReviveRegister = vi.fn();
+  const notifyHost = { emitPendingRegister, emitPendingReviveRegister } as unknown as NotifyHost;
   const deps: WorkflowDispatchDeps = {
     assertReady: () => {},
     getExecNesting: () => ({ depth: 0 }) as unknown as ExecutionNestingContext,
@@ -103,7 +124,7 @@ function makeDeps(): { deps: WorkflowDispatchDeps; emitPendingRegister: ReturnTy
     getModelOverride: vi.fn(() => undefined),
     rebuildRunOverride: vi.fn(async () => undefined),
   };
-  return { deps, emitPendingRegister };
+  return { deps, emitPendingRegister, emitPendingReviveRegister };
 }
 
 afterEach(() => {
@@ -128,5 +149,37 @@ describe("workflow 派发登记（pending:register 派发侧，默认档守护�
     );
     // 失败收尾未触发（无孤儿 record、零 finalizeFailed）
     expect(deps.finalizeFailed).not.toHaveBeenCalled();
+  });
+
+  it("复活成员（同名续写命中绑定表）：emitPendingReviveRegister 携 record 补发申报登记，出生登记不触发", async () => {
+    const { deps, emitPendingRegister, emitPendingReviveRegister } = makeDeps();
+    // 复活命中：reviveMemberRecord 返回既有 record（终态翻活续跑的实体）
+    const revivedRecord = {
+      ...createRecord("sa-revive-1", {
+        agent: "general-purpose",
+        mode: "background",
+        task: "调研 A",
+        slug: "research-a",
+        startedAt: 0,
+      }),
+      origin: "workflow",
+      parentRunId: PARENT_RUN_ID,
+    };
+    (deps.reviveMemberRecord as ReturnType<typeof vi.fn>).mockReturnValue({
+      kind: "revived",
+      record: revivedRecord,
+    });
+    const dispatch = new WorkflowDispatch(deps);
+
+    const opts: AgentCallOpts = { prompt: "继续调研", description: "research-a" };
+    const result = await dispatch.executeWorkflowAgent(opts, PARENT_RUN_ID);
+
+    // 复活分支走通（引擎 outcome 直映射），登记语义：revive 补发（reviveEpoch 申报
+    // 由 NotifyHost 载荷装配单点承载——这里锁「调了语义级方法且传的是复活 record」），
+    // 出生登记不触发（同一 id 的第二世不走首登通道）。
+    expect(result.content).toBe("done");
+    expect(emitPendingReviveRegister).toHaveBeenCalledTimes(1);
+    expect(emitPendingReviveRegister).toHaveBeenCalledWith(revivedRecord);
+    expect(emitPendingRegister).not.toHaveBeenCalled();
   });
 });
