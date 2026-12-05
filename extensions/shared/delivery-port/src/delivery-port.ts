@@ -77,6 +77,7 @@ import type {
   DeliveryIntent,
 } from "@zhushanwen/session-delivery";
 import {
+  applyPendingDiff,
   scanPendingEntries,
   type MappedPendingStatus,
   type ResolvedSettlementReason,
@@ -362,11 +363,12 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
    *   收取（不写新终局——已注入条目再写 collected 会让日志宣称「未注入过」）；
    * - in-push-pipeline：键 ∈ 日志条目键集、条目无终局（已过分流点，在 push 管线
    *   排队待注入）→ 不收取不等待（等它会自锁，设计 §3.3 push 管线态决策）；
-   * - unregistered-no-entry：键曾注册已注销、不属任何日志条目键集 → outcome 按
-   *   unregister entry 的结清视图优先 + legacy status 兜底定值进 collected（无载荷
-   *   快照形态；畸形 data 缺省语义见 types.ts CollectedEntry 注释）；
-   * - waiting：活跃（register 在册无注销）且无日志条目 → 登记等待集，后续 deliver
-   *   命中被挂起；
+   * - unregistered-no-entry：键在注销集且不在活跃集（世代判据——复活登记后的
+   *   id 落 waiting 而非本态）、不属任何日志条目键集 → outcome 按 unregister
+   *   entry 的结清视图优先 + legacy status 兜底定值进 collected（无载荷快照形态；
+   *   畸形 data 缺省语义见 types.ts CollectedEntry 注释）；
+   * - waiting：活跃（id 在活跃集——最新登记世代未被注销覆盖）且无日志条目 →
+   *   登记等待集，后续 deliver 命中被挂起；
    * - unknown（MF-1-5 第五态）：键未注册且无条目——判定源 = 活跃集 ∪ 投递日志 ∪
    *   曾注册集的补集。不登记等待集（防空等到 timeout 挂死）、不虚构终态；工具侧
    *   读本态组装 errors（不再伪装 waiting——端口是唯一未知判定点，词表诚实表达）。
@@ -384,7 +386,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
         } else {
           snapshot.push({ id: key, state: "in-push-pipeline" });
         }
-      } else if (pending.unregisteredIds.has(key)) {
+      } else if (pending.unregisteredIds.has(key) && !pending.activeIds.has(key)) {
         snapshot.push({
           id: key,
           state: "unregistered-no-entry",
@@ -925,10 +927,19 @@ export function createDeliveryPort(
  */
 interface PendingBaseline {
   /** 曾注册集（全部 register entries 的 id，含已注销）。 */
-  registeredIds: Set<string>;
+  registeredIds: Set<string>
+  /**
+   * 当前活跃集（register − unregister 差集，世代抵消口径单点 = protocol
+   * applyPendingDiff）。第四态判据必须读它而不是裸 unregisteredIds：复活登记
+   * （终态翻活续跑的 record / run id 不变，带 reviveEpoch 申报）之后，旧注销 entry
+   * 仍在册，裸判「曾注销」会把正在跑的任务误判成「无载荷已完结」。
+   */
+  activeIds: Set<string>;
   /** 注册条目 id → type 原样（protocol 首见规则单点；归一化归 pending 消费方）。 */
   registerTypes: Map<string, string>;
-  /** 已注销集（unregister entry id 全局抵消）。 */
+  /** 已注销集（含任一次 unregister；对未申报 reviveEpoch 的登记全局抵消、对申报
+   *  条目按世代上界判定——见 protocol applyPendingDiff）。第四态判据必须叠加
+   *  activeIds（活跃集），见 collectArm 分支序。 */
   unregisteredIds: Set<string>;
   /** 注销条目 id → status（写侧经 mapReasonToStatus 已映射落盘；畸形不收）。 */
   unregisterStatus: Map<string, MappedPendingStatus>;
@@ -944,8 +955,14 @@ function scanPendingBaseline(entries: readonly unknown[]): PendingBaseline {
   for (const { data } of scan.registerEntries) {
     if (typeof data.id === "string" && data.id !== "") registeredIds.add(data.id);
   }
+  // 活跃集走差集本体（世代抵消规则单点，不在此重写一份抵消判定）。
+  const activeIds = new Set<string>();
+  for (const { data } of applyPendingDiff(scan)) {
+    if (typeof data.id === "string" && data.id !== "") activeIds.add(data.id);
+  }
   return {
     registeredIds,
+    activeIds,
     registerTypes: scan.registerTypes,
     unregisteredIds: scan.unregisteredIds,
     unregisterStatus: scan.unregisterStatuses,

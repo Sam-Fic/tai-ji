@@ -4471,8 +4471,24 @@ afterEach(() => {
     expect(appended).toHaveLength(0);
   });
 
-  it("unregister 之后的重注册重新进差集（同 id 重 register = 后写胜出）", () => {
+  it("未申报复活的同 id 重 register 不回差集（protocol 全局抵消单点，与 recoverStaleRegisters / pending-notifications 同口径）", () => {
+    // 差集判据 = protocol 单点（scanPendingEntries + applyPendingDiff）：注销后同 id
+    // 未申报 reviveEpoch 的再登记按全局抵消锁定为已注销（原「后写胜出」recency
+    // 偏差已退役）；候选面收窄方向安全——真复活必带 reviveEpoch 申报（写侧契约），
+    // 申报分支由下一用例锁定。
     writeSessionFile([reg("bg-1"), unreg("bg-1"), reg("bg-1")]);
+    const { deps, appended } = makeDeps();
+    const result = runReconcileSweep(deps);
+    expect(result.reconciled).toEqual([]);
+    expect(appended).toHaveLength(0);
+  });
+
+  it("申报复活的同 id 重 register（reviveEpoch）重新进差集（世代判据：注销上界 < 新世号）", () => {
+    writeSessionFile([
+      reg("bg-1"),
+      unreg("bg-1"),
+      { customType: "pending:register", data: { id: "bg-1", type: "subagent", reviveEpoch: true } },
+    ]);
     const { deps, appended } = makeDeps();
     const result = runReconcileSweep(deps);
     expect(result.reconciled).toEqual(["bg-1"]);

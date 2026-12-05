@@ -50,7 +50,13 @@
 
 import * as fs from "node:fs";
 
-import { mapReasonToStatus, PENDING_UNREGISTER_ENTRY_TYPE } from "@zhushanwen/extension-protocol";
+import {
+  applyPendingDiff,
+  mapReasonToStatus,
+  PENDING_REGISTER_ENTRY_TYPE,
+  PENDING_UNREGISTER_ENTRY_TYPE,
+  scanPendingEntries,
+} from "@zhushanwen/extension-protocol";
 
 import { getLogger } from "../../core/logger.ts";
 
@@ -212,28 +218,21 @@ function settlementReasonToPendingReason(settlementReason: string | undefined): 
   return settlementReason ?? "no_result";
 }
 
-// ── 差集读取（独立轻量实现，不复用 session-pending 的 per-file 增量游标——sweep
-//    是低频全量操作，与后代判定的游标记账解耦，避免交错消费 offset）──
+// ── 差集读取（低频全量操作，与 session-pending 的 per-file 增量游标解耦——避免
+//    交错消费 offset；抵消/去重判据不自持，交 protocol 差集核心单点）──
 
 interface ActiveRegisterEntry {
   id: string;
   type: string | undefined;
 }
 
-/** entry.data 的最小形状（对齐 pending-notifications RegisterEntryData）。 */
-interface RegisterDataLike {
-  id?: unknown;
-  type?: unknown;
-}
-
-function isRegisterDataLike(v: unknown): v is RegisterDataLike {
-  return typeof v === "object" && v !== null;
-}
-
 /**
  * 读主 session 文件的 pending:register − pending:unregister 差集（register 顺序
- * 保留；同 id 重 register 去重）。文件不可读（首条 assistant 前未 flush / 被删）
- * 返回空集——sweep 空跑，下次触发点重试。坏行跳过（append 中途崩溃的截断行）。
+ * 保留）。候选集判据 = protocol 差集本体单点（scanPendingEntries + applyPendingDiff，
+ * 世代上界判据见 pending-entries.ts）——与 watch-coordinator recoverStaleRegisters /
+ * pending-notifications 检查判据同口径，本地不复制抵消/去重规则。文件不可读（首条
+ * assistant 前未 flush / 被删）返回空集——sweep 空跑，下次触发点重试。坏行跳过
+ * （append 中途崩溃的截断行）。
  */
 export function collectActiveRegisterEntries(sessionFile: string): ActiveRegisterEntry[] {
   let content: string;
@@ -242,28 +241,31 @@ export function collectActiveRegisterEntries(sessionFile: string): ActiveRegiste
   } catch {
     return [];
   }
-  const unregistered = new Set<string>();
-  const registers = new Map<string, string | undefined>();
+  const entries: unknown[] = [];
   for (const line of content.split("\n")) {
     // 快速路径（对齐 session-pending S-4 按值匹配）：只解析含 pending 值的行。
-    if (!line.includes('"pending:register"') && !line.includes('"pending:unregister"')) continue;
+    // 带引号字面量 = JSON 序列化形态（防止 reason 等值字符串撞车），由协议常量拼装。
+    if (
+      !line.includes(`"${PENDING_REGISTER_ENTRY_TYPE}"`) &&
+      !line.includes(`"${PENDING_UNREGISTER_ENTRY_TYPE}"`)
+    ) {
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
       continue; // 坏行跳过
     }
-    if (typeof parsed !== "object" || parsed === null) continue;
-    const entry = parsed as { customType?: unknown; data?: unknown };
-    if (!isRegisterDataLike(entry.data)) continue;
-    const id = entry.data.id;
-    if (typeof id !== "string") continue;
-    if (entry.customType === "pending:register") {
-      registers.set(id, typeof entry.data.type === "string" ? entry.data.type : undefined);
-    } else if (entry.customType === "pending:unregister") {
-      unregistered.add(id);
-      registers.delete(id);
-    }
+    if (typeof parsed === "object" && parsed !== null) entries.push(parsed);
   }
-  return [...registers.entries()].map(([id, type]) => ({ id, type }));
+  const active: ActiveRegisterEntry[] = [];
+  for (const { data } of applyPendingDiff(scanPendingEntries(entries))) {
+    const id = data.id;
+    // applyPendingDiff 已保证产出 id 为 string（非 string 条目在差集层被跳过），
+    // 此处守卫是消费侧窄化断言的运行时 guard（禁裸断言），非判据重复实现。
+    if (typeof id !== "string") continue;
+    active.push({ id, type: typeof data.type === "string" ? data.type : undefined });
+  }
+  return active;
 }

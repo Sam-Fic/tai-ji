@@ -387,6 +387,13 @@ export class WorkflowDispatch {
       // record.model（不变量 5 不受影响）。interrupted 后 resume 的重派步骤恰是
       // 复活路径高发区——旧盖章值在此被最新解析产物替换，spawn argv 与盖章一致。
       restampRecordModel(revived.record, identity.resolved);
+      // [复活登记] 同名成员复用 = 同一 record 重新进入运行态：pending 注册必须补发
+      //（reviveEpoch 申报，差集按世代抵消重新计入；collectRootId 取 record 自带的
+      // parentRunId，归并口径与首登一致）。发射缝 = 本汇合点（内存翻活与冷查重建
+      // 两形态在此收敛，单发射点防双发）；配对注销 = 成员轮终局（settleWorkflowRecord
+      // → finalizeRecord 的 emitUnregister）。经 NotifyHost 语义级方法装配载荷
+      //（collectRootId 归并约定单点）。
+      this.deps.getNotifyHost().emitPendingReviveRegister(revived.record);
       const effectiveSignal = signal ?? revived.record.controller?.signal;
       return this.runWorkflowEngineTask(
         revived.record,

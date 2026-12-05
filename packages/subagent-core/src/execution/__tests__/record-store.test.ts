@@ -1432,6 +1432,41 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建帧）
   });
 
+  it("[复活登记] markRoundStarted → pending:register 补发（rounds ctx 注入位被调用；与轮终注销成对）", () => {
+    const revived: ExecutionRecord[] = [];
+    const store = makeStore();
+    store.setPendingReviveRegister((record) => revived.push(record));
+    const rec = v2MakeRecord({ id: "sa-revive-round" });
+    // 写权声明锚：session 文件必须在盘（acquire-first 语义见 markResurrectedImpl）
+    const sessionFile = path.join(sessionsDir, "sa-revive-round.jsonl");
+    rec.sessionFile = sessionFile;
+    fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
+    store.register(rec);
+    store.reportRecordTransition(rec);
+
+    // 发射缝 = 轮始写点（R2 裁决）：markResurrected 是 message / close / model-switch
+    // 共用冷查原语，close/model-switch 不跑轮、无配对注销，发射即永久活跃幻影
+    //（goal 永久 defer）。轮始与簿记⑧轮终注销同点成对——差集只在「轮在飞」期间计入。
+    store.markRoundStarted("sa-revive-round");
+    expect(revived).toHaveLength(1);
+    expect(revived[0]!.id).toBe("sa-revive-round");
+
+    // 轮终 → 下轮始：同一 id 第二世再登记（世代推进，每次轮始各一条）
+    store.markRoundIdle("sa-revive-round", { kind: "success", content: "r0" });
+    store.markRoundStarted("sa-revive-round");
+    expect(revived).toHaveLength(2);
+
+    // 未注入闭包时 no-op（纯内存测试形态），不抛错
+    const bareStore = makeStore();
+    const bareRec = v2MakeRecord({ id: "sa-revive-bare" });
+    const bareSession = path.join(sessionsDir, "sa-revive-bare.jsonl");
+    bareRec.sessionFile = bareSession;
+    fs.writeFileSync(bareSession, '{"type":"session","version":3}\n', "utf8");
+    bareStore.register(bareRec);
+    bareStore.reportRecordTransition(bareRec);
+    expect(() => bareStore.markRoundStarted("sa-revive-bare")).not.toThrow();
+  });
+
   it("spawn 回填（reportRecordTransition 引擎域感知）→ record-bound 帧 + bound manifest 物化", async () => {
     const captured: unknown[] = [];
     const store = makeStore(captured);

@@ -6720,23 +6720,28 @@
     },
     {
       "id": "E2E-PIPE-33",
-      "summary": "单测入口脚本 run-unit-tests：全仓单测 + 硬墙钟预算（超时杀进程判失败），与 git 无关",
+      "summary": "单测入口脚本 run-unit-tests：全仓单测 + CPU 预算判定（进程树 user+sys，负载无关）+ 600s 挂死兑底，与 git 无关",
       "scope": [
-        "scripts/run-unit-tests.mjs"
+        "scripts/run-unit-tests.mjs",
+        "scripts/__tests__/run-unit-tests.test.mjs"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "script",
           "ref": "scripts/run-unit-tests.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/run-unit-tests.test.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/run-unit-tests.mjs --only packages/shared --budget-seconds 60",
+      "run": "node scripts/run-unit-tests.mjs --only packages/shared --hang-seconds 600",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。git 无关：不读分支 / diff / 任何 git 状态，任何工作树下行为一致。硬预算 60s：到点杀全部子进程并 exit 1，禁止调大预算换绿灯。--only 为缩小范围的轻量自检形态。"
+      "note": "R2 态（单测/E2E 两档收敛）：tree-plant 与本地开发的单测入口（scripts.test 缺省指向）。git 无关：不读分支 / diff / 任何 git 状态，任何工作树下行为一致。性能判定 = CPU 时间核算（scripts/run-unit-tests.mjs 的 CPU_BUDGET_SECONDS SSOT，调大须用户裁决）——2026-12-05 硬墙钟预算退役（负载下墙钟膨胀致门禁连续假失败）；墙钟唯一角色 = 挂死兑底 --hang-seconds。--only 为缩小范围的轻量自检形态。"
     },
     {
       "id": "E2E-PIPE-34",
@@ -6828,6 +6833,41 @@
       "owner": "extensions/universal/base-tool-enhance",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-79 登记形态）：LRU 逐出语义需真实文件锁 RMW 链（55 次锁内读改写全真，mock 会绕过被测语义），孤跑 3.15s 超 2s 慢用例判据且成本随宿主负载波动——语义同 E2E-INTEG-79 先例（非用例本身慢，真 IO 水位），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。[2026-12-03 subagent-bash-bg delivery-gate] 随 delivery-gate 枝慢用例本地门禁处置表落地（确定性同步化/缩数据量不适用：LRU cap 50 需 >50 条真实写入方能证明逐出）。"
+    },
+    {
+      "id": "E2E-PIPE-36",
+      "summary": "CI 门禁覆盖对账检查器（D1，v0.13.8 发布线五堵点本地化批次）：check-ci-gate-parity 解析 ci.yml 全部带 run: 的步骤对照 ci-gate-parity.json 登记（local surfaces grep 锚点 / ci-only+理由 / infra / aggregate 四类），双向差集 + 锚点失配即红——防「CI 加门本地面不跟」面差复发；判定函数（ci.yml 行解析 / 差集 / 锚点 / 形态校验）单测锁",
+      "scope": [
+        "scripts/check-ci-gate-parity.mjs",
+        "scripts/ci-gate-parity.json",
+        "scripts/__tests__/check-ci-gate-parity.test.mjs",
+        "scripts/__tests__/validate-e2e-map.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-ci-gate-parity.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/ci-gate-parity.json"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-ci-gate-parity.test.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/validate-e2e-map.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-ci-gate-parity.mjs && npx vitest run scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/validate-e2e-map.test.mjs",
+      "owner": "scripts/",
+      "authority": "docs/TEST-STRATEGY.md#登记类战役收口协议池登记--载体登记--e2e-map-同步战役",
+      "note": "2026-12-05 D1 交付。run = 检查器本体（零依赖，读 ci.yml + 登记表 + pre-commit 模板/premerge/quality-gates/test-suites 四个执行面文件，ubuntu 可跑）+ 判定函数单测；拦截面 = pre-commit 触发段 + pr-pre-merge.sh ci-gate-parity 步 + invariants job ci-gate-parity 步，三面同命令。"
     },
     {
       "id": "E2E-INTEG-81",
@@ -7131,23 +7171,56 @@
     },
     {
       "id": "E2E-BATCH-16",
-      "summary": "workflow 派发登记单元层（notify-once 派发侧参数锁，L1 单测资产登记防漏）：executeWorkflowAgent 注册 record 后 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId) 三参齐——collectRootId = parentRunId（run 键归属）。默认档 mock 型单测（WorkflowDispatch 直构 + journal 替身，零落盘）；fs 集成池内的行为守护主体 = workflow-dispatch-override.test.ts（默认档覆盖率测量不可见，本 rule 补默认档触达）",
+      "summary": "workflow 派发登记单元层（notify-once 派发侧参数锁，L1 单测资产登记防漏）：executeWorkflowAgent 注册 record 后 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId) 三参齐——collectRootId = parentRunId（run 键归属）；复活成员侧（同名续写命中绑定表 → 语义级 emitPendingReviveRegister 携复活 record 补发，出生登记不触发）守护在合簇文件 pending-revival-register.test.ts。默认档 mock 型单测（WorkflowDispatch 直构 + journal 替身，零落盘）；fs 集成池内的行为守护主体 = workflow-dispatch-override.test.ts（默认档覆盖率测量不可见，本 rule 补默认档触达）；两文件共享的 mock harness 单点 = helpers/workflow-dispatch-pending-harness.ts（duplication 去重的抽取产物，改动即两守卫面同受影响）",
       "scope": [
         "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts"
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts",
+        "packages/subagent-core/src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts",
+        "packages/subagent-core/src/orchestration/__tests__/pending-revival-register.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
           "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/orchestration/__tests__/pending-revival-register.test.ts"
+        },
+        {
+          "kind": "harness",
+          "ref": "packages/subagent-core/src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts"
         }
       ],
       "trigger": "on-diff",
       "authority": "docs/TEST-STRATEGY.md#subagent-轮收条事实化与债权结清",
       "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-pending-register.test.ts",
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-pending-register.test.ts src/orchestration/__tests__/pending-revival-register.test.ts",
       "owner": "packages/subagent-core"
+    },
+    {
+      "id": "E2E-UISLIM-01",
+      "summary": "ui-slim shim 符号对账（裸 '@taiji/ui' 瘦入口 vs 全部具名消费）：vite ssr 缺导出静默 undefined，缺口静态拦——消费面（renderer/ui src）或 shim 本体漂移即红",
+      "scope": [
+        "scripts/check-ui-slim-symbols.mjs",
+        "packages/renderer/src/__tests__/helpers/ui-slim.ts",
+        "packages/renderer/vitest.config.ts",
+        "packages/renderer/src/**",
+        "packages/ui/src/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-ui-slim-symbols.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-ui-slim-symbols.mjs",
+      "owner": "packages/renderer",
+      "authority": "scripts/check-ui-slim-symbols.mjs"
     }
   ]
 }

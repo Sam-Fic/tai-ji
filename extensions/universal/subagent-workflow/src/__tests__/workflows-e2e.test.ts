@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import * as os from 'node:os'
 import { dirname, join } from 'node:path'
 import * as path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Budget } from '@zhushanwen/subagent-core/orchestration/models/budget.ts'
 import { Trace } from '@zhushanwen/subagent-core/orchestration/models/trace.ts'
 import { type RunSpec } from '@zhushanwen/subagent-core/orchestration/models/run-spec.ts'
@@ -2885,6 +2885,26 @@ describe("review-fix-loop-e2e", () => {
     "review-fix-loop 真链 e2e（真实 worker thread + 真实 git）" +
       (INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""),
     () => {
+      // 沙盒 locale 钉 C：工作流内部 execFileSync("git", …) 继承测试进程 env，git 的
+      // 本地化 stderr（中文 locale「致命错误：无法创建」）会让 MF-1-1b 的英文原文断言
+      //（"Unable to create"）随机器 locale 翻红（CI 英文 locale 绿、中文 locale 机器红）。
+      // 钉 C 后沙盒内 git 输出确定性英文，断言锁的语义（原始 git 报错进终态可溯）不随
+      // 环境漂移。worker thread 构造时拷贝主进程 env，beforeAll 先于一切 spawn 生效。
+      let prevLcAll: string | undefined;
+      let prevLang: string | undefined;
+      beforeAll(() => {
+        prevLcAll = process.env.LC_ALL;
+        prevLang = process.env.LANG;
+        process.env.LC_ALL = 'C';
+        process.env.LANG = 'C';
+      });
+      afterAll(() => {
+        if (prevLcAll === undefined) delete process.env.LC_ALL;
+        else process.env.LC_ALL = prevLcAll;
+        if (prevLang === undefined) delete process.env.LANG;
+        else process.env.LANG = prevLang;
+      });
+
       it(
         "E2E-1：defer 跨轮传递 + R2 prompt 对账段 + clean 终止（§7.2 1/3）",
         async () => {

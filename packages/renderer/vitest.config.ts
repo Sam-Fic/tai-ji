@@ -24,6 +24,10 @@ export default taijiTestConfig({
       ? [...configDefaults.exclude]
       : [...configDefaults.exclude, ...loadDomainExclusions(__dirname, 'packages/renderer/')],
     setupFiles: ['./src/__tests__/vitest-i18n-setup.ts', './src/__tests__/vitest-settings-transport-setup.ts'],
+    // locale 图预注入（见 vitest-locale-global-setup.ts 文件头）：每 vitest 进程
+    // import 一次 zh-CN locale 并 provide，i18n setup 每 file 只付 inject 成本。
+    // factory 的防线 globalSetup 排最前，本项追后在后，均在 worker 派生前执行。
+    globalSetup: ['./src/__tests__/vitest-locale-global-setup.ts'],
     // 单用例超时预算 = vitest 默认 5s。历史上曾放宽到 15s 兜 mount 族重负载（3-14s 实测），
     // 2026-10 单测层整治后全包 junit 最慢单条 <1s（模块图预热共享 / mountSection 直挂），
     // 放宽随根因修复退役——新用例再触 5s 上限时按 docs/TEST-STRATEGY.md「新写测试判据」
@@ -71,17 +75,23 @@ export default taijiTestConfig({
   },
   plugins: [vue()],
   resolve: {
-    alias: {
-      '@': resolve(__dirname, 'src'),
-      '@taiji/shared': resolve(__dirname, '../shared/src'),
-      '@taiji/core': resolve(__dirname, '../core/src'),
-      '@taiji/ui': resolve(__dirname, '../ui/src'),
+    alias: [
+      // 裸 '@taiji/ui' → 瘦入口 shim（仅测试侧，先例 = 下方 reka-ui shim）：barrel ~200+ 模块
+      // 闭包，60+ 文件只为个别小符号 import 裸入口——vitest 单 vite server 串行服务模块请求，
+      // barrel 是全量轮墙钟最大单点请求源。符号面与维护契约见 shim 文件头；新增裸入口
+      // import 而 shim 未导出时 import 期即报错（fail-fast）。子路径（'@taiji/ui/features/...'
+      // 等）不走本规则，由下一条目录前缀改写承接（与原行为一致）。
+      { find: /^@taiji\/ui$/, replacement: resolve(__dirname, 'src/__tests__/helpers/ui-slim.ts') },
+      { find: '@taiji/ui', replacement: resolve(__dirname, '../ui/src') },
+      { find: '@', replacement: resolve(__dirname, 'src') },
+      { find: '@taiji/shared', replacement: resolve(__dirname, '../shared/src') },
+      { find: '@taiji/core', replacement: resolve(__dirname, '../core/src') },
       // reka-ui 桶装载削减（仅测试侧）：'reka-ui' → 瘦入口 shim（12 个在用组件子树的
       // 逐文件 re-export，见 shim 文件头）。dist/index.js 桶每测试文件装载 ~280ms
       // （265 文件合计 ~75s CPU，装载成本第一热点，数据见 .tmp/round4-a-import-durations.md）；
       // shim 后仅装载在用子树。新增 reka-ui 组件 import 须同步补 shim（缺导出 import 期
       // 即报错，fail-fast）。生产构建（vite.config.ts）与 typecheck 不经此 alias。
-      'reka-ui': resolve(__dirname, 'src/__tests__/helpers/reka-ui-slim.ts'),
-    },
+      { find: 'reka-ui', replacement: resolve(__dirname, 'src/__tests__/helpers/reka-ui-slim.ts') },
+    ],
   },
 })
