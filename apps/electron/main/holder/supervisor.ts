@@ -252,8 +252,10 @@ export class HolderSupervisor {
     // 轮转窗口内到达的 chunk 入队，新流就绪后按序回放（零丢失，main-logger 同形）。
     if (this.sinkRotating) { this.sinkQueue.push(chunk); return }
     const today = new Date().toISOString().slice(0, 10)
-    if (this.sink && this.sinkDate !== today) { this.beginSinkRotation(today, false); return }
-    if (this.sink && this.sinkBytes + chunk.length > readMainLogMaxBytes()) { this.beginSinkRotation(today, true); return }
+    // 触发轮转的当前 chunk 自身同样先入队再轮转（queue-then-rotate，main-logger 同位
+    // 置同形）：直接 return 会把这块 chunk 永久丢掉——既没写进旧流也没进队列。
+    if (this.sink && this.sinkDate !== today) { this.sinkQueue.push(chunk); this.beginSinkRotation(today, false); return }
+    if (this.sink && this.sinkBytes + chunk.length > readMainLogMaxBytes()) { this.sinkQueue.push(chunk); this.beginSinkRotation(today, true); return }
     if (!this.sink) this.openSinkForDay(today)
     this.sink?.write(chunk)
     this.sinkBytes += chunk.length
