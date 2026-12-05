@@ -532,7 +532,7 @@
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import REFRESH_MODELS_COMMAND（src/index.ts top-level import——按需刷新内部命令名的跨包单源，写侧 = 本包 registerCommand、读侧 = runtime SessionModelControl 自愈触发）；名字错配会静默双向失效（runtime 发一条无人注册的命令、扩展注册一条无人调用的命令，两边都不报错），故必须同源而非字面量锤定，缺失时模块加载抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import（两个位点）——src/index.ts top-level import REFRESH_MODELS_COMMAND：按需刷新内部命令名的跨包单源，写侧 = 本包 registerCommand、读侧 = runtime SessionModelControl 自愈触发，名字错配会静默双向失效（runtime 发一条无人注册的命令、扩展注册一条无人调用的命令，两边都不报错），故必须同源而非字面量锤定；src/instances-bridge.ts top-level import getProviderInstancesPath：provider-instances.json 路径公式 SSOT，runtime ProviderInstancesStore 写侧同源消费，公式漂移结构上不可能，provider-aggregation 同款先例；任一位点缺失时模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/pi-extension-logger",
@@ -543,11 +543,6 @@
           "package": "@zhushanwen/pi-llm-shared",
           "type": "package",
           "reason": "代码层静态 import computeInjectionSet/getPiStorePath/getTaijiOverlayCachePath/mergeEntriesNewerWins/parseOverlayCache（src/catalog-bridge.ts top-level import——两份缓存解析/新者胜合并/三态判定/并集计算），缺失即模块加载抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import getProviderInstancesPath（src/instances-bridge.ts top-level import——provider-instances.json 路径公式 SSOT，runtime ProviderInstancesStore 写侧同源消费，公式漂移结构上不可能；provider-aggregation 同款先例），缺失时模块加载抛 Cannot find module，是强依赖"
         }
       ]
     },

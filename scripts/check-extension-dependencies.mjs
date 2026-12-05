@@ -11,6 +11,9 @@
  *    （name 字段与 package.json.name 精确一致，防改名/误删/错目录）
  * 2. 反向：extensions/{taiji,universal}/ 下每个 @zhushanwen/pi-* 包
  *    必须出现在文件中，directory 与磁盘目录一致
+ * 2b. 去重：同一条目 dependsOn 内同一 package 只允许登记一次（一条依赖边 =
+ *    一条登记，多个 import 位点合并进同一条 reason）——下游检查全部经 Set
+ *    消费 dependsOn，不去重检测则重复条目被静默放行（见 2b）
  * 3. 引用（三向）：①解析——dependsOn.package 为 workspace 内包（@zhushanwen/pi-* /
  *    @taiji/*）时必须可解析（条目、extensions/shared/ 下包、或 packages/ 下包），
  *    防悬空引用；②登记——包 package.json dependencies/peerDependencies 声明的
@@ -99,6 +102,22 @@ for (const pkg of diskPackages) {
     fail(`磁盘存在但文件缺失条目: ${pkg.name}（extension-dependencies.json 漏记）`)
   } else if (entry.directory !== pkg.directory) {
     fail(`条目 ${pkg.name} 的 directory 与磁盘不一致: 文件=${entry.directory} 磁盘=${pkg.directory}`)
+  }
+}
+
+// ── 2b. dependsOn 同包重复条目：一条依赖边只允许登记一次 ────────────
+// 后续检查（3 引用解析、3b 登记闭环、3c 仍声明）全部经 Set 或声明清单消费
+// dependsOn——同一条目内同一 package 重复登记两条时，Set 去重让全部下游
+// 检查静默放行，重复条目无人拦截地留存。一条依赖边 = 一条登记：同一依赖的
+// 多个 import 位点合并进同一条 reason（见 docs/extensions/extension-conventions.md
+// 「Extension 依赖管理」），重复即红。
+for (const entry of entries) {
+  const seen = new Set()
+  for (const dep of entry.dependsOn ?? []) {
+    if (seen.has(dep.package)) {
+      fail(`条目 ${entry.name} 的 dependsOn 重复登记 ${dep.package}（一条依赖边只登记一次，多个 import 位点合并进同一条 reason，见 docs/extensions/extension-conventions.md「Extension 依赖管理」）`)
+    }
+    seen.add(dep.package)
   }
 }
 
