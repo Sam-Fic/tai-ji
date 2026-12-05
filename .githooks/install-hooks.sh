@@ -2647,8 +2647,8 @@ fi
 #   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-E2E_MAP_STAGED=$(git diff --cached --name-only -- docs/testing/e2e-map.json scripts/select-affected-e2e.mjs scripts/validate-e2e-map.mjs scripts/__tests__/select-affected-e2e.test.mjs)
-if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/select-affected-e2e\.mjs$|^scripts/validate-e2e-map\.mjs$|^scripts/__tests__/select-affected-e2e\.test\.mjs$"; then
+E2E_MAP_STAGED=$(git diff --cached --name-only -- docs/testing/e2e-map.json scripts/select-affected-e2e.mjs scripts/validate-e2e-map.mjs scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs)
+if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/select-affected-e2e\.mjs$|^scripts/validate-e2e-map\.mjs$|^scripts/__tests__/select-affected-e2e\.test\.mjs$|^scripts/__tests__/validate-e2e-map\.test\.mjs$"; then
     print_section "[e2e-map SSOT 结构校验]"
     if [ ! -f "scripts/validate-e2e-map.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/validate-e2e-map.mjs（检查脚本被删除）${NC}"
@@ -2659,9 +2659,9 @@ if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/sele
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
-    echo -e "${BLUE}[INFO] 运行 select-affected-e2e 匹配逻辑单测...${NC}"
-    if ! npx vitest run scripts/__tests__/select-affected-e2e.test.mjs --silent; then
-        echo -e "${RED}[ERROR] select-affected-e2e 单测失败——按上方失败明细修复后重试${NC}"
+    echo -e "${BLUE}[INFO] 运行 select-affected-e2e 匹配逻辑与 run 命令 env 口径检查单测...${NC}"
+    if ! npx vitest run scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs --silent; then
+        echo -e "${RED}[ERROR] select-affected-e2e / validate-e2e-map 单测失败——按上方失败明细修复后重试${NC}"
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
@@ -2716,6 +2716,30 @@ if echo "$SHARED_ADMISSION_STAGED" | grep -qE "^packages/shared/src/|^scripts/sh
     echo -e "${GREEN}[OK] shared 模块准入检查通过${NC}"
 else
     echo -e "${GREEN}[OK] 无 shared 准入相关变更，跳过 shared 模块准入检查${NC}"
+fi
+
+# ============================================================================
+# CI 门禁覆盖对账（D1）：staged 命中 ci.yml / 登记表 / 检查脚本 / 其单测时触发
+#   node scripts/check-ci-gate-parity.mjs——解析 ci.yml 全部带 run: 的步骤对照
+#   scripts/ci-gate-parity.json（local surfaces 锚点 / ci-only+理由 / infra /
+#   aggregate），双向差集 + 锚点失配即红，防「CI 加门本地面不跟」的面差复发。
+#   CI 侧等价拦截点 = invariants job ci-gate-parity 步；premerge 兜底步同名。
+# ============================================================================
+CI_GATE_PARITY_STAGED=$(git diff --cached --name-only -- .github/workflows/ci.yml scripts/check-ci-gate-parity.mjs scripts/ci-gate-parity.json scripts/__tests__/check-ci-gate-parity.test.mjs)
+if echo "$CI_GATE_PARITY_STAGED" | grep -qE "^\.github/workflows/ci\.yml$|^scripts/check-ci-gate-parity\.mjs$|^scripts/ci-gate-parity\.json$|^scripts/__tests__/check-ci-gate-parity\.test\.mjs$"; then
+    print_section "[CI 门禁覆盖对账]"
+    if [ ! -f "scripts/check-ci-gate-parity.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-ci-gate-parity.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-ci-gate-parity.mjs; then
+        echo -e "${RED}[ERROR] CI 门禁覆盖对账未通过——按上方明细同步 scripts/ci-gate-parity.json 登记后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] CI 门禁覆盖对账通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 CI 门禁面相关变更，跳过覆盖对账${NC}"
 fi
 
 # ============================================================================

@@ -317,6 +317,12 @@ fi
 # shared-admission 段（.githooks/install-hooks.sh 模板）。
 run_step "shared-admission" node scripts/check-shared-module-admission.mjs
 
+# ── Step 1.6: CI 门禁覆盖对账（D1）：ci.yml 确定性检查步 ↔ 本地执行面登记对账
+# 防「CI 加门本地面不跟」的面差复发（v0.13.8 发布线 8 处 CI 失败中 5 个属该类）。
+# 判定数据唯一登记处 = scripts/ci-gate-parity.json（local surfaces 锚点 / ci-only+理由），
+# 双向差集 + 锚点失配即红；CI 侧等价拦截点 = invariants job 的 ci-gate-parity 步。
+run_step "ci-gate-parity" node scripts/check-ci-gate-parity.mjs
+
 # ── Step 2: lint（根 eslint 覆盖全局含 extensions）
 run_step "lint" pnpm run lint
 

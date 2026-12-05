@@ -6830,6 +6830,41 @@
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-79 登记形态）：LRU 逐出语义需真实文件锁 RMW 链（55 次锁内读改写全真，mock 会绕过被测语义），孤跑 3.15s 超 2s 慢用例判据且成本随宿主负载波动——语义同 E2E-INTEG-79 先例（非用例本身慢，真 IO 水位），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。[2026-12-03 subagent-bash-bg delivery-gate] 随 delivery-gate 枝慢用例本地门禁处置表落地（确定性同步化/缩数据量不适用：LRU cap 50 需 >50 条真实写入方能证明逐出）。"
     },
     {
+      "id": "E2E-PIPE-36",
+      "summary": "CI 门禁覆盖对账检查器（D1，v0.13.8 发布线五堵点本地化批次）：check-ci-gate-parity 解析 ci.yml 全部带 run: 的步骤对照 ci-gate-parity.json 登记（local surfaces grep 锚点 / ci-only+理由 / infra / aggregate 四类），双向差集 + 锚点失配即红——防「CI 加门本地面不跟」面差复发；判定函数（ci.yml 行解析 / 差集 / 锚点 / 形态校验）单测锁",
+      "scope": [
+        "scripts/check-ci-gate-parity.mjs",
+        "scripts/ci-gate-parity.json",
+        "scripts/__tests__/check-ci-gate-parity.test.mjs",
+        "scripts/__tests__/validate-e2e-map.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-ci-gate-parity.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/ci-gate-parity.json"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-ci-gate-parity.test.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/validate-e2e-map.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-ci-gate-parity.mjs && npx vitest run scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/validate-e2e-map.test.mjs",
+      "owner": "scripts/",
+      "authority": "docs/TEST-STRATEGY.md#登记类战役收口协议池登记--载体登记--e2e-map-同步战役",
+      "note": "2026-12-05 D1 交付。run = 检查器本体（零依赖，读 ci.yml + 登记表 + pre-commit 模板/premerge/quality-gates/test-suites 四个执行面文件，ubuntu 可跑）+ 判定函数单测；拦截面 = pre-commit 触发段 + pr-pre-merge.sh ci-gate-parity 步 + invariants job ci-gate-parity 步，三面同命令。"
+    },
+    {
       "id": "E2E-INTEG-81",
       "summary": "structured-output ↔ subagent-workflow 跨包 schema 契约（真实 typebox / pi-ai SDK；首载 transform 链慢用例豁免登记）",
       "scope": [
