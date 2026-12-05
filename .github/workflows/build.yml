@@ -203,7 +203,8 @@ jobs:
         run: |
           # arm64 原生产物全量冒烟：ELECTRON_RUN_AS_NODE 起 runtime，应答 /health 即过。
           # （mac-x64 交叉构建不共用本步：Electron ~500MB x86_64 代码在 runner 全新环境下
-          # 的 Rosetta 首次 AOT 翻译 >60s，v0.13.0 两次实测超时且零输出——x64 冒烟见下步）
+          # 的 Rosetta 首次 AOT 翻译 >60s，v0.13.0 两次实测超时且零输出——x64 无冒烟步，
+          # 产物验证由 postbuild-validate 的 Mach-O / pi-installer 断言承接，见下文说明）
           # 产物名为 TaiJi.app / TaiJi 可执行文件（electron-builder.yml executableName；
           # productName「太极」只进 CFBundleName/CFBundleDisplayName，不出现在文件系统名），
           # .app 名派生方式与 scripts/postbuild-validate.sh 对齐，避免改名后再漂移
@@ -236,38 +237,16 @@ jobs:
           fi
           echo 'Runtime smoke test passed'
 
-      - name: Runtime smoke test (mac-x64 via Rosetta)
-        if: matrix.platform == 'mac-x64'
-        shell: bash
-        run: |
-          # Intel 交叉构建的轻量冒烟：直接 exec 打包内 pi-darwin-x64（独立 82MB 二进制，
-          # Rosetta 翻译秒级，首次通过即证明 runner 可执行本产物的 x86_64 Mach-O 且二进
-          # 制完好；后续迭代秒回）。不採 Electron 全量启动——翻译超时问题见上步注释。
-          # Electron 主程序 / node-pty natives 的架构正确性由 postbuild-validate.sh 的
-          # Mach-O 头断言覆盖（交叉链路若静默回退成 arm64 构建，产物名 + 头部架构双重拦截）；
-          # runtime JS bundle 双架构字节同源（同一构建链同一 asar 内容），启动语义由
-          # arm64 job 全量冒烟覆盖。
-          APP_PATH=$(find "apps/electron/dist/builder-output/${{ matrix.mac-unpacked }}" -name "*.app" -maxdepth 1 | head -1)
-          PI_BIN="$APP_PATH/Contents/Resources/pi-installer/pi-$PI_VERSION/pi-darwin-x64"
-          if [ ! -f "$PI_BIN" ]; then
-            STATUS="$APP_PATH/Contents/Resources/pi-installer/status.json"
-            echo "pi-darwin-x64 not bundled; first-launch guidance status: $(cat "$STATUS" 2>/dev/null || echo missing)"
-            echo 'Runtime smoke test (mac-x64) passed (pi deferred to first launch)'
-            exit 0
-          fi
-          OUT=$(mktemp)
-          for i in $(seq 1 120); do
-            if "$PI_BIN" --version >"$OUT" 2>&1; then
-              echo "pi-darwin-x64 --version => $(cat "$OUT")"
-              echo 'Runtime smoke test (mac-x64) passed'
-              exit 0
-            fi
-            sleep 0.5
-          done
-          echo '::error::pi-darwin-x64 exec failed within 60s (Rosetta translation stall or binary broken)'
-          echo '--- pi output (tail) ---'
-          tail -20 "$OUT" || true
-          exit 1
+      # mac-x64 交叉构建无冒烟步：pi 二进制严格不进安装包（release.yml pi-predownload '0'，
+      # CI 缺省同样关闭）→ beforePack 恒落 state=not-bundled → 打包内恒无 pi-darwin-x64 可
+      # exec，原「Rosetta 轻量冒烟」步的 not-bundled 早退分支恒命中（打印 passed 即 exit 0，
+      # exec 循环永不执行）——恒绿假象零验证，整体删除。
+      # mac-x64 产物验证由同 job 前置的 Postbuild validation（postbuild-validate.sh）承接：
+      # main executable / dmg 产物名架构段 / node-pty darwin-x64 prebuilds 的 Mach-O 头断言
+      # （交叉链路若静默回退成 arm64 构建，产物名 + 头部架构双重拦截）+ pi-installer
+      # status.json 存在性 / state 合法性（若恢复随包携带，ready payload 完整性与
+      # pi-darwin-x64 Mach-O 架构亦在此断言）；runtime JS bundle 双架构字节同源（同一构建
+      # 链同一 asar 内容），启动语义由 arm64 job 全量冒烟覆盖。
 
       - name: Runtime smoke test (Windows)
         if: matrix.platform == 'win'
