@@ -7200,13 +7200,13 @@
       "owner": "packages/subagent-core"
     },
     {
-      "id": "E2E-UI-SLIM-01",
+      "id": "E2E-UISLIM-01",
       "summary": "ui-slim shim 符号对账（裸 '@taiji/ui' 瘦入口 vs 全部具名消费）：vite ssr 缺导出静默 undefined，缺口静态拦——消费面（renderer/ui src）或 shim 本体漂移即红",
       "scope": [
         "scripts/check-ui-slim-symbols.mjs",
         "packages/renderer/src/__tests__/helpers/ui-slim.ts",
         "packages/renderer/vitest.config.ts",
-        "packages/renderer/src/**/__tests__/**",
+        "packages/renderer/src/**",
         "packages/ui/src/**"
       ],
       "layer": "L1",

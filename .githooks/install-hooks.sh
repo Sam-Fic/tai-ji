@@ -299,6 +299,21 @@ if [ -n "$EDGE_FADE_STAGED" ]; then
 fi
 
 # ============================================================================
+# ui-slim shim 符号对账（renderer 测试侧裸 '@taiji/ui' 瘦入口的缺口拦截）
+#   vite ssr 转译下「import 了 shim 未导出的符号」是静默 undefined（非 import 期报错），
+#   缺口只能靠本检查拦。触发面 = renderer/ui 的 src（消费方可能新增裸入口 import）、
+#   shim 本体、renderer vitest.config.ts（alias 接线）。按 R1 惯例不设独立 SKIP 开关。
+# ============================================================================
+UI_SLIM_STAGED=$(echo "$STAGED_FILES" | grep -E "^packages/renderer/src/|^packages/ui/src/|^packages/renderer/vitest\.config\.ts$|^scripts/check-ui-slim-symbols\.mjs$" || true)
+if [ -n "$UI_SLIM_STAGED" ]; then
+    echo -e "${BLUE}[INFO] 运行 ui-slim shim 符号对账检查...${NC}"
+    if ! node scripts/check-ui-slim-symbols.mjs; then
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+fi
+
+# ============================================================================
 # 1. 前端 ESLint 检查
 # ============================================================================
 

@@ -111,8 +111,21 @@ export function selectAffectedDomains(slices, broadcastCarriers, files) {
 /** --check/--staged 核心：watched root 下且不被任何域/池覆盖（scope ∪ tests ∪ sharedBy 键）的文件。 */
 export function unregisteredWatchedFiles(slices, roots, files) {
   return files.filter(
-    (f) => roots.some((r) => f.startsWith(r)) && !slices.some((s) => sliceCovers(s, f) || Boolean(s.sharedBy?.[f])),
+    (f) =>
+      roots.some((r) => f.startsWith(r)) &&
+      !isTestInfra(f) &&
+      !slices.some((s) => sliceCovers(s, f) || Boolean(s.sharedBy?.[f])),
   )
+}
+
+/** [HISTORICAL] __tests__ 目录下的非测试基建文件（helpers/setups/fixtures）豁免归域门禁：
+ *  域切片注册表的 tests 条目按定义只收测试文件（check-domain-slices 同一判据），基建文件
+ *  无归域义务、也不可能被登记——不豁免则任何 helper/setups 单独 staged 都会假红
+ *  （2026-12-05 renderer 测试侧 ui-slim.ts 新增时首撞；同目录先例 reka-ui-slim.ts 只是
+ *  此前从未单独 staged 而未暴露）。 */
+function isTestInfra(f) {
+  const m = f.match(/\/__tests__\/(.+\.\w+)$/)
+  return Boolean(m && !/\.(test|spec)\.(ts|tsx|mjs|js)$/.test(m[1]))
 }
 
 /** 目录存在且为目录（watched roots 推导用）。 */

@@ -75,17 +75,23 @@ export default taijiTestConfig({
   },
   plugins: [vue()],
   resolve: {
-    alias: {
-      '@': resolve(__dirname, 'src'),
-      '@taiji/shared': resolve(__dirname, '../shared/src'),
-      '@taiji/core': resolve(__dirname, '../core/src'),
-      '@taiji/ui': resolve(__dirname, '../ui/src'),
+    alias: [
+      // 裸 '@taiji/ui' → 瘦入口 shim（仅测试侧，先例 = 下方 reka-ui shim）：barrel ~200+ 模块
+      // 闭包，60+ 文件只为个别小符号 import 裸入口——vitest 单 vite server 串行服务模块请求，
+      // barrel 是全量轮墙钟最大单点请求源。符号面与维护契约见 shim 文件头；新增裸入口
+      // import 而 shim 未导出时 import 期即报错（fail-fast）。子路径（'@taiji/ui/features/...'
+      // 等）不走本规则，由下一条目录前缀改写承接（与原行为一致）。
+      { find: /^@taiji\/ui$/, replacement: resolve(__dirname, 'src/__tests__/helpers/ui-slim.ts') },
+      { find: '@taiji/ui', replacement: resolve(__dirname, '../ui/src') },
+      { find: '@', replacement: resolve(__dirname, 'src') },
+      { find: '@taiji/shared', replacement: resolve(__dirname, '../shared/src') },
+      { find: '@taiji/core', replacement: resolve(__dirname, '../core/src') },
       // reka-ui 桶装载削减（仅测试侧）：'reka-ui' → 瘦入口 shim（12 个在用组件子树的
       // 逐文件 re-export，见 shim 文件头）。dist/index.js 桶每测试文件装载 ~280ms
       // （265 文件合计 ~75s CPU，装载成本第一热点，数据见 .tmp/round4-a-import-durations.md）；
       // shim 后仅装载在用子树。新增 reka-ui 组件 import 须同步补 shim（缺导出 import 期
       // 即报错，fail-fast）。生产构建（vite.config.ts）与 typecheck 不经此 alias。
-      'reka-ui': resolve(__dirname, 'src/__tests__/helpers/reka-ui-slim.ts'),
-    },
+      { find: 'reka-ui', replacement: resolve(__dirname, 'src/__tests__/helpers/reka-ui-slim.ts') },
+    ],
   },
 })
