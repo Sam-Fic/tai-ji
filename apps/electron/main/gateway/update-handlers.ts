@@ -59,7 +59,6 @@ import type { UpdateErrorInfo } from '../update/types.js'
 import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
 import { writePendingUpdate, readPendingUpdate } from '../update/pending-update.js'
-import { PI_VERSION } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { getUpdateSettings, setUpdateSettings, normalizeUpdateSourcePref } from '../update/update-settings.js'
 import type { IUpdateOrchestrator, UpdateProgressCallback } from '../update/orchestrator.js'
@@ -71,7 +70,7 @@ import { classifyNetError } from '../update/net-errors.js'
 import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
 import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
-import { ensurePiRuntime } from '../update/pi-runtime-cache.js'
+import { ensurePiRuntime, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
 import { executePiUpgradeDisposition } from '../update/pi-upgrade-disposition.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
@@ -550,11 +549,17 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       const disposition = await executePiUpgradeDisposition({
         manifest: release.compat,
         currentAppVersion: app.getVersion(),
-        installedPiVersion: PI_VERSION,
+        // 分流基准 = runtime-cache 本地实装版本（P17），不是编译期 PI_VERSION 常量：
+        // pi-only 成功后目标版本已装进 runtime-cache，常量仍判「未装」会导致同一 release
+        // 重复点击重杀全部 pi，且 pi-bump release 的 installUpdate 分支永不可达。
+        installedPiVersion: resolveInstalledPiVersion(getDataDir(), release.compat?.piVersion),
         downloadPi: async (version) => { await ensurePiRuntime({ dataDir: getDataDir(), version }) },
         restartPi: async () => {
-          // 关 holder（SIGTERM pi + 自退）后重新起 holder；runtime 重连新 holder。
-          await deps.holder?.close()
+          // 关 holder（SIGTERM pi + 自退）后必须立即重开 holder，再重启 runtime：新
+          // runtime 继承的 TAIJI_PI_HOLDER_SOCKET 指向同一 socket 路径，必须已有活
+          // holder 监听——否则新 runtime 首次 holder 接触 holderFatal → shutdown
+          // （ADR-0190 禁自动重启，用户手动重试同 env 再死，应用不可用直到整个 app 重启）。
+          await deps.holder?.restart()
           await deps.runtime.restartForConfigChange()
         },
         // app 升级支的退出调度由下方 install 流程统一编排；此处不重复调用。

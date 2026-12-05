@@ -230,14 +230,13 @@ export function holderAttach(socketPath, { appVersion, piBinarySha256, mainPid =
   })
 }
 
-/** 以非阻塞写端向 FIFO 发 ack（无读者 ENXIO 时跳过，与 production writeFerryAck 同语义）。 */
-export function writeAckFifo(fifo, text = 'attached\n') {
-  let fd
-  try { fd = fs.openSync(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK) } catch (error) {
-    if (error?.code === 'ENXIO' || error?.code === 'ENOENT') return false
-    throw error
-  }
-  try { fs.writeSync(fd, text); return true } finally { fs.closeSync(fd) }
+/** 以 tmp+rename 原子写 ack 标志文件（与 production writeFerryAck 同语义：脚本 S5b 轮读）。 */
+export function writeAckFlag(flagPath, text = 'attached\n') {
+  const tmp = `${flagPath}.tmp-${process.pid}`
+  fs.mkdirSync(path.dirname(flagPath), { recursive: true })
+  fs.writeFileSync(tmp, text)
+  fs.renameSync(tmp, flagPath)
+  return true
 }
 
 export async function holderInstance(socketPath, sessionId) {
@@ -465,7 +464,7 @@ export async function launchInstance(evidence, { scenario, responses, dataDir: f
     pidFile,
     socketPath: path.join(dataDir, 'run/pi-holder.sock'),
     updateResultPath: path.join(dataDir, 'update/update-result.json'),
-    ackFifo: path.join(dataDir, 'update/pi-holder-ferry.fifo'),
+    ackFlagPath: path.join(dataDir, 'update/pi-holder-ferry-ack'),
     holderPid: snapshot.holderPid,
     mainPid: snapshot.mainPid,
     runtimePid: (readJson(path.join(dataDir, 'runtime-instance.json')) ?? {}).pid,
@@ -500,23 +499,15 @@ const rootsOf = (bundle) => [bundle.mainPid, bundle.holderPid, bundle.runtimePid
 export const pidsOf = (bundle, dimension) => ownedPids(rootsOf(bundle), dimension)
 export const bgOf = (bundle) => ownedPids(rootsOf(bundle), 'bgBash')
 
-/** ack FIFO 观测（非阻塞读端；无写者时 ENXIO 跳过，下一轮重试）。 */
-export function watchAckFifo(fifo) {
+/** ack 标志文件观测（轮读存在性 + 内容；与升级脚本 S5b 同语义，未落盘时继续等）。 */
+export function watchAckFlag(flagPath) {
   const state = { received: null }
-  let fd
-  try { fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK) } catch { return { get received() { return null }, stop() { return null } } }
   const timer = setInterval(() => {
     if (state.received) return
-    try {
-      const buf = Buffer.alloc(4096)
-      const n = fs.readSync(fd, buf, 0, buf.length, null)
-      if (n > 0) state.received = buf.subarray(0, n).toString('utf8').trim()
-    } catch { /* 无数据 */ }
+    try { state.received = fs.readFileSync(flagPath, 'utf8').trim() } catch { /* 未落盘，继续等 */ }
   }, POLL_INTERVAL_MS)
   timer.unref?.()
-  return { get received() { return state.received }, stop() {
-    clearInterval(timer); try { fs.closeSync(fd) } catch { /* 已关 */ }; return state.received
-  } }
+  return { get received() { return state.received }, stop() { clearInterval(timer); return state.received } }
 }
 
 /**
@@ -579,6 +570,7 @@ export class ProbeMain {
     this.socketPath = path.join(dataDir, 'run/pi-holder.sock')
     this.pidFile = path.join(dataDir, 'run/pi-holder.json')
     this.ackFifo = path.join(dataDir, 'update/pi-holder-ferry.fifo')
+    this.ackFlagPath = path.join(dataDir, 'update/pi-holder-ferry-ack')
     this.updateResultPath = path.join(dataDir, 'update/update-result.json')
     this.holder = null
     this.runtimes = []

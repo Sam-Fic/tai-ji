@@ -40,7 +40,7 @@ import {
   getEnginePidFilePath,
   assertSocketPathLength,
 } from './paths.js'
-import { getIpcEndpoint } from './endpoint/index.js'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import {
   CONTROL_MAX_FRAME_BYTES,
   CHANNEL_QUEUE_MAX_BYTES,

@@ -319,7 +319,7 @@
 
 - **差异**：POSIX Unix socket 是文件系统对象，监听后留下文件并受 104 字节路径上限约束；Windows named pipe 是内核对象，无文件残留且不受该路径上限约束。
 - **根因**：两类操作系统 IPC 对象的生命周期与寻址方式不同。
-- **判定**：`IpcEndpoint.leavesFileResidue` 决定启动探活、权限收敛与关停清扫；`assertAddressLength` 只在 Unix socket 实现执行。subagent 的跨重启稳定通道（subagent-control）已改用不含 PID 的固定地址；仍含 PID 的实例级地址只用于同进程生命周期内的一次性连接。holder 控制 socket 同样走稳定地址。
+- **判定**：`IpcEndpoint.leavesFileResidue` 决定启动探活、权限收敛与关停清扫；`assertAddressLength` 只在 Unix socket 实现执行。地址公式与实现选择的 SSOT = `packages/shared/src/ipc-endpoint.ts`（subpath export `@taiji/shared/ipc-endpoint`，跨进程事实契约，消费方 = Electron main / pi-holder 子进程 / runtime subagent-control 三方 Node 进程）：`createIpcEndpoint(注入平台)` 是唯一实现选择点（darwin/linux → unix socket，win32 → named pipe，表外 fail-fast），进程侧经 `getIpcEndpoint()` 单例按 `process.platform` 取实现，调用方可注入平台做三平台对拍。subagent 的跨重启稳定通道（subagent-control）已改用不含 PID 的固定地址；仍含 PID 的实例级地址只用于同进程生命周期内的一次性连接。holder 控制 socket 同样走稳定地址。
 - **退役条件**：出现三平台统一且无文件残留、无长度限制的 IPC 机制，并完成既有协议迁移。
 
 #### 7.11.3 换装文件锁与能力表

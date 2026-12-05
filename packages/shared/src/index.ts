@@ -341,6 +341,9 @@ export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_
 // runtime 实例标识 env 名（connection-datasync-ssot §6.1：main spawn 注入方与
 // runtime auth 应答读取方跨包共用，禁字面量分叉）。
 export { RUNTIME_ID_ENV } from './constants'
+// holder 进程生命周期 env 名族（SSOT，见 constants.ts JSDoc——main / holder / runtime
+// 三方共用，禁字面量分叉）。
+export { PI_HOLDER_SOCKET_ENV, APP_VERSION_ENV, PI_BINARY_SHA256_ENV, MAIN_PID_ENV, HOLDER_BUFFER_MAX_BYTES_ENV } from './constants'
 // Electron IPC 通道名 SSOT（u-foundation：全量 invoke / 推送通道常量——preload 与
 // main 两侧注册 import 消费，renderer 经 preload electronAPI 方法面间接使用）。
 export {

@@ -190,7 +190,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 
 ### 缓冲与水位（S3）
 
-- 每实例一个字节环形缓冲，保存 stdout 从 `checkpoint` 到 `head` 的原字节（LF 分帧在发送时切）；`HOLDER_BUFFER_MAX_BYTES = 64 MiB`（常量，fixture 可用 env 覆盖以测溢出，B-H4）。
+- 每实例一个字节环形缓冲，保存 stdout 从 `checkpoint` 到 `head` 的原字节（LF 分帧在发送时切）；`HOLDER_BUFFER_MAX_BYTES = 64 MiB`（常量，`TAIJI_HOLDER_BUFFER_MAX_BYTES` env 可覆盖以测溢出——TAIJI_ 前缀经出站 env 白名单透传 holder 子进程，B-H4）。
 - 溢出处置：`head - checkpoint > HOLDER_BUFFER_MAX_BYTES` → `pi.stdout.pause()`（holder 停止读 pi 的 stdout 管道）→ 内核管道缓冲满 → pi 的 `writeRawStdout` + `waitForRawStdoutBackpressure`（ node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js:14 引入）阻塞其输出，pi 不丢数据、不被杀、事件循环在其他路径继续；`paused` 帧上报；消费方 checkpoint 推进使缓冲低于上界一半 → `resume()`。不丢字节、不杀进程、不定时。
 - 恰好一次语义：重放起点 = 消费方最后一次 `checkpoint`，终点 = `head`，每批一确认；runtime 对一个实例的一生只从 checkpoint 起消费一次；runtime 死后其已处理未 checkpoint 的尾部会重放给新 runtime（新 runtime 是新进程，不构成重复）；runtime↔renderer 的推送语义不变（ADR-0097 快照回放 / 重连重放）。
 - pi session 日志 tee（架构约定 4）移到 holder：`spawn` 帧的 `sessionLogPath` 由 runtime 给出（`<sessionTree>/logs/pi-<date>.jsonl`），holder 追加写全部 stdout 原字节与 `_spawn_boundary` 行（含 runtimeId），无消费方窗口也有取证。
@@ -202,14 +202,15 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | `<dataDir>/run/pi-holder.json` | holder（唯一写者，tmp + rename，0600） | `{ holderPid, socketPath, mode: "normal" \| "ferry", appVersion, piBinarySha256, mainPid, expected?: { toAppVersion, piBinarySha256 }, ackFifo?, instances: [ { instanceId, sessionId, pid } ], updatedAt }`；新 main 只当连接提示，处置以 `hello` 自报状态或 `ps` 身份门为准；holder 自退前删除（best-effort） |
 | `<dataDir>/run/pi-holder.sock` | holder（listen 前.unlink 旧文件） | 控制 socket；残留文件 connect 得 ECONNREFUSED → 当无 holder |
 | `<dataDir>/logs/pi-holder-stderr.log` | main（stderr sink） | holder / pi stderr；size 轮转复用 runtime stderr sink 策略 |
-| `<dataDir>/update/pi-holder-ferry.fifo` | 升级脚本（`[ -p ] \|\| mkfifo`） | 渡口 ack FIFO；新 main 以 `O_WRONLY \| O_NONBLOCK` 打开：有读者 → 写 ack；ENXIO → 无读者跳过；残留 FIFO 无害 |
+| `<dataDir>/update/pi-holder-ferry.fifo` | enter-ferry 帧字段（协议保持；ack 通道已迁标志文件） | 旧渡口 ack FIFO 的协议字段遗留：holder 仅记录不读写；残留无害 |
+| `<dataDir>/update/pi-holder-ferry-ack` | 新 main（writeFerryAck，tmp+rename 原子写；失败落 updater.log 留痕） | 渡口 ack 标志文件：attach 完成事实持久化，mac 升级脚本 S5b 轮读（替代 FIFO 单发——FIFO 写有 ENXIO/ENOENT 竞态且单发丢失即永久等） |
 
 ### 渡口序列要点（细节见设计文档「执行层设计」节）
 
 1. install handler 兼容支：`installUpdate` 内 `prepareUpdate` spawn 脚本带 `stdio[3] = holder stdin 写端 fd`；handler 在 `app.quit()` 前向 holder stdin 写 `enter-ferry`。
-2. mac 脚本模板：S5 `open "$APP" 3<&-`；新增 S5b `read -r ack < "$ACK_FIFO"`（阻塞读）；`fail()` 不变。脚本内任何长命子命令 `3<&-`（B-H28 静态断言）。linux 脚本模板不进渡口，只做 PID 等待去上限（「升级脚本模板」节，B-H29 / B-H30）。
+2. mac 脚本模板：S5 `open "$APP" 3<&-`；S5b 清残留后轮读 ack 标志文件（`rm -f "$ACK_FLAG"` + `until [ -f "$ACK_FLAG" ]; do sleep 0.5; done`，无墙钟上限）；`fail()` 不变。脚本内任何长命子命令 `3<&-`（B-H28 静态断言）。linux 脚本模板不进渡口，只做 PID 等待去上限（「升级脚本模板」节，B-H29 / B-H30）。
 3. before-quit：兼容支只 `runtime.stop()`；其他退出 `runtime.stop()` 后 `holder.stdin.end()` + await holder exit。
-4. 新 main 启动早期：pid 文件 mode = ferry → connect → `attach`（身份比对）→ `attach-ok` → 写 ack FIFO → 派生 runtime（env `TAIJI_PI_HOLDER_SOCKET`）→ runtime `hello` / `resume`；`attach-rejected` 或无升级凭 → 杀光重启 + `COMPAT_FERRY_REJECTED`。
+4. 新 main 启动早期：pid 文件 mode = ferry → connect → `attach`（身份比对）→ `attach-ok` → 写 ack 标志文件 → 派生 runtime（env `TAIJI_PI_HOLDER_SOCKET`）→ runtime `hello` / `resume`；`attach-rejected` 或无升级凭 → 杀光重启 + `COMPAT_FERRY_REJECTED`。
 5. 残留 holder（非渡口）：connect → `hello` 自报非 ferry → `ps` 身份门（cmdline 含  packages/create-taiji-plugin/src/index.cjs ）→ SIGKILL holder 与记录的 pi pid → 等 socket 关 → 新 holder。
 
 ### 升级脚本模板（mac / linux）
@@ -428,7 +429,7 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | main before-quit 链（ apps/electron/main/main.ts:453 ；现有 `runtime.stop()` 链 :479） | 在 `runtime.stop()` 之后挂 holder 收尾：非升级退出 → `holder.stdin.end()` + await holder exit（与 await runtime exit 同形）；升级（兼容支已写 enter-ferry）→ 跳过 holder 收尾 | holder 挂起不退 → app 退出挂起，用户强制退出收终（ADR-0190）；下次启动残留处置兼底（表 5） |
 | main 启动期（派生 runtime 之前）holder 处置 | 读 pid 文件 → connect → `hello`：ferry 且有升级凭（` update-result.json` status = done 且 version = 本版本）→ `attach` → ack FIFO → 派生 runtime；否则 stale → `ps` 身份门 → SIGKILL → 等 socket 关 → 新 holder | connect 失败 = 无 holder，全新启动；不等待不定时 |
 |  apps/electron/main/update/platform-updater.ts:125  脚本 spawn | `stdio: 'ignore'` → `['ignore','ignore','ignore', holderStdinWriteFd]`（fd 提供者由 main 启动时注入 platform-updater 模块，orchestrator 零改动）；仅 mac / linux 脚本（win 不走渡口） | 提供者未注入（holder 未运行）→ 退回 `stdio: 'ignore'`，升级仍可进行但不保 pi |
-| mac 升级脚本模板（ apps/electron/main/update/updater-script.ts:343  `open` 行） | `open "$APP" 3<&-`；新增 S5b FIFO ack（`{{ACK_FIFO}}` 模板变量 = `<dataDir>/update/pi-holder-ferry.fifo`，常量在 ` update/constants.ts`） | FIFO 读阻塞 = 事件等待；`fail()` 路径不变 |
+| mac 升级脚本模板（ apps/electron/main/update/updater-script.ts:343  `open` 行） | `open "$APP" 3<&-`；S5b ack 标志文件轮读（`{{ACK_FLAG}}` 模板变量 = `<dataDir>/update/pi-holder-ferry-ack`，常量在 ` update/constants.ts`） | 轮读 = 事件等待，无墙钟上限；`fail()` 路径不变 |
 | linux 升级脚本模板 PID 等待段（ apps/electron/main/update/updater-script.ts:398 ） | 删 `wait_loops` 计数与 `-gt 120 → fail "app still running"` 分支，循环体与 mac S0b 同形（U21「linux 升级脚本有既有 60s 等待上限，改了。」）；头部注释「60s 超时 abort」同步改写；linux 不进渡口（能力表 false），不加 fd 3 / FIFO（B-H29 / B-H30） | 父进程永不退出 → 脚本持续等待，由用户强制退出收终（ADR-0190）；不再有 60s 放弃路径 |
 | 三端口接入点（散点： apps/electron/main/supervisor/process-control.ts:554  / `:575` / `:613`、  apps/electron/main/supervisor/port-discoverer.ts:81  / `:157`、  packages/runtime/src/infra/subagent-control/paths.ts:50  / `:64`） | platform-ports 枝：散点改为一行委托（`getDescendantPids` → `ops.enumerateDescendants`、 `killProcessTree` → `ops.killTree`、 `isSafeToKill` → `ops.isSafeToKill`、 `getControlSocketPath` → `endpoint.addressFor(...)`、 `assertSocketPathLength` → `endpoint.assertAddressLength`）；调用方经模块级单例 `getProcessTreeOps()` / `getIpcEndpoint()` 持端口（工厂在首次调用时按 `process.platform` 选一次，选择点只在工厂内）；能力表 `COMPATIBLE_RESTART_CAPABILITIES` 改派生（「跨平台端口」章） | 纯重构行为不变：B-P2 / B-P4 同输入对拍 + 既有套件；端口实现文件之外新增 `process.platform` → 门禁红（B-P9）；能力表定义被手写字面量替换 → B-P8 红 |
 | runtime  packages/runtime/src/infra/pi/rpc-client.ts:397 （spawn）/ `:467`（stdout 行读取）/ `:723`（sendRaw）/ `:1176`（kill） | 改经 holder socket：spawn → `spawn` 帧；行读取 → `frames`；sendRaw → `stdin` 帧；kill → `kill` 帧；`wireProcessHandlers` 的三流 'error' 接线改为 socket 'error' / 'close' 接线（close = 致命） | socket 不可用 → `HOLDER_SOCKET_UNAVAILABLE` 显式失败，不回退直连 spawn（否则两个 pi 父模型并存） |

@@ -26,7 +26,7 @@ import path from 'node:path'
 import type { LatestReleaseInfo } from '@taiji/shared'
 import { buildOutboundChildEnv } from '@taiji/shared'
 import {
-  getHolderFerryAckFifoPath,
+  getHolderFerryAckFlagPath,
   getLinuxUpdaterLogPath,
   getLinuxUpdaterScriptPath,
   getUpdateDir,
@@ -127,7 +127,7 @@ export class MacUpdater implements PlatformUpdater {
       sha256,
       logPath: getUpdaterLogPath(),
       resultPath: getUpdateResultFile(),
-      ackFifo: getHolderFerryAckFifoPath(),
+      ackFlag: getHolderFerryAckFlagPath(),
       appName: 'TaiJi',
       targetVersion: release.version,
       // 模板契约：脚本用 kill -0 无上限等待本进程退出；

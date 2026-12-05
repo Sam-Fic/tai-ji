@@ -173,7 +173,7 @@ import { setHolderFatalHandler } from './infra/pi/holder-socket.js'
 import { findHolderInstance, holderMode, listHolderInstances } from './infra/pi/holder-process.js'
 // connection-datasync-ssot §6.1：实例标识 env 名（TAIJI_RUNTIME_ID，supervisor spawn 时
 // 与 token 同点注入；env 名 SSOT 在 shared，禁字面量）。
-import { RUNTIME_ID_ENV } from '@taiji/shared'
+import { RUNTIME_ID_ENV, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 // u17（设计 §6.12）：spawn 清单读侧在 infra SSOT（读写同模块）；组合根注入给 services 层
 // （D6c port 纪律——reap/startup-background-init 不直接 import infra）。
 import { readSpawnMarkerList, sweepStaleSpawnMarkerTmpFiles } from './infra/pi/spawn-markers.js'
@@ -445,7 +445,7 @@ function cleanupLegacyWoolCatalog(): void {
 function wireShutdownSignalHandlers(shutdown: (signal: string, exitCode?: number) => Promise<void>): void {
   process.on('SIGINT', () => shutdown('SIGINT'))
   process.on('SIGTERM', () => shutdown('SIGTERM'))
-  if (process.env.TAIJI_PI_HOLDER_SOCKET !== undefined) {
+  if (process.env[PI_HOLDER_SOCKET_ENV] !== undefined) {
     try {
       const stdinIsPipe = fs.fstatSync(0).isFIFO() || fs.fstatSync(0).isSocket()
       if (stdinIsPipe) {

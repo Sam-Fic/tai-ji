@@ -24,7 +24,8 @@
       "packages/shared/src/crash-journal-schema.ts",
       "packages/shared/src/platform-capabilities.ts",
       "packages/shared/src/fs-semantics.ts",
-      "packages/shared/src/platform-kind.ts"
+      "packages/shared/src/platform-kind.ts",
+      "packages/shared/src/ipc-endpoint.ts"
     ],
     "protocol": [
       "packages/extension-protocol/src/core/**",
@@ -124,7 +125,6 @@
     "packages/runtime/src/infra/__tests__/**",
     "packages/runtime/src/infra/infra-root-bundle.test.ts",
     "packages/runtime/src/infra/pi/__tests__/**",
-    "packages/runtime/src/infra/subagent-control/endpoint/endpoint-platform.test.ts",
     "packages/runtime/src/infra/pi/argv-redact.test.ts",
     "packages/runtime/src/services/message-bus/**",
     "packages/runtime/src/services/scanners/__tests__/scanner-degraded-warn.test.ts",
@@ -168,6 +168,7 @@
     "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts",
     "packages/shared/src/__tests__/platform-capabilities.test.ts",
     "packages/shared/src/__tests__/fs-semantics.test.ts",
+    "packages/shared/src/__tests__/ipc-endpoint.test.ts",
     "apps/electron/main/test/sound-handlers.test.ts",
     "packages/extension-protocol/src/system-notices/**"
   ],

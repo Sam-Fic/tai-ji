@@ -22,7 +22,7 @@ assert(!script.includes('60s'), 'linux updater header must not mention 60s')
 assert(script.includes('fail "internal error"'), 'missing PARENT_PID must remain a contract failure')
 const failPaths = [...script.matchAll(/fail "([^"]+)"/g)].map(match => match[1]).filter(error => error !== 'internal error')
 assert.deepEqual([...new Set(failPaths)].sort(), ['backup failed', 'mv failed', 'read-only volume', 'sha mismatch'])
-assert(!script.includes('ACK_FIFO') && !script.includes('3<&-'), 'linux updater must not join the mac ferry')
+assert(!script.includes('ACK_FIFO') && !script.includes('ACK_FLAG') && !script.includes('3<&-'), 'linux updater must not join the mac ferry')
 
 console.log('loop-shape=mac-s0b')
 console.log('counter-absent=1')

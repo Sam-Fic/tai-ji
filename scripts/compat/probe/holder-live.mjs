@@ -40,9 +40,9 @@ import {
   BG_TASK_MARKER, BG_TASK_SLEEP_SEC, BUFFER_GROW_TIMEOUT_MS, DEV_DATA_PARENT, EVENT_TIMEOUT_MS,
   ProbeFailure, READY_TIMEOUT_MS, RESTART_TIMEOUT_MS, SKILL_DATA_ROOT, SKILL_SCRIPTS,
   ProbeMain, auditFrames, bgBashResponses, bgOf, cleanResponsesFiles, descendantsOf, dirBytes, ensureHolderBundle,
-  holderHello, holderInstance, holderLatestInstance, holderAttach, writeAckFifo, importRepo, isAlive, launchInstance, logText, multiTurnResponses,
+  holderHello, holderInstance, holderLatestInstance, holderAttach, writeAckFlag, importRepo, isAlive, launchInstance, logText, multiTurnResponses,
   nudgeDetachedInstance, nudgeInstance, nudgePiViaHolder, ownedPids, pidsOf, pickRuntimePort, portListeners, psSnapshot, readJson, readText,
-  runTsx, sessionWithTurn, skillLib, sleep, until, waitBufferGrowth, waitBufferGrowthByInstance, watchAckFifo, watchHolderModes,
+  runTsx, sessionWithTurn, skillLib, sleep, until, waitBufferGrowth, waitBufferGrowthByInstance, watchAckFlag, watchHolderModes,
   writeResponsesFile, REPO,
 } from './lib/holder-live-core.mjs'
 
@@ -467,17 +467,17 @@ console.log(JSON.stringify(m.COMPATIBLE_RESTART_CAPABILITIES))`.trim())
 async function attachNewMainLifeline(main, ferryExpect) {
   fs.mkdirSync(path.dirname(main.updateResultPath), { recursive: true })
   fs.writeFileSync(main.updateResultPath, JSON.stringify({ status: 'done', version: ferryExpect.toAppVersion }))
-  // 真实升级脚本会先 `[ -p ] || mkfifo`；探针无脚本，按同一契约建 FIFO。
-  if (!fs.existsSync(main.ackFifo)) execFileSync('mkfifo', [main.ackFifo])
-  const ackWatch = watchAckFifo(main.ackFifo)
+  // 新 main attach 完成后写 ack 标志文件（生产 writeFerryAck 同语义：tmp+rename 原子写，
+  // 脚本 S5b 轮读；FIFO 通道已随 dmg-r1-13 退役）。
+  const ackWatch = watchAckFlag(main.ackFlagPath)
   const { reply: attachReply } = await holderAttach(main.socketPath, {
     appVersion: ferryExpect.toAppVersion, piBinarySha256: ferryExpect.piBinarySha256,
   })
   evidence.step({ step: 'startup-disposition', command: 'holder attach (production frame)', stats: { reply: attachReply.type } })
   evidence.assert('startup-disposition-attached', attachReply.type === 'attach-ok', { actual: String(attachReply.type) })
   if (attachReply.type !== 'attach-ok') throw new ProbeFailure(`渡口 attach 未成功（${String(attachReply.type)}）`, { attachReply })
-  writeAckFifo(main.ackFifo)
-  const ack = await until(() => ackWatch.received ?? undefined, { label: 'ack FIFO 收到 attached' })
+  writeAckFlag(main.ackFlagPath)
+  const ack = await until(() => ackWatch.received ?? undefined, { label: 'ack 标志文件收到 attached' })
   ackWatch.stop()
   check('ferry-ack-received', ack === 'attached', `ack=${ack}`)
 }

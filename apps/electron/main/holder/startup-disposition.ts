@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import * as constants from 'node:constants'
-import { closeSync, openSync, writeSync } from 'node:fs'
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import type net from 'node:net'
 import type { FerryRejectionReason } from './protocol.js'
 import { buildOutboundChildEnv } from '@taiji/shared'
@@ -20,7 +20,10 @@ export interface StartupDispositionDeps { // oe-exempt:20261201:framework:holder
   appVersion: string
   piBinarySha256: string
   updateResultPath: string
-  ackFifo: string
+  /** 「attach 完成」持久化标志文件（mac 升级脚本 S5b 轮读；替代 FIFO 单发）。 */
+  ackFlagPath: string
+  /** ack 写失败留痕目标（updater.log；缺省落 stderr，单测注入免留盘）。 */
+  updaterLogPath?: string
   connect: (socketPath: string) => Promise<HolderConnection>
   processIdentity?: (pid: number) => string
   /** 进程父 pid（归属校验用；缺省走 ps）。 */
@@ -48,7 +51,7 @@ export async function disposeHolderAtStartup(deps: StartupDispositionDeps): Prom
       if (reply.type === 'attach-ok') {
         attached = true
         deps.onAttached?.(connection)
-        writeFerryAck(deps.ackFifo)
+        writeFerryAck(deps.ackFlagPath, deps.updaterLogPath)
         return 'attached'
       }
       const reason = String(reply.reason ?? 'holder-state') as FerryRejectionReason
@@ -127,11 +130,24 @@ function processIdentity(pid: number): string {
   return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', env: buildOutboundChildEnv({ parentEnv: process.env }) })
 }
 
-export function writeFerryAck(fifo: string): void {
-  let fd: number
-  try { fd = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENXIO' || (error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw error
+/**
+ * 把「attach 完成」事实持久化为文件标志（tmp + rename 原子写）：mac 升级脚本 S5b 轮读该
+ * 标志替代 FIFO 单发。FIFO 写有 ENXIO/ENOENT 竞态（脚本尚未 mkfifo / 尚未开读端时单发
+ * 丢失且无重试，attach 已完成而脚本永远等下去）；标志文件晚到也能被轮询看到，没有
+ * 「写早了」形态。写失败落 updater.log 留痕（脚本等不到 ack 时这是唯一排查证据），不静默。
+ */
+export function writeFerryAck(flagPath: string, logPath?: string): void {
+  try {
+    mkdirSync(dirname(flagPath), { recursive: true })
+    const tmp = `${flagPath}.tmp-${process.pid}`
+    writeFileSync(tmp, `${new Date().toISOString()} attached\n`, { mode: 0o600 })
+    renameSync(tmp, flagPath)
+  } catch (error) {
+    const message = `[${new Date().toISOString()}] ferry-ack write failed: ${error instanceof Error ? error.message : String(error)}\n`
+    if (logPath !== undefined) {
+      try { appendFileSync(logPath, message) } catch { process.stderr.write(message) }
+      return
+    }
+    process.stderr.write(message)
   }
-  try { writeSync(fd, 'attached\n') } finally { closeSync(fd) }
 }

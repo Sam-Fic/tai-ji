@@ -514,3 +514,23 @@ export const TTS_CACHE_MAX_BYTES: number = 512 * 1024 * 1024
  * 漏登记则随 spawn 链泄漏到全部 pi 子进程 env。
  */
 export const RUNTIME_ID_ENV = 'TAIJI_RUNTIME_ID' as const
+
+/**
+ * holder 进程生命周期 env 名族（SSOT——main 写入方与 holder/runtime 读取方共用，禁字面量
+ * 分叉，同 RUNTIME_ID_ENV 纪律）。同一函数体内混用 import 常量与字面量 = 双标准（曾有
+ * 四键全字面量散布，grep shared 零命中）。
+ *
+ * - PI_HOLDER_SOCKET_ENV：main → runtime/holder 的 holder socket 地址；runtime/holder
+ *   以其在场判定 holder 模式（stdin EOF 生命线 / spawn 路由）。
+ * - APP_VERSION_ENV / PI_BINARY_SHA256_ENV：main spawn holder 时注入的身份数据，holder
+ *   attach 握手与渡口 expected 比对用。
+ * - MAIN_PID_ENV：main pid，holder 侧 main 死亡收终的归属校验输入。
+ * - HOLDER_BUFFER_MAX_BYTES_ENV：holder 单实例 stdout 缓冲上限旋钮（64 MiB 缺省）。带
+ *   TAIJI_ 前缀是硬性要求——main spawn holder 经 buildOutboundChildEnv 出站白名单，非
+ *   TAIJI_ 前缀键被剥除，旋钮在产品 spawn 链不可达（只剩探针直 spawn 生效）。
+ */
+export const PI_HOLDER_SOCKET_ENV = 'TAIJI_PI_HOLDER_SOCKET' as const
+export const APP_VERSION_ENV = 'TAIJI_APP_VERSION' as const
+export const PI_BINARY_SHA256_ENV = 'TAIJI_PI_BINARY_SHA256' as const
+export const MAIN_PID_ENV = 'TAIJI_MAIN_PID' as const
+export const HOLDER_BUFFER_MAX_BYTES_ENV = 'TAIJI_HOLDER_BUFFER_MAX_BYTES' as const

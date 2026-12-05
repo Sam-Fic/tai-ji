@@ -63,7 +63,7 @@ import path from 'node:path'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { app, protocol, net, BrowserWindow, crashReporter } from 'electron'
-import { DEV_PORT_OFFSET, BROWSER_STATE } from '@taiji/shared'
+import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 import type { CrashJournalWriter, LaunchResult } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
 import { createMainContext } from './context.js'
@@ -372,8 +372,15 @@ async function bootstrapMainWindow(): Promise<void> {
 
   // 启动 runtime（mock 模式跳过）
   if (!isDev || holder.enabled) {
-    await holder.attachIfNeeded()
-    process.env.TAIJI_PI_HOLDER_SOCKET = holder.socketPath
+    // attach 链硬失败（socket 中途断连 / 身份门失败 / holder spawn 失败）不再让 bootstrap
+    // 链 unhandled rejection 挂死：跳过 holder（不设 env → runtime 直连模式，pi 由 runtime
+    // 持有），应用可用性优先，失败细节留 main 日志。
+    try {
+      await holder.attachIfNeeded()
+      process.env[PI_HOLDER_SOCKET_ENV] = holder.socketPath
+    } catch (error) {
+      console.error(`[main] holder attach failed, continuing without holder: ${errorText(error)}`)
+    }
   }
   if (!process.env.TAIJI_MOCK) await ctx.runtime.startAndNotify(win)
 }

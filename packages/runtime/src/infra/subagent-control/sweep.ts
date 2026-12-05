@@ -33,7 +33,7 @@ import {
   getProcessStartTimeSec,
   pidStartMatchesRegistered,
 } from '../../utils/protocol-background-task.js'
-import { getIpcEndpoint } from './endpoint/index.js'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import { logger } from '../logger.js'
 import { toErrorMessage } from '../../utils/errors.js'
 import { getControlEnginesDir, getControlRunDir, getLegacyRelayChildrenDir } from './paths.js'

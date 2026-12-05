@@ -14,7 +14,7 @@
  */
 import { join } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
-import { getIpcEndpoint } from './endpoint/index.js'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 
 /** 引擎 pid 文件目录名（<dataDir>/run/subagent-engines/，D7）。 */
 export const CONTROL_ENGINES_DIR_NAME = 'subagent-engines'
@@ -56,7 +56,7 @@ export function getControlSocketPath(dataDir: string = getDataDir()): string {
  * 时 listen 静默失败/报 ENAMETOOLONG 类错——fail-fast 并给「缩短 dataDir」恢复指引
  * （win32 named pipe 是内核对象名，不受此限）。
  */
-export { UNIX_SOCKET_PATH_MAX_BYTES } from './endpoint/index.js'
+export { UNIX_SOCKET_PATH_MAX_BYTES } from '@taiji/shared/ipc-endpoint'
 
 export function assertSocketPathLength(socketPath: string): void {
   getIpcEndpoint().assertAddressLength(socketPath)

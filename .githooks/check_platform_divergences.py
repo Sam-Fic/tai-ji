@@ -77,6 +77,10 @@ PLATFORM_SITE_ALLOWLIST = {
         "IpcEndpoint 工厂唯一平台选择点（调用方注入平台）",
     ("packages/runtime/src/infra/subagent-control/endpoint/*", "platform-literal"):
         "IpcEndpoint 工厂 darwin/linux/win32 实现选择，表外 fail-fast",
+    ("packages/shared/src/ipc-endpoint.ts", "process-platform"):
+        "getIpcEndpoint 进程侧单例按 process.platform 取实现，工厂 createIpcEndpoint 只收注入平台（跨进程地址契约 SSOT，语义登记 7.11.2）",
+    ("packages/shared/src/ipc-endpoint.ts", "platform-literal"):
+        "IpcEndpoint 工厂 darwin/linux/win32 实现选择（unix socket / named pipe），表外 fail-fast；语义登记 7.11.2",
     ("apps/electron/main/supervisor/process-tree/*", "process-platform"):
         "ProcessTreeOps 单例唯一平台选择点；实现与调用方不读 process.platform",
     ("apps/electron/main/supervisor/process-tree/*", "platform-literal"):

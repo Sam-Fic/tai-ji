@@ -55,8 +55,8 @@ export interface UpdaterScriptVars {
   logPath: string
   /** update-result.json 路径（跨进程状态 SSOT） */
   resultPath: string
-  /** 渡口 ack FIFO 路径（open 后阻塞读，新 main 写 ack） */
-  ackFifo: string
+  /** 渡口 ack 标志文件路径（新 main 完成 holder attach 后原子写，脚本 S5b 轮读） */
+  ackFlag: string
   /** app 主二进制名（Contents/MacOS/<appName>，如 'TaiJi'；staging 主二进制存在检查 + 日志用） */
   appName: string
   /** 目标版本号（写日志 + result） */
@@ -121,7 +121,7 @@ function jsonEscapeString(s: string): string {
  *         等待退出是「不拆运行中进程底座」的检查，模板侧同样 fail-fast 兜底）
  */
 export function buildUpdaterScript(vars: UpdaterScriptVars): string {
-  const { appBundle, dmgPath, sha256, logPath, resultPath, ackFifo, appName, targetVersion, parentPid } = vars
+  const { appBundle, dmgPath, sha256, logPath, resultPath, ackFlag, appName, targetVersion, parentPid } = vars
   if (!parentPid) {
     // 模板契约：无 PARENT_PID 就没有可靠的「等待 app 退出」检查，宁可拒绝升级
     // 也不静默跳过等待（静默跳过 = 升级脚本可能拆掉运行中进程的底座）。
@@ -137,7 +137,7 @@ export function buildUpdaterScript(vars: UpdaterScriptVars): string {
     .replace(/\{\{SHA256\}\}/g, shellEscapeDoubleQuote(sha256))
     .replace(/\{\{LOG_PATH\}\}/g, shellEscapeDoubleQuote(logPath))
     .replace(/\{\{RESULT_PATH\}\}/g, shellEscapeDoubleQuote(resultPath))
-    .replace(/\{\{ACK_FIFO\}\}/g, shellEscapeDoubleQuote(ackFifo))
+    .replace(/\{\{ACK_FLAG\}\}/g, shellEscapeDoubleQuote(ackFlag))
     .replace(/\{\{APP_NAME\}\}/g, shellEscapeDoubleQuote(appName))
     .replace(/\{\{TARGET_VERSION\}\}/g, safeVersion)
     .replace(/\{\{PARENT_PID\}\}/g, shellEscapeDoubleQuote(parentPid))
@@ -209,7 +209,7 @@ STAGED_APP="$STAGING_DIR/$APP_BASENAME"
 MAIN_BINARY="$STAGED_APP/Contents/MacOS/{{APP_NAME}}"
 RESULT_TMP="{{RESULT_PATH}}.tmp"
 PARENT_PID="{{PARENT_PID}}"
-ACK_FIFO="{{ACK_FIFO}}"
+ACK_FLAG="{{ACK_FLAG}}"
 
 # result 原子写（tmp + mv，m12）：避免读到半截 JSON。
 # {{TARGET_VERSION}} 经 printf %s 参数传递（不经 format 转义），已做 shell 转义的
@@ -347,10 +347,14 @@ write_result "done" ""
 echo "[\$(date)] update done, restarting"
 open "\$APP" 3<&-
 
-# ── S5b: 等待新 main 完成 holder attach 后写 ack（内核事件等待，无墙钟）──
+# ── S5b: 等待新 main 完成 holder attach（attach 事实持久化为标志文件，此处轮读替代
+#    FIFO 阻塞读：FIFO 写有 ENXIO/ENOENT 竞态且单发丢失即永久等；标志文件晚到也能看到。
+#    无墙钟上限——attach 未发生时与 holder 渡口同样等待，收终归人）──
 echo "[\$(date)] [stage] S5b ferry-ack wait"
-[ -p "\$ACK_FIFO" ] || mkfifo "\$ACK_FIFO"
-read -r ack < "\$ACK_FIFO"
+rm -f "$ACK_FLAG"
+until [ -f "$ACK_FLAG" ]; do
+  sleep 0.5
+done
 echo "[\$(date)] [stage] S5b ferry-ack received"
 `
 

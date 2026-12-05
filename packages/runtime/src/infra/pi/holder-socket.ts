@@ -1,4 +1,5 @@
 import { createConnection, type Socket } from 'node:net'
+import { PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 
 export interface HolderInstanceInfo { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
   instanceId: number
@@ -48,8 +49,8 @@ export class HolderSocket {
   }
 
   static requiredAddress(): string {
-    const address = process.env.TAIJI_PI_HOLDER_SOCKET
-    if (!address) throw new Error('HOLDER_SOCKET_UNAVAILABLE: TAIJI_PI_HOLDER_SOCKET is not set')
+    const address = process.env[PI_HOLDER_SOCKET_ENV]
+    if (!address) throw new Error(`HOLDER_SOCKET_UNAVAILABLE: ${PI_HOLDER_SOCKET_ENV} is not set`)
     return address
   }
 

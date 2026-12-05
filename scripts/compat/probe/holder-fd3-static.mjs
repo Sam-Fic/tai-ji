@@ -8,7 +8,9 @@ const commands = mac.split('\n').filter(line => !line.trimStart().startsWith('#'
 const openClosesFd3 = commands.some(line => /^open "\$APP" 3<&-$/.test(line))
 const backgroundClosesFd3 = commands.length > 0 && commands.every(line => / 3<&-$/.test(line))
 const openIndex = mac.indexOf('open "$APP" 3<&-')
-const ackIndex = mac.indexOf('read -r ack < "$ACK_FIFO"')
+// S5b ack 等待随通道演进从 FIFO 阻塞读改为标志文件轮读；静态断言的语义不变：
+// ack 等待必须发生在 open（拉起新 app）之后。
+const ackIndex = mac.indexOf('rm -f "$ACK_FLAG"')
 const ackReadAfterOpen = openIndex >= 0 && ackIndex > openIndex
 
 assert(openClosesFd3, 'mac open must close fd 3')

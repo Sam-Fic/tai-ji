@@ -268,3 +268,55 @@ describe('HolderChildProcess 帧编排（真实 socket 通道）', () => {
     expect(fatalHandled).toHaveLength(1)
   })
 })
+
+describe('checkpoint 边界契约（dmg-r1-12 回归：checkpoint 必须是完整 LF 边界）', () => {
+  async function startedChild() {
+    const s = await startedServer()
+    const child = await spawnViaHolder(spawnRequest(), 'rt-checkpoint')
+    const stdoutChunks: string[] = []
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk.toString()))
+    return { s, child, stdoutChunks }
+  }
+
+  it('partial 批（行中切片）checkpoint 回退到本批最后完整 LF 边界，不回 frame.to', async () => {
+    const { s, child, stdoutChunks } = await startedChild()
+    // 批字节 "ab\ncd"（to=5 是半行切片点）：checkpoint 落 LF 后（3），不是 5
+    s.push(0, { type: 'frames', instanceId: 1, from: 0, to: 5, lines: ['ab', 'cd'] })
+    await waitFor(() => s.allFrames().some((f) => f.type === 'checkpoint'))
+    expect(s.allFrames().find((f) => f.type === 'ack')).toEqual({ type: 'ack', instanceId: 1, offset: 5 })
+    expect(s.allFrames().find((f) => f.type === 'checkpoint')).toEqual({ type: 'checkpoint', instanceId: 1, offset: 3 })
+    expect(stdoutChunks).toEqual(['ab\n'])
+
+    // 尾段补全批 "ef\n"：pending 半行拼回后整段交付，checkpoint 推进到批尾（字节全消费）
+    s.push(0, { type: 'frames', instanceId: 1, from: 5, to: 8, lines: ['ef', ''] })
+    await waitFor(() => s.allFrames().filter((f) => f.type === 'checkpoint').length === 2)
+    expect(s.allFrames().filter((f) => f.type === 'checkpoint')[1]).toEqual({ type: 'checkpoint', instanceId: 1, offset: 8 })
+    expect(stdoutChunks).toEqual(['ab\n', 'cdef\n'])
+    child.disconnect()
+  })
+
+  it('批内无完整行 → checkpoint 延迟不回（待完整帧再落），ack 照常推进', async () => {
+    const { s, child, stdoutChunks } = await startedChild()
+    s.push(0, { type: 'frames', instanceId: 1, from: 0, to: 4, lines: ['abcd'] })
+    await new Promise((r) => setTimeout(r, 25)) // 一拍事件循环：给误发 checkpoint 留暴露窗口
+    expect(s.allFrames().find((f) => f.type === 'ack')).toEqual({ type: 'ack', instanceId: 1, offset: 4 })
+    expect(s.allFrames().filter((f) => f.type === 'checkpoint')).toEqual([])
+    expect(stdoutChunks).toEqual([])
+
+    s.push(0, { type: 'frames', instanceId: 1, from: 4, to: 6, lines: ['ef', ''] })
+    await waitFor(() => s.allFrames().some((f) => f.type === 'checkpoint'))
+    expect(s.allFrames().find((f) => f.type === 'checkpoint')).toEqual({ type: 'checkpoint', instanceId: 1, offset: 6 })
+    expect(stdoutChunks).toEqual(['abcdef\n'])
+    child.disconnect()
+  })
+
+  it('多字节 UTF-8 半行：边界按字节回扣（char 数 ≠ 字节数）', async () => {
+    const { s, child, stdoutChunks } = await startedChild()
+    // 批字节 = 中文(3+3) + \n(1) + 半(3) = 10；checkpoint 落 \n 后 = 7（半行「半」占 3 字节）
+    s.push(0, { type: 'frames', instanceId: 1, from: 0, to: 10, lines: ['中文', '半'] })
+    await waitFor(() => s.allFrames().some((f) => f.type === 'checkpoint'))
+    expect(s.allFrames().find((f) => f.type === 'checkpoint')).toEqual({ type: 'checkpoint', instanceId: 1, offset: 7 })
+    expect(stdoutChunks).toEqual(['中文\n'])
+    child.disconnect()
+  })
+})

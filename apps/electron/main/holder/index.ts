@@ -2,7 +2,8 @@ import { chmodSync, mkdirSync, rmSync } from 'node:fs'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import { createHash } from 'node:crypto'
-import { getIpcEndpoint } from '../../../../packages/runtime/src/infra/subagent-control/endpoint/index.js'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
+import { APP_VERSION_ENV, PI_BINARY_SHA256_ENV, MAIN_PID_ENV, HOLDER_BUFFER_MAX_BYTES_ENV } from '@taiji/shared'
 import { getProcessTreeOps } from '../supervisor/process-tree/index.js'
 import { HolderController } from './controller.js'
 import { PidFileWriter } from './pid-file.js'
@@ -33,10 +34,12 @@ function parseArgs(argv: string[]): HolderArgs {
 }
 
 function bufferLimit(): number {
-  const raw = process.env.HOLDER_BUFFER_MAX_BYTES
+  // TAIJI_ 前缀是硬性要求：main spawn holder 经 buildOutboundChildEnv 出站白名单，非
+  // TAIJI_ 前缀键被剥除——旋钮必须能从产品 spawn 链透传（溢出实测/降容运维入口）。
+  const raw = process.env[HOLDER_BUFFER_MAX_BYTES_ENV]
   if (raw === undefined) return HOLDER_BUFFER_MAX_BYTES
   const value = Number(raw)
-  if (!Number.isSafeInteger(value) || value <= 0) throw new Error('HOLDER_BUFFER_MAX_BYTES must be a positive integer')
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${HOLDER_BUFFER_MAX_BYTES_ENV} must be a positive integer`)
   return value
 }
 
@@ -50,17 +53,23 @@ async function main(): Promise<void> {
   if (endpoint.leavesFileResidue) chmodSync(dirname(args.pidFile), 0o700)
   const pidFile = new PidFileWriter(args.pidFile)
   const controller = new HolderController({ holderPid: process.pid, socketPath: args.socket,
-    appVersion: process.env.TAIJI_APP_VERSION ?? 'unknown',
-    piBinarySha256: process.env.TAIJI_PI_BINARY_SHA256 ?? createHash('sha256').update('').digest('hex'),
-    mainPid: process.env.TAIJI_MAIN_PID === undefined ? undefined : Number(process.env.TAIJI_MAIN_PID),
+    appVersion: process.env[APP_VERSION_ENV] ?? 'unknown',
+    piBinarySha256: process.env[PI_BINARY_SHA256_ENV] ?? createHash('sha256').update('').digest('hex'),
+    mainPid: process.env[MAIN_PID_ENV] === undefined ? undefined : Number(process.env[MAIN_PID_ENV]),
     maxBufferedBytes: bufferLimit(), tree: getProcessTreeOps(), pidFile,
     onShutdownComplete: () => {
       server.close()
-          process.exit(process.exitCode ?? 0)
+      process.exit(process.exitCode ?? 0)
     },
   })
   let controlBuffer = ''
+  // 非法控制帧后的通道停用开关。绝不 destroy stdin：'end' 是 main 死亡的唯一判死信号
+  // （EOF 生命线，G9「main 崩溃杀光」契约），destroy 后 'end' 永不发射，main 崩溃时
+  // holder 与全部 pi 成永久孤儿。非法帧 = 唯一合法写者（main）的协议破坏，记错误 + 停用
+  // 渡口通道（后续帧忽略）保生命线完整；holder 正常职能（spawn/转发/接回）不受影响。
+  let controlChannelDisabled = false
   process.stdin.on('data', (chunk: Buffer) => {
+    if (controlChannelDisabled) return
     controlBuffer += chunk.toString('utf8')
     let newline = controlBuffer.indexOf('\n')
     while (newline >= 0) {
@@ -68,9 +77,8 @@ async function main(): Promise<void> {
       controlBuffer = controlBuffer.slice(newline + 1)
       const frame = parseEnterFerry(line)
       if (!frame) {
-        process.stderr.write('[holder] invalid stdin control frame\n')
-        process.exitCode = 1
-        process.stdin.destroy()
+        process.stderr.write('[holder] invalid stdin control frame; ferry channel disabled (stdin EOF lifeline preserved)\n')
+        controlChannelDisabled = true
         return
       }
       const outcome = controller.enterFerry(frame)

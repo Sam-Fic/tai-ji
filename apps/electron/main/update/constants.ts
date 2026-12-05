@@ -60,9 +60,11 @@ export function getLinuxUpdaterScriptPath(): string {
   return path.join(getUpdateDir(), 'updater-linux.sh')
 }
 
-/** 渡口 ack FIFO：升级脚本 open 后阻塞读，新 main 完成 holder attach 后写入 */
-export function getHolderFerryAckFifoPath(): string {
-  return path.join(getUpdateDir(), 'pi-holder-ferry.fifo')
+/** 渡口 ack 标志文件：新 main 完成 holder attach 后原子写（tmp+rename），mac 升级脚本
+ *  S5b 轮读。替代原 FIFO 单发——FIFO 写有 ENXIO/ENOENT 竞态（脚本尚未 mkfifo/开读端
+ *  时丢失且无重试），标志文件晚到也能被轮询看到。 */
+export function getHolderFerryAckFlagPath(): string {
+  return path.join(getUpdateDir(), 'pi-holder-ferry-ack')
 }
 
 /** mac 升级日志路径 */

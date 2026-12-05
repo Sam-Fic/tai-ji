@@ -34,7 +34,7 @@ import { createWriteStream, existsSync, mkdirSync, renameSync, statSync, writeFi
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { app } from 'electron'
-import { RUNTIME_ID_ENV } from '@taiji/shared'
+import { RUNTIME_ID_ENV, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { readMainLogMaxBytes } from '../logs/main-logger.js'
 import { buildSafeEnv } from './safe-env.js'
@@ -425,7 +425,7 @@ export function spawnRuntimeProcess(
       // 实例标识（connection-datasync-ssot §6.1）：与 token 同点签发同点注入（buildSafeEnv
       // 同一批 extras）。env 名 SSOT = shared RUNTIME_ID_ENV；TAIJI_ 前缀同在白名单内。
       [RUNTIME_ID_ENV]: runtimeId,
-      TAIJI_PI_HOLDER_SOCKET: process.env.TAIJI_PI_HOLDER_SOCKET,
+      [PI_HOLDER_SOCKET_ENV]: process.env[PI_HOLDER_SOCKET_ENV],
     }),
   }
   const child = spawn(cmd, args, spawnOptions)

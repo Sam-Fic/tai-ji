@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { Rpc, cleanup, frameBytes, kill, spawnRequest, startMain, tempDir } from '../fixtures/holder/lib.mjs'
 
 const dir = tempDir('holder-overflow-')
-const main = await startMain(dir, { HOLDER_BUFFER_MAX_BYTES: '1048576' })
+const main = await startMain(dir, { TAIJI_HOLDER_BUFFER_MAX_BYTES: '1048576' })
 const info = await main.info
 let rpc
 try {
