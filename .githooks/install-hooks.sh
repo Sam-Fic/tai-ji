@@ -2448,8 +2448,13 @@ fi
 
 # ============================================================================
 # holder 判定器保护检查（C-proc-31）
-#   scripts/compat/probe/static-scan.mjs 是「holder 不解析 pi 协议 / 无墙钟判死」
-#   与判定器「零 pi 词汇 / 零墙钟」的唯一机器执行面（constraints C-proc-31 登记）。
+#   scripts/compat/probe/static-scan.mjs 是 C-proc-31 的机器执行面，射程两段：
+#   ① 判定器「零 pi 词汇 / 零墙钟」：scripts/compat 根级生产 .mjs（probe/fixtures
+#      探针资产不入射程）；
+#   ② holder「不解析 pi 协议 / 无墙钟判死」：apps/electron/main/holder/** 生产 .ts
+#      （排除 __tests__）+ runtime holder-socket.ts / holder-process.ts；登记型
+#      时间戳（record / pid 文件元数据）经脚本内 HOLDER_DATE_NOW_ALLOW 逐行锚定豁免，
+#      锚漂移即红强制重审。rpc-client.ts 是 pi 协议合法消费方，不入②。
 #   未挂执行点时该登记形同虚设（prune P14 实测），故按改动路径触发：
 #   scripts/compat/** 或 holder / pi 边界源码变更时跑一次静态扫描。
 #   不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。

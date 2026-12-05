@@ -68,7 +68,8 @@ const cases = {
     assert.match(src, /\n    --pi-assets\)/)
     assert.match(src, /PI_ANCHOR=/)
   },
-  // P14 static-scan 只能扫判定器生产源码，不得自伤探针资产。
+  // P14 static-scan 判定器段只扫根级生产源码、不得自伤探针资产（holder 执行层是
+  // 脚本另段射程，本条只锁判定器段结构）。
   P14() {
     const src = read('scripts/compat/probe/static-scan.mjs')
     assert.match(src, /const scannerRoot = join\(root, 'scripts\/compat'\)/)
