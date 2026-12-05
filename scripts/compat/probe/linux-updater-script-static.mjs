@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 
 const moduleUrl = new URL('../../../apps/electron/main/update/updater-script.ts', import.meta.url).href
 const rendered = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `

@@ -6,7 +6,7 @@
 // 用 node 二进制本身充当「pi Bun 二进制」（同为 mmap 可执行 + 同目录惰性读资源），macOS 实证。
 // 运行：node bundle-swap.mjs
 import { spawn, execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, renameSync, rmSync, realpathSync, mkdtempSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync, existsSync, renameSync, rmSync, realpathSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'

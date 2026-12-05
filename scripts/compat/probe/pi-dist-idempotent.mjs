@@ -9,7 +9,7 @@ const dataDir = temp()
 let server
 try {
   if (mode === 'hit') {
-    const { tarball, data } = makeTarball(dataDir)
+    const { data } = makeTarball(dataDir)
     server = await serve((req, res) => {
       if (req.url === '/fixture.tgz') return res.end(data)
       res.setHeader('content-type', 'application/json')

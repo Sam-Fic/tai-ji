@@ -13,7 +13,7 @@ try {
   first = await new Rpc(info.socket).connect()
   await first.hello('runtime-old')
   const a = await first.request({ ...spawnRequest('a'), sessionLogPath: `${dir}/a.jsonl` })
-  const b = await first.request({ ...spawnRequest('b'), sessionLogPath: `${dir}/b.jsonl` })
+  await first.request({ ...spawnRequest('b'), sessionLogPath: `${dir}/b.jsonl` })
   first.send({ type: 'resume', instanceId: a.instanceId })
   first.send({ type: 'stdin', instanceId: a.instanceId, data: `${JSON.stringify({ type: 'echo', value: 'checkpoint' })}\n` })
   const initial = await first.next(f => f.type === 'frames' && f.instanceId === a.instanceId)

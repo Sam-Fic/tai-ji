@@ -274,14 +274,13 @@ export async function nudgeDetachedInstance(socketPath, instanceId) {
     const socket = net.createConnection(socketPath)
     socket.setEncoding('utf8')
     let buffer = ''
-    let resumed = false
     let settled = false
     const finish = (error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       socket.destroy()
-      error ? reject(error) : resolve()
+      if (error) { reject(error) } else resolve()
     }
     const timer = setTimeout(() => finish(new ProbeFailure('nudge 超时', { instanceId })), 10_000)
     socket.on('data', (chunk) => {

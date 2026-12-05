@@ -13,11 +13,9 @@ try {
   rpc.send({ type: 'resume', instanceId: pi.instanceId })
   rpc.send({ type: 'stdin', instanceId: pi.instanceId, data: `${JSON.stringify({ type: 'emit', count: 200 })}\n` })
   const seqs = []
-  let delivered = 0
   while (seqs.length < 200) {
     const frame = await rpc.next(f => f.type === 'frames')
     for (const line of frame.lines.filter(Boolean)) seqs.push(JSON.parse(line).seq)
-    delivered = frame.to
     rpc.send({ type: 'ack', instanceId: pi.instanceId, offset: frame.to })
     rpc.send({ type: 'checkpoint', instanceId: pi.instanceId, offset: frame.to })
   }

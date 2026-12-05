@@ -37,12 +37,12 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  BG_TASK_MARKER, BG_TASK_SLEEP_SEC, BUFFER_GROW_TIMEOUT_MS, DEV_DATA_PARENT, EVENT_TIMEOUT_MS,
+  BG_TASK_MARKER, BUFFER_GROW_TIMEOUT_MS, DEV_DATA_PARENT,
   ProbeFailure, READY_TIMEOUT_MS, RESTART_TIMEOUT_MS, SKILL_DATA_ROOT, SKILL_SCRIPTS,
   ProbeMain, auditFrames, bgBashResponses, bgOf, cleanResponsesFiles, descendantsOf, dirBytes, ensureHolderBundle,
-  holderHello, holderInstance, holderLatestInstance, holderAttach, writeAckFlag, importRepo, isAlive, launchInstance, logText, multiTurnResponses,
-  nudgeDetachedInstance, nudgeInstance, nudgePiViaHolder, ownedPids, pidsOf, pickRuntimePort, portListeners, psSnapshot, readJson, readText,
-  runTsx, sessionWithTurn, skillLib, sleep, until, waitBufferGrowth, waitBufferGrowthByInstance, watchAckFlag, watchHolderModes,
+  holderHello, holderInstance, holderLatestInstance, holderAttach, writeAckFlag, isAlive, launchInstance, logText, multiTurnResponses,
+  nudgeDetachedInstance, ownedPids, pidsOf, pickRuntimePort, portListeners, psSnapshot, readJson, readText,
+  runTsx, sessionWithTurn, skillLib, sleep, until, waitBufferGrowthByInstance, watchAckFlag, watchHolderModes,
   writeResponsesFile, REPO,
 } from './lib/holder-live-core.mjs'
 
@@ -223,7 +223,7 @@ async function crashRenderer(ctx) {
 async function crashRuntime(ctx) {
   const bundle = await launchInstance(evidence, { scenario: 'crash-runtime', responses: bgBashResponses })
   ctx.track(bundle)
-  const { proto, sessionId } = await sessionWithTurn(evidence, bundle.instance, '起后台任务')
+  const { proto } = await sessionWithTurn(evidence, bundle.instance, '起后台任务')
   const bgPids = await until(() => {
     const pids = bgOf(bundle)
     return pids.length > 0 ? pids : undefined
@@ -248,7 +248,6 @@ async function crashRuntime(ctx) {
   const { instance: snapBefore } = await holderLatestInstance(bundle.socketPath)
   const runtimeRecordBefore = readJson(path.join(bundle.dataDir, 'runtime-instance.json'))
   const runtimePid = Number(runtimeRecordBefore?.pid ?? before.runtime.at(-1))
-  const runtimePortBefore = runtimeRecordBefore?.port
   evidence.attach('ps-before-runtime-crash',
     snapshotOf([...before.pi, ...before.holder, ...before.runtime, ...bgPids]))
   evidence.attach('holder-instance-before', snapBefore ?? null)
@@ -701,10 +700,9 @@ async function main() {
   })
   evidence.runId = runId
   const ctx = createContext()
-  let instance = null
 
   try {
-    instance = await SCENARIOS[scenarioName](ctx)
+    await SCENARIOS[scenarioName](ctx)
     evidence.step({ step: 'scenario', command: `node scripts/compat/probe/holder-live.mjs ${scenarioName}`, exitCode: 0 })
   } catch (error) {
     console.error(`\n[holder-live] ${scenarioName} FAILED: ${error instanceof Error ? error.message : String(error)}`)

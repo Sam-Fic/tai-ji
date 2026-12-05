@@ -31,7 +31,6 @@ try {
     const fallback = await resolveRegistryOrder('darwin', 'arm64', async () => ({ status: 0 }), '', 'auto', urls)
     assert.deepEqual(fallback, ['npmjs', 'npmmirror'])
     console.log('variant3-fallback=npmjs,npmmirror\nprobe-method=get-range\nno-head-request=1')
-    const before = mirror.requests.length
     // 首位源失败；第二源仅出现在顺序表中，不收到请求。
       const failServer = await serve((req, res) => { if (req.url.endsWith('/1.0.0')) { res.statusCode = 500; res.end() } else res.end('{}') })
     const beforeDownload = mirror.requests.length

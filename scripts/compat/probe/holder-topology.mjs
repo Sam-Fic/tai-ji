@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { Rpc, alive, cleanup, fixtures, kill, onceLine, spawnRequest, startMain, tempDir } from '../fixtures/holder/lib.mjs'
+import { Rpc, cleanup, fixtures, kill, onceLine, spawnRequest, startMain, tempDir } from '../fixtures/holder/lib.mjs'
 
 const dir = tempDir('holder-topology-')
 const main = await startMain(dir)
