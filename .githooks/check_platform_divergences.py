@@ -73,10 +73,8 @@ PLATFORM_SITE_ALLOWLIST = {
         "平台 chrome mock 基建（三态 detectPlatform + 能力派生）",
     ("packages/shared/src/fs-semantics.ts", "platform-literal"):
         "文件系统事实按平台派生（升级换装/文件锁/fd 继承），唯一纯函数选择点",
-    ("packages/runtime/src/infra/subagent-control/endpoint/*", "process-platform"):
-        "IpcEndpoint 工厂唯一平台选择点（调用方注入平台）",
-    ("packages/runtime/src/infra/subagent-control/endpoint/*", "platform-literal"):
-        "IpcEndpoint 工厂 darwin/linux/win32 实现选择，表外 fail-fast",
+    # （runtime infra/subagent-control/endpoint/* 副本已删——IPC 地址契约收进 shared 子路径单源，
+    #  允许清单由下两行 packages/shared/src/ipc-endpoint.ts 承接）
     ("packages/shared/src/ipc-endpoint.ts", "process-platform"):
         "getIpcEndpoint 进程侧单例按 process.platform 取实现，工厂 createIpcEndpoint 只收注入平台（跨进程地址契约 SSOT，语义登记 7.11.2）",
     ("packages/shared/src/ipc-endpoint.ts", "platform-literal"):

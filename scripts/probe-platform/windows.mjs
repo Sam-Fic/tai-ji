@@ -195,13 +195,12 @@ await tap.check('W3-a: named pipe server/client connect + bidirectional messages
 })
 
 await tap.check('W3-b: pipe naming anchor — named-pipe endpoint win32 form intact', async () => {
-  // 命名形态的单一产出方已按 IPC 端口收进 endpoint/named-pipe.ts（platform-ports 枝），
+  // 命名形态的单一产出方已收进 shared 子路径单源 packages/shared/src/ipc-endpoint.ts
+  // （runtime endpoint 副本已删，main / runtime 双方经 @taiji/shared/ipc-endpoint 消费），
   // 锚点跟着实现走，不再盯旧的 paths.ts 散点。
-  assertSourceAnchor('packages/runtime/src/infra/subagent-control/endpoint/named-pipe.ts', [
+  assertSourceAnchor('packages/shared/src/ipc-endpoint.ts', [
     String.raw`\\\\.\\pipe\\taiji-` + '${family}',
     'stableDataDirKey',
-  ])
-  assertSourceAnchor('packages/runtime/src/infra/subagent-control/endpoint/index.ts', [
     'createIpcEndpoint',
   ])
 })

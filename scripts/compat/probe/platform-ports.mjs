@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { createProcessTreeOps } from '../../../apps/electron/main/supervisor/process-tree/index.ts'
 import { posixProcessTreeOps } from '../../../apps/electron/main/supervisor/process-tree/posix.ts'
-import { createIpcEndpoint } from '../../../packages/runtime/src/infra/subagent-control/endpoint/index.ts'
+import { createIpcEndpoint } from '../../../packages/shared/src/ipc-endpoint.ts'
 import {
   getControlSocketPath,
   assertSocketPathLength,

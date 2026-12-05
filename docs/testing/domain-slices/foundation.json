@@ -125,7 +125,6 @@
     "packages/runtime/src/infra/__tests__/**",
     "packages/runtime/src/infra/infra-root-bundle.test.ts",
     "packages/runtime/src/infra/pi/__tests__/**",
-    "packages/runtime/src/infra/subagent-control/endpoint/endpoint-platform.test.ts",
     "packages/runtime/src/infra/pi/argv-redact.test.ts",
     "packages/runtime/src/services/message-bus/**",
     "packages/runtime/src/services/scanners/__tests__/scanner-degraded-warn.test.ts",

@@ -1,12 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import net from 'node:net'
 import { createHash } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch, type WriteStream } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, type WriteStream } from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
 import { PI_VERSION } from '@taiji/shared'
 import { getDataDir, getPiRuntimeCacheDir } from '@taiji/shared/paths'
-import { getIpcEndpoint } from '../../../../packages/runtime/src/infra/subagent-control/endpoint/index.js'
+// IPC 地址公式是跨进程契约（main / pi-holder / runtime 三方），单源在 shared 子路径；
+// 禁止回到 4 级深相对路径直引 runtime infra 源码（rootDir 违例 + 双事实源劈叉）。
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
+import { getHolderFerryAckFlagPath, getUpdaterLogPath } from '../update/constants.js'
 import type { EnterFerry } from './protocol.js'
 import { buildOutboundChildEnv } from '@taiji/shared'
 import { readMainLogMaxBytes, mainLogger } from '../logs/main-logger.js'
@@ -29,10 +32,13 @@ export interface HolderSupervisorOptions { // oe-exempt:20261201:framework:holde
 export class HolderSupervisor {
   readonly socketPath: string
   readonly pidFilePath: string
-  readonly ackFifo: string
   private child: ChildProcessWithoutNullStreams | null = null
   private sink: WriteStream | null = null
+  private sinkFile = ''
+  private sinkDate = ''
   private sinkBytes = 0
+  private sinkRotating = false
+  private sinkQueue: Buffer[] = []
   private started = false
   private ferryEntered = false
   private adoptedConnection: HolderConnection | null = null
@@ -44,7 +50,6 @@ export class HolderSupervisor {
     this.packaged = options.packaged ?? app.isPackaged
     this.socketPath = getIpcEndpoint().addressFor(this.dataDir, 'pi-holder')
     this.pidFilePath = path.join(this.dataDir, 'run', 'pi-holder.json')
-    this.ackFifo = path.join(this.dataDir, 'update', 'pi-holder-ferry.fifo')
     getIpcEndpoint().assertAddressLength(this.socketPath)
   }
 
@@ -57,6 +62,20 @@ export class HolderSupervisor {
 
   get ferry(): boolean { return this.ferryEntered }
 
+  /**
+   * pi-only 升级链重开（update-handlers restartPi 唯一消费方）：close() 收尾后重置
+   * started 再走完整 attach/start 链。started 只在 restart 里复位——attachIfNeeded 的
+   * started 早退语义保持（close 后误调不会重复 spawn）；新 runtime 继承的
+   * TAIJI_PI_HOLDER_SOCKET 指向同一 socket 路径，必须由此重新有活监听者，否则新
+   * runtime 首次 holder 接触 holderFatal → shutdown（ADR-0190 禁自动重启，应用不可用
+   * 直到整个 app 重启）。
+   */
+  async restart(): Promise<void> {
+    await this.close()
+    this.started = false
+    await this.attachIfNeeded()
+  }
+
   async attachIfNeeded(): Promise<void> {
     if (!this.enabled || this.started) return
     this.started = true
@@ -66,7 +85,11 @@ export class HolderSupervisor {
       appVersion: this.options.appVersion ?? app.getVersion(),
       piBinarySha256: this.options.piBinarySha256 ?? currentPiBinarySha256(this.dataDir),
       updateResultPath: path.join(this.dataDir, 'update', 'update-result.json'),
-      ackFifo: this.ackFifo,
+      // 「attach 完成」标志文件：mac 升级脚本 S5b 轮读的路径 SSOT 就是它（detached 脚本
+      // 侧同经 getHolderFerryAckFlagPath 推导），写失败留痕 updater.log——信令必须有写者，
+      // 否则升级收尾永久轮等。
+      ackFlagPath: getHolderFerryAckFlagPath(),
+      updaterLogPath: getUpdaterLogPath(),
       connect: connectHolder,
       onRejected: reason => console.error(`[main] COMPAT_FERRY_REJECTED:${reason}`),
       onAttached: connection => { this.adoptedConnection = connection },
@@ -90,7 +113,10 @@ export class HolderSupervisor {
     const env = buildOutboundChildEnv({
       parentEnv: process.env,
       extras: {
-        ELECTRON_RUN_AS_NODE: this.packaged ? '1' : undefined,
+        // holder 是 Electron 二进制派生的 Node 角色子进程（dev 与打包同形态：spawn 目标
+        // 都是 process.execPath），不设 RUN_AS_NODE 时 holder bundle 以完整 GUI app 启动
+        //（二次 GUI 实例 / dock 图标 / Chromium helper），与 runtime 派生机制不一致。
+        ELECTRON_RUN_AS_NODE: '1',
         TAIJI_APP_VERSION: this.options.appVersion ?? app.getVersion(),
         TAIJI_PI_BINARY_SHA256: this.options.piBinarySha256 ?? currentPiBinarySha256(this.dataDir),
         TAIJI_MAIN_PID: String(process.pid),
@@ -115,7 +141,6 @@ export class HolderSupervisor {
       type: 'enter-ferry',
       appVersion: this.options.appVersion ?? app.getVersion(),
       expected: { toAppVersion: context.toVersion, piBinarySha256: context.piBinarySha256 ?? currentPiBinarySha256(this.dataDir) },
-      ackFifo: this.ackFifo,
     }
     // 写成功才置位：write 返回 false 只表示内核缓冲已满（仍会投递），但同步 throw /
     // 流已销毁表示这一帧根本没出去。此时若把 ferryEntered 置 true，before-quit 会
@@ -163,31 +188,75 @@ export class HolderSupervisor {
 
   private openSink(): void {
     if (!this.packaged) return
+    this.openSinkForDay(new Date().toISOString().slice(0, 10))
+  }
+
+  /**
+   * holder stderr 落盘 sink（仅打包态）：date + size 双策略轮转（C-build-04，形态复用
+   * main-logger.ts）。
+   *
+   * - date：按天文件名 `pi-holder-stderr-<date>.log`，跨天 end 旧流、惰性开新日期流
+   *  （不 rename，旧日期文件保持原状）——pi-holder-stderr 前缀本就匹配 log-retention
+   *   清理前缀 `pi-`，按天分桶后超龄清理天然覆盖历史文件。
+   * - size：写入字节计数触发，`end 旧流等 'close' flush 完成 → rename .1 → 开新流`，
+   *   顺序硬约束与 main-logger 同判据（rename 早于 flush 会把在途写 orphan 进已改名
+   *   inode）；跨重启字节计数不覆盖历史，打开前对当日遗留超限文件先滚动一次。
+   */
+  private openSinkForDay(today: string): void {
     const logs = path.join(this.dataDir, 'logs')
     mkdirSync(logs, { recursive: true })
-    this.sink = createWriteStream(path.join(logs, 'pi-holder-stderr.log'), { flags: 'a', mode: 0o600 })
-    this.sink.on('error', error => console.error(`[main] holder stderr sink error: ${error.message}`))
+    const file = path.join(logs, `pi-holder-stderr-${today}.log`)
+    try {
+      if (existsSync(file) && statSync(file).size > readMainLogMaxBytes()) {
+        renameSync(file, `${file}.1`)
+      }
+    } catch (error) { mainLogger.warn(`[main] holder stderr pre-open rotation failed: ${String(error)}`) }
+    const stream = createWriteStream(file, { flags: 'a', mode: 0o600 })
+    stream.on('error', error => console.error(`[main] holder stderr sink error: ${error.message}`))
+    this.sink = stream
+    this.sinkFile = file
+    this.sinkDate = today
+    this.sinkBytes = 0
   }
 
   private writeStderr(chunk: Buffer): void {
-    if (!this.sink) { process.stderr.write(chunk); return }
-    if (existsSync(path.join(this.dataDir, 'logs', 'pi-holder-stderr.log'))
-      && this.sinkBytes + chunk.length > readMainLogMaxBytes()) {
-      const old = this.sink
-      this.sink = null
-      old.end()
-      old.destroy()
-      try { renameSync(path.join(this.dataDir, 'logs', 'pi-holder-stderr.log'), path.join(this.dataDir, 'logs', 'pi-holder-stderr.log.1')) } catch (error) { mainLogger.warn(`[main] holder stderr rotation failed: ${String(error)}`) }
-      this.sinkBytes = 0
-      this.openSink()
-    }
+    if (!this.packaged) { process.stderr.write(chunk); return }
+    // 轮转窗口内到达的 chunk 入队，新流就绪后按序回放（零丢失，main-logger 同形）。
+    if (this.sinkRotating) { this.sinkQueue.push(chunk); return }
+    const today = new Date().toISOString().slice(0, 10)
+    if (this.sink && this.sinkDate !== today) { this.beginSinkRotation(today, false); return }
+    if (this.sink && this.sinkBytes + chunk.length > readMainLogMaxBytes()) { this.beginSinkRotation(today, true); return }
+    if (!this.sink) this.openSinkForDay(today)
     this.sink?.write(chunk)
     this.sinkBytes += chunk.length
+  }
+
+  /** 单飞守卫的异步轮转：end 旧流等 flush →（仅 size 轮转 rename）→ 开新流 → 回放队列。 */
+  private beginSinkRotation(today: string, renameOld: boolean): void {
+    const old = this.sink
+    const oldFile = this.sinkFile
+    this.sink = null
+    this.sinkFile = ''
+    this.sinkBytes = 0
+    this.sinkRotating = true
+    void (async () => {
+      if (old && !old.writableEnded) {
+        await new Promise<void>(resolve => { old.once('close', resolve); old.end() })
+      }
+      if (renameOld && oldFile) {
+        try { renameSync(oldFile, `${oldFile}.1`) } catch (error) { mainLogger.warn(`[main] holder stderr rotation failed: ${String(error)}`) }
+      }
+      this.openSinkForDay(today)
+      this.sinkRotating = false
+      for (const chunk of this.sinkQueue.splice(0)) this.writeStderr(chunk)
+    })()
   }
 
   private async closeSink(): Promise<void> {
     const sink = this.sink
     this.sink = null
+    this.sinkFile = ''
+    this.sinkBytes = 0
     if (!sink || sink.writableEnded) return
     await new Promise<void>(resolve => { sink.once('close', resolve); sink.end() })
   }
@@ -200,31 +269,56 @@ export function currentPiBinarySha256(dataDir = getDataDir()): string {
   return createHash('sha256').update(readFileSync(path.join(dir, binary))).digest('hex')
 }
 
+/**
+ * 启动处置连接的应答帧型全集：hello 的应答（hello-ok）与 attach 的两型应答
+ * （attach-ok / attach-rejected）。除此之外 holder 会推送到本连接的都是广播类帧
+ * （frames / stderr / exit 等 per-instance 事件），不占请求应答位。
+ */
+const DISPOSITION_REPLY_TYPES = new Set(['hello-ok', 'attach-ok', 'attach-rejected'])
+
+/**
+ * holder socket 请求应答（启动处置专用：hello / attach）。
+ *
+ * 收口语义（dmg-r1-4）：等待者收任意一型应答帧即 settle，期待与拒绝的分诊交调用方
+ * （startup-disposition 的 attach-ok / 拒绝分支）——若按「期待的那个 type」过滤，
+ * attach-rejected 不匹配等待者被静默丢弃，await attach() 永不收口，新 main 启动链挂死。
+ * 广播类帧丢弃不消费：否则一次 pi 输出广播会把在途 attach 误 settle 成非应答帧，被
+ * 调用方误判为身份不符而杀掉健康 holder。socket close/error → 全部 pending 显式
+ * reject（失败可见，不无限等待）。
+ */
 export async function connectHolder(socketPath: string): Promise<HolderConnection> {
   const socket = net.createConnection(socketPath)
   socket.setEncoding('utf8')
   await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject) })
   let buffer = ''
-  const pending: Array<{ test: (frame: Record<string, unknown>) => boolean; resolve: (frame: Record<string, unknown>) => void }> = []
+  const pending: Array<{ resolve: (frame: Record<string, unknown>) => void; reject: (error: Error) => void }> = []
+  const failPending = (message: string) => {
+    const waiters = pending.splice(0)
+    for (const waiter of waiters) waiter.reject(new Error(message))
+  }
+  socket.once('close', () => failPending('holder socket closed'))
+  // error 先于 close 到达（RST 形态）也收敛到同一口径：失败信息可操作且两种事件序下一致。
+  socket.once('error', error => failPending(`holder socket closed: ${error.message}`))
   socket.on('data', (chunk: string) => {
     buffer += chunk
     let newline = buffer.indexOf('\n')
     while (newline >= 0) {
       const frame = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>
       buffer = buffer.slice(newline + 1)
-      const index = pending.findIndex(waiter => waiter.test(frame))
-      if (index >= 0) pending.splice(index, 1)[0]!.resolve(frame)
+      if (typeof frame.type === 'string' && DISPOSITION_REPLY_TYPES.has(frame.type)) {
+        pending.shift()?.resolve(frame)
+      }
       newline = buffer.indexOf('\n')
     }
   })
-  const request = (frame: Record<string, unknown>, type: string) => new Promise<Record<string, unknown>>(resolve => {
-    pending.push({ test: reply => reply.type === type, resolve })
+  const request = (frame: Record<string, unknown>) => new Promise<Record<string, unknown>>((resolve, reject) => {
+    pending.push({ resolve, reject })
     socket.write(`${JSON.stringify(frame)}\n`)
   })
   return {
     socket,
-    hello: () => request({ type: 'hello', runtimeId: `main-${process.pid}` }, 'hello-ok'),
-    attach: (appVersion, piBinarySha256) => request({ type: 'attach', appVersion, piBinarySha256, mainPid: process.pid }, 'attach-ok'),
+    hello: () => request({ type: 'hello', runtimeId: `main-${process.pid}` }),
+    attach: (appVersion, piBinarySha256) => request({ type: 'attach', appVersion, piBinarySha256, mainPid: process.pid }),
     close: () => socket.destroy(),
   }
 }

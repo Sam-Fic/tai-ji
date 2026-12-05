@@ -12,12 +12,11 @@ export interface HolderPidFile { // oe-exempt:20261201:framework:holder 运行�
   piBinarySha256: string
   mainPid?: number
   /**
-   * attach 的认证材料（expected / ackFifo）不在此文件：它们只在 holder 内存里，
-   * 新 main 自算 pi 二进制 sha256 + 读 update-result 完成凭据来证明身份（G3-C8-1）。
-   * 字段保留为旧版本文件读取兼容，写侧不再产出。
+   * attach 的认证材料（expected）不在此文件：它只在 holder 内存里，新 main 自算 pi
+   * 二进制 sha256 + 读 update-result 完成凭据来证明身份（G3-C8-1）。字段保留为旧版本
+   * 文件读取兼容，写侧不再产出。ackFifo 键已随渡口 ack 通道改标志文件而移除。
    */
   expected?: FerryExpected
-  ackFifo?: string
   instances: Array<{ instanceId: number; sessionId: string; pid: number }>
   updatedAt: number
 }

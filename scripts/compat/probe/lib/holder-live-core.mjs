@@ -569,7 +569,6 @@ export class ProbeMain {
     this.piBinarySha256 = piBinarySha256
     this.socketPath = path.join(dataDir, 'run/pi-holder.sock')
     this.pidFile = path.join(dataDir, 'run/pi-holder.json')
-    this.ackFifo = path.join(dataDir, 'update/pi-holder-ferry.fifo')
     this.ackFlagPath = path.join(dataDir, 'update/pi-holder-ferry-ack')
     this.updateResultPath = path.join(dataDir, 'update/update-result.json')
     this.holder = null
@@ -633,9 +632,10 @@ export class ProbeMain {
     return entry
   }
 
-  /** 生产 enter-ferry 动作：向 holder stdin 写一帧（HolderSupervisor.enterFerry 同形）。 */
+  /** 生产 enter-ferry 动作：向 holder stdin 写一帧（HolderSupervisor.enterFerry 同形；
+   *  ackFifo 是退役字段，新 main 不再发送）。 */
   enterFerry(expected) {
-    const frame = { type: 'enter-ferry', appVersion: this.appVersion, expected, ackFifo: this.ackFifo }
+    const frame = { type: 'enter-ferry', appVersion: this.appVersion, expected }
     this.holder.stdin.write(`${JSON.stringify(frame)}\n`)
     return frame
   }

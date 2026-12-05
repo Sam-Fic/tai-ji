@@ -23,7 +23,7 @@ export class HolderController {
   private readonly runtimeConnections = new Set<RuntimeConnection>()
   private nextInstanceId = 1
   private lifeline: RuntimeConnection | undefined
-  private ferry: { appVersion: string; expected: { toAppVersion: string; piBinarySha256: string }; ackFifo: string } | undefined
+  private ferry: { appVersion: string; expected: { toAppVersion: string; piBinarySha256: string } } | undefined
   private finished = false
   private mainPid: number | undefined
 
@@ -48,13 +48,13 @@ export class HolderController {
     const record = { holderPid: this.options.holderPid, socketPath: this.options.socketPath,
       mode: stateToMode(this.state), appVersion: this.options.appVersion,
       piBinarySha256: this.options.piBinarySha256, mainPid: this.mainPid,
-      expected: this.ferry?.expected, ackFifo: this.ferry?.ackFifo,
+      expected: this.ferry?.expected,
       instances: this.snapshots().map(i => ({ instanceId: i.instanceId, sessionId: i.sessionId, pid: i.pid, attached: i.attached })) }
-    // expected / ackFifo 是 attach 的认证材料，不落盘（G3-C8-1）：写进同用户可读的 pid
-    // 文件等于把凭据摆在门口。新 main 的 attach 身份来自 update-result.json 的完成凭据
-    // + 自算 pi 二进制 sha256；ackFifo 路径由新 main 按固定公式推导，不需要 holder 告知。
+    // expected 是 attach 的认证材料，不落盘（G3-C8-1）：写进同用户可读的 pid 文件等于
+    // 把凭据摆在门口。新 main 的 attach 身份来自 update-result.json 的完成凭据 + 自算
+    // pi 二进制 sha256（ack 标志路径同理由新 main 经 getHolderFerryAckFlagPath 自推导，
+    // 不需要 holder 告知）。
     delete record.expected
-    delete record.ackFifo
     this.options.pidFile.write(record)
   }
 
@@ -82,7 +82,7 @@ export class HolderController {
     } catch {
       return { ok: false, code: 'HOLDER_FERRY_REJECTED' }
     }
-    this.ferry = { appVersion: frame.appVersion, expected: frame.expected, ackFifo: frame.ackFifo }
+    this.ferry = { appVersion: frame.appVersion, expected: frame.expected }
     this.state = 'ferry'
     this.persist()
     return { ok: true, duplicate: false }
@@ -119,8 +119,8 @@ export class HolderController {
         this.state = 'normal'
         this.lifeline = connection
         this.mainPid = frame.mainPid
-        // 接管完成即清渡口残留：expected / ackFifo 是「下一个同用户进程伪造 attach」的
-        // 全部材料（P5 的 edit-echo 反例：接管后 pid 文件只应含新值）。
+        // 接管完成即清渡口残留：expected 是「下一个同用户进程伪造 attach」的全部材料
+        // （P5 的 edit-echo 反例：接管后 pid 文件只应含新值）。
         this.ferry = undefined
         this.persist()
         connection.send({ type: 'attach-ok', instances: this.snapshots() })

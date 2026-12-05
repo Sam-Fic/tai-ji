@@ -39,7 +39,10 @@ export interface EnterFerry { // oe-exempt:20261201:framework:holder 协议数�
   type: 'enter-ferry'
   appVersion: string
   expected: FerryExpected
-  ackFifo: string
+  /** [HISTORICAL] 退役字段：ack 通道已改标志文件（getHolderFerryAckFlagPath，新 main
+   *  attach-ok 后自写，不需要 holder 告知路径），新 main 不再发送本字段；保留为可选
+   *  兼容旧式帧/旧测试字面量，holder 侧忽略其值。 */
+  ackFifo?: string
 }
 
 export type ClientFrame =
@@ -186,6 +189,7 @@ export function parseEnterFerry(line: string): EnterFerry | null {
   let value: unknown
   try { value = JSON.parse(line) } catch { return null }
   if (!isRecord(value) || value.type !== 'enter-ferry' || typeof value.appVersion !== 'string'
-    || !isFerryExpected(value.expected) || typeof value.ackFifo !== 'string') return null
-  return { type: 'enter-ferry', appVersion: value.appVersion, expected: value.expected, ackFifo: value.ackFifo }
+    || !isFerryExpected(value.expected)) return null
+  // ackFifo 是退役字段（见 EnterFerry 注）：在场与否、值形态均不参与校验，不回传。
+  return { type: 'enter-ferry', appVersion: value.appVersion, expected: value.expected }
 }

@@ -456,7 +456,9 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
     if (win && !win.isDestroyed()) win.webContents.send(PI_GUIDANCE_CHANGED, guidance)
   }
   onPiGuidance(sendPiGuidance)
-  ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir()) ?? { state: 'pending', reason: 'pi-not-installed' })
+  // readPiGuidance 的 null = pi 已装或无 marker（正常态），必须原样透传：
+  // renderer 对 null 不渲染引导条；兜底成 pending 会把正常态误报成「pi 未安装」假失败。
+  ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir()))
   ipcMain.handle(PI_RETRY_SETUP, async () => {
     await predownloadPi(getDataDir())
     return readPiGuidance(getDataDir())
