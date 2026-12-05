@@ -190,6 +190,14 @@ jobs:
         continue-on-error: true
         run: pnpm exec tsc -p resources/plugins
 
+      # holder 进程独立 typecheck：holder 源码（main/holder/**，tsconfig.holder.json）
+      # 不在任何包级 tsconfig include 里，构建走 vite lib build（esbuild 只剥类型不查
+      # 类型），缺本步则 holder 类型错误静默入产物——本步是 holder 编译期的唯一机器信号。
+      - name: TypeCheck - holder (electron)
+        id: typecheck-holder
+        continue-on-error: true
+        run: pnpm --filter @taiji/electron run typecheck:holder
+
       # 解掩蔽（同 lint job 聚合语义）：多个 typecheck 步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红——一次 run 暴露全部编译期失败；前置步骤
       #（checkout / 安装依赖）失败即止仍正确。
@@ -210,6 +218,7 @@ jobs:
           if [ "${{ steps.typecheck-subagent-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-subagent-core::failed"; failed=1; fi
           if [ "${{ steps.typecheck-pi-extensions.outcome }}" != "success" ]; then echo "::error title=TypeCheck-pi-extensions::failed"; failed=1; fi
           if [ "${{ steps.typecheck-builtin-plugins.outcome }}" != "success" ]; then echo "::error title=TypeCheck-builtin-plugins::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-holder.outcome }}" != "success" ]; then echo "::error title=TypeCheck-holder::failed"; failed=1; fi
           exit $failed
 
   # SDK 类型同步 job 已删除（D28 方向反转，2026-09-05）：plugin-sdk/src/types.ts
