@@ -1,7 +1,7 @@
 {
   "_meta": {
     "schemaVersion": 2,
-    "note": "增长快照基线（schema v2）：由 node scripts/test-growth-gate.mjs --calibrate 在标定机安静窗逐包连测生成；schema 语义见 scripts/test-growth-gate.mjs 头注释。",
+    "note": "增长快照基线（schema v2 → v3 切换中）：v3 门读 v2 快照整包 SKIP 待重校准；真实基线由 node scripts/test-growth-gate.mjs --calibrate 在标定机逐包连测重新生成（CPU 口径负载无关，无安静窗）；schema 语义见 scripts/test-growth-gate.mjs 头注释。",
     "machineClass": "Mac16,10",
     "rounds": 10,
     "skipPkgs": [
