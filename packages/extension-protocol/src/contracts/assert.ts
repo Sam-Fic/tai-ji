@@ -23,10 +23,12 @@ export function assertDetails<T extends TSchema>(schema: T, customType: string, 
 }
 
 export function assertContractPayload(payload: { customType: string; details?: unknown; data?: unknown }): void {
-  const contract = (CONTRACTS as Record<string, { payload: 'details' | 'data'; producerSchema: TSchema }>)[payload.customType]
+  const contract = (CONTRACTS as Record<string, { payload: 'details' | 'data'; producerSchema: TSchema; allowAbsentPayload?: boolean }>)[payload.customType]
   if (!contract) throw new CompatContractViolation('COMPAT_NO_SCHEMA', payload.customType)
   const value = payload[contract.payload]
-  // 无 details/data 的空载荷面（如 scheduler 派发）没有业务对象可校验。
-  if (value === undefined && Object.keys((contract.producerSchema as { required?: Record<string, unknown> }).required ?? {}).length === 0) return
+  // 无 details/data 的空载荷面没有业务对象可校验：① schema 无 required（如 scheduler
+  // 派发）；② contract 显式登记 allowAbsentPayload（background-bash 收殓补投简报——
+  // 收殓时点无时长/成败事实可报，不谎报裁决；登记处见 background-bash.ts）。
+  if (value === undefined && (contract.allowAbsentPayload === true || Object.keys((contract.producerSchema as { required?: Record<string, unknown> }).required ?? {}).length === 0)) return
   assertDetails(contract.producerSchema, payload.customType, value)
 }

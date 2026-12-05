@@ -92,9 +92,25 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 		fireSessionStart(pi, createMockCtx([]));
 
 		const port = getDeliveryPort()!;
+		// details 须过 workflow-result producer schema（contracts 断言在 deliver 入口，
+		// b89d76eef）；本组验的是装配/生命周期，fixture 用全字段合法载荷。
 		const receipt = port.deliver({
 			id: "task-1:0",
-			payload: { kind: "custom", customType: "workflow-result", content: "workflow done", display: true, details: { runId: "r-1" } },
+			payload: {
+				kind: "custom",
+				customType: "workflow-result",
+				content: "workflow done",
+				display: true,
+				details: {
+					runId: "r-1",
+					name: "wf",
+					status: "done",
+					reason: "completed",
+					traceLength: 1,
+					notifyId: "n-1",
+					outcome: "done",
+				},
+			},
 		});
 		expect(receipt).toEqual({ kind: "accepted", id: "task-1:0" });
 		// 受理前落盘（经 pi.appendEntry 接线）
@@ -123,15 +139,26 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 		const first = getDeliveryPort()!;
 		// 落一条账（已出站——sendMessage 已交递，注入由 pi 侧异步完成；custom_message
 		// 凭据未落。in-flight 交接预占后新实例 recover 不重投：消息 pi 必达在途，
-		// 重放构成同条通知双投——A4 真机实证 recoveryReplays=1 + notify=2）
-		first.deliver({ id: "w-1", payload: { kind: "custom", customType: "workflow-result", content: "x", display: true } });
+		// 重放构成同条通知双投——A4 真机实证 recoveryReplays=1 + notify=2）。
+		// details 须过 workflow-result producer schema（contracts 断言在 deliver 入口，
+		// 先于 disposed 拒收检查），本组验的是重绑生命周期，fixture 用全字段合法载荷。
+		const lifecycleDetails = {
+			runId: "r-1",
+			name: "wf",
+			status: "done",
+			reason: "completed",
+			traceLength: 1,
+			notifyId: "n-1",
+			outcome: "done",
+		};
+		first.deliver({ id: "w-1", payload: { kind: "custom", customType: "workflow-result", content: "x", display: true, details: lifecycleDetails } });
 		(pi.sendMessage as ReturnType<typeof vi.fn>).mockClear();
 
 		// 新 session_start（同 entries——同 session 文件语义）：重绑 + recover
 		fireSessionStart(pi, createMockCtx(entries));
 		const second = getDeliveryPort()!;
 		expect(second).not.toBe(first);
-		expect(first.deliver({ id: "w-2", payload: { kind: "custom", customType: "workflow-result", content: "y", display: true } }).kind).toBe("rejected");
+		expect(first.deliver({ id: "w-2", payload: { kind: "custom", customType: "workflow-result", content: "y", display: true, details: lifecycleDetails } }).kind).toBe("rejected");
 		// in-flight 预占：w-1 不重投；w-2 的 deliver 拒收也不产生注入（旧实例已销毁）
 		expect(pi.sendMessage).not.toHaveBeenCalled();
 		// 崩溃形态（无前驱交接）的重放恢复由 delivery-port 包测试承载（重绑交接 describe）
