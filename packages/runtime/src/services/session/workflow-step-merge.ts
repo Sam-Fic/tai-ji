@@ -232,6 +232,34 @@ function bucketWorkflowCandidates(
 }
 
 /**
+ * 成员复用绑定索引：runId → record id → record（[D6] 复用行反查通道）。
+ *
+ * 为什么 stepIndex 关联不够：成员复用续写（同名 agent 第二轮及以后复用首轮
+ * record，不新建——[D6] member-reuse-pool）的 record.stepIndex 恒首派步位，
+ * 而续写 call.id 递增——续写行按 stepIndex 关联永远 miss，sessionId 永久缺失
+ * （点击守卫 no-op）。agent-started 续写帧携带的 memberRecordId（fold 经
+ * shared WorkflowAgentCall.memberRecordId 透传到 call）是续写行到被复用
+ * record 的唯一关联键，本索引供 mergeSingleRun 反查。record id 全局唯一，
+ * runId 分层仅为与候选索引同构（同 run 内查域收窄）。
+ */
+function buildMemberBindingIndex(
+  subagents: SubagentRecord[],
+): Map<string, Map<string, SubagentRecord>> {
+  const byRun = new Map<string, Map<string, SubagentRecord>>()
+  for (const record of subagents) {
+    const runId = record.parentRunId
+    if (runId === undefined) continue
+    let byId = byRun.get(runId)
+    if (byId === undefined) {
+      byId = new Map<string, SubagentRecord>()
+      byRun.set(runId, byId)
+    }
+    if (!byId.has(record.subagentId)) byId.set(record.subagentId, record)
+  }
+  return byRun
+}
+
+/**
  * 合并派生主入口（纯函数）：workflow 派生视图（trace 骨架）× subagent 派生视图（候选集）→
  * 合并后 WorkflowRunRecord[]。冷启动与实时增量共用（D5）。
  *
@@ -246,23 +274,34 @@ export function mergeWorkflowStepRecords(
   if (records.length === 0 || subagents.length === 0) return records
   const candidates = bucketWorkflowCandidates(subagents)
   if (candidates.size === 0) return records
-  return records.map((record) => mergeSingleRun(record, candidates.get(record.runId)))
+  const bindings = buildMemberBindingIndex(subagents)
+  return records.map((record) =>
+    mergeSingleRun(record, candidates.get(record.runId), bindings.get(record.runId)),
+  )
 }
 
 /**
  * 单 run 合并：trace 位按 id（stepIndex）关联候选（无候选维持原样，R3 trace 独有）；
  * 候选有而 trace 无的 stepIndex 在骨架行之后按 stepIndex 升序成行（R3 record-only，
  * 步骤顺序 = trace 骨架序不回归 + record-only 追加尾部的稳定序）。
+ * [D6 复用行] stepIndex 关联 miss 的续写行按 call.memberRecordId 反查被复用 record
+ * （buildMemberBindingIndex 注释的错位链），sessionId/状态字段同 R1/R2 权威覆盖——
+ * 否则续写行 sessionId 永久缺失、点击永久 no-op。复用 record 同时服务首派行与本行
+ * （同一对话流的两次调用），overlay 后两行显示同一 record 状态属预期语义。
  */
 function mergeSingleRun(
   record: WorkflowRunRecord,
   byStep: Map<number, SubagentRecord[]> | undefined,
+  byMemberId: Map<string, SubagentRecord> | undefined,
 ): WorkflowRunRecord {
   if (byStep === undefined || byStep.size === 0) return record
   const merged = record.agentCalls.map((call) => {
     const bucket = byStep.get(call.id)
-    if (bucket === undefined) return call
-    return overlayTraceCall(call, pickAuthoritativeRecord(bucket))
+    if (bucket !== undefined) return overlayTraceCall(call, pickAuthoritativeRecord(bucket))
+    const reused =
+      call.memberRecordId !== undefined ? byMemberId?.get(call.memberRecordId) : undefined
+    if (reused !== undefined) return overlayTraceCall(call, reused)
+    return call
   })
   const knownSteps = new Set(record.agentCalls.map((call) => call.id))
   const recordOnlySteps = Array.from(byStep.keys())

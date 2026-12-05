@@ -35,10 +35,26 @@
  * - base-tool-enhance pending-reconcile.ts（session_start 对账，同款）。
  *
  * entry 契约（与 goal before-agent-start.ts 对齐，读取端按 e.data.id 算差集）：
- * - pending:register → { id, type, name, registeredAt, sessionId, kind? }
+ * - pending:register → { id, type, name, registeredAt, sessionId, kind?, reviveEpoch? }
  *   （kind 可选 = managed lifetime 债权标记，session-manager 写侧申报、本 listener
- *   白名单透传落盘——collect_results 缺省等待集排除依据，result-collect 设计 §3.4）
+ *   白名单透传落盘——collect_results 缺省等待集排除依据，result-collect 设计 §3.4；
+ *   reviveEpoch 可选 = 「这次是复活登记」申报，写侧必须带上否则该 id 的早世代注销
+ *   会永久抵消复活后的登记，见下方「复活登记」段）
  * - pending:unregister → { id, reason, status }
+ *   （注销侧**不**申报任何东西：抵消上界是注销 entry 落盘时点该 id 已登记世数的
+ *   位置计数事实，差集判据在 protocol 现算）
+ *
+ * ── 复活登记（2026-12 事故根修）─────────────────────────────────
+ * subagent record / workflow run 的 id 在终态翻活续跑（冷查复活 / workflow 同名成员
+ * 复用 / run resume）时**不变**——同一个运行实体重新登记。注册面早年按「id 全局唯一
+ * ⇒ register 只出现一次」建设（重复注册忽略 + 注销全局抵消），复活形态据此被结构性
+ * 漏计：差集读不到运行中的实体 → goal 的 agent_end 防线放行 continuation → 「有空闲
+ * 就催、催了停不下来」的死循环。
+ * 现行口径 = 世代抵消（规则本体在 @zhushanwen/extension-protocol 的 pending-entries）：
+ * 复活登记必须带 reviveEpoch 申报（世号判据的参与资格）；注销从不申报——抵消上界是
+ * 它落盘时点该 id 已登记世数的位置计数事实。本 listener 的职责是把申报透传落盘
+ * （缺申报 = 落到历史全局抵消语义）。
+ * 重复注册前置判断（U6）对申报复活的条目必须放行——它就是要写第二条 register。
  *
  * 状态权威源：session entries 是唯一状态——工具派生视图与写侧去重/活跃判断全部对
  * getEntries() 现算（appendEntry 同步入账，pi dist 实证，锚定 pi-semantics
@@ -53,6 +69,9 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	mapReasonToStatus as mapReasonToStatusImpl,
+	PENDING_REGISTER_ENTRY_TYPE,
+	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_UNREGISTER_ENTRY_TYPE,
 	scanPendingFields,
 } from "@zhushanwen/extension-protocol";
 import {
@@ -212,7 +231,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 	}
 
 	// ── EventBus 监听：pending:register ─────────────────────
-	unsubscribers.push(pi.events.on("pending:register", (data: unknown) => {
+	unsubscribers.push(pi.events.on(PENDING_REGISTER_ENTRY_TYPE, (data: unknown) => {
 		debugLog("debug", "listener: pending:register received", data);
 		const parsed = parseRegisterEvent(data);
 		if (!parsed) {
@@ -224,14 +243,22 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 
 		// 重复注册忽略（U6）：entries 已有该 id 的 register entry（无论注销与否）即
 		// 跳过——写侧判断与落盘同源（同一份 entries），无第二份状态可分歧。
-		if (hasPendingId(currentEntries(), parsed.id)) {
+		// 复活申报例外（reviveEpoch）：终态翻活续跑的同一 id 第二世，必须落盘否则
+		// 差集漏计运行中实体（2026-12 事故根因）。守卫 = id 仍活跃时申报视为同世
+		// 重复广播丢弃——合法复活前必然已注销（未注销 = 差集本就计它，再登记只会
+		// 让世代无界膨胀）；放行守卫通过者，世代抵消判据在差集本体接住。
+		if (parsed.reviveEpoch && isPendingActive(currentEntries(), parsed.id)) {
+			debugLog("debug", "listener: pending:register ignored (revival declared but id already active)", { id: parsed.id });
+			return;
+		}
+		if (!parsed.reviveEpoch && hasPendingId(currentEntries(), parsed.id)) {
 			debugLog("debug", "listener: pending:register ignored (duplicate)", { id: parsed.id });
 			return;
 		}
 
 		// 写入侧无条件省略 expiresAt：三类型全 process 档（无 TTL 概念），读取侧
 		// 同样不读该键，两侧共同兑现豁免。
-		safeAppendEntry("pending:register", {
+		safeAppendEntry(PENDING_REGISTER_ENTRY_TYPE, {
 			id: parsed.id,
 			type: parsed.type,
 			name: parsed.name,
@@ -241,13 +268,17 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			// 无标记条目形状不变——非 managed 注册零字段增量）
 			...(parsed.kind ? { kind: parsed.kind } : {}),
 			...(parsed.collectRootId ? { collectRootId: parsed.collectRootId } : {}),
+			// 复活世代申报透传（缺申报 = 历史全局抵消语义，见文件头「复活登记」）；
+			// 键名经协议常量计算（字面量简写会在常量改名后静默携带旧键——TS 对
+			// spread 不做多余属性检查，申报退化全局抵消无编译期拦截）
+			...(parsed.reviveEpoch ? { [PENDING_REVIVE_EPOCH_KEY]: true } : {}),
 		});
 
 		debugLog("debug", "listener: pending:register appended", { id: parsed.id });
 	}));
 
 	// ── EventBus 监听：pending:unregister ───────────────────
-	unsubscribers.push(pi.events.on("pending:unregister", (data: unknown) => {
+	unsubscribers.push(pi.events.on(PENDING_UNREGISTER_ENTRY_TYPE, (data: unknown) => {
 		debugLog("debug", "listener: pending:unregister received", data);
 		const parsed = parseUnregisterEvent(data);
 		if (!parsed) {
@@ -260,16 +291,16 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 
 		debugLog("debug", "listener: pending:unregister parsed", parsed);
 
-		// 未知/已注销 id 忽略（U8）：对 entries 现算（有 register 且无任何 unregister
-		// 才落盘）——bte 对账已直接落盘的注销在此同样生效，任一发送方重复 unregister
-		// 被本前置判断拦截，天然不重复落盘。
+		// 未知/已注销 id 忽略（U8）：对 entries 现算（isPendingActive = 最新登记世代
+		// 未被注销覆盖；复活登记后早世注销不拦）——bte 对账已直接落盘的注销在此同样
+		// 生效，任一发送方重复 unregister 被本前置判断拦截，天然不重复落盘。
 		const status = mapReasonToStatus(parsed.reason);
 		if (!isPendingActive(currentEntries(), parsed.id)) {
 			debugLog("debug", "listener: pending:unregister ignored (unknown id)", { id: parsed.id });
 			return;
 		}
 
-		safeAppendEntry("pending:unregister", {
+		safeAppendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
 			id: parsed.id,
 			reason: parsed.reason,
 			status,
@@ -554,6 +585,24 @@ interface ParsedRegister {
 	name: string;
 	kind?: PendingKind;
 	collectRootId?: string;
+	/** 复活登记申报（写侧自述「这次是该 id 的第二世」——差集按世代抵消）。
+	 *  键名经协议常量映射锁定（第二拷贝字面量会让常量改名后 typecheck 全绿而
+	 *  落盘/接口各持旧键——申报静默退化全局抵消），单源兑现编译期可验证。 */
+	[PENDING_REVIVE_EPOCH_KEY]?: true;
+}
+
+/** 复活申报键的落盘形态归一：true → 申报键透传；其余非缺省值 = 畸形申报（落盘按
+ *  未申报 = 全局抵消语义）——[C-proc-21 留痕] 事故级静默退化必须 warn（对照
+ *  unregister reason 畸形的先例；本 helper 在模块层，留痕走共享 logger）。 */
+function reviveEpochDeclarationOf(d: Record<string, unknown>): { [PENDING_REVIVE_EPOCH_KEY]?: true } {
+	const value = d[PENDING_REVIVE_EPOCH_KEY];
+	if (value === true) return { [PENDING_REVIVE_EPOCH_KEY]: true };
+	if (value !== undefined) {
+		logger.warn("[pending-notifications] reviveEpoch malformed (non-true) → treated as undeclared", {
+			detail: { id: d.id, value },
+		});
+	}
+	return {};
 }
 
 /** 解析 pending:register 事件 data（容错缺失/类型错误字段） */
@@ -572,6 +621,7 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
 			? { collectRootId: d.collectRootId }
 			: {}),
+		...reviveEpochDeclarationOf(d),
 	};
 }
 

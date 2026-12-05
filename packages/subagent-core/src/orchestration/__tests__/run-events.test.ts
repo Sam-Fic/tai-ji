@@ -1441,6 +1441,30 @@ describe("foldRunEventCheckpoint（seq 检查，D6 域 fold 去重）", () => {
     });
   });
 
+  it("[D6 绑定透传] agent-started.memberRecordId 落骨架行（续写帧建绑；首派缺省不造键；后到不换绑）——runtime merge 复用行反查 record 的数据源", () => {
+    // 续写帧（复用既有成员）携带 memberRecordId → 建绑落投影
+    const rebound = foldRunEventCheckpoint(
+      [runCreated, { ...agentStarted, seq: 4, memberRecordId: "sa-wf-member-1" }],
+      () => {},
+    );
+    expect(rebound.asks.get(0)?.memberRecordId).toBe("sa-wf-member-1");
+    // 首派帧（新建成员）缺省 → 不造键
+    const firstDispatch = foldRunEventCheckpoint([runCreated, agentStarted], () => {});
+    expect(firstDispatch.asks.get(0)?.memberRecordId).toBeUndefined();
+    // 绑定不换绑（与 member-reuse-pool fold 同语义）：已有绑定时后到携带帧与
+    // 首派形态 undefined 帧都不覆盖
+    const noRebind = foldRunEventCheckpoint(
+      [
+        runCreated,
+        { ...agentStarted, seq: 4, memberRecordId: "sa-wf-member-1" },
+        { ...agentStarted, seq: 5, ts: TS + 20_000, attempt: 2, memberRecordId: "sa-other-record" },
+        { ...agentStarted, seq: 6, ts: TS + 30_000, attempt: 3 },
+      ],
+      () => {},
+    );
+    expect(noRebind.asks.get(0)?.memberRecordId).toBe("sa-wf-member-1");
+  });
+
   it("[可视化 U1] agent-retrying 帧累计 attempts + 记 lastRetry（单值快照，多轮起止走事件流各帧）", () => {
     const checkpoint = foldRunEventCheckpoint(
       [runCreated, agentStarted, agentRetrying],

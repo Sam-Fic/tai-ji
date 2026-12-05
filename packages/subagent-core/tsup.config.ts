@@ -36,15 +36,17 @@ const mainConfig = defineConfig({
   // npm dist 仅 ESM（.mjs），node 20 下 require() 加载 ESM 不可靠——
   // 运行时侧仅常量的 protocol 必须 bundle 进产物（noExternal），
   // 不让它以外部 ESM 依赖形态出现在 CJS require 链上。
-  // （一致性审查 r2 注记：[W11] 现为 3 个 entry，闭包无 protocol 运行时引用——唯一 import
-  // 点 engine-discovery.ts 仅 pi 壳深路径消费，dist 实测零常量命中；noExternal 为
-  // 防御性边界，未来 entry 引入运行时引用时即生效 bundle。）
+  // （一致性注记：[W11] 现为 3 个 entry；pending 复活登记接线起——notify-host /
+  // reconcile-sweep / orchestration lifecycle / resume-run 四处 protocol 常量值导入，
+  // 全部位于档 1 index entry 静态闭包内——protocol 常量实际进档 1 bundle，dist 实测
+  // 常量命中且 extension-protocol 零外部 require；noExternal 为生效边界（非防御性
+  // 占位），删除即把 ESM-only 的 protocol external 化、CJS require 链断链。）
   // 降级路径（D4 既定）：bundle 边界出问题时改为全量 bundle 闭包内非 node 依赖。
   // @zhushanwen/state-machine [state-machine-infrastructure M2/F2]：本包首个 import
   // 该包的单元是 M2（record 域翻边写点 import 机器声明，档 1 index entry 运行时
   // 闭包内）。其 npm dist 对齐 extension-protocol 先例仅 ESM（exports 无 require
   // 条目）——不登记则档 1 CJS dist 把它 external 化为 require 链上的 ESM-only 依赖
-  //（真实 require 断链形态，比 protocol 条目的防御性边界更实）。
+  //（真实 require 断链形态，与 protocol 条目同为生效边界）。
   noExternal: ['@zhushanwen/extension-protocol', '@zhushanwen/state-machine'],
 })
 

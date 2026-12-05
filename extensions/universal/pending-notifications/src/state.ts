@@ -8,10 +8,12 @@
  * - hasPendingId / isPendingActive: 写侧落盘前置判断（register 去重 / unregister 活跃判定）
  *
  * 设计要点：
- * - 差集规则本体（register 首见去重 + unregister 全局抵消 + id 非法跳过）单点在
+ * - 差集规则本体（register 首见去重 + unregister 世代抵消 + id 非法跳过）单点在
  *   @zhushanwen/extension-protocol 的 pending-entries（与 bte 对账同源消费，
  *   ext-simplify-13 E6）；本文件在其上只保留 pending 产品语义：类型归一 /
  *   opts.types / currentSessionId 过滤与写侧判定
+ * - 「活跃」= 该 id 的最新登记世代未被注销覆盖（复活登记——终态翻活续跑的 record /
+ *   run id 不变——带 reviveEpoch 申报重新进入差集，见 protocol 文件头「复活」段）
  * - session entries 是唯一状态源，本文件无内存状态（历史的内存 registry、session_start
  *   重建、TTL 与 shutdown 机器已删除）——「落盘了什么」与「查询到什么」共用同一份扫描，
  *   结构上不可分歧
@@ -177,23 +179,28 @@ export function resolveCollectRootIds(
 
 /**
  * 写侧前置判断①：entries 中是否已存在该 id 的 register entry（无论注销与否）。
- * register listener 落盘前去重用（U6 重复注册忽略）；id 全局唯一（时间戳+随机）
- * 前提下无假阴性窗口。
+ * register listener 落盘前去重用（U6 重复注册忽略）。
+ *
+ * [复活申报例外] 本判断只拦「未申报的重复登记」——复活登记（终态翻活续跑的 record /
+ * run id 不变，同一 id 的第二条 register）携带 reviveEpoch 申报时**必须放行**（见
+ * index.ts listener 的申报守卫：id 仍活跃时申报视为同世重复广播丢弃、其余落盘），
+ * 否则复活登记被吞、差集永久漏计运行中实体。
  */
 export function hasPendingId(entries: unknown[], id: string): boolean {
 	return scanPendingEntries(entries).registerEntries.some(({ data }) => data.id === id);
 }
 
 /**
- * 写侧前置判断②：id 是否活跃（有 register 且无任何 unregister）。
+ * 写侧前置判断②：id 是否活跃（最新登记世代未被注销覆盖；复活登记后早世注销
+ * 不抵消最新世——世代抵消口径，与差集本体同源）。
  * unregister listener 落盘前判断用（U8 未知/已注销 id 忽略）；构造性一致：
  * bte 对账直接 appendEntry 的注销与事件落盘的注销落在同一份 entries 上，
  * 任一发送方重复 unregister 均被本前置判断拦截，天然不重复落盘。
  */
 export function isPendingActive(entries: unknown[], id: string): boolean {
-	const { registerEntries, unregisteredIds } = scanPendingEntries(entries);
-	if (unregisteredIds.has(id)) return false;
-	return registerEntries.some(({ data }) => data.id === id);
+	// 判据与差集本体同源（世代抵消）：注销可能只覆盖早世代，复活登记仍在册——
+	// 直接读 countActive 的差集产物，避免两处各自实现抵消判定而漂移。
+	return countActiveFromEntries(entries).entries.some((entry) => entry.id === id);
 }
 
 /** pending 特有过滤层：normalize 归一 + opts.types 过滤 + 跨 session 残留过滤。
