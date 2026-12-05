@@ -160,6 +160,48 @@ export function judgeCpuBudget(totalSeconds, budgetSeconds = CPU_BUDGET_SECONDS)
 }
 
 /**
+ * 第二阶段每包 worker 上限（纯函数面）：
+ * - head 未收尾（独占首包在跑）：0 = 不设限——它就该吃满机器；
+ * - 还有未起跑的包（开闸后的并发中段）：cores / concurrency（向下取整，下限 2）
+ *   ——并发包合计 ≈ 满核；
+ * - 全部已起跑（真尾巴包）：满核——其余车道已在收尾排空，让它用满机器跑完尾巴。
+ *
+ * 「真尾巴」只锚 unstartedAfter === 0，不借 running === 0：独占首包收尾的开闸时刻
+ * close handler 先 running -= 1 再 schedule，running === 0 同样成立，借它当「尾巴」
+ * 义会让 phase-2 首个包不设限起跑、随即与并发限流包叠加超订阅（~9 + 4×2 线程抢 10 核）。
+ */
+export function resolveWorkerCap({ headDone, unstartedAfter, cores, concurrency }) {
+  if (!headDone) return 0
+  if (unstartedAfter === 0) return cores
+  return Math.max(2, Math.floor(cores / concurrency))
+}
+
+/**
+ * 增长快照文档 → { walls: 包墙钟 median 表, secondsPerFile: 汇总每文件秒数 }（纯函数面）。
+ * secondsPerFile 是 LPT 成本的单位归一系数：快照未覆盖的包按它把文件数折算成秒，
+ * 保证排序序列与独占首包 1.8× 判据同单位（秒）——裸文件数混入墙钟秒序列，新增包
+ * 漏登快照时即错排 LPT 序、误触发/抑制独占首包。推导不出系数（快照缺失/损坏/无
+ * files 字段）时返回 null，消费方整体退纯文件数档（全序列同单位，宁要一致的粗档
+ * 也不混单位）。
+ */
+export function parseSnapshotWalls(doc) {
+  const walls = {}
+  let wallSum = 0
+  let fileSum = 0
+  for (const [dir, entry] of Object.entries(doc?.packages ?? {})) {
+    const wall = entry && typeof entry === 'object' ? entry.wallSeconds : undefined
+    const median = typeof wall === 'object' && wall !== null ? wall.median : wall
+    const files = entry && typeof entry === 'object' ? entry.files : undefined
+    if (typeof median === 'number' && median > 0) walls[dir] = median
+    if (typeof median === 'number' && median > 0 && typeof files === 'number' && files > 0) {
+      wallSum += median
+      fileSum += files
+    }
+  }
+  return { walls, secondsPerFile: fileSum > 0 ? wallSum / fileSum : null }
+}
+
+/**
  * vitest 直拉 fast path（省 pnpm launcher 固定开销）。
  *
  * `pnpm --filter ./pkg run test` 每包要付 pnpm launcher 的 workspace 扫描成本
@@ -293,39 +335,36 @@ function mainInner() {
   const skippedFullyGated = fullyGatedPackages(selected.map((p) => p.dir))
   // 最长优先（LPT）调度：大包先上车，减少包级并发尾部的机器空转（削墙钟不改 CPU）。
   // 代价估计优先用增长快照的实测包墙钟（scripts/test-growth-snapshot.json，标定机数据，
-  // 仓库文件故与 git 无关）；快照缺失/无该包时回退包内测试文件数（与真实耗时单调相关，
-  // 无需历史数据）。文件数会严重误排「单文件重」的包（renderer 挂载环境 vs runtime 纯
-  // node 同量级文件数、CPU 差 4 倍），实测墙钟才是调度真信号。
-  function readSnapshotWalls() {
+  // 仓库文件故与 git 无关）；快照未覆盖的包按「快照覆盖包的汇总每文件秒数」把测试
+  // 文件数折算成秒（parseSnapshotWalls）——同一排序序列与 1.8× 独占判据必须同单位，
+  // 裸文件数混入墙钟秒序列会在新增包漏登快照时错排 LPT 序、误触发/抑制独占首包。
+  // 快照整体不可用时系数为 null，全序列退纯文件数档（单位仍一致）。文件数会严重
+  // 误排「单文件重」的包（renderer 挂载环境 vs runtime 纯 node 同量级文件数、CPU 差
+  // 4 倍），实测墙钟才是调度真信号——所以折算系数只兑缺口包，不整体替代墙钟档。
+  function readSnapshotDoc() {
     try {
-      const doc = JSON.parse(readFileSync(join(REPO_ROOT, 'scripts', 'test-growth-snapshot.json'), 'utf8'))
-      const out = {}
-      for (const [dir, entry] of Object.entries(doc.packages ?? {})) {
-        const wall = entry && typeof entry === 'object' ? entry.wallSeconds : undefined
-        const median = typeof wall === 'object' && wall !== null ? wall.median : wall
-        if (typeof median === 'number' && median > 0) out[dir] = median
-      }
-      return out
+      return JSON.parse(readFileSync(join(REPO_ROOT, 'scripts', 'test-growth-snapshot.json'), 'utf8'))
     } catch {
-      return {}
+      return null
     }
   }
 
-  const snapshotWalls = readSnapshotWalls()
+  const { walls: snapshotWalls, secondsPerFile } = parseSnapshotWalls(readSnapshotDoc())
   const runnable = selected
     .filter((p) => !skippedFullyGated.has(p.dir))
-    .map((p) => ({
-      ...p,
-      cost: snapshotWalls[p.dir] ?? listPackageTestFiles(p.dir).length,
-    }))
+    .map((p) => {
+      // ?? 短路：快照命中的包不白走一遍文件树（listPackageTestFiles 只在缺口包上调用）。
+      const wall = secondsPerFile === null ? undefined : snapshotWalls[p.dir]
+      return { ...p, cost: wall ?? listPackageTestFiles(p.dir).length * (secondsPerFile ?? 1) }
+    })
     .sort((a, b) => b.cost - a.cost)
 
   // 首包独占槽（exclusive head）：CPU 饱和型重包（renderer 一类）单跑时吃满全部核心，
   // 与任何其他包并发都会按线程超额比例互相拖慢（实测 5 车道下 renderer 72.9s = 独跑
   // ~24s 的 3 倍，且它独占关键路径拖爆整轮墙钟）。让最大的包先独占跑完，其余包再用
   // 多车道并发，总吞吐不变（核心是硬约束）而墙钟显著缩短。仅在首包成本显著大于次包
-  // （≥1.8 倍）时启用，防止快照漂移后为小包白白付串行代价；快照缺失全走文件数时
-  // 同一守卫适用。
+  // （≥1.8 倍）时启用，防止快照漂移后为小包白白付串行代价；快照整体不可用退纯文件数
+  // 档时同一守卫适用（序列内单位一致，判据语义不变）。
   const headExclusive = runnable.length >= 2 && runnable[0].cost >= 1.8 * runnable[1].cost
 
   console.log(`[unit] 选中 ${selected.length} 个包 / CPU 预算 ${CPU_BUDGET_SECONDS}s / 挂死兜底 ${hangSeconds}s：${selected.map((p) => p.dir).join(', ')}`)
@@ -460,14 +499,15 @@ function mainInner() {
   function spawnPackage(pkg) {
     // 第二阶段按「总线程 ≈ 核数」给每包设 vitest worker 上限：不加上限时 3-5 个并发
     // 包 × 各自默认 ~9 worker = 30-45 线程抢 10 核，实测整轮膨胀 2.2-3 倍（缓存抖动 +
-    // 上下文切换），远贵于每包单跑变慢的损失。独占首包不设限（它就该吃满机器）；
-    // 最后一个起跑的包也不设限（其余车道已在收尾排空，让它用满机器跑完尾巴）。
+    // 上下文切换），远贵于每包单跑变慢的损失。档位语义与「真尾巴只锚 unstartedAfter，
+    // 不借 running === 0」的判据见 resolveWorkerCap 注释。
     // pnpm 回退路径（apps/electron 等包装脚本）无法安全附加参数，保持不设限。
-    let workerCap = 0
-    if (headDone && !(headExclusive && running === 0)) {
-      const unstartedAfter = runnable.length - nextIndex
-      workerCap = unstartedAfter === 0 ? availableParallelism() : Math.max(2, Math.floor(availableParallelism() / concurrency))
-    }
+    const workerCap = resolveWorkerCap({
+      headDone,
+      unstartedAfter: runnable.length - nextIndex,
+      cores: availableParallelism(),
+      concurrency,
+    })
     const plan = resolveSpawnPlan(pkg, pkg.testScript, workerCap)
     const reportPath = join(tmpRoot, `${pkg.dir.replaceAll('/', '__')}.time`)
     // CPU 核算包装：/usr/bin/time 的 wait4 rusage = 整棵已收割子树（pnpm→vitest→

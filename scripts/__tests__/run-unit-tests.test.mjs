@@ -14,6 +14,8 @@ import {
   parseCpuSample,
   subtreeCpuSeconds,
   judgeCpuBudget,
+  resolveWorkerCap,
+  parseSnapshotWalls,
 } from '../run-unit-tests.mjs'
 
 describe('parseCpuTime', () => {
@@ -124,5 +126,58 @@ describe('judgeCpuBudget', () => {
   it('挂死兜底缺省独立于预算（墙钟唯一角色 = hang 逃生口）', () => {
     // 正常整轮（含负载）2-5 分钟收敛，600s 只兜真挂死；两侧常量语义分离。
     expect(HANG_FALLBACK_SECONDS_DEFAULT).toBeGreaterThanOrEqual(300)
+  })
+})
+
+describe('resolveWorkerCap（第二阶段限流档位）', () => {
+  const cores = 10
+  const concurrency = 5
+
+  it('独占首包在跑（head 未收尾）→ 不设限（0）', () => {
+    expect(resolveWorkerCap({ headDone: false, unstartedAfter: 47, cores, concurrency })).toBe(0)
+  })
+
+  it('phase-2 首个包（head 刚收尾、仍有未起跑包）→ 限流档，不因「running===0」豁免成不设限', () => {
+    // dmg-r1-5 回归锁：close handler 先 running -= 1 再 schedule，head 收尾的开闸时刻
+    // running === 0 与「真尾巴」同形——真尾巴判据只锚 unstartedAfter，首包必须带 cap
+    // 与后续并发限流包叠加时不超订阅。
+    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 47, cores, concurrency })).toBe(2)
+  })
+
+  it('并发中段包 → cores/concurrency 向下取整、下限 2', () => {
+    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 10, cores: 10, concurrency: 3 })).toBe(3)
+    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 1, cores: 10, concurrency: 8 })).toBe(2)
+  })
+
+  it('真尾巴包（全部已起跑）→ 满核档', () => {
+    expect(resolveWorkerCap({ headDone: true, unstartedAfter: 0, cores, concurrency })).toBe(cores)
+  })
+})
+
+describe('parseSnapshotWalls（LPT 成本单位归一）', () => {
+  it('提取包墙钟 median（含旧形态直数）+ 汇总每文件秒数折算系数', () => {
+    const { walls, secondsPerFile } = parseSnapshotWalls({
+      packages: {
+        a: { wallSeconds: { median: 10, range: 1 }, files: 100 },
+        b: { wallSeconds: 2, files: 40 },
+        c: { wallSeconds: { median: 0 }, files: 5 }, // 墙钟无效：不入表、不计入系数
+      },
+    })
+    expect(walls).toEqual({ a: 10, b: 2 })
+    expect(secondsPerFile).toBeCloseTo(12 / 140)
+  })
+
+  it('快照缺失/损坏/无 files 字段 → 系数 null（消费方整体退纯文件数档，单位不混排）', () => {
+    // dmg-r1-6 回归锁：同序列内墙钟秒与裸文件数不得混排（错排 LPT 序、误触发独占首包）。
+    expect(parseSnapshotWalls(null).secondsPerFile).toBeNull()
+    expect(parseSnapshotWalls({}).walls).toEqual({})
+    expect(parseSnapshotWalls({ packages: { a: { wallSeconds: { median: 5 } } } }).secondsPerFile).toBeNull()
+    expect(parseSnapshotWalls({ packages: { a: { wallSeconds: { median: 5 }, files: 0 } } }).secondsPerFile).toBeNull()
+  })
+
+  it('非对象 entry 跳过不抛错（容错面）', () => {
+    const { walls, secondsPerFile } = parseSnapshotWalls({ packages: { bad: 'x', ok: { wallSeconds: { median: 3 }, files: 6 } } })
+    expect(walls).toEqual({ ok: 3 })
+    expect(secondsPerFile).toBeCloseTo(3 / 6)
   })
 })
