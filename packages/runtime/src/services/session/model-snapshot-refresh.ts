@@ -6,11 +6,14 @@
  * （调用方 = SessionModelControl.switchModel 的失败自愈分支）。刷新本身执行在 pi 扩展侧
  * （@zhushanwen/pi-provider-live-sync 的 registerCommand handler）。
  *
- * 为什么「已送达」等价于「刷新已完成」：pi 的 `prompt` RPC 响应由 `preflightResult` 在扩展
- * 命令 handler **返回之后**才发出（dist/modes/rpc/rpc-mode.js `case "prompt"` +
+ * 'sent' 的语义 = **扩展命令 handler 已返回**：pi 的 `prompt` RPC 响应由 `preflightResult`
+ * 在 handler **返回之后**才发出（dist/modes/rpc/rpc-mode.js `case "prompt"` +
  * dist/core/agent-session.js `prompt()` 内 `await this._tryExecuteExtensionCommand(text)`），
- * 而该扩展的 handler 内部 `await` 完 refresh 才返回。故 `sendSystemCommand` 返回 'sent'
- * 时刷新已落定——全程零定时器、零轮询、零墙钟（ADR-0122 / ADR-0190）。
+ * 而该扩展的 handler 内部 `await` 完 refresh 才返回——故收到 'sent' 时刷新已落定（完成或
+ * 已失败二选一，先后序确定），重试 `set_model` 即事后校验（不新增刷新后校验 RPC）。
+ * handler 内部失败被扩展自身 try/catch 收容（pi 对 handler 抛错亦仅 emitError 后照发回执），
+ * 失败只落 pi extension error 事件与扩展日志、不改变回执。全程零定时器、零轮询、零墙钟
+ * （ADR-0122 / ADR-0190）。
  */
 import {
   REFRESH_MODELS_COMMAND,
@@ -31,7 +34,8 @@ export type SystemCommandSender = (
  * 发一次刷新命令并归一为三态结果。
  *
  * 映射语义（`channel-missing` 与 `failed` 刻意分开，见 RefreshModelSnapshotOutcome 注释）：
- * - `sent` → `refreshed`（刷新已生效）
+ * - `sent` → `refreshed`（handler 已返回，刷新已落定；handler 内部失败仅落扩展日志与
+ *   pi error 事件、不改回执——重试切换即事后校验）
  * - `extension-missing` → `channel-missing`（命令未注册，扩展未启用 → 重试无意义）
  * - `pi-reclaimed` / `error` → `failed`（会话拉不起来 / 传输级错误）
  *

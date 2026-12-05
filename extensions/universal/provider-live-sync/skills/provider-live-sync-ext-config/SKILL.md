@@ -21,7 +21,9 @@ pi 自身没有文件 watcher、也没有 refresh RPC。因此「会话开着 �
   `set_model` 返回 `Model not found`（且模型确实在 taiji 注册表里）时发这条命令，收到完成回执后
   重试一次切换。**不需要重开会话**——这是「会话开着新增模型 → 直接切」能用的原因。
   handler **`await` 刷新结束**（不是 fire-and-forget）：pi 的 `prompt` RPC 回执在扩展命令 handler
-  返回之后才发出，所以宿主侧「命令已送达」恰好等价于「刷新已完成」，全程无定时器/轮询/超时。
+  返回之后才发出，所以宿主侧「命令已送达」意味着刷新已落定（先后序确定；handler 内部失败由
+  扩展自身 try/catch 收容、仅落扩展日志与 pi extension error 事件，不改变回执——重试切换
+  即事后校验），全程无定时器/轮询/超时。
 
 **没有周期轮询、没有文件 watcher、没有可配置周期**：周期化监视存储模拟实时属仓规禁止形态
 （活状态走订阅推送，存储只做恢复源；ADR-0122）；原 2 秒内容比对轮询已整体退役。
@@ -50,7 +52,7 @@ provider 没有刷新钩子，单靠刷新重建不了注入），再触发同�
 | `models.json` **不存在**（catalog-only 安装的常态） | **跳过刷新** | refresh 会以「无 override 的空配置」重建可用集合 = 把一次坏写放大成自定义 provider 的真正丢失；此类安装 spawn 快照本就无自定义 provider，跳过无损失 |
 | `models.json` 读失败（权限等非 ENOENT） | 按存在处理，刷新照常 | 刷新无害；不因一次探针失败关停同步能力 |
 | `models.json` 曾存在、现在缺失（被隔离 / 外部删除） | 每次同步都跳过刷新（护栏按**当前不存在**判定，无需记录历史） | 同上：配置源缺失窗口内绝不 refresh，引擎保留最后一份好快照 |
-| 刷新抛错 | 记 ERROR 日志，同步链不抛给调用方 | 会话加载不被阻断；宿主按需通道拿到「已送达」回执但日志可查失败 |
+| 刷新抛错 | 记 ERROR 日志，同步链不抛给调用方（session_start 与按需命令两通道均 try/catch 收容） | 会话加载不被阻断；按需通道回执不变（'sent' = handler 已返回），失败经 `host-triggered refresh failed` 日志可查，宿主重试切换即事后校验 |
 | 引擎拒绝配置 | 读 `getError()` 全文记 ERROR（唯一有效判据） | 该退化形态下 `refresh().errors` 为空、`aborted` 为假 |
 | 目录缓存条目 **fresh**（`lastModified` 晚于内置快照时刻） | 注入「内置基线 ⊕ 缓存条目」全量并集；工厂期未注册的 provider 先补注册再刷新 | 新目录模型立即可见；没有刷新钩子的 provider 不会被 pi 的刷新碰到，必须先补注册 |
 | 目录缓存条目 **expired / never-seen**（过期、从未见过、缓存缺失） | 不注入；已注入的经 `refreshModels` 钩子回落纯内置基线（撤销注入） | 无权威数据时凭空造模型禁止（过期含远端 404/501 落盘的否定信号） |
@@ -73,6 +75,7 @@ provider 没有刷新钩子，单靠刷新重建不了注入），再触发同�
 |---|---|---|
 | `session start → refreshing model snapshot (local, no network)` | debug | 会话加载通道执行了零网络刷新 |
 | `host-triggered refresh → refreshing model snapshot (local, no network)` | debug | 宿主切换失败后按需通道执行了零网络刷新 |
+| `host-triggered refresh failed: <错误>` | error | 按需刷新链内部抛错：已收容不冒泡（pi 对 handler 抛错仍回执，扩展侧不吞则失败无痕），宿主回执不变、重试切换即事后校验 |
 | `<trigger> → refresh skipped: models.json absent …` | debug | 护栏命中：配置源缺失，本次不刷新（引擎保留 spawn 期快照） |
 | `model config rejected by the engine: <pi 原文>` | error | pi 拒绝了配置（含解析失败与 schema 非法的字段路径）。来源不限——`models.json`、`auth.json` 与目录投喂注入集都可能被拒，归因看 `getError()` 原文里的字段路径。**这是坏配置的唯一机器证据**——该形态下 `refresh()` 返回的 `errors` 为空，只有 `getError()` 有内容 |
 | `refresh finished with errors (aborted=…, providers=N)` | error | 通用加固记录（网络 / 凭据 / 取消类；**不是**坏配置判据） |

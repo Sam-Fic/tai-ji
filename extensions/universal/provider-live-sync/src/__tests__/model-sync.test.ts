@@ -214,4 +214,25 @@ describe('按需刷新内部命令', () => {
       message: expect.stringContaining('[provider-live-sync] model config rejected by the engine'),
     }))
   })
+
+  it('handler 内部抛错（refresh reject）→ 收容不冒泡，落扩展自身 error 日志', async () => {
+    // pi 对 handler 抛错仍判 handled 照发回执（agent-session.js _tryExecuteExtensionCommand
+    // catch → emitError → return true），若不自行收容，异常只落 pi error 事件、扩展日志无痕。
+    const registerCommand = vi.fn()
+    const appendEntry = vi.fn()
+    providerLiveSync({ on: vi.fn(), appendEntry, registerCommand } as unknown as ExtensionAPI)
+    const refresh = vi.fn(async () => {
+      throw new Error('registry disposed')
+    })
+    const handler = refreshCommandHandler(registerCommand)
+
+    await expect(
+      handler('', { modelRegistry: { refresh, getError: () => null } }),
+    ).resolves.toBeUndefined()
+
+    expect(appendEntry).toHaveBeenCalledWith('provider-live-sync:log', expect.objectContaining({
+      level: 'error',
+      message: expect.stringContaining('host-triggered refresh failed'),
+    }))
+  })
 })

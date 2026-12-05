@@ -32,8 +32,10 @@ pi 的可用模型集合在**进程启动时**冻结：`set_model` 从内存快�
 - **② 模型切换失败时按需触发（内部命令 `__taiji_refresh_models__`）**：宿主 runtime 在
   `set_model` 返回 `Model not found` 且模型确实在 taiji 注册表里时，先发这条内部命令并等它
   完成，再重试一次切换。命令 handler **`await` 刷新结束**（不是 fire-and-forget）——pi 的
-  `prompt` RPC 回执在扩展命令 handler 返回后才发出，所以宿主侧「命令已送达」恰好等价于
-  「刷新已完成」，全程无定时器、无轮询、无超时。命令名与 runtime 侧共用
+  `prompt` RPC 回执在扩展命令 handler 返回后才发出，所以宿主侧「命令已送达」意味着刷新
+  已落定（先后序确定；handler 内部失败由扩展自身 try/catch 收容、仅落扩展日志与 pi
+  extension error 事件，不改变回执——重试切换即事后校验），全程无定时器、无轮询、无超时。
+  命令名与 runtime 侧共用
   `@zhushanwen/extension-protocol` 的 `REFRESH_MODELS_COMMAND` 常量。
 - **没有周期轮询、没有文件 watcher、没有可配置周期**：周期化监视存储模拟实时属仓规禁止形态
   （活状态走订阅推送，存储只做恢复源），原 2 秒轮询已整体退役。
@@ -59,7 +61,9 @@ pi 的可用模型集合在**进程启动时**冻结：`set_model` 从内存快�
 ## 排障
 
 - 日志前缀 `[provider-live-sync]`：`host-triggered refresh → refreshing model snapshot`
-  表示宿主切换失败后按需刷新了一次；`session start → refreshing model snapshot` 表示会话加载时
+  表示宿主切换失败后按需刷新了一次；`host-triggered refresh failed: ...` 表示按需刷新链
+  内部抛错（已收容进扩展日志，pi 回执不受影响，宿主重试切换即事后校验）；
+  `session start → refreshing model snapshot` 表示会话加载时
   已执行零网络刷新；`models.json absent — refresh skipped` 表示配置源缺失、刷新被护栏跳过
   （引擎保留 spawn 期快照）；`model config rejected by the engine: ...` 表示 pi 拒绝了配置
   （原文含字段路径，来源不限——两配置文件与目录投喂注入集都可能被拒）。

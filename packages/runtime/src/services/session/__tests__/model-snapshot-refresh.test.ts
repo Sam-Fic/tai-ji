@@ -20,7 +20,7 @@ function senderReturning(outcome: SystemCommandOutcome): SystemCommandSender {
 }
 
 describe('refreshModelSnapshotViaCommand', () => {
-  it('sent → refreshed（等价于「刷新已完成」，handler 已 await 完 refresh）', async () => {
+  it('sent → refreshed（sent = handler 已返回，刷新已落定；handler 内部失败仅落扩展日志不改回执）', async () => {
     const result = await refreshModelSnapshotViaCommand(senderReturning(ok('sent')), 's1')
     expect(result).toEqual({ kind: 'refreshed' })
   })
