@@ -19,6 +19,14 @@ import type { RendererHeapSample } from '@taiji/shared'
 /** lib/ipc 上报桩（beforeEach 注入 electronAPI 形态；mock '@/lib/ipc' 直拦） */
 const reportHeapSampleMock = vi.fn()
 
+// getLruMaxSessions 是被测模块唯一的 @taiji/core 消费点。不 mock 时每次 loadObserver
+// （beforeAll 1 次 + 每用例 resetModules 后 1 次）都重_eval core 顶层 barrel（~117 模块
+// 闭包），是本文件耗时主因（0.81s median）——观测器单测的断言面（上报 payload / 触发
+// 边界）与 barrel 无关，按 registry 范式补形状 mock。stub 值任意（断言不触 lru 阈值）。
+vi.mock('@taiji/core', () => ({
+  getLruMaxSessions: () => 9,
+}))
+
 vi.mock('@/lib/ipc', () => ({
   reportHeapSample: (...args: unknown[]) => reportHeapSampleMock(...args),
 }))

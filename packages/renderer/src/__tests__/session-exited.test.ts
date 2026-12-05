@@ -12,8 +12,13 @@
  * mock 策略：vi.hoisted 捕获 ws-client.onMessage 注册的 routeInbound handler，
  * 测试向其注入 ServerMessage。mock ipc/ws-client 避免 init() 真实连接。
  *
- * useConnection 有模块级 dispatcherInstalled/initialised 标志，每个用例需 resetModules +
- * 动态 import 重新加载，确保 dispatcher 在 init() 时重新安装（routeHandler 被捕获）。
+ * 模块图装载策略：beforeAll 一次性装载全文件共享（respawn-pending 同模式）。原实现
+ * 每用例 resetModules + 动态 import 重求值整条 useConnection→stores→@/api 模块图，
+ * 5 用例 × ~200ms 重_eval 是本文件耗时主因（1.42s median）——useConnection 模块级
+ * dispatcherInstalled/initialised 标志改由 teardown() 复位（init() 重新安装 dispatcher，
+ * routeHandler 重新捕获），订阅表 / useChat 模块 Map 由 resetSubscriptionStates /
+ * resetChatModuleState 复位，用例隔离语义不变。不能改顶层静态 import——@/api 门面
+ * 在模块加载期捕获 isMock，stub 必须先于加载——故 beforeAll 内 stub 后动态 import。
  *
  * 运行：pnpm --filter @taiji/frontend run test -- src/__tests__/session-exited.test.ts
  */
@@ -29,7 +34,7 @@ const mockHolder = vi.hoisted(() => {
     // 捕获 transport.on（ws-client.onMessage）注册的 routeInbound handler
     routeHandler: null as ((msg: ServerMessage) => void) | null,
     // ws-client.getState 返回的 ref。vi.hoisted 在 import 前执行，不能调 vue 的 ref，
-    // 这里放 null，在 beforeEach 中用真正的 ref 替换（见 initMockState）。
+    // 这里放 null，在 beforeEach 中用真正的 ref 替换（见 beforeEach）。
     stateRef: null as ReturnType<typeof ref<string>> | null,
   }
 })
@@ -71,45 +76,61 @@ vi.mock('@/lib/ipc', () => ({
   restartRuntime: vi.fn(async () => {}),
 }))
 
-// 动态 import 容器：beforeEach resetModules 后重新加载
+// 模块图一次性装载容器（beforeAll 内赋值，全文件用例共享同一模块实例）
 let useConnection: typeof import('@/composables/useConnection').useConnection
 let useChatStore: typeof import('@/stores/chat').useChatStore
 let useSessionStore: typeof import('@/stores/session').useSessionStore
 let useToast: typeof import('@/composables/useToast').useToast
+let resetChatModuleState: typeof import('@/composables/features/chat/useChat').resetChatModuleState
+let ensureStreamSubscription: typeof import('@/composables/features/chat/useChat').ensureStreamSubscription
+let events: typeof import('@taiji/core/transport/api')
+let getSubscriptionState: typeof import('../../../core/src/coordination/subscription-state').getSubscriptionState
+let resetSubscriptionStates: typeof import('../../../core/src/coordination/subscription-state').resetSubscriptionStates
+let wsClientSend: typeof import('../../../core/src/transport/ws-client').send
 
-// 模块图预热：resetModules 后首次动态 import 要冷 transform 整张图（useConnection →
-// core transport → stores → …，实测 ~2.3s），该成本全落在第一个用例的 beforeEach 上
-// （单用例 3s+，越过慢用例门禁 2s 线）。vitest 的 transform 缓存跨模块注册表重置存活，
-// 先跑一次抛弃式 reset + import  cycles 预热后，每个用例的重导入回落到 ~100ms。
-// 隔离语义零变化：各用例仍 resetModules + 全新 import，断言的仍是全新模块实例。
+// VITE_MOCK=false stub 必须先于 @/api 求值（门面加载期捕获 isMock）：本文件验证 ws
+// 订阅链路（subscribe RPC / events.on），mock 门面（vitest.config 默认 VITE_MOCK=true）
+// 会把 sessionApi.subscribe/chatApi.streamSubscribe 换成不发 ws、不挂 events 的 stub，
+// 链路断言全部失效。resetModules 仅此一次：全局 setupFiles 静态 import @taiji/core，
+// 真实 ws-client 已随之进入模块缓存——清一次后全文件共享绑定到 mock 的模块图。
 beforeAll(async () => {
-  vi.resetModules()
-  await import('@/composables/useConnection')
-  await import('@/stores/chat')
-  await import('@/stores/session')
-  await import('@/composables/useToast')
-}, 60_000) // 冷 transform 在 5 worker 负载下会超默认 10s 钩子预算（respawn-pending 同模式先例）
-
-beforeEach(async () => {
-  setActivePinia(createPinia())
-  vi.clearAllMocks()
-  // 强制 real api domains：本文件验证 ws 订阅链路（subscribe RPC / events.on），mock 门面
-  //（vitest.config 默认 VITE_MOCK=true）会把 sessionApi.subscribe/chatApi.streamSubscribe
-  // 换成不发 ws、不挂 events 的 stub，链路断言全部失效。resetModules 前设置，
-  // 动态 import 时 api/index 的 isMock 按此求值
   vi.stubEnv('VITE_MOCK', 'false')
-  // 重置 mock holder + useConnection 模块级状态
-  mockHolder.routeHandler = null
-  // 用真正的 vue ref 初始化（vi.hoisted 时 vue 未加载，只能在此创建）
-  mockHolder.stateRef = ref('disconnected')
   vi.resetModules()
 
-  // 重新加载模块（useConnection 的 dispatcherInstalled/initialised 归零）
   const conn = await import('@/composables/useConnection')
   useConnection = conn.useConnection
   useChatStore = (await import('@/stores/chat')).useChatStore
   useSessionStore = (await import('@/stores/session')).useSessionStore
   useToast = (await import('@/composables/useToast')).useToast
+  ;({ resetChatModuleState, ensureStreamSubscription } = await import('@/composables/features/chat/useChat'))
+  events = await import('@taiji/core/transport/api')
+  ;({ getSubscriptionState, resetSubscriptionStates } = await import('../../../core/src/coordination/subscription-state'))
+  wsClientSend = (await import('../../../core/src/transport/ws-client')).send
+  // 预热 useChat 的重依赖（@/api 门面 / core barrel）——useChat import 链已含，显式
+  // await 只是让冷 transform 成本集中在 beforeAll（钩子不计用例 duration）
+  await import('@/api')
+  await import('@taiji/core')
+}, 60_000) // 冷 transform + 重模块预热：worker 负载下超默认 10s 钩子预算（respawn-pending 同模式先例）
+
+// 手动状态重置清单（模块图共享后，用例隔离的全部承担点）：
+// - pinia 新实例：chat/session store 分区态归零
+// - resetChatModuleState：core useChat 模块级订阅表（streamSubscriptions 等）
+// - resetSubscriptionStates：core coordination 订阅状态 Map（⑤ 的 subscribed 状态机断言对象）
+// - useConnection().teardown()：core use-connection 模块级单例（dispatcherInstalled /
+//   initialised / stateWatch / 各监听器），使本用例 init() 重新安装 dispatcher（routeHandler
+//   重新捕获）
+// - useToast().toasts 清空：toast 队列是模块级共享态（exited 处理链会入列），不清会
+//   跨用例累积
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  mockHolder.routeHandler = null
+  // 用真正的 vue ref 初始化（vi.hoisted 时 vue 未加载，只能在此创建）
+  mockHolder.stateRef = ref('disconnected')
+  resetChatModuleState()
+  resetSubscriptionStates()
+  useConnection().teardown()
+  useToast().toasts.value = []
 
   // 初始化 session store 含一个 idle session
   const sessionStore = useSessionStore()
@@ -218,17 +239,12 @@ describe('session.exited 事件端到端反馈链路', () => {
 
   it('session.exited 失效本地流订阅：旧 events handler 移除 + 恢复窗口/respawn 后重发 subscribe', async () => {
     await initAndConnect()
-    // resetModules 后动态加载（与 useConnection/useMessageEffects 共享同一模块实例）
-    const chatMod = await import('@/composables/features/chat/useChat')
-    const events = await import('@taiji/core/transport/api')
-    const { getSubscriptionState } = await import('../../../core/src/coordination/subscription-state')
-    const wsSend = vi.mocked((await import('../../../core/src/transport/ws-client')).send)
 
     const chatStore = useChatStore()
     const sessionStore = useSessionStore()
     /** ws 上 session.subscribe RPC 发出次数（reply 无人回会 reject，不影响计数） */
     const subscribeCalls = () =>
-      wsSend.mock.calls.filter((args) => (args[0] as { type?: string }).type === 'session.subscribe').length
+      (wsClientSend as ReturnType<typeof vi.fn>).mock.calls.filter((args) => (args[0] as { type?: string }).type === 'session.subscribe').length
     const dispatchStart = (messageId: string) =>
       events.dispatchSession('s-exit', {
         type: 'message.message_start',
@@ -237,7 +253,7 @@ describe('session.exited 事件端到端反馈链路', () => {
     const flushAsync = () => new Promise((r) => setTimeout(r, 0))
 
     // 首次订阅（模拟用户首次 send 前的惰性订阅建立）：subscribe RPC 发出 + events handler 挂载
-    chatMod.ensureStreamSubscription('s-exit', chatStore, sessionStore)
+    ensureStreamSubscription('s-exit', chatStore, sessionStore)
     await flushAsync()
     expect(subscribeCalls()).toBe(1)
     dispatchStart('m1')
@@ -268,7 +284,7 @@ describe('session.exited 事件端到端反馈链路', () => {
     // respawn 后再次 ensure：openRestoreWindow 已在 exited 链内全套重建（handler 在位 +
     // bus 订阅在），streamSubscriptions 幂等检查正确短路——不重发 subscribe（修复前的
     // 「第 3 次」不再需要：重建已提前完成，这正是 A5 修复「恢复帧不再落空」的簿记形态）
-    chatMod.ensureStreamSubscription('s-exit', chatStore, sessionStore)
+    ensureStreamSubscription('s-exit', chatStore, sessionStore)
     await flushAsync()
     expect(subscribeCalls()).toBe(2)
 

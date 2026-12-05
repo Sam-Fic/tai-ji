@@ -19,7 +19,7 @@
  *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/session-subagents-fallback.test.ts
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import type { ServerMessage, SessionGroup, SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
@@ -86,7 +86,8 @@ vi.mock('@/api', async (importActual) => {
   return { ...actual, session }
 })
 
-// 动态 import 容器：beforeEach resetModules 后重新加载
+// 动态 import 容器：beforeAll 一次性装载全文件共享（respawn-pending / session-exited 同模式；
+// 原每用例 resetModules + 动态 import 重求值整张模块图，是本文件耗时主因 1.20s median）
 let useConnection: typeof import('@/composables/useConnection').useConnection
 let usePanelStore: typeof import('@/stores/panel').usePanelStore
 let useSessionStore: typeof import('@/stores/session').useSessionStore
@@ -94,13 +95,8 @@ let useSubagentStore: typeof import('@/stores/subagent').useSubagentStore
 let useWorkflowStore: typeof import('@/stores/workflow').useWorkflowStore
 let sessionApi: typeof import('@taiji/core/transport/api/domains/session')
 
-beforeEach(async () => {
-  setActivePinia(createPinia())
-  vi.clearAllMocks()
-  mockHolder.routeHandler = null
-  mockHolder.stateRef = ref('disconnected')
+beforeAll(async () => {
   vi.resetModules()
-
   const conn = await import('@/composables/useConnection')
   useConnection = conn.useConnection
   usePanelStore = (await import('@/stores/panel')).usePanelStore
@@ -108,6 +104,28 @@ beforeEach(async () => {
   useSubagentStore = (await import('@/stores/subagent')).useSubagentStore
   useWorkflowStore = (await import('@/stores/workflow')).useWorkflowStore
   sessionApi = await import('@taiji/core/transport/api/domains/session')
+}, 60_000) // 冷 transform：worker 负载下超默认 10s 钩子预算（respawn-pending 同模式先例）
+
+// 手动状态重置清单（模块图共享后，用例隔离的全部承担点）：
+// - pinia 新实例：panel/session/subagent/workflow store 分区态归零（inflightDedup /
+//   dirtyWorkflows 是 store factory 内部态，随新 pinia 重建）
+// - useConnection().teardown()：core use-connection 模块级单例复位，使本用例 init()
+//   重新安装 dispatcher（routeHandler 重新捕获）
+// - mock 桩重播种：模块图共享后 mock 工厂的 vi.fn() 实例跨用例存活，clearAllMocks 只清
+//   call 历史（含 mockResolvedValueOnce 队列）不清 implementation——有默认实现的桩
+//   （getSubagents/getSubagentHistory/subscribe/unsubscribe）在 beforeEach 显式重播种，
+//   保证用例拿到与 mock 工厂等价的默认行为
+beforeEach(async () => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  mockHolder.routeHandler = null
+  mockHolder.stateRef = ref('disconnected')
+  useConnection().teardown()
+
+  vi.mocked(sessionApi.getSubagents).mockResolvedValue({ subagents: [], oversize: false })
+  vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
+  vi.mocked(sessionApi.subscribe).mockResolvedValue(undefined)
+  vi.mocked(sessionApi.unsubscribe).mockResolvedValue(undefined)
 
   // 初始化 session store 含两个 session（A、B）
   const sessionStore = useSessionStore()
