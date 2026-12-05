@@ -383,7 +383,8 @@ describe('updater-script-integration-e2e', () => {
   function stripOpenLine(script: string): string {
     return script
       .replace(/^open "\$APP" 3<&-$/m, 'echo "[test] skip open (would launch GUI)"')
-      .replace(/^rm -f "\$ACK_FLAG"\nuntil \[ -f "\$ACK_FLAG" \]; do\n  sleep 0\.5\ndone\necho "\[\$\(date\)\] \[stage\] S5b ferry-ack received"$/m, 'echo "[test] skip ferry ack"')
+    // S5b 渡口等待无需再剥：等待块仅在 ferryWait=true 时生成（dmg-r1-8），本套件
+    // makeMacVars 恒为非渡口（ferryWait=false）→ 脚本只含 S5b skipped 日志行。
   }
 
 
@@ -409,6 +410,9 @@ describe('updater-script-integration-e2e', () => {
       appName: binaryName,
       targetVersion: opts.targetVersion ?? '0.9.0-integration',
       parentPid: opts.parentPid ?? '9999999',
+      // 本套件全部场景按非渡口升级跑（无 holder 无 ack 写者）：ferryWait=false →
+      // S5b 只剩 skipped 日志行，等待块不生成（dmg-r1-8）。
+      ferryWait: false,
     }
   }
 

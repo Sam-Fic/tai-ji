@@ -192,6 +192,9 @@ describe("updater-script-integration", () => {
       appName: binaryName,
       targetVersion: opts.targetVersion ?? '0.9.0-integration',
       parentPid: opts.parentPid ?? '9999999',
+      // bash -n 语法检查用渡口态基线（覆盖 S5b 等待块的完整语法面）；非渡口形态由
+      // 下方专用 bash -n 用例覆盖。
+      ferryWait: true,
     }
   }
 
@@ -204,6 +207,15 @@ describe("updater-script-integration", () => {
       const scriptPath = writeScriptToTmp(tmpDir, script)
 
       expect(script, '执行产物不应残留 {{...}} 占位符').not.toMatch(/\{\{[^}]+\}\}/)
+      const r = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' })
+      expect(r.status, `bash -n 应通过；stderr=${r.stderr}`).toBe(0)
+    })
+
+    it<TestScope>('mac 脚本：非渡口形态（ferryWait=false）bash -n 同样通过（dmg-r1-8 开关）', ({ tmpDir }) => {
+      const script = buildUpdaterScript({ ...makeMacVars(tmpDir, { dmgPath: '/tmp/x.dmg', sha256: 'a'.repeat(64) }), ferryWait: false })
+      const scriptPath = writeScriptToTmp(tmpDir, script)
+
+      expect(script).not.toMatch(/\{\{[^}]+\}\}/)
       const r = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' })
       expect(r.status, `bash -n 应通过；stderr=${r.stderr}`).toBe(0)
     })
@@ -350,6 +362,8 @@ describe("updater-script", () => {
     appName: 'TaiJi',
     targetVersion: '0.9.0',
     parentPid: '9999999',
+    // 基线 = 渡口升级（S5b 等待块在场）；非渡口形态由下方专用用例覆盖。
+    ferryWait: true,
   }
 
   const LINUX_VARS = {
@@ -425,10 +439,16 @@ describe("updater-script", () => {
       expect(script).toContain('open "$APP" 3<&-')
       expect(script, '不得再使用 open -n 命令').not.toContain('open -n "')
       // S5b ack 标志文件轮读（dmg-r1-13：FIFO 单发有 ENXIO/ENOENT 竞态，attach 完成事实
-      // 持久化为标志文件；先清残留再轮读，无墙钟上限）。
+      // 持久化为标志文件；先清残留再轮读，无墙钟上限）。基线 MAC_VARS 是渡口升级
+      // （ferryWait=true），等待块必须拼接进产物；开关行为由下方专用用例覆盖。
+      expect(script).toContain('[stage] S5b ferry-ack wait')
       expect(script).toContain(`ACK_FLAG="${MAC_VARS.ackFlag}"`)
       expect(script).toContain('rm -f "$ACK_FLAG"')
       expect(script).toContain('until [ -f "$ACK_FLAG" ]; do')
+      // 渡口 holder 死亡备用出口（dmg-r1-8）：kill -0 事实判定，非墙钟；holder pid
+      // 读自 holder 自写的 pid 文件（结果路径上溯推导，零新增注入点）。
+      expect(script).toContain('until [ -f "$ACK_FLAG" ] || ! kill -0 "$FERRY_HOLDER_PID" 2>/dev/null; do')
+      expect(script).toContain('run/pi-holder.json')
       expect(script, 'FIFO 阻塞读已退役').not.toContain('ACK_FIFO')
       expect(script.indexOf('rm -f "$ACK_FLAG"')).toBeGreaterThan(script.indexOf('open "$APP" 3<&-'))
       // pgrep pattern 匹配已废弃（PID 制 by construction，RM9）
@@ -451,6 +471,35 @@ describe("updater-script", () => {
       expect(() =>
         buildUpdaterScript({ ...MAC_VARS, parentPid: undefined } as unknown as typeof MAC_VARS),
       ).toThrow(/parentPid is required/)
+    })
+
+    it('dmg-r1-8: S5b 渡口收尾开关——非渡口升级（ferryWait=false）不生成等待（ack 无写者，等待 = detached 脚本永久泄漏）', () => {
+      const script = buildUpdaterScript({ ...MAC_VARS, ferryWait: false })
+
+      // 等待块整体不拼接（文本级缺席，非运行时开关）：无 ack 清理、无轮读循环、无
+      // holder pid 解析（分支体内也不允许出现）
+      expect(script, '非渡口升级不得生成 ack 等待').not.toContain('rm -f "$ACK_FLAG"')
+      expect(script).not.toContain('until [ -f "$ACK_FLAG" ]')
+      expect(script).not.toContain('FERRY_HOLDER_PID')
+      // 跳过事实留痕 updater.log（排障可寻址）
+      expect(script).toContain('[stage] S5b skipped (non-ferry upgrade)')
+    })
+
+    it('dmg-r1-8: S5b 渡口收尾开关——渡口升级（ferryWait=true）等待块完整生成且 ack 收到 / holder 死亡双出口', () => {
+      const script = buildUpdaterScript({ ...MAC_VARS, ferryWait: true })
+
+      // 出口一：attach-ok 写入的 ack 标志（生产写方 startup-disposition.writeFerryAck）
+      expect(script).toContain('until [ -f "$ACK_FLAG" ] || ! kill -0 "$FERRY_HOLDER_PID" 2>/dev/null; do')
+      // 出口二：渡口 holder 死亡（attach 被拒 / holder 崩溃 → beginShutdown 收 pi 自退）
+      expect(script).toContain('[stage] S5b ferry holder gone without ack')
+      // 出口三：pid 文件已缺席（holder 干净收退随 beginShutdown 删文件）→ 不等直接收
+      expect(script).toContain('ferry holder gone (pid file removed); exit')
+      // pid 文件在但解析失败（损坏）→ 不猜，退回纯 ack 等待（绝不提前退出误杀渡口）
+      expect(script).toContain('pid unparseable; wait on ack flag only')
+      expect(script).toContain('until [ -f "$ACK_FLAG" ]; do')
+      // 开关只影响 S5b 段：换装主体（staging 状态机）不受开关影响
+      expect(script).toContain('open "$APP" 3<&-')
+      expect(script).toContain('write_result "done"')
     })
 
     it('sha256 为 64 位 hex 全替换后比较行语法正确（防御注入回归）', () => {

@@ -6398,6 +6398,26 @@
       "note": "R2 态 + 文件级门控成员（同 E2E-INTEG-78 的登记形态）：用例体全确定性 mock（懒加载失败注入），但 mount PanelContainer 全树 + defineAsyncComponent 的 vite 按需编译链——组件图重评估成本随宿主负载波动、无确定上界（孤跑 2.06s / 满载 2.22s，超慢用例 2s 判据），语义同 E2E-INTEG-78 先例（非用例本身慢），挂门控豁免慢用例门禁；本地不设 env 时 describe.skipIf 跳过、CI 设 env=1 真跑。触发条件 = scope 文件 diff 命中时开发阶段串行跑。"
     },
     {
+      "id": "E2E-INTEG-80",
+      "summary": "打包态 stderr 兕底通道可观测性组：建流失败 console.error 留痕 + 背压超限丢弃与 exit 汇总 + listen-ready 信令透传（真实 fs IO + 每用例 vi.resetModules() 全链重导，TAIJI_TEST_INTEGRATION 门控）",
+      "scope": [
+        "apps/electron/main/supervisor/process-control.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "apps/electron/main/test/process-control-stderr-sink.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/electron run test:main test/process-control-stderr-sink.test.ts",
+      "owner": "apps/electron",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 文件级集成组成员（同 E2E-INTEG-61 的 scope 与门控口径，不同 asset：61 锁 size 轮转真磁盘吞吐，本条锁建流失败留痕 / 背压丢弃汇总 / listen-ready 透传）。整文件门控的理由 = 建流失败用例依赖真实 fs IO（logs 路径注入普通文件 → 真 mkdirSync EEXIST 失败路径）+ 每用例 vi.resetModules() 动态重导 process-control 模块图（模块级单例隔离的设计前提，不可静态化）——首跑用例承担全链转换成本、随宿主负载波动无确定上界（孤跑 2.54s 超慢用例 2s 判据），语义同 E2E-INTEG-78「模块图重评估成本」先例，非用例本身慢；本地不设 env 时 describe.skipIf 跳过、CI test-main job 设 env=1 真跑。触发条件 = scope 内 stderr sink 建流 / 背压计数 / listen-ready 信令 diff 命中时开发阶段串行跑。serial=真 的理由 = 模块图重评估与真 fs 成本满载下无稳定上界。"
+    },
+    {
       "id": "E2E-PLATDIV-01",
       "summary": "平台分歧门禁脚本（ADR-0200 / 约束 C-ui-01）：staged 新增行出现未登记的跨 OS 平台分支构造（process.platform / detectPlatform / isMac / navigator 探测 / data-platform / 窗口装饰键）即红——防跨 OS 差异静默增长（renderer 曾 7 处平台判定并存、data-platform 零消费）",
       "scope": [
