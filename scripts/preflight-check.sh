@@ -170,10 +170,15 @@ echo -e "${BLUE}[4/10] electron-builder.yml structure...${NC}"
 EB_YML="$ELECTRON_DIR/electron-builder.yml"
 EB_YML_NATIVE="$(to_native_path "$EB_YML")"
 if [ -f "$EB_YML" ]; then
-    if node -e "const fs=require('fs');require('js-yaml').load(fs.readFileSync('$EB_YML_NATIVE','utf8'));console.log('ok')" 2>/dev/null; then
+    # 用仓内已声明的 yaml 包做语法门禁（pi-dist-first-launch.mjs 同款），不用
+    # electron-builder 的传递依赖 js-yaml——后者被 hoisted 掩蔽，升级移除后门禁会
+    # 静默降级为跳过。yaml 为已声明依赖，require 失败即 install 不完整，按检查失败处理。
+    if node -e "const fs=require('fs');require('yaml').parse(fs.readFileSync('$EB_YML_NATIVE','utf8'));console.log('ok')" 2>/dev/null; then
         echo -e "  ${GREEN}✓ YAML 语法正确${NC}"
     else
-        echo -e "  ${YELLOW}⚠ YAML 解析跳过（js-yaml 未安装）${NC}"
+        echo -e "  ${RED}✗ YAML 解析失败（electron-builder.yml 语法错误，或依赖不完整缺 yaml 包）${NC}"
+        echo -e "  ${YELLOW}FIX: 检查 $EB_YML 语法；require('yaml') 失败则重跑 pnpm install${NC}"
+        FAILED=1
     fi
 
     # 检查关键配置项
