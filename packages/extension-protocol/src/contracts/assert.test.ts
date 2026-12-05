@@ -24,6 +24,17 @@ describe('customType contract assertions', () => {
     expect(() => assertContractPayload({ customType: 'delivery-port-ack', data: { v: 2, id: '' } })).toThrowError(CompatContractViolation)
   })
 
+  it('rejects prototype-chain keys (constructor/toString/...) as unregistered — bare lookup once bypassed COMPAT_NO_SCHEMA', () => {
+    // 原型键命中原型函数对象（truthy）→ 未走未登记拒绝路径，随后炸 TypeError/按空载荷面放行。
+    // Object.prototype 自有成员名全列断言（__proto__ 是访问器，一并覆盖）。
+    const prototypeKeys = Object.getOwnPropertyNames(Object.prototype)
+    expect(prototypeKeys.length).toBeGreaterThan(0)
+    for (const key of prototypeKeys) {
+      expect(() => assertContractPayload({ customType: key, details: {} })).toThrowError(expect.objectContaining({ code: 'COMPAT_NO_SCHEMA', customType: key }))
+    }
+    expect(() => assertContractPayload({ customType: '__proto__', details: {} })).toThrowError(expect.objectContaining({ code: 'COMPAT_NO_SCHEMA' }))
+  })
+
   it('absent payload passes only via no-required schema or explicit allowAbsentPayload', () => {
     // producerSchema = Type.Object({})：required 为 undefined（typebox 数组语义下的空形态）→ 缺席载荷放行
     expect(() => assertContractPayload({ customType: 'pi-scheduler:dispatched' })).not.toThrow()
