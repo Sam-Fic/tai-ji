@@ -31,6 +31,7 @@ import {
 	createBackgroundCompactionState,
 	createBeforeCompactHandler,
 	createTakeoverState,
+	estimatePostCompactionTokens,
 	isAutoCompactTriggered,
 	persistBackgroundCompaction,
 	validateBackgroundPersist,
@@ -637,7 +638,7 @@ describe("后台事件取消与独立熔断（U2 验收②：RL1）", () => {
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
 
 		bgState.failureStreak = 2;
-		afterGen.mockResolvedValue("validated");
+		afterGen.mockResolvedValue({ outcome: "validated" });
 		expect(manager.maybeStart(ctx)).toBe(true);
 		await bgState.active?.done;
 		expect(bgState.failureStreak).toBe(0); // 成功清零
@@ -773,7 +774,9 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		expect(usage).toEqual({ input: 3, output: 4 }); // usage 随 entry 写入（D6 用量归因消费侧照读）
 		expect(onPersisted).toHaveBeenCalledTimes(1); // D6 档位重置补偿回调
 		// C1：onPersisted 携带落盘 entry id（接线层组装落盘信号的 compactionId 数据源）
-		expect(onPersisted).toHaveBeenCalledWith("entry-persisted");
+		// tokensAfter：ctx stub 无 buildSessionProjection（估算读不到投影）→ undefined 透传
+		//（降级语义：信号不带值，runtime 维持无值占位帧；带值用例见下方 estimatePostCompactionTokens describe）
+		expect(onPersisted).toHaveBeenCalledWith("entry-persisted", undefined);
 		expect(bgState.failureStreak).toBe(0); // validated 清零
 		expect(bgState.active).toBeNull();
 	});
@@ -1238,6 +1241,44 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 	});
 });
 
+// ──────────────── 压缩后上下文估算（pi 同款公式：Σ estimateTokens over 压缩后投影）────────────────
+
+describe("estimatePostCompactionTokens（落盘现场 pi 同款公式）", () => {
+	function ctxWithProjection(messages: unknown[]): ExtensionContext {
+		const base = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
+		(base.sessionManager as { buildSessionProjection?: unknown }).buildSessionProjection = () => ({ messages });
+		return base;
+	}
+
+	it("投影消息逐消息求和（system + 摘要 + 保留段 = pi agent-session.js:2435 同式；chars/4 口径）", () => {
+		const messages = [
+			{ role: "system", content: "a".repeat(40) }, // 10 tokens
+			{ role: "user", content: [{ type: "text", text: "b".repeat(80) }] }, // 20 tokens
+		];
+		expect(estimatePostCompactionTokens(ctxWithProjection(messages))).toBe(30);
+	});
+
+	it("buildSessionProjection 缺失 / 读败 → undefined（调用方降级：信号不带值、通知走原粗算，不猜）", () => {
+		expect(estimatePostCompactionTokens(makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE))).toBeUndefined();
+		const throwing = ctxWithProjection([]);
+		(throwing.sessionManager as { buildSessionProjection: () => never }).buildSessionProjection = () => {
+			throw new Error("boom");
+		};
+		expect(estimatePostCompactionTokens(throwing)).toBeUndefined();
+	});
+
+	it("落盘成功且投影可读 → onPersisted 第二参携带估算 + validated 载荷带 tokensAfter（单一事实源，两路同值）", async () => {
+		const ctx = ctxWithProjection([
+			{ role: "system", content: "a".repeat(40) }, // 10 tokens
+			{ role: "user", content: [{ type: "text", text: "b".repeat(200) }] }, // 50 tokens
+		]);
+		const onPersisted = vi.fn();
+		const outcome = await persistBackgroundCompaction(ctx, makeCompactionResult(), makeSnapshot(), { onPersisted });
+		expect(outcome).toEqual({ outcome: "validated", tokensAfter: 60 });
+		expect(onPersisted).toHaveBeenCalledWith("entry-persisted", 60);
+	});
+});
+
 // ──────────────────────── C-pi-17：后台压缩落盘段 stale ctx 防线（dmg-r1-1）────────────────────────
 
 describe("落盘段 stale ctx 防线（C-pi-17：guardStaleCtx 接入，dmg-r1-1）", () => {
@@ -1268,7 +1309,8 @@ describe("落盘段 stale ctx 防线（C-pi-17：guardStaleCtx 接入，dmg-r1-1
 			{ onPersisted },
 			() => false,
 		);
-		expect(outcome).toBe("validated");
+		// ctx stub 无 buildSessionProjection → tokensAfter undefined（估算降级，不猜）
+		expect(outcome).toEqual({ outcome: "validated", tokensAfter: undefined });
 		expect(getAppendMock(ctx)).toHaveBeenCalledTimes(1);
 		expect(onPersisted).toHaveBeenCalledTimes(1);
 	});

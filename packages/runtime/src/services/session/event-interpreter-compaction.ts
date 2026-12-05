@@ -19,8 +19,12 @@ export interface CompactionNotifierDeps {
   onCompactingStateChange?: (sessionId: string, isCompacting: boolean) => void
   /** occupancy 挂点回调（'compacting-start' / 'compacting-end' 转移，经原语合并派生广播）。 */
   onOccupancyTransition?: (transition: SessionOccupancyTransition) => void
-  /** context 事件失效（成功 compaction 后以 estimatedTokensAfter 刷新用量）。 */
-  onContextUpdate?: (sessionId: string, data: { inputTokens: number; totalTokens: number }) => void
+  /**
+   * **成功** compaction 后的上下文估算登记（压缩后无新 turn 窗口内 context.update 的服务值）。
+   * 数据源 = pi compaction_end result.estimatedTokensAfter（pi 自算的同款投影估算）。登记点
+   * 自带 usage markDirty（估算帧经防抖重拉的 fetch 挂钩发布），不再需要独立的失效回调。
+   */
+  onCompactionContextEstimate?: (sessionId: string, estimatedTokens: number) => void
   /** session-trace 增量路径补充拉取回调（compaction_end 触发信号的第四类挂点）。 */
   onTraceSync?: (sessionId: string, trigger: string) => void
   /**
@@ -164,11 +168,11 @@ export class CompactionNotifier {
           },
         })
         if (typeof r.estimatedTokensAfter === 'number' && r.estimatedTokensAfter > 0) {
-          // compact 后无 turn_end，context 用量不会自动刷新。用 pi 返回的估算值触发 applyContextUpdate。
-          this.deps.onContextUpdate?.(sessionId, {
-            inputTokens: r.estimatedTokensAfter,
-            totalTokens: r.estimatedTokensAfter,
-          })
+          // compact 后无 turn_end，context 用量不会自动刷新。登记压缩估算（markDirty → 防抖
+          // 重拉 → pi 无值窗口内发布估算帧而非无值占位帧），替代旧行为「markDirty 后 pi 仍报
+          // null → 无值占位帧 → 前端已用 0」。估算语义见 session-state-projection
+          // .applyCompactionContextEstimate。
+          this.deps.onCompactionContextEstimate?.(sessionId, r.estimatedTokensAfter)
         }
       }
       send({

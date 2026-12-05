@@ -189,8 +189,8 @@ export type DroppedReason =
 
 /** 生成完成后续段的处置回报（U3 收缩校验+落盘的裁决结果，驱动独立熔断计数）。 */
 export type ContinuationOutcome =
-	/** 校验通过且已落盘 → 成功清零。 */
-	| "validated"
+	/** 校验通过且已落盘 → 成功清零；tokensAfter = 落盘现场的压缩后上下文估算（读不到投影时缺省）。 */
+	| { outcome: "validated"; tokensAfter?: number }
 	/** 收缩校验失败（摘要膨胀）放弃落盘 → 熔断递增（递增点之二）。 */
 	| "inflated"
 	/**
@@ -247,6 +247,12 @@ export interface BackgroundTaskSettlement {
 	result?: CompactionResult;
 	/** validated/inflated 时携带：触发快照的被压段 token（压缩后 token 估算输入）。 */
 	shadowedTokens?: number;
+	/**
+	 * validated 时携带：压缩后上下文 token 估算（落盘现场 pi 同款公式，单一事实源——
+	 * 完成通知与 runtime 的 context.update 估算帧同源同值；读不到投影时缺省，消费方走原
+	 * 「tokensBefore − 被压段 + 摘要」粗算兜底）。
+	 */
+	tokensAfter?: number;
 	/** error 时携带：错误消息。 */
 	error?: string;
 	/** 失败类终局（empty/inflated/error）：递增后的独立熔断计数。 */
@@ -331,10 +337,37 @@ export interface BackgroundPersistCallbacks {
 	 * C1 起附带 entryId（appendCompaction 返回的 compaction entry id，pi 形状声明保守允许
 	 * undefined）——接线层用它组装落盘信号（分界行实时化），调用点仍在落盘事实点的同一
 	 * 同步帧内（guardStaleCtx 内、appendCompaction 成功后），非 stale 由外层保证。
+	 * tokensAfter = 压缩后上下文估算（estimatePostCompactionTokens，读不到投影时 undefined），
+	 * 接线层同帧并入落盘信号——runtime 在「压缩后无新 turn」窗口内用它服务 context.update
+	 * （否则前端「已用」显示 0）；同一数值经 settlement.tokensAfter 供完成通知，单一事实源。
 	 */
-	onPersisted?: (entryId: string | undefined) => void;
+	onPersisted?: (entryId: string | undefined, tokensAfter: number | undefined) => void;
 	/** 收缩校验失败的膨胀段记录（D3：与同步路径 inflatedSegments 共享读取，同段不再触发防反复烧钱）。 */
 	onInflated?: (firstKeptEntryId: string) => void;
+}
+
+/**
+ * 压缩后上下文 token 估算（落盘现场，pi 同款公式）：Σ estimateTokens over 压缩后
+ * buildSessionProjection().messages。
+ *
+ * 推算依据（每个分量的来源）：压缩落盘后，投影 messages = system 上下文（含 tools）+
+ * compaction 摘要消息 + 保留段消息——三者的 estimateTokens（pi chars/4 启发式估算器，
+ * system 角色含 sections/toolsAdded）之和即「压缩后上下文占用」的推算值。这正是 pi 自己
+ * 在 appendCompaction 之后算 estimatedTokensAfter 的同一公式（pi 实装锚点：
+ * dist/core/agent-session.js:2435 手动 / :2724 auto——estimateMessagesTokens(buildSessionProjection().messages)，
+ * 该函数即逐消息 estimateTokens 求和，:82-88）。估算读不到投影（形状缺失/异常）返回
+ * undefined——调用方降级（信号不带值、通知走原粗算），不猜。
+ */
+export function estimatePostCompactionTokens(ctx: ExtensionContext): number | undefined {
+	try {
+		const messages = ctx.sessionManager.buildSessionProjection().messages;
+		let tokens = 0;
+		for (const message of messages) tokens += estimateTokens(message);
+		return tokens;
+	} catch (error) {
+		debugLog(`post-compaction context estimate failed: ${toErrorMessage(error)}`);
+		return undefined;
+	}
 }
 
 /**
@@ -399,12 +432,16 @@ export async function persistBackgroundCompaction(
 					true, // fromHook：与同步接管路径落盘口径一致（pi 同参位传 fromExtension=true）
 					result.usage,
 				);
-				callbacks?.onPersisted?.(entryId);
+				// 压缩后上下文估算（appendCompaction 已挂 leaf，投影已含摘要 + 保留段）：
+				// 落盘现场同一事实点算出，经 onPersisted（→ 落盘信号 → runtime context.update
+				// 估算帧）与返回值（→ settlement → 完成通知）两路同值分发，单一事实源。
+				const tokensAfter = estimatePostCompactionTokens(ctx);
+				callbacks?.onPersisted?.(entryId, tokensAfter);
 				debugLog(
 					`background compaction persisted: entry=${entryId ?? "?"} firstKept=${result.firstKeptEntryId} ` +
-						`sessionId=${snapshot.sessionId}`,
-				);
-				return "validated";
+						`tokensAfter=${tokensAfter ?? "?"} sessionId=${snapshot.sessionId}`,
+					);
+				return { outcome: "validated", tokensAfter };
 			} catch (error) {
 				debugLog(`background compaction persist error: ${toErrorMessage(error)}`);
 				throw error;
@@ -914,10 +951,8 @@ async function runBackgroundTask(
 			debugLog(`background compaction continuation discarded after cancellation (sessionId=${snapshot.sessionId})`);
 			return;
 		}
-		if (outcome === "validated") {
-			state.failureStreak = 0;
-			settle({ outcome, result, shadowedTokens: snapshot.shadowedTokens });
-		} else if (outcome === "inflated") {
+		if (typeof outcome === "string") {
+			// "inflated"（union 唯一 string 成员；validated/dropped 均为对象载体）
 			state.failureStreak += 1;
 			warnLog("background compaction summary inflated, rejected by continuation", { failureStreak: state.failureStreak });
 			settle({
@@ -927,6 +962,9 @@ async function runBackgroundTask(
 				failureStreak: state.failureStreak,
 				circuitBreakerOpen: state.failureStreak >= TAKEOVER_FAILURE_LIMIT,
 			});
+		} else if (outcome.outcome === "validated") {
+			state.failureStreak = 0;
+			settle({ outcome: "validated", result, shadowedTokens: snapshot.shadowedTokens, tokensAfter: outcome.tokensAfter });
 		} else {
 			debugLog(
 				`background compaction dropped by continuation (reason=${outcome.reason}, sessionId=${snapshot.sessionId})`,

@@ -413,6 +413,13 @@ export interface EventInterpreterOptions {
   /** context 事件失效（组合根注入 sessionService.applyContextUpdate——W12 起只做 usage 实例 markDirty）。 */
   onContextUpdate?: (sessionId: string, data: { inputTokens: number; totalTokens: number }) => void
   /**
+   * 压缩事实点的上下文估算登记（组合根注入 sessionService.applyCompactionContextEstimate）。
+   * 两路汇聚：compaction_end 成功的 estimatedTokensAfter（CompactionNotifier）/
+   * smart-context 后台落盘信号的 tokensAfter（handleCompactionPersistSignal）。压缩后无新
+   * turn 窗口内 context.update 服务该估算值而非无值占位帧（前端「已用 0」根因修复）。
+   */
+  onCompactionContextEstimate?: (sessionId: string, estimatedTokens: number) => void
+  /**
    * pi turn_end 单 turn 用量到达后触发（组合根注入 sessionService.handleTurnUsageSideEffects，
    * 承载 project sidecar 兜底等 turn 级副作用；label 持久化 W1 起移交 pi set_session_name RPC）。
    */
@@ -655,7 +662,7 @@ export class EventInterpreter {
       send: opts.send,
       onCompactingStateChange: opts.onCompactingStateChange,
       onOccupancyTransition: opts.onOccupancyTransition,
-      onContextUpdate: opts.onContextUpdate,
+      onCompactionContextEstimate: opts.onCompactionContextEstimate,
       onTraceSync: opts.onTraceSync,
       onContextRewritten: () => opts.onCompactionContextRewritten?.(sessionId),
     })
@@ -1328,6 +1335,13 @@ export class EventInterpreter {
     if (payload?.customType !== SMART_CONTEXT_NOTICE_CUSTOM_TYPE) return
     const signal = parseCompactionPersistSignal(payload.details)
     if (!signal) return
+    // 压缩后上下文估算（扩展在落盘现场按 pi 同款公式估算）：登记 + markDirty，压缩后无新
+    // turn 窗口内 context.update 服务估算值而非无值占位帧（前端「已用 0」的根因修复——
+    // 后台压缩不产生 pi compaction_end，同步通路的 estimatedTokensAfter 登记点在此缺位，
+    // 落盘信号是后台路径唯一的估算事实源）。非正数不登记（无意义估算，维持占位帧语义）。
+    if (signal.tokensAfter !== undefined && signal.tokensAfter > 0) {
+      this.opts.onCompactionContextEstimate?.(this.sessionId, signal.tokensAfter)
+    }
     void this.emitCompactionSummaryForPersistSignal(signal.compactionId)
   }
 

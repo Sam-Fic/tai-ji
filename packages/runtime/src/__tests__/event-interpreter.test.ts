@@ -23,6 +23,7 @@ function makeInterpreter(overrides: {
   send?: (m: ServerMessage) => void
   onCompactingStateChange?: (sid: string, v: boolean) => void
   onContextUpdate?: (sid: string, data: { inputTokens: number; totalTokens: number }) => void
+  onCompactionContextEstimate?: (sid: string, estimatedTokens: number) => void
   onSessionRenamed?: (sid: string, name: string | undefined) => void
   onAgentSettled?: (sid: string) => void
   onOccupancyTransition?: (transition: SessionOccupancyTransition) => void
@@ -31,6 +32,7 @@ function makeInterpreter(overrides: {
   const send = overrides.send ?? ((m: ServerMessage) => { sent.push(m) })
   const onCompactingStateChange = overrides.onCompactingStateChange ?? vi.fn()
   const onContextUpdate = overrides.onContextUpdate ?? vi.fn()
+  const onCompactionContextEstimate = overrides.onCompactionContextEstimate ?? vi.fn()
   const onSessionRenamed = overrides.onSessionRenamed ?? vi.fn()
   const onAgentSettled = overrides.onAgentSettled ?? vi.fn()
   const onOccupancyTransition = overrides.onOccupancyTransition ?? vi.fn()
@@ -38,11 +40,12 @@ function makeInterpreter(overrides: {
     send,
     onCompactingStateChange,
     onContextUpdate,
+    onCompactionContextEstimate,
     onSessionRenamed,
     onAgentSettled,
     onOccupancyTransition,
   })
-  return { interp, sent, onCompactingStateChange, onContextUpdate, onSessionRenamed, onAgentSettled, onOccupancyTransition }
+  return { interp, sent, onCompactingStateChange, onContextUpdate, onCompactionContextEstimate, onSessionRenamed, onAgentSettled, onOccupancyTransition }
 }
 
 describe('EventInterpreter session-renamed 编排（MF-3 ②，label 自动同步链）', () => {
@@ -74,10 +77,10 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect(onCompactingStateChange).toHaveBeenCalledWith('s1', true)
   })
 
-  it('TC2: compaction_end{result} 成功 → compactionSummary + contextUpdate + session.compacted（无 error）+ 复位', () => {
-    const onContextUpdate = vi.fn()
+  it('TC2: compaction_end{result} 成功 → compactionSummary + 压缩估算登记 + session.compacted（无 error）+ 复位', () => {
+    const onCompactionContextEstimate = vi.fn()
     const onCompactingStateChange = vi.fn()
-    const { interp, sent } = makeInterpreter({ onContextUpdate, onCompactingStateChange })
+    const { interp, sent } = makeInterpreter({ onCompactionContextEstimate, onCompactingStateChange })
 
     interp.interpret([{
       kind: 'compaction-end',
@@ -90,8 +93,8 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     const summary = sent.find((m) => m.type === 'message.compactionSummary')
     expect(summary).toBeDefined()
     expect(summary!.payload).toMatchObject({ sessionId: 's1', summary: '压缩摘要', tokensBefore: 100 })
-    // context 用量刷新（estimatedTokensAfter）
-    expect(onContextUpdate).toHaveBeenCalledWith('s1', { inputTokens: 30, totalTokens: 30 })
+    // 压缩估算登记（estimatedTokensAfter；登记点自带 usage markDirty，估算帧经防抖重拉发布）
+    expect(onCompactionContextEstimate).toHaveBeenCalledWith('s1', 30)
     // session.compacted 不带 error → 前端 compacted handler flush queue
     const compacted = sent.find((m) => m.type === 'session.compacted')
     expect(compacted).toBeDefined()
@@ -122,16 +125,16 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
   })
 
   it('TC3: compaction_end aborted（无 errorMessage 真值）→ session.compacted（不带 error）+ 复位，无 compactionSummary', () => {
-    const onContextUpdate = vi.fn()
-    const { interp, sent } = makeInterpreter({ onContextUpdate })
+    const onCompactionContextEstimate = vi.fn()
+    const { interp, sent } = makeInterpreter({ onCompactionContextEstimate })
 
     interp.interpret([{ kind: 'compaction-end', reason: 'threshold', result: undefined, aborted: true }])
 
     // 无 compactionSummary（压缩未发生）+ 无 message.error（非失败）
     expect(sent.find((m) => m.type === 'message.compactionSummary')).toBeUndefined()
     expect(sent.find((m) => m.type === 'message.error')).toBeUndefined()
-    // context 不刷新
-    expect(onContextUpdate).not.toHaveBeenCalled()
+    // 压缩估算不登记（压缩未发生）
+    expect(onCompactionContextEstimate).not.toHaveBeenCalled()
     // session.compacted 不带 error → 前端 flush（释放 compacting 期间积压消息）
     const compacted = sent.find((m) => m.type === 'session.compacted')
     expect(compacted).toBeDefined()
@@ -139,8 +142,8 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
   })
 
   it('TC4: compaction_end failed（errorMessage 真值）→ session.compacted{error} + message.error 对话流提示 + 复位', () => {
-    const onContextUpdate = vi.fn()
-    const { interp, sent } = makeInterpreter({ onContextUpdate })
+    const onCompactionContextEstimate = vi.fn()
+    const { interp, sent } = makeInterpreter({ onCompactionContextEstimate })
 
     interp.interpret([{
       kind: 'compaction-end',
@@ -160,8 +163,8 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect((errMsg!.payload as { message?: string }).message).toContain('LLM 报错')
     // 无 compactionSummary（压缩未成功）
     expect(sent.find((m) => m.type === 'message.compactionSummary')).toBeUndefined()
-    // context 不刷新
-    expect(onContextUpdate).not.toHaveBeenCalled()
+    // 压缩估算不登记（压缩未成功）
+    expect(onCompactionContextEstimate).not.toHaveBeenCalled()
   })
 
   it('errorMessage 真值判据：aborted:true + errorMessage 真值 → 走 failed（真值优先于 aborted 字段）', () => {
