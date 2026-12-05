@@ -121,12 +121,18 @@ describe('rethrowSpawnFailure（spawn 失败转译）', () => {
   })
 
   it('非 spawn 类失败：错误原样透传，不改写文案', async () => {
-    vi.stubEnv('TAIJI_AGENT_PACKAGED', '1')
-    vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '') // holder 模式但 socket 缺失 → requiredAddress 原始错误
+    // 透传分支的确定性失败源：holder 模式（socket env 在场 = holderMode 唯一判据）+
+    // prime 实例不在 holder 实例表 → HOLDER_INSTANCE_NOT_FOUND（非 spawn 类）→
+    // rethrowSpawnFailure 原样透传。requiredAddress 的 not-set 分支不可作失败源——
+    // holderMode 与它同源读同一 env，holder 链路内地址恒非空（打包态兜底判 holder
+    // 已退役：attach 失败删 env 后直连必须可达）。
+    const s = await startFakeHolder({ instances: [] })
+    server = s
+    vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', s.socketPath)
     const manager = makeManager()
     manager.primeHolderResume('sess-raw-fail', primeInstance({ instanceId: 6, sessionId: 'sess-raw-fail' }))
     await expect(manager.createSession('sess-raw-fail', tmpdir())).rejects.toThrow(
-      'HOLDER_SOCKET_UNAVAILABLE: TAIJI_PI_HOLDER_SOCKET is not set',
+      'HOLDER_INSTANCE_NOT_FOUND: 6',
     )
   })
 })
