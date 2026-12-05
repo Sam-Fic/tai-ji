@@ -43,6 +43,11 @@
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 
+// zcode 隔离会话库路径段单源（引擎写侧 / 宿主读侧的跨侧契约根，SDK 为已发布契约包、
+// 不依赖 shared，方向 private → 已发布，同 extension-protocol 先例）：账本入账读 zcode
+// 库时的路径段必须与引擎写侧同源，禁止本模块重写字面量。
+import { ZCODE_ISOLATED_DB_SEGMENTS } from '@zhushanwen/subagent-engine-sdk'
+
 // session 存储树公式本体在纯公式模块（零 env 读写）：本文件只保留 env 缺省形态
 // （dataDir? 缺省 getDataDir()）供 runtime/main 消费；pi 子树只允许 import
 // '@taiji/shared/session-store-paths'（dataDir 必传），见该模块头注释与 C-ext-31。
@@ -575,4 +580,64 @@ export function getRunStatePaths(dataDir: string): {
     markerPath: join(runDir, RUN_MARKER_FILENAME),
     checkpointPath: join(runDir, RUN_CHECKPOINT_FILENAME),
   }
+}
+
+// ── 用量账本与入账源（usage-ledger 设计「账本存储格式」+「入账源清单」）──────────
+
+/**
+ * 用量账本目录（`<dataDir>/usage-ledger/`）。
+ *
+ * 全局层跨会话持久目录，**不入 ADR-0141 session 存储树**（与 `logs/` 根同族：无 sessionId
+ * 归属、生命周期不跟随任何会话）。选址理由 = 用户诉求本身：会话 JSONL 会被删除，而用量
+ * 统计必须留下——落进 per-session 树就等于选了「删会话即删统计」。
+ *
+ * 目录内两文件（`ledger.jsonl` 追加行 + `cursors.json` 原子重写）的文件名常量归 runtime
+ * 入账链路持有（shared 只承载路径推导）；「清除使用统计」= 整目录内两文件 unlink。
+ *
+ * 纯函数无副作用——不创建目录（首写前 mkdir recursive 在 runtime 侧做），仅做路径推导。
+ *
+ * @param env 可选 env 注入（测试用）；缺省读 process.env
+ */
+export function getUsageLedgerDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(getDataDir(env), 'usage-ledger')
+}
+
+/**
+ * pi 引擎派发的 subagent 会话库目录（`<dataDir>/agent/subagents/`）。
+ *
+ * 布局 `<piAgentDir>/subagents/<encodeCwd(mainCwd)>/sessions/*.jsonl`，与主会话 JSONL
+ * 同构（同一 pi 会话落盘格式）——账本入账复用同一提取器，只换扫描根。
+ *
+ * 与 runtime `pi-paths.ts` 的 `getSubagentSessionDir(mainCwd)` 分工不同：那个是**旧布局**
+ * 残余读取面（按 mainCwd 编码目录，存量未迁移的 subagent 数据来源）；本函数只产根目录，
+ * 由账本扫描侧自行枚举一层 encodeCwd 子目录（新布局反转后新会话落 ext-sessions 树，
+ * 本目录里的是存量与引擎侧写入的存量形态）。
+ *
+ * 只读消费面（账本入账只扫不写）；目录不存在时调用方视为空源（不 fail——没装 pi 引擎
+ * 的机器本来就没有这个目录）。
+ *
+ * @param env 可选 env 注入（测试用）；缺省读 process.env
+ */
+export function getSubagentSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(getPiAgentDir(env), 'subagents')
+}
+
+/**
+ * zcode 引擎隔离会话库路径（`<dataDir>/engines/zcode/session-db/db.sqlite`）。
+ *
+ * zcode 引擎的 token 消耗不落 pi 会话文件，只在它自己的库里（`turn_usage` / `tool_usage`
+ * 两表）——账本要覆盖「zcode 引擎消耗」这一来源，只能读库。
+ *
+ * 路径段与引擎写侧同源（`@zhushanwen/subagent-engine-sdk` 的 `ZCODE_ISOLATED_DB_SEGMENTS`）：
+ * 引擎 spawn env 的 `ZCODE_SESSION_DB_PATH`、handle.dbPath 与读取白名单集合都由那一个常量
+ * 推导，本函数是宿主侧同源推导口——**禁止在这里重写字面量**，否则引擎升级布局时账本
+ * 静默读到旧路径下的空库（统计缺一整类来源且无报错）。
+ *
+ * 消费方纪律：**只读打开**，绝不写（写会与 zcode 引擎竞争同一库）；库文件缺失/损坏时
+ * 视为空源并计数（fail-visible，不让一个第三方库打崩整次入账）。
+ *
+ * @param env 可选 env 注入（测试用）；缺省读 process.env
+ */
+export function getZcodeSessionDbPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(getDataDir(env), ...ZCODE_ISOLATED_DB_SEGMENTS)
 }

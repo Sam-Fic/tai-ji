@@ -1,5 +1,15 @@
 # @zhushanwen/pi-provider-live-sync
 
+## 0.5.0
+
+### Minor Changes
+
+- 68771ad47: Register taiji provider instances (provider-instances.json) as real pi providers at extension-factory time: same-id instances inherit the base dynamic model set (credential/endpoint override only), suffixed multi-account instances carry the base's current model set plus a refreshModels hook, session_start reconcile applies file diffs (add/remove/disable/rebuild), and corrupt-file/invalid-entry failures skip gracefully with visible logs.
+
+  Factory-time registrations are provisional: pi only queues them at load time, so the session-start reconcile confirms each one after bind and retries the ones pi rejected. Suffixed instances also carry the base's image/classifier models and its classify/generateImages implementations. An instance `baseUrl` gateway is applied per model (suffixed and taijiExtra instances rewrite their explicit model list; a same-id first instance rewrites the catalog-overlay list through the catalog bridge). Command-form (`!` prefix) credentials found in the file are refused on read: the instance is not registered and an error log names the fix.
+
+- 68771ad47: 附加段（taijiExtra）provider 的实例支持：`instanceOf` 指向 taiji 模板（如 opendesign，pi 内置 catalog 无此 provider）的实例，模型清单 = 模板快照 ⊕ 远程配置域 provider-model-metadata 补丁，由实例桥在 pi 进程工厂期显式注册并挂 refreshModels 钩子（域缓存读失败时不发布新清单，保留注册期清单）。模板镜像 `src/taiji-extra-templates.ts` 由 `scripts/gen-taiji-extra-templates.mjs` 从编译期快照生成，`--check` 漂移即红。实例 `baseUrl` 作为网关逐模型生效。
+
 ## 0.4.1
 
 ### Patch Changes

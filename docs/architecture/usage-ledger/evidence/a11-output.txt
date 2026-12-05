@@ -1,0 +1,521 @@
+{
+  "targetsScanned": 72,
+  "total": {
+    "files": 3023,
+    "bytes": 383488719,
+    "MiB": 365.7,
+    "GiB": 0.357
+  },
+  "extrapolation100x": {
+    "files": 302300,
+    "bytes": 38348871900,
+    "GiB": 35.72,
+    "within1GBBudget": false
+  },
+  "perTarget": [
+    {
+      "label": "prod ~/.taiji/agent/subagents",
+      "files": 1247,
+      "bytes": 368487513,
+      "jsonlFiles": 298,
+      "jsonlBytes": 362899439
+    },
+    {
+      "label": "dev instances/a2-acc-chat-html/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/baseline-stream-measure/agent/subagents",
+      "files": 10,
+      "bytes": 5499,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.10.3/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.10.5/agent/subagents",
+      "files": 381,
+      "bytes": 4913994,
+      "jsonlFiles": 73,
+      "jsonlBytes": 3885767
+    },
+    {
+      "label": "dev instances/dev-0.10.8/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.11.0/agent/subagents",
+      "files": 20,
+      "bytes": 272949,
+      "jsonlFiles": 4,
+      "jsonlBytes": 254698
+    },
+    {
+      "label": "dev instances/dev-0.11.10/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.11.11/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.11.16/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.11.8/agent/subagents",
+      "files": 27,
+      "bytes": 357028,
+      "jsonlFiles": 5,
+      "jsonlBytes": 332019
+    },
+    {
+      "label": "dev instances/dev-0.12.10/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/dev-0.12.2/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-adapt-pi-one-point-zero/agent/subagents",
+      "files": 7,
+      "bytes": 194439,
+      "jsonlFiles": 1,
+      "jsonlBytes": 190607
+    },
+    {
+      "label": "dev instances/feat-ai-voice/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-btw-session/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-chat-flow-interval-optimize/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-chat-flow-v2/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-chat-html-support/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-code-mode-deep-investigate/agent/subagents",
+      "files": 36,
+      "bytes": 22547,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-collect-tool-result/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-drawer-visualization-refactor/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-llm-network-proxy/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-multi-os-consistency/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-optimize-ui/agent/subagents",
+      "files": 22,
+      "bytes": 72211,
+      "jsonlFiles": 1,
+      "jsonlBytes": 57236
+    },
+    {
+      "label": "dev instances/feat-plan-mode-ux/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-provider-usage-update/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-quota-cookie-refresh/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-remote-use-taiji/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-sched-ack-persist/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-scheduler-manager/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-session-manager-delete/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-session-reader-extend/agent/subagents",
+      "files": 15,
+      "bytes": 16798,
+      "jsonlFiles": 2,
+      "jsonlBytes": 11677
+    },
+    {
+      "label": "dev instances/feat-session-rename-provider-model/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-session-switch-veil/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-trae-workbuddy-qoder-proxy/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-workflow-architecture-redesign/agent/subagents",
+      "files": 294,
+      "bytes": 510042,
+      "jsonlFiles": 72,
+      "jsonlBytes": 331448
+    },
+    {
+      "label": "dev instances/feat-workflow-change-model/agent/subagents",
+      "files": 378,
+      "bytes": 5344331,
+      "jsonlFiles": 82,
+      "jsonlBytes": 4966164
+    },
+    {
+      "label": "dev instances/feat-workflow-dag-attribution/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-workflow-resume/agent/subagents",
+      "files": 118,
+      "bytes": 93725,
+      "jsonlFiles": 23,
+      "jsonlBytes": 31181
+    },
+    {
+      "label": "dev instances/feat-workflow-visualization/agent/subagents",
+      "files": 115,
+      "bytes": 693365,
+      "jsonlFiles": 27,
+      "jsonlBytes": 497700
+    },
+    {
+      "label": "dev instances/feat-zcode-import-projection/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/feat-zcode-session-import/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-a-little-problems/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-canvas-session-split/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-composer-model-width/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-console-problem/agent/subagents",
+      "files": 2,
+      "bytes": 100,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-extension-import-duplicate/agent/subagents",
+      "files": 2,
+      "bytes": 100,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-font-size/agent/subagents",
+      "files": 11,
+      "bytes": 104246,
+      "jsonlFiles": 2,
+      "jsonlBytes": 98334
+    },
+    {
+      "label": "dev instances/fix-pending-msg-after-compact/agent/subagents",
+      "files": 23,
+      "bytes": 18341,
+      "jsonlFiles": 4,
+      "jsonlBytes": 10967
+    },
+    {
+      "label": "dev instances/fix-plan-mode-ignore/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-provider-save/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-quota-refresh-probe-trigger/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-remote-control-send-msg/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-rename-session/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-runtime-startup-connect-race/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-session-manager-notify-once/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-sidebar-project-new-session/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-subagent-tool-optimize/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-terminal-problem/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-tool-group-style/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-ui-optimize/agent/subagents",
+      "files": 43,
+      "bytes": 692890,
+      "jsonlFiles": 9,
+      "jsonlBytes": 659571
+    },
+    {
+      "label": "dev instances/fix-ui-theme/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-update-sidebar-icon/agent/subagents",
+      "files": 1,
+      "bytes": 41,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-workflow-graph/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/fix-workflow-lines/agent/subagents",
+      "files": 61,
+      "bytes": 1576762,
+      "jsonlFiles": 15,
+      "jsonlBytes": 1351971
+    },
+    {
+      "label": "dev instances/main/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/perf-landing-new-session-latency/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/probe-u0/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/verify-a3r2/agent/subagents",
+      "files": 120,
+      "bytes": 106388,
+      "jsonlFiles": 27,
+      "jsonlBytes": 65416
+    },
+    {
+      "label": "dev instances/verify-sched-trigger/agent/subagents",
+      "files": 2,
+      "bytes": 125,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    },
+    {
+      "label": "dev instances/wool-acc-a14/agent/subagents",
+      "files": 1,
+      "bytes": 84,
+      "jsonlFiles": 0,
+      "jsonlBytes": 0
+    }
+  ]
+}

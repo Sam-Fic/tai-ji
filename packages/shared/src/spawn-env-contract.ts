@@ -248,4 +248,27 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
       + '（经 TraceEnv.getPresetFallback DI 进 trace.ts，回落时写入 entry.presetFallback）',
     ],
   },
+  {
+    // provider-instances 设计：实例凭据可以是 `$ENV_VAR` 模板（provider-instances.json 各实例
+    // 的 apiKey 值；实例不携带请求头，引用名只来自 apiKey），由 pi 进程解析凭据时从自己的进程
+    // 环境展开。用户凭据变量名不在
+    // 白名单前缀内（如 ANTHROPIC_API_KEY），不放行则 runtime 侧判「已配置」而 pi 鉴权失败
+    // （设置页显示已配置、会话不可用）。变量名随用户配置变化，无法静态登记——按引用名动态
+    // 放行，最小暴露面：只放行被引用且 runtime 进程里确有值的变量；deny 清单键仍被
+    // buildOutboundChildEnv 终态剥除。
+    name: '<dataDir>/provider-instances.json 实例凭据 $ENV 模板引用的变量（按引用名动态放行）',
+    injectionPath:
+      'runtime spawn 装配链（infra/pi/rpc-client start）从实例清单读通道取引用名'
+      + '（pi-provider-store getProviderInstanceCredentialEnvNames → ProviderInstancesStore.listSync，'
+      + '启用实例 apiKey 引用），经 @zhushanwen/pi-rpc buildPiOutboundEnv 的 instanceEnvNames '
+      + '入参按名转发（pi-rpc 不读实例清单），值取 parentEnv、未设置不注入 '
+      + '→ buildOutboundChildEnv extras 合入后 deny 兜底）；模板语法与 runtime 凭据 resolver 同源'
+      + '（pi-rpc config-value-template）',
+    piConsumerAnchors: [
+      '@earendil-works/pi-coding-agent dist/core/provider-composer.js composeApiKeyAuth.resolve → '
+      + 'dist/core/resolve-config-value.js resolveConfigValueOrThrow（扩展注册 apiKey 的模板展开读 pi 进程 env）',
+      'extensions/universal/provider-live-sync/src/instances-bridge.ts（实例 apiKey 原样透传注册，'
+      + '$ENV 由 pi 原生解析，桥不展开）',
+    ],
+  },
 ]

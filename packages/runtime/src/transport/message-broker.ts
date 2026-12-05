@@ -288,10 +288,15 @@ export class ServerMessageBroker implements IMessageBroker {
     // 互相矛盾一帧（review #4）。双参版聚合方法即为此引入（design D2 否决改单参签名）。
     const scopedModels = this.services.configService.getScopedModels()
     // M4/RT-3#4：models.json 损坏降级态随 config.providers 下发 UI（与 config.getProviders
-    // reply 侧同标；model.list 不重复标——providers 帧是 settings 页的读取入口）
+    // reply 侧同标；model.list 不重复标——providers 帧是 settings 页的读取入口）。
+    // instancesCorrupted（provider-instances 设计 R6）：实例文件损坏 fail-visible 标记，
+    // 与 corrupted 语义分界见协议帧注释（隔离可找回 vs 原位保留修复）。
     const corrupted = this.services.configService.isModelsStoreCorrupted()
+    const instancesCorrupted = this.services.configService.isInstancesStoreCorrupted()
+    // instancesCorruption = 降级态定位信息（文件路径 + 原因 + 恢复指引），与 reply 侧同标
+    const instancesCorruption = this.services.configService.instancesStoreCorruption?.() ?? undefined
     return [
-      { type: 'config.providers', id: this.nextPushId(), payload: { providers, scopedModels, corrupted } },
+      { type: 'config.providers', id: this.nextPushId(), payload: { providers, scopedModels, corrupted, instancesCorrupted, instancesCorruption } },
       { type: 'model.list', id: this.nextPushId(), payload: { models: this.services.modelService.aggregateModelsWithScoped(providers, scopedModels) } },
     ]
   }

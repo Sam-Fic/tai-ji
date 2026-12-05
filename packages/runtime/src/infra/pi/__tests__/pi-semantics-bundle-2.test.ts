@@ -105,30 +105,83 @@ describe.skipIf(!PI_DIST)(
 describe.skipIf(!PI_DIST)(
   `PS-81 探针：prompt() disposition 值域 = handled / queued / started（静态断言${SKIP_REASON ? `｜skip：${SKIP_REASON}` : ''}）`,
   () => {
-    it('prompt() 窗口内 preflightResult 调用点全集 = handled×2 / queued×1 / started×1', () => {
+    it('preflightResult 调用点全集 = handled×2 / queued×1 / started×1（1.8.0 拆分后跨 prompt/_preparePrompt/_queuePrompt）', () => {
       const win = methodWindow(SESSION_SRC, 'async prompt(text, options) {')
       expect(win, 'PS-81 漂移：prompt() 方法消失/改签名——复核 PS-81 锚点 dist/core/agent-session.js').not.toBe('')
 
+      // 1.8.0：preflight() 拆分，prompt() 窗口内只剩 handled×1（扩展命令接管）/ started×1；
+      // 另两处随 input hook 短路进 `_preparePrompt`（handled）、流式排队进 `_queuePrompt`（queued）——
+      // 三态语义不变，窗口内 `preflightResult?.("…")` 形态剩 2 处。窗口外那两处由下一条用例补全。
       const literals = [...win.matchAll(/preflightResult\?\.\("([a-z]+)"\)/g)].map((m) => m[1])
       expect(
         literals.sort(),
         'PS-81 漂移：disposition 值域变化（新增/删除/改名受理态）——prompt-ack 的 disposition 收窄与「三态皆受理」' +
           '语义需重新复核，改锚点后同步 prompt-ack.ts 头注与 docs/pi-semantics.json PS-81',
+      ).toEqual(['handled', 'started'])
+
+      // 1.8.0 形态补全：input hook 短路（handled）在 _preparePrompt 内，流式排队（queued）在
+      // _queuePrompt 内；两者仍由 prompt() 主路径调用，仍构成 prompt() 的受理态全集。
+      expect(
+        methodWindow(SESSION_SRC, 'async _preparePrompt(text, options) {'),
+        'PS-81 漂移：_preparePrompt 抽离形态消失——handled（input hook 短路）调用点定位失败，复核 PS-81',
+      ).toContain('preflightResult?.("handled")')
+      expect(
+        methodWindow(SESSION_SRC, 'async _queuePrompt(text, images, options) {'),
+        'PS-81 漂移：_queuePrompt 抽离形态消失——queued（流式排队）调用点定位失败，复核 PS-81',
+      ).toContain('options.preflightResult?.("queued")')
+
+      // disposition 值域不越出三态（全文口径；1.8.0 里 onStarted 回调也走 `preflightResult?.()` 形态）
+      const allLiterals = [...SESSION_SRC.matchAll(/preflightResult\?\.\("([a-z]+)"\)/g)].map((m) => m[1])
+      expect(
+        allLiterals.sort(),
+        'PS-81 漂移：全文 preflightResult 字面量值域变化（新增/删除/改名受理态）——prompt-ack 的 disposition 收窄与「三态皆受理」语义需重新复核，改锚点后同步 prompt-ack.ts 头注与 docs/pi-semantics.json PS-81',
       ).toEqual(['handled', 'handled', 'queued', 'started'])
     })
 
-    it('started 在 _runAgentPrompt 之前发出（受理 = 起轮前，非完成后回执）', () => {
+    it('started 在 _startRun 起轮之前发出（受理 = 起轮前，非完成后回执）', () => {
       const win = methodWindow(SESSION_SRC, 'async prompt(text, options) {')
       const startedIdx = win.indexOf('preflightResult?.("started")')
       expect(
         startedIdx,
         'PS-81 漂移：started disposition 调用点消失——起轮受理回执形态改形，复核 PS-81',
       ).toBeGreaterThanOrEqual(0)
-      const runIdx = win.indexOf('await this._runAgentPrompt(messages)')
+
+      // 1.8.0：_runAgentPrompt 改名为 _startRun，且 started 不再直接调用——经其第二参数
+      // onStarted 回调，在「消息已备好、首次请求之前」执行（同 :1509 _startRun 体内
+      // onStarted?.() 先于 this.agent.prompt(messages)）。语义仍是「起轮前受理回执」。
+      const runIdx = win.indexOf('await this._startRun(')
       expect(
         runIdx,
-        'PS-81 漂移：_runAgentPrompt 调用消失/改名——复核 PS-81 锚点',
-      ).toBeGreaterThan(startedIdx)
+        'PS-81 漂移：_startRun 调用消失/改名（1.8.0 起 _runAgentPrompt 已改名）——复核 PS-81 锚点',
+      ).toBeGreaterThanOrEqual(0)
+      expect(
+        startedIdx,
+        'PS-81 漂移：started 不再位于 _startRun 调用点内——started 不再是起轮回执，复核 PS-81',
+      ).toBeGreaterThan(runIdx)
+      expect(
+        win.slice(runIdx),
+        'PS-81 漂移：started 不再作为 _startRun 的 onStarted 回传入参——起轮前受理语义可能改形，复核 PS-81',
+      ).toContain('() => preflightResult?.("started")')
+      expect(
+        win.slice(runIdx, startedIdx).includes('() => '),
+        'PS-81 漂移：started 调用点不再处于 _startRun 的回调入参位置（而是独立前置调用？）——复核 PS-81',
+      ).toBe(true)
+
+      // 回调执行点仍在起轮首个请求之前（onStarted?.() 先于 this.agent.prompt(messages)）
+      const startRunWin = methodWindow(SESSION_SRC, 'async _startRun(trigger, onStarted) {')
+      expect(
+        startRunWin,
+        'PS-81 漂移：_startRun 方法消失——复核 PS-81 锚点 dist/core/agent-session.js',
+      ).not.toBe('')
+      const onStartedIdx = startRunWin.indexOf('onStarted?.()')
+      expect(
+        onStartedIdx,
+        'PS-81 漂移：_startRun 不再调用 onStarted——started 回执执行点消失，复核 PS-81',
+      ).toBeGreaterThanOrEqual(0)
+      expect(
+        startRunWin.indexOf('await this.agent.prompt(messages)'),
+        'PS-81 漂移：onStarted 不再先于首个请求发出——started 变成完成后回执，preflight 语义失效，复核 PS-81',
+      ).toBeGreaterThan(onStartedIdx)
     })
   },
 )
@@ -251,36 +304,64 @@ describe.skipIf(!PI_DIST_m2)(
       const win = methodWindow(SESSION_SRC_m2, 'async prompt(text, options) {')
       expect(win, 'PS-66 漂移：prompt() 方法消失/改名——复核 PS-66 锚 dist/core/agent-session.js:1481').not.toBe('')
 
+      const prepareWin = methodWindow(SESSION_SRC_m2, 'async _preparePrompt(text, options) {')
       expect(
-        win.includes('this.isStreaming ? options?.streamingBehavior : undefined'),
+        prepareWin,
+        'PS-66 漂移：_preparePrompt 抽离形态消失——input hook 三元门控定位失败，复审 PS-66',
+      ).not.toBe('')
+      expect(
+        prepareWin.includes('this.isStreaming ? options?.streamingBehavior : undefined'),
         'PS-66 漂移：input hook 的 streamingBehavior 传参不再按 isStreaming 三元调制（非流式可能传入真值）——复审 PS-66',
       ).toBe(true)
+      // 1.8.0：窗口内 streamingBehavior 仅此一处读取（没有旁路消费）
+      expect(
+        prepareWin.split('streamingBehavior').length - 1,
+        'PS-66 漂移：_preparePrompt 出现额外 streamingBehavior 读取点（旁路消费？）——复审 PS-66',
+      ).toBe(1)
 
       const streamingBlockIdx = win.indexOf('if (this.isStreaming) {')
       expect(
         streamingBlockIdx,
         'PS-66 漂移：prompt() 的 isStreaming 分流块消失——throw/steer/followUp 通道整体改形，复审 PS-66',
       ).toBeGreaterThanOrEqual(0)
+
+      // 1.8.0：`_preparePrompt` / `_queuePrompt` 从 prompt() 体内抽成方法（非流式落点从
+      // 「flush pending」变成「_startRun 起轮」）——逐段按新落点验证同样的门控语义：
+      // ① 缺参 throw + followUp/steer 分流在 _queuePrompt，且只在 prompt() 的
+      //    `if (this.isStreaming)` 分支内调用（非流式不可能到该函数）；
+      // ② input hook 三元传参在 _preparePrompt（上一条断言）。
+      const queuePromptWin = methodWindow(SESSION_SRC_m2, 'async _queuePrompt(text, images, options) {')
       expect(
-        win.includes('if (!options?.streamingBehavior) {'),
+        queuePromptWin,
+        'PS-66 漂移：_queuePrompt 抽离形态消失——流式排队门控定位失败，复审 PS-66',
+      ).not.toBe('')
+      expect(
+        queuePromptWin.includes('if (!options?.streamingBehavior) {'),
         'PS-66 漂移：流式缺参 throw 分支改形（PS-23 同锚）——复审 PS-66',
       ).toBe(true)
       expect(
-        win.includes('options.streamingBehavior === "followUp"'),
+        queuePromptWin.includes('options.streamingBehavior === "followUp"'),
         'PS-66 漂移：followUp/steer 分流判定改形——复审 PS-66',
       ).toBe(true)
-
-      // 非流式路径起点（flush pending）之后不再出现 streamingBehavior 读取
-      const flushIdx = win.indexOf('this._flushPendingBashMessages()')
-      expect(flushIdx, 'PS-66 漂移：非流式路径落点（flush pending）改形——窗口相对序定位失败，复核 PS-66 锚 :874').toBeGreaterThanOrEqual(0)
       expect(
-        win.lastIndexOf('streamingBehavior'),
-        'PS-66 漂移：窗口内 streamingBehavior 消费点消失——流式通道改形，复审 PS-66',
-      ).toBeGreaterThan(0)
-      expect(
-        win.lastIndexOf('streamingBehavior') < flushIdx,
-        'PS-66 漂移：非流式路径开始读取 streamingBehavior（预排队/直接消费？）——direct lane 恒带该参数提交将改变行为，session-delivery-registry lane 判定前提失效，复审 PS-66',
+        win.slice(streamingBlockIdx).includes('await this._queuePrompt('),
+        'PS-66 漂移：_queuePrompt 不再由 prompt() 的 isStreaming 分支调用——流式门控失效，复审 PS-66',
       ).toBe(true)
+
+      // 1.8.0 结构性变化：preflight 拆成 _preparePrompt / _queuePrompt 后，prompt() 体本身已无
+      // streamingBehavior 字面量，两处消费点全在 helper 内（上两条已锁）：input hook 三元在
+      // _preparePrompt（非流式恒传 undefined），推队消费在 _queuePrompt（只由 isStreaming 分支调用）。
+      // 「非流式零读取」仍成立，转锁两个新形态：
+      // ① prompt() 主路径零 streamingBehavior 字面量（消费不能再回到非流式主路径上）；
+      // ② 非流式终点（_startRun 起轮）存在且位于 streaming 门控块之后。
+      expect(
+        win.includes('streamingBehavior'),
+        'PS-66 漂移：prompt() 主路径重新直接读取 streamingBehavior（非流式路径上的新消费点？）——direct lane 恒带该参数提交将改变行为，session-delivery-registry lane 判定前提失效，复审 PS-66',
+      ).toBe(false)
+      expect(
+        win.indexOf('await this._startRun('),
+        'PS-66 漂移：非流式路径终点（起轮调用）定位失败——非流式路径范围不可判定，复核 PS-66',
+      ).toBeGreaterThan(streamingBlockIdx)
     })
 
     it('sendUserMessage 直透 deliverAs → streamingBehavior（extension 通道同语义）', () => {
@@ -1092,9 +1173,45 @@ describe.skipIf(!CODING_AGENT_DIST_m2)(
   `PS-80 探针：信号→退出码映射（静态断言 shutdown 锚${SKIP_REASON ? `｜skip：${SKIP_REASON_m2_d4}` : ''}）`,
   () => {
     const rpcMode = readFileSync(join(CODING_AGENT_DIST_m2 as string, 'modes', 'rpc', 'rpc-mode.js'), 'utf-8')
+    const printMode = readFileSync(join(CODING_AGENT_DIST_m2 as string, 'modes', 'print-mode.js'), 'utf-8')
 
     it('信号处理器按 SIGHUP=129 / 其余=143 调 shutdown（exit 143 = 外部 SIGTERM 的归因依据）', () => {
-      expect(rpcMode).toContain('shutdown(signal === "SIGHUP" ? 129 : 143, signal)')
+      // 1.8.0：映射表达式从 handler 内联调用点提为 per-signal 的 `exitCode` 变量（两处模式文件同形），
+      // 退出仍经 shutdown(exitCode, signal) 优雅路径——归因前提（143 = SIGTERM）不变。
+      const signalWin = methodWindow(rpcMode, 'const registerSignalHandlers = () => {')
+      expect(
+        signalWin,
+        'PS-80 漂移：rpc-mode 的 registerSignalHandlers 消失/改形——信号→退出码判定面失效，复核 PS-80 锚 dist/modes/rpc/rpc-mode.js',
+      ).not.toBe('')
+      expect(
+        signalWin.includes('const signals = ["SIGTERM", "SIGHUP"]'),
+        'PS-80 漂移：rpc-mode 监听的信号集变化（不再是 SIGTERM + SIGHUP）——exit 143 的「外部 SIGTERM」归因前提失效，复核 PS-80',
+      ).toBe(true)
+      expect(
+        signalWin.includes('const exitCode = signal === "SIGHUP" ? 129 : 143'),
+        'PS-80 漂移：信号→退出码映射改形（SIGHUP 不再映射 129 / 其余不再映射 143）——signal-forensics 归因失效，复核 PS-80',
+      ).toBe(true)
+      expect(
+        signalWin.includes('void shutdown(exitCode, signal)'),
+        'PS-80 漂移：信号处理器不再经 shutdown(exitCode, signal) 优雅退出——退出路径改形，复核 PS-80',
+      ).toBe(true)
+    })
+
+    it('print-mode 同一映射表（1.8.0 起该映射在主退出路径的实装点）', () => {
+      // 1.8.0：print-mode 自带 signal handlers（signals 表 + exitCode 三元 + disposeRuntime 后
+      // process.exit(exitCode)），与 rpc-mode 同值同序——SIGHUP=129 / 其余=143 在两个模式文件一致。
+      expect(
+        printMode.includes('const signals = ["SIGTERM", "SIGHUP"]'),
+        'PS-80 漂移：print-mode 信号集变化（不再是 SIGTERM + SIGHUP）——复核 PS-80',
+      ).toBe(true)
+      expect(
+        printMode.includes('const exitCode = signal === "SIGHUP" ? 129 : 143'),
+        'PS-80 漂移：print-mode 信号→退出码映射改形——Mode 间退出码不再一致，复核 PS-80',
+      ).toBe(true)
+      expect(
+        printMode.includes('process.exit(exitCode)'),
+        'PS-80 漂移：print-mode 不再以映射出的 exitCode 退出——复核 PS-80',
+      ).toBe(true)
     })
   },
 )

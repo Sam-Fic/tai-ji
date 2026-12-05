@@ -37,7 +37,10 @@ const mockService = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@zhushanwen/subagent-core", () => ({
+// core 只保留 service 可控点，其余走真实现（tray-widget 现消费 displayAgentName 短名派生——
+// 全量替换模块会让该导出变 undefined，见 2026-11 短名修复）。
+vi.mock("@zhushanwen/subagent-core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@zhushanwen/subagent-core")>()),
   getSubagentService: () => mockService.current,
 }));
 
@@ -119,6 +122,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
     expect(runningItems).toEqual([
       {
         label: "reviewer",
+        fullLabel: "reviewer",
         status: "running",
         depth: 0,
         subLabel: "rev",
@@ -138,6 +142,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
     expect(endedItems).toEqual([
       {
         label: "worker",
+        fullLabel: "worker",
         status: "done",
         depth: 0,
         subLabel: "wrk",
@@ -151,6 +156,24 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
     const endedItems = segmentItems(result!.gui.component, 1);
     expect(endedItems[0].label).toBe("worker");
     expect(endedItems[0]).not.toHaveProperty("subLabel");
+  });
+
+  it("record.agent 是 .md 绝对路径 → label 取短名，fullLabel 保留完整引用（hover/复制源）", () => {
+    const ref = "/Applications/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-subagent-workflow/agents/coder.md";
+    const result = buildWidget([makeRecord({ id: "r-path", agent: ref, slug: "impl", status: "idle" })]);
+    const endedItems = segmentItems(result!.gui.component, 1);
+    expect(endedItems[0].label).toBe("coder");
+    expect(endedItems[0].fullLabel).toBe(ref);
+    // 行内主名不再被长路径占据（subAgent 行宽度预算）
+    expect(endedItems[0].label).not.toContain("/");
+  });
+
+  it("Windows 反分隔符路径同款短名化（跨平台分基名单源 = displayAgentName）", () => {
+    const ref = "C:\\agents\\reviewer.md";
+    const result = buildWidget([makeRecord({ id: "r-win", agent: ref, slug: "rev", status: "idle" })]);
+    const endedItems = segmentItems(result!.gui.component, 1);
+    expect(endedItems[0].label).toBe("reviewer");
+    expect(endedItems[0].fullLabel).toBe(ref);
   });
 
   it("行 action.hostAction：drawer → ui.subagent + params.recordId = 该行 record.id（M2 入口复活）", () => {

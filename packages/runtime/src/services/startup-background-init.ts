@@ -9,7 +9,8 @@
  *
  * 执行序（06 §3.3 D8-1 的收敛实现——串行链，2026-08-17 勘误回写口径；文档原文「相互可
  * 并行」为设计阶段判断，实施有意收敛为全串行，见该文档 D8-1 勘误段）：
- *   migrateProviderConfig（存 migrationReady gate）→ migrateBuiltinExtensions →
+ *   migrateProviderConfig（存 migrationReady gate）→ resumeInterruptedInstanceDeletes（可选，
+ *   provider-instances 设计「删除中断」的启动期续删）→ migrateBuiltinExtensions →
  *   checkAndAutoUpgrade（migrateBuiltin 必须在 autoUpgrade 前——唯一硬序约束，否则
  *   autoUpgrade 仍会尝试升级打包内置包）→ getPiVersion（mutate appInfo + 补发 app.info）→
  *   skillRegistry.initGlobal → pluginService.initialize → ensureAutoRenameDefault。
@@ -39,6 +40,7 @@ import type { ExtensionService } from './extension-service.js'
 import type { ProcessManager } from '../infra/pi/process-manager.js'
 import type { SkillRegistry } from './skill-registry.js'
 import type { PluginService } from './plugin-service/plugin-service.js'
+import type { InterruptedDeleteResumeReport } from './provider-instances-service.js'
 
 export interface StartupBackgroundDeps {
   configStore: PiConfigStore
@@ -80,6 +82,14 @@ export interface StartupBackgroundDeps {
    * 只 warn，不影响 migrationReady gate 语义。可选成员保证既有测试构造点不破。
    */
   zcodeProviderMirrorSync?: () => Promise<void>
+  /**
+   * 实例删除中断续删（provider-instances 设计「删除中断」）：组合根注入
+   * configService.resumeInterruptedInstanceDeletes 闭包——上一进程里删除链在 ① 删记录之后
+   * 中断的实例，按恢复记录各跑一次清理步收回残留。位置在 provider 迁移之后（两者都写
+   * auth.json，串行不抢锁）；有续删完成即触发镜像重跑（续删改变的状态不在启动同步快照内，
+   * S-9 同口径）。可选成员保证既有测试构造点不破。
+   */
+  resumeInterruptedInstanceDeletes?: () => Promise<InterruptedDeleteResumeReport>
 }
 
 /**
@@ -102,6 +112,21 @@ export async function runStartupBackgroundInit(deps: StartupBackgroundDeps): Pro
   setMigrationGate(migrationReady)
   await migrationReady
   const tMigA = performance.now()
+
+  // ①b 实例删除中断续删（provider-instances 设计「删除中断」）：上一进程里删除链在 ① 删记录之后
+  // 中断的实例，按恢复记录（实例文件旁挂的删除中断登记）各跑一次清理步收回残留——不定时
+  // 轮询，只在启动这一个事件点扫描（ADR-0190）。续删改变的状态（auth.json 残留 / extras /
+  // default）不在启动同步的镜像快照内：有续删完成即触发镜像重跑（S-9 同口径）。
+  // resumeInterruptedDeletes 单条失败不上抛（留在回执 pending），此处 catch 的是装配级意外。
+  if (deps.resumeInterruptedInstanceDeletes) {
+    try {
+      const report = await deps.resumeInterruptedInstanceDeletes()
+      if (report.resumed.length > 0) await deps.zcodeProviderMirrorSync?.()
+    } catch (e) {
+      // best-effort：续删是启动期回收，失败不阻塞启动——登记保留在恢复记录里，下次启动再试
+      console.warn('[runtime] interrupted provider-instance delete resume failed:', e)
+    }
+  }
 
   // ② migrateBuiltinExtensions：清理旧版 mandatory npm install 遗留的 builtin 包记录。
   // 必须在 checkAndAutoUpgrade 前跑（顺序约束，见文件头注释）——否则 autoUpgrade 仍会

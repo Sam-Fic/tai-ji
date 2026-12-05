@@ -6,6 +6,9 @@
        组合表达，不新增 key）；卡头右 = aux 文案（.gcard .srow-desc 档）+ .bdg 计数徽标。
        空组整体隐藏（不渲染卡），全部为空时保留统一空态（demo .empty 语言）。 -->
   <div class="flex flex-col">
+    <!-- 时机提示（agent-dir-bridge 目标 B）：页面级落位（不依赖用户扩展存在——user 组卡
+         零扩展时整体隐藏，builtin 卡内落位会随 builtin 列表语义漂移；页面级恒可见） -->
+    <p data-testid="extension-list-restart-hint" class="mb-[12px] text-[length:var(--text-2xs)] text-neutral-dim">{{ t('settings.extension.restartHint') }}</p>
     <!-- builtin 组（系统强制） -->
     <GroupCard v-if="builtinExts.length" data-testid="extension-group-builtin">
       <template #head>

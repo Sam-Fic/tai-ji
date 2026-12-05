@@ -1,0 +1,255 @@
+// src/store-paths-and-registry-primitives.test.ts
+//
+// 两模块的 mock / 纯函数单测合于一文件（增长门 files +1 预算——两个小测试面并簇登记，
+// 不各自开文件）：
+// 1. background-task-registry-file：readRegistry 非常规文件前置拒绝（prune-attacks
+//    card05 P6a）——默认档收集、fs 全 mock（2026-12-03 裁决「单测只留 mock 型」；
+//    真实 fs 形态由 integration 组既有 background-task-registry-file.test.ts 承担）。
+// 2. provider-store-paths：路径纯公式模块（零 fs / 零 env——模块本身零依赖，测试同样
+//    零依赖），钉住四条路径公式的字节形态防漂移。
+//
+// 覆盖面 = lstat 形态分派（symlink / directory / FIFO / socket / 块 / 字符设备 / 兜底词）
+// + stat 失败上抛 + 读失败上抛 + corrupt 隔离两条 warn（rename 成败）+ 合法直读。
+// node:fs 全替身：lstatSync 返回可编程 stat 形状，readFileSync / renameSync 按用例注入。
+
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+
+const fsMock = vi.hoisted(() => ({
+  existsSync: vi.fn<(path: string) => boolean>(),
+  lstatSync: vi.fn<(path: string) => StatsShape>(),
+  readFileSync: vi.fn<(path: string, enc: string) => string>(),
+  renameSync: vi.fn<() => void>(),
+  mkdirSync: vi.fn<() => void>(),
+  writeFileSync: vi.fn<() => void>(),
+  unlinkSync: vi.fn<() => void>(),
+}))
+
+/** lstat 替身返回的最小形状（readRegistry 只消费 isFile 族判定）。 */
+type StatsShape = {
+  isFile: () => boolean
+  isSymbolicLink: () => boolean
+  isDirectory: () => boolean
+  isFIFO: () => boolean
+  isSocket: () => boolean
+  isBlockDevice: () => boolean
+  isCharacterDevice: () => boolean
+}
+
+vi.mock('node:fs', () => ({
+  existsSync: fsMock.existsSync,
+  lstatSync: fsMock.lstatSync,
+  readFileSync: fsMock.readFileSync,
+  renameSync: fsMock.renameSync,
+  mkdirSync: fsMock.mkdirSync,
+  writeFileSync: fsMock.writeFileSync,
+  unlinkSync: fsMock.unlinkSync,
+}))
+
+import { atomicWriteRegistry, readRegistry, serializeRegistryFile, trimTerminalEntries } from './background-task-registry-file'
+import {
+  PROVIDER_INSTANCES_FILENAME,
+  PROVIDERS_EXTRAS_FILENAME,
+  QUOTA_CACHE_FILENAME,
+  REMOTE_CONFIG_DIRNAME,
+  getProviderExtrasPath,
+  getProviderInstancesPath,
+  getQuotaCachePath,
+  getRemoteConfigCachePath,
+} from './provider-store-paths'
+
+const REGISTRY = '/data/agent/background/registry.json'
+
+/** lstat 形状构造器：regular 默认，其余字段按需翻转。 */
+const statShape = (over: Partial<Record<keyof StatsShape, boolean>> = {}): StatsShape => ({
+  isFile: () => over.isFile ?? true,
+  isSymbolicLink: () => over.isSymbolicLink ?? false,
+  isDirectory: () => over.isDirectory ?? false,
+  isFIFO: () => over.isFIFO ?? false,
+  isSocket: () => over.isSocket ?? false,
+  isBlockDevice: () => over.isBlockDevice ?? false,
+  isCharacterDevice: () => over.isCharacterDevice ?? false,
+})
+
+/** warn/debug 收集器（onLog 回调替身）。 */
+const logs = (): Array<{ level: string; event: string }> => {
+  const collected: Array<{ level: string; event: string }> = []
+  return collected
+}
+
+beforeEach(() => {
+  for (const fn of Object.values(fsMock)) fn.mockReset()
+})
+
+describe('readRegistry：非常规文件前置拒绝（P6a）', () => {
+  it('FIFO / symlink / 目录 / socket / 块设备 / 字符设备形态全部 fail-visible 上抛并 warn', () => {
+    const shapes: Array<[StatsShape, string]> = [
+      [statShape({ isFile: false, isFIFO: true }), 'FIFO'],
+      [statShape({ isFile: false, isSymbolicLink: true }), 'symlink'],
+      [statShape({ isFile: false, isDirectory: true }), 'directory'],
+      [statShape({ isFile: false, isSocket: true }), 'socket'],
+      [statShape({ isFile: false, isBlockDevice: true }), 'block device'],
+      [statShape({ isFile: false, isCharacterDevice: true }), 'character device'],
+      [statShape({ isFile: false }), 'non-regular file'],
+    ]
+    const collected: Array<{ level: string; event: string }> = []
+    fsMock.existsSync.mockImplementation(() => true)
+    for (const [shape, kind] of shapes) {
+      fsMock.lstatSync.mockImplementation(() => shape)
+      expect(() => readRegistry(REGISTRY, (level, event) => collected.push({ level, event })))
+        .toThrow(/not a regular file/)
+      expect(collected.at(-1)?.event).toBe('registry read blocked: non-regular file at registry path')
+      expect(String(collected.at(-1)).length).toBeGreaterThan(0)
+      void kind
+    }
+    expect(fsMock.readFileSync).not.toHaveBeenCalled()
+  })
+
+  it('stat 失败（lstat 抛错）→ warn 留痕后原样上抛', () => {
+    fsMock.existsSync.mockImplementation(() => true)
+    const statErr = Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    fsMock.lstatSync.mockImplementation(() => {
+      throw statErr
+    })
+    const collected: Array<{ level: string; event: string }> = []
+    expect(() => readRegistry(REGISTRY, (level, event) => collected.push({ level, event }))).toThrow(statErr)
+    expect(collected[0]?.event).toBe('registry stat failed; propagating to caller')
+  })
+
+  it('常规文件 + readFileSync 失败 → warn（不当空表折叠）后上抛', () => {
+    fsMock.existsSync.mockImplementation(() => true)
+    fsMock.lstatSync.mockImplementation(() => statShape())
+    const readErr = Object.assign(new Error('EIO'), { code: 'EIO' })
+    fsMock.readFileSync.mockImplementation(() => {
+      throw readErr
+    })
+    const collected: Array<{ level: string; event: string }> = []
+    expect(() => readRegistry(REGISTRY, (level, event) => collected.push({ level, event }))).toThrow(readErr)
+    expect(collected[0]?.event).toBe('registry read failed; propagating to caller (not treated as empty)')
+  })
+
+  it('损坏 JSON → 隔离 rename 到 .corrupt + warn + 空表 corrupted:true；固定名已存在时带时间戳不覆盖现场', () => {
+    fsMock.lstatSync.mockImplementation(() => statShape())
+    fsMock.readFileSync.mockImplementation(() => 'not-json{{{')
+    const collected: Array<{ level: string; event: string; detail?: unknown }> = []
+    // 固定名空缺 → 直落 registry.json.corrupt
+    fsMock.existsSync.mockImplementation((path: string) => String(path) === REGISTRY)
+    let r = readRegistry(REGISTRY, (level, event, detail) => collected.push({ level, event, detail }))
+    expect(r).toEqual({ entries: [], corrupted: true })
+    expect(fsMock.renameSync).toHaveBeenCalledWith(REGISTRY, `${REGISTRY}.corrupt`)
+    expect(collected.at(-1)?.event).toBe('registry corrupted, quarantined and continuing with empty table')
+    // 固定名已存在 → 时间戳名（不覆盖前一份现场）
+    fsMock.renameSync.mockClear()
+    fsMock.existsSync.mockImplementation((path: string) => String(path) === REGISTRY || String(path).endsWith('.corrupt'))
+    r = readRegistry(REGISTRY, (level, event) => collected.push({ level, event }))
+    const [, dest] = fsMock.renameSync.mock.calls[0] as unknown as [string, string]
+    expect(String(dest).startsWith(`${REGISTRY}.corrupt-`)).toBe(true)
+    expect(r.corrupted).toBe(true)
+  })
+
+  it('隔离 rename 失败 → best-effort warn + 原文件保留原位 + 空表 corrupted:true', () => {
+    fsMock.existsSync.mockImplementation((path: string) => String(path) === REGISTRY)
+    fsMock.lstatSync.mockImplementation(() => statShape())
+    fsMock.readFileSync.mockImplementation(() => 'not-json{{{')
+    fsMock.renameSync.mockImplementation(() => {
+      throw Object.assign(new Error('EROFS'), { code: 'EROFS' })
+    })
+    const collected: Array<{ level: string; event: string }> = []
+    const r = readRegistry(REGISTRY, (level, event) => collected.push({ level, event }))
+    expect(r).toEqual({ entries: [], corrupted: true })
+    expect(collected.at(-1)?.event).toBe('registry corrupted and quarantine rename failed, continuing with empty table in place')
+  })
+
+  it('合法内容直读 + 文件不存在 = 合法空态（corrupted:false）', () => {
+    const okEntry = {
+      taskId: 't-1',
+      state: 'exited' as const,
+      startedAt: 1,
+      endedAt: 2,
+      pid: 11,
+      ownerPiPid: 22,
+      sessionId: 'sess-1',
+      command: 'echo hi',
+      outputFile: '/tmp/t-1.out',
+    }
+    fsMock.existsSync.mockImplementation((path: string) => path === REGISTRY)
+    fsMock.lstatSync.mockImplementation(() => statShape())
+    fsMock.readFileSync.mockImplementation(() => JSON.stringify({ version: 1, entries: [okEntry] }))
+    const r = readRegistry(REGISTRY, () => undefined)
+    expect(r.corrupted).toBe(false)
+    expect(r.entries).toHaveLength(1)
+    // absent：合法空态
+    fsMock.existsSync.mockImplementation(() => false)
+    expect(readRegistry(REGISTRY, () => undefined)).toEqual({ entries: [], corrupted: false })
+  })
+})
+
+describe('registry 原语其余出口（mock 面）', () => {
+  it('atomicWriteRegistry：tmp + rename；写失败清理 tmp 后上抛原错误', () => {
+    fsMock.existsSync.mockImplementation(() => false)
+    atomicWriteRegistry(REGISTRY, '{}', () => undefined)
+    expect(fsMock.writeFileSync).toHaveBeenCalledTimes(1)
+    expect(fsMock.renameSync).toHaveBeenCalledTimes(1)
+    const [tmpPath] = fsMock.writeFileSync.mock.calls[0] as unknown as [string, string]
+    expect(String(tmpPath).includes('.tmp_')).toBe(true)
+    // 写失败：tmp 清理（unlinkSync）+ 原错误上抛
+    fsMock.existsSync.mockImplementation((path: string) => String(path).includes('.tmp_'))
+    const writeErr = new Error('ENOSPC')
+    fsMock.writeFileSync.mockImplementation(() => {
+      throw writeErr
+    })
+    expect(() => atomicWriteRegistry(REGISTRY, '{}', () => undefined)).toThrow(writeErr)
+    expect(fsMock.unlinkSync).toHaveBeenCalledTimes(1)
+  })
+
+  it('serializeRegistryFile：version 锁定 + indent 2 + 尾部换行（字节契约）', () => {
+    const text = serializeRegistryFile([])
+    expect(text.endsWith('\n')).toBe(true)
+    expect(JSON.parse(text)).toEqual({ version: 1, entries: [] })
+  })
+
+  it('trimTerminalEntries：终态 LRU 裁剪 + 活跃条目永不淘汰 + 未超上限原样保留', () => {
+    const entries = [
+      { taskId: 'run-1', state: 'running' as const, startedAt: 1 },
+      { taskId: 'old', state: 'exited' as const, startedAt: 2, endedAt: 3 },
+      { taskId: 'new', state: 'orphaned' as const, startedAt: 5, endedAt: 6 },
+    ]
+    // 上限 1：终态最老（old）淘汰，running 保留
+    const kept = trimTerminalEntries(entries, 1)
+    expect(kept.map((e) => e.taskId)).toEqual(['run-1', 'new'])
+    // 未超上限：原样保留（新数组）
+    const untouched = trimTerminalEntries(entries, 5)
+    expect(untouched).toEqual(entries)
+    expect(untouched).not.toBe(entries)
+  })
+})
+
+describe("provider-store-paths：路径公式（唯一权威源字节形态）", () => {
+  it("providers.json = <agentDir>/config/providers.json（POSIX 基址）", () => {
+    expect(getProviderExtrasPath("/home/u/.taiji/agent")).toBe("/home/u/.taiji/agent/config/providers.json")
+    expect(PROVIDERS_EXTRAS_FILENAME).toBe("providers.json")
+  })
+
+  it("providers.json：win32 基址用反斜杠拼接（盘符路径含反斜杠）", () => {
+    expect(getProviderExtrasPath("C:\\Users\\u\\.taiji\\agent")).toBe("C:\\Users\\u\\.taiji\\agent\\config\\providers.json")
+  })
+
+  it("quota-cache.json = <dataDir>/quota-cache.json", () => {
+    expect(getQuotaCachePath("/data/taiji")).toBe("/data/taiji/quota-cache.json")
+    expect(QUOTA_CACHE_FILENAME).toBe("quota-cache.json")
+  })
+
+  it("provider-instances.json = <dataDir>/provider-instances.json（唯一写方契约的路径面）", () => {
+    expect(getProviderInstancesPath("/data/taiji")).toBe("/data/taiji/provider-instances.json")
+    expect(PROVIDER_INSTANCES_FILENAME).toBe("provider-instances.json")
+  })
+
+  it("remote-config 域缓存 = <dataDir>/remote-config/<domain>.json", () => {
+    expect(getRemoteConfigCachePath("/data/taiji", "provider-model-metadata")).toBe("/data/taiji/remote-config/provider-model-metadata.json")
+    expect(REMOTE_CONFIG_DIRNAME).toBe("remote-config")
+  })
+
+  it("基址已以分隔符收尾时不重复补（两侧形态一致）", () => {
+    expect(getProviderInstancesPath("/data/taiji/")).toBe("/data/taiji/provider-instances.json")
+    expect(getProviderExtrasPath("C:\\agent\\")).toBe("C:\\agent\\config\\providers.json")
+  })
+})

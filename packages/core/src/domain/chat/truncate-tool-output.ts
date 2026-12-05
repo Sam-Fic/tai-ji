@@ -104,6 +104,49 @@ export function truncateToBytes(str: string, maxBytes: number): string {
   return truncateEncodedBytes(str, textEncoder.encode(str), maxBytes)
 }
 
+const UTF8_ASCII_MAX_CODE_POINT = 0x7F
+const UTF8_TWO_BYTE_MAX_CODE_POINT = 0x7FF
+const UTF8_THREE_BYTE_MAX_CODE_POINT = 0xFFFF
+const UTF8_ONE_BYTE_WIDTH = 1
+const UTF8_TWO_BYTE_WIDTH = 2
+const UTF8_THREE_BYTE_WIDTH = 3
+const UTF8_FOUR_BYTE_WIDTH = 4
+const SURROGATE_PAIR_CODE_UNITS = 2
+
+/**
+ * 有界 UTF-8 前缀：按 code point 扫描，只保留字节预算内的完整字符。
+ *
+ * 与 truncateToBytes 不同，本函数不对完整 output 做 TextEncoder.encode：
+ * 扫描到预算耗尽即停止，避免 MB 级原文的整串编码分配。适用于渲染预览等
+ * 只需要头部前缀的场景；需要精确判定原文是否超限时仍由调用方比较返回值与原文。
+ * 不添加省略标记，也不修改输入字符串。
+ */
+export function truncateToUtf8Prefix(str: string, maxBytes: number): string {
+  if (!(maxBytes > 0)) return ''
+
+  let bytes = 0
+  let end = 0
+  for (let index = 0; index < str.length;) {
+    const codePoint = str.codePointAt(index)
+    if (codePoint === undefined) break
+
+    const width = codePoint <= UTF8_ASCII_MAX_CODE_POINT
+      ? UTF8_ONE_BYTE_WIDTH
+      : codePoint <= UTF8_TWO_BYTE_MAX_CODE_POINT
+        ? UTF8_TWO_BYTE_WIDTH
+        : codePoint <= UTF8_THREE_BYTE_MAX_CODE_POINT
+          ? UTF8_THREE_BYTE_WIDTH
+          : UTF8_FOUR_BYTE_WIDTH
+    if (bytes + width > maxBytes) break
+
+    bytes += width
+    index += codePoint > UTF8_THREE_BYTE_MAX_CODE_POINT ? SURROGATE_PAIR_CODE_UNITS : UTF8_ONE_BYTE_WIDTH
+    end = index
+  }
+
+  return end === str.length ? str : str.slice(0, end)
+}
+
 /**
  * 截断单个 ToolCall 的 output/outputRaw（D7）。
  * 只截断 shouldTruncate(toolName) 的工具，其余原样返回。

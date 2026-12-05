@@ -18,6 +18,9 @@
  *      Electron userData / 单实例锁从 TAIJI_AGENT_DATA_DIR 派生（main.ts），自动隔离。
  *   3. 透传 TAIJI_DEV_BACKGROUND=1（外部设置时 window-factory 走 showInactive 不抢前台焦点，
  *      AI agent 真机验收必须带——见 browser-automation skill 对策 2）。
+ *   4. 启动前 vite 端口预检（portListeners，一次性事实查询非轮询）：派生端口被外来进程
+ *      占用即 fail-fast 报占用者 PID/命令行——strictPort 的 vite 会静默退出 + waitForVite
+ *      直通，不拦截则 Electron 静默加载占用者页面（2026-12-04 pinst 19 跑 3 撞实证）。
  *
  * 判定逻辑（hash 派生 / env 装配 / 模板过滤 / ensureInstanceDir）在 dev-instance-lib.mjs
  * 可测纯函数层（MF-8），本文件只保留参数解析 / 真实 fs / process 编排。
@@ -58,7 +61,9 @@ import {
   deriveParams,
   ensureInstanceDir,
   piStageVersionMismatch,
+  portListeners,
   resolveCustomDataDir,
+  vitePortOccupiedMessage,
 } from './dev-instance-lib.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -297,5 +302,12 @@ if (argv[0] === 'init-template') {
   })
   printBanner(p, env)
   if (hasFlag('--print')) process.exit(0)
+  // vite 端口预检（--print 探测路不拦：探测/doctor 依赖它对在跑实例保持可用）；
+  // 判定逻辑在 lib 层（portListeners/vitePortOccupiedMessage），此处只做退出编排。
+  const listeners = portListeners(p.vitePort)
+  if (listeners.length > 0) {
+    console.error(vitePortOccupiedMessage(p.vitePort, listeners))
+    process.exit(1)
+  }
   launch(env)
 }

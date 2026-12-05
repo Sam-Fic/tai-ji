@@ -46,6 +46,14 @@
  * silent 声明）：reason:"killed" 只 emit unregister——kill 调用方就在当前 turn 等结果，
  * 双发是噪音。
  *
+ * 处置事实写点（交付门禁 resultSettledAt，N1）：通知**送达即算结果已到模型手里**——
+ * 通知本体含命令 / 退出码 / 尾部输出，模型据此就能交付，不必再调一次读取工具。
+ * 三个写点：① port.deliver 返回 accepted 或 swallowed（同幂等键已受理 = 同一条通知
+ * 已入队）；② port 缺席直发兜底的 sendMessage 成功返回；③ 既有两处模型动作
+ * （bash_output 详情读取 / bash_kill 显式放弃）。rejected（persist-failed / disposed）
+ * 与兜底 throw 一律不写——投递失败 = 结果没到手。这是事实记录而非时间窗判据
+ * （ADR-0122）：只回答「这条通知发出去了没有」。
+ *
  * peer 版本门槛（D16 独立安装场景）——运行时检测**降级为静态声明**：pi 0.84.1 的
  * ExtensionAPI/ExtensionContext 均无「枚举已加载 extensions」接口（types.d.ts 全文
  * 核实，LoadExtensionsResult 是 loader 内部结果不经 pi 暴露），EventBus 探针式握手
@@ -59,7 +67,9 @@ import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
-import { truncateCommand } from "./command-display.ts";
+import { flattenToSingleLine, truncateCommand } from "./command-display.ts";
+import { redactSecrets } from "./redact.ts";
+import { markResultSettled } from "./task-store.ts";
 import type { BackgroundTask, BackgroundTaskEndReason } from "./types.ts";
 
 const logger = getLogger("base-tool-enhance");
@@ -130,7 +140,7 @@ export function toPendingReason(
 export function emitPendingRegister(task: BackgroundTask): void {
 	const pi = currentPi;
 	if (pi === undefined) return;
-	const name = truncateCommand(task.command);
+	const name = redactSecrets(truncateCommand(task.command));
 	try {
 		pi.events.emit("pending:register", { id: task.taskId, type: "bash", name });
 	} catch (err) {
@@ -197,7 +207,10 @@ function deliverTaskFinishedNotification(task: BackgroundTask): void {
 				{ detail: { taskId: task.taskId, reason: receipt.reason } },
 			);
 			retryDeliverOnce(task, envelope);
+			return;
 		}
+		// 送达即处置事实（swallowed = 同幂等键此前已受理过一次，同一条通知已入队）
+		markResultSettled(task.taskId);
 		return;
 	}
 	// port 缺席（装配异常窗口）：直发兜底（at-most-once 降级代价见文件头）。
@@ -269,6 +282,8 @@ function sendDirectFallback(task: BackgroundTask): void {
 			},
 			{ deliverAs: "steer", triggerTurn: true },
 		);
+		// 直达入队成功 = 通知已交给模型；throw 分支不写（发送失败即结果没到手）
+		markResultSettled(task.taskId);
 	} catch (err) {
 		// 旧 bus 已 dispose（session 替换毫秒窗口）——降级日志，不中断后续收尾（文件头 D17）
 		logger.warn("background task notify direct fallback sendMessage failed (stale bus?); notification skipped, later tasks unaffected", {
@@ -307,7 +322,7 @@ export type NotificationTaskLike = Pick<
  */
 export function buildNotificationContent(task: NotificationTaskLike): string {
 	const duration = formatDurationMs(task.durationMs ?? 0);
-	const command = truncateCommand(task.command);
+	const command = redactSecrets(truncateCommand(task.command));
 	let head: string;
 	if (task.reason === "timeout") {
 		head = `[background-bash] ${task.taskId} timed out (${duration}): ${command}`;
@@ -320,7 +335,10 @@ export function buildNotificationContent(task: NotificationTaskLike): string {
 	}
 	const lines = [head];
 	if (task.tailSummary !== undefined && task.tailSummary.length > 0) {
-		lines.push(`Last lines: ${task.tailSummary}`);
+		// C04-F2：输出 tail 原文压平——Last lines 行是单行协议文案，tail 多行原文不压平
+		// 时命令输出可拆行混排伪造协议行（与 spawn 返回文本的命令压平同一防线）
+		// F09-1：压平后过脱敏——registry 的 tailSummary 仍是原文（取证源），只遮通知面
+		lines.push(`Last lines: ${redactSecrets(flattenToSingleLine(task.tailSummary))}`);
 	}
 	lines.push(`Full output: ${task.outputFile}; use bash_output {task_id:"${task.taskId}"} for details.`);
 	return lines.join("\n");
@@ -362,7 +380,9 @@ export interface BackgroundBashDetails {
 export function buildNotifyDetails(task: NotificationTaskLike): BackgroundBashDetails {
 	return {
 		taskId: task.taskId,
-		command: task.command,
+		// F09-1：details 经 event-adapter → reducer → GUI 悬停详情渲染（用户可见面），
+		// 与 content 同行业须脱敏；registry 原文不受影响
+		command: redactSecrets(task.command),
 		durationMs: task.durationMs ?? 0,
 		endReason: task.reason === "timeout" ? "timeout" : "natural",
 		exitCode: task.exitCode ?? null,
@@ -382,7 +402,7 @@ export function buildNotifyDetails(task: NotificationTaskLike): BackgroundBashDe
  * （orphaned 的 durationMs 含属主死后滞留时长，展示误导）；不谎报完成/失败。
  */
 export function buildTerminatedNotificationLine(task: Pick<NotificationTaskLike, "taskId" | "command" | "outputFile">): string {
-	const command = truncateCommand(task.command);
+	const command = redactSecrets(truncateCommand(task.command));
 	return `[background-bash] ${task.taskId} was terminated when the session went down (exit code unknown): ${command}. Output file: ${task.outputFile}; use bash_output to check the output before rerunning.`;
 }
 

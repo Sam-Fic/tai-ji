@@ -1,5 +1,11 @@
 # @zhushanwen/pi-cache-probe
 
+## 0.3.8
+
+### Patch Changes
+
+- 68771ad47: (no changeset body; patch version bump)
+
 ## 0.3.7
 
 ### Patch Changes

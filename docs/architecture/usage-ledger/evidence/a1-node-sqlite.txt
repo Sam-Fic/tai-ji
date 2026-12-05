@@ -1,0 +1,6 @@
+# A1: node:sqlite availability in Electron 42 (host-measured)
+# command: ELECTRON_RUN_AS_NODE=1 .electron-dist-cache/electron-v42.3.3-darwin-arm64/Electron.app/Contents/MacOS/Electron -e "console.log(process.versions.node); console.log(typeof require('node:sqlite').DatabaseSync)"
+# stdout:
+# electron-node: 24.15.0
+# node:sqlite OK, DatabaseSync = function
+# conclusion: node:sqlite available (relevant only for plan-B SQLite; plan-A JSONL does not depend on it)

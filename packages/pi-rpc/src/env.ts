@@ -1,7 +1,7 @@
 // src/env.ts
 //
 // pi 出站 env 组装（公共层）：buildPiOutboundEnv = extras 过滤 + 托管日志开关
-// 恒注入 + 底层白名单构建器（DI）+ pi agent 目录隔离。
+// 恒注入 + 底层白名单构建器（DI）+ pi agent 目录隔离 + 实例凭据 `$ENV` 引用名放行。
 //
 // 来源（行为逐字等价提取，非重写）：runtime rpc-client.ts buildPiOutboundEnv
 // （B3 出站契约收尾，docs/architecture/env-propagation-boundary.md §5-U3）。
@@ -15,6 +15,17 @@
 // 自 wire task.schema 就地派生注入的 PI_WORKFLOW_SCHEMA + deny 终态后的身份 env 写回，
 // 无 pi agent 目录隔离需求——PI_CODING_AGENT_DIR 全局一份，无隔离池；现行登记
 // constraints.json C-ext-15）。
+//
+// 实例凭据的 `$ENV` 引用名放行（provider-instances 设计）：实例 apiKey 可以是 `$ENV_VAR`
+// 模板，由 pi 进程在解析凭据时从自己的进程环境展开（实例不携带请求头，引用名只来自 apiKey）。
+// 白名单基座只放行前缀
+// 成员与少数具名变量，用户凭据变量（如 ANTHROPIC_API_KEY）到不了 pi 子进程——runtime
+// 侧凭据 resolver 用 runtime 进程的全量环境判「已配置」，pi 侧却鉴权失败（设置页显示
+// 已配置、会话不可用）。故在唯一出站 choke point 按引用名放行：引用名由调用方注入
+// （instanceEnvNames——runtime spawn 装配链从实例清单读通道现取），值从 parentEnv 取、
+// 未设置不注入。本包不读实例清单、不持有其路径：清单的读写归 runtime 与 pi 侧实例桥，
+// 本包只做「按名放行」。deny 清单键仍由底层构建器在 extras 合入之后剥除——引用了
+// deny 键的实例也拿不到它。
 
 /** 底层出站构建器形状（shared buildOutboundChildEnv / SDK 同形，DI 注入）。 */
 export type BuildChildEnvFn = (opts: {
@@ -30,6 +41,11 @@ export interface PiOutboundEnvOptions {
   buildChildEnv: BuildChildEnvFn
   /** taiji 托管 pi agent 目录（<dataDir>/agent/，pi-paths SSOT 推导后传入）。 */
   piAgentDir: string
+  /**
+   * 实例凭据 `$ENV` 模板引用的环境变量名（调用方从实例清单读侧取得后注入；缺省 = 无引用）。
+   * 只收变量名：值由本函数从 parentEnv 取，引用名在 parentEnv 里未设置的键不注入。
+   */
+  instanceEnvNames?: Iterable<string>
 }
 
 /**
@@ -48,6 +64,12 @@ export function buildPiOutboundEnv(opts: PiOutboundEnvOptions): NodeJS.ProcessEn
     // 旧实现对 undefined extras 键跳过不写。保留跳过行为（R2 远距离爆炸防线）。
     if (value !== undefined) outboundExtras[key] = value
   }
+  // 实例凭据 `$ENV` 引用名放行：名单由调用方注入；引用名在 parentEnv 里未设置的键不注入
+  // （pi 侧同样展开失败，与 runtime 侧判据同向）。
+  for (const name of opts.instanceEnvNames ?? []) {
+    const value = opts.parentEnv[name]
+    if (value !== undefined) outboundExtras[name] = value
+  }
   // D4/G4 观测补齐：taiji 托管环境恒注入 extension 日志开关——extension-logger 见此
   // 变量即落盘 INFO 级日志（TAIJI_AGENT_DEBUG=1 的 DEBUG 全量语义不变，两变量并存
   // 取更详细；均未注入的裸 pi 独立用户保持 no-op，零磁盘影响）。托管语义恒为
@@ -58,7 +80,7 @@ export function buildPiOutboundEnv(opts: PiOutboundEnvOptions): NodeJS.ProcessEn
   // `=== "1"` 判定 taiji 宿主——日志开关若改可配置（值非恒 '1'），全部分流同帧
   // 静默失效，届时必须拆专用宿主信号 env 纳入恒注入（登记 SSOT 在 ext-guards
   // 谓词分节注释）。
-  outboundExtras.TAIJI_AGENT_EXT_LOG = '1'
+  outboundExtras.TAIJI_AGENT_EXT_LOG = "1"
   const env = opts.buildChildEnv({ parentEnv: opts.parentEnv, extras: outboundExtras })
   env.PI_CODING_AGENT_DIR = opts.piAgentDir
   return env as NodeJS.ProcessEnv

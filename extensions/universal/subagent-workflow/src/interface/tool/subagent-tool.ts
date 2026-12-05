@@ -24,7 +24,8 @@ import { isAbsolute } from "node:path";
 import { Text, type Component } from "@earendil-works/pi-tui";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import type { Static, TSchema } from "typebox";
+import type { TSchema } from "typebox";
+import type { Static } from "@earendil-works/pi-schema";
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
 import type { SubagentService, SubagentToolResult } from "@zhushanwen/subagent-core";
@@ -53,9 +54,10 @@ import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 /**
  * execute 回调的统一形状（三工具共用，仅 params 类型随 schema 变——泛型单点消除了
- * D3 拆分时三份逐字同构副本）。params 类型由各 schema 经 Static 映射得出。
- * typebox v1 的 StringEnum 在 Static 映射下退化为 string（非字面量联合），
- * 由下方 is*Action 类型保护收窄到字面量联合后再 switch。
+ * D3 拆分时三份逐字同构副本）。params 类型由各 schema 经 pi-schema 的 Static 映射得出
+ * （TypeBox 的 Static 无法从 pi-ai 的 StringEnum 取回字面量联合；pi-schema 的 Static
+ * 对 Schema<T> 取 T、对 TypeBox 节点走 TypeBoxStatic，两套构造器混用时是唯一保真来源）。
+ * is*Action 类型保护仍保留作运行时纵深防御。
  */
 type SubagentExecuteCb<P extends TSchema> = (
   toolCallId: string,

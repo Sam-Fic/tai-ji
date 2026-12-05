@@ -1,5 +1,13 @@
 # @zhushanwen/extension-protocol
 
+## 0.34.0
+
+### Minor Changes
+
+- 68771ad47: TreeItem 新增可选 `fullLabel` 字段：行完整原文供宿主渲染悬停浮层与复制（label 保持短名，缺省即旧行为）；新增导出 `getProviderInstancesPath` 与 `PROVIDER_INSTANCES_FILENAME`，声明 provider-instances.json 跨进程读写路径。
+
+- 68771ad47: 新增导出 `getRemoteConfigCachePath` 与 `REMOTE_CONFIG_DIRNAME`：remote-config 域缓存 `<dataDir>/remote-config/<domain>.json` 的跨进程路径公式，runtime 写侧与 pi 扩展读侧同源消费。
+
 ## 0.33.0
 
 ### Minor Changes

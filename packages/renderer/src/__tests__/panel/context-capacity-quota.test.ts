@@ -1031,7 +1031,7 @@ describe('ComposerMetricsAggregate coding-plan 区', () => {
         ],
       })
       const a2 = msg({ id: 'a2', status: 'complete', content: '正文B' })
-      // complete 态 + 不传 isSessionActive → sessionActive 回退 turn.isStreaming=false → 非工作态默认折叠
+      // complete 态 + 不传 turnInFlight → 相位回退 turn.isStreaming=false → 非工作态默认折叠
       const wrapper = mountTurnWithRealBlock({
         turn: makeTurn({ isStreaming: false, hasFoldable: true, assistants: [a1, a2] }),
       })

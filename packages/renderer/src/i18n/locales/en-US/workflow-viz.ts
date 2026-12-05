@@ -17,6 +17,10 @@ export default {
     runStatusDone: 'Completed',
     // Agent drawer ([2026-10-19] demo-confirmed shape: trace row -> right multi-tab drawer)
     agentDrawerCollapse: 'Collapse drawer',
+    /** Drawer header script-name hover title (short scriptName -> absolute script path + copy) */
+    agentDrawerScriptPath: 'Script path',
+    /** Drawer tab agent-name hover title (short name -> full agent reference + copy) */
+    agentDrawerAgentRef: 'Agent reference',
     workflowNotFound: 'Workflow run "{name}" not found (it may have been cleaned up)',
     // DAG canvas
     dagCanvasLabel: 'Workflow structure diagram (DAG)',

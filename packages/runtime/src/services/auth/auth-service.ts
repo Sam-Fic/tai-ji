@@ -8,7 +8,8 @@
  * - hasOAuth(providerId)：读 auth.json 是否有 oauth 凭据（provider 列表徽章数据源）
  * - logout(providerId)：退出登录——移除 auth.json 凭证（B-1 场景 C，先中止进行中 flow）
  * - getCredential/saveCredential(providerId)：auth.json 凭证的收敛读/写通道（A1-4）
- *   ——全 runtime 对 auth.json 的写入唯一入口（三 Store 收敛，架构 §3.4）
+ *   ——全 runtime 对 auth.json 的写入唯一入口（三 Store 收敛，架构 §3.4）；OAuth 完成
+ *   写盘同样经 saveCredential
  * - both 清理②（I9）：login 成功后清 models.json apiKey——authMode='both' 的 provider
  *   切换认证方式时清另一种凭据，避免 pi 优先级困惑
  *
@@ -21,12 +22,21 @@
  */
 import type { BuiltinOAuthConfig, ServerMessage, ServerMessageMap } from '@taiji/shared'
 import type { IAuthService } from '../../interfaces.js'
-import type { AuthStorage, Credential } from './auth-storage.js'
+import type { AuthStorage, Credential, CredentialWriter } from './auth-storage.js'
 import { runOAuthLogin } from './oauth-flow.js'
 
 export interface AuthServiceDeps {
-  /** auth.json 存储（组合根按 getPiAgentDir()/auth.json 构造） */
-  authStorage: Pick<AuthStorage, 'get' | 'getAll' | 'set' | 'remove' | 'hasOAuth'>
+  /** auth.json 存储的读 / 清理面（组合根按 getPiAgentDir()/auth.json 构造）。写入唯一经
+   * credentialWriter——守卫在写通道上，本类不直接持有 authStorage.set。 */
+  authStorage: Pick<AuthStorage, 'get' | 'getAll' | 'remove' | 'hasOAuth'>
+  /**
+   * auth.json 凭据写通道（实例占用守卫已包装，组合根经 guardCredentialWriter 构造一次）：
+   * saveCredential 与 OAuth 完成写盘都经它。为什么 OAuth 完成不能直写 authStorage.set：
+   * 设备码等待可达数分钟，flow 期间实例创建可先占 base id，直接落盘会留下遮蔽实例凭据的
+   * 同 id 条目；id 已被实例占用时守卫以 instance_id_occupied 拒绝，flow 走 catch 广播
+   * auth.error（文案即恢复动作）。
+   */
+  credentialWriter: CredentialWriter
   /** 取 provider 的 oauthConfig（builtin-providers.json，无则返回 undefined） */
   getOAuthConfig(providerId: string): BuiltinOAuthConfig | undefined
   /** 推 server→client 事件（auth.* 系列） */
@@ -103,12 +113,13 @@ export class AuthService implements IAuthService {
   }
 
   /**
-   * 写 auth.json 凭证（A1-4 写收敛）：全 runtime 对 authStorage.set 的直接调用只剩
-   * 本方法（catalog apiKey 保存 / provider 导入 / legacy 迁移 / OAuth 登录全部经此）。
-   * AuthStorage 的锁语义（@zhushanwen/pi-file-lock/core 统一 mkdir 锁 + 原子写 + 0600）不变，只是调用点收拢。
+   * 写 auth.json 凭证（A1-4 写收敛）：全 runtime 的 auth.json 写入只剩本方法背后那一个
+   * 写通道（catalog apiKey 保存 / provider 导入 / legacy 迁移 / OAuth 登录全部经此）。
+   * AuthStorage 的锁语义（@zhushanwen/pi-file-lock/core 统一 mkdir 锁 + 原子写 + 0600）不变，
+   * 只是调用点收拢；实例占用守卫（实例文件写锁内裁决）在注入的写通道上。
    */
   async saveCredential(providerId: string, credential: Credential): Promise<void> {
-    await this.deps.authStorage.set(providerId, credential)
+    await this.deps.credentialWriter.saveCredential(providerId, credential)
   }
 
   private async runFlow(
@@ -138,8 +149,10 @@ export class AuthService implements IAuthService {
       // cancel() 已返回 {cancelled:true}，迟到 success 会让前端状态机 cancelled/authorized 并存。
       // abort 检查只在 catch 块不够：token 正常返回不代表用户没取消。
       if (signal.aborted) return
-      // token 写 auth.json（0600 + per-file mutex + 原子写），pi 侧 resolveStoredOAuth 自动 refresh
-      await this.deps.authStorage.set(providerId, credential)
+      // token 写 auth.json（0600 + per-file mutex + 原子写，经 saveCredential——实例占用守卫在
+      // 写通道上：flow 期间 base id 被实例占用即拒绝，不落遮蔽实例凭据的同 id 条目），
+      // pi 侧 resolveStoredOAuth 自动 refresh
+      await this.saveCredential(providerId, credential)
       // S-8（R4 review）：S-7 早退只挡 set() 之前的窗口——cancel 落在 set() 的锁等待期间
       // （统一 mkdir 锁，pi 侧 refresh 持锁时重试可达秒级）凭据已写盘，迟到的 auth.success
       // 仍会造成 cancelled/authorized 并存。broadcast 前再查一次 abort，且 best-effort 移除

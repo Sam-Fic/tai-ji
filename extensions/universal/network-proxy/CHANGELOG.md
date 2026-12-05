@@ -1,5 +1,11 @@
 # @zhushanwen/pi-network-proxy
 
+## 0.3.6
+
+### Patch Changes
+
+- 68771ad47: Comment-only maintenance: update internal test carrier references. No runtime behavior change.
+
 ## 0.3.5
 
 ### Patch Changes

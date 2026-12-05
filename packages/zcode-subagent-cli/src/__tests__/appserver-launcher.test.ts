@@ -511,6 +511,13 @@ interface HomeSpec {
   providerConfigEnv?: string | null;
   /** 显式预设 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE；缺省 = spawn env 不设该键 */
   builtinProviderEnv?: string;
+  /**
+   * 内建目录派生的平台变体注入（wrapper 读 ZCODE_ENG_PLATFORM_OVERRIDE /
+   * ZCODE_ENG_ARCH_OVERRIDE，缺省 = 运行时平台）：不设 = 不注入（宿主平台既有
+   * 行为）；主链④ 经此固定 darwin 布局，使 fixture 在任何宿主平台（含 Linux CI）
+   * 复现同一派生语义。
+   */
+  platformOverride?: { platform: string; arch: string };
 }
 
 function setupHome(spec: HomeSpec): {
@@ -579,6 +586,12 @@ function setupHome(spec: HomeSpec): {
           ...(providerConfigEnv === null ? {} : { ZCODE_ENG_PROVIDER_CONFIG: providerConfigEnv }),
           ZCODE_PROBE_STATE: statePath,
           ...explicit,
+          ...(spec.platformOverride
+            ? {
+                ZCODE_ENG_PLATFORM_OVERRIDE: spec.platformOverride.platform,
+                ZCODE_ENG_ARCH_OVERRIDE: spec.platformOverride.arch,
+              }
+            : {}),
         } as NodeJS.ProcessEnv,
         encoding: "utf8",
         timeout: 15_000,
@@ -588,11 +601,10 @@ function setupHome(spec: HomeSpec): {
   };
 }
 
-/** 在 fixture HOME 下布置 v2 runtime provider 目录树（每版本两个 endpoint 各含 zcode-builtin.json）。 */
-function plantRuntimeProvider(home: string, versions: string[]): void {
-  const platDir = path.join(
-    home, ".zcode", "v2", "runtime", "provider", `${process.platform}-${process.arch}`,
-  );
+/** 在 fixture HOME 下布置 v2 runtime provider 目录树（每版本两个 endpoint 各含 zcode-builtin.json）。
+ *  platDirName 缺省 = 宿主平台的 Node 命名形态（exact 布局）；Rust 变体布局传显式名。 */
+function plantRuntimeProvider(home: string, versions: string[], platDirName = `${process.platform}-${process.arch}`): void {
+  const platDir = path.join(home, ".zcode", "v2", "runtime", "provider", platDirName);
   for (const ver of versions) {
     for (const ep of ["endpoint-test1", "endpoint-test2"]) {
       const file = path.join(platDir, ver, ep, "zcode-builtin.json");
@@ -768,11 +780,19 @@ describe("真进程主链（落盘产物被 node 真实执行；spawnSync 同步
   });
 
   it("主链④ 内建目录派生：Rust arch 变体命中 semver 最大；exact 形态优先于字典序；跳过决策出声 + no-patch 原生透出", () => {
+    // 平台注入（ZCODE_ENG_PLATFORM_OVERRIDE / ZCODE_ENG_ARCH_OVERRIDE，wrapper 缺省
+    // = 运行时平台）：fixture 固定 darwin 布局，任何宿主平台（含 Linux CI）复现
+    // 同一目录树语义；注入 arch 用 Node 命名（arm64），与 Rust 变体（aarch64）
+    // 保持「非 exact 命中」的原始语义
+    const injectPlatform = "darwin";
+    const injectArch = "arm64";
+    const nodeExactDir = `${injectPlatform}-${injectArch}`;
+    const rustVariantDir = "darwin-aarch64";
     // 形态 A：仅 Rust arch 命名（真实桌面布局 darwin-aarch64）→ 版本号最大目录的
     // endpoint-* 字典序最前命中（曾因按单一精确形态派生漏测此变体，readdirSync
     // ENOENT 被静默 catch、键未设、CLI 启动失败）
-    const h1 = setupHome({});
-    const rustDir = path.join(h1.home, ".zcode", "v2", "runtime", "provider", "darwin-aarch64");
+    const h1 = setupHome({ platformOverride: { platform: injectPlatform, arch: injectArch } });
+    const rustDir = path.join(h1.home, ".zcode", "v2", "runtime", "provider", rustVariantDir);
     for (const ver of ["3.12.1", "3.12.3"]) {
       for (const ep of ["endpoint-test1", "endpoint-test2"]) {
         const file = path.join(rustDir, ver, ep, "zcode-builtin.json");
@@ -784,7 +804,7 @@ describe("真进程主链（落盘产物被 node 真实执行；spawnSync 同步
     expect(r1.status).toBe(0);
     const st1 = h1.state();
     expect(st1.builtinProviderEnv).toBe(path.join(
-      h1.home, ".zcode", "v2", "runtime", "provider", "darwin-aarch64", "3.12.3", "endpoint-test1", "zcode-builtin.json",
+      h1.home, ".zcode", "v2", "runtime", "provider", rustVariantDir, "3.12.3", "endpoint-test1", "zcode-builtin.json",
     ));
     // 目录内容无 zhipu-account 条目 → 跳过出声（原因=无条目需补），目录读取原生透出
     expect(r1.stderr).toContain("补丁层未安装");
@@ -795,11 +815,12 @@ describe("真进程主链（落盘产物被 node 真实执行；spawnSync 同步
     expect(st1.syncUtf8.code).toBe("ENOENT");
     expect(st1.pcSyncUtf8Dash.code).toBe("ENOENT");
 
-    // 形态 B：Node exact（darwin-arm64，低版本 3.12.1）与 Rust 变体（3.12.3）并存
-    // → exact 形态排序优先先扫（字典序 aarch64 < arm64，无优先级会命中 Rust 侧）
-    const h2 = setupHome({});
-    plantRuntimeProvider(h2.home, ["3.12.1"]);
-    const rustDir2 = path.join(h2.home, ".zcode", "v2", "runtime", "provider", "darwin-aarch64");
+    // 形态 B：Node exact（注入平台的 Node 命名 darwin-arm64，低版本 3.12.1）与
+    // Rust 变体（3.12.3）并存 → exact 形态排序优先先扫（字典序 aarch64 < arm64，
+    // 无优先级会命中 Rust 侧）
+    const h2 = setupHome({ platformOverride: { platform: injectPlatform, arch: injectArch } });
+    plantRuntimeProvider(h2.home, ["3.12.1"], nodeExactDir);
+    const rustDir2 = path.join(h2.home, ".zcode", "v2", "runtime", "provider", rustVariantDir);
     for (const ep of ["endpoint-test1", "endpoint-test2"]) {
       const file = path.join(rustDir2, "3.12.3", ep, "zcode-builtin.json");
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -808,7 +829,7 @@ describe("真进程主链（落盘产物被 node 真实执行；spawnSync 同步
     const r2 = h2.run();
     expect(r2.status).toBe(0);
     expect(h2.state().builtinProviderEnv).toBe(path.join(
-      h2.home, ".zcode", "v2", "runtime", "provider", `${process.platform}-${process.arch}`, "3.12.1", "endpoint-test1", "zcode-builtin.json",
+      h2.home, ".zcode", "v2", "runtime", "provider", nodeExactDir, "3.12.1", "endpoint-test1", "zcode-builtin.json",
     ));
   });
 

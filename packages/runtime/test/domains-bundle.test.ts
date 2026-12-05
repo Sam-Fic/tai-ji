@@ -12671,6 +12671,7 @@ function makeHandler_m2(overrides: { setProvider?: ReturnType<typeof vi.fn>; del
     getProvider: vi.fn().mockReturnValue(undefined),
     // M4/RT-3#4：config.getProviders reply 携带 models.json 降级态标志
     isModelsStoreCorrupted: vi.fn().mockReturnValue(false),
+    isInstancesStoreCorrupted: vi.fn().mockReturnValue(false),
     // M4/RT-7#1：updateToolPermissions 返回 {ok}（config.json 损坏降级态拒绝覆写）
     updateToolPermissions: vi.fn().mockReturnValue({ ok: true }),
     loadSkills: vi.fn().mockReturnValue([]),
@@ -12765,6 +12766,7 @@ function makeHandler_m2_d1(configOverrides: Record<string, ReturnType<typeof vi.
     refreshProviderCatalogs: vi.fn().mockResolvedValue({ refreshed: [], failed: [] }),
     getProvider: vi.fn().mockReturnValue(undefined),
     isModelsStoreCorrupted: vi.fn().mockReturnValue(false),
+    isInstancesStoreCorrupted: vi.fn().mockReturnValue(false),
     // M4/RT-7#1：updateToolPermissions 返回 {ok}（config.json 损坏降级态拒绝覆写）
     updateToolPermissions: vi.fn().mockReturnValue({ ok: true }),
     loadSkills: vi.fn().mockReturnValue([]),

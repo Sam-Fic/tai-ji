@@ -36,6 +36,9 @@ vi.mock('vue-i18n', async () => {
     'panel.tray.statusLabel.running': '运行中',
     'panel.tray.statusLabel.done': '已结束',
     'panel.tray.statusLabel.failed': '失败',
+    // HoverCopy（ListTree 主名悬停详情）的复制反馈文案
+    'common.copy': '复制',
+    'common.copied': '已复制',
   })
 })
 
@@ -1279,6 +1282,71 @@ describe('ListTree', () => {
     const label = wrapper.findAll('span').find((s) => s.text() === 'finished-row')!
     expect(label.classes()).toContain('text-neutral-fg')
     expect(label.classes()).not.toContain('text-neutral-dim')
+  })
+
+  // ── TreeItem.fullLabel（悬停完整文本 + 复制，本轮新增）────────────────────
+  it('fullLabel 缺省：主名零交互包装（旧推送方零差异，行内无复制按钮）', () => {
+    const wrapper = mount(ListTree, { props: { items: [{ label: 'coder' }] } })
+    expect(wrapper.text()).toContain('coder')
+    expect(wrapper.find('[data-testid^="list-tree-full-"]').exists()).toBe(false)
+  })
+
+  it('fullLabel 声明：悬停主名 → 浮层显示完整原文，复制按钮写入 clipboard 且成功后才显示已复制', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const full = '/Users/dev/.agents/agents/coder.md'
+    const wrapper = mount(ListTree, {
+      props: { items: [{ label: 'coder', fullLabel: full }] },
+      attachTo: document.body,
+    })
+    // 行主名仍显示短名（fullLabel 只进悬停浮层）
+    expect(wrapper.find('.list-tree__item').text()).toContain('coder')
+    expect(wrapper.find('.list-tree__item').text()).not.toContain('/Users/dev')
+
+    // 触发悬停（openDelay 150ms → 用条件轮询换确定性：浮层出现即通过）
+    const trigger = wrapper.findAll('.list-tree__item span').find((s) => s.text() === 'coder')!
+    await trigger.trigger('pointerenter')
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="list-tree-full-0-text"]')?.textContent).toBe(full)
+    }, { interval: 1 })
+
+    const copyBtn = document.querySelector<HTMLButtonElement>('[data-testid="list-tree-full-0-copy"]')
+    expect(copyBtn).not.toBeNull()
+    copyBtn!.click()
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(full)
+    }, { interval: 1 })
+    // 反馈态只在 writeText resolve 后置位
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="list-tree-full-0-copy"]')?.textContent).toBe('已复制')
+    }, { interval: 1 })
+
+    wrapper.unmount()
+    document.querySelector('[data-testid="list-tree-full-0-content"]')?.remove()
+  })
+
+  it('复制失败（writeText reject）→ 不留“已复制”假成功', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const wrapper = mount(ListTree, {
+      props: { items: [{ label: 'coder', fullLabel: '/abs/coder.md' }] },
+      attachTo: document.body,
+    })
+    await wrapper.findAll('.list-tree__item span').find((s) => s.text() === 'coder')!.trigger('pointerenter')
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="list-tree-full-0-copy"]')).not.toBeNull()
+    }, { interval: 1 })
+    document.querySelector<HTMLButtonElement>('[data-testid="list-tree-full-0-copy"]')!.click()
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1)
+    }, { interval: 1 })
+    await flushPromises()
+    expect(document.querySelector('[data-testid="list-tree-full-0-copy"]')?.textContent).toBe('复制')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+    wrapper.unmount()
+    document.querySelector('[data-testid="list-tree-full-0-content"]')?.remove()
   })
 })
 

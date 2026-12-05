@@ -336,3 +336,36 @@ describe('lib/ipc reportRendererLog 交付信号（RD-3#8：供 error-reporter �
     ).resolves.toBe(false)
   })
 })
+
+describe('lib/ipc remote-link 封装（desktop-remote-connect M1 renderer 流）', () => {
+  beforeEach(() => {
+    delete (window as { electronAPI?: unknown }).electronAPI
+  })
+
+  it('无 preload → 读降级空态（idle / 空清单 / no-op 退订），不产假状态', async () => {
+    const ipc = await import('@/lib/ipc')
+    await expect(ipc.rlGetStatus()).resolves.toEqual({ phase: 'idle' })
+    await expect(ipc.rlHostsList()).resolves.toEqual([])
+
+    const received: unknown[] = []
+    const off = ipc.rlOnStatusUpdated((s) => received.push(s))
+    expect(typeof off).toBe('function')
+    off()
+    expect(received).toEqual([])
+  })
+
+  it('无 preload → 断开 no-op resolve（断开目标本就不存在）', async () => {
+    const ipc = await import('@/lib/ipc')
+    await expect(ipc.rlDisconnect()).resolves.toBeUndefined()
+  })
+
+  it('无 preload → 写操作一律拒绝（写不假成功，红线②）', async () => {
+    const ipc = await import('@/lib/ipc')
+    await expect(ipc.rlConnect({ host: '10.0.0.2', port: 3210, token: 't' }))
+      .rejects.toThrow('远程连接仅在桌面应用中可用')
+    await expect(ipc.rlRestartRuntime()).rejects.toThrow('远程连接仅在桌面应用中可用')
+    await expect(ipc.rlHostsSave({ name: 'box', host: '10.0.0.2', port: 3210 }))
+      .rejects.toThrow('远程连接仅在桌面应用中可用')
+    await expect(ipc.rlHostsRemove({ id: 'r1' })).rejects.toThrow('远程连接仅在桌面应用中可用')
+  })
+})

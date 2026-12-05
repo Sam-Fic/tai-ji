@@ -26,13 +26,7 @@
  * 用户要偏离应新建自己的 provider 或追加自定义模型（追加的 id 不在模板内，永不被覆盖）。
  */
 import type { IConfigStore } from './ports/config.js'
-import type {
-  AuthStorageAccessors,
-  ProviderExtrasAccessors,
-  SetProviderInput,
-} from './provider-config-helper.js'
-import { setProvider as setProviderImpl } from './provider-config-helper.js'
-import type { CredentialWriter } from './auth/auth-storage.js'
+import type { ProviderExtrasAccessors, SetProviderInput } from './provider-config-helper.js'
 import { isTaijiExtraProvider, getTaijiExtraTemplateModels } from './provider-catalog.js'
 import {
   loadProviderModelMetadata,
@@ -40,11 +34,11 @@ import {
   applyProviderModelMetadata,
 } from './remote-config/remote-provider-metadata.js'
 
-export interface ExtraModelSyncDeps { // oe-exempt:20261122:framework:与 remote-provider-sync 的 RemoteProviderSyncDeps/Result 同族依赖注入面——接口先立单实现常态（本仓架构偏好），注入面按 setProvider 形参位收窄，后续共享 provider 域同步变体时复用同形
+export interface ExtraModelSyncDeps { // oe-exempt:20261122:framework:与 remote-provider-sync 的 RemoteProviderSyncDeps/Result 同族依赖注入面——接口先立单实现常态（本仓架构偏好），写入口收拢为注入的 setProvider，后续共享 provider 域同步变体时复用同形
   configStore: IConfigStore
   extrasStore?: ProviderExtrasAccessors
-  authStorage?: AuthStorageAccessors
-  credentialWriter?: CredentialWriter
+  /** provider 保存入口（生产 = ConfigService.setProvider：实例占用守卫三道都在它上面，与 UI 保存同一通道）。 */
+  setProvider: (providerId: string, data: SetProviderInput) => Promise<unknown>
 }
 
 export interface ExtraModelSyncResult { // oe-exempt:20261122:framework:同上（返回形状与 RemoteProviderSyncResult 对齐，调用方统一消费 updatedProviders）
@@ -121,14 +115,7 @@ export async function syncTaijiExtraProviderModels(
 
     // 写路径 = setProvider 的 models 分支：复用 mergeProviderModel 的字段校验、
     // modelStates 保留、写策略链。只传 models，其余字段 undefined = 不变。
-    await setProviderImpl(
-      deps.configStore,
-      deps.authStorage,
-      deps.extrasStore,
-      deps.credentialWriter,
-      providerId,
-      { models: models as NonNullable<SetProviderInput['models']> },
-    )
+    await deps.setProvider(providerId, { models: models as NonNullable<SetProviderInput['models']> })
     result.updatedProviders.push(providerId)
   }
   return result

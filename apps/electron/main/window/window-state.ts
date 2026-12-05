@@ -16,6 +16,9 @@
  * - 启动读取：文件缺失/损坏/字段非法 → null + warn 日志（调用方回默认尺寸，不阻断启动）
  * - 恢复尺寸 clamp：上限当前屏 workArea（拔外接屏场景）、下限 minWidth/minHeight
  *   （800×600，clamp 实现保证上限优先——工作区比下限还小时不超屏）
+ * - 默认尺寸（无持久化态）宽度下限 = shared DEFAULT_MIN_WINDOW_WIDTH_PX（窄窗阈值 960
+ *   + 40 余量 = 1000，高于渲染层强制收起线——首启必落完整形态，#79）；高度下限仍 600。
+ *   与恢复路径下限是两个数：用户自选的窄窗口（≥ 800）恢复时原样尊重
  *
  * 写入走 main/utils/atomic-write-json（main 侧 JSON 落盘原子写单一助手，与
  * remote-access / update 三文件的写方共用同一实现）——main 进程不依赖 runtime 包
@@ -28,6 +31,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { DEFAULT_MIN_WINDOW_WIDTH_PX } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { mainLogger } from '../logs/main-logger.js'
 import { atomicWriteJsonFile } from '../utils/atomic-write-json.js'
@@ -45,9 +49,13 @@ export interface Size {
   height: number
 }
 
-/** 非 mac 默认/恢复尺寸下限 = BrowserWindow minWidth/minHeight（既有约束，守住） */
-const WINDOW_MIN_WIDTH = 800
-const WINDOW_MIN_HEIGHT = 600
+/**
+ * 最小窗口尺寸 = BrowserWindow minWidth/minHeight（window-factory 消费）= 恢复路径下限。
+ * 与首启默认宽度下限（shared DEFAULT_MIN_WINDOW_WIDTH_PX，1000）是两个数：本对守的是
+ * 用户能把窗口缩到多小，抬它会抹掉用户自选的窄窗口形态。
+ */
+export const WINDOW_MIN_WIDTH = 800
+export const WINDOW_MIN_HEIGHT = 600
 
 /**
  * 比例取值 cap（设计 §6.4 cap 取值依据）：
@@ -66,13 +74,14 @@ function clampBetween(lo: number, hi: number, value: number): number {
 }
 
 /**
- * 非 mac 默认窗口尺寸：主屏工作区比例取值（§6.4 采用项 1）。
+ * 默认窗口尺寸：主屏工作区比例取值（§6.4 采用项 1）。
  * width = min(1440, round(workArea.width × 0.62))、height = min(960, round(workArea.height × 0.75))，
- * 下限 800×600 守住 minWidth/minHeight。1080p（1920×1040 工作区）≈ 1190×780 ≈ 现状 1200×800。
+ * 宽度下限 DEFAULT_MIN_WINDOW_WIDTH_PX（窄窗阈值 + 余量，恒高于渲染层强制收起线——
+ * 首启必落完整形态，#79），高度下限 600。1080p（1920×1040 工作区）≈ 1190×780 ≈ 现状 1200×800。
  */
 export function defaultSizeFor(workArea: Size): Size {
   return {
-    width: clampBetween(WINDOW_MIN_WIDTH, CAP_WIDTH, Math.round(workArea.width * WIDTH_RATIO)),
+    width: clampBetween(DEFAULT_MIN_WINDOW_WIDTH_PX, CAP_WIDTH, Math.round(workArea.width * WIDTH_RATIO)),
     height: clampBetween(WINDOW_MIN_HEIGHT, CAP_HEIGHT, Math.round(workArea.height * HEIGHT_RATIO)),
   }
 }

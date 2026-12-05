@@ -24,6 +24,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
+
 import { ENV_SCHEMA, SO_SCHEMA_SIZE_WARN_BYTES } from "../../src/index.js";
 
 // 本包 vitest alias 把 "typebox" 指向本地 mock；createRequire 走 node 解析绕过
@@ -147,7 +149,13 @@ function expectDescription(props: SchemaView["properties"], key: string): void {
 	expect(typeof desc === "string" && desc.length > 0, `properties.${key}.description preserved as non-empty string`).toBe(true);
 }
 
-describe("cross-package contract: SW subagent tool schema（真实 typebox 校验，D3 拆分后）", () => {
+// 首次动态 import SW 叶子 + 真实 typebox/pi-ai 依赖链的 transform 成本随宿主负载
+// 波动无确定上界（冷 transform 9.6s / 暖缓存 510ms，超 2s 慢用例判据）——同
+// E2E-INTEG-79「非用例本身慢」族，挂 TAIJI_TEST_INTEGRATION 门控移出默认组，
+// CI 设 env 真跑（E2E-INTEG-81 登记；门控 SSOT = test-guard/integration-gate.ts）。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+	`cross-package contract: SW subagent tool schema（真实 typebox 校验，D3 拆分后）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
+	() => {
 	let mod: Record<string, unknown> | undefined;
 
 	it("SW 叶子定位 + 真实 typebox 构造形态存活：subagent_start 必填性真实化（required=[task,slug]）", async (ctx) => {
@@ -322,7 +330,11 @@ describe("cross-package contract: SW subagent tool schema（真实 typebox 校�
 // 失真再重，也影响不到这里的端到端判定。
 import { validateToolArguments } from "@earendil-works/pi-ai";
 
-describe("cross-package contract: pi-ai validateToolArguments 真实 SDK 冒烟（SW schema，D3 拆分后）", () => {
+// 同首载 transform 链（缓存随 SW schema describe 关闭而失效，本组首用例成为冷
+// 载体）——同批挂门控（E2E-INTEG-81）。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+	`cross-package contract: pi-ai validateToolArguments 真实 SDK 冒烟（SW schema，D3 拆分后）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
+	() => {
 	/** pi-ai Tool 形态的最小 stub（只需 name/parameters 参与校验）。 */
 	function swTool(mod: Record<string, unknown>, name: string, params: unknown): { name: string; description: string; parameters: unknown } {
 		return { name, description: "cross-package contract probe", parameters: params };

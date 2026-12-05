@@ -57,7 +57,16 @@ export function useApiKeyAutoEnable(opts: {
         },
         // wave4：走 toggleProviderEnabled（写 enabledModels 白名单）。旧 setProvider({enabled})
         // 在 wave3 停用 provider 级 enabled 写入后无效。newDefault 经 onDefaults 订阅推回。
-        commit: () => getSettingsTransport().toggleProviderEnabled(p.id, enabled),
+        // provider-instances 设计：实例行启停走 setProviderInstanceEnabled（写实例记录 enabled
+        // 字段，注册层过滤）——与 catalog/custom 的白名单机制正交，R1 停用不删定义与凭据。
+        // reply 回显 providerId 在此无消费，await 后丢弃（乐观更新协议回滚语义不变）。
+        commit: async () => {
+          if (p.kind === 'instance') {
+            await getSettingsTransport().setProviderInstanceEnabled(p.id, enabled)
+          } else {
+            await getSettingsTransport().toggleProviderEnabled(p.id, enabled)
+          }
+        },
       })
       if (!enabled && settingsStore.defaultModel.value.startsWith(`${p.id}/`)) {
         settingsStore.defaultModel.value = ''

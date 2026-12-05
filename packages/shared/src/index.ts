@@ -41,6 +41,8 @@ export type {
   DeliveryPeekReply, DeliveryEditReply,
   // 消息撤回（message revoke，U3）：revokeMessage RPC 的错误码闭集 + reply 判别 union
   RevokeMessageErrorCode, SessionRevokeMessageReply,
+  // 编辑重发（edit-resend）：editAndResend RPC 的 reply 判别 union（错误臂复用撤回六码闭集）
+  SessionEditAndResendReply,
   // workflow 可视化（workflow-visualization U2 协议冻结）：两条拉取 RPC 的错误码
   // 闭集 + reply 判别 union（runtime handler 落码 + renderer 错误归一跨包消费）
   WorkflowDagErrorCode, WorkflowDagReply, WorkflowRunEventsErrorCode, WorkflowRunEventsReply,
@@ -54,7 +56,9 @@ export type {
   SubagentEngineDefaultModelMutationReply, SubagentEngineModelInfo,
   // 插件清单域（provider-plugin-access U5）：v2-plugins 清单条目 + listAvailable / catalog
   // reply 具名类型（runtime plugin-catalog service ↔ core plugin 域跨包具名消费）
-  PluginProviderFamilyMeta, PluginCatalogEntry, PluginListAvailableReply, PluginCatalogReply,
+  // ProviderInstancesCorruption = provider-instances 设计 R6：实例文件降级态定位信息（config.providers 帧
+  // instancesCorruption；runtime store 产出、core settings 域透传、设置页损坏提示消费，跨包同一形状）
+  PluginProviderFamilyMeta, PluginCatalogEntry, PluginListAvailableReply, PluginCatalogReply, ProviderInstancesCorruption,
   // provider-plugin-access D9（u-protocol 补登记）：plugin:event 广播载荷 + plugin.invoke
   // reply 信封（core plugin 域 invokePlugin/onPluginEvent 跨包具名消费）
   PluginEventPayload, PluginInvokeReply,
@@ -74,6 +78,9 @@ export type {
 // 消息撤回（U3）：__taiji_nav__ 信令命令名常量——U4 runtime 编排跨包消费；
 // 本文件对 protocol.ts 是显式 allowlist（非 export *），漏登记会使常量对下游不可达。
 export { TAIJI_NAV_COMMAND } from './protocol'
+// 编辑重发（edit-resend）：__taiji_nav__ label 闭集的「编辑」取值——runtime 编辑重发编排
+// 跨包消费（同一 allowlist 纪律）。
+export { TAIJI_NAV_LABEL_EDITED } from './protocol'
 // plugin 系下行帧类型全集（wire SSOT 运行时可迭代投影，成员类型 PluginDownlinkType
 // 在上方 type 块）——renderer 侧 bridge 对账测试取数源（plugin-downlink-contract）
 export { PLUGIN_DOWNLINK_TYPES } from './protocol'
@@ -112,7 +119,7 @@ export type {
 } from './message'
 export { parseSmartContextNoticeDetails, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 export type { SmartContextNoticeDetails, SmartContextUserNoticeSource } from '@zhushanwen/extension-protocol'
-export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT } from './message'
+export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, isMessageClientUuid, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT } from './message'
 // w21 pi-entry：pi session entry wire 类型（runtime 实时重构 ↔ core reducer ↔ protocol payload 三方共用）
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
@@ -153,6 +160,7 @@ export {
 } from './archive'
 export type {
   ProviderStatus, ProviderInfo, BuiltinProviderTemplate, BuiltinOAuthConfig, ModelInfo,
+  ProviderInstance, ProviderInstancesFile,
   SkillInfo, AgentInfo,
   ScanSourceType, ScannedSkillInfo, ScannedAgentInfo,
   DiscoveryConfig, DiscoveryConfigV1, SkillDirConfig,
@@ -227,9 +235,7 @@ export {
 // v1→v2 discovery.json 迁移纯函数（discovery-migrate.ts）
 export { migrateDiscoveryV1ToV2 } from './discovery-migrate'
 export type { ToolPermission, ThemeMode, ThemePreset } from './settings'
-export type {
-  PanelLeaf, WindowState,
-} from './panel'
+export type { PanelLeaf, WindowState } from './panel'
 // LLM 重试配置域（类型 + D8 合法域常量 + 校验纯函数，renderer 表单与 runtime 写入侧共用）
 export type { LlmRetryConfig, LlmRetryProviderConfig } from './llm-retry'
 export { LLM_RETRY_DOMAIN, LLM_RETRY_TAIJI_DEFAULTS, validateLlmRetryConfig } from './llm-retry'
@@ -328,7 +334,7 @@ export * from './extension'
 export * from './git'
 export * from './plugin'
 
-export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES } from './constants'
+export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
 
 export type { ProviderApiType } from './constants'
 // 崩溃韧性共享契约 SSOT（实施计划 u-foundation：
@@ -353,7 +359,7 @@ export {
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
   UPDATE_CHECK, UPDATE_DOWNLOAD, UPDATE_INSTALL, UPDATE_GET_PRELOADED, UPDATE_GET_LAUNCH_RESULT, UPDATE_GET_PROXY_CONFIG, UPDATE_SET_PROXY_CONFIG, UPDATE_TEST_PROXY, UPDATE_GET_PENDING, UPDATE_GET_SETTINGS, UPDATE_SET_SETTINGS, UPDATE_OPEN_MANUAL_DIR, UPDATE_PROGRESS, UPDATE_ERROR,
-  GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED,
+  GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED, RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   SOUND_LIST, SOUND_PLAY,
   QUOTA_REFRESH_COOKIE,
   READ_FONT_BYTES,
@@ -498,6 +504,10 @@ export type {
 // 纯类型/常量/纯函数无 node 依赖，barrel 安全）。
 export type { RemoteAccessConfig, RemoteAccessUrl, RemoteAccessInfo, RemoteAccessToggleResult } from './remote-access'
 export { REMOTE_ACCESS_FILENAME, REMOTE_TOKEN_HEX64, isRemoteAccessConfigShape } from './remote-access'
+// 桌面端远程互连契约 SSOT（desktop-remote-connect 设计 M1 契约骨架——main/runtime/renderer
+// 三条开发流共同 import；纯类型/常量/纯函数无 node 依赖，barrel 安全）。
+export type { RuntimeHostInfo, RemoteLinkPhase, RemoteLinkFailureKind, RemoteLinkStatus, RemoteHostRecord, RemoteHostView, RemoteConnectParts } from './remote-link'
+export { REMOTE_PROTOCOL_VERSION, REMOTE_RESTART_EXIT_CODE, REMOTE_RESTART_FRAME_TYPE, REMOTE_RESTART_ACK_FRAME_TYPE, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString, formatConnectionString } from './remote-link'
 // 导入会话 RPC 契约（pi / zcode 多源，runtime/renderer 两端共同 import；多源扩展见 docs/architecture/session-import-sources.md）
 export type {
   ImportSourceKind, ImportWarning, ImportErrorCode,
@@ -669,10 +679,11 @@ export {
   PI_THINKING_LEVELS,
   isPiLaunchPreset,
 } from './pi-preset'
-export type { UpdateSource, UpdateSourcePref, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
-export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
+export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE, type UpdateSource, type UpdateSourcePref, type LatestReleaseInfo, type ReleaseAsset, type UpdateStage, type UpdateState, type IProxyConfig, type UpdateSettings, type UpdateErrorPayload, type ProxyTestResult, type LaunchResultStatus, type LaunchResult, type UpdateCheckResult, type UpdateInstallResult } from './update'
 // 用量统计类型（W1 数据层）
 export type { UsageMetrics, UsageRow, UsageStatsResult } from './usage-stats'
+// 用量账本域出口（行格式五型 + 来源/引擎词表 + 分析 RPC 形状 + 分位口径；runtime 与 renderer 同源）
+export * from './usage-ledger'
 // Composer 生成指标类型 SSOT（帧 session.stats_update /
 // RPC session.getGenStats 的 type→payload 登记在 protocol.ts，形状经 GenStatsFrame 引用防漂移）
 export type { GenStatsDistribution, GenStatsSpeed, GenStatsCacheRatio, GenStatsCacheMiss, GenStatsTtft, GenStatsFrame } from './gen-stats'

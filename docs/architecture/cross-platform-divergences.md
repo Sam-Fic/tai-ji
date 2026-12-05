@@ -184,6 +184,7 @@
 
 - **差异**：960px 断点按 CSS px（DIP）判定——语义三平台一致，但用户感知的物理触发窗宽不同；侧栏 clamp [200,480] / 步长 16px 在 DPI 缩放下拖拽手感不同。
 - **判定**：接受（OS 缩放策略差异，非缺陷）。
+- **关联约束（issue #79）**：首启默认窗口宽度必须大于本阈值——首启尺寸随关窗持久化，落进断点 = 从不调窗的用户每次启动都是强制收起态，且窄窗内展开按钮不生效。阈值 `NARROW_WINDOW_MAX_WIDTH_PX` 与默认宽度下限 `DEFAULT_MIN_WINDOW_WIDTH_PX`（阈值 + 40 余量）同在 `packages/shared/src/constants.ts`，下限由阈值派生；不变量「下限 > 阈值」由 `packages/shared/__tests__/constants.test.ts` 检查，公式期望值由 `apps/electron/main/test/window-state.test.ts` 锁定。改阈值即同步移动下限，两侧不得各写字面量。
 - **退役条件**：用户反馈折叠行为不符合预期。
 
 ### 4.3 桌面壳视口高度（os-capability）
@@ -303,6 +304,17 @@
   直接返回 null（「不知道 ≠ 没打点」字段原则），win/linux 崩溃归因走主日志 + crashReporter
   minidump（`<dataDir>/crash-dumps/`，三平台都有）。
 - **退役条件**：win/linux 崩溃归因需结构化报告指针的用户反馈（届时按各平台机制另立项）。
+
+### 7.11 bash 前台 idle 转后台包装层 win 不可用（os-capability）
+
+- **差异**：`extensions/universal/base-tool-enhance` 的前台空闲转后台包装脚本（`bin/taiji-fg-wrap`，
+  POSIX shell 实装）不支持 Windows——win32 前台命令直接回落官方原生无超时执行，无 idle 兜底。
+  显式 `background:true` 与白名单强转不经包装脚本，三平台同语义（spawn 链 `shellForPlatform` 跨平台）。
+- **根因**：包装脚本依赖 POSIX 进程组 / 管道抄送语义，Windows 无等价原语；wrapping 层前置例外
+  （bash-tool.ts 矩阵 A7）显式排除 win32。
+- **判定**：接受。win32 上 idle 兜底缺失的代价 = 静默长命令前台等待（可用显式 timeout 或
+  `background:true` 绕开），非正确性问题。
+- **退役条件**：包装层 M3 波次消除 win 支持差距（设计差距 G7），或包装脚本获得跨平台实装。
 
 ---
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { WebSocket } from 'ws'
 import type { IGitInfoReader } from '../src/services/ports/git-info.js'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts'
 import {
   createMockSessionServiceClass,
   createMockConfigServiceClass,
@@ -162,7 +163,14 @@ function waitForMessage(ws: WebSocket, type: string, timeout = 2000): Promise<Re
 /** S1-W1：真实 WS 测试统一 token（ConnectionManager auth 握手，见 ws-listen-hardening.test.ts） */
 const TEST_WS_TOKEN = 'test-ws-token-extension'
 
-describe('RuntimeServer: extension message routing', () => {
+// 集成门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：本组每条用例
+// 起真 RuntimeServer（127.0.0.1 真端口 + 真 WS auth 握手 + 消息推送等待窗），等待窗无完成
+// 信号保证（waitForMessage 2s / vi.waitFor 2s），CPU 满载下无稳定上界（本文件曾有满载
+// flake，见 connectClient 注释）——按判据归集成组：门关本地默认跳过，CI / 按改动范围
+// 设 TAIJI_TEST_INTEGRATION=1 真跑。文件级集成组登记（vitest.config INTEGRATION_TESTS +
+// e2e-map E2E-INTEG）随后续波次处置；下方「extension timeout mechanism」组为 fake timers
+// 纯逻辑，留默认组不门控。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message routing${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   let server: RuntimeServer
   let port: number
   let ws: WebSocket

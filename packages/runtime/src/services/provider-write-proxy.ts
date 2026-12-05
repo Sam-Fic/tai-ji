@@ -39,9 +39,9 @@ export interface ProviderWritePayload { // oe-exempt:20261024:framework:ports/SD
   models?: Array<string | { id: string; name?: string; api?: string; reasoning?: boolean; contextWindow?: number; enabled?: boolean }>
 }
 
-/** providers.credential 成功回执：明文 key + 命中源 + 形态判别（resolver 通道直透）。 */
+/** providers.credential 成功回执：明文 key + 命中源 + 形态判别（resolver 通道直透；source 含 instances = provider-instances 第三源）。 */
 export type ProviderCredentialReply =
-  | { providerId: string; key: string; source: 'auth.json' | 'models.json'; kind: 'api_key' | 'oauth' }
+  | { providerId: string; key: string; source: 'auth.json' | 'instances' | 'models.json'; kind: 'api_key' | 'oauth' }
   | { providerId: string; unsupported: 'command' | 'unresolved-env' }
 
 /** 插件包清单信息（命名空间与能力判定的输入；registry.scan 装配 descriptor 时透传，非本模块直读）。 */
@@ -69,7 +69,7 @@ export interface ProviderWriteProxyDeps { // oe-exempt:20261024:framework:ports/
   deleteProvider: (providerId: string) => Promise<unknown>
   /** 凭据唯一读通道（C-proc-14，IProviderCredentialResolver 同签名子集）。 */
   resolveProviderCredential: (providerId: string) => Promise<
-    | { key: string; source: 'auth.json' | 'models.json'; kind: 'api_key' | 'oauth' }
+    | { key: string; source: 'auth.json' | 'instances' | 'models.json'; kind: 'api_key' | 'oauth' }
     | { unsupported: 'command' | 'unresolved-env' }
     | undefined
   >

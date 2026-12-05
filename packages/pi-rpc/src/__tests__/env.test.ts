@@ -1,7 +1,9 @@
 // src/__tests__/env.test.ts
 //
 // pi 出站 env 组装测试：extras undefined 键跳过 / TAIJI_AGENT_EXT_LOG 恒注入（不可
-// extras 覆盖）/ 底层构建器 DI 调用 / PI_CODING_AGENT_DIR 追加。
+// extras 覆盖）/ 底层构建器 DI 调用 / PI_CODING_AGENT_DIR 追加 / 实例凭据 `$ENV` 引用名
+// 按注入名单放行（本包不读实例清单——名单与名单的取数链路在 runtime 侧
+// infra/pi/__tests__/pi-outbound-env-instance-credentials.test.ts）。
 // 语义锚点 = runtime rpc-client-start-args-anchor.test.ts E1（切换前行为）。
 
 import { describe, expect, it, vi } from 'vitest'
@@ -59,5 +61,45 @@ describe('buildPiOutboundEnv', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0].parentEnv).toBe(parentEnv)
     expect(calls[0].extras).toEqual({ K: 'v', TAIJI_AGENT_EXT_LOG: '1' })
+  })
+})
+
+describe('buildPiOutboundEnv：实例凭据 $ENV 引用名按注入名单放行', () => {
+  it('名单内的变量从 parentEnv 取值放行进 extras；名单外的不进', () => {
+    const { fn, calls } = makeFakeBuilder()
+    const parentEnv: NodeJS.ProcessEnv = { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-ant', UNREFERENCED_SECRET: 'x' }
+    const env = buildPiOutboundEnv({
+      parentEnv,
+      instanceEnvNames: new Set(['ANTHROPIC_API_KEY']),
+      buildChildEnv: fn,
+      piAgentDir: '/d',
+    })
+    expect(calls[0].extras).toEqual({ ANTHROPIC_API_KEY: 'sk-ant', TAIJI_AGENT_EXT_LOG: '1' })
+    expect(env.ANTHROPIC_API_KEY).toBe('sk-ant')
+    expect(env).not.toHaveProperty('UNREFERENCED_SECRET')
+  })
+
+  it('名单内的变量在 parentEnv 里未设置 → 不注入', () => {
+    const { fn } = makeFakeBuilder()
+    const env = buildPiOutboundEnv({
+      parentEnv: { PATH: '/usr/bin' },
+      instanceEnvNames: ['ABSENT_PROVIDER_KEY'],
+      buildChildEnv: fn,
+      piAgentDir: '/d',
+    })
+    expect(env).not.toHaveProperty('ABSENT_PROVIDER_KEY')
+  })
+
+  it('未注入名单 → 零放行；extras 带 TAIJI_AGENT_DATA_DIR 也不触发任何读取', () => {
+    const { fn, calls } = makeFakeBuilder()
+    const parentEnv: NodeJS.ProcessEnv = { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-ant' }
+    const env = buildPiOutboundEnv({
+      parentEnv,
+      extras: { TAIJI_AGENT_DATA_DIR: '/nonexistent-data-dir' },
+      buildChildEnv: fn,
+      piAgentDir: '/d',
+    })
+    expect(calls[0].extras).toEqual({ TAIJI_AGENT_DATA_DIR: '/nonexistent-data-dir', TAIJI_AGENT_EXT_LOG: '1' })
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY')
   })
 })

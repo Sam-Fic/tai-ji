@@ -38,6 +38,14 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// 集成测试门控（TAIJI_TEST_INTEGRATION）：真 Worker 线程 + 真实 run-event journal +
+// 200ms 定时器余量的样本采集用例本地默认跳过（SSOT = test-guard/integration-gate.ts，
+// 形态 = worker-script-builder.test.ts 同款「用例级 skipIf + 文件留 main 组」）。
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
+
+/** 门控 describe 名后缀（门控关闭时显示 skip 理由，开启时零后缀）。 */
+const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
+
 import { runWorkflow } from "../lifecycle.ts";
 import { resumeRun } from "../resume-run.ts";
 import {
@@ -242,7 +250,7 @@ function startedFrameIndexes(
 
 // ── resume 样本 ─────────────────────────────────────────────
 
-describe("U0 resume 代际 record 样本采集", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`U0 resume 代际 record 样本采集${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
   it(
     "run 中断 → resume 重派：同 taskIndex 两帧 agent-started、帧间有 run-interrupted/run-resumed 转移帧，fixture 与引擎产物同构",
     async () => {

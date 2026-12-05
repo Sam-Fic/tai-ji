@@ -54,7 +54,8 @@ export interface CredentialWriter {
 }
 
 /**
- * 跨进程写锁：锁协议（统一 mkdir 锁参数 + 指数退避重试）单点在
+ * 跨进程写锁：锁协议（统一 mkdir 锁参数，单次取锁；锁冲突即拒绝——取不到锁的写请求
+ * 收到 ELOCKED 错误、零文件变更，不排队不重试不退避）单点在
  * utils/file-lock.ts 的 withFileLockAsync，与 pi FileAuthStorageBackend.withLockAsync
  * 互斥同一把锁（<auth.json>.lock）；旧版锁的 onCompromised 保活检测已随锁统一移除
  * （无 compromise 检测，行为变化声明见 file-lock.ts 模块头）。

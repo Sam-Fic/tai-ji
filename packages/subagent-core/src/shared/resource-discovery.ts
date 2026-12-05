@@ -64,6 +64,8 @@ export interface DiscoveredResource {
 
 /** 资源来源层级 */
 export type ResourceSource =
+  | "user-discovery"
+  | "project-discovery"
   | "user-pi"
   | "user-agents"
   | "npm"
@@ -95,7 +97,9 @@ export interface ScanConfig {
 // ── 常量 ─────────────────────────────────────────────────────
 
 /** 机器源集合：包管理/工程配置产物，其同名重复是安装拓扑常态（非用户配置错误）。
- *  用户个人源（user-pi / user-agents）不在此列——双个人源同名重复保留 warn。 */
+ *  用户个人源（user-pi / user-agents / user-discovery / project-discovery）不在此列
+ *  ——双个人源同名重复保留 warn（discovery 两槽 = 用户在 taiji 设置页配置的扫描目录，
+ *  同名重复更可能是真冲突而非安装拓扑常态）。 */
 const MACHINE_SOURCES: ReadonlySet<ResourceSource> = new Set<ResourceSource>([
   "npm",
   "npm-dev",
@@ -106,7 +110,7 @@ const MACHINE_SOURCES: ReadonlySet<ResourceSource> = new Set<ResourceSource>([
 ]);
 
 /** 判断 source 是否属于机器源（安装拓扑常态，同名重复降 debug）。
- *  导出仅为测试穷举断言用（封闭 8 值枚举 × 分级边界）。 */
+ *  导出仅为测试穷举断言用（封闭 10 值枚举 × 分级边界）。 */
 export function isMachineSource(source: ResourceSource): boolean {
   return MACHINE_SOURCES.has(source);
 }
@@ -612,6 +616,14 @@ function buildScanTargets(config: ScanConfig): ScanTarget[] {
     (hostDirsBySource.get(source) ?? []).map((dir) => ({ dir, source, enabled: true }));
 
   const targets: ScanTarget[] = [];
+  // 0. taiji 设置页「子代理 → 加载路径」目录（agent-dir-bridge：runtime 漏斗 spawn 期
+  //    经 env 注入，pi 壳 source user-discovery/project-discovery 两槽）。排 user-pi 之前
+  //    ——<agentDir>/agents 强制目录遮蔽 discovery 目录（设置页「强制目录（不可关闭）」
+  //    语义）；两槽内部 project 居后 = 设置页「project 在前（项目 > 全局，靠前胜出）」
+  //    在本层 last-writer-wins（靠后胜）下的逆序映射。运行时层已在注入前剔除 preset
+  //    成员（与下方硬编码槽同目录，重复扫描 + duplicate warn）。
+  targets.push(...hostTargets("user-discovery"));
+  targets.push(...hostTargets("project-discovery"));
   // 1. user .pi/agent/{kind}/（宿主注入，pi 壳 source "user-pi"）
   targets.push(...hostTargets("user-pi"));
   // 2. user .agents/{kind}/（约定根单源推导 + 宿主可选注入合并，本体

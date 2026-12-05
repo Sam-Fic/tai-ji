@@ -705,7 +705,8 @@ describe('SessionMessageHandler —— session.migrateImage 路由', () => {
 describe('SessionMessageHandler —— session.writeSegments 路由', () => {
   it('正常 → 调 writeSegmentsMetadata(sessionId, entry) + reply session.writeSegments:result {}', async () => {
     const { ctx, cap, handler } = makeImageHandler()
-    const entry = { clientUuid: 'u-1', segments: [{ type: 'text', text: 'hi' }], timestamp: 123 }
+    // clientUuid 形态须过 wire 层 isMessageClientUuid fail-closed 校验（u-<uuid> 严格小写）
+    const entry = { clientUuid: 'u-44444444-4444-4444-8444-444444444444', segments: [{ type: 'text', text: 'hi' }], timestamp: 123 }
     await handler.handleSessionMessage(msg('session.writeSegments', { sessionId: 's1', entry }), WS)
 
     // 参数透传（entry 原样）

@@ -272,12 +272,12 @@ describe('transport → dispatcher 端到端 clientUuid 透传（message.send ca
     const { cap, handler } = makeSendHandler()
 
     await handler.handleSessionMessage(
-      sendMsg({ sessionId: 's1', content: 'hello', clientUuid: 'uuid-e2e-1' }),
+      sendMsg({ sessionId: 's1', content: 'hello', clientUuid: 'u-22222222-2222-4222-8222-222222222222' }),
       {} as never,
     )
 
     expect(cap.sendArgs).toHaveLength(1)
-    expect(cap.sendArgs[0]).toEqual(['s1', 'hello', undefined, 'uuid-e2e-1'])
+    expect(cap.sendArgs[0]).toEqual(['s1', 'hello', undefined, 'u-22222222-2222-4222-8222-222222222222'])
     expect(cap.replies).toHaveLength(1)
     expect(cap.replies[0].type).toBe('message.status')
   })

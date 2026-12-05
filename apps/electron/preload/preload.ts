@@ -1,8 +1,9 @@
 // apps/electron/preload/preload.ts
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
 import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
+  RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
@@ -233,6 +234,28 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   rotateRemoteAccessToken(): Promise<RemoteAccessInfo>
   /** 切换远程访问开关（开/关态变化且 runtime 在跑时触发重启），返回最新连接信息 + 是否已重启 */
   setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessToggleResult>
+  // ── 远程互连 RuntimeLink（desktop-remote-connect M1，rl:* 通道族）──
+  // renderer 不发起出站 WS、不接触裸 token（hostInfo/token 面经 RemoteHostView 收窄；
+  // connect 直连部件里的 token 是「上行交给 main」方向，不回传）。
+  /** 读取远程连接状态快照（RemoteLinkStatus；拉为主对齐 ADR-0097）。 */
+  rlGetStatus(): Promise<RemoteLinkStatus>
+  /** 订阅远程连接状态推送（与 rlGetStatus 同形载荷；相位变化即时推，纯 RTT 节流 ~5s）。 */
+  rlOnStatusUpdated(callback: (status: RemoteLinkStatus) => void): () => void
+  /**
+   * 发起远程连接（带 recordId = 按存档连；带 host/port/token = 直连，save=true 落存档）。
+   * 两种都先清当前远程态再发起；Promise 在首连终态（connected/failed 分类）resolve。
+   */
+  rlConnect(payload: { recordId?: string; host?: string; port?: number; token?: string; name?: string; save?: boolean }): Promise<{ ok: true } | { ok: false; failure: RemoteLinkFailureKind; detail: string }>
+  /** 断开远程连接（本端主动，不产生 failed 态）。 */
+  rlDisconnect(): Promise<void>
+  /** 请求重启 runtime（remote 态 = runtime.restart 帧远端执行；local 态 = 委托本机重启）。 */
+  rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }>
+  /** 列出已保存主机（RemoteHostView[]，token 不离开 main 进程）。 */
+  rlHostsList(): Promise<RemoteHostView[]>
+  /** 保存主机记录（新建/编辑共用；编辑态 token 缺省 = 保留原值）。 */
+  rlHostsSave(payload: { id?: string; name: string; host: string; port: number; token?: string }): Promise<RemoteHostView>
+  /** 删除主机记录（按 id；目标态语义，重复删除幂等）。 */
+  rlHostsRemove(payload: { id: string }): Promise<void>
   getProxyConfig(): Promise<import('@taiji/shared').IProxyConfig>
   /** 保存代理配置 */
   setProxyConfig(config: import('@taiji/shared').IProxyConfig): Promise<void>
@@ -452,6 +475,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getRemoteAccessInfo: () => ipcRenderer.invoke(GET_REMOTE_ACCESS_INFO),
   rotateRemoteAccessToken: () => ipcRenderer.invoke(ROTATE_REMOTE_ACCESS_TOKEN),
   setRemoteAccessEnabled: (enabled: boolean) => ipcRenderer.invoke(SET_REMOTE_ACCESS_ENABLED, enabled),
+  // ── 远程互连（通道名 SSOT = @taiji/shared 的 rl:* 常量，禁字面量分叉）──
+  rlGetStatus: () => ipcRenderer.invoke(RL_GET_STATUS),
+  rlOnStatusUpdated: (callback: (status: RemoteLinkStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: RemoteLinkStatus) => callback(status)
+    ipcRenderer.on(RL_STATUS_UPDATED, handler)
+    return () => ipcRenderer.removeListener(RL_STATUS_UPDATED, handler)
+  },
+  rlConnect: (payload: { recordId?: string; host?: string; port?: number; token?: string; name?: string; save?: boolean }) =>
+    ipcRenderer.invoke(RL_CONNECT, payload),
+  rlDisconnect: () => ipcRenderer.invoke(RL_DISCONNECT),
+  rlRestartRuntime: () => ipcRenderer.invoke(RL_RESTART_RUNTIME),
+  rlHostsList: () => ipcRenderer.invoke(RL_HOSTS_LIST),
+  rlHostsSave: (payload: { id?: string; name: string; host: string; port: number; token?: string }) =>
+    ipcRenderer.invoke(RL_HOSTS_SAVE, payload),
+  rlHostsRemove: (payload: { id: string }) => ipcRenderer.invoke(RL_HOSTS_REMOVE, payload),
   getProxyConfig: () => ipcRenderer.invoke(UPDATE_GET_PROXY_CONFIG),
   setProxyConfig: (config) => ipcRenderer.invoke(UPDATE_SET_PROXY_CONFIG, config),
   testProxy: (config) => ipcRenderer.invoke(UPDATE_TEST_PROXY, config),

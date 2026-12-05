@@ -112,9 +112,17 @@ function rowPresentation(
 }
 
 /** 行主名（composer-tray-protocol D8 富行迁移，demo v3 .cname 规格）：label 只放
- *  run 名——slug 与成员进度迁 subLabel 副文本位，不再「 · 」拼接单行文本。 */
+ *  run 名——slug 与成员进度迁 subLabel 副文本位，不再「 · 」拼接单行文本。
+ *  scriptName 已由 core 归为短名（meta.name 或文件名 stem），无需再截。 */
 function rowLabelOf(run: WorkflowRun): string {
   return runSummary(run).name;
+}
+
+/** 行完整文本（悬停/复制用）：脚本文件绝对路径（spec.scriptPath，旧持久化 run 可缺省）。
+ *  缺省时返回 undefined → 行不声明 fullLabel（不可悬停，旧行为）。 */
+function rowFullLabelOf(run: WorkflowRun): string | undefined {
+  const path = run.spec.scriptPath;
+  return path !== undefined && path.trim() !== "" ? path : undefined;
 }
 
 /**
@@ -191,11 +199,14 @@ function traySegment(runs: readonly WorkflowRun[], locale: UiLocale): GuiCompone
     const presentation = rowPresentation(summary);
     const subLabel = rowSubLabelOf(run);
     const actions = rowActionsOf(run, locale);
+    const fullLabel = rowFullLabelOf(run);
     children.push(
       guiComponent("list-tree", {
         items: [
           {
             label: rowLabelOf(run),
+            // 空串/缺省 = 无完整路径可显 → 字段缺省（不悬停，不给宿主渲染层留空值分支）
+            ...(fullLabel !== undefined ? { fullLabel } : {}),
             status: presentation.status,
             icon: presentation.icon,
             depth: 0,

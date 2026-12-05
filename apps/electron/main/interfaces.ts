@@ -17,6 +17,7 @@ import type { BrowserWindow } from 'electron'
 import type { WindowState, LatestReleaseInfo, LaunchResult, UpdateSource, RuntimeTargetSnapshot } from '@taiji/shared'
 import type { BrowserViewManager } from './browser/browser-view-manager.js'
 import type { IUpdateOrchestrator } from './update/orchestrator.js'
+import type { RemoteLinkController } from './remote-link/controller.js'
 
 // ── M3 Process Supervisor ──────────────────────────────────────────
 
@@ -251,4 +252,10 @@ export interface IpcHandlerDeps {
    * renderer 启动时调用一次（update:getLaunchResult），consumed 一次性语义。
    */
   getLaunchResult?: () => Promise<LaunchResult | null>
+  /**
+   * 远程互连控制器（desktop-remote-connect M1，rl:* 通道族 + 快照装饰的持有方）。
+   * 可选：未注入时 rl:* 通道零注册、快照读口原样透传（local 现状零变化）；
+   * prod main.ts 恒注入。
+   */
+  remoteLink?: RemoteLinkController
 }

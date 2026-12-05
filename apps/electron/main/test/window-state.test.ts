@@ -2,8 +2,9 @@
  * window-state 单测（u-window-state，设计 §6.4 + §8.3）。
  *
  * 覆盖两层：
- * - 纯函数期望值表：defaultSizeFor（62%/75% 比例 + cap 1440×960 + 下限 800×600）、
- *   pickInitialSize（恢复 clamp：上限 workArea、下限 min、上限优先）
+ * - 纯函数期望值表：defaultSizeFor（62%/75% 比例 + cap 1440×960 + 宽度下限 1000 / 高度下限 600，
+ *   宽度下限 = 窄窗阈值 + 余量，首启必落完整形态 #79）、pickInitialSize（恢复 clamp：上限
+ *   workArea、下限 800×600 最小窗口、上限优先；用户自选的窄窗口原样恢复）
  * - 持久化语义表（§8.2 S4/S7 的单测化路径）：防抖合并写 / 最大化·全屏态跳过写 /
  *   close flush 取退出时刻实际 isMaximized（最大化→直接关闭序列恢复最大化）/
  *   损坏 JSON → null + warn / 写失败 warn 不阻断
@@ -76,7 +77,7 @@ function readWindowStateFile(statePath: string): WindowState {
 
 // ── 纯函数：公式期望值表（§8.3：cap 分支由公式单测固化）──────────────────
 
-describe('defaultSizeFor 公式期望值表（§6.4：62%/75%，cap 1440×960，下限 800×600）', () => {
+describe('defaultSizeFor 公式期望值表（§6.4：62%/75%，cap 1440×960，宽度下限 1000 / 高度下限 600）', () => {
   it('1080p 工作区 1920×1040 → 1190×780（≈现状 1200×800，主路径不触 cap）', () => {
     expect(defaultSizeFor({ width: 1920, height: 1040 })).toEqual({ width: 1190, height: 780 })
   })
@@ -89,8 +90,25 @@ describe('defaultSizeFor 公式期望值表（§6.4：62%/75%，cap 1440×960，
     expect(defaultSizeFor({ width: 2560, height: 1400 })).toEqual({ width: 1440, height: 960 })
   })
 
-  it('极小工作区 500×400 → 下限 800×600（守住 minWidth/minHeight）', () => {
-    expect(defaultSizeFor({ width: 500, height: 400 })).toEqual({ width: 800, height: 600 })
+  it('15 寸 MacBook Air 1710×1112 → 1060×834（公式结果已高于宽度下限，下限不起作用）', () => {
+    expect(defaultSizeFor({ width: 1710, height: 1112 })).toEqual({ width: 1060, height: 834 })
+  })
+
+  // #79：工作区宽 < 1613 时公式结果不足 1000，宽度由下限抬到窄窗阈值（960）之上——
+  // 这些屏首启原本落进强制收起态；高度公式不受宽度下限影响（期望值与抬下限前相同）
+  it.each([
+    ['Windows 笔记本 1366×768', 1366, 768, 600],
+    ['13 寸 MacBook 1440×900', 1440, 900, 675],
+    ['13.6 寸 MacBook Air 1470×956', 1470, 956, 717],
+    ['14 寸 MacBook Pro 1512×982', 1512, 982, 737],
+    ['Windows 笔记本 1080p 缩放 125% 1536×864', 1536, 864, 648],
+    ['1080p 缩放 150% 1280×800', 1280, 800, 600],
+  ])('%s → 宽度抬到下限 1000，高度不变', (_label, width, height, expectedHeight) => {
+    expect(defaultSizeFor({ width, height })).toEqual({ width: 1000, height: expectedHeight })
+  })
+
+  it('极小工作区 500×400 → 1000×600（默认公式的上限是 cap 不是工作区，超屏部分由系统在上屏时约束）', () => {
+    expect(defaultSizeFor({ width: 500, height: 400 })).toEqual({ width: 1000, height: 600 })
   })
 })
 
@@ -109,6 +127,11 @@ describe('pickInitialSize（启动尺寸决策：恢复 clamp / 缺省回公式�
   it('持久化尺寸低于下限 → clamp 到 800×600', () => {
     expect(pickInitialSize(workArea, { width: 400, height: 300, isMaximized: false }))
       .toEqual({ width: 800, height: 600 })
+  })
+
+  it('持久化的窄窗口尺寸 850×650（用户自选）→ 原样恢复，不被首启默认宽度下限 1000 抬高', () => {
+    expect(pickInitialSize(workArea, { width: 850, height: 650, isMaximized: false }))
+      .toEqual({ width: 850, height: 650 })
   })
 
   it('工作区比下限还小 → 上限优先（clamp 实现保证不超屏）', () => {

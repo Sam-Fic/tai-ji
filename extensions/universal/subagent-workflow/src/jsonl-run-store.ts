@@ -559,7 +559,7 @@ function rebuildRunAggregate(events: readonly WorkflowRunEvent[]): RebuiltRunAgg
   // [subagent-model-switch §6.6①/§7.4] 覆盖记账折叠（派生视图半边）：生效覆盖值 =
   // 最新一条（latestModelOverride core 单点——覆盖旧覆盖值不叠加，不变量 2）；
   // 无覆盖 undefined 不造键。fold 未跟时本行缺失 = 覆盖状态静默丢行——
-  // jsonl-run-store-loadall 的 fold 消费用例是此丢行风险的机器防线（P8 第五道）。
+  // jsonl-run-store-anchors.test.ts 的 loadall 来源节 fold 消费用例是此丢行风险的机器防线（P8 第五道）。
   const modelOverride = latestModelOverride(events);
   return { calls, trace, modelOverride };
 }

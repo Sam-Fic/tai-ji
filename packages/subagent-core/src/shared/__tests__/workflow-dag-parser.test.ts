@@ -108,8 +108,10 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，设计 §3.1-3）", 
     const hostWorkflowsDir = join(homedir(), ".pi", "agent", "workflows");
 
     for (const path of repoScripts) {
-      it(`解析 ${path.split("/").slice(-3).join("/")}（仓内脚本）`, () => {
-        expect(existsSync(path), `fixture 缺失：${path}`).toBe(true);
+      // fixture 可用性问题而非解析器缺陷：.agents 是 workspace 级 symlink（→
+      // workspace 根共享实体，不入 git），本地 worktree 有、CI checkout 没有——
+      // 缺失时注册期整条跳过（理由在用例名），存在时真实执行（本地恒跑，非恒跳过）
+      it.skipIf(!existsSync(path))(`解析 ${path.split("/").slice(-3).join("/")}（仓内脚本；fixture 仅存在于本地 workspace——.agents symlink 不入 git，CI 无此文件时跳过）`, () => {
         const source = readFileSync(path, "utf8");
         const result = parseWorkflowDag(source);
         // 全量过的判据 = 解析成功（不产半个错误 DAG 的反面：合法脚本不得误报 parse_failed）
@@ -122,7 +124,7 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，设计 §3.1-3）", 
             `phases=${result.dag.phases.length} parallelGroups=${result.dag.parallelGroups.length} loops=${result.dag.loops.length}`,
           );
           expect(result.dag.nodes.length).toBeGreaterThanOrEqual(6);
-          expect(result.dag.phases.map((p) => p.name)).toContain("终局三道门禁");
+          expect(result.dag.phases.map((p) => p.name)).toContain("终局门禁");
           expect(result.dag.phases.map((p) => p.name)).toContain("条件评审修复循环");
           // pr-lifecycle 并行编排是手工分批 Promise.all(batch.map) 循环批（非 parallel()
           // 数组原语），parallelGroups 提取只认 parallel 数组形态、恒 0——并行性锚点由

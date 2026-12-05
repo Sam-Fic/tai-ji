@@ -3,7 +3,7 @@
 #
 # 设计依据：foreground-idle-to-background 设计文档 §5 部件 1 / §2.5 关键术语 / 矩阵 B（包装期事件）。
 # 由 execute 改写层注入到前台命令外层执行（矩阵 A5 格）：
-#   taiji-fg-wrap --idle <秒> --task-id <id> --log <日志路径> --pidfile <pid文件路径> -- <cmd.sh>
+#   taiji-fg-wrap --idle <秒> --task-id <id> --log <日志路径> --state-file <状态文件路径> -- <cmd.sh>
 #
 # 行为（矩阵 B）：
 #   - spawn 真实命令 `bash <cmd.sh>`：同进程组（后台子进程继承本脚本进程组，官方中止杀
@@ -11,8 +11,10 @@
 #     spawn stdio ["ignore","pipe","pipe"]——命令读 stdin 立即 EOF，而非挂住）、
 #     stdout/stderr 追加重定向 --log 文件（命令输出通道与本脚本 stdout 物理分离——
 #     本脚本退出无管道关闭副作用，真实命令继续落盘——SIGPIPE 规避，B3 结构性保证）。
-#   - 写 pidfile：真实命令 pid + 启动时间（epoch 秒，spawn 时刻近似）。读者 = execute
-#     改写层收尾判定（B2 已死不登记 / B3·B5 活则登记为后台任务）。
+#   - 写状态文件：真实命令 pid + 启动时间（epoch 秒，spawn 时刻近似），转换分支追加
+#     converted:true。读者 = execute 改写层收尾判定（B2 已死不登记 / B3·B5 活则登记为
+#     后台任务）。路径由改写层经 --state-file 显式传入（**不由本脚本从 cmd.sh 路径推导**，
+#     D4-2：命令的 $0 不能映射到判据文件——修前 ${0%.sh}.pid 一条 printf 即可伪造转换）。
 #   - 监控循环（间隔 = sleep 0.15 + 单轮固定开销，实测单轮 182-193ms ≤ 200ms——设计
 #     §5 部件 1「循环间隔 ≤200ms 与抄送延迟上限（矩阵 B1）同源、两口径必须一致」；
 #     校准实测（2026-10-31 darwin arm64，§9 检查点）：单轮固定开销 = now_ms（perl
@@ -30,8 +32,8 @@
 #   terminate: bash_kill {task_id:"<id>"}. It will notify on completion — DO NOT bash
 #   sleep while waiting.
 #
-# 已接受代价（设计登记，不加防）：spawn 与写 pidfile 之间的毫秒级窗口内本脚本被杀时
-# pidfile 缺失、B5 兜底对该次失效（命令可能残留，与现状 pi 原生执行中宿主崩溃残留同级）。
+# 已接受代价（设计登记，不加防）：spawn 与写状态文件之间的毫秒级窗口内本脚本被杀时
+# 状态文件缺失、B5 兜底对该次失效（命令可能残留，与现状 pi 原生执行中宿主崩溃残留同级）。
 #
 # 兼容性：bash 3.2（macOS /bin/bash）子集——无关联数组 / mapfile / ${var,,} 等特性。
 # 亚秒时钟源 = perl Time::HiRes（darwin/linux 自带；空闲阈值触发精度依赖亚秒时刻，
@@ -40,14 +42,14 @@
 set -u
 
 usage_exit() {
-	echo "taiji-fg-wrap: usage: taiji-fg-wrap --idle <sec> --task-id <id> --log <path> --pidfile <path> -- <cmd.sh>" >&2
+	echo "taiji-fg-wrap: usage: taiji-fg-wrap --idle <sec> --task-id <id> --log <path> --state-file <path> -- <cmd.sh>" >&2
 	exit 64
 }
 
 IDLE_SEC=""
 TASK_ID=""
 LOG_PATH=""
-PIDFILE_PATH=""
+STATE_FILE_PATH=""
 CMD_SH=""
 
 while [ $# -gt 0 ]; do
@@ -67,9 +69,9 @@ while [ $# -gt 0 ]; do
 		LOG_PATH="$2"
 		shift 2
 		;;
-	--pidfile)
+	--state-file)
 		[ $# -ge 2 ] || usage_exit
-		PIDFILE_PATH="$2"
+		STATE_FILE_PATH="$2"
 		shift 2
 		;;
 	--)
@@ -100,9 +102,9 @@ case "$IDLE_SEC" in
 	exit 64
 	;;
 esac
-for required in "$TASK_ID" "$LOG_PATH" "$PIDFILE_PATH"; do
+for required in "$TASK_ID" "$LOG_PATH" "$STATE_FILE_PATH"; do
 	[ -n "$required" ] || {
-		echo "taiji-fg-wrap: --task-id / --log / --pidfile are all required" >&2
+		echo "taiji-fg-wrap: --task-id / --log / --state-file are all required" >&2
 		usage_exit
 	}
 done
@@ -159,12 +161,14 @@ flush_log() {
 bash "$CMD_SH" >>"$LOG_PATH" 2>&1 </dev/null &
 child_pid=$!
 
-# 写 pidfile（spawn 后毫秒级窗口内完成；该窗口被杀时 pidfile 缺失 = 设计已接受代价）。
+# 写状态文件（spawn 后毫秒级窗口内完成；该窗口被杀时状态文件缺失 = 设计已接受代价）。
+# 目录由改写层预先创建（路径对命令不可推导，见 prepareWrapFiles / D4-2）。
 # pidStartTimeSec 为 spawn 时刻近似值（epoch 秒）——跨平台 ps lstart 解析（BSD/GNU
 # date 语法分裂 + locale 脆弱）不值当；秒级精度下近似值与进程真实启动时刻几乎总同秒，
 # pid 复用防御的精确身份校验由消费方按 getProcessStartTimeSec 复核。
 pid_spawn_ms=$(now_ms)
-printf '{"pid":%d,"pidStartTimeSec":%d}\n' "$child_pid" "$((pid_spawn_ms / 1000))" >"$PIDFILE_PATH"
+pid_start_sec=$((pid_spawn_ms / 1000))
+printf '{"pid":%d,"pidStartTimeSec":%d}\n' "$child_pid" "$pid_start_sec" >"$STATE_FILE_PATH"
 
 idle_threshold_ms=$((IDLE_SEC * 1000))
 log_offset=0
@@ -188,9 +192,13 @@ while true; do
 		last_byte_ms="$now"
 	fi
 
-	# B3：空闲累积超阈值（真实时钟静默时长，非轮次计数）→ 不杀命令，打印标记行，exit 0
+	# B3：空闲累积超阈值（真实时钟静默时长，非轮次计数）→ 不杀命令，打印标记行，exit 0。
+	# C04-F1 带外通道：转换事件先写进状态文件（converted 位，父侧收尾判据源——父侧不再
+	# 解析命令 stdout 的标记行文本：命令可从 $0 自提 taskId 伪造标记行），后打印标记行
+	# （模型可读面）。同一分支双写，两通道一致性由本脚本维护。
 	if [ $((now - last_byte_ms)) -ge "$idle_threshold_ms" ]; then
 		elapsed_s=$(( (now - last_byte_ms) / 1000 ))
+		printf '{"pid":%d,"pidStartTimeSec":%d,"converted":true}\n' "$child_pid" "$pid_start_sec" >"$STATE_FILE_PATH"
 		printf '[TAIJI-FG-BG] Command moved to background after %ds without output — still running, NOT finished (no exit code yet). Full log: %s Check: bash_output {task_id:"%s"}; terminate: bash_kill {task_id:"%s"}. It will notify on completion — DO NOT bash sleep while waiting.\n' "$elapsed_s" "$LOG_PATH" "$TASK_ID" "$TASK_ID"
 		exit 0
 	fi

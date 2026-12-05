@@ -45,6 +45,8 @@ import { describeExitCodeHint, findLatestSystemReport } from '../diagnostics/cra
 import {
   createMainWindowStatePersistence,
   pickInitialSize,
+  WINDOW_MIN_HEIGHT,
+  WINDOW_MIN_WIDTH,
   type WindowState,
   type WindowStatePersistence,
 } from './window-state.js'
@@ -382,11 +384,12 @@ export async function createWindow(
   const initialSize = pickInitialSize(workArea, restoredWindowState)
 
   const win = new BrowserWindow({
-    // 三平台统一：比例取值或 clamp 后的持久化尺寸，下限由 minWidth/minHeight 兜底
+    // 三平台统一：比例取值或 clamp 后的持久化尺寸，恢复尺寸低于最小窗口时由 minWidth/minHeight 兜底
+    // （首启默认宽度下限 1000 高于此处的 minWidth 800，两个数分归 window-state.ts 注释）
     width: initialSize.width,
     height: initialSize.height,
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: WINDOW_MIN_WIDTH,
+    minHeight: WINDOW_MIN_HEIGHT,
     show: false,
     title: deps.isDev ? 'TaiJi dev' : 'TaiJi',
     // 跨平台窗口装饰（ADR-0200；mac 全屏原生 reveal 用户裁决 2026-11-29，分歧登记 1.3）：

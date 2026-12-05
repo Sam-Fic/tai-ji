@@ -18,6 +18,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../test-guard/integration-gate.ts";
+
 // ── mock pi 公共 fixture（M5-T4：与 structured-output.test.ts Workflow hook 组共享）──
 // on() 收集回调，emit() 按注册顺序触发（第二参数恒传含 shutdown 的 handlerCtx），
 // sendMessage/appendEntry/ctx.shutdown spy。
@@ -44,7 +46,13 @@ afterEach(() => {
 
 // ── 时序断言（4 个）：旧 4-closure 实现的行为基线 ──────────────
 
-describe("characterization: setupWorkflowHook timing (baseline before RetryState refactor)", () => {
+// 首个用例的 loadExtension（vi.resetModules + 动态 import src 图）承担本文件全图
+// 首载 transform，成本随宿主负载波动无确定上界（冷 2.23s / 暖 694ms，跨 2s 慢用例
+// 判据）——同 E2E-INTEG-79「非用例本身慢」族，挂 TAIJI_TEST_INTEGRATION 门控移出
+// 默认组，CI 设 env 真跑（E2E-INTEG-82 登记）。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+	`characterization: setupWorkflowHook timing (baseline before RetryState refactor)${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
+	() => {
   it("① toolUse turn_end does not reset soCallCount → next turn's failure steers with FAILED validation (not MUST call)", async () => {
     const pi = createMockPi();
     await loadExtension(pi, SCHEMA);

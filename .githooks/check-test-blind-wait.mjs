@@ -28,6 +28,9 @@
 import { readFileSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 import { isAbsolute, join, relative } from 'node:path'
+// L6 后缀统一：测试文件判定正则单源自 scripts/test-file-patterns.mjs（与 vitest 默认
+// include 全集对齐；本文件旧正则 /\.(test|spec)\.tsx?$/ 漏 .mjs/.cjs/.js 系后缀）
+import { TEST_FILE_RE } from '../scripts/test-file-patterns.mjs'
 
 /** 文件级豁免登记表（唯一登记处）：路径 → 理由。新增逐条附理由，禁止整类放宽。 */
 const BLIND_WAIT_EXEMPT = {
@@ -38,7 +41,8 @@ const BLIND_WAIT_EXEMPT = {
   'packages/subagent-core/src/orchestration/__tests__/script-lint.test.ts':
     'setTimeout 出现在被静态分析的 fixture 源码字符串中（测试输入，非执行代码）',
   // CDP 轮询循环间隔，且用例被 it.skipIf(TAIJI_E2E_HOST_PROJECTION_CDP) 门控默认跳过
-  'extensions/universal/subagent-workflow/src/__tests__/scenario-25-host-projection.test.ts':
+  // （scenario-25-host-projection.test.ts 已并入 scenario-probes.test.ts，键随迁）
+  'extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts':
     'CDP 条件轮询间隔 + 用例经 it.skipIf 门控',
   // waitFor helper：每轮先查条件再 sleep，超时预算 + flake 归因注释——仓内条件轮询标准形态
   'apps/electron/main/test/updater.test.ts': 'waitFor helper 条件轮询间隔（updater-script-integration 并入产物后随迁，round5-g）',
@@ -49,7 +53,6 @@ const BLIND_WAIT_EXEMPT = {
   'packages/runtime/src/__tests__/equivalence/send-queue-e2e.test.ts': 'waitUntil 条件轮询的循环间隔',
 }
 
-const TEST_FILE_RE = /\.(test|spec)\.tsx?$/
 // 形态 1：resolve 形态盲等（反向引用保证 resolve 变量与 setTimeout 首参一致）
 const RESOLVE_WAIT_RE =
   /await\s+new\s+Promise(?:<[^>(]*)?\(\s*\(?([A-Za-z_$][\w$]*)\)?\s*=>\s*setTimeout\(\s*\1\s*,\s*(\d+)\s*\)/

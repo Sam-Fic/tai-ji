@@ -213,7 +213,10 @@ export class RuntimeControlClient {
     return this.appendEnvelope(channel, envelope, bytes);
   }
 
-  /** 优雅关闭通道：发 engine_close，等 engine_closed 或 closeGraceMs 宽限（超时只放弃该通道，不关共享连接）。 */
+  /**
+   * 优雅关闭通道：发 engine_close，等 engine_closed / error(unknown_channel) / 连接死亡
+   * （纯事件驱动，无时间宽限；只收口本通道，不关共享连接）。
+   */
   closeChannel(channelId: string, reason?: string): Promise<void> {
     const channel = this.channels.get(channelId);
     if (channel === undefined) return Promise.resolve();

@@ -46,7 +46,7 @@ import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import type { Static } from "typebox";
+import type { Static } from "@earendil-works/pi-schema";
 // GUI 协议（容器扩展点统一 §7.4 workflow 层 2：批量工具产成员清单树）。
 import {
   guiComponent,

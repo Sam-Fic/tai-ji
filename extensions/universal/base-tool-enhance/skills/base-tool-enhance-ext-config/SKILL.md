@@ -57,7 +57,7 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 
 **timeout 优先级（非白名单路径）**：LLM 显式值 > 配置默认 > 不限。前台与后台分别取 `foregroundTimeoutSeconds` / `backgroundTimeoutSeconds`。
 
-**subagent 降级（D14）**：subagent 进程内白名单与 `background` 参数同时失效（全量降级，保持内置同步语义），只有主 agent 进程受配置影响。
+**subagent 同语义**：subagent 进程与主 agent 进程共享同一套行为——`background` 参数、白名单强制后台与 idle 转后台全部生效，配置同样作用于 subagent（无进程形态差异化开关）。
 
 ## 用户正则锚定约定（重要）
 
@@ -71,7 +71,7 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 
 | 症状 | 原因与处置 |
 |------|------|
-| 测试命令没自动转后台 | ① 内置被 `disableBuiltinForcePatterns:true` 关了；② wrapper 形态不命中（见锚定约定）；③ 在 subagent 进程内（D14 降级）——换显式 `background: true` |
+| 测试命令没自动转后台 | ① 内置被 `disableBuiltinForcePatterns:true` 关了；② wrapper 形态不命中（见锚定约定）；③ 无超时才挂 idle 兜底——显式 timeout 命令不转后台，需要后台时传 `background: true` |
 | 用户正则不生效 | 检查是否带了 `^`（收窄匹配）；非法正则被静默丢弃（warn 在扩展日志）；确认写对了环境的配置文件路径 |
 | 后台任务报 limit reached | 并发达到 `maxConcurrentBackground` 上限——错误文案含最老任务 task_id，用 `bash_kill` 释放或调大配置 |
 | 命令总被转后台但不想要 | 该命令命中了白名单——`disableBuiltinForcePatterns:true` 关内置组，或缩小用户正则 |

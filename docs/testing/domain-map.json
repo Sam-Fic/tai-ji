@@ -26,7 +26,7 @@
     "btw": {
       "summary": "旁路线会话（BtwPanel 与 composer btw 入口）",
       "files": [
-        "packages/renderer/src/__tests__/panel/btw-panel.test.ts",
+        "packages/renderer/src/__tests__/panel/btw-bundle.test.ts",
         "packages/renderer/src/__tests__/panel/composer-btw-button.test.ts"
       ]
     },

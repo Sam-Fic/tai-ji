@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-c
 import { getAgentDir, SessionManager } from '@earendil-works/pi-coding-agent'
 import { StringEnum } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
+import type { Static } from '@earendil-works/pi-schema'
 import { setPiHandle } from '@zhushanwen/pi-extension-logger'
 import type { SessionMetadataProvider } from './discovery/find.js'
 import { withResultSummary } from './summary.js'
@@ -209,7 +210,10 @@ export default function sessionReaderExtension(pi: ExtensionAPI): void {
     promptGuidelines: guidelines,
     async execute(
       _toolCallId: string,
-      params: SessionReadParams,
+      // 1.8.0 起 execute 的 params 由 pi-schema 按 parameters 校验后给出（字段为校验结果，
+      // 不是 TypeBox Static 的收窄类型）。用 schema 派生的 Static 对齐契约，再在函数体内
+      // 经既有 handler 的运行时校验收窄——手写 SessionReadParams 会与 schema 形态漂移。
+      params: Static<typeof SessionReadSchema>,
       signal: AbortSignal | undefined,
       _onUpdate: unknown,
       ctx: ExtensionContext | undefined,
@@ -237,9 +241,9 @@ export default function sessionReaderExtension(pi: ExtensionAPI): void {
       }
       // u11：标题元数据 provider 随信号包注入（provider 抛错由发现层单目录降级，
       // 不会变成工具错误——宿主 listAll 异常不得打断 find 的「能找到 session」底线）。
-      const result = await handleSessionRead(params, signals, signal, metadataProvider)
+      const result = await handleSessionRead(params as SessionReadParams, signals, signal, metadataProvider)
       // 收起态一行摘要：details 追加 summary（现有字段保留），GUI 收起态与 TUI 折叠态共用
-      return withResultSummary(params, result)
+      return withResultSummary(params as SessionReadParams, result)
     },
 
     renderResult(result: unknown, options: { expanded: boolean }, theme: Theme) {

@@ -46,6 +46,12 @@
  *   空批不产 respond 不占号）；sessionId 不复用 + 空批不产号 ⇒ clearSession 清零安全。
  */
 
+// notify-once D2 受理回执（settleDeliveryReceipt 助手参数类型；DeliveryMessage 形状
+// SSOT = 投递内核，组合根只透传 meta.notifyId / meta.parentSid）。type-only import：
+// 本模块仍是零值依赖纯状态机域，扩展协议包禁令不受影响（session-delivery 是投递内核包）。
+import type { DeliveryMessage } from '@zhushanwen/session-delivery'
+
+
 // ─── 词表（runtime 自持，非协议词形）────────────────────────────────────────
 
 /** claim 记录状态（设计 D2 状态机）。orphaned 为吸收态：进入后仅可被删除，不可再转移。 */
@@ -494,5 +500,24 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     count: () => records.size,
     undeliveredCount: (sessionId) => undeliveredBySession.get(sessionId) ?? 0,
     dispose: () => {},
+  }
+}
+
+// ─── D2 受理回执分派（组合根 onSettledMessage 的可测裁决体）────────────────────
+
+/**
+ * notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
+ * delivered → markInjected（受领入账）；rejected → 投递失败路径 disarmDeliveryFailed。
+ * meta 缺 notifyId/parentSid（非通知消息）零动作。
+ */
+export function settleDeliveryReceipt(claimLedger: ClaimLedger, msg: DeliveryMessage, outcome: 'delivered' | 'rejected'): void {
+  const meta = msg.meta
+  const notifyId = typeof meta?.notifyId === 'string' ? meta.notifyId : undefined
+  const parentSid = typeof meta?.parentSid === 'string' ? meta.parentSid : undefined
+  if (notifyId === undefined || parentSid === undefined) return
+  if (outcome === 'delivered') {
+    claimLedger.markInjected(parentSid, notifyId)
+  } else {
+    claimLedger.disarmDeliveryFailed(parentSid, notifyId)
   }
 }

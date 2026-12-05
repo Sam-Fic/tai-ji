@@ -16,7 +16,7 @@ import * as path from "node:path";
 // CI 或按改动范围触发时真跑。三个纯函数 describe（extractResume* / buildResume*）留无门控默认档。
 // 门控 import 走包内副本 integration-gate.local.ts（SSOT = test-guard/integration-gate.ts）。
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "./integration-gate.local.ts";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { AgentCallOpts, EngineRunResult, RunContext } from "../port-types.ts";
 import { ZCODE_APPSERVER_GOLDEN } from "../golden-sample.ts";
@@ -411,9 +411,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   }, 20_000);
 
   it("重试仍失败·连接崩溃族：重建轮再崩溃 → 文案补「已自动重试一次仍失败」句（F-4 已重试 1 次）", async () => {
-    // 两轮崩溃各经历一次 finalize 确认窗（close 迟到形态）：经 env 注入缝缩到
-    // 150ms（判据 = 「重试仍失败 + 补句」，窗口数值非契约）。
-    vi.stubEnv("TAIJI_ZCODE_TEST_HARVEST_GRACE_MS", "150");
+    // 两轮崩溃各自经 finalize 纯事件收口（原 env 注入缝随 HARVEST_GRACE 时间兜底删除）
     const f = makeRetryEngine({ crashAfterSendMs: 120 }); // scenario 固定 crash——重建轮同样崩溃
     const r = await f.engine.run(makeTask({ cwd: f.workspace }), makeRetryCtx());
     expect(r.outcome.error).toMatch(/^engine_run_failed: app-server 会话执行失败/);

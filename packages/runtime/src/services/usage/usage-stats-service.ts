@@ -8,10 +8,13 @@
  *
  * 为什么走「读文件」而非实时事件流聚合：runtime 事件链路只透传
  * input/output/totalTokens，cacheRead/cacheWrite/cost 仅存在于 JSONL 落盘数据，
- * 完整用量维度只能从落盘文件获得（原用量设计提案验证结论，提案文档已删除）。
+ * 完整用量维度只能从落盘文件获得。
  *
  * 缓存策略：per-file 分片 (mtimeMs, size) 双键（D9）——append-only 场景下
  * mtime 不变但 size 变仍能 miss。
+ *
+ * [单源] 五分类判定已抽到 usage-session-extractor 的 classifyEntry：本服务只保留
+ * UsageRow 投影（既有页面口径）与分片缓存编排，账本入账共用同一套判定条件。
  */
 
 import { readdir, stat } from 'node:fs/promises'
@@ -20,6 +23,7 @@ import { createInterface } from 'node:readline'
 import { createReadStream } from 'node:fs'
 import { basename, join } from 'node:path'
 import { getSessionsDir } from '../../infra/pi/pi-paths.js'
+import { classifyEntry, toLocalDate } from './usage-session-extractor.js'
 import type { UsageMetrics, UsageRow, UsageStatsResult } from '@taiji/shared'
 
 // ── 分片类型 ─────────────────────────────────────────────────
@@ -36,14 +40,6 @@ interface FileShard {
    */
   failed: boolean
 }
-
-/**
- * 单行分类结果（scanFile 主循环与分类辅助方法之间的信号契约）：
- * - UsageRow：命中分类且 timestamp 有效，计入 rows
- * - 'skip'：命中分类但 timestamp 无效，计入 skippedLines（行级失败）
- * - null：不命中该分类，继续尝试下一分类
- */
-type ScanRowResult = UsageRow | 'skip' | null
 
 /** 空分片降级（scanFile 读流失败时返回）：mtime/size 键保留，文件未变更期间不重读。 */
 function emptyShard(fileStat: { mtimeMs: number; size: number }): FileShard {
@@ -277,20 +273,21 @@ export class UsageStatsService {
           foundSessionEntry = true
         }
 
-        // 按原顺序尝试五类判定；'skip' 短路（timestamp 无效行不再计入任何桶）
-        const row =
-          this.rowFromAssistant(entry, cwd) ??
-          this.rowFromToolResult(entry, cwd) ??
-          this.rowFromCompactionEntry(entry, cwd) ??
-          this.rowFromRenameSessionEntry(entry, cwd) ??
-          this.rowFromUsageEntry(entry, cwd)
+        // 五类判定来自单源 classifyEntry（与账本入账共用同一套分类条件，
+        // 避免两套判定各自演化导致同会话在两个页面出现不同调用次数）。
+        const hit = classifyEntry(entry)
 
-        if (row === 'skip') {
+        if (hit === 'skip') {
           skippedLines++
           continue
         }
-        if (row) {
-          rows.push(row)
+        if (hit) {
+          const date = toLocalDate(entry.timestamp)
+          if (date === null) {
+            skippedLines++
+            continue
+          }
+          rows.push({ ...extractMetrics(hit.usage), date, provider: hit.provider, model: hit.model, project: this.extractProject(cwd) })
         }
       }
     } catch {
@@ -311,117 +308,6 @@ export class UsageStatsService {
       cwd,
       failed: false,
     }
-  }
-
-  /**
-   * ① assistant 主桶：type==='message' 且 message.role==='assistant' 且带 usage。
-   * 命中但 timestamp 无效 → 'skip'（计 skippedLines）；不命中 → null。
-   */
-  private rowFromAssistant(entry: Record<string, unknown>, cwd: string | null): ScanRowResult {
-    if (entry.type !== 'message') return null
-    const message = entry.message as Record<string, unknown> | undefined
-    if (message?.role !== 'assistant') return null
-    if (!message?.usage) return null
-
-    const date = toLocalDate(entry.timestamp as string)
-    if (date === null) return 'skip'
-
-    const provider = message.provider as string | undefined
-    const model = (message.responseModel ?? message.model) as string | undefined
-    return this.makeRow(date, provider ?? '(unknown)', model ?? '(unknown)', cwd, message.usage as Record<string, unknown>)
-  }
-
-  /**
-   * ② toolResult-with-usage → compaction 虚拟桶。
-   * 命中但 timestamp 无效 → 'skip'（计 skippedLines）；不命中 → null。
-   */
-  private rowFromToolResult(entry: Record<string, unknown>, cwd: string | null): ScanRowResult {
-    if (entry.type !== 'message') return null
-    const message = entry.message as Record<string, unknown> | undefined
-    if (message?.role !== 'toolResult') return null
-    if (!message?.usage) return null
-
-    const date = toLocalDate(entry.timestamp as string)
-    if (date === null) return 'skip'
-
-    return this.makeRow(date, 'compaction', 'compaction', cwd, message.usage as Record<string, unknown>)
-  }
-
-  /**
-   * ③ compaction / branch_summary with entry.usage → compaction 虚拟桶。
-   * model 归属：details.model 权威优先（smart-context 落盘 `${provider}/${id}`），
-   * 非 string/空串诚实回退 generic 'compaction' 行（存量数据/检查降级，不猜测归属）。
-   * 命中但 timestamp 无效 → 'skip'（计 skippedLines）；不命中 → null。
-   */
-  private rowFromCompactionEntry(entry: Record<string, unknown>, cwd: string | null): ScanRowResult {
-    if (entry.type !== 'compaction' && entry.type !== 'branch_summary') return null
-    if (!entry.usage) return null
-
-    const date = toLocalDate(entry.timestamp as string)
-    if (date === null) return 'skip'
-
-    const details = entry.details as Record<string, unknown> | undefined
-    const model =
-      typeof details?.model === 'string' && details.model !== '' ? details.model : 'compaction'
-    return this.makeRow(date, 'compaction', model, cwd, entry.usage as Record<string, unknown>)
-  }
-
-  /**
-   * ④ rename-session custom entry（taiji 自有口径，非 pi 三分类）→ rename-session 虚拟桶。
-   * 落盘形态锚：docs/pi-semantics.json PS-29（appendCustomEntry 字面量含
-   * customType/data/timestamp）。usage 存在性检查：data.usage 为非 null 对象才计 row
-   * （同 ①②③ 范式）；字段缺失由 extractMetrics 按 0 兜底，cost 缺失 → 费用视角 $0
-   * （诚实降级）。model 检查与 ③ 对称：data.model 非 string/空串回退 'rename-session'。
-   * 命中但 timestamp 无效 → 'skip'（计 skippedLines）；不命中 → null。
-   */
-  private rowFromRenameSessionEntry(entry: Record<string, unknown>, cwd: string | null): ScanRowResult {
-    if (entry.type !== 'custom') return null
-    if (entry.customType !== 'rename-session') return null
-    const data = entry.data as Record<string, unknown> | undefined
-    const usage = data?.usage
-    if (typeof usage !== 'object' || usage === null) return null
-
-    const date = toLocalDate(entry.timestamp as string)
-    if (date === null) return 'skip'
-
-    const model = typeof data?.model === 'string' && data.model !== '' ? data.model : 'rename-session'
-    return this.makeRow(date, 'rename-session', model, cwd, usage as Record<string, unknown>)
-  }
-
-  /**
-   * ⑤ pi 1.0.0 usage entry（模型产生的非对话操作用量，如缓存保活 cache_warm）→
-   * 真实 provider/model 行。落盘形态锚：pi dist/core/session-manager.js appendUsage
-   * 字面量（type:'usage' + kind/provider/model/usage/note）。不接入则用量页成本合计
-   * 与 pi 自身统计口径出现缺口（B1）。usage 存在性检查：entry.usage 为非 null 对象才计
-   * row（同 ①②③ 范式）；kind 不参与分类（provider/model 是行字段真值）。
-   * 命中但 timestamp 无效 → 'skip'（计 skippedLines）；不命中 → null。
-   */
-  private rowFromUsageEntry(entry: Record<string, unknown>, cwd: string | null): ScanRowResult {
-    if (entry.type !== 'usage') return null
-    if (typeof entry.usage !== 'object' || entry.usage === null) return null
-
-    const date = toLocalDate(entry.timestamp as string)
-    if (date === null) return 'skip'
-
-    const provider = typeof entry.provider === 'string' && entry.provider !== '' ? entry.provider : '(unknown)'
-    const model = typeof entry.model === 'string' && entry.model !== '' ? entry.model : '(unknown)'
-    return this.makeRow(date, provider, model, cwd, entry.usage as Record<string, unknown>)
-  }
-
-  /**
-   * 构造 UsageRow，从 usage 对象提取指标。
-   * usage 存在性检查：缺失字段按 0。
-   */
-  private makeRow(
-    date: string,
-    provider: string,
-    model: string,
-    cwd: string | null,
-    usage: Record<string, unknown>,
-  ): UsageRow {
-    const metrics = extractMetrics(usage)
-    const project = this.extractProject(cwd)
-    return { ...metrics, date, provider, model, project }
   }
 
   /** 从 cwd 提取 project（basename）。 */
@@ -453,19 +339,4 @@ function extractMetrics(usage: Record<string, unknown>): UsageMetrics {
 /** Node fs 错误的 ENOENT 判定（合法空态 vs 真读取失败分流用）。 */
 function isEnoent(e: unknown): boolean {
   return typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'ENOENT'
-}
-/**
- * UTC timestamp → 本地时区 'YYYY-MM-DD'（D6）；非法/缺失 timestamp 返回 null（行级失败，计入 skippedLines）。
- *
- * 用 Intl.DateTimeFormat 'sv-SE' locale 保证 ISO 格式输出，timeZone 缺省 = 本地时区。
- * 禁止 toISOString().slice(0,10)（UTC 切日会让晚 8 点后的用量算到「明天」）。
- * dateFormatter 为模块级复用实例（逐行 new 实测慢 ~37x @60k 行）。
- */
-const dateFormatter = new Intl.DateTimeFormat('sv-SE')
-function toLocalDate(timestamp: string): string | null {
-  if (!timestamp) return null
-  const d = new Date(timestamp)
-  if (Number.isNaN(d.getTime())) return null
-  // Intl.DateTimeFormat 的 timeZone 缺省值 = 运行环境本地时区（Node.js 下 = 系统时区）
-  return dateFormatter.format(d)
 }

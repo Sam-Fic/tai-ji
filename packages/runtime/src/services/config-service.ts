@@ -42,6 +42,7 @@ import {
   type NetworkProxyTestResult,
   type NetworkProxyValidationResult,
   type AggregationRoute,
+  type ProviderInstancesCorruption,
 } from '@taiji/shared'
 import type { IConfigService } from '../interfaces.js'
 import type { RenamePromptSnapshot } from './rename-session-config.js'
@@ -108,6 +109,19 @@ import {
   type SetProviderInput,
   type QuotaStateCleaner,
 } from './provider-config-helper.js'
+import {
+  createProviderInstance,
+  updateProviderInstance,
+  deleteProviderInstance,
+  resumeInterruptedDeletes,
+  setProviderInstanceEnabled,
+  type InterruptedDeleteResumeReport,
+  type ProviderInstancesServiceDeps,
+  type CreateProviderInstanceInput,
+  type UpdateProviderInstanceInput,
+  type SetProviderInstanceEnabledResult,
+} from './provider-instances-service.js'
+import { instanceIdOccupiedError, instanceStoreDegradedError, runAsGenericProviderWrite } from './provider-instances-store.js'
 import {
   refreshProviderCatalogs as refreshProviderCatalogsImpl,
   type CatalogRefreshResult,
@@ -208,6 +222,22 @@ export class ConfigService implements IConfigService {
      * （生产恒注入；既有测试不关心 codemode 域可不传，同 llmRetrySettings 形态）。
      */
     private codemodeSettings?: ICodemodeSettings,
+    /**
+     * provider-instances.json 唯一读写者（provider-instances 设计）。可选注入：未注入时
+     * 实例四 RPC 抛错（生产恒注入；同 resolver() 访问器先例——少参构造 + 调实例方法 =
+     * 构造错误，报错指向恢复动作）；listProviders / isInstancesStoreCorrupted 未注入时
+     * 降级零实例行 / false（向后兼容，与「未注入 = 零实例」的 listProviders 契约一致）。
+     * runIfIdNotInstance（setProvider 的 models.json 落盘点前的锁内占用裁决）缺省 = 该落盘点
+     * 不设防，与未注入实例 store 同一降级（只服务只读替身；生产注入的 ProviderInstancesStore
+     * 恒有）。凭据写通道的守卫不在此参数上——它在写通道自身（guardCredentialWriter）。
+     * corruptionSync（降级态定位信息）缺省 = 帧里只有 instancesCorrupted 布尔标记、设置页
+     * 回落不带定位的通用文案（同一类只读替身）。
+     */
+    private providerInstancesStore?: ProviderInstancesServiceDeps['store'] & {
+      isCorruptedSync(): boolean
+      corruptionSync?(): ProviderInstancesCorruption | null
+      runIfIdNotInstance?<T>(providerId: string, write: () => Promise<T>): Promise<T>
+    },
   ) {}
 
   /**
@@ -217,6 +247,9 @@ export class ConfigService implements IConfigService {
    * （listBuiltinProviders 取 oauthConfig），组合根在 AuthService 构造后回填——
    * 回填前无 RPC 处理（server.start 在全部装配后），无窗口期风险。
    * 未注入时 catalog apiKey 丢弃（宁丢不写错位，生产恒注入）。
+   * 实例占用守卫在写通道自身：组合根经 guardCredentialWriter 包装一次后交给 AuthService，
+   * 本类各消费点拿到的都是已带守卫的同一对象——落盘前在实例文件写锁内裁决 id 是否已被
+   * 实例占用（占用或实例文件降级即拒绝、零落盘），不在本类逐消费点各包一层。
    */
   private credentialWriter?: CredentialWriter
 
@@ -261,7 +294,7 @@ export class ConfigService implements IConfigService {
 
   listProviders(): ProviderInfo[] {
     // 显式检查 = 恒注入前提（组合根 index.ts 装配序测试锁定；M2fg 删降级后无回退）
-    return listProvidersImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver())
+    return listProvidersImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), this.providerInstancesStore)
   }
 
   /**
@@ -296,11 +329,15 @@ export class ConfigService implements IConfigService {
    * 无同步对象，fail-safe 链内建在 sync 层）。
    */
   async refreshRemoteProviders(): Promise<{ updatedProviders: string[] }> {
+    // 两条同步的 models 写路径经 setProvider 入口（与 UI 保存同一通道）：入口快检 + 在途登记 +
+    // 落盘前的占用裁决——id 已被实例占用即以 instance_id_occupied 中止本次刷新（两个触发点
+    // 都按既有 best-effort 降级 warn 留痕），不往 models.json 写遮蔽实例的同 id 条目。
+    const setProvider = (providerId: string, data: SetProviderInput): ReturnType<ConfigService['setProvider']> =>
+      this.setProvider(providerId, data)
     const result = await syncRemoteProviderModels({
       configStore: this.configStore,
       extrasStore: this.providerExtrasStore,
-      authStorage: this.authStorage,
-      credentialWriter: this.credentialWriter,
+      setProvider,
     })
     // 域 2 拉取（与域 1 同触发点；await 保证启动/进页路径在返回前完成落盘，读侧立即可见）
     await refreshRemoteConfig('quota-fetchers', isQuotaFetchersRemoteConfig)
@@ -320,8 +357,7 @@ export class ConfigService implements IConfigService {
     const extraSync = await syncTaijiExtraProviderModels({
       configStore: this.configStore,
       extrasStore: this.providerExtrasStore,
-      authStorage: this.authStorage,
-      credentialWriter: this.credentialWriter,
+      setProvider,
     })
     return {
       updatedProviders: [...new Set([...result.updatedProviders, ...extraSync.updatedProviders])],
@@ -336,12 +372,43 @@ export class ConfigService implements IConfigService {
     return checkEnvVarsImpl(names)
   }
 
+  /**
+   * 通用 provider 写通道的实例 id 守卫（provider-instances 开关表 R8/R9 的写侧防线）：
+   * id 已被实例占用时拒绝——通用通道按 id 往 auth.json / models.json 写同 id 条目，pi 侧
+   * stored 凭据优先于实例注册参数，实例文件里的原 key 会静默失效而列表仍显示该实例
+   * 已连接。实例字段改走 updateProviderInstance。未注入实例 store = 不设防（与
+   * listProviders「未注入 = 零实例」的降级一致；生产恒注入）。
+   * 实例文件降级（损坏 / 不可读）同样拒绝，且拒绝在一切写入之前：降级读把实例清单读成
+   * 空，证明不了 id 未被占用；等到落盘点的锁内裁决再拒，凭据 / providers.json 已写了一半。
+   * 这是入口快检（省掉一次无谓的装配）；权威判定在落盘前——凭据写通道与 models.json 落盘点
+   * 经 runIfIdNotInstance 在实例文件写锁内再裁一次（快检通过后实例创建仍可插入）。
+   */
+  private assertNotInstanceId(providerId: string): void {
+    const instancesStore = this.providerInstancesStore
+    if (!instancesStore) return
+    if (instancesStore.isCorruptedSync()) {
+      throw instanceStoreDegradedError(instancesStore.corruptionSync?.() ?? null)
+    }
+    if (!instancesStore.getSync(providerId)) return
+    throw instanceIdOccupiedError(providerId)
+  }
+
+  /**
+   * 通用 provider 保存（UI 保存 / 远程清单同步 / 附加段模型同步的共同入口）。实例占用的
+   * 三道防线（开关表 R8「占用是双向的」）：入口快检（assertNotInstanceId）→ 在途登记
+   *（runAsGenericProviderWrite：保存进行中，创建实例把目标 id 视为已占用、顺延到下一序号）
+   * → 落盘前的锁内裁决（凭据写通道自带；models.json 落盘点 = 第 7 参，创建先落则本次保存
+   * 以 instance_id_occupied 拒绝）。未注入实例 store = 三道都不设防（与入口快检的降级一致）。
+   */
   async setProvider(providerId: string, data: SetProviderInput): Promise<{ newDefault?: { provider: ProviderId; modelId: string }; quotaAutoEnabled?: boolean }> {
-    return setProviderImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.credentialWriter, providerId, data)
+    this.assertNotInstanceId(providerId)
+    const runIfIdNotInstance = this.providerInstancesStore?.runIfIdNotInstance?.bind(this.providerInstancesStore)
+    return runAsGenericProviderWrite(providerId, () =>
+      setProviderImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.credentialWriter, providerId, data, runIfIdNotInstance))
   }
 
   toggleProviderEnabled(providerId: string, enabled: boolean): { newDefault?: { provider: ProviderId; modelId: string } } {
-    return toggleProviderEnabledImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), providerId, enabled)
+    return toggleProviderEnabledImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), providerId, enabled, this.providerInstancesStore)
   }
 
   async deleteProvider(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }> {
@@ -350,6 +417,67 @@ export class ConfigService implements IConfigService {
 
   async removeProviderByKind(providerId: string, kind: 'catalog' | 'custom'): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }> {
     return removeProviderByKindImpl(this.configStore, this.authStorage, this.providerExtrasStore, this.resolver(), providerId, kind, this.quotaStateCleaner)
+  }
+
+  // ── Provider 实例（provider-instances 设计，委托 provider-instances-service）────
+
+  /** 实例 store 显式检查访问器（同 resolver() 先例：生产恒注入前提，消费点统一断言）。 */
+  private instancesStore(): ProviderInstancesServiceDeps['store'] & { isCorruptedSync(): boolean } {
+    if (!this.providerInstancesStore) {
+      throw new Error(
+        '[config-service] providerInstancesStore 未注入：实例 CRUD 需要实例存储唯一读写者（provider-instances 设计）。恢复：在组合根构造 ConfigService 时注入 ProviderInstancesStore；若调用点与实例无关，改用不触实例方法的实例',
+      )
+    }
+    return this.providerInstancesStore
+  }
+
+  /** 实例编排依赖装配（生产组合根单例同源注入；测试构造点按需替换）。 */
+  private instancesDeps(): ProviderInstancesServiceDeps {
+    return {
+      store: this.instancesStore(),
+      configStore: this.configStore,
+      authStorage: this.authStorage,
+      extrasStore: this.providerExtrasStore,
+      credentialResolver: this.resolver(),
+      quotaStateCleaner: this.quotaStateCleaner,
+    }
+  }
+
+  async createProviderInstance(input: CreateProviderInstanceInput): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }> {
+    return createProviderInstance(this.instancesDeps(), input)
+  }
+
+  async updateProviderInstance(providerId: string, patch: UpdateProviderInstanceInput): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }> {
+    return updateProviderInstance(this.instancesDeps(), providerId, patch)
+  }
+
+  async deleteProviderInstance(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }> {
+    return deleteProviderInstance(this.instancesDeps(), providerId)
+  }
+
+  async setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<SetProviderInstanceEnabledResult> {
+    return setProviderInstanceEnabled(this.instancesDeps(), providerId, enabled)
+  }
+
+  isInstancesStoreCorrupted(): boolean {
+    return this.providerInstancesStore?.isCorruptedSync() ?? false
+  }
+
+  /**
+   * 实例文件降级态的定位信息（config.providers 帧 instancesCorruption；设置页损坏提示据此
+   * 给出文件路径、原因与恢复指引）。正常态 / 未注入实例 store = null。
+   */
+  instancesStoreCorruption(): ProviderInstancesCorruption | null {
+    return this.providerInstancesStore?.corruptionSync?.() ?? null
+  }
+
+  /**
+   * 启动期续删上次中断的实例删除（provider-instances 设计「删除中断」）：组合根在 listen 后的
+   * 启动后台序列里调用（与其它启动期回收同一家族时点；ADR-0190 不轮询）。单条失败不上抛，
+   * 留在回执的 pending 里（登记保留在恢复记录，下次启动再试）。
+   */
+  resumeInterruptedInstanceDeletes(): Promise<InterruptedDeleteResumeReport> {
+    return resumeInterruptedDeletes(this.instancesDeps())
   }
 
   getProvider(providerId: string): { apiKey?: string; name?: string; type?: string; baseUrl?: string; models?: unknown[]; enabled?: boolean } | undefined {
@@ -713,16 +841,26 @@ export class ConfigService implements IConfigService {
   // preview 返回脱敏数据（只 apiKeyExtracted 布尔），完整配置暂存 preview-cache（5min TTL）。
   // 实现委托 services/migration/provider-importer（与 detectSources 同模式：纯函数 + 直接读 pi-provider-store，
   // 对齐 quota-service 的 provider 级直访先例，不经 IConfigStore port）。
+  // 冲突跳过集并入实例 id（api.md 导入链挂点）：首实例的 id 就是 base id，导入不判重会把
+  // 凭据直接写进 auth.json 遮蔽实例 key。未注入实例 store = 空集（与 listProviders 降级一致）。
+
+  /** 实例清单里的全部 id（导入冲突跳过集的实例源）。 */
+  private instanceIds(): string[] {
+    return this.providerInstancesStore?.listSync().map(instance => instance.id) ?? []
+  }
 
   previewImportProviders(source: ProviderSource): { importId: string; preview: ProviderImportPreview } | { error: { code: string; message: string } } {
-    return previewImportImpl(source, process.env.HOME || homedir())
+    return previewImportImpl(source, process.env.HOME || homedir(), this.instanceIds())
   }
 
   async applyImportProviders(importId: string, selectedIds: string[]): Promise<{ result: ProviderImportResult } | { error: { code: string; message: string } }> {
     // 第 4 参：providers.json 写通道——导入即默认同意的 coding-plan 额度显示自动开启
     // （api-key 类 preset + 明文 key 才写 quota.enabled；条件与写入语义见
     // services/quota-auto-enable.ts，与 setProvider 新增分支共用）。未注入（部分测试）时 importer 跳过写入。
-    return applyImportImpl(importId, selectedIds, this.credentialWriter, this.providerExtrasStore)
+    // 第 5 参：已占用的实例 id（冲突跳过集的实例源）。
+    // 凭据写通道自带实例占用守卫：冲突集取值之后实例才落盘的竞态由落盘前的锁内裁决兜住，
+    // importer 把 instance_id_occupied 归入 skipped/duplicate（与冲突集同一呈现）。
+    return applyImportImpl(importId, selectedIds, this.credentialWriter, this.providerExtrasStore, this.instanceIds())
   }
 
   // ── System prompt config（FR-6/FR-7，ADR-0044，委托 system-prompt-config-helper）──

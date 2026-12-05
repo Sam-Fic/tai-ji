@@ -14,6 +14,7 @@ import {
 	writeRegistryEntry,
 } from "../background/registry.ts";
 import type { BackgroundTask } from "../background/types.ts";
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
 
 let tmpRoot = "";
 
@@ -121,33 +122,39 @@ describe("corruption defense", () => {
 	});
 });
 
-describe("terminal LRU (cap 50, symmetric with task store)", () => {
-	it("keeps newest 50 terminal entries, evicts oldest overflow", () => {
-		const path = freshRegistryPath();
-		const TOTAL = MAX_TERMINAL_REGISTRY_ENTRIES + 5;
-		for (let i = 0; i < TOTAL; i++) {
-			writeRegistryEntry(
-				path,
-				taskToRegistryEntry(
-					makeEntry({
-						taskId: `bt-${1000 + i}-aaaa`,
-						startedAt: 1000 + i,
-						state: "exited",
-						endedAt: 2000 + i,
-					}),
-				),
-			);
-		}
-		const map = readRegistry(path);
-		expect(map.size).toBe(MAX_TERMINAL_REGISTRY_ENTRIES);
-		expect(map.has("bt-1000-aaaa")).toBe(false);
-		expect(map.has("bt-1001-aaaa")).toBe(false);
-		expect(map.has("bt-1002-aaaa")).toBe(false);
-		expect(map.has("bt-1003-aaaa")).toBe(false);
-		expect(map.has("bt-1004-aaaa")).toBe(false);
-		expect(map.has(`bt-${1000 + TOTAL - 1}-aaaa`)).toBe(true);
-	});
-});
+// LRU 逐出需真实文件锁 RMW 链（55 次锁内读改写全真，mock 会绕过被测语义）——单用例
+// 3.15s 超 2s 慢用例判据且成本随宿主负载波动，挂 TAIJI_TEST_INTEGRATION 门控移出
+// 默认组（E2E-INTEG-80 登记；恢复动作 = docs/TEST-STRATEGY.md「新写测试判据」）。
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+	`terminal LRU (cap 50, symmetric with task store)${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
+	() => {
+		it("keeps newest 50 terminal entries, evicts oldest overflow", () => {
+			const path = freshRegistryPath();
+			const TOTAL = MAX_TERMINAL_REGISTRY_ENTRIES + 5;
+			for (let i = 0; i < TOTAL; i++) {
+				writeRegistryEntry(
+					path,
+					taskToRegistryEntry(
+						makeEntry({
+							taskId: `bt-${1000 + i}-aaaa`,
+							startedAt: 1000 + i,
+							state: "exited",
+							endedAt: 2000 + i,
+						}),
+					),
+				);
+			}
+			const map = readRegistry(path);
+			expect(map.size).toBe(MAX_TERMINAL_REGISTRY_ENTRIES);
+			expect(map.has("bt-1000-aaaa")).toBe(false);
+			expect(map.has("bt-1001-aaaa")).toBe(false);
+			expect(map.has("bt-1002-aaaa")).toBe(false);
+			expect(map.has("bt-1003-aaaa")).toBe(false);
+			expect(map.has("bt-1004-aaaa")).toBe(false);
+			expect(map.has(`bt-${1000 + TOTAL - 1}-aaaa`)).toBe(true);
+		});
+	},
+);
 
 describe("读失败防御（失败语义折叠修复：读失败禁止空表重建）", () => {
 	it("registry 读失败 → writeRegistryEntry 拒绝写回 {success:false}，文件保持原内容不重建", () => {

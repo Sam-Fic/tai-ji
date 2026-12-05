@@ -26,6 +26,7 @@ import type { GitStatusResult } from './git'
 import type { PluginInfo } from './plugin'
 import type { RecentWorkspaceRecord } from './workspace'
 import type { LlmRetryConfig } from './llm-retry'
+import type { RuntimeHostInfo, RemoteLinkStatus } from './remote-link'
 // 重试规则域（subagent-observability §3.3.12）：形状 SSOT 在 ./retry-rules，本文件仅登记
 // type→payload 映射
 import type { RetryableErrorRule } from './retry-rules'
@@ -236,6 +237,11 @@ export type ClientMessageType =
   // 归 session 域而非 delivery 域——语义是 session 树操作不是投递操作；在途态由 UI 路由
   // 既有 delivery.cancel（D6 统一入口，RPC 层不合并），错开两域职责。
   | 'session.revokeMessage'
+  // session.editAndResend（edit-resend 设计）：已送达 / 无内核条目目标的「树内回退 + 重发」
+  // 单 RPC（runtime EditResendOrchestrator 编排：定位 → __taiji_nav__ 回退 → 复核 → 经
+  // 投递内核投递编辑后文本）。归 session 域同 revokeMessage 先例；与 delivery.edit（在途
+  // 队列条目原位编辑）是两个功能（Q3 裁决维持本命名，区别在 docs/edit-resend/api.md）。
+  | 'session.editAndResend'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写迁 WS（session 数据单一出口归 runtime）。
   // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移；
   // session.writeSegments 追加/覆盖 segments.json sidecar。原 main IPC handler，现 runtime session-service。
@@ -349,7 +355,7 @@ export type ClientMessageType =
   | 'config.getNetworkProxy' | 'config.setNetworkProxy' | 'config.testNetworkProxy'
   | 'config.getNetworkProxyStats' | 'config.resetNetworkProxyStats'
   | 'quota.fetch' | 'quota.getCached' | 'quota.configure' | 'quota.refresh'
-  | 'usage.getStats'
+  | 'usage.getStats' | 'usage.getAnalysis' | 'usage.clearLedger'
   | 'config.setWorktreeRootDir' | 'config.getWorktreeRootDir'
   | 'config.setSetupScript' | 'config.getSetupScript'
   | 'config.setBareSetupScript' | 'config.getBareSetupScript'
@@ -401,6 +407,15 @@ export type ClientMessageType =
   | 'config.toggleProviderEnabled'
   // wave4：按体系移除 provider（catalog 清凭据/custom 删条目，reply config.providerUpdated）。
   | 'config.removeProviderByKind'
+  // provider-instances 设计：实例 CRUD 专用 RPC 四条（api.md 读写面定稿）——不复用
+  // config.setProvider / removeProviderByKind（实例写路径零 pi 文件，与 catalog/custom
+  // 写策略正交，塞进既有 handler 会让实例混入 catalog 写策略链）。四条 reply 均
+  // config.providerUpdated；create 无 id 入参（id 由 runtime 三源占用判定自动生成），
+  // reply payload 的 providerId = 实际生成的 id，UI 展示实际结果。
+  | 'config.providerInstances.create'
+  | 'config.providerInstances.update'
+  | 'config.providerInstances.delete'
+  | 'config.providerInstances.setEnabled'
   // scoped model：配置模型白名单 + 有序列表（reply config.scopedModels）。
   | 'config.setScopedModels'
   // aggregation.*（provider-aggregation F2 契约前移，实装归 U9）：模型路由页三 RPC——
@@ -452,6 +467,13 @@ export type ClientMessageType =
   // 形状 SSOT 在 ./readiness（ReadinessSnapshot），消息映射登记见 ServerMessageMap /
   // ReplyPayloadMap 对应条目。实装随 M2（U6 其余实装）；M0 契约期先行定形。
   | 'runtime.readiness'
+  // runtime.restart（desktop-remote-connect M1，远程受控重启 RPC）：客户端 main 发起，
+  // server 端 connection-manager 在路由分发之前拦截处理（与 auth 同位——进程退出码语义
+  // 是传输层职责，非业务 handler）：回 ack 帧后以 REMOTE_RESTART_EXIT_CODE 受控退出，
+  // server 侧 supervisor 按退出码分类「请求重启」立即重新拉起。无参帧；reply 见
+  // ServerMessageType 'runtime.restart.ack'。帧字面量常量 SSOT = ./remote-link
+  // REMOTE_RESTART_FRAME_TYPE / REMOTE_RESTART_ACK_FRAME_TYPE。
+  | 'runtime.restart'
 
 // ── ClientMessageType 运行时清单（类型 ↔ 清单双向锁死）──────────────────────
 // 对账消费方：runtime 路由对账测试（全部 handler 认领面 vs 本清单，漏登记差集即红灯）。
@@ -477,7 +499,9 @@ export const CLIENT_MESSAGE_TYPES = [
   'config.getRetryRules', 'config.getSetupScript', 'config.getSmartContextConfig', 'config.getSystemPrompt',
   'config.getTerminalConfig', 'config.getTimeout', 'config.getWorktreeRootDir', 'config.hasOAuth',
   'config.listBuiltinProviders', 'config.listQuotaPresets', 'config.oauthCancel', 'config.oauthLogin',
-  'config.oauthLogout', 'config.previewImportProviders', 'config.refreshProviderCatalogs',
+  'config.oauthLogout', 'config.previewImportProviders', 'config.providerInstances.create',
+  'config.providerInstances.delete', 'config.providerInstances.setEnabled', 'config.providerInstances.update',
+  'config.refreshProviderCatalogs',
   'config.removeProviderByKind', 'config.resetNetworkProxyStats', 'config.revealProviderApiKey',
   'config.scanAgents', 'config.scanSessionSkills', 'config.scanSkills', 'config.sessions', 'config.setAgent',
   'config.setAgentDirs', 'config.setAutoRenameEnabled', 'config.setBareSetupScript', 'config.setCodemodeEnabled',
@@ -523,10 +547,10 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── quota 域 ──
   'quota.configure', 'quota.fetch', 'quota.getCached', 'quota.refresh',
   // ── runtime 域 ──
-  'runtime.readiness',
+  'runtime.readiness', 'runtime.restart',
   // ── session 域 ──
   'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.compactBackground', 'session.create',
-  'session.delete', 'session.deleteByCwd', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
+  'session.delete', 'session.deleteByCwd', 'session.editAndResend', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
   'session.fork', 'session.getAgentCallFilePath', 'session.getAgentCallHistory', 'session.getCommands',
   'session.getContext', 'session.getGenStats', 'session.getMessageCount', 'session.getPlanState',
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
@@ -546,7 +570,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── tts 域 ──
   'tts.configure', 'tts.getCapabilities', 'tts.getConfig', 'tts.speak',
   // ── usage 域 ──
-  'usage.getStats',
+  'usage.getStats', 'usage.getAnalysis', 'usage.clearLedger',
   // ── workspace 域 ──
   'workspace.defaultSessionDir', 'workspace.detect', 'workspace.listRecent', 'workspace.record',
   'workspace.setPinned',
@@ -588,6 +612,16 @@ export interface RuntimeTargetSnapshot {
   port: number
   /** runtime WS auth token。 */
   token: string
+  // ── 远程互连扩展（desktop-remote-connect 设计，M1；形状 SSOT = ./remote-link）──
+  // 三字段全部可选：本机目标（现状路径）恒缺省，存量 supervisor 产出与消费方零改动
+  // 向后兼容；远程代理目标由 main RuntimeLink 在快照上补齐，renderer 据此判读差异面。
+
+  /** 连接模式：local = 本机 spawn（现状，缺省等同）；remote-proxy = main 经远程 WS 透转。 */
+  mode?: 'local' | 'remote-proxy'
+  /** 远程主机信息（remote-proxy 态由 auth ack 握手学得；local 恒缺省）。 */
+  hostInfo?: RuntimeHostInfo
+  /** 远程连接状态（remote-proxy 态随 RuntimeLink 相位更新；local 恒缺省）。 */
+  linkStatus?: RemoteLinkStatus
 }
 
 /**
@@ -1126,6 +1160,19 @@ export interface ClientMessageMap {
   // （chat store appendUser 无前缀校验）——撤回分派对 uuid 形态目标走裸标记通道 b 收编
   // （见 revoke-orchestrator locateTarget）。
   'session.revokeMessage': { sessionId: string; targetId: string }
+  // session.editAndResend（edit-resend 设计）：targetId = 被编辑 user 消息 id 原样（live 态
+  // `u-<uuid>` clientUuid / 基线与重开态 pi entryId，形态分派定位 = 撤回同款 locateTarget）。
+  // content = 编辑后文本（segmentsToPrompt 产物 + 富消息的 msg-id-mapper 标记，与 delivery.submit
+  // 同一文本构造）；clientUuid = 新消息 id（内核条目 id 与出站标记身份源，与 delivery.submit 同义）。
+  // segments 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理：全仓零生产者，
+  // 唯一调用方恒传 undefined——删除而非保留死参数）。
+  'session.editAndResend': {
+    sessionId: string
+    targetId: string
+    content: string
+    clientUuid: string
+    segments?: Segment[]
+  }
   // session.history 参数（D4 中期分页协议，u6-paging-protocol）：
   // - 不带 cursor：最近窗口（u4b 双预算现状）——「打开/切入 session」与 hydrate 通路。
   // - 带 cursor：游标翻页——cursor = turn 边界锚点 entryId（renderer 当前窗口最早消息的
@@ -1328,6 +1375,22 @@ export interface ClientMessageMap {
   'config.toggleProviderEnabled': { providerId: ProviderId; enabled: boolean }
   // wave4：按体系移除 provider。kind 来自 ProviderInfo.kind（wave2 聚合层标注），catalog 清凭据/custom 删条目。
   'config.removeProviderByKind': { providerId: ProviderId; kind: 'catalog' | 'custom' }
+  // provider-instances 设计（api.md 读写面）：实例 CRUD 专用 RPC。create/update 凭据形态
+  // 只收明文与 $ENV 模板（`!` 前缀 runtime 拒绝，R12）；instanceOf 必须是编译期快照内置 id。
+  // 载荷字段只有 name / apiKey（create 另带 instanceOf）：端点 baseUrl 与请求头属 provider
+  // 定义层，不在实例面——携带即被 runtime 以 instance_field_invalid 拒绝，故类型不声明。
+  'config.providerInstances.create': {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+  }
+  'config.providerInstances.update': {
+    providerId: ProviderId
+    name?: string
+    apiKey?: string
+  }
+  'config.providerInstances.delete': { providerId: ProviderId }
+  'config.providerInstances.setEnabled': { providerId: ProviderId; enabled: boolean }
   'config.setToolPermissions': { permissions: Record<string, string> }
   // 模型发现 / 测试连接共享入口（design catalog-provider-field-authority §3.5 D4）。
   // discover 模式：拉 GET /v1/models（baseUrl 必填），只对 custom provider 有意义；
@@ -1546,6 +1609,10 @@ export interface ClientMessageMap {
   'quota.refresh': { providerId: string }
   /** usage.getStats：拉取用量统计数据（无参数）。 */
   'usage.getStats': Record<string, never>
+  /** usage.getAnalysis：拉取深度分析统计（入账 + 聚合，带筛选参数）。 */
+  'usage.getAnalysis': import('./usage-ledger').UsageAnalysisFilter
+  /** usage.clearLedger：清除用量账本（已删会话的统计永久消失，存活会话重新累计）。 */
+  'usage.clearLedger': Record<string, never>
   /** config.setWorktreeRootDir：设置 worktree 专用目录配置（前端写入）。 */
   'config.setWorktreeRootDir': { dir: string }
   /** config.getWorktreeRootDir：读取 worktree 专用目录配置（前端读取）。 */
@@ -1722,6 +1789,9 @@ export interface ClientMessageMap {
   // startup-readiness-and-current-state 设计 §7.1，u-m0 M0 契约期）。reply 同名，
   // 载荷形状 SSOT 在 ./readiness（ReadinessSnapshot）。
   'runtime.readiness': Record<string, never>
+  // runtime.restart：无参（desktop-remote-connect M1 远程受控重启 RPC，登记位置见
+  // ClientMessageType 条目注释）。reply 'runtime.restart.ack'（ack 型，ReplyPayloadMap 登记）。
+  'runtime.restart': Record<string, never>
 }
 
 // ClientMessage 由 ClientMessageMap 直接派生：每个 type 字面量映射到
@@ -1818,6 +1888,9 @@ export type ServerMessageType =
   // session.revokeMessage（消息撤回设计 D2/D8）：revokeMessage RPC 的 reply type（与 request
   // 同名——delivery.* / session.subscribe 同款 payload 消费型同名模式）。
   | 'session.revokeMessage'
+  // session.editAndResend（edit-resend 设计）：editAndResend RPC 的 reply type（与 request
+  // 同名，payload 消费型同名模式同 revokeMessage 先例）。
+  | 'session.editAndResend'
   | 'project.loaded'
   // project 写命令四件套的 reply type（connection-datasync-ssot §6.6，与 request 同名——
   // preset.create / session.revokeMessage 同款 payload 消费型同名模式）：payload =
@@ -1906,6 +1979,11 @@ export type ServerMessageType =
   | 'session.subscribe'
   // auth.result：auth 握手的结果回复（S1-W1，ConnectionManager 传输层生产，见 ClientMessageMap 'auth'）。
   | 'auth.result'
+  // runtime.restart.ack：runtime.restart RPC 的受理回执（desktop-remote-connect M1，
+  // connection-manager 传输层生产）。ack 只表示「server 已受理重启请求」，不表示重启
+  // 完成——重启完成经重连后的 auth 握手 + hostInfo.runtimeId 变化感知（remote-link.ts
+  // REMOTE_RESTART_ACK_FRAME_TYPE 注释同源）。
+  | 'runtime.restart.ack'
   | 'pong' | 'error'
   // extension.dialog：对话框族帧（pi1-disposition-chat-flow D6——按 kind 分发的 WS 消息族之一；
   // 取代原 extension.ui_request，pi 词汇止点于 event-adapter，帧判别字段 dialogKind 为 taiji 自有词表）
@@ -2015,6 +2093,8 @@ export type ServerMessageType =
   | 'config.networkProxy' | 'config.networkProxyStats' | 'config.networkProxyTest'
   | 'quota.fetch:result' | 'quota.getCached:result' | 'quota.configure:result' | 'quota.refresh:result'
   | 'usage.getStats:result'
+  | 'usage.getAnalysis:result'
+  | 'usage.clearLedger:result'
   | 'worktree.branches'
   | 'worktree.list:result'
   | 'config.worktreeRootDir'
@@ -2434,6 +2514,17 @@ export interface SessionSetProjectMutationReply {
 export const TAIJI_NAV_COMMAND = '__taiji_nav__'
 
 /**
+ * `__taiji_nav__` 可选 label 参数的「编辑重发」取值（edit-resend 设计表 3 N1）：runtime
+ * 编辑重发编排经 `/${TAIJI_NAV_COMMAND} <entryId> ${TAIJI_NAV_LABEL_EDITED}` 触发 pi
+ * navigateTree，LabelEntry 以本值落盘——文件审计能区分「用户撤回」（taiji:revoked）与
+ * 「用户编辑后重发」（本值）。闭集另一成员 'taiji:revoked' = 撤回调用点缺省值（单参形态
+ * 字节不变），由 host-internals handler 同构字面量维护（host 包不能 import @taiji/shared，
+ * 双侧同步纪律同 TAIJI_NAV_COMMAND）；闭集校验与生产消费方登记（GROUPS）随 edit-label
+ * 枝交付（Q1）。
+ */
+export const TAIJI_NAV_LABEL_EDITED = 'taiji:edited'
+
+/**
  * session.revokeMessage 的错误码闭集（消息撤回设计 §3.3 D8 错误规格表——字面量与
  * 触发条件逐字对齐；改码须先改设计表再同步此处，renderer 呈现按码分流）。
  */
@@ -2465,6 +2556,29 @@ export type RevokeMessageErrorCode =
 export type SessionRevokeMessageReply =
   | { sessionId: string; revoked: true; content: string }
   | { sessionId: string; revoked: false; error: RevokeMessageErrorCode }
+
+/**
+ * session.editAndResend 的 reply（edit-resend 设计 / docs/edit-resend/api.md）。
+ *
+ * 成功形态：edited:true + submit——树已回退并复核通过，编辑后文本已被投递内核受理；
+ * submit 与 delivery.submit 的 reply 同构（DeliverySubmitReply：clientUuid / state / lane /
+ * 可选 isCommand），内核出站在 hold 释放边沿发生（revoking hold 挂起），reply 不等送达。
+ * 错误形态：edited:false + error 失败码闭集（P-04-01 wave-1 修复新增第七码 'content-blocked'
+ * ——编辑稿载荷形态守卫：trim 后以 `/` 开头的命令形态文本（images 形态攻击面已随 P-07-5
+ * wave-1 链路删除，守卫只判命令形态）；发生在进 revoking hold 之前，零树操作零投递。
+ * 其余六码复用 RevokeMessageErrorCode——busy / no-mapping / extension-missing / nav-failed /
+ * pi-reclaimed / workflow-running：busy / no-mapping / workflow-running 发生在受理之前
+ * （零受理零树操作）；c2 重排后 extension-missing / pi-reclaimed / nav-failed 发生在受理
+ * 之后——已受理条目由编排 finally 撤销（撤销未兑现时升级 nav-failed 不确定族，R1-02）。
+ * reason（P-05-04 wave-1 修复新增，可选）= runtime
+ * 侧失败原因短句（编排失败点自述），前端失败 toast 的原因段数据源；缺席时前端按码回退
+ * 默认短句。领域回执不走统一 error envelope（撤回同款判据）；
+ * BeforeSend hook 否决与内核未接线走 error envelope（message_blocked / delivery_unsupported，
+ * 与 delivery.submit 同码），由 core 消费侧按 envelope 码分流。
+ */
+export type SessionEditAndResendReply =
+  | { sessionId: string; edited: true; submit: DeliverySubmitReply }
+  | { sessionId: string; edited: false; error: RevokeMessageErrorCode | 'content-blocked'; reason?: string }
 
 /**
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
@@ -2685,11 +2799,43 @@ export interface PlanStateView {
   resumeHint?: 'resubmit'
 }
 
+/**
+ * provider-instances.json 降级态的定位信息（config.providers 帧的 instancesCorruption）。
+ * 数据源 = runtime ProviderInstancesStore 的同步查询，与同一时刻的降级告警同一次判定。
+ * 原因只含定位信息（条目下标 + 字段名 + 判定，或 OS 错误码），不含条目值——文件含明文
+ * api key，这段文本会进设置页 DOM。
+ */
+export interface ProviderInstancesCorruption {
+  /** 实例文件完整路径（设置页展示并可复制）。 */
+  path: string
+  /** corrupt = 读到了内容但不是合法实例文件；unreadable = 路读不了（非常规文件 / 读报错）。 */
+  kind: 'corrupt' | 'unreadable'
+  /** 原因陈述。 */
+  reason: string
+  /** 恢复指引（用户可执行的动作）。 */
+  recovery: string
+}
+
 export interface ServerMessageMapBase {
   // ── sendInitialState 推送 / domain 订阅（精确）──
   // corrupted = models.json 损坏降级态（原位文件已隔离为 .corrupt-* 副本，providers 为
-  // 空骨架）——UI 据此提示「配置已隔离可找回」而非「无任何 provider」（M4/RT-3#4）
-  'config.providers': { providers: ProviderInfo[]; scopedModels?: string[]; corrupted?: boolean }
+  // 空骨架）——UI 据此提示「配置已隔离可找回」而非「无任何 provider」（M4/RT-3#4）。
+  // instancesCorrupted = provider-instances.json 降级态（provider-instances 设计 R6）：
+  // 内容损坏（非法 JSON / schema 不符）或不可读（路径上是非常规文件、权限不足等读错误）。
+  // 两者语义分界（合幷会迫使一处语义说谎，故独立字段不共用）：corrupted = models.json
+  // 已隔离为 .corrupt-* 副本、提示可找回；instancesCorrupted = 实例文件含明文凭据，
+  // 原位保留（不清空不 rename 不隔离）、提示原位修复；不可读时内置 provider 行照常下发，
+  // 只是实例行缺席（docs/provider-instances/api.md）。
+  // instancesCorruption = 降级态的定位信息（文件路径 + 原因 + 恢复指引），只在
+  // instancesCorrupted 置位时出现——设置页提示据此告诉用户改哪个文件、哪里不对、怎么恢复；
+  // 缺席 = 正常态（旧 runtime 不下发时设置页回落不带定位的通用文案）。
+  'config.providers': {
+    providers: ProviderInfo[]
+    scopedModels?: string[]
+    corrupted?: boolean
+    instancesCorrupted?: boolean
+    instancesCorruption?: ProviderInstancesCorruption
+  }
   // refreshed = 远程目录协商完成的 provider（304/404 也算完成）；failed 携带原因。
   // corrupt（RT-7#8）= 读到的损坏缓存源（'own' 自刷缓存 / 'pi' pi models-store，损坏
   // fail-safe 回退空 entries 后单独回传，不折叠进「从未见过」）；persistFailed = 本次
@@ -2817,7 +2963,16 @@ export interface ServerMessageMapBase {
   // （supervisor spawn 时经 env 注入，auth 应答是 runtime → 客户端方向唯一回传点），
   // 供连接控制器与目标快照核对「连的是谁」；env 未注入（裸跑形态）时为 null——
   // 运行时侧容忍缺失，fail-closed 只对 token。旧客户端只读 ok 不受影响（P-1）。
-  'auth.result': { ok: boolean; reason?: string; runtimeId?: string | null }
+  // hostInfo（desktop-remote-connect M1，形状 SSOT = ./remote-link RuntimeHostInfo）：
+  // ok=true 时回传 server 主机信息（连接确认页/已连接 chip 数据源 + 版本协商 server 侧
+  // 回答，protocolVersion 供客户端与 REMOTE_PROTOCOL_VERSION 比对）。可选——runtimeId
+  // 是 RuntimeHostInfo 必填字段，裸跑形态（env 未注入）无实例标识即不回传完整 hostInfo；
+  // 存量客户端只读 ok/runtimeId 不受影响（P-1）。
+  'auth.result': { ok: boolean; reason?: string; runtimeId?: string | null; hostInfo?: RuntimeHostInfo }
+  // runtime.restart.ack：runtime.restart RPC 受理回执（desktop-remote-connect M1，
+  // connection-manager 传输层生产）。空载荷——ack 只表示受理，不表示重启完成（完成
+  // 感知 = 重连后 auth 握手的 hostInfo.runtimeId 变化）。
+  'runtime.restart.ack': Record<string, never>
   'error': { code: string; message: string; sessionId?: string; details?: Record<string, unknown> }
   // 流式异步推送失败（server-push 通道，区别于请求级 error envelope；见错误契约文档）
   'message.error': { sessionId: string; message: string }
@@ -2950,6 +3105,11 @@ export interface ServerMessageMapBase {
   // payload 消费型）。形状见 SessionRevokeMessageReply——成功 = revoked:true + 消息原文
   //（草稿回填，D7）；错误 = revoked:false + error 六码闭集（D8 错误规格表 SSOT）。
   'session.revokeMessage': SessionRevokeMessageReply
+  // session.editAndResend（edit-resend 设计）：editAndResend RPC 的 reply（与 request 同名，
+  // payload 消费型）。形状见 SessionEditAndResendReply——成功 = edited:true + submit（与
+  // delivery.submit reply 同构的受理回执，内核出站在 hold 释放边沿发生）；错误 =
+  // edited:false + error 六码闭集（复用 RevokeMessageErrorCode，全部发生在投递之前）。
+  'session.editAndResend': SessionEditAndResendReply
   // ── delivery 域四 RPC reply（投递所有权内核 D5，u-contracts；与 ClientMessageMap request 同名配对）──
   'delivery.submit': DeliverySubmitReply
   'delivery.cancel': DeliveryCancelReply
@@ -3355,6 +3515,8 @@ export interface ServerMessageMapBase {
   'quota.configure:result': { ok: boolean; error?: string }
   'quota.refresh:result': QuotaFetchResultPayload
   'usage.getStats:result': UsageStatsResult
+  'usage.getAnalysis:result': import('./usage-ledger').UsageAnalysisResult
+  'usage.clearLedger:result': { clearedAt: number }
   /** worktree.branches：worktree.listBranches 的 reply（本地/远程分支列表 + 默认分支名 + 推导默认 base ref）。 */
   'worktree.branches': { local: string[]; remote: string[]; defaultBranch: string; defaultBaseRef?: string }
   /** worktree.list:result：worktree.list 的 reply（worktree 条目列表）。 */
@@ -3594,8 +3756,8 @@ export interface ServerMessageMapBase {
   'config.hasOAuthReply': { hasOAuth: boolean }
   /** config.oauthLogout reply（成功/失败布尔 + 错误原因；token 永不出现在协议中）。 */
   'config.oauthLogoutReply': { ok: boolean; error?: string }
-  /** config.revealProviderApiKey reply：已存 API Key 明文（available=false = 无凭据；OAuth token 不走本通道）。登记见 ADR-0144。 */
-  'config.providerApiKeyRevealed': { available: boolean; apiKey?: string; source?: 'auth.json' | 'models.json' }
+  /** config.revealProviderApiKey reply：已存 API Key 明文（available=false = 无凭据；OAuth token 不走本通道）。登记见 ADR-0144。source 'instances' = provider-instances.json 第三源（provider-instances 设计）。 */
+  'config.providerApiKeyRevealed': { available: boolean; apiKey?: string; source?: 'auth.json' | 'instances' | 'models.json' }
   /** config.checkEnvVars reply：只含布尔（安全红线：env 值不进前端）。 */
   'config.envVarsChecked': { results: Record<string, boolean> }
   // config.discoveredModels：discoverModels reply（settings-message-handler.ts:178/180）。
@@ -4003,6 +4165,10 @@ export interface ReplyPayloadMap {
   // session.revokeMessage（消息撤回设计 D2/D3）：payload 消费型——renderer 读 revoked/content
   //（成功 → 重新拉取 session.history + 草稿回填，reply 即成功信号）与 error 六码（按 D8 呈现列分流）。
   'session.revokeMessage': ServerMessageMap['session.revokeMessage']
+  // session.editAndResend（edit-resend 设计）：payload 消费型——core 读 edited/submit
+  //（成功 → 受理记账：appendUser + inflight + pendingSend）与 error 六码（失败收敛：重拉
+  // history + 编辑稿回填，完整收敛表随 failure-paths 枝）。
+  'session.editAndResend': ServerMessageMap['session.editAndResend']
   'config.sessions': ServerMessageMap['config.sessions']
   // session.importCandidates / session.import（docs/design/import-session.md（已删除，git 可追溯）§3.3 D5）：reply 与 request 同名
   'session.importCandidates': ServerMessageMap['session.importCandidates']
@@ -4089,6 +4255,8 @@ export interface ReplyPayloadMap {
   'quota.configure': ServerMessageMap['quota.configure:result']
   'quota.refresh': ServerMessageMap['quota.refresh:result']
   'usage.getStats': ServerMessageMap['usage.getStats:result']
+  'usage.getAnalysis': ServerMessageMap['usage.getAnalysis:result']
+  'usage.clearLedger': ServerMessageMap['usage.clearLedger:result']
   'worktree.listBranches': ServerMessageMap['worktree.branches']
   'worktree.list': ServerMessageMap['worktree.list:result']
   'config.setWorktreeRootDir': ServerMessageMap['config.worktreeRootDir']
@@ -4163,6 +4331,13 @@ export interface ReplyPayloadMap {
   'config.setProvider': ServerMessageMap['config.providerUpdated']  // payload 消费型（quotaAutoEnabled 供 toast）
   'config.toggleProviderEnabled': void  // wave4：reply config.providerUpdated（同 setProvider 模式）
   'config.removeProviderByKind': void   // wave4：reply config.providerUpdated（同 deleteProvider 模式）
+  // 四条 reply 均为 payload 消费型（provider-message-handler 实际回 config.providerUpdated 帧，
+  // 与 setProvider 同型）——create 的 providerId = runtime 三源占用判定生成的实际 id，
+  // UI 必须用返回 id 呈现结果（禁止用入参 base id 充当结果）；delete 另带 deleted:true。
+  'config.providerInstances.create': ServerMessageMap['config.providerUpdated']
+  'config.providerInstances.update': ServerMessageMap['config.providerUpdated']
+  'config.providerInstances.delete': ServerMessageMap['config.providerUpdated']
+  'config.providerInstances.setEnabled': ServerMessageMap['config.providerUpdated']
   'config.setSkill': void         // reply config.skillUpdated
   'config.setSkillDirs': void     // reply config.skillDirs
   'config.setToolPermissions': void // reply config.toolPermissionsSaved { saved }（tool-permissions-message-handler）
@@ -4264,6 +4439,10 @@ export interface ReplyPayloadMap {
   // runtime.readiness（startup-readiness-and-current-state 设计 §7.1，u-m0 M0 契约期）：
   // 只读查询 reply（payload 消费型；与 request 同名——backgroundTask.list 同款模式）。
   'runtime.readiness': ServerMessageMap['runtime.readiness']
+  // runtime.restart（desktop-remote-connect M1）：ack 型（reply 'runtime.restart.ack'
+  // 空载荷，消费方只等受理回执到达、不读 payload；重启完成经重连 auth 握手的
+  // hostInfo.runtimeId 变化感知）。失败走统一 error envelope。
+  'runtime.restart': void
 
   // terminal.* 都是 ack 型，统一 reply 'terminal.ack'（前端 command() 按 id 匹配 resolve；
   // spawn 回包携 terminalId、list 回包携 instances，见 ServerMessageMap['terminal.ack']）

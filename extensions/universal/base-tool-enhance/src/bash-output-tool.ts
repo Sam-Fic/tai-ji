@@ -11,6 +11,10 @@
  *
  * 查询归属边界（跨进程边界）：单例表 = 本进程全部任务（含同进程 session 替换
  * 前发起的）；registry 侧只读当前 sessionId 目录。他进程任务查不到（回发起 session）。
+ *
+ * 副作用面（唯一）：详情视图读取单例表条目时写 `collectedAt` 事实（task-store
+ * markResultSettled，D1-1）——交付门禁据此区分「任务结束了」与「结果被读过了」。
+ * 纯事实记录，不改变任何状态机流转，不参与时间判定（ADR-0122）。
  */
 
 import type { AgentToolResult, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -18,9 +22,10 @@ import { readOutputTail } from "@zhushanwen/extension-protocol/background-task";
 import { Type } from "typebox";
 
 import { truncateCommand } from "./background/command-display.ts";
+import { redactSecrets } from "./background/redact.ts";
 import { TAIL_MAX_BYTES, TAIL_MAX_LINES } from "./background/output-tail.ts";
 import { getRegistryPath, readRegistry, resolveTaijiDataDir } from "./background/registry.ts";
-import { getAllTasks } from "./background/task-store.ts";
+import { getAllTasks, markResultSettled } from "./background/task-store.ts";
 import { isTerminalState, type BackgroundTask, type RegistryEntry } from "./background/types.ts";
 import { buildBashOutputSummary, renderBashToolResult } from "./render-result.ts";
 
@@ -40,11 +45,11 @@ const BASH_OUTPUT_DESCRIPTION = [
 	"Omit task_id to list known background tasks (process-wide; may include tasks started under earlier sessions).",
 ].join("\n");
 
-/** list 视图条目（command 前 80 字符截断，同内置 list 口径）。 */
+/** list 视图条目（command 前 80 字符截断，同内置 list 口径；回显前脱敏——见 redact.ts 文件头）。 */
 function toListRow(source: BackgroundTask | RegistryEntry) {
 	return {
 		task_id: source.taskId,
-		command: truncateCommand(source.command),
+		command: redactSecrets(truncateCommand(source.command)),
 		state: source.state,
 		...(source.exitCode !== undefined ? { exitCode: source.exitCode } : {}),
 		...(source.reason !== undefined ? { reason: source.reason } : {}),
@@ -102,7 +107,8 @@ function taskDetailText(task: BackgroundTask | RegistryEntry): string {
 		...(task.reason !== undefined ? { reason: task.reason } : {}),
 		startedAt: task.startedAt,
 		...(task.durationMs !== undefined ? { durationMs: task.durationMs } : {}),
-		output: tail?.text ?? "<lost>",
+		// F09-1：output 是回显面（详情视图）——.log 原文不动（取证源），只在此遮蔽
+		output: redactSecrets(tail?.text ?? "<lost>"),
 		truncated: tail?.truncated ?? false,
 		outputFile: task.outputFile,
 	};
@@ -142,6 +148,11 @@ export function createBashOutputToolDefinition() {
 				);
 			}
 			const text = taskDetailText(task);
+			// 收取事实（D1-1 交付门禁判据）：只有详情视图（= 模型真拿到了结果）算收取，
+			// list 视图只回 task_id/state 不算——否则「看一眼列表」就能解除门禁。写点
+			// 落在本工具的详情分支，事实源是 bte 单例表条目（registry 回落条目无此事实，
+			// 跨进程任务本条模型本就无法交付，无需门禁）。
+			markResultSettled(task.taskId);
 			return textResultWithSummary(text, buildBashOutputSummary(args, { content: [{ type: "text", text }] }));
 		},
 

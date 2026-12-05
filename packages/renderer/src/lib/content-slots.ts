@@ -109,6 +109,9 @@ const SETTINGS_SECTION_SPECS: SettingsSectionSlotSpec[] = [
   { id: 'worktree', labelKey: 'settings.menu.worktree', icon: 'git-branch', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'update', labelKey: 'settings.menu.update', icon: 'download', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'remote-access', labelKey: 'settings.menu.remoteAccess', icon: 'wifi', group: SETTINGS_GROUP_ENV_SYSTEM },
+  // 远程主机（desktop-remote-connect M1）：客户端侧主机管理与连接，紧跟服务端远程访问分区；
+  // 图标取白名单 'server'（'monitor' 不在 CONTRIBUTION_ICON_KEYS，core 白名单本流禁改）
+  { id: 'remote-link', labelKey: 'settings.menu.remoteLink', icon: 'server', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'network-proxy', labelKey: 'settings.menu.networkProxy', icon: 'waypoints', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'system', labelKey: 'settings.menu.system', icon: 'sliders-horizontal', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'smart-context-compaction', labelKey: 'settings.menu.smartContextCompaction', icon: 'gauge', group: SETTINGS_GROUP_ENV_SYSTEM, contentMaxWidth: 'medium' },

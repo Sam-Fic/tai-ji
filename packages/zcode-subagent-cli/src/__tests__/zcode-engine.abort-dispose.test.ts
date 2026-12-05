@@ -1,11 +1,11 @@
-// zcode-engine.abort-dispose.test.ts —— abort 链（D3：stop → grace → killChain）、
+// zcode-engine.abort-dispose.test.ts —— abort 链（D3：尽力发 stop → 直落 killChain）、
 // dispose（D6 主体）、dispose 收割（P0-1 U5/D7）。
 //
 // 拆分自 zcode-engine.test.ts（单文件 61 例是整包墙钟的临界路径）；用例体与
 // describe 名逐字保留，共享夹具见 zcode-engine-harness.ts。
 //
-// 覆盖：stop 优雅生效（不杀共享进程）/ stop 无效（killChain 直落收割 + 崩溃路径
-// 收尾 + 重建）/ pre-aborted 短路 / dispose 幂等与 close 帧先于 SIGTERM / dispose 后
+// 覆盖：stop 应答不豁免收割（甲类裁决连坐语义）/ stop 无效（killChain 直落收割 +
+// 崩溃路径收尾 + 重建）/ pre-aborted 短路 / dispose 幂等与 close 帧先于杀链 / dispose 后
 // run 自动重建 / 进程已死残留 activeSessions 的窄竞态 / 在途 turn 的 dispose 收割
 //（不重试）。（原宿主超时 abort（engine_timeout）与 grace 窗口量级断言随时间机制
 // 删除。）
@@ -87,28 +87,29 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     return { run, controller };
   }
 
-  it("stop 优雅生效：stop 帧先发（send 之后）→ 终态在 grace 内到达 → 不杀共享进程（第二轮零重启）", async () => {
-    // stopBehavior 缺省 'terminal'：fake 收到 stop 即推该会话终态
+  it("stop 应答不豁免收割：stop 帧先发（send 之后）→ 杀链仍收割共享进程（第二轮重建——甲类裁决连坐语义）", async () => {
+    // stopBehavior 缺省 'terminal'：fake 收到 stop 即应答并推该会话终态——即便
+    // stop 优雅应答，abort 链仍直落杀链（尽力发止损帧后接受连坐，无豁免分支）
     const { engine, stateFile, workspace } = makeEngine({ replaceSendPushes: [...hangPushes] });
-    // 第一轮：挂起 → abort → stop 推终态 → 优雅收尾
+    // 第一轮：挂起 → abort → stop 帧 → killChain 收割共享进程
     const first = await startHangRun(engine, workspace, stateFile, "sa-a1");
     first.controller.abort();
     const r1 = await first.run;
     expect(r1.outcome.exitCode).toBeNull();
     expect(r1.outcome.error).toContain("session/stop");
-    // 帧序：send 之后紧跟 stop（stop 帧先于任何杀链动作）
+    // 帧序：send 之后紧跟 stop（止损帧先于杀链动作）
     const methods = sentMethods(stateFile);
     expect(methods.indexOf("session/stop")).toBeGreaterThan(methods.indexOf("session/send"));
-    // 不杀共享进程：同引擎第二轮（同挂起场景）再 abort 一次——进程若被杀必 boot 2，
-    // 存活则 boot 计数仍 1（常驻进程跨任务复用的机制性证据）
+    // 收割生效的机械证据：同引擎第二轮走崩溃重建（boot 2——不变量 4 同源；进程确被
+    // 杀链收割，非存活复用）
     const second = await startHangRun(engine, workspace, stateFile, "sa-a2");
     second.controller.abort();
     const r2 = await second.run;
     expect(r2.outcome.exitCode).toBeNull();
-    expect(bootCount(stateFile)).toBe(1);
+    expect(bootCount(stateFile)).toBe(2);
   }, 30_000);
 
-  it("stop 无效（stopBehavior none + 无终态）→ grace 耗尽 → killChain 收割共享进程 → 崩溃路径收尾 + 重建", async () => {
+  it("stop 无效（stopBehavior none + 无终态）→ killChain 直落收割共享进程 → 崩溃路径收尾 + 重建", async () => {
     // [甲类裁决] abort 直落杀链（原 grace 注入缝已随时间窗删除）——stop 发出后
     // 直接收割，fake 真子进程 IO 与杀链路径全保真。
     const { engine, stateFile, workspace } = makeEngine({
@@ -155,26 +156,33 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   `dispose${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
   () => {
-  it("在途会话：close 帧发出（fake 收到且记入流水）→ 进程收割 → 挂起任务走崩溃路径收尾", async () => {
+  it("在途会话：close 帧先于杀链发出（连接原语调用序）→ 进程收割 → 挂起任务走崩溃路径收尾", async () => {
     const { engine, stateFile, workspace } = makeEngine({
       replaceSendPushes: [ZCODE_APPSERVER_GOLDEN.pushStream[0]], // 挂起不落定
     });
     const runPromise = engine.run(makeTask({ cwd: workspace }), makeCtx());
     await vi.waitFor(() => expect(sentFrames(stateFile, "session/send")).toHaveLength(1), { timeout: 5_000 });
+    // D6①（close 帧先于 SIGTERM）在「发出时点」断言：杀链 SIGTERM+SIGKILL 背靠背
+    //（无等待窗）击穿 fake 侧 25ms SIGTERM 排空窗——「fake 收到并记流水」结构性
+    // 不可达（close 帧来不及被读进程即死），契约的可观测面收缩为连接原语的调用序：
+    // session/close 的 post 同步先于 shutdown 杀链。
+    const rt = (
+      engine as unknown as { appserverRuntime?: { conn: AppServerConnection } }
+    ).appserverRuntime;
+    if (rt === undefined) throw new Error("appserverRuntime 未建立（send 帧已达必有运行时）");
+    const postSpy = vi.spyOn(rt.conn, "post");
+    const shutdownSpy = vi.spyOn(rt.conn, "shutdown");
     await engine.dispose();
+    const closePost = postSpy.mock.calls.find((c) => c[0] === "session/close");
+    expect(closePost).toBeDefined();
+    expect(closePost?.[1]).toEqual({ sessionId: GOLDEN_SESSION_ID });
+    expect(postSpy.mock.invocationCallOrder[0]).toBeLessThan(shutdownSpy.mock.invocationCallOrder[0]);
     const { outcome } = await runPromise;
     // 挂起任务被崩溃路径收割（连接死亡 → failAllTurns → run-failed outcome）
     expect(outcome.error).toContain("engine_run_failed");
-    // close 帧确实发出（fake 必须活着才能记流水——SIGTERM 先发则该帧大概率丢失，
-    // 帧在流水里即证明 close 先于进程死亡送达）
-    const closeFrames = sentFrames(stateFile, "session/close");
-    expect(closeFrames).toHaveLength(1);
-    expect(closeFrames[0]?.params["sessionId"]).toBe(GOLDEN_SESSION_ID);
-    // 帧序：close 在 send 之后（在途会话的收尾）
-    const methods = sentMethods(stateFile);
-    expect(methods.indexOf("session/close")).toBeGreaterThan(methods.indexOf("session/send"));
-    // 预算说明：waitFor ≤5s + killChain grace 5s + fake SIGTERM 100ms 排空窗口，套件
-    // 并发负载下 20s 偶发超限（正常完成 ~10s），放宽到 30s 防环境性 flake
+    expect(outcome.error).toContain("进程退出");
+    // 收割不留残代：全程仅首代进程
+    expect(bootCount(stateFile)).toBe(1);
   }, 30_000);
 
   it("幂等：连续两次 dispose 第二次零副作用；无运行时时 dispose 是 no-op", async () => {

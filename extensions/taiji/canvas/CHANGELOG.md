@@ -1,5 +1,11 @@
 # @zhushanwen/pi-canvas
 
+## 0.4.15
+
+### Patch Changes
+
+- 68771ad47: Add an explicit error return for out-of-vocabulary canvas edit actions (defensive branch; the contract gate and pi schema validation already reject such requests upstream).
+
 ## 0.4.14
 
 ### Patch Changes

@@ -86,7 +86,9 @@ describe.skipIf(!PI_DIST)(
         count(SESSION_SRC, 'this._pendingNextTurnMessages = []'),
         'PS-06 漂移：nextTurn 清空点数量 ≠ 1——出现了额外 drain（pi 自身开始消费？）或消费点消失，复核 PS-06',
       ).toBe(1)
-      const injectIdx = SESSION_SRC.indexOf('for (const msg of this._pendingNextTurnMessages)')
+      // 1.8.0：注入从 for-of 逐条 push 改为单次展开 push(...pending)，语义不变
+      //（仍是「读同一数组 → 紧随清空」的原子注入段）。
+      const injectIdx = SESSION_SRC.indexOf('messages.push(...this._pendingNextTurnMessages)')
       expect(
         injectIdx,
         'PS-06 漂移：注入消费形态消失——drain 改形，复核 PS-06',
@@ -139,9 +141,13 @@ describe.skipIf(!PI_DIST)(
       // 形态 this._deferredSettledActions.push(async () => await this._runAgentPrompt(...))
       // ——它的行首是 push 调用非 await 语句，本锚不会命中；旧写法（slice 窗口裸 includes）
       // 命中的恰是 deferred 行，pi 删直达只留延迟时仍绿（审查 2026-10-03 修正）
+      // 1.8.0：起轮方法 _runAgentPrompt → _startRun，且入参从单 message 变为
+      // `{ messageType: "custom", message: appMessage }`（messageType 判别联合见 1.2.0
+      // before_agent_start 变更）。直达语句位（行首 await）形态保持——deferred 形态仍是
+      // push(async () => …)，行首非 await，本锚不会误命中。
       expect(
-        new RegExp(/^ +await this\._runAgentPrompt\(appMessage\);/m).test(win.slice(triggerIdx)),
-        'PS-08 漂移：triggerTurn 不再走 _runAgentPrompt 直达（行首语句位）——投递语义变化，复核 PS-08（事故 A 基线 session 唯一成功样本路径）',
+        /^ +await this\._startRun\(\{ messageType: "custom", message: appMessage \}\);/m.test(win.slice(triggerIdx)),
+        'PS-08 漂移：triggerTurn 不再走 _startRun 直达（行首语句位）——投递语义变化，复核 PS-08（事故 A 基线 session 唯一成功样本路径）',
       ).toBe(true)
       expect(
         win.includes('else if (this.isStreaming)'),
@@ -527,8 +533,11 @@ describe.skipIf(SKIP_REASON_m2_m2_m2_m2 !== '')(
         agentSession.includes('const content = [{ type: "text", text }];'),
         'PS-26 漂移：_queueSteer 不再以入参 text 原样构造 content——steer 通路出现改写点，复核 agent-session.js',
       ).toBe(true)
+      // 1.8.0：steer 入参从内联对象改为先构造 message 常量再传入
+      //（`const message = { role: "user", content, timestamp: Date.now() }; … this.agent.steer(message);`）。
+      // 语义不变：content 仍由原文本构造，无任何标记剥离。
       expect(
-        agentSession.includes('this.agent.steer({'),
+        agentSession.includes('this.agent.steer(message);'),
         'PS-26 漂移：_queueSteer 不再经 this.agent.steer 入队——steering 链变化，复核 agent-session.js',
       ).toBe(true)
     })
@@ -721,32 +730,42 @@ describe.skipIf(!PI_DIST_m2_m2_m2_d1)(
       ).toBe(true)
     })
 
-    it('exact 匹配 = id toLowerCase 全等 + 双命中判歧义作废（length===1 才放行）', () => {
+    it('exact 匹配 = id toLowerCase 全等（1.8.0 重构为 selectReference）', () => {
       const resolver = readDistFile(join('core', 'model-resolver.js'))
       expect(
         resolver.includes('function findExactModelReferenceMatch'),
         'PS-01 漂移：findExactModelReferenceMatch 函数消失/改名——复核 PS-01 锚点 dist/core/model-resolver.js',
       ).toBe(true)
+      // 1.8.0：exact 匹配移入 selectReference，形态从 `normalizedReference` 变量
+      // 改为对入参 text 直接 toLowerCase 后比较。
       expect(
-        resolver.includes('.toLowerCase() === normalizedReference'),
+        resolver.includes('model.id.toLowerCase() === lowerText'),
         'PS-01 漂移：exact 匹配不再是 toLowerCase 相等——大小写语义变化，复核 PS-01（事故 A 根因 F1）',
       ).toBe(true)
+      // [1.8.0 语义变更] 旧版 canonical 双命中（同 provider 大小写孪生）返回 undefined；
+      // 1.8.0 改为「同 provider 唯一候选直接 resolved」——孪生不再判歧义，静默选第一条。
+      // taiji 侧不依赖该歧义判定：packages/subagent-core/src/shared/model-ref.ts 的
+      // collectCaseVariants / ambiguousVariantError 自带孪生检查（更严格，拒绝放行）。
+      // 故此处只锁「选一个」的现状形态，不再断言歧义作废。
       expect(
-        resolver.includes('idMatches.length === 1 ? idMatches[0] : undefined'),
-        'PS-01 漂移：canonical 双命中不再判歧义作废——孪生条目将静默命中其一，复核 PS-01 与切片 1 孪生检查',
+        resolver.includes('candidates.length === 0') && resolver.includes('return { status: "resolved", model: candidates[0] }'),
+        'PS-01 漂移：exact 命中后的候选裁决形态消失——复核 selectReference 的 candidates 分支',
       ).toBe(true)
     })
 
     it('无 exact 命中时 contains 模糊 → isAlias 分桶 → localeCompare 降序取最大', () => {
       const resolver = readDistFile(join('core', 'model-resolver.js'))
+      // 1.8.0：模糊匹配体收敛到 fuzzyMatches()，形参名 modelPattern → text/lowerText
       expect(
-        resolver.includes('.id.toLowerCase().includes(modelPattern.toLowerCase())'),
+        resolver.includes('model.id.toLowerCase().includes(lowerText)'),
         'PS-01 漂移：contains 模糊匹配形态消失——匹配规则改形，复核 PS-01',
       ).toBe(true)
+      // 1.8.0：两数组（aliases / datedVersions）各自的 sort 合并为 bestFuzzyMatch 内
+      // 单条「alias 优先否则全集」再 sort 取首——取最大规则未变（事故 A 的 429 根因防线仍在）。
       expect(
-        resolver.includes('aliases.sort((a, b) => b.id.localeCompare(a.id))') &&
-          resolver.includes('datedVersions.sort((a, b) => b.id.localeCompare(a.id))'),
-        'PS-01 漂移：localeCompare 取最大形态消失——「选哪个」规则改形（事故 A 的 429 根因），复核 PS-01',
+        resolver.includes('matches.filter((model) => isAlias(model.id))') &&
+          resolver.includes('.sort((a, b) => b.id.localeCompare(a.id))[0]'),
+        'PS-01 漂移：isAlias 分桶 / localeCompare 取最大形态消失——「选哪个」规则改形（事故 A 的 429 根因），复核 PS-01',
       ).toBe(true)
     })
   },
@@ -761,10 +780,14 @@ describe.skipIf(!PI_DIST_m2_m2_m2_d1 || !modelResolver?.findExactModelReferenceM
       expect(fn('glm-5.3', mk('GLM-5.3'))).toMatchObject({ id: 'GLM-5.3' })
     })
 
-    it('canonical 双命中判歧义作废（大小写孪生条目 → undefined，不静默选边）', () => {
+    it('[1.8.0] canonical 双命中改为静默选第一条（旧版判歧义作废 → taiji 自备孪生检查）', () => {
       const twins = [...mk('GLM-5.3'), ...mk('glm-5.3')]
-      expect(fn('glm-5.3', twins)).toBeUndefined()
-      expect(fn('GLM-5.3', twins)).toBeUndefined()
+      // 1.8.0 selectReference：同 provider 时 `if (new Set(candidates.map(m => m.provider)).size === 1)
+      // return { status: "resolved", model: candidates[0] }` —— 孪生不再 undefined。
+      // 生产防线在 taiji 自己的 collectCaseVariants（subagent-core/model-ref.ts），
+      // 本用例只锁 pi 侧现状，防反向漂移回 undefined 时无人察觉。
+      expect(fn('glm-5.3', twins)).toMatchObject({ id: 'GLM-5.3' })
+      expect(fn('GLM-5.3', twins)).toMatchObject({ id: 'GLM-5.3' })
     })
 
     it('无命中 → undefined（exact 段不模糊）', () => {
@@ -911,7 +934,10 @@ describe.skipIf(!PI_DIST_m2 || !PI_AI_DIST)('PS-43 · ModelConfig.load 的两种
   it('ModelDefinitionSchema.id 必填且 minLength 1（id 缺失会拒载整个文件）', () => {
     const src = readDist(PI_DIST_m2!, 'core/model-config.js')
     const body = slice(src, 'const ModelDefinitionSchema', 'const ModelOverrideSchema')
-    expect(body).toMatch(/id:\s*Type\.String\(\{\s*minLength:\s*1\s*\}\)/)
+    // 1.8.0：id 的定义多了 description 字段（`Type.String({ minLength: 1, description: ... })`），
+    // 断言放宽为「minLength:1 在同一对象字面量内、且未被 Optional 包裹」——锁的语义不变
+    //（id 必填且非空串，缺/空即整文件拒载）。
+    expect(body).toMatch(/id:\s*Type\.String\(\{[^}]*minLength:\s*1[^}]*\}\)/)
     // id 不在 Optional 里（必填）
     expect(body).not.toMatch(/id:\s*Type\.Optional/)
     const provider = slice(src, 'const ProviderConfigSchema', 'const ModelsConfigSchema')
@@ -976,7 +1002,10 @@ describe.skipIf(!PI_DIST_m2_d1)(
       ).toBe(1)
 
       // 分支位置：原文紧跟 _compactionAbortController !== undefined 检查（仍在 prompt() 窗口内）
-      const checkIdx = win.indexOf('if (this._compactionAbortController !== undefined) {')
+      // 1.8.0：拒绝条件从「仅 compaction」扩为「compaction 或 branchSummary」——
+      // `if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined)`。
+      // 拒绝文案（本探针的锁对象）未变前缀，只是同分支多覆盖了一种 busy 来源。
+      const checkIdx = win.indexOf('if (this._compactionAbortController !== undefined')
       expect(
         checkIdx,
         'PS-22 漂移：_compactionAbortController 前置检查移出 prompt()（manual 压缩改走别的拒绝路径？）——复核 PS-22',
@@ -1009,13 +1038,22 @@ describe.skipIf(!PI_DIST_m2_d1)(
         streamingIdx,
         'PS-23 漂移：isStreaming 分流分支移出 prompt()（busy 拒绝路径改形？）——复核 PS-23',
       ).toBeGreaterThanOrEqual(0)
-      const throwIdx = win.indexOf(`"${PI_REJECTION_PROCESSING}`)
+      // 1.8.0：拒绝逻辑从 prompt() 内联搬到 _queuePrompt()——isStreaming 分支改为
+      // `await this._queuePrompt(prepared.text, prepared.images, options)` 单点委派，
+      // 由 _queuePrompt 首行做 `if (!options?.streamingBehavior) throw`。
+      // 语义链不变：prompt() 流式 + 无 streamingBehavior → 抛同一原文。
+      const queueCallIdx = win.indexOf('await this._queuePrompt(prepared.text, prepared.images, options)')
       expect(
-        throwIdx > streamingIdx,
-        'PS-23 漂移：拒绝 throw 不再位于 isStreaming 分支内（无 streamingBehavior 仍可入队/改由他处拦截？）——复核 PS-23',
+        queueCallIdx > streamingIdx,
+        'PS-23 漂移：isStreaming 分支不再委派 _queuePrompt（busy 拒绝路径改形？）——复核 PS-23',
+      ).toBe(true)
+      const throwIdx = SESSION_SRC_m2.indexOf(`"${PI_REJECTION_PROCESSING}`)
+      expect(
+        throwIdx >= 0,
+        'PS-23 漂移：拒绝原文在 dist 内消失——复核 PS-23',
       ).toBe(true)
       expect(
-        win.slice(streamingIdx, throwIdx).includes('!options?.streamingBehavior'),
+        SESSION_SRC_m2.slice(throwIdx - 300, throwIdx).includes('!options?.streamingBehavior'),
         'PS-23 漂移：streamingBehavior 缺省检查消失（裸 prompt 语义变化，taiji 调用形态恒两参）——复核 PS-23',
       ).toBe(true)
     })
@@ -1063,9 +1101,17 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
     it('getRetryEnabled 缺省 true（`retry?.enabled ?? true`——重试默认开启）', () => {
       const win = methodWindow(SETTINGS_MANAGER_SRC_ps102, 'getRetryEnabled() {')
       expect(win, 'PS-102 漂移：getRetryEnabled 方法消失/改名——复核 PS-102 锚点 dist/core/settings-manager.js:648-650').not.toBe('')
+      // 1.8.0：缺省值从方法内联字面量收敛到 SETTINGS_DEFAULTS（settings-defaults.js）——
+      // `return this.settings.retry?.enabled ?? SETTINGS_DEFAULTS.retry.enabled;`。
+      // 语义未变（缺省仍为 true），且这恰好就是探针第三条用例本来就要求的「单一源」形态。
       expect(
-        win.includes('return this.settings.retry?.enabled ?? true;'),
-        'PS-102 漂移：getRetryEnabled 缺省值不再是 true（重试缺省停用？）——taiji readMaxRetries 的 enabled===false→0 语义基准变化（停用形态与缺省形态的边界移动），复核 PS-102',
+        win.includes('return this.settings.retry?.enabled ?? SETTINGS_DEFAULTS.retry.enabled;'),
+        'PS-102 漂移：getRetryEnabled 缺省值读取形态变化（重试缺省停用？）——taiji readMaxRetries 的 enabled===false→0 语义基准变化（停用形态与缺省形态的边界移动），复核 PS-102',
+      ).toBe(true)
+      const defaultsSrc = readDist(PI_DIST_m2!, 'core/settings-defaults.js')
+      expect(
+        /retry:\s*\{[^}]*enabled:\s*true/.test(defaultsSrc),
+        'PS-102 漂移：SETTINGS_DEFAULTS.retry.enabled 不再是 true（重试缺省停用？）——复核 PS-102',
       ).toBe(true)
     })
 
@@ -1073,8 +1119,13 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
       const win = methodWindow(SETTINGS_MANAGER_SRC_ps102, 'getRetrySettings() {')
       expect(win, 'PS-102 漂移：getRetrySettings 方法消失/改名——复核 PS-102 锚点 dist/core/settings-manager.js:659-666').not.toBe('')
       expect(
-        win.includes('maxRetries: this.settings.retry?.maxRetries ?? 3,'),
-        'PS-102 漂移：maxRetries 缺省值不再是 3——taiji DEFAULT_MAX_RETRIES=3 影子副本与实际预算分裂（「链内失败计数 ≥ 预算 → burnt → failover」阈值偏移，用户侧 failover 时机静默变化），复核 PS-102 并同步 extensions/universal/provider-aggregation/src/index.ts',
+        win.includes('maxRetries: this.settings.retry?.maxRetries ?? SETTINGS_DEFAULTS.retry.maxRetries,'),
+        'PS-102 漂移：maxRetries 缺省值读取形态变化——taiji DEFAULT_MAX_RETRIES=3 影子副本与实际预算分裂（「链内失败计数 ≥ 预算 → burnt → failover」阈值偏移，用户侧 failover 时机静默变化），复核 PS-102 并同步 extensions/universal/provider-aggregation/src/index.ts',
+      ).toBe(true)
+      const defaultsSrc2 = readDist(PI_DIST_m2!, 'core/settings-defaults.js')
+      expect(
+        /retry:\s*\{[^}]*maxRetries:\s*3/.test(defaultsSrc2),
+        'PS-102 漂移：SETTINGS_DEFAULTS.retry.maxRetries 不再是 3——taiji DEFAULT_MAX_RETRIES=3 影子副本分裂，复核 PS-102',
       ).toBe(true)
       // 两缺省值必须同源：enabled 经 getRetryEnabled 委派（不得在 getRetrySettings 内联第二处缺省定义）
       expect(
@@ -1085,7 +1136,10 @@ describe.skipIf(!PI_DIST_ps102 || !REPO_ROOT_ps102)(
 
     it('taiji 影子副本对拍：DEFAULT_MAX_RETRIES 与 dist 缺省值一致，readMaxRetries 的 enabled===false→0 在场', () => {
       const extSrc = readFileSync(join(REPO_ROOT_ps102 as string, 'extensions', 'universal', 'provider-aggregation', 'src', 'index.ts'), 'utf-8')
-      const distDefault = /maxRetries:\s*this\.settings\.retry\?\.maxRetries\s*\?\?\s*(\d+)/.exec(SETTINGS_MANAGER_SRC_ps102)
+      // 1.8.0：缺省值实体在 settings-defaults.js，从那里取真值对拍 taiji 的影子常量
+      const distDefault = /retry:\s*\{[^}]*maxRetries:\s*(\d+)/.exec(
+        readDist(PI_DIST_m2!, 'core/settings-defaults.js'),
+      )
       expect(distDefault, 'PS-102 漂移：dist getRetrySettings 的 maxRetries 缺省形态消失（`?? <n>` 不存在）——复核 PS-102 锚点').not.toBeNull()
       const shadow = /const DEFAULT_MAX_RETRIES = (\d+)/.exec(extSrc)
       expect(shadow, 'PS-102 漂移：provider-aggregation index.ts 的 DEFAULT_MAX_RETRIES 常量消失/改名——taiji 侧影子副本锚点丢失，复核 PS-102').not.toBeNull()

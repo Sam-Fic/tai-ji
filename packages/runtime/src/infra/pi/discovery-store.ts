@@ -23,12 +23,13 @@
  * 🔒 三层架构：本模块属 infra（直接碰文件系统），services 经 port 访问。
  */
 import { existsSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import {
   PRESET_SKILL_DIRS,
   PRESET_AGENT_DIRS,
   PRESET_EXTENSION_DIRS,
   DEFAULT_DISCOVERY_CONFIG,
+  DISCOVERY_AGENT_DIRS_ENV,
   migrateDiscoveryV1ToV2,
 } from '@taiji/shared'
 import type { DiscoveryConfig, DiscoveryConfigV1, SkillDirConfig } from '@taiji/shared'
@@ -204,6 +205,73 @@ export function getSkillPathScopes(): ScopedPaths {
 /** 读取 agent 的 v2 分 scope 结构（projectPaths / globalPaths）。 */
 export function getAgentPathScopes(): ScopedPaths {
   return readDiscovery().agent
+}
+
+// ── agent-dir-bridge：设置页 agent 目录 → pi 子进程注入（A-2 漏斗）──
+
+/** taiji 设置页「子代理 → 加载路径」目录的 scope 保留形态。
+ *  scope 供 pi 壳映射 user-discovery / project-discovery 两个遮蔽标签。 */
+export interface DiscoveryAgentDir {
+  path: string
+  scope: 'global' | 'project'
+}
+
+/**
+ * 解析有效的 agent 扫描目录（分 scope 保留；设置页目录进 pi <available_subagents>
+ * 的 runtime 侧规范化）。
+ *
+ * 与 services 侧 resolveSkillPaths 同职责（expandHome → 绝对原样 / 相对按 session cwd
+ * resolve → 存在性过滤 → 绝对路径），落本模块（infra）而非 services launch-params：
+ * 消费点 = ProcessManager.createSession 漏斗（infra），三层单向 transport→services←infra
+ * 禁止 infra 反向 import services 实现；数据源（readDiscovery SSOT）本就在本模块，
+ * 读 + 组装同文件 = 单源更近。差异三点：
+ * ① scope 保留——pi 壳按 scope 分 user-discovery（global）/ project-discovery
+ *   （project）两槽。设置页语义「project 在前 = 项目 > 全局（靠前胜出）」
+ *   （resolveLoadPaths），pi 侧同标签 last-writer-wins 靠后胜 → 每段内数组序反转注入
+ *   （原靠前者靠后扫 = 胜出）；global 段整体在前（低）、project 段在后（高）。
+ * ② preset 成员剔除——PRESET_AGENT_DIRS 三项与 core 硬编码槽同目录（~/.pi/agent/agents
+ *   = user-pi 槽、~/.agents/agents = user-agents 槽、.agents/agents = project-agents
+ *   槽），不剔除则同目录被两槽重复扫描并触发 duplicate warn 日志。
+ * ③ 去重保后者——跨 scope 重复（project/global 同路径）时保 project（高优先级）；
+ *   JS Map set 不改插入序，delete+set 把保留项移到注入序靠后（高优先级）位置。
+ *
+ * agent dirs 无 preset 覆盖层（skillPaths 有 resolution?.skillPaths 覆盖，agent 无
+ * 对应 preset 字段）——env 不被 preset 覆盖（R-1 设计定稿）。
+ */
+export function resolveAgentDirsWithScope(scopes: ScopedPaths, cwd: string): DiscoveryAgentDir[] {
+  const normalize = (p: string): string => {
+    const expanded = expandHome(p)
+    return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
+  }
+  const entries: DiscoveryAgentDir[] = [
+    ...[...scopes.globalPaths].reverse().map((p) => ({ path: p, scope: 'global' as const })),
+    ...[...scopes.projectPaths].reverse().map((p) => ({ path: p, scope: 'project' as const })),
+  ]
+  const presetResolved = new Set(PRESET_AGENT_DIRS.map(normalize))
+  const byPath = new Map<string, DiscoveryAgentDir>()
+  for (const entry of entries) {
+    const abs = normalize(entry.path)
+    if (presetResolved.has(abs)) continue
+    if (!existsSync(abs)) {
+      console.warn(`[discovery-store] agent dir not found, skipping: ${entry.path} (resolved: ${abs})`)
+      continue
+    }
+    byPath.delete(abs)
+    byPath.set(abs, { path: abs, scope: entry.scope })
+  }
+  return [...byPath.values()]
+}
+
+/**
+ * 注入 pi 子进程的 agent 目录 env（漏斗 ProcessManager.createSession 组装，六处 spawn
+ * 一处生效）。无可注入目录返回空对象（缺省不注入，pi 壳读 env 缺失 = 无设置页目录，
+ * 回落既有发现链）。值形态 = JSON 数组（SSOT 注释见 shared DISCOVERY_AGENT_DIRS_ENV
+ * ——JSON 而非分隔符拼接：目录路径可含空格/冒号，scope 区分两遮蔽标签所需）。
+ */
+export function getDiscoveryAgentDirsSpawnEnv(cwd: string): Record<string, string> {
+  const dirs = resolveAgentDirsWithScope(readDiscovery().agent, cwd)
+  if (dirs.length === 0) return {}
+  return { [DISCOVERY_AGENT_DIRS_ENV]: JSON.stringify(dirs) }
 }
 
 /** 读取 extension 的 v2 分 scope 结构（projectPaths / globalPaths）。 */

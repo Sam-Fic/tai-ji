@@ -114,12 +114,12 @@ function statefulExpandDeps() {
 }
 
 /** mount Turn，stub 掉子组件（Block/ChangeSetCard/MarkdownRenderer），隔离 Turn 自身接线逻辑。 */
-function mountTurn(props: { turn: MessageTurn; sessionId?: string; isSessionActive?: boolean }) {
+function mountTurn(props: { turn: MessageTurn; sessionId?: string; turnInFlight?: boolean }) {
   return mount(Turn, {
     props: {
       turn: props.turn,
       sessionId: props.sessionId ?? 's1',
-      ...(props.isSessionActive !== undefined ? { isSessionActive: props.isSessionActive } : {}),
+      ...(props.turnInFlight !== undefined ? { turnInFlight: props.turnInFlight } : {}),
     },
     global: {
       plugins: [createPinia()],
@@ -169,7 +169,7 @@ describe('Turn.vue 接线 useTurnExpansion（w1；chat-turn-fold-redesign 后展
   })
 
   it('TC-w4-2 [C3 退役]: 会话结束降沿不清手动展开态（onComplete collapse 已退役，收起纯派生）', async () => {
-    // [chat-flow-consistency C3] 旧契约（isSessionActive true→false 触发 onComplete →
+    // [chat-flow-consistency C3] 旧契约（turnInFlight true→false 触发 onComplete →
     // deps.collapse 清手动展开）已退役：工作回合的收起由派生完成（isWorkingTurn 翻 false →
     // showTrace = isExpanded），显式 collapse 的唯一净效果是清挂载回合的手动展开态（有害无益）。
     // 新契约（design-stream-presentation C3 验收断言）：手动展开的回合在会话结束降沿保持展开。
@@ -179,7 +179,7 @@ describe('Turn.vue 接线 useTurnExpansion（w1；chat-turn-fold-redesign 后展
       props: {
         turn: makeTurn({ isStreaming: false }),
         sessionId: 'sess-w4-2',
-        isSessionActive: true,
+        turnInFlight: true,
       },
       global: {
         plugins: [createPinia()],
@@ -187,13 +187,13 @@ describe('Turn.vue 接线 useTurnExpansion（w1；chat-turn-fold-redesign 后展
         stubs: { ChangeSetCard: true, MarkdownRenderer: true },
       },
     })
-    // sessionActive=true（本 fixture 非工作态：isStreaming=false 且未传 isLastTurn）+
-    // 预置展开 → 展开形态（聚合块摘要行 + 末位 text 两单元）
+    // turnInFlight=true（isStreaming=false 且未传 isLastTurn → 非工作态）+ 预置展开 →
+    // 展开形态（聚合块摘要行 + 末位 text 两单元）
     expect(wrapper.find('.trace').exists()).toBe(true)
     expect(wrapper.findAll('.trace > .trace-blk').length).toBe(2)
-    // 对话结束：isSessionActive true→false——不再有 onComplete collapse；手动展开保持
+    // 对话结束：turnInFlight true→false——不再有 onComplete collapse；手动展开保持
     expect(wrapper.find('.trace').exists()).toBe(true)
-    await wrapper.setProps({ isSessionActive: false })
+    await wrapper.setProps({ turnInFlight: false })
     // 手动展开态保持：isExpanded('u1') 仍 true（chevron 保持展开指示，trace 保持展开形态）
     expect(wrapper.findAll('.trace > .trace-blk').length).toBe(2)
     expect(expandedTurns.has('u1')).toBe(true)

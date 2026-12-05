@@ -22,7 +22,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import pendingNotificationsExtension from "../index";
-import { computeCollectWaitKeys, countActiveFromEntries } from "../state";
+import { computeCollectWaitKeys, countActiveFromEntries, resolveCollectRootIds } from "../state";
 
 // ── delivery-port 全模块 mock（vi.mock 工厂提升，经 vi.hoisted 共享引用） ──
 
@@ -222,6 +222,148 @@ describe("computeCollectWaitKeys（collect_results 缺省等待集，工具侧�
 		expect(computeCollectWaitKeys(entries, "")).toEqual(["a", "b"]);
 	});
 
+	it("workflow run + 多 member 归并到 run，并对收集根去重", () => {
+		const entries = [
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+			makeRegisterEntry("member-2", { type: "subagent", collectRootId: "run-1" }),
+			makeRegisterEntry("bash-1", { type: "bash" }),
+		];
+		expect(computeCollectWaitKeys(entries, "sess-current")).toEqual(["run-1", "bash-1"]);
+	});
+
+	it("resolveCollectRootIds：显式 member 归并到 run，普通 id 保持并去重", () => {
+		const entries = [
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+			makeRegisterEntry("bash-1", { type: "bash" }),
+		];
+		expect(
+			resolveCollectRootIds(entries, ["member-1", "bash-1", "run-1", "member-1"], "sess-current"),
+		).toEqual(["run-1", "bash-1"]);
+	});
+
+	it("resolveCollectRootIds：member 与根均可已注销，只要首见 register 仍存在", () => {
+		const entries = [
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+			{ customType: "pending:unregister", data: { id: "member-1", reason: "completed" } },
+			{ customType: "pending:unregister", data: { id: "run-1", reason: "completed" } },
+		];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["run-1"]);
+	});
+
+	it("resolveCollectRootIds：跨 session member 不映射，缺 sessionId 旧条目放行", () => {
+		const entries = [
+			makeRegisterEntry("parent-run", { sessionId: "sess-old" }),
+			makeRegisterEntry("parent-member", { type: "subagent", collectRootId: "parent-run", sessionId: "sess-old" }),
+			makeRegisterEntry("legacy-run"),
+			{
+				customType: "pending:register",
+				data: { id: "legacy-member", type: "subagent", collectRootId: "legacy-run" },
+			},
+		];
+		expect(
+			resolveCollectRootIds(entries, ["parent-member", "legacy-member"], "sess-current"),
+		).toEqual(["parent-member", "legacy-run"]);
+	});
+
+	it("resolveCollectRootIds：collectRootId 指向不存在的根时保留成员 id", () => {
+		const entries = [makeRegisterEntry("member-1", { type: "subagent", collectRootId: "missing-run" })];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+	});
+
+	it("resolveCollectRootIds：非 subagent 成员即使带根也不映射", () => {
+		const entries = [
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "workflow", collectRootId: "run-1" }),
+		];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+	});
+
+	it("resolveCollectRootIds：根不是 workflow 时保留成员 id", () => {
+		const entries = [
+			makeRegisterEntry("run-1", { type: "bash" }),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+		];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+	});
+
+	it("resolveCollectRootIds：根跨 session 时保留成员 id", () => {
+		const entries = [
+			makeRegisterEntry("run-1", { sessionId: "sess-old" }),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+		];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+	});
+
+	it("resolveCollectRootIds：member 的 sessionId 显式非 string 时拒绝映射", () => {
+		for (const sessionId of [42, null, {}]) {
+			const entries = [
+				makeRegisterEntry("run-1"),
+				makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1", sessionId }),
+			];
+			expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+		}
+	});
+
+	it("resolveCollectRootIds：根的 sessionId 显式非 string 时拒绝映射", () => {
+		for (const sessionId of [42, null, {}]) {
+			const entries = [
+				makeRegisterEntry("run-1", { sessionId }),
+				makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+			];
+			expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+		}
+	});
+
+	it("resolveCollectRootIds：重复 member register 首条无根时，后续条目不得补位", () => {
+		const entries = [
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "subagent" }),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+		];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["member-1"]);
+	});
+
+	it("resolveCollectRootIds：重复 member register 首条有根时，后续条目不得覆盖", () => {
+		const entries = [
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("run-2"),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-2" }),
+		];
+		expect(resolveCollectRootIds(entries, ["member-1"], "sess-current")).toEqual(["run-1"]);
+	});
+
+	it("computeCollectWaitKeys 复用校验：坏根与跨 session 根均不映射", () => {
+		const entries = [
+			makeRegisterEntry("missing-root-member", { type: "subagent", collectRootId: "missing-run" }),
+			makeRegisterEntry("wrong-root", { type: "bash" }),
+			makeRegisterEntry("wrong-root-member", { type: "subagent", collectRootId: "wrong-root" }),
+			makeRegisterEntry("foreign-root", { sessionId: "sess-old" }),
+			makeRegisterEntry("foreign-root-member", { type: "subagent", collectRootId: "foreign-root" }),
+		];
+		expect(computeCollectWaitKeys(entries, "sess-current")).toEqual([
+			"missing-root-member",
+			"wrong-root",
+			"wrong-root-member",
+			"foreign-root-member",
+		]);
+	});
+
+	it("collectRootId 仅透传非空 string；空串与非 string 保持原 id", () => {
+		const entries = [
+			makeRegisterEntry("empty-root", { collectRootId: "" }),
+			makeRegisterEntry("bad-root", { collectRootId: 42 }),
+		];
+		expect(resolveCollectRootIds(entries, ["empty-root", "bad-root"], "sess-current")).toEqual([
+			"empty-root",
+			"bad-root",
+		]);
+		expect(countActiveFromEntries(entries).entries.every((entry) => entry.collectRootId === undefined)).toBe(true);
+	});
+
 	it("[共享函数缺省语义不动] countActiveFromEntries 仍计 lifetime 为活跃（goal/subagent-workflow 零变化）", () => {
 		// 排除只发生在 computeCollectWaitKeys（工具侧减法）——countActiveFromEntries
 		// 缺省语义不变是任务书机械判据③与设计 §3.4 排除归属显式约定的锁定范围。
@@ -280,6 +422,39 @@ describe("collect_results tool", () => {
 		await runCollect(setup, {});
 
 		expect(setup.port.collectArm).toHaveBeenCalledWith(["own-1"]);
+	});
+
+	it("缺省集将 workflow run 与多个 member 归并，collectArm 只收到 runId", async () => {
+		setup.entries.push(
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+			makeRegisterEntry("member-2", { type: "subagent", collectRootId: "run-1" }),
+		);
+		setup.port.collectArm.mockReturnValue([
+			{ id: "run-1", state: "ready", entry: { type: "workflow", outcome: "completed", content: "aggregated" } },
+		]);
+
+		const res = await runCollect(setup, {});
+
+		expect(setup.port.collectArm).toHaveBeenCalledWith(["run-1"]);
+		expect(res.details.collected).toEqual([
+			{ id: "run-1", type: "workflow", outcome: "completed", content: "aggregated" },
+		]);
+	});
+
+	it("显式 member id 归并到 run，collectArm 只收到 runId", async () => {
+		setup.entries.push(
+			makeRegisterEntry("run-1"),
+			makeRegisterEntry("member-1", { type: "subagent", collectRootId: "run-1" }),
+		);
+		setup.port.collectArm.mockReturnValue([
+			{ id: "run-1", state: "ready", entry: { type: "workflow", outcome: "completed", content: "aggregated" } },
+		]);
+
+		const res = await runCollect(setup, { ids: ["member-1"] });
+
+		expect(setup.port.collectArm).toHaveBeenCalledWith(["run-1"]);
+		expect(res.details.collected[0].id).toBe("run-1");
 	});
 
 	it("只有 lifetime 债权时缺省 collect 立即空返回（排除后等待集为空，不挂满超时）", async () => {

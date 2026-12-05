@@ -176,6 +176,7 @@
         variant="ghost"
         size="icon"
         class="size-6 text-neutral-dim hover:text-neutral-fg"
+        data-testid="msg-edit-button"
         :title="t('panel.message.editReplace')"
         @click="startEdit"
       >

@@ -1486,6 +1486,7 @@ function mockCtx_m3(options: { providersMutatedSync?: () => Promise<void> } = {}
     listProviders: vi.fn(() => []),
     getScopedModels: vi.fn(() => []),
     isModelsStoreCorrupted: vi.fn(() => false),
+    isInstancesStoreCorrupted: vi.fn(() => false),
     getDefaultModel: vi.fn(() => null),
     refreshProviderCatalogs: vi.fn(async () => ({ updated: 0, failed: [] as string[] })),
     setProvider: vi.fn(async () => ({ newDefault: undefined, quotaAutoEnabled: false })),

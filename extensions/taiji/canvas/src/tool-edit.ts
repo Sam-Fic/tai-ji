@@ -173,6 +173,10 @@ export function editRequestOf(
       if (!params.commentRespondParams) return { error: missing("commentRespondParams", "comment-respond") };
       return { action: "comment-respond", params: params.commentRespondParams };
     }
+    default:
+      // 词表外 action 在 execute 的契约门（isCanvasMarkerRequest）与 pi 层 schema 校验处
+      // 已被拦截；此处仅为满足 noImplicitReturns 的收窄兜底。
+      return { error: missing("action ∈ " + EDIT_ACTIONS.join("/"), String(params.action)) };
   }
 }
 

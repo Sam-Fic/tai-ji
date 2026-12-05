@@ -49,6 +49,7 @@ import type {
   NetworkProxyTestResult,
   NetworkProxyValidationResult,
   AggregationRoute,
+  ProviderInstancesCorruption,
 } from '@taiji/shared'
 import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 import type { SaveAppConfigResult } from './services/app-config-store.js'
@@ -522,6 +523,12 @@ export interface IConfigService {
   checkEnvVars(names: string[]): Record<string, boolean>
   getDefaultModel(): { provider: ProviderId; modelId: string } | null
   setDefaultModel(provider: string, modelId: string): void
+  /**
+   * 新建 / 更新 provider（通用写通道：凭据落 auth.json / models.json）。
+   * providerId 已被 provider 实例占用时拒绝（code instance_id_occupied，零文件变更）：
+   * 通用通道按 id 写同 id 条目会遮蔽实例凭据（显示 ≠ 生效），实例字段改走
+   * updateProviderInstance。
+   */
   setProvider(providerId: string, data: {
     name?: string
     type?: string
@@ -550,6 +557,49 @@ export interface IConfigService {
    */
   removeProviderByKind(providerId: string, kind: 'catalog' | 'custom'): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
   deleteProvider(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
+  /**
+   * 创建 provider 实例（provider-instances 设计；config.providerInstances.create）。
+   * id 由 runtime 三源占用判定自动生成（无 id 入参），返回实际 id；结构化拒绝
+   * （ok:false）零文件变更，handler 经 sendError 透传原因。
+   */
+  createProviderInstance(input: {
+    instanceOf: ProviderId
+    apiKey?: string
+    name?: string
+    baseUrl?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
+  /** 更新实例字段（name/baseUrl/apiKey/headers/authHeader；id/instanceOf 不可变）。 */
+  updateProviderInstance(providerId: string, patch: {
+    name?: string
+    baseUrl?: string
+    apiKey?: string
+    headers?: Record<string, string>
+    authHeader?: boolean
+  }): Promise<{ ok: true; id: string } | { ok: false; code: string; reason: string }>
+  /** 删除实例（删除链 8 步单点编排；newDefault = default 承载被删实例时显式重选）。 */
+  deleteProviderInstance(providerId: string): Promise<{ removed: boolean; newDefault?: { provider: ProviderId; modelId: string } }>
+  /**
+   * 启停实例（R1：写 enabled 字段，注册层过滤，不删定义与凭据）。停用的是 default 承载
+   * 实例且重选出新默认时带 newDefault（handler 据此广播 config.defaults，不读盘）。
+   */
+  setProviderInstanceEnabled(providerId: string, enabled: boolean): Promise<
+    | ({ ok: true; id: string } & { newDefault?: { provider: ProviderId; modelId: string } })
+    | { ok: false; code: string; reason: string }
+  >
+  /**
+   * provider-instances.json 是否处于降级态（R6 fail-visible：损坏或不可读，原位保留不清空
+   * 不隔离）。随 config.providers RPC 下发 UI（字段名 instancesCorrupted，与 corrupted 语义
+   * 分界见协议帧注释）。
+   */
+  isInstancesStoreCorrupted(): boolean
+  /**
+   * 实例文件降级态的定位信息（config.providers 帧 instancesCorruption：文件路径 + 原因 +
+   * 恢复指引，设置页损坏提示的数据源）。正常态 = null。可选成员：只读替身未实现时帧里
+   * 只有 instancesCorrupted 布尔标记，设置页回落不带定位的通用文案。
+   */
+  instancesStoreCorruption?(): ProviderInstancesCorruption | null
   getProvider(providerId: string): { apiKey?: string; name?: string; type?: string; baseUrl?: string; models?: unknown[]; enabled?: boolean } | undefined
   /**
    * models.json 是否处于损坏降级态（M4/RT-3#4）：原位文件已隔离、providers 读回空骨架。

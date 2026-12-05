@@ -37,6 +37,8 @@ const configMock = vi.hoisted(() => ({
   // ProviderPage onMounted 按需刷新远程模型目录（缺则 unhandled rejection）
   refreshProviderCatalogs: vi.fn(async () => ({ refreshed: [], failed: [] })),
   setProvider: vi.fn(async () => ({})),
+  // provider-instances 设计：快照内置模板明文/env 创建走实例 RPC（stub reply 沿用入参 base id）
+  createProviderInstance: vi.fn(async (input: { instanceOf: string }) => ({ providerId: input.instanceOf })),
   // apikey 自动启用链路（useApiKeyAutoEnable）：写 enabledModels 白名单
   toggleProviderEnabled: vi.fn(async () => {}),
   onProviders: vi.fn(() => () => {}),
@@ -164,9 +166,10 @@ describe('provider-builtin-ui', () => {
 
   beforeEach(() => {
     setActivePinia(createPinia())
-    // 集成链路用例需从零计数断言 setProvider/toggleProviderEnabled 调用次数
+    // 集成链路用例需从零计数断言 setProvider/toggleProviderEnabled/createProviderInstance 调用次数
     configMock.setProvider.mockClear()
     configMock.toggleProviderEnabled.mockClear()
+    configMock.createProviderInstance.mockClear()
     // [C3] config 门面调用经 SettingsTransport seam 桩注入（同名直映，含 auth.* 订阅捕获集）
     provideSettingsTransport(makeSettingsTransportStub(configWithAuth))
   })
@@ -344,7 +347,7 @@ describe('provider-builtin-ui', () => {
       useToast().toasts.value = []
     })
 
-    it('t10 选模板 → 切明文填 key → 保存 → setProvider payload 正确（无 models）+ toast + Dialog 关闭', async () => {
+    it('t10 选模板 → 切明文填 key → 保存 → createProviderInstance 入参正确（实例路径，无 models）+ toast + Dialog 关闭', async () => {
       configMock.listBuiltinProviders.mockResolvedValueOnce(TEMPLATES)
       wrapper = mount(ProviderPage, {
         props: { providers: [] },
@@ -374,18 +377,19 @@ describe('provider-builtin-ui', () => {
       clickBody('[data-testid="provider-quick-setup-save"]')
       await flushPromises()
 
-      // 4. config.setProvider 被调用且 payload 正确（防线⑥：catalog 模板导入只写凭据相关字段）
-      expect(configMock.setProvider).toHaveBeenCalledTimes(1)
-      expect(configMock.setProvider).toHaveBeenCalledWith('openai', {
-        name: 'OpenAI',
+      // 4. providerInstances.create 被调用且入参正确（provider-instances 设计：快照内置模板
+      //    明文凭据创建走实例 RPC——id 判定与生成在 runtime 侧，无 models 字段域）
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
+      expect(configMock.createProviderInstance).toHaveBeenCalledWith({
+        instanceOf: 'openai',
         apiKey: 'sk-taiji-123',
-        authMethod: 'api_key',
+        name: 'OpenAI',
       })
-      const payload = configMock.setProvider.mock.calls[0]![1] as Record<string, unknown>
-      expect(Object.keys(payload).sort()).toEqual(['apiKey', 'authMethod', 'name'])
-      expect(payload.models).toBeUndefined()
+      expect(configMock.setProvider).not.toHaveBeenCalled()
+      const input = configMock.createProviderInstance.mock.calls[0]![0] as Record<string, unknown>
+      expect(Object.keys(input).sort()).toEqual(['apiKey', 'instanceOf', 'name'])
 
-      // 5. 成功 toast（i18n toastSuccess = 已添加 {name}）
+      // 5. 成功 toast（stub reply providerId='openai' = base 未占用沿用 base id → 展示模板名）
       expect(useToast().toasts.value.some((t) => t.type === 'info' && t.message.includes('已添加 OpenAI'))).toBe(true)
 
       // 6. UI 收尾：QuickSetup Dialog 从 body 消失（selectedTemplate 清空 → v-if 卸载）
@@ -394,7 +398,7 @@ describe('provider-builtin-ui', () => {
 
     it('t10b 保存失败 → toast error + Dialog 保持打开（可重试）', async () => {
       configMock.listBuiltinProviders.mockResolvedValueOnce(TEMPLATES)
-      configMock.setProvider.mockRejectedValueOnce(new Error('boom'))
+      configMock.createProviderInstance.mockRejectedValueOnce(new Error('boom'))
       wrapper = mount(ProviderPage, {
         props: { providers: [] },
         attachTo: document.body,
@@ -408,12 +412,12 @@ describe('provider-builtin-ui', () => {
       clickBody('[data-testid="provider-template-anthropic"]')
       await flushPromises()
 
-      // anthropic envVars 非空默认 env 模式，直接保存（不填 key 也能过 env 模式）
+      // anthropic envVars 非空默认 env 模式（env_var 也是实例路径凭据承载形态），直接保存（不填 key 也能过 env 模式）
       clickBody('[data-testid="provider-quick-setup-save"]')
       await flushPromises()
 
-      // setProvider 失败 → error toast + Dialog 不关闭
-      expect(configMock.setProvider).toHaveBeenCalledTimes(1)
+      // createProviderInstance 失败 → error toast + Dialog 不关闭
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
       expect(useToast().toasts.value.some((t) => t.type === 'error' && t.message.includes('boom'))).toBe(true)
       expect(document.body.querySelector('[data-testid="provider-quick-setup"]')).toBeTruthy()
     })
@@ -450,8 +454,8 @@ describe('provider-builtin-ui', () => {
       clickBody('[data-testid="provider-quick-setup-save"]')
       await flushPromises()
 
-      // apikey 保存 → 未启用的 provider 自动启用（写 enabledModels 白名单）+ 提示 toast
-      expect(configMock.setProvider).toHaveBeenCalledWith('openai', expect.objectContaining({ apiKey: 'sk-new-456' }))
+      // apikey 保存（实例路径，stub reply 回显 base id）→ 未启用的 provider 自动启用（写 enabledModels 白名单）+ 提示 toast
+      expect(configMock.createProviderInstance).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'sk-new-456' }))
       expect(configMock.toggleProviderEnabled).toHaveBeenCalledWith('openai', true)
       expect(useToast().toasts.value.some((t) => t.type === 'info' && t.message.includes('已自动启用 OpenAI'))).toBe(true)
     })

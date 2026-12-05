@@ -26,7 +26,8 @@
 //   - stderr tee 路径参数化（引擎数据目录由 R4 注入；测试用 tmp 目录）；
 //   - dispose 完整编排（close 全部会话 → 杀链）归 R4 引擎层——本模块只提供连接自身
 //     的关闭原语（close 同步 SIGTERM 面 / shutdown 完整杀链面，均幂等；close 后调
-//     shutdown 等待同一杀链完成再 resolve——resolve 于进程退出的契约不因入口顺序而破）。
+//     shutdown await 同一杀链 promise 不另起杀链——resolve 于杀链发出时点，进程退出
+//     由 exit 事件驱动的 finalize 承担）。
 //
 // 重建语义（D1 + §3.4 不变量 4）：进程死亡（崩溃 / 我方 shutdown / spawn 失败）→
 // 当前代全部 pending reject（错误附 stderr 尾 400 字符）→ child 置空 → 下次

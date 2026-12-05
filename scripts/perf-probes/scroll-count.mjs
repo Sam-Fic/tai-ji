@@ -44,7 +44,7 @@ if (flags.profile) {
   await cdp.send('Profiler.start')
 }
 await rt.call('session.subscribe', { sessionId: sid }, 30000)
-const clientUuid = crypto.randomUUID()
+const clientUuid = `u-${crypto.randomUUID()}`
 await rt.call('delivery.submit', { sessionId: sid, content: prompt, clientUuid }, 30000)
 console.log('[count] prompt submitted')
 // 流中抽样（可选）：--mid-check <秒> 在流式进行中读一次滚动位置（单次几何读，不扰动计数口径）

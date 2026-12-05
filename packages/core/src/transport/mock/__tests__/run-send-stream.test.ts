@@ -406,11 +406,12 @@ describe("mock-domains", () => {
     // 已删：mock 的 steer/followUp 镜像与其唯一职责（喂 queue_update 快照）整体退役——u3b 退役
     // queue_update 消费路径、u3c 队列区转 session.delivery 单源后该链零消费方（mock-domains 与
     // dbg-steer 是仅存的消费方，属测试对被测机制的自证，非回归防线）。
-    it('submitDelivery：提交 → session.delivery 快照帧（in-flight/direct）+ 流式闭环', async () => {
+    it('submitDelivery：提交 → session.delivery 快照帧（in-flight/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-queue', (m) => frames.push(m))
       const reply = await chat.submitDelivery('s-queue', 'queue-text', 'u-queue-1')
-      expect(reply).toEqual({ clientUuid: 'u-queue-1', state: 'in-flight', lane: 'direct' })
+      // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 in-flight 供演示
+      expect(reply).toEqual({ clientUuid: 'u-queue-1', state: 'queued', lane: 'direct' })
       const snapshot = frames.find((m) => m.type === 'session.delivery')
       expect(snapshot, 'submitDelivery 应广播 session.delivery 快照帧').toBeTruthy()
       const entries = (snapshot!.payload as { entries: Array<{ clientUuid: string; preview: string; state: string; lane: string }> }).entries
@@ -430,6 +431,31 @@ describe("mock-domains", () => {
       })
       expect(await chat.drainDelivery('s-del')).toEqual({ sessionId: 's-del', entries: [] })
       expect(await chat.resyncDelivery('s-del', [])).toEqual({ sessionId: 's-del', deduped: [] })
+    })
+
+    // [P-07-8 wave-1] cancelDelivery 回执形态对齐真 runtime：本 mock 受理未终局的条目 →
+    // cancelled:true + 全文（queued 条目收回契约），流序列在取消检查点中断、派生视图帧清条目。
+    it('cancelDelivery：自身受理的在途条目 → cancelled:true + content + 流中断 + 空条目帧', async () => {
+      // startGap 拉到 20ms：cancel（ack 1ms）落在首个阶段检查点之前——若收归失效，完整流
+      //（thinking/tool/text/complete）会在 ~10ms 内走完，60ms 处断言「无后续阶段帧」即证中断
+      setMockTiming({ ...FAST_TIMING, startGap: 20 })
+      const frames: ServerMessageUnion[] = []
+      const un = chat.streamSubscribe('s-cancel', (m) => frames.push(m))
+      await chat.submitDelivery('s-cancel', 'CANCEL-ME-FULL-TEXT', 'u-cancel-1')
+      const reply = await chat.cancelDelivery('s-cancel', 'u-cancel-1')
+      expect(reply).toEqual({ clientUuid: 'u-cancel-1', cancelled: true, content: 'CANCEL-ME-FULL-TEXT' })
+      // 派生视图清条目（真实内核收回后条目离开 active 集 → 帧不含它）
+      const lastDelivery = [...frames].reverse().find((m) => m.type === 'session.delivery')
+      expect((lastDelivery!.payload as { entries: unknown[] }).entries).toEqual([])
+      // 流在取消检查点中断：分片采样断言无内容 delta、无 complete（负向断言每片核一次——
+      // 若收归失效，完整流在 ~25ms 内走完，靠后分片即红；thinking_start 在 startGap sleep
+      // 之后无检查点 emit，不在判据内）
+      for (let slice = 0; slice < 12; slice += 1) {
+        await new Promise((r) => setTimeout(r, 5))
+        expect(frames.some((m) => m.type === 'message.thinking_delta')).toBe(false)
+        expect(frames.some((m) => m.type === 'message.complete')).toBe(false)
+      }
+      un()
     })
   })
 
@@ -1199,10 +1225,10 @@ describe("run-send-stream", () => {
       expect(pushedTypes.filter((t) => t === 'extension:widgetGui')).toHaveLength(2)
     })
 
-    it('取消（isCancelled 恒 true）：仅 message_start 后提前返回', async () => {
+    it('取消（isCancelled 恒 true）：首帧前零帧提前返回（P-07-8 收回条目零回合）', async () => {
       const h = makeHarness(true)
       await runSendStream('s1', 'hello', h.deps)
-      expect(types(h.emitted)).toEqual(['message.message_start'])
+      expect(types(h.emitted)).toEqual([])
       expect(h.pushed).toHaveLength(0)
     })
   })

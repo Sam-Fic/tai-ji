@@ -36,7 +36,16 @@
     <!-- header：workflow 名 + slug + 收起钮（demo 确认形态：单行头，run 状态/时长归壳 header） -->
     <div class="flex shrink-0 items-center gap-2 px-3.5 pb-1.5 pt-3" data-testid="wf-viz-agent-drawer-head">
       <Workflow class="size-[15px] shrink-0 text-neutral-dim" aria-hidden="true" />
-      <span class="min-w-0 truncate font-mono text-xs font-medium text-neutral-fg">{{ run.scriptName }}</span>
+      <!-- run 名：显示 scriptName（core 已归为短名），存在 scriptPath 时悬停出完整路径 + 复制 -->
+      <HoverCopy
+        v-if="run.scriptPath"
+        :text="run.scriptPath"
+        :label="t('panel.workflowViz.agentDrawerScriptPath')"
+        testid="wf-viz-agent-drawer-script"
+      >
+        <span class="min-w-0 truncate font-mono text-xs font-medium text-neutral-fg">{{ run.scriptName }}</span>
+      </HoverCopy>
+      <span v-else class="min-w-0 truncate font-mono text-xs font-medium text-neutral-fg">{{ run.scriptName }}</span>
       <span v-if="run.slug" class="shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-dim">{{ run.slug }}</span>
       <Button
         variant="ghost"
@@ -59,7 +68,7 @@
       role="tablist"
     >
       <div
-        v-for="callId in openTabs"
+        v-for="(callId, tabIdx) in openTabs"
         :key="callId"
         data-testid="wf-viz-agent-drawer-tab-item"
         :data-call-id="callId"
@@ -79,7 +88,14 @@
         @keydown.space.prevent="activate(callId)"
       >
         <span class="size-1.5 shrink-0 rounded-full" :class="tabDotClass(callOf(callId)?.status)" />
-        <span class="max-w-36 truncate">{{ callOf(callId)?.agent ?? `#${callId}` }}</span>
+        <!-- call.agent 显示短名（agent ref 路径取 basename），悬停出完整引用 + 复制 -->
+        <HoverCopy
+          :text="callOf(callId)?.agent ?? `#${callId}`"
+          :label="t('panel.workflowViz.agentDrawerAgentRef')"
+          :testid="`wf-viz-agent-drawer-tab-name-${tabIdx}`"
+        >
+          <span class="max-w-36 truncate" :data-testid="`wf-viz-agent-drawer-tab-label-${tabIdx}`">{{ callAgentLabel(callId) }}</span>
+        </HoverCopy>
         <Button
           variant="ghost"
           data-testid="wf-viz-agent-drawer-tab-close"
@@ -109,7 +125,8 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Workflow, X } from '@lucide/vue'
-import { Button } from '@taiji/ui'
+import { Button, HoverCopy } from '@taiji/ui'
+import { displayAgentName } from '@taiji/shared'
 import AgentTabContent from './AgentTabContent.vue'
 import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 import { registerModalSurface } from '@/composables/features/app/modal-surface-registry'
@@ -155,6 +172,12 @@ const activeCall = computed<WorkflowAgentCall | undefined>(() => {
 
 function callOf(callId: number): WorkflowAgentCall | undefined {
   return props.run.agentCalls.find((c) => c.id === callId)
+}
+
+/** tab 主名：call.agent 若是 agent ref 路径则取 basename（短名），非路径值原样。 */
+function callAgentLabel(callId: number): string {
+  const agent = callOf(callId)?.agent
+  return agent === undefined ? `#${callId}` : displayAgentName(agent)
 }
 
 function tabDotClass(status: WorkflowAgentCall['status'] | undefined): string {

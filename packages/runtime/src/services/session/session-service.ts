@@ -48,7 +48,7 @@ import { SessionRecords } from './session-records.js'
 import { createModelOverrideQuery } from './model-override-query.js'
 import type { OversizeAwareResult } from './session-records.js'
 import { SessionModelControl } from './session-model-control.js'
-import { isModelInRegistry, providerHasCredential } from './session-model-guards.js'
+import { isModelInRegistry, isProviderInstance, providerHasCredential } from './session-model-guards.js'
 import { SessionHistoryReader } from './history-reader.js'
 import type { HistoryFileReadResult, HistoryWindowResult } from '../session-history.js'
 import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, resolveLaunchPresetOptions } from './launch-params.js'
@@ -88,6 +88,8 @@ import type { DeliverySubmitResult, SessionDeliveryRegistry } from './session-de
 import type { WorkspaceService } from '../workspace/workspace-service.js'
 import { SessionLifecycle } from './session-lifecycle.js'
 import { RevokeOrchestrator } from './revoke-orchestrator.js'
+import { EditResendOrchestrator } from './edit-resend-orchestrator.js'
+import type { EditResendOutcome } from './edit-resend-orchestrator.js'
 // B3 ensure 链分支（btw-question M2-b 授权）：ensureActive 对 btw 线转自建附着编排。
 // type-only（本文件对 btw-service 零 value 依赖，无环——btw-service 不反向 import 本文件）。
 import type { BtwService } from './btw-service.js'
@@ -179,6 +181,13 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 构造点在 dispatcher 之后（sendSystemCommand 依赖其实例），见 assembleSubmodules。
    */
   private revokeOrchestrator!: RevokeOrchestrator
+  /**
+   * 编辑重发编排域（edit-resend 设计要点 1）：editAndResend 编排——revoking hold 临界区内
+   * 定位 → __taiji_nav__ <entryId> taiji:edited 回退 → 复核 → 派生态失效 → 经 dispatcher
+   * sendMessage 投递。构造点在 dispatcher 之后（信令与投递依赖其实例），与 revoke 编排同一
+   * 装配段；树语义纯函数与撤回共享 session-tree-snapshot.ts。
+   */
+  private editResendOrchestrator!: EditResendOrchestrator
   /**
    * [MF-1-7 装配收编] 后置注入槽（组合根创建晚于本类构造，对齐 setMessageBus 先例）：
    * 原进程内活动槽已删，依赖经本 Facade 流转给 dispatcher 与 revoke 编排；注入前按
@@ -471,6 +480,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // 未注入 / listProviders 抛错时 fail-open，宁可落双因文案也不误报更「确定」的码）。
       isModelRegistered: (provider, modelId) => isModelInRegistry(this.configService, provider, modelId),
       hasProviderCredential: (provider) => providerHasCredential(this.configService, provider),
+      // provider-instances K1：实例分型（注册表命中但 pi 进程在会话加载时才注册实例）。
+      isProviderInstance: (provider) => isProviderInstance(this.configService, provider),
       // U3/D9 ②：路由条目分支的扩展装载态查询（extensionService 构造注入，闭包动态读
       // disabled-packages.json；未注入 extensionService 的测试构造按 fail-open 返 true）。
       isRouteExtensionLoadable: () => !(this.extensionService?.isRouteExtensionDisabled() ?? false),
@@ -610,6 +621,23 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       // [MF-1-7] 投递注册表：后置注入槽动态读（getter 延迟解析——注册表晚于本类构造）。
       registry: () => this.deliveryRegistry,
       sendSystemCommand: (sid, cmd, req) => this.dispatcher.sendSystemCommand(sid, cmd, req),
+    })
+
+    // 编辑重发编排域（edit-resend 设计要点 1）：deps 与撤回编排同源七件 + sendMessage 投递
+    // 入口（dispatcher.sendMessage = BeforeSend hook + submitToKernel，与 delivery.submit
+    // 同一受理面；经本 Facade 的 sendMessage 走同一组合点）。信令 label 固定 taiji:edited
+    //（LabelEntry 审计锚，runtime 侧引用 shared TAIJI_NAV_LABEL_EDITED，编排内构造）。
+    this.editResendOrchestrator = new EditResendOrchestrator({
+      getSession: (sessionId) => this.lifecycle.get(sessionId),
+      ensureActive: (sessionId) => this.ensureActive(sessionId),
+      hasRunningWorkflow: async (sessionId) =>
+        (await this.records.getWorkflows(sessionId)).records.some((r) => r.status === 'running'),
+      invalidateDerivedState: (sessionId) => this.records.invalidateDerivedState(sessionId),
+      notifyEntryInvalidation: (sessionId) => this.revocationSignalNotifier?.(sessionId),
+      registry: () => this.deliveryRegistry,
+      sendSystemCommand: (sid, cmd, req) => this.dispatcher.sendSystemCommand(sid, cmd, req),
+      sendMessage: (sid, content, images, clientUuid) =>
+        this.sendMessage(sid, content, images, clientUuid),
     })
 
     // 后台任务域组装（u-runtime-rpc①②）：广播回调经 this.messageBus 动态读（getter 语义，
@@ -1244,6 +1272,21 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    */
   revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
     return this.revokeOrchestrator.revokeMessage(sessionId, targetId)
+  }
+
+  /**
+   * 编辑重发编排入口（edit-resend 设计）：编排全在 EditResendOrchestrator，终态见
+   * EditResendOutcome（ok 臂 = 内核受理回执；error 臂 = 撤回六码闭集 + blocked /
+   * kernel-unwired 内部标记码——handler 映射 envelope）。编排 throw（装配缺失类）由
+   * transport handler 收尾。
+   */
+  editAndResend(
+    sessionId: string,
+    targetId: string,
+    content: string,
+    clientUuid: string,
+  ): Promise<EditResendOutcome> {
+    return this.editResendOrchestrator.editAndResend(sessionId, targetId, content, clientUuid)
   }
 
   // ── subagent/workflow 记录域（S6 迁出至 session-records.ts；磁盘扫描/引擎配置/动作详见该模块）──

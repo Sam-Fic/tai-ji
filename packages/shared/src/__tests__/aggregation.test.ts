@@ -486,8 +486,8 @@ describe('复合串对齐键工具（set_model / 会话还原 / 目录注入共�
 // ── A11-8 wire 类型与 kind 枚举完备（编译期契约断言） ────────────────────────────────
 
 describe('wire 帧与 kind 枚举完备（F2 契约前移）', () => {
-  it('ProviderKind 含 aggregation（D4 ① 枚举扩展）', () => {
-    expectTypeOf<ProviderKind>().toEqualTypeOf<'catalog' | 'custom' | 'aggregation'>()
+  it('ProviderKind 含 aggregation + instance（D4 ① 枚举扩展 + provider-instances 设计第四值）', () => {
+    expectTypeOf<ProviderKind>().toEqualTypeOf<'catalog' | 'custom' | 'aggregation' | 'instance'>()
   })
 
   it('ProviderInfo.kind 可选 ProviderKind（既有构造点零破坏）', () => {

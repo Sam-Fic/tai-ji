@@ -201,7 +201,10 @@ function mainPoolExcludes(pkg) {
         )
       }
       const items = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])
-      if (items.length === 0) {
+      // REAL_PI_TESTS 允许为空：2026-12-03 起全部 real-LLM equivalence 已迁 INTEGRATION_TESTS，
+      // 数组按维护契约保留为空注册位（vitest.config.ts REAL_PI_TESTS 注释）；INTEGRATION_TESTS
+      // 空才是提取漂移信号。
+      if (arrName === 'INTEGRATION_TESTS' && items.length === 0) {
         throw new Error(`[zero-mock-pool] packages/runtime/vitest.config.ts 的 ${arrName} 提取为空——数组非空是现状事实，提取逻辑漂移`)
       }
       out.push(...items)

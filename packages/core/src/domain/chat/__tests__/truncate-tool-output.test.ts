@@ -13,6 +13,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   truncateToBytes,
+  truncateToUtf8Prefix,
   truncateToolCall,
   truncateToolOutput,
   truncateToolOutputBatch,
@@ -103,6 +104,52 @@ describe('truncateToolCall（超限截断，性能重构回归锁定）', () => 
     // 4 字节 = '中' + 1 字节 → 回退到 3 字节（1 个完整 '中'）
     expect(truncateToBytes('中中', 4)).toBe('中')
     expect(truncateToBytes('abc', 2)).toBe('ab')
+  })
+})
+
+describe('truncateToUtf8Prefix（有界 UTF-8 前缀，BashOutputBlock 预览）', () => {
+  it('预算 ≤ 0 → 空串（无有效预算即无前缀）', () => {
+    expect(truncateToUtf8Prefix('abc', 0)).toBe('')
+    expect(truncateToUtf8Prefix('abc', -1)).toBe('')
+  })
+
+  it('ASCII 在预算内 → 原样整串返回', () => {
+    expect(truncateToUtf8Prefix('abc', 3)).toBe('abc')
+    expect(truncateToUtf8Prefix('abc', 10)).toBe('abc')
+  })
+
+  it('ASCII 超预算 → 截到字节前缀', () => {
+    expect(truncateToUtf8Prefix('abcdef', 4)).toBe('abcd')
+  })
+
+  it('CJK：预算落在字符中间 → 回退到完整字符边界，不切断多字节字符', () => {
+    // 3×'中' = 9 字节；预算 7 → 只保留 2 个完整 '中'（6 字节）
+    expect(truncateToUtf8Prefix('中中中', 7)).toBe('中中')
+    // 预算恰好覆盖全部字符 → 整串返回
+    expect(truncateToUtf8Prefix('中中中', 9)).toBe('中中中')
+  })
+
+  it('两字节字符：宽度计入预算，越界字符不保留', () => {
+    // 'é' = 2 字节；'a'+é = 3 字节 > 预算 2 → 只保留 'a'
+    expect(truncateToUtf8Prefix('aé', 2)).toBe('a')
+    expect(truncateToUtf8Prefix('aé', 3)).toBe('aé')
+  })
+
+  it('四字节 emoji（surrogate pair）：整对保留或整对舍弃，不切半个 codepoint', () => {
+    // '😀' = 4 字节 / 2 code units；预算 3 → 舍弃整对
+    expect(truncateToUtf8Prefix('a😀', 3)).toBe('a')
+    // 预算 5 → 'a' + 完整 '😀'（5 字节）
+    expect(truncateToUtf8Prefix('a😀b', 5)).toBe('a😀')
+    // 预算 6 → 'a😀b'
+    expect(truncateToUtf8Prefix('a😀b', 6)).toBe('a😀b')
+  })
+
+  it('混合多字节前缀恒为合法 UTF-8：解码无 replacement char 且字节数不超预算', () => {
+    const input = 'a中😀é'.repeat(20)
+    const prefix = truncateToUtf8Prefix(input, 37)
+    expect(byteLen(prefix)).toBeLessThanOrEqual(37)
+    expect(prefix.includes('\uFFFD')).toBe(false)
+    expect(input.startsWith(prefix)).toBe(true)
   })
 })
 

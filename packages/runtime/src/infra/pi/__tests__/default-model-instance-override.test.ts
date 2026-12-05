@@ -1,0 +1,210 @@
+/**
+ * default-model-instance-override.test（provider-instances 设计；修剪轮 provider-instances-r2）。
+ *
+ * 断言面：默认模型有效性裁定对实例的「有效模型集」与「可用凭据」两条读侧判据——
+ * - 显式 models override 存在即整表覆盖：default 指向 override 条目时原样存活（不 auto-fix
+ *   改写 settings.json），指向 override 之外的 base 模型时按 override 首项 auto-fix；条目 id
+ *   不在 base 当前可见集的丢弃（与 pi 侧实例桥同一判定链），畸形条目 = 该实例不作默认候选；
+ * - command 形态（`!` 前缀）凭据的实例按无凭据处置（与 listProviders、pi 侧实例桥读侧拒绝
+ *   同一结论）：不裁定，走 fallback；
+ * - 有效模型集跟随 base 当前可见集（G8）：目录投喂 fresh 带来的新模型设为实例默认时原样存活
+ *   （不被 auto-fix 改写）；overlay expired（pi 侧目录投喂已撤销）时判失效并 auto-fix。
+ *
+ * 环境：models/settings 路径重定向到 mkdtemp（fs-guard 白名单内）；实例清单经
+ * initProviderInstancesReader 注入（生产组合根同款装配形态）。
+ *
+ * 真文件系统协作（mkdtemp）：入真文件系统协作测试池（TAIJI_TEST_INTEGRATION=1 真跑）。
+ */
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ProviderInstance } from '@taiji/shared'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import builtinData from '../../../generated/builtin-providers.json'
+import type { IProviderCredentialResolver } from '../../../services/ports/provider-credential-resolver.js'
+import {
+  findValidDefaultModel,
+  getDefaultModel,
+  initProviderCredentialResolver,
+  initProviderInstancesReader,
+  setModelsPath,
+} from '../pi-provider-store.js'
+import { invalidateSettingsCache, readSettings, setSettingsPath } from '../pi-settings-store.js'
+
+let dir: string
+let agentDir: string
+
+const anthropicBaseModelIds: string[] = (builtinData.providers as Array<{ id: string; models: Array<{ id: string }> }>)
+  .find(p => p.id === 'anthropic')?.models.map(m => m.id) ?? []
+
+function writeSettings(defaultProvider?: string, defaultModel?: string): void {
+  const s: Record<string, unknown> = {}
+  if (defaultProvider) s.defaultProvider = defaultProvider
+  if (defaultModel) s.defaultModel = defaultModel
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify(s, null, 2))
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'default-model-instance-'))
+  agentDir = join(dir, 'agent')
+  mkdirSync(agentDir, { recursive: true })
+  process.env.TAIJI_AGENT_DATA_DIR = dir
+  setModelsPath(join(agentDir, 'models.json'))
+  setSettingsPath(join(agentDir, 'settings.json'))
+  invalidateSettingsCache()
+})
+
+afterEach(() => {
+  initProviderInstancesReader(undefined)
+  initProviderCredentialResolver(undefined)
+  delete process.env.TAIJI_AGENT_DATA_DIR
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+})
+
+function injectInstances(instances: Array<{ id: string; instanceOf: string } & Partial<Omit<ProviderInstance, 'id' | 'instanceOf'>>>): void {
+  initProviderInstancesReader({ listSync: () => instances as ProviderInstance[] })
+}
+
+describe('实例默认模型裁定：models override 读侧整表覆盖', () => {
+  /** override 选中 / 未选中的两个真实 base 模型（选择条目必须解析到 base 当前定义）。 */
+  const SELECTED = anthropicBaseModelIds[0]!
+  const UNSELECTED = anthropicBaseModelIds.find(id => id !== SELECTED)!
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  beforeEach(() => {
+    consoleWarn.mockClear()
+  })
+
+  it('default 指向 override 条目 → 原样存活（wasFixed:false，settings 不被改写）', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED }] }])
+    writeSettings('anthropic-2', SELECTED)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: SELECTED }, wasFixed: false })
+    expect(getDefaultModel()).toEqual({ provider: 'anthropic-2', modelId: SELECTED })
+    expect(readSettings().defaultModel).toBe(SELECTED)
+  })
+
+  it('default 指向 override 之外的 base 模型 → 按有效集（override）首项 auto-fix', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED }] }])
+    writeSettings('anthropic-2', UNSELECTED)
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: SELECTED })
+    expect(outcome.wasFixed).toBe(true)
+  })
+
+  it('override 条目 id 不在 base 当前可见集（pi 侧实例桥同样丢弃该条）→ 全部丢弃视同缺省继承：default 指向它判失效并 auto-fix', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'ghost-model' }] }])
+    writeSettings('anthropic-2', 'ghost-model')
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: SELECTED })
+    expect(outcome.wasFixed).toBe(true)
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('丢弃 1 of 1 个条目'))
+  })
+
+  it('override 含畸形条目 → 该实例不作默认候选（pi 侧实例桥同样跳过注册）：返回 null、settings 不被改写', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [null] as unknown as ProviderInstance['models'] }])
+    writeSettings('anthropic-2', SELECTED)
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
+    expect(readSettings().defaultModel).toBe(SELECTED)
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('含畸形条目'))
+  })
+
+  it('override 缺省：default 指向 base 模型原样存活（行为回归不变）', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' }])
+    writeSettings('anthropic-2', SELECTED)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: SELECTED }, wasFixed: false })
+  })
+})
+
+describe('实例默认模型裁定：command 形态凭据 = 无凭据', () => {
+  it('! 前缀凭据的实例不裁定（pi 侧不注册，默认指向它时不冒充有效）', () => {
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: '!echo should-not-run' }])
+    writeSettings('anthropic-2', anthropicBaseModelIds[0])
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toBeNull()
+    expect(outcome.wasFixed).toBe(false)
+    expect(readSettings().defaultModel).toBe(anthropicBaseModelIds[0])
+  })
+})
+
+describe('实例默认模型裁定跟随 base 当前可见集（G8：与设置页实例行、pi 侧实例同一集合）', () => {
+  const OVERLAY_ONLY = 'g8-overlay-new-model'
+
+  /** 目录投喂落盘的 overlay（runtime provider-catalog-overlay.json）；lastModified 晚于快照构建时刻 = fresh。 */
+  function writeOverlay(lastModified: number): void {
+    writeFileSync(join(dir, 'provider-catalog-overlay.json'), JSON.stringify({
+      version: 1,
+      checkedAt: Date.now(),
+      entries: {
+        anthropic: {
+          lastModified,
+          models: [{
+            id: OVERLAY_ONLY, name: 'Claude Overlay New', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com',
+            reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 200000, maxTokens: 8192,
+          }],
+        },
+      },
+    }))
+  }
+
+  it('目录投喂 fresh 带来的新模型设为实例默认 → 原样存活（wasFixed:false，settings.json 不被改写）', () => {
+    writeOverlay(Date.now() + 86_400_000)
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' }])
+    writeSettings('anthropic-2', OVERLAY_ONLY)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-2', modelId: OVERLAY_ONLY }, wasFixed: false })
+    expect(getDefaultModel()).toEqual({ provider: 'anthropic-2', modelId: OVERLAY_ONLY })
+    expect(readSettings().defaultModel).toBe(OVERLAY_ONLY)
+  })
+
+  it('overlay expired：pi 侧目录投喂已撤销该条目 → 判失效并按快照首项 auto-fix（显示 = 生效）', () => {
+    writeOverlay(1)
+    injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' }])
+    writeSettings('anthropic-2', OVERLAY_ONLY)
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: anthropicBaseModelIds[0] })
+    expect(outcome.wasFixed).toBe(true)
+  })
+})
+
+describe('默认模型惰性兜底：停用实例不作候选，启用且带凭据的兄弟实例作候选', () => {
+  /** 凭据 resolver 替身：给定 id 一律判「凭据可解析」（停用实例的 key 仍留在文件里，同一形态）。 */
+  function injectResolver(credentialedIds: string[]): void {
+    initProviderCredentialResolver({
+      hasProviderCredential: (id: string) => credentialedIds.includes(id),
+      listCredentialBackedProviderIds: () => new Set(credentialedIds),
+      resolveProviderCredential: async () => undefined,
+      resolveProviderApiKeyRaw: async () => undefined,
+      resolveProviderBaseUrl: () => undefined,
+    } as unknown as IProviderCredentialResolver)
+  }
+
+  it('同 id 首实例被停用 → 凭据仍可解析也不被惰性兜底重选为默认（返回 null，settings 不被改写）', () => {
+    injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k', enabled: false }])
+    injectResolver(['anthropic'])
+    writeSettings('anthropic', anthropicBaseModelIds[0])
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
+    expect(readSettings().defaultProvider).toBe('anthropic')
+  })
+
+  it('default 指向已停用的后缀实例 → 惰性兜底取启用且带凭据的兄弟实例（临时展示，不写回 settings）', () => {
+    injectInstances([
+      { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k2', enabled: false },
+      { id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k3' },
+    ])
+    injectResolver(['anthropic-2', 'anthropic-3'])
+    writeSettings('anthropic-2', anthropicBaseModelIds[0])
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-3', modelId: anthropicBaseModelIds[0] }, wasFixed: false })
+    expect(readSettings().defaultProvider).toBe('anthropic-2')
+  })
+
+  it('兄弟实例无可用凭据（command 形态）或同样被停用 → 不作候选', () => {
+    injectInstances([
+      { id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k2', enabled: false },
+      { id: 'anthropic-3', instanceOf: 'anthropic', apiKey: '!echo should-not-run' },
+      { id: 'anthropic-4', instanceOf: 'anthropic', apiKey: 'k4', enabled: false },
+    ])
+    injectResolver(['anthropic-2', 'anthropic-3', 'anthropic-4'])
+    writeSettings('anthropic-2', anthropicBaseModelIds[0])
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
+  })
+})

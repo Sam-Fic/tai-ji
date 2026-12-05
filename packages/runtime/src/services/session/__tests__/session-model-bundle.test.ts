@@ -1,5 +1,5 @@
 import type { IConfigService, IEventAdapter, IExtensionService } from '../../../interfaces.js';
-import { ENGINE_MODEL_MISSING, MODEL_NOT_FOUND, PROVIDER_CREDENTIAL_MISSING, SESSION_ACTIVATE_FAILED, SESSION_NOT_FOUND } from '../../../utils/errors.js';
+import { ENGINE_MODEL_MISSING, MODEL_NOT_FOUND, PROVIDER_CREDENTIAL_MISSING, PROVIDER_INSTANCE_NOT_IN_SESSION, SESSION_ACTIVATE_FAILED, SESSION_NOT_FOUND } from '../../../utils/errors.js';
 import { ExtensionService } from '../../extension-service.js';
 import type { IConfigStore } from '../../ports/config.js';
 import type { IExtensionSettings } from '../../ports/extension-settings.js';
@@ -45,6 +45,8 @@ interface FixtureOptions {  // oe-exempt:20261027:test:
   ensureActiveImpl?: () => Promise<IPiEngine>
   isModelRegistered?: (provider: string, modelId: string) => boolean
   hasProviderCredential?: (provider: string) => boolean
+  /** provider 是否为 provider 实例（provider-instances K1 分型；缺省非实例）。 */
+  isProviderInstance?: (provider: string) => boolean
 }
 
 
@@ -72,6 +74,8 @@ function makeFixture(optsOrGetState: FixtureOptions | (() => Promise<unknown>) =
     ensureActive,
     isModelRegistered: opts.isModelRegistered ?? (() => true),
     hasProviderCredential: opts.hasProviderCredential ?? (() => true),
+    // provider-instances K1：实例分型判据（缺省非实例）
+    isProviderInstance: opts.isProviderInstance ?? (() => false),
     // U3/D9 ②：路由条目分支的扩展装载态（本文件用例不触及聚合 provider，恒已装载）
     isRouteExtensionLoadable: () => true,
   })
@@ -175,6 +179,14 @@ describe('switchModel — Model not found 三型分型（U2/§3.4）', () => {
 
   it('模型在注册表、凭据齐备 → ENGINE_MODEL_MISSING（快照未同步或配置坏，双因文案）', async () => {
     await expectCode({ isModelRegistered: () => true, hasProviderCredential: () => true }, ENGINE_MODEL_MISSING)
+  })
+
+  it('模型属于 provider 实例、凭据齐备 → PROVIDER_INSTANCE_NOT_IN_SESSION（运行中新增实例：恢复路径 = 新建会话，不落「稍等重试」双因文案）', async () => {
+    await expectCode({ isModelRegistered: () => true, hasProviderCredential: () => true, isProviderInstance: () => true }, PROVIDER_INSTANCE_NOT_IN_SESSION)
+  })
+
+  it('实例无凭据时仍落 PROVIDER_CREDENTIAL_MISSING（凭据分型先于实例分型）', async () => {
+    await expectCode({ isModelRegistered: () => true, hasProviderCredential: () => false, isProviderInstance: () => true }, PROVIDER_CREDENTIAL_MISSING)
   })
 
   it('非 Model not found 文本错误原样透传（不吞不重包）', async () => {
@@ -639,7 +651,7 @@ const sessionsDirMock = vi.hoisted(() => ({ value: '/mock/not-yet-initialized' }
 // [session-cold-switch-perf §3.3-2] restoreSession 消费预热槽：槽空回退现状 spawn 链时
 // 「顺带补位」会经同一构造链再调一次 pm.createSession（后台），使 spawnOptions 的
 // toHaveBeenCalledTimes(1) 与 mock.calls[0] 取值错位。槽本体由
-// src/__tests__/warmup-pi-slot.test.ts 覆盖，此处 mock 恒空槽（take 恒 empty、零补位）。
+// src/__tests__/session-lifecycle-restore-seeding.test.ts（warmup-pi-slot 节）覆盖，此处 mock 恒空槽（take 恒 empty、零补位）。
 vi.mock('../warmup-pi-slot.js', () => {
   return {
     WARMUP_SLOT_SESSION_ID: 'warmup-pi-slot',

@@ -20,6 +20,7 @@
     <div
       v-for="(row, i) in rows"
       :key="row.key"
+      v-memo="rowMemoDeps(row, i)"
       v-bind="rowAnchorAttrs"
       class="agg-row-in"
       :style="{ animationDelay: `${rowDelayMs(i)}ms` }"
@@ -96,6 +97,14 @@ const rows = computed<TapeRow[]>(() => {
   }
   return out
 })
+
+/** 行级 memo：块事实、思考展开态、进行态与行号变化才 patch；段切分的包装对象重建不触发。 */
+function rowMemoDeps(row: TapeRow, index: number): unknown[] {
+  const thinkingOpen = row.kind === 'thinking'
+    ? openThinkingIds.value.has((row.block.block.ref as ThinkingBlock).id)
+    : false
+  return [row.block.block.ref, thinkingOpen, props.live, index]
+}
 
 /** 行错峰延迟常量：打开窗口时首行 30ms 起、逐行 +10ms、封顶 160ms */
 const ROW_DELAY_BASE_MS = 30
