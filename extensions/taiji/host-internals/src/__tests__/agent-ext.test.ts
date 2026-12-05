@@ -30,6 +30,11 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
+// 静态 import：模块图加载发生在文件 import 阶段（不占 testTimeout 预算）。
+// [HISTORICAL] 曾用用例内 await import()——首次动态加载 ~1.1s 全算进首个用例
+// 的 testTimeout；coverage-gate 全仓并发下 CPU 饱和即破 5s 预算误红。
+import extensionFactory from "../index.js";
+
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -104,17 +109,10 @@ async function runCommand(
   await cmd.handler(args, ctx);
 }
 
-/** 加载默认导出工厂（wiring 入口）。 */
-async function loadExtension(): Promise<(pi: ExtensionAPI) => void> {
-  const mod = await import("../index.js");
-  return mod.default;
-}
-
 describe("index.ts wiring SDK 契约", () => {
-  it("注册恰好两个命令（__taiji_get_system_prompt__ / __taiji_nav__），各带非空 description", async () => {
-    const ext = await loadExtension();
+  it("注册恰好两个命令（__taiji_get_system_prompt__ / __taiji_nav__），各带非空 description", () => {
     const h = createWiringHarness();
-    ext(h.pi);
+    extensionFactory(h.pi);
     expect([...h.commands.keys()].sort()).toEqual([
       "__taiji_get_system_prompt__",
       "__taiji_nav__",
@@ -127,9 +125,8 @@ describe("index.ts wiring SDK 契约", () => {
   });
 
   it("__taiji_get_system_prompt__ → appendEntry 写 taiji:current-system-prompt（fullText/charCount/fetchedAt 形状，不写其他 customType）", async () => {
-    const ext = await loadExtension();
     const h = createWiringHarness();
-    ext(h.pi);
+    extensionFactory(h.pi);
     const prompt = "prompt body\nline-1";
     const { ctx, getSystemPrompt } = createCtx(prompt);
     await runCommand(h, "__taiji_get_system_prompt__", "", ctx);
@@ -146,9 +143,8 @@ describe("index.ts wiring SDK 契约", () => {
   });
 
   it("__taiji_nav__ → 调 ctx.navigateTree 参数三件套逐字（entryId 直传 / summarize:false / label:'taiji:revoked'）", async () => {
-    const ext = await loadExtension();
     const h = createWiringHarness();
-    ext(h.pi);
+    extensionFactory(h.pi);
     const { ctx, navigateTree } = createCtx();
     await runCommand(h, "__taiji_nav__", "msg-entry-1", ctx);
 
@@ -160,9 +156,8 @@ describe("index.ts wiring SDK 契约", () => {
   });
 
   it("__taiji_nav__ handler 把 navigateTree 的 promise 纳入自身返回链（D1 写法契约判别：返回 promise 非 undefined 且 settle 严格晚于 navigateTree——非 fire-and-forget）", async () => {
-    const ext = await loadExtension();
     const h = createWiringHarness();
-    ext(h.pi);
+    extensionFactory(h.pi);
     // deferred sentinel：可控 resolve 时点。写法契约（D1）：pi `await command.handler(...)`
     // 接住的 promise 必须等待 navigateTree 完成——「revokeMessage reply 前树变更+落盘
     // 完成」的保证链。判别两违禁形态：①同步花括号体 fire-and-forget 返回 undefined；
