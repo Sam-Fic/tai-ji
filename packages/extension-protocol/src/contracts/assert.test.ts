@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { assertContractPayload, assertDetails, CompatContractViolation } from './assert'
 import { CONTRACTS } from './index'
+import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import { SYSTEM_NOTICES } from '../system-notices/registry'
 
 const valid = { id: 'a', status: 'running', agent: 'x', startedAt: 1 }
@@ -52,5 +53,16 @@ describe('customType contract assertions', () => {
     for (const contract of Object.values(CONTRACTS)) expect(contract.id).toBe(contract.customType)
     for (const notice of SYSTEM_NOTICES) expect(Object.keys(CONTRACTS)).toContain(notice.customType)
     expect(new Set(Object.values(CONTRACTS).filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify).map((contract) => contract.customType))).toEqual(new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify']))
+  })
+
+  it('complete-notify 轻量清单与 CONTRACTS 全索引派生双向 parity（isCompleteNotify 单源防漂移）', () => {
+    // 谓词与 shared message.ts 既有派生（contracts/complete-notify.ts 沿用同形态）逐字一致：
+    // Set 全等同时抓两个方向的漂移——① 新契约登记 isCompleteNotify=true 但未进
+    // complete-notify 三模块清单（轻量清单少员，shared 冷载侧漏员）；② 清单含
+    // 非完成通知契约（多员，误藏正常 custom_message）。
+    const fullDerived = Object.values(CONTRACTS)
+      .filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify === true)
+      .map((contract) => contract.customType)
+    expect(new Set(fullDerived)).toEqual(COMPLETE_NOTIFY_CUSTOM_TYPES)
   })
 })

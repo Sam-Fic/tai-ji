@@ -194,3 +194,13 @@ export const CONTRACTS = {
 export type ContractCustomType = keyof typeof CONTRACTS
 export type ExtensionLogCustomType = Extract<ContractCustomType, `${string}:log`>
 export type ExtensionLogName = ExtensionLogCustomType extends `${infer Name}:log` ? Name : never
+
+// 断言纯核与完成通知轻量清单纳入登记表聚合图（contracts-index-sync 对账要求 contracts/
+// 下全部非测试文件被 index 装载图覆盖——assert-core / complete-notify 此前仅被轻量层
+// 子出口引用，不在本表装载图内即 file-unindexed）。经本表转出不影响轻量层：
+// contracts-entry 直引 assert-core / complete-notify，不经本文件。
+import { CompatContractViolation, assertDetails } from './assert-core'
+import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
+import type { CompleteNotifyContract } from './complete-notify'
+export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
+export type { CompleteNotifyContract }

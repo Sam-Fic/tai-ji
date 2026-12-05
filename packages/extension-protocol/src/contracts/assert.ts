@@ -1,26 +1,10 @@
-import type { Static, TSchema } from 'typebox'
-import { Value } from 'typebox/value'
+import type { TSchema } from 'typebox'
 import { CONTRACTS } from './index'
+import { CompatContractViolation, assertDetails } from './assert-core'
 
-export class CompatContractViolation extends Error {
-  readonly code: 'COMPAT_PRODUCER_SCHEMA_VIOLATION' | 'COMPAT_NO_SCHEMA'
-  readonly customType: string
-  readonly errors: { path: string; message: string }[]
-
-  constructor(code: CompatContractViolation['code'], customType: string, errors: CompatContractViolation['errors'] = []) {
-    super(`${code}: ${customType}${errors.length > 0 ? ` (${errors.map((error) => `${error.path}: ${error.message}`).join('; ')})` : ''}`)
-    this.name = 'CompatContractViolation'
-    this.code = code
-    this.customType = customType
-    this.errors = errors
-  }
-}
-
-export function assertDetails<T extends TSchema>(schema: T, customType: string, value: unknown): Static<T> {
-  if (Value.Check(schema, value)) return value as Static<T>
-  const errors = [...Value.Errors(schema, value)].map((error) => ({ path: error.instancePath, message: error.message }))
-  throw new CompatContractViolation('COMPAT_PRODUCER_SCHEMA_VIOLATION', customType, errors)
-}
+// CompatContractViolation / assertDetails 的实体在 assert-core.ts（不 import 全量索引）。
+// 本模块保留 re-export：'./contracts/assert' 旧路径消费方（assert.test.ts 等）不受拆分影响。
+export { CompatContractViolation, assertDetails } from './assert-core'
 
 export function assertContractPayload(payload: { customType: string; details?: unknown; data?: unknown }): void {
   // hasOwnProperty 只查自有键：裸索引 CONTRACTS 会沿原型链命中原型键（constructor/toString

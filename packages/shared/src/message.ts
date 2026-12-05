@@ -4,15 +4,19 @@ import type { Segment } from './segments'
 import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
-import { CONTRACTS, CompatContractViolation, assertDetails, SubagentBgNotifyRecordSchema } from '@zhushanwen/extension-protocol/contracts'
+// 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
+// CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
+// 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
+import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
 import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
 /**
- * 完成通知类 customType（派生自系统消息登记表，不再手写集合）。
+ * 完成通知类 customType（派生自 extension-protocol 契约登记表的轻量单源，本符号纯转发）。
  *
- * 判据 = 登记表里 `audience === 'result'` 且 `display === true` 的消息：这些 custom_message
+ * 判据 = 登记表里 `isCompleteNotify === true` 的契约（subagent-bg-notify / workflow-result /
+ * managed-session-notify 三模块轻量清单，contracts/complete-notify.ts）：这些 custom_message
  * 由扩展经 delivery-port 送达并唤醒 agent 在后续 turn 处理结果——对用户是「已处理」的聚合
  * 行（core 按 details 折叠成一条边界行），原始 custom_message 行本身必须隐藏，否则同一事实
  * 两行可见。判定与登记表同步，新增结果类通知只登记不改本集合。
@@ -21,12 +25,11 @@ export type MessageRole = 'user' | 'assistant' | 'system'
  * - core apply-entry custom_message case：覆写 display:false（实时 customStart 喂 entry 与
  *   重开 replay 同一个 reducer 覆写点，2026-08-19 custom 双管线收敛）；
  * - runtime mapSessionEntries / entry-tree-builder：对称覆写 display:false（历史链路，方案 Z）。
+ *
+ * 防漂移：轻量清单与 CONTRACTS 全索引派生的全等由 extension-protocol assert.test.ts
+ * parity 用例双向锁定（新契约登记 isCompleteNotify 未进清单即红）。
  */
-// 显式 Set<string>：保持既有类型范围（成员常量是 as const 字面量类型，缺省推断会
-// 收窄成联合字面量 Set，令消费方 .has(entry.customType: string) 编译期红）
-export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set(
-  Object.values(CONTRACTS).filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify === true).map((contract) => contract.customType),
-)
+export { COMPLETE_NOTIFY_CUSTOM_TYPES } from '@zhushanwen/extension-protocol/contracts'
 
 /**
  * 派生链路（可见性判别的必需输入，不是可选装饰参数）：同一条 custom_message entry 有两条
@@ -767,7 +770,7 @@ export interface WorkflowResultNotify {
  * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性
  */
 export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotify | null {
-  const accepted = acceptContractRecord(CONTRACTS['workflow-result'].schema, details)
+  const accepted = acceptContractRecord(WORKFLOW_RESULT_CONTRACT.schema, details)
   if (!accepted) return null
   const d = accepted
   const runId = asRecordString(d.runId)
@@ -786,7 +789,7 @@ export interface ManagedSessionNotify {
 }
 
 export function parseManagedSessionNotify(details: unknown): ManagedSessionNotify | null {
-  const accepted = acceptContractRecord(CONTRACTS['managed-session-notify'].schema, details)
+  const accepted = acceptContractRecord(MANAGED_SESSION_NOTIFY_CONTRACT.schema, details)
   if (!accepted) return null
   const raw = accepted.reason ?? accepted.status
   if (raw === undefined) return null

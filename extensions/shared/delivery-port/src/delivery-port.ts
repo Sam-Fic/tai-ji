@@ -82,11 +82,11 @@ import {
   type MappedPendingStatus,
   type ResolvedSettlementReason,
 } from "@zhushanwen/extension-protocol";
-import {
-  DELIVERY_PORT_ACK_VERSION,
-  DELIVERY_PORT_OUTBOX_VERSION,
-  assertContractPayload,
-} from "@zhushanwen/extension-protocol/contracts";
+// 轻量层：单契约常量版本号（不拉全索引）
+import { DELIVERY_PORT_ACK_VERSION, DELIVERY_PORT_OUTBOX_VERSION } from "@zhushanwen/extension-protocol/contracts";
+// 全量层子出口：assertContractPayload 按词表查任意已登记 customType，真实需要
+// CONTRACTS 全索引（轻量层 ./contracts 已不再携带，轻符号消费方勿从这里引）
+import { assertContractPayload } from "@zhushanwen/extension-protocol/contracts-index";
 
 import {
   ACK_CUSTOM_TYPE,
