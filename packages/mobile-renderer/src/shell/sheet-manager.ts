@@ -27,7 +27,7 @@
 //
 // subagent 两级：列表态/详情态是 SubagentSheet 内部推进的呈现细节（§6.13 采用段），
 // 槽位只占 subagentList 一个名字；subagentDetail 死词表项已删（mobile-v3 C7 裁决——
-// 详情态不占槽，openSheet('subagentDetail') 在类型层编译错）。
+// 详情态不占槽，openSheet 该名字在类型层编译错）。
 
 import { computed, ref, type Ref } from 'vue'
 
@@ -80,7 +80,7 @@ export type SheetState =
 // taste:allow-no-data-owner W24-EX-B 随该条落定非草稿）：唯一活动 Sheet 槽位（null = 全关）
 const state: Ref<SheetState | null> = ref(null)
 
-// @data-owner #101 —— 同主表 #101（焦点起点内存半）：焦点起点（归还消费后清）
+// @data-owner #101 —— 同主表 #101（焦点起点内存半；taste:allow-no-data-owner W24-EX-B 同条）：焦点起点（归还消费后清）
 const focusAnchor = ref<HTMLElement | null>(null)
 
 /** 活动槽名只读视图（消费方判槽/条件挂载用；null = 全关。写入口只有 openSheet/closeSheet） */
