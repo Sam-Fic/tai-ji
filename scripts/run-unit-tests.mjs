@@ -11,11 +11,12 @@
  *   node scripts/run-unit-tests.mjs                       # 全仓，60s 预算
  *   node scripts/run-unit-tests.mjs --list                # 只打印包清单不执行
  *   node scripts/run-unit-tests.mjs --only <目录前缀>      # 缩小范围（可重复）
- *   node scripts/run-unit-tests.mjs --budget-seconds 60 --concurrency 3
+ *   node scripts/run-unit-tests.mjs --budget-seconds 60 --concurrency 5
  *
  * 退出码：0 全绿且在预算内 / 1 有包失败或超预算 / 2 环境错误（参数非法、无测试包）。
  */
 import { spawn } from 'node:child_process'
+import { availableParallelism } from 'node:os'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -52,6 +53,42 @@ function parsePositiveInt(raw, fallback, name) {
   return value
 }
 
+/**
+ * vitest 直拉 fast path（省 pnpm launcher 固定开销）。
+ *
+ * `pnpm --filter ./pkg run test` 每包要付 pnpm launcher 的 workspace 扫描成本
+ * （实测小包 2.6s vs 直接跑 vitest 1.8s，≈0.8s/包 × ~47 包 ≈ 38s CPU 求和，
+ * 并发 3 下 ≈ 12s 墙钟——60s 预算下的最大无语义开销）。故对「test 脚本就是裸
+ * vitest 调用」的包（绝大多数）直接 node 拉 vitest 入口、cwd 设包目录；其余
+ * 包装脚本（runtime 的 vitest-run.mjs、apps/electron 的 pnpm run test:main）
+ * 与脚本形态不确定时一律回退 pnpm，保持包脚本是唯一契约。快慢两路 env、stdio、
+ * detached、rc 语义完全一致。
+ */
+const VITEST_ENTRY = join(REPO_ROOT, 'node_modules', 'vitest', 'vitest.mjs')
+const SHELL_METACHARS = /[;&|<>$`]/
+
+function resolveSpawnPlan(pkg, testScript, workerCap) {
+  const trimmed = testScript.trim()
+  // runtime 的 wrapper（剥 pnpm `--` 前导后透传 vitest）也走直拉，避免 --filter 的
+  // launcher 开销；cap 附加在脚本路径后，wrapper 原样透传给 vitest。
+  const runtimeWrapper = /^node\s+scripts\/vitest-run\.mjs$/.test(trimmed) && existsSync(join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs'))
+  if ((runtimeWrapper || (/^vitest(\s|$)/.test(trimmed) && !SHELL_METACHARS.test(trimmed))) && existsSync(runtimeWrapper ? join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs') : VITEST_ENTRY)) {
+    // vitest 分支：scriptArgs = 脚本名后的参数（run --pool=threads）；wrapper 分支：
+    // 脚本本身是最后一个 token，不能再透传，否则脚本路径会被当成 vitest 文件过滤器
+    // （→ No test files found 误红，教训见本行注释）。
+    const scriptArgs = runtimeWrapper ? [] : trimmed.split(/\s+/).slice(1)
+    const capArgs = workerCap ? ['--maxWorkers', String(workerCap)] : []
+    return {
+      command: process.execPath,
+      args: runtimeWrapper
+        ? [join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs'), ...scriptArgs, ...capArgs]
+        : [VITEST_ENTRY, ...scriptArgs, ...capArgs],
+      cwd: join(REPO_ROOT, pkg.dir),
+    }
+  }
+  return { command: 'pnpm', args: ['--filter', `./${pkg.dir}`, 'run', 'test'], cwd: REPO_ROOT }
+}
+
 /** 发现 workspace 内带 test 脚本的包（目录规则与 pnpm-workspace.yaml 一致）。 */
 function discoverPackages() {
   const packages = []
@@ -70,7 +107,7 @@ function discoverPackages() {
         continue
       }
       if (!pkg.name || !pkg.scripts?.test) continue
-      packages.push({ dir, name: pkg.name })
+      packages.push({ dir, name: pkg.name, testScript: pkg.scripts.test })
     }
   }
   return packages
@@ -120,7 +157,7 @@ function fullyGatedPackages(dirs) {
 }
 
 const budgetSeconds = parsePositiveInt(argValue('--budget-seconds'), 60, '--budget-seconds')
-const concurrency = parsePositiveInt(argValue('--concurrency'), 3, '--concurrency')
+const concurrency = parsePositiveInt(argValue('--concurrency'), 5, '--concurrency')
 const onlyFilters = argValues('--only')
 const listOnly = process.argv.includes('--list')
 
@@ -133,13 +170,42 @@ const selected = onlyFilters.length
 if (onlyFilters.length > 0 && selected.length === 0) die(`--only 过滤后无匹配包：${onlyFilters.join(', ')}`)
 
 const skippedFullyGated = fullyGatedPackages(selected.map((p) => p.dir))
-// 最长优先（LPT）调度：大包先上车，减少包级并发尾部的机器空转（削墙钟不改 CPU；
-// 代价估计 = 包内测试文件数，与真实耗时单调相关，无需历史数据）。
+// 最长优先（LPT）调度：大包先上车，减少包级并发尾部的机器空转（削墙钟不改 CPU）。
+// 代价估计优先用增长快照的实测包墙钟（scripts/test-growth-snapshot.json，标定机数据，
+// 仓库文件故与 git 无关）；快照缺失/无该包时回退包内测试文件数（与真实耗时单调相关，
+// 无需历史数据）。文件数会严重误排「单文件重」的包（renderer 挂载环境 vs runtime 纯
+// node 同量级文件数、CPU 差 4 倍），实测墙钟才是调度真信号。
+function readSnapshotWalls() {
+  try {
+    const doc = JSON.parse(readFileSync(join(REPO_ROOT, 'scripts', 'test-growth-snapshot.json'), 'utf8'))
+    const out = {}
+    for (const [dir, entry] of Object.entries(doc.packages ?? {})) {
+      const wall = entry && typeof entry === 'object' ? entry.wallSeconds : undefined
+      const median = typeof wall === 'object' && wall !== null ? wall.median : wall
+      if (typeof median === 'number' && median > 0) out[dir] = median
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const snapshotWalls = readSnapshotWalls()
 const runnable = selected
   .filter((p) => !skippedFullyGated.has(p.dir))
-  .map((p) => ({ pkg: p, cost: listPackageTestFiles(p.dir).length }))
+  .map((p) => ({
+    ...p,
+    cost: snapshotWalls[p.dir] ?? listPackageTestFiles(p.dir).length,
+  }))
   .sort((a, b) => b.cost - a.cost)
-  .map((entry) => entry.pkg)
+
+// 首包独占槽（exclusive head）：CPU 饱和型重包（renderer 一类）单跑时吃满全部核心，
+// 与任何其他包并发都会按线程超额比例互相拖慢（实测 5 车道下 renderer 72.9s = 独跑
+// ~24s 的 3 倍，且它独占关键路径拖爆整轮墙钟）。让最大的包先独占跑完，其余包再用
+// 多车道并发，总吞吐不变（核心是硬约束）而墙钟显著缩短。仅在首包成本显著大于次包
+// （≥1.8 倍）时启用，防止快照漂移后为小包白白付串行代价；快照缺失全走文件数时
+// 同一守卫适用。
+const headExclusive = runnable.length >= 2 && runnable[0].cost >= 1.8 * runnable[1].cost
 
 console.log(`[unit] 选中 ${selected.length} 个包${budgetSeconds ? ` / 预算 ${budgetSeconds}s` : ''}：${selected.map((p) => p.dir).join(', ')}`)
 if (skippedFullyGated.size > 0) {
@@ -153,6 +219,7 @@ let nextIndex = 0
 let running = 0
 let failed = false
 let budgetHit = false
+let headDone = !headExclusive
 const live = new Set()
 
 function killTree(child) {
@@ -188,7 +255,8 @@ const budgetTimer = setTimeout(() => {
 
 function schedule() {
   if (budgetHit) return
-  while (running < concurrency && nextIndex < runnable.length) {
+  const laneLimit = headDone ? concurrency : 1
+  while (running < laneLimit && nextIndex < runnable.length) {
     const pkg = runnable[nextIndex]
     nextIndex += 1
     const child = spawnPackage(pkg)
@@ -198,8 +266,19 @@ function schedule() {
 }
 
 function spawnPackage(pkg) {
-  const child = spawn('pnpm', ['--filter', `./${pkg.dir}`, 'run', 'test'], {
-    cwd: REPO_ROOT,
+  // 第二阶段按「总线程 ≈ 核数」给每包设 vitest worker 上限：不加上限时 3-5 个并发
+  // 包 × 各自默认 ~9 worker = 30-45 线程抢 10 核，实测整轮膨胀 2.2-3 倍（缓存抖动 +
+  // 上下文切换），远贵于每包单跑变慢的损失。独占首包不设限（它就该吃满机器）；
+  // 最后一个起跑的包也不设限（其余车道已在收尾排空，让它用满机器跑完尾巴）。
+  // pnpm 回退路径（apps/electron 等包装脚本）无法安全附加参数，保持不设限。
+  let workerCap = 0
+  if (headDone && !(headExclusive && running === 0)) {
+    const unstartedAfter = runnable.length - nextIndex
+    workerCap = unstartedAfter === 0 ? availableParallelism() : Math.max(2, Math.floor(availableParallelism() / concurrency))
+  }
+  const plan = resolveSpawnPlan(pkg, pkg.testScript, workerCap)
+  const child = spawn(plan.command, plan.args, {
+    cwd: plan.cwd,
     env: { ...process.env, TAIJI_SKIP_REAL_PI: '1' },
     stdio: ['ignore', 'inherit', 'inherit'],
     detached: true,
@@ -211,6 +290,10 @@ function spawnPackage(pkg) {
     const secs = (Date.now() - started) / 1000
     console.log(`[unit] ${pkg.dir} ${secs.toFixed(1)}s rc=${code}`)
     if (code !== 0) failed = true
+    if (!headDone) {
+      // 独占首包（无论成败）收尾即开闸，预算期内不空转
+      headDone = true
+    }
     schedule()
     if (running === 0 && (budgetHit || nextIndex >= runnable.length)) {
       if ((Date.now() - startedAt) / 1000 > budgetSeconds) {

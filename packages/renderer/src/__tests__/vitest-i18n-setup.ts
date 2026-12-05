@@ -5,13 +5,25 @@
  * t() 从 zh-CN locale 递归取值，这样现有测试断言中文文案无需改。
  * createI18n / i18n 实例保留原样，不影响 settings-i18n.test.ts。
  */
-import { vi } from 'vitest'
-import zhCN from '@/i18n/locales/zh-CN'
+import { inject, vi } from 'vitest'
+import { ZH_CN_LOCALE_KEY } from './locale-inject-key'
 
 // __APP_VERSION__ 是 vite define 注入的全局常量（renderer/vite.config.ts），
 // vitest 环境无 vite define 故缺失。统一在此 stub，避免每个使用该常量的组件测试
 // 都要手动 vi.stubGlobal（Sidebar / SystemPage / UpdateButton 等）。
 vi.stubGlobal('__APP_VERSION__', '0.0.0-test')
+
+// locale 图不在此 import：每测试文件重复执行 22 模块的 locale 图 ≈ 50s CPU 聚合
+// （renderer setup 计数 55s 的主要构成，其余各包 setup 均 ≤2s）。改由
+// vitest-locale-global-setup.ts 每 vitest 进程 import 一次并 provide，本文件每
+// file 只付 inject 反序列化成本。fail-fast：globalSetup 未挂（config 直改绕过
+// factory 合并语义）时宁可全红也不静默退化为「t() 返回 key 原文」的假绿。
+const zhCN = inject<Record<string, unknown>>(ZH_CN_LOCALE_KEY)
+if (!zhCN || typeof zhCN !== 'object') {
+  throw new Error(
+    `[vitest-i18n-setup] 未取到注入的 zh-CN locale——vitest.config.ts 的 globalSetup 必须包含 vitest-locale-global-setup.ts`,
+  )
+}
 
 function resolveFromLocale(key: string): string {
   const parts = key.split('.')
@@ -25,10 +37,19 @@ function resolveFromLocale(key: string): string {
   return typeof obj === 'string' ? obj.replace(/\{\s*'@'\s*\}/g, '@') : key
 }
 
+// vue-i18n 本体图的执行成本 ≈ 450ms（vue-i18n + @intlify 家族多模块）。isolate:true
+// 下每个测试文件的模块注册表是新的，但同一 worker 线程的 globalThis 跨文件存活——
+// 把 importOriginal 的结果（含加载中的 Promise）缓存在 globalThis 上，本体图从
+// 「每文件一次」降到「每 worker 线程一次」（~10 次/轮 vs 152 次/轮）。缓存的是
+// 只读模块 namespace，值语义与各文件新鲜 import 完全等价（模块导出确定性、无
+// 跨实例可变全局态——createI18n 创建独立实例，i18n.global 消费方各自建实例）。
+type VueI18nActual = typeof import('vue-i18n')
+const globalScope = globalThis as typeof globalThis & { __taijiVueI18nActual?: Promise<VueI18nActual> }
+
 vi.mock('vue-i18n', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('vue-i18n')>()
+  const actual = (globalScope.__taijiVueI18nActual ??= importOriginal<VueI18nActual>())
   return {
-    ...actual,
+    ...(await actual),
     useI18n: () => ({
       // vue-i18n v10 t 复数/命名参数签名（vue-i18n.d.ts:1189/1334）：
       //   t(key, plural, options: TranslateOptions)  ← options.named 是命名参数

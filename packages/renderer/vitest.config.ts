@@ -24,6 +24,10 @@ export default taijiTestConfig({
       ? [...configDefaults.exclude]
       : [...configDefaults.exclude, ...loadDomainExclusions(__dirname, 'packages/renderer/')],
     setupFiles: ['./src/__tests__/vitest-i18n-setup.ts', './src/__tests__/vitest-settings-transport-setup.ts'],
+    // locale 图预注入（见 vitest-locale-global-setup.ts 文件头）：每 vitest 进程
+    // import 一次 zh-CN locale 并 provide，i18n setup 每 file 只付 inject 成本。
+    // factory 的防线 globalSetup 排最前，本项追后在后，均在 worker 派生前执行。
+    globalSetup: ['./src/__tests__/vitest-locale-global-setup.ts'],
     // 单用例超时预算 = vitest 默认 5s。历史上曾放宽到 15s 兜 mount 族重负载（3-14s 实测），
     // 2026-10 单测层整治后全包 junit 最慢单条 <1s（模块图预热共享 / mountSection 直挂），
     // 放宽随根因修复退役——新用例再触 5s 上限时按 docs/TEST-STRATEGY.md「新写测试判据」
