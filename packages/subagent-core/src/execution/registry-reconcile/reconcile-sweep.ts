@@ -224,6 +224,8 @@ interface ActiveRegisterEntry {
 interface RegisterDataLike {
   id?: unknown;
   type?: unknown;
+  /** 复活登记申报（差集按世代抵消；本文件按盘上先后重放，见 collectActiveRegisterEntries 注）。 */
+  reviveEpoch?: unknown;
 }
 
 function isRegisterDataLike(v: unknown): v is RegisterDataLike {
@@ -232,8 +234,13 @@ function isRegisterDataLike(v: unknown): v is RegisterDataLike {
 
 /**
  * 读主 session 文件的 pending:register − pending:unregister 差集（register 顺序
- * 保留；同 id 重 register 去重）。文件不可读（首条 assistant 前未 flush / 被删）
- * 返回空集——sweep 空跑，下次触发点重试。坏行跳过（append 中途崩溃的截断行）。
+ * 保留）。文件不可读（首条 assistant 前未 flush / 被删）返回空集——sweep 空跑，
+ * 下次触发点重试。坏行跳过（append 中途崩溃的截断行）。
+ *
+ * 复活登记（`reviveEpoch` 申报）与注销的抵消按盘上先后（= 世代）重放：replay 到
+ * 复活条目即把该 id 重新放回差集（同一 id 的第二世），replay 到该世收尾的注销再摘掉。
+ * 该文件只产「可能活跃」候选集，最终是否真活跃由 lookupRecordState 判据裁决——把
+ * 可能世界放大到候选面是安全侧（判据不会把活跃 record 补注销，见头注保守性）。
  */
 export function collectActiveRegisterEntries(sessionFile: string): ActiveRegisterEntry[] {
   let content: string;
@@ -259,7 +266,11 @@ export function collectActiveRegisterEntries(sessionFile: string): ActiveRegiste
     const id = entry.data.id;
     if (typeof id !== "string") continue;
     if (entry.customType === "pending:register") {
+      const revived = entry.data.reviveEpoch === true;
+      // 复活登记（reviveEpoch 申报）重新计入；同一个 id 后续再被注销时（该世收尾）
+      // 由 unregister 分支把它摘掉——recency 语义与差集本体的世代抵消等价。
       registers.set(id, typeof entry.data.type === "string" ? entry.data.type : undefined);
+      if (revived) unregistered.delete(id);
     } else if (entry.customType === "pending:unregister") {
       unregistered.add(id);
       registers.delete(id);

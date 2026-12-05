@@ -148,6 +148,46 @@ describe("空 turn 去抖", () => {
 	});
 });
 
+// ── 断言 d：复活登记（reviveEpoch）重新计入活跃 ───────────
+//
+// [事故回归 2026-12] 终态翻活续跑的 record / run 用同一 id 重新登记（冷查复活 /
+// workflow 同名成员复用）。若差集对「同 id 的第二次 register」判已注销（全局抵消），
+// 复活后的运行期在 pending 面结构性缺席 → goal 判定「无活跃任务」→ 发 continuation →
+// 「有空闲就催、催了又停不下来」的死循环。本组锁住：申报 reviveEpoch 的登记条目
+// 必须在旧注销之后重新计入活跃。
+
+describe("复活登记重新计入活跃（reviveEpoch 申报）", () => {
+	/** 未注销的登记（首世） */
+	it("复活登记（register → unregister → register(reviveEpoch)）→ defer，不发 continuation", async () => {
+		const h = makeHarness();
+		const session = createGoalSession();
+		session.state = makeRunningState();
+		h.entries.push(pendingRegisterEntry("sa-1"));
+		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id: "sa-1", reason: "completed" } });
+		h.entries.push({ type: "custom", customType: "pending:register", data: { id: "sa-1", type: "subagent", name: "worker", reviveEpoch: true } });
+
+		await runTurn(h, session, { tokenDelta: 200 });
+		expect(followUpSends(h)).toHaveLength(0); // 复活后在跑 → defer
+		expect(notifyTexts(h).filter((t) => t.includes("waiting"))).toHaveLength(1);
+	});
+
+	it("复活登记所在世收尾注销后 → 差集归零，continuation 恢复发送", async () => {
+		const h = makeHarness();
+		const session = createGoalSession();
+		session.state = makeRunningState();
+		h.entries.push(pendingRegisterEntry("sa-1"));
+		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id: "sa-1", reason: "completed" } });
+		h.entries.push({ type: "custom", customType: "pending:register", data: { id: "sa-1", type: "subagent", name: "worker", reviveEpoch: true } });
+
+		await runTurn(h, session, { tokenDelta: 200 });
+		expect(followUpSends(h)).toHaveLength(0); // 在跑 → defer
+
+		h.entries.push({ type: "custom", customType: "pending:unregister", data: { id: "sa-1", reason: "completed" } });
+		await runTurn(h, session, { tokenDelta: 200 });
+		expect(followUpSends(h)).toHaveLength(1); // 该世收尾 → 差集空 → 续发
+	});
+});
+
 // ── 断言 c：defer 通知去重 ───────────────────────────
 
 describe("defer 通知去重", () => {

@@ -387,6 +387,9 @@ export class WorkflowDispatch {
       // record.model（不变量 5 不受影响）。interrupted 后 resume 的重派步骤恰是
       // 复活路径高发区——旧盖章值在此被最新解析产物替换，spawn argv 与盖章一致。
       restampRecordModel(revived.record, identity.resolved);
+      // [复活登记] 同名成员复用的 pending:register 补发在复活原语内完成（
+      // SubagentService.reviveWorkflowMemberRecord 的恢复点发射，两种形态同源：
+      // 内存 idle 翻活 / 冷查重建）——调用点不重复发射，防双发。
       const effectiveSignal = signal ?? revived.record.controller?.signal;
       return this.runWorkflowEngineTask(
         revived.record,

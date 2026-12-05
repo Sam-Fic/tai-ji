@@ -334,6 +334,14 @@ export class RecordStore {
   private pendingUnregister: ((id: string, status: string) => void) | undefined;
 
   /**
+   * [复活登记] 终态翻活续跑的 pending:register 补发（reviveEpoch 申报）。
+   * 装配点 = SubagentService 构造器（setPendingReviveRegister），缺省 no-op（纯内存
+   * 测试形态不发射）。语义见 markResurrectedImpl 尾部调用点与 notify-host 的
+   * emitPendingRegister `revived` 参数。
+   */
+  private pendingReviveRegister: ((record: ExecutionRecord) => void) | undefined;
+
+  /**
    * [H4 三轴拆分] 终态原语轴（record-store-terminal.ts）的写面通道：D7 七名写函数
    * 的调用字面与 manifest/entry 写面收口在本类（守卫白名单物理边界 = 本文件），轴
    * 实现经注入消费——注入名避开七名（persistFinalized / acquireLease 等，见
@@ -424,6 +432,7 @@ export class RecordStore {
       // [② 读侧换源] fold 访问注入位（markResurrected 的 revive 基线水合读事件面
       // 折叠——调用时解引用，事件面未接线（纯内存形态）返回 undefined = 水合 no-op）。
       foldOf: (id) => this.eventStreamFace?.foldOf(id),
+      emitPendingReviveRegister: (r) => this.pendingReviveRegister?.(r),
       notifyChange: () => this.notifyChange(),
     };
     // 轮次轴通道绑定：records 共享引用；写函数调用时解引用（同上——懒访问形态）。
@@ -553,6 +562,14 @@ export class RecordStore {
    */
   setPendingUnregister(fn: ((id: string, status: string) => void) | undefined): void {
     this.pendingUnregister = fn;
+  }
+
+  /**
+   * 注入复活登记闭包（markResurrected 尾部的 pending:register 补发，见字段注释）。
+   * 装配点 = SubagentService 构造器（与 setPendingUnregister 同点、同一宿主通道）。
+   */
+  setPendingReviveRegister(fn: ((record: ExecutionRecord) => void) | undefined): void {
+    this.pendingReviveRegister = fn;
   }
 
   /**

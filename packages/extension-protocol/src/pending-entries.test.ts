@@ -68,7 +68,8 @@ describe('scanPendingEntries（单趟分流 + S-10 容错）', () => {
       { customType: 'pending:unregister', data: { id: 42 } },
       { customType: 'pending:unregister' },
     ])
-    expect(scan.registerEntries).toEqual([{ data: {} }])
+    // 世号随条目落进流水（空 id 缺席登记，恒记 0——不参与世代抵消）
+    expect(scan.registerEntries).toEqual([{ data: {}, epoch: 0 }])
     expect(scan.unregisteredIds.size).toBe(0)
   })
 })
@@ -233,6 +234,61 @@ describe('applyPendingDiff（差集本体：去重 + 全局抵消 + id 非法跳
   it('不同 id 互不影响', () => {
     const scan = scanPendingEntries([reg('bt-1'), reg('bt-2'), unreg('bt-2'), reg('bt-3')])
     expect(applyPendingDiff(scan).map((e) => e.data.id)).toEqual(['bt-1', 'bt-3'])
+  })
+})
+
+describe('复活世代抵消（reviveEpoch 申报：终态翻活续跑的同一 id 重新计入）', () => {
+  const revive = (id: string, extra: Record<string, unknown> = {}) => reg(id, { reviveEpoch: true, ...extra })
+
+  it('历史语义不变：未申报复活的 reg→unreg→reg 同 id 仍视为已注销（全局抵消）', () => {
+    expect(applyPendingDiff(scanPendingEntries([reg('sa-1'), unreg('sa-1'), reg('sa-1')]))).toEqual([])
+    // 注销先落盘（对账 sweep / 终态化抢先）同款全局抵消
+    expect(applyPendingDiff(scanPendingEntries([unreg('sa-1'), reg('sa-1')]))).toEqual([])
+  })
+
+  it('复活登记（首登 → 轮终注销 → 复活登记）重新计入活跃', () => {
+    const active = applyPendingDiff(
+      scanPendingEntries([reg('sa-1'), unreg('sa-1'), revive('sa-1')]),
+    )
+    expect(active.map((e) => e.data.id)).toEqual(['sa-1'])
+    // 早世代注销仍在册（不能靠删 entry 复活——只靠世代判据）
+    expect(scanPendingEntries([reg('sa-1'), unreg('sa-1'), revive('sa-1')]).unregisteredIds.has('sa-1')).toBe(true)
+  })
+
+  it('复活后该世收尾的注销重新抵消（登记 → 注销 → 复活 → 注销）', () => {
+    expect(
+      applyPendingDiff(scanPendingEntries([reg('sa-1'), unreg('sa-1'), revive('sa-1'), unreg('sa-1')])),
+    ).toEqual([])
+  })
+
+  it('连续复活两轮：第二次复活后的注销不越界抵消（世代计数单调）', () => {
+    const entries = [
+      reg('sa-1'),
+      unreg('sa-1'),
+      revive('sa-1'),
+      unreg('sa-1'),
+      revive('sa-1'),
+    ]
+    expect(applyPendingDiff(scanPendingEntries(entries)).map((e) => e.data.id)).toEqual(['sa-1'])
+    const scan = scanPendingEntries(entries)
+    expect(scan.registerEpochs.get('sa-1')).toBe(3)
+    expect(scan.unregisterEpochs.get('sa-1')).toBe(2)
+  })
+
+  it('首笔即复活申报（冷查复活时首条登记就是第二世）正常计入', () => {
+    expect(applyPendingDiff(scanPendingEntries([revive('sa-1')])).map((e) => e.data.id)).toEqual(['sa-1'])
+  })
+
+  it('同 id 多实体互不影响：复活只放大自己的世代', () => {
+    const entries = [reg('a'), unreg('a'), revive('a'), reg('b'), unreg('b')]
+    expect(applyPendingDiff(scanPendingEntries(entries)).map((e) => e.data.id)).toEqual(['a'])
+  })
+
+  it('首见去重对活跃 id 生效（复活条目携带本世代 payload 并覆盖旧 payload）', () => {
+    const entries = [reg('sa-1', { name: 'first' }), unreg('sa-1'), revive('sa-1', { name: 'second' })]
+    const active = applyPendingDiff(scanPendingEntries(entries))
+    expect(active).toHaveLength(1)
+    expect(active[0].data.name).toBe('second')
   })
 })
 

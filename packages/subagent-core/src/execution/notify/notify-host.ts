@@ -76,8 +76,16 @@ export interface NotifyHost {
   notifyComplete(record: ExecutionRecord): void;
   /** [C-1] close 归档提示通知（原 Service.notifyClosed；[modeless 波1] 全 record）。 */
   notifyClosed(record: ExecutionRecord, emptyBody?: boolean): void;
-  /** pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。 */
-  emitPendingRegister(id: string, name?: string, collectRootId?: string): void;
+  /**
+   * pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。
+   *
+   * [复活登记] `revived` = true 申报「该 id 的这一世是复活登记（终态翻活续跑）」——
+   * 落盘带 reviveEpoch，差集按世代抵消判定，早世代注销不再永久抵消本世（否则
+   * 运行中实体在 pending 差集里结构性缺席，goal 防线据此放行 continuation）。
+   * 首次登记（新建 record / 新 run）不传。语义与本仓库「复活原语」一一对应：
+   * coldLookupForAction / reviveWorkflowMemberRecord / resurrectClosed 之后的登记。
+   */
+  emitPendingRegister(id: string, name?: string, collectRootId?: string, revived?: boolean): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
   /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
@@ -112,6 +120,7 @@ function emitPendingRegister(
   id: string,
   name?: string,
   collectRootId?: string,
+  revived?: boolean,
 ): void {
   bestEffortPiCall(pi, "pending:register emit", (active) => {
     active.events.emit("pending:register", {
@@ -119,6 +128,8 @@ function emitPendingRegister(
       type: "subagent",
       name: name ? displayAgentName(name) : id,
       ...(collectRootId !== undefined ? { collectRootId } : {}),
+      // 复活登记申报（见接口注释；缺省省略键——首登形态载荷逐字不变）
+      ...(revived === true ? { reviveEpoch: true } : {}),
     });
   });
 }
@@ -329,8 +340,8 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       notifier.notify(notify);
     },
 
-    emitPendingRegister(id: string, name?: string, collectRootId?: string): void {
-      emitPendingRegister(deps.getPi(), id, name, collectRootId);
+    emitPendingRegister(id: string, name?: string, collectRootId?: string, revived?: boolean): void {
+      emitPendingRegister(deps.getPi(), id, name, collectRootId, revived);
     },
 
     emitPendingUnregister(id: string, reason: string): void {

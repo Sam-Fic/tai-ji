@@ -35,10 +35,24 @@
  * - base-tool-enhance pending-reconcile.ts（session_start 对账，同款）。
  *
  * entry 契约（与 goal before-agent-start.ts 对齐，读取端按 e.data.id 算差集）：
- * - pending:register → { id, type, name, registeredAt, sessionId, kind? }
+ * - pending:register → { id, type, name, registeredAt, sessionId, kind?, reviveEpoch? }
  *   （kind 可选 = managed lifetime 债权标记，session-manager 写侧申报、本 listener
- *   白名单透传落盘——collect_results 缺省等待集排除依据，result-collect 设计 §3.4）
+ *   白名单透传落盘——collect_results 缺省等待集排除依据，result-collect 设计 §3.4；
+ *   reviveEpoch 可选 = 「这次是复活登记」申报，写侧必须带上否则该 id 的早世代注销
+ *   会永久抵消复活后的登记，见下方「复活登记」段）
  * - pending:unregister → { id, reason, status }
+ *   （注销侧**不**申报世代：抵消上界是它落盘时点的可数事实，无需自述）
+ *
+ * ── 复活登记（2026-12 事故根修）─────────────────────────────────
+ * subagent record / workflow run 的 id 在终态翻活续跑（冷查复活 / workflow 同名成员
+ * 复用 / run resume）时**不变**——同一个运行实体重新登记。注册面早年按「id 全局唯一
+ * ⇒ register 只出现一次」建设（重复注册忽略 + 注销全局抵消），复活形态据此被结构性
+ * 漏计：差集读不到运行中的实体 → goal 的 agent_end 防线放行 continuation → 「有空闲
+ * 就催、催了停不下来」的死循环。
+ * 现行口径 = 世代抵消（规则本体在 @zhushanwen/extension-protocol 的 pending-entries）：
+ * 复活登记必须带 reviveEpoch 申报，注销带 reviveEpoch 申报时只抵消其落盘时点在册的
+ * 世代。本 listener 的职责是把申报透传落盘（缺申报 = 落到历史全局抵消语义）。
+ * 重复注册前置判断（U6）对申报复活的条目必须放行——它就是要写第二条 register。
  *
  * 状态权威源：session entries 是唯一状态——工具派生视图与写侧去重/活跃判断全部对
  * getEntries() 现算（appendEntry 同步入账，pi dist 实证，锚定 pi-semantics
@@ -224,7 +238,11 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 
 		// 重复注册忽略（U6）：entries 已有该 id 的 register entry（无论注销与否）即
 		// 跳过——写侧判断与落盘同源（同一份 entries），无第二份状态可分歧。
-		if (hasPendingId(currentEntries(), parsed.id)) {
+		// 复活申报例外：带 reviveEpoch 的条目就是要写第二条 register（世代推进），
+		// 落盘后差集由世代抵消判据接住；这里只拦「同世代重复」——同一 id 已有一条
+		// 活跃 register 且本条也申报复活时，仍放行（复活登记是该 id 的第二世，不是
+		// 重复广播；重复广播不会申报 reviveEpoch）。
+		if (!parsed.reviveEpoch && hasPendingId(currentEntries(), parsed.id)) {
 			debugLog("debug", "listener: pending:register ignored (duplicate)", { id: parsed.id });
 			return;
 		}
@@ -241,6 +259,8 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			// 无标记条目形状不变——非 managed 注册零字段增量）
 			...(parsed.kind ? { kind: parsed.kind } : {}),
 			...(parsed.collectRootId ? { collectRootId: parsed.collectRootId } : {}),
+			// 复活世代申报透传（缺申报 = 历史全局抵消语义，见文件头「复活登记」）
+			...(parsed.reviveEpoch ? { reviveEpoch: true } : {}),
 		});
 
 		debugLog("debug", "listener: pending:register appended", { id: parsed.id });
@@ -554,6 +574,8 @@ interface ParsedRegister {
 	name: string;
 	kind?: PendingKind;
 	collectRootId?: string;
+	/** 复活登记申报（写侧自述「这次是该 id 的第二世」——差集按世代抵消）。 */
+	reviveEpoch?: true;
 }
 
 /** 解析 pending:register 事件 data（容错缺失/类型错误字段） */
@@ -572,6 +594,7 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
 			? { collectRootId: d.collectRootId }
 			: {}),
+		...(d.reviveEpoch === true ? { reviveEpoch: true as const } : {}),
 	};
 }
 

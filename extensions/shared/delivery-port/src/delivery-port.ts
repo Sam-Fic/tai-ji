@@ -77,6 +77,7 @@ import type {
   DeliveryIntent,
 } from "@zhushanwen/session-delivery";
 import {
+  applyPendingDiff,
   scanPendingEntries,
   type MappedPendingStatus,
   type ResolvedSettlementReason,
@@ -384,7 +385,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
         } else {
           snapshot.push({ id: key, state: "in-push-pipeline" });
         }
-      } else if (pending.unregisteredIds.has(key)) {
+      } else if (pending.unregisteredIds.has(key) && !pending.activeIds.has(key)) {
         snapshot.push({
           id: key,
           state: "unregistered-no-entry",
@@ -925,7 +926,14 @@ export function createDeliveryPort(
  */
 interface PendingBaseline {
   /** 曾注册集（全部 register entries 的 id，含已注销）。 */
-  registeredIds: Set<string>;
+  registeredIds: Set<string>
+  /**
+   * 当前活跃集（register − unregister 差集，世代抵消口径单点 = protocol
+   * applyPendingDiff）。第四态判据必须读它而不是裸 unregisteredIds：复活登记
+   * （终态翻活续跑的 record / run id 不变，带 reviveEpoch 申报）之后，旧注销 entry
+   * 仍在册，裸判「曾注销」会把正在跑的任务误判成「无载荷已完结」。
+   */
+  activeIds: Set<string>;
   /** 注册条目 id → type 原样（protocol 首见规则单点；归一化归 pending 消费方）。 */
   registerTypes: Map<string, string>;
   /** 已注销集（unregister entry id 全局抵消）。 */
@@ -944,8 +952,14 @@ function scanPendingBaseline(entries: readonly unknown[]): PendingBaseline {
   for (const { data } of scan.registerEntries) {
     if (typeof data.id === "string" && data.id !== "") registeredIds.add(data.id);
   }
+  // 活跃集走差集本体（世代抵消规则单点，不在此重写一份抵消判定）。
+  const activeIds = new Set<string>();
+  for (const { data } of applyPendingDiff(scan)) {
+    if (typeof data.id === "string" && data.id !== "") activeIds.add(data.id);
+  }
   return {
     registeredIds,
+    activeIds,
     registerTypes: scan.registerTypes,
     unregisteredIds: scan.unregisteredIds,
     unregisterStatus: scan.unregisterStatuses,

@@ -546,7 +546,14 @@ function adoptResumedRun(
   // 失败不得把已复活的 run 判死回滚（record 停在 running 是此刻的事实）。宿主
   // eventBus 经 resolveCurrentPi() 现读，reload/替换窗口会抛。
   try {
-    deps.eventBus?.emit("pending:register", { id: runId, type: "workflow", name: run.spec.slug || run.spec.scriptName || runId });
+    // reviveEpoch: true = 复活登记申报（同一 runId 的第二世——差集按世代抵消重新
+    // 计入，否则早先的注销 entry 会永久抵消本世，resume 中的 run 在 pending 面缺席）。
+    deps.eventBus?.emit("pending:register", {
+      id: runId,
+      type: "workflow",
+      name: run.spec.slug || run.spec.scriptName || runId,
+      reviveEpoch: true,
+    });
     deps.log?.("debug", "workflow:resume-run", "run resumed", {
       runId,
       replayCalls: summary.plan.replay,

@@ -1432,6 +1432,26 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建帧）
   });
 
+  it("[复活登记] markResurrected → pending:register 补发（term ctx 注入位被调用）", () => {
+    const revived: ExecutionRecord[] = [];
+    const store = makeStore();
+    store.setPendingReviveRegister((record) => revived.push(record));
+    const rec = v2MakeRecord({ id: "sa-revive-reg" });
+    // 写权声明锚：session 文件必须在盘（acquire-first 语义见 markResurrectedImpl）
+    const sessionFile = path.join(sessionsDir, "sa-revive-reg.jsonl");
+    rec.sessionFile = sessionFile;
+    fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
+
+    store.markResurrected(rec, true);
+
+    // 复活原语尾部经 TerminalCtx 单点补发——复活 = 重新进入运行态，差集须重新计入
+    expect(revived).toHaveLength(1);
+    expect(revived[0]!.id).toBe("sa-revive-reg");
+    // 未注入闭包时 no-op（纯内存测试形态），不抛错
+    const bareStore = makeStore();
+    expect(() => bareStore.markResurrected(v2MakeRecord({ id: "sa-revive-bare", sessionFile }), true)).not.toThrow();
+  });
+
   it("spawn 回填（reportRecordTransition 引擎域感知）→ record-bound 帧 + bound manifest 物化", async () => {
     const captured: unknown[] = [];
     const store = makeStore(captured);

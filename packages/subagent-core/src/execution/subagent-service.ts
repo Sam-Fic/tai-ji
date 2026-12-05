@@ -334,6 +334,12 @@ export class SubagentService {
     // [W4 发射点② / U5 收尾项②] markRoundIdle 簿记⑧的 pending 注销闭包接线（唯一
     // 装配点——轮终注销由 store 统一发射，调用方薄壳不再双轨重复发）。
     this.store.setPendingUnregister((id, status) => this.notifyHost.emitPendingUnregister(id, status));
+    // [复活登记] 终态翻活续跑（冷查复活）的 pending:register 补发接线（store 侧
+    // 唯一发射点 markResurrectedImpl 尾部）。revived 申报带 reviveEpoch——差集按
+    // 世代抵消把同一 id 重新计入活跃（否则 goal 防线读到空差集放行 continuation）。
+    // workflow 成员复用的复活路径不经本通道（reviveWorkflowMemberRecord 内存分支 +
+    // workflow-dispatch 调用点各自发射，见两处注释）。
+    this.store.setPendingReviveRegister((record) => this.emitPendingReviveRegister(record));
     // [subagent-model-switch §6.2] 覆盖记账内存表的 miss 重建通道（读取规则：解析
     // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
@@ -813,11 +819,27 @@ export class SubagentService {
       }
       this.store.register(memory);
       this.store.reportRecordTransition(memory);
+      // [复活登记] 内存 idle 翻活（不经 store.markResurrected 的 acquire 链——record
+      // 已在册、无终态位要翻）同样要补 pending 注册：与冷查分支同一发射点，保证
+      // 「复活原语 → 差集重新计入」对两条形态一致。
+      this.emitPendingReviveRegister(memory);
       return { kind: "revived", record: memory };
     }
     const rebuilt = coldLookupForAction(this.memberColdLookupDeps, recordId, true);
     if (rebuilt === undefined) return { kind: "missing" };
     return { kind: "revived", record: rebuilt };
+  }
+
+  /**
+   * [复活登记] 复活原语的 pending:register 补发单点（内存 idle 翻活 / 冷查重建两形态
+   * 共用；后者经 store.markResurrected 的 TerminalCtx 注入位回调本方法）。
+   * collectRootId 取 record 自带的 parentRunId——workflow 成员归并到 run 根的口径
+   * 在复活后保持不变（否则 collect_results 按成员 id 收不到 run 聚合结果）。
+   * revived=true 申报 reviveEpoch：差集据此按世代抵消重新计入同一 id（早世代注销
+   * 不再永久抵消——否则运行中成员在差集里缺席，goal 防线放行 continuation）。
+   */
+  private emitPendingReviveRegister(record: ExecutionRecord): void {
+    this.notifyHost.emitPendingRegister(record.id, record.agent, record.parentRunId, true);
   }
 
   /** [U4] 冷查重建链依赖（record-access.coldLookupDeps 的壳侧等价装配——聚合私有
