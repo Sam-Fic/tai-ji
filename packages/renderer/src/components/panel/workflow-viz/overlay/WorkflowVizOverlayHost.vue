@@ -143,6 +143,7 @@ import {
 } from './workflow-viz-overlay'
 import { useWorkflowStore, deriveWorkflowRunElapsedMs } from '@/stores/workflow'
 import { resolveSubagentModelDisplay, useSubagentModel } from '@/composables/features/subagent/useSubagentModel'
+import { useToast } from '@/composables/useToast'
 import { canonicalizeModelRef } from '@/components/panel/model-picker-data'
 import { getSettingsStore } from '@taiji/core'
 import type { ProviderId } from '@taiji/shared'
@@ -155,6 +156,7 @@ const agentDrawerRef = ref<InstanceType<typeof AgentStreamDrawer> | null>(null)
 const { isOpen: overlayOpen, current: overlayContent } = useOverlayControl()
 
 const { t } = useI18n()
+const { info: toastInfo } = useToast()
 
 /** workflow 内容开合（run 数据链门控：tick / AgentStreamDrawer / runRecord——壳承载集成员）。 */
 const isWorkflowOpen = computed(() => overlayOpen.value && overlayContent.value?.kind === 'workflow')
@@ -358,11 +360,16 @@ async function onSelectModel(payload: { modelId: string; provider: ProviderId })
 /** DAG 点击（[2026-11-08] 图上钻取恢复，推翻 [2026-10-19] 收编）：agent 语义 =
  *  实例小卡/有实例调用点点击（run.agentCalls 反查 call——画布只传 callId 不复制投影）
  *  → AgentStreamDrawer.openAgent（已开 tab 仅激活——「再点切回」）；phase 语义 =
- *  零实例节点/分区点击 → 开 phase tab。 */
+ *  零实例节点/分区点击 → 开 phase tab。不可开的 call（pending / sessionId 缺失）
+ *  不再静默——toast 反馈（RunTraceTable 行点击守卫同款文案），杜绝「点了没反应」。 */
 function onSelect(payload: WorkflowVizDagClickPayload): void {
   if (payload.semantic === 'agent') {
     const call = runRecord.value?.agentCalls.find((c) => c.id === payload.callId)
-    if (call !== undefined) agentDrawerRef.value?.openAgent(call)
+    if (call !== undefined) {
+      if (call.status === 'pending') toastInfo(t('panel.workflowViz.agentCallPendingHint'))
+      else if (!call.sessionId) toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
+      else agentDrawerRef.value?.openAgent(call)
+    }
     return
   }
   panelRef.value?.openPhaseTab(payload.phase)

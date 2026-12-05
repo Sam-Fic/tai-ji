@@ -144,11 +144,15 @@ export interface WorkflowAgentCall {
    */
   lastRetry?: { attempt: number; backoffMs: number; reason: string }
   /**
-   * 成员 subagent record id（详情载荷增强按 (parentRunId, stepIndex) 圈定权威成员后
-   * 透出，源 = SubagentRecord.id——run 级模型切换聚合应答的成员标识与其同源：前端
-   * 成员回执显示态键 = subagentMemberDisplayKey(runId, memberRecordId)，写端聚合应答
-   * member.runId 与读端本字段对齐（两值域都是成员 record id）。缺席 = 该 call 无已
-   * 创建成员 record 或载荷未经详情增强通道（live 帧派生视图）。
+   * 成员 subagent record id（填充通道两条：① 详情载荷增强按 (parentRunId, stepIndex)
+   * 圈定权威成员后透出，源 = SubagentRecord.id；② v2 投影自 fold 骨架行透传
+   * agent-started.memberRecordId（成员复用续写帧携带）——续写行 record.stepIndex
+   * 恒首派步位，stepIndex 圈定对它永远 miss，该透传值是 workflow-step-merge
+   * 复用行反查被复用 record 填 sessionId 的关联键。两通道值同源（同一 record id）。
+   * run 级模型切换聚合应答的成员标识与其同源：前端成员回执显示态键 =
+   * subagentMemberDisplayKey(runId, memberRecordId)，写端聚合应答 member.runId 与读端
+   * 本字段对齐（两值域都是成员 record id）。缺席 = 该 call 无已创建成员 record 且
+   * 无绑定帧（首派行旧 journal）。
    */
   memberRecordId?: string
   /**
