@@ -304,6 +304,28 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
     }
   })
 
+  it('provider 实例条目 → 不走快照自愈（实例注册仅 session_start 通道，刷新结构性救不了，另有专用文案）', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture({
+        isModelRegistered: () => true,
+        hasProviderCredential: () => true,
+        isProviderInstance: () => true,
+      })
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(new Error('Model not found: inst-p/m'))
+
+      await expect(fixture.control.switchModel('s1', 'inst-p' as ProviderId, 'm')).rejects.toMatchObject({
+        code: PROVIDER_INSTANCE_NOT_IN_SESSION,
+      })
+      // 不烧自愈预算：零刷新、零重试，直接落 PROVIDER_INSTANCE_NOT_IN_SESSION 专用文案
+      expect(setModel).toHaveBeenCalledTimes(1)
+      expect(fixture.refreshModelSnapshot).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   it('刷新通道不可用（extension-missing）→ 不重试，保留首次错误的分型', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

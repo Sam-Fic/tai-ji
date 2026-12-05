@@ -792,7 +792,7 @@ export default {
       sessionActivateFailed: '会话无法恢复，请在侧栏重新打开',
       modelNotFound: '该模型已不存在，请重新选择',
       providerCredentialMissing: '该 provider 未配置凭据，请到设置填写 API Key',
-      engineModelMissing: '引擎未能加载该模型：已自动刷新模型配置但仍失败，通常是 provider 配置有误，请到设置页检查该模型定义与 API Key',
+      engineModelMissing: '引擎未能加载该模型：已尝试自动刷新模型配置但仍失败，通常是 provider 配置有误，请到设置页检查该模型定义与 API Key',
       aggregationRouteNotInSession: '该模型路由在当前会话尚不可用（pi 在会话加载时注册路由），请新建会话后使用',
       aggregationExtensionDisabled: '模型路由扩展已被禁用，请在扩展管理中启用后使用',
       providerInstanceNotInSession: '该实例在当前会话尚不可用（新实例在会话加载时注册），请新建会话后使用',

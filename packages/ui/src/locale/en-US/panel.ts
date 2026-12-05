@@ -811,7 +811,7 @@ export default {
       sessionActivateFailed: 'Could not restore the session — reopen it from the sidebar',
       modelNotFound: 'This model no longer exists — please pick another',
       providerCredentialMissing: 'This provider has no credential — add the API key in Settings',
-      engineModelMissing: 'The engine could not load this model: it auto-reloaded the model config and still failed, which usually means the provider config is wrong — check the model definition and API key in Settings',
+      engineModelMissing: 'The engine could not load this model: it attempted to auto-reload the model config but it still failed, which usually means the provider config is wrong — check the model definition and API key in Settings',
       aggregationRouteNotInSession: 'This model route is not available in the current session yet (routes register when a session loads) — start a new session to use it',
       aggregationExtensionDisabled: 'The model route extension is disabled — enable it in Extension Manager first',
       providerInstanceNotInSession: 'This instance is not available in the current session yet (instances register when a session loads) — start a new session to use it',

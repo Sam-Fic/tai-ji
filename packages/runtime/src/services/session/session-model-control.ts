@@ -5,8 +5,8 @@
  *
  * 全部依赖经既有公有面窄注入（deps）：session 定位经 lifecycle 只读查询（Registry
  * 元素视图可变语义——session.modelId/thinkingLevel 直写是登记的永久双写形态）、
- * 标量失效经 projection 实例组、trace 补充拉取经 traceSync。销毁无域状态（不持 Map，
- * 无 onSessionDisposed）。Facade 保留两方法一行委托（ISessionService 契约不变）。
+ * 标量失效经 projection 实例组、trace 补充拉取经 traceSync。销毁无编排需求（switchInFlight
+ * 为自清理 in-flight join 表，finally 删自身条目）。Facade 保留两方法一行委托（ISessionService 契约不变）。
  */
 import type { ProviderId } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, PI_CREDENTIAL_MISSING_PREFIX } from '@taiji/shared'
@@ -320,6 +320,8 @@ export class SessionModelControl {
    * 是否属于「快照过期」可自愈形态（用与 `classifySetModelError` 同一套事实判定，但不产出错误码）：
    * - pi 文本不是 `Model not found` → false（凭据缺失等其他错误，刷新救不了）；
    * - 聚合 provider 条目 → false（成因是路由扩展装载 / 会话内注册时点，已有专用文案）；
+   * - provider 实例条目 → false（与聚合排除同构：实例注册仅 session_start 通道——
+   *   instancesBridge.reconcile 只在会话加载执行，刷新结构性救不了，已有专用文案）；
    * - taiji 注册表里都没有该模型 → false（真的不存在，刷不出来）。
    *
    * 剩下的一类正是可自愈的：taiji 注册表有（磁盘派生可见）、pi 快照没有。
@@ -327,6 +329,8 @@ export class SessionModelControl {
   private isSnapshotStaleCandidate(e: unknown, provider: ProviderId, modelId: string): boolean {
     if (!isPiModelNotFoundError(e)) return false
     if (provider === AGGREGATION_PROVIDER_ID) return false
+    // 实例注册仅 session_start 通道、刷新结构性救不了——不烧自愈预算，直接落专用文案。
+    if (this.deps.isProviderInstance(provider)) return false
     return this.deps.isModelRegistered(provider, modelId)
   }
 
