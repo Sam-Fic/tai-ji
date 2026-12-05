@@ -108,6 +108,7 @@
   "ignoreUnresolvedImports": [
     "./helpers/rpc-client-mock",
     "./helpers/companion-bridge-test-env",
-    "../packages/runtime/src/infra/fs/ignore-parser.ts"
+    "../packages/runtime/src/infra/fs/ignore-parser.ts",
+    "/@compat-dialog-probe"
   ]
 }
