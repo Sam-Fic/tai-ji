@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { PI_VERSION, piBinaryName } from '@taiji/shared'
 import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
 import type { PiGuidance } from '@taiji/shared'
-import { ensurePiRuntime, hasInstalledPi, resolvePiHostTarget } from './pi-runtime-cache.js'
+import { ensurePiRuntime, hasInstalledPi, resolvePiHostTarget, verifyPiCacheContent } from './pi-runtime-cache.js'
 import { readRegularFileText } from '../utils/read-regular-file.js'
 
 export const PI_GUIDANCE_MARKER = 'runtime-cache/pi-setup-pending.json'
@@ -124,6 +124,14 @@ export function hydratePiFromInstaller(dataDir: string, resourcesPath: string): 
       validateExecutable(staging)
       rmSync(target, { recursive: true, force: true })
       renameSync(staging, target)
+      // 内容级全量复验只保留在下载/水合完成时各一次（常态校验已降为对账回执 + size 抽查）：
+      // 随包 payload 在打包/分发/落盘任一环损坏时这里显式失败落 pending 标记等待重试，
+      // 不再依赖后续读取的全量重验兜底——那正是要退役的高频阻塞源（dmg-r1-15）。
+      if (!verifyPiCacheContent(target)) {
+        const reason = 'pi-installer-payload-integrity-mismatch'
+        markPiSetupPending(reason, dataDir)
+        return { ready: false, reason }
+      }
     } finally {
       rmSync(staging, { recursive: true, force: true })
     }
