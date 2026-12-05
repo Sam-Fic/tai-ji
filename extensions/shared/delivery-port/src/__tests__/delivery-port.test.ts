@@ -864,6 +864,33 @@ describe("collectArm 五态快照", () => {
 		expect(h.ackEntries()).toHaveLength(0);
 	});
 
+	it("复活世代（ADR-0202）：注销后带 reviveEpoch 的再登记 → 活跃集重新计入，第四态让位 waiting", () => {
+		// 写侧复活申报形态（subagent-core emit / resume-run 同款键，键名协议 SSOT
+		// PENDING_REVIVE_EPOCH_KEY）：同一 id 的第二世重新进入差集——第四态判据
+		// unregisteredIds.has(key) && !activeIds.has(key) 的 !activeIds 分支被打破，
+		// 落到 waiting（活跃无条目），不得按旧注销判 unregistered-no-entry。
+		const revivalRegister = (id: string) => ({
+			type: "custom",
+			customType: "pending:register",
+			data: { id, type: "bash", name: `task ${id}`, registeredAt: T0 + 2, sessionId: "s-1", reviveEpoch: true },
+		});
+		const h = makeHost({
+			entries: [
+				pendingRegister("k-revive"),
+				pendingUnregister("k-revive", "exited", "cancelled"),
+				revivalRegister("k-revive"),
+				// 对照：注销后未申报的再登记 = 历史全局抵消语义逐字不变 → 仍判结清
+				pendingRegister("k-no-decl"),
+				pendingUnregister("k-no-decl", "exited", "cancelled"),
+				pendingRegister("k-no-decl"),
+			],
+		});
+		const port = createDeliveryPort(h.host);
+		const snap = port.collectArm(["k-revive", "k-no-decl"]);
+		expect(snap[0]).toEqual({ id: "k-revive", state: "waiting" });
+		expect(snap[1]).toMatchObject({ id: "k-no-decl", state: "unregistered-no-entry" });
+	});
+
 	it("waiting：活跃无条目 → 登记等待集（deliver 命中被挂起）", () => {
 		const h = makeHost({ entries: [pendingRegister("k-wait")] });
 		const port = createDeliveryPort(h.host);

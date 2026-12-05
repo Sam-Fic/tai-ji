@@ -1441,3 +1441,17 @@ macOS / Windows / Linux 三系及细分版本（Win10 vs Win11、macOS 各版本
 
 **依据**：`packages/core/src/domain/chat/derive-status.ts`（TURN_IN_FLIGHT_STATUSES + isTurnInFlightStatus + deriveStatus waiting 判定）；`packages/renderer/src/composables/panel/useSessionActive.ts`（useTurnInFlight 工厂，与 useSessionActive 同源 derivedStatus，虚拟 session forceWorking 回退保持）；`packages/ui/src/features/chat/Turn.vue`（prop `isSessionActive`→`turnInFlight` 改名 + isWorkingTurn 回合级公式）；`MessageStream.vue` / `ChatView.vue` / `MobileMessageStream.vue` 接线（移动壳 ChatView 不传 isLastTurn，折叠恒只看 turn.isStreaming，行为不变）。契约测试 = core `derive-status.test.ts`（九态两集合分类无遗漏〔TURN_IN_FLIGHT + SESSION_ACTIVE 同文件单点〕+ waiting/done/compacting 口径对账）+ renderer `turn-in-flight.test.ts`（useTurnInFlight compacting 分支：turn 内压缩保持展开 / 落成后压缩折叠）+ renderer `turn-working.test.ts` TC8 反转（仅剩后台工作 → 落成即折叠，回归锁）+ TC4/5/6（ask-user 语义保持）。登记无新约束族。
 
+
+### ADR-0202 pending 注册表按「复活世代」抵消：复活 = 同一 id 重新进入活跃（2026-12-05 用户裁决，fix-goal-missing-subagent-continue）
+
+pending 注册表（`pending:register` / `pending:unregister` session entries）早年按「id 全局唯一 ⇒ register 只出现一次」建设（重复注册忽略 + 注销全局抵消）。但本仓库的终态翻活续跑**复用同一 id**：subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / workflow run resume——同一个运行实体重新登记。复活登记被去重门吞掉 + 早先注销全局抵消该 id ⇒ 差集在「实体正在跑」时报告 0 活跃；goal 的 `agent_end` 防线据此放行 continuation，形成「有空闲就催、催了又停不下来」的死循环（2026-12 事故）。
+
+**决策：抵消按「复活世代」判定，判据由登记方单侧申报，不引入时间/顺序仲裁。**
+① 世号（generation）= 该 id 的第 n 条 register（可数事实，读取侧现算，无落盘）；② 登记方申报 `reviveEpoch: true` 表示「我这次是复活登记」——**只有申报过的条目参与世代判定**；③ 注销 covers 一条登记 ⟺ 该注销落盘时点此 id 已登记的世数 ≥ 本条世号（注销侧不申报任何东西：上界是其落盘时点的可数事实）；④ 未申报的条目保持历史全局抵消语义**逐字不变**（旧 session 文件与未改造写侧零行为变化）。
+
+**为什么不是「后登记优先」**：同 id 的 register 与 unregister 是两条无因果链的 entry（登记在 listener、注销在轮终/终态化/对账 sweep 各自 appendEntry），按盘上先后仲裁会误复活「先注销后登记」的正常收尾残留。世代判据只让复活形态（注销时该世尚不存在 ⇒ 上界 < 世号）通过，两端都不需要读对方的盘上位置、也不依赖谁先写。
+
+**不采用**：① 消费侧补状态（goal 自己扫描 SubagentService + bash registry）——重蹈 pi `__todoGetList` 跨扩展查询失效的覆辙，把 goal 与两个扩展的实现焊死；② 时间窗 / 宽限窗 / 短时去重（ADR-0190 与 ADR-0122 双禁令：删掉时间逻辑后差集仍最终一致 ⇒ 事实源该修）；③ 让注销方也申报世代（注销上界是落盘时点的可数事实，自述只会多一处可漂移的口径）；④ 禁止复活终态 record（会打破「万物可续」的现有交互）。
+
+**依据与实现**：规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（`registerEntries[].epoch` 现算世号 + `registerEpochs` / `unregisterEpochs` 派生视图 + `applyPendingDiff` 世代抵消判据；零 node 依赖零落盘）；写侧申报透传 = `extensions/universal/pending-notifications/src/index.ts`（listener 落盘 `reviveEpoch: true`；重复注册门对申报条目改判——**id 仍活跃时申报视为同世重复广播丢弃**：合法复活前必然已注销，未注销时差集本就计它，放行只会让世代无界膨胀）；复活登记发射缝 = 「确定会跑」的写点（判据：有配对注销），`packages/subagent-core` 三处——轮始 `markRoundStarted`（RecordStore 注入位 `emitPendingReviveRegister`；与簿记⑧轮终注销同点成对，覆盖 message 续聊 / drain / reopen 全部 chat 轮始；listener 去重使首轮不产生第二条 entry）、workflow 成员复用 `tryReviveWorkflowMember`（成员终局注销配对）、run resume `resume-run`（run 终局注销配对）；**close 与 model-switch 对归档 record 的冷查（markResurrected）不发射**——不跑轮、无配对注销，发射即永久活跃幻影（goal 永久 defer，本次修复的镜像卡死）；消费侧同口径改读活跃集 = `extensions/shared/delivery-port`（第四态判据）。申报键字面单源 = protocol 导出常量 `PENDING_REVIVE_EPOCH_KEY`（emit 侧 notify-host / resume-run、listener 透传、差集判据四处共用，改名只动常量；漏传 = 静默回落全局抵消，故键名不许散写字符串）。行为锁 = `pending-entries.test.ts`（复活世代组 + 历史语义不变组）+ `pending-notifications.test.ts`（申报落盘 / 守卫丢弃 / 该世收尾）+ `continuation.test.ts`（复活后 defer、该世收尾恢复续发）+ `delivery-port` 第四态用例（申报复活让位 waiting / 未申报对照仍结清）+ subagent-core `pending-revival-register.test.ts`（合簇单文件承载三段：NotifyHost 登记载荷形状〔申报键单条承载、collectRootId 归并〕/ workflow 派发汇合点复活登记 / resume emit 载荷 + OR-4 围栏）+ record-store 集成池用例（轮始发射 / 轮终后第二轮再登记）。登记无新约束族（差集规则仍单点在 protocol，core 不 import 扩展）。
+

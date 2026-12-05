@@ -334,6 +334,14 @@ export class RecordStore {
   private pendingUnregister: ((id: string, status: string) => void) | undefined;
 
   /**
+   * [复活登记] 轮始（markRoundStarted）的 pending:register 补发（reviveEpoch 申报）。
+   * 装配点 = SubagentService 构造器（setPendingReviveRegister），缺省 no-op（纯内存
+   * 测试形态不发射）。发射缝选择依据见 TerminalCtx 的「复活登记 · 设计注」——
+   * 轮始与轮终注销同点成对，close / model-switch 冷查（不跑轮）不产生幻影登记。
+   */
+  private pendingReviveRegister: ((record: ExecutionRecord) => void) | undefined;
+
+  /**
    * [H4 三轴拆分] 终态原语轴（record-store-terminal.ts）的写面通道：D7 七名写函数
    * 的调用字面与 manifest/entry 写面收口在本类（守卫白名单物理边界 = 本文件），轴
    * 实现经注入消费——注入名避开七名（persistFinalized / acquireLease 等，见
@@ -434,6 +442,10 @@ export class RecordStore {
       // manifest 写函数调用字面只留本文件，轴文件经 ctx 注入。
       writeDerivedManifest: (rec) => this.writeManifestPersisted(rec.id, derivedManifestRecord(recordToSubagent(rec))),
       emitPendingUnregister: (id, status) => this.pendingUnregister?.(id, status),
+      // [复活登记] 轮始 = 该 id 重新进入运行态（revive 轮 / 续轮 / reopen 后首轮）——
+      // 此处补发复活登记与簿记⑧的轮终注销**同点成对**（轮始在册、轮终注销，差集
+      // 「轮在飞」期间恒计入该 record）。闭包调用时读 this.pendingReviveRegister。
+      emitPendingReviveRegister: (r) => this.pendingReviveRegister?.(r),
       reportRecordTransition: (r) => this.reportRecordTransition(r),
       // [W1 / D3] 事件追加注入位（markRoundStarted/markRoundIdle 的轮次粒度帧——
       // record 轮次事件进 journal 是 D5 增量裁决：不进则 .state 仍是事实源）。
@@ -553,6 +565,15 @@ export class RecordStore {
    */
   setPendingUnregister(fn: ((id: string, status: string) => void) | undefined): void {
     this.pendingUnregister = fn;
+  }
+
+  /**
+   * 注入复活登记闭包（markRoundStarted 轮始的 pending:register 补发，reviveEpoch
+   * 申报——发射缝选择依据见字段注释）。
+   * 装配点 = SubagentService 构造器（与 setPendingUnregister 同点、同一宿主通道）。
+   */
+  setPendingReviveRegister(fn: ((record: ExecutionRecord) => void) | undefined): void {
+    this.pendingReviveRegister = fn;
   }
 
   /**

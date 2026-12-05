@@ -89,6 +89,7 @@ import { deriveCallView } from '../gantt-segments'
 import type { WorkflowAgentCall, WorkflowRunStatus, WorkflowRunOutcome } from '@taiji/shared'
 import { formatTokens } from '@/lib/token-format'
 import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
+import { useToast } from '@/composables/useToast'
 
 const props = defineProps<{
   /** 实例列表（workflow tab = 全部 agentCalls；phase tab = 本 phase 归属实例）。 */
@@ -104,6 +105,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { info: toastInfo } = useToast()
 
 /**
  * 网格列宽单源（列头行与数据行共用同一 grid 模板——两处漂移即错位）：
@@ -221,9 +223,21 @@ function formatCallTokens(call: WorkflowAgentCall): string {
   return total > 0 ? formatTokens(total, 'tokens') : '—'
 }
 
-/** 行点击 → openAgent；pending / sessionId 缺失行 no-op（宿主 AgentStreamDrawer.openAgent 同款守卫）。 */
+/**
+ * 行点击 → openAgent；pending / sessionId 缺失行不再静默——守卫处 toast 反馈
+ * （原静默 no-op 曾让「点了没反应」无从归因：pending = 尚未开始属常态提示，
+ * sessionId 缺失 = 无关联对话记录——修复前复用行的存量形态）。可开时宿主
+ * AgentStreamDrawer.openAgent 同款守卫二次兜底。
+ */
 function onRowClick(call: WorkflowAgentCall): void {
-  if (call.status === 'pending' || !call.sessionId) return
+  if (call.status === 'pending') {
+    toastInfo(t('panel.workflowViz.agentCallPendingHint'))
+    return
+  }
+  if (!call.sessionId) {
+    toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
+    return
+  }
   emit('openAgent', call)
 }
 </script>

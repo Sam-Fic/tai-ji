@@ -413,6 +413,7 @@ export type {
 export {
   PENDING_REGISTER_ENTRY_TYPE,
   PENDING_UNREGISTER_ENTRY_TYPE,
+  PENDING_REVIVE_EPOCH_KEY,
   scanPendingEntries,
   scanPendingFields,
   applyPendingDiff,

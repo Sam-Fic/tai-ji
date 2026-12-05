@@ -299,6 +299,21 @@ if [ -n "$EDGE_FADE_STAGED" ]; then
 fi
 
 # ============================================================================
+# ui-slim shim 符号对账（renderer 测试侧裸 '@taiji/ui' 瘦入口的缺口拦截）
+#   vite ssr 转译下「import 了 shim 未导出的符号」是静默 undefined（非 import 期报错），
+#   缺口只能靠本检查拦。触发面 = renderer/ui 的 src（消费方可能新增裸入口 import）、
+#   shim 本体、renderer vitest.config.ts（alias 接线）。按 R1 惯例不设独立 SKIP 开关。
+# ============================================================================
+UI_SLIM_STAGED=$(echo "$STAGED_FILES" | grep -E "^packages/renderer/src/|^packages/ui/src/|^packages/renderer/vitest\.config\.ts$|^scripts/check-ui-slim-symbols\.mjs$" || true)
+if [ -n "$UI_SLIM_STAGED" ]; then
+    echo -e "${BLUE}[INFO] 运行 ui-slim shim 符号对账检查...${NC}"
+    if ! node scripts/check-ui-slim-symbols.mjs; then
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+fi
+
+# ============================================================================
 # 1. 前端 ESLint 检查
 # ============================================================================
 
@@ -1290,14 +1305,17 @@ fi
 
 ENGINE_SDK_BOUNDARY_CHECKER=".githooks/check-engine-sdk-boundary.mjs"
 ENGINE_PACKAGE_BOUNDARY_CHECKER="scripts/check-engine-package-boundary.mjs"
+# W9 第三支（CI invariants Engine boundary 步同源；缺口候选收编 2026-12-05）：spawn
+# 守卫与 SDK/引擎包边界同一触发面，链式执行保持同段语义。
+ENGINE_SPAWN_GUARD_CHECKER="packages/subagent-core/scripts/check-engine-spawn-guard.mjs"
 
 print_section "[引擎包边界检查]"
 echo -e "${BLUE}[INFO] 运行引擎 SDK / 引擎包边界检查...${NC}"
 
-if [ ! -f "$ENGINE_SDK_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_PACKAGE_BOUNDARY_CHECKER" ]; then
-    echo -e "${YELLOW}[WARN] 找不到检查脚本（$ENGINE_SDK_BOUNDARY_CHECKER / $ENGINE_PACKAGE_BOUNDARY_CHECKER）${NC}"
+if [ ! -f "$ENGINE_SDK_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_PACKAGE_BOUNDARY_CHECKER" ] || [ ! -f "$ENGINE_SPAWN_GUARD_CHECKER" ]; then
+    echo -e "${YELLOW}[WARN] 找不到检查脚本（$ENGINE_SDK_BOUNDARY_CHECKER / $ENGINE_PACKAGE_BOUNDARY_CHECKER / $ENGINE_SPAWN_GUARD_CHECKER）${NC}"
 else
-    node "$ENGINE_SDK_BOUNDARY_CHECKER" && node "$ENGINE_PACKAGE_BOUNDARY_CHECKER"
+    node "$ENGINE_SDK_BOUNDARY_CHECKER" && node "$ENGINE_PACKAGE_BOUNDARY_CHECKER" && node "$ENGINE_SPAWN_GUARD_CHECKER"
     EXIT_CODE=$?
 
     if [ $EXIT_CODE -ne 0 ]; then
@@ -2647,8 +2665,8 @@ fi
 #   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-E2E_MAP_STAGED=$(git diff --cached --name-only -- docs/testing/e2e-map.json scripts/select-affected-e2e.mjs scripts/validate-e2e-map.mjs scripts/__tests__/select-affected-e2e.test.mjs)
-if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/select-affected-e2e\.mjs$|^scripts/validate-e2e-map\.mjs$|^scripts/__tests__/select-affected-e2e\.test\.mjs$"; then
+E2E_MAP_STAGED=$(git diff --cached --name-only -- docs/testing/e2e-map.json scripts/select-affected-e2e.mjs scripts/validate-e2e-map.mjs scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs)
+if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/select-affected-e2e\.mjs$|^scripts/validate-e2e-map\.mjs$|^scripts/__tests__/select-affected-e2e\.test\.mjs$|^scripts/__tests__/validate-e2e-map\.test\.mjs$"; then
     print_section "[e2e-map SSOT 结构校验]"
     if [ ! -f "scripts/validate-e2e-map.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/validate-e2e-map.mjs（检查脚本被删除）${NC}"
@@ -2659,9 +2677,9 @@ if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/sele
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
-    echo -e "${BLUE}[INFO] 运行 select-affected-e2e 匹配逻辑单测...${NC}"
-    if ! npx vitest run scripts/__tests__/select-affected-e2e.test.mjs --silent; then
-        echo -e "${RED}[ERROR] select-affected-e2e 单测失败——按上方失败明细修复后重试${NC}"
+    echo -e "${BLUE}[INFO] 运行 select-affected-e2e 匹配逻辑与 run 命令 env 口径检查单测...${NC}"
+    if ! npx vitest run scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs --silent; then
+        echo -e "${RED}[ERROR] select-affected-e2e / validate-e2e-map 单测失败——按上方失败明细修复后重试${NC}"
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
@@ -2687,6 +2705,135 @@ if ! node scripts/select-affected-e2e.mjs --staged; then
     echo -e "${RED}[ERROR] e2e 防漏登记未通过——按上方明细在 docs/testing/e2e-map.json 登记后重试提交${NC}"
     echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
     exit 1
+fi
+
+# ============================================================================
+# shared 模块准入检查（D14 配套；CI invariants shared-admission 步的提交期触发面）
+#   staged 命中 packages/shared/src / 两份判据登记 / 检查脚本 / 其单测时触发：
+#   node scripts/check-shared-module-admission.mjs（全仓模式，<1s）——依赖方向 +
+#   node 内置禁令 + 登记完备双向对账。v0.13.8 发布线实证该门此前只在 CI 跑
+#   （remote-link.ts 漏登记 purpose 到 PR CI 才红）；本段把拦截前移到提交期，
+#   premerge 侧由 pr-pre-merge.sh 的 shared-admission 步兜底（同一命令同源）。
+#   触发范围并入本路径范围的 staged 删除（pathspec 清单天然含 D）：单独 staged
+#   删除检查脚本也必须触发，下方 [ ! -f ] 存在性检查正是删除场景的防线。
+#   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+# ============================================================================
+
+SHARED_ADMISSION_STAGED=$(git diff --cached --name-only -- packages/shared/src scripts/shared-module-registry.json scripts/shared-node-builtin-rules.json scripts/check-shared-module-admission.mjs scripts/__tests__/check-shared-module-admission.test.mjs)
+if echo "$SHARED_ADMISSION_STAGED" | grep -qE "^packages/shared/src/|^scripts/shared-module-registry\.json$|^scripts/shared-node-builtin-rules\.json$|^scripts/check-shared-module-admission\.mjs$|^scripts/__tests__/check-shared-module-admission\.test\.mjs$"; then
+    print_section "[shared 模块准入检查]"
+    if [ ! -f "scripts/check-shared-module-admission.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-shared-module-admission.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-shared-module-admission.mjs; then
+        echo -e "${RED}[ERROR] shared 模块准入检查未通过——按上方明细处置（补 scripts/shared-module-registry.json 的 purpose 登记或修依赖方向/内置禁令违规）后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] shared 模块准入检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 shared 准入相关变更，跳过 shared 模块准入检查${NC}"
+fi
+
+# ============================================================================
+# CI 门禁覆盖对账（D1）：staged 命中 ci.yml / 登记表 / 检查脚本 / 其单测时触发
+#   node scripts/check-ci-gate-parity.mjs——解析 ci.yml 全部带 run: 的步骤对照
+#   scripts/ci-gate-parity.json（local surfaces 锚点 / ci-only+理由 / infra /
+#   aggregate），双向差集 + 锚点失配即红，防「CI 加门本地面不跟」的面差复发。
+#   CI 侧等价拦截点 = invariants job ci-gate-parity 步；premerge 兜底步同名。
+# ============================================================================
+CI_GATE_PARITY_STAGED=$(git diff --cached --name-only -- .github/workflows/ci.yml scripts/check-ci-gate-parity.mjs scripts/ci-gate-parity.json scripts/__tests__/check-ci-gate-parity.test.mjs)
+if echo "$CI_GATE_PARITY_STAGED" | grep -qE "^\.github/workflows/ci\.yml$|^scripts/check-ci-gate-parity\.mjs$|^scripts/ci-gate-parity\.json$|^scripts/__tests__/check-ci-gate-parity\.test\.mjs$"; then
+    print_section "[CI 门禁覆盖对账]"
+    if [ ! -f "scripts/check-ci-gate-parity.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-ci-gate-parity.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-ci-gate-parity.mjs; then
+        echo -e "${RED}[ERROR] CI 门禁覆盖对账未通过——按上方明细同步 scripts/ci-gate-parity.json 登记后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] CI 门禁覆盖对账通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 CI 门禁面相关变更，跳过覆盖对账${NC}"
+fi
+
+# ============================================================================
+# fs 池登记表漂移检查（CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   无条件运行（实测 ~0.1s，与 CI 全量核对同语义）：磁盘 mkdtemp 闭包与登记表双向
+#   对账，新增池测试文件漏登记 / 登记过期即红——防真 fs 用例回流默认单测（「单测只留
+#   mock 型」裁决的登记侧机器门）。无条件 = 不设触发面漏网（新增池文件而登记表未
+#   staged 的形态照样拦）。
+# ============================================================================
+print_section "[fs 池登记表漂移检查]"
+if [ ! -f "scripts/check-integration-fs-pool.mjs" ]; then
+    echo -e "${RED}[ERROR] 找不到 scripts/check-integration-fs-pool.mjs（检查脚本被删除）${NC}"
+    exit 1
+fi
+if ! node scripts/check-integration-fs-pool.mjs; then
+    echo -e "${RED}[ERROR] fs 池登记漂移未通过——按上方明细处置（node scripts/gen-integration-fs-pool.mjs 重算登记）后重试${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+echo -e "${GREEN}[OK] fs 池登记表漂移检查通过${NC}"
+
+# ============================================================================
+# testid 对账器（D13 红灯①，CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   无条件运行（实测 ~0.02s）：e2e spec 引用的 data-testid × renderer DOM 实现双向
+#   对账，spec 引用悬空即红（已知悬空在脚本 KNOWN_DANGLING 显式登记豁免）。
+# ============================================================================
+print_section "[testid 对账器]"
+if [ ! -f "scripts/check-testid-parity.mjs" ]; then
+    echo -e "${RED}[ERROR] 找不到 scripts/check-testid-parity.mjs（检查脚本被删除）${NC}"
+    exit 1
+fi
+if ! node scripts/check-testid-parity.mjs; then
+    echo -e "${RED}[ERROR] testid 对账未通过——按上方明细处置（补 DOM 实现或在脚本 KNOWN_DANGLING 登记豁免）后重试${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+echo -e "${GREEN}[OK] testid 对账器通过${NC}"
+
+# ============================================================================
+# 历史读取读模型防回流（RL1，CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   无条件运行（实测 ~0.5s）：退役通知协议裸词与 runtime 旧链符号零回流 + 历史读取
+#   编排不引用 pi get_entries——脚本自身全量扫描，与 CI 同语义无触发面缺口。
+# ============================================================================
+print_section "[历史读取读模型防回流]"
+if [ ! -f "scripts/check-history-read-model.mjs" ]; then
+    echo -e "${RED}[ERROR] 找不到 scripts/check-history-read-model.mjs（检查脚本被删除）${NC}"
+    exit 1
+fi
+if ! node scripts/check-history-read-model.mjs; then
+    echo -e "${RED}[ERROR] 历史读取读模型防回流检查未通过——按上方明细处置后重试${NC}"
+    echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+    exit 1
+fi
+echo -e "${GREEN}[OK] 历史读取读模型防回流检查通过${NC}"
+
+# ============================================================================
+# vitest alias ↔ tsconfig paths 镜像对账（CI invariants 同源直调；缺口候选收编 2026-12-05）
+#   staged 命中任一 vitest.config / tsconfig 时触发（实测 ~1.7s，触发面窄）：深路径
+#   alias 与静态解析 paths 的镜像缺失曾一次产生 138 条 unresolved-import 假阳性
+#   （PR #198）——漂移在改动配置的提交现场拦截。
+# ============================================================================
+ALIAS_TS_CONFIG_STAGED=$(git diff --cached --name-only -- '**/vitest.config.ts' '**/tsconfig*.json' 'tsconfig.json')
+if [ -n "$ALIAS_TS_CONFIG_STAGED" ]; then
+    print_section "[vitest alias ↔ tsconfig 镜像对账]"
+    if [ ! -f "scripts/check-alias-tsconfig-sync.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-alias-tsconfig-sync.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-alias-tsconfig-sync.mjs; then
+        echo -e "${RED}[ERROR] alias ↔ tsconfig paths 镜像对账未通过——按上方明细补镜像或登记豁免后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] vitest alias ↔ tsconfig 镜像对账通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 vitest/tsconfig 配置变更，跳过镜像对账${NC}"
 fi
 
 # ============================================================================

@@ -334,6 +334,12 @@ export class SubagentService {
     // [W4 发射点② / U5 收尾项②] markRoundIdle 簿记⑧的 pending 注销闭包接线（唯一
     // 装配点——轮终注销由 store 统一发射，调用方薄壳不再双轨重复发）。
     this.store.setPendingUnregister((id, status) => this.notifyHost.emitPendingUnregister(id, status));
+    // [复活登记] 轮始（markRoundStarted）的 pending:register 补发接线——轮始与簿记⑧
+    // 的轮终注销同点成对（轮在飞期间差集恒计入该 record，goal 防线判据有效）。
+    // 发射缝选择依据（close / model-switch 冷查不发、防幻影登记）与全仓发射点清单
+    // 见 notify-host.emitPendingReviveRegister 的接口注释。listener 侧对「id 仍活跃」
+    // 的复活申报去重（同世重复广播），首轮不产生第二条 entry。
+    this.store.setPendingReviveRegister((record) => this.notifyHost.emitPendingReviveRegister(record));
     // [subagent-model-switch §6.2] 覆盖记账内存表的 miss 重建通道（读取规则：解析
     // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
@@ -813,6 +819,9 @@ export class SubagentService {
       }
       this.store.register(memory);
       this.store.reportRecordTransition(memory);
+      // [复活登记] 不在此发射——成员复用两形态（内存翻活 / 冷查重建）在调用方
+      // tryReviveWorkflowMember 汇合后统一补发（见 workflow-dispatch 的复活登记注释），
+      // 单发射点防双发。
       return { kind: "revived", record: memory };
     }
     const rebuilt = coldLookupForAction(this.memberColdLookupDeps, recordId, true);
