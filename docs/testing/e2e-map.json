@@ -7244,22 +7244,17 @@
     },
 {
       "id": "E2E-BATCH-16",
-      "summary": "workflow 派发登记单元层（notify-once 派发侧参数锁，L1 单测资产登记防漏）：executeWorkflowAgent 注册 record 后 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId) 三参齐——collectRootId = parentRunId（run 键归属）；复活成员侧（同名续写命中绑定表 → 语义级 emitPendingReviveRegister 携复活 record 补发，出生登记不触发）守护在合簇文件 pending-revival-register.test.ts。默认档 mock 型单测（WorkflowDispatch 直构 + journal 替身，零落盘）；fs 集成池内的行为守护主体 = workflow-dispatch-override.test.ts（默认档覆盖率测量不可见，本 rule 补默认档触达）；两文件共享的 mock harness 单点 = helpers/workflow-dispatch-pending-harness.ts（duplication 去重的抽取产物，改动即两守卫面同受影响）",
+      "summary": "workflow 派发/复活登记单元层（notify-once 派发侧参数锁，L1 单测资产登记防漏）：出生侧 executeWorkflowAgent 注册 record 后 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId) 三参齐——collectRootId = parentRunId（run 键归属）；复活侧（NotifyHost 载荷 reviveEpoch 单条申报 / 同名续写命中绑定表 → 语义级 emitPendingReviveRegister 携复活 record 补发 / resumeRun 接管携 reviveEpoch + OR-4 围栏）已并入同文件（test-growth 棘轮并簇）。默认档 mock 型单测（WorkflowDispatch 直构 + journal 替身，零落盘）；fs 集成池内的行为守护主体 = workflow-dispatch-override.test.ts（默认档覆盖率测量不可见，本 rule 补默认档触达）；mock harness 单点 = helpers/workflow-dispatch-pending-harness.ts（duplication 去重的抽取产物，改动即守卫面同受影响）",
       "scope": [
         "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts",
-        "packages/subagent-core/src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts",
-        "packages/subagent-core/src/orchestration/__tests__/pending-revival-register.test.ts"
+        "packages/subagent-core/src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts",
+        "packages/subagent-core/src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-pending-register.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/subagent-core/src/orchestration/__tests__/pending-revival-register.test.ts"
+          "ref": "packages/subagent-core/src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts"
         },
         {
           "kind": "harness",
@@ -7269,7 +7264,7 @@
       "trigger": "on-diff",
       "authority": "docs/TEST-STRATEGY.md#subagent-轮收条事实化与债权结清",
       "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-pending-register.test.ts src/orchestration/__tests__/pending-revival-register.test.ts",
+      "run": "cd packages/subagent-core && pnpm vitest run src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts",
       "owner": "packages/subagent-core"
     },
 {

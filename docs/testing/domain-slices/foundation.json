@@ -169,7 +169,6 @@
     "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
     "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts",
     "packages/shared/src/__tests__/platform-capabilities.test.ts",
-    "packages/shared/src/__tests__/fs-semantics.test.ts",
     "packages/shared/src/__tests__/ipc-endpoint.test.ts",
     "apps/electron/main/test/sound-handlers.test.ts",
     "packages/extension-protocol/src/system-notices/**"

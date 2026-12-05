@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-05T15:52:56.821Z",
-    "totalFiles": 401
+    "generatedAt": "2026-12-05T20:40:05.720Z",
+    "totalFiles": 398
   },
   "packages": {
     "packages/core": [
@@ -70,13 +70,10 @@
       "src/infra/pi/__tests__/default-model-instance-override.test.ts",
       "src/infra/pi/__tests__/discovery-store-agent-dirs.test.ts",
       "src/infra/pi/__tests__/find-pi-executable.test.ts",
-      "src/infra/pi/__tests__/holder-process.test.ts",
-      "src/infra/pi/__tests__/holder-socket.test.ts",
+      "src/infra/pi/__tests__/holder-channel.test.ts",
       "src/infra/pi/__tests__/pi-outbound-env-instance-credentials.test.ts",
       "src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts",
       "src/infra/pi/__tests__/pi-store-bundle.test.ts",
-      "src/infra/pi/__tests__/process-manager-holder.test.ts",
-      "src/infra/pi/__tests__/rpc-client-holder.test.ts",
       "src/infra/pi/__tests__/rpc-client-lf-framing.test.ts",
       "src/infra/pi/__tests__/session-file-utils-find-last-entry.test.ts",
       "src/infra/pi/__tests__/session-file-utils-header-version.test.ts",

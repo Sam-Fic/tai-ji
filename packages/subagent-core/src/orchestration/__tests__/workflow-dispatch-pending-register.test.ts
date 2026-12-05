@@ -1,64 +1,77 @@
-// src/orchestration/__tests__/pending-revival-register.test.ts
+// src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts
 //
-// 复活登记（ADR-0202）三个发射缝的默认档守护合簇。覆盖面与分工：
-//   ① NotifyHost 载荷装配（本文件底部）——出生/复活登记的 pending:register 载荷
-//     形状：reviveEpoch 申报键必须单条承载在登记事件自身上（拆两条会被 listener
-//     的重复注册门吞掉）、collectRootId = record.parentRunId 归并约定单点、pi 缺席
-//     窗口 best-effort 静默；
-//   ② workflow 派发侧（成员复用汇合点 tryReviveWorkflowMember）——同名续写命中
-//     绑定表后语义级 emitPendingReviveRegister 携复活 record 补发，出生登记通道
-//     不触发；出生登记本身由 execution/__tests__/workflow-dispatch-pending-register
-//     守护（harness 共享：./../../execution/__tests__/helpers/）；
-//   ③ resume 侧——resumeRun 接管后 eventBus.emit 携 reviveEpoch: true，且 OR-4
-//     独立围栏成立：登记 emit / store.save 失败均不回滚已完成的接管。
+// 复活/出生登记（ADR-0202）默认档守护合并产物（test-growth cpu/files 棘轮并簇）：
+// workflow 派发出生登记 + 复活登记三个发射缝，两文件同产物（原 execution/__tests__/
+// workflow-dispatch-pending-register.test.ts 出生侧并入；mock 相对路径已改写到本目录
+// 视角，模块解析目标不变）。harness 单点在
+// ../../execution/__tests__/helpers/workflow-dispatch-pending-harness.ts（duplication
+// 去重：两文件的 makeDeps/夹具原为逐字复制，单点后各自只保留 vi.mock 注册与用例本体）。
 //
-// 放默认档的原因：三个行为守护主体（workflow-dispatch-override / resume-orchestration /
-// notify-reconcile）都在 fs 集成池登记表内、默认档 lcov 不可见，而复活登记 emit 行
-// 必须有默认档触达（增量覆盖率义务）。三处合簇为一个文件是 test-growth 门「新增
-// 文件数 +1 硬红」约束下的并簇决定。
+// 归属说明（C-data-27 反向依赖边界）：本文件四节都消费编排符号（resume-run /
+// terminal-actions / models/ports / worker-handle / models/workflow-run）——消费编排
+// 符号的测试必须住 orchestration/__tests__/，出生登记节随迁；orchestration → execution
+// 方向（harness / notify-host / persistence）与生产 import 方向一致，合法。
 //
-// 替形形态：PiLike / LifecycleDeps / WorkflowDispatchDeps 全 mock；resume 的 record
-// 流经 readFileSync 模块替身直供 JSONL（零真实文件 IO）；proper-lockfile / dispatch
-// 副作用 / 脚本语法闸替身截断外围。fold / parse / rebuild 走真实现——资格判定与
-// 恢复计划计数的真实语义仍被 resume 用例穿过。
+// 覆盖面与分工（四节）：
+//   ① workflow 派发出生登记（notify-once 派发侧 pending:register）——executeWorkflowAgent
+//     注册 record 后经 notifyHost.emitPendingRegister(record.id, record.agent, parentRunId)
+//     上报——第三参 collectRootId = parentRunId（run 键归属，pending-notifications 簇收口
+//     的归属键）；
+//   ② NotifyHost 载荷装配——出生/复活登记的 pending:register 载荷形状：reviveEpoch 申报键
+//     必须单条承载在登记事件自身上（拆两条会被 listener 的重复注册门吞掉）、collectRootId =
+//     record.parentRunId 归并约定单点、pi 缺席窗口 best-effort 静默；
+//   ③ workflow 派发侧复活分支（成员复用汇合点 tryReviveWorkflowMember）——同名续写命中
+//     绑定表后语义级 emitPendingReviveRegister 携复活 record 补发，出生登记通道不触发；
+//   ④ resume 侧——resumeRun 接管后 eventBus.emit 携 reviveEpoch: true，且 OR-4 独立围栏
+//     成立：登记 emit / store.save 失败均不回滚已完成的接管。
+//
+// 为什么放默认档：行为守护主体（workflow-dispatch-override / resume-orchestration /
+// notify-reconcile）都在 fs 集成池登记表内、默认档 lcov 不可见，而出生/复活登记 emit 行
+// 必须有默认档触达（增量覆盖率义务）。pi 路由同步短路（routeEngineForHost callEngine='pi'
+// 免探直返）使全链无需真引擎。
+//
+// mock 注册与互斥核查：
+//  - 文件级 vi.mock 全集 = 本产物两源文件的原有注册并集，无同模块双工厂冲突：
+//    logger / event-journal-wiring（两源文件各自 mock 过同两模块，工厂语义相同——零落盘
+//    假体，统一为单份 hoisted mocks 对象）；run-event-journal（spread actual，仅覆写
+//    scanRunEvents——resume 用例仍需同模块 resolveRunEventJournal / 路径原语真实现，整
+//    模块替换会把 terminal-actions 的 re-export 顶成 undefined）；proper-lockfile（放行
+//    锁段，锁行为由集成池守护）；terminal-actions（spread actual，截断 interruptRun /
+//    dispatchRunTrigger）；script-syntax（脚本语法闸免编译）；node:fs（spread actual，
+//    readFileSync 恒返回同一份 JSONL——resume 资格判定的唯一数据源，闭包延迟读取模块态
+//    常量，无 TDZ）。
+//  - 出生侧用例不经 resume 派发链（deps.reviveMemberRecord 默认 { kind: 'missing' } →
+//    走出生登记），readFileSync / scanRunEvents 桩不被触达。
+//
+// 替形形态：PiLike / LifecycleDeps / WorkflowDispatchDeps 全 mock；resume 的 record 流经
+// readFileSync 模块替身直供 JSONL（零真实文件 IO）；proper-lockfile / dispatch 副作用 /
+// 脚本语法闸替身截断外围。fold / parse / rebuild 走真实现——资格判定与恢复计划计数的
+// 真实语义仍被 resume 用例穿过。
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
 
-import { createRecord } from "../../execution/persistence/execution-record.ts";
-import { createNotifyHost, type PiLike } from "../../execution/notify/notify-host.ts";
-import type { ExecutionRecord } from "../../execution/domain/record-model.ts";
-import {
-  makeDispatchPendingHarness,
-  makeWorkflowRecord,
-  PARENT_RUN_ID,
-} from "../../execution/__tests__/helpers/workflow-dispatch-pending-harness.ts";
-import { resumeRun } from "../resume-run.ts";
-import type { LifecycleDeps } from "../models/ports.ts";
-import type { WorkerHandle } from "../worker-handle.ts";
-import type { WorkflowRun } from "../models/workflow-run.ts";
-
-const loggerTap = vi.hoisted(() => ({
-  error: vi.fn(),
-  warn: vi.fn(),
-  debug: vi.fn(),
+const mocks = vi.hoisted(() => ({
+  logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  journal: { onEvent: vi.fn(), backfillHandle: vi.fn(), close: vi.fn(async () => {}) },
 }));
-vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerTap }));
+vi.mock("../../core/logger.ts", () => ({ getLogger: () => mocks.logger }));
 
+// journal 替身：零落盘假体（默认档红线——测试不触真实数据目录）
+vi.mock("../../execution/engine/common/event-journal-wiring.ts", () => ({
+  wireEventJournal: vi.fn((input: { taskId: string }) => ({
+    ...mocks.journal,
+    path: `<journal:${input.taskId}>`,
+  })),
+}));
+
+// ── 复活侧（原 pending-revival-register.test.ts）文件级替身 ──────────────────
 // 派发侧替身：journal 假体（零落盘）+ 绑定表帧（research-a → sa-revive-1，使成员
 // 复用分岔命中复活分支）。run-event-journal 必须 spread actual——resume 用例仍需同
 // 模块的 resolveRunEventJournal / 路径原语真实现（整模块替换会把 terminal-actions
 // 的 re-export 顶成 undefined）。
-const journalStub = { onEvent: vi.fn(), backfillHandle: vi.fn(), close: vi.fn(async () => {}) };
-vi.mock("../../execution/engine/common/event-journal-wiring.ts", () => ({
-  wireEventJournal: vi.fn((input: { taskId: string }) => ({
-    path: `<journal:${input.taskId}>`,
-    ...journalStub,
-  })),
-}));
 vi.mock("../../execution/persistence/run-event-journal.ts", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../execution/persistence/run-event-journal.ts")>();
+  const actual = await importOriginal<typeof import("../../execution/persistence/run-event-journal.ts")>();
   return {
     ...actual,
     scanRunEvents: vi.fn(async () => [
@@ -95,7 +108,8 @@ vi.mock("../script-syntax.ts", () => ({
 }));
 
 // record 流替身：readFileSync 恒返回同一份 JSONL（2 settled + 1 in-flight +
-// run-interrupted——resume 资格判定的唯一数据源）。
+// run-interrupted——resume 资格判定的唯一数据源）。闭包内延迟读取本常量（工厂只建
+// 闭包不解引用），无 hoist TDZ 问题。
 const RECORD_STREAM = [
   {
     seq: 1,
@@ -128,11 +142,46 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, readFileSync: vi.fn(() => RECORD_STREAM) };
 });
 
+import { createRecord } from "../../execution/persistence/execution-record.ts";
+import { createNotifyHost, type PiLike } from "../../execution/notify/notify-host.ts";
+import type { ExecutionRecord } from "../../execution/domain/record-model.ts";
+import {
+  makeDispatchPendingHarness,
+  makeWorkflowRecord,
+  pendingRegisterOpts,
+  PARENT_RUN_ID,
+} from "../../execution/__tests__/helpers/workflow-dispatch-pending-harness.ts";
+import { resumeRun } from "../resume-run.ts";
+import type { LifecycleDeps } from "../models/ports.ts";
+import type { WorkerHandle } from "../worker-handle.ts";
+import type { WorkflowRun } from "../models/workflow-run.ts";
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// ══ ① NotifyHost 载荷装配 ═══════════════════════════════════════════════════
+// ══ ① workflow 派发出生登记（原 execution/__tests__/workflow-dispatch-pending-register.test.ts 本体）══
+
+describe("workflow 派发登记（pending:register 派发侧，默认档守护）", () => {
+  it("record 注册后的 pending:register 载荷三参齐：id / agent 名 / collectRootId = parentRunId（run 键归属）", async () => {
+    const { deps, dispatch, emitPendingRegister } = makeDispatchPendingHarness();
+
+    const result = await dispatch.executeWorkflowAgent(pendingRegisterOpts(), PARENT_RUN_ID);
+
+    // 派发成功走通（引擎 outcome 直映射 WorkflowAgentResult），失败分支未触发
+    expect(result.content).toBe("done");
+    expect(emitPendingRegister).toHaveBeenCalledTimes(1);
+    expect(emitPendingRegister).toHaveBeenCalledWith(
+      expect.stringMatching(/^sa-pending-it/),
+      "general-purpose",
+      PARENT_RUN_ID,
+    );
+    // 失败收尾未触发（无孤儿 record、零 finalizeFailed）
+    expect(deps.finalizeFailed).not.toHaveBeenCalled();
+  });
+});
+
+// ══ ② NotifyHost 载荷装配 ═══════════════════════════════════════════════════
 
 function makePi(): { pi: PiLike; emitted: Array<{ channel: string; data: unknown }> } {
   const emitted: Array<{ channel: string; data: unknown }> = [];
@@ -210,7 +259,7 @@ describe("NotifyHost pending 登记载荷装配（默认档守护）", () => {
   });
 });
 
-// ══ ② workflow 派发侧（成员复用汇合点）═════════════════════════════════════
+// ══ ③ workflow 派发侧复活分支（成员复用汇合点）══════════════════════════════
 
 describe("复活成员派发登记（tryReviveWorkflowMember 汇合点，默认档守护）", () => {
   it("同名续写命中绑定表：emitPendingReviveRegister 携 record 补发申报登记，出生登记不触发", async () => {
@@ -238,7 +287,7 @@ describe("复活成员派发登记（tryReviveWorkflowMember 汇合点，默认�
   });
 });
 
-// ══ ③ resume 侧 ═════════════════════════════════════════════════════════════
+// ══ ④ resume 侧 ═════════════════════════════════════════════════════════════
 
 function makeResumeHarness(): {
   deps: LifecycleDeps;
@@ -316,7 +365,7 @@ describe("resume 复活登记（pending:register + reviveEpoch 申报，默认�
     expect(appendEntry).toHaveBeenCalledTimes(1);
     // save 失败留痕（await 一个微任务让 .catch 回调执行）
     await Promise.resolve();
-    expect(loggerTap.error).toHaveBeenCalledWith(
+    expect(mocks.logger.error).toHaveBeenCalledWith(
       expect.stringContaining("store.save failed (resumeRun)"),
     );
   });

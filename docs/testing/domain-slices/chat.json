@@ -88,7 +88,6 @@
   "tests": [
     "packages/core/src/domain/chat/**",
     "packages/core/src/domain/session/**",
-    "packages/shared/src/__tests__/contract-consumers.test.ts",
     "packages/renderer/src/__tests__/chat-panel-bundle.test.ts",
     "packages/renderer/src/__tests__/chat-store-reset.test.ts",
     "packages/renderer/src/__tests__/components/MessageStream-truncated-bar.test.ts",
@@ -132,7 +131,6 @@
     "packages/runtime/src/services/__tests__/startup-reattach.test.ts",
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
     "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
-    "packages/runtime/src/services/session/__tests__/compaction-context-estimate.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-hold-waiters-lifecycle.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
     "packages/runtime/src/services/session/__tests__/edit-resend-orchestrator.test.ts",
@@ -186,8 +184,7 @@
     "packages/shared/src/__tests__/session-types.test.ts",
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
-    "packages/runtime/src/services/session/__tests__/model-snapshot-refresh.test.ts"
+    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [
