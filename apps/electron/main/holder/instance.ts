@@ -35,8 +35,9 @@ export function relocateSessionLogTree(oldLogPath: string, newLogPath: string): 
     try { renameSync(join(oldLogsDir, name), join(newLogsDir, name)) }
     catch (error) { process.stderr.write(`[holder] session log relocate failed for ${name}: ${String(error)}\n`) }
   }
-  try { rmdirSync(oldLogsDir) } catch { /* 未迁空（冲突文件/兄弟日志残留）：保留 */ }
-  try { rmdirSync(dirname(oldLogsDir)) } catch { /* 兄弟域在场：tempId 树保留 */ }
+  // 未迁空（冲突文件/兄弟日志残留）时 rmdir 抛错：旧树保留，后续兄弟域分支同样提前收束。
+  try { rmdirSync(oldLogsDir) } catch { return } // 未迁空（冲突文件/兄弟日志残留）：旧树保留
+  try { rmdirSync(dirname(oldLogsDir)) } catch { return } // 兄弟域在场：tempId 树保留，函数收束
 }
 
 export interface HolderInstanceOptions { // oe-exempt:20261201:framework:holder 实例装配契约，单实现为当前 pi 子进程
@@ -74,7 +75,9 @@ export class HolderInstance {
     this.sessionLogFd = openSync(options.request.sessionLogPath, 'a', FILE_MODE)
     // O_CREAT 的 mode 只在新建时生效：上一轮遗留的同名文件可能更宽（G3-C9-1）。
     // tee 含 pi 全量原文，权限必须恒为仅属主可读写，不依赖文件旧状态。
-    try { chmodSync(options.request.sessionLogPath, FILE_MODE) } catch { /* 文件可能已被外部替换 */ }
+    try { chmodSync(options.request.sessionLogPath, FILE_MODE) } catch (error) {
+      process.stderr.write(`[holder] session log chmod failed (may be replaced): ${String(error)}\n`)
+    }
     this.child = spawn(options.request.cmd, options.request.args, {
       cwd: options.request.cwd,
       env: buildOutboundChildEnv({ parentEnv: {}, prefixes: [], extras: options.request.env }),

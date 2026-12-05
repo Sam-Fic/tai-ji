@@ -18,6 +18,9 @@ import { disposeHolderAtStartup, type HolderConnection } from './startup-disposi
 export { disposeHolderAtStartup, writeFerryAck } from './startup-disposition.js'
 export type { HolderConnection, StartupDispositionDeps } from './startup-disposition.js'
 
+// ISO 日期前缀长度（YYYY-MM-DD），main-logger.ts 同名常量同值先例。
+const ISO_DATE_LENGTH = 10
+
 export interface HolderSupervisorOptions { // oe-exempt:20261201:framework:holder 协议/组合根契约，单实现是当前进程本体形态
   dataDir?: string
   packaged?: boolean
@@ -216,7 +219,7 @@ export class HolderSupervisor {
 
   private openSink(): void {
     if (!this.packaged) return
-    this.openSinkForDay(new Date().toISOString().slice(0, 10))
+    this.openSinkForDay(new Date().toISOString().slice(0, ISO_DATE_LENGTH))
   }
 
   /**
@@ -251,7 +254,7 @@ export class HolderSupervisor {
     if (!this.packaged) { process.stderr.write(chunk); return }
     // 轮转窗口内到达的 chunk 入队，新流就绪后按序回放（零丢失，main-logger 同形）。
     if (this.sinkRotating) { this.sinkQueue.push(chunk); return }
-    const today = new Date().toISOString().slice(0, 10)
+    const today = new Date().toISOString().slice(0, ISO_DATE_LENGTH)
     // 触发轮转的当前 chunk 自身同样先入队再轮转（queue-then-rotate，main-logger 同位
     // 置同形）：直接 return 会把这块 chunk 永久丢掉——既没写进旧流也没进队列。
     if (this.sink && this.sinkDate !== today) { this.sinkQueue.push(chunk); this.beginSinkRotation(today, false); return }

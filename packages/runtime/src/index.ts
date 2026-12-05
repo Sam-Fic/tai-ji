@@ -378,6 +378,8 @@ function ensureDefaultSessionDir(): void {
   try {
     fs.mkdirSync(getDefaultSessionDir(), { recursive: true })
   } catch (err) {
+    // 降级策略：不阻塞启动——后续经 workspace.defaultSessionDir RPC 幂等重试自愈，
+    // 仍失败则前端隐藏入口（见上方 JSDoc），故此处只记录不传播。
     console.error('[runtime] ensure defaultSession dir failed (non-fatal, will retry on RPC):', err)
   }
 }
@@ -407,6 +409,8 @@ function cleanupLegacyWoolCatalog(): void {
     const legacyCatalogPath = join(getDataDir(), 'wool-catalog.json')
     if (fs.existsSync(legacyCatalogPath)) fs.unlinkSync(legacyCatalogPath)
   } catch (e) {
+    // 降级策略：孤儿缓存清理是 best-effort，残留文件无消费方无害，失败不阻塞启动，
+    // 故只记录不传播。
     console.warn(`[runtime] legacy wool-catalog.json cleanup failed (ignored): ${toErrorMessage(e)}`)
   }
 }
@@ -421,7 +425,11 @@ function wireShutdownSignalHandlers(shutdown: (signal: string, exitCode?: number
         process.stdin.resume()
         process.stdin.on('end', () => { void shutdown('stdin-eof', 1) })
       }
-    } catch { /* 无 fd 0：不启用 */ }
+    } catch (err) {
+      // 无 fd 0（守护/嵌入式启动环境）：无法判定 stdin 形态，保守不启用 stdin-eof 关停；
+      // 可选监听失败不影响其余信号路径，只记录不传播。
+      console.warn(`[runtime] stdin fstat failed, stdin-eof shutdown disabled: ${toErrorMessage(err)}`)
+    }
   }
   if (process.connected) process.on('disconnect', () => {
     void shutdown('disconnect', 1)

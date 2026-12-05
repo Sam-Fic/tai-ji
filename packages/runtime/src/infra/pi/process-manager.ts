@@ -286,7 +286,7 @@ export class ProcessManager implements IProcessManager {
    * primeHolderResume 登记的实例先登记先消费（消费一次即删）；未登记时按 holder 模式
    * 向 holder 查询本 sessionId 的实例（非 holder 模式 / 空 sessionId 不查）。
    */
-  private async resolveHeldInstance(sessionId: string, options?: RpcClientOptions): Promise<{ instanceId: number } | undefined> {
+  private async resolveHeldInstance(sessionId: string, _options?: RpcClientOptions): Promise<{ instanceId: number } | undefined> {
     const primedInstanceId = this.heldResumes.get(sessionId)
     this.heldResumes.delete(sessionId)
     if (primedInstanceId !== undefined) return { instanceId: primedInstanceId }

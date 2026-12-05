@@ -17,6 +17,9 @@ interface HolderArgs { // oe-exempt:20261201:framework:holder 启动参数契约
 
 const ARGV_STEP = 2
 const ARGV_PREFIX_LENGTH = 2
+// 权限收敛常量（C-proc-33 / G3-C9-4）：run 目录与 socket 仅属主可进/可连，不依赖 umask。
+const RUN_DIR_MODE = 0o700
+const SOCKET_MODE = 0o600
 
 function parseArgs(argv: string[]): HolderArgs {
   const values = new Map<string, string>()
@@ -50,7 +53,7 @@ async function main(): Promise<void> {
   mkdirSync(dirname(args.pidFile), { recursive: true })
   // 权限收敛（C-proc-33 / G3-C9-4）：路径权限不依赖进程 umask。同用户信任边界成立的前提
   // 是「别的用户进不来」——umask 0 时 run 目录与 socket 会成 777，同机任意用户可连 holder。
-  if (endpoint.leavesFileResidue) chmodSync(dirname(args.pidFile), 0o700)
+  if (endpoint.leavesFileResidue) chmodSync(dirname(args.pidFile), RUN_DIR_MODE)
   const pidFile = new PidFileWriter(args.pidFile)
   const controller = new HolderController({ holderPid: process.pid, socketPath: args.socket,
     appVersion: process.env[APP_VERSION_ENV] ?? 'unknown',
@@ -135,7 +138,9 @@ async function main(): Promise<void> {
   })
   server.listen(args.socket, () => {
     // socket 文件由内核创建，同样受 umask 影响；监听成功后再收敛为仅属主可连接。
-    if (endpoint.leavesFileResidue) { try { chmodSync(args.socket, 0o600) } catch { /* best-effort：文件可能已被替换 */ } }
+    if (endpoint.leavesFileResidue) {
+      try { chmodSync(args.socket, SOCKET_MODE) } catch (error) { process.stderr.write(`[holder] socket chmod failed (best-effort): ${String(error)}\n`) }
+    }
     controller.initialize()
   })
 }
