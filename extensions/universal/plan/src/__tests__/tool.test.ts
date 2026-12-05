@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// 共享 mock 布景（typebox / pi-ai / execution-notice / exec-skills / widget）：
+// 共享 mock 布景（pi-ai / execution-notice / exec-skills / widget）：
 // 首行 import 保证注册先于 ../tool.js 加载
 import "./test-setup-mocks";
 

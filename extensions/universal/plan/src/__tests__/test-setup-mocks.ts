@@ -1,5 +1,5 @@
 /**
- * plan 工具测试共享 mock 布景（typebox / pi-ai / execution-notice / exec-skills / widget）。
+ * plan 工具测试共享 mock 布景（pi-ai / execution-notice / exec-skills / widget）。
  *
  * node:fs 不在本模块：其布景形态按测试语义三选一（全桩 / 部分透传 / 不 mock），见
  * test-setup-fs-mock.ts 头注，需要全桩形态的文件另 import 该模块。
@@ -10,27 +10,9 @@
  */
 import { vi } from "vitest";
 
-// Mock typebox（plan 工具 schema 构建依赖——单测断言走结构化桩形态）。
-// 契约层经 @zhushanwen/extension-protocol 聚合导出后，任何加载该包的测试都会求值
-// 契约 schema 构造器，因此桩必须覆盖契约用到的全部构造器（Literal / Union / Null /
-// Boolean / Number 等）；缺一个就在加载期 TypeError（2026-12-03 回归）。
-vi.mock("typebox", () => ({
-  Type: {
-    Object: (props: Record<string, unknown>, opts?: Record<string, unknown>) => ({ type: "object", properties: props, ...opts }),
-    String: (opts?: Record<string, unknown>) => ({ type: "string", ...opts }),
-    Number: (opts?: Record<string, unknown>) => ({ type: "number", ...opts }),
-    Boolean: (opts?: Record<string, unknown>) => ({ type: "boolean", ...opts }),
-    Null: (opts?: Record<string, unknown>) => ({ type: "null", ...opts }),
-    Optional: (schema: unknown) => schema,
-    Array: (item: unknown, opts?: Record<string, unknown>) => ({ type: "array", items: item, ...opts }),
-    Record: () => ({ type: "object" }),
-    Unknown: () => ({ type: "unknown" }),
-    Literal: (value: unknown) => ({ const: value }),
-    Union: (members: unknown[]) => ({ anyOf: members }),
-    Unsafe: <T>(schema: T) => schema,
-  },
-  Static: class {},
-}));
+// typebox 不在本模块 mock：vitest alias 已把 "typebox" 指向真实包（见 vitest.config.ts），
+// 契约层 assert.ts 用真实 Value 校验，Type 构造必须同源真包——若在此用手写桩劫持，
+// 约束（minLength/required）会在降级 schema 上丢失出假绿。
 
 vi.mock("@earendil-works/pi-ai", () => ({
   StringEnum: (values: readonly string[]) => ({ type: "string", enum: [...values] }),
