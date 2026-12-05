@@ -18,24 +18,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { ExtensionHandler, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 // registerSubagentTool 经 subagent-tool.ts 值导入 StringEnum（pi-ai）+ Type（typebox）。
-// stub 是 .d.ts（仅类型），pnpm optional-peer-dep 插件拦截值导入 → vi.mock 兜底。
+// typebox 不在此 mock：vitest.config alias 已指向真实包（构造与校验同源——Optional
+// 生成 required 等语义与真机一致）；pi-ai 用例仅需 StringEnum，保留文件级窄化 mock。
 vi.mock("@earendil-works/pi-ai", () => ({
   StringEnum: (values: string[]) => ({ type: "string", enum: values }),
-}));
-vi.mock("typebox", () => ({
-  Type: {
-    Object: (props: Record<string, unknown>) => ({ type: "object", properties: props }),
-    Optional: (schema: unknown) => ({ ...schema as object, optional: true }),
-    String: () => ({ type: "string" }),
-    Boolean: () => ({ type: "boolean" }),
-    Number: () => ({ type: "number" }),
-    Null: () => ({ type: "null" }),
-    Array: (items: unknown) => ({ type: "array", items }),
-    Record: (key: unknown, value: unknown) => ({ type: "object", additionalProperties: value, key }),
-    Unknown: () => ({ type: "unknown" }),
-    Union: (members: unknown[]) => ({ type: "union", members }),
-    Literal: (value: unknown) => ({ type: "literal", value }),
-  },
 }));
 
 // Mock getSubagentService：execute plumb-through 契约测试需要拦截 service.execute 调用。

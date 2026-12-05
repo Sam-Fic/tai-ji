@@ -38,21 +38,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 vi.mock("@earendil-works/pi-ai", () => ({
   StringEnum: (values: string[]) => ({ type: "string", enum: values }),
 }));
-vi.mock("typebox", () => ({
-  Type: {
-    Object: (props: Record<string, unknown>) => ({ type: "object", properties: props }),
-    Optional: (schema: unknown) => ({ ...(schema as object), optional: true }),
-    String: () => ({ type: "string" }),
-    Boolean: () => ({ type: "boolean" }),
-    Number: () => ({ type: "number" }),
-    Null: () => ({ type: "null" }),
-    Array: (items: unknown) => ({ type: "array", items }),
-    Record: (key: unknown, value: unknown) => ({ type: "object", additionalProperties: value, key }),
-    Unknown: () => ({ type: "unknown" }),
-    Union: (members: unknown[]) => ({ type: "union", members }),
-    Literal: (value: unknown) => ({ type: "literal", value }),
-  },
-}));
+// typebox 不在此 mock：vitest.config alias 已指向真实包（构造与校验同源），
+// extension-protocol 契约层的 schema 构造与真机同一实现。
 
 // ── hoisted mock 实例：六项包装操作 + 防误伤观察点，全部 hoisted（resetModules 后
 //    重新加载被测模块时 factory/断言读同一 spy 实例） ──
