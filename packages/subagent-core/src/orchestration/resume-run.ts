@@ -35,6 +35,7 @@ import { readFileSync } from "node:fs";
 import * as lockfile from "proper-lockfile";
 
 import { getLogger } from "../core/logger.ts";
+import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
 import { toErrorMessage } from "../core/error-message.ts";
 
 import {
@@ -548,11 +549,11 @@ function adoptResumedRun(
   try {
     // reviveEpoch: true = 复活登记申报（同一 runId 的第二世——差集按世代抵消重新
     // 计入，否则早先的注销 entry 会永久抵消本世，resume 中的 run 在 pending 面缺席）。
-    deps.eventBus?.emit("pending:register", {
+    deps.eventBus?.emit(PENDING_REGISTER_ENTRY_TYPE, {
       id: runId,
       type: "workflow",
       name: run.spec.slug || run.spec.scriptName || runId,
-      reviveEpoch: true,
+      [PENDING_REVIVE_EPOCH_KEY]: true,
     });
     deps.log?.("debug", "workflow:resume-run", "run resumed", {
       runId,

@@ -181,9 +181,10 @@ export function resolveCollectRootIds(
  * 写侧前置判断①：entries 中是否已存在该 id 的 register entry（无论注销与否）。
  * register listener 落盘前去重用（U6 重复注册忽略）。
  *
- * [复活登记例外] 该判断只拦「同一世代的重复广播」——复活登记（终态翻活续跑的 record /
- * run id 不变）是同一 id 的第二条 register，调用方须在申报 reviveEpoch 时跳过本判断
- * （见 index.ts listener 的复活分支），否则复活登记被吞、差集永久漏计运行中实体。
+ * [复活申报例外] 本判断只拦「未申报的重复登记」——复活登记（终态翻活续跑的 record /
+ * run id 不变，同一 id 的第二条 register）携带 reviveEpoch 申报时**必须放行**（见
+ * index.ts listener 的申报守卫：id 仍活跃时申报视为同世重复广播丢弃、其余落盘），
+ * 否则复活登记被吞、差集永久漏计运行中实体。
  */
 export function hasPendingId(entries: unknown[], id: string): boolean {
 	return scanPendingEntries(entries).registerEntries.some(({ data }) => data.id === id);

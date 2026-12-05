@@ -32,6 +32,7 @@ import {
 import { getLogger } from "../../core/logger.ts";
 import { NOTIFY_CUSTOM_TYPE, createNotifier } from "./notifier.ts";
 import type { BgNotifier, BgNotifyRecord, NotifierHost } from "./notifier.ts";
+import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
 import type { ExecutionRecord } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
@@ -131,7 +132,7 @@ function emitPendingRegister(
   collectRootId?: string,
 ): void {
   bestEffortPiCall(pi, "pending:register emit", (active) => {
-    active.events.emit("pending:register", {
+    active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
       id,
       type: "subagent",
       name: name ? displayAgentName(name) : id,
@@ -145,12 +146,12 @@ function emitPendingRegister(
  *  register」计数，拆两条会被 listener 的重复注册门吞掉）。 */
 function emitPendingReviveRegister(pi: PiLike | null, record: ExecutionRecord): void {
   bestEffortPiCall(pi, "pending:revive-register emit", (active) => {
-    active.events.emit("pending:register", {
+    active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
       id: record.id,
       type: "subagent",
       name: displayAgentName(record.agent),
       ...(record.parentRunId !== undefined ? { collectRootId: record.parentRunId } : {}),
-      reviveEpoch: true,
+      [PENDING_REVIVE_EPOCH_KEY]: true,
     });
   });
 }

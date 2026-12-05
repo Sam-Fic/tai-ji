@@ -41,7 +41,8 @@
  *   reviveEpoch 可选 = 「这次是复活登记」申报，写侧必须带上否则该 id 的早世代注销
  *   会永久抵消复活后的登记，见下方「复活登记」段）
  * - pending:unregister → { id, reason, status }
- *   （注销侧**不**申报世代：抵消上界是它落盘时点的可数事实，无需自述）
+ *   （注销侧**不**申报任何东西：抵消上界是注销 entry 落盘时点该 id 已登记世数的
+ *   位置计数事实，差集判据在 protocol 现算）
  *
  * ── 复活登记（2026-12 事故根修）─────────────────────────────────
  * subagent record / workflow run 的 id 在终态翻活续跑（冷查复活 / workflow 同名成员
@@ -50,8 +51,9 @@
  * 漏计：差集读不到运行中的实体 → goal 的 agent_end 防线放行 continuation → 「有空闲
  * 就催、催了停不下来」的死循环。
  * 现行口径 = 世代抵消（规则本体在 @zhushanwen/extension-protocol 的 pending-entries）：
- * 复活登记必须带 reviveEpoch 申报，注销带 reviveEpoch 申报时只抵消其落盘时点在册的
- * 世代。本 listener 的职责是把申报透传落盘（缺申报 = 落到历史全局抵消语义）。
+ * 复活登记必须带 reviveEpoch 申报（世号判据的参与资格）；注销从不申报——抵消上界是
+ * 它落盘时点该 id 已登记世数的位置计数事实。本 listener 的职责是把申报透传落盘
+ * （缺申报 = 落到历史全局抵消语义）。
  * 重复注册前置判断（U6）对申报复活的条目必须放行——它就是要写第二条 register。
  *
  * 状态权威源：session entries 是唯一状态——工具派生视图与写侧去重/活跃判断全部对
@@ -67,6 +69,7 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	mapReasonToStatus as mapReasonToStatusImpl,
+	PENDING_REVIVE_EPOCH_KEY,
 	scanPendingFields,
 } from "@zhushanwen/extension-protocol";
 import {
@@ -598,15 +601,15 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
 			? { collectRootId: d.collectRootId }
 			: {}),
-		...(d.reviveEpoch === true
-			? { reviveEpoch: true as const }
+		...(d[PENDING_REVIVE_EPOCH_KEY] === true
+			? { [PENDING_REVIVE_EPOCH_KEY]: true as const }
 			// [C-proc-21 留痕] 申报面畸形值（非布尔 true）按未申报落盘 = 全局抵消语义
 			// ——事故级静默退化必须留痕（对照 unregister reason 畸形的 warn 先例）。
 			// 本函数是模块级 helper（debugLog 在工厂闭包内），留痕走共享 logger。
-			: d.reviveEpoch !== undefined
+			: d[PENDING_REVIVE_EPOCH_KEY] !== undefined
 				? (logger.warn(
 						"[pending-notifications] reviveEpoch malformed (non-true) → treated as undeclared",
-						{ detail: { id: d.id, value: d.reviveEpoch } },
+						{ detail: { id: d.id, value: d[PENDING_REVIVE_EPOCH_KEY] } },
 					), {})
 				: {}),
 	};

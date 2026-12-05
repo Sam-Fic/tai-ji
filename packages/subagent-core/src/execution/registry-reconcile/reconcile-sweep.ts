@@ -50,7 +50,11 @@
 
 import * as fs from "node:fs";
 
-import { mapReasonToStatus, PENDING_UNREGISTER_ENTRY_TYPE } from "@zhushanwen/extension-protocol";
+import {
+  mapReasonToStatus,
+  PENDING_REGISTER_ENTRY_TYPE,
+  PENDING_UNREGISTER_ENTRY_TYPE,
+} from "@zhushanwen/extension-protocol";
 
 import { getLogger } from "../../core/logger.ts";
 
@@ -237,13 +241,14 @@ function isRegisterDataLike(v: unknown): v is RegisterDataLike {
  *
  * 候选集判据 = **recency**（register 放入 / unregister 摘除的盘上先后重放），与
  * protocol 差集本体（世代上界判据，见 pending-entries.ts）**不是同一规则**：对
- * 「注销后同 id 再来一条未申报 register」等形态，本文件判候选、protocol 判注销
- * （protocol 差分穷举实证 sweep ⊇ protocol、窄方向 0 例——不会漏掉真活跃实体）。
- * 方向安全性：本文件只产「可能活跃」候选集，最终是否真活跃由 lookupRecordState /
- * findRunSettlementEvidence 判据裁决（判据不会把活跃 record 补注销，见头注保守性），
- * 宽方向只多查/多补一条幂等注销。登记为显式偏差（impl-plan §5 同族先例），不在此
- * 重复实现 protocol 的世代判据——本文件是低频全量扫描，若需逐字对齐应改为消费
- * protocol 差集（结构性收敛另行裁决）。
+ * 「注销后同 id 再来一条未申报 register」等形态，本文件判候选、protocol 判注销。
+ * 宽方向安全性（sweep ⊇ 真活跃）：本文件只产「可能活跃」候选集，最终是否真活跃由
+ * lookupRecordState / findRunSettlementEvidence 判据裁决（判据不会把活跃 record 补
+ * 注销，见头注保守性），候选面多出的条目只多查/多补一条幂等注销——宽方向的代价
+ * 有界。窄方向（漏真活跃）按 recency 语义推演不可能：候选只被 unregister 摘除，
+ * 而真活跃实体必有在册 register 且其后的注销若存在则 protocol 差集同样为空。
+ * 登记为显式偏差（impl-plan §5 同族先例），不在此重复实现 protocol 的世代判据——
+ * 本文件是低频全量扫描，若需逐字对齐应改为消费 protocol 差集（结构性收敛另行裁决）。
  */
 export function collectActiveRegisterEntries(sessionFile: string): ActiveRegisterEntry[] {
   let content: string;
@@ -252,11 +257,16 @@ export function collectActiveRegisterEntries(sessionFile: string): ActiveRegiste
   } catch {
     return [];
   }
-  const unregistered = new Set<string>();
   const registers = new Map<string, string | undefined>();
   for (const line of content.split("\n")) {
     // 快速路径（对齐 session-pending S-4 按值匹配）：只解析含 pending 值的行。
-    if (!line.includes('"pending:register"') && !line.includes('"pending:unregister"')) continue;
+    // 带引号字面量 = JSON 序列化形态（防止 reason 等值字符串撞车），由协议常量拼装。
+    if (
+      !line.includes(`"${PENDING_REGISTER_ENTRY_TYPE}"`) &&
+      !line.includes(`"${PENDING_UNREGISTER_ENTRY_TYPE}"`)
+    ) {
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
@@ -268,10 +278,10 @@ export function collectActiveRegisterEntries(sessionFile: string): ActiveRegiste
     if (!isRegisterDataLike(entry.data)) continue;
     const id = entry.data.id;
     if (typeof id !== "string") continue;
-    if (entry.customType === "pending:register") {
+    if (entry.customType === PENDING_REGISTER_ENTRY_TYPE) {
       registers.set(id, typeof entry.data.type === "string" ? entry.data.type : undefined);
-    } else if (entry.customType === "pending:unregister") {
-      unregistered.add(id);
+    } else if (entry.customType === PENDING_UNREGISTER_ENTRY_TYPE) {
+      // recency 判据：unregister 摘除候选（世代判据归 protocol 差集，本文件不重复）
       registers.delete(id);
     }
   }

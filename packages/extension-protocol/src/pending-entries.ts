@@ -42,6 +42,11 @@ export const PENDING_REGISTER_ENTRY_TYPE = 'pending:register' as const
 /** pending unregister entry 的 customType 落盘字符串（协议 SSOT）。 */
 export const PENDING_UNREGISTER_ENTRY_TYPE = 'pending:unregister' as const
 
+/** pending register data 的复活登记申报键（协议 SSOT——emit 侧 / listener 透传 /
+ * 差集判据共用同一字面量，改名只动此处；漏传 = 静默回落全局抵消语义，故键名
+ * 必须单源不许各写各的字符串）。 */
+export const PENDING_REVIVE_EPOCH_KEY = 'reviveEpoch' as const
+
 /** collectActivePendingIds 的可选过滤（bte 对账便利入口用前缀过滤）。 */
 export interface CollectPendingIdsOptions {
   /** 只保留该前缀的 id（如 'bt-'）；缺省不过滤。 */
@@ -51,15 +56,16 @@ export interface CollectPendingIdsOptions {
 /** scanPendingEntries 的结果：register 原始 data 列表 + 已注销 id 集 + collect 字段映射视图。 */
 export interface PendingEntriesScan {
   /**
-   * register 原始 data 流水。epoch = 本条登记的世号（同一 id 的第 n 条
-   * reviveEpoch 的条目取 n，普通条目取当时计数）——差集本体据此逐条判「它是否已被
-   * 某个注销覆盖」，不能只看该 id 的最终世代（早世代的注销仍应抵消早世代登记）。
+   * register 原始 data 流水。epoch = 本条登记的世号（同一 id 的第 n 条 register，
+   * **与是否申报无关**）——差集本体据此逐条判「它是否已被某个注销覆盖」，不能只看
+   * 该 id 的最终世代（早世代的注销仍应抵消早世代登记）。
    */
   registerEntries: Array<{ data: Record<string, unknown>; epoch: number }>
   unregisteredIds: Set<string>
   /**
-   * 登记世代视图：id → 当前最大复活世代（无申报 = 0，每条申报 reviveEpoch 的同 id
-   * 登记 +1）。消费方只读诊断；差集本体用 registerEntries[].epoch 逐条判定。
+   * 登记世号视图：id → 该 id 至今第 n 条 register（**与申报无关**——「第几次登记」
+   * 是可数事实，申报只决定本条是否参与世代抵消判定）。消费方只读诊断；差集本体用
+   * registerEntries[].epoch 逐条判定。
    */
   registerEpochs: Map<string, number>
   /**
@@ -126,7 +132,7 @@ export function scanPendingEntries(entries: readonly unknown[]): PendingEntriesS
   return scan
 }
 
-/** register 条目处置：原始 data 收集 + 首见 type 视图 + 复活世代推进。首见胜出（applyPendingDiff 首条 data 同口径）：占据即锁定，后续重复不覆盖；首条无 type 则该 id 恒无映射（不补位）。字段视图跳过空串 id。世代独立于首见锁定——复活是**可重复动作**，每次带 reviveEpoch 的同 id 登记推进一格（不能被首见去重吸收）。 */
+/** register 条目处置：原始 data 收集 + 首见 type 视图 + 世号推进。首见胜出（applyPendingDiff 首条 data 同口径）：占据即锁定，后续重复不覆盖；首条无 type 则该 id 恒无映射（不补位）。字段视图跳过空串 id。世号独立于首见锁定——每条同 id 登记一律推进（「第几次登记」是可数事实，与申报无关；申报只决定本条是否参与世代抵消判定）。 */
 function absorbRegisterEntry(
   scan: PendingEntriesScan,
   data: Record<string, unknown>,
@@ -202,7 +208,8 @@ export function scanPendingFields(entries: readonly unknown[]): PendingFieldsSca
  *
  * 『活跃』粒度 = (id, 世代)：复活登记（reviveEpoch 申报）每出现一次推进世代，
  * 其前所有注销的上界都小于新世代 → 本条重新进入 active。同世代的重复登记仍被首见
- * 去重吸收（不重复计数）。未申报 reviveEpoch 的条目走全局抵消（历史零改动）。
+ * 去重吸收（不重复计数）。未申报 reviveEpoch 的条目走全局抵消（历史零改动）；
+ * 申报条目按「注销上界 ≥ 本条世号」判定覆盖（上界 = 注销落盘时点已登记世数）。
  */
 export function applyPendingDiff(scan: PendingEntriesScan): Array<{ data: Record<string, unknown> }> {
   const active: Array<{ data: Record<string, unknown> }> = []
@@ -213,7 +220,7 @@ export function applyPendingDiff(scan: PendingEntriesScan): Array<{ data: Record
   for (const { data, epoch } of scan.registerEntries) {
     const id = data.id
     if (typeof id !== 'string') continue
-    const revived = data.reviveEpoch === true
+    const revived = data[PENDING_REVIVE_EPOCH_KEY] === true
     // 抵消判据：未申报 → 注销集全局抵消（历史语义逐字不变）；申报 → 上界 ≥ 世号即被覆盖。
     if (scan.unregisteredIds.has(id)) {
       const covered = revived

@@ -38,6 +38,7 @@
  */
 
 import { getLogger } from "../core/logger.ts";
+import { PENDING_REGISTER_ENTRY_TYPE } from "@zhushanwen/extension-protocol";
 import { dirname } from "node:path";
 
 import { validateRunArgs } from "./args-validator.ts";
@@ -305,7 +306,7 @@ function registerSignalAbortListener(
  * 登记）。本函数只覆盖「run 首次出生」。
  */
 function emitPendingRegister(runId: string, deps: LifecycleDeps, spec: RunSpec): void {
-  deps.eventBus?.emit("pending:register", {
+  deps.eventBus?.emit(PENDING_REGISTER_ENTRY_TYPE, {
     id: runId,
     type: "workflow",
     name: spec.slug || spec.scriptName || runId,
