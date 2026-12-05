@@ -2690,6 +2690,35 @@ if ! node scripts/select-affected-e2e.mjs --staged; then
 fi
 
 # ============================================================================
+# shared 模块准入检查（D14 配套；CI invariants shared-admission 步的提交期触发面）
+#   staged 命中 packages/shared/src / 两份判据登记 / 检查脚本 / 其单测时触发：
+#   node scripts/check-shared-module-admission.mjs（全仓模式，<1s）——依赖方向 +
+#   node 内置禁令 + 登记完备双向对账。v0.13.8 发布线实证该门此前只在 CI 跑
+#   （remote-link.ts 漏登记 purpose 到 PR CI 才红）；本段把拦截前移到提交期，
+#   premerge 侧由 pr-pre-merge.sh 的 shared-admission 步兜底（同一命令同源）。
+#   触发范围并入本路径范围的 staged 删除（pathspec 清单天然含 D）：单独 staged
+#   删除检查脚本也必须触发，下方 [ ! -f ] 存在性检查正是删除场景的防线。
+#   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+# ============================================================================
+
+SHARED_ADMISSION_STAGED=$(git diff --cached --name-only -- packages/shared/src scripts/shared-module-registry.json scripts/shared-node-builtin-rules.json scripts/check-shared-module-admission.mjs scripts/__tests__/check-shared-module-admission.test.mjs)
+if echo "$SHARED_ADMISSION_STAGED" | grep -qE "^packages/shared/src/|^scripts/shared-module-registry\.json$|^scripts/shared-node-builtin-rules\.json$|^scripts/check-shared-module-admission\.mjs$|^scripts/__tests__/check-shared-module-admission\.test\.mjs$"; then
+    print_section "[shared 模块准入检查]"
+    if [ ! -f "scripts/check-shared-module-admission.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-shared-module-admission.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-shared-module-admission.mjs; then
+        echo -e "${RED}[ERROR] shared 模块准入检查未通过——按上方明细处置（补 scripts/shared-module-registry.json 的 purpose 登记或修依赖方向/内置禁令违规）后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] shared 模块准入检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 shared 准入相关变更，跳过 shared 模块准入检查${NC}"
+fi
+
+# ============================================================================
 # CI vitest 目标非空检查（G2）
 #   staged 命中 ci.yml / 检查脚本 / 其单测时触发：scripts/check-ci-vitest-targets.mjs
 #   解析 .github/workflows/ci.yml 全部 `vitest run` 调用（含经 package.json script 一层

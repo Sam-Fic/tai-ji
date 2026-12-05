@@ -43,7 +43,7 @@ const { loggerMock } = vi.hoisted(() => ({
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 // journal 替身：wireEventJournal 返回零落盘假体（默认档红线——测试不触真实数据目录）
-vi.mock("../engine/common/event-journal-wiring.ts", () => ({
+vi.mock("../../execution/engine/common/event-journal-wiring.ts", () => ({
   wireEventJournal: vi.fn((input: { taskId: string }) => ({
     onEvent: vi.fn(),
     backfillHandle: vi.fn(),
@@ -54,19 +54,27 @@ vi.mock("../engine/common/event-journal-wiring.ts", () => ({
 
 // 成员绑定表替身：scanRunEvents 返回一条 agent-started 绑定帧（research-a → sa-revive-1），
 // 使成员复用分岔命中复活分支（默认档零落盘——绑定表源与 record 流同源，这里直供帧）。
-vi.mock("../persistence/run-event-journal.ts", () => ({
-  scanRunEvents: vi.fn(async () => [
-    {
-      seq: 2,
-      ts: 1_770_000_000_000,
-      type: "agent-started",
-      taskIndex: 0,
-      agentName: "research-a",
-      attempt: 1,
-      memberRecordId: "sa-revive-1",
-    },
-  ]),
-}));
+// 出生用例（无绑定帧 → fresh record + 出生登记）守护在本仓既有
+// execution/__tests__/workflow-dispatch-pending-register.test.ts，此处不重复。
+vi.mock("../../execution/persistence/run-event-journal.ts", async (importOriginal) => {
+  // spread actual：resume 侧用例仍需同模块的 resolveRunEventJournal / 路径原语真实现
+  //（整模块替换会把 terminal-actions 的 re-export 顶成 undefined）。
+  const actual = await importOriginal<typeof import("../../execution/persistence/run-event-journal.ts")>();
+  return {
+    ...actual,
+    scanRunEvents: vi.fn(async () => [
+      {
+        seq: 2,
+        ts: 1_770_000_000_000,
+        type: "agent-started",
+        taskIndex: 0,
+        agentName: "research-a",
+        attempt: 1,
+        memberRecordId: "sa-revive-1",
+      },
+    ]),
+  };
+});
 
 
 // ── resume 侧替身 ──────────────────────────────────────────
@@ -291,25 +299,6 @@ function makeDeps(): {
 
 
 describe("workflow 派发登记（pending:register 派发侧，默认档守护）", () => {
-  it("record 注册后的 pending:register 载荷三参齐：id / agent 名 / collectRootId = parentRunId（run 键归属）", async () => {
-    const { deps, emitPendingRegister } = makeDeps();
-    const dispatch = new WorkflowDispatch(deps);
-
-    const opts: AgentCallOpts = { prompt: "调研 A", description: "research-a" };
-    const result = await dispatch.executeWorkflowAgent(opts, PARENT_RUN_ID);
-
-    // 派发成功走通（引擎 outcome 直映射 WorkflowAgentResult），失败分支未触发
-    expect(result.content).toBe("done");
-    expect(emitPendingRegister).toHaveBeenCalledTimes(1);
-    expect(emitPendingRegister).toHaveBeenCalledWith(
-      expect.stringMatching(/^sa-pending-it/),
-      "general-purpose",
-      PARENT_RUN_ID,
-    );
-    // 失败收尾未触发（无孤儿 record、零 finalizeFailed）
-    expect(deps.finalizeFailed).not.toHaveBeenCalled();
-  });
-
   it("复活成员（同名续写命中绑定表）：emitPendingReviveRegister 携 record 补发申报登记，出生登记不触发", async () => {
     const { deps, emitPendingRegister, emitPendingReviveRegister } = makeDeps();
     // 复活命中：reviveMemberRecord 返回既有 record（终态翻活续跑的实体）
