@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { buildOutboundChildEnv } from '@taiji/shared'
 import type { ProcessTreeOps } from '../supervisor/process-tree/index.js'
 import { ByteRingBuffer, ByteTailBuffer } from './buffer.js'
@@ -8,6 +8,36 @@ import { STDERR_TAIL_MAX_BYTES, type FrameSink, type InstanceSnapshot, type Spaw
 
 const FILE_MODE = 0o600
 const RESUME_THRESHOLD_DIVISOR = 2
+
+/**
+ * relabel（tempId → 真实 id）时迁移 tee 树（dmg-r1-2）：logs 域全部条目迁往真实 id 树
+ * （含 `.1`/`.1.gz` 归档代与其它日期段 tee 文件——logs 域整树归属该会话，ADR-0141），
+ * 兄弟域（attachments 等）不触碰；tempId 树因迁移腾空则回收空壳（不残留成 ext-sessions
+ * 孤儿），未迁空则保留（整树回收归会话删除链，不越权）。
+ *
+ * best-effort，永不抛出：tee fd 开着 POSIX rename 安全（fd 跟 inode 走，迁移后 tee
+ * 继续落新树）；同名冲突不覆盖（真实 id 树已有同名 = 对侧已有更新的证据，旧文件留旧树）。
+ * 迁移失败写 [holder] stderr 留痕，不阻断 relabel 主路径（实例键改写）。
+ */
+export function relocateSessionLogTree(oldLogPath: string, newLogPath: string): void {
+  const oldLogsDir = dirname(oldLogPath)
+  const newLogsDir = dirname(newLogPath)
+  if (oldLogsDir === newLogsDir) return
+  let entries: string[]
+  try { entries = readdirSync(oldLogsDir) } catch { return } // 旧树无 logs/（tee 未产生）：no-op，不建空壳新树
+  const movable = entries.filter(name => !existsSync(join(newLogsDir, name)))
+  if (movable.length === 0) return // 同名冲突占满：对侧文件不覆盖，冲突文件留旧树、父目录保留
+  try { mkdirSync(newLogsDir, { recursive: true }) } catch (error) {
+    process.stderr.write(`[holder] session log relocate skipped (mkdir failed): ${String(error)}\n`)
+    return
+  }
+  for (const name of movable) {
+    try { renameSync(join(oldLogsDir, name), join(newLogsDir, name)) }
+    catch (error) { process.stderr.write(`[holder] session log relocate failed for ${name}: ${String(error)}\n`) }
+  }
+  try { rmdirSync(oldLogsDir) } catch { /* 未迁空（冲突文件/兄弟日志残留）：保留 */ }
+  try { rmdirSync(dirname(oldLogsDir)) } catch { /* 兄弟域在场：tempId 树保留 */ }
+}
 
 export interface HolderInstanceOptions { // oe-exempt:20261201:framework:holder 实例装配契约，单实现为当前 pi 子进程
   instanceId: number
@@ -45,12 +75,16 @@ export class HolderInstance {
     // O_CREAT 的 mode 只在新建时生效：上一轮遗留的同名文件可能更宽（G3-C9-1）。
     // tee 含 pi 全量原文，权限必须恒为仅属主可读写，不依赖文件旧状态。
     try { chmodSync(options.request.sessionLogPath, FILE_MODE) } catch { /* 文件可能已被外部替换 */ }
-    appendFileSync(this.sessionLogFd, `${JSON.stringify({ type: '_spawn_boundary', runtimeId: options.request.runtimeId ?? 'unknown', pid: options.request.cmd, spawnedAt: this.spawnedAt })}\n`)
     this.child = spawn(options.request.cmd, options.request.args, {
       cwd: options.request.cwd,
       env: buildOutboundChildEnv({ parentEnv: {}, prefixes: [], extras: options.request.env }),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    // 边界行在 spawn 之后补写（dmg-r1-17）：此刻才有真实 child.pid（此前写入会把 pi
+    // 二进制路径串填进 pid 字段——键值语义错位）；spawn() 同步返回、stdout 'data' 异步
+    // 投递，边界行仍先于首个 tee chunk 落盘，行序不失真。spawn 失败时 pid 缺省（undefined
+    // 字段被 stringify 略去），随后的 error 行承载失败事实。
+    appendFileSync(this.sessionLogFd, `${JSON.stringify({ type: '_spawn_boundary', runtimeId: options.request.runtimeId ?? 'unknown', pid: this.child.pid, cmd: options.request.cmd, spawnedAt: this.spawnedAt })}\n`)
     this.descendants = options.tree.enumerateDescendants(this.child.pid!)
     this.child.stdout.on('data', (chunk: Buffer) => {
       appendFileSync(this.sessionLogFd, chunk)
@@ -89,10 +123,16 @@ export class HolderInstance {
    * 历史 id 保留为别名：relabel 帧发出到 holder 落盘之间有一个窗口（帧在途 / 落盘失败），
    * 窗口内新 runtime 若按真实 id 查询会 miss 并重复 spawn 同一个 pi（G3-C8-3）。
    * 快照带上 aliases，接回查找对 aliases 也命中。
+   *
+   * sessionLogPath 在场（runtime 按 SSOT 推导的真实 id 树新 tee 落点）时同步迁移 tee 树：
+   * 缺这步 = pi 卡死诊断证据永久滞留 tempId 树（dmg-r1-2）。迁移 best-effort 不抛
+   * （relocateSessionLogTree 内留痕），不阻断实例键改写主路径；缺省形态（旧 runtime 帧
+   * 不带该字段）沿用原 tee 路径，fd 与 inode 不变。
    */
-  relabel(sessionId: string): void {
+  relabel(sessionId: string, sessionLogPath?: string): void {
     if (sessionId !== this.sessionIdValue) this.sessionAliases.add(this.sessionIdValue)
     this.sessionIdValue = sessionId
+    if (sessionLogPath) relocateSessionLogTree(this.options.request.sessionLogPath, sessionLogPath)
   }
   get aliases(): string[] { return [...this.sessionAliases] }
   get pid(): number { return this.child.pid! }
