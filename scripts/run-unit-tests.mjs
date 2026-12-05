@@ -229,7 +229,8 @@ function resolveSpawnPlan(pkg, testScript, workerCap) {
     // 用例/钩子墙钟超时放宽（R-O）：性能判定已解耦为进程树 CPU（负载无关）， vitest 默认
     // 5s 用例墙钟在并发负载下会误杀慢启动用例（实测 load1≈20-30 时单测 3-5 倍墙钟膨胀，
     // 5s 阈值被 0.05s 级噪声击穿）——墙钟只兜真挂死，判死与告警都走 CPU 口径。
-    const timeoutArgs = ['--testTimeout=30000', '--hookTimeout=30000']
+    const timeoutArgs = ['--testTimeout=120000', '--hookTimeout=120000']
+    // 120s = 用户裁决口径（2026-12-05）：判定走 CPU（负载无关），墙钟超时只兜真挂死，    // 放大不虚警——负载下 5s 级用例墙钟可膨胀 10 倍+
     return {
       command: process.execPath,
       args: runtimeWrapper
