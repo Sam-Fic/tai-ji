@@ -381,7 +381,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     />
 
     <!-- 工具详情（mobile-v3 P0 枝 2：真实组件替换占位；载荷取自 sheetState 名匹配时非空）。
-         变更集审查 Sheet 占位不动（归枝 3 diff-review-sheet）。close-auto-focus 三分支守卫
+         变更集审查 Sheet 已由枝 3 diff-review-sheet 落地。close-auto-focus 三分支守卫
          统一经 sheet-manager 出口——槽位已被新 Sheet 占据只拦不聚焦 / 全关归还起点 /
          无起点 reka 缺省。@open-diff 直达 diffReview 槽（不经变更集白名单——工具详情
          「查看差异」的文件不必在变更集内，design G6）。 -->
