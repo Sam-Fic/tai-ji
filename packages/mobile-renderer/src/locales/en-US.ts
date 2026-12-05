@@ -46,7 +46,7 @@ export default {
         streaming: 'Generating',
         pending: 'Pending',
         compacting: 'Compacting',
-        waiting: 'Waiting for input',
+        waiting: 'Awaiting answer',
         retrying: 'Retrying',
         working: 'Background work',
         dead: 'Exited',

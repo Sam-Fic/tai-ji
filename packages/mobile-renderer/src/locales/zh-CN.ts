@@ -48,7 +48,7 @@ export default {
         streaming: '生成中',
         pending: '待确认',
         compacting: '压缩中',
-        waiting: '等待输入',
+        waiting: '待回答',
         retrying: '重试中',
         working: '后台任务',
         dead: '已退出',

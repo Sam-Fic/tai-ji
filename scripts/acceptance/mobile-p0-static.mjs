@@ -20,13 +20,13 @@
  *   tool-detail-wiring          已实现（枝 3 diff-review-sheet，D1：detail 路由 + 变更集白名单）
  *   tool-output-readonly        已实现（枝 2 tool-detail-sheet，D2：只读与截断标注静态事实）
  *   sheets-readonly             已实现（枝 3 diff-review-sheet，R1：两 Sheet 零写 RPC + 降级链）
- *   pending-predicate-parity    未实现（后续枝 pending-entries，P1）
+ *   pending-predicate-parity    已实现（枝 4 pending-entries，P1：待处理同源三断言）
  *   sheet-manager-named-tests   已实现（枝 1 sheet-manager-typed，M2-2：裁决点用例名钉住）
  *   tool-detail-status-vocabulary 已实现（枝 2 tool-detail-sheet，D3-1：四状态词表）
  *   tool-detail-plain-render    已实现（枝 2 tool-detail-sheet，D3-2：纯文本渲染/谓词/零定时器）
  *   tool-detail-named-tests     已实现（枝 2 tool-detail-sheet，D3-3：裁决点用例名钉住）
  *   diff-review-named-tests     已实现（枝 3 diff-review-sheet，R3-1：裁决点用例名钉住）
- *   pending-row-derivation      未实现（后续枝 pending-entries，P2-01）
+ *   pending-row-derivation      已实现（枝 4 pending-entries，P2-01：行派生同源 + 无第二份计数）
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -63,6 +63,9 @@ const PATHS = {
   localeEn: 'packages/mobile-renderer/src/locales/en-US.ts',
   mobileRendererSrc: 'packages/mobile-renderer/src',
   uiSrc: 'packages/ui/src',
+  companionBridge: 'packages/mobile-renderer/src/shell/companion-bridge.ts',
+  sessionsRuntime: 'packages/mobile-renderer/src/shell/sessions-runtime.ts',
+  formRequestChannel: 'packages/ui/src/extension-host/form-request-channel.ts',
 }
 
 /** S1 禁改清单（相对基线零 diff；本枝零产品代码——桌面渲染路径字节不变的证据） */
@@ -583,6 +586,78 @@ function checkSheetsReadonly() {
 }
 
 /**
+ * pending-predicate-parity（P1，design G11）：待处理同源三断言（均读派生函数源码）。
+ * ① 计数谓词（companion-bridge mobileFormPendingCounts：planReview === true / form === true）
+ *    与队首谓词（form-request-channel firstFormRequest：find((r) => r.form === true)）同式
+ *    （入分区门控 isRichInteractionFrame 便两读口恒同源，A69）；
+ * ② 会话行 pill 派生 sessions-runtime mobileRowStatusOf 的未订阅分支读 deps.hasBlockingOverlay
+ *    注入口（待办读口）→ 'waiting'；
+ * ③ overlay 读口 companion-bridge registerOverlayPendingReader 含 permission pending 源
+ *    （permissionController.state.pending，归属活跃会话 activeSessionId）。
+ * 轻量形态替代的真机路径 = 条与 pill 同帧（T3 承接；permission 同帧由 T3b ②③ 承接）。
+ */
+function checkPendingPredicateParity() {
+  const bridge = readFileSync(resolve(REPO_ROOT, PATHS.companionBridge), 'utf-8')
+  const channel = readFileSync(resolve(REPO_ROOT, PATHS.formRequestChannel), 'utf-8')
+  const sessions = readFileSync(resolve(REPO_ROOT, PATHS.sessionsRuntime), 'utf-8')
+  // ① 计数谓词与队首谓词同式（form === true 字面双侧；planReview 侧队首走 isPlanReviewFrame——
+  // 其本体 = req.planReview === true（form-protocol），与 bridge 计数字面同式）
+  const countPred = bridge.includes('r.planReview === true') && bridge.includes('r.form === true')
+  const headFormPred = channel.includes('r.form === true')
+  const headPlanPred = channel.includes('isPlanReviewFrame') || channel.includes('.planReview === true')
+  if (!countPred || !headFormPred || !headPlanPred) {
+    return { ok: false, reason: `计数谓词与队首谓词不同式：bridge 计数=${countPred} channel form=${headFormPred} planReview=${headPlanPred}（分类谓词必须同式）` }
+  }
+  // ② 未订阅分支读 hasBlockingOverlay 注入口（mobileRowStatusOf 函数体内：未订阅分支与已订阅分支同一注入）
+  const fnIdx = sessions.indexOf('export function mobileRowStatusOf')
+  if (fnIdx < 0) return { ok: false, reason: 'sessions-runtime 缺 mobileRowStatusOf 函数' }
+  const fnSrc = sessions.slice(fnIdx, sessions.indexOf('\n}', fnIdx))
+  const unsubIdx = fnSrc.indexOf('!deps.isSubscribed')
+  const overlayIdx = fnSrc.indexOf('deps.hasBlockingOverlay(s.id)')
+  if (unsubIdx < 0 || overlayIdx < 0 || overlayIdx < unsubIdx) {
+    return { ok: false, reason: 'mobileRowStatusOf 未订阅分支未先问 deps.hasBlockingOverlay（待办读口未并入未订阅派生）' }
+  }
+  if (!fnSrc.includes("return 'waiting'")) {
+    return { ok: false, reason: 'mobileRowStatusOf 未订阅分支缺 waiting 返回（pill 同源派生缺位）' }
+  }
+  // ③ overlay 读口含 permission pending 源（归属活跃会话）
+  const readerIdx = bridge.indexOf('registerOverlayPendingReader(')
+  if (readerIdx < 0) return { ok: false, reason: 'companion-bridge 缺 registerOverlayPendingReader 接线' }
+  const readerSrc = bridge.slice(readerIdx, readerIdx + 900)
+  if (!readerSrc.includes('permissionController.state.pending') || !readerSrc.includes('activeSessionId')) {
+    return { ok: false, reason: 'overlay 读口缺 permission pending 源或未归属 activeSessionId（条与 pill 同读口断裂）' }
+  }
+  return { ok: true }
+}
+
+/**
+ * pending-row-derivation（P2-01，design G11 / R-③-1）：会话行 pill 待办判定与已订阅分支同源，
+ * 文件内无第二份 pending 计数。同源 = 两分支消费同一 deps.hasBlockingOverlay 注入口
+ * （读口 = registerOverlayPendingReader / usePendingTodoSummary 的在场分区）；
+ * spec §11.2「不新增本地布尔表；分组与徽标消费同一派生源」——sessions-runtime 文件内
+ * 不出现 form/planReview/permission 的字面分类谓词（分类权归 companion-bridge 分区宿主）。
+ */
+function checkPendingRowDerivation() {
+  const sessions = readFileSync(resolve(REPO_ROOT, PATHS.sessionsRuntime), 'utf-8')
+  const fnIdx = sessions.indexOf('export function mobileRowStatusOf')
+  if (fnIdx < 0) return { ok: false, reason: 'sessions-runtime 缺 mobileRowStatusOf 函数' }
+  const fnEnd = sessions.indexOf('\n}', fnIdx)
+  const fnSrc = sessions.slice(fnIdx, fnEnd)
+  // 两分支同一待办谓词：deps.hasBlockingOverlay(s.id) 恰命中两次（未订阅早退 + 已订阅喂 deriveSessionStatus）
+  const hits = fnSrc.split('deps.hasBlockingOverlay(s.id)').length - 1
+  if (hits !== 2) {
+    return { ok: false, reason: `mobileRowStatusOf 内 deps.hasBlockingOverlay 命中 ${hits} 次（期望 2——两分支同一注入读口，单点判定）` }
+  }
+  // 无第二份 pending 分类：文件内零字面分类谓词（计数/布尔表外溢即红）
+  for (const literal of ['form === true', 'planReview === true', 'permissionController', 'pendingCountBySession']) {
+    if (sessions.includes(literal)) {
+      return { ok: false, reason: `sessions-runtime 内出现第二份 pending 分类「${literal}」（分组与徽标消费同一派生源，分类权归分区宿主）` }
+    }
+  }
+  return { ok: true }
+}
+
+/**
  * diff-review-named-tests（R3-1）：diff 审阅裁决点用例名钉住。
  * mobile-renderer 关键字（stale / unmerged / reject / relative / fold / rail / session /
  * truncated / basename / 恒等）钉在 mobile-renderer src 测试目录（collectTestTitles 递归
@@ -612,13 +687,13 @@ const CHECKS = {
   'tool-detail-wiring': { impl: checkToolDetailWiring },
   'tool-output-readonly': { impl: checkToolOutputReadonly },
   'sheets-readonly': { impl: checkSheetsReadonly },
-  'pending-predicate-parity': { pendingBranch: 'pending-entries' },
+  'pending-predicate-parity': { impl: checkPendingPredicateParity },
   'sheet-manager-named-tests': { impl: checkSheetManagerNamedTests },
   'tool-detail-status-vocabulary': { impl: checkToolDetailStatusVocabulary },
   'tool-detail-plain-render': { impl: checkToolDetailPlainRender },
   'tool-detail-named-tests': { impl: checkToolDetailNamedTests },
   'diff-review-named-tests': { impl: checkDiffReviewNamedTests },
-  'pending-row-derivation': { pendingBranch: 'pending-entries' },
+  'pending-row-derivation': { impl: checkPendingRowDerivation },
 }
 
 // ── 入口 ─────────────────────────────────────────────────────────────

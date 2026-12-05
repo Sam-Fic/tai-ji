@@ -165,6 +165,28 @@ describe('双源分组谓词（§6.19）', () => {
     expect(inProgress).toHaveLength(1)
   })
 
+  it('未订阅 + hasBlockingOverlay → waiting（§11.3 行 pill 同源：未订阅分支并入待办派生，优先于摘要二分）', () => {
+    // 摘要 active / done 各形态下，待办覆盖都优先判 waiting（两分支同一注入读口）
+    const activeS = summary({ id: 's-uns-wait-active', status: 'active', lastActiveAt: 100 })
+    const doneS = summary({ id: 's-uns-wait-done', status: 'done', lastActiveAt: 100 })
+    const deps = depsOf({ hasBlockingOverlay: (sid) => sid === 's-uns-wait-active' || sid === 's-uns-wait-done' })
+    expect(mobileRowStatusOf(activeS, deps)).toBe('waiting')
+    expect(mobileRowStatusOf(doneS, deps)).toBe('waiting')
+    // waiting 属进行族 → 未订阅待答会话归「进行中」组
+    const { inProgress, recent } = groupSessions([doneS], deps)
+    expect(inProgress).toHaveLength(1)
+    expect(inProgress[0]!.status).toBe('waiting')
+    expect(recent).toHaveLength(0)
+  })
+
+  it('未订阅 + 无覆盖请求 → 摘要二分不受影响（active → active；谓词 false 不劫持摘要态）', () => {
+    const s = summary({ id: 's-uns-plain', status: 'active', lastActiveAt: 100 })
+    const deps = depsOf({ hasBlockingOverlay: () => false })
+    expect(mobileRowStatusOf(s, deps)).toBe('active')
+    // 对照：读口未注入时同形态（零回归锚——未注册 reader 恒 false）
+    expect(mobileRowStatusOf(s, depsOf())).toBe('active')
+  })
+
   it('未读标记随行模型透出（model.unread）', () => {
     const s = summary({ id: 's-unread', status: 'done', lastActiveAt: 100 })
     const { recent } = groupSessions([s], depsOf({ isUnread: (sid) => sid === 's-unread' }))
