@@ -10,10 +10,10 @@
 #   bash scripts/pr-pre-merge.sh                          # 默认：typecheck(仅 extensions) + lint
 #                                                         #        + 四线测试全跑
 #   bash scripts/pr-pre-merge.sh --skip-tests             # static gate（流程阶段 1.1）：
-#                                                         #   typecheck 六处 + lint；测试步全跳过，
+#                                                         #   typecheck 九处 + lint；测试步全跳过，
 #                                                         #   result 反映 typecheck + lint
 #   bash scripts/pr-pre-merge.sh --test-result PASS|FAIL  # 终局 gate（流程阶段 3a）：
-#                                                         #   typecheck 六处 + lint + test:runtime 实跑
+#                                                         #   typecheck 九处 + lint + test:runtime 实跑
 #                                                         #   （无插桩；TAIJI_SKIP_REAL_PI=1 只跑 单测层，
 #                                                         #   e2e 不在 PR/merge 承接）；test:extensions/renderer
 #                                                         #   不执行，以注入值计入 result
