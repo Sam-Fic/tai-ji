@@ -519,70 +519,95 @@ function checkToolDetailWiring() {
 function checkSheetsReadonly() {
   const files = [PATHS.toolDetailSheet, PATHS.diffReviewSheet, PATHS.diffReviewLoader]
   for (const relPath of files) {
-    let src
-    try {
-      src = readFileSync(resolve(REPO_ROOT, relPath), 'utf-8')
-    } catch {
-      return { ok: false, reason: `${relPath} 不存在` }
-    }
-    for (const forbidden of ['stage(', 'unstage(', 'commit(', 'checkout(', 'createBranch', 'editAndResend', 'revokeMessage', 'abort(', "'git.stage'", "'git.unstage'", "'git.commit'", "'git.checkout'"]) {
-      if (src.includes(forbidden)) {
-        return { ok: false, reason: `${relPath} 出现写 RPC 字样「${forbidden}」（只读承接物，R1）` }
-      }
-    }
+    const reason = assertNoWriteRpc(relPath)
+    if (reason) return { ok: false, reason }
   }
-  // core 域导入面：git 域仅 getDiff / status，file 域仅 read（loader + sheet 装配面收敛）
   const loaderSrc = readFileSync(resolve(REPO_ROOT, PATHS.diffReviewLoader), 'utf-8')
   const sheetSrc = readFileSync(resolve(REPO_ROOT, PATHS.diffReviewSheet), 'utf-8')
   for (const [src, label] of [[loaderSrc, PATHS.diffReviewLoader], [sheetSrc, PATHS.diffReviewSheet]]) {
-    for (const m of src.matchAll(/from '@taiji\/core\/transport\/api\/domains\/(git|file)'/g)) {
-      // 导入名单取同一 import 语句的具名段（回扫至行首 import）
-      const end = m.index ?? 0
-      const start = src.lastIndexOf('import', end)
-      const stmt = src.slice(start, end + m[0].length)
-      const names = [...stmt.matchAll(/\{([^}]*)\}/g)].flatMap((n) => n[1].split(',')).map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean)
-      const allowed = m[1] === 'git' ? ['getDiff', 'status'] : ['read']
-      const extra = names.filter((n) => !allowed.includes(n))
-      if (extra.length > 0) {
-        return { ok: false, reason: `${label} 自 ${m[1]} 域导入越面：${extra.join(', ')}（git 域仅 getDiff/status，file 域仅 read）` }
-      }
+    const reason = assertCoreImportSurface(src, label)
+    if (reason) return { ok: false, reason }
+  }
+  for (const reason of [assertLoaderDegradationChain(loaderSrc), assertSheetFooterAndLocales(sheetSrc)]) {
+    if (reason) return { ok: false, reason }
+  }
+  return { ok: true }
+}
+
+/** R1-①：单文件零写 RPC 字样断言（只读承接物）。返回失败原因，通过返回 null。 */
+function assertNoWriteRpc(relPath) {
+  let src
+  try {
+    src = readFileSync(resolve(REPO_ROOT, relPath), 'utf-8')
+  } catch {
+    return `${relPath} 不存在`
+  }
+  for (const forbidden of ['stage(', 'unstage(', 'commit(', 'checkout(', 'createBranch', 'editAndResend', 'revokeMessage', 'abort(', "'git.stage'", "'git.unstage'", "'git.commit'", "'git.checkout'"]) {
+    if (src.includes(forbidden)) {
+      return `${relPath} 出现写 RPC 字样「${forbidden}」（只读承接物，R1）`
     }
   }
-  // 降级链 + stale 守卫（请求序号）+ 相对化前置
+  return null
+}
+
+/** R1-②：core git/file 域导入面收敛断言（git 域仅 getDiff/status，file 域仅 read）。 */
+function assertCoreImportSurface(src, label) {
+  for (const m of src.matchAll(/from '@taiji\/core\/transport\/api\/domains\/(git|file)'/g)) {
+    // 导入名单取同一 import 语句的具名段（回扫至行首 import）
+    const end = m.index ?? 0
+    const start = src.lastIndexOf('import', end)
+    const stmt = src.slice(start, end + m[0].length)
+    const names = [...stmt.matchAll(/\{([^}]*)\}/g)].flatMap((n) => n[1].split(',')).map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean)
+    const allowed = m[1] === 'git' ? ['getDiff', 'status'] : ['read']
+    const extra = names.filter((n) => !allowed.includes(n))
+    if (extra.length > 0) {
+      return `${label} 自 ${m[1]} 域导入越面：${extra.join(', ')}（git 域仅 getDiff/status，file 域仅 read）`
+    }
+  }
+  return null
+}
+
+/** R1-③：diff-review-loader 的 stale 守卫 / 三降级分支 / git-path 相对化前置断言。 */
+function assertLoaderDegradationChain(loaderSrc) {
   if (!loaderSrc.includes('let seq = 0') || !loaderSrc.includes('seq !== current')) {
-    return { ok: false, reason: 'diff-review-loader 缺请求序号 stale 守卫（旧回包丢弃）' }
+    return 'diff-review-loader 缺请求序号 stale 守卫（旧回包丢弃）'
   }
   for (const branch of ["'unmerged'", 'binary', 'empty-diff', 'git-error', "kind: 'error'"]) {
     if (!loaderSrc.includes(branch)) {
-      return { ok: false, reason: `diff-review-loader 缺降级分支「${branch}」（unmerged/binary/空 patch/reject 兜底链）` }
+      return `diff-review-loader 缺降级分支「${branch}」（unmerged/binary/空 patch/reject 兜底链）`
     }
   }
   if (!loaderSrc.includes("from './git-path'") || !loaderSrc.includes('relativeToCwd(')) {
-    return { ok: false, reason: 'diff-review-loader 调 RPC 前未经 git-path relativeToCwd 相对化（R-03）' }
+    return 'diff-review-loader 调 RPC 前未经 git-path relativeToCwd 相对化（R-03）'
   }
+  return null
+}
+
+/** R1-④：DiffReviewSheet footer 仅关闭（单 Button）+ locales diffReview 块零采纳/放弃类词。 */
+function assertSheetFooterAndLocales(sheetSrc) {
   // footer 仅关闭：footer 槽内单 Button（diff-review-close）
   const footerIdx = sheetSrc.indexOf('template #footer')
   if (footerIdx < 0) {
-    return { ok: false, reason: 'DiffReviewSheet 缺 footer 槽（关闭钮缺席）' }
+    return 'DiffReviewSheet 缺 footer 槽（关闭钮缺席）'
   }
   const footer = sheetSrc.slice(footerIdx, footerIdx + 800)
   const footerButtons = (footer.match(/<Button/g) ?? []).length
   if (footerButtons !== 1 || !footer.includes('diff-review-close')) {
-    return { ok: false, reason: `DiffReviewSheet footer 非单关闭钮（${footerButtons} 个 Button；采纳/写回类动作越面）` }
+    return `DiffReviewSheet footer 非单关闭钮（${footerButtons} 个 Button；采纳/写回类动作越面）`
   }
   // locales 零采纳/放弃类 key（diffReview 块内）
   for (const [relPath, label] of [[PATHS.localeZh, 'zh-CN'], [PATHS.localeEn, 'en-US']]) {
     const src = readFileSync(resolve(REPO_ROOT, relPath), 'utf-8')
     const blockIdx = src.indexOf('diffReview: {')
-    if (blockIdx < 0) return { ok: false, reason: `${label} locale 缺 mobile.diffReview 块` }
+    if (blockIdx < 0) return `${label} locale 缺 mobile.diffReview 块`
     const block = src.slice(blockIdx, src.indexOf('},', src.indexOf('close:', blockIdx)))
     for (const word of ['采纳', '放弃', '写回', 'approve', 'discard', 'revert']) {
       if (block.toLowerCase().includes(word.toLowerCase())) {
-        return { ok: false, reason: `${label} locale diffReview 块出现采纳/放弃类词「${word}」（只读 Sheet 无动作词表）` }
+        return `${label} locale diffReview 块出现采纳/放弃类词「${word}」（只读 Sheet 无动作词表）`
       }
     }
   }
-  return { ok: true }
+  return null
 }
 
 /**
