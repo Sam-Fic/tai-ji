@@ -585,6 +585,20 @@ interface ParsedRegister {
 	reviveEpoch?: true;
 }
 
+/** 复活申报键的落盘形态归一：true → 申报键透传；其余非缺省值 = 畸形申报（落盘按
+ *  未申报 = 全局抵消语义）——[C-proc-21 留痕] 事故级静默退化必须 warn（对照
+ *  unregister reason 畸形的先例；本 helper 在模块层，留痕走共享 logger）。 */
+function reviveEpochDeclarationOf(d: Record<string, unknown>): { [PENDING_REVIVE_EPOCH_KEY]?: true } {
+	const value = d[PENDING_REVIVE_EPOCH_KEY];
+	if (value === true) return { [PENDING_REVIVE_EPOCH_KEY]: true };
+	if (value !== undefined) {
+		logger.warn("[pending-notifications] reviveEpoch malformed (non-true) → treated as undeclared", {
+			detail: { id: d.id, value },
+		});
+	}
+	return {};
+}
+
 /** 解析 pending:register 事件 data（容错缺失/类型错误字段） */
 function parseRegisterEvent(data: unknown): ParsedRegister | null {
 	if (typeof data !== "object" || data === null) return null;
@@ -601,17 +615,7 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
 			? { collectRootId: d.collectRootId }
 			: {}),
-		...(d[PENDING_REVIVE_EPOCH_KEY] === true
-			? { [PENDING_REVIVE_EPOCH_KEY]: true as const }
-			// [C-proc-21 留痕] 申报面畸形值（非布尔 true）按未申报落盘 = 全局抵消语义
-			// ——事故级静默退化必须留痕（对照 unregister reason 畸形的 warn 先例）。
-			// 本函数是模块级 helper（debugLog 在工厂闭包内），留痕走共享 logger。
-			: d[PENDING_REVIVE_EPOCH_KEY] !== undefined
-				? (logger.warn(
-						"[pending-notifications] reviveEpoch malformed (non-true) → treated as undeclared",
-						{ detail: { id: d.id, value: d[PENDING_REVIVE_EPOCH_KEY] } },
-					), {})
-				: {}),
+		...reviveEpochDeclarationOf(d),
 	};
 }
 
