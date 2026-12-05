@@ -118,7 +118,7 @@ async function refreshAndReport(modelRegistry: ExtensionContext["modelRegistry"]
  * 产生难归因的不一致——① 注册对账必须先于刷新（expired/never-seen/损坏的目录 provider 没有
  * `refreshModels` 钩子，pi 的刷新碰不到它，必须先补 `registerProvider`）；② models.json 缺失
  * 护栏（缺失时刷新会以空配置重建可用集合，把一次坏写放大成自定义 provider 真正丢失）；
- * ③ 刷新必须 await 到完成（见下方 `syncFromNow` 的调用契约）。
+ * ③ 刷新必须 await 到完成（调用契约见下方 `registerCommand` handler 注释）。
  */
 async function syncModelSnapshot(
   modelRegistry: ExtensionContext["modelRegistry"],
@@ -175,9 +175,17 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
    * **handler 必须 `await` 刷新完成**（而非 `void` 异步）：这项不是风格选择，是整条自愈链的
    * 正确性前提——pi 的 `prompt` RPC 回执由 `preflightResult` 在扩展命令 handler **返回之后**
    * 才发出（`dist/modes/rpc/rpc-mode.js` `case "prompt"` + `dist/core/agent-session.js`
-   * `prompt()` 内 `await this._tryExecuteExtensionCommand(text)`），所以 runtime 侧
-   * `await sendSystemCommand(...)` 的 'sent' 回执恰好等价于「刷新已完成」。若改成 fire-and-forget，
-   * 回执会在刷新开始前就发出去，runtime 随即重试 `set_model` 仍会失败——整个自愈退化为赌博。
+   * `prompt()` 内 `await this._tryExecuteExtensionCommand(text)`）。因此 runtime 侧
+   * `await sendSystemCommand(...)` 的 'sent' 语义是「handler 已返回」——刷新相对回执的先后序
+   * 由这个 await 保证；若改成 fire-and-forget，回执会在刷新开始前就发出去，runtime 随即
+   * 重试 `set_model` 仍会失败——整个自愈退化为赌博。
+   *
+   * **'sent' 不等价于「刷新已完成」**：handler 体内失败（`modelRegistry.refresh` reject 等
+   * 异常）被下方 try/catch 收容进扩展自身日志。不收容的话，pi 对 handler 抛错的处理是
+   * emitError 后仍 `return true` 判 handled（`dist/core/agent-session.js`
+   * `_tryExecuteExtensionCommand`）——异常只落 pi 的 extension error 事件、回执照发，
+   * 扩展日志通道反而无痕。收容后失败形态 = 'sent' 照常 + `host-triggered refresh failed`
+   * ERROR 日志；runtime 侧重试 `set_model` 即事后校验（不新增刷新后校验 RPC，ADR-0122）。
    *
    * 不做的事（划界）：不联网（恒 `allowNetwork:false`，本包的零网络语义不因这条新通道破例）、
    * 不写任何持久化报告 entry（这是高频自愈路径，落 session JSONL 会污染会话）。
@@ -185,7 +193,14 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
   pi.registerCommand(REFRESH_MODELS_COMMAND, {
     description: "Internal: reload the model snapshot from disk (host-triggered when a model switch hits a stale engine snapshot)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
-      await syncModelSnapshot(ctx.modelRegistry, overlayBridge, "host-triggered refresh");
+      try {
+        await syncModelSnapshot(ctx.modelRegistry, overlayBridge, "host-triggered refresh");
+      } catch (err) {
+        // 吞错不抛：pi 对 handler 抛错仍判 handled（'sent' 照发），异常须落扩展自身日志
+        // 才可查（与上方 session_start 通道同款收容）。
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error(`host-triggered refresh failed: ${message}`);
+      }
     },
   });
 }
