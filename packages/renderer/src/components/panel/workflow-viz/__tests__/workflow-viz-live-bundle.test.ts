@@ -15,6 +15,8 @@
  *  - '@/api'：importActual spread + session 指回 domain mock（两源逐字相同）
  *  - vue-i18n：t(key, named) → `key(k=v)`（两源逐字相同）
  *  - MessageStream.vue：marker stub（两源逐字相同）
+ *  - useToast：info spy（RunTraceTable 行点击守卫 toast 断言边界——3070a15f7 静默
+ *    no-op 改守卫反馈；本域组件树内仅 RunTraceTable 消费 useToast）
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
@@ -88,6 +90,15 @@ vi.mock('@/components/panel/MessageStream.vue', () => ({
         )
     },
   },
+}))
+
+// ── mock：useToast（RunTraceTable 行点击守卫 info toast 断言边界——3070a15f7 把
+// 「pending / 无 sessionId 行点击静默 no-op」改为守卫处 toast 反馈；真实 useToast
+// 落模块级单例列表 + setTimeout，无法按 key 断言，spy 掉）──────────────────────
+
+const { toastInfoMock } = vi.hoisted(() => ({ toastInfoMock: vi.fn() }))
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => ({ info: toastInfoMock }),
 }))
 
 // ═══════════ 来源节：workflow-live-panel ═══════════
@@ -470,10 +481,23 @@ describe('WorkflowLivePanel · 多级 tab（使用者黑盒）', () => {
     expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(false)
   })
 
-  it('pending 行点击 no-op：不上抛 openAgent（对齐 RunTraceTable 行点击守卫现状）', async () => {
+  it('pending 行点击 → toast 常态提示且不上抛 openAgent（3070a15f7 静默 no-op 改守卫反馈）', async () => {
     const wrapper = await mountPanel()
     await wrapper.find('[data-testid="wf-viz-trace-row-3"]').trigger('click')
     await flushPromises()
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    expect(toastInfoMock).toHaveBeenCalledWith('panel.workflowViz.agentCallPendingHint')
+    expect(wrapper.emitted('openAgent')).toBeUndefined()
+  })
+
+  it('无 sessionId 行点击 → toast 反馈且不上抛（成员复用行存量形态：done 但无关联对话）', async () => {
+    const wrapper = await mountPanel(makeRun({
+      agentCalls: [makeCall({ id: 5, status: 'done', sessionId: undefined, memberRecordId: undefined })],
+    }))
+    await wrapper.find('[data-testid="wf-viz-trace-row-5"]').trigger('click')
+    await flushPromises()
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    expect(toastInfoMock).toHaveBeenCalledWith('panel.workflowViz.agentCallNoSessionHint')
     expect(wrapper.emitted('openAgent')).toBeUndefined()
   })
 
