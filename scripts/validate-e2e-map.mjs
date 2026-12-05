@@ -203,37 +203,47 @@ export function resolveScopes(run, pkgs) {
   return scopes;
 }
 
+/** 单个池包登记表内的 token 匹配：文件精确优先，目录前缀展开（v0.13.8 发布线实战
+ *  校准：目录 token 前缀匹配是当时的漏网形态）。返回 null = 未命中。 */
+function matchPoolEntries(token, entries) {
+  const exact = entries.find((e) => e === token);
+  const under = exact ? null : entries.find((e) => e.startsWith(token + "/"));
+  if (exact || under) return { poolPath: exact ?? under, kind: exact ? "file" : "dir" };
+  return null;
+}
+
+/** 仓库相对路径 token（"packages/" 前缀）：跨全部池包对账（拆自 resolvePoolHits）。 */
+function matchRepoRelativeToken(token, pkgs) {
+  for (const [dir, entries] of Object.entries(pkgs)) {
+    if (!token.startsWith(dir + "/")) continue;
+    const m = matchPoolEntries(token.slice(dir.length + 1), entries);
+    if (m) return { token, poolPath: `${dir}/${m.poolPath}`, kind: m.kind };
+  }
+  return null;
+}
+
+/** 包相对路径 token：只在 scope 圈定的池包内对账（拆自 resolvePoolHits）。 */
+function matchScopedToken(token, scopes, pkgs) {
+  for (const dir of scopes) {
+    const m = matchPoolEntries(token, pkgs[dir] ?? []);
+    if (m) return { token, poolPath: `${dir}/${m.poolPath}`, kind: m.kind };
+  }
+  return null;
+}
+
 /**
  * 目标 × 池登记命中判定。targets 含 "packages/" 前缀 = 仓库相对路径（跨全部池包
- * 对账）；否则为包相对路径，只在 scope 圈定的池包内对账——文件 token 精确匹配、
- * 目录 token（无文件后缀）按前缀展开（v0.13.8 发布线实战校准：目录 token 前缀
- * 匹配是当时的漏网形态）。
+ * 对账）；否则为包相对路径，只在 scope 圈定的池包内对账。判定子步骤 =
+ * matchRepoRelativeToken / matchScopedToken（→ matchPoolEntries）；每 token 取
+ * 首个命中池包（与原 break 语义一致）。
  */
 export function resolvePoolHits(targets, scopes, pkgs) {
   const hits = [];
   for (const token of targets) {
-    if (token.startsWith("packages/")) {
-      for (const [dir, entries] of Object.entries(pkgs)) {
-        if (!token.startsWith(dir + "/")) continue;
-        const rel = token.slice(dir.length + 1);
-        const exact = entries.find((e) => e === rel);
-        const under = exact ? null : entries.find((e) => e.startsWith(rel + "/"));
-        if (exact || under) {
-          hits.push({ token, poolPath: `${dir}/${exact ?? under}`, kind: exact ? "file" : "dir" });
-          break;
-        }
-      }
-      continue;
-    }
-    for (const dir of scopes) {
-      const entries = pkgs[dir] ?? [];
-      const exact = entries.find((e) => e === token);
-      const under = exact ? null : entries.find((e) => e.startsWith(token + "/"));
-      if (exact || under) {
-        hits.push({ token, poolPath: `${dir}/${exact ?? under}`, kind: exact ? "file" : "dir" });
-        break;
-      }
-    }
+    const m = token.startsWith("packages/")
+      ? matchRepoRelativeToken(token, pkgs)
+      : matchScopedToken(token, scopes, pkgs);
+    if (m) hits.push(m);
   }
   return hits;
 }

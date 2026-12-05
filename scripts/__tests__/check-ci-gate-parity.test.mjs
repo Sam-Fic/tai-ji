@@ -55,6 +55,7 @@ const FIXTURE_REGISTRY = {
     'typecheck::TypeCheck - runtime': {
       kind: 'ci-only',
       reason: '小包类型面，CI 权威',
+      structural: true,
     },
   },
 }
@@ -98,7 +99,10 @@ describe('verifyParity', () => {
 
   it('登记指向已删除的 CI 步骤 → 红一条（登记过期）', () => {
     const reg = {
-      steps: { ...FIXTURE_REGISTRY.steps, 'lint::Removed Step': { kind: 'ci-only', reason: 'x' } },
+      steps: {
+        ...FIXTURE_REGISTRY.steps,
+        'lint::Removed Step': { kind: 'ci-only', reason: 'x', structural: true },
+      },
     }
     const errors = verifyParity(ciSteps(), reg, FIXTURE_SURFACES)
     expect(errors).toHaveLength(1)

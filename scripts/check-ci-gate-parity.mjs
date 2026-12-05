@@ -84,10 +84,82 @@ export function parseCiSteps(yamlText) {
 
 // ---------- 对账判定 ----------
 
+/** CI 侧步骤有、登记表无 → 「CI 加门本地面不跟」红一条（拆自 verifyParity）。 */
+function collectUnregisteredSteps(ciSteps, reg, errors) {
+  for (const s of ciSteps) {
+    if (!reg[s.key]) {
+      errors.push(
+        `${s.key}: CI 步骤未登记——「CI 加门本地面不跟」的复发形态。恢复：在 scripts/ci-gate-parity.json ` +
+          `登记本步骤（kind=local 带 surfaces 锚点，或 kind=ci-only/infra 带非空 reason）后重跑`,
+      );
+    }
+  }
+}
+
+/** kind=local 的 surfaces 锚点校验（拆自 verifyParity；非法名/缺锚点/读失败/失配四态）。 */
+function validateLocalSurfaces(key, surfaces, surfaceContents, errors) {
+  if (!Array.isArray(surfaces) || surfaces.length === 0) {
+    errors.push(`${key}: kind=local 须给非空 surfaces（[{ surface, anchor }]）`);
+    return;
+  }
+  for (const s of surfaces) {
+    const file = s && SURFACE_FILES[s.surface];
+    if (!file) {
+      errors.push(`${key}: surface 非法 "${s?.surface}"（合法值 ${Object.keys(SURFACE_FILES).join(" | ")}）`);
+      continue;
+    }
+    if (typeof s.anchor !== "string" || s.anchor === "") {
+      errors.push(`${key}: anchor 须为非空字符串（${s.surface} 面锚点）`);
+      continue;
+    }
+    const content = surfaceContents[s.surface];
+    if (content === undefined) {
+      errors.push(`${key}: 本地执行面文件读取失败（${file}）——恢复：确认文件存在后重跑`);
+      continue;
+    }
+    if (!content.includes(s.anchor)) {
+      errors.push(
+        `${key}: 锚点失配——${s.surface} 面（${file}）找不到 "${s.anchor}"。` +
+          `恢复：本地执行面已漂移则更新锚点；该面已不含此步则改判 ci-only 并写明理由`,
+      );
+    }
+  }
+}
+
+/** ci-only / infra 豁免留痕校验（reason 必填；ci-only 还须显式 structural 布尔）。 */
+function validateExemptEntry(key, kind, entry, errors) {
+  if (typeof entry.reason !== "string" || entry.reason.trim() === "") {
+    errors.push(`${key}: kind=${kind} 须给非空 reason（CI-only 豁免与纯基建步必须留痕，跳过不得静默）`);
+  }
+  if (kind === "ci-only" && typeof entry.structural !== "boolean") {
+    errors.push(
+      `${key}: kind=ci-only 须显式声明 structural 布尔值（true = 结构性 CI-only 终态，` +
+        "登记表 _meta.gapCandidates 载 2026-12-05 用户裁决终态清单；false = 缺口候选待本地化裁决）",
+    );
+  }
+}
+
+/** 登记表单条目按 kind 分派（拆自 verifyParity 的主体 switch）。 */
+function validateRegisteredEntry(key, entry, surfaceContents, errors) {
+  const kind = entry?.kind;
+  if (!KINDS.has(kind)) {
+    errors.push(`${key}: kind 非法 "${String(kind)}"（合法值 ${[...KINDS].join(" | ")}）`);
+    return;
+  }
+  if (kind === "local") {
+    validateLocalSurfaces(key, entry.surfaces, surfaceContents, errors);
+    return;
+  }
+  if (kind === "ci-only" || kind === "infra") {
+    validateExemptEntry(key, kind, entry, errors);
+  }
+}
+
 /**
  * 双向差集 + 锚点/形态校验。ciSteps = parseCiSteps 产物；registry = 登记表 JSON；
  * surfaceContents = { <surface>: 文件全文 }（锚点 grep 数据源）。
- * 返回错误清单（空数组 = 通过）。
+ * 返回错误清单（空数组 = 通过）。判定子步骤 = collectUnregisteredSteps /
+ * validateRegisteredEntry（→ validateLocalSurfaces / validateExemptEntry）。
  */
 export function verifyParity(ciSteps, registry, surfaceContents) {
   const errors = [];
@@ -97,65 +169,13 @@ export function verifyParity(ciSteps, registry, surfaceContents) {
     return errors;
   }
   const ciKeys = new Set(ciSteps.map((s) => s.key));
-
-  for (const s of ciSteps) {
-    if (!reg[s.key]) {
-      errors.push(
-        `${s.key}: CI 步骤未登记——「CI 加门本地面不跟」的复发形态。恢复：在 scripts/ci-gate-parity.json ` +
-          `登记本步骤（kind=local 带 surfaces 锚点，或 kind=ci-only/infra 带非空 reason）后重跑`,
-      );
-    }
-  }
-
+  collectUnregisteredSteps(ciSteps, reg, errors);
   for (const [key, entry] of Object.entries(reg)) {
     if (!ciKeys.has(key)) {
       errors.push(`${key}: 登记过期——ci.yml 已无此步骤（步骤被删或改名后未同步登记）。恢复：删除本条或改名为现步骤 key`);
       continue;
     }
-    const kind = entry?.kind;
-    if (!KINDS.has(kind)) {
-      errors.push(`${key}: kind 非法 "${String(kind)}"（合法值 ${[...KINDS].join(" | ")}）`);
-      continue;
-    }
-    if (kind === "local") {
-      const surfaces = entry.surfaces;
-      if (!Array.isArray(surfaces) || surfaces.length === 0) {
-        errors.push(`${key}: kind=local 须给非空 surfaces（[{ surface, anchor }]）`);
-        continue;
-      }
-      for (const s of surfaces) {
-        const file = s && SURFACE_FILES[s.surface];
-        if (!file) {
-          errors.push(`${key}: surface 非法 "${s?.surface}"（合法值 ${Object.keys(SURFACE_FILES).join(" | ")}）`);
-          continue;
-        }
-        if (typeof s.anchor !== "string" || s.anchor === "") {
-          errors.push(`${key}: anchor 须为非空字符串（${s.surface} 面锚点）`);
-          continue;
-        }
-        const content = surfaceContents[s.surface];
-        if (content === undefined) {
-          errors.push(`${key}: 本地执行面文件读取失败（${file}）——恢复：确认文件存在后重跑`);
-          continue;
-        }
-        if (!content.includes(s.anchor)) {
-          errors.push(
-            `${key}: 锚点失配——${s.surface} 面（${file}）找不到 "${s.anchor}"。` +
-              `恢复：本地执行面已漂移则更新锚点；该面已不含此步则改判 ci-only 并写明理由`,
-          );
-        }
-      }
-    } else if (kind === "ci-only" || kind === "infra") {
-      if (typeof entry.reason !== "string" || entry.reason.trim() === "") {
-        errors.push(`${key}: kind=${kind} 须给非空 reason（CI-only 豁免与纯基建步必须留痕，跳过不得静默）`);
-      }
-      if (kind === "ci-only" && typeof entry.structural !== "boolean") {
-        errors.push(
-          `${key}: kind=ci-only 须显式声明 structural 布尔值（true = 结构性 CI-only 终态，` +
-            "登记表 _meta.gapCandidates 载 2026-12-05 用户裁决终态清单；false = 缺口候选待本地化裁决）",
-        );
-      }
-    }
+    validateRegisteredEntry(key, entry, surfaceContents, errors);
   }
   return errors;
 }
