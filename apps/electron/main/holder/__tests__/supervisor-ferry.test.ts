@@ -79,10 +79,11 @@ async function makeSpawnedSupervisor(dir: string) {
   const pidFilePath = join(dir, 'run', 'pi-holder.json')
   const { child, writes } = fakeHolderChild()
   const fakeSpawn = (() => {
-    queueMicrotask(() => {
-      mkdirSync(join(pidFilePath, '..'), { recursive: true })
-      writeFileSync(pidFilePath, JSON.stringify({ holderPid: process.pid + 10000, instances: [] }))
-    })
+    // 同步写 pid（watch-then-check 首查即命中，不依赖 watcher 事件）：生产时序是 holder
+    // spawn 后数百 ms 才落 pid，本用例断言的是 enterFerry 语义，异步 microtask 写入不是
+    // 生产形态且曾撞进 check-then-watch 的登记窗口造成事件丢失挂死。
+    mkdirSync(join(pidFilePath, '..'), { recursive: true })
+    writeFileSync(pidFilePath, JSON.stringify({ holderPid: process.pid + 10000, instances: [] }))
     return child
   }) as unknown as typeof import('node:child_process').spawn
   const supervisor = new HolderSupervisor({

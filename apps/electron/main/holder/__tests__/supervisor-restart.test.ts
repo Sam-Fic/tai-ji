@@ -63,8 +63,11 @@ async function makeSupervisor(dir: string) {
       child.exitCode = 0
       child.emit('exit', 0)
     }))
-    // holder 就绪信号 = pid 文件落盘（waitForHolderReady 的事件源）
-    queueMicrotask(() => { mkdirSync(join(pidFilePath, '..'), { recursive: true }); writeFileSync(pidFilePath, JSON.stringify({ holderPid: process.pid + 10000, instances: [] })) })
+    // holder 就绪信号 = pid 文件落盘（waitForHolderReady 的事件源）；同步写让
+    // watch-then-check 注册后首查即命中（生产时序本就是 holder 数百 ms 后才写 pid，
+    // microtask 异步写入不是生产形态，曾撞进登记窗口造成事件丢失挂死）。
+    mkdirSync(join(pidFilePath, '..'), { recursive: true })
+    writeFileSync(pidFilePath, JSON.stringify({ holderPid: process.pid + 10000, instances: [] }))
     return child
   }) as unknown as typeof import('node:child_process').spawn
   const supervisor = new HolderSupervisor({

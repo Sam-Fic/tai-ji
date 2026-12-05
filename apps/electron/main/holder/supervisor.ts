@@ -362,35 +362,60 @@ export async function connectHolder(socketPath: string): Promise<HolderConnectio
   }
 }
 
+/**
+ * 等 pid 文件消失（watch-then-check）：先注册 watch，紧接着复查一次目标态，等待期间
+ * 的判定只在每次 change 事件里做。check-then-watch（先查后 watch）会永久丢掉落在
+ * 「existsSync 与 watch() 登记之间」同步段窗口内的删除事件（macOS FSEvents 异步起流
+ * 窗内同理），Promise 永不 settle（挂死而非慢）；watch-then-check 让「登记前的删除」
+ * 被注册后复查立即收口、「登记后的删除」走 change 事件。无任何时间兑底（ADR-0190：
+ * 这是事件顺序契约，不是时间问题）。
+ */
 function waitForFileRemoval(file: string): Promise<void> {
-  if (!existsSync(file)) return Promise.resolve()
   return new Promise((resolve, reject) => {
+    let settled = false
+    const settle = (error?: Error) => {
+      if (settled) return
+      settled = true
+      watcher.close()
+      if (error) { reject(error); return }
+      resolve()
+    }
     const watcher = watch(path.dirname(file), () => {
       if (existsSync(file)) return
-      watcher.close()
-      resolve()
+      settle()
     })
-    watcher.on('error', reject)
+    watcher.on('error', settle)
+    // 注册后立即复查：删除落在登记前的同步段窗口内时，这里直接收口
+    if (!existsSync(file)) settle()
   })
 }
 
+/**
+ * 等 holder 就绪（pid 文件就位，watch-then-check）：形态与 waitForFileRemoval 同——
+ * watch 注册后立即复查一次，等待期间的判定只在每次 change 事件里做；child error/exit
+ * 是失败侧收口（holder 没写 pid 就死了，不能只等文件事件）。
+ */
 function waitForHolderReady(child: ChildProcessWithoutNullStreams, file: string): Promise<void> {
-  if (existsSync(file)) return Promise.resolve()
   return new Promise((resolve, reject) => {
-    const watcher = watch(path.dirname(file), () => {
-      if (!existsSync(file)) return
-      cleanup()
-      resolve()
-    })
-    const onError = (error: Error) => { cleanup(); reject(error) }
-    const onExit = (code: number | null) => { cleanup(); reject(new Error(`holder exited before ready: ${code}`)) }
-    const cleanup = () => {
+    let settled = false
+    const onError = (error: Error) => settle(() => reject(error))
+    const onExit = (code: number | null) => settle(() => reject(new Error(`holder exited before ready: ${code}`)))
+    const settle = (finish: () => void) => {
+      if (settled) return
+      settled = true
       watcher.close()
       child.off('error', onError)
       child.off('exit', onExit)
+      finish()
     }
+    const watcher = watch(path.dirname(file), () => {
+      if (!existsSync(file)) return
+      settle(resolve)
+    })
     watcher.on('error', onError)
     child.once('error', onError)
     child.once('exit', onExit)
+    // 注册后立即复查：pid 落在登记前的同步段窗口内时，这里直接收口
+    if (existsSync(file)) settle(resolve)
   })
 }
