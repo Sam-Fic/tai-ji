@@ -83,7 +83,7 @@ jobs:
     timeout-minutes: 20
     env:
       # 提到 job 级：Cache pi resources 步骤的 key 和 prepare 步骤共用同一版本号。
-      # 与 scripts/prepare-pi-resources.sh 默认值对齐（1.0.0），避免 CI 打包内置旧 pi。
+      # 与 scripts/prepare-pi-resources.sh 默认值对齐，避免 CI 打包内置旧 pi。
       # 该值受 scripts/check-pi-sync.mjs S1 检查（pre-commit 按路径触发 + ci.yml invariants），
       # 与根 package.json 声明不一致时会被拦截。
       PI_VERSION: '1.8.0'
@@ -309,7 +309,9 @@ jobs:
       - name: Resolve pi platform anchors
         shell: bash
         run: |
-          PI_VERSION=$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")
+          # 锚定版本取应用实际打包的共享常量，不取 node_modules 的 pi 版本：
+          # 首启下载按该常量请求平台包，常量与 registry 不一致时必须在这里 404 失败。
+          PI_VERSION=$(node --input-type=module -e "import { PI_VERSION } from './packages/shared/src/pi-distribution.ts'; console.log(PI_VERSION)")
           node scripts/pi-dist/registry-anchor.mjs "$PI_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
 
       - name: Generate manifest

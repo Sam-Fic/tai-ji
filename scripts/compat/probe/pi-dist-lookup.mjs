@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findPiExecutable } from '../../../packages/runtime/src/infra/pi/find-pi-executable.ts'
+import { PI_VERSION } from '../../../packages/shared/src/pi-distribution.ts'
 const dataDir = mkdtempSync(join(tmpdir(), 'pd-lookup-'))
 const oldData = process.env.TAIJI_AGENT_DATA_DIR
 const oldPackaged = process.env.TAIJI_AGENT_PACKAGED
@@ -11,8 +12,8 @@ try {
   process.env.TAIJI_AGENT_DATA_DIR = dataDir
   process.env.TAIJI_AGENT_PACKAGED = '1'
   const binary = process.platform === 'win32' ? 'pi-windows-arm64.exe' : 'pi-darwin-arm64'
-  const cached = join(dataDir, 'runtime-cache', 'pi-1.0.0', binary)
-  mkdirSync(join(dataDir, 'runtime-cache', 'pi-1.0.0'), { recursive: true })
+  const cached = join(dataDir, 'runtime-cache', `pi-${PI_VERSION}`, binary)
+  mkdirSync(join(dataDir, 'runtime-cache', `pi-${PI_VERSION}`), { recursive: true })
   writeFileSync(cached, 'fixture')
   assert.equal(findPiExecutable(process.cwd()), cached)
   console.log('resolved=runtime-cache')

@@ -1823,7 +1823,7 @@
     },
     {
       "id": "C-build-07",
-      "summary": "构建期 pi 派生锚点跟随检查（8 项矩阵，SSOT = 检查头注）：声明基准（根 package.json 的 pi 包声明版本）→ build.yml PI_VERSION env / prepare-pi-resources.sh 默认值 / extensions pi 依赖 range；实装基准（node_modules pi-ai）→ 快照 piAiVersion / 快照新鲜度（gen 脚本内存重生成比对）/ KNOWN_PI_API_TYPES / pi-tui 实装。与 C-proc-08 并列零重叠——其管 pi 语义登记/探针/四包版本门禁（读 pi-semantics.json），本条只管派生锚点跟随（不读 pi-semantics.json、不做包间互检）；pi 升级后执行 pnpm gen:builtin-providers 重生成快照并随升级 PR 提交",
+      "summary": "构建期 pi 派生锚点跟随检查（9 项矩阵，SSOT = 检查头注）：声明基准（根 package.json 的 pi 包声明版本）→ build.yml PI_VERSION env / prepare-pi-resources.sh 默认值 / shared PI_VERSION 常量（packages/shared/src/pi-distribution.ts，运行时按它向 registry 请求平台包）/ extensions pi 依赖 range；实装基准（node_modules pi-ai）→ 快照 piAiVersion / 快照新鲜度（gen 脚本内存重生成比对）/ KNOWN_PI_API_TYPES / pi-tui 实装。与 C-proc-08 并列零重叠——其管 pi 语义登记/探针/四包版本门禁（读 pi-semantics.json），本条只管派生锚点跟随（不读 pi-semantics.json、不做包间互检）；pi 升级后执行 pnpm gen:builtin-providers 重生成快照并随升级 PR 提交",
       "scope": [
         "package.json",
         "pnpm-lock.yaml",
@@ -1833,6 +1833,7 @@
         "packages/runtime/src/generated/builtin-providers.json",
         "packages/runtime/scripts/gen-builtin-providers.mjs",
         "packages/shared/src/constants.ts",
+        "packages/shared/src/pi-distribution.ts",
         "extensions/**"
       ],
       "authority": [

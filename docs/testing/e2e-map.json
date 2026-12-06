@@ -2384,7 +2384,7 @@
     },
     {
       "id": "E2E-PISYNC-01",
-      "summary": "pi 构建期派生锚点检查（check-pi-sync）：build.yml PI_VERSION / prepare 脚本默认值 / builtin-providers 快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 八项声明基准 ↔ node_modules 实装基准对账（S1-S8），升级 pi 后锚点漏同步在提交期红",
+      "summary": "pi 构建期派生锚点检查（check-pi-sync）：build.yml PI_VERSION / prepare 脚本默认值 / shared PI_VERSION 常量（packages/shared/src/pi-distribution.ts）/ builtin-providers 快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 九项声明基准 ↔ node_modules 实装基准对账（S1-S9，S9 = 共享常量），升级 pi 后锚点漏同步在提交期红",
       "scope": [
         "scripts/check-pi-sync.mjs"
       ],
