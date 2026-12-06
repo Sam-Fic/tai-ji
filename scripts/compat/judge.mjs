@@ -268,7 +268,9 @@ async function verifyPiAnchorEntries(manifest, registry = 'https://registry.npmm
     } catch (error) {
       throw new CompatError('COMPAT_PI_REGISTRY_UNAVAILABLE', 3, [error.message])
     }
-    const integrity = metadata?.versions?.[manifest.piVersion]?.dist?.integrity
+    // 双形态兼容：registry 版本端点返回版本文档（顶层 dist，npmjs）或 packument
+    // （versions[version].dist，镜像）——与 registry-anchor.mjs 的解析对齐
+    const integrity = metadata?.dist?.integrity ?? metadata?.versions?.[manifest.piVersion]?.dist?.integrity
     if (integrity !== asset.integrity) throw new CompatError('COMPAT_PI_ANCHOR_MISMATCH', 1, [`pi:${platformArch}`])
   }
 }
