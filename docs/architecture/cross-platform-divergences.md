@@ -340,6 +340,13 @@
 - **判定**：`FsSemantics` 登记 `runningBinarySurvivesRename`、`lazyReadResolvesNewContentAfterReplace`、`fileLockBlocksReplace`、`supportsFdInheritance` 等事实；`COMPATIBLE_RESTART_CAPABILITIES` 只由 `deriveCompatRestartCapabilities(deriveFsSemantics(platform))` 派生。pi 分发解耦后新增 `piOutsideBundle=true`（三平台，CI run 46599981808 实证），派生公式改锚该单事实位，当前三平台能力表均 true；文件锁 / 挂载 / 惰性读降为升级脚本自身换装的回滚设计输入，不再约束 pi 存活。
 - **退役条件**：pi 运行文件移出 bundle 后，文件锁与挂载不再约束 pi 存活；届时按新事实位改派生公式，不手写能力表。
 
+### 7.13 一行安装脚本按 OS 安装（os-capability）
+
+- **差异**：`install.sh` 在 macOS 把 dmg 里的 `TaiJi.app` 拷到 `/Applications`（不可写时 `~/Applications`）并原子替换，在 Linux 把 AppImage 放到 `~/.local/opt/TaiJi` 并写 `.desktop` 与命令链接；`install.ps1` 在 Windows 运行 NSIS 安装器。三个系统选的安装包文件名也不同（`.dmg` / `.AppImage` / `-setup-x64.exe`）。
+- **根因**：三个系统的应用分发形态不同（应用包 / 可执行镜像 / 安装向导），没有共同的安装动作可以收敛成一套实现。
+- **判定**：接受。平台判定集中在各自的 `detect_os_arch` / `Get-HostArch`，包名映射集中在 `asset_name_for` / `Get-AssetName`。「要替换的应用正在运行时先确认再请求退出」只属于 macOS 分支：Windows 由 NSIS 安装向导处理运行中的实例，Linux 替换运行中的 AppImage 文件不影响已启动的进程。
+- **退役条件**：三平台改用同一种分发方式（例如各平台的包管理器）时，按新事实改写本条。
+
 ---
 
 ## 八、路径与文件系统

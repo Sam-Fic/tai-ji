@@ -1,11 +1,30 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PI_VERSION, piBinaryName } from '@taiji/shared'
 import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
-import { markPiSetupPending, predownloadPi, readPiGuidance, clearPiSetupPending, hydratePiFromInstaller } from '../update/pi-guidance.js'
+import { markPiSetupPending, predownloadPi, readPiGuidance, clearPiSetupPending, hydratePiFromInstaller, ensurePiInstalled, createPiStartupGate, onPiGuidance, type PiGuidanceListener } from '../update/pi-guidance.js'
+
+// 单飞与下载态用例需要可控的下载桩：真实 ensurePiRuntime 会访问 registry，单测不联网。
+// 桩默认抛错——任何用例意外走到真实下载路径都会立刻显形。
+const piCacheMocks = vi.hoisted(() => ({
+  ensurePiRuntime: vi.fn<typeof import('../update/pi-runtime-cache.js').ensurePiRuntime>(),
+}))
+vi.mock('../update/pi-runtime-cache.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../update/pi-runtime-cache.js')>(),
+  ensurePiRuntime: piCacheMocks.ensurePiRuntime,
+}))
+
+const cleanup = (dir: string): void => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+
+beforeEach(() => {
+  piCacheMocks.ensurePiRuntime.mockReset()
+  piCacheMocks.ensurePiRuntime.mockRejectedValue(new Error('unexpected real download in unit test'))
+})
+
+const installed = (dir: string, version: string) => ({ path: dir, executable: '', version, downloaded: true })
 
 describe('pi 首启引导', () => {
   it('预下载失败只落标记；用户重试复用同一入口', async () => {
@@ -71,5 +90,79 @@ describe('pi 首启引导', () => {
       expect(hydratePiFromInstaller(join(dir, 'broken'), resources).ready).toBe(false)
       expect(readPiGuidance(join(dir, 'broken'))?.state).toBe('pending')
     } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) }
+  })
+
+  // v0.13.10 实测：首启自动下载进行中点提示条的「重试下载」会再起一个下载，两个下载并行，
+  // 应用退出时在途的那个留下半截暂存目录。同一 dataDir + 版本必须只下一次。
+  it('同一 dataDir + 版本的并发安装只下一次，下载期间引导态是 downloading 并带已下载量', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-guidance-'))
+    try {
+      let downloads = 0
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      piCacheMocks.ensurePiRuntime.mockImplementation(async (options) => {
+        downloads += 1
+        options?.onProgress?.(1024 * 1024, 2 * 1024 * 1024)
+        await gate
+        return installed(dir, '1.2.3')
+      })
+      const seen: Array<Parameters<PiGuidanceListener>[0]> = []
+      const off = onPiGuidance((value) => { seen.push(value) })
+      const launch = predownloadPi(dir, '1.2.3')
+      const first = ensurePiInstalled(dir, '1.2.3')
+      const second = ensurePiInstalled(dir, '1.2.3')
+      expect(readPiGuidance(dir)).toMatchObject({ state: 'downloading', version: '1.2.3', downloadedBytes: 1024 * 1024 })
+      expect(seen).toContainEqual({ state: 'downloading', version: '1.2.3', downloadedBytes: 1024 * 1024 })
+      release()
+      await Promise.all([launch, first, second])
+      off()
+      expect(downloads).toBe(1)
+      expect(readPiGuidance(dir)).toBeNull()
+    } finally { cleanup(dir) }
+  })
+
+  it('下载失败后单飞解除并落 pending；用户重试会重新下载', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-guidance-'))
+    try {
+      piCacheMocks.ensurePiRuntime.mockRejectedValueOnce(new Error('offline'))
+      expect(await predownloadPi(dir, '1.2.3')).toEqual({ ready: false, reason: 'offline' })
+      expect(readPiGuidance(dir)).toMatchObject({ state: 'pending', reason: 'offline' })
+      piCacheMocks.ensurePiRuntime.mockResolvedValueOnce(installed(dir, '1.2.3'))
+      expect(await predownloadPi(dir, '1.2.3')).toEqual({ ready: true })
+      expect(piCacheMocks.ensurePiRuntime).toHaveBeenCalledTimes(2)
+    } finally { cleanup(dir) }
+  })
+})
+
+describe('首启 pi 就绪等待（拉起 runtime 之前）', () => {
+  it('pi 已装：不下载，直接放行', async () => {
+    const download = vi.fn(async () => undefined)
+    const settle = createPiStartupGate({ isReady: () => true, download })
+    await expect(settle()).resolves.toBeUndefined()
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('pi 未装：下载完成前不放行；期间的重复调用等同一个 promise，只下载一次', async () => {
+    let finish: (() => void) | undefined
+    const download = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    const settle = createPiStartupGate({ isReady: () => false, download })
+    const gate = settle()
+    let released = false
+    void gate.then(() => { released = true })
+    expect(settle()).toBe(gate)
+    await Promise.resolve()
+    expect(released).toBe(false)
+    finish?.()
+    await gate
+    expect(released).toBe(true)
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('下载失败照样放行，且不自动重试', async () => {
+    const download = vi.fn(async () => { throw new Error('offline') })
+    const settle = createPiStartupGate({ isReady: () => false, download })
+    await expect(settle()).resolves.toBeUndefined()
+    await expect(settle()).resolves.toBeUndefined()
+    expect(download).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // project-chips 纯函数单测（remote-use-mobile-v2 §6.12；验收条款 5）。
 //
 // 锁定：排序源 = SessionSummary（projectId, lastActiveAt）分组取 max 聚合——**禁用

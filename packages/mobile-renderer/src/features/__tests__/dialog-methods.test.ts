@@ -1,3 +1,4 @@
+// @vitest-environment node
 // dialog-methods 放行词表单测（remote-use-mobile-v2 §6.5 放行词表单一来源约束；验收条款 1）。
 //
 // 锁定：词表 = shared ExtensionInteractMethod 全集的双向往照（satisfies 正向 + 编译锁

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import type { HighlighterCore } from 'shiki/core'
 import { createHighlightMemo } from '../shiki-highlight-memo'

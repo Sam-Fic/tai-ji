@@ -17,7 +17,9 @@ import {
   deriveCompatRestartCapabilities,
   deriveFsSemantics,
 } from '../fs-semantics.js'
+import { PI_VERSION } from '../pi-distribution.js'
 import {
+  releaseChangesPi,
   resolveLatestReleaseCompatDecision,
   resolvePiInterruptionLabel,
   type CompatManifest,
@@ -160,6 +162,29 @@ describe('resolvePiInterruptionLabel', () => {
     expect(resolvePiInterruptionLabel(decision as 'compatible' | undefined, true)).toEqual({
       label: 'full-exit', key: 'piInterruptionFullExit',
     })
+  })
+
+  // 渡口以新旧 pi 二进制相同为前提：换了 pi 版本的升级即使契约兼容、执行层已绑定，也不能承诺不中断
+  it('compatible + 已绑定，但本次升级换了 pi 版本 → 会中断', () => {
+    expect(resolvePiInterruptionLabel('compatible', true, { piVersion: '9.9.9' })).toEqual({
+      label: 'interrupted', key: 'piInterruptionInterrupted',
+    })
+  })
+
+  it('清单未声明 pi 版本、或与运行中的版本相同 → 不受影响', () => {
+    expect(resolvePiInterruptionLabel('compatible', true, { piVersion: PI_VERSION })).toEqual({
+      label: 'kept-alive', key: 'piInterruptionKeptAlive',
+    })
+    expect(resolvePiInterruptionLabel('compatible', true, {})).toEqual({
+      label: 'kept-alive', key: 'piInterruptionKeptAlive',
+    })
+  })
+
+  it('releaseChangesPi：声明了不同于运行中的版本才算换 pi', () => {
+    expect(releaseChangesPi(undefined)).toBe(false)
+    expect(releaseChangesPi({})).toBe(false)
+    expect(releaseChangesPi({ piVersion: PI_VERSION })).toBe(false)
+    expect(releaseChangesPi({ piVersion: '9.9.9' })).toBe(true)
   })
 })
 

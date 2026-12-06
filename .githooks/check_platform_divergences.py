@@ -164,6 +164,11 @@ PLATFORM_SITE_ALLOWLIST = {
         "bash 前台 idle 转后台包装层 win 回落官方原生（POSIX shell 包装脚本无 win 等价，显式 background/白名单不受影响，分歧登记 7.11）",
     ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "platform-literal"):
         "同上站点：win32 字面量与 process.platform 同一分支构造（分歧登记 7.11）",
+    # ── 一行安装脚本：按 OS 选安装包与安装动作（分歧登记 7.13）──
+    ("install.sh", "platform-literal"):
+        "安装脚本的 OS 探测（darwin / linux）与包名映射：三系统分发形态不同，无统一安装动作可收敛（分歧登记 7.13）",
+    ("install.ps1", "platform-literal"):
+        "Windows 安装脚本的资产解析固定 win32 / x64：该脚本只在 Windows 运行，包名由平台决定（分歧登记 7.13）",
 }
 
 # 模式名 → 正则（只匹配「分支构造」语义，不匹配纯词表/注释引用）

@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * turn 展开分区响应式单测（chat-turn-fold-redesign 验收 P1 断链回归）。
  *

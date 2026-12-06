@@ -11,12 +11,12 @@
  * 运行：cd apps/electron/main && npx vitest run update/__tests__/pi-runtime-cache.test.ts
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PI_VERSION, piPackageName } from '@taiji/shared'
-import { fetchPiRegistryMetadata, resolveInstalledPiVersion } from '../pi-runtime-cache.js'
+import { fetchPiRegistryMetadata, removeStalePiStaging, resolveInstalledPiVersion } from '../pi-runtime-cache.js'
 
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) })
@@ -123,5 +123,33 @@ describe('fetchPiRegistryMetadata（registry 版本端点双形状解析）', ()
   it('响应体超过 8MiB 上限 → registry-metadata-too-large（防御膨胀响应）', async () => {
     const oversized = JSON.stringify({ pad: 'x'.repeat(8 * 1024 * 1024) })
     await expect(call(respondWith(oversized))).rejects.toThrow('registry-metadata-too-large')
+  })
+})
+
+/**
+ * removeStalePiStaging 单测。
+ *
+ * 被测缺口：安装函数靠 finally 清暂存目录，进程被杀时来不及——v0.13.10 实测数据目录下
+ * 留了 .pi-download-*（38MB 半截包）。启动链调用本函数清两类暂存目录，已装版本目录不动。
+ */
+describe('removeStalePiStaging（启动清残留暂存目录）', () => {
+  it('删掉 .pi-download-* 与 .pi-installer-*，已装版本与其他目录原样保留', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-staging-'))
+    dirs.push(dir)
+    const root = join(dir, 'runtime-cache')
+    mkdirSync(join(root, '.pi-download-abc123'), { recursive: true })
+    writeFileSync(join(root, '.pi-download-abc123', 'package.tgz'), 'half')
+    mkdirSync(join(root, '.pi-installer-xyz'), { recursive: true })
+    mkdirSync(join(root, 'pi-setup-keep'), { recursive: true })
+    installValidPi(dir, '2.0.0')
+    removeStalePiStaging(dir)
+    expect(readdirSync(root).sort()).toEqual(['pi-2.0.0', 'pi-setup-keep'])
+    expect(resolveInstalledPiVersion(dir, '2.0.0')).toBe('2.0.0')
+  })
+
+  it('runtime-cache 不存在时直接返回', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-staging-'))
+    dirs.push(dir)
+    expect(() => removeStalePiStaging(dir)).not.toThrow()
   })
 })

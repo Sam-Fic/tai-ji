@@ -225,6 +225,12 @@ jobs:
             --pi-registry https://registry.npmjs.org \
             --json
 
+      # 一行安装脚本随每个版本作为附件发布（README 的安装命令指向附件地址）。GitCode 没有
+      # latest 别名与原始文件地址，只有版本化附件可取——releases/latest/download 与 raw/main
+      # 实测都返回网页。放在清单合并与校验之后，脚本不进 manifest 的资产表。
+      - name: Add install scripts to release artifacts
+        run: cp install.sh install.ps1 release-artifacts/
+
       - name: Read version
         id: changelog
         run: |

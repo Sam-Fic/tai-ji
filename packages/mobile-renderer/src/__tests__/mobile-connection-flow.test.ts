@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { ConnectionCredentialController } from '../platform/connection-profile';
 import type { ConnectionState, UseChatDeps } from '@taiji/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

@@ -25,6 +25,41 @@
 <!-- INSTALL:BEGIN -->
 <!-- 本区块内的版本号由 .agents/skills/merge/scripts/update-readme-install.mjs 在每次正式发布后自动替换；区块外仅上方「当前最新版本」行会同步更新，其余内容不会被打扰。 -->
 
+### 一行命令安装
+
+脚本自动识别系统与架构，下载安装包，核对大小与 SHA256 后安装并启动。应用需要的 AI 运行环境（pi）由应用自己下载好，不需要手动操作。
+
+**macOS / Linux**
+
+```bash
+# 国内网络（GitCode 镜像）
+curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/install.sh | bash
+
+# 其他地区（GitHub）
+curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.sh | bash -s -- --mirror github
+```
+
+**Windows（PowerShell）**
+
+```powershell
+# 国内网络（GitCode 镜像）
+Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/install.ps1" -OutFile install.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File install.ps1
+
+# 其他地区（GitHub）
+Invoke-WebRequest "https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.ps1" -OutFile install.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
+```
+
+说明：
+
+- 两组命令装的都是最新正式版。脚本运行时自行查询最新版本号，地址里的 `v0.13.11` 只是脚本自身的下载位置。
+- Windows 的命令先把脚本存成当前目录的 `install.ps1` 再运行，装完可以删除。
+- macOS 上如果 TaiJi 正在运行，安装前会先问是否退出它，因为退出会打断其中正在运行的会话。
+- 脚本支持指定版本（`--version` / `-Version`）和下载源（`--mirror` / `-Mirror`），完整参数见仓库根目录的 `install.sh`、`install.ps1`。
+
+### 手动下载安装包
+
 <details>
 <summary><b>国内下载（GitCode 镜像，~15 MB/s）</b></summary>
 

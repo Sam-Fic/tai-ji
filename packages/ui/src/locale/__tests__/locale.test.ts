@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * locale 模块合并测试产物（round5-g ui idx9）。
  *
