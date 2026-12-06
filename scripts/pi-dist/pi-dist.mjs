@@ -66,7 +66,11 @@ for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   renameSync(sourceBinary, binary)
   chmodSync(binary, 0o755)
   for (const resource of ['assets', 'theme', 'export-html', 'package.json', 'photon_rs_bg.wasm']) {
-    if (!existsSync(join(extracted, resource))) throw new Error(`upstream-resource-missing:${resource}`)
+    if (!existsSync(join(extracted, resource))) {
+      // 诊断：缺资源时把实际解压清单打进错误（runner tar 与本地的条目集合分歧定位）
+      const listing = readdirSync(extracted).join(',')
+      throw new Error(`upstream-resource-missing:${resource} | extracted=[${listing}]`)
+    }
     renameSync(join(extracted, resource), join(pkg, resource))
   }
   writeFileSync(join(pkg, 'package.json'), JSON.stringify({
