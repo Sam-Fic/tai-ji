@@ -6229,7 +6229,7 @@
     },
     {
       "id": "E2E-ACCEPT-01",
-      "summary": "tree-plant 实机验收探针：过程卡（12 行窗口上限、长相对齐原型、思考行、进行中计时、滚动跟随、落成收起）与模型切换行（回放、实时、重载同形）（开发实例 + faux 演员 + CDP 断言，凭证无关零 token）；r2-s1 阶段探针 mobile-r2-s1-static.mjs（ia-shell-removal 静态断言）；r2-s2 阶段探针 mobile-r2-s2-static.mjs（s2-render-input 静态断言：恒等写守卫 + command Sheet 删除面）",
+      "summary": "tree-plant 实机验收探针：过程卡（12 行窗口上限、长相对齐原型、思考行、进行中计时、滚动跟随、落成收起）与模型切换行（回放、实时、重载同形）（开发实例 + faux 演员 + CDP 断言，凭证无关零 token）；r2-s1 阶段探针 mobile-r2-s1-static.mjs（ia-shell-removal 静态断言）；r2-s2 阶段探针 mobile-r2-s2-static.mjs（s2-render-input 静态断言：恒等写守卫 + command Sheet 删除面）；r2-s3 阶段探针 mobile-r2-s3-static.mjs（s3-render-static 静态断言：runSettings 词表 + 能力边界文案 + 附件入口 + §9.4.2 禁止项零出现）",
       "scope": [
         "scripts/acceptance/harness.mjs",
         "scripts/acceptance/tape-height.mjs",
@@ -6245,7 +6245,8 @@
         "scripts/acceptance/msw-icon.mjs",
         "scripts/acceptance/mobile-p0-static.mjs",
         "scripts/acceptance/mobile-r2-s1-static.mjs",
-        "scripts/acceptance/mobile-r2-s2-static.mjs"
+        "scripts/acceptance/mobile-r2-s2-static.mjs",
+        "scripts/acceptance/mobile-r2-s3-static.mjs"
       ],
       "layer": "L2.5",
       "assets": [
