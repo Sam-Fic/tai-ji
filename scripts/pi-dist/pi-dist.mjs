@@ -40,13 +40,19 @@ function upstreamAsset(platform, arch) {
 }
 async function extract(asset, destination) {
   mkdirSync(destination, { recursive: true })
-  if (asset.endsWith('.zip')) execFileSync('unzip', ['-q', asset, '-d', destination])
-  else execFileSync('tar', ['xzf', asset, '-C', destination])
-  const nested = join(destination, 'pi')
-  if (existsSync(nested)) {
-    for (const entry of readdirSync(nested)) renameSync(join(nested, entry), join(destination, entry))
-    rmSync(nested, { recursive: true })
+  if (asset.endsWith('.zip')) {
+    execFileSync('unzip', ['-q', asset, '-d', destination])
+    const nested = join(destination, 'pi')
+    if (existsSync(nested)) {
+      for (const entry of readdirSync(nested)) renameSync(join(nested, entry), join(destination, entry))
+      rmSync(nested, { recursive: true })
+    }
+    return
   }
+  // 显式成员清单 + 前缀剥离：不依赖递归解压后的 flatten 改名（runner GNU tar 对
+  // 某些目录条目曾出现解压集缺成员的确定性分歧，具名提取绕开该行为差异）
+  execFileSync('tar', ['xzf', asset, '-C', destination, '--strip-components=1',
+    'pi/pi', 'pi/assets', 'pi/theme', 'pi/export-html', 'pi/package.json', 'pi/photon_rs_bg.wasm'])
 }
 for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   const assetName = upstreamAsset(platform, arch)
