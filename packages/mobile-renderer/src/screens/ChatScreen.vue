@@ -6,7 +6,7 @@
 // - 页头：返回（goBackFromChat——popstate 单点回 chatFrom，F12）/ 标题（会话 label）/
 //   状态行（回合计时「已观察 MM:SS」+ 步数，§6.21 客户端派生）/ 模型 chip（liveState
 //   权威值 + 思考档短词，点击 → openSheet('model')，回执写显示态在 ModelSheet）/
-//   更多（命令面板入口 → openSheet('command')，M-11 承接）。
+//   更多（r2-s2：command 面板删除，/ 候选承接；运行设置 Sheet 阶段 3 接回——本阶段按钮隐藏）
 // - RunBand（运行中子代理带，点击 → subagentList Sheet）。
 // - MobileMessageStream v2（density=mobile + 贴底跟流 + 回到最新 + 加载更早保位）。
 // - 输入区固定顺序（§7.1）：QueueStrip → 待回答条（form/planReview/dialog）→ 待授权条
@@ -26,7 +26,7 @@
 // 草稿跨断线保留（§7.1 边界一）。
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronLeft, MoreHorizontal } from '@lucide/vue'
+import { ChevronLeft } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { normalizeContent } from '@taiji/shared'
 import type { Message, Segment } from '@taiji/shared'
@@ -213,16 +213,7 @@ watch(shellRoute, (to, from) => {
       >
         <span class="max-w-[120px] truncate">{{ chipText }}</span>
       </div>
-      <!-- 更多（M-11 承接：命令面板入口） -->
-      <Button
-        variant="ghost"
-        size="icon"
-        class="size-11 shrink-0"
-        data-testid="chat-more"
-        :aria-label="t('mobile.chat.more')"
-      >
-        <MoreHorizontal class="size-5" />
-      </Button>
+      <!-- 更多（r2-s2：command 面板已删，/ 候选承接；运行设置 Sheet 阶段 3 接回时恢复本按钮） -->
     </header>
 
     <RunBand

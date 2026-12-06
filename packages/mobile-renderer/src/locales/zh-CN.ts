@@ -265,6 +265,14 @@ export default {
       timingFollowUp: '追加',
       timingFollowUpHint: '本轮停处延展，结束后另起一轮',
     },
+    candidate: {
+      groupCommands: '命令',
+      groupSkills: '技能',
+      groupSessions: '会话',
+      groupSubagents: '子代理',
+      skillMark: '技能',
+      empty: '无匹配项',
+    },
     queueStrip: {
       stateQueued: '排队中',
       stateInFlight: '投递中',

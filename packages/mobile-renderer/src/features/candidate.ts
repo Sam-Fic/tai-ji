@@ -1,0 +1,121 @@
+/**
+ * candidate —— `/` 候选状态机（G5，spec §9.2.5/§10.11）。
+ *
+ * 触发判定（纯函数）：`/` 仅行首触发（空格后不触发——spec §21.2 本轮不实现）；
+ * `#` `@` 在行首或空格后触发。
+ * 状态机：closed → open（输入触发符）→ committed（选中回填 token）/ dismissed（Esc）
+ * → closed。
+ * token 形态（D2 修订）：选中命令/技能 → 输入框插入名称文字；发送时按首字符序列化
+ * （`/name` 命令 / `taiji-skill:name` 技能）——badge 纯文字满足 spec 验收字面。
+ * 候选数据 = runtime session.getCommands 真实清单 + 会话 + 子代理（动态来源，壳层零写死枚举）。
+ */
+import { computed, ref } from 'vue'
+
+export type CandidateKind = 'command' | 'skill' | 'session' | 'subagent'
+
+export interface CandidateItem { // oe-exempt:20261207:wip:数据形态接口（command/skill/session/subagent 四类字面量构造），非 ports 契约
+  name: string
+  kind: CandidateKind
+  description?: string
+}
+
+export type CandidateState = 'closed' | 'open' | 'committed' | 'dismissed'
+
+/**
+ * 触发判定：光标处文本是否开启候选、何种符号。
+ * 返回 null = 不触发；否则返回触发符号（'/' | '#' | '@'）。
+ * `/` 行首（query 起点 0）；`#` `@` 行首或空格后。
+ */
+export function detectTrigger(textUpToCursor: string): '/' | '#' | '@' | null {
+  const lastSpace = Math.max(textUpToCursor.lastIndexOf(' '), textUpToCursor.lastIndexOf('\n'))
+  const tokenStart = lastSpace + 1
+  const first = textUpToCursor[tokenStart]
+  if (first === '/') {
+    // `/` 仅行首（tokenStart === 0）
+    return tokenStart === 0 ? '/' : null
+  }
+  if (first === '#' || first === '@') return first
+  return null
+}
+
+/** 按触发符与输入过滤候选（前缀匹配；空 query = 全量） */
+export function filterCandidates(items: CandidateItem[], trigger: string, query: string): CandidateItem[] {
+  const q = query.toLowerCase()
+  return items.filter((it) => {
+    const triggerMatch =
+      trigger === '/' ? it.kind === 'command' || it.kind === 'skill' : trigger === '#' ? it.kind === 'session' : it.kind === 'subagent'
+    if (!triggerMatch) return false
+    return q === '' || it.name.toLowerCase().startsWith(q)
+  })
+}
+
+export function useCandidate(itemsRef: { value: CandidateItem[] }) {
+  const state = ref<CandidateState>('closed')
+  const trigger = ref<string | null>(null)
+  const query = ref('')
+  const highlighted = ref(0)
+
+  const filtered = computed(() => {
+    if (state.value !== 'open' || trigger.value === null) return []
+    return filterCandidates(itemsRef.value, trigger.value, query.value)
+  })
+
+  /** 输入变化驱动（浮层 onInputChange 调用）：按光标前文本判定开/关/刷新 */
+  function onInputChanged(textUpToCursor: string): void {
+    const detected = detectTrigger(textUpToCursor)
+    if (detected === null) {
+      if (state.value === 'open') close()
+      return
+    }
+    const lastSpace = Math.max(textUpToCursor.lastIndexOf(' '), textUpToCursor.lastIndexOf('\n'))
+    if (state.value !== 'open' || trigger.value !== detected) {
+      state.value = 'open'
+      trigger.value = detected
+      query.value = ''
+      highlighted.value = 0
+    } else {
+      query.value = textUpToCursor.slice(lastSpace + 1)
+      if (highlighted.value >= filtered.value.length) highlighted.value = 0
+    }
+  }
+
+  /** 键盘导航（浮层 keydown 调用）：返回 true = 已消费（调用方 preventDefault） */
+  function onKeydown(e: KeyboardEvent): boolean {
+    if (state.value !== 'open') return false
+    if (e.key === 'ArrowDown') {
+      highlighted.value = Math.min(highlighted.value + 1, filtered.value.length - 1)
+      return true
+    }
+    if (e.key === 'ArrowUp') {
+      highlighted.value = Math.max(highlighted.value - 1, 0)
+      return true
+    }
+    if (e.key === 'Enter') {
+      const picked = filtered.value[highlighted.value]
+      if (picked) commit(picked)
+      return true
+    }
+    if (e.key === 'Escape') {
+      state.value = 'dismissed'
+      trigger.value = null
+      return true
+    }
+    return false
+  }
+
+  /** 选中（点击与 Enter 同路径）：状态收口；token 替换由宿主（InputOverlay）经 chip 通路执行 */
+  function commit(_item: CandidateItem): void {
+    state.value = 'committed'
+    trigger.value = null
+    query.value = ''
+  }
+
+  function close(): void {
+    state.value = 'closed'
+    trigger.value = null
+    query.value = ''
+    highlighted.value = 0
+  }
+
+  return { state, trigger, query, highlighted, filtered, onInputChanged, onKeydown, commit, close }
+}

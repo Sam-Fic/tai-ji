@@ -18,6 +18,8 @@ import { closeSheet } from '../shell/sheet-manager'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
 import { composerInjectionStore, fetchSessionCommands } from '../shell/app-runtime'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
+import { useCandidate, type CandidateItem } from './candidate'
+import CandidatePanel from './CandidatePanel.vue'
 import { useDeliveryTiming } from './delivery-timing'
 import TimingMenu from './TimingMenu.vue'
 
@@ -41,6 +43,16 @@ const timing = useDeliveryTiming(computed(() => props.sessionId)).timing
 // 挂载 = 恢复草稿到输入框（聚焦到草稿末尾——spec「再次点内联框恢复同一草稿（聚焦到草稿
 // 末尾）」）；卸载 = 输入即写已保证草稿在 store，无需额外收尾。
 const pendingCommands = ref<Array<{ name: string; description?: string; source: string }>>([])
+// 候选数据源（动态来源，壳层零写死枚举）：命令/技能 = session.getCommands 真实清单
+// （source 字段判别 command/skill）；会话/子代理源枝 3b 接（本轮命令+技能先行）。
+const candidateItems = computed<CandidateItem[]>(() =>
+  pendingCommands.value.map((c) => ({
+    name: c.name,
+    kind: c.source === 'skill' ? ('skill' as const) : ('command' as const),
+    description: c.description,
+  })),
+)
+const candidate = useCandidate(candidateItems)
 
 onMounted(() => {
   const comp = input.value
@@ -81,10 +93,39 @@ function onInputChange(text: string): void {
 // 浮层——点击（非滚动手势）经对话流 click 关闭由 ChatScreen 装配层 wire（本组件只管
 // Esc 与把手，职责单点）。
 function onKeydown(e: KeyboardEvent): void {
+  // 候选键盘导航优先（↑↓/Enter/Esc 同一路径；open 态 Esc = 关候选不关浮层）
+  if (candidate.onKeydown(e)) {
+    e.preventDefault()
+    return
+  }
   if (e.key === 'Escape') {
     e.stopPropagation()
     closeSheet()
   }
+}
+/**
+ * 候选选中（点击与 Enter 同一选中路径）：既有 chip 通路插入 badge（命令 insertSlashChip /
+ * 技能 insertSkillChip——getSegments 序列化 taiji-skill 标记、回显、随光标移动删除全由
+ * dom-core chip 机制承载）。触发 query 的清除 = 先删触发 token 再插 chip。
+ */
+function pickCandidate(item: CandidateItem): void {
+  const comp = input.value
+  if (!comp) return
+  const text = comp.getText()
+  const trig = candidate.trigger.value ?? '/'
+  const q = candidate.query.value ?? ''
+  const needle = trig + q
+  const start = text.lastIndexOf(needle)
+  if (start >= 0) {
+    const next = text.slice(0, start) + text.slice(start + needle.length)
+    comp.setText(next)
+  }
+  if (item.kind === 'skill') {
+    comp.insertSkillChip(item.name)
+  } else if (item.kind === 'command') {
+    comp.insertSlashChip(item.name)
+  }
+  candidate.commit(item)
 }
 
 // ── 发送编排（useComposerSend 共享；输入源 = ComposerInput 实例）────────────
@@ -108,6 +149,9 @@ const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timi
 function reportInput(text: string): void {
   onInputChange(text)
   send.reportHasInput(text.trim() !== '')
+  // 候选触发判定（G5）：光标前文本近似 = 全文（移动端主路径 caret 在末尾；mid-string
+  // 编辑的近似登记设计修订）。空格后 `/` 不触发（spec §21.2 本轮不实现）。
+  candidate.onInputChanged(text)
 }
 
 // 注入消费（浮层打开态：取消回填进输入框光标处——insertTextAtCursor 语义）
@@ -171,8 +215,15 @@ onBeforeUnmount(() => {
             @input="reportInput"
           />
         </div>
-        <!-- 候选面板挂点（G5 枝 3 接 CandidatePanel；命令清单已拉 pendingCommands） -->
-        <div v-if="pendingCommands.length" class="hidden" aria-hidden="true">{{ pendingCommands.length }}</div>
+        <!-- 候选面板（G5）：位于输入框下方、底部按钮上方；↑↓/Enter/Esc 与点击同路径 -->
+        <CandidatePanel
+          v-if="candidate.state.value === 'open'"
+          class="mt-1"
+          :items="candidate.filtered.value"
+          :highlighted="candidate.highlighted.value"
+          data-testid="mobile-overlay-candidates"
+          @pick="pickCandidate"
+        />
       </div>
       <!-- 底部单行：/#@ 快捷符 + split 发送位（spec §9.2.5 浮层底部单行；无顶部工具栏） -->
       <div class="flex items-center gap-1 px-2 py-1">

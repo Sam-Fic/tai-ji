@@ -263,6 +263,14 @@ export default {
       timingFollowUp: 'Follow-up',
       timingFollowUpHint: 'Extends this turn at its stop, then a new turn',
     },
+    candidate: {
+      groupCommands: 'Commands',
+      groupSkills: 'Skills',
+      groupSessions: 'Sessions',
+      groupSubagents: 'Subagents',
+      skillMark: 'Skill',
+      empty: 'No matches',
+    },
     queueStrip: {
       stateQueued: 'Queued',
       stateInFlight: 'Delivering',
