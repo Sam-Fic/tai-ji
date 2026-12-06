@@ -23,6 +23,7 @@
       "packages/shared/src/spawn-env-contract.ts",
       "packages/shared/src/crash-journal-schema.ts",
       "packages/shared/src/platform-capabilities.ts",
+      "packages/shared/src/pi-distribution.ts",
       "packages/shared/src/platform-kind.ts"
     ],
     "protocol": [

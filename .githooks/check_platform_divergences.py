@@ -35,6 +35,12 @@ PLATFORM_SITE_ALLOWLIST = {
         "能力契约与派生纯函数本体",
     ("packages/shared/src/platform-kind.ts", "platform-kind"):
         "平台词表本体",
+    ("packages/shared/src/pi-distribution.ts", "platform-kind"):
+        "pi 分发常量单源（PI_PLATFORM_MATRIX / piBinaryName）：平台包名矩阵是分发特性的领域事实，非 UI 分支构造（dev 线 3bcced418 随 PR #86 并入）",
+    ("packages/shared/src/pi-distribution.ts", "platform-literal"):
+        "同上：PiPlatform 词表与六平台矩阵的平台字面量是分发常量本体（PI_BINARY 包名/目标三元组），非行为分支",
+    ("scripts/pi-dist/*", "platform-literal"):
+        "pi-dist 发布/打包管线：按 PI_PLATFORM_MATRIX 逐平台重打包上游产物，平台字面量经 shared pi-distribution 单源派生，矩阵遍历是领域事实（dev 线 3bcced418）",
     ("packages/renderer/src/lib/shortcut-glyphs.ts", "shortcut-glyphs"):
         "快捷键符号单一出口（消费 caps.shortcutGlyphs）",
     ("packages/renderer/src/composables/sound-platform.ts", "caps-consume"):
