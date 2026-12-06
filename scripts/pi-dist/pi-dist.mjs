@@ -67,9 +67,11 @@ for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   chmodSync(binary, 0o755)
   for (const resource of ['assets', 'theme', 'export-html', 'package.json', 'photon_rs_bg.wasm']) {
     if (!existsSync(join(extracted, resource))) {
-      // 诊断：缺资源时把实际解压清单打进错误（runner tar 与本地的条目集合分歧定位）
+      // 诊断：缺资源时把实际解压清单 + 归档内条目打进错误（bsdtar/GNU tar 分歧定位）
       const listing = readdirSync(extracted).join(',')
-      throw new Error(`upstream-resource-missing:${resource} | extracted=[${listing}]`)
+      let archiveTheme = ''
+      try { archiveTheme = execFileSync('tar', ['tzf', asset]).toString().split('\n').filter((l) => l.includes(resource)).slice(0, 5).join(' | ') } catch { archiveTheme = '(tzf failed)' }
+      throw new Error(`upstream-resource-missing:${resource} | extracted=[${listing}] | archive[${resource}]=${archiveTheme || '(none)'}`)
     }
     renameSync(join(extracted, resource), join(pkg, resource))
   }
