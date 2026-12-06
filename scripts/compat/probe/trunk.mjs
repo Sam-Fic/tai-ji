@@ -29,7 +29,12 @@ for (const [id, contains, absent = []] of cases) {
 
 const manifest = spawnSync(process.execPath, [fileURLToPath(new URL('./manifest-validate.mjs', import.meta.url))], { encoding: 'utf8' })
 assert.equal(manifest.status, 0, manifest.stderr)
-for (const text of ['manifest-valid', 'COMPAT_MANIFEST_MISSING', 'COMPAT_MANIFEST_INVALID']) {
+for (const text of ['manifest-valid', 'COMPAT_MANIFEST_MISSING', 'COMPAT_MANIFEST_INVALID', 'skipped-entry']) {
   assert.ok(manifest.stdout.includes(text), `t15: missing ${text}`)
 }
 console.log('t15: pass')
+
+const missingTree = spawnSync(process.execPath, [fileURLToPath(new URL('./manifest-missing-tree.mjs', import.meta.url))], { encoding: 'utf8' })
+assert.equal(missingTree.status, 0, missingTree.stderr)
+assert.ok(missingTree.stdout.includes('manifest-missing-tree: pass'), 'skip-path: missing probe output')
+console.log('skip-path: pass')

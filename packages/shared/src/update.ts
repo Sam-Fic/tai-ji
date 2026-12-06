@@ -57,13 +57,21 @@ export interface CompatEntry {
   anchors?: CompatAnchor[]
 }
 
+/** 历史端契约树缺失的占位条目：只披露不可判定事实，不承载兼容性结论。 */
+export interface CompatEntrySkipped {
+  fromVersion: string
+  skipped: true
+  /** 机器可读跳过原因，词表同链条缺失（如 chain.link-tree-missing:v0.12.8）。 */
+  skippedReason: string
+}
+
 /** Release manifest 的 compat 字段；结构损坏由消费侧显式判为不兼容。 */
 export interface CompatManifest {
   schemaVersion: 1
   canonicalVersion: 1
   generatedBy: string
   fromRange: number
-  entries: CompatEntry[]
+  entries: Array<CompatEntry | CompatEntrySkipped>
   /** 构建 checkout 的 commit，供后续版本锚定复用。 */
   commit?: string
   /** pi 分发解耦后的版本与平台资产锚定；未启用时缺省。 */
@@ -137,9 +145,8 @@ export function resolveLatestReleaseCompatDecision(
   if (!Array.isArray(compat.entries)) return undefined
   const normalized = currentVersion.startsWith('v') ? currentVersion.slice(1) : currentVersion
   const entry = compat.entries.find((candidate) => candidate?.fromVersion === normalized)
-  return entry?.decision === 'compatible' || entry?.decision === 'incompatible'
-    ? entry.decision
-    : undefined
+  const decision = entry !== undefined && !('skipped' in entry) ? entry.decision : undefined
+  return decision === 'compatible' || decision === 'incompatible' ? decision : undefined
 }
 
 export type PiInterruptionLabel = 'kept-alive' | 'interrupted' | 'full-exit'

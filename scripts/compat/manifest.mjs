@@ -49,6 +49,10 @@ function isEntryHead(entry) {
 }
 
 function isEntry(entry) {
+  // skipped 条目（历史端契约树缺失的跳过披露）只承载 fromVersion + skippedReason，
+  // 不承载兼容性结论；与 main 侧 compat-restart.ts 的 isEntry 同强度同步演化。
+  if (!isRecord(entry)) return false
+  if (entry.skipped === true) return typeof entry.skippedReason === 'string' && entry.skippedReason.length > 0
   return isEntryHead(entry) && isEntryLinks(entry)
 }
 

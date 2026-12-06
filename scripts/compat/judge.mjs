@@ -126,7 +126,10 @@ async function buildManifest(options) {
   return { path, entries, fromRange, to }
 }
 
-async function assertChainTagsResolvable(linkTags) {
+// 链条预检：tag 本身不可解析（link-tag-missing）= 仓库完整性问题，仍硬失败；
+// 契约树不可加载（link-tree-missing）= 历史 release 早于契约机制的常态形态，返回
+// 首个缺树 tag 交调用方裁决（历史端跳过披露、TO 侧仍硬失败）。
+async function firstMissingTreeTag(linkTags) {
   for (const tag of linkTags) {
     try {
       resolveCommit(tag)
@@ -136,10 +139,11 @@ async function assertChainTagsResolvable(linkTags) {
     try {
       await loadTree(tag)
     } catch (error) {
-      if (error?.code === 'COMPAT_SCHEMA_UNLOADABLE') throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tree-missing:${tag}`])
+      if (error?.code === 'COMPAT_SCHEMA_UNLOADABLE') return tag
       throw error
     }
   }
+  return undefined
 }
 
 async function buildChainLinks(linkTags, getReport) {
@@ -164,7 +168,15 @@ async function buildChainLinks(linkTags, getReport) {
 async function buildManifestEntry({ from, allTags, toIndex, to, getReport, releasesDir }) {
   const fromIndex = allTags.indexOf(from)
   const linkTags = allTags.slice(fromIndex, toIndex + 1)
-  await assertChainTagsResolvable(linkTags)
+  const missingTree = await firstMissingTreeTag(linkTags)
+  if (missingTree !== undefined) {
+    // 历史端（链条上除 TO 外的 tag）早于契约机制而缺树是向后兼容缺口，不是本
+    // release 的内容回归：该条目不产结论，跳过并在 entries 里披露（skipped /
+    // skippedReason）；TO 侧（本 release 自己）缺树仍硬失败——manifest 必须锚定
+    // 一份可解析的当前契约树。消费侧对 skipped 条目不得产生任何兼容性判定。
+    if (missingTree === to) throw new CompatError('COMPAT_CHAIN_LINK_MISSING', 1, [`chain.link-tree-missing:${missingTree}`])
+    return { fromVersion: versionOf(from), skipped: true, skippedReason: `chain.link-tree-missing:${missingTree}` }
+  }
   const anchors = []
   for (const tag of linkTags.slice(0, -1)) anchors.push(await readAnchor(releasesDir, tag))
   const chain = await buildChainLinks(linkTags, getReport)
@@ -202,7 +214,8 @@ async function manifest(options) {
   // pi 分发锚定先验后写：不一致 / registry 不可达时整份不落盘（与 compat 不写半份同口径）。
   await verifyPiAnchorEntries(document, options['pi-registry'])
   await atomicManifest(built.path, document)
-  return { status: 'manifest-written', entries: built.entries.length, path: built.path, piAnchor: document.piAssets === undefined ? 'absent' : 'verified' }
+  const skipped = built.entries.filter((entry) => entry.skipped === true).length
+  return { status: 'manifest-written', entries: built.entries.length, skipped, path: built.path, piAnchor: document.piAssets === undefined ? 'absent' : 'verified' }
 }
 
 /**

@@ -85,7 +85,11 @@ function isEntryHead(value: Record<string, unknown>) {
 }
 
 function isEntry(value: unknown): value is CompatEntry {
-  return isRecord(value) && isEntryHead(value) && isEntryLinks(value)
+  // skipped 条目（历史端契约树缺失的跳过披露）与 scripts/compat/manifest.mjs 同强度。
+  return isRecord(value)
+    && (value.skipped === true
+      ? typeof value.skippedReason === 'string' && value.skippedReason.length > 0
+      : isEntryHead(value) && isEntryLinks(value))
 }
 
 function isPiAssets(value: unknown): boolean {
@@ -105,7 +109,7 @@ function isManifest(value: unknown): value is CompatManifest {
     && (value.piAssets === undefined || isPiAssets(value.piAssets))
 }
 
-/** 缺字段、损坏与无当前版本条目是三个不同结果，均不得默认兼容。 */
+/** 缺字段、损坏、无当前版本条目与条目被跳过（历史缺树披露）均不得默认兼容。 */
 export function resolveCompatDisposition(
   compat: CompatManifest | undefined,
   currentVersion: string,
@@ -114,7 +118,8 @@ export function resolveCompatDisposition(
   if (!isManifest(compat)) return { disposition: 'invalid', errorCode: 'COMPAT_MANIFEST_INVALID' }
   const normalized = currentVersion.startsWith('v') ? currentVersion.slice(1) : currentVersion
   const entry = compat.entries.find((candidate) => candidate.fromVersion === normalized)
-  if (!entry) return { disposition: 'no-entry', errorCode: 'COMPAT_FROM_ENTRY_MISSING' }
+  // skipped 条目不承载结论，与无条目同走 no-entry，保守处置。
+  if (!entry || 'skipped' in entry) return { disposition: 'no-entry', errorCode: 'COMPAT_FROM_ENTRY_MISSING' }
   return { disposition: entry.decision, entry }
 }
 
