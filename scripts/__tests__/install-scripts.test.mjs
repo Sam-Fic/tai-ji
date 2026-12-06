@@ -1,10 +1,16 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// 本文件是外部进程黑盒自测：bash 用例毫秒级；pwsh 段首条用例承担完整进程冷启动
+// （.NET 运行时 + 程序集加载），CI 实测 4.7-5.0s，贴着 vitest 默认 5s 上限抖动翻红
+// （run 47679223778 = 4675ms 过 / 47680161738 = 5022ms 超时）。上限放宽到 20s——
+// 进程冷启动预算，不是等待逻辑；断言零改动。
+vi.setConfig({ testTimeout: 20_000 })
 
 // install.sh / install.ps1 离线工具模式的黑盒自测（沿用 scripts/__tests__ 检查器
 // 黑盒自测先例：spawn 毫秒级确定性返回，无网络、无安装、不触碰 ~/.taiji 与 ~/.pi，
