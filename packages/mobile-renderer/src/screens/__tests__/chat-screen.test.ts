@@ -28,6 +28,41 @@ import ChatScreen from '../ChatScreen.vue'
 import { i18n } from '../../i18n'
 import { chatStore, liveStateStore, sessionStore } from '../../shell/app-runtime'
 import { draftOf, resetSessionsRuntimeForTesting, setDraft } from '../../shell/sessions-runtime'
+// happy-dom 无真实布局，Virtualizer viewportSize=0 不窗口化任何项——mock 全量渲染 stub
+//（桌面 MessageStream wire 测试同款 helper 形态；DOM 断言依赖 items 真实渲染）。
+// factory 内联（vi.mock hoist 到 import 之前——factory 不得引用文件顶部 import 变量）
+vi.mock('virtua/vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    Virtualizer: defineComponent({
+      name: 'MockVirtualizer',
+      props: { data: { type: Array, default: () => [] }, scrollRef: { type: Object, default: null } },
+      setup(_: unknown, { expose }: { expose: (api: Record<string, unknown>) => void }) {
+        expose({
+          scrollSize: 600,
+          scrollOffset: 0,
+          viewportSize: 400,
+          cache: {},
+          scrollToIndex: () => {},
+          getItemOffset: () => 0,
+          getItemSize: () => 200,
+          findItemIndex: () => 0,
+          scrollTo: () => {},
+          scrollToItem: () => {},
+          scrollBy: () => {},
+        })
+        return {}
+      },
+      render(ctx: { data: unknown[]; $slots: { default?: (args: { item: unknown; index: number }) => unknown[] } }) {
+        return h(
+          'div',
+          { class: 'mock-virtualizer' },
+          ctx.data.map((item, index) => (ctx.$slots.default?.({ item, index }) ?? []) as never) as never,
+        )
+      },
+    }),
+  }
+})
 import { activeSheet, resetSheetManagerForTesting } from '../../shell/sheet-manager'
 import { resetRouteForTesting, shellRoute } from '../../shell/route'
 

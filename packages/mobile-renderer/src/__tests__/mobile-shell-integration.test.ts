@@ -1,3 +1,37 @@
+// happy-dom 无真实布局，Virtualizer viewportSize=0 不窗口化任何项——mock 全量渲染 stub
+//（factory 内联：vi.mock hoist 到 import 之前，不得引用文件顶部 import 变量）
+vi.mock('virtua/vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    Virtualizer: defineComponent({
+      name: 'MockVirtualizer',
+      props: { data: { type: Array, default: () => [] }, scrollRef: { type: Object, default: null } },
+      setup(_, { expose }) {
+        expose({
+          scrollSize: 600,
+          scrollOffset: 0,
+          viewportSize: 400,
+          cache: {},
+          scrollToIndex: () => {},
+          getItemOffset: () => 0,
+          getItemSize: () => 200,
+          findItemIndex: () => 0,
+          scrollTo: () => {},
+          scrollToItem: () => {},
+          scrollBy: () => {},
+        })
+        return {}
+      },
+      render(ctx: { data: unknown[]; $slots: { default?: (args: { item: unknown; index: number }) => unknown[] } }) {
+        return h(
+          'div',
+          { class: 'mock-virtualizer' },
+          (ctx.data.map((item, index) => (ctx.$slots.default?.({ item, index }) ?? [])) as unknown[]) as never,
+        )
+      },
+    }),
+  }
+})
 import App from '../App.vue';
 import { bootstrap } from '../bootstrap';
 import { i18n } from '../i18n';
@@ -332,7 +366,9 @@ describe('ChatViewDeps provide 完整性（全部必需字段由 MobileMessageSt
     const wrapper = mountStream(SID)
     await flushPromises()
     // inject 缺失时 useChatViewDeps() 在 setup 期直接抛错——mount 成功 + 子树锚点在 DOM 即证明 provide 完整
-    expect(wrapper.find('[data-testid="chat-view"]').exists()).toBe(true)
+    // （r2-s2 G1 窗口化：渲染体 = Turn/SystemNotice/BashOutputBlock 直挂 Virtualizer，
+    //  chat-view 薄壳锚点退役——mock-virtualizer stub 全量渲染 items）
+    expect(wrapper.find('[data-testid="mobile-message-stream"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('hello mobile')
     wrapper.unmount()
   })
