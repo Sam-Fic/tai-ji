@@ -356,7 +356,7 @@ export const COMPATIBLE_RESTART_CAPABILITIES: Readonly<Record<CompatPlatform, bo
 
 ### integrity 与幂等
 
-- integrity 消费：GET registry 元数据 → `versions[<piVersion>].dist.integrity`（SRI `sha512-...`）→ 下载 tarball → ssri 校验；registry 元数据不可被下载者改写，manifest `piAssets` 登记值与 registry 元数据双源一致才放行（B-PD6）。
+- integrity 消费：GET registry 元数据取 `dist.integrity`（SRI `sha512-...`）→ 下载 tarball → ssri 校验。版本端点 `{base}/<包名>/<piVersion>` 正常返回版本文档（顶层 `dist`）；镜像同步窗口内同一端点可能返回整包元数据（`versions[<piVersion>].dist`）——两种形状都收；registry 元数据不可被下载者改写，manifest `piAssets` 登记值与 registry 元数据双源一致才放行（B-PD6）。
 - 幂等判断（P18）：下载前先查 `<dataDir>/runtime-cache/pi-<semver>/` 已存在且校验通过（二进制在场 + `dist.integrity` 复验通过）→ 跳过下载；版本不符 → 下载新版本到新目录，旧版本目录保留（多版本共存利于回滚，69MB/版本；清理 = 保留当前 + 上一版本、删除更旧，触发时机 = 下载新版本成功后）。
 - 校验失败：tarball 损坏 / integrity 不符 → 显式失败，不落 runtime-cache（不写半份目录），失败原因显式上报（ADR-0122 ⑧）。
 

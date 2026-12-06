@@ -782,5 +782,5 @@ export {
   deriveFsSemantics,
   deriveCompatRestartCapabilities,
 } from './fs-semantics'
-export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName } from './pi-distribution'
+export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName, extractPiDist } from './pi-distribution'
 export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribution'
