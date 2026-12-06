@@ -12,11 +12,19 @@
 //
 // 交互：点击 → openSheet('subagentList')（sheet-manager 单槽互斥，§6.13）；已停止不渲染
 // 不占位（停止后隐藏，强调色撤离）。
-import { computed } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@lucide/vue'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
 import { openSheet } from '../shell/sheet-manager'
+
+// 页面可见性 gate（T10：document.hidden 停脉冲推进——visibilitychange 事件驱动，零定时器）
+const pulseSuspended = ref(document.hidden)
+function onVisibilityChange(): void {
+  pulseSuspended.value = document.hidden
+}
+onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisibilityChange))
 
 const props = defineProps<{
   sessionId: string
@@ -48,7 +56,7 @@ const visible = computed(() => props.running)
     @keydown.enter="openSheet('subagentList')"
   >
     <span class="relative flex size-2 shrink-0" aria-hidden="true">
-      <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-60" />
+      <span v-if="!pulseSuspended" class="absolute inline-flex h-full w-full rounded-full bg-accent opacity-60 motion-safe:animate-ping" data-testid="mobile-run-band-pulse" />
       <span class="relative inline-flex size-2 rounded-full bg-accent" />
     </span>
     <span class="min-w-0 flex-1 truncate tabular-nums" data-testid="mobile-run-band-count">
