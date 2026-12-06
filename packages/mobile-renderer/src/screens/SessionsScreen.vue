@@ -15,7 +15,7 @@
 // 统一归 App 的 sheet-manager 单例编排）。
 import { computed, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MessageSquare, Plus, Search, SlidersHorizontal } from '@lucide/vue'
+import { Clock, FolderClosed, MessageSquare, Plus, Search, SlidersHorizontal, Activity } from '@lucide/vue'
 import { Button, EmptyState, Input } from '@taiji/ui'
 import type { MobileGroupingDeps, MobileSessionRowModel } from '../shell/sessions-runtime'
 import {
@@ -35,6 +35,7 @@ import {
   sessionStore,
 } from '../shell/app-runtime'
 import { hasRunningSubagents } from '../shell/subagent-records'
+import { groupedList, matchesQuery as matchQuery, useSessionGroupMode, type SessionGroupMode } from '../shell/grouping'
 import { navigateRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
 import { markSessionVisited } from '../shell/sessions-runtime'
@@ -71,14 +72,13 @@ const grouped = computed(() => groupSessions(sessionList.value, groupingDeps))
 // 模块级 ref（跨挂载存活；往返 chat → 列表不清空）
 const query = sessionsQuery
 
-function matchesQuery(model: MobileSessionRowModel): boolean {
-  const q = query.value.trim().toLowerCase()
-  if (q === '') return true
-  return model.summary.label.toLowerCase().includes(q)
-}
-
-const inProgressRows = computed(() => grouped.value.inProgress.filter(matchesQuery))
-const recentRows = computed(() => grouped.value.recent.filter(matchesQuery))
+/** 三模式聚合 + 三字段搜索（r2-s3 G1-G3）：过滤在聚合后组内应用，不跨组重排（spec §9.1.6） */
+const { mode: groupModeRef, setMode: setGroupMode } = useSessionGroupMode()
+const groups = computed(() => {
+  const all: MobileSessionRowModel[] = [...grouped.value.inProgress, ...grouped.value.recent]
+  const filtered = all.filter((m) => matchQuery(m, query.value, excerptOf(m)))
+  return groupedList(filtered, groupModeRef.value, groupingDeps)
+})
 
 /** 摘要行文本：已订阅 = 末条消息摘录；未订阅/dead = cwd 尾段（口径见 SessionRow 头注） */
 function excerptOf(model: MobileSessionRowModel): string {
@@ -196,16 +196,35 @@ function onClearSearch(): void {
         </Button>
         <h1 class="min-w-0 truncate text-base font-semibold text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
       </div>
-      <Button
-        variant="ghost"
-        size="icon-44"
-        data-testid="sessions-new-task"
-        :aria-label="t('mobile.sessionList.newTask')"
-        :title="t('mobile.sessionList.newTask')"
-        @click="emit('new-task')"
-      >
-        <Plus class="size-5" />
-      </Button>
+      <div class="flex items-center gap-1">
+        <!-- 分组三段切换（spec §9.1.2-3：新建左侧、尺寸略小、垂直居中；互斥 aria-pressed） -->
+        <div class="flex items-center rounded-md border border-neutral-line bg-surface" data-testid="sessions-group-switch" role="group">
+          <!-- taste:allow-native-button 分段控件（aria-pressed 互斥语义，@taiji/ui Button 无分段形态——DirSelectPopover 先例同通道） -->
+          <button
+            v-for="seg in ([['time', Clock], ['project', FolderClosed], ['status', Activity]] as const)"
+            :key="seg[0]"
+            type="button"
+            class="flex h-8 items-center gap-0.5 rounded-md px-1.5 text-xs transition-colors"
+            :class="groupModeRef === seg[0] ? 'bg-accent-soft text-accent' : 'text-neutral-mid hover:text-neutral-fg'"
+            :data-testid="`sessions-group-${seg[0]}`"
+            :aria-pressed="groupModeRef === seg[0]"
+            :aria-label="t(`mobile.sessions.groupMode_${seg[0]}`)"
+            @click="setGroupMode(seg[0] as SessionGroupMode)"
+          >
+            <component :is="seg[1]" class="size-3.5" />
+          </button>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-44"
+          data-testid="sessions-new-task"
+          :aria-label="t('mobile.sessionList.newTask')"
+          :title="t('mobile.sessionList.newTask')"
+          @click="emit('new-task')"
+        >
+          <Plus class="size-5" />
+        </Button>
+      </div>
     </div>
 
     <!-- 搜索框 -->
@@ -239,7 +258,7 @@ function onClearSearch(): void {
 
       <!-- 搜索无匹配：三要素空态 + 清空搜索行动 -->
       <EmptyState
-        v-else-if="inProgressRows.length === 0 && recentRows.length === 0"
+        v-else-if="groups.length === 0"
         :icon="Search"
         :title="t('mobile.sessions.searchEmptyTitle')"
         :description="t('mobile.sessions.searchEmptyDescription', { query })"
@@ -250,32 +269,19 @@ function onClearSearch(): void {
       </EmptyState>
 
       <template v-else>
-        <section v-if="inProgressRows.length > 0" data-testid="sessions-group-active" class="pb-2">
-          <h2 class="px-2 pb-1 text-xs font-medium text-neutral-mid">
-            {{ t('mobile.sessions.groupActive') }}
+        <!-- 三模式分组渲染（空组不渲染——groups 已滤空；组头超长省略 spec §9.1.4） -->
+        <section
+          v-for="g in groups"
+          :key="`${groupModeRef}-${g.key}`"
+          :data-testid="`sessions-group-${g.key}`"
+          class="pb-2"
+        >
+          <h2 class="truncate px-2 pb-1 text-xs font-medium text-neutral-mid">
+            {{ groupModeRef === 'project' ? `${g.key} · ${g.rows.length}` : t(`mobile.sessions.group_${groupModeRef}_${g.key}`, { count: g.rows.length }) }}
           </h2>
           <ul class="flex flex-col gap-1">
             <SessionRow
-              v-for="model in inProgressRows"
-              :key="model.summary.id"
-              :model="model"
-              :active="model.summary.id === activeId"
-              :excerpt="excerptOf(model)"
-              @open="onOpenSession"
-              @pointerdown="onRowPointerDown(model.summary, $event)"
-              @pointermove="onRowPointerMove"
-              @pointerup="onRowPointerEnd"
-              @pointercancel="onRowPointerEnd"
-            />
-          </ul>
-        </section>
-        <section v-if="recentRows.length > 0" data-testid="sessions-group-recent">
-          <h2 class="px-2 pb-1 text-xs font-medium text-neutral-mid">
-            {{ t('mobile.sessions.groupRecent') }}
-          </h2>
-          <ul class="flex flex-col gap-1">
-            <SessionRow
-              v-for="model in recentRows"
+              v-for="model in g.rows"
               :key="model.summary.id"
               :model="model"
               :active="model.summary.id === activeId"

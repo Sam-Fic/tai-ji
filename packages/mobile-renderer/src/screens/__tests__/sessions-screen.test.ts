@@ -142,23 +142,30 @@ describe('SessionsScreen（使用者视角 DOM 断言）', () => {
     expect(wrapper.find('[data-testid="sessions-screen"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-search"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-new-task"]').exists()).toBe(true)
-    // 双源分组：未订阅 active（fixture 无 chat 分区）→ 「进行中」组（验收条款 1 前半）
-    expect(wrapper.find('[data-testid="sessions-group-active"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="sessions-group-recent"]').exists()).toBe(true)
-    const activeGroup = wrapper.find('[data-testid="sessions-group-active"]')
-    expect(activeGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
-    expect(activeGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(false)
+    // 分组三段切换默认在场（r2-s3 G1；默认 time 模式）
+    expect(wrapper.find('[data-testid="sessions-group-switch"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sessions-group-time"]').attributes('aria-pressed')).toBe('true')
+    // 双源分组语义保持：未订阅 active 行与 done 行同落「today」组（time 模式日界桶），active 置顶
+    const todayGroup = wrapper.find('[data-testid="sessions-group-today"]')
+    expect(todayGroup.exists()).toBe(true)
+    expect(todayGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
+    expect(todayGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
     // 文字 pill「运行中」（spec §9.1.3：运行族文字 pill 编码，active 摘要态入运行族）
     expect(row(wrapper, 's-active').find('[data-testid="session-row-status"]').text()).toBe('运行中')
     wrapper.unmount()
   })
 
-  it('done/dead 行归「最近」组；dead 行状态词「已退出」（§6.19 dead 优先最近）', async () => {
+  it('status 模式切换：运行行归「运行中」组、dead 行归「已结束」组；dead 行无 pill（D7 边界）', async () => {
     const wrapper = await mountScreen()
-    const recentGroup = wrapper.find('[data-testid="sessions-group-recent"]')
-    expect(recentGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
-    expect(recentGroup.find('[data-testid="session-row-s-dead"]').exists()).toBe(true)
-    expect(recentGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="sessions-group-status"]').trigger('click')
+    const runningGroup = wrapper.find('[data-testid="sessions-group-running"]')
+    const settledGroup = wrapper.find('[data-testid="sessions-group-settled"]')
+    expect(runningGroup.exists()).toBe(true)
+    expect(settledGroup.exists()).toBe(true)
+    expect(runningGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
+    expect(settledGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
+    expect(settledGroup.find('[data-testid="session-row-s-dead"]').exists()).toBe(true)
+    expect(settledGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(false)
     // dead 行无 pill（spec §9.1.3：仅运行/待回答两类编码——dead 普通行，StatusDot 已删）
     expect(row(wrapper, 's-dead').find('[data-testid="session-row-status"]').exists()).toBe(false)
     wrapper.unmount()
