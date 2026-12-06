@@ -214,12 +214,16 @@ describe('回合计时与步数（§6.21 / 验收条款 3）', () => {
     const wrapper = await mountScreen()
 
     const timer = wrapper.get('[data-testid="chat-observed-timer"]')
-    expect(timer.text()).toBe(tOf('mobile.chat.observed', { duration: '00:00' }))
+    // 分段渲染（spec §9.3.2 三态）：生成中态 timer 段 = 「 · 已观察 MM:SS」（前缀独立 span）
+    expect(timer.text()).toBe(
+      `· ${tOf('mobile.chat.observed', { duration: '00:00' })}`,
+    )
+    expect(wrapper.get('[data-testid="chat-status-running"]').text()).toBe(tOf('mobile.chat.statusRunning'))
 
     vi.advanceTimersByTime(65_000)
     await nextTick()
     expect(wrapper.get('[data-testid="chat-observed-timer"]').text()).toBe(
-      tOf('mobile.chat.observed', { duration: '01:05' }),
+      `· ${tOf('mobile.chat.observed', { duration: '01:05' })}`,
     )
     wrapper.unmount()
   })

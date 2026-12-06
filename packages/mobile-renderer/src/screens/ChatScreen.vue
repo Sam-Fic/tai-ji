@@ -188,14 +188,16 @@ watch(shellRoute, (to, from) => {
       </Button>
       <div class="min-w-0 flex-1">
         <p class="truncate text-sm font-medium text-neutral-fg" data-testid="chat-title">{{ title }}</p>
-        <!-- 状态行（spec §9.3.2 三态：生成中/待回答/已停止）；计时仅生成中显示（已观察
-             措辞——显示的是本端观察时长非回合真实耗时），停止后冻结不续走 -->
+        <!-- 状态行（spec §9.3.2 三态：生成中/待回答/已停止）：运行中分段渲染（前缀 +
+             已观察 + 步数，段带 testid 供断言）；非运行态单文本（已停止冻结 /
+             待回答 / 空不渲染）。已观察措辞 = 本端观察时长非回合真实耗时 -->
         <p class="truncate text-xs text-neutral-mid" data-testid="chat-status-line">
           <template v-if="isActive && observedDuration">
-            <span data-testid="chat-observed-timer">{{ t('mobile.chat.observed', { duration: observedDuration }) }}</span>
+            <span data-testid="chat-status-running">{{ t('mobile.chat.statusRunning') }}</span>
+            <span data-testid="chat-observed-timer"> · {{ t('mobile.chat.observed', { duration: observedDuration }) }}</span>
             <span v-if="totalSteps > 0"> · <span data-testid="chat-step-count">{{ t('mobile.chat.stepsProgress', { completed: completedSteps, total: totalSteps }) }}</span></span>
           </template>
-          <template v-else-if="statusLine">{{ statusLine }}</template>
+          <template v-else>{{ statusLine }}</template>
         </p>
       </div>
       <!-- 模型 chip（§7.2 F9）：liveState 权威值 + 思考档短词；点击 → ModelSheet（回执写
