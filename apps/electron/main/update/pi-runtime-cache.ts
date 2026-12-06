@@ -239,8 +239,13 @@ export function resolvePiHostTarget(): { platform: PiPlatform; arch: PiArch } {
 
 export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<InstalledPi> {
   const { version, platform, arch, pkg, target } = resolvePiTarget(options)
+  // 解析后的 platform/arch 必须回填进下游 options：executableName 的缺省值是 darwin/arm64
+  //（历史缺省），宿主非 mac 时若不回填，installPiRuntime 会在 tarball 里找 bin/pi-darwin-*
+  // 而元数据已按宿主平台取包 → pi-package-binary-missing（linux/win 宿主首装链全断；
+  // 0.13.9 CI 探针实测暴露）。
+  const resolved = { ...options, platform, arch }
   if (hasInstalledPi(options.dataDir, version)) {
-    return { path: target, executable: join(target, executableName(options)), version, downloaded: false }
+    return { path: target, executable: join(target, executableName(resolved)), version, downloaded: false }
   }
   const order = options.order ?? await resolveRegistryOrder(platform, arch)
   const [source] = order
@@ -249,9 +254,9 @@ export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<Ins
   const fetchImpl = options.fetchImpl ?? fetch
   const metadata = await fetchPiRegistryMetadata(source, pkg, version, fetchImpl, proxyUrl, { ...REGISTRY_BASES, ...options.registryBases }[source])
   if (existsSync(target) && isPiCacheValid(target, metadata.integrity)) {
-    return { path: target, executable: join(target, executableName(options)), version, downloaded: false }
+    return { path: target, executable: join(target, executableName(resolved)), version, downloaded: false }
   }
-  return installPiRuntime({ options, version, target, metadata, fetchImpl, proxyUrl })
+  return installPiRuntime({ options: resolved, version, target, metadata, fetchImpl, proxyUrl })
 }
 
 /** 版本 / 平台 / 包名 / 缓存目标解析（含版本与 arch 值域 fail-fast）。 */
