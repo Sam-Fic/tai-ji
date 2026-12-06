@@ -2014,8 +2014,8 @@ fi
 #     registry schema / 探针存在性 / pi 三包 + runtime pin 四包版本门禁；
 #     无 git index 依赖，每次必跑）
 #   - pi-sync 派生锚点检查：node scripts/check-pi-sync.mjs（pi-evolution-consistency
-#     §3.2 D2：build.yml env / prepare 脚本默认值 / 快照 / extensions peerDeps /
-#     KNOWN_PI_API_TYPES / pi-tui / dev binary 8 项；与 G1 零重叠，按路径触发）
+#     §3.2 D2：build.yml env / prepare 脚本默认值 / shared PI_VERSION 常量（pi-distribution.ts）/
+#     快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 9 项；与 G1 零重叠，按路径触发）
 #   - G3 思考档位差分探针：node scripts/diff-probe-thinking.mjs（registry
 #     计算路径 vs pi-ai 同源函数逐模型比对）；staged 含四个触发文件之一时跑
 #   - G4 subagent 通道禁则：python3 .githooks/check_subagent_channels.py
@@ -2039,7 +2039,7 @@ fi
 
 # pi-sync 派生锚点检查（pi-evolution-consistency §3.2 D2，按路径触发——性能考虑，
 # 只在触碰派生锚点文件时全量跑：根 package.json / lockfile / build.yml / prepare 脚本 /
-# 快照 / gen 脚本 / shared constants / extensions 任一 package.json / 检查脚本自身）。
+# 快照 / gen 脚本 / shared constants / shared pi-distribution.ts / extensions 任一 package.json / 检查脚本自身）。
 # 触发范围在主 STAGED_FILES（ACMR）外并入 staged 删除列表（--diff-filter=D）：删除派生锚点
 # 必须触发检查——各 S 项对锚点文件不存在自带 fail 分支（S1/S2/S3/S6），漏触发 = 删除场景
 # 静默放行。主 STAGED_FILES 保持 ACMR 不放行 D：会把已删除的 .ts/package.json 路径喂给
@@ -2048,7 +2048,7 @@ fi
 STAGED_DELETED=$(git diff --cached --name-only --diff-filter=D)
 PI_SYNC_TRIGGER_FILES="${STAGED_FILES}
 ${STAGED_DELETED}"
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "(^|/)(package\.json|pnpm-lock\.yaml)$|^(\.github/workflows/build\.yml|scripts/prepare-pi-resources\.sh|scripts/check-pi-sync\.mjs|packages/runtime/src/generated/builtin-providers\.json|packages/runtime/scripts/gen-builtin-providers\.mjs|packages/shared/src/constants\.ts)$|^extensions/.*/package\.json$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "(^|/)(package\.json|pnpm-lock\.yaml)$|^(\.github/workflows/build\.yml|scripts/prepare-pi-resources\.sh|scripts/check-pi-sync\.mjs|packages/runtime/src/generated/builtin-providers\.json|packages/runtime/scripts/gen-builtin-providers\.mjs|packages/shared/src/constants\.ts|packages/shared/src/pi-distribution\.ts)$|^extensions/.*/package\.json$"; then
     echo -e "${BLUE}[INFO] pi 派生锚点文件有变更，运行 pi-sync 派生锚点检查...${NC}"
     if [ ! -f "scripts/check-pi-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-pi-sync.mjs（u2 交付物缺失）${NC}"

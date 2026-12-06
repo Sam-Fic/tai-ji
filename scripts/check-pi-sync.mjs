@@ -9,13 +9,15 @@
  *   pi-semantics.json），两脚本可独立运行、可同时全绿/全红。
  * - 本脚本管「构建期派生锚点的跟随」，基准只有两类（D1）：
  *   ① 声明基准 = 根 package.json 的 pi 包声明版本（devDependencies 优先，pnpm.overrides 兜底）
- *      → S1 build.yml PI_VERSION env / S2 prepare-pi-resources.sh 默认值 / S5 extensions pi 依赖
+ *      → S1 build.yml PI_VERSION env / S2 prepare-pi-resources.sh 默认值
+ *      / S9 shared PI_VERSION 常量 / S5 extensions pi 依赖
  *   ② 实装基准 = node_modules 实装版本（与声明的一致性由 check-pi-semantics 四包门禁先行锁定）
  *      → S3 快照 piAiVersion / S4 快照新鲜度 / S6 KNOWN_PI_API_TYPES / S7 pi-tui 实装
  *
- * 检查矩阵 8 项（§3.2）：
+ * 检查矩阵 9 项（§3.2，按执行顺序排列——编号是登记号不是顺序号）：
  *   S1 build.yml PI_VERSION env == 声明 pi-coding-agent                  [声明/fail]
  *   S2 prepare-pi-resources.sh PI_VERSION 默认值 == 同上                  [声明/fail]
+ *   S9 shared PI_VERSION 常量（pi-distribution.ts）== 同上                [声明/fail]
  *   S3 快照 piAiVersion == 实装 pi-ai                                     [实装/fail]
  *   S4 快照 providers/catalogGeneratedAt == 实装 pi-ai 内存重生成
  *      （import gen 脚本纯函数，零副作用不落盘；与 t10 测试构成 D3 明文的
@@ -44,6 +46,7 @@ const PREPARE_SH = join(ROOT, 'scripts', 'prepare-pi-resources.sh')
 const SNAPSHOT_JSON = join(ROOT, 'packages', 'runtime', 'src', 'generated', 'builtin-providers.json')
 const GEN_SCRIPT = join(ROOT, 'packages', 'runtime', 'scripts', 'gen-builtin-providers.mjs')
 const SHARED_CONSTANTS = join(ROOT, 'packages', 'shared', 'src', 'constants.ts')
+const SHARED_PI_DIST = join(ROOT, 'packages', 'shared', 'src', 'pi-distribution.ts')
 const ROOT_PKG = join(ROOT, 'package.json')
 const PI_SCOPE = '@earendil-works'
 const PI_CODING_AGENT = `${PI_SCOPE}/pi-coding-agent`
@@ -70,6 +73,14 @@ export function parseScriptDefault(text) {
   const matches = [...text.matchAll(/PI_VERSION="\$\{1:-([^}]+)\}"/g)]
   if (matches.length === 0) return { error: '未找到 PI_VERSION="${1:-...}" 默认值行' }
   if (matches.length > 1) return { error: `找到 ${matches.length} 处默认值赋值，无法确定权威值` }
+  return { version: matches[0][1] }
+}
+
+/** 提取 pi-distribution.ts 的 PI_VERSION 常量值（运行时向 registry 请求平台包的唯一锚点）。恰 1 处命中返回 {version}，否则 {error}。 */
+export function parseSharedPiVersion(text) {
+  const matches = [...text.matchAll(/^\s*export\s+const\s+PI_VERSION\s*=\s*['"]([^'"]+)['"]\s*$/gm)]
+  if (matches.length === 0) return { error: '未找到 export const PI_VERSION 声明（常量被改名/移除？）' }
+  if (matches.length > 1) return { error: `找到 ${matches.length} 处 PI_VERSION 常量声明，无法确定权威值` }
   return { version: matches[0][1] }
 }
 
@@ -153,6 +164,14 @@ function selfTest() {
   assert(
     parseScriptDefault('PI_VERSION="${1:-1.0.0}"\nPI_VERSION="${1:-2.0.0}"\n').error !== undefined,
     '脚本多处默认值赋值报 error（歧义态宁可误报）',
+  )
+  // parseSharedPiVersion
+  assert(parseSharedPiVersion("export const PI_VERSION = '1.8.0'\n").version === '1.8.0', 'shared 常量单引号命中')
+  assert(parseSharedPiVersion('export const PI_VERSION = "1.8.0"\n').version === '1.8.0', 'shared 常量双引号命中')
+  assert(parseSharedPiVersion('export const PI_PLATFORM_MATRIX = []\n').error !== undefined, 'shared 缺 PI_VERSION 声明报 error')
+  assert(
+    parseSharedPiVersion("export const PI_VERSION = '1.0.0'\nexport const PI_VERSION = '2.0.0'\n").error !== undefined,
+    'shared 多处 PI_VERSION 报 error（歧义态宁可误报）',
   )
   // extractSemver / cmpSemver
   assert(extractSemver('^0.84.4') === '0.84.4' && extractSemver('latest') === null, 'extractSemver 提取与拒绝')
@@ -285,6 +304,24 @@ console.log(`pi-sync 检查：声明基准 ${PI_CODING_AGENT}=${declaredAgent}�
       )
     } else {
       ok(`S2 prepare-pi-resources.sh 默认值 = ${r.version}`)
+    }
+  }
+}
+
+// ── S9 shared PI_VERSION 常量 == 声明（声明基准，fail 级——运行时装机唯一锚点）──
+{
+  if (!existsSync(SHARED_PI_DIST)) {
+    fail(`S9 pi-distribution.ts 不存在: ${SHARED_PI_DIST}——恢复动作：确认 packages/shared/src/pi-distribution.ts 未被移动/删除（运行时装机与引导判定只读其中的 PI_VERSION 常量），恢复后重跑 node scripts/check-pi-sync.mjs`)
+  } else {
+    const r = parseSharedPiVersion(readFileSync(SHARED_PI_DIST, 'utf-8'))
+    if (r.error) {
+      fail(`S9 shared PI_VERSION 常量无法解析: ${r.error}——恢复动作：核对 packages/shared/src/pi-distribution.ts 的 export const PI_VERSION = '<版本>' 声明（恰一处）后重跑`)
+    } else if (r.version !== declaredAgent) {
+      fail(
+        `S9 shared PI_VERSION 常量 = ${r.version}, 声明 = ${declaredAgent}——运行时按该常量向 registry 请求平台包，值错则所有平台首启 404（v0.13.9 实例）。恢复动作：同步 packages/shared/src/pi-distribution.ts 的 PI_VERSION 到根 package.json 的 ${PI_CODING_AGENT} 版本，重跑 node scripts/check-pi-sync.mjs`,
+      )
+    } else {
+      ok(`S9 shared PI_VERSION 常量 = ${r.version}`)
     }
   }
 }
@@ -488,6 +525,6 @@ let snapshot
 
 // ── 汇总 ────────────────────────────────────────────────────────────
 guardExit(
-  '✓ pi-sync 检查通过（构建期派生锚点 8 项：声明基准 3 + 实装基准 4 + dev binary 1）',
+  '✓ pi-sync 检查通过（构建期派生锚点 9 项：声明基准 4 + 实装基准 4 + dev binary 1）',
   'pi-sync 检查未通过，按上方 ✗ 明细修复后重跑（每条报错自带恢复动作）',
 )
