@@ -158,14 +158,13 @@ afterEach(() => {
 })
 
 describe('首屏冒烟（观察者面）', () => {
-  it('页头五件 + 消息流 + Composer 关键交互元素在场', async () => {
+  it('页头四件 + 消息流 + Composer 关键交互元素在场（r2-s2 G3：模型 chip 移 meta 行）', async () => {
     const wrapper = await mountScreen()
     for (const testid of [
       'chat-header',
       'chat-back',
       'chat-title',
-      'chat-model-chip',
-      'chat-more',
+      'mobile-composer-model-chip',
       'mobile-message-stream',
       'mobile-composer',
     ]) {
@@ -174,28 +173,25 @@ describe('首屏冒烟（观察者面）', () => {
     wrapper.unmount()
   })
 
-  it('标题 = 会话 label；模型 chip = liveState 权威值 + 思考档短词', async () => {
+  it('标题 = 会话 label；meta 行模型 chip = liveState 权威值短名（r2-s2 G3：chip 移 meta 行，仅短名）', async () => {
     chatStore.disposeSession(SID)
     const wrapper = await mountScreen()
     // 无 summary（sessionList 无该会话）→ 标题兜底「未命名会话」；liveState 缺失 → chip 显式未知占位
     expect(wrapper.get('[data-testid="chat-title"]').text()).toBe(tOf('mobile.chat.untitled'))
-    expect(wrapper.get('[data-testid="chat-model-chip"]').text()).toBe(tOf('mobile.model.unknown'))
+    expect(wrapper.get('[data-testid="mobile-composer-model-chip"]').text()).toBe('—')
     wrapper.unmount()
   })
 
-  it('模型 chip 思考档 = 短词（mobile.model.level 全路径 i18n，非原始档位值）——七值抽验段值 high 与段外值 xhigh', async () => {
+  it('meta 行模型 chip 短名 = 复合串尾段（spec §9.2.5「仅模型短名；完整名与思考档进模型菜单」）', async () => {
     // liveState 权威值播种（真实 store 写入口；modelId 为 core 契约复合串形态）
     liveStateStore.applyLiveState(SID, { modelId: 'prov-mock/mock-x', thinkingLevel: 'high' })
     const wrapper = await mountScreen()
-    const chip = wrapper.get('[data-testid="chat-model-chip"]')
-    expect(chip.text()).toBe(`prov-mock/mock-x · ${tOf('mobile.model.level.high')}`)
+    expect(wrapper.get('[data-testid="mobile-composer-model-chip"]').text()).toBe('mock-x')
 
-    // 段外值（xhigh → 超高）：短词表覆盖七值，非段值同样显短词不显原始值
-    liveStateStore.applyLiveState(SID, { modelId: 'prov-mock/mock-x', thinkingLevel: 'xhigh' })
+    // 段外值与切换跟随（切会话重置语义不受本断言影响——短名派生纯读）
+    liveStateStore.applyLiveState(SID, { modelId: 'other-prov/deepseek-v4-pro', thinkingLevel: 'xhigh' })
     await nextTick()
-    expect(wrapper.get('[data-testid="chat-model-chip"]').text()).toBe(
-      `prov-mock/mock-x · ${tOf('mobile.model.level.xhigh')}`,
-    )
+    expect(wrapper.get('[data-testid="mobile-composer-model-chip"]').text()).toBe('deepseek-v4-pro')
     wrapper.unmount()
   })
 })
