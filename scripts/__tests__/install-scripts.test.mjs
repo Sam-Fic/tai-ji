@@ -191,12 +191,30 @@ describe('install.sh --plan（安装流程的镜像选择，离线）', () => {
   it('auto：两个镜像都可用 → 选 gitcode，资产字段与 --resolve 一致', () => {
     const r = runSh('--plan', FIXTURE, FIXTURE)
     expect(r.status).toBe(0)
+    // --plan 不收平台实参，资产按脚本内 uname 解析宿主；期望值随运行宿主取夹具对应行
+    // （本机 darwin/arm64、Linux CI linux/x64），三个平台的解析输出已由 --resolve 段逐一固定。
+    const hostAsset = {
+      'darwin-arm64': {
+        asset: 'TaiJi-0.13.10-mac-arm64.dmg',
+        sha256: 'e76c3778171b833145bf9d8c5f0ffd4b233d3fe35d0faecdb458f86bd493692a',
+        size: '118923955',
+      },
+      'darwin-x64': {
+        asset: 'TaiJi-0.13.10-mac-x64.dmg',
+        sha256: 'f785c39c73f65b7c4a81f1cc6c5a32763ccd209a9cf17492328e7aeebb719fed',
+        size: '120834770',
+      },
+      'linux-x64': {
+        asset: 'TaiJi-0.13.10-x86_64.AppImage',
+        sha256: '6c121b16867fe3d8bd0144fe9f159df315e2d8d728f73d2be584389cccd568c1',
+        size: '101859983',
+      },
+    }[`${process.platform}-${process.arch}`]
+    expect(hostAsset).toBeDefined()
     expect(parseKv(r.stdout)).toEqual({
       base: GC_BASE,
       version: '0.13.10',
-      asset: 'TaiJi-0.13.10-mac-arm64.dmg',
-      sha256: 'e76c3778171b833145bf9d8c5f0ffd4b233d3fe35d0faecdb458f86bd493692a',
-      size: '118923955',
+      ...hostAsset,
     })
   })
 
