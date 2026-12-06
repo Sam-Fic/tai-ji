@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** 查询六平台 registry 元数据，产出 manifest 的 piVersion/piAssets 锚。 */
-import { writeFileSync } from 'node:fs'
-import { realpathSync } from 'node:fs'
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PI_VERSION, PI_PLATFORM_MATRIX, piPackageName } from '../../packages/shared/src/pi-distribution.ts'
 
@@ -107,7 +107,9 @@ async function main() {
     const key = `${platform}-${arch}`
     piAssets[key] = await resolvePiAsset(key, piPackageName(platform, arch), version, registry)
   }
-  writeFileSync(process.argv[4] ?? '.run/pi-dist/pi-assets.json', JSON.stringify({ piVersion: version, piAssets }, null, 2) + '\n')
+  const outPath = process.argv[4] ?? '.run/pi-dist/pi-assets.json'
+  mkdirSync(dirname(outPath), { recursive: true })
+  writeFileSync(outPath, JSON.stringify({ piVersion: version, piAssets }, null, 2) + '\n')
   console.log(`pi-anchor:${version}:${Object.keys(piAssets).length}`)
 }
 
