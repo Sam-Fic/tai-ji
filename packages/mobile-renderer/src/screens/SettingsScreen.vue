@@ -11,7 +11,8 @@
 // tokenCreatedAt 无 runtime 下发信号——不显示（没有事实源的字段显示即造假，§6.11 裁决）。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SegmentedControl, type SegmentedOption } from '@taiji/ui'
+import { X } from '@lucide/vue'
+import { Button, SegmentedControl, type SegmentedOption } from '@taiji/ui'
 import {
   applyMobilePrefs,
   connectedSince,
@@ -20,6 +21,7 @@ import {
   saveMobilePrefs,
   type MobilePrefs,
 } from '../shell/app-runtime'
+import { goBackFromDetail } from '../shell/route'
 
 const { t } = useI18n()
 
@@ -96,6 +98,19 @@ const connectedText = computed(() =>
     class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-[var(--m-gutter)] pt-[calc(var(--safe-area-top)+var(--m-gutter))]"
     data-testid="settings-screen"
   >
+    <!-- 页头右上关闭出口（spec §10.2：退出设置回会话列表，popstate 单点——系统返回/侧滑同语义） -->
+    <div class="flex shrink-0 items-center justify-end">
+      <Button
+        variant="ghost"
+        size="icon-44"
+        data-testid="settings-close"
+        :aria-label="t('mobile.settings.close')"
+        :title="t('mobile.settings.close')"
+        @click="goBackFromDetail()"
+      >
+        <X class="size-5" />
+      </Button>
+    </div>
     <!-- 外观段 -->
     <section class="flex flex-col gap-3" data-testid="settings-appearance">
       <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">

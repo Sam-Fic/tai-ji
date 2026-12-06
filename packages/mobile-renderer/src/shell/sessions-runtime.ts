@@ -54,7 +54,7 @@ export function markSessionVisited(sid: string): void {
     })
 }
 
-/** 未读读口（SessionsScreen/ActivityScreen 行渲染消费） */
+/** 未读读口（SessionsScreen 行渲染消费） */
 export function isSessionUnread(sid: string): boolean {
   return unreadSessionIds.value.has(sid)
 }

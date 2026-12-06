@@ -230,10 +230,11 @@ describe('A16: safe-area 布局类挂载（DOM 断言，TC-1 形态）', () => {
     expect(shell.classes()).toContain('pl-[var(--safe-area-left)]')
   })
 
-  it('壳根不挂底部 safe-area 类（底部 inset 分治给贴底 chrome，防双倍扣除）', () => {
+  it('壳根挂全向 safe-area 类（底部导航删除后底部 inset 由壳根统一避让）', () => {
     wrapper = mountApp()
     const shell = wrapper.get('[data-testid="mobile-shell"]')
-    expect(shell.classes()).not.toContain('pb-[var(--safe-area-bottom)]')
+    expect(shell.classes()).toContain('pt-[var(--safe-area-top)]')
+    expect(shell.classes()).toContain('pb-[var(--safe-area-bottom)]')
   })
 
 

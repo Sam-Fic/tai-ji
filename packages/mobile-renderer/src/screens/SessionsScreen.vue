@@ -15,7 +15,7 @@
 // 统一归 App 的 sheet-manager 单例编排）。
 import { computed, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MessageSquare, Plus, Search } from '@lucide/vue'
+import { MessageSquare, Plus, Search, SlidersHorizontal } from '@lucide/vue'
 import { Button, EmptyState, Input } from '@taiji/ui'
 import type { MobileGroupingDeps, MobileSessionRowModel } from '../shell/sessions-runtime'
 import {
@@ -180,9 +180,22 @@ function onClearSearch(): void {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-testid="sessions-screen">
-    <!-- 屏头：标题 + 新建入口（44px 触控档） -->
+    <!-- 屏头：设置入口（36px 低强调圆钮，spec §10.2）+ 标题 + 新建入口（44px 触控档）；
+         页头不显示版本号（版本信息只放设置页「关于」——阶段 3 分组交付） -->
     <div class="flex shrink-0 items-center justify-between px-3 pt-1 pb-1">
-      <h1 class="text-base font-semibold text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
+      <div class="flex min-w-0 items-center gap-2">
+        <Button
+          variant="ghost"
+          size="icon-36"
+          data-testid="sessions-settings"
+          :aria-label="t('mobile.settings.title')"
+          :title="t('mobile.settings.title')"
+          @click="navigateRoute('settings')"
+        >
+          <SlidersHorizontal class="size-4" />
+        </Button>
+        <h1 class="min-w-0 truncate text-base font-semibold text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
+      </div>
       <Button
         variant="ghost"
         size="icon-44"

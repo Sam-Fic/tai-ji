@@ -2,7 +2,7 @@
 //
 // 聚合范围裁决（§6.18 收窄口径）：「需要你处理」区与底部导航计数 = 全部会话的可归属待办
 // + 全局（无归属）待办；进行中页的回合面板/子代理/队列只看 activeSession（订阅数据只对
-// 活跃会话完备）。BottomNav 计数角标与本聚合消费同一快照（单数据源），「导航计数与聚合区
+// 活跃会话完备）。会话行 pill 与本聚合消费同一快照（单数据源），「行状态与聚合区
 // 计数一致」由构造性保证，不留第二套计数逻辑。
 //
 // 数据源分界（快照注入形态，纯函数零壳层依赖）：
@@ -18,7 +18,7 @@
 // 通道放开（如 §6.18 降级回退）时零改动。
 
 /** 会话归属待办组（会话区一行 = 一个有挂起待办的会话） */
-export interface SessionPendingGroup {  // oe-exempt:20261026:framework:待办聚合视图模型契约（ActivityScreen 消费边界）
+export interface SessionPendingGroup {  // oe-exempt:20261026:framework:待办聚合视图模型契约（行 pill 消费边界）
   sessionId: string
   /** ask-user 富交互表单挂起数 */
   formCount: number
@@ -43,7 +43,7 @@ export interface PendingTodoSummary {  // oe-exempt:20261026:framework:待办聚
   /** 可归属组（按 sessionOrder 排序，未知 sid 殿后——客户端不重排原则） */
   sessionGroups: SessionPendingGroup[]
   global: GlobalPendingSummary
-  /** 全部待办条目合计（BottomNav 计数角标的唯一来源） */
+  /** 全部待办条目合计（行状态 pill 派生的待办分量来源） */
   total: number
 }
 

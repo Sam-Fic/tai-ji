@@ -1,22 +1,23 @@
 <script setup lang="ts">
-// App.vue —— mobile 壳 v2 布局（remote-use-mobile-v2 §7.1 组件树：三目的域 + 聊天详情页 +
-// 验身页，五态路由消费；§6.6 bootstrap 先挂载后连接的壳侧承接）。
+// App.vue —— mobile 壳 v3 布局（taiji mobile v3 spec §7.1 组件树：唯一目的域 sessions +
+// 设置偏好页 + 聊天详情页 + 验身页，四态路由消费；r2-s1 IA 骨架重构：底部导航与独立任务页已物理删除——
+// 无底部导航，页面切换靠页头按钮与返回路径）。
 //
-// 视图分支由路由状态机（shell/route.ts 五态）驱动，连接态（connection-view 四态）经本组件
+// 视图分支由路由状态机（shell/route.ts 四态）驱动，连接态（connection-view 四态）经本组件
 // watch 段驱动路由转移（connect 域与连接装配域的正交边界在此收口）：
 // - token-input / failed → navigateRoute('connect')（验身页：ConnectScreen 三态分流呈现）
 // - connected 且当前在 connect → navigateRoute('sessions')（首连进初始目的域）
-// 瞬时断连（connected → connecting）不换视图：路由保持挂载，仅顶部插轻量断线条（BM5 语义
-// 保留——composer 卸载会丢输入草稿；草稿/视图保持语义已由 ChatScreen 落位：草稿分区在
+// 瞬时断连（connected → connecting）不换视图：路由保持挂载，仅顶部插轻量断线条（断连条
+// 语义保留——composer 卸载会丢输入草稿；草稿/视图保持语义已由 ChatScreen 落位：草稿分区在
 // sessions-runtime（draftOf/setDraft，跨挂载存活），返回列表即丢弃 §7.1）。
 //
-// chat 态 BottomNav 整体隐藏（聊天是详情页不占目的域，§7.1；返回经 popstate 回 chatFrom）。
-// 路由内容区分段：
-// - sessions → SessionsScreen（搜索/分组/未读/长按动作 Sheet；会话行切入导航内聚屏内，
+// 路由内容区分段（spec §7.2 页面层级图）：
+// - sessions → SessionsScreen（搜索/未读/长按动作 Sheet；页头设置入口进 settings，
 //   新建入口上抛 new-task 走 openSheet('newTask') 通道）
-// - activity → ActivityScreen（回合面板 + 「需要你处理」聚合 + 子代理行直落 SubagentSheet）
-// - chat     → ChatScreen（页头/计时/模型 chip/更多 + 消息流 density=mobile +
-//   输入区固定顺序；待回答/待授权状态经 props 传入，App 单点订阅 companion-bridge hooks）
+// - settings → SettingsScreen（sessions 偏好子页，关闭经 popstate 回 sessions）
+// - chat     → ChatScreen（页头状态行/返回/模型 chip/更多 + 运行带 + 消息流 density=mobile +
+//   输入区固定顺序；运行现场并入聊天，spec §9.3；待回答/待授权状态经 props 传入，
+//   App 单点订阅 companion-bridge hooks）
 //
 // companion 区（§6.5 三通道 Sheet 化，本单元呈现出口改造落位）：v1 呈现三件
 // （CompanionBand 顶部条 / PermissionRequestDialog / MobileFormCard 聊天内卡片）挂载摘除，
@@ -25,7 +26,7 @@
 // 模块级，无需 provide 注入键）。请求到达自动开 Sheet = 与 u-chat 待回答条并存的常驻
 // 呈现出口（ChatScreen 已交付待回答条 :ask-pending，条点击 openSheet 幂等，单槽覆盖
 // 语义天然互斥）；条↔Sheet 联动断言归 D3 验收（A6）。
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
 import {
@@ -43,7 +44,7 @@ import {
   refreshHistory,
 } from './shell/app-runtime'
 import { connectionBannerI18nKey, hasConnectedOnce, shellConnectionState } from './shell/connection-view'
-import { navigateRoute, shellRoute, type ChatSourceDomain } from './shell/route'
+import { navigateRoute, shellRoute } from './shell/route'
 import {
   activeSheet,
   closeSheet,
@@ -53,8 +54,6 @@ import {
   sheetState,
 } from './shell/sheet-manager'
 import { useVisualViewport } from './shell/use-visual-viewport'
-import BottomNav from './components/BottomNav.vue'
-import ActivityScreen from './screens/ActivityScreen.vue'
 import ChatScreen from './screens/ChatScreen.vue'
 import CommandSheet from './features/CommandSheet.vue'
 import ConnectScreen from './screens/ConnectScreen.vue'
@@ -208,11 +207,6 @@ watch(activeSheet, (slot) => {
   }
 })
 
-function onOpenSubagentDetail(subagentId: string): void {
-  subagentDetailTarget.value = subagentId
-  openSheet('subagentList')
-}
-
 // ── 连接态 → 路由转移（connect 域与连接装配域的正交收口，见文件头）────────────
 // immediate：挂载时同步路由与连接态（bootstrap 重排后挂载先于连接编排，正常时序挂载点
 // 恒 connecting——immediate 分支防挂载时已是终态的重装配形态，对齐 v1 isConnected watch
@@ -226,13 +220,6 @@ watch(shellConnectionState, (s) => {
     navigateRoute('sessions')
   }
 }, { immediate: true })
-
-// ── 路由消费桥接 ────────────────────────────────────────────────────────
-// chat 态 BottomNav 不挂载（get 的兜底分支仅为类型闭合，不渲染）
-const navRoute = computed<ChatSourceDomain>({
-  get: () => (shellRoute.value === 'chat' || shellRoute.value === 'connect' ? 'sessions' : shellRoute.value),
-  set: (to) => navigateRoute(to),
-})
 
 // 壳级键盘处理（§6.16）：visualViewport 高度 → --shell-viewport-h，输入条贴可视区下沿
 useVisualViewport()
@@ -251,11 +238,11 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
 </script>
 
 <template>
-  <!-- 壳根吃顶部 + 横向 safe-area（remote-use A16 顶栏/横向职责）；高度走 --shell-viewport-h
-       （visualViewport 接管，§6.16——静态满屏高在 iOS 不可靠，audit P2 修复）；
-       底部 inset 分治给贴底 chrome BottomNav（此处不挂 pb，防双倍扣除） -->
+  <!-- 壳根吃顶部 + 横向 + 底部 safe-area（r2-s1 IA 骨架：底部导航删除后无贴底 chrome，
+       底部 inset 由壳根统一避让——各屏内容自然让开 Home indicator，无双倍扣除）；
+       高度走 --shell-viewport-h（visualViewport 接管，§6.16——静态满屏高在 iOS 不可靠） -->
   <div
-    class="mobile-shell flex flex-col bg-bg pt-[var(--safe-area-top)] pr-[var(--safe-area-right)] pl-[var(--safe-area-left)]"
+    class="mobile-shell flex flex-col bg-bg pt-[var(--safe-area-top)] pr-[var(--safe-area-right)] pb-[var(--safe-area-bottom)] pl-[var(--safe-area-left)]"
     data-testid="mobile-shell"
     :style="{ height: 'var(--shell-viewport-h, 100dvh)' }"
   >
@@ -288,14 +275,6 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
         <SessionsScreen @new-task="openSheet('newTask')" />
       </section>
 
-      <!-- activity：u-activity ActivityScreen（W4）：回合面板（activeSession 计时/步数/子代理数）
-           + 「需要你处理」（全表可归属待办 + 无归属全局区，§6.18 聚合半）+ 子代理行直落
-           （open-subagent-detail 上抛 → SubagentSheet initialSubagentId）+ 排队消息 + 四空态 -->
-      <ActivityScreen
-        v-else-if="shellRoute === 'activity'"
-        @open-subagent-detail="onOpenSubagentDetail"
-      />
-
       <!-- settings：本单元交付 -->
       <SettingsScreen v-else-if="shellRoute === 'settings'" />
 
@@ -323,8 +302,6 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
         </Button>
       </div>
 
-      <!-- 底部导航（壳 chrome；chat 态隐藏——详情页全屏） -->
-      <BottomNav v-if="shellRoute !== 'chat'" v-model="navRoute" />
     </template>
 
     <!-- ── Sheet 族挂载段（§6.5/§6.13：activeSheet 单槽驱动，路由态无关常驻根级）────── -->
@@ -370,7 +347,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @close="closeSheet()"
       @close-auto-focus="handleSheetCloseAutoFocus"
     />
-    <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 ActivityScreen 上抛） -->
+    <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 subagentDetailTarget 注入） -->
     <SubagentSheet
       v-if="activeSessionId"
       :open="activeSheet === 'subagentList'"

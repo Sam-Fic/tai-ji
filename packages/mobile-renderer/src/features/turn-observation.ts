@@ -1,7 +1,7 @@
 // turn-observation —— 回合计时/步数的观察 composable（remote-use-mobile-v2 §6.21 客户端
 // 派生的组件侧承接；派生算子本体在 ./turn-timer 纯函数）。
 //
-// 消费方：ChatScreen（页头状态行，固定会话）与 ActivityScreen（回合面板，跟随
+// 消费方：ChatScreen（页头状态行，固定会话；回合面板数据面迁移待后续枝）——原进行中屏
 // activeSessionId）——两处同一观察形态（isGenerating 上升沿记起点 + 分区尾部锚点 + 秒级
 // tick），单实现防第二套计时逻辑（u-chat 内联形态的抽取，行为契约以 chat-screen 测试组
 // 为回归基线）。

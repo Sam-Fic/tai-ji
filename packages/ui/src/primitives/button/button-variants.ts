@@ -42,6 +42,8 @@ export const buttonVariants = cva(
         icon: 'h-10 w-10',
         // 移动触控档（spec §6.1「icon 44×44」）：--m-tap 热区，桌面存量尺寸档零变化
         'icon-44': 'h-[var(--m-tap)] w-[var(--m-tap)]',
+        // 低强调小档（mobile v3 spec §10.2 设置入口 36px）：非主触控目标（页头低频入口）
+        'icon-36': 'size-9',
       },
     },
     defaultVariants: {
