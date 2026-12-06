@@ -39,6 +39,13 @@
           "extensions/universal/subagent-workflow",
           "packages/renderer"
         ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "dev-0.13.9 首次 CI 暴露的 stale-baseline 类上调：provider-live-sync 默认档测试文件 2→3（instances-bridge.test.ts / instances-bridge-pi-runtime.test.ts 由 3a28c074f 带入 main，晚于基线（v2 2026-12-04 校准）落库；本线 v3 重校准如实计数），files 红线 +1 内、CPU 无显著变化",
+        "keys": [
+          "extensions/universal/provider-live-sync"
+        ]
       }
     ]
   },
@@ -207,9 +214,9 @@
       "files": 3,
       "cpuSeconds": {
         "median": 2.05,
-        "range": 0.08
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:43:24.934Z"
+      "measuredAt": "2026-12-06T02:22:07.847Z"
     },
     "extensions/universal/rename-session": {
       "files": 4,
