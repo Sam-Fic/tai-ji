@@ -6,8 +6,9 @@ import { createRequire } from 'node:module'
 import { parse } from 'yaml'
 import { serve, makeTarball, integrity, temp } from './pi-dist-lib.mjs'
 import { preparePiInstaller } from '../../pi-dist/electron-before-pack.mjs'
-import { ensurePiRuntime } from '../../../apps/electron/main/update/pi-runtime-cache.ts'
+import { ensurePiRuntime, resolvePiHostTarget } from '../../../apps/electron/main/update/pi-runtime-cache.ts'
 import { hydratePiFromInstaller, onPiGuidance, readPiGuidance } from '../../../apps/electron/main/update/pi-guidance.ts'
+import { piBinaryName } from '../../../packages/shared/src/pi-distribution.ts'
 
 const root = resolve(process.cwd())
 const fixture = temp()
@@ -16,11 +17,16 @@ const projectDir = join(fixture, 'apps', 'electron')
 const output = join(projectDir, 'resources', 'pi-installer')
 const dataDir = join(fixture, 'data')
 const resourcesPath = join(projectDir, 'resources')
-// 形态对齐 electron-builder 真实 PackContext：projectDir 经 packager 携带，arch 是 Arch 数字枚举（arm64=3）。
-const context = { packager: { projectDir }, electronPlatformName: 'darwin', arch: 3 }
+// 形态对齐 electron-builder 真实 PackContext：projectDir 经 packager 携带，arch 是 Arch
+// 数字枚举（builder-util/out/arch.js 26.x：x64=1 arm64=3，同 electron-before-pack 的
+// ARCH_NAME_BY_ID）。平台取 resolvePiHostTarget 单源（与 validateExecutable 的水合槽位
+// 校验同源）：硬编码 darwin 槽位会在 linux runner 上 prepare 装 darwin、水合找 linux
+// 而 ENOENT（0.13.9 CI 实测），fixture 二进制名必须同源派生。
+const { platform: hostPlatform, arch: hostArch } = resolvePiHostTarget()
+const context = { packager: { projectDir }, electronPlatformName: hostPlatform, arch: { arm64: 3, x64: 1 }[hostArch] }
 const version = '1.0.0'
-const binary = `pi-${version}/pi-darwin-arm64`
-const fixtureTar = makeTarball(fixture, version)
+const binary = `pi-${version}/${piBinaryName(hostPlatform, hostArch)}`
+const fixtureTar = makeTarball(fixture, version, piBinaryName(hostPlatform, hostArch))
 const originalFetch = globalThis.fetch
 let networkRequests = 0
 
