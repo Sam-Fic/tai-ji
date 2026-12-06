@@ -68,3 +68,17 @@ export function check() {
 
   return { ok: problems.length === 0, problems, summary: problems.length === 0 ? '恒等写零命中 + command 删除面全净' : `${problems.length} 条残留` }
 }
+
+
+// CLI 入口（与 mobile-r2-s1-static 同输出契约：命中 `[PASS] <id>` exit 0；失败 `[FAIL] <id> <原因>` exit 1）
+const invoked = process.argv[1] && process.argv[1].endsWith('mobile-r2-s2-static.mjs')
+if (invoked) {
+  const result = check()
+  if (result.ok) {
+    console.log(`[PASS] ${meta.id} — ${result.summary}`)
+  } else {
+    for (const pr of result.problems) console.error(`[FAIL] ${meta.id} ${pr}`)
+    console.error(`[FAIL] ${meta.id} — ${result.summary}`)
+    process.exit(1)
+  }
+}
