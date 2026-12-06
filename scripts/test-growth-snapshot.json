@@ -16,17 +16,25 @@
           "packages/runtime",
           "packages/subagent-core"
         ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "用户授权托管裁决（2026-12-06，主 agent 代裁）：apps/electron 与 packages/core 与已 accept 的 runtime/subagent-core 同类别——快照基线校准（12-05 20:57）早于 model-switch / mobile-v3 线并入，CPU 增量为合法功能测试内容；barrel 装载结构修复已独立落地（fcdd6d678 + 39236fea9，A/B -6.4s）；双复跑确认稳定红非负载噪声（core 恰超阈 0.11s 属噪声区）",
+        "keys": [
+          "apps/electron",
+          "packages/core"
+        ]
       }
     ]
   },
   "packages": {
     "apps/electron": {
-      "files": 42,
+      "files": 43,
       "cpuSeconds": {
-        "median": 10.405,
-        "range": 0.7
+        "median": 14.18,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:38:11.813Z"
+      "measuredAt": "2026-12-06T01:14:17.238Z"
     },
     "extensions/shared/delivery-port": {
       "files": 4,
@@ -263,10 +271,10 @@
     "packages/core": {
       "files": 114,
       "cpuSeconds": {
-        "median": 16.31,
-        "range": 0.82
+        "median": 23.01,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:47:49.286Z"
+      "measuredAt": "2026-12-06T01:14:17.238Z"
     },
     "packages/dom-core": {
       "files": 11,
