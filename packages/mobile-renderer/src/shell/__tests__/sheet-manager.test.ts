@@ -78,12 +78,11 @@ describe('Sheet 单例互斥（§6.13）', () => {
       'form',
       'permission',
       'model',
-      'command',
       'subagentList',
       'toolDetail',
       'diffReview',
     ]
-    expect(all).toHaveLength(9)
+    expect(all).toHaveLength(8)
   })
 })
 

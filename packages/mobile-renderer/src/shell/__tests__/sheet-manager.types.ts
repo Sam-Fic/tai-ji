@@ -82,7 +82,7 @@ export const plainSlotPayloadUndefined: boolean = (() => { // oe-exempt:20261205
   return p === undefined
 })()
 
-// ── 正向：词表九员 + 判别收窄 ────────────────────────────────────────────────
+// ── 正向：词表八员 + 判别收窄 ────────────────────────────────────────────────
 
 export const allNames: SheetName[] = [ // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
   'newTask',
@@ -90,7 +90,6 @@ export const allNames: SheetName[] = [ // oe-exempt:20261205:test:类型断言�
   'form',
   'permission',
   'model',
-  'command',
   'subagentList',
   'toolDetail',
   'diffReview',

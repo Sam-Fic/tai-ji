@@ -65,7 +65,6 @@ export type SheetName =
   | 'form'
   | 'permission'
   | 'model'
-  | 'command'
   | 'subagentList'
   | 'toolDetail'
   | 'diffReview'

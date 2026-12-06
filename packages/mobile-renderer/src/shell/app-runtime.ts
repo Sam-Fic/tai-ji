@@ -745,7 +745,7 @@ export function setSessionThinkingLevel(
   return sessionApi.setThinkingLevel(sessionId, level)
 }
 
-/** 扩展命令清单拉取（§6.13 CommandSheet：切会话后主动拉，broadcast 时序竞争规则的主动拉取模式） */
+/** 扩展命令清单拉取（`/` 候选数据源：切会话后主动拉，broadcast 时序竞争规则的主动拉取模式） */
 export function fetchSessionCommands(sessionId: string): Promise<Array<{ name: string; description?: string; source: string }>> {
   return sessionApi.getCommands(sessionId).then((r) => r.commands)
 }

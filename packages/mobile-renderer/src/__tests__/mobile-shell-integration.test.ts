@@ -273,9 +273,9 @@ describe('Sheet closeAutoFocus 接线（六既有 Sheet 同绑 + 活跃会话切
     resetSheetManagerForTesting()
   })
 
-  it('六既有特性 Sheet 逐节点各带 @close-auto-focus（card-07-2：逐 Sheet 名判别，任一缺失即红）', () => {
+  it('五既有特性 Sheet 逐节点各带 @close-auto-focus（card-07-2：逐 Sheet 名判别，任一缺失即红）', () => {
     const src = readFileSync(resolve(__dirname, '../App.vue'), 'utf8')
-    for (const name of ['FormSheet', 'PermissionSheet', 'NewTaskSheet', 'ModelSheet', 'CommandSheet', 'SubagentSheet']) {
+    for (const name of ['FormSheet', 'PermissionSheet', 'NewTaskSheet', 'ModelSheet', 'SubagentSheet']) {
       const i = src.indexOf(`<${name}`)
       expect(i, `${name} 挂载点在场`).toBeGreaterThanOrEqual(0)
       const j = src.indexOf('/>', i)

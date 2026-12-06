@@ -220,7 +220,6 @@ watch(shellRoute, (to, from) => {
         class="size-11 shrink-0"
         data-testid="chat-more"
         :aria-label="t('mobile.chat.more')"
-        @click="openSheet('command')"
       >
         <MoreHorizontal class="size-5" />
       </Button>

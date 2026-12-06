@@ -55,7 +55,6 @@ import {
 } from './shell/sheet-manager'
 import { useVisualViewport } from './shell/use-visual-viewport'
 import ChatScreen from './screens/ChatScreen.vue'
-import CommandSheet from './features/CommandSheet.vue'
 import ConnectScreen from './screens/ConnectScreen.vue'
 import FormSheet from './features/FormSheet.vue'
 import ModelSheet from './features/ModelSheet.vue'
@@ -336,13 +335,6 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     <ModelSheet
       v-if="activeSessionId"
       :open="activeSheet === 'model'"
-      :session-id="activeSessionId"
-      @close="closeSheet()"
-      @close-auto-focus="handleSheetCloseAutoFocus"
-    />
-    <!-- 命令面板（§6.13 插入输入框语义，不直接执行） -->
-    <CommandSheet
-      :open="activeSheet === 'command'"
       :session-id="activeSessionId"
       @close="closeSheet()"
       @close-auto-focus="handleSheetCloseAutoFocus"
