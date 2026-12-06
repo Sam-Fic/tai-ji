@@ -56,7 +56,7 @@ import {
   releaseChangesPi,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
-import { UpdateError, UPDATE_ERROR_MESSAGES } from '../update/types.js'
+import { UpdateError } from '../update/types.js'
 import type { UpdateErrorInfo } from '../update/types.js'
 import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
@@ -73,7 +73,7 @@ import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
 import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
 import { hasInstalledPi, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
-import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, PiPrefetchError, reportPiPercent, reportPiPrefetchFailure, reportUpdateErrorAndThrow, restartRuntimeOntoCachedPi, type PiProgress } from '../update/pi-prefetch.js'
+import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, PiPrefetchError, reportPiFailure, reportPiPercent, restartRuntimeOntoCachedPi, type PiProgress } from '../update/pi-prefetch.js'
 import { executePiUpgradeDisposition, PiRestartError } from '../update/pi-upgrade-disposition.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
@@ -96,26 +96,6 @@ async function tryClaimManualAssetSafe(release: LatestReleaseInfo): Promise<stri
     console.warn('[update] manual asset claim failed, falling back to normal flow:', err)
     return null
   }
-}
-
-/**
- * pi-only 支 restart 失败的统一收尾：落 update-error.log、推 update:error、throw 可序列化
- * 对象（恒 throw）。不落「清 preloaded」收尾——本函数先 throw，catch 里其后的
- * clearPreloadedUpdate 不会执行：此刻 pi 已装进 runtime-cache、应用包产物完全有效，清掉
- * 会让重试报 No preloaded update available，且 pi-only 支因「目标已装」不再触发，同版本
- * 应用被迫全量重下；保留 preloaded 后重试走应用支从本地产物完成恢复（零下载）。
- */
-function reportPiRestartFailure(deps: IpcHandlerDeps, err: PiRestartError): never {
-  const errorCode = 'UPDATE_PI_RESTART_FAILED'
-  const info = UPDATE_ERROR_MESSAGES[errorCode]
-  reportUpdateErrorAndThrow(deps, {
-    source: 'install',
-    stage: info.stage,
-    errorCode,
-    message: `${info.message}（pi ${err.piVersion}）：${err.message}`,
-    suggestion: info.suggestion,
-    rawCause: err.message,
-  })
 }
 
 /**
@@ -380,7 +360,7 @@ function pushProgress(deps: IpcHandlerDeps, stage: UpdateStage, percent: number)
  * 恒 throw。
  */
 function reportUpdateDownloadError(deps: IpcHandlerDeps, err: unknown): never {
-  if (err instanceof PiPrefetchError) reportPiPrefetchFailure(deps, 'download', err)
+  if (err instanceof PiPrefetchError) reportPiFailure(deps, 'download', 'UPDATE_PI_DOWNLOAD_FAILED', err)
   const win = deps.getMainWindow()
   let errorPayload
   if (err instanceof UpdateError) {
@@ -542,10 +522,9 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // 「升级不中断 pi」标签随本查询取值，承诺层失真在此一并消除。
   const holderBoundRestart = deps.compatibleRestartHandler === undefined && deps.holder !== undefined
   const liveCompatibleRestartCapability = (): CompatibleRestartCapability => {
-    if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive) {
-      if (!deps.holder!.stdinCommandable || !hasInstalledPi(getDataDir(), PI_VERSION)) {
-        return { keepsPiAlive: false }
-      }
+    if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive
+      && (!deps.holder!.stdinCommandable || !hasInstalledPi(getDataDir(), PI_VERSION))) {
+      return { keepsPiAlive: false }
     }
     return compatibleRestartCapability
   }
@@ -673,11 +652,12 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       return response
     } catch (err) {
       // pi 预取失败：应用包产物仍然有效，不清 preloaded（重试只重新下载 pi）
-      if (err instanceof PiPrefetchError) reportPiPrefetchFailure(deps, 'install', err)
-      // pi-only 支 restart 失败：pi 已装进 runtime-cache、应用包产物完全有效，同样不清
-      // preloaded——reportPiRestartFailure 先 throw，下方的 clearPreloadedUpdate 不执行，
-      // 重试从本地产物走应用支完成恢复（零下载）。
-      if (err instanceof PiRestartError) reportPiRestartFailure(deps, err)
+      if (err instanceof PiPrefetchError) reportPiFailure(deps, 'install', 'UPDATE_PI_DOWNLOAD_FAILED', err)
+      // pi-only 支 restart 失败：同样不清 preloaded——本支先 throw，下方的 clearPreloadedUpdate
+      // 不执行：此刻 pi 已装进 runtime-cache、应用包产物完全有效，清掉会让重试报
+      // No preloaded update available，且 pi-only 支因「目标已装」不再触发，同版本应用被迫
+      // 全量重下；保留 preloaded 后重试走应用支从本地产物完成恢复（零下载）。
+      if (err instanceof PiRestartError) reportPiFailure(deps, 'install', 'UPDATE_PI_RESTART_FAILED', err)
       // install 失败清 preloaded：避免重试反复命中同一产物（spawn 失败/权限错误等非完整性失败），
       // 下次重试强制走完整重下 + 重新校验，杜绝死循环。
       clearPreloadedUpdate()

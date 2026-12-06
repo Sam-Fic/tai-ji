@@ -131,12 +131,12 @@ export function reportUpdateErrorAndThrow(
 }
 
 /**
- * pi 预取失败的统一收尾：落 update-error.log、推 update:error、throw 可序列化对象（恒 throw）。
- * 应用包不重下——下载阶段失败时 preloaded 已写，安装阶段失败时不清 preloaded。
- * 原因码随文案透出：v0.13.9 的首启 404 正是靠原因码定位的。
+ * pi 失败的统一收尾（升级预取失败 UPDATE_PI_DOWNLOAD_FAILED / pi-only 支 restart 失败
+ * UPDATE_PI_RESTART_FAILED 共用）：落 update-error.log、推 update:error、throw 可序列化
+ * 对象（恒 throw）。应用包不重下——两种失败都不清 preloaded，应用包产物仍然有效（语义
+ * 见各 catch 构造点）。原因码随文案透出：v0.13.9 的首启 404 正是靠原因码定位的。
  */
-export function reportPiPrefetchFailure(deps: IpcHandlerDeps, source: 'download' | 'install', err: PiPrefetchError): never {
-  const errorCode = 'UPDATE_PI_DOWNLOAD_FAILED'
+export function reportPiFailure(deps: IpcHandlerDeps, source: 'download' | 'install', errorCode: UpdateErrorCode, err: { piVersion: string; message: string }): never {
   const info = UPDATE_ERROR_MESSAGES[errorCode]
   reportUpdateErrorAndThrow(deps, {
     source,
