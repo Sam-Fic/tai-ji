@@ -59,6 +59,7 @@ import ConnectScreen from './screens/ConnectScreen.vue'
 import FormSheet from './features/FormSheet.vue'
 import ModelSheet from './features/ModelSheet.vue'
 import InputOverlay from './features/InputOverlay.vue'
+import QueueSheet from './features/QueueSheet.vue'
 import NewTaskSheet from './features/NewTaskSheet.vue'
 import PermissionSheet from './features/PermissionSheet.vue'
 import SessionsScreen from './screens/SessionsScreen.vue'
@@ -344,6 +345,12 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     <InputOverlay
       v-if="activeSheet === 'inputOverlay'"
       :session-id="activeSessionId ?? ''"
+    />
+    <!-- 队列 Sheet（r2-s2 G7：摘要条点击开；动作编排 = 取消/编辑/重试） -->
+    <QueueSheet
+      :open="activeSheet === 'queue'"
+      :session-id="activeSessionId ?? ''"
+      @close="closeSheet()"
     />
     <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 subagentDetailTarget 注入） -->
     <SubagentSheet

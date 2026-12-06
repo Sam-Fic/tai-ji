@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronsDown, MoveDown } from '@lucide/vue'
 import { useDeliveryTiming, type DeliveryTiming } from './delivery-timing'
+import { queueEditAnchorOf } from '../shell/app-runtime'
 
 const props = defineProps<{ sessionId: string; disabled?: boolean }>()
 
@@ -15,6 +16,8 @@ const open = ref(false)
 const rootEl = ref<HTMLElement | null>(null)
 
 const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
+// 锚定期锁定（G7，spec §10.14）：菜单开合时直读锚定真源（app-runtime queueEditAnchorOf 单源）
+const anchorLocked = computed(() => (open.value && queueEditAnchorOf(props.sessionId) !== null))
 
 function pick(next: DeliveryTiming): void {
   setTiming(next)
@@ -50,7 +53,7 @@ onBeforeUnmount(() => {
     <button
       type="button"
       class="flex size-11 items-center justify-center rounded-md text-neutral-fg-2 disabled:opacity-40"
-      :disabled="disabled"
+      :disabled="disabled || anchorLocked"
       data-testid="mobile-timing-caret"
       :aria-label="t('mobile.composer.timingMenu')"
       :aria-expanded="open"
