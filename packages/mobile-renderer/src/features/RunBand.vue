@@ -51,7 +51,7 @@ const visible = computed(() => props.running)
       <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-60" />
       <span class="relative inline-flex size-2 rounded-full bg-accent" />
     </span>
-    <span class="min-w-0 flex-1 truncate" data-testid="mobile-run-band-count">
+    <span class="min-w-0 flex-1 truncate tabular-nums" data-testid="mobile-run-band-count">
       <template v-if="props.observedRound > 0">
         <span data-testid="mobile-run-band-round">{{ t('mobile.runBand.round', { round: observedRound }) }}</span>
       </template>

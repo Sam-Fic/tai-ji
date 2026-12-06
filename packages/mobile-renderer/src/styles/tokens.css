@@ -108,6 +108,13 @@
   --text-sm: calc(13px * var(--font-scale-u));
   --text-base: calc(14px * var(--font-scale-u));
   --text-md: calc(15px * var(--font-scale-u));
+  /* §13.2 六语义档（r2-s2 G2 别名层）：屏级标题/聊天标题/正文/按钮/工具行/徽标 */
+  --text-display: calc(22px * var(--font-scale-u));
+  --text-title: calc(17px * var(--font-scale-u));
+  --text-body: calc(16px * var(--font-scale-u));
+  --text-callout: calc(15px * var(--font-scale-u));
+  --text-sub: calc(13px * var(--font-scale-u));
+  --text-cap: calc(12px * var(--font-scale-u));
 
   /* 字重三档（与 renderer style.css 同值；@taiji/ui 类串经 [font-weight:var(--fw-*)]
      消费，缺失会回退浏览器默认 400） */
@@ -282,7 +289,7 @@
    （base 14px × 档位）。桌面侧的 store.setSystem({fontSize}) 通道移动壳不存在。
    ============================================================ */
 :root[data-font-size="small"] {
-  --font-scale-u: 0.929;
+  --font-scale-u: 0.94;
 }
 
 :root[data-font-size="medium"] {
@@ -290,5 +297,5 @@
 }
 
 :root[data-font-size="large"] {
-  --font-scale-u: 1.143;
+  --font-scale-u: 1.08;
 }
