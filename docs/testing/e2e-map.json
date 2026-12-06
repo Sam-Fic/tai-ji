@@ -43,6 +43,10 @@
         {
           "kind": "script",
           "ref": "scripts/pi-dist/registry-anchor.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/__tests__/registry-anchor.test.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -50,7 +54,7 @@
       "run": "node --import tsx scripts/compat/probe/pi-dist-first-launch.mjs",
       "owner": "scripts/pi-dist",
       "authority": "docs/independent-update/acceptance.md",
-      "note": "B-PD 探针族；发布脚本只验证/重打包，本规则不执行 npm publish。"
+      "note": "B-PD 探针族；发布脚本只验证/重打包，本规则不执行 npm publish。registry-anchor 锚解析单测（npmjs 权威优先 + 镜像回退 + 重试词表）挂本规则。"
     },
     {
       "id": "E2E-COMPAT-01",
