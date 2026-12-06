@@ -52,10 +52,11 @@ import {
   PI_GET_GUIDANCE,
   PI_RETRY_SETUP,
   PI_GUIDANCE_CHANGED,
+  PI_VERSION,
   releaseChangesPi,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
-import { UpdateError } from '../update/types.js'
+import { UpdateError, UPDATE_ERROR_MESSAGES } from '../update/types.js'
 import type { UpdateErrorInfo } from '../update/types.js'
 import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
@@ -73,7 +74,7 @@ import { toErrorMessage } from '../utils/error-message'
 import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
 import { hasInstalledPi, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
 import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, PiPrefetchError, reportPiPercent, reportPiPrefetchFailure, restartRuntimeOntoCachedPi, type PiProgress } from '../update/pi-prefetch.js'
-import { executePiUpgradeDisposition } from '../update/pi-upgrade-disposition.js'
+import { executePiUpgradeDisposition, PiRestartError } from '../update/pi-upgrade-disposition.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
   executeCompatRestartDisposition,
@@ -95,6 +96,36 @@ async function tryClaimManualAssetSafe(release: LatestReleaseInfo): Promise<stri
     console.warn('[update] manual asset claim failed, falling back to normal flow:', err)
     return null
   }
+}
+
+/**
+ * pi-only 支 restart 失败的统一收尾：落 update-error.log、推 update:error、throw 可序列化
+ * 对象（恒 throw）。不落「清 preloaded」收尾——本函数先 throw，catch 里其后的
+ * clearPreloadedUpdate 不会执行：此刻 pi 已装进 runtime-cache、应用包产物完全有效，清掉
+ * 会让重试报 No preloaded update available，且 pi-only 支因「目标已装」不再触发，同版本
+ * 应用被迫全量重下；保留 preloaded 后重试走应用支从本地产物完成恢复（零下载）。
+ */
+function reportPiRestartFailure(deps: IpcHandlerDeps, err: PiRestartError): never {
+  const info = UPDATE_ERROR_MESSAGES.UPDATE_PI_RESTART_FAILED
+  const errorPayload = {
+    stage: info.stage,
+    message: `${info.message}（pi ${err.piVersion}）：${err.message}`,
+    errorCode: 'UPDATE_PI_RESTART_FAILED' as const,
+    suggestion: info.suggestion,
+  }
+  appendUpdateError({
+    at: new Date().toISOString(),
+    source: 'install',
+    stage: 'replacing',
+    errorCode: errorPayload.errorCode,
+    rawCause: err.message,
+    proxyUrl: resolveProxyUrl(readProxyConfig()),
+  })
+  const win = deps.getMainWindow()
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(UPDATE_ERROR, errorPayload)
+  }
+  throw { message: errorPayload.message, stage: errorPayload.stage, errorCode: errorPayload.errorCode, suggestion: errorPayload.suggestion }
 }
 
 /**
@@ -515,10 +546,16 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // 能力按 holder 实时形态回报（dmg-r2-3）：绑定实现是 holder 时，渡口可行走以 stdin
   // 命令形态实时判定——attach 接管态（child 恒 null）不可渡，keepsPiAlive 如实降为
   // false。renderer 已按 capability 动态渲染，能力如实后 UI 自动跟随。
+  // PATH 回落降级态（runtime-cache 无本版本 pi，运行中的是 PATH pi）同口径降级：渡口
+  // 身份锚（currentPiBinarySha256，keyed 编译期 PI_VERSION 缓存目录）取到的是空串哨兵，
+  // 升级必在 attach 身份门 sha-mismatch 回落全量重启——不承诺做不到的保活，renderer 的
+  // 「升级不中断 pi」标签随本查询取值，承诺层失真在此一并消除。
   const holderBoundRestart = deps.compatibleRestartHandler === undefined && deps.holder !== undefined
   const liveCompatibleRestartCapability = (): CompatibleRestartCapability => {
-    if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive && !deps.holder!.stdinCommandable) {
-      return { keepsPiAlive: false }
+    if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive) {
+      if (!deps.holder!.stdinCommandable || !hasInstalledPi(getDataDir(), PI_VERSION)) {
+        return { keepsPiAlive: false }
+      }
     }
     return compatibleRestartCapability
   }
@@ -631,8 +668,15 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
           currentVersion: currentVersion,
           toVersion: release.version,
           handler: compatibleRestartHandler,
-          // 渡口以新旧 pi 二进制相同为前提；本次升级换了 pi 就直接全量重启
-          ferryBlockedReason: releaseChangesPi(release.compat) ? 'pi-version-changes' : undefined,
+          // 渡口以新旧 pi 二进制相同为前提；本次升级换了 pi 就直接全量重启。前提的机器态
+          // 半边由缓存在位把守：运行中 pi 只有来自 runtime-cache（find-packaged 链首选）
+          // 才与渡口身份锚（currentPiBinarySha256，keyed 编译期 PI_VERSION 缓存目录）字节
+          // 一致；PATH 回落机器（首启下载失败被 gate 放行）上 expected sha 是空串哨兵，
+          // attach 恒 sha-mismatch——与其进注定失败的渡口再回落，不如直接全量重启并留痕，
+          // 与能力查询（keepsPiAlive 同口径降级）一致，UI 不许下做不到的保活承诺。
+          ferryBlockedReason: releaseChangesPi(release.compat)
+            ? 'pi-version-changes'
+            : (hasInstalledPi(getDataDir(), PI_VERSION) ? undefined : 'pi-binary-not-cached'),
           scheduleQuit: () => setImmediate(() => app.quit()),
         })
       }
@@ -640,6 +684,10 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
     } catch (err) {
       // pi 预取失败：应用包产物仍然有效，不清 preloaded（重试只重新下载 pi）
       if (err instanceof PiPrefetchError) reportPiPrefetchFailure(deps, 'install', err)
+      // pi-only 支 restart 失败：pi 已装进 runtime-cache、应用包产物完全有效，同样不清
+      // preloaded——reportPiRestartFailure 先 throw，下方的 clearPreloadedUpdate 不执行，
+      // 重试从本地产物走应用支完成恢复（零下载）。
+      if (err instanceof PiRestartError) reportPiRestartFailure(deps, err)
       // install 失败清 preloaded：避免重试反复命中同一产物（spawn 失败/权限错误等非完整性失败），
       // 下次重试强制走完整重下 + 重新校验，杜绝死循环。
       clearPreloadedUpdate()

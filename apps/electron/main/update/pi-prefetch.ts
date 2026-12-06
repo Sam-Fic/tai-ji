@@ -15,12 +15,13 @@ import type { IpcHandlerDeps } from '../interfaces.js'
 import { toErrorMessage } from '../utils/error-message'
 import { appendUpdateError } from './error-log.js'
 import { ensurePiInstalled } from './pi-guidance.js'
-import { hasInstalledPi } from './pi-runtime-cache.js'
+import { hasInstalledPi, type PiProgress } from './pi-runtime-cache.js'
 import { readProxyConfig, resolveProxyUrl } from './proxy-config.js'
 import { UPDATE_ERROR_MESSAGES } from './types.js'
 
-/** pi 下载进度回调（与 pi-runtime-cache 的 onProgress 同形）；total 来自 content-length，镜像未给时为 undefined */
-export type PiProgress = (downloaded: number, total?: number) => void
+// pi 下载进度回调形态单点定义在 pi-runtime-cache.ts（与 PiCacheOptions 同文件）；此处 re-export
+// 保住 update-handlers 等既有 import 来源不断链，形态注释见单点定义
+export type { PiProgress }
 
 /** pi 包在合成下载进度里的权重，其余归应用包；两者并行下载，合成值单调不回退 */
 export const PI_PROGRESS_WEIGHT = 0.3

@@ -17,6 +17,8 @@ export type RegistryVersion = {
   integrity: string
   tarball: string
 }
+/** pi 下载进度回调形态单点（update 层 pi-guidance / pi-prefetch 共用此定义）；total 来自响应的 content-length，镜像未给时为 undefined */
+export type PiProgress = (downloaded: number, total?: number) => void
 export type PiCacheOptions = {
   dataDir?: string
   version?: string
@@ -26,8 +28,8 @@ export type PiCacheOptions = {
   order?: readonly RegistrySource[]
   proxyUrl?: string
   fetchImpl?: typeof fetch
-  /** 下载进度回调；total 来自响应的 content-length，镜像未给时为 undefined */
-  onProgress?: (downloaded: number, total?: number) => void
+  /** 下载进度回调（形态单点见 PiProgress） */
+  onProgress?: PiProgress
 }
 export type InstalledPi = {
   path: string
@@ -190,7 +192,7 @@ function validateRegistryDist(dist: { integrity?: unknown; tarball?: unknown }):
   return { integrity, tarball }
 }
 
-async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: (downloaded: number, total?: number) => void): Promise<void> {
+async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: PiProgress): Promise<void> {
   const response = await fetchImpl(url, { dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
   if (!response.ok || !response.body) throw new Error(`pi-download-failed:${response.status}`)
   const output = await import('node:fs').then(({ createWriteStream }) => createWriteStream(destination))

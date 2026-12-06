@@ -476,6 +476,13 @@ const COMPAT: CompatManifest = {
 }
 
 describe('compatible restart disposition', () => {
+  beforeEach(() => {
+    // 渡口门与能力查询按「runtime-cache 本版本 pi 在位」判定 PATH 回落降级态：
+    // 默认桩在位（正常机器态），PATH 回落用例显式改桩 false。
+    // 上一条用例收尾的 restoreAllMocks 会抹掉本桩的实现，beforeEach 逐条重设。
+    piMocks.hasInstalledPi.mockReset()
+    piMocks.hasInstalledPi.mockReturnValue(true)
+  })
   it('missing / invalid / no-entry / compatible / incompatible 明确分流', () => {
     expect(resolveCompatDisposition(undefined, '0.8.14')).toEqual({
       disposition: 'missing', errorCode: 'COMPAT_MANIFEST_MISSING',
@@ -600,6 +607,49 @@ describe('compatible restart disposition', () => {
     } as never)
 
     await expect(handlers.get('update:getCompatibleRestartCapability')!({}, {})).resolves.toEqual({ keepsPiAlive: true })
+  })
+
+  it('PATH 回落（runtime-cache 无本版本 pi）→ keepsPiAlive 如实降级为 false', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    // 首启下载失败被 gate 放行的机器态：运行中的是 PATH pi，渡口身份锚是空串哨兵，
+    // 升级必在 attach 身份门回落全量重启——保活能力如实降级，renderer 标签随之诚实
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    registerUpdateHandlers({
+      getMainWindow: () => mockMainWindow as never,
+      holder: { enterFerry: vi.fn(), stdinCommandable: true },
+      compatibleRestartCapabilities: { [process.platform]: true },
+    } as never)
+
+    await expect(handlers.get('update:getCompatibleRestartCapability')!({}, {})).resolves.toEqual({ keepsPiAlive: false })
+  })
+
+  it('PATH 回落的兼容升级不进渡口，直接全量重启（pi-binary-not-cached）', async () => {
+    handlers.clear()
+    vi.clearAllMocks()
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    const onCompatibleRestart = vi.fn(async () => {})
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({
+      release: { ...FIXTURE, compat: COMPAT }, filePath: '/tmp/pre.zip',
+    })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate: vi.fn(async () => ({ triggerRestart: true })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      compatibleRestartHandler: { onCompatibleRestart },
+    } as never)
+
+    await handlers.get('update:install')!({}, {})
+    expect(onCompatibleRestart).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('COMPAT_FERRY_SKIPPED: pi-binary-not-cached'))
+    quit!()
+    expect(app.quit).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
   })
 
   it('绑定 handler 抛错 → fail-visible 留痕后仍调度退出（dmg-r2-3）', async () => {
@@ -791,6 +841,28 @@ describe('升级前备齐清单声明的 pi', () => {
       expect(installUpdate).not.toHaveBeenCalled()
       expect(holder.restart).toHaveBeenCalledOnce()
       expect(restartForConfigChange).toHaveBeenCalledOnce()
+    } finally {
+      vi.mocked(app.getVersion).mockReturnValue('0.8.14')
+    }
+  })
+
+  it('pi-only 支 restart 失败 → 不清 preloaded，推 UPDATE_PI_RESTART_FAILED（重试零重下）', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('0.9.0')
+    try {
+      piMocks.hasInstalledPi.mockReturnValue(false)
+      piMocks.resolveInstalledPiVersion.mockReturnValue(PI_VERSION)
+      // pi 已下载成功（ensurePiInstalled 桩 resolve），holder.restart 抛错 = restartPi 失败形态
+      const holder = { restart: vi.fn(async () => { throw new Error('holder boom') }) }
+      const sameVersionCompat: CompatManifest = { ...WITH_PI('9.9.9'), entries: [{ ...COMPAT.entries[0], fromVersion: '0.9.0' }] }
+      const { installUpdate } = registerInstall({ ...FIXTURE, compat: sameVersionCompat }, { holder, runtime: { restartForConfigChange: vi.fn(async () => 1) } })
+      await expect(handlers.get('update:install')!({}, {})).rejects.toMatchObject({ errorCode: 'UPDATE_PI_RESTART_FAILED' })
+      expect(installUpdate).not.toHaveBeenCalled()
+      // pi 已装进 runtime-cache、应用包产物完全有效：保留 preloaded，重试无需重新下载
+      expect(preloadedMocks.clearPreloadedUpdate).not.toHaveBeenCalled()
+      expect(sendSpy).toHaveBeenCalledWith('update:error', expect.objectContaining({
+        errorCode: 'UPDATE_PI_RESTART_FAILED',
+        message: expect.stringContaining('holder boom'),
+      }))
     } finally {
       vi.mocked(app.getVersion).mockReturnValue('0.8.14')
     }

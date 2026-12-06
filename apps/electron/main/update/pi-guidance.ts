@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { PI_VERSION, piBinaryName } from '@taiji/shared'
 import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
 import type { PiGuidance } from '@taiji/shared'
-import { ensurePiRuntime, hasInstalledPi, resolvePiHostTarget, verifyPiCacheContent, type InstalledPi } from './pi-runtime-cache.js'
+import { ensurePiRuntime, hasInstalledPi, resolvePiHostTarget, verifyPiCacheContent, type InstalledPi, type PiProgress } from './pi-runtime-cache.js'
 import { readRegularFileText } from '../utils/read-regular-file.js'
 
 export const PI_GUIDANCE_MARKER = 'runtime-cache/pi-setup-pending.json'
@@ -22,9 +22,8 @@ export function emitPiGuidance(guidance: PiGuidance | null): void {
 }
 function markerPath(dataDir?: string): string { return join(dataDir ?? process.env.TAIJI_AGENT_DATA_DIR ?? '', PI_GUIDANCE_MARKER) }
 
-type PiProgress = (downloaded: number, total?: number) => void
-
-/** 进行中的下载，同一时刻至多一个（见 ensurePiInstalled 的单飞）；下载态只在进程内，不落盘。 */
+/** @data-owner #102（④ 伴生进程内瞬态，登记见 data-source-registry.md #102）：进行中的下载，
+ *  同一时刻至多一个（见 ensurePiInstalled 的单飞）；下载态只在进程内，不落盘。 */
 let downloading: { dataDir: string; version: string; guidance: PiGuidance } | null = null
 let inFlight: { key: string; promise: Promise<InstalledPi> } | null = null
 

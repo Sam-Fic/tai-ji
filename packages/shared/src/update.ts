@@ -141,6 +141,12 @@ export interface PiGuidance {
 /**
  * 本次升级是否更换 pi：清单声明了 pi 版本，且与运行中应用锚定的 pi 版本不同。
  * 渡口（升级时不中断 pi）以新旧 pi 二进制相同为前提，换 pi 的升级不能承诺保活。
+ *
+ * 版本基准是编译期常量（默认参数），与渡口身份锚同源：升级两侧都按「本 app 构建锚定的
+ * runtime-cache 版本目录」取 pi 二进制比对字节。「目标 pi 是否已装」（pi-only 分流）是
+ * 另一个问题、另一基准（runtime-cache 实装版本），不互相替代。编译期基准探测不到的
+ * 机器态（首启下载失败回落 PATH pi，运行中的不是缓存二进制）由调用方按缓存在位在渡口门
+ * 与保活能力查询上显式降级，不在本函数内猜测。
  */
 export function releaseChangesPi(
   compat: { piVersion?: string } | undefined,

@@ -1,6 +1,19 @@
 /** pi 独立升级分流；执行层由 holder 枝注入，本模块不伪装已保活。 */
 import type { CompatManifest } from '@taiji/shared'
 import { resolveCompatDisposition, type CompatibleRestartHandler } from './compat-restart.js'
+import { toErrorMessage } from '../utils/error-message'
+
+/**
+ * pi-only 支 restartPi 失败的专用错误形态：此刻 pi 已装进 runtime-cache、应用包产物完全
+ * 有效——install catch 据此保留 preloaded（PiPrefetchError「产物仍有效」同款语义），不落
+ * 入「清 preloaded → 重试报 No preloaded update available → 同版本应用全量重下」的劣化。
+ */
+export class PiRestartError extends Error {
+  constructor(readonly piVersion: string, reason: string) {
+    super(reason)
+    this.name = 'PiRestartError'
+  }
+}
 
 export type PiUpgradeDeps = {
   manifest: CompatManifest | undefined
@@ -27,7 +40,12 @@ export async function executePiUpgradeDisposition(deps: PiUpgradeDeps): Promise<
   const targetPiVersion = deps.manifest?.piVersion
   if (resolved.disposition === 'compatible' && targetPiVersion !== undefined && targetPiVersion !== deps.installedPiVersion) {
     await deps.downloadPi(targetPiVersion)
-    await deps.restartPi()
+    try {
+      await deps.restartPi()
+    } catch (err) {
+      // restartPi 失败 ≠ 下载失败：pi 已就位，包成专用形态让调用方保留 preloaded
+      throw new PiRestartError(targetPiVersion, toErrorMessage(err))
+    }
     return 'pi-only'
   }
   return 'app-upgrade'

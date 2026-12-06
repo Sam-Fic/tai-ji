@@ -509,12 +509,18 @@ install_linux() {
   icon_dir="$WORK_DIR/icon"
   mkdir -p "$icon_dir"
   if (cd "$icon_dir" && "$dest" --appimage-extract '*.png' >/dev/null 2>&1); then
+    # 多文件时 wc -c 会在末尾追加 total 聚合行，值恒大于等于最大单文件，
+    # 必须排除，否则 sort -rn | head -n 1 选中的是 "total" 这个不存在的路径。
     png="$(find "$icon_dir" -type f -name '*.png' -exec wc -c {} + 2>/dev/null \
+      | grep -vE '[[:space:]]total$' \
       | sort -rn | head -n 1 \
       | awk '{ $1 = ""; sub(/^ /, ""); print }')" || png=""
     if [ -n "$png" ]; then
-      cp "$png" "$dest_dir/taiji.png"
-      icon_line="Icon=$dest_dir/taiji.png"
+      if cp "$png" "$dest_dir/taiji.png" 2>/dev/null; then
+        icon_line="Icon=$dest_dir/taiji.png"
+      else
+        err "NOTE: icon extraction failed; desktop entry has no icon"
+      fi
     fi
   fi
   rm -rf "$icon_dir"
