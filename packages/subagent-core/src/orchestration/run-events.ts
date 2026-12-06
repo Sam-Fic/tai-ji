@@ -529,6 +529,16 @@ export interface RunAskStepFold { // oe-exempt:20260929:framework:workflow/recor
    * usage 字段——同一信息禁止双轨，u2 冻结裁决）。
    */
   usage?: AgentUsage;
+  /**
+   * [D6 绑定透传] 本 call 绑定的子代理 record id（agent-started 帧
+   * memberRecordId 载荷的骨架落点——成员复用续写帧携带，首派缺省）。runtime
+   * 投影透传到 shared WorkflowAgentCall.memberRecordId，workflow-step-merge
+   * 供复用行反查被复用 record 填 sessionId（record.stepIndex 与续写 call.id
+   * 错位——同名续写不新建 record，stepIndex 恒首派步位，stepIndex 关联对
+   * 复用行永远 miss）。绑定语义与 member-reuse-pool 一致：首个携带值建绑、
+   * 后到不换绑；首派帧 undefined 不造键。
+   */
+  memberRecordId?: string;
 }
 
 /** 单个 phase 的状态机投影行（[D3] pending → running → settled 的 fold 半边）。 */
@@ -715,12 +725,22 @@ function foldAgentStartedEvent(
   nextAsks.set(
     event.taskIndex,
     existing !== undefined
-      ? { ...existing, lastProgressAt: Math.max(existing.lastProgressAt, event.ts) }
+      ? {
+        ...existing,
+        lastProgressAt: Math.max(existing.lastProgressAt, event.ts),
+        // [D6 绑定透传] 绑定不换绑（与 member-reuse-pool fold 同语义）：首个携带
+        // 值建绑，后到帧（含重派发首派形态的 undefined）不覆盖
+        ...(existing.memberRecordId === undefined && event.memberRecordId !== undefined
+          ? { memberRecordId: event.memberRecordId }
+          : {}),
+      }
       : {
         taskIndex: event.taskIndex,
         agentName: event.agentName,
         // 剧本归属随帧落投影（W1 D6 / [D3] call 归属快照）；无 phase 帧不造键
         ...(event.phase !== undefined ? { phase: event.phase } : {}),
+        // [D6 绑定透传] 续写帧携带、首派缺省——缺省不造键
+        ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
         startedAt: event.ts,
         lastProgressAt: event.ts,
       },

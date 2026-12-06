@@ -5,8 +5,8 @@
  *
  * 全部依赖经既有公有面窄注入（deps）：session 定位经 lifecycle 只读查询（Registry
  * 元素视图可变语义——session.modelId/thinkingLevel 直写是登记的永久双写形态）、
- * 标量失效经 projection 实例组、trace 补充拉取经 traceSync。销毁无域状态（不持 Map，
- * 无 onSessionDisposed）。Facade 保留两方法一行委托（ISessionService 契约不变）。
+ * 标量失效经 projection 实例组、trace 补充拉取经 traceSync。销毁无编排需求（switchInFlight
+ * 为自清理 in-flight join 表，finally 删自身条目）。Facade 保留两方法一行委托（ISessionService 契约不变）。
  */
 import type { ProviderId } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, PI_CREDENTIAL_MISSING_PREFIX } from '@taiji/shared'
@@ -79,6 +79,20 @@ export function isPiCredentialMissingError(e: unknown): boolean {
 }
 
 /**
+ * 快照刷新结果（三态而非布尔）：
+ * - `refreshed` —— 命令已送达且 pi 侧 handler 已返回。注意这不等于「刷新已生效」：handler
+ *   内部失败被扩展 try/catch 收容仅落日志、不改回执，pi 照发回执——所以 `refreshed` 后的
+ *   `set_model` 重试本身就是事后校验（model-snapshot-refresh.ts 同款口径）；
+ * - `channel-missing` —— 刷新命令未注册（扩展未启用）——「通道没装」与「刷了没修好」
+ *   是两个不同的用户处境，日志与降级决策必须能区分，所以不压成 boolean；
+ * - `failed` —— 会话拉活失败或传输级错误。
+ */
+export type RefreshModelSnapshotOutcome =
+  | { kind: 'refreshed' }
+  | { kind: 'channel-missing' }
+  | { kind: 'failed'; message: string }
+
+/**
  * SessionModelControl 装配依赖（窄注入，S5/D2 风格：原 Facade 字段/子模块直读的逐字等价面）。
  */
 export interface SessionModelControlDeps {
@@ -94,6 +108,13 @@ export interface SessionModelControlDeps {
    * BUILTIN_EXTENSIONS_MISSING），由本类按 ACTIVATION_PASSTHROUGH_CODES 透传。
    */
   ensureActive(sessionId: string): Promise<IPiEngine>
+  /**
+   * 按需重载 pi 的模型快照（扩展内部命令通道，见 `REFRESH_MODELS_COMMAND`）。
+   * `refreshed` = 命令 handler 已返回（内部失败被收容仅落日志、不改回执），重试
+   * `set_model` 即事后校验（无网络，零墙钟）。
+   * 组合根注入为 `MessageDispatcher.sendSystemCommand` 的薄包装。
+   */
+  refreshModelSnapshot(sessionId: string): Promise<RefreshModelSnapshotOutcome>
   /**
    * 模型是否在当前 taiji 注册表（`configService.listProviders()` 派生：catalog 合并集 +
    * models.json override）。用于 `Model not found` 三型分型：不在注册表 = 模型真已不存在。
@@ -121,6 +142,19 @@ export interface SessionModelControlDeps {
 }
 
 export class SessionModelControl {
+  /**
+   * per-session 模型切换串行化（join 语义，与 RespawnOrchestrator.restoringSessions 同款）：
+   * 刷新是**全进程级**副作用（重建整个 provider 集合），两次并发切换会交错——A 的刷新可能
+   * 恰救下 B 的 set_model，或者两边的重试各自拿到对方的快照时点，产生难归因的偶发错切。
+   * 同一 session 上后到的切换排队等待前一次完成，不报错不双跑；前一次失败则 join 方得到
+   * 同一错误。
+   *
+   * 注：本项目 ADR-0049 的「禁实例级 per-session 状态」限定 renderer composable 层（防组件
+   * 多实例各自持一份脏状态）；runtime service 层的 per-session Map 是既有范式（ProcessManager
+   * 的 processes / RespawnOrchestrator 的 restoringSessions）。
+   */
+  private readonly switchInFlight = new Map<string, Promise<string>>()
+
   constructor(private readonly deps: SessionModelControlDeps) {}
 
   /**
@@ -221,6 +255,90 @@ export class SessionModelControl {
   }
 
   /**
+   * `set_model` 一次尝试（含快照自愈）。成功即返回；失败抛最后（最可归因）那次的错误。
+   *
+   * 为什么需要自愈：pi 的可用模型集合冻结在 spawn 时刻——`set_model` 从
+   * `session.modelRuntime.getAvailableSnapshot()` 里 find 目标模型，未命中即回
+   * `Model not found`（pi 没有 refresh RPC、没有文件 watcher）。taiji 侧 `listProviders()`
+   * 是磁盘派生、即时可见，所以会出现「选择器里有这个模型但引擎里没有」的断裂。表现为
+   * 用户在会话运行期新增模型后切不过去，只能重开会话（重开 = 一次 session_start = 一次刷新）。
+   *
+   * 自愈形态：**先刷新一次快照，再重试一次**。刷新有确定性完成回执——runtime 侧
+   * `refreshModelSnapshot` 走 `sendSystemCommand`（pi 内部命令），而 pi 的 `prompt` RPC 回执由
+   * `preflightResult` 在扩展命令 handler **返回之后**才发出，故 `kind === 'refreshed'` = handler
+   * 已返回（handler 内部失败被扩展 try/catch 收容仅落日志、不改回执——此刻回执不改写，重试
+   * `set_model` 即事后校验）。零定时器、零轮询、零墙钟（ADR-0122 / ADR-0190）。
+   *
+   * 只重试一次：刷新已把磁盘最新配置读进 pi，第二次仍失败说明是配置本身的问题（或凭据注入
+   * 失败），再刷再试是空转。不命中可自愈形态时不刷新——避免给「模型真的不存在」「缺凭据」
+   * 「聚合路由未在本会话注册」这类有专用归因的错误盖上「快照过期」的错误帽子。
+   */
+  private async setModelWithSnapshotHeal(
+    client: IPiEngine,
+    sessionId: string,
+    provider: ProviderId,
+    modelId: string,
+  ): Promise<void> {
+    try {
+      await client.setModel(provider, modelId)
+      return
+    } catch (firstError) {
+      if (!this.isSnapshotStaleCandidate(firstError, provider, modelId)) throw firstError
+
+      logger.info('[session-service] switchModel self-heal: engine snapshot stale, refreshing', {
+        sessionId,
+        model: `${provider}/${modelId}`,
+        reason: toErrorMessage(firstError),
+      })
+      const outcome = await this.deps.refreshModelSnapshot(sessionId)
+      if (outcome.kind !== 'refreshed') {
+        // 刷新通道不可用：保留首次错误（它的分型更准确），日志把「为什么没自愈」说清。
+        logger.warn('[session-service] switchModel self-heal skipped: refresh channel unavailable', {
+          sessionId,
+          kind: outcome.kind,
+          detail: outcome.kind === 'failed' ? outcome.message : undefined,
+        })
+        throw firstError
+      }
+
+      try {
+        await client.setModel(provider, modelId)
+        logger.info('[session-service] switchModel self-heal succeeded after refresh', {
+          sessionId,
+          model: `${provider}/${modelId}`,
+        })
+      } catch (secondError) {
+        // 抛第二次错误：刷新后仍失败，成因已与「快照过期」无关，分类器用它的文本更准
+        // （tests/mocks 的 firstError 可能只是一句笼统文本）。
+        logger.warn('[session-service] switchModel self-heal failed after refresh', {
+          sessionId,
+          model: `${provider}/${modelId}`,
+          reason: toErrorMessage(secondError),
+        })
+        throw secondError
+      }
+    }
+  }
+
+  /**
+   * 是否属于「快照过期」可自愈形态（用与 `classifySetModelError` 同一套事实判定，但不产出错误码）：
+   * - pi 文本不是 `Model not found` → false（凭据缺失等其他错误，刷新救不了）；
+   * - 聚合 provider 条目 → false（成因是路由扩展装载 / 会话内注册时点，已有专用文案）；
+   * - provider 实例条目 → false（与聚合排除同构：实例注册仅 session_start 通道——
+   *   instancesBridge.reconcile 只在会话加载执行，刷新结构性救不了，已有专用文案）；
+   * - taiji 注册表里都没有该模型 → false（真的不存在，刷不出来）。
+   *
+   * 剩下的一类正是可自愈的：taiji 注册表有（磁盘派生可见）、pi 快照没有。
+   */
+  private isSnapshotStaleCandidate(e: unknown, provider: ProviderId, modelId: string): boolean {
+    if (!isPiModelNotFoundError(e)) return false
+    if (provider === AGGREGATION_PROVIDER_ID) return false
+    // 实例注册仅 session_start 通道、刷新结构性救不了——不烧自愈预算，直接落专用文案。
+    if (this.deps.isProviderInstance(provider)) return false
+    return this.deps.isModelRegistered(provider, modelId)
+  }
+
+  /**
    * session 级状态单一 owner：切换模型的 RPC + 缓存更新 + 失效。
    *
    * W12（data-source-governance P1.5）：广播职责归快照挂钩——markDirty modelId / usage /
@@ -239,6 +357,38 @@ export class SessionModelControl {
    * pi 权威值（pi 侧 setModel 后 getContextUsage 天然按新模型窗口），结构自愈。
    */
   async switchModel(sessionId: string, provider: ProviderId, modelId: string): Promise<string> {
+    return this.runExclusiveSwitch(sessionId, () => this.switchModelUnserialized(sessionId, provider, modelId))
+  }
+
+  /**
+   * 同 session 切换串行化（join 语义）：已有 in-flight 则排队等它落定再跑（不报错、不双跑）；
+   * 前一次失败时排队方按自己的参数重新跑（不继承对方的错误——那是另一个模型的切换）。
+   *
+   * 为什么失败不 join 错误：两次切换可能目标是不同模型，A 因「该模型不存在」失败不影响 B。
+   * 排队保的是「刷新副作用不交错」，不是「结果共享」。
+   */
+  private async runExclusiveSwitch(sessionId: string, run: () => Promise<string>): Promise<string> {
+    // 循环重读而非单次快照：A 在飞时 B、C 同拍到达都捕获 previous=A；若只 await 一次，
+    // A 落定后 B、C 的续体会并发续跑（≥3 深排队串行化静默失效）。逐轮重读 Map 直至无人
+    // 排队：先恢复者（B）在同一次微任务同步段内 run()+set，后恢复者（C）重读即捕到 B——
+    // 任意排队深度都严格串行。join 只保副作用不交错，不共享结果/错误（见上）。
+    for (;;) {
+      const previous = this.switchInFlight.get(sessionId)
+      if (!previous) break
+      await previous.catch(() => undefined)
+    }
+
+    const current = run()
+    this.switchInFlight.set(sessionId, current)
+    try {
+      return await current
+    } finally {
+      // 只有仍是自己那笔记录才删除（重入场景不误删后来者）
+      if (this.switchInFlight.get(sessionId) === current) this.switchInFlight.delete(sessionId)
+    }
+  }
+
+  private async switchModelUnserialized(sessionId: string, provider: ProviderId, modelId: string): Promise<string> {
     const newModelId = `${provider}/${modelId}`
     // U2/D5：**激活前置**——停止态（不在 Map）/ 回收态 / 死 client 一律先拉活（join 同一
     // in-flight），再谈缓存写与广播。旧实现把 `getSession` 判空放在最前、且 `getClient`
@@ -254,7 +404,7 @@ export class SessionModelControl {
       )
     }
     try {
-      await client.setModel(provider, modelId)
+      await this.setModelWithSnapshotHeal(client, sessionId, provider, modelId)
     } catch (e) {
       console.error(`[session-service] switchModel RPC failed: sessionId=${sessionId}, model=${newModelId}`, e)
       throw this.classifySetModelError(e, provider, modelId)

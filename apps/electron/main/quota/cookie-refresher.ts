@@ -94,7 +94,11 @@ async function runRefresh(input: QuotaRefreshInput, deps: QuotaRefreshDeps): Pro
     return { ok: false, error: `no quota refresh target for fetcher: ${input.fetcherId}` }
   }
   const dataDir = deps.dataDir?.() ?? getDataDir()
-  let win: BrowserWindow | null = null
+  // 窗口句柄经对象属性中转（而非局部 let）：win 只在下方 async 闭包内赋值，TS 流
+  // 分析不追踪闭包赋值，局部变量在 finally 处会被误窄化为 null（`win &&` 后变
+  // never，isDestroyed 调用 TS2339）；属性路径在函数调用后重置窄化，类型域
+  // BrowserWindow | null 如实保留。赋值/读取两侧各自窄化，内部逻辑不变。
+  const winRef: { current: BrowserWindow | null } = { current: null }
   // 整体兜底超时（REFRESH_DEADLINE_MS，归类依据见常量注释）：武装点在 runRefresh 进入
   // 即启动——loadURL 悬挂（主文档 load 被挂起型子资源长期阻塞、不报错也不完成的罕见
   // 形态）与探测全程同受约束；超时 reject 经下方 catch 归一 ok:false，窗口随 finally
@@ -112,7 +116,7 @@ async function runRefresh(input: QuotaRefreshInput, deps: QuotaRefreshDeps): Pro
       // fromPartition 一并进 main 链：任何环节异常都归一进 ok:false，守住「永不 reject」契约
       const ses = session.fromPartition(`persist:quota-${input.providerId}`)
       await seedCookies(ses, target, dataDir, input.providerId)
-      win = new BrowserWindow({
+      const win = new BrowserWindow({
         show: false,
         webPreferences: {
           session: ses,
@@ -120,6 +124,7 @@ async function runRefresh(input: QuotaRefreshInput, deps: QuotaRefreshDeps): Pro
           contextIsolation: true,
         },
       })
+      winRef.current = win
       attachNavigationGuards(win, target)
       try {
         // loadURL resolve 即主文档加载完成（含 SSO 服务端跳转链），此后页面可执行 JS
@@ -144,6 +149,7 @@ async function runRefresh(input: QuotaRefreshInput, deps: QuotaRefreshDeps): Pro
     return { ok: false, error: errorMessage(err) }
   } finally {
     clearTimeout(deadlineTimer)
+    const win = winRef.current
     if (win && !win.isDestroyed()) win.destroy()
   }
 }

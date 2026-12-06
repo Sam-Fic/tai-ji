@@ -269,6 +269,16 @@ describe('GitService.getFileDiff (#5 git.diff 全链路)', () => {
     expect(result.binary).toBe(true)
   })
 
+  it('AC-5.5 反向（card-04-1）：文本 diff 新增行含 "Binary files … differ" 字面不误判 binary（行锚拒绝 + 伪行）', async () => {
+    // 文件内容伪造：新增行以 '+' 开头，行锚（startsWith('Binary files ')）不命中——
+    // 真实可读的文本 diff 不被吞成二进制态（includes 全文匹配会被该内容误判 binary=true）
+    const patch = 'diff --git a/trick.ts b/trick.ts\n--- a/trick.ts\n+++ b/trick.ts\n+Binary files a/x and b/x differ\n+line2'
+    executor.exec.mockResolvedValueOnce(res({ stdout: patch }))
+    const result = await svc().getFileDiff('s1', 'trick.ts')
+    expect(result.binary).toBe(false)
+    expect(result.patch).toBe(patch)
+  })
+
   it('T6.13 超时 → GitExecutorError → GitError', async () => {
     executor.exec.mockRejectedValueOnce(new GitExecutorError('timeout', 'git diff timed out'))
     await expect(svc().getFileDiff('s1', 'src/x.ts')).rejects.toBeInstanceOf(GitError)

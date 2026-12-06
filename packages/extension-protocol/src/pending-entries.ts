@@ -9,10 +9,29 @@
  *    scanPendingEntries + filterActiveRegisters；其 types/currentSessionId/normalize
  *    过滤是 pending 产品语义，留在 pending 侧，不在本模块）
  *
- * 规则本体（单点）：register 首见去重 + unregister 全局抵消 + id 非法跳过，
- * id 全局唯一（时间戳+随机）是前提。unregister 全局抵消 = 注销 entry 在 entries
- * 任意位置均抵消同 id（含「register→unregister→register 同 id」复用序列——id 唯一
- * 前提下真实数据不复现，语义锁定为已注销）。
+ * 规则本体（单点）：register 首见去重 + unregister 抵消 + id 非法跳过。
+ * 抵消口径按**登记方**申报的复活世代（register data 的可选布尔键 reviveEpoch）分两档：
+ *  - 未申报（普通条目，历史形态）：全局抵消——注销 entry 在 entries 任意位置均抵消
+ *    同 id（含「register→unregister→register 同 id」复用序列，锁定为已注销）。
+ *  - 已申报（实体自知「我这次是复活登记」）：世代匹配抵消——登记条目的世号 = 该 id
+ *    第 n 条 register（祖传第 1 条即 1），注销上界 = 该注销落盘时点此 id 已登记过的
+ *    世数，覆盖判据 = 上界 ≥ 世号。
+ *
+ * 为什么必须有已申报档：subagent record / workflow run 的 id 在**复活续跑**（终态翻活：
+ * 冷查复活 / workflow 同名成员复用 / run resume）时不变——同一个运行实体重新登记。
+ * 全局抵消化让差集永久漏计这些运行中实体，goal 的 agent_end 防线据此放行 continuation，
+ * 形成「有空闲就催、催了又停不下来」的死循环（2026-12 事故根因）。
+ *
+ * 判据形状（为什么不是「后登记优先」）：同 id 的 register 与 unregister 是两条
+ * **无因果链**的 entry（登记在 register listener、注销在轮终 / 终态化 / 对账 sweep，
+ * 各自 appendEntry，时序不可保证）。按盘上顺序仲裁会误复活「先注销后登记」的正常
+ * 收尾残留。故判据 = **世号计数**（「第几次登记」是可数事实，申报只表达「本条是
+ * 复活登记」）：
+ *  - 登记条目的世号 = 该 id 第 n 条 register（与申报无关，见 absorbRegisterEntry）；
+ *  - 注销的抵消上界 = 它落盘时点该 id 已在册的世数（位置计数事实，注销方无需申报）。
+ * 真复活形态天生满足「注销上界 < 登记世号」（注销落盘时这一世尚未登记，故未覆盖）；
+ * 「登记后注销」的正常收尾形态，上界 ≥ 世号 → 抵消成立。判据两端都不需要读对方的
+ * 盘上位置、也不依赖谁先写。
  *
  * 零 node 依赖（纯算法），进 index 桶出口。
  */
@@ -23,6 +42,11 @@ export const PENDING_REGISTER_ENTRY_TYPE = 'pending:register' as const
 /** pending unregister entry 的 customType 落盘字符串（协议 SSOT）。 */
 export const PENDING_UNREGISTER_ENTRY_TYPE = 'pending:unregister' as const
 
+/** pending register data 的复活登记申报键（协议 SSOT——emit 侧 / listener 透传 /
+ * 差集判据共用同一字面量，改名只动此处；漏传 = 静默回落全局抵消语义，故键名
+ * 必须单源不许各写各的字符串）。 */
+export const PENDING_REVIVE_EPOCH_KEY = 'reviveEpoch' as const
+
 /** collectActivePendingIds 的可选过滤（bte 对账便利入口用前缀过滤）。 */
 export interface CollectPendingIdsOptions {
   /** 只保留该前缀的 id（如 'bt-'）；缺省不过滤。 */
@@ -31,8 +55,25 @@ export interface CollectPendingIdsOptions {
 
 /** scanPendingEntries 的结果：register 原始 data 列表 + 已注销 id 集 + collect 字段映射视图。 */
 export interface PendingEntriesScan {
-  registerEntries: Array<{ data: Record<string, unknown> }>
+  /**
+   * register 原始 data 流水。epoch = 本条登记的世号（同一 id 的第 n 条 register，
+   * **与是否申报无关**）——差集本体据此逐条判「它是否已被某个注销覆盖」，不能只看
+   * 该 id 的最终世代（早世代的注销仍应抵消早世代登记）。
+   */
+  registerEntries: Array<{ data: Record<string, unknown>; epoch: number }>
   unregisteredIds: Set<string>
+  /**
+   * 登记世号视图：id → 该 id 至今第 n 条 register（**与申报无关**——「第几次登记」
+   * 是可数事实，申报只决定本条是否参与世代抵消判定）。消费方只读诊断；差集本体用
+   * registerEntries[].epoch 逐条判定。
+   */
+  registerEpochs: Map<string, number>
+  /**
+   * 注销世代上界视图：id → 该注销落盘时点此 id 已登记过的世数（同 id 多条注销取
+   * 最大值——收紧前一条会凭空复活已结清的旧世，安全侧是放宽）。只对申报复活的登记
+   * 条目生效；未申报条目按 {@link unregisteredIds} 全局抵消（历史语义）。
+   */
+  unregisterEpochs: Map<string, number>
   /**
    * register 首见字段视图（MF-2-1 单点）：id → type（string 才收，原样透传——归一化
    * 归消费方）。首见规则 = 首条 register 胜出：同 id 重复条目不覆盖；首条无 type
@@ -69,11 +110,15 @@ export function scanPendingEntries(entries: readonly unknown[]): PendingEntriesS
   const scan: PendingEntriesScan = {
     registerEntries: [],
     unregisteredIds: new Set(),
+    registerEpochs: new Map(),
+    unregisterEpochs: new Map(),
     registerTypes: new Map(),
     unregisterStatuses: new Map(),
     unregisterSettlements: new Map(),
   }
   const seenRegisterIds = new Set<string>()
+  // 世号按盘上顺序累计（「第 n 条登记」是顺序量），故扫描本体保留对 scan.*Epochs
+  // 的读写，不复用首见集合。
   for (const raw of entries) {
     if (!raw || typeof raw !== 'object') continue
     const entry = raw as { customType?: unknown; data?: unknown }
@@ -87,23 +132,44 @@ export function scanPendingEntries(entries: readonly unknown[]): PendingEntriesS
   return scan
 }
 
-/** register 条目处置：原始 data 收集 + 首见 type 视图。首见胜出（applyPendingDiff 首条 data 同口径）：占据即锁定，后续重复不覆盖；首条无 type 则该 id 恒无映射（不补位）。字段视图跳过空串 id。 */
+/** register 条目处置：原始 data 收集 + 首见 type 视图 + 世号推进。首见胜出（applyPendingDiff 首条 data 同口径）：占据即锁定，后续重复不覆盖；首条无 type 则该 id 恒无映射（不补位）。字段视图跳过空串 id。世号独立于首见锁定——每条同 id 登记一律推进（「第几次登记」是可数事实，与申报无关；申报只决定本条是否参与世代抵消判定）。 */
 function absorbRegisterEntry(
   scan: PendingEntriesScan,
   data: Record<string, unknown>,
   seenRegisterIds: Set<string>,
 ): void {
-  scan.registerEntries.push({ data })
-  if (typeof data.id === 'string' && data.id !== '' && !seenRegisterIds.has(data.id)) {
-    seenRegisterIds.add(data.id)
-    if (typeof data.type === 'string') scan.registerTypes.set(data.id, data.type)
+  const id = data.id
+  if (typeof id !== 'string' || id === '') {
+    scan.registerEntries.push({ data, epoch: 0 })
+    return
+  }
+  // 世号 = 该 id 的第 n 条 register（n 自 1 起，与是否申报无关）——「第几次登记」
+  // 本身是可数的确定事实，申报只决定本条是否参与世代抵消判定。首条未申报条目
+  // 世号 1，之后每次复活登记递增，判据两端同源，无口径分歧。
+  const epoch = (scan.registerEpochs.get(id) ?? 0) + 1
+  scan.registerEpochs.set(id, epoch)
+  scan.registerEntries.push({ data, epoch })
+  if (!seenRegisterIds.has(id)) {
+    seenRegisterIds.add(id)
+    if (typeof data.type === 'string') scan.registerTypes.set(id, data.type)
   }
 }
 
-/** unregister 条目处置：全局抵消集 + status 视图 + 结清视图（字段视图跳过空串 id；status 仅收词表成员不虚构终态；结清视图读 reason 事实——§3.3.6 权威通道不经 status 旧映射档，词表外 reason 解析为 unknown 照常入视图 fail-visible，非 string reason 是畸形 data 不入视图不抹除前值）。 */
+/** unregister 条目处置：抵消集 / 抵消世代上界 / status 视图 / 结清视图（字段视图跳过空串 id；status 仅收词表成员不虚构终态；结清视图读 reason 事实——§3.3.6 权威通道不经 status 旧映射档，词表外 reason 解析为 unknown 照常入视图 fail-visible，非 string reason 是畸形 data 不入视图不抹除前值）。
+ *
+ * 世代上界 = 本条注销落盘时点该 id 已在册的世数（位置计数事实——注销方无需申报，
+ * 见 applyPendingDiff 判据）。未申报复活的登记条目仍按 unregisteredIds 全局抵消，
+ * 故本视图只对申报条目生效。同 id 多条注销取最大上界：收紧前一条会凭空复活已结清
+ * 的旧世（安全侧是放宽）。 */
 function absorbUnregisterEntry(scan: PendingEntriesScan, data: Record<string, unknown>): void {
   if (typeof data.id !== 'string') return
   scan.unregisteredIds.add(data.id)
+  // 抵消上界 = 本条注销落盘时点该 id 已登记过的世数（可数事实，无需注销方申报）。
+  // 未申报复活的登记条目仍按 unregisteredIds 全局抵消，故此处只对复活条目生效。
+  const epochBound = scan.registerEpochs.get(data.id) ?? 0
+  if ((scan.unregisterEpochs.get(data.id) ?? Number.NEGATIVE_INFINITY) < epochBound) {
+    scan.unregisterEpochs.set(data.id, epochBound)
+  }
   if (data.id === '') return
   const status = data.status
   if (typeof status === 'string' && MAPPED_PENDING_STATUSES.has(status)) {
@@ -135,19 +201,42 @@ export function scanPendingFields(entries: readonly unknown[]): PendingFieldsSca
 }
 
 /**
- * 差集本体（规则单点）：register 首见去重 + unregister 全局抵消 + id 非法跳过。
+ * 差集本体（规则单点）：register 首见去重 + unregister 世代匹配抵消 + id 非法跳过。
  * 首见判定先于任何消费方过滤（seen.add 后即使调用方对首个 data 过滤丢弃，后续
  * 重复条目也不会顶上——与 pending 侧 filterActiveRegisters 的 seen 语义一致）。
  * 返回活跃 register 的原始 data 列表（按 entries 出现序）。
+ *
+ * 『活跃』粒度 = (id, 世代)：复活登记（reviveEpoch 申报）每出现一次推进世代，
+ * 其前所有注销的上界都小于新世代 → 本条重新进入 active。同世代的重复登记仍被首见
+ * 去重吸收（不重复计数）。未申报 reviveEpoch 的条目走全局抵消（历史零改动）；
+ * 申报条目按「注销上界 ≥ 本条世号」判定覆盖（上界 = 注销落盘时点已登记世数）。
  */
 export function applyPendingDiff(scan: PendingEntriesScan): Array<{ data: Record<string, unknown> }> {
   const active: Array<{ data: Record<string, unknown> }> = []
-  const seen = new Set<string>()
-  for (const { data } of scan.registerEntries) {
-    if (typeof data.id !== 'string' || scan.unregisteredIds.has(data.id) || seen.has(data.id)) continue
-    seen.add(data.id)
-    active.push({ data })
+  // 首见去重（活跃粒度 = id）：未申报复活的同 id 重复登记保留首条（历史语义）；
+  // 申报复活的条目总是最新世，覆盖为它携带的 data（本世代载荷）。
+  const kept = new Map<string, { data: Record<string, unknown>; order: number }>()
+  const order: string[] = []
+  for (const { data, epoch } of scan.registerEntries) {
+    const id = data.id
+    if (typeof id !== 'string') continue
+    const revived = data[PENDING_REVIVE_EPOCH_KEY] === true
+    // 抵消判据：未申报 → 注销集全局抵消（历史语义逐字不变）；申报 → 上界 ≥ 世号即被覆盖。
+    if (scan.unregisteredIds.has(id)) {
+      const covered = revived
+        ? (scan.unregisterEpochs.get(id) ?? 0) >= epoch
+        : true
+      if (covered) continue
+    }
+    const existing = kept.get(id)
+    if (existing === undefined) {
+      order.push(id)
+      kept.set(id, { data, order: 0 })
+    } else if (revived) {
+      kept.set(id, { data, order: existing.order })
+    }
   }
+  for (const id of order) active.push({ data: (kept.get(id) as { data: Record<string, unknown> }).data })
   return active
 }
 

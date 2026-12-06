@@ -214,26 +214,34 @@
         <DialogHeader>
           <DialogTitle>{{ t('settings.system.restartInstall') }}</DialogTitle>
           <DialogDescription>
-            {{ t('settings.system.confirmInstall', { version: state.latestRelease?.version }) }}
+            {{ t(isIncompatible ? 'settings.system.confirmInstallIncompatible' : keepsPiAlive ? 'settings.system.confirmInstallKeptAlive' : 'settings.system.confirmInstall', { version: state.latestRelease?.version }) }}
           </DialogDescription>
+          <p
+            class="text-[length:var(--text-xs)]"
+            :class="isIncompatible ? 'text-warn' : 'text-neutral-mid'"
+            data-testid="settings-update-confirm-pi-interruption"
+          >{{ t(interruption.translationKey) }}</p>
         </DialogHeader>
         <div class="flex justify-end gap-2 pt-4">
-          <Button variant="ghost" size="sm" @click="onLater">{{ t('settings.system.installLater') }}</Button>
+          <Button variant="ghost" size="sm" :data-testid="isIncompatible ? 'settings-update-confirm-postpone' : undefined" @click="onLater">
+            {{ t(isIncompatible ? 'settings.system.postpone' : 'settings.system.installLater') }}
+          </Button>
           <!-- demo 为 danger-solid 实底钮（P0-2 形态）；Button danger-solid 变体归 M7b（ui/button），
                现以 default（accent 实底）承载，M7b 落地后此处换 variant 即可 -->
           <Button
-            variant="default"
+            :variant="isIncompatible ? 'danger' : 'default'"
             size="sm"
-            data-testid="settings-update-confirm-install"
+            :data-testid="isIncompatible ? 'settings-update-confirm-incompatible' : 'settings-update-confirm-install'"
             @click="onConfirmInstall"
-          >{{ t('settings.system.installNow') }}</Button>
+          >{{ t(isIncompatible ? 'settings.system.exitAndUpgrade' : 'settings.system.installNow') }}</Button>
         </div>
       </DialogContent>
     </Dialog>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel } from '@taiji/shared'
 import { useI18n } from 'vue-i18n'
 import { RefreshCw, Download, CheckCircle2, AlertCircle, Loader2, ChevronRight, FolderOpen } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -249,6 +257,7 @@ import { useAppUpdate } from '@/composables/features/settings/useAppUpdate'
 import { useUpdateInstallActions } from '@/composables/features/settings/useUpdateInstallActions'
 import { useToast } from '@/composables/useToast'
 import { getDataDir, openUpdateManualDir } from '@/api/domains/settings'
+import { getCompatibleRestartCapability } from '@/lib/ipc'
 
 const { t } = useI18n()
 const { state, checkForUpdate, performDownload, performInstall, openFallbackUrl } = useAppUpdate()
@@ -258,6 +267,16 @@ const { error: toastError } = useToast()
 const { showConfirmDialog, onInstallClick, onConfirmInstall, onLater } =
   useUpdateInstallActions(performInstall)
 
+const keepsPiAlive = ref(false)
+const decision = computed(() =>
+  resolveLatestReleaseCompatDecision(state.latestRelease?.compat, __APP_VERSION__),
+)
+const isIncompatible = computed(() => decision.value !== 'compatible')
+const interruption = computed(() => {
+  const resolved = resolvePiInterruptionLabel(decision.value, keepsPiAlive.value)
+  return { ...resolved, translationKey: `settings.system.${resolved.key}` }
+})
+
 /** 手动通道折叠区开关（D9：默认展开——路径属常驻引导，用户可收起） */
 const manualChannelOpen = ref(true)
 
@@ -265,6 +284,12 @@ const manualChannelOpen = ref(true)
 const manualDir = ref<string | null>(null)
 
 onMounted(async () => {
+  try {
+    const capability = await getCompatibleRestartCapability()
+    keepsPiAlive.value = capability.keepsPiAlive === true
+  } catch {
+    keepsPiAlive.value = false
+  }
   try {
     const dir = await getDataDir()
     // 与 main 侧 MANUAL_ASSET_DIR = path.join(getDataDir(), 'update', 'manual') 同源

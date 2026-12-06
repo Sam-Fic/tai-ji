@@ -1,6 +1,6 @@
 {
   "name": "@taiji/electron",
-  "version": "0.13.8",
+  "version": "0.13.9",
   "private": true,
   "description": "AI Agent Desktop Workstation",
   "author": {
@@ -18,9 +18,12 @@
     "generate:ico": "node scripts/generate-ico.mjs",
     "build:runtime": "pnpm --filter @zhushanwen/subagent-core run build && pnpm --filter @taiji/runtime run build",
     "build:main": "vite build --config vite.config.main.ts",
+    "build:holder": "vite build --config vite.config.holder.ts",
+    "typecheck:holder": "tsc -p tsconfig.holder.json",
+    "typecheck:main": "tsc -p tsconfig.main.json",
     "build:preload": "vite build --config vite.config.preload.ts",
     "build": "pnpm run build:pre && electron-builder --publish never",
-    "build:pre": "node ../../scripts/check-pi-resources-links.mjs --fix && pnpm run prepare-builtin-extensions && node ../../scripts/verify-staged-extensions.mjs && pnpm run prepare-builtin-plugins && pnpm run build:runtime && pnpm run build:vite && pnpm run build:mobile && pnpm run build:main && pnpm run build:preload",
+    "build:pre": "node ../../scripts/check-pi-resources-links.mjs --fix && pnpm run prepare-builtin-extensions && node ../../scripts/verify-staged-extensions.mjs && pnpm run prepare-builtin-plugins && pnpm run build:runtime && pnpm run build:vite && pnpm run build:mobile && pnpm run build:main && pnpm run build:holder && pnpm run build:preload",
     "prepare-builtin-extensions": "bash ../../scripts/prepare-builtin-extensions.sh",
     "prepare-builtin-plugins": "bash ../../scripts/prepare-builtin-plugins.sh",
     "build:dir": "pnpm run build:pre && electron-builder --publish never --dir",
@@ -38,7 +41,8 @@
     "electron-store": "^10",
     "is-glob": "^4.0.3",
     "markdown-it-footnote": "^4.0.0",
-    "node-pty": "^1.0.0"
+    "node-pty": "^1.0.0",
+    "tar": "7.5.19"
   },
   "devDependencies": {
     "@taiji/frontend": "workspace:*",

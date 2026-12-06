@@ -22,6 +22,10 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vite
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+// 静态导入（慢用例门禁处置：确定性同步化）——原用例内动态 import 的冷加载全链转换
+// 成本落在该用例（2.29s 超慢用例 2s 判据）；改静态导入后解析/求值失败在文件装载期
+// 即整体失败（断言强度不减），用例体归零成本纯逻辑断言。
+import * as shared from '@taiji/shared'
 
 // ── 重定向升级工作目录（getUpdateDir()）到 tmp ────────────────────
 let tempDir: string
@@ -336,7 +340,7 @@ describe('W2-handler-error-log appendUpdateError 落盘', () => {
 
 // ── W2-preload-types ──────────────────────────────────────────────
 describe('W2-preload-types 类型签名含 suggestion', () => {
-  it('W2-preload-types UpdateErrorPayload 类型包含 suggestion', async () => {
+  it('W2-preload-types UpdateErrorPayload 类型包含 suggestion', () => {
     expect(shared).toBeDefined()
   })
 

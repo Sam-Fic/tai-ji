@@ -31,8 +31,11 @@ import {
   renderIncremental,
 } from '@taiji/ui/features/chat/markdown-incremental'
 import type { Message } from '@taiji/shared'
-import { chatStore, createTurnExpansion, useChatInstance } from '../shell/app-runtime'
+import { chatStore, createTurnExpansion, sessionList, useChatInstance } from '../shell/app-runtime'
+import { openSheet } from '../shell/sheet-manager'
 import { renderMermaidPlaceholder } from '../shell/mermaid-placeholder'
+import { collectChangesetPaths, createChangesetMarkdownEnv } from '../features/changeset-markdown-env'
+import { isChangesetPathIn } from '../features/git-path'
 
 const props = defineProps<{ sessionId: string }>()
 
@@ -42,9 +45,24 @@ const { t } = useI18n()
 
 const expansion = createTurnExpansion(computed(() => props.sessionId))
 
-/** markdown 路径链接化 env：loadFileCandidates 空数组（remote-use-mobile D7 面板族降级）→ 白名单空集，
- *  路径渲染为普通文本（与桌面 load 失败降级形态一致） */
-const EMPTY_ENV = { filePaths: new Set<string>(), localFiles: new Set<string>() }
+/** markdown 路径链接化 env：变更集双集合白名单（mobile-v3 P0 枝 3，design G10 / R-②-1）。
+ *  空变更集 = 两空 Set（两通路全关，路径渲染为普通文本）；Set 引用按值恒等记忆
+ *  （changeset-markdown-env 单源），流式 delta 每帧重建数组不失稳增量缓存。 */
+const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
+const changesetEnv = createChangesetMarkdownEnv(messages)
+
+/**
+ * openDrawer('detail') 变更集白名单匹配（design G10 分流处）：入参路径按 session cwd
+ * 相对化后与当前变更集路径集合比对（集合口径与 changesetEnv 同源 = 全部消息
+ * fileChanges 平铺——链接化了的路径点击时必命中，否则假入口）。变更集卡文件行 /
+ * 卡头（相对形态）恒命中；Markdown ②③④ 三路（.md-filepath / 歧义浮层 / 相对 href
+ * 绝对形态）命中才开。cwd 未知（会话不在册）→ 相对化退化原样，集合含相对形态时仍命中。
+ */
+function openDiffIfInChangeset(filePath: string): void {
+  const cwd = sessionList.value.find((s) => s.id === props.sessionId)?.cwd ?? ''
+  if (!isChangesetPathIn(cwd, filePath, collectChangesetPaths(messages.value))) return
+  openSheet('diffReview', { sessionId: props.sessionId, filePath })
+}
 
 const deps: ChatViewDeps = {
   // 数据获取器（core chat store 派生；messages 经 props 传入 ChatView，不再走 deps）
@@ -71,24 +89,55 @@ const deps: ChatViewDeps = {
   editAndResend: () => {},
   onForkAsk: () => {},
   onHandoffAsk: () => {},
-  openDrawer: () => {},
+  // [mobile-v3 P0 枝 3] detail 路由（G7 / G10）：变更集卡文件行 / 整卡 + Markdown 链接
+  // 三路 → diffReview Sheet（白名单匹配，不命中不开——spec §10.10「不造空 Sheet」）。
+  // 工具详情「查看差异」直达不经本函数（App.vue openSheet 直达——G6：文件不必在变更集内）。
+  openDrawer: (tab, opts) => {
+    if (tab === 'toolCall' && opts?.toolCallId !== undefined) {
+      openSheet('toolDetail', {
+        sessionId: props.sessionId,
+        toolCallId: opts.toolCallId,
+        toolCallSiblingIds: opts.toolCallSiblingIds ?? [],
+      })
+      return
+    }
+    if (tab === 'detail') {
+      if (typeof opts?.filePath === 'string' && opts.filePath !== '') openDiffIfInChangeset(opts.filePath)
+      return
+    }
+    // 其余 tab（doc 等）：移动壳无对应容器，不造空 Sheet
+  },
   onFileClick: () => {},
-  // [MF-12] 单步详情能力：移动壳无右抽屉（上面的 openDrawer 是 no-op）→ 显式声明无能力，
-  // 过程卡成员行转禁用态 + title 提示，不再静默吞点击（docs/todo/mobile-tool-call-detail-carrier.md）
-  supportsToolDetail: false,
+  // [mobile-v3 P0 枝 2] 成员行详情能力：toolDetail Sheet 载体在本壳（G2——成员行恢复
+  // 可点，不再禁用态；docs/todo/mobile-tool-call-detail-carrier.md 落定案）
+  supportsToolDetail: true,
+  // Markdown ④路相对 href 的解析基准（resolveHrefPath(base, href) → 绝对形态，经白名单
+  // 匹配相对化回比对；缺席 = 死链，G10 反向用例 ⑨ 依赖）
+  sessionCwdOf: (sid) => sessionList.value.find((s) => s.id === sid)?.cwd,
   // 浮层浏览器为桌面壳能力（display-containers §7.4）；移动壳无浮层容器，降级系统浏览器
   openBrowser: (url) => {
     window.open(url, '_blank', 'noopener')
   },
 
-  // 数据加载（remote-use-mobile D7 面板族 Phase 2：空候选 → 路径链接化降级普通文本）
-  loadFileCandidates: () => [],
+  // 数据加载（mobile-v3 P0 枝 3，R-②-1）：移动壳无项目文件索引——从当前变更集返回
+  // 匹配 basename 的候选（裸文件名歧义浮层选中打开 diffReview 的候选源；无 basename
+  // 参数 = 全部变更集文件）。同步返回（集合已内存派生，无 IO）。
+  loadFileCandidates: (sid, basename) => {
+    void sid
+    const paths = collectChangesetPaths(messages.value)
+    const matched = basename === undefined ? paths : paths.filter((p) => {
+      const idx = p.lastIndexOf('/')
+      return (idx >= 0 ? p.slice(idx + 1) : p) === basename
+    })
+    return matched.map((p) => ({ path: p, name: basename === undefined ? p : basename, type: 'file' as const }))
+  },
 
-  // 渲染桥接（渲染链下沉 ui 单源；copyLabel 注入——ui 渲染模块不依赖壳 i18n 单例）
-  renderMarkdown: (source) => renderMarkdownSegments(source, { ...EMPTY_ENV, copyLabel: t('composable.copyLabel') }),
+  // 渲染桥接（渲染链下沉 ui 单源；copyLabel 注入——ui 渲染模块不依赖壳 i18n 单例）。
+  // env = 变更集双集合（每次调用展开——Set 引用恒等，增量缓存 isCacheStable 不失稳）
+  renderMarkdown: (source) => renderMarkdownSegments(source, { ...changesetEnv.value, copyLabel: t('composable.copyLabel') }),
   renderMarkdownIncremental: async (source, cache, _sid, opts) => {
     const c = cache ?? createIncrementalRenderCache()
-    const result = await renderIncremental(source, c, { ...EMPTY_ENV, copyLabel: t('composable.copyLabel') }, opts)
+    const result = await renderIncremental(source, c, { ...changesetEnv.value, copyLabel: t('composable.copyLabel') }, opts)
     return { ...result, cache: c }
   },
   // ④ 占位降级（M-13 mermaid 行：图表在桌面查看；文案经 i18n，不养文案副本）
@@ -157,7 +206,6 @@ watch(
   },
 )
 
-const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
 // turnInFlight（ChatView 折叠门 prop，ADR-0201 相位契约 = core TURN_IN_FLIGHT_STATUSES：
 // streaming/waiting/retrying）移动壳刻意不传，走 ChatView 缺省 false——chatStore.isActive
 // 是「会话活跃」（isGenerating ∨ pendingSend，含 pending 空窗），与相位契约同名异义，喂入

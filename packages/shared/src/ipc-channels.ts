@@ -256,6 +256,9 @@ export const UPDATE_INSTALL = 'update:install' as const
 export const UPDATE_GET_PRELOADED = 'update:getPreloaded' as const
 /** 读取启动结果（invoke；consumed 一次性）。 */
 export const UPDATE_GET_LAUNCH_RESULT = 'update:getLaunchResult' as const
+export const PI_GET_GUIDANCE = 'pi:getGuidance' as const
+export const PI_RETRY_SETUP = 'pi:retrySetup' as const
+export const PI_GUIDANCE_CHANGED = 'pi:guidanceChanged' as const
 /** 读取代理配置（invoke）。 */
 export const UPDATE_GET_PROXY_CONFIG = 'update:getProxyConfig' as const
 /** 保存代理配置（invoke）。 */
@@ -266,6 +269,8 @@ export const UPDATE_TEST_PROXY = 'update:testProxy' as const
 export const UPDATE_GET_PENDING = 'update:getPending' as const
 /** 读取升级设置（invoke）。 */
 export const UPDATE_GET_SETTINGS = 'update:getSettings' as const
+/** 读取兼容重启能力（invoke；只读，不触发重启）。 */
+export const UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY = 'update:getCompatibleRestartCapability' as const
 /** 保存升级设置（invoke；局部更新）。 */
 export const UPDATE_SET_SETTINGS = 'update:setSettings' as const
 /** 打开手动升级产物目录（invoke；D9）。 */

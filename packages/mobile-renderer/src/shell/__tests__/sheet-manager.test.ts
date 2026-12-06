@@ -1,16 +1,32 @@
-// Sheet 单例互斥单测（remote-use-mobile-v2 §6.13 验收条款 3：打开新的先关旧的；
-// spec §4.3 浮层互斥 / A36 同一时刻最多一个 Sheet）。
+// Sheet 单槽状态机单测（remote-use-mobile-v2 §6.13 验收条款 3：打开新的先关旧的；
+// spec §4.3 浮层互斥 / A36 同一时刻最多一个 Sheet；mobile-v3 P0 枝 1：判别联合载荷 +
+// 单槽替换 + 焦点起点记忆 + closeAutoFocus 三分支守卫）。
 //
-// 纯逻辑单测（manager 槽位状态机）；壳级 Sheet 挂载消费归 u-sheets 按契约接线后由其
-// 交付 DOM 断言——本单元锁 manager 自身契约（单槽覆盖语义 + 封闭词表 + 幂等）。
-import { describe, expect, it, beforeEach } from 'vitest'
+// 纯逻辑单测（manager 槽位状态机 + 焦点链，happy-dom 承载焦点 API）；壳级 Sheet 挂载
+// 消费（App 级占位挂载 / 守卫绑定 / 消费方关闭）归 mobile-shell.spec.ts。本单元锁
+// manager 自身契约：单槽覆盖语义 + 判别载荷 + 封闭词表 + 同名幂等 + 起点生命周期。
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
+import { watch } from 'vue'
 import {
   activeSheet,
   closeSheet,
+  consumeSheetFocusAnchor,
+  handleSheetCloseAutoFocus,
   openSheet,
   resetSheetManagerForTesting,
+  sheetFocusAnchor,
+  sheetPayloadOf,
+  sheetSessionIdOf,
+  sheetState,
   type SheetName,
+  type ToolDetailSheetPayload,
 } from '../sheet-manager'
+
+const toolPayload: ToolDetailSheetPayload = {
+  sessionId: 'sid-tool',
+  toolCallId: 'tc-1',
+  toolCallSiblingIds: ['tc-1', 'tc-2'],
+}
 
 describe('Sheet 单例互斥（§6.13）', () => {
   beforeEach(() => {
@@ -19,6 +35,7 @@ describe('Sheet 单例互斥（§6.13）', () => {
 
   it('初始全关（null）；打开即活动槽位', () => {
     expect(activeSheet.value).toBeNull()
+    expect(sheetState.value).toBeNull()
     openSheet('form')
     expect(activeSheet.value).toBe('form')
   })
@@ -32,6 +49,14 @@ describe('Sheet 单例互斥（§6.13）', () => {
     expect(activeSheet.value).toBe('newTask')
   })
 
+  it('带载荷槽被普通槽顶掉（单槽覆盖），载荷随槽清空', () => {
+    openSheet('toolDetail', toolPayload)
+    expect(sheetPayloadOf('toolDetail')).toEqual(toolPayload)
+    openSheet('newTask')
+    expect(activeSheet.value).toBe('newTask')
+    expect(sheetPayloadOf('toolDetail')).toBeUndefined()
+  })
+
   it('closeSheet 归 null；null 态调用幂等', () => {
     openSheet('permission')
     closeSheet()
@@ -40,13 +65,13 @@ describe('Sheet 单例互斥（§6.13）', () => {
     expect(activeSheet.value).toBeNull()
   })
 
-  it('同名词重复打开幂等（不翻转、不闪烁）', () => {
+  it('无载荷同名重复打开幂等（不翻转、不闪烁）', () => {
     openSheet('subagentList')
     openSheet('subagentList')
     expect(activeSheet.value).toBe('subagentList')
   })
 
-  it('Sheet 名词表封闭（§6.13 八名；新增 Sheet 先扩表）', () => {
+  it('Sheet 名词表封闭（§6.13 九名；新增 Sheet 先扩表；subagentDetail 死项已删）', () => {
     const all: SheetName[] = [
       'newTask',
       'sessionActions',
@@ -55,8 +80,139 @@ describe('Sheet 单例互斥（§6.13）', () => {
       'model',
       'command',
       'subagentList',
-      'subagentDetail',
+      'toolDetail',
+      'diffReview',
     ]
-    expect(all).toHaveLength(8)
+    expect(all).toHaveLength(9)
+  })
+})
+
+describe('判别联合载荷（mobile-v3 P0 枝 1）', () => {
+  beforeEach(() => {
+    resetSheetManagerForTesting()
+  })
+
+  it('toolDetail 载荷入槽：sheetPayloadOf 判别收窄，sheetState 槽位携带 payload', () => {
+    openSheet('toolDetail', toolPayload)
+    expect(activeSheet.value).toBe('toolDetail')
+    expect(sheetState.value).toEqual({ name: 'toolDetail', payload: toolPayload })
+    expect(sheetPayloadOf('toolDetail')).toEqual(toolPayload)
+    expect(sheetPayloadOf('diffReview')).toBeUndefined()
+    // 判别收窄：name === 'toolDetail' 成员上 payload 形状可直取（类型层同款断言在 .types.ts）
+    const s = sheetState.value
+    expect(s?.name === 'toolDetail' && s.payload.toolCallId).toBe('tc-1')
+  })
+
+  it('同名重开幂等：载荷更新不重放（槽名不变 → 槽位视图零变化，载荷原地更新）', () => {
+    openSheet('toolDetail', toolPayload)
+    const replayed: Array<string | null> = []
+    // flush:'sync'：computed 槽名变化即时通知——同名重开不产生任何通知（「不重放」机器判据）
+    const stop = watch(activeSheet, (n) => replayed.push(n), { flush: 'sync' })
+    openSheet('toolDetail', { ...toolPayload, toolCallId: 'tc-2' })
+    stop()
+    expect(replayed).toEqual([])
+    expect(sheetPayloadOf('toolDetail')?.toolCallId).toBe('tc-2')
+  })
+
+  it('sheetSessionIdOf：会话上下文槽载荷 sessionId；无载荷槽恒 null', () => {
+    expect(sheetSessionIdOf()).toBeNull()
+    openSheet('toolDetail', toolPayload)
+    expect(sheetSessionIdOf()).toBe('sid-tool')
+    openSheet('diffReview', { sessionId: 'sid-diff', filePath: 'src/app.ts' })
+    expect(sheetSessionIdOf()).toBe('sid-diff')
+    openSheet('model')
+    expect(sheetSessionIdOf()).toBeNull()
+  })
+})
+
+describe('焦点起点记忆（mobile-v3 P0 枝 1）', () => {
+  let trigger: HTMLButtonElement
+  let other: HTMLButtonElement
+
+  beforeEach(() => {
+    resetSheetManagerForTesting()
+    trigger = document.createElement('button')
+    other = document.createElement('button')
+    document.body.append(trigger, other)
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    resetSheetManagerForTesting()
+  })
+
+  it('null→X 记录起点；X→Y 单槽替换与同名重开不动起点（起点恒属最初打开者）', () => {
+    trigger.focus()
+    openSheet('toolDetail', toolPayload)
+    expect(sheetFocusAnchor.value).toBe(trigger)
+    openSheet('model') // X→Y 替换：不动
+    expect(sheetFocusAnchor.value).toBe(trigger)
+    openSheet('model') // 同名重开：不动
+    expect(sheetFocusAnchor.value).toBe(trigger)
+  })
+
+  it('closeSheet 只清槽位；起点由归还消费清除（consume 读且清，幂等）', () => {
+    trigger.focus()
+    openSheet('toolDetail', toolPayload)
+    closeSheet()
+    expect(activeSheet.value).toBeNull()
+    expect(sheetFocusAnchor.value).toBe(trigger) // 只清槽位，起点保留
+    expect(consumeSheetFocusAnchor()).toBe(trigger) // 归还消费：读取
+    expect(sheetFocusAnchor.value).toBeNull() // 且清空
+    expect(consumeSheetFocusAnchor()).toBeNull() // 幂等
+  })
+})
+
+describe('closeAutoFocus 三分支守卫（Q4-A）', () => {
+  let trigger: HTMLButtonElement
+  let other: HTMLButtonElement
+
+  beforeEach(() => {
+    resetSheetManagerForTesting()
+    trigger = document.createElement('button')
+    other = document.createElement('button')
+    document.body.append(trigger, other)
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    resetSheetManagerForTesting()
+  })
+
+  it('分支①：槽位已有新 Sheet（被顶掉槽的关闭波）只 preventDefault 不聚焦、起点留给新槽', () => {
+    trigger.focus()
+    openSheet('toolDetail', toolPayload)
+    openSheet('model') // 槽位已被新 Sheet 占据
+    const evt = new Event('closeAutoFocus', { cancelable: true })
+    const pd = vi.spyOn(evt, 'preventDefault')
+    handleSheetCloseAutoFocus(evt)
+    expect(pd).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(trigger) // 守卫未做任何聚焦动作
+    expect(sheetFocusAnchor.value).toBe(trigger) // 起点未消费，留给新 Sheet 的关闭波
+  })
+
+  it('分支②：全关且起点存活 → preventDefault 压 reka 缺省 + 手动归还起点（归还消费后清）', () => {
+    trigger.focus()
+    openSheet('toolDetail', toolPayload)
+    closeSheet()
+    other.focus() // reka 缺省归还的触发元素已被顶替：守卫应归还起点而非保持当前焦点
+    const evt = new Event('closeAutoFocus', { cancelable: true })
+    const pd = vi.spyOn(evt, 'preventDefault')
+    const focusSpy = vi.spyOn(trigger, 'focus')
+    handleSheetCloseAutoFocus(evt)
+    expect(pd).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(trigger) // 归还起点
+    // 归还不滚动（G15 / T1b ④）：起点常已随虚拟滚动移出视口——裸 focus() 会把消息流
+    // 滚回触发行（阅读位置丢失），归还必须携 preventScroll。
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
+    expect(sheetFocusAnchor.value).toBeNull() // 归还消费后清
+  })
+
+  it('分支③：无起点 → 不拦（reka 缺省归还兜底）', () => {
+    const evt = new Event('closeAutoFocus', { cancelable: true })
+    const pd = vi.spyOn(evt, 'preventDefault')
+    handleSheetCloseAutoFocus(evt)
+    expect(pd).not.toHaveBeenCalled()
   })
 })

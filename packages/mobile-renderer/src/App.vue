@@ -44,7 +44,14 @@ import {
 } from './shell/app-runtime'
 import { connectionBannerI18nKey, hasConnectedOnce, shellConnectionState } from './shell/connection-view'
 import { navigateRoute, shellRoute, type ChatSourceDomain } from './shell/route'
-import { activeSheet, closeSheet, openSheet } from './shell/sheet-manager'
+import {
+  activeSheet,
+  closeSheet,
+  handleSheetCloseAutoFocus,
+  openSheet,
+  sheetSessionIdOf,
+  sheetState,
+} from './shell/sheet-manager'
 import { useVisualViewport } from './shell/use-visual-viewport'
 import BottomNav from './components/BottomNav.vue'
 import ActivityScreen from './screens/ActivityScreen.vue'
@@ -58,6 +65,8 @@ import PermissionSheet from './features/PermissionSheet.vue'
 import SessionsScreen from './screens/SessionsScreen.vue'
 import SettingsScreen from './screens/SettingsScreen.vue'
 import SubagentSheet from './features/SubagentSheet.vue'
+import ToolDetailSheet from './features/ToolDetailSheet.vue'
+import DiffReviewSheet from './features/DiffReviewSheet.vue'
 import ErrorBar from './views/ErrorBar.vue'
 
 // 权限审批状态（companion-bridge bus 订阅驱动；§6.18 降级分支 = 恒全局呈现，无归属一等分支）
@@ -163,11 +172,28 @@ watch(() => permission.error, (e) => {
   if (e) pendingPermissionAction = null
 })
 
+// ── 消费方关闭·防御层（G16 / spec §8.1 第 6 条，api.md 声明挂点落 App.vue）──────
+// 切换会话关闭会话上下文两 Sheet（toolDetail / diffReview 载荷含 sessionId，会话上下文
+// 消失即失义）。UI 路径切换会话必经路由离开（sessions-runtime watch(shellRoute) 已覆
+// 盖），本挂点为声明的防御层：不经路由转移的会话切换形态不残留僵尸 Sheet。判会话上下文
+// 槽经 sheetSessionIdOf（无载荷槽恒 null，其余槽行为不变，对齐 sessions-runtime 两挂点）。
+watch(activeSessionId, () => {
+  if (sheetSessionIdOf() !== null) closeSheet()
+})
+
 // 新建任务入口统一走 openSheet('newTask')（SessionsScreen 上抛 + 聊天空态入口共用）；
 // 创建完成关槽 + 切入聊天（u-shell-skeleton 立契的迁移落位）。
 function onTaskCreated(): void {
   closeSheet()
   navigateRoute('chat')
+}
+
+// 工具详情「查看差异」→ diffReview 槽（同槽替换，mobile-v3 P0 枝 2 G6）。直达不经
+// openDrawer('detail') 变更集白名单——工具详情的文件不必在变更集内（design G6 / api.md
+// 挂点节）；载荷 sessionId 取槽位现值（替换后 diffReview 归属同一会话）。
+function onToolDetailOpenDiff(filePath: string): void {
+  const sid = sheetSessionIdOf()
+  if (sid !== null) openSheet('diffReview', { sessionId: sid, filePath })
 }
 
 // 子代理行直落详情（u-activity 进行中屏上抛）：记直落目标 + 打开 subagentList 槽——
@@ -313,6 +339,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @submit="onSheetSubmit"
       @cancel="onSheetCancel"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 权限审批（无归属一等分支：恒全局呈现，§6.18 降级分支） -->
     <PermissionSheet
@@ -324,21 +351,24 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       @approve="onPermissionApprove"
       @deny="onPermissionDeny"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 新建任务（§6.12 项目 chip 主路径 + 手输兜底） -->
-    <NewTaskSheet :open="activeSheet === 'newTask'" @close="closeSheet()" @created="onTaskCreated" />
+    <NewTaskSheet :open="activeSheet === 'newTask'" @close="closeSheet()" @created="onTaskCreated" @close-auto-focus="handleSheetCloseAutoFocus" />
     <!-- 模型与思考档切换（§7.2 七值四段映射） -->
     <ModelSheet
       v-if="activeSessionId"
       :open="activeSheet === 'model'"
       :session-id="activeSessionId"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 命令面板（§6.13 插入输入框语义，不直接执行） -->
     <CommandSheet
       :open="activeSheet === 'command'"
       :session-id="activeSessionId"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
     <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 ActivityScreen 上抛） -->
     <SubagentSheet
@@ -347,6 +377,32 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       :session-id="activeSessionId"
       :initial-subagent-id="subagentDetailTarget"
       @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
+    />
+
+    <!-- 工具详情（mobile-v3 P0 枝 2：真实组件替换占位；载荷取自 sheetState 名匹配时非空）。
+         变更集审查 Sheet 已由枝 3 diff-review-sheet 落地。close-auto-focus 三分支守卫
+         统一经 sheet-manager 出口——槽位已被新 Sheet 占据只拦不聚焦 / 全关归还起点 /
+         无起点 reka 缺省。@open-diff 直达 diffReview 槽（不经变更集白名单——工具详情
+         「查看差异」的文件不必在变更集内，design G6）。 -->
+    <ToolDetailSheet
+      :open="activeSheet === 'toolDetail'"
+      :session-id="sheetState?.name === 'toolDetail' ? sheetState.payload.sessionId : ''"
+      :tool-call-id="sheetState?.name === 'toolDetail' ? sheetState.payload.toolCallId : ''"
+      :tool-call-sibling-ids="sheetState?.name === 'toolDetail' ? sheetState.payload.toolCallSiblingIds : []"
+      @close="closeSheet()"
+      @open-diff="onToolDetailOpenDiff"
+      @close-auto-focus="handleSheetCloseAutoFocus"
+    />
+    <!-- 变更集审查（mobile-v3 P0 枝 3：真组件替换占位；载荷取自 sheetState 名匹配时非空）。
+         只读承接物：footer 仅关闭，无采纳/写回动作（G9）；数据面 git.diff/file.read 双查询
+         RPC（G8，loader 状态机内收敛）；@close 直达 closeSheet（与 toolDetail 同范式）。 -->
+    <DiffReviewSheet
+      :open="activeSheet === 'diffReview'"
+      :session-id="sheetState?.name === 'diffReview' ? sheetState.payload.sessionId : ''"
+      :file-path="sheetState?.name === 'diffReview' ? sheetState.payload.filePath : undefined"
+      @close="closeSheet()"
+      @close-auto-focus="handleSheetCloseAutoFocus"
     />
   </div>
 </template>

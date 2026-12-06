@@ -38,7 +38,8 @@
       "extensions/universal/provider-aggregation/src/**",
       "extensions/universal/provider-live-sync/src/**",
       "packages/extension-protocol/src/aggregation.ts",
-      "packages/extension-protocol/src/provider-store-paths.ts"
+      "packages/extension-protocol/src/provider-store-paths.ts",
+      "packages/extension-protocol/src/extensions/model-refresh.ts"
     ],
     "shared": [
       "packages/shared/src/provider-store-paths.ts",

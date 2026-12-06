@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-session-reader",
-  "version": "0.15.4",
+  "version": "0.15.5",
   "type": "module",
   "main": "index.ts",
   "taiji": {

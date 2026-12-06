@@ -1,0 +1,821 @@
+{
+  "_meta": {
+    "purpose": "CI 确定性检查步 ↔ 本地执行面覆盖对账登记（D1，2026-12-05）：v0.13.8 发布线 PR CI 四轮 8 失败中 5 个属「CI 加门本地面不跟」类（shared-admission CI-only 门、builtin-plugins typecheck 零本地面等存量面差从未对过账）。本表把每个 ci.yml 带 run: 的步骤登记为四类之一：local（本地执行面 + grep 锚点）/ ci-only（豁免 + 理由）/ infra（纯基建 + 理由）/ aggregate（解掩蔽聚合步）。检查器 scripts/check-ci-gate-parity.mjs 做双向差集 + 锚点失配校验——CI 加步骤必须同步登记本表，登记面漂移即红。",
+    "keyForm": "<job>::<step name>（step name 全局不唯一、job 内唯一）",
+    "scope": ".github/workflows/ci.yml 全部带 run: 的步骤；build/release/coverage 等独立 workflow 不在范围（uses-only 步骤不登记）",
+    "surfaces": {
+      "pre-commit": ".githooks/install-hooks.sh（钩子模板 = 生成 pre-commit 的唯一源）",
+      "premerge": "scripts/pr-pre-merge.sh",
+      "quality-gates": "scripts/quality-gates.mjs",
+      "test-suites": "scripts/test-suites.mjs"
+    },
+    "gapCandidates": "kind=ci-only 的条目必须显式带 structural 字段（检查器强制）：structural=true = 结构性 CI-only 终态（2026-12-05 用户裁决固化，理由见 reason——本地跑了没意义/结果不可信/成本不成比例/语义天生属 CI）；structural=false = 缺口候选（待本地化裁决）。缺口候选已于 2026-12-05 全部收编清零（9 处 + W9 spawn-guard 边缘 1 处并入 local）"
+  },
+  "steps": {
+    "lint::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装（pnpm install --frozen-lockfile）"
+    },
+    "lint::ESLint": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "1. 前端 ESLint 检查"
+        },
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"lint\""
+        }
+      ]
+    },
+    "lint::Test - taste-lint rules": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "test-suites",
+          "anchor": "id: 'taste-lint'"
+        }
+      ],
+      "note": "quality-gates test-suite 门经 SUITES 装载本清单（scripts/test-suites.mjs 单一登记）"
+    },
+    "lint::Aggregate test results": {
+      "kind": "aggregate"
+    },
+    "typecheck::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "typecheck::TypeCheck - renderer": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "2. 前端 vue-tsc 类型检查"
+        },
+        {
+          "surface": "premerge",
+          "anchor": "typecheck:renderer"
+        }
+      ]
+    },
+    "typecheck::TypeCheck - renderer tests": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "typecheck:renderer-tests"
+        }
+      ]
+    },
+    "typecheck::Typecheck coverage reconciliation (renderer tests)": {
+      "kind": "ci-only",
+      "reason": "D13 红灯③对账器：双跑 vue-tsc（正式 + 全量）约 +3min，本地无等价执行点；renderer 测试 tsconfig 债务以登记债务复核口径治理",
+      "structural": true
+    },
+    "typecheck::TypeCheck - mobile-renderer": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "packages/(renderer|ui|mobile-renderer|core|extension-protocol)/src/"
+        },
+        {
+          "surface": "premerge",
+          "anchor": "typecheck:mobile-renderer"
+        }
+      ]
+    },
+    "typecheck::TypeCheck - runtime": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "typecheck:runtime"
+        }
+      ]
+    },
+    "typecheck::TypeCheck - shared": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"typecheck:shared\""
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：最底层数据源包（20+ 消费），小包 tsc 秒级"
+    },
+    "typecheck::TypeCheck - core": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"typecheck:core\""
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：pre-commit vue-tsc 的 import 传递只覆盖被引用源码，包级全量由本步承接"
+    },
+    "typecheck::TypeCheck - state-machine": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"typecheck:state-machine\""
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：基础设施包（四消费方），小包 tsc 秒级"
+    },
+    "typecheck::TypeCheck - extension-protocol": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "quality-gates",
+          "anchor": "typecheck:extension-protocol"
+        }
+      ],
+      "note": "dev-merge 边界 quality-gates typecheck 五处在列（跨层契约包，tsconfig 含测试文件）；pr-cr-fix 侧经 gate-suite 的 growth 门间接走 quality-gates 时同样执行"
+    },
+    "typecheck::TypeCheck - subagent-engine-sdk": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "subagent-engine-sdk + subagent-core typecheck"
+        }
+      ]
+    },
+    "typecheck::TypeCheck - subagent-core": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "subagent-engine-sdk + subagent-core typecheck"
+        }
+      ]
+    },
+    "typecheck::TypeCheck - pi extensions": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "2b. pi extensions ESLint + tsc 类型检查"
+        },
+        {
+          "surface": "premerge",
+          "anchor": "typecheck:extensions"
+        }
+      ]
+    },
+    "typecheck::TypeCheck - builtin plugins (resources)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "typecheck:builtin-plugins"
+        }
+      ],
+      "note": "2026-12-05 B1 本地化（#84-②）：v0.13.8 发布线实证的 CI-only 面收进 premerge，与 CI 步同命令同源"
+    },
+    "typecheck::Aggregate typecheck results": {
+      "kind": "aggregate"
+    },
+    "test-runtime::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-runtime::Test": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"test:runtime\""
+        },
+        {
+          "surface": "quality-gates",
+          "anchor": "coverage-gate.py"
+        }
+      ],
+      "note": "premerge TAIJI_SKIP_REAL_PI=1 与 CI 同口径；CI 额外 TAIJI_TEST_INTEGRATION=1 的池轨由 coverage-gate 同次插桩跑承接（2026-12-04 裁决 B 合并覆盖口径）"
+    },
+    "test-runtime::Slow-case gate (default track)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-slow-tests.mjs --if-fresh"
+        }
+      ],
+      "note": "慢用例判据同源（默认组单用例 >2s 红；集成门控资产豁免）"
+    },
+    "test-renderer::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-renderer::Test": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"test:renderer\""
+        },
+        {
+          "surface": "quality-gates",
+          "anchor": "coverage-gate.py"
+        }
+      ],
+      "note": "池轨同 test-runtime::Test 条目口径"
+    },
+    "test-renderer::Slow-case gate (default track)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-slow-tests.mjs --if-fresh"
+        }
+      ]
+    },
+    "test-main::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-main::Test": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"test:main\""
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：触发式（premerge Step 3.5，diff 触及 apps/electron 才跑，零常驻成本）；coverage-gate PKG_PREFIXES 不含 apps/electron，本步是 main 线唯一本地门；本地 mac 可覆盖 ubuntu 跑不了的 mac 专属用例"
+    },
+    "test-main::Slow-case gate (default track)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-slow-tests.mjs --if-fresh"
+        }
+      ]
+    },
+    "test-state-machine::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-state-machine::Test": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"test:state-machine\""
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：秒级套件，premerge 默认模式恒跑（与 mobile-renderer 同型）"
+    },
+    "test-state-machine::Slow-case gate (default track)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-slow-tests.mjs --if-fresh"
+        }
+      ]
+    },
+    "test-integration-pool::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-integration-pool::Test (integration pool, gate on)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "quality-gates",
+          "anchor": "coverage-gate.py"
+        }
+      ],
+      "note": "池轨本地执行点 = coverage-gate.py TAIJI_TEST_INTEGRATION=1 同次插桩（quality-gates coverage 门 / pr-cr-fix gate-suite coverage 步，2026-12-04 裁决 B+指示④）；CI 专职 job 逐包 pnpm test 与之同收集面"
+    },
+    "test-extensions::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-extensions::Build pi-subagent-cli": {
+      "kind": "infra",
+      "reason": "pi-subagent-cli bin e2e spawn dist/main.js（dist-first 加载），fresh checkout 无 dist 须先构建；本地开发环境常备 dist"
+    },
+    "test-extensions::Test": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"test:extensions\""
+        }
+      ],
+      "note": "CI 带 TAIJI_TEST_INTEGRATION=1；extensions 池轨本地由 coverage-gate 同次插桩承接（PKG_PREFIXES 含 extensions/）"
+    },
+    "test-extensions::Slow-case gate (default track)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-slow-tests.mjs --if-fresh"
+        }
+      ]
+    },
+    "test-extensions::Test - builtin plugins (resources)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "test-suites",
+          "anchor": "id: 'resources-plugins'"
+        }
+      ]
+    },
+    "test-extensions::Materialize .agents from skills snapshot": {
+      "kind": "infra",
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化（本地 worktree 经 symlink 直达实体）"
+    },
+    "test-extensions::Prepare builtin extensions (staged bundles)": {
+      "kind": "infra",
+      "reason": "builtin-ext-bundle 套件依赖 prepare 产出的 staged 产物（gitignored，fresh checkout 不存在）"
+    },
+    "test-extensions::Test - builtin-ext-bundle": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "test-suites",
+          "anchor": "id: 'builtin-ext-bundle'"
+        }
+      ]
+    },
+    "test-extensions::Test - scripts guards": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "test-suites",
+          "anchor": "id: 'scripts-guards'"
+        }
+      ]
+    },
+    "test-extensions::Aggregate test results": {
+      "kind": "aggregate"
+    },
+    "e2e-visual::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "e2e-visual::Install Playwright chromium": {
+      "kind": "infra",
+      "reason": "浏览器二进制安装"
+    },
+    "e2e-visual::Run visual E2E (mock track)": {
+      "kind": "ci-only",
+      "reason": "macOS 像素基线（ubuntu 无 CJK 字体，UI 全中文 → 跨平台 chromium diff 必超阈）；本地等价 = verify-taiji 视觉轨手工执行",
+      "structural": true
+    },
+    "e2e-visual::Token consume check (chromium track)": {
+      "kind": "ci-only",
+      "reason": "真实 vite dev server + Tailwind JIT + chromium computed-style 探针；本地 = verify-taiji 手工轨",
+      "structural": true
+    },
+    "e2e-behavior::Install dependencies (with electron binary)": {
+      "kind": "infra",
+      "reason": "依赖安装（含 electron 真二进制）"
+    },
+    "e2e-behavior::Run behavior E2E P0 smoke (mock track)": {
+      "kind": "ci-only",
+      "reason": "mac electron 真二进制 P0 smoke（10 条 @p0-smoke，workers=1）；本地 = dev-smoke / verify-taiji 手工轨",
+      "structural": true
+    },
+    "invariants::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "invariants::Integration fs-pool drift check": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "fs 池登记表漂移检查"
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：pre-commit 无条件段（实测 ~0.1s，与 CI 全量核对同语义，无触发面漏网）"
+    },
+    "invariants::Growth snapshot consistency check": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "quality-gates",
+          "anchor": "test-growth-gate.mjs"
+        }
+      ],
+      "note": "同源脚本：CI --check-snapshot 对账快照，本地 quality-gates test-growth 门跑增量测试对同一快照"
+    },
+    "invariants::Build dist packages (publish surface guard)": {
+      "kind": "infra",
+      "reason": "publish-surface 检查的构建前置（dist 产物 gitignored）"
+    },
+    "invariants::Publish surface guard (C-proc-11)": {
+      "kind": "ci-only",
+      "reason": "设计 D2 刻意不挂 pre-commit：dist 产物 gitignored、干净 checkout 上必红——CI 面是唯一可行执行环境（两级拦截等级声明的有意不对称）",
+      "structural": true
+    },
+    "invariants::ENV whitelist SSOT check": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check_env_whitelist_sync.py"
+        }
+      ]
+    },
+    "invariants::Materialize .agents from skills snapshot": {
+      "kind": "infra",
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化"
+    },
+    "invariants::Structure wiring check (non-workspace packages)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-structure-wiring.mjs"
+        }
+      ]
+    },
+    "invariants::Layering registry sync check": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check_layering_registry_sync.py"
+        }
+      ]
+    },
+    "invariants::Path whitelist check": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check_path_whitelist.py"
+        }
+      ]
+    },
+    "invariants::Runtime bundle static checks (noExternal parity + CJS bans)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "validate-runtime-bundle.sh"
+        }
+      ]
+    },
+    "invariants::Runtime cross-package import guard (runtime→core + apply-entry closure)": {
+      "kind": "ci-only",
+      "reason": "ci.yml 内联 shell+node 步骤（无独立脚本可复用），本地无等价执行段",
+      "structural": true
+    },
+    "invariants::Testid parity guard (D13 red-light #1)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-testid-parity.mjs"
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：pre-commit 无条件段（实测 ~0.02s）"
+    },
+    "invariants::Shared module admission guard (D14)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-shared-module-admission.mjs"
+        },
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"shared-admission\""
+        }
+      ],
+      "note": "2026-12-05 A1+A2 本地化（#84-①）：提交期触发段 + premerge 兜底，与 CI 同命令同源"
+    },
+    "invariants::pi semantics registry guard (G1)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-pi-semantics.mjs"
+        }
+      ]
+    },
+    "invariants::Engine package boundary guards (W9)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-engine-sdk-boundary.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "check-engine-package-boundary.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "check-engine-spawn-guard.mjs"
+        }
+      ],
+      "note": "三支全接（spawn-guard 为 2026-12-05 缺口候选边缘件收编：CI 步的三脚本链在 pre-commit W9 段同链补齐）"
+    },
+    "invariants::pi sync derived anchors guard": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-pi-sync.mjs"
+        }
+      ]
+    },
+    "invariants::Model reference drift guard (D8)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-model-references.mjs"
+        }
+      ]
+    },
+    "invariants::Thinking diff probe (G3)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "diff-probe-thinking.mjs"
+        }
+      ]
+    },
+    "invariants::Subagent channel bans (G4, full-repo)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check_subagent_channels.py"
+        }
+      ],
+      "note": "CI --all 全仓 = 本地 hook 被绕过时的等价拦截点（D7 通则）；本地 staged 触发"
+    },
+    "invariants::Subagent-core closure guard (D9-①)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-subagent-core-closure.mjs"
+        }
+      ]
+    },
+    "invariants::Subagent-core value-cycle guard (C-data-27)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-subagent-core-value-cycles.mjs"
+        }
+      ]
+    },
+    "invariants::Global slot-key ownership guard (C-state-20)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-global-slot-keys.mjs"
+        }
+      ]
+    },
+    "invariants::领域类型路径单源（D2 检查）": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-domain-type-path.mjs"
+        }
+      ]
+    },
+    "invariants::Subagent-service boundary guard (H3)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-subagent-service-boundary.mjs"
+        }
+      ]
+    },
+    "invariants::Record write surface guard (H4)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-record-write-surface.mjs"
+        }
+      ]
+    },
+    "invariants::Unsafe stream writes guard": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-unsafe-stream-writes.mjs"
+        }
+      ]
+    },
+    "invariants::Prompt outposts guard (A2, full-repo)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check_prompt_outposts.py"
+        }
+      ],
+      "note": "CI --all 全仓（staged 恒空的 checkout 上无 --all 会退化恒绿，D7 通则）；本地 staged 触发"
+    },
+    "invariants::Alias-tsconfig sync guard": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-alias-tsconfig-sync.mjs"
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：pre-commit 触发段（vitest.config / tsconfig staged 时，实测 ~1.7s）——漏镜像曾一次产生 138 条假阳性（PR #198）"
+    },
+    "invariants::Vitest test-guard mount guard": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-vitest-guard.mjs"
+        }
+      ]
+    },
+    "invariants::Test registry and pool guards": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-domain-map.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "check-domain-slices.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "check-zero-mock-pool.mjs"
+        },
+        {
+          "surface": "pre-commit",
+          "anchor": "check-integration-carriers.mjs"
+        }
+      ]
+    },
+    "invariants::Bun driver dual-run (zcode-session-source)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-bun-driver.mjs"
+        }
+      ],
+      "note": "本地 fail-open（bun 缺失放行），CI --require-bun 翻转为红——CI 是 bun 缺环境下的兜底覆盖"
+    },
+    "invariants::P-bundle gate (staged driver spec runtime-resolved form)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-pbundle.mjs"
+        }
+      ],
+      "note": "CI --rebuild 免 staged 产物重建后检查；pre-commit 2h-2 段按 staged 触发"
+    },
+    "invariants::CI vitest targets non-empty guard (G2)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-ci-vitest-targets.mjs"
+        }
+      ]
+    },
+    "invariants::Test suite wiring reconciliation": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-test-suite-wiring.mjs"
+        }
+      ]
+    },
+    "invariants::Hook script antipattern guard (G3)": {
+      "kind": "ci-only",
+      "reason": "检查 install-hooks.sh 自身反模式的 lint——钩子执行期自查无意义（自检恒真）",
+      "structural": true
+    },
+    "invariants::review-fix-loop dual-implementation parity guard": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-rfl-parity.mjs"
+        }
+      ]
+    },
+    "invariants::History read-model anti-regression guard (RL1)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-history-read-model.mjs"
+        }
+      ],
+      "note": "2026-12-05 缺口候选收编：pre-commit 无条件段（实测 ~0.5s，脚本全量扫描与 CI 同语义）"
+    },
+    "invariants::CI gate parity reconciliation (D1)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-ci-gate-parity.mjs"
+        },
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"ci-gate-parity\""
+        }
+      ],
+      "note": "对账器自身的三面接线（pre-commit 触发段 + premerge 步 + 本步）；判定数据 = 本登记表"
+    },
+    "invariants::Aggregate invariants results": {
+      "kind": "aggregate"
+    },
+    "e2e-on-diff::Validate e2e-map (ci field contract)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "validate-e2e-map.mjs"
+        }
+      ],
+      "note": "同命令自 2026-12-05 起含 C1 env 口径检查（vitest 目标命中池登记须带 TAIJI_TEST_INTEGRATION=1）"
+    },
+    "e2e-on-diff::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "e2e-on-diff::Run affected L1 e2e (serial, aggregate)": {
+      "kind": "ci-only",
+      "reason": "PR diff 上下文专属（fetch-depth 0 的 base diff 圈定受影响规则）；本地等价 = docs/TEST-STRATEGY.md「登记战役收口协议」逐条 dry-run + 开发期按改动范围跑",
+      "structural": true
+    },
+    "lint::Compat PR gate": {
+      "kind": "ci-only",
+      "reason": "compat 契约判定器按 PR base sha 逐 from-tag 链式重算 manifest compat（independent-update）——base sha 语境天生属 CI PR 事件，本地无等价执行点",
+      "structural": true
+    },
+    "typecheck::TypeCheck - holder (electron)": {
+      "kind": "ci-only",
+      "reason": "holder 域编译期检查（tsc -p tsconfig.holder.json）：holder 源码不在任何包级 tsconfig include，本地无挂接门禁面（apps/electron package.json 脚本可手跑但未入 pre-commit/premerge/quality-gates 任一面）——缺口候选，本地收编待裁决",
+      "structural": false
+    },
+    "typecheck::TypeCheck - main (electron)": {
+      "kind": "ci-only",
+      "reason": "main 域编译期检查（tsc -p tsconfig.main.json）：断链调用点唯一编译期信号，本地无挂接门禁面（apps/electron package.json 脚本可手跑但未入任一门禁面）——缺口候选，本地收编待裁决",
+      "structural": false
+    },
+    "test-extensions::Guard - compat static scan": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "[holder 判定器保护检查]"
+        }
+      ],
+      "note": "C-proc-33 唯一机器执行面（pi 词汇/墙钟判死零泄漏扫描）；pre-commit 同款直跑 node scripts/compat/probe/static-scan.mjs"
+    },
+    "invariants::Contract index sync guard (C-ext-33)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "[custom 负载契约双门检查（C-ext-33）]"
+        }
+      ],
+      "note": "C-ext-33 双门①：CONTRACTS 登记表 ↔ 磁盘契约文件 ↔ 生产码引用三方对账；pre-commit 按 contracts/extensions staged 触发同款直跑"
+    },
+    "invariants::Producer assert probe (C-ext-33)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "[custom 负载契约双门检查（C-ext-33）]"
+        }
+      ],
+      "note": "C-ext-33 双门②：producer-assert 断言面自检探针（合法载荷放行/非法载荷 fail-fast 行为对拍）；pre-commit 同段同触发"
+    }
+  }
+}

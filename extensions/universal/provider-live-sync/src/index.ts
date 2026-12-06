@@ -16,8 +16,12 @@
  * `allowNetwork:false` 走本地恢复相位并在任何凭据解析/入网前返回（pi-ai `dist/models.js`
  * runProviderRefreshPhase）——**零网络请求**。
  *
- * 「会话开着改配置 → 立即生效」的运行中热更新不提供（周期轮询已退役）：新配置在
- * 下次会话加载时生效。
+ * 两条刷新通道（同一同步链 `syncModelSnapshot`，不各写一份）：
+ *   ① 会话加载时（`session_start`）——零网络刷新一次，新配置从这里生效；
+ *   ② 按需触发（内部命令 `REFRESH_MODELS_COMMAND`）——runtime 在 `set_model` 失败后发
+ *      一次并等待完成回执，然后重试切换（见 runtime SessionModelControl 的自愈链）。
+ * 没有周期轮询、没有文件 watcher、没有可配置周期：周期化监视存储模拟实时属 ADR-0122
+ * 禁止形态（活状态走订阅推送，存储只做恢复源），故原 2s 轮询已整体退役（CHANGELOG 0.4.0）。
  *
  * 目录投喂（第二个职责，设计 §3.3 D1/D2）：taiji 的模型目录缓存
  * （`<getDataDir()>/provider-catalog-overlay.json`）经 pi 官方注册点
@@ -60,8 +64,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { REFRESH_MODELS_COMMAND } from "@zhushanwen/extension-protocol";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import { injectCatalogOverlay, type CatalogOverlayBridge } from "./catalog-bridge.ts";
 import { injectProviderInstances } from "./instances-bridge.ts";
@@ -106,6 +111,36 @@ async function refreshAndReport(modelRegistry: ExtensionContext["modelRegistry"]
   }
 }
 
+/**
+ * 同步链本体（`session_start` 与内部刷新命令**共用**，两条通道不各写一份）。
+ *
+ * 为什么必须共用而不是各写一份：这条链有三个顺序/护栏契约，任何一项在两条通道间漂移都会
+ * 产生难归因的不一致——① 注册对账必须先于刷新（expired/never-seen/损坏的目录 provider 没有
+ * `refreshModels` 钩子，pi 的刷新碰不到它，必须先补 `registerProvider`）；② models.json 缺失
+ * 护栏（缺失时刷新会以空配置重建可用集合，把一次坏写放大成自定义 provider 真正丢失）；
+ * ③ 刷新必须 await 到完成（调用契约见下方 `registerCommand` handler 注释）。
+ */
+async function syncModelSnapshot(
+  modelRegistry: ExtensionContext["modelRegistry"],
+  overlayBridge: CatalogOverlayBridge | null,
+  trigger: string,
+): Promise<void> {
+  // 注册对账先行（D5）：工厂期 expired / never-seen / 损坏的 provider 在缓存修复 /
+  // 变 fresh 后，由此补注册（挂 refreshModels 钩子）；随后的刷新才会碰到它们。
+  if (overlayBridge !== null) overlayBridge.reconcile();
+
+  if (!(await isModelsJsonPresent())) {
+    logger.debug(
+      `${trigger} → refresh skipped: models.json absent (rebuilding from an empty config would `
+      + "drop the user's custom providers; the engine keeps its spawn-time snapshot)",
+    );
+    return;
+  }
+
+  logger.debug(`${trigger} → refreshing model snapshot (local, no network)`);
+  await refreshAndReport(modelRegistry);
+}
+
 export default function providerLiveSync(pi: ExtensionAPI): void {
   // 最早期注入 pi handle——上方 logger 的 error 通道（appendEntry）由此生效（session-reader 同款）。
   setPiHandle(pi);
@@ -124,24 +159,48 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
       // 完成，无中间观察窗。
       if (instancesBridge !== null) instancesBridge.reconcile();
 
-      // 注册对账先行（D5）：工厂期 expired / never-seen / 损坏的 provider 在缓存修复 /
-      // 变 fresh 后，由此补注册（挂 refreshModels 钩子）；随后的刷新才会碰到它们。
-      if (overlayBridge !== null) overlayBridge.reconcile();
-
-      if (!(await isModelsJsonPresent())) {
-        logger.debug(
-          "models.json absent — refresh skipped (rebuilding from an empty config would drop "
-          + "the user's custom providers; the engine keeps its spawn-time snapshot)",
-        );
-        return;
-      }
-
-      logger.debug("session start → refreshing model snapshot (local, no network)");
-      await refreshAndReport(sessionCtx.modelRegistry);
+      // 共用同步链（内部含注册对账 D5 → models.json 缺失护栏 → 零网络刷新）。
+      await syncModelSnapshot(sessionCtx.modelRegistry, overlayBridge, "session start");
     } catch (err) {
       // 同步失败不阻断会话启动：下次 session_start 重试。
       const message = err instanceof Error ? err.message : String(err);
       logger.error(`session-start sync failed: ${message}`);
     }
+  });
+
+  /**
+   * 按需刷新内部命令（runtime 侧 `set_model` 失败后的自愈链触发点，命令名单源 =
+   * `@zhushanwen/extension-protocol` 的 `REFRESH_MODELS_COMMAND`）。
+   *
+   * **handler 必须 `await` 刷新完成**（而非 `void` 异步）：这项不是风格选择，是整条自愈链的
+   * 正确性前提——pi 的 `prompt` RPC 回执由 `preflightResult` 在扩展命令 handler **返回之后**
+   * 才发出（`dist/modes/rpc/rpc-mode.js` `case "prompt"` + `dist/core/agent-session.js`
+   * `prompt()` 内 `await this._tryExecuteExtensionCommand(text)`）。因此 runtime 侧
+   * `await sendSystemCommand(...)` 的 'sent' 语义是「handler 已返回」——刷新相对回执的先后序
+   * 由这个 await 保证；若改成 fire-and-forget，回执会在刷新开始前就发出去，runtime 随即
+   * 重试 `set_model` 仍会失败——整个自愈退化为赌博。
+   *
+   * **'sent' 不等价于「刷新已完成」**：handler 体内失败（`modelRegistry.refresh` reject 等
+   * 异常）被下方 try/catch 收容进扩展自身日志。不收容的话，pi 对 handler 抛错的处理是
+   * emitError 后仍 `return true` 判 handled（`dist/core/agent-session.js`
+   * `_tryExecuteExtensionCommand`）——异常只落 pi 的 extension error 事件、回执照发，
+   * 扩展日志通道反而无痕。收容后失败形态 = 'sent' 照常 + `host-triggered refresh failed`
+   * ERROR 日志；runtime 侧重试 `set_model` 即事后校验（不新增刷新后校验 RPC，ADR-0122）。
+   *
+   * 不做的事（划界）：不联网（恒 `allowNetwork:false`，本包的零网络语义不因这条新通道破例）、
+   * 不写任何持久化报告 entry（这是高频自愈路径，落 session JSONL 会污染会话）。
+   */
+  pi.registerCommand(REFRESH_MODELS_COMMAND, {
+    description: "Internal: reload the model snapshot from disk (host-triggered when a model switch hits a stale engine snapshot)",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      try {
+        await syncModelSnapshot(ctx.modelRegistry, overlayBridge, "host-triggered refresh");
+      } catch (err) {
+        // 吞错不抛：pi 对 handler 抛错仍判 handled（'sent' 照发），异常须落扩展自身日志
+        // 才可查（与上方 session_start 通道同款收容）。
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error(`host-triggered refresh failed: ${message}`);
+      }
+    },
   });
 }

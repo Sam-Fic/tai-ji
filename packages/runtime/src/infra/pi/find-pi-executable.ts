@@ -10,22 +10,21 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { execSync } from 'node:child_process'
 import { isPackaged } from '../../utils/runtime-env.js'
+import { PI_VERSION, piBinaryName } from '@taiji/shared'
+import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
 import { buildOutboundChildEnv } from '../spawn-env.js'
 
 // Find pi executable path (cross-platform). Search order:
-// Packaged: Resources/pi/pi-<plat>-<arch>
+// Packaged: runtime-cache → PATH
 // Dev: apps/electron/resources/pi/pi-<plat>-<arch> (prepare-pi-resources.sh 产物)
 //   fallback: PATH (which/where pi) → nvm → common locations
 export function findPiExecutable(projectRoot: string): string {
   const platform = process.platform  // 'darwin' | 'win32' | 'linux'
   const arch = process.arch          // 'arm64' | 'x64'
-  const binaryName = platform === 'win32'
-    ? `pi-windows-${arch}.exe`
-    : `pi-${platform}-${arch}`
+  const binaryName = piBinaryName(platform === 'win32' ? 'win32' : platform === 'linux' ? 'linux' : 'darwin', arch === 'x64' ? 'x64' : 'arm64')
 
   // Packaged mode: use bundled pi binary from resources
   if (isPackaged()) return findPackagedPi(binaryName)
-
   // Development mode: 优先用 resources/pi 里 prepare 的二进制（与打包版本统一）。
   // projectRoot = apps/electron/（dev 模式 app.getAppPath()，runtime 的 cwd），resources/pi 在其下。
   const devPi = findDevResourcesPi(projectRoot, binaryName)
@@ -42,20 +41,22 @@ export function findPiExecutable(projectRoot: string): string {
     ?? 'pi'
 }
 
-/** Packaged mode：Runtime's cwd = process.resourcesPath (set by runtime-manager.ts)。 */
+/** Packaged mode：数据目录版本缓存优先，PATH 兜底。 */
 function findPackagedPi(binaryName: string): string {
-  const bundledPi = join(process.cwd(), 'pi', binaryName)
-
-  if (!existsSync(bundledPi)) {
-    throw new Error(
-      `Bundled pi binary not found at ${bundledPi}. `
-      + `Expected binary: ${binaryName}. `
-      + 'The application installation may be corrupted.',
-    )
+  const cached = join(getPiRuntimeCacheDir(undefined, PI_VERSION), binaryName)
+  if (existsSync(cached)) {
+    console.log(`[process-manager] using runtime-cache pi: ${cached}`)
+    return cached
   }
-
-  console.log(`[process-manager] using bundled pi: ${bundledPi}`)
-  return bundledPi
+  const onPath = findPiOnPath(process.platform === 'win32')
+  if (onPath) {
+    console.log(`[process-manager] using PATH pi: ${onPath}`)
+    return onPath
+  }
+  throw new Error(
+    `pi binary not found in runtime-cache at ${cached} or on PATH. `
+    + `Expected runtime-cache binary: ${binaryName}. Open pi setup guidance to retry the download.`,
+  )
 }
 
 /** Dev mode：apps/electron/resources/pi 里 prepare 的二进制；缺失时 warn 并返回 undefined。 */

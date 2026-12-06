@@ -11,10 +11,10 @@
 // 重启收尾路径 = pending:register 三键的 name。两条路径都汇入本函数的 params.label，
 // deathSeq 后 kind 不再决定文案（D3 例外2 内容确定性）。
 
-/** managed session 完成通知的送达 customType（D9）。与 packages/shared
- *  COMPLETE_NOTIFY_CUSTOM_TYPES 追加值、core extractNotifyRecords 分支字面量三处同值，
- *  改名需三处同步（shared 为渲染侧 SSOT，本包不能 import @taiji/shared——非依赖）。 */
-export const MANAGED_SESSION_NOTIFY_CUSTOM_TYPE = "managed-session-notify";
+import { MANAGED_SESSION_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
+
+/** managed session 完成通知的送达 customType（契约索引单源）。 */
+export const MANAGED_SESSION_NOTIFY_CUSTOM_TYPE = MANAGED_SESSION_NOTIFY_CONTRACT.customType;
 
 /** stderr 摘要上限（截尾，迁移自 completion-backflow——诊断价值 > 完整性，防爆量撑爆文案） */
 const STDERR_TAIL_LIMIT = 400;
@@ -77,7 +77,7 @@ export interface ManagedNotifyDetails {
 	 * sessionId 为诊断冗余，缺席不影响消费。
 	 */
 	sessionId?: string;
-	reason: string;
+	reason: import("@zhushanwen/extension-protocol/contracts").ManagedSessionNotifyProducer["reason"];
 	/** 批内处理完毕笔数（runtime fulfillsN 直供，缺省回退批长——见 watch-coordinator） */
 	fulfills: number;
 	label: string;

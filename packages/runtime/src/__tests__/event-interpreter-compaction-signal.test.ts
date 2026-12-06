@@ -24,12 +24,14 @@ const SID = 'sid-c1'
 function makeInterpreter(overrides: {
   send?: (m: ServerMessage) => void
   getPiEntries?: () => Promise<readonly unknown[] | undefined>
+  onCompactionContextEstimate?: (sid: string, estimatedTokens: number) => void
 } = {}) {
   const sent: ServerMessage[] = []
   const send = overrides.send ?? ((m: ServerMessage) => { sent.push(m) })
   const getPiEntries = overrides.getPiEntries
-  const interp = new EventInterpreter(SID, { send, getPiEntries })
-  return { interp, sent, getPiEntries }
+  const onCompactionContextEstimate = overrides.onCompactionContextEstimate ?? vi.fn()
+  const interp = new EventInterpreter(SID, { send, getPiEntries, onCompactionContextEstimate })
+  return { interp, sent, getPiEntries, onCompactionContextEstimate }
 }
 
 /** 构造 customStart message 事件（落盘信号载体，形态与 event-adapter 翻译产物一致）。 */
@@ -43,8 +45,12 @@ function customStart(customType: string, details: Record<string, unknown> | unde
   }
 }
 
-function signalDetails(compactionId?: string): Record<string, unknown> {
-  return { source: COMPACTION_ENTRY_APPENDED_SOURCE, ...(compactionId !== undefined ? { compactionId } : {}) }
+function signalDetails(compactionId?: string, tokensAfter?: number): Record<string, unknown> {
+  return {
+    source: COMPACTION_ENTRY_APPENDED_SOURCE,
+    ...(compactionId !== undefined ? { compactionId } : {}),
+    ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+  }
 }
 
 function compactionEntry(id: string, summary: string, tokensBefore: number) {
@@ -192,5 +198,34 @@ describe('pickCompactionEntryForSignal 纯函数（选择序：id 精确 → 尾
     expect(pickCompactionEntryForSignal([messageEntry('m1')], 'c1')).toBeUndefined()
     // summary/tokensBefore 非预期形状 → 字段置 undefined（消费方 readCompactionSummary 缺省透传）
     expect(pickCompactionEntryForSignal([{ type: 'compaction', id: 'c1' }], 'c1')).toEqual({ summary: undefined, tokensBefore: undefined })
+  })
+})
+
+describe('落盘信号 tokensAfter → 压缩估算登记（onCompactionContextEstimate）', () => {
+  it('信号携带正数 tokensAfter → 回调收到 (sessionId, tokensAfter)，分界行帧照常合成', async () => {
+    const entries = [messageEntry('m1'), compactionEntry('c-new', '本次摘要', 9000)]
+    const { interp, sent, onCompactionContextEstimate } = makeInterpreter({ getPiEntries: async () => entries })
+
+    interp.interpret([customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c-new', 100_200))])
+    await flushAsync()
+
+    expect(onCompactionContextEstimate).toHaveBeenCalledTimes(1)
+    expect(onCompactionContextEstimate).toHaveBeenCalledWith(SID, 100_200)
+    // 估算登记不取代分界行（两路消费同一信号：估算帧走 onCompactionContextEstimate → runtime
+    // 防抖重拉发布；分界行走 getPiEntries 合成）
+    expect(sent.filter((m) => m.type === 'message.compactionSummary')).toHaveLength(1)
+  })
+
+  it.each([
+    ['tokensAfter 缺省（扩展读不到投影，降级不猜）', undefined],
+    ['tokensAfter 非正数（无意义估算）', 0],
+    ['tokensAfter 非有限数', Number.NaN],
+  ])('%s → 不登记', async (_name, tokensAfter) => {
+    const { interp, onCompactionContextEstimate } = makeInterpreter({ getPiEntries: async () => [compactionEntry('c1', 's', 1)] })
+
+    interp.interpret([customStart(SMART_CONTEXT_NOTICE_CUSTOM_TYPE, signalDetails('c1', tokensAfter as number | undefined))])
+    await flushAsync()
+
+    expect(onCompactionContextEstimate).not.toHaveBeenCalled()
   })
 })

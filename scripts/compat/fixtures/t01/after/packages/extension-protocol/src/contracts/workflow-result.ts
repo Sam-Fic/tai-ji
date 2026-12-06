@@ -1,0 +1,18 @@
+import { Type, type Static } from 'typebox'
+
+export const DetailsSchema = Type.Object({
+  status: Type.Union([Type.Literal('done'), Type.Literal('closed'), Type.Literal('running'), Type.Literal('failed'), Type.Literal('cancelled')]),
+  result: Type.String(),
+  id: Type.String(),
+}, { required: ['id', 'status', 'result'], additionalProperties: false })
+
+export type Details = Static<typeof DetailsSchema>
+
+export const contract = {
+  id: 'workflow-result',
+  customType: 'workflow-result',
+  payload: 'details' as const,
+  stripUnknown: true,
+  producerSchema: DetailsSchema,
+  schema: DetailsSchema,
+}

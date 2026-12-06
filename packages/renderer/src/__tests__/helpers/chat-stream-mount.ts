@@ -26,7 +26,7 @@ import { vi } from 'vitest'
 import { defineComponent, h, type ComponentOptions, type VNode } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Message } from '@taiji/shared'
-import { createMockDeps } from '@taiji/ui/features/chat/__tests__/helpers'
+import { createMockDeps } from '../../../../ui/src/features/chat/__tests__/helpers'
 
 /**
  * 聊天流壳 deps mock 单例（ChatViewDeps 全字段必填默认面，零真 store；测试可断言 vi.fn 调用）。

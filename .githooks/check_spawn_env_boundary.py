@@ -412,10 +412,21 @@ EXEMPT_CALLSITES = [
         "无 env 传播意图",
     ),
     (
-        "supervisor/windows-process.ts",
-        "taskkill.exe",
-        "Windows 终止进程树的 kill 操作，数组参数不经 shell，无 env 传播意图",
+        "supervisor/process-tree/posix.ts",
+        "execFileSync('pgrep'",
+        "pgrep -P 只读进程树枚举，由 windows-process/port-discoverer 原豁免调用迁移，环境与行为不变",
     ),
+    (
+        "supervisor/process-tree/posix.ts",
+        "ps -p",
+        "ps -o comm= 只读进程名白名单判定，由 port-discoverer 原豁免调用迁移，环境与行为不变",
+    ),
+    (
+        "supervisor/process-tree/windows.ts",
+        "execFileSync(",
+        "tasklist 只读进程名判定与 taskkill 树终止，由原 port-discoverer/windows-process 豁免调用迁移，环境与行为不变",
+    ),
+
 ]
 
 

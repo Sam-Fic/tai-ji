@@ -55,6 +55,15 @@ export function createTsxPathsTsconfig(): TsxPathsTsconfig {
           // 形态 import aggregation 契约，裸名映射覆盖不到子路径 → 同族撞
           // ERR_PACKAGE_PATH_NOT_EXPORTED（f050b6853 起）
           '@zhushanwen/extension-protocol/*': [join(PACKAGES_ROOT, 'extension-protocol', 'src', '*.ts')],
+          // 出口文件名 ≠ 子路径名的子出口（通配 src/*.ts 脱靶 → require 撞
+          // ERR_PACKAGE_PATH_NOT_EXPORTED）：显式映射到入口文件。
+          // ./contracts 由 shared message.ts 引入（barrel 减载重构 fcdd6d678），
+          // fork 子进程经 shared barrel 传染至此；其余三个为同族隐患预防性补齐。
+          '@zhushanwen/extension-protocol/contracts': [join(PACKAGES_ROOT, 'extension-protocol', 'src', 'contracts-entry.ts')],
+          '@zhushanwen/extension-protocol/contracts-index': [join(PACKAGES_ROOT, 'extension-protocol', 'src', 'contracts-index-entry.ts')],
+          '@zhushanwen/extension-protocol/background-task': [join(PACKAGES_ROOT, 'extension-protocol', 'src', 'background-task-entry.ts')],
+          '@zhushanwen/extension-protocol/scheduler-store': [join(PACKAGES_ROOT, 'extension-protocol', 'src', 'scheduler-store-entry.ts')],
+          '@zhushanwen/extension-protocol/provider-store-paths': [join(PACKAGES_ROOT, 'extension-protocol', 'src', 'provider-store-paths.ts')],
           '@zhushanwen/state-machine': [join(PACKAGES_ROOT, 'state-machine', 'src', 'index.ts')],
           // extension-protocol 的运行时依赖（其 src/extensions/plan/state-machine.ts 静态
           // import 它）：与协议包同族——workspace 内 TS 源码直连形态，exports 无 require

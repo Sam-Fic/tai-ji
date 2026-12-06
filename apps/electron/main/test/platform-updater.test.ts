@@ -30,6 +30,9 @@ const childProcessMocks = vi.hoisted(() => ({
 const electronMocks = vi.hoisted(() => ({
   isPackaged: true,
   execPath: '/Applications/TaiJi.app/Contents/MacOS/TaiJi',
+  // platform-updater 渡口判据（dmg-r1-8）读 app.getVersion()：fixture 无 compat 条目 →
+  // resolveCompatDisposition 落 'missing' → ferryUpgradable=false → stdio 'ignore'（断言基准）
+  version: '0.9.0',
 }))
 
 vi.mock('node:child_process', () => ({
@@ -39,6 +42,7 @@ vi.mock('electron', () => ({
   app: {
     get isPackaged() { return electronMocks.isPackaged },
     get execPath() { return electronMocks.execPath }, // 注：实际用 process.execPath，这里 mock app 仅为检查
+    getVersion: () => electronMocks.version,
   },
 }))
 

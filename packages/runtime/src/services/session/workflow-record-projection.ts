@@ -103,6 +103,9 @@ function projectAskStepToAgentCall(ask: RunAskStepFold): WorkflowAgentCall {
     agent: ask.agentName,
     ...(ask.phase !== undefined ? { phase: ask.phase } : {}),
     status: stepStatus,
+    // [D6 绑定透传] 续写复用行的绑定 record id（fold 骨架行透传）——workflow-step-merge
+    // 供复用行反查被复用 record 填 sessionId；首派行缺席不造键
+    ...(ask.memberRecordId !== undefined ? { memberRecordId: ask.memberRecordId } : {}),
     startedAt: toIso(ask.startedAt),
     ...(ask.settled !== undefined ? { completedAt: toIso(ask.settled.ts) } : {}),
     ...(ask.settled?.durationMs !== undefined ? { durationMs: ask.settled.durationMs } : {}),
@@ -268,16 +271,17 @@ export function projectSubagentModelDetailIntoRuns(
   translateMemberModel?: (engineId: string, rawModelRef: string) => string,
 ): WorkflowRunRecord[] {
   if (runs.length === 0) return runs
-  const byRun = buildMemberIndexByRun(subagents)
+  const { byStep: byRun, byId: byMemberRun } = buildMemberIndexByRun(subagents)
   let result: WorkflowRunRecord[] | null = null
   for (let i = 0; i < runs.length; i++) {
     const run = runs[i]!
     const byStep = byRun.get(run.runId)
+    const byMemberId = byMemberRun.get(run.runId)
     const runOverride = query?.getRunOverride(sessionId, run.runId, resolved)
     // 需重建的 run（changed）记入 updated；skip run 保持 undefined（循环尾原样写回）
     let updated: WorkflowRunRecord | undefined
-    if (byStep !== undefined || runOverride !== undefined) {
-      updated = enhanceRunAgentCalls(run, byStep, runOverride, translateMemberModel)
+    if (byStep !== undefined || byMemberId !== undefined || runOverride !== undefined) {
+      updated = enhanceRunAgentCalls(run, byStep, byMemberId, runOverride, translateMemberModel)
     }
     // 惰性拷贝 + 全索引写（与 session-records.ts enhanceSubagentDetails 已修形态同款，
     // 两处注释互引防第三份手写副本）：result 惰性 slice(0, i) 只覆盖首个 changed 之前
@@ -291,25 +295,40 @@ export function projectSubagentModelDetailIntoRuns(
 
 /**
  * [projectSubagentModelDetailIntoRuns 拆分] 成员圈定索引：(parentRunId, stepIndex) →
- * 权威 record（同判据 pickAuthoritativeRecord：running 优先，次取 startedAt 最新）。
- * 独立小函数：嵌套循环与 undefined 长链是圈复杂度计数大户，主遍历函数保持平铺
- * （与 resolveWorkflowOrigin 同款取向）。
+ * 权威 record（同判据 pickAuthoritativeRecord：running 优先，次取 startedAt 最新）+
+ * 并行绑定索引 (parentRunId, record id) → record——后者供成员复用续写行反查（续写
+ * call.id 与复用 record.stepIndex 错位，stepIndex 索引对复用行永远 miss，见
+ * workflow-step-merge.buildMemberBindingIndex 同型注释）。独立小函数：嵌套循环与
+ * undefined 长链是圈复杂度计数大户，主遍历函数保持平铺（与 resolveWorkflowOrigin
+ * 同款取向）。
  */
-function buildMemberIndexByRun(subagents: SubagentRecord[]): Map<string, Map<number, SubagentRecord>> {
-  const byRun = new Map<string, Map<number, SubagentRecord>>()
+function buildMemberIndexByRun(subagents: SubagentRecord[]): {
+  byStep: Map<string, Map<number, SubagentRecord>>
+  byId: Map<string, Map<string, SubagentRecord>>
+} {
+  const byStepRun = new Map<string, Map<number, SubagentRecord>>()
+  const byIdRun = new Map<string, Map<string, SubagentRecord>>()
   for (const record of subagents) {
     const runId = record.parentRunId
+    if (runId === undefined) continue
     const stepIndex = record.stepIndex
-    if (runId === undefined || stepIndex === undefined) continue
-    let byStep = byRun.get(runId)
-    if (byStep === undefined) {
-      byStep = new Map<number, SubagentRecord>()
-      byRun.set(runId, byStep)
+    if (stepIndex !== undefined) {
+      let byStep = byStepRun.get(runId)
+      if (byStep === undefined) {
+        byStep = new Map<number, SubagentRecord>()
+        byStepRun.set(runId, byStep)
+      }
+      const incumbent = byStep.get(stepIndex)
+      if (incumbent === undefined || pickAuthoritativeMember(record, incumbent)) byStep.set(stepIndex, record)
     }
-    const incumbent = byStep.get(stepIndex)
-    if (incumbent === undefined || pickAuthoritativeMember(record, incumbent)) byStep.set(stepIndex, record)
+    let byId = byIdRun.get(runId)
+    if (byId === undefined) {
+      byId = new Map<string, SubagentRecord>()
+      byIdRun.set(runId, byId)
+    }
+    if (!byId.has(record.subagentId)) byId.set(record.subagentId, record)
   }
-  return byRun
+  return { byStep: byStepRun, byId: byIdRun }
 }
 
 /**
@@ -388,12 +407,18 @@ function applyAgentCallEnhancement(call: WorkflowAgentCall, target: AgentCallEnh
 function enhanceRunAgentCalls(
   run: WorkflowRunRecord,
   byStep: Map<number, SubagentRecord> | undefined,
+  byMemberId: Map<string, SubagentRecord> | undefined,
   runOverride: SubagentModelOverrideStatus | undefined,
   translateMemberModel: ((engineId: string, rawModelRef: string) => string) | undefined,
 ): WorkflowRunRecord | undefined {
   let changed = false
   const agentCalls = run.agentCalls.map((call) => {
-    const target = callEnhancementTarget(byStep?.get(call.id), runOverride, translateMemberModel)
+    // 复用续写行 stepIndex 圈定 miss 时按绑定键反查被复用 record（同 workflow-step-merge
+    // 复用行关联）——否则该行 model/override/回执键增强永久缺失
+    const member =
+      byStep?.get(call.id) ??
+      (call.memberRecordId !== undefined ? byMemberId?.get(call.memberRecordId) : undefined)
+    const target = callEnhancementTarget(member, runOverride, translateMemberModel)
     if (target === undefined || agentCallFieldsEqual(call, target)) return call
     changed = true
     return applyAgentCallEnhancement(call, target)

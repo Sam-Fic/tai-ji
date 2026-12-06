@@ -537,6 +537,10 @@ pi session 文件（JSONL）中通过 `parentId` 构建的逻辑树结构。同�
 ### Sheet（移动壳浮层原语）
 `@taiji/ui` 的移动端浮层原语（底部滑出面板），移动壳全部浮层的唯一出口——禁止手写 `fixed inset-0 z-*` 浮层（L0 grep 机器检查）。壳侧经 sheet-manager 单例互斥消费（同一时刻至多一个活动 Sheet，打开新的先关旧的；八名封闭词表：form/permission/newTask/model/command/subagentList/subagentDetail/sessionActions）。聚焦管理与退场动画由原语承载。
 
+### 复活世代（reviveEpoch）
+
+pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（轮始 markRoundStarted / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑轮无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/pending-notifications/src/index.ts`。
+
 ### 待回答条（pending form bar）
 聊天输入区上方的待办入口条（remote-use-mobile-v2 §6.5/§7.1 输入区固定顺序之一）：form/planReview/dialog 三型请求任一在场时呈现（黄色提示色），点击打开 FormSheet 作答；ask-user 表单在场时 Composer 隐藏（互斥面仅 ask-user，planReview/dialog 与 Composer 并存）。数据源与「进行中」页聚合区、底部导航计数消费同一份待办状态（sessions-runtime 待回答覆盖读口 + companion-bridge 分区，同源构造性一致）；作答回传通道与桌面一致（extension.ui_response / dialog queue 双源路由）。
 

@@ -238,6 +238,12 @@ export function markResurrectedImpl(record: ExecutionRecord, wasClosed: boolean,
   }
   resurrectClosed(record);
   ctx.register(record);
+  // [复活登记 · 设计注] markResurrected 是一切冷查动作（message / close / setModel）
+  // 共用的原语，**不在**这里发复活登记——close 与 model switch 对归档 record 的冷查
+  // 不跑任何轮，没有配对注销，在此发射会留下永久活跃 pending（goal 永久 defer 的
+  // 镜像卡死）。复活登记的发射缝 = 「确定会跑轮」的写点：chat 域 markRoundStarted
+  // （轮终注销配对）/ workflow 成员复用（tryReviveWorkflowMember，成员终局注销配对）
+  // / run resume（resume-run，run 终局注销配对）。
 }
 
 /**

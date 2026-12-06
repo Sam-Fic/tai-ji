@@ -27,18 +27,18 @@
  *
  * 5. Windows 用 taskkill /PID /T /F 原子终止整棵进程树；Unix 保留上述信号时序。
  *
- * 依赖方向：process-control → node:child_process + safe-env + windows-process + electron(app)
+ * 依赖方向：process-control → node:child_process + safe-env + process-tree + electron(app)
  */
-import { type ChildProcess, spawn, execFileSync } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, renameSync, statSync, writeFileSync, chmodSync, type WriteStream } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { app } from 'electron'
-import { RUNTIME_ID_ENV } from '@taiji/shared'
+import { RUNTIME_ID_ENV, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import { readMainLogMaxBytes } from '../logs/main-logger.js'
 import { buildSafeEnv } from './safe-env.js'
-import { terminateWindowsProcessTree } from './windows-process.js'
+import { getProcessTreeOps } from './process-tree/index.js'
 import { readRemoteAccessConfig } from '../remote-access/store.js'
 import { resolveMobileDistEnv, resolveMobileDistPath, type MobileDistEnv } from '../remote-access/mobile-dist.js'
 
@@ -450,6 +450,7 @@ export function spawnRuntimeProcess(
       // 实例标识（connection-datasync-ssot §6.1）：与 token 同点签发同点注入（buildSafeEnv
       // 同一批 extras）。env 名 SSOT = shared RUNTIME_ID_ENV；TAIJI_ 前缀同在白名单内。
       [RUNTIME_ID_ENV]: runtimeId,
+      [PI_HOLDER_SOCKET_ENV]: process.env[PI_HOLDER_SOCKET_ENV],
     }),
   }
   const child = spawn(cmd, args, spawnOptions)
@@ -528,89 +529,14 @@ export function spawnRuntimeProcess(
   return { child, token: runtimeToken, runtimeId }
 }
 
-/**
- * 查询单个 PID 的直接子进程 PID 列表（pgrep -P，getDescendantPids 的 BFS 单步）。
- *
- * 静默分支（输出为空 / pgrep exit 1 无匹配 / ENOENT 无 pgrep）与其他真实错误
- * 统一返回 []——对 BFS 编排语义一致（该分支无后代），差异只在可观测性
- * （真实错误经 reportPgrepFailure warn），由调用方继续处理队列剩余分支。
- */
-function queryChildPids(pid: number): number[] {
-  try {
-    // execFileSync 不经 shell（pid 已是 number 无注入风险，但更稳健——避免 shell 解析/路径差异）。
-    // 原实现用 `pgrep -P ${pid} 2>/dev/null || true` + shell:true 吞 stderr 和 exit code 1；
-    // execFileSync 不支持 shell 重定向，需在 catch 里处理 pgrep 无匹配时 exit code 1。
-    const output = execFileSync('pgrep', ['-P', String(pid)], {
-      encoding: 'utf-8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim()
-    if (!output) return []
-    return output.split('\n').map(Number).filter(n => !isNaN(n) && n > 0)
-  } catch (e) {
-    reportPgrepFailure(pid, e)
-    return []
-  }
-}
-
-/**
- * pgrep 失败的可观测性兜底（原 getDescendantPids catch 内联逻辑）。
- *
- * exit 1（无子进程，属正常）与 ENOENT（pgrep 不存在，极少见）静默不阻断 stop 流程；
- * 其他真实错误才 warn。
- */
-function reportPgrepFailure(pid: number, e: unknown): void {
-  // execFileSync 抛出的错误对象带 status（exit code）/ code（spawn 错误如 ENOENT）字段。
-  const status = (e && typeof e === 'object' && 'status' in e) ? e.status : undefined
-  const code = (e && typeof e === 'object' && 'code' in e) ? e.code : undefined
-  if (status !== 1 && code !== 'ENOENT') {
-    console.warn(`[runtime] getDescendantPids failed for PID ${pid}:`, e instanceof Error ? e.message : String(e))
-  }
-}
-
-/**
- * 递归获取指定 PID 的所有后代进程 PID（广度优先，按代排列：子→孙→...）。
- *
- * [HISTORICAL] 仅支持 macOS/Linux（依赖 pgrep -P）。
- * 必须在 SIGTERM runtime 之前调用——否则 runtime 退出后 pi 的 PPID 变 1，查不到。
- *
- * @param parentPid 根进程 PID
- * @returns 后代 PID 数组（不含 parentPid 本身）
- */
+/** 后代 PID 枚举委托进程树端口；顺序与 pgrep BFS 一致。 */
 export function getDescendantPids(parentPid: number): number[] {
-  if (process.platform === 'win32' || !parentPid || isNaN(parentPid)) return []
-  const result: number[] = []
-  const queue = [parentPid]
-  while (queue.length > 0) {
-    const childPids = queryChildPids(queue.shift()!)
-    result.push(...childPids)
-    queue.push(...childPids)
-  }
-  return result
+  return getProcessTreeOps().enumerateDescendants(parentPid)
 }
 
-/**
- * 强制杀掉整棵进程树（父进程 + 所有后代）。
- * 用于 stop() 超时后的强制清理。
- *
- * 顺序：先杀后代（倒序：孙→子），再杀根。全部用 SIGKILL。
- *
- * @param rootPid 根进程 PID
- * @param precomputedDescendants 可选预计算的后代 PID（避免重复查询）
- */
+/** 强制杀掉整棵进程树（后代先、根后）。 */
 export function killProcessTree(rootPid: number, precomputedDescendants?: number[]): void {
-  if (process.platform === 'win32') {
-    terminateWindowsProcessTree(rootPid)
-    return
-  }
-  const pids = precomputedDescendants ?? getDescendantPids(rootPid)
-  // 先杀后代（倒序：孙→子）
-  for (const pid of pids.reverse()) {
-    // eslint-disable-next-line taste/no-silent-catch -- process may have already exited
-    try { process.kill(pid, 'SIGKILL') } catch { /* 可能已退出 */ }
-  }
-  // 再杀根进程
-  // eslint-disable-next-line taste/no-silent-catch -- process may have already exited
-  try { process.kill(rootPid, 'SIGKILL') } catch { /* 可能已退出 */ }
+  getProcessTreeOps().killTree(rootPid, precomputedDescendants)
 }
 
 /**
@@ -636,9 +562,10 @@ export function stopRuntimeProcess(child: ChildProcess | null): Promise<void> {
       resolve()
       return
     }
-    if (process.platform === 'win32') {
+    const ops = getProcessTreeOps()
+    if (!ops.gracefulSignalAvailable) {
       // taskkill /T /F handles descendants atomically and is safe to repeat when the tree already exited.
-      terminateWindowsProcessTree(childPid)
+      ops.killTree(childPid)
       void flushStderrSink().finally(resolve)
       return
     }

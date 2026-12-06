@@ -6,7 +6,7 @@ import { useProjectStore, DEFAULT_PROJECT_ID } from '@/stores/project';
 import { useWorkspaceStore } from '@/stores/workspace';
 import type { RecentWorkspaceRecord } from '@taiji/shared';
 import { MarkdownRenderer, type IncrementalMarkdownCache, type IncrementalMarkdownResult } from '@taiji/ui';
-import ThinkingRow from '@taiji/ui/features/chat/ThinkingRow.vue';
+import ThinkingRow from '../../../../ui/src/features/chat/ThinkingRow.vue';
 import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { describe, it, expect, beforeEach, vi, beforeAll, afterAll } from 'vitest';

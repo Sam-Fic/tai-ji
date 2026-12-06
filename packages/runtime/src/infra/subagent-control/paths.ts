@@ -7,13 +7,14 @@
  * 注入、缺省走 SSOT——测试需要隔离目录（同进程多实例不能共用 pid 命名的 socket）。
  *
  * 布局（§3.4.5 状态写入点表）：
- * - `<dataDir>/run/subagent-<pid>.sock`     control socket（win32 为 named pipe，无文件残留）
+ * - `<dataDir>/run/subagent-control.sock`  control socket（win32 为 named pipe，无文件残留）
  * - `<dataDir>/run/subagent-engines/*.pid`  引擎通道 pid 文件
  * - `<dataDir>/run/relay-<pid>.sock` + `<dataDir>/run/relay-children/<recordId>.pid`
  *   旧 relay 时代残片（只读收割面，见 getLegacyRelayChildrenDir 注释）
  */
 import { join } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 
 /** 引擎 pid 文件目录名（<dataDir>/run/subagent-engines/，D7）。 */
 export const CONTROL_ENGINES_DIR_NAME = 'subagent-engines'
@@ -42,15 +43,12 @@ export function getControlEnginesDir(dataDir: string = getDataDir()): string {
 }
 
 /**
- * control socket 监听路径：per-runtime-instance 唯一（路径含 pid——多 app 实例共存互不
- * 串扰，崩溃残留可识别归属；前缀 subagent- 区分族）。
+ * control socket 监听路径：跨 runtime 重启稳定（路径不含 pid——存活 pi 的
+ * TAIJI_SUBAGENT_CONTROL_SOCKET 环境值在新 runtime 中仍有效）。
  * win32 用 named pipe（node:net 同 API 形态传 pipe 名，无文件系统残留，故启动探活跳过）。
  */
 export function getControlSocketPath(dataDir: string = getDataDir()): string {
-  if (process.platform === 'win32') {
-    return `\\\\.\\pipe\\taiji-subagent-${process.pid}`
-  }
-  return join(getControlRunDir(dataDir), `subagent-${process.pid}.sock`)
+  return getIpcEndpoint().addressFor(dataDir, 'subagent-control')
 }
 
 /**
@@ -58,18 +56,10 @@ export function getControlSocketPath(dataDir: string = getDataDir()): string {
  * 时 listen 静默失败/报 ENAMETOOLONG 类错——fail-fast 并给「缩短 dataDir」恢复指引
  * （win32 named pipe 是内核对象名，不受此限）。
  */
-export const UNIX_SOCKET_PATH_MAX_BYTES = 104
+export { UNIX_SOCKET_PATH_MAX_BYTES } from '@taiji/shared/ipc-endpoint'
 
 export function assertSocketPathLength(socketPath: string): void {
-  if (process.platform === 'win32') return
-  const bytes = Buffer.byteLength(socketPath, 'utf8')
-  if (bytes > UNIX_SOCKET_PATH_MAX_BYTES) {
-    throw new Error(
-      `[subagent-control] socket path too long for unix domain socket: ${socketPath} `
-      + `(${bytes} bytes > ${UNIX_SOCKET_PATH_MAX_BYTES}). `
-      + 'Recovery: 缩短数据目录路径（TAIJI_AGENT_DATA_DIR）后重启。',
-    )
-  }
+  getIpcEndpoint().assertAddressLength(socketPath)
 }
 
 /**

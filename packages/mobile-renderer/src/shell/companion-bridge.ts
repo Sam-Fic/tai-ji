@@ -538,8 +538,14 @@ export function usePendingTodoSummary(): ComputedRef<PendingTodoSummary> {
 // 移动侧达完整（D9② 消除的最后一行接线）。响应式成立前提：消费方（SessionsScreen 分组
 // computed）求值期间调用 reader，reactive Map get 与计数 ref 读各自建立依赖。
 // u-chat 移交项同批消账：本接线是 u-sessions runlog 决策 2 点名的待接线行。
+// permission 源（§11.3 同源补全）：权限请求协议性无 sessionId（runtime permissionRequest
+// 广播 payload 无会话归属），待授权条只在当前打开的会话呈现——pill 归属取同一 activeSessionId，
+// 条与 pill 同读一个 reactive 布尔同帧翻转。显式取舍：后台会话的权限请求不在其行上显 waiting
+// （与条的行为一致；桌面同源 crossSession 分区对后台会话也显 waiting，归属语义差异登记见
+// docs/todo/mobile-permission-pending-attribution.md——推断形态已裁决接受 + 广播补 sessionId 后退出）。
 registerOverlayPendingReader((sid) => {
   const requests = formRequestsBySid.get(sid) ?? []
   if (requests.some((r) => r.form === true || r.planReview === true)) return true
-  return (mobileDialogQueue.pendingCountBySession.value.get(sid) ?? 0) > 0
+  if ((mobileDialogQueue.pendingCountBySession.value.get(sid) ?? 0) > 0) return true
+  return permissionController.state.pending && sid === activeSessionId.value
 })

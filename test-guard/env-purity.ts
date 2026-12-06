@@ -20,11 +20,21 @@
 // 本文件不 import 源码模块（与 global-setup 同纪律）：前缀字面量与 SDK
 // SUBAGENT_IDENTITY_ENV 对应，SDK 侧加新键时本前缀天然覆盖。
 
-/** 宿主链路泄漏前缀（当前唯一成员 = 子代理身份贯穿族）。 */
+/** 宿主链路泄漏前缀（成员 = 子代理身份贯穿族）。 */
 const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const
+
+// 统一嵌套标记（SDK nesting-guard 的 NESTED_SPAWN_ENV，引擎 spawn 链恒注入 "1"）：
+// 不属 PI_SUBAGENT_ 前缀族，故单独列键。它是 isSubagentProcess（ext-guards）的判据锚，
+// 泄漏时生产代码的「subagent 进程降级」路径（如 smart-context R6 不注册工具不提醒）
+// 会把测试进程误判为引擎子代理，装配断言整面假红——且只在子代理 shell 里跑测才红，
+// 主会话 shell 恒绿，与上方身份族同属「运行者进程身份决定红绿」的非确定性。
+const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT'] as const
 
 for (const prefix of HOST_IDENTITY_ENV_PREFIXES) {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith(prefix)) delete process.env[key]
   }
+}
+for (const key of HOST_IDENTITY_ENV_KEYS) {
+  delete process.env[key]
 }

@@ -36,12 +36,16 @@
  *  - base-tool-enhance 额外含 bin/（前台空闲转后台包装脚本 taiji-fg-wrap，可执行位
  *    随拷贝保留，登记与缺失后果见同一登记表注释）
  *
- * external 边界权威源：0.84.1 pi binary virtualModules 实测（0.80.3 首测，2026-08-12
- * 随 pi 0.84.1 升级重测 10 包 get_state 加载全绿后更新；见
- * 本地 harness 档案（已不入库）design §1.1）。
+ * external 边界权威源：pi binary virtualModules 实测（真机加载探针：pi -ne --mode rpc
+ * + --extension 探针顶层裸 import typebox / typebox/value 并以 Type.Object +
+ * Value.Check 实际消费，注入缺失即扩展加载失败）。当前锚定 pi 1.0.0（2026-12-05
+ * 重验全绿，与实装 dist core/extensions/virtual-modules.js 在册全集一致）。
+ * 裸 typebox 消费方（extension-protocol contracts 经共享 chunk 内联进 staged 产物）
+ * staged 树不自带、完全依赖 pi 进程注入——pi 升级后必须重跑同型探针再更新本锚。
  *  - @earendil-works/*（pi-coding-agent / pi-ai / pi-tui / pi-agent-core 等）
  *  - @mariozechner/*（旧名别名）
- *  - typebox / @sinclair/typebox（pi binary 内提供）
+ *  - typebox / @sinclair/typebox（pi binary 内提供；virtualModules 全集另含
+ *    typebox/compile 与 @sinclair/typebox 同路径 /compile /value 别名）
  *  - undici（非 virtualModules——由宿主解析器分流：Node → node_modules npm 副本；
  *    Bun（打包版 pi）→ 二进制内置副本 builtin://thirdparty/undici。动机：内联 npm
  *    undici 副本在 Bun 兼容层下 fetch 读 chunked 流式响应体永不产块，2026-10-22

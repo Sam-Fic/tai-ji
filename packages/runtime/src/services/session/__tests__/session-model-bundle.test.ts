@@ -45,6 +45,8 @@ interface FixtureOptions {  // oe-exempt:20261027:test:
   ensureActiveImpl?: () => Promise<IPiEngine>
   isModelRegistered?: (provider: string, modelId: string) => boolean
   hasProviderCredential?: (provider: string) => boolean
+  /** 快照刷新结果覆盖（自愈链用例用；默认返回 refreshed）。 */
+  refreshModelSnapshotImpl?: () => Promise<{ kind: 'refreshed' } | { kind: 'channel-missing' } | { kind: 'failed'; message: string }>
   /** provider 是否为 provider 实例（provider-instances K1 分型；缺省非实例）。 */
   isProviderInstance?: (provider: string) => boolean
 }
@@ -67,6 +69,7 @@ function makeFixture(optsOrGetState: FixtureOptions | (() => Promise<unknown>) =
   if (opts.getStateImpl) client.getState.mockImplementation(opts.getStateImpl)
   const ensureActive = vi.fn(opts.ensureActiveImpl ?? (async () => client as unknown as IPiEngine))
   const syncTraceEntries = vi.fn()
+  const refreshModelSnapshot = vi.fn(opts.refreshModelSnapshotImpl ?? (async () => ({ kind: 'refreshed' as const })))
   const control = new SessionModelControl({
     getSession: vi.fn(() => session as IManagedSessionView),
     getReplicatedStates: vi.fn(() => states),
@@ -78,8 +81,9 @@ function makeFixture(optsOrGetState: FixtureOptions | (() => Promise<unknown>) =
     isProviderInstance: opts.isProviderInstance ?? (() => false),
     // U3/D9 ②：路由条目分支的扩展装载态（本文件用例不触及聚合 provider，恒已装载）
     isRouteExtensionLoadable: () => true,
+    refreshModelSnapshot,
   })
-  return { control, session: session as { modelId: string; thinkingLevel: string }, markDirty, client, syncTraceEntries, ensureActive }
+  return { control, session: session as { modelId: string; thinkingLevel: string }, markDirty, client, syncTraceEntries, ensureActive, refreshModelSnapshot }
 }
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
@@ -208,6 +212,238 @@ describe('switchModel — Model not found 三型分型（U2/§3.4）', () => {
     expect((classifyActivationError(new Error('boom'), 's1') as { code: string }).code).toBe(SESSION_ACTIVATE_FAILED)
   })
 })
+describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
+  const piModelNotFound = (): Error => new Error('Model not found: p1/m')
+
+  it('首次 Model not found（注册表有 + 凭据齐备）→ 刷新一次 + 重试成功', async () => {
+    const logs: unknown[] = []
+    const fixture = makeFixture()
+    const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+    setModel
+      .mockRejectedValueOnce(piModelNotFound())
+      .mockResolvedValueOnce(undefined)
+
+    await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).resolves.toBe('p2/effective-m')
+
+    expect(setModel).toHaveBeenCalledTimes(2)
+    expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
+    // 自愈成功 = 正常收尾（三实例失效 + 直写生效值）
+    expect(fixture.markDirty.modelId).toHaveBeenCalledTimes(1)
+    expect(fixture.session.modelId).toBe('p2/effective-m')
+    expect(logs).toEqual([])
+  })
+
+  it('刷新后仍 Model not found → 恰重试一次（不循环），错误由第二次分型产出', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture()
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(piModelNotFound())
+
+      await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({
+        code: ENGINE_MODEL_MISSING,
+      })
+      // 只能两次：首次 + 一次重试
+      expect(setModel).toHaveBeenCalledTimes(2)
+      expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
+      // 失败路径不失效（pi 侧未生效，实例保持旧快照）
+      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('模型不在 taiji 注册表（MODEL_NOT_FOUND）→ 不刷新、不重试', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture({ isModelRegistered: () => false })
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(piModelNotFound())
+
+      await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({
+        code: MODEL_NOT_FOUND,
+      })
+      expect(setModel).toHaveBeenCalledTimes(1)
+      expect(fixture.refreshModelSnapshot).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('凭据缺失（非 Model not found 文本）→ 不刷新、不重试', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture()
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(new Error('No API key for p1/m'))
+
+      await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({
+        code: PROVIDER_CREDENTIAL_MISSING,
+      })
+      expect(setModel).toHaveBeenCalledTimes(1)
+      expect(fixture.refreshModelSnapshot).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('聚合路由条目 → 不走快照自愈（成因是路由扩展装载/会话内注册，另有专用文案）', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture()
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(new Error('Model not found: aggregation/route-a'))
+
+      await expect(
+        fixture.control.switchModel('s1', 'aggregation' as ProviderId, 'route-a'),
+      ).rejects.toMatchObject({ code: 'AGGREGATION_ROUTE_NOT_IN_SESSION' })
+      expect(setModel).toHaveBeenCalledTimes(1)
+      expect(fixture.refreshModelSnapshot).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('provider 实例条目 → 不走快照自愈（实例注册仅 session_start 通道，刷新结构性救不了，另有专用文案）', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture({
+        isModelRegistered: () => true,
+        hasProviderCredential: () => true,
+        isProviderInstance: () => true,
+      })
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(new Error('Model not found: inst-p/m'))
+
+      await expect(fixture.control.switchModel('s1', 'inst-p' as ProviderId, 'm')).rejects.toMatchObject({
+        code: PROVIDER_INSTANCE_NOT_IN_SESSION,
+      })
+      // 不烧自愈预算：零刷新、零重试，直接落 PROVIDER_INSTANCE_NOT_IN_SESSION 专用文案
+      expect(setModel).toHaveBeenCalledTimes(1)
+      expect(fixture.refreshModelSnapshot).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('刷新通道不可用（extension-missing）→ 不重试，保留首次错误的分型', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture({ refreshModelSnapshotImpl: async () => ({ kind: 'channel-missing' as const }) })
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(piModelNotFound())
+
+      await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({
+        code: ENGINE_MODEL_MISSING,
+      })
+      // 通道没装 = 重试无意义（重试必然同样失败，只是把延迟翻倍）
+      expect(setModel).toHaveBeenCalledTimes(1)
+      expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('刷新失败（failed）→ 不重试，保留首次错误的分型', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture({
+        refreshModelSnapshotImpl: async () => ({ kind: 'failed' as const, message: 'transport down' }),
+      })
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(piModelNotFound())
+
+      await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({
+        code: ENGINE_MODEL_MISSING,
+      })
+      expect(setModel).toHaveBeenCalledTimes(1)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('自愈成功后走完整收尾链（trace 补充拉取照常触发）', async () => {
+    const fixture = makeFixture()
+    const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+    setModel.mockRejectedValueOnce(piModelNotFound()).mockResolvedValueOnce(undefined)
+
+    await fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')
+
+    expect(fixture.syncTraceEntries).toHaveBeenCalledWith('s1', 'set_model')
+    expect(fixture.markDirty.usage).toHaveBeenCalledTimes(1)
+    expect(fixture.markDirty.thinkingLevel).toHaveBeenCalledTimes(1)
+  })
+
+  it('同 session 并发切换串行化（刷新副作用不交错，各自拿到自己的结果）', async () => {
+    let releaseFirst: (() => void) | undefined
+    const fixture = makeFixture()
+    const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+    setModel
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { releaseFirst = resolve }))
+      .mockResolvedValue(undefined)
+
+    const first = fixture.control.switchModel('s1', 'p1' as ProviderId, 'm1')
+    const second = fixture.control.switchModel('s1', 'p1' as ProviderId, 'm2')
+
+    // 第二笔必须等第一笔落定才开始 setModel（否则刷新会交错）。
+    // 注意 activate() 是异步链，setModel 不会在微任务首拍即被调——用条件轮询等它落地。
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1))
+
+    releaseFirst?.()
+    await expect(first).resolves.toBe('p2/effective-m')
+    await expect(second).resolves.toBe('p2/effective-m')
+    expect(setModel).toHaveBeenCalledTimes(2)
+  })
+
+  it('同 session ≥3 深并发切换严格串行（循环重读 Map，排队方不并发续跑）', async () => {
+    const fixture = makeFixture()
+    const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+    let inFlight = 0
+    let maxConcurrent = 0
+    let releaseFirst: (() => void) | undefined
+    setModel.mockImplementation(async () => {
+      inFlight++
+      maxConcurrent = Math.max(maxConcurrent, inFlight)
+      if (!releaseFirst) {
+        // 首笔挂起，制造 B、C 同拍捕获同一个 previous 的深排队窗口
+        await new Promise<void>((resolve) => { releaseFirst = resolve })
+      }
+      inFlight--
+    })
+
+    const first = fixture.control.switchModel('s1', 'p1' as ProviderId, 'a')
+    const second = fixture.control.switchModel('s1', 'p1' as ProviderId, 'b')
+    const third = fixture.control.switchModel('s1', 'p1' as ProviderId, 'c')
+
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1))
+    releaseFirst?.()
+    await expect(first).resolves.toBeDefined()
+    await expect(second).resolves.toBeDefined()
+    await expect(third).resolves.toBeDefined()
+    expect(setModel).toHaveBeenCalledTimes(3)
+    // 任意时刻最多一笔在飞 = 深排队不并发（单次快照读实现下 B、C 会同拍续跑，此值变 2）
+    expect(maxConcurrent).toBe(1)
+  })
+
+  it('前一笔切换失败不污染后一笔（排队方按自己的参数重跑）', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fixture = makeFixture({ isModelRegistered: () => false })
+      const setModel = fixture.client.setModel as ReturnType<typeof vi.fn>
+      setModel.mockRejectedValue(piModelNotFound())
+
+      const first = fixture.control.switchModel('s1', 'p1' as ProviderId, 'bad')
+      const second = fixture.control.switchModel('s1', 'p1' as ProviderId, 'also-bad')
+
+      await expect(first).rejects.toMatchObject({ code: MODEL_NOT_FOUND })
+      await expect(second).rejects.toMatchObject({ code: MODEL_NOT_FOUND })
+      expect(setModel).toHaveBeenCalledTimes(2)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+})
+
 describe('switchModel — 回执与失效（既有语义）', () => {
   it('回执普查：pattern 换模时返回/直写 get_state 生效值（≠ 请求值）+ 三实例失效 + trace 补充拉取', async () => {
     const { control, session, markDirty, syncTraceEntries, client } = makeFixture()

@@ -636,7 +636,9 @@ describe('UpdateButton', () => {
 
     /** W3 downloaded 确认 Dialog 用例公共前置：进 downloaded 态 + mount + 点开确认 Dialog */
     async function mountDownloadedDialog() {
-      setCardUpdateState({ state: 'downloaded', latestRelease: makeCardRelease('0.9.0') })
+      // 兼容判定缺失 = full-exit 态（B-D4 / B-D10：缺 compat 一律按不兼容显示），
+      // 因此这里显式给 compatible，才走普通安装按钮分支。
+      setCardUpdateState({ state: 'downloaded', latestRelease: makeCardRelease('0.9.0', 'compatible') })
       const wrapper = mount(UpdateButton)
       await wrapper.find('[data-testid="update-downloaded"]').trigger('click')
       await nextTick()

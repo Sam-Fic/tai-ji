@@ -868,6 +868,11 @@ describe("engine-client", () => {
           hostVersion: "test-host-1.0",
           dataDir,
           envPrefixes: [],
+          // 本地 spawn env（剥除宿主托管 control env——见 local-spawn-env.ts 头注）：
+          // 缺省回落 process.env，托管态跑测（TaiJi 内派生的测试进程宿主 env 携带
+          // control 两键）会误选 runtime transport——引擎改由外层 runtime spawn，
+          // 真进程链断言面（enginePid / pidfile / 进程组收割）全部换位，W2 用例必红。
+          baseEnv: localSpawnEnv(),
           ...overrides,
         });
       }

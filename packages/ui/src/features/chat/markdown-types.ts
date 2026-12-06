@@ -76,6 +76,11 @@ export interface IncrementalMarkdownResult {
   tailSegments: MarkdownSegment[]
   stableBoundary: number
   mode: 'incremental' | 'fallback-full'
+  /** 本渲染链曾遭组件卸载取消（cache.shikiCancelled，见 IncrementalMarkdownCache）：
+   *  结果内被取消 fence 落纯文本降级，**不是完整渲染产物**——壳侧渲染产物 memo 据此拒写
+   *  （写入会把「纯文本降级」污染成缓存命中产物，永久失去高亮）。组件自身消费不受影响
+   *  （组件已卸载，结果被 disposed 短路丢弃）；仅跨 mount 复用层须检查本标志。 */
+  cancelled?: boolean
 }
 
 /** D-5 增量渲染缓存句柄（renderIncremental 创建与原地更新）。
@@ -90,4 +95,10 @@ export interface IncrementalMarkdownCache {
   envLocalFiles?: Set<string>
   /** 相对资源解析基准目录（设计 D4）：壳侧 env 签名第三项（值恒等），变化触发全量重建 */
   envResourceBaseDir?: string
+  /** 取消组标志：shiki-highlight-client 的 cancelShikiHighlightGroup（组件卸载路径）置位。
+   *  置位后本 cache 在途渲染 resolve 出的结果含纯文本降级 fence（取消哨兵 → 高亮留空），
+   *  renderIncremental 据此在返回值携带 cancelled:true——跨 mount 渲染产物 memo 拒写。
+   *  页面隐藏取消（cancelAllShikiHighlights → settle null → 主线程同步补高亮，产物完整）
+   *  不置位本标志——两态取消语义（见 shiki-highlight-client 文件头）在标志上的分野。 */
+  shikiCancelled?: boolean
 }

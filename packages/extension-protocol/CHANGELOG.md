@@ -1,5 +1,15 @@
 # @zhushanwen/extension-protocol
 
+## 0.35.0
+
+### Minor Changes
+
+- 32780386e: Export the model-snapshot refresh internal-command contract as a single-source constant pair: `REFRESH_MODELS_COMMAND` (`__taiji_refresh_models__`) and its registration-name form `REFRESH_MODELS_COMMAND_NAME`. The write side (`@zhushanwen/pi-provider-live-sync`) registers the command via `pi.registerCommand`, and the read side (runtime `SessionModelControl`) triggers it on demand to reload pi's engine model snapshot when `set_model` hits a stale snapshot; a constant shared by both sides makes name drift fail at compile time instead of silently degrading model switching (an unregistered command would be forwarded to the LLM as a plain prompt).
+
+- 32780386e: Add versioned customType contract schemas with producer assertions and legacy-aware consumer parsing.
+
+- 32780386e: Pending registrations are now generation-aware so re-entering the running state keeps a running entity in the active diff. A resumed subagent record, a reused workflow member and a resumed workflow run all keep the same id; the registry used to ignore such re-registrations, so their earlier cancellations kept cancelling the id and the diff reported "nothing running" while work was in flight. Register events take an optional `reviveEpoch` declaration (persisted, undeclared entries keep the previous global-cancellation semantics verbatim), a cancellation covers a registration only when its recorded generation bound reaches it, and the work-running revival seams (chat round start, workflow member reuse, run resume) now re-register with the declaration while close / model-switch cold lookups stay silent. `countActiveFromEntries` / `applyPendingDiff` results are unchanged for existing session files; `delivery-port`'s "cancelled but no payload" state now defers to the live active set, so a declared revival collects as waiting instead of settled.
+
 ## 0.34.0
 
 ### Minor Changes

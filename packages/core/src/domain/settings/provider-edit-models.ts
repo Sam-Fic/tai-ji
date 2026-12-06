@@ -45,6 +45,35 @@ export interface LocalModel extends ProviderModelEntry {
 /** 思考策略预设 key（UI Select 值） */
 export type ThinkingStrategy = 'all-levels' | 'on-off' | 'high-max'
 
+/**
+ * 新增模型表单的出厂默认值（单源：初值与重置共用，避免两处漂移）。
+ *
+ * 取值依据（逐项对应 pi 侧语义，改动前先核对）：
+ * - `contextWindow: 1_000_000` —— 取 `CONTEXT_OPTIONS` 最高档。自定义模型多用于自有/代理
+ *   端点，窗口按上限估值不会使 pi 额外为小窗口模型申请上下文；实际使用量由模型自身拒绝决定。
+ * - `inputTypes: ['text','image']` —— pi 无独立 capabilities/vision 字段，视觉能力判据 = 模型
+ *   `input` 数组含 `'image'`。默认给双模态，避免用户手加视觉模型后忘了勾选：此时 pi 会在收到
+ *   图片时按纯文本处理（丢图不报错，静默降级）。
+ * - `thinking: 'all-levels'` —— `all-levels` 对应 `thinkingLevelMap: undefined`，pi
+ *   `getSupportedThinkingLevels` 在 reasoning=true 且 map 为 undefined 时实返 5 档
+ *   （off/minimal/low/medium/high；xhigh/max 需显式映射，要最高档选 high-max 策略）。
+ *   `on-off` 仅 2 档，all-levels 已是可选策略里最宽的。
+ * - `reasoning: true` —— 必须是显式 true：pi 两级门控首关 `if (!model.reasoning) return ["off"]`，
+ *   undefined 与 false 同结果（档位全被钳回 off，事故 B 根因）。all-levels 策略下 watch 的
+ *   「非 all-levels 才强制 true」分支不触发，故初值必须自己置 true。
+ */
+export const DEFAULT_NEW_MODEL: {
+  contextWindow: number
+  inputTypes: Array<'text' | 'image'>
+  thinking: ThinkingStrategy
+  reasoning: boolean
+} = {
+  contextWindow: 1_000_000,
+  inputTypes: ['text', 'image'],
+  thinking: 'all-levels',
+  reasoning: true,
+}
+
 /** 新增模型表单草稿（ModelListSection v-model 直绑） */
 export interface NewModelDraft {
   name: string
@@ -249,10 +278,10 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
 
   const newModel = reactive<NewModelDraft>({
     name: '',
-    contextWindow: 200_000,
-    inputTypes: ['text'],
-    thinking: 'on-off',
-    reasoning: true,
+    contextWindow: DEFAULT_NEW_MODEL.contextWindow,
+    inputTypes: [...DEFAULT_NEW_MODEL.inputTypes],
+    thinking: DEFAULT_NEW_MODEL.thinking,
+    reasoning: DEFAULT_NEW_MODEL.reasoning,
   })
   const localModels = ref<LocalModel[]>([])
   const showAddModel = ref(false)
@@ -312,7 +341,19 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
       // 手加模型静默丢字段会让思考档全被钳回 off（事故 B 根因 ②）。
       reasoning: newModel.reasoning,
     })
+    // 表单回到出厂默认（不只清 name）：同一表单会话内连续添加第二个模型时，如果沿用上一个
+    // 模型的选择（旧行为只清 name），用户会以为「默认值没生效」；每加一个模型都应从默认起手。
+    resetNewModelDraft()
+  }
+
+  /** 把新增模型草稿恢复到出厂默认（初值与重置共用 `DEFAULT_NEW_MODEL` 单源，含 name 清空）。 */
+  function resetNewModelDraft(): void {
     newModel.name = ''
+    newModel.contextWindow = DEFAULT_NEW_MODEL.contextWindow
+    // 数组整体替换而非复用：reactive 数组原地 mutate 会让仍持有旧引用的调用方看到被清空的值。
+    newModel.inputTypes = [...DEFAULT_NEW_MODEL.inputTypes]
+    newModel.thinking = DEFAULT_NEW_MODEL.thinking
+    newModel.reasoning = DEFAULT_NEW_MODEL.reasoning
   }
 
   function removeModel(index: number): void {
@@ -337,6 +378,9 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
   function resetTransient(): void {
     showAddModel.value = false
     expandedCompat.clear()
+    // 切 provider / 关闭编辑弹窗同样回到出厂默认：否则下次打开表单看到的是上一次会话的
+    // 残留选择（与 addModel 后的重置同一语义，两个入口共用同一函数）。
+    resetNewModelDraft()
   }
 
   return {

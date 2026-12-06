@@ -106,13 +106,19 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const exempt: Record<string, string> = {
         // 编排器本体（Esc 唯一属主，非局部消费方）
         'packages/renderer/src/composables/features/app/key-orchestrator/orchestrator.ts': 'Esc 唯一属主（编排器本体）',
-        // §6.7 所有权第 2 层：输入编辑态消费方（各有真实 Esc 语义，不入两档）
+        // 第 2 层输入编辑态：输入编辑态消费方（各有真实 Esc 语义，不入两档）
         'packages/core/src/domain/composer/dispatch/staging-mode.ts': '第 2 层输入编辑态（staging handleEsc）',
+        // provider 分组路由名行内编辑：Esc 取消改名（.stop 不冒泡——弹层 focus-scope 的
+        // window 级 Escape 兜底不触发，不参与编排器聚合）
+        'packages/ui/src/features/settings/provider/RouteCard.vue': '第 2 层输入编辑态（provider 路由名行内编辑 Esc 取消改名）',
         'packages/renderer/src/components/panel/BrowserPane.vue': '第 2 层输入编辑态（浮层地址栏 @keydown.escape 回填放弃）',
         'packages/renderer/src/components/panel/message-stream/UserBubbleEditComposer.vue':
           '第 2 层输入编辑态（编辑态 Esc 取消编辑；CommandPopover 开启时先经已登记 command-popover 成员消费，组件级 Esc 仅浮层关闭时可达）',
         // 模态内消费方：仅模态开着时可达，编排器经聚合让位不参与
         'packages/renderer/src/components/settings/system/SystemShortcutSection.vue': '模态内消费方（改键录制）',
+        // 设置弹层 ModelRoutePage 路由卡行内改名输入：元素级 Esc 取消编辑，.stop 不入 window
+        // bubble（防连带触发弹层 focus-scope 的 window 级 Escape 关弹层兜底）
+        'packages/ui/src/features/settings/provider/RouteCard.vue': '模态内消费方（路由名行内改名 Esc 取消编辑）',
         // 非模态提示覆盖层：hover 参数卡（仅卡在场时挂 window bubble 监听）按 Esc 只自隐藏，
         // 不 preventDefault 不消费、不入聚合——编排器 Esc 决策不受其影响（u-aggregate-ui 存量）
         'packages/ui/src/features/chat/process-aggregate/SegmentToolRow.vue': '非模态提示覆盖层（Esc 自隐藏 hover 卡，不消费不入聚合）',

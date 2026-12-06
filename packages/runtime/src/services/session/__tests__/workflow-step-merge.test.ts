@@ -359,6 +359,46 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(twice[0]!.agentCalls).toEqual(once[0]!.agentCalls) // record-only 行不重复 append
     expect(twice[0]!.agentCalls.map((c) => c.id)).toEqual([0, 5])
   })
+
+  it('成员复用续写行：record.stepIndex 恒首派步位，续写 call.id 按 call.memberRecordId 反查被复用 record 填 sessionId（D6 绑定透传——修复前该行 sessionId 永久缺失、点击永久 no-op）', () => {
+    // 复用 record：同名 agent 第二轮复用首轮 record（不新建），stepIndex 恒 0；首轮已 settled
+    const reused = rec({
+      subagentId: 'sa-reuse-1',
+      parentRunId: 'run-1',
+      stepIndex: 0,
+      status: 'running', // 同一 record 正在被第二轮续写使用
+      startedAt: 1000,
+    })
+    const run = wf([
+      traceCall(0, { agent: 'draft', status: 'done', sessionId: 'sa-reuse-1' }),
+      // 续写行：fold 透传的 agent-started.memberRecordId（stepIndex 桶对它永远 miss）
+      traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-reuse-1' }),
+    ])
+    const merged = mergeWorkflowStepRecords([run], [reused])[0]!
+    expect(merged.agentCalls[0]!.sessionId).toBe('sa-reuse-1') // stepIndex 关联（原链路不变）
+    expect(merged.agentCalls[1]!.sessionId).toBe('sa-reuse-1') // memberRecordId 反查（修复链路）
+    // overlay 后复用行状态随被复用 record 权威（同一对话流的第二次调用）
+    expect(merged.agentCalls[1]!.status).toBe('running')
+  })
+
+  it('复用行绑定键缺席 / 查无 record：维持原样（R3 trace 独有语义不变，不造 sessionId）', () => {
+    const candidates = [rec({ subagentId: 'sa-1', parentRunId: 'run-1', stepIndex: 0, status: 'running' })]
+    const run = wf([
+      traceCall(0, { status: 'done', sessionId: 'sa-1' }),
+      traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-unknown' }), // 查无 record
+      traceCall(2, { agent: 'draft', status: 'running' }), // 无绑定键
+    ])
+    const merged = mergeWorkflowStepRecords([run], candidates)[0]!
+    expect(merged.agentCalls[1]!.sessionId).toBeUndefined()
+    expect(merged.agentCalls[2]!.sessionId).toBeUndefined()
+  })
+
+  it('复用行反查受 parentRunId 桶隔离（其他 run 的同 id record 不进本 run 反查域）', () => {
+    const run = wf([traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-cross' })], 'run-1')
+    const candidates = [rec({ subagentId: 'sa-cross', parentRunId: 'run-2', stepIndex: 1, status: 'running' })]
+    const merged = mergeWorkflowStepRecords([run], candidates)[0]!
+    expect(merged.agentCalls[0]!.sessionId).toBeUndefined()
+  })
 })
 
 // ── 2. R1 映射矩阵 StopReason 词表成员逐行 ────────────────────────────────

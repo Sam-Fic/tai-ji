@@ -5,7 +5,7 @@
 //   packages/extension-protocol/src/system-notices/registry.ts 的文件头 + 每项字段注释
 // 就是规范全文；本脚本只负责把「没按规范接」变红。
 //
-// 三族规则：
+// 四族规则：
 //   R1 未登记 customType：扫描范围内任何 customType 字面量（`customType: 'x'` /
 //      `customType: "x"` / `appendEntry('x', ...)` / `appendEntry("x", ...)` 首位字面量）
 //      必须命中登记表（customType 单值，或 customType + source 二元组）。字面量 = 通道
@@ -40,6 +40,15 @@
 //      为什么不做「登记项必须在扫描范围内出现」：常量形态（import 自 extension-protocol）
 //      是契约推荐的写法，字面量才需登记检查——用「值必须出现」会逼所有包退回裸字面量，
 //      与本契约的单一来源目标相反。
+//   R4 完成通知跨表对拍（登记表与契约面是同一「结果通知」事实的两个登记处，无对拍时
+//      新增结果通知只登一处即静默劈叉）：
+//        · 登记表 audience='result' ∧ display:true 的 customType ⟺ 契约面文件
+//          （packages/extension-protocol/src/contracts/，一文件一面）带 isCompleteNotify: true。
+//        两面分工：登记表管「读侧隐藏」（resolveNoticeDisplay 对 result 恒返回 false）；
+//        契约标志管「折叠收录」（shared/message.ts 的 COMPLETE_NOTIFY_CUSTOM_TYPES 按
+//        CONTRACTS 标志派生，core/runtime 据它把原始行覆写隐藏并折叠成聚合行）。只登一面的
+//        后果：漏标 = 原始行被读侧隐藏但聚合行不收（通知整体消失）；多标 = 聚合判据已收录
+//        而读侧退回持久化 display（原始行照常可见，同一事实双行）。
 //
 // 转发式 helper（delivery-port / notify-host / mock 之类把 customType 当参数继续传给
 // pi.sendMessage）不产生字面量切片，天然不参与 R2——这是有意的：判据是「谁声明这个
@@ -54,6 +63,8 @@ import { pathToFileURL } from 'node:url'
 
 const ROOT = resolve(process.cwd())
 const REGISTRY = 'packages/extension-protocol/src/system-notices/registry.ts'
+/** 契约面目录（isCompleteNotify 标志所在面文件；一文件一面约定由 contracts-index-sync 另行把守）。 */
+const CONTRACTS_DIR = 'packages/extension-protocol/src/contracts'
 const SCAN_ROOTS = [
   'extensions/taiji',
   'extensions/universal',
@@ -517,7 +528,81 @@ function checkRegistryIntegrity(entries, registryPath, violations) {
   }
 }
 
-export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
+/**
+ * 解析契约面：每文件一面（contracts-index-sync 的文件约定），抽 customType 字面量与
+ * isCompleteNotify: true 标志。注释行先剥再抽（同 parseRegistry 理由：字段形态的文字
+ * ——如本文件头对 R4 的描述——会误命中标志正则）。
+ */
+function parseContractFlags(contractsAbs) {
+  const out = []
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (statSync(p).isDirectory()) {
+        if (!SKIP_DIRS.has(name)) walk(p)
+        continue
+      }
+      if (!name.endsWith('.ts')) continue
+      if (SKIP_SUFFIXES.some((s) => name.endsWith(s))) continue
+      if (name === 'index.ts' || name === 'assert.ts') continue // 索引/断言工具，不是面文件
+      out.push(p)
+    }
+  }
+  walk(contractsAbs)
+  return out.map((file) => {
+    const code = readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+      .join('\n')
+    const customTypes = [...new Set([...code.matchAll(/customType:\s*(['"])([^'"]+)\1/g)].map((m) => m[2]))]
+    return { file, customTypes, flagged: /isCompleteNotify:\s*true/.test(code) }
+  })
+}
+
+/**
+ * R4：完成通知跨表对拍——登记表 result∧display:true 集合 ⟺ 契约面 isCompleteNotify:true 集合，
+ * 两个方向各自报红并给出恢复动作（规则语义见文件头 R4 段）。
+ */
+function checkCompleteNotifyParity(entries, contractsPath, violations) {
+  const contractsAbs = resolve(ROOT, contractsPath)
+  if (!existsSync(contractsAbs)) {
+    violations.push(`找不到契约目录 ${contractsPath}（isCompleteNotify 对拍无法进行——契约面缺失）`)
+    return
+  }
+  const flagged = new Map()
+  for (const item of parseContractFlags(contractsAbs)) {
+    if (item.customTypes.length === 0) continue
+    if (item.customTypes.length > 1) {
+      violations.push(
+        `契约面文件 ${relative(ROOT, item.file)} 声明多个 customType（${item.customTypes.join(' / ')}）` +
+          `——一文件一面约定下对拍无法定位，请拆分文件`,
+      )
+      continue
+    }
+    if (item.flagged) flagged.set(item.customTypes[0], item.file)
+  }
+  const resultNotices = new Set(entries.filter((e) => e.audience === 'result' && e.display).map((e) => e.customType))
+  for (const ct of resultNotices) {
+    if (!flagged.has(ct)) {
+      violations.push(
+        `完成通知劈叉：登记表 result∧display:true 项 '${ct}' 的契约面缺 isCompleteNotify:true` +
+          `（COMPLETE_NOTIFY_CUSTOM_TYPES 按契约标志派生，漏标 = 原始行被读侧隐藏但折叠聚合行不收，通知整体消失）` +
+          `——在 packages/extension-protocol/src/contracts/ 对应契约面补 isCompleteNotify: true`,
+      )
+    }
+  }
+  for (const [ct, file] of flagged) {
+    if (!resultNotices.has(ct)) {
+      violations.push(
+        `完成通知劈叉：契约面 '${ct}'（${relative(ROOT, file)}）带 isCompleteNotify:true 但登记表无 ` +
+          `audience='result' ∧ display:true 项（折叠判据已收录而读侧退回持久化 display，原始行照常可见 = 同一事实双行）` +
+          `——在 SYSTEM_NOTICES 补 result 登记或删除该标志`,
+      )
+    }
+  }
+}
+
+export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY, contractsPath = CONTRACTS_DIR } = {}) {
   const registryAbs = resolve(ROOT, registryPath)
   if (!existsSync(registryAbs)) {
     return registryFailure(`找不到系统消息登记表 ${registryPath}（契约 SSOT 缺失）`)
@@ -575,6 +660,7 @@ export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY } = {}) {
   }
 
   checkRegistryIntegrity(entries, registryPath, violations)
+  checkCompleteNotifyParity(entries, contractsPath, violations)
 
   return { violations, stats: { files: files.length, entries: entries.length, sites, exemptFiles, warnings } }
 }
@@ -597,7 +683,7 @@ function main() {
   }
   console.log(
     `[system-notice-contract] OK：${stats.files} 个源文件 / ${stats.sites} 处 customType 写点 / ` +
-      `${stats.entries} 条登记（R1 未登记 + R2 通道可见性错配 + R3 登记-实现脱节）`,
+      `${stats.entries} 条登记（R1 未登记 + R2 通道可见性错配 + R3 登记-实现脱节 + R4 完成通知跨表对拍）`,
   )
   for (const w of warnLines) console.log(w)
   if (stats.exemptFiles.length > 0) console.log(`  豁免文件（${stats.exemptFiles.length}）：${stats.exemptFiles.join(', ')}`)

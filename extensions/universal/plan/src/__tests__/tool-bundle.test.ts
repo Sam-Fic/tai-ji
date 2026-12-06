@@ -17,7 +17,7 @@
 // 本载体保持 mkdtemp 夹具形态在册（fs-pool 判据），TAIJI_TEST_INTEGRATION=1 真跑。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// 共享 mock 布景（typebox / pi-ai / execution-notice / exec-skills / widget）：
+// 共享 mock 布景（pi-ai / execution-notice / exec-skills / widget）：
 // 首行 import 保证注册先于被 mock 模块加载（tool 节原约束，全载体生效）
 import "./test-setup-mocks";
 
