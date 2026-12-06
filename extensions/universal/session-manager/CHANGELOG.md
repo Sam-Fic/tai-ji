@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-manager
 
+## 0.8.4
+
+### Patch Changes
+
+- 32780386e: Managed session completion notifications are schema-validated at the producer gate before delivery; contract violations surface as errors instead of being converted into failed deliveries and retried, and notify detail fields are aligned with the shared contract types.
+
 ## 0.8.3
 
 ### Patch Changes

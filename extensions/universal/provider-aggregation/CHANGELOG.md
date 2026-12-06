@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-aggregation
 
+## 0.2.6
+
+### Patch Changes
+
+- 32780386e: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.34.0 → @zhushanwen/extension-protocol@0.35.0)
+
 ## 0.2.5
 
 ### Patch Changes

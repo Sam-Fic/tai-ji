@@ -1,5 +1,11 @@
 # @zhushanwen/pi-canvas
 
+## 0.4.16
+
+### Patch Changes
+
+- 32780386e: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.34.0 → @zhushanwen/extension-protocol@0.35.0, @zhushanwen/subagent-core@2.5.0 → @zhushanwen/subagent-core@2.6.0)
+
 ## 0.4.15
 
 ### Patch Changes
