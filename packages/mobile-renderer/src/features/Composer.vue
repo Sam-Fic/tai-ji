@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import AttachmentTray from './AttachmentTray.vue'
+import { handleImagePaste } from './attachment-upload'
+
 // Composer —— 输入区收起态（G3/G4，spec §9.2.5：meta 行 + 内联只读预览 + split 发送位）。
 // r2-s2 重构：可编辑输入移入 InputOverlay 半屏浮层（sheet-manager inputOverlay 槽）；
 // 本组件 = meta 行（模型 chip + 上下文 chip）+ 内联预览（草稿文本，点击开浮层，无展开
@@ -8,6 +11,8 @@
 // 草稿链：draftOf/setDraft（sessions-runtime per-session 表）——预览读、发送清、浮层写。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Paperclip } from '@lucide/vue'
+import { attachmentsOf } from '../shell/attachments'
 import { Clock, Send, Square } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { composerInjectionStore, liveStateOf } from '../shell/app-runtime'
@@ -21,6 +26,28 @@ import TimingMenu from './TimingMenu.vue'
 const props = defineProps<{ sessionId: string }>()
 
 const { t } = useI18n()
+
+// ── 附件（r2-s3 G6，spec §10.13）────────────────────────────────────────────
+const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.length)
+
+/** 打开图片选择器（动态 input——模板零原生元素；accept=image/* B4 裁决仅图片） */
+function openAttachPicker(): void {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'image/*'
+  input.multiple = true
+  input.style.display = 'none'
+  input.addEventListener('change', async () => {
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    for (const f of files) {
+      await handleImagePaste(f, props.sessionId)
+    }
+    input.remove()
+  })
+  document.body.appendChild(input)
+  input.click()
+}
 
 // ── meta 行数据源（G3）──────────────────────────────────────────────────────
 // 模型短名：liveState 复合串 "provider/modelId" 尾段（ModelSheet.currentModelParts 同构
@@ -124,8 +151,25 @@ function onKeydown(e: KeyboardEvent): void {
         <span>{{ t('mobile.composer.contextChip') }}</span>
       </span>
       <span class="min-w-0 flex-1" />
-      <!-- 附件按钮位（契约未落地不渲染入口；占位声明见枝注） -->
+      <!-- 附件按钮（r2-s3 G6，spec §10.13：meta 行回形针带数量角标；隐藏 input accept=image/*） -->
+      <!-- taste:allow-native-button meta 行内嵌回形针 icon 钮（数量角标绝对定位形态） -->
+      <button
+        type="button"
+        class="relative flex min-h-7 items-center gap-1 rounded-full px-1.5 text-neutral-mid hover:text-neutral-fg"
+        data-testid="mobile-composer-attach"
+        :aria-label="t('mobile.attachment.attach')"
+        @click.stop="openAttachPicker()"
+      >
+        <Paperclip class="size-3.5" />
+        <span
+          v-if="attachmentCount > 0"
+          class="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] text-white"
+          data-testid="mobile-composer-attach-badge"
+        >{{ attachmentCount }}</span>
+      </button>
     </div>
+    <!-- 附件 tray（折叠态；与浮层同组件同源——attachments 模块 per-session Map） -->
+    <AttachmentTray v-if="attachmentCount > 0" :session-id="sessionId" />
     <!-- 内联只读预览（G4）：点输入框（或聚焦后 Enter/空格）直接打开半屏输入浮层；无展开按钮 -->
     <div
       class="m-2 min-h-11 cursor-text rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2 text-sm"

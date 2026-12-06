@@ -246,6 +246,12 @@ export default {
       permissionDenied: 'Permission request denied',
       subagentStopped: 'Stopped subagent {name}',
     },
+    attachment: {
+      'attach': 'Add image',
+      'failed': 'Upload failed',
+      'remove': 'Remove attachment',
+      'retry': 'Retry',
+    },
     runSettings: {
       'title': 'Run settings',
       'model': 'Model & thinking',

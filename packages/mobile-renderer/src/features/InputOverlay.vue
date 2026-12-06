@@ -9,10 +9,13 @@
 // - 候选面板挂点（G5 枝 3 接 CandidatePanel；本枝先落 `/` `#` `@` 快捷符占位）
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Clock, Send, Square } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer'
 import type { ComposerInputDeps } from '@taiji/ui/features/composer'
+import { Clock, Paperclip, Send, Square } from '@lucide/vue'
+import { attachmentsOf } from '../shell/attachments'
+import { handleImagePaste } from './attachment-upload'
+import AttachmentTray from './AttachmentTray.vue'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
 import { closeSheet } from '../shell/sheet-manager'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
@@ -26,6 +29,28 @@ import TimingMenu from './TimingMenu.vue'
 const props = defineProps<{ sessionId: string }>()
 
 const { t } = useI18n()
+
+// ── 附件（r2-s3 G6：浮层合成附件入口——与折叠态同 tray 同源，spec §10.13）────
+const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.length)
+
+/** 打开图片选择器（动态 input——同折叠态 openAttachPicker 形态） */
+function openAttachPicker(): void {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'image/*'
+  input.multiple = true
+  input.style.display = 'none'
+  input.addEventListener('change', async () => {
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    for (const f of files) {
+      await handleImagePaste(f, props.sessionId)
+    }
+    input.remove()
+  })
+  document.body.appendChild(input)
+  input.click()
+}
 
 const deps: ComposerInputDeps = {
   async pasteImage(_file: File, _sessionId: string | null): Promise<HandleImagePasteResult> {
@@ -222,6 +247,25 @@ onBeforeUnmount(() => {
             data-testid="mobile-input-overlay-editor"
             @input="reportInput"
           />
+        </div>
+        <!-- 附件 tray + 合成附件入口（r2-s3 G6：浮层底部行；与折叠态同源 per-session Map） -->
+        <div class="flex items-center gap-2 px-3 pt-1">
+          <AttachmentTray v-if="attachmentCount > 0" class="min-w-0 flex-1 px-0" :session-id="sessionId" />
+          <!-- taste:allow-native-button 浮层合成附件钮（同 meta 行形态） -->
+          <button
+            type="button"
+            class="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-neutral-mid hover:text-neutral-fg"
+            data-testid="mobile-overlay-attach"
+            :aria-label="t('mobile.attachment.attach')"
+            @click="openAttachPicker()"
+          >
+            <Paperclip class="size-4" />
+            <span
+              v-if="attachmentCount > 0"
+              class="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] text-white"
+              data-testid="mobile-overlay-attach-badge"
+            >{{ attachmentCount }}</span>
+          </button>
         </div>
         <!-- 候选面板（G5）：位于输入框下方、底部按钮上方；↑↓/Enter/Esc 与点击同路径 -->
         <CandidatePanel

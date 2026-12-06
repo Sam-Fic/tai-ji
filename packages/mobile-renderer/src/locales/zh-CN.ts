@@ -248,6 +248,12 @@ export default {
       permissionDenied: '已拒绝本次权限请求',
       subagentStopped: '已停止子代理 {name}',
     },
+    attachment: {
+      'attach': '添加图片',
+      'failed': '上传失败',
+      'remove': '移除附件',
+      'retry': '重试',
+    },
     runSettings: {
       'title': '运行设置',
       'model': '模型与思考档',

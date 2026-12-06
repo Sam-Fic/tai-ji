@@ -11,6 +11,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { randomUuid } from '@taiji/core'
 import { isActiveTurnPhase, segmentsToPrompt } from '@taiji/shared'
+import { clearReadyAttachments, readyImageSegmentsOf } from '../shell/attachments'
 import type { Segment } from '@taiji/shared'
 import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEditAnchorOf, useChatInstance } from '../shell/app-runtime'
 import { showErrorBar } from '../shell/error-bar'
@@ -74,7 +75,9 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
     const sid = sessionIdRef.value
     const src = input.value
     if (!src) return
-    const segments = src.getSegments()
+    const textSegments = src.getSegments()
+    const imageSegments = readyImageSegmentsOf(sid)
+    const segments: Segment[] = [...textSegments, ...imageSegments]
     if (segments.length === 0) return
     sendFailed.value = false
     try {
@@ -84,14 +87,17 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
         clearQueueEditFor(sid)
         if (reply.edited) {
           src.clearInput()
+          clearReadyAttachments(sid)
           return
         }
         showErrorBar(t(editReplyNoticeKey(reply.reason)))
         if (!(await deliverNew(sid, segments, src))) return
         src.clearInput()
+        clearReadyAttachments(sid)
         return
       }
       if (!(await deliverNew(sid, segments, src))) return
+      clearReadyAttachments(sid)
     } catch (e) {
       src.restore(segments)
       sendFailed.value = true
