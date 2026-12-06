@@ -27,6 +27,24 @@ export type WatchFetchFailureReason =
   | 'credential-unsupported'
   | 'cookie-invalid-format'
 
+/** 失败原因逐值表（与上方联合同表；词表守卫从这里派生，防两处漂移）。 */
+const FETCH_FAILURE_REASONS: readonly WatchFetchFailureReason[] = [
+  'unauthorized',
+  'network',
+  'no-subscription',
+  'parse',
+  'not_configured',
+  'no-credential',
+  'credential-unavailable',
+  'credential-unsupported',
+  'cookie-invalid-format',
+]
+
+/** 错误通道携带 reason 串的判别（queryOnce 失败以 Error(reason) 上抛的约定）。 */
+export function isFailureFetchReason(message: string): message is WatchFetchFailureReason {
+  return (FETCH_FAILURE_REASONS as readonly string[]).includes(message)
+}
+
 /** 额度窗口窄面（shared QuotaWindow 字段全集的只读投影；数值形态由引擎 guard 保证）。 */
 export interface WatchWindowView { // oe-exempt:20261207:framework:shared QuotaWindow 跨进程窄面，单实现为设计终态
   pct: number | null
@@ -261,6 +279,23 @@ export function fiveHourSnapshotOf(wins: readonly WatchWindowView[] | undefined)
     used: typeof w?.used === 'number' ? w.used : null,
     resetSec: typeof w?.resetSec === 'number' ? w.resetSec : null,
   }
+}
+
+// ── 缺省截止推导（CLI 到点退出判定核；扩展回执「预计 <时刻>」同公式消费方） ──
+
+/**
+ * 缺省截止时刻（ms）：显式 until 优先；未给 until = 首查重置点 + 缓冲。两者皆缺时
+ * 无从守起（6 小时缺省兜底不移植——design.md 显式不做表）→ 返回 null，调用方按
+ * no-window（退出码 5）收尾，不允许无界等待。
+ */
+export function resolveDefaultDeadlineMs(
+  untilMs: number | undefined,
+  expectedResetAtMs: number | null,
+  resetBufferMs: number,
+): number | null {
+  if (untilMs !== undefined) return untilMs
+  if (expectedResetAtMs === null) return null
+  return expectedResetAtMs + resetBufferMs
 }
 
 /** 无窗口数据判定：pct 与 resetSec 双缺 = 该套餐无 5 小时窗口（退出码 5）。 */

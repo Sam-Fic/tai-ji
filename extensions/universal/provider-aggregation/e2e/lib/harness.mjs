@@ -43,7 +43,8 @@ export async function ensureStagedCli() {
 
 /**
  * 可编程 mock 额度服务：responses 为应答序列（逐次出队；耗尽后重复最后一项）。
- * 元素形态：{ status?, body }——body 直接序列化为 JSON；status 缺省 200。
+ * 元素形态：{ status?, body, delayMs? }——body 直接序列化为 JSON；status 缺省 200；
+ * delayMs 为应答前挂起毫秒数（构造「查询在途」窗口，如 terminated-early 场景）。
  * 引擎声明式 fetcher 读取路径见 mockFetcherConfig。
  */
 export async function startMockQuotaServer(responses) {
@@ -55,9 +56,13 @@ export async function startMockQuotaServer(responses) {
       requests.push({ url: req.url, at: Date.now() })
       const item = responses[Math.min(cursor, responses.length - 1)]
       cursor += 1
-      const body = typeof item.body === 'string' ? item.body : JSON.stringify(item.body)
-      res.writeHead(item.status ?? 200, { 'content-type': 'application/json' })
-      res.end(body)
+      const respond = () => {
+        const body = typeof item.body === 'string' ? item.body : JSON.stringify(item.body)
+        res.writeHead(item.status ?? 200, { 'content-type': 'application/json' })
+        res.end(body)
+      }
+      if (item.delayMs !== undefined && item.delayMs > 0) setTimeout(respond, item.delayMs)
+      else respond()
     })
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))

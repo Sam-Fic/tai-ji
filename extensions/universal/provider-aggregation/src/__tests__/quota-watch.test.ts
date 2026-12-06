@@ -13,10 +13,12 @@ import { describe, expect, it } from 'vitest'
 import {
   detectRecovery,
   fiveHourSnapshotOf,
+  isFailureFetchReason,
   isNoWindowData,
   isWatchFrame,
   isWatchResultFile,
   type FiveHourSnapshot,
+  resolveDefaultDeadlineMs,
 } from '../quota-watch/protocol.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
@@ -142,6 +144,33 @@ describe('protocol：isWatchFrame / isWatchResultFile / 轮询判定', () => {
     expect(fiveHourSnapshotOf(undefined)).toEqual({ pct: null, used: null, resetSec: null })
     expect(isNoWindowData({ pct: null, used: null, resetSec: null })).toBe(true)
     expect(isNoWindowData({ pct: 10, used: null, resetSec: null })).toBe(false)
+  })
+
+  it('isFailureFetchReason：九值词表命中与串外拒绝（类型收窄）', () => {
+    expect(isFailureFetchReason('unauthorized')).toBe(true)
+    expect(isFailureFetchReason('cookie-invalid-format')).toBe(true)
+    expect(isFailureFetchReason('timeout')).toBe(false)
+    expect(isFailureFetchReason('')).toBe(false)
+  })
+})
+
+// ── 缺省截止推导（CLI 到点退出判定核） ─────────────────────────────────
+
+describe('resolveDefaultDeadlineMs：缺省截止推导', () => {
+  const RESET = 1_000_000
+  const BUFFER = 60_000
+
+  it('显式 until 优先（有重置点时同样让位）', () => {
+    expect(resolveDefaultDeadlineMs(RESET + 5_000, RESET, BUFFER)).toBe(RESET + 5_000)
+  })
+
+  it('未给 until = 重置点 + 缓冲；缓冲 0 边界 = 重置点本身', () => {
+    expect(resolveDefaultDeadlineMs(undefined, RESET, BUFFER)).toBe(RESET + BUFFER)
+    expect(resolveDefaultDeadlineMs(undefined, RESET, 0)).toBe(RESET)
+  })
+
+  it('无重置点且未给 until → null（无从守起，CLI 按 no-window 收尾；6 小时兜底不移植）', () => {
+    expect(resolveDefaultDeadlineMs(undefined, null, BUFFER)).toBeNull()
   })
 })
 

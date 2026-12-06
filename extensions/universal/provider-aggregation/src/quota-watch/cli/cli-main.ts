@@ -18,7 +18,7 @@
  * （不写结果文件）；3 首查失败；4 连续查询失败达到上限；5 无 5 小时窗口数据。
  */
 
-import { renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // 构建期 import 本仓引擎内核（bundle-extensions.mjs 单文件构建；相对路径跨树指源，
@@ -41,8 +41,10 @@ import {
   type WatchResultFile,
   detectRecovery,
   fiveHourSnapshotOf,
+  isFailureFetchReason,
   isNoWindowData,
   isWatchFrame,
+  resolveDefaultDeadlineMs,
   type WatchFetchFailureReason,
 } from '../protocol.ts'
 
@@ -158,9 +160,14 @@ function buildResult(frame: WatchFrame, pid: number, startedAtMs: number, fields
   }
 }
 
-/** 终态出口：写结果文件 + 摘要行 + 退出。 */
+/** 终态出口：写结果文件 + 摘要行 + 退出。结果写失败不冒充正常收尾——stderr 报错
+ * 后仍按原退出码退出（无结果文件 = 扩展侧按 failed/no-result 对账，不产生假成功）。 */
 function finish(stateDir: string, result: WatchResultFile): never {
-  writeResult(stateDir, result)
+  try {
+    writeResult(stateDir, result)
+  } catch (err) {
+    process.stderr.write(`[quota-watch] result write failed: ${err instanceof Error ? err.message : String(err)}\n`)
+  }
   log(`${CLI_MARKER_SUMMARY} ${JSON.stringify({
     reason: result.reason,
     exitCode: result.exitCode,
@@ -171,6 +178,27 @@ function finish(stateDir: string, result: WatchResultFile): never {
   process.exit(result.exitCode)
 }
 
+/** terminated 终态出口（stop 通道；四个触发位共用一个装配，字段口径一致）。 */
+function finishTerminated(
+  frame: WatchFrame,
+  pid: number,
+  startedAtMs: number,
+  expectedResetAt: string | null,
+  firstQuery: FiveHourSnapshot | null,
+  lastQuery: FiveHourSnapshot | null,
+  rounds: number,
+): never {
+  log('quota-watch: terminated by SIGTERM (stop channel)')
+  finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+    exitCode: 0,
+    reason: 'terminated',
+    expectedResetAt,
+    firstQuery,
+    lastQuery,
+    polledRounds: rounds,
+  }))
+}
+
 async function main(): Promise<void> {
   const startedAtMs = Date.now()
   const frame = await readFrame()
@@ -178,6 +206,9 @@ async function main(): Promise<void> {
     process.stderr.write('[quota-watch] invalid or unreadable frame (exit 2)\n')
     process.exit(CLI_EXIT_BAD_FRAME)
   }
+  // stateDir 兜底建目录：扩展装配面已建（arm.ts mkdirSync recursive），此处自防直跑
+  // 场景缺失目录时首个终态出口 ENOENT 崩进意外失败分支
+  mkdirSync(frame.stateDir, { recursive: true })
   const pid = process.pid
   const pollIntervalMs = frame.pollIntervalMs ?? 900_000
   const resetBufferMs = frame.resetBufferMs ?? 60_000
@@ -207,6 +238,8 @@ async function main(): Promise<void> {
   try {
     const outcome = await queryOnce(frame)
     if (!outcome.ok) {
+      // 首查在途收到 stop：终止语义优先于失败语义（扩展侧 STOP 已落终态，不再收失败消息）
+      if (terminated) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
       log(`first query failed (${outcome.reason}): ${FAILURE_HINTS[outcome.reason]}`)
       finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
         exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
@@ -221,6 +254,7 @@ async function main(): Promise<void> {
     first = outcome
   } catch (err) {
     const reason: WatchFetchFailureReason = 'network'
+    if (terminated) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
     log(`first query threw: ${err instanceof Error ? err.message : String(err)}`)
     finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
       exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
@@ -232,6 +266,9 @@ async function main(): Promise<void> {
       failure: { reason, hint: FAILURE_HINTS[reason] },
     }))
   }
+
+  // 首查在途收到 stop：终止优先于 no-window / 到点判定（此时 lastQuery 尚未产生）
+  if (terminated) finishTerminated(frame, pid, startedAtMs, null, first.snapshot, null, 0)
 
   if (isNoWindowData(first.snapshot)) {
     log('no 5h window data for this plan (exit 5)')
@@ -252,28 +289,33 @@ async function main(): Promise<void> {
   const expectedResetAt = expectedResetAtMs !== null ? new Date(expectedResetAtMs).toISOString() : null
   log(`first query: 5h used ${first.snapshot.pct ?? '--'}%, reset in ${first.snapshot.resetSec ?? '--'}s${expectedResetAt !== null ? ` (at ${expectedResetAt})` : ''}`)
 
+  // 缺省截止一次推导（显式 until 优先 / 重置点 + 缓冲；null = 无重置点且未给 until，
+  // 无从守起 → 按 no-window 收尾，不允许无界等待——design.md 显式不做表）
+  const defaultDeadlineMs = resolveDefaultDeadlineMs(frame.untilMs, expectedResetAtMs, resetBufferMs)
+  if (defaultDeadlineMs === null) {
+    log('no window reset time and no explicit deadline — nothing to wait for (exit 5)')
+    finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+      exitCode: CLI_EXIT_NO_WINDOW,
+      reason: 'no-window',
+      expectedResetAt: null,
+      firstQuery: first.snapshot,
+      lastQuery: first.snapshot,
+      polledRounds: 0,
+    }))
+  }
+
   // 轮询
   let baseline = first.snapshot
   let lastQuery: FiveHourSnapshot | null = first.snapshot
   let failures = 0
   let rounds = 0
   for (;;) {
-    if (terminated) {
-      log('quota-watch: terminated by SIGTERM (stop channel)')
-      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-        exitCode: 0,
-        reason: 'terminated',
-        expectedResetAt,
-        firstQuery: first.snapshot,
-        lastQuery,
-        polledRounds: rounds,
-      }))
-    }
-    // 截止时刻：显式 until 优先；缺省 = 重置点 + 缓冲（无宿主收尾再取 min，G11）
-    const defaultDeadline = expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY
-    let deadline = frame.untilMs ?? defaultDeadline
+    if (terminated) finishTerminated(frame, pid, startedAtMs, expectedResetAt, first.snapshot, lastQuery, rounds)
+    // 截止时刻：缺省推导；无宿主收尾再取 min(预计重置点 + 缓冲, until)（G11——宿主
+    // 退出后显式长 until 不再有效，守到窗口翻新即留结果转对账补送）
+    let deadline: number = defaultDeadlineMs
     if (hostless && frame.untilMs !== undefined) {
-      deadline = Math.min(defaultDeadline, frame.untilMs)
+      deadline = Math.min(expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY, frame.untilMs)
     }
     if (Date.now() >= deadline) {
       log(`${CLI_MARKER_DEADLINE} deadline reached`)
@@ -293,6 +335,8 @@ async function main(): Promise<void> {
     )
     // sleep 与 SIGTERM 边沿 race：stop 通道即刻唤醒，不盲等剩余 interval
     await Promise.race([sleep(wakeAt - Date.now()), terminatedEdge])
+    // stop 唤醒即刻收尾，不为凑整轮次多发一次查询
+    if (terminated) continue
     if (Date.now() >= deadline) {
       log(`${CLI_MARKER_DEADLINE} deadline reached`)
       finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
@@ -327,7 +371,7 @@ async function main(): Promise<void> {
       }
       log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
     } catch (err) {
-      const reason: WatchFetchFailureReason = err instanceof Error && isFailureReason(err.message) ? (err.message as WatchFetchFailureReason) : 'network'
+      const reason: WatchFetchFailureReason = err instanceof Error && isFailureFetchReason(err.message) ? err.message : 'network'
       failures += 1
       log(`round ${rounds} query failed (${reason}), consecutive ${failures}/${maxConsecutiveFailures}`)
       if (failures >= maxConsecutiveFailures) {
@@ -344,11 +388,6 @@ async function main(): Promise<void> {
       }
     }
   }
-}
-
-/** 错误通道携带 reason 串的判别（queryOnce 失败以 Error(reason) 上抛的约定）。 */
-function isFailureReason(message: string): boolean {
-  return ['unauthorized', 'network', 'no-subscription', 'parse', 'not_configured', 'no-credential', 'credential-unavailable', 'credential-unsupported', 'cookie-invalid-format'].includes(message)
 }
 
 main().catch((err) => {
