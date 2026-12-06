@@ -65,6 +65,10 @@ const FONT_SIZE_OPTIONS: SegmentedOption[] = [
 
 // ── 连接信息段（客户端派生）────────────────────────────────────────────
 
+// 应用版本（spec §9.4.1-4 + D10：来源必须真实——vite define 构建期注入 apps/electron
+// package.json version（单一版本源，桌面 renderer 同款）；无来源则省略字段——typeof 守卫
+// 使 define 缺失环境（单测 happy-dom）走省略分支，不假常量）
+const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : ''
 const host = location.host
 const networkKind = networkKindFromHost(location.hostname)
 
@@ -158,6 +162,28 @@ const connectedText = computed(() =>
         <span class="text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="settings-connected-duration">
           {{ connectedText }}
         </span>
+      </div>
+    </section>
+
+    <!-- 能力边界段（r2-s3 G5，spec §9.4.1-3：说明保留桌面端的能力，不提供跳转假入口） -->
+    <section class="flex flex-col gap-2" data-testid="settings-capability">
+      <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
+        {{ t('mobile.settings.capability') }}
+      </h2>
+      <p class="text-[length:var(--m-text-sub)] leading-relaxed text-neutral-mid" data-testid="settings-capability-text">
+        {{ t('mobile.settings.capabilityText') }}
+      </p>
+    </section>
+
+    <!-- 关于段（r2-s3 G5，spec §9.4.1-4：版本来源真实（vite define __APP_VERSION__，桌面
+         UpdateButton 同款）；无来源则省略字段——构建 define 恒在，来源恒真实） -->
+    <section class="flex flex-col gap-2" data-testid="settings-about">
+      <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
+        {{ t('mobile.settings.about') }}
+      </h2>
+      <div v-if="appVersion !== ''" class="flex items-center justify-between gap-4">
+        <span class="text-[length:var(--m-text-body)] text-neutral-fg">{{ t('mobile.settings.appVersion') }}</span>
+        <span class="text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="settings-app-version">{{ appVersion }}</span>
       </div>
     </section>
   </main>

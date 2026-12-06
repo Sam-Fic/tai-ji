@@ -29,6 +29,10 @@ export default {
       networkTailscale: 'Tailscale',
       networkLan: 'LAN',
       connectedDuration: 'Connected for',
+      'capTitle': 'Capability boundary',
+      'capText': 'Terminal, file tree, MCP, extension management, notification sounds and background push remain on the desktop.',
+      'aboutTitle': 'About',
+      'aboutVersion': 'App version',
       connectedFor: 'Connected for {minutes} min',
     },
     sessionList: {
