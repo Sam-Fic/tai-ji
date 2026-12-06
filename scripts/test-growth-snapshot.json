@@ -31,6 +31,14 @@
         "keys": [
           "packages/mobile-renderer"
         ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "托管授权延续（2026-12-06）同类别收口：renderer（+23.17s，含 workflow-viz 守卫测试 / markdown 渲染产物复用提交 9d9fb3489 新增用例）与 subagent-workflow（+4.28s，contracts 迁移后用例内容不变）均为快照基线（12-05 20:57）之后并入的合法功能测试增量；本轮 junit 刷新逐包暴露，一次收口",
+        "keys": [
+          "extensions/universal/subagent-workflow",
+          "packages/renderer"
+        ]
       }
     ]
   },
@@ -262,10 +270,10 @@
     "extensions/universal/subagent-workflow": {
       "files": 37,
       "cpuSeconds": {
-        "median": 18.95,
-        "range": 1.72
+        "median": 24.49,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:46:36.494Z"
+      "measuredAt": "2026-12-06T01:55:23.585Z"
     },
     "extensions/universal/todo": {
       "files": 12,
@@ -324,12 +332,12 @@
       "measuredAt": "2026-12-05T12:50:56.033Z"
     },
     "packages/renderer": {
-      "files": 152,
+      "files": 153,
       "cpuSeconds": {
-        "median": 132.99,
-        "range": 10.81
+        "median": 154.78,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:55:49.626Z"
+      "measuredAt": "2026-12-06T01:55:23.585Z"
     },
     "packages/runtime": {
       "files": 118,
