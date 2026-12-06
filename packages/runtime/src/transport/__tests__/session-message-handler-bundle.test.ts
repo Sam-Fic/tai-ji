@@ -486,7 +486,7 @@ describe('delivery.submit × BeforeSend hook（hook 属受理阶段：veto 不�
       WS,
     )
 
-    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A)
+    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A, undefined, undefined)
     expect(replyOf(h, 'delivery.submit')).toMatchObject({ clientUuid: UUID_A })
   })
 

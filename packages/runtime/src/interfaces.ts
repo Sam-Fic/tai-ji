@@ -179,6 +179,8 @@ export interface ISessionService {
     images?: Array<{ data: string; mimeType: string }>,
     clientUuid?: string,
     requireCommand?: string,
+    /** 投递意图（B1：'after-run' = followUp 延展；缺省 = 内核缺省 steer 语义） */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<{
     blocked: boolean
     rejected?: boolean

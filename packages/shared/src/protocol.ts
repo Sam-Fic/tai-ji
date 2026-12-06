@@ -1339,7 +1339,17 @@ export interface ClientMessageMap {
   // lane 与条目态（D5）；同步失败走 error envelope（内核 FIFO 无界，正常路径无拒绝态）。
   // segments 可选（ADR-0043 快照）：富消息提交时随 payload 上网，runtime 按 clientUuid
   // 持有快照——cancel/drain reply 回草稿时原样返回（提交侧不传 = 纯文本恢复，不携带）。
-  'delivery.submit': { sessionId: string; content: string; images?: Array<{ data: string; mimeType: string }>; clientUuid: string; segments?: Segment[] }
+  'delivery.submit': {
+    sessionId: string
+    content: string
+    images?: Array<{ data: string; mimeType: string }>
+    clientUuid: string
+    segments?: Segment[]
+    /** 投递意图（B1 裁决：timing 是用户意图，lane 是内核派生；缺省 = 内核缺省 = steer 语义）。
+     *  词表与 @zhushanwen/session-delivery DeliveryIntent 逐字对齐（两包互不依赖的协议对齐义务，
+     *  赋值兼容检查在 runtime 装配处）。'after-run' = followUp（本轮停处延展，结束后另起一轮）。 */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run'
+  }
   // delivery.cancel：单条撤销（V9/V10）。queued 态立即移除；投递中（在底层通道槽位）走
   // 队列级收回-重投路径（D3 复用对账回收）；已 delivered 或收回失败 = 不可撤（§3.4，
   // 条目由对账器下轮兜底）。reply 携带全文 + segments 快照（D7/ADR-0043）——segments 源 =

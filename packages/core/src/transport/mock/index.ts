@@ -1242,6 +1242,7 @@ const chatImpl = {
     clientUuid: string,
     _images?: Array<{ data: string; mimeType: string }>,
     _segments?: Segment[],
+    _intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<ServerMessageMap['delivery.submit']> {
     cancelled.delete(sessionId)
     await sleep(TIMING.ack)

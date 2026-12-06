@@ -122,6 +122,8 @@ export function submitDelivery(
   clientUuid: string,
   images?: Array<{ data: string; mimeType: string }>,
   segments?: Segment[],
+  /** 投递意图（B1：timing 用户意图透传内核——'after-run' = followUp 延展；缺省 = 内核缺省 steer 语义） */
+  intent?: 'interrupt-at-turn-boundary' | 'after-run',
 ): Promise<DeliverySubmitReply> {
   const payload = {
     sessionId,
@@ -129,6 +131,7 @@ export function submitDelivery(
     clientUuid,
     ...(images ? { images } : {}),
     ...(segments && segments.length > 0 ? { segments } : {}),
+    ...(intent !== undefined ? { intent } : {}),
   }
   return sendCommand('delivery.submit', payload)
 }
