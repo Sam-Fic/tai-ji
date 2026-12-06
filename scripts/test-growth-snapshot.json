@@ -7,7 +7,17 @@
     "skipPkgs": [
       "extensions/shared/extension-logger"
     ],
-    "calibratedAt": "2026-12-05"
+    "calibratedAt": "2026-12-05",
+    "updates": [
+      {
+        "date": "2026-12-06",
+        "reason": "用户裁决（2026-12-06）：快照基线校准于 12-05 20:57，其后并入 mobile-v3 P0 / model-switch auto-restart / independent-update contracts 三条功能线的合法新增测试；barrel 装载回归的结构修复已独立落地（fcdd6d678 + 39236fea9，A/B 实测 -6.4s），剩余缺口为基线过期后的内容增长",
+        "keys": [
+          "packages/runtime",
+          "packages/subagent-core"
+        ]
+      }
+    ]
   },
   "packages": {
     "apps/electron": {
@@ -307,12 +317,12 @@
       "measuredAt": "2026-12-05T12:55:49.626Z"
     },
     "packages/runtime": {
-      "files": 119,
+      "files": 118,
       "cpuSeconds": {
-        "median": 48.825,
-        "range": 1.46
+        "median": 58.99,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:57:43.313Z"
+      "measuredAt": "2026-12-06T00:42:15.666Z"
     },
     "packages/session-core": {
       "files": 3,
@@ -347,12 +357,12 @@
       "measuredAt": "2026-12-05T12:58:41.854Z"
     },
     "packages/subagent-core": {
-      "files": 97,
+      "files": 96,
       "cpuSeconds": {
-        "median": 10.745,
-        "range": 0.55
+        "median": 10.97,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:59:17.930Z"
+      "measuredAt": "2026-12-06T00:42:15.666Z"
     },
     "packages/subagent-engine-sdk": {
       "files": 22,
