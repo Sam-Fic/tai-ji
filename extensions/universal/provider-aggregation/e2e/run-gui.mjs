@@ -13,11 +13,10 @@
  *  2. 数据目录不预创建：dev-instance ensureInstanceDir 对已存在目录跳过模板种子
  *     （agent/settings 默认模型等配置整体缺失）；探针只传不存在的目录路径，等种子
  *     落地后再写入守望面文件（providers.json / secrets key / remote-config mock）。
- *  3. remote-config mock 用 runtime 缓存信封形态（checkedAt + data）：缺信封字段时
- *     runtime 判缓存无效 → 启动即拉 GitHub 远程 → 用真实 envelope 覆盖 mock 文件
- *     （首跑取证实测）；带新鲜 checkedAt 的合法信封命中 4h 节流（refreshRemoteConfig
- *     无 force 不重拉），mock 存活。顶层同时保留 fetchers 字段 = 扩展 fetcher-view
- *     直读形态（同文件双消费者各取所需）。
+ *  3. remote-config mock 写标准缓存信封形态（{version, checkedAt, source, etags, data}，
+ *     与生产写方 runtime persistCache 逐字面一致）：带新鲜 checkedAt 的合法信封命中
+ *     4h 节流（refreshRemoteConfig 无 force 不重拉）→ runtime 不覆盖 mock；fetcher-view
+ *     按信封 data 段取覆盖表（fixture 不偏离生产磁盘形态）。
  *  4. dev-instance 以 detached（自成一个进程组）spawn，统一清理出口按进程组终止：
  *     SIGTERM（Electron before-quit 优雅链：runtime stop → pi 收尾）→ 宽限后 SIGKILL；
  *     组外散兵（watch CLI 是 detached 孙进程）按命令行 pgrep 兜底。首跑只 kill 了
@@ -309,28 +308,17 @@ async function main() {
   writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'e2e-llm', defaultModel: 'e2e-llm-1' }, null, 2))
   // runtime 缓存信封形态（checkedAt + data）命中 4h 节流 → runtime 启动拉取被节流，
   // mock 存活；顶层 fetchers 字段 = 扩展 fetcher-view 直读面（首跑根因 ③ 的修复点）。
+  const mockFetcher = {
+    label: 'E2E Mock Quota', auth: ['api-key'], credential: 'bearer',
+    requests: [{ name: 'main', url: `http://127.0.0.1:${mockPort}/quota` }],
+    windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
+  }
   writeFileSync(join(DATA_DIR, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
     version: 1,
     checkedAt: Date.now(),
     source: 'e2e-mock',
-    data: {
-      version: 1,
-      fetchers: {
-        [WATCH_FETCHER_ID]: {
-          label: 'E2E Mock Quota', auth: ['api-key'], credential: 'bearer',
-          requests: [{ name: 'main', url: `http://127.0.0.1:${mockPort}/quota` }],
-          windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
-        },
-      },
-    },
-    // 扩展侧 fetcher-view 直读形态（同文件双消费者：runtime 信封 / 扩展裸表）
-    fetchers: {
-      [WATCH_FETCHER_ID]: {
-        label: 'E2E Mock Quota', auth: ['api-key'], credential: 'bearer',
-        requests: [{ name: 'main', url: `http://127.0.0.1:${mockPort}/quota` }],
-        windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
-      },
-    },
+    etags: {},
+    data: { version: 1, fetchers: { [WATCH_FETCHER_ID]: mockFetcher } },
   }, null, 2))
   log(`watch surface files written into ${DATA_DIR}`)
 

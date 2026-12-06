@@ -22,6 +22,7 @@ import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine
 import { parseUntil } from '../quota-watch/until-parse.ts'
 import { parseQuotaWaitArgs } from '../quota-watch/command.ts'
 import { resolveWatchTarget } from '../quota-watch/arm.ts'
+import { mergeFetcherConfigView, overlayFetchersOf } from '../quota-watch/fetcher-view.ts'
 import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
 
 const NOW = Date.UTC(2026, 11, 7, 4, 0, 0)
@@ -233,6 +234,60 @@ describe('resolveWatchTarget：主候选定义 trunk 面', () => {
   it('聚合路由（trunk 面）→ 回执请显式指定（两级解析归 B-route）', () => {
     const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'aggregation/r1' })
     expect(!r.ok && r.receipt.text.includes('聚合路由')).toBe(true)
+  })
+})
+
+// ── fetcher 合并视图（信封生产形态 + 裸表 fixture 兼容；纯函数） ─────────
+
+describe('fetcher-view：overlay 文件形态与合并优先级', () => {
+  const envelope = (fetchers: unknown, over: Record<string, unknown> = {}) => ({
+    version: 1, checkedAt: 123, source: 'github', etags: {}, data: { version: 1, fetchers }, ...over,
+  })
+  const cfg = (label: string) => ({ label, auth: ['api-key'], credential: 'bearer' })
+  const baseline = { 'base-a': cfg('A'), shared: cfg('old') }
+
+  it('信封形态（生产写方）：取 data 段为覆盖表', () => {
+    const overlay = overlayFetchersOf(envelope({ 'e2e-mock-quota': cfg('M') }))
+    expect(overlay).toEqual({ 'e2e-mock-quota': cfg('M') })
+  })
+
+  it('信封 data 段覆盖基线（同 id 覆盖 + 新 id 追加）', () => {
+    const view = mergeFetcherConfigView(baseline, envelope({ shared: cfg('new'), extra: cfg('E') }))
+    expect(view.get('shared')).toEqual(cfg('new'))
+    expect(view.get('base-a')).toEqual(cfg('A'))
+    expect(view.get('extra')).toEqual(cfg('E'))
+    expect(view.size).toBe(3)
+  })
+
+  it('信封损坏（data 段非对象 / version 不符 / fetchers 段非对象）回退基线', () => {
+    expect(mergeFetcherConfigView(baseline, envelope('not-object')).get('shared')).toEqual(cfg('old'))
+    expect(mergeFetcherConfigView(baseline, { version: 1, checkedAt: 1, data: { version: 2, fetchers: {} } }).size).toBe(2)
+    expect(mergeFetcherConfigView(baseline, { version: 1, checkedAt: 1, data: { version: 1, fetchers: 'x' } }).size).toBe(2)
+    expect(overlayFetchersOf({ version: 1, checkedAt: 1, data: null })).toBeNull()
+  })
+
+  it('信封检测优先：顶层散落 fetchers 字段不再消费', () => {
+    const view = mergeFetcherConfigView(baseline, {
+      version: 1, checkedAt: 1, data: { version: 1, fetchers: { 'from-data': cfg('D') } },
+      fetchers: { 'from-raw': cfg('R') },
+    })
+    expect(view.has('from-data')).toBe(true)
+    expect(view.has('from-raw')).toBe(false)
+  })
+
+  it('裸表形态（探针 fixture）兼容；形态不符拒绝', () => {
+    expect(overlayFetchersOf({ version: 1, fetchers: { 'e2e-mock-quota': cfg('M') } })).toEqual({ 'e2e-mock-quota': cfg('M') })
+    expect(mergeFetcherConfigView(baseline, { version: 1, fetchers: { shared: cfg('new') } }).get('shared')).toEqual(cfg('new'))
+    expect(overlayFetchersOf({ version: 2, fetchers: {} })).toBeNull()
+    expect(overlayFetchersOf({ version: 1, fetchers: 'x' })).toBeNull()
+    expect(overlayFetchersOf('x')).toBeNull()
+  })
+
+  it('覆盖缺席 / 基线为空的边界', () => {
+    expect(mergeFetcherConfigView(baseline, null).size).toBe(2)
+    expect(mergeFetcherConfigView(baseline, { version: 1 }).size).toBe(2)
+    expect(mergeFetcherConfigView({}, envelope({ extra: cfg('E') })).get('extra')).toEqual(cfg('E'))
+    expect(overlayFetchersOf({ version: 1, checkedAt: 1, data: { version: 1 } })).toEqual({})
   })
 })
 
