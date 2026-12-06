@@ -59,6 +59,12 @@ import {
 // 冷路径埋点落点（设计 §3.1「可观测」栏）：runtime logger，与 patched console 同源同文件。
 import { logger } from '../../infra/logger.js'
 
+// 压缩估算帧的百分比换算常数（两个语义分开命名，不共用一个 100）：
+// PERCENT_MULTIPLIER = 比例→百分数的 ×100 换算；PERCENT_CAP = Math.min 封顶——估算越过
+// 窗口的极端形态不产 >100 的荒谬百分数（语义见 publishContextEstimateFrame 头注释）。
+const PERCENT_MULTIPLIER = 100
+const PERCENT_CAP = 100
+
 /**
  * per-session ReplicatedState 实例组（W7 + W8 data-source-governance，四实例）。
  *
@@ -144,6 +150,29 @@ function isUsageNoValueProjection(stats: Record<string, unknown> | undefined): b
 }
 
 /**
+ * cu.tokens 的窄读：number → 真值；其余（null / 缺失 / cu 非对象）→ undefined。
+ * fetch 挂钩与 fetchContext 共用的「pi 真值到达」判定基准（真值到达即清压缩估算）。
+ */
+function readContextUsageTokens(stats: Record<string, unknown> | undefined): number | undefined {
+  const cu = stats?.contextUsage
+  if (typeof cu !== 'object' || cu === null) return undefined
+  const tokens = (cu as Record<string, unknown>).tokens
+  return typeof tokens === 'number' ? tokens : undefined
+}
+
+/**
+ * cu.contextWindow 的窄读：正数 → 窗口；其余 → undefined。pi 的无值形态（tokens=null）
+ * 仍随附 contextWindow（pi getContextUsage 返回 { tokens: null, contextWindow, percent: null }），
+ * 估算帧 / fetchContext 估算兑底的窗口取自它（窗口恒是 pi 当前权威值，不落估算侧存储）。
+ */
+function readContextUsageWindow(stats: Record<string, unknown> | undefined): number | undefined {
+  const cu = stats?.contextUsage
+  if (typeof cu !== 'object' || cu === null) return undefined
+  const contextWindow = (cu as Record<string, unknown>).contextWindow
+  return typeof contextWindow === 'number' && contextWindow > 0 ? contextWindow : undefined
+}
+
+/**
  * W12：state_changed 组合派生视图的 diff 基线形状（2 字段；sessionId 是 map key 恒同值，不参与 diff）。
  * buildStateChangedPayload 产出的 payload 含 sessionId 字段，结构上是本形状的超集，可直接入基线。
  * D1：usage 三字段已从基线删除（协议收敛，payload 不再携带 usage）。
@@ -192,6 +221,20 @@ export class SessionStateProjection {
   private readonly replicatedStates = new Map<string, SessionReplicatedStates>()
   /** W12：state_changed 组合派生视图的 diff 基线（per-session，onSessionDisposed 一并清除）。 */
   private readonly lastPublishedStateChanged = new Map<string, SessionStateChangedBaseline>()
+  /**
+   * 压缩后上下文用量估算（per-session，tokens）。压缩落盘后、压缩后首个 assistant 响应前，
+   * pi get_session_stats.contextUsage.tokens 返回 null（pi 实装锚点：dist/core/agent-session.js
+   * getContextUsage——latest compaction 无 post-compaction usage 即无权威值，保守不把压缩前
+   * 的旧 assistant usage 当真）。该窗口内 context.update 的服务值 = 本估算而非「无值占位帧」
+   * （占位帧被前端渲染成「已用 0」，即压缩后 ICON 丢数值的根因）。估算值是事实推算
+   * （压缩落盘时刻按 pi 同款公式对压缩后投影逐消息估算，非时间推测，ADR-0122 口径），
+   * 服务序：pi 真值（tokens 为 number）> 压缩估算 > 无值占位。写点唯一 =
+   * applyCompactionContextEstimate（同步 compaction_end 的 estimatedTokensAfter / smart-context
+   * 后台落盘信号 tokensAfter 两路汇聚）；清除点 = pi 真值到达（fetch 挂钩 / fetchContext）+
+   * onSessionDisposed。模型切换不清（token 估算不随窗口变；服务时窗口取自当次 pi 随附值）。
+   */
+  // @data-owner #3（data-source-registry.md）：主表 #3「上下文用量」的 compaction 估算写点载体——估算登记/清除语义与登记表该行 2026-12-05 修订段同批维护（检查项 5 双向锁定）
+  private readonly compactionContextEstimates = new Map<string, number>()
   /**
    * W2：按会话 id 的权威状态查询薄服务（session.getState 后端）。构造期固定（deps 全部
    * 只读、无状态），并绑定为进程实例供 transport 读（模块槽 getSessionStateQuery）。
@@ -287,6 +330,32 @@ export class SessionStateProjection {
     // usage 失效（事件只做失效——markDirty 置 dirty + 防抖重新拉取 get_session_stats 快照，
     // usage 实例唯一数据写路径）。0 值事件同样失效（与 W10 行为一致：失效在旧 0 值门控之前）。
     this.replicatedStates.get(sessionId)?.usage.markDirty()
+  }
+
+  /**
+   * 压缩事实点的上下文估算登记（组合根经 Facade 一行委托消费；两个事实源：同步
+   * compaction_end 的 result.estimatedTokensAfter（pi 自算）与 smart-context 后台落盘信号的
+   * tokensAfter（扩展按 pi 同款公式在落盘现场估算，分量 = system 上下文 + 压缩摘要 + 保留段）。
+   *
+   * 登记后 markDirty usage：防抖到点重新拉取 get_session_stats，pi 仍无值（tokens=null，
+   * 压缩后首个 assistant 响应前的窗口）时发布挂钩改发估算帧（见 fetchSessionStatsSnapshot），
+   * 替代无值占位帧（前端把无值渲染成「已用 0」）。非正数 / 非有限值不登记（无意义估算，
+   * 维持占位帧语义）。新压缩覆盖旧估算（最新压缩的投影才是当前上下文的推算基准）。
+   */
+  applyCompactionContextEstimate(sessionId: string, estimatedTokens: number): void {
+    if (!Number.isFinite(estimatedTokens) || estimatedTokens <= 0) return
+    this.compactionContextEstimates.set(sessionId, estimatedTokens)
+    this.replicatedStates.get(sessionId)?.usage.markDirty()
+  }
+
+  /** 压缩估算读点（fetchContext 无值分支的兑底合成输入）。 */
+  getCompactionContextEstimate(sessionId: string): number | undefined {
+    return this.compactionContextEstimates.get(sessionId)
+  }
+
+  /** pi 真值到达即清压缩估算（真实值 > 推算值；服务序见 compactionContextEstimates 字段注释）。 */
+  clearCompactionContextEstimate(sessionId: string): void {
+    this.compactionContextEstimates.delete(sessionId)
   }
 
   /**
@@ -484,9 +553,21 @@ export class SessionStateProjection {
     }
     const stats = await client.getSessionStats() as Record<string, unknown> | undefined
     const noValue = isUsageNoValueProjection(stats)
+    // pi 真值到达（tokens 为 number）即清压缩估算——服务序「pi 真值 > 压缩估算 > 占位」。
+    // cu 非对象的协议异常形态不清（fetchSnapshot 将 throw，估算保持兑底语义）。
+    if (readContextUsageTokens(stats) !== undefined) this.compactionContextEstimates.delete(sessionId)
     setTimeout(() => {
       if (noValue) {
-        this.publishContextNoValuePlaceholder(sessionId)
+        // 压缩估算在场（pi 随附窗口已知）→ 发「估算帧」而非无值占位帧：压缩后无新 turn
+        // 窗口内前端「已用」显示压缩后推算值而非 0。窗口缺失（模型未配 contextWindow 等）
+        // 无从算 percent，退回占位帧（renderer 三字段全定义才算合法帧）。
+        const estimate = this.compactionContextEstimates.get(sessionId)
+        const contextWindow = readContextUsageWindow(stats)
+        if (estimate !== undefined && contextWindow !== undefined) {
+          this.publishContextEstimateFrame(sessionId, estimate, contextWindow)
+        } else {
+          this.publishContextNoValuePlaceholder(sessionId)
+        }
       } else {
         this.publishContextFromSnapshot(sessionId)
       }
@@ -530,6 +611,45 @@ export class SessionStateProjection {
       payload: { sessionId },
     }
     this.deps.getMessageBus()?.publish(sessionId, msg)
+  }
+
+  /**
+   * 压缩估算帧（形状与真值帧一致：三字段齐备——renderer 的合法帧判据是三字段全定义）。
+   * usagePercent = 估算 tokens / pi 随附窗口换算（无值窗口内 pi 无权威 percent 可读），
+   * 四舍五入取整与真值帧同口径，100 封顶（估算越过窗口的极端形态不产荒谬百分数）。
+   * 发布门与占位帧同款：session 已销毁不 publish（防 bus 重建已 clearSession 的 entry）。
+   */
+  private publishContextEstimateFrame(sessionId: string, estimatedTokens: number, contextWindow: number): void {
+    if (!this.deps.hasSession(sessionId)) return
+    const usagePercent = Math.min(Math.round((estimatedTokens / contextWindow) * PERCENT_MULTIPLIER), PERCENT_CAP)
+    const msg: ServerMessage = {
+      type: 'context.update',
+      id: `ctx_${Date.now()}`,
+      payload: { sessionId, inputTokens: estimatedTokens, contextLimit: contextWindow, usagePercent },
+    }
+    this.deps.getMessageBus()?.publish(sessionId, msg)
+  }
+
+  /**
+   * fetchContext 无值分支的压缩估算兑底：pi tokens=null（压缩后无新 turn）且压缩估算在场时，
+   * 用估算 + pi 随附窗口合成 context.update payload 形状——renderer 恢复拉取路径（
+   * session.getContext）与广播路径（估算帧）同源同值（同一条估算事实，两路不各算各的）。
+   * 无估算 / cu 缺失（model 未知时 contextUsage 整个 undefined）→ null（调用方维持既有
+   * null 语义，前端显无值）。窗口缺失时 contextLimit=0、usagePercent 缺省（renderer
+   * hasPercent=false 只显用量不显百分比，与真值帧同形）。
+   */
+  resolveFetchContextFallback(
+    sessionId: string,
+    cu: { tokens: unknown; contextWindow: unknown } | undefined,
+  ): { inputTokens: number; contextLimit: number; usagePercent?: number } | null {
+    const estimate = this.compactionContextEstimates.get(sessionId)
+    if (estimate === undefined || typeof cu !== 'object' || cu === null) return null
+    const contextWindow = typeof cu.contextWindow === 'number' ? cu.contextWindow : 0
+    return {
+      inputTokens: estimate,
+      contextLimit: contextWindow,
+      usagePercent: contextWindow > 0 ? Math.min(Math.round((estimate / contextWindow) * PERCENT_MULTIPLIER), PERCENT_CAP) : undefined,
+    }
   }
 
   /**
@@ -630,5 +750,6 @@ export class SessionStateProjection {
       this.replicatedStates.delete(sessionId)
     }
     this.lastPublishedStateChanged.delete(sessionId)
+    this.compactionContextEstimates.delete(sessionId)
   }
 }

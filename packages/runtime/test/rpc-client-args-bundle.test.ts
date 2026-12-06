@@ -79,6 +79,9 @@ vi.mock('@taiji/shared', async (importOriginal) => {
 
 vi.mock('@taiji/shared/paths', () => ({
   getDataDir: () => '/mock/home/.taiji',
+  // feat 独立升级域：session 存储树推导面随域接入（路径单源 @taiji/shared/paths）——
+  // mock 工厂缺导出会让 import 面拿到 undefined，故与 getDataDir 同源补齐
+  getSessionStoreDir: () => '/mock/home/.taiji/ext-sessions',
 }))
 
 vi.mock('node:os', async (importOriginal) => {
@@ -103,6 +106,15 @@ const providerStoreMock = vi.hoisted(() => ({
 vi.mock('../src/infra/pi/pi-provider-store.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/infra/pi/pi-provider-store.js')>()
   return { ...actual, getDefaultModel: () => providerStoreMock.defaultModel }
+})
+
+// 本文件断言的是「直接 spawn」路径的出站 env；宿主链路可能泄漏 TAIJI_AGENT_PACKAGED=1
+// （打包 taiji 内跑测），钉回非打包态让 pi 可执行解析走 dev 分支。holderMode 与打包态
+// 已解耦（唯一判据 = holder socket env 在场），spawn 路由由各节 beforeEach 清空
+// TAIJI_PI_HOLDER_SOCKET 单独钉 direct。
+vi.mock('../src/utils/runtime-env.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/utils/runtime-env.js')>()
+  return { ...actual, isPackaged: () => false }
 })
 
 vi.mock('../src/infra/logger.js', () => ({
@@ -520,6 +532,9 @@ describe('rpc-client-spawn-env', () => {
       spawnArgs = []
       capturedEnv = null
       procExitHandlers = []
+      // 宿主若在 holder 模式（TAIJI_PI_HOLDER_SOCKET 在场），RpcClient 会走 holder 分支
+      // 而不 spawn——本文件测的是 spawn env 契约，必须先清掉该开关再断言。
+      vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '')
     })
 
     afterEach(async () => {

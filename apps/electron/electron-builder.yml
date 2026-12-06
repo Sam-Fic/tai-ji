@@ -10,10 +10,14 @@ executableName: TaiJi
 directories:
   output: dist/builder-output
 asar: true
+# electron-builder 26.x 拒绝加载 workspace root 外的相对路径 hook 模块（resolveFunction
+# realpath 前缀检查，仓库根 ../../scripts/ 不在射程）——指向 projectDir 内薄壳 re-export。
+beforePack: ./scripts/before-pack.mjs
 files:
   - dist/main/**/*
   - dist/preload/**/*
   - dist/runtime/**/*   # asarUnpack 的前提：files 必须先包含，才能 unpack
+  - dist/pi-holder/**/*
   # renderer 产物：packages/renderer build 输出到 apps/electron/renderer/dist
   #（vite.config.ts build.outDir），main 进程 loadFile('renderer/dist/index.html') 依赖此路径
   - renderer/dist/**/*
@@ -53,21 +57,15 @@ files:
 # 检查：scripts/preflight-check.sh [7/11] asarUnpack vs files consistency
 asarUnpack:
   - "dist/runtime/**/*"
+  - "dist/pi-holder/**/*"
   # node-pty native binary（prebuilds/<platform>/pty.node + spawn-helper）
   # 必须解包到 app.asar.unpacked，子进程（runtime）才能 require .node 和 exec spawn-helper。
   # spawn-helper 需 +x 权限（见 scripts/fix-node-pty-permissions.sh，postinstall 自动修）。
   - "node_modules/node-pty/**/*"
 
-# pi Bun binary + bundled agent (extensions + skills)
-# from 路径相对于 apps/electron/（electron-builder 的工作目录）
+# from 路径相对于 apps/electron/（electron-builder 的工作目录）。pi 二进制不入 bundle。
 extraResources:
-  - from: resources/pi
-    to: pi
-    filter:
-      - "**/*"
-      - "!**/*.tar.gz"
-      - "!**/*.zip"
-  # builtin pi extensions（@zhushanwen/pi-* 包，数量以 mandatory-extensions.json SSOT 为准，
+# builtin pi extensions（@zhushanwen/pi-* 包，数量以 mandatory-extensions.json SSOT 为准，
   # 打包内置，不走 Settings 推荐安装——旧推荐安装机制已废弃 2026-08，也不走 npm install）
   # prepare-builtin-extensions.sh 预先 deploy 到 resources/extensions/@zhushanwen/<pkg>/
   # 含真实运行时 deps（tree-sitter-bash/ajv/croner 等），不含 peerDeps（pi 进程提供）
@@ -144,6 +142,13 @@ extraResources:
     filter:
       - "**/*"
       - "!**/*.map"
+  # 在线构建预下载的 pi payload；离线/失败只带 status.json，由首启显式引导。
+  - from: resources/pi-installer
+    to: pi-installer
+    filter:
+      - "**/*"
+      - "!**/tmp/**"
+      - "!**/status.json.tmp"
 
 # 双架构 dmg：arm64 由本配置默认产出（macos-latest arm64 runner 原生构建）；
 # x64 dmg 由 CI 矩阵 mac-x64 job 在同一 arm64 runner 上交叉构建（命令形态

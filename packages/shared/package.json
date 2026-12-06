@@ -26,6 +26,10 @@
       "types": "./src/session-store-paths.ts",
       "import": "./src/session-store-paths.ts"
     },
+    "./ipc-endpoint": {
+      "types": "./src/ipc-endpoint.ts",
+      "import": "./src/ipc-endpoint.ts"
+    },
     "./provider-store-paths": {
       "types": "./src/provider-store-paths.ts",
       "import": "./src/provider-store-paths.ts"

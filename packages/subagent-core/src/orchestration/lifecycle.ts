@@ -38,6 +38,7 @@
  */
 
 import { getLogger } from "../core/logger.ts";
+import { PENDING_REGISTER_ENTRY_TYPE } from "@zhushanwen/extension-protocol";
 import { dirname } from "node:path";
 
 import { validateRunArgs } from "./args-validator.ts";
@@ -297,9 +298,15 @@ function registerSignalAbortListener(
   signalAbortDisposers.set(run, () => signal.removeEventListener("abort", onAbort));
 }
 
-/** pending-notifications: run 启动 → 注册（所有 workflow 启动路径的单一汇聚点）。 */
+/**
+ * pending-notifications: run 启动 → 注册（所有 workflow 启动路径的单一汇聚点）。
+ *
+ * 复活形态（同一 runId 的断点续跑）不经本函数：`resumeRun` 的接管后信号点自带
+ * `reviveEpoch: true` 申报（差集按世代抵消——缺申报时早先注销会永久抵消复活后的
+ * 登记）。本函数只覆盖「run 首次出生」。
+ */
 function emitPendingRegister(runId: string, deps: LifecycleDeps, spec: RunSpec): void {
-  deps.eventBus?.emit("pending:register", {
+  deps.eventBus?.emit(PENDING_REGISTER_ENTRY_TYPE, {
     id: runId,
     type: "workflow",
     name: spec.slug || spec.scriptName || runId,

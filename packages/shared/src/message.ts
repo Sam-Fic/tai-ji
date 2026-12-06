@@ -4,14 +4,19 @@ import type { Segment } from './segments'
 import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf, systemNoticesOf } from '@zhushanwen/extension-protocol'
+// 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
+// CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
+// 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
+import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
 /**
- * 完成通知类 customType（派生自系统消息登记表，不再手写集合）。
+ * 完成通知类 customType（派生自 extension-protocol 契约登记表的轻量单源，本符号纯转发）。
  *
- * 判据 = 登记表里 `audience === 'result'` 且 `display === true` 的消息：这些 custom_message
+ * 判据 = 登记表里 `isCompleteNotify === true` 的契约（subagent-bg-notify / workflow-result /
+ * managed-session-notify 三模块轻量清单，contracts/complete-notify.ts）：这些 custom_message
  * 由扩展经 delivery-port 送达并唤醒 agent 在后续 turn 处理结果——对用户是「已处理」的聚合
  * 行（core 按 details 折叠成一条边界行），原始 custom_message 行本身必须隐藏，否则同一事实
  * 两行可见。判定与登记表同步，新增结果类通知只登记不改本集合。
@@ -20,14 +25,11 @@ export type MessageRole = 'user' | 'assistant' | 'system'
  * - core apply-entry custom_message case：覆写 display:false（实时 customStart 喂 entry 与
  *   重开 replay 同一个 reducer 覆写点，2026-08-19 custom 双管线收敛）；
  * - runtime mapSessionEntries / entry-tree-builder：对称覆写 display:false（历史链路，方案 Z）。
+ *
+ * 防漂移：轻量清单与 CONTRACTS 全索引派生的全等由 extension-protocol assert.test.ts
+ * parity 用例双向锁定（新契约登记 isCompleteNotify 未进清单即红）。
  */
-// 显式 Set<string>：保持既有类型范围（成员常量是 as const 字面量类型，缺省推断会
-// 收窄成联合字面量 Set，令消费方 .has(entry.customType: string) 编译期红）
-export const COMPLETE_NOTIFY_CUSTOM_TYPES: Set<string> = new Set(
-  systemNoticesOf('result')
-    .filter((entry) => entry.display)
-    .map((entry) => entry.customType),
-)
+export { COMPLETE_NOTIFY_CUSTOM_TYPES } from '@zhushanwen/extension-protocol/contracts'
 
 /**
  * 派生链路（可见性判别的必需输入，不是可选装饰参数）：同一条 custom_message entry 有两条
@@ -470,6 +472,21 @@ export interface BgNotifyRecord {
    * 只进 details 不进 LLM 文案。
    */
   notifyId?: string
+  /** 当前 producer 的会话指针、世代与轮收条事实；旧记录可缺省。 */
+  sessionFile?: string
+  epoch?: number
+  dedupKey?: string
+  totalRounds?: number
+  lastRoundFailure?: {
+    class: 'provider' | 'harness' | 'agent' | 'user' | 'engine'
+    kind: string
+    retryable: boolean | 'conditional'
+    retryAfterMs?: number
+    raw: string
+    budget?: { used: number; limit: number }
+  }
+  lastRoundStopReason?: 'stop' | 'error' | 'aborted'
+  lastRoundDisposition?: 'started' | 'queued' | 'handled'
 }
 
 /**
@@ -492,18 +509,45 @@ export type BgNotifyDetails = BgNotifyRecord | { batch: true; items: BgNotifyRec
  * 避免两处重复实现 + 字段读取不一致。任何字段缺失/类型异常返回 null（渲染层降级为纯文本）。
  */
 export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
-  if (!details || typeof details !== 'object') return null
-  // as 安全性：上方 typeof check 已排除 null/primitive，此处 details 一定是 object。
-  // Record<string, unknown> 比 object 更窄（可索引），用于后续属性访问。
-  // 每个字段读取都做 typeof 收窄（string/number/boolean），不信任运行时形状。
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return null
   const d = details as Record<string, unknown>
-  // 批量形态
   if (d.batch === true && Array.isArray(d.items)) {
     const items = d.items.map(parseSingleRecord).filter((r): r is BgNotifyRecord => r !== null)
     return items.length > 0 ? { batch: true, items } : null
   }
-  // 单条形态
   return parseSingleRecord(d)
+}
+
+/** Schema 准入后仍由既有 writer 投影：未知键剥离、optional 非法丢字段、属性顺序均不变。 */
+type ContractObjectSchema = { properties: Record<string, unknown>; required?: string[] }
+
+function acceptContractRecord(schema: ContractObjectSchema, value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const candidate: Record<string, unknown> = {}
+  const properties = schema.properties
+  for (const key of Object.keys(properties)) {
+    if (Object.prototype.hasOwnProperty.call(value, key)) candidate[key] = (value as Record<string, unknown>)[key]
+  }
+  try {
+    // 不在返回对象上原地删字段；只改本次投影副本。
+    for (let attempt = 0; attempt <= Object.keys(candidate).length; attempt += 1) {
+      try {
+        assertDetails(schema as Parameters<typeof assertDetails>[0], 'contract-consumer', candidate)
+        return candidate
+      } catch (error) {
+        if (!(error instanceof CompatContractViolation)) return null
+        const optional = error.errors.map((entry) => entry.path.slice(1)).filter((path) => {
+          const field = path.split('/')[0] ?? ''
+          return !path.includes('/') && Object.prototype.hasOwnProperty.call(candidate, field) && !schema.required?.includes(field)
+        })
+        if (optional.length === 0) return null
+        for (const field of optional) delete candidate[field]
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
 }
 
 // ── parseSingleRecord 内部 helper（按处理阶段拆分：必需字段解析 / 可选字段拷贝）──────
@@ -538,14 +582,14 @@ function parseRequiredRecordFields(d: Record<string, unknown>): Pick<BgNotifyRec
 /** 单个可选字段的拷贝 writer（窄化 + 条件写入） */
 type RecordFieldWriter = (record: BgNotifyRecord, d: Record<string, unknown>) => void
 
-function stringFieldWriter(field: 'model' | 'result' | 'error' | 'patchFile' | 'closedReason' | 'notifyId'): RecordFieldWriter {
+function stringFieldWriter(field: 'model' | 'result' | 'error' | 'patchFile' | 'closedReason' | 'notifyId' | 'sessionFile' | 'dedupKey'): RecordFieldWriter {
   return (record, d) => {
     const value = asRecordString(d[field])
     if (value !== null) record[field] = value
   }
 }
 
-function numberFieldWriter(field: 'endedAt' | 'round'): RecordFieldWriter {
+function numberFieldWriter(field: 'endedAt' | 'round' | 'epoch' | 'totalRounds'): RecordFieldWriter {
   return (record, d) => {
     const value = asRecordNumber(d[field])
     if (value !== null) record[field] = value
@@ -574,6 +618,15 @@ const OPTIONAL_RECORD_FIELD_WRITERS: ReadonlyArray<RecordFieldWriter> = [
   outcomeFieldWriter,
   numberFieldWriter('round'),
   stringFieldWriter('notifyId'),
+  stringFieldWriter('sessionFile'),
+  numberFieldWriter('epoch'),
+  stringFieldWriter('dedupKey'),
+  numberFieldWriter('totalRounds'),
+  (record, d) => {
+    if (d.lastRoundFailure !== undefined) record.lastRoundFailure = d.lastRoundFailure as BgNotifyRecord['lastRoundFailure']
+    if (d.lastRoundStopReason !== undefined) record.lastRoundStopReason = d.lastRoundStopReason as BgNotifyRecord['lastRoundStopReason']
+    if (d.lastRoundDisposition !== undefined) record.lastRoundDisposition = d.lastRoundDisposition as BgNotifyRecord['lastRoundDisposition']
+  },
 ]
 
 function copyOptionalRecordFields(d: Record<string, unknown>, record: BgNotifyRecord): void {
@@ -584,6 +637,9 @@ function copyOptionalRecordFields(d: Record<string, unknown>, record: BgNotifyRe
 
 /** 防御性解析单条 BgNotifyRecord（必需字段 id/status/agent/startedAt 缺失返回 null） */
 function parseSingleRecord(d: Record<string, unknown>): BgNotifyRecord | null {
+  const accepted = acceptContractRecord(SubagentBgNotifyRecordSchema, d)
+  if (!accepted) return null
+  d = accepted
   const required = parseRequiredRecordFields(d)
   if (!required) return null
   const record: BgNotifyRecord = { ...required }
@@ -714,8 +770,9 @@ export interface WorkflowResultNotify {
  * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性
  */
 export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotify | null {
-  const d = asDetailsRecord(details)
-  if (!d) return null
+  const accepted = acceptContractRecord(WORKFLOW_RESULT_CONTRACT.schema, details)
+  if (!accepted) return null
+  const d = accepted
   const runId = asRecordString(d.runId)
   if (!runId) return null
   const name = asRecordString(d.name)
@@ -724,6 +781,19 @@ export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotif
   return name
     ? { runId, outcome: WORKFLOW_DONE_REASON_OUTCOME[reason], reason, name }
     : { runId, outcome: WORKFLOW_DONE_REASON_OUTCOME[reason], reason }
+}
+
+export interface ManagedSessionNotify {
+  notifyId: string
+  outcome: 'success' | 'failed' | 'neutral'
+}
+
+export function parseManagedSessionNotify(details: unknown): ManagedSessionNotify | null {
+  const accepted = acceptContractRecord(MANAGED_SESSION_NOTIFY_CONTRACT.schema, details)
+  if (!accepted) return null
+  const raw = accepted.reason ?? accepted.status
+  if (raw === undefined) return null
+  return { notifyId: accepted.notifyId as string, outcome: raw === 'completed' ? 'success' : raw === 'failed' ? 'failed' : 'neutral' }
 }
 
 // ── Flow-2 代码变更审查数据契约（FileChanges 通道）──────────────────

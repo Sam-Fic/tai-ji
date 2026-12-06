@@ -3,19 +3,31 @@ import { describe, expect, it } from "vitest";
 /**
  * SDK 契约测试（规范：凡调用 pi.on / pi.registerTool / 读 ctx.* 的代码必须有契约测试覆盖）。
  * 兜底 compact-handler.ts / llm.ts 中跨 SDK 泛型边界的 `as never` 断言——
- * 断言的运行时形状在这里实测（node_modules 实装 @earendil-works/pi-coding-agent@0.84.4）。
+ * 断言的运行时形状在这里实测（实装版本以根 package.json 为准，C-build-07 跟随）。
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	buildSessionContext,
+	buildSessionProjection,
 	compact,
 	convertToLlm,
 	DEFAULT_COMPACTION_SETTINGS,
+	estimateTokens,
 	ModelRegistry,
+	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 
 describe("pi SDK 契约（compact 接管路径依赖的导出形状）", () => {
+	/** 含 compaction entry 的会话条目夹具（m1 → c1 → m2）：buildSessionContext / buildSessionProjection 共用。 */
+	function compactionEntriesFixture() {
+		return [
+			{ id: "m1", parentId: null, type: "message", timestamp: 1, message: { role: "user", content: "hi", timestamp: 1 } },
+			{ id: "c1", parentId: "m1", type: "compaction", timestamp: 2, summary: "s", firstKeptEntryId: "m2", tokensBefore: 10 },
+			{ id: "m2", parentId: "c1", type: "message", timestamp: 3, message: { role: "user", content: "kept", timestamp: 3 } },
+		];
+	}
+
 	it("compact / buildSessionContext / convertToLlm / DEFAULT_COMPACTION_SETTINGS 为函数/对象导出", () => {
 		expect(typeof compact).toBe("function");
 		expect(typeof buildSessionContext).toBe("function");
@@ -24,12 +36,7 @@ describe("pi SDK 契约（compact 接管路径依赖的导出形状）", () => {
 	});
 
 	it("buildSessionContext(branchEntries) 返回 { messages, entries }（R9 完整上下文数据源）", () => {
-		const entries = [
-			{ id: "m1", parentId: null, type: "message", timestamp: 1, message: { role: "user", content: "hi", timestamp: 1 } },
-			{ id: "c1", parentId: "m1", type: "compaction", timestamp: 2, summary: "s", firstKeptEntryId: "m2", tokensBefore: 10 },
-			{ id: "m2", parentId: "c1", type: "message", timestamp: 3, message: { role: "user", content: "kept", timestamp: 3 } },
-		];
-		const ctx = buildSessionContext(entries as never);
+		const ctx = buildSessionContext(compactionEntriesFixture() as never);
 		expect(Array.isArray(ctx.messages)).toBe(true);
 		// compaction entry 派生为一条消息 + 保留段消息（旧摘要在前缀中，D12 same-mode 前提）
 		expect(ctx.messages.length).toBeGreaterThanOrEqual(2);
@@ -93,5 +100,28 @@ describe("pi SDK 契约（compact 接管路径依赖的导出形状）", () => {
 		await expect(
 			compact(preparation as never, model, "key", undefined, undefined, controller.signal),
 		).rejects.toThrow();
+	});
+
+	/**
+	 * estimatePostCompactionTokens（compact-handler.ts）依赖链契约：`ctx.sessionManager.buildSessionProjection()`
+	 * 的 messages 逐个 estimateTokens 求和（pi agent-session.js 同式）。SDK 形状漂移时该链抛
+	 * TypeError 被 catch 吞掉 → 估算 undefined → 信号不带值 → 前端「已用 0」复发且生产零痕迹——
+	 * 本组用例让漂移在测试期红。真实 SDK 调用，不 stub。
+	 */
+	it("estimatePostCompactionTokens 依赖链存在性：SessionManager.prototype.buildSessionProjection / appendCompaction 与包根 estimateTokens 为函数", () => {
+		expect(typeof SessionManager.prototype.buildSessionProjection).toBe("function");
+		expect(typeof SessionManager.prototype.appendCompaction).toBe("function");
+		expect(typeof estimateTokens).toBe("function");
+	});
+
+	it("buildSessionProjection(compactionEntries) 返回 { messages: AgentMessage[] } 且 Σ estimateTokens(msg) 为有限非负数", () => {
+		const projection = buildSessionProjection(compactionEntriesFixture() as never);
+		expect(Array.isArray(projection.messages)).toBe(true);
+		// compaction entry 派生摘要消息 + 保留段消息（与 buildSessionContext 同一投影层）
+		expect(projection.messages.length).toBeGreaterThanOrEqual(2);
+		let tokens = 0;
+		for (const message of projection.messages) tokens += estimateTokens(message);
+		expect(Number.isFinite(tokens)).toBe(true);
+		expect(tokens).toBeGreaterThanOrEqual(0);
 	});
 });

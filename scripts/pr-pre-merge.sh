@@ -10,10 +10,10 @@
 #   bash scripts/pr-pre-merge.sh                          # 默认：typecheck(仅 extensions) + lint
 #                                                         #        + 四线测试全跑
 #   bash scripts/pr-pre-merge.sh --skip-tests             # static gate（流程阶段 1.1）：
-#                                                         #   typecheck 五处 + lint；测试步全跳过，
+#                                                         #   typecheck 九处 + lint；测试步全跳过，
 #                                                         #   result 反映 typecheck + lint
 #   bash scripts/pr-pre-merge.sh --test-result PASS|FAIL  # 终局 gate（流程阶段 3a）：
-#                                                         #   typecheck 五处 + lint + test:runtime 实跑
+#                                                         #   typecheck 九处 + lint + test:runtime 实跑
 #                                                         #   （无插桩；TAIJI_SKIP_REAL_PI=1 只跑 单测层，
 #                                                         #   e2e 不在 PR/merge 承接）；test:extensions/renderer
 #                                                         #   不执行，以注入值计入 result
@@ -37,8 +37,8 @@ usage() {
     cat >&2 <<'USAGE'
 用法:
   bash scripts/pr-pre-merge.sh                          # 默认：typecheck(仅 extensions) + lint + 三线测试全跑
-  bash scripts/pr-pre-merge.sh --skip-tests             # static gate：typecheck 五处 + lint，测试全跳过
-  bash scripts/pr-pre-merge.sh --test-result PASS|FAIL  # 终局 gate：typecheck 五处 + lint + test:runtime 实跑，
+  bash scripts/pr-pre-merge.sh --skip-tests             # static gate：typecheck 九处 + lint，测试全跳过
+  bash scripts/pr-pre-merge.sh --test-result PASS|FAIL  # 终局 gate：typecheck 九处 + lint + test:runtime 实跑，
                                                         # 其余测试线以注入值计入 result
 通用参数: --quiet（只输出最终结果，等价 PR_PRE_MERGE_QUIET=1）
           --base <ref>（判定基点，默认 main：coverage 注入产物的口径校验 + changeset-check 的
@@ -291,7 +291,7 @@ MARKER
 
 # ── Step 1: typecheck（extensions 独立 tsconfig + 项目层）
 # extensions/ 有独立 tsconfig.json（noEmit），项目层暂无全局 typecheck script
-# 默认模式仅 extensions（向后兼容）；--skip-tests / --test-result 扩展为五处
+# 默认模式仅 extensions（向后兼容）；--skip-tests / --test-result 扩展为九处
 # （runtime / renderer 的 package.json 均声明 typecheck script：tsc / vue-tsc --noEmit；
 #  renderer 测试 tsconfig 走 typecheck:test——默认 tsconfig exclude 掉测试文件，
 #  测试桩与生产契约的漂移只有该 tsconfig 能编译期拦截）
@@ -303,7 +303,31 @@ if [[ "$MODE" != "default" ]]; then
     # 挡在门外，只有此脚本纳入 include——测试桩与生产契约漂移的唯一编译期拦截点。
     run_step "typecheck:renderer-tests" bash -c 'cd packages/renderer && pnpm run typecheck:test'
     run_step "typecheck:mobile-renderer" bash -c 'cd packages/mobile-renderer && pnpm run typecheck'
+    # builtin taiji 插件（resources/plugins/<name>/index.ts + 装配 __tests__）：不在 pnpm
+    # workspace、不被任何包级 tsconfig include、构建走 esbuild 只剥类型不查类型——本
+    # tsconfig 是插件源码类型回归的唯一机器拦截点（v0.13.8 发布线 CI 实证：factory.ts
+    # test.exclude 经 Record<string,unknown> 交叉解析成 unknown 只有此步能抓，9bb106ffb）。
+    # 与 CI TypeCheck job builtin-plugins 步同命令同源（实测 ~5s）。
+    run_step "typecheck:builtin-plugins" bash -c 'pnpm exec tsc -p resources/plugins'
+    # 小包纯类型面三处（CI TypeCheck job 同命令同源；缺口候选收编 2026-12-05）：包间无
+    # tsconfig include 关系——shared 最底层（20+ 包消费）、core 与 state-machine 的未被
+    # 引用源文件此前零编译期信号（core 仅被 pre-commit vue-tsc 的 import 传递部分覆盖）。
+    run_step "typecheck:shared" bash -c 'pnpm --filter @taiji/shared run typecheck'
+    run_step "typecheck:core" bash -c 'pnpm --filter @taiji/core run typecheck'
+    run_step "typecheck:state-machine" bash -c 'pnpm --filter @zhushanwen/state-machine run typecheck'
 fi
+
+# ── Step 1.5: shared 模块准入检查（全仓模式 <1s，与 CI invariants shared-admission 同命令同源）
+# v0.13.8 发布线实证的 CI-only 门：remote-link.ts 漏登记 purpose 只在 CI shared-admission
+# 红（cba902350）——本步把该面收进 premerge 兜底；提交期触发式拦截在 pre-commit
+# shared-admission 段（.githooks/install-hooks.sh 模板）。
+run_step "shared-admission" node scripts/check-shared-module-admission.mjs
+
+# ── Step 1.6: CI 门禁覆盖对账（D1）：ci.yml 确定性检查步 ↔ 本地执行面登记对账
+# 防「CI 加门本地面不跟」的面差复发（v0.13.8 发布线 8 处 CI 失败中 5 个属该类）。
+# 判定数据唯一登记处 = scripts/ci-gate-parity.json（local surfaces 锚点 / ci-only+理由），
+# 双向差集 + 锚点失配即红；CI 侧等价拦截点 = invariants job 的 ci-gate-parity 步。
+run_step "ci-gate-parity" node scripts/check-ci-gate-parity.mjs
 
 # ── Step 2: lint（根 eslint 覆盖全局含 extensions）
 run_step "lint" pnpm run lint
@@ -321,6 +345,9 @@ if [[ "$MODE" == "default" ]]; then
     run_step "test:renderer" bash -c 'cd packages/renderer && npx vitest run'
     # mobile-renderer 测试（renderer 同构消费包，词表/桥接 fixture 漂移拦截点）
     run_step "test:mobile-renderer" bash -c 'cd packages/mobile-renderer && npx vitest run'
+    # state-machine 基础设施包测试（runtime/subagent-core/extension-protocol/goal 四消费方）：
+    # 秒级套件，CI test-state-machine job 同命令（缺口候选收编 2026-12-05）
+    run_step "test:state-machine" bash -c 'pnpm --filter @zhushanwen/state-machine run test'
 elif [[ "$MODE" == "test-result" ]]; then
     # extensions / renderer 线由 coverage-gate 承接（插桩口径），此处不重复执行，
     # 判定以注入值计入最终 result；runtime 线实跑——无插桩，TAIJI_SKIP_REAL_PI=1 跑
@@ -338,6 +365,24 @@ else
     RESULTS+=("SKIP test:runtime 0s (--skip-tests)")
     log "  ↷ test:renderer skipped (--skip-tests)"
     RESULTS+=("SKIP test:renderer 0s (--skip-tests)")
+fi
+
+# ── Step 3.5: main 线单测（触发式，缺口候选收编 2026-12-05）─────────────────────
+# coverage-gate 的 PKG_PREFIXES 不含 apps/electron → main 线测试此前只有 CI test-main
+# job 一个执行点。本步在分支 diff（BASE...HEAD）触及 apps/electron 时实跑：默认模式与
+# --test-result 模式（final-gates 链承接）均生效，--skip-tests 与其他测试步同语义跳过。
+# 本地 mac 反而能覆盖 CI ubuntu 跑不了的 mac 专属用例（updater 真 hdiutil/DMG 段）。
+main_line_touched() {
+    [ -n "$(git diff --name-only "${BASE}...HEAD" -- apps/electron 2>/dev/null)" ]
+}
+if [[ "$MODE" != "skip-tests" ]] && main_line_touched; then
+    run_step "test:main" bash -c 'pnpm --filter @taiji/electron run test:main'
+elif [[ "$MODE" == "skip-tests" ]]; then
+    log "  ↷ test:main skipped (--skip-tests)"
+    RESULTS+=("SKIP test:main 0s (--skip-tests)")
+else
+    log "  ↷ test:main skipped（diff 未触及 apps/electron）"
+    RESULTS+=("SKIP test:main 0s (apps/electron untouched)")
 fi
 
 # ── Step 4: build（可选，Electron build 耗时较长，默认跳过除非显式要求）

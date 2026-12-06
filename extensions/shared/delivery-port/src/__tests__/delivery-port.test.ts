@@ -135,7 +135,7 @@ type DeliveryPortHandle = ReturnType<typeof createDeliveryPort>;
 type Envelope = Parameters<DeliveryPortHandle["deliver"]>[0];
 
 const defaultEnvelope = (overrides: Partial<Envelope> = {}): Envelope => ({
-	payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "subagent done", display: true, details: { outcome: "completed" } },
+	payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "subagent done", display: true, details: { id: "n-1", status: "closed", agent: "a", startedAt: T0, outcome: "completed" } },
 	...overrides,
 });
 
@@ -165,13 +165,13 @@ describe("四步对位（受理前落盘 → 注入 → message_end 命中 → a
 			id: "n-1",
 			timing: "steer",
 			recordedAt: T0,
-			payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "subagent done", display: true, details: { outcome: "completed" } },
+			payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "subagent done", display: true, details: { id: "n-1", status: "closed", agent: "a", startedAt: T0, outcome: "completed" } },
 		});
 
 		// ② 注入直达唯一队列（steer 档 + triggerTurn；deliveryId 注入前写入 details）
 		expect(h.sent).toHaveLength(1);
 		expect(h.sent[0].options).toEqual({ deliverAs: "steer", triggerTurn: true });
-		expect(h.sent[0].message.details).toEqual({ outcome: "completed", deliveryId: "n-1" });
+		expect(h.sent[0].message.details).toEqual({ id: "n-1", status: "closed", agent: "a", startedAt: T0, outcome: "completed", deliveryId: "n-1" });
 
 		// ③ message_end 命中 details.deliveryId → ④ 内核终局 + ack entry
 		h.injectAndEmit(h.sent[0].message);
@@ -265,7 +265,7 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 	it("默认通道边沿即投：落盘受理后立即注入（单条无批 wrapper），无窗口等待", () => {
 		const h = makeHost();
 		const port = createDeliveryPort(h.host);
-		port.deliver(defaultEnvelope({ id: "b-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "first", display: true, details: { k: 1 } } }));
+		port.deliver(defaultEnvelope({ id: "b-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "first", display: true, details: { id: "b-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		// 边沿即投：无 60s 窗口——落盘受理后同步出站
 		expect(h.sent).toHaveLength(1);
 		expect(h.outboxEntries()).toHaveLength(1); // 受理前已落盘
@@ -286,8 +286,8 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 		const port = createDeliveryPort(h.host);
 		// 同步段连续提交：首条触发的 pump 已取走首条，第二条在新一轮 pump 与首条
 		// 内核注入的 merge-commit hold 窗内聚合——同通道批形态仍合法（保留边界断言）
-		port.deliver(defaultEnvelope({ id: "g-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { k: 1 } } }));
-		port.deliver(defaultEnvelope({ id: "g-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { k: 2 } } }));
+		port.deliver(defaultEnvelope({ id: "g-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { id: "g-1", status: "closed", agent: "a", startedAt: T0 } } }));
+		port.deliver(defaultEnvelope({ id: "g-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { id: "g-2", status: "closed", agent: "a", startedAt: T0 } } }));
 		expect(h.sent.length).toBeGreaterThanOrEqual(1);
 		expect(h.sent.length).toBeLessThanOrEqual(2);
 		// 全部条目都出站（不丢）
@@ -305,10 +305,10 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 	it("外部通道逐条批组隔离：立即单独注入，与默认通道不混批", () => {
 		const h = makeHost();
 		const port = createDeliveryPort(h.host);
-		const wf = { kind: "custom" as const, customType: "workflow-result", content: "workflow done", display: true, details: { runId: "r-1" } };
+		const wf = { kind: "custom" as const, customType: "workflow-result", content: "workflow done", display: true, details: { runId: "r-1", name: "wf", status: "done", reason: "completed", traceLength: 0, notifyId: "wf-done:r-1", outcome: "done" } };
 		expect(port.deliver({ id: "wf-1", payload: wf })).toEqual({ kind: "accepted", id: "wf-1" });
 		expect(h.sent).toHaveLength(1); // 外部通道立即逐条
-		expect(h.sent[0].message.details).toEqual({ runId: "r-1", deliveryId: "wf-1" }); // 无 batch wrapper
+		expect(h.sent[0].message.details).toEqual({ runId: "r-1", name: "wf", status: "done", reason: "completed", traceLength: 0, notifyId: "wf-done:r-1", outcome: "done", deliveryId: "wf-1" }); // 无 batch wrapper
 
 		port.deliver(defaultEnvelope({ id: "bg-1" })); // 默认通道边沿即投
 		expect(h.sent).toHaveLength(2);
@@ -497,8 +497,8 @@ describe("session_start 差集重放", () => {
 	it("崩溃在注入前：新实例 recover 重投（同组重放批形态）且 replayReplays 计数", () => {
 		const h = makeHost();
 		const first = createDeliveryPort(h.host);
-		first.deliver(defaultEnvelope({ id: "r-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true } }));
-		first.deliver(defaultEnvelope({ id: "r-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true } }));
+		first.deliver(defaultEnvelope({ id: "r-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { id: "r-1", status: "closed", agent: "a", startedAt: T0 } } }));
+		first.deliver(defaultEnvelope({ id: "r-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { id: "r-2", status: "closed", agent: "a", startedAt: T0 } } }));
 		first.dispose(); // 崩溃：进程消亡，outbox entry 留在 session 文件（首实例边即投的 sent 不算送达——无 message_end）
 
 		const second = createDeliveryPort(h.host); // respawn 后 session_start 重新装配
@@ -558,7 +558,7 @@ describe("session_start 差集重放", () => {
 		// 同一 session 的两次 bind（session_start 连发，真机 10ms 级间隔）：第一次
 		// bind 后受理并出站一条（注入完成、凭据未落——pi 异步写 entry 的窗口）。
 		const first = bindDeliveryPort(h.host);
-		first.deliver(defaultEnvelope({ id: "rb-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "redelivered", display: true } }));
+		first.deliver(defaultEnvelope({ id: "rb-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "redelivered", display: true, details: { id: "rb-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		expect(h.sent).toHaveLength(1); // 已出站（sendMessage 交递完成）
 		expect(h.outboxEntries()).toHaveLength(1);
 		const deliveredProofCount = (): number =>
@@ -696,7 +696,7 @@ const managedEnvelope = (id: string, overrides: Partial<Envelope> = {}): Envelop
 		customType: "managed-session-notify",
 		content: "managed batch done",
 		display: true,
-		details: { outcome: "completed" },
+		details: { notifyId: id, reason: "completed", fulfills: 1, label: "managed" },
 	},
 	id,
 	...overrides,
@@ -862,6 +862,33 @@ describe("collectArm 五态快照", () => {
 		expect(snap[3]!.entry).toMatchObject({ outcome: "completed" });
 		// 无处可写终局（该键不属任何日志条目）：零 ack entry
 		expect(h.ackEntries()).toHaveLength(0);
+	});
+
+	it("复活世代（ADR-0202）：注销后带 reviveEpoch 的再登记 → 活跃集重新计入，第四态让位 waiting", () => {
+		// 写侧复活申报形态（subagent-core emit / resume-run 同款键，键名协议 SSOT
+		// PENDING_REVIVE_EPOCH_KEY）：同一 id 的第二世重新进入差集——第四态判据
+		// unregisteredIds.has(key) && !activeIds.has(key) 的 !activeIds 分支被打破，
+		// 落到 waiting（活跃无条目），不得按旧注销判 unregistered-no-entry。
+		const revivalRegister = (id: string) => ({
+			type: "custom",
+			customType: "pending:register",
+			data: { id, type: "bash", name: `task ${id}`, registeredAt: T0 + 2, sessionId: "s-1", reviveEpoch: true },
+		});
+		const h = makeHost({
+			entries: [
+				pendingRegister("k-revive"),
+				pendingUnregister("k-revive", "exited", "cancelled"),
+				revivalRegister("k-revive"),
+				// 对照：注销后未申报的再登记 = 历史全局抵消语义逐字不变 → 仍判结清
+				pendingRegister("k-no-decl"),
+				pendingUnregister("k-no-decl", "exited", "cancelled"),
+				pendingRegister("k-no-decl"),
+			],
+		});
+		const port = createDeliveryPort(h.host);
+		const snap = port.collectArm(["k-revive", "k-no-decl"]);
+		expect(snap[0]).toEqual({ id: "k-revive", state: "waiting" });
+		expect(snap[1]).toMatchObject({ id: "k-no-decl", state: "unregistered-no-entry" });
 	});
 
 	it("waiting：活跃无条目 → 登记等待集（deliver 命中被挂起）", () => {

@@ -15,6 +15,10 @@
  *    口径下 overlay 节断言均为 testid/role/属性断言（无译文文本断言），不受影响。
  *  - WorkflowLivePanel.vue 可控抛错 stub / BrowserOverlay / useToast / useSubagentModel /
  *    panelThrowBox / setSubagentModelMock（host 独占），对本域其余被测对象无消费面。
+ *  - AgentStreamDrawer.vue openAgent expose stub（host agent 钻取守卫节独占——断言宿主
+ *    把 call 交给 drawer 的接线，不深入对话流链路）。
+ *  - useToast 含 info spy（host agent 钻取守卫 toast 断言——3070a15f7 不可开 call 不再
+ *    静默；error spy 供 opener 反查兜底用例）。
  *  - host 节 mockGetWorkflows / mockGetDag 经统一 session domain 工厂实例取
  *    vi.mocked 锚点；overlay-shell 节零 mock 依赖保持。
  *
@@ -47,7 +51,7 @@ import { bindDrawerSessionId, bindWorkflowOverlayOpener, openWorkflow, useDrawer
 import { closeOverlay, getOverlayControlState, openBrowser } from '@taiji/core/domain/overlay'
 import { useWorkflowStore } from '@/stores/workflow'
 import { usePanelStore } from '@/stores/panel'
-import type { WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
 import type { WorkflowUnmatchedInstance } from '../../blueprint-match'
 import type { WorkflowVizDagLoadError } from '../types'
 
@@ -92,11 +96,31 @@ vi.mock('../../panel/WorkflowLivePanel.vue', () => ({
   },
 }))
 
-// ── mock：useToast（反查未命中兜底 toast——[2026-10-19] drawer 空态兜底已删）────
+// ── mock：AgentStreamDrawer（宿主 agent 钻取接线断言边界：expose openAgent spy——
+// 真实组件挂对话流链路（tab 数据编排），本文件只关心宿主把 call 交给 drawer 的守卫
+// 分支，不深入 drawer 内部；WorkflowLivePanel stub 同款隔离理由）────────────────
 
-const { toastErrorMock } = vi.hoisted(() => ({ toastErrorMock: vi.fn() }))
+const { openAgentMock } = vi.hoisted(() => ({ openAgentMock: vi.fn() }))
+vi.mock('../../panel/AgentStreamDrawer.vue', () => ({
+  default: defineComponent({
+    name: 'AgentStreamDrawerStub',
+    props: ['sessionId', 'run'],
+    setup(_props, { expose }) {
+      expose({ openAgent: openAgentMock })
+      return () => h('div', { 'data-testid': 'agent-stream-drawer-stub' })
+    },
+  }),
+}))
+
+// ── mock：useToast（opener 反查兜底 error toast——[2026-10-19] drawer 空态兜底已删；
+// host agent 钻取守卫 info toast——[2026-12-05] 3070a15f7 不可开 call 不再静默）────
+
+const { toastErrorMock, toastInfoMock } = vi.hoisted(() => ({
+  toastErrorMock: vi.fn(),
+  toastInfoMock: vi.fn(),
+}))
 vi.mock('@/composables/useToast', () => ({
-  useToast: () => ({ error: toastErrorMock }),
+  useToast: () => ({ error: toastErrorMock, info: toastInfoMock }),
 }))
 
 // ── mock：BrowserOverlay stub（kind 门控用例经 openBrowser 换入 browser 内容）────
@@ -1155,6 +1179,77 @@ describe('Host 容器（黑盒 DOM + D10 回落）', () => {
     expect(wrapper.find('[data-testid="wf-live-panel-stub"]').exists()).toBe(true)
     wrapper.unmount()
     consoleSpy.mockRestore()
+  })
+})
+
+// ── agent 钻取守卫（[2026-12-05] 3070a15f7：不可开的 call 点击不再静默——toast 反馈，
+// 可开 call 走 agentDrawerRef.openAgent，callId 反查缺失防御 no-op）────────────────
+
+describe('Host agent 钻取守卫（DAG agent 点击三分支 + call 缺失防御）', () => {
+  /** 命中 SAMPLE_DAG n1 节点的 call（phase 'gate' + agent 'preflight' 命中 phase/regex 双判据）。 */
+  function makeGateCall(overrides: Partial<WorkflowAgentCall> & { id: number }): WorkflowAgentCall {
+    return {
+      agent: 'preflight',
+      phase: 'gate',
+      status: 'done',
+      startedAt: '2026-10-02T00:00:01Z',
+      ...overrides,
+    }
+  }
+
+  /** 种一个单 call 的 run + 挂 Host + 打开 overlay（DAG 经 beforeEach 默认 mock 就绪）。 */
+  async function mountHostWithCall(call: WorkflowAgentCall): Promise<VueWrapper> {
+    await seedRecords([makeRun('wf-1', 's1', { agentCalls: [call] })])
+    const wrapper = mount(WorkflowVizOverlayHost)
+    openWorkflowVizOverlay(SID, 'wf-1')
+    await flushPromises()
+    return wrapper
+  }
+
+  /** 图上钻取的真实触发链：节点 pointerdown/up → WorkflowVizDag emit select（agent 语义，末位实例）。 */
+  async function clickNodeN1(wrapper: VueWrapper): Promise<void> {
+    await wrapper.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerdown')
+    await wrapper.find('[data-testid="wfvz-dag-node-n1"]').trigger('pointerup')
+    await flushPromises()
+  }
+
+  it('pending call 点击 → toast 常态提示，不开 drawer（3070a15f7 静默 no-op 改守卫反馈）', async () => {
+    const wrapper = await mountHostWithCall(makeGateCall({ id: 0, status: 'pending' }))
+    await clickNodeN1(wrapper)
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    expect(toastInfoMock).toHaveBeenCalledWith('该步骤尚未开始，暂无对话可看')
+    expect(openAgentMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('无 sessionId call 点击 → toast 反馈，不开 drawer（成员复用行存量形态：done 但无关联对话）', async () => {
+    const wrapper = await mountHostWithCall(makeGateCall({ id: 0 }))
+    await clickNodeN1(wrapper)
+    expect(toastInfoMock).toHaveBeenCalledTimes(1)
+    expect(toastInfoMock).toHaveBeenCalledWith('该成员暂无可查看的对话记录')
+    expect(openAgentMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('可开 call 点击 → agentDrawerRef.openAgent 接线（call 对象透传，无 toast）', async () => {
+    const wrapper = await mountHostWithCall(makeGateCall({ id: 0, sessionId: 'acs-0', memberRecordId: 'rec-0' }))
+    await clickNodeN1(wrapper)
+    expect(openAgentMock).toHaveBeenCalledTimes(1)
+    expect(openAgentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 0, agent: 'preflight', sessionId: 'acs-0' }),
+    )
+    expect(toastInfoMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('callId 反查缺失（record 刷新竞态防御）→ no-op：不 toast 不开 drawer', async () => {
+    const wrapper = await mountHostWithCall(makeGateCall({ id: 0, sessionId: 'acs-0' }))
+    const overlay = wrapper.findComponent(WorkflowVizOverlay)
+    overlay.vm.$emit('select', { semantic: 'agent', callId: 999 })
+    await flushPromises()
+    expect(toastInfoMock).not.toHaveBeenCalled()
+    expect(openAgentMock).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
 

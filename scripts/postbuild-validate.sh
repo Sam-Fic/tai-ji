@@ -3,7 +3,8 @@
 #
 # 检查项：
 # 1. 产物存在性（dmg/exe/AppImage）
-# 2. macOS/Windows unpacked app 结构（main executable, asar, runtime, native resources）
+# 2. macOS/Windows/Linux unpacked app 结构（main executable, asar, runtime, pi-holder,
+#    native resources, pi-installer——status.json 存在性/state 合法性/ready payload 三平台同口径）
 # 3. asar 内容正确性
 # 4. renderer/mobile WASM chunk 检查（CSP 能力防线：产物级拦截依赖暗藏的可执行 WASM）
 # 5. 产物大小合理性
@@ -85,6 +86,61 @@ check_staged_engines() {
 # 用法: check_wasm_chunks <产物 assets 目录> <对应 index.html> <产物标签> <构建命令提示>
 # CSP script-src 放行 eval/wasm 时该能力合法，跳过；否则白名单外含 WebAssembly
 # 的 chunk 即失败（防「依赖暗藏 WASM → CSP CompileError → 功能静默降级」）。
+# pi-installer 校验（win/linux 与 mac 同口径的共用部分；mac 段额外保留 Mach-O 架构与
+# symlink 逐项断言）。beforePack（electron-builder.yml 平台无关挂线）无条件落 status.json
+# （预下载关闭时 state=not-bundled），因此 status.json 缺失 = beforePack 未执行，直接红。
+# ready payload 布局 = pi-<version>/{piBinaryName(platform,arch), .pi-install.json,
+# .pi-package.tgz}（ensurePiRuntime 安装树拷贝，二进制名锚 packages/shared/src/pi-distribution.ts）。
+# 用法: check_pi_installer <resources_dir> <pi_platform> <arch>
+#   pi_platform ∈ darwin|win32|linux（piBinaryName 口径），arch ∈ arm64|x64
+check_pi_installer() {
+    local res_dir="$1" pi_platform="$2" pi_arch="$3"
+    local installer="$res_dir/pi-installer"
+    local status="$installer/status.json"
+    if [ ! -f "$status" ]; then
+        echo -e "  ${RED}✗${NC} pi-installer/status.json 缺失（beforePack 未执行）"
+        return 1
+    fi
+    local state
+    state=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(s.state ?? ""))' "$status" 2>/dev/null || true)
+    local failed=0
+    case "$state" in
+        ready)
+            local version
+            if ! version=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!/^\d+\.\d+\.\d+$/.test(s.version ?? "")) process.exit(1); process.stdout.write(s.version)' "$status" 2>/dev/null) || [ -z "$version" ]; then
+                echo -e "  ${RED}✗${NC} pi-installer ready 状态 version 缺失或非法"
+                failed=1
+            else
+                local pi_dir="$installer/pi-$version" bin_name payload_file
+                case "$pi_platform" in
+                    win32) bin_name="pi-windows-$pi_arch.exe" ;;
+                    *)     bin_name="pi-$pi_platform-$pi_arch" ;;
+                esac
+                for payload_file in "$pi_dir/$bin_name" "$pi_dir/.pi-install.json" "$pi_dir/.pi-package.tgz"; do
+                    if [ -f "$payload_file" ]; then
+                        echo -e "  ${GREEN}✓${NC} pi-installer ready payload: ${payload_file#$installer/}"
+                    else
+                        echo -e "  ${RED}✗${NC} pi-installer ready payload 缺失: ${payload_file#$installer/}"
+                        failed=1
+                    fi
+                done
+            fi
+            ;;
+        pending|not-bundled)
+            echo -e "  ${GREEN}✓${NC} pi installer state=${state}（首启引导）"
+            ;;
+        *)
+            echo -e "  ${RED}✗${NC} pi installer 状态非法或 status.json 不可解析: $state"
+            failed=1
+            ;;
+    esac
+    if [ -d "$installer/tmp" ]; then
+        echo -e "  ${RED}✗${NC} pi installer 残留 staging: $installer/tmp"
+        failed=1
+    fi
+    return "$failed"
+}
+
 check_wasm_chunks() {
     local dist_assets="$1" index_html="$2" label="$3" build_hint="$4"
     if [ ! -d "$dist_assets" ]; then
@@ -361,6 +417,18 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
             FAILED=1
         fi
 
+        # pi-holder 进程 bundle（vite lib build → dist/pi-holder/index.cjs，经 asarUnpack
+        # 解包）。files 排除/漏包含或 asarUnpack 漏配时 electron-builder 静默无产物——
+        # 打包成功但运行期 holder bundle not found（2026-05-31 `!dist/runtime` 排除致
+        # DMG 无法启动的同形态事故）。三平台同断言（win/linux 见各自 required 清单）。
+        PI_HOLDER_ENTRY="$APP_PATH/Contents/Resources/app.asar.unpacked/dist/pi-holder/index.cjs"
+        if [ -f "$PI_HOLDER_ENTRY" ]; then
+            echo -e "  ${GREEN}✓${NC} pi-holder/index.cjs"
+        else
+            echo -e "  ${RED}✗${NC} app.asar.unpacked/dist/pi-holder/index.cjs 缺失（build:holder 漏跑 或 electron-builder.yml files/asarUnpack 漏配）"
+            FAILED=1
+        fi
+
         # node-pty helperPath guard — 防 postinstall patch 静默失效
         # scripts/fix-node-pty-permissions.sh 给 node-pty lib/unixTerminal.js 加
         # helperPath 二次 asar 替换 guard（等价上游 PR #924）。该 patch 用 grep
@@ -409,56 +477,65 @@ for MAC_UNPACKED_DIR in mac-arm64 mac; do
             FAILED=1
         fi
 
-        # extraResources (pi binary)
+        # C-proc-32 第二道防线：产物 Resources/pi（旧 bundle 内 pi 目录）必须不存在。
+        # extraResources 卸下后若仍残留该目录 = 打包配置回归或 stage 残留被带上。
         if [ -d "$APP_PATH/Contents/Resources/pi" ]; then
-            echo -e "  ${GREEN}✓${NC} pi binary in Resources"
+            echo -e "  ${RED}✗${NC} 产物含 Resources/pi 目录（pi 必须只在 runtime-cache）"
+            FAILED=1
+        else
+            echo -e "  ${GREEN}✓${NC} 产物不含 Resources/pi"
+        fi
 
-            # pi 二进制架构断言（双架构 mac 产物）：Resources/pi/pi-darwin-<MAC_ARCH> 必须在位
-            # 且 Mach-O 架构匹配。这是交叉构建链路的硬证据——prepare 脚本 --arch 传错/被
-            # 忽略、或缓存串桶时，Intel dmg 里会只有 arm64 二进制（运行时 find-pi-executable
-            # 按 process.arch 找不到文件，pi 子进程全体哑火），必须在发布前拦住。
-            # `pi` PATH 别名（symlink）指向同目录 staged 二进制，随 staged 架构正确。
-            PI_BIN="$APP_PATH/Contents/Resources/pi/pi-darwin-$MAC_ARCH"
-            if [ -f "$PI_BIN" ]; then
-                PI_BIN_FILE=$(file -b "$PI_BIN" 2>/dev/null || echo "")
-                case "$MAC_ARCH" in
-                    arm64) EXPECTED_PI_MACHO="arm64" ;;
-                    *)      EXPECTED_PI_MACHO="x86_64" ;;
-                esac
-                if echo "$PI_BIN_FILE" | grep -q "$EXPECTED_PI_MACHO"; then
-                    echo -e "  ${GREEN}✓${NC} pi-darwin-$MAC_ARCH 架构匹配（$(echo "$PI_BIN_FILE" | cut -d, -f1)）"
-                else
-                    echo -e "  ${RED}✗${NC} pi-darwin-$MAC_ARCH Mach-O 架构不符（期望含 $EXPECTED_PI_MACHO）: $PI_BIN_FILE"
+        # extraResources: 在线 pi payload 或首启引导状态。预下载失败不阻断产物。
+        PI_INSTALLER="$APP_PATH/Contents/Resources/pi-installer"
+        PI_STATUS="$PI_INSTALLER/status.json"
+        if [ ! -f "$PI_STATUS" ]; then
+            echo -e "  ${RED}✗${NC} pi-installer/status.json 缺失（beforePack 未执行）"
+            FAILED=1
+        else
+            PI_STATE=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(String(s.state ?? ""))' "$PI_STATUS")
+            case "$PI_STATE" in
+                ready)
+                    PI_VERSION=$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!/^\d+\.\d+\.\d+$/.test(s.version ?? "")) process.exit(1); process.stdout.write(s.version)' "$PI_STATUS")
+                    PI_DIR="$PI_INSTALLER/pi-$PI_VERSION"
+                    PI_BIN="$PI_DIR/pi-darwin-$MAC_ARCH"
+                    if [ ! -f "$PI_BIN" ] || [ ! -f "$PI_DIR/.pi-install.json" ] || [ ! -f "$PI_DIR/.pi-package.tgz" ]; then
+                        echo -e "  ${RED}✗${NC} ready pi payload 不完整: $PI_DIR"
+                        FAILED=1
+                    else
+                        PI_BIN_FILE=$(file -b "$PI_BIN" 2>/dev/null || echo "")
+                        case "$MAC_ARCH" in
+                            arm64) EXPECTED_PI_MACHO="arm64" ;;
+                            *)      EXPECTED_PI_MACHO="x86_64" ;;
+                        esac
+                        if echo "$PI_BIN_FILE" | grep -q "$EXPECTED_PI_MACHO"; then
+                            echo -e "  ${GREEN}✓${NC} pi-darwin-$MAC_ARCH 架构匹配（$(echo "$PI_BIN_FILE" | cut -d, -f1)）"
+                        else
+                            echo -e "  ${RED}✗${NC} pi-darwin-$MAC_ARCH Mach-O 架构不符（期望含 $EXPECTED_PI_MACHO）: $PI_BIN_FILE"
+                            FAILED=1
+                        fi
+                        PI_DIR_REAL=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$PI_DIR")
+                        while IFS= read -r PI_LINK; do
+                            [ -z "$PI_LINK" ] && continue
+                            PI_TARGET=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.join(os.path.dirname(sys.argv[1]), sys.argv[2])))' "$PI_LINK" "$(readlink "$PI_LINK")")
+                            case "$PI_TARGET" in
+                                "$PI_DIR_REAL"/*) ;;
+                                *) echo -e "  ${RED}✗${NC} pi payload 存在外部 symlink: $PI_LINK"; FAILED=1; break ;;
+                            esac
+                        done < <(find "$PI_DIR" -type l 2>/dev/null)
+                    fi
+                    ;;
+                pending|not-bundled)
+                    echo -e "  ${GREEN}✓${NC} pi installer state=${PI_STATE}（首启引导）"
+                    ;;
+                *)
+                    echo -e "  ${RED}✗${NC} pi installer 状态非法: $PI_STATE"
                     FAILED=1
-                fi
-            else
-                echo -e "  ${RED}✗${NC} pi-darwin-$MAC_ARCH 缺失: $PI_BIN（交叉构建 staged 架构错误？）"
+                    ;;
+            esac
+            if [ -d "$PI_INSTALLER/tmp" ]; then
+                echo -e "  ${RED}✗${NC} pi installer 残留 staging: $PI_INSTALLER/tmp"
                 FAILED=1
-            fi
-
-            # 致命：pi 目录中不能有指向 bundle 外部的 symlink。同目录相对 symlink 合法
-            # （prepare-pi-resources.sh 的 pi PATH 别名 = pi -> pi-darwin-<arch>，拷贝进
-            # bundle 后仍指向同目录二进制，自包含；判定语义与 scripts/check-pi-resources-links.mjs
-            # 构建前检查一致——目标 resolve 后落在 pi 目录内部即放行）。原「find -type l
-            # 全拦」实现比注释意图严，pi 别名引入后误伤 CI（2026-10-22）。
-            PI_EXTERNAL_LINK=""
-            # 前缀双侧归一化：APP_PATH 本身可能含 symlink 段（如 macOS /tmp -> /private/tmp），
-            # 只归一化目标不归一化前缀会前缀失配误拦
-            PI_DIR_REAL=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$APP_PATH/Contents/Resources/pi")
-            while IFS= read -r PI_LINK; do
-                [ -z "$PI_LINK" ] && continue
-                PI_TARGET=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.join(os.path.dirname(sys.argv[1]), sys.argv[2])))' "$PI_LINK" "$(readlink "$PI_LINK")")
-                case "$PI_TARGET" in
-                    "$PI_DIR_REAL"/*) ;; # bundle 内自包含，合法
-                    *) PI_EXTERNAL_LINK="$PI_LINK"; break ;;
-                esac
-            done < <(find "$APP_PATH/Contents/Resources/pi" -maxdepth 1 -type l 2>/dev/null)
-            if [ -n "$PI_EXTERNAL_LINK" ]; then
-                echo -e "  ${RED}✗${NC} Resources/pi 存在指向 bundle 外部的 symlink: $(basename "$PI_EXTERNAL_LINK") -> $(readlink "$PI_EXTERNAL_LINK")"
-                FAILED=1
-            else
-                LINK_COUNT=$(find "$APP_PATH/Contents/Resources/pi" -maxdepth 1 -type l 2>/dev/null | wc -l | tr -d ' ')
-                echo -e "  ${GREEN}✓${NC} Resources/pi symlink 均为 bundle 内相对链接（${LINK_COUNT} 个，含 pi PATH 别名）"
             fi
         fi
 
@@ -561,7 +638,7 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
         "$WIN_UNPACKED/dist/runtime/plugin-bootstrap.cjs" \
         "$WIN_UNPACKED/dist/runtime/plugin-bootstrap-process.cjs" \
         "$WIN_UNPACKED/dist/runtime/plugin-esm-loader.cjs" \
-        "$WIN_RESOURCES/pi/pi-windows-x64.exe" \
+        "$WIN_UNPACKED/dist/pi-holder/index.cjs" \
         "$WIN_RESOURCES/bin/taiji-settings" \
         "$WIN_RESOURCES/mobile-dist/index.html"; do
         if [ -f "$required" ]; then
@@ -571,6 +648,19 @@ if [ -d "$OUTPUT_DIR/win-unpacked" ]; then
             FAILED=1
         fi
     done
+    # C-proc-32 第二道防线：产物 resources/pi（旧 bundle 内 pi 目录）必须不存在
+    # （与 macOS 段同口径——pi 严格不进安装包，只在 runtime-cache/首启下载）。
+    if [ -d "$WIN_RESOURCES/pi" ]; then
+        echo -e "  ${RED}✗${NC} 产物含 resources/pi 目录（pi 必须只在 runtime-cache）"
+        FAILED=1
+    else
+        echo -e "  ${GREEN}✓${NC} 产物不含 resources/pi"
+    fi
+    # pi-installer（与 mac 同口径：status.json 存在 / state 合法 / ready payload 齐 / 无 tmp
+    # staging 残留。win/linux 段此前零 pi-installer 校验，三平台验证深度不对称）。
+    if ! check_pi_installer "$WIN_RESOURCES" win32 x64; then
+        FAILED=1
+    fi
     # builtin pi extensions（Windows 同 mac 校验，复用 verify-staged；--engines-dir 同扫引擎产物 C-ext-31）
     WIN_BUILTIN="$WIN_RESOURCES/extensions/@zhushanwen"
     if [ -d "$WIN_BUILTIN" ]; then
@@ -656,7 +746,7 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
             "$LINUX_ROOT/$LINUX_EXECUTABLE" \
             "$LINUX_UNPACKED/dist/runtime/index.cjs" \
             "$LINUX_UNPACKED/dist/runtime/plugin-bootstrap.cjs" \
-            "$LINUX_RESOURCES/pi/pi-linux-x64" \
+            "$LINUX_UNPACKED/dist/pi-holder/index.cjs" \
             "$LINUX_RESOURCES/bin/taiji-settings" \
             "$LINUX_RESOURCES/mobile-dist/index.html"; do
             if [ -f "$required" ]; then
@@ -666,6 +756,18 @@ if [ -d "$OUTPUT_DIR/linux-unpacked" ]; then
                 FAILED=1
             fi
         done
+        # C-proc-32 第二道防线：产物 resources/pi（旧 bundle 内 pi 目录）必须不存在
+        # （与 macOS 段同口径——pi 严格不进安装包，只在 runtime-cache/首启下载）。
+        if [ -d "$LINUX_RESOURCES/pi" ]; then
+            echo -e "  ${RED}✗${NC} 产物含 resources/pi 目录（pi 必须只在 runtime-cache）"
+            FAILED=1
+        else
+            echo -e "  ${GREEN}✓${NC} 产物不含 resources/pi"
+        fi
+        # pi-installer（与 mac/win 同口径，见 check_pi_installer 头注）
+        if ! check_pi_installer "$LINUX_RESOURCES" linux x64; then
+            FAILED=1
+        fi
     fi
     # builtin pi extensions（Linux 同 mac/win 校验，复用 verify-staged；--engines-dir 同扫引擎产物
     # C-ext-31）。builtin 迁移 npm 包化（2026-08）时 mac/win 补了本校验、linux 覆盖丢失

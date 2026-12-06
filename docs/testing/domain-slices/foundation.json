@@ -23,11 +23,16 @@
       "packages/shared/src/spawn-env-contract.ts",
       "packages/shared/src/crash-journal-schema.ts",
       "packages/shared/src/platform-capabilities.ts",
+      "packages/shared/src/fs-semantics.ts",
       "packages/shared/src/pi-distribution.ts",
-      "packages/shared/src/platform-kind.ts"
+      "packages/shared/src/platform-kind.ts",
+      "packages/shared/src/ipc-endpoint.ts"
     ],
     "protocol": [
       "packages/extension-protocol/src/core/**",
+      "packages/extension-protocol/src/contracts/**",
+      "packages/extension-protocol/src/contracts-entry.ts",
+      "packages/extension-protocol/src/contracts-index-entry.ts",
       "packages/extension-protocol/src/extensions/ui-form/**",
       "packages/extension-protocol/src/index.ts",
       "packages/extension-protocol/src/output-tail.ts",
@@ -105,6 +110,7 @@
     "packages/core/src/utils/__tests__/**",
     "packages/dom-core/src/**",
     "packages/extension-protocol/src/core/**",
+    "packages/extension-protocol/src/contracts/**",
     "packages/extension-protocol/src/extensions/ui-form/ui-form.test.ts",
     "packages/extension-protocol/src/helpers.test.ts",
     "packages/extension-protocol/src/integration-fs-bundle.test.ts",
@@ -161,7 +167,14 @@
     "packages/ui/src/primitives/__tests__/skeleton.test.ts",
     "packages/ui/src/primitives/__tests__/status-dot.test.ts",
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
-    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts"
+    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
+    "packages/ui/src/primitives/__tests__/Tooltip.test.ts",
+    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
+    "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts",
+    "packages/shared/src/__tests__/platform-capabilities.test.ts",
+    "packages/shared/src/__tests__/ipc-endpoint.test.ts",
+    "apps/electron/main/test/sound-handlers.test.ts",
+    "packages/extension-protocol/src/system-notices/**"
   ],
   "sharedBy": {
     "packages/runtime/src/__tests__/rpc-client-bundle.test.ts": [

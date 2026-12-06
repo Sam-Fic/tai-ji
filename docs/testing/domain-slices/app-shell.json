@@ -7,6 +7,10 @@
   "scope": {
     "renderer": [
       "packages/renderer/src/App.vue",
+      "packages/renderer/src/components/shell/PiSetupGuidance.vue",
+      "packages/renderer/src/i18n/locales/en-US/piSetup.ts",
+      "packages/renderer/src/i18n/locales/zh-CN/piSetup.ts",
+      "packages/shared/src/pi-distribution.ts",
       "packages/renderer/src/boot/**",
       "packages/renderer/src/composables/features/app/**",
       "packages/renderer/src/lib/ipc.ts",
@@ -17,6 +21,7 @@
   },
   "tests": [
     "packages/renderer/src/__tests__/App.test.ts",
+    "packages/renderer/src/components/shell/__tests__/PiSetupGuidance.test.ts",
     "packages/renderer/src/__tests__/boot/**",
     "packages/renderer/src/__tests__/composables/fork-keymap.test.ts",
     "packages/renderer/src/__tests__/composables/effects/**",

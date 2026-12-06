@@ -31,6 +31,9 @@ export default {
     /** 抽屉 tab agent 名悬停浮层标题（短名 → 完整 agent 引用 + 复制） */
     agentDrawerAgentRef: 'agent 引用',
     workflowNotFound: '未找到工作流运行「{name}」（可能已被清理）',
+    // 成员行不可打开的点击反馈（原静默 no-op——点击链归因缺口修复配套）
+    agentCallPendingHint: '该步骤尚未开始，暂无对话可看',
+    agentCallNoSessionHint: '该成员暂无可查看的对话记录',
     // DAG 画布
     dagCanvasLabel: '工作流结构图（DAG）',
     dagZoomHint: '滚轮缩放 · 拖拽平移',

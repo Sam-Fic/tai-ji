@@ -16,6 +16,8 @@ import {
   buildModelsPayload,
   mergeDiscoveredModels,
   resolveThinkingMap,
+  CONTEXT_OPTIONS,
+  DEFAULT_NEW_MODEL,
   type LocalModel,
   type ProviderEditModelsModule,
 } from '../provider-edit-models'
@@ -159,12 +161,78 @@ describe('addModel（D15a 校验抛错 + D4 reasoning 显式 boolean 出厂）',
     expect(m.newModel.name).toBe('')
   })
 
+  it('添加后草稿回到出厂默认（第二次添加不沿用上一次选择）', () => {
+    const m = mountModels()
+    // 第一次：用户刻意改成小窗口 / 单文本 / on-off + 关 reasoning
+    m.newModel.name = 'first'
+    m.newModel.contextWindow = 128_000
+    m.toggleNewInput('image') // ['text','image'] -> ['text']
+    m.newModel.thinking = 'on-off'
+    m.newModel.reasoning = false
+    m.addModel()
+    expect(m.localModels.value[0].contextWindow).toBe(128_000)
+    expect(m.localModels.value[0].input).toEqual(['text'])
+
+    // 第二个模型应从出厂默认起手，而不是继承上一个模型的选择
+    expect(m.newModel.name).toBe('')
+    expect(m.newModel.contextWindow).toBe(1_000_000)
+    expect(m.newModel.inputTypes).toEqual(['text', 'image'])
+    expect(m.newModel.thinking).toBe('all-levels')
+    expect(m.newModel.reasoning).toBe(true)
+  })
+
   it('用户显式关 reasoning → 落盘 false（显式开关可覆盖推导）', () => {
     const m = mountModels()
     m.newModel.name = 'no-reasoning-model'
     m.newModel.reasoning = false
     m.addModel()
     expect(m.localModels.value[0].reasoning).toBe(false)
+  })
+})
+
+describe('新增模型出厂默认值（DEFAULT_NEW_MODEL 单源）', () => {
+  /**
+   * 三档默认值的产品意图：手加自定义模型时最不让人踩坑的起点。
+   * - 1M 上下文（最高档）：自定义/代理端点几乎都是大窗口模型，给小值会让长会话提前触发压缩；
+   * - 双模态：pi 无独立 capabilities 字段，视觉能力 = input 含 'image'；漏勾会让图片被静默按
+   *   纯文本处理；
+   * - all-levels：对应 thinkingLevelMap undefined = pi 默认五档 off~high 可用（on-off 仅 2 档）。
+   */
+  it('出厂即 1M / 文本+图片 / 全档位 / reasoning 显式 true', () => {
+    const m = mountModels()
+    expect(m.newModel.contextWindow).toBe(DEFAULT_NEW_MODEL.contextWindow)
+    expect(m.newModel.inputTypes).toEqual(DEFAULT_NEW_MODEL.inputTypes)
+    expect(m.newModel.thinking).toBe(DEFAULT_NEW_MODEL.thinking)
+    expect(m.newModel.reasoning).toBe(DEFAULT_NEW_MODEL.reasoning)
+    // 档位语义固定：1M 与全档位是产品裁决，改动必须同步改这里
+    expect(m.newModel.contextWindow).toBe(1_000_000)
+    expect(m.newModel.thinking).toBe('all-levels')
+  })
+
+  it('出厂 all-levels 落盘 thinkingLevelMap = undefined（= pi 默认五档 off~high 可用）', () => {
+    const m = mountModels()
+    m.newModel.name = 'full-levels'
+    m.addModel()
+    expect(m.localModels.value[0].thinkingLevelMap).toBeUndefined()
+  })
+
+  it('1M 是 CONTEXT_OPTIONS 的合法档位（表单下拉能回显，不会显示空白）', () => {
+    const m = mountModels()
+    const values = CONTEXT_OPTIONS.map((o) => o.value)
+    expect(values).toContain(m.newModel.contextWindow)
+  })
+
+  it('resetTransient（切 provider / 关闭表单）同样回到出厂默认', () => {
+    const m = mountModels()
+    m.newModel.name = 'dirty'
+    m.newModel.contextWindow = 256_000
+    m.newModel.thinking = 'high-max'
+    m.newModel.inputTypes = ['image']
+    m.resetTransient()
+    expect(m.newModel.name).toBe('')
+    expect(m.newModel.contextWindow).toBe(1_000_000)
+    expect(m.newModel.thinking).toBe('all-levels')
+    expect(m.newModel.inputTypes).toEqual(['text', 'image'])
   })
 })
 
@@ -202,7 +270,9 @@ describe('行级 CRUD（toggleInput / updateCtx / removeModel / compat 展开）
 
   it('toggleNewInput 切换新增表单的输入类型（与行级 toggleInput 同语义，可逆）', () => {
     const m = mountModels()
-    // 出厂 inputTypes = ['text']
+    // 出厂 inputTypes = ['text', 'image']（双模态默认，见 DEFAULT_NEW_MODEL）
+    m.toggleNewInput('image')
+    expect(m.newModel.inputTypes).toEqual(['text'])
     m.toggleNewInput('image')
     expect(m.newModel.inputTypes).toEqual(['text', 'image'])
     m.toggleNewInput('text')

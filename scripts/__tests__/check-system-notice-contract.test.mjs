@@ -1,5 +1,5 @@
 /**
- * check-system-notice-contract 单测：三族规则的正/负例（规则本体在
+ * check-system-notice-contract 单测：四族规则的正/负例（规则本体在
  * packages/extension-protocol/src/system-notices/registry.ts，本文件只锁「检查会不会红」）。
  *
  * 负例设计要点：每个负例只违反一条规则，其余字段合法——避免一条用例同时证明多件事，
@@ -47,21 +47,38 @@ export const SYSTEM_NOTICES = [
 `
 
 /**
+ * 契约面默认夹具：与 REGISTRY_SOURCE 三条目一一对应（一文件一面，R4 对拍的另一侧），
+ * demo-result（result∧display:true）按对拍契约带 isCompleteNotify: true。默认形态两表一致，
+ * 既有用例不受 R4 影响；R4 负例用 `contracts` 参数覆写单面内容。
+ */
+const CONTRACTS_TREE = [
+  ['demo-user.ts', "export const DemoUserContract = { customType: 'demo-user', payload: 'details' } as const\n"],
+  ['demo-agent.ts', "export const DemoAgentContract = { customType: 'demo-agent', payload: 'details' } as const\n"],
+  [
+    'demo-result.ts',
+    "export const DemoResultContract = { customType: 'demo-result', payload: 'details', isCompleteNotify: true } as const\n",
+  ],
+]
+
+/**
  * 在临时目录里铺一个最小「仓库」：registry + 一个源文件，然后跑检查。
  *
  * 为什么要临时目录而不是直接扫真仓：负例需要造违规代码，真仓里的违规会造成红树；
  * 临时目录同时验证了脚本对 root 的相对路径处理（真实使用中 root = 仓库根）。
  */
-async function runCheck({ registry = REGISTRY_SOURCE, sourceFile, sourcePath = 'extensions/demo/src/a.ts' }) {
+async function runCheck({ registry = REGISTRY_SOURCE, sourceFile, sourcePath = 'extensions/demo/src/a.ts', contracts = CONTRACTS_TREE }) {
   const root = mkdtempSync(join(tmpdir(), 'system-notice-contract-'))
   const regPath = join(root, 'registry.ts')
   writeFileSync(regPath, registry)
   const file = join(root, sourcePath)
   mkdirSync(join(root, sourcePath, '..'), { recursive: true })
   writeFileSync(file, sourceFile)
-  // ROOT 由 cwd 推导：临时目录里 cwd 无法改（vitest 并行），故直接传 roots/registryPath 绝对路径。
+  const contractsDir = join(root, 'packages/extension-protocol/src/contracts')
+  mkdirSync(contractsDir, { recursive: true })
+  for (const [name, content] of contracts) writeFileSync(join(contractsDir, name), content)
+  // ROOT 由 cwd 推导：临时目录里 cwd 无法改（vitest 并行），故直接传 roots/registryPath/contractsPath 绝对路径。
   const { check } = await import('../check-system-notice-contract.mjs')
-  return check({ roots: [join(root, 'extensions/demo')], registryPath: regPath })
+  return check({ roots: [join(root, 'extensions/demo')], registryPath: regPath, contractsPath: contractsDir })
 }
 
 describe('parseRegistry（登记表解析）', () => {
@@ -338,6 +355,44 @@ describe('R3 登记表自身完整性', () => {
     )
     const { violations } = await runCheck({ registry: bad, sourceFile: `const x = { customType: 'demo-result' }` })
     expect(violations.some((v) => v.includes("audience='result'"))).toBe(true)
+  })
+})
+
+describe('R4 完成通知跨表对拍（登记表 result∧display:true ⟺ 契约面 isCompleteNotify:true）', () => {
+  it('两表一致 → 零违规（默认夹具即对拍通过形态）', async () => {
+    const { violations } = await runCheck({
+      sourceFile: `pi.sendMessage({ customType: 'demo-result', content: 'x', display: true }, { triggerTurn: true })`,
+    })
+    expect(violations).toEqual([])
+  })
+
+  it('登记表 result∧display:true 而契约面漏标 → 红（漏标 = 原始行隐藏但聚合行不收，通知整体消失）', async () => {
+    const contracts = CONTRACTS_TREE.map(([name, content]) =>
+      name === 'demo-result.ts' ? [name, content.replace(', isCompleteNotify: true', '')] : [name, content],
+    )
+    const { violations } = await runCheck({ contracts, sourceFile: `const x = { customType: 'demo-result' }` })
+    expect(violations.some((v) => v.includes('完成通知劈叉') && v.includes("'demo-result'"))).toBe(true)
+    expect(violations.some((v) => v.includes('isCompleteNotify: true'))).toBe(true)
+  })
+
+  it('契约面带标志而登记表无 result 项 → 红（读侧退回持久化 display，原始行照常可见 = 同一事实双行）', async () => {
+    const contracts = CONTRACTS_TREE.map(([name, content]) =>
+      name === 'demo-user.ts' ? [name, content.replace(' } as const', ', isCompleteNotify: true } as const')] : [name, content],
+    )
+    const { violations } = await runCheck({ contracts, sourceFile: `const x = { customType: 'demo-user' }` })
+    expect(violations.some((v) => v.includes('完成通知劈叉') && v.includes("'demo-user'"))).toBe(true)
+  })
+
+  it('result 项 display:false → 不参与对拍（登记侧自身归 R3 判红，一条用例只证一件事）', async () => {
+    const reg = REGISTRY_SOURCE.replace(
+      "    customType: 'demo-result',\n    audience: 'result',\n    channel: 'immediate',\n    display: true,",
+      "    customType: 'demo-result',\n    audience: 'result',\n    channel: 'immediate',\n    display: false,",
+    )
+    const contracts = CONTRACTS_TREE.map(([name, content]) =>
+      name === 'demo-result.ts' ? [name, content.replace(', isCompleteNotify: true', '')] : [name, content],
+    )
+    const { violations } = await runCheck({ registry: reg, contracts, sourceFile: `const x = { customType: 'demo-result' }` })
+    expect(violations.every((v) => !v.includes('完成通知劈叉'))).toBe(true)
   })
 })
 

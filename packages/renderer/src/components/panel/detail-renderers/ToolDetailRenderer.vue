@@ -58,7 +58,7 @@ import { useI18n } from 'vue-i18n'
 import type { ToolCall } from '@taiji/shared'
 import { git as gitApi } from '@/api'
 import { parseDiff } from '@/composables/logic/parseDiff'
-import DiffView from './DiffView.vue'
+import { DiffView } from '@taiji/ui/features/chat/diff-view'
 import ReadFileCode from './ReadFileCode.vue'
 
 const props = defineProps<{

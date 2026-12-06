@@ -53,7 +53,7 @@ RecordStore（`execution/persistence/record-store.ts`，1466 行）已是 record
 | 6 | 主 session 文件 batchFinalized 覆写 | sync 批成员终态 | 批通知一致性 | 并入 `markBatchFinalized` 意图操作 |
 | 7 | 通知投递日志 entry（时为 notify-ledger 三类 entry；现行 = delivery-port-outbox / delivery-port-ack） | 通知存在性（防重放） | 「不通知」事故族修复 | 存在性判定改读权威；entry 保留为投递账 |
 | 8 | workflow run state（run journal 事件流） | workflow run 级状态 | workflow 崩溃恢复 | **不动**（run 级 ≠ record 级；H2 后子代理 record 已入 store） |
-| 10 | pending:register/unregister entry（v2 补录） | 跨进程通知记账（session-pending 判定依据） | goal 检查/后代判定口径 | 发射点①-④随对应意图操作；**发射点⑤ = reconcile-sweep 直写**（D7 白名单保留域） |
+| 10 | pending:register/unregister entry（v2 补录） | 跨进程通知记账（session-pending 判定依据） | goal 检查/后代判定口径 | 发射点①-④随对应意图操作；**发射点⑤ = reconcile-sweep 直写**（D7 白名单保留域）；**登记（reviveEpoch，2026-12 ADR-0202）= 终态翻活续跑（轮始 markRoundStarted / workflow 成员复用 / run resume）补发的 register 携带 `reviveEpoch: true` 申报键**——差集按世代抵消把同一 id 重新计入活跃（申报键字面单源 = protocol `PENDING_REVIVE_EPOCH_KEY`）；复活族发射点三处（轮始 / 成员复用 / run resume），与既有出生族（run 启动 / 成员首派 / record 新建）互斥，close / model-switch 冷查不发射 |
 | 9 | ~~pump 游离 record~~ | —— | —— | H2 删除 |
 
 ### 2.2 写点散落实例（证据）

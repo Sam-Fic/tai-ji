@@ -188,6 +188,22 @@ describe("sendCompactionPersistSignal（C1 落盘信号：runtime 分诊消费�
 		});
 	});
 
+	it("tokensAfter 有限数 → details 并入（runtime 无值窗口 context.update 估算帧的数据源）；缺省不占位", () => {
+		const { pi, sendMessage } = makePi();
+		sendCompactionPersistSignal(pi, "entry-1", 100_200);
+		expect(sendMessage.mock.calls[0]![0].details).toEqual({
+			source: COMPACTION_ENTRY_APPENDED_SOURCE,
+			compactionId: "entry-1",
+			tokensAfter: 100_200,
+		});
+
+		sendCompactionPersistSignal(pi, "entry-1", undefined);
+		expect(sendMessage.mock.calls[1]![0].details).toEqual({
+			source: COMPACTION_ENTRY_APPENDED_SOURCE,
+			compactionId: "entry-1",
+		});
+	});
+
 	it("sendMessage 同步抛错 → 内吞不上抛（上抛会把已落盘的压缩改记失败，dmg-r1-2 同语义）", () => {
 		const { pi, sendMessage } = makePi(() => {
 			throw new Error("boom");

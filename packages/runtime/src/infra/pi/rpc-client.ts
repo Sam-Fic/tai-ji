@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { join } from 'node:path'
 import { defineStateMachine } from '@zhushanwen/state-machine'
 import { getPiAgentDir } from './pi-paths.js'
+import { getSessionLogsDir } from '@taiji/shared/paths'
 import { redactArgv } from './argv-redact.js'
 import { recordSpawnMarkers } from './spawn-markers.js'
 import { getDefaultModel, getProviderInstanceCredentialEnvNames } from './pi-provider-store.js'
@@ -37,6 +39,7 @@ import {
   type PiMessage,
   type PiEventListener,
 } from '@zhushanwen/pi-rpc'
+import { holderMode, resumeViaHolder, spawnViaHolder, type HolderChildProcess } from './holder-process.js'
 import { parseInputDisposition } from './pi-protocol.js'
 
 // 协议类型与 LF-only 行分帧 re-export：既有消费方（event-adapter / 测试）的 import
@@ -93,6 +96,11 @@ export interface RpcClientOptions {
   piCommand?: string
   /** pi 扩展路径列表，每个路径通过 --extension 参数传递 */
   extensionPaths?: string[]
+  /** 接管 holder 已持有的实例；缺省 = 派生新 pi。 */
+  holderInstanceId?: number
+  /** holder 实例的归属键 = taiji session id（holder 的 resume 查找键）。
+   * 与 sessionId（pi 自己的会话 id，只用于日志命名）分开：二者在真实链路上不同源。 */
+  holderSessionId?: string
   /** session id（用于命名 pi stdout 日志文件，架构约定 #4） */
   sessionId?: string
   /**
@@ -152,11 +160,33 @@ export interface RpcClientOptions {
 const STDERR_CRASH_MAX_BYTES = 1_000_000
 /** 错误消息 / exitCallback 载荷里的 stderr 尾部行数（展示路径，D4 后语义不变） */
 const STDERR_TAIL_LINES = 10
+const HOLDER_LOG_DATE_LENGTH = 10
 
 /** pi stdout 行分帧等场景的未知值 → 字符串数组归一（非数组 / 非字符串元素一律丢弃）。 */
 function toStringArray(v: unknown): string[] {
   if (!Array.isArray(v)) return []
   return v.filter((x): x is string => typeof x === 'string')
+}
+
+/**
+ * holder 模式 pi stdout tee 落点（架构约定 #4，域 11 会话存储树 logs/ 域）。
+ *
+ * 路径推导走 shared SSOT 具名函数 getSessionLogsDir（内部 assertPiSessionId 同域校验：
+ * 非法形态 id 直接 throw，堵路径穿越与逃逸出 `<root>/<sessionId>/` 分区的写入）——
+ * 禁手拼 `<storeDir>/<name>/logs/` 模板（dmg-r1-5：曾绕过 SSOT 与校验门，且匿名 fallback
+ * 产出 `holder-anonymous-<pid>` 无归属树，tee 证据对不上任何会话）。
+ *
+ * sessionId 缺失 = fail-visible 抛错拒绝 spawn（不再静默落匿名树）：pm.createSession 的
+ * 全部真实链路都携带非空 sessionId（tempId / btw tempKey / warmup 槽 id / pi 真实 id），
+ * 走到缺失分支即编程错误，直接暴露而不是落一棵无人归属的诊断树。
+ *
+ * 文件名日期段与 direct 模式 createPiSessionLog 同构（`pi-<YYYY-MM-DD>.jsonl`）。
+ */
+function holderSessionLogPath(sessionId: string | undefined): string {
+  if (!sessionId) {
+    throw new Error('[rpc] holder spawn requires sessionId: pi stdout tee path cannot be derived without a session id')
+  }
+  return join(getSessionLogsDir(sessionId), `pi-${new Date().toISOString().slice(0, HOLDER_LOG_DATE_LENGTH)}.jsonl`)
 }
 
 // ── pi 进程生命周期状态机（kill-chain-architecture §3.2）────────────────────
@@ -241,7 +271,7 @@ function resolveStartModel(options: RpcClientOptions): string | undefined {
  */
 
 export class RpcClient implements IPiEngine {
-  private proc: ChildProcess | null = null
+  private proc: ChildProcess | HolderChildProcess | null = null
   /**
    * RPC pending 表（请求-响应配对）——@zhushanwen/pi-rpc frame 部件。
    * 无墙钟超时（ADR-0122 退役，见文件头）：失败信号归 pi exit/error 事件链 rejectAll。
@@ -316,6 +346,14 @@ export class RpcClient implements IPiEngine {
    * tee 未初始化（logger 未初始化/无 sessionId）时 no-op。
    */
   retargetSessionLog(newSessionId: string): void {
+    if (this.proc && 'relabel' in this.proc && typeof this.proc.relabel === 'function') {
+      // holder 模式 tee fd 由 holder 持有（下方 piSessionLog 恒 null——tee 仅 direct 模式在
+      // runtime 侧建流）：tee 树 tempId → 真实 id 的迁移随 relabel 帧交 holder 同步 rename
+      //（fd 开着 POSIX rename 安全，fd 跟 inode 走）。缺这步 = pi 卡死诊断证据永久滞留
+      // tempId 树、真实树缺失，删除会话后 tempId 树成孤儿（dmg-r1-4）。迁移失败的降级
+      // （证据留旧树）由 holder 侧 relocateSessionLogTree best-effort 留痕，不阻断 relabel。
+      this.proc.relabel(newSessionId, this.options.sessionId !== newSessionId ? holderSessionLogPath(newSessionId) : undefined)
+    }
     if (!this.piSessionLog || this.options.sessionId === newSessionId) return
     this.piSessionLog.end()
     migratePiSessionLogTree(this.options.sessionId as string, newSessionId)
@@ -397,21 +435,30 @@ export class RpcClient implements IPiEngine {
     // / §7.6 写侧 / 探针 P15）：两个提示词 flag 的值只记 `<N chars>`，防 16k 正文落日志。
     console.log('[rpc] spawning pi:', piCmd, redactArgv(args), 'cwd:', spawnCwd)
 
-    this.proc = spawn(piCmd, args, {
-      cwd: spawnCwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    if (holderMode() === 'holder') {
+      console.log('[rpc] spawning pi via holder:', piCmd, redactArgv(args), 'cwd:', spawnCwd)
+      this.proc = this.options.holderInstanceId === undefined
+        ? await spawnViaHolder({
+          sessionId: this.options.holderSessionId ?? this.options.sessionId ?? `anonymous-${process.pid}-${Date.now()}`,
+          cmd: piCmd, args, cwd: spawnCwd, env: env as Record<string, string>,
+          // sessionId 缺失时 holderSessionLogPath fail-visible 抛错（拒绝 spawn），匿名 tee 树已退役
+          sessionLogPath: holderSessionLogPath(this.options.sessionId),
+        }, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
+        : await resumeViaHolder(this.options.holderInstanceId, process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
+    } else {
+      this.proc = spawn(piCmd, args, {
+        cwd: spawnCwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    }
 
-    // 空闲信号初值 = spawn 时刻（idle-pi-reclamation D1）：client 构造（进进程表前）
-    // 到真实 spawn 之间可能隔了 ensureActive 编排耗时，以进程诞生时刻起算空闲，
-    // 构造时刻仅作未 start 形态的兜底初值。
     this._lastActivityAt = Date.now()
 
     // pi stdout JSONL 原始流落盘（架构约定 #4）。pi 卡死时（prompt 后零事件），
     // 这个文件是判断「pi 没发事件」vs「runtime 没转发」的决定性证据。
     // logger 未初始化时（如单元测试）返回 no-op 写入器，无副作用。
-    if (this.options.sessionId) {
+    if (this.options.sessionId && holderMode() === 'direct') {
       this.piSessionLog = createPiSessionLog(this.options.sessionId)
       // respawn 边界行：同 session 的 pi 进程可能多次 spawn（runtime 重启后 restore /
       // 崩溃重新拉取），tee 是 append 模式，无边界行时无法从文件内区分代际——排障时
@@ -427,7 +474,7 @@ export class RpcClient implements IPiEngine {
       )
     }
 
-    const proc = this.proc
+    const proc = this.proc as ChildProcess
     this.wireProcessHandlers(proc)
     // 启动确认窗（awaitStartupSettled 500ms）已随 ADR-0122 防御机制清查退役：
     // spawn 后立即崩溃 / ENOENT 由 wireProcessHandlers 接线的 exit/error 事件链

@@ -22,6 +22,11 @@ on:
         required: false
         type: boolean
         default: false
+      pi-predownload:
+        description: '在线发布产物预下载 pi 并随包携带；传 1 启用，CI/本地缺省走首启引导'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -82,6 +87,7 @@ jobs:
       # 该值受 scripts/check-pi-sync.mjs S1 检查（pre-commit 按路径触发 + ci.yml invariants），
       # 与根 package.json 声明不一致时会被拦截。
       PI_VERSION: '1.8.0'
+      TAIJI_PI_PREDOWNLOAD: ${{ inputs.pi-predownload }}
 
     steps:
       - uses: actions/checkout@v4
@@ -155,28 +161,6 @@ jobs:
           node .githooks/check-engine-sdk-boundary.mjs
           node scripts/check-engine-package-boundary.mjs
 
-      # 缓存 pi resources（~70MB，含二进制 + assets + theme）。
-      # prepare-pi-resources.sh 自身有「binary 存在则跳过下载」逻辑，cache 恢复目录后脚本自动 skip。
-      # key 含 PI_VERSION（版本升级自动失效重建，binary 文件名含版本，旧 cache 不会误用）
-      # + prepare 脚本内容 hash（同版本下脚本改动 assets 组成/下载源时旧 cache 失效，
-      # 防止脚本「binary 存在则跳过」让新增 assets 永不下载）。
-      # 架构段用 matrix.pi-arch（非 runner.arch）：mac-x64 job 交叉构建 staged 的是
-      # pi-darwin-x64（与宿主 arch 不同），两个 mac job 缓存必须分桶防互踩。
-      - name: Cache pi resources
-        uses: actions/cache@v4
-        with:
-          path: apps/electron/resources/pi
-          key: ${{ runner.os }}-pi-${{ env.PI_VERSION }}-${{ matrix.pi-arch }}-${{ hashFiles('scripts/prepare-pi-resources.sh') }}
-
-      - name: Download and prepare pi resources
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          chmod +x scripts/prepare-pi-resources.sh
-          # --arch 交叉构建覆盖（mac-x64 job staged pi-darwin-x64；其余平台与宿主检测一致）
-          ./scripts/prepare-pi-resources.sh "$PI_VERSION" --arch ${{ matrix.pi-arch }}
-
       # 内置 provider catalog 由构建期脚本从 pi-ai 提取（git 跟踪的 JSON 是构建快照）。
       # 根 package.json 的 prebuild 只在根 `pnpm run build` 时触发；本 workflow 直接
       # --filter @taiji/electron run build / build:dir 都会绕过它——必须显式执行，
@@ -219,7 +203,8 @@ jobs:
         run: |
           # arm64 原生产物全量冒烟：ELECTRON_RUN_AS_NODE 起 runtime，应答 /health 即过。
           # （mac-x64 交叉构建不共用本步：Electron ~500MB x86_64 代码在 runner 全新环境下
-          # 的 Rosetta 首次 AOT 翻译 >60s，v0.13.0 两次实测超时且零输出——x64 冒烟见下步）
+          # 的 Rosetta 首次 AOT 翻译 >60s，v0.13.0 两次实测超时且零输出——x64 无冒烟步，
+          # 产物验证由 postbuild-validate 的 Mach-O / pi-installer 断言承接，见下文说明）
           # 产物名为 TaiJi.app / TaiJi 可执行文件（electron-builder.yml executableName；
           # productName「太极」只进 CFBundleName/CFBundleDisplayName，不出现在文件系统名），
           # .app 名派生方式与 scripts/postbuild-validate.sh 对齐，避免改名后再漂移
@@ -252,36 +237,16 @@ jobs:
           fi
           echo 'Runtime smoke test passed'
 
-      - name: Runtime smoke test (mac-x64 via Rosetta)
-        if: matrix.platform == 'mac-x64'
-        shell: bash
-        run: |
-          # Intel 交叉构建的轻量冒烟：直接 exec 打包内 pi-darwin-x64（独立 82MB 二进制，
-          # Rosetta 翻译秒级，首次通过即证明 runner 可执行本产物的 x86_64 Mach-O 且二进
-          # 制完好；后续迭代秒回）。不採 Electron 全量启动——翻译超时问题见上步注释。
-          # Electron 主程序 / node-pty natives 的架构正确性由 postbuild-validate.sh 的
-          # Mach-O 头断言覆盖（交叉链路若静默回退成 arm64 构建，产物名 + 头部架构双重拦截）；
-          # runtime JS bundle 双架构字节同源（同一构建链同一 asar 内容），启动语义由
-          # arm64 job 全量冒烟覆盖。
-          APP_PATH=$(find "apps/electron/dist/builder-output/${{ matrix.mac-unpacked }}" -name "*.app" -maxdepth 1 | head -1)
-          PI_BIN="$APP_PATH/Contents/Resources/pi/pi-darwin-x64"
-          if [ ! -f "$PI_BIN" ]; then
-            echo '::error::pi-darwin-x64 not found in bundle (Resources/pi staged arch wrong?)'
-            exit 1
-          fi
-          OUT=$(mktemp)
-          for i in $(seq 1 120); do
-            if "$PI_BIN" --version >"$OUT" 2>&1; then
-              echo "pi-darwin-x64 --version => $(cat "$OUT")"
-              echo 'Runtime smoke test (mac-x64) passed'
-              exit 0
-            fi
-            sleep 0.5
-          done
-          echo '::error::pi-darwin-x64 exec failed within 60s (Rosetta translation stall or binary broken)'
-          echo '--- pi output (tail) ---'
-          tail -20 "$OUT" || true
-          exit 1
+      # mac-x64 交叉构建无冒烟步：pi 二进制严格不进安装包（release.yml pi-predownload '0'，
+      # CI 缺省同样关闭）→ beforePack 恒落 state=not-bundled → 打包内恒无 pi-darwin-x64 可
+      # exec，原「Rosetta 轻量冒烟」步的 not-bundled 早退分支恒命中（打印 passed 即 exit 0，
+      # exec 循环永不执行）——恒绿假象零验证，整体删除。
+      # mac-x64 产物验证由同 job 前置的 Postbuild validation（postbuild-validate.sh）承接：
+      # main executable / dmg 产物名架构段 / node-pty darwin-x64 prebuilds 的 Mach-O 头断言
+      # （交叉链路若静默回退成 arm64 构建，产物名 + 头部架构双重拦截）+ pi-installer
+      # status.json 存在性 / state 合法性（若恢复随包携带，ready payload 完整性与
+      # pi-darwin-x64 Mach-O 架构亦在此断言）；runtime JS bundle 双架构字节同源（同一构建
+      # 链同一 asar 内容），启动语义由 arm64 job 全量冒烟覆盖。
 
       - name: Runtime smoke test (Windows)
         if: matrix.platform == 'win'
@@ -341,11 +306,19 @@ jobs:
         working-directory: apps/electron
         run: find dist/builder-output -type f 2>/dev/null || echo 'No output directory'
 
-      - name: Generate sha256 manifest
+      - name: Resolve pi platform anchors
         shell: bash
-        run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }}
+        run: |
+          PI_VERSION=$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")
+          node scripts/pi-dist/registry-anchor.mjs "$PI_VERSION" https://registry.npmmirror.com .run/pi-dist/pi-assets.json
+
+      - name: Generate manifest
+        shell: bash
+        run: bash scripts/generate-manifest.sh apps/electron/dist/builder-output --platform ${{ matrix.platform }} --pi-assets .run/pi-dist/pi-assets.json
         # --platform <mac|win|linux>：输出 manifest-<platform>.json（三平台并行构建各自命名，
         # 避免 release.yml 的 download-artifact merge-multiple 同名覆盖。release.yml 用 jq 合并）。
+        # --pi-assets：pi 分发锚定（piVersion / piAssets 并入 manifest 顶层），release.yml 合并后
+        # 由 judge manifest 逐 entry 复验 registry integrity（B-PD6）。
 
       # 此处原有一个 "Ad-hoc sign mac app" 步骤（scripts/sign-mac-adhoc.sh），2026-08 批次 5
       # u5d 删除。删除理由（探针 P7 实证 + CI 配置双重确认）：

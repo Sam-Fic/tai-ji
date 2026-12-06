@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// 共享 mock 布景（typebox / pi-ai / exec-skills / widget + node:fs 全桩）：
+// 共享 mock 布景（pi-ai / exec-skills / widget + node:fs 全桩）：
 // 首行 import 保证注册先于 ../command.js 加载
 import { setFsReadFileSync } from "./test-setup-fs-mock";
 import "./test-setup-mocks";

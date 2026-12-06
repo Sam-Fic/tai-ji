@@ -22,6 +22,9 @@ export default {
     /** Drawer tab agent-name hover title (short name -> full agent reference + copy) */
     agentDrawerAgentRef: 'Agent reference',
     workflowNotFound: 'Workflow run "{name}" not found (it may have been cleaned up)',
+    // Click feedback for non-openable member rows (formerly silent no-op)
+    agentCallPendingHint: 'This step has not started yet — nothing to view',
+    agentCallNoSessionHint: 'No viewable conversation record for this member yet',
     // DAG canvas
     dagCanvasLabel: 'Workflow structure diagram (DAG)',
     dagZoomHint: 'Scroll to zoom · Drag to pan',

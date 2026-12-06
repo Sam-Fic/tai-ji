@@ -33,7 +33,7 @@
  * - result 原子写（tmp + mv，m12）：先写 result.json.tmp 再 mv，避免读到半截 JSON。
  *
  * [HISTORICAL] linux 脚本：AppImage 为单文件，mv 替换本身原子，无 staging 必要；
- * 与 mac 同步获得 PID 等待 + 超时 abort + 只读检测 + 原子 result 写。
+ * 与 mac 同步获得 PID 等待 + 只读检测 + 原子 result 写。
  * `&` 后台重启在无终端环境的稳定性由探针 P9 验证（降级路径：setsid/nohup 包装）。
  *
  * 占位符用 {{...}} 双花括号（避免 bash ${} 冲突）；所有注入到双引号上下文的值经
@@ -55,12 +55,23 @@ export interface UpdaterScriptVars {
   logPath: string
   /** update-result.json 路径（跨进程状态 SSOT） */
   resultPath: string
+  /** 渡口 ack 标志文件路径（新 main 完成 holder attach 后原子写，脚本 S5b 轮读） */
+  ackFlag: string
   /** app 主二进制名（Contents/MacOS/<appName>，如 'TaiJi'；staging 主二进制存在检查 + 日志用） */
   appName: string
   /** 目标版本号（写日志 + result） */
   targetVersion: string
   /** 升级发起方 main 进程 PID（脚本 kill -0 等待其退出；u1b 契约：platform-updater 注入 process.pid） */
   parentPid: string
+  /**
+   * 是否生成 S5b 渡口收尾等待（dmg-r1-8，生成时判定的开关）：仅本次升级确定走渡口
+   * （compat 条目 compatible ∧ 平台能力位 true ∧ holder 在场且 fd3 已继承）时为 true。
+   * ack 唯一写入点 = 新 main attach-ok，非渡口升级没有写者——照旧生成等待 = detached
+   * 脚本在 S5b 永久轮等（updater.log 永停 + updater.pid 互斥窗永不释放）；照旧继承
+   * fd3 则脚本存活吊住 holder stdin 不落 EOF，before-quit 的 holder.close() 永不返回。
+   * 判定与注入同在 platform-updater（ferryWait=true ⟹ fd3 已继承，两处同源不劈叉）。
+   */
+  ferryWait: boolean
 }
 
 /** linux updater 脚本的变量替换入参 */
@@ -119,7 +130,7 @@ function jsonEscapeString(s: string): string {
  *         等待退出是「不拆运行中进程底座」的检查，模板侧同样 fail-fast 兜底）
  */
 export function buildUpdaterScript(vars: UpdaterScriptVars): string {
-  const { appBundle, dmgPath, sha256, logPath, resultPath, appName, targetVersion, parentPid } = vars
+  const { appBundle, dmgPath, sha256, logPath, resultPath, ackFlag, appName, targetVersion, parentPid, ferryWait } = vars
   if (!parentPid) {
     // 模板契约：无 PARENT_PID 就没有可靠的「等待 app 退出」检查，宁可拒绝升级
     // 也不静默跳过等待（静默跳过 = 升级脚本可能拆掉运行中进程的底座）。
@@ -130,11 +141,15 @@ export function buildUpdaterScript(vars: UpdaterScriptVars): string {
   // 版本号额外做 JSON 层转义（见 jsonEscapeString 注释），因为它还落在 result.json。
   const safeVersion = shellEscapeDoubleQuote(jsonEscapeString(targetVersion))
   return MAC_UPDATER_TEMPLATE
+    // S5b 拼接必须先于 RESULT_PATH / ACK_FLAG 等全局替换：拼接块内含同名占位符，
+    // 后续替换才能触达块内文本
+    .replace(/\{\{FERRY_ACK_WAIT_BLOCK\}\}/g, ferryWait ? MAC_S5B_FERRY_WAIT_BLOCK : MAC_S5B_SKIP_LINE)
     .replace(/\{\{APP_BUNDLE\}\}/g, shellEscapeDoubleQuote(appBundle))
     .replace(/\{\{DMG_PATH\}\}/g, shellEscapeDoubleQuote(dmgPath))
     .replace(/\{\{SHA256\}\}/g, shellEscapeDoubleQuote(sha256))
     .replace(/\{\{LOG_PATH\}\}/g, shellEscapeDoubleQuote(logPath))
     .replace(/\{\{RESULT_PATH\}\}/g, shellEscapeDoubleQuote(resultPath))
+    .replace(/\{\{ACK_FLAG\}\}/g, shellEscapeDoubleQuote(ackFlag))
     .replace(/\{\{APP_NAME\}\}/g, shellEscapeDoubleQuote(appName))
     .replace(/\{\{TARGET_VERSION\}\}/g, safeVersion)
     .replace(/\{\{PARENT_PID\}\}/g, shellEscapeDoubleQuote(parentPid))
@@ -206,6 +221,7 @@ STAGED_APP="$STAGING_DIR/$APP_BASENAME"
 MAIN_BINARY="$STAGED_APP/Contents/MacOS/{{APP_NAME}}"
 RESULT_TMP="{{RESULT_PATH}}.tmp"
 PARENT_PID="{{PARENT_PID}}"
+ACK_FLAG="{{ACK_FLAG}}"
 
 # result 原子写（tmp + mv，m12）：避免读到半截 JSON。
 # {{TARGET_VERSION}} 经 printf %s 参数传递（不经 format 转义），已做 shell 转义的
@@ -240,6 +256,7 @@ esac
 
 # ── S0b: 等待主进程退出（RM9+RM6：PID 制 kill -0，持续等待——升级脚本上下文中
 #    等父退出无上限（时间机制删除裁决：删「超时放弃升级」分支））──
+echo "[\$(date)] [stage] S0b parent-wait begin"
 if [ -z "$PARENT_PID" ]; then
   echo "[\$(date)] FATAL: PARENT_PID not injected (main-side contract violation)"
   fail "internal error"
@@ -340,14 +357,63 @@ fi
 rm -rf "\$APP_OLD"
 write_result "done" ""
 echo "[\$(date)] update done, restarting"
-open "\$APP"
+open "\$APP" 3<&-
+
+{{FERRY_ACK_WAIT_BLOCK}}
 `
+
+// ── mac S5b 渡口收尾段（dmg-r1-8）：按 ferryWait 生成期二选一拼接（非运行时开关）。
+// ack 唯一写入点 = 新 main attach-ok（attach 事实持久化为标志文件，tmp+rename 原子写，
+// 轮读替代已退役的 FIFO 单发——FIFO 写有 ENXIO/ENOENT 竞态且单发丢失即永久等；标志
+// 文件晚到也能被轮询看到）。非渡口升级没有写者：照旧生成等待 = detached 脚本永久
+// 轮等（updater.log 永停本段 + updater.pid 互斥窗永不释放）——所以非渡口脚本文本级
+// 不含等待码，静态审计与排障一眼可判「这份脚本会不会等」。
+// 渡口形态的备用出口锚定 attach 之外的确定性事实（kill -0 与 S0b 同判据，非墙钟）：
+// ① holder pid 已读出 → 双出口轮等：ack 在场或 holder 死亡即收（attach 被拒 / 渡口
+//    holder 崩溃时 holder beginShutdown 收 pi 自退，渡口确定不会再完成，脚本多活一刻
+//    只是把互斥窗无限拉长）；holder 活着而 ack 未到 = 渡口窗口仍在，继续等（收终归
+//    人，ADR-0190）。
+// ② pid 文件已缺席 → holder 已不在（干净收退随 beginShutdown 删文件；本脚本生成时
+//    holder 必在——fd3 继承前提），渡口确定不会再完成，直接收。
+// ③ pid 文件在但解析不出（损坏）→ 不猜，退回纯 ack 等待——绝不因读不到 pid 提前
+//    退出：holder 在场时脚本退出 = fd3 关闭 = holder EOF 收 pi，渡口被误杀。
+// holder pid 读自 holder 自写的 pid 文件（路径由结果路径上溯推导，零新增注入点）。
+// 本段定义在 MAC 与 LINUX 两模板之间：holder-fd3-static 探针的模板切片
+// 窗（MAC_UPDATER_TEMPLATE 起 → LINUX_UPDATER_TEMPLATE 止）必须仍能找到 ack 轮读在
+// open 之后（静态断言 ack-read-after-open）。
+const MAC_S5B_FERRY_WAIT_BLOCK = `echo "[\$(date)] [stage] S5b ferry-ack wait"
+rm -f "$ACK_FLAG"
+FERRY_HOLDER_PID_FILE="\$(dirname "\$(dirname "{{RESULT_PATH}}")")/run/pi-holder.json"
+FERRY_HOLDER_PID=""
+if [ -f "$FERRY_HOLDER_PID_FILE" ]; then
+  FERRY_HOLDER_PID="\$(sed -n 's/.*"holderPid":[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$FERRY_HOLDER_PID_FILE" 2>/dev/null | head -1)"
+fi
+if [ -n "$FERRY_HOLDER_PID" ]; then
+  # pid 已读出：ack 在场或 holder 死亡即收（首拍即判 holder 已死，不白等）
+  until [ -f "$ACK_FLAG" ] || ! kill -0 "$FERRY_HOLDER_PID" 2>/dev/null; do
+    sleep 0.5
+  done
+elif [ ! -f "$FERRY_HOLDER_PID_FILE" ]; then
+  echo "[\$(date)] [stage] S5b ferry holder gone (pid file removed); exit"
+else
+  echo "[\$(date)] S5b: ferry holder pid unparseable; wait on ack flag only"
+  until [ -f "$ACK_FLAG" ]; do
+    sleep 0.5
+  done
+fi
+if [ -f "$ACK_FLAG" ]; then
+  echo "[\$(date)] [stage] S5b ferry-ack received"
+else
+  echo "[\$(date)] [stage] S5b ferry holder gone without ack (handover resolved fresh)"
+fi`
+
+const MAC_S5B_SKIP_LINE = `echo "[\$(date)] [stage] S5b skipped (non-ferry upgrade)"`
 
 // ── linux updater 脚本模板（detached，避免双实例）──────────────────
 // 关键：AppImage 单文件 mv 替换本身原子（无 staging 必要，设计 §3.3.3），但
 // 备份+换装两条 rename 之间仍是毫秒级残余窗口（与 mac S3→S4 同型，.old/.new
 // 双份完整时手动恢复同 docs/TROUBLESHOOTING.md）。与 mac 同步：PID 等待 +
-// 60s 超时 abort + 只读检测 + 原子 result 写 + mv 失败不吞错。
+// 只读检测 + 原子 result 写 + mv 失败不吞错。
 const LINUX_UPDATER_TEMPLATE = `#!/bin/bash
 # linux AppImage 升级脚本（设计 §3.3.3）：只读检测 → PID 等待退出 → sha256
 # → 备份 mv → 换装 mv（失败回滚）→ chmod → 写 done → 后台重启
@@ -395,17 +461,13 @@ if [ ! -w "$APP_DIR" ]; then
   fail "read-only volume"
 fi
 
-# ── PID 等待退出（同 mac：kill -0，60s 上限，超时宁可不升级）──
+# ── PID 等待退出（同 mac：kill -0，持续等待无上限）──
+echo "[\$(date)] [stage] S0b parent-wait begin"
 if [ -z "$PARENT_PID" ]; then
   echo "[\$(date)] FATAL: PARENT_PID not injected (main-side contract violation)"
   fail "internal error"
 fi
-wait_loops=0
 while kill -0 "$PARENT_PID" 2>/dev/null; do
-  wait_loops=\$((wait_loops + 1))
-  if [ "\$wait_loops" -gt 120 ]; then
-    fail "app still running"
-  fi
   sleep 0.5
 done
 echo "[\$(date)] parent process (pid \$PARENT_PID) exited"

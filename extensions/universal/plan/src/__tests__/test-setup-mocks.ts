@@ -1,5 +1,5 @@
 /**
- * plan 工具测试共享 mock 布景（typebox / pi-ai / execution-notice / exec-skills / widget）。
+ * plan 工具测试共享 mock 布景（pi-ai / execution-notice / exec-skills / widget）。
  *
  * node:fs 不在本模块：其布景形态按测试语义三选一（全桩 / 部分透传 / 不 mock），见
  * test-setup-fs-mock.ts 头注，需要全桩形态的文件另 import 该模块。
@@ -10,16 +10,9 @@
  */
 import { vi } from "vitest";
 
-// Mock typebox（plan 工具 schema 构建依赖——单测断言走结构化桩形态）
-vi.mock("typebox", () => ({
-  Type: {
-    Object: (props: Record<string, unknown>) => ({ type: "object", properties: props }),
-    String: (opts?: Record<string, unknown>) => ({ type: "string", ...opts }),
-    Optional: (schema: unknown) => schema,
-    Array: (item: unknown, opts?: Record<string, unknown>) => ({ type: "array", items: item, ...opts }),
-  },
-  Static: class {},
-}));
+// typebox 不在本模块 mock：vitest alias 已把 "typebox" 指向真实包（见 vitest.config.ts），
+// 契约层 assert.ts 用真实 Value 校验，Type 构造必须同源真包——若在此用手写桩劫持，
+// 约束（minLength/required）会在降级 schema 上丢失出假绿。
 
 vi.mock("@earendil-works/pi-ai", () => ({
   StringEnum: (values: readonly string[]) => ({ type: "string", enum: [...values] }),

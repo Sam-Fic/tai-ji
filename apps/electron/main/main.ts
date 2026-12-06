@@ -63,7 +63,7 @@ import path from 'node:path'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { app, protocol, net, BrowserWindow, crashReporter, safeStorage } from 'electron'
-import { DEV_PORT_OFFSET, BROWSER_STATE } from '@taiji/shared'
+import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
 import type { CrashJournalWriter, LaunchResult } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
 import { createMainContext } from './context.js'
@@ -75,6 +75,9 @@ import { ShortcutRegistry } from './shortcuts/shortcut-registry.js'
 import { BrowserViewManager } from './browser/browser-view-manager.js'
 import { ReleaseChecker } from './release-checker.js'
 import { resolveSourceOrder } from './update/source-resolver.js'
+import { HolderSupervisor } from './holder/supervisor.js'
+import { setHolderStdinFdProvider } from './update/platform-updater.js'
+import { hydratePiFromInstaller, predownloadPi } from './update/pi-guidance.js'
 import { MockReleaseChecker, DEV_MOCK_UPDATE_ENABLED } from './dev/mock-release-checker.js'
 import { updateOrchestrator } from './update/orchestrator.js'
 import { maybeRollbackInterruptedUpdate, cleanupCompletedUpdate } from './update/update-self-healer.js'
@@ -276,6 +279,16 @@ if (gotSingleInstanceLock) {
 // ── 全局状态容器 ─────────────────────────────────────────────────
 // 构造三个 Facade + MainContext（替代旧代码散落的 let mainWindow / let settingsWindow）
 const runtime = new RuntimeSupervisor()
+const holder = new HolderSupervisor({ notifyRejected: reason => {
+  const win = ctx.mainWindow
+  if (win && !win.isDestroyed()) win.webContents.send('update:error', {
+    stage: 'replacing',
+    // UI 文案不进 main（design.md 双语承诺 + 分层职责）：reason 经 errorCode 结构化传输，
+    // renderer 按 COMPAT_FERRY_REJECTED 前缀映射 i18n 文案（use-app-update-errors.resolveErrorMessage）
+    message: '', errorCode: `COMPAT_FERRY_REJECTED:${reason}`,
+  })
+} })
+setHolderStdinFdProvider(() => holder.stdinFd)
 const windows = new WindowManager()
 const shortcuts = new ShortcutRegistry()
 const ctx: MainContext = createMainContext({ runtime, windows, shortcuts, isDev })
@@ -352,6 +365,7 @@ registerIpcHandlers({
   releaseChecker,
   updateOrchestrator,
   remoteLink,
+  holder,
   getLaunchResult: async () => {
     const result = launchResultCache
     launchResultCache = null // consumed 一次性
@@ -397,11 +411,21 @@ async function bootstrapMainWindow(): Promise<void> {
   shortcuts.registerGlobal(win)
 
   // 启动 runtime（mock 模式跳过）
-  if (process.env.TAIJI_MOCK === '1') {
-    console.log('[main] Mock mode — skipping runtime start')
-  } else {
-    await ctx.runtime.startAndNotify(win)
+  if (!isDev || holder.enabled) {
+    // attach 链硬失败（socket 中途断连 / 身份门失败 / holder spawn 失败）不再让 bootstrap
+    // 链 unhandled rejection 挂死：跳过 holder（显式删 env → runtime holderMode() 直连模式，
+    // pi 由 runtime 持有），应用可用性优先，失败细节留 main 日志。env 是 runtime holder
+    // 模式唯一判据（写/删各一处均在本块）：删是必须动作而非「不设」——bootstrap 可重入
+    // （activate / second-instance），上一轮 attach 成功的残留 env 必须摘除。
+    try {
+      await holder.attachIfNeeded()
+      process.env[PI_HOLDER_SOCKET_ENV] = holder.socketPath
+    } catch (error) {
+      delete process.env[PI_HOLDER_SOCKET_ENV]
+      console.error(`[main] holder attach failed, continuing without holder: ${errorText(error)}`)
+    }
   }
+  if (!process.env.TAIJI_MOCK) await ctx.runtime.startAndNotify(win)
 }
 
 app.whenReady().then(async () => {
@@ -463,6 +487,17 @@ app.whenReady().then(async () => {
   // W3：启动自愈——检测上次中断的升级并回滚，必须在 bootstrapMainWindow 之前
   // （确保 .app bundle 已恢复到可用态再创建窗口，避免加载半截 app 崩溃）
   await maybeRollbackInterruptedUpdate()
+
+  // 打包态首启：安装包不带 pi payload 时（用户裁决：pi 严格不进安装包），首启主动
+  // 从平台 npm 包下载到 runtime-cache；失败只登记引导由用户重试（不自动重试/退避，
+  // ADR-0190）。带 payload 的构建（预下载形态）仍先做包内原子水合。
+  // dev 保持 resources/pi 查找链，不消费安装器 payload。
+  if (!isDev) {
+    const hydrated = hydratePiFromInstaller(getDataDir(), process.resourcesPath)
+    if (!hydrated.ready && hydrated.reason === 'pi-not-bundled') {
+      void predownloadPi(getDataDir())
+    }
+  }
 
   // 清理已完成/失败的升级产物（done/failed/rolled-back/no-op 终态）：删除残留的 170MB zip、
   // preloaded/pending 元信息、updater 脚本日志等，避免磁盘占用与下次启动误恢复「已下载」态。
@@ -543,6 +578,7 @@ app.on('before-quit', (event) => {
       if (!ownsRuntimeShutdown) return
       removeRuntimeCheckpoint(runStatePaths)
     })
+    .then(() => holder.ferry ? undefined : holder.close())
     .then(() => flushStderrSink())
     .then(() => closeMainLogger()) // flush main 日志写流（writer 缓冲尾部落盘后再 quit）
     .finally(() => {

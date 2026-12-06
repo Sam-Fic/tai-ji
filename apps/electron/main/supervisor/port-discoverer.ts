@@ -19,11 +19,10 @@ import { BASE_PORT, MAX_PORT, RUNTIME_INSTANCE_FILE, type RuntimeInstanceRecord 
 import { getDataDir } from '@taiji/shared/paths'
 import { mainLogger } from '../logs/main-logger.js'
 import { isPortInUse } from './health-checker.js'
-import { getDescendantPids, killProcessTree } from './process-control.js'
-import { terminateWindowsProcessTree } from './windows-process.js'
+import { createProcessTreeOps } from './process-tree/index.js'
 
 export const PORT_RANGE_SIZE = 10
-export const SAFE_KILL_NAMES = /(?:^|[\/\\])(?:node|node\.exe|pi|pi\.exe|pi-windows-x64\.exe|tsx|tsx\.exe|electron|electron\.exe|taiji|taiji\.exe|bash|bash\.exe|sh|sh\.exe|zsh|zsh\.exe)$/i
+export { SAFE_KILL_NAMES } from './process-tree/posix.js'
 
 /** runtime 进程 cmdline 指纹：dev（tsx 跑源码）与打包（dist bundle）两种形态都显式注入该参数。 */
 const RUNTIME_CMDLINE_MARKER = '--builtin-plugins-dir='
@@ -78,17 +77,9 @@ export type PlatformProvider = () => NodeJS.Platform
 
 const getProcessPlatform: PlatformProvider = () => process.platform
 
+/** 保留平台注入出口供既有调用方与测试使用；安全判定统一委托进程树端口。 */
 export function isSafeToKill(pid: number, platform: PlatformProvider = getProcessPlatform): boolean {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
-  if (platform() === 'win32') return SAFE_KILL_NAMES.test(getWindowsProcessName(pid))
-  try {
-    const name = execSync(`ps -p ${pid} -o comm= 2>/dev/null || true`, {
-      encoding: 'utf-8', shell: '/bin/bash', stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim()
-    return Boolean(name) && SAFE_KILL_NAMES.test(name)
-  } catch {
-    return false
-  }
+  return createProcessTreeOps(platform()).isSafeToKill(pid, process.pid)
 }
 
 function getWindowsListeningPids(port: number): number[] {
@@ -180,18 +171,15 @@ export async function reclaimOwnStaleRuntime(): Promise<boolean> {
     })
     return false
   }
-  const descendants = platform === 'win32' ? [] : getDescendantPids(record.pid)
+  const ops = createProcessTreeOps(platform)
+  const descendants = ops.enumerateDescendants(record.pid)
   mainLogger.warn('[port-cleanup] kill decision', {
     action: 'kill_stale_own_runtime',
     target: { pid: record.pid, port: record.port, descendantCount: descendants.length },
     identity: { source: RUNTIME_INSTANCE_FILE, startedAt: record.startedAt, cmdline: getProcessCmdline(record.pid).slice(0, LOG_CMDLINE_MAX) },
     reason: 'runtime-instance.json of this data dir names a live runtime orphaned by a previous main crash; reclaiming before port scan',
   })
-  if (platform === 'win32') {
-    terminateWindowsProcessTree(record.pid)
-    return true
-  }
-  killProcessTree(record.pid, descendants)
+  ops.killTree(record.pid, descendants)
   return true
 }
 

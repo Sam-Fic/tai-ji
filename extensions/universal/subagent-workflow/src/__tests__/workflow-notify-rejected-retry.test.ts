@@ -21,6 +21,7 @@ import { DELIVERY_PORT_SLOT_KEY, type DeliveryEnvelope } from "@zhushanwen/pi-de
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import { CompatContractViolation } from "@zhushanwen/extension-protocol/contracts";
 import { notifyDone } from "../workflow-notify.ts";
 import { WORKFLOW_DONE_NOTIFY_ID_PREFIX } from "../workflow-notify.ts";
 
@@ -82,6 +83,11 @@ afterEach(() => {
 });
 
 describe("notifyDone rejected 处置阶梯（D8①：立即单次重提，RL10 同锁）", () => {
+	it("port 缺席直发前也校验最终 payload", () => {
+		const pi = makePi();
+		expect(() => notifyDone(pi, "wf-bad", makeRun({ scriptName: "review" }), new Set(), undefined, makeSettlement("paused" as never))).toThrowError(CompatContractViolation);
+		expect(pi.sendMessage).not.toHaveBeenCalled();
+	});
 	it("首投 rejected → 重提 accepted（disposed 窗口重绑恢复形态）：deliver 被调恰 2、重提原 envelope（同幂等键同 collectKey）、去重窗口标记", () => {
 		const calls = plantPort(["reject", "accept"]);
 		const notifiedRunIds = new Set<string>();

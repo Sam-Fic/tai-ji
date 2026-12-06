@@ -160,8 +160,12 @@ export class GitService implements IGitService {
       throw new GitError('path_not_allowed', `路径越界，禁止读取 cwd 之外的文件: ${path}`)
     }
     const result = await this.execSafe(cwd, 'diff', ['--', path])
-    // 二进制文件：git diff 输出 "Binary files a/x and b/x differ"
-    const binary = result.stdout.includes('Binary files') && result.stdout.includes('differ')
+    // 二进制文件：git diff 输出 "Binary files a/x and b/x differ"。行锚形态判定——
+    // 逐行 startsWith('Binary files ')，拒绝内容伪造：文本文件新增行「+Binary files …」
+    // 以 '+' 前缀开头不命中行锚（includes 全文匹配会被文件内容伪造，card-04-1）。
+    const binary = result.stdout
+      .split('\n')
+      .some((line) => line.startsWith('Binary files ') && line.includes(' differ'))
     // 非 git 仓库 / 路径无效 → exitCode 非 0 + 空 stdout → 返回空 patch（T6.14 cwd 非 repo）
     return { patch: result.stdout, binary }
   }

@@ -104,6 +104,12 @@ export function vitePortOccupiedMessage(port, listeners) {
  *  面向 dev 装配链路（dev 宿主进程环境防泄漏口径独立于引擎 spawn 面）。 */
 export const LEAK_ENV_KEYS = [
   'ELECTRON_RUN_AS_NODE',
+  // 引擎链 nesting guard（ext-guards isSubagentProcess 的判据键）：只应由引擎 spawn 链注入。
+  // 从外部 shell 继承时，dev 实例派生的主 pi 会被判成 subagent —— 后果是
+  // base-tool-enhance 静默降级（`background:true` 被忽略、走前台同步语义），
+  // 即「在 AI 会话里跑 dev 实例做后台任务验收」永远拿不到后台任务。
+  // 同类 flag 见 docs/architecture/env-propagation-boundary.md §2.3 L0 基础设施键。
+  'TAIJI_AGENT_SUBAGENT',
 ]
 
 // ── 模板配置部分（白名单制：只复制这些顶层条目，其余一律不进模板/实例）──────────

@@ -77,10 +77,16 @@ import type {
   DeliveryIntent,
 } from "@zhushanwen/session-delivery";
 import {
+  applyPendingDiff,
   scanPendingEntries,
   type MappedPendingStatus,
   type ResolvedSettlementReason,
 } from "@zhushanwen/extension-protocol";
+// 轻量层：单契约常量版本号（不拉全索引）
+import { DELIVERY_PORT_ACK_VERSION, DELIVERY_PORT_OUTBOX_VERSION } from "@zhushanwen/extension-protocol/contracts";
+// 全量层子出口：assertContractPayload 按词表查任意已登记 customType，真实需要
+// CONTRACTS 全索引（轻量层 ./contracts 已不再携带，轻符号消费方勿从这里引）
+import { assertContractPayload } from "@zhushanwen/extension-protocol/contracts-index";
 
 import {
   ACK_CUSTOM_TYPE,
@@ -199,13 +205,13 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
       // 持久终局未写入 → state.ackedIds 不登记（内存派生数据只在落盘成功后登记），
       // 错误上抛由内核包装分型错误 DeliveryAckPersistError——内核不登记内存终态、条目
       // 留守非终态（恢复后可能重投，at-least-once 显式接受），本层不吞咽。
-      host.appendEntry(ACK_CUSTOM_TYPE, { v: 2, id });
+      host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id });
       state.ackedIds.add(id);
     },
     discard(id: string): void {
       // forget 失败条目的持久标记：append-only 介质下与 ack 同列（outcome:"discarded"），
       // 重放差集同判「不再重投」。port 半区 retain 为主，本路径仅显式覆写 forget 可达。
-      host.appendEntry(ACK_CUSTOM_TYPE, { v: 2, id, outcome: "discarded" });
+      host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id, outcome: "discarded" });
       state.ackedIds.add(id);
     },
     loadUndelivered(): readonly DeliveryStoreRecord[] {
@@ -362,11 +368,12 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
    *   收取（不写新终局——已注入条目再写 collected 会让日志宣称「未注入过」）；
    * - in-push-pipeline：键 ∈ 日志条目键集、条目无终局（已过分流点，在 push 管线
    *   排队待注入）→ 不收取不等待（等它会自锁，设计 §3.3 push 管线态决策）；
-   * - unregistered-no-entry：键曾注册已注销、不属任何日志条目键集 → outcome 按
-   *   unregister entry 的结清视图优先 + legacy status 兜底定值进 collected（无载荷
-   *   快照形态；畸形 data 缺省语义见 types.ts CollectedEntry 注释）；
-   * - waiting：活跃（register 在册无注销）且无日志条目 → 登记等待集，后续 deliver
-   *   命中被挂起；
+   * - unregistered-no-entry：键在注销集且不在活跃集（世代判据——复活登记后的
+   *   id 落 waiting 而非本态）、不属任何日志条目键集 → outcome 按 unregister
+   *   entry 的结清视图优先 + legacy status 兜底定值进 collected（无载荷快照形态；
+   *   畸形 data 缺省语义见 types.ts CollectedEntry 注释）；
+   * - waiting：活跃（id 在活跃集——最新登记世代未被注销覆盖）且无日志条目 →
+   *   登记等待集，后续 deliver 命中被挂起；
    * - unknown（MF-1-5 第五态）：键未注册且无条目——判定源 = 活跃集 ∪ 投递日志 ∪
    *   曾注册集的补集。不登记等待集（防空等到 timeout 挂死）、不虚构终态；工具侧
    *   读本态组装 errors（不再伪装 waiting——端口是唯一未知判定点，词表诚实表达）。
@@ -384,7 +391,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
         } else {
           snapshot.push({ id: key, state: "in-push-pipeline" });
         }
-      } else if (pending.unregisteredIds.has(key)) {
+      } else if (pending.unregisteredIds.has(key) && !pending.activeIds.has(key)) {
         snapshot.push({
           id: key,
           state: "unregistered-no-entry",
@@ -425,7 +432,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
       try {
         // 终局写一次（一条条目一个终局，逐键展开共享）；ackedIds 增量登记使差集
         // 重放同列已完结（与 delivered 同列，读侧不区分 outcome 值）。
-        host.appendEntry(ACK_CUSTOM_TYPE, { v: 2, id: rec.id, outcome: "collected" });
+        host.appendEntry(ACK_CUSTOM_TYPE, { v: DELIVERY_PORT_ACK_VERSION, id: rec.id, outcome: "collected" });
         state.ackedIds.add(rec.id);
       } catch (err) {
         warn(`delivery-port collect terminal write failed; entry may replay as push (id=${rec.id})`, err);
@@ -651,6 +658,7 @@ export function createDeliveryPort(
   // ─── 提交入口 ──────────────────────────────────────────────
 
   function deliver(envelope: DeliveryEnvelope, opts?: DeliveryDeliverOptions): DeliveryDeliverResult {
+    assertContractPayload(envelope.payload);
     if (disposed) {
       warn("deliver ignored: delivery port disposed (caller should re-acquire via getDeliveryPort)");
       return { kind: "rejected", reason: "disposed" };
@@ -692,7 +700,7 @@ export function createDeliveryPort(
   function persistOutboxRecord(record: JournalRecord): boolean {
     try {
       host.appendEntry(OUTBOX_CUSTOM_TYPE, {
-        v: 2,
+        v: DELIVERY_PORT_OUTBOX_VERSION,
         id: record.id,
         timing: record.timing,
         payload: record.payload,
@@ -925,10 +933,19 @@ export function createDeliveryPort(
  */
 interface PendingBaseline {
   /** 曾注册集（全部 register entries 的 id，含已注销）。 */
-  registeredIds: Set<string>;
+  registeredIds: Set<string>
+  /**
+   * 当前活跃集（register − unregister 差集，世代抵消口径单点 = protocol
+   * applyPendingDiff）。第四态判据必须读它而不是裸 unregisteredIds：复活登记
+   * （终态翻活续跑的 record / run id 不变，带 reviveEpoch 申报）之后，旧注销 entry
+   * 仍在册，裸判「曾注销」会把正在跑的任务误判成「无载荷已完结」。
+   */
+  activeIds: Set<string>;
   /** 注册条目 id → type 原样（protocol 首见规则单点；归一化归 pending 消费方）。 */
   registerTypes: Map<string, string>;
-  /** 已注销集（unregister entry id 全局抵消）。 */
+  /** 已注销集（含任一次 unregister；对未申报 reviveEpoch 的登记全局抵消、对申报
+   *  条目按世代上界判定——见 protocol applyPendingDiff）。第四态判据必须叠加
+   *  activeIds（活跃集），见 collectArm 分支序。 */
   unregisteredIds: Set<string>;
   /** 注销条目 id → status（写侧经 mapReasonToStatus 已映射落盘；畸形不收）。 */
   unregisterStatus: Map<string, MappedPendingStatus>;
@@ -944,8 +961,14 @@ function scanPendingBaseline(entries: readonly unknown[]): PendingBaseline {
   for (const { data } of scan.registerEntries) {
     if (typeof data.id === "string" && data.id !== "") registeredIds.add(data.id);
   }
+  // 活跃集走差集本体（世代抵消规则单点，不在此重写一份抵消判定）。
+  const activeIds = new Set<string>();
+  for (const { data } of applyPendingDiff(scan)) {
+    if (typeof data.id === "string" && data.id !== "") activeIds.add(data.id);
+  }
   return {
     registeredIds,
+    activeIds,
     registerTypes: scan.registerTypes,
     unregisteredIds: scan.unregisteredIds,
     unregisterStatus: scan.unregisterStatuses,

@@ -8,6 +8,10 @@
  * 消费点（runtime live 广播、reload display 覆写、renderer 定向气泡）共用此
  * 单点解析，live ≡ reload 字段一致性构造性成立（关键规则 9）。
  *
+ * 并入来源（test-growth files 棘轮并簇）：contract-consumers（schema 驱动通知消费器
+ * parseBgNotifyDetails / parseWorkflowResultNotify / parseManagedSessionNotify，3 例）。
+ * 零 vi.mock 注册，无互斥冲突。
+ *
  * 运行：cd packages/shared && npx vitest run src/__tests__/message.test.ts
  */
 import { describe, it, expect } from 'vitest'
@@ -18,8 +22,11 @@ import {
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
   decodeNewlineEscapes,
+  parseBgNotifyDetails,
+  parseManagedSessionNotify,
   parseRespawnNoticeVariant,
   parseSubagentDirective,
+  parseWorkflowResultNotify,
   resolveNoticeDisplay,
 } from '../message'
 
@@ -301,5 +308,32 @@ describe('isMessageClientUuid（消息身份谓词，P-06-03 wave-2.5）', () =>
     expect(isMessageClientUuid(`x${GOOD}`)).toBe(false)
     expect(isMessageClientUuid(`${GOOD}x`)).toBe(false)
     expect(isMessageClientUuid(` ${GOOD} `)).toBe(false)
+  })
+})
+
+// ── schema 驱动通知消费器（并入自 contract-consumers.test.ts）──────────────
+
+const bg = { id: 'a', status: 'closed', agent: 'x', startedAt: 1, closedReason: 'gc' }
+
+describe('schema-driven notification consumers', () => {
+  it('keeps legacy enums, optional-field leniency and deterministic property order', () => {
+    const parsed = parseBgNotifyDetails({ notifyId: 'n', round: 1, outcome: 'completed', closedReason: 'gc', endedAt: 2, agent: 'x', status: 'done', id: 'a', startedAt: 1, unknown: true })
+    expect(parsed).toEqual({ id: 'a', status: 'done', agent: 'x', startedAt: 1, endedAt: 2, closedReason: 'gc', outcome: 'completed', round: 1, notifyId: 'n' })
+    expect(Object.keys(parsed!)).toEqual(['id', 'status', 'agent', 'startedAt', 'endedAt', 'closedReason', 'outcome', 'round', 'notifyId'])
+    expect(parseBgNotifyDetails({ ...bg, endedAt: 'bad' })).toEqual(bg)
+    const current = parseBgNotifyDetails({ ...bg, sessionFile: '/tmp/session.jsonl', epoch: 2, totalRounds: 3, lastRoundStopReason: 'stop' })
+    expect(current).toMatchObject({ sessionFile: '/tmp/session.jsonl', epoch: 2, totalRounds: 3, lastRoundStopReason: 'stop' })
+    expect(parseBgNotifyDetails({ ...bg, status: 'paused' })).toBeNull()
+    expect(parseBgNotifyDetails({ ...bg, id: '' })).toBeNull()
+  })
+
+  it('filters invalid batch members without rejecting valid members', () => {
+    expect(parseBgNotifyDetails({ batch: true, items: [bg, { ...bg, id: '' }, { ...bg, id: 'b' }] })).toEqual({ batch: true, items: [bg, { ...bg, id: 'b' }] })
+  })
+
+  it('keeps workflow legacy reason fallback and managed status fallback', () => {
+    expect(parseWorkflowResultNotify({ runId: 'r', reason: 'future', __gui__: {} })).toEqual({ runId: 'r', outcome: 'neutral' })
+    expect(parseManagedSessionNotify({ notifyId: 'n', status: 'completed' })).toEqual({ notifyId: 'n', outcome: 'success' })
+    expect(parseManagedSessionNotify({ notifyId: '', status: 'completed' })).toBeNull()
   })
 })

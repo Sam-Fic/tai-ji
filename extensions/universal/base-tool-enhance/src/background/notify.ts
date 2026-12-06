@@ -62,6 +62,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { assertDetails, BACKGROUND_BASH_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import type { DeliveryDeliverOptions, DeliveryEnvelope } from "@zhushanwen/pi-delivery-port";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
@@ -354,7 +355,9 @@ export function buildNotificationContent(task: NotificationTaskLike): string {
  *
  * 字面量镜像：消费侧解析器 `packages/shared/src/message.ts` 的
  * `parseBackgroundBashDetails`（本包是独立 npm 包，不 import taiji 内部 shared）——
- * 字段名、可空性、枚举值三处必须逐字对齐，改动须同步另一侧。
+ * 字段名、可空性、枚举值三处必须逐字对齐，改动须同步另一侧。本接口与契约
+ * `BACKGROUND_BASH_CONTRACT.producerSchema` 的机器锚点 = buildNotifyDetails 写点的
+ * assertDetails（漂移即显式失败，不靠人眼对齐）。
  *
  * 枚举收敛：`endReason` 只落 natural | timeout——killed 在 handleTaskExit 提前返回、
  * process-exit 走收殓路径（只 emit 不发消息、根本不进本函数），两者均不可达（D1
@@ -378,7 +381,7 @@ export interface BackgroundBashDetails {
  * 消费方的行宽由渲染层自己决定（旧数据无 details 时仍走 content 原文兜底）。
  */
 export function buildNotifyDetails(task: NotificationTaskLike): BackgroundBashDetails {
-	return {
+	const details: BackgroundBashDetails = {
 		taskId: task.taskId,
 		// F09-1：details 经 event-adapter → reducer → GUI 悬停详情渲染（用户可见面），
 		// 与 content 同行业须脱敏；registry 原文不受影响
@@ -387,6 +390,12 @@ export function buildNotifyDetails(task: NotificationTaskLike): BackgroundBashDe
 		endReason: task.reason === "timeout" ? "timeout" : "natural",
 		exitCode: task.exitCode ?? null,
 	};
+	// C-ext-33 产出点断言（对齐 workflow-notify notifyDone / subagent-core notifier 同款）：
+	// 本函数是通知 details 的唯一构造单点，主路径 port.deliver（端口侧 assertContractPayload
+	// 再兜一层）、直发兜底 pi.sendMessage、对账补投（pending-reconcile buildReapNotifyEnvelope）
+	// 三路共用，断言放这里即三路全覆盖——载荷漂移显式失败，不静默写 transcript。
+	assertDetails(BACKGROUND_BASH_CONTRACT.producerSchema, BACKGROUND_BASH_CUSTOM_TYPE, details);
+	return details;
 }
 
 /**

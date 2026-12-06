@@ -20,19 +20,31 @@ export const COMPACTION_ENTRY_APPENDED_SOURCE = 'compaction-entry-appended' as c
 /** 落盘信号的判读结果（compactionId 缺失时 undefined，消费方走尾部兜底取最近 compaction entry）。 */
 export interface CompactionPersistSignal { // oe-exempt:20261031:framework:extension-protocol 跨进程契约词表（写侧扩展 / 读侧 runtime 值依赖），协议契约层单实现合法
   compactionId?: string
+  /**
+   * 压缩后上下文 token 估算（落盘现场按 pi 同款公式计算：Σ estimateTokens over 压缩后
+   * buildSessionProjection().messages，即 system 上下文 + 压缩摘要 + 保留消息；pi 锚点
+   * agent-session.js:2435/:2724 同式）。runtime 用它在「压缩后无新 turn」窗口（pi
+   * get_session_stats.contextUsage.tokens=null）内服务 context.update，替代无值占位帧
+   * （否则前端「已用」显示 0）。缺省 = 扩展读不到投影（估算失败），runtime 维持占位帧语义。
+   */
+  tokensAfter?: number
 }
 
 /**
  * 防御性解析后台压缩落盘信号的 details（runtime 分诊判据，parseBgNotifyDetails 同款范式）。
  *
  * 命中 = source 为落盘信号词（customType 判定在消费方先行，本函数只裁 details）。
- * 非对象形态 / source 不符 → null（非目标信号）；compactionId 非串 → undefined（降级尾部兜底）。
+ * 非对象形态 / source 不符 → null（非目标信号）；compactionId 非串 → undefined（降级尾部兜底）；
+ * tokensAfter 非有限数 → undefined（runtime 维持无值占位帧语义，不猜）。
  */
 export function parseCompactionPersistSignal(details: unknown): CompactionPersistSignal | null {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return null
   const d = details as Record<string, unknown>
   if (d.source !== COMPACTION_ENTRY_APPENDED_SOURCE) return null
-  return { compactionId: typeof d.compactionId === 'string' ? d.compactionId : undefined }
+  return {
+    compactionId: typeof d.compactionId === 'string' ? d.compactionId : undefined,
+    tokensAfter: typeof d.tokensAfter === 'number' && Number.isFinite(d.tokensAfter) ? d.tokensAfter : undefined,
+  }
 }
 
 // ── 用户可见行的结构化载荷（写侧扩展 / 读侧 ui SystemNotice 共用）────────────────

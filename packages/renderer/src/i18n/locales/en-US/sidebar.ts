@@ -45,6 +45,13 @@ export default {
     restart: 'Restart',
     restartInstall: 'Restart and install update',
     confirmInstall: 'Version v{version} is downloaded. Restarting now will interrupt all current tasks (including AI sessions). Continue?',
+    confirmInstallKeptAlive: 'Version v{version} is downloaded. Restarting the app will keep pi and its running tasks alive. Continue?',
+    confirmInstallIncompatible: 'Version v{version} is incompatible with the current runtime, or its compatibility cannot be confirmed. Upgrading requires a full app exit and will interrupt all tasks, including AI sessions. Continue?',
+    piInterruptionKeptAlive: 'Restarting will not interrupt pi',
+    piInterruptionInterrupted: 'Compatible update, but the execution layer is not ready; restarting will interrupt pi',
+    piInterruptionFullExit: 'A full app exit is required',
+    exitAndUpgrade: 'Exit and upgrade',
+    postpone: 'Later',
     installLater: 'Later',
     installNow: 'Restart and install now',
     retry: 'Retry',
@@ -62,6 +69,8 @@ export default {
     upgradeFailedSwap: 'Failed to replace the app. Check disk space and retry',
     upgradeFailedAppRunning: 'Update interrupted because the app did not quit. Restart and retry',
     upgradeFailedInstaller: 'The installer failed. Please download the update again',
+    // Update ferry rejection (COMPAT_FERRY_REJECTED, main sends structured errorCode only; one unified copy across reasons)
+    upgradeFerryRejected: 'Sessions could not be kept across the upgrade; pi has been restarted',
     // RM2.3: non-intrusive hint while rate-limit backoff is active (not an error state; generalized to all-source rate limiting with multi-source)
     rateLimited: 'Update check service is rate limited; auto-check paused for about 2 hours',
     staleRelease: 'A newer version was detected; update info refreshed',

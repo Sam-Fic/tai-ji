@@ -11,10 +11,14 @@
 #   release.yml 下载后用 jq 合并三份为一个 manifest.json（覆盖全平台 assets）。
 #
 # 用法:
-#   ./scripts/generate-manifest.sh [builder-output-dir] [--platform <mac|win|linux>]
+#   ./scripts/generate-manifest.sh [builder-output-dir] [--platform <mac|win|linux>] [--pi-assets <file>]
 #   builder-output-dir 默认 apps/electron/dist/builder-output
 #   --platform 留空 → 输出 manifest.json（兼容本地/旧行为）
 #   --platform mac  → 输出 manifest-mac.json（CI 三平台并行构建用）
+#   --pi-assets  → registry-anchor.mjs 产出的 { piVersion, piAssets }，并入 manifest 顶层
+#                  （pi 分发锚定：release.yml 合并后按 .piVersion/.piAssets 取，缺则锚定落空）。
+#                  锚定文件必须是显式命名参数——位置参数形态会被当成未知参数丢弃，
+#                  锚定链在 CI 上静默失效（B-PD6 的正向路径无接入点）。
 
 set -euo pipefail
 
@@ -28,8 +32,9 @@ cd "$PROJECT_ROOT"
 BUILDER_DIR="${1:-apps/electron/dist/builder-output}"
 shift || true
 
-# 解析 --platform 选项（CI 三平台并行构建时传，决定输出文件名后缀）
+# 解析 --platform / --pi-assets 选项（CI 三平台并行构建与 pi 锚定都走显式命名参数）
 PLATFORM=""
+PI_ANCHOR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --platform)
@@ -40,7 +45,24 @@ while [[ $# -gt 0 ]]; do
       PLATFORM="${1#--platform=}"
       shift
       ;;
+    --pi-assets)
+      PI_ANCHOR="${2:-}"
+      shift 2
+      ;;
+    --pi-assets=*)
+      PI_ANCHOR="${1#--pi-assets=}"
+      shift
+      ;;
     *)
+      # 兼容旧 CI 形态：位置形态传入的锚定文件（可读文件）按 pi 锚定处理，
+      # 其余未知参数才告警丢弃。位置形态已不再是 build.yml 的调用形状，
+      # 保留是为了「锚定文件被当未知参数丢弃、锚定静默失效」不再复发。
+      if [[ -f "$1" && -z "$PI_ANCHOR" ]]; then
+        echo "[generate-manifest] WARNING: 位置形态的 pi 锚定文件，改用 --pi-assets: $1" >&2
+        PI_ANCHOR="$1"
+        shift
+        continue
+      fi
       echo "[generate-manifest] WARNING: 忽略未知参数: $1" >&2
       shift
       ;;
@@ -59,7 +81,11 @@ else
   MANIFEST_FILE="manifest.json"
 fi
 
-# version 从 apps/electron/package.json 读
+# 可选 pi 锚定文件（registry-anchor.mjs 产出的 piVersion/piAssets）
+if [[ -n "$PI_ANCHOR" && ! -f "$PI_ANCHOR" ]]; then
+  echo "[generate-manifest] ERROR: --pi-assets 文件不存在: $PI_ANCHOR" >&2
+  exit 1
+fi
 VERSION=$(node -p "require('./apps/electron/package.json').version")
 RELEASED_AT=$(date -u +%FT%TZ)
 
@@ -87,6 +113,8 @@ for (const file of fs.readdirSync(dir)) {
   assets[file] = { sha256, size: stat.size };
 }
 const manifest = { version, releasedAt, assets };
+const piAnchorPath = process.argv[5];
+if (piAnchorPath) Object.assign(manifest, JSON.parse(fs.readFileSync(piAnchorPath, "utf8")));
 fs.writeFileSync(path.join(dir, manifestFile), JSON.stringify(manifest, null, 2) + "\n");
 console.log("[generate-manifest] Generated " + manifestFile + " with " + Object.keys(assets).length + " assets");
-' "$BUILDER_DIR" "$VERSION" "$RELEASED_AT" "$MANIFEST_FILE"
+' "$BUILDER_DIR" "$VERSION" "$RELEASED_AT" "$MANIFEST_FILE" ${PI_ANCHOR:+"$PI_ANCHOR"}
