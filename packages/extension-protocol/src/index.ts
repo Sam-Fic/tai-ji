@@ -12,6 +12,10 @@
 // 经独立子出口 `./background-task`（src/background-task-entry.ts）暴露，**不进
 // index 桶出口**——renderer/core 等浏览器消费方结构性不触达 node 内建。
 //
+// contracts 域（CONTRACTS 双 schema 索引 + 产出点断言 + 单契约常量）同样经独立
+// 子出口 `./contracts`（src/contracts-entry.ts）暴露，不进本桶——94 schema 模块
+// 全量索引，进桶会把冷载成本传染给每个裸名消费方（含 @taiji/shared 全部消费者）。
+//
 // core 只保留结构性、中性的通用原语（card/stats-line/progress-bar/list-tree/
 // columns/tab-bar/ansi-text）。特定 extension 的领域数据结构不进协议层——
 // extension 用通用原语组合表达，形状太特殊时走 custom 通道。
@@ -400,6 +404,12 @@ export {
   allToolActions,
   allCanvasActions,
 } from './extensions/canvas/matrix'
+
+// ── contracts：customType 双 schema 索引与产出点断言 ──
+// 不在此桶出口——contracts/index.ts 全量急切 import 94 个 schema 模块组成 CONTRACTS
+// 索引，进桶会把冷载成本传染给每个裸名消费方（含 @taiji/shared 全部消费者）。
+// CONTRACTS / assert / 单契约常量统一经子出口 `./contracts`
+// （contracts-entry.ts）暴露，消费方从该子出口 import。
 
 // ── pending-entries 差集核心（pending 事件流落盘形态语义：register 去重 + unregister 抵消；纯算法零 node 依赖）──
 export type {

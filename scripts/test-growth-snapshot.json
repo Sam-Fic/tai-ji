@@ -7,16 +7,56 @@
     "skipPkgs": [
       "extensions/shared/extension-logger"
     ],
-    "calibratedAt": "2026-12-05"
+    "calibratedAt": "2026-12-05",
+    "updates": [
+      {
+        "date": "2026-12-06",
+        "reason": "用户裁决（2026-12-06）：快照基线校准于 12-05 20:57，其后并入 mobile-v3 P0 / model-switch auto-restart / independent-update contracts 三条功能线的合法新增测试；barrel 装载回归的结构修复已独立落地（fcdd6d678 + 39236fea9，A/B 实测 -6.4s），剩余缺口为基线过期后的内容增长",
+        "keys": [
+          "packages/runtime",
+          "packages/subagent-core"
+        ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "用户授权托管裁决（2026-12-06，主 agent 代裁）：apps/electron 与 packages/core 与已 accept 的 runtime/subagent-core 同类别——快照基线校准（12-05 20:57）早于 model-switch / mobile-v3 线并入，CPU 增量为合法功能测试内容；barrel 装载结构修复已独立落地（fcdd6d678 + 39236fea9，A/B -6.4s）；双复跑确认稳定红非负载噪声（core 恰超阈 0.11s 属噪声区）",
+        "keys": [
+          "apps/electron",
+          "packages/core"
+        ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "托管授权延续（2026-12-06，用户委任主 agent 裁决同类别）：packages/mobile-renderer 的 CPU 增量为 mobile-v3 P0 交付的合法新增测试（sheet-manager / tool-detail / diff-review / pending-parity），快照基线校准（12-05 20:57）早于 P0 并入；junit 被 coverage 插桩轮刷新后暴露真值，与前四包同类别",
+        "keys": [
+          "packages/mobile-renderer"
+        ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "托管授权延续（2026-12-06）同类别收口：renderer（+23.17s，含 workflow-viz 守卫测试 / markdown 渲染产物复用提交 9d9fb3489 新增用例）与 subagent-workflow（+4.28s，contracts 迁移后用例内容不变）均为快照基线（12-05 20:57）之后并入的合法功能测试增量；本轮 junit 刷新逐包暴露，一次收口",
+        "keys": [
+          "extensions/universal/subagent-workflow",
+          "packages/renderer"
+        ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "dev-0.13.9 首次 CI 暴露的 stale-baseline 类上调：provider-live-sync 默认档测试文件 2→3（instances-bridge.test.ts / instances-bridge-pi-runtime.test.ts 由 3a28c074f 带入 main，晚于基线（v2 2026-12-04 校准）落库；本线 v3 重校准如实计数），files 红线 +1 内、CPU 无显著变化",
+        "keys": [
+          "extensions/universal/provider-live-sync"
+        ]
+      }
+    ]
   },
   "packages": {
     "apps/electron": {
-      "files": 42,
+      "files": 43,
       "cpuSeconds": {
-        "median": 10.405,
-        "range": 0.7
+        "median": 14.18,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:38:11.813Z"
+      "measuredAt": "2026-12-06T01:14:17.238Z"
     },
     "extensions/shared/delivery-port": {
       "files": 4,
@@ -174,9 +214,9 @@
       "files": 3,
       "cpuSeconds": {
         "median": 2.05,
-        "range": 0.08
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:43:24.934Z"
+      "measuredAt": "2026-12-06T02:22:07.847Z"
     },
     "extensions/universal/rename-session": {
       "files": 4,
@@ -237,10 +277,10 @@
     "extensions/universal/subagent-workflow": {
       "files": 37,
       "cpuSeconds": {
-        "median": 18.95,
-        "range": 1.72
+        "median": 24.49,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:46:36.494Z"
+      "measuredAt": "2026-12-06T01:55:23.585Z"
     },
     "extensions/universal/todo": {
       "files": 12,
@@ -253,10 +293,10 @@
     "packages/core": {
       "files": 114,
       "cpuSeconds": {
-        "median": 16.31,
-        "range": 0.82
+        "median": 23.01,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:47:49.286Z"
+      "measuredAt": "2026-12-06T01:14:17.238Z"
     },
     "packages/dom-core": {
       "files": 11,
@@ -275,12 +315,12 @@
       "measuredAt": "2026-12-05T12:48:46.043Z"
     },
     "packages/mobile-renderer": {
-      "files": 40,
+      "files": 41,
       "cpuSeconds": {
-        "median": 41.125,
-        "range": 3.88
+        "median": 45.65,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:50:29.292Z"
+      "measuredAt": "2026-12-06T01:51:18.569Z"
     },
     "packages/pi-rpc": {
       "files": 6,
@@ -299,20 +339,20 @@
       "measuredAt": "2026-12-05T12:50:56.033Z"
     },
     "packages/renderer": {
-      "files": 152,
+      "files": 153,
       "cpuSeconds": {
-        "median": 132.99,
-        "range": 10.81
+        "median": 154.78,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:55:49.626Z"
+      "measuredAt": "2026-12-06T01:55:23.585Z"
     },
     "packages/runtime": {
-      "files": 119,
+      "files": 118,
       "cpuSeconds": {
-        "median": 48.825,
-        "range": 1.46
+        "median": 58.99,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:57:43.313Z"
+      "measuredAt": "2026-12-06T00:42:15.666Z"
     },
     "packages/session-core": {
       "files": 3,
@@ -347,12 +387,12 @@
       "measuredAt": "2026-12-05T12:58:41.854Z"
     },
     "packages/subagent-core": {
-      "files": 97,
+      "files": 96,
       "cpuSeconds": {
-        "median": 10.745,
-        "range": 0.55
+        "median": 10.97,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:59:17.930Z"
+      "measuredAt": "2026-12-06T00:42:15.666Z"
     },
     "packages/subagent-engine-sdk": {
       "files": 22,

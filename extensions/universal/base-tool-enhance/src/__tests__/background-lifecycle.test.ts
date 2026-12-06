@@ -1158,6 +1158,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		beforeEach(() => {
 			spawnMode.real = true;
 			snapshotBefore();
+			// 主会话形态是本组前提（`!` 通道包装格判定的 A6 项 = isSubagentProcess）：
+			// runner 环境可能带 TAIJI_AGENT_SUBAGENT=1（引擎链内跑测），不钉住即全组
+			// 落入 D14 降级返回 undefined。与 user-bash-interceptor.test.ts 同款隔离。
+			delete process.env.TAIJI_AGENT_SUBAGENT;
 			// idle 阈值 2s：config 注入（loadBaseToolEnhanceConfig 读时刷新即生效）
 			configDir = mkdtempSync(join(tmpdir(), "bte-ubash-cfg-"));
 			vi.stubEnv("PI_CODING_AGENT_DIR", configDir);

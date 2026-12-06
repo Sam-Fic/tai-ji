@@ -771,6 +771,51 @@
       "kind": "ci-only",
       "reason": "PR diff 上下文专属（fetch-depth 0 的 base diff 圈定受影响规则）；本地等价 = docs/TEST-STRATEGY.md「登记战役收口协议」逐条 dry-run + 开发期按改动范围跑",
       "structural": true
+    },
+    "lint::Compat PR gate": {
+      "kind": "ci-only",
+      "reason": "compat 契约判定器按 PR base sha 逐 from-tag 链式重算 manifest compat（independent-update）——base sha 语境天生属 CI PR 事件，本地无等价执行点",
+      "structural": true
+    },
+    "typecheck::TypeCheck - holder (electron)": {
+      "kind": "ci-only",
+      "reason": "holder 域编译期检查（tsc -p tsconfig.holder.json）：holder 源码不在任何包级 tsconfig include，本地无挂接门禁面（apps/electron package.json 脚本可手跑但未入 pre-commit/premerge/quality-gates 任一面）——缺口候选，本地收编待裁决",
+      "structural": false
+    },
+    "typecheck::TypeCheck - main (electron)": {
+      "kind": "ci-only",
+      "reason": "main 域编译期检查（tsc -p tsconfig.main.json）：断链调用点唯一编译期信号，本地无挂接门禁面（apps/electron package.json 脚本可手跑但未入任一门禁面）——缺口候选，本地收编待裁决",
+      "structural": false
+    },
+    "test-extensions::Guard - compat static scan": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "[holder 判定器保护检查]"
+        }
+      ],
+      "note": "C-proc-33 唯一机器执行面（pi 词汇/墙钟判死零泄漏扫描）；pre-commit 同款直跑 node scripts/compat/probe/static-scan.mjs"
+    },
+    "invariants::Contract index sync guard (C-ext-33)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "[custom 负载契约双门检查（C-ext-33）]"
+        }
+      ],
+      "note": "C-ext-33 双门①：CONTRACTS 登记表 ↔ 磁盘契约文件 ↔ 生产码引用三方对账；pre-commit 按 contracts/extensions staged 触发同款直跑"
+    },
+    "invariants::Producer assert probe (C-ext-33)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "[custom 负载契约双门检查（C-ext-33）]"
+        }
+      ],
+      "note": "C-ext-33 双门②：producer-assert 断言面自检探针（合法载荷放行/非法载荷 fail-fast 行为对拍）；pre-commit 同段同触发"
     }
   }
 }

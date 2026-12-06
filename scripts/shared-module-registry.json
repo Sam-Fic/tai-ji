@@ -38,6 +38,10 @@
       "purpose": "shared/file-tree.ts — FileNode DTO（⑤code-arch §3，#1，D-012）"
     },
     {
+      "file": "fs-semantics.ts",
+      "purpose": "升级换装与子进程继承的文件系统事实契约（FsSemantics 三平台事实位 + 兼容重启能力表派生公式，跨进程纯函数派生）。"
+    },
+    {
       "file": "gen-stats.ts",
       "purpose": "gen-stats.ts — Composer 生成指标（token 速度 + 缓存命中率 + TTFT 首字延迟）类型 SSOT"
     },
@@ -60,6 +64,10 @@
     {
       "file": "ipc-channels.ts",
       "purpose": "Electron IPC 通道名 SSOT（preload ↔ main ↔ renderer 三侧，u-foundation）。"
+    },
+    {
+      "file": "ipc-endpoint.ts",
+      "purpose": "IpcEndpoint 跨进程端点契约单源（Unix socket / named pipe 的地址公式·探活·残留判定·长度门禁；Electron main / pi-holder / runtime 三方共用，公式漂移即跨进程劈叉）——消费方全部为 node 进程，barrel 不导出防 renderer 连带拉入 node:net。"
     },
     {
       "file": "ipc-payloads.ts",
@@ -108,6 +116,10 @@
     {
       "file": "pi-default-prompt.ts",
       "purpose": "pi 默认核心系统提示词（固定段，不含动态段）。"
+    },
+    {
+      "file": "pi-distribution.ts",
+      "purpose": "pi 平台分发的唯一矩阵与版本锚点（PI_VERSION + 平台矩阵 + 平台包/二进制名公式；main 下载安装链与 runtime 查找链共用，双锚点禁分叉）。"
     },
     {
       "file": "pi-entry.ts",

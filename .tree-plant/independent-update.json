@@ -1,0 +1,9 @@
+{
+  "docsDir": "docs/independent-update",
+  "testCommand": "pnpm --filter @taiji/shared --filter @zhushanwen/extension-protocol --filter @zhushanwen/pi-rpc --filter @zhushanwen/session-delivery --filter @taiji/core --workspace-concurrency=3 --no-bail run test",
+  "typecheckCommand": "pnpm --filter @taiji/shared --filter @zhushanwen/extension-protocol --filter @zhushanwen/pi-rpc --filter @zhushanwen/session-delivery --filter @taiji/core --filter @taiji/runtime --workspace-concurrency=3 --no-bail run typecheck",
+  "subagentRoles": {
+    "deepReview": "inherit"
+  },
+  "caseConcurrency": 1
+}

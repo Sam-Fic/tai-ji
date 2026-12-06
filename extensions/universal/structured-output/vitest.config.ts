@@ -11,8 +11,11 @@ export default taijiTestConfig({
   resolve: {
     alias: {
       // @earendil-works/pi-coding-agent 现从根 node_modules 解析（真实 SDK devDep），无需类型桩 alias
-      // 测试环境用本地 mock，真实类型由 Pi 运行时提供
-      "typebox": path.resolve(__dirname, "mocks/typebox.ts"),
+      // typebox 用真实包（与 subagent-workflow 一致）：契约层 assert.ts 用真实 Value 校验，
+      // 若 Type 构造走丢约束的 mock（minLength/required 等），校验跑在降级 schema 上出假绿，
+      // 真机才 fail-fast。alias 真包让「构造」与「校验」同源。
+      "typebox/value": path.resolve(__dirname, "../../../node_modules/typebox/build/value/index.mjs"),
+      "typebox": path.resolve(__dirname, "../../../node_modules/typebox/build/index.mjs"),
     },
   },
 });

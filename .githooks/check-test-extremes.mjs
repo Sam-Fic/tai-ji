@@ -87,6 +87,11 @@ for (const k of Object.keys(STOCK)) STOCK[k] = '存量：二波清单外文件�
 
 const EXEMPT = {
   ...STOCK,
+  // resume-retry 用户取消用例（0.13.9 CI 归因改造：固定 80ms 盲等在慢 CI 上早于
+  // create/send 落账 → create×0 假失败）：取消前等 fake app-server 子进程把 create/send
+  // 写进流水文件——journal 是子进程异步写，无 flush 注入点，条件轮询是唯一确定性通道；
+  // 5s 预算随迁 abort-dispose 同族（等的是子进程流水非时钟）。
+  'packages/zcode-subagent-cli/src/__tests__/zcode-engine.resume-retry.test.ts': 'X3 豁免（waitFor 5s）：等 fake app-server 子进程 create/send 流水落账（journal 异步写无 flush 注入点，条件轮询是唯一确定性通道），预算随迁 abort-dispose 同族存量登记',
   // C05-F1（prune-attacks card05）：FIFO 置换 registry.json 是被测物本身（攻击形态复现），
   // 非「真进程面」用例——mkfifo 由 spawnSync 一次调出（毫秒级确定性返回，无进程等待窗口），
   // 断言目标是 readRegistry 立即抛错不挂起（修复前的缺陷形态正是挂起）；挂集成门控会让

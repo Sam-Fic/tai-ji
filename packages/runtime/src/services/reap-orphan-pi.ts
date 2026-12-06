@@ -229,6 +229,11 @@ export function matchesOwnPiArgv(row: PsRow, markerPaths: readonly string[]): bo
 /** init/launchd 的 pid——内核 reparent 孤儿的默认归宿（macOS launchd / Linux systemd）。 */
 const INIT_PID = 1
 
+/** 只有内核 reparent 到 init 才是孤儿；holder 持有 pi 时 ppid 是 holder，必然不命中。 */
+export function isReparentedToInit(row: PsRow): boolean {
+  return row.ppid === INIT_PID
+}
+
 /**
  * 从 ps 行集合筛出可处置孤儿：判据 v2（防线①，matchesOwnPiArgv 四条合取前三条）且
  * ppid=1（防线②，reparent 证据：原父 runtime 已死）。pid/ppid 等于 ownPid 的行一并
@@ -237,7 +242,7 @@ const INIT_PID = 1
  */
 export function findOrphanPiRows(rows: PsRow[], markerPaths: readonly string[], ownPid: number): PsRow[] {
   return rows.filter(
-    r => r.pid !== ownPid && r.ppid !== ownPid && r.ppid === INIT_PID && matchesOwnPiArgv(r, markerPaths),
+    r => r.pid !== ownPid && r.ppid !== ownPid && isReparentedToInit(r) && matchesOwnPiArgv(r, markerPaths),
   )
 }
 

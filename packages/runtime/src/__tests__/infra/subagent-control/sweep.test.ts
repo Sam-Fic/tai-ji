@@ -546,9 +546,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 )
 
 describe('paths 形状门禁', () => {
-  it('socket 路径含 pid 唯一；超长路径 fail-fast（104 字节门禁）', () => {
+  it('socket 路径跨重启稳定且不含 pid；超长路径 fail-fast（104 字节门禁）', () => {
     const p1 = getControlSocketPath('/tmp/dd')
-    expect(p1).toContain(`subagent-${process.pid}.sock`)
+    expect(p1).toContain('subagent-control.sock')
+    expect(p1).not.toContain(`-${process.pid}.`)
+    expect(getControlSocketPath('/tmp/dd')).toBe(p1)
     expect(assertSocketPathLength(p1)).toBeUndefined()
 
     const deep = `${'/x'.repeat(60)}/run`

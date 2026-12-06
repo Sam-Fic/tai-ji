@@ -19,6 +19,8 @@
  * - message-dispatcher（原主文件：内核出站交接 / busy 退役 / handled 终局 / abort 三分型）
  * - revoke-orchestrator（撤回七步编排 ①-⑧）
  * - revoke-probe（U7 探针：A6 信令不污染 + A9 workflow 拦截）
+ * - model-snapshot-refresh（命令投递四态 → 三态结果映射边界，6 例；test-growth cpu 棘轮
+ *   并簇并入。零 vi.mock，无互斥冲突）
  *
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/message-dispatcher.test.ts
  */
@@ -39,6 +41,11 @@ import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { ServerMessage } from '@taiji/shared'
 import type { WorkspaceService } from '../../workspace/workspace-service.js'
 import type { SkillInjectionResult, SkillInjector, SkillNotice } from '../skill-injector.js'
+import type { SystemCommandOutcome } from '../message-dispatcher.js'
+import {
+  refreshModelSnapshotViaCommand,
+  type SystemCommandSender,
+} from '../model-snapshot-refresh.js'
 
 const CLIENT_UUID = 'u-12345678-1234-1234-1234-1234567890ab'
 
@@ -1528,5 +1535,57 @@ describe('A9 workflow-running 拦截回执（探针：mock workflow 派生视图
 
     expect(reply.revoked).toBe(true)
     expect(h.promptCalls).toEqual([`/${TAIJI_NAV_COMMAND} e2`])
+  })
+})
+
+// ── model-snapshot-refresh（并入自 model-snapshot-refresh.test.ts）────────────
+//
+// 命令投递四态 → 三态结果的映射边界。为什么这层值得单独测：`channel-missing` 与
+// `failed` 的区分直接决定自愈链是否重试（前者重试必然同样失败），而 `failed` 的
+// 「dispatcher 未接线」分支是组合根时序问题的唯一显式信号（静默成功会让重试空转、
+// 把「切不过去」伪装成「切了没生效」）。
+
+const snapOk = (kind: SystemCommandOutcome['kind'], message?: string): SystemCommandOutcome =>
+  kind === 'error' ? { kind, message: message ?? 'boom' } : { kind }
+
+function senderReturning(outcome: SystemCommandOutcome): SystemCommandSender {
+  return vi.fn(async () => outcome)
+}
+
+describe('refreshModelSnapshotViaCommand', () => {
+  it('sent → refreshed（sent = handler 已返回，刷新已落定；handler 内部失败仅落扩展日志不改回执）', async () => {
+    const result = await refreshModelSnapshotViaCommand(senderReturning(snapOk('sent')), 's1')
+    expect(result).toEqual({ kind: 'refreshed' })
+  })
+
+  it('sent 时发出的命令形态是 /__taiji_refresh_models__ + 同名 requireCommand 探测', async () => {
+    const sender = vi.fn(async () => snapOk('sent'))
+    await refreshModelSnapshotViaCommand(sender, 's1')
+    expect(sender).toHaveBeenCalledWith(
+      's1',
+      '/__taiji_refresh_models__',
+      '__taiji_refresh_models__',
+    )
+  })
+
+  it('extension-missing → channel-missing（命令未注册，扩展未启用）', async () => {
+    const result = await refreshModelSnapshotViaCommand(senderReturning(snapOk('extension-missing')), 's1')
+    expect(result).toEqual({ kind: 'channel-missing' })
+  })
+
+  it('pi-reclaimed → failed（会话拉不起来）', async () => {
+    const result = await refreshModelSnapshotViaCommand(senderReturning(snapOk('pi-reclaimed')), 's1')
+    expect(result).toMatchObject({ kind: 'failed' })
+  })
+
+  it('error → failed 且保留传输层原文', async () => {
+    const result = await refreshModelSnapshotViaCommand(senderReturning(snapOk('error', 'stdin closed')), 's1')
+    expect(result).toEqual({ kind: 'failed', message: 'stdin closed' })
+  })
+
+  it('sender 未接线（dispatcher 尚未装配）→ failed，不静默假装成功', async () => {
+    const result = await refreshModelSnapshotViaCommand(undefined, 's1')
+    expect(result.kind).toBe('failed')
+    expect(result).toHaveProperty('message')
   })
 })

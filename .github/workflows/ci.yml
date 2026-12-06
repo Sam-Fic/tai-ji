@@ -31,7 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # compat PR 门禁需要 base 到 HEAD 的完整历史；禁止浅克隆。
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 
@@ -45,6 +46,10 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
+
+      - name: Compat PR gate
+        if: github.event_name == 'pull_request'
+        run: node scripts/compat/judge.mjs judge --pr --base "${{ github.event.pull_request.base.sha }}" --json
 
       - name: ESLint
         id: eslint
@@ -185,6 +190,23 @@ jobs:
         continue-on-error: true
         run: pnpm exec tsc -p resources/plugins
 
+      # holder 进程独立 typecheck：holder 源码（main/holder/**，tsconfig.holder.json）
+      # 不在任何包级 tsconfig include 里，构建走 vite lib build（esbuild 只剥类型不查
+      # 类型），缺本步则 holder 类型错误静默入产物——本步是 holder 编译期的唯一机器信号。
+      - name: TypeCheck - holder (electron)
+        id: typecheck-holder
+        continue-on-error: true
+        run: pnpm --filter @taiji/electron run typecheck:holder
+
+      # main 域独立 typecheck（tsconfig.main.json，main/** 除 holder/tests——holder 已由
+      # 上一步覆盖）：main gateway/supervisor/update 生产码同样不在任何包级 tsconfig
+      # include 里，构建走 vite build（esbuild 只剥类型不查类型），缺本步则断链调用点
+      # 零编译期信号存活到运行时（S8 修复：本步是 main 域编译期的唯一机器信号）。
+      - name: TypeCheck - main (electron)
+        id: typecheck-main
+        continue-on-error: true
+        run: pnpm --filter @taiji/electron run typecheck:main
+
       # 解掩蔽（同 lint job 聚合语义）：多个 typecheck 步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红——一次 run 暴露全部编译期失败；前置步骤
       #（checkout / 安装依赖）失败即止仍正确。
@@ -205,6 +227,8 @@ jobs:
           if [ "${{ steps.typecheck-subagent-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-subagent-core::failed"; failed=1; fi
           if [ "${{ steps.typecheck-pi-extensions.outcome }}" != "success" ]; then echo "::error title=TypeCheck-pi-extensions::failed"; failed=1; fi
           if [ "${{ steps.typecheck-builtin-plugins.outcome }}" != "success" ]; then echo "::error title=TypeCheck-builtin-plugins::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-holder.outcome }}" != "success" ]; then echo "::error title=TypeCheck-holder::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-main.outcome }}" != "success" ]; then echo "::error title=TypeCheck-main::failed"; failed=1; fi
           exit $failed
 
   # SDK 类型同步 job 已删除（D28 方向反转，2026-09-05）：plugin-sdk/src/types.ts
@@ -563,10 +587,16 @@ jobs:
       # validate-e2e-map env 口径检查单测同批追加（C1：run 命令 vitest 目标命中集成池
       # 登记必须带 TAIJI_TEST_INTEGRATION=1 的判定函数回归——目标提取/scope 解析/
       # 目录前缀命中/一致性判定，fixture 内联池登记，不依赖 staged 产物）。
+      # holder/判定器静态保护（C-proc-33）：pi 词汇与墙钟判死零泄漏的唯一机器面。
+      # 独立步骤并列暴露，跳过即视为失败（与下面聚合语义一致）。
+      - name: Guard - compat static scan
+        id: compat-static-scan
+        run: node scripts/compat/probe/static-scan.mjs
+
       - name: Test - scripts guards
         id: scripts-guards
         continue-on-error: true
-        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/validate-e2e-map.test.mjs scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/run-unit-tests.test.mjs
+        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/validate-e2e-map.test.mjs scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/run-unit-tests.test.mjs scripts/__tests__/registry-anchor.test.mjs
 
       # 解掩蔽（同 lint job 聚合语义）：五个测试/门步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红。
@@ -579,6 +609,7 @@ jobs:
           if [ "${{ steps.resources-plugins.outcome }}" != "success" ]; then echo "::error title=resources-plugins::failed"; failed=1; fi
           if [ "${{ steps.builtin-ext-bundle.outcome }}" != "success" ]; then echo "::error title=builtin-ext-bundle::failed"; failed=1; fi
           if [ "${{ steps['scripts-guards'].outcome }}" != "success" ]; then echo "::error title=scripts-guards::failed"; failed=1; fi
+          if [ "${{ steps['compat-static-scan'].outcome }}" != "success" ]; then echo "::error title=compat-static-scan::failed"; failed=1; fi
           exit $failed
 
   # E2E 视觉回归（mock 层 visual-chromium）：只跑像素 diff baseline（S2 W3 交付的
@@ -755,6 +786,24 @@ jobs:
         id: env-whitelist
         continue-on-error: true
         run: python3 .githooks/check_env_whitelist_sync.py
+
+      # C-ext-33 custom 负载契约双门（与 pre-commit 同源直调，CI 无 staged 上下文
+      # 即全量等价拦截，D7 通则）：
+      # ① contracts-index-sync：CONTRACTS 登记表 ↔ 磁盘契约文件 ↔ 全仓生产码
+      #    customType 字面量三方对账（unsynced=0 门禁——新增 customType 必先登记）；
+      # ② producer-assert：断言面自检探针（合法载荷放行 / 非法载荷
+      #    COMPAT_PRODUCER_SCHEMA_VIOLATION / 未登记 customType COMPAT_NO_SCHEMA /
+      #    根 barrel re-export 与 contracts 侧同一实现）。契约源是 .ts，探针经
+      #    tsx/esm api tsImport 加载（与 ① 同通路）。
+      - name: Contract index sync guard (C-ext-33)
+        id: contracts-index-sync
+        continue-on-error: true
+        run: node scripts/compat/probe/contracts-index-sync.mjs .
+
+      - name: Producer assert probe (C-ext-33)
+        id: producer-assert
+        continue-on-error: true
+        run: node scripts/compat/probe/producer-assert.mjs .
 
       # 非 workspace 结构接线对账（S1，PR #20 组 D 改为检查；与 pre-commit 结构接线段同源——
       # D7 通则：pre-commit 之外的 CI 面同源拦截，防本地 hook 被绕过）
@@ -1091,6 +1140,8 @@ jobs:
           failed=0
           if [ "${{ steps.publish-surface.outcome }}" != "success" ]; then echo "::error title=publish-surface::failed"; failed=1; fi
           if [ "${{ steps.env-whitelist.outcome }}" != "success" ]; then echo "::error title=env-whitelist::failed"; failed=1; fi
+          if [ "${{ steps.contracts-index-sync.outcome }}" != "success" ]; then echo "::error title=contracts-index-sync::failed"; failed=1; fi
+          if [ "${{ steps.producer-assert.outcome }}" != "success" ]; then echo "::error title=producer-assert::failed"; failed=1; fi
           if [ "${{ steps.structure-wiring.outcome }}" != "success" ]; then echo "::error title=structure-wiring::failed"; failed=1; fi
           if [ "${{ steps.layering-registry.outcome }}" != "success" ]; then echo "::error title=layering-registry::failed"; failed=1; fi
           if [ "${{ steps.path-whitelist.outcome }}" != "success" ]; then echo "::error title=path-whitelist::failed"; failed=1; fi

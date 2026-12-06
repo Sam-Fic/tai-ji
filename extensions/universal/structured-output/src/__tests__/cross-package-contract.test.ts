@@ -10,26 +10,25 @@
 // 降级策略：SW 侧叶子模块未就位 / 模块结构不符（import 失败、导出缺失）时，
 // 用例 skip，不阻塞本包测试；SW 侧抽出/导出后自动生效。
 //
-// ② 组背景（mock 失真图谱）：两包测试环境都把 "typebox" alias 到本地 mock
-//（mocks/typebox.ts），mock 的 Type.String/Object 直接丢弃 options（description/
-// pattern/maxLength 全丢）、Type.Optional 只加标记不生成 required——schema 若经
-// mock 构造，这些语义天生不存在。故 ② 组用 vi.doMock 把真实 typebox 注入
-// "typebox" 解析位后再动态 import SW 叶子，schema 才是真实构造；③ 组再用真实
-// pi-ai 的 validateToolArguments（SO 环境无 pi-ai alias，直连根 node_modules
-// 实装版）对同一 schema 跑端到端校验路径，构成 mock 失真的最小真实面防线。
+// ② 组背景（mock 失真图谱）：SO 测试环境已把 "typebox" alias 到真实包
+//（vitest.config.ts，与 subagent-workflow 同款），SW 叶子的 schema 构造本身已是真实
+// 形态；② 组仍保留 vi.doMock 把真实 typebox 注入 "typebox" 解析位作双保险（即使
+// alias 回落 mock，本组断言仍在真实 schema 上判定）。③ 组再用真实 pi-ai 的
+// validateToolArguments（SO 环境无 pi-ai alias，直连根 node_modules 实装版）对同一
+// schema 跑端到端校验路径，构成失真的最小真实面防线。
 
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
 
 import { ENV_SCHEMA, SO_SCHEMA_SIZE_WARN_BYTES } from "../../src/index.js";
 
-// 本包 vitest alias 把 "typebox" 指向本地 mock；createRequire 走 node 解析绕过
-// alias 拿真实 typebox（v1 系，npm 包名 typebox；require(esm) 返回模块命名空间）。
+// 本包 vitest alias 已把 "typebox" 指向真实包；createRequire 走 node 解析拿同一
+// 真实模块——保留此通路作双保险（若 alias 回落 mock，注入仍保证本组真实构造）。
 const nodeRequire = createRequire(import.meta.url);
 const REAL_TYPEBOX = nodeRequire("typebox") as {
   Type: Record<string, (...args: unknown[]) => unknown>;
@@ -102,11 +101,11 @@ const SW_TOOL_SCHEMA_CANDIDATES = ["../../../subagent-workflow/src/interface/too
 /**
  * 动态 import SW schema 叶子，拿真实 typebox 构造的 Subagent*Params（D3 拆分三 schema）。
  *
- * 关键通路：SW 叶子经 `import { Type } from "typebox"` 构造 schema，而本包 vitest
- * alias 会把 "typebox" 劫持到本地 mock（丢 options / 不生成 required）——先用
- * vi.doMock 把真实 typebox 注入 "typebox" 解析位（doMock 注册在 alias 解析后的
- * resolved id 上，与叶子 import 命中同一 id），叶子才是真实构造。加载后立即
- * doUnmock，不影响本包其他测试的 mock 语义。
+ * 关键通路：SW 叶子经 `import { Type } from "typebox"` 构造 schema。本包 vitest
+ * alias 已指向真实包，叶子默认即真实构造；vi.doMock 再把真实 typebox 注入
+ * "typebox" 解析位（doMock 注册在 alias 解析后的 resolved id 上，与叶子 import
+ * 命中同一 id）作双保险——alias 回落 mock 时本组断言仍在真实 schema 上判定。
+ * 加载后立即 doUnmock，不影响本包其他测试。
  */
 async function importSwSubagentSchema(): Promise<Record<string, unknown> | undefined> {
 	for (const spec of SW_TOOL_SCHEMA_CANDIDATES) {
@@ -153,13 +152,24 @@ function expectDescription(props: SchemaView["properties"], key: string): void {
 // 波动无确定上界（冷 transform 9.6s / 暖缓存 510ms，超 2s 慢用例判据）——同
 // E2E-INTEG-79「非用例本身慢」族，挂 TAIJI_TEST_INTEGRATION 门控移出默认组，
 // CI 设 env 真跑（E2E-INTEG-81 登记；门控 SSOT = test-guard/integration-gate.ts）。
+//
+// 首载预热（判据「重组件首载移 beforeAll 预热共享」）：transform 是 setup 成本
+// 不是用例语义——移入 beforeAll 后各用例只跑纯逻辑断言；hook 保留 30s 预算作
+// CI 冷缓存余量。beforeAll 置于门控 describe 内部：skip 态零执行（首载成本不
+// 回流默认组）。
+
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	`cross-package contract: SW subagent tool schema（真实 typebox 校验，D3 拆分后）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""}`,
 	() => {
 	let mod: Record<string, unknown> | undefined;
 
-	it("SW 叶子定位 + 真实 typebox 构造形态存活：subagent_start 必填性真实化（required=[task,slug]）", async (ctx) => {
+	// 首载预热：transform 是 setup 成本不是用例语义；skip 态本 describe 整体不
+	// 执行，首载成本不回流默认组。30s 预算作 CI 冷缓存余量。
+	beforeAll(async () => {
 		mod = await importSwSubagentSchema();
+	}, 30_000);
+
+	it("SW 叶子定位 + 真实 typebox 构造形态存活：subagent_start 必填性真实化（required=[task,slug]）", async (ctx) => {
 		if (!mod) {
 			// SW 侧叶子未就位（subagent-tool-schema.ts 被移动/改名）时的降级 skip；
 			// 期间 schema 回归由 SW 包自身测试覆盖（但那侧是 mock typebox，无此防线）。
@@ -186,11 +196,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
 		// thinkingLevel 枚举 = THINKING_ORDER SSOT（叶子从 shared/model-ref 派生）
 		expect(start.properties.thinkingLevel?.enum).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
-		// 30s：本用例承担 SW schema 叶子的首载 transform（动态 import TS 源 + 真实
-		// typebox/pi-ai 依赖链），CI 冷缓存下超 vitest 默认 5s 实测两连红（本地暖
-		// 缓存 510ms）；后续用例复用模块缓存不受影响。
-	}, 30_000);
+	});
 
 	it("subagent_manage / subagent_message：action 小枚举 + 嵌套 required 存活（D3 范围裁决）", async (ctx) => {
 		if (!mod) mod = await importSwSubagentSchema();
@@ -300,23 +306,24 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		expect(manageCompiled.Check({})).toBe(false);
 	});
 
-	it("对照：mock typebox 构造确实丢 required/description（本组断言对 mock 失真敏感的自校验）", async () => {
-		// SW 包内 mock（零依赖文件，SO 环境可加载）：Type.String 丢 options、Optional 只加标记
+	it("对照：SW mock specimen 失真存活 + SO alias 解析位约束保全（防 alias 回落 mock）", async () => {
+		// SW 包内 mock specimen（包根 mocks/typebox.ts，SW 自身 vitest alias 已指真包，
+		// 本文件直读文件作失真样本）：Type.String 丢 options、Object 不生成 required
 		const swMock = (await dynamicImportRelative("../../../subagent-workflow/mocks/typebox.ts")) as {
 			Type: Record<string, (...args: unknown[]) => unknown>;
 		};
 		const swBuilt = swMock.Type.Object({ action: swMock.Type.String({ description: "op", pattern: "^/" }) }) as SchemaView;
-		expect(swBuilt.required, "SW mock loses required").toBeUndefined();
-		expect((swBuilt.properties.action as Record<string, unknown> | undefined)?.description, "SW mock drops description option").toBeUndefined();
-		expect((swBuilt.properties.action as Record<string, unknown> | undefined)?.pattern, "SW mock drops pattern option").toBeUndefined();
+		expect(swBuilt.required, "SW mock specimen loses required").toBeUndefined();
+		expect((swBuilt.properties.action as Record<string, unknown> | undefined)?.description, "SW mock specimen drops description option").toBeUndefined();
+		expect((swBuilt.properties.action as Record<string, unknown> | undefined)?.pattern, "SW mock specimen drops pattern option").toBeUndefined();
 
-		// SO 本地 mock（静态 import 经本包 alias）：同样的失真形态
-		const { Type: soMockType } = await import("typebox");
-		const soBuilt = soMockType.Object({ action: soMockType.String({ description: "op" }) }) as SchemaView;
-		expect(soBuilt.required, "SO mock loses required").toBeUndefined();
-		expect((soBuilt.properties.action as Record<string, unknown> | undefined)?.description, "SO mock drops description option").toBeUndefined();
-		// 上面两个用例若因 mock 被「修好」而变红：那是 mock 保真度提升，同步改用例即可；
-		// 若前两个用例在无 doMock 注入时也绿，说明注入失效，防线已穿拢——查 vi.doMock 通路。
+		// SO 解析位走本包 alias（已指真实 typebox）：约束必须保全——若有人把 alias
+		// 回落到丢约束的 mock，此处变红（构造与校验不同源的假绿向量重新出现）。
+		const { Type: soRealType } = await import("typebox");
+		const soBuilt = soRealType.Object({ action: soRealType.String({ description: "op", pattern: "^/" }) }) as SchemaView;
+		expect(soBuilt.required, "SO alias-resolved typebox keeps required").toEqual(["action"]);
+		expect((soBuilt.properties.action as Record<string, unknown> | undefined)?.description, "SO alias-resolved typebox keeps description").toBe("op");
+		expect((soBuilt.properties.action as Record<string, unknown> | undefined)?.pattern, "SO alias-resolved typebox keeps pattern").toBe("^/");
 	});
 });
 

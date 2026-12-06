@@ -21,6 +21,7 @@ const loggerMock = getLoggerMock();
 
 import { recordManagedNotify } from "../notify-delivery.ts";
 import type { ManagedNotifyDetails } from "../notify-content.ts";
+import { CompatContractViolation } from "@zhushanwen/extension-protocol/contracts";
 import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-delivery-port";
 
 // pi-delivery-port 进程级槽（C-ext-06；recordManagedNotify 的消费入口）。
@@ -84,9 +85,26 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	// 摘除槽注入——防泄漏到同文件后续用例（生产槽由 base-tool-enhance session_start 装配）。
 	Reflect.deleteProperty(globalThis, PORT_SLOT_KEY);
 });
+
+describe("managed contract violations are never retried", () => {
+	it("propagates the violation even when the port would fail", () => {
+		const deliver = vi.fn(() => { throw new Error("port failure"); });
+		Reflect.set(globalThis, PORT_SLOT_KEY, { current: { deliver, flush: () => {} } });
+		expect(() => recordManagedNotify("n", "body", { ...makeDetails("n"), notifyId: "" }, ["n"])).toThrowError(CompatContractViolation);
+		expect(deliver).not.toHaveBeenCalled();
+	});
+
+	it("does not convert a port contract violation into failed and retry", () => {
+		const violation = new CompatContractViolation("COMPAT_PRODUCER_SCHEMA_VIOLATION", "managed-session-notify");
+		const deliver = vi.fn(() => { throw violation; });
+		Reflect.set(globalThis, PORT_SLOT_KEY, { current: { deliver, flush: () => {} } });
+		expect(() => recordManagedNotify("n", "body", makeDetails("n"), ["n"])).toThrow(violation);
+		expect(deliver).toHaveBeenCalledTimes(1);
+	});
+});
+
 
 describe("recordManagedNotify 投递接入纪律（unified-delivery 波 2：port 消费方）", () => {
 	it("槽空（port 未装配）→ 降级 false + warn 留痕（通知类接入点降级，非静默吞）", () => {

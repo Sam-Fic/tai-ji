@@ -67,9 +67,12 @@ export function registerDiagnosticsExportHandler(deps: DiagnosticsExportIpcDeps 
     deps.gpuFeatureStatus ??
     (() => {
       try {
-        const status = app.getGPUFeatureStatus() as Record<string, string>
-        // 白名单字段（taste/no-unsafe-object-entries）：GPUFeatureStatus 固定键集，
-        // 未取到的键显式标 missing，保证排障时能看出「哪些能力被禁」。
+        // Electron 类型声明 GPUFeatureStatus 全键必填，运行时未启用的键可能缺席，
+        // 且 opengl / vulkan 等真实键不在类型键集内——展开为索引签名视图如实承载
+        // 「键可能缺」；白名单字段（taste/no-unsafe-object-entries）未取到的键显式
+        // 标 missing，保证排障时能看出「哪些能力被禁」。展开（浅拷贝，十几个字符串键）
+        // 是 fresh object literal，可合法赋给索引签名类型，不需要不安全断言。
+        const status: Record<string, string | undefined> = { ...app.getGPUFeatureStatus() }
         const keys = [
           '2d_canvas',
           'gpu_compositing',

@@ -24,7 +24,7 @@
 │  apps/electron/main/           │  │  packages/runtime/        │
 │  窗口管理 · runtime 生命周期   │──→│  transport → services → infra │
 │  快捷键 · IPC/bridge gateway  │  │  → pi 子进程 RPC（主会话）      │
-└──────────────────────────────┘  │  → subagent 引擎进程（③）       │
+└──────────────────────────────┘  │  → subagent 引擎进程（④）       │
                                   └──────────────────────────────┘
                       │                          │
                       └──── @taiji/shared ───┘
@@ -34,7 +34,9 @@
 
 - **① preload 边界**：渲染进程不直接用 `ipcRenderer`，通过 `window.electronAPI`（preload 注入）调主进程的 ipc/bridge/privileged handler。主进程是渲染进程访问原生能力（窗口、文件系统、Runtime spawn）的唯一通道。
 - **② WebSocket 边界**：主进程用 `ELECTRON_RUN_AS_NODE=1` spawn Runtime 为独立 Node 进程，前端通过 WS 与之双向通信。ServerMessage 流式回推（pi 的 assistant 输出、工具调用、文件变更等）。Runtime 监听姿态：默认绑定 `127.0.0.1`（纯回环，唯一客户端 = 桌面 renderer）；远程访问开启后改绑 `0.0.0.0` 并在同一端口同源托管移动壳构建产物（手机浏览器接入，remote token 鉴权集合，开启信号 = supervisor 拼参 argv `--remote-access`）。术语与机制详见 [CONTEXT.md](CONTEXT.md)「远程访问」词条。
-- **③ subagent 引擎进程层**：托管态（runtime 存活）下引擎进程 spawn 权归 runtime（subagent control server），extension 经 control socket 发 `hello`/`engine_open` 并搬运 engine-protocol v1 帧；standalone（无 control env）由 extension local spawn——pi 引擎两层嵌套（subagent-core → `pi-subagent-cli` 引擎 CLI → pi 任务子进程）；zcode 引擎常驻 app-server 子进程（spawn env 覆写 `ZCODE_SESSION_DB_PATH`，会话库隔离 `<engineDataDir>/engines/zcode/session-db/`，不进 ZCode GUI 侧边栏）。设计见 [zcode-engine-appserver-resident.md](architecture/zcode-engine-appserver-resident.md) / [zcode-session-db-isolation.md](architecture/zcode-session-db-isolation.md)，结构导航见 [subagents 架构](extensions/subagents/architecture.md)。
+- **③ pi holder 与独立分发（升级解耦）**：main 以 `ELECTRON_RUN_AS_NODE=1` 派生长生命周期 `pi-holder` sidecar（不在 runtime 子树），pi 的 ppid = holder、stdin 写端归 holder；runtime 经 `<dataDir>/run/pi-holder.sock`（win32 named pipe）以 JSONL 帧收发，holder 只按 LF 透传 pi stdout 原字节、不解析 pi 协议。每实例 64MiB 字节环形缓冲 + paused 背压，接回从 checkpoint 重放恰好一次。生命线 = main 持 holder stdin 写端（EOF = main 不在）；兼容升级走渡口（`enter-ferry` 只经 stdin，新 main attach 身份比对 appVersion + piBinarySha256，ack FIFO 收尾），非兼容/平台无能力全量重启。pi 二进制不在 Electron bundle：经 `@zhushanwen/pi-binary-<platform>-<arch>` 下载到 `<dataDir>/runtime-cache/pi-<版本>/`，`find-pi-executable` packaged 链 = runtime-cache → PATH；安装器在线构建预下载 payload，离线/失败走首启引导。升级分档依据 manifest `compat`（契约 schema 包含判定）与 `piVersion`/`piAssets` 锚定。设计 SSOT = [docs/independent-update/](independent-update/)，决策 [ADR-0203](adr/decisions.md)。
+
+- **④ subagent 引擎进程层**：托管态（runtime 存活）下引擎进程 spawn 权归 runtime（subagent control server），extension 经 control socket 发 `hello`/`engine_open` 并搬运 engine-protocol v1 帧；standalone（无 control env）由 extension local spawn——pi 引擎两层嵌套（subagent-core → `pi-subagent-cli` 引擎 CLI → pi 任务子进程）；zcode 引擎常驻 app-server 子进程（spawn env 覆写 `ZCODE_SESSION_DB_PATH`，会话库隔离 `<engineDataDir>/engines/zcode/session-db/`，不进 ZCode GUI 侧边栏）。设计见 [zcode-engine-appserver-resident.md](architecture/zcode-engine-appserver-resident.md) / [zcode-session-db-isolation.md](architecture/zcode-session-db-isolation.md)，结构导航见 [subagents 架构](extensions/subagents/architecture.md)。
 
 **组合根与启动时序契约**：renderer 经 API Client（`renderer/src/api/`）统一门面访问两条通道，对组件屏蔽走哪条。启动时序必须显式守护：Main createWindow（先）→ runtimeManager.start()（后）→ renderer init → IPC `getRuntimeTargetSnapshot()` 拉取连接目标快照（null = runtime 未就绪，进 waiting-runtime 等待态，不连接）→ 快照到达（拉取/推送）→ connect WS（快照 port/token，auth 核对 runtimeId）→ 业务就绪。Runtime 重启经 `onRuntimePort` 推新快照触发重连（按目标比较裁决表消费，[ADR-0167](adr/decisions.md)）。
 

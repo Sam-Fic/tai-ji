@@ -30,7 +30,9 @@
 // 翻译为 pi sendMessage steer 档 + triggerTurn）。
 
 import { getLogger } from "../../core/logger.ts";
+import { assertDetails, SUBAGENT_BG_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import type { SubagentBgNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
 import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
 import {
   getNotifyDomainPorts,
@@ -649,10 +651,10 @@ export function createNotifier(host: NotifierHost): BgNotifier {
         record.dedupKey === undefined && (record.round == null || record.round === 1)
           ? [record.id]
           : undefined;
-      const payload: BgNotifyRecord =
-        record.status === "closed"
-          ? { ...record, outcome: record.outcome ?? deriveOutcome(record.closedReason, record.error), notifyId }
-          : { ...record, notifyId };
+      const payload = record.status === "closed"
+        ? { ...record, outcome: record.outcome ?? deriveOutcome(record.closedReason, record.error), notifyId }
+        : { ...record, notifyId } satisfies SubagentBgNotifyProducer;
+      assertDetails(SUBAGENT_BG_NOTIFY_CONTRACT.producerSchema, NOTIFY_CUSTOM_TYPE, payload);
 
       const content = buildLlmContent(payload);
 

@@ -1,7 +1,8 @@
 // src/execution/__tests__/helpers/workflow-dispatch-pending-harness.ts
 //
-// workflow 派发登记用例（workflow-dispatch-pending-register.test.ts 出生侧 +
-// pending-revival-register.test.ts 复活侧）共享的 mock 型 harness。抽出的动因是
+// workflow 派发登记用例（出生侧 + 复活侧，均住
+// orchestration/__tests__/workflow-dispatch-pending-register.test.ts〔原两文件分立，
+// test-growth 棘轮并簇后出生节随迁编排域〕）共享的 mock 型 harness。抽出的动因是
 // 去重：两文件的 makeDeps/夹具原为逐字复制（metrics 门 duplication warn 29×2 /
 // 24×2 的来源），单点后各自只保留 vi.mock 注册与用例本体。
 //

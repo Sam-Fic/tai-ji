@@ -25,7 +25,6 @@
  *   下次启动再扫。
  * - 不引入周期性巡检：启动 sweep + 事件驱动（连接关闭/exit）足够（ADR-0122）。
  */
-import * as net from 'node:net'
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
@@ -34,6 +33,7 @@ import {
   getProcessStartTimeSec,
   pidStartMatchesRegistered,
 } from '../../utils/protocol-background-task.js'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import { logger } from '../logger.js'
 import { toErrorMessage } from '../../utils/errors.js'
 import { getControlEnginesDir, getControlRunDir, getLegacyRelayChildrenDir } from './paths.js'
@@ -45,6 +45,8 @@ import { getControlEnginesDir, getControlRunDir, getLegacyRelayChildrenDir } fro
  * 失败 best-effort：单项失败不阻塞启动（残留文件下次启动再扫）。
  */
 export async function sweepStaleControlSockets(dataDir: string, skipPath: string): Promise<void> {
+  const endpoint = getIpcEndpoint()
+  if (!endpoint.leavesFileResidue) return
   const runDir = getControlRunDir(dataDir)
   let files: string[]
   try {
@@ -58,7 +60,7 @@ export async function sweepStaleControlSockets(dataDir: string, skipPath: string
     if (!isControlSocket && !isLegacyRelaySocket) continue
     const socketPath = join(runDir, file)
     if (isControlSocket && socketPath === skipPath) continue
-    const alive = await probeSocketAlive(socketPath)
+    const alive = await endpoint.probe(socketPath)
     if (alive) {
       logger.warn(`[subagent-control] stale socket ${socketPath} is held by a live runtime instance, keeping it`)
       continue
@@ -85,8 +87,9 @@ export async function sweepStaleControlSockets(dataDir: string, skipPath: string
  * 本探活只是其前置补强）。
  */
 export async function probeListenPathBeforeBind(socketPath: string): Promise<void> {
-  if (!existsSync(socketPath)) return
-  if (await probeSocketAlive(socketPath)) {
+  const endpoint = getIpcEndpoint()
+  if (!endpoint.leavesFileResidue || !existsSync(socketPath)) return
+  if (await endpoint.probe(socketPath)) {
     throw new Error(
       `[subagent-control] socket path ${socketPath} is occupied by a live listener `
       + '(another runtime instance on this data dir, or a pid-reuse collision). '
@@ -100,21 +103,6 @@ export async function probeListenPathBeforeBind(socketPath: string): Promise<voi
     // best-effort 降级：unlink 失败留给 listen 报 EADDRINUSE（fail-fast 语义不在这层吞掉）
     logger.warn(`[subagent-control] failed to remove dead socket residue ${socketPath}: ${toErrorMessage(e)}`)
   }
-}
-
-function probeSocketAlive(socketPath: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = net.connect({ path: socketPath })
-    let settled = false
-    const finish = (alive: boolean): void => {
-      if (settled) return
-      settled = true
-      probe.destroy()
-      resolve(alive)
-    }
-    probe.once('connect', () => finish(true))
-    probe.once('error', () => finish(false))
-  })
 }
 
 /** 引擎 pid 文件登记形状（spawn 后原子写；畸形文件保留待人工核实，不静默销账）。 */

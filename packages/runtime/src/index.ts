@@ -166,6 +166,8 @@ import { WorkspaceService } from './services/workspace/workspace-service.js'
 import { runStartupBackgroundInit } from './services/startup-background-init.js'
 // u5（crash-forensics-and-watchdog D3）：reattach 编排 + 孤儿收殓完成 promise 交付回调。
 import { runStartupReattach } from './services/startup-reattach.js'
+import { setHolderFatalHandler } from './infra/pi/holder-socket.js'
+import { findHolderInstance, holderMode, listHolderInstances } from './infra/pi/holder-process.js'
 // connection-datasync-ssot §6.1：实例标识 env 名（TAIJI_RUNTIME_ID，supervisor spawn 时
 // 与 token 同点注入；env 名 SSOT 在 shared，禁字面量）。
 import { REMOTE_RESTART_EXIT_CODE, RUNTIME_ID_ENV } from '@taiji/shared'
@@ -366,6 +368,72 @@ async function initControlServerOrExit(projectRoot: string, messageBus: MessageB
     console.error('[runtime] fatal: subagent control server init failed:', err)
     process.exit(1)
   }
+}
+
+
+/** 默认会话目录启动即确保存在（landing「默认会话」固定入口，用户裁决 2026-10-22，与
+ *  <dataDir> 配置目录同一保障时机）。失败不阻塞启动——后续经 workspace.defaultSessionDir
+ *  RPC 幂等重试自愈，仍失败则前端隐藏入口。 */
+function ensureDefaultSessionDir(): void {
+  try {
+    fs.mkdirSync(getDefaultSessionDir(), { recursive: true })
+  } catch (err) {
+    // 降级策略：不阻塞启动——后续经 workspace.defaultSessionDir RPC 幂等重试自愈，
+    // 仍失败则前端隐藏入口（见上方 JSDoc），故此处只记录不传播。
+    console.error('[runtime] ensure defaultSession dir failed (non-fatal, will retry on RPC):', err)
+  }
+}
+
+function assertPluginServiceWiring(pluginService: PluginService): void {
+  if (!pluginService.hasProviderEntries) {
+    throw new Error('[runtime] PluginService.deps.providerEntries 未接线（卸载时 models.json 条目清理将静默跳过，apiKey 残留）。恢复：组合根构造 deps 注入 providerEntries port')
+  }
+  // U7 装配自检（与 hasProviderEntries 同构，启动 fail-fast）：piExtensionInstaller 漏接
+  // 的降级分支（双产物条目只装插件侧）在生产对话链才可见——对话报「模型不存在」而非
+  // 安装时失败。
+  if (!pluginService.hasPiExtensionInstaller) {
+    throw new Error('[runtime] PluginService.deps.piExtensionInstaller 未接线（双产物条目安装时 pi 扩展成员将被静默跳过，对话无 streamSimple 扩展）。恢复：组合根构造 deps 注入 WoolExtensionInstaller 实例')
+  }
+}
+
+function logBtwStartupRebuild(lines: number): void {
+  if (lines > 0) {
+    console.log(`[btw] startup rebuild: lines rebuilt=${lines}`)
+  }
+}
+
+/** wool-catalog.json 存量缓存一次性清理（目录权威已收敛进 models.json 条目，存量文件是
+ *  无消费方的孤儿——启动时 best-effort 删除，失败只 warn 不阻塞）。 */
+function cleanupLegacyWoolCatalog(): void {
+  try {
+    const legacyCatalogPath = join(getDataDir(), 'wool-catalog.json')
+    if (fs.existsSync(legacyCatalogPath)) fs.unlinkSync(legacyCatalogPath)
+  } catch (e) {
+    // 降级策略：孤儿缓存清理是 best-effort，残留文件无消费方无害，失败不阻塞启动，
+    // 故只记录不传播。
+    console.warn(`[runtime] legacy wool-catalog.json cleanup failed (ignored): ${toErrorMessage(e)}`)
+  }
+}
+
+function wireShutdownSignalHandlers(shutdown: (signal: string, exitCode?: number) => Promise<void>): void {
+  process.on('SIGINT', () => shutdown('SIGINT'))
+  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  if (holderMode() === 'holder') {
+    try {
+      const stdinIsPipe = fs.fstatSync(0).isFIFO() || fs.fstatSync(0).isSocket()
+      if (stdinIsPipe) {
+        process.stdin.resume()
+        process.stdin.on('end', () => { void shutdown('stdin-eof', 1) })
+      }
+    } catch (err) {
+      // 无 fd 0（守护/嵌入式启动环境）：无法判定 stdin 形态，保守不启用 stdin-eof 关停；
+      // 可选监听失败不影响其余信号路径，只记录不传播。
+      console.warn(`[runtime] stdin fstat failed, stdin-eof shutdown disabled: ${toErrorMessage(err)}`)
+    }
+  }
+  if (process.connected) process.on('disconnect', () => {
+    void shutdown('disconnect', 1)
+  })
 }
 
 
@@ -628,15 +696,8 @@ async function main(): Promise<void> {
   // configDir 由 configService 动态推导，无硬编码路径（INV-5）。
   const recentWorkspacesStore = new RecentWorkspacesStore(configDir)
   // 默认会话目录（<dataDir>/defaultSession/，landing「默认会话」固定入口）：启动即确保存在
-  // （用户裁决 2026-10-22，与 <dataDir> 配置目录同一保障时机）。失败不阻塞启动——后续经
-  // workspace.defaultSessionDir RPC 幂等重试（自愈），仍失败则前端隐藏入口。
-  try {
-    fs.mkdirSync(getDefaultSessionDir(), { recursive: true })
-  } catch (err) {
-    // best-effort 降级：启动期确保目录失败不阻塞启动——后续 workspace.defaultSessionDir
-    // RPC 幂等重试自愈，仍失败则前端隐藏入口（见上方 try 前注释）。
-    console.error('[runtime] ensure defaultSession dir failed (non-fatal, will retry on RPC):', err)
-  }
+  // （用户裁决 2026-10-22，与 <dataDir> 配置目录同一保障时机）。
+  ensureDefaultSessionDir()
   const workspaceService = new WorkspaceService(recentWorkspacesStore, () => getDefaultSessionDir())
   // ProjectStore：project 列表持久化（D14，2026-08-04 迁 runtime projects.json，
   // 与 recent-workspaces 同模式；前端 localStorage 仅首启迁移源）。
@@ -688,18 +749,11 @@ async function main(): Promise<void> {
     trashFile: trash,
     broadcastFn: (type, payload) => server.broadcast({ type: type as 'config.sessions', id: `push_${Date.now()}`, payload } as import('@taiji/shared').ServerMessage),
   })
-  // U4 装配自检（启动 fail-fast）：port 漏接的降级分支（卸载跳过 provider 清理）只有
-  // 生产装配路径会踩——测试轨显式注入 port 所以绿。此处断言让「删掉注入行」类回归在
-  // 启动即失败，而非静默留凭据残留。
-  if (!pluginService.hasProviderEntries) {
-    throw new Error('[runtime] PluginService.deps.providerEntries 未接线（卸载时 models.json 条目清理将静默跳过，apiKey 残留）。恢复：组合根构造 deps 注入 providerEntries port')
-  }
-  // U7 装配自检（与 hasProviderEntries 同构，启动 fail-fast）：piExtensionInstaller 漏接
-  // 的降级分支（双产物条目只装插件侧）在生产对话链才可见——对话报「模型不存在」而非
-  // 安装时失败。此处断言让「删掉注入行」类回归在启动即失败。
-  if (!pluginService.hasPiExtensionInstaller) {
-    throw new Error('[runtime] PluginService.deps.piExtensionInstaller 未接线（双产物条目安装时 pi 扩展成员将被静默跳过，对话无 streamSimple 扩展）。恢复：组合根构造 deps 注入 WoolExtensionInstaller 实例')
-  }
+  // U4/U7 装配自检（启动 fail-fast）：port 漏接的降级分支（卸载跳过 provider 清理 /
+  // 双产物条目只装插件侧）只有生产装配路径会踩——测试轨显式注入 port 所以绿。
+  // 断言在 assertPluginServiceWiring（上方 helper），让「删掉注入行」类回归在启动即失败，
+  // 而非静默留凭据残留 / 生产对话链才报「模型不存在」。
+  assertPluginServiceWiring(pluginService)
   // wave:perf-w09（接口收敛 wire 归位）：plugin 的 session 级广播点（plugin:viewUpdate /
   // plugin:uiRequest）接 bus 定向发布。原在 server.setServices 内 wire（wave:perf-w08 的
   // 过渡位置），services 间依赖注入统一归组合根——与下方 sessionService.setMessageBus 同模式。
@@ -1501,10 +1555,7 @@ async function main(): Promise<void> {
   //    只剩 rebuildFromDisk。同步执行：纯存储树目录扫描，须在 WS listen 前完成——
   //    首个 session.delete 到达时注册表已对账。
   setBtwCascadeOps(btwService)
-  const btwLinesRebuilt = btwService.rebuildFromDisk().length
-  if (btwLinesRebuilt > 0) {
-    console.log(`[btw] startup rebuild: lines rebuilt=${btwLinesRebuilt}`)
-  }
+  logBtwStartupRebuild(btwService.rebuildFromDisk().length)
 
   // ── ArchiveService（session-archive 设计 D5，u-rpc-wiring 组合根接线）──────────
   // deps 逐项对齐 delete 活跃分支原语（session-lifecycle.ts delete 方法体）：归档的杀 pi
@@ -1584,13 +1635,7 @@ async function main(): Promise<void> {
     // Provider 页条目行卡不出现（变化感知 watch 只盯 models-store.json），重开设置窗才可见。
     notifyProvidersMutated: () => server.broadcastProviderList(),
   })
-  try {
-    const legacyCatalogPath = join(getDataDir(), 'wool-catalog.json')
-    if (fs.existsSync(legacyCatalogPath)) fs.unlinkSync(legacyCatalogPath)
-  } catch (e) {
-    // best-effort 一次性清理：存量文件已是无消费方的孤儿，删除失败只留痕，不阻塞启动。
-    console.warn(`[runtime] legacy wool-catalog.json cleanup failed (ignored): ${toErrorMessage(e)}`)
-  }
+  cleanupLegacyWoolCatalog()
 
   const tServicesReady = performance.now()
   // [subagent-model-switch U6] 模型切换网关生产适配器（§7.1.1 通道）：出站点 prompt +
@@ -1750,8 +1795,18 @@ async function main(): Promise<void> {
     process.exit(exitCode)
   }
 
-  process.on('SIGINT', () => shutdown('SIGINT'))
-  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  // 信号 / 父进程死亡生命线接入（SIGINT/SIGTERM、holder stdin EOF、IPC disconnect）
+  // 收敛在 wireShutdownSignalHandlers（上方 helper 注释逐条对应）。
+  wireShutdownSignalHandlers(shutdown)
+  // EPIPE 不应变成 uncaughtException 风暴：stdout/stderr 对端（main）死亡后所有
+  // console 写都会失败，没有 error listener 时 Node 抛异常，handler 里的 console.warn
+  // 又写同一死流，形成自激循环（实测 52MB 日志）。流错误只影响日志，不影响运行时。
+  process.stdout.on('error', () => {})
+  process.stderr.on('error', () => {})
+  setHolderFatalHandler(error => {
+    console.error('[runtime] holder socket fatal:', error.message)
+    void shutdown('holder-socket-closed', 1)
+  })
 
   // [HISTORICAL] unhandledRejection 兜底：防止 async 异常逃逸导致 Node.js 进程崩溃。
   // 之前 server.ts 的 ws.on('message') 回调中没有 await handleMessage()，
@@ -1914,6 +1969,13 @@ async function main(): Promise<void> {
       log: (message) => console.warn('[reattach]', message),
     }),
     waitForOrphanReap: () => orphanReapChain,
+    prepareHolderResume: holderMode() === 'holder' ? async sessionId => {
+      const instances = await listHolderInstances(process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
+      const instance = findHolderInstance(instances, sessionId)
+      if (!instance) return false
+      pm.primeHolderResume(sessionId, instance)
+      return true
+    } : undefined,
   }).catch((e) => {
     console.error('[runtime] reattach orchestration failed unexpectedly:', e)
   })

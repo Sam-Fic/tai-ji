@@ -32,7 +32,7 @@
  */
 import { mkdirSync } from 'node:fs'
 import { app, ipcMain, shell } from 'electron'
-import type { LatestReleaseInfo, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult } from '@taiji/shared'
+import type { LatestReleaseInfo, CompatibleRestartCapability, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult } from '@taiji/shared'
 import {
   UPDATE_CHECK,
   UPDATE_DOWNLOAD,
@@ -43,11 +43,15 @@ import {
   UPDATE_TEST_PROXY,
   UPDATE_GET_PENDING,
   UPDATE_GET_SETTINGS,
+  UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY,
   UPDATE_GET_LAUNCH_RESULT,
   UPDATE_SET_SETTINGS,
   UPDATE_OPEN_MANUAL_DIR,
   UPDATE_PROGRESS,
   UPDATE_ERROR,
+  PI_GET_GUIDANCE,
+  PI_RETRY_SETUP,
+  PI_GUIDANCE_CHANGED,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { UpdateError } from '../update/types.js'
@@ -55,6 +59,7 @@ import type { UpdateErrorInfo } from '../update/types.js'
 import { readProxyConfig, writeProxyConfig, resolveProxyUrl } from '../update/proxy-config.js'
 import { validateRelease } from '../update/validate-release.js'
 import { writePendingUpdate, readPendingUpdate } from '../update/pending-update.js'
+import { getDataDir } from '@taiji/shared/paths'
 import { getUpdateSettings, setUpdateSettings, normalizeUpdateSourcePref } from '../update/update-settings.js'
 import type { IUpdateOrchestrator, UpdateProgressCallback } from '../update/orchestrator.js'
 import { isAutoUpdateSupportedForCurrentInstall } from '../update/orchestrator.js'
@@ -64,6 +69,15 @@ import { upgradeFetch, CurlFetchError, isCurlHttpStatusError } from '../update/u
 import { classifyNetError } from '../update/net-errors.js'
 import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
+import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
+import { ensurePiRuntime, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
+import { executePiUpgradeDisposition } from '../update/pi-upgrade-disposition.js'
+import {
+  DEFAULT_COMPATIBLE_RESTART_HANDLER,
+  executeCompatRestartDisposition,
+  getCompatibleRestartCapability,
+  type CompatibleRestartHandler,
+} from '../update/compat-restart.js'
 
 /**
  * 尝试认领 manual/ 手动产物，异常不阻断升级主链。
@@ -437,6 +451,43 @@ async function handleUpdateDownload(
  * @param deps 注入依赖（releaseChecker / updateOrchestrator / getMainWindow）
  */
 export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
+  const sendPiGuidance = (guidance: import('@taiji/shared').PiGuidance | null): void => {
+    const win = deps.getMainWindow()
+    if (win && !win.isDestroyed()) win.webContents.send(PI_GUIDANCE_CHANGED, guidance)
+  }
+  onPiGuidance(sendPiGuidance)
+  // readPiGuidance 的 null = pi 已装或无 marker（正常态），必须原样透传：
+  // renderer 对 null 不渲染引导条；兜底成 pending 会把正常态误报成「pi 未安装」假失败。
+  ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir()))
+  ipcMain.handle(PI_RETRY_SETUP, async () => {
+    await predownloadPi(getDataDir())
+    return readPiGuidance(getDataDir())
+  })
+  const compatibleRestartHandler: CompatibleRestartHandler = deps.compatibleRestartHandler ?? (deps.holder ? {
+    onCompatibleRestart: async context => {
+      const outcome = await deps.holder!.enterFerry({ toVersion: context.toVersion })
+      // 渡口降级信号（attach 接管态 / stdin 不可命令 / 写失败，dmg-r2-3）不是执行层
+      // 断裂：显式回落全量重启支，正常返回让 compat-restart 的 scheduleQuit 照常执行
+      // —— throw 会跳过退出调度，升级安装被永久阻断（连续第二次升级必报错的根因）。
+      // pi 不保活的实情经 warn 留痕；能力查询侧 keepsPiAlive 已按 holder 实时形态降级。
+      if (!outcome.ok) console.warn(`[update] COMPAT_FERRY_UNAVAILABLE:${outcome.reason}; fallback=full-restart`)
+    },
+  } : DEFAULT_COMPATIBLE_RESTART_HANDLER)
+  const compatibleRestartCapability: CompatibleRestartCapability = getCompatibleRestartCapability(
+    compatibleRestartHandler,
+    deps.compatibleRestartCapabilities,
+  )
+  // 能力按 holder 实时形态回报（dmg-r2-3）：绑定实现是 holder 时，渡口可行走以 stdin
+  // 命令形态实时判定——attach 接管态（child 恒 null）不可渡，keepsPiAlive 如实降为
+  // false。renderer 已按 capability 动态渲染，能力如实后 UI 自动跟随。
+  const holderBoundRestart = deps.compatibleRestartHandler === undefined && deps.holder !== undefined
+  const liveCompatibleRestartCapability = (): CompatibleRestartCapability => {
+    if (holderBoundRestart && compatibleRestartCapability.keepsPiAlive && !deps.holder!.stdinCommandable) {
+      return { keepsPiAlive: false }
+    }
+    return compatibleRestartCapability
+  }
+
   // ── update:check（w2：检测最新版）──────────────────────────────
   // 返回 UpdateCheckResult（RM2.3 信号透传）：info=null 时经 rateLimited 区分
   // 「确认无新版」与「限额退避中」——renderer 据此显示非侵入提示而非假阴性。
@@ -499,11 +550,38 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       }
       const { release, filePath } = preloaded
 
+
       // [SECURITY · m11] 防御纵深：install 权威源虽是 preloaded（不信任前端传入），
       // 但 preloaded 文件本身是磁盘写入侧，可能被篡改——污染的 version 会拼进下载
       // 路径与 bash 脚本单引号上下文，未校验可触发任意代码执行。与 download 路径
       // 同源白名单校验，堵「绕过 download 直改 preloaded 文件」的旁路。
       validateRelease(release)
+
+      // pi 独立升级支（B-PD9 / P17）：目标 manifest 的 piVersion 与本地已装不同且
+      // 契约判定 compatible → 只换 pi，taiji 本体不动。判定用与渡口同一份 compat
+      // 结构（缺条目 / 损坏 → 走全量重启），不在这里二次推断兼容性。
+      // 本支必须在 installUpdate 之前分流：installUpdate 会写 replacing 并 spawn 换装脚本，
+      // 一旦走到那一步 taiji 必然重启，pi-only 就名存实亡。
+      const disposition = await executePiUpgradeDisposition({
+        manifest: release.compat,
+        currentAppVersion: app.getVersion(),
+        // 分流基准 = runtime-cache 本地实装版本（P17），不是编译期 PI_VERSION 常量：
+        // pi-only 成功后目标版本已装进 runtime-cache，常量仍判「未装」会导致同一 release
+        // 重复点击重杀全部 pi，且 pi-bump release 的 installUpdate 分支永不可达。
+        installedPiVersion: resolveInstalledPiVersion(getDataDir(), release.compat?.piVersion),
+        downloadPi: async (version) => { await ensurePiRuntime({ dataDir: getDataDir(), version }) },
+        restartPi: async () => {
+          // 关 holder（SIGTERM pi + 自退）后必须立即重开 holder，再重启 runtime：新
+          // runtime 继承的 TAIJI_PI_HOLDER_SOCKET 指向同一 socket 路径，必须已有活
+          // holder 监听——否则新 runtime 首次 holder 接触 holderFatal → shutdown
+          // （ADR-0190 禁自动重启，用户手动重试同 env 再死，应用不可用直到整个 app 重启）。
+          await deps.holder?.restart()
+          await deps.runtime.restartForConfigChange()
+        },
+        // app 升级支的退出调度由下方 install 流程统一编排；此处不重复调用。
+        restartApp: async () => {},
+      })
+      if (disposition === 'pi-only') return { triggerRestart: false, version: release.version, piOnly: true }
 
       // 安装阶段 onProgress → update:progress 事件（stage='replacing'）
       const onProgress: UpdateProgressCallback = (stage, percent) => {
@@ -518,9 +596,13 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       // state.latestRelease，UI 与实装归一（类型 SSOT = shared UpdateInstallResult）。
       const response: UpdateInstallResult = { ...result, version: release.version }
       if (response.triggerRestart) {
-        // ADR-0122：不猜「响应 500ms 内送达」的时间窗——setImmediate 只保证 handler
-        // return 落定后进入退出流程；renderer 可能来不及显示「重启中」态（显示损失可接受）
-        setImmediate(() => app.quit())
+        await executeCompatRestartDisposition({
+          compat: release.compat,
+          currentVersion: app.getVersion(),
+          toVersion: release.version,
+          handler: compatibleRestartHandler,
+          scheduleQuit: () => setImmediate(() => app.quit()),
+        })
       }
       return response
     } catch (err) {
@@ -622,6 +704,11 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // readPendingUpdate 内部做版本比较：currentVersion >= pending.version → 清除 + 返回 null。
   ipcMain.handle(UPDATE_GET_PENDING, async () => {
     return readPendingUpdate(app.getVersion())
+  })
+
+  // ── update:getCompatibleRestartCapability（只读能力查询）──────────
+  ipcMain.handle(UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY, async (): Promise<CompatibleRestartCapability> => {
+    return liveCompatibleRestartCapability()
   })
 
   // ── update:getSettings（读取升级设置）──────────────────────────

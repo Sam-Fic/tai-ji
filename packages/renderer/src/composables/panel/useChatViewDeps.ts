@@ -52,6 +52,7 @@ import ToolDetailRenderer from '@/components/panel/detail-renderers/ToolDetailRe
 import UserBubbleEditComposer from '@/components/panel/message-stream/UserBubbleEditComposer.vue'
 import { triggerEnterHandoffMode } from '@/composables/panel/useHandoffModeChannel'
 import { renderMarkdownSegments } from '@taiji/ui/features/chat/markdown'
+import type { IncrementalMarkdownResult, MarkdownSegment } from '@taiji/ui'
 import {
   createIncrementalRenderCache,
   renderIncremental,
@@ -65,6 +66,15 @@ function setsEqual(a: Set<string>, b: Set<string>): boolean {
   if (a.size !== b.size) return false
   for (const v of a) if (!b.has(v)) return false
   return true
+}
+
+/** 渲染产物 memo 条目 = IncrementalMarkdownResult 的可缓存子集（cache 句柄不缓存——
+ *  命中时返回新建空柄；cancelled 结果不落此表，见 useChatViewDeps memo 段注释） */
+interface MarkdownRenderMemoEntry {
+  prefixSegments: MarkdownSegment[]
+  tailSegments: MarkdownSegment[]
+  stableBoundary: number
+  mode: IncrementalMarkdownResult['mode']
 }
 
 /**
@@ -197,6 +207,46 @@ export function useChatViewDeps(
   const resourceBaseDir = override?.resourceBaseDir
     ?? computed<string | undefined>(() => sessionCwdOf(sessionId.value))
 
+  // ── markdown 渲染产物 memo（打开大 session 抖动修复的渲染产物层）─────────────
+  //
+  // 问题（chat-stream-flicker 诊断，2026-12-06）：虚拟滚动 item 反复 mount/unmount 时，
+  // 渲染缓存随组件卸载死亡 → 每次 remount 全量重渲染 + 重新高亮，且首帧 DOM 恒为空
+  // （segments 异步产出）→「高度 ≈0 → 渲染完暴涨」跳变每轮重现 → virtua spacer 反复
+  // 重写 → 视口窗口跨越新 item → 又一批 mount → 环不收敛（巨型会话 item 真实高度与估算
+  // 差 1-2 个数量级，环肉眼可见：对话流持续抖动闪烁 + RO loop x491/60s + shiki job 风暴）。
+  //
+  // 架构修复：渲染产物提升为渲染服务的派生缓存（与 env 同生命周期、同地失效）——
+  // 组件 mount 从「重算」变为「同步取现成产物」（命中路径同步 resolved Promise，
+  // 微任务级填充 DOM，mount 绘制帧内完成，空态帧结构性消除）。与 renderer 既有
+  // TurnRenderCache（turn 派生 per-session 分区复用）同范式：重计算产物不随视口挂载湮灭。
+  //
+  // 读写门（单一判据 = finalize）：仅 opts.finalizeOpenFence === true 的渲染帧查/写 memo
+  // （streaming 帧内容未定形，产物不可复用；finalize 判定与 ui useMarkdownStreaming 的
+  // props.streaming !== true 同源）。写入拒绝 cancelled 结果（组件卸载取消的产物含纯文本
+  // 降级 fence，写入即永久污染缓存——标志链路见 IncrementalMarkdownCache.shikiCancelled）。
+  //
+  // 键 = sid | source 全量 | resourceBaseDir | copyLabel：全量 content 作键无哈希碰撞
+  // （碰撞 = 渲染错内容，不可接受）；resourceBaseDir/copyLabel 入键使这两个 env 维度
+  // 自动失效（值变 → 键变 → miss 重渲染）；filePaths/localFiles 是引用型 Set（链接化
+  // 判据，无值可比）→ 引用变化清全 memo（下方 watch）。sid 入键隔离跨 session 同文。
+  //
+  // 生命周期：装配器实例级（函数作用域）——随 effectScope 释放（组件卸载即弃），内存面
+  // 封闭在单个对话流宿主内；条数上限 LRU 兜底长会话常驻浏览的累积。
+  const renderMemo = new Map<string, MarkdownRenderMemoEntry>()
+  /** 条数上限：覆盖「一次会话浏览往返」的消息量级；单装配器实例生命周期内累积封顶 */
+  const RENDER_MEMO_MAX_ENTRIES = 64
+
+  watch(sessionId, () => {
+    // 切 session：旧 session 条目按键隔离本不会命中，清空只为即时释放内存（长会话巨型段）
+    renderMemo.clear()
+  })
+  watch([filePaths, localFiles], () => {
+    // 白名单引用变化（refreshLocalFiles 的 setsEqual 检查通过后赋新引用）：链接化判据
+    // 变化 ⟹ 旧产物段的路径链接可能过时，全清（重建成本 = 下次渲染各一次，白名单变化
+    // 低频：session 切换 / turn 收尾且文件集实际变化）
+    renderMemo.clear()
+  })
+
   return {
     // ── 数据获取器（读 chatStore 派生状态）──
     isActive: (sid: string): boolean => chat.isActive(sid),
@@ -308,9 +358,26 @@ export function useChatViewDeps(
     /** D-5 增量渲染（W22 协议 / W23 消费）：前缀段引用恒等缓存 + tail 段每帧重建 + streaming-fence
      *  占位。cache 为 opaque 句柄（ui 组件 per-instance 持有）：首次 null 由本桥接创建，随返回值
      *  带回；env（filePaths/localFiles/resourceBaseDir）引用/值变化由 renderIncremental 内部
-     *  全量重建处理。 */
+     *  全量重建处理。
+     *  产物 memo：finalize 帧命中直接返回缓存产物（同步 resolved Promise——微任务级填充，
+     *  mount 绘制帧内完成，空态帧结构性消除）；缺失渲染后写入（cancelled 拒写，见上方
+     *  memo 段注释）。 */
     renderMarkdownIncremental: async (source, cache, sid, opts) => {
-      void sid // 同 renderMarkdown：白名单/基准目录由 watch(sessionId) 统一刷新
+      const finalize = opts?.finalizeOpenFence === true
+      const memoKey = finalize
+        ? `${sid ?? ''}\u0000${source}\u0000${resourceBaseDir.value ?? ''}\u0000${t('composable.copyLabel')}`
+        : null
+      if (memoKey !== null) {
+        const hit = renderMemo.get(memoKey)
+        if (hit) {
+          // LRU touch：delete+set 移到迭代序尾部
+          renderMemo.delete(memoKey)
+          renderMemo.set(memoKey, hit)
+          // cache 句柄返回调用方传入值（保持 ui 侧 incrementalCache 引用连续）；未传则新建
+          // 空白柄（命中路径无在途渲染，取消组 no-op）
+          return { ...hit, cache: cache ?? createIncrementalRenderCache() }
+        }
+      }
       const c = cache ?? createIncrementalRenderCache()
       const result = await renderIncremental(
         source,
@@ -323,6 +390,19 @@ export function useChatViewDeps(
         },
         opts,
       )
+      if (memoKey !== null && !result.cancelled) {
+        renderMemo.set(memoKey, {
+          prefixSegments: result.prefixSegments,
+          tailSegments: result.tailSegments,
+          stableBoundary: result.stableBoundary,
+          mode: result.mode,
+        })
+        while (renderMemo.size > RENDER_MEMO_MAX_ENTRIES) {
+          const oldest = renderMemo.keys().next().value
+          if (oldest === undefined) break
+          renderMemo.delete(oldest)
+        }
+      }
       return { ...result, cache: c }
     },
     renderMermaid: (source: string, theme: 'dark' | 'light') => renderMermaid(source, theme),

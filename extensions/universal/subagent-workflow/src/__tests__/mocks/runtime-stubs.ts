@@ -25,10 +25,11 @@ export function piAiStringEnumStub(): {
 }
 
 // ── 桩 2：typebox Type ──
-// 与包根 mocks/typebox.ts（vitest alias stub）形态不等价：alias 的 Record 丢弃
-// key/value、Union 返回 items 字段名；本桩保留 additionalProperties/key/members
-// （测试断言依赖手写桩形态）。消费方的 vi.mock 覆盖不可省——删掉即回落到
-// alias stub 的弱形态。
+// 与真实 typebox（vitest alias 已指 node_modules 真包，vi.mock 拦截的就是它）形态
+// 不等价：真实包的 Object 生成 required、String 保留 options；本桩保留
+// additionalProperties/key/members（测试断言依赖手写桩形态）。消费方的 vi.mock
+// 覆盖不可省——删掉即回落到真实 typebox 的强形态。包根 mocks/typebox.ts 已
+// 退役为失真对照样本（cross-package-contract.test.ts 消费），不再是 alias 目标。
 
 export const typeboxStub = {
   Type: {
@@ -37,6 +38,7 @@ export const typeboxStub = {
     String: () => ({ type: "string" }),
     Boolean: () => ({ type: "boolean" }),
     Number: () => ({ type: "number" }),
+    Null: () => ({ type: "null" }),
     Array: (items: unknown) => ({ type: "array", items }),
     Record: (key: unknown, value: unknown) => ({ type: "object", additionalProperties: value, key }),
     Unknown: () => ({ type: "unknown" }),

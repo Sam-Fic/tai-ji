@@ -107,7 +107,14 @@ const FALLBACK_GROUP = {}
 /** 取消一组的在途 job（组件卸载路径）：结算取消哨兵 + 通知 worker 丢弃未开始的 */
 export function cancelShikiHighlightGroup(group: object): void {
   const ids = groupJobs.get(group)
-  if (ids === undefined || ids.size === 0) return
+  if (ids === undefined || ids.size === 0) {
+    // 组已在途 job 全部结算（含本函数先前的调用）：置位仍须执行——置位是幂等标志写，
+    // 与结算态无关；提前 return 会漏掉「cancel 先于首个 job 登记」的时序（渲染发起前
+    // 组件即卸载：后续在途 job 的结果同样含纯文本降级，标志必须已就位）。
+    markGroupCancelled(group)
+    return
+  }
+  markGroupCancelled(group)
   for (const id of ids) {
     const entry = pending.get(id)
     if (entry) {
@@ -170,6 +177,15 @@ function bindWorker(w: Worker): void {
   w.addEventListener('messageerror', () => {
     degrade('worker messageerror', 'structured clone failed')
   })
+}
+
+/** 组取消标志置位（渲染产物 memo 拒写判据的数据源，见 IncrementalMarkdownCache.shikiCancelled）：
+ *  group 在增量渲染轴恒为 IncrementalMarkdownCache（markdown-incremental 透传 cache 对象），
+ *  跨包不改其类型契约——结构化置位（可选字段写入），非 cache 对象（FALLBACK_GROUP 等）
+ *  置位无人读、无害。页面隐藏取消（cancelAllShikiHighlights）不置位：其结果经主线程同步
+ *  补高亮、产物完整（两态取消语义，见文件头）。 */
+function markGroupCancelled(group: object): void {
+  ;(group as { shikiCancelled?: boolean }).shikiCancelled = true
 }
 
 /** 结算一个在途 job 并清理组登记 */

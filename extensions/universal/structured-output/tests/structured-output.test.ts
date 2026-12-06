@@ -996,12 +996,15 @@ describe("index assembly fork (D1)", () => {
       parameters: unknown;
     };
     expect(toolDef.name).toBe("structured_output");
-    // 日常变体：双参数 envelope（mock typebox 的 Type.Object 输出形态）
+    // 日常变体：双参数 envelope（真实 typebox 构造形态：schema/data 均必填、
+    // 描述保留；Type.Unknown 叶子 = 无约束 {} + description）—— required 断言
+    // 同时守住「envelope 缺参必拒」的语义，不再锁 mock 降级形态
     expect(toolDef.parameters).toEqual({
       type: "object",
+      required: ["schema", "data"],
       properties: {
-        schema: expect.objectContaining({ type: "unknown" }),
-        data: expect.objectContaining({ type: "unknown" }),
+        schema: { description: expect.stringContaining("JSON Schema draft-07") },
+        data: { description: expect.stringContaining("The value to validate") },
       },
     });
     // 日常 description 保留 envelope 教学（G4），workflow 语句已移除（D5）

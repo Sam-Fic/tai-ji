@@ -40,6 +40,7 @@ import {
   getEnginePidFilePath,
   assertSocketPathLength,
 } from './paths.js'
+import { getIpcEndpoint } from '@taiji/shared/ipc-endpoint'
 import {
   CONTROL_MAX_FRAME_BYTES,
   CHANNEL_QUEUE_MAX_BYTES,
@@ -279,7 +280,7 @@ export class SubagentControlServer {
   private readonly mirror: SubagentMirrorHub
   private server: net.Server | null = null
   private socketPath = ''
-  private isUnixSocket = false
+  private leavesFileResidue = false
   private connSeq = 0
   private channelSeq = 0
   private deinitialized = false
@@ -302,6 +303,7 @@ export class SubagentControlServer {
   private readonly resolveLaunch: (opts: EngineNodeLaunchOptions) => Promise<EngineNodeLaunch>
   private readonly execPath: string | undefined
   private readonly isElectronHost: boolean | undefined
+  private readonly endpoint = getIpcEndpoint()
   private readonly killPlatform: NodeJS.Platform
   private readonly killGroup: (pid: number | null | undefined, context: string) => void
 
@@ -371,19 +373,19 @@ export class SubagentControlServer {
 
     this.socketPath = getControlSocketPath(this.dataDir)
     assertSocketPathLength(this.socketPath)
-    this.isUnixSocket = process.platform !== 'win32'
+    this.leavesFileResidue = this.endpoint.leavesFileResidue
 
     // 跨代残留 socket 清理（D7：扫 subagent-*.sock 全族 + 旧 relay 残片族，非只探
     // 当前 pid 路径）。win32 named pipe 是内核对象无文件残留；pipe 名含本 pid 不会撞
     // 活实例，跳过。
-    if (this.opts.sweep !== false && this.isUnixSocket) {
+    if (this.opts.sweep !== false && this.leavesFileResidue) {
       await sweepStaleControlSockets(this.dataDir, this.socketPath)
     }
 
     // listen 前定向探活本实例路径（S-9）：sweep 刻意 skip 它，留下「前代崩溃残片 +
     // pid 复用 → bind 撞 EADDRINUSE 致命」窗口——死残片清理后 bind，活占用显式致命
     // 冲突。探活失败留给 listen 原样报错（pid 复用 fail-fast 语义保留，本探活是前置补强）。
-    if (this.isUnixSocket) {
+    if (this.leavesFileResidue) {
       await probeListenPathBeforeBind(this.socketPath)
     }
 
@@ -400,7 +402,7 @@ export class SubagentControlServer {
     this.server = server
 
     // socket 文件权限即认证边界（D4：不引入 token）；win32 named pipe 用默认 ACL，不适用
-    if (this.isUnixSocket) {
+    if (this.leavesFileResidue) {
       try {
         // eslint-disable-next-line no-magic-numbers -- socket 权限 0600（fchmod 语义，D4）
         chmodSync(this.socketPath, 0o600)
@@ -448,7 +450,7 @@ export class SubagentControlServer {
       this.server.close(() => resolve())
     })
     this.server = null
-    if (this.isUnixSocket && this.socketPath.length > 0) {
+    if (this.leavesFileResidue && this.socketPath.length > 0) {
       try {
         if (existsSync(this.socketPath)) unlinkSync(this.socketPath)
       } catch (e) {

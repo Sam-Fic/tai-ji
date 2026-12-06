@@ -16,7 +16,7 @@ import * as path from "node:path";
 // CI 或按改动范围触发时真跑。三个纯函数 describe（extractResume* / buildResume*）留无门控默认档。
 // 门控 import 走包内副本 integration-gate.local.ts（SSOT = test-guard/integration-gate.ts）。
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "./integration-gate.local.ts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AgentCallOpts, EngineRunResult, RunContext } from "../port-types.ts";
 import { ZCODE_APPSERVER_GOLDEN } from "../golden-sample.ts";
@@ -458,8 +458,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it("用户取消（turn 在途时 abort）：aborted 短路优先 → 不重试（create×1）", async () => {
     const f = makeRetryEngine(); // hang + stopBehavior terminal（stop 优雅生效 → aborted 收尾）
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 80);
-    const r = await f.engine.run(makeTask({ cwd: f.workspace }), makeRetryCtx({ signal: controller.signal }));
+    const pending = f.engine.run(makeTask({ cwd: f.workspace }), makeRetryCtx({ signal: controller.signal }));
+    // 先等 send 落账再取消（abort-dispose 同款 vi.waitFor）：固定 N ms 盲等在慢 CI 上会
+    // 早于 create/send（0.13.9 CI 实测 create×0 假失败），send 在途取消才是「turn 在途」语义
+    await vi.waitFor(() => expect(sentFrames(f.stateFile, "session/send")).toHaveLength(1), { timeout: 5_000 });
+    controller.abort();
+    const r = await pending;
     // 用户取消入口现状语义零改动（U2）：engine_run_failed 中止标记（非超时语义）
     expect(r.outcome.error).toContain("被中止");
     expect(r.outcome.error).not.toContain("已自动重试");

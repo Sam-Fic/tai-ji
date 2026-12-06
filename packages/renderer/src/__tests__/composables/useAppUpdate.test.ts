@@ -33,6 +33,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { effectScope } from 'vue'
+import { useUpdateInstallActions } from '@/composables/features/settings/useUpdateInstallActions'
 import type { LatestReleaseInfo, LaunchResult } from '@taiji/shared'
 // app-update-markdown-stub 必须先于 app-update-mount import（后者加载 SUT 时 mock 工厂立即执行）
 import { markdownStubModule, renderMarkdownMock } from '../helpers/app-update-markdown-stub'
@@ -318,6 +319,19 @@ describe('useAppUpdate', () => {
     expect(result.state.state).toBe('error')
     expect(result.state.errorMessage).toBe('网络连接失败')
     expect(result.state.errorSuggestion).toBe(MANUAL_HINT_ZH)
+    stop()
+  })
+
+  it('onUpdateError 渡口拒绝（COMPAT_FERRY_REJECTED）→ errorMessage 取 i18n 文案而非 main 下发 message（双语承诺）', () => {
+    toastFns.error.mockClear()
+    const { result, stop } = setupAppUpdate()
+    // main 侧不持 UI 文案：message 置空，仅结构化 errorCode（reason 后缀不细分文案）
+    ipc.fireError({ stage: 'replacing', message: '', errorCode: 'COMPAT_FERRY_REJECTED:version-mismatch' })
+
+    expect(result.state.state).toBe('error')
+    expect(result.state.errorMessage).toBe('升级后无法保留会话，已重新启动 pi')
+    // toast 与行内文案同源（都来自 renderer i18n 映射）
+    expect(toastFns.error).toHaveBeenCalledWith('升级后无法保留会话，已重新启动 pi')
     stop()
   })
 
@@ -1012,5 +1026,27 @@ describe('useAppUpdate 可见性检查（Q1-6）', () => {
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000)
     expect(ipc.checkForUpdate).toHaveBeenCalledTimes(1) // 仍只有补查那一次
+  })
+})
+
+describe('useUpdateInstallActions', () => {
+  it('打开确认不安装；稍后只关闭', () => {
+    const install = vi.fn(async () => {})
+    const actions = useUpdateInstallActions(install)
+    actions.onInstallClick()
+    expect(actions.showConfirmDialog.value).toBe(true)
+    expect(install).not.toHaveBeenCalled()
+    actions.onLater()
+    expect(actions.showConfirmDialog.value).toBe(false)
+    expect(install).not.toHaveBeenCalled()
+  })
+
+  it('确认先关闭对话框，再执行安装', async () => {
+    const install = vi.fn(async () => {})
+    const actions = useUpdateInstallActions(install)
+    actions.onInstallClick()
+    await actions.onConfirmInstall()
+    expect(actions.showConfirmDialog.value).toBe(false)
+    expect(install).toHaveBeenCalledTimes(1)
   })
 })

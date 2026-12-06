@@ -1,0 +1,26 @@
+{
+  "version": "0.14.1",
+  "compat": {
+    "schemaVersion": 1,
+    "canonicalVersion": 1,
+    "generatedBy": "scripts/compat/judge.mjs",
+    "fromRange": 12,
+    "commit": "0000000000000000000000000000000000000000",
+    "entries": [
+      {
+        "fromVersion": "0.14.0",
+        "decision": "compatible",
+        "reasons": [],
+        "fastPath": true,
+        "faces": [
+          { "id": "session-notify", "decision": "compatible", "fromHash": "aaaa", "toHash": "aaaa", "fastPath": true }
+        ],
+        "reportHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "chain": [
+          { "fromVersion": "0.14.0", "toVersion": "0.14.1", "decision": "compatible", "reasons": [], "source": "computed", "fastPath": true }
+        ],
+        "anchors": []
+      }
+    ]
+  }
+}

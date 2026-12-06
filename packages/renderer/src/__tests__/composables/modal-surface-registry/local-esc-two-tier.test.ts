@@ -106,8 +106,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const exempt: Record<string, string> = {
         // 编排器本体（Esc 唯一属主，非局部消费方）
         'packages/renderer/src/composables/features/app/key-orchestrator/orchestrator.ts': 'Esc 唯一属主（编排器本体）',
-        // §6.7 所有权第 2 层：输入编辑态消费方（各有真实 Esc 语义，不入两档）
+        // 第 2 层输入编辑态：输入编辑态消费方（各有真实 Esc 语义，不入两档）
         'packages/core/src/domain/composer/dispatch/staging-mode.ts': '第 2 层输入编辑态（staging handleEsc）',
+        // provider 分组路由名行内编辑：Esc 取消改名（.stop 不冒泡——弹层 focus-scope 的
+        // window 级 Escape 兜底不触发，不参与编排器聚合）
+        'packages/ui/src/features/settings/provider/RouteCard.vue': '第 2 层输入编辑态（provider 路由名行内编辑 Esc 取消改名）',
         'packages/renderer/src/components/panel/BrowserPane.vue': '第 2 层输入编辑态（浮层地址栏 @keydown.escape 回填放弃）',
         'packages/renderer/src/components/panel/message-stream/UserBubbleEditComposer.vue':
           '第 2 层输入编辑态（编辑态 Esc 取消编辑；CommandPopover 开启时先经已登记 command-popover 成员消费，组件级 Esc 仅浮层关闭时可达）',

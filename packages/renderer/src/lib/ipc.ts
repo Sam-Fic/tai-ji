@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -347,6 +347,11 @@ export function updateInstall(): Promise<UpdateInstallResult> {
   return api?.updateInstall() ?? Promise.resolve({ triggerRestart: false })
 }
 
+/** 读取兼容重启能力；无 IPC 时按会中断处理，不显示保活承诺。 */
+export function getCompatibleRestartCapability(): Promise<CompatibleRestartCapability> {
+  return api?.getCompatibleRestartCapability?.() ?? Promise.resolve({ keepsPiAlive: false })
+}
+
 /**
  * 读取 main 侧预下载产物（app 启动时恢复 downloaded 态用）。
  * @returns 有有效预下载产物返回 { release, filePath }，无则 null
@@ -368,6 +373,16 @@ export function onUpdateError(cb: (e: UpdateErrorPayload) => void): () => void {
 /** 读取启动结果（升级成功/失败/回滚通知）。首次调用返回结果，后续返回 null。无 IPC 返回 null */
 export function getLaunchResult(): Promise<LaunchResult | null> {
   return api?.getLaunchResult() ?? Promise.resolve(null)
+}
+
+export function getPiGuidance(): Promise<PiGuidance | null> {
+  return api?.getPiGuidance?.() ?? Promise.resolve(null)
+}
+export function retryPiSetup(): Promise<PiGuidance | null> {
+  return api?.retryPiSetup?.() ?? Promise.resolve(null)
+}
+export function onPiGuidance(callback: (guidance: PiGuidance | null) => void): () => void {
+  return api?.onPiGuidanceChanged?.(callback) ?? (() => {})
 }
 
 /**

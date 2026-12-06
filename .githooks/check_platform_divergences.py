@@ -35,6 +35,12 @@ PLATFORM_SITE_ALLOWLIST = {
         "能力契约与派生纯函数本体",
     ("packages/shared/src/platform-kind.ts", "platform-kind"):
         "平台词表本体",
+    ("packages/shared/src/pi-distribution.ts", "platform-kind"):
+        "pi 分发常量单源（PI_PLATFORM_MATRIX / piBinaryName）：平台包名矩阵是分发特性的领域事实，非 UI 分支构造（dev 线 3bcced418 随 PR #86 并入）",
+    ("packages/shared/src/pi-distribution.ts", "platform-literal"):
+        "同上：PiPlatform 词表与六平台矩阵的平台字面量是分发常量本体（PI_BINARY 包名/目标三元组），非行为分支",
+    ("scripts/pi-dist/*", "platform-literal"):
+        "pi-dist 发布/打包管线：按 PI_PLATFORM_MATRIX 逐平台重打包上游产物，平台字面量经 shared pi-distribution 单源派生，矩阵遍历是领域事实（dev 线 3bcced418）",
     ("packages/renderer/src/lib/shortcut-glyphs.ts", "shortcut-glyphs"):
         "快捷键符号单一出口（消费 caps.shortcutGlyphs）",
     ("packages/renderer/src/composables/sound-platform.ts", "caps-consume"):
@@ -71,11 +77,55 @@ PLATFORM_SITE_ALLOWLIST = {
     # ── 测试基建：平台 stub / 能力 mock ──
     ("packages/renderer/src/__tests__/helpers/platform-chrome-mock.ts", "detect-platform"):
         "平台 chrome mock 基建（三态 detectPlatform + 能力派生）",
+    ("packages/shared/src/fs-semantics.ts", "platform-literal"):
+        "文件系统事实按平台派生（升级换装/文件锁/fd 继承），唯一纯函数选择点",
+    # （runtime infra/subagent-control/endpoint/* 副本已删——IPC 地址契约收进 shared 子路径单源，
+    #  允许清单由下两行 packages/shared/src/ipc-endpoint.ts 承接）
+    ("packages/shared/src/ipc-endpoint.ts", "process-platform"):
+        "getIpcEndpoint 进程侧单例按 process.platform 取实现，工厂 createIpcEndpoint 只收注入平台（跨进程地址契约 SSOT，语义登记 7.12.2）",
+    ("packages/shared/src/ipc-endpoint.ts", "platform-literal"):
+        "IpcEndpoint 工厂 darwin/linux/win32 实现选择（unix socket / named pipe），表外 fail-fast；语义登记 7.12.2",
+    ("apps/electron/main/supervisor/process-tree/*", "process-platform"):
+        "ProcessTreeOps 单例唯一平台选择点；实现与调用方不读 process.platform",
+    ("apps/electron/main/supervisor/process-tree/*", "platform-literal"):
+        "ProcessTreeOps 工厂 darwin/linux/win32 实现选择，表外 fail-fast",
+    ("apps/electron/main/update/platform-updater.ts", "process-platform"):
+        "createPlatformUpdater 既有 switch 唯一选择点（bundle 换装策略）",
+    ("apps/electron/main/update/compat-restart.ts", "process-platform"):
+        "兼容升级处置工厂读主进程平台注入纯解析器 resolveCompatibleRestartCapability（与 createProcessTreeOps / createIpcEndpoint 同款工厂唯一选择点形态，语义登记 7.12.3）",
+    ("scripts/compat/probe/platform-ports.mjs", "process-platform"):
+        "验收探针：收进前行为快照对拍 + 当前平台工厂调用，非生产平台分支",
+    ("scripts/compat/probe/platform-ports.mjs", "platform-literal"):
+        "验收探针：三平台工厂选择与路径公式逐字对拍",
+    ("scripts/compat/probe/platform-gate-scope.py", "process-platform"):
+        "验收探针：临时 git 仓注入待拒绝分支，验证门禁作用域",
+    ("scripts/compat/probe/platform-gate-scope.py", "platform-literal"):
+        "验收探针：临时 git 仓注入待拒绝分支，验证门禁作用域",
+    # ── pi 分发：平台包矩阵与查找链（按资产名精确映射，无行为分叉）──
+    ("packages/shared/src/pi-distribution.ts", "platform-literal"):
+        "pi 平台包六资产登记表与二进制命名纯映射，包名/版本契约 SSOT",
+    ("packages/runtime/src/infra/pi/find-pi-executable.ts", "process-platform"):
+        "pi 可执行文件查找链按 OS 选二进制名与 which/where，既有平台适配点",
+    ("packages/runtime/src/infra/pi/find-pi-executable.ts", "platform-literal"):
+        "pi 六平台资产名映射，win32 使用 .exe，其余沿用上游文件名",
+    ("apps/electron/main/update/pi-runtime-cache.ts", "process-platform"):
+        "runtime-cache 当前平台默认值；调用方可注入 platform/arch 做三平台对拍",
+    ("apps/electron/main/update/pi-runtime-cache.ts", "platform-literal"):
+        "runtime-cache 六平台包默认 darwin-arm64 与 OS 资产名映射",
+    ("scripts/pi-dist/*", "platform-literal"):
+        "发布脚本按上游六资产矩阵重打包，Windows zip 与 POSIX tar.gz 格式差异",
+    # ── 三平台能力表探针 harness（分歧登记 7.12 的实证载体）──
+    ("scripts/probe-platform/*", "process-platform"):
+        "三平台能力表探针（darwin/linux/windows 逐平台真机验证 7.12 能力事实位），探针本体即平台分发 harness，非生产分叉",
+    ("scripts/probe-platform/*", "platform-literal"):
+        "同上：探针按目标平台选择 OS 原语（Tap 命名/终端/文件锁/chmod），验证件非生产分叉（登记 7.12）",
+    (".github/workflows/probe-platform.yml", "platform-literal"):
+        "probe-platform CI job 的 workflow_dispatch 平台矩阵入参分发（inputs.platforms contains 判定），非运行时分支",
+    ("scripts/compat/probe/pi-dist-*", "platform-literal"):
+        "验收探针固定 darwin-arm64 fixture，验证下载与查找契约",
+    ("scripts/compat/probe/pi-dist-lookup.mjs", "process-platform"):
+        "验收探针按当前 OS 生成二进制 fixture 名",
     # ── main 侧天然平台域（按域允许，语义见登记文档）──
-    ("apps/electron/main/update/*", "process-platform"):
-        "更新容器三系异构（dmg/exe/AppImage + 三套替换机制），登记 os-capability",
-    ("apps/electron/main/supervisor/*", "process-platform"):
-        "进程树/端口/env 的 OS 机制差异（taskkill/pgrep/lsof），登记 os-capability",
     ("apps/electron/main/diagnostics/*", "process-platform"):
         "诊断 bundle 的平台字段归集",
     ("apps/electron/main/diagnostics/*", "platform-literal"):

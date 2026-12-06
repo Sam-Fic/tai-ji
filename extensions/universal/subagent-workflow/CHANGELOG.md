@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-workflow
 
+## 10.8.1
+
+### Patch Changes
+
+- 32780386e: Workflow run completion notifications are validated against the workflow-result producer schema before delivery; invalid payloads fail fast at the source instead of reaching consumers.
+
 ## 10.8.0
 
 ### Minor Changes

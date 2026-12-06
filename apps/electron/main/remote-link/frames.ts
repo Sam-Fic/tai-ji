@@ -49,8 +49,7 @@ export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo |
     return { hostInfo: null, serverProtocolVersion: null }
   }
   const hi = hostInfoSource as Record<string, unknown>
-  const hasProtocolVersion = typeof hi.protocolVersion === 'number'
-  const serverProtocolVersion = hasProtocolVersion ? (hi.protocolVersion as number) : null
+  const serverProtocolVersion = typeof hi.protocolVersion === 'number' ? hi.protocolVersion : null
   const hostname = hi.hostname
   const platform = hi.platform
   const osVersion = hi.osVersion
@@ -69,7 +68,7 @@ export function extractHostInfo(payload: unknown): { hostInfo: RuntimeHostInfo |
   ) {
     return { hostInfo: null, serverProtocolVersion }
   }
-  if (!hasProtocolVersion) return { hostInfo: null, serverProtocolVersion: null }
+  if (serverProtocolVersion === null) return { hostInfo: null, serverProtocolVersion: null }
   const protocolVersion = serverProtocolVersion
   return {
     hostInfo: {

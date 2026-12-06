@@ -80,7 +80,9 @@ describe('scanSourceViolations：依赖方向与 node 内置禁令', () => {
     expect(vs.some((v) => v.includes('paths.ts'))).toBe(false)
     expect(vs.some((v) => v.includes('session-store-paths.ts'))).toBe(false)
     expect(BUILTIN_MODULES.has('child_process')).toBe(true)
-    expect(NODE_BUILTIN_ALLOWLIST_FILES).toEqual(new Set(['paths.ts', 'session-store-paths.ts']))
+    // 白名单登记随模块演进增补（ipc-endpoint.ts：跨进程端点契约单源，消费方全为 node 进程，
+    // 理由见判据数据 _comment）；本断言锁当前集合，防静默漂移。
+    expect(NODE_BUILTIN_ALLOWLIST_FILES).toEqual(new Set(['paths.ts', 'session-store-paths.ts', 'ipc-endpoint.ts']))
   })
 
   it('裸内置说明符（无 node: 前缀）同样检出', () => {

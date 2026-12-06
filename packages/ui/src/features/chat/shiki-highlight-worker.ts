@@ -28,7 +28,7 @@
  */
 import type { HighlighterCore } from 'shiki/core'
 import type { HighlightJob, HighlightWorkerInbound, HighlightWorkerOutbound } from './shiki-highlight-core'
-import { createShikiHighlighter, highlightWithHighlighter } from './shiki-highlight-core'
+import { createShikiHighlighter, highlightMemoized } from './shiki-highlight-core'
 
 /** worker 全局的窄类型（避免 lib.dom 的 Window 签名干扰；本文件只在 worker 上下文运行） */
 interface WorkerContext {
@@ -97,7 +97,9 @@ async function pump(): Promise<void> {
       if (cancelled.delete(job.id)) continue
       const t = performance.now()
       try {
-        post({ type: 'result', id: job.id, html: highlightWithHighlighter(hl, job.code, job.lang) })
+        // highlightMemoized：worker 与主线程降级路径共用的产物 memo 层（shiki-highlight-core）——
+        // 命中零计算，缺失高亮后入缓存；命中/缺失在同一条 log 上不可区分是刻意的（log 只报耗时）
+        post({ type: 'result', id: job.id, html: highlightMemoized(hl, job.code, job.lang) })
       } catch (err) {
         post({ type: 'jobError', id: job.id, message: err instanceof Error ? err.message : String(err) })
       }
