@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PI_VERSION, piBinaryName } from '@taiji/shared'
 import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
-import { markPiSetupPending, predownloadPi, readPiGuidance, clearPiSetupPending, hydratePiFromInstaller, ensurePiInstalled, onPiGuidance, type PiGuidanceListener } from '../update/pi-guidance.js'
+import { markPiSetupPending, predownloadPi, readPiGuidance, clearPiSetupPending, hydratePiFromInstaller, ensurePiInstalled, createPiStartupGate, onPiGuidance, type PiGuidanceListener } from '../update/pi-guidance.js'
 
 // 单飞与下载态用例需要可控的下载桩：真实 ensurePiRuntime 会访问 registry，单测不联网。
 // 桩默认抛错——任何用例意外走到真实下载路径都会立刻显形。
@@ -131,5 +131,38 @@ describe('pi 首启引导', () => {
       expect(await predownloadPi(dir, '1.2.3')).toEqual({ ready: true })
       expect(piCacheMocks.ensurePiRuntime).toHaveBeenCalledTimes(2)
     } finally { cleanup(dir) }
+  })
+})
+
+describe('首启 pi 就绪等待（拉起 runtime 之前）', () => {
+  it('pi 已装：不下载，直接放行', async () => {
+    const download = vi.fn(async () => undefined)
+    const settle = createPiStartupGate({ isReady: () => true, download })
+    await expect(settle()).resolves.toBeUndefined()
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('pi 未装：下载完成前不放行；期间的重复调用等同一个 promise，只下载一次', async () => {
+    let finish: (() => void) | undefined
+    const download = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    const settle = createPiStartupGate({ isReady: () => false, download })
+    const gate = settle()
+    let released = false
+    void gate.then(() => { released = true })
+    expect(settle()).toBe(gate)
+    await Promise.resolve()
+    expect(released).toBe(false)
+    finish?.()
+    await gate
+    expect(released).toBe(true)
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('下载失败照样放行，且不自动重试', async () => {
+    const download = vi.fn(async () => { throw new Error('offline') })
+    const settle = createPiStartupGate({ isReady: () => false, download })
+    await expect(settle()).resolves.toBeUndefined()
+    await expect(settle()).resolves.toBeUndefined()
+    expect(download).toHaveBeenCalledTimes(1)
   })
 })

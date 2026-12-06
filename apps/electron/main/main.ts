@@ -26,6 +26,8 @@
  * 4. Runtime 启动时序（D1 决策）：createWindow 先于 spawn runtime
  *    - whenReady: createWindow → register → registerShortcuts → runtime.startAndNotify
  *    - activate: 同上（window-all-closed 在 macOS 不 stop runtime，activate 复用）
+ *    - 打包态首启且 pi 未装：registerShortcuts 之后先等 pi 下载完成
+ *      （settlePiBeforeRuntime，每进程一次），再拉起 holder 与 runtime
  *
  * 5. before-quit 二段式：event.preventDefault() → stop runtime → app.quit()
  *    （isQuitting flag 防第二次进入死循环）
@@ -43,14 +45,15 @@
  *     2. mainWindow = createWindow({windowId:'win-1'})
  *     3. windowManager.register('win-1', mainWindow)
  *     4. shortcutRegistry.registerGlobal(mainWindow)
- *     5. if !mock: runtime.startAndNotify(mainWindow)
+ *     5. 打包态且 pi 未装：等 pi 下载完成（settlePiBeforeRuntime）
+ *     6. if !mock: runtime.startAndNotify(mainWindow)
  *
  *   app.window-all-closed:
  *     - darwin: 保留（不 quit，activate 复用 runtime）
  *     - 其他:   runtime.stop() → shortcuts.unregisterAll() → app.quit()
  *
  *   app.activate (darwin):
- *     - 若无窗口: 重复 whenReady 的 2-5 步
+ *     - 若无窗口: 重复 whenReady 的 2-6 步
  *
  *   app.before-quit:
  *     - if isQuitting: 放行
@@ -63,7 +66,7 @@ import path from 'node:path'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { app, protocol, net, BrowserWindow, crashReporter, safeStorage } from 'electron'
-import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV } from '@taiji/shared'
+import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV, PI_VERSION } from '@taiji/shared'
 import type { CrashJournalWriter, LaunchResult } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
 import { createMainContext } from './context.js'
@@ -77,7 +80,8 @@ import { ReleaseChecker } from './release-checker.js'
 import { resolveSourceOrder } from './update/source-resolver.js'
 import { HolderSupervisor } from './holder/supervisor.js'
 import { setHolderStdinFdProvider } from './update/platform-updater.js'
-import { hydratePiFromInstaller, predownloadPi } from './update/pi-guidance.js'
+import { createPiStartupGate, hydratePiFromInstaller, predownloadPi } from './update/pi-guidance.js'
+import { hasInstalledPi, removeStalePiStaging } from './update/pi-runtime-cache.js'
 import { MockReleaseChecker, DEV_MOCK_UPDATE_ENABLED } from './dev/mock-release-checker.js'
 import { updateOrchestrator } from './update/orchestrator.js'
 import { maybeRollbackInterruptedUpdate, cleanupCompletedUpdate } from './update/update-self-healer.js'
@@ -394,6 +398,17 @@ if (gotSingleInstanceLock) {
 }
 
 /**
+ * 打包态首启的 pi 就绪等待（原因与放行规则见 createPiStartupGate）。dev 与 mock 模式的 pi
+ * 不走 runtime-cache，直接放行。
+ */
+const settlePiBeforeRuntime = isDev || process.env.TAIJI_MOCK
+  ? async (): Promise<void> => {}
+  : createPiStartupGate({
+    isReady: () => hasInstalledPi(getDataDir(), PI_VERSION),
+    download: () => predownloadPi(getDataDir()),
+  })
+
+/**
  * 初始化主窗口 + 快捷键 + runtime（mock 模式跳过 runtime）。
  * whenReady 和 activate 共用此逻辑（消除重复）。
  */
@@ -409,6 +424,8 @@ async function bootstrapMainWindow(): Promise<void> {
 
   // 注册全局快捷键
   shortcuts.registerGlobal(win)
+
+  await settlePiBeforeRuntime()
 
   // 启动 runtime（mock 模式跳过）
   if (!isDev || holder.enabled) {
@@ -488,15 +505,13 @@ app.whenReady().then(async () => {
   // （确保 .app bundle 已恢复到可用态再创建窗口，避免加载半截 app 崩溃）
   await maybeRollbackInterruptedUpdate()
 
-  // 打包态首启：安装包不带 pi payload 时（用户裁决：pi 严格不进安装包），首启主动
-  // 从平台 npm 包下载到 runtime-cache；失败只登记引导由用户重试（不自动重试/退避，
-  // ADR-0190）。带 payload 的构建（预下载形态）仍先做包内原子水合。
-  // dev 保持 resources/pi 查找链，不消费安装器 payload。
+  // 打包态首启：先消费安装包 payload（预下载形态的构建做包内原子水合）；安装包不带 pi 时
+  // （用户裁决：pi 严格不进安装包）由 bootstrapMainWindow 在拉起 runtime 前下载，
+  // 见 settlePiBeforeRuntime。dev 保持 resources/pi 查找链，不消费安装器 payload。
   if (!isDev) {
-    const hydrated = hydratePiFromInstaller(getDataDir(), process.resourcesPath)
-    if (!hydrated.ready && hydrated.reason === 'pi-not-bundled') {
-      void predownloadPi(getDataDir())
-    }
+    hydratePiFromInstaller(getDataDir(), process.resourcesPath)
+    // 上个进程中断留下的下载 / 水合暂存目录：此刻没有进行中的安装
+    removeStalePiStaging(getDataDir())
   }
 
   // 清理已完成/失败的升级产物（done/failed/rolled-back/no-op 终态）：删除残留的 170MB zip、

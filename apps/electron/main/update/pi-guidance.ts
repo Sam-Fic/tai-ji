@@ -112,6 +112,29 @@ export async function predownloadPi(
   }
 }
 
+/**
+ * 进程内只做一次的 pi 就绪等待，在首启拉起 runtime 之前调用：应用锚定的 pi 未装时先等
+ * 下载完成。不等的话 runtime 会在 pi 到位前启动——有全局 pi 的机器会拉起 PATH 上的旧 pi
+ * 并记住路径，要重启整个应用才换得回来（v0.13.10 实测）；普通机器直接进启动失败态，下载
+ * 完成后还得手动重试。
+ * 下载进行中的后续调用等同一个 promise（窗口重建不会提前放行）；下载失败也照样放行，
+ * runtime 回落到 PATH 上的 pi 或显式报错，失败原因由引导条呈现，再次下载只来自用户点击
+ * 重试（ADR-0190 不自动重试）。
+ */
+export function createPiStartupGate(deps: { isReady: () => boolean; download: () => Promise<unknown> }): () => Promise<void> {
+  let settled: Promise<void> | null = null
+  return () => {
+    if (settled === null) {
+      settled = (async () => {
+        if (deps.isReady()) return
+        // 下载函数负责登记失败并呈现原因；这里只保证放行，runtime 的回落路径照常可走
+        await deps.download().catch(() => undefined)
+      })()
+    }
+    return settled
+  }
+}
+
 export type PiInstallerHydrationResult =
   | { ready: true; version: string; copied: boolean }
   | { ready: false; reason: string }
