@@ -94,8 +94,11 @@ function scanDataDirGuard() {
   for (const { file, text } of readAll([...probeFiles, ...libFiles])) {
     if (text.includes('getSessionsDir') || text.includes('getDataDir(')) fail(`${file} 引用了共享推导路径（禁触真实数据目录）`)
   }
+  // 写点合法性三形态：mkdtemp 自建自删（run-cli/run-arm）/ tmpdir 树 / dev 实例数据目录
+  //（~/.taiji-dev 树内——run-gui 经 dev-instance --data-dir 装配，test-guard fs-guard
+  // 白名单覆盖该树；homedir() 动态推导，无本机绝对路径入仓）
   const writesToTmp = readAll([...probeFiles, ...libFiles]).every(({ file, text }) =>
-    !text.includes('writeFileSync') || text.includes('mkdtempSync') || text.includes('tmpdir'))
+    !text.includes('writeFileSync') || text.includes('mkdtempSync') || text.includes('tmpdir') || text.includes('.taiji-dev'))
   if (!writesToTmp) fail('probe writes outside mkdtemp dirs')
   const vitestConfig = readFileSync(join(REPO_ROOT, 'extensions/universal/provider-aggregation/vitest.config.ts'), 'utf8')
   if (!vitestConfig.includes('taijiTestConfig')) fail('extension vitest config bypasses taijiTestConfig factory')

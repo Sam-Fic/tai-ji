@@ -21,9 +21,19 @@ const USAGE_LINE = '用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quot
 /** provider id 字符集（api.md 参数文法；首字符字母数字，其余允许点/下划线/连字符）。 */
 const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
-/** 空白分词（命令参数不含引号语义——provider id 与时刻文法都是无空格 token）。 */
+/**
+ * taiji GUI 用户消息尾附的投递身份标记（`<!--taiji:msg:u-<uuid>-->`，renderer 气泡 id
+ * 映射通道；SSOT = shared message.ts MSG_ID_TAG_RE——shared 无 message 子路径导出，
+ * pi 子树禁裸根 import，此处按结构窄面镜像，只作 token 剥离不作身份解析）。
+ * GUI 形态下 pi 把用户原文（含标记）原样传给扩展命令 handler，标记对参数文法是纯
+ * 传输噪声——不剥则任意 GUI 调用都多出一个参数 token（T1 真机实证）。
+ */
+const GUI_DELIVERY_MARKER_TOKEN = /^<!--taiji:msg:[A-Za-z0-9-]+-->$/
+
+/** 空白分词（命令参数不含引号语义——provider id 与时刻文法都是无空格 token）；
+ * 投递身份标记 token 在此剥离。 */
 function tokenize(args: string): string[] {
-  return args.trim().split(/\s+/).filter((t) => t !== '')
+  return args.trim().split(/\s+/).filter((t) => t !== '' && !GUI_DELIVERY_MARKER_TOKEN.test(t))
 }
 
 export type ParsedQuotaWaitArgs = { // oe-exempt:20261207:framework:命令参数解析契约，单实现为设计终态

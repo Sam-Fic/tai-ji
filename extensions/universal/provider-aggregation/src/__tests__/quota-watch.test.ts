@@ -198,6 +198,18 @@ describe('parseQuotaWaitArgs：文法分派（api.md 命令节）', () => {
     expect(parseQuotaWaitArgs('', BASE).receipt).not.toBeNull()
     expect(parseQuotaWaitArgs('glm-4.6 99:99', BASE).receipt).not.toBeNull()
   })
+
+  it('GUI 投递身份标记 token（<!--taiji:msg:u-<uuid>-->）剥离，不占参数位', () => {
+    // renderer 提交形态原文 = 命令参数 + 尾附标记（shared MSG_ID_TAG_RE 结构窄面镜像）
+    // minLead 传探针注入值（1000ms）——+8s 在缺省 20s 闸下本就不合法，与本用例无关
+    const gui = parseQuotaWaitArgs('e2e-quota-provider +8s <!--taiji:msg:u-5ecacd44-7858-41b0-bfb6-07ea6b7ae436-->', BASE, 1000)
+    expect(gui.kind === 'arm' && gui.explicitProviderId === 'e2e-quota-provider' && gui.untilMs === BASE + 8_000).toBe(true)
+    const guiStop = parseQuotaWaitArgs(`stop <!--taiji:msg:u-5ecacd44-7858-41b0-bfb6-07ea6b7ae436-->`, BASE)
+    expect(guiStop.kind).toBe('stop')
+    // 裸 id 形态（内核收养 m-）同剥
+    const adopted = parseQuotaWaitArgs('glm-4.6 +2m <!--taiji:msg:m-ab12cd34-5678-90ab-cdef-1234567890ab-->', BASE)
+    expect(adopted.kind === 'arm' && adopted.untilMs === BASE + 120_000).toBe(true)
+  })
 })
 
 // ── 守望对象缺省解析（trunk 1-3 步） ───────────────────────────────────
