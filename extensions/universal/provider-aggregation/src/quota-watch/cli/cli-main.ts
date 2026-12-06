@@ -1,0 +1,357 @@
+#!/usr/bin/env node
+/**
+ * 守望 CLI 入口（G7：并入 taiji 仓，构建期直接 import 本仓 declarative-engine 内核，
+ * 消灭对 quota-wait 技能目录副本的依赖）。
+ *
+ * 进程形态：由 provider-aggregation 扩展 detached spawn 的独立 node 进程（打包态经
+ * 注入执行器 + ELECTRON_RUN_AS_NODE）；唯一消费形态 = bundle-extensions.mjs 预构建的
+ * 单文件 JS 产物（staged 包根 quota-watch-cli.js），TS 源码不是运行形态。stdin 首行
+ * JSON = 入参帧（api.md「守望 CLI 的参数契约」），读到帧后标准输入保持打开——流结束
+ * 即宿主已退出，转入无宿主收尾（G11：守到 min(预计重置点+buffer, until) 退出留结果，
+ * 投递责任转交会话对账）。stdout/stderr 由扩展追加到 watch.log。
+ *
+ * 轮询循环在本进程内（ADR-0190 白名单外的定时器禁令只约束扩展进程；CLI 独立进程的
+ * 等待循环是守望语义本体）。恢复信号 = 相对上一轮「额度变多」（pct-drop / used-drop /
+ * reset-jump，zcode 参照实现同判据）；到点退出 = 显式截止或缺省窗口重置 + 缓冲。
+ *
+ * 退出码（api.md）：0 正常（recovered / deadline / terminated）；2 入参帧非法或读不到
+ * （不写结果文件）；3 首查失败；4 连续查询失败达到上限；5 无 5 小时窗口数据。
+ */
+
+import { renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// 构建期 import 本仓引擎内核（bundle-extensions.mjs 单文件构建；相对路径跨树指源，
+// TS 源码形态仅供类型检查，运行形态恒为预构建产物）。
+import { runDeclarativeFetcher, type DeclarativeFetcherConfig } from '../../../../../../packages/runtime/src/services/quota-providers/declarative-engine.js'
+import { setQuotaEngineWarnSink } from '../../../../../../packages/runtime/src/services/quota-providers/types.js'
+
+import {
+  CLI_EXIT_BAD_FRAME,
+  CLI_EXIT_FIRST_QUERY_FAILED,
+  CLI_EXIT_NO_WINDOW,
+  CLI_EXIT_POLL_FAILED,
+  CLI_MARKER_DEADLINE,
+  CLI_MARKER_HOSTLESS,
+  CLI_MARKER_RECOVERED,
+  CLI_MARKER_SUMMARY,
+  type FiveHourSnapshot,
+  type WatchFailure,
+  type WatchFrame,
+  type WatchResultFile,
+  detectRecovery,
+  fiveHourSnapshotOf,
+  isNoWindowData,
+  isWatchFrame,
+  type WatchFetchFailureReason,
+} from '../protocol.ts'
+
+// 引擎内核 warn 出口 → stderr（watch.log 落盘通道；runtime 进程在组合根接 logger）
+setQuotaEngineWarnSink((message, details) => {
+  process.stderr.write(`[quota-engine] ${message}${details !== undefined ? ` ${JSON.stringify(details)}` : ''}\n`)
+})
+
+const FAILURE_HINTS: Record<WatchFetchFailureReason, string> = {
+  unauthorized: '凭证无效或过期：去 taiji 设置页刷新该 provider 的 Cookie / 重存 API Key 后重试',
+  network: '网络失败：检查网络与代理设置后重试',
+  'no-subscription': '该凭证名下无对应套餐订阅：确认 key 属于同一套餐账号',
+  parse: '响应解析失败：查询配置可能与平台接口漂移，需同步远程配置',
+  not_configured: '缺少查询参数（如 workspace 地址）：去 taiji 设置页补全该 provider 的额度配置',
+  'no-credential': '无凭证：去 taiji 设置页配置该 provider 的额度查询凭证',
+  'credential-unavailable': '凭证文件读取失败：检查 taiji secrets 目录文件状态',
+  'credential-unsupported': '凭证形态不支持：修正 taiji 侧凭据配置',
+  'cookie-invalid-format': 'Cookie 格式无效（无 name=value 对）：在 taiji 设置页重新粘贴整串 Cookie',
+}
+
+const MS_PER_SEC = 1000
+
+function timestamp(): string {
+  return new Date().toISOString()
+}
+
+function log(line: string): void {
+  process.stdout.write(`[${timestamp()}] ${line}\n`)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+}
+
+/** 读取入参帧（stdin 首行 JSON；流先于帧结束 / 解析失败 / guard 拒绝 = 非法帧）。 */
+async function readFrame(): Promise<WatchFrame | null> {
+  const chunks: Buffer[] = []
+  let line = ''
+  const frameReady = new Promise<void>((resolveLine) => {
+    const onData = (chunk: Buffer): void => {
+      chunks.push(chunk)
+      const text = Buffer.concat(chunks).toString('utf8')
+      const nl = text.indexOf('\n')
+      if (nl >= 0) {
+        line = text.slice(0, nl)
+        process.stdin.removeListener('data', onData)
+        resolveLine()
+      }
+    }
+    process.stdin.on('data', onData)
+    process.stdin.on('end', () => resolveLine())
+    process.stdin.on('error', () => resolveLine())
+  })
+  await frameReady
+  if (line.trim() === '') return null
+  try {
+    const parsed: unknown = JSON.parse(line)
+    return isWatchFrame(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/** 结果文件原子写（tmp+rename；唯一写方 = 本进程，退出前写完——api.md 存储节）。 */
+function writeResult(stateDir: string, result: WatchResultFile): void {
+  const path = join(stateDir, 'result.json')
+  const tmp = `${path}.tmp`
+  writeFileSync(tmp, `${JSON.stringify(result, null, 2)}\n`, 'utf8')
+  renameSync(tmp, path)
+}
+
+/** 单次额度查询；成功返回 5h 快照与原始数据，失败返回引擎 reason。 */
+async function queryOnce(
+  frame: WatchFrame,
+): Promise<{ ok: true; snapshot: FiveHourSnapshot; wins: readonly unknown[] } | { ok: false; reason: WatchFetchFailureReason }> {
+  const outcome = await runDeclarativeFetcher(
+    frame.fetcher as unknown as DeclarativeFetcherConfig,
+    frame.credential,
+    { quotaParams: frame.params },
+  )
+  if (!outcome.ok) return { ok: false, reason: outcome.reason }
+  const data = outcome.data as { wins?: readonly unknown[] }
+  return { ok: true, snapshot: fiveHourSnapshotOf(data.wins as never), wins: data.wins ?? [] }
+}
+
+/** 结果装配（终态出口共用；exitCode 与 reason 的映射见 api.md 退出码表）。 */
+function buildResult(frame: WatchFrame, pid: number, startedAtMs: number, fields: {
+  exitCode: number
+  reason: WatchResultFile['reason']
+  signal?: WatchResultFile['signal']
+  expectedResetAt: string | null
+  firstQuery: FiveHourSnapshot | null
+  lastQuery: FiveHourSnapshot | null
+  polledRounds: number
+  failure?: WatchFailure
+}): WatchResultFile {
+  return {
+    version: 1,
+    sessionId: frame.sessionId,
+    providerId: frame.providerId,
+    pid,
+    startedAtMs,
+    finishedAtMs: Date.now(),
+    exitCode: fields.exitCode,
+    reason: fields.reason,
+    ...(fields.signal !== undefined ? { signal: fields.signal } : {}),
+    untilMs: frame.untilMs ?? null,
+    expectedResetAt: fields.expectedResetAt,
+    firstQuery: fields.firstQuery,
+    lastQuery: fields.lastQuery,
+    polledRounds: fields.polledRounds,
+    ...(fields.failure !== undefined ? { failure: fields.failure } : {}),
+  }
+}
+
+/** 终态出口：写结果文件 + 摘要行 + 退出。 */
+function finish(stateDir: string, result: WatchResultFile): never {
+  writeResult(stateDir, result)
+  log(`${CLI_MARKER_SUMMARY} ${JSON.stringify({
+    reason: result.reason,
+    exitCode: result.exitCode,
+    polledRounds: result.polledRounds,
+    signal: result.signal ?? null,
+    expectedResetAt: result.expectedResetAt,
+  })}`)
+  process.exit(result.exitCode)
+}
+
+async function main(): Promise<void> {
+  const startedAtMs = Date.now()
+  const frame = await readFrame()
+  if (frame === null) {
+    process.stderr.write('[quota-watch] invalid or unreadable frame (exit 2)\n')
+    process.exit(CLI_EXIT_BAD_FRAME)
+  }
+  const pid = process.pid
+  const pollIntervalMs = frame.pollIntervalMs ?? 900_000
+  const resetBufferMs = frame.resetBufferMs ?? 60_000
+  const maxConsecutiveFailures = frame.maxConsecutiveFailures ?? 4
+
+  // 宿主死亡判据 = 标准输入流结束（对比四选定；不移植 zcode 心跳文件——扩展开周期
+  // 定时器违反 ADR-0190）。读到帧后 stdin 保持打开；'end' 边沿转无宿主收尾。
+  let hostless = false
+  process.stdin.on('end', () => {
+    if (hostless) return
+    hostless = true
+    log(`${CLI_MARKER_HOSTLESS} host pi process gone — continuing until min(expected reset + buffer, until)`)
+  })
+
+  // SIGTERM：扩展 stop 通道的终止信号 → 写结果（reason=terminated）以 0 退出（C6）。
+  // 终止等待走事件边沿（race 唤醒轮询 sleep），不引入额外定时器。
+  let terminated = false
+  let notifyTerminated: (() => void) | null = null
+  const terminatedEdge = new Promise<void>((resolve) => { notifyTerminated = resolve })
+  process.on('SIGTERM', () => {
+    terminated = true
+    notifyTerminated?.()
+  })
+
+  // 首查
+  let first: { snapshot: FiveHourSnapshot; wins: readonly unknown[] }
+  try {
+    const outcome = await queryOnce(frame)
+    if (!outcome.ok) {
+      log(`first query failed (${outcome.reason}): ${FAILURE_HINTS[outcome.reason]}`)
+      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+        exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
+        reason: 'first-query-failed',
+        expectedResetAt: null,
+        firstQuery: null,
+        lastQuery: null,
+        polledRounds: 0,
+        failure: { reason: outcome.reason, hint: FAILURE_HINTS[outcome.reason] },
+      }))
+    }
+    first = outcome
+  } catch (err) {
+    const reason: WatchFetchFailureReason = 'network'
+    log(`first query threw: ${err instanceof Error ? err.message : String(err)}`)
+    finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+      exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
+      reason: 'first-query-failed',
+      expectedResetAt: null,
+      firstQuery: null,
+      lastQuery: null,
+      polledRounds: 0,
+      failure: { reason, hint: FAILURE_HINTS[reason] },
+    }))
+  }
+
+  if (isNoWindowData(first.snapshot)) {
+    log('no 5h window data for this plan (exit 5)')
+    finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+      exitCode: CLI_EXIT_NO_WINDOW,
+      reason: 'no-window',
+      expectedResetAt: null,
+      firstQuery: first.snapshot,
+      lastQuery: first.snapshot,
+      polledRounds: 0,
+    }))
+  }
+
+  // 预计重置点（首查得出的窗口重置时刻；缺省截止 = 重置点 + 缓冲，G2）
+  const expectedResetAtMs = first.snapshot.resetSec !== null
+    ? Date.now() + first.snapshot.resetSec * MS_PER_SEC
+    : null
+  const expectedResetAt = expectedResetAtMs !== null ? new Date(expectedResetAtMs).toISOString() : null
+  log(`first query: 5h used ${first.snapshot.pct ?? '--'}%, reset in ${first.snapshot.resetSec ?? '--'}s${expectedResetAt !== null ? ` (at ${expectedResetAt})` : ''}`)
+
+  // 轮询
+  let baseline = first.snapshot
+  let lastQuery: FiveHourSnapshot | null = first.snapshot
+  let failures = 0
+  let rounds = 0
+  for (;;) {
+    if (terminated) {
+      log('quota-watch: terminated by SIGTERM (stop channel)')
+      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+        exitCode: 0,
+        reason: 'terminated',
+        expectedResetAt,
+        firstQuery: first.snapshot,
+        lastQuery,
+        polledRounds: rounds,
+      }))
+    }
+    // 截止时刻：显式 until 优先；缺省 = 重置点 + 缓冲（无宿主收尾再取 min，G11）
+    const defaultDeadline = expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY
+    let deadline = frame.untilMs ?? defaultDeadline
+    if (hostless && frame.untilMs !== undefined) {
+      deadline = Math.min(defaultDeadline, frame.untilMs)
+    }
+    if (Date.now() >= deadline) {
+      log(`${CLI_MARKER_DEADLINE} deadline reached`)
+      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+        exitCode: 0,
+        reason: 'deadline',
+        expectedResetAt,
+        firstQuery: first.snapshot,
+        lastQuery,
+        polledRounds: rounds,
+      }))
+    }
+    const wakeAt = Math.min(
+      Date.now() + pollIntervalMs,
+      deadline,
+      expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY,
+    )
+    // sleep 与 SIGTERM 边沿 race：stop 通道即刻唤醒，不盲等剩余 interval
+    await Promise.race([sleep(wakeAt - Date.now()), terminatedEdge])
+    if (Date.now() >= deadline) {
+      log(`${CLI_MARKER_DEADLINE} deadline reached`)
+      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+        exitCode: 0,
+        reason: 'deadline',
+        expectedResetAt,
+        firstQuery: first.snapshot,
+        lastQuery,
+        polledRounds: rounds,
+      }))
+    }
+    rounds += 1
+    try {
+      const outcome = await queryOnce(frame)
+      if (!outcome.ok) throw new Error(outcome.reason)
+      const cur = outcome.snapshot
+      lastQuery = cur
+      failures = 0
+      const signal = detectRecovery(baseline, cur)
+      baseline = cur
+      if (signal !== null) {
+        log(`${CLI_MARKER_RECOVERED} signal=${signal}, 5h used ${cur.pct ?? '--'}%`)
+        finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+          exitCode: 0,
+          reason: 'recovered',
+          signal,
+          expectedResetAt,
+          firstQuery: first.snapshot,
+          lastQuery: cur,
+          polledRounds: rounds,
+        }))
+      }
+      log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
+    } catch (err) {
+      const reason: WatchFetchFailureReason = err instanceof Error && isFailureReason(err.message) ? (err.message as WatchFetchFailureReason) : 'network'
+      failures += 1
+      log(`round ${rounds} query failed (${reason}), consecutive ${failures}/${maxConsecutiveFailures}`)
+      if (failures >= maxConsecutiveFailures) {
+        log(`consecutive ${maxConsecutiveFailures} failures — giving up (exit 4)`)
+        finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+          exitCode: CLI_EXIT_POLL_FAILED,
+          reason: 'poll-failed',
+          expectedResetAt,
+          firstQuery: first.snapshot,
+          lastQuery,
+          polledRounds: rounds,
+          failure: { reason, hint: FAILURE_HINTS[reason] },
+        }))
+      }
+    }
+  }
+}
+
+/** 错误通道携带 reason 串的判别（queryOnce 失败以 Error(reason) 上抛的约定）。 */
+function isFailureReason(message: string): boolean {
+  return ['unauthorized', 'network', 'no-subscription', 'parse', 'not_configured', 'no-credential', 'credential-unavailable', 'credential-unsupported', 'cookie-invalid-format'].includes(message)
+}
+
+main().catch((err) => {
+  process.stderr.write(`[quota-watch] unexpected failure: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`)
+  process.exit(CLI_EXIT_FIRST_QUERY_FAILED)
+})

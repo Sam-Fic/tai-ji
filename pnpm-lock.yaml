@@ -621,9 +621,21 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
+      '@zhushanwen/pi-delivery-port':
+        specifier: workspace:*
+        version: link:../../shared/delivery-port
+      '@zhushanwen/pi-ext-guards':
+        specifier: workspace:*
+        version: link:../../shared/ext-guards
       '@zhushanwen/pi-extension-logger':
         specifier: workspace:*
         version: link:../../shared/extension-logger
+      '@zhushanwen/state-machine':
+        specifier: workspace:*
+        version: link:../../../packages/state-machine
+      '@zhushanwen/subagent-engine-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/subagent-engine-sdk
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 1.8.0

@@ -54,6 +54,8 @@ import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import type { AggregationRoute } from "@zhushanwen/extension-protocol/aggregation";
 import { RoutesConfigReader, type ConsumedRoutesSectionRead } from "./config-store.ts";
 import { QuotaCacheReader } from "./quota-cache-reader.ts";
+import { QuotaWatchService } from "./quota-watch/arm.ts";
+import { registerQuotaWaitCommand } from "./quota-watch/command.ts";
 import {
 	decideRoute,
 	endpointThinkingLevels,
@@ -451,6 +453,12 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 	const state = createState()
 	const reader = new RoutesConfigReader(options?.configPath)
 	const quotaReader = new QuotaCacheReader(options?.quotaCachePath)
+
+	// 守望服务（/quota-wait 命令：免模型启动独立子进程守望，G1/G2；命令与工具共用同一
+	// 处理函数——工具入口归 B-detect）。getter 形态与 scheduler 同款：registerCommand
+	// 在 factory 顶层，handler 执行时 service 已就绪。
+	const watchService = new QuotaWatchService(pi)
+	registerQuotaWaitCommand(pi, () => watchService)
 
 	// ① 工厂期全量注册（同步工厂体内——pending flush 先于 --model 解析，AS12）。
 	//    此时无 modelRegistry 可解析（会话未装配），contextWindow 不声明（session_start

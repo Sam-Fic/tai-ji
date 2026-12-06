@@ -26,11 +26,16 @@
   "files": [
     "src/",
     "index.ts",
-    "skills/"
+    "skills/",
+    "assets/"
   ],
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*"
+    "@zhushanwen/pi-extension-logger": "workspace:*",
+    "@zhushanwen/pi-delivery-port": "workspace:*",
+    "@zhushanwen/pi-ext-guards": "workspace:*",
+    "@zhushanwen/state-machine": "workspace:*",
+    "@zhushanwen/subagent-engine-sdk": "workspace:*"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",

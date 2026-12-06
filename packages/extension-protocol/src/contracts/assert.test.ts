@@ -52,7 +52,7 @@ describe('customType contract assertions', () => {
   it('keeps system notice types in the contract index', () => {
     for (const contract of Object.values(CONTRACTS)) expect(contract.id).toBe(contract.customType)
     for (const notice of SYSTEM_NOTICES) expect(Object.keys(CONTRACTS)).toContain(notice.customType)
-    expect(new Set(Object.values(CONTRACTS).filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify).map((contract) => contract.customType))).toEqual(new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify']))
+    expect(new Set(Object.values(CONTRACTS).filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify).map((contract) => contract.customType))).toEqual(new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify', 'quota-watch:finished']))
   })
 
   it('complete-notify 轻量清单与 CONTRACTS 全索引派生双向 parity（isCompleteNotify 单源防漂移）', () => {

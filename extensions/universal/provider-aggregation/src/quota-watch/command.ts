@@ -1,0 +1,133 @@
+/**
+ * `/quota-wait` 命令注册与参数解析（api.md「命令」节；G1：处理函数同步完成参数校验、
+ * 守望对象解析与子进程启动，全程不经过模型）。
+ *
+ * 参数文法：`stop` 子命令；`[<provider-id>] [<until>]`；只给一个参数先按 `<until>`
+ * 文法匹配、匹配不上按 `<provider-id>` 处理；第三个及以后参数 / 两种文法都对不上 →
+ * 用法回执，零进程启动。provider id 字符集 `[A-Za-z0-9][A-Za-z0-9._-]*`。
+ *
+ * 错误通道（B31 先例）：rpc / tui 只有 ctx.ui.notify；json / print 必须抛错（notify
+ * 是 no-op，stderr 是唯一可见通道）。
+ */
+
+import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
+import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
+
+import { receipt, type QuotaWatchReceipt, type QuotaWatchService } from './arm.ts'
+import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
+import { parseUntil } from './until-parse.ts'
+
+const USAGE_LINE = '用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quota-wait stop 取消'
+/** provider id 字符集（api.md 参数文法；首字符字母数字，其余允许点/下划线/连字符）。 */
+const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/** 空白分词（命令参数不含引号语义——provider id 与时刻文法都是无空格 token）。 */
+function tokenize(args: string): string[] {
+  return args.trim().split(/\s+/).filter((t) => t !== '')
+}
+
+export type ParsedQuotaWaitArgs = { // oe-exempt:20261207:framework:命令参数解析契约，单实现为设计终态
+  kind: 'stop'
+  explicitProviderId: null
+  untilMs: null
+  /** 非空 = 解析失败（回执 error，零动作）。 */
+  receipt: QuotaWatchReceipt | null
+} | {
+  kind: 'arm'
+  explicitProviderId: string | null
+  untilMs: number | null
+  /** 非空 = 解析失败（回执 error，零进程启动）。 */
+  receipt: QuotaWatchReceipt | null
+}
+
+/**
+ * 参数解析（纯函数，单测覆盖）：token 序列 → stop / arm 意图 + 已解析的 provider 与
+ * until。解析失败时 receipt 非空、其余位清零。
+ */
+export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: number = QUOTA_WATCH_MIN_LEAD_MS): ParsedQuotaWaitArgs {
+  const tokens = tokenize(args)
+  if (tokens.length === 0) {
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage('缺少参数') }
+  }
+  const first = tokens[0]!
+  if (first.toLowerCase() === 'stop') {
+    if (tokens.length > 1) return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`stop 不接受额外参数：${tokens.slice(1).join(' ')}`) }
+    return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: null }
+  }
+  if (tokens.length > 2) {
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`参数过多：${tokens.slice(2).join(' ')}`) }
+  }
+  if (tokens.length === 1) {
+    // 单参数：先按 <until> 文法匹配，匹配不上按 <provider-id> 处理
+    const until = parseUntil(first, nowMs, minLeadMs)
+    if (until.ok) return { kind: 'arm', explicitProviderId: null, untilMs: until.untilMs, receipt: null }
+    if (PROVIDER_ID_PATTERN.test(first)) return { kind: 'arm', explicitProviderId: first, untilMs: null, receipt: null }
+    return {
+      kind: 'arm',
+      explicitProviderId: null,
+      untilMs: null,
+      receipt: receipt(`error`, `截止时刻无法识别（${first}）。${USAGE_LINE}`),
+    }
+  }
+  // 双参数：第一个是 provider-id，第二个是 until
+  const providerId = first
+  if (!PROVIDER_ID_PATTERN.test(providerId)) {
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`provider id 形态不合法：${providerId}`) }
+  }
+  const until = parseUntil(tokens[1]!, nowMs, minLeadMs)
+  if (!until.ok) {
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${tokens[1]}）。${USAGE_LINE}`) }
+  }
+  return { kind: 'arm', explicitProviderId: providerId, untilMs: until.untilMs, receipt: null }
+}
+
+function receiptUsage(detail: string): QuotaWatchReceipt {
+  return { level: 'error' as const, text: `${detail}。${USAGE_LINE}` }
+}
+
+function receiptFromError(err: unknown): QuotaWatchReceipt {
+  return { level: 'error' as const, text: toErrorMessage(err) }
+}
+
+/** 回执出口（mode 分流：rpc/tui → notify；json/print → throw）。 */
+function emitReceipt(ctx: ExtensionCommandContext, result: QuotaWatchReceipt): void {
+  if (result.level === 'error' && (ctx.mode === 'json' || ctx.mode === 'print')) {
+    throw new Error(result.text)
+  }
+  // notify 返回 void（pi ExtensionUIContext 契约）；warning 与 error 同通道透传
+  ctx.ui.notify(result.text, result.level)
+}
+
+/**
+ * 注册 `/quota-wait`（factory 顶层调用；service 经 getter 取——registerCommand 时点
+ * session 未装配，与 scheduler 同形态）。
+ */
+export function registerQuotaWaitCommand(pi: ExtensionAPI, getService: () => QuotaWatchService | null): void {
+  pi.registerCommand('quota-wait', {
+    description: '启动一次额度守望：独立子进程里等 5 小时窗口翻新（或额度提前恢复 / 到截止时刻）后唤醒本会话',
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      try {
+        const service = getService()
+        if (service === null) throw new Error('provider-aggregation 守望服务未初始化（扩展加载期异常），请重载会话重试')
+        const parsed = parseQuotaWaitArgs(args, Date.now())
+        if (parsed.receipt !== null) {
+          emitReceipt(ctx, parsed.receipt)
+          return
+        }
+        if (parsed.kind === 'stop') {
+          emitReceipt(ctx, await service.stop(ctx.sessionManager.getSessionId()))
+          return
+        }
+        emitReceipt(ctx, await service.arm({
+          sessionId: ctx.sessionManager.getSessionId(),
+          explicitProviderId: parsed.explicitProviderId,
+          untilMs: parsed.untilMs,
+          ctx,
+        }))
+      } catch (err) {
+        if (ctx.mode === 'json' || ctx.mode === 'print') throw err
+        emitReceipt(ctx, receiptFromError(err))
+      }
+    },
+  })
+}

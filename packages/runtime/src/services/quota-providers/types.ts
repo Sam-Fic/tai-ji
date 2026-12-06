@@ -6,8 +6,31 @@
  */
 
 import type { QuotaWindow, QuotaWins, NormalizedQuotaRow, ProviderQuotaFetcher, QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaFetcherConfig } from '@taiji/shared'
-import { logger } from '../../infra/logger.js'
 import { toErrorMessage } from '../../utils/errors.js'
+
+/**
+ * 引擎内核的日志出口（注入式 sink）——替换原对 runtime logger 的静态 import。
+ *
+ * 为什么必须拆（quota-watch 收编，G7）：守望 CLI 在构建期直接 import 本内核打成
+ * 独立单文件产物，而 runtime logger 依赖 `@taiji/shared/paths` 的数据目录准入检查
+ * （C-proc-26）与落盘流初始化——进入 CLI 产物即触发 staged bundle 准入门禁
+ * （C-ext-31 同款禁入物），且独立进程内 logger 未初始化。内核侧改为模块级可注入
+ * sink，缺省静默（CLI 在装配时注入自己的 stderr 出口 → watch.log）；runtime 组合
+ * 根（quota-providers/index.ts）装配时接回 logger.warn，生产行为不变。
+ */
+export type QuotaEngineWarnSink = (message: string, details?: Record<string, unknown>) => void
+
+let engineWarnSink: QuotaEngineWarnSink = () => {}
+
+/** 装配引擎内核的 warn 出口（进程级单点；runtime 组合根接 logger，CLI 接 stderr）。 */
+export function setQuotaEngineWarnSink(sink: QuotaEngineWarnSink): void {
+  engineWarnSink = sink
+}
+
+/** 引擎内核内部统一取用（fetchQuotaJson 网络异常归 network 前落盘，禁止静默 catch）。 */
+function warn(message: string, details?: Record<string, unknown>): void {
+  engineWarnSink(message, details)
+}
 
 /** 无限窗口（未订阅/不支持）。pct=null 前端整行隐藏。 */
 export const INFINITE_WIN: QuotaWindow = { pct: null, resetSec: null }
@@ -139,7 +162,7 @@ export async function fetchQuotaJson<T>(
     // fetch 网络异常 / 超时 → network（架构约定 #4 落盘，禁止静默 catch）。
     // RT-7#6：debug → warn——打包态日志级别 info 会过滤 debug，网络失败成因生产不可见。
     const msg = toErrorMessage(err)
-    logger.warn(`[${logTag}] fetch failed`, { error: msg })
+    warn(`[${logTag}] fetch failed`, { error: msg })
     return { ok: false, reason: 'network' }
   }
 }

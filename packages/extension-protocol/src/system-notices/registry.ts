@@ -280,6 +280,21 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-session-manager',
     trigger: 'watch 应答 settle / 死亡',
   },
+  // quota-watch 完成通知（provider-aggregation 守望）：结果语义走投递端口确认式送达
+  // （幂等键 quota-watch:<sessionId>:<startedAtMs>——startedAtMs 防 pid 复用判重吞消息），
+  // steer 档唤醒会话（结果要触发一个回合让模型继续原任务）。失败收尾（first-query-failed
+  // / poll-failed / no-result）同 customType 同通道。契约面 = contracts/quota-watch__finished.ts
+  // （isCompleteNotify: true，完成通知对拍两向登记）。
+  {
+    customType: 'quota-watch:finished',
+    audience: 'result',
+    channel: 'immediate',
+    display: true,
+    body: 'phrase',
+    dedupe: 'port-ledger',
+    owner: '@zhushanwen/pi-provider-aggregation',
+    trigger: '守望子进程 exit 边沿 / 重启对账补送（port.deliver，steer 档）',
+  },
   // 压缩完成回执：分界行（compactionSummary entry → ui 的行）已经是用户侧的唯一呈现，
   // 本条只留模型侧事实回执（display:false）。同一事实两份可见文案同屏 = 2026-11-29 用户
   // 报的重复问题之一，在此结构性消除。

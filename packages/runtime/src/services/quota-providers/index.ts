@@ -17,10 +17,15 @@
 import type { QuotaPreset } from '@taiji/shared'
 import { isQuotaPreset, QUOTA_PRESETS } from '@taiji/shared'
 import type { ProviderQuotaFetcher } from '@taiji/shared'
-import { isRecord } from './types.js'
+import { logger } from '../../infra/logger.js'
+import { isRecord, setQuotaEngineWarnSink } from './types.js'
 import { isDeclarativeFetcherConfig, runDeclarativeFetcher, type DeclarativeFetcherConfig } from './declarative-engine.js'
 import { loadRemoteConfig } from '../remote-config/remote-config-fetch.js'
 import { opendesignFetcher } from './opendesign.js'
+
+// 引擎内核 warn 出口接回 runtime logger（quota-watch 收编后内核改为注入式 sink，
+// 缺省静默；runtime 进程在此装配，生产行为与拆分前 logger.warn 逐字一致）。
+setQuotaEngineWarnSink((message, details) => logger.warn(message, details))
 
 /** 基线 fetcher 配置（编译期 import，guard 校验一次；损坏 = 构建期错误随 CI 暴露）。 */
 import baselineData from './baseline-fetchers.json'

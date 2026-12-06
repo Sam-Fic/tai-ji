@@ -44,6 +44,7 @@ import { PlanContextContract as Contract43 } from "./plan-context"
 import { PlanStateContract as Contract44 } from "./plan-state"
 import { ExtensionLogProviderAggregationContract as Contract45 } from "./provider-aggregation__log"
 import { ExtensionLogProviderLiveSyncContract as Contract46 } from "./provider-live-sync__log"
+import { QuotaWatchFinishedContract as Contract93 } from "./quota-watch__finished"
 import { ExtensionLogRawMirrorContract as Contract47 } from "./raw-mirror__log"
 import { ExtensionLogRecordEventJournalContract as Contract48 } from "./record-event-journal__log"
 import { RenameSessionContract as Contract49 } from "./rename-session"
@@ -143,6 +144,7 @@ export const CONTRACTS = {
   'plan-state': { ...Contract44, id: 'plan-state' },
   'provider-aggregation:log': { ...Contract45, id: 'provider-aggregation:log' },
   'provider-live-sync:log': { ...Contract46, id: 'provider-live-sync:log' },
+  'quota-watch:finished': { ...Contract93, id: 'quota-watch:finished' },
   'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
   'record-event-journal:log': { ...Contract48, id: 'record-event-journal:log' },
   'rename-session': { ...Contract49, id: 'rename-session' },

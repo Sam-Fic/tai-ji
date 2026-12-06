@@ -559,6 +559,26 @@
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import aggregation 契约与 provider-store-paths 路径公式（src/index.ts、src/router.ts、src/config-store.ts、src/quota-cache-reader.ts、src/virtual-model-definitions.ts top-level import——路由配置域契约根 + providers.json/quota-cache.json 路径公式 SSOT；extension-protocol 是发布契约包，universal 扩展经 npm 可解析依赖消费；private 的 @taiji/shared 不可作运行时依赖），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-delivery-port",
+          "type": "package",
+          "reason": "代码层静态 import getDeliveryPort（src/quota-watch/deliver.ts top-level import——守望唤醒/失败消息经投递端口确认式送达，C-ext-19 结果语义通道），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-ext-guards",
+          "type": "package",
+          "reason": "代码层静态 import toErrorMessage（src/quota-watch/arm.ts、src/quota-watch/command.ts top-level import），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/state-machine",
+          "type": "package",
+          "reason": "代码层静态 import defineStateMachine（src/quota-watch/watch-machine.ts top-level import——守望状态机按 ADR 声明式转移表，表外转移被拒），缺失时模块加载抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/subagent-engine-sdk",
+          "type": "package",
+          "reason": "代码层静态 import resolveEngineNodeLaunch/hostKindOf（src/quota-watch/arm.ts top-level import——守望 CLI 启动经 node 执行器矩阵，pi 宿主打包态走注入执行器），缺失时模块加载抛 Cannot find module，是强依赖"
         }
       ]
     },

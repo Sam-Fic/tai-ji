@@ -1,0 +1,269 @@
+/**
+ * 守望 mock 型逻辑单测（档① 同步纯函数；真进程/真 IO 走 e2e 探针族——run-cli.mjs /
+ * run-arm.mjs，见 e2e-map 登记）。覆盖面：
+ *  - 状态机转移表逐行（design.md「守望状态机」表 9 行 + 表外拒绝）
+ *  - 入参帧 / 结果文件 / 状态文件 guard 与轮询判定谓词（protocol.ts）
+ *  - <until> 文法解析（until-parse.ts）
+ *  - 命令参数解析（command.ts parseQuotaWaitArgs）
+ *  - 守望对象缺省解析 trunk 1-3 步（arm.ts resolveWatchTarget）
+ *  - 凭据链纯核（credential-chain：来源判定 + 逐形态解析，查找面全注入）
+ */
+import { describe, expect, it } from 'vitest'
+
+import {
+  detectRecovery,
+  fiveHourSnapshotOf,
+  isNoWindowData,
+  isWatchFrame,
+  isWatchResultFile,
+  type FiveHourSnapshot,
+} from '../quota-watch/protocol.ts'
+import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine.ts'
+import { parseUntil } from '../quota-watch/until-parse.ts'
+import { parseQuotaWaitArgs } from '../quota-watch/command.ts'
+import { resolveWatchTarget } from '../quota-watch/arm.ts'
+import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
+
+const NOW = Date.UTC(2026, 11, 7, 4, 0, 0)
+const MIN_LEAD = 20_000
+
+// ── 状态机 ──────────────────────────────────────────────────────────────
+
+const okResult = (reason: 'recovered' | 'deadline' | 'terminated' | 'first-query-failed' | 'poll-failed' | 'no-window', exitCode = 0) => ({
+  version: 1, sessionId: 's', providerId: 'p', pid: 1, startedAtMs: 1, finishedAtMs: 2,
+  exitCode, reason, untilMs: null, expectedResetAt: null, firstQuery: null, lastQuery: null, polledRounds: 0,
+}) as const
+
+describe('quota-watch 状态机：CHILD_EXIT 三分（design 表行 1-3）', () => {
+  it('退出码 0 + reason recovered/deadline → finished，计划投递唤醒', () => {
+    for (const reason of ['recovered', 'deadline'] as const) {
+      const r = quotaWatchMachine.transition('running', { type: 'CHILD_EXIT', exitCode: 0, result: okResult(reason) }, { exitCode: 0, result: okResult(reason), processAlive: false, startMatches: false })
+      expect(r.ok).toBe(true)
+      if (r.ok) {
+        expect(r.state).toBe('finished')
+        expect(r.planned.outputs).toEqual(['deliver-finished'])
+      }
+    }
+  })
+
+  it('reason terminated（stop 通道收尾）→ stopped，不投递', () => {
+    const result = okResult('terminated')
+    const r = quotaWatchMachine.transition('running', { type: 'CHILD_EXIT', exitCode: 0, result }, { exitCode: 0, result, processAlive: false, startMatches: false })
+    expect(r.ok && r.state === 'stopped' && r.planned.outputs.length === 0).toBe(true)
+  })
+
+  it('其余（非零退出 / 无结果文件 / 失败 reason）→ failed，计划投递失败消息', () => {
+    const noResult = quotaWatchMachine.transition('running', { type: 'CHILD_EXIT', exitCode: 4, result: null }, { exitCode: 4, result: null, processAlive: false, startMatches: false })
+    expect(noResult.ok && noResult.state === 'failed' && noResult.planned.outputs).toEqual(true ? ['deliver-failed'] : [])
+    const failed = quotaWatchMachine.transition('running', { type: 'CHILD_EXIT', exitCode: 3, result: okResult('first-query-failed', 3) }, { exitCode: 3, result: okResult('first-query-failed', 3), processAlive: false, startMatches: false })
+    expect(failed.ok && failed.state === 'failed').toBe(true)
+  })
+})
+
+describe('quota-watch 状态机：STOP 与 RECONCILE（design 表行 4-7）', () => {
+  it('running + STOP → stopped，计划 kill-child', () => {
+    const r = quotaWatchMachine.transition('running', { type: 'STOP' }, EMPTY_WATCH_CTX)
+    expect(r.ok && r.state === 'stopped' && r.planned.outputs).toEqual(true ? (['kill-child'] as unknown) : [])
+  })
+
+  it('RECONCILE：进程在且启动时刻匹配 → running（重挂边沿）', () => {
+    const r = quotaWatchMachine.transition('running', { type: 'RECONCILE', processAlive: true, startMatches: true, result: null }, { exitCode: null, result: null, processAlive: true, startMatches: true })
+    expect(r.ok && r.state === 'running' && r.planned.outputs).toEqual(true ? (['rehook-exit'] as unknown) : [])
+  })
+
+  it('RECONCILE：进程不在 + 结果可读且为终局语义 → finished（补送）', () => {
+    const result = okResult('recovered')
+    const r = quotaWatchMachine.transition('running', { type: 'RECONCILE', processAlive: false, startMatches: false, result }, { exitCode: null, result, processAlive: false, startMatches: false })
+    expect(r.ok && r.state === 'finished' && r.planned.outputs).toEqual(true ? (['deliver-finished'] as unknown) : [])
+  })
+
+  it('RECONCILE：进程不在 + 其余 → failed（投递失败消息）', () => {
+    const r = quotaWatchMachine.transition('running', { type: 'RECONCILE', processAlive: false, startMatches: false, result: null }, { exitCode: null, result: null, processAlive: false, startMatches: false })
+    expect(r.ok && r.state === 'failed' && r.planned.outputs).toEqual(true ? (['deliver-failed'] as unknown) : [])
+  })
+})
+
+describe('quota-watch 状态机：终态再入与表外拒绝（design 表行 8 与表下注）', () => {
+  it('终态 + ARM → running（新守望，幂等键换新）', () => {
+    for (const from of ['finished', 'stopped', 'failed'] as const) {
+      const r = quotaWatchMachine.transition(from, { type: 'ARM' }, EMPTY_WATCH_CTX)
+      expect(r.ok && r.state === 'running' && r.planned.outputs).toEqual(true ? (['spawn-new'] as unknown) : [])
+    }
+  })
+
+  it('终态 + RECONCILE / 终态 + CHILD_EXIT / 终态 + STOP：表外被拒（result 策略 ok:false）', () => {
+    const r1 = quotaWatchMachine.transition('finished', { type: 'RECONCILE', processAlive: false, startMatches: false, result: null }, EMPTY_WATCH_CTX)
+    expect(r1.ok).toBe(false)
+    const r2 = quotaWatchMachine.transition('stopped', { type: 'CHILD_EXIT', exitCode: 0, result: null }, EMPTY_WATCH_CTX)
+    expect(r2.ok).toBe(false)
+    const r3 = quotaWatchMachine.transition('failed', { type: 'STOP' }, EMPTY_WATCH_CTX)
+    expect(r3.ok).toBe(false)
+  })
+})
+
+// ── protocol guards 与判定谓词 ─────────────────────────────────────────
+
+describe('protocol：isWatchFrame / isWatchResultFile / 轮询判定', () => {
+  const frame = {
+    version: 1, sessionId: 's', providerId: 'p',
+    fetcher: { label: 'L', auth: ['api-key'], credential: 'bearer' },
+    credential: 'c', authKind: 'api-key', stateDir: '/tmp/x',
+  }
+
+  it('合法帧过 guard；版本/缺字段/坏 fetcher 拒绝', () => {
+    expect(isWatchFrame(frame)).toBe(true)
+    expect(isWatchFrame({ ...frame, version: 2 })).toBe(false)
+    expect(isWatchFrame({ ...frame, sessionId: '' })).toBe(false)
+    expect(isWatchFrame({ ...frame, fetcher: { auth: [] } })).toBe(false)
+    expect(isWatchFrame(null)).toBe(false)
+  })
+
+  it('结果文件 guard：字段缺失与非法 reason 拒绝', () => {
+    expect(isWatchResultFile(okResult('recovered'))).toBe(true)
+    expect(isWatchResultFile({ ...okResult('recovered'), reason: 'no-result' })).toBe(false)
+    expect(isWatchResultFile({ ...okResult('recovered'), version: 2 })).toBe(false)
+    expect(isWatchResultFile({})).toBe(false)
+  })
+
+  it('detectRecovery 三信号（pct 降 / used 降 / resetSec 升）与无信号', () => {
+    const snap = (pct: number | null, used: number | null, resetSec: number | null): FiveHourSnapshot => ({ pct, used, resetSec })
+    expect(detectRecovery(snap(90, 100, 600), snap(10, 20, 500))).toBe('pct-drop')
+    expect(detectRecovery(snap(50, 100, 600), snap(50, 20, 600))).toBe('used-drop')
+    expect(detectRecovery(snap(50, 100, 600), snap(50, 100, 700))).toBe('reset-jump')
+    expect(detectRecovery(snap(50, 100, 600), snap(50, 100, 600))).toBeNull()
+    // 噪声内（阈值下）不判恢复
+    expect(detectRecovery(snap(50, 100, 600), snap(49.95, 100, 630))).toBeNull()
+  })
+
+  it('fiveHourSnapshotOf 投影与非数值归 null；无窗口判定 = 双缺', () => {
+    expect(fiveHourSnapshotOf([{ pct: 86, used: 5, resetSec: 100 }])).toEqual({ pct: 86, used: 5, resetSec: 100 })
+    expect(fiveHourSnapshotOf([{ pct: 'x', resetSec: null }])).toEqual({ pct: null, used: null, resetSec: null })
+    expect(fiveHourSnapshotOf(undefined)).toEqual({ pct: null, used: null, resetSec: null })
+    expect(isNoWindowData({ pct: null, used: null, resetSec: null })).toBe(true)
+    expect(isNoWindowData({ pct: 10, used: null, resetSec: null })).toBe(false)
+  })
+})
+
+// ── until 文法 ─────────────────────────────────────────────────────────
+
+describe('until-parse：三种写法与提前量闸', () => {
+  it('相对时长 +Ns/+Nm/+Nh/+Nd', () => {
+    expect(parseUntil('+30s', NOW, MIN_LEAD)).toEqual({ ok: true, untilMs: NOW + 30_000 })
+    expect(parseUntil('+2m', NOW, MIN_LEAD)).toEqual({ ok: true, untilMs: NOW + 120_000 })
+    expect(parseUntil('+1h', NOW, MIN_LEAD)).toEqual({ ok: true, untilMs: NOW + 3_600_000 })
+    expect(parseUntil('+1d', NOW, MIN_LEAD)).toEqual({ ok: true, untilMs: NOW + 86_400_000 })
+  })
+
+  it('相对时长早于最小提前量 → 拒绝（+5s 默认 20s 闸下不合法）', () => {
+    expect(parseUntil('+5s', NOW, MIN_LEAD).ok).toBe(false)
+    expect(parseUntil('+5s', NOW, 1_000)).toEqual({ ok: true, untilMs: NOW + 5_000 })
+  })
+
+  it('HH:mm 已过取明天；HH:mm:ss 同法', () => {
+    const r = parseUntil('00:00', NOW, MIN_LEAD)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.untilMs).toBeGreaterThan(NOW)
+  })
+
+  it('绝对时刻两种分隔与字段校验', () => {
+    const r = parseUntil('2026-12-08T09:00', NOW, MIN_LEAD)
+    expect(r.ok).toBe(true)
+    expect(parseUntil('2026-13-40T09:00', NOW, MIN_LEAD).ok).toBe(false)
+    expect(parseUntil('not-a-time', NOW, MIN_LEAD).ok).toBe(false)
+  })
+})
+
+// ── 命令参数解析 ───────────────────────────────────────────────────────
+
+describe('parseQuotaWaitArgs：文法分派（api.md 命令节）', () => {
+  const BASE = 1_700_000_000_000
+
+  it('stop 子命令；stop 带多余参数拒绝', () => {
+    expect(parseQuotaWaitArgs('stop', BASE).kind).toBe('stop')
+    expect(parseQuotaWaitArgs('stop extra', BASE).receipt).not.toBeNull()
+  })
+
+  it('单参数先按 until 匹配、再按 provider-id、都对不上报错', () => {
+    const a = parseQuotaWaitArgs('+30s', BASE)
+    expect(a.kind === 'arm' && a.untilMs === BASE + 30_000).toBe(true)
+    const b = parseQuotaWaitArgs('glm-4.6', BASE)
+    expect(b.kind === 'arm' && b.explicitProviderId === 'glm-4.6' && b.untilMs === null).toBe(true)
+    expect(parseQuotaWaitArgs('???', BASE).receipt).not.toBeNull()
+  })
+
+  it('双参数 = provider + until；第三参数拒绝；空参用法回执', () => {
+    const a = parseQuotaWaitArgs('glm-4.6 +2m', BASE)
+    expect(a.kind === 'arm' && a.explicitProviderId === 'glm-4.6' && a.untilMs === BASE + 120_000).toBe(true)
+    expect(parseQuotaWaitArgs('glm-4.6 +2m extra', BASE).receipt).not.toBeNull()
+    expect(parseQuotaWaitArgs('', BASE).receipt).not.toBeNull()
+    expect(parseQuotaWaitArgs('glm-4.6 99:99', BASE).receipt).not.toBeNull()
+  })
+})
+
+// ── 守望对象缺省解析（trunk 1-3 步） ───────────────────────────────────
+
+describe('resolveWatchTarget：主候选定义 trunk 面', () => {
+  it('显式 provider 优先（kind=explicit）', () => {
+    const r = resolveWatchTarget('glm-4.6', { provider: 'aggregation' })
+    expect(r.ok && r.providerId === 'glm-4.6' && r.target.kind === 'explicit').toBe(true)
+  })
+
+  it('无模型 → 报错回执', () => {
+    const r = resolveWatchTarget(null, undefined)
+    expect(!r.ok && r.receipt.level === 'error').toBe(true)
+  })
+
+  it('当前模型 provider 段非 aggregation → 取该 provider（kind=current-model）', () => {
+    const r = resolveWatchTarget(null, { provider: 'zai-coding-cn', id: 'glm-4.6' })
+    expect(r.ok && r.providerId === 'zai-coding-cn' && r.target.kind === 'current-model').toBe(true)
+  })
+
+  it('聚合路由（trunk 面）→ 回执请显式指定（两级解析归 B-route）', () => {
+    const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'aggregation/r1' })
+    expect(!r.ok && r.receipt.text.includes('聚合路由')).toBe(true)
+  })
+})
+
+// ── 凭据链（纯核；查找面全注入） ───────────────────────────────────────
+
+describe('credential-chain：来源判定与逐形态解析', () => {
+  const deps = (overrides: { apiKey?: string; apikeyFile?: string | Error; cookieFile?: string | Error }) => ({
+    getApiKeyForProvider: async () => overrides.apiKey,
+    // 与 arm.ts 装配面同语义：readFileSync(path,'utf8').trim()（trim 是装配面职责）
+    readSecretFile: (path: string) => {
+      if (path.endsWith('apikey.txt')) {
+        if (overrides.apikeyFile instanceof Error) throw overrides.apikeyFile
+        return (overrides.apikeyFile ?? '').trim()
+      }
+      if (overrides.cookieFile instanceof Error) throw overrides.cookieFile
+      return (overrides.cookieFile ?? '').trim()
+    },
+    dataDir: '/data',
+  })
+
+  it('来源判定：显式值优先，缺省按 apiKeySet 推断', () => {
+    expect(resolveQuotaCredentialSource({ credentialSource: 'provider', apiKeySet: true })).toBe('provider')
+    expect(resolveQuotaCredentialSource({ apiKeySet: true })).toBe('exclusive')
+    expect(resolveQuotaCredentialSource(null)).toBe('provider')
+  })
+
+  it('exclusive + auth 含 api-key：只读专属 Key 文件，缺失 = no-credential（不回退）', async () => {
+    const quota = { enabled: true, credentialSource: 'exclusive', apiKeySet: true } as const
+    const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apikeyFile: ' sk-x ' }))
+    expect(ok).toEqual({ ok: true, credential: 'sk-x', authKind: 'api-key' })
+    const missing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key', apikeyFile: null }))
+    expect(missing).toEqual({ ok: false, reason: 'no-credential' })
+    const ioError = await resolveWatchCredential('p', ['api-key'], quota, deps({ apikeyFile: new Error('EACCES') }))
+    expect(ioError).toEqual({ ok: false, reason: 'credential-unavailable' })
+  })
+
+  it('provider 来源：auth 数组序逐形态（api-key 走 provider 通道、cookie 走专属文件）', async () => {
+    const quota = { enabled: true } as const
+    const ok = await resolveWatchCredential('p', ['api-key', 'cookie'], quota, deps({ apiKey: 'provider-key', cookieFile: 'k=v' }))
+    expect(ok).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
+    const cookie = await resolveWatchCredential('p', ['cookie'], quota, deps({ apiKey: undefined, cookieFile: 'k=v' }))
+    expect(cookie).toEqual({ ok: true, credential: 'k=v', authKind: 'cookie' })
+    const none = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: undefined }))
+    expect(none).toEqual({ ok: false, reason: 'no-credential' })
+  })
+})
