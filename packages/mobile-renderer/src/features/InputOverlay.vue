@@ -38,7 +38,7 @@ const deps: ComposerInputDeps = {
 
 const input = ref<InstanceType<typeof ComposerInput> | null>(null)
 provide(ComposerInputDepsKey, deps)
-const timing = useDeliveryTiming(computed(() => props.sessionId)).timing
+const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
 // ── 草稿链 ──────────────────────────────────────────────────────────────────
 // 挂载 = 恢复草稿到输入框（聚焦到草稿末尾——spec「再次点内联框恢复同一草稿（聚焦到草稿
 // 末尾）」）；卸载 = 输入即写已保证草稿在 store，无需额外收尾。
@@ -103,6 +103,14 @@ function onKeydown(e: KeyboardEvent): void {
     closeSheet()
   }
 }
+// 全局 Esc（spec §9.2.5「Esc 同样收起」——焦点不在浮层内时也收起；候选 open 态优先关候选）
+function onDocKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return
+  if (candidate.state.value === 'open') return
+  closeSheet()
+}
+onMounted(() => document.addEventListener('keydown', onDocKeydown, true))
+onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown, true))
 /**
  * 候选选中（点击与 Enter 同一选中路径）：既有 chip 通路插入 badge（命令 insertSlashChip /
  * 技能 insertSkillChip——getSegments 序列化 taiji-skill 标记、回显、随光标移动删除全由
@@ -231,7 +239,7 @@ onBeforeUnmount(() => {
         <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-hash">#</span>
         <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-at">@</span>
         <span class="min-w-0 flex-1" />
-        <TimingMenu :session-id="sessionId" />
+        <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" />
         <Button
           v-if="send.showStop.value"
           variant="default"

@@ -38,7 +38,7 @@ const draftText = computed(() => draftOf(props.sessionId))
 const hasDraft = computed(() => draftText.value.trim() !== '')
 
 // ── 发送编排（useComposerSend 共享；输入源 = 草稿文本段）───────────────────
-const timing = useDeliveryTiming(computed(() => props.sessionId)).timing
+const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
 
 const sendInput = computed(() => ({
   getSegments: () => {
@@ -145,7 +145,7 @@ function onKeydown(e: KeyboardEvent): void {
     </div>
     <!-- split 发送位（收起态）：纸飞机发送草稿 / 方形停止 / 禁用占位 + caret 时机菜单 -->
     <div class="flex items-end justify-end gap-1 p-2 pt-0" @keydown="onKeydown">
-      <TimingMenu :session-id="sessionId" />
+      <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" />
       <Button
         v-if="send.showStop.value"
         variant="default"

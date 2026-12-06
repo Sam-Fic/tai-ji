@@ -8,7 +8,7 @@
 // 依赖方向：本模块 → app-runtime（既有导出 activeSessionId / deleteSession）/ sheet-manager
 // / core transport events——app-runtime 不反向 import 本模块（消费方 SessionsScreen /
 // SessionActionsSheet / u-activity 直接 import 本模块）。
-import { ref, watch } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { deriveSessionStatus, getPlatform } from '@taiji/core'
 import type { DeriveStatusChat, DerivedStatus } from '@taiji/core'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
@@ -126,8 +126,10 @@ void onGlobalType('config.sessions', (msg) => {
 // 会话草稿分区（§7.1 草稿生命周期表的壳层载体：Composer 写、删除级联清；空串 = 摘除
 // 条目，不存空值）。
 // @data-owner #81 —— 主表 #81 mobile 壳会话草稿分区（纯本地 UI 输入态，无 runtime 权威；
-// 分区形态与 #79 队列编辑锚定同构：模块级 Map + registerSessionCleanup 删除级联）
-const draftsBySid = new Map<string, string>()
+// 分区形态与 #79 队列编辑锚定同构：模块级 Map + registerSessionCleanup 删除级联）。
+// r2-s2 G4：Map 升响应式（reactive）——收起态预览 draftText computed 依赖草稿读
+// （浮层内 setDraft 写入后预览与「草稿」标记须同帧更新，非响应 Map 下 computed 永不重算）
+const draftsBySid = reactive(new Map<string, string>())
 
 /** 会话草稿读口（Composer 消费；无草稿返回空串） */
 export function draftOf(sid: string): string {

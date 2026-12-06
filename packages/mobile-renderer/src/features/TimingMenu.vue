@@ -6,16 +6,23 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronsDown, MoveDown } from '@lucide/vue'
-import { useDeliveryTiming, type DeliveryTiming } from './delivery-timing'
+import type { DeliveryTiming } from './delivery-timing'
 import { queueEditAnchorOf } from '../shell/app-runtime'
 
-const props = defineProps<{ sessionId: string; disabled?: boolean }>()
+const props = defineProps<{
+  sessionId: string
+  disabled?: boolean
+  /** timing 意图与切换器由宿主下发（Composer 常驻实例持有分区——菜单 v-if 卸载不丢记忆） */
+  timing: DeliveryTiming
+  setTiming: (next: DeliveryTiming) => void
+}>()
 
 const { t } = useI18n()
 const open = ref(false)
 const rootEl = ref<HTMLElement | null>(null)
 
-const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
+const timing = computed(() => props.timing)
+const setTiming = props.setTiming
 // 锚定期锁定（G7，spec §10.14）：菜单开合时直读锚定真源（app-runtime queueEditAnchorOf 单源）
 const anchorLocked = computed(() => (open.value && queueEditAnchorOf(props.sessionId) !== null))
 
