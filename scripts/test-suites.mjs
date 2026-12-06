@@ -85,6 +85,9 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/run-unit-tests.test.mjs',
   // pi 分发锚解析单测（npmjs 权威优先 + 镜像回退 + 重试词表；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/registry-anchor.test.mjs',
+  // 一行安装脚本单测（install.sh / install.ps1 的离线工具模式：清单解析、最新版解析、sha256 校验；
+  // PowerShell 用例按本机是否有 pwsh 决定跑或跳过；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/install-scripts.test.mjs',
 ]
 
 /**

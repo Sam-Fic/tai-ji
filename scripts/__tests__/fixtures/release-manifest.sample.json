@@ -1,0 +1,88 @@
+{
+  "version": "0.13.10",
+  "releasedAt": "2026-12-06T08:28:03Z",
+  "piVersion": "1.8.0",
+  "piAssets": {
+    "darwin-arm64": {
+      "integrity": "sha512-nTenRc7EIr/oPfi9mgXLSDHIs2YlnOlA8Qd9v4KTraf+TdDupjg8GCqQEa40vVi137P8masGTsBuHEh+s2wtQA==",
+      "tarball": "https://registry.npmjs.org/@zhushanwen/pi-binary-darwin-arm64/-/pi-binary-darwin-arm64-1.8.0.tgz"
+    },
+    "win32-x64": {
+      "integrity": "sha512-tDUKBbD7hxSvNkD+CeRDQtPlXVaEttGyX2Zd4BwKHnjJbc2DqchkHxmOzx6kCgKy5uPavQ/39LEczRX+T3Fc2Q==",
+      "tarball": "https://registry.npmjs.org/@zhushanwen/pi-binary-win32-x64/-/pi-binary-win32-x64-1.8.0.tgz"
+    }
+  },
+  "assets": {
+    "TaiJi-0.13.10-x86_64.AppImage": {
+      "sha256": "6c121b16867fe3d8bd0144fe9f159df315e2d8d728f73d2be584389cccd568c1",
+      "size": 101859983
+    },
+    "TaiJi-0.13.10-mac-x64.dmg": {
+      "sha256": "f785c39c73f65b7c4a81f1cc6c5a32763ccd209a9cf17492328e7aeebb719fed",
+      "size": 120834770
+    },
+    "TaiJi-0.13.10-mac-arm64.dmg": {
+      "sha256": "e76c3778171b833145bf9d8c5f0ffd4b233d3fe35d0faecdb458f86bd493692a",
+      "size": 118923955
+    },
+    "TaiJi-0.13.10-setup-x64.exe": {
+      "sha256": "9b88e79bccd9465be9c0a3102e0d53fb1cf5e2c246596d226623f11aad8eec6f",
+      "size": 113672590
+    }
+  },
+  "commit": "db30c2ed05839112e54e8d3beedec2efc54b11ef",
+  "compat": {
+    "schemaVersion": 1,
+    "canonicalVersion": 1,
+    "generatedBy": "scripts/compat/judge.mjs",
+    "fromRange": 12,
+    "entries": [
+      {
+        "fromVersion": "0.12.9",
+        "skipped": true,
+        "skippedReason": "chain.link-tree-missing:v0.12.9"
+      },
+      {
+        "fromVersion": "0.13.9",
+        "decision": "compatible",
+        "reasons": [],
+        "fastPath": false,
+        "faces": [
+          {
+            "id": "agents-assembly:log",
+            "fromHash": "02b5ee7e52573ac9070e2a55b19640cb2755c69a",
+            "toHash": "02b5ee7e52573ac9070e2a55b19640cb2755c69a",
+            "decision": "compatible",
+            "fastPath": true
+          },
+          {
+            "id": "managed-session-notify",
+            "fromHash": "a93557f70de4558d5e8bcf0f5fdd9ba",
+            "toHash": "b0e742a52e5385d33b9dfb785c9803b019779d2b",
+            "decision": "compatible",
+            "fastPath": false
+          }
+        ],
+        "chain": [
+          {
+            "fromVersion": "0.13.9",
+            "toVersion": "0.13.10",
+            "decision": "compatible",
+            "reasons": [],
+            "source": "computed",
+            "fastPath": false,
+            "reportHash": "2373d34cd951ef1fe1cb21adbf2e3ec2087678de4412458190a6285554d97497"
+          }
+        ],
+        "anchors": [
+          {
+            "tag": "v0.13.9",
+            "status": "matched",
+            "commit": "461b59fd30156812853d81755252ad2c8b967ca7"
+          }
+        ],
+        "reportHash": "c38db8d60d9a0c757e24a3b058263980311b10f5d97a1e4635c0359ba69cbf2f"
+      }
+    ]
+  }
+}

@@ -25,6 +25,41 @@ Current latest version: **v0.13.10** ([view all releases](https://github.com/zhu
 <!-- INSTALL:BEGIN -->
 <!-- Version numbers inside this block are replaced automatically by .agents/skills/merge/scripts/update-readme-install.mjs after each official release; outside the block only the "Current latest version" line above is updated along with it, all other content is left untouched. -->
 
+### One-line install
+
+The script detects your OS and architecture, downloads the package, verifies its size and SHA256, then installs and launches the app. The AI runtime the app needs (pi) is downloaded by the app itself; nothing to do by hand.
+
+**macOS / Linux**
+
+```bash
+# Mainland China (GitCode mirror)
+curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/install.sh | bash
+
+# Everywhere else (GitHub)
+curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.sh | bash -s -- --mirror github
+```
+
+**Windows (PowerShell)**
+
+```powershell
+# Mainland China (GitCode mirror)
+Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/install.ps1" -OutFile install.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File install.ps1
+
+# Everywhere else (GitHub)
+Invoke-WebRequest "https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.ps1" -OutFile install.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
+```
+
+Notes:
+
+- Both commands install the latest stable release. The script looks up the latest version when it runs; the `v0.13.11` in the address is only where the script itself is downloaded from.
+- On Windows the commands first save the script as `install.ps1` in the current directory and then run it. Delete the file afterwards.
+- On macOS, if TaiJi is running, the installer asks before quitting it, because quitting interrupts the sessions running inside it.
+- The scripts accept a version (`--version` / `-Version`) and a mirror (`--mirror` / `-Mirror`). Full usage is in `install.sh` and `install.ps1` at the repository root.
+
+### Manual download
+
 <details>
 <summary><b>Mainland China download (GitCode mirror, ~15 MB/s)</b></summary>
 

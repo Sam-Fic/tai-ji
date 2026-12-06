@@ -102,6 +102,10 @@ const EXEMPT = {
   // 结果，node 冷启动毫秒级、fixture 全在 tmpdir，零外部依赖零等待窗口；挂集成门控会让
   // workflow 消费方的契约回归脱离默认档防线。
   'scripts/__tests__/check-slow-tests.test.mjs': 'X1 豁免：execFileSync 调 check-slow-tests.mjs 自身，CLI 退出码与 --json 契约是被测物（E2E-PIPE-35 同族），毫秒级确定性零等待',
+  // 一行安装脚本单测：spawnSync 调 install.sh / install.ps1 的离线工具模式（清单解析、
+  // 镜像选择、sha256 校验、GitCode 最新版解析），被测物就是脚本自己的函数——夹具全在仓库内，
+  // 零网络零安装，子进程确定性返回；挂集成门控会让安装脚本的回归脱离默认档防线。
+  'scripts/__tests__/install-scripts.test.mjs': 'X1 豁免：spawnSync 调 install.sh / install.ps1 离线工具模式，解析、镜像选择与 sha256 校验函数是被测物，确定性零网络零安装',
   // —— X2（+X3）coverage 全量档负载 accommodation：确定性重型用例，默认预算校准从未覆盖它们 ——
   // tts-page 两例（全控件交互回路 ~15 次 select/toggle + 词典行编辑）零等待全确定，耗时全在
   // 真实组件机制（reka-ui 弹层 + 整页表单重渲染）：无负载实测 3.3s/2.5s，coverage 档
