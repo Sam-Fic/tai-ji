@@ -238,13 +238,20 @@ export function mobileRowStatusOf(s: SessionSummary, deps: MobileGroupingDeps): 
         return 'done'
     }
   }
-  return deriveSessionStatus(s.id, deps.chat, {
+  const derived = deriveSessionStatus(s.id, deps.chat, {
     isActive: deps.isActive(s.id),
     isCompacting: deps.isCompacting(s.id),
     hasBackgroundWork: deps.hasBackgroundWork(s.id),
     hasBlockingOverlay: deps.hasBlockingOverlay(s.id),
     metaStatus: s.status,
   })
+  // waiting 双义拆分（r2-s1 spec §9.1.3 行 pill 语义：待回答 = 有待办阻塞用户应答）：
+  // core deriveStatus 对「最后 toolCall running」恒返 waiting（isWaitingOnToolCall 不区分
+  // 用户应答型与执行型工具）——bash/执行型工具在途时行被误标「待回答」。移动侧行状态
+  // 后处理：无待办覆盖（hasBlockingOverlay false）的 waiting = 工具在途 → 归运行族
+  // （'streaming' 同族 pill「运行中」）；有待办的 waiting 保持「待回答」。
+  if (derived === 'waiting' && !deps.hasBlockingOverlay(s.id)) return 'streaming'
+  return derived
 }
 
 /**
