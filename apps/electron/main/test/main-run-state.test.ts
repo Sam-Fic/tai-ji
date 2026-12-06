@@ -54,6 +54,9 @@ vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
   net: { fetch: vi.fn() },
   BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn(() => []) }),
+  // main.ts 启动链的 crashReporter.start（fix-renderer-crash-recovery F4）在本文件每个
+  // 加载 main.js 的用例都会触达；缺导出会以「crashReporter start failed」逐用例刷屏（mock 欠账）
+  crashReporter: { start: vi.fn() },
   // main.ts 顶层 RemoteHostStore 装配（desktop-remote-connect M1）消费 safeStorage：
   // 本文件聚焦 run 目录运行态，伪实现（roundtrip 可逆）即可，零 keychain 交互
   safeStorage: {
