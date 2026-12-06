@@ -1076,6 +1076,65 @@ describe('compat manifest ingest', () => {
     expect(parsed?.assets.get('TaiJi-mac-arm64.dmg')).toEqual({ sha256: 'b'.repeat(64), size: 123 })
   })
 
+  // 发布形态（release.yml 合并规则）：piVersion / piAssets 在顶层与 compat 平级，嵌套的
+  // compat 里没有它们。只保留嵌套 compat 时 piVersion 恒为 undefined，升级侧拿不到目标
+  // pi 版本（v0.13.10 实测：清单写了 1.8.0，客户端读不到）。
+  const piAssets = {
+    'darwin-arm64': {
+      integrity: `sha512-${'a'.repeat(86)}==`,
+      tarball: 'https://registry.npmjs.org/@zhushanwen/pi-binary-darwin-arm64/-/pi-binary-darwin-arm64-1.8.0.tgz',
+    },
+  }
+
+  it('清单顶层的 pi 锚点并入 compat', () => {
+    const parsed = parseManifestAssets(JSON.stringify({
+      version: '0.13.10', piVersion: '1.8.0', piAssets, commit: 'd'.repeat(40), compat,
+      assets: { 'TaiJi-0.13.10-mac-arm64.dmg': { sha256: 'b'.repeat(64), size: 123 } },
+    }))
+    expect(parsed?.compat).toEqual({ ...compat, piVersion: '1.8.0', piAssets })
+  })
+
+  it('清单没有 pi 锚点、或 compat 自带锚点时，compat 原样返回', () => {
+    const bare = parseManifestAssets(JSON.stringify({ compat, assets: { a: { sha256: 'b'.repeat(64) } } }))
+    expect(bare?.compat).toEqual(compat)
+    const nested = { ...compat, piVersion: '1.7.0' }
+    const lifted = parseManifestAssets(JSON.stringify({ compat: nested, piVersion: '1.8.0', assets: { a: { sha256: 'b'.repeat(64) } } }))
+    expect(lifted?.compat).toEqual(nested)
+  })
+
+  it('compat 不是对象时原样返回，损坏判定留给消费侧', () => {
+    const parsed = parseManifestAssets(JSON.stringify({ compat: 'broken', piVersion: '1.8.0', assets: { a: { sha256: 'b'.repeat(64) } } }))
+    expect(parsed?.compat).toBe('broken')
+  })
+
+  it('检查最新版的结果携带清单顶层的 pi 版本（升级侧据此预取 pi）', async () => {
+    const originalFetch = globalThis.fetch
+    const baseRelease = makeReleaseJson()
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      const value = String(url)
+      if (value === GITHUB_LATEST_URL) {
+        return jsonResponse({
+          ...baseRelease,
+          assets: [...baseRelease.assets as unknown[], manifestAsset(GITHUB_MANIFEST_URL)],
+        })
+      }
+      if (value === GITHUB_MANIFEST_URL) {
+        return jsonResponse({
+          version: '0.9.0', compat, piVersion: '1.8.0', piAssets,
+          assets: { 'TaiJi-mac-arm64.dmg': { sha256: 'd'.repeat(64), size: 9999 } },
+        })
+      }
+      throw new Error(`unexpected URL: ${value}`)
+    }) as typeof fetch
+    try {
+      const result = await makeChecker().checkForLatestRelease('0.8.14')
+      expect(result?.compat?.piVersion).toBe('1.8.0')
+      expect(result?.compat?.piAssets).toEqual(piAssets)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   it('buildLatestReleaseInfo 显式透出 compat，缺字段保持 undefined', () => {
     const source = {
       tag_name: 'v0.9.0', body: '', published_at: '', html_url: '',

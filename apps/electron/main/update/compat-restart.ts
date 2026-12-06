@@ -136,6 +136,8 @@ export async function executeCompatRestartDisposition(deps: {
   currentVersion: string
   toVersion: string
   handler?: CompatibleRestartHandler
+  /** 非空即不进渡口、走全量重启；值是原因码，写进告警日志 */
+  ferryBlockedReason?: string
   scheduleQuit: () => void
   warn?: (message: string) => void
 }): Promise<CompatRestartDisposition> {
@@ -145,7 +147,13 @@ export async function executeCompatRestartDisposition(deps: {
   let handlerCalled = false
   let fallback: 'full-restart' | undefined
   if (resolved.disposition === 'compatible' && resolved.entry) {
-    if (deps.handler === undefined || deps.handler === DEFAULT_COMPATIBLE_RESTART_HANDLER) {
+    if (deps.ferryBlockedReason !== undefined) {
+      // 渡口的前提是新旧 pi 二进制字节相同（接口文档「渡口序列」第 2 步）。换了 pi 版本的
+      // 升级即使进渡口，也会在新 main 的 attach 身份门被拒（sha-mismatch）后回落全量重启，
+      // 不如直接走全量重启，日志如实留痕。
+      fallback = 'full-restart'
+      warn(`[update] COMPAT_FERRY_SKIPPED: ${deps.ferryBlockedReason}; fallback=full-restart`)
+    } else if (deps.handler === undefined || deps.handler === DEFAULT_COMPATIBLE_RESTART_HANDLER) {
       fallback = 'full-restart'
       warn('[update] COMPAT_EXECUTION_LAYER_UNBOUND; fallback=full-restart')
     } else {

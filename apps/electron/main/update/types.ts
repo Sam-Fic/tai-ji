@@ -45,6 +45,7 @@ export type UpdateErrorCode =
   | 'UPDATE_UNSUPPORTED_PLATFORM'
   | 'UPDATE_STALE_RELEASE'
   | 'UPDATE_FILE_RENAME_FAILED'
+  | 'UPDATE_PI_DOWNLOAD_FAILED'
 
 /**
  * 错误码对应的用户友好提示信息。
@@ -131,6 +132,12 @@ export const UPDATE_ERROR_MESSAGES: Record<UpdateErrorCode, Omit<UpdateErrorInfo
     message: '安装文件写入失败',
     stage: 'replacing',
     suggestion: '请确认应用未被占用或只读运行，然后重新下载安装',
+  },
+  UPDATE_PI_DOWNLOAD_FAILED: {
+    message: 'AI 运行环境下载失败',
+    stage: 'downloading',
+    // 升级在替换应用前备齐目标 pi，失败即中止：应用尚未替换，应用包也不用重下
+    suggestion: '应用尚未升级。请检查网络连接后点「重试」，只会重新下载运行环境',
   },
 }
 

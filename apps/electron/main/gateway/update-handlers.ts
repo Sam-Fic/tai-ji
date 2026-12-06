@@ -32,7 +32,7 @@
  */
 import { mkdirSync } from 'node:fs'
 import { app, ipcMain, shell } from 'electron'
-import type { LatestReleaseInfo, CompatibleRestartCapability, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult } from '@taiji/shared'
+import type { LatestReleaseInfo, CompatibleRestartCapability, IProxyConfig, UpdateSettings, UpdateCheckResult, ProxyTestResult, UpdateInstallResult, UpdateStage } from '@taiji/shared'
 import {
   UPDATE_CHECK,
   UPDATE_DOWNLOAD,
@@ -52,6 +52,7 @@ import {
   PI_GET_GUIDANCE,
   PI_RETRY_SETUP,
   PI_GUIDANCE_CHANGED,
+  releaseChangesPi,
 } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { UpdateError } from '../update/types.js'
@@ -70,7 +71,8 @@ import { classifyNetError } from '../update/net-errors.js'
 import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
 import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
-import { ensurePiRuntime, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
+import { hasInstalledPi, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
+import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, PiPrefetchError, reportPiPercent, reportPiPrefetchFailure, restartRuntimeOntoCachedPi, type PiProgress } from '../update/pi-prefetch.js'
 import { executePiUpgradeDisposition } from '../update/pi-upgrade-disposition.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
@@ -241,6 +243,8 @@ async function preloadUpdateSilently(
     const { filePath } = await orchestrator.downloadUpdate(release)
     writePreloadedUpdate(release, filePath)
     console.log(`[preload] pre-downloaded v${release.version} to ${filePath}`)
+    // 后台预下载同样把目标 pi 备齐；失败只留痕（best-effort），安装步会再试一次并给出可见错误
+    await ensureReleasePi(release).catch((err: unknown) => { console.warn(`[preload] pi pre-fetch failed for v${release.version}:`, err) })
   } catch (err) {
     // D7: 预下载失败落盘（本诊断环境每次检查更新都会发生的第一失败现场）
     const proxyConfig = readProxyConfig()
@@ -277,16 +281,19 @@ async function preloadUpdateSilently(
 async function resolveUpdateDownloadShortCircuit(
   currentVersion: string,
   requestedVersion: string,
+  onPiProgress?: PiProgress,
 ): Promise<{ downloaded: true } | null> {
   // [D1 短路①] preloaded 本地短路（纯本地，断网可用）：preloaded.release.version 与
   // 请求版本**严格相等**才短路——防静默装旧版（preloaded 0.9.12 vs 请求 0.9.11 不
   // 短路）。顺带修复「断网时快路径（resolveByVersion 之后的 readPreloadedUpdate）
-  // 也走不到」的缺陷。短路不触发下载进度事件。
+  // 也走不到」的缺陷。短路本身不触发应用包的下载进度事件；目标 pi 未装时这里补下载，
+  // 进度按 pi 包自己的百分比推送。
   const preloadedRaw = await readPreloadedUpdateRaw(currentVersion)
   if (preloadedRaw && preloadedRaw.release.version === requestedVersion) {
     console.log(
       `[update:download] preloaded v${preloadedRaw.release.version} matches requested version, skip download (local short-circuit)`,
     )
+    await ensureReleasePi(preloadedRaw.release, onPiProgress)
     return { downloaded: true }
   }
 
@@ -300,6 +307,7 @@ async function resolveUpdateDownloadShortCircuit(
     const claimedPath = await tryClaimManualAssetSafe(pending)
     if (claimedPath) {
       console.log(`[update:download] claimed manual asset v${pending.version} at ${claimedPath}, skip download`)
+      await ensureReleasePi(pending, onPiProgress)
       return { downloaded: true }
     }
   }
@@ -337,12 +345,21 @@ function resolveTimeoutUserCopy(info: UpdateErrorInfo, diagnosticMessage: string
   }
 }
 
+/** update:progress 事件推送（win.isDestroyed 检查）：下载与安装阶段的进度回调共用。 */
+function pushProgress(deps: IpcHandlerDeps, stage: UpdateStage, percent: number): void {
+  const win = deps.getMainWindow()
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(UPDATE_PROGRESS, { stage, percent })
+  }
+}
+
 /**
  * update:download 失败收尾：构造 errorPayload（UpdateError 用户友好形态 / 通用形态）、
  * D7 落盘、推 update:error 事件后 throw 可序列化对象（与 install catch 一致）。
  * 恒 throw。
  */
 function reportUpdateDownloadError(deps: IpcHandlerDeps, err: unknown): never {
+  if (err instanceof PiPrefetchError) reportPiPrefetchFailure(deps, 'download', err)
   const win = deps.getMainWindow()
   let errorPayload
   if (err instanceof UpdateError) {
@@ -398,7 +415,8 @@ async function handleUpdateDownload(
     throw new Error('releaseChecker not configured')
   }
   try {
-    const shortCircuit = await resolveUpdateDownloadShortCircuit(app.getVersion(), payload.version)
+    const sendPiProgress = reportPiPercent((percent) => pushProgress(deps, 'downloading', percent))
+    const shortCircuit = await resolveUpdateDownloadShortCircuit(app.getVersion(), payload.version, sendPiProgress)
     if (shortCircuit) {
       return shortCircuit
     }
@@ -422,21 +440,28 @@ async function handleUpdateDownload(
     const preloadedFile = await readPreloadedUpdate(release)
     if (preloadedFile) {
       console.log(`[update:download] preloaded file exists for v${release.version}, skip download`)
+      await ensureReleasePi(release, sendPiProgress)
       return { downloaded: true }
     }
 
-    // 下载阶段 onProgress → update:progress 事件（stage='downloading'）
+    // 下载阶段 onProgress → update:progress 事件（stage='downloading'）。
+    // 目标 pi 与应用包并行预取；pi 需要下载时进度为两者的合成值，否则仍是应用包自己的百分比。
     console.log(`[update:download] downloading v${release.version}...`)
-    const { filePath } = await deps.updateOrchestrator.downloadUpdate(release, (percent) => {
-      const win = deps.getMainWindow()
-      if (win && !win.isDestroyed()) {
-        win.webContents.send(UPDATE_PROGRESS, { stage: 'downloading', percent })
-      }
-    })
+    const piVersion = release.compat?.piVersion
+    const progress = createUpgradeProgress(
+      (percent) => pushProgress(deps, 'downloading', percent),
+      piVersion !== undefined && !hasInstalledPi(getDataDir(), piVersion),
+    )
+    const piPrefetch = ensureReleasePi(release, progress.onPi)
+    // 先挂兜底 handler：应用包还在下载时 pi 失败不能变成 unhandled rejection
+    void piPrefetch.catch(() => undefined)
+    const { filePath } = await deps.updateOrchestrator.downloadUpdate(release, progress.onApp)
 
-    // 写 preloaded（供 update:install 和 update:getPreloaded 读）
+    // 写 preloaded（供 update:install 和 update:getPreloaded 读）。先写再等 pi：pi 下载失败时
+    // 应用包产物仍然有效，重试走快路径，只重新下载 pi。
     writePreloadedUpdate(release, filePath)
     console.log(`[update:download] downloaded v${release.version} to ${filePath}`)
+    await piPrefetch
     return { downloaded: true }
   } catch (err) {
     // 错误处理与 install catch 一致：推 update:error + throw 可序列化对象。
@@ -460,7 +485,17 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
   // renderer 对 null 不渲染引导条；兜底成 pending 会把正常态误报成「pi 未安装」假失败。
   ipcMain.handle(PI_GET_GUIDANCE, async () => readPiGuidance(getDataDir()))
   ipcMain.handle(PI_RETRY_SETUP, async () => {
-    await predownloadPi(getDataDir())
+    const result = await predownloadPi(getDataDir())
+    // 下载成功后让 runtime 接上新装的 pi。不接的话 runtime 要么停在启动失败、要么在用
+    // PATH 上的 pi 并记住了路径，用户得重启整个应用才换得过来；点「重试」要的就是这一步。
+    if (result.ready) {
+      try {
+        await restartRuntimeOntoCachedPi(deps)
+      } catch (error) {
+        // best-effort：pi 已装好，接不上只留痕；失败屏的重试会再次拉起 runtime。
+        console.error(`[pi-install] runtime restart after pi install failed: ${toErrorMessage(error)}`)
+      }
+    }
     return readPiGuidance(getDataDir())
   })
   const compatibleRestartHandler: CompatibleRestartHandler = deps.compatibleRestartHandler ?? (deps.holder ? {
@@ -556,40 +591,35 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       // 路径与 bash 脚本单引号上下文，未校验可触发任意代码执行。与 download 路径
       // 同源白名单校验，堵「绕过 download 直改 preloaded 文件」的旁路。
       validateRelease(release)
+      const currentVersion = app.getVersion()
+      const onProgress: UpdateProgressCallback = (stage, percent) => pushProgress(deps, stage, percent)
 
-      // pi 独立升级支（B-PD9 / P17）：目标 manifest 的 piVersion 与本地已装不同且
-      // 契约判定 compatible → 只换 pi，taiji 本体不动。判定用与渡口同一份 compat
-      // 结构（缺条目 / 损坏 → 走全量重启），不在这里二次推断兼容性。
+      // 应用版本有变化：替换应用前把目标 pi 备齐，新版首次启动即可在 runtime-cache 找到
+      // 它锚定的 pi。pi 下载失败就中止安装——没有对应 pi 的新版不可用，留在旧版仍可用。
+      // 这里可能真的下载（后台预下载时应用包成功、pi 失败），照常推进度，否则安装态会
+      // 无反馈地停满一次 pi 包下载的时长。
+      if (release.version !== currentVersion) await ensureReleasePi(release, reportPiPercent((percent) => onProgress('downloading', percent)))
+
+      // pi 独立升级支（B-PD9 / P17）：只在应用版本不变的 release 上触发；目标 manifest 的
+      // piVersion 与本地已装不同且契约判定 compatible → 只换 pi，taiji 本体不动。判定用与
+      // 渡口同一份 compat 结构（缺条目 / 损坏 → 不进本支），不在这里二次推断兼容性。
       // 本支必须在 installUpdate 之前分流：installUpdate 会写 replacing 并 spawn 换装脚本，
       // 一旦走到那一步 taiji 必然重启，pi-only 就名存实亡。
       const disposition = await executePiUpgradeDisposition({
         manifest: release.compat,
-        currentAppVersion: app.getVersion(),
+        currentAppVersion: currentVersion,
+        releaseVersion: release.version,
         // 分流基准 = runtime-cache 本地实装版本（P17），不是编译期 PI_VERSION 常量：
-        // pi-only 成功后目标版本已装进 runtime-cache，常量仍判「未装」会导致同一 release
-        // 重复点击重杀全部 pi，且 pi-bump release 的 installUpdate 分支永不可达。
+        // 目标版本已装进 runtime-cache 后常量仍判「未装」，会让同一 release 重复点击重杀全部 pi。
         installedPiVersion: resolveInstalledPiVersion(getDataDir(), release.compat?.piVersion),
-        downloadPi: async (version) => { await ensurePiRuntime({ dataDir: getDataDir(), version }) },
-        restartPi: async () => {
-          // 关 holder（SIGTERM pi + 自退）后必须立即重开 holder，再重启 runtime：新
-          // runtime 继承的 TAIJI_PI_HOLDER_SOCKET 指向同一 socket 路径，必须已有活
-          // holder 监听——否则新 runtime 首次 holder 接触 holderFatal → shutdown
-          // （ADR-0190 禁自动重启，用户手动重试同 env 再死，应用不可用直到整个 app 重启）。
-          await deps.holder?.restart()
-          await deps.runtime.restartForConfigChange()
-        },
+        downloadPi: async (version) => { await ensurePiVersion(version) },
+        restartPi: async () => { await restartRuntimeOntoCachedPi(deps) },
         // app 升级支的退出调度由下方 install 流程统一编排；此处不重复调用。
         restartApp: async () => {},
       })
       if (disposition === 'pi-only') return { triggerRestart: false, version: release.version, piOnly: true }
 
       // 安装阶段 onProgress → update:progress 事件（stage='replacing'）
-      const onProgress: UpdateProgressCallback = (stage, percent) => {
-        const win = deps.getMainWindow()
-        if (win && !win.isDestroyed()) {
-          win.webContents.send(UPDATE_PROGRESS, { stage, percent })
-        }
-      }
       const result = await deps.updateOrchestrator.installUpdate(release, filePath, onProgress)
       // [D2 交错缓解] 响应携带实装版本：手动认领与后台预下载存在 preloaded 覆写窗口，
       // 实装版本可能与 UI 确认版本不一致——renderer 进入 restarting 态前以本字段对齐
@@ -598,14 +628,18 @@ export function registerUpdateHandlers(deps: IpcHandlerDeps): void {
       if (response.triggerRestart) {
         await executeCompatRestartDisposition({
           compat: release.compat,
-          currentVersion: app.getVersion(),
+          currentVersion: currentVersion,
           toVersion: release.version,
           handler: compatibleRestartHandler,
+          // 渡口以新旧 pi 二进制相同为前提；本次升级换了 pi 就直接全量重启
+          ferryBlockedReason: releaseChangesPi(release.compat) ? 'pi-version-changes' : undefined,
           scheduleQuit: () => setImmediate(() => app.quit()),
         })
       }
       return response
     } catch (err) {
+      // pi 预取失败：应用包产物仍然有效，不清 preloaded（重试只重新下载 pi）
+      if (err instanceof PiPrefetchError) reportPiPrefetchFailure(deps, 'install', err)
       // install 失败清 preloaded：避免重试反复命中同一产物（spawn 失败/权限错误等非完整性失败），
       // 下次重试强制走完整重下 + 重新校验，杜绝死循环。
       clearPreloadedUpdate()

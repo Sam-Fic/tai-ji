@@ -26,7 +26,8 @@ export type PiCacheOptions = {
   order?: readonly RegistrySource[]
   proxyUrl?: string
   fetchImpl?: typeof fetch
-  onProgress?: (downloaded: number) => void
+  /** 下载进度回调；total 来自响应的 content-length，镜像未给时为 undefined */
+  onProgress?: (downloaded: number, total?: number) => void
 }
 export type InstalledPi = {
   path: string
@@ -189,12 +190,14 @@ function validateRegistryDist(dist: { integrity?: unknown; tarball?: unknown }):
   return { integrity, tarball }
 }
 
-async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: (n: number) => void): Promise<void> {
+async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: (downloaded: number, total?: number) => void): Promise<void> {
   const response = await fetchImpl(url, { dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
   if (!response.ok || !response.body) throw new Error(`pi-download-failed:${response.status}`)
   const output = await import('node:fs').then(({ createWriteStream }) => createWriteStream(destination))
+  const length = response.headers.get('content-length')
+  const total = length !== null && /^\d+$/.test(length) ? Number(length) : undefined
   let downloaded = 0
-  const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) { downloaded += chunk.length; onProgress?.(downloaded); callback(null, chunk) } })
+  const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) { downloaded += chunk.length; onProgress?.(downloaded, total); callback(null, chunk) } })
   await pipeline(Readable.fromWeb(response.body), counter, output)
 }
 
@@ -205,14 +208,28 @@ export function hasInstalledPi(dataDir: string | undefined, version: string): bo
 }
 
 /**
- * pi-only 分流基准：runtime-cache 本地实装版本（P17「比对 runtime-cache 本地已装版本」）。
- * 目标版本已装（回执 + 全量复验通过）→ 判相等落 app-upgrade 支——编译期 PI_VERSION 常量
- * 作基准会让 pi-only 成功后的每次重试都判「未装」重杀全部 pi，pi-bump release 的
- * installUpdate 分支也永不可达；目标未装时才回退常量（本 app 捆绑基线版本）。
+ * 只换 pi 分流的比对基准：runtime-cache 本地实装版本（P17「比对 runtime-cache 本地已装版本」）。
+ * 只在应用版本不变的 release 上使用（应用版本有变化一律走应用升级支，见
+ * pi-upgrade-disposition）。目标版本已装（回执 + 复验通过）→ 判相等，不再重杀 pi；
+ * 目标未装时回退常量（本 app 锚定的 pi 版本）。
  */
 export function resolveInstalledPiVersion(dataDir: string | undefined, targetPiVersion: string | undefined): string {
   if (targetPiVersion !== undefined && hasInstalledPi(dataDir, targetPiVersion)) return targetPiVersion
   return PI_VERSION
+}
+
+const STAGING_PREFIXES = ['.pi-download-', '.pi-installer-'] as const
+
+/**
+ * 清掉上个进程中断留下的下载 / 水合暂存目录。只在启动链调用：那时没有进行中的安装，
+ * 暂存目录只可能是残留（正常路径由各安装函数的 finally 清理，进程被杀时来不及）。
+ */
+export function removeStalePiStaging(dataDir: string | undefined): void {
+  const root = getPiRuntimeCacheDir(dataDir)
+  if (!existsSync(root)) return
+  for (const entry of readdirSync(root)) {
+    if (STAGING_PREFIXES.some((prefix) => entry.startsWith(prefix))) rmSync(join(root, entry), { recursive: true, force: true })
+  }
 }
 
 export function prunePiRuntimeCache(dataDir: string | undefined): void {

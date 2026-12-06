@@ -34,14 +34,18 @@ vi.mock('electron', () => ({
 }))
 
 // ── preloaded-update mock（u3b：install validateRelease 用例注入伪造 preloaded，不读真实 fs）──
+// 桩函数挂在 hoisted 对象上而不从被 mock 的模块 import：该模块内有 mkdtemp，静态 import
+// 会让本文件被集成文件池判据（一阶 import 命中 mkdtemp）划出默认单测池。
 const preloadedMocks = vi.hoisted(() => ({
   readPreloadedUpdateRaw: vi.fn<(v: string) => Promise<{ release: LatestReleaseInfo; filePath: string } | null>>(),
+  writePreloadedUpdate: vi.fn(),
+  clearPreloadedUpdate: vi.fn(),
 }))
 vi.mock('../update/preloaded-update.js', () => ({
   readPreloadedUpdateRaw: preloadedMocks.readPreloadedUpdateRaw,
-  writePreloadedUpdate: vi.fn(),
+  writePreloadedUpdate: preloadedMocks.writePreloadedUpdate,
   readPreloadedUpdate: vi.fn(),
-  clearPreloadedUpdate: vi.fn(),
+  clearPreloadedUpdate: preloadedMocks.clearPreloadedUpdate,
 }))
 
 // 桩 main window + webContents.send（验证 update:progress / update:error 事件推送）
@@ -55,6 +59,25 @@ import { registerUpdateHandlers } from '../gateway/update-handlers.js'
 import type { IReleaseChecker } from '../interfaces.js'
 import type { IUpdateOrchestrator } from '../update/orchestrator.js'
 import { UpdateError, UpdateUnsupportedError } from '../update/types.js'
+import { PI_VERSION } from '@taiji/shared'
+
+// ── pi 安装桩：升级前备齐 pi 的用例不触网、不碰真实数据目录 ──
+// 两个被 mock 的模块内都有 mkdtemp；这里不写 `typeof import('…')` 取类型，因为文件池判据
+// 的动态 import 正则连类型位置一起匹配，会把本文件误判进集成文件池。
+const piMocks = vi.hoisted(() => ({
+  ensurePiInstalled: vi.fn<(dataDir: string | undefined, version: string, onProgress?: (downloaded: number, total?: number) => void) => Promise<unknown>>(),
+  hasInstalledPi: vi.fn<(dataDir: string | undefined, version: string) => boolean>(),
+  resolveInstalledPiVersion: vi.fn<(dataDir: string | undefined, target?: string) => string>(),
+}))
+vi.mock('../update/pi-guidance.js', async (importOriginal) => ({
+  ...(await importOriginal() as Record<string, unknown>),
+  ensurePiInstalled: piMocks.ensurePiInstalled,
+}))
+vi.mock('../update/pi-runtime-cache.js', async (importOriginal) => ({
+  ...(await importOriginal() as Record<string, unknown>),
+  hasInstalledPi: piMocks.hasInstalledPi,
+  resolveInstalledPiVersion: piMocks.resolveInstalledPiVersion,
+}))
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
   resolveCompatDisposition,
@@ -634,5 +657,176 @@ describe('compatible restart disposition', () => {
     expect(onCompatibleRestart).not.toHaveBeenCalled()
     expect(quit).toBeTypeOf('function')
     vi.restoreAllMocks()
+  })
+})
+
+/**
+ * 升级前备齐目标 release 声明的 pi（v0.13.11）。
+ *
+ * 被测缺口：安装步走应用升级支时不下载 pi，新版首次启动才有「应用已换、pi 还没下载」的
+ * 窗口；清单顶层的 piVersion 此前也没到达升级侧（见 release-checker.test 的 ingest 用例）。
+ * 夹具：FIXTURE 版本 0.9.0，当前应用 0.8.14（electron mock），COMPAT 判 compatible。
+ */
+describe('升级前备齐清单声明的 pi', () => {
+  const WITH_PI = (piVersion: string): CompatManifest => ({ ...COMPAT, piVersion })
+  const progressEvents = (): Array<{ stage: string; percent: number }> =>
+    sendSpy.mock.calls.filter(([channel]) => channel === 'update:progress').map(([, payload]) => payload)
+
+  function registerInstall(
+    release: LatestReleaseInfo,
+    extra: Record<string, unknown> = {},
+  ): { installUpdate: ReturnType<typeof vi.fn> } {
+    handlers.clear()
+    const installUpdate = vi.fn(async () => ({ triggerRestart: true }))
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue({ release, filePath: '/tmp/pre.zip' })
+    registerUpdateHandlers({
+      updateOrchestrator: { installUpdate } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+      ...extra,
+    } as never)
+    return { installUpdate }
+  }
+
+  function captureQuit(): () => void {
+    let quit: (() => void) | undefined
+    vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      quit = callback
+      return 0 as unknown as NodeJS.Immediate
+    }) as typeof setImmediate)
+    vi.mocked(app.quit).mockClear()
+    return () => quit!()
+  }
+
+  beforeEach(() => {
+    handlers.clear()
+    vi.clearAllMocks()
+    // clearAllMocks 不清桩的返回值：上一条用例登记的 preloaded 会串进下一条的本地短路
+    preloadedMocks.readPreloadedUpdateRaw.mockReset()
+    preloadedMocks.readPreloadedUpdateRaw.mockResolvedValue(null)
+    piMocks.hasInstalledPi.mockReset()
+    piMocks.hasInstalledPi.mockReturnValue(true)
+    piMocks.ensurePiInstalled.mockReset()
+    piMocks.ensurePiInstalled.mockResolvedValue({})
+    piMocks.resolveInstalledPiVersion.mockReset()
+    piMocks.resolveInstalledPiVersion.mockReturnValue(PI_VERSION)
+  })
+
+  it('pi 未装且应用版本有变化 → 先下好 pi，再替换应用', async () => {
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    const order: string[] = []
+    piMocks.ensurePiInstalled.mockImplementation(async () => { order.push('pi') })
+    registerInstall({ ...FIXTURE, compat: WITH_PI('1.8.0') }, {
+      updateOrchestrator: { installUpdate: vi.fn(async () => { order.push('install'); return { triggerRestart: false } }) } as unknown as IUpdateOrchestrator,
+    })
+    await handlers.get('update:install')!({}, {})
+    expect(order).toEqual(['pi', 'install'])
+    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function))
+  })
+
+  it('安装步补下 pi 时推进度：先 downloading，换装开始后转 replacing', async () => {
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    let emitPi: ((downloaded: number, total?: number) => void) | undefined
+    let finishPi: (() => void) | undefined
+    // pi 下载挂起到用例放行：进度要在下载未完成时发出，才算「安装步有反馈」
+    piMocks.ensurePiInstalled.mockImplementation((_dataDir, _version, onProgress) => {
+      emitPi = onProgress
+      return new Promise((resolve) => { finishPi = () => resolve({}) })
+    })
+    const installUpdate = vi.fn(async () => ({ triggerRestart: false }))
+    registerInstall({ ...FIXTURE, compat: WITH_PI('1.8.0') }, { updateOrchestrator: { installUpdate } as unknown as IUpdateOrchestrator })
+    const installed = handlers.get('update:install')!({}, {})
+    await vi.waitFor(() => { expect(emitPi).toBeTypeOf('function') })
+    emitPi?.(1024 * 1024, 4 * 1024 * 1024)
+    expect(progressEvents()).toEqual([{ stage: 'downloading', percent: 25 }])
+    expect(installUpdate).not.toHaveBeenCalled()
+    finishPi?.()
+    await installed
+    expect(installUpdate).toHaveBeenCalledOnce()
+  })
+
+  it('pi 已装 → 不触发下载', async () => {
+    registerInstall({ ...FIXTURE, compat: WITH_PI(PI_VERSION) })
+    await handlers.get('update:install')!({}, {})
+    expect(piMocks.ensurePiInstalled).not.toHaveBeenCalled()
+  })
+
+  it('pi 下载失败 → 中止安装、不清 preloaded、推带错误码的 update:error', async () => {
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    piMocks.ensurePiInstalled.mockRejectedValue(new Error('registry-metadata-failed:404'))
+    const { installUpdate } = registerInstall({ ...FIXTURE, compat: WITH_PI('1.8.0') })
+    await expect(handlers.get('update:install')!({}, {})).rejects.toMatchObject({ errorCode: 'UPDATE_PI_DOWNLOAD_FAILED' })
+    expect(installUpdate).not.toHaveBeenCalled()
+    // 应用包产物仍然有效：不清 preloaded，重试只重新下载 pi
+    expect(preloadedMocks.clearPreloadedUpdate).not.toHaveBeenCalled()
+    expect(sendSpy).toHaveBeenCalledWith('update:error', expect.objectContaining({
+      errorCode: 'UPDATE_PI_DOWNLOAD_FAILED',
+      message: expect.stringContaining('registry-metadata-failed:404'),
+    }))
+  })
+
+  it('换了 pi 版本的兼容升级不进渡口，直接全量重启', async () => {
+    const quit = captureQuit()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const onCompatibleRestart = vi.fn(async () => {})
+    registerInstall({ ...FIXTURE, compat: WITH_PI('9.9.9') }, { compatibleRestartHandler: { onCompatibleRestart } })
+    await handlers.get('update:install')!({}, {})
+    expect(onCompatibleRestart).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('COMPAT_FERRY_SKIPPED: pi-version-changes'))
+    quit()
+    expect(app.quit).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  })
+
+  it('应用版本不变的 release 且 pi 版本不同 → 只换 pi，不替换应用', async () => {
+    vi.mocked(app.getVersion).mockReturnValue('0.9.0')
+    try {
+      piMocks.hasInstalledPi.mockReturnValue(false)
+      piMocks.resolveInstalledPiVersion.mockReturnValue(PI_VERSION)
+      const holder = { restart: vi.fn(async () => {}) }
+      const restartForConfigChange = vi.fn(async () => 1)
+      // 兼容条目按「从当前版本出发」查：应用版本已是 0.9.0，条目的 fromVersion 也要是 0.9.0
+      const sameVersionCompat: CompatManifest = { ...WITH_PI('9.9.9'), entries: [{ ...COMPAT.entries[0], fromVersion: '0.9.0' }] }
+      const { installUpdate } = registerInstall({ ...FIXTURE, compat: sameVersionCompat }, { holder, runtime: { restartForConfigChange } })
+      await expect(handlers.get('update:install')!({}, {})).resolves.toMatchObject({ piOnly: true, triggerRestart: false })
+      expect(installUpdate).not.toHaveBeenCalled()
+      expect(holder.restart).toHaveBeenCalledOnce()
+      expect(restartForConfigChange).toHaveBeenCalledOnce()
+    } finally {
+      vi.mocked(app.getVersion).mockReturnValue('0.8.14')
+    }
+  })
+
+  it('下载阶段并行预取 pi，进度取应用包 70% + pi 包 30% 的合成值', async () => {
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    let emitPi: ((downloaded: number, total?: number) => void) | undefined
+    piMocks.ensurePiInstalled.mockImplementation(async (_dataDir, _version, onProgress) => { emitPi = onProgress })
+    const downloadUpdate = vi.fn(async (_release: unknown, onProgress: (percent: number) => void) => {
+      onProgress(50)
+      return { filePath: '/tmp/new.zip' }
+    })
+    registerUpdateHandlers({
+      releaseChecker: { checkForLatestRelease: vi.fn(async () => null) } as unknown as IReleaseChecker,
+      updateOrchestrator: { downloadUpdate, resolveByVersion: vi.fn(async () => ({ ...FIXTURE, compat: WITH_PI('1.8.0') })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+    } as never)
+    await expect(handlers.get('update:download')!({}, { version: '0.9.0' })).resolves.toEqual({ downloaded: true })
+    expect(piMocks.ensurePiInstalled).toHaveBeenCalledWith(expect.any(String), '1.8.0', expect.any(Function))
+    expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalledWith(expect.objectContaining({ version: '0.9.0' }), '/tmp/new.zip')
+    emitPi?.(1024 * 1024, 2 * 1024 * 1024)
+    expect(progressEvents()).toEqual([{ stage: 'downloading', percent: 35 }, { stage: 'downloading', percent: 50 }])
+  })
+
+  it('下载阶段 pi 失败 → 报错，但已下载的应用包登记保留', async () => {
+    piMocks.hasInstalledPi.mockReturnValue(false)
+    piMocks.ensurePiInstalled.mockRejectedValue(new Error('offline'))
+    const downloadUpdate = vi.fn(async () => ({ filePath: '/tmp/new.zip' }))
+    registerUpdateHandlers({
+      releaseChecker: { checkForLatestRelease: vi.fn(async () => null) } as unknown as IReleaseChecker,
+      updateOrchestrator: { downloadUpdate, resolveByVersion: vi.fn(async () => ({ ...FIXTURE, compat: WITH_PI('1.8.0') })) } as unknown as IUpdateOrchestrator,
+      getMainWindow: () => mockMainWindow as never,
+    } as never)
+    await expect(handlers.get('update:download')!({}, { version: '0.9.0' })).rejects.toMatchObject({ errorCode: 'UPDATE_PI_DOWNLOAD_FAILED' })
+    expect(preloadedMocks.writePreloadedUpdate).toHaveBeenCalledWith(expect.objectContaining({ version: '0.9.0' }), '/tmp/new.zip')
+    expect(sendSpy).toHaveBeenCalledWith('update:error', expect.objectContaining({ errorCode: 'UPDATE_PI_DOWNLOAD_FAILED' }))
   })
 })
