@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,8 +42,22 @@ function makeTempFile(content) {
   return p
 }
 
+function makeTempDir() {
+  const p = join(tmpdir(), `taiji-install-scripts-test-dir-${process.pid}-${Date.now()}-${tempPaths.length}`)
+  mkdirSync(p, { recursive: true })
+  tempPaths.push(p)
+  return p
+}
+
+function writeBytes(dir, rel, size) {
+  const p = join(dir, rel)
+  mkdirSync(dirname(p), { recursive: true })
+  writeFileSync(p, Buffer.alloc(size))
+  return p
+}
+
 afterEach(() => {
-  for (const p of tempPaths) rmSync(p, { force: true })
+  for (const p of tempPaths) rmSync(p, { force: true, recursive: true, maxRetries: 5, retryDelay: 20 })
   tempPaths = []
 })
 
@@ -230,6 +244,63 @@ describe('install.sh --plan（安装流程的镜像选择，离线）', () => {
     const missing = join(tmpdir(), 'taiji-install-scripts-test-missing-manifest.json')
     expect(runSh('--plan', missing, FIXTURE).status).not.toBe(0)
     expect(runSh('--plan', FIXTURE).status).toBe(2)
+  })
+})
+
+// --largest-file 与 Linux 安装流程的图标提取共用 largest_file_in（install.sh 内
+// 同一段 find|wc -c|grep -v total|sort|head|awk 管道），这组用例黑盒锁定该管道：
+// 历史事故形态是 wc -c 的 total 聚合行被 sort 选中，Icon= 写成不存在的 "total"。
+describe('install.sh --largest-file（Linux 图标提取管道，离线）', () => {
+  it('多 png 不同大小（含子目录）→ 递归选出最大单文件，不命中 wc total 聚合行', () => {
+    const dir = makeTempDir()
+    writeBytes(dir, 'a.png', 200)
+    const biggest = writeBytes(dir, 'big.png', 9000)
+    writeBytes(dir, 'sub/mid.png', 5000)
+    const r = runSh('--largest-file', dir)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toBe(`file=${biggest}\n`)
+    expect(r.stdout).not.toContain('total')
+  })
+
+  it('空目录 → file= 空值且退出 0（grep 无匹配触发 pipefail，兜底不中断）', () => {
+    const dir = makeTempDir()
+    const r = runSh('--largest-file', dir)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toBe('file=\n')
+    expect(r.stderr).toBe('')
+  })
+
+  it('单文件 → 正常输出该文件路径', () => {
+    const dir = makeTempDir()
+    const only = writeBytes(dir, 'only.png', 300)
+    const r = runSh('--largest-file', dir)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toBe(`file=${only}\n`)
+  })
+
+  it('默认 pattern 为 *.png：更大的非 png 文件不干扰', () => {
+    const dir = makeTempDir()
+    const png = writeBytes(dir, 'icon.png', 400)
+    writeBytes(dir, 'bigger.txt', 20000)
+    const r = runSh('--largest-file', dir)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toBe(`file=${png}\n`)
+  })
+
+  it('自定义 pattern 透传给 find：*.txt 无匹配 → file= 退出 0', () => {
+    const dir = makeTempDir()
+    writeBytes(dir, 'icon.png', 400)
+    const r = runSh('--largest-file', dir, '*.txt')
+    expect(r.status).toBe(0)
+    expect(r.stdout).toBe('file=\n')
+  })
+
+  it('目录不存在 → 退出非零；参数缺失 → usage 退出 2', () => {
+    const missing = join(tmpdir(), 'taiji-install-scripts-test-missing-dir')
+    const r = runSh('--largest-file', missing)
+    expect(r.status).not.toBe(0)
+    expect(r.stderr).toContain('Directory not found')
+    expect(runSh('--largest-file').status).toBe(2)
   })
 })
 

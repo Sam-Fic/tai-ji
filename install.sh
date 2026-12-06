@@ -14,6 +14,9 @@
 #   bash install.sh --plan <gitcode-manifest.json|down> <github-manifest.json|down> [<os> <arch>]
 #       Runs the mirror selection of the install flow on local manifest files
 #       ("down" = that mirror is unreachable) and prints the chosen mirror.
+#   bash install.sh --largest-file <dir> [<find-name-pattern>]
+#       The largest-file pipeline of the Linux icon extraction; default pattern
+#       is '*.png'. Prints file=<path>, file= when nothing matches.
 # Constraints: the manifest is parsed with sed/grep/awk only (no jq/python3/node on
 # user machines); macOS ships bash 3.2, so no bash 4+ features are used. All output
 # text is ASCII: terminals on any locale must decode it. Prompts are in English
@@ -29,6 +32,7 @@ TOOL_RESOLVE=0
 TOOL_VERIFY=0
 TOOL_LATEST_TAG=0
 TOOL_PLAN=0
+TOOL_LARGEST_FILE=0
 # 用户已同意让正在运行的 TaiJi 退出（见 confirm_quit_if_running）。
 QUIT_APPROVED=0
 
@@ -81,6 +85,9 @@ Offline tool modes (no network, no install):
   bash install.sh --plan <gitcode-manifest.json|down> <github-manifest.json|down> [<os> <arch>]
       Runs mirror selection on local manifest files ("down" = mirror unreachable).
       Prints: base=<mirror url> version=<v> asset=<file> sha256=<hex> size=<bytes>
+  bash install.sh --largest-file <dir> [<find-name-pattern>]
+      Largest-file pipeline of the Linux icon extraction (default '*.png').
+      Prints: file=<path>, or file= when nothing matches.
 
 Options:
   --version X.Y.Z   Install a specific version (default: latest)
@@ -489,6 +496,18 @@ install_macos() {
   LAUNCH_TARGET="$target"
 }
 
+# 输出 $1 目录（递归）内匹配 $2 find 模式的最大文件路径；无匹配或任一环失败时
+# 输出空串并返回 0，调用方以空串判断「没有图标」。安装流程与 --largest-file
+# 工具模式共用本函数。
+# 多文件时 wc -c 会在末尾追加 total 聚合行，值恒大于等于最大单文件，
+# 必须排除，否则 sort -rn | head -n 1 选中的是 "total" 这个不存在的路径。
+largest_file_in() {
+  find "$1" -type f -name "$2" -exec wc -c {} + 2>/dev/null \
+    | grep -vE '[[:space:]]total$' \
+    | sort -rn | head -n 1 \
+    | awk '{ $1 = ""; sub(/^ /, ""); print }' || true
+}
+
 install_linux() {
   appimage="$1"
   dest_dir="$HOME/.local/opt/TaiJi"
@@ -509,12 +528,7 @@ install_linux() {
   icon_dir="$WORK_DIR/icon"
   mkdir -p "$icon_dir"
   if (cd "$icon_dir" && "$dest" --appimage-extract '*.png' >/dev/null 2>&1); then
-    # 多文件时 wc -c 会在末尾追加 total 聚合行，值恒大于等于最大单文件，
-    # 必须排除，否则 sort -rn | head -n 1 选中的是 "total" 这个不存在的路径。
-    png="$(find "$icon_dir" -type f -name '*.png' -exec wc -c {} + 2>/dev/null \
-      | grep -vE '[[:space:]]total$' \
-      | sort -rn | head -n 1 \
-      | awk '{ $1 = ""; sub(/^ /, ""); print }')" || png=""
+    png="$(largest_file_in "$icon_dir" '*.png')"
     if [ -n "$png" ]; then
       if cp "$png" "$dest_dir/taiji.png" 2>/dev/null; then
         icon_line="Icon=$dest_dir/taiji.png"
@@ -668,6 +682,11 @@ while [ $# -gt 0 ]; do
       shift
       break
       ;;
+    --largest-file)
+      TOOL_LARGEST_FILE=1
+      shift
+      break
+      ;;
     -h | --help)
       usage
       exit 0
@@ -759,6 +778,16 @@ if [ "$TOOL_PLAN" -eq 1 ]; then
   printf 'asset=%s\n' "$RES_ASSET"
   printf 'sha256=%s\n' "$RES_SHA"
   printf 'size=%s\n' "$RES_SIZE"
+  exit 0
+fi
+
+if [ "$TOOL_LARGEST_FILE" -eq 1 ]; then
+  if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+    usage
+    exit 2
+  fi
+  [ -d "$1" ] || die "Directory not found: $1"
+  printf 'file=%s\n' "$(largest_file_in "$1" "${2:-*.png}")"
   exit 0
 fi
 
