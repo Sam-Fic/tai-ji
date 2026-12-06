@@ -63,10 +63,19 @@ function stubPackaged(): void {
   fakeHome.dir = newTmp('find-pi-home-') // 无 .nvm、无 bin/pi
 }
 
+// 期望二进制名与 findPiExecutable 的平台归一同源推导（CI linux-x64 / 本机 darwin-arm64
+// 都要成立）：不硬编码 darwin/arm64，否则非 mac 机器上写盘与断言都落在错误槽位
+function currentBinaryName(): string {
+  return piBinaryName(
+    process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin',
+    process.arch === 'x64' ? 'x64' : 'arm64',
+  )
+}
+
 describe('findPiExecutable · findPackagedPi（打包态）', () => {
   it('runtime-cache 命中：返回数据目录版本缓存内的二进制路径', () => {
     stubPackaged()
-    const binaryPath = join(getPiRuntimeCacheDir(undefined, PI_VERSION), piBinaryName('darwin', 'arm64'))
+    const binaryPath = join(getPiRuntimeCacheDir(undefined, PI_VERSION), currentBinaryName())
     mkdirSync(dirname(binaryPath), { recursive: true })
     writeFileSync(binaryPath, '#!/bin/sh\n', { mode: 0o755 })
 
@@ -90,7 +99,7 @@ describe('findPiExecutable · findPackagedPi（打包态）', () => {
       throw new Error('which pi exited 1')
     })
 
-    const expectedCacheBinary = join(getPiRuntimeCacheDir(undefined, PI_VERSION), piBinaryName('darwin', 'arm64'))
+    const expectedCacheBinary = join(getPiRuntimeCacheDir(undefined, PI_VERSION), currentBinaryName())
     let thrown: unknown
     try {
       findPiExecutable('/irrelevant/project-root')
@@ -100,7 +109,7 @@ describe('findPiExecutable · findPackagedPi（打包态）', () => {
     const message = (thrown as Error).message
     expect(message).toContain('pi binary not found in runtime-cache at ')
     expect(message).toContain(expectedCacheBinary)
-    expect(message).toContain(`Expected runtime-cache binary: ${piBinaryName('darwin', 'arm64')}`)
+    expect(message).toContain(`Expected runtime-cache binary: ${currentBinaryName()}`)
     expect(message).toContain('Open pi setup guidance to retry the download.')
   })
 
