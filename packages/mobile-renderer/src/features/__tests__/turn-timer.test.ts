@@ -1,3 +1,4 @@
+// @vitest-environment node
 // turn-timer 纯函数测试（remote-use-mobile-v2 §6.21 回合计时与步数的客户端派生）。
 //
 // 锁定三件事（验收条款 3 的派生口径半；组件呈现半在 chat-screen.test.ts）：

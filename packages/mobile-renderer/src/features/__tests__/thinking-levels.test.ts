@@ -1,3 +1,4 @@
+// @vitest-environment node
 // thinking-levels 纯函数单测（remote-use-mobile-v2 §7.2 思考档行；验收条款 4）。
 //
 // 表驱动覆盖：四段映射（段值原样 + 非段值就近不点亮）+ chip 短词表七值全覆盖 +

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest'
 import { railMemoFor, resetRailFreezeSlot } from '../rail-turn-memo'
 import type { MessageTurn } from '@taiji/core/domain/chat'

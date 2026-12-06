@@ -1,3 +1,4 @@
+// @vitest-environment node
 // sessionEntry 端口束装配断言（remote-use D2/U5）+ core toast 通道装配断言（remote-use
 // A7/U14）+ [W2] 状态层拉取装配断言（sessionApiPort.getState + createUseSession liveState deps）。
 //

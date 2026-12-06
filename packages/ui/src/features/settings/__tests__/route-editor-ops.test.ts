@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * route-editor-ops 纯函数单测（卡片重排数据层）。
  *
