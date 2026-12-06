@@ -222,7 +222,7 @@ jobs:
           node scripts/compat/judge.mjs manifest \
             --manifest release-artifacts/manifest.json \
             --to "v${VERSION}" \
-            --pi-registry https://registry.npmmirror.com \
+            --pi-registry https://registry.npmjs.org \
             --json
 
       - name: Read version
