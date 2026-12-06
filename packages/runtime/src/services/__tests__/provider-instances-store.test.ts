@@ -354,7 +354,12 @@ describe('ProviderInstancesStore', () => {
     expect(lines.join('\n')).not.toContain('sk-ORPHAN-KEY-123')
     expect(result.map(i => i.id)).toEqual(['anthropic'])
     expect(readFileSync(filePath, 'utf-8')).toBe(before)
-    expect(tmpLeftovers()).toEqual([inFlightOtherProcess.slice(dir.length + 1), inFlightOwnProcess.slice(dir.length + 1), unrelated.slice(dir.length + 1)])
+    // 残留 = 两个在途 tmp + 他文件 tmp，断言的是集合：目录条目的先后由文件系统按文件名决定
+    //（不是创建次序），tmp 名内嵌 pid / ppid，两者的先后随每次运行的进程号变化——按固定次序
+    // 断言会随进程号取值偶发失败
+    expect(tmpLeftovers().sort()).toEqual(
+      [inFlightOtherProcess, inFlightOwnProcess, unrelated].map(path => path.slice(dir.length + 1)).sort(),
+    )
   })
 
   it('构造时目录尚不存在：无残留可回收，不物化任何文件', () => {

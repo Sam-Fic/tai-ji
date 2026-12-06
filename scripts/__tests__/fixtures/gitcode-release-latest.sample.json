@@ -1,0 +1,11 @@
+{
+  "tag_name": "v0.13.10",
+  "target_commitish": "db30c2ed05839112e54e8d3beedec2efc54b11ef",
+  "prerelease": false,
+  "name": "tai-ji v0.13.10",
+  "body": "TaiJi v0.13.10 release notes.\n\nThis prose contains a decoy marker \"tag_name\":\"v9.9.9\" inside the body text; parsers must still take the top-level tag_name.",
+  "author": {
+    "login": "zhushanwen321",
+    "id": 10903600
+  }
+}

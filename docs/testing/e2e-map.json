@@ -2384,7 +2384,7 @@
     },
     {
       "id": "E2E-PISYNC-01",
-      "summary": "pi 构建期派生锚点检查（check-pi-sync）：build.yml PI_VERSION / prepare 脚本默认值 / builtin-providers 快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 八项声明基准 ↔ node_modules 实装基准对账（S1-S8），升级 pi 后锚点漏同步在提交期红",
+      "summary": "pi 构建期派生锚点检查（check-pi-sync）：build.yml PI_VERSION / prepare 脚本默认值 / shared PI_VERSION 常量（packages/shared/src/pi-distribution.ts）/ builtin-providers 快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 九项声明基准 ↔ node_modules 实装基准对账（S1-S9，S9 = 共享常量），升级 pi 后锚点漏同步在提交期红",
       "scope": [
         "scripts/check-pi-sync.mjs"
       ],
@@ -7383,6 +7383,38 @@
         "skipReason": "真机独占资源：每场景起独立 dev 实例（faux + CDP + 真 holder/pi），分钟级耗时；按改动范围触发，不进 CI 固定环节——R2 登记"
       },
       "note": "B-H1–B-H30；真机场景必须串行空载，进程现场失败先保全日志再归因"
+    },
+    {
+      "id": "E2E-INSTALL-01",
+      "summary": "一行安装脚本：清单解析、镜像选择、sha256 校验与 GitCode 最新版解析的离线自测",
+      "scope": [
+        "install.sh",
+        "install.ps1",
+        "scripts/__tests__/install-scripts.test.mjs",
+        "scripts/__tests__/fixtures/release-manifest.sample.json",
+        "scripts/__tests__/fixtures/gitcode-release-latest.sample.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "install.sh"
+        },
+        {
+          "kind": "script",
+          "ref": "install.ps1"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/__tests__/install-scripts.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm exec vitest run scripts/__tests__/install-scripts.test.mjs",
+      "owner": "scripts/",
+      "authority": "docs/independent-update/acceptance.md",
+      "note": "B-PD12；离线工具模式（--plan / -PlanOnly 等）与安装流程共用同一批函数，零网络零安装；PowerShell 用例只在本机有 pwsh / powershell 时执行，其余环境跳过"
     }
   ]
 }

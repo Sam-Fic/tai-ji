@@ -2,6 +2,7 @@
  * 自动升级相关共享类型（前端 + main + preload 三方共享）。
  * 定义来源：slice auto-update-and-install DM3。
  */
+import { PI_VERSION } from './pi-distribution'
 
 /**
  * 更新来源（发布渠道）。
@@ -124,11 +125,34 @@ export interface CompatibleRestartCapability {
   keepsPiAlive: boolean
 }
 
-/** pi 首启/预下载失败时的显式引导态。 */
+/**
+ * pi 首启引导态。downloading = 下载进行中（只在进程内，不落盘）；pending = 需要用户动作
+ * （下载失败或安装包未带 pi，落 runtime-cache/pi-setup-pending.json）。
+ */
 export interface PiGuidance {
-  state: 'pending'
-  reason: string
+  state: 'downloading' | 'pending'
+  /** 仅 pending：失败或待安装的原因码 */
+  reason?: string
   version?: string
+  /** 仅 downloading：已下载字节数 */
+  downloadedBytes?: number
+}
+
+/**
+ * 本次升级是否更换 pi：清单声明了 pi 版本，且与运行中应用锚定的 pi 版本不同。
+ * 渡口（升级时不中断 pi）以新旧 pi 二进制相同为前提，换 pi 的升级不能承诺保活。
+ *
+ * 版本基准是编译期常量（默认参数），与渡口身份锚同源：升级两侧都按「本 app 构建锚定的
+ * runtime-cache 版本目录」取 pi 二进制比对字节。「目标 pi 是否已装」（pi-only 分流）是
+ * 另一个问题、另一基准（runtime-cache 实装版本），不互相替代。编译期基准探测不到的
+ * 机器态（首启下载失败回落 PATH pi，运行中的不是缓存二进制）由调用方按缓存在位在渡口门
+ * 与保活能力查询上显式降级，不在本函数内猜测。
+ */
+export function releaseChangesPi(
+  compat: { piVersion?: string } | undefined,
+  runningPiVersion: string = PI_VERSION,
+): boolean {
+  return compat?.piVersion !== undefined && compat.piVersion !== runningPiVersion
 }
 
 /** 缺字段、损坏或无当前版本条目均不产生保活承诺。 */
@@ -155,9 +179,11 @@ export type PiInterruptionLabel = 'kept-alive' | 'interrupted' | 'full-exit'
 export function resolvePiInterruptionLabel(
   decision: CompatDecision | undefined,
   keepsPiAlive: boolean,
+  compat?: { piVersion?: string },
 ): { label: PiInterruptionLabel; key: 'piInterruptionKeptAlive' | 'piInterruptionInterrupted' | 'piInterruptionFullExit' } {
   if (decision === 'incompatible') return { label: 'full-exit', key: 'piInterruptionFullExit' }
   if (decision !== 'compatible') return { label: 'full-exit', key: 'piInterruptionFullExit' }
+  if (releaseChangesPi(compat)) return { label: 'interrupted', key: 'piInterruptionInterrupted' }
   return keepsPiAlive === true
     ? { label: 'kept-alive', key: 'piInterruptionKeptAlive' }
     : { label: 'interrupted', key: 'piInterruptionInterrupted' }

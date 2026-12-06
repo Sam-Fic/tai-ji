@@ -210,7 +210,7 @@ const decision = computed(() =>
 )
 const isIncompatible = computed(() => decision.value !== 'compatible')
 const interruption = computed(() => {
-  const resolved = resolvePiInterruptionLabel(decision.value, keepsPiAlive.value)
+  const resolved = resolvePiInterruptionLabel(decision.value, keepsPiAlive.value, state.latestRelease?.compat)
   return { ...resolved, translationKey: `sidebar.update.${resolved.key}` }
 })
 

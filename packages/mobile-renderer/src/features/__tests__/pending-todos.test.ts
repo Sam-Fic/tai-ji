@@ -1,3 +1,4 @@
+// @vitest-environment node
 // pending-todos 聚合范围单测（remote-use-mobile-v2 §6.18 聚合半 / u-activity 验收条款 1）。
 //
 // 锁定聚合范围裁决（§6.18 收窄口径）：

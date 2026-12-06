@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensurePiRuntime } from '../../../apps/electron/main/update/pi-runtime-cache.ts'
 import { resolveRegistryOrder } from '../../../apps/electron/main/update/registry-sources.ts'
+import { PI_VERSION } from '../../../packages/shared/src/pi-distribution.ts'
 import { serve } from './pi-dist-lib.mjs'
 const flagMode = process.argv[2] === 'flag-persistence'
 const primary = await serve((_req, res) => { res.statusCode = flagMode ? 500 : 200; res.end('x') })
@@ -32,9 +33,9 @@ try {
     assert.deepEqual(fallback, ['npmjs', 'npmmirror'])
     console.log('variant3-fallback=npmjs,npmmirror\nprobe-method=get-range\nno-head-request=1')
     // 首位源失败；第二源仅出现在顺序表中，不收到请求。
-      const failServer = await serve((req, res) => { if (req.url.endsWith('/1.0.0')) { res.statusCode = 500; res.end() } else res.end('{}') })
+      const failServer = await serve((req, res) => { if (req.url.endsWith(`/${PI_VERSION}`)) { res.statusCode = 500; res.end() } else res.end('{}') })
     const beforeDownload = mirror.requests.length
-    await assert.rejects(() => ensurePiRuntime({ dataDir: dir, version: '1.0.0', platform: 'darwin', arch: 'arm64', order: first, registryBases: { npmjs: failServer.base, npmmirror: failServer.base }, proxyUrl: '' }))
+    await assert.rejects(() => ensurePiRuntime({ dataDir: dir, version: PI_VERSION, platform: 'darwin', arch: 'arm64', order: first, registryBases: { npmjs: failServer.base, npmmirror: failServer.base }, proxyUrl: '' }))
     assert.equal(mirror.requests.length, beforeDownload)
     console.log('first-fail-explicit=1\nauto-source-switch-requests=0')
     await failServer.close()

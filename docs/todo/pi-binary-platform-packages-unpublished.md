@@ -1,6 +1,6 @@
-# Build 门阻塞：pi-binary 平台包未发布（pi-dist-publish 待执行）
+# Build 门阻塞：pi-binary 平台包未发布（已解除）
 
-**状态**：待用户裁决（2026-12-06，PR #86 CI 首次全量暴露；测试/门禁全绿后 Build 矩阵成为唯一红线）。
+**状态**：已解除（2026-12-06，pi-dist-publish 工作流完成六平台 1.8.0 发布；npmjs 上各平台包 versions 为 `0.0.0-stage`、`1.8.0`，Build 锚定解析可命中，重跑 Build 即绿）。
 
 ## 症状
 

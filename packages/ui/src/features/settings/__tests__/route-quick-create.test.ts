@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * 快速创建路由草稿构建器单测（spec §4.6/§7.2/§8 边界）。
  *

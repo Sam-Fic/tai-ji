@@ -314,7 +314,7 @@ taiji = Electron 主进程 + Vue 3 渲染层 + Node.js runtime（WebSocket RPC�
 | 单元 | 内容 | justification | 独立验收 | 依赖 |
 |------|------|--------------|---------|------|
 | **U0（P0，立即）** | 修复本次实证漏同步：`build.yml:47` → 0.84.4；t10 基线核对后更新（1290 / deepseek 3 模型——人工确认 0.84.4 生成物内容合理） | CI 红态 + 混装包风险是现实损害；「完成即提交」纪律要求恢复绿态 | 手跑 t10 绿 + 目视 build.yml | 与 U1 组成红→绿闭环（见下） |
-| **U1** | `check-pi-sync.mjs` 检查脚本（§3.2 矩阵全量，当前 8 项）+ CI 挂载（ci.yml invariants job）+ pre-commit 按路径触发 | G1 主体；优先级高于 U2（混装包风险 > 校验视图缺口）。**与 U0 同 PR 交付**：检查首跑于 U0 修复前，真实漏同步即首个测试用例（A2）；U0 修复后复跑转绿（A1），既检查有效性验收天然嵌入，又避免「CI 挂上检查即红」的中间窗口 | A1 + A2 | 与 U0 同 PR（红→绿闭环） |
+| **U1** | `check-pi-sync.mjs` 检查脚本（§3.2 矩阵全量，当前 9 项）+ CI 挂载（ci.yml invariants job）+ pre-commit 按路径触发 | G1 主体；优先级高于 U2（混装包风险 > 校验视图缺口）。**与 U0 同 PR 交付**：检查首跑于 U0 修复前，真实漏同步即首个测试用例（A2）；U0 修复后复跑转绿（A1），既检查有效性验收天然嵌入，又避免「CI 挂上检查即红」的中间窗口 | A1 + A2 | 与 U0 同 PR（红→绿闭环） |
 | **U2** | 合并目录视图单点（D4）+ pi-provider-store 接入（D5 三态语义）+ t10 自包含化（D3，属 gen 脚本改造，与 U1 的快照新鲜度检查协同） | G2 主体；失败模式 A 是用户配置损坏级缺陷 | A3 + A4 + A9（态 2 快照裁定）+ 既有 16 用例回归（`provider-catalog-refresh.test.ts` 等） | 无硬依赖（建议在 U1 后：检查先行保护快照锚点） |
 | **U3** | 导入成功后触发刷新（D9） | 小增量，复用既有模式 | A8 | U2（同一链路） |
 | **U4** | ProjectSwitcher 3A 重写：`userOrder` 字段（shared 类型 + recentProjects 两段式排序）+ 2 列网格组件 + 原生 DnD + 键盘 reorder + badge computed（与 SessionList 规则提取共享） | G3 主体；demo 已定稿参数（26px pill / gap 4px / radius-sm / active `#3f3f46`） | A5 + A6 + A7 | 无 |

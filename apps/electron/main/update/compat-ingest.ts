@@ -8,10 +8,21 @@ export type ManifestAssetInfo = {
   size?: number
 }
 
-/** 解析后的 manifest：资产按名索引，顶层 compat 原样保留，不在解析层裁剪或校验。 */
+/** 解析后的 manifest：资产按名索引，compat 携带 pi 锚点；损坏仍由消费侧判定。 */
 export type ParsedManifest = {
   assets: Map<string, ManifestAssetInfo>
   compat?: CompatManifest
+}
+
+// 清单发布形态（release.yml 的合并规则）：piVersion / piAssets 与 compat 平级放在顶层。
+// 应用内按 CompatManifest 的可选字段读取，所以解析层把顶层锚点并入 compat，这里是唯一归一点。
+// 不归一的后果实测过：只保留嵌套 compat 时 piVersion 恒为 undefined，升级侧拿不到目标
+// pi 版本，pi 独立升级支与升级前预取 pi 都无从触发。
+type RawManifest = {
+  assets?: Record<string, { sha256?: unknown; size?: unknown }>
+  compat?: CompatManifest
+  piVersion?: string
+  piAssets?: CompatManifest['piAssets']
 }
 
 const ASSET_PATTERNS = {
@@ -56,12 +67,9 @@ export function needsManifest(
   return info.compat === undefined || targetAssets.some((asset) => asset.sha256 === undefined)
 }
 
-/** 解析 manifest 资产，并原样保留顶层 compat；损坏仍由消费侧判定。 */
+/** 解析 manifest 资产，compat 携带顶层 pi 锚点；损坏仍由消费侧判定。 */
 export function parseManifestAssets(bodyText: string | undefined): ParsedManifest | null {
-  const manifest = JSON.parse(bodyText ?? '') as {
-    assets?: Record<string, { sha256?: unknown; size?: unknown }>
-    compat?: CompatManifest
-  }
+  const manifest = JSON.parse(bodyText ?? '') as RawManifest
   const assets = manifest?.assets
   if (!assets || typeof assets !== 'object') return null
   const assetsMap = new Map<string, ManifestAssetInfo>()
@@ -77,8 +85,20 @@ export function parseManifestAssets(bodyText: string | undefined): ParsedManifes
   if (assetsMap.size === 0) return null
   return {
     assets: assetsMap,
-    compat: manifest.compat,
+    compat: withPiAnchor(manifest),
   }
+}
+
+/**
+ * 顶层 pi 锚点并入 compat。compat 自带锚点、或顶层没有锚点时原样返回；compat 不是对象
+ * 时同样原样返回——损坏判定属于消费侧 isManifest，这里不替它下结论。
+ */
+function withPiAnchor(manifest: RawManifest): CompatManifest | undefined {
+  const compat = manifest.compat
+  if (compat === null || typeof compat !== 'object' || Array.isArray(compat)) return compat
+  if (compat.piVersion !== undefined || compat.piAssets !== undefined) return compat
+  if (manifest.piVersion === undefined && manifest.piAssets === undefined) return compat
+  return { ...compat, piVersion: manifest.piVersion, piAssets: manifest.piAssets }
 }
 
 /** 显式字段表组装 Release 信息，禁止 spread 外部 manifest 对象。 */

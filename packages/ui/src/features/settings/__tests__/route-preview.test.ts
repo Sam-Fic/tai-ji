@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * route-preview 纯函数单测（provider-aggregation U5b · A28 可判定 UI 断言的逻辑半边）。
  *

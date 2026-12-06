@@ -3,7 +3,7 @@
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PI_VERSION, PI_PLATFORM_MATRIX, piPackageName } from '../../packages/shared/src/pi-distribution.ts'
+import { PI_VERSION, PI_PLATFORM_MATRIX, piPackageName, extractPiDist } from '../../packages/shared/src/pi-distribution.ts'
 
 // ── 源序与重试契约（发布 → Build 只隔几分钟的镜像同步窗口）──
 // npmmirror 是缓存镜像：新发布版本在同步窗口内可能 200 + 滞留 packument（versions 缺新
@@ -24,13 +24,8 @@ export function anchorRegistries(fallbackRegistry) {
     .filter((registry, index, all) => Boolean(registry) && !all.slice(0, index).includes(registry))
 }
 
-/** registry 元数据双形态解析：npmjs 版本文档（顶层 dist）与镜像 packument
- *  （versions[version].dist）都收；dist 字段不完整返回 undefined 交重试裁决。 */
-export function extractPiDist(metadata, version) {
-  const dist = metadata?.versions?.[version]?.dist ?? metadata?.dist
-  if (typeof dist?.integrity !== 'string' || typeof dist?.tarball !== 'string') return undefined
-  return { integrity: dist.integrity, tarball: dist.tarball }
-}
+/** 双形态解析单源收归 shared（npmjs 版本文档 / 镜像 packument），此处转出供测试与 CI 消费。 */
+export { extractPiDist }
 
 /** 单次单源查询。返回 { kind: 'ok', anchor } / { kind: 'invalid' } / { kind: 'status', status }；
  *  权威源 404 直接抛 pi-registry-unavailable（版本未发布的权威答案，fail-fast 不烧预算）；

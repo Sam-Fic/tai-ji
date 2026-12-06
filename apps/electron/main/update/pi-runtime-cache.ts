@@ -7,15 +7,18 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fetch, ProxyAgent } from 'undici'
 import * as tar from 'tar'
-import { PI_VERSION, piBinaryName, piPackageName, type PiArch, type PiPlatform } from '@taiji/shared'
+import { PI_VERSION, piBinaryName, piPackageName, extractPiDist, type PiArch, type PiPlatform } from '@taiji/shared'
 import { getPiRuntimeCacheDir } from '@taiji/shared/paths'
 import { resolveProxyUrl, readProxyConfig } from './proxy-config.js'
 import { REGISTRY_BASES, resolveRegistryOrder, type RegistrySource } from './registry-sources.js'
+import { mainLogger } from '../logs/main-logger.js'
 
 export type RegistryVersion = {
   integrity: string
   tarball: string
 }
+/** pi 下载进度回调形态单点（update 层 pi-guidance / pi-prefetch 共用此定义）；total 来自响应的 content-length，镜像未给时为 undefined */
+export type PiProgress = (downloaded: number, total?: number) => void
 export type PiCacheOptions = {
   dataDir?: string
   version?: string
@@ -25,7 +28,8 @@ export type PiCacheOptions = {
   order?: readonly RegistrySource[]
   proxyUrl?: string
   fetchImpl?: typeof fetch
-  onProgress?: (downloaded: number) => void
+  /** 下载进度回调（形态单点见 PiProgress） */
+  onProgress?: PiProgress
 }
 export type InstalledPi = {
   path: string
@@ -171,16 +175,14 @@ async function readBodyWithLimit(response: { body?: { getReader(): { read(): Pro
   return chunks
 }
 
-// registry 元数据形状链：body → versions → entry[version] → dist，逐层 fail-visible。
+// registry 元数据形状链：body 非 object → registry-metadata-invalid；版本文档（顶层 dist，
+// npmjs 版本端点实测形状）与 packument（versions[version].dist，镜像滞留形态）双形态经
+// shared extractPiDist 收敛，无锚 → registry-version-missing；格式校验沿用 validateRegistryDist。
 function parseRegistryVersion(body: unknown, version: string): RegistryVersion {
   if (body === null || typeof body !== 'object') throw new Error('registry-metadata-invalid')
-  const versions = (body as { versions?: unknown }).versions
-  if (versions === null || typeof versions !== 'object') throw new Error('registry-version-missing')
-  const entry = (versions as Record<string, unknown>)[version]
-  if (entry === null || typeof entry !== 'object') throw new Error('registry-version-missing')
-  const dist = (entry as { dist?: unknown }).dist
-  if (dist === null || typeof dist !== 'object') throw new Error('registry-dist-missing')
-  return validateRegistryDist(dist as { integrity?: unknown; tarball?: unknown })
+  const dist = extractPiDist(body, version)
+  if (!dist) throw new Error('registry-version-missing')
+  return validateRegistryDist(dist)
 }
 
 function validateRegistryDist(dist: { integrity?: unknown; tarball?: unknown }): RegistryVersion {
@@ -190,12 +192,14 @@ function validateRegistryDist(dist: { integrity?: unknown; tarball?: unknown }):
   return { integrity, tarball }
 }
 
-async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: (n: number) => void): Promise<void> {
+async function downloadToFile(url: string, destination: string, fetchImpl: typeof fetch, proxyUrl: string | undefined, onProgress?: PiProgress): Promise<void> {
   const response = await fetchImpl(url, { dispatcher: proxyUrl ? new ProxyAgent(proxyUrl) : undefined, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
   if (!response.ok || !response.body) throw new Error(`pi-download-failed:${response.status}`)
   const output = await import('node:fs').then(({ createWriteStream }) => createWriteStream(destination))
+  const length = response.headers.get('content-length')
+  const total = length !== null && /^\d+$/.test(length) ? Number(length) : undefined
   let downloaded = 0
-  const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) { downloaded += chunk.length; onProgress?.(downloaded); callback(null, chunk) } })
+  const counter = new Transform({ transform(chunk: Buffer, _encoding, callback) { downloaded += chunk.length; onProgress?.(downloaded, total); callback(null, chunk) } })
   await pipeline(Readable.fromWeb(response.body), counter, output)
 }
 
@@ -206,14 +210,28 @@ export function hasInstalledPi(dataDir: string | undefined, version: string): bo
 }
 
 /**
- * pi-only 分流基准：runtime-cache 本地实装版本（P17「比对 runtime-cache 本地已装版本」）。
- * 目标版本已装（回执 + 全量复验通过）→ 判相等落 app-upgrade 支——编译期 PI_VERSION 常量
- * 作基准会让 pi-only 成功后的每次重试都判「未装」重杀全部 pi，pi-bump release 的
- * installUpdate 分支也永不可达；目标未装时才回退常量（本 app 捆绑基线版本）。
+ * 只换 pi 分流的比对基准：runtime-cache 本地实装版本（P17「比对 runtime-cache 本地已装版本」）。
+ * 只在应用版本不变的 release 上使用（应用版本有变化一律走应用升级支，见
+ * pi-upgrade-disposition）。目标版本已装（回执 + 复验通过）→ 判相等，不再重杀 pi；
+ * 目标未装时回退常量（本 app 锚定的 pi 版本）。
  */
 export function resolveInstalledPiVersion(dataDir: string | undefined, targetPiVersion: string | undefined): string {
   if (targetPiVersion !== undefined && hasInstalledPi(dataDir, targetPiVersion)) return targetPiVersion
   return PI_VERSION
+}
+
+const STAGING_PREFIXES = ['.pi-download-', '.pi-installer-'] as const
+
+/**
+ * 清掉上个进程中断留下的下载 / 水合暂存目录。只在启动链调用：那时没有进行中的安装，
+ * 暂存目录只可能是残留（正常路径由各安装函数的 finally 清理，进程被杀时来不及）。
+ */
+export function removeStalePiStaging(dataDir: string | undefined): void {
+  const root = getPiRuntimeCacheDir(dataDir)
+  if (!existsSync(root)) return
+  for (const entry of readdirSync(root)) {
+    if (STAGING_PREFIXES.some((prefix) => entry.startsWith(prefix))) rmSync(join(root, entry), { recursive: true, force: true })
+  }
 }
 
 export function prunePiRuntimeCache(dataDir: string | undefined): void {
@@ -252,11 +270,18 @@ export async function ensurePiRuntime(options: PiCacheOptions = {}): Promise<Ins
   if (!source) throw new Error('pi-registry-order-empty')
   const proxyUrl = options.proxyUrl ?? resolveProxyUrl(readProxyConfig())
   const fetchImpl = options.fetchImpl ?? fetch
-  const metadata = await fetchPiRegistryMetadata(source, pkg, version, fetchImpl, proxyUrl, { ...REGISTRY_BASES, ...options.registryBases }[source])
-  if (existsSync(target) && isPiCacheValid(target, metadata.integrity)) {
-    return { path: target, executable: join(target, executableName(resolved)), version, downloaded: false }
+  try {
+    const metadata = await fetchPiRegistryMetadata(source, pkg, version, fetchImpl, proxyUrl, { ...REGISTRY_BASES, ...options.registryBases }[source])
+    if (existsSync(target) && isPiCacheValid(target, metadata.integrity)) {
+      return { path: target, executable: join(target, executableName(resolved)), version, downloaded: false }
+    }
+    return await installPiRuntime({ options: resolved, version, target, metadata, fetchImpl, proxyUrl })
+  } catch (error) {
+    // 首启失败此前只写 pending 标记不落日志，prod 日志查不到失败记录（v0.13.9 排障实测）；
+    // 只补观测不改控制流（logger 未初始化时为空操作，不重试不切源）。
+    mainLogger.error('[pi-install] failed', { version, pkg, source, reason: error instanceof Error ? error.message : String(error) })
+    throw error
   }
-  return installPiRuntime({ options: resolved, version, target, metadata, fetchImpl, proxyUrl })
 }
 
 /** 版本 / 平台 / 包名 / 缓存目标解析（含版本与 arch 值域 fail-fast）。 */

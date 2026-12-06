@@ -683,7 +683,7 @@ export {
   isPiLaunchPreset,
 } from './pi-preset'
 export type { UpdateSource, UpdateSourcePref, CompatDecision, CompatFace, CompatChainLink, CompatAnchor, CompatEntry, CompatEntrySkipped, CompatManifest, CompatVerdictSummary, CompatibleRestartCapability, PiGuidance, PiInterruptionLabel, LatestReleaseInfo, ReleaseAsset, UpdateStage, UpdateState, IProxyConfig, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResultStatus, LaunchResult, UpdateCheckResult, UpdateInstallResult } from './update'
-export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel } from './update'
+export { resolveLatestReleaseCompatDecision, resolvePiInterruptionLabel, releaseChangesPi } from './update'
 export { LAUNCH_RESULT_STATUSES, UPDATE_STALE_RELEASE } from './update'
 // 用量统计类型（W1 数据层）
 export type { UsageMetrics, UsageRow, UsageStatsResult } from './usage-stats'
@@ -782,5 +782,5 @@ export {
   deriveFsSemantics,
   deriveCompatRestartCapabilities,
 } from './fs-semantics'
-export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName } from './pi-distribution'
+export { PI_VERSION, PI_PLATFORM_MATRIX, piBinaryName, piPackageName, extractPiDist } from './pi-distribution'
 export type { PiPlatform, PiArch, PiAssetAnchor, PiAssets } from './pi-distribution'

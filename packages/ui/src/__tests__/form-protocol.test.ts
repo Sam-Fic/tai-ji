@@ -1,3 +1,4 @@
+// @vitest-environment node
 // form-protocol 共享纯模块契约测试（src/form-protocol.ts）。
 //
 // 锁定对象 = ui-form 线协议的编码契约（协议 SSOT 见 @zhushanwen/extension-protocol

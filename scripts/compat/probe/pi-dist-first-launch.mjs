@@ -4,11 +4,11 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { parse } from 'yaml'
-import { serve, makeTarball, integrity, temp } from './pi-dist-lib.mjs'
+import { serve, makeTarball, versionDocument, temp } from './pi-dist-lib.mjs'
 import { preparePiInstaller } from '../../pi-dist/electron-before-pack.mjs'
 import { ensurePiRuntime, resolvePiHostTarget } from '../../../apps/electron/main/update/pi-runtime-cache.ts'
 import { hydratePiFromInstaller, onPiGuidance, readPiGuidance } from '../../../apps/electron/main/update/pi-guidance.ts'
-import { piBinaryName } from '../../../packages/shared/src/pi-distribution.ts'
+import { PI_VERSION, piBinaryName, piPackageName } from '../../../packages/shared/src/pi-distribution.ts'
 
 const root = resolve(process.cwd())
 const fixture = temp()
@@ -24,7 +24,7 @@ const resourcesPath = join(projectDir, 'resources')
 // 而 ENOENT（0.13.9 CI 实测），fixture 二进制名必须同源派生。
 const { platform: hostPlatform, arch: hostArch } = resolvePiHostTarget()
 const context = { packager: { projectDir }, electronPlatformName: hostPlatform, arch: { arm64: 3, x64: 1 }[hostArch] }
-const version = '1.0.0'
+const version = PI_VERSION
 const binary = `pi-${version}/${piBinaryName(hostPlatform, hostArch)}`
 const fixtureTar = makeTarball(fixture, version, piBinaryName(hostPlatform, hostArch))
 const originalFetch = globalThis.fetch
@@ -41,13 +41,18 @@ try {
       return
     }
     res.setHeader('content-type', 'application/json')
-    res.end(JSON.stringify({ versions: { [version]: { dist: { integrity: integrity(fixtureTar.data), tarball: `${readyServer.base}/fixture.tgz` } } } }))
+    res.end(versionDocument(fixtureTar.data, readyServer.base))
   })
   process.env.TAIJI_PI_PREDOWNLOAD = '1'
   const bundled = await preparePiInstaller(context, { install: (args) => localInstall(readyServer, args) })
   assert.deepEqual(bundled, { state: 'ready', version })
   assert.equal(existsSync(join(output, 'tmp')), false)
   assert.equal(JSON.parse(readFileSync(join(output, 'status.json'), 'utf8')).state, 'ready')
+  // 首个元数据请求必须打在版本端点（/pkg/<version>）上，与真实 registry 查询形态一致。
+  assert.ok(
+    (readyServer.requests[0]?.url ?? '').endsWith(`/${piPackageName(hostPlatform, hostArch)}/${version}`),
+    readyServer.requests[0]?.url,
+  )
 
   const require = createRequire(import.meta.url)
   // app-builder-lib/out/ 深路径是 electron-builder 内部模块（非公开 API），探测目的就是
@@ -61,7 +66,7 @@ try {
   const matcher = new FileMatcher(join(projectDir, resource.from), resource.to, (pattern) => pattern, resource.filter)
   const filter = matcher.createFilter()
   assert.equal(filter(join(output, binary), statSync(join(output, binary))), true)
-  assert.equal(filter(join(output, 'pi-1.0.0/.pi-install.json'), statSync(join(output, 'pi-1.0.0/.pi-install.json'))), true)
+  assert.equal(filter(join(output, `pi-${version}/.pi-install.json`), statSync(join(output, `pi-${version}/.pi-install.json`))), true)
   assert.equal(filter(join(output, 'tmp/fragment'), statSync(join(output, binary))), false)
   console.log('builder-resource-filter=pass')
 
@@ -98,7 +103,7 @@ try {
   const pending = hydratePiFromInstaller(join(fixture, 'pending-data'), resourcesPath)
   assert.equal(pending.ready, false)
   assert.match(pending.reason, /registry-metadata-failed:500/)
-  assert.deepEqual(pendingGuidance.at(-1), { state: 'pending', reason: pending.reason, version: '1.0.0' })
+  assert.deepEqual(pendingGuidance.at(-1), { state: 'pending', reason: pending.reason, version })
   assert.equal(failedServer.requests.length, 1)
   assert.equal(networkRequests, 0)
   unsubscribePending()
