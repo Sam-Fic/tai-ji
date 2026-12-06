@@ -90,5 +90,7 @@ for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   const integrity = `sha512-${createHash('sha512').update(readFileSync(tarball)).digest('base64')}`
   console.log(`${piPackageName(platform, arch)} ${version} ${integrity}`)
   if (mode === 'dry-run') execFileSync('npm', ['publish', tarball, '--dry-run', '--ignore-scripts'], { cwd: ROOT, stdio: 'inherit' })
-  if (mode === 'publish') execFileSync('npm', ['publish', tarball, '--provenance', '--access', 'public'], { cwd: ROOT, stdio: 'inherit' })
+  // 不带 --provenance：重打包的是上游官方产物，包内容的溯源在 SHA256SUMS verify 段已闭环；
+  // workflow_dispatch 场景的 sigstore bundle 曾被 registry E422 拒收（2026-12-06 实测）
+  if (mode === 'publish') execFileSync('npm', ['publish', tarball, '--access', 'public'], { cwd: ROOT, stdio: 'inherit' })
 }
