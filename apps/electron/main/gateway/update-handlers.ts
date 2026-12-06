@@ -73,7 +73,7 @@ import { appendUpdateError } from '../update/error-log.js'
 import { toErrorMessage } from '../utils/error-message'
 import { onPiGuidance, readPiGuidance, predownloadPi } from '../update/pi-guidance.js'
 import { hasInstalledPi, resolveInstalledPiVersion } from '../update/pi-runtime-cache.js'
-import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, PiPrefetchError, reportPiPercent, reportPiPrefetchFailure, restartRuntimeOntoCachedPi, type PiProgress } from '../update/pi-prefetch.js'
+import { createUpgradeProgress, ensurePiVersion, ensureReleasePi, PiPrefetchError, reportPiPercent, reportPiPrefetchFailure, reportUpdateErrorAndThrow, restartRuntimeOntoCachedPi, type PiProgress } from '../update/pi-prefetch.js'
 import { executePiUpgradeDisposition, PiRestartError } from '../update/pi-upgrade-disposition.js'
 import {
   DEFAULT_COMPATIBLE_RESTART_HANDLER,
@@ -106,26 +106,16 @@ async function tryClaimManualAssetSafe(release: LatestReleaseInfo): Promise<stri
  * 应用被迫全量重下；保留 preloaded 后重试走应用支从本地产物完成恢复（零下载）。
  */
 function reportPiRestartFailure(deps: IpcHandlerDeps, err: PiRestartError): never {
-  const info = UPDATE_ERROR_MESSAGES.UPDATE_PI_RESTART_FAILED
-  const errorPayload = {
-    stage: info.stage,
-    message: `${info.message}（pi ${err.piVersion}）：${err.message}`,
-    errorCode: 'UPDATE_PI_RESTART_FAILED' as const,
-    suggestion: info.suggestion,
-  }
-  appendUpdateError({
-    at: new Date().toISOString(),
+  const errorCode = 'UPDATE_PI_RESTART_FAILED'
+  const info = UPDATE_ERROR_MESSAGES[errorCode]
+  reportUpdateErrorAndThrow(deps, {
     source: 'install',
-    stage: 'replacing',
-    errorCode: errorPayload.errorCode,
+    stage: info.stage,
+    errorCode,
+    message: `${info.message}（pi ${err.piVersion}）：${err.message}`,
+    suggestion: info.suggestion,
     rawCause: err.message,
-    proxyUrl: resolveProxyUrl(readProxyConfig()),
   })
-  const win = deps.getMainWindow()
-  if (win && !win.isDestroyed()) {
-    win.webContents.send(UPDATE_ERROR, errorPayload)
-  }
-  throw { message: errorPayload.message, stage: errorPayload.stage, errorCode: errorPayload.errorCode, suggestion: errorPayload.suggestion }
 }
 
 /**

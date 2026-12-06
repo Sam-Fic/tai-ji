@@ -9,7 +9,7 @@
  * 依赖方向：pi-prefetch → shared + interfaces(类型) + update/{pi-guidance, pi-runtime-cache,
  * proxy-config, error-log, types}
  */
-import { UPDATE_ERROR, type LatestReleaseInfo } from '@taiji/shared'
+import { UPDATE_ERROR, type LatestReleaseInfo, type UpdateStage } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { toErrorMessage } from '../utils/error-message'
@@ -17,7 +17,7 @@ import { appendUpdateError } from './error-log.js'
 import { ensurePiInstalled } from './pi-guidance.js'
 import { hasInstalledPi, type PiProgress } from './pi-runtime-cache.js'
 import { readProxyConfig, resolveProxyUrl } from './proxy-config.js'
-import { UPDATE_ERROR_MESSAGES } from './types.js'
+import { UPDATE_ERROR_MESSAGES, type UpdateErrorCode } from './types.js'
 
 // pi 下载进度回调形态单点定义在 pi-runtime-cache.ts（与 PiCacheOptions 同文件）；此处 re-export
 // 保住 update-handlers 等既有 import 来源不断链，形态注释见单点定义
@@ -100,24 +100,27 @@ export async function restartRuntimeOntoCachedPi(deps: IpcHandlerDeps): Promise<
 }
 
 /**
- * pi 预取失败的统一收尾：落 update-error.log、推 update:error、throw 可序列化对象（恒 throw）。
- * 应用包不重下——下载阶段失败时 preloaded 已写，安装阶段失败时不清 preloaded。
- * 原因码随文案透出：v0.13.9 的首启 404 正是靠原因码定位的。
+ * UPDATE_ERROR 错误收尾三件套单点：落 update-error.log、推 update:error、throw 可序列化
+ * 对象（恒 throw）。此前该形态在 prefetch/restart 两处 pi 失败收尾逐行手抄（payload 构造
+ * 点全仓已达 4 处），扩 payload 字段漏改任意一处即静默丢字段——三件套统一从本 helper 走。
+ * 既有 download/install catch 构造点（errorCode 可选、stage 随错误分类）形状不同，后续跟进。
  */
-export function reportPiPrefetchFailure(deps: IpcHandlerDeps, source: 'download' | 'install', err: PiPrefetchError): never {
-  const info = UPDATE_ERROR_MESSAGES.UPDATE_PI_DOWNLOAD_FAILED
+export function reportUpdateErrorAndThrow(
+  deps: IpcHandlerDeps,
+  params: { source: string; stage: UpdateStage; errorCode: UpdateErrorCode; message: string; suggestion: string; rawCause: string },
+): never {
   const errorPayload = {
-    stage: info.stage,
-    message: `${info.message}（pi ${err.piVersion}）：${err.message}`,
-    errorCode: 'UPDATE_PI_DOWNLOAD_FAILED' as const,
-    suggestion: info.suggestion,
+    stage: params.stage,
+    message: params.message,
+    errorCode: params.errorCode,
+    suggestion: params.suggestion,
   }
   appendUpdateError({
     at: new Date().toISOString(),
-    source,
-    stage: 'downloading',
+    source: params.source,
+    stage: params.stage,
     errorCode: errorPayload.errorCode,
-    rawCause: err.message,
+    rawCause: params.rawCause,
     proxyUrl: resolveProxyUrl(readProxyConfig()),
   })
   const win = deps.getMainWindow()
@@ -125,4 +128,22 @@ export function reportPiPrefetchFailure(deps: IpcHandlerDeps, source: 'download'
     win.webContents.send(UPDATE_ERROR, errorPayload)
   }
   throw { message: errorPayload.message, stage: errorPayload.stage, errorCode: errorPayload.errorCode, suggestion: errorPayload.suggestion }
+}
+
+/**
+ * pi 预取失败的统一收尾：落 update-error.log、推 update:error、throw 可序列化对象（恒 throw）。
+ * 应用包不重下——下载阶段失败时 preloaded 已写，安装阶段失败时不清 preloaded。
+ * 原因码随文案透出：v0.13.9 的首启 404 正是靠原因码定位的。
+ */
+export function reportPiPrefetchFailure(deps: IpcHandlerDeps, source: 'download' | 'install', err: PiPrefetchError): never {
+  const errorCode = 'UPDATE_PI_DOWNLOAD_FAILED'
+  const info = UPDATE_ERROR_MESSAGES[errorCode]
+  reportUpdateErrorAndThrow(deps, {
+    source,
+    stage: info.stage,
+    errorCode,
+    message: `${info.message}（pi ${err.piVersion}）：${err.message}`,
+    suggestion: info.suggestion,
+    rawCause: err.message,
+  })
 }
