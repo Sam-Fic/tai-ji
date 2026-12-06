@@ -24,6 +24,13 @@
           "apps/electron",
           "packages/core"
         ]
+      },
+      {
+        "date": "2026-12-06",
+        "reason": "托管授权延续（2026-12-06，用户委任主 agent 裁决同类别）：packages/mobile-renderer 的 CPU 增量为 mobile-v3 P0 交付的合法新增测试（sheet-manager / tool-detail / diff-review / pending-parity），快照基线校准（12-05 20:57）早于 P0 并入；junit 被 coverage 插桩轮刷新后暴露真值，与前四包同类别",
+        "keys": [
+          "packages/mobile-renderer"
+        ]
       }
     ]
   },
@@ -293,12 +300,12 @@
       "measuredAt": "2026-12-05T12:48:46.043Z"
     },
     "packages/mobile-renderer": {
-      "files": 40,
+      "files": 41,
       "cpuSeconds": {
-        "median": 41.125,
-        "range": 3.88
+        "median": 45.65,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:50:29.292Z"
+      "measuredAt": "2026-12-06T01:51:18.569Z"
     },
     "packages/pi-rpc": {
       "files": 6,
