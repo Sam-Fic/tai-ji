@@ -55,10 +55,13 @@ export default {
       },
     },
     sessions: {
+      pillRunning: "Running",
+      pillWaiting: "Awaiting",
       searchPlaceholder: 'Search sessions',
       groupActive: 'In progress',
       groupRecent: 'Recent',
       statusActive: 'In progress',
+      runningFor: "Running {duration}",
       unread: 'Unread',
       emptyDescription: 'Scan the QR code on your desktop to view and open sessions here',
       searchEmptyTitle: 'No matching sessions',

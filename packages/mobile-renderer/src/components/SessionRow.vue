@@ -1,21 +1,21 @@
 <script setup lang="ts">
-// SessionRow —— 会话屏列表行（remote-use-mobile-v2 §7.1 components/ 段；v2 新建，与 v1
-// SessionListItem 无继承关系）。纯渲染组件：数据经 props 传入，无状态无编排——分组/
-// 长按手势/未读/删除级联归 SessionsScreen（logic 与呈现分层，v1 MobileSessionList ↔
-// SessionListItem 同款拆分）。
+// SessionRow —— 会话屏列表行（taiji mobile v3 spec §9.1.2/§9.1.3/§11.2；r2-s1 session-row 枚
+// 重构：文字 pill 编码替代状态点+状态词双编码，时间列双态「运行 MM:SS ↔ 挂钟冻结」）。
 //
-// 行构成（§7.1 会话列表行）：未读点 + 状态点（StatusDot 原语）+ 标题 + 摘要行 + 状态词 +
-// 相对时间。状态点语义色/脉冲由 StatusDot 原语承载（spec §6.5 映射表），本组件只做
-// MobileRowStatus → StatusDot 词表映射（'active' 摘要态 → 'streaming' 同族 accent 脉冲，
-// §6.19「状态点 accent 脉冲 + 状态词进行中」）。
+// 纯渲染组件：数据经 props 传入（行状态派生 = sessions-runtime mobileRowStatusOf 单源，
+// §10.3「状态派生只读，不在行内维护第二份状态」）。
 //
-// 摘要行数据源（显式口径）：已订阅会话 = 末条消息纯文本摘录（sessionExcerptOf，构建期由
-// SessionsScreen 传入）；未订阅会话 = cwd 尾段（项目位置是 remote-use 多项目场景下行的
-// 真实区分维度；摘要无消息源可取，显示位置信息优于留白）。dead 行摘要同未订阅口径。
-import { computed } from 'vue'
+// 行构成（spec §9.1.3 行规格）：未读小圆点 + 文字状态 pill（仅运行/待回答两类，其余状态
+// 普通行——§9.1.3「运行 / 待回答两类用文字 pill 编码；未读用小圆点；不再叠加状态点，
+// 避免同一事实三种编码」）+ 标题（16px/600 单行省略）+ 摘要（13px 单行省略）+ 项目/分支
+// （12px）+ 时间列（运行中「运行 MM:SS」本端观察走表；结束挂钟时间冻结，§11.2「停止后
+// 会话行时间切为挂钟时间并冻结，不再用运行 MM:SS 的读数冒充时钟」）。
+//
+// 行级运行计时（R1 已登记风险）：运行族行挂 1s interval 更新读数，轮次数 = 运行中行数
+// （通常 ≤2）；case T4 实测掉帧则降级为仅活跃会话行显示（design 非功能表处置预案）。
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { StatusDot, type StatusDotStatus } from '@taiji/ui'
-import type { MobileRowStatus, MobileSessionRowModel } from '../shell/sessions-runtime'
+import type { MobileSessionRowModel } from '../shell/sessions-runtime'
 
 const props = defineProps<{
   model: MobileSessionRowModel
@@ -30,52 +30,83 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-/** MobileRowStatus → StatusDot 词表（'active' 摘要态并入 accent 脉冲同族，§6.19） */
-const DOT_STATUS: Record<MobileRowStatus, StatusDotStatus> = {
-  streaming: 'streaming',
-  pending: 'pending',
-  compacting: 'compacting',
-  waiting: 'waiting',
-  retrying: 'retrying',
-  working: 'working',
-  done: 'done',
-  error: 'error',
-  stopped: 'stopped',
-  dead: 'dead',
-  active: 'streaming',
+/** 运行族（文字 pill「运行中」编码；9 态瞬态 + active 摘要态同族） */
+const RUNNING_STATUSES: ReadonlySet<string> = new Set([
+  'streaming', 'working', 'compacting', 'retrying', 'pending', 'active',
+])
+
+const isRunning = computed(() => RUNNING_STATUSES.has(props.model.status))
+const isWaiting = computed(() => props.model.status === 'waiting')
+
+// ── 时间列双态（spec §9.1.3 / §11.2）─────────────────────────────────────────
+
+/** 运行读数 tick（1s 粒度；产品功能定时——ADR-0122 白名单「产品功能定时」，计时显示语义） */
+const RUN_TICK_MS = 1000
+
+const runningSince = ref<number | null>(null)
+const nowTick = ref(Date.now())
+let ticker: ReturnType<typeof setInterval> | null = null
+
+watch(isRunning, (running) => {
+  if (running && runningSince.value === null) {
+    runningSince.value = Date.now()
+    ticker = setInterval(() => {
+      nowTick.value = Date.now()
+    }, RUN_TICK_MS)
+  } else if (!running) {
+    runningSince.value = null
+    if (ticker !== null) clearInterval(ticker)
+    ticker = null
+  }
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (ticker !== null) clearInterval(ticker)
+  ticker = null
+})
+
+/** 两位补零宽度（计时格式，同 turn-timer PAD_WIDTH 口径常量） */
+const PAD_WIDTH = 2
+
+function pad2(n: number): string {
+  return String(n).padStart(PAD_WIDTH, '0')
 }
 
-const statusWord = computed(() =>
-  props.model.status === 'active'
-    ? t('mobile.sessions.statusActive')
-    : t(`mobile.sessionList.status.${props.model.status}`),
+function formatClock(ts: number): string {
+  const d = new Date(ts)
+  const sameDay = new Date().toDateString() === d.toDateString()
+  return sameDay
+    ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+    : `${d.getMonth() + 1}/${d.getDate()}`
+}
+
+/** 秒换算除数（ms→s）与分钟位换算（计时格式单位边界，同 turn-timer 口径常量） */
+const MS_PER_SECOND = 1000
+const SECONDS_PER_MINUTE = 60
+
+function formatRunDuration(fromMs: number, nowMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor((nowMs - fromMs) / MS_PER_SECOND))
+  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE)
+  const seconds = totalSeconds % SECONDS_PER_MINUTE
+  return `${pad2(minutes)}:${pad2(seconds)}`
+}
+
+/** 运行族行显示本端观察读数（接入已运行回合时起点=接入时刻，「运行」措辞同已观察口径）；
+ *  非运行行挂钟时间（今天 HH:MM / 跨天 M/D）——停止即冻结（lastActiveAt 不再推进）。 */
+const timeText = computed(() =>
+  isRunning.value && runningSince.value !== null
+    ? t('mobile.sessions.runningFor', { duration: formatRunDuration(runningSince.value, nowTick.value) })
+    : formatClock(props.model.summary.lastActiveAt),
 )
 
-const dotLabel = computed(() => `${props.model.summary.label}·${statusWord.value}`)
+// ── 项目 / 分支行（spec §9.1.3：12px，项目与分支不得重复同一词）───────────────
 
-// ── 相对时间（§7.1 会话屏「相对时间展示」）──────────────────────────────────────
-
-const MINUTE_MS = 60_000
-const MINUTES_PER_HOUR = 60
-const HOURS_PER_DAY = 24
-const HOUR_MS = MINUTES_PER_HOUR * MINUTE_MS
-const DAY_MS = HOURS_PER_DAY * HOUR_MS
-/** 7 天内显相对词，更早回落 M/D 绝对日期（相对词超过一周可读性差） */
-const RELATIVE_WINDOW_DAYS = 7
-
-function formatRelativeTime(ts: number, now: number): string {
-  const diff = now - ts
-  if (diff < MINUTE_MS) return t('mobile.sessions.justNow')
-  if (diff < HOUR_MS) return t('mobile.sessions.minutesAgo', { n: Math.floor(diff / MINUTE_MS) })
-  if (diff < DAY_MS) return t('mobile.sessions.hoursAgo', { n: Math.floor(diff / HOUR_MS) })
-  if (diff < RELATIVE_WINDOW_DAYS * DAY_MS) return t('mobile.sessions.daysAgo', { n: Math.floor(diff / DAY_MS) })
-  const d = new Date(ts)
-  return `${d.getMonth() + 1}/${d.getDate()}`
-}
-
-// 相对时间随渲染时刻取 now（列表重渲染即刷新；不挂自转计时器——时间平抑红线之外，
-// 纯展示量驱动来源是分区/列表变化，会话在列表页无逐分重渲染需求）
-const relativeTime = computed(() => formatRelativeTime(props.model.summary.lastActiveAt, Date.now()))
+const projectLine = computed(() => {
+  const branch = props.model.summary.gitBranch
+  const cwdTail = props.model.summary.cwd.split('/').filter(Boolean).pop() ?? ''
+  if (branch && branch !== cwdTail) return `${cwdTail} · ${branch}`
+  return branch ?? cwdTail
+})
 
 function onOpen(): void {
   emit('open', props.model.summary.id)
@@ -84,49 +115,58 @@ function onOpen(): void {
 
 <template>
   <li>
-    <!-- role="button" 条目（原生 button 由 vue_rules_checker 拦；ui Button 形态不符列表条目，
-         v1 SessionListItem 先例）。指针事件不声明 emit、走 attrs 透传：长按手势逻辑居
-         SessionsScreen（v1 MobileSessionList 在组件标签上直绑 @pointerdown 同款）。 -->
+    <!-- role="button" 条目（原生 button 由 vue_rules_checker 拦）。指针事件不声明 emit、
+         走 attrs 透传：长按手势逻辑居 SessionsScreen。行规格 min 72px（spec §9.1.3）。 -->
     <div
       role="button"
       tabindex="0"
-      class="flex w-full cursor-pointer gap-2 rounded-md px-2 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      class="flex min-h-[72px] w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
       :class="props.active ? 'bg-accent-soft' : 'active:bg-surface-hover'"
       :data-testid="`session-row-${props.model.summary.id}`"
       @click="onOpen"
       @keydown.enter="onOpen"
     >
-      <!-- 未读点（§6.3：新投递/新终态且非活跃 → 点亮；点入即清） -->
+      <!-- 未读点（spec §9.1.3：未读用小圆点；点入即清） -->
       <span
         v-if="props.model.unread"
-        class="mt-1.5 size-2 shrink-0 rounded-full bg-accent"
+        class="mt-2 size-2 shrink-0 rounded-full bg-accent"
         :aria-label="t('mobile.sessions.unread')"
         role="img"
         data-testid="session-row-unread"
       />
-      <StatusDot
-        class="mt-2"
-        :status="DOT_STATUS[props.model.status]"
-        :label="dotLabel"
-        data-testid="session-row-status-dot"
-      />
       <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span class="truncate text-sm font-medium text-neutral-fg">{{ props.model.summary.label }}</span>
+        <!-- 标题 16px/600 单行省略（spec §9.1.3） -->
+        <span class="truncate text-base font-semibold text-neutral-fg">{{ props.model.summary.label }}</span>
+        <!-- 摘要 13px 单行省略（已订阅 = 末条消息摘录；未订阅 = cwd 尾段） -->
         <span
           v-if="props.excerpt !== ''"
           data-testid="session-row-excerpt"
-          class="truncate text-xs text-neutral-mid"
+          class="truncate text-[13px] leading-tight text-neutral-mid"
         >{{ props.excerpt }}</span>
+        <!-- 项目 / 分支 12px 单行省略（spec §9.1.3） -->
+        <span
+          v-if="projectLine !== ''"
+          data-testid="session-row-project"
+          class="truncate text-xs text-neutral-mid"
+        >{{ projectLine }}</span>
       </span>
-      <span class="flex shrink-0 flex-col items-end gap-0.5">
+      <span class="flex shrink-0 flex-col items-end gap-1">
+        <!-- 时间列：运行中「运行 MM:SS」走表；结束挂钟冻结（§11.2） -->
         <span
           data-testid="session-row-time"
-          class="text-xs text-neutral-mid"
-        >{{ relativeTime }}</span>
+          class="text-xs tabular-nums text-neutral-mid"
+        >{{ timeText }}</span>
+        <!-- 文字状态 pill：仅运行/待回答两类编码（§9.1.3「不再叠加状态点」——StatusDot 已删） -->
         <span
+          v-if="isRunning"
           data-testid="session-row-status"
-          class="text-xs text-neutral-mid"
-        >{{ statusWord }}</span>
+          class="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-medium leading-none text-accent"
+        >{{ t('mobile.sessions.pillRunning') }}</span>
+        <span
+          v-else-if="isWaiting"
+          data-testid="session-row-status"
+          class="rounded-full bg-[var(--warning-soft,--accent-soft)] px-2 py-0.5 text-xs font-medium leading-none text-[var(--warning,--accent)]"
+        >{{ t('mobile.sessions.pillWaiting') }}</span>
       </span>
     </div>
   </li>

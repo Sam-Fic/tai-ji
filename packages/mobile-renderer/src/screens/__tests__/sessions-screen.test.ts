@@ -148,8 +148,8 @@ describe('SessionsScreen（使用者视角 DOM 断言）', () => {
     const activeGroup = wrapper.find('[data-testid="sessions-group-active"]')
     expect(activeGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
     expect(activeGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(false)
-    // 状态词「进行中」（§6.19 摘要态状态词）
-    expect(row(wrapper, 's-active').find('[data-testid="session-row-status"]').text()).toBe('进行中')
+    // 文字 pill「运行中」（spec §9.1.3：运行族文字 pill 编码，active 摘要态入运行族）
+    expect(row(wrapper, 's-active').find('[data-testid="session-row-status"]').text()).toBe('运行中')
     wrapper.unmount()
   })
 
@@ -159,15 +159,21 @@ describe('SessionsScreen（使用者视角 DOM 断言）', () => {
     expect(recentGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
     expect(recentGroup.find('[data-testid="session-row-s-dead"]').exists()).toBe(true)
     expect(recentGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(false)
-    expect(row(wrapper, 's-dead').find('[data-testid="session-row-status"]').text()).toBe('已退出')
+    // dead 行无 pill（spec §9.1.3：仅运行/待回答两类编码——dead 普通行，StatusDot 已删）
+    expect(row(wrapper, 's-dead').find('[data-testid="session-row-status"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('相对时间与摘要行呈现（未订阅行摘要 = cwd 尾段）', async () => {
+  it('时间列双态与摘要行呈现（运行族走表 / 非运行挂钟；未订阅行摘要 = cwd 尾段）', async () => {
     const wrapper = await mountScreen()
-    // s-active lastActiveAt = NOW - 30s（< 1min）→ 「刚刚」；摘要 = /tmp/billing 尾段
-    expect(row(wrapper, 's-active').find('[data-testid="session-row-time"]').text()).toBe('刚刚')
+    // s-active 运行族 → 「运行 MM:SS」走表（spec §9.1.3）；摘要 = /tmp/billing 尾段
+    expect(row(wrapper, 's-active').find('[data-testid="session-row-time"]').text()).toMatch(/^运行 \d{2}:\d{2}$/)
     expect(row(wrapper, 's-active').find('[data-testid="session-row-excerpt"]').text()).toBe('billing')
+    // s-done 非运行 → 挂钟时间（今天 HH:MM 形态，spec §11.2 冻结语义）
+    // fixture lastActiveAt 可能跨天（M/D 形态）——断言挂钟族形态（HH:MM 或 M/D）
+    expect(row(wrapper, 's-done').find('[data-testid="session-row-time"]').text()).toMatch(/^(\d{2}:\d{2}|\d{1,2}\/\d{1,2})$/)
+    // 项目 / 分支行（spec §9.1.3 12px）
+    expect(row(wrapper, 's-active').find('[data-testid="session-row-project"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

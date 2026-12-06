@@ -57,10 +57,13 @@ export default {
       },
     },
     sessions: {
+      pillRunning: "运行中",
+      pillWaiting: "待回答",
       searchPlaceholder: '搜索会话',
       groupActive: '进行中',
       groupRecent: '最近',
       statusActive: '进行中',
+      runningFor: "运行 {duration}",
       unread: '未读',
       emptyDescription: '从桌面扫码连接后，在这里查看和进入会话',
       searchEmptyTitle: '没有匹配的会话',
