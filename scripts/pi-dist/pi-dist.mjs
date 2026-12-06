@@ -40,13 +40,19 @@ function upstreamAsset(platform, arch) {
 }
 async function extract(asset, destination) {
   mkdirSync(destination, { recursive: true })
-  if (asset.endsWith('.zip')) execFileSync('unzip', ['-q', asset, '-d', destination])
-  else execFileSync('tar', ['xzf', asset, '-C', destination])
-  const nested = join(destination, 'pi')
-  if (existsSync(nested)) {
-    for (const entry of readdirSync(nested)) renameSync(join(nested, entry), join(destination, entry))
-    rmSync(nested, { recursive: true })
+  if (asset.endsWith('.zip')) {
+    execFileSync('unzip', ['-q', asset, '-d', destination])
+    const nested = join(destination, 'pi')
+    if (existsSync(nested)) {
+      for (const entry of readdirSync(nested)) renameSync(join(nested, entry), join(destination, entry))
+      rmSync(nested, { recursive: true })
+    }
+    return
   }
+  // 显式成员清单 + 前缀剥离：不依赖递归解压后的 flatten 改名（runner GNU tar 对
+  // 某些目录条目曾出现解压集缺成员的确定性分歧，具名提取绕开该行为差异）
+  execFileSync('tar', ['xzf', asset, '-C', destination, '--strip-components=1',
+    'pi/pi', 'pi/assets', 'pi/theme', 'pi/export-html', 'pi/package.json', 'pi/photon_rs_bg.wasm'])
 }
 for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   const assetName = upstreamAsset(platform, arch)
@@ -66,7 +72,13 @@ for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   renameSync(sourceBinary, binary)
   chmodSync(binary, 0o755)
   for (const resource of ['assets', 'theme', 'export-html', 'package.json', 'photon_rs_bg.wasm']) {
-    if (!existsSync(join(extracted, resource))) throw new Error(`upstream-resource-missing:${resource}`)
+    if (!existsSync(join(extracted, resource))) {
+      // 诊断：缺资源时把实际解压清单 + 归档内条目打进错误（bsdtar/GNU tar 分歧定位）
+      const listing = readdirSync(extracted).join(',')
+      let archiveTheme = ''
+      try { archiveTheme = execFileSync('tar', ['tzf', asset]).toString().split('\n').filter((l) => l.includes(resource)).slice(0, 5).join(' | ') } catch { archiveTheme = '(tzf failed)' }
+      throw new Error(`upstream-resource-missing:${resource} | extracted=[${listing}] | archive[${resource}]=${archiveTheme || '(none)'}`)
+    }
     renameSync(join(extracted, resource), join(pkg, resource))
   }
   writeFileSync(join(pkg, 'package.json'), JSON.stringify({
@@ -78,5 +90,7 @@ for (const [platform, arch] of PI_PLATFORM_MATRIX) {
   const integrity = `sha512-${createHash('sha512').update(readFileSync(tarball)).digest('base64')}`
   console.log(`${piPackageName(platform, arch)} ${version} ${integrity}`)
   if (mode === 'dry-run') execFileSync('npm', ['publish', tarball, '--dry-run', '--ignore-scripts'], { cwd: ROOT, stdio: 'inherit' })
-  if (mode === 'publish') execFileSync('npm', ['publish', tarball, '--provenance', '--access', 'public'], { cwd: ROOT, stdio: 'inherit' })
+  // 不带 --provenance：重打包的是上游官方产物，包内容的溯源在 SHA256SUMS verify 段已闭环；
+  // workflow_dispatch 场景的 sigstore bundle 曾被 registry E422 拒收（2026-12-06 实测）
+  if (mode === 'publish') execFileSync('npm', ['publish', tarball, '--access', 'public'], { cwd: ROOT, stdio: 'inherit' })
 }

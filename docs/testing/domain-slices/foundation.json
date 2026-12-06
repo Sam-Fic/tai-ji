@@ -24,6 +24,7 @@
       "packages/shared/src/crash-journal-schema.ts",
       "packages/shared/src/platform-capabilities.ts",
       "packages/shared/src/fs-semantics.ts",
+      "packages/shared/src/pi-distribution.ts",
       "packages/shared/src/platform-kind.ts",
       "packages/shared/src/ipc-endpoint.ts"
     ],
