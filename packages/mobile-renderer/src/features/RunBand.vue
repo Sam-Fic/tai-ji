@@ -10,8 +10,8 @@
 //   toolCalls 条目本体，无源段省略——spec §9.3.3「无进度源时不显示假进度」。
 // 占用判据 = running prop（父级 isActive 同源）；无子代理时子代理段省略。
 //
-// 交互：点击 → openSheet('subagentList')（sheet-manager 单槽互斥，§6.13）；已停止不渲染
-// 不占位（停止后隐藏，强调色撤离）。
+// 交互：点击 → openSheet('runSettings', 快照)（r2-s3 G4 运行设置 Sheet；数值与运行带
+// 同源传递——Sheet 零自建观察实例）；已停止不渲染不占位（停止后隐藏，强调色撤离）。
 import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@lucide/vue'
@@ -38,6 +38,15 @@ const { t } = useI18n()
 
 const runningCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
 
+/** 打开运行设置 Sheet（快照载荷——打开时刻观察数值，spec §9.3.8 与运行带一致） */
+function openRunSettings(): void {
+  openSheet('runSettings', {
+    observedRound: props.observedRound,
+    completedSteps: props.completedSteps,
+    totalSteps: props.totalSteps,
+  })
+}
+
 /** 运行带显示 = 会话运行中（子代理计数 >0 仅决定子代理段是否出现，spec §9.3.2） */
 const visible = computed(() => props.running)
 </script>
@@ -52,8 +61,8 @@ const visible = computed(() => props.running)
     class="flex shrink-0 cursor-pointer items-center gap-1.5 border-b border-[var(--border)] px-3 py-2 text-xs text-neutral-mid outline-none active:bg-bg-input focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
     data-testid="mobile-run-band"
     :aria-label="t('mobile.runBand.open', { count: runningCount > 0 ? runningCount : 1 })"
-    @click="openSheet('subagentList')"
-    @keydown.enter="openSheet('subagentList')"
+    @click="openRunSettings"
+    @keydown.enter="openRunSettings"
   >
     <span class="relative flex size-2 shrink-0" aria-hidden="true">
       <span v-if="!pulseSuspended" class="absolute inline-flex h-full w-full rounded-full bg-accent opacity-60 motion-safe:animate-ping" data-testid="mobile-run-band-pulse" />

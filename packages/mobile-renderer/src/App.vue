@@ -59,6 +59,8 @@ import ConnectScreen from './screens/ConnectScreen.vue'
 import FormSheet from './features/FormSheet.vue'
 import ModelSheet from './features/ModelSheet.vue'
 import InputOverlay from './features/InputOverlay.vue'
+import RunSettingsSheet from './features/RunSettingsSheet.vue'
+import type { SheetState } from './shell/sheet-manager'
 import QueueSheet from './features/QueueSheet.vue'
 import NewTaskSheet from './features/NewTaskSheet.vue'
 import PermissionSheet from './features/PermissionSheet.vue'
@@ -345,6 +347,12 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     <InputOverlay
       v-if="activeSheet === 'inputOverlay'"
       :session-id="activeSessionId ?? ''"
+    />
+    <!-- 运行设置 Sheet（r2-s3 G4：数值快照与运行带同源传递） -->
+    <RunSettingsSheet
+      v-if="activeSheet === 'runSettings'"
+      :session-id="activeSessionId ?? ''"
+      :payload="(sheetState as Extract<SheetState, { name: 'runSettings' }>).payload"
     />
     <!-- 队列 Sheet（r2-s2 G7：摘要条点击开；动作编排 = 取消/编辑/重试） -->
     <QueueSheet

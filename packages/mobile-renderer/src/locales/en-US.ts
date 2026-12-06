@@ -242,6 +242,16 @@ export default {
       permissionDenied: 'Permission request denied',
       subagentStopped: 'Stopped subagent {name}',
     },
+    runSettings: {
+      'title': 'Run settings',
+      'model': 'Model & thinking',
+      'modelNone': 'Not set',
+      'round': 'Round',
+      'steps': 'Steps',
+      'subagents': 'Subagents',
+      'subagentsOpen': 'View subagents',
+      'stop': 'Stop turn',
+    },
     runBand: {
       running: '{count} subagents running',
       runningGeneric: 'Running',

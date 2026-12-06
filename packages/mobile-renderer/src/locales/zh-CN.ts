@@ -244,6 +244,16 @@ export default {
       permissionDenied: '已拒绝本次权限请求',
       subagentStopped: '已停止子代理 {name}',
     },
+    runSettings: {
+      'title': '运行设置',
+      'model': '模型与思考档',
+      'modelNone': '未设置',
+      'round': '轮次',
+      'steps': '步数',
+      'subagents': '子代理',
+      'subagentsOpen': '查看子代理',
+      'stop': '停止本轮',
+    },
     runBand: {
       running: '{count} 个子代理运行中',
       runningGeneric: '运行中',

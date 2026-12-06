@@ -32,6 +32,13 @@
 import { computed, ref, type Ref } from 'vue'
 
 /** 工具详情 Sheet 载荷（mobile-v3 P0 枝 2 消费；形状 = api.md 契约表） */
+/** runSettings 快照载荷（打开时刻的观察数值——与运行带同源传递，Sheet 零自建观察实例） */
+export interface RunSettingsSheetPayload {
+  observedRound: number
+  completedSteps: number
+  totalSteps: number
+}
+
 export interface ToolDetailSheetPayload {
   /** 载荷归属会话（消费方关闭挂点按此判 config.sessions 成员资格） */
   readonly sessionId: string
@@ -53,6 +60,7 @@ export interface DiffReviewSheetPayload {
 export interface SheetPayloadMap {
   toolDetail: ToolDetailSheetPayload
   diffReview: DiffReviewSheetPayload
+  runSettings: RunSettingsSheetPayload
 }
 
 /** 带载荷 Sheet 名集合 */
@@ -68,12 +76,14 @@ export type SheetName =
   | 'inputOverlay'
   | 'queue'
   | 'subagentList'
+  | 'runSettings'
   | 'toolDetail'
   | 'diffReview'
 
 /** 槽位判别联合：带载荷槽 payload 类型由 name 收窄；无载荷槽 payload 恒 undefined */
 export type SheetState =
   | { readonly name: 'toolDetail'; readonly payload: ToolDetailSheetPayload }
+  | { readonly name: 'runSettings'; readonly payload: RunSettingsSheetPayload }
   | { readonly name: 'diffReview'; readonly payload: DiffReviewSheetPayload }
   | { readonly name: Exclude<SheetName, WithPayloadName>; readonly payload: undefined }
 
@@ -91,13 +101,14 @@ export const activeSheet: Readonly<Ref<SheetName | null>> = computed(() => state
 export const sheetState: Readonly<Ref<SheetState | null>> = computed(() => state.value)
 
 function isWithPayloadName(name: SheetName): name is WithPayloadName {
-  return name === 'toolDetail' || name === 'diffReview'
+  return name === 'toolDetail' || name === 'diffReview' || name === 'runSettings'
 }
 
 /** 内部构造：payload 类型随 name 收窄进判别成员（调用侧形状由 openSheet 重载签名保证） */
 function toState(name: SheetName, payload: SheetPayloadMap[WithPayloadName] | undefined): SheetState {
   if (name === 'toolDetail') return { name, payload: payload as ToolDetailSheetPayload }
   if (name === 'diffReview') return { name, payload: payload as DiffReviewSheetPayload }
+  if (name === 'runSettings') return { name, payload: payload as RunSettingsSheetPayload }
   return { name, payload: undefined }
 }
 
@@ -112,6 +123,7 @@ function focusCandidate(): HTMLElement | null {
  * 被顶掉的旧 Sheet 关闭波由其 closeAutoFocus 守卫让位）。同名重开 = 幂等不重放（槽名
  * 不变 → activeSheet 视图无变化，消费方 watch 不触发）；带载荷槽同名重开时载荷原地更新。
  */
+export function openSheet(name: 'runSettings', payload: RunSettingsSheetPayload): void
 export function openSheet(name: 'toolDetail', payload: ToolDetailSheetPayload): void
 export function openSheet(name: 'diffReview', payload: DiffReviewSheetPayload): void
 export function openSheet(name: Exclude<SheetName, WithPayloadName>): void

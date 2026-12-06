@@ -1,0 +1,96 @@
+<script setup lang="ts">
+// RunSettingsSheet —— 运行设置 Sheet（r2-s3 G4，spec §9.3.7/§9.3.8）。
+//
+// 数值源纪律：轮次/步数 = 打开时刻快照（RunBand 点击经 sheet-manager payload 同源传递，
+// 零自建观察实例——u-chat 抽取纪律）；子代理数 = runningSubagentRecordsOf 即时读（与
+// RunBand 同函数同源）；模型/思考档 = liveStateOf 投影（单源，无复制）。
+// 停止本轮 = app-runtime abort（message.abort 既有通路，spec §9.3.7）；已停止态无停止
+// 按钮（重复停止无入口——§9.2.9 三处一致）。
+// 不提供暂停/继续与通知/触觉开关（spec §9.3.7 明示不新增）。
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ChevronRight, Square } from '@lucide/vue'
+import { closeSheet, openSheet, type RunSettingsSheetPayload } from '../shell/sheet-manager'
+import { runningSubagentRecordsOf } from '../shell/subagent-records'
+import { liveStateOf, useChatInstance, appendActionNotice } from '../shell/app-runtime'
+
+const props = defineProps<{ sessionId: string; payload: RunSettingsSheetPayload }>()
+
+const { t } = useI18n()
+
+const live = computed(() => liveStateOf(props.sessionId))
+const subagentCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
+
+/** 子代理行可见性：运行中且有子代理（spec §9.3.2 段省略语义一致） */
+async function onStop(): Promise<void> {
+  try {
+    await useChatInstance.abort(props.sessionId)
+    appendActionNotice(props.sessionId, t('mobile.notices.turnAborted'))
+  } catch (e) {
+    // 降级策略：best-effort 中断，失败留痕不造假成功（spec §9.3.7「失败仅留痕」）
+    console.error('[runSettings] abort failed:', e)
+  } finally {
+    closeSheet()
+  }
+}
+</script>
+
+<template>
+  <div class="flex flex-col gap-3 p-4" data-testid="mobile-run-settings-sheet">
+    <h2 class="text-sm font-semibold text-neutral-fg">{{ t('mobile.runSettings.title') }}</h2>
+
+    <!-- 模型与思考档（§9.3.7：复用 model 能力展示；完整切换走模型菜单——点击换槽 model） -->
+    <div
+      role="button"
+      tabindex="0"
+      class="flex items-center justify-between rounded-md px-2 py-2 text-xs active:bg-bg-input"
+      data-testid="mobile-run-settings-model"
+      @click="openSheet('model')"
+      @keydown.enter="openSheet('model')"
+    >
+      <span class="text-neutral-mid">{{ t('mobile.runSettings.model') }}</span>
+      <span class="flex items-center gap-1 text-neutral-fg">
+        {{ live?.modelId?.split('/').pop() ?? t('mobile.runSettings.modelNone') }}
+        <template v-if="live?.thinkingLevel">· {{ live.thinkingLevel }}</template>
+        <ChevronRight class="size-3.5 text-neutral-mid" />
+      </span>
+    </div>
+
+    <!-- 观察数值段（快照与运行带同源一致，spec §9.3.8） -->
+    <dl class="grid grid-cols-3 gap-2 text-center text-xs" data-testid="mobile-run-settings-stats">
+      <div class="rounded-md bg-bg-input px-1 py-2">
+        <dt class="text-neutral-mid">{{ t('mobile.runSettings.round') }}</dt>
+        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-round">{{ payload.observedRound }}</dd>
+      </div>
+      <div class="rounded-md bg-bg-input px-1 py-2">
+        <dt class="text-neutral-mid">{{ t('mobile.runSettings.steps') }}</dt>
+        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-steps">{{ payload.completedSteps }}/{{ payload.totalSteps }}</dd>
+      </div>
+      <div
+        role="button"
+        tabindex="0"
+        class="rounded-md bg-bg-input px-1 py-2"
+        :class="subagentCount > 0 ? 'cursor-pointer' : ''"
+        data-testid="mobile-run-settings-subagents"
+        :aria-label="t('mobile.runSettings.subagentsOpen')"
+        @click="subagentCount > 0 && openSheet('subagentList')"
+        @keydown.enter="subagentCount > 0 && openSheet('subagentList')"
+      >
+        <dt class="text-neutral-mid">{{ t('mobile.runSettings.subagents') }}</dt>
+        <dd class="mt-0.5 text-sm text-neutral-fg">{{ subagentCount }}</dd>
+      </div>
+    </dl>
+
+    <!-- 停止本轮（运行中可用；失败仅留痕不造假成功；已停止态不渲染——§9.2.9 一致性） -->
+    <!-- taste:allow-native-button 危险动作钮（bg-danger-soft 全宽语义；组件 Button 无危险色变体档——分组切换段同豁免通道） -->
+    <button
+      type="button"
+      class="flex h-10 items-center justify-center gap-1.5 rounded-md bg-danger-soft text-xs font-medium text-danger transition-colors active:opacity-80"
+      data-testid="mobile-run-settings-stop"
+      @click="onStop"
+    >
+      <Square class="size-3.5" />
+      {{ t('mobile.runSettings.stop') }}
+    </button>
+  </div>
+</template>
