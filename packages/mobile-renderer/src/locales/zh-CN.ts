@@ -213,6 +213,10 @@ export default {
       untitled: '未命名会话',
       observed: '已观察 {duration}',
       steps: '{count} 步',
+      stepsProgress: '已完成 {completed} / {total} 步',
+      statusRunning: '生成中',
+      statusWaiting: '待回答',
+      statusStopped: '已停止',
       modelChip: '切换模型与思考档',
       more: '更多命令',
       askBar: '有待回答的提问，点击作答',
@@ -230,6 +234,9 @@ export default {
     },
     runBand: {
       running: '{count} 个子代理运行中',
+      runningGeneric: '运行中',
+      round: '第 {round} 轮',
+      steps: '已完成 {completed} / {total} 步',
       open: '查看运行中的子代理',
     },
     messageStream: {

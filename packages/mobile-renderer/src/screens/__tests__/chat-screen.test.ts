@@ -249,7 +249,7 @@ describe('回合计时与步数（§6.21 / 验收条款 3）', () => {
     await nextTick()
 
     expect(wrapper.get('[data-testid="chat-step-count"]').text()).toBe(
-      tOf('mobile.chat.steps', { count: 2 }),
+      tOf('mobile.chat.stepsProgress', { completed: 2, total: 3 }),
     )
     wrapper.unmount()
   })

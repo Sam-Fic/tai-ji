@@ -82,10 +82,38 @@ const chipText = computed(() => {
   return levelKey ? `${live.modelId} · ${t(`mobile.model.level.${levelKey}`)}` : live.modelId
 })
 
-// ── 回合计时与步数（§6.21 客户端派生；观察形态在 ./features/turn-observation，两屏共用）──
+// ── 回合计时与步数（§6.21 客户端派生；观察形态在 ./features/turn-observation，观察实例
+//    唯一——RunBand 的轮次/步数段经 props 下发，禁第二套 tick/轮次计数）──
 
 const isActive = computed(() => chatStore.isActive(props.sessionId))
-const { observedDuration, completedSteps } = useTurnObservation(computed(() => props.sessionId))
+const { observedDuration, completedSteps, totalSteps, observedRound } = useTurnObservation(computed(() => props.sessionId))
+
+/** 停止定格（spec §9.3.2「已停止 + 时间」/§9.3.3 停止后强调色撤离）：isActive 下降沿时把
+ *  最后观察值冻结（计时停走、步数定格）——区分「无观察历史（非运行会话，状态行不渲染
+ *  运行现场）」与「本轮已结束（已停止态，冻结呈现）」。正常完成与手动停止同一终态口径
+ *  （spec 页头状态行只有生成中/待回答/已停止三态，不再细分停止原因）。 */
+const stoppedFrozen = ref<{ duration: string; steps: number; round: number } | null>(null)
+watch(isActive, (active, prev) => {
+  if (prev === true && active === false) {
+    stoppedFrozen.value = { duration: observedDuration.value, steps: completedSteps.value, round: observedRound.value }
+  }
+  if (active === true) stoppedFrozen.value = null
+})
+
+/** 页头状态行三态（spec §9.3.2）：生成中（含计时）→ 待回答 → 已停止（冻结）；无观察历史
+ *  且非运行 = 空串（非运行会话不渲染运行现场，§9.3.8） */
+const statusLine = computed(() => {
+  if (isActive.value) {
+    const timer = observedDuration.value
+    const parts: string[] = [t('mobile.chat.statusRunning')]
+    if (timer) parts.push(t('mobile.chat.observed', { duration: timer }))
+    if (totalSteps.value > 0) parts.push(t('mobile.chat.stepsProgress', { completed: completedSteps.value, total: totalSteps.value }))
+    return parts.join(' · ')
+  }
+  if (props.askPending) return t('mobile.chat.statusWaiting')
+  if (stoppedFrozen.value !== null) return t('mobile.chat.statusStopped')
+  return ''
+})
 
 // ── 出错条（§6.14；回合失败 = 分区尾 assistant error 消息 ∧ 非生成中）────────────
 
@@ -160,13 +188,14 @@ watch(shellRoute, (to, from) => {
       </Button>
       <div class="min-w-0 flex-1">
         <p class="truncate text-sm font-medium text-neutral-fg" data-testid="chat-title">{{ title }}</p>
-        <!-- 状态行（§6.21）：计时仅生成中显示（已观察措辞——显示的是本端观察时长非回合
-             真实耗时）；步数 = 本回合工具完成计数 -->
+        <!-- 状态行（spec §9.3.2 三态：生成中/待回答/已停止）；计时仅生成中显示（已观察
+             措辞——显示的是本端观察时长非回合真实耗时），停止后冻结不续走 -->
         <p class="truncate text-xs text-neutral-mid" data-testid="chat-status-line">
           <template v-if="isActive && observedDuration">
             <span data-testid="chat-observed-timer">{{ t('mobile.chat.observed', { duration: observedDuration }) }}</span>
-            <span v-if="completedSteps > 0"> · <span data-testid="chat-step-count">{{ t('mobile.chat.steps', { count: completedSteps }) }}</span></span>
+            <span v-if="totalSteps > 0"> · <span data-testid="chat-step-count">{{ t('mobile.chat.stepsProgress', { completed: completedSteps, total: totalSteps }) }}</span></span>
           </template>
+          <template v-else-if="statusLine">{{ statusLine }}</template>
         </p>
       </div>
       <!-- 模型 chip（§7.2 F9）：liveState 权威值 + 思考档短词；点击 → ModelSheet（回执写
@@ -195,7 +224,13 @@ watch(shellRoute, (to, from) => {
       </Button>
     </header>
 
-    <RunBand :session-id="sessionId" />
+    <RunBand
+      :session-id="sessionId"
+      :running="isActive"
+      :observed-round="observedRound"
+      :completed-steps="completedSteps"
+      :total-steps="totalSteps"
+    />
 
     <MobileMessageStream :session-id="sessionId" />
 

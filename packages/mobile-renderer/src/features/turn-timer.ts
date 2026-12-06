@@ -40,6 +40,19 @@ export function countCompletedToolCalls(messages: readonly Message[], fromIndex:
 }
 
 /**
+ * 本回合工具调用总数（含在途 running；spec §9.3.3 运行带「已完成 M / K 步」的 K 段）。
+ * 事实源 = toolCalls 条目本体（running → completed 原地翻转，core entry-overlay），非假进度；
+ * 总数随回合推进增长，K ≥ M 恒成立。
+ */
+export function countTurnToolCalls(messages: readonly Message[], fromIndex: number): number {
+  let count = 0
+  for (let i = Math.max(0, fromIndex); i < messages.length; i++) {
+    count += messages[i]?.toolCalls?.length ?? 0
+  }
+  return count
+}
+
+/**
  * 回合起点消息索引（上升沿观察时调用）：分区尾部锚点 = max(0, length - 1)——观察时最后
  * 一条至多是刚 append 的 assistant 占位 / 本回合触发消息，向前多含一条的代价是上一回合
  * 尾消息的完成工具计数被并入（仅当上升沿与上回合尾消息相邻且上回合终态帧未先到——

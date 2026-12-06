@@ -211,6 +211,10 @@ export default {
       untitled: 'Untitled session',
       observed: 'Observed {duration}',
       steps: '{count} steps',
+      stepsProgress: 'Done {completed} / {total} steps',
+      statusRunning: 'Running',
+      statusWaiting: 'Awaiting answer',
+      statusStopped: 'Stopped',
       modelChip: 'Switch model & thinking level',
       more: 'More commands',
       askBar: 'A question awaits your answer — tap to respond',
@@ -228,6 +232,9 @@ export default {
     },
     runBand: {
       running: '{count} subagents running',
+      runningGeneric: 'Running',
+      round: 'Round {round}',
+      steps: 'Done {completed} / {total} steps',
       open: 'View running subagents',
     },
     messageStream: {
