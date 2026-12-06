@@ -1,0 +1,166 @@
+/**
+ * composer-send —— 发送/停止/幂等重发逻辑（G4 重构抽取：收起态发送与浮层发送共用同一
+ * 编排，输入源参数化）。逻辑本体自 Composer.vue 原样迁移（行为不变，r2-s2 枝 2）：
+ * - 幂等两口径（§7.1）：未送达重发复用键（内容一致弱网重试），其余新键
+ * - 锚定编辑分流（chat-flow-consistency D6）：锚定在册 → delivery.edit 原位替换
+ * - 契约外异常防御：回填 + 错误行，core send 契约内不 throw
+ * - timing 分流（G6，spec §10.12/§11.4）：followUp 意图 + 活跃回合 → useChat.followUp
+ *   通路（本轮停处延展）；其余（steer 默认/空闲）→ send 通路（runtime lane 判定）
+ */
+import { computed, ref, watch, type Ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { randomUuid } from '@taiji/core'
+import { isActiveTurnPhase, segmentsToPrompt } from '@taiji/shared'
+import type { Segment } from '@taiji/shared'
+import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEditAnchorOf, useChatInstance } from '../shell/app-runtime'
+import { showErrorBar } from '../shell/error-bar'
+import type { DeliveryTiming } from './delivery-timing'
+
+/** 输入源抽象：收起态 = 草稿文本段；浮层态 = ComposerInput 实例段（双消费点字面量实现：Composer.vue + InputOverlay.vue——oe-exempt:20261207:test:静态计数不识别 vue SFC 内字面量实现，接口先立承载双宿主共享） */
+export interface ComposerSendInputSource { // oe-exempt:20261207:wip:双宿主（收起态草稿源 + 浮层实例源）共享契约，SFC 字面量实现未被计数识别
+  getSegments: () => Segment[]
+  clearInput: () => void
+  /** 失败回填（重发与异常两路共用） */
+  restore: (segments: Segment[]) => void
+}
+
+export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSendInputSource | null>, timing: Ref<DeliveryTiming>) {
+  const { t } = useI18n()
+
+  const effectivePhase = computed(() => {
+    const sid = sessionIdRef.value
+    const phase = chatStore.sessionPhase(sid)
+    return chatStore.isActive(sid) && phase.turn === 'idle' ? { ...phase, turn: 'dispatching' as const } : phase
+  })
+  const activeTurn = computed(() => isActiveTurnPhase(effectivePhase.value.turn))
+  /** 无内容 + 会话占用（回合进行中/压缩中）→ 停止按钮；bash 不参与（D5 采用 2） */
+  const showStop = computed(() => !hasInput.value && (activeTurn.value || effectivePhase.value.compacting))
+  /** 停止 title 两档（对齐桌面 sendButtonStopTarget 规则：回合中止优先于压缩取消） */
+  const stopTarget = computed<'compacting' | 'turn' | null>(() => {
+    const phase = effectivePhase.value
+    if (phase.turn === 'dispatching' || phase.turn === 'generating') return 'turn'
+    if (phase.compacting) return 'compacting'
+    if (phase.turn === 'settling') return 'turn'
+    return null
+  })
+  /** 发送按钮排队角标（有内容 ∧ 回合进行中/压缩中——bash 不参与、空闲无角标，D5 采用 3） */
+  const queueBadge = computed(() => hasInput.value && (activeTurn.value || effectivePhase.value.compacting))
+  const hasInput = ref(false)
+  function reportHasInput(next: boolean): void {
+    hasInput.value = next
+  }
+
+  /** 发送失败内联错误行（D6，respondFailedId 范式：新尝试或切换 session 时不残留） */
+  const sendFailed = ref(false)
+  watch(
+    () => sessionIdRef.value,
+    () => {
+      sendFailed.value = false
+      clearResendKey()
+    },
+  )
+
+  // ── 发送幂等两口径（§7.1）────────────────────────────────────────────────
+  const resendKey = ref<{ clientUuid: string; prompt: string } | null>(null)
+  function clearResendKey(): void {
+    resendKey.value = null
+  }
+  function newClientUuid(): string {
+    return `u-${randomUuid()}`
+  }
+
+  /** 发送：segments 交 core 编排（timing 分流 G6）。 */
+  async function onSend(): Promise<void> {
+    const sid = sessionIdRef.value
+    const src = input.value
+    if (!src) return
+    const segments = src.getSegments()
+    if (segments.length === 0) return
+    sendFailed.value = false
+    try {
+      const anchorUuid = queueEditAnchorOf(sid)
+      if (anchorUuid !== null) {
+        const reply = await editDelivery(sid, anchorUuid, segmentsToPrompt(segments))
+        clearQueueEditFor(sid)
+        if (reply.edited) {
+          src.clearInput()
+          return
+        }
+        showErrorBar(t(editReplyNoticeKey(reply.reason)))
+        if (!(await deliverNew(sid, segments, src))) return
+        src.clearInput()
+        return
+      }
+      if (!(await deliverNew(sid, segments, src))) return
+    } catch (e) {
+      src.restore(segments)
+      sendFailed.value = true
+      console.error('[composer] send failed:', e)
+      return
+    }
+    src.clearInput()
+  }
+
+  async function deliverNew(sid: string, segments: Segment[], src: ComposerSendInputSource): Promise<boolean> {
+    const prompt = segmentsToPrompt(segments)
+    const reused = resendKey.value !== null && resendKey.value.prompt === prompt
+    const clientUuid = reused ? resendKey.value!.clientUuid : newClientUuid()
+    // timing 分流（G6）：followUp 意图 + 活跃回合 → followUp 通路（本轮停处延展，
+    // core submitNewMessage 下一轮语义）；其余 → send（runtime lane 判定统一提交）。
+    // 非活跃的 followUp 意图按 core followUp 契约退化为普通发送（避免死键）。
+    let delivered: boolean | undefined
+    if (timing.value === 'followUp' && activeTurn.value) {
+      delivered = await useChatInstance.followUp(sid, segments)
+    } else {
+      delivered = await useChatInstance.send(sid, segments, { clientUuid })
+    }
+    if (delivered === false) {
+      resendKey.value = { clientUuid, prompt }
+      src.restore(segments)
+      sendFailed.value = true
+      return false
+    }
+    clearResendKey()
+    return true
+  }
+
+  /** edit 回执 reason → 错误条文案 key（四值分型，Q3；undefined = 契约违规按 unconfirmed 口径兜底）。 */
+  function editReplyNoticeKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | undefined): string {
+    switch (reason) {
+      case 'delivered':
+        return 'mobile.queueStrip.editDelivered'
+      case 'cancelled':
+        return 'mobile.queueStrip.editCancelled'
+      case 'not-found':
+        return 'mobile.queueStrip.editNotFound'
+      default:
+        return 'mobile.queueStrip.editUnconfirmed'
+    }
+  }
+
+  /** 中止会话当前占用（v1 承接 + §6.20 动作通知）。 */
+  async function onStop(): Promise<void> {
+    const sid = sessionIdRef.value
+    try {
+      await useChatInstance.abort(sid)
+      appendActionNotice(sid, t('mobile.notices.turnAborted'))
+    } catch (e) {
+      // 降级策略（best-effort 中断，v1 承接语义原样迁移）：abort RPC 失败不传播不提示——
+      // turn 收尾由断连/runtime 事件兜底（core finalize 链）；console 留排障依据。
+      console.error('[composer] abort failed:', e)
+    }
+  }
+
+  return {
+    effectivePhase,
+    activeTurn,
+    showStop,
+    stopTarget,
+    queueBadge,
+    hasInput,
+    reportHasInput,
+    sendFailed,
+    onSend,
+    onStop,
+  }
+}

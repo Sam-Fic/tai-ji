@@ -58,6 +58,7 @@ import ChatScreen from './screens/ChatScreen.vue'
 import ConnectScreen from './screens/ConnectScreen.vue'
 import FormSheet from './features/FormSheet.vue'
 import ModelSheet from './features/ModelSheet.vue'
+import InputOverlay from './features/InputOverlay.vue'
 import NewTaskSheet from './features/NewTaskSheet.vue'
 import PermissionSheet from './features/PermissionSheet.vue'
 import SessionsScreen from './screens/SessionsScreen.vue'
@@ -338,6 +339,11 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       :session-id="activeSessionId"
       @close="closeSheet()"
       @close-auto-focus="handleSheetCloseAutoFocus"
+    />
+    <!-- 半屏输入浮层（r2-s2 G4：内联预览点开；sheet-manager 单槽互斥沿 §11.8） -->
+    <InputOverlay
+      v-if="activeSheet === 'inputOverlay'"
+      :session-id="activeSessionId ?? ''"
     />
     <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 subagentDetailTarget 注入） -->
     <SubagentSheet

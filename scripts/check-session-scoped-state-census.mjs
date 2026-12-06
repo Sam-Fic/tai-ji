@@ -75,6 +75,8 @@ export const CENSUS_SNAPSHOT = {
   'packages/renderer/src/stores/canvas.ts': 1, // session-store-layout-inversion u-canvas：canvas store 迁 ADR-0049 Map 分区范式
   'packages/renderer/src/stores/plan-store.ts': 1,
   'packages/ui/src/extension-host/dialog-request-queue.ts': 1,
+  // r2-s2 G6：投递时机意图 per-session 记忆（steer/followUp），ADR-0049 分区范式
+  'packages/mobile-renderer/src/features/delivery-timing.ts': 1,
 }
 
 /** 收集非测试源码（.ts/.tsx/.vue）中的工厂调用点：{ 扫描根相对路径: 调用次数 }。

@@ -19,7 +19,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { resetChatModuleStateForTest } from '@taiji/core'
-import Composer from '../Composer.vue'
+import InputOverlay from '../InputOverlay.vue'
 import { i18n } from '../../i18n'
 import { draftOf, resetSessionsRuntimeForTesting, setDraft } from '../../shell/sessions-runtime'
 import {
@@ -70,7 +70,9 @@ vi.mock('../../shell/app-runtime', async (importOriginal) => {
 const SID = 'sid-composer'
 
 function mountComposer(sessionId = SID) {
-  return mount(Composer, {
+  // r2-s2 重构（G4）：可编辑输入移入 InputOverlay 半屏浮层——发送/草稿/锚定/中断全链
+  // 的组件级驱动宿主 = 浮层（ComposerInput 实例与发送按钮都在浮层内）。
+  return mount(InputOverlay, {
     props: { sessionId },
     global: { plugins: [i18n] },
   })
@@ -89,7 +91,7 @@ function readDraft(wrapper: ReturnType<typeof mountComposer>): string {
 }
 
 function sendButton(wrapper: ReturnType<typeof mountComposer>) {
-  return wrapper.get('[data-testid="mobile-composer-send"]')
+  return wrapper.get('[data-testid="mobile-overlay-send"]')
 }
 
 function tOf(key: string): string {
@@ -129,7 +131,7 @@ describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
     expect(firstUuid).toMatch(/^u-[0-9a-fA-F-]{36}$/)
     // 失败：草稿回填（setSegments 通路——DOM 恢复）+ 错误行可见
     expect(readDraft(wrapper)).toContain('弱网消息')
-    expect(wrapper.find('[data-testid="mobile-composer-send-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="mobile-overlay-send-error"]').exists()).toBe(true)
 
     // 内容未变直接再点发送 = 未送达重发 → 同一 uuid
     await sendButton(wrapper).trigger('click')
@@ -292,7 +294,7 @@ describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接�
     await flushPromises()
 
     // 无内容 + 会话占用 → 停止按钮（D5 形态）
-    await wrapper.get('[data-testid="mobile-composer-stop"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-overlay-stop"]').trigger('click')
     await flushPromises()
 
     expect(abortMock).toHaveBeenCalledTimes(1)
@@ -310,7 +312,7 @@ describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接�
     const wrapper = mountComposer()
     await flushPromises()
 
-    await wrapper.get('[data-testid="mobile-composer-stop"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-overlay-stop"]').trigger('click')
     await flushPromises()
     expect(chatStore.getMessages(SID)).toHaveLength(0)
     wrapper.unmount()

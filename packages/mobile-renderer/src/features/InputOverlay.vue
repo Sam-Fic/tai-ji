@@ -1,0 +1,210 @@
+<script setup lang="ts">
+// InputOverlay —— 半屏输入浮层（G4，spec §9.2.5/§10.11）。
+// - 从底部占约半屏（45dvh），上方对话流保持可滚动（遮罩上半屏不拦截滚动：pointer-events 穿透）
+// - 底部单行：`/` `#` `@` 三个快捷符号 + split 发送位（发送逻辑经 useComposerSend 共享，
+//   输入源 = ComposerInput 实例段）；不设顶部工具栏与折叠按钮
+// - 收起：点对话流（非滚动）/把手/Esc；滚动对话流不收起
+// - 草稿：ComposerInput 输入即写草稿表（onInputChange → setDraft）；再开恢复同一草稿
+//   （ComposerInput 挂载时 setText 回填，聚焦到末尾）
+// - 候选面板挂点（G5 枝 3 接 CandidatePanel；本枝先落 `/` `#` `@` 快捷符占位）
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { Clock, Send, Square } from '@lucide/vue'
+import { Button } from '@taiji/ui'
+import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer'
+import type { ComposerInputDeps } from '@taiji/ui/features/composer'
+import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
+import { closeSheet } from '../shell/sheet-manager'
+import { draftOf, setDraft } from '../shell/sessions-runtime'
+import { composerInjectionStore, fetchSessionCommands } from '../shell/app-runtime'
+import { useComposerSend, type ComposerSendInputSource } from './composer-send'
+import { useDeliveryTiming } from './delivery-timing'
+import TimingMenu from './TimingMenu.vue'
+
+const props = defineProps<{ sessionId: string }>()
+
+const { t } = useI18n()
+
+const deps: ComposerInputDeps = {
+  async pasteImage(_file: File, _sessionId: string | null): Promise<HandleImagePasteResult> {
+    // web 壳粘贴降级（附件传输契约未落地——粘贴图片不插入任何内容，返回空文本段）
+    return { kind: 'text', text: '' }
+  },
+  renderIcon: () => false,
+  t: (key: string) => t(key),
+}
+
+const input = ref<InstanceType<typeof ComposerInput> | null>(null)
+provide(ComposerInputDepsKey, deps)
+const timing = useDeliveryTiming(computed(() => props.sessionId)).timing
+// ── 草稿链 ──────────────────────────────────────────────────────────────────
+// 挂载 = 恢复草稿到输入框（聚焦到草稿末尾——spec「再次点内联框恢复同一草稿（聚焦到草稿
+// 末尾）」）；卸载 = 输入即写已保证草稿在 store，无需额外收尾。
+const pendingCommands = ref<Array<{ name: string; description?: string; source: string }>>([])
+
+onMounted(() => {
+  const comp = input.value
+  const text = draftOf(props.sessionId)
+  if (comp && text !== '') {
+    comp.setText(text)
+  }
+  // 命令清单主动拉（候选数据源，G5 枝 3 消费；broadcast 时序竞争规则的主动拉取模式）
+  fetchSessionCommands(props.sessionId)
+    .then((list) => {
+      pendingCommands.value = list
+    })
+    .catch((e) => {
+      console.warn('[input-overlay] getCommands failed:', e)
+      pendingCommands.value = []
+    })
+})
+
+// 切会话恢复目标草稿（§9.2.7：切会话恢复目标草稿，再切回保留）——watch 补挂载后切换
+// 形态（挂载时序由上方 onMounted 承接）
+watch(
+  () => props.sessionId,
+  (sid) => {
+    const comp = input.value
+    if (!comp) return
+    comp.setText(draftOf(sid))
+    send.reportHasInput(draftOf(sid).trim() !== '')
+  },
+)
+
+function onInputChange(text: string): void {
+  setDraft(props.sessionId, text)
+}
+
+// ── 关闭交互 ────────────────────────────────────────────────────────────────
+// Esc 收起；把手点击收起；「点对话流（非滚动）收起」由遮罩上半屏实现：遮罩上半屏是
+// pointer-events: none 的透明层（滚动穿透到对话流），对话流自身 pointerdown 冒泡不到
+// 浮层——点击（非滚动手势）经对话流 click 关闭由 ChatScreen 装配层 wire（本组件只管
+// Esc 与把手，职责单点）。
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape') {
+    e.stopPropagation()
+    closeSheet()
+  }
+}
+
+// ── 发送编排（useComposerSend 共享；输入源 = ComposerInput 实例）────────────
+const sendInput = computed(() => ({
+  getSegments: () => input.value?.getSegments() ?? [],
+  clearInput: () => {
+    input.value?.clear()
+    setDraft(props.sessionId, '')
+  },
+  restore: (segments: Parameters<NonNullable<typeof input.value>['setSegments']>[0]) => {
+    input.value?.setSegments(segments)
+  },
+}))
+const sendInputRef = ref<ComposerSendInputSource>(sendInput.value)
+watch(sendInput, (v) => {
+  sendInputRef.value = v
+})
+const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing)
+
+// hasInput 报告（ComposerInput @input 驱动按钮态）
+function reportInput(text: string): void {
+  onInputChange(text)
+  send.reportHasInput(text.trim() !== '')
+}
+
+// 注入消费（浮层打开态：取消回填进输入框光标处——insertTextAtCursor 语义）
+function consumePendingInjection(): void {
+  const pending = composerInjectionStore.pendingInjection.value
+  const comp = input.value
+  if (!pending || !comp) return
+  if (pending.target !== 'current' || pending.sessionId !== props.sessionId) return
+  if (!pending.text) return
+  comp.insertTextAtCursor(pending.text)
+  composerInjectionStore.clearInjection()
+}
+watch(composerInjectionStore.pendingInjection, consumePendingInjection)
+
+let cleanupInjection: (() => void) | null = null
+onMounted(() => {
+  cleanupInjection = watch(composerInjectionStore.pendingInjection, consumePendingInjection).stop
+  consumePendingInjection()
+})
+onBeforeUnmount(() => {
+  cleanupInjection?.()
+})
+</script>
+
+
+<template>
+  <div class="fixed inset-0 z-40" data-testid="mobile-input-overlay">
+    <!-- 上半屏：透明 + pointer-events none（对话流保持可滚动、点击收起由对话流侧 wire） -->
+    <div class="pointer-events-none absolute inset-x-0 top-0 h-[55dvh]" aria-hidden="true" />
+    <!-- 下半屏面板（约 45dvh） -->
+    <div
+      class="absolute inset-x-0 bottom-0 flex h-[45dvh] flex-col rounded-t-xl border-t border-[var(--border)] bg-surface pb-[var(--safe-area-bottom)]"
+      data-testid="mobile-input-overlay-panel"
+      @keydown="onKeydown"
+    >
+      <!-- 把手（taste:allow-native-button：拖拽把手语义，Button 基座无把手形态） -->
+      <button
+        type="button"
+        class="mx-auto mt-1 h-5 w-10 rounded-full bg-bg-active"
+        :aria-label="t('mobile.composer.closeOverlay')"
+        data-testid="mobile-input-overlay-handle"
+        @click="closeSheet()"
+      />
+      <!-- 发送失败内联错误行（D6；浮层内失败可重试可见） -->
+      <p
+        v-if="send.sendFailed.value"
+        class="px-3 pt-1 text-xs text-neutral-fg"
+        role="alert"
+        data-testid="mobile-overlay-send-error"
+      >
+        {{ t('mobile.composer.sendFailed') }}
+      </p>
+      <!-- 输入框（120px 高度上限，超过内部滚动） -->
+      <div class="min-h-0 flex-1 overflow-y-auto px-3 pt-1">
+        <div class="rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2">
+          <ComposerInput
+            ref="input"
+            :session-id="sessionId"
+            :placeholder="t('mobile.composer.placeholder')"
+            data-testid="mobile-input-overlay-editor"
+            @input="reportInput"
+          />
+        </div>
+        <!-- 候选面板挂点（G5 枝 3 接 CandidatePanel；命令清单已拉 pendingCommands） -->
+        <div v-if="pendingCommands.length" class="hidden" aria-hidden="true">{{ pendingCommands.length }}</div>
+      </div>
+      <!-- 底部单行：/#@ 快捷符 + split 发送位（spec §9.2.5 浮层底部单行；无顶部工具栏） -->
+      <div class="flex items-center gap-1 px-2 py-1">
+        <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-slash">/</span>
+        <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-hash">#</span>
+        <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-at">@</span>
+        <span class="min-w-0 flex-1" />
+        <TimingMenu :session-id="sessionId" />
+        <Button
+          v-if="send.showStop.value"
+          variant="default"
+          size="icon-44"
+          data-testid="mobile-overlay-stop"
+          :aria-label="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
+          @click="send.onStop()"
+        >
+          <Square class="size-4" />
+        </Button>
+        <Button
+          v-else
+          variant="default"
+          size="icon-44"
+          class="relative"
+          data-testid="mobile-overlay-send"
+          :disabled="!send.hasInput.value"
+          :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
+          @click="send.onSend()"
+        >
+          <Send class="size-4" />
+          <Clock v-if="send.queueBadge.value" class="absolute right-[2px] top-[2px] size-[8px]" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  </div>
+</template>
