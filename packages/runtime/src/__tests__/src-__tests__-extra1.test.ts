@@ -589,6 +589,8 @@ describe('U4-E2 manage e2e probe', () => {
     {
       action: 'list',
       params: {},
+      // session-free-interconnect：list 列全部会话（不再过滤 spawnSource）+ 分页字段——
+      // 两条替身条目 lastActiveAt 并列，按 id 码元序升序；total/hasMore 为分页口径字段。
       expected: {
         sessions: [
           {
@@ -596,10 +598,22 @@ describe('U4-E2 manage e2e probe', () => {
             label: 'fake-session',
             cwd: '/test/cwd',
             status: 'active',
+            lastActiveAt: 1_755_000_000_000,
             spawnSource: 'agent',
             parentAgentSessionId: 'sid-parent',
           },
+          {
+            id: 'user-1',
+            label: 'fake-session',
+            cwd: '/test/cwd',
+            status: 'active',
+            lastActiveAt: 1_755_000_000_000,
+            spawnSource: 'user',
+            parentAgentSessionId: 'sid-parent',
+          },
         ],
+        total: 2,
+        hasMore: false,
         undeliveredResults: 0,
       },
     },
