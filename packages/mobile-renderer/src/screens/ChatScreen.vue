@@ -25,7 +25,7 @@
 // 草稿第三条边界（§7.1「返回列表即丢弃」）落位：路由离开 chat（去目的域——返回/侧滑/
 // Android 返回键均经 popstate 单点）时清当前会话草稿条目；connect（验身失效）不清——
 // 草稿跨断线保留（§7.1 边界一）。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeft, MoreHorizontal } from '@lucide/vue'
 import { Button } from '@taiji/ui'
@@ -40,6 +40,7 @@ import {
 import { goBackFromChat, shellRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
 import { setDraft } from '../shell/sessions-runtime'
+import { useInputCompactness, useInputCompactnessMeasurement } from '../shell/input-compactness'
 import { useTurnObservation } from '../features/turn-observation'
 import RunBand from '../features/RunBand.vue'
 import QueueStrip from '../features/QueueStrip.vue'
@@ -195,49 +196,16 @@ function onStreamClick(e: MouseEvent): void {
 }
 
 // ── 输入区紧凑模式（P2-14，§14.2「footer 超 app 高度 45% 进入紧凑…消息流至少保留 38%」）──
-// 测量体 = 本屏底部 footer 容器（队列条/作答条/出错条 + Composer 所在区域）；高度判定
-// ResizeObserver 事件驱动（浏览器几何变化回调，非定时器/非轮询——ADR-0190 合规）+
-// visualViewport resize（键盘/地址栏收缩改变 app 高而 footer 高不变的场景，同为事件）。
-// app 高真值源 = §6.16 壳级变量 --shell-viewport-h（visualViewport 接管写入），解析失败
-// 回退 documentElement.clientHeight。
+// 测量实现与紧凑态单值在 shell/input-compactness（#118，模块级单例跨挂载存活）：测量接线
+// 随本屏挂载（ResizeObserver 事件驱动 + visualViewport resize，ADR-0190 合规）；
+// InputOverlay（App.vue 挂载的 Sheet，不在本屏子树）经同一模块读同一 ref 消费。
 
-/** 进入紧凑的 footer 高度占比阈值（§14.2：footer / app > 45%） */
-const FOOTER_COMPACT_ENTER_RATIO = 0.45
 /** 紧凑态消息流最低保留占比（§14.2：消息流至少 38%）——min-height 钳制承载 */
 const MESSAGE_STREAM_MIN_RATIO = 0.38
 
 const inputRegionEl = ref<HTMLElement | null>(null)
-const footerCompact = ref(false)
-let footerResizeObserver: ResizeObserver | null = null
-
-function shellViewportHeight(): number {
-  const raw = getComputedStyle(document.documentElement).getPropertyValue('--shell-viewport-h').trim()
-  const parsed = Number.parseFloat(raw)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : document.documentElement.clientHeight
-}
-
-function evaluateFooterCompact(): void {
-  const footer = inputRegionEl.value
-  if (!footer) return
-  const appHeight = shellViewportHeight()
-  if (appHeight <= 0) return
-  footerCompact.value = footer.offsetHeight / appHeight > FOOTER_COMPACT_ENTER_RATIO
-}
-
-onMounted(() => {
-  evaluateFooterCompact()
-  if (typeof ResizeObserver === 'undefined') return
-  footerResizeObserver = new ResizeObserver(evaluateFooterCompact)
-  if (inputRegionEl.value) footerResizeObserver.observe(inputRegionEl.value)
-  // 视口级变化（键盘弹起/地址栏收缩）不改 footer 自身高度，经 visualViewport resize 补算
-  window.visualViewport?.addEventListener('resize', evaluateFooterCompact)
-})
-
-onBeforeUnmount(() => {
-  footerResizeObserver?.disconnect()
-  footerResizeObserver = null
-  window.visualViewport?.removeEventListener('resize', evaluateFooterCompact)
-})
+const footerCompact = useInputCompactness()
+useInputCompactnessMeasurement(inputRegionEl)
 
 /** 消息流容器紧凑钳制（§14.2 下界）：footer 压缩后仍超 62% 时保流 ≥38%，
  *  footer 超出部分被裁剪（流保全优先于 footer 完整可见——阅读面不动摇） */

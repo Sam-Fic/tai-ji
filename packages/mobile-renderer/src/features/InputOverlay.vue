@@ -12,10 +12,11 @@ import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
 import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer'
 import type { ComposerInputDeps } from '@taiji/ui/features/composer'
-import { Clock, Image as ImageIcon, LoaderCircle, Paperclip, Send, Square, TriangleAlert, X } from '@lucide/vue'
+import { Clock, Paperclip, Send, Square } from '@lucide/vue'
 import { attachmentsOf, removeAttachment } from '../shell/attachments'
 import { enqueueUpload } from './attachment-upload'
 import { openAttachPicker as openAttachPickerShared } from './attach-picker'
+import AttachmentBadge from './AttachmentBadge.vue'
 import AttachmentTray from './AttachmentTray.vue'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
 import { closeSheet } from '../shell/sheet-manager'
@@ -24,6 +25,7 @@ import { draftOf, setDraft } from '../shell/sessions-runtime'
 import { composerInjectionStore, fetchSessionCommands, sessionList } from '../shell/app-runtime'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
+import { useInputCompactness } from '../shell/input-compactness'
 import { useCandidate, type CandidateItem } from './candidate'
 import CandidatePanel from './CandidatePanel.vue'
 import { useDeliveryTiming } from './delivery-timing'
@@ -39,6 +41,12 @@ const { t } = useI18n()
 // ── 附件（r2-s3 G6：浮层合成附件入口——与折叠态同 tray 同源，spec §10.13）────
 const attachments = computed(() => attachmentsOf(props.sessionId).value)
 const attachmentCount = computed(() => attachments.value.length)
+
+// 紧凑态消费（P2-B 收尾）：读 shell/input-compactness 模块级单值（#118）——测量在
+// ChatScreen，浮层（App.vue 挂载的 Sheet）不在其子树，经同一模块 ref 共享；把手/
+// 输入区间距收窄 + badge 文件名收窄，面板根带 data-compact/input-region-compact 锚点
+// （与 footer 同名锚点形态，测试与验收断言点）
+const inputCompact = useInputCompactness()
 
 /** 附件移除（P2-22 内联 badge 行 × 钮消费；与 tray 同一壳层写口） */
 function onRemoveAttachment(id: string): void {
@@ -267,16 +275,19 @@ onBeforeUnmount(() => {
   <div class="fixed inset-0 z-40" data-testid="mobile-input-overlay">
     <!-- 上半屏：透明 + pointer-events none（对话流保持可滚动、点击收起由对话流侧 wire） -->
     <div class="pointer-events-none absolute inset-x-0 top-0 h-[55dvh]" aria-hidden="true" />
-    <!-- 下半屏面板（约 45dvh） -->
+    <!-- 下半屏面板（约 45dvh）；紧凑态收窄把手区/输入区间距（§14.2 浮层侧消费） -->
     <div
       class="absolute inset-x-0 bottom-0 flex h-[45dvh] flex-col rounded-t-xl border-t border-[var(--border)] bg-surface pb-[var(--safe-area-bottom)]"
+      :class="inputCompact ? 'input-region-compact' : ''"
+      :data-compact="inputCompact"
       data-testid="mobile-input-overlay-panel"
       @keydown="onKeydown"
     >
-      <!-- 把手（taste:allow-native-button：拖拽把手语义，Button 基座无把手形态） -->
+      <!-- 把手（taste:allow-native-button：拖拽把手语义，Button 基座无把手形态）；紧凑态变矮 -->
       <button
         type="button"
-        class="mx-auto mt-1 h-5 w-10 rounded-full bg-bg-active"
+        class="mx-auto w-10 rounded-full bg-bg-active"
+        :class="inputCompact ? 'mt-0.5 h-3' : 'mt-1 h-5'"
         :aria-label="t('mobile.composer.closeOverlay')"
         data-testid="mobile-input-overlay-handle"
         @click="closeSheet()"
@@ -290,8 +301,8 @@ onBeforeUnmount(() => {
       >
         {{ t('mobile.composer.sendFailed') }}
       </p>
-      <!-- 输入框（120px 高度上限，超过内部滚动） -->
-      <div class="min-h-0 flex-1 overflow-y-auto px-3 pt-1">
+      <!-- 输入框（120px 高度上限，超过内部滚动）；紧凑态水平/顶部间距收窄 -->
+      <div class="min-h-0 flex-1 overflow-y-auto" :class="inputCompact ? 'px-2 pt-0.5' : 'px-3 pt-1'">
         <div class="rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2">
           <ComposerInput
             ref="input"
@@ -301,33 +312,22 @@ onBeforeUnmount(() => {
             @input="reportInput"
           />
           <!-- 附件 badge 行（P2-22 §10.11：输入框内 badge 图标+文件名+右侧 x；与 tray 同源
-               per-session Map，点 x 移除；上传中转圈、失败警示同 tray 语义） -->
-          <div v-if="attachments.length > 0" class="flex gap-1 overflow-x-auto pt-1" data-testid="mobile-input-attachments">
-            <span
+               per-session Map，点 x 移除；上传中转圈、失败警示同 tray 语义。单行横滚形态
+               ——紧凑态仅收窄 gap 与每条 badge 文件名占宽，形态不变） -->
+          <div
+            v-if="attachments.length > 0"
+            class="flex overflow-x-auto"
+            :class="inputCompact ? 'gap-0.5 pt-0.5' : 'gap-1 pt-1'"
+            data-testid="mobile-input-attachments"
+          >
+            <AttachmentBadge
               v-for="a in attachments"
               :key="a.id"
-              class="flex shrink-0 items-center gap-1 rounded-md border border-neutral-line bg-surface px-1.5 py-1 text-xs"
-              :data-testid="`mobile-input-attachment-${a.id}`"
-            >
-              <ImageIcon v-if="a.state !== 'failed'" class="size-3.5 shrink-0 text-neutral-mid" />
-              <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
-              <span class="max-w-[96px] truncate" :title="a.name">{{ a.name }}</span>
-              <LoaderCircle
-                v-if="a.state === 'uploading' || a.state === 'encoding' || a.state === 'sending' || a.state === 'removing'"
-                class="size-3 shrink-0 animate-spin text-neutral-mid"
-              />
-              <!-- taste:allow-native-button badge 行内嵌移除 icon 钮（列表项内悬浮钮不可入 Button 内层——DirSelectPopover 先例） -->
-              <button
-                type="button"
-                class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-mid hover:text-neutral-fg disabled:opacity-40"
-                :data-testid="`mobile-input-attachment-remove-${a.id}`"
-                :aria-label="t('mobile.attachment.remove')"
-                :disabled="a.state === 'removing'"
-                @click.stop="onRemoveAttachment(a.id)"
-              >
-                <X class="size-3" />
-              </button>
-            </span>
+              :entry="a"
+              :compact="inputCompact"
+              testid-prefix="mobile-input-attachment"
+              @remove="onRemoveAttachment"
+            />
           </div>
         </div>
         <!-- 附件 tray + 合成附件入口（r2-s3 G6：浮层底部行；与折叠态同源 per-session Map） -->
@@ -360,8 +360,8 @@ onBeforeUnmount(() => {
         />
       </div>
       <!-- 底部单行：/#@ 快捷符 + split 发送位（spec §9.2.5 浮层底部单行；无顶部工具栏）。
-           快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道。 -->
-      <div class="flex items-center gap-1 px-2 py-1">
+           快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道；紧凑态间距收窄。 -->
+      <div class="flex items-center" :class="inputCompact ? 'gap-0.5 px-1 py-0.5' : 'gap-1 px-2 py-1'">
         <!-- taste:allow-native-button：快捷符注入键（保持 span 语义形态，原生 button 禁令例外） -->
         <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-slash" :aria-label="t('mobile.overlay.quickSlash')" @click="quickTrigger('/')">/</button>
         <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->

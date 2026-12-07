@@ -12,7 +12,7 @@ import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 // 草稿链：draftOf/setDraft（sessions-runtime per-session 表）——预览读、发送清、浮层写。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Image as ImageIcon, LoaderCircle, Paperclip, TriangleAlert, X } from '@lucide/vue'
+import { Paperclip } from '@lucide/vue'
 import { attachmentsOf, removeAttachment } from '../shell/attachments'
 import { fetchSessionContext } from '../shell/app-runtime'
 import { Clock, Send, Square } from '@lucide/vue'
@@ -22,6 +22,7 @@ import { openSheet } from '../shell/sheet-manager'
 import { segmentsToText, type Segment } from '@taiji/shared'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
+import AttachmentBadge from './AttachmentBadge.vue'
 import { useDeliveryTiming } from './delivery-timing'
 import TimingMenu from './TimingMenu.vue'
 
@@ -206,31 +207,13 @@ function onKeydown(e: KeyboardEvent): void {
         data-testid="mobile-preview-attachments"
         @keydown.stop
       >
-        <span
+        <AttachmentBadge
           v-for="a in attachments"
           :key="a.id"
-          class="flex shrink-0 items-center gap-1 rounded-md border border-neutral-line bg-surface px-1.5 py-1 text-xs"
-          :data-testid="`mobile-preview-attachment-${a.id}`"
-        >
-          <ImageIcon v-if="a.state !== 'failed'" class="size-3.5 shrink-0 text-neutral-mid" />
-          <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
-          <span class="max-w-[96px] truncate" :title="a.name">{{ a.name }}</span>
-          <LoaderCircle
-            v-if="a.state === 'uploading' || a.state === 'encoding' || a.state === 'sending' || a.state === 'removing'"
-            class="size-3 shrink-0 animate-spin text-neutral-mid"
-          />
-          <!-- taste:allow-native-button badge 行内嵌移除 icon 钮（role=button 容器内悬浮钮不可入 Button 内层——DirSelectPopover 先例） -->
-          <button
-            type="button"
-            class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-mid hover:text-neutral-fg disabled:opacity-40"
-            :data-testid="`mobile-preview-attachment-remove-${a.id}`"
-            :aria-label="t('mobile.attachment.remove')"
-            :disabled="a.state === 'removing'"
-            @click.stop="onRemoveAttachment(a.id)"
-          >
-            <X class="size-3" />
-          </button>
-        </span>
+          :entry="a"
+          testid-prefix="mobile-preview-attachment"
+          @remove="onRemoveAttachment"
+        />
       </div>
       <span v-if="hasDraft" class="line-clamp-3 whitespace-pre-wrap text-neutral-fg">{{ draftText }}</span>
       <span v-else class="text-neutral-fg-3">{{ t('mobile.composer.placeholder') }}</span>
