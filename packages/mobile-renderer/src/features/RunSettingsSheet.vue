@@ -10,22 +10,35 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Square } from '@lucide/vue'
+import { Sheet } from '@taiji/ui'
 import { closeSheet, openSheet, type RunSettingsSheetPayload } from '../shell/sheet-manager'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
-import { liveStateOf, useChatInstance, appendActionNotice } from '../shell/app-runtime'
+import { chatStore, liveStateOf, useChatInstance, appendActionNotice } from '../shell/app-runtime'
 
 const props = defineProps<{ sessionId: string; payload: RunSettingsSheetPayload }>()
 
 const { t } = useI18n()
 
 const live = computed(() => liveStateOf(props.sessionId))
+/** 回合活跃（S3-A4/B06：停止钮渲染条件——此前注释宣称「已停止态不渲染」但无 v-if，
+ *  已结束 turn 仍可点 abort，且 core abort 恒 resolve → 追加假的「已中止」通知）。 */
+const turnActive = computed(() => chatStore.isActive(props.sessionId))
 const subagentCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
 
 /** 子代理行可见性：运行中且有子代理（spec §9.3.2 段省略语义一致） */
 async function onStop(): Promise<void> {
+  // 已结束回合无停止语义（S3-A4）：直接出口，不追加任何通知
+  if (!turnActive.value) {
+    closeSheet()
+    return
+  }
   try {
     await useChatInstance.abort(props.sessionId)
-    appendActionNotice(props.sessionId, t('mobile.notices.turnAborted'))
+    // 事实驱动（ADR-0122⑨）：只有 abort 后回合确实不再活跃才报「已中止」；
+    // core abort 恒 resolve，故以 abort 后的 live 状态为判据而非 try/catch。
+    if (!chatStore.isActive(props.sessionId)) {
+      appendActionNotice(props.sessionId, t('mobile.notices.turnAborted'))
+    }
   } catch (e) {
     // 降级策略：best-effort 中断，失败留痕不造假成功（spec §9.3.7「失败仅留痕」）
     console.error('[runSettings] abort failed:', e)
@@ -36,9 +49,8 @@ async function onStop(): Promise<void> {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3 p-4" data-testid="mobile-run-settings-sheet">
-    <h2 class="text-sm font-semibold text-neutral-fg">{{ t('mobile.runSettings.title') }}</h2>
-
+  <Sheet :open="true" :title="t('mobile.runSettings.title')" @update:open="!$event && closeSheet()">
+    <div class="flex flex-col gap-3" data-testid="mobile-run-settings-sheet">
     <!-- 模型与思考档（§9.3.7：复用 model 能力展示；完整切换走模型菜单——点击换槽 model） -->
     <div
       role="button"
@@ -84,6 +96,7 @@ async function onStop(): Promise<void> {
     <!-- 停止本轮（运行中可用；失败仅留痕不造假成功；已停止态不渲染——§9.2.9 一致性） -->
     <!-- taste:allow-native-button 危险动作钮（bg-danger-soft 全宽语义；组件 Button 无危险色变体档——分组切换段同豁免通道） -->
     <button
+      v-if="turnActive"
       type="button"
       class="flex h-10 items-center justify-center gap-1.5 rounded-md bg-danger-soft text-xs font-medium text-danger transition-colors active:opacity-80"
       data-testid="mobile-run-settings-stop"
@@ -92,5 +105,6 @@ async function onStop(): Promise<void> {
       <Square class="size-3.5" />
       {{ t('mobile.runSettings.stop') }}
     </button>
-  </div>
+    </div>
+  </Sheet>
 </template>

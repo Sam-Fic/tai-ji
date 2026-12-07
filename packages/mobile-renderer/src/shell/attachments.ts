@@ -90,7 +90,17 @@ export function removeAttachment(sid: string, id: string): void {
   listRefOf(sid).value = [...list]
 }
 
-/** 发送成功后清空 ready 条目（附件已随消息发出——避免重复发送） */
+/** 发送成功后清掉**本次携带**的 ready 条目（S3-B02：按 id 集清，不按状态全量清——
+ *  全量清会把在途发送期间刚上传完成的附件一起抹掉，用户以为发出实际没发）。 */
+export function clearReadyAttachmentsById(sid: string, ids: readonly string[]): void {
+  if (ids.length === 0) return
+  const set = new Set(ids)
+  const list = (attachmentsBySid.get(sid) ?? []).filter((a) => !set.has(a.id))
+  attachmentsBySid.set(sid, list)
+  listRefOf(sid).value = [...list]
+}
+
+/** 发送成功后清空全部 ready 条目（保留入口：会话切换/显式清空等全清场景） */
 export function clearReadyAttachments(sid: string): void {
   const list = (attachmentsBySid.get(sid) ?? []).filter((a) => a.state !== 'ready')
   attachmentsBySid.set(sid, list)

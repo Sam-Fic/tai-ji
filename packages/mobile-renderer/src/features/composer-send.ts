@@ -11,7 +11,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { randomUuid } from '@taiji/core'
 import { isActiveTurnPhase, segmentsToPrompt } from '@taiji/shared'
-import { clearReadyAttachments, readyImageSegmentsOf } from '../shell/attachments'
+import { attachmentsOf, clearReadyAttachmentsById, readyImageSegmentsOf } from '../shell/attachments'
 import type { Segment } from '@taiji/shared'
 import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEditAnchorOf, useChatInstance } from '../shell/app-runtime'
 import { showErrorBar } from '../shell/error-bar'
@@ -46,9 +46,13 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
   })
   /** 发送按钮排队角标（有内容 ∧ 回合进行中/压缩中——bash 不参与、空闲无角标，D5 采用 3） */
   const queueBadge = computed(() => hasInput.value && (activeTurn.value || effectivePhase.value.compacting))
-  const hasInput = ref(false)
+  /** 文本内容（ComposerInput @input / 草稿变化驱动） */
+  const hasText = ref(false)
+  /** 可发送内容 = 文本 ∨ 就绪附件（S3-B01：此前只看文本，纯图消息按钮恒 disabled，
+   *  而 onSend 本身已支持 img-only——能力在、入口不可达） */
+  const hasInput = computed(() => hasText.value || attachmentsOf(sessionIdRef.value).value.some((a) => a.state === 'ready'))
   function reportHasInput(next: boolean): void {
-    hasInput.value = next
+    hasText.value = next
   }
 
   /** 发送失败内联错误行（D6，respondFailedId 范式：新尝试或切换 session 时不残留） */
@@ -89,6 +93,9 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
     const textSegments = src.getSegments()
     const imageSegments = readyImageSegmentsOf(sid)
     const segments: Segment[] = [...textSegments, ...imageSegments]
+    // 本次发送携带的附件 id 集（S3-B02：成功后只清这批——按状态全量清会把在途发送期间
+    // 刚上传完成的附件一起清掉，用户以为已发出，实际从未进消息）
+    const sentAttachmentIds = imageSegments.map((sg) => sg.id)
     if (segments.length === 0) return
     sendFailed.value = false
     try {
@@ -98,17 +105,17 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
         clearQueueEditFor(sid)
         if (reply.edited) {
           src.clearInput()
-          clearReadyAttachments(sid)
+          clearReadyAttachmentsById(sid, sentAttachmentIds)
           return
         }
         showErrorBar(t(editReplyNoticeKey(reply.reason)))
         if (!(await deliverNew(sid, segments, src))) return
         src.clearInput()
-        clearReadyAttachments(sid)
+        clearReadyAttachmentsById(sid, sentAttachmentIds)
         return
       }
       if (!(await deliverNew(sid, segments, src))) return
-      clearReadyAttachments(sid)
+      clearReadyAttachmentsById(sid, sentAttachmentIds)
     } catch (e) {
       // 回填只传文本段（S3-C02）：image 段归属 attachments Map（壳层唯一 owner），
       // 把 image 段交回输入框会让 restore 追加 image-chip，而 Map 条目仍是 ready →

@@ -354,7 +354,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     <!-- 运行设置 Sheet（r2-s3 G4：数值快照与运行带同源传递） -->
     <RunSettingsSheet
       v-if="activeSheet === 'runSettings'"
-      :session-id="activeSessionId ?? ''"
+      :session-id="(sheetState as Extract<SheetState, { name: 'runSettings' }>).payload.sessionId"
       :payload="(sheetState as Extract<SheetState, { name: 'runSettings' }>).payload"
     />
     <!-- 队列 Sheet（r2-s2 G7：摘要条点击开；动作编排 = 取消/编辑/重试） -->

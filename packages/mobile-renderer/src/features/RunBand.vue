@@ -41,6 +41,7 @@ const runningCount = computed(() => runningSubagentRecordsOf(props.sessionId).le
 /** 打开运行设置 Sheet（快照载荷——打开时刻观察数值，spec §9.3.8 与运行带一致） */
 function openRunSettings(): void {
   openSheet('runSettings', {
+    sessionId: props.sessionId,
     observedRound: props.observedRound,
     completedSteps: props.completedSteps,
     totalSteps: props.totalSteps,

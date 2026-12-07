@@ -15,7 +15,7 @@
  * A13 客户端不重排）。组内过滤（搜索）在聚合后的组内应用，不跨组重排（spec §9.1.6）。
  */
 import { ref, type Ref } from 'vue'
-import type { MobileGroupingDeps, MobileSessionRowModel } from './sessions-runtime'
+import { mobileRowStatusOf, type MobileGroupingDeps, type MobileSessionRowModel } from './sessions-runtime'
 
 export type SessionGroupMode = 'time' | 'project' | 'status'
 
@@ -48,12 +48,22 @@ export function projectKeyOf(cwd: string): string {
   return parts[parts.length - 1] ?? cwd
 }
 
-/** 状态模式三桶判定（复用 mobileRowStatusOf 派生；D7：运行中 > 待回答 > 其余） */
+/** 运行族（与 SessionRow 的 pill 判定、sessions-runtime 的 IN_PROGRESS_DERIVED 同集合——
+ *  S3-A2/B03：三处词表此前各自手写，working/retrying/pending 行显「运行中」却落「已结束」组。 */
+const RUNNING_DERIVED: ReadonlySet<string> = new Set([
+  'streaming',
+  'working',
+  'compacting',
+  'retrying',
+  'pending',
+  'active',
+])
+
+/** 状态模式三桶判定（单一来源 = mobileRowStatusOf 的 9 态归一，D7：运行中 > 待回答 > 其余） */
 function statusBucketOf(model: MobileSessionRowModel, deps: MobileGroupingDeps): 'running' | 'waiting' | 'settled' {
-  const status = model.status
-  if (status === 'active' || status === 'streaming' || status === 'compacting') return 'running'
+  const status = mobileRowStatusOf(model.summary, deps)
+  if (RUNNING_DERIVED.has(status)) return 'running'
   if (status === 'waiting') return 'waiting'
-  void deps
   return 'settled'
 }
 
