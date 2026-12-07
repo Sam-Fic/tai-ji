@@ -401,3 +401,36 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
     })
   })
 })
+
+describe('实例展示名解析四态（K2 存量兼容读：别名视同缺省的条件）', () => {
+  const configStore = {
+    readModels: () => ({ providers: {} }),
+    getEnabledModels: () => [],
+    ensureProviderInWhitelist: () => {},
+  } as unknown as IConfigStore
+
+  function list(instances: ProviderInstance[]) {
+    return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
+  }
+
+  it('别名 = base 快照模板名（旧版 bug 产物）→ 视同缺省走编号派生（判等对象是模板名不是 instanceOf id）', () => {
+    const [row] = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'Anthropic' })])
+    expect(row.name).toBe('Anthropic-2')
+  })
+
+  it('别名空白（空串 / 全空白）→ 视同缺省走编号派生（?? 对空串不回落的旧行为新修）', () => {
+    expect(list([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '' })])[0]?.name).toBe('Anthropic-3')
+    expect(list([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '   ' })])[0]?.name).toBe('Anthropic-3')
+  })
+
+  it('别名正常自定义（非空白且 ≠ 模板名）→ 用别名（展示名不派生）', () => {
+    const [row] = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'My Team Key' })])
+    expect(row.name).toBe('My Team Key')
+  })
+
+  it('首实例（id = instanceOf）无别名 → base 模板名（派生规则本体不变：首实例无后缀）', () => {
+    const [row] = list([instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' })])
+    expect(row.kind).toBe('instance')
+    expect(row.name).toBe('Anthropic')
+  })
+})

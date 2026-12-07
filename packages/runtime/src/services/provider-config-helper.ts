@@ -429,7 +429,7 @@ function buildInstanceProviderInfo(
   if (resolved.state === 'malformed') return undefined
   return {
     id: instance.id as ProviderId,
-    name: instance.name ?? deriveInstanceDisplayName(instance, builtinP),
+    name: resolveInstanceDisplayName(instance, builtinP),
     apiKeySet,
     authMethod: hasApiKey ? 'api_key' : undefined,
     status: apiKeySet ? 'connected' as const : 'not_configured' as const,
@@ -439,6 +439,19 @@ function buildInstanceProviderInfo(
     instanceOf: instance.instanceOf,
     quota: extras?.quota,
   }
+}
+
+/**
+ * 实例展示名解析（存量兼容读，落在读侧派生点——文件零改写）：别名 trim 后非空且 ≠ base
+ * 快照模板名 → 用别名；否则（无别名 / 空白别名 / 别名 = 模板名的旧版 QuickSetup bug 产物）
+ * 视同缺省走编号派生。判等对象是快照模板名（如 "OpenDesign"）而非 instanceOf id（如
+ * opendesign）——存量文件的 name 全部等于模板名，判错对象则兼容读失效；空白按 trim 判定
+ * （?? 对空串不回落，空白别名视同缺省是新修行为）。
+ */
+function resolveInstanceDisplayName(instance: ProviderInstance, builtinP: BuiltinProviderTemplate | undefined): string {
+  const alias = instance.name?.trim() ?? ''
+  if (alias !== '' && alias !== builtinP?.name) return instance.name as string
+  return deriveInstanceDisplayName(instance, builtinP)
 }
 
 /**

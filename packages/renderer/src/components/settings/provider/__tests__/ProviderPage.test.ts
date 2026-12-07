@@ -526,15 +526,16 @@ describe('ProviderPage', () => {
   })
 
   describe('provider-instances: QuickSetup 创建流分流（无独立实例入口，runtime 判定 id）', () => {
-    it('凭据承载形态（api_key）→ 调 createProviderInstance（不走 setProvider），入参带 instanceOf', async () => {
+    it('凭据承载形态（api_key）→ 调 createProviderInstance（不走 setProvider），入参带 instanceOf 且不转发 name（模板名原样作别名会短路 runtime 编号派生）', async () => {
       configMock.createProviderInstance.mockResolvedValueOnce({ providerId: 'zai-coding-cn' })
       wrapper = await runQuickSetupFlow('stub-quicksetup-save-instance-btn')
 
-      expect(configMock.createProviderInstance).toHaveBeenCalledWith({
-        instanceOf: 'zai-coding-cn',
-        apiKey: 'sk-plain',
-        name: 'Z.AI Coding CN',
-      })
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
+      const payload = configMock.createProviderInstance.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(payload.instanceOf).toBe('zai-coding-cn')
+      expect(payload.apiKey).toBe('sk-plain')
+      // 表单构造的 name（模板名）不进实例创建载荷：name 是可选别名，缺省才走编号派生展示名
+      expect(Object.keys(payload).sort()).toEqual(['apiKey', 'instanceOf'])
       expect(configMock.setProvider).not.toHaveBeenCalled()
     })
 

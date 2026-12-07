@@ -360,10 +360,12 @@ async function onQuickSetupSave({
     && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
   try {
     if (instanceEligible) {
+      // 实例 RPC 的 name 是可选别名，缺省才走 runtime 编号派生（Anthropic-2 形态）：
+      // 把模板名原样作别名会短路派生（设置页同名行即该 bug 产物）。name 转发保留给
+      // setProvider 分支（remoteSource 模板落 models.json 需要名）。
       const res = await transport.createProviderInstance({
         instanceOf: providerId as ProviderId,
         apiKey: data.apiKey,
-        name: data.name,
       })
       showQuickSetup.value = false
       selectedTemplate.value = null
