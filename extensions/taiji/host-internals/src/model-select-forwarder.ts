@@ -1,7 +1,10 @@
 /**
  * 模型切换转发（taiji:model-select）：pi `setModel` 只在模型真实变化时向扩展发 `model_select`，
  * 该事件不经 RPC 转发——这里把「切换成功」发成一条隐藏的 custom message（display:false），
- * runtime 分诊后广播 message.modelSwitch 帧，前端合成 model_change entry 喂同一 reducer。
+ * pi 将其作为 custom_message entry 落盘。切换行本身由 pi 落盘的 `model_change` entry 经
+ * core `applyEntry` 的 `dispatchModelChangeEntry` 派生（packages/core/src/domain/chat/apply-entry.ts），
+ * runtime 不再为切换行广播独立帧（`message.modelSwitch` 已随 chat-log 文件即日志收口退役，
+ * packages/shared/src/protocol.ts 退役注记）。
  * 隐藏的原因：回放侧 pi 落盘的同一 custom message 由分组层按 display:false 透明跳过，
  * 切换行只由 model_change entry 派生（live ≡ reload，不重行）。
  */

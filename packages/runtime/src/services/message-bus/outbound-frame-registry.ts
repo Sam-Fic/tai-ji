@@ -59,7 +59,7 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 // 调用），按 wire 帧类型（shared protocol.ts ServerMessageMap）归类，判定帧内是否存在
 // 无上界大字段（坐标系 = WS 帧内字段路径，非 runtime/renderer 内部归一化对象）。
 //
-// 【登记为大字段（8 条，写入下方 REGISTRY）】
+// 【登记为大字段（9 个帧类型 / 12 条路径，写入下方 REGISTRY）】
 //
 // | wire 帧类型                        | 帧内大字段路径                          | 形态     | 生产点（实证） |
 // |------------------------------------|-----------------------------------------|----------|----------------|
@@ -71,6 +71,10 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 // | subagent.stream_delta              | payload.lines                           | array-string | services/session/event-interpreter.ts:780（W 路径全量形态，lines = 累积全文 split('\n')；B2 后 R 路径 subagent-tee 仅余清除帧 lines undefined 小帧不触发检查） |
 // | message.bashResult                 | payload.output                          | string   | services/session/message-dispatcher.ts:1042 / :1115（穷举新发现——bash 终态帧的 output 全文；上游 pi bash RPC 自截是既有防线，本条目是其失效时的纵深） |
 // | terminal.data                      | payload.data                            | string   | services/terminal/terminal-service.ts:113（穷举新发现——PTY 输出块，用户 cat 大文件可达 MB 级；transient 类，miss 丢弃无 gap 风险） |
+// | session.snapshot                   | payload.messages                        | array-entry | transport/session-snapshot.ts:11（index.ts:485-487 尾读器 pushSnapshot 推送单点；历史窗口正文段，窗口选取见 tail-reader-file.ts:598-618） |
+// | session.snapshot                   | payload.pending                         | array-entry | transport/session-snapshot.ts:20（同一装配单点的待确认消息段，直接来自未配对确认） |
+// | session.snapshot                   | payload.notices                         | array-entry | transport/session-snapshot.ts:21（提示记录段，按 CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES = 8MB 裁剪，file-log-service.ts:46） |
+// | session.snapshot                   | payload.fileChanges                     | array-entry | transport/session-snapshot.ts:23（变更集记录段，按 CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES = 8MB 裁剪，file-log-service.ts:49） |
 //
 // 【判定不登记（控制范围 / 有界载荷，逐类留痕防复穷举）】
 //
@@ -82,7 +86,21 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 //   message.auto_retry_start|end /
 //   message.changeSetInvalidated（server.ts:330）/ message.file_changes（diff 文件名列表）：
 //   命令行 / 状态码 / 文件路径级载荷。
-// - message.compactionSummary / message.branchSummary：LLM 生成摘要文本（KB 级）。
+// - session.snapshot 的 payload.inflight.blocks（在飞块累积正文，runtime 侧无字节上界）：
+//   登记表无形状保持的占位形态（数组元素是 InflightBlock，非 entry），替换会破坏 core
+//   materializeInflightSnapshot 的读形态——不登记；超 32MB 极端形态走 miss 整条丢弃
+//   （error 日志可观测），客户端保留上一良好快照，回合终态清在飞块后的下一次推送可重新送达。
+// - message.branchSummary：LLM 生成摘要文本（KB 级）。
+// - message.entry_appended / message.block_end / message.turn_complete / message.delta_batch
+//   （chat-log 文件即日志新帧，api.md「协议帧」表）：entry_appended 的 payload.entry 仅在
+//   行 ≤ TAIL_READ_INLINE_MAX_BYTES（256KB，tail-reader-file.ts:4）时携带——超阈值行只带
+//   {sessionId, ordinal, entryId, type}（tail-reader-scan.ts:74），结构有界；block_end 是
+//   块闭合全量正文（event-interpreter.ts:907-919），截断占位文本会被拼进消息流成为内容
+//   污染（与 subagent.stream_chunk 同理由，刻意不登记）——超 32MB 单块走 miss 整条丢弃，
+//   权威正文由 message.message_end（已登记 content 路径）与文件窗口读取收敛；turn_complete
+//   为标量控制帧（reason / stopReason / willRetry）；delta_batch 是每 event-loop 拍内的
+//   delta 片段集合（transient 提示帧，偏移门控 + 后续 block_end / message_end 权威体修正，
+//   丢帧零持久影响）。
 // - session.exited（session-service.ts:311 / dispatcher:488）：reason 含 stderr 尾部——pi
 //   崩溃堆栈可 MB 级但 32MB 级极罕见，且 pi-crash log 已全量落盘（D6）；若真超限走 miss
 //   整条丢弃 + error 日志（可观测），不登记。
@@ -129,7 +147,7 @@ interface LargeFieldSpec {
 }
 
 /**
- * 帧内大字段路径注册表（上表 8 条）。key = wire 帧类型。
+ * 帧内大字段路径注册表（上表 9 个帧类型 / 12 条路径）。key = wire 帧类型。
  * TOPIC_TABLE fallback='stream' 语义不受影响——检查在 publish 入口（topicOf 流转之前）执行。
  */
 const LARGE_FIELD_REGISTRY: Readonly<Record<string, readonly LargeFieldSpec[]>> = {
@@ -141,6 +159,12 @@ const LARGE_FIELD_REGISTRY: Readonly<Record<string, readonly LargeFieldSpec[]>> 
   'subagent.stream_delta': [{ path: ['payload', 'lines'], kind: 'array-string' }],
   'message.bashResult': [{ path: ['payload', 'output'], kind: 'string' }],
   'terminal.data': [{ path: ['payload', 'data'], kind: 'string' }],
+  'session.snapshot': [
+    { path: ['payload', 'messages'], kind: 'array-entry' },
+    { path: ['payload', 'pending'], kind: 'array-entry' },
+    { path: ['payload', 'notices'], kind: 'array-entry' },
+    { path: ['payload', 'fileChanges'], kind: 'array-entry' },
+  ],
 }
 
 // ── 占位载荷构造（契约保持式截断的替换形态） ────────────────────────

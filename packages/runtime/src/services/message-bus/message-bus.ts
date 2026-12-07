@@ -176,7 +176,6 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'send.rejected': 'stream',
   'message.bashStart': 'stream',
   'message.bashResult': 'stream',
-  'message.compactionSummary': 'stream',
   'message.branchSummary': 'stream',
   'message.customStart': 'stream',
   'message.changeSetInvalidated': 'stream',
@@ -252,7 +251,6 @@ export function topicOf(type: string): TopicKind {
  *   回流（ADR-0055 4a 现状，不在本设计范围改变）。
  * - 补 `session.state_changed → 'state_changed'`（修 ADR-0055 3b）：重连后 Composer 工具条
  *   从 stateSnapshot 恢复，而非回退 fallback 默认值。
- * - compactionSummary 保持不进快照（3d：靠 JSONL 持久化兜底，符合 AGENTS.md 关键规则 9）。
  *
  * 例外登记（state-no-key 混合形态）：`session.subagentEntriesAppended` 在 TOPIC_TABLE
  * 登记为 state 类，但刻意不在本表——无 typeKey、不入快照、不入 ring。理由：

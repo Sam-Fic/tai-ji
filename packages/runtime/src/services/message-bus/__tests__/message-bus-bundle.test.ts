@@ -1091,6 +1091,41 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     // 生产默认阈值来自 shared 常量（不重复断言数值本身，只锚定引用关系）
     expect(DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS.warnBytes).toBeGreaterThan(0)
   })
+
+  it('session.snapshot（文件即日志快照推送）四个数组段登记：逐段超告警档 → 各段 array-entry 占位，帧不丢', () => {
+    // dmg-r1-14：session.snapshot 是本分支新增的 push 帧（index.ts pushSnapshot 单点），
+    // 未登记时整帧走 registry_miss 丢弃——快照是断链 / 重同步的唯一校正源，丢帧即客户端
+    // 永远收不到新 watermark / pathVersion。登记后按段截断（契约保持：帧类型不变）。
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const msg: ServerMessage = {
+      type: 'session.snapshot',
+      payload: {
+        sessionId: 's1',
+        truncated: false,
+        loadedTurns: 1,
+        totalTurnsEstimate: 1,
+        messages: [{ id: 'm1', role: 'assistant', content: 'x'.repeat(2000), status: 'complete', timestamp: 1, ordinal: 0 }],
+        pending: [{ id: 'p1', role: 'user', content: 'y'.repeat(2000), status: 'complete', timestamp: 2 }],
+        notices: [{ key: 'n1', kind: 'fork', text: 'z'.repeat(2000), afterOrdinal: 1 }],
+        fileChanges: [{ key: 'fc1', status: 'applied', fileChanges: [{ path: 'a'.repeat(2000) }] }],
+      },
+    } as unknown as ServerMessage
+    const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
+    expect(r.action).toBe('replaced')
+    if (r.action !== 'replaced') return
+    expect(r.fieldPaths).toEqual([
+      'payload.messages',
+      'payload.pending',
+      'payload.notices',
+      'payload.fileChanges',
+    ])
+    expect(r.message.type).toBe('session.snapshot')
+    const payload = r.message.payload as { messages: Array<Record<string, unknown>>; notices: Array<Record<string, unknown>> }
+    // 占位元素与原数组同型（数组 + reducer 可消化的 entry 形态，带幂等锚点 id）
+    expect(payload.messages).toHaveLength(1)
+    expect(payload.messages[0]?.['id']).toMatch(/^truncated-\d+-array-entry$/)
+    expect(payload.notices[0]?.['type']).toBe('message')
+  })
 })
 // ── MessageBus 集成（seq 连续性 / ring 回放 / 重订阅） ─────────────
 
