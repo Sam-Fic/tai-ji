@@ -12,8 +12,10 @@
  *
  * 动作是声明性 outputs（基建契约：planned 只计划不执行）——执行归编排侧（arm.ts）：
  * deliver-finished / deliver-failed 投递唤醒与失败消息；kill-child 先写终态再向子进程
- * 发终止信号；rehook-exit 重新挂接退出边沿。入口处先查状态回执的路径（终态再 STOP、
- * 终态再 RECONCILE / CHILD_EXIT）不向状态机发事件（design 表下注）。
+ * 发终止信号。入口处先查状态回执的路径（终态再 STOP、终态再 RECONCILE / CHILD_EXIT）
+ * 不向状态机发事件（design 表下注）；in-flight（异进程活且身份匹配）由 reconcile 预筛
+ * 短路（planReconcile 落 in-flight 计划 → arm.planReconcileAction 返回 null 提前返回），
+ * 不经状态机——RECONCILE 转移只收进程不在形态（编排侧恒传 processAlive:false）。
  */
 
 import { defineStateMachine } from '@zhushanwen/state-machine'
@@ -89,11 +91,9 @@ const MACHINE = defineStateMachine<WatchStatus, WatchEventName, WatchMachineCtx>
     },
     // running + STOP：先写终态再发终止信号（design 表行 4；执行序由编排侧保证）
     { from: 'running', on: 'STOP', to: 'stopped', outputs: ['kill-child'] },
-    // running + RECONCILE：三分（design 表行 5-7）
-    {
-      from: 'running', on: 'RECONCILE', to: 'running', outputs: ['rehook-exit'],
-      guard: (ctx) => ctx?.processAlive === true && ctx.startMatches,
-    },
+    // running + RECONCILE：二分（design 表「进程在且身份匹配 → running 重挂边沿」行
+    // 已从本表删除——该形态由 reconcile 预筛短路不经状态机，见头注；两行 guard 均以
+    // processAlive===false 为前提，非互补，进程在时按表外拒）
     {
       from: 'running', on: 'RECONCILE', to: 'finished', outputs: ['deliver-finished'],
       guard: (ctx) => ctx?.processAlive === false && isDeliverableFinish(ctx.result ?? null),
