@@ -5,11 +5,11 @@ description: "使用或排查 @zhushanwen/pi-session-manager（agent-managed ses
 
 # session-manager 使用与排查指南
 
-> @zhushanwen/pi-session-manager：agent-managed session 扩展。父 session 通过 8 个工具
-> （create_managed_session / send_to_session / read_session_history / list_my_sessions /
-> get_session_status / abort_session / delete_session / archive_session）以子 session 形态
-> 并行工作。本指南讲完成通知链、投递日志与排查入口；工具契约细节（marker 通道 /
-> 无 timeout 长挂语义）见包 README。
+> @zhushanwen/pi-session-manager：agent-managed session 扩展。发起 session 通过 8 个工具
+> （create_managed_session / send_to_session / read_session_history / list_sessions /
+> get_session_status / abort_session / delete_session / archive_session）并行工作，任意会话之间
+> 可互发消息、互查状态（跨会话互操作，不受创建关系影响）。本指南讲完成通知链、投递日志与排查
+> 入口；工具契约细节（marker 通道 / 无 timeout 长挂语义）见包 README。
 
 ## 重要前提
 
@@ -29,7 +29,7 @@ description: "使用或排查 @zhushanwen/pi-session-manager（agent-managed ses
 2. **arm**：工具结果成功后扩展做两件事——emit `pending:register`（{id = notifyId,
    type: 'session', name = label}，由 pending-notifications 扩展消费落 pending 列表）+
    开 watch（fire-and-forget，不传 timeout，长挂等待 runtime 应答）。
-3. **watch 应答**：子 session 完成/死亡后 runtime 经 watch 通道回一条应答，reason 词表：
+3. **watch 应答**：目标 session 完成/死亡后 runtime 经 watch 通道回一条应答，reason 词表：
    `completed` / `failed` / `stopped`（结果新闻）、`exited` / `deleted`（死亡新闻——
    archive_session / delete_session 工具成功后的收尾即产出这两种应答）、
    `cancelled` / `orphaned`（静默注销，不产出通知）。应答经 50ms trailing debounce 攒批：
@@ -83,7 +83,7 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
 
 | 症状 | 排查路径 |
 |------|---------|
-| 未收到完成通知 | ① 确认 taiji 桌面环境（standalone pi CLI 无 handler，工具调用长挂）；② 查扩展日志 `<agentDir>/logs/session-manager-YYYY-MM-DD.log`（agentDir = pi `getAgentDir()`，默认 `~/.pi/agent`，taiji 隔离环境 `~/.taiji/agent`）搜 `[session-manager]`——`delivery port not bound`（base-tool-enhance session_start 未跑/装配失败，通知丢弃，下次 session_start 重试装配）、`delivery port rejected notification`（受理被拒：幂等键未登记，watch 重试合法）、`watch select rejected`（watch 通道被拒）、`watch respond unusable/malformed`（runtime 应答不可解析，协议漂移信号）；③ 日志干净则确认子 session 是否真完成（get_session_status） |
+| 未收到完成通知 | ① 确认 taiji 桌面环境（standalone pi CLI 无 handler，工具调用长挂）；② 查扩展日志 `<agentDir>/logs/session-manager-YYYY-MM-DD.log`（agentDir = pi `getAgentDir()`，默认 `~/.pi/agent`，taiji 隔离环境 `~/.taiji/agent`）搜 `[session-manager]`——`delivery port not bound`（base-tool-enhance session_start 未跑/装配失败，通知丢弃，下次 session_start 重试装配）、`delivery port rejected notification`（受理被拒：幂等键未登记，watch 重试合法）、`watch select rejected`（watch 通道被拒）、`watch respond unusable/malformed`（runtime 应答不可解析，协议漂移信号）；③ 日志干净则确认目标 session 是否真完成（get_session_status） |
 | pending 列表残留 type 'session' 条目 | register 由 send/create 带 prompt 的 arm 写入，正常由 watch 应答逐条 unregister。残留 = watch 应答未达（pi 进程被杀 / runtime 重启 / 通道折叠 cancelled）；这些活跃 register 由下次 session_start 收尾路径逐条重开 watch（入参 = entry id 即 notifyId），应答到达即静默注销，无需手工处理 |
 | 同一完成重复通知 | 不应发生——投递日志按 notifyId 判重、死亡槽 (sessionId, deathSeq) 同键只发首条。若复现即协议漂移，查扩展日志 `delivery port rejected notification` / `notify delivery failed` 留痕归因 |
 
@@ -92,10 +92,10 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
 | 工具 | 说明 |
 |------|------|
 | `create_managed_session` | 创建子 session（cwd 必填；可选 label；可选 prompt 原子 create+send；可选 model 指定生效模型） |
-| `send_to_session` | 向子 session 发 prompt（忙时排队，`queued: true` 立即返回） |
-| `read_session_history` | 读子 session 对话历史（可选 tailTurns 截尾部 N 个 turn） |
-| `list_my_sessions` | 列本 agent 管理的 session（顺带回填 label 缓存，修复重启后的文案 label 降级） |
-| `get_session_status` | 查子 session 状态与模型信息 |
-| `abort_session` | 中止运行中的子 session（终态 stopped） |
-| `archive_session` | 归档收尾已完成的子 session（AI 可主动调用；生成中会话报错 archive_generating，先 abort 或等完成；成功后 open watch 收 'exited'，用户可从归档区恢复） |
-| `delete_session` | 彻底删除子 session（仅用户明示不可恢复删除时调用——USER-INITIATED ONLY；模糊整理词归 archive_session；成功后 open watch 收 'deleted'，不可恢复） |
+| `send_to_session` | 向任意会话发 prompt（忙时排队，`queued: true` 立即返回） |
+| `read_session_history` | 读任意会话对话历史（可选 tailTurns 截尾部 N 个 turn） |
+| `list_sessions` | 列全部会话（最近活跃倒序分页：`limit`/`offset`，回包 `total`/`hasMore`；`search` 按 label/id/cwd 子串；默认过滤归档、`includeArchived` 打开；顺带回填 label 缓存，修复重启后的文案 label 降级） |
+| `get_session_status` | 查任意会话状态与模型信息 |
+| `abort_session` | 中止运行中的会话（终态 stopped；未运行的冷会话报 not running） |
+| `archive_session` | 归档收尾已完成的会话（任意会话可归档，AI 可主动调用；生成中会话报错 archive_generating，先 abort 或等完成；成功后 open watch 收 'exited'，用户可从归档区恢复） |
+| `delete_session` | 彻底删除会话（仅用户明示不可恢复删除时调用——USER-INITIATED ONLY；模糊整理词归 archive_session；成功后 open watch 收 'deleted'，不可恢复） |

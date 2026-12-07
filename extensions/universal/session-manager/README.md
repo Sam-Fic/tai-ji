@@ -1,6 +1,6 @@
 # @zhushanwen/pi-session-manager
 
-agent-managed session pi extension：把 session 的创建/发送/读取/列表/状态/中止/归档/删除交给 agent 自主管理——agent 通过 8 个工具以子 session 形态并行工作，父 session 统一编排。
+agent-managed session pi extension：把 session 的创建/发送/读取/列表/状态/中止/归档/删除交给 agent 自主管理——agent 通过 8 个工具并行工作，任意会话之间自由互操作（互发消息、互读历史、互查状态，不受创建关系影响；目标可以是任意 `list_sessions` 条目：自己创建的子会话、兄弟会话、父会话、用户正在用的会话）。
 
 ## 通道契约
 
@@ -8,18 +8,22 @@ agent-managed session pi extension：把 session 的创建/发送/读取/列表/
 - 请求体为嵌套形状 `{ action, params }`（形状 SSOT 在 `@zhushanwen/extension-protocol`）；**不要扁平化展开**——runtime event-adapter 按 `data.params` 提取，扁平化会导致 params 丢失
 - 应答方是 taiji runtime 的 `SessionManagerHandler`（select value 通道回写 JSON 字符串；取消返回 null——本扩展不传 timeout、无超时态，pi select 层对取消/超时本就不可区分，见 protocol `callMarkerRpc`）
 
+## 目标寻址（存在性门）
+
+按 id 寻址的工具（send/history/status/abort/delete/archive）以「目标会话存在」为唯一运行时门槛：目标在内存活跃或磁盘扫描面在册即可寻址，与创建关系无关；发起方身份取自路由上下文，参数不可伪造。不存在 / 已删除 / 已归档的目标统一报 `target session not found`（send 附 re-list hint）；仅磁盘在册的冷会话 send 会拉起目标、history 可离线读、status 回扫描态；对未运行的冷会话 abort 报 `target session is not running — nothing to abort`。
+
 ## 工具（8 个工具，每工具 1 个 action）
 
 | 工具 | action | 说明 |
 |------|--------|------|
 | `create_managed_session` | create | 在指定 cwd 创建子 session（可选 label；可选 `prompt` 作初始 prompt，create+send 原子完成；可选 `model` 指定生效模型）；服务端注入 `spawnSource: 'agent'` 与父 session id，`.agent.json` sidecar 落盘供重启恢复 |
-| `send_to_session` | send | 向子 session 发送 prompt（异步处理） |
-| `read_session_history` | history | 读子 session 对话历史（可选 tailTurns 截尾部 N 个 turn） |
-| `list_my_sessions` | list | 列出本 agent 管理的 session（无过滤参数，自动限定发起方 agent） |
-| `get_session_status` | status | 查询子 session 状态与模型信息 |
-| `abort_session` | abort | 中止运行中的子 session |
-| `archive_session` | archive | 归档子 session（可恢复）：会话退场进归档区（文件压缩搬移），用户可随时查看摘要并恢复；agent 可主动调用做任务收尾整理，生成中的会话拒绝归档（先 `abort_session` 或等完成） |
-| `delete_session` | delete | 彻底删除子 session（不可恢复）：进程 + 历史 + 衍生数据整树进废纸篓。USER-INITIATED ONLY：仅当用户消息明确表达不可恢复的删除意图时调用，agent 永不主动发起；模糊表达（「清理掉/收掉」等）一律归 `archive_session` |
+| `send_to_session` | send | 向任意会话发送 prompt（异步处理；目标可以是用户正在用的会话，文本出现在目标对话流并驱动其回合） |
+| `read_session_history` | history | 读任意会话对话历史（可选 tailTurns 截尾部 N 个 turn） |
+| `list_sessions` | list | 列出全部会话（最近活跃倒序；默认过滤归档，`includeArchived` 打开；`search` 按 label/sessionId/cwd 大小写不敏感子串；`limit`/`offset` 分页，回包带 `total`/`hasMore`）——全部工具的 sessionId 唯一来源 |
+| `get_session_status` | status | 查询任意会话状态与模型信息 |
+| `abort_session` | abort | 中止运行中的会话（未运行的冷会话报 not running） |
+| `archive_session` | archive | 归档任意会话（可恢复）：会话退场进归档区（文件压缩搬移），用户可随时查看摘要并恢复；agent 可主动调用做任务收尾整理，生成中的会话拒绝归档（先 `abort_session` 或等完成） |
+| `delete_session` | delete | 彻底删除任意会话（不可恢复）：进程 + 历史 + 衍生数据整树进废纸篓。USER-INITIATED ONLY：仅当用户消息明确表达不可恢复的删除意图时调用，agent 永不主动发起；模糊表达（「清理掉/收掉」等）一律归 `archive_session` |
 
 ## create 的 model 参数
 
