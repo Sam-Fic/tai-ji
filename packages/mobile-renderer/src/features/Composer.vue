@@ -12,25 +12,31 @@ import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 // 草稿链：draftOf/setDraft（sessions-runtime per-session 表）——预览读、发送清、浮层写。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Paperclip } from '@lucide/vue'
-import { attachmentsOf } from '../shell/attachments'
+import { Image as ImageIcon, LoaderCircle, Paperclip, TriangleAlert, X } from '@lucide/vue'
+import { attachmentsOf, removeAttachment } from '../shell/attachments'
 import { fetchSessionContext } from '../shell/app-runtime'
 import { Clock, Send, Square } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { composerInjectionStore, liveStateOf } from '../shell/app-runtime'
 import { openSheet } from '../shell/sheet-manager'
-import type { Segment } from '@taiji/shared'
+import { segmentsToText, type Segment } from '@taiji/shared'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
 import { useDeliveryTiming } from './delivery-timing'
 import TimingMenu from './TimingMenu.vue'
 
-const props = defineProps<{ sessionId: string }>()
+const props = defineProps<{ sessionId: string; /** 表单型 ask 锁（ChatScreen formPending 透传，composer-send askLocked 消费） */ askLock?: boolean }>()
 
 const { t } = useI18n()
 
 // ── 附件（r2-s3 G6，spec §10.13）────────────────────────────────────────────
-const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.length)
+const attachments = computed(() => attachmentsOf(props.sessionId).value)
+const attachmentCount = computed(() => attachments.value.length)
+
+/** 附件移除（P2-22 内联 badge 行 × 钮消费；与 tray 同一壳层写口） */
+function onRemoveAttachment(id: string): void {
+  void removeAttachment(props.sessionId, id)
+}
 
 // ── 上下文占用（r2-s3；S2-Q2：写死 60% 假弧 → session.getContext 真实信号）────
 const contextUsage = ref<number | null>(null)
@@ -65,21 +71,23 @@ const modelShortName = computed(() => {
 
 // ── 内联预览（G4）───────────────────────────────────────────────────────────
 // 草稿文本直读（只读呈现，不可编辑）；有草稿时尾部「草稿」标记；点击开浮层。
-const draftText = computed(() => draftOf(props.sessionId))
+// 草稿 segments 直读（P1-3 草稿 segments 化）：预览文本 = segmentsToText 投影（与编辑器
+// getText 同一序列化，chip 段以序列化形态呈现）；点击开浮层。
+const draftText = computed(() => segmentsToText(draftOf(props.sessionId)))
 const hasDraft = computed(() => draftText.value.trim() !== '')
 
 // ── 发送编排（useComposerSend 共享；输入源 = 草稿文本段）───────────────────
 const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
 
 const sendInput = computed(() => ({
-  getSegments: () => {
-    const text = draftOf(props.sessionId)
-    return text.trim() === '' ? [] : [{ type: 'text' as const, text }]
-  },
+  // 收起态发送 = 草稿 segments 直读（P1-3：命令/技能/会话/子代理 chip 不再降级纯文本——
+  // §9.2.7「候选不随收起丢失」；subagent 段按裁决 D1 经发送链路精确分流不进 prompt）
+  getSegments: () => draftOf(props.sessionId),
   clearInput: () => setDraft(props.sessionId, ''),
   restore: (segments: Segment[]) => {
-    const text = segments.map((sg) => (sg.type === 'text' ? sg.text : '')).join('')
-    setDraft(props.sessionId, text)
+    // image 段不回填（S3-C02 同口径）：image 段归属 attachments Map（壳层唯一 owner），
+    // 入草稿会在重发时与 readyImageSegmentsOf 拼重；chip 段随草稿保留（P1-3 同形态）
+    setDraft(props.sessionId, segments.filter((sg) => sg.type !== 'image'))
   },
 }))
 // ComputedRef 解 Ref：包一层稳定 ref（composable 契约 = Ref<source|null>）
@@ -87,7 +95,7 @@ const sendInputRef = ref<ComposerSendInputSource>(sendInput.value)
 watch(sendInput, (v) => {
   sendInputRef.value = v
 })
-const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing)
+const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing, computed(() => props.askLock === true))
 
 // hasInput 报告：草稿变化驱动按钮态（与 ComposerInput @input 语义同位）
 watch(draftText, (v) => send.reportHasInput(v.trim() !== ''), { immediate: true })
@@ -101,14 +109,20 @@ function consumePendingInjection(): void {
   if (pending.target !== 'current' || pending.sessionId !== props.sessionId) return
   if (!pending.text) return
   const prev = draftOf(props.sessionId)
-  setDraft(props.sessionId, prev.trim() === '' ? pending.text : `${prev}\n${pending.text}`)
+  const prevText = segmentsToText(prev)
+  setDraft(
+    props.sessionId,
+    prevText.trim() === '' ? [{ type: 'text', text: pending.text }] : [...prev, { type: 'text', text: `\n${pending.text}` }],
+  )
   composerInjectionStore.clearInjection()
 }
 watch(composerInjectionStore.pendingInjection, consumePendingInjection)
 onMounted(consumePendingInjection)
 
-/** Enter 发送（物理键盘顺带支持；Shift+Enter 换行由 dom-core 浮层内处理；组合态不发送） */
+/** Enter 发送（物理键盘顺带支持；Shift+Enter 换行由 dom-core 浮层内处理；组合态不发送）；
+ *  askLock（表单型 ask 在场）下键盘同钮禁发 */
 function onKeydown(e: KeyboardEvent): void {
+  if (send.askLocked.value) return
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     void send.onSend()
@@ -133,7 +147,7 @@ function onKeydown(e: KeyboardEvent): void {
       <!-- taste:allow-native-button chip 为 menuitem 形态（title + truncate span 内联结构），Button 基座无此形态 -->
       <button
         type="button"
-        class="flex min-h-7 items-center gap-1 rounded-full border border-[var(--border)] px-2 text-xs"
+        class="relative flex min-h-7 items-center gap-1 rounded-full border border-[var(--border)] px-2 text-xs after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
         data-testid="mobile-composer-model-chip"
         :title="t('mobile.composer.modelChipTitle')"
         @click.stop="openSheet('model')"
@@ -159,7 +173,7 @@ function onKeydown(e: KeyboardEvent): void {
       <!-- taste:allow-native-button meta 行内嵌回形针 icon 钮（数量角标绝对定位形态） -->
       <button
         type="button"
-        class="relative flex min-h-7 items-center gap-1 rounded-full px-1.5 text-neutral-mid hover:text-neutral-fg"
+        class="relative flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-1.5 text-neutral-mid hover:text-neutral-fg"
         data-testid="mobile-composer-attach"
         :aria-label="t('mobile.attachment.attach')"
         @click.stop="openAttachPicker()"
@@ -174,7 +188,8 @@ function onKeydown(e: KeyboardEvent): void {
     </div>
     <!-- 附件 tray（折叠态；与浮层同组件同源——attachments 模块 per-session Map） -->
     <AttachmentTray v-if="attachmentCount > 0" :session-id="sessionId" />
-    <!-- 内联只读预览（G4）：点输入框（或聚焦后 Enter/空格）直接打开半屏输入浮层；无展开按钮 -->
+    <!-- 内联只读预览（G4）：点输入框（或聚焦后 Enter/空格）直接打开半屏输入浮层；无展开按钮；
+         附件 badge 行内联框内（P2-22 §10.11：图标+文件名+右侧 x，与 tray 同源，点 x 移除） -->
     <div
       class="m-2 min-h-11 cursor-text rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2 text-sm"
       data-testid="mobile-composer-preview"
@@ -185,15 +200,56 @@ function onKeydown(e: KeyboardEvent): void {
       @keydown.enter="openSheet('inputOverlay')"
       @keydown.space.prevent="openSheet('inputOverlay')"
     >
+      <div
+        v-if="attachments.length > 0"
+        class="flex gap-1 overflow-x-auto pb-1"
+        data-testid="mobile-preview-attachments"
+        @keydown.stop
+      >
+        <span
+          v-for="a in attachments"
+          :key="a.id"
+          class="flex shrink-0 items-center gap-1 rounded-md border border-neutral-line bg-surface px-1.5 py-1 text-xs"
+          :data-testid="`mobile-preview-attachment-${a.id}`"
+        >
+          <ImageIcon v-if="a.state !== 'failed'" class="size-3.5 shrink-0 text-neutral-mid" />
+          <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
+          <span class="max-w-[96px] truncate" :title="a.name">{{ a.name }}</span>
+          <LoaderCircle
+            v-if="a.state === 'uploading' || a.state === 'encoding' || a.state === 'sending' || a.state === 'removing'"
+            class="size-3 shrink-0 animate-spin text-neutral-mid"
+          />
+          <!-- taste:allow-native-button badge 行内嵌移除 icon 钮（role=button 容器内悬浮钮不可入 Button 内层——DirSelectPopover 先例） -->
+          <button
+            type="button"
+            class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-mid hover:text-neutral-fg disabled:opacity-40"
+            :data-testid="`mobile-preview-attachment-remove-${a.id}`"
+            :aria-label="t('mobile.attachment.remove')"
+            :disabled="a.state === 'removing'"
+            @click.stop="onRemoveAttachment(a.id)"
+          >
+            <X class="size-3" />
+          </button>
+        </span>
+      </div>
       <span v-if="hasDraft" class="line-clamp-3 whitespace-pre-wrap text-neutral-fg">{{ draftText }}</span>
       <span v-else class="text-neutral-fg-3">{{ t('mobile.composer.placeholder') }}</span>
       <span v-if="hasDraft" class="ml-2 rounded-sm bg-bg-active px-1 text-xs text-neutral-fg-3" data-testid="mobile-composer-draft-mark">
         {{ t('mobile.composer.draftMark') }}
       </span>
     </div>
+    <!-- askLock 提示行（§9.2.4-2/AC-14：表单型 ask 在场 → 起草保留、发送与时机 caret 禁用） -->
+    <p
+      v-if="send.askLocked.value"
+      class="px-3 pb-1 text-xs text-neutral-mid"
+      role="note"
+      data-testid="mobile-composer-ask-lock"
+    >
+      {{ t('mobile.composer.askLockHint') }}
+    </p>
     <!-- split 发送位（收起态）：纸飞机发送草稿 / 方形停止 / 禁用占位 + caret 时机菜单 -->
     <div class="flex items-end justify-end gap-1 p-2 pt-0" @keydown="onKeydown">
-      <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" />
+      <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
       <Button
         v-if="send.showStop.value"
         variant="default"
@@ -211,9 +267,9 @@ function onKeydown(e: KeyboardEvent): void {
         size="icon-44"
         class="relative"
         data-testid="mobile-composer-send"
-        :disabled="!send.hasInput.value"
+        :disabled="send.askLocked.value || !send.hasInput.value"
         :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
-        :title="send.queueBadge.value ? t('mobile.composer.queueSend') : !send.hasInput.value ? t('mobile.composer.sendHint') : t('mobile.composer.send')"
+        :title="send.askLocked.value ? t('mobile.composer.askLockHint') : send.queueBadge.value ? t('mobile.composer.queueSend') : !send.hasInput.value ? t('mobile.composer.sendHint') : t('mobile.composer.send')"
         @click="send.onSend()"
       >
         <Send class="size-4" />

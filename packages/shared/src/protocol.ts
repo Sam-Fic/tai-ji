@@ -2672,11 +2672,17 @@ export type WorkflowRunEventsReply =
  *   shared 亦不反向依赖），对齐义务由 runtime 适配层赋值兼容检查（session.occupancy
  *   帧与 event-interpreter 同款先例）——改动任一侧必须同步另一侧，错位在 u3a 装配处
  *   编译期红。
+ * - intent 可选（B1 裁决透传）：timing 徽标读意图，lane 是内核派生不冒充 timing（§10.12
+ *   「timing 是意图 state 是状态」）。词表与 delivery.submit intent 逐字一致；缺失
+ *   （旧 runtime 帧）= 消费方回退「—」占位，禁止回退读 lane。内核提交时定型
+ *   （msg.intent ?? config.intent，与 DeliveryStoreRecord.intent 同解析）。
  */export interface DeliveryFrameEntry {
   clientUuid: string
   preview: string
   state: 'queued' | 'in-flight' | 'delivered' | 'failed'
   lane: 'direct' | 'steer' | 'queued'
+  /** 投递意图（B1 透传）：'interrupt-at-turn-boundary' = steer（下一轮边界注入）/'after-run' = followUp（本轮停处延展，结束后另起一轮）。 */
+  intent?: 'interrupt-at-turn-boundary' | 'after-run'
 }
 
 /** delivery.submit 的 reply（D5）：初始 lane 与条目态（同帧条目字段语义，见 DeliveryFrameEntry）。 */

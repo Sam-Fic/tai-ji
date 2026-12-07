@@ -1,8 +1,10 @@
 <script setup lang="ts">
-// QueueSheet —— 队列 Sheet（G7，spec §9.2.6/§10.14）：条目行（序号 + preview + lane/timing
-// 徽标 + state 徽标）+ 动作（queued：取消/编辑；in-flight：只读；failed：重试）。
+// QueueSheet —— 队列 Sheet（G7，spec §9.2.6/§10.14）：条目行（序号 + preview + timing
+// 徽标 + state 徽标）+ 动作（queued：取消/编辑；in-flight：只读；failed：重试 + 编辑禁用态）。
 // 动作编排自 QueueStrip v2 原样迁移（v2 条内直列 → 两层形态：摘要条 QueueStrip + 本 Sheet）：
 // - 严格跟随 session.delivery 快照（core deliveryQueueEntries 谓词单源，壳层零 lane 重算）
+// - timing 徽标读帧 intent（B1 透传；§10.12 timing 是意图——lane 是 runtime 派生不冒充）
+// - 取消/重试错误就近条目级小字（§9.2.6）；failed/in-flight 不可编辑（§11.4）入口谓词统一守卫
 // - 取消成功全文回草稿（composerInjection 通道——消费端 Composer/InputOverlay）
 // - 行内编辑 = chat-flow-consistency D6 锚定 + peek 预填 + delivery.edit 原位替换
 // - failed 重试 = delivery.resync（幂等去重 runtime 单点）
@@ -49,15 +51,16 @@ function stateText(state: DeliveryFrameEntry['state']): string {
   return t(STATE_TEXT_KEY[state])
 }
 
-/** lane 徽标（runtime 派生只展示——spec §11.4「壳层只展示结果，不重算」） */
-const LANE_TEXT_KEY: Record<DeliveryFrameEntry['lane'], string> = {
-  direct: 'mobile.queueSheet.laneDirect',
-  steer: 'mobile.queueSheet.laneSteer',
-  queued: 'mobile.queueSheet.laneQueued',
+/** timing 徽标（§10.12「timing 是意图 state 是状态」）：读帧 intent（B1 透传），文案复用
+ *  TimingMenu 同词表（mobile.composer.timing*）；缺失（旧 runtime 帧）回退「—」占位——
+ *  lane 是 runtime 派生路径，禁冒充 timing（§21.1 lane/timing 混淆致用户误判）。 */
+const TIMING_TEXT_KEY: Record<NonNullable<DeliveryFrameEntry['intent']>, string> = {
+  'interrupt-at-turn-boundary': 'mobile.composer.timingSteer',
+  'after-run': 'mobile.composer.timingFollowUp',
 }
 
-function laneText(lane: DeliveryFrameEntry['lane']): string {
-  return t(LANE_TEXT_KEY[lane])
+function timingText(entry: DeliveryFrameEntry): string {
+  return entry.intent === undefined ? '—' : t(TIMING_TEXT_KEY[entry.intent])
 }
 
 /** 序号（内核 FIFO 发送序 = 帧序 1 起） */
@@ -65,53 +68,91 @@ function rowNumber(index: number): number {
   return index + 1
 }
 
-// ── 取消编排（v2 原样迁移）──────────────────────────────────────────────────
+// ── 条目级错误（§9.2.6 就近显示）──────────────────────────────────────────
+// 取消/重试失败归属本条行下小字（Sheet 级单串退役：多行并发时错误归属错位）。
+// 仅「条目仍在帧」的失败形态进本表；条目已离场的契约违规（撤销成功但原文取不回）
+// 无行可挂，走 sheetNotice（Sheet 级唯一残留提示位）。
+
+const rowErrors = ref<Record<string, string>>({})
+const sheetNotice = ref('')
+
+function setRowError(clientUuid: string, message: string): void {
+  rowErrors.value = { ...rowErrors.value, [clientUuid]: message }
+}
+
+function clearRowError(clientUuid: string): void {
+  if (!(clientUuid in rowErrors.value)) return
+  const next = { ...rowErrors.value }
+  delete next[clientUuid]
+  rowErrors.value = next
+}
+
+function rowErrorOf(clientUuid: string): string {
+  return rowErrors.value[clientUuid] ?? ''
+}
+
+// 条目离场（取消成功 / 送达离场 / 切会话）清残留错误键（帧驱动，非时间窗）：
+// 错误行随行消失，键表不跨离场残留（切会话不带前一会话错误）
+watch(rows, (current) => {
+  const alive = new Set(current.map((r) => r.clientUuid))
+  const stale = Object.keys(rowErrors.value).filter((id) => !alive.has(id))
+  if (stale.length === 0) return
+  const next = { ...rowErrors.value }
+  for (const id of stale) delete next[id]
+  rowErrors.value = next
+})
+
+// ── 取消编排（v2 迁移；错误就近条目级——§9.2.6）──────────────────────
 
 const cancellingId = ref<string | null>(null)
-const cancelError = ref('')
 
 async function onCancelEntry(clientUuid: string): Promise<void> {
   if (cancellingId.value !== null) return
   cancellingId.value = clientUuid
-  cancelError.value = ''
+  clearRowError(clientUuid)
+  sheetNotice.value = ''
   let reply: Awaited<ReturnType<typeof cancelDelivery>>
   try {
     reply = await cancelDelivery(props.sessionId, clientUuid)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    cancelError.value = t('mobile.queueStrip.cancelFailed', { msg })
+    setRowError(clientUuid, t('mobile.queueStrip.cancelFailed', { msg }))
     cancellingId.value = null
     return
   }
   cancellingId.value = null
   if (!reply.cancelled) {
-    cancelError.value = reply.reason
-      ? t('mobile.queueStrip.cancelUnavailableWithReason', { reason: reply.reason })
-      : t('mobile.queueStrip.cancelUnavailable')
+    setRowError(
+      clientUuid,
+      reply.reason
+        ? t('mobile.queueStrip.cancelUnavailableWithReason', { reason: reply.reason })
+        : t('mobile.queueStrip.cancelUnavailable'),
+    )
     return
   }
   const content = reply.content ?? ''
   if (!content.trim()) {
-    cancelError.value = t('mobile.queueStrip.restoreContentMissing')
+    // 撤销已成立、条目已离场：无处就近，Sheet 级提示位出声（契约违规不静默）
+    sheetNotice.value = t('mobile.queueStrip.restoreContentMissing')
     return
   }
   requestDraftRestore(content)
 }
 
-// ── failed 重试编排（v2 原样迁移）───────────────────────────────────────────
+// ── failed 重试编排（v2 迁移；错误就近条目级——§9.2.6）───────────────────
 
 const resyncingId = ref<string | null>(null)
-const resyncError = ref('')
 
 async function onRetryEntry(clientUuid: string): Promise<void> {
   if (resyncingId.value !== null) return
   resyncingId.value = clientUuid
-  resyncError.value = ''
+  clearRowError(clientUuid)
+  sheetNotice.value = ''
   try {
     await resyncDelivery(props.sessionId, [clientUuid])
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    resyncError.value = t('mobile.queueStrip.resyncFailed', { msg })
+    setRowError(clientUuid, t('mobile.queueStrip.resyncFailed', { msg }))
   } finally {
     resyncingId.value = null
   }
@@ -136,6 +177,13 @@ function requestDraftRestore(text: string): void {
 const editNotice = ref('')
 const editingClientUuid = computed(() => queueEditAnchorOf(props.sessionId))
 
+/** §11.4 可编辑态：仅 queued。in-flight 结构性不渲染（plain/生产两分支 v-if 同守卫——P2-3
+ *  生产分支此前无 v-if 致守卫逃逸）；failed 渲染禁用态不可入。按钮视觉与 onEditEntry
+ *  入口守卫同一谓词，防两处分叉漂移。 */
+function isEditableRow(row: DeliveryFrameEntry | undefined): boolean {
+  return row?.state === 'queued'
+}
+
 // 条目离场自动解除（Q3 帧驱动）
 watch(
   () => {
@@ -151,6 +199,9 @@ watch(
 
 /** 编辑：锚定登记 + peek 预填（全文回草稿注入通道）+ 关 Sheet（浮层内编辑发送） */
 async function onEditEntry(clientUuid: string): Promise<void> {
+  // §11.4 failed/in-flight 不可编辑：入口守卫拦键盘路径与未来分支漂移（按钮禁用态之外的第二道）
+  if (!isEditableRow(rows.value.find((r) => r.clientUuid === clientUuid))) return
+  sheetNotice.value = ''
   editNotice.value = ''
   const outcome = beginQueueEdit(props.sessionId, clientUuid)
   if (outcome === 'already-editing-same') {
@@ -211,69 +262,79 @@ function onAbandonEdit(): void {
       <p v-if="editNotice" class="text-xs text-neutral-fg" role="status" data-testid="mobile-queue-edit-notice">
         {{ editNotice }}
       </p>
-      <p v-if="cancelError" class="text-xs text-neutral-fg" role="alert" data-testid="mobile-queue-strip-error">
-        {{ cancelError }}
+      <p v-if="sheetNotice" class="text-xs text-neutral-fg" role="alert" data-testid="mobile-queue-sheet-notice">
+        {{ sheetNotice }}
       </p>
-      <p v-if="resyncError" class="text-xs text-neutral-fg" role="alert" data-testid="mobile-queue-resync-error">
-        {{ resyncError }}
-      </p>
-      <!-- 条目行：序号 + preview + lane（timing 位展示，runtime 派生只展示）+ state + 动作 -->
+      <!-- 条目行：序号 + preview + timing 徽标（intent，§10.12）+ state + 动作；错误就近行下小字 -->
       <div
         v-for="(row, i) in rows"
         :key="row.clientUuid"
-        class="flex items-center gap-2 border-b border-[var(--border)] py-1.5 last:border-b-0"
+        class="border-b border-[var(--border)] py-1.5 last:border-b-0"
         data-testid="mobile-queue-row"
       >
-        <span class="w-5 shrink-0 text-right text-xs tabular-nums text-neutral-fg-3" :data-testid="`mobile-queue-row-num-${rowNumber(i)}`">
-          {{ rowNumber(i) }}
-        </span>
-        <span class="min-w-0 flex-1 truncate text-sm text-neutral-fg">{{ row.preview }}</span>
-        <span class="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 text-xs text-neutral-mid" :data-testid="`mobile-queue-lane-${row.lane}`">
-          {{ laneText(row.lane) }}
-        </span>
-        <span class="shrink-0 text-xs text-neutral-mid" :data-testid="`mobile-queue-state-${row.state}`">{{ stateText(row.state) }}</span>
-        <!-- 重试（仅 failed） -->
-        <div
-          v-if="row.state === 'failed'"
-          role="button"
-          tabindex="0"
-          class="flex min-h-[var(--m-tap)] shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-xs text-accent transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
-          data-testid="mobile-queue-retry"
-          :aria-label="t('mobile.queueStrip.retry')"
-          :aria-disabled="resyncingId !== null"
-          @click="onRetryEntry(row.clientUuid)"
-          @keydown.enter="onRetryEntry(row.clientUuid)"
-        >
-          <RotateCcw class="size-3.5" />
-          <span>{{ t('mobile.queueStrip.retry') }}</span>
+        <div class="flex items-center gap-2">
+          <span class="w-5 shrink-0 text-right text-xs tabular-nums text-neutral-fg-3" :data-testid="`mobile-queue-row-num-${rowNumber(i)}`">
+            {{ rowNumber(i) }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-sm text-neutral-fg">{{ row.preview }}</span>
+          <!-- timing 徽标（intent，§10.12 timing 是意图；缺失回退「—」，lane 不冒充 timing §21.1） -->
+          <span
+            class="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 text-xs text-neutral-mid"
+            data-testid="mobile-queue-timing"
+          >{{ timingText(row) }}</span>
+          <span class="shrink-0 text-xs text-neutral-mid" :data-testid="`mobile-queue-state-${row.state}`">{{ stateText(row.state) }}</span>
+          <!-- 重试（仅 failed） -->
+          <div
+            v-if="row.state === 'failed'"
+            role="button"
+            tabindex="0"
+            class="flex min-h-[var(--m-tap)] shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-xs text-accent transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
+            data-testid="mobile-queue-retry"
+            :aria-label="t('mobile.queueStrip.retry')"
+            :aria-disabled="resyncingId !== null"
+            @click="onRetryEntry(row.clientUuid)"
+            @keydown.enter="onRetryEntry(row.clientUuid)"
+          >
+            <RotateCcw class="size-3.5" />
+            <span>{{ t('mobile.queueStrip.retry') }}</span>
+          </div>
+          <!-- 编辑（仅 queued 可入 §11.4：in-flight 不渲染；failed 禁用态在场不可入；与生产分支同形） -->
+          <div
+            v-if="row.state !== 'in-flight'"
+            role="button"
+            :tabindex="isEditableRow(row) ? 0 : -1"
+            :class="isEditableRow(row) ? 'cursor-pointer text-neutral-mid active:text-neutral-fg' : 'cursor-not-allowed text-neutral-fg-3'"
+            class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 items-center justify-center rounded p-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            data-testid="mobile-queue-edit"
+            :aria-label="t('mobile.queueStrip.edit')"
+            :aria-disabled="!isEditableRow(row)"
+            @click="onEditEntry(row.clientUuid)"
+            @keydown.enter="onEditEntry(row.clientUuid)"
+          >
+            <PenLine class="size-3.5" />
+          </div>
+          <!-- 取消（仅 queued；in-flight 只读——spec §10.14） -->
+          <div
+            v-if="row.state === 'queued'"
+            role="button"
+            tabindex="0"
+            class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
+            data-testid="mobile-queue-cancel"
+            :aria-label="t('mobile.queueStrip.cancel')"
+            :aria-disabled="cancellingId !== null"
+            @click="onCancelEntry(row.clientUuid)"
+            @keydown.enter="onCancelEntry(row.clientUuid)"
+          >
+            <X class="size-3.5" />
+          </div>
         </div>
-        <!-- 编辑（queued/failed 可入口；in-flight 只读不渲染——S2-F18 spec §10.14） -->
-        <div
-          v-if="row.state !== 'in-flight'"
-          role="button"
-          tabindex="0"
-          class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
-          data-testid="mobile-queue-edit"
-          :aria-label="t('mobile.queueStrip.edit')"
-          @click="onEditEntry(row.clientUuid)"
-          @keydown.enter="onEditEntry(row.clientUuid)"
-        >
-          <PenLine class="size-3.5" />
-        </div>
-        <!-- 取消（仅 queued；in-flight 只读——spec §10.14） -->
-        <div
-          v-if="row.state === 'queued'"
-          role="button"
-          tabindex="0"
-          class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
-          data-testid="mobile-queue-cancel"
-          :aria-label="t('mobile.queueStrip.cancel')"
-          :aria-disabled="cancellingId !== null"
-          @click="onCancelEntry(row.clientUuid)"
-          @keydown.enter="onCancelEntry(row.clientUuid)"
-        >
-          <X class="size-3.5" />
-        </div>
+        <!-- 条目级错误（§9.2.6 就近显示）：取消/重试失败归属本条，行下小字 -->
+        <p
+          v-if="rowErrorOf(row.clientUuid)"
+          class="mt-0.5 pl-7 text-[length:var(--m-text-sub)] text-danger"
+          role="alert"
+          data-testid="mobile-queue-row-error"
+        >{{ rowErrorOf(row.clientUuid) }}</p>
       </div>
       <!-- 空态（队列为空时 Sheet 打开 = 空态显示；spec §10.14「显示空态后关闭」二选一取空态） -->
       <p v-if="rows.length === 0" class="py-6 text-center text-sm text-neutral-fg-3" data-testid="mobile-queue-empty">
@@ -312,64 +373,77 @@ function onAbandonEdit(): void {
       <p v-if="editNotice" class="text-xs text-neutral-fg" role="status" data-testid="mobile-queue-edit-notice">
         {{ editNotice }}
       </p>
-      <p v-if="cancelError" class="text-xs text-neutral-fg" role="alert" data-testid="mobile-queue-strip-error">
-        {{ cancelError }}
-      </p>
-      <p v-if="resyncError" class="text-xs text-neutral-fg" role="alert" data-testid="mobile-queue-resync-error">
-        {{ resyncError }}
+      <p v-if="sheetNotice" class="text-xs text-neutral-fg" role="alert" data-testid="mobile-queue-sheet-notice">
+        {{ sheetNotice }}
       </p>
       <div
         v-for="(row, i) in rows"
         :key="row.clientUuid"
-        class="flex items-center gap-2 border-b border-[var(--border)] py-1.5 last:border-b-0"
+        class="border-b border-[var(--border)] py-1.5 last:border-b-0"
         data-testid="mobile-queue-row"
       >
-        <span class="w-5 shrink-0 text-right text-xs tabular-nums text-neutral-fg-3" :data-testid="`mobile-queue-row-num-${rowNumber(i)}`">
-          {{ rowNumber(i) }}
-        </span>
-        <span class="min-w-0 flex-1 truncate text-sm text-neutral-fg">{{ row.preview }}</span>
-        <span class="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 text-xs text-neutral-mid" :data-testid="`mobile-queue-lane-${row.lane}`">
-          {{ laneText(row.lane) }}
-        </span>
-        <span class="shrink-0 text-xs text-neutral-mid" :data-testid="`mobile-queue-state-${row.state}`">{{ stateText(row.state) }}</span>
-        <div
-          v-if="row.state === 'failed'"
-          role="button"
-          tabindex="0"
-          class="flex min-h-[var(--m-tap)] shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-xs text-accent transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
-          data-testid="mobile-queue-retry"
-          :aria-label="t('mobile.queueStrip.retry')"
-          :aria-disabled="resyncingId !== null"
-          @click="onRetryEntry(row.clientUuid)"
-          @keydown.enter="onRetryEntry(row.clientUuid)"
-        >
-          <RotateCcw class="size-3.5" />
-          <span>{{ t('mobile.queueStrip.retry') }}</span>
+        <div class="flex items-center gap-2">
+          <span class="w-5 shrink-0 text-right text-xs tabular-nums text-neutral-fg-3" :data-testid="`mobile-queue-row-num-${rowNumber(i)}`">
+            {{ rowNumber(i) }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-sm text-neutral-fg">{{ row.preview }}</span>
+          <!-- timing 徽标（intent，§10.12 timing 是意图；缺失回退「—」，lane 不冒充 timing §21.1） -->
+          <span
+            class="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 text-xs text-neutral-mid"
+            data-testid="mobile-queue-timing"
+          >{{ timingText(row) }}</span>
+          <span class="shrink-0 text-xs text-neutral-mid" :data-testid="`mobile-queue-state-${row.state}`">{{ stateText(row.state) }}</span>
+          <!-- 重试（仅 failed） -->
+          <div
+            v-if="row.state === 'failed'"
+            role="button"
+            tabindex="0"
+            class="flex min-h-[var(--m-tap)] shrink-0 cursor-pointer items-center gap-1 rounded px-2 py-1.5 text-xs text-accent transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
+            data-testid="mobile-queue-retry"
+            :aria-label="t('mobile.queueStrip.retry')"
+            :aria-disabled="resyncingId !== null"
+            @click="onRetryEntry(row.clientUuid)"
+            @keydown.enter="onRetryEntry(row.clientUuid)"
+          >
+            <RotateCcw class="size-3.5" />
+            <span>{{ t('mobile.queueStrip.retry') }}</span>
+          </div>
+          <!-- 编辑（仅 queued 可入 §11.4：in-flight 不渲染 P2-3 生产分支 v-if；failed 禁用态在场不可入） -->
+          <div
+            v-if="row.state !== 'in-flight'"
+            role="button"
+            :tabindex="isEditableRow(row) ? 0 : -1"
+            :class="isEditableRow(row) ? 'cursor-pointer text-neutral-mid active:text-neutral-fg' : 'cursor-not-allowed text-neutral-fg-3'"
+            class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 items-center justify-center rounded p-1 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            data-testid="mobile-queue-edit"
+            :aria-label="t('mobile.queueStrip.edit')"
+            :aria-disabled="!isEditableRow(row)"
+            @click="onEditEntry(row.clientUuid)"
+            @keydown.enter="onEditEntry(row.clientUuid)"
+          >
+            <PenLine class="size-3.5" />
+          </div>
+          <div
+            v-if="row.state === 'queued'"
+            role="button"
+            tabindex="0"
+            class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
+            data-testid="mobile-queue-cancel"
+            :aria-label="t('mobile.queueStrip.cancel')"
+            :aria-disabled="cancellingId !== null"
+            @click="onCancelEntry(row.clientUuid)"
+            @keydown.enter="onCancelEntry(row.clientUuid)"
+          >
+            <X class="size-3.5" />
+          </div>
         </div>
-        <div
-          role="button"
-          tabindex="0"
-          class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
-          data-testid="mobile-queue-edit"
-          :aria-label="t('mobile.queueStrip.edit')"
-          @click="onEditEntry(row.clientUuid)"
-          @keydown.enter="onEditEntry(row.clientUuid)"
-        >
-          <PenLine class="size-3.5" />
-        </div>
-        <div
-          v-if="row.state === 'queued'"
-          role="button"
-          tabindex="0"
-          class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"
-          data-testid="mobile-queue-cancel"
-          :aria-label="t('mobile.queueStrip.cancel')"
-          :aria-disabled="cancellingId !== null"
-          @click="onCancelEntry(row.clientUuid)"
-          @keydown.enter="onCancelEntry(row.clientUuid)"
-        >
-          <X class="size-3.5" />
-        </div>
+        <!-- 条目级错误（§9.2.6 就近显示）：取消/重试失败归属本条，行下小字 -->
+        <p
+          v-if="rowErrorOf(row.clientUuid)"
+          class="mt-0.5 pl-7 text-[length:var(--m-text-sub)] text-danger"
+          role="alert"
+          data-testid="mobile-queue-row-error"
+        >{{ rowErrorOf(row.clientUuid) }}</p>
       </div>
       <p v-if="rows.length === 0" class="py-6 text-center text-sm text-neutral-fg-3" data-testid="mobile-queue-empty">
         {{ t('mobile.queueSheet.empty') }}

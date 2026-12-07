@@ -12,13 +12,14 @@ import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
 import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer'
 import type { ComposerInputDeps } from '@taiji/ui/features/composer'
-import { Clock, Paperclip, Send, Square } from '@lucide/vue'
-import { attachmentsOf } from '../shell/attachments'
+import { Clock, Image as ImageIcon, LoaderCircle, Paperclip, Send, Square, TriangleAlert, X } from '@lucide/vue'
+import { attachmentsOf, removeAttachment } from '../shell/attachments'
 import { enqueueUpload } from './attachment-upload'
 import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 import AttachmentTray from './AttachmentTray.vue'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
 import { closeSheet } from '../shell/sheet-manager'
+import { segmentsToText } from '@taiji/shared'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
 import { composerInjectionStore, fetchSessionCommands, sessionList } from '../shell/app-runtime'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
@@ -33,7 +34,13 @@ const props = defineProps<{ sessionId: string }>()
 const { t } = useI18n()
 
 // ── 附件（r2-s3 G6：浮层合成附件入口——与折叠态同 tray 同源，spec §10.13）────
-const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.length)
+const attachments = computed(() => attachmentsOf(props.sessionId).value)
+const attachmentCount = computed(() => attachments.value.length)
+
+/** 附件移除（P2-22 内联 badge 行 × 钮消费；与 tray 同一壳层写口） */
+function onRemoveAttachment(id: string): void {
+  void removeAttachment(props.sessionId, id)
+}
 
 /** 打开图片选择器（动态 input——同折叠态 openAttachPicker 形态） */
 function openAttachPicker(): void {
@@ -101,9 +108,9 @@ function quickTrigger(sym: '/' | '#' | '@'): void {
 
 onMounted(() => {
   const comp = input.value
-  const text = draftOf(props.sessionId)
-  if (comp && text !== '') {
-    comp.setText(text)
+  const segments = draftOf(props.sessionId)
+  if (comp && segments.length > 0) {
+    comp.setSegments(segments)
   }
   // 命令清单主动拉（候选数据源，G5 枝 3 消费；broadcast 时序竞争规则的主动拉取模式）
   fetchSessionCommands(props.sessionId)
@@ -123,13 +130,16 @@ watch(
   (sid) => {
     const comp = input.value
     if (!comp) return
-    comp.setText(draftOf(sid))
-    send.reportHasInput(draftOf(sid).trim() !== '')
+    const segments = draftOf(sid)
+    comp.setSegments(segments)
+    send.reportHasInput(segmentsToText(segments).trim() !== '')
   },
 )
 
-function onInputChange(text: string): void {
-  setDraft(props.sessionId, text)
+// 输入即写草稿（P1-3 草稿 segments 化）：存 getSegments 快照（chip 段随存，收起/重开/
+// 发送全链同一形态）；文本入参仅作候选触发判定用（reportInput 侧），不落草稿。
+function onInputChange(_text: string): void {
+  setDraft(props.sessionId, input.value?.getSegments() ?? [])
 }
 
 // ── 关闭交互 ────────────────────────────────────────────────────────────────
@@ -146,6 +156,17 @@ function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     e.stopPropagation()
     closeSheet()
+    return
+  }
+  // Enter 发送（§9.2.5/§16-9 物理键盘；Shift+Enter 换行由 dom-core 编辑器内消化不冒泡到
+  // 此；组合态不发送——dom-core composing guard 已挡，isComposing 双保险）。仅编辑器内
+  // Enter 发送：按钮聚焦的 Enter 交给按钮自身 click 语义（防双投）；hasInput 门槛与发送钮同源。
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    const target = e.target
+    if (!(target instanceof HTMLElement) || !target.isContentEditable) return
+    if (!send.hasInput.value) return
+    e.preventDefault()
+    void send.onSend()
   }
 }
 // 全局 Esc（spec §9.2.5「Esc 同样收起」——焦点不在浮层内时也收起；候选 open 态优先关候选）
@@ -275,6 +296,35 @@ onBeforeUnmount(() => {
             data-testid="mobile-input-overlay-editor"
             @input="reportInput"
           />
+          <!-- 附件 badge 行（P2-22 §10.11：输入框内 badge 图标+文件名+右侧 x；与 tray 同源
+               per-session Map，点 x 移除；上传中转圈、失败警示同 tray 语义） -->
+          <div v-if="attachments.length > 0" class="flex gap-1 overflow-x-auto pt-1" data-testid="mobile-input-attachments">
+            <span
+              v-for="a in attachments"
+              :key="a.id"
+              class="flex shrink-0 items-center gap-1 rounded-md border border-neutral-line bg-surface px-1.5 py-1 text-xs"
+              :data-testid="`mobile-input-attachment-${a.id}`"
+            >
+              <ImageIcon v-if="a.state !== 'failed'" class="size-3.5 shrink-0 text-neutral-mid" />
+              <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
+              <span class="max-w-[96px] truncate" :title="a.name">{{ a.name }}</span>
+              <LoaderCircle
+                v-if="a.state === 'uploading' || a.state === 'encoding' || a.state === 'sending' || a.state === 'removing'"
+                class="size-3 shrink-0 animate-spin text-neutral-mid"
+              />
+              <!-- taste:allow-native-button badge 行内嵌移除 icon 钮（列表项内悬浮钮不可入 Button 内层——DirSelectPopover 先例） -->
+              <button
+                type="button"
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-mid hover:text-neutral-fg disabled:opacity-40"
+                :data-testid="`mobile-input-attachment-remove-${a.id}`"
+                :aria-label="t('mobile.attachment.remove')"
+                :disabled="a.state === 'removing'"
+                @click.stop="onRemoveAttachment(a.id)"
+              >
+                <X class="size-3" />
+              </button>
+            </span>
+          </div>
         </div>
         <!-- 附件 tray + 合成附件入口（r2-s3 G6：浮层底部行；与折叠态同源 per-session Map） -->
         <div class="flex items-center gap-2 px-3 pt-1">
@@ -282,7 +332,7 @@ onBeforeUnmount(() => {
           <!-- taste:allow-native-button 浮层合成附件钮（同 meta 行形态） -->
           <button
             type="button"
-            class="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-neutral-mid hover:text-neutral-fg"
+            class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-neutral-mid hover:text-neutral-fg"
             data-testid="mobile-overlay-attach"
             :aria-label="t('mobile.attachment.attach')"
             @click="openAttachPicker()"
@@ -309,11 +359,11 @@ onBeforeUnmount(() => {
            快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道。 -->
       <div class="flex items-center gap-1 px-2 py-1">
         <!-- taste:allow-native-button：快捷符注入键（保持 span 语义形态，原生 button 禁令例外） -->
-        <button type="button" class="px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-slash" :aria-label="t('mobile.overlay.quickSlash')" @click="quickTrigger('/')">/</button>
+        <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-slash" :aria-label="t('mobile.overlay.quickSlash')" @click="quickTrigger('/')">/</button>
         <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
-        <button type="button" class="px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-hash" :aria-label="t('mobile.overlay.quickHash')" @click="quickTrigger('#')">#</button>
+        <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-hash" :aria-label="t('mobile.overlay.quickHash')" @click="quickTrigger('#')">#</button>
         <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
-        <button type="button" class="px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-at" :aria-label="t('mobile.overlay.quickAt')" @click="quickTrigger('@')">@</button>
+        <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-at" :aria-label="t('mobile.overlay.quickAt')" @click="quickTrigger('@')">@</button>
         <span class="min-w-0 flex-1" />
         <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" />
         <Button

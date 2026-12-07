@@ -2,7 +2,7 @@
  * session.delivery state topic 装配（投递所有权内核 u3a；设计 §3.3 D5/D7/D9② + 计划 u3a 行）。
  *
  * 职责两面：
- * 1. **帧 DTO 装配**（D5/D9②）：内核条目 → 协议帧条目 `{clientUuid, preview, state, lane}`。
+ * 1. **帧 DTO 装配**（D5/D9②）：内核条目 → 协议帧条目 `{clientUuid, preview, state, lane, intent}`。
  *    数据来源**必须是 handle 的派生视图** `projection()`（D9②/D5③：活跃条目全量 + delivered
  *    仅最近 deliveredWindow 条完整条目，cancelled 不映射）——全量视图含 tombstone 元数据与
  *    cancelled 记录，直接装配会把判重内部结构泄漏进帧（D9②「双视图分离」正是为此，
@@ -102,6 +102,8 @@ function toFrameEntry(entry: DeliveryEntry): DeliveryFrameEntry | null {
     preview: deliveryPreview(entry.payload.content),
     state,
     lane: FRAME_LANE_OF[entry.lane],
+    // B1 透传（内核已定型 msg.intent ?? config.intent）：timing 徽标数据源，lane 不冒充 timing（§10.12）
+    intent: entry.intent,
   }
 }
 

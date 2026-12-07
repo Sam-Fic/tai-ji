@@ -8,8 +8,8 @@
 //     editAndResend 独立通路，不经本组件）
 //   ③ 草稿三条边界（载体 = sessions-runtime 草稿表）：输入即写 / 切会话保留且切回恢复 /
 //     发送成功摘除条目
-//   ④ 中断成功插动作通知（§6.20「已中断本轮生成」——经 appendActionNotice → core
-//     appendSystemNotice，v2 为其首个生产消费方）
+//   ④ 中断动作通知（§6.20「已中断本轮生成」——经 appendActionNotice → core
+//     appendSystemNotice，v2 为其首个生产消费方；P3-2 事实判定：abort 后确实不再活跃才插）
 //   ⑤ 锚定编辑降级路径 D6（edited=false 按普通新消息发出）：降级投递成功 → 清输入 +
 //     草稿摘除（残留 = 同一内容双投）；降级失败 → 输入与草稿原地保留可重发
 //
@@ -20,6 +20,9 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { resetChatModuleStateForTest } from '@taiji/core'
 import InputOverlay from '../InputOverlay.vue'
+import Composer from '../Composer.vue'
+import { ComposerInput } from '@taiji/ui/features/composer'
+import type { Segment } from '@taiji/shared'
 import { i18n } from '../../i18n'
 import { draftOf, resetSessionsRuntimeForTesting, setDraft } from '../../shell/sessions-runtime'
 import {
@@ -198,7 +201,7 @@ describe('会话草稿三条边界（§7.1 / 验收条款 5；载体 = sessions-
     const wrapper = mountComposer()
     writeDraft(wrapper, '正在输入的草稿')
     await flushPromises()
-    expect(draftOf(SID)).toBe('正在输入的草稿')
+    expect(draftOf(SID)).toEqual([{ type: 'text', text: '正在输入的草稿' }])
     wrapper.unmount()
   })
 
@@ -206,12 +209,12 @@ describe('会话草稿三条边界（§7.1 / 验收条款 5；载体 = sessions-
     const wrapper = mountComposer('sid-a')
     writeDraft(wrapper, 'A 会话草稿')
     await flushPromises()
-    expect(draftOf('sid-a')).toBe('A 会话草稿')
+    expect(draftOf('sid-a')).toEqual([{ type: 'text', text: 'A 会话草稿' }])
 
     await wrapper.setProps({ sessionId: 'sid-b' })
     await flushPromises()
     // 旧会话草稿保留（切走不清）
-    expect(draftOf('sid-a')).toBe('A 会话草稿')
+    expect(draftOf('sid-a')).toEqual([{ type: 'text', text: 'A 会话草稿' }])
     // B 会话无草稿 → 输入框空
     expect(readDraft(wrapper)).toBe('')
 
@@ -228,11 +231,11 @@ describe('会话草稿三条边界（§7.1 / 验收条款 5；载体 = sessions-
     const wrapper = mountComposer()
     writeDraft(wrapper, '待发送内容')
     await flushPromises()
-    expect(draftOf(SID)).toBe('待发送内容')
+    expect(draftOf(SID)).toEqual([{ type: 'text', text: '待发送内容' }])
 
     await sendButton(wrapper).trigger('click')
     await flushPromises()
-    expect(draftOf(SID)).toBe('')
+    expect(draftOf(SID)).toEqual([])
     wrapper.unmount()
   })
 
@@ -254,7 +257,7 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
 
     writeDraft(wrapper, '降级发出的内容')
     await flushPromises()
-    expect(draftOf(SID)).toBe('降级发出的内容')
+    expect(draftOf(SID)).toEqual([{ type: 'text', text: '降级发出的内容' }])
 
     await sendButton(wrapper).trigger('click')
     await flushPromises()
@@ -264,7 +267,7 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
     expect(sendMock).toHaveBeenCalledTimes(1)
     // 修复锚点：降级成功后清输入（此前无条件 return 跳过 clear → 同一内容可双投）
     expect(readDraft(wrapper)).toBe('')
-    expect(draftOf(SID)).toBe('')
+    expect(draftOf(SID)).toEqual([])
     expect(queueEditAnchorOf(SID)).toBeNull()
     wrapper.unmount()
   })
@@ -282,14 +285,19 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
 
     expect(sendMock).toHaveBeenCalledTimes(1)
     expect(readDraft(wrapper)).toContain('降级失败的内容')
-    expect(draftOf(SID)).toBe('降级失败的内容')
+    expect(draftOf(SID)).toEqual([{ type: 'text', text: '降级失败的内容' }])
     wrapper.unmount()
   })
 })
 
-describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接线）', () => {
-  it('停止成功（abort 回执成立）→ 「已中断本轮生成」经 appendActionNotice 插入会话分区（真实 store 尾部 system 行——appendSystemNotice 首个生产消费链路）', async () => {
+describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接线；P3-2 事实判定 S3-A4/B06 同族）', () => {
+  it('abort 后回合确实不再活跃 → 「已中断本轮生成」插入会话分区（真实 store 尾部 system 行——appendSystemNotice 首个生产消费链路）', async () => {
     chatIsActiveRef.value = true
+    // abort 生效：store 事实翻转（isActive 下降沿）——通知判据 = abort 后的实际状态，
+    // 非 try/catch（core abort 恒 resolve，回执成立 ≠ 回合已停）
+    abortMock.mockImplementation(async () => {
+      chatIsActiveRef.value = false
+    })
     const wrapper = mountComposer()
     await flushPromises()
 
@@ -306,6 +314,19 @@ describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接�
     wrapper.unmount()
   })
 
+  it('abort 回执成立但回合仍活跃 → 不插通知（core abort 恒 resolve 不保证已停，插了即假事实——ADR-0122⑨）', async () => {
+    chatIsActiveRef.value = true
+    const wrapper = mountComposer()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="mobile-overlay-stop"]').trigger('click')
+    await flushPromises()
+
+    expect(abortMock).toHaveBeenCalledTimes(1)
+    expect(chatStore.getMessages(SID)).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('abort RPC 失败 → 不插通知（动作回执未成立不造假事实——分区无 system 行）', async () => {
     chatIsActiveRef.value = true
     abortMock.mockRejectedValue(new Error('rpc lost'))
@@ -315,6 +336,119 @@ describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接�
     await wrapper.get('[data-testid="mobile-overlay-stop"]').trigger('click')
     await flushPromises()
     expect(chatStore.getMessages(SID)).toHaveLength(0)
+    wrapper.unmount()
+  })
+})
+
+// ── P1-3 草稿 segments 持久化（§9.2.5/§9.2.7/裁决 D1）─────────────────────────
+
+describe('草稿 segments 持久化（P1-3：chip 不随收起丢失、发送不降级纯文本）', () => {
+  /** 经 ComposerInput 实例插入技能 chip（expose 通路——与候选选中同一 chip 插入函数） */
+  async function insertSkillChip(wrapper: ReturnType<typeof mountComposer>, name: string): Promise<void> {
+    const comp = wrapper.findComponent(ComposerInput)
+    ;(comp.vm as unknown as { insertSkillChip: (name: string) => void }).insertSkillChip(name)
+    await flushPromises()
+  }
+
+  function mountCollapsed(sessionId = SID) {
+    return mount(Composer, {
+      props: { sessionId },
+      global: { plugins: [i18n] },
+    })
+  }
+
+  it('选技能 chip → 收起（卸载）→ 再开（挂载）→ chip 仍在 → 发送 → segment 类型断言（skill 段不降级）', async () => {
+    const wrapper = mountComposer()
+    await insertSkillChip(wrapper, 'review')
+    // 输入即写：草稿表存 skill 段（非纯文本）
+    expect(draftOf(SID)).toEqual([{ type: 'skill', name: 'review' }])
+
+    // 收起 = 浮层卸载（sheet-manager inputOverlay 槽 v-if 语义）
+    wrapper.unmount()
+    expect(draftOf(SID)).toEqual([{ type: 'skill', name: 'review' }])
+
+    // 再开 = 重新挂载：草稿 segments 回填，chip 以真 badge DOM 在场（§9.2.5「badge 一并带回」）
+    const reopened = mountComposer()
+    await flushPromises()
+    expect(reopened.find('[data-chip-type="skill"]').exists()).toBe(true)
+
+    await sendButton(reopened).trigger('click')
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    const segments = sendMock.mock.calls[0]![1] as Segment[]
+    expect(segments).toEqual([{ type: 'skill', name: 'review' }])
+    expect(draftOf(SID)).toEqual([])
+    reopened.unmount()
+  })
+
+  it('收起态发送 = 草稿 segments 直读（文本 + subagent 段不降级——裁决 D1 路由语义保留）', async () => {
+    setDraft(SID, [
+      { type: 'text', text: '让子代理看下' },
+      { type: 'subagent', subagentId: 'sa-1', slug: 's1' },
+    ])
+    const wrapper = mountCollapsed()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="mobile-composer-send"]').trigger('click')
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(sendMock.mock.calls[0]![1]).toEqual([
+      { type: 'text', text: '让子代理看下' },
+      { type: 'subagent', subagentId: 'sa-1', slug: 's1' },
+    ])
+    // 发送成功 → 草稿摘除（§7.1 边界三不变）
+    expect(draftOf(SID)).toEqual([])
+    wrapper.unmount()
+  })
+})
+
+// ── P3-3 锚定编辑 segments 透传 / P2-16 浮层 Enter 发送 ──────────────────────────
+
+describe('锚定编辑 segments 透传（P3-3）', () => {
+  it('锚定编辑含 chip 的条目 → editDelivery 第四参收原 segments（不降级纯文本；编辑成功不清 send 链）', async () => {
+    const wrapper = mountComposer()
+    beginQueueEdit(SID, 'anchor-entry')
+    editDeliveryMock.mockResolvedValue({ clientUuid: 'anchor-entry', edited: true })
+
+    const comp = wrapper.findComponent(ComposerInput)
+    ;(comp.vm as unknown as { insertSkillChip: (name: string) => void }).insertSkillChip('review')
+    await flushPromises()
+
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(editDeliveryMock).toHaveBeenCalledTimes(1)
+    const call = editDeliveryMock.mock.calls[0]!
+    expect(typeof call[2]).toBe('string')
+    expect(call[3]).toEqual([{ type: 'skill', name: 'review' }])
+    // edited=true：原位替换收终，不再走新消息 send
+    expect(sendMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('浮层物理键盘 Enter 发送（P2-16 §9.2.5/§16-9）', () => {
+  it('空草稿 Enter 不发送（hasInput 门槛同按钮）；有草稿裸 Enter 发送', async () => {
+    const wrapper = mountComposer()
+    const editor = wrapper.get('[role="textbox"]')
+
+    await editor.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(sendMock).not.toHaveBeenCalled()
+
+    writeDraft(wrapper, '键盘输入')
+    await flushPromises()
+    // 面板级 Shift+Enter 不落入发送分支（换行语义归 dom-core 编辑器内消化）
+    await wrapper.get('[data-testid="mobile-input-overlay-panel"]').trigger('keydown', {
+      key: 'Enter',
+      shiftKey: true,
+    })
+    await flushPromises()
+    expect(sendMock).not.toHaveBeenCalled()
+
+    await editor.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })

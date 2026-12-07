@@ -13,7 +13,7 @@ import { deriveSessionStatus, getPlatform } from '@taiji/core'
 import type { DeriveStatusChat, DerivedStatus } from '@taiji/core'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 import { onGlobalType } from '@taiji/core/transport/api'
-import type { SessionSummary } from '@taiji/shared'
+import type { SessionSummary, Segment } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { activeSessionId, deleteSession, sessionList } from './app-runtime'
 import { closeSheet, sheetSessionIdOf } from './sheet-manager'
@@ -123,23 +123,33 @@ void onGlobalType('config.sessions', (msg) => {
   if (changed) unreadSessionIds.value = next
 })
 
-// 会话草稿分区（§7.1 草稿生命周期表的壳层载体：Composer 写、删除级联清；空串 = 摘除
-// 条目，不存空值）。
+// 会话草稿分区（§7.1 草稿生命周期表的壳层载体：Composer 写、删除级联清；空值 = 摘除
+// 条目，不存空值）。存储形态 = Segment[]（差距审查簇2 P1-3 草稿 segments 化：§9.2.5
+// 「恢复同一草稿…命令/技能 badge 一并带回」/§9.2.7「候选不随收起丢失」/裁决 D1
+// 「@subagent=subagent 段不进 prompt」——收起态发送直接复用草稿段，不再降级纯文本；
+// 写口保留 string 形态为兼容通道，归一包成单 text 段后存储，读口对历史 string 值同样
+// 包 text 段兼容一版）。
 // @data-owner #81 —— 主表 #81 mobile 壳会话草稿分区（纯本地 UI 输入态，无 runtime 权威；
 // 分区形态与 #79 队列编辑锚定同构：模块级 Map + registerSessionCleanup 删除级联）。
 // r2-s2 G4：Map 升响应式（reactive）——收起态预览 draftText computed 依赖草稿读
 // （浮层内 setDraft 写入后预览与「草稿」标记须同帧更新，非响应 Map 下 computed 永不重算）
-const draftsBySid = reactive(new Map<string, string>())
+const draftsBySid = reactive(new Map<string, Segment[] | string>())
 
-/** 会话草稿读口（Composer 消费；无草稿返回空串） */
-export function draftOf(sid: string): string {
-  return draftsBySid.get(sid) ?? ''
+/** 会话草稿读口（Composer/浮层消费；无草稿返回空数组；历史 string 值包成单 text 段兼容一版） */
+export function draftOf(sid: string): Segment[] {
+  const v = draftsBySid.get(sid)
+  if (v === undefined) return []
+  if (typeof v === 'string') return v === '' ? [] : [{ type: 'text', text: v }]
+  return v
 }
 
-/** 会话草稿写口（Composer 输入即写；空串摘除条目） */
-export function setDraft(sid: string, text: string): void {
-  if (text === '') draftsBySid.delete(sid)
-  else draftsBySid.set(sid, text)
+/** 会话草稿写口（输入即写；空数组/空串摘除条目；string 写入归一包成单 text 段后存储） */
+export function setDraft(sid: string, value: string | Segment[]): void {
+  if (value === '' || (Array.isArray(value) && value.length === 0)) {
+    draftsBySid.delete(sid)
+    return
+  }
+  draftsBySid.set(sid, typeof value === 'string' ? [{ type: 'text', text: value }] : value)
 }
 
 // taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态）：会话列表上下文（§6.7 效果

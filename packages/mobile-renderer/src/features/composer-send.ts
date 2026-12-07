@@ -12,6 +12,7 @@ import { useI18n } from 'vue-i18n'
 import { randomUuid } from '@taiji/core'
 import { isActiveTurnPhase, segmentsToPrompt } from '@taiji/shared'
 import { attachmentsOf, clearReadyAttachmentsById, readyImageSegmentsOf } from '../shell/attachments'
+import { showToast } from '../shell/toast'
 import type { Segment } from '@taiji/shared'
 import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEditAnchorOf, useChatInstance } from '../shell/app-runtime'
 import { showErrorBar } from '../shell/error-bar'
@@ -25,9 +26,17 @@ export interface ComposerSendInputSource { // oe-exempt:20261207:wip:双宿主�
   restore: (segments: Segment[]) => void
 }
 
-export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSendInputSource | null>, timing: Ref<DeliveryTiming>) {
+export function useComposerSend(
+  sessionIdRef: Ref<string>,
+  input: Ref<ComposerSendInputSource | null>,
+  timing: Ref<DeliveryTiming>,
+  /** 表单型 ask 锁（§9.2.4-2/AC-14/裁决 C12：ask 表单在场 → Composer 保留起草，发送钮与
+   *  投递时机 caret 禁用 + 提示行；未传 = 不锁——浮层宿主未接锁信号前的缺省形态） */
+  askLock?: Ref<boolean>,
+) {
   const { t } = useI18n()
 
+  const askLocked = computed(() => askLock?.value === true)
   const effectivePhase = computed(() => {
     const sid = sessionIdRef.value
     const phase = chatStore.sessionPhase(sid)
@@ -101,7 +110,9 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
     try {
       const anchorUuid = queueEditAnchorOf(sid)
       if (anchorUuid !== null) {
-        const reply = await editDelivery(sid, anchorUuid, segmentsToPrompt(segments))
+        // segments 透传（P3-3：编辑含 chip 的排队条目不降级——content 仅作 prompt 序列化
+        // 投影，segments 原样交 runtime 供队列行 badge/取消回填语义保真）
+        const reply = await editDelivery(sid, anchorUuid, segmentsToPrompt(segments), segments)
         clearQueueEditFor(sid)
         if (reply.edited) {
           src.clearInput()
@@ -149,6 +160,15 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
       return false
     }
     clearResendKey()
+    // §9.2.5「已开始新一轮生成」流内通知：发送受理且提交前会话空闲（direct lane 语义——
+    // 空闲时受理即开新轮）才发；活跃回合期的提交走队列/本轮延展，不产「已开始」假通知
+    // （加入队列的成功反馈 = Toast 通道，见下方 TODO）。followUp+活跃同理不发（本轮延展非新轮）。
+    if (!activeTurn.value) {
+      appendActionNotice(sid, t('mobile.notices.turnStarted'))
+    } else {
+      // 「加入队列」成功反馈（§17.4 Toast 通道——低风险成功反馈；流内 notice 不重复接）
+      showToast(t('mobile.toast.queued'))
+    }
     return true
   }
 
@@ -166,12 +186,16 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
     }
   }
 
-  /** 中止会话当前占用（v1 承接 + §6.20 动作通知）。 */
+  /** 中止会话当前占用（v1 承接 + §6.20 动作通知；S3-A4/B06 事实判定口径）：
+   *  ① 无占用即无停止语义（自然结束瞬间点停止不 abort 不插通知——ADR-0122 不造假事实）；
+   *  ② abort 回执成立 ≠ 回合已停（core abort 恒 resolve）——以 abort 后的实际状态为判据，
+   *  确实不再活跃才插「已中断」，仍活跃不插。 */
   async function onStop(): Promise<void> {
     const sid = sessionIdRef.value
+    if (!activeTurn.value && !effectivePhase.value.compacting) return
     try {
       await useChatInstance.abort(sid)
-      appendActionNotice(sid, t('mobile.notices.turnAborted'))
+      if (!chatStore.isActive(sid)) appendActionNotice(sid, t('mobile.notices.turnAborted'))
     } catch (e) {
       // 降级策略（best-effort 中断，v1 承接语义原样迁移）：abort RPC 失败不传播不提示——
       // turn 收尾由断连/runtime 事件兜底（core finalize 链）；console 留排障依据。
@@ -182,6 +206,7 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
   return {
     effectivePhase,
     activeTurn,
+    askLocked,
     showStop,
     stopTarget,
     queueBadge,

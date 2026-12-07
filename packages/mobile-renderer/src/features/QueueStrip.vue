@@ -27,10 +27,15 @@ const lastRow = computed(() => rows.value[rows.value.length - 1] ?? null)
  *  planReview/dialog 任一在场；与待回答条同源判定，无双源分叉） */
 const askCollapsed = computed(() => overlayPendingOf(props.sessionId))
 
-const LANE_TEXT_KEY: Record<DeliveryFrameEntry['lane'], string> = {
-  direct: 'mobile.queueSheet.laneDirect',
-  steer: 'mobile.queueSheet.laneSteer',
-  queued: 'mobile.queueSheet.laneQueued',
+/** 摘要 timing 位同 Sheet：读帧 intent（B1 透传，§10.12 timing 是意图），缺失回退「—」——
+ *  lane 是 runtime 派生，禁冒充 timing（§21.1）。文案复用 TimingMenu 同词表。 */
+const TIMING_TEXT_KEY: Record<NonNullable<DeliveryFrameEntry['intent']>, string> = {
+  'interrupt-at-turn-boundary': 'mobile.composer.timingSteer',
+  'after-run': 'mobile.composer.timingFollowUp',
+}
+
+function timingOf(entry: DeliveryFrameEntry): string {
+  return entry.intent === undefined ? '—' : t(TIMING_TEXT_KEY[entry.intent])
 }
 
 const STATE_TEXT_KEY: Record<DeliveryFrameEntry['state'], string> = {
@@ -44,18 +49,18 @@ const STATE_TEXT_KEY: Record<DeliveryFrameEntry['state'], string> = {
 <template>
   <div
     v-if="rows.length > 0"
-    class="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-bg-input px-2 py-1.5 text-xs text-neutral-mid"
+    class="flex min-h-[var(--m-tap)] cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-bg-input px-2 py-1.5 text-xs text-neutral-mid"
     data-testid="mobile-queue-strip"
     role="button"
     tabindex="0"
     :aria-label="t('mobile.queueStrip.openSheet')"
-    @click="openSheet('queue')"
-    @keydown.enter="openSheet('queue')"
+    @click="openSheet('queue', { sessionId })"
+    @keydown.enter="openSheet('queue', { sessionId })"
   >
     <span data-testid="mobile-queue-count">{{ t('mobile.queueStrip.summaryCount', { count: rows.length }) }}</span>
     <template v-if="!askCollapsed && lastRow">
       <span>·</span>
-      <span data-testid="mobile-queue-last-timing">{{ t('mobile.queueStrip.lastTiming', { timing: t(LANE_TEXT_KEY[lastRow.lane]) }) }}</span>
+      <span data-testid="mobile-queue-last-timing">{{ t('mobile.queueStrip.lastTiming', { timing: timingOf(lastRow) }) }}</span>
       <span>·</span>
       <span :data-testid="`mobile-queue-last-state`">{{ t(STATE_TEXT_KEY[lastRow.state]) }}</span>
     </template>
