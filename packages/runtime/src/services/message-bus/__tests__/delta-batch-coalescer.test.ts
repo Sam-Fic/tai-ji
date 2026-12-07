@@ -10,6 +10,7 @@
  * - 空 delta 不成帧（无内容可送）
  * - dispose 丢弃待发批
  * - [conflation-ack] ack 滞后时同块多批合并为一帧；ack 追平即放行；ack 及时逐批发送
+ * - [conflation-ack] 引导位：从未 ack 的消费方扣留、首条 ack 到达即放行（生产连接与 legacy 同口径）
  * - [conflation-ack] 权威体（block_end / message_end）超前时扣留批作废
  *
  * 运行：cd packages/runtime && npx vitest run src/services/message-bus/__tests__/delta-batch-coalescer.test.ts
@@ -101,9 +102,11 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     }
     const c = new DeltaBatchCoalescer(host)
     c.subscribeBody('s1', wsA, 'a-1', 0)
-    // 两个连接各自建立订阅基线；本验证的是 body 订阅分化，不依赖跨连接 ack。
+    // 两个连接各自建立并回报订阅基线；本验证的是 body 订阅分化（未 ack 连接按引导位扣留）。
     c.registerSubscriber('s1', wsA, 0)
     c.registerSubscriber('s1', wsB, 0)
+    c.acknowledge('s1', 0, wsA)
+    c.acknowledge('s1', 0, wsB)
     c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' })
     c.offer('s1', textDelta('a-1', 5, 'say'))
     await drain()
@@ -140,6 +143,7 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
     const c = new DeltaBatchCoalescer(host)
     c.subscribeBody('s1', wsA, 'a-1', 0)
     c.registerSubscriber('s1', wsA, 0)
+    c.acknowledge('s1', 0, wsA)
     c.offer('s1', { key: 'a-2', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
     await drain()
     expect(rec.targeted).toHaveLength(1)
@@ -234,7 +238,7 @@ describe('C8 connection-scoped ack', () => {
     return { a, b, subscribers, targeted, broadcast, host, c, forClient }
   }
 
-  it('A ack、B 从未 ack 时两者实时收批；A 的 ack 不改变 B 的交付', async () => {
+  it('引导位：B 从未 ack 时扣留、首条 ack 到达即放行；A 的 ack 不改变 B 的交付', async () => {
     const h = harness()
     h.c.registerSubscriber('s1', h.a, 0)
     h.c.registerSubscriber('s1', h.b, 0)
@@ -242,8 +246,13 @@ describe('C8 connection-scoped ack', () => {
     h.c.offer('s1', textDelta('a-1', 0, 'A'))
     await drain()
     expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A'])
-    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A'])
+    // B 从未实际 ack = 无证据表明它在跟（注册基线只记水位，不冒充 ack）→ 引导位扣留。
+    expect(h.forClient(h.b)).toEqual([])
     h.c.acknowledge('s1', 1, h.a)
+    expect(h.forClient(h.b)).toEqual([])
+    // B 首条 ack 追平扣留起点（seqAt 1）→ 放行扣留批。
+    h.c.acknowledge('s1', 1, h.b)
+    expect(batchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A'])
     h.c.offer('s1', textDelta('a-1', 1, 'B'))
     await drain()
     expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A', 'B'])
@@ -255,11 +264,12 @@ describe('C8 connection-scoped ack', () => {
     const h = harness()
     h.c.registerSubscriber('s1', h.a, 0)
     h.c.registerSubscriber('s1', h.b, 0)
+    // 先建立各自 ack 基线（B 停在 0）：warmup 实时出站，后续批才进入「B 滞后」判据。
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'warmup'))
     await drain()
     h.targeted.length = 0
-    h.c.acknowledge('s1', 1, h.a)
-    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'held-B'))
     await drain()
     expect(batchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['held-B'])
@@ -274,11 +284,11 @@ describe('C8 connection-scoped ack', () => {
     const h = harness()
     h.c.registerSubscriber('s1', h.a, 0)
     h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'warmup'))
     await drain()
     h.targeted.length = 0
-    h.c.acknowledge('s1', 1, h.a)
-    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'held-B'))
     await drain()
     h.c.acknowledge('s1', 1, h.a)
@@ -295,11 +305,11 @@ describe('C8 connection-scoped ack', () => {
     const h = harness()
     h.c.registerSubscriber('s1', h.a, 0)
     h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('warm', 0, 'warmup'))
     await drain()
     h.targeted.length = 0
-    h.c.acknowledge('s1', 1, h.a)
-    h.c.acknowledge('s1', 0, h.b)
     for (let i = 0; i < 4097; i += 1) h.c.offer('s1', textDelta('b-1', i, 'x'))
     h.c.offer('s1', textDelta('b-2', 0, 'newest'))
     await drain()
@@ -315,11 +325,11 @@ describe('C8 connection-scoped ack', () => {
     const h = harness()
     h.c.registerSubscriber('s1', h.a, 0)
     h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 0, h.a)
+    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('warm', 0, 'warmup'))
     await drain()
     h.targeted.length = 0
-    h.c.acknowledge('s1', 0, h.a)
-    h.c.acknowledge('s1', 0, h.b)
     h.c.offer('s1', textDelta('a-1', 0, 'A'))
     h.c.offer('s1', textDelta('b-1', 0, 'B'))
     await drain()

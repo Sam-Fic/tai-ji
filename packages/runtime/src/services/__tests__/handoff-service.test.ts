@@ -1000,6 +1000,8 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     // subscribe
     const ws = createMockBusClient()
     const result = bus.subscribe(NEW_ID, ws)
+    // 引导位（ADR-0206 ③）：从未 ack 的连接按扣留处理——先回报订阅基线水位再验 live push。
+    bus.acknowledge(NEW_ID, result.lastSeq, ws)
 
     expect(result.snapshot).toHaveLength(1)
     expect(result.lastSeq).toBe(1)
@@ -1035,6 +1037,10 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     bus.subscribe(NEW_ID, ws1)
     bus.subscribe(NEW_ID, ws2)
     bus.subscribe(NEW_ID, ws3)
+    // 引导位（ADR-0206 ③）：三个连接各自回报订阅基线水位（无记录 → 0），批才实时出站。
+    bus.acknowledge(NEW_ID, 0, ws1)
+    bus.acknowledge(NEW_ID, 0, ws2)
+    bus.acknowledge(NEW_ID, 0, ws3)
 
     // 发布事件
     bus.publish(NEW_ID, makeMsg('message.text_delta', { sessionId: NEW_ID, delta: 'broadcast' }))
@@ -1147,6 +1153,8 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     // 此时 renderer 收到 handoffComplete → selectSession(newId) → subscribeSession(newId)
     const ws = createMockBusClient()
     const result = bus.subscribe(NEW_ID, ws)
+    // 引导位（ADR-0206 ③）：先回报订阅基线水位，后续批才按实时路径出站。
+    bus.acknowledge(NEW_ID, result.lastSeq, ws)
 
     // ── Step 6: 验证 snapshot 包含 stream 类完整事件序列 ──
     //（wave:perf-w06/D5-1：text_delta 是 transient 不入 ring，快照只含 message_start + complete）

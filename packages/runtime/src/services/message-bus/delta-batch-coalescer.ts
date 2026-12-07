@@ -6,8 +6,9 @@
  * block_end / message_end 承载。
  *
  * ack 滞后合并按连接隔离：每个连接独立持有 ack 水位、上一条批 seq 锚、held 与纪元。A 的
- * ack 只释放 A；B 未 ack 不得阻塞 A，A 的 held 也不会被 B 的 ack 放行。生产连接从未 ack =
- * 无滞后证据，直接发送；只有实际 client.ack 之后才按水位判滞后。零定时器、零时间阈值。
+ * ack 只释放 A；B 未 ack 不得阻塞 A，A 的 held 也不会被 B 的 ack 放行。引导位：从未实际
+ * client.ack 的连接一律扣留（无证据表明它在跟，按滞后处理），首条 ack 到达即放行；已证明
+ * 在跟的连接按上一条批的水位判滞后。零定时器、零时间阈值。
  *
  * body.subscribe 的出站过滤按目标连接计算；该 session 没有任何 body 订阅时，所有连接
  * 都接收完整 frame（含 thinking）。生产路径恒按连接定向发送；只有无 client 的 legacy
@@ -214,10 +215,9 @@ export class DeltaBatchCoalescer {
   ): void {
     const prevBatchSeqAt = state.lastBatchSeqAt
     state.lastBatchSeqAt = seqAt
-    // 生产连接从未 ack = 无滞后证据；legacy 无 client 分支保留「从未回报即扣留」。
-    const lagging = client === undefined
-      ? !state.everAcked || prevBatchSeqAt > state.ackedWatermark
-      : state.everAcked && prevBatchSeqAt > state.ackedWatermark
+    // 引导位：从未实际 ack 的连接（含生产 client 与 legacy 无 client 调用）一律扣留——无
+    // 证据表明它在跟即按滞后处理，首条 ack 到达即放行；已 ack 过的连接按自己的水位判上一条批。
+    const lagging = !state.everAcked || prevBatchSeqAt > state.ackedWatermark
     if (lagging) {
       this.hold(state, seqAt, materialized.deltas, materialized.progress)
       return

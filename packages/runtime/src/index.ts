@@ -494,11 +494,13 @@ async function main(): Promise<void> {
     if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
     tailReaders.ensure(sessionId).observeFrame(frame)
   })
-  // [chat-log filelog R15] notice/fileChanges 的 afterOrdinal 序列化前注入：live 帧锚点与
-  // runtime 提示记录（observeFrame 的 tailOrdinal 兜底）共用同一个尾读器水位——否则 core 按
-  // 本地 W 挂载、runtime 记录按尾序号记录，重同步后同一提示行位置移位。
+  // [chat-log filelog R15] notice 的 afterOrdinal 序列化前注入：live 帧锚点与 runtime 提示
+  // 记录（observeFrame 的 tailOrdinal 兜底）共用同一个尾读器水位——否则 core 按本地 W 挂载、
+  // runtime 记录按尾序号记录，重同步后同一提示行位置移位。file_changes 不注入：尾读器构造
+  // 记录用自持 tailOrdinal（文件顺序），core 不读该字段；changeSetInvalidated 是 live-only
+  // 非记录（尾读器跳过），两处注入均无消费者。
   messageBus.setChatLogFrameEnricher((sessionId, frame) => {
-    if (frame.type !== 'message.notice' && frame.type !== 'message.file_changes' && frame.type !== 'message.changeSetInvalidated') return
+    if (frame.type !== 'message.notice') return
     const payload: unknown = frame.payload
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return
     if ((payload as Record<string, unknown>)['afterOrdinal'] !== undefined) return

@@ -2,7 +2,8 @@
  * K1 轻量探针（acceptance.md K1 行）：ack 合并。
  *
  * 场景列：真实 message-bus 实例 + 出站队列（记录 `send` 调用的假 ws）：消费方 ack 滞后时同块
- * 3 条 delta 合并为 1 条且文本 concat 正确、记录顺序不变；ack 及时时不合并。
+ * 3 条 delta 合并为 1 条且文本 concat 正确、记录顺序不变；ack 及时时不合并；从未 ack 的消费方
+ * 扣留、首条 ack 到达即放行（引导位，ADR-0206 ③）。
  *
  * 实现（design.md 树形拆分 conflation-ack 行 / api.md「命令」节 client.ack +「协议帧」表
  * message.delta_batch 行）：
@@ -69,6 +70,32 @@ function batchDeltas(frames: readonly ServerMessage[]): Array<{ key: string; con
     }
   }
   return out
+}
+
+// ── ⓪ 引导位：从未 ack 的消费方扣留，首条 ack 到达即放行（ADR-0206 ③）─────────
+
+async function neverAckedCase(): Promise<void> {
+  const bus = new MessageBus(16)
+  const ws = new RecordingClient()
+  bus.subscribe(SID, ws)
+  bus.publish(SID, {
+    type: 'message.message_start',
+    payload: { sessionId: SID, key: 'a-k1', role: 'assistant' },
+  } as unknown as ServerMessage)
+  // 该连接从未发过 client.ack：无证据表明它在跟 → 按滞后处理，批扣留。
+  bus.publish(SID, textDelta('a-k1', 0, 0, 'never-acked'))
+  await tick()
+  assertEqual(ws.types().join(','), 'message.message_start', 'never-acked: 首条批被扣留（仅记录帧出站）')
+  assertEqual(batchDeltas(ws.frames()).length, 0, 'never-acked: 零 delta 出站')
+
+  // 首条 ack 追平扣留起点（记录位置 1）→ 放行扣留批。
+  bus.acknowledge(SID, 1, ws)
+  assertEqual(ws.types().join(','), 'message.message_start,message.delta_batch', 'never-acked: 首条 ack 后放行一帧')
+  const deltas = batchDeltas(ws.frames())
+  assertEqual(deltas.length, 1, 'never-acked: 放行批携带 1 条 delta')
+  assertEqual(deltas[0]!.text, 'never-acked', 'never-acked: 放行文本不变')
+  bus.clearSession(SID)
+  console.log('[k1] never-acked: first ack releases the bootstrap-held batch')
 }
 
 // ── ① ack 滞后：同块 3 批 concat 成 1 条，记录顺序不变 ───────────────────────
@@ -185,6 +212,7 @@ async function recordNotDelayedCase(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  await neverAckedCase()
   await laggingCase()
   await timelyCase()
   await recordNotDelayedCase()

@@ -1389,8 +1389,8 @@ export class SessionMessageHandler {
     const result = bus.subscribe(sessionId, ws as unknown as BusClient)
     const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId)
     logChatLogResync('session.subscribe', subscribeDiagnostics(sessionId, reason, cut, window.entries, window.gap))
-    // subscribe reply 携带 lastSeq 边界内的记录；以该边界初始化此连接的背压基线，
-    // 避免把尚未到达的首条 client.ack 误判成滞后，导致单连接流式 delta 全程扣留。
+    // subscribe reply 携带 lastSeq 边界内的记录；该边界只初始化此连接的水位基线，不冒充
+    // client.ack——引导位（ADR-0206 ③）下首条 ack 到达前的新批仍按滞后扣留。
     bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
     const reply = this.ctx.reply(ws, msg.id, 'session.subscribe', subscribeReplyPayload(sessionId, result, cut, window))
     if (cut !== undefined) this.verifyLeafAfterReply(sessionId, cut)
