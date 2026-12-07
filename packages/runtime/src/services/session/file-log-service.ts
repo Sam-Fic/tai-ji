@@ -9,9 +9,10 @@
  * 原子性：cutWatermark 与 fold 在同一同步段内完成（无 await 插入），调用方
  * （handler）保证自身也处于最后一个 await 之后的同步段。
  */
-import { CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from '@taiji/shared'
+import { CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES, type ServerMessage } from '@taiji/shared'
 import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES } from './chat-log-budgets.js'
 import type { SessionChatLogPort, ChatLogSnapshotView, ChatLogDumpView, ChatLogSnapshotQuery } from '../ports/session-chat-log.js'
+import { verifySessionLeafAfterReply } from './session-leaf-verify.js'
 import type { TailReaderSnapshot } from './tail-reader.js'
 import type { TailReaderRegistry } from './tail-reader-registry.js'
 
@@ -63,6 +64,12 @@ export function buildFileLogSnapshotView(cut: TailReaderSnapshot): ChatLogSnapsh
 interface FileLogServiceDeps { // oe-exempt:20261202:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
   /** 文件即日志尾读器注册表（快照与回放的唯一事实源）。 */
   tailReaders: TailReaderRegistry
+  /** 活跃路径核对的 pi 叶子读（ChatLogBindingDeps 同名字段透传；缺省 = 核对 no-op）。 */
+  getPiEntries?: (sessionId: string, since?: string) => Promise<{ entries: unknown[]; leafId: string | null } | undefined>
+  /** 核对判定为导航时重建快照的广播出口（ChatLogBindingDeps 同名字段透传）。 */
+  publish?: (sessionId: string, frame: ServerMessage) => void
+  /** 核对门：会话仍有活跃 pi client（ChatLogBindingDeps 同名字段透传）。 */
+  isActiveSession?: (sessionId: string) => boolean
 }
 
 export class FileLogService implements SessionChatLogPort {
@@ -107,6 +114,19 @@ export class FileLogService implements SessionChatLogPort {
   /** [prune A3-2] 文件链 parentId（叶子核对 Entry not found 时沿文件链向上找 pi 认识的锚）。 */
   fileParentEntryId(sessionId: string, entryId: string): string | undefined {
     return this.deps.tailReaders.get(sessionId)?.fileChainParentOf(entryId)
+  }
+
+  /**
+   * 同步 reply 之后的活跃路径核对接线（filelog F-12）：领域判定（祖先链 / 导航 vs 良性
+   * 竞争 / pathVersion 递增 / 重建快照广播）在 services 层 `session-leaf-verify.ts`，
+   * transport 经本端口只交请求快照与窗口参数（runtime-layering §2「transport 不做业务决策」）。
+   * 门条件 = pi 叶子读与广播出口已注入且会话仍有活跃 pi client；fire-and-forget，
+   * 读失败只 warn 保留同步快照。
+   */
+  verifyLeafAfterReply(sessionId: string, cut: ChatLogSnapshotView, window?: { limitTurns?: number; maxBytes?: number }): void {
+    const { getPiEntries, publish, isActiveSession } = this.deps
+    if (getPiEntries === undefined || publish === undefined || isActiveSession?.(sessionId) !== true) return
+    void verifySessionLeafAfterReply(sessionId, cut, { window, chatLog: this, getPiEntries, publish })
   }
 
   /**

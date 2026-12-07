@@ -72,10 +72,10 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 // | subagent.stream_delta              | payload.lines                           | array-string | services/session/event-interpreter.ts:780（W 路径全量形态，lines = 累积全文 split('\n')；B2 后 R 路径 subagent-tee 仅余清除帧 lines undefined 小帧不触发检查） |
 // | message.bashResult                 | payload.output                          | string   | services/session/message-dispatcher.ts:1042 / :1115（穷举新发现——bash 终态帧的 output 全文；上游 pi bash RPC 自截是既有防线，本条目是其失效时的纵深） |
 // | terminal.data                      | payload.data                            | string   | services/terminal/terminal-service.ts:113（穷举新发现——PTY 输出块，用户 cat 大文件可达 MB 级；transient 类，miss 丢弃无 gap 风险） |
-// | session.snapshot                   | payload.messages                        | array-message | transport/session-snapshot.ts:11（index.ts:485-487 尾读器 pushSnapshot 推送单点；历史窗口正文段，窗口选取见 tail-reader-file.ts:598-618） |
-// | session.snapshot                   | payload.pending                         | array-message | transport/session-snapshot.ts:20（同一装配单点的待确认消息段，直接来自未配对确认） |
-// | session.snapshot                   | payload.notices                         | array-notice | transport/session-snapshot.ts:21（提示记录段，按 CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES = 8MB 裁剪，file-log-service.ts:46） |
-// | session.snapshot                   | payload.fileChanges                     | array-file-change | transport/session-snapshot.ts:23（变更集记录段，按 CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES = 8MB 裁剪，file-log-service.ts:49） |
+// | session.snapshot                   | payload.messages                        | array-message | services/session/session-snapshot.ts:11（index.ts:485-487 尾读器 pushSnapshot 推送单点；历史窗口正文段，窗口选取见 tail-reader-file.ts:598-618） |
+// | session.snapshot                   | payload.pending                         | array-message | services/session/session-snapshot.ts:20（同一装配单点的待确认消息段，直接来自未配对确认） |
+// | session.snapshot                   | payload.notices                         | array-notice | services/session/session-snapshot.ts:21（提示记录段，按 CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES = 8MB 裁剪，file-log-service.ts:46） |
+// | session.snapshot                   | payload.fileChanges                     | array-file-change | services/session/session-snapshot.ts:23（变更集记录段，按 CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES = 8MB 裁剪，file-log-service.ts:49） |
 //
 // session.snapshot 四段的元素形态各不相同，必须按各自形态占位（不能共用 pi entry 形态）：
 // 载荷 = session.history（shared protocol.ts:3731），messages / pending 是 shared Message[]

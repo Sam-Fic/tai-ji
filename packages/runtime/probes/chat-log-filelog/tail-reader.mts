@@ -11,7 +11,7 @@ import { TailReader } from '../../src/services/session/tail-reader.js'
 import { scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '../../src/services/session/tail-reader-file.js'
 import { digestOf, frameRoleAndDigest, lineMatchesPending, messageRole } from '../../src/services/session/tail-reader-frame.js'
 import { buildFileLogSnapshotView } from '../../src/services/session/file-log-service.js'
-import { verifySessionLeafAfterReply } from '../../src/transport/session-leaf-verify.js'
+import { verifySessionLeafAfterReply } from '../../src/services/session/session-leaf-verify.js'
 import type { ChatLogSnapshotView, SessionChatLogPort } from '../../src/services/ports/session-chat-log.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'chatlog-f-c5-'))

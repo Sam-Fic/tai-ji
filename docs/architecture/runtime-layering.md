@@ -64,6 +64,8 @@ packages/runtime/src/
 
 transport 层的磁盘读侧居 infra、经组合根注入：remote-access 的 remote token 热读（`infra/remote-access.ts`）与移动壳静态托管（`infra/mobile-static.ts`）由组合根以 `remoteTokenProvider` / `mobileStaticHandler` 注入 ConnectionManager——transport 层零 `node:fs` 直用（transport→infra 不建立 import，handler 边界类型在消费侧本地声明、装配点 typecheck 对账）。组合根 `index.ts` 自身的 `resolveRuntimeToken` 文件读取属装配点本地 IO，不在三层约束内。
 
+两个现行落点（判断「代码该放哪层」时照此对齐）：chat-log 活跃路径核对（parentId 祖先链、导航 vs 良性竞争判定、pathVersion 递增、重建快照广播）归 services 层会话服务（`services/session/session-leaf-verify.ts`，经 `SessionChatLogPort` + `getPiEntries` 端口注入；端口入口 = `SessionChatLogPort.verifyLeafAfterReply`，由 `FileLogService` 实装、组合根注入 pi 叶子读 / 广播出口 / 活跃判定），transport 的 `session.history` 路径只交请求快照与窗口参数；快照 reply / `session.snapshot` 推送共用的装配单点（`services/session/session-snapshot.ts`，纯字段投影）由 transport 组装响应与组合根推送时消费，不吃业务判定。
+
 ---
 
 ## 3. 跨切面例外（受控违背「services 不 import infra」）

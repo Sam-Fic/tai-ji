@@ -16,7 +16,7 @@ import { scanTailFileChunk } from '../tail-reader-scan.js'
 import { buildFileLogSnapshotView } from '../file-log-service.js'
 import { readSegmentsSidecarSync } from '../tail-reader-snapshot.js'
 import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES } from '../chat-log-budgets.js'
-import { verifySessionLeafAfterReply } from '../../../transport/session-leaf-verify.js'
+import { verifySessionLeafAfterReply } from '../session-leaf-verify.js'
 import { SessionMessageHandler, type SessionHandlerContext } from '../../../transport/session-message-handler.js'
 import { MessageBus } from '../../message-bus/message-bus.js'
 import { AttachmentStore } from '../attachment-store.js'
@@ -185,6 +185,55 @@ describe('prune wave2 · A3-2 叶子核对回退可达化', () => {
     expect(service.pathVersion(SID)!.n).toBe(0)
     expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('leaf verification failed'))).toBe(false)
     warnSpy.mockRestore()
+  })
+})
+
+describe('prune wave2 · 端口核对接线（dmg-r4-1 services 下沉）', () => {
+  function wiredHarness(overrides: Partial<{ getPiEntries: Parameters<typeof verifySessionLeafAfterReply>[2]['getPiEntries']; publish: Parameters<typeof verifySessionLeafAfterReply>[2]['publish']; isActiveSession: (sessionId: string) => boolean }> = {}): { service: FileLogService; published: ServerFrame[] } {
+    const file = join(root, `wired-${Math.random().toString(36).slice(2)}.jsonl`)
+    writeFileSync(file, line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+    const registry = new TailReaderRegistry({ resolveFile: () => file, send: () => {}, instance: 'prune-wave2-test', isActive: () => true })
+    const published: ServerFrame[] = []
+    const service = new FileLogService({
+      tailReaders: registry,
+      getPiEntries: async () => ({ entries: [], leafId: 'navigated' }),
+      publish: (_sid, frame) => { published.push(frame as ServerFrame) },
+      isActiveSession: () => true,
+      ...overrides,
+    })
+    return { service, published }
+  }
+
+  it('FileLogService.verifyLeafAfterReply：pi 导航 → pathVersion 递增并广播一帧 session.snapshot', async () => {
+    const { service, published } = wiredHarness()
+    const cut = service.snapshot(SID, { checkIdentity: true })
+    const before = service.pathVersion(SID)!.n
+    service.verifyLeafAfterReply(SID, cut)
+    await vi.waitFor(() => { expect(published.length).toBe(1) })
+    expect(published[0]!.type).toBe('session.snapshot')
+    expect(service.pathVersion(SID)!.n).toBe(before + 1)
+  })
+
+  it('门条件：会话无活跃 pi / 未注入广播出口 → 核对不启动（不读 pi、不递增、不广播）', async () => {
+    let getCalls = 0
+    const inactive = wiredHarness({ isActiveSession: () => false, getPiEntries: async () => { getCalls += 1; return { entries: [], leafId: 'navigated' } } })
+    const inactiveCut = inactive.service.snapshot(SID, { checkIdentity: true })
+    const inactiveBefore = inactive.service.pathVersion(SID)!.n
+    inactive.service.verifyLeafAfterReply(SID, inactiveCut)
+    await Promise.resolve()
+    expect(getCalls).toBe(0)
+    expect(inactive.published.length).toBe(0)
+    expect(inactive.service.pathVersion(SID)!.n).toBe(inactiveBefore)
+
+    const file = join(root, 'unwired.jsonl')
+    writeFileSync(file, line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+    const registry = new TailReaderRegistry({ resolveFile: () => file, send: () => {}, instance: 'prune-wave2-test', isActive: () => true })
+    const unwired = new FileLogService({ tailReaders: registry })
+    const unwiredCut = unwired.snapshot(SID, { checkIdentity: true })
+    const unwiredBefore = unwired.pathVersion(SID)!.n
+    unwired.verifyLeafAfterReply(SID, unwiredCut)
+    await Promise.resolve()
+    expect(unwired.pathVersion(SID)!.n).toBe(unwiredBefore)
   })
 })
 

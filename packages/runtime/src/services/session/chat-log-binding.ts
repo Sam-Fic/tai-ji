@@ -9,11 +9,21 @@
 import { FileLogService } from './file-log-service.js'
 import type { TailReaderRegistry } from './tail-reader-registry.js'
 import type { SessionChatLogPort } from '../ports/session-chat-log.js'
+import type { ServerMessage } from '@taiji/shared'
 
 export { readActivePiEntries } from './session-pi-entries.js'
 
 export interface ChatLogBindingDeps {
   tailReaders: TailReaderRegistry
+  /**
+   * pi 叶子读（活跃路径核对的 Entry not found 回退与锚回填用）：仅活跃 session 有 pi
+   * 进程；缺省 = 核对 no-op（组合根保证注入，缺省仅出现在测试构造点）。
+   */
+  getPiEntries?: (sessionId: string, since?: string) => Promise<{ entries: unknown[]; leafId: string | null } | undefined>
+  /** 核对判定为导航时重建快照的广播出口（组合根绑 messageBus.publish）。 */
+  publish?: (sessionId: string, frame: ServerMessage) => void
+  /** 核对门：会话仍有活跃 pi client（组合根绑 SessionService.hasActiveSession）。 */
+  isActiveSession?: (sessionId: string) => boolean
 }
 
 export class SessionChatLogBinding {

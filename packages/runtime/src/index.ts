@@ -13,7 +13,7 @@ import { createMobileStaticHandler, resolveMobileStaticRoot } from './infra/mobi
 import { SessionService } from './services/session/session-service.js'
 // chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
 import { buildFileLogSnapshotView } from './services/session/file-log-service.js'
-import { buildSessionSnapshotReply } from './transport/session-snapshot.js'
+import { buildSessionSnapshotReply } from './services/session/session-snapshot.js'
 import { TailReaderRegistry } from './services/session/tail-reader-registry.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
@@ -1147,7 +1147,14 @@ async function main(): Promise<void> {
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
   sessionService.setDeliveryRegistry(sessionDelivery)
   // chat-log 文件即日志：尾读器门面装配（注册表与上方 bus 出站观察共用同一实例）。
-  sessionService.setChatLog({ tailReaders })
+  // 活跃路径核对（dmg-r4-1 收口）归 services 层：门面经本调用拿到 pi 叶子读 / 广播出口 /
+  // 活跃判定，领域判定实现见 services/session/session-leaf-verify.ts，transport 只调端口。
+  sessionService.setChatLog({
+    tailReaders,
+    getPiEntries: (sessionId, since) => sessionService.getPiEntries(sessionId, since),
+    publish: (sessionId, frame) => messageBus.publish(sessionId, frame),
+    isActiveSession: (sessionId) => sessionService.hasActiveSession(sessionId),
+  })
 
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
   // 与 sessionService.compact 实例装饰不并入：dev 线 [C2 /compact 后台化]（155e7cde9）已删除

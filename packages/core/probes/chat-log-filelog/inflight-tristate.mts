@@ -1,5 +1,5 @@
 /** F-C10：在途三态与 reattach 窗口单一降级。 */
-import { verifySessionLeafAfterReply } from '../../../runtime/src/transport/session-leaf-verify.js'
+import { verifySessionLeafAfterReply } from '../../../runtime/src/services/session/session-leaf-verify.js'
 import {
   assertEqual,
   assertTrue,

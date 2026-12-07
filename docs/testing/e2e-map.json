@@ -6819,8 +6819,9 @@
         "packages/shared/src/chat-notice.ts",
         "packages/runtime/src/services/ports/session-chat-log.ts",
         "packages/runtime/src/services/session/file-log-service.ts",
+        "packages/runtime/src/services/session/session-leaf-verify.ts",
+        "packages/runtime/src/services/session/session-snapshot.ts",
         "packages/runtime/src/transport/session-message-handler.ts",
-        "packages/runtime/src/transport/session-leaf-verify.ts",
         "packages/runtime/probes/chat-log-filelog/**",
         "e2e/chat-log/tail-read-sample.mjs"
       ],

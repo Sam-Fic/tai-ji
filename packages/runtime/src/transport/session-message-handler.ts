@@ -50,8 +50,9 @@ import { SessionDeliveryTopic, frameLaneOf, frameStateOf, stripDeliveryMarkers }
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
 // pm + replicated states 全在投影内部，而投影是 Facade 私有域），transport 不构造它。
 import { getSessionStateQuery, type SessionStateQuery } from '../services/session/session-state-query.js'
-import { buildSessionSnapshotReply } from './session-snapshot.js'
-import { verifySessionLeafAfterReply } from './session-leaf-verify.js'
+// 快照 reply 装配单点（纯投影，services 层 session 域持有——session.snapshot 推送与
+// history/subscribe reply 共用；runtime-layering §2「transport 组装响应」消费）。
+import { buildSessionSnapshotReply } from '../services/session/session-snapshot.js'
 
 /**
  * backgroundTask 域 WS 消费端口（background-task-sidebar D3，u-runtime-rpc）：
@@ -1134,17 +1135,10 @@ export class SessionMessageHandler {
   }
 
   private verifyLeafAfterReply(sessionId: string, cut: ChatLogSnapshotView, window?: { limitTurns?: number; maxBytes?: number }): void {
-    const chatLog = this.ctx.sessionService.chatLog
-    const getPiEntries = this.ctx.sessionService.getPiEntries
-    const bus = this.ctx.messageBus
-    if (chatLog === undefined || getPiEntries === undefined || bus === undefined
-      || !this.ctx.sessionService.hasActiveSession(sessionId)) return
-    void verifySessionLeafAfterReply(sessionId, cut, {
-      window,
-      chatLog,
-      getPiEntries: (sid, since) => getPiEntries.call(this.ctx.sessionService, sid, since),
-      publish: (sid, frame) => bus.publish(sid, frame),
-    })
+    // 活跃路径核对（祖先链 / 导航判定 / pathVersion 递增 / 重建快照广播）归 services 层
+    // chat-log 服务（runtime-layering §2「transport 不做业务决策」）：transport 只交请求
+    // 快照与窗口参数，门条件与广播细节见 SessionChatLogPort.verifyLeafAfterReply。
+    this.ctx.sessionService.chatLog?.verifyLeafAfterReply?.(sessionId, cut, window)
   }
 
   private async handleSessionGetSubagents(msg: Extract<ClientMessage, { type: 'session.getSubagents' }>, ws: WsType): Promise<void> {
