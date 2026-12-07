@@ -454,6 +454,50 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     expect(fakeChild.kill).toHaveBeenCalledWith('SIGTERM')
     chmodSync(join(dataDir, 'ext-sessions', SESSION, 'quota-watch'), 0o700)
   })
+
+  /** CLI SIGTERM 收尾产物（cli-main finishTerminated 同构；身份四项与 watch.json 全等）。 */
+  function seedTerminatedStyleResult(reason: 'terminated' | 'deadline'): void {
+    const record = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8')) as { pid: number, startedAtMs: number }
+    writeFileSync(getQuotaWatchResultPath(dataDir, SESSION), JSON.stringify({
+      version: 1, sessionId: SESSION, providerId: PROVIDER, pid: record.pid,
+      startedAtMs: record.startedAtMs, finishedAtMs: Date.now(),
+      exitCode: 0, reason, untilMs: null, expectedResetAt: null,
+      firstQuery: null, lastQuery: null, polledRounds: reason === 'deadline' ? 1 : 0,
+    }), 'utf8')
+  }
+
+  it('stop → CLI 写 result(terminated) → 对账不注入失败消息且 delivered 翻 true（取消语义由回执交付）', async () => {
+    seedWatchSurface()
+    const { service, pi } = makeService()
+    await service.arm(armInput())
+    await service.stop(SESSION)
+    const statePath = getQuotaWatchStatePath(dataDir, SESSION)
+    const record = JSON.parse(readFileSync(statePath, 'utf8')) as { status: string, delivered: boolean }
+    expect(record.status).toBe('stopped')
+    expect(record.delivered).toBe(false)
+
+    seedTerminatedStyleResult('terminated')
+    await service.reconcile(SESSION, 'session-start')
+    expect(sentMessages).toHaveLength(0)
+    expect(pi.sendMessage).not.toHaveBeenCalled()
+    const after = JSON.parse(readFileSync(statePath, 'utf8')) as { status: string, delivered: boolean }
+    expect(after.status).toBe('stopped')
+    expect(after.delivered).toBe(true)
+  })
+
+  it('竞态唤醒面保留：stop 后 CLI 已写 deadline 结果 → 对账照旧补送唤醒消息（delivered 翻 true）', async () => {
+    seedWatchSurface()
+    const { service } = makeService()
+    await service.arm(armInput())
+    await service.stop(SESSION)
+    seedTerminatedStyleResult('deadline')
+
+    await service.reconcile(SESSION, 'session-start')
+    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8')) as { status: string, delivered: boolean }
+    expect(after.status).toBe('stopped')
+    expect(after.delivered).toBe(true)
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -515,15 +559,17 @@ describe('quota-watch 状态机：CHILD_EXIT 三分（design 表行 1-3）', () 
   })
 })
 
-describe('quota-watch 状态机：STOP 与 RECONCILE（design 表行 4-7）', () => {
+describe('quota-watch 状态机：STOP 与 RECONCILE（design 表行 4-7；行 5 in-flight 由 reconcile 预筛短路表外拒）', () => {
   it('running + STOP → stopped，计划 kill-child', () => {
     const r = quotaWatchMachine.transition('running', { type: 'STOP' }, EMPTY_WATCH_CTX)
     expect(r.ok && r.state === 'stopped' && r.planned.outputs).toEqual(true ? (['kill-child'] as unknown) : [])
   })
 
-  it('RECONCILE：进程在且启动时刻匹配 → running（重挂边沿）', () => {
+  it('RECONCILE：进程在且启动时刻匹配（in-flight）→ 表外被拒（预筛短路不经状态机，死转移已收敛）', () => {
+    // alive-matching 形态由 planReconcile 预筛短路（in-flight 计划，编排侧提前返回），
+    // 不进状态机；直驱状态机无行选中，按表外拒（result 策略 ok:false）
     const r = quotaWatchMachine.transition('running', { type: 'RECONCILE', processAlive: true, startMatches: true, result: null }, { exitCode: null, result: null, processAlive: true, startMatches: true })
-    expect(r.ok && r.state === 'running' && r.planned.outputs).toEqual(true ? (['rehook-exit'] as unknown) : [])
+    expect(r.ok).toBe(false)
   })
 
   it('RECONCILE：进程不在 + 结果可读且为终局语义 → finished（补送）', () => {
@@ -836,6 +882,20 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
         expect(plan).toMatchObject({ action: 'redeliver', result: finishResult })
       }
     }
+  })
+
+  it('stopped 未送达 + terminated 结果 → mark-delivered（取消语义已由 stop 回执交付，不补投失败消息）', () => {
+    for (const mode of ['session-start', 'settle-edge'] as const) {
+      expect(planReconcile(stateFixture({ status: 'stopped', delivered: false }), facts({ result: terminatedResult as ReconcileFacts['result'] }), mode))
+        .toEqual({ action: 'mark-delivered', why: 'stop-receipt-is-the-delivery' })
+    }
+    // finished / failed 记录 + terminated 结果（现实编排不可达形态）不进抑制分支，仍走补投
+    for (const status of ['finished', 'failed'] as const) {
+      expect(planReconcile(stateFixture({ status, delivered: false }), facts({ result: terminatedResult as ReconcileFacts['result'] }), 'session-start').action).toBe('redeliver')
+    }
+    // 竞态唤醒面保留：stopped + deadline（stop 与到点退出竞速）照旧补投
+    expect(planReconcile(stateFixture({ status: 'stopped', delivered: false }), facts({ result: finishResult as ReconcileFacts['result'] }), 'session-start'))
+      .toMatchObject({ action: 'redeliver', result: finishResult })
   })
 
   it('终态未送达但无结果 / 结果身份不符 → skip（合成消息无盘上凭据不补投；残留结果不当补投依据）', () => {

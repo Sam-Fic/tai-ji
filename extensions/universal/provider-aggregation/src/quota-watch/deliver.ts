@@ -46,7 +46,9 @@ export interface WatchMessageSource { // oe-exempt:20261207:framework:投递取�
 }
 
 /** 失败原因的一句话正文（api.md 失败消息段；hint 随 failure 段拼进正文）。
- * terminated 只经 RECONCILE 补送面到达（CHILD_EXIT 的 terminated 走 stopped 不投递）。 */
+ * terminated 只经 running 记录的对账失败收口到达（RECONCILE → failed，如 stop 终态
+ * 写失败、记录仍 running 的窗口）；stopped 终态不投递不补投——取消语义已由 stop
+ * 命令回执交付（reconcile.ts mark-delivered 决策）。 */
 const FAILURE_SENTENCES: Record<string, string> = {
   'first-query-failed': '首次额度查询失败',
   'poll-failed': '连续多轮额度查询失败，已放弃等待',

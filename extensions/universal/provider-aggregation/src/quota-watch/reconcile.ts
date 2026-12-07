@@ -13,7 +13,10 @@
  *
  * 终态未送达记录（delivered=false，deliver.ts「rejected 留待对账」的落账形态）也进
  * 补送面：盘上有身份匹配结果文件 → redeliver 计划（补投一次，幂等键同值；终态不在
- * 状态机转移表内，补投不经状态机终裁，由编排侧直达投递尾段）。
+ * 状态机转移表内，补投不经状态机终裁，由编排侧直达投递尾段）。唯一例外 =
+ * stopped + terminated（CLI SIGTERM 收尾产物）：取消语义已由 /quota-wait stop 命令
+ * 回执交付，补投「等待失败」消息会与回执自相矛盾 → mark-delivered 计划，编排侧只
+ * 落盘 delivered=true 收口；stopped + recovered/deadline 的竞态唤醒补送面保留。
  */
 
 import { pidStartMatchesRegistered } from '@zhushanwen/extension-protocol/background-task'
@@ -81,13 +84,15 @@ export function watchResultBelongsTo(
 }
 
 /** 对账计划（skip / in-flight 不动状态机；deliver 两态 = 交状态机 RECONCILE 终裁；
- * redeliver = 终态未送达记录的补投，不经状态机，编排侧直达投递尾段）。 */
+ * redeliver = 终态未送达记录的补投，不经状态机，编排侧直达投递尾段；mark-delivered =
+ * stopped+terminated 的落盘收口——不补投消息，编排侧只把盘上记录落 delivered=true）。 */
 export type ReconcilePlan =
   | { action: 'skip'; why: string }
   | { action: 'in-flight'; why: string }
   | { action: 'deliver-finish'; result: WatchResultFile & { reason: 'recovered' | 'deadline' } }
   | { action: 'deliver-fail'; result: WatchResultFile | null }
   | { action: 'redeliver'; result: WatchResultFile }
+  | { action: 'mark-delivered'; why: string }
 
 /** 终局结果语义（finished 进入条件；watch-machine isDeliverableFinish 同判）。 */
 function isDeliverableResult(result: WatchResultFile | null): result is WatchResultFile & { reason: 'recovered' | 'deadline' } {
@@ -100,7 +105,9 @@ function isDeliverableResult(result: WatchResultFile | null): result is WatchRes
  * - 非 running（终态）两分：已送达 → skip（幂等补送的守门员，L7）；未送达且盘上有
  *   身份匹配的结果文件 → redeliver（补投一次——deliver.ts「rejected → delivered=false
  *   留待对账」的兑现面；无结果文件的未送达终态不补投，合成消息无盘上凭据，重复补投
- *   只会在每次对账反复投递）；
+ *   只会在每次对账反复投递）；组合例外 stopped + terminated → mark-delivered（取消
+ *   语义已由 /quota-wait stop 命令回执交付，补投失败消息与回执自相矛盾——编排侧
+ *   落盘收口；stopped + recovered/deadline 竞态唤醒补送保留）；
  * - 本进程持有句柄 → in-flight（exit 边沿已挂在本进程，补投归它）；
  * - 异进程活且身份匹配 → in-flight（守望仍在途——结果未定，边沿后续补送）；
  * - 进程不在或身份不符（记录进程实际已消失）：
@@ -113,7 +120,15 @@ export function planReconcile(state: WatchStateFile | null, facts: ReconcileFact
   if (state.status !== 'running') {
     if (state.delivered) return { action: 'skip', why: `terminal-${state.status}-delivered` }
     const unclaimed = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
-    if (unclaimed !== null) return { action: 'redeliver', result: unclaimed }
+    if (unclaimed !== null) {
+      // stopped + terminated：取消语义已由 /quota-wait stop 命令回执交付，补投
+      // 「等待失败」消息会与回执矛盾——mark-delivered 计划，编排侧落盘收口；
+      // stopped + recovered/deadline 的竞态唤醒补送面保留。
+      if (state.status === 'stopped' && unclaimed.reason === 'terminated') {
+        return { action: 'mark-delivered', why: 'stop-receipt-is-the-delivery' }
+      }
+      return { action: 'redeliver', result: unclaimed }
+    }
     return { action: 'skip', why: `terminal-${state.status}-undelivered-no-result` }
   }
   if (facts.hasLiveHandle) return { action: 'in-flight', why: 'exit-edge-owned-here' }

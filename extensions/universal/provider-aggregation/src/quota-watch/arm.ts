@@ -726,10 +726,11 @@ export class QuotaWatchService {
   }
 
   /**
-   * 终态收口共用尾段（CHILD_EXIT 与 RECONCILE 同路）：stopped（CLI 收尾
-   * reason=terminated）不投递；finished / failed 按 deliver-* 计划投递唤醒 / 失败
-   * 消息（无结果文件按 no-result 语义合成，api.md 失败消息段）→ 终态落盘带
-   * delivered/deliveryId（幂等键 quota-watch:<sessionId>:<startedAtMs>）。
+   * 终态收口共用尾段（CHILD_EXIT 与 RECONCILE 同路）：stopped 不投递——取消语义
+   * 已由 /quota-wait stop 命令回执交付，对账补投面对 stopped + terminated 结果同口径
+   * 不补投（mark-delivered 落盘收口，决策单源 reconcile.ts）；finished / failed 按
+   * deliver-* 计划投递唤醒 / 失败消息（无结果文件按 no-result 语义合成，api.md 失败
+   * 消息段）→ 终态落盘带 delivered/deliveryId（幂等键 quota-watch:<sessionId>:<startedAtMs>）。
    */
   private async finalizeTerminal(
     sessionId: string,
@@ -798,10 +799,11 @@ export class QuotaWatchService {
   /**
    * 对账（RECONCILE 驱动；api.md 挂点表 session_start / agent_settled / input 三行，
    * 接线在 index.ts）。session-start 模式全量预筛：已送达终态跳过（幂等键守门员，L7）、
-   * 未送达终态带身份匹配结果补投一次（B-lifecycle 补送边沿）、在途不动（本进程句柄或
-   * 异进程活且身份匹配）、进程不在按结果文件分流补投（可终局 → 补送唤醒 L6；其余 →
-   * 失败收口 L8）。settle-edge 模式只做一件事：结果文件在场的补送（在途与未送达终态
-   * 同判）。决策表与身份判定单源 reconcile.ts，running 态路径状态机终裁。
+   * 未送达终态带身份匹配结果补投一次（B-lifecycle 补送边沿；stopped+terminated 例外
+   * → mark-delivered 落盘收口，不注入消息）、在途不动（本进程句柄或异进程活且身份
+   * 匹配）、进程不在按结果文件分流补投（可终局 → 补送唤醒 L6；其余 → 失败收口 L8）。
+   * settle-edge 模式只做一件事：结果文件在场的补送（在途与未送达终态同判）。决策表
+   * 与身份判定单源 reconcile.ts，running 态路径状态机终裁。
    */
   async reconcile(sessionId: string, mode: ReconcileMode): Promise<void> {
     const dataDir = resolveTaijiDataDir()
@@ -810,6 +812,10 @@ export class QuotaWatchService {
     if (planned === null) return
     if (planned.redeliver) {
       await this.redeliverTerminalResult(dataDir, sessionId, planned.state, planned.result)
+      return
+    }
+    if (planned.markDelivered) {
+      this.markStopReceiptDelivered(dataDir, sessionId, planned.state)
       return
     }
     const { state, result } = planned
@@ -862,14 +868,29 @@ export class QuotaWatchService {
     }
   }
 
+  /**
+   * stopped + terminated 的落盘收口（reconcile.ts 决策表 mark-delivered 的执行面）：
+   * 取消语义已由 /quota-wait stop 命令回执交付，不补投「等待失败」消息，只把盘上
+   * 记录落 delivered=true——下次对账走幂等守门员 skip。写盘失败留 delivered=false
+   * 无害：下次对账重进本分支重试（无消息注入，天然幂等）。
+   */
+  private markStopReceiptDelivered(dataDir: string, sessionId: string, record: WatchStateFile): void {
+    try {
+      writeWatchState(dataDir, sessionId, { ...record, delivered: true, updatedAtMs: Date.now() })
+    } catch (err) {
+      logger.warn(`quota-watch stop-receipt delivered write failed (${describeFsWriteFailure(err).reason})`)
+    }
+  }
+
   /** 对账前置：读状态 + 身份判 + 活性探测 + plan 裁决（skip / in-flight = null）。 */
   private planReconcileAction(
     dataDir: string,
     sessionId: string,
     mode: ReconcileMode,
   ):
-    | { state: WatchStateFile; result: WatchResultFile | null; redeliver: false }
-    | { state: WatchStateFile; result: WatchResultFile; redeliver: true }
+    | { state: WatchStateFile; result: WatchResultFile | null; redeliver: false; markDelivered: false }
+    | { state: WatchStateFile; result: WatchResultFile; redeliver: true; markDelivered: false }
+    | { state: WatchStateFile; result: null; redeliver: false; markDelivered: true }
     | null {
     const state = readWatchState(dataDir, sessionId)
     const readResult = readWatchResult(dataDir, sessionId)
@@ -885,9 +906,10 @@ export class QuotaWatchService {
       probe: { alive, startSec: alive && state !== null ? getProcessStartTimeSec(state.pid) : undefined },
     }, mode)
     if (plan.action === 'skip' || plan.action === 'in-flight') return null
-    if (state === null) return null // 防御分支：deliver/redeliver 只在记录存在时产生，正常控制流不可达
-    if (plan.action === 'redeliver') return { state, result: plan.result, redeliver: true }
-    return { state, result, redeliver: false }
+    if (state === null) return null // 防御分支：deliver/redeliver/mark 只在记录存在时产生，正常控制流不可达
+    if (plan.action === 'redeliver') return { state, result: plan.result, redeliver: true, markDelivered: false }
+    if (plan.action === 'mark-delivered') return { state, result: null, redeliver: false, markDelivered: true }
+    return { state, result, redeliver: false, markDelivered: false }
   }
 
   /**
