@@ -974,7 +974,7 @@ describe('[U5] UserBubble 撤回单入口（D6）', () => {
 /** i18n stub：返回键名本身，断言「走了哪个键」不依赖真实词表 */
 const t = (key: string, _named?: Record<string, unknown>): string => key
 
-const TYPES: FoldedNoticeType[] = ['bash', 'subagent', 'workflow', 'managed']
+const TYPES: FoldedNoticeType[] = ['bash', 'subagent', 'workflow', 'managed', 'quota-watch']
 
 /** 最小合法 FoldedNoticeRow：显式传 outcome / exitCode / endReason 的用例按参数覆盖 */
 function row(overrides: Partial<FoldedNoticeRow> = {}): FoldedNoticeRow {
@@ -991,48 +991,53 @@ function row(overrides: Partial<FoldedNoticeRow> = {}): FoldedNoticeRow {
 // ── 四个映射表 · 键集合完备 + 逐成员值 ────────────────────────────────────────────
 
 describe('FOLDED_TYPE_ICON', () => {
-  it('四类型键集合完备且成员值正确', () => {
+  it('五类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_ICON).sort()).toEqual([...TYPES].sort())
     const expected: Record<FoldedNoticeType, Component> = {
       bash: FOLDED_TYPE_ICON.bash,
       subagent: FOLDED_TYPE_ICON.subagent,
       workflow: FOLDED_TYPE_ICON.workflow,
       managed: FOLDED_TYPE_ICON.managed,
+      'quota-watch': FOLDED_TYPE_ICON['quota-watch'],
     }
     // 逐成员与源表同引用（表是唯一映射点，断言守住每个键不被误改/误删）
     expect(FOLDED_TYPE_ICON).toEqual(expected)
-    // 图标组件四类型互不相同（bash 终端 / subagent 机器人 / workflow 流程 / managed 层叠）
-    expect(new Set(Object.values(FOLDED_TYPE_ICON)).size).toBe(4)
+    // 图标组件五类型互不相同（bash 终端 / subagent 机器人 / workflow 流程 / managed 层叠 /
+    // quota-watch 沙漏）
+    expect(new Set(Object.values(FOLDED_TYPE_ICON)).size).toBe(5)
   })
 })
 
 describe('FOLDED_TYPE_LABEL_KEY', () => {
-  it('四类型键集合完备且成员值正确', () => {
+  it('五类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_LABEL_KEY).sort()).toEqual([...TYPES].sort())
     expect(FOLDED_TYPE_LABEL_KEY.bash).toBe('panel.message.noticeFoldedBash')
     expect(FOLDED_TYPE_LABEL_KEY.subagent).toBe('panel.message.noticeFoldedSubagent')
     expect(FOLDED_TYPE_LABEL_KEY.workflow).toBe('panel.message.noticeFoldedWorkflow')
     expect(FOLDED_TYPE_LABEL_KEY.managed).toBe('panel.message.noticeFoldedManagedSession')
+    expect(FOLDED_TYPE_LABEL_KEY['quota-watch']).toBe('panel.message.noticeFoldedQuotaWatch')
   })
 })
 
 describe('FOLDED_TYPE_WORD_KEY', () => {
-  it('四类型键集合完备且成员值正确', () => {
+  it('五类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_WORD_KEY).sort()).toEqual([...TYPES].sort())
     expect(FOLDED_TYPE_WORD_KEY.bash).toBe('panel.message.noticeTypeBash')
     expect(FOLDED_TYPE_WORD_KEY.subagent).toBe('panel.message.noticeTypeSubagent')
     expect(FOLDED_TYPE_WORD_KEY.workflow).toBe('panel.message.noticeTypeWorkflow')
     expect(FOLDED_TYPE_WORD_KEY.managed).toBe('panel.message.noticeTypeManagedSession')
+    expect(FOLDED_TYPE_WORD_KEY['quota-watch']).toBe('panel.message.noticeTypeQuotaWatch')
   })
 })
 
 describe('FOLDED_TYPE_DESC_KEY', () => {
-  it('四类型键集合完备且成员值正确', () => {
+  it('五类型键集合完备且成员值正确', () => {
     expect(Object.keys(FOLDED_TYPE_DESC_KEY).sort()).toEqual([...TYPES].sort())
     expect(FOLDED_TYPE_DESC_KEY.bash).toBe('panel.message.noticeTypeDescBash')
     expect(FOLDED_TYPE_DESC_KEY.subagent).toBe('panel.message.noticeTypeDescSubagent')
     expect(FOLDED_TYPE_DESC_KEY.workflow).toBe('panel.message.noticeTypeDescWorkflow')
     expect(FOLDED_TYPE_DESC_KEY.managed).toBe('panel.message.noticeTypeDescManagedSession')
+    expect(FOLDED_TYPE_DESC_KEY['quota-watch']).toBe('panel.message.noticeTypeDescQuotaWatch')
   })
 })
 
@@ -1063,10 +1068,10 @@ describe('foldedStatusText · bash', () => {
   })
 })
 
-// ── foldedStatusText · 非 bash 三类型 × 三态（全走 t() 键）────────────────────────
+// ── foldedStatusText · 非 bash 四类型 × 三态（全走 t() 键）────────────────────────
 
-describe('foldedStatusText · subagent / workflow / managed', () => {
-  const nonBashTypes: FoldedNoticeType[] = ['subagent', 'workflow', 'managed']
+describe('foldedStatusText · subagent / workflow / managed / quota-watch', () => {
+  const nonBashTypes: FoldedNoticeType[] = ['subagent', 'workflow', 'managed', 'quota-watch']
 
   it.each(nonBashTypes)('%s: outcome=success → noticeStatusSuccess 键', (type) => {
     const text = foldedStatusText(row({ type, outcome: 'success' }), t)

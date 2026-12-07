@@ -318,6 +318,7 @@ export default {
     noticeFoldedSubagent: 'Handled Subagent',
     noticeFoldedWorkflow: 'Handled Workflow',
     noticeFoldedManagedSession: 'Handled managed sessions',
+    noticeFoldedQuotaWatch: 'Handled quota watches',
     // Folded-row failure tag (warn pill, scannable without expanding)
     noticeFoldFailedTag: '{count} failed',
     // Type words (explanation-card header / expanded detail-row type column)
@@ -325,11 +326,13 @@ export default {
     noticeTypeSubagent: 'Subagent',
     noticeTypeWorkflow: 'Workflow',
     noticeTypeManagedSession: 'Managed session',
+    noticeTypeQuotaWatch: 'Quota watch',
     // Explanation-card description (§3.5: one-line meaning + per-type tally)
     noticeTypeDescBash: 'Background command: a shell command started in the background before your confirmation; it arrives as a notification when done and folds into this summary when the round settles.',
     noticeTypeDescSubagent: 'Background subagent: an independently running subagent task that reports its result when finished.',
     noticeTypeDescWorkflow: 'Background workflow: a multi-step orchestrated run that reports its overall result when finished.',
     noticeTypeDescManagedSession: 'Managed sub-session: a sub-session supervised by the main session whose terminal state arrives as a notification.',
+    noticeTypeDescQuotaWatch: 'Quota watch: a background watch waiting for a provider quota window to renew; it arrives as a notification when the wait ends or fails.',
     // Explanation-card per-type tally (failure K appended only when K > 0)
     noticeTypeSummaryOk: '{total} total · {ok} succeeded',
     noticeTypeSummaryFail: '{failed} failed',
