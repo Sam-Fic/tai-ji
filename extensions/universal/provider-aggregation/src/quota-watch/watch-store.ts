@@ -159,18 +159,24 @@ export function readWatchStateDetailed(dataDir: string, sessionId: string): Watc
     logger.warn(`quota-watch state read failed — treated as corrupt (${errText(err)})`)
     return { kind: 'corrupt', reason: 'unreadable' }
   }
-  let parsed: unknown
+  const parsed = parseWatchStateJson(raw)
+  if (!parsed.ok) {
+    quarantineWatchState(path, parsed.reason)
+    return corruptStateResult(parsed.reason)
+  }
+  return { kind: 'ok', state: parsed.state }
+}
+
+/** watch.json 内容解析（唯一损坏判定点：JSON 解析与结构 guard）。 */
+function parseWatchStateJson(raw: string): { ok: true; state: WatchStateFile } | { ok: false; reason: string } {
+  let value: unknown
   try {
-    parsed = JSON.parse(raw)
+    value = JSON.parse(raw)
   } catch {
-    quarantineWatchState(path, 'not valid JSON')
-    return corruptStateResult('not valid JSON')
+    return { ok: false, reason: 'not valid JSON' }
   }
-  if (!isWatchStateFile(parsed)) {
-    quarantineWatchState(path, 'version or shape mismatch')
-    return corruptStateResult('version or shape mismatch')
-  }
-  return { kind: 'ok', state: parsed }
+  if (!isWatchStateFile(value)) return { ok: false, reason: 'version or shape mismatch' }
+  return { ok: true, state: value }
 }
 
 /** 损坏结论构造点（fail-closed 语义的单一返回形状）。 */
