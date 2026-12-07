@@ -399,6 +399,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     <InputOverlay
       v-if="activeSheet === 'inputOverlay'"
       :session-id="activeSessionId ?? ''"
+      :ask-lock="pendingFormRequest !== undefined"
     />
     <!-- 运行设置 Sheet（r2-s3 G4；W4 起引用载荷，数值经观察分区读口现查） -->
     <RunSettingsSheet

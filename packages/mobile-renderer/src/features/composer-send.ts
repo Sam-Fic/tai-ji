@@ -160,13 +160,16 @@ export function useComposerSend(
       return false
     }
     clearResendKey()
-    // §9.2.5「已开始新一轮生成」流内通知：发送受理且提交前会话空闲（direct lane 语义——
-    // 空闲时受理即开新轮）才发；活跃回合期的提交走队列/本轮延展，不产「已开始」假通知
-    // （加入队列的成功反馈 = Toast 通道，见下方 TODO）。followUp+活跃同理不发（本轮延展非新轮）。
-    if (!activeTurn.value) {
+    // §9.2.5 反馈分流（事实判定必须在 deliverNew **之前**采样：send 回执后 core 已
+    // addPendingSend，isActive 恒 true——提交后读会把空闲直发误判成入队，P1-A 审查修复）
+    const wasIdleBeforeSubmit = !activeTurn.value
+    if (wasIdleBeforeSubmit) {
+      // 空闲直发 = 受理即开新轮：「已开始新一轮生成」流内通知（活跃期提交不发——
+      // 队列/本轮延展非新轮，产假通知）
       appendActionNotice(sid, t('mobile.notices.turnStarted'))
     } else {
-      // 「加入队列」成功反馈（§17.4 Toast 通道——低风险成功反馈；流内 notice 不重复接）
+      // 活跃回合期提交 = 入队：「已加入发送队列」Toast（§17.4 低风险成功反馈；
+      // 流内 notice 不重复接）
       showToast(t('mobile.toast.queued'))
     }
     return true

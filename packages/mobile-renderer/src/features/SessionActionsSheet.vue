@@ -48,12 +48,16 @@ const view = ref<SheetView>('actions')
 const actionError = ref<'restore' | 'delete' | null>(null)
 /** 重命名态错误（表单保持打开 + 表单内显因） */
 const renameFailed = ref(false)
+/** 失败原因（ADR-0122 ⑧「失败显式上报」显因口径——与 QueueSheet 行级错误同形：
+ *  kind 兜底文案 + runtime 可操作原因拼接；console 只留调试） */
+const actionErrorMessage = ref<string | null>(null)
 
-const actionErrorText = computed(() =>
-  actionError.value === 'restore'
-    ? t('mobile.sessionActions.restoreFailed')
-    : t('mobile.sessionActions.deleteFailed'),
-)
+const actionErrorText = computed(() => {
+  // rename 失败走表单内文案（renameFailed + actionErrorMessage 直显），不经本条
+  const base =
+    actionError.value === 'restore' ? t('mobile.sessionActions.restoreFailed') : t('mobile.sessionActions.deleteFailed')
+  return actionErrorMessage.value === null ? base : `${base}：${actionErrorMessage.value}`
+})
 
 const sheetTitle = computed(() => {
   if (view.value === 'deleteConfirm') return t('mobile.sessionActions.deleteConfirmTitle')
@@ -70,6 +74,7 @@ async function onRestore(): Promise<void> {
   if (!target) return
   restoring.value = true
   actionError.value = null
+  actionErrorMessage.value = null
   try {
     await restoreSession(target.id)
     closeSheet()
@@ -77,6 +82,7 @@ async function onRestore(): Promise<void> {
     // 失败显因（B3）：Sheet 保持在场 + 动作列表态显错误文案，按钮重启用后可重试；
     // console 留痕不占用错误条单槽（对齐 app-runtime.restoreSession 口径）
     actionError.value = 'restore'
+    actionErrorMessage.value = e instanceof Error ? e.message : String(e)
     console.error('[session-actions] restore failed:', e)
   } finally {
     restoring.value = false
@@ -89,6 +95,7 @@ const deleting = ref(false)
 
 function askDelete(): void {
   actionError.value = null
+  actionErrorMessage.value = null
   view.value = 'deleteConfirm'
 }
 
@@ -103,6 +110,7 @@ async function onDelete(): Promise<void> {
     // 失败显因（B3）：回动作列表 + 错误行显因，不产生本地半删态可重试；console 留痕
     // 不占用错误条单槽（v1 onMenuDelete 同口径）
     actionError.value = 'delete'
+    actionErrorMessage.value = e instanceof Error ? e.message : String(e)
     console.error('[session-actions] delete failed:', e)
     view.value = 'actions'
   } finally {
@@ -118,6 +126,7 @@ const renameLabel = ref(props.session?.label ?? '')
 function askRename(): void {
   renameLabel.value = props.session?.label ?? ''
   actionError.value = null
+  actionErrorMessage.value = null
   renameFailed.value = false
   view.value = 'rename'
 }
@@ -135,6 +144,7 @@ async function onRenameSubmit(): Promise<void> {
     // 失败显因（B3）：表单保持打开 + 表单内错误文案，用户可直接重试（乐观更新只在
     // RPC 成功后）；console 留痕不占用错误条单槽（v1 onRenameSubmit 同口径）
     renameFailed.value = true
+    actionErrorMessage.value = e instanceof Error ? e.message : String(e)
     console.error('[session-actions] rename failed:', e)
   } finally {
     renaming.value = false

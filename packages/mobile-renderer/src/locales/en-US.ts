@@ -241,7 +241,7 @@ export default {
       statusStopped: 'Stopped',
       modelChip: 'Switch model & thinking level',
       more: 'More commands',
-      askBar: 'Subagent needs your choice — tap to respond',
+      askBar: 'A question awaits your answer',
       askOptionCount: '{count} options',
       permissionBar: 'A permission request awaits approval — tap to review',
       permissionTypes: 'Permissions: {types}',

@@ -243,7 +243,7 @@ export default {
       statusStopped: '已停止',
       modelChip: '切换模型与思考档',
       more: '更多命令',
-      askBar: '子代理需要你的选择，点击作答',
+      askBar: '有待回答的提问，点击作答',
       askOptionCount: '{count} 个选项',
       permissionBar: '有待审批的权限请求，点击处理',
       permissionTypes: '权限：{types}',

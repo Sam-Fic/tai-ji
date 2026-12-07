@@ -60,7 +60,10 @@ const TIMING_TEXT_KEY: Record<NonNullable<DeliveryFrameEntry['intent']>, string>
 }
 
 function timingText(entry: DeliveryFrameEntry): string {
-  return entry.intent === undefined ? '—' : t(TIMING_TEXT_KEY[entry.intent])
+  // delivered = 意图已消费（消息已投递）——再显「插话/排队后跟」是对用户的误导
+  // （直发条目内核缺省 intent 也是 interrupt-at-turn-boundary，P3-1 审查修复）
+  if (entry.intent === undefined || entry.state === 'delivered') return '—'
+  return t(TIMING_TEXT_KEY[entry.intent])
 }
 
 /** 序号（内核 FIFO 发送序 = 帧序 1 起） */

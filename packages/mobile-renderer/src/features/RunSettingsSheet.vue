@@ -43,8 +43,9 @@ const ended = computed(() => stopped.value || !turnActive.value)
  *  同判例：产品显示计时语义，ADR-0190 白名单口径；非轮询/非判死/不终止任务）；结束态
  *  定格最终时长不再推进。 */
 const nowTick = ref(Date.now())
-/** 时长显示常量（P2-20）：tick 周期 1s；分/秒换算 60；补零两位。 */
+/** 时长显示常量（P2-20）：tick 周期 1s（观察中刷新节奏）；换算用 MS_PER_SECOND 独立命名。 */
 const DURATION_TICK_MS = 1_000
+const MS_PER_SECOND = 1_000
 const SECONDS_PER_MINUTE = 60
 const PAD_WIDTH = 2
 let durationTimer: ReturnType<typeof setInterval> | null = null
@@ -57,13 +58,19 @@ watch(turnActive, (active) => {
   }
 }, { immediate: true })
 onBeforeUnmount(() => { if (durationTimer !== null) clearInterval(durationTimer) })
-const observedDurationText = computed(() => {
-  const startAt = observation.value?.observedStartAt ?? null
-  if (startAt === null) return '—'
-  const totalSec = Math.max(0, Math.floor((nowTick.value - startAt) / DURATION_TICK_MS))
+/** formatDurationMs：观察中（本地时钟差实时）与结束态（定格终值）共用 MM:SS 形态。 */
+function formatDurationMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / MS_PER_SECOND))
   const mm = String(Math.floor(totalSec / SECONDS_PER_MINUTE)).padStart(PAD_WIDTH, '0')
   const ss = String(totalSec % SECONDS_PER_MINUTE).padStart(PAD_WIDTH, '0')
   return `${mm}:${ss}`
+}
+const observedDurationText = computed(() => {
+  const snap = observation.value
+  if (snap === null) return '—'
+  if (snap.observedStartAt !== null) return formatDurationMs(nowTick.value - snap.observedStartAt)
+  if (snap.endedDurationMs !== null) return formatDurationMs(snap.endedDurationMs)
+  return '—'
 })
 
 /** 子代理行可见性：运行中且有子代理（spec §9.3.2 段省略语义一致） */

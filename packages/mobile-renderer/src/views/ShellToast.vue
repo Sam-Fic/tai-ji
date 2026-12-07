@@ -14,7 +14,7 @@ import { toastMessage } from '../shell/toast'
   <Transition name="toast-fade">
     <div
       v-if="toastMessage"
-      class="pointer-events-none fixed inset-x-0 bottom-16 z-[500] flex justify-center px-6"
+      class="pointer-events-none fixed inset-x-0 bottom-16 z-[calc(var(--z-modal)+1)] flex justify-center px-6"
     >
       <p
         class="max-w-full truncate rounded-md border border-[var(--border)] bg-bg-elevated px-3 py-2 text-[length:var(--m-text-sub)] text-neutral-fg shadow-md"

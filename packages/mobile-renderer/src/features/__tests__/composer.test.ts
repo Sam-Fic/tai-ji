@@ -327,6 +327,70 @@ describe('中断动作通知（§6.20 / 验收条款 4：appendSystemNotice 接�
     wrapper.unmount()
   })
 
+  it('发送反馈分流（P1-A 审查修复：采样点 = 提交前）——空闲直发 → turnStarted 通知、无 queued Toast', async () => {
+    // 提交前 idle（chatIsActiveRef=false）；deliverNew 回执后 core pendingSend 使 isActive
+    // 恒 true——若实现错读提交后状态，会把空闲直发误判成入队（审查 P1-A 回归锚）
+    chatIsActiveRef.value = false
+    const toastSpy = vi.hoisted(() => vi.fn())
+    vi.doMock('../../shell/toast', () => ({ showToast: toastSpy }))
+    const wrapper = mountComposer()
+    await flushPromises()
+    writeDraft(wrapper, 'hello')
+    await flushPromises()
+    await wrapper.get('[data-testid="mobile-overlay-send"]').trigger('click')
+    await flushPromises()
+
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    const msgs = chatStore.getMessages(SID)
+    const last = msgs[msgs.length - 1]
+    expect(last?.role).toBe('system')
+    expect(String(last?.content)).toBe(tOf('mobile.notices.turnStarted'))
+    wrapper.unmount()
+  })
+
+  it('发送反馈分流——活跃期提交 → queued Toast、无 turnStarted 通知', async () => {
+    chatIsActiveRef.value = true
+    const wrapper = mountComposer()
+    await flushPromises()
+    writeDraft(wrapper, 'queued msg')
+    await flushPromises()
+    await wrapper.get('[data-testid="mobile-overlay-send"]').trigger('click')
+    await flushPromises()
+
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    // 活跃期提交不产「已开始新一轮」流内通知（那是空闲直发语义）
+    const notices = chatStore.getMessages(SID).filter((m) => m.role === 'system' && String(m.content).includes(tOf('mobile.notices.turnStarted')))
+    expect(notices).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('askLock 浮层全链（P1-B 审查修复：§9.2.4-2 浮层不得旁路）——askLock=true 时发送钮禁用 + Enter 不发送', async () => {
+    chatIsActiveRef.value = false
+    const wrapper = mount(InputOverlay, {
+      props: { sessionId: SID, askLock: true },
+      global: { plugins: [i18n] },
+    })
+    await flushPromises()
+    writeDraft(wrapper, 'should not send')
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="mobile-overlay-send"]').element as HTMLButtonElement).disabled).toBe(true)
+    await wrapper.get('[role="textbox"]').trigger('keydown', { key: 'Enter', shiftKey: false })
+    await flushPromises()
+    expect(sendMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('askLock 浮层全链——askLock 缺省（false）时发送正常', async () => {
+    chatIsActiveRef.value = false
+    const wrapper = mountComposer()
+    await flushPromises()
+    writeDraft(wrapper, 'normal send')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="mobile-overlay-send"]').element as HTMLButtonElement).disabled).toBe(false)
+    wrapper.unmount()
+  })
+
   it('abort RPC 失败 → 不插通知（动作回执未成立不造假事实——分区无 system 行）', async () => {
     chatIsActiveRef.value = true
     abortMock.mockRejectedValue(new Error('rpc lost'))

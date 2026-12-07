@@ -48,7 +48,7 @@ interface TurnObservationPartition {
   /** 观察中回合起点（ms；null = 当前无观察中的回合——已结束或未开始） */
   observedStartAt: number | null
   /** 回合结束定格步数（下降沿捕获最终 M/K；「已结束」态呈现用，观察中恒 null） */
-  endedSteps: { completed: number; total: number } | null
+  endedSteps: { completed: number; total: number; durationMs: number | null } | null
 }
 
 /** per-session 观察分区（shallowRef + 不可变替换触发成员变化；条目自身 reactive）。
@@ -76,14 +76,15 @@ function removePartition(sessionId: string): void {
 // 会话删除级联（挂点②）：core deleteSession → triggerSessionCleanups 统一编排时摘除分区
 registerSessionCleanup(removePartition)
 
-/** 观察数值读视图（turnObservationOf 返回形状；四个公开读数）。
- *  observedStartAt（P2-20 扩形）：本端观察起点毫秒（运行设置 Sheet「已观察时长」派生源）；
- *  回合已结束（定格态）为 null——时长只对观察中语义成立。 */
+/** 观察数值读视图（turnObservationOf 返回形状；公开读数）。
+ *  时长二态（P2-20）：观察中 observedStartAt 非空（Sheet 以本地时钟差派生实时时长）；
+ *  结束态 observedDurationMs 非空（下降沿定格终值）——两者互斥，均空 = 从未观察。 */
 export interface TurnObservationSnapshot {
   readonly observedRound: number
   readonly completedSteps: number
   readonly totalSteps: number
   readonly observedStartAt: number | null
+  readonly endedDurationMs: number | null
 }
 
 /**
@@ -105,6 +106,7 @@ export function turnObservationOf(sessionId: string): TurnObservationSnapshot | 
       completedSteps: countCompletedToolCalls(messages, p.turnStartIndex),
       totalSteps: countTurnToolCalls(messages, p.turnStartIndex),
       observedStartAt: p.observedStartAt,
+      endedDurationMs: null,
     }
   }
   const ended = p.endedSteps
@@ -113,6 +115,7 @@ export function turnObservationOf(sessionId: string): TurnObservationSnapshot | 
     completedSteps: ended?.completed ?? 0,
     totalSteps: ended?.total ?? 0,
     observedStartAt: null,
+    endedDurationMs: ended?.durationMs ?? null,
   }
 }
 
@@ -174,13 +177,16 @@ export function useTurnObservation(sessionId: Ref<string | null | undefined>): {
       p.endedSteps = null
     } else {
       const wasObserving = p.observedStartAt !== null
+      const durationMs = wasObserving && p.observedStartAt !== null ? Date.now() - p.observedStartAt : null
       p.observedStartAt = null
       // 定格终值：仅对确有观察中的回合（避免无回合下降沿把历史回合外的全量工具计数
-      // 误定格——锚点 0 时 count 会扫全分区）
+      // 误定格——锚点 0 时 count 会扫全分区）。durationMs 同点捕获（P2-20：结束态
+      // 「已观察时长」定格终值，运行设置 Sheet 第四格结束态显示源）
       if (wasObserving) {
         p.endedSteps = {
           completed: countCompletedToolCalls(messages.value, p.turnStartIndex),
           total: countTurnToolCalls(messages.value, p.turnStartIndex),
+          durationMs,
         }
       }
     }

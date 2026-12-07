@@ -212,9 +212,14 @@ function onTouchStart(e: TouchEvent): void {
 
 function onTouchMove(e: TouchEvent): void {
   if (pullStartY === null || pullFired || isRefreshing.value) return
-  // 仅列表滚到顶（scrollTop <= 0）时累计下拉，不与向下滚动冲突
-  if (listEl.value !== null && listEl.value.scrollTop > 0) return
-  const dy = (e.touches[0]?.clientY ?? 0) - pullStartY
+  const y = e.touches[0]?.clientY ?? 0
+  // 仅列表滚到顶（scrollTop <= 0）时累计下拉；未到顶时起点跟随当前触点——
+  // 到顶那一刻从零起算增量（P3-3 审查修复：固定起点会把中部分滑的位移误累计成下拉）
+  if (listEl.value !== null && listEl.value.scrollTop > 0) {
+    pullStartY = y
+    return
+  }
+  const dy = y - pullStartY
   if (dy >= PULL_REFRESH_THRESHOLD_PX) {
     pullFired = true
     void triggerRefresh()

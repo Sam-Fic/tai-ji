@@ -29,7 +29,10 @@ import CandidatePanel from './CandidatePanel.vue'
 import { useDeliveryTiming } from './delivery-timing'
 import TimingMenu from './TimingMenu.vue'
 
-const props = defineProps<{ sessionId: string }>()
+const props = defineProps<{ sessionId: string 
+  /** 表单型 ask 在场（§9.2.4-2/AC-14/C12）：发送/时机 caret 禁用——与收起态 Composer 同锁（P1-B：浮层不得成为旁路） */
+  askLock?: boolean
+}>()
 
 const { t } = useI18n()
 
@@ -162,6 +165,7 @@ function onKeydown(e: KeyboardEvent): void {
   // 此；组合态不发送——dom-core composing guard 已挡，isComposing 双保险）。仅编辑器内
   // Enter 发送：按钮聚焦的 Enter 交给按钮自身 click 语义（防双投）；hasInput 门槛与发送钮同源。
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (send.askLocked.value) return // form ask 在场（§9.2.4-2）：Enter 不发送
     const target = e.target
     if (!(target instanceof HTMLElement) || !target.isContentEditable) return
     if (!send.hasInput.value) return
@@ -225,7 +229,7 @@ const sendInputRef = ref<ComposerSendInputSource>(sendInput.value)
 watch(sendInput, (v) => {
   sendInputRef.value = v
 })
-const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing)
+const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing, computed(() => props.askLock === true))
 
 // hasInput 报告（ComposerInput @input 驱动按钮态）
 function reportInput(text: string): void {
@@ -365,7 +369,7 @@ onBeforeUnmount(() => {
         <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
         <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-at" :aria-label="t('mobile.overlay.quickAt')" @click="quickTrigger('@')">@</button>
         <span class="min-w-0 flex-1" />
-        <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" />
+        <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
         <Button
           v-if="send.showStop.value"
           variant="default"
@@ -382,7 +386,7 @@ onBeforeUnmount(() => {
           size="icon-44"
           class="relative"
           data-testid="mobile-overlay-send"
-          :disabled="!send.hasInput.value"
+          :disabled="!send.hasInput.value || send.askLocked.value"
           :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
           @click="send.onSend()"
         >

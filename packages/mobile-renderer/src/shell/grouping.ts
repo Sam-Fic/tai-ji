@@ -104,7 +104,7 @@ export function projectGroupLabel(displayName: string, rows: readonly MobileSess
 
 /** 项目组头显示名（P2-9：分组键换 projectId 后组头仍须人读——不引入 projectId→名解析
  *  通路的既有取舍保持，显示名 = 组内首行 cwd 尾段（与现项目组显示形态一致；跨目录同
- *  项目显示最近活跃行的尾段）；默认项目组显示名由调用方传 i18n 文案，本函数不感知文案）。 */
+ *  项目显示 prioritize 后首行（运行/待回答优先）的尾段）；默认项目组显示名由调用方传 i18n 文案，本函数不感知文案）。 */
 export function projectGroupDisplayName(rows: readonly MobileSessionRowModel[]): string {
   const first = rows[0]
   return first ? projectKeyOf(first.summary.cwd) : ''
