@@ -23,10 +23,12 @@ const rootEl = ref<HTMLElement | null>(null)
 
 const timing = computed(() => props.timing)
 const setTiming = props.setTiming
-// 锚定期锁定（G7，spec §10.14）：菜单开合时直读锚定真源（app-runtime queueEditAnchorOf 单源）
-const anchorLocked = computed(() => (open.value && queueEditAnchorOf(props.sessionId) !== null))
+// 锚定期锁定（G7，spec §10.14）：直读锚定真源（app-runtime queueEditAnchorOf 单源）。
+// 锚定存续期 caret 恒 disabled（关闭态也不可再开——S2-F17）；已开的窄窗内 pick 守卫兜底。
+const anchorLocked = computed(() => queueEditAnchorOf(props.sessionId) !== null)
 
 function pick(next: DeliveryTiming): void {
+  if (anchorLocked.value) return
   setTiming(next)
   open.value = false
 }
@@ -81,6 +83,7 @@ onBeforeUnmount(() => {
         :class="timing === 'steer' ? 'bg-bg-active text-neutral-fg' : 'text-neutral-fg-2'"
         role="menuitemradio"
         :aria-checked="timing === 'steer'"
+        :disabled="anchorLocked"
         data-testid="mobile-timing-steer"
         @click="pick('steer')"
       >

@@ -51,11 +51,32 @@ export function filterCandidates(items: CandidateItem[], trigger: string, query:
   })
 }
 
+/**
+ * 候选状态机转移表（S2-F13：design「表外转移 throw」承诺兑现）。
+ * 状态：closed（无候选）/ open（有触发符会话）。
+ * 转移：closed→open（触发符检出）/ open→closed（触发符消失或显式关闭）/ open→open（同触发符刷新或换触发符）。
+ * 表外组合（如 closed 态带触发符关闭）= 调用方 bug，fail-fast。
+ */
+const TRANSITIONS: Record<CandidateState, ReadonlySet<CandidateState>> = {
+  closed: new Set<CandidateState>(['open', 'closed']),
+  open: new Set<CandidateState>(['open', 'closed', 'committed']),
+  committed: new Set<CandidateState>(['open', 'closed', 'committed']),
+  dismissed: new Set<CandidateState>(['open', 'closed']),
+}
+
 export function useCandidate(itemsRef: { value: CandidateItem[] }) {
   const state = ref<CandidateState>('closed')
   const trigger = ref<string | null>(null)
   const query = ref('')
   const highlighted = ref(0)
+
+  /** 唯一转移入口：表外转移 throw（fail-fast，防静默状态腐化） */
+  function transitionTo(next: CandidateState): void {
+    if (!TRANSITIONS[state.value].has(next)) {
+      throw new Error(`[candidate] illegal transition ${state.value} -> ${next}`)
+    }
+    state.value = next
+  }
 
   const filtered = computed(() => {
     if (state.value !== 'open' || trigger.value === null) return []
@@ -66,12 +87,12 @@ export function useCandidate(itemsRef: { value: CandidateItem[] }) {
   function onInputChanged(textUpToCursor: string): void {
     const detected = detectTrigger(textUpToCursor)
     if (detected === null) {
-      if (state.value === 'open') close()
+      if (state.value === 'open') transitionTo('closed')
       return
     }
     const lastSpace = Math.max(textUpToCursor.lastIndexOf(' '), textUpToCursor.lastIndexOf('\n'))
     if (state.value !== 'open' || trigger.value !== detected) {
-      state.value = 'open'
+      transitionTo('open')
       trigger.value = detected
       query.value = ''
       highlighted.value = 0
@@ -110,13 +131,13 @@ export function useCandidate(itemsRef: { value: CandidateItem[] }) {
 
   /** 选中（点击与 Enter 同路径）：状态收口；token 替换由宿主（InputOverlay）经 chip 通路执行 */
   function commit(_item: CandidateItem): void {
-    state.value = 'committed'
+    transitionTo('committed')
     trigger.value = null
     query.value = ''
   }
 
   function close(): void {
-    state.value = 'closed'
+    transitionTo('closed')
     trigger.value = null
     query.value = ''
     highlighted.value = 0

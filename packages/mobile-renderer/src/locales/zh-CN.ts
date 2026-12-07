@@ -5,6 +5,9 @@
  */
 export default {
   mobile: {
+    quickSlash: '/ 命令',
+    quickHash: '# 会话',
+    quickAt: '@ 子代理',
     connecting: '连接中…',
     reconnecting: '连接已断开，正在重连…',
     restarting: '服务重启中，即将恢复…',
@@ -289,6 +292,7 @@ export default {
       contextChip: '上下文',
       contextUnknown: '上下文未知',
       contextChipTitle: '上下文占用（只读）',
+      modelUnknown: '未知模型',
       timingMenu: '投递时机',
       timingSteer: '插话',
       timingSteerHint: '下一轮边界注入，不打断当前步骤',

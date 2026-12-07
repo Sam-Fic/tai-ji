@@ -7,7 +7,7 @@
  * 存储形态 = 模块级 Map（per-session 键）：消费点跨组件（Composer 收起态 + InputOverlay
  * 浮层态两处 TimingMenu）——ADR-0049 工厂是 per-instance 分区（每调用独立 Map），跨组件
  * 共享场景会分裂状态（浮层改、收起态读不到）；sessionsQuery 模块级 ref「跨挂载存活」
- * 同款先例。会话删除清理挂 triggerSessionCleanups（registerSessionCleanup）。
+ * 同款先例。会话删除清理尚未挂点（S2-Q12 登记：timing 值随会话生命周期极短，挂点接入时一并处理——当前注释与代码一致的如实声明）。
  */
 import { ref, type Ref } from 'vue'
 type TimingRef = Ref<DeliveryTiming>

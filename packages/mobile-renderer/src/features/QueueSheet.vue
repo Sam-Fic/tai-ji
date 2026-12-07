@@ -247,8 +247,9 @@ function onAbandonEdit(): void {
           <RotateCcw class="size-3.5" />
           <span>{{ t('mobile.queueStrip.retry') }}</span>
         </div>
-        <!-- 编辑（queued/in-flight/failed 均可入口；conflict 拦截在编排内） -->
+        <!-- 编辑（queued/failed 可入口；in-flight 只读不渲染——S2-F18 spec §10.14） -->
         <div
+          v-if="row.state !== 'in-flight'"
           role="button"
           tabindex="0"
           class="flex min-h-[var(--m-tap)] min-w-[var(--m-tap)] shrink-0 cursor-pointer items-center justify-center rounded p-1 text-neutral-mid transition-colors outline-none active:text-neutral-fg focus-visible:ring-2 focus-visible:ring-accent"

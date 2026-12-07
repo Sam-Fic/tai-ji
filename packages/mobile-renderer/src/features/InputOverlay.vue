@@ -100,6 +100,16 @@ function findSessionIdByLabel(label: string): string | undefined {
 }
 const candidate = useCandidate(candidateItems)
 
+/** 快捷符注入（S2-F15）：末尾（无尾空格则补一个）追加触发符——触发判定要求行首或空格后，
+ *  追加后 candidate 检测器开启对应通道的候选面板。 */
+function quickTrigger(sym: '/' | '#' | '@'): void {
+  const comp = input.value
+  if (!comp) return
+  const cur = comp.getText()
+  const sep = cur === '' || /\s$/.test(cur) ? '' : ' '
+  comp.setText(cur + sep + sym)
+}
+
 onMounted(() => {
   const comp = input.value
   const text = draftOf(props.sessionId)
@@ -306,11 +316,15 @@ onBeforeUnmount(() => {
           @pick="pickCandidate"
         />
       </div>
-      <!-- 底部单行：/#@ 快捷符 + split 发送位（spec §9.2.5 浮层底部单行；无顶部工具栏） -->
+      <!-- 底部单行：/#@ 快捷符 + split 发送位（spec §9.2.5 浮层底部单行；无顶部工具栏）。
+           快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道。 -->
       <div class="flex items-center gap-1 px-2 py-1">
-        <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-slash">/</span>
-        <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-hash">#</span>
-        <span class="px-1 text-sm text-neutral-fg-3" data-testid="mobile-overlay-at">@</span>
+        <!-- taste:allow-native-button：快捷符注入键（保持 span 语义形态，原生 button 禁令例外） -->
+        <button type="button" class="px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-slash" :aria-label="t('mobile.overlay.quickSlash')" @click="quickTrigger('/')">/</button>
+        <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
+        <button type="button" class="px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-hash" :aria-label="t('mobile.overlay.quickHash')" @click="quickTrigger('#')">#</button>
+        <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
+        <button type="button" class="px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-at" :aria-label="t('mobile.overlay.quickAt')" @click="quickTrigger('@')">@</button>
         <span class="min-w-0 flex-1" />
         <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" />
         <Button

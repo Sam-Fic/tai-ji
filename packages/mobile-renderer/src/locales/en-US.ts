@@ -3,6 +3,9 @@
  */
 export default {
   mobile: {
+    quickSlash: '/ commands',
+    quickHash: '# sessions',
+    quickAt: '@ subagents',
     connecting: 'Connecting…',
     reconnecting: 'Disconnected, reconnecting…',
     restarting: 'Server restarting, will be back…',
@@ -287,6 +290,7 @@ export default {
       contextChip: 'Context',
       contextUnknown: 'context unknown',
       contextChipTitle: 'Context usage (read-only)',
+      modelUnknown: 'Unknown model',
       timingMenu: 'Delivery timing',
       timingSteer: 'Steer',
       timingSteerHint: 'Injected at the next turn boundary, current step untouched',

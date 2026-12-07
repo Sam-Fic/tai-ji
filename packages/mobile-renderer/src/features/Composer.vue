@@ -147,7 +147,7 @@ function onKeydown(e: KeyboardEvent): void {
         :title="t('mobile.composer.modelChipTitle')"
         @click.stop="openSheet('model')"
       >
-        <span class="max-w-40 truncate">{{ modelShortName ?? '—' }}</span>
+        <span class="max-w-40 truncate">{{ modelShortName ?? t('mobile.composer.modelUnknown') }}</span>
       </button>
       <span
         class="flex min-h-7 items-center gap-1 rounded-full border border-[var(--border)] px-2"

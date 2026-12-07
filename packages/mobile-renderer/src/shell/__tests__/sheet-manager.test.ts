@@ -71,7 +71,7 @@ describe('Sheet 单例互斥（§6.13）', () => {
     expect(activeSheet.value).toBe('subagentList')
   })
 
-  it('Sheet 名词表封闭（§6.13 九名；新增 Sheet 先扩表；subagentDetail 死项已删）', () => {
+  it('Sheet 名词表封闭（S2-F27 现行 10 槽：r2-s2 新增 inputOverlay/queue；新增 Sheet 先扩表）', () => {
     const all: SheetName[] = [
       'newTask',
       'sessionActions',
@@ -81,8 +81,10 @@ describe('Sheet 单例互斥（§6.13）', () => {
       'subagentList',
       'toolDetail',
       'diffReview',
+      'inputOverlay',
+      'queue',
     ]
-    expect(all).toHaveLength(8)
+    expect(all).toHaveLength(10)
   })
 })
 

@@ -213,7 +213,7 @@ describe('首屏冒烟（观察者面）', () => {
     const wrapper = await mountScreen()
     // 无 summary（sessionList 无该会话）→ 标题兜底「未命名会话」；liveState 缺失 → chip 显式未知占位
     expect(wrapper.get('[data-testid="chat-title"]').text()).toBe(tOf('mobile.chat.untitled'))
-    expect(wrapper.get('[data-testid="mobile-composer-model-chip"]').text()).toBe('—')
+    expect(wrapper.get('[data-testid="mobile-composer-model-chip"]').text()).toBe('Unknown model')
     wrapper.unmount()
   })
 
