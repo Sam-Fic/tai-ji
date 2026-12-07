@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupedList, matchesQuery, projectKeyOf } from '../shell/grouping'
+import { groupedList, matchesQuery, projectGroupDisplayName, projectKeyOf } from '../shell/grouping'
 import type { MobileGroupingDeps, MobileSessionRowModel } from '../shell/sessions-runtime'
 import type { SessionSummary } from '@taiji/shared'
 
@@ -34,12 +34,41 @@ describe('groupedList', () => {
     expect(groups.map((g) => g.key)).toEqual(['yesterday'])
   })
 
-  it('project 模式按 cwd 尾段聚合且组头为项目名原文', () => {
-    const groups = groupedList([row({ id: 'a', cwd: '/r/alpha' }), row({ id: 'b', cwd: '/r2/alpha' }), row({ id: 'c', cwd: '/r/beta' })], 'project', deps)
+  it('project 模式按 projectId 聚合：同项目跨目录归同组、同尾段不同项目不混组（P2-9/D6）', () => {
+    const groups = groupedList(
+      [
+        row({ id: 'a', projectId: 'proj-alpha', cwd: '/r/alpha' }),
+        row({ id: 'b', projectId: 'proj-alpha', cwd: '/elsewhere/alpha-mirror' }),
+        row({ id: 'c', projectId: 'proj-beta', cwd: '/r/alpha' }),
+      ],
+      'project',
+      deps,
+    )
     const keys = groups.map((g) => g.key)
-    expect(keys).toContain('alpha')
-    expect(keys).toContain('beta')
-    expect(groups.find((g) => g.key === 'alpha')?.rows).toHaveLength(2)
+    expect(keys).toContain('proj-alpha')
+    expect(keys).toContain('proj-beta')
+    expect(groups.find((g) => g.key === 'proj-alpha')?.rows.map((r) => r.summary.id)).toEqual(['a', 'b'])
+    expect(groups.find((g) => g.key === 'proj-beta')?.rows.map((r) => r.summary.id)).toEqual(['c'])
+  })
+
+  it('project 模式无 projectId 归默认项目组（DEFAULT_PROJECT_ID 键）且恒殿后（P2-9/D6）', () => {
+    const groups = groupedList(
+      [
+        row({ id: 'loose', cwd: '/r/loose' }),
+        row({ id: 'owned', projectId: 'proj-alpha', cwd: '/r/alpha' }),
+        row({ id: 'default-explicit', projectId: 'proj-default', cwd: '/r/explicit' }),
+      ],
+      'project',
+      deps,
+    )
+    // 无值（loose）与显式归属默认项目（default-explicit）同组；排序最后
+    expect(groups.map((g) => g.key)).toEqual(['proj-alpha', 'proj-default'])
+    expect(groups[1]!.rows.map((r) => r.summary.id)).toEqual(['loose', 'default-explicit'])
+  })
+
+  it('projectGroupDisplayName：组内首行 cwd 尾段（显示名回退，P2-9）', () => {
+    const rows = [row({ id: 'a', projectId: 'proj-alpha', cwd: '/r/alpha' }), row({ id: 'b', cwd: '/x/beta' })]
+    expect(projectGroupDisplayName([rows[0]!, rows[1]!])).toBe('alpha')
   })
 
   it('status 模式三桶 D7 边界且空组不渲染', () => {

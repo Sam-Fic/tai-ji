@@ -1,20 +1,54 @@
+<script lang="ts">
+// ── 模块级 per-session 运行起点分区（P2-11，ADR-0049 Map 分区派）────────────────
+// 组件级 runningSince 在行重挂载时重置（运行 10 分钟回列表显 00:02）：起点改为模块级
+// Map（普通 script 段——script setup 顶层每实例执行，放那里会成实例级，违背跨挂载存活
+// 语义），首次观察到 running 的时刻为起点；下降沿与会话删除（registerSessionCleanup
+// → triggerSessionCleanup 统一编排，core deleteSession 与移动壳 deleteSession 同链）摘除。
+// 已知窗口：行卸载期间「停止又重启」的会话残留旧起点（观察者只在行挂载期间在场，
+// 窗口内下降沿不可观察）——读数虚高是显示误差不构成状态错误，接受并在重启后下一
+// 上升沿修正（条目保留→起点不重置；删除会话走级联清理）。
+import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
+
+const runningStarts = new Map<string, number>() // @data-owner #116 —— #116 mobile 壳会话行运行起点分区（主表 #116；行 watch 上升/下降沿单点写）
+
+/** 上升沿读/写起点：已有条目 = 跨挂载持续运行（保留原起点），无条目 = 首次观察到 running */
+function observeRunStart(sessionId: string): number {
+  const existing = runningStarts.get(sessionId)
+  if (existing !== undefined) return existing
+  const start = Date.now()
+  runningStarts.set(sessionId, start)
+  return start
+}
+
+function observeRunEnd(sessionId: string): void {
+  runningStarts.delete(sessionId)
+}
+
+registerSessionCleanup((sid) => {
+  runningStarts.delete(sid)
+})
+</script>
+
 <script setup lang="ts">
 // SessionRow —— 会话屏列表行（taiji mobile v3 spec §9.1.2/§9.1.3/§11.2；r2-s1 session-row 枚
 // 重构：文字 pill 编码替代状态点+状态词双编码，时间列双态「运行 MM:SS ↔ 挂钟冻结」）。
 //
 // 纯渲染组件：数据经 props 传入（行状态派生 = sessions-runtime mobileRowStatusOf 单源，
-// §10.3「状态派生只读，不在行内维护第二份状态」）。
+// §10.3「状态派生只读，不在行内维护第二份状态」；唯一例外 = 行计时起点分区，
+// P2-11 提升到模块级——见上方普通 script 段）。
 //
 // 行构成（spec §9.1.3 行规格）：未读小圆点 + 文字状态 pill（仅运行/待回答两类，其余状态
 // 普通行——§9.1.3「运行 / 待回答两类用文字 pill 编码；未读用小圆点；不再叠加状态点，
 // 避免同一事实三种编码」）+ 标题（16px/600 单行省略）+ 摘要（13px 单行省略）+ 项目/分支
 // （12px）+ 时间列（运行中「运行 MM:SS」本端观察走表；结束挂钟时间冻结，§11.2「停止后
 // 会话行时间切为挂钟时间并冻结，不再用运行 MM:SS 的读数冒充时钟」）。
-//
-// 行级运行计时（R1 已登记风险）：运行族行挂 1s interval 更新读数，轮次数 = 运行中行数
-// （通常 ≤2）；case T4 实测掉帧则降级为仅活跃会话行显示（design 非功能表处置预案）。
+// 行级替代路径（§9.1.5/AC-31）：contextmenu / Shift+F10 与长按同一动作 Sheet 入口
+// （行上抛 actions 事件，打开逻辑居 SessionsScreen）；行计时起点分区见上方模块 script。
+// 行级运行计时（P2-11）：1s interval 仍是组件级显示驱动（卸载即停），运行起点提升为
+// 模块级 per-session 分区（上方普通 script 段）——修复「运行 10 分钟回列表显 00:02」。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { SessionSummary } from '@taiji/shared'
 import type { MobileSessionRowModel } from '../shell/sessions-runtime'
 import { projectLineOf, todayStart } from '../shell/grouping'
 
@@ -27,6 +61,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'open', sessionId: string): void
+  (e: 'actions', session: SessionSummary): void
 }>()
 
 const { t } = useI18n()
@@ -44,18 +79,24 @@ const isWaiting = computed(() => props.model.status === 'waiting')
 /** 运行读数 tick（1s 粒度；产品功能定时——ADR-0122 白名单「产品功能定时」，计时显示语义） */
 const RUN_TICK_MS = 1000
 
-const runningSince = ref<number | null>(null)
+const runStartAt = ref<number | null>(null)
 const nowTick = ref(Date.now())
 let ticker: ReturnType<typeof setInterval> | null = null
 
 watch(isRunning, (running) => {
-  if (running && runningSince.value === null) {
-    runningSince.value = Date.now()
-    ticker = setInterval(() => {
-      nowTick.value = Date.now()
-    }, RUN_TICK_MS)
-  } else if (!running) {
-    runningSince.value = null
+  const sid = props.model.summary.id
+  if (running) {
+    // 起点读模块级分区：跨挂载存活（回列表不重置——P2-11 修复点）
+    runStartAt.value = observeRunStart(sid)
+    nowTick.value = Date.now()
+    if (ticker === null) {
+      ticker = setInterval(() => {
+        nowTick.value = Date.now()
+      }, RUN_TICK_MS)
+    }
+  } else {
+    observeRunEnd(sid)
+    runStartAt.value = null
     if (ticker !== null) clearInterval(ticker)
     ticker = null
   }
@@ -97,8 +138,8 @@ function formatRunDuration(fromMs: number, nowMs: number): string {
 /** 运行族行显示本端观察读数（接入已运行回合时起点=接入时刻，「运行」措辞同已观察口径）；
  *  非运行行挂钟时间（今天 HH:MM / 跨天 M/D）——停止即冻结（lastActiveAt 不再推进）。 */
 const timeText = computed(() =>
-  isRunning.value && runningSince.value !== null
-    ? t('mobile.sessions.runningFor', { duration: formatRunDuration(runningSince.value, nowTick.value) })
+  isRunning.value && runStartAt.value !== null
+    ? t('mobile.sessions.runningFor', { duration: formatRunDuration(runStartAt.value, nowTick.value) })
     : formatClock(props.model.summary.lastActiveAt),
 )
 
@@ -109,6 +150,12 @@ const projectLine = computed(() => projectLineOf(props.model.summary))
 
 function onOpen(): void {
   emit('open', props.model.summary.id)
+}
+
+/** contextmenu / Shift+F10 长按替代路径（§9.1.5/AC-31）：同一 actions 事件上抛，
+ *  打开编排居 SessionsScreen（与长按共用 actionTarget + openSheet 槽位）。 */
+function onActions(): void {
+  emit('actions', props.model.summary)
 }
 </script>
 
@@ -124,6 +171,8 @@ function onOpen(): void {
       :data-testid="`session-row-${props.model.summary.id}`"
       @click="onOpen"
       @keydown.enter="onOpen"
+      @contextmenu.prevent="onActions"
+      @keydown.shift.f10.prevent="onActions"
     >
       <!-- 未读点（spec §9.1.3：未读用小圆点；点入即清） -->
       <span
@@ -164,7 +213,7 @@ function onOpen(): void {
         <span
           v-else-if="isWaiting"
           data-testid="session-row-status"
-          class="rounded-full bg-[var(--warning-soft,--accent-soft)] px-2 py-0.5 text-xs font-medium leading-none text-[var(--warning,--accent)]"
+          class="rounded-full bg-[var(--warning-soft,var(--accent-soft))] px-2 py-0.5 text-xs font-medium leading-none text-[var(--warning,var(--accent))]"
         >{{ t('mobile.sessions.pillWaiting') }}</span>
       </span>
     </div>

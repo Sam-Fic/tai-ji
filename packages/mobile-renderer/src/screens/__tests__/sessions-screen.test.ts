@@ -185,11 +185,76 @@ describe('SessionsScreen（使用者视角 DOM 断言）', () => {
   })
 
   it('空列表：三要素空态（图标/说明/新建行动）', async () => {
+    // 进列表重拉（B9）会以 mocks.list 结果替换快照——本用例钉定拉取返回空，确保空态可达
+    mocks.list.mockResolvedValue([])
     sessionStore.applySnapshot({ groups: [] })
     const wrapper = await mountScreen()
     expect(wrapper.find('[data-testid="empty-state"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="empty-state-title"]').text()).not.toBe('')
     expect(wrapper.find('[data-testid="sessions-empty-new-task"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('首拉进行中且列表空 → 骨架行在场（§9.1.4/AC-20：不显示假数据）', async () => {
+    // 挂起的 list RPC（永不 resolve）+ 清空快照：首拉未完成且列表空 → 骨架停留
+    mocks.list.mockReturnValue(new Promise(() => {}))
+    sessionStore.applySnapshot({ groups: [] })
+    const pending = await mountScreen()
+    expect(pending.find('[data-testid="sessions-skeleton"]').exists()).toBe(true)
+    expect(pending.findAll('[data-testid="sessions-skeleton-row"]').length).toBeGreaterThan(0)
+    pending.unmount()
+  })
+
+  it('列表已播种（App 边沿先到）→ 不出骨架直接渲染列表（§9.1.4）', async () => {
+    const seeded = await mountScreen()
+    expect(seeded.find('[data-testid="sessions-skeleton"]').exists()).toBe(false)
+    expect(row(seeded, 's-done').exists()).toBe(true)
+    seeded.unmount()
+  })
+
+  it('进列表挂载即主动重拉（B9：loadSessions 列表页入口，挂载恰一次）', async () => {
+    const wrapper = await mountScreen()
+    // beforeEach 只走 applySnapshot 播种（不调 list）；屏挂载 onMounted 重拉恰一次
+    expect(mocks.list).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('列表滚到顶触摸下拉超阈值 → 触发一次重拉 + 刷新指示行（B9；纯事件驱动）', async () => {
+    // 可控 deferred：拉取 pending 期间指示行稳定在场（mockResolvedValue 微任务级完成
+    // 会让 isRefreshing 窗口在渲染前关阀——真实网络延迟 ≥数十 ms，指示行可见）
+    let releaseRefresh!: (v: SessionGroup[]) => void
+    const wrapper = await mountScreen()
+    const callsBefore = mocks.list.mock.calls.length
+    const listBody = wrapper.find('.overflow-y-auto')
+    await listBody.trigger('touchstart', { touches: [{ clientY: 100 }] })
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 20 }] })
+    // 未达阈值（72px）：不触发
+    expect(mocks.list.mock.calls.length).toBe(callsBefore)
+    mocks.list.mockReturnValueOnce(new Promise<SessionGroup[]>((resolve) => { releaseRefresh = resolve }))
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 80 }] })
+    await nextTick()
+    // 超阈值：重拉 + 刷新指示行随拉取在场
+    expect(mocks.list.mock.calls.length).toBe(callsBefore + 1)
+    expect(wrapper.find('[data-testid="sessions-refreshing"]').exists()).toBe(true)
+    releaseRefresh(FIXTURE_GROUPS)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sessions-refreshing"]').exists()).toBe(false)
+    // 同一触摸序列内不再重复触发
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 160 }] })
+    await flushPromises()
+    expect(mocks.list.mock.calls.length).toBe(callsBefore + 1)
+    wrapper.unmount()
+  })
+
+  it('列表未滚到顶时下拉不触发刷新（防滚动冲突）', async () => {
+    const wrapper = await mountScreen()
+    const callsBefore = mocks.list.mock.calls.length
+    const listBody = wrapper.find('.overflow-y-auto')
+    ;(listBody.element as HTMLElement).scrollTop = 200
+    await listBody.trigger('touchstart', { touches: [{ clientY: 100 }] })
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 200 }] })
+    await flushPromises()
+    expect(mocks.list.mock.calls.length).toBe(callsBefore)
     wrapper.unmount()
   })
 
@@ -294,6 +359,21 @@ describe('长按手势与动作 Sheet（使用者可见；fake timers 确定性�
     await nextTick()
     expect(document.querySelector('[data-testid="session-actions-list"]')).not.toBeNull()
     expect(activeSheet.value).toBe('sessionActions')
+    wrapper.unmount()
+  })
+
+  it('contextmenu / Shift+F10 打开同一动作 Sheet（§9.1.5/AC-31 长按替代路径）', async () => {
+    const wrapper = await mountAndSeed()
+    // 右键路径：同一槽位（sessionActions）同一目标行
+    await row(wrapper, 's-done').trigger('contextmenu')
+    await nextTick()
+    expect(activeSheet.value).toBe('sessionActions')
+    expect(document.querySelector('[data-testid="session-actions-list"]')).not.toBeNull()
+    // 键盘路径：Shift+F10 同入口（openSheet 同槽位幂等，Sheet 保持）
+    await row(wrapper, 's-done').trigger('keydown.shift.f10')
+    await nextTick()
+    expect(activeSheet.value).toBe('sessionActions')
+    expect(document.querySelector('[data-testid="session-actions-list"]')).not.toBeNull()
     wrapper.unmount()
   })
 

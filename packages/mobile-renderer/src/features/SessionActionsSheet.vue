@@ -12,6 +12,10 @@
 // 长按打开与移动取消手势在 SessionsScreen（打开方），本组件只消费 sheet-manager 槽位：
 // 挂载条件 = activeSheet === 'sessionActions'（SessionsScreen 模板条件挂载）；关闭统一走
 // closeSheet()（遮罩点击/拖拽关闭由 Sheet 原语 update:open 透传）。
+//
+// 失败显因（裁决 B3/§12.7-5/§9.1.5）：三动作失败均在 Sheet 内显错误文案（不静默）——
+// 重新打开/删除失败回动作列表 + 错误行；重命名失败表单保持 + 表单内错误行；动作按钮
+// 在场即可重试（失败不关槽位）。
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, Input, Sheet } from '@taiji/ui'
@@ -38,6 +42,19 @@ const { t } = useI18n()
 type SheetView = 'actions' | 'deleteConfirm' | 'rename'
 const view = ref<SheetView>('actions')
 
+// ── 失败显因（B3：Sheet 保留并显示原因；动作按钮在场可重试）──────────────────
+
+/** 动作列表态错误（重新打开/删除；null = 无）——回动作列表时置位，切动作/重开时清 */
+const actionError = ref<'restore' | 'delete' | null>(null)
+/** 重命名态错误（表单保持打开 + 表单内显因） */
+const renameFailed = ref(false)
+
+const actionErrorText = computed(() =>
+  actionError.value === 'restore'
+    ? t('mobile.sessionActions.restoreFailed')
+    : t('mobile.sessionActions.deleteFailed'),
+)
+
 const sheetTitle = computed(() => {
   if (view.value === 'deleteConfirm') return t('mobile.sessionActions.deleteConfirmTitle')
   if (view.value === 'rename') return t('mobile.sessionList.renameTitle')
@@ -52,12 +69,14 @@ async function onRestore(): Promise<void> {
   const target = props.session
   if (!target) return
   restoring.value = true
+  actionError.value = null
   try {
     await restoreSession(target.id)
     closeSheet()
   } catch (e) {
-    // 降级策略：恢复失败保持 Sheet 在场可重试（失败原因经 core restoreFailed 链呈现），
+    // 失败显因（B3）：Sheet 保持在场 + 动作列表态显错误文案，按钮重启用后可重试；
     // console 留痕不占用错误条单槽（对齐 app-runtime.restoreSession 口径）
+    actionError.value = 'restore'
     console.error('[session-actions] restore failed:', e)
   } finally {
     restoring.value = false
@@ -69,6 +88,7 @@ async function onRestore(): Promise<void> {
 const deleting = ref(false)
 
 function askDelete(): void {
+  actionError.value = null
   view.value = 'deleteConfirm'
 }
 
@@ -80,8 +100,9 @@ async function onDelete(): Promise<void> {
     await deleteSessionWithCascade(target.id)
     // closeSheet 由级联编排收尾（§7.1 关闭活动 Sheet）；此处不重复调
   } catch (e) {
-    // 降级策略：删除失败不产生本地半删态（core 编排在 remove RPC 成功后才清本地），
-    // 回动作列表可重试；console 留痕不占用错误条单槽（v1 onMenuDelete 同口径）
+    // 失败显因（B3）：回动作列表 + 错误行显因，不产生本地半删态可重试；console 留痕
+    // 不占用错误条单槽（v1 onMenuDelete 同口径）
+    actionError.value = 'delete'
     console.error('[session-actions] delete failed:', e)
     view.value = 'actions'
   } finally {
@@ -96,6 +117,8 @@ const renameLabel = ref(props.session?.label ?? '')
 
 function askRename(): void {
   renameLabel.value = props.session?.label ?? ''
+  actionError.value = null
+  renameFailed.value = false
   view.value = 'rename'
 }
 
@@ -104,12 +127,14 @@ async function onRenameSubmit(): Promise<void> {
   const label = renameLabel.value.trim()
   if (!target || label === '' || renaming.value) return
   renaming.value = true
+  renameFailed.value = false
   try {
     await renameSession(target.id, label)
     closeSheet()
   } catch (e) {
-    // 降级策略：重命名失败表单保持打开（乐观更新只在 RPC 成功后，用户可直接重试）；
-    // console 留痕不占用错误条单槽（v1 onRenameSubmit 同口径）
+    // 失败显因（B3）：表单保持打开 + 表单内错误文案，用户可直接重试（乐观更新只在
+    // RPC 成功后）；console 留痕不占用错误条单槽（v1 onRenameSubmit 同口径）
+    renameFailed.value = true
     console.error('[session-actions] rename failed:', e)
   } finally {
     renaming.value = false
@@ -128,6 +153,13 @@ async function onRenameSubmit(): Promise<void> {
   >
     <!-- 动作列表态 -->
     <div v-if="view === 'actions'" class="flex flex-col gap-1" data-testid="session-actions-list">
+      <!-- 失败显因（B3）：重开/删除失败回本态时显因；动作按钮在场即可重试 -->
+      <p
+        v-if="actionError"
+        role="alert"
+        data-testid="session-actions-error"
+        class="rounded px-2 py-1.5 text-sm text-danger"
+      >{{ actionErrorText }}</p>
       <Button
         v-if="props.session.status === 'dead'"
         variant="ghost"
@@ -173,6 +205,13 @@ async function onRenameSubmit(): Promise<void> {
     <!-- 重命名态（Input 组件，禁原生表单元素） -->
     <form v-else class="flex flex-col gap-3" data-testid="session-rename-form" @submit.prevent="onRenameSubmit">
       <Input v-model="renameLabel" :placeholder="t('mobile.sessionList.renamePlaceholder')" data-testid="session-rename-input" />
+      <!-- 失败显因（B3）：重命名失败表单保持 + 显因可重试 -->
+      <p
+        v-if="renameFailed"
+        role="alert"
+        data-testid="session-rename-error"
+        class="text-sm text-danger"
+      >{{ t('mobile.sessionActions.renameFailed') }}</p>
       <div class="flex gap-2">
         <Button type="button" variant="ghost" class="flex-1" data-testid="session-rename-cancel" @click="view = 'actions'">
           {{ t('mobile.newTask.cancel') }}

@@ -10,9 +10,15 @@
 //
 // 交互：点击行 → markSessionVisited（点入即清）→ core selectSession 13 步切入链 →
 // navigateRoute('chat')（路由状态机单点转移，dead 会话同样可入——F14 已退出历史只读 +
-// 动作 Sheet 重新打开链路）；长按 480ms 打开 SessionActionsSheet（移动 >8px 取消）；
-// 新建入口上抛 new-task 由 App 转 openSheet('newTask')（现 wiring 即终态：Sheet 槽位
-// 统一归 App 的 sheet-manager 单例编排）。
+// 动作 Sheet 重新打开链路）；长按 480ms 打开 SessionActionsSheet（移动 >8px 取消），
+// contextmenu/Shift+F10 同一 Sheet 入口（§9.1.5/AC-31 长按替代路径）；行上抛 actions 事件
+// 与长按共用 openSheet('sessionActions') 槽位；新建入口上抛 new-task 由 App 转
+// openSheet('newTask')（现 wiring 即终态：Sheet 槽位统一归 App 的 sheet-manager 单例编排）。
+//
+// 数据新鲜度（B9）：路由进入本屏挂载即 loadSessions 主动重拉一次（App connected 边沿之外
+// 的第二入口）+ 列表体下拉刷新手势（滚到顶时触摸下拉超阈值触发一次重拉；纯事件驱动无
+// 定时器——ADR-0190；阈值具名常量）。首次拉取未完成且列表空时呈现骨架行（§9.1.4
+// 「加载|骨架行；不显示假数据」/AC-20，纯 CSS 无定时器）。
 import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Clock, FolderClosed, MessageSquare, Plus, Search, SlidersHorizontal, Activity } from '@lucide/vue'
@@ -35,11 +41,12 @@ import {
   sessionStore,
 } from '../shell/app-runtime'
 import { hasRunningSubagents } from '../shell/subagent-records'
-import { groupedList, matchesQuery as matchQuery, projectGroupLabel, useSessionGroupMode, type SessionGroupMode } from '../shell/grouping'
+import { groupedList, matchesQuery as matchQuery, projectGroupDisplayName, projectGroupLabel, useSessionGroupMode, type SessionGroupMode } from '../shell/grouping'
 import { navigateRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
 import { markSessionVisited } from '../shell/sessions-runtime'
 import type { SessionSummary } from '@taiji/shared'
+import { DEFAULT_PROJECT_ID } from '@taiji/shared'
 import SessionRow from '../components/SessionRow.vue'
 import SessionActionsSheet from '../features/SessionActionsSheet.vue'
 
@@ -160,9 +167,63 @@ function clearPressTimer(): void {
 // §6.7 列表滚动位置恢复：列表体容器（挂载回填模块级记录、卸载前记录 scrollTop）
 const listEl = ref<HTMLElement | null>(null)
 
+// ── 进列表重拉 + 首拉骨架（B9 / §9.1.4 AC-20）──────────────────────────────
+
+/** 首次拉取完成标志（仅本挂载周期；App 边沿可能在挂载前已拉——列表在场则骨架不出现） */
+const firstLoadDone = ref(false)
+
+/** 骨架分支判据（加载中 = 尚无错误 + 首拉未完成 + 列表空；不显示假数据，§9.1.4/AC-20） */
+const showSkeleton = computed(() => !firstLoadDone.value && !loadError.value && sessionList.value.length === 0)
+
+/** 骨架行条数（§9.1.4 允 3-5 条，取 5；具名常量供测试同源） */
+const SKELETON_ROW_COUNT = 5
+
 onMounted(() => {
   if (listEl.value) listEl.value.scrollTop = sessionsListScrollRestore()
+  // B9：进入会话列表主动重拉（列表页第二入口；失败落 store.listLoadError → 错误行显因可重试）
+  void loadSessions().finally(() => {
+    firstLoadDone.value = true
+  })
 })
+
+// ── 下拉刷新（B9；纯事件驱动无定时器——ADR-0190；仅列表滚到顶时生效防滚动冲突）──
+
+/** 下拉触发阈值 px（具名常量；触摸下拉越过即触发一次重拉，一次触摸序列至多一次） */
+const PULL_REFRESH_THRESHOLD_PX = 72
+
+const isRefreshing = ref(false)
+let pullStartY: number | null = null
+let pullFired = false
+
+async function triggerRefresh(): Promise<void> {
+  if (isRefreshing.value) return
+  isRefreshing.value = true
+  try {
+    await loadSessions()
+  } finally {
+    isRefreshing.value = false
+  }
+}
+
+function onTouchStart(e: TouchEvent): void {
+  pullStartY = e.touches[0]?.clientY ?? null
+  pullFired = false
+}
+
+function onTouchMove(e: TouchEvent): void {
+  if (pullStartY === null || pullFired || isRefreshing.value) return
+  // 仅列表滚到顶（scrollTop <= 0）时累计下拉，不与向下滚动冲突
+  if (listEl.value !== null && listEl.value.scrollTop > 0) return
+  const dy = (e.touches[0]?.clientY ?? 0) - pullStartY
+  if (dy >= PULL_REFRESH_THRESHOLD_PX) {
+    pullFired = true
+    void triggerRefresh()
+  }
+}
+
+function onTouchEnd(): void {
+  pullStartY = null
+}
 
 // 屏卸载（路由切走）时长按计时器与 actionSheet 槽位不残留（Sheet 生命周期联动 §7.1 的
 // 消费方事件点职责——manager 不反向 watch）；滚动位置先于卸载记录（onUnmounted 时
@@ -187,6 +248,12 @@ function onRetry(): void {
 
 function onClearSearch(): void {
   query.value = ''
+}
+
+/** 行上抛 actions（contextmenu/Shift+F10 长按替代路径，§9.1.5/AC-31）→ 与长按同一 Sheet */
+function onRowActions(session: SessionSummary): void {
+  actionTarget.value = session
+  openSheet('sessionActions')
 }
 </script>
 
@@ -216,7 +283,7 @@ function onClearSearch(): void {
             v-for="seg in ([['time', Clock], ['project', FolderClosed], ['status', Activity]] as const)"
             :key="seg[0]"
             type="button"
-            class="flex h-8 items-center gap-0.5 rounded-md px-1.5 text-xs transition-colors"
+            class="flex h-11 items-center gap-0.5 rounded-md px-1.5 text-xs transition-colors"
             :class="groupModeRef === seg[0] ? 'bg-accent-soft text-accent' : 'text-neutral-mid hover:text-neutral-fg'"
             :data-testid="`sessions-group-${seg[0]}`"
             :aria-pressed="groupModeRef === seg[0]"
@@ -244,8 +311,25 @@ function onClearSearch(): void {
       <Input v-model="query" :placeholder="t('mobile.sessions.searchPlaceholder')" data-testid="sessions-search" />
     </div>
 
-    <!-- 列表体（滚动容器：卸载前记录/挂载回填 scrollTop，§6.7 滚动位置恢复） -->
-    <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+    <!-- 列表体（滚动容器：卸载前记录/挂载回填 scrollTop，§6.7 滚动位置恢复；触摸下拉刷新 B9） -->
+    <div
+      ref="listEl"
+      class="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+      @touchstart="onTouchStart"
+      @touchmove="onTouchMove"
+      @touchend="onTouchEnd"
+      @touchcancel="onTouchEnd"
+    >
+      <!-- 下拉刷新进行中指示（role=status；无定时器，随 loadSessions promise 生命周期） -->
+      <p
+        v-if="isRefreshing"
+        data-testid="sessions-refreshing"
+        role="status"
+        class="px-2 py-1 text-center text-xs text-neutral-mid"
+      >
+        {{ t('mobile.sessions.refreshing') }}
+      </p>
+
       <p
         v-if="loadError"
         data-testid="sessions-error"
@@ -255,6 +339,26 @@ function onClearSearch(): void {
       >
         {{ loadError ?? t('mobile.sessionList.loadFailed') }}
       </p>
+
+      <!-- 首拉加载骨架（§9.1.4「加载|骨架行；不显示假数据」/AC-20；纯 CSS pulse 无定时器） -->
+      <div
+        v-else-if="showSkeleton"
+        data-testid="sessions-skeleton"
+        class="flex flex-col gap-1"
+        aria-hidden="true"
+      >
+        <div
+          v-for="i in SKELETON_ROW_COUNT"
+          :key="i"
+          class="flex min-h-[72px] items-start rounded-md bg-surface px-2 py-2.5"
+          data-testid="sessions-skeleton-row"
+        >
+          <div class="flex w-full flex-col gap-2">
+            <div class="h-4 w-1/3 animate-pulse rounded bg-neutral-line" />
+            <div class="h-3 w-2/3 animate-pulse rounded bg-neutral-line" />
+          </div>
+        </div>
+      </div>
 
       <!-- 全空态（无会话）：三要素空态 + 新建行动 -->
       <EmptyState
@@ -289,7 +393,7 @@ function onClearSearch(): void {
           class="pb-2"
         >
           <h2 class="truncate px-2 pb-1 text-xs font-medium text-neutral-mid">
-            {{ groupModeRef === 'project' ? `${projectGroupLabel(g.key, g.rows)} · ${g.rows.length}` : t(`mobile.sessions.group_${groupModeRef}_${g.key}`, { count: g.rows.length }) }}
+            {{ groupModeRef === 'project' ? `${projectGroupLabel(g.key === DEFAULT_PROJECT_ID ? t('mobile.sessions.groupProjectDefault') : projectGroupDisplayName(g.rows), g.rows)} · ${g.rows.length}` : t(`mobile.sessions.group_${groupModeRef}_${g.key}`, { count: g.rows.length }) }}
           </h2>
           <ul class="flex flex-col gap-1">
             <SessionRow
@@ -299,6 +403,7 @@ function onClearSearch(): void {
               :active="model.summary.id === activeId"
               :excerpt="excerptOf(model)"
               @open="onOpenSession"
+              @actions="onRowActions"
               @pointerdown="onRowPointerDown(model.summary, $event)"
               @pointermove="onRowPointerMove"
               @pointerup="onRowPointerEnd"

@@ -7,14 +7,17 @@
  * 三模式：
  * - time：今天 / 昨天 / 更早（lastActiveAt 按日界；spec §9.1.4 列举今天/昨天两组命名，
  *   「更早」为不丢会话的必要延伸组）。
- * - project：按项目名聚合（键 = cwd 尾段，与 SessionRow 项目显示同源——一致性优先，
- *   不引入 projectId→名新解析通路；D6 默认项目语义由 cwd 兜底承载）。
+ * - project：按归属项目聚合（D6：键 = SessionSummary.projectId，无值归默认项目组且
+ *   恒殿后——projectId 是创建时归属语义，与 cwd 无关，同项目跨目录聚合正确；cwd 尾段
+ *   不再作分组键，仅作回退显示文案：组头显示名 = 组内首行尾段（不引入 projectId→名
+ *   新解析通路，与现项目组显示形态一致），行内 projectLine 与搜索字段保持尾段口径）。
  * - status：运行中 > 待回答 > 已结束（D7 边界；空组不渲染——渲染侧 length 过滤）。
  *
  * 运行中 / 待回答的会话在同组内置顶（spec §9.1.4-4；stable——其余保持 runtime 组序，
  * A13 客户端不重排）。组内过滤（搜索）在聚合后的组内应用，不跨组重排（spec §9.1.6）。
  */
 import { ref, type Ref } from 'vue'
+import { DEFAULT_PROJECT_ID } from '@taiji/shared'
 import { mobileRowStatusOf, type MobileGroupingDeps, type MobileSessionRowModel } from './sessions-runtime'
 
 export type SessionGroupMode = 'time' | 'project' | 'status'
@@ -86,15 +89,25 @@ export function armMidnightRollover(): void {
 armMidnightRollover()
 
 /** 项目组头标签（S3-F4：spec §9.1.2-4 要求「组头显示完整项目 / 分支」——此前只出项目名。
- *  分支取组内首个带分支的行（同项目多分支时并集展示，与行内 projectLine 同规则不重复词）。 */
+ *  分支取组内首个带分支的行（同项目多分支时并集展示，与行内 projectLine 同规则不重复词）。
+ *  P2-9 起第一参数是显示名（projectGroupDisplayName 派生 / 默认组 i18n 文案），不再是分组键
+ *  ——分支与「显示名」不同词才并排，避免与组头项目名重复。 */
 /** 组头最多并集展示的分支数（超出以省略号收尾——组头是单行 truncate） */
 const GROUP_LABEL_MAX_BRANCHES = 2
 
-export function projectGroupLabel(key: string, rows: readonly MobileSessionRowModel[]): string {
-  const branches = [...new Set(rows.map((r) => r.summary.gitBranch).filter((b): b is string => !!b && b !== key))]
-  if (branches.length === 0) return key
+export function projectGroupLabel(displayName: string, rows: readonly MobileSessionRowModel[]): string {
+  const branches = [...new Set(rows.map((r) => r.summary.gitBranch).filter((b): b is string => !!b && b !== displayName))]
+  if (branches.length === 0) return displayName
   const shown = branches.slice(0, GROUP_LABEL_MAX_BRANCHES).join(' / ')
-  return branches.length > GROUP_LABEL_MAX_BRANCHES ? `${key} · ${shown} …` : `${key} · ${shown}`
+  return branches.length > GROUP_LABEL_MAX_BRANCHES ? `${displayName} · ${shown} …` : `${displayName} · ${shown}`
+}
+
+/** 项目组头显示名（P2-9：分组键换 projectId 后组头仍须人读——不引入 projectId→名解析
+ *  通路的既有取舍保持，显示名 = 组内首行 cwd 尾段（与现项目组显示形态一致；跨目录同
+ *  项目显示最近活跃行的尾段）；默认项目组显示名由调用方传 i18n 文案，本函数不感知文案）。 */
+export function projectGroupDisplayName(rows: readonly MobileSessionRowModel[]): string {
+  const first = rows[0]
+  return first ? projectKeyOf(first.summary.cwd) : ''
 }
 
 /** 项目键（cwd 尾段；行内 projectLineOf 与项目模式分组同源） */
@@ -168,16 +181,22 @@ export function groupedList(
     }))
   }
   if (mode === 'project') {
+    // D6 分组键：归属 projectId 优先；无值（未归类）归默认项目组（shared DEFAULT_PROJECT_ID
+    // 锚定——跨包禁止手抄字面量），显式归属默认项目的行与之同组（同一聚合语义）。
     const buckets = new Map<string, MobileSessionRowModel[]>()
     for (const m of rows) {
-      const key = projectKeyOf(m.summary.cwd)
+      const key = m.summary.projectId ?? DEFAULT_PROJECT_ID
       const list = buckets.get(key) ?? []
       list.push(m)
       buckets.set(key, list)
     }
-    return [...buckets.entries()]
+    const groups = [...buckets.entries()]
       .filter(([, list]) => list.length > 0)
       .map(([key, list]) => ({ key, rows: prioritize(list, (m) => statusBucketOf(m, deps)) }))
+    // 组序规则（D6 具名）：归属组保持 runtime 组序（A13 客户端不重排），默认项目组恒殿后。
+    const defaultGroup = groups.find((g) => g.key === DEFAULT_PROJECT_ID)
+    const ownedGroups = groups.filter((g) => g.key !== DEFAULT_PROJECT_ID)
+    return defaultGroup ? [...ownedGroups, defaultGroup] : ownedGroups
   }
   // status
   const buckets = new Map<string, MobileSessionRowModel[]>()
