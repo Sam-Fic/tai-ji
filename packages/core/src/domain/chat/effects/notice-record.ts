@@ -36,7 +36,8 @@ const NOTICE_TEXT_KEYS: Partial<Record<string, ChatNoticeKey>> = {
  *
  * [fix-chat-duplicate-msg 2026-11-30] 判定从「有 assistant 气泡」收紧为「有 assistant 产出」：
  * pi 1.0.0 的 streamAssistantResponse 在 abort 早于流 start 时仍 emit message_start{finalMessage}
- * （`addedPartial || emit(message_start)`，dist 实证）——占位气泡恒被创建，旧判据使
+ * （`if (!addedPartial)` 分支，docs/pi-semantics.json PS-110；dist/agent-loop.js:316-319，
+ * 既有锚点 docs/chat-log/fact-check.parts/A.md L20）——占位气泡恒被创建，旧判据使
  * 「dispatching 窗口点停止」的「已停止：回复尚未开始」行结构性不可达（R3 真机红）。占位
  * （content 空 + 无 toolCalls/thinking/contentBlocks）不等于「回复已开始产出」，按提示行
  * 文案语义不应挡投影。快照 / records 回放两侧同一判据（entry 折叠出的空 assistant 同样放行）。

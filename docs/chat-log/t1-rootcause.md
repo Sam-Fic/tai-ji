@@ -520,7 +520,7 @@ R3 / S1 两剧本首次真机暴露的缺口（机制侧均已修，T1/T2/R3/S1 
 ### F-2026-11-30-11（R3 停止面）turn-stopped 提示行在 pi 1.0.0 下结构性不可达
 
 - **现象**：R3「dispatching 窗口点停止」面：runtime 侧 `notice{kind:'turn-stopped'}` 记录正常产出（aborted 终态），DOM 提示行恒 0 份。
-- **根因**：投影守卫 `turnHasAssistantBubble`（effects/notice-record.ts `shouldProjectTurnStopped`）判「本回合有无 assistant 气泡」，而 pi 1.0.0 的 `streamAssistantResponse`（dist 实证）在 abort 早于流 start 时走 `addedPartial || emit(message_start{finalMessage})`——占位气泡恒被创建，「有气泡即挡」使「已停止：回复尚未开始」行永不可达（旧判据的意图是「回复已开始**产出**，与占位不等价）。
+- **根因**：投影守卫 `turnHasAssistantBubble`（effects/notice-record.ts `shouldProjectTurnStopped`）判「本回合有无 assistant 气泡」，而 pi 1.0.0 的 `streamAssistantResponse` 在 abort 早于流 start 时走 `if (!addedPartial) emit(message_start{finalMessage})` 分支（docs/pi-semantics.json PS-110；dist/agent-loop.js:316-319，既有锚点 docs/chat-log/fact-check.parts/A.md L20）——占位气泡恒被创建，「有气泡即挡」使「已停止：回复尚未开始」行永不可达（旧判据的意图是「回复已开始**产出**，与占位不等价）。
 - **修法**：守卫收紧为「本回合无 assistant **产出**」（content 非空 / toolCalls / thinking / contentBlocks 任一非空即挡）；单测 `chat-log-notice-record.test.ts` 新增两例（pi 1.0.0 早 abort 的空占位形态放行 / 有 toolCalls 产出仍挡）。快照 / records 回放两侧同一判据（entry 折叠出的空 assistant 同样放行）。
 - **附（测试基建）**：faux 的流 'start' 即时推送，message_start{assistant} 在投递后 ~16ms 即达，而 renderer 停止位要等 submit reply（穿 BeforeSend hook 管线）+ Vue flush（实测 ~27ms）——即时响应下「停止早于首个实体」的窗口结构性为负。fixture 增 env 门控 `TAIJI_FAUX_TTFT_MS`（惰性建流延迟，模拟真实 LLM 首 token 延迟；缺省 0 = 零影响，其他 faux 消费者不受影响）；R3 经 meta.env 开 600ms。
 

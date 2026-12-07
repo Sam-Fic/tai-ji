@@ -107,7 +107,7 @@ describe('message.notice 投影（chat-log T-b2）', () => {
 
   it('turn-stopped：pi 1.0.0 早 abort 形态（message_start 已建空占位、无任何产出）→ 投影（「回复尚未开始」语义）', () => {
     // pi 1.0.0 streamAssistantResponse 的 abort 早于流 start 路径仍 emit message_start{finalMessage}
-    // （addedPartial || emit(message_start)）——占位恒建；旧「有气泡即挡」判据使本行结构性不可达。
+    // （PS-110；dist/agent-loop.js:316-319，fact-check.parts/A.md L20）——占位恒建；旧「有气泡即挡」判据使本行结构性不可达。
     store.hydrate('s1', [userMsg('u1'), { id: 'a-ph', role: 'assistant' as const, content: '', status: 'complete' as const, timestamp: 1 }])
     dispatch('s1', 'message.notice', noticePayload('n-8b', 'turn-stopped'))
     const msgs = store.getMessages('s1')

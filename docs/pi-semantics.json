@@ -2399,5 +2399,22 @@
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-image-hint.test.ts"
     },
     "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-110",
+    "claim": "pi 1.0.0 assistant 流式收敛：流未产出 partial（addedPartial=false，含 abort 早于流 start）时，streamAssistantResponse 在 message_end 之前补发 message_start{...finalMessage}——占位 assistant 消息恒被创建。taiji 消费：chat-log turn-stopped 投影守卫（core notice-record.ts 的 shouldProjectTurnStopped）按「本回合无 assistant 产出」判定，不能按「有无 assistant 气泡」判定（早 abort 下占位气泡恒有）",
+    "piAnchor": [
+      {
+        "pkg": "pi-agent-core",
+        "distPath": "dist/agent-loop.js",
+        "symbol": "streamAssistantResponse 的 done/error 分支",
+        "note": "pi@1.0.0（node_modules 实装亲读）：:307-320 —— case \"done\"/\"error\" :307-308 / const finalMessage = await result() :309 / addedPartial 时替换上下文末条、否则 push :310-315 / 形态 if (!addedPartial) await emit({ type: \"message_start\", message: { ...finalMessage } }) :316-318 / await emit({ type: \"message_end\", message: finalMessage }) :319 / return finalMessage :320；流结束兜底路径 :324-332 同款（if (addedPartial) 的 else 分支内补发 message_start，随后 message_end）——两个收敛点均在 addedPartial=false 时补发 message_start，故早 abort 的占位气泡恒建"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
   }
 ]

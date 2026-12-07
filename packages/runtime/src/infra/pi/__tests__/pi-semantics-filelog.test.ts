@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { locatePiCodingAgentDist } from './helpers/pi-semantics-probe.js'
+import { locatePiCodingAgentDist, locatePiDist } from './helpers/pi-semantics-probe.js'
 
 const PI_DIST = locatePiCodingAgentDist()
 const agentSession = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'core', 'agent-session.js'), 'utf8')
 const sessionManager = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'core', 'session-manager.js'), 'utf8')
 const rpcMode = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'modes', 'rpc', 'rpc-mode.js'), 'utf8')
 const extensionTypes = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'core', 'extensions', 'types.d.ts'), 'utf8')
+const PI_AGENT_CORE_DIST = locatePiDist('pi-agent-core', 'agent.js')
+const agentLoop = PI_AGENT_CORE_DIST === null ? '' : readFileSync(join(PI_AGENT_CORE_DIST, 'agent-loop.js'), 'utf8')
 
 describe.skipIf(PI_DIST === null || PI_DIST === undefined)('filelog pi semantics', () => {
   it('public event dispatch precedes session persistence', () => {
@@ -58,5 +60,34 @@ describe.skipIf(PI_DIST === null || PI_DIST === undefined)('filelog pi semantics
     expect(rpcMode).not.toMatch(/case\s+["']navigate/)
     expect(rpcMode).toContain('navigateTree: async')
     expect(extensionTypes).toContain('navigateTree(targetId: string')
+  })
+})
+
+// PS-110：abort 早于流 start 时占位气泡恒建（chat-log turn-stopped 投影守卫前提）。
+// 消费点见 packages/core/src/domain/chat/effects/notice-record.ts；既有人读锚点
+// docs/chat-log/fact-check.parts/A.md L20（agent-loop.js:316-319）。
+describe.skipIf(PI_AGENT_CORE_DIST === null)('pi-agent-core streamAssistantResponse 无 partial 收敛（PS-110）', () => {
+  it('done/error 分支：无 partial 时先 emit message_start{finalMessage} 再 message_end', () => {
+    const branch = agentLoop.slice(agentLoop.indexOf('case "done":'))
+    const finalMessage = branch.indexOf('const finalMessage = await result()')
+    const noPartialGuard = branch.indexOf('if (!addedPartial) {', finalMessage)
+    const startEmit = branch.indexOf('type: "message_start", message: { ...finalMessage }', noPartialGuard)
+    const endEmit = branch.indexOf('type: "message_end", message: finalMessage', noPartialGuard)
+    expect(finalMessage, 'PS-110 漂移：done/error 分支的 finalMessage 取值消失——复核 agent-loop.js').toBeGreaterThanOrEqual(0)
+    expect(noPartialGuard, 'PS-110 漂移：done/error 分支不再以 !addedPartial 守卫 message_start——占位气泡恒建前提破裂').toBeGreaterThan(finalMessage)
+    expect(startEmit, 'PS-110 漂移：无 partial 时不再补发 message_start{finalMessage}').toBeGreaterThan(noPartialGuard)
+    expect(endEmit, 'PS-110 漂移：message_end 不再位于补发 message_start 之后').toBeGreaterThan(startEmit)
+  })
+
+  it('循环后兜底路径：addedPartial=false 的 else 分支同样先 emit message_start 再 message_end', () => {
+    const fallback = agentLoop.slice(agentLoop.lastIndexOf('const finalMessage = await result();'))
+    const partialGuard = fallback.indexOf('if (addedPartial) {')
+    const elseBranch = fallback.indexOf('else {', partialGuard)
+    const startEmit = fallback.indexOf('type: "message_start", message: { ...finalMessage }', elseBranch)
+    const endEmit = fallback.indexOf('type: "message_end", message: finalMessage', startEmit)
+    expect(partialGuard, 'PS-110 漂移：兜底路径不再以 addedPartial 分叉——复核 agent-loop.js').toBeGreaterThanOrEqual(0)
+    expect(elseBranch, 'PS-110 漂移：兜底路径的 else（无 partial）分支消失').toBeGreaterThan(partialGuard)
+    expect(startEmit, 'PS-110 漂移：兜底路径无 partial 时不再补发 message_start{finalMessage}').toBeGreaterThan(elseBranch)
+    expect(endEmit, 'PS-110 漂移：兜底路径 message_end 不再位于补发 message_start 之后').toBeGreaterThan(startEmit)
   })
 })
