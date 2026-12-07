@@ -61,6 +61,21 @@ export interface ReconcileFacts { // oe-exempt:20261207:framework:对账事实�
   probe: PidProbe
 }
 
+/**
+ * result.json 归属判定（api.md：sessionId / providerId / pid / startedAtMs 是「对账时的
+ * 身份依据」）。四项全等才算本次守望的结果；任一不符 = 上一次守望的残留，按「无结果
+ * 文件」处理（card-03-3 / card-05-3 / card-08-5）。arm 起新守望前另清理旧结果文件。
+ */
+export function watchResultBelongsTo(
+  result: WatchResultFile,
+  state: Pick<WatchStateFile, 'sessionId' | 'providerId' | 'pid' | 'startedAtMs'>,
+): boolean {
+  return result.sessionId === state.sessionId
+    && result.providerId === state.providerId
+    && result.pid === state.pid
+    && result.startedAtMs === state.startedAtMs
+}
+
 /** 对账计划（skip / in-flight 不动状态机；deliver 两态 = 交状态机 RECONCILE 终裁）。 */
 export type ReconcilePlan =
   | { action: 'skip'; why: string }
@@ -89,7 +104,9 @@ export function planReconcile(state: WatchStateFile | null, facts: ReconcileFact
   if (facts.hasLiveHandle) return { action: 'in-flight', why: 'exit-edge-owned-here' }
   const identity = classifyWatchPid(state, facts.probe)
   if (identity === 'alive-matching') return { action: 'in-flight', why: 'foreign-watch-in-flight' }
-  if (isDeliverableResult(facts.result)) return { action: 'deliver-finish', result: facts.result }
-  if (mode === 'settle-edge' && facts.result === null) return { action: 'skip', why: 'edge-requires-result' }
-  return { action: 'deliver-fail', result: facts.result }
+  // 身份不符的盘上结果 = 残留：既不能当本次结果补送，也不能把它的内容交给失败消息
+  const result = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
+  if (isDeliverableResult(result)) return { action: 'deliver-finish', result }
+  if (mode === 'settle-edge' && result === null) return { action: 'skip', why: 'edge-requires-result' }
+  return { action: 'deliver-fail', result }
 }

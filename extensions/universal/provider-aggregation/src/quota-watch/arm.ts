@@ -12,17 +12,14 @@
  * 节登记由 B-publish 收口）。
  */
 
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { accessSync, closeSync, constants as fsConstants, readFileSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { dirname } from 'node:path'
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
-import {
-  getQuotaWatchDir,
-  getQuotaWatchLogPath,
-} from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 import { hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/subagent-engine-sdk'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
@@ -42,6 +39,7 @@ import {
 } from './quota-watch-constants.ts'
 import {
   FRAME_VERSION,
+  describeFsWriteFailure,
   type WatchAuthKind,
   type WatchFrame,
   type WatchResultFile,
@@ -50,17 +48,44 @@ import {
   type WatchTarget,
 } from './protocol.ts'
 import { QUOTA_WATCH_FINISHED_CUSTOM_TYPE, buildWatchDetails, buildWatchMessageContent, deliverWatchFinished, watchIdempotencyKey, type WatchMessageSource } from './deliver.ts'
-import { classifyWatchPid, planReconcile, type ReconcileMode } from './reconcile.ts'
+import { classifyWatchPid, planReconcile, watchResultBelongsTo, type ReconcileMode } from './reconcile.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from './watch-machine.ts'
-import { readWatchResult, readWatchState, writeWatchState } from './watch-store.ts'
+import {
+  acquireArmSlot,
+  clearWatchResult,
+  isArmSlotHeld,
+  openWatchLog,
+  readWatchResult,
+  readWatchState,
+  readWatchStateDetailed,
+  releaseArmSlot,
+  writeWatchState,
+} from './watch-store.ts'
 
 const logger = getLogger('provider-aggregation')
 
-/** taiji 数据根目录镜像推导（base-tool-enhance resolveTaijiDataDir 同式：env 优先，
- * PI_CODING_AGENT_DIR 剥一层；每调用点现读，不缓存）。 */
-function resolveTaijiDataDir(): string {
-  if (process.env.TAIJI_AGENT_DATA_DIR) return process.env.TAIJI_AGENT_DATA_DIR
-  return dirname(process.env.PI_CODING_AGENT_DIR ?? '')
+/** 数据目录不可用的统一回执文案（arm / buildWatchFrame 同一句，card-05-6 / card-08-4）。 */
+export const DATA_DIR_UNAVAILABLE_RECEIPT = '数据目录不可用：宿主未注入 TAIJI_AGENT_DATA_DIR 或 PI_CODING_AGENT_DIR。恢复动作：在 taiji 内重试；独立运行 pi 时先设置数据目录环境变量再启动'
+
+/**
+ * taiji 数据根目录镜像推导（env 优先，PI_CODING_AGENT_DIR 剥一层；每调用点现读，
+ * 不缓存）。两个 env 都缺或推导出相对目录（`dirname('')` = '.'）时返回 null：
+ * 不再把状态树落到进程 CWD（card-05-6 / card-08-4——数据根必须由宿主注入）。
+ */
+function resolveTaijiDataDir(): string | null {
+  const explicit = process.env.TAIJI_AGENT_DATA_DIR?.trim()
+  if (explicit !== undefined && explicit !== '') return explicit
+  const agentDir = process.env.PI_CODING_AGENT_DIR?.trim()
+  if (agentDir === undefined || agentDir === '') return null
+  const root = dirname(agentDir)
+  if (root === '.' || root === '' || root === '/') return null
+  return root
+}
+
+/** 执行器可执行性预检（绝对/含分隔符路径才可静态判定；裸命令交给 spawn 的 PATH 解析）。 */
+function assertLaunchCommandAvailable(command: string): void {
+  if (!command.includes('/') && !command.includes('\\')) return
+  accessSync(command, fsConstants.X_OK)
 }
 
 // ── 命令回执（api.md 回执表；rpc/tui 走 notify，json/print 抛错——出口归 command 层） ──
@@ -182,6 +207,7 @@ export function resolveWatchTarget(explicitProviderId: string | null, model: unk
 export interface FrameBuildInput { // oe-exempt:20261207:framework:帧装配输入契约，单实现为设计终态
   sessionId: string
   providerId: string
+  startedAtMs: number
   untilMs: number | null
   quota: ProviderQuotaConfig
   fetcherConfig: Record<string, unknown>
@@ -189,8 +215,13 @@ export interface FrameBuildInput { // oe-exempt:20261207:framework:帧装配输�
   authKind: WatchAuthKind
 }
 
-export function buildWatchFrame(input: FrameBuildInput): WatchFrame {
-  const stateDir = getQuotaWatchDir(resolveTaijiDataDir(), input.sessionId)
+/**
+ * 入参帧装配。dataDir 缺省按 env 现推导；不可用时抛错（fail-fast，不落 CWD——
+ * card-05-6 / card-08-4）。arm 调用点传已解析的 dataDir，直跑探针覆盖 fail-fast 形态。
+ */
+export function buildWatchFrame(input: FrameBuildInput, dataDir: string | null = resolveTaijiDataDir()): WatchFrame {
+  if (dataDir === null) throw new Error(DATA_DIR_UNAVAILABLE_RECEIPT)
+  const stateDir = getQuotaWatchDir(dataDir, input.sessionId)
   return {
     version: FRAME_VERSION,
     sessionId: input.sessionId,
@@ -200,6 +231,7 @@ export function buildWatchFrame(input: FrameBuildInput): WatchFrame {
     authKind: input.authKind,
     params: input.quota.params,
     stateDir,
+    startedAtMs: input.startedAtMs,
     ...(input.untilMs !== null ? { untilMs: input.untilMs } : {}),
     pollIntervalMs: QUOTA_WATCH_POLL_INTERVAL_MS,
     resetBufferMs: QUOTA_WATCH_RESET_BUFFER_MS,
@@ -235,7 +267,7 @@ export class QuotaWatchService {
   }
 
   /** providers.json / modelRegistry 的凭据查找装配（credential-chain 注入面）。 */
-  private credentialDeps(ctx: ExtensionContext): CredentialLookupDeps {
+  private credentialDeps(ctx: ExtensionContext, dataDir: string): CredentialLookupDeps {
     return {
       getApiKeyForProvider: async (providerId) => {
         const key = await ctx.modelRegistry.getApiKeyForProvider(providerId)
@@ -245,7 +277,7 @@ export class QuotaWatchService {
         // 读盘异常上抛由链捕获分流 credential-unavailable（RT-7#7 同语义）
         return readFileSync(path, 'utf8').trim()
       },
-      dataDir: resolveTaijiDataDir(),
+      dataDir,
     }
   }
 
@@ -259,15 +291,48 @@ export class QuotaWatchService {
     untilMs: number | null
     ctx: ExtensionContext
   }): Promise<QuotaWatchReceipt> {
+    const dataDir = resolveTaijiDataDir()
+    if (dataDir === null) return receipt('error', DATA_DIR_UNAVAILABLE_RECEIPT)
+
+    // 单名额原子占位（card-03-1 / card-08-2）：占位在任何 await 之前同步完成——
+    // 凭据解析 / 执行器解析 / spawn 的整段都在名额内，第二个并发 arm 直接回「已在运行」。
+    let acquired
+    try {
+      acquired = acquireArmSlot(dataDir, input.sessionId)
+    } catch (err) {
+      const detail = describeFsWriteFailure(err)
+      return receipt('error', `守望名额占位失败：${detail.reason}。${detail.recovery}`)
+    }
+    if (acquired.kind === 'busy') {
+      return {
+        ...receipt('info', '守望已在运行（正在启动）：稍后重试即可看到结果。/quota-wait stop 可取消'),
+        alreadyRunning: true,
+      }
+    }
+    try {
+      return await this.armWithSlot(dataDir, input)
+    } finally {
+      releaseArmSlot(acquired.slot)
+    }
+  }
+
+  /** 已持有单名额占位的启动主体（所有异常路径都由调用方 finally 释放占位）。 */
+  private async armWithSlot(
+    dataDir: string,
+    input: { sessionId: string; explicitProviderId: string | null; untilMs: number | null; ctx: ExtensionContext },
+  ): Promise<QuotaWatchReceipt> {
     const { sessionId, untilMs, ctx } = input
 
-    // 单名额判定：同会话运行中（含 pid 身份核验的活性）→ 已在运行回执
-    const existing = readWatchState(resolveTaijiDataDir(), sessionId)
-    if (existing !== null && existing.status === 'running' && this.isRunningWatch(existing)) {
+    // 单名额判定（占位内的第一读）：损坏 = fail-closed（card-05-7），不得按「无守望」起第二个
+    const current = readWatchStateDetailed(dataDir, sessionId)
+    if (current.kind === 'corrupt') {
+      return receipt('error', `守望状态文件损坏（${current.reason}），无法判定单名额，已拒绝启动以免留下第二个守望。恢复动作：确认没有旧守望进程在运行后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试`)
+    }
+    if (current.kind === 'ok' && current.state.status === 'running' && this.isRunningWatch(current.state)) {
       return {
-        ...receipt('info', `守望已在运行：${untilPhrase(existing.untilMs)}。/quota-wait stop 可取消`),
-        providerId: existing.providerId,
-        untilMs: existing.untilMs,
+        ...receipt('info', `守望已在运行：${untilPhrase(current.state.untilMs)}。/quota-wait stop 可取消`),
+        providerId: current.state.providerId,
+        untilMs: current.state.untilMs,
         alreadyRunning: true,
       }
     }
@@ -285,7 +350,6 @@ export class QuotaWatchService {
     // provider quota 配置 + fetcher 解析（基线 ⊕ 远程覆盖；fetcher 未配置按 preset
     // 自动匹配——QuotaService.getFetcherForProvider 同序；解析不出列可守望 provider）
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? ''
-    const dataDir = resolveTaijiDataDir()
     const quota = readProviderQuotaConfig(agentDir, providerId)
     if (quota === null || quota.enabled === false) {
       return this.noFetcherReceipt(providerId, dataDir, agentDir)
@@ -309,12 +373,13 @@ export class QuotaWatchService {
 
     // 凭据（对比三选定：扩展取凭据经管道下发，CLI 不碰凭据）
     const auth = Array.isArray(fetcherConfig['auth']) ? (fetcherConfig['auth'] as WatchAuthKind[]) : []
-    const credential = await resolveWatchCredential(providerId, auth, quota, this.credentialDeps(ctx))
+    const credential = await resolveWatchCredential(providerId, auth, quota, this.credentialDeps(ctx, dataDir))
     if (!credential.ok) {
       return receipt('error', `${providerId} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
     }
 
-    // CLI 产物 + 执行器矩阵（B23：pi 宿主打包态走注入执行器，dev 走 PATH node）
+    // CLI 产物 + 执行器矩阵（B23：pi 宿主打包态走注入执行器，dev 走 PATH node）。
+    // 执行器可用性先于 spawn 校验（card-07-5）：坏路径在这里回执 error，零进程启动。
     const cliPath = resolveQuotaWatchCliPath(import.meta.url)
     if (cliPath === null) {
       return receipt('error', '守望 CLI 未构建。恢复动作：在仓库根执行 node scripts/bundle-extensions.mjs 后重试')
@@ -322,15 +387,46 @@ export class QuotaWatchService {
     let launch
     try {
       launch = await resolveEngineNodeLaunch({ entryPath: cliPath, hostKind: hostKindOf('pi', process.env) })
+      assertLaunchCommandAvailable(launch.command)
     } catch (err) {
       return receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`)
     }
 
-    const logPath = getQuotaWatchLogPath(dataDir, sessionId)
-    mkdirSync(getQuotaWatchDir(dataDir, sessionId), { recursive: true })
-    const logFd = openSync(logPath, 'a')
+    // 旧结果清理（card-03-3 / 08-5 的第二道防线）：新守望不得读到上一次的 result.json
+    try {
+      clearWatchResult(dataDir, sessionId)
+    } catch (err) {
+      const detail = describeFsWriteFailure(err)
+      return receipt('error', `旧守望结果文件清理失败：${detail.reason}。${detail.recovery}`)
+    }
+
+    let logFd: number
+    try {
+      logFd = openWatchLog(dataDir, sessionId)
+    } catch (err) {
+      const detail = describeFsWriteFailure(err)
+      return receipt('error', `守望日志打开失败：${detail.reason}。${detail.recovery}`)
+    }
+
     const startedAtMs = Date.now()
-    let child
+    let frame: WatchFrame
+    try {
+      frame = buildWatchFrame({
+        sessionId,
+        providerId,
+        startedAtMs,
+        untilMs,
+        quota,
+        fetcherConfig,
+        credential: credential.credential,
+        authKind: credential.authKind,
+      }, dataDir)
+    } catch (err) {
+      closeSync(logFd)
+      return receipt('error', toErrorMessage(err))
+    }
+
+    let child: ChildProcess
     try {
       child = spawn(launch.command, launch.args, {
         detached: true,
@@ -345,60 +441,122 @@ export class QuotaWatchService {
       })
     } catch (err) {
       closeSync(logFd)
-      return receipt('error', `守望子进程启动失败：${toErrorMessage(err)}`)
+      return receipt('error', `守望子进程启动失败：${toErrorMessage(err)}。恢复动作：确认执行器可执行后重试`)
+    }
+
+    let spawned: { ok: true } | { ok: false; error: unknown }
+    try {
+      spawned = await this.awaitSpawn(child)
+    } finally {
+      closeSync(logFd)
+    }
+    if (!spawned.ok) {
+      return receipt('error', `守望子进程启动失败：${toErrorMessage(spawned.error)}。恢复动作：确认执行器可执行后重试`)
+    }
+
+    // 标准输入写完入参帧后保持管道打开（card-08-1）：宿主存活时 CLI 不得收到 EOF；
+    // 宿主退出时内核关闭管道，CLI 才转入无宿主收尾。句柄 unref 让宿主进程可正常退出。
+    // 「写完帧是否 end」保留命名决定点：后续改动不得顺手把管道关掉。
+    const keepWatchStdinOpen = true
+    const stdin = child.stdin
+    if (stdin !== null) {
+      stdin.on('error', () => {})
+      stdin.write(`${JSON.stringify(frame)}\n`)
+      ;(stdin as unknown as { unref?: () => void }).unref?.()
+      if (!keepWatchStdinOpen) stdin.end()
     }
     child.on('error', () => {})
     child.unref()
-    // 标准输入句柄 unref（对比四：宿主进程退得干净；句柄引用保留 = 管道保持打开，
-    // 宿主退出时内核关闭管道，CLI 收到流结束转入无宿主收尾——I2 风险面由 C5/L5 探针核实）
-    if (child.stdin !== null && typeof (child.stdin as unknown as { unref?: unknown }).unref === 'function') {
-      // 标准输入句柄 unref（对比四：宿主进程退得干净；句柄引用保留 = 管道保持打开，
-      // 宿主退出时内核关闭管道，CLI 收到流结束转入无宿主收尾——I2 风险面由 C5/L5 探针核实）
-      ;(child.stdin as unknown as { unref(): void }).unref()
-    }
-    if (child.stdin !== null && child.stdin.writable) {
-      child.stdin.write(`${JSON.stringify(buildWatchFrame({
-        sessionId,
-        providerId,
-        untilMs,
-        quota,
-        fetcherConfig,
-        credential: credential.credential,
-        authKind: credential.authKind,
-      }))}\n`)
-      child.stdin.end()
-    } else if (child.stdin !== null) {
-      child.stdin.end()
-    }
-    closeSync(logFd)
 
-    const pidStartTime = getProcessStartTimeSec(child.pid ?? -1)
+    const pid = child.pid
+    if (pid === undefined) {
+      this.killSpawnedChild(child)
+      return receipt('error', '守望子进程启动失败：未取得进程号。恢复动作：确认执行器可执行后重试')
+    }
+
+    const pidStartTime = getProcessStartTimeSec(pid)
     const state: WatchStateFile = {
       version: 1,
       sessionId,
       status: 'running',
       providerId,
       target: target.target,
-      pid: child.pid ?? -1,
+      pid,
       ...(pidStartTime !== undefined ? { pidStartTimeSec: pidStartTime } : {}),
       startedAtMs,
       untilMs,
       delivered: false,
       updatedAtMs: Date.now(),
     }
-    writeWatchState(dataDir, sessionId, state)
-
-    // 退出边沿（G4：子进程退出 → 状态机 CHILD_EXIT → 投递唤醒）
-    if (child.pid !== undefined) {
-      const pid = child.pid
-      this.running.set(sessionId, { sessionId, pid, startedAtMs, child })
-      child.on('exit', (code) => {
-        this.running.delete(sessionId)
-        void this.handleChildExit(sessionId, state, pid, startedAtMs, typeof code === 'number' ? code : null)
-      })
+    try {
+      writeWatchState(dataDir, sessionId, state)
+    } catch (err) {
+      // spawn 之后写状态失败：杀子进程 + 释放占位（占位由 arm finally 释放），
+      // 不留下「有进程无状态」的孤儿守望（card-07-4）。
+      this.killSpawnedChild(child)
+      const detail = describeFsWriteFailure(err)
+      return receipt('error', `守望状态写入失败：${detail.reason}。${detail.recovery}`)
     }
 
+    // 退出边沿（G4：子进程退出 → 状态机 CHILD_EXIT → 投递唤醒）
+    const onExit = (code: number | null): void => {
+      this.running.delete(sessionId)
+      void this.handleChildExit(sessionId, state, pid, startedAtMs, code)
+    }
+    this.running.set(sessionId, { sessionId, pid, startedAtMs, child })
+    child.on('exit', (code) => onExit(typeof code === 'number' ? code : null))
+    // 边沿竞态兜底：子进程可能在写 watch.json 期间已经退出（exit 事件在监听注册前
+    // 已发出）——此时 exitCode/signalCode 已落定，补一次收尾（收尾幂等）。
+    if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode)
+
     return { ...armSuccessReceipt(target.target, providerId, untilMs), providerId, untilMs, alreadyRunning: false }
+  }
+
+  /** 等 spawn 结果（'spawn' / 'error' 二选一；事件驱动，无定时器）。 */
+  private awaitSpawn(child: ChildProcess): Promise<{ ok: true } | { ok: false; error: unknown }> {
+    return new Promise((resolve) => {
+      const onSpawn = (): void => {
+        cleanup()
+        resolve({ ok: true })
+      }
+      const onError = (err: Error): void => {
+        cleanup()
+        resolve({ ok: false, error: err })
+      }
+      const cleanup = (): void => {
+        child.off('spawn', onSpawn)
+        child.off('error', onError)
+      }
+      child.once('spawn', onSpawn)
+      child.once('error', onError)
+    })
+  }
+
+  /** 启动失败 / 写状态失败时的子进程收口（detached 子进程按进程组杀，零遗留）。 */
+  private killSpawnedChild(child: ChildProcess): void {
+    const pid = child.pid
+    if (pid !== undefined) {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // 已退出
+        }
+      }
+    } else {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // 未成功 spawn
+      }
+    }
+    try {
+      child.stdin?.destroy()
+    } catch {
+      // 管道已关闭
+    }
   }
 
   /**
@@ -429,8 +587,13 @@ export class QuotaWatchService {
    * providerId 匹配 + pid 身份核验（陈旧 running 记录不抑制提醒）。
    */
   isWatchRunningFor(sessionId: string, providerId: string): boolean {
-    const state = readWatchState(resolveTaijiDataDir(), sessionId)
-    return state !== null && state.status === 'running' && state.providerId === providerId && this.isRunningWatch(state)
+    const dataDir = resolveTaijiDataDir()
+    if (dataDir === null) return false
+    const read = readWatchStateDetailed(dataDir, sessionId)
+    // 损坏 = 可能有一个失管的守望：按占用处理（不注入提醒，避免给「已可起守望」的错觉）
+    if (read.kind === 'corrupt') return true
+    if (read.kind === 'absent') return false
+    return read.state.status === 'running' && read.state.providerId === providerId && this.isRunningWatch(read.state)
   }
 
   /** CHILD_EXIT 驱动（状态机裁决 + 投递 + 终态落盘；api.md 挂点表「子进程 exit 事件」行）。 */
@@ -442,6 +605,7 @@ export class QuotaWatchService {
     exitCode: number | null,
   ): Promise<void> {
     const dataDir = resolveTaijiDataDir()
+    if (dataDir === null) return
     // 陈旧边沿守卫（L2 stop-then-arm 的正确性前提）：状态文件已不指向本次启动的守望
     // （stop 已写终态 / 重新 arm 换了 startedAtMs / 记录消失）→ 本边沿没有裁决对象，
     // 跳过且不落盘（防旧子进程退出覆盖新守望或终态记录）。
@@ -450,7 +614,13 @@ export class QuotaWatchService {
       logger.warn(`quota-watch CHILD_EXIT skipped as stale edge (record=${current?.status ?? 'missing'}, exitCode=${exitCode})`)
       return
     }
-    const result = readWatchResult(dataDir, sessionId)
+    // 结果文件身份比对（card-03-3 / 05-3 / 08-5）：身份不符 = 上一次守望的残留，
+    // 按「无结果文件」处理（状态机 failed 分支），不把旧结果投递成本次结果。
+    const readResult = readWatchResult(dataDir, sessionId)
+    const result = readResult !== null && watchResultBelongsTo(readResult, current) ? readResult : null
+    if (readResult !== null && result === null) {
+      logger.warn('quota-watch CHILD_EXIT result identity mismatch — treated as no result')
+    }
     const outcome = quotaWatchMachine.transition('running', { type: 'CHILD_EXIT', exitCode, result }, { exitCode, result, processAlive: false, startMatches: false })
     if (!outcome.ok) {
       logger.warn(`quota-watch machine rejected CHILD_EXIT (${outcome.reason}) — state left as-is`)
@@ -475,6 +645,13 @@ export class QuotaWatchService {
     result: WatchResultFile | null,
   ): Promise<void> {
     const dataDir = resolveTaijiDataDir()
+    if (dataDir === null) return
+    // 写回前校验（card-03-4 / 05-4）：记录仍指向本次守望且仍在 running 才收口。
+    // stop 已写 stopped / 新 arm 换了 startedAtMs → 本收尾陈旧，不覆盖新记录。
+    if (!this.stillOwnsWatch(dataDir, sessionId, record)) {
+      logger.warn(`quota-watch finalize skipped as stale (record=${record.status}, startedAtMs=${record.startedAtMs})`)
+      return
+    }
     let delivered = false
     let deliveryId: string | undefined
     if (outputs.includes('deliver-finished') || outputs.includes('deliver-failed')) {
@@ -496,6 +673,11 @@ export class QuotaWatchService {
       delivered = delivery.delivered
       deliveryId = delivery.delivered ? delivery.deliveryId : undefined
     }
+    // await 投递期间可能发生 stop 或新 arm：再次确认记录归属才写回（card-03-4 / 05-4）
+    if (!this.stillOwnsWatch(dataDir, sessionId, record)) {
+      logger.warn(`quota-watch finalize skipped after delivery await — record no longer current (startedAtMs=${record.startedAtMs})`)
+      return
+    }
     writeWatchState(dataDir, sessionId, {
       ...record,
       status: nextStatus,
@@ -503,6 +685,12 @@ export class QuotaWatchService {
       ...(deliveryId !== undefined ? { deliveryId } : {}),
       updatedAtMs: Date.now(),
     })
+  }
+
+  /** 当前 watch.json 是否仍指向这次守望（running + startedAtMs 同值）。 */
+  private stillOwnsWatch(dataDir: string, sessionId: string, record: WatchStateFile): boolean {
+    const latest = readWatchState(dataDir, sessionId)
+    return latest !== null && latest.status === 'running' && latest.startedAtMs === record.startedAtMs
   }
 
   /**
@@ -514,8 +702,14 @@ export class QuotaWatchService {
    */
   async reconcile(sessionId: string, mode: ReconcileMode): Promise<void> {
     const dataDir = resolveTaijiDataDir()
+    if (dataDir === null) return
     const state = readWatchState(dataDir, sessionId)
-    const result = readWatchResult(dataDir, sessionId)
+    const readResult = readWatchResult(dataDir, sessionId)
+    // 身份不符 = 上一次守望的残留（card-03-3 / 05-3 / 08-5）：按无结果对账
+    const result = state !== null && readResult !== null && watchResultBelongsTo(readResult, state) ? readResult : null
+    if (readResult !== null && result === null) {
+      logger.warn('quota-watch reconcile result identity mismatch — treated as no result')
+    }
     const alive = state !== null && isPidAlive(state.pid)
     const plan = planReconcile(state, {
       hasLiveHandle: this.running.has(sessionId),
@@ -540,17 +734,31 @@ export class QuotaWatchService {
    */
   async stop(sessionId: string): Promise<QuotaWatchReceipt> {
     const dataDir = resolveTaijiDataDir()
-    const state = readWatchState(dataDir, sessionId)
+    if (dataDir === null) return receipt('error', DATA_DIR_UNAVAILABLE_RECEIPT)
+    const detailed = readWatchStateDetailed(dataDir, sessionId)
+    if (detailed.kind === 'corrupt') {
+      return receipt('error', `守望状态文件损坏（${detailed.reason}），无法判定是否有守望在运行。恢复动作：确认没有旧守望进程后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试`)
+    }
+    const state = detailed.kind === 'ok' ? detailed.state : null
     if (state === null || state.status !== 'running') {
+      // 占位存在 = arm 在「检查 → spawn → 写 running」窗口内（card-01-2）：不静默回
+      // 「没有在运行的守望」，明确告诉用户启动中。
+      if (isArmSlotHeld(dataDir, sessionId)) return receipt('info', '守望正在启动，稍后重试 /quota-wait stop')
       return receipt('info', '没有在运行的守望')
     }
     const outcome = quotaWatchMachine.transition('running', { type: 'STOP' }, EMPTY_WATCH_CTX)
     if (!outcome.ok || outcome.state === null) {
       return receipt('error', '守望状态机拒绝 STOP（状态文件与内存态不一致，请重试）')
     }
-    writeWatchState(dataDir, sessionId, { ...state, status: outcome.state, delivered: false, updatedAtMs: Date.now() })
     const alive = isPidAlive(state.pid)
     const identity = classifyWatchPid(state, { alive, startSec: alive ? getProcessStartTimeSec(state.pid) : undefined })
+    let terminalWriteError: unknown = null
+    try {
+      writeWatchState(dataDir, sessionId, { ...state, status: outcome.state, delivered: false, updatedAtMs: Date.now() })
+    } catch (err) {
+      // 终态写失败不阻断取消（card-05-2）：信号仍发，回执带原因与恢复动作
+      terminalWriteError = err
+    }
     if (identity === 'alive-matching') {
       const handle = this.running.get(sessionId)
       try {
@@ -561,6 +769,10 @@ export class QuotaWatchService {
       }
     }
     this.running.delete(sessionId)
+    if (terminalWriteError !== null) {
+      const detail = describeFsWriteFailure(terminalWriteError)
+      return receipt('error', `守望终态写入失败：${detail.reason}。${detail.recovery}；已向守望进程发送终止信号`)
+    }
     if (identity === 'alive-mismatched') {
       return receipt('info', '守望已取消：记录的 pid 身份不符（疑似已被系统复用），未发送终止信号')
     }

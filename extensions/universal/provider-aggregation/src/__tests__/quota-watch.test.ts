@@ -21,7 +21,7 @@ import {
   resolveDefaultDeadlineMs,
 } from '../quota-watch/protocol.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine.ts'
-import { classifyWatchPid, planReconcile, type ReconcileFacts } from '../quota-watch/reconcile.ts'
+import { classifyWatchPid, planReconcile, watchResultBelongsTo, type ReconcileFacts } from '../quota-watch/reconcile.ts'
 import { watchIdempotencyKey } from '../quota-watch/deliver.ts'
 import type { WatchStateFile } from '../quota-watch/protocol.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
@@ -378,9 +378,17 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
     probe: { alive: false, startSec: undefined },
     ...overrides,
   })
-  const finishResult = okResult('deadline') as unknown as ReconcileFacts['result']
-  const failResult = okResult('first-query-failed', 3) as unknown as ReconcileFacts['result']
-  const terminatedResult = okResult('terminated') as unknown as ReconcileFacts['result']
+  /** 与 stateFixture 同身份的结果（身份比对引入后，可补送结果必须属于当前记录）。 */
+  const belongsToState = (r: ReturnType<typeof okResult>): ReconcileFacts['result'] => ({
+    ...r,
+    sessionId: 's1',
+    providerId: 'p',
+    pid: 4242,
+    startedAtMs: 1_700_000_000_500,
+  })
+  const finishResult = belongsToState(okResult('deadline'))
+  const failResult = belongsToState(okResult('first-query-failed', 3))
+  const terminatedResult = belongsToState(okResult('terminated'))
 
   it('无记录 / 终态（finished/stopped/failed）→ skip（对账入口先判终态即返回 = 幂等守门员）', () => {
     expect(planReconcile(null, facts(), 'session-start')).toEqual({ action: 'skip', why: 'no-watch-record' })
@@ -403,7 +411,7 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
   })
 
   it('进程不在 + 结果可读且为 recovered/deadline → deliver-finish（补送唤醒，L6）', () => {
-    for (const result of [okResult('recovered'), finishResult]) {
+    for (const result of [belongsToState(okResult('recovered')), finishResult]) {
       const plan = planReconcile(stateFixture(), facts({ result: result as ReconcileFacts['result'] }), 'session-start')
       expect(plan.action).toBe('deliver-finish')
     }
@@ -418,6 +426,27 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
     expect(planReconcile(stateFixture(), facts({ result: failResult }), 'session-start')).toMatchObject({ action: 'deliver-fail' })
     expect(planReconcile(stateFixture(), facts({ result: terminatedResult }), 'settle-edge')).toMatchObject({ action: 'deliver-fail' })
     expect(planReconcile(stateFixture(), facts({ result: failResult }), 'settle-edge')).toMatchObject({ action: 'deliver-fail' })
+  })
+
+  it('身份不符的结果按残留处理：不交付旧 result（card-03-3 / 05-3 / 08-5）', () => {
+    const foreign = okResult('recovered') as unknown as ReconcileFacts['result']
+    const plan = planReconcile(stateFixture(), facts({ result: foreign }), 'session-start')
+    expect(plan).toMatchObject({ action: 'deliver-fail', result: null })
+    // settle-edge 只补送：残留结果不构成补送依据
+    expect(planReconcile(stateFixture(), facts({ result: foreign }), 'settle-edge')).toMatchObject({ action: 'skip', why: 'edge-requires-result' })
+  })
+})
+
+describe('watchResultBelongsTo：result.json 四项身份依据（api.md 对账节）', () => {
+  const result = { ...okResult('recovered'), sessionId: 's1', pid: 4242, startedAtMs: 1_700_000_000_500 }
+  it('sessionId/providerId/pid/startedAtMs 全等 → 属于本次守望', () => {
+    expect(watchResultBelongsTo(result, stateFixture())).toBe(true)
+  })
+  it('任一字段不符 → 残留（跨会话 / 上一轮 / pid 复用形态）', () => {
+    expect(watchResultBelongsTo({ ...result, sessionId: 's2' }, stateFixture())).toBe(false)
+    expect(watchResultBelongsTo({ ...result, providerId: 'p-old' }, stateFixture())).toBe(false)
+    expect(watchResultBelongsTo({ ...result, pid: 4243 }, stateFixture())).toBe(false)
+    expect(watchResultBelongsTo({ ...result, startedAtMs: 1_700_000_000_501 }, stateFixture())).toBe(false)
   })
 })
 

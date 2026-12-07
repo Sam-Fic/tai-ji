@@ -18,7 +18,8 @@
  * （不写结果文件）；3 首查失败；4 连续查询失败达到上限；5 无 5 小时窗口数据。
  */
 
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // 构建期 import 本仓引擎内核（bundle-extensions.mjs 单文件构建；相对路径跨树指源，
@@ -39,6 +40,7 @@ import {
   type WatchFailure,
   type WatchFrame,
   type WatchResultFile,
+  describeFsWriteFailure,
   detectRecovery,
   fiveHourSnapshotOf,
   isFailureFetchReason,
@@ -108,12 +110,25 @@ async function readFrame(): Promise<WatchFrame | null> {
   }
 }
 
-/** 结果文件原子写（tmp+rename；唯一写方 = 本进程，退出前写完——api.md 存储节）。 */
+/**
+ * 结果文件原子写（tmp+rename；唯一写方 = 本进程，退出前写完——api.md 存储节）。
+ * 临时文件名按写者唯一化（card-03-2）：多个 CLI 并发写同一 stateDir 时不共享 rename
+ * 源；0600 权限位（card-09-1）；失败清理自己的 tmp。
+ */
 function writeResult(stateDir: string, result: WatchResultFile): void {
   const path = join(stateDir, 'result.json')
-  const tmp = `${path}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(result, null, 2)}\n`, 'utf8')
-  renameSync(tmp, path)
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, `${JSON.stringify(result, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, path)
+  } catch (err) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // tmp 未创建或已随 rename 消失
+    }
+    throw err
+  }
 }
 
 /** 单次额度查询；成功返回 5h 快照与原始数据，失败返回引擎 reason。 */
@@ -166,7 +181,8 @@ function finish(stateDir: string, result: WatchResultFile): never {
   try {
     writeResult(stateDir, result)
   } catch (err) {
-    process.stderr.write(`[quota-watch] result write failed: ${err instanceof Error ? err.message : String(err)}\n`)
+    const detail = describeFsWriteFailure(err)
+    process.stderr.write(`[quota-watch] result write failed: ${detail.reason}. ${detail.recovery}\n`)
   }
   log(`${CLI_MARKER_SUMMARY} ${JSON.stringify({
     reason: result.reason,
@@ -200,15 +216,18 @@ function finishTerminated(
 }
 
 async function main(): Promise<void> {
-  const startedAtMs = Date.now()
   const frame = await readFrame()
   if (frame === null) {
     process.stderr.write('[quota-watch] invalid or unreadable frame (exit 2)\n')
     process.exit(CLI_EXIT_BAD_FRAME)
   }
+  // 启动时刻身份字段（card-07-6）：由扩展 arm 下发，结果文件与 watch.json 同值；
+  // 直跑（探针/无帧字段）回落 CLI 启动时刻。
+  const startedAtMs = typeof frame.startedAtMs === 'number' ? frame.startedAtMs : Date.now()
   // stateDir 兜底建目录：扩展装配面已建（arm.ts mkdirSync recursive），此处自防直跑
-  // 场景缺失目录时首个终态出口 ENOENT 崩进意外失败分支
-  mkdirSync(frame.stateDir, { recursive: true })
+  // 场景缺失目录时首个终态出口 ENOENT 崩进意外失败分支；0700 权限位（card-09-1）。
+  // 已存在目录不 chmod：只读目录必须让结果写失败走可操作错误回执（card-05-2）。
+  mkdirSync(frame.stateDir, { recursive: true, mode: 0o700 })
   const pid = process.pid
   const pollIntervalMs = frame.pollIntervalMs ?? 900_000
   const resetBufferMs = frame.resetBufferMs ?? 60_000
@@ -355,6 +374,9 @@ async function main(): Promise<void> {
       const cur = outcome.snapshot
       lastQuery = cur
       failures = 0
+      // SIGTERM 落在查询在途（card-01-1）：响应返回后先复查终止标志，不再执行
+      // 恢复判定与 recovered 写盘——终止语义优先于恢复语义。
+      if (terminated) finishTerminated(frame, pid, startedAtMs, expectedResetAt, first.snapshot, cur, rounds)
       const signal = detectRecovery(baseline, cur)
       baseline = cur
       if (signal !== null) {

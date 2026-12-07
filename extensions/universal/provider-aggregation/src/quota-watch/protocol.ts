@@ -90,6 +90,8 @@ export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约
   authKind: WatchAuthKind
   params?: Record<string, string>
   stateDir: string
+  /** 守望启动时刻（watch.json 与 result.json 的身份依据同值；直跑缺省取 CLI 启动时刻）。 */
+  startedAtMs?: number
   untilMs?: number
   pollIntervalMs?: number
   resetBufferMs?: number
@@ -107,6 +109,7 @@ export function isWatchFrame(v: unknown): v is WatchFrame {
   if (typeof f['stateDir'] !== 'string' || f['stateDir'] === '') return false
   if (typeof f['credential'] !== 'string' || f['credential'] === '') return false
   if (typeof f['authKind'] !== 'string') return false
+  if (f['startedAtMs'] !== undefined && !isFiniteNumber(f['startedAtMs'])) return false
   if (typeof f['fetcher'] !== 'object' || f['fetcher'] === null) return false
   const fetcher = f['fetcher'] as Record<string, unknown>
   if (typeof fetcher['label'] !== 'string') return false
@@ -171,20 +174,60 @@ export interface WatchResultFile { // oe-exempt:20261207:framework:结果文件�
   failure?: WatchFailure
 }
 
-/** result.json guard（对账读侧防恶意/损坏盘上形态；字段最小完备性）。 */
+/** 有限数值判定（JSON 里的 NaN/Infinity 都是非法盘上形态）。 */
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v)
+}
+
+/** 五小时窗口快照 guard（result.json 内层字段逐字段校验——card-04-2）。 */
+function isFiveHourSnapshotValue(v: unknown): v is FiveHourSnapshot {
+  if (typeof v !== 'object' || v === null) return false
+  const s = v as Record<string, unknown>
+  for (const key of ['pct', 'used', 'resetSec'] as const) {
+    if (s[key] !== null && !isFiniteNumber(s[key])) return false
+  }
+  return true
+}
+
+/** 失败段 guard（reason 取引擎词表；hint 必须是单行文本）。 */
+function isWatchFailureValue(v: unknown): v is WatchFailure {
+  if (typeof v !== 'object' || v === null) return false
+  const f = v as Record<string, unknown>
+  if (typeof f['reason'] !== 'string' || !isFailureFetchReason(f['reason'])) return false
+  if (typeof f['hint'] !== 'string' || f['hint'].length === 0 || f['hint'].length > 1000) return false
+  return !/[\u0000-\u001f\u007f]/.test(f['hint'])
+}
+
+/** 恢复信号 guard。 */
+function isRecoverySignalValue(v: unknown): v is RecoverySignal {
+  return v === 'pct-drop' || v === 'used-drop' || v === 'reset-jump'
+}
+
+/**
+ * result.json guard（对账读侧防恶意/损坏盘上形态）：顶层类型之外逐字段校验内层
+ * 结构（card-04-2）——lastQuery / firstQuery / failure / expectedResetAt 任一畸形
+ * 即整份结果按「无结果文件」处理，畸形文本没有机会进入消息正文。
+ */
 export function isWatchResultFile(v: unknown): v is WatchResultFile {
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
   if (r['version'] !== WATCH_RESULT_VERSION) return false
-  if (typeof r['sessionId'] !== 'string') return false
-  if (typeof r['providerId'] !== 'string') return false
-  if (typeof r['pid'] !== 'number') return false
-  if (typeof r['startedAtMs'] !== 'number') return false
-  if (typeof r['finishedAtMs'] !== 'number') return false
-  if (typeof r['exitCode'] !== 'number') return false
+  if (typeof r['sessionId'] !== 'string' || r['sessionId'] === '') return false
+  if (typeof r['providerId'] !== 'string' || r['providerId'] === '') return false
+  if (!isFiniteNumber(r['pid']) || !Number.isInteger(r['pid']) || r['pid'] < 0) return false
+  if (!isFiniteNumber(r['startedAtMs'])) return false
+  if (!isFiniteNumber(r['finishedAtMs'])) return false
+  if (!isFiniteNumber(r['exitCode']) || !Number.isInteger(r['exitCode'])) return false
   if (!isCliFinishReason(r['reason'])) return false
-  if (typeof r['untilMs'] !== 'number' && r['untilMs'] !== null) return false
-  if (typeof r['polledRounds'] !== 'number') return false
+  if (r['signal'] !== undefined && !isRecoverySignalValue(r['signal'])) return false
+  if (r['untilMs'] !== null && !isFiniteNumber(r['untilMs'])) return false
+  if (r['expectedResetAt'] !== null
+    && (typeof r['expectedResetAt'] !== 'string' || r['expectedResetAt'].length > 64 || /[\u0000-\u001f\u007f]/.test(r['expectedResetAt']))) return false
+  if (!isFiniteNumber(r['polledRounds']) || !Number.isInteger(r['polledRounds']) || r['polledRounds'] < 0) return false
+  for (const key of ['firstQuery', 'lastQuery'] as const) {
+    if (r[key] !== null && !isFiveHourSnapshotValue(r[key])) return false
+  }
+  if (r['failure'] !== undefined && !isWatchFailureValue(r['failure'])) return false
   return true
 }
 
@@ -301,6 +344,36 @@ export function resolveDefaultDeadlineMs(
 /** 无窗口数据判定：pct 与 resetSec 双缺 = 该套餐无 5 小时窗口（退出码 5）。 */
 export function isNoWindowData(s: FiveHourSnapshot): boolean {
   return s.pct === null && s.resetSec === null
+}
+
+// ── 磁盘写失败回执口径（扩展 arm 与 CLI 结果写共用；card-05-2 / card-07-4） ──
+
+/** 写失败的原因分类与恢复动作（面向用户，命令回执与 CLI stderr 同词表）。 */
+export interface FsWriteFailureDetail { // oe-exempt:20261207:framework:回执文案契约，单实现为设计终态
+  reason: string
+  recovery: string
+}
+
+/** errno → 可操作原因与恢复动作（不暴露裸 errno 作为唯一信息）。 */
+export function describeFsWriteFailure(err: unknown): FsWriteFailureDetail {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  const reason = (() => {
+    switch (code) {
+      case 'EACCES':
+      case 'EPERM':
+        return '数据目录不可写（权限不足）'
+      case 'EISDIR':
+      case 'ENOTDIR':
+        return '状态文件路径被目录或非常规文件占用'
+      case 'ENOSPC':
+        return '磁盘空间不足'
+      case 'EROFS':
+        return '数据目录所在文件系统只读'
+      default:
+        return code !== undefined ? `磁盘写入失败（${code}）` : '磁盘写入失败'
+    }
+  })()
+  return { reason, recovery: '恢复动作：检查数据目录权限、磁盘空间与状态文件路径后重试' }
 }
 
 // ── CLI stdout 标记行（探针断言锚；watch.log 落盘内容的人读形态） ─────────
