@@ -62,6 +62,23 @@ export function parseQuotaWaitToolParams(
 }
 
 /**
+ * 工具 execute 返回 details（api.md「工具」节回执结构）：与同特性 QuotaWatchHintDetails
+ * （hint.ts）/ QuotaWatchFinishedDetails（deliver.ts）同一套具名 details 约定
+ * （extension-conventions.md「命名约定」：工具详情 = XxxDetails）——经 execute 返回值
+ * 挂 ToolDefinition 泛型 TDetails（types.d.ts execute(): Promise<AgentToolResult<TDetails>>）。
+ */
+export interface QuotaWaitArmDetails {
+  /** 模型可见单行摘要：provider 位经 displayProviderId + redactSecrets，整句再 flattenSingleLine 压平。 */
+  summary: string
+  /** armed = 本次启动成功；running = 单名额已被占（回执为运行中回执，未新起守望）。 */
+  status: 'armed' | 'running'
+  /** 脱敏后的 provider 显示 id；占位窗口的 busy 回执 provider/until 暂不可知，显式 null（M3）。 */
+  providerId: string | null
+  /** 守望截止时刻（epoch ms）；未显式给 until 的 5 小时窗口重置守望 = null。 */
+  untilMs: number | null
+}
+
+/**
  * 注册 quota_wait_arm（factory 顶层调用；service 经 getter 取——registerTool 时点
  * session 未装配，与 scheduler 同形态）。
  */
@@ -103,14 +120,15 @@ export function registerQuotaWaitArmTool(pi: ExtensionAPI, getService: () => Quo
       const summary = flattenSingleLine(displayId !== null
         ? armed ? `Armed quota watch for ${displayId}` : `Quota watch already running for ${displayId}`
         : armed ? 'Quota watch armed' : 'Quota watch already running')
+      const details: QuotaWaitArmDetails = {
+        summary,
+        status: armed ? 'armed' : 'running',
+        providerId: displayId,
+        untilMs: result.untilMs ?? null,
+      }
       return {
         content: [{ type: 'text', text: result.text }],
-        details: {
-          summary,
-          status: armed ? 'armed' : 'running',
-          providerId: displayId,
-          untilMs: result.untilMs ?? null,
-        },
+        details,
       }
     },
   })
