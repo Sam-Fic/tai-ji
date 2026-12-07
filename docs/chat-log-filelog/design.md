@@ -20,7 +20,7 @@
 | G8 | 零定时器；尾读由 pi 事件触发，不轮询、不监视文件 | 「所有节拍都是**事件驱动**（pipe 分块 / WS 消息到达 / rAF 帧时钟 / ack 驱动的合并），不引入任何定时器（符合 ADR-0190 禁令；rAF 是渲染帧时钟，非判死定时器，项目已用）。」（已批准的性能设计 `../chat-log/streaming-perf-design.md` 第 10 行，亲核；`sources.md` 裁决记录 2026-11-29 第 3 行「零定时器（ADR-0190 禁令；批节拍由 pipe 分块驱动）」） | 机制：尾读挂在 pi 事件拍上（事件边沿触发的确认读）；改动范围由 `git diff --name-only` 推导后静态扫描零命中 | F-S1 | AGENTS.md:85； AGENTS.md:87；`sources.md` 裁决记录 2026-12-01 第 1 行第 ③ 项 |
 | G9 | pi 文件零新增字段；pi 源码与二进制不修改 | 「可以，你这个方案是正确的。」（批准基线；其附属裁决②「放弃向 pi 文件写 `taijiMsgId`」一并生效，`sources.md` 裁决记录 2026-12-01 第 1 行） | 机制：identity-bind 写入侧退役；身份 = 文件行位置（序号）+ entry id，两者都由 pi 分配 | F-S1, F-I1 | AGENTS.md:50； docs/chat-log-filelog/sources.md；`sources.md` 裁决记录 2026-12-01 第 1 行第 ② 项 |
 | G10 | 走 tree-plant full 流程，基线 = dev-0.13.8 并入本分支的合并提交 | 「将 dev 合并到会话分支，然后继续走 tree-plant 进行设计」 | 机制：本目录四文档 + 运行配置 `.tree-plant/chat-log-filelog.json`；范围核对基线 = 合并提交 `61d36addd` | F-T1、F-T2、F-R1、F-R2、F-R3 | `sources.md` 裁决记录 2026-12-01 第 1 行第 ④ 项 |
-| G11 | 测试判定不随环境噪声变化：测试失败不因机器负载抖动而误判，计时类阈值在声明的负载条件下判定 | 「环境噪声不应该影响测试，测试应该是稳定可以复现的，不应该和环境有关。这就说明测试有问题。」（本会话 T031，2026-12-07） | 机制（test-quality 判据 + D-35）：多轮采样取轮间中位数消抖；事实等待替代固定等待；页面重载按「中断 → 重试一次 → 仍败判红」；计时类绝对阈值带负载成立条件——越线且采样窗口两端 5 分钟平均负载 < 逻辑核数才判红，越线但负载不成立记 uncovered（verdict degraded，fail-closed，不产生假绿）；绝对计时的负载无关性需独占 runner，登记为环境条件而非产品行为 | F-N1, F-T1, F-R3 | 用户 T031 原话；`.run/tree-plant/chat-log-filelog/exec/test-quality-env-report.md`；design.md D-35 |
+| G11 | 测试判定不因环境噪声产生误判：不产生假红 / 假绿，计时类阈值在声明的负载条件下判定 | 「环境噪声不应该影响测试，测试应该是稳定可以复现的，不应该和环境有关。这就说明测试有问题。」（本会话 T031，2026-12-03） | 机制（test-quality 判据 + D-35）：多轮采样取轮间中位数消抖；事实等待替代固定等待；页面重载按「中断 → 重试一次 → 仍败判红」；计时类绝对阈值带负载成立条件——越线且采样窗口两端 5 分钟平均负载 < 逻辑核数才判红，越线但负载不成立记 uncovered（verdict degraded，fail-closed，不产生假绿）；绝对计时的负载无关性需独占 runner，登记为环境条件而非产品行为 | F-N1, F-T1, F-R3 | 用户 T031 原话；`.run/tree-plant/chat-log-filelog/exec/test-quality-env-report.md`；design.md D-35 |
 
 来源列引文为原话摘录：`$tree-plant` 技能链接地址与换行按仓库书写规范转写为技能名（G2 / G10），用词未改；G11 引用本会话 T031 原话。
 
@@ -387,6 +387,9 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 - packages/shared/src/constants.ts（ENV_WHITELIST_PREFIXES SSOT）
 - scripts/merge/
 - .githooks/
+禁改豁免（宿主裁决放行的已发生触碰；清单本体对后续枝工作约束力不变）：
+- .githooks/check-test-extremes.mjs（b68839bcc 对修复期越根编辑做字节级还原，HEAD 与 root 基线 7f5cf712 逐字节一致）
+- packages/shared/src/constants.ts（76abbb059 将波次 2 误落的预算常量迁出到 packages/runtime/src/services/session/chat-log-budgets.ts，HEAD 与基线一致，ENV_WHITELIST_PREFIXES SSOT 未变）
 
 | 枝名 | 目标 | 依赖 | case |
 |---|---|---|---|
