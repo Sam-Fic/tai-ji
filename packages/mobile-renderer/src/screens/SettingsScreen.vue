@@ -22,6 +22,7 @@ import {
   type MobilePrefs,
 } from '../shell/app-runtime'
 import { goBackFromDetail } from '../shell/route'
+import { showToast } from '../shell/toast'
 
 const { t } = useI18n()
 
@@ -45,11 +46,14 @@ onMounted(() => {
 async function onThemeChange(theme: string): Promise<void> {
   prefs.value = await saveMobilePrefs({ theme: theme as MobilePrefs['theme'] })
   applyMobilePrefs(prefs.value)
+  // §17.4 低风险成功反馈：偏好落盘 + 槽位已应用后确认（saveMobilePrefs resolve = 写成功）
+  showToast(t('mobile.toast.themeApplied'))
 }
 
 async function onFontSizeChange(size: string): Promise<void> {
   prefs.value = await saveMobilePrefs({ fontSize: size as MobilePrefs['fontSize'] })
   applyMobilePrefs(prefs.value)
+  showToast(t('mobile.toast.fontApplied'))
 }
 
 const THEME_OPTIONS: SegmentedOption[] = [
@@ -98,8 +102,10 @@ const connectedText = computed(() =>
 </script>
 
 <template>
+  <!-- 顶部不再扣除 safe-area-top（P3-6 双扣修复）：壳根 App.vue 已统一 pt-[var(--safe-area-top)]，
+       本屏内容区只留页边距 -->
   <main
-    class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-[var(--m-gutter)] pt-[calc(var(--safe-area-top)+var(--m-gutter))]"
+    class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-[var(--m-gutter)]"
     data-testid="settings-screen"
   >
     <!-- 页头右上关闭出口（spec §10.2：退出设置回会话列表，popstate 单点——系统返回/侧滑同语义） -->
