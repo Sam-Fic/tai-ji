@@ -24,7 +24,16 @@ import { getAttachmentsDir, SESSION_STORE_DIR_SEGMENT } from '@taiji/shared/path
 import { IMAGE_LIMITS } from '@taiji/shared'
 import type { SegmentsMetadataEntry, SegmentsMetadataFile } from '@taiji/shared'
 
-const store = new AttachmentStore()
+/** trash stub（构造注入，mobile 债务 W2）：记录调用 + fail 开关；测试口径 = 注入到
+ * unlink（红线：不碰真实废纸篓），删除行为与非 mac unlink 分支等价。 */
+const trashState = vi.hoisted(() => ({ calls: [] as string[], fail: false }))
+const trashFileStub = vi.fn(async (filePath: string): Promise<void> => {
+  if (trashState.fail) throw new Error('移入废纸篓失败（测试注入）')
+  trashState.calls.push(filePath)
+  const { unlinkSync } = await import('node:fs')
+  unlinkSync(filePath)
+})
+const store = new AttachmentStore({ trashFile: trashFileStub })
 
 // renameSync 失败注入开关（r1-S14，vi.hoisted：vi.mock 工厂提升后仍可引用；机制同
 // import-service.test.ts 的 copyFile 失败注入先例）。EPERM retry 分支在 POSIX 上不可
@@ -52,6 +61,8 @@ afterEach(() => {
   for (const p of writtenPaths.splice(0)) {
     try { rmSync(p) } catch { /* 忽略清理失败 */ }
   }
+  trashState.calls.length = 0
+  trashState.fail = false
   vi.restoreAllMocks()
 })
 
@@ -300,5 +311,117 @@ describe('AttachmentStore · writeSegmentsMetadata', () => {
     // retry 失败分支清理 tmp（无 .tmp 残留）
     expect(existsSync(join(getAttachmentsDir(sid), 'segments.json.tmp'))).toBe(false)
     errSpy.mockRestore()
+  })
+})
+
+// ── mobile 债务 W2：壳层移除附件 → runtime 同步删文件（防孤儿）─────────────────
+
+describe('AttachmentStore · removeAttachment（mobile 债务 W2）', () => {
+  /** 经 writeImage 造一个真实附件文件（合法 fileName 形态 + 真实落盘） */
+  async function makeImage(sid: string, name: string): Promise<{ path: string; fileName: string }> {
+    const created = await store.writeImage(sid, Buffer.from([0x89, 0x50]).toString('base64'), 'image/png', name)
+    if (existsSync(created.path)) writtenPaths.push(created.path)
+    return created
+  }
+
+  /** 直写 sidecar（引用账本场景可控——不经 writeSegmentsMetadata 的原子写） */
+  function writeSidecar(sid: string, entries: SegmentsMetadataEntry[]): string {
+    const sidecar = join(getAttachmentsDir(sid), 'segments.json')
+    mkdirSync(getAttachmentsDir(sid), { recursive: true })
+    writeFileSync(sidecar, JSON.stringify({ version: 1, entries } satisfies SegmentsMetadataFile), 'utf-8')
+    writtenPaths.push(sidecar)
+    return sidecar
+  }
+
+  function imageEntry(fileName: string, path: string): SegmentsMetadataEntry {
+    return {
+      clientUuid: `u-${fileName}`,
+      segments: [
+        { type: 'text', text: 'hi' },
+        { type: 'image', id: 'i1', path, fileName, displayName: fileName },
+      ],
+      timestamp: 1000,
+    }
+  }
+
+  it('正常删除：removed:true，trash 通道收终（mock 记录目标路径）且文件消失；sidecar 不存在（未发送）可证明未引用 → 放行', async () => {
+    const sid = 'att-store-rm-ok'
+    const created = await makeImage(sid, 'del.png')
+    expect(existsSync(created.path)).toBe(true)
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: true })
+    expect(trashState.calls).toEqual([created.path])
+    expect(existsSync(created.path)).toBe(false)
+  })
+
+  it('边界：fileName 含路径穿越片段/分隔符/空串 → 拒绝抛错，不触达删除通道（场景 B 路径穿越）', async () => {
+    const sid = 'att-store-rm-evil'
+    const created = await makeImage(sid, 'keep.png')
+    for (const evil of ['../x.png', 'sub/x.png', 'a\\b.png', '..', './x.png', '']) {
+      await expect(store.removeAttachment(sid, evil)).rejects.toThrow(/illegal fileName/)
+    }
+    await expect(store.removeAttachment('', created.fileName)).rejects.toThrow('requires non-empty sessionId')
+    expect(trashState.calls).toHaveLength(0)
+    expect(existsSync(created.path)).toBe(true)
+  })
+
+  it('sidecar 引用中（已发送附件）→ removed:false + reason:referenced，文件保留不拋错', async () => {
+    const sid = 'att-store-rm-ref'
+    const created = await makeImage(sid, 'sent.png')
+    writeSidecar(sid, [imageEntry(created.fileName, created.path)])
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: false, reason: 'referenced' })
+    expect(existsSync(created.path)).toBe(true)
+    expect(trashState.calls).toHaveLength(0)
+  })
+
+  it('sidecar 存在但条目引用的是其他文件 → 正常删除', async () => {
+    const sid = 'att-store-rm-other'
+    const created = await makeImage(sid, 'fresh.png')
+    writeSidecar(sid, [imageEntry('other-uuid-other.png', '/other/other-uuid-other.png')])
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: true })
+    expect(existsSync(created.path)).toBe(false)
+  })
+
+  it('sidecar 损坏（半截 JSON）→ removed:false + reason:unverifiable 保守拒删 + warn，文件保留', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const sid = 'att-store-rm-corrupt'
+    const created = await makeImage(sid, 'maybe-sent.png')
+    const sidecar = join(getAttachmentsDir(sid), 'segments.json')
+    mkdirSync(getAttachmentsDir(sid), { recursive: true })
+    writeFileSync(sidecar, '{ half-written json', 'utf-8')
+    writtenPaths.push(sidecar)
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: false, reason: 'unverifiable' })
+    expect(existsSync(created.path)).toBe(true)
+    expect(trashState.calls).toHaveLength(0)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('segments.json'), created.fileName)
+    warnSpy.mockRestore()
+  })
+
+  it('sidecar 空 entries 表 → unverifiable（与 quarantine 降级重写形态不可区分，保守拒删）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const sid = 'att-store-rm-empty'
+    const created = await makeImage(sid, 'kept.png')
+    writeSidecar(sid, [])
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: false, reason: 'unverifiable' })
+    expect(existsSync(created.path)).toBe(true)
+    warnSpy.mockRestore()
+  })
+
+  it('文件已不在盘（合法 fileName + 无 sidecar）→ removed:false + reason:not_found（幂等）', async () => {
+    const receipt = await store.removeAttachment('att-store-rm-ghost', '11111111-1111-4111-8111-111111111111-ghost.png')
+    expect(receipt).toEqual({ removed: false, reason: 'not_found' })
+    expect(trashState.calls).toHaveLength(0)
+  })
+
+  it('trash 通道失败 → 上拋不吞，文件保留原地（显式失败不静默）', async () => {
+    const sid = 'att-store-rm-trashfail'
+    const created = await makeImage(sid, 'stuck.png')
+    trashState.fail = true
+    await expect(store.removeAttachment(sid, created.fileName)).rejects.toThrow('移入废纸篓失败')
+    expect(existsSync(created.path)).toBe(true)
   })
 })

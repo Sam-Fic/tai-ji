@@ -49,7 +49,16 @@ export async function handleImagePaste(file: File, sessionId: string): Promise<'
   }
   try {
     const result = await sessionApi.writeImage({ sessionId, base64, mimeType: file.type, name: sanitizedName })
-    markAttachmentReady(sessionId, id, result.path, result.fileName, result.displayName, !result.persisted)
+    const delivered = markAttachmentReady(sessionId, id, result.path, result.fileName, result.displayName, !result.persisted)
+    if (!delivered) {
+      // 回执后补删（mobile 债务 W2）：上传期间条目已被用户移除（取消）。事实驱动口径：
+      // 取消 = 壳层条目消失（removeAttachment 当时无 fileName 无法删 runtime 文件）；
+      // fileName/落盘路径只有回执里有——回执是确定性事实，等它到达再补删，不猜、不提前删。
+      // 补删失败不阻断主链路（warn 留痕，文件成孤儿属已知代价，失败显式可见）
+      sessionApi.removeAttachment({ sessionId, fileName: result.fileName }).catch((e) => {
+        console.warn('[attachment-upload] orphan cleanup failed (file kept):', result.fileName, e)
+      })
+    }
     return 'badge'
   } catch (e) {
     // runtime 文案（如「图片过大（N MB）」「不支持的图片类型」）原样保留上屏——不含用户原文/凭据

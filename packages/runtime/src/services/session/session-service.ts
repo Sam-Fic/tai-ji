@@ -198,7 +198,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   private deliveryRegistry?: SessionDeliveryRegistry
   private revocationSignalNotifier?: (sessionId: string) => void
   /** 附件存储域（S1 迁出，零耦合子模块——无 Facade 状态依赖，故不注入 this） */
-  private readonly attachmentStore = new AttachmentStore()
+  // trash 经 ISessionStore.trash 委托（session-lifecycle :1017 同款通道；C-comm-03 禁 value
+// import infra/trash，组合根装配链 = index.ts → sessionStore → 这里）。
+  private readonly attachmentStore = new AttachmentStore({ trashFile: (path: string) => this.sessionStore.trash(path) })
   /**
    * 状态派生视图域（S5 迁出至 session-state-projection.ts）：replicated states 快照派生视图族 +
    * context/usage 副作用域。onSessionRegistered 订阅者 = projection 自身（构造器组装期
@@ -1841,6 +1843,13 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
 
   async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void> {
     return this.attachmentStore.writeSegmentsMetadata(sessionId, entry)
+  }
+
+  async removeAttachment(
+    sessionId: string,
+    fileName: string,
+  ): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }> {
+    return this.attachmentStore.removeAttachment(sessionId, fileName)
   }
 }
 

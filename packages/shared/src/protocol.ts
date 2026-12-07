@@ -246,6 +246,10 @@ export type ClientMessageType =
   // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移；
   // session.writeSegments 追加/覆盖 segments.json sidecar。原 main IPC handler，现 runtime session-service。
   | 'session.writeImage' | 'session.migrateImage' | 'session.writeSegments'
+  // session.removeAttachment（mobile 债务 W2）：壳层移除附件 → runtime 删 attachments 文件。
+  // 只收 fileName 不收 path（防路径穿越——落点由 getAttachmentsDir(sessionId) 推导）；
+  // 回执 removed:false + reason 是裁决不是错误（referenced=已发送附件仍被对话引用，必须保留）。
+  | 'session.removeAttachment'
   // session.importCandidates / session.import（docs/design/import-session.md（已删除，git 可追溯）§3.3 D5）：导入 pi 会话
   // 两步流——importCandidates 拉候选列表，import 执行导入；reply 同名（request/reply 同名模式）。
   | 'session.importCandidates' | 'session.import'
@@ -556,7 +560,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
-  'session.importCandidates', 'session.list', 'session.migrateImage', 'session.purgeArchive', 'session.rename',
+  'session.importCandidates', 'session.list', 'session.migrateImage', 'session.purgeArchive', 'session.removeAttachment',
+  'session.rename',
   'session.restore', 'session.revokeMessage', 'session.setProject', 'session.setSubagentDefaultEngine',
   'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
@@ -1292,6 +1297,9 @@ export interface ClientMessageMap {
   'session.writeImage': { sessionId: string; base64: string; mimeType: string; name: string }
   'session.migrateImage': { fromPath: string; sessionId: string; fileName: string }
   'session.writeSegments': { sessionId: string; entry: SegmentsMetadataEntry }
+  // session.removeAttachment（mobile 债务 W2）：删 attachments 文件。只收 fileName（writeImage
+  // 生成形态 = <uuid>-<name>.<ext>）不收 path——runtime 按 getAttachmentsDir(sessionId) 推导落点。
+  'session.removeAttachment': { sessionId: string; fileName: string }
   // session.subscribe（runtime-message-bus wave:runtime-wiring 补登记，对应 IF6 契约）：
   // renderer 切换/创建 session 时调用，触发 bus.subscribe 注册订阅 + 拉 ring snapshot。
   // fromSeq 可选：重连场景带 lastSeenSeq，bus 返回 seq > fromSeq 的增量
@@ -2085,6 +2093,7 @@ export type ServerMessageType =
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写 reply（:result 后缀复用 file.write.create:result 约定）
   | 'session.writeImage:result' | 'session.migrateImage:result' | 'session.writeSegments:result'
+  | 'session.removeAttachment:result'
   | 'git.status:result'
   | 'workspace.recentList'
   | 'workspace.defaultSessionDir:result'
@@ -3464,6 +3473,8 @@ export interface ServerMessageMapBase {
   'session.migrateImage:result': { path: string }
   /** session.writeSegments:result：ack 型空 payload（atomic 写成功） */
   'session.writeSegments:result': Record<string, never>
+  /** session.removeAttachment:result：删除裁决。removed=false 是裁决不是错误——referenced=已发送附件仍被对话引用（必须保留）；not_found=文件已不在（幂等）；unverifiable=segments.json sidecar 损坏/空账本无法证明未引用（防误删已发送附件，保守拒删） */
+  'session.removeAttachment:result': { removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }
   /**
    * degraded=true：本次 reply 是降级形态（入参 cwd 无效等校验失败），records 仍为当前
    * 已记录列表（RPC 契约要求 pending Promise 必然 resolve）。可选字段，正常路径缺省。
@@ -4128,6 +4139,7 @@ export interface ReplyPayloadMap {
   'session.writeImage': ServerMessageMap['session.writeImage:result']
   'session.migrateImage': ServerMessageMap['session.migrateImage:result']
   'session.writeSegments': ServerMessageMap['session.writeSegments:result']
+  'session.removeAttachment': ServerMessageMap['session.removeAttachment:result']
   'file.tree.expand': ServerMessageMap['file.tree.expand:result']
   'git.diff': ServerMessageMap['git.diff:result']
   'git.status': ServerMessageMap['git.status:result']

@@ -249,6 +249,7 @@ export class SessionMessageHandler {
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
     'session.writeSegments': (msg, ws) => this.handleSessionWriteSegments(msg, ws),
+    'session.removeAttachment': (msg, ws) => this.handleSessionRemoveAttachment(msg, ws),
     'session.subscribe': (msg, ws) => this.handleSessionSubscribe(msg, ws),
     'session.unsubscribe': (msg, ws) => this.handleSessionUnsubscribe(msg, ws),
     'session.getTraceEntries': (msg, ws) => this.handleSessionGetTraceEntries(msg, ws),
@@ -991,6 +992,19 @@ export class SessionMessageHandler {
       return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', {})
     } catch (err) {
       return this.ctx.sendError(ws, 'write_segments_failed', toErrorMessage(err), msg.id, { sessionId })
+    }
+  }
+
+  private async handleSessionRemoveAttachment(msg: Extract<ClientMessage, { type: 'session.removeAttachment' }>, ws: WsType): Promise<void> {
+    // 壳层移除附件（mobile 债务 W2）。fileName 结构校验 + sidecar 引用裁决在
+    // sessionService.removeAttachment；removed:false 是裁决不是错误（照常 reply），
+    // 抛错仅校验失败/trash 失败（sendError 显式失败）。
+    const { sessionId, fileName } = msg.payload
+    try {
+      const result = await this.ctx.sessionService.removeAttachment(sessionId, fileName)
+      return this.ctx.reply(ws, msg.id, 'session.removeAttachment:result', result)
+    } catch (err) {
+      return this.ctx.sendError(ws, 'remove_attachment_failed', toErrorMessage(err), msg.id, { sessionId })
     }
   }
 

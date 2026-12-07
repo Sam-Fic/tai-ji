@@ -15,12 +15,13 @@ const { t } = useI18n()
 const attachments = computed(() => attachmentsOf(props.sessionId).value)
 
 function onRemove(a: AttachmentEntry): void {
-  removeAttachment(props.sessionId, a.id)
+  void removeAttachment(props.sessionId, a.id)
 }
 
-/** 失败条目移除（File 句柄不可持久——重试的诚实形态 = 移除后由宿主重新选择） */
+/** 失败条目移除/移除重试（File 句柄不可持久——上传失败重试的诚实形态 = 移除后由宿主重新选择；
+ *  移除失败条目保留 fileName，同入口真重发 runtime 删除 RPC——mobile 债务 W2） */
 function onRemoveFailed(a: AttachmentEntry): void {
-  removeAttachment(props.sessionId, a.id)
+  void removeAttachment(props.sessionId, a.id)
 }
 </script>
 
@@ -39,7 +40,7 @@ function onRemoveFailed(a: AttachmentEntry): void {
       <ImageIcon v-if="a.state !== 'failed'" class="size-3.5 shrink-0 text-neutral-mid" />
       <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
       <span class="max-w-[120px] truncate text-neutral-fg" :title="a.name">{{ a.name }}</span>
-      <LoaderCircle v-if="a.state === 'uploading'" class="size-3 shrink-0 animate-spin text-neutral-mid" data-testid="mobile-attachment-uploading" />
+      <LoaderCircle v-if="a.state === 'uploading' || a.state === 'removing'" class="size-3 shrink-0 animate-spin text-neutral-mid" data-testid="mobile-attachment-uploading" />
       <span
         v-if="a.state === 'failed'"
         class="truncate text-danger"
@@ -60,9 +61,10 @@ function onRemoveFailed(a: AttachmentEntry): void {
       <!-- taste:allow-native-button badge 行内嵌 icon 钮（列表项内悬浮钮不可入 Button 内层——DirSelectPopover 先例） -->
       <button
         type="button"
-        class="flex items-center rounded p-0.5 text-neutral-mid hover:text-neutral-fg"
+        class="flex items-center rounded p-0.5 text-neutral-mid hover:text-neutral-fg disabled:opacity-40"
         :data-testid="`mobile-attachment-remove-${a.id}`"
         :aria-label="t('mobile.attachment.remove')"
+        :disabled="a.state === 'removing'"
         @click="onRemove(a)"
       >
         <X class="size-3" />

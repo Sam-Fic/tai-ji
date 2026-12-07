@@ -24,9 +24,17 @@ import { IMAGE_LIMITS } from '@taiji/shared'
 // Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { isStrictlyUnder } from '../../utils/path-utils.js'
+import type { ITrash } from '../ports/trash.js'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
 
 export class AttachmentStore {
+  // trash 经 ITrash port 构造注入（C-comm-03：services 层不得 value import infra/trash；
+  // 实现由组合根 session-service 装配），测试可注入 stub——同 session-data-store B5 先例。
+  private readonly trashPort: ITrash
+  constructor(trashPort: ITrash) {
+    this.trashPort = trashPort
+  }
+
   // ── wave:runtime-patch ipc-converge-a3 W2：业务持久化写（从 main privileged-handlers 原样搬，安全校验 TC3 零削弱）──
   /**
    * 写入粘贴截图（base64 → attachments 文件）。
@@ -121,6 +129,75 @@ export class AttachmentStore {
       console.error('[session-service] migrateImage failed:', err)
       throw new Error('migrate-session-image failed')
     }
+  }
+
+  /**
+   * 删除 session 附件文件（mobile 债务 W2：壳层移除附件时同步清理 runtime 落盘，防孤儿）。
+   *
+   * 防误删契约（回执 reason 语义，removed=false 是裁决不是错误）：
+   * - 只收 fileName 不收 path：落点恒由 getAttachmentsDir(sessionId) 推导，调用方无路径话语权
+   * - fileName 结构校验（writeImage 生成形态 = `<uuid>-<name>.<ext>`，uuid 前缀与 '..' 形态
+   *   天然不相交）：禁路径分隔符 / '..' / 控制字符 / 空串 → throw（调用方 bug/攻击面，fail-fast）
+   * - resolve 后 isStrictlyUnder(dir, target)（与 migrateImage fromPath 白名单同款防线；词法
+   *   穿越已被上一道剥净，此道兜底 resolve 后形态）
+   * - segments.json sidecar 是「已发送附件」的唯一事实源（useChat.send 发送时 fire-and-forget
+   *   写入，条目 segments 含 image.fileName）：
+   *   · 有条目引用该 fileName → { removed:false, reason:'referenced' }（重开回填需要文件在场）
+   *   · sidecar 存在但损坏 / entries 非数组 / 空条目表 → 无法证明未引用（空表与
+   *     quarantineCorruptFile 降级重写后的形态不可区分）→ warn + { removed:false,
+   *     reason:'unverifiable' }，保守拒删
+   *   · sidecar 文件不存在 → 从未有结构化发送（send 时才写 sidecar）→ 可证明未引用，放行删
+   *     （若按 unverifiable 处理，「发送前移除」主流程永远删不掉，孤儿问题回到原点）
+   * - 文件已不在盘 → { removed:false, reason:'not_found' }（幂等，重复移除无副作用）
+   * - 删除通道 = infra/system trash()（mac 废纸篓软删可恢复；非 mac unlink）。trash 失败按其
+   *   自身契约保留原地 + 抛结构化错误（含恢复指引），本方法不吞不包装（显式失败不静默）
+   *
+   * 抛错仅保留给结构性拒绝（入参校验失败 / trash 失败）；裁决性结果一律走回执不抛错。
+   */
+  async removeAttachment(
+    sessionId: string,
+    fileName: string,
+  ): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }> {
+    if (!sessionId) throw new Error('remove-session-attachment requires non-empty sessionId')
+    if (
+      !fileName
+      || fileName.includes('/')
+      || fileName.includes('\\')
+      || fileName.includes('..')
+      || /[\x00-\x1f]/.test(fileName)
+    ) {
+      throw new Error('remove-session-attachment: illegal fileName（路径分隔符 / .. / 控制字符 / 空串）')
+    }
+    // getAttachmentsDir 内已校验 sessionId 字符集（防路径穿越）
+    const dir = getAttachmentsDir(sessionId)
+    const target = resolve(dir, fileName)
+    if (!isStrictlyUnder(dir, target)) {
+      throw new Error('remove-session-attachment: fileName resolves outside attachments dir')
+    }
+    // sidecar 引用检查（防误删已发送附件——唯一事实源，语义见方法头注释）
+    const sidecarPath = join(dir, 'segments.json')
+    if (existsSync(sidecarPath)) {
+      let entries: SegmentsMetadataEntry[] | null = null
+      try {
+        const parsed = JSON.parse(readFileSync(sidecarPath, 'utf-8')) as SegmentsMetadataFile
+        if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) entries = parsed.entries
+      } catch {
+        // 读不了/解析不了 → entries 保持 null，降级为 unverifiable（下方统一告警拒删）
+        entries = null
+      }
+      if (entries === null) {
+        console.warn('[session-service] removeAttachment: segments.json 空/损坏，无法证明附件未被引用，拒绝删除（防误删已发送附件）', fileName)
+        return { removed: false, reason: 'unverifiable' }
+      }
+      const referenced = entries.some((entry) =>
+        entry.segments.some((seg) => seg.type === 'image' && seg.fileName === fileName),
+      )
+      if (referenced) return { removed: false, reason: 'referenced' }
+    }
+    if (!existsSync(target)) return { removed: false, reason: 'not_found' }
+    // mac 走废纸篓（可恢复）；trash 失败保留原地 + 抛结构化错误（含恢复指引），向上透传
+    await this.trashPort.trashFile(target)
+    return { removed: true }
   }
 
   /**

@@ -1060,8 +1060,11 @@ export default [
     // [gate mobile-optimize 2026-12-05] dev-0.13.9 并入（refreshModelSnapshot 按需重载接线
     // + 压缩估算 fetch fallback 兑底）折算 688 > 680 微超——同型提额 690，软上限保留，
     // 超限即再暴露，勿再增行。
+    // [mobile 债务 W2 2026-12-07] removeAttachment 一行委托入列（壳层移除附件 → runtime 删
+    // attachments 文件，防孤儿），折算 704 > 690 微超——同型提额 710，软上限保留，
+    // 超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 690, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 710, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] [u7a 生产补挂 2026-09-12] EngineClient 是引擎协议客户端唯一聚合点

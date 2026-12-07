@@ -3,8 +3,9 @@
  *
  * 数据面：条目 = image segment 同构形态（writeImage 回执直存——path/fileName/displayName/
  * id/needsMigrate 与桌面 handleImagePaste badge 通路同源，零新传输契约；B4 裁决仅图片）。
- * 状态机 selecting→uploading→ready/failed（失败显式错误 + 重试/删除，不静默丢附件、
- * 不发占位文本——spec §10.13「上传失败不发送占位文本」）。
+ * 状态机 uploading→ready/failed/removing（removing = mobile 债务 W2：ready 条目移除中——
+ * 壳层条目跟随 runtime 删除回执收终，失败回 tray 标 failed；失败显式错误 + 重试/删除，
+ * 不静默丢附件、不发占位文本——spec §10.13「上传失败不发送占位文本」）。
  *
  * 存储 = 模块级 per-session Map（ADR-0049 分区范式 + registerSessionCleanup 删除级联；
  * D3 草稿内存同款纪律——附件是发送前瞬态，落盘事实在会话树 attachments/（runtime 侧），
@@ -13,13 +14,14 @@
 import { ref, type Ref } from 'vue'
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
+import * as sessionApi from '@taiji/core/transport/api/domains/session'
 
 /** 附件条目（image segment 同构 + 壳层上传状态） */
 export interface AttachmentEntry { // oe-exempt:20261207:wip:附件条目数据契约（唯一消费场景——tray/发送拼装；第 2 变体出现即内联）
   id: string
   name: string
   mimeType: string
-  state: 'uploading' | 'ready' | 'failed'
+  state: 'uploading' | 'ready' | 'failed' | 'removing'
   path?: string
   fileName?: string
   displayName?: string
@@ -64,15 +66,19 @@ export function addUploadingAttachment(sid: string, id: string, name: string, mi
   listRefOf(sid).value = [...list]
 }
 
-/** 上传回执落位（ready：image segment 形态齐备） */
-export function markAttachmentReady(sid: string, id: string, path: string, fileName: string, displayName: string, needsMigrate: boolean): void {
+/** 上传回执落位（ready：image segment 形态齐备）。
+ *  返回 false = 条目已被移除（上传期间用户取消）——调用方（attachment-upload）据 false
+ *  补发 runtime 删除 RPC（mobile 债务 W2 回执后补删，fileName 只有回执里有）。 */
+export function markAttachmentReady(sid: string, id: string, path: string, fileName: string, displayName: string, needsMigrate: boolean): boolean {
   const list = attachmentsBySid.get(sid) ?? []
   const idx = list.findIndex((a) => a.id === id)
   if (idx >= 0) {
     list[idx] = { ...list[idx], state: 'ready', path, fileName, displayName, needsMigrate }
     attachmentsBySid.set(sid, list)
     listRefOf(sid).value = [...list]
+    return true
   }
+  return false
 }
 
 /** 上传失败（显式错误态 + 重试/删除入口，spec §10.13） */
@@ -86,11 +92,54 @@ export function markAttachmentFailed(sid: string, id: string, error?: string): v
   }
 }
 
-/** 移除（badge x / 发送清空共用；角标同步——数量派生自列表长度） */
-export function removeAttachment(sid: string, id: string): void {
+/** 摘除壳层条目（双容器同步——模块内既有写法逐份内联） */
+function dropEntry(sid: string, id: string): void {
   const list = (attachmentsBySid.get(sid) ?? []).filter((a) => a.id !== id)
   attachmentsBySid.set(sid, list)
   listRefOf(sid).value = [...list]
+}
+
+/** 就地更新单条（双容器同步） */
+function patchEntry(sid: string, id: string, patch: Partial<AttachmentEntry>): void {
+  const list = attachmentsBySid.get(sid) ?? []
+  const idx = list.findIndex((a) => a.id === id)
+  if (idx < 0) return
+  list[idx] = { ...list[idx], ...patch }
+  attachmentsBySid.set(sid, list)
+  listRefOf(sid).value = [...list]
+}
+
+/** 移除（badge x / 失败移除 / 移除重试共用；角标同步——数量派生自列表长度）。
+ *
+ * mobile 债务 W2：runtime 侧 attachments 文件同步清理——
+ * - ready/removing 条目（有 fileName，writeImage 已落盘）经 session.removeAttachment RPC
+ *   删 runtime 文件；回执 removed:false + reason 是裁决不是错误（referenced=已发送附件
+ *   仍被对话引用必须保留 / not_found=已不在幂等），壳层草稿条目两情形都完成摘除；
+ * - RPC 抛错（transport 断连 / 校验拒绝 / trash 失败）→ 条目回 tray 标 failed +
+ *   runtime/transport 可操作文案（显式失败不静默；条目保留 fileName，重试钮可真重发 RPC）；
+ * - uploading/failed 条目（无 fileName）纯壳层摘除——uploading 的 runtime 文件由
+ *   attachment-upload.ts 回执到达后补删（事实驱动口径：取消 = 壳层条目消失；
+ *   fileName 只有回执里有，等回执到达再删，不猜）。 */
+export async function removeAttachment(sid: string, id: string): Promise<void> {
+  const list = attachmentsBySid.get(sid) ?? []
+  const entry = list.find((a) => a.id === id)
+  if (!entry) return
+  if (entry.fileName) {
+    // removing 态：x 钮禁用 + loading（最小 loading 态）；收终后摘除或回 failed
+    patchEntry(sid, id, { state: 'removing' })
+    try {
+      const receipt = await sessionApi.removeAttachment({ sessionId: sid, fileName: entry.fileName })
+      if (!receipt.removed) {
+        // 裁决保留（referenced）/幂等（not_found）：文件留给对话回填，壳层草稿条目完成摘除
+        console.warn('[attachments] runtime kept attachment file:', receipt.reason, entry.fileName)
+      }
+      dropEntry(sid, id)
+    } catch (e) {
+      patchEntry(sid, id, { state: 'failed', error: e instanceof Error ? e.message : 'remove failed' })
+    }
+    return
+  }
+  dropEntry(sid, id)
 }
 
 /** 发送成功后清掉**本次携带**的 ready 条目（S3-B02：按 id 集清，不按状态全量清——

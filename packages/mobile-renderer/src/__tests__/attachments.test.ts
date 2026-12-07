@@ -1,8 +1,22 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   addUploadingAttachment, attachmentsOf, clearReadyAttachments, markAttachmentFailed,
   markAttachmentReady, newAttachmentId, readyImageSegmentsOf, removeAttachment,
 } from '../shell/attachments'
+import { removeAttachment as removeAttachmentRpc } from '@taiji/core/transport/api/domains/session'
+
+// session 域 RPC mock（mobile 债务 W2）：壳层 removeAttachment 对 ready 条目经
+// session.removeAttachment 删 runtime 文件——单测不连 runtime，注入可控回执/抛错。
+vi.mock('@taiji/core/transport/api/domains/session', () => ({
+  removeAttachment: vi.fn(async () => ({ removed: true as boolean })),
+}))
+
+const removeRpc = vi.mocked(removeAttachmentRpc)
+
+afterEach(() => {
+  removeRpc.mockClear()
+  removeRpc.mockImplementation(async () => ({ removed: true as boolean }))
+})
 
 describe('attachments per-session 分区（r2-s3 G6）', () => {
   it('新增 uploading → 回执 ready → image segment 投影', () => {
@@ -16,12 +30,12 @@ describe('attachments per-session 分区（r2-s3 G6）', () => {
     expect(segs[0]).toMatchObject({ type: 'image', path: '/path/img.png', fileName: 'img.png' })
   })
 
-  it('失败态显式错误 + 移除（badge x / 重试共用 removeAttachment）', () => {
+  it('失败态显式错误 + 移除（badge x / 重试共用 removeAttachment）', async () => {
     addUploadingAttachment('s-b', 'id2', 'a.jpg', 'image/jpeg')
     markAttachmentFailed('s-b', 'id2')
     expect(attachmentsOf('s-b').value[0].state).toBe('failed')
     expect(readyImageSegmentsOf('s-b')).toHaveLength(0)
-    removeAttachment('s-b', 'id2')
+    await removeAttachment('s-b', 'id2')
     expect(attachmentsOf('s-b').value).toHaveLength(0)
   })
 
@@ -44,5 +58,60 @@ describe('attachments per-session 分区（r2-s3 G6）', () => {
 
   it('newAttachmentId 唯一性', () => {
     expect(newAttachmentId()).not.toBe(newAttachmentId())
+  })
+})
+
+// ── mobile 债务 W2：runtime 附件删除 RPC 接入 ──────────────────────────────
+
+describe('attachments · removeAttachment runtime 同步（mobile 债务 W2）', () => {
+  it('ready 条目移除 → 经 session.removeAttachment RPC（fileName 取条目）+ 壳层摘除；readyImageSegments 投影同步排除 removing 态', async () => {
+    addUploadingAttachment('w2-a', 'r1', 'shot.png', 'image/png')
+    markAttachmentReady('w2-a', 'r1', '/data/att/uuid-shot.png', 'uuid-shot.png', 'shot.png', false)
+    expect(readyImageSegmentsOf('w2-a')).toHaveLength(1)
+    const done = removeAttachment('w2-a', 'r1')
+    // removing 态立即可见（x 钮禁用依据）且不进发送投影
+    expect(attachmentsOf('w2-a').value[0]?.state).toBe('removing')
+    expect(readyImageSegmentsOf('w2-a')).toHaveLength(0)
+    await done
+    expect(removeRpc).toHaveBeenCalledWith({ sessionId: 'w2-a', fileName: 'uuid-shot.png' })
+    expect(attachmentsOf('w2-a').value).toHaveLength(0)
+  })
+
+  it('RPC 裁决 removed:false（referenced/not_found）→ 壳层草稿条目仍摘除（文件留给对话回填，裁决非失败）', async () => {
+    addUploadingAttachment('w2-b', 'r2', 'sent.png', 'image/png')
+    markAttachmentReady('w2-b', 'r2', '/data/att/uuid-sent.png', 'uuid-sent.png', 'sent.png', false)
+    removeRpc.mockResolvedValueOnce({ removed: false, reason: 'referenced' })
+    await removeAttachment('w2-b', 'r2')
+    expect(attachmentsOf('w2-b').value).toHaveLength(0)
+  })
+
+  it('RPC 抛错 → 条目回 tray 标 failed + 可操作文案，fileName 保留（重试可真重发 RPC）', async () => {
+    addUploadingAttachment('w2-c', 'r3', 'x.png', 'image/png')
+    markAttachmentReady('w2-c', 'r3', '/data/att/uuid-x.png', 'uuid-x.png', 'x.png', false)
+    removeRpc.mockRejectedValueOnce(new Error('移入废纸篓失败（Finder 未在 5s 内响应）'))
+    await removeAttachment('w2-c', 'r3')
+    const left = attachmentsOf('w2-c').value
+    expect(left).toHaveLength(1)
+    expect(left[0]).toMatchObject({ state: 'failed', fileName: 'uuid-x.png', error: expect.stringContaining('移入废纸篓失败') })
+    // 重试（同入口）真重发 RPC
+    await removeAttachment('w2-c', 'r3')
+    expect(removeRpc).toHaveBeenCalledTimes(2)
+  })
+
+  it('uploading 条目（无 fileName）移除 → 纯壳层摘除，不触达 RPC（runtime 文件由回执后补删兜底）', async () => {
+    addUploadingAttachment('w2-d', 'u1', 'y.png', 'image/png')
+    await removeAttachment('w2-d', 'u1')
+    expect(attachmentsOf('w2-d').value).toHaveLength(0)
+    expect(removeRpc).not.toHaveBeenCalled()
+  })
+
+  it('markAttachmentReady 未命中（上传期间条目已移除）→ 返回 false（回执后补删的裁决依据）', async () => {
+    addUploadingAttachment('w2-e', 'u2', 'z.png', 'image/png')
+    await removeAttachment('w2-e', 'u2')
+    const delivered = markAttachmentReady('w2-e', 'u2', '/p', 'uuid-z.png', 'z.png', false)
+    expect(delivered).toBe(false)
+    // 对照：条目在场时命中返回 true
+    addUploadingAttachment('w2-e', 'u3', 'w.png', 'image/png')
+    expect(markAttachmentReady('w2-e', 'u3', '/p', 'uuid-w.png', 'w.png', false)).toBe(true)
   })
 })
