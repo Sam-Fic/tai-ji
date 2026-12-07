@@ -1,0 +1,5 @@
+---
+"@zhushanwen/extension-protocol": minor
+---
+
+Add the quota-watch contract surface for the provider-aggregation watch feature: two customType contracts `quota-watch:finished` (delivery-side producer/consumer schemas for the wake-up and failure notices, reason vocabulary covering recovered / deadline / terminated / first-query-failed / poll-failed / no-window plus the delivery-synthesized no-result) and `quota-watch:hint` (route-exhaustion arm-hint payload with providerIds and memberRefs index-aligned), both registered in the contracts index. Add provider-store-paths helpers `getQuotaWatchDir` / `getQuotaWatchStatePath` / `getQuotaWatchResultPath` / `getQuotaWatchLogPath` (session-tree `ext-sessions/<sessionId>/quota-watch/` formulas shared by the extension writer and the CLI writer) and `getQuotaSecretPath`. Register both notice customTypes in the system-notice registry: `quota-watch:finished` as a result-audience delivery-port notice, `quota-watch:hint` as an agent-audience non-display immediate-channel notice (context-only injection, no turn trigger).

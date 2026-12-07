@@ -18,8 +18,14 @@ const REPO_ROOT = existsSync(join(process.cwd(), 'scripts', 'bundle-extensions.m
   ? process.cwd()
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const EXT_SRC = join(REPO_ROOT, 'extensions/universal/provider-aggregation/src')
+const EXT_ASSETS = join(REPO_ROOT, 'extensions/universal/provider-aggregation/assets')
 const E2E_DIR = join(REPO_ROOT, 'extensions/universal/provider-aggregation/e2e')
 const ENGINE_DIR = join(REPO_ROOT, 'packages/runtime/src/services/quota-providers')
+const BUILD_SCRIPTS = [
+  'scripts/bundle-extensions.mjs',
+  'scripts/lib/staged-asset-dirs.mjs',
+  'scripts/verify-staged-extensions.mjs',
+].map((p) => join(REPO_ROOT, p))
 
 const fail = (msg) => { console.error(`[static-scan] FAIL: ${msg}`); process.exit(1) }
 
@@ -107,10 +113,13 @@ function scanDataDirGuard() {
 
 /** P6 no-skill-cli-path：G7 并入后扩展与构建配置不得引用 quota-wait 技能目录。 */
 function scanNoSkillCliPath() {
+  // 范围 = 扩展 src 全量（含 quota-watch/cli——CLI 已收编进包，同样不得残留技能目录
+  // 依赖；no-timers 对 CLI 的豁免只针对定时器形态）+ assets + e2e 探针 + 构建脚本
   const files = [
-    ...readAll(extensionSourceFiles()),
-    ...readAll(walk(E2E_DIR).filter((f) => f.endsWith('.mjs'))).map(({ file, text }) => ({ file, text })),
-    { file: join(REPO_ROOT, 'scripts/bundle-extensions.mjs'), text: readFileSync(join(REPO_ROOT, 'scripts/bundle-extensions.mjs'), 'utf8') },
+    ...readAll(walk(EXT_SRC).filter((f) => f.endsWith('.ts'))),
+    ...readAll(walk(EXT_ASSETS)),
+    ...readAll(walk(E2E_DIR).filter((f) => f.endsWith('.mjs'))),
+    ...readAll(BUILD_SCRIPTS),
   ]
   const hits = []
   for (const { file, text } of files) {
