@@ -76,6 +76,9 @@ function isPiBinaryExecPath(execPath: string): boolean {
  * 组装 pi 子进程的 spawn 调用。
  *
  * 决策链（按优先级）：
+ *   0. env 锚定（TAIJI_AGENT_PI_EXECUTABLE，runtime L0 注入）→ 锚定 binary <args>
+ *      （basename ∈ pi 二进制白名单 + 磁盘存在双判据；杜绝分支 3 的 PATH 兜底被
+ *      用户全局同名 pi 静默劫持——2026-12-07 undici 事故治本）
  *   1. 本进程从 pi 入口启动（argv[1] basename ∈ pi 发行入口白名单 + 真实磁盘文件
  *      + 非 bun 虚拟路径）→ <execPath> <argv[1]> <userArgs>（复现启动方式）
  *   2. execPath 自身即 pi 二进制（basename ∈ pi 二进制命名白名单）→ <execPath> <userArgs>
@@ -106,6 +109,20 @@ function currentScriptExists(): boolean {
 }
 
 export function getPiInvocation(userArgs: string[]): PiInvocation {
+  // 分支 0：runtime 注入的锚定 pi 可执行文件（TAIJI_AGENT_PI_EXECUTABLE，SDK L0 键）——
+  // 显式锚定最高优先：打包态 taiji 的分支 3 走 PATH 按名 "pi" 兜底，用户机器 PATH 上
+  // 存在同名全局 pi（任意版本/任意宿主形态）时静默劫持——2026-12-07 事故：nvm 全局
+  // pi 1.1.0（Node 宿主）加载 staged network-proxy 的 undici 顶层 import 解析失败，
+  // subagent 全量 2 秒即死（turns=0）。资格判据 = basename 命中 pi 二进制命名白名单
+  // + 磁盘存在（env 残留失效时不得劫持正常兜底）。缺省 env = 行为不变（PATH 兜底）。
+  const anchored = process.env.TAIJI_AGENT_PI_EXECUTABLE;
+  if (
+    anchored !== undefined && anchored !== '' &&
+    isPiBinaryExecPath(anchored) && fs.existsSync(anchored)
+  ) {
+    return { command: anchored, args: userArgs };
+  }
+
   const currentScript = process.argv[1];
   const isBunVirtualScript = currentScript?.startsWith(BUN_VIRTUAL_PREFIX);
 

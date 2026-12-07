@@ -149,6 +149,8 @@ type ResolvedControlPaths = {
   dataDir: string
   projectRoot: string
   piDir: string | undefined
+  /** 锚定 pi 可执行文件完整路径（findPiExecutable 产物；launch env 注入 TAIJI_AGENT_PI_EXECUTABLE）。 */
+  piExecutable: string | undefined
   piAgentDir: string
 }
 
@@ -173,6 +175,7 @@ function resolveControlPaths(opts: ControlServerOptions): ResolvedControlPaths {
     dataDir,
     projectRoot,
     piDir: piCommand !== 'pi' ? dirname(piCommand) : undefined,
+    piExecutable: piCommand !== 'pi' ? piCommand : undefined,
     piAgentDir: opts.piAgentDir ?? getPiAgentDir(),
   }
 }
@@ -299,6 +302,7 @@ export class SubagentControlServer {
   private readonly engineNodeEnv: Record<string, string>
   private readonly runtimeEnv: NodeJS.ProcessEnv
   private readonly piDir: string | undefined
+  private readonly piExecutable: string | undefined
   private readonly piAgentDir: string
   private readonly resolveLaunch: (opts: EngineNodeLaunchOptions) => Promise<EngineNodeLaunch>
   private readonly execPath: string | undefined
@@ -328,6 +332,7 @@ export class SubagentControlServer {
     this.killPlatform = opts.killPlatform ?? process.platform
     this.killGroup = opts.killGroup ?? killEngineGroup
     this.piDir = paths.piDir
+    this.piExecutable = paths.piExecutable
     this.piAgentDir = paths.piAgentDir
     this.mirror = new SubagentMirrorHub(
       opts.publish !== undefined ? { publish: opts.publish } : {},
@@ -730,6 +735,7 @@ export class SubagentControlServer {
       electronRunAsNode: launch.electronRunAsNode,
       envPrefixes: spec.envPrefixes,
       piAgentDir: this.piAgentDir,
+      piExecutable: this.piExecutable,
       piDir: this.piDir,
       controlSocket: this.socketPath,
       rootSessionId: spec.rootSessionId,
