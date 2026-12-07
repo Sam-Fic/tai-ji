@@ -92,6 +92,7 @@
           :credential-status="pluginSource.statusOf(p.id)"
           :route-refs="routeRefsOf(p.id)"
           :instance-of-name="instanceBaseNameOf(p)"
+          :display-name="providerLabelOf(p)"
           @toggle="toggleExpand"
           @toggle-enabled="onToggleEnabled(p, $event)"
           @set-default="onSetDefaultModel"
@@ -220,7 +221,7 @@ import type {
   SetProviderData,
   ProviderId,
 } from '@taiji/shared'
-import { collectProviderRouteRefs } from '@taiji/shared'
+import { buildProviderLabelIndex, collectProviderRouteRefs } from '@taiji/shared'
 import { getSettingsTransport, getSettingsStore, useSettings } from '@taiji/core'
 import type { RoutePageFocus } from '@taiji/ui/features/settings'
 import { useQuotaStore } from '@/stores/quota'
@@ -570,6 +571,16 @@ function onOpenRouteRef(focus: RoutePageFocus): void {
 function instanceBaseNameOf(p: ProviderInfo): string | undefined {
   if (p.kind !== 'instance' || p.instanceOf === undefined) return undefined
   return props.providers.find((b) => b.id === p.instanceOf)?.name ?? p.instanceOf
+}
+
+// ── 行名标签（provider-instance-identity K4①）──
+// 标签索引对全量 props.providers 现算（原语内部排除 aggregation）；同名消歧串由 shared 原语
+// 单点产出，本页不拼串。编辑体名称输入框仍绑原始 provider.name（标签不进表单，K4 不消费位）。
+const providerLabelIndex = computed(() => buildProviderLabelIndex(props.providers))
+
+/** 行名标签读取（索引未含该 id = 理论不可达，回退原始 name 防 undefined 渲染）。 */
+function providerLabelOf(p: ProviderInfo): string {
+  return providerLabelIndex.value.get(p.id) ?? p.name
 }
 
 /** 列表里是否有实例行（有则常驻「下次会话生效」提示，K1 明示义务） */

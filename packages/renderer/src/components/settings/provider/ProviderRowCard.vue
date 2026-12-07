@@ -13,6 +13,7 @@
   -->
   <div
     data-testid="provider-card"
+    :data-provider-id="provider.id"
     class="rounded-md bg-surface p-[12px_14px] hover:bg-surface-hover"
   >
     <!-- 行头（demo .prow：状态点/开关/名称/徽标/计数/删除/chevron，gap 12px） -->
@@ -43,7 +44,7 @@
         :role="rowExpandable ? 'button' : undefined"
         :aria-expanded="rowExpandable ? expanded : undefined"
         @click="rowExpandable && emit('toggle', provider.id)"
-      >{{ isNew ? t('settings.provider.newProvider') : provider.name }}</span>
+      >{{ isNew ? t('settings.provider.newProvider') : (displayName ?? provider.name) }}</span>
 
       <!-- 实例标识徽章（provider-instances 设计：instanceOf 关系可见，与 base 行并存可辨）。
            首实例（id = instanceOf，base 行不存在、自身即该渠道唯一行）不展示——关系退化，
@@ -280,6 +281,13 @@ const props = defineProps<{
   routeRefs?: AggregationProviderRouteRefs
   /** 实例行 base 展示名（provider-instances 设计：instanceOf 徽标文案用；非实例行恒 undefined） */
   instanceOfName?: string
+  /**
+   * 行名标签（provider-instance-identity K4①/K3）：buildProviderLabelIndex 对全量列表现算
+   * 后按行下发（唯一名 = 原始 name、同名 = `name (id)`、空白名 = id）。undefined = 索引
+   * 未下发（回退 provider.name 原值）——仅组件独立复用态；父页正常链路恒有值。编辑体
+   * 名称输入框仍绑原始 provider.name，标签不进表单。
+   */
+  displayName?: string
 }>()
 
 const emit = defineEmits<{

@@ -144,6 +144,29 @@ describe('ProviderPage', () => {
     hasOverride: false,
   }
 
+  /** 首实例 fixture（id = instanceOf：首实例态无徽章；同名消歧用例的 instance 侧） */
+  const FIRST_INSTANCE_P: ProviderInfo = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    kind: 'instance',
+    instanceOf: 'anthropic',
+  }
+
+  /** 同名 custom fixture（provider-instance-identity T3 形态：手工 custom 与首实例撞名） */
+  const SAME_NAME_CUSTOM_P: ProviderInfo = {
+    id: 'pinst-id-custom',
+    name: 'Anthropic',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [{ id: 'custom-model', name: 'Custom Model' }],
+    kind: 'custom',
+  }
+
   let wrapper: ReturnType<typeof mount> | null = null
 
   beforeEach(() => {
@@ -181,6 +204,7 @@ describe('ProviderPage', () => {
             emits: ['oauthLogin', 'oauthLogout', 'saved', 'cancel'],
             template: `<div data-testid="provider-edit-body-stub">
             <span data-testid="stub-kind">{{ provider?.kind ?? "new" }}</span>
+            <input data-testid="provider-edit-name" :value="provider?.name" readonly />
             <span data-testid="stub-oauth-supported">{{ oauthSupported ? 'supported' : 'unsupported' }}</span>
             <span data-testid="stub-oauth-present">{{ oauthPresent === undefined ? 'unknown' : oauthPresent ? 'present' : 'absent' }}</span>
             <button data-testid="stub-oauth-login-btn" @click="$emit('oauthLogin')">login</button>
@@ -406,6 +430,34 @@ describe('ProviderPage', () => {
       const badge = wrapper.find('[data-testid="provider-instance-badge"]')
       expect(badge.exists()).toBe(true)
       expect(badge.text()).toContain('Anthropic')
+    })
+
+    it('同名消歧：instance anthropic 行与同名 custom 行行名各带 id 后缀，唯一名行不加（K4①标签原语）', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      const cardTextOf = (id: string) =>
+        wrapper.find(`[data-testid="provider-card"][data-provider-id="${id}"]`).text()
+      // 同名两行：标签 = `name (id)`（shared 原语产出，行名 span 消费）
+      expect(cardTextOf('anthropic')).toContain('Anthropic (anthropic)')
+      expect(cardTextOf('pinst-id-custom')).toContain('Anthropic (pinst-id-custom)')
+      // 唯一名行：无消歧后缀（常态噪音防入）
+      const unique = cardTextOf('anthropic-2')
+      expect(unique).toContain('Anthropic-2')
+      expect(unique).not.toContain('(anthropic-2)')
+    })
+
+    it('原始别名不泄漏：展开同名 custom 行 → 编辑体名称 = 原始 name（消歧标签不进表单，K4 不消费位）', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      const card = wrapper.find('[data-testid="provider-card"][data-provider-id="pinst-id-custom"]')
+      await card.find('[role="button"]').trigger('click')
+      await flushPromises()
+
+      const nameInput = wrapper.find('[data-testid="provider-edit-name"]')
+      expect(nameInput.exists()).toBe(true)
+      expect((nameInput.element as HTMLInputElement).value).toBe('Anthropic')
     })
 
     it('首实例（id = instanceOf）不渲染徽标（关系退化，零 DOM）；实例行本体照常渲染', async () => {

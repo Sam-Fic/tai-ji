@@ -42,6 +42,7 @@
       "packages/extension-protocol/src/extensions/model-refresh.ts"
     ],
     "shared": [
+      "packages/shared/src/provider-label.ts",
       "packages/shared/src/provider-store-paths.ts",
       "packages/shared/src/network-proxy.ts",
       "packages/shared/src/provider.ts",
@@ -82,6 +83,7 @@
     "packages/runtime/src/transport/__tests__/aggregation-message-handler.test.ts",
     "packages/runtime/src/transport/__tests__/provider-instances-set-enabled-handler.test.ts",
     "packages/shared/src/__tests__/aggregation.test.ts",
+    "packages/shared/src/__tests__/provider-label.test.ts",
     "packages/shared/src/__tests__/provider-store-paths.test.ts",
     "packages/shared/src/__tests__/provider.test.ts",
     "packages/shared/src/__tests__/wool.test.ts"
