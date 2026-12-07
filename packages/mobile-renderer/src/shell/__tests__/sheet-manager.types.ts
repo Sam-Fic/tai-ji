@@ -41,6 +41,14 @@ export const rejectPayloadOnPlainSlot = openSheet('form', { // oe-exempt:2026120
 // @ts-expect-error toolDetail payload 形状门禁（缺 toolCallSiblingIds）
 export const rejectPartialToolPayload = openSheet('toolDetail', { sessionId: 's', toolCallId: 't' }) // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
 
+// @ts-expect-error runSettings 载荷引用形态门禁（W4：快照三件套已退役，窗口值成员即编译错）
+export const rejectSnapshotRunPayload = openSheet('runSettings', { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+  sessionId: 's',
+  observedRound: 1,
+  completedSteps: 0,
+  totalSteps: 0,
+})
+
 export function rejectMutateSiblingIds(): boolean { // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
   openSheet('toolDetail', { sessionId: 's', toolCallId: 't', toolCallSiblingIds: ['t'] })
   const p = sheetPayloadOf('toolDetail')

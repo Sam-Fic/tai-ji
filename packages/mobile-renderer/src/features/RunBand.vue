@@ -10,8 +10,9 @@
 //   toolCalls 条目本体，无源段省略——spec §9.3.3「无进度源时不显示假进度」。
 // 占用判据 = running prop（父级 isActive 同源）；无子代理时子代理段省略。
 //
-// 交互：点击 → openSheet('runSettings', 快照)（r2-s3 G4 运行设置 Sheet；数值与运行带
-// 同源传递——Sheet 零自建观察实例）；已停止不渲染不占位（停止后隐藏，强调色撤离）。
+// 交互：点击 → openSheet('runSettings', { sessionId })（r2-s3 G4 运行设置 Sheet；W4 起
+// 引用载荷——Sheet 数值经 turnObservationOf 现查观察分区实时跟随，不再快照冻结）；
+// 已停止不渲染不占位（停止后隐藏，强调色撤离）。
 import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@lucide/vue'
@@ -38,14 +39,10 @@ const { t } = useI18n()
 
 const runningCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
 
-/** 打开运行设置 Sheet（快照载荷——打开时刻观察数值，spec §9.3.8 与运行带一致） */
+/** 打开运行设置 Sheet（引用载荷：只传归属会话 id——Sheet 数值经分区读口现查，
+ *  与运行带同源实时推进；打开时刻窗口值不进载荷，sheet-manager 载荷形态判据） */
 function openRunSettings(): void {
-  openSheet('runSettings', {
-    sessionId: props.sessionId,
-    observedRound: props.observedRound,
-    completedSteps: props.completedSteps,
-    totalSteps: props.totalSteps,
-  })
+  openSheet('runSettings', { sessionId: props.sessionId })
 }
 
 /** 运行带显示 = 会话运行中（子代理计数 >0 仅决定子代理段是否出现，spec §9.3.2） */

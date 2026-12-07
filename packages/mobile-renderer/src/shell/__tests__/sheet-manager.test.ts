@@ -124,6 +124,16 @@ describe('判别联合载荷（mobile-v3 P0 枝 1）', () => {
     openSheet('model')
     expect(sheetSessionIdOf()).toBeNull()
   })
+
+  it('runSettings 载荷引用形态（W4）：只携带归属 sessionId，数值由 Sheet 现查分区', () => {
+    openSheet('runSettings', { sessionId: 'sid-run' })
+    expect(activeSheet.value).toBe('runSettings')
+    expect(sheetPayloadOf('runSettings')).toEqual({ sessionId: 'sid-run' })
+    // 形状锁：快照三件套已退役，载荷键集恒 = ['sessionId']（引用形态，无窗口值成员）
+    const p = sheetPayloadOf('runSettings')
+    expect(p !== undefined && Object.keys(p)).toEqual(['sessionId'])
+    expect(sheetSessionIdOf()).toBe('sid-run')
+  })
 })
 
 describe('焦点起点记忆（mobile-v3 P0 枝 1）', () => {

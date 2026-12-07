@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // RunSettingsSheet —— 运行设置 Sheet（r2-s3 G4，spec §9.3.7/§9.3.8）。
 //
-// 数值源纪律：轮次/步数 = 打开时刻快照（RunBand 点击经 sheet-manager payload 同源传递，
-// 零自建观察实例——u-chat 抽取纪律）；子代理数 = runningSubagentRecordsOf 即时读（与
-// RunBand 同函数同源）；模型/思考档 = liveStateOf 投影（单源，无复制）。
+// 数值源纪律（W4 快照冻结修复后）：轮次/步数 = turnObservationOf 现查观察分区（实时跟随
+// 回合推进；分区缺失→占位——观察者已卸载/会话已删的落空态，路由离开关 Sheet 契约兑住
+// 主要路径）；子代理数 = runningSubagentRecordsOf 即时读（与 RunBand 同函数同源）；
+// 模型/思考档 = liveStateOf 投影（单源，无复制）。
 // 停止本轮 = app-runtime abort（message.abort 既有通路，spec §9.3.7）；已停止态无停止
 // 按钮（重复停止无入口——§9.2.9 三处一致）。
 // 不提供暂停/继续与通知/触觉开关（spec §9.3.7 明示不新增）。
@@ -13,6 +14,7 @@ import { ChevronRight, Square } from '@lucide/vue'
 import { Sheet } from '@taiji/ui'
 import { closeSheet, openSheet, type RunSettingsSheetPayload } from '../shell/sheet-manager'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
+import { turnObservationOf } from '../features/turn-observation'
 import { chatStore, liveStateOf, useChatInstance, appendActionNotice } from '../shell/app-runtime'
 
 const props = defineProps<{ sessionId: string; payload: RunSettingsSheetPayload }>()
@@ -24,6 +26,12 @@ const live = computed(() => liveStateOf(props.sessionId))
  *  已结束 turn 仍可点 abort，且 core abort 恒 resolve → 追加假的「已中止」通知）。 */
 const turnActive = computed(() => chatStore.isActive(props.sessionId))
 const subagentCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
+/** 轮次/步数 = 观察分区读口现查（computed 体内调用即建立响应式依赖——回合推进即跟随；
+ *  分区缺失 → null → 占位，不抛错） */
+const observation = computed(() => turnObservationOf(props.payload.sessionId))
+const stepsText = computed(() =>
+  observation.value === null ? '—' : `${observation.value.completedSteps}/${observation.value.totalSteps}`,
+)
 /** 本轮已停止（S3-F2 修：spec §9.2.9 要求停止后「Sheet 子代理 / 进度显示『已结束』且操作区
  *  去强调色」——此前停止即 closeSheet，用户看不到结束态，三处状态一致无从成立）。 */
 const stopped = ref(false)
@@ -69,15 +77,15 @@ async function onStop(): Promise<void> {
       </span>
     </div>
 
-    <!-- 观察数值段（快照与运行带同源一致，spec §9.3.8） -->
+    <!-- 观察数值段（W4 起：轮次/步数实时跟随观察分区，分区缺失占位——spec §9.3.8） -->
     <dl class="grid grid-cols-3 gap-2 text-center text-xs" data-testid="mobile-run-settings-stats">
       <div class="rounded-md bg-bg-input px-1 py-2">
         <dt class="text-neutral-mid">{{ t('mobile.runSettings.round') }}</dt>
-        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-round">{{ payload.observedRound }}</dd>
+        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-round">{{ observation?.observedRound ?? '—' }}</dd>
       </div>
       <div class="rounded-md bg-bg-input px-1 py-2">
         <dt class="text-neutral-mid">{{ t('mobile.runSettings.steps') }}</dt>
-        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-steps">{{ payload.completedSteps }}/{{ payload.totalSteps }}</dd>
+        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-steps">{{ stepsText }}</dd>
       </div>
       <div
         role="button"

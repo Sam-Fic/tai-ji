@@ -9,9 +9,10 @@
 // Sheet 组件，关闭 = closeSheet()（Sheet 内部关闭动作经此出口，不各自持 open ref——
 // 散落的独立 open 状态正是 §6.13 不采用段否决的形态）。
 //
-// 载荷契约（判别联合）：带载荷 Sheet（toolDetail / diffReview）的 payload 形状以
-// SheetPayloadMap 为单一来源，SheetState 按槽名判别收窄；openSheet 重载签名在类型层
-// 强制「带载荷槽必传且形状正确、无载荷槽不接受载荷、词表外名字编译错」。
+// 载荷契约（判别联合）：带载荷 Sheet（toolDetail / diffReview / runSettings）的 payload
+// 形状以 SheetPayloadMap 为单一来源，SheetState 按槽名判别收窄；openSheet 重载签名在类型层
+// 强制「带载荷槽必传且形状正确、无载荷槽不接受载荷、词表外名字编译错」。载荷形态判据：
+// 应随后续事件变化 → 引用（id/sid，Sheet 按现查读口取值）；不应（打开那一刻的窗口）→ 值。
 //
 // 焦点起点（focusAnchor）：openSheet 仅在「全关 → 开」边沿记录当前焦点元素（null→X
 // 记录；X→Y 单槽替换与同名重开不动——起点恒属于最初打开者）；closeSheet 只清槽位，
@@ -31,17 +32,18 @@
 
 import { computed, ref, type Ref } from 'vue'
 
-/** 工具详情 Sheet 载荷（mobile-v3 P0 枝 2 消费；形状 = api.md 契约表） */
-/** runSettings 快照载荷（打开时刻的观察数值——与运行带同源传递，Sheet 零自建观察实例） */
+/** runSettings 载荷（引用形态——W4 起只传归属会话：轮次/步数由 Sheet 经
+ *  turnObservationOf 现查观察分区实时跟随，子代理数本来就地现查。前身快照三件套
+ *  （observedRound/completedSteps/totalSteps）打开即冻结，造成同面板「轮次/步数死 ×
+ *  子代理数活」的半活半死分裂——即值形态的反例；判据见文件头载荷契约段） */
 export interface RunSettingsSheetPayload {
   /** 载荷归属会话（S3-B04：此前无 sessionId，切会话后 Sheet 停在新会话 id 上显示旧数值，
    *  「停止本轮」还会中止新会话——槽位必须带归属，与 ToolDetail/DiffReview 同契约） */
   readonly sessionId: string
-  observedRound: number
-  completedSteps: number
-  totalSteps: number
 }
 
+/** 工具详情 Sheet 载荷（mobile-v3 P0 枝 2 消费；形状 = api.md 契约表；引用形态先例——
+ *  只传 id，详情面板按 id 现查 store） */
 export interface ToolDetailSheetPayload {
   /** 载荷归属会话（消费方关闭挂点按此判 config.sessions 成员资格） */
   readonly sessionId: string

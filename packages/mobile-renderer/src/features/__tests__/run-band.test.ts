@@ -49,7 +49,7 @@ describe('RunBand（M-10 运行带）', () => {
     expect(wrapper.find('[data-testid="mobile-run-band"]').exists()).toBe(false)
   })
 
-  it('运行中 → 渲染三段文案（轮次/步数/子代理），点击打开 runSettings 槽（快照载荷）', async () => {
+  it('运行中 → 渲染三段文案（轮次/步数/子代理），点击打开 runSettings 槽（引用载荷）', async () => {
     applySubagentRecords('sid-band', [
       record({ subagentId: 'bg-1', slug: 'reviewer', status: 'running' }),
       record({ subagentId: 'bg-2', slug: 'worker', status: 'running' }),
@@ -65,8 +65,9 @@ describe('RunBand（M-10 运行带）', () => {
     await band.trigger('click')
     await flushPromises()
     expect(activeSheet.value).toBe('runSettings')
-    // 快照载荷与渲染数值同源（r2-s3 G4）
-    expect(sheetState.value?.name === 'runSettings' && sheetState.value.payload.observedRound >= 1).toBe(true)
+    // 引用载荷（W4）：只传归属会话 id，数值由 Sheet 经分区读口现查（载荷形状 = sheet-manager 契约）
+    expect(sheetState.value?.name === 'runSettings' && sheetState.value.payload.sessionId === 'sid-band').toBe(true)
+    expect(sheetState.value?.name === 'runSettings' && Object.keys(sheetState.value.payload)).toEqual(['sessionId'])
   })
 
   it('无子代理时子代理段省略（无源段不显示假进度，spec §9.3.3）', () => {
