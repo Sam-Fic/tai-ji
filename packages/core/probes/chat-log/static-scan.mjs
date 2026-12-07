@@ -275,6 +275,22 @@ function check(label, ok, detail) {
   const resolveImport = createImportResolver((abs) => {
     try { return readFileSync(abs, 'utf8') } catch { return undefined }
   })
+  const scanFileForWriteHits = (abs, rel, name) => {
+    if (rel === SELF_REL || /\.(test|spec)\./.test(name)) return
+    if (rel.startsWith('apps/electron/resources/extensions/')) return
+    if (!SOURCE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return
+    let code = ''
+    try {
+      code = readFileSync(abs, 'utf8')
+    } catch {
+      return
+    }
+    for (const call of findAppendEntryCalls(code, rel, resolveImport)) {
+      if (!channels.includes(call.value)) continue
+      if (rel === mapperRel && call.value === 'taiji.client-msg-id') continue
+      writeHits.push(`${rel}:${call.line} -> ${call.value}`)
+    }
+  }
   const scan = (absDir, relDir = '') => {
     if (!existsSync(absDir)) return
     for (const name of readdirSyncSafe(absDir)) {
@@ -291,20 +307,7 @@ function check(label, ok, detail) {
         scan(abs, rel)
         continue
       }
-      if (rel === SELF_REL || /\.(test|spec)\./.test(name)) continue
-      if (rel.startsWith('apps/electron/resources/extensions/')) continue
-      if (!SOURCE_SUFFIXES.some((suffix) => name.endsWith(suffix))) continue
-      let code = ''
-      try {
-        code = readFileSync(abs, 'utf8')
-      } catch {
-        continue
-      }
-      for (const call of findAppendEntryCalls(code, rel, resolveImport)) {
-        if (!channels.includes(call.value)) continue
-        if (rel === mapperRel && call.value === 'taiji.client-msg-id') continue
-        writeHits.push(`${rel}:${call.line} -> ${call.value}`)
-      }
+      scanFileForWriteHits(abs, rel, name)
     }
   }
   for (const sourceRoot of ['extensions', 'packages', 'apps']) scan(path.join(REPO_ROOT, sourceRoot), sourceRoot)

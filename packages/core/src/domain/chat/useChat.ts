@@ -28,6 +28,7 @@ import {
   resetSubscriptionStates,
 } from '../../coordination/subscription-state'
 import type { ChatStoreInstance } from './store'
+import type { SnapshotMeta } from './store-types'
 import { historyWindowFromReply } from './truncated-window'
 import { isVirtualKey } from './lru'
 import { disposeImageCacheForSession } from './image-cache'
@@ -511,6 +512,61 @@ function handleSessionDelivery(
  * 切条，shared SSOT）回填草稿；revoked:false → 按 D8 错误码 toast（映射 SSOT 在
  * REVOKE_ERROR_TOAST_KEYS）。
  */
+type HistoryReply = Awaited<ReturnType<UseChatDeps['chatApi']['getHistory']>>
+
+function historyMetaFromReply(history: HistoryReply): SnapshotMeta {
+  return {
+    ...(history.watermark !== undefined && { watermark: history.watermark }),
+    ...(history.pathVersion !== undefined && { pathVersion: history.pathVersion }),
+    ...(history.leafEntryId !== undefined && { leafEntryId: history.leafEntryId }),
+    ...(history.windowStartOrdinal !== undefined && { windowStartOrdinal: history.windowStartOrdinal }),
+    ...(history.pending !== undefined && { pending: history.pending }),
+    ...(history.inflight !== undefined && { inflight: history.inflight }),
+    // 提示记录段随 reply 透传（撤回后的新快照同样携带）
+    ...(history.notices !== undefined && { notices: history.notices }),
+    // file_changes 记录段随 reply 透传（撤回后的新快照同样携带）
+    ...(history.fileChanges !== undefined && { fileChanges: history.fileChanges }),
+    ...(history.prepend !== undefined && { prepend: history.prepend }),
+  }
+}
+
+// 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
+// [chat-log filelog] 快照元数据随 reply 透传（无任一字段时不传 meta，调用形态不变）。
+async function refreshHistoryAfterRevoke(sid: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
+  try {
+    const history = await deps.chatApi.getHistory(sid, { reason: 'revoke' })
+    const meta = historyMetaFromReply(history)
+    if (Object.keys(meta).length > 0) chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), meta)
+    else chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
+  } catch (e) {
+    // best-effort 降级：撤回已生效（runtime ⑥校验过才 reply），重新拉取失败只 stale 不失真——
+    // warn 留痕，对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏 fire-and-forget 契约。
+    console.warn(`[useChat] post-revoke history refresh failed for ${sid}:`, e)
+  }
+}
+
+function restoreRevokeDraft(sid: string, content: string, deps: UseChatDeps): void {
+  // 草稿回填（D7）：content 含投递裸标记，剥标记/整批切条后送 composer
+  const draft = restoreRevokedDraft(content)
+  if (!draft.trim()) return
+  try {
+    deps.restoreDraft?.(sid, { text: draft })
+  } catch (e) {
+    // best-effort 降级：回填是撤回的增强不是前提（重新拉取已做，原文在旧分支文件可审计）；
+    // 壳层 DOM 故障不重抛——fire-and-forget 契约 + warn 留痕。
+    console.warn(`[useChat] post-revoke draft restore failed for ${sid}:`, e)
+  }
+}
+
+function toastRevokeFailure(error: unknown, deps: UseChatDeps): void {
+  // vid 门拒绝（防御纵深——按钮层已裁剪撤回入口，理论不可达）：专属文案指引回主会话
+  if (isVidRpcRejected(error)) {
+    deps.toast.error(deps.t('composable.vidViewReadonly'))
+    return
+  }
+  deps.toast.error(deps.t('composable.revokeFailed', { msg: toErrorMessage(error) }))
+}
+
 async function handleRevokeMessage(
   sid: string,
   targetId: string,
@@ -528,53 +584,15 @@ async function handleRevokeMessage(
   try {
     reply = await deps.chatApi.revokeMessage(sid, targetId)
   } catch (e) {
-    // vid 门拒绝（防御纵深——按钮层已裁剪撤回入口，理论不可达）：专属文案指引回主会话
-    if (isVidRpcRejected(e)) {
-      deps.toast.error(deps.t('composable.vidViewReadonly'))
-      return
-    }
-    const msg = toErrorMessage(e)
-    deps.toast.error(deps.t('composable.revokeFailed', { msg }))
+    toastRevokeFailure(e, deps)
     return
   }
   if (!reply.revoked) {
     deps.toast.error(deps.t(REVOKE_ERROR_TOAST_KEYS[reply.error]))
     return
   }
-  // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
-  // [chat-log filelog] 快照元数据随 reply 透传（无任一字段时不传 meta，调用形态不变）。
-  try {
-    const history = await deps.chatApi.getHistory(sid, { reason: 'revoke' })
-    const meta = {
-      ...(history.watermark !== undefined && { watermark: history.watermark }),
-      ...(history.pathVersion !== undefined && { pathVersion: history.pathVersion }),
-      ...(history.leafEntryId !== undefined && { leafEntryId: history.leafEntryId }),
-      ...(history.windowStartOrdinal !== undefined && { windowStartOrdinal: history.windowStartOrdinal }),
-      ...(history.pending !== undefined && { pending: history.pending }),
-      ...(history.inflight !== undefined && { inflight: history.inflight }),
-      // 提示记录段随 reply 透传（撤回后的新快照同样携带）
-      ...(history.notices !== undefined && { notices: history.notices }),
-      // file_changes 记录段随 reply 透传（撤回后的新快照同样携带）
-      ...(history.fileChanges !== undefined && { fileChanges: history.fileChanges }),
-      ...(history.prepend !== undefined && { prepend: history.prepend }),
-    }
-    if (Object.keys(meta).length > 0) chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), meta)
-    else chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
-  } catch (e) {
-    // best-effort 降级：撤回已生效（runtime ⑥校验过才 reply），重新拉取失败只 stale 不失真——
-    // warn 留痕，对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏 fire-and-forget 契约。
-    console.warn(`[useChat] post-revoke history refresh failed for ${sid}:`, e)
-  }
-  // 草稿回填（D7）：content 含投递裸标记，剥标记/整批切条后送 composer
-  const draft = restoreRevokedDraft(reply.content)
-  if (!draft.trim()) return
-  try {
-    deps.restoreDraft?.(sid, { text: draft })
-  } catch (e) {
-    // best-effort 降级：回填是撤回的增强不是前提（重新拉取已做，原文在旧分支文件可审计）；
-    // 壳层 DOM 故障不重抛——fire-and-forget 契约 + warn 留痕。
-    console.warn(`[useChat] post-revoke draft restore failed for ${sid}:`, e)
-  }
+  await refreshHistoryAfterRevoke(sid, chat, deps)
+  restoreRevokeDraft(sid, reply.content, deps)
 }
 
 /**

@@ -147,9 +147,8 @@ const ENTRY_TYPES_EXPECTED = new Set([
 // session_info / pi 未来新增 → no-op（注释明示）。
 const REDUCER_ENTRY_CASES = new Set(['message', 'compaction', 'model_change', 'branch_summary', 'custom_message', 'custom', 'label', 'usage', 'context_edit'])
 
-function checkEntryTypeCompleteness() {
-  console.log('\n[1] entry 类型全集三方对账（api.md 登记表 ↔ reducer ↔ 确认路径）')
-  // api.md 登记表行核对（防 SSOT 表漂移）
+// api.md 登记表行核对（防 SSOT 表漂移）
+function checkApiEntryTable() {
   const table = parseTable(filelogApi, '### entry 类型登记')
   const apiTypes = new Set()
   for (const row of table.slice(1)) {
@@ -161,10 +160,12 @@ function checkEntryTypeCompleteness() {
   if (missingInApi.length > 0) fail(`api.md entry 登记表缺类型：${missingInApi.join(', ')}`, '核对 docs/chat-log-filelog/api.md「entry 类型登记」表与 session-manager.d.ts 联合')
   else if (extraInApi.length > 0) fail(`api.md entry 登记表多出类型：${extraInApi.join(', ')}`, '删除行或先核对 pi SessionEntry 联合（session-manager.d.ts:128）')
   else ok(`api.md 登记表类型全集一致（${apiTypes.size} 种：${[...apiTypes].sort().join(' / ')}）`)
+}
 
-  // reducer case 全集：dispatchEntry 的 switch case + 显式 no-op（custom / label / usage /
-  // context_edit 是有 case 的 no-op；thinking_level_change / session_info 走 default no-op
-  // ——default 注释明示，机检锚定 default 分支注释里的词表）
+// reducer case 全集：dispatchEntry 的 switch case + 显式 no-op（custom / label / usage /
+// context_edit 是有 case 的 no-op；thinking_level_change / session_info 走 default no-op
+// ——default 注释明示，机检锚定 default 分支注释里的词表）
+function checkReducerEntryCases() {
   for (const t of REDUCER_ENTRY_CASES) {
     if (!new RegExp(`case '${t}':`).test(applyEntry)) {
       fail(`reducer 缺 entry case：${t}`, '在 apply-entry.ts dispatchEntry 补 case（有派生视图或显式 no-op）')
@@ -175,11 +176,13 @@ function checkEntryTypeCompleteness() {
     fail('reducer default 分支未明示 no-op 词表（thinking_level_change / session_info）',
       '在 apply-entry.ts dispatchEntry default 分支保留词表注释（未建模类型 no-op 的显式声明）')
   } else ok('reducer case 全集对齐（9 显式 case + default no-op 词表锚定）')
+}
 
-  // 确认路径：非消息类行的直通确认 = 尾读器对未配对行统一发 message.entry_appended
-  //（send 点在场）；custom_message 摘要配对谓词按 {customType, content}；bashExecution /
-  // 四 role 配对在 frameRoleAndDigest。类型名不出现在扫描分类（未配对即直通是结构性保证），
-  // 机检锚定三个结构点。
+// 确认路径：非消息类行的直通确认 = 尾读器对未配对行统一发 message.entry_appended
+//（send 点在场）；custom_message 摘要配对谓词按 {customType, content}；bashExecution /
+// 四 role 配对在 frameRoleAndDigest。类型名不出现在扫描分类（未配对即直通是结构性保证），
+// 机检锚定三个结构点。
+function checkConfirmationPath() {
   const readerSrc = readFileSync(join(repoRoot, 'packages', 'runtime', 'src', 'services', 'session', 'tail-reader.ts'), 'utf8')
   if (!readerSrc.includes("'message.entry_appended'")) {
     fail('尾读器缺未配对行直通确认帧', 'tail-reader.ts 对未配对（非消息类 / 无 live 对应）行发 message.entry_appended')
@@ -189,8 +192,10 @@ function checkEntryTypeCompleteness() {
   if (!pairsCustomMessage || !pairsFourRoles) {
     fail('确认路径配对谓词漂移', 'tail-reader-frame.ts 须覆盖四 role 配对 + custom_message 按 {customType, content} 摘要配对')
   } else ok('确认路径结构点对齐（直通确认帧 + 四 role/custom_message 配对谓词）')
+}
 
-  // message entry 细分 role：reducer 侧 dispatchMessageEntry 的 case 词表
+// message entry 细分 role：reducer 侧 dispatchMessageEntry 的 case 词表
+function checkMessageRoleCases() {
   for (const role of ['user', 'assistant', 'toolResult', 'system', 'bashExecution', 'compactionSummary', 'custom', 'branchSummary']) {
     if (!new RegExp(`case '${role}':`).test(applyEntry)) {
       fail(`reducer 缺 message role case：${role}`, '在 apply-entry.ts dispatchMessageEntry 补 case（派生或显式 no-op）')
@@ -199,6 +204,14 @@ function checkEntryTypeCompleteness() {
   if (failures.length === 0 || failures.every((f) => !f.startsWith('reducer 缺 message role'))) {
     ok('message role 细分词表对齐（8 role 全 case）')
   }
+}
+
+function checkEntryTypeCompleteness() {
+  console.log('\n[1] entry 类型全集三方对账（api.md 登记表 ↔ reducer ↔ 确认路径）')
+  checkApiEntryTable()
+  checkReducerEntryCases()
+  checkConfirmationPath()
+  checkMessageRoleCases()
 }
 
 // ── ② 提示/失效帧类型集合 ────────────────────────────────────────────────────

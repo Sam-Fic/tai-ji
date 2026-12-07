@@ -334,6 +334,121 @@ export function seqGate(sessionId: string, msg: { seq?: number }): SeqGateResult
   return { action: 'dispatch' }
 }
 
+type ReplayDispatcher = SubscriptionPorts['replay']
+
+/**
+ * applySnapshot：回放历史经 replay dispatcher 进入 routeInbound 共享路由管线
+ * （PR #175 review R1 MUST_FIX）——与 live push 同一语义：
+ * - seq 去重：已 subscribed 的 session（gap reconcile）回放消息过 seqGate，
+ *   gap 触发消息（live 已 dispatch、基线未推进）靠 gapDispatchedSeqs 簿记 drop，
+ *   缺失段逐条递进 dispatch 并推进基线；未 subscribed（initial/resubscribe）走兼容
+ *   路径全量回放。
+ * - ROUTE_TABLE effects + crossSession：回放的 session.subagents / message.complete /
+ *   session.exited / extension:* 帧与 live 一样触发 onSubagents 等兜底与
+ *   dispatchCrossSession——重连/gap 后非活跃 session 的 subagent 终态不再丢失。
+ *
+ * snapshot 元素是带 seq 的 ServerMessage（bus ring 内当前事件序列），逐条 replay
+ * 让订阅端（useChat/useSessionEvents 等）复现已发生事件。回放循环内收集已回放
+ * seq（含被 drop 的——drop 意味着该消息此前已经处理过），供 stateSnapshot 重叠去重。
+ */
+function replaySubscribeSnapshot(
+  sessionId: string,
+  reply: ServerMessageMap['session.subscribe'],
+  replay: ReplayDispatcher,
+): void {
+  const replayedSeqs = new Set<number>()
+  for (const msg of reply.snapshot) {
+    replay(sessionId, msg)
+    if (typeof msg.seq === 'number') replayedSeqs.add(msg.seq)
+  }
+  // [chat-log filelog] entries：序号 > fromOrdinal 的活跃路径 entry 确认（直接读文件）。
+  // 经同一 replay dispatcher 进入 routeInbound 管线：dispatchSession → chat 侧 applyRecord
+  // 按 ordinal 幂等接纳。gap=true 时 entries 为空（runtime 契约：必须以整张快照替换，
+  // 回放集收敛由随后的 session.history 快照承担）。
+  if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
+  // stateSnapshot（wave:remove-bandaids）：全部 state topic 的 last-value 数组（topic 清单
+  // 登记 SSOT = message-bus STATE_TYPE_KEY_MAP 静态键 + STATE_TYPE_KEY_PAYLOAD_DERIVED
+  // 载荷派生登记——新增 state topic 时两表即回放集，无第三处清单，不做计数与列举），逐条
+  // replay 让 routeInbound 兜底分支据此更新对应 store（occupancy → sessionPhase 派生，
+  // delivery → 队列区派生视图）。
+  // stateSnapshot 与 snapshot 独立（snapshot 受 fromSeq 增量过滤，stateSnapshot 是
+  // last-value 不受影响），同一条消息（同 seq）可能同时出现在两者——ring 内未溢出时
+  // snapshot 已回放过，skip 防二连击；ring 溢出后只剩 last-value 的旧消息不在
+  // replayedSeqs 内，正常回放（ADR-0055 stateSnapshot 注入语义）。
+  for (const msg of reply.stateSnapshot) {
+    if (typeof msg.seq === 'number' && replayedSeqs.has(msg.seq)) continue
+    replay(sessionId, msg)
+  }
+}
+
+function maxSeqOf(messages: readonly { seq?: number }[]): number {
+  let max = 0
+  for (const m of messages) {
+    if (typeof m.seq === 'number' && m.seq > max) max = m.seq
+  }
+  return max
+}
+
+function carryGapDispatchedSeqs(
+  existing: SubscriptionState | undefined,
+  lastSeenSeq: number,
+): Set<number> | undefined {
+  if (existing?.gapDispatchedSeqs === undefined) return undefined
+  return new Set([...existing.gapDispatchedSeqs].filter((s) => s > lastSeenSeq))
+}
+
+function hasOrdinalEvidence(
+  reply: ServerMessageMap['session.subscribe'],
+  existing: SubscriptionState | undefined,
+): boolean {
+  return reply.pathVersion !== undefined || reply.watermark !== undefined
+    || (reply.entries?.length ?? 0) > 0 || existing?.lastOrdinal !== undefined
+}
+
+function nextOrdinalBaseline(
+  reply: ServerMessageMap['session.subscribe'],
+  existing: SubscriptionState | undefined,
+): number {
+  return Math.max(
+    existing?.lastOrdinal ?? -1,
+    reply.watermark ?? -1,
+    ...(reply.entries ?? []).map((entry) => entry.ordinal),
+  )
+}
+
+/**
+ * 记基线 + 标记 subscribed（后续 routeInbound 启用 gap 检测）。
+ * lastSeq 可能小于已 dispatch 的某条 snapshot seq（ring 溢出场景）或小于 routeInbound 已更新
+ * 的 lastSeenSeq（reconcile 期间 live 消息已推进基线），取 max 保证基线不回退。
+ * stateSnapshot 内消息的 seq 也纳入 max 计算——state topic 消息同样占用 bus seqCounter。
+ * （MF-3：gap 触发后基线推进在此发生——reconcile 成功才推进，失败则保持原位可重试）
+ * [M1/W09 follow-up] 新 bus（runtime 重启，seqCounter 归零）的基线收缩不在此处理——
+ * 「reply.lastSeq < prevLastSeen」无法区分「新 seq 空间」与「同 bus RPC 快照落后于 live 推进」
+ *（后者取 min 会错误回退基线），由 resubscribeAll 在发 RPC 前重置条目解决（prevLastSeen=0）。
+ */
+function commitSubscribeBaseline(sessionId: string, reply: ServerMessageMap['session.subscribe']): void {
+  const existingNow = subscriptionStates.get(sessionId)
+  const lastSeenSeq = Math.max(
+    reply.lastSeq,
+    maxSeqOf(reply.snapshot),
+    maxSeqOf(reply.stateSnapshot),
+    existingNow?.lastSeenSeq ?? 0,
+  )
+  // gap 簿记清理：基线已覆盖的条目（<= lastSeenSeq）此后由常规 seq 去重接管，无独立
+  // 价值，清理防慢增长；超前条目保留（live gap dispatch 的消息可能晚于本 reply 的
+  // lastSeq，仍需簿记去重直到下次收敛/递进覆盖）。无残留时不写字段（state 形状最小）。
+  const carriedGapSeqs = carryGapDispatchedSeqs(existingNow, lastSeenSeq)
+  const ordinalFields = hasOrdinalEvidence(reply, existingNow)
+    ? { lastOrdinal: nextOrdinalBaseline(reply, existingNow) }
+    : {}
+  subscriptionStates.set(
+    sessionId,
+    carriedGapSeqs !== undefined && carriedGapSeqs.size > 0
+      ? { lastSeenSeq, ...ordinalFields, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
+      : { lastSeenSeq, ...ordinalFields, subscribed: true },
+  )
+}
+
 /**
  * 订阅指定 session 的 live 事件流（幂等：已 subscribed 则 no-op）。
  *
@@ -393,83 +508,85 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
       console.warn(`[core/subscription-state] subscribe failed for session ${sessionId}:`, e)
       return
     }
-
-    // applySnapshot：回放历史经 replay dispatcher 进入 routeInbound 共享路由管线
-    // （PR #175 review R1 MUST_FIX）——与 live push 同一语义：
-    // - seq 去重：已 subscribed 的 session（gap reconcile）回放消息过 seqGate，
-    //   gap 触发消息（live 已 dispatch、基线未推进）靠 gapDispatchedSeqs 簿记 drop，
-    //   缺失段逐条递进 dispatch 并推进基线；未 subscribed（initial/resubscribe）走兼容
-    //   路径全量回放。
-    // - ROUTE_TABLE effects + crossSession：回放的 session.subagents / message.complete /
-    //   session.exited / extension:* 帧与 live 一样触发 onSubagents 等兜底与
-    //   dispatchCrossSession——重连/gap 后非活跃 session 的 subagent 终态不再丢失。
-    //
-    // snapshot 元素是带 seq 的 ServerMessage（bus ring 内当前事件序列），逐条 replay
-    // 让订阅端（useChat/useSessionEvents 等）复现已发生事件。回放循环内收集已回放
-    // seq（含被 drop 的——drop 意味着该消息此前已经处理过），供 stateSnapshot 重叠去重。
-    const replayedSeqs = new Set<number>()
-    for (const msg of reply.snapshot) {
-      replay(sessionId, msg)
-      if (typeof msg.seq === 'number') replayedSeqs.add(msg.seq)
-    }
-
-    // [chat-log filelog] entries：序号 > fromOrdinal 的活跃路径 entry 确认（直接读文件）。
-    // 经同一 replay dispatcher 进入 routeInbound 管线：dispatchSession → chat 侧 applyRecord
-    // 按 ordinal 幂等接纳。gap=true 时 entries 为空（runtime 契约：必须以整张快照替换，
-    // 回放集收敛由随后的 session.history 快照承担）。
-    if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
-
-    // stateSnapshot（wave:remove-bandaids）：全部 state topic 的 last-value 数组（topic 清单
-    // 登记 SSOT = message-bus STATE_TYPE_KEY_MAP 静态键 + STATE_TYPE_KEY_PAYLOAD_DERIVED
-    // 载荷派生登记——新增 state topic 时两表即回放集，无第三处清单，不做计数与列举），逐条
-    // replay 让 routeInbound 兜底分支据此更新对应 store（occupancy → sessionPhase 派生，
-    // delivery → 队列区派生视图）。
-    // stateSnapshot 与 snapshot 独立（snapshot 受 fromSeq 增量过滤，stateSnapshot 是
-    // last-value 不受影响），同一条消息（同 seq）可能同时出现在两者——ring 内未溢出时
-    // snapshot 已回放过，skip 防二连击；ring 溢出后只剩 last-value 的旧消息不在
-    // replayedSeqs 内，正常回放（ADR-0055 stateSnapshot 注入语义）。
-    for (const msg of reply.stateSnapshot) {
-      if (typeof msg.seq === 'number' && replayedSeqs.has(msg.seq)) continue
-      replay(sessionId, msg)
-    }
-
-    // 记基线 + 标记 subscribed（后续 routeInbound 启用 gap 检测）。
-    // lastSeq 可能小于已 dispatch 的某条 snapshot seq（ring 溢出场景）或小于 routeInbound 已更新
-    // 的 lastSeenSeq（reconcile 期间 live 消息已推进基线），取 max 保证基线不回退。
-    // stateSnapshot 内消息的 seq 也纳入 max 计算——state topic 消息同样占用 bus seqCounter。
-    // （MF-3：gap 触发后基线推进在此发生——reconcile 成功才推进，失败则保持原位可重试）
-    // [M1/W09 follow-up] 新 bus（runtime 重启，seqCounter 归零）的基线收缩不在此处理——
-    // 「reply.lastSeq < prevLastSeen」无法区分「新 seq 空间」与「同 bus RPC 快照落后于 live 推进」
-    //（后者取 min 会错误回退基线），由 resubscribeAll 在发 RPC 前重置条目解决（prevLastSeen=0）。
-    const existingNow = subscriptionStates.get(sessionId)
-    const prevLastSeen = existingNow?.lastSeenSeq ?? 0
-    const maxSnapshotSeq = reply.snapshot.reduce((max, m) => (typeof m.seq === 'number' && m.seq > max ? m.seq : max), 0)
-    const maxStateSnapshotSeq = reply.stateSnapshot.reduce((max, m) => (typeof m.seq === 'number' && m.seq > max ? m.seq : max), 0)
-    const lastSeenSeq = Math.max(reply.lastSeq, maxSnapshotSeq, maxStateSnapshotSeq, prevLastSeen)
-    // gap 簿记清理：基线已覆盖的条目（<= lastSeenSeq）此后由常规 seq 去重接管，无独立
-    // 价值，清理防慢增长；超前条目保留（live gap dispatch 的消息可能晚于本 reply 的
-    // lastSeq，仍需簿记去重直到下次收敛/递进覆盖）。无残留时不写字段（state 形状最小）。
-    const carriedGapSeqs = existingNow?.gapDispatchedSeqs
-      ? new Set([...existingNow.gapDispatchedSeqs].filter((s) => s > lastSeenSeq))
-      : undefined
-    const lastOrdinal = Math.max(
-      existingNow?.lastOrdinal ?? -1,
-      reply.watermark ?? -1,
-      ...(reply.entries ?? []).map((entry) => entry.ordinal),
-    )
-    const hasOrdinal = reply.pathVersion !== undefined || reply.watermark !== undefined
-      || (reply.entries?.length ?? 0) > 0 || existingNow?.lastOrdinal !== undefined
-    const ordinalFields = hasOrdinal ? { lastOrdinal } : {}
-    subscriptionStates.set(
-      sessionId,
-      carriedGapSeqs && carriedGapSeqs.size > 0
-        ? { lastSeenSeq, ...ordinalFields, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
-        : { lastSeenSeq, ...ordinalFields, subscribed: true },
-    )
+    replaySubscribeSnapshot(sessionId, reply, replay)
+    commitSubscribeBaseline(sessionId, reply)
     // [chat-log conflation-ack] 基线建立后回报一次水位：runtime 出站层据此知道消费方已追平
     // 到 lastSeenSeq，随后到达的 delta 批不被无依据地扣留（首订快照回放路径的收敛点）。
     reportAppliedWatermark(sessionId)
   }).promise
+}
+
+function subscribeReplySnapshotMessage(
+  sessionId: string,
+  reply: ServerMessageMap['session.subscribe'],
+): ServerMessage {
+  return {
+    type: 'session.snapshot',
+    payload: {
+      sessionId,
+      messages: reply.messages ?? [],
+      truncated: reply.truncated ?? false,
+      loadedTurns: reply.loadedTurns ?? 0,
+      totalTurnsEstimate: reply.totalTurnsEstimate ?? 0,
+      watermark: reply.watermark ?? 0,
+      pathVersion: reply.pathVersion!,
+      leafEntryId: reply.leafEntryId ?? null,
+      windowStartOrdinal: reply.windowStartOrdinal,
+      inflight: reply.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: reply.pending ?? [],
+      notices: reply.notices ?? [],
+      fileChanges: reply.fileChanges ?? [],
+    },
+  } satisfies ServerMessage
+}
+
+function replayOrdinalSubscribeReply(
+  sessionId: string,
+  reply: ServerMessageMap['session.subscribe'],
+  replay: ReplayDispatcher,
+): void {
+  const replayedSeqs = new Set<number>()
+  for (const message of reply.snapshot) {
+    replay(sessionId, message)
+    if (typeof message.seq === 'number') replayedSeqs.add(message.seq)
+  }
+  // [chat-log filelog F05] 消费 reply 的整张快照段：runtime 的 subscribe reply 携带与
+  // session.history 同构的 messages/inflight/pending/notices/fileChanges/pathVersion（文件即
+  // 日志分支）。旧实现只回放 entries，整段被丢弃——gap（entries 为空）时缺口永久跳过、
+  // runtime 重启后的 pathVersion 变更与陈旧 inflight/pending 都无从校正。以 session.snapshot
+  // 帧回放（文件快照六条规则整体替换；规则 1 三元比较天然拒绝陈旧 reply）。
+  // 仅在 reply 真的携带 messages 段时应用：缺失（旧 runtime reply / 测试 stub）不应用，
+  // 防空 messages 段把已 hydrate 的持久层整体清掉（entries 回放仍是增量回填通道）。
+  if (reply.pathVersion !== undefined && reply.messages !== undefined) {
+    replay(sessionId, subscribeReplySnapshotMessage(sessionId, reply))
+  }
+  if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
+  for (const message of reply.stateSnapshot) {
+    if (typeof message.seq === 'number' && replayedSeqs.has(message.seq)) continue
+    replay(sessionId, message)
+  }
+}
+
+function commitOrdinalSubscribeBaseline(sessionId: string, reply: ServerMessageMap['session.subscribe']): void {
+  const existing = subscriptionStates.get(sessionId)
+  const lastSeenSeq = Math.max(
+    reply.lastSeq,
+    ...reply.snapshot.map((message) => message.seq ?? 0),
+    ...reply.stateSnapshot.map((message) => message.seq ?? 0),
+    existing?.lastSeenSeq ?? 0,
+  )
+  // [chat-log filelog F05] gap 且无快照段可消费（reply 缺 pathVersion）时不推进 lastOrdinal：
+  // 把基线推到 reply.watermark 会让缺口（windowStart 之前的段）永久跳过，后续重订阅再也拿不到。
+  // 有快照段时整张替换已交付全部 ≤ watermark 内容，推进是安全的。
+  const gapWithoutSnapshot = reply.gap === true && reply.pathVersion === undefined
+  const lastOrdinal = gapWithoutSnapshot
+    ? existing?.lastOrdinal ?? -1
+    : Math.max(
+      reply.watermark ?? -1,
+      ...(reply.entries ?? []).map((entry) => entry.ordinal),
+      existing?.lastOrdinal ?? -1,
+    )
+  subscriptionStates.set(sessionId, { lastSeenSeq, lastOrdinal, subscribed: true })
 }
 
 /** 以文件序号水位订阅；对话事实只按 ordinal 幂等，总线 seq 仅用于非对话帧。 */
@@ -497,62 +614,8 @@ export async function subscribeSessionFromOrdinal(
       console.warn(`[core/subscription-state] ordinal subscribe failed for session ${sessionId}:`, error)
       return
     }
-    const replayedSeqs = new Set<number>()
-    for (const message of reply.snapshot) {
-      replay(sessionId, message)
-      if (typeof message.seq === 'number') replayedSeqs.add(message.seq)
-    }
-    // [chat-log filelog F05] 消费 reply 的整张快照段：runtime 的 subscribe reply 携带与
-    // session.history 同构的 messages/inflight/pending/notices/fileChanges/pathVersion（文件即
-    // 日志分支）。旧实现只回放 entries，整段被丢弃——gap（entries 为空）时缺口永久跳过、
-    // runtime 重启后的 pathVersion 变更与陈旧 inflight/pending 都无从校正。以 session.snapshot
-    // 帧回放（文件快照六条规则整体替换；规则 1 三元比较天然拒绝陈旧 reply）。
-    // 仅在 reply 真的携带 messages 段时应用：缺失（旧 runtime reply / 测试 stub）不应用，
-    // 防空 messages 段把已 hydrate 的持久层整体清掉（entries 回放仍是增量回填通道）。
-    if (reply.pathVersion !== undefined && reply.messages !== undefined) {
-      replay(sessionId, {
-        type: 'session.snapshot',
-        payload: {
-          sessionId,
-          messages: reply.messages ?? [],
-          truncated: reply.truncated ?? false,
-          loadedTurns: reply.loadedTurns ?? 0,
-          totalTurnsEstimate: reply.totalTurnsEstimate ?? 0,
-          watermark: reply.watermark ?? 0,
-          pathVersion: reply.pathVersion,
-          leafEntryId: reply.leafEntryId ?? null,
-          windowStartOrdinal: reply.windowStartOrdinal,
-          inflight: reply.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
-          pending: reply.pending ?? [],
-          notices: reply.notices ?? [],
-          fileChanges: reply.fileChanges ?? [],
-        },
-      } satisfies ServerMessage)
-    }
-    if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
-    for (const message of reply.stateSnapshot) {
-      if (typeof message.seq === 'number' && replayedSeqs.has(message.seq)) continue
-      replay(sessionId, message)
-    }
-    const existing = subscriptionStates.get(sessionId)
-    const lastSeenSeq = Math.max(
-      reply.lastSeq,
-      ...reply.snapshot.map((message) => message.seq ?? 0),
-      ...reply.stateSnapshot.map((message) => message.seq ?? 0),
-      existing?.lastSeenSeq ?? 0,
-    )
-    // [chat-log filelog F05] gap 且无快照段可消费（reply 缺 pathVersion）时不推进 lastOrdinal：
-    // 把基线推到 reply.watermark 会让缺口（windowStart 之前的段）永久跳过，后续重订阅再也拿不到。
-    // 有快照段时整张替换已交付全部 ≤ watermark 内容，推进是安全的。
-    const gapWithoutSnapshot = reply.gap === true && reply.pathVersion === undefined
-    const lastOrdinal = gapWithoutSnapshot
-      ? existing?.lastOrdinal ?? -1
-      : Math.max(
-        reply.watermark ?? -1,
-        ...(reply.entries ?? []).map((entry) => entry.ordinal),
-        existing?.lastOrdinal ?? -1,
-      )
-    subscriptionStates.set(sessionId, { lastSeenSeq, lastOrdinal, subscribed: true })
+    replayOrdinalSubscribeReply(sessionId, reply, replay)
+    commitOrdinalSubscribeBaseline(sessionId, reply)
     reportAppliedWatermark(sessionId)
     if (reply.gap === true && onGap !== undefined) await onGap()
   }).promise

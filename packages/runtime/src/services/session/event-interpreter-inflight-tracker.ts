@@ -34,117 +34,148 @@ export class InflightTracker {
     const payload = frame.payload as Record<string, unknown> | undefined
     if (payload === undefined || typeof payload !== 'object') return
     switch (frame.type) {
-      case 'message.delta_batch': {
-        const deltas = payload['deltas']
-        if (!Array.isArray(deltas)) return
-        for (const delta of deltas) {
-          if (delta === null || typeof delta !== 'object') continue
-          const item = delta as Record<string, unknown>
-          const key = item['key']
-          if (typeof key !== 'string') continue
-          const slot = typeof item['contentIndex'] === 'number' ? item['contentIndex'] : 0
-          const type = item['type'] === 'thinking' ? 'thinking' : 'text'
-          const message = this.openMessages.get(key)
-          if (message === undefined) continue
-          const previous = message.get(slot)
-          const text = typeof item['text'] === 'string' ? item['text'] : ''
-          const from = typeof item['from'] === 'number' ? item['from'] : previous?.text.length ?? 0
-          if (from !== (previous?.text.length ?? 0)) continue
-          message.set(slot, { type, text: (previous?.text ?? '') + text })
-        }
+      case 'message.delta_batch':
+        this.observeDeltaBatch(payload)
         return
-      }
       case 'message.text_delta':
-      case 'message.thinking_delta': {
-        const key = this.currentKey
-        if (key === undefined) return
-        const type = frame.type === 'message.text_delta' ? 'text' : 'thinking'
-        const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-        const message = this.openMessages.get(key)
-        if (message === undefined) return
-        const previous = message.get(slot)
-        const delta = typeof payload['delta'] === 'string' ? payload['delta'] : ''
-        message.set(slot, { type, text: previous === undefined ? delta : previous.text + delta })
+        this.observeDelta(payload, 'text')
         return
-      }
-      case 'message.thinking_start': {
-        const key = this.currentKey
-        if (key === undefined) return
-        const message = this.openMessages.get(key)
-        if (message === undefined) return
-        const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-        if (!message.has(slot)) message.set(slot, { type: 'thinking', text: '' })
+      case 'message.thinking_delta':
+        this.observeDelta(payload, 'thinking')
         return
-      }
-      case 'message.tool_call_update': {
-        const toolCallId = payload['toolCallId']
-        if (typeof toolCallId !== 'string' || toolCallId === '') return
-        const previous = this.openTools.get(toolCallId)
-        this.openTools.set(toolCallId, {
-          outputTail: typeof payload['output'] === 'string' ? payload['output'] : '',
-          hostKey: previous?.hostKey,
-        })
+      case 'message.thinking_start':
+        this.observeThinkingStart(payload)
         return
-      }
+      case 'message.tool_call_update':
+        this.observeToolCallUpdate(payload)
+        return
       default:
         return
     }
   }
 
+  private observeDeltaBatch(payload: Record<string, unknown>): void {
+    const deltas = payload['deltas']
+    if (!Array.isArray(deltas)) return
+    for (const delta of deltas) {
+      if (delta === null || typeof delta !== 'object') continue
+      this.applyRawDelta(delta as Record<string, unknown>)
+    }
+  }
+
+  private applyRawDelta(item: Record<string, unknown>): void {
+    const key = item['key']
+    if (typeof key !== 'string') return
+    const slot = typeof item['contentIndex'] === 'number' ? item['contentIndex'] : 0
+    const type = item['type'] === 'thinking' ? 'thinking' : 'text'
+    const message = this.openMessages.get(key)
+    if (message === undefined) return
+    const previous = message.get(slot)
+    const text = typeof item['text'] === 'string' ? item['text'] : ''
+    const from = typeof item['from'] === 'number' ? item['from'] : previous?.text.length ?? 0
+    if (from !== (previous?.text.length ?? 0)) return
+    message.set(slot, { type, text: (previous?.text ?? '') + text })
+  }
+
+  private observeDelta(payload: Record<string, unknown>, type: 'text' | 'thinking'): void {
+    const key = this.currentKey
+    if (key === undefined) return
+    const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    const message = this.openMessages.get(key)
+    if (message === undefined) return
+    const previous = message.get(slot)
+    const delta = typeof payload['delta'] === 'string' ? payload['delta'] : ''
+    message.set(slot, { type, text: previous === undefined ? delta : previous.text + delta })
+  }
+
+  private observeThinkingStart(payload: Record<string, unknown>): void {
+    const key = this.currentKey
+    if (key === undefined) return
+    const message = this.openMessages.get(key)
+    if (message === undefined) return
+    const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    if (!message.has(slot)) message.set(slot, { type: 'thinking', text: '' })
+  }
+
+  private observeToolCallUpdate(payload: Record<string, unknown>): void {
+    const toolCallId = payload['toolCallId']
+    if (typeof toolCallId !== 'string' || toolCallId === '') return
+    const previous = this.openTools.get(toolCallId)
+    this.openTools.set(toolCallId, {
+      outputTail: typeof payload['output'] === 'string' ? payload['output'] : '',
+      hostKey: previous?.hostKey,
+    })
+  }
+
   onRecordAppended(record: InflightRecord): void {
     const payload = record.payload as Record<string, unknown> | undefined
     switch (record.kind) {
-      case MESSAGE_START_KIND: {
-        if (record.key === '') return
-        this.currentKey = record.key
-        this.openMessages.set(record.key, new Map())
+      case MESSAGE_START_KIND:
+        this.applyMessageStart(record)
         return
-      }
-      case 'block_end': {
-        const message = this.openMessages.get(record.key)
-        if (message === undefined || payload === undefined) return
-        const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-        const type = payload['type'] === 'thinking' ? 'thinking' : 'text'
-        message.set(slot, { type, text: typeof payload['text'] === 'string' ? payload['text'] : '' })
-        this.closedBlocks.add(`${record.key}:${slot}`)
+      case 'block_end':
+        this.applyBlockEnd(record, payload)
         return
-      }
-      case 'message_end': {
-        if (this.currentKey === record.key) this.currentKey = undefined
-        this.openMessages.delete(record.key)
-        this.finalizedKeys.add(record.key)
-        const entry = payload?.['entry'] as { message?: { role?: unknown; toolCallId?: unknown } } | undefined
-        if (entry?.message?.role === 'toolResult' && typeof entry.message.toolCallId === 'string') {
-          this.openTools.delete(entry.message.toolCallId)
-        }
+      case 'message_end':
+        this.applyMessageEnd(record, payload)
         return
-      }
-      case 'tool_call_start': {
-        if (record.key !== '') {
-          const hostKey = payload?.['hostKey']
-          this.openTools.set(record.key, {
-            outputTail: '',
-            hostKey: typeof hostKey === 'string' && hostKey !== '' ? hostKey : undefined,
-          })
-        }
+      case 'tool_call_start':
+        this.applyToolCallStart(record, payload)
         return
-      }
       case 'tool_call_end':
         this.openTools.delete(record.key)
         return
       case 'turn_complete':
-        this.openMessages.clear()
-        this.openTools.clear()
-        // [prune A2-3] 回合终态一并清两个簿记集合：openMessages 已清空后，finalizedKeys /
-        // closedBlocks 没有任何读者（blockText 只对开启中消息查询），留着就是随消息数线性
-        // 增长的常驻集合。
-        this.closedBlocks.clear() // PRUNE2-A2-3-TURN-CLEAR
-        this.finalizedKeys.clear()
-        this.currentKey = undefined
+        this.applyTurnComplete()
         return
       default:
         return
     }
+  }
+
+  private applyMessageStart(record: InflightRecord): void {
+    if (record.key === '') return
+    this.currentKey = record.key
+    this.openMessages.set(record.key, new Map())
+  }
+
+  private applyBlockEnd(record: InflightRecord, payload: Record<string, unknown> | undefined): void {
+    const message = this.openMessages.get(record.key)
+    if (message === undefined || payload === undefined) return
+    const slot = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    const type = payload['type'] === 'thinking' ? 'thinking' : 'text'
+    message.set(slot, { type, text: typeof payload['text'] === 'string' ? payload['text'] : '' })
+    this.closedBlocks.add(`${record.key}:${slot}`)
+  }
+
+  private applyMessageEnd(record: InflightRecord, payload: Record<string, unknown> | undefined): void {
+    if (this.currentKey === record.key) this.currentKey = undefined
+    this.openMessages.delete(record.key)
+    this.finalizedKeys.add(record.key)
+    const entry = payload?.['entry'] as { message?: { role?: unknown; toolCallId?: unknown } } | undefined
+    if (entry?.message?.role === 'toolResult' && typeof entry.message.toolCallId === 'string') {
+      this.openTools.delete(entry.message.toolCallId)
+    }
+  }
+
+  private applyToolCallStart(record: InflightRecord, payload: Record<string, unknown> | undefined): void {
+    if (record.key === '') return
+    const hostKey = payload?.['hostKey']
+    this.openTools.set(record.key, {
+      outputTail: '',
+      hostKey: typeof hostKey === 'string' && hostKey !== '' ? hostKey : undefined,
+    })
+  }
+
+  private applyTurnComplete(): void {
+    this.openMessages.clear()
+    this.openTools.clear()
+    // [prune A2-3] 回合终态一并清两个簿记集合：openMessages 已清空后，finalizedKeys /
+    // closedBlocks 没有任何读者（blockText 只对开启中消息查询），留着就是随消息数线性
+    // 增长的常驻集合。
+    this.closedBlocks.clear() // PRUNE2-A2-3-TURN-CLEAR
+    this.finalizedKeys.clear()
+    this.currentKey = undefined
   }
 
   reset(): void {

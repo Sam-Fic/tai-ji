@@ -56,6 +56,44 @@ function textDeltas(from: number, texts: readonly string[]): Array<Record<string
   })
 }
 
+type ProbeStore = ReturnType<typeof makeStore>['store']
+
+function verifyAfterBatch(store: ProbeStore, full: string, refAssignments: number): void {
+  const msgs = store.getMessages(SID)
+  assertEqual(refAssignments, 1, `partition ref assignments for one batch (got ${refAssignments})`)
+  assertEqual(msgs.length, 1, 'bubble count after batch')
+  assertEqual(msgs[0]?.content, full, 'content equals full text after batch')
+  const block = msgs[0]?.textChunks
+  assertTrue(block !== undefined, 'textChunks present while block open')
+  assertEqual(block?.chunks.length, 50, 'chunk count')
+  assertEqual(block?.len, full.length, 'block len = accumulated length')
+  assertEqual(joinBlockChunks(block), full, 'joinBlockChunks equals full text')
+}
+
+function verifyMixedBatch(store: ProbeStore, before: string, refAssignments: number): void {
+  const msgs = store.getMessages(SID)
+  assertEqual(refAssignments, 2, 'mixed batch still one ref assignment')
+  assertEqual(msgs[0]?.content, `${before}A1B2`, 'stale delta (from != len) dropped, valid ones applied')
+  assertEqual(joinBlockChunks(msgs[0]?.textChunks), `${before}A1B2`, 'chunks join matches content')
+}
+
+function verifyAllStaleBatch(store: ProbeStore, before: string, refAssignments: number): void {
+  const msgs = store.getMessages(SID)
+  assertEqual(refAssignments, 2, 'all-stale batch commits nothing')
+  assertEqual(msgs[0]?.content, `${before}A1B2`, 'content untouched by all-stale batch')
+}
+
+function verifyPostFinalize(
+  store: ProbeStore,
+  before: string,
+  refAssignments: number,
+  assignmentsBeforeLate: number,
+): void {
+  const msgs = store.getMessages(SID)
+  assertEqual(refAssignments, assignmentsBeforeLate, 'post-finalize batch commits nothing')
+  assertEqual(msgs[0]?.content, `${before}A1B2`, 'post-finalize delta dropped (block closed)')
+}
+
 async function main(): Promise<void> {
   const { store, dispose } = makeStore()
   try {
@@ -73,13 +111,13 @@ async function main(): Promise<void> {
 
     // ── 1. message_start 记录建在飞气泡 ─────────────────────────────────
     dispatcher(rec(SID, 'message.message_start', 1, EPOCH, { key: KEY, role: 'assistant' }))
-    let msgs = store.getMessages(SID)
-    assertEqual(msgs.length, 1, 'assistant bubble after message_start')
-    assertEqual(msgs[0]?.id, KEY, 'bubble id = live key')
+    const initialMessages = store.getMessages(SID)
+    assertEqual(initialMessages.length, 1, 'assistant bubble after message_start')
+    assertEqual(initialMessages[0]?.id, KEY, 'bubble id = live key')
 
     // ── 2. 分区 ref 包 Proxy 计数（commitMessages 的 existing.value 写入点）──
     let refAssignments = 0
-    const inner = shallowRef<Message[]>(msgs)
+    const inner = shallowRef<Message[]>(initialMessages)
     const countingRef = new Proxy(inner, {
       set(target, prop, value, receiver) {
         if (prop === 'value') refAssignments += 1
@@ -91,16 +129,8 @@ async function main(): Promise<void> {
     // ── 3. 一批 50 条 delta（from 顺序递进）─────────────────────────────
     const texts = Array.from({ length: 50 }, (_, i) => `t${i}-`)
     dispatcher(frame(SID, 'message.delta_batch', { epoch: EPOCH, deltas: textDeltas(0, texts) }))
-    msgs = store.getMessages(SID)
     const full = texts.join('')
-    assertEqual(refAssignments, 1, `partition ref assignments for one batch (got ${refAssignments})`)
-    assertEqual(msgs.length, 1, 'bubble count after batch')
-    assertEqual(msgs[0]?.content, full, 'content equals full text after batch')
-    const block = msgs[0]?.textChunks
-    assertTrue(block !== undefined, 'textChunks present while block open')
-    assertEqual(block?.chunks.length, 50, 'chunk count')
-    assertEqual(block?.len, full.length, 'block len = accumulated length')
-    assertEqual(joinBlockChunks(block), full, 'joinBlockChunks equals full text')
+    verifyAfterBatch(store, full, refAssignments)
 
     // ── 4. 混合批：有效段（from = len）+ 陈旧段（from ≠ len）──────────────
     const before = store.getMessages(SID)[0]?.content ?? ''
@@ -112,36 +142,29 @@ async function main(): Promise<void> {
         { key: KEY, contentIndex: 0, type: 'text', from: before.length + 2, text: 'B2' },
       ],
     }))
-    msgs = store.getMessages(SID)
-    assertEqual(refAssignments, 2, 'mixed batch still one ref assignment')
-    assertEqual(msgs[0]?.content, `${before}A1B2`, 'stale delta (from != len) dropped, valid ones applied')
-    assertEqual(joinBlockChunks(msgs[0]?.textChunks), `${before}A1B2`, 'chunks join matches content')
+    verifyMixedBatch(store, before, refAssignments)
 
     // ── 5. 全陈旧批：无任何应用 → 无 ref 赋值 ───────────────────────────
     dispatcher(frame(SID, 'message.delta_batch', {
       epoch: EPOCH,
       deltas: [{ key: KEY, contentIndex: 0, type: 'text', from: 0, text: 'STALE2' }],
     }))
-    msgs = store.getMessages(SID)
-    assertEqual(refAssignments, 2, 'all-stale batch commits nothing')
-    assertEqual(msgs[0]?.content, `${before}A1B2`, 'content untouched by all-stale batch')
+    verifyAllStaleBatch(store, before, refAssignments)
 
     // ── 6. 定稿（message_end）后的 delta_batch 被块闭合门丢弃 ────────────
     dispatcher(rec(SID, 'message.message_end', 2, EPOCH, {
       key: KEY,
       entry: assistantEntry(undefined, { text: `${before}A1B2`, timestamp: 1_700_000_020_000 }),
     }))
-    msgs = store.getMessages(SID)
-    assertEqual(msgs[0]?.textFinalized, true, 'textFinalized after message_end')
-    assertEqual(msgs[0]?.textChunks, undefined, 'chunks cleared by authoritative body')
+    const finalized = store.getMessages(SID)
+    assertEqual(finalized[0]?.textFinalized, true, 'textFinalized after message_end')
+    assertEqual(finalized[0]?.textChunks, undefined, 'chunks cleared by authoritative body')
     const assignmentsBeforeLate = refAssignments
     dispatcher(frame(SID, 'message.delta_batch', {
       epoch: EPOCH,
-      deltas: [{ key: KEY, contentIndex: 0, type: 'text', from: msgs[0]?.content.length ?? 0, text: 'LATE' }],
+      deltas: [{ key: KEY, contentIndex: 0, type: 'text', from: finalized[0]?.content.length ?? 0, text: 'LATE' }],
     }))
-    msgs = store.getMessages(SID)
-    assertEqual(refAssignments, assignmentsBeforeLate, 'post-finalize batch commits nothing')
-    assertEqual(msgs[0]?.content, `${before}A1B2`, 'post-finalize delta dropped (block closed)')
+    verifyPostFinalize(store, before, refAssignments, assignmentsBeforeLate)
 
     const st = store.testInternals._foldStatesForTest.get(SID)
     console.log(`[p2] refAssignments=${refAssignments} chunks=${full.length} appliedSeq=${st?.appliedSeq}`)

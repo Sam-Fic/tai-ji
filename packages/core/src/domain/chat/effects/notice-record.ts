@@ -51,17 +51,19 @@ export function shouldProjectTurnStopped(sid: string, prev: Message[]): boolean 
  * content 非空（string 非空 / Segment[] 非空）/ toolCalls 非空 / thinking 非空 /
  * contentBlocks 非空任一命中即真。纯占位气泡（message_start 建、无任何内容）为假。
  */
+function messageHasOutput(m: Message): boolean {
+  const content = m.content
+  const hasContent = typeof content === 'string' ? content.length > 0 : Array.isArray(content) && content.length > 0
+  if (hasContent) return true
+  return (m.toolCalls?.length ?? 0) > 0 || (m.thinking?.length ?? 0) > 0 || (m.contentBlocks?.length ?? 0) > 0
+}
+
 function turnHasAssistantOutput(prev: Message[]): boolean {
   for (let i = prev.length - 1; i >= 0; i -= 1) {
     const m = prev[i]!
     if (m.role === 'user') return false
     if (m.role !== 'assistant') continue
-    const content = m.content
-    const hasContent = typeof content === 'string' ? content.length > 0 : Array.isArray(content) && content.length > 0
-    if (hasContent) return true
-    if ((m.toolCalls?.length ?? 0) > 0) return true
-    if ((m.thinking?.length ?? 0) > 0) return true
-    if ((m.contentBlocks?.length ?? 0) > 0) return true
+    if (messageHasOutput(m)) return true
   }
   return false
 }
@@ -72,79 +74,83 @@ function turnHasAssistantOutput(prev: Message[]): boolean {
  * 形态与既有 system 提示行一致（role:'system' / status:'complete' / 客户端时钟）：
  * live 投影与重放投影同构（同 id 同内容），「记录化后 live ≡ reload」对提示行成立。
  */
+function systemNotice(key: string, content: string): Message {
+  return { id: key, role: 'system', content, status: 'complete', timestamp: Date.now() }
+}
+
+function piRespawnNotice(key: string, payload: Record<string, unknown>, text: string | undefined): Message {
+  // 恢复横幅：customType 分支由 ui SystemNotice → RespawnNoticeBar 渲染（文案与重试
+  // 按钮在 ui locale，core 不持 i18n）；content 是 customType 解析失败时的兜底原文。
+  return {
+    id: key,
+    role: 'system',
+    customType: PI_RESPAWN_NOTICE_CUSTOM_TYPE,
+    content: text ?? '会话引擎已从崩溃中恢复',
+    details: { variant: readString(payload, 'variant') ?? 'restored' },
+    display: true,
+    status: 'complete',
+    timestamp: Date.now(),
+  }
+}
+
+function turnNotice(
+  kind: 'turn-stopped' | 'turn-truncated',
+  key: string,
+  detail: Record<string, unknown> | undefined,
+  text: string | undefined,
+): Message {
+  const stopReason = detail === undefined ? undefined : readString(detail, 'stopReason')
+  const noticeKey: ChatNoticeKey = kind === 'turn-stopped'
+    ? 'stoppedBeforeStart'
+    : stopReason === 'content_filter' ? 'truncatedContentFilter' : 'truncatedMaxTokens'
+  return systemNotice(key, text ?? chatNoticeText(noticeKey))
+}
+
+function mobileActionNotice(key: string, text: string | undefined): Message | undefined {
+  if (text === undefined) return undefined
+  return systemNotice(key, text)
+}
+
+function skillNotice(
+  key: string,
+  text: string | undefined,
+  detail: Record<string, unknown> | undefined,
+): Message | undefined {
+  // skill 注入提示（filelog-verify：内联行渲染源从 renderer 会话内存态迁到记录投影）。
+  // 原消费方 useSkillNoticeStream 的分区是「每次组件挂载新建的实例态 Map」——skill 帧恒
+  // 发在 delivery 受理段（乐观气泡上屏前后），恰落 MessageStream 卸载/重挂窗口内时写入
+  // 丢失，切回 / 重连后分区也不回放。记录层 key 幂等 + 随快照收敛，投影后内联行天然
+  // 具备重同步可得性（T-b2「记录化后切回 / 重连可得」的本枝完成面）。
+  // display:false = 不走 systemNotice 通面，渲染唯一入口是 renderer 的 SkillNoticeInline
+  // 专用分支（按 details 组装 i18n 文案，core 不持此文案）；畸形 reason 丢弃不投影。
+  const reason = detail === undefined ? undefined : readString(detail, 'reason')
+  if (reason === undefined || !SKILL_NOTICE_REASONS.includes(reason as SkillNoticeReasonKind)) return undefined
+  const skills = detail === undefined ? [] : (readStringArray(detail, 'skills') ?? [])
+  const clientUuid = detail === undefined ? undefined : readString(detail, 'clientUuid')
+  return {
+    id: key,
+    role: 'system',
+    customType: SKILL_NOTICE_CUSTOM_TYPE,
+    content: text ?? '',
+    details: { reason, skills, ...(clientUuid !== undefined ? { clientUuid } : {}) },
+    display: false,
+    status: 'complete',
+    timestamp: Date.now(),
+  }
+}
+
 export function noticeMessageFromRecord(kind: string, key: string, payload: Record<string, unknown>): Message | undefined {
   const text = readString(payload, 'text')
   const details = readDetail(payload, 'details')
-  const stopReason = typeof details === 'object' ? readString(details, 'stopReason') : undefined
+  const detail = typeof details === 'object' ? details : undefined
   switch (kind) {
-    case 'pi-respawn': {
-      // 恢复横幅：customType 分支由 ui SystemNotice → RespawnNoticeBar 渲染（文案与重试
-      // 按钮在 ui locale，core 不持 i18n）；content 是 customType 解析失败时的兜底原文。
-      return {
-        id: key,
-        role: 'system',
-        customType: PI_RESPAWN_NOTICE_CUSTOM_TYPE,
-        content: text ?? '会话引擎已从崩溃中恢复',
-        details: { variant: readString(payload, 'variant') ?? 'restored' },
-        display: true,
-        status: 'complete',
-        timestamp: Date.now(),
-      }
-    }
+    case 'pi-respawn': return piRespawnNotice(key, payload, text)
     case 'turn-stopped':
-    case 'turn-truncated': {
-      const noticeKey: ChatNoticeKey = kind === 'turn-stopped'
-        ? 'stoppedBeforeStart'
-        : stopReason === 'content_filter' ? 'truncatedContentFilter' : 'truncatedMaxTokens'
-      return {
-        id: key,
-        role: 'system',
-        content: text ?? chatNoticeText(noticeKey),
-        status: 'complete',
-        timestamp: Date.now(),
-      }
-    }
-    case 'stream-warn':
-      return {
-        id: key,
-        role: 'system',
-        content: text ?? '长时间无响应',
-        status: 'complete',
-        timestamp: Date.now(),
-      }
-    case 'mobile-action':
-      if (text === undefined) return undefined
-      return {
-        id: key,
-        role: 'system',
-        content: text,
-        status: 'complete',
-        timestamp: Date.now(),
-      }
-    case 'skill': {
-      // skill 注入提示（filelog-verify：内联行渲染源从 renderer 会话内存态迁到记录投影）。
-      // 原消费方 useSkillNoticeStream 的分区是「每次组件挂载新建的实例态 Map」——skill 帧恒
-      // 发在 delivery 受理段（乐观气泡上屏前后），恰落 MessageStream 卸载/重挂窗口内时写入
-      // 丢失，切回 / 重连后分区也不回放。记录层 key 幂等 + 随快照收敛，投影后内联行天然
-      // 具备重同步可得性（T-b2「记录化后切回 / 重连可得」的本枝完成面）。
-      // display:false = 不走 systemNotice 通面，渲染唯一入口是 renderer 的 SkillNoticeInline
-      // 专用分支（按 details 组装 i18n 文案，core 不持此文案）；畸形 reason 丢弃不投影。
-      const detail = typeof details === 'object' ? details : undefined
-      const reason = detail === undefined ? undefined : readString(detail, 'reason')
-      if (reason === undefined || !SKILL_NOTICE_REASONS.includes(reason as SkillNoticeReasonKind)) return undefined
-      const skills = detail === undefined ? [] : (readStringArray(detail, 'skills') ?? [])
-      const clientUuid = detail === undefined ? undefined : readString(detail, 'clientUuid')
-      return {
-        id: key,
-        role: 'system',
-        customType: SKILL_NOTICE_CUSTOM_TYPE,
-        content: text ?? '',
-        details: { reason, skills, ...(clientUuid !== undefined ? { clientUuid } : {}) },
-        display: false,
-        status: 'complete',
-        timestamp: Date.now(),
-      }
-    }
+    case 'turn-truncated': return turnNotice(kind, key, detail, text)
+    case 'stream-warn': return systemNotice(key, text ?? '长时间无响应')
+    case 'mobile-action': return mobileActionNotice(key, text)
+    case 'skill': return skillNotice(key, text, detail)
+    default: return undefined
   }
 }
 

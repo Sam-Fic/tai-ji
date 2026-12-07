@@ -149,78 +149,92 @@ export class AttachmentStore {
       const dir = getAttachmentsDir(sessionId)
       mkdirSync(dir, { recursive: true })
       const filePath = join(dir, 'segments.json')
-      // 读已有（文件不存在 → 空；损坏 → 隔离现场后降级为空，best-effort 不阻断写入；
-      // 非常规文件占位 → 守卫拒绝后降级为空，不隔离不阻塞）
-      let file: SegmentsMetadataFile = { version: 1, entries: [] }
-      if (existsSync(filePath)) {
-        try {
-          const raw = readRegularFileSync(filePath) // PRUNE5-RV2-1-WRITE-RF-GUARD
-          const parsed = JSON.parse(raw) as SegmentsMetadataFile
-          if (parsed && Array.isArray(parsed.entries)) file = parsed
-        } catch (e) {
-          // [prune RV2-1] 写路径与快照侧同守卫族：segments.json 被 FIFO / 设备 / 目录占位时，
-          // 裸 readFileSync 的 open 会挂死整个 runtime 事件循环（本函数每条结构化消息必经）——
-          // readRegularFileSync 的 O_NONBLOCK 打开 + fstat 复核让占位在 open 处即被拒绝，
-          // 降级为空后由下方 atomic 写以 tmp+rename 收复路径（占位物被常规文件替换）。
-          // 占位不是「半截文件」，不进隔离（quarantine 会把 FIFO 改名保留成 .corrupt 现场物）。
-          if (isNotRegularFileError(e)) {
-            console.warn(`[session-service] segments sidecar is not a regular file, existing entries degraded to empty before write path=${filePath} error=${e instanceof Error ? e.message : String(e)}`)
-          } else {
-            // D1c 损坏隔离（integrity-hardening.md §3.1）：半截文件先 rename .corrupt-<ts>
-            // 保留取证再降级为空——否则下方写入把「半截」合法化成「全空」，历史 segments
-            // 永久丢失且不可恢复（与 JsonStore 共用同一 quarantine 实现，避免行为漂移）
-            quarantineCorruptFile(filePath, { tag: 'session-service', reason: 'segments.json malformed', cause: e })
-          }
-        }
-      }
+      const file = readSegmentsFileForWrite(filePath)
       // 累计上界只约束「追加新 key」；同 key 覆盖（去重重发）不因存量已满而拒绝。
       // 去重按写入方自己的 key（两条 key 空间互斥）：defer 条目（deferEntryId 存在）按
       // deferEntryId 匹配覆盖；直发条目按 clientUuid 匹配覆盖；新 key 追加。
-      const idx = entry.deferEntryId !== undefined
-        ? file.entries.findIndex((e) => e.deferEntryId === entry.deferEntryId)
-        : file.entries.findIndex((e) => e.clientUuid !== undefined && e.clientUuid === entry.clientUuid)
+      const idx = findSegmentsEntryIndex(file, entry)
       // [prune RV-10] 上界失败形态从「静默永久降级」改为 drop-oldest 淘汰：满 512 条 /
       // 4MB 后的新条目不再恒被拒绝（客户端 fire-and-forget，拒绝 = 用户零可见信号、此后
       // 全部结构化消息重载退化纯文本），而是从最旧条目起淘汰到新条目可写入，warn 一次
       // （含淘汰原因与条数）；RPC 回执带 evicted 原因字段。badge 语义影响（最旧结构化段
       // 不再重放）在 api.md「配置」节 segments sidecar 行声明。
-      let evicted = 0
-      if (idx < 0) { // PRUNE4-RV10-SIDECAR-DROP-OLDEST
-        const bytesOf = (e: SegmentsMetadataEntry): number => Buffer.byteLength(JSON.stringify(e), 'utf8')
-        while (file.entries.length >= SEGMENTS_SIDECAR_MAX_ENTRIES
-          || file.entries.reduce((sum, e) => sum + bytesOf(e), 0) + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
-          if (file.entries.length === 0) break
-          file.entries.shift()
-          evicted += 1
-        }
-        if (evicted > 0) {
-          console.warn(`[session-service] segments sidecar cap reached; dropped ${evicted} oldest entr${evicted === 1 ? 'y' : 'ies'} (reason=sidecar-cap-drop-oldest, limits entries=${SEGMENTS_SIDECAR_MAX_ENTRIES}/bytes=${SEGMENTS_SIDECAR_MAX_BYTES}) sid=${sessionId}`)
-        }
-      }
+      const evicted = idx < 0 ? enforceSegmentsSidecarCaps(file, entryBytes, sessionId) : 0 // PRUNE4-RV10-SIDECAR-DROP-OLDEST
       if (idx >= 0) file.entries[idx] = entry
       else file.entries.push(entry)
-      // atomic 写：临时文件 + rename。POSIX 同文件系统 rename 原子；
-      // Windows 目标已存在时 renameSync 抛 EPERM/ENOTEMPTY → unlink 后重试。
-      const JSON_INDENT = 2
-      const tmpPath = filePath + '.tmp'
-      writeFileSync(tmpPath, JSON.stringify(file, null, JSON_INDENT), 'utf-8')
-      try {
-        renameSync(tmpPath, filePath)
-      } catch {
-        // eslint-disable-next-line taste/no-silent-catch -- 目标不存在属预期（首次写入）；非 enoent 也无法恢复（后续 rename 会抛）
-        try { unlinkSync(filePath) } catch { /* 目标不存在，忽略 */ }
-        try {
-          renameSync(tmpPath, filePath)
-        } catch (retryErr) {
-          // eslint-disable-next-line taste/no-silent-catch -- tmpPath 可能已被 rename 消费（并发竞争）；retryErr 才是要抛的真错误
-          try { unlinkSync(tmpPath) } catch { /* tmpPath 可能已被 rename 消费，忽略 */ }
-          throw retryErr
-        }
-      }
+      writeSegmentsFileAtomic(filePath, file)
       return { evicted }
     } catch (err) {
       console.error('[session-service] writeSegmentsMetadata failed:', err)
       throw new Error('write-segments-metadata failed')
+    }
+  }
+}
+
+// 读已有（文件不存在 → 空；损坏 → 隔离现场后降级为空，best-effort 不阻断写入；
+// 非常规文件占位 → 守卫拒绝后降级为空，不隔离不阻塞）
+function readSegmentsFileForWrite(filePath: string): SegmentsMetadataFile {
+  if (!existsSync(filePath)) return { version: 1, entries: [] }
+  try {
+    const raw = readRegularFileSync(filePath) // PRUNE5-RV2-1-WRITE-RF-GUARD
+    const parsed = JSON.parse(raw) as SegmentsMetadataFile
+    return parsed && Array.isArray(parsed.entries) ? parsed : { version: 1, entries: [] }
+  } catch (e) {
+    // [prune RV2-1] 写路径与快照侧同守卫族：segments.json 被 FIFO / 设备 / 目录占位时，
+    // 裸 readFileSync 的 open 会挂死整个 runtime 事件循环（本函数每条结构化消息必经）——
+    // readRegularFileSync 的 O_NONBLOCK 打开 + fstat 复核让占位在 open 处即被拒绝，
+    // 降级为空后由下方 atomic 写以 tmp+rename 收复路径（占位物被常规文件替换）。
+    // 占位不是「半截文件」，不进隔离（quarantine 会把 FIFO 改名保留成 .corrupt 现场物）。
+    if (isNotRegularFileError(e)) {
+      console.warn(`[session-service] segments sidecar is not a regular file, existing entries degraded to empty before write path=${filePath} error=${e instanceof Error ? e.message : String(e)}`)
+    } else {
+      // D1c 损坏隔离（integrity-hardening.md §3.1）：半截文件先 rename .corrupt-<ts>
+      // 保留取证再降级为空——否则下方写入把「半截」合法化成「全空」，历史 segments
+      // 永久丢失且不可恢复（与 JsonStore 共用同一 quarantine 实现，避免行为漂移）
+      quarantineCorruptFile(filePath, { tag: 'session-service', reason: 'segments.json malformed', cause: e })
+    }
+    return { version: 1, entries: [] }
+  }
+}
+
+function findSegmentsEntryIndex(file: SegmentsMetadataFile, entry: SegmentsMetadataEntry): number {
+  return entry.deferEntryId !== undefined
+    ? file.entries.findIndex((e) => e.deferEntryId === entry.deferEntryId)
+    : file.entries.findIndex((e) => e.clientUuid !== undefined && e.clientUuid === entry.clientUuid)
+}
+
+function enforceSegmentsSidecarCaps(file: SegmentsMetadataFile, entryBytes: number, sessionId: string): number {
+  let evicted = 0
+  const bytesOf = (e: SegmentsMetadataEntry): number => Buffer.byteLength(JSON.stringify(e), 'utf8')
+  while (file.entries.length >= SEGMENTS_SIDECAR_MAX_ENTRIES
+    || file.entries.reduce((sum, e) => sum + bytesOf(e), 0) + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
+    if (file.entries.length === 0) break
+    file.entries.shift()
+    evicted += 1
+  }
+  if (evicted > 0) {
+    console.warn(`[session-service] segments sidecar cap reached; dropped ${evicted} oldest entr${evicted === 1 ? 'y' : 'ies'} (reason=sidecar-cap-drop-oldest, limits entries=${SEGMENTS_SIDECAR_MAX_ENTRIES}/bytes=${SEGMENTS_SIDECAR_MAX_BYTES}) sid=${sessionId}`)
+  }
+  return evicted
+}
+
+// atomic 写：临时文件 + rename。POSIX 同文件系统 rename 原子；
+// Windows 目标已存在时 renameSync 抛 EPERM/ENOTEMPTY → unlink 后重试。
+function writeSegmentsFileAtomic(filePath: string, file: SegmentsMetadataFile): void {
+  const JSON_INDENT = 2
+  const tmpPath = filePath + '.tmp'
+  writeFileSync(tmpPath, JSON.stringify(file, null, JSON_INDENT), 'utf-8')
+  try {
+    renameSync(tmpPath, filePath)
+  } catch {
+    // eslint-disable-next-line taste/no-silent-catch -- 目标不存在属预期（首次写入）；非 enoent 也无法恢复（后续 rename 会抛）
+    try { unlinkSync(filePath) } catch { /* 目标不存在，忽略 */ }
+    try {
+      renameSync(tmpPath, filePath)
+    } catch (retryErr) {
+      // eslint-disable-next-line taste/no-silent-catch -- tmpPath 可能已被 rename 消费（并发竞争）；retryErr 才是要抛的真错误
+      try { unlinkSync(tmpPath) } catch { /* tmpPath 可能已被 rename 消费，忽略 */ }
+      throw retryErr
     }
   }
 }

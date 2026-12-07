@@ -133,6 +133,28 @@ type EventKind =
   | 'lowOrdinalLate'
   | 'droppedNotice'
 
+type StreamKind = 'start' | 'delta' | 'blockEnd' | 'turnComplete'
+type NoticeKind = 'notice' | 'droppedNotice'
+type SnapshotKind = 'snapshot' | 'staleSnapshot' | 'restart' | 'pathChange'
+type PageKind = 'prepend' | 'optimisticUser'
+type ConfirmationKind = Exclude<EventKind, StreamKind | NoticeKind | SnapshotKind | PageKind>
+
+function isStreamKind(kind: EventKind): kind is StreamKind {
+  return kind === 'start' || kind === 'delta' || kind === 'blockEnd' || kind === 'turnComplete'
+}
+
+function isNoticeKind(kind: EventKind): kind is NoticeKind {
+  return kind === 'notice' || kind === 'droppedNotice'
+}
+
+function isSnapshotKind(kind: EventKind): kind is SnapshotKind {
+  return kind === 'snapshot' || kind === 'staleSnapshot' || kind === 'restart' || kind === 'pathChange'
+}
+
+function isPageKind(kind: EventKind): kind is PageKind {
+  return kind === 'prepend' || kind === 'optimisticUser'
+}
+
 interface PropertyEvent {
   step: number
   kind: EventKind
@@ -233,13 +255,15 @@ class ReferenceModel {
     this.notices.set(notice.key, notice)
   }
 
-  applySnapshot(snapshot: RefSnapshot): boolean {
+  private rejectStaleSnapshot(snapshot: RefSnapshot): boolean {
     const local = this.pathVersion
-    const samePath = local?.instance === snapshot.pathVersion.instance && local.n === snapshot.pathVersion.n
-    if (local !== undefined && samePath && snapshot.watermark < this.watermark) return false
-    if (local !== undefined && local.instance === snapshot.pathVersion.instance && snapshot.pathVersion.n < local.n) return false
-    const pathChanged = local === undefined || local.instance !== snapshot.pathVersion.instance || snapshot.pathVersion.n > local.n
-    if (local !== undefined && local.instance !== snapshot.pathVersion.instance) this.closedBlocks.clear()
+    if (local === undefined) return false
+    if (local.instance === snapshot.pathVersion.instance && local.n === snapshot.pathVersion.n
+      && snapshot.watermark < this.watermark) return true
+    return local.instance === snapshot.pathVersion.instance && snapshot.pathVersion.n < local.n
+  }
+
+  private mergeSnapshotPersistent(snapshot: RefSnapshot, pathChanged: boolean): Map<number, RefMessage> {
     const persistent = new Map<number, RefMessage>()
     if (!pathChanged) {
       for (const [ordinal, message] of this.persistent) {
@@ -247,27 +271,41 @@ class ReferenceModel {
       }
     }
     for (const message of snapshot.messages) persistent.set(message.ordinal!, { ...message })
-    this.persistent = persistent
-    this.pathVersion = { ...snapshot.pathVersion }
-    this.watermark = snapshot.watermark
-    this.windowStartOrdinal = snapshot.windowStartOrdinal
-    this.pending = new Map(snapshot.pending.map((message) => [message.id, { ...message }]))
-    this.notices = new Map(snapshot.notices.map((notice) => [notice.key, { ...notice }]))
+    return persistent
+  }
+
+  private applySnapshotInflightState(snapshot: RefSnapshot): void {
     if (snapshot.inflightState === 'unknown') {
       // unknown 保留本地在途层与回合在途标记。
-    } else if (snapshot.inflightState === 'known-empty') {
+      return
+    }
+    if (snapshot.inflightState === 'known-empty') {
       this.inflight.clear()
       // [chat-log filelog F-04] known-empty 与回合终态同义：残留 pending 是待配对副本而非
       // 回合在途的事实（确认帧不复位 generating，唯一复位点是下一个 turn_complete）——
       // 旧读法 `pending.size > 0` 让幽灵 pending 把 isGenerating 永久翻真。
       this.generating = false
-    } else {
-      this.inflight = new Map(snapshot.inflightMessages.map((message) => [message.id, { ...message }]))
-      this.generating = true
+      return
     }
+    this.inflight = new Map(snapshot.inflightMessages.map((message) => [message.id, { ...message }]))
+    this.generating = true
+  }
+
+  applySnapshot(snapshot: RefSnapshot): boolean {
+    const local = this.pathVersion
+    if (this.rejectStaleSnapshot(snapshot)) return false
+    const pathChanged = local === undefined || local.instance !== snapshot.pathVersion.instance || snapshot.pathVersion.n > local.n
+    if (local !== undefined && local.instance !== snapshot.pathVersion.instance) this.closedBlocks.clear()
+    this.persistent = this.mergeSnapshotPersistent(snapshot, pathChanged)
+    this.pathVersion = { ...snapshot.pathVersion }
+    this.watermark = snapshot.watermark
+    this.windowStartOrdinal = snapshot.windowStartOrdinal
+    this.pending = new Map(snapshot.pending.map((message) => [message.id, { ...message }]))
+    this.notices = new Map(snapshot.notices.map((notice) => [notice.key, { ...notice }]))
+    this.applySnapshotInflightState(snapshot)
     this.prefixOrdinals = pathChanged
       ? []
-      : [...persistent.keys()].filter((ordinal) => ordinal < snapshot.windowStartOrdinal).sort((a, b) => a - b)
+      : [...this.persistent.keys()].filter((ordinal) => ordinal < snapshot.windowStartOrdinal).sort((a, b) => a - b)
     return true
   }
 
@@ -518,6 +556,14 @@ class PropertyScenario {
   }
 
   private applyKind(kind: EventKind): string {
+    if (isStreamKind(kind)) return this.applyStreamKind(kind)
+    if (isNoticeKind(kind)) return this.applyNoticeKind(kind)
+    if (isSnapshotKind(kind)) return this.applySnapshotKind(kind)
+    if (isPageKind(kind)) return this.applyPageKind(kind)
+    return this.applyConfirmationKind(kind)
+  }
+
+  private applyConfirmationKind(kind: ConfirmationKind): string {
     switch (kind) {
       case 'confirm': {
         const entry = this.appendFileEntry()
@@ -543,6 +589,44 @@ class PropertyScenario {
         this.insertFileEntry(entry)
         return this.confirm(entry, pending.id)
       }
+      case 'duplicate': {
+        const before = storeSummary(this.store)
+        const outcome = this.reference.applyConfirmation(this.lastConfirmation)
+        this.store.applyRecord(SID, this.confirmationFrame(this.lastConfirmation))
+        deepStrictEqual(outcome, 'duplicate', 'duplicate confirmation must be idempotent')
+        deepStrictEqual(storeSummary(this.store), before, 'duplicate confirmation changed store state')
+        this.counts.duplicateConfirmation += 1
+        return `${this.lastConfirmation.entryId}@${this.lastConfirmation.ordinal}`
+      }
+      case 'tableConfirm':
+      case 'lowOrdinalLate':
+        return this.applyOrdinalBackfillKind(kind)
+    }
+  }
+
+  private applyOrdinalBackfillKind(kind: 'tableConfirm' | 'lowOrdinalLate'): string {
+    const missing = this.missingOrdinals()
+    const inWindow = missing.filter((ordinal) => ordinal >= this.reference.windowStartOrdinal && ordinal <= this.reference.watermark)
+    const outside = missing.filter((ordinal) => ordinal < this.reference.windowStartOrdinal)
+    const ordinal = kind === 'tableConfirm'
+      ? inWindow[0] ?? outside[0]
+      : outside[0] ?? inWindow[0]
+    if (ordinal === undefined) return this.confirm(this.appendFileEntry())
+    const entry: FileEntry = {
+      ordinal,
+      id: `f-late-${++this.serial}`,
+      role: this.random.next() < 0.5 ? 'user' : 'assistant',
+      text: `late-${this.serial}`,
+    }
+    this.insertFileEntry(entry)
+    this.confirm(entry)
+    if (this.lastConfirmationOutcome === 'accepted' && ordinal <= this.reference.watermark) this.counts.lowOrdinalBackfill += 1
+    if (this.lastConfirmationOutcome === 'outside-window') this.counts.outsideWindowConfirm += 1
+    return `${entry.id}@${ordinal}:${this.lastConfirmationOutcome}`
+  }
+
+  private applyStreamKind(kind: StreamKind): string {
+    switch (kind) {
       case 'start': {
         const key = `live-${++this.serial}`
         this.store.applyRecord(SID, hint(SID, 'message.message_start', { key, role: 'assistant' }))
@@ -576,96 +660,19 @@ class PropertyScenario {
         this.reference.applyTurnComplete()
         return `turn-${this.serial}`
       }
+    }
+  }
+
+  private applyNoticeKind(kind: NoticeKind): string {
+    switch (kind) {
       case 'notice': {
         const key = `notice-${++this.serial}`
-        const kind = ['pi-respawn', 'stream-warn', 'mobile-action', 'turn-stopped'][this.random.int(4)]!
+        const noticeKind = ['pi-respawn', 'stream-warn', 'mobile-action', 'turn-stopped'][this.random.int(4)]!
         const explicit = this.random.next() < 0.5
         const afterOrdinal = explicit ? this.random.int(this.reference.watermark + 1) : this.reference.watermark
-        const notice: RefNotice = { key, kind, text: `text-${key}`, afterOrdinal }
+        const notice: RefNotice = { key, kind: noticeKind, text: `text-${key}`, afterOrdinal }
         this.applyNotice(notice, explicit)
-        return `${key}:${kind}:${afterOrdinal}`
-      }
-      case 'snapshot': {
-        const built = this.buildSnapshot({
-          windowStartOrdinal: this.randomWindowStart(),
-          inflightState: this.randomInflightState(),
-        })
-        this.applySnapshot(built)
-        return `W=${built.snapshot.watermark}:start=${built.snapshot.windowStartOrdinal}`
-      }
-      case 'staleSnapshot': {
-        const watermark = Math.max(0, this.reference.watermark - 1)
-        const built = this.buildSnapshot({ watermark, windowStartOrdinal: 0, inflightState: 'known-empty' })
-        const beforeStore = storeSummary(this.store)
-        const beforeReference = referenceSummary(this.reference)
-        const accepted = this.reference.applySnapshot(built.reference)
-        this.store.applySnapshot(SID, built.snapshot)
-        deepStrictEqual(accepted, false, 'stale snapshot must be rejected by reference')
-        deepStrictEqual(storeSummary(this.store), beforeStore, 'stale snapshot changed store state')
-        deepStrictEqual(referenceSummary(this.reference), beforeReference, 'stale snapshot changed reference state')
-        this.counts.staleSnapshot += 1
-        return `W=${watermark}<${this.reference.watermark}`
-      }
-      case 'duplicate': {
-        const before = storeSummary(this.store)
-        const outcome = this.reference.applyConfirmation(this.lastConfirmation)
-        this.store.applyRecord(SID, this.confirmationFrame(this.lastConfirmation))
-        deepStrictEqual(outcome, 'duplicate', 'duplicate confirmation must be idempotent')
-        deepStrictEqual(storeSummary(this.store), before, 'duplicate confirmation changed store state')
-        this.counts.duplicateConfirmation += 1
-        return `${this.lastConfirmation.entryId}@${this.lastConfirmation.ordinal}`
-      }
-      case 'restart': {
-        this.pathVersion = { instance: `runtime-property-${++this.serial}`, n: 0 }
-        const built = this.buildSnapshot({ windowStartOrdinal: this.randomWindowStart(), inflightState: this.randomInflightState() })
-        this.applySnapshot(built)
-        return built.snapshot.pathVersion!.instance
-      }
-      case 'pathChange': {
-        this.pathVersion = { ...this.pathVersion, n: this.pathVersion.n + 1 }
-        const built = this.buildSnapshot({ windowStartOrdinal: this.randomWindowStart(), inflightState: this.randomInflightState() })
-        this.applySnapshot(built)
-        return `n=${this.pathVersion.n}`
-      }
-      case 'prepend': {
-        const page = this.file
-          .filter((entry) => entry.ordinal < this.reference.windowStartOrdinal)
-          .slice(-3)
-          .map(messageFromFile)
-        const before = this.reference.prefixOrdinals.length
-        const accepted = this.reference.applyPrepend(this.pathVersion, page.map((message) => this.refFromMessage(message)))
-        this.store.prependHistory(SID, page, { pathVersion: this.pathVersion })
-        deepStrictEqual(accepted, true, 'prepend path version must match')
-        if (this.reference.prefixOrdinals.length > before) this.counts.prefixPages += 1
-        return `page=${page.length}:prefix=${this.reference.prefixOrdinals.length}`
-      }
-      case 'optimisticUser': {
-        const id = `u-${++this.serial}`
-        const text = `optimistic-${this.serial}`
-        this.store.appendUser(SID, textToSegments(text), id)
-        this.reference.pending.set(id, { id, role: 'user', content: text, status: 'complete' })
-        return id
-      }
-      case 'tableConfirm':
-      case 'lowOrdinalLate': {
-        const missing = this.missingOrdinals()
-        const inWindow = missing.filter((ordinal) => ordinal >= this.reference.windowStartOrdinal && ordinal <= this.reference.watermark)
-        const outside = missing.filter((ordinal) => ordinal < this.reference.windowStartOrdinal)
-        const ordinal = kind === 'tableConfirm'
-          ? inWindow[0] ?? outside[0]
-          : outside[0] ?? inWindow[0]
-        if (ordinal === undefined) return this.confirm(this.appendFileEntry())
-        const entry: FileEntry = {
-          ordinal,
-          id: `f-late-${++this.serial}`,
-          role: this.random.next() < 0.5 ? 'user' : 'assistant',
-          text: `late-${this.serial}`,
-        }
-        this.insertFileEntry(entry)
-        this.confirm(entry)
-        if (this.lastConfirmationOutcome === 'accepted' && ordinal <= this.reference.watermark) this.counts.lowOrdinalBackfill += 1
-        if (this.lastConfirmationOutcome === 'outside-window') this.counts.outsideWindowConfirm += 1
-        return `${entry.id}@${ordinal}:${this.lastConfirmationOutcome}`
+        return `${key}:${noticeKind}:${afterOrdinal}`
       }
       case 'droppedNotice': {
         if (!hasAssistantOutputSinceUser(this.reference.project())) {
@@ -692,6 +699,68 @@ class PropertyScenario {
         )
         this.counts.droppedNotice += 1
         return key
+      }
+    }
+  }
+
+  private applySnapshotKind(kind: SnapshotKind): string {
+    switch (kind) {
+      case 'snapshot': {
+        const built = this.buildSnapshot({
+          windowStartOrdinal: this.randomWindowStart(),
+          inflightState: this.randomInflightState(),
+        })
+        this.applySnapshot(built)
+        return `W=${built.snapshot.watermark}:start=${built.snapshot.windowStartOrdinal}`
+      }
+      case 'staleSnapshot': {
+        const watermark = Math.max(0, this.reference.watermark - 1)
+        const built = this.buildSnapshot({ watermark, windowStartOrdinal: 0, inflightState: 'known-empty' })
+        const beforeStore = storeSummary(this.store)
+        const beforeReference = referenceSummary(this.reference)
+        const accepted = this.reference.applySnapshot(built.reference)
+        this.store.applySnapshot(SID, built.snapshot)
+        deepStrictEqual(accepted, false, 'stale snapshot must be rejected by reference')
+        deepStrictEqual(storeSummary(this.store), beforeStore, 'stale snapshot changed store state')
+        deepStrictEqual(referenceSummary(this.reference), beforeReference, 'stale snapshot changed reference state')
+        this.counts.staleSnapshot += 1
+        return `W=${watermark}<${this.reference.watermark}`
+      }
+      case 'restart': {
+        this.pathVersion = { instance: `runtime-property-${++this.serial}`, n: 0 }
+        const built = this.buildSnapshot({ windowStartOrdinal: this.randomWindowStart(), inflightState: this.randomInflightState() })
+        this.applySnapshot(built)
+        return built.snapshot.pathVersion!.instance
+      }
+      case 'pathChange': {
+        this.pathVersion = { ...this.pathVersion, n: this.pathVersion.n + 1 }
+        const built = this.buildSnapshot({ windowStartOrdinal: this.randomWindowStart(), inflightState: this.randomInflightState() })
+        this.applySnapshot(built)
+        return `n=${this.pathVersion.n}`
+      }
+    }
+  }
+
+  private applyPageKind(kind: PageKind): string {
+    switch (kind) {
+      case 'prepend': {
+        const page = this.file
+          .filter((entry) => entry.ordinal < this.reference.windowStartOrdinal)
+          .slice(-3)
+          .map(messageFromFile)
+        const before = this.reference.prefixOrdinals.length
+        const accepted = this.reference.applyPrepend(this.pathVersion, page.map((message) => this.refFromMessage(message)))
+        this.store.prependHistory(SID, page, { pathVersion: this.pathVersion })
+        deepStrictEqual(accepted, true, 'prepend path version must match')
+        if (this.reference.prefixOrdinals.length > before) this.counts.prefixPages += 1
+        return `page=${page.length}:prefix=${this.reference.prefixOrdinals.length}`
+      }
+      case 'optimisticUser': {
+        const id = `u-${++this.serial}`
+        const text = `optimistic-${this.serial}`
+        this.store.appendUser(SID, textToSegments(text), id)
+        this.reference.pending.set(id, { id, role: 'user', content: text, status: 'complete' })
+        return id
       }
     }
   }

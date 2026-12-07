@@ -97,42 +97,52 @@ const sidecarCache = new Map<string, SidecarCacheEntry>()
 export function readSegmentsSidecarSync(sessionId: string): { metadata: SegmentsMetadataFile | null; mtime: number } {
   if (!isPiSessionId(sessionId)) return { metadata: null, mtime: 0 }
   const filePath = join(getAttachmentsDir(sessionId), 'segments.json')
-  let stat: { mtimeMs: number; size: number; isFile(): boolean }
-  try {
-    stat = statSync(filePath)
-  } catch {
-    return { metadata: null, mtime: 0 }
-  }
-  if (!stat.isFile()) { // PRUNE4-RV1-SIDECAR-STAT-GATE
-    console.warn(`[tail-reader] segments sidecar is not a regular file, user bubble segments degraded to plain text path=${filePath}`)
-    return { metadata: null, mtime: 0 }
-  }
+  const stat = statRegularSidecar(filePath)
+  if (stat === undefined) return { metadata: null, mtime: 0 }
   const cached = sidecarCache.get(filePath)
   if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
     return { metadata: cached.parsed, mtime: cached.parsed === null ? 0 : stat.mtimeMs }
   }
-  let parsed: SegmentsMetadataFile | null = null
-  let warnReason: string | undefined
-  try {
-    const value: unknown = JSON.parse(readRegularFileSync(filePath)) // PRUNE4-RV1-SIDECAR-REGULAR-GUARD
-    if (isRecord(value) && Array.isArray(value['entries'])) parsed = value as unknown as SegmentsMetadataFile
-    else warnReason = 'shape-invalid (entries array missing)'
-  } catch (error) {
-    // [prune C7-9] user 气泡结构化段整体降级为纯文本是可观察的数据损失，必须留痕：
-    // warn 一次性（同一 (mtime,size) 只报一次，见上方缓存命中分支），含路径与错误类。
-    // [prune RV-1] 非常规文件占位（stat→open 窗口置换）同样走本降级，不阻塞事件循环。
-    warnReason = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-  }
+  const { parsed, warnReason } = parseSegmentsSidecar(filePath)
   if (warnReason !== undefined) {
     console.warn(`[tail-reader] segments sidecar unreadable, user bubble segments degraded to plain text path=${filePath} error=${warnReason}`) // PRUNE2-C7-9-SIDECAR-WARN
   }
   sidecarCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, parsed }) // PRUNE2-B6-3-SIDECAR-CACHE
+  trimSidecarCache()
+  return { metadata: parsed, mtime: parsed === null ? 0 : stat.mtimeMs }
+}
+
+function statRegularSidecar(filePath: string): { mtimeMs: number; size: number; isFile(): boolean } | undefined {
+  let stat: { mtimeMs: number; size: number; isFile(): boolean }
+  try {
+    stat = statSync(filePath)
+  } catch {
+    return undefined
+  }
+  if (stat.isFile()) return stat // PRUNE4-RV1-SIDECAR-STAT-GATE
+  console.warn(`[tail-reader] segments sidecar is not a regular file, user bubble segments degraded to plain text path=${filePath}`)
+  return undefined
+}
+
+function parseSegmentsSidecar(filePath: string): { parsed: SegmentsMetadataFile | null; warnReason?: string } {
+  try {
+    const value: unknown = JSON.parse(readRegularFileSync(filePath)) // PRUNE4-RV1-SIDECAR-REGULAR-GUARD
+    if (isRecord(value) && Array.isArray(value['entries'])) return { parsed: value as unknown as SegmentsMetadataFile }
+    return { parsed: null, warnReason: 'shape-invalid (entries array missing)' }
+  } catch (error) {
+    // [prune C7-9] user 气泡结构化段整体降级为纯文本是可观察的数据损失，必须留痕：
+    // warn 一次性（同一 (mtime,size) 只报一次，见上方缓存命中分支），含路径与错误类。
+    // [prune RV-1] 非常规文件占位（stat→open 窗口置换）同样走本降级，不阻塞事件循环。
+    return { parsed: null, warnReason: error instanceof Error ? `${error.name}: ${error.message}` : String(error) }
+  }
+}
+
+function trimSidecarCache(): void {
   while (sidecarCache.size > SIDECAR_CACHE_CAPACITY) {
     const oldest = sidecarCache.keys().next().value
     if (oldest === undefined) break
     sidecarCache.delete(oldest)
   }
-  return { metadata: parsed, mtime: parsed === null ? 0 : stat.mtimeMs }
 }
 
 /** tracker 开启中消息的累计正文（按 key 聚合 text 块）——文件行 × 在途层互斥的精确判据。 */
@@ -189,17 +199,7 @@ function computePendingExclusions(window: readonly TailFileEntry[], source: Tail
   for (let index = window.length - 1; index >= 0; index -= 1) {
     const item = window[index]!
     if (confirmedEntryIds !== undefined && confirmedEntryIds.has(item.entryId)) continue
-    const line: TailLine = {
-      ordinal: item.ordinal,
-      entryId: item.entryId,
-      ...(item.type !== undefined ? { type: item.type } : {}),
-      ...(item.role !== undefined ? { role: item.role } : {}),
-      parentId: item.parentId ?? undefined,
-      bytes: item.bytes,
-      oversize: item.oversize,
-      ...(item.entry !== undefined ? { entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']> } : {}),
-    }
-    const pending = source.pendingConfirm.find((candidate) => !consumed.has(candidate.key) && lineMatchesPending(line, candidate))
+    const pending = source.pendingConfirm.find((candidate) => !consumed.has(candidate.key) && lineMatchesPending(tailLineFromEntry(item), candidate))
     if (pending !== undefined) {
       excluded.add(item.ordinal)
       consumed.add(pending.key)
@@ -207,19 +207,32 @@ function computePendingExclusions(window: readonly TailFileEntry[], source: Tail
     }
     if (item.ordinal <= floorOrdinal) continue // PRUNE-A1-2-FLOOR-GUARD PRUNE-B4-3-FLOOR-GUARD
     // tracker 开启中消息的完成体已在文件（role assistant + 前缀正文），在途副本代表它
-    if (item.role === 'assistant' && item.entry !== undefined) {
-      const entryText = entryMessageText(item.entry)
-      if (entryText !== '') {
-        for (const text of openTexts.values()) {
-          if (text !== '' && entryText.startsWith(text)) {
-            excluded.add(item.ordinal)
-            break
-          }
-        }
-      }
-    }
+    if (matchesTrackerOpenText(item, openTexts)) excluded.add(item.ordinal)
   }
   return excluded
+}
+
+function tailLineFromEntry(item: TailFileEntry): TailLine {
+  return {
+    ordinal: item.ordinal,
+    entryId: item.entryId,
+    ...(item.type !== undefined ? { type: item.type } : {}),
+    ...(item.role !== undefined ? { role: item.role } : {}),
+    parentId: item.parentId ?? undefined,
+    bytes: item.bytes,
+    oversize: item.oversize,
+    ...(item.entry !== undefined ? { entry: item.entry as unknown as NonNullable<ConfirmedEntry['entry']> } : {}),
+  }
+}
+
+function matchesTrackerOpenText(item: TailFileEntry, openTexts: ReadonlyMap<string, string>): boolean {
+  if (item.role !== 'assistant' || item.entry === undefined) return false
+  const entryText = entryMessageText(item.entry)
+  if (entryText === '') return false
+  for (const text of openTexts.values()) {
+    if (text !== '' && entryText.startsWith(text)) return true
+  }
+  return false
 }
 
 /**
@@ -266,52 +279,21 @@ export class TailReaderFileSnapshotCache {
    * （显式请求回错误形态、推送跳过），绝不把 entries 当真值装配成功形态快照。
    */
   read(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): { value: TailReaderFileSnapshot; readFailed?: string; chainBreak?: { entryId: string; parentId: string } } {
-    const segmentsMetadata = source.segmentsMetadata ?? null
-    const segmentsMetadataMtime = source.segmentsMetadataMtime ?? 0
-    // 待确认集与在途开启集参与缓存键：排除了哪些行取决于当前待确认帧与 tracker 开启消息
-    //（通常为空，命中态不受影响；正文长度随 delta 变化 → 流式中的快照按新键重算）；
-    // 排除水位（tracker 开启时刻的 ordinal）参与键——开启新回合后免疫范围随之推进。
-    let openTextTotal = 0
-    let openCount = 0
-    for (const text of trackerOpenTexts(source).values()) {
-      openCount += 1
-      openTextTotal += text.length
-    }
-    const pendingSig = source.pendingConfirm
-      .map((pending) => `${pending.key}:${pending.role}:${pending.bytes}:${pending.digestKey ?? ''}:${pending.forwarded ? 'f' : ''}`)
-      .join('|')
-    const key = JSON.stringify([
-      source.filePath,
-      source.cursor,
-      source.tailOrdinal,
-      source.tailEntryId,
-      source.pathVersion.instance,
-      source.pathVersion.n,
-      source.aliasRevision,
-      source.clientUuidRevision,
-      source.confirmationsRevision ?? 0,
-      pendingSig,
-      `${openCount}:${openTextTotal}`,
-      source.trackerFloorOrdinal ?? -1,
-      segmentsMetadataMtime,
-      query?.limitTurns,
-      query?.maxBytes,
-      query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
-      query?.includeOversizeBodies === true,
-    ])
+    const key = snapshotCacheKey(source, query)
     if (key === this.key && this.value !== undefined) return { value: this.value, chainBreak: this.chainBreak } // PRUNE4-RV2-CHAINBREAK-IN-CACHE
+    return this.computeValue(source, query, key)
+  }
+
+  private computeValue(
+    source: TailReaderSnapshotSource,
+    query: TailReaderSnapshotQuery | undefined,
+    key: string,
+  ): { value: TailReaderFileSnapshot; readFailed?: string; chainBreak?: { entryId: string; parentId: string } } {
     const leafEntryId = query?.leafEntryId === undefined ? source.tailEntryId ?? null : query.leafEntryId
     const fileRead = readTailFileEntries(source.filePath, source.cursor, query?.includeOversizeBodies === true)
     if (fileRead.readFailed !== undefined) {
       // 读失败：保留上一良好状态（缓存不写入），错误随返回值上交（单一降级出口）。
-      const fallback = this.value ?? {
-        messages: [],
-        truncated: false,
-        loadedTurns: 0,
-        totalTurnsEstimate: 0,
-        leafEntryId,
-        windowStartOrdinal: 0,
-      }
+      const fallback = this.value ?? emptySnapshotValue(leafEntryId)
       return { value: fallback, readFailed: fileRead.readFailed }
     }
     const selection = selectActiveEntriesFromLeaf(fileRead.entries, leafEntryId)
@@ -320,56 +302,13 @@ export class TailReaderFileSnapshotCache {
     // [prune B6-2] 超阈值正文按窗口收敛解析：只有最终窗口内的超阈值行才 JSON.parse（D-29
     // 「显式 history 窗口是超阈值正文的独立按需读路径」）——窗口外行只保留骨架。
     if (query?.includeOversizeBodies === true && fileRead.oversizeRawByOrdinal !== undefined) {
-      for (const item of window) {
-        if (!item.oversize || item.entry !== undefined) continue
-        const raw = fileRead.oversizeRawByOrdinal.get(item.ordinal)
-        if (raw === undefined) continue
-        try {
-          const parsed: unknown = JSON.parse(raw)
-          // [prune RV-4] B4-2 形状校验的同构补口：按需解析的行与 scanTailLine inline 分支
-          // 同守卫——message 行 message 缺失 / null / role 非字符串 / id 非字符串时按畸形行
-          // 处理（有界跳过 + warn，不进 replayEntries → applyEntry），伪造超阈值行不得让
-          // session.history 抛 TypeError。
-          if (isRecord(parsed) && parsed['type'] === 'message') { // PRUNE4-RV4-OVERSIZE-SHAPE-GUARD
-            const message = parsed['message']
-            if (!isRecord(message) || typeof message['role'] !== 'string' || typeof parsed['id'] !== 'string') {
-              console.warn(`[tail-reader] oversize line skipped malformed message shape ordinal=${item.ordinal} path=${source.filePath ?? 'unknown'}`)
-              continue
-            }
-          }
-          // [prune RV2-10] 身份一致性核对：按需解析产物的 id 必须与行骨架 entryId 一致
-          // （oversizeLineFields 的首/尾锚与 JSON.parse 在重复 id 键下可分歧——伪造行带末位
-          // 异 id 让 replay 产出缺 ordinal 的快照消息：core 开发壳 applySnapshot 抛错、生产
-          // 壳静默丢行）。骨架无锚（entryId 空）而解析产物带 id 同样视为不一致；两侧都无
-          // id 的非 message 行不经本判定（applyEntry 既有语义承担）。
-          if (!checkOversizeIdConsistent(parsed, item, source.filePath)) continue // PRUNE5-RV2-10-ID-MATCH-GUARD
-          if (isRecord(parsed)) item.entry = parsed
-        } catch {
-          item.entry = undefined
-        }
-      }
+      resolveOversizeWindow(window, fileRead.oversizeRawByOrdinal, source.filePath)
     }
     const excluded = computePendingExclusions(window, source)
     const ordinalByEntryId = new Map<string, number>()
     for (const item of window) ordinalByEntryId.set(item.entryId, item.ordinal)
-    const replayable = window.filter((item) => item.entry !== undefined && !excluded.has(item.ordinal))
-    const messages = replayEntries(replayable.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
-      // [chat-log filelog R1/F-02] 派生消息（compaction / custom_message / branch_summary /
-      // model_change / bashExecution / custom role）不写 piEntryId，其 id 就是来源 entry id——
-      // 序号/别名/clientUuid 查表按 `piEntryId ?? id`，并把解析到的 entry id 回填 piEntryId
-      // （否则 core 快照按缺 ordinal 丢弃：dev 抛错、生产静默丢行，切回后这些内容全部消失）。
-      const sourceEntryId = message.piEntryId ?? message.id
-      const ordinal = ordinalByEntryId.get(sourceEntryId)
-      const alias = source.alias.get(sourceEntryId)
-      const clientUuid = source.clientUuidMap.get(sourceEntryId)
-      return {
-        ...message,
-        ...(message.piEntryId === undefined && ordinal !== undefined ? { piEntryId: sourceEntryId } : {}),
-        ...(alias !== undefined || clientUuid !== undefined ? { id: alias ?? clientUuid ?? message.id } : {}),
-        ...(ordinal !== undefined ? { ordinal } : {}),
-      }
-    })
-    applyReloadTransforms(messages, window, segmentsMetadata)
+    const messages = buildSnapshotMessages(window, excluded, ordinalByEntryId, source)
+    applyReloadTransforms(messages, window, source.segmentsMetadata ?? null)
     this.key = key
     this.value = {
       messages,
@@ -382,6 +321,120 @@ export class TailReaderFileSnapshotCache {
     this.chainBreak = selection.chainBreak
     return { value: this.value, chainBreak: selection.chainBreak }
   }
+}
+
+function emptySnapshotValue(leafEntryId: string | null): TailReaderFileSnapshot {
+  return {
+    messages: [],
+    truncated: false,
+    loadedTurns: 0,
+    totalTurnsEstimate: 0,
+    leafEntryId,
+    windowStartOrdinal: 0,
+  }
+}
+
+// 待确认集与在途开启集参与缓存键：排除了哪些行取决于当前待确认帧与 tracker 开启消息
+//（通常为空，命中态不受影响；正文长度随 delta 变化 → 流式中的快照按新键重算）；
+// 排除水位（tracker 开启时刻的 ordinal）参与键——开启新回合后免疫范围随之推进。
+function snapshotCacheKey(source: TailReaderSnapshotSource, query?: TailReaderSnapshotQuery): string {
+  let openTextTotal = 0
+  let openCount = 0
+  for (const text of trackerOpenTexts(source).values()) {
+    openCount += 1
+    openTextTotal += text.length
+  }
+  const pendingSig = source.pendingConfirm
+    .map((pending) => `${pending.key}:${pending.role}:${pending.bytes}:${pending.digestKey ?? ''}:${pending.forwarded ? 'f' : ''}`)
+    .join('|')
+  return JSON.stringify([
+    source.filePath,
+    source.cursor,
+    source.tailOrdinal,
+    source.tailEntryId,
+    source.pathVersion.instance,
+    source.pathVersion.n,
+    source.aliasRevision,
+    source.clientUuidRevision,
+    source.confirmationsRevision ?? 0,
+    pendingSig,
+    `${openCount}:${openTextTotal}`,
+    source.trackerFloorOrdinal ?? -1,
+    source.segmentsMetadataMtime ?? 0,
+    query?.limitTurns,
+    query?.maxBytes,
+    query?.leafEntryId === undefined ? 'absent' : query.leafEntryId,
+    query?.includeOversizeBodies === true,
+  ])
+}
+
+// [prune RV-4] B4-2 形状校验的同构补口：按需解析的行与 scanTailLine inline 分支
+// 同守卫——message 行 message 缺失 / null / role 非字符串 / id 非字符串时按畸形行
+// 处理（有界跳过 + warn，不进 replayEntries → applyEntry），伪造超阈值行不得让
+// session.history 抛 TypeError。
+function resolveOversizeEntry(
+  raw: string,
+  item: TailFileEntry,
+  filePath: string | undefined,
+): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (isRecord(parsed) && parsed['type'] === 'message') { // PRUNE4-RV4-OVERSIZE-SHAPE-GUARD
+      const message = parsed['message']
+      if (!isRecord(message) || typeof message['role'] !== 'string' || typeof parsed['id'] !== 'string') {
+        console.warn(`[tail-reader] oversize line skipped malformed message shape ordinal=${item.ordinal} path=${filePath ?? 'unknown'}`)
+        return undefined
+      }
+    }
+    // [prune RV2-10] 身份一致性核对：按需解析产物的 id 必须与行骨架 entryId 一致
+    // （oversizeLineFields 的首/尾锚与 JSON.parse 在重复 id 键下可分歧——伪造行带末位
+    // 异 id 让 replay 产出缺 ordinal 的快照消息：core 开发壳 applySnapshot 抛错、生产
+    // 壳静默丢行）。骨架无锚（entryId 空）而解析产物带 id 同样视为不一致；两侧都无
+    // id 的非 message 行不经本判定（applyEntry 既有语义承担）。
+    if (!checkOversizeIdConsistent(parsed, item, filePath)) return undefined // PRUNE5-RV2-10-ID-MATCH-GUARD
+    return isRecord(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolveOversizeWindow(
+  window: readonly TailFileEntry[],
+  oversizeRawByOrdinal: ReadonlyMap<number, string>,
+  filePath: string | undefined,
+): void {
+  for (const item of window) {
+    if (!item.oversize || item.entry !== undefined) continue
+    const raw = oversizeRawByOrdinal.get(item.ordinal)
+    if (raw === undefined) continue
+    const parsed = resolveOversizeEntry(raw, item, filePath)
+    if (parsed !== undefined) item.entry = parsed
+  }
+}
+
+function buildSnapshotMessages(
+  window: readonly TailFileEntry[],
+  excluded: ReadonlySet<number>,
+  ordinalByEntryId: ReadonlyMap<string, number>,
+  source: TailReaderSnapshotSource,
+): Message[] {
+  const replayable = window.filter((item) => item.entry !== undefined && !excluded.has(item.ordinal))
+  return replayEntries(replayable.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
+    // [chat-log filelog R1/F-02] 派生消息（compaction / custom_message / branch_summary /
+    // model_change / bashExecution / custom role）不写 piEntryId，其 id 就是来源 entry id——
+    // 序号/别名/clientUuid 查表按 `piEntryId ?? id`，并把解析到的 entry id 回填 piEntryId
+    // （否则 core 快照按缺 ordinal 丢弃：dev 抛错、生产静默丢行，切回后这些内容全部消失）。
+    const sourceEntryId = message.piEntryId ?? message.id
+    const ordinal = ordinalByEntryId.get(sourceEntryId)
+    const alias = source.alias.get(sourceEntryId)
+    const clientUuid = source.clientUuidMap.get(sourceEntryId)
+    return {
+      ...message,
+      ...(message.piEntryId === undefined && ordinal !== undefined ? { piEntryId: sourceEntryId } : {}),
+      ...(alias !== undefined || clientUuid !== undefined ? { id: alias ?? clientUuid ?? message.id } : {}),
+      ...(ordinal !== undefined ? { ordinal } : {}),
+    }
+  })
 }
 
 export function tailReaderPendingMessages(pendingConfirm: readonly PendingConfirm[]): Message[] {

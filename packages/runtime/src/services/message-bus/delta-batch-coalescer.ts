@@ -274,36 +274,20 @@ export class DeltaBatchCoalescer {
 
   /** 登记权威体后，各连接分别按自己的水位判断可回收的块。 */
   reclaimAuthoritative(sessionId: string, frame: ServerMessage): void {
-    const seq = frame.seq
-    if (typeof seq !== 'number') return
-    const payload = frame.payload as Record<string, unknown> | undefined
-    const key = payload?.['key']
-    if (typeof key !== 'string') return
-    let id: string
-    let slot: string | undefined
-    if (frame.type === 'message.message_end') {
-      id = key
-    } else if (frame.type === 'message.block_end') {
-      const contentIndex = typeof payload?.['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-      const type = payload?.['type'] === 'thinking' ? 'thinking' : 'text'
-      slot = `${type}:${contentIndex}`
-      id = `${key}:${slot}`
-    } else {
-      return
-    }
+    const record = authoritativeRecordOf(frame)
+    if (record === undefined) return
     let records = this.authoritative.get(sessionId)
     if (records === undefined) {
       records = new Map()
       this.authoritative.set(sessionId, records)
     }
-    records.set(id, { seq, key, slot })
+    records.set(record.id, { seq: record.seq, key: record.key, slot: record.slot })
+    const states = [...(this.conflation.get(sessionId)?.values() ?? [])]
     const legacy = this.sessionAcks.get(sessionId)
-    if (legacy !== undefined) legacy.reclaimed.delete(id)
-    for (const state of this.conflation.get(sessionId)?.values() ?? []) state.reclaimed.delete(id)
+    if (legacy !== undefined) legacy.reclaimed.delete(record.id)
+    for (const state of states) state.reclaimed.delete(record.id)
     if (legacy !== undefined) this.reclaimAcknowledged(sessionId, legacy)
-    for (const state of this.conflation.get(sessionId)?.values() ?? []) {
-      this.reclaimAcknowledged(sessionId, state)
-    }
+    for (const state of states) this.reclaimAcknowledged(sessionId, state)
     this.pruneAuthoritativeRecords(sessionId)
   }
 
@@ -508,4 +492,21 @@ export function toPendingDelta(message: ServerMessage): PendingDelta {
     from: typeof payload.from === 'number' ? payload.from : 0,
     text: typeof payload.delta === 'string' ? payload.delta : '',
   }
+}
+
+/** 权威体帧 → 回收记录（message_end 整消息；block_end 按 kind:contentIndex 分块）。 */
+function authoritativeRecordOf(
+  frame: ServerMessage,
+): { id: string; seq: number; key: string; slot?: string } | undefined {
+  const seq = frame.seq
+  if (typeof seq !== 'number') return undefined
+  const payload = frame.payload as Record<string, unknown> | undefined
+  const key = payload?.['key']
+  if (typeof key !== 'string') return undefined
+  if (frame.type === 'message.message_end') return { id: key, seq, key }
+  if (frame.type !== 'message.block_end') return undefined
+  const contentIndex = typeof payload?.['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+  const type = payload?.['type'] === 'thinking' ? 'thinking' : 'text'
+  const slot = `${type}:${contentIndex}`
+  return { id: `${key}:${slot}`, seq, key, slot }
 }

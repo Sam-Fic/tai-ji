@@ -830,43 +830,48 @@ export class EventInterpreter {
     )
   }
 
+  // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
+  // 改写 payload（后写则帧已发出、前端收不到锚点）。翻译层同步附加：message 帧无 hook
+  // 延迟、捕获时机无竞态；currentMessageId = message_start 翻译产物（assistantTurnStart
+  // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
+  // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
+  private annotateMessageEndPayload(message: ServerMessage): void {
+    const anchorPayload = message.payload as { entry?: unknown; messageId?: string; key?: string }
+    const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
+    if (anchorEntry?.message?.role === 'user') {
+      attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
+    }
+    if (anchorEntry?.message?.role !== 'assistant' || this.currentMessageId === undefined) return
+    anchorPayload.messageId = this.currentMessageId
+    // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为
+    // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键）。翻译层若把其它
+    // 身份塞进 key 会让尾读器配对簿记（openStartOrder 与 InflightTracker）看不到该
+    // 消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空。
+    // 本行按契约把 key 改回 live key。
+    if (typeof anchorPayload.key === 'string' && anchorPayload.key !== this.currentMessageId) {
+      anchorPayload.key = this.currentMessageId
+    }
+  }
+
+  private notifyMessageEndHook(message: ServerMessage): void {
+    const endPayload = message.payload as { entry?: unknown } | undefined
+    this.opts.executeHooks?.('onPiEvent', { event: 'message_end', entry: endPayload?.entry }).catch(() => {})
+  }
+
   /** 对话内容流事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
   private handleConversationEvent(ev: PiTranslatedEvent): boolean {
     switch (ev.kind) {
       case 'noop':
         return true
       case 'message':
-        // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
-        // 改写 payload（后写则帧已发出、前端收不到锚点）。翻译层同步附加：message 帧无 hook
-        // 延迟、捕获时机无竞态；currentMessageId = message_start 翻译产物（assistantTurnStart
-        // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
-        // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
-        if (ev.message.type === 'message.message_end') {
-          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string; key?: string }
-          const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
-          if (anchorEntry?.message?.role === 'user') attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
-          if (anchorEntry?.message?.role === 'assistant' && this.currentMessageId !== undefined) {
-            anchorPayload.messageId = this.currentMessageId
-            // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为
-            // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键）。翻译层若把其它
-            // 身份塞进 key 会让尾读器配对簿记（openStartOrder 与 InflightTracker）看不到该
-            // 消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空。
-            // 本行按契约把 key 改回 live key。
-            if (typeof anchorPayload.key === 'string' && anchorPayload.key !== this.currentMessageId) {
-              anchorPayload.key = this.currentMessageId
-            }
-          }
-        }
+        if (ev.message.type === 'message.message_end') this.annotateMessageEndPayload(ev.message)
         this.send(ev.message)
         // pi1-disposition-chat-flow U4⑤（D7③ stdout 单一通路）：message_end 的 onPiEvent
         // 观测登记点——bridge 转发链退役后插件事件感知唯一通路 = 本 stdout 触发点族
         //（agent_start/tool_execution_*/agent_end 既有 + 本次补 message_end/turn_end）。
         // message_end 是同形剔除词（pi-protocol PiEventNameHomoglyphExempt），字面量直写不违规
         //（U4 同文件协调声明口径）；载荷 = 帧携带的 entry（持久化锚定载体，与 reload 同构）。
-        if (ev.message.type === 'message.message_end') {
-          const endPayload = ev.message.payload as { entry?: unknown } | undefined
-          this.opts.executeHooks?.('onPiEvent', { event: 'message_end', entry: endPayload?.entry }).catch(() => {})
-        }
+        if (ev.message.type === 'message.message_end') this.notifyMessageEndHook(ev.message)
         // composer-gen-stats（genstats-speed-llm-window D1/D2）：assistant message_end 帧 =
         // LLM 请求窗口关闭点（先于工具执行到达，pi 语义 P1）→ 结算窗口时长（role 检查与
         // payload 防御提取在协作对象内）。委托原样保留转发后的调用位置——关闭时点语义不变。

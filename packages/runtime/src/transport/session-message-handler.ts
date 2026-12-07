@@ -3,7 +3,7 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ResyncReason } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ConfirmedEntry, Message, ServerMessage, ServerMessageMap, PlanStateView, SessionSummary, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ResyncReason } from '@taiji/shared'
 // hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
 // message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
 import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
@@ -257,6 +257,199 @@ function logChatLogResync(
   },
 ): void {
   console.info(`[chat-log] resync ${callsite}`, facts)
+}
+
+type BusSubscribeResult = { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }
+
+/**
+ * subscribe 窗口过滤（fromSeq 增量 + 文件日志 entries 段）。
+ *
+ * ES2/gap 检测：fromSeq 早于 ring 最旧 seq → 旧消息已被淘汰，本次存在缺口。
+ * [W06 审查] 判定偏保守（宁可误报不漏报）：state 消息分配 seq 但不入 ring，
+ * fromSeq 与 ring 最旧 seq 之间若只隔了 state 消息（stream 未淘汰），也会判
+ * gap=true——代价是多一次全量回放，由订阅端幂等 dispatch 兜底，无正确性影响。
+ */
+function subscribedWindow(
+  initial: BusSubscribeResult['snapshot'],
+  fromSeq: number | undefined,
+  cut: ChatLogSnapshotView | undefined,
+  fromOrdinal: number | undefined,
+  chatLog: SessionChatLogPort | undefined,
+  sessionId: string,
+): { snapshot: ServerMessage[]; gap: boolean; entries: ConfirmedEntry[] } {
+  let gap = false
+  let snapshot = initial
+  if (fromSeq !== undefined) {
+    const oldestSeq = snapshot[0]?.seq ?? 0
+    if (fromSeq < oldestSeq) {
+      gap = true
+    } else {
+      // 增量模式：过滤掉 seq <= fromSeq 的（已处理过的），只返 seq > fromSeq 的。
+      // state 消息不在 ring 内，其增量覆盖由 stateSnapshot（last-value）保证。
+      snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
+    }
+  }
+  if (cut === undefined) return { snapshot, gap, entries: [] }
+  snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
+  const windowStart = cut.windowStartOrdinal ?? 0
+  const effectiveFrom = fromOrdinal ?? windowStart - 1
+  if (fromOrdinal !== undefined && fromOrdinal < windowStart) gap = true
+  const entries = gap ? [] : chatLog?.entriesSince?.(sessionId, effectiveFrom) ?? []
+  return { snapshot, gap, entries }
+}
+
+function subscribeDiagnostics(
+  sessionId: string,
+  reason: ResyncReason,
+  cut: ChatLogSnapshotView | undefined,
+  entries: readonly ConfirmedEntry[],
+  gap: boolean,
+): Parameters<typeof logChatLogResync>[1] {
+  return {
+    reason,
+    sessionId,
+    watermark: cut?.watermark ?? 0,
+    pathVersion: cut?.pathVersion,
+    leafEntryId: cut?.leafEntryId,
+    windowStartOrdinal: cut?.windowStartOrdinal,
+    confirms: entries.length,
+    pending: cut?.pending?.length ?? 0,
+    notices: cut?.notices.length ?? 0,
+    fileChanges: cut?.fileChanges.length ?? 0,
+    inflight: (cut?.inflight.blocks.length ?? 0) + (cut?.inflight.tools.length ?? 0),
+    inflightBlocks: cut?.inflight.blocks.length ?? 0,
+    inflightTools: cut?.inflight.tools.length ?? 0,
+    ...(gap ? { gap: true } : {}),
+  }
+}
+
+function subscribeReplyPayload(
+  sessionId: string,
+  result: BusSubscribeResult,
+  cut: ChatLogSnapshotView | undefined,
+  window: { snapshot: ServerMessage[]; gap: boolean; entries: ConfirmedEntry[] },
+): ServerMessageMap['session.subscribe'] {
+  const base = {
+    snapshot: window.snapshot,
+    stateSnapshot: result.stateSnapshot,
+    lastSeq: result.lastSeq,
+    gap: window.gap,
+    entries: window.entries,
+  }
+  if (cut === undefined) {
+    return {
+      ...base,
+      watermark: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
+  }
+  return {
+    ...base,
+    ...buildSessionSnapshotReply(sessionId, cut),
+    watermark: cut.watermark ?? 0,
+    pathVersion: cut.pathVersion,
+    leafEntryId: cut.leafEntryId,
+    windowStartOrdinal: cut.windowStartOrdinal,
+    inflight: cut.inflight,
+    pending: cut.pending ?? [],
+    notices: cut.notices,
+    noticeDiagnostics: cut.noticeDiagnostics,
+    fileChanges: cut.fileChanges,
+  }
+}
+
+// 重同步诊断记录（docs/chat-log-filelog/api.md「配置」节：恒开、不记正文）：
+// callsite + sid + W/leaf + 消息数与在飞计数。
+function historySnapshotDiagnostics(
+  sessionId: string,
+  reason: ResyncReason,
+  cut: ChatLogSnapshotView,
+): Parameters<typeof logChatLogResync>[1] {
+  return {
+    reason,
+    sessionId,
+    watermark: cut.watermark,
+    pathVersion: cut.pathVersion,
+    leafEntryId: cut.leafEntryId,
+    windowStartOrdinal: cut.windowStartOrdinal,
+    messages: cut.messages.length,
+    confirms: cut.watermark + 1,
+    pending: cut.pending?.length ?? 0,
+    inflight: cut.inflight.blocks.length + cut.inflight.tools.length,
+    inflightBlocks: cut.inflight.blocks.length,
+    inflightTools: cut.inflight.tools.length,
+    notices: cut.notices.length,
+    fileChanges: cut.fileChanges.length,
+  }
+}
+
+function applyHistoryOrdinals(
+  messages: Message[],
+  ordinalByEntryId: ReadonlyMap<string, number> | undefined,
+): Message[] {
+  if (ordinalByEntryId === undefined) return messages
+  return messages.map((message) => {
+    const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
+    return ordinal === undefined ? message : { ...message, ordinal }
+  })
+}
+
+function historyWindowStart(messages: readonly Message[]): number {
+  return messages.reduce<number | undefined>((minimum, message) =>
+    message.ordinal !== undefined && (minimum === undefined || message.ordinal < minimum) ? message.ordinal : minimum, undefined) ?? 0
+}
+
+function historyFallbackDiagnostics(
+  sessionId: string,
+  reason: ResyncReason,
+  watermark: number,
+  pathVersion: { instance: string; n: number } | undefined,
+  messages: readonly Message[],
+  chatLog: SessionChatLogPort | undefined,
+  cursor: string | undefined,
+): Parameters<typeof logChatLogResync>[1] {
+  return {
+    reason,
+    sessionId,
+    watermark,
+    pathVersion,
+    leafEntryId: null,
+    messages: messages.length,
+    confirms: chatLog === undefined ? messages.length : watermark + 1,
+    inflight: 0,
+    inflightBlocks: 0,
+    inflightTools: 0,
+    notices: 0,
+    fileChanges: 0,
+    ...(cursor !== undefined ? { prepend: true } : {}),
+  }
+}
+
+type NoticeAppendValidation =
+  | { code: 'invalid_payload' | typeof NOTICE_APPEND_TOO_LARGE; message: string }
+  | undefined
+
+function noticeAppendValidationError(kind: string, text: unknown, details: unknown): NoticeAppendValidation {
+  if (kind !== 'mobile-action') {
+    return { code: 'invalid_payload', message: 'notice.append only accepts kind "mobile-action"' }
+  }
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > NOTICE_APPEND_TEXT_MAX_BYTES) {
+    return { code: NOTICE_APPEND_TOO_LARGE, message: `notice.append text exceeds ${NOTICE_APPEND_TEXT_MAX_BYTES} bytes` }
+  }
+  if (details === undefined) return undefined
+  let detailsBytes: number
+  try {
+    detailsBytes = Buffer.byteLength(JSON.stringify(details), 'utf8')
+  } catch {
+    return { code: 'invalid_payload', message: 'notice.append details must be JSON-serializable' }
+  }
+  if (detailsBytes > NOTICE_APPEND_DETAILS_MAX_BYTES) {
+    return { code: NOTICE_APPEND_TOO_LARGE, message: `notice.append details exceed ${NOTICE_APPEND_DETAILS_MAX_BYTES} bytes` }
+  }
+  return undefined
 }
 
 /**
@@ -912,24 +1105,7 @@ export class SessionMessageHandler {
         if (cut.readFailed !== undefined) {
           return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(cut.readFailed), msg.id, { sessionId }) // PRUNE-B5-2-ERROR-REPLY PRUNE4-RV14-ACTIONABLE-RECEIPT
         }
-        // 重同步诊断记录（docs/chat-log-filelog/api.md「配置」节：恒开、不记正文）：
-        // callsite + sid + W/leaf + 消息数与在飞计数。
-        logChatLogResync('session.history', {
-          reason,
-          sessionId,
-          watermark: cut.watermark,
-          pathVersion: cut.pathVersion,
-          leafEntryId: cut.leafEntryId,
-          windowStartOrdinal: cut.windowStartOrdinal,
-          messages: cut.messages.length,
-          confirms: cut.watermark + 1,
-          pending: cut.pending?.length ?? 0,
-          inflight: cut.inflight.blocks.length + cut.inflight.tools.length,
-          inflightBlocks: cut.inflight.blocks.length,
-          inflightTools: cut.inflight.tools.length,
-          notices: cut.notices.length,
-          fileChanges: cut.fileChanges.length,
-        })
+        logChatLogResync('session.history', historySnapshotDiagnostics(sessionId, reason, cut))
         const reply = this.ctx.reply(ws, msg.id, 'session.history', buildSessionSnapshotReply(sessionId, cut))
         this.verifyLeafAfterReply(sessionId, cut, { limitTurns, maxBytes })
         return reply
@@ -939,30 +1115,9 @@ export class SessionMessageHandler {
     const chatLog = this.ctx.sessionService.chatLog
     const pathVersion = chatLog?.pathVersion?.(sessionId)
     const watermark = chatLog?.watermark?.(sessionId) ?? 0
-    const ordinalByEntryId = chatLog?.entryOrdinals?.(sessionId)
-    const messages = ordinalByEntryId === undefined
-      ? history.messages
-      : history.messages.map((message) => {
-        const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
-        return ordinal === undefined ? message : { ...message, ordinal }
-      })
-    const windowStartOrdinal = messages.reduce<number | undefined>((minimum, message) =>
-      message.ordinal !== undefined && (minimum === undefined || message.ordinal < minimum) ? message.ordinal : minimum, undefined) ?? 0
-    logChatLogResync('session.history', {
-      reason,
-      sessionId,
-      watermark,
-      pathVersion,
-      leafEntryId: null,
-      messages: messages.length,
-      confirms: chatLog === undefined ? messages.length : watermark + 1,
-      inflight: 0,
-      inflightBlocks: 0,
-      inflightTools: 0,
-      notices: 0,
-      fileChanges: 0,
-      ...(cursor !== undefined ? { prepend: true } : {}),
-    })
+    const messages = applyHistoryOrdinals(history.messages, chatLog?.entryOrdinals?.(sessionId))
+    const windowStartOrdinal = historyWindowStart(messages)
+    logChatLogResync('session.history', historyFallbackDiagnostics(sessionId, reason, watermark, pathVersion, messages, chatLog, cursor))
     return this.ctx.reply(ws, msg.id, 'session.history', {
       sessionId,
       messages,
@@ -1232,66 +1387,12 @@ export class SessionMessageHandler {
     // 帧装配失败不得拖垮订阅主链。已有内核运行时才发帧（无运行时 = 无队列事实可派生视图）。
     this.deliveryTopic.sync(sessionId)
     const result = bus.subscribe(sessionId, ws as unknown as BusClient)
-    let gap = false
-    let snapshot = result.snapshot
-    if (fromSeq !== undefined) {
-      const oldestSeq = snapshot[0]?.seq ?? 0
-      // ES2/gap 检测：fromSeq 早于 ring 最旧 seq → 旧消息已被淘汰，本次存在缺口。
-      // [W06 审查] 判定偏保守（宁可误报不漏报）：state 消息分配 seq 但不入 ring，
-      // fromSeq 与 ring 最旧 seq 之间若只隔了 state 消息（stream 未淘汰），也会判
-      // gap=true——代价是多一次全量回放，由订阅端幂等 dispatch 兜底，无正确性影响。
-      if (fromSeq < oldestSeq) {
-        gap = true
-      } else {
-        // 增量模式：过滤掉 seq <= fromSeq 的（已处理过的），只返 seq > fromSeq 的。
-        // state 消息不在 ring 内，其增量覆盖由 stateSnapshot（last-value）保证。
-        snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
-      }
-    }
-    let entries: import('@taiji/shared').ConfirmedEntry[] = []
-    if (cut !== undefined) {
-      snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
-      const windowStart = cut.windowStartOrdinal ?? 0
-      const effectiveFrom = fromOrdinal ?? windowStart - 1
-      if (fromOrdinal !== undefined && fromOrdinal < windowStart) gap = true
-      entries = gap ? [] : chatLog?.entriesSince?.(sessionId, effectiveFrom) ?? []
-    }
-    logChatLogResync('session.subscribe', {
-      reason,
-      sessionId,
-      watermark: cut?.watermark ?? 0,
-      pathVersion: cut?.pathVersion,
-      leafEntryId: cut?.leafEntryId,
-      windowStartOrdinal: cut?.windowStartOrdinal,
-      confirms: entries.length,
-      pending: cut?.pending?.length ?? 0,
-      notices: cut?.notices.length ?? 0,
-      fileChanges: cut?.fileChanges.length ?? 0,
-      inflight: (cut?.inflight.blocks.length ?? 0) + (cut?.inflight.tools.length ?? 0),
-      inflightBlocks: cut?.inflight.blocks.length ?? 0,
-      inflightTools: cut?.inflight.tools.length ?? 0,
-      ...(gap ? { gap: true } : {}),
-    })
+    const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId)
+    logChatLogResync('session.subscribe', subscribeDiagnostics(sessionId, reason, cut, window.entries, window.gap))
     // subscribe reply 携带 lastSeq 边界内的记录；以该边界初始化此连接的背压基线，
     // 避免把尚未到达的首条 client.ack 误判成滞后，导致单连接流式 delta 全程扣留。
     bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
-    const reply = this.ctx.reply(ws, msg.id, 'session.subscribe', {
-      ...(cut === undefined ? {} : buildSessionSnapshotReply(sessionId, cut)),
-      snapshot,
-      stateSnapshot: result.stateSnapshot,
-      lastSeq: result.lastSeq,
-      gap,
-      entries,
-      watermark: cut?.watermark ?? 0,
-      pathVersion: cut?.pathVersion,
-      leafEntryId: cut?.leafEntryId,
-      windowStartOrdinal: cut?.windowStartOrdinal,
-      inflight: cut?.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
-      pending: cut?.pending ?? [],
-      notices: cut?.notices ?? [],
-      noticeDiagnostics: cut?.noticeDiagnostics,
-      fileChanges: cut?.fileChanges ?? [],
-    })
+    const reply = this.ctx.reply(ws, msg.id, 'session.subscribe', subscribeReplyPayload(sessionId, result, cut, window))
     if (cut !== undefined) this.verifyLeafAfterReply(sessionId, cut)
     return reply
   }
@@ -1338,22 +1439,9 @@ export class SessionMessageHandler {
    */
   private async handleNoticeAppend(msg: Extract<ClientMessage, { type: 'notice.append' }>, ws: WsType): Promise<void> {
     const { sessionId, kind, text, details } = msg.payload
-    if (kind !== 'mobile-action') {
-      return this.ctx.sendError(ws, 'invalid_payload', 'notice.append only accepts kind "mobile-action"', msg.id, { sessionId })
-    }
-    if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > NOTICE_APPEND_TEXT_MAX_BYTES) {
-      return this.ctx.sendError(ws, NOTICE_APPEND_TOO_LARGE, `notice.append text exceeds ${NOTICE_APPEND_TEXT_MAX_BYTES} bytes`, msg.id, { sessionId })
-    }
-    if (details !== undefined) {
-      let detailsBytes: number
-      try {
-        detailsBytes = Buffer.byteLength(JSON.stringify(details), 'utf8')
-      } catch {
-        return this.ctx.sendError(ws, 'invalid_payload', 'notice.append details must be JSON-serializable', msg.id, { sessionId })
-      }
-      if (detailsBytes > NOTICE_APPEND_DETAILS_MAX_BYTES) {
-        return this.ctx.sendError(ws, NOTICE_APPEND_TOO_LARGE, `notice.append details exceed ${NOTICE_APPEND_DETAILS_MAX_BYTES} bytes`, msg.id, { sessionId })
-      }
+    const invalid = noticeAppendValidationError(kind, text, details)
+    if (invalid !== undefined) {
+      return this.ctx.sendError(ws, invalid.code, invalid.message, msg.id, { sessionId })
     }
     const chatLog = this.ctx.sessionService.chatLog
     const tailReady = chatLog?.hasTailState?.(sessionId) ?? false

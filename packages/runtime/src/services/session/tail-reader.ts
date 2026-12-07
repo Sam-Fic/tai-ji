@@ -22,6 +22,9 @@ const SAMPLE_PRECISION = 3
 /** 同一坏行的有界跳过阈值（filelog F-03）：连续两拍仍在同一序号位 → 跳过该行越过。 */
 const MALFORMED_SKIP_STRIKES = 2
 
+/** 首行身份读的成功形态（readTailFileIdentityInfo 的 ok 分支）。 */
+type OkTailIdentity = { status: 'ok'; id?: string; bytesRead: number }
+
 /** per-session 文件尾读器；只保存游标、待确认、未配对行、别名、在途状态与提示/变更记录。 */
 export class TailReader {
   private cursor = 0
@@ -209,40 +212,12 @@ export class TailReader {
   }
 
   observeFrame(frame: ServerMessage): void {
-    if (frame.type === 'message.message_end') {
-      const roleAndDigest = frameRoleAndDigest(frame)
-      if (roleAndDigest === undefined) return
-      const payload: Record<string, unknown> = isRecord(frame.payload) ? frame.payload : {}
-      const key = frameKey(frame, roleAndDigest.role)
-      if (key === '') return
-      payload['key'] = key
-      this.pendingConfirm.push({
-        key,
-        role: roleAndDigest.role,
-        digest: roleAndDigest.digest,
-        digestKey: shortDigest(roleAndDigest.digest),
-        bytes: roleAndDigest.bytes,
-        frame,
-        forwarded: false,
-      })
-      this.tracker.onRecordAppended({ kind: 'message_end', key, payload })
-      return
-    }
+    if (this.observeMessageEndFrame(frame)) return
     const payload: Record<string, unknown> = isRecord(frame.payload) ? frame.payload : {}
     const key = typeof payload['key'] === 'string' ? payload['key'] : ''
     switch (frame.type) {
       case 'message.message_start':
-        this.observedMessageStart = true
-        // 新回合开始：回合终态标志复位（filelog F-01 turn_complete flush 的前提——否则
-        // 下一回合的文件领先行会被误判「无 live 对应」提前确认，后到的 message_end 永不配对）
-        this.observedTurnComplete = false
-        this.pairingFailureNotified = false
-        // [prune A1-2/B4-3] tracker 空转非空（新回合开启）时刻的水位：ordinal ≤ 该值的
-        // 窗口行是历史事实行，快照前缀排除对它们免疫。
-        if ((this.tracker.snapshot().openMessages?.length ?? 0) === 0) {
-          this.trackerFloorOrdinal = this.tailOrdinal
-        }
-        this.tracker.onRecordAppended({ kind: MESSAGE_START_KIND, key, payload })
+        this.observeMessageStartFrame(key, payload)
         break
       case 'message.block_end':
         this.tracker.onRecordAppended({ kind: 'block_end', key, payload })
@@ -258,17 +233,13 @@ export class TailReader {
         this.tracker.onRecordAppended({ kind: 'turn_complete', key, payload })
         this.drainPending()
         break
-      case 'message.notice': {
-        const record = noticeRecordFromFrame(frame, this.tailOrdinal)
-        if (record !== undefined) this.notices.set(record.key, record)
+      case 'message.notice':
+        this.observeNoticeFrame(frame)
         break
-      }
       case 'message.file_changes':
-      case 'message.changeSetInvalidated': {
-        const record = fileChangeRecordFromFrame(frame, this.tailOrdinal, this.sessionId)
-        if (record !== undefined) this.fileChanges.set(record.key, record)
+      case 'message.changeSetInvalidated':
+        this.observeFileChangesFrame(frame)
         break
-      }
       case 'message.bashStart':
       case 'message.bashAborted':
         this.tracker.onRecordAppended({ kind: frame.type.slice('message.'.length), key, payload })
@@ -281,6 +252,51 @@ export class TailReader {
       default:
         this.tracker.observe(frame)
     }
+  }
+
+  private observeMessageEndFrame(frame: ServerMessage): boolean {
+    if (frame.type !== 'message.message_end') return false
+    const roleAndDigest = frameRoleAndDigest(frame)
+    if (roleAndDigest === undefined) return true
+    const payload: Record<string, unknown> = isRecord(frame.payload) ? frame.payload : {}
+    const key = frameKey(frame, roleAndDigest.role)
+    if (key === '') return true
+    payload['key'] = key
+    this.pendingConfirm.push({
+      key,
+      role: roleAndDigest.role,
+      digest: roleAndDigest.digest,
+      digestKey: shortDigest(roleAndDigest.digest),
+      bytes: roleAndDigest.bytes,
+      frame,
+      forwarded: false,
+    })
+    this.tracker.onRecordAppended({ kind: 'message_end', key, payload })
+    return true
+  }
+
+  private observeMessageStartFrame(key: string, payload: Record<string, unknown>): void {
+    this.observedMessageStart = true
+    // 新回合开始：回合终态标志复位（filelog F-01 turn_complete flush 的前提——否则
+    // 下一回合的文件领先行会被误判「无 live 对应」提前确认，后到的 message_end 永不配对）
+    this.observedTurnComplete = false
+    this.pairingFailureNotified = false
+    // [prune A1-2/B4-3] tracker 空转非空（新回合开启）时刻的水位：ordinal ≤ 该值的
+    // 窗口行是历史事实行，快照前缀排除对它们免疫。
+    if ((this.tracker.snapshot().openMessages?.length ?? 0) === 0) {
+      this.trackerFloorOrdinal = this.tailOrdinal
+    }
+    this.tracker.onRecordAppended({ kind: MESSAGE_START_KIND, key, payload })
+  }
+
+  private observeNoticeFrame(frame: ServerMessage): void {
+    const record = noticeRecordFromFrame(frame, this.tailOrdinal)
+    if (record !== undefined) this.notices.set(record.key, record)
+  }
+
+  private observeFileChangesFrame(frame: ServerMessage): void {
+    const record = fileChangeRecordFromFrame(frame, this.tailOrdinal, this.sessionId)
+    if (record !== undefined) this.fileChanges.set(record.key, record)
   }
 
   tick(prepared?: PendingConfirm, trigger: TailReaderTickTrigger = 'event'): void {
@@ -302,182 +318,25 @@ export class TailReader {
     // 「能核对才裁决」的延迟语义保留，首个可核对的拍消费它）。
     let measured = false // PRUNE6-2-GUARD
     try {
-      if (!this.initializeFromDisk()) return
-      const filePath = this.deps.resolveFile(this.sessionId)
-      if (filePath === undefined) return
-      let size: number
-      const statStarted = performance.now()
-      try {
-        size = statSync(filePath).size
-        statMs = performance.now() - statStarted
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          console.warn(`[tail-reader] stat failed sid=${this.sessionId}:`, error)
-          this.readFailure = error instanceof Error ? error.message : String(error)
-        }
-        return
-      }
+      const file = this.prepareTickFile()
+      if (file === undefined) return
       measured = true
-      const pathChanged = filePath !== this.logFilePath
-      const identityStarted = performance.now()
-      const identityChanged = pathChanged || size < this.lastStatSize || identityRequested
-        ? readTailFileIdentityInfo(filePath)
-        : undefined
-      identityMs = identityChanged === undefined ? 0 : performance.now() - identityStarted
-      if (identityChanged !== undefined) {
-        identityBytesRead = identityChanged.bytesRead
-        // [prune B5-2/C7-1] 读错误与「文件身份变化」严格分流：EACCES / EISDIR / EBUSY /
-        // 非常规文件占位等瞬时读失败走单一降级出口——保留上一良好状态、游标不前进、
-        // 不递增 pathVersion、不推快照、不清提示/别名/待确认；只有 status:'ok' 的读数
-        // 才允许参与身份变化判定（id 缺省 = header 不可解析，不重启、不逐拍递增）。
-        if (identityChanged.status === 'error') {
-          this.readFailure = identityChanged.reason // PRUNE-C7-1-HOLD-SIGNAL
-          return
-        }
-      }
-      this.identityCheckRequested = false
-      const identityMismatch = identityChanged !== undefined && this.logIdentity !== undefined
-        && identityChanged.id !== undefined && identityChanged.id !== this.logIdentity
-      if (pathChanged || size < this.cursor || identityMismatch) {
-        this.restartFromDisk(filePath, identityChanged?.id)
-        const restatStarted = performance.now()
-        try {
-          size = statSync(filePath).size
-          statMs += performance.now() - restatStarted
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-            console.warn(`[tail-reader] restat failed sid=${this.sessionId}:`, error)
-            this.readFailure = error instanceof Error ? error.message : String(error)
-          }
-          return
-        }
-      } else if (identityChanged !== undefined && identityChanged.id !== undefined) {
-        // header 可解析才刷新已建立的身份；不可解析（截断/BOM 外形态）保留原值——身份核对
-        // 语义是「能核对才裁决」，不因单次读不出 header 丢掉已确立的身份（B5-4/S3）。
-        this.logIdentity = identityChanged.id
-      }
+      statMs = file.statMs
+      const identity = this.refreshTickIdentity(file.filePath, file.size, identityRequested)
+      identityMs = identity.identityMs
+      identityBytesRead = identity.identityBytesRead
+      if (!identity.ok) return
+      const size = identity.size
+      statMs += identity.statMs
       this.lastStatSize = size
-      const scannedLines: TailLine[] = []
-      const chainChangedLines = new Set<TailLine>()
-      if (size > this.cursor) {
-        let scan: ReturnType<typeof scanTailFileChunk>
-        try {
-          // filelog F-03：同一坏行连续 MALFORMED_SKIP_STRIKES 拍（游标仍停在它之前）→
-          // 有界跳过（坏行占序号位后越过），防持久坏行把尾读永久卡死；其余情况游标停坏行前重试
-          const skip = this.malformedStrikes.ordinal === this.tailOrdinal + 1
-            && this.malformedStrikes.count >= MALFORMED_SKIP_STRIKES
-          scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size, skip ? { malformedAction: 'skip' } : undefined)
-        } catch (error) {
-          console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
-          this.readFailure = error instanceof Error ? error.message : String(error)
-          return
-        }
-        bytesRead = scan.bytesRead
-        oversize = scan.oversize
-        readMs = scan.readMs
-        parseMs = scan.parseMs
-        this.cursor = scan.cursor
-        this.tailOrdinal = scan.tailOrdinal
-        // 坏行**之前**的同拍有效行按正常路径处理（filelog F-03：旧实现在处理 scan.lines 之前
-        // 就因 malformed 提前返回，坏行前的合法行被整体跳过且永不补读）
-        for (const line of scan.lines) {
-          rememberRecentLine(this.recentLines, line)
-          if (line.type === 'session') continue
-          this.fileIndex.note(line)
-          if (!this.pathChangedThisTick && this.lastLineEntryId !== undefined && line.parentId !== this.lastLineEntryId) {
-            this.pathChangedThisTick = true
-            // [prune B5-3] tick 侧与装配侧共用断链签名簿：本拍已 bump 的断链，装配侧按签名去重不再递增。
-            this.handledChainBreak = `${line.entryId}->${line.parentId}`
-            this.bumpPathVersion()
-            chainChangedLines.add(line)
-          }
-          if (line.entryId !== '') {
-            this.tailEntryId = line.entryId
-            this.lastLineEntryId = line.entryId
-          }
-          scannedLines.push(line)
-        }
-        if (scan.malformed !== undefined) {
-          this.malformedStrikes = scan.malformed.ordinal === this.malformedStrikes.ordinal
-            ? { ordinal: scan.malformed.ordinal, count: this.malformedStrikes.count + 1 }
-            : { ordinal: scan.malformed.ordinal, count: 1 }
-          console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${scan.malformed.ordinal}; cursor held before line`)
-        } else {
-          this.malformedStrikes = { ordinal: -1, count: 0 }
-        }
-        if (scan.skippedMalformed !== undefined && scan.skippedMalformed.length > 0) {
-          for (const bad of scan.skippedMalformed) {
-            if (this.skippedMalformedOrdinals.has(bad.ordinal)) continue
-            this.skippedMalformedOrdinals.add(bad.ordinal)
-            console.warn(`[tail-reader] malformed JSON skipped after ${MALFORMED_SKIP_STRIKES} ticks sid=${this.sessionId} ordinal=${bad.ordinal}`)
-          }
-          // 跳过/恢复后推一次快照：消费方从文件重建，缺口的坏行序号位不产生确认帧
-          this.pushCurrentSnapshot()
-        }
-      }
+      const scan = this.scanTickChunk(file.filePath, size)
+      if (scan === undefined) return
+      bytesRead = scan.bytesRead
+      oversize = scan.oversize
+      readMs = scan.readMs
+      parseMs = scan.parseMs
       this.fileIndex.markCompleteIfScanned(this.cursor, size)
-      for (const line of scannedLines) {
-        if (chainChangedLines.has(line)) this.pushCurrentSnapshot()
-        this.processLine(line, prepared)
-      }
-      this.matchLines(this.unmatchedLines, prepared)
-      if (this.pendingConfirm.length > 0) this.matchLines(this.recentLines, prepared, true)
-      if (this.unmatchedLines.length > UNMATCHED_LINE_LIMIT) {
-        console.warn('[tail-reader] unmatched line budget exceeded', {
-          sessionId: this.sessionId,
-          count: this.unmatchedLines.length,
-          limit: UNMATCHED_LINE_LIMIT,
-        })
-        this.unmatchedLines.length = 0
-        this.pushCurrentSnapshot()
-      }
-      // [chat-log filelog F-01/R2/R4] 回合终态后的统一放行：本回合全部 message_end 已入队，
-      // 仍未配对的文件领先行（custom_message / 超阈值行 / 四 role 滞留行）不再有 live 对应——
-      // 按设计在 turn_complete / 缓冲预算处统一确认为 entry_appended（一事实一帧），不再立即确认。
-      // 确认帧先出站（core 落持久层），随后的待确认补发在 core 侧按内容去重。
-      if (this.observedTurnComplete) {
-        for (const line of this.unmatchedLines.splice(0)) {
-          if (line.confirmed === true) continue
-          this.emitConfirmation(line)
-        }
-      }
-      const head = this.pendingConfirm[0]
-      if (head !== undefined && this.unmatchedLines.length === 0 && !head.forwarded) {
-        head.forwarded = true
-        const frame = { ...head.frame, payload: withoutLegacyFields(isRecord(head.frame.payload) ? head.frame.payload : {}) }
-        if (head === prepared) this.preparedResult = frame
-        else this.deps.send(this.sessionId, frame)
-      }
-      // [chat-log filelog R16/F-01] 回合终态后仍滞留的待确认项：补发无序号帧（消费方进待确认
-      // 层可见），随后清队——防幽灵 pending 无界增长、永不清理。其文件行晚到时由下一拍
-      // unmatched 缓冲与快照整体替换收口。
-      if (this.observedTurnComplete && this.pendingConfirm.length > 0) {
-        const leftovers = this.pendingConfirm.splice(0)
-        for (const pending of leftovers) {
-          if (pending.forwarded) continue
-          const frame = { ...pending.frame, payload: withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {}) }
-          if (pending === prepared) this.preparedResult = frame
-          else this.deps.send(this.sessionId, frame)
-        }
-      }
-      const pairingIncomplete = this.observedTurnComplete
-        ? this.pendingConfirm.length > 0 || this.unmatchedLines.length > 0
-        : this.pendingConfirm.length > 0 && this.unmatchedLines.length > 0
-      if (pairingIncomplete && !this.pairingFailureNotified) {
-        this.pairingFailureNotified = true
-        console.warn(this.observedTurnComplete
-          ? '[tail-reader] pending after turn complete'
-          : '[tail-reader] confirmation pairing incomplete', {
-          sessionId: this.sessionId,
-          role: this.pendingConfirm[0]?.role,
-          key: this.pendingConfirm[0]?.key,
-          watermark: this.tailOrdinal,
-          cursor: this.cursor,
-          pending: this.pendingConfirm.length,
-          unmatched: this.unmatchedLines.length,
-        })
-        this.pushCurrentSnapshot()
-      }
+      this.drainTickResults(scan.lines, scan.chainChangedLines, prepared)
     } finally {
       const initMs = this.initializationMs
       // 首次全量扫描只发生一次，单列 initMs；事件拍 p99 的 ms 不包含初始化。
@@ -499,6 +358,239 @@ export class TailReader {
         }))
       }
     }
+  }
+
+  private prepareTickFile(): { filePath: string; size: number; statMs: number } | undefined {
+    if (!this.initializeFromDisk()) return undefined
+    const filePath = this.deps.resolveFile(this.sessionId)
+    if (filePath === undefined) return undefined
+    const statStarted = performance.now()
+    try {
+      const size = statSync(filePath).size
+      return { filePath, size, statMs: performance.now() - statStarted }
+    } catch (error) {
+      this.recordStatFailure(error, 'stat failed')
+      return undefined
+    }
+  }
+
+  private recordStatFailure(error: unknown, label: string): void {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    console.warn(`[tail-reader] ${label} sid=${this.sessionId}:`, error)
+    this.readFailure = error instanceof Error ? error.message : String(error)
+  }
+
+  private shouldReadIdentity(pathChanged: boolean, size: number, identityRequested: boolean): boolean {
+    return pathChanged || size < this.lastStatSize || identityRequested
+  }
+
+  private identityMismatchDetected(identity: OkTailIdentity | undefined): boolean {
+    return identity !== undefined && this.logIdentity !== undefined
+      && identity.id !== undefined && identity.id !== this.logIdentity
+  }
+
+  private adoptIdentity(identity: OkTailIdentity | undefined): void {
+    // header 可解析才刷新已建立的身份；不可解析（截断/BOM 外形态）保留原值——身份核对
+    // 语义是「能核对才裁决」，不因单次读不出 header 丢掉已确立的身份（B5-4/S3）。
+    if (identity !== undefined && identity.id !== undefined) this.logIdentity = identity.id
+  }
+
+  private restartAndRestat(filePath: string, identityId: string | undefined): { size: number; statMs: number } | undefined {
+    this.restartFromDisk(filePath, identityId)
+    const restatStarted = performance.now()
+    try {
+      return { size: statSync(filePath).size, statMs: performance.now() - restatStarted }
+    } catch (error) {
+      this.recordStatFailure(error, 'restat failed')
+      return undefined
+    }
+  }
+
+  private refreshTickIdentity(
+    filePath: string,
+    size: number,
+    identityRequested: boolean,
+  ): { size: number; statMs: number; identityMs: number; identityBytesRead: number; ok: boolean } {
+    const pathChanged = filePath !== this.logFilePath
+    const identityStarted = performance.now()
+    const identityChanged = this.shouldReadIdentity(pathChanged, size, identityRequested)
+      ? readTailFileIdentityInfo(filePath)
+      : undefined
+    const identityMs = identityChanged === undefined ? 0 : performance.now() - identityStarted
+    const identityBytesRead = identityChanged?.bytesRead ?? 0
+    // [prune B5-2/C7-1] 读错误与「文件身份变化」严格分流：EACCES / EISDIR / EBUSY /
+    // 非常规文件占位等瞬时读失败走单一降级出口——保留上一良好状态、游标不前进、
+    // 不递增 pathVersion、不推快照、不清提示/别名/待确认；只有 status:'ok' 的读数
+    // 才允许参与身份变化判定（id 缺省 = header 不可解析，不重启、不逐拍递增）。
+    if (identityChanged?.status === 'error') {
+      this.readFailure = identityChanged.reason // PRUNE-C7-1-HOLD-SIGNAL
+      return { size, statMs: 0, identityMs, identityBytesRead, ok: false }
+    }
+    const okIdentity = identityChanged?.status === 'ok' ? identityChanged : undefined
+    this.identityCheckRequested = false
+    if (pathChanged || size < this.cursor || this.identityMismatchDetected(okIdentity)) {
+      const restat = this.restartAndRestat(filePath, okIdentity?.id)
+      return restat === undefined
+        ? { size, statMs: 0, identityMs, identityBytesRead, ok: false }
+        : { size: restat.size, statMs: restat.statMs, identityMs, identityBytesRead, ok: true }
+    }
+    this.adoptIdentity(okIdentity)
+    return { size, statMs: 0, identityMs, identityBytesRead, ok: true }
+  }
+
+  private scanTickChunk(
+    filePath: string,
+    size: number,
+  ): { lines: TailLine[]; chainChangedLines: Set<TailLine>; bytesRead: number; oversize: boolean; readMs: number; parseMs: number } | undefined {
+    const lines: TailLine[] = []
+    const chainChangedLines = new Set<TailLine>()
+    if (size <= this.cursor) {
+      return { lines, chainChangedLines, bytesRead: 0, oversize: false, readMs: 0, parseMs: 0 }
+    }
+    let scan: ReturnType<typeof scanTailFileChunk>
+    try {
+      // filelog F-03：同一坏行连续 MALFORMED_SKIP_STRIKES 拍（游标仍停在它之前）→
+      // 有界跳过（坏行占序号位后越过），防持久坏行把尾读永久卡死；其余情况游标停坏行前重试
+      const skip = this.malformedStrikes.ordinal === this.tailOrdinal + 1
+        && this.malformedStrikes.count >= MALFORMED_SKIP_STRIKES
+      scan = scanTailFileChunk(filePath, this.cursor, this.tailOrdinal, size, skip ? { malformedAction: 'skip' } : undefined)
+    } catch (error) {
+      console.warn(`[tail-reader] read failed sid=${this.sessionId}:`, error)
+      this.readFailure = error instanceof Error ? error.message : String(error)
+      return undefined
+    }
+    this.cursor = scan.cursor
+    this.tailOrdinal = scan.tailOrdinal
+    // 坏行**之前**的同拍有效行按正常路径处理（filelog F-03：旧实现在处理 scan.lines 之前
+    // 就因 malformed 提前返回，坏行前的合法行被整体跳过且永不补读）
+    for (const line of scan.lines) {
+      rememberRecentLine(this.recentLines, line)
+      if (line.type === 'session') continue
+      this.fileIndex.note(line)
+      if (!this.pathChangedThisTick && this.lastLineEntryId !== undefined && line.parentId !== this.lastLineEntryId) {
+        this.pathChangedThisTick = true
+        // [prune B5-3] tick 侧与装配侧共用断链签名簿：本拍已 bump 的断链，装配侧按签名去重不再递增。
+        this.handledChainBreak = `${line.entryId}->${line.parentId}`
+        this.bumpPathVersion()
+        chainChangedLines.add(line)
+      }
+      if (line.entryId !== '') {
+        this.tailEntryId = line.entryId
+        this.lastLineEntryId = line.entryId
+      }
+      lines.push(line)
+    }
+    this.updateMalformedStrikes(scan)
+    this.reportSkippedMalformed(scan)
+    return {
+      lines,
+      chainChangedLines,
+      bytesRead: scan.bytesRead,
+      oversize: scan.oversize,
+      readMs: scan.readMs,
+      parseMs: scan.parseMs,
+    }
+  }
+
+  private updateMalformedStrikes(scan: ReturnType<typeof scanTailFileChunk>): void {
+    if (scan.malformed !== undefined) {
+      this.malformedStrikes = scan.malformed.ordinal === this.malformedStrikes.ordinal
+        ? { ordinal: scan.malformed.ordinal, count: this.malformedStrikes.count + 1 }
+        : { ordinal: scan.malformed.ordinal, count: 1 }
+      console.warn(`[tail-reader] malformed JSON sid=${this.sessionId} ordinal=${scan.malformed.ordinal}; cursor held before line`)
+      return
+    }
+    this.malformedStrikes = { ordinal: -1, count: 0 }
+  }
+
+  private reportSkippedMalformed(scan: ReturnType<typeof scanTailFileChunk>): void {
+    if (scan.skippedMalformed === undefined || scan.skippedMalformed.length === 0) return
+    for (const bad of scan.skippedMalformed) {
+      if (this.skippedMalformedOrdinals.has(bad.ordinal)) continue
+      this.skippedMalformedOrdinals.add(bad.ordinal)
+      console.warn(`[tail-reader] malformed JSON skipped after ${MALFORMED_SKIP_STRIKES} ticks sid=${this.sessionId} ordinal=${bad.ordinal}`)
+    }
+    // 跳过/恢复后推一次快照：消费方从文件重建，缺口的坏行序号位不产生确认帧
+    this.pushCurrentSnapshot()
+  }
+
+  private drainTickResults(lines: TailLine[], chainChangedLines: Set<TailLine>, prepared?: PendingConfirm): void {
+    for (const line of lines) {
+      if (chainChangedLines.has(line)) this.pushCurrentSnapshot()
+      this.processLine(line, prepared)
+    }
+    this.matchLines(this.unmatchedLines, prepared)
+    if (this.pendingConfirm.length > 0) this.matchLines(this.recentLines, prepared, true)
+    this.enforceUnmatchedBudget()
+    this.flushAfterTurnComplete()
+    this.forwardHeadPending(prepared)
+    this.flushLeftoverPending(prepared)
+    this.warnIfPairingIncomplete()
+  }
+
+  private enforceUnmatchedBudget(): void {
+    if (this.unmatchedLines.length <= UNMATCHED_LINE_LIMIT) return
+    console.warn('[tail-reader] unmatched line budget exceeded', {
+      sessionId: this.sessionId,
+      count: this.unmatchedLines.length,
+      limit: UNMATCHED_LINE_LIMIT,
+    })
+    this.unmatchedLines.length = 0
+    this.pushCurrentSnapshot()
+  }
+
+  // [chat-log filelog F-01/R2/R4] 回合终态后的统一放行：本回合全部 message_end 已入队，
+  // 仍未配对的文件领先行（custom_message / 超阈值行 / 四 role 滞留行）不再有 live 对应——
+  // 按设计在 turn_complete / 缓冲预算处统一确认为 entry_appended（一事实一帧），不再立即确认。
+  // 确认帧先出站（core 落持久层），随后的待确认补发在 core 侧按内容去重。
+  private flushAfterTurnComplete(): void {
+    if (!this.observedTurnComplete) return
+    for (const line of this.unmatchedLines.splice(0)) {
+      if (line.confirmed === true) continue
+      this.emitConfirmation(line)
+    }
+  }
+
+  private forwardHeadPending(prepared?: PendingConfirm): void {
+    const head = this.pendingConfirm[0]
+    if (head === undefined || this.unmatchedLines.length > 0 || head.forwarded) return
+    head.forwarded = true
+    const frame = { ...head.frame, payload: withoutLegacyFields(isRecord(head.frame.payload) ? head.frame.payload : {}) }
+    if (head === prepared) this.preparedResult = frame
+    else this.deps.send(this.sessionId, frame)
+  }
+
+  // [chat-log filelog R16/F-01] 回合终态后仍滞留的待确认项：补发无序号帧（消费方进待确认
+  // 层可见），随后清队——防幽灵 pending 无界增长、永不清理。其文件行晚到时由下一拍
+  // unmatched 缓冲与快照整体替换收口。
+  private flushLeftoverPending(prepared?: PendingConfirm): void {
+    if (!this.observedTurnComplete || this.pendingConfirm.length === 0) return
+    for (const pending of this.pendingConfirm.splice(0)) {
+      if (pending.forwarded) continue
+      const frame = { ...pending.frame, payload: withoutLegacyFields(isRecord(pending.frame.payload) ? pending.frame.payload : {}) }
+      if (pending === prepared) this.preparedResult = frame
+      else this.deps.send(this.sessionId, frame)
+    }
+  }
+
+  private warnIfPairingIncomplete(): void {
+    const pairingIncomplete = this.observedTurnComplete
+      ? this.pendingConfirm.length > 0 || this.unmatchedLines.length > 0
+      : this.pendingConfirm.length > 0 && this.unmatchedLines.length > 0
+    if (!pairingIncomplete || this.pairingFailureNotified) return
+    this.pairingFailureNotified = true
+    console.warn(this.observedTurnComplete
+      ? '[tail-reader] pending after turn complete'
+      : '[tail-reader] confirmation pairing incomplete', {
+      sessionId: this.sessionId,
+      role: this.pendingConfirm[0]?.role,
+      key: this.pendingConfirm[0]?.key,
+      watermark: this.tailOrdinal,
+      cursor: this.cursor,
+      pending: this.pendingConfirm.length,
+      unmatched: this.unmatchedLines.length,
+    })
+    this.pushCurrentSnapshot()
   }
 
   private restartFromDisk(filePath: string, identityId?: string): void {
@@ -687,6 +779,20 @@ export class TailReader {
   }
 
   private snapshotInternal(query?: TailReaderSnapshotQuery): TailReaderSnapshot {
+    const { assembled, sawChainBreak } = this.assembleWithChainBreakHandling(query)
+    const snapshot = this.maybeReclaimRecords(query, sawChainBreak, assembled.snapshot)
+    // [prune B5-2/C7-1] 拍内任一读失败（初始化 / stat / 身份读 / 增量读 / 全量读）都让本次
+    // 装配带上失败信号——显式请求回错误形态而非静默回上一良好快照（fail-visible，
+    // 消费方不得把「上一良好状态」误当当前真值）。
+    if (this.readFailure !== undefined) {
+      return snapshot.readFailed !== undefined ? snapshot : { ...snapshot, readFailed: this.readFailure }
+    }
+    return snapshot
+  }
+
+  private assembleWithChainBreakHandling(
+    query?: TailReaderSnapshotQuery,
+  ): { assembled: { snapshot: TailReaderSnapshot; chainBreak?: { entryId: string; parentId: string } }; sawChainBreak: boolean } {
     let assembled = this.assembleSnapshot(query)
     const sawChainBreak = assembled.chainBreak !== undefined
     // [prune B5-3] 活跃路径回溯遇断链（parentId 指向缺失 entry）不静默：warn + pathVersion
@@ -700,10 +806,7 @@ export class TailReader {
         this.bumpPathVersion()
         assembled = this.assembleSnapshot(query)
       }
-    } else if (this.handledChainBreak !== undefined
-      && query?.leafEntryId === undefined // PRUNE5-RV2-8-NAV-KEEP-SIGNED
-      && assembled.snapshot.readFailed === undefined
-      && this.readFailure === undefined) {
+    } else if (this.shouldClearChainBreakSignature(query, assembled.snapshot)) {
       // [prune RV-6][RV2-8 收窄] 链恢复检测只在「文件状态真实恢复」时清签名簿：默认窗口
       // 装配（无导航覆盖）全程连续（无 chainBreak）且本次装配无读失败 = 此前登记的断链
       // 签名已失效——清签名簿，同一断点再次断裂时重新 warn + pathVersion 递增。导航到
@@ -714,38 +817,42 @@ export class TailReader {
       // 文件身份重启路径由 resetForFileRestart 清槽，不依赖本分支。
       this.handledChainBreak = undefined // PRUNE4-RV6-CHAIN-RECOVERY-CLEAR
     }
-    let snapshot = assembled.snapshot
-    // [prune A2-4 / RV2-5 / RV2-6] 成功形态装配更新「core 保留前缀下界」（core 会把本张
-    // 快照窗口下界之前的既有消息保留为前缀，且本张窗口消息交付后也终将成为前缀——下界只
-    // 降不升）；回收只在**默认窗口装配**上评估——断链（活跃路径坍缩）/ 导航覆盖（leafEntryId）
-    // / 显式窗口参数（limitTurns / maxBytes）的装配出口不代表默认重连快照的真值，据此回收
-    // 会在恢复或导航回退后丢记录（破 F-R3「同 runtime 生命周期可得」）。回收发生时同步
-    // 裁剪本张快照的记录段（装配在回收评估之前完成，被回收记录不得再出现在同一张快照里）。
-    if (snapshot.readFailed === undefined) {
-      if (this.retainedLowerBoundOrdinal === undefined || snapshot.windowStartOrdinal < this.retainedLowerBoundOrdinal) {
-        this.retainedLowerBoundOrdinal = snapshot.windowStartOrdinal // PRUNE5-RV2-5-BOUND-TRACK
-      }
-      const reclaimEligible = !sawChainBreak && query?.leafEntryId === undefined
-        && query?.limitTurns === undefined && query?.maxBytes === undefined
-      if (reclaimEligible) {
-        const recordsBefore = this.notices.size + this.fileChanges.size
-        this.reclaimDeliveredRecords(this.retainedLowerBoundOrdinal) // PRUNE2-A2-4-RECLAIM PRUNE4-RV2-RECLAIM-BOUND-GATE
-        if (this.notices.size + this.fileChanges.size !== recordsBefore) {
-          snapshot = {
-            ...snapshot,
-            notices: snapshot.notices.filter((record) => this.notices.has(record.key)),
-            fileChanges: snapshot.fileChanges.filter((record) => this.fileChanges.has(record.key)),
-          }
-        }
-      }
+    return { assembled, sawChainBreak }
+  }
+
+  private shouldClearChainBreakSignature(query: TailReaderSnapshotQuery | undefined, snapshot: TailReaderSnapshot): boolean {
+    return this.handledChainBreak !== undefined
+      && query?.leafEntryId === undefined // PRUNE5-RV2-8-NAV-KEEP-SIGNED
+      && snapshot.readFailed === undefined
+      && this.readFailure === undefined
+  }
+
+  // [prune A2-4 / RV2-5 / RV2-6] 成功形态装配更新「core 保留前缀下界」（core 会把本张
+  // 快照窗口下界之前的既有消息保留为前缀，且本张窗口消息交付后也终将成为前缀——下界只
+  // 降不升）；回收只在**默认窗口装配**上评估——断链（活跃路径坍缩）/ 导航覆盖（leafEntryId）
+  // / 显式窗口参数（limitTurns / maxBytes）的装配出口不代表默认重连快照的真值，据此回收
+  // 会在恢复或导航回退后丢记录（破 F-R3「同 runtime 生命周期可得」）。回收发生时同步
+  // 裁剪本张快照的记录段（装配在回收评估之前完成，被回收记录不得再出现在同一张快照里）。
+  private maybeReclaimRecords(
+    query: TailReaderSnapshotQuery | undefined,
+    sawChainBreak: boolean,
+    snapshot: TailReaderSnapshot,
+  ): TailReaderSnapshot {
+    if (snapshot.readFailed !== undefined) return snapshot
+    if (this.retainedLowerBoundOrdinal === undefined || snapshot.windowStartOrdinal < this.retainedLowerBoundOrdinal) {
+      this.retainedLowerBoundOrdinal = snapshot.windowStartOrdinal // PRUNE5-RV2-5-BOUND-TRACK
     }
-    // [prune B5-2/C7-1] 拍内任一读失败（初始化 / stat / 身份读 / 增量读 / 全量读）都让本次
-    // 装配带上失败信号——显式请求回错误形态而非静默回上一良好快照（fail-visible，
-    // 消费方不得把「上一良好状态」误当当前真值）。
-    if (this.readFailure !== undefined) {
-      return snapshot.readFailed !== undefined ? snapshot : { ...snapshot, readFailed: this.readFailure }
+    const reclaimEligible = !sawChainBreak && query?.leafEntryId === undefined
+      && query?.limitTurns === undefined && query?.maxBytes === undefined
+    if (!reclaimEligible) return snapshot
+    const recordsBefore = this.notices.size + this.fileChanges.size
+    this.reclaimDeliveredRecords(this.retainedLowerBoundOrdinal) // PRUNE2-A2-4-RECLAIM PRUNE4-RV2-RECLAIM-BOUND-GATE
+    if (this.notices.size + this.fileChanges.size === recordsBefore) return snapshot
+    return {
+      ...snapshot,
+      notices: snapshot.notices.filter((record) => this.notices.has(record.key)),
+      fileChanges: snapshot.fileChanges.filter((record) => this.fileChanges.has(record.key)),
     }
-    return snapshot
   }
 
   private pushCurrentSnapshot(): void {

@@ -36,6 +36,7 @@ import type {
   InflightSnapshot,
   Message,
   NoticeRecord,
+  PathVersion,
   PiEntry,
   PiMessageEntry,
   PiToolCallEntryForm,
@@ -786,6 +787,133 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     lruTouch(sessionId)
   }
 
+  function reportSnapshotInconsistency(message: string): void {
+    const error = new Error(message)
+    if (isDevMode()) throw error
+    console.warn(error.message)
+  }
+
+  function rejectStaleFileLogSnapshot(
+    sessionId: string,
+    st: SessionFoldState,
+    incoming: PathVersion,
+    watermark: number,
+  ): boolean {
+    const local = st.pathVersion
+    if (local === undefined) return false
+    if (incoming.instance === local.instance && incoming.n === local.n && watermark < st.watermark) {
+      console.warn(
+        `[chat] applySnapshot rejected stale snapshot sid=${sessionId} ` +
+          `watermark=${watermark}<local=${st.watermark}`,
+      )
+      return true
+    }
+    if (incoming.instance === local.instance && incoming.n < local.n) {
+      console.warn(`[chat] applySnapshot rejected older path version sid=${sessionId}`)
+      return true
+    }
+    return false
+  }
+
+  function isSnapshotPathChanged(st: SessionFoldState, incoming: PathVersion): boolean {
+    const local = st.pathVersion
+    return local === undefined || incoming.instance !== local.instance || incoming.n > local.n
+  }
+
+  function minSnapshotOrdinal(messages: readonly Message[]): number | undefined {
+    let minOrdinal: number | undefined
+    for (const message of messages) {
+      if (message.ordinal === undefined) continue
+      if (minOrdinal === undefined || message.ordinal < minOrdinal) minOrdinal = message.ordinal
+    }
+    return minOrdinal
+  }
+
+  function resetSnapshotPathScopedState(st: SessionFoldState, incoming: PathVersion, pathChanged: boolean): void {
+    if (pathChanged) st.prefixOrdinals = []
+    if (st.pathVersion !== undefined && incoming.instance !== st.pathVersion.instance) {
+      st.aliases.clear()
+      st.closedBlocks.clear()
+    }
+    if (pathChanged) st.closedTools.clear()
+  }
+
+  function buildSnapshotPersistentMap(
+    sessionId: string,
+    st: SessionFoldState,
+    snapshot: HistorySnapshot,
+    pathChanged: boolean,
+    windowStartOrdinal: number,
+    watermark: number,
+  ): Map<number, Message> {
+    const persistent = new Map<number, Message>()
+    if (!pathChanged) {
+      for (const [ordinal, message] of st.persistent) {
+        if (ordinal < windowStartOrdinal) persistent.set(ordinal, message)
+      }
+    }
+    for (const message of snapshot.messages) {
+      if (message.ordinal === undefined) {
+        reportSnapshotInconsistency(`[chat] snapshot persistent message missing ordinal sid=${sessionId} id=${message.id}`)
+        continue
+      }
+      if (persistent.has(message.ordinal)) {
+        reportSnapshotInconsistency(`[chat] duplicate snapshot ordinal sid=${sessionId} ordinal=${message.ordinal}`)
+        continue
+      }
+      persistent.set(message.ordinal, { ...message })
+      if (message.piEntryId !== undefined && message.id !== message.piEntryId) {
+        st.aliases.set(message.piEntryId, message.id)
+      }
+    }
+    for (const ordinal of persistent.keys()) {
+      if (ordinal <= watermark) continue
+      reportSnapshotInconsistency(`[chat] snapshot ordinal beyond watermark sid=${sessionId} ordinal=${ordinal}>${watermark}`)
+      persistent.delete(ordinal)
+    }
+    return persistent
+  }
+
+  // closedTools 种子（filelog F04 修正）：只有「有 output」或「error」才足以证明工具已闭合。
+  // 文件重放对未执行完的 toolCall 默认给 status:'completed'（无 output）——按旧判定会把
+  // 切回时仍在运行的工具误标闭合，后续 tool_call_update 全被丢弃。
+  function seedClosedToolsFromMessages(st: SessionFoldState, persistent: Map<number, Message>): void {
+    for (const message of persistent.values()) {
+      for (const tool of message.toolCalls ?? []) {
+        if (tool.output !== undefined || tool.status === 'error') st.closedTools.add(tool.id)
+      }
+    }
+  }
+
+  function resolveSnapshotInflightState(inflight: InflightSnapshot): 'known-empty' | 'known-present' | 'unknown' {
+    return inflight.state
+      ?? ((inflight.blocks.length > 0 || inflight.tools.length > 0) ? 'known-present' : 'known-empty')
+  }
+
+  function applySnapshotInflightMessages(
+    st: SessionFoldState,
+    inflight: InflightSnapshot,
+    state: 'known-empty' | 'known-present' | 'unknown',
+  ): void {
+    if (state === 'known-empty') st.inflightMessages.clear()
+    else if (state === 'known-present') st.inflightMessages = materializeInflightSnapshot(inflight)
+    // unknown：新 runtime 未见 message_start，本地在途层原样保留，turnInFlight 不复位。
+  }
+
+  function applySnapshotTurnInFlight(
+    sessionId: string,
+    state: 'known-empty' | 'known-present' | 'unknown',
+  ): void {
+    if (state === 'known-present') setTurnInFlight(sessionId, true)
+    else if (state === 'known-empty') {
+      // [chat-log filelog F-04] known-empty 只表达「runtime 已观察到 turn 终态（或从未见过
+      // 回合开始）」——残留 pending 是待配对副本而非回合在途的事实。旧读法
+      // `pending.size > 0` 会把幽灵 pending 翻成 isGenerating=true 且没有任何复位点
+      // （确认帧不复位 turnInFlight，唯一复位点是下一个 turn_complete），切回一次即卡死。
+      setTurnInFlight(sessionId, false)
+    }
+  }
+
   function applyFileLogSnapshot(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const st = getFoldState(sessionId)
     if (snapshot.prepend === true) {
@@ -800,84 +928,21 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       return
     }
     const watermark = snapshot.watermark ?? 0
-    const local = st.pathVersion
-    const samePath = local?.instance === incoming.instance && local.n === incoming.n
-    if (local !== undefined && samePath && watermark < st.watermark) {
-      console.warn(
-        `[chat] applySnapshot rejected stale snapshot sid=${sessionId} ` +
-          `watermark=${watermark}<local=${st.watermark}`,
-      )
-      return
-    }
-    if (local !== undefined && incoming.instance === local.instance && incoming.n < local.n) {
-      console.warn(`[chat] applySnapshot rejected older path version sid=${sessionId}`)
-      return
-    }
-    const pathChanged = local === undefined || incoming.instance !== local.instance || incoming.n > local.n
-    if (pathChanged) st.prefixOrdinals = []
-    if (local !== undefined && incoming.instance !== local.instance) {
-      st.aliases.clear()
-      st.closedBlocks.clear()
-    }
-    if (pathChanged) st.closedTools.clear()
-    let minOrdinal: number | undefined
-    for (const message of snapshot.messages) {
-      if (message.ordinal !== undefined && (minOrdinal === undefined || message.ordinal < minOrdinal)) {
-        minOrdinal = message.ordinal
-      }
-    }
-    const windowStartOrdinal = snapshot.windowStartOrdinal ?? minOrdinal ?? (pathChanged ? 0 : st.windowStartOrdinal)
-    const persistent = new Map<number, Message>()
-    if (!pathChanged) {
-      for (const [ordinal, message] of st.persistent) {
-        if (ordinal < windowStartOrdinal) persistent.set(ordinal, message)
-      }
-    }
-    for (const message of snapshot.messages) {
-      if (message.ordinal === undefined) {
-        const error = new Error(`[chat] snapshot persistent message missing ordinal sid=${sessionId} id=${message.id}`)
-        if (isDevMode()) throw error
-        console.warn(error.message)
-        continue
-      }
-      if (persistent.has(message.ordinal)) {
-        const error = new Error(`[chat] duplicate snapshot ordinal sid=${sessionId} ordinal=${message.ordinal}`)
-        if (isDevMode()) throw error
-        console.warn(error.message)
-        continue
-      }
-      persistent.set(message.ordinal, { ...message })
-      if (message.piEntryId !== undefined && message.id !== message.piEntryId) {
-        st.aliases.set(message.piEntryId, message.id)
-      }
-    }
-    for (const ordinal of persistent.keys()) {
-      if (ordinal <= watermark) continue
-      const error = new Error(`[chat] snapshot ordinal beyond watermark sid=${sessionId} ordinal=${ordinal}>${watermark}`)
-      if (isDevMode()) throw error
-      console.warn(error.message)
-      persistent.delete(ordinal)
-    }
-    // closedTools 种子（filelog F04 修正）：只有「有 output」或「error」才足以证明工具已闭合。
-    // 文件重放对未执行完的 toolCall 默认给 status:'completed'（无 output）——按旧判定会把
-    // 切回时仍在运行的工具误标闭合，后续 tool_call_update 全被丢弃。
-    for (const message of persistent.values()) {
-      for (const tool of message.toolCalls ?? []) {
-        if (tool.output !== undefined || tool.status === 'error') st.closedTools.add(tool.id)
-      }
-    }
+    if (rejectStaleFileLogSnapshot(sessionId, st, incoming, watermark)) return
+    const pathChanged = isSnapshotPathChanged(st, incoming)
+    resetSnapshotPathScopedState(st, incoming, pathChanged)
+    const windowStartOrdinal = snapshot.windowStartOrdinal
+      ?? minSnapshotOrdinal(snapshot.messages)
+      ?? (pathChanged ? 0 : st.windowStartOrdinal)
+    const persistent = buildSnapshotPersistentMap(sessionId, st, snapshot, pathChanged, windowStartOrdinal, watermark)
+    seedClosedToolsFromMessages(st, persistent)
     st.windowStartOrdinal = windowStartOrdinal
     st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
     st.persistent = persistent
     st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
     const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
-    const state = inflight.state
-      ?? ((inflight.blocks.length > 0 || inflight.tools.length > 0) ? 'known-present' : 'known-empty')
-    if (state === 'known-empty') st.inflightMessages.clear()
-    else if (state === 'known-present') st.inflightMessages = materializeInflightSnapshot(inflight)
-    else {
-      // unknown：新 runtime 未见 message_start，本地在途层原样保留，turnInFlight 不复位。
-    }
+    const state = resolveSnapshotInflightState(inflight)
+    applySnapshotInflightMessages(st, inflight, state)
     // 在途工具尾窗并入持久层宿主（须在 closedTools 种子之后：种子按 output 保守闭合，
     // 合并时对运行中 callId 撤销闭合）
     mergeInflightToolsIntoPersistent(st, inflight)
@@ -890,14 +955,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.watermark = watermark
     st.notices = new Map((snapshot.notices ?? []).map((record) => [record.key, record]))
     st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => [record.key, record]))
-    if (state === 'known-present') setTurnInFlight(sessionId, true)
-    else if (state === 'known-empty') {
-      // [chat-log filelog F-04] known-empty 只表达「runtime 已观察到 turn 终态（或从未见过
-      // 回合开始）」——残留 pending 是待配对副本而非回合在途的事实。旧读法
-      // `pending.size > 0` 会把幽灵 pending 翻成 isGenerating=true 且没有任何复位点
-      // （确认帧不复位 turnInFlight，唯一复位点是下一个 turn_complete），切回一次即卡死。
-      setTurnInFlight(sessionId, false)
-    }
+    applySnapshotTurnInFlight(sessionId, state)
     // [prune A2-5] 规则 1 整体替换后唯一的全量派发点（fileChanges 段换新表，消费方需要
     // 全量重投影）；其余重建一律走增量派发。
     rebuildFileLogProjection(sessionId, st, 'full') // PRUNE2-A2-5-INCREMENTAL-DISPATCH
@@ -925,41 +983,118 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
   }
 
-  function applyFileLogConfirmation(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+  function readConfirmationIdentity(
+    payload: Record<string, unknown>,
+  ): { ordinal: number; entryId: string } | undefined {
     const ordinal = payload['ordinal']
     const entryId = payload['entryId']
-    if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || typeof entryId !== 'string') return
+    if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || typeof entryId !== 'string') {
+      return undefined
+    }
+    return { ordinal, entryId }
+  }
+
+  // [prune wave2 防御] 畸形确认帧形状守卫（波次 1 报告遗留第 1 条）：message 类 entry 在场
+  // 但 message 缺失 / role 非字符串时，投影派生（applyEntry 读 message.role）会抛 TypeError
+  // 并炸掉整条 route-inbound 链——显式丢弃 + warn（fail-visible），不进投影。非 message 类
+  // entry（custom / bashExecution / model_change 等自有形状）不经此判定，照常投影。
+  function hasMalformedMessageShape(rawEntry: unknown): boolean {
+    if (!isRecord(rawEntry)) return false
+    if (rawEntry['type'] !== 'message' && rawEntry['type'] !== undefined) return false
+    return !isRecord(rawEntry['message']) || typeof rawEntry['message']['role'] !== 'string'
+  }
+
+  function recordClosedToolResult(st: SessionFoldState, rawEntry: unknown): void {
+    if (!isRecord(rawEntry)) return
+    const message = rawEntry['message']
+    if (!isRecord(message)) return
+    if (message['role'] !== 'toolResult' || typeof message['toolCallId'] !== 'string') return
+    st.closedTools.add(message['toolCallId'])
+  }
+
+  // 超阈值确认帧省略 entry（filelog F03/R3）：配对/确认先删临时层，随后无正文可落持久层，
+  // 正文在下次快照前从投影消失。删层前捕获临时层正文，无 entry 时提升为持久层（保留 key、
+  // 补 piEntryId/ordinal），正文不再凭空消失。
+  function capturePromotedBody(
+    st: SessionFoldState,
+    key: string | undefined,
+    aliasKeyBefore: string | undefined,
+  ): Message | undefined {
+    if (key !== undefined) {
+      const body = st.pending.get(key) ?? st.inflightMessages.get(key)
+      if (body !== undefined) return body
+    }
+    if (aliasKeyBefore === undefined) return undefined
+    return st.pending.get(aliasKeyBefore) ?? st.inflightMessages.get(aliasKeyBefore)
+  }
+
+  function settleConfirmation(sessionId: string, st: SessionFoldState): void {
+    pruneTransientDuplicatesOfPersistent(st)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyConfirmedEntry(
+    sessionId: string,
+    st: SessionFoldState,
+    entry: unknown,
+    key: string | undefined,
+    ordinal: number,
+    entryId: string,
+    type: string | undefined,
+  ): void {
+    const previous = persistentMessagesOf(st)
+    const state: ChatViewState = {
+      messages: previous,
+      orphanToolResults: [],
+      deliveredToolResultIds: new Set(previous.flatMap((message) =>
+        (message.toolCalls ?? []).filter((tool) => tool.status !== 'running' && tool.output !== undefined).map((tool) => tool.id))),
+      lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
+    }
+    const derived = applyEntry(state, entry as PiEntry).messages.map((message) => ({
+      ...message,
+      ...(message.toolCalls === undefined ? {} : {
+        toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'
+          ? { ...tool, status: 'completed' as const }
+          : tool),
+      }),
+    }))
+    const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
+    const assignedOrdinals = new Set<number>()
+    for (const message of derived) {
+      const old = previousByKey.get(message.piEntryId ?? message.id)
+      if (old !== undefined) {
+        st.persistent.set(old.ordinal!, { ...message, ordinal: old.ordinal })
+        continue
+      }
+      if (assignedOrdinals.has(ordinal)) {
+        console.warn('[chat] confirmation produced duplicate ordinal', { sessionId, ordinal, entryId, type })
+        continue
+      }
+      st.persistent.set(ordinal, { ...message, id: key ?? message.id, ordinal })
+      assignedOrdinals.add(ordinal)
+    }
+  }
+
+  function applyFileLogConfirmation(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const identity = readConfirmationIdentity(payload)
+    if (identity === undefined) return
+    const { ordinal, entryId } = identity
     const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
     const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
     const rawEntry = payload['entry']
-    // [prune wave2 防御] 畸形确认帧形状守卫（波次 1 报告遗留第 1 条）：message 类 entry 在场
-    // 但 message 缺失 / role 非字符串时，投影派生（applyEntry 读 message.role）会抛 TypeError
-    // 并炸掉整条 route-inbound 链——显式丢弃 + warn（fail-visible），不进投影。非 message 类
-    // entry（custom / bashExecution / model_change 等自有形状）不经此判定，照常投影。
-    if (isRecord(rawEntry) && (rawEntry['type'] === 'message' || rawEntry['type'] === undefined)
-      && (!isRecord(rawEntry['message']) || typeof rawEntry['message']['role'] !== 'string')) {
+    if (hasMalformedMessageShape(rawEntry)) {
       console.warn('[chat] entry_appended with malformed message shape dropped', { sessionId, entryId, ordinal }) // PRUNE2-A2-5-SHAPE-GUARD
       return
     }
-    if (isRecord(rawEntry) && isRecord(rawEntry['message']) && rawEntry['message']['role'] === 'toolResult'
-      && typeof rawEntry['message']['toolCallId'] === 'string') {
-      st.closedTools.add(rawEntry['message']['toolCallId'])
-    }
-    // 超阈值确认帧省略 entry（filelog F03/R3）：配对/确认先删临时层，随后无正文可落持久层，
-    // 正文在下次快照前从投影消失。删层前捕获临时层正文，无 entry 时提升为持久层（保留 key、
-    // 补 piEntryId/ordinal），正文不再凭空消失。
+    recordClosedToolResult(st, rawEntry)
     const aliasKeyBefore = st.aliases.get(entryId)
-    const promotedBody = (key !== undefined
-      ? st.pending.get(key) ?? st.inflightMessages.get(key)
-      : undefined)
-      ?? (aliasKeyBefore !== undefined ? st.pending.get(aliasKeyBefore) ?? st.inflightMessages.get(aliasKeyBefore) : undefined)
+    const promotedBody = capturePromotedBody(st, key, aliasKeyBefore)
     removePendingAndInflight(st, key, entryId)
     // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
     // 否则后续快照改用 runtime alias 时同一 runtime 生命周期内消息 id 漂移。
     if (key !== undefined) st.aliases.set(entryId, key)
     if (st.persistent.has(ordinal)) {
-      pruneTransientDuplicatesOfPersistent(st)
-      rebuildFileLogProjection(sessionId, st)
+      settleConfirmation(sessionId, st)
       return
     }
     if (ordinal < st.windowStartOrdinal) {
@@ -971,8 +1106,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         windowStartOrdinal: st.windowStartOrdinal,
         watermark: st.watermark,
       })
-      pruneTransientDuplicatesOfPersistent(st)
-      rebuildFileLogProjection(sessionId, st)
+      settleConfirmation(sessionId, st)
       return
     }
     if (ordinal <= st.watermark) {
@@ -985,39 +1119,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         watermark: st.watermark,
       })
     }
-    const entry = payload['entry']
-    if (entry !== undefined) {
-      const previous = persistentMessagesOf(st)
-      const state: ChatViewState = {
-        messages: previous,
-        orphanToolResults: [],
-        deliveredToolResultIds: new Set(previous.flatMap((message) =>
-          (message.toolCalls ?? []).filter((tool) => tool.status !== 'running' && tool.output !== undefined).map((tool) => tool.id))),
-        lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
-      }
-      const derived = applyEntry(state, entry as PiEntry).messages.map((message) => ({
-        ...message,
-        ...(message.toolCalls === undefined ? {} : {
-          toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'
-            ? { ...tool, status: 'completed' as const }
-            : tool),
-        }),
-      }))
-      const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
-      const assignedOrdinals = new Set<number>()
-      for (const message of derived) {
-        const old = previousByKey.get(message.piEntryId ?? message.id)
-        if (old !== undefined) {
-          st.persistent.set(old.ordinal!, { ...message, ordinal: old.ordinal })
-          continue
-        }
-        if (assignedOrdinals.has(ordinal)) {
-          console.warn('[chat] confirmation produced duplicate ordinal', { sessionId, ordinal, entryId, type })
-          continue
-        }
-        st.persistent.set(ordinal, { ...message, id: key ?? message.id, ordinal })
-        assignedOrdinals.add(ordinal)
-      }
+    if (rawEntry !== undefined) {
+      applyConfirmedEntry(sessionId, st, rawEntry, key, ordinal, entryId, type)
     } else if (promotedBody !== undefined) {
       // 超阈值行正文提升（filelog F03/R3）：确认帧无 entry 时以删层前捕获的临时层正文落持久层
       st.persistent.set(ordinal, {
@@ -1029,8 +1132,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       })
     }
     st.watermark = Math.max(st.watermark, ordinal)
-    pruneTransientDuplicatesOfPersistent(st)
-    rebuildFileLogProjection(sessionId, st)
+    settleConfirmation(sessionId, st)
   }
 
   function messageFromEntry(entry: PiEntry, key: string): Message | undefined {
@@ -1106,7 +1208,19 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return { ...message, thinking }
   }
 
-  function updateToolCall(
+  function updateToolCallInMessage(
+    message: Message,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): Message | undefined {
+    const index = message.toolCalls?.findIndex((call) => call.id === callId) ?? -1
+    if (index < 0) return undefined
+    const toolCalls = [...message.toolCalls!]
+    toolCalls[index] = update(toolCalls[index]!)
+    return { ...message, toolCalls }
+  }
+
+  function updateInflightToolCall(
     st: SessionFoldState,
     hostKey: string | undefined,
     callId: string,
@@ -1114,282 +1228,351 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   ): boolean {
     if (hostKey !== undefined) {
       const inflight = st.inflightMessages.get(hostKey)
-      if (inflight !== undefined) {
-        const index = inflight.toolCalls?.findIndex((call) => call.id === callId) ?? -1
-        if (index >= 0) {
-          const toolCalls = [...inflight.toolCalls!]
-          toolCalls[index] = update(toolCalls[index]!)
-          st.inflightMessages.set(hostKey, { ...inflight, toolCalls })
-          return true
-        }
-      }
-    } else {
-      for (const [inflightKey, inflight] of st.inflightMessages) {
-        const index = inflight.toolCalls?.findIndex((call) => call.id === callId) ?? -1
-        if (index < 0) continue
-        const toolCalls = [...inflight.toolCalls!]
-        toolCalls[index] = update(toolCalls[index]!)
-        st.inflightMessages.set(inflightKey, { ...inflight, toolCalls })
-        return true
-      }
-    }
-    for (const [ordinal, message] of st.persistent) {
-      if (hostKey !== undefined && message.id !== hostKey && message.piEntryId !== hostKey) continue
-      const index = message.toolCalls?.findIndex((call) => call.id === callId) ?? -1
-      if (index < 0) continue
-      const toolCalls = [...message.toolCalls!]
-      toolCalls[index] = update(toolCalls[index]!)
-      st.persistent.set(ordinal, { ...message, toolCalls })
+      if (inflight === undefined) return false
+      const next = updateToolCallInMessage(inflight, callId, update)
+      if (next === undefined) return false
+      st.inflightMessages.set(hostKey, next)
       return true
     }
-    // 待确认层宿主（filelog F07）：无序号 message_end 已把宿主移入 pending 时，工具提示
-    // 不能因「只查 inflight/persistent」而全部丢失。
-    for (const [pendingKey, message] of st.pending) {
-      if (hostKey !== undefined && message.id !== hostKey && message.piEntryId !== hostKey) continue
-      const index = message.toolCalls?.findIndex((call) => call.id === callId) ?? -1
-      if (index < 0) continue
-      const toolCalls = [...message.toolCalls!]
-      toolCalls[index] = update(toolCalls[index]!)
-      st.pending.set(pendingKey, { ...message, toolCalls })
+    for (const [inflightKey, inflight] of st.inflightMessages) {
+      const next = updateToolCallInMessage(inflight, callId, update)
+      if (next === undefined) continue
+      st.inflightMessages.set(inflightKey, next)
       return true
     }
     return false
   }
 
+  function isToolHost(hostKey: string | undefined, message: Message): boolean {
+    return hostKey === undefined || message.id === hostKey || message.piEntryId === hostKey
+  }
+
+  function updatePersistentToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    for (const [ordinal, message] of st.persistent) {
+      if (!isToolHost(hostKey, message)) continue
+      const next = updateToolCallInMessage(message, callId, update)
+      if (next === undefined) continue
+      st.persistent.set(ordinal, next)
+      return true
+    }
+    return false
+  }
+
+  // 待确认层宿主（filelog F07）：无序号 message_end 已把宿主移入 pending 时，工具提示
+  // 不能因「只查 inflight/persistent」而全部丢失。
+  function updatePendingToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    for (const [pendingKey, message] of st.pending) {
+      if (!isToolHost(hostKey, message)) continue
+      const next = updateToolCallInMessage(message, callId, update)
+      if (next === undefined) continue
+      st.pending.set(pendingKey, next)
+      return true
+    }
+    return false
+  }
+
+  function updateToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    return updateInflightToolCall(st, hostKey, callId, update)
+      || updatePersistentToolCall(st, hostKey, callId, update)
+      || updatePendingToolCall(st, hostKey, callId, update)
+  }
+
+  // key = live key（新契约）；messageId = 旧字段名（兼容期保留——runtime 双发或旧单发，
+  // 两者读序不敏感，与 legacy effect 的读序一致）。
+  function fileLogHintKey(payload: Record<string, unknown>): string | undefined {
+    if (typeof payload['key'] === 'string' && payload['key'] !== '') return payload['key']
+    if (typeof payload['messageId'] === 'string' && payload['messageId'] !== '') return payload['messageId']
+    return undefined
+  }
+
+  function handleHintMessageStart(sessionId: string, st: SessionFoldState, key: string | undefined): void {
+    // filelog F-06：message_start 的旁路状态清理与 legacy effect 同语义——file-log 模式
+    // 下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true、重试横幅挂满新流
+    // 输出期（auto_retry_end 在 assistant message_end 才发）、自然终态守卫不复位。
+    clearPendingSend(sessionId)
+    resetNaturalTurnEnd(sessionId)
+    if (retryStates.value.has(sessionId)) {
+      const nextMap = new Map(retryStates.value)
+      nextMap.delete(sessionId)
+      retryStates.value = nextMap
+    }
+    if (key === undefined) return
+    if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
+    if (!st.inflightMessages.has(key)) {
+      st.inflightMessages.set(key, {
+        id: key,
+        role: 'assistant',
+        content: '',
+        status: 'streaming',
+        timestamp: Date.now(),
+        contentBlocks: [],
+      })
+    }
+    setTurnInFlight(sessionId, true)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyHintProgress(
+    st: SessionFoldState,
+    progress: Array<{ key?: unknown; contentIndex?: unknown; bytes?: unknown; chars?: unknown }>,
+  ): void {
+    for (const item of progress) {
+      if (typeof item.key !== 'string' || typeof item.contentIndex !== 'number'
+        || typeof item.bytes !== 'number' || typeof item.chars !== 'number') continue
+      const message = st.inflightMessages.get(item.key)
+      if (message === undefined) continue
+      st.inflightMessages.set(item.key, applyProgressToInflight(message, {
+        contentIndex: item.contentIndex,
+        bytes: item.bytes,
+        chars: item.chars,
+      }))
+    }
+  }
+
+  function handleHintDeltaBatch(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const deltas = Array.isArray(payload['deltas']) ? payload['deltas'] as Delta[] : []
+    const progress = Array.isArray(payload['progress']) ? payload['progress'] as Array<{
+      key?: unknown
+      contentIndex?: unknown
+      bytes?: unknown
+      chars?: unknown
+    }> : []
+    applyHintProgress(st, progress)
+    for (const delta of deltas) {
+      if (st.closedBlocks.has(`${delta.key}:${delta.contentIndex}`)) continue
+      const message = st.inflightMessages.get(delta.key)
+      if (message === undefined) continue
+      const updated = applyDeltaToInflight(message, delta)
+      if (updated !== undefined) st.inflightMessages.set(delta.key, updated)
+    }
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintTextDelta(
+    sessionId: string,
+    st: SessionFoldState,
+    payload: Record<string, unknown>,
+    key: string | undefined,
+    type: 'text' | 'thinking',
+  ): void {
+    if (key === undefined) return
+    const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    if (st.closedBlocks.has(`${key}:${contentIndex}`)) return
+    const message = st.inflightMessages.get(key)
+    if (message === undefined) return
+    const updated = applyDeltaToInflight(message, {
+      key,
+      contentIndex,
+      type,
+      from: typeof payload['from'] === 'number' ? payload['from'] : 0,
+      text: typeof payload['delta'] === 'string' ? payload['delta'] : '',
+    })
+    if (updated !== undefined) st.inflightMessages.set(key, updated)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintBlockEnd(
+    sessionId: string,
+    st: SessionFoldState,
+    payload: Record<string, unknown>,
+    key: string | undefined,
+  ): void {
+    if (key === undefined) return
+    const message = st.inflightMessages.get(key)
+    if (message === undefined) return
+    const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    const text = typeof payload['text'] === 'string' ? payload['text'] : ''
+    if (payload['type'] === 'thinking') {
+      const thinking = (message.thinking ?? []).map((block) => block.contentIndex === contentIndex
+        ? { ...block, content: text, chunks: { chunks: [text], len: text.length } }
+        : block)
+      st.inflightMessages.set(key, { ...message, thinking })
+    } else {
+      st.inflightMessages.set(key, {
+        ...message,
+        content: text,
+        textChunks: { chunks: [text], len: text.length },
+      })
+    }
+    st.closedBlocks.add(`${key}:${contentIndex}`)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  type ToolHintHost =
+    | { layer: 'inflight'; message: Message }
+    | { layer: 'persistent'; ordinal: number; message: Message }
+    | { layer: 'pending'; key: string; message: Message }
+
+  function findMessageEntryByHost<T>(entries: Iterable<[T, Message]>, hostKey: string): [T, Message] | undefined {
+    for (const entry of entries) {
+      if (entry[1].id === hostKey || entry[1].piEntryId === hostKey) return entry
+    }
+    return undefined
+  }
+
+  // 宿主查找顺序：inflight → persistent → pending（待确认层，filelog F07：宿主已随无序号
+  // message_end 移入 pending 时工具照常挂载）
+  function resolveToolHintHost(st: SessionFoldState, hostKey: string | undefined): ToolHintHost | undefined {
+    if (hostKey === undefined) return undefined
+    const inflight = st.inflightMessages.get(hostKey)
+    if (inflight !== undefined) return { layer: 'inflight', message: inflight }
+    const persistent = findMessageEntryByHost(st.persistent, hostKey)
+    if (persistent !== undefined) return { layer: 'persistent', ordinal: persistent[0], message: persistent[1] }
+    const pending = findMessageEntryByHost(st.pending, hostKey)
+    return pending === undefined ? undefined : { layer: 'pending', key: pending[0], message: pending[1] }
+  }
+
+  function writeToolHintHost(st: SessionFoldState, host: ToolHintHost, toolCalls: ToolCall[]): void {
+    if (host.layer === 'inflight') st.inflightMessages.set(host.message.id, { ...host.message, toolCalls })
+    else if (host.layer === 'persistent') st.persistent.set(host.ordinal, { ...host.message, toolCalls })
+    else st.pending.set(host.key, { ...host.message, toolCalls })
+  }
+
+  function handleHintToolCallStart(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const entry = payload['entry'] as PiToolCallEntryForm | undefined
+    if (entry === undefined || typeof entry.toolCallId !== 'string') return
+    const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : entry.messageId
+    const callId = entry.toolCallId
+    if (st.closedTools.has(callId)) return
+    const host = resolveToolHintHost(st, hostKey)
+    if (host === undefined) return
+    const existing = host.message.toolCalls?.find((call) => call.id === callId)
+    if (existing !== undefined && (existing.output !== undefined || existing.status === 'error')) return
+    const toolCalls = existing === undefined
+      ? [...(host.message.toolCalls ?? []), {
+        id: callId,
+        toolName: entry.toolName,
+        input: entry.arguments,
+        status: 'running' as const,
+        startTime: Date.now(),
+      }]
+      : host.message.toolCalls!.map((call) => call.id === callId
+        ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
+        : call)
+    writeToolHintHost(st, host, toolCalls)
+    setTurnInFlight(sessionId, true)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintToolCallUpdate(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const callId = payload['toolCallId']
+    if (typeof callId !== 'string' || st.closedTools.has(callId)) return
+    const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
+    // 运行判据与 closedTools 种子对称（filelog F04）：completed 且无 output 不足以证明
+    // 已闭合（文件重放默认给 completed），仍接受运行中更新
+    const updated = updateToolCall(st, hostKey, callId, (call) => call.status === 'running'
+      || (call.status === 'completed' && call.output === undefined)
+      ? {
+        ...call,
+        ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
+        ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
+        ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
+      }
+      : call)
+    if (updated) rebuildFileLogProjection(sessionId, st)
+  }
+
+  function toolCallOutputText(content: unknown): string | undefined {
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return undefined
+    return content
+      .filter((part) => isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string')
+      .map((part) => (part as { text: string }).text)
+      .join('\n')
+  }
+
+  function handleHintToolCallEnd(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const entry = payload['entry'] as PiMessageEntry | undefined
+    const callId = entry?.message.toolCallId
+    if (typeof callId !== 'string' || st.closedTools.has(callId)) return
+    const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
+    const output = toolCallOutputText(entry?.message.content)
+    const updated = updateToolCall(st, hostKey, callId, (call) => ({
+      ...call,
+      status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
+      ...(output !== undefined ? { output } : {}),
+      endTime: Date.now(),
+    }))
+    if (!updated) return
+    st.closedTools.add(callId)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintTurnComplete(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    // [chat-flow-consistency willRetry 分层] willRetry=true 是 pi 自动重试的 attempt 级
+    // 中间失败，回合仍在途——只清本 attempt 的在途气泡归属，回合级标记与在途层保持，
+    // 与 legacy finalizeTurnEffect 的 willRetry 早退同判据（filelog F-07）。
+    if (payload['willRetry'] === true) {
+      rebuildFileLogProjection(sessionId, st)
+      return
+    }
+    st.inflightMessages.clear()
+    st.closedBlocks.clear()
+    setTurnInFlight(sessionId, false)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintNotice(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const noticeKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
+    if (noticeKey === undefined || kind === undefined) return
+    st.notices.set(noticeKey, {
+      key: noticeKey,
+      kind,
+      text: typeof payload['text'] === 'string' ? payload['text'] : undefined,
+      variant: typeof payload['variant'] === 'string' ? payload['variant'] : undefined,
+      details: payload['details'] as Record<string, unknown> | undefined,
+      afterOrdinal: typeof payload['afterOrdinal'] === 'number' ? payload['afterOrdinal'] : st.watermark,
+    })
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintFileChanges(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const recordKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    if (recordKey === undefined) return
+    st.fileChanges.set(recordKey, {
+      key: recordKey,
+      status: (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
+      messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : recordKey,
+      fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
+      isFullSet: payload['isFullSet'] === true,
+    })
+    st.dirtyFileChangeKeys.add(recordKey) // PRUNE2-A2-5-INCREMENTAL-DISPATCH
+    rebuildFileLogProjection(sessionId, st)
+  }
+
   function applyFileLogHint(sessionId: string, st: SessionFoldState, frame: ServerMessage): void {
     const payload = frame.payload as Record<string, unknown>
-    // key = live key（新契约）；messageId = 旧字段名（兼容期保留——runtime 双发或旧单发，
-    // 两者读序不敏感，与 legacy effect 的读序一致）。
-    const key = typeof payload['key'] === 'string' && payload['key'] !== ''
-      ? payload['key']
-      : typeof payload['messageId'] === 'string' && payload['messageId'] !== ''
-        ? payload['messageId']
-        : undefined
+    const key = fileLogHintKey(payload)
     switch (frame.type) {
-      case 'message.message_start': {
-        // filelog F-06：message_start 的旁路状态清理与 legacy effect 同语义——file-log 模式
-        // 下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true、重试横幅挂满新流
-        // 输出期（auto_retry_end 在 assistant message_end 才发）、自然终态守卫不复位。
-        clearPendingSend(sessionId)
-        resetNaturalTurnEnd(sessionId)
-        if (retryStates.value.has(sessionId)) {
-          const nextMap = new Map(retryStates.value)
-          nextMap.delete(sessionId)
-          retryStates.value = nextMap
-        }
-        if (key === undefined) return
-        if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
-        if (!st.inflightMessages.has(key)) {
-          st.inflightMessages.set(key, {
-            id: key,
-            role: 'assistant',
-            content: '',
-            status: 'streaming',
-            timestamp: Date.now(),
-            contentBlocks: [],
-          })
-        }
-        setTurnInFlight(sessionId, true)
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.delta_batch': {
-        const deltas = Array.isArray(payload['deltas']) ? payload['deltas'] as Delta[] : []
-        const progress = Array.isArray(payload['progress']) ? payload['progress'] as Array<{
-          key?: unknown
-          contentIndex?: unknown
-          bytes?: unknown
-          chars?: unknown
-        }> : []
-        for (const item of progress) {
-          if (typeof item.key !== 'string' || typeof item.contentIndex !== 'number'
-            || typeof item.bytes !== 'number' || typeof item.chars !== 'number') continue
-          const message = st.inflightMessages.get(item.key)
-          if (message === undefined) continue
-          st.inflightMessages.set(item.key, applyProgressToInflight(message, {
-            contentIndex: item.contentIndex,
-            bytes: item.bytes,
-            chars: item.chars,
-          }))
-        }
-        for (const delta of deltas) {
-          if (st.closedBlocks.has(`${delta.key}:${delta.contentIndex}`)) continue
-          const message = st.inflightMessages.get(delta.key)
-          if (message === undefined) continue
-          const updated = applyDeltaToInflight(message, delta)
-          if (updated !== undefined) st.inflightMessages.set(delta.key, updated)
-        }
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.text_delta':
-      case 'message.thinking_delta': {
-        if (key === undefined) return
-        const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-        if (st.closedBlocks.has(`${key}:${contentIndex}`)) return
-        const message = st.inflightMessages.get(key)
-        if (message === undefined) return
-        const updated = applyDeltaToInflight(message, {
-          key,
-          contentIndex,
-          type: frame.type === 'message.text_delta' ? 'text' : 'thinking',
-          from: typeof payload['from'] === 'number' ? payload['from'] : 0,
-          text: typeof payload['delta'] === 'string' ? payload['delta'] : '',
-        })
-        if (updated !== undefined) st.inflightMessages.set(key, updated)
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.block_end': {
-        if (key === undefined) return
-        const message = st.inflightMessages.get(key)
-        if (message === undefined) return
-        const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-        const text = typeof payload['text'] === 'string' ? payload['text'] : ''
-        if (payload['type'] === 'thinking') {
-          const thinking = (message.thinking ?? []).map((block) => block.contentIndex === contentIndex
-            ? { ...block, content: text, chunks: { chunks: [text], len: text.length } }
-            : block)
-          st.inflightMessages.set(key, { ...message, thinking })
-        } else {
-          st.inflightMessages.set(key, {
-            ...message,
-            content: text,
-            textChunks: { chunks: [text], len: text.length },
-          })
-        }
-        st.closedBlocks.add(`${key}:${contentIndex}`)
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.tool_call_start': {
-        const entry = payload['entry'] as PiToolCallEntryForm | undefined
-        if (entry === undefined || typeof entry.toolCallId !== 'string') return
-        const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : entry.messageId
-        const callId = entry.toolCallId
-        if (st.closedTools.has(callId)) return
-        const inflight = hostKey === undefined ? undefined : st.inflightMessages.get(hostKey)
-        let hostOrdinal: number | undefined
-        const persistent = inflight === undefined && hostKey !== undefined
-          ? [...st.persistent.entries()].find(([, message]) => message.id === hostKey || message.piEntryId === hostKey)
-          : undefined
-        // 待确认层宿主（filelog F07）：宿主已随无序号 message_end 移入 pending 时工具照常挂载
-        const pendingHost = inflight === undefined && persistent === undefined && hostKey !== undefined
-          ? [...st.pending.entries()].find(([, message]) => message.id === hostKey || message.piEntryId === hostKey)
-          : undefined
-        if (inflight === undefined && persistent === undefined && pendingHost === undefined) return
-        const host = inflight ?? persistent![1] ?? pendingHost![1]
-        const existing = host.toolCalls?.find((call) => call.id === callId)
-        if (existing !== undefined && (existing.output !== undefined || existing.status === 'error')) return
-        const toolCalls = existing === undefined
-          ? [...(host.toolCalls ?? []), {
-            id: callId,
-            toolName: entry.toolName,
-            input: entry.arguments,
-            status: 'running' as const,
-            startTime: Date.now(),
-          }]
-          : host.toolCalls!.map((call) => call.id === callId
-            ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
-            : call)
-        if (inflight !== undefined) st.inflightMessages.set(inflight.id, { ...inflight, toolCalls })
-        else if (persistent !== undefined) {
-          hostOrdinal = persistent![0]
-          st.persistent.set(hostOrdinal, { ...persistent![1], toolCalls })
-        } else {
-          st.pending.set(pendingHost![0], { ...pendingHost![1], toolCalls })
-        }
-        setTurnInFlight(sessionId, true)
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.tool_call_update': {
-        const callId = payload['toolCallId']
-        if (typeof callId !== 'string' || st.closedTools.has(callId)) return
-        const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
-        // 运行判据与 closedTools 种子对称（filelog F04）：completed 且无 output 不足以证明
-        // 已闭合（文件重放默认给 completed），仍接受运行中更新
-        const updated = updateToolCall(st, hostKey, callId, (call) => call.status === 'running'
-          || (call.status === 'completed' && call.output === undefined)
-          ? {
-            ...call,
-            ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
-            ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
-            ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
-          }
-          : call)
-        if (updated) rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.tool_call_end': {
-        const entry = payload['entry'] as PiMessageEntry | undefined
-        const callId = entry?.message.toolCallId
-        if (typeof callId !== 'string' || st.closedTools.has(callId)) return
-        const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
-        const content = entry?.message.content
-        const output = typeof content === 'string'
-          ? content
-          : Array.isArray(content)
-            ? content.filter((part) => isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string').map((part) => (part as { text: string }).text).join('\n')
-            : undefined
-        const updated = updateToolCall(st, hostKey, callId, (call) => ({
-          ...call,
-          status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
-          ...(output !== undefined ? { output } : {}),
-          endTime: Date.now(),
-        }))
-        if (updated) {
-          st.closedTools.add(callId)
-          rebuildFileLogProjection(sessionId, st)
-        }
-        return
-      }
-      case 'message.turn_complete': {
-        // [chat-flow-consistency willRetry 分层] willRetry=true 是 pi 自动重试的 attempt 级
-        // 中间失败，回合仍在途——只清本 attempt 的在途气泡归属，回合级标记与在途层保持，
-        // 与 legacy finalizeTurnEffect 的 willRetry 早退同判据（filelog F-07）。
-        if (payload['willRetry'] === true) {
-          rebuildFileLogProjection(sessionId, st)
-          return
-        }
-        st.inflightMessages.clear()
-        st.closedBlocks.clear()
-        setTurnInFlight(sessionId, false)
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      case 'message.notice': {
-        const noticeKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
-        const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
-        if (noticeKey === undefined || kind === undefined) return
-        st.notices.set(noticeKey, {
-          key: noticeKey,
-          kind,
-          text: typeof payload['text'] === 'string' ? payload['text'] : undefined,
-          variant: typeof payload['variant'] === 'string' ? payload['variant'] : undefined,
-          details: payload['details'] as Record<string, unknown> | undefined,
-          afterOrdinal: typeof payload['afterOrdinal'] === 'number' ? payload['afterOrdinal'] : st.watermark,
-        })
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
+      case 'message.message_start': return handleHintMessageStart(sessionId, st, key)
+      case 'message.delta_batch': return handleHintDeltaBatch(sessionId, st, payload)
+      case 'message.text_delta': return handleHintTextDelta(sessionId, st, payload, key, 'text')
+      case 'message.thinking_delta': return handleHintTextDelta(sessionId, st, payload, key, 'thinking')
+      case 'message.block_end': return handleHintBlockEnd(sessionId, st, payload, key)
+      case 'message.tool_call_start': return handleHintToolCallStart(sessionId, st, payload)
+      case 'message.tool_call_update': return handleHintToolCallUpdate(sessionId, st, payload)
+      case 'message.tool_call_end': return handleHintToolCallEnd(sessionId, st, payload)
+      case 'message.turn_complete': return handleHintTurnComplete(sessionId, st, payload)
+      case 'message.notice': return handleHintNotice(sessionId, st, payload)
       case 'message.file_changes':
-      case 'message.changeSetInvalidated': {
-        const recordKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
-        if (recordKey === undefined) return
-        st.fileChanges.set(recordKey, {
-          key: recordKey,
-          status: (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
-          messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : recordKey,
-          fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
-          isFullSet: payload['isFullSet'] === true,
-        })
-        st.dirtyFileChangeKeys.add(recordKey) // PRUNE2-A2-5-INCREMENTAL-DISPATCH
-        rebuildFileLogProjection(sessionId, st)
-        return
-      }
-      default:
-        return
+      case 'message.changeSetInvalidated': return handleHintFileChanges(sessionId, st, payload)
+      default: return
     }
   }
 

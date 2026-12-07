@@ -16,6 +16,29 @@ import type { MessageEffectHandler } from '../effect-types'
 import { commitMessages } from '../mutations'
 import { readNumber, readString } from '../readers'
 
+function closeThinkingBlock(
+  target: Message,
+  text: string | undefined,
+  contentIndex: number | undefined,
+): Message | undefined {
+  const thinking = [...(target.thinking ?? [])]
+  const blocks = target.contentBlocks ?? []
+  const anchor = blocks.find((b) => b.type === 'thinking' && b.contentIndex === contentIndex)
+  const bi = anchor ? thinking.findIndex((t) => t.id === anchor.refId) : thinking.length - 1
+  if (bi < 0 || bi >= thinking.length) return undefined
+  // [chat-log perf-batch] 闭合 = 权威全量体：清掉 delta 阶段的分块链表与进度 chip
+  // （正文由本帧的 text 整条覆写，瞬态簿记不得存活过闭合）。
+  const { chunks: _chunks, progress: _progress, ...rest } = thinking[bi]!
+  thinking[bi] = { ...rest, ...(text !== undefined && { content: text }), endTime: Date.now() }
+  return { ...target, thinking }
+}
+
+function closeTextBlock(target: Message, text: string | undefined): Message {
+  // text 块（单消息单正文块，正文住 Message.content）：权威全文覆写 + 消息级闭合标记
+  // [chat-log perf-batch] 同款清除：分块链表是流式期簿记，闭合后正文直写。
+  return { ...target, ...(text !== undefined && { content: text }), textFinalized: true, textChunks: undefined }
+}
+
 export const blockEndEffect: MessageEffectHandler = (ctx, sid, payload) => {
   const key = readString(payload, 'key')
   const blockType = readString(payload, 'type')
@@ -27,23 +50,10 @@ export const blockEndEffect: MessageEffectHandler = (ctx, sid, payload) => {
     : -1
   const target = idx >= 0 ? prev[idx] : findLastAssistantMessage(prev)
   if (!target || target.role !== 'assistant') return
-  let updated: Message
-  if (blockType === 'thinking') {
-    const thinking = [...(target.thinking ?? [])]
-    const blocks = target.contentBlocks ?? []
-    const anchor = blocks.find((b) => b.type === 'thinking' && b.contentIndex === contentIndex)
-    const bi = anchor ? thinking.findIndex((t) => t.id === anchor.refId) : thinking.length - 1
-    if (bi < 0 || bi >= thinking.length) return
-    // [chat-log perf-batch] 闭合 = 权威全量体：清掉 delta 阶段的分块链表与进度 chip
-    // （正文由本帧的 text 整条覆写，瞬态簿记不得存活过闭合）。
-    const { chunks: _chunks, progress: _progress, ...rest } = thinking[bi]!
-    thinking[bi] = { ...rest, ...(text !== undefined && { content: text }), endTime: Date.now() }
-    updated = { ...target, thinking }
-  } else {
-    // text 块（单消息单正文块，正文住 Message.content）：权威全文覆写 + 消息级闭合标记
-    // [chat-log perf-batch] 同款清除：分块链表是流式期簿记，闭合后正文直写。
-    updated = { ...target, ...(text !== undefined && { content: text }), textFinalized: true, textChunks: undefined }
-  }
+  const updated = blockType === 'thinking'
+    ? closeThinkingBlock(target, text, contentIndex)
+    : closeTextBlock(target, text)
+  if (updated === undefined) return
   const next = idx >= 0 ? [...prev] : [...prev, updated]
   if (idx >= 0) next[idx] = updated
   commitMessages(ctx.messages, sid, next)

@@ -187,28 +187,33 @@ function tailAnchoredIdentity(line: string, type: string): { type: string; id?: 
  *   content 之前）；custom_message 恒 'custom'（由 tailLineRole 按 type 判定），其余类型
  *   不产 role。取不到的字段置缺省，绝不用嵌套猜测值参与配对。
  */
+function boundedPrefix(line: string): string {
+  return line.length > TAIL_FIELD_PREFIX_BYTES ? line.slice(0, TAIL_FIELD_PREFIX_BYTES) : line
+}
+
+function extractParentId(prefix: string, idAnchor: ReturnType<typeof firstIdParentAnchor>): string | undefined {
+  const parent = idAnchor !== undefined
+    ? TAIL_FIELD_PARENT_RE.exec(prefix.slice(idAnchor.index))
+    : TAIL_FIELD_PARENT_RE.exec(prefix)
+  const parentValue = parent?.[2]
+  return parentValue !== undefined && parentValue !== 'null' ? parentValue : undefined
+}
+
+function extractRole(prefix: string): string | undefined {
+  const messageKey = prefix.indexOf('"message"')
+  if (messageKey < 0) return undefined
+  return TAIL_FIELD_ROLE_RE.exec(prefix.slice(messageKey))?.[1]
+}
+
 function oversizeLineFields(line: string): { type?: string; id?: string; role?: string; parentId?: string } {
-  const prefix = line.length > TAIL_FIELD_PREFIX_BYTES ? line.slice(0, TAIL_FIELD_PREFIX_BYTES) : line
+  const prefix = boundedPrefix(line)
   const type = TAIL_FIELD_TYPE_RE.exec(prefix)?.[1]
   if (type === undefined) return {}
   if (type === 'custom_message' || type === 'custom') return tailAnchoredIdentity(line, type) // PRUNE-B4-5-CUSTOM-TAIL-GUARD
   const idAnchor = firstIdParentAnchor(prefix) // PRUNE2-C7-2-FIRST-ANCHOR
   const id = idAnchor?.id ?? TAIL_FIELD_ID_RE.exec(prefix)?.[1]
-  let parentId: string | undefined
-  if (idAnchor !== undefined) {
-    const parent = TAIL_FIELD_PARENT_RE.exec(prefix.slice(idAnchor.index))
-    const parentValue = parent?.[2]
-    if (parentValue !== undefined && parentValue !== 'null') parentId = parentValue
-  } else {
-    const parent = TAIL_FIELD_PARENT_RE.exec(prefix)
-    const parentValue = parent?.[2]
-    if (parentValue !== undefined && parentValue !== 'null') parentId = parentValue
-  }
-  let role: string | undefined
-  const messageKey = prefix.indexOf('"message"')
-  if (messageKey >= 0) {
-    role = TAIL_FIELD_ROLE_RE.exec(prefix.slice(messageKey))?.[1]
-  }
+  const parentId = extractParentId(prefix, idAnchor)
+  const role = extractRole(prefix)
   return {
     type,
     ...(id !== undefined ? { id } : {}),
@@ -322,6 +327,63 @@ export interface TailFileInitialization { // oe-exempt:20261202:framework:首次
   clientUuidByEntryId: Map<string, string>
 }
 
+interface TailScanAccumulator {
+  tailEntryId?: string
+  lastLineEntryId?: string
+  logIdentity?: string
+  ordinalByEntryId: Map<string, number>
+  parentByEntryId: Map<string, string>
+  clientUuidByEntryId: Map<string, string>
+}
+
+function createTailScanAccumulator(): TailScanAccumulator {
+  return {
+    ordinalByEntryId: new Map(),
+    parentByEntryId: new Map(),
+    clientUuidByEntryId: new Map(),
+  }
+}
+
+function sessionEntryId(line: TailLine): string | undefined {
+  return typeof line.entry?.['id'] === 'string' ? line.entry['id'] : undefined
+}
+
+function accumulateTailLine(acc: TailScanAccumulator, line: TailLine, ordinal: number): void {
+  const mapping = clientMsgIdOf(line)
+  if (mapping !== undefined) acc.clientUuidByEntryId.set(mapping.userEntryId, mapping.clientUuid)
+  if (line.entryId === '') return
+  acc.tailEntryId = line.entryId
+  acc.lastLineEntryId = line.entryId
+  acc.ordinalByEntryId.set(line.entryId, ordinal)
+  if (typeof line.parentId === 'string') acc.parentByEntryId.set(line.entryId, line.parentId)
+}
+
+// [prune B5-5] 初始化路径的畸形行回执对齐 tick 路径口径（「malformed JSON ... ordinal=N」）：
+// 坏行 entry 静默缺席时至少落一条 warn 指明文件与行号（一次性汇总，不逐行刷屏）。
+function warnMalformedInitialization(malformedOrdinals: readonly number[], filePath: string): void {
+  if (malformedOrdinals.length === 0) return // PRUNE2-B5-5-INIT-WARN
+  const suffix = malformedOrdinals.length > INIT_WARN_MAX_ORDINALS ? ',…' : ''
+  console.warn(`[tail-reader] initialization scan skipped ${malformedOrdinals.length} malformed JSON line(s) path=${filePath} ordinals=${malformedOrdinals.slice(0, INIT_WARN_MAX_ORDINALS).join(',')}${suffix}`)
+}
+
+function buildTailFileInitialization(
+  completeEnd: number,
+  lineCount: number,
+  acc: TailScanAccumulator,
+): TailFileInitialization {
+  return {
+    cursor: completeEnd,
+    tailOrdinal: lineCount - 1,
+    ...(acc.tailEntryId !== undefined ? { tailEntryId: acc.tailEntryId } : {}),
+    ...(acc.lastLineEntryId !== undefined ? { lastLineEntryId: acc.lastLineEntryId } : {}),
+    ...(acc.logIdentity !== undefined ? { logIdentity: acc.logIdentity } : {}),
+    ordinalByEntryId: acc.ordinalByEntryId,
+    parentByEntryId: acc.parentByEntryId,
+    ordinalMapComplete: true,
+    clientUuidByEntryId: acc.clientUuidByEntryId,
+  }
+}
+
 export function initializeTailFile(
   filePath: string,
   recentLines: TailLine[],
@@ -332,12 +394,7 @@ export function initializeTailFile(
   const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
   const lines = stripUtf8Bom(buffer.subarray(0, completeEnd).toString('utf8')).split('\n')
   if (lines.at(-1) === '') lines.pop()
-  let tailEntryId: string | undefined
-  let lastLineEntryId: string | undefined
-  let logIdentity: string | undefined
-  const ordinalByEntryId = new Map<string, number>()
-  const parentByEntryId = new Map<string, string>()
-  const clientUuidByEntryId = new Map<string, string>()
+  const acc = createTailScanAccumulator()
   // 全量静默扫描（filelog R10/R11）：无论是否携带待确认帧，初始化都做同一件事——读 header
   // 建立日志身份（带 pending 初始化漏读 header 会让整文件改写漏检）、建 entryId→ordinal 与
   // clientUuid 索引、保留尾部 recentLines 作配对候选；游标定位到 EOF，不发任何确认帧
@@ -353,34 +410,13 @@ export function initializeTailFile(
     }
     rememberRecentLine(recentLines, line)
     if (line.type === 'session') {
-      if (typeof line.entry?.['id'] === 'string') logIdentity = line.entry['id']
+      acc.logIdentity = sessionEntryId(line) ?? acc.logIdentity
       continue
     }
-    const mapping = clientMsgIdOf(line)
-    if (mapping !== undefined) clientUuidByEntryId.set(mapping.userEntryId, mapping.clientUuid)
-    if (line.entryId !== '') {
-      tailEntryId = line.entryId
-      lastLineEntryId = line.entryId
-      ordinalByEntryId.set(line.entryId, ordinal)
-      if (typeof line.parentId === 'string') parentByEntryId.set(line.entryId, line.parentId)
-    }
+    accumulateTailLine(acc, line, ordinal)
   }
-  // [prune B5-5] 初始化路径的畸形行回执对齐 tick 路径口径（「malformed JSON ... ordinal=N」）：
-  // 坏行 entry 静默缺席时至少落一条 warn 指明文件与行号（一次性汇总，不逐行刷屏）。
-  if (malformedOrdinals.length > 0) { // PRUNE2-B5-5-INIT-WARN
-    console.warn(`[tail-reader] initialization scan skipped ${malformedOrdinals.length} malformed JSON line(s) path=${filePath} ordinals=${malformedOrdinals.slice(0, INIT_WARN_MAX_ORDINALS).join(',')}${malformedOrdinals.length > INIT_WARN_MAX_ORDINALS ? ',…' : ''}`)
-  }
-  return {
-    cursor: completeEnd,
-    tailOrdinal: lines.length - 1,
-    ...(tailEntryId !== undefined ? { tailEntryId } : {}),
-    ...(lastLineEntryId !== undefined ? { lastLineEntryId } : {}),
-    ...(logIdentity !== undefined ? { logIdentity } : {}),
-    ordinalByEntryId,
-    parentByEntryId,
-    ordinalMapComplete: true,
-    clientUuidByEntryId,
-  }
+  warnMalformedInitialization(malformedOrdinals, filePath)
+  return buildTailFileInitialization(completeEnd, lines.length, acc)
 }
 
 /**
