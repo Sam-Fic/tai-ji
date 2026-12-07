@@ -26,9 +26,10 @@
 // 模块级，无需 provide 注入键）。请求到达自动开 Sheet = 与 u-chat 待回答条并存的常驻
 // 呈现出口（ChatScreen 已交付待回答条 :ask-pending，条点击 openSheet 幂等，单槽覆盖
 // 语义天然互斥）；条↔Sheet 联动断言归 D3 验收（A6）。
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
+import { refreshTodayStart } from './shell/grouping'
 import {
   mobilePermissionTransport,
   useMobileDialogRequests,
@@ -173,6 +174,16 @@ watch(() => permission.pending, (pending) => {
 watch(() => permission.error, (e) => {
   if (e) pendingPermissionAction = null
 })
+
+// ── 日界事实源回前台刷新（S3-B14；grouping 零点闹钟的后台节流对冲通道）──────────
+// 后台标签页 setTimeout 节流/暂停可使零点闹钟迟到——回前台 visibilitychange 即刷新
+// todayStart（RunBand 可见性 gate 同款事件挂法）。闹钟本体武装在 grouping 模块层
+// （模块加载即挂，跨屏常驻），本监听只做前台恢复的即时对冲，非轮询非判死（ADR-0190）。
+function onVisibilityChange(): void {
+  refreshTodayStart()
+}
+onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisibilityChange))
 
 // ── 消费方关闭·防御层（G16 / spec §8.1 第 6 条，api.md 声明挂点落 App.vue）──────
 // 切换会话关闭会话上下文两 Sheet（toolDetail / diffReview 载荷含 sessionId，会话上下文
@@ -351,7 +362,7 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       v-if="activeSheet === 'inputOverlay'"
       :session-id="activeSessionId ?? ''"
     />
-    <!-- 运行设置 Sheet（r2-s3 G4：数值快照与运行带同源传递） -->
+    <!-- 运行设置 Sheet（r2-s3 G4；W4 起引用载荷，数值经观察分区读口现查） -->
     <RunSettingsSheet
       v-if="activeSheet === 'runSettings'"
       :session-id="(sheetState as Extract<SheetState, { name: 'runSettings' }>).payload.sessionId"

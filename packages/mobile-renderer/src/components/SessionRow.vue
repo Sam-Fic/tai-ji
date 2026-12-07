@@ -16,6 +16,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MobileSessionRowModel } from '../shell/sessions-runtime'
+import { projectLineOf, todayStart } from '../shell/grouping'
 
 const props = defineProps<{
   model: MobileSessionRowModel
@@ -72,10 +73,12 @@ function pad2(n: number): string {
   return String(n).padStart(PAD_WIDTH, '0')
 }
 
+/** 挂钟时间日界同源（S3-B14）：ts ≥ 当日零点 ⇔ 同一历日（now 恒在当日零点后）。
+ *  todayStart = grouping 日界单一事实源，读 `.value` 建响应式依赖——零点闹钟/回前台
+ *  刷新推进后行内时钟随分组一起重算，不再行内 new Date() 判 sameDay（跨零点漂移已消）。 */
 function formatClock(ts: number): string {
   const d = new Date(ts)
-  const sameDay = new Date().toDateString() === d.toDateString()
-  return sameDay
+  return ts >= todayStart.value
     ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
     : `${d.getMonth() + 1}/${d.getDate()}`
 }
@@ -101,12 +104,8 @@ const timeText = computed(() =>
 
 // ── 项目 / 分支行（spec §9.1.3：12px，项目与分支不得重复同一词）───────────────
 
-const projectLine = computed(() => {
-  const branch = props.model.summary.gitBranch
-  const cwdTail = props.model.summary.cwd.split('/').filter(Boolean).pop() ?? ''
-  if (branch && branch !== cwdTail) return `${cwdTail} · ${branch}`
-  return branch ?? cwdTail
-})
+// 行文本单一实现在 grouping.projectLineOf（S3-A8 抽取——与搜索/组头同源，消两份同逻辑）
+const projectLine = computed(() => projectLineOf(props.model.summary))
 
 function onOpen(): void {
   emit('open', props.model.summary.id)

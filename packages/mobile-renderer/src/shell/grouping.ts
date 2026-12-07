@@ -32,15 +32,58 @@ export function useSessionGroupMode(): { mode: Ref<SessionGroupMode>; setMode: (
   return { mode: groupMode, setMode: (m) => { groupMode.value = m } }
 }
 
-/** 日界分组键（本地时区；today/yesterday/earlier） */
-function dayBucketOf(lastActiveAt: number): string {
-  const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()
-  if (lastActiveAt >= startOfToday) return 'today'
-  if (lastActiveAt >= startOfYesterday) return 'yesterday'
+// ── 日界单一事实源（S3-B14）─────────────────────────────────────────────────────
+// 此前 time 分桶与 SessionRow 行内时钟各自 new Date() 取「今天」，跨零点瞬间两处判定
+// 漂移（行显 HH:MM 却落「昨天」组）。现收敛为模块级 todayStart 单值：分桶 computed 读
+// 它建响应式依赖，行内时钟同读；推进通道 = refreshTodayStart 单点写。
+
+/** 一天毫秒数（昨日界推算 + 零点闹钟定时间隔共用；导出供测试同源引用——禁 magic number。
+ *  纯函数注入形态的显示分桶换实现的取舍——DST 边界日与「本地昨日零点」可差 ±1h，
+ *  本地无 DST 场景精确，不作跨 DST 承诺） */
+export const MS_PER_DAY = 86_400_000
+
+/** 本地时区零点（ms；纯派生无状态） */
+function localMidnightOf(ts: number): number {
+  const d = new Date(ts)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+}
+
+/** 当日零点（模块级跨挂载存活——groupMode 同款先例；唯一写通道 = refreshTodayStart）。
+ *  导出供 SessionRow formatClock 同源消费（行内时钟与分桶同读一值，零点推进同步重算）。 */
+// @data-owner #114 —— 日界事实源（主表 #114；零点闹钟/可见性两触发单点写）
+export const todayStart = ref(localMidnightOf(Date.now()))
+
+/** 刷新当日零点（幂等；跨零点调用值推进触发派生重算，同日调用值不变零扰动） */
+export function refreshTodayStart(): void {
+  todayStart.value = localMidnightOf(Date.now())
+}
+
+/** 日界分组键（纯函数，注入 start 而非读钟——响应式依赖建在调用方 computed；
+ *  today/yesterday/earlier 本地时区口径不变）。 */
+export function dayBucketOf(ts: number, start: number): string {
+  if (ts >= start) return 'today'
+  if (ts >= start - MS_PER_DAY) return 'yesterday'
   return 'earlier'
 }
+
+let midnightTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 零点闹钟（S3-B14 用户裁决方案）：单次 setTimeout 到次日零点 → refreshTodayStart → 重排下一次。
+ *  ADR-0190 白名单口径：产品显示计时语义的单次闹钟（与 SessionRow 1s tick 同性质），
+ *  非轮询 / 非判死 / 不终止任何任务——到点只推进显示用的日界值。 */
+export function armMidnightRollover(): void {
+  if (midnightTimer !== null) clearTimeout(midnightTimer)
+  const delay = Math.max(0, todayStart.value + MS_PER_DAY - Date.now())
+  midnightTimer = setTimeout(() => {
+    midnightTimer = null
+    refreshTodayStart()
+    armMidnightRollover()
+  }, delay)
+}
+
+// 模块加载即武装零点闹钟（组件外常驻——SessionsScreen 随路由卸载不失效；
+// 后台节流场景由 App.vue 的 visibilitychange 刷新对冲）
+armMidnightRollover()
 
 /** 项目组头标签（S3-F4：spec §9.1.2-4 要求「组头显示完整项目 / 分支」——此前只出项目名。
  *  分支取组内首个带分支的行（同项目多分支时并集展示，与行内 projectLine 同规则不重复词）。 */
@@ -54,10 +97,19 @@ export function projectGroupLabel(key: string, rows: readonly MobileSessionRowMo
   return branches.length > GROUP_LABEL_MAX_BRANCHES ? `${key} · ${shown} …` : `${key} · ${shown}`
 }
 
-/** 项目键（cwd 尾段；与 SessionRow projectLine 同源） */
+/** 项目键（cwd 尾段；行内 projectLineOf 与项目模式分组同源） */
 export function projectKeyOf(cwd: string): string {
   const parts = cwd.split('/').filter((p) => p !== '')
   return parts[parts.length - 1] ?? cwd
+}
+
+/** 行内项目/分支行文本（S3-A8 自 SessionRow projectLine 抽取——消两份同逻辑；
+ *  与组头 projectGroupLabel 同规则：分支与项目名不同词时并排，否则只显其一） */
+export function projectLineOf(summary: MobileSessionRowModel['summary']): string {
+  const cwdTail = projectKeyOf(summary.cwd)
+  const branch = summary.gitBranch
+  if (branch && branch !== cwdTail) return `${cwdTail} · ${branch}`
+  return branch ?? cwdTail
 }
 
 /** 运行族（与 SessionRow 的 pill 判定、sessions-runtime 的 IN_PROGRESS_DERIVED 同集合——
@@ -102,9 +154,10 @@ export function groupedList(
   deps: MobileGroupingDeps,
 ): SessionGroup[] {
   if (mode === 'time') {
+    const start = todayStart.value // 响应式依赖：零点推进（闹钟/visibilitychange）触发分组重算
     const buckets = new Map<string, MobileSessionRowModel[]>()
     for (const m of rows) {
-      const key = dayBucketOf(m.summary.lastActiveAt)
+      const key = dayBucketOf(m.summary.lastActiveAt, start)
       const list = buckets.get(key) ?? []
       list.push(m)
       buckets.set(key, list)
@@ -138,7 +191,7 @@ export function groupedList(
 }
 
 /**
- * 三字段搜索（spec §9.1.2-2 + D8：标题、摘要、项目名；当前分组模式内过滤）。
+ * 四字段搜索（spec §9.1.2-2 标题/摘要/项目名 + S3-A8 增补 gitBranch；当前分组模式内过滤）。
  * 摘要字段 = 行摘要文本（已订阅末条摘录 / 未订阅 cwd 尾段——与行显示同源，由调用方传入
  * excerpt 回调避免本模块反向依赖 chat 分区）。
  */
@@ -148,6 +201,7 @@ export function matchesQuery(model: MobileSessionRowModel, q: string, excerpt: s
   return (
     model.summary.label.toLowerCase().includes(needle) ||
     excerpt.toLowerCase().includes(needle) ||
-    projectKeyOf(model.summary.cwd).toLowerCase().includes(needle)
+    projectKeyOf(model.summary.cwd).toLowerCase().includes(needle) ||
+    (model.summary.gitBranch ?? '').toLowerCase().includes(needle)
   )
 }
