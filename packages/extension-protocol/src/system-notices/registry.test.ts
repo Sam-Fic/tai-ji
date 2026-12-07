@@ -148,4 +148,15 @@ describe('channel 登记值与写侧实际形态一致', () => {
   it('S-6：plan-context-exceeded 无写点（死登记）→ 已从表内删除', () => {
     expect(systemNoticeOf('plan-context-exceeded')).toBeUndefined()
   })
+
+  it('quota-watch:hint 是 agent/immediate/display:false 静默注入行（写侧 triggerTurn:false，不进对话流）', () => {
+    const entry = systemNoticeOf('quota-watch:hint')
+    expect(entry).toBeDefined()
+    expect(entry?.audience).toBe('agent')
+    expect(entry?.channel).toBe('immediate')
+    expect(entry?.display).toBe(false)
+    expect(entry?.body).toBe('payload')
+    expect(entry?.dedupe).toBe('none')
+    expect(dualReaderOf(entry!)).toBe(false)
+  })
 })

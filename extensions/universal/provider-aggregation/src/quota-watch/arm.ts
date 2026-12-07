@@ -68,6 +68,12 @@ function resolveTaijiDataDir(): string {
 export interface QuotaWatchReceipt { // oe-exempt:20261207:framework:命令回执契约，单实现为设计终态
   level: 'info' | 'error'
   text: string
+  /** 成功 / 已在运行时携带：守望对象 provider id（工具 details 用；命令出口忽略）。 */
+  providerId?: string
+  /** 成功 / 已在运行时携带：显式截止时刻，缺省截止为 null（同上）。 */
+  untilMs?: number | null
+  /** true = 回执是「守望已在运行」（工具 details.status 取 running 的依据）。 */
+  alreadyRunning?: boolean
 }
 
 export function receipt(level: 'info' | 'error', text: string): QuotaWatchReceipt {
@@ -258,7 +264,12 @@ export class QuotaWatchService {
     // 单名额判定：同会话运行中（含 pid 身份核验的活性）→ 已在运行回执
     const existing = readWatchState(resolveTaijiDataDir(), sessionId)
     if (existing !== null && existing.status === 'running' && this.isRunningWatch(existing)) {
-      return receipt('info', `守望已在运行：${untilPhrase(existing.untilMs)}。/quota-wait stop 可取消`)
+      return {
+        ...receipt('info', `守望已在运行：${untilPhrase(existing.untilMs)}。/quota-wait stop 可取消`),
+        providerId: existing.providerId,
+        untilMs: existing.untilMs,
+        alreadyRunning: true,
+      }
     }
 
     // 守望对象解析（主候选全四步：显式 / 无模型 / 物理 provider / 路由两级；
@@ -387,7 +398,7 @@ export class QuotaWatchService {
       })
     }
 
-    return armSuccessReceipt(target.target, providerId, untilMs)
+    return { ...armSuccessReceipt(target.target, providerId, untilMs), providerId, untilMs, alreadyRunning: false }
   }
 
   /**
@@ -410,6 +421,16 @@ export class QuotaWatchService {
   private isRunningWatch(state: WatchStateFile): boolean {
     const alive = isPidAlive(state.pid)
     return classifyWatchPid(state, { alive, startSec: alive ? getProcessStartTimeSec(state.pid) : undefined }) === 'alive-matching'
+  }
+
+  /**
+   * 检测提醒的守望占用判定（design.md「对比五·去重边界」：该 provider 在本会话已有
+   * 守望在运行的求值不注入也不消耗提醒机会）。判定与单名额同源：状态文件 running +
+   * providerId 匹配 + pid 身份核验（陈旧 running 记录不抑制提醒）。
+   */
+  isWatchRunningFor(sessionId: string, providerId: string): boolean {
+    const state = readWatchState(resolveTaijiDataDir(), sessionId)
+    return state !== null && state.status === 'running' && state.providerId === providerId && this.isRunningWatch(state)
   }
 
   /** CHILD_EXIT 驱动（状态机裁决 + 投递 + 终态落盘；api.md 挂点表「子进程 exit 事件」行）。 */

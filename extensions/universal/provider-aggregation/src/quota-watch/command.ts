@@ -21,6 +21,11 @@ const USAGE_LINE = '用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quot
 /** provider id 字符集（api.md 参数文法；首字符字母数字，其余允许点/下划线/连字符）。 */
 const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
+/** 用法行（起守望工具与命令共用同一文法——api.md「工具」节：取值与文法同命令位置参数）。 */
+export { USAGE_LINE as QUOTA_WAIT_USAGE_LINE }
+/** provider id 字符集判定（同上共用面；工具参数校验消费）。 */
+export { PROVIDER_ID_PATTERN }
+
 /**
  * taiji GUI 用户消息尾附的投递身份标记（`<!--taiji:msg:u-<uuid>-->`，renderer 气泡 id
  * 映射通道；SSOT = shared message.ts MSG_ID_TAG_RE——shared 无 message 子路径导出，

@@ -380,6 +380,21 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-goal',
     trigger: 'before_agent_start 返回值（目标状态摘要；/goal 命令与 agent_end 另走 sendMessage deliverAs:steer|followUp，同 customType）',
   },
+  // quota-watch 可守望提醒（provider-aggregation 守望）：一次性事实（正文只陈述已发生的
+  // 路由判定，不写用量数字——agent 受众既有要求），走 immediate + triggerTurn:false 静默
+  // 注入（进模型上下文、不触发回合、不进对话流）。去重 = 写侧按（会话 × 路由 × provider）
+  // 边沿触发（端点从「未被额度挡下」变「被挡下」只提醒一次），非通道机制，故 dedupe:none。
+  // 契约面 = contracts/quota-watch__hint.ts。
+  {
+    customType: 'quota-watch:hint',
+    audience: 'agent',
+    channel: 'immediate',
+    display: false,
+    body: 'payload',
+    dedupe: 'none',
+    owner: '@zhushanwen/pi-provider-aggregation',
+    trigger: 'route 求值（部分回落的额度边沿；sendMessage display:false + triggerTurn:false）',
+  },
   {
     customType: 'goal-context-exceeded',
     audience: 'agent',

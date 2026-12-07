@@ -268,7 +268,13 @@ describe("全体候选状态 → 路由结果（route-matrix.md 多端点叠加�
 			}),
 			now: NOW_MONDAY_10,
 		})
-		expect(result).toEqual({ outcome: "candidates", memberIndexes: [1] })
+		if (result.outcome !== "candidates") throw new Error("expected candidates")
+		// 候选结果同样携带逐端点求值明细（B-detect 检测点数据来源：不多求值一次）
+		expect(result.memberIndexes).toEqual([1])
+		expect(result.members.map((m) => [m.memberIndex, m.available])).toEqual([
+			[0, false],
+			[1, true],
+		])
 	})
 
 	it("全部端点不可选 → no-candidate 且逐端点列明落选原因", () => {
@@ -299,12 +305,14 @@ describe("D12 求值模式", () => {
 
 	it("advanced 模式按条件分流（同配置下条件不满足则落到后面的端点）", () => {
 		const result = evaluate({ route: route({ mode: "advanced", members: conditionalMembers() }), now: NOW_MONDAY_10 })
-		expect(result).toEqual({ outcome: "candidates", memberIndexes: [1] })
+		if (result.outcome !== "candidates") throw new Error("expected candidates")
+		expect(result.memberIndexes).toEqual([1])
 	})
 
 	it("simple 模式跳过全部条件判断（条件数据保留不参与求值）；候选序 = 全部端点按配置序，命中取首个", () => {
 		const result = evaluate({ route: route({ mode: "simple", members: conditionalMembers() }), now: NOW_MONDAY_10 })
-		expect(result).toEqual({ outcome: "candidates", memberIndexes: [0, 1] })
+		if (result.outcome !== "candidates") throw new Error("expected candidates")
+		expect(result.memberIndexes).toEqual([0, 1])
 	})
 })
 

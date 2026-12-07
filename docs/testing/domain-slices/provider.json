@@ -52,6 +52,7 @@
     "extensions/universal/network-proxy/src/__tests__/network-proxy-shared-parity.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/hot-reload-quota-bundle.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-hint.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/retry-classification.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/route-matrix.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/route-target.test.ts",
