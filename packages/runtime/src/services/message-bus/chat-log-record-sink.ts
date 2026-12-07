@@ -3,9 +3,10 @@
  * 与出站批职责，本模块负责尾读器的出站帧观察、序列化前的载荷富化与已入账帧广播段）。
  *
  * `recordize` 与 `enrichRecordFrame` 由 publish 同步段调用：前者把出站帧交给尾读器观察
- * （observeFrame 维护在飞状态 / 提示记录水位），后者只执行富化钩子（notice/fileChanges 的
- * afterOrdinal 注入，filelog R15）。日志副本已随 session-log 退役（design.md G2）——本模块
- * 不再持有任何记录化状态。
+ * （observeFrame 维护在飞状态 / 提示记录水位），后者只执行富化钩子（filelog R15：仅
+ * message.notice 的 afterOrdinal 注入；file_changes 用尾读器自持 tailOrdinal，
+ * changeSetInvalidated 为 live-only 不注入）。日志副本已随 session-log 退役（design.md G2）
+ * ——本模块不再持有任何记录化状态。
  */
 import type { ServerMessage } from '@taiji/shared'
 import type { BusClient, SessionBusState } from './types.js'
@@ -30,7 +31,7 @@ export interface ChatLogBusSinkHost {
 
 export class ChatLogBusSink {
   private frameObserver: ((sessionId: string, frame: ServerMessage) => void) | undefined
-  /** 序列化前的载荷富化钩子（filelog R15：notice/fileChanges 的 afterOrdinal 注入点）。 */
+  /** 序列化前的载荷富化钩子（filelog R15：仅 message.notice 的 afterOrdinal 注入点）。 */
   private frameEnricher: ((sessionId: string, frame: ServerMessage) => void) | undefined
 
   constructor(
@@ -43,14 +44,15 @@ export class ChatLogBusSink {
     this.frameObserver = observer
   }
 
-  /** 序列化前的载荷富化口（notice/fileChanges 的 afterOrdinal 注入）。 */
+  /** 序列化前的载荷富化口（message.notice 的 afterOrdinal 注入；file_changes 用自持 tailOrdinal、changeSetInvalidated 不注入）。 */
   setFrameEnricher(enricher: (sessionId: string, frame: ServerMessage) => void): void {
     this.frameEnricher = enricher
   }
 
   /**
-   * publish 同步段的富化接线：序列化前钩子（notice/fileChanges 的 afterOrdinal 由尾读器
-   * 水位注入——live 帧锚点与 runtime 提示记录共用同一个值，重同步后同一提示行不再移位）。
+   * publish 同步段的富化接线：序列化前钩子（message.notice 的 afterOrdinal 由尾读器水位
+   * 注入——live 帧锚点与 runtime 提示记录共用同一个值，重同步后同一提示行不再移位；
+   * file_changes 用尾读器自持 tailOrdinal、changeSetInvalidated 为 live-only 不注入）。
    * 对话事实帧（message_end / entry_appended / session.snapshot）不参与。
    */
   enrichRecordFrame(sessionId: string, frame: ServerMessage): void {

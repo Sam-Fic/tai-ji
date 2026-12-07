@@ -465,7 +465,7 @@ export class MessageBus implements IMessageBus {
   /** 装配尾读器的出站帧观察口；recordize 同步段调用，覆盖不经 interpreter 的提示/变更帧。 */
   setChatLogFrameObserver(observer: (sessionId: string, frame: ServerMessage) => void): void { this.chatLog.setFrameObserver(observer) }
 
-  /** [chat-log filelog R15] 序列化前的载荷富化口（notice/fileChanges 的 afterOrdinal 注入）。 */
+  /** [chat-log filelog R15] 序列化前的载荷富化口（仅 message.notice 的 afterOrdinal 注入；file_changes 用自持 tailOrdinal、changeSetInvalidated 不注入）。 */
   setChatLogFrameEnricher(enricher: (sessionId: string, frame: ServerMessage) => void): void { this.chatLog.setFrameEnricher(enricher) }
 
   /** [chat-log perf-batch] body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
