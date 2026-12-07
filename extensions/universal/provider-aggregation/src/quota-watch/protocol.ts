@@ -6,8 +6,9 @@
  * 生产码共同 import——纯类型与纯函数，禁止任何 pi / runtime 运行时依赖。跨进程
  * 词表类型（QuotaAuthKind / QuotaFetchFailureReason / QuotaWindow）在本地以同字面量
  * 联合声明（SSOT 仍是 shared quota-types.ts；pi 子树禁裸根 import '@taiji/shared'
- * ——C-ext-31 源码级机检，故不 re-export 而是窄面镜像，词表漂移由引擎侧 guard 与
- * 本模块 guard 的字面量一致性对拍兜住）。
+ * ——C-ext-31 源码级机检，故不 re-export 而是窄面镜像，词表漂移由
+ * src/__tests__/quota-watch-protocol-parity.test.ts 与 shared 权威词表的字面量相等
+ * parity 测试兜住）。
  */
 
 // ── shared 词表的跨进程窄面（字面量与 shared quota-types.ts 同表） ─────────

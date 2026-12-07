@@ -113,8 +113,9 @@ export function getRemoteConfigCachePath(dataDir: string, domain: string): strin
 }
 
 /** session 存储树一级目录名（ADR-0141：session 维度衍生数据一律落
- * `<dataDir>/ext-sessions/<sessionId>/<domain>/`，与 shared paths.getSessionStoreDir
- * 同公式镜像——字面量一致性由 scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护）。 */
+ * `<dataDir>/ext-sessions/<sessionId>/<domain>/`，与 shared session-store-paths
+ * SESSION_STORE_DIR_SEGMENT 同字面镜像——一致性由
+ * scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护，域 11）。 */
 export const SESSION_STORE_DIRNAME = 'ext-sessions'
 
 /** 守望状态/结果/日志所在域名目录（session 树内 quota-watch 域）。 */
@@ -133,7 +134,8 @@ export const QUOTA_WATCH_LOG_FILENAME = 'watch.log'
  * sessionId 同域校验（shared session-store-paths assertPiSessionId / base-tool-enhance
  * registry 镜像同款正则：首尾字母数字，中间允许 [A-Za-z0-9._-]，禁冒号——btw 虚拟 id
  * 必拒）。目录名即 sessionId，非法 id 会在 join 后逃逸出分区（路径穿越），统一在此
- * throw（fail-fast）。正则字面量三方一致性由对拍机检守护。
+ * throw（fail-fast）。正则字面量四方一致性（shared session-store-paths / system-prompt
+ * 镜像 / runtime pi-paths / 本模块）由对拍机检守护（域 11）。
  */
 function assertPiSessionId(sessionId: string): void {
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(sessionId)) {
