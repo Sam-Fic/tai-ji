@@ -446,8 +446,8 @@ The returned sessionId is the value all other session tools take — keep it; li
 	registerSessionTool(pi, {
 		name: "send_to_session",
 		label: "Send to Session",
-		promptSnippet: "Send a message to any existing session — including ones the user is actively using (queued if it is busy).",
-		description: `Send a message to any existing session. The target can be any session you can see in list_sessions — a session you created, a sibling session, or one the user is actively using: the text you send appears there as that session's next user message and its agent will act on it.
+		promptSnippet: "Send a message to any unarchived session — including ones the user is actively using (queued if it is busy).",
+		description: `Send a message to an existing session. The target must be an unarchived session from list_sessions — a session you created, a sibling session, or one the user is actively using: the text you send appears there as that session's next user message and its agent will act on it. Archived sessions (visible in list_sessions only with includeArchived:true, marked archived:true) cannot be addressed by id — sending to one errors with 'target session not found'.
 
 The message is queued asynchronously: if the target session is busy (generating/compacting/running bash) it is delivered at its next turn boundary and {queued: true} returns immediately. willNotify: exactly one completion notification is delivered to this session when the queued message is consumed and that run finishes; several queued messages merge into a single notification with a count. On synchronous failure the tool call errors (check get_session_status, then retry).
 
@@ -510,7 +510,7 @@ Ids come from list_sessions — never guess; on unknown-id error re-list, don't 
 
 This listing is the single source of sessionId values for every other session tool. Paging: total is the filtered count, hasMore tells you whether to request the next page with offset; limit defaults to 20 (max 100). search is a case-insensitive substring matched against label, sessionId, or cwd. The response also carries undeliveredResults: the total count of completion notifications not yet delivered to you (your own, across all sessions — independent of paging/search). spawnSource and parentAgentSessionId tell you which sessions you created.
 
-Archived entries (only with includeArchived) carry archived:true and status 'archived'; they cannot be addressed by other session tools — restoring them is up to the user.
+Archived entries appear only with includeArchived:true and carry archived:true with status 'archived' — they are listed for reference but cannot be addressed by other session tools; restoring them is up to the user.
 
 Different from get_session_status (per-session detail): this tool lists sessions page by page.
 
@@ -628,9 +628,9 @@ Ids come from list_sessions — never guess; on unknown-id error re-list, don't 
 	});
 
 	// archive_session（session-manager-archive-delete U4）：AI 主动可调的收尾整理动作，
-	// 纪律写为正向指引（与 delete 的人身禁令相反）；archive_io_error 两态善后文案
-	// 按设计 §3.1 R1 修正（T2 D-1-7）：搬移前失败重试安全 / 搬移中途失败同进程重试
-	// 改报 not found——该形态 = 搬移部分完成，提示重启由启动自愈归位，不是已归档完成。
+	// 纪律写为正向指引（与 delete 的人身禁令相反）；archive_io_error 善后文案 = 如实
+	// 「归档状态未知」（prune card-03-3）：delete∥archive 交错时会话可能已被删除，
+	// 「重启自愈归位」不成立——引导用户在 GUI 核对归档区与侧栏后自行决定下一步。
 	registerSessionTool(pi, {
 		name: "archive_session",
 		label: "Archive Session",
@@ -640,9 +640,9 @@ Ids come from list_sessions — never guess; on unknown-id error re-list, don't 
 
 Appropriate to call on your own initiative when a session's work is finished and you want to keep its history but tidy the sidebar. The session must not be generating — abort first or wait for completion, otherwise the call errors with archive_generating. On success any open completion-watch for it resolves as 'exited'.
 
-Different from abort_session (stops the current run, session kept) and delete_session (irreversible): archiving keeps the full history and the user can restore the session anytime. An already-archived session no longer appears in list_sessions, and archiving it again errors with 'target session not found' — do not retry; archived sessions are managed by the user in the archive list.
+Different from abort_session (stops the current run, session kept) and delete_session (irreversible): archiving keeps the full history and the user can restore the session anytime. An already-archived session still appears in list_sessions when includeArchived:true (marked archived:true), but it can no longer be addressed by id — archiving it again errors with 'target session not found'; do not retry. Archived sessions are managed by the user in the archive list.
 
-On archive_io_error the outcome depends on when the failure happened: if the session file had not been moved yet, retrying the call is safe; if the failure happened mid-move, a same-process retry reports 'target session not found' — that means the archive is partially done (NOT completed): tell the user to restart the app so the startup self-heal moves the session back to its original place, and do not treat it as already archived.
+On archive_io_error the archive state is unknown: the move may be partially done, so the session may be in the archive area, still in the sidebar, or neither. Do not treat the call as completed and do not retry blindly — report the error to the user and have them check the desktop GUI (the archive area and the sidebar) to see where the session actually is; what to do next is the user's decision.
 
 ## Example
 {"sessionId":"<id from list_sessions>"}
