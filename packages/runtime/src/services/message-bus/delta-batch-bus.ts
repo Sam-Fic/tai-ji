@@ -11,6 +11,7 @@ import type { ServerMessage } from '@taiji/shared'
 import type { BusClient } from './types.js'
 import type { SessionBusState } from './types.js'
 import { DeltaBatchCoalescer, toPendingDelta } from './delta-batch-coalescer.js'
+import { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS, guardSerializedOutboundFrame, type OutboundFrameGuardOptions } from './outbound-frame-registry.js'
 
 /** 总线侧窄能力（本类不持 MessageBus 本体，避免把 god object 传进来）。 */
 export interface DeltaBatchBusHost { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
@@ -34,7 +35,10 @@ export interface DeltaBatchBusHost { // oe-exempt:20261130:framework:ports/DI �
 export class DeltaBatchBusAdapter {
   readonly coalescer: DeltaBatchCoalescer
 
-  constructor(private readonly host: DeltaBatchBusHost) {
+  constructor(
+    private readonly host: DeltaBatchBusHost,
+    private readonly guardOptions: OutboundFrameGuardOptions = DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
+  ) {
     this.coalescer = new DeltaBatchCoalescer({
       sendTo: (sid, client, frame) => this.sendTo(sid, client as BusClient, frame),
       broadcast: (sid, frame) => this.host.broadcastLoggedRecord(sid, frame),
@@ -98,18 +102,22 @@ export class DeltaBatchBusAdapter {
       console.error('[message-bus] delta_batch serialization failed — frame dropped:', e)
       return
     }
+    // C-comm-14 等价双档判定（合并批不经 publish 检查段）：超截断档整条丢弃。
+    if (!guardSerializedOutboundFrame(frame.type, sessionId, payload, this.guardOptions)) return
     this.host.broadcastText(sessionId, 'message.delta_batch', 'transient', Date.now(), new Set([client]), payload)
   }
 
   /**
    * 按连接挑帧的广播（body.subscribe 出站过滤）：每种帧只序列化一次（memo），逐订阅者按
-   * `pick` 的结果发对应那份。只在存在 body 订阅时被调用——否则走单 payload 快路。
+   * `pick` 的结果发对应那份，并逐连接过 C-comm-14 等价双档判定（超截断档该连接不发）。
+   * 只在存在 body 订阅时被调用——否则走单 payload 快路。
    */
   private broadcastSelective(sessionId: string, pick: (client: BusClient) => ServerMessage): void {
     const state = this.host.sessions.get(sessionId)
     if (state === undefined) return
     const serialized = new Map<ServerMessage, string>()
-    this.host.broadcastText(sessionId, 'message.delta_batch', 'transient', Date.now(), state.subscribers, (ws) => {
+    const payloads = new Map<BusClient, string>()
+    for (const ws of state.subscribers) {
       const frame = pick(ws)
       let payload = serialized.get(frame)
       if (payload === undefined) {
@@ -117,11 +125,14 @@ export class DeltaBatchBusAdapter {
           payload = JSON.stringify(frame)
         } catch (e) {
           console.error('[message-bus] delta_batch selective serialization failed — frame dropped:', e)
-          return '{}'
+          continue
         }
         serialized.set(frame, payload)
       }
-      return payload
-    })
+      if (!guardSerializedOutboundFrame(frame.type, sessionId, payload, this.guardOptions)) continue
+      payloads.set(ws, payload)
+    }
+    if (payloads.size === 0) return
+    this.host.broadcastText(sessionId, 'message.delta_batch', 'transient', Date.now(), new Set(payloads.keys()), (ws) => payloads.get(ws) ?? '{}')
   }
 }

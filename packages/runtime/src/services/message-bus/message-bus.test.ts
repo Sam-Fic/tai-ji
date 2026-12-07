@@ -67,6 +67,12 @@ function createMockMessage(
 }
 
 /**
+ * delta 合并批出站 guard 的小阈值（告警 1KB / 截断 8KB——与 outbound-frame-guard.test.ts 同款
+ * 阈值参数化：测试注入小阈值走真实分档逻辑，生产路径用 shared 默认 8MB/32MB）。
+ */
+const DELTA_GUARD_OPTS = { warnBytes: 1024, truncateBytes: 8 * 1024 }
+
+/**
  * 复刻 session-message-handler subscribe case 的 gap 判定表达式（R-03：gap 唯一判定点），
  * 让 bus 层测试可以直接断言 handler 视角的 gap 结论。
  */
@@ -661,6 +667,52 @@ describe('MessageBus', () => {
     ])
   })
 
+  // ── C-comm-14：delta 合并批出站过等价双档判定（dmg-r3-4）───────────────────
+  // 逐条 text_delta / thinking_delta 在 publish 中折算进批即提前 return（不是 wire 帧），
+  // 合并后的 message.delta_batch 由出站单点（sendTo / broadcastLoggedRecord /
+  // broadcastSelective）调用 guardSerializedOutboundFrame 做与 push 主通路同档的字节判定：
+  // ≤告警档放行；告警档~截断档放行 + 哨兵 warn；超截断档整条丢弃（批未登记大字段，miss 语义）。
+  it('dmg-r3-4: 合并 delta 批超告警档 → 8MB 哨兵 warn 且帧照常送达（per-client sendTo 路径）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    // 生产 per-client 路径：先回水位建立背压基线（否则批被 conflation 扣留）
+    bus.acknowledge(sid, 0, ws)
+
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'y'.repeat(2000) }))
+    await Promise.resolve()
+
+    const batch = ws.sent.map((s) => JSON.parse(s) as ServerMessage).find((f) => f.type === 'message.delta_batch')
+    expect(batch).toBeDefined()
+    expect((batch!.payload as { deltas: Array<{ text: string }> }).deltas[0]!.text).toHaveLength(2000)
+    expect(
+      warn.mock.calls.some(
+        (args) => String(args[0]).includes('[outbound-frame-guard] large outbound push frame (warn)') && String(args[0]).includes('message.delta_batch'),
+      ),
+    ).toBe(true)
+  })
+
+  it('dmg-r3-4: 合并 delta 批超截断档 → 整条丢弃不发送（per-client sendTo 路径）', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    bus.acknowledge(sid, 0, ws)
+
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'z'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(ws.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+    expect(
+      error.mock.calls.some(
+        (args) => String(args[0]).includes('dropped oversize outbound push frame') && String(args[0]).includes('message.delta_batch'),
+      ),
+    ).toBe(true)
+  })
+
   // ── D5-3/R-03：state+stream 混合 session 正常重连不误报 gap ──────────────────────
   it('D5-3/R-03: state+stream mixed session (5 state + 3 stream) — normal resubscribe has no false gap, snapshots complete', () => {
     const bus = new MessageBus()
@@ -946,6 +998,8 @@ describe('[chat-log] chatLog 出站口与 body 订阅', () => {
     const client = createMockClient()
     bus.subscribe('sid-body', client)
     bus.subscribeBody('sid-body', client, 'msg-1', 3)
+    // 引导位（ADR-0206 ③）：从未 ack 的连接按扣留处理——本例验的是 body 订阅分化，先回水位放行
+    bus.acknowledge('sid-body', 0, client)
 
     bus.publish('sid-body', createMockMessage('message.thinking_delta', { key: 'msg-1', contentIndex: 3, delta: '思' }))
     await Promise.resolve()
@@ -974,5 +1028,33 @@ describe('[chat-log] legacy 会话级 ack + body 订阅选择性广播', () => {
     const frame = JSON.parse(client.sent[0]!) as ServerMessage
     expect(frame.type).toBe('message.delta_batch')
     expect((frame.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual(['想'])
+  })
+
+  it('dmg-r3-4: legacy 全量广播段（broadcastLoggedRecord）同样过双档判定——超截断档不发', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const client = createMockClient()
+    bus.subscribe('sid-legacy-drop', client)
+    // 会话级 ack（无 client）= legacy 全量广播路径（chat-log-record-sink.broadcastLoggedRecord）
+    bus.acknowledge('sid-legacy-drop', 0)
+
+    bus.publish('sid-legacy-drop', createMockMessage('message.text_delta', { key: 'msg-9', contentIndex: 0, from: 0, delta: 'z'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(client.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+  })
+
+  it('dmg-r3-4: legacy body 订阅分化路径（broadcastSelective）同样过双档判定——超截断档不发给该连接', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const client = createMockClient()
+    bus.subscribe('sid-legacy-selective', client)
+    bus.subscribeBody('sid-legacy-selective', client, 'msg-8', 0)
+    bus.acknowledge('sid-legacy-selective', 0)
+
+    bus.publish('sid-legacy-selective', createMockMessage('message.thinking_delta', { key: 'msg-8', contentIndex: 0, from: 0, delta: 'w'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(client.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
   })
 })

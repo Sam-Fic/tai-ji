@@ -108,7 +108,11 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 //   权威正文由 message.message_end（已登记 content 路径）与文件窗口读取收敛；turn_complete
 //   为标量控制帧（reason / stopReason / willRetry）；delta_batch 是每 event-loop 拍内的
 //   delta 片段集合（transient 提示帧，偏移门控 + 后续 block_end / message_end 权威体修正，
-//   丢帧零持久影响）。
+//   丢帧零持久影响）。delta_batch 不经 publish 的检查段（逐条 delta 在 publish 中折算进批即
+//   return），双档判定由合并出站单点（delta-batch-bus.sendTo / broadcastSelective、
+//   chat-log-record-sink.broadcastLoggedRecord）调用 guardSerializedOutboundFrame 完成：
+//   8MB 告警哨兵 + 超 32MB 整条丢弃，与 C-comm-14 同档（不重复登记本表：截断占位形态对
+//   合并批无契约保持意义，丢帧与 registry miss 兜底同语义）。
 // - session.exited（session-service.ts:311 / dispatcher:488）：reason 含 stderr 尾部——pi
 //   崩溃堆栈可 MB 级但 32MB 级极罕见，且 pi-crash log 已全量落盘（D6）；若真超限走 miss
 //   整条丢弃 + error 日志（可观测），不登记。
@@ -453,6 +457,43 @@ export function guardOutboundPushFrame(
     console.error('[outbound-frame-guard] guard itself failed — passing original message through:', e)
     return { action: 'passthrough', message, bytes: -1 }
   }
+}
+
+// ── 合并 delta 批出站通路检查辅助（delta-batch-bus / chat-log-record-sink 消费） ──
+
+/**
+ * 已序列化帧的出站双档字节判定（delta 合并批出站通路；C-comm-14 双档检查的等价入口）。
+ *
+ * 为什么需要：`message.delta_batch` 由同拍合并器在拍尾物化后直接序列化并逐连接 send
+ * （delta-batch-bus.sendTo / broadcastSelective、chat-log-record-sink.broadcastLoggedRecord），
+ * 不经 MessageBus.publish 的检查段——publish 对逐条 `message.text_delta` /
+ * `message.thinking_delta` 在折算进批时提前 return。一拍的 delta 累积没有尺寸上界，若不给
+ * 该通路等价判定，合并帧就绕过 8MB 告警哨兵与 32MB 截断档。
+ *
+ * 语义与 guardOutboundPushFrame 同档，但只测量调用方已生成的 wire 文本、不重复 stringify
+ * （delta 是最高频路径，w09「单条消息序列化恰一次」契约同向）：
+ * - ≤ 告警档：放行；
+ * - 告警档 < bytes ≤ 截断档：放行 + 同一告警哨兵日志（8MB 档对合并批生效）；
+ * - > 截断档：整条丢弃（`message.delta_batch` 未登记 LARGE_FIELD_REGISTRY，与 push 主通路
+ *   的 registry miss 兜底同语义；批是 transient 提示帧，丢帧零持久影响，权威正文由
+ *   block_end / message_end 收敛）。
+ *
+ * @returns true = 放行发送；false = 丢弃（调用方不发该帧）。
+ */
+export function guardSerializedOutboundFrame(
+  frameType: string,
+  sessionId: string,
+  payload: string,
+  opts: OutboundFrameGuardOptions = DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
+): boolean {
+  const bytes = Buffer.byteLength(payload, 'utf8')
+  if (bytes <= opts.warnBytes) return true
+  warnLargePushFrame(frameType, sessionId, bytes)
+  if (bytes <= opts.truncateBytes) return true
+  console.error(
+    `[outbound-frame-guard] dropped oversize outbound push frame (registry miss — merged delta outbound path): type=${frameType} sessionId=${sessionId} bytes=${bytes}`,
+  )
+  return false
 }
 
 // ── reply 通路检查辅助（message-broker.reply 消费） ─────────────────

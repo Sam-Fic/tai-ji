@@ -9,6 +9,7 @@
  */
 import type { ServerMessage } from '@taiji/shared'
 import type { BusClient, SessionBusState } from './types.js'
+import { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS, guardSerializedOutboundFrame, type OutboundFrameGuardOptions } from './outbound-frame-registry.js'
 
 /** 总线侧窄能力（本模块不持 MessageBus 本体，避免把 god object 传进来）。 */
 export interface ChatLogBusSinkHost {
@@ -32,7 +33,10 @@ export class ChatLogBusSink {
   /** 序列化前的载荷富化钩子（filelog R15：notice/fileChanges 的 afterOrdinal 注入点）。 */
   private frameEnricher: ((sessionId: string, frame: ServerMessage) => void) | undefined
 
-  constructor(private readonly host: ChatLogBusSinkHost) {}
+  constructor(
+    private readonly host: ChatLogBusSinkHost,
+    private readonly guardOptions: OutboundFrameGuardOptions = DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
+  ) {}
 
   /** 装配尾读器的出站帧观察口；recordize 同步段调用，覆盖不经 interpreter 的提示/变更帧。 */
   setFrameObserver(observer: (sessionId: string, frame: ServerMessage) => void): void {
@@ -68,6 +72,8 @@ export class ChatLogBusSink {
    * 已入账帧的广播段（序列化 + 逐订阅者 send；不分配 seq、不入 ring）。
    *
    * 序列化失败 = 单一降级出口（warn + 丢帧，不中断流）——与 publish 的序列化失败同取向。
+   * 合并批出站同样过 C-comm-14 等价双档判定（`message.delta_batch` 不经 publish 检查段，
+   * 超 32MB 整条丢弃——批未登记大字段，与 registry miss 兜底同语义）。
    */
   broadcastLoggedRecord(sessionId: string, frame: ServerMessage): void {
     const state = this.host.sessionStateOf(sessionId)
@@ -79,6 +85,7 @@ export class ChatLogBusSink {
       console.error('[message-bus] chat-log frame broadcast serialization failed — frame dropped:', e)
       return
     }
+    if (!guardSerializedOutboundFrame(frame.type, sessionId, payload, this.guardOptions)) return
     this.host.broadcastText(sessionId, frame.type, 'stream', Date.now(), state.subscribers, payload)
   }
 }

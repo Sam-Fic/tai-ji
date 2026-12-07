@@ -448,6 +448,7 @@ export class MessageBus implements IMessageBus {
         broadcastText: (sid, type, topic, at, subs, payload) =>
           this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
       },
+      this.guardOptions,
     )
     this.deltaBatch = new DeltaBatchBusAdapter(
       {
@@ -457,6 +458,7 @@ export class MessageBus implements IMessageBus {
           this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
         recordize: (sid, frame) => this.chatLog.recordize(sid, frame),
       },
+      this.guardOptions,
     )
   }
 
@@ -506,6 +508,8 @@ export class MessageBus implements IMessageBus {
    * 额外序列化）：seq 写入 → 序列化（唯一一次）→ 检查按 wire 字节数判定——小消息零额外
    * 开销直接广播；超限才进入检查决策（其内部序列化仅罕见路径发生），drop 时 seq 回滚，
    * 外部可观察语义与「seq 分配前整条丢弃」等价（同步单线程内无观察窗口）。
+   * delta 预览帧（text_delta / thinking_delta）不适用本段——它们不是 wire 帧（折算进
+   * message.delta_batch 才出站），等价双档判定在合并出站单点（guardSerializedOutboundFrame）。
    *
    * 分流语义：
    * - state：++seq 写 message.seq → 写 stateSnapshot（同 typeKey 覆盖）→ 不入 ring。
@@ -528,6 +532,9 @@ export class MessageBus implements IMessageBus {
     // ── chat-log perf-batch：delta 同拍合并（batch / both 模式）────────────────
     // 逐条 delta 帧折算进待发批、延迟到拍尾；任何其他帧先把待发批冲刷掉再走原路径，
     // 保证「delta 不晚于其后同拍发布的 record / hint」跨过消费方。
+    // 逐条 delta 不在此单独过 C-comm-14 检查（折算后不是 wire 帧）：合并后的
+    // message.delta_batch 在出站单点（DeltaBatchBusAdapter.sendTo / broadcastSelective、
+    // ChatLogBusSink.broadcastLoggedRecord）由 guardSerializedOutboundFrame 做等价双档判定。
     if (this.deltaBatch.isCoalescedDelta(message.type)) {
       this.deltaBatch.offer(sessionId, message)
       return
