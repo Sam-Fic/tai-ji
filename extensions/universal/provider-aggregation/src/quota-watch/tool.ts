@@ -18,7 +18,7 @@ import type { ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-codi
 import { isValidProviderId, PROVIDER_ID_MAX_LENGTH, QUOTA_WAIT_USAGE_LINE } from './command.ts'
 import type { QuotaWatchService } from './arm.ts'
 import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
-import { safeEcho } from './display-text.ts'
+import { displayProviderId, flattenSingleLine, redactSecrets, safeEcho } from './display-text.ts'
 import { parseUntil } from './until-parse.ts'
 
 /** 参数 schema（api.md「工具」节：Type.Object 顶层，provider / until 均可选，禁多余键）。 */
@@ -93,16 +93,23 @@ export function registerQuotaWaitArmTool(pi: ExtensionAPI, getService: () => Quo
         ctx,
       })
       if (result.level === 'error') throw new Error(result.text)
-      const summary = result.alreadyRunning === true
-        ? `Quota watch already running for ${result.providerId}`
-        : `Armed quota watch for ${result.providerId}`
+      // details 是模型可见文本：provider 位与回执 content 同一套处理（card-04-1 工具
+      // 出口补齐，M2）——单行化 + 字符集收窄 + 脱敏，summary 整体再压平兜底。占位窗口
+      // 的 busy 回执 provider/until 暂不可知，显式 null，summary 不带「for …」（M3）。
+      const armed = result.alreadyRunning !== true
+      const displayId = result.providerId === undefined || result.providerId === null
+        ? null
+        : redactSecrets(displayProviderId(result.providerId))
+      const summary = flattenSingleLine(displayId !== null
+        ? armed ? `Armed quota watch for ${displayId}` : `Quota watch already running for ${displayId}`
+        : armed ? 'Quota watch armed' : 'Quota watch already running')
       return {
         content: [{ type: 'text', text: result.text }],
         details: {
           summary,
-          status: result.alreadyRunning === true ? 'running' : 'armed',
-          providerId: result.providerId,
-          untilMs: result.untilMs,
+          status: armed ? 'armed' : 'running',
+          providerId: displayId,
+          untilMs: result.untilMs ?? null,
         },
       }
     },

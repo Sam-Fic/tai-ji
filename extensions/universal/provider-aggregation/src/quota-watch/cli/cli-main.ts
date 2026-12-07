@@ -397,6 +397,9 @@ async function main(): Promise<void> {
       failures += 1
       log(`round ${rounds} query failed (${reason}), consecutive ${failures}/${maxConsecutiveFailures}`)
       if (failures >= maxConsecutiveFailures) {
+        // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
+        // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
+        if (terminated) finishTerminated(frame, pid, startedAtMs, expectedResetAt, first.snapshot, lastQuery, rounds)
         log(`consecutive ${maxConsecutiveFailures} failures — giving up (exit 4)`)
         finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
           exitCode: CLI_EXIT_POLL_FAILED,

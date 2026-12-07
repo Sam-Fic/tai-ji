@@ -19,7 +19,7 @@ import { dirname } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
-import { getQuotaWatchDir } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 import { hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/subagent-engine-sdk'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
@@ -94,8 +94,9 @@ function assertLaunchCommandAvailable(command: string): void {
 export interface QuotaWatchReceipt { // oe-exempt:20261207:framework:命令回执契约，单实现为设计终态
   level: 'info' | 'error'
   text: string
-  /** 成功 / 已在运行时携带：守望对象 provider id（工具 details 用；命令出口忽略）。 */
-  providerId?: string
+  /** 成功 / 已在运行时携带：守望对象 provider id（工具 details 用；命令出口忽略）。
+   * null = 占位窗口（正在启动）暂不可知——工具 details 显式 null，不出 undefined（M3）。 */
+  providerId?: string | null
   /** 成功 / 已在运行时携带：显式截止时刻，缺省截止为 null（同上）。 */
   untilMs?: number | null
   /** true = 回执是「守望已在运行」（工具 details.status 取 running 的依据）。 */
@@ -141,6 +142,21 @@ export function buildArmSuccessReceipt(
     return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 的首选端点 ${providerLabel}（全部端点被额度挡下，等它恢复），${until}${expected}`)
   }
   return receipt('info', `守望已启动：${providerLabel}，${until}${expected}`)
+}
+
+/**
+ * 损坏拒绝回执（arm / stop 共用；api.md「损坏时的行为」）。恢复动作按损坏类别分流
+ * （M4）：quarantined（解析失败 / 标记在场）删标记与备份；非常规文件与不可读不留证，
+ * 挡路的是 watch.json 本身——分别给移走文件与修权限，回执动作必须可执行。reason 词表
+ * 单源 watch-store.ts（'not a regular file' / 'unreadable' 是不留证两类的全部取值）。
+ */
+export function buildCorruptStateReceipt(reason: string, quarantined: boolean, statePath: string, impact: string): QuotaWatchReceipt {
+  const recovery = quarantined
+    ? '确认没有旧守望进程在运行后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试'
+    : reason === 'not a regular file'
+      ? '确认没有旧守望进程在运行后，移走或删除该文件再重试'
+      : '确认没有旧守望进程在运行后，修正该文件与所在目录的读取权限再重试'
+  return receipt('error', `守望状态文件损坏（${reason}），${impact}。状态文件：${statePath}。恢复动作：${recovery}`)
 }
 
 // ── 守望对象解析（design.md「主候选的定义」全四步；B-route 落第 4 步路由两级解析） ──
@@ -318,8 +334,13 @@ export class QuotaWatchService {
       return receipt('error', `守望名额占位失败：${detail.reason}。${detail.recovery}`)
     }
     if (acquired.kind === 'busy') {
+      // 占位负载只有持有者 pid 与获取时刻（watch-store.acquireArmSlot）：holder 的
+      // provider/until 在占位窗口内不可知，显式 null——工具出口的 summary/details
+      // 不得出「for undefined」（M3）。
       return {
         ...receipt('info', '守望已在运行（正在启动）：稍后重试即可看到结果。/quota-wait stop 可取消'),
+        providerId: null,
+        untilMs: null,
         alreadyRunning: true,
       }
     }
@@ -340,7 +361,7 @@ export class QuotaWatchService {
     // 单名额判定（占位内的第一读）：损坏 = fail-closed（card-05-7），不得按「无守望」起第二个
     const current = readWatchStateDetailed(dataDir, sessionId)
     if (current.kind === 'corrupt') {
-      return receipt('error', `守望状态文件损坏（${current.reason}），无法判定单名额，已拒绝启动以免留下第二个守望。恢复动作：确认没有旧守望进程在运行后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试`)
+      return buildCorruptStateReceipt(current.reason, current.quarantined, getQuotaWatchStatePath(dataDir, sessionId), '无法判定单名额，已拒绝启动以免留下第二个守望')
     }
     if (current.kind === 'ok' && current.state.status === 'running' && this.isRunningWatch(current.state)) {
       return {
@@ -765,7 +786,7 @@ export class QuotaWatchService {
     if (dataDir === null) return receipt('error', DATA_DIR_UNAVAILABLE_RECEIPT)
     const detailed = readWatchStateDetailed(dataDir, sessionId)
     if (detailed.kind === 'corrupt') {
-      return receipt('error', `守望状态文件损坏（${detailed.reason}），无法判定是否有守望在运行。恢复动作：确认没有旧守望进程后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试`)
+      return buildCorruptStateReceipt(detailed.reason, detailed.quarantined, getQuotaWatchStatePath(dataDir, sessionId), '无法判定是否有守望在运行')
     }
     const state = detailed.kind === 'ok' ? detailed.state : null
     if (state === null || state.status !== 'running') {

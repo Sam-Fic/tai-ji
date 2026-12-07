@@ -13,6 +13,7 @@
  *   no-reset-no-until  有 pct 无 resetSec 且未给 until → exit 5（无界等待禁区）
  *   host-gone-until    无宿主 + 显式长 until → 守到 min(重置+缓冲, until) 的前者
  *   terminated-early   首查在途收 SIGTERM → 等 in-flight 落定后 terminated 收尾，不多发查询
+ *   terminated-give-up 放弃阈值轮的失败查询在途收 SIGTERM → terminated 收尾，不改判 poll-failed（M1 回归）
  * 断言面：进程退出码、result.json 字段、watch.log 标记行。
  */
 import { spawn } from 'node:child_process'
@@ -89,14 +90,28 @@ const scenarios = {
     responses: [{ body: windowBody(80, 600_000), delayMs: 1_000 }],
     frame: { pollIntervalMs: 250 },
     signal: 'SIGTERM',
-    signalDuringFirstQuery: true,
+    signalDuringQueryIndex: 1,
     expect: { exit: 0, reason: 'terminated' },
+  },
+  'terminated-give-up': {
+    // 放弃阈值轮的失败查询在途收 SIGTERM：终止语义先于失败语义（card-01-1 同款出口复查），
+    // 不得改判 poll-failed / exit 4（M1 回归：连续失败第 2 轮 in-flight 时发信号）
+    responses: [
+      { body: windowBody(80, 600_000) },
+      { status: 500, body: 'boom' },
+      { status: 500, body: 'boom', delayMs: 1500 },
+    ],
+    frame: { maxConsecutiveFailures: 2, pollIntervalMs: 250 },
+    signal: 'SIGTERM',
+    // 请求序：#1 首查成功、#2 轮询第 1 轮失败、#3 轮询第 2 轮（达到放弃阈值）在途
+    signalDuringQueryIndex: 3,
+    expect: { exit: 0, reason: 'terminated', polledRounds: 2 },
   },
 }
 
 const config = scenarios[scenario]
 if (config === undefined) {
-  console.error(`unknown scenario: ${scenario}（recover / no-window / first-query-failed / poll-failed / host-gone / terminated / bad-frame / no-reset-no-until / host-gone-until / terminated-early）`)
+  console.error(`unknown scenario: ${scenario}（recover / no-window / first-query-failed / poll-failed / host-gone / terminated / bad-frame / no-reset-no-until / host-gone-until / terminated-early / terminated-give-up）`)
   process.exit(1)
 }
 
@@ -141,14 +156,14 @@ if (config.hostGone === true) {
   await waitFor(() => mock.requests.length >= 1, 15000, 'first query')
   child.stdin.end()
 }
-if (config.signal !== undefined && config.signalDuringFirstQuery !== true) {
+if (config.signal !== undefined && config.signalDuringQueryIndex === undefined) {
   await waitFor(() => mock.requests.length >= 1, 15000, 'first query')
   await new Promise((r) => setTimeout(r, 300))
   child.kill(config.signal)
 }
-if (config.signalDuringFirstQuery === true) {
-  // 首查请求已到 mock、应答仍在 delayMs 窗口内挂起 → SIGTERM 命中查询在途
-  await waitFor(() => mock.requests.length >= 1, 15000, 'first query request')
+if (config.signalDuringQueryIndex !== undefined) {
+  // 第 N 个请求已到 mock、应答仍在 delayMs 窗口内挂起 → SIGTERM 命中该查询在途
+  await waitFor(() => mock.requests.length >= config.signalDuringQueryIndex, 15000, `query request #${config.signalDuringQueryIndex}`)
   await new Promise((r) => setTimeout(r, 100))
   child.kill(config.signal)
 }

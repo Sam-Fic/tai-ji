@@ -127,37 +127,40 @@ export function writeWatchState(dataDir: string, sessionId: string, state: Watch
   removeLegacyTmp(path)
 }
 
-/** watch.json 读取结论（arm 入口需要把「不存在」与「损坏」分开：fail-closed）。 */
+/** watch.json 读取结论（arm 入口需要把「不存在」与「损坏」分开：fail-closed）。
+ * quarantined = 已留证（改名备份 + 稳定标记在场）：恢复动作指向这两类文件；false =
+ * 非常规文件 / 不可读两类不留证，挡路的是 watch.json 本身（回执动作据此分流，M4）。 */
 export type WatchStateReadResult =
   | { kind: 'absent' }
   | { kind: 'ok'; state: WatchStateFile }
-  | { kind: 'corrupt'; reason: string }
+  | { kind: 'corrupt'; reason: string; quarantined: boolean }
 
 /**
- * 读 watch.json 详情；损坏（非常规文件/读失败/非法 JSON/版本或形态不符）返回 corrupt
- * 并留证（常规文件改名 `<path>.corrupt-<updatedAtMs>`）。调用方按 fail-closed 语义处理。
+ * 读 watch.json 详情；损坏（非常规文件/读失败/非法 JSON/版本或形态不符）返回 corrupt。
+ * 解析失败留证（常规文件改名 `<path>.corrupt-<updatedAtMs>` + 稳定标记）；非常规文件
+ * 与读失败不留证（没有可改名的常规文件）。调用方按 fail-closed 语义处理。
  */
 export function readWatchStateDetailed(dataDir: string, sessionId: string): WatchStateReadResult {
   const path = getQuotaWatchStatePath(dataDir, sessionId)
   // 损坏留证标记（card-05-7）：任何读点把损坏文件改名后留下稳定标记，arm 入口据此
   // 持续 fail-closed——否则其他读点先改名后，arm 只看到「文件不存在」而起第二个守望。
-  if (hasCorruptMarker(path)) return { kind: 'corrupt', reason: 'quarantined corrupt state present' }
+  if (hasCorruptMarker(path)) return { kind: 'corrupt', reason: 'quarantined corrupt state present', quarantined: true }
   const probe = probeRegularFile(path)
   if (probe.kind === 'absent') return { kind: 'absent' }
   if (probe.kind === 'irregular') {
     logger.warn(`quota-watch state is not a regular file — treated as corrupt: ${path}`)
-    return { kind: 'corrupt', reason: 'not a regular file' }
+    return { kind: 'corrupt', reason: 'not a regular file', quarantined: false }
   }
   if (probe.kind === 'failed') {
     logger.warn(`quota-watch state lstat failed — treated as corrupt (${errText(probe.error)})`)
-    return { kind: 'corrupt', reason: 'unreadable' }
+    return { kind: 'corrupt', reason: 'unreadable', quarantined: false }
   }
   let raw: string
   try {
     raw = readFileSync(path, 'utf8')
   } catch (err) {
     logger.warn(`quota-watch state read failed — treated as corrupt (${errText(err)})`)
-    return { kind: 'corrupt', reason: 'unreadable' }
+    return { kind: 'corrupt', reason: 'unreadable', quarantined: false }
   }
   const parsed = parseWatchStateJson(raw)
   if (!parsed.ok) {
@@ -179,9 +182,9 @@ function parseWatchStateJson(raw: string): { ok: true; state: WatchStateFile } |
   return { ok: true, state: value }
 }
 
-/** 损坏结论构造点（fail-closed 语义的单一返回形状）。 */
+/** 损坏结论构造点（解析失败 = 已留证；fail-closed 语义的单一返回形状）。 */
 function corruptStateResult(reason: string): WatchStateReadResult {
-  return { kind: 'corrupt', reason }
+  return { kind: 'corrupt', reason, quarantined: true }
 }
 
 /** 读 watch.json；任何损坏/读失败按「无守望」返回 null（非 arm 读点的既有降级语义）。 */
