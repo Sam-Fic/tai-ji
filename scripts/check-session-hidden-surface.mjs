@@ -284,6 +284,10 @@ export const SURFACE_READ_POINTS = new Map([
   ['packages/mobile-renderer/src/features/project-chips.ts:37', 'nav-filter'],
   // 用途①：工作区历史判据（读注册后记录 lifecycle.get(id).surface，不读 options）
   ['packages/runtime/src/services/session/session-lifecycle.ts:676', 'workspace-history'],
+  // 用途④：寻址门拒绝（R5 裁决「btw 旁路线不能被操作」由实现强制：存在性判定与
+  // status 双源查找对 surface==='btw' 判不存在；session-free-interconnect 修剪轮登记）
+  ['packages/runtime/src/transport/session-manager-handler.ts:640', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:944', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],

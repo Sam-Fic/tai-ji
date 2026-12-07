@@ -311,7 +311,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     const l = makeLedger()
     armSent(l, 'sm-d3')
     expect(l.arm({ parentSid: P, notifyId: 'sm-d3-lt', kind: 'lifetime', sessionId: S })).toEqual({ ok: true })
-    const ab = l.abortClaims(S)
+    const ab = l.abortClaims(S, P)
     expect(ab.aborted.map((v) => v.notifyId)).toEqual(['sm-d3']) // 只清 claim，lifetime 不入批
     expect(ab.targets).toHaveLength(1)
     expect(ab.targets[0]!.payload).toEqual({ type: 'aborted' })
@@ -512,9 +512,18 @@ describe('D10-E 结构性（附E E1-E8）', () => {
     expect(b.targets).toHaveLength(0) // 未开表时零 respond
     expect(l.getClaim(P, 'sm-p9-c-lt')?.state).toBe('injected') // lifetime 未被兑现（仅死亡终结）
     const d = l.onSessionDeath(S, 'exit')
-    expect(d.targets).toHaveLength(0) // 均无 watch → 无应答对象（死亡批量仍即时删除）
+    expect(d.targets).toHaveLength(0) // 均无 watch → 无即时应答对象
     expect(d.terminated.map((v) => v.notifyId).sort()).toEqual(['sm-p9-c', 'sm-p9-c-lt'])
-    expect(l.count()).toBe(0) // 任意未终结（含 fulfilled）全批终结删除
+    // card-03-1：无 watch 者主账摘除但死亡 catch-up 保留（真实终态供迟到 watch 应答），
+    // count = 主账 0 + catch-up 保留 2。
+    expect(l.count()).toBe(2)
+    // 迟到 watch 走 catch-up 拿真实死亡原因（不再 fail-closed）
+    const late = l.openWatch(P, 'sm-p9-c', 'w-late')
+    expect(late.action).toBe('respond')
+    expect((late as { target: RespondTarget }).target.payload).toEqual({ type: 'death', cause: 'exit', deathSeq: 1, fulfills: 1 })
+    expect(l.undeliveredCount(S, P)).toBe(2) // claim + lifetime 各计一笔，从未被领取的事实可见（card-03-1）
+    expect(l.onRespond(P, 'sm-p9-c', true)).toBe('deleted') // catch-up 应答成功即消费
+    expect(l.count()).toBe(1) // lifetime catch-up 项仍在
   })
 })
 

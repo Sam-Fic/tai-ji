@@ -21,7 +21,7 @@
  * `.zst.tmp` / 恢复与 purge 解压 `.jsonl.tmp` / 簿记 `.archive.json.tmp`），自愈表按
  * `*.tmp` 统一清收。
  */
-import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeCwd, getAttachmentsDir, getImageCacheDir, getSessionArtifactsDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import type { ArchiveLedger } from '@taiji/shared'
@@ -186,6 +186,20 @@ export function scanLedgers(archiveRoot: string, warn: (message: string) => void
       const restoring = file.endsWith('.restoring')
       if (!file.endsWith('.archive.json') && !restoring) continue
       const ledgerPath = join(unitDir, file)
+      // card-05-3：常规文件前置——簿记被置换为 FIFO 等非常规文件时 readFileSync 会永久阻塞
+      // 调用线程（settle 链 / list action 整条停摆，且无超时兑底，ADR-0190 禁时间基机制——
+      // 防线必须在读之前）。非常规 → 与损坏簿记同形 warn + 跳过，绝不进入读链。
+      let stat
+      try {
+        stat = lstatSync(ledgerPath)
+      } catch (e: unknown) {
+        warn(`[archive] 簿记不可 stat，跳过（磁盘事实保留，待人工处置）: ${ledgerPath} (${e instanceof Error ? e.message : String(e)})`)
+        continue
+      }
+      if (!stat.isFile()) {
+        warn(`[archive] 簿记非常规文件（可能为 FIFO/目录占位），跳过（绝不进入读链）: ${ledgerPath}`)
+        continue
+      }
       const parsed = readLedgerFile(ledgerPath)
       if (parsed === null) {
         warn(`[archive] 簿记损坏或不可读，跳过（磁盘事实保留，待人工处置）: ${ledgerPath}`)

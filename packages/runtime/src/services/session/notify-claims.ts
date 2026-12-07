@@ -19,10 +19,14 @@
  * ```
  *   ——arm——▶ armed ──markInjected（受理回执）──▶ injected ──settle(kind=claim)──▶ fulfilled{outcomeSnapshot}
  *   armed ──disarmDeliveryFailed（投递失败路径）──▶ 删除（静默：无 respond、无 undelivered 计数）
- *   未终结 claim ──abortClaims（handleAbort 入口同步抹除）──▶ aborted ──onRespond(true)──▶ 删除
+ *   未终结 claim（限发起方父，card-08-1）──abortClaims（handleAbort，abort 动作成功后）──▶ aborted ──onRespond(true)──▶ 删除
  *   未终结 ──orphanByParent（父死亡批量）/ onRespond(false)（respond 失败）──▶ orphaned（吸收态）
  *   armed·injected·fulfilled ──onSessionDeath（delete/forceQuit 汇聚点，先于杀进程）──▶ 删除
- *   orphaned 记录滞留至 clearSession（session 删除 / shutdown）；TTL 达限自动回收已退役。
+ *     （有 watch：素材带出即时删除；无 watch [card-03-1]：主账删除 + 死亡 catch-up 保留表
+ *      暂存真实终态（cause/deathSeq/fulfills）+ undelivered 事实入账——迟到 watch 经
+ *      openWatch catch-up 应答真实死亡原因，不再 fail-closed 'cancelled' 静默吞通知）
+ *   orphaned 记录滞留至 clearSession（session 删除 / shutdown）；死亡 catch-up 保留项
+ *   滞留至 catch-up respond 成功 / 父会话被删除（clearSession）——无 TTL 无过期（ADR-0190）。
  * ```
  *
  * 关键语义裁决（实施期落点，均从设计条文推导）：
@@ -183,12 +187,18 @@ export interface ClaimLedger {
    * outcome = session_end 原始词形（bridge 读取后传入）。
    */
   settle(sessionId: string, outcome: SettleOutcome): SettleBatch
-  /** 主 abort（handleAbort 入口**同步**调用，先于 await abort——防 settled('stopped') 抢先兑现）。只清 kind=claim。 */
-  abortClaims(sessionId: string): AbortBatch
+  /**
+   * 主 abort（handleAbort 在 abort 动作成功后调用，card-01-2：副作用后置——动作失败则债权零损伤）。
+   * 只清 kind=claim 且**只清发起方自己的**（card-08-1：parentSid 维度过滤——他父在册债权留给
+   * 真实死亡收尾结算，第三方 abort 不得静默作废他人 willNotify 承诺）。
+   */
+  abortClaims(sessionId: string, parentSid: string): AbortBatch
   /**
    * 终局死亡（delete/forceQuit 汇聚点，先于杀进程；exit = 非 respawn 链进程死亡）。
-   * armed/injected/fulfilled 全种类即时删除并返回 respond 素材（同 deathSeq）；orphaned/aborted
-   * 为终结态不参与（clearSession 兜底）。respawn 链静默 = bridge 不调用本方法。
+   * 有 watch 的 live 记录：全种类即时删除并返回 respond 素材（同 deathSeq）；无 watch 的
+   * live 记录：主账删除 + 死亡 catch-up 保留表暂存真实终态（card-03-1，迟到 watch 应答
+   * 真实死亡原因）+ undelivered 事实入账；orphaned/aborted 为终结态不参与（clearSession 兜底）。
+   * respawn 链静默 = bridge 不调用本方法。
    */
   onSessionDeath(sessionId: string, cause: DeathCause): DeathBatch
   /** 父死亡批量转移（D7 触发器②）：该父全部未终结记录 → orphaned + 计数，返回 warn 素材（不 respond）。 */
@@ -199,7 +209,11 @@ export interface ClaimLedger {
    * （已 orphaned 则空转——吸收态不双计）；记录已不在册（死亡批量已删）→ absent 空转。
    */
   onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition
-  /** session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器；undelivered 桶按父遍历清理）。 */
+  /**
+   * session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器；undelivered
+   * 桶按父遍历清理，死亡 catch-up 支撑的桶条目豁免——card-03-1；另同步回收该 id 作为父键的
+   * 外层桶与其名下死亡 catch-up 项——card-08-2）。
+   */
   clearSession(sessionId: string): number
   /** 查记录（catch-up 布尔式入口：getClaim(...)?.state === 'fulfilled'）。 */
   getClaim(parentSid: string, notifyId: string): ClaimView | undefined
@@ -212,7 +226,11 @@ export interface ClaimLedger {
   undeliveredCount(sessionId: string, parentSid: string): number
   /** 发起方名下全部会话的孤儿化计数求和（list 消费点；与分页/检索参数无关）。 */
   undeliveredCountForParent(parentSid: string): number
-  /** 该会话是否有任意在册记录（任意 kind / state）；settle 提取裁决的短路判据。 */
+  /**
+   * 该会话是否有仍可能兑现的在途 claim（kind=claim 且 armed/injected）；settle 提取裁决的
+   * 短路判据。已结算（fulfilled）与吸收态（orphaned/aborted）重读 outcome 零兑现、lifetime
+ *   永不参与 settle（card-07-5：短路谓词不再把吸收态计入，防每回合白读盘）。
+   */
   hasClaimsOf(sessionId: string): boolean
   /** 生命周期收尾钩子（现为空实装——无内部定时器可停；不丢记录，shutdown warn 顺序见文件头）。 */
   dispose(): void
@@ -230,6 +248,16 @@ interface ClaimRecord {
   stateSince: number
 }
 
+/** 死亡 catch-up 保留项（card-03-1）：死亡结算时点登记的真实终态素材。 */
+interface DeathCatchUpEntry {
+  sessionId: string
+  kind: ClaimKind
+  cause: DeathCause
+  deathSeq: number
+  /** 本死亡批兑现的 claim 笔数（payload fulfills N） */
+  fulfills: number
+}
+
 const keyOf = (parentSid: string, notifyId: string): string => `${parentSid}\u0000${notifyId}`
 
 export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
@@ -240,8 +268,18 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   const byParent = new Map<string, Set<string>>()
   const settleSeqBySession = new Map<string, number>()
   const deathSeqBySession = new Map<string, number>()
-  // undelivered 计数桶（父级维度）：parentSid → (sessionId → count)。orphan 是唯一入 edge（防双计）。
+  // undelivered 计数桶（父级维度）：parentSid → (sessionId → count)。入账 edge 两个：orphan
+  // （吸收态转移）与 retainDeathCatchUp（死亡结算无 watch，card-03-1）——各自记录随即离账/
+  // 吸收，结构上不可能二次入账（防双计）。
   const undeliveredByParent = new Map<string, Map<string, number>>()
+  // 死亡 catch-up 保留表（card-03-1）：onSessionDeath 时无 watch 的 live 记录，主账即时摘除，
+  // 但把真实终态（cause/deathSeq/fulfills）留在这里——迟到 watch 经 openWatch catch-up 应答
+  // 真实死亡原因，不再 fail-closed 'cancelled' 静默吞通知（G12 willNotify 承诺成立）。
+  // 键 = keyOf(parentSid, notifyId)（与主账同源同界：键占用直到 catch-up 消费，arm 拒绝重用）。
+  // 生命周期：respond 成功 / 父会话被删除（clearSession）/ runtime 退出——无 TTL 无过期（ADR-0190）。
+  const deathCatchUp = new Map<string, DeathCatchUpEntry>()
+  // 反向索引：sessionId（死亡目标）→ 指向它的 catch-up 键集（clearSession 桶清扫豁免判定用）。
+  const catchUpByTarget = new Map<string, Set<string>>()
 
   // ─── 索引维护 ────────────────────────────────────────────────────────────
 
@@ -335,7 +373,9 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   function arm(p: { parentSid: string; notifyId: string; kind: ClaimKind; sessionId: string }): ArmResult {
     const key = keyOf(p.parentSid, p.notifyId)
-    if (records.has(key)) return { ok: false, reason: 'duplicate' }
+    // card-03-1：死亡 catch-up 键与主账键同源同界——键占用直到 catch-up 消费，防迟到 watch
+    // 命中上一条通知的死亡素材（notifyId 单生命周期语义）。
+    if (records.has(key) || deathCatchUp.has(key)) return { ok: false, reason: 'duplicate' }
     const r: ClaimRecord = {
       parentSid: p.parentSid,
       notifyId: p.notifyId,
@@ -367,7 +407,26 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   function openWatch(parentSid: string, notifyId: string, watchId: string): WatchRouting {
     const r = getRecord(parentSid, notifyId)
-    if (!r) return { action: 'fail-closed' } // 查无 claim → bridge 立即结束应答（快路径）
+    if (!r) {
+      // card-03-1：主账查无但死亡结算保留过真实终态 → catch-up 应答死亡素材（非 fail-closed）。
+      // 迟到 watch（send 回包 → extension 开表的跨 LLM 往返窗口内目标死亡）由此拿到真实
+      // 死亡原因（exited/deleted），承诺通知不再静默消失。
+      const cu = deathCatchUp.get(keyOf(parentSid, notifyId))
+      if (cu) {
+        return {
+          action: 'respond',
+          target: {
+            parentSid,
+            notifyId,
+            watchId,
+            sessionId: cu.sessionId,
+            kind: cu.kind,
+            payload: { type: 'death', cause: cu.cause, deathSeq: cu.deathSeq, fulfills: cu.fulfills },
+          },
+        }
+      }
+      return { action: 'fail-closed' } // 查无 claim → bridge 立即结束应答（快路径）
+    }
     const covered = r.watchId !== undefined && r.watchId !== watchId ? r.watchId : undefined
     r.watchId = watchId // 单 watch 槽：新覆盖旧
     switch (r.state) {
@@ -413,11 +472,16 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     }
   }
 
-  // ─── 主 abort（D2/D4 入口同步抹除）─────────────────────────────────────
+  // ─── 主 abort（card-01-2 副作用后置：abort 动作成功后调用；card-08-1 父维度过滤）─────
 
-  function abortClaims(sessionId: string): AbortBatch {
-    // 只清 kind=claim（D1 债权定义）；lifetime 随 session 生灭，abort 不触碰（裁决2 载体）
-    const candidates = recordsOfSession(sessionId).filter((r) => r.kind === 'claim' && isLive(r))
+  function abortClaims(sessionId: string, parentSid: string): AbortBatch {
+    // 只清 kind=claim（D1 债权定义）；lifetime 随 session 生灭，abort 不触碰（裁决2 载体）。
+    // card-08-1：只清发起方自己的（parentSid 维度过滤）——他父在册债权留给真实死亡收尾
+    // 结算（abort 会杀死目标进程 → 死亡处置按真实 cause 兑现他父承诺），第三方 abort
+    // 不得静默作废他人 willNotify 承诺。
+    const candidates = recordsOfSession(sessionId).filter(
+      (r) => r.kind === 'claim' && isLive(r) && r.parentSid === parentSid,
+    )
     const aborted: ClaimView[] = []
     const targets: RespondTarget[] = []
     for (const r of candidates) {
@@ -434,6 +498,19 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   // ─── 终局死亡（D5 汇聚点）──────────────────────────────────────────────
 
+  /** 死亡 catch-up 保留（card-03-1）：主账摘除 + 真实终态入保留表 + undelivered 事实入账。 */
+  function retainDeathCatchUp(r: ClaimRecord, entry: DeathCatchUpEntry): void {
+    const key = keyOf(r.parentSid, r.notifyId)
+    deathCatchUp.set(key, entry)
+    let keys = catchUpByTarget.get(entry.sessionId)
+    if (!keys) catchUpByTarget.set(entry.sessionId, (keys = new Set()))
+    keys.add(key)
+    // undelivered 事实入账（从未被领取也 status/list 可见）：记录随即离账，结构上不可能二次入账
+    let bySid = undeliveredByParent.get(r.parentSid)
+    if (!bySid) undeliveredByParent.set(r.parentSid, (bySid = new Map()))
+    bySid.set(entry.sessionId, (bySid.get(entry.sessionId) ?? 0) + 1)
+  }
+
   function onSessionDeath(sessionId: string, cause: DeathCause): DeathBatch {
     const candidates = recordsOfSession(sessionId).filter(isLive) // orphaned/aborted 为终结态不参与
     const current = deathSeqBySession.get(sessionId) ?? 0
@@ -444,9 +521,22 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     deathSeqBySession.set(sessionId, deathSeq)
     const fulfills = candidates.filter((r) => r.kind === 'claim').length
     const payload: RespondPayload = { type: 'death', cause, deathSeq, fulfills }
-    const targets = targetsOf(candidates, payload)
-    const terminated = candidates.map(view)
-    for (const r of candidates) unlink(r) // 即时删除（设计 D2 死亡行新态=「删除」）
+    const targets: RespondTarget[] = []
+    const terminated: ClaimView[] = []
+    for (const r of candidates) {
+      terminated.push(view(r))
+      if (r.watchId !== undefined) {
+        targets.push(targetOf(r, r.watchId, payload))
+        unlink(r) // 有 watch：素材已带出，即时删除（响应失败转 orphan 由 onRespond 兜底）
+      } else {
+        // card-03-1：无 watch = 无即时应答对象——保留死亡 catch-up（真实终态），迟到 watch
+        // 走 openWatch catch-up 拿真实死亡原因；不再当场删除（旧形态 → fail-closed 'cancelled'
+        // 静默吞通知）。状态转移语义：主账态保持入批时快照（terminated），记录本体摘除
+        //（死亡 catch-up 保留表是唯一续存载体，主账/索引不双记）。
+        retainDeathCatchUp(r, { sessionId, kind: r.kind, cause, deathSeq, fulfills })
+        unlink(r)
+      }
+    }
     return { deathSeq, fulfills, terminated, targets }
   }
 
@@ -468,6 +558,20 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   // ─── respond 回执（D7 触发器①）─────────────────────────────────────────
 
   function onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition {
+    const key = keyOf(parentSid, notifyId)
+    // card-03-1：死亡 catch-up 项的回执——成功即消费（保留表删除）；失败保留（发起方可重试
+    // watch；undelivered 已在死亡结算时入账，不双计）。
+    const cu = deathCatchUp.get(key)
+    if (cu) {
+      if (ok) {
+        deathCatchUp.delete(key)
+        const keys = catchUpByTarget.get(cu.sessionId)
+        keys?.delete(key)
+        if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
+        return 'deleted'
+      }
+      return 'noop'
+    }
     const r = getRecord(parentSid, notifyId)
     if (!r) return 'absent' // 死亡批量已删 / 已回收：无册可转（残留清理由收尾路径兜底，C-9）
     if (ok) {
@@ -481,16 +585,38 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   // ─── 查询 / 清理 / 生命周期 ────────────────────────────────────────────
 
+  /** 该 (父, 目标) 桶条目是否被死亡 catch-up 保留项支撑（clearSession 清扫豁免判定）。 */
+  function catchUpExists(parentSid: string, sessionId: string): boolean {
+    const keys = catchUpByTarget.get(sessionId)
+    if (!keys) return false
+    const prefix = `${parentSid}\u0000`
+    for (const key of keys) if (key.startsWith(prefix)) return true
+    return false
+  }
+
   function clearSession(sessionId: string): number {
     const removed = recordsOfSession(sessionId)
     for (const r of removed) unlink(r)
     bySession.delete(sessionId)
     settleSeqBySession.delete(sessionId)
     deathSeqBySession.delete(sessionId)
-    // undelivered 桶遍历清理：删各父维度下的该 sessionId，内层空即删外层父键
+    // card-08-2：该 id 作为父键的外层桶同步回收（父会话被删除 → 其名下全部桶无消费方，
+    // 纯身份键滞留面关闭）。
+    undeliveredByParent.delete(sessionId)
+    // undelivered 桶遍历清理：删各父维度下的该 sessionId，内层空即删外层父键。
+    // card-03-1：死亡 catch-up 支撑的桶条目跳过——保留事实供迟到 watch 期间 status/list 可见。
     for (const [parentSid, bySid] of undeliveredByParent) {
-      bySid.delete(sessionId)
+      if (!catchUpExists(parentSid, sessionId)) bySid.delete(sessionId)
       if (bySid.size === 0) undeliveredByParent.delete(parentSid)
+    }
+    // card-03-1：该 id 作为父的死亡 catch-up 项随父删除一并回收（发起方已不存在，记录不可达）。
+    const parentPrefix = `${sessionId}\u0000`
+    for (const [key, cu] of [...deathCatchUp]) {
+      if (!key.startsWith(parentPrefix)) continue
+      deathCatchUp.delete(key)
+      const keys = catchUpByTarget.get(cu.sessionId)
+      keys?.delete(key)
+      if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
     }
     return removed.length
   }
@@ -512,7 +638,8 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     onRespond,
     clearSession,
     getClaim,
-    count: () => records.size,
+    // card-03-1：死亡 catch-up 保留项也是待送达的在册通知（shutdown warn 计数应含它）
+    count: () => records.size + deathCatchUp.size,
     // 父级维度计数：该目标名下、属于发起方的孤儿化计数（status 消费）
     undeliveredCount: (sessionId, parentSid) => undeliveredByParent.get(parentSid)?.get(sessionId) ?? 0,
     // 发起方名下全量求和（list 消费；与分页/检索无关）
@@ -523,9 +650,17 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
       for (const n of bySid.values()) total += n
       return total
     },
-    // 任意 kind / 任意 state 的在册记录判定（settle 提取裁决短路判据）——bySession 索引与
-    // records 主账同生同死（link/unlink 成对维护），非空集 ⟺ 至少一条在册记录
-    hasClaimsOf: (sessionId) => (bySession.get(sessionId)?.size ?? 0) > 0,
+    // card-07-5：只统计仍可能兑现的在途 claim（kind=claim 且 armed/injected）——已结算
+    // （fulfilled）与吸收态（orphaned/aborted）重读 outcome 零兑现、lifetime 永不参与 settle。
+    hasClaimsOf: (sessionId) => {
+      const keys = bySession.get(sessionId)
+      if (!keys) return false
+      for (const key of keys) {
+        const r = records.get(key)
+        if (r && r.kind === 'claim' && (r.state === 'armed' || r.state === 'injected')) return true
+      }
+      return false
+    },
     dispose: () => {},
   }
 }

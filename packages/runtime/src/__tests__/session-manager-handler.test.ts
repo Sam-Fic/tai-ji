@@ -1203,7 +1203,7 @@ describe('SessionManagerHandler', () => {
     it('已终结态 catch-up：aborted → cancelled / orphaned → orphaned（终态词形直达）', async () => {
       const { opts, handler } = makeWatchFixture(VALID_NID, {})
       opts.claims!.openWatch('sid-parent', VALID_NID, 'w-old')
-      const abortBatch = opts.claims!.abortClaims('s1')
+      const abortBatch = opts.claims!.abortClaims('s1', 'sid-parent')
       deliverRespondTargets(opts.claims!, abortBatch.targets, handler.watchRespond)
       expect(respondAt(opts)).toEqual({ reason: 'cancelled', sessionId: 's1' })
 
@@ -1299,12 +1299,12 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.undeliveredCount('created-1', 'sid-parent')).toBe(0)
     })
 
-    it('handleAbort 入口同步抹除：先于 await abort 抹债并 respond cancelled（防 settled stopped 抢兑）', async () => {
+    it('handleAbort 副作用后置（card-01-2）：abort 动作成功后才抹债并 respond cancelled', async () => {
       const opts = makeMockOptions({
         sessionService: makeMockSessionService({
           abort: vi.fn().mockImplementation(async () => {
-            // abort 执行时点断言：此刻债权已抹除（入口同步抹除先于 await）
-            expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
+            // card-01-2：abort 执行时点断言——债权尚未抹除（动作先行，副作用后置：动作失败则债权零损伤）
+            expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('injected')
           }),
         }),
       })

@@ -101,7 +101,7 @@ describe('ClaimLedger 状态机路径', () => {
     armClaim(l, 'sm-wait')
     expect(l.openWatch(P, 'sm-wait', 'w1')).toEqual({ action: 'wait' })
     // aborted（主 abort 挂 watch 保留至 onRespond）→ 迟到 watch 立即应答终态素材
-    const ab = l.abortClaims(S)
+    const ab = l.abortClaims(S, P)
     expect(ab.targets).toHaveLength(1)
     const again = l.openWatch(P, 'sm-wait', 'w2')
     expect(again.action).toBe('respond')
@@ -110,14 +110,17 @@ describe('ClaimLedger 状态机路径', () => {
     expect(l.onRespond(P, 'sm-wait', true)).toBe('deleted')
   })
 
-  it('abort 无 watch 的 claim 当场静默删除；lifetime 不受 abort 触碰', () => {
+  it('abort 无 watch 的 claim 当场静默删除；lifetime 不受 abort 触碰；他父债权不受牵连', () => {
     const l = makeLedger()
     armClaim(l, 'sm-ab-1') // claim，无 watch
+    // card-08-1：另一父指向同一目标的在册债权
+    expect(l.arm({ parentSid: 'parent-other', notifyId: 'sm-ab-2', kind: 'claim', sessionId: S })).toEqual({ ok: true })
     expect(l.arm({ parentSid: P, notifyId: 'sm-ab-lt', kind: 'lifetime', sessionId: S })).toEqual({ ok: true })
-    const ab = l.abortClaims(S)
-    expect(ab.aborted.map((v) => v.notifyId)).toEqual(['sm-ab-1']) // 快照含无 watch 者
+    const ab = l.abortClaims(S, P)
+    expect(ab.aborted.map((v) => v.notifyId)).toEqual(['sm-ab-1']) // 快照含无 watch 者，仅发起方自己的
     expect(ab.targets).toHaveLength(0) // 均无 watch → 零 respond
     expect(l.getClaim(P, 'sm-ab-1')).toBeUndefined() // 当场删除
+    expect(l.getClaim('parent-other', 'sm-ab-2')?.state).toBe('armed') // card-08-1：他父债权零损伤
     expect(l.getClaim(P, 'sm-ab-lt')?.state).toBe('armed') // lifetime 健在（D1 债权定义不入 abort）
   })
 })
@@ -151,7 +154,7 @@ describe('ClaimLedger orphan 双触发器', () => {
     armClaim(l, 'sm-ob-a', { session: 'child-a' })
     expect(l.markInjected(P, 'sm-ob-a')).toBe(true)
     l.openWatch(P, 'sm-ob-a', 'w-a')
-    expect(l.abortClaims('child-a').targets).toHaveLength(1)
+    expect(l.abortClaims('child-a', P).targets).toHaveLength(1)
     // claimB（session SB）：armed 在挂
     armClaim(l, 'sm-ob-b', { session: 'child-b' })
     const ob = l.orphanByParent(P)
@@ -333,7 +336,7 @@ describe('ClaimLedger undelivered 父级维度与在册判定', () => {
     expect(l.undeliveredCountForParent('parent-b')).toBe(1)
   })
 
-  it('hasClaimsOf：任意 kind / 任意 state 在册即 true；disarm/clearSession 后 false（settle 裁决短路判据）', () => {
+  it('hasClaimsOf：仍可能兑现的在途 claim（armed/injected）即 true；已结算/吸收态/lifetime 不计（settle 裁决短路判据，card-07-5）', () => {
     const l = makeLedger()
     expect(l.hasClaimsOf('child-h')).toBe(false) // 从未建债
     expect(l.arm({ parentSid: P, notifyId: 'sm-has-1', kind: 'claim', sessionId: 'child-h' })).toEqual({ ok: true })
@@ -341,14 +344,21 @@ describe('ClaimLedger undelivered 父级维度与在册判定', () => {
     expect(l.markInjected(P, 'sm-has-1')).toBe(true)
     expect(l.hasClaimsOf('child-h')).toBe(true) // injected
     l.settle('child-h', 'done')
-    expect(l.hasClaimsOf('child-h')).toBe(true) // fulfilled
+    expect(l.hasClaimsOf('child-h')).toBe(false) // card-07-5：fulfilled 已结算——重读 outcome 零兑现
     expect(l.onRespond(P, 'sm-has-1', true)).toBe('deleted')
     expect(l.hasClaimsOf('child-h')).toBe(false) // respond 成功即删
-    // lifetime 与 orphaned 同样算在册
+    // lifetime 永不参与 settle → 不计（card-07-5）
     expect(l.arm({ parentSid: P, notifyId: 'sm-has-2', kind: 'lifetime', sessionId: 'child-h' })).toEqual({ ok: true })
-    expect(l.hasClaimsOf('child-h')).toBe(true)
+    expect(l.hasClaimsOf('child-h')).toBe(false)
+    // 吸收态不计（card-07-5：父死亡后目标每回合 agent_settled 不再白读盘）
+    expect(l.arm({ parentSid: P, notifyId: 'sm-has-3', kind: 'claim', sessionId: 'child-h' })).toEqual({ ok: true })
     l.orphanByParent(P)
-    expect(l.hasClaimsOf('child-h')).toBe(true) // orphaned 吸收态仍在册
+    expect(l.hasClaimsOf('child-h')).toBe(false) // orphaned 吸收态
+    // 已 abort（终结态）不计
+    expect(l.arm({ parentSid: P, notifyId: 'sm-has-4', kind: 'claim', sessionId: 'child-h' })).toEqual({ ok: true })
+    expect(l.markInjected(P, 'sm-has-4')).toBe(true)
+    l.abortClaims('child-h', P)
+    expect(l.hasClaimsOf('child-h')).toBe(false)
     l.clearSession('child-h')
     expect(l.hasClaimsOf('child-h')).toBe(false)
   })
@@ -398,7 +408,7 @@ describe('ClaimLedger undelivered 父级维度与在册判定', () => {
     expect(l.arm({ parentSid: P, notifyId: 'sm-dup-2', kind: 'claim', sessionId: 'child-d' })).toEqual({ ok: true })
     expect(l.markInjected(P, 'sm-dup-2')).toBe(true)
     l.openWatch(P, 'sm-dup-2', 'w-dup-2')
-    expect(l.abortClaims('child-d').targets).toHaveLength(1)
+    expect(l.abortClaims('child-d', P).targets).toHaveLength(1)
     expect(l.undeliveredCount('child-d', P)).toBe(1)
     expect(l.onRespond(P, 'sm-dup-2', true)).toBe('deleted')
     // 父死亡批量孤儿化 +1，clearSession 清零

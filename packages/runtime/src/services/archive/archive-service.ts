@@ -150,7 +150,12 @@ export interface CompressionOutcome {  // oe-exempt:20261020:wip:归档域内部
 const CODEC_ZSTD_3 = 'zstd-3'
 
 export class ArchiveService {
-  private readonly archiveRoot: string
+  /**
+   * 归档根（card-05-4/07-3 起对 handler 暴露只读：includeArchived 的可读性前置检查点；
+   * archive-service 自身语义不变——scanLedgers 对根不可读仍静默空列表，区分「不可读」与
+   * 「从未归档」的职责在 handler）。
+   */
+  readonly archiveRoot: string
   private readonly agentDir: string
   private readonly sessionsRoot: string
   private readonly sessionStoreRoot: string

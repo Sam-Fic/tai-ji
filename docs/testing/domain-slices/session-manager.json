@@ -24,6 +24,7 @@
     "packages/runtime/src/services/session/notify-claims.test.ts",
     "packages/runtime/src/services/session/notify-claims-state.test.ts",
     "packages/runtime/src/__tests__/session-manager-handler.test.ts",
+    "packages/runtime/src/__tests__/session-manager-prune-fixes.test.ts",
     "packages/runtime/src/transport/session-manager-send-queue.test.ts",
     "packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts"
   ],
