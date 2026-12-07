@@ -199,8 +199,11 @@ const PERMISSION_WASM = [
  *   review-fix-loop-scriptpath-failfast.test.ts 的既有探针族同构，对象换成 staged 副本。
  */
 /** 守望 CLI 源码入口与 staged 产物名（SSOT = 扩展包内 quota-watch-constants.ts 的
- * QUOTA_WATCH_CLI_FILENAME——脚本侧不 import TS，字面量双处登记，漂移由本构建与
- * verify-staged 的成对校验拦截）。 */
+ * QUOTA_WATCH_CLI_FILENAME——脚本侧不 import TS，产物文件名字面量三处登记：TS 常量 +
+ * 本脚本 QUOTA_WATCH_CLI_OUTFILE + verify-staged-extensions.mjs EXTENSION_CLI_PRODUCTS。
+ * 本构建与 verify-staged 的成对校验只拦「mjs 两侧登记的产物文件在 staged 存在」，TS 侧
+ * 改值不会在此变红——三处一致性由 quota-watch-protocol-parity.test.ts ④ 源文本对拍
+ * 拦截，改任一处须三处同 commit 同步）。 */
 const QUOTA_WATCH_CLI_ENTRY = join(
 	REPO_ROOT,
 	"extensions",

@@ -2,13 +2,17 @@
  * quota-watch 跨进程词表 / 镜像字面量 parity 单测（dmg-r1-6：protocol.ts 头注曾声明
  * 「词表漂移由字面量一致性对拍兜住」而仓内并无任何对拍——本文件把该声明落为真）。
  *
- * 覆盖三轴（漂移即红）：
+ * 覆盖四轴（漂移即红）：
  *  ① WatchAuthKind ↔ shared QuotaAuthKind（三元词表，SSOT = shared quota-types.ts）
  *  ② WatchFetchFailureReason ↔ shared QuotaFetchFailureReason（九值词表）+ 派生表
  *    FETCH_FAILURE_REASONS 经 isFailureFetchReason 对联合词表全覆盖
  *  ③ command.ts GUI_DELIVERY_MARKER_TOKEN（投递标记 token 剥离镜像，SSOT = shared
  *    message.ts MSG_ID_TAG_RE）：骨架同构 + shared 全部身份形态（u- 前缀 / 裸 uuid /
  *    内核收养 m- / i 旗标大写 hex）被镜像整串命中——漏配 = GUI 传参多出一个 token（T1）
+ *  ④ QUOTA_WATCH_CLI_FILENAME 产物文件名三处字面量（dmg-r2-6：TS 常量、
+ *    bundle-extensions.mjs QUOTA_WATCH_CLI_OUTFILE、verify-staged-extensions.mjs
+ *    EXTENSION_CLI_PRODUCTS 曾各自登记无对拍——TS 侧改值时既有 mjs 成对校验不红，
+ *    cli-path.ts 运行时按常量找不到产物，守望通道静默降级为回执不可用）：三值相等
  *
  * 词表在两侧均为纯类型联合（运行时无值可比），parity 走源文本提取——与
  * scripts/check-artifact-dir-formula-sync.mjs 对拍机检同型：读双侧源文本提取字面量，
@@ -30,6 +34,9 @@ const REPO_ROOT = join(TEST_DIR, '..', '..', '..', '..', '..')
 const PROTOCOL_SRC = join(REPO_ROOT, 'extensions', 'universal', 'provider-aggregation', 'src', 'quota-watch', 'protocol.ts')
 const COMMAND_SRC = join(REPO_ROOT, 'extensions', 'universal', 'provider-aggregation', 'src', 'quota-watch', 'command.ts')
 const SHARED_QUOTA_TYPES_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'quota-types.ts')
+const QUOTA_WATCH_CONSTANTS_SRC = join(REPO_ROOT, 'extensions', 'universal', 'provider-aggregation', 'src', 'quota-watch', 'quota-watch-constants.ts')
+const BUNDLE_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'bundle-extensions.mjs')
+const VERIFY_STAGED_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'verify-staged-extensions.mjs')
 
 /**
  * 从源文本提取 `export type <typeName> = 'a' | 'b' | …` 联合的字面量组（声明块取到
@@ -52,6 +59,30 @@ function extractMarkerTokenRegex(src: string): RegExp {
   const m = src.match(/const GUI_DELIVERY_MARKER_TOKEN = (\/.*\/)\s*$/m)
   if (!m) throw new Error('command.ts: 未找到 const GUI_DELIVERY_MARKER_TOKEN = /…/ 声明（改名 / 形态变化？）')
   return new RegExp(m[1].slice(1, -1))
+}
+
+/** 从 quota-watch-constants.ts 提取 QUOTA_WATCH_CLI_FILENAME 单引号字面量（轴④）。 */
+function extractCliFilenameFromConstants(src: string): string {
+  const m = src.match(/export const QUOTA_WATCH_CLI_FILENAME = '([^']+)'/)
+  if (!m) throw new Error('quota-watch-constants.ts: 未找到 QUOTA_WATCH_CLI_FILENAME 字面量声明（改名 / 形态变化？）')
+  return m[1]
+}
+
+/** 从 bundle-extensions.mjs 提取 QUOTA_WATCH_CLI_OUTFILE join 段的产物文件名（末段双引号字面量；前段是 staged 包目录名，不属本轴）。 */
+function extractCliFilenameFromBundleScript(src: string): string {
+  const m = src.match(/const QUOTA_WATCH_CLI_OUTFILE = join\(([^)]*)\)/)
+  if (!m) throw new Error('bundle-extensions.mjs: 未找到 const QUOTA_WATCH_CLI_OUTFILE = join(…) 声明（改名 / 形态变化？）')
+  const literals = [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1])
+  const filename = literals[literals.length - 1]
+  if (filename === undefined) throw new Error('bundle-extensions.mjs: QUOTA_WATCH_CLI_OUTFILE 未提取到产物文件名字面量（形态变化？）')
+  return filename
+}
+
+/** 从 verify-staged-extensions.mjs 提取 EXTENSION_CLI_PRODUCTS 表内的产物文件名值（轴④）。 */
+function extractCliFilenameFromVerifyScript(src: string): string {
+  const m = src.match(/const EXTENSION_CLI_PRODUCTS = \{\s*"([^"]+)":\s*"([^"]+)"/)
+  if (!m) throw new Error('verify-staged-extensions.mjs: 未找到 EXTENSION_CLI_PRODUCTS 字面量表（改名 / 形态变化？）')
+  return m[2]
 }
 
 describe('quota-watch 跨进程词表 parity（dmg-r1-6）', () => {
@@ -99,5 +130,15 @@ describe('quota-watch 跨进程词表 parity（dmg-r1-6）', () => {
       expect(MSG_ID_TAG_RE.test(marker)).toBe(true)
       expect(mirror.test(marker)).toBe(true)
     }
+  })
+})
+
+describe('守望 CLI 产物文件名三处字面量 parity（dmg-r2-6）', () => {
+  it('④ quota-watch-constants.ts ↔ bundle-extensions.mjs OUTFILE ↔ verify-staged EXTENSION_CLI_PRODUCTS 三值相等', () => {
+    const tsValue = extractCliFilenameFromConstants(readFileSync(QUOTA_WATCH_CONSTANTS_SRC, 'utf8'))
+    const bundleValue = extractCliFilenameFromBundleScript(readFileSync(BUNDLE_SCRIPT_SRC, 'utf8'))
+    const verifyValue = extractCliFilenameFromVerifyScript(readFileSync(VERIFY_STAGED_SCRIPT_SRC, 'utf8'))
+    expect(bundleValue).toBe(tsValue)
+    expect(verifyValue).toBe(tsValue)
   })
 })
