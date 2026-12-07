@@ -12,6 +12,7 @@ import { Linter } from 'eslint';
 import tseslint from 'typescript-eslint';
 import vueParser from 'vue-eslint-parser';
 import rule from './require-data-owner-annotation.mjs';
+import { loadRegistryEntries } from '../lib/parse-registry.mjs';
 
 const RULE_ID = 'taste/require-data-owner-annotation';
 const STORES_FILE = 'packages/renderer/src/stores/probe.ts';
@@ -73,10 +74,16 @@ test('R3: 同行尾注释 @data-owner P1 → 通过', () => {
   expect(messages).toHaveLength(0);
 });
 
-test('R3: 引用不存在的登记条目 #99 → 报错（条目必须真实——登记表解析驱动）', () => {
-  const messages = lint('// @data-owner #99\nconst cache = new Map()\n');
+test('R3: 引用不存在的登记条目 → 报错（条目必须真实——登记表解析驱动）', () => {
+  // 「不存在」的编号必须按当前登记表动态取：硬编码编号会被后续真实条目占用
+  //（#99 已是 chat-log 回合级在途标记条目），用例本身失真。
+  const entries = loadRegistryEntries();
+  let probe = 1000;
+  while (entries.has(`#${probe}`)) probe += 1;
+  const unknown = `#${probe}`;
+  const messages = lint(`// @data-owner ${unknown}\nconst cache = new Map()\n`);
   expect(messages).toHaveLength(1);
-  expect(messages[0].message).toMatch(/#99/);
+  expect(messages[0].message).toContain(unknown);
 });
 
 test('R3: 函数作用域内声明（非模块级）→ 通过', () => {

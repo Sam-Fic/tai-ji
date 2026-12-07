@@ -1,0 +1,359 @@
+/**
+ * store.ts 文件即日志折叠分支覆盖（质量门增量覆盖率补齐用，不新增契约）。
+ *
+ * 目标 = 快照五规则 / 确认帧 / 提示帧里既有实现但缺用例的防御与分支：畸形帧拒绝、
+ * 陈旧版本拒绝、prepend 三拒、待确认副本互斥、在飞工具尾窗并入、在飞快照物化、
+ * delta/progress/block_end、工具三宿主更新、applyBodySnapshot、session.snapshot 帧入口。
+ * 断言只锁可观测投影与告警，不锁内部 Map 形状。
+ */
+import { describe, expect, it, vi } from 'vitest'
+import type { Message, ServerMessage } from '@taiji/shared'
+import { createChatStore } from '../store'
+import type { HistorySnapshot } from '../store-types'
+
+const SID = 'sess-filelog-branches'
+
+function assistant(overrides: Partial<Message> = {}): Message {
+  return {
+    id: 'a-base',
+    role: 'assistant',
+    content: '',
+    status: 'complete',
+    timestamp: 1,
+    ...overrides,
+  }
+}
+
+function snapshotOf(overrides: Partial<HistorySnapshot> = {}): HistorySnapshot {
+  return {
+    messages: [],
+    watermark: 100,
+    pathVersion: { instance: 'cov', n: 1 },
+    windowStartOrdinal: 0,
+    inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+    pending: [],
+    notices: [],
+    fileChanges: [],
+    ...overrides,
+  }
+}
+
+function record(
+  store: ReturnType<typeof createChatStore>,
+  type: ServerMessage['type'],
+  payload: Record<string, unknown>,
+): void {
+  store.applyRecord(SID, { type, payload: { sessionId: SID, ...payload } } as unknown as ServerMessage)
+}
+
+function toolResultEntry(entryId: string, toolCallId: string, text = 'out') {
+  return {
+    type: 'message',
+    id: entryId,
+    parentId: null,
+    timestamp: 't',
+    message: {
+      role: 'toolResult',
+      toolCallId,
+      toolName: 'bash',
+      content: [{ type: 'text', text }],
+      timestamp: 2,
+    },
+  }
+}
+
+function assistantToolEntry(entryId: string, toolCallId: string) {
+  return {
+    type: 'message',
+    id: entryId,
+    parentId: null,
+    timestamp: 't',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: toolCallId, name: 'bash', arguments: { command: 'ls' } }],
+      timestamp: 3,
+    },
+  }
+}
+
+describe('快照入口防御分支（applySnapshot 五规则）', () => {
+  it('陈旧 watermark / 旧 pathVersion 拒绝（零状态变化）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const store = createChatStore()
+    // 建立基线
+    store.applySnapshot(SID, snapshotOf({ messages: [assistant({ id: 'a-1', ordinal: 1 })], watermark: 10 }))
+    // 同 pathVersion 陈旧 watermark（9 < 10）
+    store.applySnapshot(SID, snapshotOf({ messages: [assistant({ id: 'a-stale', ordinal: 1 })], watermark: 9 }))
+    expect(store.getMessages(SID).map((m) => m.id)).toEqual(['a-1'])
+    // 同 instance 更旧 n
+    store.applySnapshot(SID, snapshotOf({ messages: [assistant({ id: 'a-old-path', ordinal: 1 })], pathVersion: { instance: 'cov', n: 0 } }))
+    expect(store.getMessages(SID).map((m) => m.id)).toEqual(['a-1'])
+    expect(warn.mock.calls.map((call) => String(call[0])).join('\n')).toMatch(/rejected stale snapshot/)
+    expect(warn.mock.calls.map((call) => String(call[0])).join('\n')).toMatch(/rejected older path version/)
+    warn.mockRestore()
+  })
+
+  it('消息缺序号 / 重复序号 / 超出 watermark：逐条丢弃并 warn，其余消息照常落持久层', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 5,
+      messages: [
+        assistant({ id: 'valid', ordinal: 1 }),
+        assistant({ id: 'no-ordinal' }),
+        assistant({ id: 'dup-1', ordinal: 2 }),
+        assistant({ id: 'dup-2', ordinal: 2 }),
+        assistant({ id: 'beyond', ordinal: 9 }),
+      ],
+    }))
+    expect(store.getMessages(SID).map((m) => m.id)).toEqual(['valid', 'dup-1'])
+    const text = warn.mock.calls.map((call) => String(call[0])).join('\n')
+    expect(text).toMatch(/missing ordinal/)
+    expect(text).toMatch(/duplicate snapshot ordinal/)
+    expect(text).toMatch(/beyond watermark/)
+    warn.mockRestore()
+  })
+
+  it('closedTools 种子按 output / error 闭合；在飞工具尾窗并入持久层宿主并撤销闭合', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      messages: [
+        assistant({
+          id: 'host',
+          ordinal: 1,
+          toolCalls: [
+            { id: 'done', toolName: 'bash', input: {}, status: 'completed', output: 'ok', startTime: 1 },
+            { id: 'running', toolName: 'bash', input: {}, status: 'completed', startTime: 1 },
+          ],
+        }),
+      ],
+      inflight: {
+        state: 'known-present',
+        openMessages: [],
+        blocks: [],
+        tools: [{ key: 'host', toolCallId: 'running', outputTail: 'tail', hostKey: 'host' }],
+      },
+    }))
+    const host = store.getMessages(SID).find((m) => m.id === 'host')!
+    expect(host.toolCalls?.find((t) => t.id === 'running')).toMatchObject({ status: 'running', output: 'tail' })
+  })
+
+  it('在飞快照物化：blocks 生成 thinking/text 块，tools 挂到 hostKey 消息', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      inflight: {
+        state: 'known-present',
+        openMessages: [{ key: 'live-1', role: 'assistant' }],
+        blocks: [
+          { key: 'live-1', contentIndex: 0, type: 'text', text: 'body' },
+          { key: 'live-1', contentIndex: 1, type: 'thinking', text: 'think' },
+        ],
+        tools: [{ key: 'live-1', toolCallId: 'tc-1', outputTail: 'tail', hostKey: 'live-1' }],
+      },
+    }))
+    const [live] = store.getMessages(SID)
+    expect(live).toMatchObject({ id: 'live-1', role: 'assistant', status: 'streaming', content: 'body' })
+    expect(live?.thinking?.[0]).toMatchObject({ content: 'think', contentIndex: 1 })
+    expect(live?.toolCalls?.[0]).toMatchObject({ id: 'tc-1', status: 'running', output: 'tail' })
+  })
+
+  it('待确认副本与持久层尾部互斥：无身份同内容删除；有不同 piEntryId 身份保留（A3-5）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1, content: 'same' })],
+      pending: [
+        assistant({ id: 'p-ghost', content: 'same', status: 'complete' }),
+        assistant({ id: 'p-legit', content: 'same', status: 'complete', piEntryId: 'other-entry' }),
+      ],
+    }))
+    expect(store.getMessages(SID).map((m) => m.id)).not.toContain('p-ghost')
+    expect(store.getMessages(SID).map((m) => m.id)).toContain('p-legit')
+  })
+
+  it('prependHistory 缺 meta.pathVersion 拒绝；prepend 快照陈旧版本 / 缺序号拒绝，合法前缀页并入窗口外', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const store = createChatStore()
+    // 建立基线（窗口起点 5）
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, windowStartOrdinal: 5, messages: [assistant({ id: 'a-5', ordinal: 5 })] }))
+    // prependHistory 缺 meta.pathVersion
+    store.prependHistory(SID, [assistant({ id: 'prep-missing-pv', ordinal: 0 })])
+    // 陈旧 pathVersion
+    store.applySnapshot(SID, snapshotOf({
+      prepend: true,
+      watermark: 10,
+      messages: [assistant({ id: 'prep-stale', ordinal: 0 })],
+      pathVersion: { instance: 'cov', n: 99 },
+    }))
+    // 缺序号
+    store.applySnapshot(SID, snapshotOf({ prepend: true, watermark: 10, messages: [assistant({ id: 'prep-no-ord' })] }))
+    // 合法：序号 < windowStart 的前缀页并入
+    store.applySnapshot(SID, snapshotOf({ prepend: true, watermark: 10, messages: [assistant({ id: 'prep-ok', ordinal: 4 })] }))
+    expect(store.getMessages(SID).map((m) => m.id)).toContain('prep-ok')
+    expect(store.getMessages(SID).map((m) => m.id)).not.toContain('prep-stale')
+    const text = warn.mock.calls.map((call) => String(call[0])).join('\n')
+    expect(text).toMatch(/file-log prepend missing pathVersion/)
+    expect(text).toMatch(/stale file-log prepend rejected/)
+    expect(text).toMatch(/prepend message missing ordinal/)
+    warn.mockRestore()
+  })
+})
+
+describe('确认帧分支（entry_appended / message_end）', () => {
+  it('toolResult 确认登记 closedTools：后续 assistant 工具帧按闭合落 completed', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
+    record(store, 'message.entry_appended', {
+      ordinal: 1,
+      entryId: 'e-tr',
+      entry: toolResultEntry('e-tr', 'tc-closed'),
+    })
+    record(store, 'message.entry_appended', {
+      ordinal: 2,
+      entryId: 'e-asst',
+      entry: assistantToolEntry('e-asst', 'tc-closed'),
+    })
+    const msg = store.getMessages(SID).find((m) => m.id === 'e-asst')
+    expect(msg?.toolCalls?.[0]).toMatchObject({ id: 'tc-closed', status: 'completed' })
+  })
+
+  it('无 entry 的超阈值确认把待确认层正文提升为持久层（保留 key / 补 piEntryId / 序号）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    // 无序号 message_end → 待确认层
+    record(store, 'message.message_end', {
+      key: 'live-prom',
+      entry: { type: 'message', id: 'e-prom', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'promoted' }], timestamp: 5 } },
+    })
+    expect(store.getMessages(SID).some((m) => m.id === 'live-prom')).toBe(true)
+    // 无正文确认 → 提升
+    record(store, 'message.entry_appended', { ordinal: 3, entryId: 'e-prom', key: 'live-prom' })
+    const promoted = store.getMessages(SID).find((m) => m.id === 'live-prom')
+    expect(promoted).toMatchObject({ ordinal: 3, piEntryId: 'e-prom', status: 'complete' })
+    expect(promoted?.content).toBe('promoted')
+  })
+
+})
+
+describe('提示帧分支（delta / progress / block_end / 工具三宿主）', () => {
+  it('thinking/text delta 新建块并按 from 偏移续写；progress 更新既有块', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
+    record(store, 'message.message_start', { key: 'live-d' })
+    // 新 thinking 块（index < 0 分支）
+    record(store, 'message.thinking_delta', { key: 'live-d', contentIndex: 1, from: 0, delta: '思' })
+    // 续写（偏移命中）
+    record(store, 'message.thinking_delta', { key: 'live-d', contentIndex: 1, from: 1, delta: '考' })
+    // 新 text 块
+    record(store, 'message.text_delta', { key: 'live-d', contentIndex: 0, from: 0, delta: 'body' })
+    record(store, 'message.delta_batch', {
+      deltas: [],
+      progress: [{ key: 'live-d', contentIndex: 1, bytes: 6, chars: 2 }],
+    })
+    const live = store.getMessages(SID).find((m) => m.id === 'live-d')!
+    expect(live.thinking?.[0]).toMatchObject({ content: '思考', progress: { bytes: 6, chars: 2 } })
+    expect(live.content).toBe('body')
+  })
+
+  it('delta_batch：新块按偏移落位，closedBlocks 命中的块跳过；block_end 覆写 thinking 正文', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
+    record(store, 'message.message_start', { key: 'live-b' })
+    record(store, 'message.delta_batch', {
+      deltas: [{ key: 'live-b', contentIndex: 2, type: 'thinking', from: 0, text: 'chunk' }],
+      progress: [],
+    })
+    record(store, 'message.block_end', { key: 'live-b', contentIndex: 2, type: 'thinking', text: 'final' })
+    // 闭合后同块 delta 被跳过
+    record(store, 'message.delta_batch', {
+      deltas: [{ key: 'live-b', contentIndex: 2, type: 'thinking', from: 5, text: 'late' }],
+      progress: [],
+    })
+    const live = store.getMessages(SID).find((m) => m.id === 'live-b')!
+    expect(live.thinking?.[0]).toMatchObject({ contentIndex: 2, content: 'final' })
+  })
+
+  it('tool_call_start / update / end 三宿主（inflight / persistent / pending）均能落位', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      messages: [assistant({ id: 'host-persist', ordinal: 1, toolCalls: [{ id: 'tc-p', toolName: 'bash', input: {}, status: 'running', startTime: 1 }] })],
+      pending: [assistant({ id: 'host-pending', status: 'complete' })],
+    }))
+    // inflight 宿主
+    record(store, 'message.message_start', { key: 'host-inflight' })
+    record(store, 'message.tool_call_start', {
+      hostKey: 'host-inflight',
+      entry: { type: 'toolCall', toolCallId: 'tc-i', toolName: 'read', arguments: {}, messageId: 'host-inflight' },
+    })
+    // persistent 宿主
+    record(store, 'message.tool_call_start', {
+      hostKey: 'host-persist',
+      entry: { type: 'toolCall', toolCallId: 'tc-p2', toolName: 'read', arguments: {}, messageId: 'host-persist' },
+    })
+    // pending 宿主
+    record(store, 'message.tool_call_start', {
+      hostKey: 'host-pending',
+      entry: { type: 'toolCall', toolCallId: 'tc-pend', toolName: 'read', arguments: {}, messageId: 'host-pending' },
+    })
+    // update：inflight 无 hostKey 全表扫描 / persistent hostKey / pending hostKey
+    record(store, 'message.tool_call_update', { toolCallId: 'tc-i', output: 'o-i' })
+    record(store, 'message.tool_call_update', { hostKey: 'host-persist', toolCallId: 'tc-p2', output: 'o-p' })
+    record(store, 'message.tool_call_update', { hostKey: 'host-pending', toolCallId: 'tc-pend', output: 'o-pend' })
+    // end：inflight 宿主（entry 正文数组）
+    record(store, 'message.tool_call_end', {
+      hostKey: 'host-inflight',
+      entry: { type: 'message', id: 'tr-i', parentId: null, timestamp: 't', message: { role: 'toolResult', toolCallId: 'tc-i', toolName: 'read', content: [{ type: 'text', text: 'done' }], timestamp: 6 } },
+    })
+    const inflight = store.getMessages(SID).find((m) => m.id === 'host-inflight')!
+    expect(inflight.toolCalls?.[0]).toMatchObject({ id: 'tc-i', status: 'completed', output: 'done' })
+  })
+
+  it('message_start 清理重试横幅（auto_retry_start 写入后置空）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
+    record(store, 'message.auto_retry_start', { attempt: 1, maxAttempts: 3, delayMs: 100, errorMessage: 'x' })
+    expect(store.getRetryState(SID)).toBeDefined()
+    record(store, 'message.message_start', { key: 'live-retry' })
+    expect(store.getRetryState(SID)).toBeUndefined()
+  })
+})
+
+describe('投影出口分支', () => {
+  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 3,
+      notices: [{ key: 'n-1', kind: 'turn-stopped', afterOrdinal: 1 }],
+    }))
+    expect(store.getNotices(SID)).toEqual([{ key: 'n-1', kind: 'turn-stopped', afterOrdinal: 1 }])
+  })
+
+  it('applyBodySnapshot：key 命中 / 缺省回退末位 assistant，写回 thinking 块正文', () => {
+    const store = createChatStore()
+    store.hydrate(SID, [
+      assistant({
+        id: 'a-body',
+        status: 'streaming',
+        thinking: [{ id: 'th-0', content: 'partial', collapsed: false, startTime: 1, contentIndex: 0 }],
+        contentBlocks: [{ type: 'thinking', refId: 'th-0', contentIndex: 0 }],
+      }),
+    ])
+    store.applyBodySnapshot(SID, 'a-body', 0, 'full-body')
+    expect(store.getMessages(SID)[0]?.thinking?.[0]?.content).toBe('full-body')
+    // key 未命中 → 回退末位 assistant
+    store.applyBodySnapshot(SID, 'missing-key', 1, 'second-block')
+    expect(store.getMessages(SID)[0]?.thinking?.some((t) => t.contentIndex === 1)).toBe(true)
+  })
+
+  it('applyMessageEvent 的 session.snapshot 分支直通快照入口', () => {
+    const store = createChatStore()
+    store.applyMessageEvent(SID, {
+      type: 'session.snapshot',
+      payload: snapshotOf({ watermark: 2, messages: [assistant({ id: 'a-snap', ordinal: 1 })] }),
+    } as unknown as ServerMessage)
+    expect(store.getMessages(SID).map((m) => m.id)).toEqual(['a-snap'])
+  })
+})

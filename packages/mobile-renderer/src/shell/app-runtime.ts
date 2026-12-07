@@ -508,6 +508,8 @@ export const __testing = {
   errorBarToast,
   /** SessionApiPort 装配断言出口（[u-renderer-entry] 归档 RPC 透传等端口成员形状锁定） */
   sessionApiPort,
+  /** 序号缺口历史整体刷新编排出口（[chat-log filelog F05] 与订阅 gap 端口同源） */
+  refreshHistoryAfterGap,
 }
 
 /** 当前激活 session（响应式） */

@@ -122,6 +122,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         // 设置懒加载错误占位态的自关兜底（宿主 AppShell 装配）：占位表面
         // async-error-fallback-overlay 让位后的消费通道，与 SettingsModal window 兜底同档
         'packages/renderer/src/composables/shell/useSettingsErrorEsc.ts': '未收编模态族（错误占位态自关兜底 + 聚合让位）',
+        // 第 2 层输入编辑态：模型路由卡片的内联改名输入，Esc 取消本次编辑（不关任何浮层，
+        // 无 preventDefault 聚合语义）——与 UserBubbleEditComposer 同档
+        'packages/ui/src/features/settings/provider/RouteCard.vue': '第 2 层输入编辑态（内联改名 Esc 取消编辑）',
       }
       const hits = scanEscConsumers(root)
       const unaccounted = hits.filter(

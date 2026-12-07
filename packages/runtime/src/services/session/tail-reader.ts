@@ -16,7 +16,6 @@ import { TailReaderFileIndex } from './tail-reader-file-index.js'
 import type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery, TailReaderTickTrigger } from './tail-reader-types.js'
 
 export type { TailReaderDeps, TailReaderDump, TailReaderSnapshot, TailReaderSnapshotQuery } from './tail-reader-types.js'
-export { TailReaderRegistry } from './tail-reader-registry.js'
 
 const UNMATCHED_LINE_LIMIT = 256
 const SAMPLE_PRECISION = 3

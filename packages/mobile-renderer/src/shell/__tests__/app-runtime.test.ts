@@ -37,7 +37,7 @@ import {
 } from '@taiji/core'
 // app-runtime 组装在 vi.mock 注册（hoist 先于全部 import 生效）后解析——transport 出口
 // 已是替身，组装链其余保持真实
-import { __testing, appendActionNotice, chatStore, liveStateStore, selectSession } from '../app-runtime'
+import { __testing, appendActionNotice, chatStore, liveStateStore, selectSession, useChatInstance } from '../app-runtime'
 import { errorBarMessage, __testing as errorBarTesting } from '../error-bar'
 import { i18n } from '../../i18n'
 
@@ -47,6 +47,7 @@ const {
   mockArchive,
   mockSwitchSession,
   mockGetHistory,
+  mockSubscribeBody,
   mockCommand,
   mockAppendNotice,
 } = vi.hoisted(() => ({
@@ -56,6 +57,9 @@ const {
   mockSwitchSession: vi.fn(() => Promise.resolve()),
   mockGetHistory: vi.fn(() =>
     Promise.resolve({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
+  ),
+  mockSubscribeBody: vi.fn(() =>
+    Promise.resolve({ from: 0 as const, text: 'body', closed: true, type: 'thinking' as const }),
   ),
   mockCommand: vi.fn(),
   mockAppendNotice: vi.fn(),
@@ -67,7 +71,7 @@ vi.mock('@taiji/core/transport/api', async (importOriginal) => {
 })
 vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
-  return { ...actual, streamSubscribe: mockStreamSubscribe, getHistory: mockGetHistory, appendNotice: mockAppendNotice }
+  return { ...actual, streamSubscribe: mockStreamSubscribe, getHistory: mockGetHistory, appendNotice: mockAppendNotice, subscribeBody: mockSubscribeBody }
 })
 vi.mock('@taiji/core/transport/api/domains/session', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/session')>()
@@ -151,6 +155,51 @@ describe('SessionApiPort 归档 RPC 透传（[u-renderer-entry]）', () => {
   it('archive 成员透传 session.archive（移动壳无归档 UI 入口，端口形状对齐桌面）', async () => {
     await expect(__testing.sessionApiPort.archive!('arc-sid')).resolves.toEqual({ sessionId: 'arc-sid' })
     expect(mockArchive).toHaveBeenCalledWith('arc-sid')
+  })
+})
+
+describe('ChatApiPort 正文按需拉取透传（perf-batch P4）', () => {
+  beforeEach(() => {
+    mockSubscribeBody.mockClear()
+  })
+
+  it('subscribeBody 成员透传 body.subscribe（useChat 点开思考链的壳侧装配源）', async () => {
+    await useChatInstance.subscribeBody('sid-body', 'key-1', 2)
+    expect(mockSubscribeBody).toHaveBeenCalledWith('sid-body', 'key-1', 2)
+  })
+})
+
+describe('序号缺口历史整体刷新编排（[chat-log filelog F05]）', () => {
+  beforeEach(() => {
+    resetChatModuleStateForTest()
+    mockGetHistory.mockClear()
+  })
+
+  it('成功路径：getHistory(reason=reconnect) 后经 chatStore.reconcileHistory 整体替换窗口', async () => {
+    const reconcileSpy = vi.spyOn(chatStore, 'reconcileHistory')
+    __testing.refreshHistoryAfterGap('gap-ok')
+    await vi.waitFor(() => expect(reconcileSpy).toHaveBeenCalled())
+    expect(mockGetHistory).toHaveBeenCalledWith('gap-ok', { reason: 'reconnect' })
+    expect(reconcileSpy).toHaveBeenCalledWith(
+      'gap-ok',
+      [],
+      expect.objectContaining({ truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
+      expect.objectContaining({}),
+    )
+    reconcileSpy.mockRestore()
+  })
+
+  it('失败路径：getHistory reject 时 warn 留痕且不向上抛（fire-and-forget）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockGetHistory.mockRejectedValueOnce(new Error('net down'))
+    expect(() => __testing.refreshHistoryAfterGap('gap-fail')).not.toThrow()
+    await vi.waitFor(() =>
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('history refresh after ordinal gap failed for gap-fail'),
+        expect.any(Error),
+      ),
+    )
+    warnSpy.mockRestore()
   })
 })
 

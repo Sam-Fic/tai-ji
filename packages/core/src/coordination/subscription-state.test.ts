@@ -12,7 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, type Mock, afterEach, beforeAll } from 'vitest'
 import { configureRouteInbound, ROUTE_TABLE, type TransportPorts, type InboundEffects } from './route-inbound'
-import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, setWatermarkAckPort, reportAppliedWatermark, type SubscriptionState } from './subscription-state'
+import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, setWatermarkAckPort, reportAppliedWatermark, subscribeSessionFromOrdinal, setGapHistoryRefreshPort, type SubscriptionState } from './subscription-state'
 import { noteConnectionUnavailable, resetResyncTrigger } from './resync-trigger'
 import { type ServerMessage, PI_RESPAWN_NOTICE_CUSTOM_TYPE, type Message } from '@taiji/shared'
 import { effectScope, ref, nextTick, type Ref } from 'vue'
@@ -2017,5 +2017,138 @@ describe('client.ack 回水位（chat-log conflation-ack）', () => {
     await drainDynamicImports()
     // 重订收敛后按新 seq 空间重新报（旧空间的水位已被重置清零）
     expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 5)
+  })
+})
+
+// ======== [chat-log T-c/F05] subscribeSessionFromOrdinal（ordinal 订阅路径） ========
+// 覆盖 ordinal 订阅的整张快照段消费、gap 基线保守语义、失败消化与水位回报。
+// 端口注入经 setSubscriptionPorts（模块级单例，afterEach 还原，避免污染其他节）。
+describe('subscribeSessionFromOrdinal（ordinal 订阅）', () => {
+  const SID = 's-ord'
+  let replay: Mock
+  let subscribeByOrdinal: Mock
+  let ack: Mock
+  let gapPort: Mock
+
+  beforeEach(() => {
+    resetSubscriptionStates()
+    replay = vi.fn()
+    subscribeByOrdinal = vi.fn()
+    ack = vi.fn()
+    gapPort = vi.fn()
+    setWatermarkAckPort(ack)
+    setGapHistoryRefreshPort(gapPort)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    setGapHistoryRefreshPort(() => {})
+  })
+
+  function fullReply(): Record<string, unknown> {
+    return {
+      snapshot: [msg(5)],
+      stateSnapshot: [msg(5), msg(6)],
+      lastSeq: 6,
+      entries: [{ ordinal: 3, entryId: 'e-3' }],
+      watermark: 7,
+      pathVersion: { instance: 'ord', n: 1 },
+      messages: [],
+      truncated: true,
+      loadedTurns: 2,
+      totalTurnsEstimate: 9,
+      leafEntryId: 'leaf-1',
+      windowStartOrdinal: 0,
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
+  }
+
+  it('ordinal 端口未注入：warn 并直接返回（不抛不挂起）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setSubscriptionPorts({ subscribe: vi.fn(), replay })
+    await expect(subscribeSessionFromOrdinal(SID)).resolves.toBeUndefined()
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('ordinal subscribe port not injected'))).toBe(true)
+  })
+
+  it('成功路径：回放 snapshot / session.snapshot 整段 / entries / stateSnapshot（seq 去重），基线推进 + 回报水位', async () => {
+    subscribeByOrdinal.mockResolvedValue(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await subscribeSessionFromOrdinal(SID, 2, 'reconnect')
+
+    expect(subscribeByOrdinal).toHaveBeenCalledWith(SID, 2, 'reconnect')
+    expect(replay.mock.calls.map(([, m]) => m.type)).toEqual([
+      'session.ping',
+      'session.snapshot',
+      'message.entry_appended',
+      'session.ping',
+    ])
+    const snapshotFrame = replay.mock.calls[1]![1]
+    expect(snapshotFrame.payload).toMatchObject({
+      sessionId: SID,
+      messages: [],
+      truncated: true,
+      loadedTurns: 2,
+      totalTurnsEstimate: 9,
+      watermark: 7,
+      pathVersion: { instance: 'ord', n: 1 },
+      leafEntryId: 'leaf-1',
+      windowStartOrdinal: 0,
+    })
+    // stateSnapshot 的 msg(5) 与 snapshot 已回放 seq 重复 → 跳过；msg(6) 正常回放
+    expect(replay.mock.calls[3]![1].seq).toBe(6)
+    expect(getSubscriptionState(SID)).toEqual({ lastSeenSeq: 6, lastOrdinal: 7, subscribed: true, ackedWatermark: 6 })
+    expect(ack).toHaveBeenCalledWith(SID, 6)
+  })
+
+  it('gap 且无快照段：lastOrdinal 保持原值（不把基线推到 watermark），onGap 由壳层刷新兜底', async () => {
+    subscribeByOrdinal.mockResolvedValueOnce(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await subscribeSessionFromOrdinal(SID, 2, 'reconnect')
+    expect(getSubscriptionState(SID)?.lastOrdinal).toBe(7)
+
+    const onGap = vi.fn()
+    subscribeByOrdinal.mockResolvedValueOnce({
+      snapshot: [],
+      stateSnapshot: [],
+      lastSeq: 20,
+      gap: true,
+      watermark: 99,
+    })
+    await subscribeSessionFromOrdinal(SID, 7, 'reconnect', onGap)
+    expect(onGap).toHaveBeenCalledTimes(1)
+    // 缺口段未被交付：lastOrdinal 停在 7，下一次重订阅仍能拉到缺口
+    expect(getSubscriptionState(SID)?.lastOrdinal).toBe(7)
+  })
+
+  it('订阅 RPC 失败：warn 消化，状态保留未订阅（可重试）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    subscribeByOrdinal.mockRejectedValueOnce(new Error('ws down'))
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await expect(subscribeSessionFromOrdinal(SID)).resolves.toBeUndefined()
+    expect(getSubscriptionState(SID)).toEqual({ lastSeenSeq: 0, lastOrdinal: -1, subscribed: false })
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('ordinal subscribe failed'))).toBe(true)
+  })
+
+  it('client.ack 抛错：warn 留痕（best-effort，不影响主链）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setWatermarkAckPort(() => {
+      throw new Error('ack boom')
+    })
+    subscribeByOrdinal.mockResolvedValue(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await expect(subscribeSessionFromOrdinal(SID)).resolves.toBeUndefined()
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('client.ack failed'))).toBe(true)
+  })
+
+  it('resubscribeAll：ordinal 状态重订遇 gap → 壳层 gap 端口兜底刷新', async () => {
+    subscribeByOrdinal.mockResolvedValueOnce(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await subscribeSessionFromOrdinal(SID, 2, 'reconnect')
+
+    subscribeByOrdinal.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 8, gap: true })
+    resubscribeAll('reconnect')
+    await vi.waitFor(() => expect(gapPort).toHaveBeenCalledWith(SID))
   })
 })
