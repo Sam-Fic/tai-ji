@@ -136,6 +136,8 @@ let llmServer = null
 let instanceChild = null
 let derivedPorts = { vitePort: 0, cdpPort: 0 }
 let cleanupDone = false
+/** dev 实例合并输出（stdout+stderr；就绪判据与失败取证读）。 */
+let instanceOutput = ''
 
 function collectTargetPids() {
   const pids = new Set()
@@ -209,12 +211,28 @@ function derivePorts(name) {
   return { vitePort, cdpPort }
 }
 
-async function main() {
-  await ensureStagedCli()
+/** CDP Runtime.evaluate 的页面求值句柄（attachCdpPage 产物）。 */
+function makeEvaluate(ws) {
+  let evaluateId = 0
+  return (expression) => new Promise((resolveP, rejectP) => {
+    const id = ++evaluateId
+    const onMessage = (event) => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.id === id) {
+        ws.removeEventListener('message', onMessage)
+        if (msg.error !== undefined) rejectP(new Error(msg.error.message))
+        else resolveP(msg.result?.result?.value)
+      }
+    }
+    ws.addEventListener('message', onMessage)
+    ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }))
+  })
+}
 
-  // 装配前端口自检（vite + CDP 双口）：被占 → 占用者含本仓路径 = 本探针链路的残留
-  // （Electron 可能在其 vite 已死后单独存活并继续占 CDP 口——跨次投毒的实证形态），
-  // 按组清扫后复用；否则换实例名重派（dev-instance 恢复动作语义）。
+/** 装配前端口自检（vite + CDP 双口）：被占 → 占用者含本仓路径 = 本探针链路的残留
+ * （Electron 可能在其 vite 已死后单独存活并继续占 CDP 口——跨次投毒的实证形态），
+ * 按组清扫后复用；否则换实例名重派（dev-instance 恢复动作语义）。 */
+async function ensureFreePorts() {
   let instanceName = INSTANCE_NAME
   derivedPorts = derivePorts(instanceName)
   for (let round = 0; ; round++) {
@@ -222,7 +240,7 @@ async function main() {
     const occupants = [...portListenerPids(vitePort), ...portListenerPids(cdpPort)]
     if (occupants.length === 0) {
       log(`ports free (vite ${vitePort} / cdp ${cdpPort})`)
-      break
+      return instanceName
     }
     if (occupantIsOurs(occupants)) {
       log(`ports ${vitePort}/${cdpPort} occupied by repo processes — own leftover, cleaning first`)
@@ -238,16 +256,10 @@ async function main() {
     }
     throw new Error(`foreign processes still hold ports ${vitePort}/${cdpPort} after re-derive: ${occupants.join(',')}`)
   }
+}
 
-  // 数据目录不预创建（模板种子义务在 dev-instance）；同名残留目录 = 本探针上次运行，先清
-  rmSync(DATA_DIR, { recursive: true, force: true })
-
-  mockServer = await startMockQuotaServer([{ body: windowBody(90, 600_000) }, { body: windowBody(10, 500_000) }])
-  const mockPort = mockServer.port
-  // mock LLM（会话模型真实可达——唤醒消息 triggerTurn 开新轮，模型不可达会挂轮/报错）：
-  // OpenAI chat-completions SSE 最简流（verify-provider-live-sync 同款），零 token 零外网
-  llmServer = await startMockLlmServer()
-
+/** dev 实例派生（detached 自成进程组 = 统一清理出口可整组终止；输出缓冲供就绪判据）。 */
+function spawnDevInstance(instanceName) {
   instanceChild = spawn(process.execPath, [
     join(REPO_ROOT, 'apps/electron/scripts/dev-instance.mjs'),
     '--name', instanceName,
@@ -266,7 +278,7 @@ async function main() {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let instanceOutput = ''
+  instanceOutput = ''
   instanceChild.stdout.on('data', (d) => { instanceOutput += String(d) })
   instanceChild.stderr.on('data', (d) => { instanceOutput += String(d) })
   instanceChild.on('exit', (code) => {
@@ -275,7 +287,12 @@ async function main() {
       void cleanup(1)
     }
   })
+}
 
+/** 数据目录种子落地等待 + 守望面文件写入（providers/secrets/模型面/remote-config）。
+ * 数据目录不预创建（模板种子义务在 dev-instance）；providers/secrets/remote-config
+ * 均在模板目录清单之外或其子路径，与种子无竞争。 */
+async function seedWatchSurface(mockPort, llmPort) {
   // 数据目录种子落地（ensureInstanceDir 在前置链之前，秒级出现）→ 立即写守望面文件。
   // 不写 settings.json（模板默认模型预置不被覆盖）；providers/secrets/remote-config 均
   // 在模板目录清单之外或其子路径，与种子无竞争。
@@ -299,7 +316,7 @@ async function main() {
       'e2e-llm': {
         name: 'E2E LLM Provider',
         api: 'openai-completions',
-        baseUrl: `http://127.0.0.1:${llmServer.port}/v1`,
+        baseUrl: `http://127.0.0.1:${llmPort}/v1`,
         models: [{ id: 'e2e-llm-1', name: 'E2E LLM One' }],
       },
     },
@@ -321,8 +338,12 @@ async function main() {
     data: { version: 1, fetchers: { [WATCH_FETCHER_ID]: mockFetcher } },
   }, null, 2))
   log(`watch surface files written into ${DATA_DIR}`)
+  return join(DATA_DIR, 'agent')
+}
 
-  // 就绪判据 1：runtime.port（预算 300s，盖住 dev 前置链全量——首跑根因 ① 的修复点）
+/** 就绪判据三连：runtime.port → listen-ready → 扩展装载行（预算 300s，盖住 dev 前置
+ * 链全量——首跑根因 ① 的修复点）。 */
+async function waitForInstanceReady() {
   const portFile = join(DATA_DIR, 'runtime.port')
   const started = Date.now()
   let lastHeartbeat = 0
@@ -353,8 +374,11 @@ async function main() {
     await sleep(300)
   }
   log(`instance ready (total ${Math.round((Date.now() - started) / 1000)}s)`)
+  return started
+}
 
-  // CDP 接入（页面 URL 属本实例 Vite——防连错实例看旧代码）
+/** CDP 接入（页面 URL 属本实例 Vite——防连错实例看旧代码）→ evaluate 句柄。 */
+async function attachCdpPage(started) {
   let wsUrl = null
   while (wsUrl === null) {
     if (Date.now() - started > READY_TIMEOUT_MS) throw new Error('CDP page timeout')
@@ -366,25 +390,14 @@ async function main() {
     if (wsUrl === null) await sleep(500)
   }
   log('CDP page attached')
-
-  // composer 注入命令 + Enter
   const WebSocket = globalThis.WebSocket
   const ws = new WebSocket(wsUrl)
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j })
-  let evaluateId = 0
-  const evaluate = (expression) => new Promise((resolveP, rejectP) => {
-    const id = ++evaluateId
-    const onMessage = (event) => {
-      const msg = JSON.parse(String(event.data))
-      if (msg.id === id) {
-        ws.removeEventListener('message', onMessage)
-        if (msg.error !== undefined) rejectP(new Error(msg.error.message))
-        else resolveP(msg.result?.result?.value)
-      }
-    }
-    ws.addEventListener('message', onMessage)
-    ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }))
-  })
+  return makeEvaluate(ws)
+}
+
+/** composer 注入命令 + send 按钮点击（contenteditable 输入面 + btn.click 提交）。 */
+async function injectAndSendCommand(evaluate) {
   // 等 Landing composer 出现（app 引导约 10s：vite 按需编译 + bootstrap 五步——
   // bootstrap 完成前 querySelector 恒空，探针必须轮询而非一次性注入）。
   // composer 输入面是 contenteditable（非 textarea——textarea 轮询恒落空，run5 实证），
@@ -419,9 +432,11 @@ async function main() {
   })()`)
   if (sendState !== 'clicked') throw new Error(`send button click failed: ${sendState}`)
   log('send clicked')
+}
 
-  // toast 实时捕获（回执 toast 自动消失——30s 后再读恒空，run7 实证；error/info 回执
-  // 都落 toast-container，首次非空文本即命令回执）
+/** toast 实时捕获（回执 toast 自动消失——30s 后再读恒空，run7 实证；error/info 回执
+ * 都落 toast-container，首次非空文本即命令回执）。返回首个 toast 的读取器。 */
+function startToastWatcher(evaluate) {
   let firstToast = ''
   const toastWatcher = (async () => {
     for (;;) {
@@ -438,8 +453,11 @@ async function main() {
     }
   })()
   void toastWatcher
+  return () => firstToast
+}
 
-  // 守望启动证据：session 树 quota-watch/watch.json（running）
+/** 守望启动证据等待：session 树 quota-watch/watch.json（running）；等待期做失败取证。 */
+async function waitForWatchArmed(evaluate, getFirstToast) {
   const extRoot = join(DATA_DIR, 'ext-sessions')
   let watchDir = null
   const armStart = Date.now()
@@ -453,6 +471,7 @@ async function main() {
     }
     if (watchDir === null) {
       // 失败取证：捕获到的 toast 回执 + composer 残文（未提交形态）+ 会话条目痕迹
+      const firstToast = getFirstToast()
       log(`toast captured: ${firstToast === '' ? '(none within window)' : firstToast.replace(/\n/g, ' | ')}`)
       const composerText = await evaluate(`(document.querySelector('[data-testid="composer-box"]')?.textContent ?? '').slice(0, 200)`)
       log(`composer text now: ${composerText === '' ? '(empty)' : composerText}`)
@@ -463,10 +482,12 @@ async function main() {
   }
   const armedState = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
   if (armedState.status !== 'running') throw new Error(`armed state ${armedState.status}`)
-
   log('watch armed (watch.json running)')
+  return watchDir
+}
 
-  // 守望结束
+/** 守望结束等待 + 会话文件断言：唤醒消息在场 + 命令当轮无模型回复。 */
+async function assertWakeOutcome(watchDir, agentDir) {
   const doneStart = Date.now()
   while (!existsSync(join(watchDir, 'result.json'))) {
     if (Date.now() - doneStart > 60000) throw new Error('result.json timeout')
@@ -474,7 +495,6 @@ async function main() {
   }
   log('watch finished (result.json written)')
 
-  // 会话文件断言：唤醒消息在场 + 命令当轮无模型回复
   let sessionText = ''
   const msgStart = Date.now()
   while (Date.now() - msgStart < 20000) {
@@ -486,6 +506,28 @@ async function main() {
   if (wakeIndex < 0) throw new Error('wake message not found in session files')
   const beforeWake = sessionText.slice(0, wakeIndex)
   if (/"role":"assistant"/.test(beforeWake)) throw new Error('assistant reply found in command turn (expected none)')
+}
+
+async function main() {
+  await ensureStagedCli()
+  const instanceName = await ensureFreePorts()
+
+  // 同名残留目录 = 本探针上次运行，先清
+  rmSync(DATA_DIR, { recursive: true, force: true })
+
+  mockServer = await startMockQuotaServer([{ body: windowBody(90, 600_000) }, { body: windowBody(10, 500_000) }])
+  // mock LLM（会话模型真实可达——唤醒消息 triggerTurn 开新轮，模型不可达会挂轮/报错）：
+  // OpenAI chat-completions SSE 最简流（verify-provider-live-sync 同款），零 token 零外网
+  llmServer = await startMockLlmServer()
+
+  spawnDevInstance(instanceName)
+  const agentDir = await seedWatchSurface(mockServer.port, llmServer.port)
+  const started = await waitForInstanceReady()
+  const evaluate = await attachCdpPage(started)
+  await injectAndSendCommand(evaluate)
+  const getFirstToast = startToastWatcher(evaluate)
+  const watchDir = await waitForWatchArmed(evaluate, getFirstToast)
+  await assertWakeOutcome(watchDir, agentDir)
 
   console.log('quota-watch:finished=1 armed-without-model-turn=1')
   console.log('[e2e] run-gui: PASS')

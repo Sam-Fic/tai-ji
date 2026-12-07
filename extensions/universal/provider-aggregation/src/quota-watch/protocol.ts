@@ -99,23 +99,41 @@ export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约
   requestTimeoutMs?: number
 }
 
+/** 非空字符串判定（guard 规格表共用原子）。 */
+function isNonEmptyString(v: unknown): boolean {
+  return typeof v === 'string' && v !== ''
+}
+
+/** 字段规格表判定（key → check 逐项过；guard 主循环单点）。 */
+function fieldsPass(obj: Record<string, unknown>, checks: ReadonlyArray<readonly [string, (v: unknown) => boolean]>): boolean {
+  return checks.every(([key, check]) => check(obj[key]))
+}
+
+/** 顶层字段规格（frame guard；optional 字段的 undefined 豁免折进 check 闭包）。 */
+const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
+  ['sessionId', isNonEmptyString],
+  ['providerId', isNonEmptyString],
+  ['stateDir', isNonEmptyString],
+  ['credential', isNonEmptyString],
+  ['authKind', (v) => typeof v === 'string'],
+  ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
+]
+
+/** fetcher 内层字段规格（frame guard）。 */
+const FRAME_FETCHER_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
+  ['label', (v) => typeof v === 'string'],
+  ['auth', Array.isArray],
+  ['credential', (v) => typeof v === 'string'],
+]
+
 /** 逐字段入参帧 guard（畸形帧 = 退出码 2，不写结果文件）。 */
 export function isWatchFrame(v: unknown): v is WatchFrame {
   if (typeof v !== 'object' || v === null) return false
   const f = v as Record<string, unknown>
   if (f['version'] !== FRAME_VERSION) return false
-  if (typeof f['sessionId'] !== 'string' || f['sessionId'] === '') return false
-  if (typeof f['providerId'] !== 'string' || f['providerId'] === '') return false
-  if (typeof f['stateDir'] !== 'string' || f['stateDir'] === '') return false
-  if (typeof f['credential'] !== 'string' || f['credential'] === '') return false
-  if (typeof f['authKind'] !== 'string') return false
-  if (f['startedAtMs'] !== undefined && !isFiniteNumber(f['startedAtMs'])) return false
+  if (!fieldsPass(f, FRAME_FIELD_CHECKS)) return false
   if (typeof f['fetcher'] !== 'object' || f['fetcher'] === null) return false
-  const fetcher = f['fetcher'] as Record<string, unknown>
-  if (typeof fetcher['label'] !== 'string') return false
-  if (!Array.isArray(fetcher['auth'])) return false
-  if (typeof fetcher['credential'] !== 'string') return false
-  return true
+  return fieldsPass(f['fetcher'] as Record<string, unknown>, FRAME_FETCHER_FIELD_CHECKS)
 }
 
 // ── 结果文件（result.json；唯一写方 = CLI） ──────────────────────────────
@@ -179,6 +197,25 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v)
 }
 
+/** 有限整数判定（Number.isInteger 天然拒绝 NaN/Infinity/非 number）。 */
+function isFiniteInteger(v: unknown): boolean {
+  return Number.isInteger(v)
+}
+
+/** 非负有限整数判定（pid / polledRounds 共用）。 */
+function isFiniteIntNonNegative(v: unknown): boolean {
+  return Number.isInteger(v) && (v as number) >= 0
+}
+
+/** 控制字符判定（hint / expectedResetAt 的单行文本校验共用字符类）。 */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+/** expectedResetAt 规格：null 豁免；字符串 ≤64 且无控制字符。 */
+function isExpectedResetAt(v: unknown): boolean {
+  if (v === null) return true
+  return typeof v === 'string' && v.length <= 64 && !CONTROL_CHARS.test(v)
+}
+
 /** 五小时窗口快照 guard（result.json 内层字段逐字段校验——card-04-2）。 */
 export function isWatchFiveHourSnapshotValue(v: unknown): v is FiveHourSnapshot {
   if (typeof v !== 'object' || v === null) return false
@@ -195,13 +232,32 @@ function isWatchFailureValue(v: unknown): v is WatchFailure {
   const f = v as Record<string, unknown>
   if (typeof f['reason'] !== 'string' || !isFailureFetchReason(f['reason'])) return false
   if (typeof f['hint'] !== 'string' || f['hint'].length === 0 || f['hint'].length > 1000) return false
-  return !/[\u0000-\u001f\u007f]/.test(f['hint'])
+  return !CONTROL_CHARS.test(f['hint'])
 }
 
 /** 恢复信号 guard。 */
 function isRecoverySignalValue(v: unknown): v is RecoverySignal {
   return v === 'pct-drop' || v === 'used-drop' || v === 'reset-jump'
 }
+
+/** result.json 顶层字段规格（optional 字段的 undefined 豁免、nullable 字段的 null
+ * 豁免折进各自 check 闭包——表项自包含，guard 主循环无逐字段分支）。 */
+const RESULT_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
+  ['sessionId', isNonEmptyString],
+  ['providerId', isNonEmptyString],
+  ['pid', isFiniteIntNonNegative],
+  ['startedAtMs', isFiniteNumber],
+  ['finishedAtMs', isFiniteNumber],
+  ['exitCode', isFiniteInteger],
+  ['reason', isCliFinishReason],
+  ['signal', (v) => v === undefined || isRecoverySignalValue(v)],
+  ['untilMs', (v) => v === null || isFiniteNumber(v)],
+  ['expectedResetAt', isExpectedResetAt],
+  ['polledRounds', isFiniteIntNonNegative],
+  ['firstQuery', (v) => v === null || isWatchFiveHourSnapshotValue(v)],
+  ['lastQuery', (v) => v === null || isWatchFiveHourSnapshotValue(v)],
+  ['failure', (v) => v === undefined || isWatchFailureValue(v)],
+]
 
 /**
  * result.json guard（对账读侧防恶意/损坏盘上形态）：顶层类型之外逐字段校验内层
@@ -212,23 +268,7 @@ export function isWatchResultFile(v: unknown): v is WatchResultFile {
   if (typeof v !== 'object' || v === null) return false
   const r = v as Record<string, unknown>
   if (r['version'] !== WATCH_RESULT_VERSION) return false
-  if (typeof r['sessionId'] !== 'string' || r['sessionId'] === '') return false
-  if (typeof r['providerId'] !== 'string' || r['providerId'] === '') return false
-  if (!isFiniteNumber(r['pid']) || !Number.isInteger(r['pid']) || r['pid'] < 0) return false
-  if (!isFiniteNumber(r['startedAtMs'])) return false
-  if (!isFiniteNumber(r['finishedAtMs'])) return false
-  if (!isFiniteNumber(r['exitCode']) || !Number.isInteger(r['exitCode'])) return false
-  if (!isCliFinishReason(r['reason'])) return false
-  if (r['signal'] !== undefined && !isRecoverySignalValue(r['signal'])) return false
-  if (r['untilMs'] !== null && !isFiniteNumber(r['untilMs'])) return false
-  if (r['expectedResetAt'] !== null
-    && (typeof r['expectedResetAt'] !== 'string' || r['expectedResetAt'].length > 64 || /[\u0000-\u001f\u007f]/.test(r['expectedResetAt']))) return false
-  if (!isFiniteNumber(r['polledRounds']) || !Number.isInteger(r['polledRounds']) || r['polledRounds'] < 0) return false
-  for (const key of ['firstQuery', 'lastQuery'] as const) {
-    if (r[key] !== null && !isWatchFiveHourSnapshotValue(r[key])) return false
-  }
-  if (r['failure'] !== undefined && !isWatchFailureValue(r['failure'])) return false
-  return true
+  return fieldsPass(r, RESULT_FIELD_CHECKS)
 }
 
 // ── 状态文件（watch.json；唯一写方 = 扩展） ─────────────────────────────

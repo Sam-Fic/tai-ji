@@ -158,11 +158,8 @@ if (scenario === 'unresolved') {
 
 // ── R1-R3 / R5：起守望链路（set_model → prompt → watch.json 断言 → 结果落定） ──
 
-async function runArmScenario(name, cfg) {
-  const mock = await startMockQuotaServer(cfg.responses)
-  const { dataDir } = cfg.fixture !== undefined ? cfg.fixture(mock.port) : setupWatchDataDir(mock.port)
-  const sessionDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-sessions-'))
-
+/** arm 场景的 pi rpc 会话装配（child + stderr 缓冲 + rpc 客户端 + notify 捕获）。 */
+function spawnArmRpcSession(sessionDir, dataDir) {
   const child = spawn(PI_BIN, [
     '-ne', '--mode', 'rpc',
     '--session-dir', sessionDir,
@@ -175,7 +172,6 @@ async function runArmScenario(name, cfg) {
   })
   let stderrBuf = ''
   child.stderr.on('data', (d) => { stderrBuf += String(d) })
-
   const pending = new Map()
   const notifies = []
   let seq = 0
@@ -196,7 +192,6 @@ async function runArmScenario(name, cfg) {
       }
     }
   })
-
   function rpc(type, params = {}, timeoutMs = 30000) {
     const id = `c${++seq}`
     return new Promise((resolveP, rejectP) => {
@@ -205,6 +200,125 @@ async function runArmScenario(name, cfg) {
       child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n')
     })
   }
+  return { child, rpc, notifies, stderr: () => stderrBuf }
+}
+
+/** 起守望后的文件证据等待：watch dir → watch.json(running) → result.json → 终态。 */
+async function waitForWatchOutcome(dataDir) {
+  // watch.json 出现 = CLI 已起（session 树 quota-watch 域）
+  const extSessionsRoot = join(dataDir, 'ext-sessions')
+  await waitFor(() => existsSync(extSessionsRoot) && readdirSync(extSessionsRoot).length > 0, 15000, 'watch dir created')
+  const sessionId = readdirSync(extSessionsRoot)[0]
+  const watchDir = join(extSessionsRoot, sessionId, 'quota-watch')
+  await waitFor(() => existsSync(join(watchDir, 'watch.json')), 10000, 'watch.json created')
+  const state = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
+  if (state.status !== 'running') throw new Error(`watch state after arm: ${state.status}`)
+
+  // 结果落定
+  await waitFor(() => existsSync(join(watchDir, 'result.json')), 60000, 'result.json written')
+  await waitFor(() => {
+    const s = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
+    return s.status !== 'running'
+  }, 20000, 'watch state terminal')
+  const finalState = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
+  const result = JSON.parse(readFileSync(join(watchDir, 'result.json'), 'utf8'))
+  return { watchDir, finalState, result }
+}
+
+/** 会话文件证据收集：唤醒消息条目 + 自定义断言针（各自按 cfg 字段决定是否等待）。 */
+async function collectSessionEvidence(cfg, sessionDir, finalState) {
+  // 会话文件里的唤醒消息条目（expectSessionMessage === true 才等待；路由场景只断言
+  // target/provider，投递链路由 T2 覆盖）
+  let sessionHasMessage = false
+  if (cfg.expectSessionMessage === true) {
+    let sessionText = ''
+    await waitFor(() => {
+      const files = readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl'))
+      sessionText = files.map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
+      sessionHasMessage = sessionText.includes('quota-watch:finished')
+      return sessionHasMessage || finalState.status === 'failed'
+    }, 20000, 'session wake message')
+    sessionHasMessage = sessionText.includes('quota-watch:finished')
+  }
+
+  // 自定义会话断言针（B-lifecycle cli-failure 用；既有场景不设置本字段，断言面不变）
+  let sessionNeedleHit = false
+  if (cfg.expectSessionNeedle !== undefined) {
+    let needleText = ''
+    await waitFor(() => {
+      const files = readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl'))
+      needleText = files.map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
+      return needleText.includes(cfg.expectSessionNeedle)
+    }, 20000, `session needle: ${cfg.expectSessionNeedle}`)
+    sessionNeedleHit = needleText.includes(cfg.expectSessionNeedle)
+  }
+  return { sessionHasMessage, sessionNeedleHit }
+}
+
+/** 场景断言（reason / 会话消息 / needle / target 任一不符 = FAIL 退出）。 */
+function assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, cleanup) {
+  const { sessionHasMessage, sessionNeedleHit } = evidence
+  if (result.reason !== cfg.expectReason) {
+    console.error(`[e2e] FAIL reason ${result.reason} != ${cfg.expectReason}\nstderr=${stderrBuf.slice(0, 2000)}`)
+    cleanup(1)
+  }
+  if (cfg.expectSessionMessage === true && !sessionHasMessage) {
+    console.error('[e2e] FAIL: wake message (quota-watch:finished) not found in session file')
+    cleanup(1)
+  }
+  if (cfg.expectSessionNeedle !== undefined && !sessionNeedleHit) {
+    console.error(`[e2e] FAIL: session needle (${cfg.expectSessionNeedle}) not found in session file`)
+    cleanup(1)
+  }
+  if (cfg.expectTarget !== undefined) {
+    const targetOk = finalState.target.kind === cfg.expectTarget.kind
+      && finalState.providerId === cfg.expectTarget.providerId
+    if (!targetOk) {
+      console.error(`[e2e] FAIL target: expected ${JSON.stringify(cfg.expectTarget)}, got ${JSON.stringify({ kind: finalState.target.kind, providerId: finalState.providerId, routeId: finalState.target.routeId, memberRef: finalState.target.memberRef })}`)
+      cleanup(1)
+    }
+    console.log(`[e2e] ok target: ${finalState.target.kind} → ${finalState.providerId}`)
+  }
+}
+
+/** files 场景 schema 核验（三件套字段齐 + 日志非空 + 无 .tmp 残留 + explicit 目标）。 */
+function assertSchema(cfg, watchDir, finalState, result, cleanup) {
+  if (cfg.schemaCheck !== true) return
+  const stateFields = ['version', 'sessionId', 'status', 'providerId', 'target', 'pid', 'startedAtMs', 'untilMs', 'delivered', 'updatedAtMs']
+  const resultFields = ['version', 'sessionId', 'providerId', 'pid', 'startedAtMs', 'finishedAtMs', 'exitCode', 'reason', 'untilMs', 'expectedResetAt', 'firstQuery', 'lastQuery', 'polledRounds']
+  const missingState = stateFields.filter((f) => finalState[f] === undefined)
+  const missingResult = resultFields.filter((f) => result[f] === undefined)
+  const logExists = existsSync(join(watchDir, 'watch.log')) && readFileSync(join(watchDir, 'watch.log'), 'utf8').length > 0
+  const residue = readdirSync(watchDir).filter((f) => f.endsWith('.tmp'))
+  const targetKindOk = finalState.target.kind === 'explicit'
+  const ok = missingState.length === 0 && missingResult.length === 0 && logExists && residue.length === 0 && targetKindOk
+    && finalState.version === 1 && result.version === 1
+  if (!ok) {
+    console.error(`[e2e] FAIL schema: missingState=${missingState} missingResult=${missingResult} logExists=${logExists} residue=${residue} target=${JSON.stringify(finalState.target)}`)
+    cleanup(1)
+  }
+  console.log('schema-ok=1')
+}
+
+/** 场景结果摘要行（PASS 前的人读输出）。 */
+function printScenarioSummary(name, cfg, watchDir, finalState, result, evidence) {
+  const { sessionHasMessage, sessionNeedleHit } = evidence
+  let output = `scenario=${name} reason=${result.reason} status=${finalState.status} delivered=${finalState.delivered} `
+  output += `ext-sessions=${watchDir.includes('ext-sessions')} `
+  output += sessionHasMessage ? 'quota-watch:finished=1 ' : 'quota-watch:finished=0 '
+  output += `target=${finalState.target.kind} provider=${finalState.providerId} `
+  if (result.expectedResetAt !== null) output += `expected-reset=${result.expectedResetAt} `
+  output += `polled-rounds=${result.polledRounds}`
+  if (cfg.expectSessionNeedle !== undefined) output += ` session-needle=${cfg.expectSessionNeedle}-${sessionNeedleHit ? 'hit' : 'miss'}`
+  console.log(output)
+}
+
+async function runArmScenario(name, cfg) {
+  const mock = await startMockQuotaServer(cfg.responses)
+  const { dataDir } = cfg.fixture !== undefined ? cfg.fixture(mock.port) : setupWatchDataDir(mock.port)
+  const sessionDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-sessions-'))
+
+  const { child, rpc, stderr } = spawnArmRpcSession(sessionDir, dataDir)
 
   function cleanup(code) {
     try { child.kill('SIGKILL') } catch {}
@@ -227,102 +341,18 @@ async function runArmScenario(name, cfg) {
     const res = await rpc('prompt', { message: cfg.args }, 30000)
     if (res.success === false) throw new Error(`quota-wait command failed: ${res.error}`)
 
-    // watch.json 出现 = CLI 已起（session 树 quota-watch 域）
-    const extSessionsRoot = join(dataDir, 'ext-sessions')
-    await waitFor(() => existsSync(extSessionsRoot) && readdirSync(extSessionsRoot).length > 0, 15000, 'watch dir created')
-    const sessionId = readdirSync(extSessionsRoot)[0]
-    const watchDir = join(extSessionsRoot, sessionId, 'quota-watch')
-    await waitFor(() => existsSync(join(watchDir, 'watch.json')), 10000, 'watch.json created')
-    const state = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
-    if (state.status !== 'running') throw new Error(`watch state after arm: ${state.status}`)
+    const { watchDir, finalState, result } = await waitForWatchOutcome(dataDir)
+    const evidence = await collectSessionEvidence(cfg, sessionDir, finalState)
 
-    // 结果落定
-    await waitFor(() => existsSync(join(watchDir, 'result.json')), 60000, 'result.json written')
-    await waitFor(() => {
-      const s = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
-      return s.status !== 'running'
-    }, 20000, 'watch state terminal')
-    const finalState = JSON.parse(readFileSync(join(watchDir, 'watch.json'), 'utf8'))
-    const result = JSON.parse(readFileSync(join(watchDir, 'result.json'), 'utf8'))
-
-    // 会话文件里的唤醒消息条目（expectSessionMessage === true 才等待；路由场景只断言
-    // target/provider，投递链路由 T2 覆盖）
-    let sessionHasMessage = false
-    if (cfg.expectSessionMessage === true) {
-      let sessionText = ''
-      await waitFor(() => {
-        const files = readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl'))
-        sessionText = files.map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
-        sessionHasMessage = sessionText.includes('quota-watch:finished')
-        return sessionHasMessage || finalState.status === 'failed'
-      }, 20000, 'session wake message')
-      sessionHasMessage = sessionText.includes('quota-watch:finished')
-    }
-
-    // 自定义会话断言针（B-lifecycle cli-failure 用；既有场景不设置本字段，断言面不变）
-    let sessionNeedleHit = false
-    if (cfg.expectSessionNeedle !== undefined) {
-      let needleText = ''
-      await waitFor(() => {
-        const files = readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl'))
-        needleText = files.map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
-        return needleText.includes(cfg.expectSessionNeedle)
-      }, 20000, `session needle: ${cfg.expectSessionNeedle}`)
-      sessionNeedleHit = needleText.includes(cfg.expectSessionNeedle)
-    }
-
-    let output = `scenario=${name} reason=${result.reason} status=${finalState.status} delivered=${finalState.delivered} `
-    output += `ext-sessions=${watchDir.includes('ext-sessions')} `
-    output += sessionHasMessage ? 'quota-watch:finished=1 ' : 'quota-watch:finished=0 '
-    output += `target=${finalState.target.kind} provider=${finalState.providerId} `
-    if (result.expectedResetAt !== null) output += `expected-reset=${result.expectedResetAt} `
-    output += `polled-rounds=${result.polledRounds}`
-    if (cfg.expectSessionNeedle !== undefined) output += ` session-needle=${cfg.expectSessionNeedle}-${sessionNeedleHit ? 'hit' : 'miss'}`
-    console.log(output)
-
-    if (result.reason !== cfg.expectReason) {
-      console.error(`[e2e] FAIL reason ${result.reason} != ${cfg.expectReason}\nstderr=${stderrBuf.slice(0, 2000)}`)
-      cleanup(1)
-    }
-    if (cfg.expectSessionMessage === true && !sessionHasMessage) {
-      console.error('[e2e] FAIL: wake message (quota-watch:finished) not found in session file')
-      cleanup(1)
-    }
-    if (cfg.expectSessionNeedle !== undefined && !sessionNeedleHit) {
-      console.error(`[e2e] FAIL: session needle (${cfg.expectSessionNeedle}) not found in session file`)
-      cleanup(1)
-    }
-    if (cfg.expectTarget !== undefined) {
-      const targetOk = finalState.target.kind === cfg.expectTarget.kind
-        && finalState.providerId === cfg.expectTarget.providerId
-      if (!targetOk) {
-        console.error(`[e2e] FAIL target: expected ${JSON.stringify(cfg.expectTarget)}, got ${JSON.stringify({ kind: finalState.target.kind, providerId: finalState.providerId, routeId: finalState.target.routeId, memberRef: finalState.target.memberRef })}`)
-        cleanup(1)
-      }
-      console.log(`[e2e] ok target: ${finalState.target.kind} → ${finalState.providerId}`)
-    }
-
-    if (cfg.schemaCheck === true) {
-      const stateFields = ['version', 'sessionId', 'status', 'providerId', 'target', 'pid', 'startedAtMs', 'untilMs', 'delivered', 'updatedAtMs']
-      const resultFields = ['version', 'sessionId', 'providerId', 'pid', 'startedAtMs', 'finishedAtMs', 'exitCode', 'reason', 'untilMs', 'expectedResetAt', 'firstQuery', 'lastQuery', 'polledRounds']
-      const missingState = stateFields.filter((f) => finalState[f] === undefined)
-      const missingResult = resultFields.filter((f) => result[f] === undefined)
-      const logExists = existsSync(join(watchDir, 'watch.log')) && readFileSync(join(watchDir, 'watch.log'), 'utf8').length > 0
-      const residue = readdirSync(watchDir).filter((f) => f.endsWith('.tmp'))
-      const targetKindOk = finalState.target.kind === 'explicit'
-      const ok = missingState.length === 0 && missingResult.length === 0 && logExists && residue.length === 0 && targetKindOk
-        && finalState.version === 1 && result.version === 1
-      if (!ok) {
-        console.error(`[e2e] FAIL schema: missingState=${missingState} missingResult=${missingResult} logExists=${logExists} residue=${residue} target=${JSON.stringify(finalState.target)}`)
-        cleanup(1)
-      }
-      console.log('schema-ok=1')
-    }
+    printScenarioSummary(name, cfg, watchDir, finalState, result, evidence)
+    const stderrBuf = stderr()
+    assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, cleanup)
+    assertSchema(cfg, watchDir, finalState, result, cleanup)
 
     console.log(`[e2e] run-arm ${name}: PASS`)
     cleanup(0)
   } catch (err) {
-    console.error(`[e2e] FAIL: ${err.message}\nstderr=${stderrBuf.slice(0, 2000)}`)
+    console.error(`[e2e] FAIL: ${err.message}\nstderr=${stderr().slice(0, 2000)}`)
     cleanup(1)
   }
 }

@@ -215,6 +215,199 @@ function finishTerminated(
   }))
 }
 
+/** 首查失败终态出口（reason 失败 / 抛错两形态共用装配）。 */
+function finishFirstQueryFailure(
+  frame: WatchFrame,
+  pid: number,
+  startedAtMs: number,
+  reason: WatchFetchFailureReason,
+  thrownMessage: string | null,
+): never {
+  if (thrownMessage !== null) log(`first query threw: ${thrownMessage}`)
+  else log(`first query failed (${reason}): ${FAILURE_HINTS[reason]}`)
+  finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+    exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
+    reason: 'first-query-failed',
+    expectedResetAt: null,
+    firstQuery: null,
+    lastQuery: null,
+    polledRounds: 0,
+    failure: { reason, hint: FAILURE_HINTS[reason] },
+  }))
+}
+
+/** no-window 终态出口（首查无窗口 / 缺省截止无从推导两处共用）。 */
+function finishNoWindow(
+  frame: WatchFrame,
+  pid: number,
+  startedAtMs: number,
+  snapshot: FiveHourSnapshot,
+  message: string,
+): never {
+  log(message)
+  finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+    exitCode: CLI_EXIT_NO_WINDOW,
+    reason: 'no-window',
+    expectedResetAt: null,
+    firstQuery: snapshot,
+    lastQuery: snapshot,
+    polledRounds: 0,
+  }))
+}
+
+/** 到点终态出口（唤醒前后两处共用装配）。 */
+function finishDeadline(
+  frame: WatchFrame,
+  pid: number,
+  startedAtMs: number,
+  expectedResetAt: string | null,
+  firstQuery: FiveHourSnapshot,
+  lastQuery: FiveHourSnapshot | null,
+  rounds: number,
+): never {
+  log(`${CLI_MARKER_DEADLINE} deadline reached`)
+  finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
+    exitCode: 0,
+    reason: 'deadline',
+    expectedResetAt,
+    firstQuery,
+    lastQuery,
+    polledRounds: rounds,
+  }))
+}
+
+/** 首查（终止优先语义 + 两类失败出口都在本段收口；成功返回快照与原始 wins）。 */
+async function runFirstQuery(
+  frame: WatchFrame,
+  pid: number,
+  startedAtMs: number,
+  isTerminated: () => boolean,
+): Promise<{ snapshot: FiveHourSnapshot; wins: readonly unknown[] }> {
+  try {
+    const outcome = await queryOnce(frame)
+    if (!outcome.ok) {
+      // 首查在途收到 stop：终止语义优先于失败语义（扩展侧 STOP 已落终态，不再收失败消息）
+      if (isTerminated()) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
+      finishFirstQueryFailure(frame, pid, startedAtMs, outcome.reason, null)
+    }
+    return outcome
+  } catch (err) {
+    if (isTerminated()) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
+    finishFirstQueryFailure(frame, pid, startedAtMs, 'network', err instanceof Error ? err.message : String(err))
+  }
+}
+
+/** 轮询唤醒窗与睡眠（sleep 与 SIGTERM 边沿 race：stop 通道即刻唤醒，不盲等剩余 interval）。 */
+async function awaitNextWake(
+  pollIntervalMs: number,
+  deadline: number,
+  resetDeadline: number,
+  terminatedEdge: Promise<void>,
+): Promise<void> {
+  const wakeAt = Math.min(Date.now() + pollIntervalMs, deadline, resetDeadline)
+  await Promise.race([sleep(wakeAt - Date.now()), terminatedEdge])
+}
+
+/** 轮询循环共享的不可变装配（变量态 baseline/lastQuery/failures/rounds 留在 pollLoop 内）。 */
+interface PollLoopContext {
+  frame: WatchFrame
+  pid: number
+  startedAtMs: number
+  expectedResetAt: string | null
+  firstSnapshot: FiveHourSnapshot
+  defaultDeadlineMs: number
+  resetDeadline: number
+  pollIntervalMs: number
+  maxConsecutiveFailures: number
+  hostless: () => boolean
+  isTerminated: () => boolean
+  terminatedEdge: Promise<void>
+}
+
+/** 本轮截止时刻：缺省推导；无宿主收尾再取 min(预计重置点 + 缓冲, until)（G11——宿主
+ * 退出后显式长 until 不再有效，守到窗口翻新即留结果转对账补送）。 */
+function pollDeadline(ctx: PollLoopContext): number {
+  if (ctx.hostless() && ctx.frame.untilMs !== undefined) return Math.min(ctx.resetDeadline, ctx.frame.untilMs)
+  return ctx.defaultDeadlineMs
+}
+
+/** 轮询查询段：查询成功走恢复判定（recovered 出口），失败累计并按上限收口。 */
+async function runPollStep(
+  ctx: PollLoopContext,
+  baseline: FiveHourSnapshot,
+  lastQuery: FiveHourSnapshot | null,
+  rounds: number,
+  failures: number,
+): Promise<{ baseline: FiveHourSnapshot; lastQuery: FiveHourSnapshot; failures: number }> {
+  const finishTerminatedNow = (snapshot: FiveHourSnapshot): never =>
+    finishTerminated(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, snapshot, rounds)
+  try {
+    const outcome = await queryOnce(ctx.frame)
+    if (!outcome.ok) throw new Error(outcome.reason)
+    const cur = outcome.snapshot
+    // SIGTERM 落在查询在途（card-01-1）：响应返回后先复查终止标志，不再执行
+    // 恢复判定与 recovered 写盘——终止语义优先于恢复语义。
+    if (ctx.isTerminated()) finishTerminatedNow(cur)
+    const signal = detectRecovery(baseline, cur)
+    if (signal !== null) {
+      log(`${CLI_MARKER_RECOVERED} signal=${signal}, 5h used ${cur.pct ?? '--'}%`)
+      finish(ctx.frame.stateDir, buildResult(ctx.frame, ctx.pid, ctx.startedAtMs, {
+        exitCode: 0,
+        reason: 'recovered',
+        signal,
+        expectedResetAt: ctx.expectedResetAt,
+        firstQuery: ctx.firstSnapshot,
+        lastQuery: cur,
+        polledRounds: rounds,
+      }))
+    }
+    log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
+    return { baseline: cur, lastQuery: cur, failures: 0 }
+  } catch (err) {
+    const reason: WatchFetchFailureReason = err instanceof Error && isFailureFetchReason(err.message) ? err.message : 'network'
+    const nextFailures = failures + 1
+    log(`round ${rounds} query failed (${reason}), consecutive ${nextFailures}/${ctx.maxConsecutiveFailures}`)
+    if (nextFailures >= ctx.maxConsecutiveFailures) {
+      // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
+      // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
+      if (ctx.isTerminated()) finishTerminatedNow(lastQuery ?? ctx.firstSnapshot)
+      log(`consecutive ${ctx.maxConsecutiveFailures} failures — giving up (exit 4)`)
+      finish(ctx.frame.stateDir, buildResult(ctx.frame, ctx.pid, ctx.startedAtMs, {
+        exitCode: CLI_EXIT_POLL_FAILED,
+        reason: 'poll-failed',
+        expectedResetAt: ctx.expectedResetAt,
+        firstQuery: ctx.firstSnapshot,
+        lastQuery,
+        polledRounds: rounds,
+        failure: { reason, hint: FAILURE_HINTS[reason] },
+      }))
+    }
+    return { baseline, lastQuery: lastQuery ?? ctx.firstSnapshot, failures: nextFailures }
+  }
+}
+
+/** 轮询主循环（恢复信号 / 到点 / 终止 / 放弃四出口全在本段，恒以终态退出不返回）。 */
+async function pollLoop(ctx: PollLoopContext): Promise<never> {
+  let baseline = ctx.firstSnapshot
+  let lastQuery: FiveHourSnapshot | null = ctx.firstSnapshot
+  let failures = 0
+  let rounds = 0
+  for (;;) {
+    if (ctx.isTerminated()) finishTerminated(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, lastQuery, rounds)
+    const deadline = pollDeadline(ctx)
+    if (Date.now() >= deadline) finishDeadline(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, lastQuery, rounds)
+    await awaitNextWake(ctx.pollIntervalMs, deadline, ctx.resetDeadline, ctx.terminatedEdge)
+    // stop 唤醒即刻收尾，不为凑整轮次多发一次查询
+    if (ctx.isTerminated()) continue
+    if (Date.now() >= deadline) finishDeadline(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, lastQuery, rounds)
+    rounds += 1
+    const step = await runPollStep(ctx, baseline, lastQuery, rounds, failures)
+    baseline = step.baseline
+    lastQuery = step.lastQuery
+    failures = step.failures
+  }
+}
+
 async function main(): Promise<void> {
   const frame = await readFrame()
   if (frame === null) {
@@ -251,54 +444,16 @@ async function main(): Promise<void> {
     terminated = true
     notifyTerminated?.()
   })
+  const isTerminated = () => terminated
 
   // 首查
-  let first: { snapshot: FiveHourSnapshot; wins: readonly unknown[] }
-  try {
-    const outcome = await queryOnce(frame)
-    if (!outcome.ok) {
-      // 首查在途收到 stop：终止语义优先于失败语义（扩展侧 STOP 已落终态，不再收失败消息）
-      if (terminated) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
-      log(`first query failed (${outcome.reason}): ${FAILURE_HINTS[outcome.reason]}`)
-      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-        exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
-        reason: 'first-query-failed',
-        expectedResetAt: null,
-        firstQuery: null,
-        lastQuery: null,
-        polledRounds: 0,
-        failure: { reason: outcome.reason, hint: FAILURE_HINTS[outcome.reason] },
-      }))
-    }
-    first = outcome
-  } catch (err) {
-    const reason: WatchFetchFailureReason = 'network'
-    if (terminated) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
-    log(`first query threw: ${err instanceof Error ? err.message : String(err)}`)
-    finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-      exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
-      reason: 'first-query-failed',
-      expectedResetAt: null,
-      firstQuery: null,
-      lastQuery: null,
-      polledRounds: 0,
-      failure: { reason, hint: FAILURE_HINTS[reason] },
-    }))
-  }
+  const first = await runFirstQuery(frame, pid, startedAtMs, isTerminated)
 
   // 首查在途收到 stop：终止优先于 no-window / 到点判定（此时 lastQuery 尚未产生）
   if (terminated) finishTerminated(frame, pid, startedAtMs, null, first.snapshot, null, 0)
 
   if (isNoWindowData(first.snapshot)) {
-    log('no 5h window data for this plan (exit 5)')
-    finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-      exitCode: CLI_EXIT_NO_WINDOW,
-      reason: 'no-window',
-      expectedResetAt: null,
-      firstQuery: first.snapshot,
-      lastQuery: first.snapshot,
-      polledRounds: 0,
-    }))
+    finishNoWindow(frame, pid, startedAtMs, first.snapshot, 'no 5h window data for this plan (exit 5)')
   }
 
   // 预计重置点（首查得出的窗口重置时刻；缺省截止 = 重置点 + 缓冲，G2）
@@ -307,112 +462,30 @@ async function main(): Promise<void> {
     : null
   const expectedResetAt = expectedResetAtMs !== null ? new Date(expectedResetAtMs).toISOString() : null
   log(`first query: 5h used ${first.snapshot.pct ?? '--'}%, reset in ${first.snapshot.resetSec ?? '--'}s${expectedResetAt !== null ? ` (at ${expectedResetAt})` : ''}`)
+  // 重置窗口缺省截止（null = 无重置点：Number.POSITIVE_INFINITY 不约束唤醒窗）
+  const resetDeadline = expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY
 
   // 缺省截止一次推导（显式 until 优先 / 重置点 + 缓冲；null = 无重置点且未给 until，
   // 无从守起 → 按 no-window 收尾，不允许无界等待——design.md 显式不做表）
   const defaultDeadlineMs = resolveDefaultDeadlineMs(frame.untilMs, expectedResetAtMs, resetBufferMs)
   if (defaultDeadlineMs === null) {
-    log('no window reset time and no explicit deadline — nothing to wait for (exit 5)')
-    finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-      exitCode: CLI_EXIT_NO_WINDOW,
-      reason: 'no-window',
-      expectedResetAt: null,
-      firstQuery: first.snapshot,
-      lastQuery: first.snapshot,
-      polledRounds: 0,
-    }))
+    finishNoWindow(frame, pid, startedAtMs, first.snapshot, 'no window reset time and no explicit deadline — nothing to wait for (exit 5)')
   }
 
-  // 轮询
-  let baseline = first.snapshot
-  let lastQuery: FiveHourSnapshot | null = first.snapshot
-  let failures = 0
-  let rounds = 0
-  for (;;) {
-    if (terminated) finishTerminated(frame, pid, startedAtMs, expectedResetAt, first.snapshot, lastQuery, rounds)
-    // 截止时刻：缺省推导；无宿主收尾再取 min(预计重置点 + 缓冲, until)（G11——宿主
-    // 退出后显式长 until 不再有效，守到窗口翻新即留结果转对账补送）
-    let deadline: number = defaultDeadlineMs
-    if (hostless && frame.untilMs !== undefined) {
-      deadline = Math.min(expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY, frame.untilMs)
-    }
-    if (Date.now() >= deadline) {
-      log(`${CLI_MARKER_DEADLINE} deadline reached`)
-      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-        exitCode: 0,
-        reason: 'deadline',
-        expectedResetAt,
-        firstQuery: first.snapshot,
-        lastQuery,
-        polledRounds: rounds,
-      }))
-    }
-    const wakeAt = Math.min(
-      Date.now() + pollIntervalMs,
-      deadline,
-      expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY,
-    )
-    // sleep 与 SIGTERM 边沿 race：stop 通道即刻唤醒，不盲等剩余 interval
-    await Promise.race([sleep(wakeAt - Date.now()), terminatedEdge])
-    // stop 唤醒即刻收尾，不为凑整轮次多发一次查询
-    if (terminated) continue
-    if (Date.now() >= deadline) {
-      log(`${CLI_MARKER_DEADLINE} deadline reached`)
-      finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-        exitCode: 0,
-        reason: 'deadline',
-        expectedResetAt,
-        firstQuery: first.snapshot,
-        lastQuery,
-        polledRounds: rounds,
-      }))
-    }
-    rounds += 1
-    try {
-      const outcome = await queryOnce(frame)
-      if (!outcome.ok) throw new Error(outcome.reason)
-      const cur = outcome.snapshot
-      lastQuery = cur
-      failures = 0
-      // SIGTERM 落在查询在途（card-01-1）：响应返回后先复查终止标志，不再执行
-      // 恢复判定与 recovered 写盘——终止语义优先于恢复语义。
-      if (terminated) finishTerminated(frame, pid, startedAtMs, expectedResetAt, first.snapshot, cur, rounds)
-      const signal = detectRecovery(baseline, cur)
-      baseline = cur
-      if (signal !== null) {
-        log(`${CLI_MARKER_RECOVERED} signal=${signal}, 5h used ${cur.pct ?? '--'}%`)
-        finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-          exitCode: 0,
-          reason: 'recovered',
-          signal,
-          expectedResetAt,
-          firstQuery: first.snapshot,
-          lastQuery: cur,
-          polledRounds: rounds,
-        }))
-      }
-      log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
-    } catch (err) {
-      const reason: WatchFetchFailureReason = err instanceof Error && isFailureFetchReason(err.message) ? err.message : 'network'
-      failures += 1
-      log(`round ${rounds} query failed (${reason}), consecutive ${failures}/${maxConsecutiveFailures}`)
-      if (failures >= maxConsecutiveFailures) {
-        // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
-        // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
-        if (terminated) finishTerminated(frame, pid, startedAtMs, expectedResetAt, first.snapshot, lastQuery, rounds)
-        log(`consecutive ${maxConsecutiveFailures} failures — giving up (exit 4)`)
-        finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
-          exitCode: CLI_EXIT_POLL_FAILED,
-          reason: 'poll-failed',
-          expectedResetAt,
-          firstQuery: first.snapshot,
-          lastQuery,
-          polledRounds: rounds,
-          failure: { reason, hint: FAILURE_HINTS[reason] },
-        }))
-      }
-    }
-  }
+  await pollLoop({
+    frame,
+    pid,
+    startedAtMs,
+    expectedResetAt,
+    firstSnapshot: first.snapshot,
+    defaultDeadlineMs,
+    resetDeadline,
+    pollIntervalMs,
+    maxConsecutiveFailures,
+    hostless: () => hostless,
+    isTerminated,
+    terminatedEdge,
+  })
 }
 
 main().catch((err) => {

@@ -84,7 +84,7 @@ const PHYSICAL_MODELS: Array<{ provider: string, id: string, contextWindow: numb
 
 function createMockPi() {
 	const registered = new Map<string, ExtensionVirtualModel>()
-	const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void | Promise<void>>()
+	const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => void | Promise<void>>>()
 	const pi = {
 		registerVirtualModel: vi.fn((model: ExtensionVirtualModel) => {
 			registered.set(`${model.provider}/${model.id}`, model)
@@ -93,9 +93,14 @@ function createMockPi() {
 			registered.delete(`${provider}/${id}`)
 		}),
 		on: vi.fn((event: string, handler: (event: unknown, ctx: ExtensionContext) => void | Promise<void>) => {
-			handlers.set(event, handler)
+			const list = handlers.get(event) ?? []
+			list.push(handler)
+			handlers.set(event, list)
 		}),
 		appendEntry: vi.fn(),
+		registerCommand: vi.fn(),
+		registerTool: vi.fn(),
+		sendMessage: vi.fn(),
 		getSettings: vi.fn(() => ({ retry: { enabled: true, maxRetries: 3, baseDelayMs: 2000 } })),
 	}
 	return { pi: pi as unknown as ExtensionAPI, registered, handlers, registerVirtualModel: pi.registerVirtualModel, unregisterVirtualModel: pi.unregisterVirtualModel }
@@ -106,6 +111,9 @@ function createMockCtx(): ExtensionContext {
 		modelRegistry: {
 			find: vi.fn((provider: string, modelId: string) =>
 				PHYSICAL_MODELS.find(m => m.provider === provider && m.id === modelId) as unknown as Model | undefined),
+		},
+		sessionManager: {
+			getSessionId: vi.fn(() => "hot-reload-bundle-session"),
 		},
 	} as unknown as ExtensionContext
 }
@@ -151,10 +159,11 @@ function writeCorruptConfig(mtimeMs: number): void {
 	utimesSync(configPath, new Date(mtimeMs), new Date(mtimeMs))
 }
 
-async function runSessionStart(handlers: Map<string, (event: unknown, ctx: ExtensionContext) => void | Promise<void>>, ctx: ExtensionContext): Promise<void> {
-	const handler = handlers.get("session_start")
-	expect(handler).toBeDefined()
-	await handler?.(undefined, ctx)
+async function runSessionStart(handlers: Map<string, Array<(event: unknown, ctx: ExtensionContext) => void | Promise<void>>>, ctx: ExtensionContext): Promise<void> {
+	// pi 同事件多 handler 全执行（extensions/runner.js snapshotEventHandlers）；注册序即执行序
+	const list = handlers.get("session_start") ?? []
+	expect(list.length).toBeGreaterThan(0)
+	for (const handler of list) await handler(undefined, ctx)
 }
 
 /** 求值 route-a 闭包（命中端点的物理模型 id + 档位 + router state；闭包 throw 时透传异常）。 */
@@ -288,6 +297,25 @@ describe("route 求值前 mtime 重读（D1 ③）", () => {
 		await runSessionStart(handlers, createMockCtx())
 		expect(registered.has(`${AGGREGATION_PROVIDER_ID}/route-b`)).toBe(true)
 	})
+
+	it("全部端点窗外 → 闭包 throw no-candidate：逐端点列明落选原因与恢复指引", () => {
+		writeConfig(
+			[
+				{
+					...ROUTE_A,
+					members: [
+						{ id: "e1", providerId: "zhipu", modelId: "glm", type: "window", window: EMPTY_WINDOW },
+						{ id: "e2", providerId: "opencode-go", modelId: "zai-glm", type: "window", window: EMPTY_WINDOW },
+					],
+				},
+			],
+			T1,
+		)
+		const { pi, registered } = createMockPi()
+		providerAggregationFactory(pi, { configPath })
+		expect(() => routeVia(registered, "route-a", createMockCtx())).toThrow(/无可用端点/)
+		expect(() => routeVia(registered, "route-a", createMockCtx())).toThrow(/时间窗外/)
+	})
 })
 
 // ── 闭包失败态（D9/AX5——不静默回落） ───────────────────────────────────────
@@ -321,6 +349,7 @@ describe("删除 = 保持注册 + 闭包显式失败（D9 删除侧 / AS22）", 
 				find: vi.fn((provider: string, modelId: string) =>
 					modelId === "glm-5-3" ? ({ provider, id: modelId, contextWindow: 100_000 }) as unknown as Model : undefined),
 			},
+			sessionManager: { getSessionId: () => "hot-reload-bundle-session" },
 		} as unknown as ExtensionContext
 		expect(routeVia(registered, "route-a", rebuiltCtx).modelId).toBe("glm-5-3")
 	})
@@ -570,6 +599,7 @@ describe("route 闭包端到端", () => {
 		providerAggregationFactory(pi, { configPath })
 		const emptyCtx = {
 			modelRegistry: { find: vi.fn(() => undefined) },
+			sessionManager: { getSessionId: () => "hot-reload-bundle-session" },
 		} as unknown as ExtensionContext
 		expect(() => routeVia(registered, "route-a", emptyCtx)).toThrow(/不在当前模型目录/)
 	})
@@ -584,6 +614,7 @@ describe("route 闭包端到端", () => {
 				(provider === "opencode-go" && modelId === "zai-glm"
 					? PHYSICAL_MODELS.find(m => m.provider === provider && m.id === modelId)
 					: undefined) as unknown as Model) },
+			sessionManager: { getSessionId: () => "hot-reload-bundle-session" },
 		} as unknown as ExtensionContext
 		const result = routeVia(registered, "route-a", partialCtx, {
 			reason: "retry",
@@ -823,6 +854,64 @@ function setup(): Map<string, ExtensionVirtualModel> {
 	providerAggregationFactory(pi, { configPath, quotaCachePath })
 	return registered
 }
+
+// ── /quota-wait 命令接线（factory 装配 → handler → emitReceipt notify 通道） ──
+
+describe("/quota-wait 命令接线", () => {
+	function commandHandler(): { handler: (args: string, ctx: unknown) => Promise<void>, notify: ReturnType<typeof vi.fn> } {
+		writeConfig([ROUTE], T1)
+		const { pi } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath })
+		const calls = (pi as unknown as { registerCommand: ReturnType<typeof vi.fn> }).registerCommand.mock.calls as Array<[string, { handler: (args: string, ctx: unknown) => Promise<void> }]>
+		const def = calls.find(([name]) => name === "quota-wait")
+		expect(def).toBeDefined()
+		const notify = vi.fn()
+		return { handler: def![1].handler, notify }
+	}
+
+	it("参数解析失败 → parse 回执经 notify 透传（rpc 通道），不进 arm", async () => {
+		const { handler, notify } = commandHandler()
+		const ctx = { mode: "rpc", ui: { notify }, sessionManager: { getSessionId: () => "cmd-sess" } }
+		await handler("prov-a not-a-time", ctx)
+		expect(notify).toHaveBeenCalledTimes(1)
+		expect(String(notify.mock.calls[0]?.[0])).toContain("截止时刻无法识别")
+	})
+
+	it("stop 子命令 → service.stop absent 收尾回执经 notify 透传", async () => {
+		const { handler, notify } = commandHandler()
+		const ctx = { mode: "rpc", ui: { notify }, sessionManager: { getSessionId: () => "cmd-sess" } }
+		await handler("stop", ctx)
+		expect(notify).toHaveBeenCalledTimes(1)
+		expect(String(notify.mock.calls[0]?.[0])).toContain("没有在运行的守望")
+	})
+
+	it("agent_settled / input 挂点 → watchService.reconcile settle-edge（对账异常不阻断回合收尾）", async () => {
+		writeConfig([ROUTE], T1)
+		const { pi, handlers } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath })
+		const ctx = { sessionManager: { getSessionId: () => "settle-sess" } } as unknown as ExtensionContext
+		// 干净目录对账：无状态文件 → plan skip，resolve 正常完成不抛
+		await expect((handlers.get("agent_settled") ?? [])[0]?.(undefined, ctx)).resolves.toBeUndefined()
+		await expect((handlers.get("input") ?? [])[0]?.(undefined, ctx)).resolves.toBeUndefined()
+	})
+
+	it("provider id 形态不合法 → 文法回执经 notify 透传（rpc 通道）", async () => {
+		const { handler, notify } = commandHandler()
+		const ctx = { mode: "rpc", ui: { notify }, sessionManager: { getSessionId: () => "cmd-sess" } }
+		await handler("bad_provider_id! +8s", ctx)
+		expect(notify).toHaveBeenCalledTimes(1)
+		expect(String(notify.mock.calls[0]?.[0])).toContain("provider id 形态不合法")
+	})
+
+	it("arm 执行抛错（ctx 缺 sessionManager）→ catch 兜底经 notify 透传错误文本", async () => {
+		const { handler, notify } = commandHandler()
+		// mode rpc 且 ctx 无 sessionManager：service.arm 读 sessionId 抛 TypeError → catch 分支
+		const ctx = { mode: "rpc", ui: { notify } }
+		await handler("prov-a +300d", ctx)
+		expect(notify).toHaveBeenCalledTimes(1)
+		expect(String(notify.mock.calls[0]?.[0])).toContain("getSessionId")
+	})
+})
 
 // ── 接线断言 ─────────────────────────────────────────────────────────────────
 
