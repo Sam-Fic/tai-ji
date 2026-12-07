@@ -110,7 +110,10 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
       if (!(await deliverNew(sid, segments, src))) return
       clearReadyAttachments(sid)
     } catch (e) {
-      src.restore(segments)
+      // 回填只传文本段（S3-C02）：image 段归属 attachments Map（壳层唯一 owner），
+      // 把 image 段交回输入框会让 restore 追加 image-chip，而 Map 条目仍是 ready →
+      // 重发时同一张图进两条 image 段（输入框 badge + tray 双呈现）。
+      src.restore(textSegments)
       sendFailed.value = true
       console.error('[composer] send failed:', e)
       return

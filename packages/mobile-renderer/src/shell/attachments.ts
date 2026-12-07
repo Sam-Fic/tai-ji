@@ -11,6 +11,8 @@
  * 壳层 Map 只是发送前的待发送清单）。
  */
 import { ref, type Ref } from 'vue'
+import { randomUuid } from '@taiji/core/utils/random-uuid'
+import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 
 /** 附件条目（image segment 同构 + 壳层上传状态） */
 export interface AttachmentEntry { // oe-exempt:20261207:wip:附件条目数据契约（唯一消费场景——tray/发送拼装；第 2 变体出现即内联）
@@ -95,7 +97,17 @@ export function clearReadyAttachments(sid: string): void {
   listRefOf(sid).value = [...list]
 }
 
-/** 附件 id（本地生成；crypto.randomUUID 客户端普遍可用） */
+/** 附件 id（本地生成）。必须走 core randomUuid：移动壳经 LAN http 访问属非安全上下文，
+ *  `crypto.randomUUID` 在此为 undefined（S3-C01 实锤——裸调会让 TypeError 逃到 input change
+ *  监听，整链静默失效）。core 实现带 getRandomValues 兜底。 */
 export function newAttachmentId(): string {
-  return crypto.randomUUID()
+  return randomUuid()
 }
+
+// ── 会话销毁清理挂点（S3-C09：头注承诺的 registerSessionCleanup 此前零调用）──────
+// 附件是发送前瞬态（落盘事实在会话树 attachments/），会话删除后 Map 条目与 list ref
+// 都是死重；与 #79/#81/#82 同款挂点形态。
+registerSessionCleanup((sid) => {
+  attachmentsBySid.delete(sid)
+  reactiveBySid.delete(sid)
+})
