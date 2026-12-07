@@ -52,12 +52,15 @@ pi1-disposition-chat-flow 设计 D5「pi 词汇合法持有点清单 + 泄漏并
   PiEventNameDriftGuard 的 ExpectNever 穷尽层）——联合扩成员而常量表与剔除集均未收
   即 tsc 红，本检查器读「词表 = 常量表值域」的口径不变、python 代码零改动（扩联合
   下次运行自动取到新词表）。
-  同形剔除集（6 词，不进扫描词表防误报，与 pi-protocol.ts PiEventNameHomoglyphExempt
+  同形剔除集（7 词，不进扫描词表防误报，与 pi-protocol.ts PiEventNameHomoglyphExempt
   同源）：trace-trigger 联合判别值 3 词（message_end / agent_settled / entry_appended
   ——services/session/types.ts 的 trigger 联合，pi 原始事件名作 taiji 侧触发标签）
   + compaction_end（taiji 侧第四类触发信号 onTraceSync 传值；taiji 判别值是连字符
-  'compaction-end'）+ 通用词 2 词（status / error，taiji 通用词汇大面积同形）。
-  剔除代价：这 6 词上的 services 层直听 pi 原始事件流（L2 型泄漏）检不住，残余防线
+  'compaction-end'）+ message_start（taiji filelog 记录 kind——TailReader 把 wire 帧
+  'message.message_start' 记成同尾段 kind 喂 InflightTracker，services 层按 kind
+  字面量持有；语义是 taiji 自有记录词表成员）+ 通用词 2 词（status / error，taiji
+  通用词汇大面积同形）。
+  剔除代价：这 7 词上的 services 层直听 pi 原始事件流（L2 型泄漏）检不住，残余防线
   分档登记见设计 D5⑤②；剔除集扩容时同步本头注 + pi-protocol.ts 类型 + ADR 登记。
 
   ──「检不出」盲区声明（事件名项口径边界，设计 D5⑤④，登记备查）──────────────

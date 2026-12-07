@@ -14,13 +14,15 @@ interface InflightRecord { // oe-exempt:20261201:framework:尾读器与旧日志
 }
 
 /**
- * message_start 的记录 kind 尾段（wire 帧类型 → 记录 kind 的同形规避派生）。
+ * message_start 记录 kind（taiji filelog 记录词表成员，非 pi 事件）。
  *
- * 存在理由：kind 值域含 `message_start`，与 pi 事件名同形——pi 词汇泄漏检查
- * （.githooks/check_pi_type_leak.py 第 3 项）以字符串**完整值**比对 PI_EVENT_NAMES 词表，
- * services 层写裸字面量即误报。经帧类型尾段派生（帧类型完整值不在词表内）规避。
+ * 语义：tail-reader 把 wire 帧 `message.message_start` 记成同尾段 kind 喂本 tracker，
+ * 这里的值是 taiji 自有记录 kind，不是监听 pi 原始事件流。该词与 pi 事件名同形，
+ * 已登记进 pi-protocol.ts 的 PiEventNameHomoglyphExempt（.githooks/check_pi_type_leak.py
+ * 第 3 项同形剔除集），故 services 层按字面量持有；不再用帧类型切片派生（切片规避会让
+ * 检查器看不到本层的真实词汇，豁免登记才是既定机制）。
  */
-export const MESSAGE_START_KIND = 'message.message_start'.slice('message.'.length)
+export const MESSAGE_START_KIND = 'message_start'
 
 /** W 时刻在途块与运行中工具尾窗；只存最后一值，不存日志副本。 */
 export class InflightTracker {
