@@ -640,6 +640,9 @@ importers:
       '@earendil-works/pi-ai':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.21.0)(zod@3.25.76)
+      '@taiji/runtime':
+        specifier: workspace:*
+        version: link:../../../packages/runtime
       '@taiji/shared':
         specifier: workspace:*
         version: link:../../../packages/shared

@@ -22,10 +22,12 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// 构建期 import 本仓引擎内核（bundle-extensions.mjs 单文件构建；相对路径跨树指源，
-// TS 源码形态仅供类型检查，运行形态恒为预构建产物）。
-import { runDeclarativeFetcher, type DeclarativeFetcherConfig } from '../../../../../../packages/runtime/src/services/quota-providers/declarative-engine.js'
-import { setQuotaEngineWarnSink } from '../../../../../../packages/runtime/src/services/quota-providers/types.js'
+// 构建期 import 本仓引擎内核（bundle-extensions.mjs 单文件构建全量 inline；TS 源码形态
+// 仅供类型检查，运行形态恒为预构建产物）。跨树消费必须走包名 import（devDependencies
+// 声明 @taiji/runtime workspace 链接解析；依赖边登记于 extension-dependencies.json，
+// eslint 禁生产码相对路径跳出包根三道面同守），禁相对路径指源。
+import { runDeclarativeFetcher, type DeclarativeFetcherConfig } from '@taiji/runtime/src/services/quota-providers/declarative-engine.js'
+import { setQuotaEngineWarnSink } from '@taiji/runtime/src/services/quota-providers/types.js'
 
 import {
   CLI_EXIT_BAD_FRAME,
