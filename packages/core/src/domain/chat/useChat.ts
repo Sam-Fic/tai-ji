@@ -223,7 +223,8 @@ const extensionCommandErrorLastShownAt = new Map<string, number>()
  * 结构化 warn 每次都留痕。清理挂点：resetChatModuleStateForTest（与同文件其余模块级集合
  * 同模式）。
  */
-// taste:allow-no-data-owner W24-EX-C 同类（进程内展示层去重集合，非数据一致性事实）
+// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态——toast 首次淘汰去重集合，
+// 非数据一致性事实；登记于登记表 §4 ⑧ 豁免清单 segmentsSidecarEvictionWarned 行，dmg-r1-10）
 const segmentsSidecarEvictionWarned = new Set<string>()
 
 /**

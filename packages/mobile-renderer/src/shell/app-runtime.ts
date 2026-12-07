@@ -135,10 +135,9 @@ function refreshHistoryAfterGap(sessionId: string): void {
   })
 }
 
-const chatStore = createChatStore({
-  onNeedsHistoryRefresh: refreshHistoryAfterGap,
-})
-// [chat-log filelog F05] ordinal 订阅 gap 兜底端口（与桌面壳同语义；壳侧是唯一发 RPC 的层）
+const chatStore = createChatStore()
+// [chat-log filelog F05] ordinal 订阅 gap 兜底端口（与桌面壳同语义；壳侧是唯一发 RPC 的层。
+// 原 onNeedsHistoryRefresh option 是死契约，dmg-r1-4 删除——本端口是 core 触发刷新唯一注入点）
 setGapHistoryRefreshPort(refreshHistoryAfterGap)
 const sessionStore = createSessionStore()
 // [W1 会话架构四层分离] 会话运行时状态层（core 纯 factory，与 createSessionStore 同位置组装）：

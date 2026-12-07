@@ -38,7 +38,6 @@ import { setupBtwReplayWatch } from './btw-replay'
 export const useChatStore = defineStore('chat', () => {
   const store = createChatStore({
     ...agentCallLruLinkage(),
-    onNeedsHistoryRefresh: refreshHistoryAfterGap,
     // [B2 subagent-stream-chunk §4.3] subagent 流状态拉取执行器：core 状态机的失步/接入
     // 拉取经此执行 session.getSubagentStreamState RPC（renderer 是唯一发 RPC 的层，core
     // 不直接依赖 transport）。virtualId 三段式内嵌 mainSessionId（shared 单一实现解析）；
@@ -48,8 +47,9 @@ export const useChatStore = defineStore('chat', () => {
       sessionApi.getSubagentStreamState(extractMainSessionId(virtualId), recordId),
   })
   // [chat-log filelog F05] ordinal 订阅 gap 兜底端口：resubscribeAll 的 subscribe reply 缺
-  // 快照段（gap=true 且无 pathVersion）时由本编排拉一次 session.history 整体替换——与
-  // onNeedsHistoryRefresh 同一刷新通路（session.history 拉取是 renderer 职责，core 经端口注入）。
+  // 快照段（gap=true 且无 pathVersion）时由本编排拉一次 session.history 整体替换——这是
+  // core 触发历史刷新的唯一注入通路（原 onNeedsHistoryRefresh option 是死契约，dmg-r1-4
+  // 删除；session.history 拉取是 renderer 职责，core 经端口注入）。
   setGapHistoryRefreshPort(refreshHistoryAfterGap)
   // [M2-c btw 重载链] 重开线回放接线：drawer 选中线翻出时文件 → 分区（applyEntry 派生视图）
   setupBtwReplayWatch(store)

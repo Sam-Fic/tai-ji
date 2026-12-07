@@ -237,8 +237,13 @@ export class TailReader {
         this.observeNoticeFrame(frame)
         break
       case 'message.file_changes':
-      case 'message.changeSetInvalidated':
         this.observeFileChangesFrame(frame)
+        break
+      // [dmg-r1-2] message.changeSetInvalidated 是 session 级失效信号（帧无记录键，
+      // hostKey 不可达），不进快照记录段——快照不承载该形态（此前按 sessionId 兜底记成
+      // 幽灵 superseded 记录，core 回放时刻永远匹配不到消息）。live 消费 = core
+      // applyFileLogHint 直接 markChangeSetsSuperseded。
+      case 'message.changeSetInvalidated':
         break
       case 'message.bashStart':
       case 'message.bashAborted':
@@ -295,7 +300,7 @@ export class TailReader {
   }
 
   private observeFileChangesFrame(frame: ServerMessage): void {
-    const record = fileChangeRecordFromFrame(frame, this.tailOrdinal, this.sessionId)
+    const record = fileChangeRecordFromFrame(frame, this.tailOrdinal)
     if (record !== undefined) this.fileChanges.set(record.key, record)
   }
 

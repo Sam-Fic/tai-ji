@@ -101,6 +101,59 @@ describe('prune wave2 · A2-5 file_changes 增量派发', () => {
     }
   })
 
+  it('生产帧形状（不带 key）：file_changes 按 messageId 落记录与卡片状态；changeSetInvalidated 推 session 级 supersede', () => {
+    const store = makeStore()
+    store.applySnapshot(SID, {
+      messages: [],
+      watermark: 0,
+      pathVersion: { instance: 'prune-wave2', n: 0 },
+      windowStartOrdinal: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    })
+    // 宿主 assistant 消息（live key = 卡片挂载 id）
+    store.applyRecord(SID, {
+      type: 'message.entry_appended',
+      payload: {
+        sessionId: SID,
+        ordinal: 1,
+        entryId: 'e-host',
+        key: 'a-host',
+        type: 'message',
+        entry: {
+          type: 'message',
+          id: 'e-host',
+          parentId: null,
+          timestamp: 't',
+          message: { role: 'assistant', content: 'done', timestamp: 1 },
+        },
+      },
+    })
+    // 生产帧形状：只有 {sessionId, messageId, fileChanges, changeSetStatus, isFullSet}，无 key
+    store.applyRecord(SID, {
+      type: 'message.file_changes',
+      payload: {
+        sessionId: SID,
+        messageId: 'a-host',
+        fileChanges: [{ filePath: 'a.ts', status: 'modified' }],
+        changeSetStatus: 'ready',
+        isFullSet: true,
+      },
+    })
+    expect(store.getChangeSetStatus(SID, 'a-host')).toBe('ready')
+    // 生产帧形状：只有 {sessionId, reason}（git handler 无宿主消息上下文，hostKey 不可达）
+    store.applyRecord(SID, {
+      type: 'message.changeSetInvalidated',
+      payload: { sessionId: SID, reason: 'committed' },
+    })
+    expect(store.getChangeSetStatus(SID, 'a-host')).toBe('superseded')
+    const fold = (store.testInternals as unknown as { _foldStatesForTest: Map<string, { fileChanges: Map<string, unknown> }> })._foldStatesForTest.get(SID)!
+    // changeSetInvalidated 不落成记录（原 sessionId 兜底键会产幽灵记录）
+    expect([...fold.fileChanges.keys()]).toEqual(['a-host'])
+  })
+
   it('畸形确认帧（message 类缺 message/role）显式丢弃，不抛 TypeError', () => {
     const store = makeStore()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

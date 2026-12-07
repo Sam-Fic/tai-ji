@@ -3443,6 +3443,10 @@ export interface ServerMessageMapBase {
   // partially-reviewed/resolved/superseded 审查态由前端驱动，不经 runtime 推送。
   'message.file_changes': {
     sessionId: string
+    /** [chat-log filelog / dmg-r1-2] 记录键（= 宿主消息 live key，与 messageId 同值）：
+     *  filelog 折叠按该键 upsert 变更集记录；快照 records 段同键（tail-reader 读
+     *  key ?? messageId）。缺省 = 旧 runtime 帧形态（消费者回退 messageId）。 */
+    key?: string
     messageId: string
     fileChanges: FileChange[]
     changeSetStatus: ChangeSetStatus

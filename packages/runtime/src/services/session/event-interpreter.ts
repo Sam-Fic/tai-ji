@@ -1340,6 +1340,11 @@ export class EventInterpreter {
         type: 'message.file_changes',
         payload: {
           sessionId: this.sessionId,
+          // [dmg-r1-2] 记录键：filelog 折叠以该键 upsert 变更集记录（core handleHintFileChanges
+          // 读 key，缺省回退 messageId）。messageId 是宿主消息 live key（message_start 的
+          // a-uuid），即记录身份与卡片挂载宿主的同一 id；快照侧 tail-reader-records 同读
+          // key ?? messageId，live 与快照两条通路键一致。
+          key: messageId,
           messageId,
           fileChanges: changes,
           changeSetStatus,

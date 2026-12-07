@@ -114,16 +114,25 @@ function fileSideId(m: Message): string {
 
 /**
  * [chat-log filelog F-06] file-log 模式下放行到 legacy effects 的非对话投影帧：重试横幅
- * （auto_retry_* → retryStates）与 bash 执行态（bashStart/bashAborted → ephemeral executingBash）。
- * 这些 effect 只写旁路状态、不产消息项，路由不会与文件确认路径的投影重复；也不触碰 turnInFlight
- * （回合在途唯一复位点仍是 turn_complete）。customStart / modelSwitch / compactionSummary /
- * branchSummary / bashResult 等 live 专任帧按设计退役出对话投影（design.md §7），不进本集合。
+ * （auto_retry_* → retryStates）、bash 执行态（bashStart/bashAborted → ephemeral
+ * executingBash）与错误气泡（message.error → finalizeSession + 错误气泡，见 dmg-r1-1）。
+ * 这些 effect 只写旁路状态、不产文件侧承载的消息项（message.error 产的错误气泡是 runtime
+ * 侧事实，pi 文件无对应 entry，不会与文件确认路径双计；该气泡只进渲染 ref，fold 重投影后
+ * 不再保留——错误本身在 runtime 日志 / RPC envelope 留痕，记录化属后续枝）；message.error 经 finalizeSession
+ * 复位 turnInFlight 与 pendingSend，这正是「发送被 BeforeSend 否决 / hook 异常」时用户
+ * 唯一的可见反馈（useChat 对 message_blocked 抑制 toast 的前提是 runtime 已广播错误气泡）。
+ * customStart / modelSwitch / compactionSummary / branchSummary / bashResult 等 live 专任帧
+ * 按设计退役出对话投影（design.md §7），不进本集合——**bashResult 尤其不得入集**：
+ * bashResultEffect 会构造 bashExecution message entry 并 commit（bash-effects.ts），与文件
+ * 确认的同一 bashExecution entry 重复；executingBash 的 filelog 清除点改在
+ * applyFileLogConfirmation 收到 bashExecution 确认时（见该函数）。
  */
 const FILE_LOG_EFFECT_PASSTHROUGH_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMessageType>([
   'message.auto_retry_start',
   'message.auto_retry_end',
   'message.bashStart',
   'message.bashAborted',
+  'message.error',
 ])
 
 /** 待确认副本与持久层的同内容比较窗口（尾部条数）——限定比较范围防历史同内容误伤。 */
@@ -141,8 +150,6 @@ const PENDING_DEDUPE_TAIL_SIZE = 4
  * 依赖方向：core 不 import renderer store，回调经参数注入（对齐 LruEvictDeps 模式）。
  */
 export interface ChatStoreOptions {
-  /** 表外序号缺口等不可自行修复的事实触发历史刷新；由壳层注入 RPC 编排。 */
-  onNeedsHistoryRefresh?: (sessionId: string) => void
   /** [B9] 查询被驱逐 sid（mainSid / btw 线 session id）名下应联动释放的 agentcall virtualId（豁免已应用）；见 LruEvictDeps.agentCallEvictionsOf */
   agentCallEvictionsOf?: (mainSid: string) => string[]
   /**
@@ -508,7 +515,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   // ── 会话日志折叠（[chat-log T-a1] 快照 + 水位 + 记录，唯一投影来源）──
 
   /**
-   * // @data-owner #98 —— per-session 文件即日志折叠状态（消费方状态 = {watermark,
+   * // @data-owner #104 —— per-session 文件即日志折叠状态（消费方状态 = {watermark,
    * pathVersion, persistent, pending, inflight, notices, fileChanges}，docs/chat-log-filelog/
    * design.md §4 六条规则）。
    * 权威源 = pi 会话文件（session.history 快照 + 确认帧 ordinal），本 Map 是消费方
@@ -1012,6 +1019,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.closedTools.add(message['toolCallId'])
   }
 
+  /** bashExecution message entry 判定（role 判别单点；filelog executingBash 的清除锚，见 dmg-r1-1）。 */
+  function isBashExecutionEntry(rawEntry: unknown): boolean {
+    if (!isRecord(rawEntry)) return false
+    const message = rawEntry['message']
+    return isRecord(message) && message['role'] === 'bashExecution'
+  }
+
   // 超阈值确认帧省略 entry（filelog F03/R3）：配对/确认先删临时层，随后无正文可落持久层，
   // 正文在下次快照前从投影消失。删层前捕获临时层正文，无 entry 时提升为持久层（保留 key、
   // 补 piEntryId/ordinal），正文不再凭空消失。
@@ -1120,6 +1134,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       })
     }
     if (rawEntry !== undefined) {
+      // [dmg-r1-1] filelog 的 bash 执行态清除点：bashExecution entry 的确认即终态落地。
+      // 该帧（message.bashResult）在本分区不派发 legacy effects（其 effect 会构造同一
+      // bashExecution entry 与文件确认双计，见 FILE_LOG_EFFECT_PASSTHROUGH_TYPES 注释），
+      // 故 executingBash 的成对清点改挂确认路径；重复确认 / 窗口外行在上方已早退，重放
+      // 历史确认不会误清正在执行的 spinner。
+      if (isBashExecutionEntry(rawEntry)) clearExecutingBash(sessionId)
       applyConfirmedEntry(sessionId, st, rawEntry, key, ordinal, entryId, type)
     } else if (promotedBody !== undefined) {
       // 超阈值行正文提升（filelog F03/R3）：确认帧无 entry 时以删层前捕获的临时层正文落持久层
@@ -1543,7 +1563,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   function handleHintFileChanges(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
-    const recordKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    // 记录键取 key ?? messageId（fileLogHintKey）：生产帧历史形态只带 messageId
+    //（event-interpreter sendDiffFileChanges），而记录身份与卡片挂载宿主同源，可互替。
+    const recordKey = fileLogHintKey(payload)
     if (recordKey === undefined) return
     st.fileChanges.set(recordKey, {
       key: recordKey,
@@ -1570,8 +1592,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       case 'message.tool_call_end': return handleHintToolCallEnd(sessionId, st, payload)
       case 'message.turn_complete': return handleHintTurnComplete(sessionId, st, payload)
       case 'message.notice': return handleHintNotice(sessionId, st, payload)
-      case 'message.file_changes':
-      case 'message.changeSetInvalidated': return handleHintFileChanges(sessionId, st, payload)
+      case 'message.file_changes': return handleHintFileChanges(sessionId, st, payload)
+      // [dmg-r1-2] changeSetInvalidated 是 session 级失效信号（git commit 后工作区 diff
+      // 重置），不是单记录变更集：生产帧只有 {sessionId, reason}，hostKey 不可达
+      //（git handler 发帧时无宿主消息上下文）。按记录 upsert 会退化成 messageId=sessionId
+      // 的幽灵记录，既有卡片永不 superseded——直接走 changeset 控制器的 session 级失效。
+      case 'message.changeSetInvalidated': return markChangeSetsSuperseded(sessionId)
       default: return
     }
   }
@@ -1589,8 +1615,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       return
     }
     // filelog F-06：非对话投影的提示帧放行到 legacy effects——重试横幅（auto_retry_* 写
-    // retryStates）与 bash 执行态（bashStart/bashAborted 写 ephemeral executingBash）都不产
-    // 消息项，路由给 effects 注册表不会与文件确认路径的投影重复。其余 live 专任帧
+    // retryStates）、bash 执行态（bashStart/bashAborted 写 ephemeral executingBash）与错误
+    // 气泡（message.error：finalizeSession + 无 streaming 实体时追加错误消息）都不产文件侧
+    // 承载的消息项，路由给 effects 注册表不会与文件确认路径的投影重复。其余 live 专任帧
     //（customStart / bashResult 等，设计 §7）不产消息项或已由确认承载，维持 default no-op。
     if (FILE_LOG_EFFECT_PASSTHROUGH_TYPES.has(frame.type)) {
       dispatchMessageEventTo(sessionId, frame)
@@ -2076,6 +2103,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 无 streaming entity → 直接追加 error 消息（条目构造单源 createAssistantErrorMessage）。
     commitMessages(messages, sessionId, [...prev, createAssistantErrorMessage(errorText)])
     clearPendingSend(sessionId)
+    // [dmg-r1-3] 回合中段（assistant 已 message_end、工具执行 / 消息间隙）命中本分支时
+    // 没有 streaming 实体可走 finalizeSession，但回合级在途标记仍为 true——进程退出 /
+    // error envelope 后必须在本分支同样复位，否则 isGenerating 永久 true（LRU 豁免 +
+    // 停止按钮错误态）直到下一张 known-empty 快照。setTurnInFlight 幂等，legacy 路径
+    // （非 filelog）的 finalizeSession 已有同一复位点，重复调用 no-op。
+    setTurnInFlight(sessionId, false)
   }
 
   /**

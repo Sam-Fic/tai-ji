@@ -93,6 +93,16 @@ export class UserKeyRegistry {
   }
 }
 
+/**
+ * 进程级单例用户键登记表（投递内核 clientUuid ↔ pi 文件侧 user entry 的 live key 配对锚）。
+ *
+ * // @data-owner #105 —— per-session FIFO 摘要队列（{digest, text, clientUuid}，见上方
+ * `queues`）。权威源 = delivery 提交侧登记（message-dispatcher 受理回执的 clientUuid）
+ * + pi 文件侧消费（event-interpreter 的 message_end{user} 经 attachLiveUserKey 取键）；
+ * 唯一写入口 = UserKeyRegistry 方法族（register / take / update / remove / clear）；
+ * 清理挂点 = session-delivery-registry dispose 的 clear。纯瞬时协调簿记：不落盘、
+ * runtime 重启即弃（登记表 #105）。
+ */
 export const userKeyRegistry = new UserKeyRegistry()
 
 export function attachLiveUserKey(
