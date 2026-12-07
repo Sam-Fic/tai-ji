@@ -5,9 +5,12 @@ import { MessageBus, STATE_NO_KEY_TOPICS, STATE_TYPE_KEY_MAP, STATE_TYPE_KEY_PAY
 import { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS, formatReplyOversizeMessage, formatTruncationNote, guardOutboundPushFrame, type OutboundFrameGuardOptions } from '../outbound-frame-registry.js';
 import type { BusClient } from '../types.js';
 import type { ServerMessage } from '@taiji/shared';
+import { __resetDevModeForTesting, provideDevMode } from '@taiji/core';
+import { createChatStore, type HistorySnapshot } from '@taiji/core/domain/chat';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { effectScope } from 'vue';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 
@@ -1092,10 +1095,13 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     expect(DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS.warnBytes).toBeGreaterThan(0)
   })
 
-  it('session.snapshot（文件即日志快照推送）四个数组段登记：逐段超告警档 → 各段 array-entry 占位，帧不丢', () => {
+  it('session.snapshot（文件即日志快照推送）四段按各自元素形态登记：逐段超告警档 → 各段单元素占位，帧不丢', () => {
     // dmg-r1-14：session.snapshot 是本分支新增的 push 帧（index.ts pushSnapshot 单点），
     // 未登记时整帧走 registry_miss 丢弃——快照是断链 / 重同步的唯一校正源，丢帧即客户端
     // 永远收不到新 watermark / pathVersion。登记后按段截断（契约保持：帧类型不变）。
+    // dmg-r2-4：载荷 = session.history——messages / pending 是 shared Message[]，notices /
+    // fileChanges 是记录段，四段各按自身元素形态占位（共用 pi entry 形态会让 core 快照
+    // 折叠按「缺 ordinal」丢弃消息段）。
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const msg: ServerMessage = {
       type: 'session.snapshot',
@@ -1104,10 +1110,12 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
         truncated: false,
         loadedTurns: 1,
         totalTurnsEstimate: 1,
+        watermark: 3,
+        windowStartOrdinal: 0,
         messages: [{ id: 'm1', role: 'assistant', content: 'x'.repeat(2000), status: 'complete', timestamp: 1, ordinal: 0 }],
         pending: [{ id: 'p1', role: 'user', content: 'y'.repeat(2000), status: 'complete', timestamp: 2 }],
         notices: [{ key: 'n1', kind: 'fork', text: 'z'.repeat(2000), afterOrdinal: 1 }],
-        fileChanges: [{ key: 'fc1', status: 'applied', fileChanges: [{ path: 'a'.repeat(2000) }] }],
+        fileChanges: [{ key: 'fc1', status: 'ready', fileChanges: [{ path: 'a'.repeat(2000) }] }],
       },
     } as unknown as ServerMessage
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
@@ -1120,11 +1128,88 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
       'payload.fileChanges',
     ])
     expect(r.message.type).toBe('session.snapshot')
-    const payload = r.message.payload as { messages: Array<Record<string, unknown>>; notices: Array<Record<string, unknown>> }
-    // 占位元素与原数组同型（数组 + reducer 可消化的 entry 形态，带幂等锚点 id）
+    const payload = r.message.payload as {
+      messages: Array<Record<string, unknown>>
+      pending: Array<Record<string, unknown>>
+      notices: Array<Record<string, unknown>>
+      fileChanges: Array<Record<string, unknown>>
+    }
+    // Message 形态：id/role/content/status/timestamp 必填 + ordinal 落在快照窗口内
+    // （min(windowStartOrdinal=0, watermark=3) = 0）
     expect(payload.messages).toHaveLength(1)
-    expect(payload.messages[0]?.['id']).toMatch(/^truncated-\d+-array-entry$/)
-    expect(payload.notices[0]?.['type']).toBe('message')
+    expect(payload.messages[0]?.['id']).toMatch(/^truncated-\d+-array-message$/)
+    expect(payload.messages[0]?.['role']).toBe('system')
+    expect(payload.messages[0]?.['status']).toBe('complete')
+    expect(typeof payload.messages[0]?.['timestamp']).toBe('number')
+    expect(payload.messages[0]?.['ordinal']).toBe(0)
+    expect(String(payload.messages[0]?.['content'])).toContain('已在传输层截断')
+    expect(payload.pending).toHaveLength(1)
+    expect(payload.pending[0]?.['id']).toMatch(/^truncated-\d+-array-message$/)
+    // NoticeRecord 形态：key/kind/afterOrdinal 是记录必填身份字段
+    expect(payload.notices).toHaveLength(1)
+    expect(payload.notices[0]?.['key']).toMatch(/^truncated-\d+-array-notice$/)
+    expect(payload.notices[0]?.['kind']).toBe('outbound-truncated')
+    expect(typeof payload.notices[0]?.['afterOrdinal']).toBe('number')
+    // FileChangeRecord 形态：key/status 必填；isFullSet=false 防真值全集替换清空既有卡片
+    expect(payload.fileChanges).toHaveLength(1)
+    expect(payload.fileChanges[0]?.['key']).toMatch(/^truncated-\d+-array-file-change$/)
+    expect(payload.fileChanges[0]?.['status']).toBe('superseded')
+    expect(payload.fileChanges[0]?.['isFullSet']).toBe(false)
+  })
+
+  it('session.snapshot 生产形态（Message[]）：截断版经 core applySnapshot 不丢段，dev 模式 ordinal 校验不抛错', () => {
+    // dmg-r2-4 回归：截断版 = 客户端实收 wire 载荷。core buildSnapshotPersistentMap 对缺
+    // ordinal 的 Message reportSnapshotInconsistency + continue（dev 模式该函数直接 throw），
+    // 旧 array-entry 占位（pi entry 形态、无 ordinal）会让消息段整体丢失。本用例以生产
+    // Message[] 形态触发截断，再把截断版喂给 core applySnapshot，断言占位段存活。
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    provideDevMode(true)
+    const scope = effectScope(true)
+    try {
+      const store = scope.run(() => createChatStore())!
+      // pending 段用更大的正文：占位文案的 MB 文本与 messages 段不同，防 core 待确认去重
+      // （按 role+content 签名）把两条占位当同一条消息折叠。
+      const bigBody = 'x'.repeat(5000)
+      const bigPending = 'y'.repeat(2 * 1024 * 1024)
+      const frame = {
+        type: 'session.snapshot',
+        payload: {
+          sessionId: 's1',
+          truncated: false,
+          loadedTurns: 2,
+          totalTurnsEstimate: 2,
+          watermark: 5,
+          windowStartOrdinal: 2,
+          pathVersion: { instance: 'runtime-1', n: 1 },
+          messages: [
+            { id: 'm2', role: 'user', content: bigBody, status: 'complete', timestamp: 1, ordinal: 2 },
+            { id: 'm3', role: 'assistant', content: bigBody, status: 'complete', timestamp: 2, ordinal: 3 },
+          ],
+          pending: [{ id: 'p1', role: 'user', content: bigPending, status: 'complete', timestamp: 3 }],
+          notices: [{ key: 'n1', kind: 'fork', text: bigBody, afterOrdinal: 3 }],
+          fileChanges: [{ key: 'fc1', status: 'ready', messageId: 'm3', fileChanges: [{ filePath: `src/${'a'.repeat(2000)}.ts`, status: 'modified' }] }],
+        },
+      } as unknown as ServerMessage
+      const r = guardOutboundPushFrame(frame, 's1', SMALL_OPTS_m2)
+      expect(r.action).toBe('replaced')
+      if (r.action !== 'replaced') return
+      expect(r.fieldPaths).toEqual(['payload.messages', 'payload.pending', 'payload.notices', 'payload.fileChanges'])
+
+      // 截断版即客户端 applySnapshot 的入参；dev 模式下 ordinal 校验不通过会直接 throw
+      store.applySnapshot('s1', r.message.payload as HistorySnapshot)
+
+      const messages = store.getMessages('s1')
+      // 两段占位都存活：messages 段（持久层，ordinal = min(windowStartOrdinal=2, watermark=5)）
+      // + pending 段；notices 占位 kind 未登记投影（静默 no-op），fileChanges 占位不产消息
+      expect(messages).toHaveLength(2)
+      expect(messages.every((m) => /^truncated-\d+-array-message$/.test(m.id))).toBe(true)
+      expect(messages.every((m) => m.role === 'system' && m.status === 'complete')).toBe(true)
+      expect(messages.every((m) => String(m.content).includes('已在传输层截断'))).toBe(true)
+      expect(messages.every((m) => m.ordinal === 2)).toBe(true)
+    } finally {
+      __resetDevModeForTesting()
+      scope.stop()
+    }
   })
 })
 // ── MessageBus 集成（seq 连续性 / ring 回放 / 重订阅） ─────────────
