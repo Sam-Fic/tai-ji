@@ -598,22 +598,3 @@ export async function tailReadHistory(
     totalTurnsEstimate: loaded.totalTurnsEstimate,
   }
 }
-
-/**
- * 尾读窗口的**原始 entry** 出口（chat-log T-b1 种子扫描专用：索引零 turn 兼容链下，日志
- * 种子仍要拿到文件尾窗的 entry 原文——custom_message / compaction 等不产 turn 边界的内容
- * 不能因索引零 turn 从种子里丢段）。
- *
- * 与 tailReadHistory 的差异只在出口：同一 collectRecentTurnEntriesFromTail 窗口内核，
- * 不转消息、不过 sidecar、不传 cursor（种子无翻页语义）。返回 null = 窗口未成立
- * （文件不存在 / 空文件 / 游标未命中形态——种子路径无 cursor，等价「空窗」）。
- */
-export function collectTailWindowEntries(
-  filePath: string,
-  maxTurns: number,
-  maxBytes?: number,
-): { entries: PiSessionEntry[]; truncated: boolean; loadedTurns: number; totalTurnsEstimate: number } | null {
-  const loaded = collectRecentTurnEntriesFromTail(filePath, maxTurns, { maxBytes })
-  if (loaded === null || loaded.cursorMiss) return null
-  return { entries: loaded.entries, truncated: loaded.truncated, loadedTurns: loaded.loadedTurns, totalTurnsEstimate: loaded.totalTurnsEstimate }
-}

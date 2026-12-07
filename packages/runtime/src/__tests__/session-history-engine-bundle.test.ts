@@ -9,7 +9,7 @@ import type { IConfigStore } from '../services/ports/config.js';
 import type { IGitInfoReader } from '../services/ports/git-info.js';
 import type { IProcessManager, IPiEngine } from '../services/ports/pi-engine.js';
 import { ScannedSessionMeta as ScannedSessionMetaPort, type ISessionStore } from '../services/ports/session.js';
-import { collectTailWindowEntries, getHistoryFromFilePath, tailReadHistory } from '../services/session-history.js';
+import { getHistoryFromFilePath, tailReadHistory } from '../services/session-history.js';
 import { BtwError } from '../services/session/btw-service.js';
 import { EventInterpreter } from '../services/session/event-interpreter.js';
 import { createForkedSessionFile } from '../services/session/session-fork.js';
@@ -342,20 +342,6 @@ describe('session-history', () => {
       const [raw, entryIds] = convertHistory.mock.calls[0]!
       expect(raw).toHaveLength(2)
       expect(entryIds).toEqual(['e1', 'e2'])
-    })
-
-    it('collectTailWindowEntries: 原始 entry 窗口出口（种子扫描用）；窗口不成立 → null', async () => {
-      const filePath = writeJsonl([
-        msgEntry('cw-e1', 'user', '问题'),
-        msgEntry('cw-e2', 'assistant', '回答'),
-      ], HEADER_LINE)
-
-      const win = collectTailWindowEntries(filePath, 20)
-      expect(win).not.toBeNull()
-      expect(win!.entries.length).toBeGreaterThan(0)
-      expect(win!.loadedTurns).toBe(1)
-
-      expect(collectTailWindowEntries(join(tmpDir, 'missing-window.jsonl'), 20)).toBeNull()
     })
   })
 
