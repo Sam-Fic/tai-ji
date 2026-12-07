@@ -27,7 +27,7 @@ import { redactSecrets, safeEcho } from '../quota-watch/display-text.ts'
 import type { WatchStateFile } from '../quota-watch/protocol.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
 import { parseQuotaWaitArgs } from '../quota-watch/command.ts'
-import { resolveWatchTarget } from '../quota-watch/arm.ts'
+import { buildArmSuccessReceipt, resolveWatchTarget } from '../quota-watch/arm.ts'
 import { mergeFetcherConfigView, overlayFetchersOf } from '../quota-watch/fetcher-view.ts'
 import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
 import type { AggregationMember, AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
@@ -245,11 +245,12 @@ describe('parseQuotaWaitArgs：文法分派（api.md 命令节）', () => {
     expect(parseQuotaWaitArgs('???', BASE).receipt).not.toBeNull()
   })
 
-  it('双参数 = provider + until；第三参数拒绝；空参用法回执', () => {
+  it('双参数 = provider + until；第三参数拒绝；空参按主候选解析', () => {
     const a = parseQuotaWaitArgs('glm-4.6 +2m', BASE)
     expect(a.kind === 'arm' && a.explicitProviderId === 'glm-4.6' && a.untilMs === BASE + 120_000).toBe(true)
     expect(parseQuotaWaitArgs('glm-4.6 +2m extra', BASE).receipt).not.toBeNull()
-    expect(parseQuotaWaitArgs('', BASE).receipt).not.toBeNull()
+    // 两参都可省（card-07-1）：空参 = arm + 主候选解析 + 缺省截止
+    expect(parseQuotaWaitArgs('', BASE)).toEqual({ kind: 'arm', explicitProviderId: null, untilMs: null, receipt: null })
     expect(parseQuotaWaitArgs('glm-4.6 99:99', BASE).receipt).not.toBeNull()
   })
 
@@ -621,5 +622,45 @@ describe('参数回显脱敏（card-09-2）', () => {
     const parsed = parseQuotaWaitArgs('prov-a sk-G3ECHOSECRET-0123456789abcdef', NOW, MIN_LEAD)
     expect(parsed.receipt?.text).not.toContain('sk-G3ECHOSECRET-0123456789abcdef')
     expect(parsed.receipt?.text).toContain('sk-***')
+  })
+})
+
+
+// ── 时长/参数上界与启动回执预计时刻（card-06-1 / 07-2） ─────────────────
+
+describe('until 相对时长上界（数字段位数 + 一年上限，card-06-1）', () => {
+  it('19 位 / 400 位数字与超过一年的相对时长被拒绝；一年内接受', () => {
+    for (const raw of [`+${'9'.repeat(19)}d`, `+${'9'.repeat(400)}d`, '+367d', '+400d']) {
+      const parsed = parseUntil(raw, NOW, MIN_LEAD)
+      expect(parsed.ok).toBe(false)
+      if (!parsed.ok) expect(parsed.reason).toMatch(/过长|上限/)
+    }
+    expect(parseUntil('+365d', NOW, MIN_LEAD).ok).toBe(true)
+    expect(parseUntil('+366d', NOW, MIN_LEAD).ok).toBe(true)
+  })
+})
+
+describe('provider id 长度上界（card-06-1）', () => {
+  it('128 字符接受，129 字符与 3000 字符拒绝', () => {
+    const okId = `a${'b'.repeat(127)}`
+    const tooLong = `a${'b'.repeat(128)}`
+    expect(parseQuotaWaitArgs(`${okId} +2m`, NOW, MIN_LEAD).receipt).toBeNull()
+    expect(parseQuotaWaitArgs(`${tooLong} +2m`, NOW, MIN_LEAD).receipt).not.toBeNull()
+    expect(parseQuotaWaitArgs(`${'a'.repeat(3000)} +2m`, NOW, MIN_LEAD).receipt).not.toBeNull()
+    expect(parseQuotaWaitArgs(`a${'b'.repeat(3000)}`, NOW, MIN_LEAD).receipt).not.toBeNull()
+  })
+})
+
+describe('buildArmSuccessReceipt：缺省截止 + 新鲜快照追加预计时刻（card-07-2）', () => {
+  const resetAt = new Date(NOW).getTime() + 3_600_000
+  it('untilMs=null 且有预计重置时刻 → 追加「预计 <时刻>，以首查为准」', () => {
+    const text = buildArmSuccessReceipt({ kind: 'explicit' }, 'prov-a', null, resetAt).text
+    expect(text).toContain('等到 5 小时窗口翻新')
+    expect(text).toContain('预计')
+    expect(text).toContain('以首查为准')
+  })
+  it('显式截止 / 无快照 → 不追加', () => {
+    expect(buildArmSuccessReceipt({ kind: 'explicit' }, 'prov-a', NOW + 60_000, resetAt).text).not.toContain('预计')
+    expect(buildArmSuccessReceipt({ kind: 'explicit' }, 'prov-a', null, null).text).not.toContain('预计')
   })
 })

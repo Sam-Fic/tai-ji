@@ -21,6 +21,13 @@ import { parseUntil } from './until-parse.ts'
 const USAGE_LINE = '用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quota-wait stop 取消'
 /** provider id 字符集（api.md 参数文法；首字符字母数字，其余允许点/下划线/连字符）。 */
 const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+/** provider id 长度上限（card-06-1：无上界时 3000 字符也能过文法）；显式边界回执。 */
+export const PROVIDER_ID_MAX_LENGTH = 128
+
+/** provider id 合法性（字符集 + 长度上界；命令与工具共用）。 */
+export function isValidProviderId(value: string): boolean {
+  return value.length <= PROVIDER_ID_MAX_LENGTH && PROVIDER_ID_PATTERN.test(value)
+}
 
 /** 用法行（起守望工具与命令共用同一文法——api.md「工具」节：取值与文法同命令位置参数）。 */
 export { USAGE_LINE as QUOTA_WAIT_USAGE_LINE }
@@ -63,7 +70,8 @@ export type ParsedQuotaWaitArgs = { // oe-exempt:20261207:framework:命令参数
 export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: number = QUOTA_WATCH_MIN_LEAD_MS): ParsedQuotaWaitArgs {
   const tokens = tokenize(args)
   if (tokens.length === 0) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage('缺少参数') }
+    // 两参都可省（api.md 命令文法）：无参数 = 按主候选定义解析当前模型，守到窗口翻新
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: null }
   }
   const first = tokens[0]!
   if (first.toLowerCase() === 'stop') {
@@ -77,22 +85,33 @@ export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: numbe
     // 单参数：先按 <until> 文法匹配，匹配不上按 <provider-id> 处理
     const until = parseUntil(first, nowMs, minLeadMs)
     if (until.ok) return { kind: 'arm', explicitProviderId: null, untilMs: until.untilMs, receipt: null }
-    if (PROVIDER_ID_PATTERN.test(first)) return { kind: 'arm', explicitProviderId: first, untilMs: null, receipt: null }
+    if (isValidProviderId(first)) return { kind: 'arm', explicitProviderId: first, untilMs: null, receipt: null }
+    if (first.length > PROVIDER_ID_MAX_LENGTH) {
+      return {
+        kind: 'arm',
+        explicitProviderId: null,
+        untilMs: null,
+        receipt: receiptUsage(`provider id 过长（最多 ${PROVIDER_ID_MAX_LENGTH} 字符）`),
+      }
+    }
     return {
       kind: 'arm',
       explicitProviderId: null,
       untilMs: null,
-      receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(first)}）。${USAGE_LINE}`),
+      receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(first, 64)}）：${until.reason}。${USAGE_LINE}`),
     }
   }
   // 双参数：第一个是 provider-id，第二个是 until
   const providerId = first
-  if (!PROVIDER_ID_PATTERN.test(providerId)) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`provider id 形态不合法：${safeEcho(providerId)}`) }
+  if (!isValidProviderId(providerId)) {
+    const detail = providerId.length > PROVIDER_ID_MAX_LENGTH
+      ? `provider id 过长（最多 ${PROVIDER_ID_MAX_LENGTH} 字符）`
+      : `provider id 形态不合法：${safeEcho(providerId)}`
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(detail) }
   }
   const until = parseUntil(tokens[1]!, nowMs, minLeadMs)
   if (!until.ok) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(tokens[1]!)}）。${USAGE_LINE}`) }
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(tokens[1]!, 64)}）：${until.reason}。${USAGE_LINE}`) }
   }
   return { kind: 'arm', explicitProviderId: providerId, untilMs: until.untilMs, receipt: null }
 }

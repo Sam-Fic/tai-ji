@@ -248,7 +248,7 @@ describe('parseQuotaWaitToolParams：文法与命令同源', () => {
 
   it('until 文法不匹配 → errorText 与命令「截止时刻无法识别」回执逐字同构', () => {
     const parsed = parseQuotaWaitToolParams({ until: 'not-a-time' }, NOW_MS, MIN_LEAD)
-    expect(!parsed.ok && parsed.errorText).toBe('截止时刻无法识别（not-a-time）。用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quota-wait stop 取消')
+    expect(!parsed.ok && parsed.errorText).toBe('截止时刻无法识别（not-a-time）：不匹配任何受支持的写法（+2m / 18:11 / 2026-12-08T09:00）。用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quota-wait stop 取消')
   })
 })
 

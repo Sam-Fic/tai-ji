@@ -21,6 +21,12 @@ const RELATIVE_UNIT_MS: Record<string, number> = {
 /** 一天毫秒数（HH:mm 已过取明天的换算锚）。 */
 const DAY_MS = 86_400_000
 
+/** 相对时长数字段最大位数（防 400 位数字被 Number 解析为 Infinity）。 */
+const RELATIVE_MAX_DIGITS = 9
+
+/** 相对时长上限（一年；超出即回执非法，不产生不可达截止时刻）。 */
+const MAX_RELATIVE_DURATION_MS = 366 * DAY_MS
+
 export type UntilParseResult =
   | { ok: true; untilMs: number }
   | { ok: false; reason: string }
@@ -30,13 +36,26 @@ export type UntilParseResult =
  * `now + minLeadMs` 之后（已过去 / 太近）都算失败，reason 供回执拼接原文。
  */
 export function parseUntil(raw: string, nowMs: number, minLeadMs: number = MIN_LEAD_MS): UntilParseResult {
-  const rel = raw.match(/^\+(\d+)([smhd])$/)
+  const rel = raw.match(/^\+(\d{1,9})([smhd])$/)
   if (rel !== null) {
-    const value = Number(rel[1])
+    const digits = rel[1] as string
+    const value = Number(digits)
     const unit = RELATIVE_UNIT_MS[rel[2] as string] ?? 0
-    const target = nowMs + value * unit
+    if (digits.length > RELATIVE_MAX_DIGITS || !Number.isSafeInteger(value)) {
+      return { ok: false, reason: `相对时长数字段过长（最多 ${RELATIVE_MAX_DIGITS} 位）` }
+    }
+    const durationMs = value * unit
+    if (!Number.isFinite(durationMs) || durationMs > MAX_RELATIVE_DURATION_MS) {
+      return { ok: false, reason: '相对时长超出上限（最多 1 年）' }
+    }
+    const target = nowMs + durationMs
+    if (!Number.isFinite(target)) return { ok: false, reason: '相对时长换算后超出可表示时刻范围' }
     if (target <= nowMs + minLeadMs) return { ok: false, reason: `相对截止时刻过早（须晚于当前 ${Math.round(minLeadMs / 1000)} 秒）` }
     return { ok: true, untilMs: target }
+  }
+  // 数字段超过 9 位的写法仍命中「相对时长」形态，给出长度错误而不是文法错误
+  if (/^\+\d+[smhd]$/.test(raw)) {
+    return { ok: false, reason: `相对时长数字段过长（最多 ${RELATIVE_MAX_DIGITS} 位）` }
   }
 
   const clock = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/)

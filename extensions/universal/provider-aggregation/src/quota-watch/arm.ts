@@ -118,17 +118,29 @@ function untilPhrase(untilMs: number | null): string {
   return untilMs !== null ? `等到 ${formatLocalTime(untilMs)}` : '等到 5 小时窗口翻新'
 }
 
-/** 启动成功回执（api.md 回执表：explicit/current-model 与路由两级三种文案）。 */
-function armSuccessReceipt(target: WatchTarget, providerId: string, untilMs: number | null): QuotaWatchReceipt {
+/**
+ * 启动成功回执（api.md 回执表：explicit/current-model 与路由两级三种文案）。
+ * 缺省截止且额度缓存有新鲜快照时追加「预计 <时刻>，以首查为准」（card-07-2：
+ * 快照重置时刻只是估计，首查结果才是权威）。
+ */
+export function buildArmSuccessReceipt(
+  target: WatchTarget,
+  providerId: string,
+  untilMs: number | null,
+  expectedResetAtMs: number | null = null,
+): QuotaWatchReceipt {
   const until = untilPhrase(untilMs)
+  const expected = untilMs === null && expectedResetAtMs !== null
+    ? `，预计 ${formatLocalTime(expectedResetAtMs)}，以首查为准`
+    : ''
   const providerLabel = redactSecrets(displayProviderId(providerId))
   if (target.kind === 'route-live' && target.routeId !== undefined) {
-    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 此刻在用的 ${providerLabel}，${until}`)
+    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 此刻在用的 ${providerLabel}，${until}${expected}`)
   }
   if (target.kind === 'route-primary' && target.routeId !== undefined) {
-    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 的首选端点 ${providerLabel}（全部端点被额度挡下，等它恢复），${until}`)
+    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 的首选端点 ${providerLabel}（全部端点被额度挡下，等它恢复），${until}${expected}`)
   }
-  return receipt('info', `守望已启动：${providerLabel}，${until}`)
+  return receipt('info', `守望已启动：${providerLabel}，${until}${expected}`)
 }
 
 // ── 守望对象解析（design.md「主候选的定义」全四步；B-route 落第 4 步路由两级解析） ──
@@ -511,7 +523,10 @@ export class QuotaWatchService {
     // 已发出）——此时 exitCode/signalCode 已落定，补一次收尾（收尾幂等）。
     if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode)
 
-    return { ...armSuccessReceipt(target.target, providerId, untilMs), providerId, untilMs, alreadyRunning: false }
+    const expectedResetAtMs = untilMs === null
+      ? this.deps.readFreshQuotaSnapshots(Date.now()).get(providerId)?.resetAtMs ?? null
+      : null
+    return { ...buildArmSuccessReceipt(target.target, providerId, untilMs, expectedResetAtMs), providerId, untilMs, alreadyRunning: false }
   }
 
   /** 等 spawn 结果（'spawn' / 'error' 二选一；事件驱动，无定时器）。 */

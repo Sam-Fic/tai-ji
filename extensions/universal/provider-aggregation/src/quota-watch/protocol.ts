@@ -180,7 +180,7 @@ function isFiniteNumber(v: unknown): v is number {
 }
 
 /** 五小时窗口快照 guard（result.json 内层字段逐字段校验——card-04-2）。 */
-function isFiveHourSnapshotValue(v: unknown): v is FiveHourSnapshot {
+export function isWatchFiveHourSnapshotValue(v: unknown): v is FiveHourSnapshot {
   if (typeof v !== 'object' || v === null) return false
   const s = v as Record<string, unknown>
   for (const key of ['pct', 'used', 'resetSec'] as const) {
@@ -225,7 +225,7 @@ export function isWatchResultFile(v: unknown): v is WatchResultFile {
     && (typeof r['expectedResetAt'] !== 'string' || r['expectedResetAt'].length > 64 || /[\u0000-\u001f\u007f]/.test(r['expectedResetAt']))) return false
   if (!isFiniteNumber(r['polledRounds']) || !Number.isInteger(r['polledRounds']) || r['polledRounds'] < 0) return false
   for (const key of ['firstQuery', 'lastQuery'] as const) {
-    if (r[key] !== null && !isFiveHourSnapshotValue(r[key])) return false
+    if (r[key] !== null && !isWatchFiveHourSnapshotValue(r[key])) return false
   }
   if (r['failure'] !== undefined && !isWatchFailureValue(r['failure'])) return false
   return true
@@ -324,7 +324,7 @@ export function fiveHourSnapshotOf(wins: readonly WatchWindowView[] | undefined)
   }
 }
 
-// ── 缺省截止推导（CLI 到点退出判定核；扩展回执「预计 <时刻>」同公式消费方） ──
+// ── 缺省截止推导（CLI 到点退出判定核；扩展回执的「预计 <时刻>」取缓存 resetAtMs，不走本函数） ──
 
 /**
  * 缺省截止时刻（ms）：显式 until 优先；未给 until = 首查重置点 + 缓冲。两者皆缺时

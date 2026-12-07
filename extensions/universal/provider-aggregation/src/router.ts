@@ -44,6 +44,10 @@ export interface RouteQuotaSnapshot { // oe-exempt:20261106:framework:评测输�
 	 * shared quota-types.ts QuotaWindow.pct「已用百分比」，declarative-engine 各 via
 	 * 全部转成已用落缓存，2026-11-07 真机核实 bigmodel percentage = 已用）。 */
 	percent: number
+	/** 首窗口重置剩余秒数（缓存原值；缺省/非数值 = 未知）。 */
+	resetSec?: number | null
+	/** 预计重置时刻（lastFetchAt + resetSec；缺省/非数值 = 未知）。 */
+	resetAtMs?: number | null
 }
 
 /** 百分比满刻度（缓存 pct 口径 0-100；剩余 = 满刻度 − 已用）。 */

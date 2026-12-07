@@ -15,7 +15,7 @@
 import { Static, Type } from 'typebox'
 import type { ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-coding-agent'
 
-import { PROVIDER_ID_PATTERN, QUOTA_WAIT_USAGE_LINE } from './command.ts'
+import { isValidProviderId, PROVIDER_ID_MAX_LENGTH, QUOTA_WAIT_USAGE_LINE } from './command.ts'
 import type { QuotaWatchService } from './arm.ts'
 import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
 import { safeEcho } from './display-text.ts'
@@ -44,14 +44,17 @@ export function parseQuotaWaitToolParams(
   minLeadMs: number = QUOTA_WATCH_MIN_LEAD_MS,
 ): ParsedQuotaWaitToolParams {
   const providerId = params.provider
-  if (providerId !== undefined && !PROVIDER_ID_PATTERN.test(providerId)) {
-    return { ok: false, errorText: `provider id 形态不合法：${safeEcho(providerId)}。${QUOTA_WAIT_USAGE_LINE}` }
+  if (providerId !== undefined && !isValidProviderId(providerId)) {
+    const detail = providerId.length > PROVIDER_ID_MAX_LENGTH
+      ? `provider id 过长（最多 ${PROVIDER_ID_MAX_LENGTH} 字符）`
+      : `provider id 形态不合法：${safeEcho(providerId)}`
+    return { ok: false, errorText: `${detail}。${QUOTA_WAIT_USAGE_LINE}` }
   }
   let untilMs: number | null = null
   if (params.until !== undefined) {
     const until = parseUntil(params.until, nowMs, minLeadMs)
     if (!until.ok) {
-      return { ok: false, errorText: `截止时刻无法识别（${safeEcho(params.until)}）。${QUOTA_WAIT_USAGE_LINE}` }
+      return { ok: false, errorText: `截止时刻无法识别（${safeEcho(params.until, 64)}）：${until.reason}。${QUOTA_WAIT_USAGE_LINE}` }
     }
     untilMs = until.untilMs
   }
