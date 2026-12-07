@@ -18,6 +18,14 @@ import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEd
 import { showErrorBar } from '../shell/error-bar'
 import type { DeliveryTiming } from './delivery-timing'
 
+// ── turnStarted 通知去重（弱网双发）────────────────────────────────────────
+// 模块级单值槽：sid → 最近一次已发「已开始新一轮生成」通知的 clientUuid。弱网下 send
+// 回执丢失后重发复用同 clientUuid（resendKey 机制）会二次走成功分支——同键不再 append，
+// 不同键正常发。只存最近一条（新键覆盖旧值），故无需挂 registerSessionCleanup（单值
+// 覆盖语义无累积面；会话删除后同 sid 复用键概率为零——键含 randomUuid）。
+// @data-owner #119 —— #119 mobile 壳 turnStarted 通知去重键分区（主表 #119；deliverNew 成功分支单点写）
+const notifiedTurnStartedKeys = new Map<string, string>()
+
 /** 输入源抽象：收起态 = 草稿文本段；浮层态 = ComposerInput 实例段（双消费点字面量实现：Composer.vue + InputOverlay.vue——oe-exempt:20261207:test:静态计数不识别 vue SFC 内字面量实现，接口先立承载双宿主共享） */
 export interface ComposerSendInputSource { // oe-exempt:20261207:wip:双宿主（收起态草稿源 + 浮层实例源）共享契约，SFC 字面量实现未被计数识别
   getSegments: () => Segment[]
@@ -165,8 +173,13 @@ export function useComposerSend(
     const wasIdleBeforeSubmit = !activeTurn.value
     if (wasIdleBeforeSubmit) {
       // 空闲直发 = 受理即开新轮：「已开始新一轮生成」流内通知（活跃期提交不发——
-      // 队列/本轮延展非新轮，产假通知）
-      appendActionNotice(sid, t('mobile.notices.turnStarted'))
+      // 队列/本轮延展非新轮，产假通知）。同 clientUuid 重发（弱网回执丢失复用键）
+      // 不重复 append——去重键 = 本次投递实际使用的 clientUuid（deliverNew 内局部
+      // 变量直达通知点，无需经返回侧透出）
+      if (notifiedTurnStartedKeys.get(sid) !== clientUuid) {
+        notifiedTurnStartedKeys.set(sid, clientUuid) // #119 唯一写点（覆盖式单值）
+        appendActionNotice(sid, t('mobile.notices.turnStarted'))
+      }
     } else {
       // 活跃回合期提交 = 入队：「已加入发送队列」Toast（§17.4 低风险成功反馈；
       // 流内 notice 不重复接）

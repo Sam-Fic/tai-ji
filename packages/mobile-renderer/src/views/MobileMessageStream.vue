@@ -43,6 +43,10 @@ const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId
 const changesetEnv = createChangesetMarkdownEnv(messages)
 const renderItems = computed(() => toRenderItems(messages.value))
 
+/** 历史回填门槛（P3-5）：core hydrated 信号（chatStore.isHydrated 读 hydrated Set 分区）。
+ *  computed 体内调用即建立响应式依赖——hydrate 落位驱动空态/骨架切换。 */
+const historyHydrated = computed(() => chatStore.isHydrated(props.sessionId))
+
 /** streaming 轮次下标集（:keep-mounted——streaming/editing 常挂，spec §9.2.3；移动壳无
  *  editing 形态——editAndResend 为 no-op，只 streaming）。下标空间 = renderItems。 */
 const keepMountedIndexes = computed(() => {
@@ -217,14 +221,27 @@ async function handleLoadMore(): Promise<void> {
       data-testid="mobile-message-stream"
       :style="{ overflowAnchor: 'none' }"
     >
-      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白——显式空态文案 -->
+      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白——显式空态文案。
+           P3-5 空态门槛：仅历史回填完成（hydrated）后的空列表才显「暂无消息」；
+           未 hydrate 显骨架占位（纯 CSS animate-pulse，无定时器——ADR-0190 白名单外
+           零定时器），防首挂载历史回填在途时闪现假空态 -->
       <p
-        v-if="renderItems.length === 0"
+        v-if="historyHydrated && renderItems.length === 0"
         class="flex h-full items-center justify-center px-6 text-center text-sm text-neutral-mid"
         data-testid="mobile-message-stream-empty"
       >
         {{ t('mobile.messageStream.empty') }}
       </p>
+      <div
+        v-else-if="renderItems.length === 0"
+        class="flex h-full flex-col items-center justify-center gap-2 px-6"
+        data-testid="mobile-message-stream-loading"
+        aria-hidden="true"
+      >
+        <!-- 骨架 class 沿用 SessionsScreen 加载占位词汇（SessionsScreen.vue 骨架行） -->
+        <div class="h-3 w-2/3 animate-pulse rounded bg-neutral-line" />
+        <div class="h-3 w-1/3 animate-pulse rounded bg-neutral-line" />
+      </div>
       <!-- [A2] 历史截断顶部条（v2 承接：显隐 = store 截断窗口状态；core loadMoreHistory 游标翻页） -->
       <div v-if="showLoadMore && messages.length > 0" class="sticky top-0 z-[4] flex justify-center pt-2">
         <TruncatedHistoryBar :loaded-turns="loadedTurns" :loading="loadingMore" @load="handleLoadMore" />

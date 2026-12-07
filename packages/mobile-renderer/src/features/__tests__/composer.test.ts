@@ -18,6 +18,7 @@
 // DOM 断言）。
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { resetChatModuleStateForTest } from '@taiji/core'
 import InputOverlay from '../InputOverlay.vue'
 import Composer from '../Composer.vue'
@@ -25,6 +26,8 @@ import { ComposerInput } from '@taiji/ui/features/composer'
 import type { Segment } from '@taiji/shared'
 import { i18n } from '../../i18n'
 import { draftOf, resetSessionsRuntimeForTesting, setDraft } from '../../shell/sessions-runtime'
+import { __testing as compactTesting } from '../../shell/input-compactness'
+import { addUploadingAttachment } from '../../shell/attachments'
 import {
   beginQueueEdit,
   chatStore,
@@ -142,6 +145,35 @@ describe('发送幂等两口径（§7.1 / 验收条款 5）', () => {
     expect(sendMock).toHaveBeenCalledTimes(2)
     const secondUuid = (sendMock.mock.calls[1]![2] as { clientUuid?: string } | undefined)?.clientUuid
     expect(secondUuid).toBe(firstUuid)
+    wrapper.unmount()
+  })
+
+  it('turnStarted 通知去重（弱网双发）：同 clientUuid 两次 deliverNew（false→重发复用键→true）→ 通知只一条', async () => {
+    sendMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const wrapper = mountComposer()
+
+    writeDraft(wrapper, '弱网重发')
+    await flushPromises()
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+
+    // 首次失败：回执 false 未构成「已开轮」事实——不插通知（ADR-0122⑨）
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(
+      chatStore.getMessages(SID).filter((m) => m.role === 'system' && String(m.content).includes(tOf('mobile.notices.turnStarted'))),
+    ).toHaveLength(0)
+
+    // 重发复用同一 clientUuid（口径一语义）→ 成功 → 通知恰一条（同键二次成功分支不再 append）
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledTimes(2)
+    const uuids = sendMock.mock.calls.map((c) => (c[2] as { clientUuid?: string } | undefined)?.clientUuid)
+    expect(uuids[0]).toBeDefined()
+    expect(uuids[0]).toBe(uuids[1])
+    const notices = chatStore
+      .getMessages(SID)
+      .filter((m) => m.role === 'system' && String(m.content).includes(tOf('mobile.notices.turnStarted')))
+    expect(notices).toHaveLength(1)
     wrapper.unmount()
   })
 
@@ -513,6 +545,63 @@ describe('浮层物理键盘 Enter 发送（P2-16 §9.2.5/§16-9）', () => {
     await editor.trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(sendMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+})
+
+describe('InputOverlay 紧凑态消费（P2-B 收尾）', () => {
+  // 紧凑事实源 = shell/input-compactness 模块级单值（#118）：测量在 ChatScreen，
+  // 组件测试经 __testing 翻转（组件测试断消费面 class 变化，测量链在 input-compactness.test）
+  beforeEach(() => {
+    compactTesting.resetInputCompactForTest()
+  })
+
+  it('默认非紧凑：面板无 input-region-compact，把手 h-5 档', () => {
+    const wrapper = mountComposer()
+    const panel = wrapper.get('[data-testid="mobile-input-overlay-panel"]')
+    expect(panel.classes()).not.toContain('input-region-compact')
+    expect(panel.attributes('data-compact')).toBe('false')
+    expect(wrapper.get('[data-testid="mobile-input-overlay-handle"]').classes()).toContain('h-5')
+    wrapper.unmount()
+  })
+
+  it('compact=true：面板 data-compact/input-region-compact + 把手收窄 + 输入框容器 px 收窄', async () => {
+    const wrapper = mountComposer()
+    compactTesting.setInputCompactForTest(true)
+    await nextTick()
+
+    const panel = wrapper.get('[data-testid="mobile-input-overlay-panel"]')
+    expect(panel.classes()).toContain('input-region-compact')
+    expect(panel.attributes('data-compact')).toBe('true')
+    const handle = wrapper.get('[data-testid="mobile-input-overlay-handle"]')
+    expect(handle.classes()).toContain('h-3')
+    expect(handle.classes()).not.toContain('h-5')
+    // 输入框滚动容器（editor 圆角容器的父级）px-2 档（非紧凑 px-3）
+    const editorBox = wrapper.get('[data-testid="mobile-input-overlay-editor"]').element.parentElement
+      ?.parentElement as HTMLElement
+    expect(editorBox.className).toContain('px-2')
+    expect(editorBox.className).not.toContain('px-3')
+    wrapper.unmount()
+  })
+
+  it('紧凑态附件 badge 行收窄：badge compact 传递（文件名 64px 档）；点移除仍走壳层写口', async () => {
+    addUploadingAttachment(SID, 'att-c1', 'photo.png', 'image/png')
+    const wrapper = mountComposer()
+    const row = wrapper.get('[data-testid="mobile-input-attachments"]')
+    expect(wrapper.find('[data-testid="mobile-input-attachment-att-c1"]').exists()).toBe(true)
+    // 非紧凑：badge 内文件名 96px 档
+    expect(wrapper.find('span.max-w-\\[96px\\]').exists()).toBe(true)
+
+    compactTesting.setInputCompactForTest(true)
+    await nextTick()
+    expect(row.classes()).toContain('gap-0.5')
+    expect(wrapper.find('span.max-w-\\[64px\\]').exists()).toBe(true)
+    expect(wrapper.find('span.max-w-\\[96px\\]').exists()).toBe(false)
+
+    // 紧凑态点移除仍通（badge emit → 壳层 removeAttachment）：条目出清单、行消失
+    await row.get('[data-testid="mobile-input-attachment-remove-att-c1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="mobile-input-attachments"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

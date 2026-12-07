@@ -5,8 +5,9 @@
 // 语义），首次观察到 running 的时刻为起点；下降沿与会话删除（registerSessionCleanup
 // → triggerSessionCleanup 统一编排，core deleteSession 与移动壳 deleteSession 同链）摘除。
 // 已知窗口：行卸载期间「停止又重启」的会话残留旧起点（观察者只在行挂载期间在场，
-// 窗口内下降沿不可观察）——读数虚高是显示误差不构成状态错误，接受并在重启后下一
-// 上升沿修正（条目保留→起点不重置；删除会话走级联清理）。
+// 窗口内下降沿不可观察）——读数虚高是显示误差不构成状态错误，接受：起点残留持续
+// 到下一个被挂载行观察到的下降沿才收敛（observeRunStart 有条目即复用旧值，上升沿
+// 不修正；删除会话走级联清理）。根治方向登记 docs/todo/session-row-run-start-origin.md。
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 
 const runningStarts = new Map<string, number>() // @data-owner #116 —— #116 mobile 壳会话行运行起点分区（主表 #116；行 watch 上升/下降沿单点写）
