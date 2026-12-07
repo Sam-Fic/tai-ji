@@ -520,7 +520,15 @@ Different from get_session_status (per-session detail): this tool lists sessions
 Ids come from this listing — never guess; on unknown-id error re-list, don't retry the same id. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
 		parameters: ListSessionsParams,
 		action: "list",
-		toParams: () => ({}),
+		// 四个导航参数必须透传给 runtime（search/includeArchived/limit/offset）——
+		// schema 向模型声明了分页/检索能力，丢弃即恒回无参默认页（SFI-L01 真机缺陷，
+		// undefined 字段由 JSON.stringify 丢弃，与 registerSessionTool 的 toParams 契约一致）。
+		toParams: (p) => ({
+			search: p.search,
+			includeArchived: p.includeArchived,
+			limit: p.limit,
+			offset: p.offset,
+		}),
 		// label 缓存回填（D9 正常路径 label 源的兜底——进程重启后 create 缓存丢失，
 		// send 的文案/register name 退化为 sessionId 前先经 list 恢复真 label）
 		onResult: (_ctx, _params, result) => {
