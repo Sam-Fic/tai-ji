@@ -40,7 +40,12 @@ function onRemoveFailed(a: AttachmentEntry): void {
       <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
       <span class="max-w-[120px] truncate text-neutral-fg" :title="a.name">{{ a.name }}</span>
       <LoaderCircle v-if="a.state === 'uploading'" class="size-3 shrink-0 animate-spin text-neutral-mid" data-testid="mobile-attachment-uploading" />
-      <span v-if="a.state === 'failed'" class="text-danger" data-testid="mobile-attachment-error">{{ t('mobile.attachment.failed') }}</span>
+      <span
+        v-if="a.state === 'failed'"
+        class="truncate text-danger"
+        :title="a.error"
+        data-testid="mobile-attachment-error"
+      >{{ a.error ? `${t('mobile.attachment.failed')}: ${a.error}` : t('mobile.attachment.failed') }}</span>
       <!-- taste:allow-native-button 同上（失败行内嵌重试钮） -->
       <button
         v-if="a.state === 'failed'"

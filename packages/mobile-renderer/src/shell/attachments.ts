@@ -24,6 +24,9 @@ export interface AttachmentEntry { // oe-exempt:20261207:wip:附件条目数据�
   fileName?: string
   displayName?: string
   needsMigrate?: boolean
+  /** 失败原因（S3-B07/C07：runtime 的可操作文案原样保留——「图片过大（N MB）」等，
+   *  不上屏就只剩一个「失败」，用户无法判断是不可重试还是可以换图重来） */
+  error?: string
 }
 
 // @data-owner #112 —— 附件清单分区（主表 #112；上传链单点写、tray/发送拼装读）
@@ -73,11 +76,11 @@ export function markAttachmentReady(sid: string, id: string, path: string, fileN
 }
 
 /** 上传失败（显式错误态 + 重试/删除入口，spec §10.13） */
-export function markAttachmentFailed(sid: string, id: string): void {
+export function markAttachmentFailed(sid: string, id: string, error?: string): void {
   const list = attachmentsBySid.get(sid) ?? []
   const idx = list.findIndex((a) => a.id === id)
   if (idx >= 0) {
-    list[idx] = { ...list[idx], state: 'failed' }
+    list[idx] = { ...list[idx], state: 'failed', error }
     attachmentsBySid.set(sid, list)
     listRefOf(sid).value = [...list]
   }

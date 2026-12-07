@@ -7,6 +7,7 @@
  * 删除入口，不发占位文本不静默丢附件，spec §10.13）。
  */
 import * as sessionApi from '@taiji/core/transport/api/domains/session'
+import { IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB } from '@taiji/shared'
 import { addUploadingAttachment, markAttachmentFailed, markAttachmentReady, newAttachmentId } from '../shell/attachments'
 
 /** File → base64（无 data: 前缀；writeImage payload 形态） */
@@ -23,7 +24,11 @@ function fileToBase64(file: File): Promise<string> {
   })
 }
 
-/** 选择图片上传（宿主 input change 消费；仅 image/*——accept 契约 + MIME 双重过滤） */
+
+
+/** 选择图片上传（宿主 input change 消费；仅 image/*——accept 契约 + MIME 双重过滤）。
+ *  尺寸预检（S3-B07）：超过 WS payload 上限的图在**发送前**显式失败——否则还会走完整
+ *  上传、把整条连接撑到 close 1009，用户只看到连接断开。 */
 export async function handleImagePaste(file: File, sessionId: string): Promise<'badge' | 'text' | null> {
   if (!file.type.startsWith('image/')) return null
   const id = newAttachmentId()
@@ -31,19 +36,24 @@ export async function handleImagePaste(file: File, sessionId: string): Promise<'
   // sanitize（defense in depth：与桌面 useImageAttachment / main privileged-handlers 对称）
   const sanitizedName = rawName.replace(/[/\\:\x00-\x1f]/g, '').trim() || 'image'
   addUploadingAttachment(sessionId, id, sanitizedName, file.type)
+  if (file.size > IMAGE_RAW_SAFE_MAX_BYTES) {
+    markAttachmentFailed(sessionId, id, `image too large (max ${IMAGE_RAW_SAFE_MAX_MB}MB)`)
+    return 'text'
+  }
   let base64: string
   try {
     base64 = await fileToBase64(file)
-  } catch {
-    markAttachmentFailed(sessionId, id)
+  } catch (e) {
+    markAttachmentFailed(sessionId, id, e instanceof Error ? e.message : 'read failed')
     return 'text'
   }
   try {
     const result = await sessionApi.writeImage({ sessionId, base64, mimeType: file.type, name: sanitizedName })
     markAttachmentReady(sessionId, id, result.path, result.fileName, result.displayName, !result.persisted)
     return 'badge'
-  } catch {
-    markAttachmentFailed(sessionId, id)
+  } catch (e) {
+    // runtime 文案（如「图片过大（N MB）」「不支持的图片类型」）原样保留上屏——不含用户原文/凭据
+    markAttachmentFailed(sessionId, id, e instanceof Error ? e.message : 'upload failed')
     return 'text'
   }
 }
