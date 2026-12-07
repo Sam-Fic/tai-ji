@@ -1032,8 +1032,19 @@ interface SfiChainOptions {
   buildFauxResponses: (targetSessionId: string) => ScriptedStep[]
   /** 列表替身（SFI-T01 的 25 条非归档会话；其余用例缺省空） */
   stubSessions?: SessionSummary[]
+  /** 归档簿记替身（SFI-L01；提供时装配 listArchiveEntries 只读替身，includeArchived 合并才有数据源） */
+  archiveEntries?: SfiArchiveLedgerStub[]
   /** 目标 faux 脚本（SFI-T02 的 ACK 定局；其余用例不驱动目标 turn） */
   targetFauxResponses?: ScriptedStep[]
+}
+
+/** 归档簿记替身条目（ArchiveSummary 消费面：handler list 只读 sessionId/name/cwd/archivedAt 四字段） */
+interface SfiArchiveLedgerStub {
+  sessionId: string
+  name: string
+  cwd: string
+  /** ISO 8601（handler 以 Date.parse 折算 lastActiveAt） */
+  archivedAt: string
 }
 
 /** SFI 装配产物 */
@@ -1117,6 +1128,10 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       },
     } as unknown as ISessionService
 
+    // 归档簿记替身（可选）：handler includeArchived=true 时经唯一入口 listArchiveEntries
+    // 并入（C1）；不提供即不装配 archiveService——includeArchived 走 L6 同款显式报错形态
+    const archiveEntries = options.archiveEntries ?? []
+
     // delivery：真 registry + ensureActive 垫片（prompt 转投目标 pi stdin，streamingBehavior 透传）
     const targetView: IManagedSessionView = {
       id: targetSessionId,
@@ -1166,6 +1181,9 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       sessionService,
       delivery: registry,
       claims,
+      ...(archiveEntries.length > 0
+        ? { archiveService: { listArchiveEntries: () => archiveEntries } as unknown as ArchiveService }
+        : {}),
       sendExtensionUiResponse: (_sessionId, requestId, response) => {
         const value = response === null ? null : String(response)
         responds.push({ requestId, value })
@@ -1378,6 +1396,56 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
         '错误文案（target session not found）应经 select 通道到达模型',
       ).toContain('target session not found')
       console.log('SFI-T03 RAN')
+    } finally {
+      await chain.cleanup()
+    }
+  })
+
+  it('SFI-L01 真链路 list_sessions 导航参数：{search:auth, includeArchived:true, limit:2, offset:2} → 页大小 2 / total 为过滤后总数 / 页内归档条目带 archived true 与 status archived', { timeout: 55_000 }, async () => {
+    // 替身（自备）：扫描面 3 条（label / id / cwd 各一条命中 'auth'）+ 归档簿记 2 条
+    // （1 条 label 命中且按 archivedAt 折算混排进当页，1 条不命中）——原始面 3+2=5，
+    // 过滤后 total 4（total 为 search+includeArchived 过滤后总数而非原始总数）
+    const archMidAt = new Date(1_700_000_003_500).toISOString()
+    const stubSessions: SessionSummary[] = [
+      { id: 'sfi-l-auth-01', label: 'auth-module', cwd: '/proj/core', status: 'idle', lastActiveAt: 1_700_000_005_000, spawnSource: 'user' },
+      { id: 'sfi-l-auth-02', label: 'plain-two', cwd: '/proj/core', status: 'idle', lastActiveAt: 1_700_000_004_000, spawnSource: 'agent', parentAgentSessionId: 'some-agent' },
+      { id: 'sfi-l-plain-03', label: 'plain-three', cwd: '/proj/auth-service', status: 'idle', lastActiveAt: 1_700_000_003_000, spawnSource: 'user' },
+    ]
+    const archiveEntries: SfiArchiveLedgerStub[] = [
+      { sessionId: 'sfi-l-arch-05', name: 'auth-archive', cwd: '/proj/old', archivedAt: archMidAt },
+      { sessionId: 'sfi-l-arch-06', name: 'oldstuff', cwd: '/proj/old', archivedAt: new Date(1_700_000_001_000).toISOString() },
+    ]
+    const chain = await openSfiChain({
+      initiatorTools: ['+list_sessions'],
+      buildFauxResponses: () => [
+        { toolCalls: [{ name: 'list_sessions', args: { search: 'auth', includeArchived: true, limit: 2, offset: 2 } }] },
+        { text: 'SFI-L1-ACK' },
+      ],
+      stubSessions,
+      archiveEntries,
+    })
+    try {
+      const toolResults = await runSfiTurn(chain, 'Call the list_sessions tool now with search="auth", includeArchived=true, limit=2 and offset=2, and report its raw result. Do not explore the filesystem.')
+      const tr = toolResults.find((r) => r.toolName === 'list_sessions')
+      expect(tr, `turn_end.toolResults 应含 list_sessions：${JSON.stringify(toolResults)}`).toBeDefined()
+      expect(tr?.isError, `工具结果不应为 error：${JSON.stringify(tr?.content)}`).toBeFalsy()
+      const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as {
+        sessions: Array<{ id: string; status?: string; lastActiveAt?: number; archived?: boolean }>
+        total: number
+        hasMore: boolean
+      }
+      // 过滤后序：auth-01(5s) > auth-02(4s) > arch-05(3.5s, archived) > plain-03(3s)；
+      // offset 2 恰落在归档条目上——页内直接可见归档形态
+      expect(payload.sessions, 'offset 2 + limit 2 应恰 2 条').toHaveLength(2)
+      expect(payload.total, 'total 应为 search+includeArchived 过滤后总数 4（原始面 5）').toBe(4)
+      expect(payload.hasMore, 'offset 2 + 页 2 条 = total 4 → hasMore false').toBe(false)
+      expect(payload.sessions[0]?.id, '当页首位应为归档条目（archivedAt 折算 3.5s 混排进扫描面）').toBe('sfi-l-arch-05')
+      expect(payload.sessions[0]?.archived, '归档条目应带 archived true').toBe(true)
+      expect(payload.sessions[0]?.status, '归档条目 status 应为 archived').toBe('archived')
+      expect(payload.sessions[0]?.lastActiveAt, '归档条目 lastActiveAt 应按 archivedAt 折算').toBe(Date.parse(archMidAt))
+      expect(payload.sessions[1]?.id, '当页次位应为 cwd 命中的扫描面条目').toBe('sfi-l-plain-03')
+      expect(payload.sessions[1]?.archived, '非归档条目不带 archived 位').toBeUndefined()
+      console.log('SFI-L01 RAN')
     } finally {
       await chain.cleanup()
     }

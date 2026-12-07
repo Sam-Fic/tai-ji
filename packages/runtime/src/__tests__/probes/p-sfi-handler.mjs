@@ -21,6 +21,11 @@
  *   SFI-E5 → sfiE5  watch respond 前二次校验两态：目标不在册 → 'exited'；仅磁盘在册 → 快照应答（settled 携 sessionId，无 cancelled 分支）
  *   SFI-E6 → sfiE6  发起方身份不可伪造：watch params 夹带 parentSid → invalid params（封闭单键）；list params 额外字段放行不过滤
  *   SFI-E7 → sfiE7  create 无门回归锁：任意发起方 create 成功，spawnSource:'agent' + parentAgentSessionId=路由上下文；params 伪造不生效
+ *   SFI-L2 → sfiL2  includeArchived 双向：关 → 归档 id 不在结果且 total 不含；开 → 合并混排（archived true / status 'archived' / lastActiveAt=Date.parse(archivedAt)）+ 同 id 让位扫描面
+ *   SFI-L3 → sfiL3  limit/offset 收窄：500→100、0→1、2.9→2、50 原值、缺省 20；offset -5→0、≥total→空页 hasMore false（不报错）
+ *   SFI-L4 → sfiL4  search 大小写不敏感命中 label/id/cwd 三字段；空白串不过滤（total=全量）；无匹配 total 0 空页 hasMore false
+ *   SFI-L5 → sfiL5  total/hasMore 口径（limit 2 时 total 仍全量 25）+ 同 lastActiveAt 并列按 id 升序（两页拼接无重叠无遗漏）
+ *   SFI-L6 → sfiL6  includeArchived true 而 archiveService 缺席 → 显式错误不返回 sessions（不静默降级）
  *
  * 运行：pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-sfi-handler.mjs SFI-E1
  * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
@@ -147,16 +152,22 @@ function makeRespondDouble() {
   return { fn, calls, payloads }
 }
 
-/** ArchiveService 替身：listArchiveEntries 空簿记 + archive 记录调用（放行侧行为证明用） */
-function makeArchiveDouble() {
+/** ArchiveService 替身：listArchiveEntries 返回注入簿记（E 组布尔形态 = 空；L 组传簿记数组）+ archive 记录调用（放行侧行为证明用） */
+function makeArchiveDouble(entries = []) {
+  const bookkeeping = Array.isArray(entries) ? entries : []
   const calls = { archive: [] }
   return {
     svc: {
-      listArchiveEntries: () => [],
+      listArchiveEntries: () => bookkeeping,
       archive: async (sessionId) => { calls.archive.push(sessionId) },
     },
     calls,
   }
+}
+
+/** 归档簿记条目替身（ArchiveSummary 消费面：handler list 只读 sessionId/name/cwd/archivedAt 四字段） */
+function archiveLedger({ sessionId, name, cwd, archivedAt }) {
+  return { sessionId, name, cwd, archivedAt, originalFile: `${sessionId}.jsonl`, rawBytes: 1024 }
 }
 
 /** 单用例装配：真 handler + 真 ledger + 全套替身；返回素材并登记 ledger 供收尾 dispose */
@@ -168,7 +179,7 @@ async function assemble(fix = {}) {
   const session = makeSessionServiceDouble(fix.session ?? {})
   const delivery = makeDeliveryDouble()
   const respond = makeRespondDouble()
-  const archive = fix.archive ? makeArchiveDouble() : null
+  const archive = fix.archive ? makeArchiveDouble(fix.archive) : null
   const handler = new SessionManagerHandler({
     sessionService: session.svc,
     delivery: delivery.dbl,
@@ -389,6 +400,185 @@ async function sfiE7() {
   assert(body.sessionId.startsWith('s-created-'), `create respond sessionId should come from service, got ${body.sessionId}`)
 }
 
+/** SFI-L2 includeArchived 双向：关 → 归档 id 不在结果且 total 不含；开 → 合并混排 + archived 形态 + 同 id 让位扫描面 */
+async function sfiL2() {
+  const PARENT = 'sid-parent-l2'
+  const SCAN_NEW = 's-scan-l2-new'
+  const SCAN_OLD = 's-scan-l2-old'
+  const ARCH_MID = 's-arch-l2-mid'
+  const ARCH_TAIL = 's-arch-l2-tail'
+  const ARCH_AT_MID = 4_000
+  const ARCH_AT_TAIL = 1_000
+  const a = await assemble({
+    archive: [
+      archiveLedger({ sessionId: ARCH_MID, name: 'arch-mid', cwd: '/proj/l2-old', archivedAt: new Date(ARCH_AT_MID).toISOString() }),
+      archiveLedger({ sessionId: ARCH_TAIL, name: 'arch-tail', cwd: '/proj/l2-old', archivedAt: new Date(ARCH_AT_TAIL).toISOString() }),
+      // 同 id 让位探针：簿记 id 与扫描面重合且 archivedAt 折算值（9_000）最大——若未让位，
+      // 该 id 会以归档形态（lastActiveAt 9_000 / status 'archived'）占据榜首
+      archiveLedger({ sessionId: SCAN_NEW, name: 'dup-of-scanned', cwd: '/proj/l2-old', archivedAt: new Date(9_000).toISOString() }),
+    ],
+    session: {
+      scanGroups: [{
+        cwd: '/proj/l2',
+        sessions: [
+          summary({ id: SCAN_NEW, status: 'idle', lastActiveAt: 5_000 }),
+          summary({ id: SCAN_OLD, status: 'idle', lastActiveAt: 3_000 }),
+        ],
+      }],
+    },
+  })
+  // 关（缺省）：归档 id 不在结果且 total 不含
+  await a.handler.handle('r-l2-off', PARENT, 'list', {})
+  const off = lastPayload(a.respond).body
+  assert(!('error' in off), `list with switch off should pass, got ${off.error}`)
+  assert(off.total === 2, `switch-off total must exclude archive bookkeeping, expected 2, got ${off.total}`)
+  const offIds = off.sessions.map((s) => s.id)
+  assert(!offIds.includes(ARCH_MID) && !offIds.includes(ARCH_TAIL), `archived ids must not appear with switch off: ${offIds}`)
+  assert(off.sessions.every((s) => s.archived === undefined), 'no archived entries with switch off')
+  // 开：合并混排（archivedAt 折算 lastActiveAt 参与全局倒序）+ 同 id 让位
+  await a.handler.handle('r-l2-on', PARENT, 'list', { includeArchived: true })
+  const on = lastPayload(a.respond).body
+  assert(!('error' in on), `list with switch on should pass, got ${on.error}`)
+  assert(on.total === 4, `merged total should be 4 (2 scanned + 2 non-dup archived), got ${on.total}`)
+  assertDeepEqual(on.sessions.map((s) => s.id), [SCAN_NEW, ARCH_MID, SCAN_OLD, ARCH_TAIL], 'merged order (lastActiveAt desc interleave)')
+  const dupEntry = on.sessions[0]
+  assert(dupEntry.lastActiveAt === 5_000 && dupEntry.status === 'idle', `duplicate id must yield to scanned entry (not the 9_000 archived ledger), got ${JSON.stringify(dupEntry)}`)
+  const mid = on.sessions[1]
+  assert(mid.archived === true, `merged archived entry should carry archived true, got ${JSON.stringify(mid)}`)
+  assert(mid.status === 'archived', `merged archived entry status should be 'archived', got ${mid.status}`)
+  assert(mid.lastActiveAt === Date.parse(new Date(ARCH_AT_MID).toISOString()), 'archived entry lastActiveAt must equal Date.parse(archivedAt)')
+  const tail = on.sessions[3]
+  assert(tail.archived === true && tail.status === 'archived' && tail.lastActiveAt === Date.parse(new Date(ARCH_AT_TAIL).toISOString()), 'tail archived entry shape')
+}
+
+/** SFI-L3 limit/offset 收窄双向：500→100、0→1、2.9→2、50 原值、缺省 20；offset -5→0、≥total→空页 hasMore false（不报错） */
+async function sfiL3() {
+  const PARENT = 'sid-parent-l3'
+  // 105 条扫描面：100 上限收窄需 total > 100 才可观察（500 → 100 而非全量）
+  const a = await assemble({
+    session: {
+      scanGroups: [{
+        cwd: '/proj/l3',
+        sessions: Array.from({ length: 105 }, (_, i) =>
+          summary({ id: `s-l3-${String(i + 1).padStart(3, '0')}`, status: 'idle', lastActiveAt: 300_000 - i })),
+      }],
+    },
+  })
+  const pageOf = async (params, label) => {
+    await a.handler.handle(`r-l3-${label}`, PARENT, 'list', params)
+    const body = lastPayload(a.respond).body
+    assert(!('error' in body), `list ${label} should not error, got ${body.error}`)
+    return body
+  }
+  const limit500 = await pageOf({ limit: 500 }, 'limit500')
+  assert(limit500.sessions.length === 100, `limit 500 must clamp to 100, got ${limit500.sessions.length}`)
+  assert(limit500.hasMore === true, 'limit 500 page (100 of 105) should have hasMore true')
+  const limit0 = await pageOf({ limit: 0 }, 'limit0')
+  assert(limit0.sessions.length === 1, `limit 0 must clamp to 1, got ${limit0.sessions.length}`)
+  const limitFloat = await pageOf({ limit: 2.9 }, 'limit2.9')
+  assert(limitFloat.sessions.length === 2, `limit 2.9 must floor to 2, got ${limitFloat.sessions.length}`)
+  const limit50 = await pageOf({ limit: 50 }, 'limit50')
+  assert(limit50.sessions.length === 50, `limit 50 must stay 50, got ${limit50.sessions.length}`)
+  const limitDefault = await pageOf({}, 'default')
+  assert(limitDefault.sessions.length === 20, `default limit must be 20, got ${limitDefault.sessions.length}`)
+  // offset -5 → 0（与 offset 0 同页）；offset ≥ total → 空页 hasMore false（不报错）
+  const offsetNeg = await pageOf({ limit: 10, offset: -5 }, 'offset-5')
+  const offsetZero = await pageOf({ limit: 10, offset: 0 }, 'offset0')
+  assertDeepEqual(offsetNeg.sessions.map((s) => s.id), offsetZero.sessions.map((s) => s.id), 'offset -5 must clamp to 0 (same page as offset 0)')
+  const offsetEq = await pageOf({ limit: 10, offset: 105 }, 'offset105')
+  assert(offsetEq.total === 105 && offsetEq.sessions.length === 0 && offsetEq.hasMore === false, `offset === total must give empty page with hasMore false, got ${JSON.stringify({ total: offsetEq.total, len: offsetEq.sessions.length, hasMore: offsetEq.hasMore })}`)
+  const offsetGt = await pageOf({ limit: 10, offset: 500 }, 'offset500')
+  assert(offsetGt.sessions.length === 0 && offsetGt.hasMore === false, 'offset > total must give empty page with hasMore false')
+}
+
+/** SFI-L4 search 大小写不敏感命中 label/id/cwd 三字段；空白串不过滤；无匹配 total 0 空页 hasMore false */
+async function sfiL4() {
+  const PARENT = 'sid-parent-l4'
+  const a = await assemble({
+    session: {
+      scanGroups: [{
+        cwd: '/proj/l4',
+        sessions: [
+          summary({ id: 's-l4-alpha', label: 'auth-module', cwd: '/proj/core', status: 'idle', lastActiveAt: 5_000 }), // label 命中
+          summary({ id: 's-l4-authz', label: 'beta-svc', cwd: '/proj/core', status: 'idle', lastActiveAt: 4_000 }), // id 命中
+          summary({ id: 's-l4-gamma', label: 'delta-svc', cwd: '/proj/auth-service', status: 'idle', lastActiveAt: 3_000 }), // cwd 命中
+          summary({ id: 's-l4-omega', label: 'nohit', cwd: '/proj/other', status: 'idle', lastActiveAt: 2_000 }), // 不命中
+        ],
+      }],
+    },
+  })
+  const searchOf = async (search, label) => {
+    await a.handler.handle(`r-l4-${label}`, PARENT, 'list', search === undefined ? {} : { search })
+    const body = lastPayload(a.respond).body
+    assert(!('error' in body), `search ${label} should not error, got ${body.error}`)
+    return body
+  }
+  const upper = await searchOf('AUTH', 'upper')
+  assertDeepEqual(upper.sessions.map((s) => s.id), ['s-l4-alpha', 's-l4-authz', 's-l4-gamma'], "search 'AUTH' must hit label/id/cwd case-insensitively")
+  assert(upper.total === 3, `search total must be filtered total 3, got ${upper.total}`)
+  const lower = await searchOf('auth', 'lower')
+  assertDeepEqual(lower.sessions.map((s) => s.id), upper.sessions.map((s) => s.id), 'search must be case-insensitive (lowercase hits same set)')
+  const blank = await searchOf('   ', 'blank')
+  assert(blank.total === 4 && blank.sessions.length === 4, `whitespace search must not filter (total = full 4), got total ${blank.total} page ${blank.sessions.length}`)
+  const none = await searchOf('zzz-no-such', 'none')
+  assert(none.total === 0 && none.sessions.length === 0 && none.hasMore === false, `no-match search must give total 0 empty page hasMore false, got ${JSON.stringify(none)}`)
+}
+
+/** SFI-L5 total/hasMore 口径与并列稳定序：limit 2 时 total 仍全量 25；同 lastActiveAt 并列按 id 升序；两页拼接无重叠无遗漏 */
+async function sfiL5() {
+  const PARENT = 'sid-parent-l5'
+  // 25 条：3 条并列同 lastActiveAt（输入序非 id 升序），22 条严格递减——期望序不是平凡 id 升序
+  const TIE = 1_700_000_000_000
+  const tieIds = ['s-l5-21', 's-l5-05', 's-l5-13'] // 并列组（期望序 = id 码元序升序）
+  const restIds = Array.from({ length: 25 }, (_, k) => `s-l5-${String(k + 1).padStart(2, '0')}`).filter((id) => !tieIds.includes(id))
+  const restSessions = restIds.map((id, k) => summary({ id, status: 'idle', lastActiveAt: TIE - 1_000 - k * 1_000 }))
+  const tieSessions = tieIds.map((id) => summary({ id, status: 'idle', lastActiveAt: TIE }))
+  // 输入序整体倒置：排序职责在 handler（扫描面按 cwd 分组丢失全局序）
+  const a = await assemble({
+    session: { scanGroups: [{ cwd: '/proj/l5', sessions: [...tieSessions, ...restSessions].reverse() }] },
+  })
+  // 期望全量序：并列组按 id 升序在最前，其余按 lastActiveAt 严格倒序（restSessions 已按降序构造）
+  const expected = [...tieIds].sort().concat(restSessions.map((s) => s.id))
+  const pages = []
+  for (let offset = 0; offset < 25; offset += 2) {
+    await a.handler.handle(`r-l5-${offset}`, PARENT, 'list', { limit: 2, offset })
+    const body = lastPayload(a.respond).body
+    assert(!('error' in body), `page offset ${offset} should not error, got ${body.error}`)
+    assert(body.total === 25, `total must stay 25 regardless of limit/offset (page size 2), got ${body.total} at offset ${offset}`)
+    pages.push(body)
+  }
+  assert(pages.length === 13, `13 pages of size 2 over 25 entries (last = 1), got ${pages.length}`)
+  assert(pages[0].hasMore === true, 'offset 0 → hasMore true')
+  assert(pages[0].sessions.length === 2, 'page size must equal limit 2')
+  const lastPage = pages[pages.length - 1]
+  assert(lastPage.sessions.length === 1 && lastPage.hasMore === false, `offset 24 → 1 entry with hasMore false, got ${JSON.stringify({ len: lastPage.sessions.length, hasMore: lastPage.hasMore })}`)
+  const collected = pages.flatMap((p) => p.sessions.map((s) => s.id))
+  assert(new Set(collected).size === 25, `two-page concatenation must have no overlap (25 unique), got ${new Set(collected).size}`)
+  assertDeepEqual(collected, expected, 'concatenated pages must equal full expected order (no gap)')
+  // 并列组跨页边界仍按 id 升序：首页恰为并列组前两条，次页首位恰为并列组末条
+  assertDeepEqual(pages[0].sessions.map((s) => s.id), ['s-l5-05', 's-l5-13'], 'tie group page 1 (id ascending)')
+  assert(pages[1].sessions[0]?.id === 's-l5-21', 'tie group continues id ascending across page boundary')
+}
+
+/** SFI-L6 includeArchived true 而 archiveService 缺席 → 显式错误不返回 sessions（不静默降级成「无归档」假象） */
+async function sfiL6() {
+  const PARENT = 'sid-parent-l6'
+  // 无 archiveService 装配（assemble 缺省）+ 扫描面非空——必须整体报错而非回「无归档」列表
+  const a = await assemble({
+    session: {
+      scanGroups: [{ cwd: '/proj/l6', sessions: [summary({ id: 's-l6-live', status: 'idle', lastActiveAt: 1_000 })] }],
+    },
+  })
+  await a.handler.handle('r-l6', PARENT, 'list', { includeArchived: true })
+  const body = lastPayload(a.respond).body
+  assertDeepEqual(
+    body,
+    { error: 'archive service is not available in this runtime — includeArchived requires the taiji desktop runtime with archive wiring' },
+    'includeArchived without archiveService must error verbatim',
+  )
+  assert(!('sessions' in body), 'error respond must not carry sessions (no silent degradation)')
+}
+
 // ── 选择器与入口 ────────────────────────────────────────────────────────────
 
 const REGISTRY = {
@@ -399,6 +589,11 @@ const REGISTRY = {
   'SFI-E5': { fn: sfiE5, scenario: 'watch recheck two states: exited vs snapshot' },
   'SFI-E6': { fn: sfiE6, scenario: 'identity not forgeable: watch closed key; list extra keys ignored' },
   'SFI-E7': { fn: sfiE7, scenario: 'create gate-free regression lock; server-side identity injection' },
+  'SFI-L2': { fn: sfiL2, scenario: 'includeArchived both directions: off excludes, on merges with id yield and archivedAt fold' },
+  'SFI-L3': { fn: sfiL3, scenario: 'limit/offset clamping: 500→100, 0→1, 2.9→2, 50 as-is, default 20; offset -5→0, >=total empty page' },
+  'SFI-L4': { fn: sfiL4, scenario: 'search case-insensitive over label/id/cwd; blank no filter; no match total 0' },
+  'SFI-L5': { fn: sfiL5, scenario: 'total/hasMore semantics with limit 2 + tie-stable order (paged concat exact)' },
+  'SFI-L6': { fn: sfiL6, scenario: 'includeArchived without archiveService → explicit error, no sessions' },
 }
 
 async function main() {
