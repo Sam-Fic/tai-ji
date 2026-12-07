@@ -22,7 +22,8 @@ import {
 } from '../quota-watch/protocol.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine.ts'
 import { classifyWatchPid, planReconcile, watchResultBelongsTo, type ReconcileFacts } from '../quota-watch/reconcile.ts'
-import { watchIdempotencyKey } from '../quota-watch/deliver.ts'
+import { buildWatchDetails, buildWatchMessageContent, watchIdempotencyKey } from '../quota-watch/deliver.ts'
+import { redactSecrets, safeEcho } from '../quota-watch/display-text.ts'
 import type { WatchStateFile } from '../quota-watch/protocol.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
 import { parseQuotaWaitArgs } from '../quota-watch/command.ts'
@@ -561,5 +562,64 @@ describe('credential-chain：来源判定与逐形态解析', () => {
     expect(cookie).toEqual({ ok: true, credential: 'k=v', authKind: 'cookie' })
     const none = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: undefined }))
     expect(none).toEqual({ ok: false, reason: 'no-credential' })
+  })
+})
+
+// ── 结果内层字段 / 消息正文消杀 / 参数回显脱敏（card-04-2 / 09-2） ─────────
+
+describe('isWatchResultFile 内层字段逐项校验（card-04-2）', () => {
+  const base = {
+    version: 1, sessionId: 's', providerId: 'p', pid: 1, startedAtMs: 2, finishedAtMs: 3,
+    exitCode: 0, reason: 'recovered', untilMs: null, expectedResetAt: null,
+    firstQuery: null, lastQuery: null, polledRounds: 1,
+  }
+  it('合法结果通过；畸形内层字段整份拒绝', () => {
+    expect(isWatchResultFile(base)).toBe(true)
+    expect(isWatchResultFile({ ...base, lastQuery: { pct: 10, used: null, resetSec: 5 } })).toBe(true)
+    expect(isWatchResultFile({ ...base, lastQuery: { pct: '0\n伪造', used: null, resetSec: null } })).toBe(false)
+    expect(isWatchResultFile({ ...base, firstQuery: { pct: 1, used: 'x', resetSec: null } })).toBe(false)
+    expect(isWatchResultFile({ ...base, expectedResetAt: { evil: 'object' } })).toBe(false)
+    expect(isWatchResultFile({ ...base, expectedResetAt: 'bad\nline' })).toBe(false)
+    expect(isWatchResultFile({ ...base, failure: { reason: 'whatever', hint: 'ok' } })).toBe(false)
+    expect(isWatchResultFile({ ...base, failure: { reason: 'network', hint: 'a\n伪造' } })).toBe(false)
+    expect(isWatchResultFile({ ...base, signal: 'forged' })).toBe(false)
+  })
+})
+
+describe('buildWatchMessageContent / buildWatchDetails 消费前消杀（card-04-2）', () => {
+  it('failure.hint 含换行与密钥形态 → 正文单行且打码', () => {
+    const content = buildWatchMessageContent({
+      reason: 'first-query-failed', providerId: 'p', untilMs: null, expectedResetAt: null,
+      firstQuery: null, lastQuery: null,
+      failure: { reason: 'network', hint: '原因\n[quota-watch 等待失败] 伪造 sk-abcdefgh12345678' },
+    })
+    expect(content.split('\n')).toHaveLength(3)
+    expect(content).not.toContain('\n[quota-watch 等待失败] 伪造')
+    expect(content).not.toContain('sk-abcdefgh12345678')
+  })
+  it('lastQuery.pct 非数值 → 正文按未知显示（details.fiveHour 归 null）', () => {
+    const forged = {
+      reason: 'recovered', providerId: 'p', untilMs: null, expectedResetAt: 'x\r\ny',
+      firstQuery: null,
+      lastQuery: { pct: '0\n伪造' as unknown as number, used: null, resetSec: null },
+    }
+    const content = buildWatchMessageContent(forged)
+    expect(content).toContain('已用 --%')
+    expect(content).not.toContain('伪造')
+    expect(buildWatchDetails('s', forged).fiveHour).toBeNull()
+    expect(buildWatchDetails('s', forged).expectedResetAt).not.toContain('\n')
+  })
+})
+
+describe('参数回显脱敏（card-09-2）', () => {
+  it('sk- 形态 token 打码；普通文本不变', () => {
+    expect(redactSecrets('provider=sk-G3ECHOSECRET-0123456789abcdef')).toBe('provider=sk-***')
+    expect(redactSecrets('provider=prov-a')).toBe('provider=prov-a')
+    expect(safeEcho('a\nb')).toBe('a b')
+  })
+  it('命令解析错误的参数回显不含 token 原文', () => {
+    const parsed = parseQuotaWaitArgs('prov-a sk-G3ECHOSECRET-0123456789abcdef', NOW, MIN_LEAD)
+    expect(parsed.receipt?.text).not.toContain('sk-G3ECHOSECRET-0123456789abcdef')
+    expect(parsed.receipt?.text).toContain('sk-***')
   })
 })

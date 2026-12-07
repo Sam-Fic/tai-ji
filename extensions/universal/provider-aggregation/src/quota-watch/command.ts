@@ -14,6 +14,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-c
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 
 import { receipt, type QuotaWatchReceipt, type QuotaWatchService } from './arm.ts'
+import { safeEcho } from './display-text.ts'
 import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
 import { parseUntil } from './until-parse.ts'
 
@@ -66,11 +67,11 @@ export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: numbe
   }
   const first = tokens[0]!
   if (first.toLowerCase() === 'stop') {
-    if (tokens.length > 1) return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`stop 不接受额外参数：${tokens.slice(1).join(' ')}`) }
+    if (tokens.length > 1) return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`stop 不接受额外参数：${safeEcho(tokens.slice(1).join(' '))}`) }
     return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: null }
   }
   if (tokens.length > 2) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`参数过多：${tokens.slice(2).join(' ')}`) }
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`参数过多：${safeEcho(tokens.slice(2).join(' '))}`) }
   }
   if (tokens.length === 1) {
     // 单参数：先按 <until> 文法匹配，匹配不上按 <provider-id> 处理
@@ -81,17 +82,17 @@ export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: numbe
       kind: 'arm',
       explicitProviderId: null,
       untilMs: null,
-      receipt: receipt(`error`, `截止时刻无法识别（${first}）。${USAGE_LINE}`),
+      receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(first)}）。${USAGE_LINE}`),
     }
   }
   // 双参数：第一个是 provider-id，第二个是 until
   const providerId = first
   if (!PROVIDER_ID_PATTERN.test(providerId)) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`provider id 形态不合法：${providerId}`) }
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`provider id 形态不合法：${safeEcho(providerId)}`) }
   }
   const until = parseUntil(tokens[1]!, nowMs, minLeadMs)
   if (!until.ok) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${tokens[1]}）。${USAGE_LINE}`) }
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(tokens[1]!)}）。${USAGE_LINE}`) }
   }
   return { kind: 'arm', explicitProviderId: providerId, untilMs: until.untilMs, receipt: null }
 }
@@ -101,7 +102,7 @@ function receiptUsage(detail: string): QuotaWatchReceipt {
 }
 
 function receiptFromError(err: unknown): QuotaWatchReceipt {
-  return { level: 'error' as const, text: toErrorMessage(err) }
+  return { level: 'error' as const, text: safeEcho(toErrorMessage(err)) }
 }
 
 /** 回执出口（mode 分流：rpc/tui → notify；json/print → throw）。 */

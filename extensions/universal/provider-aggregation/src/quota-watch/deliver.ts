@@ -14,7 +14,8 @@ import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
 import { QUOTA_WATCH_KEY_PREFIX } from './quota-watch-constants.ts'
-import type { FiveHourSnapshot, WatchFailure, WatchFinishReason } from './protocol.ts'
+import { flattenSingleLine, redactSecrets } from './display-text.ts'
+import { isWatchFiveHourSnapshotValue, type FiveHourSnapshot, type WatchFailure, type WatchFinishReason } from './protocol.ts'
 
 const logger = getLogger('provider-aggregation')
 
@@ -49,7 +50,7 @@ const FAILURE_SENTENCES: Record<string, string> = {
   'first-query-failed': '首次额度查询失败',
   'poll-failed': '连续多轮额度查询失败，已放弃等待',
   'no-window': '该套餐没有 5 小时窗口数据',
-  'no-result': '守望进程无结果结束',
+  'no-result': '守望进程无结果结束（若数据目录只读、磁盘已满或进程被强杀，请检查后重试）',
   'terminated': '守望已取消（收到终止信号后收尾）',
 }
 
@@ -69,7 +70,9 @@ const AUTOMATED_NOTE = '本通知由 provider-aggregation 扩展自动发回，�
 function recoveredHeadline(result: WatchMessageSource): string {
   if (result.reason === 'recovered') {
     const pct = result.lastQuery?.pct
-    return `额度已恢复（提前检测到窗口翻新），当前 5 小时窗口已用 ${pct !== null && pct !== undefined ? pct : '--'}%`
+    // 内层字段防御（card-04-2）：只有有限数值才进正文，其余按未知显示 '--'
+    const pctText = typeof pct === 'number' && Number.isFinite(pct) ? pct : '--'
+    return `额度已恢复（提前检测到窗口翻新），当前 5 小时窗口已用 ${pctText}%`
   }
   return '额度已恢复：5 小时窗口已翻新（等到截止时刻才退出）'
 }
@@ -80,20 +83,24 @@ export function buildWatchMessageContent(result: WatchMessageSource): string {
     return `[quota-watch 等待结束] ${recoveredHeadline(result)}\n${DISPOSAL_NOTE}\n${AUTOMATED_NOTE}`
   }
   const sentence = FAILURE_SENTENCES[result.reason] ?? '守望异常结束'
-  const hint = result.failure?.hint !== undefined ? `（${result.failure.hint}）` : ''
+  // hint 来自外部进程输出：单行化 + 截断 + 脱敏后才进正文（card-04-2 / 09-2）
+  const rawHint = result.failure?.hint
+  const hint = typeof rawHint === 'string' && rawHint !== ''
+    ? `（${redactSecrets(flattenSingleLine(rawHint, 500))}）`
+    : ''
   return `[quota-watch 等待失败] ${sentence}${hint}\n把上述原因与恢复指引汇报给用户；不要反复重试，等待用户下一步指示。\n${AUTOMATED_NOTE}`
 }
 
-/** 投递 details 组装（结果文件字段直投；expectedResetAt 原样 ISO 串）。 */
+/** 投递 details 组装（结果文件字段校验后直投；畸形字段按 null 处理）。 */
 export function buildWatchDetails(sessionId: string, result: WatchMessageSource): QuotaWatchFinishedDetails {
   const last = result.lastQuery ?? result.firstQuery
   return {
     sessionId,
-    providerId: result.providerId,
+    providerId: redactSecrets(flattenSingleLine(result.providerId, 128)),
     reason: result.reason,
-    untilMs: result.untilMs,
-    expectedResetAt: result.expectedResetAt,
-    fiveHour: last ?? null,
+    untilMs: typeof result.untilMs === 'number' && Number.isFinite(result.untilMs) ? result.untilMs : null,
+    expectedResetAt: typeof result.expectedResetAt === 'string' ? flattenSingleLine(result.expectedResetAt, 64) : null,
+    fiveHour: isWatchFiveHourSnapshotValue(last) ? last : null,
   }
 }
 

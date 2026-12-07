@@ -26,6 +26,7 @@ import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 
 import type { RouteQuotaSnapshot } from '../router.ts'
 import { resolveQuotaWatchCliPath } from './cli-path.ts'
+import { displayProviderId, redactSecrets, safeEcho } from './display-text.ts'
 import { resolveWatchCredential, type CredentialLookupDeps } from './credential-chain.ts'
 import { buildFetcherConfigView, buildQuotaPresetView } from './fetcher-view.ts'
 import { listWatchableProviderIds, readProviderInfoTable, resolveWatchFetcherId } from './fetcher-resolve.ts'
@@ -120,13 +121,14 @@ function untilPhrase(untilMs: number | null): string {
 /** 启动成功回执（api.md 回执表：explicit/current-model 与路由两级三种文案）。 */
 function armSuccessReceipt(target: WatchTarget, providerId: string, untilMs: number | null): QuotaWatchReceipt {
   const until = untilPhrase(untilMs)
+  const providerLabel = redactSecrets(displayProviderId(providerId))
   if (target.kind === 'route-live' && target.routeId !== undefined) {
-    return receipt('info', `守望已启动：路由 ${target.routeId} 此刻在用的 ${providerId}，${until}`)
+    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 此刻在用的 ${providerLabel}，${until}`)
   }
   if (target.kind === 'route-primary' && target.routeId !== undefined) {
-    return receipt('info', `守望已启动：路由 ${target.routeId} 的首选端点 ${providerId}（全部端点被额度挡下，等它恢复），${until}`)
+    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 的首选端点 ${providerLabel}（全部端点被额度挡下，等它恢复），${until}`)
   }
-  return receipt('info', `守望已启动：${providerId}，${until}`)
+  return receipt('info', `守望已启动：${providerLabel}，${until}`)
 }
 
 // ── 守望对象解析（design.md「主候选的定义」全四步；B-route 落第 4 步路由两级解析） ──
@@ -189,11 +191,11 @@ export function resolveWatchTarget(explicitProviderId: string | null, model: unk
   }
   const view = deps.getRouteView(routeId)
   if (view === undefined || view.status !== 'active') {
-    return { ok: false, receipt: receipt('error', `模型路由 ${routeId} 已删除或已停用。用法：/quota-wait <provider-id> [<截止时刻>]`) }
+    return { ok: false, receipt: receipt('error', `模型路由 ${safeEcho(routeId)} 已删除或已停用。用法：/quota-wait <provider-id> [<截止时刻>]`) }
   }
   const endpoint = resolveRouteWatchEndpoint(view.route, now, deps.readFreshQuotaSnapshots(now.getTime()), deps.resolveDirectoryModel)
   if (!endpoint.ok) {
-    return { ok: false, receipt: receipt('error', `模型路由 ${routeId} 没有可守望端点（全部在时间窗外或不在模型目录）。用法：/quota-wait <provider-id> [<截止时刻>]`) }
+    return { ok: false, receipt: receipt('error', `模型路由 ${safeEcho(routeId)} 没有可守望端点（全部在时间窗外或不在模型目录）。用法：/quota-wait <provider-id> [<截止时刻>]`) }
   }
   return {
     ok: true,
@@ -375,7 +377,7 @@ export class QuotaWatchService {
     const auth = Array.isArray(fetcherConfig['auth']) ? (fetcherConfig['auth'] as WatchAuthKind[]) : []
     const credential = await resolveWatchCredential(providerId, auth, quota, this.credentialDeps(ctx, dataDir))
     if (!credential.ok) {
-      return receipt('error', `${providerId} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
+      return receipt('error', `${redactSecrets(displayProviderId(providerId))} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
     }
 
     // CLI 产物 + 执行器矩阵（B23：pi 宿主打包态走注入执行器，dev 走 PATH node）。
@@ -571,8 +573,10 @@ export class QuotaWatchService {
       fetcherIds: new Set(buildFetcherConfigView(dataDir).keys()),
       presets: buildQuotaPresetView(dataDir),
     })
-    const listing = watchable.length > 0 ? `。可守望的 provider：${watchable.join('、')}` : ''
-    return receipt('error', `${providerId} 无额度查询配置或无可用凭据${listing}。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
+    const listing = watchable.length > 0
+      ? `。可守望的 provider：${watchable.map((id) => redactSecrets(displayProviderId(id))).join('、')}`
+      : ''
+    return receipt('error', `${redactSecrets(displayProviderId(providerId))} 无额度查询配置或无可用凭据${listing}。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
 
   /** pid 身份核验（宁不杀勿误杀：判活 + 启动时刻比对；判定单源 classifyWatchPid）。 */

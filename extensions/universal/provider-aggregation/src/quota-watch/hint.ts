@@ -6,8 +6,8 @@
  * 去重状态由调用方（index.ts AggregationState 闭包内存）持有，边沿判定纯函数输入输出。
  *
  * 去重边界（design.md「对比五·去重边界」选定点）：以（会话、路由 id、provider id）为
- * 键——会话维度由调用方在 session_start 清零（与 failures 同点），本模块按（路由 id ×
- * provider id）记「上一轮被额度挡下」集；端点从「未被挡下」变「被挡下」的第一次求值
+ * 键——调用方的 Map 键 = `${sessionId}\0${routeId}`（card-08-3），本模块按 provider id
+ * 记「上一轮被额度挡下」集；端点从「未被挡下」变「被挡下」的第一次求值
  * 提醒一次，持续被挡不再提醒，恢复后再挡再提醒。被守望占用（该 provider 本会话已有
  * 守望在运行）的端点在进边沿判定前被调用方剔除——不注入也不消耗提醒机会。
  */
@@ -15,12 +15,23 @@
 import type { AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 
 import type { MemberEvaluation } from '../router.ts'
+import { displayProviderId, flattenSingleLine, redactSecrets, safeEcho } from './display-text.ts'
 
 /** customType 常量（登记表 SYSTEM_NOTICES 的 quota-watch:hint 行；写侧不持裸字面量）。 */
 export const QUOTA_WATCH_HINT_CUSTOM_TYPE = 'quota-watch:hint'
 
 /** 起守望工具名（正文引用；pi 工具名下划线词表，AGENTS.md:122）。 */
 export const QUOTA_WATCH_TOOL_NAME = 'quota_wait_arm'
+
+/** 提醒去重状态键：会话 × 路由（provider 维度是 Set 内容；card-08-3）。 */
+export function quotaWatchHintStateKey(sessionId: string, routeId: string): string {
+  return `${sessionId}\u0000${routeId}`
+}
+
+/** 会话前缀（session_start 只清本会话的键）。 */
+export function quotaWatchSessionHintPrefix(sessionId: string): string {
+  return `${sessionId}\u0000`
+}
 
 /** 单个被额度条件挡下的端点身份（providerId 进正文与工具参数；memberRef 进 details）。 */
 export interface HintEndpoint { // oe-exempt:20261207:framework:提醒端点身份契约，单实现为设计终态
@@ -80,24 +91,26 @@ export function planHintEdge(
 
 /**
  * 提醒正文（api.md「可守望提醒」节模板）：单端点逐字对照模板；多端点合成一条、
- * provider id 逐个列出。只陈述已发生的路由判定，不写用量数字（agent 受众既有要求）。
+ * provider id 逐个列出。端点位按 api.md 用 provider id（不是 providerId/modelId
+ * 复合串）。所有配置可写字段先单行化/字符集限制/脱敏（card-04-1 / 07-7 / 09-2）。
+ * 只陈述已发生的路由判定，不写用量数字（agent 受众既有要求）。
  */
 export function buildQuotaWatchHintContent(routeId: string, endpoints: readonly HintEndpoint[]): string {
-  const refs = endpoints.map((endpoint) => endpoint.memberRef)
-  const providers = endpoints.map((endpoint) => endpoint.providerId)
-  const endpointPhrase = refs.length === 1 ? `端点 ${refs[0]}` : `端点 ${refs.join('、')}`
+  const providers = endpoints.map((endpoint) => redactSecrets(displayProviderId(endpoint.providerId)))
+  const routeLabel = safeEcho(routeId)
+  const endpointPhrase = providers.length === 1 ? `端点 ${providers[0]}` : `端点 ${providers.join('、')}`
   const providerPhrase = providers.length === 1
     ? `provider=${providers[0]}`
     : `对应 provider（${providers.map((id) => `provider=${id}`).join('、')} 中取需要等待的那个）`
-  return `[quota-watch] 路由 ${routeId} 的${endpointPhrase} 本次被额度条件挡下，请求已改走其他端点。任务需要等它恢复时，调用 ${QUOTA_WATCH_TOOL_NAME} 工具并传 ${providerPhrase}；恢复后本会话会收到通知。`
+  return `[quota-watch] 路由 ${routeLabel} 的${endpointPhrase} 本次被额度条件挡下，请求已改走其他端点。任务需要等它恢复时，调用 ${QUOTA_WATCH_TOOL_NAME} 工具并传 ${providerPhrase}；恢复后本会话会收到通知。`
 }
 
 /** details 组装（providerIds 与 memberRefs 按下标一一对应——api.md 字段表）。 */
 export function buildQuotaWatchHintDetails(routeId: string, endpoints: readonly HintEndpoint[]): QuotaWatchHintDetails {
   return {
-    routeId,
-    providerIds: endpoints.map((endpoint) => endpoint.providerId),
-    memberRefs: endpoints.map((endpoint) => endpoint.memberRef),
+    routeId: safeEcho(routeId),
+    providerIds: endpoints.map((endpoint) => safeEcho(endpoint.providerId)),
+    memberRefs: endpoints.map((endpoint) => redactSecrets(flattenSingleLine(endpoint.memberRef))),
   }
 }
 

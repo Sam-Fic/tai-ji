@@ -62,8 +62,11 @@ import {
 	buildQuotaWatchHintDetails,
 	planHintEdge,
 	quotaBlockedEndpoints,
+	quotaWatchHintStateKey,
+	quotaWatchSessionHintPrefix,
 	QUOTA_WATCH_HINT_CUSTOM_TYPE,
 } from "./quota-watch/hint.ts";
+import { flattenSingleLine } from "./quota-watch/display-text.ts";
 import {
 	decideRoute,
 	endpointThinkingLevels,
@@ -118,12 +121,12 @@ interface AggregationState { // oe-exempt:20261106:framework:扩展内部状态�
 	 */
 	failures: Map<string, ReadonlyMap<string, number>>
 	/**
-	 * routeId → 仍被额度条件挡下的 providerId 集（可守望提醒的去重状态，B-detect）。
+	 * `${sessionId}\0${routeId}` → 仍被额度条件挡下的 providerId 集（可守望提醒的去重状态，B-detect）。
 	 *
 	 * 闭包内存（design.md「对比五」：状态只存闭包内存，宿主重启后至多再提醒一次）；
-	 * 边沿语义与更新规则见 quota-watch/hint.ts planHintEdge。会话维度（去重键 =
-	 * 会话 × 路由 × provider）由 session_start 整表清零承担（与 failures 同点——同一
-	 * pi 进程先后承载的会话各自重新按边沿提醒）。
+	 * 边沿语义与更新规则见 quota-watch/hint.ts planHintEdge。键 = `${sessionId}\0${routeId}`
+	 * （会话 × 路由维度；provider 维度是 Set 内容），同一 pi 进程内多会话交错求值互不
+	 * 串扰（card-08-3）。session_start 只清本会话的键。
 	 */
 	hintBlocked: Map<string, ReadonlySet<string>>
 }
@@ -163,20 +166,20 @@ function buildNoCandidateError(
 	const lines: string[] = []
 	for (const member of evaluation.members) {
 		if (member.available) continue
-		lines.push(`${member.memberRef}（${formatBlockReasons(member.reasons)}）`)
+		lines.push(`${flattenSingleLine(member.memberRef)}（${formatBlockReasons(member.reasons)}）`)
 	}
 	for (const ref of unresolvableRefs) {
-		lines.push(`${ref}（${ENDPOINT_UNRESOLVABLE_LABEL}）`)
+		lines.push(`${flattenSingleLine(ref)}（${ENDPOINT_UNRESOLVABLE_LABEL}）`)
 	}
 	const guidance = addQuotaWaitGuidance
 		? `额度可能已耗尽：可执行 /quota-wait 命令守望额度恢复，恢复后本会话会收到通知并继续原任务。`
 		: ""
-	return new Error(`模型路由 "${route.id}"（${route.name}）：当前无可用端点：${lines.join("；")}。请检查路由端点的时间窗/额度条件配置，或在模型选择器更换模型。${guidance}`)
+	return new Error(`模型路由 "${flattenSingleLine(route.id)}"（${flattenSingleLine(route.name)}）：当前无可用端点：${lines.join("；")}。请检查路由端点的时间窗/额度条件配置，或在模型选择器更换模型。${guidance}`)
 }
 
 /** 候选端点全部不可解析的结构化错误（悬空端点：设置页标记提示的运行时兜底呈现）。 */
 function buildUnresolvableError(route: AggregationRoute, refs: readonly string[]): Error {
-	return new Error(`模型路由 "${route.id}"（${route.name}）：候选端点都不在当前模型目录：${refs.join("；")}（${ENDPOINT_UNRESOLVABLE_LABEL}）。请在设置页检查路由端点引用的 provider 与模型是否仍然存在。`)
+	return new Error(`模型路由 "${flattenSingleLine(route.id)}"（${flattenSingleLine(route.name)}）：候选端点都不在当前模型目录：${refs.map((ref) => flattenSingleLine(ref)).join("；")}（${ENDPOINT_UNRESOLVABLE_LABEL}）。请在设置页检查路由端点引用的 provider 与模型是否仍然存在。`)
 }
 
 /**
@@ -205,18 +208,19 @@ function runQuotaWatchHintDetection(
 	members: readonly MemberEvaluation[],
 	sessionId: string,
 ): void {
+	const stateKey = quotaWatchHintStateKey(sessionId, route.id)
 	const blockedAll = quotaBlockedEndpoints(route, members)
 	if (blockedAll.length === 0) {
-		state.hintBlocked.delete(route.id) // 全部恢复：清状态，下次再挡按新边沿提醒（D4）
+		state.hintBlocked.delete(stateKey) // 全部恢复：清状态，下次再挡按新边沿提醒（D4）
 		return
 	}
 	const blockedAllProviderIds = new Set(blockedAll.map((endpoint) => endpoint.providerId))
 	const blocked = watch !== null
 		? blockedAll.filter((endpoint) => !watch.isWatchRunningFor(sessionId, endpoint.providerId))
 		: blockedAll
-	const previous = state.hintBlocked.get(route.id) ?? new Set<string>()
+	const previous = state.hintBlocked.get(stateKey) ?? new Set<string>()
 	const { hint, next } = planHintEdge(previous, blocked, blockedAllProviderIds)
-	state.hintBlocked.set(route.id, next)
+	state.hintBlocked.set(stateKey, next)
 	if (hint.length === 0) return
 	const message = {
 		customType: QUOTA_WATCH_HINT_CUSTOM_TYPE,
@@ -584,9 +588,12 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 			// 「预算用尽」→ 误 burnt，软避让跨轮次持续。整表清零使字段注释与实现一致
 			// （burnt 不走闭包——持久化在 router state 随请求往返，不受此影响）。
 			state.failures.clear()
-			// 提醒去重状态的会话维度收口（B-detect：去重键 = 会话 × 路由 × provider——
-			// 同一 pi 进程先后承载的会话各自按边沿重新提醒）。
-			state.hintBlocked.clear()
+			// 提醒去重状态的会话维度收口（B-detect：键含 sessionId）：只清本会话的键，
+			// 同进程其他会话的边沿状态不受影响（card-08-3）。
+			const sessionId = sessionCtx.sessionManager.getSessionId()
+			for (const key of [...state.hintBlocked.keys()]) {
+				if (key.startsWith(quotaWatchSessionHintPrefix(sessionId))) state.hintBlocked.delete(key)
+			}
 		} catch (err) {
 			logger.error(`session-start aggregation reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
 		}
