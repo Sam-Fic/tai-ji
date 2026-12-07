@@ -28,6 +28,7 @@ import {
   hasUsableInstanceApiKey,
   instanceCredentialEnvNames,
   isCommandCredentialValue,
+  isTaijiExtraProvider,
   readInstanceModelOverride,
 } from '../provider-catalog.js'
 import type { CatalogOverlayState } from '../provider-catalog-refresh.js'
@@ -198,15 +199,23 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
   }
 
+  /**
+   * 按 id 取行（不用解构首行）：目录自 K8 起恒含附加段渠道定义行（opendesign），
+   * 零实例场景下它就是第一行——首行解构会把定义行当实例行断言。
+   */
+  function rowOf(instances: ProviderInstance[], id: string) {
+    return list(instances).find(row => row.id === id)!
+  }
+
   /** anthropic 快照的两个真实模型：选择条目必须解析到 base 当前定义。 */
   const ANTHROPIC_BASE = getBaseVisibleModels('anthropic')
   const SELECTED = ANTHROPIC_BASE[0]!
   const UNSELECTED = ANTHROPIC_BASE[1]!
 
   it('显式 models override 存在即整表覆盖：实例模型集 = override 清单（不再是 base 快照的全部）；条目为模型选择，端点随 base 定义不随条目携带', () => {
-    const [row] = list([
+    const row = rowOf([
       instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id }] }),
-    ])
+    ], 'anthropic-2')
     expect(row.kind).toBe('instance')
     expect(row.models.map(m => m.id)).toEqual([SELECTED.id])
     // 2026-12-04 设计修订：override 条目不携带端点改写（store 读侧已剥除存量 baseUrl 键）
@@ -216,14 +225,14 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   it('选择条目以 base 完整定义为底折叠：只带 { id } 的选择也是完整模型（name / reasoning / input / context / maxTokens 等元数据不丢），同型字段条目值优先', () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const [row] = list([
+      const row = rowOf([
         instance({
           id: 'anthropic-2',
           instanceOf: 'anthropic',
           apiKey: 'k',
           models: [{ id: SELECTED.id, name: 'Renamed by selection', contextWindow: 123456 }, { id: UNSELECTED.id, enabled: false }],
         }),
-      ])
+      ], 'anthropic-2')
       const [renamed, plain] = row.models
       // 条目覆盖的两个字段取条目值
       expect(renamed).toMatchObject({ id: SELECTED.id, name: 'Renamed by selection', contextWindow: 123456 })
@@ -233,9 +242,9 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
       // 只带 { id, enabled } 的选择 = base 完整定义 + 模型启停
       expect(plain).toEqual({ ...toProviderModelOf(UNSELECTED), enabled: false })
       // 类型错的选择值在 runtime 读侧忽略（字段保持 base 定义值；pi 侧由注册期结构校验裁决）
-      const [typed] = list([
+      const typed = rowOf([
         instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id, input: 'text', contextWindow: 'huge' }] }),
-      ])
+      ], 'anthropic-2')
       expect(typed.models[0]).toMatchObject({ input: SELECTED.input, contextWindow: SELECTED.contextWindow })
     } finally {
       consoleWarn.mockRestore()
@@ -245,13 +254,13 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   it('选择条目 id 不在 base 当前可见集 → 丢弃该条 + 告警；全部丢弃视同缺省（继承 base 当前可见集，与 pi 侧实例桥同一结论）', () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const [ghostOnly] = list([
+      const ghostOnly = rowOf([
         instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'ghost-model' }] }),
-      ])
+      ], 'anthropic-2')
       expect(ghostOnly.models.map(m => m.id)).toEqual(ANTHROPIC_BASE.map(m => m.id))
-      const [partial] = list([
+      const partial = rowOf([
         instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id }, { id: 'ghost-model' }] }),
-      ])
+      ], 'anthropic-2')
       expect(partial.models.map(m => m.id)).toEqual([SELECTED.id])
       expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('丢弃 1 of 2 个条目'))
     } finally {
@@ -270,8 +279,9 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
           healthy,
           base,
         ])
-        // 实例行按实例文件顺序追加（隔离行不出现在任何位置）：healthy 与同 id 首实例 base 行照常
-        expect(rows.map(row => row.id)).toEqual(['anthropic-3', 'anthropic'])
+        // 实例行按实例文件顺序追加（隔离行不出现在任何位置）：healthy 与同 id 首实例 base 行照常。
+        // 首项 opendesign = K8 常驻的附加段定义行（零实例时不参与同 id 剔除）
+        expect(rows.map(row => row.id)).toEqual(['opendesign', 'anthropic-3', 'anthropic'])
       }
       expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('含畸形条目'))
     } finally {
@@ -280,13 +290,13 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   })
 
   it('override 缺省 / 空数组：模型集 = base 模板快照', () => {
-    const baseCount = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' })])[0].models.length
+    const baseCount = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' })], 'anthropic-2').models.length
     expect(baseCount).toBeGreaterThan(1)
-    expect(list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [] })])[0].models.length).toBe(baseCount)
+    expect(rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [] })], 'anthropic-2').models.length).toBe(baseCount)
   })
 
   it('command 形态凭据的实例不显示已配置（与 pi 侧实例桥读侧拒绝不注册同一结论）', () => {
-    const [row] = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: COMMAND_KEY })])
+    const row = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: COMMAND_KEY })], 'anthropic-2')
     expect(row.apiKeySet).toBe(false)
     expect(row.authMethod).toBeUndefined()
     expect(row.status).toBe('not_configured')
@@ -345,7 +355,7 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
     expect(suffixRow?.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
 
     // 同 id 首实例接管 base 行（R3 同 id 撞名守卫）：模型集同样跟上
-    const [firstRow] = rows([first])
+    const firstRow = rows([first]).find(row => row.id === BASE)!
     expect(firstRow.kind).toBe('instance')
     expect(firstRow.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
   })
@@ -413,24 +423,110 @@ describe('实例展示名解析四态（K2 存量兼容读：别名视同缺省�
     return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
   }
 
+  /** 按 id 取行（K8 起目录恒含 opendesign 定义行，首行解构不再对应被测实例）。 */
+  function rowOf(instances: ProviderInstance[], id: string) {
+    return list(instances).find(row => row.id === id)!
+  }
+
   it('别名 = base 快照模板名（旧版 bug 产物）→ 视同缺省走编号派生（判等对象是模板名不是 instanceOf id）', () => {
-    const [row] = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'Anthropic' })])
+    const row = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'Anthropic' })], 'anthropic-2')
     expect(row.name).toBe('Anthropic-2')
   })
 
   it('别名空白（空串 / 全空白）→ 视同缺省走编号派生（?? 对空串不回落的旧行为新修）', () => {
-    expect(list([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '' })])[0]?.name).toBe('Anthropic-3')
-    expect(list([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '   ' })])[0]?.name).toBe('Anthropic-3')
+    expect(rowOf([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '' })], 'anthropic-3')?.name).toBe('Anthropic-3')
+    expect(rowOf([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '   ' })], 'anthropic-3')?.name).toBe('Anthropic-3')
   })
 
   it('别名正常自定义（非空白且 ≠ 模板名）→ 用别名（展示名不派生）', () => {
-    const [row] = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'My Team Key' })])
+    const row = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'My Team Key' })], 'anthropic-2')
     expect(row.name).toBe('My Team Key')
   })
 
   it('首实例（id = instanceOf）无别名 → base 模板名（派生规则本体不变：首实例无后缀）', () => {
-    const [row] = list([instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' })])
+    const row = rowOf([instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' })], 'anthropic')
     expect(row.kind).toBe('instance')
     expect(row.name).toBe('Anthropic')
+  })
+})
+
+describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例抑制、删除后回归）', () => {
+  const BASE = 'opendesign'
+  const configStore = {
+    readModels: () => ({ providers: {} }),
+    getEnabledModels: () => [],
+    ensureProviderInWhitelist: () => {},
+  } as unknown as IConfigStore
+
+  /** 凭据 resolver 桩：listProviders 的 apiKeySet 只消费批量清单一个成员。 */
+  function resolverWith(credentialIds: string[]) {
+    return {
+      hasProviderCredential: () => false,
+      listCredentialBackedProviderIds: () => new Set(credentialIds),
+      resolveProviderCredential: async () => undefined,
+      resolveProviderApiKeyRaw: async () => undefined,
+      resolveProviderBaseUrl: () => undefined,
+    } as unknown as Parameters<typeof listProviders>[3]
+  }
+
+  function rows(instances: ProviderInstance[], credentialIds: string[] = []) {
+    const authStorage = { listCredentialIds: () => credentialIds } as unknown as Parameters<typeof listProviders>[1]
+    return listProviders(configStore, authStorage, undefined, resolverWith(credentialIds), { listSync: () => instances })
+  }
+  const rowOf = (instances: ProviderInstance[], id: string, credentialIds: string[] = []) =>
+    rows(instances, credentialIds).find(row => row.id === id)
+
+  it('零实例：定义行常驻（kind=catalog、apiKeySet=false、enabled=false），不依赖用户首实例', () => {
+    const row = rowOf([], BASE)
+    expect(row).toBeDefined()
+    expect(row!.kind).toBe('catalog')
+    expect(row!.name).toBe('OpenDesign')
+    expect(row!.apiKeySet).toBe(false)
+    expect(row!.status).toBe('not_configured')
+    // 未配置门控：两条派生链（model-service 的 aggregateModels / 路由候选）都判
+    // enabled !== false，故模型不进 model.list、渠道不进路由候选（实测断言在 T6 scenario）
+    expect(row!.enabled).toBe(false)
+    // 模型集仍是模板集（行内可预览，只是不参与选择）
+    expect(row!.models.length).toBe(getTaijiExtraTemplateModels(BASE).length)
+  })
+
+  it('配置凭据后同一 id 转为已配置启用（同一行无缝转换，不是另一行）', () => {
+    const row = rowOf([], BASE, [BASE])
+    expect(row!.kind).toBe('catalog')
+    expect(row!.apiKeySet).toBe(true)
+    expect(row!.status).toBe('connected')
+    expect(row!.enabled).toBe(true)
+  })
+
+  it('首实例（id = base id）在位：定义行被既有同 id 守卫抑制，只剩实例行（零新守卫）', () => {
+    const first = instance({ id: BASE, instanceOf: BASE, apiKey: 'k' })
+    const all = rows([first])
+    const baseRows = all.filter(row => row.id === BASE)
+    expect(baseRows).toHaveLength(1)
+    expect(baseRows[0]!.kind).toBe('instance')
+    expect(baseRows[0]!.instanceOf).toBe(BASE)
+  })
+
+  it('首实例删除（后缀实例仍在）：定义行回归未配置禁用态，后缀实例行不受影响', () => {
+    const suffix = instance({ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2' })
+    const before = rows([instance({ id: BASE, instanceOf: BASE, apiKey: 'k' }), suffix])
+    expect(before.filter(row => row.id === BASE)[0]!.kind).toBe('instance')
+
+    // 删除首实例 = 实例清单里不再有该条（runtime 读侧每次现读盘）
+    const after = rows([suffix])
+    const row = after.find(r => r.id === BASE)
+    expect(row!.kind).toBe('catalog')
+    expect(row!.apiKeySet).toBe(false)
+    expect(row!.enabled).toBe(false)
+    // 后缀实例行保留且 instanceOf 仍指向 base（徽章解析对象稳定）
+    const suffixRow = after.find(r => r.id === `${BASE}-2`)
+    expect(suffixRow!.kind).toBe('instance')
+    expect(suffixRow!.instanceOf).toBe(BASE)
+    expect(suffixRow!.name).toBe('OpenDesign-2')
+  })
+
+  it('快照 taijiExtra 判据单点消费：opendesign 经 isTaijiExtraProvider 认定为附加段，定义行随之常驻', () => {
+    expect(isTaijiExtraProvider(BASE)).toBe(true)
+    expect(rowOf([], BASE)?.kind).toBe('catalog')
   })
 })

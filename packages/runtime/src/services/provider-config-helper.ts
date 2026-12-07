@@ -74,6 +74,19 @@ const builtinProvidersById = new Map<string, BuiltinProviderTemplate>(
 )
 
 /**
+ * 快照附加段（taijiExtra）id 全集——K8 定义行常驻的候选集来源。
+ *
+ * 判据经单点 isTaijiExtraProvider（provider-catalog-refresh 的快照 taijiExtra 标记集合），
+ * 本文件只提供待筛集合（已持有的快照索引）——不在这里另写一套 taijiExtra 筛选，标记
+ * 语义变化时两侧不会漂移。现算不建缓存：快照 id 量级很小，且避免了模块级可变状态；
+ * 也避开「模块顶层调用 isTaijiExtraProvider」——部分测试对 provider-catalog 做局部 mock，
+ * 只在真列举 provider 时才需要该 export。
+ */
+function taijiExtraCatalogIds(): readonly string[] {
+  return [...builtinProvidersById.keys()].filter(isTaijiExtraProvider)
+}
+
+/**
  * ConfigModelDefinition → ProviderInfo.models 元素（wave2 双源共用，提取 custom 内联逻辑避免重复）。
  * A1-3 读源切换：model 级 enabled 以 providers.json modelStates 优先（迁移后唯一来源），
  * models.json m.enabled 兜底（迁移失败窗口 + setProvider 仍写 m.enabled 的写侧残留路径）。
@@ -241,9 +254,17 @@ export function setDefaultModel(configStore: IConfigStore, provider: ProviderId,
 // ── Provider 列举 / 查询 ──
 
 /**
- * catalog 候选 id 收集：(auth.json keys ∪ models.json catalog keys)（F1 修复核心的集合前半）。
+ * catalog 候选 id 收集：(auth.json keys ∪ models.json catalog keys ∪ 快照 taijiExtra id)
+ *（F1 修复核心的集合前半）。
  * 旧实现只遍历 models.json providers，catalog 凭据在 auth.json（models.json 无条目）时不显示。
  * 现聚合 auth.json 有凭据的 catalog provider，即使 models.json 无该条目也显示。
+ *
+ * taijiExtra 恒并入（provider-instance-identity G7/K8，用户裁决 taiji:msg:86509469）：
+ * 附加段渠道定义行由 taiji 内建常驻，不等用户首实例来建立——与 pi 内置渠道等价（配置前
+ * 定义行就在，添加 key 后同一行变已配置，删除后回定义行）。集合来源 = taijiExtraCatalogIds
+ * （快照 id 全集经单点 isTaijiExtraProvider 筛选）。
+ * 并集成员未配置（无凭据/无 override）时由 buildCatalogProviderInfo 置 enabled=false
+ * （K8 未配置门控，见该函数 enabled 表达式）。
  */
 function collectCatalogCandidateIds(
   providers: Record<string, ConfigProviderConfig>,
@@ -255,6 +276,9 @@ function collectCatalogCandidateIds(
   }
   for (const [id] of Object.entries(providers)) {
     if (isCatalogProvider(id)) catalogCandidateIds.add(id)
+  }
+  for (const id of taijiExtraCatalogIds()) {
+    catalogCandidateIds.add(id)
   }
   return catalogCandidateIds
 }
@@ -369,6 +393,15 @@ function buildCatalogProviderInfo(
   const apiKeySet = credentialIdSet.has(id) || !!override?.apiKey
   const overrideModels = override?.models ?? []
   const display = resolveCatalogDisplayFields(id, override, builtinP, extras)
+  // 未配置门控（provider-instance-identity K8 / G7）：附加段（taijiExtra）渠道的定义行常驻
+  // 目录，未配置（无凭据）时必须是禁用态——否则模板模型集会直接变成可选项（用户没填 key
+  // 却能在模型选择器里选中，发请求才失败）。pi 内置渠道不受此门控：它们的可见性由
+  // 「是否在 auth.json / models.json 里出现」决定（候选集未并集快照），行只会在已配置时存在。
+  // 两条派生链都只看本字段（model-service 的 aggregateModels 与 route-preview 的候选过滤
+  // 均判 enabled !== false），故门控单点落在这里，不再另建模型级/路由级过滤。
+  const enabled = isTaijiExtraProvider(id) && !apiKeySet
+    ? false
+    : deriveEnabled(id, enabledModels)
   // id 来自 models.json / auth.json 的磁盘 key（反序列化边界，design D5）→ as ProviderId 提升
   // key 顺序与 HEAD catalog 循环逐字对齐（apiKeySet 先于 authMethod；JSON 序列化字节序不变）
   return {
@@ -382,8 +415,9 @@ function buildCatalogProviderInfo(
     // 与旧 status 逻辑（hasCredentialSync(id)）等价，避免重复读 auth.json。
     status: apiKeySet ? 'connected' as const : 'not_configured' as const,
     models: buildCatalogProviderModels(id, builtinP, overrideModels, extras?.modelStates),
-    // DM3：enabled 从 enabledModels 派生，不读 models.json provider.enabled（F2）
-    enabled: deriveEnabled(id, enabledModels),
+    // DM3：enabled 从 enabledModels 派生（叠加 K8 未配置门控，见上），不读 models.json
+    // provider.enabled（F2）
+    enabled,
     // provider 级 headers/authHeader 读侧透传（与 SetProviderData 写路径对称）：缺失会导致
     // 编辑界面无法回显已存值，且保存「空=不动」语义使用户从界面永远删不掉（幽灵数据）。
     // 凭据词根键出线脱敏（ISSUES-2 ⑨）：refreshToken 类凭据不随协议帧下发，落盘不动。
