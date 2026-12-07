@@ -7390,6 +7390,34 @@
         "skipReason": "真机独占资源：每场景起独立 dev 实例（faux + CDP + 真 holder/pi），分钟级耗时；按改动范围触发，不进 CI 固定环节——R2 登记"
       },
       "note": "B-H1–B-H30；真机场景必须串行空载，进程现场失败先保全日志再归因"
+    },
+    {
+      "id": "E2E-MOBILES3-01",
+      "summary": "mobile r2-s3 阶段资产：静态探针（词表/文案/禁止项）+ 六剧本回归门（判失败断言数为 0；strict 的 notProvable 为人工验收点不计失败）",
+      "scope": [
+        "scripts/acceptance/mobile-r2-s3-regression.mjs",
+        "scripts/acceptance/mobile-r2-s3-static.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/acceptance/mobile-r2-s3-regression.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/acceptance/mobile-r2-s3-static.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "run": "node scripts/acceptance/mobile-r2-s3-static.mjs",
+      "owner": "packages/mobile-renderer",
+      "authority": "docs/architecture/feature-map.md",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "回归门需真机 dev 实例（六剧本走 CDP + dev 装配器），CI 环境不具备；静态探针部分已在 CI invariants 覆盖"
+      }
     }
   ]
 }
