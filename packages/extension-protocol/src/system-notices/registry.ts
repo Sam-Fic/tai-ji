@@ -405,16 +405,6 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-structured-output',
     trigger: 'turn_end（校验失败）',
   },
-  {
-    customType: 'taiji:model-select',
-    audience: 'agent',
-    channel: 'immediate',
-    display: false,
-    body: 'payload',
-    dedupe: 'none',
-    owner: '@zhushanwen/pi-host-internals',
-    trigger: 'model_select（转发给 runtime 合成行）',
-  },
   // ── entry：纯状态留痕（appendEntry，不进 LLM 上下文也不进对话流）────────
   {
     customType: 'smart-context:fired',

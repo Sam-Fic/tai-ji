@@ -249,10 +249,6 @@ export type {
   SmartContextUserNoticeSource,
 } from './extensions/smart-context/notify-types'
 
-// ── ./extensions/model-select：模型切换信号词表（customType 单源：写侧 = host-internals 转发，
-// 读侧 = runtime event-interpreter 分诊）──
-export { MODEL_SELECT_CUSTOM_TYPE } from './extensions/model-select'
-
 // ── ./system-notices：对话流系统消息登记表（规则即代码）──
 // 写侧（各扩展 sendMessage / appendEntry）与读侧（runtime 分诊 / core 覆写 / ui 渲染）共用
 // 同一张表：新增一条系统消息先登记，未登记的 customType 由
