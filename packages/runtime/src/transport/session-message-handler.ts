@@ -13,7 +13,9 @@ import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import type { ISessionService } from '../interfaces.js'
 // chat-log 会话日志端口（T-b1）：transport 只经类型消费（实例由 SessionService 门面持有，
-// 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由，不 value import services 实现」。
+// 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由」；本文件的 services
+// 值导入限于模块槽取值（getSessionStateQuery）与纯投影装配单点（下方 buildSessionSnapshotReply，
+// §2 依赖表登记的例外）——本端口自身是类型导入。
 import type { ChatLogSnapshotView, SessionChatLogPort } from '../services/ports/session-chat-log.js'
 import type { HandoffService } from '../services/handoff-service.js'
 import type { ImportService } from '../services/session/import-service.js'
@@ -52,6 +54,7 @@ import { SessionDeliveryTopic, frameLaneOf, frameStateOf, stripDeliveryMarkers }
 import { getSessionStateQuery, type SessionStateQuery } from '../services/session/session-state-query.js'
 // 快照 reply 装配单点（纯投影，services 层 session 域持有——session.snapshot 推送与
 // history/subscribe reply 共用；runtime-layering §2「transport 组装响应」消费）。
+// 值导入：§2 依赖表登记的纯投影例外（无业务判定，不构造 / 不持有服务实例）。
 import { buildSessionSnapshotReply } from '../services/session/session-snapshot.js'
 
 /**

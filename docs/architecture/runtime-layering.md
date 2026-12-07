@@ -56,15 +56,17 @@ packages/runtime/src/
 
 | 层 | 可依赖 | 禁止 | 核心约束 |
 |----|--------|------|---------|
-| **transport** | services(接口) + shared | 不碰 node: 内置；不做业务决策 | 纯路由：参数提取→调 service→组装响应 |
+| **transport** | services(接口) + shared；纯投影装配单点的值导入例外（见下） | 不碰 node: 内置；不做业务决策 | 纯路由：参数提取→调 service→组装响应 |
 | **services** | ports(自己定义的接口) + shared + 内部类型 | **不 import infra**（受控例外见 §3）；**不出现 PiXxx 类型** | 业务编排，经 ports 访问外部能力 |
 | **infra** | 外部系统 + node: 内置 + shared | 不知道 WS 协议；不知道 session 业务语义 | 实现 ports；**PiXxx 类型仅在此层内部** |
+
+transport 的 `services(接口)` 依赖以 `interfaces.ts` 契约与 `services/ports/` 的 type-only 端口为常态，实例由 `ctx` / 组合根注入。已登记的值导入例外：`services/session/session-snapshot.ts` 的 `buildSessionSnapshotReply`——`session.history` reply、`session.subscribe` 快照与 `session.snapshot` 推送共用的装配单点，纯字段投影、无业务判定（与本节末「两个现行落点」同口径）。新增 transport→services 值导入按此判据登记：无业务判定的纯投影 / 纯常量 / 错误类可为例外，引入业务判定的改走端口。
 
 机器防线：`.githooks/check_services_infra_import.py` 拦截 services→infra 方向的 value import（白名单与基线模块清单见该脚本 docstring；约束登记 C-comm-03）。
 
 transport 层的磁盘读侧居 infra、经组合根注入：remote-access 的 remote token 热读（`infra/remote-access.ts`）与移动壳静态托管（`infra/mobile-static.ts`）由组合根以 `remoteTokenProvider` / `mobileStaticHandler` 注入 ConnectionManager——transport 层零 `node:fs` 直用（transport→infra 不建立 import，handler 边界类型在消费侧本地声明、装配点 typecheck 对账）。组合根 `index.ts` 自身的 `resolveRuntimeToken` 文件读取属装配点本地 IO，不在三层约束内。
 
-两个现行落点（判断「代码该放哪层」时照此对齐）：chat-log 活跃路径核对（parentId 祖先链、导航 vs 良性竞争判定、pathVersion 递增、重建快照广播）归 services 层会话服务（`services/session/session-leaf-verify.ts`，经 `SessionChatLogPort` + `getPiEntries` 端口注入；端口入口 = `SessionChatLogPort.verifyLeafAfterReply`，由 `FileLogService` 实装、组合根注入 pi 叶子读 / 广播出口 / 活跃判定），transport 的 `session.history` 路径只交请求快照与窗口参数；快照 reply / `session.snapshot` 推送共用的装配单点（`services/session/session-snapshot.ts`，纯字段投影）由 transport 组装响应与组合根推送时消费，不吃业务判定。
+两个现行落点（判断「代码该放哪层」时照此对齐）：chat-log 活跃路径核对（parentId 祖先链、导航 vs 良性竞争判定、pathVersion 递增、重建快照广播）归 services 层会话服务（`services/session/session-leaf-verify.ts`，经 `SessionChatLogPort` + `getPiEntries` 端口注入；端口入口 = `SessionChatLogPort.verifyLeafAfterReply`，由 `FileLogService` 实装、组合根注入 pi 叶子读 / 广播出口 / 活跃判定），transport 的 `session.history` 路径只交请求快照与窗口参数；快照 reply / `session.snapshot` 推送共用的装配单点（`services/session/session-snapshot.ts`，纯字段投影）由 transport 组装响应与组合根推送时消费（transport 侧按依赖表登记的纯投影值导入例外），不吃业务判定。
 
 ---
 

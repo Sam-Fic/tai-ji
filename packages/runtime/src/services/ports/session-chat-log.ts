@@ -1,9 +1,10 @@
 /**
  * chat-log 端口（services 定义、infra 无关；transport 经 SessionService 门面消费）。
  *
- * 存在理由：transport 层不许 value import services 实现（runtime-layering §2「transport =
- * 纯路由」），尾读器的快照 / 回放 / 导出能力与 reply 后的活跃路径核对接线以窄端口形态
- * 经 SessionService 门面暴露，与 backgroundTasks / getPlanState 等同族可选成员一致。
+ * 存在理由：transport 层对 services 的依赖以接口与窄端口（type-only）为主路径——无业务判定
+ * 的纯投影装配单点属已登记的值导入例外（runtime-layering §2 依赖表），本端口不在例外内。
+ * 尾读器的快照 / 回放 / 导出能力与 reply 后的活跃路径核对接线以窄端口形态经 SessionService
+ * 门面暴露，与 backgroundTasks / getPlanState 等同族可选成员一致。
  *
  * 文件即日志（docs/chat-log-filelog/api.md）：runtime 只持游标、待确认、键别名、在途状态、
  * 提示记录——端口面即这些能力的读侧，无种子、无纪元、无锚。
