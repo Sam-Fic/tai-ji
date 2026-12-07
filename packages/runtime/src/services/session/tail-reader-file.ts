@@ -246,7 +246,7 @@ export function scanTailLine(line: string, ordinal: number): TailLine {
  * 窗口解码宽度 = 字符窗 × 4（UTF-8 每字符最坏 4 字节）：解码 ≥ 字符窗字节数后按字符数
  * 截断，与「整行解码后 slice 同宽」取到同一窗口。
  */
-const OVERSIZE_WINDOW_DECODE_SCALE = 4
+const OVERSIZE_WINDOW_DECODE_SCALE = 4 // PRUNE6-3-GUARD
 
 export function scanOversizeLineChunk(chunk: Buffer, start: number, end: number, ordinal: number): TailLine {
   const bytes = end - start

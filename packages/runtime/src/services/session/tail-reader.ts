@@ -301,7 +301,7 @@ export class TailReader {
     // （F-N1 实测定时：首 prompt 前的 history/subscribe 在会话文件尚未建立时置旗标，随后
     // 的零工作事件拍采样 identityRequested=true，验收断言转红）。旗标本体不清（B5-4/S3：
     // 「能核对才裁决」的延迟语义保留，首个可核对的拍消费它）。
-    let measured = false
+    let measured = false // PRUNE6-2-GUARD
     try {
       if (!this.initializeFromDisk()) return
       const filePath = this.deps.resolveFile(this.sessionId)
