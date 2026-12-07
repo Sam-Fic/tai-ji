@@ -147,4 +147,35 @@ describe('withHitEndpoints 命中端点投影（M3 数据半边）', () => {
     quotaStore.setCache('zhipu', quotaRow(80), Date.now())
     expect(pickerGroups.value.find((g) => g.aggregation)?.models.find((m) => m.id === 'quota-route')?.hitEndpoint).toBe('Zhipu')
   })
+
+  // ── 标签投影（provider-instance-identity K4 ⑩⑪）：分组标题与命中端点名同读标签原语 ──
+
+  it('同名渠道：分组标题带 (id) 消歧，命中端点名同读标签（非原始 name 双轨）', async () => {
+    const store = getSettingsStore()
+    store.providers.value = [
+      { id: 'zhipu', name: 'Zhipu' },
+      { id: 'zhipu-2', name: 'Zhipu' },
+      { id: 'aggregation', name: '模型路由' },
+    ] as never
+    store.models.value = [
+      ZHIPU_GLM,
+      { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', providerId: 'zhipu-2' as ProviderId, providerName: 'Zhipu', enabled: true },
+      ROUTE_WORK,
+    ]
+    const { pickerGroups } = useModelPickerData()
+    await flushPromises()
+    const byId = (id: string) => pickerGroups.value.find((g) => g.providerId === id)
+    // 同名两组标题各自带 id 后缀（构建期投影，非面板层拼接）
+    expect(byId('zhipu')?.provider).toBe('Zhipu (zhipu)')
+    expect(byId('zhipu-2')?.provider).toBe('Zhipu (zhipu-2)')
+    // 路由行尾命中端点名 = 同一标签索引产出（⑪，与标题同源）
+    expect(pickerGroups.value.find((g) => g.aggregation)?.models.find((m) => m.id === 'work-route')?.hitEndpoint).toBe('Zhipu (zhipu)')
+  })
+
+  it('唯一名不加后缀；列表外 provider 回落原始 providerName（索引 miss 不伪造）', () => {
+    const { pickerGroups } = useModelPickerData()
+    expect(pickerGroups.value.find((g) => g.providerId === 'zhipu')?.provider).toBe('Zhipu')
+    // 聚合条目被原语排除：标题保持 runtime 固定名（面板再按 aggregation 标记走 i18n）
+    expect(pickerGroups.value.find((g) => g.aggregation)?.provider).toBe('模型路由')
+  })
 })
