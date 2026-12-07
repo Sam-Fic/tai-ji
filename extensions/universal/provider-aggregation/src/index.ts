@@ -492,4 +492,32 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 			logger.error(`session-start aggregation reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
 		}
 	})
+
+	// 守望对账边沿（B-lifecycle；api.md「挂点」表 session_start / agent_settled / input
+	// 三行）：会话启动全量 RECONCILE——宿主重启后结果就绪未投递的补送唤醒（L6）、已投递
+	// 终态即返回（幂等，L7）、running 而进程不在且无结果收口为 failed（L8）；在途守望
+	// 不动（ADR-0122 只补投不重启）。agent_settled / input 只做一件事：在途守望已有
+	// 结果文件时补送（异进程在途守望晚于会话启动结束的补投面）。对账异常只记 warn，
+	// 不阻断会话启动与回合收尾（api.md 挂点表降级行为）。
+	pi.on("session_start", async (_event, sessionCtx) => {
+		try {
+			await watchService.reconcile(sessionCtx.sessionManager.getSessionId(), "session-start")
+		} catch (err) {
+			logger.warn(`quota-watch session-start reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	})
+	pi.on("agent_settled", async (_event, agentCtx) => {
+		try {
+			await watchService.reconcile(agentCtx.sessionManager.getSessionId(), "settle-edge")
+		} catch (err) {
+			logger.warn(`quota-watch agent_settled reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	})
+	pi.on("input", async (_event, inputCtx) => {
+		try {
+			await watchService.reconcile(inputCtx.sessionManager.getSessionId(), "settle-edge")
+		} catch (err) {
+			logger.warn(`quota-watch input reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	})
 }

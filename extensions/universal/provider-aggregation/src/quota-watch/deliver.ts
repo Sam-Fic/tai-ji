@@ -43,12 +43,14 @@ export interface WatchMessageSource { // oe-exempt:20261207:framework:投递取�
   failure?: WatchFailure
 }
 
-/** 失败原因的一句话正文（api.md 失败消息段；hint 随 failure 段拼进正文）。 */
+/** 失败原因的一句话正文（api.md 失败消息段；hint 随 failure 段拼进正文）。
+ * terminated 只经 RECONCILE 补送面到达（CHILD_EXIT 的 terminated 走 stopped 不投递）。 */
 const FAILURE_SENTENCES: Record<string, string> = {
   'first-query-failed': '首次额度查询失败',
   'poll-failed': '连续多轮额度查询失败，已放弃等待',
   'no-window': '该套餐没有 5 小时窗口数据',
   'no-result': '守望进程无结果结束',
+  'terminated': '守望已取消（收到终止信号后收尾）',
 }
 
 /** pi sendMessage 的 msg 鸭子形状（scheduler backend 同款收敛；pi 根入口不导出类型）。 */

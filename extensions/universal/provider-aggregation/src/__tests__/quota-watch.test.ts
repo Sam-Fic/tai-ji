@@ -21,6 +21,9 @@ import {
   resolveDefaultDeadlineMs,
 } from '../quota-watch/protocol.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine.ts'
+import { classifyWatchPid, planReconcile, type ReconcileFacts } from '../quota-watch/reconcile.ts'
+import { watchIdempotencyKey } from '../quota-watch/deliver.ts'
+import type { WatchStateFile } from '../quota-watch/protocol.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
 import { parseQuotaWaitArgs } from '../quota-watch/command.ts'
 import { resolveWatchTarget } from '../quota-watch/arm.ts'
@@ -321,6 +324,116 @@ describe('resolveWatchTarget：主候选定义', () => {
       expect(r.target.routeId).toBe('r1')
       expect(r.target.memberRef).toBe('prov-a/ma-1')
     }
+  })
+})
+
+// ── 对账（B-lifecycle：pid 身份判定 + RECONCILE 决策表 + 幂等键） ─────────────
+
+/** watch.json fixture（对账决策表输入的最小合法面）。 */
+const stateFixture = (overrides: Partial<WatchStateFile> = {}): WatchStateFile => ({
+  version: 1,
+  sessionId: 's1',
+  status: 'running',
+  providerId: 'p',
+  target: { kind: 'explicit' },
+  pid: 4242,
+  pidStartTimeSec: 1_700_000_000,
+  startedAtMs: 1_700_000_000_500,
+  untilMs: null,
+  delivered: false,
+  updatedAtMs: 1_700_000_000_600,
+  ...overrides,
+})
+
+describe('classifyWatchPid：pid 身份三分类（宁不杀勿误杀的唯一判定点）', () => {
+  it('进程不在 → dead（pid 非正整数同判）', () => {
+    expect(classifyWatchPid(stateFixture(), { alive: false, startSec: undefined })).toBe('dead')
+    expect(classifyWatchPid(stateFixture({ pid: -1 }), { alive: true, startSec: 1_700_000_000 })).toBe('dead')
+    expect(classifyWatchPid(stateFixture({ pid: 0 }), { alive: true, startSec: 1_700_000_000 })).toBe('dead')
+  })
+
+  it('进程在 + 有登记启动时刻 → 精确比对（相等 matching / 不等 mismatched）', () => {
+    expect(classifyWatchPid(stateFixture(), { alive: true, startSec: 1_700_000_000 })).toBe('alive-matching')
+    expect(classifyWatchPid(stateFixture(), { alive: true, startSec: 1_700_000_000 + 1 })).toBe('alive-mismatched')
+  })
+
+  it('缺登记启动时刻 → startedAtMs 秒级降级判据（start ≤ floor(startedAtMs/1000) 过）', () => {
+    const noRegistered = stateFixture({ pidStartTimeSec: undefined })
+    expect(classifyWatchPid(noRegistered, { alive: true, startSec: 1_700_000_000 })).toBe('alive-matching')
+    // 复用进程的启动时刻晚于登记时刻 → 不匹配（pid 复用形态）
+    expect(classifyWatchPid(noRegistered, { alive: true, startSec: 1_700_000_001 })).toBe('alive-mismatched')
+  })
+
+  it('ps 不可用（startSec undefined）→ 不可核验 = mismatched（保守不信号化）', () => {
+    expect(classifyWatchPid(stateFixture({ pidStartTimeSec: undefined }), { alive: true, startSec: undefined })).toBe('alive-mismatched')
+    expect(classifyWatchPid(stateFixture(), { alive: true, startSec: undefined })).toBe('alive-mismatched')
+  })
+})
+
+describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE 行入口预筛）', () => {
+  const START_SEC = 1_700_000_000
+  const facts = (overrides: Partial<ReconcileFacts> = {}): ReconcileFacts => ({
+    hasLiveHandle: false,
+    result: null,
+    probe: { alive: false, startSec: undefined },
+    ...overrides,
+  })
+  const finishResult = okResult('deadline') as unknown as ReconcileFacts['result']
+  const failResult = okResult('first-query-failed', 3) as unknown as ReconcileFacts['result']
+  const terminatedResult = okResult('terminated') as unknown as ReconcileFacts['result']
+
+  it('无记录 / 终态（finished/stopped/failed）→ skip（对账入口先判终态即返回 = 幂等守门员）', () => {
+    expect(planReconcile(null, facts(), 'session-start')).toEqual({ action: 'skip', why: 'no-watch-record' })
+    for (const status of ['finished', 'stopped', 'failed'] as const) {
+      expect(planReconcile(stateFixture({ status }), facts(), 'session-start').action).toBe('skip')
+    }
+  })
+
+  it('本进程持有句柄 → in-flight（exit 边沿归本进程，不重复补投）', () => {
+    const plan = planReconcile(stateFixture(), facts({ hasLiveHandle: true }), 'session-start')
+    expect(plan).toEqual({ action: 'in-flight', why: 'exit-edge-owned-here' })
+  })
+
+  it('异进程活且身份匹配 → in-flight（守望仍在途，结果未定不补投）', () => {
+    const plan = planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: START_SEC } }), 'session-start')
+    expect(plan).toEqual({ action: 'in-flight', why: 'foreign-watch-in-flight' })
+    // 身份不符（疑似 pid 复用）不判在途 → 落后续补投分流
+    const mismatched = planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: START_SEC + 5 } }), 'session-start')
+    expect(mismatched.action === 'deliver-fail' || mismatched.action === 'deliver-finish').toBe(true)
+  })
+
+  it('进程不在 + 结果可读且为 recovered/deadline → deliver-finish（补送唤醒，L6）', () => {
+    for (const result of [okResult('recovered'), finishResult]) {
+      const plan = planReconcile(stateFixture(), facts({ result: result as ReconcileFacts['result'] }), 'session-start')
+      expect(plan.action).toBe('deliver-finish')
+    }
+  })
+
+  it('进程不在 + 无结果文件：session-start → deliver-fail（失败收口，L8）；settle-edge → skip（边沿只补送）', () => {
+    expect(planReconcile(stateFixture(), facts(), 'session-start')).toMatchObject({ action: 'deliver-fail', result: null })
+    expect(planReconcile(stateFixture(), facts(), 'settle-edge')).toMatchObject({ action: 'skip', why: 'edge-requires-result' })
+  })
+
+  it('进程不在 + 失败 / terminated 结果 → deliver-fail（两模式同判；结果原样带给状态机终裁）', () => {
+    expect(planReconcile(stateFixture(), facts({ result: failResult }), 'session-start')).toMatchObject({ action: 'deliver-fail' })
+    expect(planReconcile(stateFixture(), facts({ result: terminatedResult }), 'settle-edge')).toMatchObject({ action: 'deliver-fail' })
+    expect(planReconcile(stateFixture(), facts({ result: failResult }), 'settle-edge')).toMatchObject({ action: 'deliver-fail' })
+  })
+})
+
+describe('watchIdempotencyKey：quota-watch:<sessionId>:<startedAtMs>（design.md 幂等键）', () => {
+  it('键形态三段拼装；startedAtMs 换新 = 新键（pid 复用不吞下一次守望的消息）', () => {
+    expect(watchIdempotencyKey('s1', 1_700_000_000_500)).toBe('quota-watch:s1:1700000000500')
+    expect(watchIdempotencyKey('s1', 1_700_000_999_500)).not.toBe(watchIdempotencyKey('s1', 1_700_000_000_500))
+    expect(watchIdempotencyKey('s2', 1_700_000_000_500)).not.toBe(watchIdempotencyKey('s1', 1_700_000_000_500))
+  })
+})
+
+describe('quota-watch 状态机：RECONCILE 对 terminated 结果落 failed（补送面非 stopped）', () => {
+  it('running + RECONCILE + 进程不在 + reason=terminated → failed，计划投递失败消息', () => {
+    const result = okResult('terminated')
+    const r = quotaWatchMachine.transition('running', { type: 'RECONCILE', processAlive: false, startMatches: false, result }, { exitCode: null, result, processAlive: false, startMatches: false })
+    expect(r.ok && r.state === 'failed' && r.planned.outputs).toEqual(true ? (['deliver-failed'] as unknown) : [])
   })
 })
 

@@ -7440,6 +7440,10 @@
         {
           "kind": "script",
           "ref": "extensions/universal/provider-aggregation/e2e/run-gui.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/run-reconcile.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -7447,7 +7451,7 @@
       "run": "node extensions/universal/provider-aggregation/e2e/static-scan.mjs no-timers && node extensions/universal/provider-aggregation/e2e/static-scan.mjs engine-core-imports && node extensions/universal/provider-aggregation/e2e/static-scan.mjs data-dir-guard && node extensions/universal/provider-aggregation/e2e/static-scan.mjs no-skill-cli-path && node extensions/universal/provider-aggregation/e2e/run-cli.mjs recover && node extensions/universal/provider-aggregation/e2e/run-arm.mjs recover",
       "owner": "extensions/universal/provider-aggregation",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "trunk case T1-T5 + C 族机制。run-cli 十场景：recover/no-window/first-query-failed/poll-failed/host-gone/terminated = C1-C6，bad-frame/no-reset-no-until/host-gone-until/terminated-early = B-cli 枝内边界（exit 2 不写结果 / 无重置点无 until 按无窗口收尾 / 无宿主钳制 min(重置+缓冲, until) / 首查在途终止优先）；run-arm 九场景：recover/deadline/files/deadline-default = T2/T3/T4/T5，route-all-blocked/route-partial/route-explicit/physical-default = R1/R2/R3/R5（set_model 切聚合路由或物理模型，fixture 见 lib/harness.mjs setupRouteWatchDataDir：routes 域 + 模型目录 + quota-cache 新鲜快照），unresolved = R4 四子情形（路由停用/全员窗外/无模型/截止写法不合法，断言 error 回执 + zero-spawn 无 watch.json）；run-gui = T1（verify-taiji 隔离 dev 实例 GUI 冒烟，独占资源，人工触发）。真机探针 spawn 真实 pi 进程族，按 e2e 执行准则空载串行；断言只读退出码 / 文件系统 / 会话文件条目 / rpc 通道 notify 回执帧。"
+      "note": "trunk case T1-T5 + C 族机制。run-cli 十场景：recover/no-window/first-query-failed/poll-failed/host-gone/terminated = C1-C6，bad-frame/no-reset-no-until/host-gone-until/terminated-early = B-cli 枝内边界（exit 2 不写结果 / 无重置点无 until 按无窗口收尾 / 无宿主钳制 min(重置+缓冲, until) / 首查在途终止优先）；run-arm 十三场景：recover/deadline/files/deadline-default = T2/T3/T4/T5，route-all-blocked/route-partial/route-explicit/physical-default = R1/R2/R3/R5（set_model 切聚合路由或物理模型，fixture 见 lib/harness.mjs setupRouteWatchDataDir：routes 域 + 模型目录 + quota-cache 新鲜快照），unresolved = R4 四子情形（路由停用/全员窗外/无模型/截止写法不合法，断言 error 回执 + zero-spawn 无 watch.json），duplicate/stop-then-arm/stop = L1/L2/L3（单名额回执与子进程计数 / stop 后解除重起 / stop 不投递），cli-failure = L10（首查 401 → CHILD_EXIT failed 路径投递失败消息）；run-reconcile 六场景 = B-lifecycle 生命周期面：pid-reuse = L4（stop 前 pid 身份核对，bystander 存活）、host-exit = L5（SIGKILL 宿主 pi 后子进程无宿主收尾守到 deadline）、redeliver/redeliver-idempotent = L6/L7（--session-id 固定会话身份，重启对账补送 + 幂等键下消息总数为 1）、dead-no-result = L8（running 无进程无结果 → failed + 失败消息 + 可重起）、port-fallback = L9（端口缺席降级直发 + warn）；run-gui = T1（verify-taiji 隔离 dev 实例 GUI 冒烟，独占资源，人工触发）。真机探针 spawn 真实 pi 进程族，按 e2e 执行准则空载串行；断言只读退出码 / 文件系统 / 会话文件条目 / rpc 通道 notify 回执帧。"
     }
   ]
 }

@@ -1,7 +1,6 @@
 /**
- * 守望编排（G1/G2：命令与工具同一处理函数；trunk 落 ARM / CHILD_EXIT / STOP 三事件，
- * RECONCILE 对账接线归 B-lifecycle——状态机表已含其行，这里只落「对账入口先判终态」
- * 的守卫面）。
+ * 守望编排（G1/G2：命令与工具同一处理函数；ARM / CHILD_EXIT / STOP / RECONCILE 四
+ * 事件全落本模块——对账边沿接线在 index.ts，决策表与 pid 身份判定单源 reconcile.ts）。
  *
  * 流程（api.md「挂点」表 registerCommand 行）：解析参数与守望对象 → 取凭据与 fetcher
  * 配置 → 构造入参帧 → detached spawn（标准输入管道 + watch.log 落 stdout/stderr）→
@@ -19,7 +18,7 @@ import { dirname } from 'node:path'
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
-import { getProcessStartTimeSec, pidStartMatchesRegistered, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
+import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
 import {
   getQuotaWatchDir,
   getQuotaWatchLogPath,
@@ -45,10 +44,13 @@ import {
   FRAME_VERSION,
   type WatchAuthKind,
   type WatchFrame,
+  type WatchResultFile,
   type WatchStateFile,
+  type WatchStatus,
   type WatchTarget,
 } from './protocol.ts'
-import { QUOTA_WATCH_FINISHED_CUSTOM_TYPE, buildWatchDetails, buildWatchMessageContent, deliverWatchFinished, watchIdempotencyKey } from './deliver.ts'
+import { QUOTA_WATCH_FINISHED_CUSTOM_TYPE, buildWatchDetails, buildWatchMessageContent, deliverWatchFinished, watchIdempotencyKey, type WatchMessageSource } from './deliver.ts'
+import { classifyWatchPid, planReconcile, type ReconcileMode } from './reconcile.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from './watch-machine.ts'
 import { readWatchResult, readWatchState, writeWatchState } from './watch-store.ts'
 
@@ -404,11 +406,10 @@ export class QuotaWatchService {
     return receipt('error', `${providerId} 无额度查询配置或无可用凭据${listing}。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
 
-  /** pid 身份核验（宁不杀勿误杀：判活 + 启动时刻比对；登记缺值走秒级降级判据）。 */
+  /** pid 身份核验（宁不杀勿误杀：判活 + 启动时刻比对；判定单源 classifyWatchPid）。 */
   private isRunningWatch(state: WatchStateFile): boolean {
-    if (!isPidAlive(state.pid)) return false
-    const actual = getProcessStartTimeSec(state.pid)
-    return actual !== undefined && pidStartMatchesRegistered(actual, state.pidStartTimeSec, state.startedAtMs)
+    const alive = isPidAlive(state.pid)
+    return classifyWatchPid(state, { alive, startSec: alive ? getProcessStartTimeSec(state.pid) : undefined }) === 'alive-matching'
   }
 
   /** CHILD_EXIT 驱动（状态机裁决 + 投递 + 终态落盘；api.md 挂点表「子进程 exit 事件」行）。 */
@@ -420,6 +421,14 @@ export class QuotaWatchService {
     exitCode: number | null,
   ): Promise<void> {
     const dataDir = resolveTaijiDataDir()
+    // 陈旧边沿守卫（L2 stop-then-arm 的正确性前提）：状态文件已不指向本次启动的守望
+    // （stop 已写终态 / 重新 arm 换了 startedAtMs / 记录消失）→ 本边沿没有裁决对象，
+    // 跳过且不落盘（防旧子进程退出覆盖新守望或终态记录）。
+    const current = readWatchState(dataDir, sessionId)
+    if (current === null || current.status !== 'running' || current.startedAtMs !== startedAtMs) {
+      logger.warn(`quota-watch CHILD_EXIT skipped as stale edge (record=${current?.status ?? 'missing'}, exitCode=${exitCode})`)
+      return
+    }
     const result = readWatchResult(dataDir, sessionId)
     const outcome = quotaWatchMachine.transition('running', { type: 'CHILD_EXIT', exitCode, result }, { exitCode, result, processAlive: false, startMatches: false })
     if (!outcome.ok) {
@@ -428,44 +437,46 @@ export class QuotaWatchService {
     }
     const nextStatus = outcome.state
     if (nextStatus === null || nextStatus === 'running') return
-    // stopped（CLI 收尾 reason=terminated）不投递；finished / failed 投递
+    await this.finalizeTerminal(sessionId, current, nextStatus, outcome.planned.outputs, result)
+  }
+
+  /**
+   * 终态收口共用尾段（CHILD_EXIT 与 RECONCILE 同路）：stopped（CLI 收尾
+   * reason=terminated）不投递；finished / failed 按 deliver-* 计划投递唤醒 / 失败
+   * 消息（无结果文件按 no-result 语义合成，api.md 失败消息段）→ 终态落盘带
+   * delivered/deliveryId（幂等键 quota-watch:<sessionId>:<startedAtMs>）。
+   */
+  private async finalizeTerminal(
+    sessionId: string,
+    record: WatchStateFile,
+    nextStatus: WatchStatus,
+    outputs: readonly string[],
+    result: WatchResultFile | null,
+  ): Promise<void> {
+    const dataDir = resolveTaijiDataDir()
     let delivered = false
     let deliveryId: string | undefined
-    if (outcome.planned.outputs.includes('deliver-finished') || outcome.planned.outputs.includes('deliver-failed')) {
-      if (result !== null) {
-        const message = {
-          customType: QUOTA_WATCH_FINISHED_CUSTOM_TYPE,
-          content: buildWatchMessageContent(result),
-          display: true,
-          details: buildWatchDetails(sessionId, result),
-        } as const
-        const delivery = await deliverWatchFinished(this.pi, message, watchIdempotencyKey(sessionId, startedAtMs))
-        delivered = delivery.delivered
-        deliveryId = delivery.delivered ? delivery.deliveryId : undefined
-      } else {
-        // 无结果文件（no-result 语义）：合成失败消息投递（api.md 失败消息段）
-        const synthetic = {
-          reason: 'no-result',
-          providerId: armState.providerId,
-          untilMs: armState.untilMs,
-          expectedResetAt: null,
-          firstQuery: null,
-          lastQuery: null,
-        } as const
-        const message = {
-          customType: QUOTA_WATCH_FINISHED_CUSTOM_TYPE,
-          content: buildWatchMessageContent(synthetic),
-          display: true,
-          details: buildWatchDetails(sessionId, synthetic),
-        } as const
-        const delivery = await deliverWatchFinished(this.pi, message, watchIdempotencyKey(sessionId, startedAtMs))
-        delivered = delivery.delivered
-        deliveryId = delivery.delivered ? delivery.deliveryId : undefined
+    if (outputs.includes('deliver-finished') || outputs.includes('deliver-failed')) {
+      const source: WatchMessageSource = result ?? {
+        reason: 'no-result',
+        providerId: record.providerId,
+        untilMs: record.untilMs,
+        expectedResetAt: null,
+        firstQuery: null,
+        lastQuery: null,
       }
+      const message = {
+        customType: QUOTA_WATCH_FINISHED_CUSTOM_TYPE,
+        content: buildWatchMessageContent(source),
+        display: true,
+        details: buildWatchDetails(sessionId, source),
+      } as const
+      const delivery = await deliverWatchFinished(this.pi, message, watchIdempotencyKey(sessionId, record.startedAtMs))
+      delivered = delivery.delivered
+      deliveryId = delivery.delivered ? delivery.deliveryId : undefined
     }
-    const current = readWatchState(dataDir, sessionId)
     writeWatchState(dataDir, sessionId, {
-      ...(current ?? armState),
+      ...record,
       status: nextStatus,
       delivered,
       ...(deliveryId !== undefined ? { deliveryId } : {}),
@@ -474,8 +485,37 @@ export class QuotaWatchService {
   }
 
   /**
+   * 对账（RECONCILE 驱动；api.md 挂点表 session_start / agent_settled / input 三行，
+   * 接线在 index.ts）。session-start 模式全量预筛：终态跳过（幂等键守门员，L7）、
+   * 在途不动（本进程句柄或异进程活且身份匹配）、进程不在按结果文件分流补投
+   * （可终局 → 补送唤醒 L6；其余 → 失败收口 L8）。settle-edge 模式只做一件事：
+   * 在途守望已有结果文件时补送。决策表与身份判定单源 reconcile.ts，状态机终裁。
+   */
+  async reconcile(sessionId: string, mode: ReconcileMode): Promise<void> {
+    const dataDir = resolveTaijiDataDir()
+    const state = readWatchState(dataDir, sessionId)
+    const result = readWatchResult(dataDir, sessionId)
+    const alive = state !== null && isPidAlive(state.pid)
+    const plan = planReconcile(state, {
+      hasLiveHandle: this.running.has(sessionId),
+      result,
+      probe: { alive, startSec: alive && state !== null ? getProcessStartTimeSec(state.pid) : undefined },
+    }, mode)
+    if (plan.action === 'skip' || plan.action === 'in-flight') return
+    if (state === null) return // 防御分支：deliver 两态只在记录存在时产生，正常控制流不可达
+    const outcome = quotaWatchMachine.transition('running', { type: 'RECONCILE' }, { exitCode: null, result, processAlive: false, startMatches: false })
+    if (!outcome.ok || outcome.state === null || outcome.state === 'running') {
+      logger.warn(`quota-watch machine rejected RECONCILE (${outcome.ok ? String(outcome.state) : outcome.reason}) — state left as-is`)
+      return
+    }
+    await this.finalizeTerminal(sessionId, state, outcome.state, outcome.planned.outputs, result)
+  }
+
+  /**
    * /quota-wait stop（G9：终止前核对 pid 身份，防 pid 复用误杀；先写终态再发终止信号）。
-   * trunk 落最小面：身份不符或进程已不在 → 按已结束收尾（L4 的回执细化归 B-lifecycle）。
+   * 身份核验单源 classifyWatchPid：匹配才信号化（本进程句柄优先，句柄不在走跨会话
+   * 直杀面）；身份不符（疑似 pid 复用）或进程已退出 → 不发信号按已结束收尾，回执
+   * 写明未信号化原因（L4 完整回执）。
    */
   async stop(sessionId: string): Promise<QuotaWatchReceipt> {
     const dataDir = resolveTaijiDataDir()
@@ -488,22 +528,24 @@ export class QuotaWatchService {
       return receipt('error', '守望状态机拒绝 STOP（状态文件与内存态不一致，请重试）')
     }
     writeWatchState(dataDir, sessionId, { ...state, status: outcome.state, delivered: false, updatedAtMs: Date.now() })
-    const handle = this.running.get(sessionId)
-    if (handle !== undefined && this.isRunningWatch(state)) {
+    const alive = isPidAlive(state.pid)
+    const identity = classifyWatchPid(state, { alive, startSec: alive ? getProcessStartTimeSec(state.pid) : undefined })
+    if (identity === 'alive-matching') {
+      const handle = this.running.get(sessionId)
       try {
-        handle.child.kill('SIGTERM')
+        if (handle !== undefined) handle.child.kill('SIGTERM')
+        else process.kill(state.pid, 'SIGTERM') // 句柄不在（进程级重启后）：身份已核验直发
       } catch (err) {
         logger.warn(`quota-watch stop kill failed (${toErrorMessage(err)})`)
       }
-    } else if (this.isRunningWatch(state)) {
-      // 句柄不在（进程级重启后）：pid 身份已核验，直发 SIGTERM（L4 的跨会话面）
-      try {
-        process.kill(state.pid, 'SIGTERM')
-      } catch (err) {
-        logger.warn(`quota-watch stop pid kill failed (${toErrorMessage(err)})`)
-      }
     }
     this.running.delete(sessionId)
+    if (identity === 'alive-mismatched') {
+      return receipt('info', '守望已取消：记录的 pid 身份不符（疑似已被系统复用），未发送终止信号')
+    }
+    if (identity === 'dead') {
+      return receipt('info', '守望已取消：守望进程已退出，按已结束收尾')
+    }
     return receipt('info', '守望已取消')
   }
 }

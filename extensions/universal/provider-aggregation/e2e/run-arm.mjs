@@ -16,7 +16,7 @@
  * 路由场景经 set_model RPC 切当前模型（聚合路由 / 物理模型），fixture 见
  * lib/harness.mjs setupRouteWatchDataDir（routes 域 + models.json + quota-cache.json）。
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,10 +124,25 @@ const scenarios = {
     expectReason: 'deadline',
     expectTarget: { kind: 'current-model', providerId: 'prov-a' },
   },
+  // ── B-lifecycle：L10（CLI 首查失败 → CHILD_EXIT failed → 失败消息进会话） ──
+  'cli-failure': {
+    args: '/quota-wait e2e-quota-provider +8s',
+    responses: [{ status: 401, body: { error: 'bad key' } }],
+    expectReason: 'first-query-failed',
+    expectSessionNeedle: '等待失败',
+  },
 }
+
+// B-lifecycle 自定义流程（L1/L2/L3：单名额与 stop 解除面，断言序与 runArmScenario 不同）
+const LIFECYCLE_RUNNERS = {
+  duplicate: runDuplicate,
+  'stop-then-arm': runStopThenArm,
+  stop: runStop,
+}
+
 const config = scenarios[scenario]
-if (config === undefined && scenario !== 'unresolved') {
-  console.error(`unknown scenario: ${scenario}（recover / deadline / files / deadline-default / route-all-blocked / route-partial / route-explicit / unresolved / physical-default）`)
+if (config === undefined && scenario !== 'unresolved' && LIFECYCLE_RUNNERS[scenario] === undefined) {
+  console.error(`unknown scenario: ${scenario}（recover / deadline / files / deadline-default / route-all-blocked / route-partial / route-explicit / unresolved / physical-default / duplicate / stop-then-arm / stop / cli-failure）`)
   process.exit(1)
 }
 
@@ -135,6 +150,8 @@ await ensureStagedCli()
 
 if (scenario === 'unresolved') {
   await runUnresolved()
+} else if (LIFECYCLE_RUNNERS[scenario] !== undefined) {
+  await LIFECYCLE_RUNNERS[scenario]()
 } else {
   await runArmScenario(scenario, config)
 }
@@ -242,12 +259,25 @@ async function runArmScenario(name, cfg) {
       sessionHasMessage = sessionText.includes('quota-watch:finished')
     }
 
+    // 自定义会话断言针（B-lifecycle cli-failure 用；既有场景不设置本字段，断言面不变）
+    let sessionNeedleHit = false
+    if (cfg.expectSessionNeedle !== undefined) {
+      let needleText = ''
+      await waitFor(() => {
+        const files = readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl'))
+        needleText = files.map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
+        return needleText.includes(cfg.expectSessionNeedle)
+      }, 20000, `session needle: ${cfg.expectSessionNeedle}`)
+      sessionNeedleHit = needleText.includes(cfg.expectSessionNeedle)
+    }
+
     let output = `scenario=${name} reason=${result.reason} status=${finalState.status} delivered=${finalState.delivered} `
     output += `ext-sessions=${watchDir.includes('ext-sessions')} `
     output += sessionHasMessage ? 'quota-watch:finished=1 ' : 'quota-watch:finished=0 '
     output += `target=${finalState.target.kind} provider=${finalState.providerId} `
     if (result.expectedResetAt !== null) output += `expected-reset=${result.expectedResetAt} `
     output += `polled-rounds=${result.polledRounds}`
+    if (cfg.expectSessionNeedle !== undefined) output += ` session-needle=${cfg.expectSessionNeedle}-${sessionNeedleHit ? 'hit' : 'miss'}`
     console.log(output)
 
     if (result.reason !== cfg.expectReason) {
@@ -256,6 +286,10 @@ async function runArmScenario(name, cfg) {
     }
     if (cfg.expectSessionMessage === true && !sessionHasMessage) {
       console.error('[e2e] FAIL: wake message (quota-watch:finished) not found in session file')
+      cleanup(1)
+    }
+    if (cfg.expectSessionNeedle !== undefined && !sessionNeedleHit) {
+      console.error(`[e2e] FAIL: session needle (${cfg.expectSessionNeedle}) not found in session file`)
       cleanup(1)
     }
     if (cfg.expectTarget !== undefined) {
@@ -438,4 +472,162 @@ async function runUnresolvedCase(c) {
   rmSync(sessionDir, { recursive: true, force: true })
   if (!result.ok) console.error(`[e2e] FAIL unresolved ${c.label}: ${result.detail}`)
   return result.ok
+}
+
+// ── B-lifecycle：L1 单名额 / L2 stop 后解除 / L3 stop 不投递（自定义断言序） ────
+
+/** 守望 CLI 子进程计数（pgrep 按产物文件名匹配；全树只应有本探针的守望子进程）。 */
+function watchChildCount() {
+  const res = spawnSync('pgrep', ['-f', 'quota-watch-cli'], { encoding: 'utf8' })
+  return res.status === 1 ? 0 : res.stdout.split('\n').filter((l) => l.trim() !== '').length
+}
+
+/** L 族会话前奏（mock + 隔离目录 + pi rpc；结构与 runUnresolvedCase 同款）。 */
+async function startLifecycleSession(name, responses) {
+  const mock = await startMockQuotaServer(responses)
+  const { dataDir } = setupWatchDataDir(mock.port)
+  const sessionDir = mkdtempSync(join(tmpdir(), `quota-watch-${name}-sessions-`))
+  const child = spawn(PI_BIN, [
+    '-ne', '--mode', 'rpc',
+    '--session-dir', sessionDir,
+    '--approve',
+    '--extension', EXT,
+  ], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, ...watchEnv(dataDir) },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  let stderrBuf = ''
+  child.stderr.on('data', (d) => { stderrBuf += String(d) })
+  const pending = new Map()
+  const notifies = []
+  let seq = 0
+  let outBuf = ''
+  child.stdout.on('data', (d) => {
+    outBuf += String(d)
+    let idx
+    while ((idx = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, idx); outBuf = outBuf.slice(idx + 1)
+      const t = line.trim(); if (!t) continue
+      let msg
+      try { msg = JSON.parse(t) } catch { continue }
+      if (msg.type === 'response' && msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg); pending.delete(msg.id)
+      }
+      if (msg.type === 'extension_ui_request' && msg.method === 'notify') {
+        notifies.push(String(msg.message ?? ''))
+      }
+    }
+  })
+  const rpc = (type, params = {}, timeoutMs = 30000) => new Promise((resolveP, rejectP) => {
+    const id = `c${++seq}`
+    const timer = setTimeout(() => { pending.delete(id); rejectP(new Error(`timeout: ${type}`)) }, timeoutMs)
+    pending.set(id, (msg) => { clearTimeout(timer); resolveP(msg) })
+    child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n')
+  })
+  const extSessionsRoot = join(dataDir, 'ext-sessions')
+  const watchDir = () => join(extSessionsRoot, readdirSync(extSessionsRoot)[0], 'quota-watch')
+  const statePath = () => join(watchDir(), 'watch.json')
+  const sessionText = () => readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl')).map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
+  return { mock, dataDir, sessionDir, child, rpc, notifies, stderr: () => stderrBuf, watchDir, statePath, sessionText }
+}
+
+function lifecycleTeardown(sess, code) {
+  try { sess.child.kill('SIGKILL') } catch {}
+  sess.mock.close().catch(() => {})
+  rmSync(sess.dataDir, { recursive: true, force: true })
+  rmSync(sess.sessionDir, { recursive: true, force: true })
+  process.exit(code)
+}
+
+async function lifecycleFail(sess, msg) {
+  console.error(`[e2e] FAIL: ${msg}\nstderr=${sess.stderr().slice(0, 2000)}`)
+  lifecycleTeardown(sess, 1)
+}
+
+/** 单守望起手（prompt → watch.json running）。 */
+async function armAndWait(sess, args) {
+  const res = await sess.rpc('prompt', { message: `/quota-wait ${args}` })
+  if (res.success === false) await lifecycleFail(sess, `arm failed: ${res.error}`)
+  await waitFor(() => {
+    try { return existsSync(sess.statePath()) } catch { return false }
+  }, 15000, 'watch.json created')
+}
+
+/** L1：运行中再执行命令 → 回执「已在运行」，全树只有一个守望子进程。 */
+async function runDuplicate() {
+  const sess = await startLifecycleSession('duplicate', [{ body: windowBody(90, 600_000) }])
+  try {
+    await armAndWait(sess, 'e2e-quota-provider +8s')
+    const countAfterFirst = watchChildCount()
+
+    const res = await sess.rpc('prompt', { message: '/quota-wait e2e-quota-provider +8s' })
+    if (res.success === false) await lifecycleFail(sess, `duplicate arm failed: ${res.error}`)
+    const receipt = sess.notifies.find((m) => m.includes('守望已在运行'))
+    if (receipt === undefined) await lifecycleFail(sess, `already-running receipt not found; notifies=${JSON.stringify(sess.notifies)}`)
+    const countAfterDup = watchChildCount()
+
+    console.log(`scenario=duplicate already-running=1 child-count=${countAfterDup} first-count=${countAfterFirst}`)
+    if (countAfterFirst !== 1 || countAfterDup !== 1) await lifecycleFail(sess, `expected exactly 1 watch child, got first=${countAfterFirst} after-duplicate=${countAfterDup}`)
+    console.log('[e2e] run-arm duplicate: PASS')
+    lifecycleTeardown(sess, 0)
+  } catch (err) {
+    await lifecycleFail(sess, err.message)
+  }
+}
+
+/** L2：stop 取消后再执行命令 → 新守望启动成功（解除后生效）。 */
+async function runStopThenArm() {
+  const sess = await startLifecycleSession('stop-then-arm', [{ body: windowBody(90, 600_000) }])
+  try {
+    await armAndWait(sess, 'e2e-quota-provider +8s')
+    const firstStartedAtMs = JSON.parse(readFileSync(sess.statePath(), 'utf8')).startedAtMs
+
+    const stopRes = await sess.rpc('prompt', { message: '/quota-wait stop' })
+    if (stopRes.success === false) await lifecycleFail(sess, `stop failed: ${stopRes.error}`)
+    const stopReceipt = sess.notifies.find((m) => m.includes('守望已取消'))
+    if (stopReceipt === undefined) await lifecycleFail(sess, `stop receipt not found; notifies=${JSON.stringify(sess.notifies)}`)
+    await waitFor(() => JSON.parse(readFileSync(sess.statePath(), 'utf8')).status === 'stopped', 10000, 'watch state stopped')
+    await waitFor(() => watchChildCount() === 0, 15000, 'first watch child exited')
+
+    const armRes = await sess.rpc('prompt', { message: '/quota-wait e2e-quota-provider +8s' })
+    if (armRes.success === false) await lifecycleFail(sess, `re-arm failed: ${armRes.error}`)
+    await waitFor(() => {
+      const s = JSON.parse(readFileSync(sess.statePath(), 'utf8'))
+      return s.status === 'running' && s.startedAtMs > firstStartedAtMs
+    }, 15000, 'new watch running (fresh startedAtMs)')
+    await waitFor(() => JSON.parse(readFileSync(sess.statePath(), 'utf8')).status === 'finished', 30000, 'second watch finished')
+    const result = JSON.parse(readFileSync(join(sess.watchDir(), 'result.json'), 'utf8'))
+
+    console.log(`scenario=stop-then-arm re-armed=1 reason=${result.reason}`)
+    if (result.reason !== 'deadline') await lifecycleFail(sess, `second watch reason ${result.reason} != deadline`)
+    console.log('[e2e] run-arm stop-then-arm: PASS')
+    lifecycleTeardown(sess, 0)
+  } catch (err) {
+    await lifecycleFail(sess, err.message)
+  }
+}
+
+/** L3：stop 后子进程结束，会话不收到唤醒消息（stopped 态不投递）。
+ * 注意：本场景断言「会话文件不含唤醒消息」，输出行避免打印该 customType 字面量。 */
+async function runStop() {
+  const sess = await startLifecycleSession('stop', [{ body: windowBody(90, 600_000) }])
+  try {
+    await armAndWait(sess, 'e2e-quota-provider +8s')
+
+    const stopRes = await sess.rpc('prompt', { message: '/quota-wait stop' })
+    if (stopRes.success === false) await lifecycleFail(sess, `stop failed: ${stopRes.error}`)
+    const stopReceipt = sess.notifies.find((m) => m.includes('守望已取消'))
+    if (stopReceipt === undefined) await lifecycleFail(sess, `stop receipt not found; notifies=${JSON.stringify(sess.notifies)}`)
+    await waitFor(() => JSON.parse(readFileSync(sess.statePath(), 'utf8')).status === 'stopped', 10000, 'watch state stopped')
+    await waitFor(() => watchChildCount() === 0, 15000, 'watch child exited after stop')
+
+    const wakeCount = sess.sessionText().split('quota-watch:finished').length - 1
+    console.log(`scenario=stop stopped=1 wake-message-count=${wakeCount}`)
+    if (wakeCount !== 0) await lifecycleFail(sess, `stopped watch must not deliver wake message, found ${wakeCount}`)
+    console.log('[e2e] run-arm stop: PASS')
+    lifecycleTeardown(sess, 0)
+  } catch (err) {
+    await lifecycleFail(sess, err.message)
+  }
 }
