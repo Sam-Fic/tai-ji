@@ -10,9 +10,9 @@
 //   toolCalls 条目本体，无源段省略——spec §9.3.3「无进度源时不显示假进度」。
 // 占用判据 = running prop（父级 isActive 同源）；无子代理时子代理段省略。
 //
-// 交互：点击 → openSheet('runSettings', { sessionId })（r2-s3 G4 运行设置 Sheet；W4 起
-// 引用载荷——Sheet 数值经 turnObservationOf 现查观察分区实时跟随，不再快照冻结）；
-// 已停止不渲染不占位（停止后隐藏，强调色撤离）。
+// 交互：点击 → openSheet('subagentList')（§10.6/AC-05 权威形态：运行带入口 = 子代理清单
+// ——r2-s3 误接 runSettings 已回正；运行设置入口 = 页头「更多」按钮，P1-1）；已停止不渲染
+// 不占位（停止后隐藏，强调色撤离）。
 import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight } from '@lucide/vue'
@@ -39,10 +39,9 @@ const { t } = useI18n()
 
 const runningCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
 
-/** 打开运行设置 Sheet（引用载荷：只传归属会话 id——Sheet 数值经分区读口现查，
- *  与运行带同源实时推进；打开时刻窗口值不进载荷，sheet-manager 载荷形态判据） */
-function openRunSettings(): void {
-  openSheet('runSettings', { sessionId: props.sessionId })
+/** 打开子代理清单 Sheet（§10.6/AC-05 权威形态；运行设置入口 = 页头「更多」按钮——两入口各归其位） */
+function openSubagentList(): void {
+  openSheet('subagentList')
 }
 
 /** 运行带显示 = 会话运行中（子代理计数 >0 仅决定子代理段是否出现，spec §9.3.2） */
@@ -56,11 +55,11 @@ const visible = computed(() => props.running)
     v-if="visible"
     role="button"
     tabindex="0"
-    class="flex shrink-0 cursor-pointer items-center gap-1.5 border-b border-[var(--border)] px-3 py-2 text-xs text-neutral-mid outline-none active:bg-bg-input focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+    class="flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b border-[var(--border)] px-3 py-2 text-xs text-neutral-mid outline-none active:bg-bg-input focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
     data-testid="mobile-run-band"
     :aria-label="t('mobile.runBand.open', { count: runningCount > 0 ? runningCount : 1 })"
-    @click="openRunSettings"
-    @keydown.enter="openRunSettings"
+    @click="openSubagentList"
+    @keydown.enter="openSubagentList"
   >
     <span class="relative flex size-2 shrink-0" aria-hidden="true">
       <span v-if="!pulseSuspended" class="absolute inline-flex h-full w-full rounded-full bg-accent opacity-60 motion-safe:animate-ping" data-testid="mobile-run-band-pulse" />

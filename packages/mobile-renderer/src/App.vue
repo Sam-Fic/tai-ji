@@ -26,7 +26,7 @@
 // 模块级，无需 provide 注入键）。请求到达自动开 Sheet = 与 u-chat 待回答条并存的常驻
 // 呈现出口（ChatScreen 已交付待回答条 :ask-pending，条点击 openSheet 幂等，单槽覆盖
 // 语义天然互斥）；条↔Sheet 联动断言归 D3 验收（A6）。
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
 import { refreshTodayStart } from './shell/grouping'
@@ -46,6 +46,7 @@ import {
 } from './shell/app-runtime'
 import { connectionBannerI18nKey, hasConnectedOnce, shellConnectionState } from './shell/connection-view'
 import { navigateRoute, shellRoute } from './shell/route'
+import { formQuestionsOf } from './shell/form-protocol'
 import {
   activeSheet,
   closeSheet,
@@ -71,6 +72,7 @@ import SubagentSheet from './features/SubagentSheet.vue'
 import ToolDetailSheet from './features/ToolDetailSheet.vue'
 import DiffReviewSheet from './features/DiffReviewSheet.vue'
 import ErrorBar from './views/ErrorBar.vue'
+import ShellToast from './views/ShellToast.vue'
 
 // 权限审批状态（companion-bridge bus 订阅驱动；§6.18 降级分支 = 恒全局呈现，无归属一等分支）
 const permission = useMobilePermissionRequest()
@@ -175,6 +177,28 @@ watch(() => permission.error, (e) => {
   if (e) pendingPermissionAction = null
 })
 
+// P2-19（§9.2.4-2）：待回答条摘要/选项数派生（App 单点订阅侧派生，条只呈现）。
+// 来源优先级 = dialog 队首（当前呈现请求）> form 帧（富交互首问 / legacy title）>
+// planReview（无摘要，条固定文案）。选项数 = 呈现请求的选项集（dialog options /
+// choice 首问 options / legacy options；无选项集 = null，条不显选项数段）。
+const askBarDetail = computed<{ summary: string | null; optionCount: number | null }>(() => {
+  const dialog = pendingDialogRequest.value
+  if (dialog) {
+    return { summary: dialog.title ?? dialog.message ?? null, optionCount: dialog.options?.length ?? null }
+  }
+  const form = pendingFormRequest.value
+  if (form) {
+    const first = formQuestionsOf(form)[0]
+    if (first) {
+      const options = first.type === 'choice' ? first.options.length : 0
+      return { summary: first.question, optionCount: options > 0 ? options : null }
+    }
+    const legacyOptions = form.options?.length ?? 0
+    return { summary: form.title ?? form.message ?? null, optionCount: legacyOptions > 0 ? legacyOptions : null }
+  }
+  return { summary: null, optionCount: null }
+})
+
 // ── 日界事实源回前台刷新（S3-B14；grouping 零点闹钟的后台节流对冲通道）──────────
 // 后台标签页 setTimeout 节流/暂停可使零点闹钟迟到——回前台 visibilitychange 即刷新
 // todayStart（RunBand 可见性 gate 同款事件挂法）。闹钟本体武装在 grouping 模块层
@@ -186,15 +210,23 @@ onMounted(() => document.addEventListener('visibilitychange', onVisibilityChange
 onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisibilityChange))
 
 // ── 消费方关闭·防御层（G16 / spec §8.1 第 6 条，api.md 声明挂点落 App.vue）──────
-// 切换会话关闭会话上下文两 Sheet（toolDetail / diffReview 载荷含 sessionId，会话上下文
-// 消失即失义）。UI 路径切换会话必经路由离开（sessions-runtime watch(shellRoute) 已覆
+// 切换会话关闭会话上下文 Sheet（toolDetail / diffReview / runSettings / queue 载荷含
+// sessionId，会话上下文消失即失义）。UI 路径切换会话必经路由离开（下方 P1-4 挂点已覆
 // 盖），本挂点为声明的防御层：不经路由转移的会话切换形态不残留僵尸 Sheet。判会话上下文
 // 槽经 sheetSessionIdOf（无载荷槽恒 null，其余槽行为不变，对齐 sessions-runtime 两挂点）。
 watch(activeSessionId, () => {
-  // 会话上下文槽：载荷含 sessionId（toolDetail/diffReview）经 sheetSessionIdOf 判；
-  // inputOverlay/queue 槽挂载即绑定当前会话（App :session-id=activeSessionId），切会话
-  // 同样失义（S2-SHEET：缺席会让浮层/队列 Sheet 跨会话残留——草稿/队列动作串会话）。
-  if (sheetSessionIdOf() !== null || activeSheet.value === 'inputOverlay' || activeSheet.value === 'queue') closeSheet()
+  // 会话上下文槽：载荷含 sessionId（含 P3-14 后的 queue）经 sheetSessionIdOf 判；
+  // inputOverlay 槽挂载即绑定当前会话（App :session-id=activeSessionId），切会话
+  // 同样失义（S2-SHEET：缺席会让浮层跨会话残留——草稿串会话）。
+  if (sheetSessionIdOf() !== null || activeSheet.value === 'inputOverlay') closeSheet()
+})
+
+// P1-4（§7.1-5「聊天→列表关 form/permission」/ AC-22）：路由离开 chat 关全部 Sheet——
+// sessions-runtime 的 shellRoute 挂点只覆盖会话上下文槽（sheetSessionIdOf 非 null），
+// form/permission/输入浮层等无载荷槽路由离开不关会跨域残留。closeSheet 幂等（null 态
+// no-op），与 sessions-runtime 同源挂点重复触发无害。
+watch(shellRoute, (to, from) => {
+  if (from === 'chat' && to !== 'chat') closeSheet()
 })
 
 // 新建任务入口统一走 openSheet('newTask')（SessionsScreen 上抛 + 聊天空态入口共用）；
@@ -267,6 +299,9 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
          驱动，壳顶部细行呈现，路由态无关常驻根级 -->
     <ErrorBar />
 
+    <!-- Toast 通道（§17.4 低风险成功反馈；shell/toast 单槽驱动，views 呈现） -->
+    <ShellToast />
+
     <!-- 瞬时断连条：已连接过且当前断连、且不在验身页（token-input/failed 已由路由进
          connect，全屏指引优先，不叠断线条） -->
     <div
@@ -305,6 +340,9 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
         :ask-pending="pendingFormRequest !== undefined || pendingPlanReview !== undefined || pendingDialogRequest !== undefined"
         :form-pending="pendingFormRequest !== undefined"
         :permission-pending="permission.pending"
+        :ask-summary="askBarDetail.summary"
+        :ask-option-count="askBarDetail.optionCount"
+        :permission-types="permission.permissions"
       />
 
       <!-- 聊天视图空态：无激活 session 时给新建入口（G1 新建链路） -->
@@ -368,10 +406,10 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
       :session-id="(sheetState as Extract<SheetState, { name: 'runSettings' }>).payload.sessionId"
       :payload="(sheetState as Extract<SheetState, { name: 'runSettings' }>).payload"
     />
-    <!-- 队列 Sheet（r2-s2 G7：摘要条点击开；动作编排 = 取消/编辑/重试） -->
+    <!-- 队列 Sheet（r2-s2 G7：摘要条点击开；P3-14 起载荷 sessionId，现查投递分区；动作编排 = 取消/编辑/重试） -->
     <QueueSheet
       :open="activeSheet === 'queue'"
-      :session-id="activeSessionId ?? ''"
+      :session-id="sheetState?.name === 'queue' ? sheetState.payload.sessionId : (activeSessionId ?? '')"
       @close="closeSheet()"
     />
     <!-- 子代理两级（列表态/详情态同 key 内部推进，§6.13；直落目标经 subagentDetailTarget 注入） -->

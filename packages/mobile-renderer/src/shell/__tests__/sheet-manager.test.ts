@@ -134,6 +134,17 @@ describe('判别联合载荷（mobile-v3 P0 枝 1）', () => {
     expect(p !== undefined && Object.keys(p)).toEqual(['sessionId'])
     expect(sheetSessionIdOf()).toBe('sid-run')
   })
+
+  it('queue 载荷化（P3-14 §12.3）：queue 槽进会话上下文槽判（sheetSessionIdOf 非 null）', () => {
+    openSheet('queue', { sessionId: 'sid-queue' })
+    expect(activeSheet.value).toBe('queue')
+    expect(sheetPayloadOf('queue')).toEqual({ sessionId: 'sid-queue' })
+    expect(sheetSessionIdOf()).toBe('sid-queue')
+    // 单槽覆盖后载荷随槽清空，sheetSessionIdOf 回落 null
+    openSheet('model')
+    expect(sheetPayloadOf('queue')).toBeUndefined()
+    expect(sheetSessionIdOf()).toBeNull()
+  })
 })
 
 describe('焦点起点记忆（mobile-v3 P0 枝 1）', () => {

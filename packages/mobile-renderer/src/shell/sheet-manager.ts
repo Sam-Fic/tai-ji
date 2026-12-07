@@ -9,7 +9,7 @@
 // Sheet 组件，关闭 = closeSheet()（Sheet 内部关闭动作经此出口，不各自持 open ref——
 // 散落的独立 open 状态正是 §6.13 不采用段否决的形态）。
 //
-// 载荷契约（判别联合）：带载荷 Sheet（toolDetail / diffReview / runSettings）的 payload
+// 载荷契约（判别联合）：带载荷 Sheet（toolDetail / diffReview / runSettings / queue）的 payload
 // 形状以 SheetPayloadMap 为单一来源，SheetState 按槽名判别收窄；openSheet 重载签名在类型层
 // 强制「带载荷槽必传且形状正确、无载荷槽不接受载荷、词表外名字编译错」。载荷形态判据：
 // 应随后续事件变化 → 引用（id/sid，Sheet 按现查读口取值）；不应（打开那一刻的窗口）→ 值。
@@ -61,11 +61,20 @@ export interface DiffReviewSheetPayload {
   readonly filePath?: string
 }
 
+/** 队列 Sheet 载荷（P3-14 §12.3：queue 槽承载归属会话——与 toolDetail/diffReview/runSettings
+ *  同一引用形态契约；QueueSheet 按载荷 sessionId 现查投递分区，路由离开/切会话的关闭挂点
+ *  经 sheetSessionIdOf 统一判定，不再依赖挂载期 activeSessionId 的隐式绑定） */
+export interface QueueSheetPayload {
+  /** 载荷归属会话 */
+  readonly sessionId: string
+}
+
 /** 带载荷 Sheet 的载荷表（载荷形状单一来源；新增带载荷 Sheet 先扩此表再扩 SheetName） */
 export interface SheetPayloadMap {
   toolDetail: ToolDetailSheetPayload
   diffReview: DiffReviewSheetPayload
   runSettings: RunSettingsSheetPayload
+  queue: QueueSheetPayload
 }
 
 /** 带载荷 Sheet 名集合 */
@@ -90,6 +99,7 @@ export type SheetState =
   | { readonly name: 'toolDetail'; readonly payload: ToolDetailSheetPayload }
   | { readonly name: 'runSettings'; readonly payload: RunSettingsSheetPayload }
   | { readonly name: 'diffReview'; readonly payload: DiffReviewSheetPayload }
+  | { readonly name: 'queue'; readonly payload: QueueSheetPayload }
   | { readonly name: Exclude<SheetName, WithPayloadName>; readonly payload: undefined }
 
 // @data-owner #101 —— 主表 #101 mobile 壳 Sheet 单槽状态（槽位/载荷 + 焦点起点三件同条目；
@@ -106,7 +116,7 @@ export const activeSheet: Readonly<Ref<SheetName | null>> = computed(() => state
 export const sheetState: Readonly<Ref<SheetState | null>> = computed(() => state.value)
 
 function isWithPayloadName(name: SheetName): name is WithPayloadName {
-  return name === 'toolDetail' || name === 'diffReview' || name === 'runSettings'
+  return name === 'toolDetail' || name === 'diffReview' || name === 'runSettings' || name === 'queue'
 }
 
 /** 内部构造：payload 类型随 name 收窄进判别成员（调用侧形状由 openSheet 重载签名保证） */
@@ -114,6 +124,7 @@ function toState(name: SheetName, payload: SheetPayloadMap[WithPayloadName] | un
   if (name === 'toolDetail') return { name, payload: payload as ToolDetailSheetPayload }
   if (name === 'diffReview') return { name, payload: payload as DiffReviewSheetPayload }
   if (name === 'runSettings') return { name, payload: payload as RunSettingsSheetPayload }
+  if (name === 'queue') return { name, payload: payload as QueueSheetPayload }
   return { name, payload: undefined }
 }
 
@@ -131,6 +142,7 @@ function focusCandidate(): HTMLElement | null {
 export function openSheet(name: 'runSettings', payload: RunSettingsSheetPayload): void
 export function openSheet(name: 'toolDetail', payload: ToolDetailSheetPayload): void
 export function openSheet(name: 'diffReview', payload: DiffReviewSheetPayload): void
+export function openSheet(name: 'queue', payload: QueueSheetPayload): void
 export function openSheet(name: Exclude<SheetName, WithPayloadName>): void
 export function openSheet(name: SheetName, payload?: SheetPayloadMap[WithPayloadName]): void {
   const prev = state.value
@@ -158,7 +170,7 @@ export function sheetPayloadOf<N extends WithPayloadName>(name: N): SheetPayload
  */
 export function sheetSessionIdOf(): string | null {
   const s = state.value
-  if (s !== null && (s.name === 'toolDetail' || s.name === 'diffReview' || s.name === 'runSettings')) {
+  if (s !== null && (s.name === 'toolDetail' || s.name === 'diffReview' || s.name === 'runSettings' || s.name === 'queue')) {
     return s.payload.sessionId
   }
   return null

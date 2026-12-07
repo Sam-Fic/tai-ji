@@ -8,7 +8,7 @@
 // 停止本轮 = app-runtime abort（message.abort 既有通路，spec §9.3.7）；已停止态无停止
 // 按钮（重复停止无入口——§9.2.9 三处一致）。
 // 不提供暂停/继续与通知/触觉开关（spec §9.3.7 明示不新增）。
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Square } from '@lucide/vue'
 import { Sheet } from '@taiji/ui'
@@ -37,6 +37,34 @@ const stepsText = computed(() =>
 const stopped = ref(false)
 /** 结束态展示 = 显式停止过 ∨ 打开时回合已不活跃 */
 const ended = computed(() => stopped.value || !turnActive.value)
+
+/** 已观察时长（P2-20 §9.3.7/§10.19 第四格）：快照已透出观察起点（observedStartAt），
+ *  时长 = now − 起点。显示跳动需要时钟——1s tick 仅回合活跃时推进（SessionRow nowTick
+ *  同判例：产品显示计时语义，ADR-0190 白名单口径；非轮询/非判死/不终止任务）；结束态
+ *  定格最终时长不再推进。 */
+const nowTick = ref(Date.now())
+/** 时长显示常量（P2-20）：tick 周期 1s；分/秒换算 60；补零两位。 */
+const DURATION_TICK_MS = 1_000
+const SECONDS_PER_MINUTE = 60
+const PAD_WIDTH = 2
+let durationTimer: ReturnType<typeof setInterval> | null = null
+watch(turnActive, (active) => {
+  if (active && durationTimer === null) {
+    durationTimer = setInterval(() => { nowTick.value = Date.now() }, DURATION_TICK_MS)
+  } else if (!active && durationTimer !== null) {
+    clearInterval(durationTimer)
+    durationTimer = null
+  }
+}, { immediate: true })
+onBeforeUnmount(() => { if (durationTimer !== null) clearInterval(durationTimer) })
+const observedDurationText = computed(() => {
+  const startAt = observation.value?.observedStartAt ?? null
+  if (startAt === null) return '—'
+  const totalSec = Math.max(0, Math.floor((nowTick.value - startAt) / DURATION_TICK_MS))
+  const mm = String(Math.floor(totalSec / SECONDS_PER_MINUTE)).padStart(PAD_WIDTH, '0')
+  const ss = String(totalSec % SECONDS_PER_MINUTE).padStart(PAD_WIDTH, '0')
+  return `${mm}:${ss}`
+})
 
 /** 子代理行可见性：运行中且有子代理（spec §9.3.2 段省略语义一致） */
 async function onStop(): Promise<void> {
@@ -77,8 +105,9 @@ async function onStop(): Promise<void> {
       </span>
     </div>
 
-    <!-- 观察数值段（W4 起：轮次/步数实时跟随观察分区，分区缺失占位——spec §9.3.8） -->
-    <dl class="grid grid-cols-3 gap-2 text-center text-xs" data-testid="mobile-run-settings-stats">
+    <!-- 观察数值段（W4 起：轮次/步数实时跟随观察分区，分区缺失占位——spec §9.3.8；
+         P2-20 第四格已观察时长，读口未透出起点前恒占位） -->
+    <dl class="grid grid-cols-4 gap-2 text-center text-xs" data-testid="mobile-run-settings-stats">
       <div class="rounded-md bg-bg-input px-1 py-2">
         <dt class="text-neutral-mid">{{ t('mobile.runSettings.round') }}</dt>
         <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-round">{{ observation?.observedRound ?? '—' }}</dd>
@@ -102,20 +131,24 @@ async function onStop(): Promise<void> {
           {{ ended ? t('mobile.runSettings.ended') : subagentCount }}
         </dd>
       </div>
+      <div class="rounded-md bg-bg-input px-1 py-2">
+        <dt class="text-neutral-mid">{{ t('mobile.runSettings.observedDuration') }}</dt>
+        <dd class="mt-0.5 text-sm text-neutral-fg" data-testid="mobile-run-settings-duration">{{ observedDurationText }}</dd>
+      </div>
     </dl>
 
-    <!-- 停止本轮（运行中可用；失败仅留痕不造假成功；已停止态不渲染——§9.2.9 一致性） -->
-    <!-- taste:allow-native-button 危险动作钮（bg-danger-soft 全宽语义；组件 Button 无危险色变体档——分组切换段同豁免通道） -->
-    <button
+    <!-- 停止本轮（运行中可用；失败仅留痕不造假成功；已停止态不渲染——§9.2.9 一致性）。
+         destructive 变体 = 同款 bg-danger-soft 语义（原手写样式被原语收编，豁免通道退役） -->
+    <Button
       v-if="turnActive"
-      type="button"
-      class="flex h-10 items-center justify-center gap-1.5 rounded-md bg-danger-soft text-xs font-medium text-danger transition-colors active:opacity-80"
+      variant="destructive"
+      class="h-11 w-full text-xs font-medium"
       data-testid="mobile-run-settings-stop"
       @click="onStop"
     >
       <Square class="size-3.5" />
       {{ t('mobile.runSettings.stop') }}
-    </button>
+    </Button>
     <!-- 结束态（spec §9.2.9 三处一致）：操作区去强调色 + 显式「已结束」 -->
     <p v-if="ended" class="text-center text-xs text-neutral-mid" data-testid="mobile-run-settings-ended">
       {{ t('mobile.runSettings.ended') }}

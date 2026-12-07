@@ -217,6 +217,14 @@ async function handleLoadMore(): Promise<void> {
       data-testid="mobile-message-stream"
       :style="{ overflowAnchor: 'none' }"
     >
+      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白——显式空态文案 -->
+      <p
+        v-if="renderItems.length === 0"
+        class="flex h-full items-center justify-center px-6 text-center text-sm text-neutral-mid"
+        data-testid="mobile-message-stream-empty"
+      >
+        {{ t('mobile.messageStream.empty') }}
+      </p>
       <!-- [A2] 历史截断顶部条（v2 承接：显隐 = store 截断窗口状态；core loadMoreHistory 游标翻页） -->
       <div v-if="showLoadMore && messages.length > 0" class="sticky top-0 z-[4] flex justify-center pt-2">
         <TruncatedHistoryBar :loaded-turns="loadedTurns" :loading="loadingMore" @load="handleLoadMore" />

@@ -67,6 +67,9 @@ export const rejectCrossPayload = openSheet('diffReview', { // oe-exempt:2026120
 // @ts-expect-error diffReview 载荷不预留 messageId（无消费方不预留——载荷只留 sessionId + filePath?）
 export const rejectDiffMessageId = openSheet('diffReview', { sessionId: 's', messageId: 'm' }) // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
 
+// @ts-expect-error queue 载荷必传（P3-14 §12.3 queue 进带载荷槽——零参调用即编译错）
+export const rejectMissingQueuePayload = openSheet('queue') // oe-exempt:20261205:test:类型断言锚（@ts-expect-error 负向锚 + 收窄断言，vue-tsc 消费——运行时零引用是形态本身）
+
 // ── 只读视图（M2-1 负向锚：activeSheet 退化为可写 Ref → 消费方直接赋值绕过单源，
 //    锚行不再报错 → vue-tsc "Unused '@ts-expect-error' directive" 红）──────────
 
