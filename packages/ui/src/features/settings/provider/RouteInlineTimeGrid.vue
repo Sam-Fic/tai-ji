@@ -80,10 +80,11 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
 import type { AggregationMember, AggregationRoute, ProviderInfo } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import type { RouteNow } from './route-preview'
 import {
   blankWindowTable,
@@ -127,8 +128,11 @@ function isNowCell(day: number, slot: number): boolean {
   return props.now.dow === day && props.now.slot === slot
 }
 
+// 渠道标签（共享原语现算，K4 ⑦：aria/无障碍文案与页面其他标签位同源）
+const labelIndex = computed(() => new Map<string, string>(buildProviderLabelIndex(props.providers)))
+
 function providerNameOf(): string {
-  return props.providers.find((p) => p.id === props.member.providerId)?.name ?? props.member.providerId
+  return labelIndex.value.get(props.member.providerId) ?? props.member.providerId
 }
 
 function cellAriaLabel(day: number, slot: number): string {

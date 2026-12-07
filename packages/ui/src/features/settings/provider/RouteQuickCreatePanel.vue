@@ -96,9 +96,9 @@
                 class="flex size-5 shrink-0 items-center justify-center rounded-full bg-success-soft text-[length:10px] font-medium leading-none text-success"
                 aria-hidden="true"
               >
-                {{ avatarChar(group.provider.name) }}
+                {{ avatarChar(providerLabelOf(group.provider.id)) }}
               </span>
-              <span class="text-[length:var(--text-xs)] font-medium text-neutral-fg">{{ group.provider.name }}</span>
+              <span class="text-[length:var(--text-xs)] font-medium text-neutral-fg">{{ providerLabelOf(group.provider.id) }}</span>
               <span class="text-[length:var(--text-2xs)] text-neutral-mid">
                 {{ groupCountLabel(group.models.length) }}
               </span>
@@ -197,6 +197,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronDown, Plus, Search, Server } from '@lucide/vue'
 import { Button, Checkbox, Input } from '@taiji/ui'
 import type { ProviderInfo } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import type { QuickPickModel } from './route-quick-create'
 
 /** 高级路由最少模型数（spec §4.6：已选 ≥2 才解禁）。 */
@@ -300,10 +301,16 @@ const modelsByProvider = computed(() => {
   return map
 })
 
-/** 渠道头像首字符（demo 形态：名称首字符圆标；空名回落 #）。 */
+/** 渠道头像首字符（demo 形态：名称首字符圆标；空名回落 #）。入参 = 渠道标签（与行名同源）。 */
 function avatarChar(name: string): string {
   const ch = name.trim().charAt(0)
   return ch === '' ? '#' : ch
+}
+
+// 渠道标签（共享原语现算，K4 ⑧：分组标题与头像同名行 `name (id)`；筛词仍匹配原始 name/id，行为不变）
+const labelIndex = computed(() => new Map<string, string>(buildProviderLabelIndex(props.providers)))
+function providerLabelOf(providerId: string): string {
+  return labelIndex.value.get(providerId) ?? providerId
 }
 
 /** 筛选词（trim 后小写；空串 = 未筛选）。匹配 = 模型显示名/id/渠道显示名/id。 */

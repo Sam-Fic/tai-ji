@@ -284,6 +284,7 @@ import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, ChevronUp, GripVertical, Trash2 } from '@lucide/vue'
 import { Button, ConfirmDialog, Input, Select, SelectTrigger, SelectValue, SelectContent, SelectItem, Switch } from '@taiji/ui'
 import type { AggregationMember, AggregationRoute, AggregationRouteMode, ProviderInfo } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import {
   candidateProviderIds,
   evaluateRouteAt,
@@ -494,11 +495,18 @@ const hitName = computed(() => {
 })
 
 function providerNameOf(member: AggregationMember): string {
-  return props.providers.find((p) => p.id === member.providerId)?.name ?? member.providerId
+  return labelOf(member.providerId)
 }
 
 function providerDisplayName(id: string): string {
-  return props.providers.find((p) => p.id === id)?.name ?? id
+  return labelOf(id)
+}
+
+// ── 渠道标签（共享原语现算，K4 ③④：同名行 `name (id)`，唯一名 name，聚合不参碰撞）──
+// key 放宽为 string：lookup 侧有裸 string 入参（添加端点候选 id 列表），Map 构造点统一放宽。
+const labelIndex = computed(() => new Map<string, string>(buildProviderLabelIndex(props.providers)))
+function labelOf(providerId: string): string {
+  return labelIndex.value.get(providerId) ?? providerId
 }
 
 // ── 渠道条统计（去重渠道计数，spec §7.6） ──

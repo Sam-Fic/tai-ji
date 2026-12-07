@@ -15,10 +15,15 @@
  * - 其余 → name 原值。
  * kind='aggregation'（路由聚合条目，无渠道身份）整体排除：不产出标签、不参与同名判定。
  * 纯函数零 IO；碰撞判定只依赖传入的同一份列表，无时序假设。
+ *
+ * 入参取结构化最小形状（id/name 必需、kind 可选）：core RoutePageProviderIndex 等
+ * 消费子集（Pick<ProviderInfo,...>）可直接传入，消费点无需伪造 status 等未用字段。
  */
 import type { ProviderId, ProviderInfo } from './provider'
 
-export function buildProviderLabelIndex(providers: ProviderInfo[]): Map<ProviderId, string> {
+export type ProviderLabelRow = Pick<ProviderInfo, 'id' | 'name'> & Partial<Pick<ProviderInfo, 'kind'>>
+
+export function buildProviderLabelIndex(providers: readonly ProviderLabelRow[]): Map<ProviderId, string> {
   const eligible = providers.filter((p) => p.kind !== 'aggregation')
   const nameCounts = new Map<string, number>()
   for (const p of eligible) {
