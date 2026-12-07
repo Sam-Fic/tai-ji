@@ -20,31 +20,21 @@
  */
 export const TRUNCATED_STOP_REASONS: ReadonlySet<string> = new Set(['max_tokens', 'content_filter'])
 
-import type { ServerMessage } from './protocol.js'
+import type { ServerMessage, ServerMessageMap } from './protocol.js'
 
 /**
- * notice 记录帧的载荷（protocol.ts 'message.notice' 的构造侧）。
+ * notice 记录帧的载荷（protocol.ts 'message.notice' 裁掉帧级 sessionId / key 后的构造侧视图）。
+ *
+ * 字段与 kind 值域直接派生自协议契约，不在本文件手抄一份：协议增删 kind / 字段时这里跟着变，
+ * 构造点与契约不同步由 tsc 直接报错（而非被宽联合 + as 断言静默放行）。
+ *
+ * 字段语义见 protocol.ts 'message.notice' 条目；构造侧补充：
+ * - text / details：渲染方按 kind 派生文案，text 是覆盖 / 补充，details 承载结构化补充
+ *   （skill 的 reason/skills、turn-truncated 的 stopReason、mobile-action 的动作详情等）。
+ * - variant：当前只有 pi-respawn 的 'restored'（恢复成功；失败态无 runtime 生产点，A#4）。
+ * - afterOrdinal：挂载到文件序号之后；缺省由 runtime 在发布/观察时取当前水位。
  */
-export interface ChatNoticeRecordPayload { // oe-exempt:20261129:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
-  kind:
-    | 'pi-respawn'
-    | 'stream-warn'
-    | 'stream-error'
-    | 'turn-stopped'
-    | 'turn-truncated'
-    | 'skill'
-    | 'fork'
-    | 'compacting-reason'
-    | 'mobile-action'
-  /** 提示行正文（可选：渲染方按 kind 派生文案，text 是覆盖 / 补充）。 */
-  text?: string
-  /** 呈现形态（当前只有 pi-respawn 的 'restored'——恢复成功；失败态无 runtime 生产点，A#4）。 */
-  variant?: 'restored'
-  /** 结构化补充（skill 的 reason/skills、turn-truncated 的 stopReason、mobile-action 的动作详情等）。 */
-  details?: Record<string, unknown>
-  /** 挂载到文件序号之后；缺省由 runtime 在发布/观察时取当前水位。 */
-  afterOrdinal?: number
-}
+export type ChatNoticeRecordPayload = Omit<ServerMessageMap['message.notice'], 'sessionId' | 'key'>
 
 /**
  * 分配 notice key（`n-<uuid>`；api.md 帧表字段语义：投影按 seq 折叠、key 幂等）。
@@ -104,7 +94,7 @@ export function buildNoticeFrame(
   sessionId: string,
   payload: ChatNoticeRecordPayload,
   key: string = nextNoticeKey(),
-): ServerMessage {
+): ServerMessage<'message.notice'> {
   return {
     type: 'message.notice',
     payload: {
@@ -116,5 +106,5 @@ export function buildNoticeFrame(
       ...(payload.details !== undefined ? { details: payload.details } : {}),
       ...(payload.afterOrdinal !== undefined ? { afterOrdinal: payload.afterOrdinal } : {}),
     },
-  } as ServerMessage
+  }
 }

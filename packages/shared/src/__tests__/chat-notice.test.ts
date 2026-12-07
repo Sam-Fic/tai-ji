@@ -5,12 +5,19 @@
  * 兜底（getRandomValues 手拼 RFC 4122 v4），buildNoticeFrame 的默认 key / 显式 key 与
  * 可选字段取舍（undefined 不入帧）。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
+import type { ServerMessage, ServerMessageMap } from '../protocol'
 import { buildNoticeFrame, nextNoticeKey } from '../chat-notice'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
+
+// 契约锁定（纯编译期）：返回具体帧类型而非宽联合 ServerMessage，payload 按 type 收窄；
+// 宽化回归或协议条目漂移会直接让 tsc 报错，而不是被 as 断言掩盖。
+expectTypeOf(buildNoticeFrame).returns.toEqualTypeOf<ServerMessage<'message.notice'>>()
+expectTypeOf<ReturnType<typeof buildNoticeFrame>['payload']>()
+  .toEqualTypeOf<ServerMessageMap['message.notice']>()
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -37,7 +44,6 @@ describe('buildNoticeFrame', () => {
   it('缺省 key：自动分配且可选字段 undefined 不入帧', () => {
     const frame = buildNoticeFrame('sid-1', { kind: 'turn-stopped' })
     expect(frame.type).toBe('message.notice')
-    if (frame.type !== 'message.notice') throw new Error('narrowing failed')
     expect(frame.payload.sessionId).toBe('sid-1')
     expect(frame.payload.key).toMatch(/^n-/)
     expect(frame.payload.kind).toBe('turn-stopped')
@@ -59,7 +65,6 @@ describe('buildNoticeFrame', () => {
       },
       'n-fixed-key',
     )
-    if (frame.type !== 'message.notice') throw new Error('narrowing failed')
     expect(frame.payload).toEqual({
       sessionId: 'sid-2',
       key: 'n-fixed-key',

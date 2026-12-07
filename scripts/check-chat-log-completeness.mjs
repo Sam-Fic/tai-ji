@@ -7,9 +7,10 @@
  *  ① entry 类型全集三方对账：docs/chat-log-filelog/api.md「entry 类型登记」表 ↔ core reducer
  *     case 全集（apply-entry.ts dispatchEntry / dispatchMessageEntry）↔ 确认路径（尾读直通
  *     分类 tail-reader-scan.ts + 配对谓词 tail-reader-frame.ts）——未映射即红；
- *  ② 提示/失效帧类型集合：notice kind 值域（shared protocol message.notice 行）↔ core
- *     notice-record 投影词表 ↔ ChatNoticeRecordPayload 构造侧；失效帧（file_changes /
- *     changeSetInvalidated）在场；kind 集合三方一致即绿；
+ *  ② 提示/失效帧类型集合：notice kind 值域（shared protocol message.notice 行，wire SSOT）
+ *     ↔ core notice-record 投影词表；构造侧 ChatNoticeRecordPayload 从 protocol 派生（不手抄
+ *     词表，漂移由 shared typecheck 拦截），机检断言该派生关系在场；失效帧（file_changes /
+ *     changeSetInvalidated）在场；
  *  ③ 对话流可显示内容（`--display-surface`）：docs/chat-log-filelog/api.md 对账表 32 行逐行
  *     映射到五类新载体（持久层 / 在途段 / 提示记录 / 状态主题 / UI 本地态），与原运行
  *     docs/chat-log/api.md 对账表行数对拍（32 = 32）；UI 本地态行逐条列名；
@@ -215,9 +216,11 @@ function checkEntryTypeCompleteness() {
 }
 
 // ── ② 提示/失效帧类型集合 ────────────────────────────────────────────────────
-// notice kind 值域三方：shared protocol（wire SSOT）↔ ChatNoticeRecordPayload（构造侧）
-// ↔ core notice-record 投影词表。失效帧 = file_changes + changeSetInvalidated 在 protocol
-// 的登记在场。
+// notice kind 值域：shared protocol（wire SSOT）↔ core notice-record 投影词表。构造侧
+// ChatNoticeRecordPayload 不再手抄词表——类型从 protocol 的 ServerMessageMap['message.notice']
+// 派生（Omit 掉帧级 sessionId / key），kind 值域与 wire SSOT 同源；手抄副本回流即红，
+// 类型层漂移由 shared tsc --noEmit 拦截。失效帧 = file_changes + changeSetInvalidated
+// 在 protocol 的登记在场。
 const NOTICE_KINDS_EXPECTED = new Set([
   'pi-respawn', 'stream-warn', 'stream-error', 'turn-stopped', 'turn-truncated',
   'skill', 'fork', 'compacting-reason', 'mobile-action',
@@ -230,25 +233,22 @@ function extractNoticeKindsFromProtocol() {
   return new Set([...line.matchAll(/'([a-z-]+)'/g)].map((x) => x[1]))
 }
 
-function extractNoticeKindsFromChatNotice() {
-  const m = /export interface ChatNoticeRecordPayload \{[\s\S]*?kind:([\s\S]*?)\n  \/\*\*/.exec(chatNotice)
-  if (!m) return new Set()
-  return new Set([...m[1].matchAll(/'([a-z-]+)'/g)].map((x) => x[1]))
+/** 构造侧派生关系：kind 值域随 protocol 单源（类型层漂移由 shared tsc --noEmit 拦截）。 */
+function hasNoticePayloadDerivation() {
+  return /export type ChatNoticeRecordPayload\s*=\s*Omit<\s*ServerMessageMap\['message\.notice'\]\s*,\s*'sessionId'\s*\|\s*'key'\s*>/.test(chatNotice)
 }
 
 function checkNoticeFrameCompleteness() {
-  console.log('\n[2] 提示/失效帧类型集合（notice kind 值域三方 + 失效帧在场）')
+  console.log('\n[2] 提示/失效帧类型集合（notice kind 派生 + 失效帧在场）')
   const protoKinds = extractNoticeKindsFromProtocol()
-  const chatNoticeKinds = extractNoticeKindsFromChatNotice()
   if (protoKinds.size === 0) fail('未从 protocol.ts 解析出 message.notice kind 值域', '核对 packages/shared/src/protocol.ts message.notice 行')
   else if (protoKinds.size !== NOTICE_KINDS_EXPECTED.size || [...NOTICE_KINDS_EXPECTED].some((k) => !protoKinds.has(k))) {
     fail(`protocol notice kind 值域漂移（期望 ${NOTICE_KINDS_EXPECTED.size} 种，实得 ${protoKinds.size}）`, '核对 message.notice 行 kind 值域 = 登记九 kind')
   } else ok(`protocol notice kind 值域一致（${protoKinds.size} 种）`)
 
-  if (chatNoticeKinds.size !== NOTICE_KINDS_EXPECTED.size || [...NOTICE_KINDS_EXPECTED].some((k) => !chatNoticeKinds.has(k))) {
-    const missing = [...NOTICE_KINDS_EXPECTED].filter((k) => !chatNoticeKinds.has(k))
-    fail(`ChatNoticeRecordPayload 构造侧缺 kind：${missing.join(', ')}`, '在 shared chat-notice.ts 构造侧词表补齐（与 protocol 同步改）')
-  } else ok('构造侧 kind 词表一致')
+  if (!hasNoticePayloadDerivation()) {
+    fail('ChatNoticeRecordPayload 构造侧未从 protocol 派生', "保持 export type ChatNoticeRecordPayload = Omit<ServerMessageMap['message.notice'], 'sessionId' | 'key'>，kind 词表不手抄")
+  } else ok('构造侧 kind 词表派生自 protocol（单源，无手抄副本）')
 
   // core 投影词表：notice-record.ts 从 payload.kind 分派（读词表锚 = KIND 文件头或 handler 注册）
   const projectAnchor = /kind === '|case '/.test(noticeRecord) || noticeRecord.includes('noticeMessageFromRecord')
