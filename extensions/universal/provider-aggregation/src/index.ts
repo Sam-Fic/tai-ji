@@ -188,7 +188,7 @@ function buildUnresolvableError(route: AggregationRoute, refs: readonly string[]
  *
  * 触发形态（design.md「对比五」选定行）：路由成功但有端点被额度条件挡下（部分回落）时，
  * 用 display:false + triggerTurn:false 的 sendMessage 把提醒静默送进模型上下文——不触发
- * 回合、不进对话流（docs/extensions/extension-conventions.md:177），模型最早在下一次
+ * 回合、不进对话流（docs/extensions/extension-conventions.md:178），模型最早在下一次
  * 模型请求读到（暂存到本轮工具结果写入后追加，design.md「对比五·注入时点」）。
  *
  * 数据来源：decideRoute 带出的逐端点求值明细（router.ts——候选结果同样携带 members，
