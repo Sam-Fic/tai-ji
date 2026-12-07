@@ -636,7 +636,8 @@ export class QuotaWatchService {
     // 结果文件身份比对（card-03-3 / 05-3 / 08-5）：身份不符 = 上一次守望的残留，
     // 按「无结果文件」处理（状态机 failed 分支），不把旧结果投递成本次结果。
     const readResult = readWatchResult(dataDir, sessionId)
-    const result = readResult !== null && watchResultBelongsTo(readResult, current) ? readResult : null
+    const resultIsCurrent = readResult !== null && watchResultBelongsTo(readResult, current)
+    const result = resultIsCurrent ? readResult : null
     if (readResult !== null && result === null) {
       logger.warn('quota-watch CHILD_EXIT result identity mismatch — treated as no result')
     }
@@ -693,17 +694,25 @@ export class QuotaWatchService {
       deliveryId = delivery.delivered ? delivery.deliveryId : undefined
     }
     // await 投递期间可能发生 stop 或新 arm：再次确认记录归属才写回（card-03-4 / 05-4）
-    if (!this.stillOwnsWatch(dataDir, sessionId, record)) {
-      logger.warn(`quota-watch finalize skipped after delivery await — record no longer current (startedAtMs=${record.startedAtMs})`)
-      return
+    const ownsAfterDelivery = this.stillOwnsWatch(dataDir, sessionId, record)
+    if (!ownsAfterDelivery) return this.logStaleFinalize(record)
+    try {
+      writeWatchState(dataDir, sessionId, {
+        ...record,
+        status: nextStatus,
+        delivered,
+        ...(deliveryId !== undefined ? { deliveryId } : {}),
+        updatedAtMs: Date.now(),
+      })
+    } catch (err) {
+      // 退出边沿没有回执通道：只记 warn（stop 通道的同类失败会回 error 回执）
+      logger.warn(`quota-watch terminal state write failed (${describeFsWriteFailure(err).reason})`)
     }
-    writeWatchState(dataDir, sessionId, {
-      ...record,
-      status: nextStatus,
-      delivered,
-      ...(deliveryId !== undefined ? { deliveryId } : {}),
-      updatedAtMs: Date.now(),
-    })
+  }
+
+  /** 陈旧收尾的日志出口（finalize 的单一跳过路径）。 */
+  private logStaleFinalize(record: WatchStateFile): void {
+    logger.warn(`quota-watch finalize skipped after delivery await — record no longer current (startedAtMs=${record.startedAtMs})`)
   }
 
   /** 当前 watch.json 是否仍指向这次守望（running + startedAtMs 同值）。 */

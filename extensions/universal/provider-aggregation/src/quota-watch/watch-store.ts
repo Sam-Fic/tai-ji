@@ -164,13 +164,18 @@ export function readWatchStateDetailed(dataDir: string, sessionId: string): Watc
     parsed = JSON.parse(raw)
   } catch {
     quarantineWatchState(path, 'not valid JSON')
-    return { kind: 'corrupt', reason: 'not valid JSON' }
+    return corruptStateResult('not valid JSON')
   }
   if (!isWatchStateFile(parsed)) {
     quarantineWatchState(path, 'version or shape mismatch')
-    return { kind: 'corrupt', reason: 'version or shape mismatch' }
+    return corruptStateResult('version or shape mismatch')
   }
   return { kind: 'ok', state: parsed }
+}
+
+/** 损坏结论构造点（fail-closed 语义的单一返回形状）。 */
+function corruptStateResult(reason: string): WatchStateReadResult {
+  return { kind: 'corrupt', reason }
 }
 
 /** 读 watch.json；任何损坏/读失败按「无守望」返回 null（非 arm 读点的既有降级语义）。 */
