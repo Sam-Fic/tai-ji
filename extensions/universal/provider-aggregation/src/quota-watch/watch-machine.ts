@@ -2,15 +2,18 @@
  * 守望状态机（design.md「守望状态机」节转移表直译；@zhushanwen/state-machine 行式
  * 转移表，表外转移被拒）。
  *
- * 状态词表四个：running / finished / stopped / failed（后三个是终态）；事件词表四个：
- * ARM / CHILD_EXIT / STOP / RECONCILE。不设 zcode 参照实现的 starting 态：启动是同步的，
+ * 状态词表四个：running / finished / stopped / failed（后三个是终态）；事件词表三个：
+ * CHILD_EXIT / STOP / RECONCILE。不设 zcode 参照实现的 starting 态：启动是同步的，
  * 拿到 pid 即 running；zcode 给 starting 设 60 秒停留时限的按时间判死在 ADR-0190
- * 白名单外，不移植。
+ * 白名单外，不移植。初始 running 由编排侧实体创建直写（arm.ts recordRunningWatch 拿到
+ * pid 后构造 running 状态落盘，不经状态机裁决）——终态记录上新起守望 = 新守望实体
+ * 直写 running（幂等键随 startedAtMs 换新），同样不经状态机：design 表「终态 + ARM」
+ * 行在生产编排侧零驱动点，已从本表删除。
  *
  * 动作是声明性 outputs（基建契约：planned 只计划不执行）——执行归编排侧（arm.ts）：
  * deliver-finished / deliver-failed 投递唤醒与失败消息；kill-child 先写终态再向子进程
- * 发终止信号；rehook-exit 重新挂接退出边沿。入口处先查状态回执的路径（运行中再 ARM、
- * 终态再 STOP、终态再 RECONCILE）不向状态机发事件（design 表下注）。
+ * 发终止信号；rehook-exit 重新挂接退出边沿。入口处先查状态回执的路径（终态再 STOP、
+ * 终态再 RECONCILE / CHILD_EXIT）不向状态机发事件（design 表下注）。
  */
 
 import { defineStateMachine } from '@zhushanwen/state-machine'
@@ -32,11 +35,11 @@ export interface WatchMachineCtx { // oe-exempt:20261207:framework:状态机裁�
   startMatches: boolean
 }
 
-/** 空上下文（ARM / STOP 行的 guard 不读 ctx；transition 形参仍要求传值）。 */
+/** 空上下文（STOP 行的 guard 不读 ctx；transition 形参仍要求传值）。 */
 export const EMPTY_WATCH_CTX: WatchMachineCtx = { exitCode: null, result: null, processAlive: false, startMatches: false }
 
 /** 守望状态机事件词表。 */
-export type WatchEventName = 'ARM' | 'CHILD_EXIT' | 'STOP' | 'RECONCILE'
+export type WatchEventName = 'CHILD_EXIT' | 'STOP' | 'RECONCILE'
 
 /** 终局结果语义的两种原因（finished 进入条件；其余全落 failed / stopped）。 */
 function isDeliverableFinish(result: WatchResultFile | null): result is WatchResultFile & { reason: 'recovered' | 'deadline' } {
@@ -65,7 +68,6 @@ const MACHINE = defineStateMachine<WatchStatus, WatchEventName, WatchMachineCtx>
   },
   initial: 'running',
   events: {
-    ARM: {},
     CHILD_EXIT: {},
     STOP: {},
     RECONCILE: {},
@@ -103,10 +105,9 @@ const MACHINE = defineStateMachine<WatchStatus, WatchEventName, WatchMachineCtx>
         ctx?.processAlive === false
         && !isDeliverableFinish(ctx.result ?? null),
     },
-    // 终态 + ARM：启动新守望，幂等键换新（design 表行 8）
-    { from: ['finished', 'stopped', 'failed'], on: 'ARM', to: 'running', outputs: ['spawn-new'] },
     // 终态 + RECONCILE / 终态 + CHILD_EXIT / STOP：表外——对账与退出入口先判终态即返回，
     // 不应到达；到达即被拒（result 策略返回 ok:false，编排侧不落盘不执行副作用）。
+    // 终态上新守望不经状态机：新守望实体由编排侧直写 running（见头注）。
   ],
 })
 

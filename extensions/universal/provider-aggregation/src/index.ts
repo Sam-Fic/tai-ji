@@ -51,6 +51,7 @@
 
 import type { ExtensionAPI, ExtensionContext, ExtensionVirtualModel, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { assertDetails, QuotaWatchHintContract } from "@zhushanwen/extension-protocol/contracts";
 import type { AggregationRoute } from "@zhushanwen/extension-protocol/aggregation";
 import { RoutesConfigReader, type ConsumedRoutesSectionRead } from "./config-store.ts";
 import { QuotaCacheReader } from "./quota-cache-reader.ts";
@@ -229,8 +230,11 @@ function runQuotaWatchHintDetection(
 		details: buildQuotaWatchHintDetails(route.id, hint),
 	} as const
 	try {
+		// 写侧契约断言（C-ext-33 写侧兑现）：details 违例 producerSchema → CompatContractViolation
+		// 落下方 catch，warn 后放弃注入（与发送失败同径降级，不影响路由结果）。
+		assertDetails(QuotaWatchHintContract.producerSchema, QuotaWatchHintContract.customType, message.details)
 		// pi.sendMessage（ExtensionAPI 出口）为同步 void：空闲时同帧 append 进会话态、
-		// 进下一轮模型上下文，不触发回合（docs/extensions/extension-conventions.md:177）。
+		// 进下一轮模型上下文，不触发回合（docs/extensions/extension-conventions.md:178）。
 		pi.sendMessage(message, { triggerTurn: false })
 	} catch (err) {
 		logger.warn(`quota-watch hint injection failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -601,7 +605,8 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 
 	// 守望对账边沿（B-lifecycle；api.md「挂点」表 session_start / agent_settled / input
 	// 三行）：会话启动全量 RECONCILE——宿主重启后结果就绪未投递的补送唤醒（L6）、已投递
-	// 终态即返回（幂等，L7）、running 而进程不在且无结果收口为 failed（L8）；在途守望
+	// 终态即返回（幂等，L7）、未送达终态带身份匹配结果补投一次（deliver.ts rejected 落账
+	// 的补送边沿）、running 而进程不在且无结果收口为 failed（L8）；在途守望
 	// 不动（ADR-0122 只补投不重启）。agent_settled / input 只做一件事：在途守望已有
 	// 结果文件时补送（异进程在途守望晚于会话启动结束的补投面）。对账异常只记 warn，
 	// 不阻断会话启动与回合收尾（api.md 挂点表降级行为）。

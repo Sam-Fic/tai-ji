@@ -1,6 +1,6 @@
 /**
- * 守望编排（G1/G2：命令与工具同一处理函数；ARM / CHILD_EXIT / STOP / RECONCILE 四
- * 事件全落本模块——对账边沿接线在 index.ts，决策表与 pid 身份判定单源 reconcile.ts）。
+ * 守望编排（G1/G2：命令与工具同一处理函数；CHILD_EXIT / STOP / RECONCILE 三事件全落
+ * 本模块——对账边沿接线在 index.ts，决策表与 pid 身份判定单源 reconcile.ts）。
  *
  * 流程（api.md「挂点」表 registerCommand 行）：解析参数与守望对象 → 取凭据与 fetcher
  * 配置 → 构造入参帧 → detached spawn（标准输入管道 + watch.log 落 stdout/stderr）→
@@ -14,7 +14,7 @@
 
 import { accessSync, closeSync, constants as fsConstants, readFileSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
@@ -70,12 +70,17 @@ const DATA_DIR_UNAVAILABLE_RECEIPT = '数据目录不可用：宿主未注入 TA
 
 /**
  * taiji 数据根目录镜像推导（env 优先，PI_CODING_AGENT_DIR 剥一层；每调用点现读，
- * 不缓存）。两个 env 都缺或推导出相对目录（`dirname('')` = '.'）时返回 null：
- * 不再把状态树落到进程 CWD（card-05-6 / card-08-4——数据根必须由宿主注入）。
+ * 不缓存）。两个 env 都缺、显式 env 是相对路径、或推导出相对目录（`dirname('')` = '.'）
+ * 时返回 null：不再把状态树落到进程 CWD（card-05-6 / card-08-4——数据根必须由宿主
+ * 注入，fail-closed 口径对显式分支与推导分支一体适用）。
  */
 function resolveTaijiDataDir(): string | null {
   const explicit = process.env.TAIJI_AGENT_DATA_DIR?.trim()
-  if (explicit !== undefined && explicit !== '') return explicit
+  if (explicit !== undefined && explicit !== '') {
+    // 显式值同样拒相对路径：相对目录会随进程 CWD 漂移，与「数据根由宿主注入」冲突
+    if (!isAbsolute(explicit)) return null
+    return explicit
+  }
   const agentDir = process.env.PI_CODING_AGENT_DIR?.trim()
   if (agentDir === undefined || agentDir === '') return null
   const root = dirname(agentDir)
@@ -139,7 +144,7 @@ export function buildArmSuccessReceipt(
     return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 此刻在用的 ${providerLabel}，${until}${expected}`)
   }
   if (target.kind === 'route-primary' && target.routeId !== undefined) {
-    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 的首选端点 ${providerLabel}（全部端点被额度挡下，等它恢复），${until}${expected}`)
+    return receipt('info', `守望已启动：路由 ${safeEcho(target.routeId)} 的首选端点 ${providerLabel}（该端点被额度挡下，等它恢复），${until}${expected}`)
   }
   return receipt('info', `守望已启动：${providerLabel}，${until}${expected}`)
 }
@@ -174,7 +179,8 @@ interface CurrentModelView { // oe-exempt:20261207:framework:pi 模型对象结�
 
 /**
  * pi「未选模型」占位（isUnknownModel 同判：provider/id/api 三键同为 unknown——
- * 无可用模型时 ctx.model 不是 undefined 而是该占位）。
+ * ctx.model 可能为 undefined（pi 1.8.0 契约：dist/core/extensions/types.d.ts:252
+ * `model: Model<any> | undefined`）或为该占位，resolveWatchTarget 两形态同判）。
  */
 function isUnknownModelPlaceholder(current: CurrentModelView): boolean {
   return current.provider === 'unknown' && current.id === 'unknown' && current.api === 'unknown'
@@ -576,10 +582,14 @@ export class QuotaWatchService {
       return receipt('error', `守望状态写入失败：${detail.reason}。${detail.recovery}`)
     }
 
-    // 退出边沿（G4：子进程退出 → 状态机 CHILD_EXIT → 投递唤醒）
+    // 退出边沿（G4：子进程退出 → 状态机 CHILD_EXIT → 投递唤醒）。catch 兜住链内
+    // 异常（投递/写盘/契约断言）：exit 回调 void 化后异常没有接收面，fail-open 成
+    // unhandled rejection；记 warn 后状态留 running，交给后续对账收口。
     const onExit = (code: number | null): void => {
       this.running.delete(sessionId)
-      void this.handleChildExit(sessionId, state, pid, startedAtMs, code)
+      this.handleChildExit(sessionId, state, pid, startedAtMs, code).catch((err) => {
+        logger.warn(`quota-watch CHILD_EXIT handling failed: ${toErrorMessage(err)}`)
+      })
     }
     this.running.set(sessionId, { sessionId, pid, startedAtMs, child })
     child.on('exit', (code) => onExit(typeof code === 'number' ? code : null))
@@ -787,16 +797,21 @@ export class QuotaWatchService {
 
   /**
    * 对账（RECONCILE 驱动；api.md 挂点表 session_start / agent_settled / input 三行，
-   * 接线在 index.ts）。session-start 模式全量预筛：终态跳过（幂等键守门员，L7）、
-   * 在途不动（本进程句柄或异进程活且身份匹配）、进程不在按结果文件分流补投
-   * （可终局 → 补送唤醒 L6；其余 → 失败收口 L8）。settle-edge 模式只做一件事：
-   * 在途守望已有结果文件时补送。决策表与身份判定单源 reconcile.ts，状态机终裁。
+   * 接线在 index.ts）。session-start 模式全量预筛：已送达终态跳过（幂等键守门员，L7）、
+   * 未送达终态带身份匹配结果补投一次（B-lifecycle 补送边沿）、在途不动（本进程句柄或
+   * 异进程活且身份匹配）、进程不在按结果文件分流补投（可终局 → 补送唤醒 L6；其余 →
+   * 失败收口 L8）。settle-edge 模式只做一件事：结果文件在场的补送（在途与未送达终态
+   * 同判）。决策表与身份判定单源 reconcile.ts，running 态路径状态机终裁。
    */
   async reconcile(sessionId: string, mode: ReconcileMode): Promise<void> {
     const dataDir = resolveTaijiDataDir()
     if (dataDir === null) return
     const planned = this.planReconcileAction(dataDir, sessionId, mode)
     if (planned === null) return
+    if (planned.redeliver) {
+      await this.redeliverTerminalResult(dataDir, sessionId, planned.state, planned.result)
+      return
+    }
     const { state, result } = planned
     const outcome = quotaWatchMachine.transition('running', { type: 'RECONCILE' }, { exitCode: null, result, processAlive: false, startMatches: false })
     if (!outcome.ok || outcome.state === null || outcome.state === 'running') {
@@ -806,12 +821,56 @@ export class QuotaWatchService {
     await this.finalizeTerminal(sessionId, state, outcome.state, outcome.planned.outputs, result)
   }
 
+  /**
+   * 终态未送达记录的补投（deliver.ts「rejected → delivered=false 留待对账」的兑现面）。
+   * 终态不在状态机转移表（表外转移被拒）——补投不经状态机终裁，按盘上结果的 reason
+   * 分流投递正文（recovered/deadline 唤醒 / 其余失败消息，buildWatchMessageContent 单源）；
+   * 幂等键与首次投递同值（端口对同键 swallowed 判重，不会双投）。再被拒保持
+   * delivered=false 留给下次对账；成功后写回前二次确认记录未被换（新 arm 起守望会换
+   * startedAtMs 并清结果文件），写回只补 delivered/deliveryId，终态 status 不变。
+   */
+  private async redeliverTerminalResult(
+    dataDir: string,
+    sessionId: string,
+    record: WatchStateFile,
+    result: WatchResultFile,
+  ): Promise<void> {
+    const message = {
+      customType: QUOTA_WATCH_FINISHED_CUSTOM_TYPE,
+      content: buildWatchMessageContent(result),
+      display: true,
+      details: buildWatchDetails(sessionId, result),
+    } as const
+    const delivery = await deliverWatchFinished(this.pi, message, watchIdempotencyKey(sessionId, record.startedAtMs))
+    if (!delivery.delivered) return
+    const latest = readWatchState(dataDir, sessionId)
+    if (latest === null || latest.startedAtMs !== record.startedAtMs || latest.status !== record.status || latest.delivered) {
+      logger.warn(`quota-watch terminal redelivery writeback skipped — record no longer current (startedAtMs=${record.startedAtMs})`)
+      return
+    }
+    try {
+      writeWatchState(dataDir, sessionId, {
+        ...latest,
+        delivered: true,
+        deliveryId: delivery.deliveryId,
+        updatedAtMs: Date.now(),
+      })
+    } catch (err) {
+      // 补投写盘失败不回滚投递（消息已送达）：warn 后留 delivered=false，下次对账
+      // 可能再投一次（直发兜底无去重）——与投递 await 窗口 crash 的既有取舍同界。
+      logger.warn(`quota-watch terminal redelivery state write failed (${describeFsWriteFailure(err).reason})`)
+    }
+  }
+
   /** 对账前置：读状态 + 身份判 + 活性探测 + plan 裁决（skip / in-flight = null）。 */
   private planReconcileAction(
     dataDir: string,
     sessionId: string,
     mode: ReconcileMode,
-  ): { state: WatchStateFile; result: WatchResultFile | null } | null {
+  ):
+    | { state: WatchStateFile; result: WatchResultFile | null; redeliver: false }
+    | { state: WatchStateFile; result: WatchResultFile; redeliver: true }
+    | null {
     const state = readWatchState(dataDir, sessionId)
     const readResult = readWatchResult(dataDir, sessionId)
     // 身份不符 = 上一次守望的残留（card-03-3 / 05-3 / 08-5）：按无结果对账
@@ -826,8 +885,9 @@ export class QuotaWatchService {
       probe: { alive, startSec: alive && state !== null ? getProcessStartTimeSec(state.pid) : undefined },
     }, mode)
     if (plan.action === 'skip' || plan.action === 'in-flight') return null
-    if (state === null) return null // 防御分支：deliver 两态只在记录存在时产生，正常控制流不可达
-    return { state, result }
+    if (state === null) return null // 防御分支：deliver/redeliver 只在记录存在时产生，正常控制流不可达
+    if (plan.action === 'redeliver') return { state, result: plan.result, redeliver: true }
+    return { state, result, redeliver: false }
   }
 
   /**

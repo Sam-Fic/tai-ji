@@ -10,6 +10,10 @@
  * 与 input 只做一件事——在途守望已有结果文件时补送（mode = settle-edge：无结果文件
  * 且进程不在时跳过，失败收口留给 session_start 对账）。ADR-0190：对账只挂事件边沿，
  * 零定时器零轮询；ADR-0122：只补投不重启守望。
+ *
+ * 终态未送达记录（delivered=false，deliver.ts「rejected 留待对账」的落账形态）也进
+ * 补送面：盘上有身份匹配结果文件 → redeliver 计划（补投一次，幂等键同值；终态不在
+ * 状态机转移表内，补投不经状态机终裁，由编排侧直达投递尾段）。
  */
 
 import { pidStartMatchesRegistered } from '@zhushanwen/extension-protocol/background-task'
@@ -76,12 +80,14 @@ export function watchResultBelongsTo(
     && result.startedAtMs === state.startedAtMs
 }
 
-/** 对账计划（skip / in-flight 不动状态机；deliver 两态 = 交状态机 RECONCILE 终裁）。 */
+/** 对账计划（skip / in-flight 不动状态机；deliver 两态 = 交状态机 RECONCILE 终裁；
+ * redeliver = 终态未送达记录的补投，不经状态机，编排侧直达投递尾段）。 */
 export type ReconcilePlan =
   | { action: 'skip'; why: string }
   | { action: 'in-flight'; why: string }
   | { action: 'deliver-finish'; result: WatchResultFile & { reason: 'recovered' | 'deadline' } }
   | { action: 'deliver-fail'; result: WatchResultFile | null }
+  | { action: 'redeliver'; result: WatchResultFile }
 
 /** 终局结果语义（finished 进入条件；watch-machine isDeliverableFinish 同判）。 */
 function isDeliverableResult(result: WatchResultFile | null): result is WatchResultFile & { reason: 'recovered' | 'deadline' } {
@@ -90,7 +96,11 @@ function isDeliverableResult(result: WatchResultFile | null): result is WatchRes
 
 /**
  * 对账决策表（design.md「守望状态机」RECONCILE 行的入口预筛）：
- * - 无记录 / 非 running（终态）→ skip（对账入口先判终态即返回——幂等补送的守门员）；
+ * - 无记录 → skip；
+ * - 非 running（终态）两分：已送达 → skip（幂等补送的守门员，L7）；未送达且盘上有
+ *   身份匹配的结果文件 → redeliver（补投一次——deliver.ts「rejected → delivered=false
+ *   留待对账」的兑现面；无结果文件的未送达终态不补投，合成消息无盘上凭据，重复补投
+ *   只会在每次对账反复投递）；
  * - 本进程持有句柄 → in-flight（exit 边沿已挂在本进程，补投归它）；
  * - 异进程活且身份匹配 → in-flight（守望仍在途——结果未定，边沿后续补送）；
  * - 进程不在或身份不符（记录进程实际已消失）：
@@ -100,7 +110,12 @@ function isDeliverableResult(result: WatchResultFile | null): result is WatchRes
  */
 export function planReconcile(state: WatchStateFile | null, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
   if (state === null) return { action: 'skip', why: 'no-watch-record' }
-  if (state.status !== 'running') return { action: 'skip', why: `terminal-${state.status}` }
+  if (state.status !== 'running') {
+    if (state.delivered) return { action: 'skip', why: `terminal-${state.status}-delivered` }
+    const unclaimed = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
+    if (unclaimed !== null) return { action: 'redeliver', result: unclaimed }
+    return { action: 'skip', why: `terminal-${state.status}-undelivered-no-result` }
+  }
   if (facts.hasLiveHandle) return { action: 'in-flight', why: 'exit-edge-owned-here' }
   const identity = classifyWatchPid(state, facts.probe)
   if (identity === 'alive-matching') return { action: 'in-flight', why: 'foreign-watch-in-flight' }

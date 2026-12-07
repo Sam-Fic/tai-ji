@@ -21,15 +21,19 @@
  *   - src/__tests__/quota-wiring.test.ts（8 用例，skip 0）
  */
 
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext, ExtensionVirtualModel, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
+import { getProcessStartTimeSec } from "@zhushanwen/extension-protocol/background-task";
+import { getQuotaWatchDir } from "@zhushanwen/extension-protocol/provider-store-paths";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_QUOTA_FRESHNESS_MS, type AggregationTimeWindowTable } from "@taiji/shared";
+
+import { writeWatchState } from "../quota-watch/watch-store.ts";
 
 import providerAggregationFactory from "../index.ts";
 
@@ -984,5 +988,88 @@ describe("额度快照接线（D3/SC5 M2）", () => {
 		}), "utf8")
 		utimesSync(quotaCachePath, new Date(T1), new Date(T1))
 		expect(quotaRouteVia(registered, createMockCtx())).toBe("glm")
+	})
+})
+
+// ── 可守望提醒注入接线（B-detect：route 求值检测点 → pi.sendMessage 静默直发） ──
+
+/** 被挡布局种子：pct=90（剩余 10 < 阈值 80）→ ep-a 落选、ep-b 兜底命中 = 部分回落。 */
+function seedBlockedQuota(): void {
+	writeQuotaCache(quotaSeed(90, NOW.getTime() - 1_000), T1)
+}
+
+describe("可守望提醒注入接线（quota-watch hint sendMessage 直发）", () => {
+	it("部分回落 → display:false + triggerTurn:false 静默注入；持续被挡边沿去重；session_start 清本会话键后再挡再提醒", () => {
+		writeConfig([ROUTE], T1)
+		const { pi, registered, handlers } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath })
+		seedBlockedQuota()
+		const ctx = createMockCtx()
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1)
+		const [message, options] = (pi.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0] as [{ customType: string, display: boolean, content: string, details: { routeId: string, providerIds: string[] } }, unknown]
+		expect(message.customType).toBe("quota-watch:hint")
+		expect(message.display).toBe(false) // 不进对话流（静默注入）
+		expect(message.details.routeId).toBe(ROUTE.id)
+		expect(message.details.providerIds).toEqual([PROVIDER])
+		expect(options).toEqual({ triggerTurn: false }) // 不触发回合
+		// 持续被挡：边沿去重不重发
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1)
+	})
+
+	it("session_start 收口：只清本会话前缀键，清键后同局面按新边沿再注入", async () => {
+		writeConfig([ROUTE], T1)
+		const { pi, registered, handlers } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath })
+		seedBlockedQuota()
+		const ctx = createMockCtx()
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1)
+		await runSessionStart(handlers, ctx)
+		expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+		expect(pi.sendMessage).toHaveBeenCalledTimes(2)
+	})
+
+	it("守望占用剔除：被挡端点已有本会话守望在运行 → 不注入也不消耗提醒机会，解除后下一次求值仍按首次被挡提醒", () => {
+		writeConfig([ROUTE], T1)
+		const { pi, registered } = createMockPi()
+		providerAggregationFactory(pi, { configPath, quotaCachePath })
+		// 守望占用面：本进程 pid + 真实启动时刻（身份匹配）→ isWatchRunningFor true。
+		// env 只在本用例内改写并在 finally 恢复（global-setup 预设的测试数据目录是全文件
+		// 共享面，文件级钩子删除会污染后续用例——quota-watch-store 同款恢复纪律）。
+		const dataDir = join(tmpDir, "hint-watch-data")
+		const prevDataDir = process.env.TAIJI_AGENT_DATA_DIR
+		process.env.TAIJI_AGENT_DATA_DIR = dataDir
+		try {
+			const sessionId = "hot-reload-bundle-session" // createMockCtx 的固定 session id
+			const runningState = {
+				version: 1 as const,
+				sessionId,
+				status: "running" as const,
+				providerId: PROVIDER,
+				target: { kind: "explicit" as const },
+				pid: process.pid,
+				pidStartTimeSec: getProcessStartTimeSec(process.pid),
+				startedAtMs: Date.now(),
+				untilMs: null,
+				delivered: false,
+				updatedAtMs: Date.now(),
+			}
+			mkdirSync(getQuotaWatchDir(dataDir, sessionId), { recursive: true })
+			writeWatchState(dataDir, sessionId, runningState)
+			seedBlockedQuota()
+			const ctx = createMockCtx()
+			// 占用剔除：ep-a 被挡但被剔除 → 不注入（也不落边沿状态 = 不消耗提醒机会）
+			expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+			expect(pi.sendMessage).not.toHaveBeenCalled()
+			// 解除占用（守望终态收口）：下一次求值仍按首次被挡注入
+			writeWatchState(dataDir, sessionId, { ...runningState, status: "failed" as const })
+			expect(quotaRouteVia(registered, ctx)).toBe("zai-glm")
+			expect(pi.sendMessage).toHaveBeenCalledTimes(1)
+		} finally {
+			if (prevDataDir === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
+			else process.env.TAIJI_AGENT_DATA_DIR = prevDataDir
+		}
 	})
 })

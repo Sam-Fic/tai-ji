@@ -20,6 +20,8 @@
 export { assertDetails, CompatContractViolation } from './contracts/assert-core'
 export { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './contracts/complete-notify'
 export type { CompleteNotifyContract } from './contracts/complete-notify'
+export { QuotaWatchFinishedContract } from './contracts/quota-watch__finished'
+export { QuotaWatchHintContract } from './contracts/quota-watch__hint'
 export { DELIVERY_PORT_ACK_VERSION } from './contracts/delivery-port-ack'
 export { DELIVERY_PORT_OUTBOX_VERSION } from './contracts/delivery-port-outbox'
 export { SubagentBgNotifyRecordSchema, SubagentBgNotifyContract as SUBAGENT_BG_NOTIFY_CONTRACT } from './contracts/subagent-bg-notify'

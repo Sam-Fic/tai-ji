@@ -10,6 +10,7 @@
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { assertDetails, QuotaWatchFinishedContract } from '@zhushanwen/extension-protocol/contracts'
 import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
@@ -136,8 +137,11 @@ export async function deliverWatchFinished(
     return { delivered: true, deliveryId: receipt.id }
   }
   // 端口缺席（base-tool-enhance session_start 装配异常 / 版本混装窗口）：直发兜底
-  // （steer 档同参形态，与主路径注入语义一致），warn 即修复信号。
+  // （steer 档同参形态，与主路径注入语义一致），warn 即修复信号。写侧契约断言
+  // （C-ext-33 写侧兑现）：兜底路径同样过 producerSchema，违例 fail-fast 上抛——
+  // 终态不落盘，记录留 running 由后续对账收口。
   logger.warn('delivery port not bound - quota-watch finished message falls back to direct send (no dedupe / no durability)', { idempotencyKey })
+  assertDetails(QuotaWatchFinishedContract.producerSchema, QuotaWatchFinishedContract.customType, msg.details)
   await pi.sendMessage(
     { customType: msg.customType, content: msg.content, display: msg.display, details: msg.details },
     { deliverAs: 'steer', triggerTurn: true },

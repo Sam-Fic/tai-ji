@@ -539,10 +539,11 @@ describe('quota-watch 状态机：STOP 与 RECONCILE（design 表行 4-7）', ()
 })
 
 describe('quota-watch 状态机：终态再入与表外拒绝（design 表行 8 与表下注）', () => {
-  it('终态 + ARM → running（新守望，幂等键换新）', () => {
-    for (const from of ['finished', 'stopped', 'failed'] as const) {
-      const r = quotaWatchMachine.transition(from, { type: 'ARM' }, EMPTY_WATCH_CTX)
-      expect(r.ok && r.state === 'running' && r.planned.outputs).toEqual(true ? (['spawn-new'] as unknown) : [])
+  it('终态 + ARM：表外被拒（生产编排零 ARM 驱动点，新守望 = 编排侧实体直写 running）', () => {
+    // 事件词表已删 ARM（死转移收敛）：任何 from 发 ARM 都按表外拒（as never = 词表删除的负向断言面）
+    for (const from of ['running', 'finished', 'stopped', 'failed'] as const) {
+      const r = quotaWatchMachine.transition(from, { type: 'ARM' } as never, EMPTY_WATCH_CTX)
+      expect(r.ok).toBe(false)
     }
   })
 
@@ -820,10 +821,28 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
   const failResult = belongsToState(okResult('first-query-failed', 3))
   const terminatedResult = belongsToState(okResult('terminated'))
 
-  it('无记录 / 终态（finished/stopped/failed）→ skip（对账入口先判终态即返回 = 幂等守门员）', () => {
+  it('无记录 → skip；终态已送达（delivered=true）→ skip（幂等守门员，L7）', () => {
     expect(planReconcile(null, facts(), 'session-start')).toEqual({ action: 'skip', why: 'no-watch-record' })
     for (const status of ['finished', 'stopped', 'failed'] as const) {
-      expect(planReconcile(stateFixture({ status }), facts(), 'session-start').action).toBe('skip')
+      const plan = planReconcile(stateFixture({ status, delivered: true }), facts(), 'session-start')
+      expect(plan.action).toBe('skip')
+    }
+  })
+
+  it('终态未送达 + 身份匹配结果在场 → redeliver（补送边沿；三种终态、两模式同判）', () => {
+    for (const status of ['finished', 'stopped', 'failed'] as const) {
+      for (const mode of ['session-start', 'settle-edge'] as const) {
+        const plan = planReconcile(stateFixture({ status, delivered: false }), facts({ result: finishResult as ReconcileFacts['result'] }), mode)
+        expect(plan).toMatchObject({ action: 'redeliver', result: finishResult })
+      }
+    }
+  })
+
+  it('终态未送达但无结果 / 结果身份不符 → skip（合成消息无盘上凭据不补投；残留结果不当补投依据）', () => {
+    expect(planReconcile(stateFixture({ status: 'failed', delivered: false }), facts(), 'session-start').action).toBe('skip')
+    const foreign = okResult('recovered') as unknown as ReconcileFacts['result']
+    for (const mode of ['session-start', 'settle-edge'] as const) {
+      expect(planReconcile(stateFixture({ status: 'finished', delivered: false }), facts({ result: foreign }), mode).action).toBe('skip')
     }
   })
 
@@ -1486,15 +1505,28 @@ describe('数据目录推导回退（resolveTaijiDataDir 兜底链）', () => {
     expect(receipt.text).toContain('数据目录不可用')
     expect(spawnMock).not.toHaveBeenCalled()
   })
+
+  it('TAIJI_AGENT_DATA_DIR 为相对路径 → fail-closed 数据目录不可用回执零进程启动（显式分支同口径）', async () => {
+    process.env.TAIJI_AGENT_DATA_DIR = 'relative-data-dir'
+    const { service } = makeService()
+    const receipt = await service.arm(armInput())
+    expect(receipt.level).toBe('error')
+    expect(receipt.text).toContain('数据目录不可用')
+    expect(spawnMock).not.toHaveBeenCalled()
+    const statePath = join(dataDir, 'ext-sessions', SESSION, 'quota-watch', 'watch.json')
+    expect(existsSync(statePath)).toBe(false)
+  })
 })
 
 describe('成功回执措辞分支（buildArmSuccessReceipt target 三态）', () => {
-  it('route-live / route-primary 分别给「此刻在用」「首选端点」措辞', () => {
+  it('route-live / route-primary 分别给「此刻在用」「首选端点」措辞；primary 只声明被选中端点', () => {
     const live = buildArmSuccessReceipt({ kind: 'route-live', routeId: 'route-r1' }, PROVIDER, 60_000, null)
     expect(live.text).toContain(`路由 route-r1 此刻在用的 ${PROVIDER}`)
     const primary = buildArmSuccessReceipt({ kind: 'route-primary', routeId: 'route-r1' }, PROVIDER, 60_000, null)
     expect(primary.text).toContain('首选端点')
-    expect(primary.text).toContain('全部端点被额度挡下')
+    expect(primary.text).toContain('该端点被额度挡下')
+    // 全称量词不过度声明：其余端点可能是时间窗挡下或不可解析（route-target 两级求值边界）
+    expect(primary.text).not.toContain('全部端点被额度挡下')
   })
 
   it('untilMs null + 预计重置在场 → 追加「预计 …以首查为准」', () => {
@@ -1793,6 +1825,58 @@ describe('对账（reconcile）补口', () => {
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
     expect(after.status).toBe('failed')
     expect(after.delivered).toBe(true)
+  })
+
+  it('端口拒绝落账 delivered=false → session-start 对账补投（终态 status 不变 + delivered 落 true）', async () => {
+    seedWatchSurface()
+    const { service } = makeService()
+    await service.arm(armInput())
+    const armState = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
+    writeFileSync(getQuotaWatchResultPath(dataDir, SESSION), JSON.stringify(belongingResult(armState.startedAtMs)), 'utf8')
+    // 第一进程 exit 边沿：端口拒绝 → 终态 finished 落盘 delivered=false（无直发）
+    deliveryPortMock.mockReturnValueOnce({ deliver: vi.fn(() => ({ kind: 'rejected', reason: 'session-busy' })) })
+    fakeChild.emit('exit', 0)
+    const statePath = getQuotaWatchStatePath(dataDir, SESSION)
+    for (let i = 0; i < 50; i++) {
+      await flushMicrotasks()
+      if (existsSync(statePath) && JSON.parse(readFileSync(statePath, 'utf8')).status === 'finished') break
+    }
+    const rejected = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(rejected.status).toBe('finished')
+    expect(rejected.delivered).toBe(false)
+    expect(sentMessages).toHaveLength(0)
+    // 第二进程（无句柄）session-start 对账：终态未送达 + 结果身份匹配 → 补投（端口缺省无绑定 → 直发）
+    const { service: otherProcessService } = makeService()
+    await otherProcessService.reconcile(SESSION, 'session-start')
+    const after = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(after.status).toBe('finished')
+    expect(after.delivered).toBe(true)
+    expect(after.startedAtMs).toBe(armState.startedAtMs)
+    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+  })
+
+  it('已投递终态（delivered=true）→ 对账 skip 零补投（L7 幂等守门员）', async () => {
+    seedWatchSurface()
+    const { service } = makeService()
+    await service.arm(armInput())
+    const armState = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
+    writeFileSync(getQuotaWatchResultPath(dataDir, SESSION), JSON.stringify(belongingResult(armState.startedAtMs)), 'utf8')
+    deliveryPortMock.mockReturnValueOnce({ deliver: vi.fn(() => ({ kind: 'accepted', id: 'port-delivery-1' })) })
+    fakeChild.emit('exit', 0)
+    const statePath = getQuotaWatchStatePath(dataDir, SESSION)
+    for (let i = 0; i < 50; i++) {
+      await flushMicrotasks()
+      if (existsSync(statePath) && JSON.parse(readFileSync(statePath, 'utf8')).status === 'finished') break
+    }
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).delivered).toBe(true)
+    const messagesBefore = sentMessages.length
+    const { service: otherProcessService } = makeService()
+    await otherProcessService.reconcile(SESSION, 'session-start')
+    await otherProcessService.reconcile(SESSION, 'settle-edge')
+    const after = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(after.status).toBe('finished')
+    expect(after.delivered).toBe(true)
+    expect(sentMessages).toHaveLength(messagesBefore)
   })
 })
 

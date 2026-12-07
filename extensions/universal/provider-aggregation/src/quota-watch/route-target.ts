@@ -72,7 +72,8 @@ function downgradeQuotaCondition(member: AggregationMember): AggregationMember {
 
 /**
  * 第二级「全员被硬条件挡下时的主候选」：额度条件视为满足（类型降级投影）再求值一次，
- * 第一个非额度条件（时间窗）成立且可解析的端点。
+ * 第一个非额度条件（时间窗）成立且可解析的端点。回执口径只声明被选中端点被额度挡下
+ * （live 求值事实）——其余端点可能是时间窗挡下或不可解析，不在本函数证明范围内。
  */
 export function resolveRoutePrimaryEndpoint(
 	route: AggregationRoute,
