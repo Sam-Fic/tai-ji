@@ -31,8 +31,6 @@ export function isValidProviderId(value: string): boolean {
 
 /** 用法行（起守望工具与命令共用同一文法——api.md「工具」节：取值与文法同命令位置参数）。 */
 export { USAGE_LINE as QUOTA_WAIT_USAGE_LINE }
-/** provider id 字符集判定（同上共用面；工具参数校验消费）。 */
-export { PROVIDER_ID_PATTERN }
 
 /**
  * taiji GUI 用户消息尾附的投递身份标记（`<!--taiji:msg:u-<uuid>-->`，renderer 气泡 id

@@ -48,9 +48,9 @@ import { isWatchResultFile, isWatchStateFile, type WatchResultFile, type WatchSt
 const logger = getLogger('provider-aggregation')
 
 /** 守望目录权限位（会话衍生数据：同用户可读，其他用户不可读）。 */
-export const WATCH_DIR_MODE = 0o700
+const WATCH_DIR_MODE = 0o700
 /** 守望文件权限位（watch.json / result.json / watch.log 同权）。 */
-export const WATCH_FILE_MODE = 0o600
+const WATCH_FILE_MODE = 0o600
 
 /** 目录不存在时创建（守望目录随首写建立；删除会话整树清理由宿主承担）。 */
 function ensureWatchDir(dir: string): void {
