@@ -18,9 +18,10 @@
  * RV2-3/RV2-4 重做，基线 = pre-RV3 顺序捕获 + 惰性跳头)：
  * - 顺序捕获为主：落盘 user entry 先尝试按提交摘要匹配队头；摘要不命中时扫描更深的
  *   队列项，仍不命中则按队列顺序把队头绑定到本条落盘消息。摘要只作幽灵证据，不作
- *   捕获前提——pi 1.0.0 在 input 钩子之后还会改写持久化文本（图片归一化提示追加 /
- *   `/skill:` 展开落盘为 `<skill …>` 块 / 提示模板展开），改写后摘要恒不等，纯摘要
- *   捕获让这些合法提示永不绑定（RV2-3 复现的真实缺陷）。
+ *   捕获前提——pi 1.0.0 在 input 钩子之后还会改写持久化文本（非流式 prompt 路径的
+ *   图片归一化提示追加：`_normalizePromptImages` 的 hints 尾附 user 文本，锚点与探针见
+ *   docs/pi-semantics.json PS-109 / `/skill:` 展开落盘为 `<skill …>` 块 / 提示模板展开），
+ *   改写后摘要恒不等，纯摘要捕获让这些合法提示永不绑定（RV2-3 复现的真实缺陷）。
  * - 惰性跳头清幽灵：仅当更深的队列项与落盘 entry 摘要精确匹配（队头不匹配）时，才
  *   判定队头起的前缀是永不落盘的幽灵（pi 拒绝 prompt / 撤销收回），整段清除并 warn
  *   一次后绑定匹配项。不做基于 turn 计数的定时清除——pi 的 steering 队列默认
@@ -171,8 +172,9 @@ export function registerMsgIdMapper(pi: ExtensionAPI): void {
         pendingMappings[headIndex]!.userMessage = message
         return undefined
       }
-      // ③ 顺序捕获兜底：摘要不命中 = pi 在 input 钩子后改写了持久化文本（图片归一化提示
-      // 追加 / `/skill:` 展开为 `<skill …>` 块 / 提示模板展开），按队列顺序绑定队头——
+      // ③ 顺序捕获兜底：摘要不命中 = pi 在 input 钩子后改写了持久化文本（非流式 prompt
+      // 的图片归一化提示追加〔PS-109〕/ `/skill:` 展开为 `<skill …>` 块 / 提示模板展开），
+      // 按队列顺序绑定队头——
       // 摘要只作幽灵证据，不作捕获前提（RV2-3：纯摘要捕获让改写类提示永不绑定）。
       pendingMappings[headIndex]!.userMessage = message // PRUNE5-RV2-3-ORDER-CAPTURE-GUARD
     } catch (error) {

@@ -119,11 +119,11 @@
     },
     {
       "file": "platform-capabilities.ts",
-      "purpose": "跨平台窗口外壳能力契约（多 OS 体验统一，ADR-0200）：平台判定归一后由本模块派生纯函数产出能力位（全仓单一实现），renderer 组件与 main 窗口分支共同消费能力位、禁止散点判平台。"
+      "purpose": "跨平台窗口外壳能力契约（多 OS 体验统一，ADR-0207）：平台判定归一后由本模块派生纯函数产出能力位（全仓单一实现），renderer 组件与 main 窗口分支共同消费能力位、禁止散点判平台。"
     },
     {
       "file": "platform-kind.ts",
-      "purpose": "平台标识词表（mac/win/linux 三值全仓唯一枚举，ADR-0200）：renderer 平台判定返回值、main 进程平台标识的归一目标、ChromeCapabilities.platform 字段共用。"
+      "purpose": "平台标识词表（mac/win/linux 三值全仓唯一枚举，ADR-0207）：renderer 平台判定返回值、main 进程平台标识的归一目标、ChromeCapabilities.platform 字段共用。"
     },
     {
       "file": "plugin-capability-map.ts",

@@ -39,10 +39,10 @@ describe('UserKeyRegistry', () => {
     expect(keys.take(SID, 'other')).toBeUndefined()
   })
 
-  it('摘要失配但登记文本是落盘文本前缀时按前缀兜底命中（pi 图片提示追加形态）', () => {
+  it('摘要失配但登记文本是落盘文本前缀时按前缀兜底命中（pi 图片提示追加形态，PS-109）', () => {
     const keys = new UserKeyRegistry()
     keys.register(SID, `describe this screenshot <!--taiji:msg:${A}-->`, A)
-    // pi 对大图归一化后把提示文本追加到用户文本尾部（不经 taiji）→ 摘要精确匹配必失配
+    // pi 对大图归一化后把提示文本追加到用户文本尾部（不经 taiji；PS-109 `_normalizePromptImages`）→ 摘要精确匹配必失配
     const persisted = [{ type: 'text', text: 'describe this screenshot\n[Image: original 2400x2400, displayed at 2000x2000.]' }]
     expect(keys.take(SID, persisted)).toBe(A)
     // 命中后弹队：同一登记不可再次消费
@@ -53,6 +53,7 @@ describe('UserKeyRegistry', () => {
     const keys = new UserKeyRegistry()
     keys.register(SID, 'first question', A)
     keys.register(SID, 'second question', B)
+    // 同一图片归一化提示追加形态（PS-109）
     const appended = [{ type: 'text', text: 'second question\n[Image: original 4000x3000, displayed at 2000x1500.]' }]
     expect(keys.take(SID, appended)).toBe(B)
     // 未命中（无前缀关系）不动队列

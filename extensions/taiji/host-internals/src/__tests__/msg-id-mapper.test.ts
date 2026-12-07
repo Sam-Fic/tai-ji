@@ -86,7 +86,8 @@ describe('msg-id-mapper U1 写入恢复', () => {
   it('pi 改写落盘文本（摘要不命中）仍按队列顺序捕获：图片提示追加形态', () => {
     const h = createHarness()
     h.input(`task ${marker(UUID)}`)
-    // pi 1.0.0 在 input 钩子后给带图提示追加归一化提示（RV2-3 真机形态）→ 落盘文本摘要 ≠ 提交摘要
+    // pi 1.0.0 在 input 钩子后给带图提示追加归一化提示（RV2-3 真机形态；PS-109 锚点 =
+    // _normalizePromptImages 的 hints 尾附，提示文案形态见 formatDimensionNote）→ 落盘文本摘要 ≠ 提交摘要
     h.fire('message_end', { type: 'message_end', message: userMessage('task\n\n[Image: original 2400x2400, displayed at 2000x2000]') })
     h.fire('agent_end', { type: 'agent_end', messages: [] }, leafCtx('user-entry'))
     expect(h.appendEntry).toHaveBeenCalledTimes(1)

@@ -440,17 +440,17 @@ subagent 体系的资源侧决策三条现状（原记于包内 `extensions/univ
 
 ### ADR-0115 窗口外壳 mimic_mac 形态维持（issue #24 复核 reaffirm，2026-10-01）
 
-> [SUPERSEDED-by-ADR-0200] 2026-11-29 用户裁决走全自绘档：mimic_mac（mac 原生灯 + win/linux 自绘模仿）终止，三平台统一 frame:false 自绘。本条作为历史决策保留（issue #24 的缺陷修复族——悬停同色 important 覆盖、符号锁尺寸、no-drag 命中——在全自绘实现中继续有效）。
+> [SUPERSEDED-by-ADR-0207] 2026-11-29 用户裁决走全自绘档：mimic_mac（mac 原生灯 + win/linux 自绘模仿）终止，三平台统一 frame:false 自绘。本条作为历史决策保留（issue #24 的缺陷修复族——悬停同色 important 覆盖、符号锁尺寸、no-drag 命中——在全自绘实现中继续有效）。
 GitHub issue #24（Windows 10 窗口外壳四问题）复核结论：用户抱怨全部指向 win/linux 自绘路径的实现缺陷（悬停圆点消失、16px 图标溢出 12px 圆点、侧栏顶部不可拖拽、四角色差方块、默认尺寸不看屏幕），无一条指向「自绘彩色圆点放左侧模拟 mac」的形态本身——无推翻既定裁决的新证据，mimic_mac 维持（三平台左上视觉统一，数值 SSOT = [DESIGN.md §11](../DESIGN.md)）。窗口控制按钮改为各平台原生风格的方案不采用（三平台视觉从此分裂，破坏「跨平台同一工作台」气质）。实现缺陷已在同批修复：悬停同色覆盖 + 8px 图标锁定 + 非 mac 顶部拖拽条带（DESIGN.md §11 增补段）。
 
 ### ADR-0116 窗口圆角策略：应用内圆角仅 mac，不加窗口配置键（2026-10-01）
 
-> [EXTENDED-by-ADR-0200] 2026-11-29 全自绘档 + 圆角轮廓 A：应用内根圆角三平台均不渲染（mac 改 frame:false 失系统圆角后，应用内圆角会在方角窗口产生四角色差块）；「不加窗口配置键」与「transparent 方案否决」维持本条原判，未重开。
+> [EXTENDED-by-ADR-0207] 2026-11-29 全自绘档 + 圆角轮廓 A：应用内根圆角三平台均不渲染（mac 改 frame:false 失系统圆角后，应用内圆角会在方角窗口产生四角色差块）；「不加窗口配置键」与「transparent 方案否决」维持本条原判，未重开。
 三平台窗口圆角策略定案：mac = 系统圆角 + AppShell 根节点 `rounded-[10px]` 保留；Windows 11 = 无边框窗口系统默认圆角（Electron `roundedCorners` 默认值即 `true`，实装依据 electron.d.ts 平台标注 darwin/win32）；Windows 10 与 Linux = 方角（OS 能力边界）。应用内圆角仅 mac 渲染（AppShell 根节点 setup 期 `detectPlatform()` 类绑定，非 CSS 选择器分支——避免非 mac 首次渲染 rounded 闪现，且组件测试可断言）；非 mac 四角与窗口内容同色，色差方块随应用内圆角关闭而消除。两条不采用登记防复发：① **显式声明 `roundedCorners: true`**——默认值即 `true`，显式化行为增量为零（Win11 本就圆角、Win10 键无效果、Linux 键不适用），零收益纯维护成本；② **透明窗口统一圆角**（`transparent: true`）——丢失系统贴边吸附与阴影、部分 Linux 合成器直接失效，为视觉细节引入 P0 级窗口行为风险。
 
 ### ADR-0117 窗口尺寸持久化三字段裁决：{width, height, isMaximized}、仅主窗口、close 同步 flush（2026-10-01）
 
-> [EXTENDED-by-ADR-0200] 2026-11-29：「仅非 mac」裁剪删除——尺寸取值与持久化扩展为全平台（mac 恒 1200×800 无持久化的重启丢尺寸不一致消除）。三字段/仅主窗口/close flush 语义不变。
+> [EXTENDED-by-ADR-0207] 2026-11-29：「仅非 mac」裁剪删除——尺寸取值与持久化扩展为全平台（mac 恒 1200×800 无持久化的重启丢尺寸不一致消除）。三字段/仅主窗口/close flush 语义不变。
 > [AMENDED 2026-12-01 · issue #79] 默认公式宽度下限 800 → 1000（= 渲染层窄窗强制收起阈值 960 + 40 余量；两数同在 `packages/shared/src/constants.ts`，下限由阈值派生，main 与渲染层同读）。理由：首启尺寸随 close flush 写入 window-state.json，是从不调窗用户的长期尺寸；下限落在强制收起线以内时，工作区宽 < 1613 的屏（13 寸 MacBook、1080p@125% Windows 笔记本等）每次启动都是窄窗形态，而窄窗内展开按钮不生效——侧栏与设置入口鼠标不可达且无恢复提示，是功能性死路。最小窗口尺寸 800×600 与恢复路径下限不变：用户自选的窄窗口（≥ 800）原样恢复，不做存量迁移（持久化文件按本条不得加第四字段，识别「没调过窗」需新字段）。不变量「下限 > 阈值」由 `packages/shared/__tests__/constants.test.ts` 守卫，公式期望值由 `apps/electron/main/test/window-state.test.ts` 锁定，[分歧登记 §4.2](../architecture/cross-platform-divergences.md) 同步登记。
 非 mac 平台的窗口尺寸持久化（`<getDataDir()>/window-state.json`）字段恰三件 `{width, height, isMaximized}`，四条语义裁决：① **位置（x,y）不持久化**——窗口由 Electron 默认居中放置；已接受代价：多显示器用户重启后窗口回主屏居中、不记忆用户摆放位置（位置记忆引入恢复错位问题家族——副屏拔除后窗口开在不可见区域、「相交不足一半丢弃」的阈值裁决、恢复归属歧义，收益与证据不匹配；重审触发 = 用户反馈不可忍受）。② **仅主窗口写者**——只有 bootstrap 创建的主窗口挂持久化监听与启动恢复（`isMainWindow` 门标志），create-window IPC 迁移窗口不读不挂，持久化文件全局单写者，多窗口 last-writer-wins 互踩结构性消除。③ **close 同步 flush**——关闭事件取消防抖定时器立即落盘，`isMaximized` 取退出时刻窗口实际值：「最大化→直接关闭」序列下最大化期间跳过写、无防抖数据，须以退出时刻状态落 `isMaximized: true`，重启才能按正常态尺寸 show 后恢复最大化，同时消除防抖窗口的退出竞态。④ **最大化/全屏态跳过防抖写**——字段恒记最近一次正常态尺寸；resize/move 防抖 500ms 合并写；启动读取损坏/字段非法 → 丢弃回默认尺寸 + warn 日志（不阻断启动），合法值 clamp 到当前工作区后生效。实装 `apps/electron/main/window/window-state.ts`（不 import electron，窗口经最小结构接口注入；tmp+rename 原子写）。默认尺寸公式（主屏工作区 62%/75%、cap 1440×960、宽度下限 1000 / 高度下限 600）同属本条裁决，数值权威 = [DESIGN.md §11](../DESIGN.md)。
 

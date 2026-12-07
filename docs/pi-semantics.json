@@ -522,7 +522,7 @@
   },
   {
     "id": "PS-26",
-    "claim": "消息文本 transform 面唯一性：pi 对 user 消息文本的改写只发生在 prompt() 通路的 extension input hook（hasHandlers(\"input\")/emitInput 全文仅此一处，hook 返回 transform 才替换 currentText）；steer()/followUp()/_queueSteer/_queueFollowUp 全程无 input hook，消息对象从 _queueSteer 原文本构造 → agent.steer 入队（steeringQueue.enqueue）→ drain（getSteeringMessages 原样返回）→ 直接 emit message_start/message_end 并 push 进 LLM 上下文，零改写；user 消息落盘与事件同源（_handleAgentEvent 对 message_end 的 event.message 原样 sessionManager.appendMessage，runAgentLoop 对初始 prompt 同款 emit）。推论（core defer 投递确认协议承重，data-governance round2 MF-1）：不匹配 msg-id-mapper TAG_STRIP（仅 u- 前缀形态，uuid hex 字符集不含 u，与裸 uuid 结构互斥）的裸标记 <!--taiji:msg:<uuid>-->（DEFER_FLUSH_MARKER_RE，SSOT apply-entry-convert.ts）在 send 通路（input hook 不命中即 transform 不发生）与 steer 通路（无 hook）均全程存活——pi 落盘文本与 message_end(user) 回流文本都携带标记，core user-delivery ①a 按标记 id 确认出队的可达性锚点；裸标记随消息文本进入 LLM 上下文（prompt 尾部一行 HTML 注释，已知权衡登记 registry #6 修订注记）。pi 1.0.0 附带变化：hook 拦截段抽为独立方法 _runInputHandlers（检查反转早退，handled → undefined 终止 prompt）；初始 prompt 与 steering 注入循环经 declareToolChanges 包裹——工具装载有增量时插入/改写 system 消息（toolsAdded/toolsRemoved），无增量时消息原样直通，user prompt 文本零改写，transform 面唯一性不变",
+    "claim": "消息文本 transform 面唯一性：pi 对 user 消息文本的改写只发生在 prompt() 通路的 extension input hook（hasHandlers(\"input\")/emitInput 全文仅此一处，hook 返回 transform 才替换 currentText）；steer()/followUp()/_queueSteer/_queueFollowUp 全程无 input hook，消息对象从 _queueSteer 原文本构造 → agent.steer 入队（steeringQueue.enqueue）→ drain（getSteeringMessages 原样返回）→ 直接 emit message_start/message_end 并 push 进 LLM 上下文，零改写；user 消息落盘与事件同源（_handleAgentEvent 对 message_end 的 event.message 原样 sessionManager.appendMessage，runAgentLoop 对初始 prompt 同款 emit）。推论（core defer 投递确认协议承重，data-governance round2 MF-1）：不匹配 msg-id-mapper TAG_STRIP（仅 u- 前缀形态，uuid hex 字符集不含 u，与裸 uuid 结构互斥）的裸标记 <!--taiji:msg:<uuid>-->（DEFER_FLUSH_MARKER_RE，SSOT apply-entry-convert.ts）在 send 通路（input hook 不命中即 transform 不发生）与 steer 通路（无 hook）均全程存活——pi 落盘文本与 message_end(user) 回流文本都携带标记，core user-delivery ①a 按标记 id 确认出队的可达性锚点；裸标记随消息文本进入 LLM 上下文（prompt 尾部一行 HTML 注释，已知权衡登记 registry #6 修订注记）。pi 1.0.0 附带变化：hook 拦截段抽为独立方法 _runInputHandlers（检查反转早退，handled → undefined 终止 prompt）；初始 prompt 与 steering 注入循环经 declareToolChanges 包裹——工具装载有增量时插入/改写 system 消息（toolsAdded/toolsRemoved），无增量时消息原样直通，user prompt 文本零改写，transform 面唯一性不变；pi 在 input 钩子之后追加图片归一化提示属 pi 内部改写（非 hook transform），独立登记 PS-109——本条「唯一」限定 extension hook 文本 transform 面",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2368,6 +2368,35 @@
     "guard": {
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.0.0"
+  },
+  {
+    "id": "PS-109",
+    "claim": "pi 1.0.0 图片归一化提示只追加在非流式 prompt() 的 user 文本尾部：input 钩子（_runInputHandlers）与 before_agent_start 之后调用 _normalizePromptImages(images)，把 processImage 的转换/缩放提示（hints）以空行分隔追加到 expandedText 后再构造 user message；steer()/followUp() 排队路径只把原图放进 content、不调用该归一化，因此不产生该文本改写。taiji 消费：msg-id-mapper 的顺序捕获兜底（摘要只作幽灵证据）与 user-key-registry 的前缀兜底都把该提示追加视为提交摘要失配的合法来源",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_normalizePromptImages / prompt() 的 hints 尾附",
+        "note": "pi@1.0.0（node_modules 实装亲读）：_normalizePromptImages :1453-1471（processImage :1459 / hints.push(processed.message) :1464 / hints.push(...processed.hints) :1468）；prompt() 调用点 :1563 位于 input 钩子 :1502 与 before_agent_start :1555 之后；userText 尾附 :1564（expandedText + 空行 + hints.join(换行)）；流式分流 :1515-1526 在归一化之前 return——steer/followUp 不追加"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/utils/image-process.js",
+        "symbol": "processImage / conversionHint",
+        "note": "pi@1.0.0：processImage :41-82 返回 {images, hints}——hints = conversionHint（:36-40，`[Image converted from ...]`）+ formatDimensionNote（:62-64 收集）；不可转换/不可缩小时 message（:47 / :55）经 agent-session :1464 同一追加通道进入 user 文本"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/utils/image-resize.js",
+        "symbol": "formatDimensionNote（缩放提示文案）",
+        "note": "pi@1.0.0：:90-96 —— wasResized 时返回 `[Image: original ${originalWidth}x${originalHeight}, displayed at ${width}x${height}. Multiply coordinates by ${scale.toFixed(2)} to map to original image.]`；user-key-registry 前缀兜底用例按该文案的前缀形态构造"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-image-hint.test.ts"
     },
     "verifiedWith": "1.0.0"
   }
