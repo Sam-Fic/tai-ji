@@ -66,3 +66,26 @@ export function readProviderQuotaConfig(agentDir: string, providerId: string): P
   }
   return readQuotaConfigOf(parsed, providerId)
 }
+
+/**
+ * 读全部 provider 的 quota 配置表（providers 键序——可守望 provider 列表的呈现序）。
+ * 文件缺失 / 损坏 / 无 providers 域 = 空表（读不到与没配置对入口语义一致：无可守望）。
+ */
+export function readProviderQuotaTable(agentDir: string): Record<string, ProviderQuotaConfig> {
+  const path = getProviderExtrasPath(agentDir)
+  if (!existsSync(path)) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (err) {
+    logger.warn(`providers.json read failed — quota config table treated as absent (${err instanceof Error ? err.message : String(err)})`)
+    return {}
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed['providers'])) return {}
+  const table: Record<string, ProviderQuotaConfig> = {}
+  for (const providerId of Object.keys(parsed['providers'])) {
+    const quota = readQuotaConfigOf(parsed, providerId)
+    if (quota !== null) table[providerId] = quota
+  }
+  return table
+}

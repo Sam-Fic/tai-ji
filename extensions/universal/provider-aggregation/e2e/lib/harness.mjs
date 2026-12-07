@@ -145,6 +145,81 @@ export function setupWatchDataDir(mockPort, overrides = {}) {
   return { dataDir, agentDir }
 }
 
+// ── 路由场景 fixture（B-route：R1-R5；路由配置域 + 模型目录 + 额度缓存） ──────────
+
+/** 路由成员 provider id 全集（R 场景三端点）。 */
+export const ROUTE_PROVIDER_IDS = ['prov-a', 'prov-b', 'prov-c']
+
+/** 路由成员 model id（provider → model 一对一）。 */
+export const ROUTE_MODEL_IDS = { 'prov-a': 'ma-1', 'prov-b': 'mb-1', 'prov-c': 'mc-1' }
+
+/**
+ * 路由场景隔离数据目录：providers.json（providers quota 域 + routes 路由域）、
+ * models.json（e2e-base 离线假 provider + 路由成员 provider——模型目录解析面）、
+ * auth.json（可 set_model 的 provider 集）、secrets 专属 Key、remote-config 覆盖、
+ * quota-cache.json（路由求值的新鲜快照输入）。
+ *
+ * @param opts.routes routes 域条目数组（AggregationRoute 形态；缺省无路由域）
+ * @param opts.quotaPct providerId → 首窗口已用百分比（缺省全 40 = 剩余充足）
+ * @param opts.writeAuth false = 不写 auth.json（R4 无模型场景：configuredProviders 空 →
+ *   初始模型 undefined——model-runtime available 快照按已配置 provider 过滤）
+ */
+export function setupRouteWatchDataDir(mockPort, opts = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'quota-watch-route-e2e-'))
+  const agentDir = join(dataDir, 'agent')
+  mkdirSync(join(agentDir, 'config'), { recursive: true })
+  mkdirSync(join(dataDir, 'secrets'), { recursive: true })
+  mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+  const providerIds = opts.providerIds ?? ROUTE_PROVIDER_IDS
+  const providers = {}
+  for (const id of providerIds) {
+    providers[id] = {
+      quota: { enabled: true, fetcher: WATCH_FETCHER_ID, credentialSource: 'exclusive', apiKeySet: true },
+    }
+  }
+  const extrasFile = { version: 1, providers }
+  if (opts.routes !== undefined) extrasFile.routes = { version: 1, routes: opts.routes }
+  writeFileSync(join(agentDir, 'config', 'providers.json'), JSON.stringify(extrasFile, null, 2))
+  // pi 启动需要「有可用模型」才能受理 prompt（命令执行零模型轮）；e2e-base 是离线假
+  // provider（baseUrl 不指向任何在监听端口）——与 setupWatchDataDir 同款
+  const modelsProviders = {
+    'e2e-base': {
+      name: 'E2E Base Provider', api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/e2e-unbound',
+      models: [{ id: 'e2e-base-1', name: 'E2E Base One' }],
+    },
+  }
+  for (const id of providerIds) {
+    modelsProviders[id] = {
+      name: `Route ${id}`, api: 'openai-completions', baseUrl: `http://127.0.0.1:9/${id}`,
+      models: [{ id: ROUTE_MODEL_IDS[id], name: `Route ${id} model` }],
+    }
+  }
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: modelsProviders }, null, 2))
+  if (opts.writeAuth !== false) {
+    const auth = { 'e2e-base': { type: 'api_key', key: 'sk-e2e-fake' } }
+    for (const id of providerIds) auth[id] = { type: 'api_key', key: `sk-${id}` }
+    writeFileSync(join(agentDir, 'auth.json'), JSON.stringify(auth, null, 2))
+  }
+  for (const id of providerIds) {
+    writeFileSync(join(dataDir, 'secrets', `${id}-apikey.txt`), `e2e-mock-key-${id}\n`)
+  }
+  writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
+    version: 1,
+    fetchers: { [WATCH_FETCHER_ID]: mockFetcherConfig(mockPort) },
+  }, null, 2))
+  // 路由求值的额度输入（quota-cache.json；新鲜快照：lastFetchAt = 现在、resetSec 远期）
+  const quotaPct = opts.quotaPct ?? {}
+  const cacheProviders = {}
+  for (const id of providerIds) {
+    cacheProviders[id] = {
+      lastFetchAt: Date.now(),
+      data: { wins: [{ pct: quotaPct[id] ?? 40, resetSec: 3600 }] },
+    }
+  }
+  writeFileSync(join(dataDir, 'quota-cache.json'), JSON.stringify({ providers: cacheProviders }, null, 2))
+  return { dataDir, agentDir }
+}
+
 /** 探针 spawn env（短间隔注入位 + 数据目录两键，与 taiji 托管形态同值语义）。 */
 export function watchEnv(dataDir, extra = {}) {
   return {

@@ -193,7 +193,7 @@ export function isWatchResultFile(v: unknown): v is WatchResultFile {
 /** 守望状态词表（design.md「守望状态机」；后三个是终态）。 */
 export type WatchStatus = 'running' | 'finished' | 'stopped' | 'failed'
 
-/** 守望对象来源词表（watch.json target.kind；trunk 落 explicit / current-model 两态）。 */
+/** 守望对象来源词表（watch.json target.kind；路由两态带 routeId 与 memberRef）。 */
 export type WatchTargetKind = 'explicit' | 'current-model' | 'route-live' | 'route-primary'
 
 /** 守望对象来源（路由来源带 routeId 与 memberRef）。 */

@@ -14,6 +14,10 @@
       "types": "./src/pi-preset.ts",
       "import": "./src/pi-preset.ts"
     },
+    "./quota-presets": {
+      "types": "./src/quota-presets.ts",
+      "import": "./src/quota-presets.ts"
+    },
     "./paths": {
       "types": "./src/paths.ts",
       "import": "./src/paths.ts"

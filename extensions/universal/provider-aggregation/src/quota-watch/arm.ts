@@ -18,7 +18,7 @@ import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { AGGREGATION_PROVIDER_ID } from '@zhushanwen/extension-protocol/aggregation'
+import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 import { getProcessStartTimeSec, pidStartMatchesRegistered, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
 import {
   getQuotaWatchDir,
@@ -28,9 +28,13 @@ import { getLogger } from '@zhushanwen/pi-extension-logger'
 import { hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/subagent-engine-sdk'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 
+import type { RouteQuotaSnapshot } from '../router.ts'
 import { resolveQuotaWatchCliPath } from './cli-path.ts'
 import { resolveWatchCredential, type CredentialLookupDeps } from './credential-chain.ts'
-import { buildFetcherConfigView } from './fetcher-view.ts'
+import { buildFetcherConfigView, buildQuotaPresetView } from './fetcher-view.ts'
+import { listWatchableProviderIds, readProviderInfoTable, resolveWatchFetcherId } from './fetcher-resolve.ts'
+import { readProviderQuotaConfig, readProviderQuotaTable, type ProviderQuotaConfig } from './provider-quota-config.ts'
+import { resolveRouteWatchEndpoint } from './route-target.ts'
 import {
   QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES,
   QUOTA_WATCH_POLL_INTERVAL_MS,
@@ -45,7 +49,6 @@ import {
   type WatchTarget,
 } from './protocol.ts'
 import { QUOTA_WATCH_FINISHED_CUSTOM_TYPE, buildWatchDetails, buildWatchMessageContent, deliverWatchFinished, watchIdempotencyKey } from './deliver.ts'
-import { readProviderQuotaConfig, type ProviderQuotaConfig } from './provider-quota-config.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from './watch-machine.ts'
 import { readWatchResult, readWatchState, writeWatchState } from './watch-store.ts'
 
@@ -81,33 +84,89 @@ function untilPhrase(untilMs: number | null): string {
   return untilMs !== null ? `等到 ${formatLocalTime(untilMs)}` : '等到 5 小时窗口翻新'
 }
 
-// ── 守望对象解析（design.md「主候选的定义」；trunk 只落 1-3 步，第 4 步两级解析归 B-route） ──
+/** 启动成功回执（api.md 回执表：explicit/current-model 与路由两级三种文案）。 */
+function armSuccessReceipt(target: WatchTarget, providerId: string, untilMs: number | null): QuotaWatchReceipt {
+  const until = untilPhrase(untilMs)
+  if (target.kind === 'route-live' && target.routeId !== undefined) {
+    return receipt('info', `守望已启动：路由 ${target.routeId} 此刻在用的 ${providerId}，${until}`)
+  }
+  if (target.kind === 'route-primary' && target.routeId !== undefined) {
+    return receipt('info', `守望已启动：路由 ${target.routeId} 的首选端点 ${providerId}（全部端点被额度挡下，等它恢复），${until}`)
+  }
+  return receipt('info', `守望已启动：${providerId}，${until}`)
+}
+
+// ── 守望对象解析（design.md「主候选的定义」全四步；B-route 落第 4 步路由两级解析） ──
 
 export type TargetResolution =
   | { ok: true; providerId: string; target: WatchTarget }
   | { ok: false; receipt: QuotaWatchReceipt }
 
-/** 当前模型的 provider 段形状（pi 命令上下文 model 字段的结构窄面）。 */
+/** 当前模型的 provider/id 段形状（pi 命令上下文 model 字段的结构窄面；聚合路由 id = route.id）。 */
 interface CurrentModelView { // oe-exempt:20261207:framework:pi 模型对象结构窄面，单实现为设计终态
   provider: string
+  id?: string
+  api?: string
 }
 
 /**
- * 守望对象缺省解析（显式 provider 优先；无模型报错；聚合路由 trunk 回执请显式指定）。
+ * pi「未选模型」占位（isUnknownModel 同判：provider/id/api 三键同为 unknown——
+ * 无可用模型时 ctx.model 不是 undefined 而是该占位）。
  */
-export function resolveWatchTarget(explicitProviderId: string | null, model: unknown): TargetResolution {
+function isUnknownModelPlaceholder(current: CurrentModelView): boolean {
+  return current.provider === 'unknown' && current.id === 'unknown' && current.api === 'unknown'
+}
+
+/** 路由可用性视图（index.ts 注册状态的结构投影；requireActiveRoute 同序判别：
+ * 删除态优先、停用态次之、定义殿后）。 */
+export type RouteView =
+  | { status: 'active'; route: AggregationRoute }
+  | { status: 'disabled' }
+  | { status: 'deleted' }
+
+/** 守望对象解析的注入面（路由视图 / 新鲜额度快照 / 模型目录解析——纯函数族输入）。 */
+export interface WatchTargetDeps { // oe-exempt:20261207:framework:解析注入面契约，单实现为设计终态
+  getRouteView(routeId: string): RouteView | undefined
+  readFreshQuotaSnapshots(nowMs: number): ReadonlyMap<string, RouteQuotaSnapshot>
+  resolveDirectoryModel(providerId: string, modelId: string): unknown
+}
+
+/**
+ * 守望对象缺省解析（design.md「主候选的定义」）：
+ * 1. 显式 provider 优先（fetcher 可用性在 arm 配置段判，缺配置时报错列可守望）；
+ * 2. 无模型报错；
+ * 3. 物理 provider 模型取该 provider（current-model）；
+ * 4. 聚合路由：删除/停用报错；两级解析（route-target.ts）取 route-live / route-primary；
+ *    两级都解析不出报错，零进程启动。
+ */
+export function resolveWatchTarget(explicitProviderId: string | null, model: unknown, deps: WatchTargetDeps, now: Date): TargetResolution {
   if (explicitProviderId !== null) {
     return { ok: true, providerId: explicitProviderId, target: { kind: 'explicit' } }
   }
   const current = (model ?? null) as CurrentModelView | null
-  if (current === null || typeof current.provider !== 'string') {
+  if (current === null || typeof current.provider !== 'string' || isUnknownModelPlaceholder(current)) {
     return { ok: false, receipt: receipt('error', '当前会话没有选模型。用法：/quota-wait <provider-id> [<截止时刻>]') }
   }
-  if (current.provider === AGGREGATION_PROVIDER_ID) {
-    // 聚合路由的两级主候选解析（route-live / route-primary）归 B-route；trunk 显式报错
-    return { ok: false, receipt: receipt('error', '当前模型是聚合路由，请显式指定 provider。用法：/quota-wait <provider-id> [<截止时刻>]') }
+  if (current.provider !== AGGREGATION_PROVIDER_ID) {
+    return { ok: true, providerId: current.provider, target: { kind: 'current-model' } }
   }
-  return { ok: true, providerId: current.provider, target: { kind: 'current-model' } }
+  const routeId = typeof current.id === 'string' && current.id !== '' ? current.id : ''
+  if (routeId === '') {
+    return { ok: false, receipt: receipt('error', '当前模型路由无法识别。用法：/quota-wait <provider-id> [<截止时刻>]') }
+  }
+  const view = deps.getRouteView(routeId)
+  if (view === undefined || view.status !== 'active') {
+    return { ok: false, receipt: receipt('error', `模型路由 ${routeId} 已删除或已停用。用法：/quota-wait <provider-id> [<截止时刻>]`) }
+  }
+  const endpoint = resolveRouteWatchEndpoint(view.route, now, deps.readFreshQuotaSnapshots(now.getTime()), deps.resolveDirectoryModel)
+  if (!endpoint.ok) {
+    return { ok: false, receipt: receipt('error', `模型路由 ${routeId} 没有可守望端点（全部在时间窗外或不在模型目录）。用法：/quota-wait <provider-id> [<截止时刻>]`) }
+  }
+  return {
+    ok: true,
+    providerId: endpoint.providerId,
+    target: { kind: endpoint.tier, routeId, memberRef: endpoint.ref },
+  }
 }
 
 // ── 入参帧装配（api.md 入参帧字段表） ─────────────────────────────────
@@ -151,12 +210,20 @@ interface RunningWatch { // oe-exempt:20261207:framework:进程内存档契约�
   child: ReturnType<typeof spawn>
 }
 
+/** 守望服务装配面（index.ts 工厂注入：路由视图取注册状态、快照取 QuotaCacheReader）。 */
+export interface QuotaWatchServiceDeps { // oe-exempt:20261207:framework:服务装配面契约，单实现为设计终态
+  getRouteView(routeId: string): RouteView | undefined
+  readFreshQuotaSnapshots(nowMs: number): ReadonlyMap<string, RouteQuotaSnapshot>
+}
+
 export class QuotaWatchService {
   private readonly pi: ExtensionAPI
+  private readonly deps: QuotaWatchServiceDeps
   private readonly running = new Map<string, RunningWatch>()
 
-  constructor(pi: ExtensionAPI) {
+  constructor(pi: ExtensionAPI, deps: QuotaWatchServiceDeps) {
     this.pi = pi
+    this.deps = deps
   }
 
   /** providers.json / modelRegistry 的凭据查找装配（credential-chain 注入面）。 */
@@ -192,20 +259,39 @@ export class QuotaWatchService {
       return receipt('info', `守望已在运行：${untilPhrase(existing.untilMs)}。/quota-wait stop 可取消`)
     }
 
-    // 守望对象解析（主候选 1-3 步）
-    const target = resolveWatchTarget(input.explicitProviderId, ctx.model)
+    // 守望对象解析（主候选全四步：显式 / 无模型 / 物理 provider / 路由两级；
+    // 目录解析取本会话 modelRegistry，快照与路由视图由工厂注入）
+    const target = resolveWatchTarget(input.explicitProviderId, ctx.model, {
+      getRouteView: (routeId) => this.deps.getRouteView(routeId),
+      readFreshQuotaSnapshots: (nowMs) => this.deps.readFreshQuotaSnapshots(nowMs),
+      resolveDirectoryModel: (providerId, modelId) => ctx.modelRegistry.find(providerId, modelId),
+    }, new Date())
     if (!target.ok) return target.receipt
     const providerId = target.providerId
 
-    // provider quota 配置 + fetcher 配置（基线 ⊕ 远程覆盖）
+    // provider quota 配置 + fetcher 解析（基线 ⊕ 远程覆盖；fetcher 未配置按 preset
+    // 自动匹配——QuotaService.getFetcherForProvider 同序；解析不出列可守望 provider）
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? ''
+    const dataDir = resolveTaijiDataDir()
     const quota = readProviderQuotaConfig(agentDir, providerId)
-    if (quota === null || quota.fetcher === undefined || quota.fetcher === '' || quota.enabled === false) {
-      return receipt('error', `${providerId} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
+    if (quota === null || quota.enabled === false) {
+      return this.noFetcherReceipt(providerId, dataDir, agentDir)
     }
-    const fetcherConfig = buildFetcherConfigView(resolveTaijiDataDir()).get(quota.fetcher)
+    const fetcherView = buildFetcherConfigView(dataDir)
+    const fetcher = resolveWatchFetcherId({
+      quota,
+      providerId,
+      providerInfo: readProviderInfoTable(agentDir)[providerId],
+      fetcherIds: new Set(fetcherView.keys()),
+      presets: buildQuotaPresetView(dataDir),
+    })
+    if (!fetcher.ok) {
+      return this.noFetcherReceipt(providerId, dataDir, agentDir)
+    }
+    const fetcherConfig = fetcherView.get(fetcher.fetcherId)
     if (fetcherConfig === undefined) {
-      return receipt('error', `${providerId} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
+      // 防御分支：resolveWatchFetcherId 已保证 id 在视图内，正常控制流不可达
+      return this.noFetcherReceipt(providerId, dataDir, agentDir)
     }
 
     // 凭据（对比三选定：扩展取凭据经管道下发，CLI 不碰凭据）
@@ -227,7 +313,6 @@ export class QuotaWatchService {
       return receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`)
     }
 
-    const dataDir = resolveTaijiDataDir()
     const logPath = getQuotaWatchLogPath(dataDir, sessionId)
     mkdirSync(getQuotaWatchDir(dataDir, sessionId), { recursive: true })
     const logFd = openSync(logPath, 'a')
@@ -300,7 +385,23 @@ export class QuotaWatchService {
       })
     }
 
-    return receipt('info', `守望已启动：${providerId}，${untilPhrase(untilMs)}`)
+    return armSuccessReceipt(target.target, providerId, untilMs)
+  }
+
+  /**
+   * 「无额度查询配置」回执（api.md 回执表 provider 行 + design.md「主候选的定义」
+   * 第 1 步「列出可守望的 provider」）：列出 providers.json 里 quota 配置可解析到
+   * 在册 fetcher 的 provider（键序）；列表为空时省略该句。
+   */
+  private noFetcherReceipt(providerId: string, dataDir: string, agentDir: string): QuotaWatchReceipt {
+    const watchable = listWatchableProviderIds({
+      quotaTable: readProviderQuotaTable(agentDir),
+      providerInfoTable: readProviderInfoTable(agentDir),
+      fetcherIds: new Set(buildFetcherConfigView(dataDir).keys()),
+      presets: buildQuotaPresetView(dataDir),
+    })
+    const listing = watchable.length > 0 ? `。可守望的 provider：${watchable.join('、')}` : ''
+    return receipt('error', `${providerId} 无额度查询配置或无可用凭据${listing}。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
 
   /** pid 身份核验（宁不杀勿误杀：判活 + 启动时刻比对；登记缺值走秒级降级判据）。 */

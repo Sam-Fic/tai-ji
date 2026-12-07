@@ -54,6 +54,7 @@
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/retry-classification.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/route-matrix.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/route-target.test.ts",
     "extensions/universal/provider-live-sync/src/**",
     "extensions/universal/retry-rules/src/__tests__/pi-ai-vocabulary-parity.test.ts",
     "packages/runtime/src/services/__tests__/aggregation-new-route-binding.test.ts",

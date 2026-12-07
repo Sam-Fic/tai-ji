@@ -7,20 +7,25 @@
  *   JSON 依赖 resolveJsonModule，extensions tsconfig 未开启，故走 fs 读 + 双形态探测
  *   （bash-tool resolveFgWrapScriptPath 先例））。
  * - 远程：`<dataDir>/remote-config/quota-fetchers.json`（路径公式单源
- *   provider-store-paths）。**生产写方 = runtime remote-config 拉取器，磁盘形态 =
- *   缓存信封** `{version, checkedAt, source?, etags?, data}`（写侧 SSOT =
- *   runtime remote-config-fetch persistCache，data 段经 isQuotaFetchersRemoteConfig
- *   guard 后落盘）——本模块检测信封段（checkedAt 数字 + data 在场）取 `data` 段为
- *   覆盖表；裸表形态 `{version, fetchers}` 仅为探针 fixture 兼容保留（无 runtime
- *   在场的直写形态），信封检测优先于裸表字段。
+ * provider-store-paths）。**生产写方 = runtime remote-config 拉取器，磁盘形态 =
+ * 缓存信封** `{version, checkedAt, source?, etags?, data}`（写侧 SSOT =
+ * runtime remote-config-fetch persistCache，data 段经 isQuotaFetchersRemoteConfig
+ * guard 后落盘）——本模块检测信封段（checkedAt 数字 + data 在场）取 `data` 段为
+ * 覆盖表；裸表形态 `{version, fetchers}` 仅为探针 fixture 兼容保留（无 runtime
+ * 在场的直写形态），信封检测优先于裸表字段。
  * - 信封/裸表损坏（data 段或 fetchers 段非对象、version 不符）→ 覆盖视为缺席，
  *   回退纯基线（与 runtime 读缓存的 fail-safe 链尾一致，不静默产假数据）；元素级
  *   形状由 CLI 侧引擎 guard 拒绝（畸形条目进帧后首查 parse 失败退出，fail-visible）。
+ * - preset 视图（B-route：fetcher 未配置时的 preset 自动匹配数据源）：基线
+ *   QUOTA_PRESETS ⊕ 远程 presets 整体替换——与 runtime listQuotaPresets 同序语义
+ *   （远程 presets 段在场即整体替换基线，缺席/损坏回退基线；元素经 isQuotaPreset
+ *   逐条 guard，畸形元素随整段拒用，与 runtime 整体拒用回退基线同语义）。
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+import { isQuotaPreset, QUOTA_PRESETS, type QuotaPreset } from '@taiji/shared/quota-presets'
 import { getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
@@ -114,4 +119,45 @@ export function buildFetcherConfigView(dataDir: string): FetcherConfigView {
     }
   }
   return mergeFetcherConfigView(baseline, overlayFile)
+}
+
+// ── preset 视图（B-route：fetcher 未配置时的 preset 自动匹配数据源） ──────────
+
+/**
+ * 远程覆盖文件 → preset 表（纯函数，单测覆盖）：presets 段在场即整体替换基线
+ * （与 runtime listQuotaPresets 同序语义）；元素逐条 isQuotaPreset guard——畸形元素
+ * 随整段拒用（返回 null = 回退基线，与 runtime 整体拒用同语义）；段缺席 = null。
+ */
+export function overlayPresetsOf(file: unknown): readonly QuotaPreset[] | null {
+  if (!isPlainObject(file)) return null
+  let section: unknown
+  if (typeof file['checkedAt'] === 'number' && 'data' in file) {
+    const data = file['data']
+    if (!isPlainObject(data) || data['version'] !== 1) return null
+    section = data['presets']
+  } else {
+    if (file['version'] !== 1) return null
+    section = file['presets']
+  }
+  if (section === undefined) return null
+  if (!Array.isArray(section)) return null
+  if (!section.every(isQuotaPreset)) return null
+  return section as readonly QuotaPreset[]
+}
+
+/**
+ * preset 匹配权威（fs 适配）：基线 QUOTA_PRESETS ⊕ 远程 presets 整体替换。
+ * 与 runtime listQuotaPresets 同源同语义——匹配链不另立数据源。
+ */
+export function buildQuotaPresetView(dataDir: string): readonly QuotaPreset[] {
+  const overlayPath = getRemoteConfigCachePath(dataDir, 'quota-fetchers')
+  if (existsSync(overlayPath)) {
+    try {
+      const overlayPresets = overlayPresetsOf(JSON.parse(readFileSync(overlayPath, 'utf8')))
+      if (overlayPresets !== null) return overlayPresets
+    } catch {
+      logger.warn('quota-fetchers remote overlay is not valid JSON — baseline presets')
+    }
+  }
+  return QUOTA_PRESETS
 }

@@ -26,9 +26,29 @@ import { parseQuotaWaitArgs } from '../quota-watch/command.ts'
 import { resolveWatchTarget } from '../quota-watch/arm.ts'
 import { mergeFetcherConfigView, overlayFetchersOf } from '../quota-watch/fetcher-view.ts'
 import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
+import type { AggregationMember, AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 
 const NOW = Date.UTC(2026, 11, 7, 4, 0, 0)
 const MIN_LEAD = 20_000
+
+/** 路由 fixture（守望对象解析用最小面；穷举矩阵见 route-matrix.test.ts）。 */
+const memberFixture = (opts: Partial<AggregationMember>): AggregationMember => ({
+  id: 'm1',
+  providerId: 'prov-a',
+  modelId: 'ma-1',
+  type: 'none',
+  ...opts,
+})
+
+const routeFixture = (members: AggregationMember[]): AggregationRoute => ({
+  id: 'r1',
+  name: 'Route One',
+  modelId: 'r1',
+  enabled: true,
+  mode: 'advanced',
+  members,
+  specials: [],
+})
 
 // ── 状态机 ──────────────────────────────────────────────────────────────
 
@@ -242,27 +262,65 @@ describe('parseQuotaWaitArgs：文法分派（api.md 命令节）', () => {
   })
 })
 
-// ── 守望对象缺省解析（trunk 1-3 步） ───────────────────────────────────
+// ── 守望对象缺省解析（主候选定义全四步；路由两级解析细节见 route-target.test.ts） ──
 
-describe('resolveWatchTarget：主候选定义 trunk 面', () => {
+describe('resolveWatchTarget：主候选定义', () => {
+  const NEVER = new Date(2026, 11, 7, 12, 0, 0)
+  const stubDeps = () => ({
+    getRouteView: () => undefined,
+    readFreshQuotaSnapshots: () => new Map(),
+    resolveDirectoryModel: () => undefined,
+  })
+
   it('显式 provider 优先（kind=explicit）', () => {
-    const r = resolveWatchTarget('glm-4.6', { provider: 'aggregation' })
+    const r = resolveWatchTarget('glm-4.6', { provider: 'aggregation', id: 'r1' }, stubDeps(), NEVER)
     expect(r.ok && r.providerId === 'glm-4.6' && r.target.kind === 'explicit').toBe(true)
   })
 
-  it('无模型 → 报错回执', () => {
-    const r = resolveWatchTarget(null, undefined)
+  it('无模型 → 报错回执（undefined 与 pi 未选模型占位 provider/id/api=unknown 同判）', () => {
+    const r = resolveWatchTarget(null, undefined, stubDeps(), NEVER)
     expect(!r.ok && r.receipt.level === 'error').toBe(true)
+    const placeholder = resolveWatchTarget(null, { provider: 'unknown', id: 'unknown', api: 'unknown' }, stubDeps(), NEVER)
+    expect(!placeholder.ok && placeholder.receipt.text.includes('没有选模型')).toBe(true)
   })
 
   it('当前模型 provider 段非 aggregation → 取该 provider（kind=current-model）', () => {
-    const r = resolveWatchTarget(null, { provider: 'zai-coding-cn', id: 'glm-4.6' })
+    const r = resolveWatchTarget(null, { provider: 'zai-coding-cn', id: 'glm-4.6' }, stubDeps(), NEVER)
     expect(r.ok && r.providerId === 'zai-coding-cn' && r.target.kind === 'current-model').toBe(true)
   })
 
-  it('聚合路由（trunk 面）→ 回执请显式指定（两级解析归 B-route）', () => {
-    const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'aggregation/r1' })
-    expect(!r.ok && r.receipt.text.includes('聚合路由')).toBe(true)
+  it('聚合路由已删除/未注册 → 「已删除或已停用」回执', () => {
+    const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'r1' }, stubDeps(), NEVER)
+    expect(!r.ok && r.receipt.text.includes('已删除或已停用')).toBe(true)
+  })
+
+  it('聚合路由已停用 → 「已删除或已停用」回执', () => {
+    const deps = { ...stubDeps(), getRouteView: () => ({ status: 'disabled' as const }) }
+    const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'r1' }, deps, NEVER)
+    expect(!r.ok && r.receipt.text.includes('已删除或已停用')).toBe(true)
+  })
+
+  it('聚合路由两级都解析不出 → 「没有可守望端点」回执', () => {
+    const deps = {
+      ...stubDeps(),
+      getRouteView: () => ({ status: 'active' as const, route: routeFixture([memberFixture({ type: 'quota', quota: { thresholdPercent: 100 } })]) }),
+    }
+    const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'r1' }, deps, NEVER)
+    expect(!r.ok && r.receipt.text.includes('没有可守望端点')).toBe(true)
+  })
+
+  it('聚合路由第一级命中 → route-live + routeId/memberRef', () => {
+    const deps = {
+      ...stubDeps(),
+      getRouteView: () => ({ status: 'active' as const, route: routeFixture([memberFixture({ providerId: 'prov-a' })]) }),
+      resolveDirectoryModel: () => ({ id: 'x' }),
+    }
+    const r = resolveWatchTarget(null, { provider: 'aggregation', id: 'r1' }, deps, NEVER)
+    expect(r.ok && r.providerId === 'prov-a' && r.target.kind === 'route-live').toBe(true)
+    if (r.ok) {
+      expect(r.target.routeId).toBe('r1')
+      expect(r.target.memberRef).toBe('prov-a/ma-1')
+    }
   })
 })
 

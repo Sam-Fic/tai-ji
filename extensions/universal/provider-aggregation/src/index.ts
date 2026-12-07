@@ -456,8 +456,17 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 
 	// 守望服务（/quota-wait 命令：免模型启动独立子进程守望，G1/G2；命令与工具共用同一
 	// 处理函数——工具入口归 B-detect）。getter 形态与 scheduler 同款：registerCommand
-	// 在 factory 顶层，handler 执行时 service 已就绪。
-	const watchService = new QuotaWatchService(pi)
+	// 在 factory 顶层，handler 执行时 service 已就绪。路由视图读注册状态（requireActiveRoute
+	// 同序判别：删除 → 停用 → 定义），额度快照读 QuotaCacheReader（mtime 门 + 新鲜度过滤）。
+	const watchService = new QuotaWatchService(pi, {
+		getRouteView: (routeId) => {
+			if (state.deletedIds.has(routeId)) return { status: "deleted" }
+			if (state.disabledIds.has(routeId)) return { status: "disabled" }
+			const route = state.definitions.get(routeId)
+			return route !== undefined ? { status: "active", route } : { status: "deleted" }
+		},
+		readFreshQuotaSnapshots: (nowMs) => quotaReader.readFreshSnapshots(nowMs),
+	})
 	registerQuotaWaitCommand(pi, () => watchService)
 
 	// ① 工厂期全量注册（同步工厂体内——pending flush 先于 --model 解析，AS12）。
