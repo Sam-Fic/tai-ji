@@ -229,7 +229,10 @@ export function readWatchResult(dataDir: string, sessionId: string): WatchResult
   let raw: string
   try {
     raw = readFileSync(path, 'utf8')
-  } catch {
+  } catch (err) {
+    // probe 已确认常规文件，读失败几乎必然非 ENOENT：瞬时读失败会把可投递的
+    // recovered 结果误判为无结果收尾，必须留痕（与 state 读失败 warn 同形）
+    logger.warn(`quota-watch result read failed — treated as no result (${errText(err)})`)
     return null
   }
   try {
