@@ -67,6 +67,10 @@
    "types": "./src/domain/chat/index.ts",
    "import": "./src/domain/chat/index.ts"
   },
+  "./domain/chat/apply-entry": {
+   "types": "./src/domain/chat/apply-entry.ts",
+   "import": "./src/domain/chat/apply-entry.ts"
+  },
   "./domain/drawer": {
    "types": "./src/domain/drawer/index.ts",
    "import": "./src/domain/drawer/index.ts"

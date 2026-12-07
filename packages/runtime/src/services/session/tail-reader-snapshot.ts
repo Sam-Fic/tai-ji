@@ -5,7 +5,7 @@ import { resolveNoticeDisplay } from '@taiji/shared'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出；Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { isPiSessionId } from '@taiji/shared/session-store-paths'
-import { applyEntry, createInitialChatViewState, replayEntries } from '../../../../core/src/domain/chat/apply-entry.js'
+import { applyEntry, createInitialChatViewState, replayEntries } from '@taiji/core/domain/chat/apply-entry'
 /** reload 转换链输入的 entry 形态（从 infra/pi 函数签名派生，services 层不拼写 PiXxx 词汇）。 */
 type ReloadScopeEntry = Parameters<typeof applyEntryEndTimes>[1][number]
 type ReloadCustomEntry = Parameters<typeof backfillConvertedSegments>[1][number]
