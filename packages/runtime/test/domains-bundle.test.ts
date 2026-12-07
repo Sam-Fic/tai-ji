@@ -9710,7 +9710,9 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] agent_end 双发：message.complete + message.turn_complete 记录帧
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.type).toBe('message.turn_complete')
       expect(sent[0].type).toBe('message.complete')
       expect(sent[0].payload).toMatchObject({
         stopReason: 'end_turn',
@@ -9744,7 +9746,9 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] agent_end 双发：message.complete + message.turn_complete 记录帧
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.type).toBe('message.turn_complete')
       expect(sent[0].type).toBe('message.complete')
       expect(sent[0].payload).toMatchObject({
         stopReason: 'error',
@@ -9762,9 +9766,35 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] agent_end 双发：message.complete + message.turn_complete 记录帧
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.type).toBe('message.turn_complete')
       expect(sent[0].type).toBe('message.complete')
       expect((sent[0].payload as Record<string, unknown>).errorMessage).toBeUndefined()
+    })
+
+    it('stopReason=aborted → 追加 notice{turn-stopped} 记录帧（记录序在双发之后）', async () => {
+      dispatchOne_m3_m3(adapter, {
+        type: 'agent_end',
+        messages: [{ stopReason: 'aborted' }],
+      })
+      await flushAsync_m4_m4()
+
+      expect(sent).toHaveLength(3)
+      expect(sent[2]!.type).toBe('message.notice')
+      expect(sent[2]!.payload).toMatchObject({ kind: 'turn-stopped' })
+    })
+
+    it('stopReason=max_tokens → 追加 notice{turn-truncated} 且 details.stopReason 透传', async () => {
+      dispatchOne_m3_m3(adapter, {
+        type: 'agent_end',
+        messages: [{ stopReason: 'max_tokens' }],
+      })
+      await flushAsync_m4_m4()
+
+      expect(sent).toHaveLength(3)
+      expect(sent[2]!.type).toBe('message.notice')
+      expect(sent[2]!.payload).toMatchObject({ kind: 'turn-truncated', details: { stopReason: 'max_tokens' } })
     })
 
     // W1 空消息防御（自 handle-agent-end-empty-messages.test.ts 并入）：
@@ -9892,13 +9922,16 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] stream_error 双发：错误气泡 + notice{stream-error} 记录帧
+      expect(sent).toHaveLength(2)
       expect(sent[0].type).toBe('message.stream_error')
       // payload 形状与 shared/protocol 契约对齐：kind（分类）+ content（人类可读）
       expect(sent[0].payload).toMatchObject({
         kind: 'error',
         content: '401 Unauthorized: invalid api key',
       })
+      expect(sent[1]!.type).toBe('message.notice')
+      expect(sent[1]!.payload).toMatchObject({ kind: 'stream-error', text: '401 Unauthorized: invalid api key' })
     })
 
     it('aborted 分支：降级 noop 不产 stream_error 帧（中止由 agent_end stopReason 通路收尾）', async () => {

@@ -513,7 +513,7 @@ describe('RespawnOrchestrator（崩溃上报 + 惰性恢复 join）', () => {
   const fatesOf = (sessionId: string): RespawnFate[] =>
     fates.filter((e) => e.sessionId === sessionId).map((e) => e.fate)
 
-  it('crashExit：崩溃显式上报（terminal 发声）+ 登记 crashed；恢复成功经 facade 尾部出口推恰好一条 session.restored', async () => {
+  it('crashExit：崩溃显式上报（terminal 发声）+ 登记 crashed；恢复成功经 facade 尾部出口推 session.restored + 记录化 notice', async () => {
     const deps = createDeps()
     const orchestrator = new RespawnOrchestrator(deps)
     wireFacadeContract(deps, orchestrator)
@@ -523,13 +523,18 @@ describe('RespawnOrchestrator（崩溃上报 + 惰性恢复 join）', () => {
     // 崩溃发声（显式上报）
     expect(fatesOf('s1')).toEqual(['terminal'])
 
-    // 用户手动恢复（restore 内核 = facade 契约）：成功出口发布恰好一条
+    // 用户手动恢复（restore 内核 = facade 契约）：成功出口发布 session.restored（ring /
+    // 重订阅）+ 记录化 pi-respawn notice（chat-log T-b2 对话流投影载体）两条
     await orchestrator.ensureRestored('s1')
-    expect(deps.publish).toHaveBeenCalledTimes(1)
+    expect(deps.publish).toHaveBeenCalledTimes(2)
     const [sid, msg] = deps.publish.mock.calls[0] as [string, ServerMessage]
     expect(sid).toBe('s1')
     expect(msg.type).toBe('session.restored')
     expect(msg.payload).toMatchObject({ sessionId: 's1', attempts: 1 })
+    const [noticeSid, notice] = deps.publish.mock.calls[1] as [string, ServerMessage]
+    expect(noticeSid).toBe('s1')
+    expect(notice.type).toBe('message.notice')
+    expect(notice.payload).toMatchObject({ sessionId: 's1', kind: 'pi-respawn', variant: 'restored' })
   })
 
   it('crashExit 时 in-flight 恢复在跑 → 静默（recovered，session 将复活）', async () => {
@@ -608,14 +613,18 @@ describe('RespawnOrchestrator（崩溃上报 + 惰性恢复 join）', () => {
     expect(deps.publish).not.toHaveBeenCalled()
   })
 
-  it('crashExit 重复调用：重复登记幂等（Set 语义），恢复成功仍只发布一条', () => {
+  it('crashExit 重复调用：重复登记幂等（Set 语义），恢复成功仍只发一组（session.restored + notice）', () => {
     const deps = createDeps()
     const orchestrator = new RespawnOrchestrator(deps)
     orchestrator.crashExit('s1')
     orchestrator.crashExit('s1')
     expect(fatesOf('s1')).toEqual(['terminal', 'terminal'])
     orchestrator.onRestoreSuccess('s1')
-    expect(deps.publish).toHaveBeenCalledTimes(1)
+    expect(deps.publish).toHaveBeenCalledTimes(2)
+    expect(deps.publish.mock.calls.map(([, m]) => (m as ServerMessage).type)).toEqual([
+      'session.restored',
+      'message.notice',
+    ])
   })
 })
 });

@@ -989,8 +989,10 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
    *
    * 场景：subscribe 后继续 publish，验证新事件自动推给已订阅的 ws。
    * wave:perf-w06（D5-1）：transient 类（text_delta）不入 ring 但 live push 照常直传（无 seq）。
+   * [chat-log perf-batch] 逐条 text_delta 在同拍批内合并为 message.delta_batch，拍尾
+   * （queueMicrotask checkpoint）才投递——断言前让出一次微任务。
    */
-  it('TC3: live push after subscribe delivers new events to subscribed ws', () => {
+  it('TC3: live push after subscribe delivers new events to subscribed ws', async () => {
     // 先发布 2 条（1 条 stream + 1 条 transient——ring 只存前者）
     bus.publish(NEW_ID, makeMsg('message.message_start', { sessionId: NEW_ID }))
     bus.publish(NEW_ID, makeMsg('message.text_delta', { sessionId: NEW_ID, delta: 'initial' }))
@@ -1002,17 +1004,19 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     expect(result.snapshot).toHaveLength(1)
     expect(result.lastSeq).toBe(1)
 
-    // 清除 subscribe 期间的 send 记录
+    // 让同拍批在拍尾冲刷落地，再清除 subscribe 期间的 send 记录
+    await Promise.resolve()
     vi.mocked(ws.send).mockClear()
 
     // 继续发布新事件（live push）
     bus.publish(NEW_ID, makeMsg('message.text_delta', { sessionId: NEW_ID, delta: ' live' }))
+    await Promise.resolve()
 
-    // ws 应该收到 live push（transient 直传）
+    // ws 应该收到 live push（同拍批帧）
     expect(ws.send).toHaveBeenCalledTimes(1)
     const sentPayload = JSON.parse(vi.mocked(ws.send).mock.calls[0]![0]) as ServerMessage
-    expect(sentPayload.type).toBe('message.text_delta')
-    expect((sentPayload.payload as { delta?: string }).delta).toBe(' live')
+    expect(sentPayload.type).toBe('message.delta_batch')
+    expect((sentPayload.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual([' live'])
     expect(sentPayload.seq).toBeUndefined() // transient 不分配 seq
   })
 
@@ -1020,8 +1024,9 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
    * TC4: 多个 ws 同时订阅新 session，都收到 broadcast。
    *
    * 场景：bus.publish 对所有 subscribers 广播。
+   * [chat-log perf-batch] text_delta 同拍合并为 message.delta_batch，拍尾微任务投递。
    */
-  it('TC4: multiple ws subscribers all receive broadcast on publish', () => {
+  it('TC4: multiple ws subscribers all receive broadcast on publish', async () => {
     const ws1 = createMockBusClient()
     const ws2 = createMockBusClient()
     const ws3 = createMockBusClient()
@@ -1032,19 +1037,20 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     bus.subscribe(NEW_ID, ws3)
 
     // 发布事件
-    const event = makeMsg('message.text_delta', { sessionId: NEW_ID, delta: 'broadcast' })
-    bus.publish(NEW_ID, event)
+    bus.publish(NEW_ID, makeMsg('message.text_delta', { sessionId: NEW_ID, delta: 'broadcast' }))
+    await Promise.resolve()
 
     // 所有 ws 都应收到
     expect(ws1.send).toHaveBeenCalledTimes(1)
     expect(ws2.send).toHaveBeenCalledTimes(1)
     expect(ws3.send).toHaveBeenCalledTimes(1)
 
-    // 内容一致
-    const expected = JSON.stringify(event)
-    expect(vi.mocked(ws1.send).mock.calls[0]![0]).toBe(expected)
-    expect(vi.mocked(ws2.send).mock.calls[0]![0]).toBe(expected)
-    expect(vi.mocked(ws3.send).mock.calls[0]![0]).toBe(expected)
+    // 内容一致（同拍批帧，正文在 deltas[0].text）
+    for (const ws of [ws1, ws2, ws3]) {
+      const payload = JSON.parse(vi.mocked(ws.send).mock.calls[0]![0]) as ServerMessage
+      expect(payload.type).toBe('message.delta_batch')
+      expect((payload.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual(['broadcast'])
+    }
   })
 
   /**
@@ -1134,6 +1140,9 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     bus.publish(NEW_ID, makeMsg('message.text_delta', { sessionId: NEW_ID, delta: ' new session' }))
     bus.publish(NEW_ID, makeMsg('message.complete', { sessionId: NEW_ID, role: 'assistant' }))
 
+    // [chat-log perf-batch] 同拍 delta 批在微任务拍尾冲刷（此时无订阅者，不投递给任何连接）
+    await Promise.resolve()
+
     // ── Step 5: renderer subscribe(newId) ──
     // 此时 renderer 收到 handoffComplete → selectSession(newId) → subscribeSession(newId)
     const ws = createMockBusClient()
@@ -1151,12 +1160,13 @@ describe('Handoff + MessageBus integration (BLOCKER-1)', () => {
     // ── Step 7: subscribe 后继续 publish（live push）──
     vi.mocked(ws.send).mockClear()
     bus.publish(NEW_ID, makeMsg('message.text_delta', { sessionId: NEW_ID, delta: ' (continued)' }))
+    await Promise.resolve()
 
-    // ws 收到 live push
+    // ws 收到 live push（同拍批帧）
     expect(ws.send).toHaveBeenCalledTimes(1)
     const sentPayload = JSON.parse(vi.mocked(ws.send).mock.calls[0]![0]) as ServerMessage
-    expect(sentPayload.type).toBe('message.text_delta')
-    expect((sentPayload.payload as { delta?: string }).delta).toBe(' (continued)')
+    expect(sentPayload.type).toBe('message.delta_batch')
+    expect((sentPayload.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual([' (continued)'])
   })
 
   /**

@@ -4,6 +4,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TailReader, type TailReaderDeps, type TailReaderSnapshot } from '../tail-reader.js'
 import { readTailFileIdentityInfo, scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '../tail-reader-file.js'
+import { BlockTextTracker } from '../event-interpreter-block-tracker.js'
+import { TailReaderFileIndex } from '../tail-reader-file-index.js'
+import { SessionChatLogBinding } from '../chat-log-binding.js'
+import { digestOf, frameKey, frameRoleAndDigest, lineMatchesPending, messageRole, shortDigest, tailLineRole, withoutLegacyFields } from '../tail-reader-frame.js'
 
 let root: string
 
@@ -316,5 +320,135 @@ describe('prune wave1 · 常规文件守卫下的读路径（B5-1 补充）', ()
     expect(pushed).toHaveLength(0)
     // 置换前有上一良好缓存：装配回退该视图，绝不产出空快照
     expect(snapshot.messages.map((message) => message.id)).toEqual(['u1'])
+  })
+})
+
+// ── [chat-log] 块累积偏移锚 / 文件索引 clientUuid 映射 / 绑定门面（装配分支覆盖） ──
+describe('[chat-log] block tracker / file index / binding 装配分支', () => {
+  it('BlockTextTracker.accumulate：二次 delta 返回块内绝对偏移锚', () => {
+    const tracker = new BlockTextTracker()
+    tracker.reset('m-anchor')
+    expect(tracker.accumulate('text', 0, 'ab')).toEqual({ key: 'm-anchor', from: 0 })
+    expect(tracker.accumulate('text', 0, 'cd')).toEqual({ key: 'm-anchor', from: 2 })
+  })
+
+  it('TailReaderFileIndex.note：taiji.client-msg-id 映射入表并推进 revision', () => {
+    const index = new TailReaderFileIndex()
+    index.note({
+      ordinal: 1,
+      entryId: 'e-line',
+      type: 'custom',
+      entry: {
+        type: 'custom',
+        id: 'e-line',
+        parentId: null,
+        timestamp: '2026-01-01T00:00:00Z',
+        customType: 'taiji.client-msg-id',
+        data: { userEntryId: 'u-1', clientUuid: 'c-1' },
+      },
+      bytes: 1,
+      oversize: false,
+    })
+    expect(index.clientUuids().get('u-1')).toBe('c-1')
+    expect(index.clientUuidRevision).toBe(1)
+  })
+
+  it('SessionChatLogBinding：未绑定 port = undefined，bind 后暴露可消费的日志端口', () => {
+    const binding = new SessionChatLogBinding()
+    expect(binding.port).toBeUndefined()
+    binding.bind({ tailReaders: {} as never })
+    expect(binding.port).toBeDefined()
+  })
+})
+
+// ── [chat-log C7-6] 待确认匹配原语（tail-reader-frame 纯函数族） ──
+describe('[chat-log] tail-reader-frame 角色/摘要/待确认匹配', () => {
+  it('shortDigest：FNV-1a 32 位十六进制串（稳定且区分输入）', () => {
+    expect(shortDigest('abc')).toMatch(/^[0-9a-f]+$/)
+    expect(shortDigest('abc')).toBe(shortDigest('abc'))
+    expect(shortDigest('abc')).not.toBe(shortDigest('abd'))
+  })
+
+  it('messageRole：custom_message / message 四角色 / custom 字段 / 非法形态', () => {
+    expect(messageRole({ type: 'custom_message' })).toBe('custom')
+    expect(messageRole({ type: 'other' })).toBeUndefined()
+    expect(messageRole({ type: 'message', message: 'not-record' })).toBeUndefined()
+    expect(messageRole({ type: 'message', message: { role: 'user' } })).toBe('user')
+    expect(messageRole({ type: 'message', message: { role: 'custom' } })).toBe('custom')
+    expect(messageRole({ type: 'message', message: { role: 'assistant', customType: 'x' } })).toBe('custom')
+    expect(messageRole({ type: 'message', message: { role: 'nope' } })).toBeUndefined()
+  })
+
+  it('tailLineRole：非超阈值走 messageRole；超阈值走 type/role 轻量字段', () => {
+    expect(tailLineRole({ entry: { type: 'message', message: { role: 'user' } } } as never)).toBe('user')
+    expect(tailLineRole({ oversize: true, type: 'custom_message' } as never)).toBe('custom')
+    expect(tailLineRole({ oversize: true, role: 'toolResult' } as never)).toBe('toolResult')
+    expect(tailLineRole({ oversize: true, role: 'unknown' } as never)).toBeUndefined()
+  })
+
+  it('digestOf：custom 取 customType/content（message 包裹或 entry 直取），其余取 message', () => {
+    const customDirect = digestOf({ type: 'custom_message', customType: 'c', content: 'x' }, 'custom')
+    expect(customDirect).toBe(JSON.stringify({ customType: 'c', content: 'x' }))
+    const customWrapped = digestOf({ type: 'message', message: { role: 'custom', customType: 'c2', content: 'y' } }, 'custom')
+    expect(customWrapped).toBe(JSON.stringify({ customType: 'c2', content: 'y' }))
+    const normal = digestOf({ type: 'message', message: { role: 'user', content: 'z' } }, 'user')
+    expect(normal).toBe(JSON.stringify({ role: 'user', content: 'z' }))
+  })
+
+  it('frameRoleAndDigest：入口形态拒绝 / 正常摘要 / 超阈值摘要置空（两档）', () => {
+    expect(frameRoleAndDigest({ type: 'message.entry_appended', payload: {} } as never)).toBeUndefined()
+    expect(frameRoleAndDigest({ type: 'message.entry_appended', payload: { entry: { type: 'other' } } } as never)).toBeUndefined()
+
+    const ok = frameRoleAndDigest({ type: 'message.entry_appended', payload: { entry: { type: 'message', message: { role: 'user', content: 'hi' } } } } as never)
+    expect(ok).toMatchObject({ role: 'user', digest: JSON.stringify({ role: 'user', content: 'hi' }) })
+
+    const huge = frameRoleAndDigest({
+      type: 'message.entry_appended',
+      payload: { entry: { type: 'message', message: { role: 'assistant', content: 'x'.repeat(300_000) } } },
+    } as never)
+    expect(huge).toMatchObject({ role: 'assistant', digest: '' })
+
+    const nearLimit = frameRoleAndDigest({
+      type: 'message.entry_appended',
+      payload: {
+        entry: {
+          type: 'message',
+          id: 'e',
+          parentId: null,
+          timestamp: 't',
+          padding: 'p'.repeat(3_000),
+          message: { role: 'assistant', content: 'y'.repeat(259_900) },
+        },
+      },
+    } as never)
+    expect(nearLimit).toMatchObject({ role: 'assistant', digest: '' })
+  })
+
+  it('lineMatchesPending：超阈值弱匹配 / 空摘要拒绝 / custom 与普通角色摘要匹配', () => {
+    const base = { key: 'k', bytes: 600, frame: {} as never, forwarded: false }
+    expect(lineMatchesPending({ oversize: true, role: 'assistant', bytes: 500 } as never, { ...base, role: 'assistant', digest: '' })).toBe(true)
+    expect(lineMatchesPending({ oversize: true, role: 'assistant', bytes: 100 } as never, { ...base, role: 'assistant', digest: '' })).toBe(false)
+    expect(lineMatchesPending({ oversize: false, entry: { type: 'message', message: { role: 'user' } } } as never, { ...base, role: 'user', digest: '' })).toBe(false)
+
+    const customDigest = digestOf({ type: 'custom_message', customType: 'c', content: 'x' }, 'custom')
+    expect(lineMatchesPending({ entry: { type: 'custom_message', customType: 'c', content: 'x' } } as never, { ...base, role: 'custom', digest: customDigest })).toBe(true)
+    expect(lineMatchesPending({ entry: { type: 'message', message: { role: 'user' } } } as never, { ...base, role: 'custom', digest: customDigest })).toBe(false)
+
+    const userDigest = digestOf({ type: 'message', message: { role: 'user', content: 'hi' } }, 'user')
+    expect(lineMatchesPending({ entry: { type: 'message', message: { role: 'user', content: 'hi' } } } as never, { ...base, role: 'user', digest: userDigest })).toBe(true)
+    expect(lineMatchesPending({ entry: { type: 'message', message: { role: 'assistant', content: 'hi' } } } as never, { ...base, role: 'user', digest: userDigest })).toBe(false)
+    expect(lineMatchesPending({ entry: { notMessage: true } } as never, { ...base, role: 'user', digest: userDigest })).toBe(false)
+  })
+
+  it('frameKey：key / messageId / 空串按角色分流（assistant 空串，其余 m-uuid）', () => {
+    expect(frameKey({ type: 'x', payload: { key: 'k1' } } as never, 'user')).toBe('k1')
+    expect(frameKey({ type: 'x', payload: { messageId: 'm1' } } as never, 'user')).toBe('m1')
+    expect(frameKey({ type: 'x', payload: { key: '' } } as never, 'assistant')).toBe('')
+    expect(frameKey({ type: 'x', payload: {} } as never, 'user')).toMatch(/^m-[0-9a-f-]{36}$/)
+    expect(frameKey({ type: 'x', payload: 'not-record' } as never, 'assistant')).toBe('')
+  })
+
+  it('withoutLegacyFields：剥除 seq / epoch，其余原样', () => {
+    expect(withoutLegacyFields({ sessionId: 's', seq: 1, epoch: 2, text: 't' })).toEqual({ sessionId: 's', text: 't' })
   })
 })

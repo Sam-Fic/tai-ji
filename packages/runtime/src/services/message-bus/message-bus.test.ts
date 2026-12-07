@@ -925,3 +925,54 @@ describe('MessageBus', () => {
     expect(s1.stateSnapshot[0]).not.toBe(s2.stateSnapshot[0])
   })
 })
+
+// ── [chat-log] 出站口装配 + body 订阅选择性出站（perf-batch P4，增量覆盖率补齐） ──
+describe('[chat-log] chatLog 出站口与 body 订阅', () => {
+  it('setChatLogFrameObserver / setChatLogFrameEnricher 注入生效：notice 帧经观察口与富化口', () => {
+    const bus = new MessageBus()
+    const observer = vi.fn()
+    const enricher = vi.fn()
+    bus.setChatLogFrameObserver(observer)
+    bus.setChatLogFrameEnricher(enricher)
+
+    bus.publish('sid-log', createMockMessage('message.notice', { key: 'n-1', kind: 'turn-stopped' }))
+
+    expect(observer).toHaveBeenCalledWith('sid-log', expect.objectContaining({ type: 'message.notice' }))
+    expect(enricher).toHaveBeenCalledWith('sid-log', expect.objectContaining({ type: 'message.notice' }))
+  })
+
+  it('subscribeBody 后 thinking delta 按连接选择性出站（批帧携带订阅块；transient 不占 seq）', async () => {
+    const bus = new MessageBus()
+    const client = createMockClient()
+    bus.subscribe('sid-body', client)
+    bus.subscribeBody('sid-body', client, 'msg-1', 3)
+
+    bus.publish('sid-body', createMockMessage('message.thinking_delta', { key: 'msg-1', contentIndex: 3, delta: '思' }))
+    await Promise.resolve()
+
+    expect(client.sent).toHaveLength(1)
+    const frame = JSON.parse(client.sent[0]!) as ServerMessage
+    expect(frame.type).toBe('message.delta_batch')
+    expect((frame.payload as { deltas?: unknown[] }).deltas).toHaveLength(1)
+    expect(bus.lastSeq('sid-body')).toBe(0)
+  })
+})
+
+describe('[chat-log] legacy 会话级 ack + body 订阅选择性广播', () => {
+  it('ack 追平后 legacy 批走按连接挑帧广播（broadcastSelective）', async () => {
+    const bus = new MessageBus()
+    const client = createMockClient()
+    bus.subscribe('sid-legacy', client)
+    bus.subscribeBody('sid-legacy', client, 'msg-7', 1)
+    // 会话级 ack（无 client）= legacy 背压簿记：everAcked 置位，拍尾不再扣留
+    bus.acknowledge('sid-legacy', 100)
+
+    bus.publish('sid-legacy', createMockMessage('message.thinking_delta', { key: 'msg-7', contentIndex: 1, delta: '想' }))
+    await Promise.resolve()
+
+    expect(client.sent).toHaveLength(1)
+    const frame = JSON.parse(client.sent[0]!) as ServerMessage
+    expect(frame.type).toBe('message.delta_batch')
+    expect((frame.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual(['想'])
+  })
+})
