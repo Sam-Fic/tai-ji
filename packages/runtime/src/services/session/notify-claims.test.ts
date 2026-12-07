@@ -319,7 +319,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     expect(l.onRespond(P, 'sm-d3', true)).toBe('deleted')
     // abort 后 await 间隙的 settled('stopped') 不得抢先兑现
     expectSilentSettle(l, 'stopped')
-    expect(l.undeliveredCount(S)).toBe(0)
+    expect(l.undeliveredCount(S, P)).toBe(0)
     expect(l.count()).toBe(1) // lifetime 不受 abort 影响
   })
 
@@ -358,7 +358,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     expect(late.terminated).toHaveLength(0)
     expect(late.targets).toHaveLength(0)
     expect(l.clearSession(S)).toBe(0) // 全部已删，清剩余计数器
-    expect(l.undeliveredCount(S)).toBe(0)
+    expect(l.undeliveredCount(S, P)).toBe(0)
   })
 
   it('D7a 父 pi 死亡 → 批量 orphaned + warn 素材 + undeliveredResults 计数（触发器②）', () => {
@@ -371,7 +371,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     expect(ob.orphaned.every((v) => v.state === 'orphaned')).toBe(true)
     // warn 素材（notifyId/sessionId）齐备；触发器② 不产 respond（父进程已死）
     expect(ob.orphaned.map((v) => v.notifyId).sort()).toEqual(['sm-d7a-1', 'sm-d7a-2', 'sm-d7a-lt'])
-    expect(l.undeliveredCount(S)).toBe(3)
+    expect(l.undeliveredCount(S, P)).toBe(3)
     // 父重启收尾路径：迟到 watch → 精确 orphaned 应答（记录在 TTL ≥10min 窗口内仍在）
     const routing = l.openWatch(P, 'sm-d7a-1', 'w-restart')
     expect(routing.action).toBe('respond')
@@ -471,7 +471,7 @@ describe('D10-E 结构性（附E E1-E8）', () => {
     expect(l.count()).toBe(0)
     expect(l.disarmDeliveryFailed(P, 'sm-e7')).toBe(false) // 已删：重复 disarm 幂等拒绝
     expectSilentSettle(l, 'done')
-    expect(l.undeliveredCount(S)).toBe(0)
+    expect(l.undeliveredCount(S, P)).toBe(0)
     expect(l.openWatch(P, 'sm-e7', 'w-e7')).toEqual({ action: 'fail-closed' }) // 迟到开表静默
   })
 

@@ -13,7 +13,7 @@
  * 2. 文案断言段：挂 u-copy-rewrite 的 commit 门——COPY_READY = 六个现有工具
  *    description 均含 "## Example"；copy 落地前整段 skip，落地后自动生效。
  *    内容：8 工具 description 含 Example 段、含 sessionId 参数的 6 工具其
- *    sessionId 字段说明含 list_my_sessions 来源句式、description 零 "times out"
+ *    sessionId 字段说明含 list_sessions 来源句式、description 零 "times out"
  *    （P0 漂移词禁入）、环境行统一短语 "hangs forever" 在场。
  *
  * 框架：vitest（禁 node:test）。
@@ -76,7 +76,7 @@ const ALL_TOOL_NAMES = [
 	"create_managed_session",
 	"send_to_session",
 	"read_session_history",
-	"list_my_sessions",
+	"list_sessions",
 	"get_session_status",
 	"abort_session",
 	"delete_session",
@@ -98,7 +98,7 @@ const LEGACY_SIX = [
 	"create_managed_session",
 	"send_to_session",
 	"read_session_history",
-	"list_my_sessions",
+	"list_sessions",
 	"get_session_status",
 	"abort_session",
 ] as const;
@@ -161,14 +161,14 @@ describe.skipIf(!COPY_READY)("文案断言段：8 工具文案契约（u-copy-re
 		}
 	});
 
-	it("sessionId 参数 6 工具：sessionId 字段说明含 list_my_sessions 来源句式", () => {
+	it("sessionId 参数 6 工具：sessionId 字段说明含 list_sessions 来源句式", () => {
 		for (const name of SESSION_ID_TOOLS) {
 			const sessionId = schemaProperties(name).sessionId;
 			if (!isRecord(sessionId)) throw new Error(`${name} schema 缺 sessionId 参数`);
 			expect(
 				sessionId.description,
 				`${name} sessionId 字段说明缺 id 来源句式`,
-			).toContain("list_my_sessions");
+			).toContain("list_sessions");
 		}
 	});
 

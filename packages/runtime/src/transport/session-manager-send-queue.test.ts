@@ -116,8 +116,9 @@ function makeHarness(overrides: {
     getSession: vi.fn().mockReturnValue({ id: 'child-1', modelId: 'm/x' }),
     sendMessage: vi.fn(),
     getHistory: vi.fn(),
-    // 归属校验材料：s1 是发起方 parent-1 的 managed child（真实路径 getSummary 返回
-    // toSummary 透传的 spawnSource/parentAgentSessionId）
+    // 存在性门材料：s1 在内存 Map 在册即放行（session-free-interconnect：send 按「内存在册 ‖
+    // 磁盘扫描在册」判存在，不再校验 spawnSource/parentAgentSessionId；getSummary 返回的
+    // spawnSource/parentAgentSessionId 仅作数据保真，不参与门判定）
     getSummary: vi.fn().mockImplementation((sid: string) =>
       sid === 's1'
         ? { id: 's1', status: 'active', spawnSource: 'agent', parentAgentSessionId: 'parent-1' }

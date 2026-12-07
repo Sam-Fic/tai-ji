@@ -107,16 +107,30 @@ describe("U5-A3 tool-schema", () => {
 		});
 	});
 
-	describe("list_my_sessions", () => {
-	it("has no required parameters", () => {
-		const s = schemas.list_my_sessions;
+	describe("list_sessions", () => {
+	it("has no required parameters (four nav fields all optional)", () => {
+		const s = schemas.list_sessions;
 		expect(s.type).toBe("object");
-		// TypeBox 对空 Object 省略 required 键（探针核实：Type.Object({}) →
-		// { type:"object", properties:{} }，无 required 字段）——「无必填参数」语义 =
+		// TypeBox 对全可选 Object 省略 required 键（探针核实：全字段 Type.Optional 时
+		// 无 required 字段）——「无必填参数」语义 =
 		// required 缺省或空数组，二者都必须被断言覆盖（原 if 条件断言在缺省形态下
 		// 零断言执行，永不失败）
 		const required = s.required as string[] | undefined;
 		expect(required ?? []).toHaveLength(0);
+	});
+
+	it("has the four optional nav fields with correct types (search/includeArchived/limit/offset)", () => {
+		const props = schemas.list_sessions.properties as Record<string, Record<string, unknown>>;
+		expect(props.search).toMatchObject({ type: "string" });
+		expect(props.includeArchived).toMatchObject({ type: "boolean" });
+		expect(props.limit).toMatchObject({ type: "number" });
+		expect(props.offset).toMatchObject({ type: "number" });
+		// 四字段全部可选（分页/检索/归档可见性都是导航便利，不进 required）
+		const required = (schemas.list_sessions.required as string[] | undefined) ?? [];
+		expect(required).not.toContain("search");
+		expect(required).not.toContain("includeArchived");
+		expect(required).not.toContain("limit");
+		expect(required).not.toContain("offset");
 	});
 	});
 

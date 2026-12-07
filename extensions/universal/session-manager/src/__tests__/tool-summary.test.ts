@@ -73,9 +73,9 @@ describe("execute 组装 details.summary（八工具文案）", () => {
 		).toBe("Read history of s1 · 3 entries");
 	});
 
-	it("list_my_sessions：sessions 计数", async () => {
-		expect(await summaryOf("list_my_sessions", {}, { sessions: [{ id: "s1" }, { id: "s2" }] })).toBe(
-			"Listed 2 managed sessions",
+	it("list_sessions：sessions 计数", async () => {
+		expect(await summaryOf("list_sessions", {}, { sessions: [{ id: "s1" }, { id: "s2" }] })).toBe(
+			"Listed 2 sessions",
 		);
 	});
 
@@ -122,8 +122,8 @@ describe("toSummary 数据缺失分支（形状漂移退化为短文案，不抛
 		expect(await summaryOf("read_session_history", { sessionId: "s1" }, { truncated: false })).toBe("Read history of s1");
 	});
 
-	it("list_my_sessions：sessions 非数组 → 无计数", async () => {
-		expect(await summaryOf("list_my_sessions", {}, { sessions: "bad" })).toBe("Listed managed sessions");
+	it("list_sessions：sessions 非数组 → 无计数", async () => {
+		expect(await summaryOf("list_sessions", {}, { sessions: "bad" })).toBe("Listed sessions");
 	});
 
 	it("get_session_status：status 缺失 → Status of <sessionId>", async () => {

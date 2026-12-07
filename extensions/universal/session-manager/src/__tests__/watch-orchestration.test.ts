@@ -276,7 +276,7 @@ describe("arm（send/create → pending:register + watch 开表）", () => {
 		h.actionResults.list = () =>
 			JSON.stringify({ sessions: [{ id: "c1", label: "restored-label" }], undeliveredResults: 0 });
 		h.actionResults.send = () => SEND_OK;
-		await runToolCall(h, "list_my_sessions", {});
+		await runToolCall(h, "list_sessions", {});
 		await runToolCall(h, "send_to_session", { sessionId: "c1", prompt: "x" });
 		await flushMicrotasks();
 		const regs = registersOf(h);

@@ -10,13 +10,14 @@
  *
  * notify-once 桥接（设计 U3）：本 handler 是债权状态机（ClaimLedger）的受理侧——
  * send/create 受理点 arm、watch 单键寻址路由（fail-closed / wait / catch-up 三分支）、
- * handleAbort 入口同步抹除、respond 前二次归属校验；state→协议 reason 的词形映射
+ * handleAbort 入口同步抹除、respond 前二次存在性校验；state→协议 reason 的词形映射
  * （toWatchRespondPayload）、respond 回执循环（deliverRespondTargets）与终局死亡收尾序列
  * （settleClaimsOnDeath）以导出函数形态供组合根 index.ts 共用（settle/death 路径），
  * 保证映射与收尾序列各自单点。
  *
- * [架构备注，PR #189 review] 本 handler 承载业务编排（归属校验 / list 过滤 / history
- * tailTurns 截断；notify-once 导出助手 collectStderrTail / toWatchRespondPayload /
+ * [架构备注，PR #189 review] 本 handler 承载业务编排（存在性门 / list 组装（合并/检索/
+ * 分页/发起方维度计数）/ history tailTurns 截断；notify-once 导出助手 collectStderrTail /
+ * toWatchRespondPayload /
  * deliverRespondTargets / settleClaimsOnDeath 供组合根 index.ts 反向 import 共用，及
  * node:crypto randomUUID 的 lifetimeNotifyId 生成），与 transport「纯路由」定义有偏差；
  * 迁移 services/session/（interface 经 ports 暴露）是既定方向、待后续 wave——助手与
@@ -25,6 +26,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { ISessionService } from '../interfaces.js'
+import type { SessionSummary } from '@taiji/shared'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 // 通知债权状态机（u-claims）：本 handler 是其唯一受理侧消费方；组合根 index.ts 经
 // 本模块导出的映射/回执助手（toWatchRespondPayload 等）消费同一批素材。
@@ -63,6 +65,7 @@ import type {
   SessionManagerHistoryResult,
   SessionManagerStatusResult,
   SessionManagerListResult,
+  SessionManagerSessionSummary,
   SessionManagerAbortResult,
   SessionManagerDeleteResult,
   SessionManagerArchiveResult,
@@ -76,16 +79,37 @@ const SEND_UNREACHABLE_HINT =
   'target session unreachable; retry send_to_session after checking get_session_status'
 
 /**
- * delete/archive 归属校验失败的统一文案（session-manager-archive-delete 设计决策 6）：
- * 一句话涵盖越权 / 已归档 / 已删除三类不可达——不区分具体成因，防非属主借差异化
- * 文案探测 sessionId 存在性（与 status 的 not_found 折叠同源语义）。区别于 send 等既有
- * action 的 'target session is not managed by this agent'（行为保持不动）。
+ * 按 sessionId 寻址的 action 在目标不在册时的统一文案（session-free-interconnect）：
+ * 「不在册」一句话涵盖未知 / 已删除 / 已归档三类不可达（归档态不可被 agent 寻址，
+ * 恢复归用户）——不区分具体成因，防借差异化文案探测 sessionId 存在性。归属维度已
+ * 退役（任意会话互操作）：在册（内存 summary 或磁盘扫描）即放行，不在册即本文案。
  */
-const TARGET_NOT_OWNED_ERROR = 'target session not found or not managed by this agent'
+const TARGET_NOT_FOUND_ERROR = 'target session not found'
+
+/** send 失败附带的恢复指引（目标不在册）：统一导向 re-list 而非重试同一 id */
+const TARGET_NOT_FOUND_HINT =
+  'the id is unknown, deleted, or archived — re-list with list_sessions instead of retrying the same id'
+
+/** abort 对「在册但无活进程」（仅磁盘在册的冷会话）的显式错误：不泄露 dispatcher 内部文案（A5） */
+const TARGET_NOT_RUNNING_ERROR = 'target session is not running — nothing to abort'
+
+/** includeArchived 时归档服务缺席的可操作错误（停用象限显式报错，不静默降级成「无归档」假象） */
+const ARCHIVE_WIRING_MISSING_ERROR =
+  'archive service is not available in this runtime — includeArchived requires the taiji desktop runtime with archive wiring'
+
+/** list 分页参数：缺省页大小与上限（导航便利非安全边界——越界收窄不报错） */
+const LIST_DEFAULT_LIMIT = 20
+const LIST_MAX_LIMIT = 100
 
 /** archive action 在归档服务未装配时的可操作错误（缺省注入 = 停用象限显式报错，不静默） */
 const ARCHIVE_SERVICE_MISSING_ERROR =
   'archive service is not available in this runtime — archive_session requires the taiji desktop runtime with archive wiring'
+
+/** list 分页参数收窄：向下取整后夹进 [min, max]（非整数取整、越界夹边——导航便利非安全边界） */
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  const n = Math.floor(value ?? fallback)
+  return Math.min(Math.max(n, min), max)
+}
 
 /**
  * 「send/create 未带 notifyId → 不 arm」once 日志（D6 兼容矩阵象限2 / 附录 C-3）：
@@ -448,32 +472,30 @@ export class SessionManagerHandler {
   }
 
   /**
-   * 目标归属校验（send/history/status/abort 与 list 的过滤条件对称）：
-   * 目标必须是 spawnSource='agent' 且 parentAgentSessionId = 发起方（路由上下文）
-   * 的 managed session。否则被注入的 agent 可 steer/读历史/abort 用户或其他
-   * agent 的任意活跃 session，绕过 permission 审批链（design.md §392 仅定义了
-   * list 过滤，此处将同一条件施加到全部按 sessionId 寻址的 action）。
+   * 目标存在性校验（session-free-interconnect：归属门改存在性门）：内存在册
+   * （getSummary 命中，快路径）‖ 磁盘扫描在册（listPersistedSessions 扁平化按 id
+   * 查找，回退腿——覆盖重启后仅落盘的冷会话）。send/history/status/abort/delete/
+   * archive 六个按 id 寻址的 action 与 watch 二次校验共用本谓词；已归档/已删除/
+   * 从未存在目标两数据源均查无 → false（统一文案，涵盖三类不可达）。发起方身份
+   * 只读路由上下文，params 不参与判定。
    */
-  private isOwnedBy(parentSessionId: string, sessionId: string): boolean {
-    const summary = this.opts.sessionService.getSummary(sessionId)
-    return summary?.spawnSource === 'agent' && summary?.parentAgentSessionId === parentSessionId
+  private sessionExists(sessionId: string): boolean {
+    if (this.opts.sessionService.getSummary(sessionId) !== undefined) return true
+    return this.opts.sessionService
+      .listPersistedSessions()
+      .some((g) => g.sessions.some((s) => s.id === sessionId))
   }
 
   /**
-   * 扩展归属校验（session-manager-archive-delete 决策 6，仅 delete/archive 消费）：
-   * 内存 `getSummary` 判定 ‖ `listPersistedSessions` 磁盘回退判定，条件与 isOwnedBy
-   * 完全相同（spawnSource='agent' 且 parentAgentSessionId = 发起方），仅数据源加磁盘
-   * 回退——覆盖父会话重启后子会话的扫描态（list 可见但内存 Map 无记录）。
-   * **不动现有 isOwnedBy**（send/history/status/abort 对扫描态的行为属既有语义）。
-   * 已归档/已删除目标两数据源均查无 → false（统一文案，涵盖三类不可达）。
+   * 磁盘扫描面按 id 查找（list 数据源与冷会话 status 读点共用）：listPersistedSessions
+   * 返回按 cwd 分组的侧栏面，扁平化后线性查找。仅磁盘在册的目标（冷会话）经此取得
+   * 扫描态 summary。
    */
-  private isOwnedByIncludingScanned(parentSessionId: string, sessionId: string): boolean {
-    if (this.isOwnedBy(parentSessionId, sessionId)) return true
-    const scanned = this.opts.sessionService
+  private findScanned(sessionId: string): SessionSummary | undefined {
+    return this.opts.sessionService
       .listPersistedSessions()
       .flatMap((g) => g.sessions)
       .find((s) => s.id === sessionId)
-    return scanned?.spawnSource === 'agent' && scanned?.parentAgentSessionId === parentSessionId
   }
 
   /**
@@ -652,8 +674,10 @@ export class SessionManagerHandler {
     params: SessionManagerSendParams,
   ): Promise<SessionManagerSendResult | SessionManagerErrorResult> {
     const { sessionId, prompt, notifyId } = params
-    if (!this.isOwnedBy(parentSessionId, sessionId)) {
-      return { error: 'target session is not managed by this agent' }
+    // 存在性门（session-free-interconnect）：内存在册 ‖ 磁盘在册即放行（冷会话经 delivery
+    // 的 ensureActive 惰性拉起）；不在册（未知/已删/已归档）统一文案 + re-list hint。
+    if (!this.sessionExists(sessionId)) {
+      return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
     }
     // notify-once D2 受理点 arm：notifyId 缺省/畸形 → 不 arm + willNotify:false + once 日志；
     // 形态合法但同键重复 → isError 回包（幂等不变量的执行点）。arm 在投递前——
@@ -706,8 +730,9 @@ export class SessionManagerHandler {
   /** history 分支：含 tailTurns 截断 */
   private async handleHistory(parentSessionId: string, params: SessionManagerHistoryParams): Promise<SessionManagerHistoryResult> {
     const { sessionId, tailTurns } = params
-    if (!this.isOwnedBy(parentSessionId, sessionId)) {
-      throw new Error('target session is not managed by this agent')
+    // 存在性门：不在册拒绝；在册冷会话走离线读（getHistory 活跃/离线两路径共用语义）
+    if (!this.sessionExists(sessionId)) {
+      throw new Error(TARGET_NOT_FOUND_ERROR)
     }
     const { messages, truncated } = await this.opts.sessionService.getHistory(sessionId)
 
@@ -736,64 +761,115 @@ export class SessionManagerHandler {
   }
 
   /**
-   * status 分支：从 getSummary 组装。目标不存在**或存在但不归属发起方**一律
-   * `{status:'not_found'}`——「不可见 = 不存在」（PR #189 review 探测侧折叠：
-   * 对不归属目标 throw error 会向非属主泄露该 sessionId 的存在性，与 list 的
-   * 过滤语义（不可见 = 不出现在结果里）不对称，非属主可借此探测任意 sessionId）。
+   * status 分支：从 getSummary 组装（存在性门语义，session-free-interconnect）。目标
+   * 不在册（内存与磁盘皆无：未知/已删/已归档）→ 成功态 `{status:'not_found', undeliveredResults:0}`
+   * （不抛错——not_found 是查询结果不是错误）；仅磁盘在册（冷会话）→ 扫描态 status、
+   * modelId 缺省；活跃 → 内存 status + modelId。undeliveredResults = 该目标名下、
+   * 发起方自己的未送达数（父级维度计数，claims 停用象限恒 0）。
    */
   private async handleStatus(parentSessionId: string, params: SessionManagerStatusParams): Promise<SessionManagerStatusResult> {
     const { sessionId } = params
     const summary = this.opts.sessionService.getSummary(sessionId)
 
-    if (!summary || !this.isOwnedBy(parentSessionId, sessionId)) {
-      return { status: 'not_found', undeliveredResults: this.opts.claims?.undeliveredCount(sessionId) ?? 0 }
+    if (summary) {
+      return {
+        status: summary.status,
+        // W3：SessionSummary.modelId 已删（三状态字段退役），改读 lifecycle 注册表记录的
+        // 同名双写缓存字段（IManagedSessionView.modelId；summary 本就只覆盖活跃会话，
+        // getSession 同范围，值与原派生逐字一致）。
+        modelId: this.opts.sessionService.getSession(sessionId)?.modelId || undefined,
+        undeliveredResults: this.opts.claims?.undeliveredCount(sessionId, parentSessionId) ?? 0,
+      }
     }
-
-    return {
-      status: summary.status,
-      // W3：SessionSummary.modelId 已删（三状态字段退役），改读 lifecycle 注册表记录的
-      // 同名双写缓存字段（IManagedSessionView.modelId；summary 本就只覆盖活跃会话，
-      // getSession 同范围，值与原派生逐字一致）。
-      modelId: this.opts.sessionService.getSession(sessionId)?.modelId || undefined,
-      // D6 undeliveredResults 事实计数（按被管理子会话分桶；claims 停用象限恒 0）
-      undeliveredResults: this.opts.claims?.undeliveredCount(sessionId) ?? 0,
+    // 内存查无 → 磁盘扫描回退（冷会话：扫描态 status，modelId 缺省）
+    const scanned = this.findScanned(sessionId)
+    if (scanned) {
+      return {
+        status: scanned.status,
+        undeliveredResults: this.opts.claims?.undeliveredCount(sessionId, parentSessionId) ?? 0,
+      }
     }
+    return { status: 'not_found', undeliveredResults: 0 }
   }
 
   /**
-   * list 分支：过滤 spawnSource + parentAgentSessionId（agent-managed-session/design.md §392）。
-   *
-   * 过滤条件固化（LLM 可控 params 不得放宽过滤）：spawnSource 恒 'agent'；
-   * parentAgentSessionId 恒为路由上下文（发起方 session）——协议 params 无过滤字段，
-   * 即使携带也不被读取——否则 agent 可枚举其他 agent 的子 session（label/cwd 泄露）。
+   * list 分支：全量列会话（session-free-interconnect，G6-G9）——组装顺序：
+   *   扁平化 → includeArchived 并入归档簿记（同 id 让位扫描面）→ 全局按 lastActiveAt
+   *   倒序重排（扫描面按 cwd 分组丢失全局序，须重排；并列按 id 码元序升序保证分页确定）
+   *   → search 过滤（trim 空不过滤；大小写不敏感子串命中 label/sessionId/cwd 任一）
+   *   → total / 切片（limit 缺省 20、向下取整夹 [1,100]；offset 向下取整、负数按 0）。
+   * params 夹带额外字段不拒绝也不读取（guard 非封闭键集）——发起方身份恒取路由上下文，
+   * 身份判定不可被 params 伪造。undeliveredResults = 发起方名下全量未送达数
+   * （undeliveredCountForParent，与分页/检索无关）。
    */
-  private async handleList(parentSessionId: string, _params: SessionManagerListParams): Promise<SessionManagerListResult> {
-    const wantSpawn = 'agent'
-    const wantParent = parentSessionId
-    const groups = this.opts.sessionService.listPersistedSessions()
-
-    const allSessions = groups.flatMap((g) => g.sessions)
-
-    const filtered = allSessions.filter((s) => {
-      if (s.spawnSource !== wantSpawn) return false
-      if (s.parentAgentSessionId !== wantParent) return false
-      return true
-    })
-
-    return {
-      sessions: filtered.map((s) => ({
+  private async handleList(parentSessionId: string, params: SessionManagerListParams): Promise<SessionManagerListResult> {
+    // 数据源 1：侧栏扫描面（活跃 + 磁盘扫描合并；不分归属/来源——R1「全部会话」口径）
+    let entries: SessionManagerSessionSummary[] = this.opts.sessionService
+      .listPersistedSessions()
+      .flatMap((g) => g.sessions)
+      .map((s) => ({
         id: s.id,
         label: s.label,
         cwd: s.cwd,
         status: s.status,
+        lastActiveAt: s.lastActiveAt,
         spawnSource: s.spawnSource,
         parentAgentSessionId: s.parentAgentSessionId,
-      })),
-      // D6：发起方名下全量在册数（对 filtered 各子会话分桶求和；claims 停用象限恒 0）
-      undeliveredResults: filtered.reduce(
-        (n, s) => n + (this.opts.claims?.undeliveredCount(s.id) ?? 0),
-        0,
-      ),
+      }))
+
+    // 数据源 2（可选）：归档簿记并入（C1——归档域唯一入口 listArchiveEntries；归档条目无
+    // spawnSource/parentAgentSessionId（簿记不载），lastActiveAt 按 archivedAt 折算）。
+    // archiveService 缺席时整体报错（不静默降级成「无归档」假象）。
+    if (params.includeArchived === true) {
+      const archiveService = this.opts.archiveService
+      if (!archiveService) {
+        throw new Error(ARCHIVE_WIRING_MISSING_ERROR)
+      }
+      const scannedIds = new Set(entries.map((s) => s.id))
+      for (const ledger of archiveService.listArchiveEntries()) {
+        if (scannedIds.has(ledger.sessionId)) continue // 同 id 让位扫描面
+        entries.push({
+          id: ledger.sessionId,
+          label: ledger.name !== '' ? ledger.name : ledger.sessionId,
+          cwd: ledger.cwd,
+          status: 'archived',
+          lastActiveAt: Date.parse(ledger.archivedAt),
+          archived: true,
+        })
+      }
+    }
+
+    // 全局重排：lastActiveAt 倒序（G6），并列按 id 码元序升序（分页确定性，G8）
+    entries.sort((a, b) => {
+      const at = a.lastActiveAt ?? 0
+      const bt = b.lastActiveAt ?? 0
+      if (at !== bt) return bt - at
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })
+
+    // search 过滤（G9）：trim 空不过滤；否则大小写不敏感子串命中 label / sessionId / cwd 任一
+    const needle = (params.search ?? '').trim().toLowerCase()
+    if (needle !== '') {
+      entries = entries.filter(
+        (s) =>
+          s.label.toLowerCase().includes(needle) ||
+          s.id.toLowerCase().includes(needle) ||
+          s.cwd.toLowerCase().includes(needle),
+      )
+    }
+
+    // 分页切片（G8）：越界收窄不报错（导航便利非安全边界）
+    const total = entries.length
+    const limit = clampInt(params.limit, LIST_DEFAULT_LIMIT, 1, LIST_MAX_LIMIT)
+    const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    const page = entries.slice(offset, offset + limit)
+
+    return {
+      sessions: page,
+      total,
+      hasMore: offset + page.length < total,
+      // 发起方名下全量未送达数（父级维度；与分页/检索参数无关；claims 停用象限恒 0）
+      undeliveredResults: this.opts.claims?.undeliveredCountForParent(parentSessionId) ?? 0,
     }
   }
 
@@ -805,8 +881,13 @@ export class SessionManagerHandler {
    */
   private async handleAbort(parentSessionId: string, params: SessionManagerAbortParams): Promise<SessionManagerAbortResult> {
     const { sessionId } = params
-    if (!this.isOwnedBy(parentSessionId, sessionId)) {
-      throw new Error('target session is not managed by this agent')
+    // 存在性门：不在册（未知/已删/已归档）统一文案；仅磁盘在册（冷会话，无活进程）→
+    // 显式 not running（不往下走——dispatcher 内部「Session <id> not found」文案不外泄，A5）
+    if (!this.sessionExists(sessionId)) {
+      throw new Error(TARGET_NOT_FOUND_ERROR)
+    }
+    if (this.opts.sessionService.getSummary(sessionId) === undefined) {
+      throw new Error(TARGET_NOT_RUNNING_ERROR)
     }
     const claims = this.opts.claims
     if (claims) {
@@ -825,12 +906,13 @@ export class SessionManagerHandler {
    * （death latch 'delete' → 组合根 speakSessionDeath 发声 → 挂起 watch 自动收 'deleted'；
    * 整树废纸篓 + 侧栏消失均服务内建）——handler 不手动收尾债权（与 handleArchive 的差异：
    * delete 的收尾由删除链内建的死亡处置汇聚点完成，重复收尾会与 'deleted' 词形冲突）。
-   * 归属校验用扩展形态（含磁盘回退）：父会话重启后子会话呈扫描态，仍可被其属主删除。
+   * 存在性门（含磁盘回退）：父会话重启后子会话呈扫描态仍可被寻址；已归档目标不可被
+   * agent 删除（不在扫描面，恢复归用户）——与未知/已删同统一文案。
    */
   private async handleDelete(parentSessionId: string, params: SessionManagerDeleteParams): Promise<SessionManagerDeleteResult> {
     const { sessionId } = params
-    if (!this.isOwnedByIncludingScanned(parentSessionId, sessionId)) {
-      throw new Error(TARGET_NOT_OWNED_ERROR)
+    if (!this.sessionExists(sessionId)) {
+      throw new Error(TARGET_NOT_FOUND_ERROR)
     }
     await this.opts.sessionService.delete(sessionId)
     return { sessionId, deleted: true }
@@ -852,8 +934,9 @@ export class SessionManagerHandler {
    */
   private async handleArchive(parentSessionId: string, params: SessionManagerArchiveParams): Promise<SessionManagerArchiveResult> {
     const { sessionId } = params
-    if (!this.isOwnedByIncludingScanned(parentSessionId, sessionId)) {
-      throw new Error(TARGET_NOT_OWNED_ERROR)
+    // 存在性门：不在册（未知/已删/已归档——归档态不可再归档，恢复归用户）统一文案
+    if (!this.sessionExists(sessionId)) {
+      throw new Error(TARGET_NOT_FOUND_ERROR)
     }
     const archiveService = this.opts.archiveService
     if (!archiveService) {
@@ -870,9 +953,10 @@ export class SessionManagerHandler {
    *   不携 sessionId——D-4），防长挂 select 泄漏；
    * - wait：未兑现 → 挂等（单 watch 槽新覆盖旧，被覆盖的旧 watch 永不 respond，
    *   悬 promise 已知无害 P1）——本次调用零 respond，应答由 settle/death/abort 路径晚达；
-   * - respond：已兑现/已终结 → 立即应答，**respond 前二次归属校验**（D6 两态）：
-   *   session 已不在（getSummary 缺失）→ 'exited'（死亡通知不凭空消失，'deleted' 仅由删除
-   *   编排点登记）；session 仍在但归属失效 → 'cancelled'（静默）；仍有效 → 快照应答。
+   * - respond：已兑现/已终结 → 立即应答，**respond 前二次存在性校验**（session-free-interconnect：
+   *   归属失效→cancelled 分支已删除——存在性门下无归属概念）：目标不在册（内存与磁盘皆无）
+   *   → 'exited'（死亡通知不凭空消失，'deleted' 仅由删除编排点登记）；目标在册（活跃或仅
+   *   磁盘在册）→ 快照应答。
    * 应答后一律 onRespond 回执（D7①：true 删记录 / false 转 orphaned）。
    */
   private async handleWatch(
@@ -896,16 +980,13 @@ export class SessionManagerHandler {
         return null
       case 'respond': {
         const t = routing.target
-        const summary = this.opts.sessionService.getSummary(t.sessionId)
         let payload: SessionManagerWatchRespondPayload
-        if (!summary) {
-          // 二次校验两态之一：session 已不在（getSummary 缺失）→ 按 'exited' 应答
+        if (!this.sessionExists(t.sessionId)) {
+          // 二次校验：目标已不在（内存与磁盘皆无）→ 按 'exited' 应答
           //（运行时无法区分 delete/exit，统一归 'deleted' 之外的 'exited'；'deleted' 仅由删除编排点显式登记）
           payload = { reason: 'exited', sessionId: t.sessionId }
-        } else if (!this.isOwnedBy(parentSessionId, t.sessionId)) {
-          // 二次校验两态之二：session 仍在但归属失效 → 'cancelled' 静默（防伪造死亡通知）
-          payload = { reason: 'cancelled', sessionId: t.sessionId }
         } else {
+          // 目标在册（活跃或仅磁盘在册）→ 快照应答（归属维度已退役，无 cancelled 分支）
           payload = toWatchRespondPayload(t.payload, t.sessionId, {
             sessionFilePath: this.resolveSessionFile(t.sessionId),
           })

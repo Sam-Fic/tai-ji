@@ -74,7 +74,7 @@ describe('DEFAULT_PRESETS', () => {
     expect(dispatch.allowedTools).toEqual([
       'read', 'grep', 'find', 'ls',
       'create_managed_session', 'send_to_session', 'read_session_history',
-      'list_my_sessions', 'get_session_status', 'abort_session',
+      'list_sessions', 'get_session_status', 'abort_session',
       'archive_session', 'delete_session',
       'ask_user', 'todo',
     ])

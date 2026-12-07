@@ -40,8 +40,9 @@
  *   fulfilled-no-watch 无自动回收，滞留至 clearSession（session 删除 / shutdown）；orphaned
  *   为吸收态同规滞留。aborted 亦无回收路径（bridge 契约：每条 respond 素材必回一次
  *   onRespond；session 删除兜底清理）。
- * - **undeliveredResults**：每次转入 orphaned（任一触发器）+1，按被管理子会话 sessionId 分桶，
- *   事实计数随记录回收不回退；`clearSession` 随 session 消亡一并清零。
+ * - **undeliveredResults**：每次转入 orphaned（任一触发器）+1，按 (parentSid, sessionId) 两键分桶
+ *   （父级维度：任意会话互操作后多父共管同一目标，计数不跨父串数），事实计数随记录回收
+ *   不回退；`clearSession` 随 session 消亡一并清零（遍历各父维度删该目标，空内层删外层键）。
  * - **seq 计数器**：settleSeq/deathSeq per-session 递增，仅在批次非空时递增（seq 即批次身份，
  *   空批不产 respond 不占号）；sessionId 不复用 + 空批不产号 ⇒ clearSession 清零安全。
  */
@@ -198,14 +199,21 @@ export interface ClaimLedger {
    * （已 orphaned 则空转——吸收态不双计）；记录已不在册（死亡批量已删）→ absent 空转。
    */
   onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition
-  /** session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器）。 */
+  /** session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器；undelivered 桶按父遍历清理）。 */
   clearSession(sessionId: string): number
   /** 查记录（catch-up 布尔式入口：getClaim(...)?.state === 'fulfilled'）。 */
   getClaim(parentSid: string, notifyId: string): ClaimView | undefined
   /** 在册记录总数（D7b：runtime 退出时非零 → bridge warn 含计数）。 */
   count(): number
-  /** 未送达结果事实计数（D6 undeliveredResults，按被管理子会话分桶）。 */
-  undeliveredCount(sessionId: string): number
+  /**
+   * 未送达结果事实计数（父级维度）：该目标会话名下、属于发起方 parentSid 的孤儿化计数
+   * （status 消费点）。任意会话互操作后多父共管同一目标，按父分桶不串数。
+   */
+  undeliveredCount(sessionId: string, parentSid: string): number
+  /** 发起方名下全部会话的孤儿化计数求和（list 消费点；与分页/检索参数无关）。 */
+  undeliveredCountForParent(parentSid: string): number
+  /** 该会话是否有任意在册记录（任意 kind / state）；settle 提取裁决的短路判据。 */
+  hasClaimsOf(sessionId: string): boolean
   /** 生命周期收尾钩子（现为空实装——无内部定时器可停；不丢记录，shutdown warn 顺序见文件头）。 */
   dispose(): void
 }
@@ -232,7 +240,8 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   const byParent = new Map<string, Set<string>>()
   const settleSeqBySession = new Map<string, number>()
   const deathSeqBySession = new Map<string, number>()
-  const undeliveredBySession = new Map<string, number>()
+  // undelivered 计数桶（父级维度）：parentSid → (sessionId → count)。orphan 是唯一入 edge（防双计）。
+  const undeliveredByParent = new Map<string, Map<string, number>>()
 
   // ─── 索引维护 ────────────────────────────────────────────────────────────
 
@@ -299,10 +308,12 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     r.stateSince = now()
   }
 
-  /** 转入 orphaned（吸收态）：计数 +1（唯一入 edge，任一触发器共用——防双计）。 */
+  /** 转入 orphaned（吸收态）：计数 +1（唯一入 edge，任一触发器共用——防双计）。按 (父, 目标) 两键入桶。 */
   function orphan(r: ClaimRecord): void {
     transition(r, 'orphaned')
-    undeliveredBySession.set(r.sessionId, (undeliveredBySession.get(r.sessionId) ?? 0) + 1)
+    let bySid = undeliveredByParent.get(r.parentSid)
+    if (!bySid) undeliveredByParent.set(r.parentSid, (bySid = new Map()))
+    bySid.set(r.sessionId, (bySid.get(r.sessionId) ?? 0) + 1)
   }
 
   function recordsOfSession(sessionId: string): ClaimRecord[] {
@@ -476,7 +487,11 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     bySession.delete(sessionId)
     settleSeqBySession.delete(sessionId)
     deathSeqBySession.delete(sessionId)
-    undeliveredBySession.delete(sessionId)
+    // undelivered 桶遍历清理：删各父维度下的该 sessionId，内层空即删外层父键
+    for (const [parentSid, bySid] of undeliveredByParent) {
+      bySid.delete(sessionId)
+      if (bySid.size === 0) undeliveredByParent.delete(parentSid)
+    }
     return removed.length
   }
 
@@ -498,7 +513,19 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     clearSession,
     getClaim,
     count: () => records.size,
-    undeliveredCount: (sessionId) => undeliveredBySession.get(sessionId) ?? 0,
+    // 父级维度计数：该目标名下、属于发起方的孤儿化计数（status 消费）
+    undeliveredCount: (sessionId, parentSid) => undeliveredByParent.get(parentSid)?.get(sessionId) ?? 0,
+    // 发起方名下全量求和（list 消费；与分页/检索无关）
+    undeliveredCountForParent: (parentSid) => {
+      const bySid = undeliveredByParent.get(parentSid)
+      if (!bySid) return 0
+      let total = 0
+      for (const n of bySid.values()) total += n
+      return total
+    },
+    // 任意 kind / 任意 state 的在册记录判定（settle 提取裁决短路判据）——bySession 索引与
+    // records 主账同生同死（link/unlink 成对维护），非空集 ⟺ 至少一条在册记录
+    hasClaimsOf: (sessionId) => (bySession.get(sessionId)?.size ?? 0) > 0,
     dispose: () => {},
   }
 }
