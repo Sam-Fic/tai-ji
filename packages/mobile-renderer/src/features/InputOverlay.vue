@@ -19,7 +19,8 @@ import AttachmentTray from './AttachmentTray.vue'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
 import { closeSheet } from '../shell/sheet-manager'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
-import { composerInjectionStore, fetchSessionCommands } from '../shell/app-runtime'
+import { composerInjectionStore, fetchSessionCommands, sessionList } from '../shell/app-runtime'
+import { runningSubagentRecordsOf } from '../shell/subagent-records'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
 import { useCandidate, type CandidateItem } from './candidate'
 import CandidatePanel from './CandidatePanel.vue'
@@ -69,14 +70,34 @@ const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
 // 末尾）」）；卸载 = 输入即写已保证草稿在 store，无需额外收尾。
 const pendingCommands = ref<Array<{ name: string; description?: string; source: string }>>([])
 // 候选数据源（动态来源，壳层零写死枚举）：命令/技能 = session.getCommands 真实清单
-// （source 字段判别 command/skill）；会话/子代理源枝 3b 接（本轮命令+技能先行）。
-const candidateItems = computed<CandidateItem[]>(() =>
-  pendingCommands.value.map((c) => ({
-    name: c.name,
+// （source 字段判别）；会话 = sessionList 投影（label）；子代理 = subagent-records
+// （slug）——spec §9.2.5 四类全量（S2-Q13 落点缺失修复）。
+// 技能名归一（S2-A2）：pi get_commands 技能项 name 带 'skill:' 前缀，候选显示/过滤/
+// chip 插入一律剥前缀取 bare 名（对齐桌面 bareSkillCommandName 语义）。
+const candidateItems = computed<CandidateItem[]>(() => {
+  const fromCommands: CandidateItem[] = pendingCommands.value.map((c) => ({
+    name: c.source === 'skill' ? (c.name.startsWith('skill:') ? c.name.slice('skill:'.length) : c.name) : c.name,
     kind: c.source === 'skill' ? ('skill' as const) : ('command' as const),
     description: c.description,
-  })),
-)
+  }))
+  const fromSessions: CandidateItem[] = sessionList.value.map((s) => ({
+    name: s.label,
+    kind: 'session' as const,
+    id: s.id,
+    description: s.cwd,
+  }))
+  const fromSubagents: CandidateItem[] = runningSubagentRecordsOf(props.sessionId).map((r) => ({
+    name: r.slug,
+    kind: 'subagent' as const,
+    id: r.subagentId,
+  }))
+  return [...fromCommands, ...fromSessions, ...fromSubagents]
+})
+
+/** label → sessionId（# 会话候选 chip 组装；sessionList 投影内查——同 label 取首个，与行展示同源） */
+function findSessionIdByLabel(label: string): string | undefined {
+  return sessionList.value.find((s) => s.label === label)?.id
+}
 const candidate = useCandidate(candidateItems)
 
 onMounted(() => {
@@ -157,6 +178,14 @@ function pickCandidate(item: CandidateItem): void {
     comp.insertSkillChip(item.name)
   } else if (item.kind === 'command') {
     comp.insertSlashChip(item.name)
+  } else if (item.kind === 'session') {
+    // 会话候选（# 触发）：session chip（session 段 {sessionId, label}——dom-core 专用
+    // chip，序列化走 session segment 精确语义）
+    comp.insertSessionChip(findSessionIdByLabel(item.name) ?? '', item.name)
+  } else {
+    // 子代理候选（@ 触发）：subagent chip（subagent 段 {subagentId, slug}——D1 裁决
+    // @ = 子代理指令的精确段语义）
+    comp.insertSubagentChip(item.id ?? item.name, item.name)
   }
   candidate.commit(item)
 }
@@ -273,7 +302,7 @@ onBeforeUnmount(() => {
           class="mt-1"
           :items="candidate.filtered.value"
           :highlighted="candidate.highlighted.value"
-          data-testid="mobile-overlay-candidates"
+          :panel-testid="'mobile-overlay-candidates'"
           @pick="pickCandidate"
         />
       </div>

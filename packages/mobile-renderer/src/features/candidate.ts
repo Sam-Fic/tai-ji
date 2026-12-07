@@ -17,6 +17,8 @@ export interface CandidateItem { // oe-exempt:20261207:wip:数据形态接口（
   name: string
   kind: CandidateKind
   description?: string
+  /** session/subagent 类的稳定 id（session chip 的 sessionId / subagent chip 的 subagentId） */
+  id?: string
 }
 
 export type CandidateState = 'closed' | 'open' | 'committed' | 'dismissed'
@@ -74,7 +76,10 @@ export function useCandidate(itemsRef: { value: CandidateItem[] }) {
       query.value = ''
       highlighted.value = 0
     } else {
-      query.value = textUpToCursor.slice(lastSpace + 1)
+      // query 剥触发符（S2-A1）：编辑器文本里 token = 触发符 + 输入（'/co'）——过滤
+      // 面向候选名（'compact' 前缀匹配），query 必须只含输入段；含触发符时 startsWith
+      // 恒 miss → 输入第二字符起候选恒空（2026-12-07 s2 修剪 A1 实跑实证）。
+      query.value = textUpToCursor.slice(lastSpace + 1 + detected.length)
       if (highlighted.value >= filtered.value.length) highlighted.value = 0
     }
   }

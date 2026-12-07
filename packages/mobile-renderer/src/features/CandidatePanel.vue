@@ -7,6 +7,8 @@ import { useI18n } from 'vue-i18n'
 import type { CandidateItem } from './candidate'
 
 const props = defineProps<{
+  /** 面板根 testid（显式 prop 而非 attrs 透传——同名透传会覆盖组件内写死值，观测通道断链） */
+  panelTestid?: string
   items: CandidateItem[]
   highlighted: number
 }>()
@@ -34,7 +36,7 @@ function indexOf(item: CandidateItem): number {
 </script>
 
 <template>
-  <div class="max-h-40 overflow-y-auto rounded-[10px] border border-[var(--border)] bg-surface" data-testid="mobile-candidate-panel">
+  <div class="max-h-40 overflow-y-auto rounded-[10px] border border-[var(--border)] bg-surface" :data-testid="props.panelTestid ?? 'mobile-candidate-panel'">
     <template v-for="group in groups" :key="group.key">
       <p class="sticky top-0 bg-surface px-3 py-1 text-xs font-semibold text-neutral-fg-3">
         {{ group.label }} · {{ group.items.length }}

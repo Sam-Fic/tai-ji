@@ -13,6 +13,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Paperclip } from '@lucide/vue'
 import { attachmentsOf } from '../shell/attachments'
+import { fetchSessionContext } from '../shell/app-runtime'
 import { Clock, Send, Square } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { composerInjectionStore, liveStateOf } from '../shell/app-runtime'
@@ -29,6 +30,18 @@ const { t } = useI18n()
 
 // ── 附件（r2-s3 G6，spec §10.13）────────────────────────────────────────────
 const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.length)
+
+// ── 上下文占用（r2-s3；S2-Q2：写死 60% 假弧 → session.getContext 真实信号）────
+const contextUsage = ref<number | null>(null)
+watch(
+  () => props.sessionId,
+  async (sid) => {
+    contextUsage.value = null
+    const r = await fetchSessionContext(sid)
+    if (r && typeof r.usagePercent === 'number') contextUsage.value = r.usagePercent
+  },
+  { immediate: true },
+)
 
 /** 打开图片选择器（动态 input——模板零原生元素；accept=image/* B4 裁决仅图片） */
 function openAttachPicker(): void {
@@ -139,16 +152,16 @@ function onKeydown(e: KeyboardEvent): void {
       <span
         class="flex min-h-7 items-center gap-1 rounded-full border border-[var(--border)] px-2"
         data-testid="mobile-composer-context-chip"
-        :title="t('mobile.composer.contextChipTitle')"
+        :title="contextUsage !== null ? `${Math.round(contextUsage)}% context` : t('mobile.composer.contextUnknown')"
       >
-        <svg viewBox="0 0 16 16" class="size-3" aria-hidden="true">
+        <svg v-if="contextUsage !== null" viewBox="0 0 16 16" class="size-3" aria-hidden="true" data-testid="mobile-composer-context-arc">
           <circle cx="8" cy="8" r="6" fill="none" stroke="var(--border)" stroke-width="2" />
           <circle
             cx="8" cy="8" r="6" fill="none" stroke="var(--success, #22c55e)" stroke-width="2"
-            stroke-dasharray="37.7" :stroke-dashoffset="37.7 * 0.6" transform="rotate(-90 8 8)" stroke-linecap="round"
+            stroke-dasharray="37.7" :stroke-dashoffset="37.7 * (1 - contextUsage / 100)" transform="rotate(-90 8 8)" stroke-linecap="round"
           />
         </svg>
-        <span>{{ t('mobile.composer.contextChip') }}</span>
+        <span>{{ contextUsage !== null ? `${Math.round(contextUsage)}%` : t('mobile.composer.contextUnknown') }}</span>
       </span>
       <span class="min-w-0 flex-1" />
       <!-- 附件按钮（r2-s3 G6，spec §10.13：meta 行回形针带数量角标；隐藏 input accept=image/*） -->

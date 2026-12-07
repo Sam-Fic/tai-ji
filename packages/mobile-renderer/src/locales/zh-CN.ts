@@ -287,6 +287,7 @@ export default {
       closeOverlay: '收起输入浮层',
       modelChipTitle: '模型与思考档',
       contextChip: '上下文',
+      contextUnknown: '上下文未知',
       contextChipTitle: '上下文占用（只读）',
       timingMenu: '投递时机',
       timingSteer: '插话',

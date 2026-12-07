@@ -285,6 +285,7 @@ export default {
       closeOverlay: 'Collapse input overlay',
       modelChipTitle: 'Model and thinking level',
       contextChip: 'Context',
+      contextUnknown: 'context unknown',
       contextChipTitle: 'Context usage (read-only)',
       timingMenu: 'Delivery timing',
       timingSteer: 'Steer',

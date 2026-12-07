@@ -387,6 +387,28 @@ export function liveStateOf(id: string): { modelId?: string; thinkingLevel?: str
   return liveStateStore.liveStateOf(id)
 }
 
+// ── 上下文占用（r2-s3 G3 meta chip 数据源；S2-Q2 治理：写死 60% 假弧 → session.getContext
+// 真实信号。拉为主（ADR-0097）：挂载/切会话主动拉一次，失败显式未知（弧隐藏——ADR-0122
+// ⑨ 未知态不伪造）。返回 undefined = 拉取失败/无数据（消费方显式未知态）。──
+/** session.getContext 单飞去重（per-session 在途 Promise 复用，避免挂载竞态重复 RPC） */
+// @data-owner #113 —— 上下文占用单飞去重分区（主表 #113；fetchSessionContext 单点写）
+const contextInflight = new Map<string, Promise<{ usagePercent?: number } | undefined>>()
+
+export function fetchSessionContext(sid: string): Promise<{ usagePercent?: number } | undefined> {
+  const inflight = contextInflight.get(sid)
+  if (inflight) return inflight
+  const p = sessionApi
+    .getContext(sid)
+    .then((r) => (typeof r?.usagePercent === 'number' ? { usagePercent: r.usagePercent } : undefined))
+    .catch((e) => {
+      console.warn('[app-runtime] getContext failed:', sid, e)
+      return undefined
+    })
+    .finally(() => contextInflight.delete(sid))
+  contextInflight.set(sid, p)
+  return p
+}
+
 /**
  * 队列条目取消（remote-use D7/U10）：delivery.cancel RPC 透传（本文件 chatApiPort
  * 已接线的同一出口，QueueStrip 组件消费方）——内核收回-重投/不可撤判定全在 runtime

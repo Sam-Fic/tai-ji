@@ -56,3 +56,21 @@ describe('useCandidate 状态机', () => {
     expect(c.state.value).toBe('dismissed')
   })
 })
+
+describe('A1 query 剥触发符（S2 修剪回归锚）', () => {
+  it("'/c' 输入 → query='c' → 候选过滤非空（含触发符时恒空的回归锚）", async () => {
+    const { useCandidate } = await import('../candidate')
+    const items = [
+      { name: 'compact', kind: 'command' as const },
+      { name: 'goal', kind: 'command' as const },
+      { name: 'todo', kind: 'command' as const },
+    ]
+    const c = useCandidate({ value: items })
+    c.onInputChanged('/')
+    c.onInputChanged('/c')
+    expect(c.state.value).toBe('open')
+    expect(c.query.value).toBe('c')
+    expect(c.filtered.value.length).toBeGreaterThan(0)
+    expect(c.filtered.value[0].name).toBe('compact')
+  })
+})
