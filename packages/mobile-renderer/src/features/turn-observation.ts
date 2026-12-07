@@ -76,11 +76,14 @@ function removePartition(sessionId: string): void {
 // 会话删除级联（挂点②）：core deleteSession → triggerSessionCleanups 统一编排时摘除分区
 registerSessionCleanup(removePartition)
 
-/** 观察数值读视图（turnObservationOf 返回形状；三个公开读数，不含内部锚点/时刻） */
+/** 观察数值读视图（turnObservationOf 返回形状；四个公开读数）。
+ *  observedStartAt（P2-20 扩形）：本端观察起点毫秒（运行设置 Sheet「已观察时长」派生源）；
+ *  回合已结束（定格态）为 null——时长只对观察中语义成立。 */
 export interface TurnObservationSnapshot {
   readonly observedRound: number
   readonly completedSteps: number
   readonly totalSteps: number
+  readonly observedStartAt: number | null
 }
 
 /**
@@ -101,6 +104,7 @@ export function turnObservationOf(sessionId: string): TurnObservationSnapshot | 
       observedRound: p.observedRound,
       completedSteps: countCompletedToolCalls(messages, p.turnStartIndex),
       totalSteps: countTurnToolCalls(messages, p.turnStartIndex),
+      observedStartAt: p.observedStartAt,
     }
   }
   const ended = p.endedSteps
@@ -108,6 +112,7 @@ export function turnObservationOf(sessionId: string): TurnObservationSnapshot | 
     observedRound: p.observedRound,
     completedSteps: ended?.completed ?? 0,
     totalSteps: ended?.total ?? 0,
+    observedStartAt: null,
   }
 }
 
