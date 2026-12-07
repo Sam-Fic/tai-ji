@@ -1418,7 +1418,7 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 显式接收 sessionId：与 send 同理，per-panel 隔离。
    */
-  async function followUp(sessionId: string, segments: Segment[]): Promise<boolean> {
+  async function followUp(sessionId: string, segments: Segment[], clientUuid?: string): Promise<boolean> {
     const sid = sessionId
     if (segments.length === 0) return true
     const promptText = segmentsToPrompt(segments)
@@ -1426,13 +1426,14 @@ export function createUseChat(deps: UseChatDeps) {
 
     // 非活跃（含空窗期）退化为普通发送，避免 Alt+⏎ 死键（失败信号原样透传 send 契约）
     if (!chat.isActive(sid)) {
-      return send(sid, segments)
+      return send(sid, segments, clientUuid !== undefined ? { clientUuid } : undefined)
     }
 
     try {
       // B1：followUp 意图透传内核（'after-run' = 本轮停处延展，结束后另起一轮）——
-      // u3b 统一提交后这是 followUp 通路与 send 的唯一行为差（修复桌面 Alt+Enter 死键）
-      await submitNewMessage(sid, segments, promptText, undefined, 'after-run')
+      // u3b 统一提交后这是 followUp 通路与 send 的唯一行为差（修复桌面 Alt+Enter 死键）。
+      // clientUuid 透传（S2-FOLLOWUP：幂等键跟随 send 契约，回执丢失重发不双投）
+      await submitNewMessage(sid, segments, promptText, clientUuid, 'after-run')
       return true
     } catch (e) {
       // toast 抑制判别同 send（D4-2）：message_blocked = runtime 已广播错误气泡，

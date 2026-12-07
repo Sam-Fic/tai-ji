@@ -180,7 +180,10 @@ watch(() => permission.error, (e) => {
 // 盖），本挂点为声明的防御层：不经路由转移的会话切换形态不残留僵尸 Sheet。判会话上下文
 // 槽经 sheetSessionIdOf（无载荷槽恒 null，其余槽行为不变，对齐 sessions-runtime 两挂点）。
 watch(activeSessionId, () => {
-  if (sheetSessionIdOf() !== null) closeSheet()
+  // 会话上下文槽：载荷含 sessionId（toolDetail/diffReview）经 sheetSessionIdOf 判；
+  // inputOverlay/queue 槽挂载即绑定当前会话（App :session-id=activeSessionId），切会话
+  // 同样失义（S2-SHEET：缺席会让浮层/队列 Sheet 跨会话残留——草稿/队列动作串会话）。
+  if (sheetSessionIdOf() !== null || activeSheet.value === 'inputOverlay' || activeSheet.value === 'queue') closeSheet()
 })
 
 // 新建任务入口统一走 openSheet('newTask')（SessionsScreen 上抛 + 聊天空态入口共用）；

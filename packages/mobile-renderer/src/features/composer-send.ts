@@ -70,8 +70,19 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
     return `u-${randomUuid()}`
   }
 
-  /** 发送：segments 交 core 编排（timing 分流 G6）。 */
+  /** 发送：segments 交 core 编排（timing 分流 G6）。在途守卫 = S2-F2（双击第二个 clientUuid 不受理）。 */
+  const sendInFlight = ref(false)
   async function onSend(): Promise<void> {
+    if (sendInFlight.value) return
+    sendInFlight.value = true
+    try {
+      await deliverOnce()
+    } finally {
+      sendInFlight.value = false
+    }
+  }
+
+  async function deliverOnce(): Promise<void> {
     const sid = sessionIdRef.value
     const src = input.value
     if (!src) return
@@ -116,7 +127,8 @@ export function useComposerSend(sessionIdRef: Ref<string>, input: Ref<ComposerSe
     // 非活跃的 followUp 意图按 core followUp 契约退化为普通发送（避免死键）。
     let delivered: boolean | undefined
     if (timing.value === 'followUp' && activeTurn.value) {
-      delivered = await useChatInstance.followUp(sid, segments)
+      // clientUuid 跟随 send 契约（S2-FOLLOWUP：幂等键，回执丢失重发不双投）
+      delivered = await useChatInstance.followUp(sid, segments, clientUuid)
     } else {
       delivered = await useChatInstance.send(sid, segments, { clientUuid })
     }
