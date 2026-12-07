@@ -254,6 +254,8 @@ export default {
       'failed': 'Upload failed',
       'remove': 'Remove attachment',
       'retry': 'Retry',
+      'encoding': 'Reading…',
+      'sending': 'Sending…',
     },
     runSettings: {
       'title': 'Run settings',

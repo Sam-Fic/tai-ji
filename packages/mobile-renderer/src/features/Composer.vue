@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AttachmentTray from './AttachmentTray.vue'
-import { handleImagePaste } from './attachment-upload'
+import { enqueueUpload } from './attachment-upload'
 import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 
 // Composer —— 输入区收起态（G3/G4，spec §9.2.5：meta 行 + 内联只读预览 + split 发送位）。
@@ -49,7 +49,8 @@ function openAttachPicker(): void {
   // 会话归属在打开时捕获（S3-C05：此前回调里逐次读 props.sessionId，多图中途切会话会让
   // 后续图落进新会话的分区）
   const sid = props.sessionId
-  openAttachPickerShared({ onFiles: async (files) => { for (const f of files) await handleImagePaste(f, sid) } })
+  // W3 S3-B08：同步入队不 await 整批——并发上限与顺序由 per-session 队列 pump 事件驱动串行消费
+  openAttachPickerShared({ onFiles: (files) => { for (const f of files) enqueueUpload(f, sid) } })
 }
 
 // ── meta 行数据源（G3）──────────────────────────────────────────────────────

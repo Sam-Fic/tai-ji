@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // AttachmentTray —— 附件 tray（r2-s3 G6，spec §10.13：badge 行单行横滚不推离输入框；
-// 图标 + 文件名 + 右侧 x；上传中加载态；失败内联错误 + 重试/删除）。
+// 图标 + 文件名 + 右侧 x；上传中加载态 + 阶段文案（W3 S3-C07：encoding/sending，无百分比）；
+// 失败内联错误 + 重试/删除按 error.kind 分派（W3 S3-C06））。
 // 折叠态（Composer 预览行下）与浮层态（InputOverlay 底部）同一组件——状态同步由
 // attachments 模块 per-session Map 单源承载（两宿主零副本）。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Image as ImageIcon, X, LoaderCircle, TriangleAlert } from '@lucide/vue'
 import { attachmentsOf, removeAttachment, type AttachmentEntry } from '../shell/attachments'
+import { retryAttachmentUpload } from './attachment-upload'
 
 const props = defineProps<{ sessionId: string }>()
 
@@ -18,10 +20,17 @@ function onRemove(a: AttachmentEntry): void {
   void removeAttachment(props.sessionId, a.id)
 }
 
-/** 失败条目移除/移除重试（File 句柄不可持久——上传失败重试的诚实形态 = 移除后由宿主重新选择；
- *  移除失败条目保留 fileName，同入口真重发 runtime 删除 RPC——mobile 债务 W2） */
-function onRemoveFailed(a: AttachmentEntry): void {
-  void removeAttachment(props.sessionId, a.id)
+/** 重试分派（W3 S3-C06）：fileName 在 = runtime 删除 RPC 失败（W2）→ 重发删除；
+ *  否则 = 上传失败 → 重跑上传段（File 句柄旁路表，同一段上传代码） */
+function onRetry(a: AttachmentEntry): void {
+  if (a.fileName) void removeAttachment(props.sessionId, a.id)
+  else retryAttachmentUpload(props.sessionId, a.id)
+}
+
+/** 预检失败（size/type）不可重试——同 File 重试必然再败，只显移除 */
+function retryable(a: AttachmentEntry): boolean {
+  const kind = a.error?.kind
+  return kind !== 'size' && kind !== 'type'
 }
 </script>
 
@@ -40,21 +49,27 @@ function onRemoveFailed(a: AttachmentEntry): void {
       <ImageIcon v-if="a.state !== 'failed'" class="size-3.5 shrink-0 text-neutral-mid" />
       <TriangleAlert v-else class="size-3.5 shrink-0 text-danger" />
       <span class="max-w-[120px] truncate text-neutral-fg" :title="a.name">{{ a.name }}</span>
-      <LoaderCircle v-if="a.state === 'uploading' || a.state === 'removing'" class="size-3 shrink-0 animate-spin text-neutral-mid" data-testid="mobile-attachment-uploading" />
+      <LoaderCircle v-if="a.state === 'uploading' || a.state === 'encoding' || a.state === 'sending' || a.state === 'removing'" class="size-3 shrink-0 animate-spin text-neutral-mid" data-testid="mobile-attachment-uploading" />
+      <!-- W3 S3-C07 阶段文案（无百分比；uploading=排队不显文案，转圈已足够） -->
+      <span
+        v-if="a.state === 'encoding' || a.state === 'sending'"
+        class="shrink-0 text-neutral-mid"
+        data-testid="mobile-attachment-phase"
+      >{{ a.state === 'encoding' ? t('mobile.attachment.encoding') : t('mobile.attachment.sending') }}</span>
       <span
         v-if="a.state === 'failed'"
         class="truncate text-danger"
-        :title="a.error"
+        :title="a.error?.message"
         data-testid="mobile-attachment-error"
-      >{{ a.error ? `${t('mobile.attachment.failed')}: ${a.error}` : t('mobile.attachment.failed') }}</span>
-      <!-- taste:allow-native-button 同上（失败行内嵌重试钮） -->
+      >{{ a.error ? `${t('mobile.attachment.failed')}: ${a.error.message}` : t('mobile.attachment.failed') }}</span>
+      <!-- taste:allow-native-button 同上（失败行内嵌重试钮；size/type 预检失败结构性不渲染） -->
       <button
-        v-if="a.state === 'failed'"
+        v-if="a.state === 'failed' && retryable(a)"
         type="button"
         class="flex items-center rounded p-0.5 text-danger hover:opacity-80"
         :data-testid="`mobile-attachment-retry-${a.id}`"
         :aria-label="t('mobile.attachment.retry')"
-        @click="onRemoveFailed(a)"
+        @click="onRetry(a)"
       >
         {{ t('mobile.attachment.retry') }}
       </button>

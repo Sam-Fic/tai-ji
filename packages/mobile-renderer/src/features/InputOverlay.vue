@@ -14,7 +14,7 @@ import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer
 import type { ComposerInputDeps } from '@taiji/ui/features/composer'
 import { Clock, Paperclip, Send, Square } from '@lucide/vue'
 import { attachmentsOf } from '../shell/attachments'
-import { handleImagePaste } from './attachment-upload'
+import { enqueueUpload } from './attachment-upload'
 import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 import AttachmentTray from './AttachmentTray.vue'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
@@ -38,7 +38,8 @@ const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.leng
 /** 打开图片选择器（动态 input——同折叠态 openAttachPicker 形态） */
 function openAttachPicker(): void {
   const sid = props.sessionId
-  openAttachPickerShared({ onFiles: async (files) => { for (const f of files) await handleImagePaste(f, sid) } })
+  // W3 S3-B08：同步入队不 await 整批——并发上限与顺序由 per-session 队列 pump 事件驱动串行消费
+  openAttachPickerShared({ onFiles: (files) => { for (const f of files) enqueueUpload(f, sid) } })
 }
 
 const deps: ComposerInputDeps = {

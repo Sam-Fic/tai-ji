@@ -256,6 +256,8 @@ export default {
       'failed': '上传失败',
       'remove': '移除附件',
       'retry': '重试',
+      'encoding': '读取中…',
+      'sending': '发送中…',
     },
     runSettings: {
       'title': '运行设置',

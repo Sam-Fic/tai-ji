@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  addUploadingAttachment, attachmentsOf, clearReadyAttachments, markAttachmentFailed,
-  markAttachmentReady, newAttachmentId, readyImageSegmentsOf, removeAttachment,
+  acquireUploadSlot,
+  addUploadingAttachment, attachmentEntryOf, attachmentFileOf, attachmentsOf,
+  clearReadyAttachments, enqueueAttachmentUpload, markAttachmentFailed,
+  markAttachmentPhase, markAttachmentReady, newAttachmentId, readyImageSegmentsOf,
+  releaseUploadSlot, removeAttachment, takeQueuedUpload, uploadInFlightCountOf,
 } from '../shell/attachments'
 import { removeAttachment as removeAttachmentRpc } from '@taiji/core/transport/api/domains/session'
 
@@ -92,7 +95,7 @@ describe('attachments · removeAttachment runtime 同步（mobile 债务 W2）',
     await removeAttachment('w2-c', 'r3')
     const left = attachmentsOf('w2-c').value
     expect(left).toHaveLength(1)
-    expect(left[0]).toMatchObject({ state: 'failed', fileName: 'uuid-x.png', error: expect.stringContaining('移入废纸篓失败') })
+    expect(left[0]).toMatchObject({ state: 'failed', fileName: 'uuid-x.png', error: { kind: 'unknown', message: expect.stringContaining('移入废纸篓失败') } })
     // 重试（同入口）真重发 RPC
     await removeAttachment('w2-c', 'r3')
     expect(removeRpc).toHaveBeenCalledTimes(2)
@@ -113,5 +116,57 @@ describe('attachments · removeAttachment runtime 同步（mobile 债务 W2）',
     // 对照：条目在场时命中返回 true
     addUploadingAttachment('w2-e', 'u3', 'w.png', 'image/png')
     expect(markAttachmentReady('w2-e', 'u3', '/p', 'uuid-w.png', 'w.png', false)).toBe(true)
+  })
+})
+
+// ── mobile 债务 W3：阶段态 / File 句柄旁路表 / 上传队列与在途计数 ────────────
+
+describe('attachments · W3 阶段态与句柄/队列分区', () => {
+  it('阶段态推进 uploading→encoding→sending（markAttachmentPhase 同步改 state）', () => {
+    addUploadingAttachment('w3-a', 'p1', 'a.png', 'image/png')
+    expect(attachmentsOf('w3-a').value[0].state).toBe('uploading')
+    markAttachmentPhase('w3-a', 'p1', 'encoding')
+    expect(attachmentsOf('w3-a').value[0].state).toBe('encoding')
+    markAttachmentPhase('w3-a', 'p1', 'sending')
+    expect(attachmentsOf('w3-a').value[0].state).toBe('sending')
+  })
+
+  it('File 句柄旁路表：传入 file 存表（attachmentFileOf 读回同引用）；不传不入表', () => {
+    const file = new File(['x'], 'h.png', { type: 'image/png' })
+    addUploadingAttachment('w3-b', 'h1', 'h.png', 'image/png', file)
+    expect(attachmentFileOf('w3-b', 'h1')).toBe(file)
+    addUploadingAttachment('w3-b', 'h2', 'n.png', 'image/png') // 预检失败形态：不建句柄
+    expect(attachmentFileOf('w3-b', 'h2')).toBeUndefined()
+    expect(attachmentFileOf('w3-zz', 'h1')).toBeUndefined() // per-session 隔离
+  })
+
+  it('排队/摘队：enqueue 后 take 队首出队；移除排队条目仅摘队（条目消失 + 队列空 + 零 RPC）', async () => {
+    addUploadingAttachment('w3-c', 'q1', '1.png', 'image/png')
+    addUploadingAttachment('w3-c', 'q2', '2.png', 'image/png')
+    enqueueAttachmentUpload('w3-c', 'q1')
+    enqueueAttachmentUpload('w3-c', 'q2')
+    expect(takeQueuedUpload('w3-c')).toBe('q1')
+    // q2 排队中被移除 → 摘队（take 已空）+ 纯壳层摘除，不触达 RPC（文件还没上传）
+    await removeAttachment('w3-c', 'q2')
+    expect(takeQueuedUpload('w3-c')).toBeUndefined()
+    expect(attachmentEntryOf('w3-c', 'q2')).toBeUndefined()
+    expect(removeRpc).not.toHaveBeenCalled()
+  })
+
+  it('在途计数：acquire/release 对称，归零删分区（cleanup 之外的防死重）', () => {
+    expect(uploadInFlightCountOf('w3-d')).toBe(0)
+    acquireUploadSlot('w3-d')
+    acquireUploadSlot('w3-d')
+    expect(uploadInFlightCountOf('w3-d')).toBe(2)
+    releaseUploadSlot('w3-d')
+    expect(uploadInFlightCountOf('w3-d')).toBe(1)
+    releaseUploadSlot('w3-d')
+    expect(uploadInFlightCountOf('w3-d')).toBe(0)
+  })
+
+  it('attachmentEntryOf 单条读口：命中/未命中', () => {
+    addUploadingAttachment('w3-e', 'e1', 'e.png', 'image/png')
+    expect(attachmentEntryOf('w3-e', 'e1')?.name).toBe('e.png')
+    expect(attachmentEntryOf('w3-e', 'nope')).toBeUndefined()
   })
 })
