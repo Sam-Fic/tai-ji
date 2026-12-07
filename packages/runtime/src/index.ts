@@ -37,6 +37,7 @@ import { createClaimLedger, settleDeliveryReceipt, type DeathCause } from './ser
 import {
   collectStderrTail,
   deliverRespondTargets,
+  extractSettleOutcomeFor,
   settleClaimsOnDeath,
   type WatchRespondExtra,
 } from './transport/session-manager-handler.js'
@@ -869,16 +870,18 @@ async function main(): Promise<void> {
   }
 
   // settle 兑现路径（D4 锚）：injected 的 kind=claim 兑现并 respond（armed/lifetime 不动）。
-  // 非 agent-managed session 无债权记录，短路文件 I/O；outcome = session_end 终态
-  //（无 entry/null → completed，与原回流口径一致）。
-  // managed 判定与 handler isOwnedBy 同源同判（SessionSummary 已映射 spawnSource/
-  // parentAgentSessionId）——session-internal 打标字段改名时此处随类型报错；原
-  // `view as {...}` 收窄读法在字段改名时静默全灭，已删。
-  const extractSettleOutcome = (summary: ReturnType<typeof sessionService.getSummary>) => {
-    const managed = summary?.spawnSource === 'agent' && summary?.parentAgentSessionId !== undefined
-    const outcomePath = managed ? summary?.sessionFile : undefined
-    return outcomePath ? sessionStore.extractSessionOutcome(outcomePath) : null
-  }
+  // outcome 提取 = handler 导出的 settle 提取裁决助手（extractSettleOutcomeFor，单点）：
+  // 有在册债权（hasClaimsOf）且 sessionFile 在位才读文件——判据从 spawnSource 改为在册
+  // 债权（session-free-interconnect G12：任意会话互操作后用户会话也是通知目标，其
+  // error/stopped 回合不得经「非 managed 一律不读」短路谎报 completed）；无债权短路
+  // 文件 I/O，outcome null → completed（与原回流口径一致）。
+  const extractSettleOutcome = (summary: ReturnType<typeof sessionService.getSummary>) =>
+    extractSettleOutcomeFor(
+      claimLedger,
+      summary?.id ?? '',
+      summary,
+      (sessionFile) => sessionStore.extractSessionOutcome(sessionFile),
+    )
   subscribeAgentSettledIn(agentSettledListeners)((sid) => {
     const summary = sessionService.getSummary(sid)
     const batch = claimLedger.settle(sid, extractSettleOutcome(summary))

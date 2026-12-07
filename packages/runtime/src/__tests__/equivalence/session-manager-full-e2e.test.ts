@@ -63,11 +63,12 @@ import { EventInterpreter } from '../../services/session/event-interpreter.js'
 import { createClaimLedger } from '../../services/session/notify-claims.js'
 import type { ClaimLedger, DeathBatch, DeathCause } from '../../services/session/notify-claims.js'
 import type { ArchiveService } from '../../services/archive/archive-service.js'
-import { SessionManagerHandler, deliverRespondTargets, settleClaimsOnDeath, collectStderrTail } from '../../transport/session-manager-handler.js'
+import { SessionManagerHandler, deliverRespondTargets, extractSettleOutcomeFor, settleClaimsOnDeath, collectStderrTail } from '../../transport/session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../../transport/session-manager-handler.js'
 import { fireDeathDisposition, subscribeSessionDeathDisposition } from '../../services/session/session-lifecycle.js'
 import {
   agentSidecarPath,
+  extractSessionOutcome,
   invalidateScanDirCache,
   persistAgentBinding,
   scanPiSessions,
@@ -1062,6 +1063,18 @@ interface SfiChain {
   findTargetJsonl: () => string
   claims: ClaimLedger
   responds: RecordedRespond[]
+  /** 目标会话替身摘要（组合根 getSummary 同构消费面；SFI-C01 的 settle outcome 提取输入） */
+  targetSummary: SessionSummary
+  /** 真 handler（settle 序列的 respond 通道 = handler.watchRespond；SFI-C01 消费） */
+  handler: SessionManagerHandler
+  /**
+   * 置位一次「watch respond 写失败」（SFI-C01 消费；注入点 = fact-check A18 的
+   * sendExtensionUiResponse boolean 传导）：置位后下一个 reason 词形（watch respond）
+   * 的 select value 不写发起方 stdin 行并返回 false——deliverRespondTargets 循环内
+   * 经 onRespond(false) 转 orphaned + undelivered 计数。恰一次自动清位，不影响
+   * 工具结果通道的常规 respond。
+   */
+  armRespondWriteFailure: () => void
   /** handler respond 写回后的最终补喂（turn 期间由 pump 增量喂） */
   drainMarkers: () => Promise<void>
   cleanup: () => Promise<void>
@@ -1177,6 +1190,8 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
 
     const claims = createClaimLedger()
     const responds: RecordedRespond[] = []
+    // SFI-C01 的写失败注入旗标（恰一次；由产物 armRespondWriteFailure 置位）
+    let failNextWatchRespond = false
     const handler = new SessionManagerHandler({
       sessionService,
       delivery: registry,
@@ -1187,6 +1202,18 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       sendExtensionUiResponse: (_sessionId, requestId, response) => {
         const value = response === null ? null : String(response)
         responds.push({ requestId, value })
+        if (failNextWatchRespond && value !== null) {
+          try {
+            const parsed: unknown = JSON.parse(value)
+            // watch respond 词形判据（payload 含 reason 键；工具结果通道无该键）
+            if (typeof parsed === 'object' && parsed !== null && 'reason' in parsed) {
+              failNextWatchRespond = false
+              return false
+            }
+          } catch {
+            // 非 JSON select value：工具结果通道，走正常写回
+          }
+        }
         const payload = response === null
           ? { type: 'extension_ui_response' as const, id: requestId, cancelled: true }
           : { type: 'extension_ui_response' as const, id: requestId, value: String(response) }
@@ -1243,7 +1270,23 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
 
-    return { initiator: initiatorFx, target, initiatorSessionId, targetSessionId, targetDir, findTargetJsonl, claims, responds, drainMarkers, cleanup }
+    return {
+      initiator: initiatorFx,
+      target,
+      initiatorSessionId,
+      targetSessionId,
+      targetDir,
+      findTargetJsonl,
+      claims,
+      responds,
+      targetSummary,
+      handler,
+      armRespondWriteFailure: () => {
+        failNextWatchRespond = true
+      },
+      drainMarkers,
+      cleanup,
+    }
   } catch (e) {
     await initiator?.dispose().catch(() => {})
     await target.dispose().catch(() => {})
@@ -1446,6 +1489,89 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       expect(payload.sessions[1]?.id, '当页次位应为 cwd 命中的扫描面条目').toBe('sfi-l-plain-03')
       expect(payload.sessions[1]?.archived, '非归档条目不带 archived 位').toBeUndefined()
       console.log('SFI-L01 RAN')
+    } finally {
+      await chain.cleanup()
+    }
+  })
+
+  it('SFI-C01 真链路 undeliveredResults 前后对比：send_to_session（带 notifyId）→ 目标 agent_settled → respond 写返回 false（模拟写失败）→ get_session_status(X) 的 undeliveredResults 由 0 变 1', { timeout: 55_000 }, async () => {
+    const chain = await openSfiChain({
+      initiatorTools: ['+send_to_session', '+get_session_status'],
+      // faux 脚本跨两 turn 顺序消费：turn1 send+status（前值）→ ACK；turn2 status（后值）→ ACK
+      buildFauxResponses: (targetSessionId) => [
+        {
+          toolCalls: [
+            { name: 'send_to_session', args: { sessionId: targetSessionId, prompt: 'C1 probe turn' } },
+            { name: 'get_session_status', args: { sessionId: targetSessionId } },
+          ],
+        },
+        { text: 'SFI-C1-ACK-1' },
+        { toolCalls: [{ name: 'get_session_status', args: { sessionId: targetSessionId } }] },
+        { text: 'SFI-C1-ACK-2' },
+      ],
+      targetFauxResponses: [{ text: 'SFI-C1-ACK-TARGET' }],
+    })
+    try {
+      // turn 1：send 受理（真链路 arm + 发起方扩展开 watch）→ status 前值 undeliveredResults 0
+      const turn1 = await runSfiTurn(chain, `Call send_to_session for sessionId='${chain.targetSessionId}' with a short prompt, then get_session_status for the same id. Report both raw results. Do not explore the filesystem.`)
+      const sendTr = turn1.find((r) => r.toolName === 'send_to_session')
+      expect(sendTr, `turn_end.toolResults 应含 send_to_session：${JSON.stringify(turn1)}`).toBeDefined()
+      expect(JSON.parse(sendTr?.content?.[0]?.text ?? 'null')).toEqual({ queued: true, willNotify: true })
+      const statusBeforeTr = turn1.find((r) => r.toolName === 'get_session_status')
+      expect(statusBeforeTr, 'turn_end.toolResults 应含 get_session_status（前值）').toBeDefined()
+      expect(JSON.parse(statusBeforeTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'idle', undeliveredResults: 0 })
+
+      // 发起方扩展收到 send 回执后 armSessionNotify 开 watch——等 watch select 请求到达并经
+      // marker 链喂入挂表（条件轮询至 claim 带watchId；判据事实源，非盲等）
+      const watchEvt = await chain.initiator.waitForEvent((e) => markerActionOf(e) === 'watch', { timeoutMs: SFI_STEP_TIMEOUT_MS })
+      const watchNotifyId = markerPayloadOf(watchEvt)?.params?.notifyId
+      expect(typeof watchNotifyId, 'watch 请求应携带 notifyId').toBe('string')
+      for (;;) {
+        await chain.drainMarkers()
+        if (chain.claims.getClaim(chain.initiatorSessionId, watchNotifyId as string)?.watchId !== undefined) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+
+      // 目标回合真机终态事实
+      await chain.target.waitForEvent((e) => e.type === 'agent_settled', { timeoutMs: SFI_STEP_TIMEOUT_MS })
+
+      // respond 写返回 false（模拟写失败）：置位后下一个 reason 词形 select value 不写行返回 false
+      chain.armRespondWriteFailure()
+      // 组合根 subscribeAgentSettledIn 同款 settle 序列（index.ts：settle(sid, extractSettleOutcome(summary))
+      // → deliverRespondTargets(..., respondWatch)）；outcome 提取 = 本枝接线后的裁决助手：替身 summary
+      // 无 sessionFile → null 且不读文件（短路语义；与 faux 真机无 session_end entry 的事实一致）。
+      const settled = chain.claims.settle(
+        chain.targetSessionId,
+        extractSettleOutcomeFor(
+          chain.claims,
+          chain.targetSessionId,
+          chain.targetSummary,
+          (file) => extractSessionOutcome(file),
+        ),
+      )
+      expect(settled.targets.length, 'watch 已挂表 → settle 素材就绪').toBe(1)
+      deliverRespondTargets(chain.claims, settled.targets, chain.handler.watchRespond)
+      // 写失败注入确实命中 settle 的 respond（到达写回通道、reason 词形、未写行）
+      const watchRespondRecord = chain.responds.find((r) => {
+        if (r.value === null) return false
+        try {
+          const p: unknown = JSON.parse(r.value)
+          return typeof p === 'object' && p !== null && 'reason' in p
+        } catch {
+          return false
+        }
+      })
+      expect(watchRespondRecord, 'settle 的 watch respond 应到达写回通道').toBeDefined()
+      expect(JSON.parse(watchRespondRecord!.value ?? '{}')).toMatchObject({ reason: 'completed', sessionId: chain.targetSessionId })
+
+      // turn 2：status 后值——respond 写失败 → orphaned → undeliveredResults 0 → 1
+      // （runSfiTurn 返回全量历史 toolResults，turn1 的前值记录也在内 → filter 取尾即本轮）
+      const turn2 = await runSfiTurn(chain, `Call get_session_status for sessionId='${chain.targetSessionId}' again and report its raw result. Do not explore the filesystem.`)
+      const statusAfterCalls = turn2.filter((r) => r.toolName === 'get_session_status')
+      const statusAfterTr = statusAfterCalls[statusAfterCalls.length - 1]
+      expect(statusAfterTr, 'turn_end.toolResults 应含 get_session_status（后值）').toBeDefined()
+      expect(JSON.parse(statusAfterTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'idle', undeliveredResults: 1 })
+      console.log('SFI-C01 RAN')
     } finally {
       await chain.cleanup()
     }

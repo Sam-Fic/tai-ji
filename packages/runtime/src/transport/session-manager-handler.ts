@@ -162,6 +162,27 @@ export function collectStderrTail(stderr: string): string | undefined {
 }
 
 /**
+ * settle 提取裁决（session-free-interconnect G12；api.md「settle 提取裁决」段权威）：
+ * 该会话有任意在册债权（claims.hasClaimsOf，任意 kind / state）且 summary.sessionFile
+ * 在位时才读文件提取 outcome，否则返回 null 且不读文件——短路语义保留，判据从
+ * spawnSource 改为在册债权：任意会话互操作后用户创建的会话也是通知目标，其
+ * error/stopped 回合不得经「非 managed 一律不读」短路谎报 completed。
+ * null 经 toWatchRespondPayload settled 分支映射为 completed（与原回流口径一致）。
+ * 组合根 index.ts subscribeAgentSettledIn 回调消费（readOutcome = sessionStore
+ * .extractSessionOutcome 透传）；探针 p-sfi-handler.mjs SFI-C3 与真机 SFI-C01 直测本助手。
+ */
+export function extractSettleOutcomeFor(
+  claims: ClaimLedger,
+  sessionId: string,
+  summary: { sessionFile?: string } | undefined,
+  readOutcome: (sessionFile: string) => SettleOutcome,
+): SettleOutcome {
+  if (!claims.hasClaimsOf(sessionId)) return null
+  const sessionFile = summary?.sessionFile
+  return sessionFile !== undefined ? readOutcome(sessionFile) : null
+}
+
+/**
  * state→协议 reason 词形映射（u-bridge 承载的协议 SSOT 消费点，F3 裁定：ClaimLedger
  * 内部态不 import 协议，映射归本模块）：
  * settled→outcome（done/null→completed、error→failed、stopped→stopped）/

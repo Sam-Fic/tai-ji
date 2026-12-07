@@ -26,6 +26,8 @@
  *   SFI-L4 → sfiL4  search 大小写不敏感命中 label/id/cwd 三字段；空白串不过滤（total=全量）；无匹配 total 0 空页 hasMore false
  *   SFI-L5 → sfiL5  total/hasMore 口径（limit 2 时 total 仍全量 25）+ 同 lastActiveAt 并列按 id 升序（两页拼接无重叠无遗漏）
  *   SFI-L6 → sfiL6  includeArchived true 而 archiveService 缺席 → 显式错误不返回 sessions（不静默降级）
+ *   SFI-C2 → sfiC2  父级维度：A、B 各 arm 一笔指向 X 的 claim，B 的 respond 失败孤儿化 → status(X) 由 A 查得 0、由 B 查得 1；list(A)=0、list(B)=1 且与 limit/search 无关
+ *   SFI-C3 → sfiC3  settle 提取裁决：'user' 会话有在册债权 + sessionFile 在位 → 助手读文件返回 error → settle respond reason 'failed'（不再 completed）；无在册债权 → null 且不读文件（短路以替身 readOutcome 调用计数证明）
  *
  * 运行：pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-sfi-handler.mjs SFI-E1
  * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
@@ -49,6 +51,7 @@ async function loadRuntime() {
   runtimeMod = {
     SessionManagerHandler: handlerMod.SessionManagerHandler,
     deliverRespondTargets: handlerMod.deliverRespondTargets,
+    extractSettleOutcomeFor: handlerMod.extractSettleOutcomeFor,
     createClaimLedger: claimsMod.createClaimLedger,
   }
   return runtimeMod
@@ -173,7 +176,7 @@ function archiveLedger({ sessionId, name, cwd, archivedAt }) {
 /** 单用例装配：真 handler + 真 ledger + 全套替身；返回素材并登记 ledger 供收尾 dispose */
 const openLedgers = []
 async function assemble(fix = {}) {
-  const { SessionManagerHandler, deliverRespondTargets, createClaimLedger } = await loadRuntime()
+  const { SessionManagerHandler, deliverRespondTargets, extractSettleOutcomeFor, createClaimLedger } = await loadRuntime()
   const claims = createClaimLedger()
   openLedgers.push(claims)
   const session = makeSessionServiceDouble(fix.session ?? {})
@@ -188,7 +191,7 @@ async function assemble(fix = {}) {
     claims,
     ...(archive ? { archiveService: archive.svc } : {}),
   })
-  return { handler, claims, deliverRespondTargets, session, delivery, respond, archive }
+  return { handler, claims, deliverRespondTargets, extractSettleOutcomeFor, session, delivery, respond, archive }
 }
 
 /** 最近一次 respond 的 JSON 载荷（本探针每轮 handle 恰一次常规 respond） */
@@ -579,6 +582,83 @@ async function sfiL6() {
   assert(!('sessions' in body), 'error respond must not carry sessions (no silent degradation)')
 }
 
+/** SFI-C2 父级维度：A、B 各 arm 一笔指向 X 的 claim，B 的 respond 失败孤儿化 → 计数不跨父串数（status 按发起方分桶 / list 按发起方求和） */
+async function sfiC2() {
+  const X = 's-x-c2'
+  const A = 'sid-parent-a-c2'
+  const B = 'sid-parent-b-c2'
+  const a = await assemble({
+    session: { memory: new Map([[X, summary({ id: X, status: 'active' })]]) },
+  })
+  const nidA = notifyId('c2a')
+  const nidB = notifyId('c2b')
+  // 多父共管同一目标：A、B 各 arm 一笔指向 X 的 claim（真 arm 入口，同键重复拒绝的不变量旁证）
+  assertDeepEqual(a.claims.arm({ parentSid: A, notifyId: nidA, kind: 'claim', sessionId: X }), { ok: true }, 'arm A→X')
+  assertDeepEqual(a.claims.arm({ parentSid: B, notifyId: nidB, kind: 'claim', sessionId: X }), { ok: true }, 'arm B→X')
+  a.claims.markInjected(A, nidA)
+  a.claims.markInjected(B, nidB)
+  // 各自 watch 挂表（真 handler 入口——settle 素材带 watchId 才有 respond 通道）
+  await a.handler.handle('w-a-c2', A, 'watch', { notifyId: nidA })
+  await a.handler.handle('w-b-c2', B, 'watch', { notifyId: nidB })
+  const batch = a.claims.settle(X, 'done')
+  assert(batch.targets.length === 2, `settle targets should cover both parents, got ${batch.targets.length}`)
+  // A 的 respond 写成功、B 的写失败（模拟写失败 → onRespond(false) → B 的记录孤儿化 + (B,X) 桶 +1）
+  a.deliverRespondTargets(a.claims, batch.targets, (parentSid) => parentSid !== B)
+  // status(X)：由 A 查得 0、由 B 查得 1（不跨父串数）
+  await a.handler.handle('st-a-c2', A, 'status', { sessionId: X })
+  assertDeepEqual(lastPayload(a.respond).body, { status: 'active', undeliveredResults: 0 }, 'status(X) queried by A')
+  await a.handler.handle('st-b-c2', B, 'status', { sessionId: X })
+  assertDeepEqual(lastPayload(a.respond).body, { status: 'active', undeliveredResults: 1 }, 'status(X) queried by B')
+  // list：A 恒 0、B 恒 1，且与 limit/offset/search 参数无关
+  const navVariants = [{}, { limit: 1, offset: 0 }, { limit: 5, search: 'zzz-no-match' }]
+  for (const [parent, expected] of [[A, 0], [B, 1]]) {
+    for (const [vi, params] of navVariants.entries()) {
+      await a.handler.handle(`li-${parent}-${vi}`, parent, 'list', params)
+      const body = lastPayload(a.respond).body
+      assert(!('error' in body), `list ${JSON.stringify(params)} by ${parent} should pass, got ${body.error}`)
+      assert(body.undeliveredResults === expected, `list undeliveredResults by ${parent} must be ${expected} regardless of nav params ${JSON.stringify(params)}, got ${body.undeliveredResults}`)
+    }
+  }
+}
+
+/** SFI-C3 settle 提取裁决：在册债权 + sessionFile 在位 → 读文件返回 error → settle respond 'failed'（不再 completed）；无在册债权 → null 且不读文件（短路） */
+async function sfiC3() {
+  const U = 's-user-c3' // spawnSource 'user' 的目标（旧 spawnSource 判据下不读 outcome → completed 谎报；新判据按在册债权读）
+  const PARENT = 'sid-parent-c3'
+  const a = await assemble({
+    session: { memory: new Map([[U, summary({ id: U, status: 'idle', spawnSource: 'user', sessionFile: '/sfi/c3/fake.jsonl' })]]) },
+  })
+  const nid = notifyId('c3')
+  assertDeepEqual(a.claims.arm({ parentSid: PARENT, notifyId: nid, kind: 'claim', sessionId: U }), { ok: true }, 'arm')
+  a.claims.markInjected(PARENT, nid)
+  await a.handler.handle('w-c3', PARENT, 'watch', { notifyId: nid })
+  // 形态 A：在册债权 + sessionFile 在位 → 助手读文件返回 error；settle 后 respond reason 'failed'
+  const readCalls = []
+  const outcome = a.extractSettleOutcomeFor(a.claims, U, a.session.memory.get(U), (p) => {
+    readCalls.push(p)
+    return 'error'
+  })
+  assert(outcome === 'error', `adjudicated outcome should be 'error', got ${outcome}`)
+  assertDeepEqual(readCalls, ['/sfi/c3/fake.jsonl'], 'readOutcome called exactly once with summary.sessionFile')
+  const batch = a.claims.settle(U, outcome)
+  assert(batch.targets.length === 1, `settled target should exist, got ${batch.targets.length}`)
+  a.deliverRespondTargets(a.claims, batch.targets, a.handler.watchRespond)
+  assertDeepEqual(
+    lastPayload(a.respond).body,
+    { reason: 'failed', sessionId: U, settleSeq: 1, fulfillsN: 1 },
+    'settle respond reason must be failed (error outcome adjudicated from claims, not completed)',
+  )
+  // 形态 B：无在册债权的会话 → 助手返回 null 且不读文件（短路保持；sessionFile 在位也不读）
+  const noClaim = summary({ id: 's-noclaim-c3', status: 'idle', spawnSource: 'user', sessionFile: '/sfi/c3/never.jsonl' })
+  const readCallsB = []
+  const outcomeB = a.extractSettleOutcomeFor(a.claims, 's-noclaim-c3', noClaim, (p) => {
+    readCallsB.push(p)
+    return 'done'
+  })
+  assert(outcomeB === null, `no-claim outcome should be null, got ${outcomeB}`)
+  assertDeepEqual(readCallsB, [], 'short-circuit: readOutcome must not be called without registered claims')
+}
+
 // ── 选择器与入口 ────────────────────────────────────────────────────────────
 
 const REGISTRY = {
@@ -594,6 +674,8 @@ const REGISTRY = {
   'SFI-L4': { fn: sfiL4, scenario: 'search case-insensitive over label/id/cwd; blank no filter; no match total 0' },
   'SFI-L5': { fn: sfiL5, scenario: 'total/hasMore semantics with limit 2 + tie-stable order (paged concat exact)' },
   'SFI-L6': { fn: sfiL6, scenario: 'includeArchived without archiveService → explicit error, no sessions' },
+  'SFI-C2': { fn: sfiC2, scenario: 'parent-dim undelivered counting: A/B each arm a claim on X, B orphaned on respond failure — status(X) 0 by A / 1 by B; list per-parent, invariant to limit/search' },
+  'SFI-C3': { fn: sfiC3, scenario: 'settle outcome adjudication: registered claims + sessionFile → read outcome (error → respond failed); no claims → null without reading (short-circuit proven by readOutcome call log)' },
 }
 
 async function main() {
