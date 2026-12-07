@@ -13,7 +13,7 @@
 // 动作 Sheet 重新打开链路）；长按 480ms 打开 SessionActionsSheet（移动 >8px 取消）；
 // 新建入口上抛 new-task 由 App 转 openSheet('newTask')（现 wiring 即终态：Sheet 槽位
 // 统一归 App 的 sheet-manager 单例编排）。
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Clock, FolderClosed, MessageSquare, Plus, Search, SlidersHorizontal, Activity } from '@lucide/vue'
 import { Button, EmptyState, Input } from '@taiji/ui'
@@ -92,9 +92,10 @@ function excerptOf(model: MobileSessionRowModel): string {
 // ── 点入会话（点入即清 + 切入链 + 路由转移）────────────────────────────────────
 
 async function onOpenSession(sessionId: string): Promise<void> {
-  // 长按弹 Sheet 后的 click 穿透抑制（长按计时器 fire 过则本次 click 是松手伴生事件，v1 同款）
-  if (suppressNextClick) {
-    suppressNextClick = false
+  // 长按弹 Sheet 后的 click 穿透抑制（长按 fire 的那次 press 的伴生 click 才抑制——
+  // 按 press 序列对齐，长按后在行外松手不会污染下一次点击）
+  if (suppressPressSeq !== 0 && suppressPressSeq === pressSeq) {
+    suppressPressSeq = 0
     return
   }
   markSessionVisited(sessionId)
@@ -118,14 +119,19 @@ const actionTarget = ref<SessionSummary | null>(null)
 
 let pressTimer: ReturnType<typeof setTimeout> | null = null
 let pressStart: { x: number; y: number } | null = null
-let suppressNextClick = false
+/** 抑制目标（S3-B09：此前是全局布尔，长按后在行外松手也把下一次任意行点击吞掉——
+ *  改为绑定「被长按的那一行」的 press 序列：只有同一行的伴生 click 才抑制）。 */
+let suppressPressSeq = 0
+let pressSeq = 0
 
 function onRowPointerDown(session: SessionSummary, e: PointerEvent): void {
   clearPressTimer()
+  pressSeq += 1
   pressStart = { x: e.clientX, y: e.clientY }
+  const seq = pressSeq
   pressTimer = setTimeout(() => {
     pressTimer = null
-    suppressNextClick = true
+    suppressPressSeq = seq
     actionTarget.value = session
     openSheet('sessionActions')
   }, LONG_PRESS_MS)
@@ -167,6 +173,12 @@ onBeforeUnmount(() => {
 })
 onUnmounted(() => {
   if (activeSheet.value === 'sessionActions') closeSheet()
+})
+
+// Sheet 关闭即清目标（S3-B11：此前 actionTarget 常驻持陈旧 SessionSummary 引用，
+//  列表刷新后可能指向已消失的会话）
+watch(activeSheet, (next) => {
+  if (next !== 'sessionActions') actionTarget.value = null
 })
 
 function onRetry(): void {

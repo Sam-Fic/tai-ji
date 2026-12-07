@@ -120,7 +120,7 @@ function onOpen(): void {
     <div
       role="button"
       tabindex="0"
-      class="flex min-h-[72px] w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      class="flex min-h-[72px] w-full cursor-pointer select-none items-start gap-2 rounded-md px-2 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent"
       :class="props.active ? 'bg-accent-soft' : 'active:bg-surface-hover'"
       :data-testid="`session-row-${props.model.summary.id}`"
       @click="onOpen"
