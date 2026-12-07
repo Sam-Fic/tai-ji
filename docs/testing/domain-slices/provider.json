@@ -53,7 +53,6 @@
     "extensions/universal/provider-aggregation/src/__tests__/hot-reload-quota-bundle.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch-arm.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch-fs.test.ts",
-    "extensions/universal/provider-aggregation/src/__tests__/quota-watch.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch-store.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/retry-classification.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/route-matrix.test.ts",

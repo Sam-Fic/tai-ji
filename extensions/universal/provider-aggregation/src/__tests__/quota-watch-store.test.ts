@@ -12,10 +12,10 @@ import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { getQuotaWatchDir, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 import { buildCorruptStateReceipt, QuotaWatchService } from '../quota-watch/arm.ts'
-import { readWatchStateDetailed } from '../quota-watch/watch-store.ts'
+import { acquireArmSlot, isArmSlotHeld, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
 
 const SESSION = 'store-unit-sess'
 
@@ -172,6 +172,149 @@ describe('QuotaWatchService.arm：名额占位被占（M3）', () => {
     } finally {
       if (prev === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
       else process.env.TAIJI_AGENT_DATA_DIR = prev
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ── 存取异常分支补口（2026-12-07 coverage-gate round 2：warn 通道与降级语义） ──
+
+describe('watch-store 存取异常分支补口', () => {
+  it('watch 目录无搜索权限 → 标记探测不可判按 fail-closed「留证标记在场」分类', () => {
+    // 目录 0o000：标记 lstat 与 watch.json lstat 同败——hasCorruptMarker 先判，
+    // 「不可判」≠ absent → 按留证标记在场收口（宁误报损坏不漏报）
+    const dataDir = makeDataDir()
+    try {
+      const path = watchJsonPath(dataDir)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, validStateJson())
+      chmodSync(dirname(path), 0o000)
+      try {
+        const read = readWatchStateDetailed(dataDir, SESSION)
+        expect(read.kind).toBe('corrupt')
+        if (read.kind === 'corrupt') {
+          expect(read.reason).toBe('quarantined corrupt state present')
+          expect(read.quarantined).toBe(true)
+        }
+      } finally {
+        chmodSync(dirname(path), 0o700)
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('非法 JSON + 状态目录只读 → 留证改名与标记写失败只记 warn，损坏判定不变', () => {
+    const dataDir = makeDataDir()
+    try {
+      const path = watchJsonPath(dataDir)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'not-json{')
+      chmodSync(dirname(path), 0o555)
+      try {
+        const read = readWatchStateDetailed(dataDir, SESSION)
+        expect(read.kind).toBe('corrupt')
+        if (read.kind === 'corrupt') expect(read.quarantined).toBe(true)
+      } finally {
+        chmodSync(dirname(path), 0o700)
+      }
+      // 改名未发生：watch.json 原样在场（隔离动作失败的降级面）
+      expect(readWatchStateDetailed(dataDir, SESSION).kind).toBe('corrupt')
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('result.json 读盘异常（权限 000）→ null（状态机按无结果文件）', () => {
+    const dataDir = makeDataDir()
+    try {
+      const path = getQuotaWatchResultPath(dataDir, SESSION)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, JSON.stringify({ version: 1, sessionId: SESSION, providerId: 'prov-a', pid: 1, startedAtMs: 1, finishedAtMs: 2, exitCode: 0, reason: 'recovered', untilMs: null, expectedResetAt: null, firstQuery: null, lastQuery: null, polledRounds: 0 }))
+      chmodSync(path, 0o000)
+      try {
+        expect(readWatchResult(dataDir, SESSION)).toBeNull()
+      } finally {
+        chmodSync(path, 0o600)
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('result.json 非法 JSON → null', () => {
+    const dataDir = makeDataDir()
+    try {
+      const path = getQuotaWatchResultPath(dataDir, SESSION)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, '{broken')
+      expect(readWatchResult(dataDir, SESSION)).toBeNull()
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('writeWatchState：状态目录只读 → 写入抛错（遗留 tmp 清理失败只记 warn）', () => {
+    const dataDir = makeDataDir()
+    try {
+      const path = watchJsonPath(dataDir)
+      mkdirSync(dirname(path), { recursive: true })
+      // 遗留固定名 tmp（旧版本残留形态）：常规文件在场，清理走 unlink 失败 warn 面
+      writeFileSync(`${path}.tmp`, 'legacy')
+      chmodSync(dirname(path), 0o555)
+      try {
+        expect(() => writeWatchState(dataDir, SESSION, JSON.parse(validStateJson()))).toThrow()
+      } finally {
+        chmodSync(dirname(path), 0o700)
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('acquireArmSlot：陈旧占位（持锁 pid 已死）+ 目录只读 → 清理失败按 busy', () => {
+    const dataDir = makeDataDir()
+    try {
+      const dir = getQuotaWatchDir(dataDir, SESSION)
+      mkdirSync(dir, { recursive: true })
+      // pid 4194304 在 macOS pid 上限之外：真值判死，不依赖探测环境
+      writeFileSync(join(dir, 'arm.lock'), JSON.stringify({ pid: 4194304, startedAtMs: 1 }))
+      chmodSync(dir, 0o555)
+      try {
+        expect(acquireArmSlot(dataDir, SESSION).kind).toBe('busy')
+      } finally {
+        chmodSync(dir, 0o700)
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('isArmSlotHeld：锁内容不可解析 → 视为在占（fail-closed 不猜陈旧）', () => {
+    const dataDir = makeDataDir()
+    try {
+      const dir = getQuotaWatchDir(dataDir, SESSION)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'arm.lock'), '{not-json')
+      expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('isArmSlotHeld：陈旧锁（持锁 pid 已死）清理失败 → 视为在占', () => {
+    const dataDir = makeDataDir()
+    try {
+      const dir = getQuotaWatchDir(dataDir, SESSION)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'arm.lock'), JSON.stringify({ pid: 4194304, startedAtMs: 1 }))
+      chmodSync(dir, 0o555)
+      try {
+        expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+      } finally {
+        chmodSync(dir, 0o700)
+      }
+    } finally {
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
