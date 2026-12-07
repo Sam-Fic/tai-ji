@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import AttachmentTray from './AttachmentTray.vue'
 import { handleImagePaste } from './attachment-upload'
+import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 
 // Composer —— 输入区收起态（G3/G4，spec §9.2.5：meta 行 + 内联只读预览 + split 发送位）。
 // r2-s2 重构：可编辑输入移入 InputOverlay 半屏浮层（sheet-manager inputOverlay 槽）；
@@ -45,21 +46,10 @@ watch(
 
 /** 打开图片选择器（动态 input——模板零原生元素；accept=image/* B4 裁决仅图片） */
 function openAttachPicker(): void {
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.accept = 'image/*'
-  input.multiple = true
-  input.style.display = 'none'
-  input.addEventListener('change', async () => {
-    const files = Array.from(input.files ?? [])
-    input.value = ''
-    for (const f of files) {
-      await handleImagePaste(f, props.sessionId)
-    }
-    input.remove()
-  })
-  document.body.appendChild(input)
-  input.click()
+  // 会话归属在打开时捕获（S3-C05：此前回调里逐次读 props.sessionId，多图中途切会话会让
+  // 后续图落进新会话的分区）
+  const sid = props.sessionId
+  openAttachPickerShared({ onFiles: async (files) => { for (const f of files) await handleImagePaste(f, sid) } })
 }
 
 // ── meta 行数据源（G3）──────────────────────────────────────────────────────

@@ -35,7 +35,7 @@ export default {
       networkLan: '局域网',
       connectedDuration: '已连接时长',
       capability: '能力边界',
-      capabilityText: '终端、文件树、MCP、扩展管理、通知音与后台推送保留在桌面端。',
+      capabilityText: '终端、文件树、MCP、扩展管理、通知音与后台推送保留在桌面端；附件仅支持图片。',
       about: '关于',
       appVersion: '应用版本',
       connectedFor: '已连接 {minutes} 分钟',
@@ -266,6 +266,7 @@ export default {
       'subagents': '子代理',
       'subagentsOpen': '查看子代理',
       'stop': '停止本轮',
+      'ended': '已结束',
     },
     runBand: {
       running: '{count} 个子代理运行中',

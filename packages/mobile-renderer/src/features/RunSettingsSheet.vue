@@ -7,7 +7,7 @@
 // 停止本轮 = app-runtime abort（message.abort 既有通路，spec §9.3.7）；已停止态无停止
 // 按钮（重复停止无入口——§9.2.9 三处一致）。
 // 不提供暂停/继续与通知/触觉开关（spec §9.3.7 明示不新增）。
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Square } from '@lucide/vue'
 import { Sheet } from '@taiji/ui'
@@ -24,26 +24,27 @@ const live = computed(() => liveStateOf(props.sessionId))
  *  已结束 turn 仍可点 abort，且 core abort 恒 resolve → 追加假的「已中止」通知）。 */
 const turnActive = computed(() => chatStore.isActive(props.sessionId))
 const subagentCount = computed(() => runningSubagentRecordsOf(props.sessionId).length)
+/** 本轮已停止（S3-F2 修：spec §9.2.9 要求停止后「Sheet 子代理 / 进度显示『已结束』且操作区
+ *  去强调色」——此前停止即 closeSheet，用户看不到结束态，三处状态一致无从成立）。 */
+const stopped = ref(false)
+/** 结束态展示 = 显式停止过 ∨ 打开时回合已不活跃 */
+const ended = computed(() => stopped.value || !turnActive.value)
 
 /** 子代理行可见性：运行中且有子代理（spec §9.3.2 段省略语义一致） */
 async function onStop(): Promise<void> {
   // 已结束回合无停止语义（S3-A4）：直接出口，不追加任何通知
-  if (!turnActive.value) {
-    closeSheet()
-    return
-  }
+  if (!turnActive.value) return
   try {
     await useChatInstance.abort(props.sessionId)
-    // 事实驱动（ADR-0122⑨）：只有 abort 后回合确实不再活跃才报「已中止」；
-    // core abort 恒 resolve，故以 abort 后的 live 状态为判据而非 try/catch。
+    // 事实驱动（ADR-0122⑨）：只有 abort 后回合确实不再活跃才进结束态并报「已中止」；
+    // core abort 恒 resolve，故以 abort 后的实际状态为判据而非 try/catch。
     if (!chatStore.isActive(props.sessionId)) {
+      stopped.value = true
       appendActionNotice(props.sessionId, t('mobile.notices.turnAborted'))
     }
   } catch (e) {
     // 降级策略：best-effort 中断，失败留痕不造假成功（spec §9.3.7「失败仅留痕」）
     console.error('[runSettings] abort failed:', e)
-  } finally {
-    closeSheet()
   }
 }
 </script>
@@ -89,7 +90,9 @@ async function onStop(): Promise<void> {
         @keydown.enter="subagentCount > 0 && openSheet('subagentList')"
       >
         <dt class="text-neutral-mid">{{ t('mobile.runSettings.subagents') }}</dt>
-        <dd class="mt-0.5 text-sm text-neutral-fg">{{ subagentCount }}</dd>
+        <dd class="mt-0.5 text-sm" :class="ended ? 'text-neutral-mid' : 'text-neutral-fg'" data-testid="mobile-run-settings-subagents-value">
+          {{ ended ? t('mobile.runSettings.ended') : subagentCount }}
+        </dd>
       </div>
     </dl>
 
@@ -105,6 +108,10 @@ async function onStop(): Promise<void> {
       <Square class="size-3.5" />
       {{ t('mobile.runSettings.stop') }}
     </button>
+    <!-- 结束态（spec §9.2.9 三处一致）：操作区去强调色 + 显式「已结束」 -->
+    <p v-if="ended" class="text-center text-xs text-neutral-mid" data-testid="mobile-run-settings-ended">
+      {{ t('mobile.runSettings.ended') }}
+    </p>
     </div>
   </Sheet>
 </template>

@@ -28,10 +28,25 @@ export function check() {
   const files = walk(srcRoot)
   const read = (p) => readFileSync(join(srcRoot, p), 'utf-8')
 
-  // ① 词表：runSettings 在场（G4）；attachmentSource/subagentDetail 不在词表（C7 删除清单）
+  // ① 词表封闭（F7：原断言只查 attachmentSource/subagentDetail 两个从未存在过的名字，
+  //    对任何回归都恒真 = 假证明。现改为：枚举 SheetName 联合声明的真实成员集，与 design
+  //    声明的 10 槽逐项对照——任何槽位增删都必须同步改这里，漏改即红）
   const sm = read('shell/sheet-manager.ts')
   if (!sm.includes("'runSettings'")) problems.push('词表：sheet-manager 缺 runSettings 槽')
-  if (sm.includes("'attachmentSource'") || sm.includes("'subagentDetail'")) problems.push('词表：C7 删除清单槽位残留（attachmentSource/subagentDetail）')
+  const expectedSlots = [
+    'newTask', 'sessionActions', 'form', 'permission', 'model',
+    'subagentList', 'toolDetail', 'diffReview', 'inputOverlay', 'queue', 'runSettings',
+  ]
+  const declStart = sm.indexOf('export type SheetName')
+  const declEnd = declStart < 0 ? -1 : sm.indexOf('\n\n', declStart)
+  const decl = declStart < 0 ? '' : sm.slice(declStart, declEnd < 0 ? sm.length : declEnd)
+  for (const slot of expectedSlots) {
+    if (!decl.includes(`'${slot}'`)) problems.push(`词表：SheetName 缺 ${slot}（design 声明的槽位）`)
+  }
+  const declared = [...decl.matchAll(/'([A-Za-z]+)'/g)].map((m) => m[1])
+  for (const slot of declared) {
+    if (!expectedSlots.includes(slot)) problems.push(`词表：SheetName 多出未登记槽 ${slot}`)
+  }
 
   // ② 能力边界文案双侧（G5）
   for (const loc of ['locales/zh-CN.ts', 'locales/en-US.ts']) {
@@ -42,8 +57,12 @@ export function check() {
   // ③ 附件入口双触点（G6）：meta 行回形针 + 浮层合成入口；accept=image/*
   if (!read('features/Composer.vue').includes('mobile-composer-attach')) problems.push('附件：Composer meta 行缺回形针入口')
   if (!read('features/InputOverlay.vue').includes('mobile-overlay-attach')) problems.push('附件：InputOverlay 缺合成入口')
+  // accept 契约在共享 picker 单点（S3-C15/F8：两个宿主不再各持副本；宿主仍须各自接入）
+  if (!read('features/attach-picker.ts').includes("input.accept = 'image/*'")) {
+    problems.push('附件：features/attach-picker.ts 选择器缺 accept=image/*（B4 仅图片）')
+  }
   for (const p of ['features/Composer.vue', 'features/InputOverlay.vue']) {
-    if (!read(p).includes("accept = 'image/*'")) problems.push(`附件：${p} 选择器缺 accept=image/*（B4 仅图片）`)
+    if (!read(p).includes('openAttachPickerShared')) problems.push(`附件：${p} 未接入共享选择器（attach-picker）`)
   }
   if (!existsSync(join(srcRoot, 'features/AttachmentTray.vue'))) problems.push('附件：AttachmentTray.vue 缺失')
   if (!existsSync(join(srcRoot, 'shell/attachments.ts'))) problems.push('附件：shell/attachments.ts 缺失')

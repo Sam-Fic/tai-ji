@@ -35,7 +35,7 @@ import {
   sessionStore,
 } from '../shell/app-runtime'
 import { hasRunningSubagents } from '../shell/subagent-records'
-import { groupedList, matchesQuery as matchQuery, useSessionGroupMode, type SessionGroupMode } from '../shell/grouping'
+import { groupedList, matchesQuery as matchQuery, projectGroupLabel, useSessionGroupMode, type SessionGroupMode } from '../shell/grouping'
 import { navigateRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
 import { markSessionVisited } from '../shell/sessions-runtime'
@@ -289,7 +289,7 @@ function onClearSearch(): void {
           class="pb-2"
         >
           <h2 class="truncate px-2 pb-1 text-xs font-medium text-neutral-mid">
-            {{ groupModeRef === 'project' ? `${g.key} · ${g.rows.length}` : t(`mobile.sessions.group_${groupModeRef}_${g.key}`, { count: g.rows.length }) }}
+            {{ groupModeRef === 'project' ? `${projectGroupLabel(g.key, g.rows)} · ${g.rows.length}` : t(`mobile.sessions.group_${groupModeRef}_${g.key}`, { count: g.rows.length }) }}
           </h2>
           <ul class="flex flex-col gap-1">
             <SessionRow

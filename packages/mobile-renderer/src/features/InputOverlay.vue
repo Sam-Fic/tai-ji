@@ -15,6 +15,7 @@ import type { ComposerInputDeps } from '@taiji/ui/features/composer'
 import { Clock, Paperclip, Send, Square } from '@lucide/vue'
 import { attachmentsOf } from '../shell/attachments'
 import { handleImagePaste } from './attachment-upload'
+import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 import AttachmentTray from './AttachmentTray.vue'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
 import { closeSheet } from '../shell/sheet-manager'
@@ -36,21 +37,8 @@ const attachmentCount = computed(() => attachmentsOf(props.sessionId).value.leng
 
 /** 打开图片选择器（动态 input——同折叠态 openAttachPicker 形态） */
 function openAttachPicker(): void {
-  const input = document.createElement('input')
-  input.type = 'file'
-  input.accept = 'image/*'
-  input.multiple = true
-  input.style.display = 'none'
-  input.addEventListener('change', async () => {
-    const files = Array.from(input.files ?? [])
-    input.value = ''
-    for (const f of files) {
-      await handleImagePaste(f, props.sessionId)
-    }
-    input.remove()
-  })
-  document.body.appendChild(input)
-  input.click()
+  const sid = props.sessionId
+  openAttachPickerShared({ onFiles: async (files) => { for (const f of files) await handleImagePaste(f, sid) } })
 }
 
 const deps: ComposerInputDeps = {

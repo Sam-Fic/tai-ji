@@ -42,6 +42,18 @@ function dayBucketOf(lastActiveAt: number): string {
   return 'earlier'
 }
 
+/** 项目组头标签（S3-F4：spec §9.1.2-4 要求「组头显示完整项目 / 分支」——此前只出项目名。
+ *  分支取组内首个带分支的行（同项目多分支时并集展示，与行内 projectLine 同规则不重复词）。 */
+/** 组头最多并集展示的分支数（超出以省略号收尾——组头是单行 truncate） */
+const GROUP_LABEL_MAX_BRANCHES = 2
+
+export function projectGroupLabel(key: string, rows: readonly MobileSessionRowModel[]): string {
+  const branches = [...new Set(rows.map((r) => r.summary.gitBranch).filter((b): b is string => !!b && b !== key))]
+  if (branches.length === 0) return key
+  const shown = branches.slice(0, GROUP_LABEL_MAX_BRANCHES).join(' / ')
+  return branches.length > GROUP_LABEL_MAX_BRANCHES ? `${key} · ${shown} …` : `${key} · ${shown}`
+}
+
 /** 项目键（cwd 尾段；与 SessionRow projectLine 同源） */
 export function projectKeyOf(cwd: string): string {
   const parts = cwd.split('/').filter((p) => p !== '')

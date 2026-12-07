@@ -33,7 +33,7 @@ export default {
       networkLan: 'LAN',
       connectedDuration: 'Connected for',
       capability: 'Capability boundary',
-      capabilityText: 'Terminal, file tree, MCP, extension management, notification sounds and background push remain on the desktop.',
+      capabilityText: 'Terminal, file tree, MCP, extension management, notification sounds and background push stay on desktop; attachments support images only.',
       about: 'About',
       appVersion: 'App version',
       connectedFor: 'Connected for {minutes} min',
@@ -264,6 +264,7 @@ export default {
       'subagents': 'Subagents',
       'subagentsOpen': 'View subagents',
       'stop': 'Stop turn',
+      'ended': 'Ended',
     },
     runBand: {
       running: '{count} subagents running',
