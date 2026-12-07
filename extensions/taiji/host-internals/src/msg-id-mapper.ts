@@ -7,9 +7,11 @@
  * next message_start / turn_end / agent_end hook writes a custom entry that maps
  * the client UUID to the persisted user entry ID.
  *
- * Pending state is a module-level FIFO queue because the input and lifecycle hooks
- * are registered by the same singleton extension instance. pi 1.0.0 prompt() runs
- * the input hook at submit time and only persists queued user entries later, so
+ * Pending state is a FIFO queue held in the registerMsgIdMapper closure
+ * (development-guide §2.3 闭包状态隔离：input 与生命周期钩子在同一次注册中共享闭包，
+ * 禁模块级 let——jiti 双路径加载会让模块实例分裂，状态随之分裂)。
+ * pi 1.0.0 prompt() runs the input hook at submit time and only persists queued
+ * user entries later, so
  * several markers can be pending at once (steer/followUp while streaming) — a
  * single slot let the last marker overwrite earlier ones and bound every mapping
  * to the wrong entry (prune B4-1/C8-1). Queue ↔ persistence alignment (prune
@@ -44,7 +46,10 @@ import { getLogger } from '@zhushanwen/pi-extension-logger'
 
 const logger = getLogger('taiji-client-msg-id-mapper')
 
-// The sender appends the authoritative marker last, so the last match wins.
+// [双侧同构字面量] 标记格式 SSOT = 发送侧（core useChat 经 shared markerLiteral 尾附）；本扩展
+// 剥离与 runtime 侧 clientUuid 提取（skill-notice-publisher.ts 的 BUBBLE_ANCHOR_MARKER_RE）
+// 与本文件同构字面量，两侧禁单侧修改（收敛 shared 不可行——extension 独立发布体系不依赖
+// @taiji/shared）。发送侧把权威标记追加在文本末尾，正文可能粘贴字面标记 → 提取统一取末个匹配。
 const TAG_MATCH = /<!--taiji:msg:(u-[0-9a-fA-F-]{36})-->/
 const TAG_STRIP = /<!--taiji:msg:u-[0-9a-fA-F-]{36}-->/g
 const ENTRY_TYPE = 'taiji.client-msg-id'
@@ -61,8 +66,6 @@ interface PendingUserMapping { // oe-exempt:20261201:framework:模块内部队�
   digest: string
   userMessage?: object
 }
-
-let pendingMappings: PendingUserMapping[] = []
 
 /** FNV-1a 32 位摘要常量（偏移基数 / 素数 / 十六进制基数）：只做同进程内的提交内容比对，不承担跨进程身份。 */
 const FNV_OFFSET_BASIS = 0x811c9dc5
@@ -116,12 +119,11 @@ function resolveUserEntryId(sessionManager: HostSessionManager | undefined, user
   return typeof hit?.id === 'string' && hit.id !== '' ? hit.id : undefined
 }
 
-/** Test-only reset for the module-level handoff queue. */
-export function __resetPendingClientUuidForTest(): void {
-  pendingMappings = []
-}
-
 export function registerMsgIdMapper(pi: ExtensionAPI): void {
+  // 待落盘映射队列（§2.3 闭包状态隔离）：同一次注册的 input / message_end / flush 钩子共享
+  // 本闭包；模块级 let 会在 jiti 双路径加载下分裂实例（写一侧、读另一侧）。
+  const pendingMappings: PendingUserMapping[] = []
+
   pi.on('input', (event: InputEvent) => {
     try {
       if (event.source !== 'rpc') return { action: 'continue' as const }

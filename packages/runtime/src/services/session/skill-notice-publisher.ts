@@ -21,8 +21,12 @@ import type { IMessageBus } from '../message-bus/message-bus.js'
  * 锚定，收养条目无本地气泡、锚定无意义，误提取会把收养 id 误装成 `u-` 气泡 id 形态。
  * payload 的 clientUuid 恒出 `u-<uuid>` 形态，与既有消费方（notice → 气泡锚定）契约
  * 逐字一致；无 uuid 标记（收养 id / steer 通路）→ 字段缺省（类型可空，u5 按可空消费）。
+ *
+ * [双侧同构字面量] 发送侧把权威标记尾附在文本末尾，正文可能粘贴字面标记——取**末个**
+ * 匹配，与 host-internals msg-id-mapper 的 extractClientUuid 同口径（两侧正则字面量
+ * 禁单侧修改；extension 独立发布不依赖 @taiji/shared，无法收敛到单点提取函数）。
  */
-const BUBBLE_ANCHOR_MARKER_RE = new RegExp(`<!--taiji:msg:(u-)?(${MSG_ID_UUID_SEGMENT})-->`, 'i')
+const BUBBLE_ANCHOR_MARKER_RE = new RegExp(`<!--taiji:msg:(u-)?(${MSG_ID_UUID_SEGMENT})-->`, 'gi')
 
 /**
  * 逐条定向发布 skill 注入提示（session.skillNotice，payload 契约见 protocol.ts）。
@@ -38,7 +42,9 @@ export function publishSkillNotices(
   anchorClientUuid?: string,
 ): void {
   if (notices.length === 0) return
-  const matched = sentText.match(BUBBLE_ANCHOR_MARKER_RE)?.[2]
+  // 取末个匹配：发送侧把权威标记追加在文本末尾，正文粘贴的字面标记在前。
+  const matches = [...sentText.matchAll(BUBBLE_ANCHOR_MARKER_RE)]
+  const matched = matches[matches.length - 1]?.[2]
   const clientUuid = matched !== undefined
     ? `u-${matched.toLowerCase()}`
     : anchorClientUuid?.startsWith('u-') ? anchorClientUuid : undefined

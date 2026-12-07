@@ -60,6 +60,7 @@
     "packages/renderer/src/__tests__/panel/session-active-state.test.ts",
     "packages/renderer/src/__tests__/panel/session-file-format.test.ts",
     "packages/renderer/src/__tests__/panel/skill-notice-stream.test.ts",
+    "packages/runtime/src/services/session/__tests__/skill-notice-publisher.test.ts",
     "packages/renderer/src/__tests__/panel/turn-in-flight.test.ts",
     "packages/renderer/src/__tests__/panel/turn-working.test.ts",
     "packages/renderer/src/__tests__/panel/workflow-viz-overlay-derivation.test.ts",

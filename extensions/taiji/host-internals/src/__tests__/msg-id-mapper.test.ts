@@ -6,7 +6,6 @@ const { loggerMock } = vi.hoisted(() => ({
 vi.mock('@zhushanwen/pi-extension-logger', () => ({ getLogger: () => loggerMock }))
 
 import registerExtension from '../index'
-import { __resetPendingClientUuidForTest } from '../msg-id-mapper'
 import type { ExtensionAPI, ExtensionContext, InputEvent } from '@earendil-works/pi-coding-agent'
 
 const UUID = 'u-123e4567-e89b-12d3-a456-426614174000'
@@ -57,8 +56,8 @@ function createHarness(): Harness {
   }
 }
 
+// 每个用例经 createHarness() 重建注册 = 全新闭包状态（§2.3 闭包状态隔离），无需显式重置。
 beforeEach(() => {
-  __resetPendingClientUuidForTest()
   vi.clearAllMocks()
 })
 
