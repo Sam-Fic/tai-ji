@@ -39,7 +39,7 @@ import { join } from 'node:path'
 // 声明 @taiji/quota-fetchers workspace 链接解析；eslint 禁生产码相对路径跳出包根同守），
 // 禁相对路径指源；能力层包零 runtime 依赖，pi 子树准入纯度由 C-ext-31 产物补扫 + 守望
 // 静态扫描 cli-package-import 模式同守。
-import { setQuotaEngineWarnSink, type ProviderQuotaFetcher } from '@taiji/quota-fetchers'
+import { buildQuotaFetcherRegistry, setQuotaEngineWarnSink, type ProviderQuotaFetcher } from '@taiji/quota-fetchers'
 
 import {
   CLI_EXIT_BAD_FRAME,
@@ -73,7 +73,6 @@ import {
   QUOTA_WATCH_RESET_BUFFER_MS,
 } from '../quota-watch-constants.ts'
 import { SAFE_ECHO_MAX_CHARS, flattenSingleLine } from '../display-text.ts'
-import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
 import { readOverlaySectionWithFingerprint } from '../watch-registry.ts'
 
 // 引擎内核 warn 出口 → stderr（watch.log 落盘通道；runtime 进程在组合根接 logger）

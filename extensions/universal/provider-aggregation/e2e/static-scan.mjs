@@ -160,8 +160,23 @@ function scanNoSkillCliPath() {
   console.log('no-skill-cli-ref: ok（扩展源码与构建配置零技能目录路径引用）')
 }
 
+/** P8 watch-registry-read-only（card-08-2 缺口二）：overlay 读侧单源模块零写族 fs 调用。
+ * overlay 唯一写方 = runtime 拉取器（data-source-registry 登记 + design.md 保护行）：
+ * watch-registry 是守望侧唯一的 overlay 读点，出现写族 import（writeFileSync / mkdirSync /
+ * renameSync / unlinkSync / appendFileSync / rmSync）即「守望侧偷写 overlay」回归信号。
+ * 断言面按现实 import 收窄：该文件现实只 import readFileSync（读族），写族一个不许有。 */
+function scanWatchRegistryReadOnly() {
+  const file = join(EXT_SRC, 'quota-watch', 'watch-registry.ts')
+  const text = readFileSync(file, 'utf8')
+  const code = text.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n')
+  const writeFamily = /\b(writeFileSync|mkdirSync|renameSync|unlinkSync|appendFileSync|rmSync)\b/g
+  const hits = code.match(writeFamily) ?? []
+  if (hits.length > 0) fail(`watch-registry.ts 出现写族 fs 调用（overlay 唯一写方 = runtime 拉取器，读侧单源不得偷写）:\n${[...new Set(hits)].join(', ')}`)
+  console.log('watch-registry-read-only: ok（watch-registry 零写族 fs 调用，overlay 写侧单源保持 runtime）')
+}
+
 const check = process.argv[2]
-const checks = { 'no-timers': scanNoTimers, 'engine-core-imports': scanEngineCoreImports, 'cli-package-import': scanCliPackageImport, 'data-dir-guard': scanDataDirGuard, 'no-skill-cli-path': scanNoSkillCliPath }
+const checks = { 'no-timers': scanNoTimers, 'engine-core-imports': scanEngineCoreImports, 'cli-package-import': scanCliPackageImport, 'data-dir-guard': scanDataDirGuard, 'no-skill-cli-path': scanNoSkillCliPath, 'watch-registry-read-only': scanWatchRegistryReadOnly }
 if (check === undefined || checks[check] === undefined) {
   console.error(`usage: static-scan.mjs <${Object.keys(checks).join(' | ')}>`)
   process.exit(1)

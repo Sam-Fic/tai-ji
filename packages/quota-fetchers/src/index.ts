@@ -51,9 +51,9 @@ export interface QuotaFetchersRemoteConfig { // oe-exempt:20261208:framework:tai
 export function isQuotaFetchersRemoteConfig(v: unknown): v is QuotaFetchersRemoteConfig {
   if (!isRecord(v) || v['version'] !== 1) return false
   if (v['fetchers'] !== undefined) {
-    if (!isRecord(v['fetchers'])) return false
     // fetchers 段须 plain object（card-04-1）：isRecord 对数组也放行——数组会以下标
-    // "0"/"1" 为 id 把条目静默送进注册表（零告警），真实 CLI 用 fetcherId="0" 即可执行
+    // "0"/"1" 为 id 把条目静默送进注册表（零告警），真实 CLI 用 fetcherId="0" 即可执行；
+    // isPlainRecord 的判定已含「非 null 对象」（rr-17：前置 isRecord 判断是它的子集，去掉）
     if (!isPlainRecord(v['fetchers'])) return false
     if (!Object.values(v['fetchers']).every(isDeclarativeFetcherConfig)) return false
   }

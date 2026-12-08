@@ -3,13 +3,17 @@
  * 的参数契约」「存储」节，不自造字段）。
  *
  * 零依赖约束：本模块被 CLI 入口（src/quota-watch/cli/，esbuild 单文件产物）与扩展
- * 生产码共同 import——纯类型与纯函数，禁止任何 pi / runtime 运行时依赖。跨进程
+ * 生产码共同 import——纯类型与纯函数，禁止任何 pi / runtime 运行时依赖。唯一的例外
+ * 登记：quota-watch-constants（rr-17 把 1000 毫秒地板并成单源的落点）只含常量与
+ * env 注入读，随 esbuild 内联，不引入 pi / runtime 运行时依赖。跨进程
  * 词表类型（QuotaAuthKind / QuotaFetchFailureReason / QuotaWindow）在本地以同字面量
  * 联合声明（SSOT 仍是 shared quota-types.ts；pi 子树禁裸根 import '@taiji/shared'
  * ——C-ext-31 源码级机检，故不 re-export 而是窄面镜像，词表漂移由
  * src/__tests__/quota-watch-protocol-parity.test.ts 与 shared 权威词表的字面量相等
  * parity 测试兜住）。
  */
+
+import { POLL_INTERVAL_FLOOR_MS } from './quota-watch-constants.ts'
 
 // ── shared 词表的跨进程窄面（字面量与 shared quota-types.ts 同表） ─────────
 
@@ -110,9 +114,10 @@ function isNonEmptyString(v: unknown): boolean {
 
 /** 帧字符串字段长度上界（card-06-5）：fetcherId / providerId 与命令文法
  * PROVIDER_ID_MAX_LENGTH（command.ts）同值 128——parity 由 arm 单测锁定；路径字段
- * 1024；sessionId 256；authKind 词表三值最长 8 字符。凭据字段不设长度上界（rr-4：
- * card-06-5 只要求 fetcherId 与 dataDir 上界；8193 字符的合法长 Cookie 被拒 = 功能
- * 回退，凭据体积由帧经 stdin 单发管道传递本身有界）。 */
+ * 1024；sessionId 256；authKind 词表三值（api-key / oauth / cookie，最长 api-key
+ * 7 字符）上界取 16 富余。凭据字段不设长度上界（rr-4：card-06-5 只要求 fetcherId
+ * 与 dataDir 上界；8193 字符的合法长 Cookie 被拒 = 功能回退，凭据体积由帧经 stdin
+ * 单发管道传递本身有界）。 */
 export const FRAME_FETCHER_ID_MAX_CHARS = 128
 export const FRAME_PROVIDER_ID_MAX_CHARS = 128
 export const FRAME_SESSION_ID_MAX_CHARS = 256
@@ -121,9 +126,9 @@ export const FRAME_AUTH_KIND_MAX_CHARS = 16
 /** overlay 指纹长度（sha256 hex 前 16 位）。 */
 export const FRAME_OVERLAY_FINGERPRINT_CHARS = 16
 /** 轮询间隔地板 ms（card-06-2）：guard 拒非正整数畸形（0/负/小数/字符串不进调度
- * 算术）；正整数亚秒帧由 CLI 消费面按本值钳制（探针「经入参帧把轮询间隔调到百毫秒级」
- * 注入约定的兼容口径——帧值有效，实际轮询间隔不低于地板）。 */
-export const FRAME_POLL_INTERVAL_MIN_MS = 1000
+ * 算术）；正整数亚秒帧由 CLI 消费面按本值钳制——帧值有效，实际轮询间隔不低于地板。
+ * 单源 = quota-watch-constants.POLL_INTERVAL_FLOOR_MS（rr-17 三份 1000ms 常量并一）。 */
+export const FRAME_POLL_INTERVAL_MIN_MS = POLL_INTERVAL_FLOOR_MS
 /** 轮询间隔上界 ms（rr-3）：合法正整数可以大到 1e12——等待毫秒超 setTimeout 32 位
  * 上限时 Node 立即按 1ms 触发（实证 714 次/s 带凭据请求风暴），帧值一并钳进有效窗。 */
 export const FRAME_POLL_INTERVAL_MAX_MS = 3_600_000

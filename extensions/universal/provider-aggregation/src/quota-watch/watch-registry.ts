@@ -28,9 +28,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 import {
-  buildQuotaFetcherRegistry,
   isQuotaFetchersRemoteConfig,
-  type QuotaFetcherRegistry,
   type QuotaFetchersRemoteConfig,
 } from '@taiji/quota-fetchers'
 import { getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
@@ -165,22 +163,9 @@ export function readOverlaySectionWithFingerprint(dataDir: string, warn: Registr
   return { section, fingerprint: overlayFingerprintOf(section), degrade: null }
 }
 
-/** 读 overlay 文件 → 覆盖段（无指纹消费方的薄包装）。 */
-export function readOverlaySection(dataDir: string, warn: RegistryWarnSink): QuotaFetchersRemoteConfig | null {
-  return readOverlaySectionWithFingerprint(dataDir, warn).section
-}
-
 /** stat/read 异常的原因位（card-05-4：权限失败带 errno，其余带原始 message——文案
  * 模板在 overlayDegradeWarnMessage）。 */
 function overlayReadFailureDetail(err: unknown): string {
   const code = (err as NodeJS.ErrnoException | null)?.code
   return code === 'EACCES' || code === 'EPERM' ? code : err instanceof Error ? err.message : String(err)
-}
-
-/**
- * 守望注册表装配：纯基线 ⊕ 手写 ⊕ 盘上 overlay（畸形回退纯基线并告警）。id 集合供
- * fetcher 解析与「可守望的 provider」清单使用，条目供 auth 声明与查询执行使用。
- */
-export function buildWatchRegistry(dataDir: string, warn: RegistryWarnSink): QuotaFetcherRegistry {
-  return buildQuotaFetcherRegistry(readOverlaySection(dataDir, warn))
 }

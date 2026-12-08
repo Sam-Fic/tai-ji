@@ -1,7 +1,8 @@
 /**
  * 守望运行参数缺省值单源（api.md「配置」节缺省表；建议新增的常量模块——每次启动
- * 守望时取值写进入参帧，无热更新。真机探针经入参帧把 pollIntervalMs 与 resetBufferMs
- * 调到百毫秒级，使单条 case 秒级完成）。
+ * 守望时取值写进入参帧，无热更新。真机探针经入参帧或环境变量注入运行参数；轮询
+ * 间隔有 1000 毫秒地板（card-06-2 / rr-3），单条 case 经帧的显式截止与 resetBuffer
+ * 控制时长，间隔亚秒注入已不生效）。
  */
 
 /**
@@ -15,10 +16,12 @@ function envPositiveNumber(name: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined
 }
 
-/** 轮询间隔地板（card-06-2；与 protocol.ts FRAME_POLL_INTERVAL_MIN_MS 同值——parity
- * 由 arm 单测锁定）。env 注入值低于地板时抬到地板：1 / 0.0001 间隔的忙轮询风暴
- * （实证 1586 次/2.2s）不再经 env 通道复现。 */
-const POLL_INTERVAL_FLOOR_MS = 1000
+/**
+ * 轮询间隔地板 ms（1000 毫秒的单源，rr-17 三份常量并一：protocol.FRAME_POLL_INTERVAL_MIN_MS
+ * 与 env 注入钳制都引本值）。env 注入值低于地板时抬到地板：1 / 0.0001 间隔的忙轮询
+ * 风暴（实证 1586 次/2.2s）不再经 env 通道复现。
+ */
+export const POLL_INTERVAL_FLOOR_MS = 1000
 
 /** poll interval 专用 env 解析：envPositiveNumber 之上加地板钳制——「不产 0 间隔轮询」
  * 的语义由地板兑现（亚秒值有效但执行间隔不低于 1s，与 CLI 帧值钳制同口径）。 */

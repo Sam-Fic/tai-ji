@@ -45,6 +45,7 @@ import {
 } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
+import { irregularKindDescription, probeFile } from './fs-read-guard.ts'
 import { isWatchResultFile, isWatchStateFile, type WatchResultFile, type WatchStateFile } from './protocol.ts'
 
 const logger = getLogger('provider-aggregation')
@@ -101,31 +102,17 @@ function removeLegacyTmp(path: string): void {
   }
 }
 
-/** 常规文件探测（lstat；不跟随符号链接，不打开目标）。 */
-type FileProbe =
-  | { kind: 'absent' }
-  | { kind: 'regular'; stats: Stats }
-  | { kind: 'irregular'; stats: Stats }
-  | { kind: 'failed'; error: unknown }
+/** 路径条目探测（lstat 语义——写侧身份判定判的是路径本身，不解析符号链接目标；
+ * 实现单源 fs-read-guard.probeFile，rr-17 两套探测收敛）。 */
+type FileProbe = import('./fs-read-guard.ts').FileProbe
 
 function probeRegularFile(path: string): FileProbe {
-  let stats: Stats
-  try {
-    stats = lstatSync(path)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'absent' }
-    return { kind: 'failed', error: err }
-  }
-  return stats.isFile() ? { kind: 'regular', stats } : { kind: 'irregular', stats }
+  return probeFile(path, false)
 }
 
-/** 非常规形态短语（回执/日志分因用；与 fs-read-guard 的描述词表同族）。 */
+/** 非常规形态短语（回执/日志分因用；词表单源 fs-read-guard.irregularKindDescription）。 */
 function irregularDetail(stats: Stats): string {
-  if (stats.isDirectory()) return 'directory'
-  if (stats.isFIFO()) return 'FIFO'
-  if (stats.isSocket()) return 'socket'
-  if (stats.isCharacterDevice() || stats.isBlockDevice()) return 'device file'
-  return 'non-regular file'
+  return irregularKindDescription(stats)
 }
 
 /** watch.json 原子写（tmp+rename；唯一写方入口）。 */

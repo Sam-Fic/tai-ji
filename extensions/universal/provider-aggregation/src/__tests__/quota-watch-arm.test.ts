@@ -64,7 +64,8 @@ import { classifyWatchPid, planReconcile, watchResultBelongsTo, type ReconcileFa
 import { dedupeDisplayLabels, displayProviderId, redactSecrets, safeEcho } from '../quota-watch/display-text.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
 import { PROVIDER_ID_MAX_LENGTH, parseQuotaWaitArgs, registerQuotaWaitCommand } from '../quota-watch/command.ts'
-import { buildWatchRegistry, overlaySectionOf, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
+import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
+import { overlaySectionOf, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
 import { listWatchableProviderIds, resolveWatchFetcherId } from '../quota-watch/fetcher-resolve.ts'
 import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
 import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
@@ -1071,7 +1072,7 @@ describe('watch-registry：overlay 文件形态与域 guard（纯核心半边；
 
 describe('watch-registry：手写 fetcher 常驻注册表与可守望清单', () => {
   it('overlay 缺席即纯基线 ⊕ 手写：id 集含 opendesign，quota.fetcher=opendesign 解析命中并列入可守望清单', () => {
-    const registry = buildWatchRegistry(dataDir, () => {})
+    const registry = buildQuotaFetcherRegistry(readOverlaySectionWithFingerprint(dataDir, () => {}).section)
     expect(registry.has('opendesign')).toBe(true)
     const fetcherIds = new Set(registry.ids())
     const quota = { enabled: true, fetcher: 'opendesign' }
@@ -1096,7 +1097,7 @@ describe('watch-registry：手写 fetcher 常驻注册表与可守望清单', ()
   })
 
   it('quota 指向注册表里没有的 fetcher 名 → 显式失败（不落第三级兜底，W4 单测半边）', () => {
-    const registry = buildWatchRegistry(dataDir, () => {})
+    const registry = buildQuotaFetcherRegistry(readOverlaySectionWithFingerprint(dataDir, () => {}).section)
     const resolved = resolveWatchFetcherId({
       quota: { enabled: true, fetcher: 'ghost-fetcher-not-registered' },
       providerId: 'prov-x',
@@ -2356,7 +2357,7 @@ describe('pollBackoffWaitMs 退避地板（card-06-1）', () => {
     expect(pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW, NOW)).toBe(1000)
   })
 
-  it('deadline 余量不足地板 → 按余量睡（到点判定不漂移）；deadline 已过 → 地板（rr-3：非正数不进 setTimeout）', () => {
+  it('deadline 余量不足地板 → 按余量睡（到点判定不漂移）；deadline 已过 → 地板（rr-3：非正数不进定时器）', () => {
     expect(pollBackoffWaitMs(900_000, NOW + 300, NOW - 60_000, NOW)).toBe(300)
     expect(pollBackoffWaitMs(900_000, NOW, NOW - 60_000, NOW)).toBe(1000)
     expect(pollBackoffWaitMs(900_000, NOW - 1_000, NOW - 60_000, NOW)).toBe(1000)

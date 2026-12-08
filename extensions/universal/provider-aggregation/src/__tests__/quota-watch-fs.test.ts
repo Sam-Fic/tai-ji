@@ -30,12 +30,14 @@ vi.mock('@zhushanwen/pi-extension-logger', () => ({
   getLogger: () => ({ warn: loggerWarn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }))
 
+import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
+
 import { resolveQuotaWatchCliPath } from '../quota-watch/cli-path.ts'
 import { probeReadableFile, readableProbeFailureText } from '../quota-watch/fs-read-guard.ts'
 import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
 import { readProviderInfoTable } from '../quota-watch/fetcher-resolve.ts'
 import { readProviderQuotaConfig, readProviderQuotaTable } from '../quota-watch/provider-quota-config.ts'
-import { buildWatchRegistry, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
+import { readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
 import {
   acquireArmSlot,
   clearWatchResult,
@@ -54,6 +56,12 @@ afterEach(() => {
 
 function makeDataDir(): string {
   return mkdtempSync(join(tmpdir(), 'quota-watch-fs-unit-'))
+}
+
+/** 测试侧注册表装配小助手（rr-17：buildWatchRegistry 生产入口退役，测试走唯一读点
+ * + 能力层纯函数组合；warns 收集器供告警断言）。 */
+function buildTestRegistry(dataDir: string, warn: (message: string) => void = () => {}) {
+  return buildQuotaFetcherRegistry(readOverlaySectionWithFingerprint(dataDir, warn).section)
 }
 
 /** 最小合法状态文件（isWatchStateFile guard 可过的显式来源形态）。 */
@@ -195,7 +203,7 @@ describe('readProviderInfoTable：models.json provider 信息窄面', () => {
 
 // ── watch-registry：overlay 三畸形回退纯基线并告警（fs 适配半边） ─────────
 
-describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () => {
+describe('守望注册表装配（overlay 三畸形） / buildQuotaPresetView', () => {
   /** 完整合法的声明式覆盖条目（域 guard 可过；条目形状权威在能力层 isDeclarativeFetcherConfig）。 */
   const overlayCfg = () => ({
     label: 'Over', auth: ['api-key'], credential: 'bearer',
@@ -205,7 +213,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
 
   it('overlay 缺失（文件不在场）→ 纯基线 ⊕ 手写注册表 + 一行告警（W11）', () => {
     const warns: string[] = []
-    const registry = buildWatchRegistry(makeDataDir(), (m) => warns.push(m))
+    const registry = buildTestRegistry(makeDataDir(), (m) => warns.push(m))
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('absent')
     // 手写 opendesign 常驻（基线副本已随 assets 退役——注册表只来自能力层包）
@@ -217,7 +225,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     const dataDir = makeDataDir()
     mkdirSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), { recursive: true })
     const warns: string[] = []
-    const registry = buildWatchRegistry(dataDir, (m) => warns.push(m))
+    const registry = buildTestRegistry(dataDir, (m) => warns.push(m))
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('not a regular file')
     expect(warns[0]).toContain('directory')
@@ -232,21 +240,21 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
       data: { version: 1, fetchers: { 'e2e-over': overlayCfg() } },
     }), 'utf8')
     const warns: string[] = []
-    const registry = buildWatchRegistry(dataDir, (m) => warns.push(m))
+    const registry = buildTestRegistry(dataDir, (m) => warns.push(m))
     expect(warns).toHaveLength(0)
     expect(registry.has('e2e-over')).toBe(true)
     expect(registry.has('opendesign')).toBe(true)
   })
 
   it('三种畸形各自回退纯基线并告警：不是合法 JSON / 信封形状不合法 / 数据段或条目畸形连坐（W11）', () => {
-    const baselineIds = () => buildWatchRegistry(makeDataDir(), () => {}).ids()
+    const baselineIds = () => buildTestRegistry(makeDataDir(), () => {}).ids()
 
     // 畸形一：不是合法 JSON
     const badJson = makeDataDir()
     mkdirSync(join(badJson, 'remote-config'), { recursive: true })
     writeFileSync(join(badJson, 'remote-config', 'quota-fetchers.json'), 'broken {', 'utf8')
     const warnsJson: string[] = []
-    const registryJson = buildWatchRegistry(badJson, (m) => warnsJson.push(m))
+    const registryJson = buildTestRegistry(badJson, (m) => warnsJson.push(m))
     expect(warnsJson).toHaveLength(1)
     expect(warnsJson[0]).toContain('not valid JSON')
     expect([...registryJson.ids()].sort()).toEqual([...baselineIds()].sort())
@@ -258,7 +266,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
       version: 1, checkedAt: 'not-a-number', data: {},
     }), 'utf8')
     const warnsEnvelope: string[] = []
-    const registryEnvelope = buildWatchRegistry(badEnvelope, (m) => warnsEnvelope.push(m))
+    const registryEnvelope = buildTestRegistry(badEnvelope, (m) => warnsEnvelope.push(m))
     expect(warnsEnvelope).toHaveLength(1)
     expect(warnsEnvelope[0]).toContain('shape rejected')
     expect([...registryEnvelope.ids()].sort()).toEqual([...baselineIds()].sort())
@@ -272,7 +280,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
         version: 1, checkedAt: Date.now(), data,
       }), 'utf8')
       const warnsData: string[] = []
-      const registryData = buildWatchRegistry(badData, (m) => warnsData.push(m))
+      const registryData = buildTestRegistry(badData, (m) => warnsData.push(m))
       expect(warnsData).toHaveLength(1)
       expect(warnsData[0]).toContain('shape rejected')
       expect([...registryData.ids()].sort()).toEqual([...baselineIds()].sort())
@@ -326,7 +334,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     chmodSync(overlay, 0o000)
     try {
       const warns: string[] = []
-      expect(buildWatchRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
+      expect(buildTestRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
       expect(warns).toHaveLength(1)
       expect(warns[0]).toContain('read failed')
       expect(warns[0]).toContain('permissions')
@@ -341,7 +349,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
     execSync(`mkfifo ${JSON.stringify(overlay)}`)
     const warns: string[] = []
-    expect(buildWatchRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
+    expect(buildTestRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('not a regular file (FIFO)')
     expect(warns[0]).toContain('move it aside')
@@ -353,7 +361,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
     symlinkSync('/dev/zero', overlay)
     const warns: string[] = []
-    expect(buildWatchRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
+    expect(buildTestRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
     expect(warns).toHaveLength(1)
     expect(warns[0]).toContain('not a regular file')
   })
