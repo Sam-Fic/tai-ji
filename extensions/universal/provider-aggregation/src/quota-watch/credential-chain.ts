@@ -12,8 +12,8 @@
  *   （modelRegistry.getApiKeyForProvider）；oauth → 同通道（token 形态登记为未核实
  *   风险 I1，真机 oauth provider 首用前核实）；cookie → 额度专属 Cookie 文件。
  * - 逐形态 missing 继续下一形态；读盘异常 = 显式失败带 errno（不静默降级，RT-7#7
- *   同语义）；凭据内容含换行/控制字符 = 凭据格式非法显式失败，不发请求（card-05-5：
- *   不冒充网络失败）。
+ *   同语义）；凭据内容含换行/控制字符/Latin-1 之外字符 = 凭据格式非法显式失败，
+ *   不发请求（card-05-5 / rr2-7：不冒充网络失败）。
  */
 
 
@@ -26,8 +26,8 @@ import type { WatchAuthKind } from './protocol.ts'
  * - no-credential：无凭据（文件缺失/空，或 provider 通道无值）——入口回执「无凭据」；
  * - credential-unavailable：凭据在但读不到（权限/占位/类型异常）——detail 携带 errno
  *   原文，入口回执「凭据读取失败」+ 日志一行；
- * - credential-invalid-format：凭据内容含换行/控制字符——发请求头必炸且会被误归网络
- *   失败，入口显式回执「凭据格式非法」。 */
+ * - credential-invalid-format：凭据内容含换行/控制字符/Latin-1 之外字符——发请求头
+ *   必炸且会被误归网络失败，入口显式回执「凭据格式非法」。 */
 export type ResolvedWatchCredential =
   | { ok: true; credential: string; authKind: WatchAuthKind }
   | { ok: false; reason: 'no-credential' }
@@ -60,6 +60,12 @@ function supportsExclusiveCredential(auth: readonly WatchAuthKind[]): boolean {
 /** 凭据内容控制字符面（C0 + DEL）：凭据经 trim 后仍含换行/NUL 等即内容畸形——
  * 作为 HTTP 头值 fetch 必抛且会被误归 network（card-05-5②），显式拒绝。 */
 const CREDENTIAL_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+/** 凭据内容请求头不可编码面（rr2-7，rr-10 同类残留）：Node 的 HTTP 客户端只接受
+ * Latin-1（U+00FF）以内的头值字符，码点 255 以上的字符（中文/全角混入的粘贴凭据）
+ * 在请求发出前即抛错——此前能过格式判定，守望照常启动，首查误归 network。与控制
+ * 字符一并在此显式拒绝，不发请求。 */
+const CREDENTIAL_NON_LATIN1_CHARS = /[^\u0000-\u00ff]/
 
 /** secrets 单文件读取结论（card-05-5：缺失 / 读失败两态分开，不合并丢因；内容畸形
  * 的判定已收敛到通道汇合处的单一检查点——rr-10，provider 通道同样覆盖）。 */
@@ -95,14 +101,17 @@ function unavailable(detail: string): ResolvedWatchCredential {
 
 /**
  * 凭据格式单一检查点（rr-10：两条通道汇合处，resolveWatchCredential 的唯一成功出口）：
- * 含换行/控制字符的凭据作为 HTTP 头值 fetch 必抛且会被误归 network（card-05-5②）——
- * provider 通道（modelRegistry Key）与 secrets 文件通道同样覆盖，显式拒绝不发请求。
- * 首尾空白先归一（与文件通道装配面的 trim 同语义；provider 通道此前靠 HTTP 头发送时
- * 去首尾空白才可用——检查点上移后在此统一，尾部换行的可用凭据不误拒）。
+ * 不能作为请求头发送的凭据（换行/控制字符——card-05-5②；Latin-1 之外字符——rr2-7）
+ * 在此显式拒绝不发请求，不冒充网络失败。provider 通道（modelRegistry Key）与 secrets
+ * 文件通道同样覆盖。首尾空白先归一（与文件通道装配面的 trim 同语义；provider 通道
+ * 此前靠 HTTP 头发送时去首尾空白才可用——检查点上移后在此统一，尾部换行的可用凭据
+ * 不误拒）。
  */
 function checkedCredential(credential: string, authKind: WatchAuthKind): ResolvedWatchCredential {
   const normalized = credential.trim()
-  if (CREDENTIAL_CONTROL_CHARS.test(normalized)) return { ok: false, reason: 'credential-invalid-format' }
+  if (CREDENTIAL_CONTROL_CHARS.test(normalized) || CREDENTIAL_NON_LATIN1_CHARS.test(normalized)) {
+    return { ok: false, reason: 'credential-invalid-format' }
+  }
   return { ok: true, credential: normalized, authKind }
 }
 

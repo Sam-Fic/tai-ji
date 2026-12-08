@@ -174,7 +174,18 @@ export function readOverlaySectionWithFingerprint(dataDir: string, warn: Registr
     warn(overlayDegradeWarnMessage('shape'))
     return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'shape' }
   }
-  return { section, fingerprint: overlayFingerprintOf(section), degrade: null }
+  // 指纹派生纳入 overlay 故障路径（rr2-4）：数据段可带域 guard 不校验的未知键，深
+  // 嵌套未知键让归一化序列化的递归栈溢出（RangeError）——不收口会让 arm 裸抛（契约
+  // 是「返回回执，不抛」）、CLI 以 3 退出留裸栈。按形状分因降级：回基线 + 哨兵指纹，
+  // arm 回「overlay 文件无法使用」回执，CLI 与 arm 的哨兵比对一致（同为基线执行）。
+  let fingerprint: string
+  try {
+    fingerprint = overlayFingerprintOf(section)
+  } catch {
+    warn(overlayDegradeWarnMessage('shape'))
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'shape' }
+  }
+  return { section, fingerprint, degrade: null }
 }
 
 /** stat/read 异常的原因位（card-05-4：权限失败带 errno，其余带原始 message——文案

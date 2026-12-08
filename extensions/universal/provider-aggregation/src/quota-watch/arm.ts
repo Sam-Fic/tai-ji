@@ -640,7 +640,7 @@ export class QuotaWatchService {
       return receipt('error', `${label} 凭据读取失败（${detail}）。恢复动作：修正数据目录 secrets 下该 provider 凭据文件的读取权限或移走占位文件后重试`)
     }
     if (failure.reason === 'credential-invalid-format') {
-      return receipt('error', `${label} 凭据格式非法（凭据内容含换行或控制字符，不能作为请求头发送）。恢复动作：在 taiji 设置页为该 provider 重新粘贴额度查询凭据`)
+      return receipt('error', `${label} 凭据格式非法（凭据内容含换行、控制字符或请求头不可编码字符，不能作为请求头发送）。恢复动作：在 taiji 设置页为该 provider 重新粘贴额度查询凭据`)
     }
     return receipt('error', `${label} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
@@ -951,9 +951,9 @@ export class QuotaWatchService {
    * 消息段；noResultExitCode = CHILD_EXIT 的退出码——exit 2 按 watch.log 尾行成因
    * 标记分流会话消息（rr-4）：registry 面（fetcherId 不在注册表 / 指纹不一致）指向
    * 重新执行 /quota-wait，帧校验失败带字段，状态目录不可用指向数据目录权限/磁盘；
-   * card-01-2 / card-05-3 / card-08-1；RECONCILE 路径无退出码信息传 null 保持进程面
-   * 原提示）→ 终态落盘带 delivered/deliveryId（幂等键 quota-watch:<sessionId>:
-   * <startedAtMs>）。
+   * card-01-2 / card-05-3 / card-08-1；RECONCILE 路径退出码未知传 null，归因函数
+   * 同样读标记按同一张分流表出消息（rr2-6），无标记才落通用句）→ 终态落盘带
+   * delivered/deliveryId（幂等键 quota-watch:<sessionId>:<startedAtMs>）。
    */
   private async finalizeTerminal(
     sessionId: string,
@@ -1016,20 +1016,26 @@ export class QuotaWatchService {
   }
 
   /**
-   * 退出码 2 无结果收尾的归因（rr-4）：从 watch.log 尾行读 CLI 写下的成因标记分流
-   * 会话消息——不再一律归因「fetcher 配置可能已变化」。frame-rejected 如实带字段；
-   * state-dir-unavailable 指向数据目录权限/磁盘；fetcher-not-in-registry 与
-   * fingerprint-mismatch 同走 registry 面（重跑 /quota-wait 重新解析凭据）。读不到
-   * 标记（旧产物 / 日志被清）保持 registry 归因（退出码 2 的历史语义，不发明原因）。
+   * 退出码 2 无结果收尾的归因（rr-4；对账复用同一张分流表——rr2-6）：从 watch.log
+   * 尾行读 CLI 写下的成因标记分流会话消息——不再一律归因「fetcher 配置可能已变化」。
+   * frame-rejected 如实带字段；state-dir-unavailable 指向数据目录权限/磁盘；
+   * fetcher-not-in-registry 与 fingerprint-mismatch 同走 registry 面（重跑 /quota-wait
+   * 重新解析凭据）。CHILD_EXIT 路径只在退出码 2 时读标记（其余退出码的失败语义已定，
+   * 不发明原因）；RECONCILE 路径退出码未知（宿主已退后扩展侧收口）——同样读标记，
+   * 有标记按同一张表分流（rr2-6 之前四种成因一律落通用句），无标记（旧产物 / 日志被
+   * 清 / 进程面死亡）保持通用句。
    */
   private noResultAttribution(dataDir: string, sessionId: string, exitCode: number | null): Pick<WatchMessageSource, 'noResultCause' | 'noResultDetail'> {
-    if (exitCode !== CLI_EXIT_BAD_FRAME) return {}
+    if (exitCode !== null && exitCode !== CLI_EXIT_BAD_FRAME) return {}
     const cause = readExit2CauseFromLog(dataDir, sessionId)
     if (cause?.cause === 'frame-rejected') {
       return { noResultCause: 'frame', ...(cause.field !== undefined ? { noResultDetail: cause.field } : {}) }
     }
     if (cause?.cause === 'state-dir-unavailable') return { noResultCause: 'state-dir' }
-    return { noResultCause: 'registry' }
+    if (cause !== null) return { noResultCause: 'registry' }
+    // 无标记：CHILD_EXIT 的退出码 2 保持 registry 归因（退出码 2 的历史语义）；对账
+    // 路径（退出码未知）不发明原因，落通用句
+    return exitCode === CLI_EXIT_BAD_FRAME ? { noResultCause: 'registry' } : {}
   }
 
   /** 当前 watch.json 是否仍指向这次守望（running + startedAtMs 同值）。 */

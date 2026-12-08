@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
-import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -1275,6 +1275,20 @@ describe('credential-chain：来源判定与逐形态解析', () => {
     expect(trailing).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
   })
 
+  it('凭据含 Latin-1（U+00FF）之外字符 = credential-invalid-format（rr2-7），不归因网络失败', async () => {
+    const quota = { enabled: true } as const
+    // 文件通道：粘贴混入中文的 Cookie（Node HTTP 客户端拒绝码点 >255 的头值字符，
+    // 此前守望照常启动、请求发出前抛错、首查误归 network）
+    const cookie = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=中' }))
+    expect(cookie).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    // provider 通道同判（同一检查点）
+    const key = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'sk-ｘ全角' }))
+    expect(key).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    // Latin-1 内的高位字符（0x80-0xff）是 Node 头值合法面，不误拒
+    const latin1 = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=1; b=ÿ' }))
+    expect(latin1).toEqual({ ok: true, credential: 'a=1; b=ÿ', authKind: 'cookie' })
+  })
+
   it('provider 来源：auth 数组序逐形态（api-key 走 provider 通道、cookie 走专属文件）', async () => {
     const quota = { enabled: true } as const
     const ok = await resolveWatchCredential('p', ['api-key', 'cookie'], quota, deps({ apiKey: 'provider-key', cookieFile: 'k=v' }))
@@ -2478,5 +2492,49 @@ describe('no-result 注册表面分流（card-01-2 / card-05-3 / card-08-1）', 
     expect(content).toContain('状态目录不可用')
     expect(content).toContain('数据目录权限')
     expect(content).not.toContain('fetcher 配置可能已变化')
+  })
+})
+
+describe('noResultAttribution：exit2 成因标记分流（rr-4；CHILD_EXIT 与对账同一张表——rr2-6）', () => {
+  type Attribution = Pick<WatchMessageSource, 'noResultCause' | 'noResultDetail'>
+  const attributionOf = (logTail: string | null, exitCode: number | null): Attribution => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-attr-'))
+    try {
+      if (logTail !== null) {
+        mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+        writeFileSync(getQuotaWatchLogPath(dataDir, SESSION), logTail, 'utf8')
+      }
+      const { service } = makeService()
+      const probe = service as unknown as {
+        noResultAttribution(dataDir: string, sessionId: string, exitCode: number | null): Attribution
+      }
+      return probe.noResultAttribution(dataDir, SESSION, exitCode)
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  }
+  const marker = (cause: string, rest = ''): string =>
+    `[quota-watch] exit2 cause=${cause}${rest}\n`
+
+  it('CHILD_EXIT exit 2：fingerprint-mismatch 标记 → registry 面（指向重新执行）', () => {
+    expect(attributionOf(marker('fingerprint-mismatch'), 2)).toEqual({ noResultCause: 'registry' })
+    expect(attributionOf(marker('fetcher-not-in-registry'), 2)).toEqual({ noResultCause: 'registry' })
+  })
+
+  it('CHILD_EXIT exit 2：frame-rejected 带字段 / state-dir-unavailable 各自分因', () => {
+    expect(attributionOf(marker('frame-rejected', ' field=credential'), 2)).toEqual({ noResultCause: 'frame', noResultDetail: 'credential' })
+    expect(attributionOf(marker('state-dir-unavailable'), 2)).toEqual({ noResultCause: 'state-dir' })
+  })
+
+  it('CHILD_EXIT exit 2 无标记 → registry 归因（退出码 2 历史语义）；非 2 退出码不读标记', () => {
+    expect(attributionOf(null, 2)).toEqual({ noResultCause: 'registry' })
+    expect(attributionOf(marker('fingerprint-mismatch'), 3)).toEqual({})
+  })
+
+  it('RECONCILE（exitCode null）：有标记按同一张表分流，无标记落通用句（rr2-6）', () => {
+    expect(attributionOf(marker('fingerprint-mismatch'), null)).toEqual({ noResultCause: 'registry' })
+    expect(attributionOf(marker('frame-rejected', ' field=stream'), null)).toEqual({ noResultCause: 'frame', noResultDetail: 'stream' })
+    expect(attributionOf(marker('state-dir-unavailable'), null)).toEqual({ noResultCause: 'state-dir' })
+    expect(attributionOf(null, null)).toEqual({})
   })
 })

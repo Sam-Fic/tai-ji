@@ -418,6 +418,20 @@ describe('守望注册表装配（overlay 三畸形） / buildQuotaPresetView', 
     const outcome = readOverlaySectionWithFingerprint(dataDir, () => {})
     expect(outcome.fingerprint).toBe(absent.fingerprint)
   })
+
+  it('数据段深嵌套未知键 → 指纹派生按形状分因降级（rr2-4）：回基线 + 哨兵指纹，不裸抛', () => {
+    const dataDir = makeDataDir()
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    // 域 guard 不校验未知键：fetchers 段合法 + 深嵌套 junk 键让归一化递归栈溢出
+    const junk = `[${'['.repeat(50_000)}${']'.repeat(50_000)}]`
+    writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), `{"version":1,"checkedAt":1,"data":{"version":1,"fetchers":{},"junk":${junk}}}`, 'utf8')
+    const warns: string[] = []
+    const outcome = readOverlaySectionWithFingerprint(dataDir, (m) => warns.push(m))
+    expect(outcome.section).toBeNull()
+    expect(outcome.degrade).toBe('shape')
+    expect(outcome.fingerprint).toMatch(/^[0-9a-f]{16}$/)
+    expect(warns.some((m) => m.includes('shape rejected'))).toBe(true)
+  })
 })
 
 // ── fs-read-guard：读前文件类型探测（card-05-2 共享助手） ────────────────
