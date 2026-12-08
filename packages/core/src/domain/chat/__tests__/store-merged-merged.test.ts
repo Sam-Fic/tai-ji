@@ -1991,6 +1991,24 @@ describe("useChat", () => {
       f.dispose()
     })
 
+    // [filelog M1 取消臂] cancelled:true 且契约校验通过后执行 finalizeHandledEntry 同款三步
+    it('取消臂（cancelled:true）→ 气泡移除 + 在途计数归零 + 占位清，草稿照常回填', async () => {
+      const f = makeFixture()
+      const sid = 'sr-cancel'
+      seedProjection(sid, [{ clientUuid: 'u-9', state: 'queued' }])
+      // 受理态：乐观气泡 + 在途记账 + dispatching 占位
+      f.chatStore.appendUser(sid, textToSegments('收回我'), 'u-9')
+      f.chatStore.incrementInflight(sid, 1)
+      f.chatStore.addPendingSend(sid)
+      f.chatApi.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-9', cancelled: true, content: '收回我' })
+      await f.useChat.revokeMessage(sid, 'u-9')
+      expect(f.chatStore.getMessages(sid).some((m) => m.id === 'u-9')).toBe(false) // 气泡移除
+      expect(f.chatStore.getInflight(sid)).toBe(0) // 在途计数归零
+      expect(f.chatStore.isPendingSend(sid)).toBe(false) // 占位清
+      expect(f.restoreDraft).toHaveBeenCalledWith(sid, { text: '收回我' }) // 草稿回填照旧
+      f.dispose()
+    })
+
     it('在途竞态落败（cancelled=false）→ toast 指引转已送达层，不回填', async () => {
       const f = makeFixture()
       seedProjection('sr2', [{ clientUuid: 'u-2', state: 'in-flight' }])

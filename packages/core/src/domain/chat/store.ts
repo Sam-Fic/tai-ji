@@ -2351,8 +2351,62 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     ])
   }
 
-  /** 截断 session 消息到 messageId（编辑重发用）。委托 chat-mutations.truncateMessagesFrom。 */
-  const truncateFrom = (sessionId: string, messageId: string, inclusive: boolean): void => truncateMessagesFrom(messages, sessionId, messageId, inclusive)
+  /**
+   * [filelog M1] 本地乐观气泡移除（truncateFrom 的 filelog 分区语义载体；取消臂 delete 形态）：
+   * - filelog 分区：命中本地乐观气泡（localUser 登记）→ mode='mask'（缺省）置 masked：正文
+   *   留待确认层，供超阈值正文提升（capturePromotedBody）与规则 3 同 key 到达解除；
+   *   mode='delete' 真删（含登记与待确认层正文）——撤回取消臂用。待确认层或在途层按 id /
+   *   piEntryId 命中的非本地项删除；持久层零改动（规则 1：持久层只由快照改写）；有变化才
+   *   重建投影（幂等：不命中 no-op）。
+   * - plain 分区（mock 传输 / 纯投影消费方）：气泡住投影数组——按 id 移除该条 + 清本地登记
+   *   （无折叠簿记，不做折叠重建——plain 投影不含折叠层，误重建会清空分区）。
+   */
+  function removeLocalUserMessage(sessionId: string, messageId: string, mode: 'mask' | 'delete' = 'mask'): void {
+    const st = foldStates.get(sessionId)
+    const filelog = st !== undefined && (st.fileLogMode === true || st.pathVersion !== undefined)
+    if (!filelog) {
+      const prev = messages.value.get(sessionId)?.value ?? []
+      const idx = prev.findIndex((m) => m.id === messageId)
+      if (idx >= 0) commitMessages(messages, sessionId, prev.filter((_, i) => i !== idx))
+      if (st !== undefined) st.localUser.delete(messageId)
+      return
+    }
+    let changed = false
+    const localEntry = st.localUser.get(messageId)
+    if (localEntry !== undefined) {
+      if (mode === 'mask') localEntry.masked = true
+      else {
+        st.localUser.delete(messageId)
+        st.pending.delete(messageId)
+      }
+      changed = true
+    }
+    for (const [key, message] of [...st.pending]) {
+      if (message.id === messageId || (message.piEntryId !== undefined && message.piEntryId === messageId)) {
+        st.pending.delete(key)
+        changed = true
+      }
+    }
+    for (const [key, message] of [...st.inflightMessages]) {
+      if (message.id === messageId || (message.piEntryId !== undefined && message.piEntryId === messageId)) {
+        st.inflightMessages.delete(key)
+        changed = true
+      }
+    }
+    if (changed) rebuildFileLogProjection(sessionId, st)
+  }
+
+  /** 截断 session 消息到 messageId（编辑重发用）。filelog 分区转调本地乐观气泡移除
+   *  （[filelog M1]：只作用待确认/在途层，持久层零改动，调用方签名不变）；其余分区委托
+   *  chat-mutations.truncateMessagesFrom（按投影下标含尾截断，legacy 语义不变）。 */
+  const truncateFrom = (sessionId: string, messageId: string, inclusive: boolean): void => {
+    const st = foldStates.get(sessionId)
+    if (st?.fileLogMode === true || st?.pathVersion !== undefined) {
+      removeLocalUserMessage(sessionId, messageId)
+      return
+    }
+    truncateMessagesFrom(messages, sessionId, messageId, inclusive)
+  }
 
   /** 清理指定 session 的全部 per-session 状态（deleteSession 调用，S3）：Map 分区
    * messages/retryStates/inflightCounts/compactingReasons/occupancies/historyWindows/submitSeqs + Set
@@ -2488,6 +2542,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     isRespawnPending,
     appendSubagentDirective,
     truncateFrom,
+    // [filelog M1] 本地乐观气泡移除（取消臂真删形态；mask 形态经 truncateFrom 分区转调）
+    removeLocalUserMessage,
     applyFileChanges,
     disposeSession,
     // w5 chat-use-chat：abortBash RPC 失败兼底（找最后 streaming bash 消息标 error 态）。
@@ -2577,6 +2633,7 @@ export type ChatStoreOps = Pick<
   | 'clearPendingSend' | 'markSessionError'
   | 'setOccupancy' | 'clearOccupancy' | 'setCompactingReason'
   | 'appendSystemNotice' | 'appendRespawnNotice' | 'appendSubagentDirective' | 'truncateFrom'
+  | 'removeLocalUserMessage'
   | 'markRespawnPending' | 'clearRespawnPending'
   | 'applyFileChanges' | 'disposeSession' | 'markStreamingBashError'
   | 'touchLru' | 'evictIfNeeded' | 'evictSessionWithVirtual' | 'evictVirtualKey'

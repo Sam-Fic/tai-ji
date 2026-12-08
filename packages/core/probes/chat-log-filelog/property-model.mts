@@ -129,6 +129,7 @@ type EventKind =
   | 'pathChange'
   | 'prepend'
   | 'optimisticUser'
+  | 'removeLocalUser'
   | 'tableConfirm'
   | 'lowOrdinalLate'
   | 'droppedNotice'
@@ -136,7 +137,7 @@ type EventKind =
 type StreamKind = 'start' | 'delta' | 'blockEnd' | 'turnComplete'
 type NoticeKind = 'notice' | 'droppedNotice'
 type SnapshotKind = 'snapshot' | 'staleSnapshot' | 'restart' | 'pathChange'
-type PageKind = 'prepend' | 'optimisticUser'
+type PageKind = 'prepend' | 'optimisticUser' | 'removeLocalUser'
 type ConfirmationKind = Exclude<EventKind, StreamKind | NoticeKind | SnapshotKind | PageKind>
 
 function isStreamKind(kind: EventKind): kind is StreamKind {
@@ -399,6 +400,28 @@ class ReferenceModel {
     this.localUser.set(id, { masked: false })
     return true
   }
+
+  /**
+   * [filelog M1] 本地乐观气泡移除（镜像 store.removeLocalUserMessage）：mask 置 masked
+   * （正文留待确认层）；delete 真删（含登记与正文）。非本地 pending/inflight 的 id/fileId
+   * 命中项删除；持久层零改动。
+   */
+  removeLocalUser(id: string, mode: 'mask' | 'delete'): void {
+    const entry = this.localUser.get(id)
+    if (entry !== undefined) {
+      if (mode === 'mask') entry.masked = true
+      else {
+        this.localUser.delete(id)
+        this.pending.delete(id)
+      }
+    }
+    for (const [key, message] of [...this.pending]) {
+      if (key !== id && (message.id === id || message.fileId === id)) this.pending.delete(key)
+    }
+    for (const [key, message] of [...this.inflight]) {
+      if (key !== id && (message.id === id || message.fileId === id)) this.inflight.delete(key)
+    }
+  }
 }
 
 function hasAssistantOutputSinceUser(messages: readonly RefMessage[]): boolean {
@@ -542,6 +565,7 @@ class PropertyScenario {
       pathChange: 0,
       prepend: 0,
       optimisticUser: 0,
+      removeLocalUser: 0,
       tableConfirm: 0,
       lowOrdinalLate: 0,
       droppedNotice: 0,
@@ -806,6 +830,16 @@ class PropertyScenario {
         // [filelog M2] 按键守卫镜像（guard 未命中才登记——与 store appendUser 分支同判定）
         this.reference.registerOptimisticUser(id, text)
         return id
+      }
+      case 'removeLocalUser': {
+        // [filelog M1] 乐观气泡移除/mask 步骤（morph 截断与撤回取消臂两形态）
+        const locals = [...this.reference.localUser.entries()].filter(([, entry]) => !entry.masked)
+        if (locals.length === 0) return 'no-local'
+        const [id] = locals[this.random.int(locals.length)]!
+        const mode = this.random.next() < 0.5 ? 'mask' : 'delete'
+        this.store.removeLocalUserMessage(SID, id, mode)
+        this.reference.removeLocalUser(id, mode)
+        return `${id}:${mode}`
       }
     }
   }

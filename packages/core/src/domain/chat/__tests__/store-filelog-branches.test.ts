@@ -410,6 +410,89 @@ describe('本地乐观气泡身份守卫（filelog M2 规则 1 修订）', () =>
   })
 })
 
+describe('本地乐观气泡移除（filelog M1）', () => {
+  function userEntry(id: string, text: string) {
+    return { type: 'message', id, parentId: null, timestamp: 't', message: { role: 'user', content: [{ type: 'text', text }], timestamp: 5 } }
+  }
+
+  it('morph 截断（truncateFrom）后气泡 masked：delta_batch / 快照推送均不复活；规则 3 同 key 定稿解除', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'queued' }], 'u-q1')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(true)
+    // morph 编排：truncateFrom（filelog 分区 = mask，正文留待确认层）
+    store.truncateFrom(SID, 'u-q1', true)
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(false)
+    // 后续 delta_batch 重建投影：气泡不复活
+    record(store, 'message.message_start', { key: 'live-m1' })
+    record(store, 'message.delta_batch', { deltas: [{ key: 'live-m1', contentIndex: 0, type: 'text', from: 0, text: 'x' }], progress: [] })
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(false)
+    // 快照推送（同 instance n 递增）：不复活（masked 放回被跳过）
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(false)
+    // 规则 3 同 key 定稿到达：解除 masked，气泡以定稿体重现（排队投递送达形态）
+    record(store, 'message.message_end', { key: 'u-q1', entry: userEntry('e-q1', 'queued') })
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(true)
+  })
+
+  it('morph 后投影尾部流式 assistant 仍在（不连带切掉投影尾部，倒序 morph 攻击面收敛）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'queued' }], 'u-q2')
+    // 排队气泡之后开启流式 assistant（投影中位于气泡之后）
+    record(store, 'message.message_start', { key: 'live-tail' })
+    record(store, 'message.delta_batch', { deltas: [{ key: 'live-tail', contentIndex: 0, type: 'text', from: 0, text: 'streaming' }], progress: [] })
+    store.truncateFrom(SID, 'u-q2', true)
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q2')).toBe(false)
+    const tail = store.getMessages(SID).find((m) => m.id === 'live-tail')
+    expect(tail).toMatchObject({ status: 'streaming', content: 'streaming' })
+  })
+
+  it('连发多条 → morph 倒序逐条截：每条各自移除、互不连带（攻击探针回归）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'm1' }], 'u-b1')
+    store.appendUser(SID, [{ type: 'text', text: 'm2' }], 'u-b2')
+    store.appendUser(SID, [{ type: 'text', text: 'm3' }], 'u-b3')
+    expect(store.getMessages(SID).filter((m) => m.role === 'user')).toHaveLength(3)
+    // 倒序 morph（handleSessionDelivery 编排形态）：从最后一条起逐条 truncateFrom
+    for (const id of ['u-b3', 'u-b2', 'u-b1']) store.truncateFrom(SID, id, true)
+    expect(store.getMessages(SID).filter((m) => m.role === 'user')).toHaveLength(0)
+    // 后续确认（持久层写入）也不复活已 morph 气泡
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-b1', key: 'u-b1', entry: userEntry('e-b1', 'm1') })
+    expect(store.getMessages(SID).filter((m) => m.role === 'user')).toHaveLength(1) // 仅持久层确认体
+  })
+
+  it('取消臂真删（removeLocalUserMessage delete）：登记清空 + 正文删除，同 instance 快照不再放回', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'cancelled' }], 'u-x1')
+    store.removeLocalUserMessage(SID, 'u-x1', 'delete')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-x1')).toBe(false)
+    // 登记已清：同 instance 快照不放回（对照 M2 masked 形态——彼时登记在，投影暂不呈现但正文保留）
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-x1')).toBe(false)
+  })
+
+  it('plain 分区真删：按投影移除该条 + 清登记，不做折叠重建（mock 传输取消臂形态）', () => {
+    const store = createChatStore()
+    store.hydrate(SID, [assistant({ id: 'a-plain', ordinal: undefined })])
+    store.appendUser(SID, [{ type: 'text', text: 'plain-bubble' }], 'u-plain-1')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-plain-1')).toBe(true)
+    store.removeLocalUserMessage(SID, 'u-plain-1', 'delete')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-plain-1')).toBe(false)
+    expect(store.getMessages(SID).some((m) => m.id === 'a-plain')).toBe(true) // 其余投影不动
+  })
+})
+
 describe('投影出口分支', () => {  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({

@@ -55,6 +55,7 @@ const OPS_FIELDS = new Set([
   'clearPendingSend', 'markSessionError',
   'setOccupancy', 'clearOccupancy', 'setCompactingReason',
   'appendSystemNotice', 'appendRespawnNotice', 'appendSubagentDirective', 'truncateFrom',
+  'removeLocalUserMessage',
   'markRespawnPending', 'clearRespawnPending',
   'applyFileChanges', 'disposeSession', 'markStreamingBashError',
   // LRU（组 5a sessionEntry 端口吸收后的显式驱逐/触达动作）

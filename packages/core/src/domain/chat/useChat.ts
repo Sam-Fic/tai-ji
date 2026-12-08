@@ -603,7 +603,7 @@ async function handleRevokeMessage(
   // UserBubble 共享 findDeliveryEntry 单一实现——派生视图宿主同源，禁两处内联 find 漂移）
   const pendingEntry = findDeliveryEntry(sid, targetId)
   if (pendingEntry && pendingEntry.state !== 'delivered') {
-    await handleCancelPendingDelivery(sid, targetId, deps)
+    await handleCancelPendingDelivery(sid, targetId, chat, deps)
     return
   }
   let reply: Awaited<ReturnType<UseChatDeps['chatApi']['revokeMessage']>>
@@ -626,7 +626,7 @@ async function handleRevokeMessage(
  * 已由 runtime 剥标记——WS handler 链统一剥除，回填直用不经 restoreRevokedDraft）。
  * 竞态落败（cancelled=false = 点击瞬间已注入）→ 指引转已送达层撤回，不静默。
  */
-async function handleCancelPendingDelivery(sid: string, clientUuid: string, deps: UseChatDeps): Promise<void> {
+async function handleCancelPendingDelivery(sid: string, clientUuid: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
   let reply: DeliveryCancelReply
   try {
     reply = await deps.chatApi.cancelDelivery(sid, clientUuid)
@@ -645,6 +645,14 @@ async function handleCancelPendingDelivery(sid: string, clientUuid: string, deps
     deps.toast.error(deps.t('composable.revokeRestoreContentMissing'))
     return
   }
+  // [filelog M1 取消臂] cancelled:true 且契约校验通过 = 收回已成——执行与 finalizeHandledEntry
+  // 同款三步：① 移除气泡（真删含 localUser 登记——防规则 3 同 key 到达复活已取消气泡；
+  // 非 filelog 分区该调用 no-op，气泡由下方既有路径承载）② 清 dispatching 占位
+  // （clearPendingSend）③ 递减在途计数。此前取消后既不移除气泡也不递减计数——气泡滞留
+  // （下一帧投影重建复活）+ inflight 确认基线泄漏。
+  chat.removeLocalUserMessage(sid, clientUuid, 'delete')
+  chat.clearPendingSend(sid)
+  chat.decrementInflight(sid, 1)
   // [MF-1-2] 撤回入口的草稿回填为纯文本：composerInjection 通道是单值 text 语义（四符号
   // 体系三互斥 schema，无 segments 承载位），chips 完整恢复的通道是队列区 restoreToDraft
   // （composer-shell，restoreSegments 同款）；本路径保留文本回填不降级可见性。
