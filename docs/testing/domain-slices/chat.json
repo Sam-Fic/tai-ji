@@ -161,6 +161,7 @@
     "packages/runtime/src/services/session/__tests__/delivery-hold-waiters-lifecycle.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
     "packages/runtime/src/services/session/__tests__/edit-resend-orchestrator.test.ts",
+    "packages/runtime/src/services/session/__tests__/event-interpreter-compaction-persist.test.ts",
     "packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts",
     "packages/runtime/src/services/session/__tests__/history-bundle.test.ts",
     "packages/runtime/src/services/session/__tests__/message-dispatcher.test.ts",
