@@ -15,13 +15,16 @@ import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
 import { QUOTA_WATCH_KEY_PREFIX } from './quota-watch-constants.ts'
-import { flattenSingleLine, redactSecrets } from './display-text.ts'
-import { isWatchFiveHourSnapshotValue, type FiveHourSnapshot, type WatchFailure, type WatchFinishReason } from './protocol.ts'
+import { PROVIDER_ID_DISPLAY_MAX_CHARS, flattenSingleLine, redactSecrets } from './display-text.ts'
+import { EXPECTED_RESET_AT_MAX_CHARS, isWatchFiveHourSnapshotValue, type FiveHourSnapshot, type WatchFailure, type WatchFinishReason } from './protocol.ts'
 
 const logger = getLogger('provider-aggregation')
 
 /** customType 常量（写侧只引用登记表的 customType 值，值漂移由契约检查两向对拍拦）。 */
 export const QUOTA_WATCH_FINISHED_CUSTOM_TYPE = 'quota-watch:finished'
+
+/** 失败 hint 进正文的展示截断（guard 界 WATCH_FAILURE_HINT_MAX_CHARS 更宽；正文再收紧）。 */
+const HINT_DISPLAY_MAX_CHARS = 500
 
 /** 投递 details（contracts/quota-watch__finished.ts producerSchema 同形）。 */
 export interface QuotaWatchFinishedDetails { // oe-exempt:20261207:framework:投递 details 契约（契约面文件同形），单实现为设计终态
@@ -89,7 +92,7 @@ export function buildWatchMessageContent(result: WatchMessageSource): string {
   // hint 来自外部进程输出：单行化 + 截断 + 脱敏后才进正文（card-04-2 / 09-2）
   const rawHint = result.failure?.hint
   const hint = typeof rawHint === 'string' && rawHint !== ''
-    ? `（${redactSecrets(flattenSingleLine(rawHint, 500))}）`
+    ? `（${redactSecrets(flattenSingleLine(rawHint, HINT_DISPLAY_MAX_CHARS))}）`
     : ''
   return `[quota-watch 等待失败] ${sentence}${hint}\n把上述原因与恢复指引汇报给用户；不要反复重试，等待用户下一步指示。\n${AUTOMATED_NOTE}`
 }
@@ -99,10 +102,10 @@ export function buildWatchDetails(sessionId: string, result: WatchMessageSource)
   const last = result.lastQuery ?? result.firstQuery
   return {
     sessionId,
-    providerId: redactSecrets(flattenSingleLine(result.providerId, 128)),
+    providerId: redactSecrets(flattenSingleLine(result.providerId, PROVIDER_ID_DISPLAY_MAX_CHARS)),
     reason: result.reason,
     untilMs: typeof result.untilMs === 'number' && Number.isFinite(result.untilMs) ? result.untilMs : null,
-    expectedResetAt: typeof result.expectedResetAt === 'string' ? flattenSingleLine(result.expectedResetAt, 64) : null,
+    expectedResetAt: typeof result.expectedResetAt === 'string' ? flattenSingleLine(result.expectedResetAt, EXPECTED_RESET_AT_MAX_CHARS) : null,
     fiveHour: isWatchFiveHourSnapshotValue(last) ? last : null,
   }
 }

@@ -15,18 +15,29 @@ function envPositiveNumber(name: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined
 }
 
-/** 两次额度查询的最小间隔（默认 15 分钟；探针经 TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS 注入百毫秒级）。 */
-export const QUOTA_WATCH_POLL_INTERVAL_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS') ?? 900_000
-/** 预计重置时刻之后再等多久（缺省截止 = 首查重置时刻 + 60 秒，G2；探针同注入）。 */
-export const QUOTA_WATCH_RESET_BUFFER_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_RESET_BUFFER_MS') ?? 60_000
-/** 连续查询失败达到该次数即放弃（约一个间隔周期的 4 倍，zcode 技能同值）。 */
-export const QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES = envPositiveNumber('TAIJI_QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES') ?? 4
+/** 两次额度查询的最小间隔缺省（15 分钟）。 */
+const DEFAULT_POLL_INTERVAL_MS = 900_000
+/** 预计重置时刻之后的等待缓冲缺省（60 秒）。 */
+const DEFAULT_RESET_BUFFER_MS = 60_000
+/** 连续查询失败放弃阈值缺省（约一个间隔周期的 4 倍，zcode 技能同值）。 */
+const DEFAULT_MAX_CONSECUTIVE_FAILURES = 4
+/** 单次额度请求的网络超时缺省。 */
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000
+/** 显式截止时刻相对当前的最小提前量缺省（20 秒）。 */
+const DEFAULT_MIN_LEAD_MS = 20_000
+
+/** 两次额度查询的最小间隔（缺省见 DEFAULT_POLL_INTERVAL_MS；探针经 TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS 注入百毫秒级）。 */
+export const QUOTA_WATCH_POLL_INTERVAL_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS') ?? DEFAULT_POLL_INTERVAL_MS
+/** 预计重置时刻之后再等多久（缺省截止 = 首查重置时刻 + 缓冲，G2；探针同注入）。 */
+export const QUOTA_WATCH_RESET_BUFFER_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_RESET_BUFFER_MS') ?? DEFAULT_RESET_BUFFER_MS
+/** 连续查询失败达到该次数即放弃（zcode 技能同值）。 */
+export const QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES = envPositiveNumber('TAIJI_QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES') ?? DEFAULT_MAX_CONSECUTIVE_FAILURES
 /** 单次额度请求的网络超时（ADR-0190 白名单第一项：远程网络调用超时）。 */
-export const QUOTA_WATCH_REQUEST_TIMEOUT_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_REQUEST_TIMEOUT_MS') ?? 8_000
+export const QUOTA_WATCH_REQUEST_TIMEOUT_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_REQUEST_TIMEOUT_MS') ?? DEFAULT_REQUEST_TIMEOUT_MS
 /** 显式截止时刻相对当前的最小提前量（探针经 TAIJI_QUOTA_WATCH_MIN_LEAD_MS 放宽到
  * 秒级——acceptance 公共约定「真机探针经入参帧把轮询间隔与重置缓冲调到百毫秒级，
  * 单条 case 秒级完成」，+5s 截止须能过闸）。 */
-export const QUOTA_WATCH_MIN_LEAD_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_MIN_LEAD_MS') ?? 20_000
+export const QUOTA_WATCH_MIN_LEAD_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_MIN_LEAD_MS') ?? DEFAULT_MIN_LEAD_MS
 
 /** 幂等键前缀（`quota-watch:<sessionId>:<startedAtMs>`；startedAtMs 防 pid 复用把
  * 下一次守望的消息判成重复吞掉——scheduler backend 同族教训）。 */

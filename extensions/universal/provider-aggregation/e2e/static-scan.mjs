@@ -33,12 +33,12 @@ const BUILD_SCRIPTS = [
 
 const fail = (msg) => { console.error(`[static-scan] FAIL: ${msg}`); process.exit(1) }
 
-function walk(dir, skip = new Set()) {
+function walk(dir) {
   const out = []
   for (const name of readdirSync(dir)) {
     const p = join(dir, name)
-    let stat
-    try { stat = readdirSync(p) ; out.push(...walk(p)) } catch { out.push(p) }
+    // readdirSync 成功 = 目录（递归）；抛错 = 常规文件（收集）
+    try { readdirSync(p) ; out.push(...walk(p)) } catch { out.push(p) }
   }
   return out
 }
@@ -133,7 +133,7 @@ function scanDataDirGuard() {
   // 写点合法性三形态：mkdtemp 自建自删（run-cli/run-arm）/ tmpdir 树 / dev 实例数据目录
   //（~/.taiji-dev 树内——run-gui 经 dev-instance --data-dir 装配，test-guard fs-guard
   // 白名单覆盖该树；homedir() 动态推导，无本机绝对路径入仓）
-  const writesToTmp = readAll([...probeFiles, ...libFiles]).every(({ file, text }) =>
+  const writesToTmp = readAll([...probeFiles, ...libFiles]).every(({ text }) =>
     !text.includes('writeFileSync') || text.includes('mkdtempSync') || text.includes('tmpdir') || text.includes('.taiji-dev'))
   if (!writesToTmp) fail('probe writes outside mkdtemp dirs')
   const vitestConfig = readFileSync(join(REPO_ROOT, 'extensions/universal/provider-aggregation/vitest.config.ts'), 'utf8')

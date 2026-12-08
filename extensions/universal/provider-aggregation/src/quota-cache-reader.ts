@@ -36,6 +36,9 @@ import type { RouteQuotaSnapshot } from "./router.ts";
 
 const logger = getLogger("provider-aggregation");
 
+/** 毫秒换算秒的乘数（quota-cache 条目的 resetSec → 预计重置时刻换算）。 */
+const MS_PER_SEC = 1000;
+
 /** quota-cache.json 绝对路径（延迟调用 getAgentDir——模块加载期 pi 环境未必就绪；
  * 公式本体 = shared provider-store-paths 纯模块，与 runtime 写侧同源）。 */
 export function getQuotaCachePath(): string {
@@ -106,7 +109,7 @@ function quotaResetProjectionOf(entry: unknown): { resetSec: number | null, rese
 		: null
 	const lastFetchAt = (entry as { lastFetchAt?: unknown } | null | undefined)?.lastFetchAt
 	const resetAtMs = resetSec !== null && typeof lastFetchAt === "number" && Number.isFinite(lastFetchAt)
-		? lastFetchAt + resetSec * 1000
+		? lastFetchAt + resetSec * MS_PER_SEC
 		: null
 	return { resetSec, resetAtMs }
 }

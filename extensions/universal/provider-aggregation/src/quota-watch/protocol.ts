@@ -211,10 +211,15 @@ function isFiniteIntNonNegative(v: unknown): boolean {
 /** 控制字符判定（hint / expectedResetAt 的单行文本校验共用字符类）。 */
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
-/** expectedResetAt 规格：null 豁免；字符串 ≤64 且无控制字符。 */
+/** expectedResetAt 最大字符数（ISO 时刻串富余量；投递展示位截断与 guard 同界）。 */
+export const EXPECTED_RESET_AT_MAX_CHARS = 64
+/** 失败 hint 最大字符数（CLI 装配侧即受此界；投递展示位另按更紧值截断）。 */
+export const WATCH_FAILURE_HINT_MAX_CHARS = 1000
+
+/** expectedResetAt 规格：null 豁免；字符串 ≤EXPECTED_RESET_AT_MAX_CHARS 且无控制字符。 */
 function isExpectedResetAt(v: unknown): boolean {
   if (v === null) return true
-  return typeof v === 'string' && v.length <= 64 && !CONTROL_CHARS.test(v)
+  return typeof v === 'string' && v.length <= EXPECTED_RESET_AT_MAX_CHARS && !CONTROL_CHARS.test(v)
 }
 
 /** 五小时窗口快照 guard（result.json 内层字段逐字段校验——card-04-2）。 */
@@ -232,7 +237,7 @@ function isWatchFailureValue(v: unknown): v is WatchFailure {
   if (typeof v !== 'object' || v === null) return false
   const f = v as Record<string, unknown>
   if (typeof f['reason'] !== 'string' || !isFailureFetchReason(f['reason'])) return false
-  if (typeof f['hint'] !== 'string' || f['hint'].length === 0 || f['hint'].length > 1000) return false
+  if (typeof f['hint'] !== 'string' || f['hint'].length === 0 || f['hint'].length > WATCH_FAILURE_HINT_MAX_CHARS) return false
   return !CONTROL_CHARS.test(f['hint'])
 }
 

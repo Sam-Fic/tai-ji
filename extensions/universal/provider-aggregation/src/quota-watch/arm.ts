@@ -65,6 +65,11 @@ import {
 
 const logger = getLogger('provider-aggregation')
 
+/** Writable 句柄的可 unref 能力判定（Socket 有 unref，Writable 声明面没有——能力探测守卫）。 */
+function hasUnref(value: unknown): value is { unref: () => void } {
+  return typeof (value as Record<string, unknown>)['unref'] === 'function'
+}
+
 /** 数据目录不可用的统一回执文案（arm / buildWatchFrame 同一句，card-05-6 / card-08-4）。 */
 const DATA_DIR_UNAVAILABLE_RECEIPT = '数据目录不可用：宿主未注入 TAIJI_AGENT_DATA_DIR 或 PI_CODING_AGENT_DIR。恢复动作：在 taiji 内重试；独立运行 pi 时先设置数据目录环境变量再启动'
 
@@ -112,10 +117,13 @@ export function receipt(level: 'info' | 'error', text: string): QuotaWatchReceip
   return { level, text }
 }
 
+/** 本地时刻两位数字段宽（YYYY-MM-DD HH:mm 各字段补零宽度）。 */
+const TIME_FIELD_WIDTH = 2
+
 /** 本地时刻展示（回执「等到 <时刻>」；本地时区 YYYY-MM-DD HH:mm）。 */
 function formatLocalTime(epochMs: number): string {
   const d = new Date(epochMs)
-  const p = (n: number): string => String(n).padStart(2, '0')
+  const p = (n: number): string => String(n).padStart(TIME_FIELD_WIDTH, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
@@ -532,7 +540,7 @@ export class QuotaWatchService {
     if (stdin !== null) {
       stdin.on('error', () => {})
       stdin.write(`${JSON.stringify(frame)}\n`)
-      ;(stdin as unknown as { unref?: () => void }).unref?.()
+      if (hasUnref(stdin)) stdin.unref()
       if (!keepWatchStdinOpen) stdin.end()
     }
     child.on('error', () => {})
@@ -632,21 +640,24 @@ export class QuotaWatchService {
       } catch {
         try {
           child.kill('SIGKILL')
-        } catch {
-          // 已退出
+        } catch (err) {
+          // 进程组杀失败 = 子进程可能已退出：单进程兜底杀再失败只落 debug（收口 best-effort）
+          logger.debug(`quota-watch child kill skipped: ${toErrorMessage(err)}`)
         }
       }
     } else {
       try {
         child.kill('SIGKILL')
-      } catch {
-        // 未成功 spawn
+      } catch (err) {
+        // 未成功 spawn 的句柄无进程可杀：落 debug 留痕，不改变启动失败回执
+        logger.debug(`quota-watch child kill skipped (not spawned): ${toErrorMessage(err)}`)
       }
     }
     try {
       child.stdin?.destroy()
-    } catch {
-      // 管道已关闭
+    } catch (err) {
+      // 管道已随进程退出关闭：销毁失败落 debug，不掩盖收口主流程
+      logger.debug(`quota-watch stdin destroy skipped: ${toErrorMessage(err)}`)
     }
   }
 

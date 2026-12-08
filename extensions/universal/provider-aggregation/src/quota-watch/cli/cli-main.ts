@@ -27,7 +27,7 @@ import { join } from 'node:path'
 // 声明 @taiji/quota-fetchers workspace 链接解析；eslint 禁生产码相对路径跳出包根同守），
 // 禁相对路径指源；能力层包零 runtime 依赖，pi 子树准入纯度由 C-ext-31 产物补扫 + 守望
 // 静态扫描 cli-package-import 模式同守。
-import { runDeclarativeFetcher, type DeclarativeFetcherConfig } from '@taiji/quota-fetchers'
+import { isDeclarativeFetcherConfig, runDeclarativeFetcher } from '@taiji/quota-fetchers'
 import { setQuotaEngineWarnSink } from '@taiji/quota-fetchers'
 
 import {
@@ -52,6 +52,11 @@ import {
   resolveDefaultDeadlineMs,
   type WatchFetchFailureReason,
 } from '../protocol.ts'
+import {
+  QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES,
+  QUOTA_WATCH_POLL_INTERVAL_MS,
+  QUOTA_WATCH_RESET_BUFFER_MS,
+} from '../quota-watch-constants.ts'
 
 // 引擎内核 warn 出口 → stderr（watch.log 落盘通道；runtime 进程在组合根接 logger）
 setQuotaEngineWarnSink((message, details) => {
@@ -71,6 +76,11 @@ const FAILURE_HINTS: Record<WatchFetchFailureReason, string> = {
 }
 
 const MS_PER_SEC = 1000
+
+/** result.json 临时文件随机后缀字节数（card-03-2 写者唯一化）。 */
+const RESULT_TMP_RANDOM_BYTES = 6
+/** result.json 落盘 JSON 缩进（人读可 diff 的产物形态）。 */
+const RESULT_JSON_INDENT = 2
 
 function timestamp(): string {
   return new Date().toISOString()
@@ -120,15 +130,16 @@ async function readFrame(): Promise<WatchFrame | null> {
  */
 function writeResult(stateDir: string, result: WatchResultFile): void {
   const path = join(stateDir, 'result.json')
-  const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+  const tmp = `${path}.${process.pid}.${randomBytes(RESULT_TMP_RANDOM_BYTES).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, `${JSON.stringify(result, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    writeFileSync(tmp, `${JSON.stringify(result, null, RESULT_JSON_INDENT)}\n`, { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, path)
   } catch (err) {
     try {
       unlinkSync(tmp)
-    } catch {
-      // tmp 未创建或已随 rename 消失
+    } catch (cleanupErr) {
+      // tmp 未创建或已随 rename 消失：清理失败如实落 stderr，不掩盖原始写失败（原始 err 向上抛）
+      process.stderr.write(`[quota-watch] result tmp cleanup skipped: ${describeFsWriteFailure(cleanupErr).reason}\n`)
     }
     throw err
   }
@@ -138,14 +149,17 @@ function writeResult(stateDir: string, result: WatchResultFile): void {
 async function queryOnce(
   frame: WatchFrame,
 ): Promise<{ ok: true; snapshot: FiveHourSnapshot; wins: readonly unknown[] } | { ok: false; reason: WatchFetchFailureReason }> {
+  // 帧契约只验 label/auth/credential 三项（isWatchFrame），声明式配置的完整形态在此处
+  // 经引擎 guard 过闸——wire 漂移 fail-visible 归 parse，绝不带畸形配置发请求。
+  if (!isDeclarativeFetcherConfig(frame.fetcher)) return { ok: false, reason: 'parse' }
   const outcome = await runDeclarativeFetcher(
-    frame.fetcher as unknown as DeclarativeFetcherConfig,
+    frame.fetcher,
     frame.credential,
     { quotaParams: frame.params },
   )
   if (!outcome.ok) return { ok: false, reason: outcome.reason }
-  const data = outcome.data as { wins?: readonly unknown[] }
-  return { ok: true, snapshot: fiveHourSnapshotOf(data.wins as never), wins: data.wins ?? [] }
+  // QuotaWindow 与 WatchWindowView 结构同形——此处直传即静态校验，结构漂移在 tsc 红
+  return { ok: true, snapshot: fiveHourSnapshotOf(outcome.data.wins), wins: outcome.data.wins }
 }
 
 /** 结果装配（终态出口共用；exitCode 与 reason 的映射见 api.md 退出码表）。 */
@@ -425,9 +439,11 @@ async function main(): Promise<void> {
   // 已存在目录不 chmod：只读目录必须让结果写失败走可操作错误回执（card-05-2）。
   mkdirSync(frame.stateDir, { recursive: true, mode: 0o700 })
   const pid = process.pid
-  const pollIntervalMs = frame.pollIntervalMs ?? 900_000
-  const resetBufferMs = frame.resetBufferMs ?? 60_000
-  const maxConsecutiveFailures = frame.maxConsecutiveFailures ?? 4
+  // 缺省值单源 quota-watch-constants（env 注入通道对直跑/无帧字段形态同样生效——
+  // acceptance 公共约定「经入参帧或环境变量把轮询间隔与重置缓冲调到百毫秒级」）
+  const pollIntervalMs = frame.pollIntervalMs ?? QUOTA_WATCH_POLL_INTERVAL_MS
+  const resetBufferMs = frame.resetBufferMs ?? QUOTA_WATCH_RESET_BUFFER_MS
+  const maxConsecutiveFailures = frame.maxConsecutiveFailures ?? QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES
 
   // 宿主死亡判据 = 标准输入流结束（对比四选定；不移植 zcode 心跳文件——扩展开周期
   // 定时器违反 ADR-0190）。读到帧后 stdin 保持打开；'end' 边沿转无宿主收尾。

@@ -53,10 +53,14 @@ function isExitDeliverable(ctx: WatchMachineCtx | undefined): boolean {
   return ctx?.exitCode === 0 && isDeliverableFinish(ctx.result ?? null)
 }
 
+/** CHILD_EXIT 事件载荷形态（machine 内部事件，非跨进程契约；对象 guard 后取 result 位）。 */
+function isExitPayload(v: unknown): v is { result?: WatchResultFile | null } {
+  return typeof v === 'object' && v !== null
+}
+
 /** CHILD_EXIT 的三分 guard：结果原因为 terminated（stop 通道的 CLI 收尾产物）→ stopped。 */
 function isExitTerminated(_ctx: WatchMachineCtx | undefined, event: unknown): boolean {
-  const e = event as { result?: WatchResultFile | null }
-  return e?.result?.reason === 'terminated'
+  return isExitPayload(event) && event.result?.reason === 'terminated'
 }
 
 const MACHINE = defineStateMachine<WatchStatus, WatchEventName, WatchMachineCtx>({

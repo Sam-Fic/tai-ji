@@ -51,6 +51,16 @@ const logger = getLogger('provider-aggregation')
 const WATCH_DIR_MODE = 0o700
 /** 守望文件权限位（watch.json / result.json / watch.log 同权）。 */
 const WATCH_FILE_MODE = 0o600
+/** 权限位 owner 写位（收紧判据一：目录可写才需要收紧，只读目录不反向放宽）。 */
+const MODE_OWNER_WRITE_BIT = 0o200
+/** 权限位 group/other 段掩码（收紧判据二：任一非零 = 对其他用户开放）。 */
+const MODE_GROUP_OTHER_MASK = 0o077
+/** 临时文件随机后缀字节数（card-03-2 写者唯一化）。 */
+const TMP_RANDOM_BYTES = 6
+/** watch.json 落盘 JSON 缩进（人读可 diff 的产物形态）。 */
+const STATE_JSON_INDENT = 2
+/** arm 占位获取尝试次数（首建 EEXIST → 陈旧占位清除后重试一次）。 */
+const ARM_SLOT_ACQUIRE_ATTEMPTS = 2
 
 /** 目录不存在时创建（守望目录随首写建立；删除会话整树清理由宿主承担）。 */
 function ensureWatchDir(dir: string): void {
@@ -59,7 +69,7 @@ function ensureWatchDir(dir: string): void {
   // 磁盘只读/权限故障要让写入口按 errno 报错，而不是被 chmod 掩盖。
   try {
     const stats = lstatSync(dir)
-    if (stats.isDirectory() && (stats.mode & 0o200) !== 0 && (stats.mode & 0o077) !== 0) {
+    if (stats.isDirectory() && (stats.mode & MODE_OWNER_WRITE_BIT) !== 0 && (stats.mode & MODE_GROUP_OTHER_MASK) !== 0) {
       chmodSync(dir, WATCH_DIR_MODE)
     }
   } catch (err) {
@@ -69,7 +79,7 @@ function ensureWatchDir(dir: string): void {
 
 /** 写者唯一临时文件名（同目录改名；并发写者不共享 tmp 路径——card-03-2）。 */
 function uniqueTmpPath(path: string): string {
-  return `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+  return `${path}.${process.pid}.${randomBytes(TMP_RANDOM_BYTES).toString('hex')}.tmp`
 }
 
 /** 旧版本固定名 tmp 残留清理（只删常规文件；目录/FIFO 等交给 lstat 防线判定）。 */
@@ -113,13 +123,14 @@ export function writeWatchState(dataDir: string, sessionId: string, state: Watch
   ensureWatchDir(dirname(path))
   const tmp = uniqueTmpPath(path)
   try {
-    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: WATCH_FILE_MODE })
+    writeFileSync(tmp, `${JSON.stringify(state, null, STATE_JSON_INDENT)}\n`, { encoding: 'utf8', mode: WATCH_FILE_MODE })
     renameSync(tmp, path)
   } catch (err) {
     try {
       unlinkSync(tmp)
-    } catch {
-      // tmp 未创建或已随 rename 消失——失败清理本身不覆盖原始错误
+    } catch (cleanupErr) {
+      // tmp 未创建或已随 rename 消失：清理失败只落日志，不覆盖原始写失败（原始 err 向上抛）
+      logger.warn(`quota-watch state tmp cleanup skipped: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`)
     }
     removeLegacyTmp(path)
     throw err
@@ -296,7 +307,7 @@ export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcqui
   ensureWatchDir(dir)
   const lockPath = `${dir}/arm.lock`
   const payload = `${JSON.stringify({ pid: process.pid, startedAtMs: Date.now() })}\n`
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < ARM_SLOT_ACQUIRE_ATTEMPTS; attempt += 1) {
     try {
       writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: WATCH_FILE_MODE })
       return { kind: 'acquired', slot: { lockPath } }
@@ -310,8 +321,9 @@ export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcqui
       const parsed: unknown = JSON.parse(readFileSync(lockPath, 'utf8'))
       const pid = (parsed as { pid?: unknown } | null)?.pid
       if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) holderPid = pid
-    } catch {
-      // 内容不可解析：不当作陈旧（可能另一创建者刚建好尚未写完）
+    } catch (err) {
+      // 内容不可解析：不当作陈旧（可能另一创建者刚建好尚未写完），busy 收口；落 debug 留痕
+      logger.debug(`quota-watch arm slot probe skipped (unreadable holder file): ${err instanceof Error ? err.message : String(err)}`)
     }
     if (holderPid === null || holderPid === process.pid || isPidAlive(holderPid)) return { kind: 'busy' }
     try {
@@ -327,8 +339,9 @@ export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcqui
 export function releaseArmSlot(slot: ArmSlot): void {
   try {
     unlinkSync(slot.lockPath)
-  } catch {
-    // ENOENT（已被清理）或权限异常：占位随后续 arm 的判活/陈旧逻辑收口
+  } catch (err) {
+    // ENOENT（已被清理）或权限异常：占位随后续 arm 的判活/陈旧逻辑收口，落 debug 留痕
+    logger.debug(`quota-watch arm slot release skipped: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
