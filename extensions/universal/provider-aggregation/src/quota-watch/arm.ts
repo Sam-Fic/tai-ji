@@ -44,7 +44,13 @@ import {
 } from './quota-watch-constants.ts'
 import {
   CLI_EXIT_BAD_FRAME,
+  FRAME_MAX_CONSECUTIVE_FAILURES_MAX,
+  FRAME_POLL_INTERVAL_MAX_MS,
+  FRAME_POLL_INTERVAL_MIN_MS,
+  FRAME_REQUEST_TIMEOUT_MAX_MS,
+  FRAME_RESET_BUFFER_MAX_MS,
   FRAME_VERSION,
+  clampToRange,
   describeFsWriteFailure,
   type FsWriteFailureDetail,
   type WatchAuthKind,
@@ -297,6 +303,9 @@ export interface FrameBuildInput { // oe-exempt:20261207:framework:帧装配输�
 /**
  * 入参帧装配。dataDir 缺省按 env 现推导；不可用时抛错（fail-fast，不落 CWD——
  * card-05-6 / card-08-4）。arm 调用点传已解析的 dataDir，直跑探针覆盖 fail-fast 形态。
+ * 四个数值运行参数经 clampToRange 钳进帧校验窗（rr-3）：env 注入通道值不经过帧 guard
+ * 以外的守卫，装配侧钳制保证 arm 产出的帧恒过 guard（env 大值被收进上界，注入语义
+ * 与 CLI 消费面地板钳制同口径）。
  */
 export function buildWatchFrame(input: FrameBuildInput, dataDir: string | null = resolveTaijiDataDir()): WatchFrame {
   if (dataDir === null) throw new Error(DATA_DIR_UNAVAILABLE_RECEIPT)
@@ -314,10 +323,10 @@ export function buildWatchFrame(input: FrameBuildInput, dataDir: string | null =
     startedAtMs: input.startedAtMs,
     ...(input.untilMs !== null ? { untilMs: input.untilMs } : {}),
     ...(input.overlayFingerprint !== undefined ? { overlayFingerprint: input.overlayFingerprint } : {}),
-    pollIntervalMs: QUOTA_WATCH_POLL_INTERVAL_MS,
-    resetBufferMs: QUOTA_WATCH_RESET_BUFFER_MS,
-    maxConsecutiveFailures: QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES,
-    requestTimeoutMs: QUOTA_WATCH_REQUEST_TIMEOUT_MS,
+    pollIntervalMs: Math.floor(clampToRange(QUOTA_WATCH_POLL_INTERVAL_MS, FRAME_POLL_INTERVAL_MIN_MS, FRAME_POLL_INTERVAL_MAX_MS)),
+    resetBufferMs: clampToRange(QUOTA_WATCH_RESET_BUFFER_MS, 0, FRAME_RESET_BUFFER_MAX_MS),
+    maxConsecutiveFailures: Math.floor(clampToRange(QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES, 1, FRAME_MAX_CONSECUTIVE_FAILURES_MAX)),
+    requestTimeoutMs: clampToRange(QUOTA_WATCH_REQUEST_TIMEOUT_MS, 1, FRAME_REQUEST_TIMEOUT_MAX_MS),
   }
 }
 

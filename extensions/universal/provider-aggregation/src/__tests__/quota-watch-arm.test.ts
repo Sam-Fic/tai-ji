@@ -2354,10 +2354,10 @@ describe('pollBackoffWaitMs 退避地板（card-06-1）', () => {
     expect(pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW, NOW)).toBe(1000)
   })
 
-  it('deadline 余量不足地板 → 按余量睡（到点判定不漂移）；deadline 已过 → 0（立即收尾）', () => {
+  it('deadline 余量不足地板 → 按余量睡（到点判定不漂移）；deadline 已过 → 地板（rr-3：非正数不进 setTimeout）', () => {
     expect(pollBackoffWaitMs(900_000, NOW + 300, NOW - 60_000, NOW)).toBe(300)
-    expect(pollBackoffWaitMs(900_000, NOW, NOW - 60_000, NOW)).toBe(0)
-    expect(pollBackoffWaitMs(900_000, NOW - 1_000, NOW - 60_000, NOW)).toBe(0)
+    expect(pollBackoffWaitMs(900_000, NOW, NOW - 60_000, NOW)).toBe(1000)
+    expect(pollBackoffWaitMs(900_000, NOW - 1_000, NOW - 60_000, NOW)).toBe(1000)
   })
 })
 

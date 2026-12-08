@@ -123,9 +123,20 @@ export const FRAME_OVERLAY_FINGERPRINT_CHARS = 16
  * 算术）；正整数亚秒帧由 CLI 消费面按本值钳制（探针「经入参帧把轮询间隔调到百毫秒级」
  * 注入约定的兼容口径——帧值有效，实际轮询间隔不低于地板）。 */
 export const FRAME_POLL_INTERVAL_MIN_MS = 1000
-/** 轮询退避地板 ms（card-06-1）：窗口重置点已过时 min() 唤醒窗给出非正等待 → 忙轮询
- * 风暴（实证 1338 次/2s 带凭据请求）；每次唤醒至少睡该值。 */
-export const POLL_BACKOFF_FLOOR_MS = 1000
+/** 轮询间隔上界 ms（rr-3）：合法正整数可以大到 1e12——等待毫秒超 setTimeout 32 位
+ * 上限时 Node 立即按 1ms 触发（实证 714 次/s 带凭据请求风暴），帧值一并钳进有效窗。 */
+export const FRAME_POLL_INTERVAL_MAX_MS = 3_600_000
+/** 重置缓冲上界 ms（rr-3）：畸形值（"abc"/{}）此前不在帧校验表，resetDeadline 变
+ * NaN 直达 setTimeout（Node 按 1ms 触发——每秒 700+ 次带凭据请求）。 */
+export const FRAME_RESET_BUFFER_MAX_MS = 3_600_000
+/** 连续失败放弃阈值上界（rr-3）：正整数形态校验（非整数/字符串不进放弃判定）。 */
+export const FRAME_MAX_CONSECUTIVE_FAILURES_MAX = 100
+/** 单请求超时上界 ms（rr-3）：有限正数形态校验。 */
+export const FRAME_REQUEST_TIMEOUT_MAX_MS = 300_000
+/** Node setTimeout 32 位上限（ORDER_MAX 同值先例：packages/core content-slot-registry）：
+ * 等待毫秒超过该值被立即按 1ms 触发（忙轮询风暴的第二入口——rr-3 C3 用例；等待计算
+ * 产出钳到该值以下）。 */
+export const MAX_TIMEOUT_MS = 2147483647
 
 /** 上界非空字符串判定工厂（guard 规格表共用；typeof 内联收窄——isNonEmptyString 不做类型谓词）。 */
 function isBoundedNonEmptyString(maxChars: number): (v: unknown) => boolean {
@@ -139,15 +150,29 @@ function isOverlayFingerprintValue(v: unknown): boolean {
 }
 
 /**
- * 下次唤醒等待毫秒（纯函数；CLI awaitNextWake 单点消费，card-06-1）：基线 =
- * min(interval, 到 deadline 余量, 到 resetDeadline 余量)；基线非正（重置点已过）时
- * 抬到退避地板——每圈查询间隔不低于 1s；deadline 余量不足地板时按余量睡（到点判定
- * 不漂移）。
+ * 下次唤醒等待毫秒（纯函数；CLI awaitNextWake 单点消费，card-06-1；等待时长计算的
+ * 唯一出口——rr-3 收敛点）。基线 = min(interval, 到 deadline 余量, 到 resetDeadline
+ * 余量)；基线非正（重置点已过）时抬到地板——每圈查询间隔不低于 1s；deadline 余量
+ * 不足地板时按余量睡（到点判定不漂移）。
+ *
+ * 输出不变量（rr-3）：任何路径产出的值都是有限正整数，≥ 地板（轮询驱动）、≤ 到
+ * deadline 的剩余量、≤ MAX_TIMEOUT_MS（setTimeout 32 位上限——超出被 Node 立即按
+ * 1ms 触发的忙轮询第二入口）。输入防御：非有限 deadline/resetDeadline 按「不约束」
+ * 收敛（畸形帧字段残留的 NaN 不进算术）；非有限/非正的产出防御回落地板，非正数
+ * 不进 setTimeout。
  */
 export function pollBackoffWaitMs(pollIntervalMs: number, deadline: number, resetDeadline: number, now: number): number {
-  const baseline = Math.min(now + pollIntervalMs, deadline, resetDeadline) - now
-  const floor = Math.min(POLL_BACKOFF_FLOOR_MS, Math.max(0, deadline - now))
-  return Math.max(baseline, floor)
+  const interval = Number.isFinite(pollIntervalMs) && pollIntervalMs > 0 ? pollIntervalMs : FRAME_POLL_INTERVAL_MIN_MS
+  const unconstrainedIfNotFinite = (v: number): number => (Number.isFinite(v) ? v : Number.POSITIVE_INFINITY)
+  const toDeadline = unconstrainedIfNotFinite(deadline) - now
+  const baseline = Math.min(interval, toDeadline, unconstrainedIfNotFinite(resetDeadline) - now)
+  const wait = Math.max(baseline, FRAME_POLL_INTERVAL_MIN_MS)
+  const capped = Math.min(
+    wait,
+    Number.isFinite(toDeadline) && toDeadline > 0 ? toDeadline : MAX_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+  )
+  return Number.isFinite(capped) && capped > 0 ? Math.ceil(capped) : FRAME_POLL_INTERVAL_MIN_MS
 }
 
 /** 字段规格表判定（key → check 逐项过；guard 主循环单点）。 */
@@ -159,7 +184,9 @@ function fieldsPass(obj: Record<string, unknown>, checks: ReadonlyArray<readonly
  * fetcherId / dataDir 必为非空字符串——缺任一、或仍是旧形态（fetcher 配置对象）的帧
  * 一律拒绝（退出码 2，不写结果文件；W11 锁定）。card-06-2：untilMs 须正有限数（拒
  * 字符串/负数/Infinity）；pollIntervalMs 须正整数（拒 0/负/小数/字符串）。card-06-5：
- * 字符串字段带上界。 */
+ * 字符串字段带上界。rr-3：四个数值字段全数入表——resetBufferMs 有限数且 ≥0 ≤ 上界、
+ * maxConsecutiveFailures 正整数 ≤ 上界、requestTimeoutMs 有限正数 ≤ 上界、
+ * pollIntervalMs 加上界（NaN/越界值不进等待时长计算与放弃判定）。 */
 const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
   ['sessionId', isBoundedNonEmptyString(FRAME_SESSION_ID_MAX_CHARS)],
   ['providerId', isBoundedNonEmptyString(FRAME_PROVIDER_ID_MAX_CHARS)],
@@ -170,7 +197,10 @@ const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolea
   ['authKind', (v) => typeof v === 'string' && v.length <= FRAME_AUTH_KIND_MAX_CHARS],
   ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
   ['untilMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)],
-  ['pollIntervalMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isInteger(v) && v > 0)],
+  ['pollIntervalMs', (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) > 0 && (v as number) <= FRAME_POLL_INTERVAL_MAX_MS)],
+  ['resetBufferMs', (v: unknown) => v === undefined || (isFiniteNumber(v) && (v as number) >= 0 && (v as number) <= FRAME_RESET_BUFFER_MAX_MS)],
+  ['maxConsecutiveFailures', (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) > 0 && (v as number) <= FRAME_MAX_CONSECUTIVE_FAILURES_MAX)],
+  ['requestTimeoutMs', (v: unknown) => v === undefined || (isFiniteNumber(v) && (v as number) > 0 && (v as number) <= FRAME_REQUEST_TIMEOUT_MAX_MS)],
   ['overlayFingerprint', isOverlayFingerprintValue],
 ]
 
@@ -180,6 +210,13 @@ export function isWatchFrame(v: unknown): v is WatchFrame {
   const f = v as Record<string, unknown>
   if (f['version'] !== FRAME_VERSION) return false
   return fieldsPass(f, FRAME_FIELD_CHECKS)
+}
+
+/** 数值入窗钳制（rr-3 帧装配侧）：env 注入值与缺省值一律钳进帧校验窗——非有限值
+ * 回落窗下界，保证 arm 产出的帧恒过 guard（与 CLI 消费面的地板钳制同口径）。 */
+export function clampToRange(v: number, min: number, max: number): number {
+  const finite = Number.isFinite(v) ? v : min
+  return Math.min(Math.max(finite, min), max)
 }
 
 // ── 结果文件（result.json；唯一写方 = CLI） ──────────────────────────────
@@ -420,16 +457,19 @@ export function fiveHourSnapshotOf(wins: readonly WatchWindowView[] | undefined)
 /**
  * 缺省截止时刻（ms）：显式 until 优先；未给 until = 首查重置点 + 缓冲。两者皆缺时
  * 无从守起（6 小时缺省兜底不移植——design.md 显式不做表）→ 返回 null，调用方按
- * no-window（退出码 5）收尾，不允许无界等待。
+ * no-window（退出码 5）收尾，不允许无界等待。输入防御（rr-3）：非有限 until 或
+ * 产出（畸形帧字段残留的 NaN）按「无从守起」收敛——宿主退出判定不吃 NaN
+ * （NaN 截止此前会让 `Date.now() >= deadline` 恒假，进程不自行退出）。
  */
 export function resolveDefaultDeadlineMs(
   untilMs: number | undefined,
   expectedResetAtMs: number | null,
   resetBufferMs: number,
 ): number | null {
-  if (untilMs !== undefined) return untilMs
-  if (expectedResetAtMs === null) return null
-  return expectedResetAtMs + resetBufferMs
+  if (untilMs !== undefined) return Number.isFinite(untilMs) && untilMs > 0 ? untilMs : null
+  if (expectedResetAtMs === null || !Number.isFinite(expectedResetAtMs)) return null
+  const deadline = expectedResetAtMs + resetBufferMs
+  return Number.isFinite(deadline) ? deadline : null
 }
 
 /** 无窗口数据判定：pct 与 resetSec 双缺 = 该套餐无 5 小时窗口（退出码 5）。 */

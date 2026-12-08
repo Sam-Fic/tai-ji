@@ -50,6 +50,7 @@ import {
   CLI_MARKER_RECOVERED,
   CLI_MARKER_SUMMARY,
   FRAME_POLL_INTERVAL_MIN_MS,
+  MAX_TIMEOUT_MS,
   type FiveHourSnapshot,
   type WatchFailure,
   type WatchFrame,
@@ -105,8 +106,14 @@ function log(line: string): void {
   process.stdout.write(`[${timestamp()}] ${line}\n`)
 }
 
+/**
+ * 等待出口（rr-3 定时器边界防御）：非有限/非正不进 setTimeout（不等待，即刻返回——
+ * 忙度由等待计算单源 pollBackoffWaitMs 的地板与帧校验表收口）；上限钳到
+ * MAX_TIMEOUT_MS——Node 对超上限定时器立即按 1ms 触发（忙轮询风暴的第二入口）。
+ */
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+  const wait = Number.isFinite(ms) && ms > 0 ? Math.min(Math.ceil(ms), MAX_TIMEOUT_MS) : 0
+  return new Promise((resolve) => setTimeout(resolve, wait))
 }
 
 /** 读取入参帧（stdin 首行 JSON；流先于帧结束 / 解析失败 / guard 拒绝 = 非法帧）。 */
