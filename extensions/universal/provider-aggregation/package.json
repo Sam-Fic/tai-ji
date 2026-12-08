@@ -26,8 +26,7 @@
   "files": [
     "src/",
     "index.ts",
-    "skills/",
-    "assets/"
+    "skills/"
   ],
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",

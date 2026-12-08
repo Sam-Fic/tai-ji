@@ -22,7 +22,6 @@ const REPO_ROOT = existsSync(join(process.cwd(), 'scripts', 'bundle-extensions.m
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const EXT_SRC = join(REPO_ROOT, 'extensions/universal/provider-aggregation/src')
 const EXT_PKG_ROOT = join(REPO_ROOT, 'extensions/universal/provider-aggregation')
-const EXT_ASSETS = join(REPO_ROOT, 'extensions/universal/provider-aggregation/assets')
 const E2E_DIR = join(REPO_ROOT, 'extensions/universal/provider-aggregation/e2e')
 const ENGINE_DIR = join(REPO_ROOT, 'packages/quota-fetchers/src')
 const BUILD_SCRIPTS = [
@@ -144,10 +143,10 @@ function scanDataDirGuard() {
 /** P6 no-skill-cli-path：G7 并入后扩展与构建配置不得引用 quota-wait 技能目录。 */
 function scanNoSkillCliPath() {
   // 范围 = 扩展 src 全量（含 quota-watch/cli——CLI 已收编进包，同样不得残留技能目录
-  // 依赖；no-timers 对 CLI 的豁免只针对定时器形态）+ assets + e2e 探针 + 构建脚本
+  // 依赖；no-timers 对 CLI 的豁免只针对定时器形态）+ e2e 探针 + 构建脚本。
+  // （assets 目录遍历随基线副本退役删除——watch-registry 枝，基线单源在能力层包内。）
   const files = [
     ...readAll(walk(EXT_SRC).filter((f) => f.endsWith('.ts'))),
-    ...readAll(walk(EXT_ASSETS)),
     ...readAll(walk(E2E_DIR).filter((f) => f.endsWith('.mjs'))),
     ...readAll(BUILD_SCRIPTS),
   ]

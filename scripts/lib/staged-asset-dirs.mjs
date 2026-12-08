@@ -24,13 +24,10 @@
  *    后由 resolveFgWrapScriptPath 双形态探测定位同级 bin/）。缺失后果：打包版改写层构造
  *    的每条包装命令串都指向不存在的脚本——全部常规前台命令 exit 127（command not
  *    found），核心路径断裂（fail-fast 可见，与 templates 的静默失效形态相反）。
- *  - provider-aggregation 的 assets/ —— quota-fetchers-baseline.json（fetcher 基线配置
- *    的包内副本，runtime baseline-fetchers.json 的构建期对拍副本：bundle-extensions.mjs
- *    深比对两份 JSON 防漂移；fetcher-view.ts 双形态探测定位同级 assets/）。缺失后果：
- *    打包版守望 CLI（/quota-wait）解析不到基线 fetcher 配置——只认远程覆盖，缺远程
- *    缓存的用户 /quota-wait 恒回执「无额度查询配置」。「扩展自带 CLI」另有单文件产物
- *    quota-watch-cli.js 落同一 staged 目录（bundle-extensions.mjs 专项构建 +
- *    verify-staged-extensions 专项校验，不走本表——本表只管目录资产）。
+ *
+ * 「扩展自带 CLI」（provider-aggregation 的单文件产物 quota-watch-cli.js 落 staged 包根）
+ * 与 fetcher 基线（@taiji/quota-fetchers 包内单源，构建期 import）均不走本表——本表只管
+ * 目录资产；CLI 产物有 bundle-extensions.mjs 专项构建 + verify-staged-extensions 专项校验。
  *
  * 分发链与 workflows 同理：bundle staged（bundle-extensions.mjs）→
  * electron-builder extraResources 整目录携带，无需改 yml。
@@ -38,5 +35,4 @@
 export const PACKAGE_ASSET_DIRS = {
 	plan: ["templates"],
 	"base-tool-enhance": ["bin"],
-	"provider-aggregation": ["assets"],
 };
