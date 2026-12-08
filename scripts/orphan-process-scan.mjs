@@ -4,8 +4,12 @@
  *
  * 背景：2026-12-08 单日人工清理了 54 个遗留进程（3 棵 dev 验证实例树、vite 孤儿、
  * 测试探针残留）。根因 = dev 验证 / 测试会话异常中断后，子进程树不随发起者退出而
- * 退出，只能靠人记住去查。本脚本把「有没有孤儿」变成一条机器判定，挂在 dev-merge
- * cleanup 与 pr-cr-fix 收尾两处做卫生检查（非质量门，不阻断终态）。
+ * 退出，只能靠人记住去查。本脚本把「有没有孤儿」变成一条机器判定，作为两个流程的
+ * 硬保证挂载点（均为「发现即清理，残留阻断流程」语义）：
+ *   1. dev-merge.sh cleanup 前置闸（闸 5，占用预检后、rm -rf 前）：scan → --kill →
+ *      复扫，残留 die（worktree 未删，可安全重跑）
+ *   2. pr-lifecycle workflow step 10「orphan-sweep」（final-gates 后）：同构三步，
+ *      残留 fail（PR 交付失败，处置后重跑）；扫描器缺失走 skippedSteps 披露跳过
  *
  * 判定语义（已定稿，勿在本脚本内重新设计）：
  *
@@ -39,8 +43,8 @@
  *   0 = 未发现孤儿（或 --kill 后全部退出）
  *   1 = 发现孤儿（人读与 --json 同口径；--kill 模式 = 有残留，残留清单进 stderr）
  *   2 = 用法错误 / ps 采集失败（工具错误）
- *   人读模式有孤儿同样 exit 1：dev-merge cleanup 挂钩按「非零退出 → 打印清单 +
- *   NEXT 提示」消费，若人读模式恒 0 挂钩将永不触发，两条契约必须同口径。
+ *   人读模式有孤儿同样 exit 1：dev-merge 前置闸与 pr-lifecycle orphan-sweep 均按
+ *   「非零退出 → 进清理分支」消费，若人读模式恒 0 两处挂载将永不触发，契约同口径。
  *
  * 结构：判定核心全拆纯函数（parsePsLines / buildDescendants / parsePiHolderRegistry /
  * classifyOrphans / formatHumanReport），单测经注入 ps 文本测判定矩阵
