@@ -14,9 +14,11 @@
  * 注册表自建（对比二选定）：启动时经 watch-registry 单源读帧里 dataDir 指向的
  * overlay 文件（与 runtime 同一份、过同一个域 guard），调能力层同一个纯函数
  * buildQuotaFetcherRegistry 构建注册表，按 fetcherId 取实现；overlay 各畸形分因告警
- * 一行后回退纯基线；帧带 overlayFingerprint 时与本次读出的内容指纹比对（不一致仅
- * 告警一行，执行仍按启动时刻——card-01-2 / card-05-3 / card-08-1）；fetcherId 不在
- * 注册表 = 帧不可执行（退出码 2，不写结果文件）。
+ * 一行后回退纯基线；帧带 overlayFingerprint 时与本次读出的数据段归一化指纹比对，
+ * 不一致 = 帧不可执行（退出码 2 不写结果文件，rr-2——凭据按 arm 时刻解析、注册表
+ * 按 CLI 时刻读取，两者不是同一版配置时凭据不得按未校验的配置发出；扩展侧分流
+ * 「fetcher 配置可能已变化，请重新执行 /quota-wait」，重跑按新配置重新解析凭据）；
+ * fetcherId 不在注册表 = 帧不可执行（退出码 2，不写结果文件）。
  *
  * 轮询循环在本进程内（ADR-0190 白名单外的定时器禁令只约束扩展进程；CLI 独立进程的
  * 等待循环是守望语义本体）。恢复信号 = 相对上一轮「额度变多」（pct-drop / used-drop /
@@ -458,11 +460,14 @@ async function main(): Promise<void> {
   const { section, fingerprint } = readOverlaySectionWithFingerprint(frame.dataDir, registryWarn)
   const registry = buildQuotaFetcherRegistry(section)
   // arm↔CLI 两次读盘的一致性凭据（card-01-2 / card-05-3 / card-08-1）：指纹不一致 =
-  // overlay 在 arm 之后被改写（runtime 热刷新窗口），告警一行说明回执与执行的注册表
-  // 不是同一份；执行仍按启动时刻（既登记语义不变——CLI 只执行自己注册表里的 fetcher）。
-  // arm 时 overlay 缺席/畸形则帧无指纹字段，无可比基准，不比对。
+  // 帧不可执行（rr-2）：overlay 在 arm 之后被改写（runtime 热刷新窗口）或此刻损坏——
+  // 帧里的凭据按 arm 时刻的配置解析，与本次读出的注册表不是同一版，不得照常发出。
+  // 退出码 2、不写结果文件；扩展侧按退出码 2 分流「fetcher 配置可能已变化，请重新
+  // 执行 /quota-wait」（重跑按新配置重新解析凭据）。arm 时 overlay 缺席/畸形则帧无
+  // 指纹字段，无可比基准，不比对。
   if (frame.overlayFingerprint !== undefined && frame.overlayFingerprint !== fingerprint) {
-    process.stderr.write('[quota-watch] overlay changed between arm and CLI start (fingerprint mismatch) — executing with the registry read at CLI start\n')
+    process.stderr.write('[quota-watch] exit2 cause=fingerprint-mismatch overlay changed between arm and CLI start — re-run /quota-wait (exit 2)\n')
+    process.exit(CLI_EXIT_BAD_FRAME)
   }
   const entry = registry.get(frame.fetcherId)
   if (entry === null) {

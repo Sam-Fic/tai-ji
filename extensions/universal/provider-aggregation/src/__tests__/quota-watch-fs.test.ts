@@ -280,21 +280,40 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     }
   })
 
-  it('presets 段在场 → 整体替换基线；段畸形 → 回退基线（preset 半边维持各自校验现状）', () => {
+  it('presets 段在场 → 整体替换基线；段畸形 → 回退基线（单读派生，rr-5）', () => {
     const dataDir = makeDataDir()
     mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
-    const baselineLen = buildQuotaPresetView(makeDataDir()).length
+    const baselineLen = buildQuotaPresetView(null).length
     writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
       version: 1, checkedAt: Date.now(),
       data: { version: 1, presets: [{ fetcher: 'f', label: 'Only', auth: ['api-key'], match: { baseUrlPattern: 'example.com' } }] },
     }), 'utf8')
-    expect(buildQuotaPresetView(dataDir)).toHaveLength(1)
+    expect(buildQuotaPresetView(readOverlaySectionWithFingerprint(dataDir, () => {}).section)).toHaveLength(1)
 
     writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
       version: 1, checkedAt: Date.now(),
       data: { version: 1, presets: 'broken' },
     }), 'utf8')
-    expect(buildQuotaPresetView(dataDir)).toHaveLength(baselineLen)
+    expect(buildQuotaPresetView(readOverlaySectionWithFingerprint(dataDir, () => {}).section)).toHaveLength(baselineLen)
+  })
+
+  it('fetchers 段畸形连坐 presets：注册表段被拒 → presets 一并回退基线（rr-12 单读连坐，与 runtime 对齐）', () => {
+    const dataDir = makeDataDir()
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    // fetchers 段畸形（条目缺字段被域 guard 拒）+ presets 段合法：runtime 的单处读点
+    // 连坐整份 overlay → listQuotaPresets 回退基线；守望单读派生后 presets 同步回退。
+    writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
+      version: 1, checkedAt: Date.now(),
+      data: {
+        version: 1,
+        fetchers: { broken: { label: 'x', requests: [] } },
+        presets: [{ fetcher: 'f', label: 'Only', auth: ['api-key'], match: { baseUrlPattern: 'example.com' } }],
+      },
+    }), 'utf8')
+    const outcome = readOverlaySectionWithFingerprint(dataDir, () => {})
+    expect(outcome.section).toBeNull()
+    expect(outcome.degrade).toBe('shape')
+    expect(buildQuotaPresetView(outcome.section)).toHaveLength(buildQuotaPresetView(null).length)
   })
 
   // ── card-05-4：读失败分因（缺失/特殊文件/权限/解析失败各自文案 + 恢复动作一行） ──
@@ -341,7 +360,7 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
 
   // ── card-01-2 / card-05-3 / card-08-1 基座：overlay 内容指纹（同一次读同源派生） ──
 
-  it('overlay 在场 → 指纹 = 内容 sha256 前 16 位 hex；坏 JSON 仍有指纹（可比对出变化）（card-08-1）', () => {
+  it('overlay 在场 → 指纹 = 归一化数据段的 16 位 hex；仅 checkedAt 变 → 同指纹；坏 JSON → 无指纹（rr-2 / card-08-1）', () => {
     const dataDir = makeDataDir()
     const overlay = join(dataDir, 'remote-config', 'quota-fetchers.json')
     mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
@@ -351,14 +370,32 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     }), 'utf8')
     const warns: string[] = []
     const outcome = readOverlaySectionWithFingerprint(dataDir, (m) => warns.push(m))
-    expect(outcome.fingerprint).toBe(createHash('sha256').update(readFileSync(overlay)).digest('hex').slice(0, 16))
+    expect(outcome.fingerprint).toMatch(/^[0-9a-f]{16}$/)
+    expect(outcome.degrade).toBeNull()
     expect(warns).toHaveLength(0)
 
-    // 内容一变指纹即变（arm↔CLI 比对的身份凭据）
+    // 信封 checkedAt 变化（数据段不变）→ 指纹不变（rr-2：归一化数据段基准，不误报）
+    writeFileSync(overlay, JSON.stringify({
+      version: 1, checkedAt: Date.now() + 5_000,
+      data: { version: 1, fetchers: {} },
+    }), 'utf8')
+    const sameSection = readOverlaySectionWithFingerprint(dataDir, () => {})
+    expect(sameSection.fingerprint).toBe(outcome.fingerprint)
+
+    // 数据段变化 → 指纹变（arm↔CLI 比对的身份凭据）
+    writeFileSync(overlay, JSON.stringify({
+      version: 1, checkedAt: Date.now(),
+      data: { version: 1, fetchers: { 'x': { label: 'X', auth: ['api-key'], credential: 'bearer', requests: [{ name: 'm', url: 'http://127.0.0.1:9/q' }], windows: [{ slot: 'fiveHour', pct: { path: 'd.p', via: 'direct' }, resetSec: { path: 'd.r', mode: 'relativeMs' } }] } } },
+    }), 'utf8')
+    const changed = readOverlaySectionWithFingerprint(dataDir, () => {})
+    expect(changed.fingerprint).not.toBeNull()
+    expect(changed.fingerprint).not.toBe(outcome.fingerprint)
+
+    // 坏 JSON → 无指纹（无可比基准，帧不带字段，CLI 不比对）
     writeFileSync(overlay, 'not json {{{', 'utf8')
     const after = readOverlaySectionWithFingerprint(dataDir, (m) => warns.push(m))
-    expect(after.fingerprint).not.toBeNull()
-    expect(after.fingerprint).not.toBe(outcome.fingerprint)
+    expect(after.fingerprint).toBeNull()
+    expect(after.degrade).toBe('invalid-json')
     expect(warns.some((m) => m.includes('not valid JSON'))).toBe(true)
   })
 

@@ -20,7 +20,7 @@ import { dirname, isAbsolute } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
-import { getQuotaWatchDir, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir, getQuotaWatchStatePath, getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 import { hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/subagent-engine-sdk'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
@@ -32,7 +32,7 @@ import { resolveWatchCredential, type CredentialLookupDeps, type ResolvedWatchCr
 import { probeReadableFile } from './fs-read-guard.ts'
 import { buildQuotaPresetView } from './fetcher-view.ts'
 import { listWatchableProviderIds, readProviderInfoTable, resolveWatchFetcherId } from './fetcher-resolve.ts'
-import { readOverlaySectionWithFingerprint } from './watch-registry.ts'
+import { readOverlaySectionWithFingerprint, type OverlayDegradeKind, type OverlayReadOutcome } from './watch-registry.ts'
 import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
 import { readProviderQuotaConfig, readProviderQuotaTable, type ProviderQuotaConfig } from './provider-quota-config.ts'
 import { resolveRouteWatchEndpoint } from './route-target.ts'
@@ -76,8 +76,9 @@ function hasUnref(value: unknown): value is { unref: () => void } {
   return typeof (value as Record<string, unknown>)['unref'] === 'function'
 }
 
-/** 同一 arm 调用内的告警去重 sink（card-05-4）：registry 读两遍（启动段 + no-fetcher
- * 清单段）与 presets 读两遍对同一 overlay 故障不再各落一行——同文案只发首次。 */
+/** 同一 arm 调用内的告警去重 sink（card-05-4）：同一故障只落一行。overlay 分因告警
+ * 的读点已单读化（rr-5），去重面保留给 no-fetcher fallback 清单段与 providers.json
+ * enabled 告警等仍可能同 arm 重复产出的通道。 */
 function createWarnOnce(sink: (message: string) => void): (message: string) => void {
   const seen = new Set<string>()
   return (message) => {
@@ -471,19 +472,20 @@ export class QuotaWatchService {
     if (quota === null || quota.enabled === false) {
       return this.noFetcherStage(providerId, dataDir, agentDir, warn)
     }
-    // overlay 读点带指纹（card-01-2 / card-05-3 / card-08-1）：arm 时刻的注册表依据
-    // 派生指纹写进入参帧，CLI 读后比对（不一致仅告警，执行仍按启动时刻）。
-    const { section, fingerprint } = readOverlaySectionWithFingerprint(dataDir, warn)
-    const registry = buildQuotaFetcherRegistry(section)
+    // overlay 单读点（rr-5）：注册表与 presets 视图都从这一次读的产物派生，不再各读
+    // 一遍盘；读点带指纹（card-01-2 / card-05-3 / card-08-1）——arm 时刻数据段的
+    // 归一化指纹写进入参帧，CLI 读后比对（不一致按帧不可执行退出，rr-2）。
+    const overlay = readOverlaySectionWithFingerprint(dataDir, warn)
+    const registry = buildQuotaFetcherRegistry(overlay.section)
     const fetcher = resolveWatchFetcherId({
       quota,
       providerId,
       providerInfo: readProviderInfoTable(agentDir)[providerId],
       fetcherIds: new Set(registry.ids()),
-      presets: buildQuotaPresetView(dataDir, warn),
+      presets: buildQuotaPresetView(overlay.section),
     })
     if (!fetcher.ok) {
-      return this.noFetcherStage(providerId, dataDir, agentDir, warn)
+      return this.noFetcherStage(providerId, dataDir, agentDir, warn, overlay)
     }
     const entry = registry.get(fetcher.fetcherId)
     if (entry === null) {
@@ -516,23 +518,48 @@ export class QuotaWatchService {
         launch,
         target: target.target,
         untilMs,
-        // arm 时刻 overlay 指纹（card-01-2 / card-05-3 / card-08-1）；缺席/畸形 = null
-        // → undefined（帧不带该字段，CLI 不比对）
-        overlayFingerprint: fingerprint ?? undefined,
+        // arm 时刻 overlay 数据段指纹（card-01-2 / card-05-3 / card-08-1）；overlay
+        // 缺席/畸形/形状被拒 = null → undefined（帧不带该字段，CLI 无可比基准不比对）
+        overlayFingerprint: overlay.fingerprint ?? undefined,
       }
     } catch (err) {
       return { ok: false as const, receipt: receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`) }
     }
   }
 
-  /** 解析不出可守望 fetcher 的阶段短路（noFetcherReceipt 的阶段出口形态）。 */
+  /** 解析不出可守望 fetcher 的阶段短路（noFetcherReceipt 的阶段出口形态；已读的
+   * overlay 单读产物透传，避免同一 arm 第二次读盘——rr-5 单读）。 */
   private noFetcherStage(
     providerId: string,
     dataDir: string,
     agentDir: string,
     warn: (message: string) => void,
+    overlay?: OverlayReadOutcome,
   ): { ok: false; receipt: QuotaWatchReceipt } {
-    return { ok: false, receipt: this.noFetcherReceipt(providerId, dataDir, agentDir, warn) }
+    return { ok: false, receipt: this.noFetcherReceipt(providerId, dataDir, agentDir, warn, overlay) }
+  }
+
+  /**
+   * overlay 读点降级（非缺席形态）的 no-fetcher 回执（rr-5）：provider 配置完好而
+   * overlay 文件在场读不了/不合法时，坏的是缓存文件——回执指向 overlay 文件本身，
+   * 不再回「无额度查询配置」把用户引去重配 provider。
+   */
+  private overlayFaultReceipt(kind: OverlayDegradeKind, providerId: string, dataDir: string): QuotaWatchReceipt {
+    const label = redactSecrets(displayProviderId(providerId))
+    const overlayPath = getRemoteConfigCachePath(dataDir, 'quota-fetchers')
+    const cause = kind === 'irregular'
+      ? '路径被非常规文件占用'
+      : kind === 'unreadable'
+        ? '读取失败'
+        : kind === 'invalid-json'
+          ? '不是合法 JSON'
+          : '内容形状被域校验拒绝'
+    const recovery = kind === 'irregular'
+      ? '移走该路径后重试'
+      : kind === 'unreadable'
+        ? '修正该文件的读取权限后重试'
+        : '等下一次运行时刷新重写该文件，或移走该文件后重试'
+    return receipt('error', `${label} 的远程额度配置文件无法使用（${cause}）：${overlayPath}。恢复动作：${recovery}`)
   }
 
   /**
@@ -761,13 +788,25 @@ export class QuotaWatchService {
    * （card-04-5：折叠/打码撞形的显示值追加 #序号——不同 id 显示可区分，带 # 的
    * 值明确不可直抄）。warn 注入去重 sink（card-05-4）。
    */
-  private noFetcherReceipt(providerId: string, dataDir: string, agentDir: string, warn: (message: string) => void): QuotaWatchReceipt {
-    const { section } = readOverlaySectionWithFingerprint(dataDir, warn)
+  private noFetcherReceipt(
+    providerId: string,
+    dataDir: string,
+    agentDir: string,
+    warn: (message: string) => void,
+    overlay?: OverlayReadOutcome,
+  ): QuotaWatchReceipt {
+    // quota 配置在场的失败路径透传单读产物（rr-5 单读）；quota 缺席路径在此首次读
+    // （同一 arm 仍只读一次盘）。overlay 在场但读不了/不合法（非缺席形态）时按缓存
+    // 文件故障分流回执（rr-5），不再伪装成「provider 无配置」。
+    if (overlay !== undefined && overlay.degrade !== null && overlay.degrade !== 'absent') {
+      return this.overlayFaultReceipt(overlay.degrade, providerId, dataDir)
+    }
+    const read = overlay ?? readOverlaySectionWithFingerprint(dataDir, warn)
     const watchable = listWatchableProviderIds({
       quotaTable: readProviderQuotaTable(agentDir),
       providerInfoTable: readProviderInfoTable(agentDir),
-      fetcherIds: new Set(buildQuotaFetcherRegistry(section).ids()),
-      presets: buildQuotaPresetView(dataDir, warn),
+      fetcherIds: new Set(buildQuotaFetcherRegistry(read.section).ids()),
+      presets: buildQuotaPresetView(read.section),
     })
     const listing = watchable.length > 0
       ? `。可守望的 provider：${dedupeDisplayLabels(watchable.map((id) => redactSecrets(displayProviderId(id)))).join('、')}`

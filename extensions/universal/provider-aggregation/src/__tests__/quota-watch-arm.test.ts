@@ -18,7 +18,6 @@
  *  - 凭据链纯核（credential-chain：来源判定 + 逐形态解析，查找面全注入）
  *  - fetcher-view overlay 合并 / reconcile 决策表 / deliver 消费前消杀 / hint 边沿去重
  */
-import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -66,7 +65,7 @@ import { classifyWatchPid, planReconcile, watchResultBelongsTo, type ReconcileFa
 import { dedupeDisplayLabels, displayProviderId, redactSecrets, safeEcho } from '../quota-watch/display-text.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
 import { PROVIDER_ID_MAX_LENGTH, parseQuotaWaitArgs, registerQuotaWaitCommand } from '../quota-watch/command.ts'
-import { buildWatchRegistry, overlaySectionOf } from '../quota-watch/watch-registry.ts'
+import { buildWatchRegistry, overlaySectionOf, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
 import { listWatchableProviderIds, resolveWatchFetcherId } from '../quota-watch/fetcher-resolve.ts'
 import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
 import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
@@ -1077,19 +1076,20 @@ describe('watch-registry：手写 fetcher 常驻注册表与可守望清单', ()
     expect(registry.has('opendesign')).toBe(true)
     const fetcherIds = new Set(registry.ids())
     const quota = { enabled: true, fetcher: 'opendesign' }
+    const presets = buildQuotaPresetView(readOverlaySectionWithFingerprint(dataDir, () => {}).section)
     const resolved = resolveWatchFetcherId({
       quota,
       providerId: 'prov-open',
       providerInfo: { name: 'OpenDesign' },
       fetcherIds,
-      presets: buildQuotaPresetView(dataDir),
+      presets,
     })
     expect(resolved).toEqual({ ok: true, fetcherId: 'opendesign' })
     const watchable = listWatchableProviderIds({
       quotaTable: { 'prov-open': quota },
       providerInfoTable: { 'prov-open': { name: 'OpenDesign' } },
       fetcherIds,
-      presets: buildQuotaPresetView(dataDir),
+      presets,
     })
     expect(watchable).toContain('prov-open')
     // 手写条目的 auth 声明供凭据链使用（opendesign 只认 cookie）
@@ -2250,26 +2250,22 @@ describe('帧 overlay 指纹（card-01-2 / card-05-3 / card-08-1）', () => {
     expect(isWatchFrame(buildWatchFrame(withFp(fp16), dataDir))).toBe(true)
   })
 
-  it('全链成功：帧指纹 = 盘上 overlay 内容 sha256 前 16 位（arm 时刻读出同源派生）', async () => {
+  it('全链成功：帧指纹 = overlay 唯一读点对归一化数据段的指纹（arm 时刻读出同源派生，rr-2）', async () => {
     seedWatchSurface()
     const { service } = makeService()
     expect((await service.arm(armInput())).level).toBe('info')
     const stdinWrite = fakeChild.stdin.write as ReturnType<typeof vi.fn>
     const frame = JSON.parse((stdinWrite.mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }
-    const expected = createHash('sha256')
-      .update(readFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json')))
-      .digest('hex')
-      .slice(0, FRAME_OVERLAY_FINGERPRINT_CHARS)
-    expect(frame.overlayFingerprint).toBe(expected)
+    expect(frame.overlayFingerprint).toBe(readOverlaySectionWithFingerprint(dataDir, () => {}).fingerprint)
   })
 
-  it('overlay 在两次 arm 之间被改写 → 帧指纹随内容变化（臂↔CLI 劈叉窗口可被比对出）', async () => {
+  it('overlay 在两次 arm 之间被改写：数据段变化 → 指纹变化；仅 checkedAt 变化 → 指纹不变（rr-2 归一化基准）', async () => {
     seedWatchSurface()
     const first = makeService()
     expect((await first.service.arm(armInput())).level).toBe('info')
     const fp1 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-2) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
 
-    // runtime 热刷新形态：整体重写 overlay（内容变化）；清掉上一轮状态文件与内存档后重新 arm
+    // runtime 热刷新形态一：只更新信封 checkedAt（数据段不变）——指纹不得变化（rr-2）
     const overlayPath = join(dataDir, 'remote-config', 'quota-fetchers.json')
     writeFileSync(overlayPath, JSON.stringify({ ...quotaFetchersEnvelope(), checkedAt: Date.now() + 5_000 }), 'utf8')
     rmSync(getQuotaWatchStatePath(dataDir, SESSION), { force: true, maxRetries: 5, retryDelay: 20 })
@@ -2277,10 +2273,23 @@ describe('帧 overlay 指纹（card-01-2 / card-05-3 / card-08-1）', () => {
     const second = makeService()
     expect((await second.service.arm(armInput())).level).toBe('info')
     const fp2 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
-
     expect(fp1).toMatch(/^[0-9a-f]{16}$/)
-    expect(fp2).toMatch(/^[0-9a-f]{16}$/)
-    expect(fp2).not.toBe(fp1)
+    expect(fp2).toBe(fp1)
+
+    // 形态二：数据段内容变化（新增 fetcher 条目）——指纹随之变化（劈叉窗口可被比对出）
+    const envelope = quotaFetchersEnvelope()
+    const baseFetcher = (envelope.data as { fetchers: Record<string, unknown> }).fetchers['test-fetcher']
+    writeFileSync(overlayPath, JSON.stringify({
+      ...envelope,
+      data: { ...envelope.data, fetchers: { ...(envelope.data as { fetchers: Record<string, unknown> }).fetchers, 'extra-fetcher': baseFetcher } },
+    }), 'utf8')
+    rmSync(getQuotaWatchStatePath(dataDir, SESSION), { force: true, maxRetries: 5, retryDelay: 20 })
+    rmSync(join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock'), { force: true, maxRetries: 5, retryDelay: 20 })
+    const third = makeService()
+    expect((await third.service.arm(armInput())).level).toBe('info')
+    const fp3 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
+    expect(fp3).toMatch(/^[0-9a-f]{16}$/)
+    expect(fp3).not.toBe(fp2)
   })
 })
 

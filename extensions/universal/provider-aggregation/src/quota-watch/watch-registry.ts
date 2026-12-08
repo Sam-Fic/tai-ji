@@ -11,10 +11,14 @@
  * 一律视同覆盖缺席：回退纯基线注册表并告警（api.md「守望 CLI 启动序列」读 overlay 行；
  * 告警出口由调用方注入——扩展进程走 logger，CLI 走 stderr/watch.log）。读出内容同源
  * 派生 overlay 指纹（card-01-2 / card-05-3 / card-08-1）：arm 写进入参帧
- * overlayFingerprint，CLI 读后比对（不一致仅告警一行，执行仍按启动时刻）——消除
- * 「arm 与 CLI 各读一次盘可劈叉」的回执与执行失配窗口。基线只读包内存量
- * （@taiji/quota-fetchers 编译期 import），本模块零基线副本；手写 fetcher（opendesign）
- * 常驻注册表，overlay 声明式条目盖不过它（能力层裁决，包内实现）。
+ * overlayFingerprint，CLI 读后比对，不一致按「帧不可执行」退出码 2 结束（rr-2——
+ * 凭据按 arm 时刻解析、注册表按 CLI 时刻读取，两者不是同一版配置时凭据不得按未
+ * 校验的配置发出）；指纹对归一化数据段计算（rr-2：信封 checkedAt 变化不再触发误报，
+ * arm 与 CLI 同一函数同一基准）。本读点是 overlay 的唯一读取点（rr-5 单读改造）：
+ * 注册表段与 presets 视图（fetcher-view.buildQuotaPresetView）都从一次读的产物派生，
+ * fetchers 段畸形连坐 presets 一并回退基线，与 runtime 单处读点行为对齐（rr-12）。
+ * 基线只读包内存量（@taiji/quota-fetchers 编译期 import），本模块零基线副本；手写
+ * fetcher（opendesign）常驻注册表，overlay 声明式条目盖不过它（能力层裁决，包内实现）。
  *
  * 零 pi / runtime 依赖：本模块被 CLI 入口（esbuild 单文件产物）与扩展生产码共同
  * import；fs 只在读侧适配器（纯核心 overlaySectionOf 不碰 fs）。
@@ -61,17 +65,31 @@ export function overlayDegradeWarnMessage(kind: OverlayDegradeKind, detail?: str
   }
 }
 
-/** overlay 读结论：覆盖段（null = 覆盖缺席）+ 同一次读出内容的指纹（null = 无可比基准
- * ——文件缺席/非常规/读失败形态，分因告警已各自落行，帧不带指纹字段）。 */
+/** overlay 读结论：覆盖段（null = 覆盖缺席或连坐拒用）+ 同一次读出数据段的归一化指纹
+ * （null = 无可比基准——缺席/非常规/读失败/不是合法 JSON/形状不合法形态，分因告警已
+ * 各自落行，帧不带指纹字段）+ 本次读的降级分因（null = 数据段健康在场；rr-5 的
+ * no-fetcher 回执按它分流「overlay 文件坏了」还是「provider 没配置」）。 */
 export interface OverlayReadOutcome {
   section: QuotaFetchersRemoteConfig | null
   fingerprint: string | null
+  degrade: OverlayDegradeKind | null
 }
 
-/** overlay 内容指纹（sha256 前 16 位小写 hex；读出文本的 utf8 编码上派生——JSON 文件
- * 恒为合法 UTF-8，与字节哈希同值）。 */
-function overlayFingerprintOf(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, FRAME_OVERLAY_FINGERPRINT_CHARS)
+/** 数据段归一化序列化（rr-2）：对象键递归排序后 canonical JSON——信封 checkedAt 与
+ * 键序差异不再触发指纹误报，语义相同的数据段恒同指纹。 */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`
+  if (typeof value === 'object' && value !== null) {
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/** overlay 数据段指纹（sha256 前 16 位小写 hex；对归一化数据段计算——rr-2，arm 与
+ * CLI 经同一读点函数取得同一基准）。 */
+function overlayFingerprintOf(section: unknown): string {
+  return createHash('sha256').update(canonicalJson(section), 'utf8').digest('hex').slice(0, FRAME_OVERLAY_FINGERPRINT_CHARS)
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -101,8 +119,9 @@ export function overlaySectionOf(parsed: unknown): QuotaFetchersRemoteConfig | n
 }
 
 /**
- * 读 overlay 文件 → 覆盖段 + 内容指纹（fs 适配；单读点：覆盖段与指纹来自同一次读出
- * 的内容，CLI 的比对基准与注册表依据同源）。各失败形态各记一行分因告警（缺失 / 特殊
+ * overlay 唯一读取点（rr-5 单读改造）：读一次盘，覆盖段与指纹来自同一次读出的内容，
+ * CLI 的比对基准与注册表依据同源；presets 视图（fetcher-view.buildQuotaPresetView）
+ * 同样从本函数返回的数据段派生，不再第二读。各失败形态各记一行分因告警（缺失 / 特殊
  * 文件 / 权限 / 其他读失败 / 不是合法 JSON / 形状不合法，各附恢复动作）后按覆盖缺席
  * 处理——文件缺失也是显式告警（api.md 存储节：守望对 overlay 缺席写一行告警，不用
  * 纯基线装作没事）。读前文件类型守卫（card-05-2，助手 fs-read-guard）：FIFO/socket/
@@ -114,36 +133,36 @@ export function readOverlaySectionWithFingerprint(dataDir: string, warn: Registr
   const probe = probeReadableFile(path)
   if (probe.kind === 'absent') {
     warn(overlayDegradeWarnMessage('absent'))
-    return { section: null, fingerprint: null }
+    return { section: null, fingerprint: null, degrade: 'absent' }
   }
   if (probe.kind === 'irregular') {
     warn(overlayDegradeWarnMessage('irregular', probe.description))
-    return { section: null, fingerprint: null }
+    return { section: null, fingerprint: null, degrade: 'irregular' }
   }
   if (probe.kind === 'failed') {
     warn(overlayDegradeWarnMessage('unreadable', overlayReadFailureDetail(probe.error)))
-    return { section: null, fingerprint: null }
+    return { section: null, fingerprint: null, degrade: 'unreadable' }
   }
   let raw: string
   try {
     raw = readFileSync(path, 'utf8')
   } catch (err) {
     warn(overlayDegradeWarnMessage('unreadable', overlayReadFailureDetail(err)))
-    return { section: null, fingerprint: null }
+    return { section: null, fingerprint: null, degrade: 'unreadable' }
   }
-  const fingerprint = overlayFingerprintOf(raw)
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
     warn(overlayDegradeWarnMessage('invalid-json'))
-    return { section: null, fingerprint }
+    return { section: null, fingerprint: null, degrade: 'invalid-json' }
   }
   const section = overlaySectionOf(parsed)
   if (section === null) {
     warn(overlayDegradeWarnMessage('shape'))
+    return { section: null, fingerprint: null, degrade: 'shape' }
   }
-  return { section, fingerprint }
+  return { section, fingerprint: overlayFingerprintOf(section), degrade: null }
 }
 
 /** 读 overlay 文件 → 覆盖段（无指纹消费方的薄包装）。 */

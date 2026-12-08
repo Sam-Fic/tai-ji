@@ -93,9 +93,11 @@ export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约
   resetBufferMs?: number
   maxConsecutiveFailures?: number
   requestTimeoutMs?: number
-  /** overlay 内容指纹（sha256 前 16 位 hex；arm 时刻注册表依据的身份凭据）。CLI 读
-   * overlay 后比对：不一致仅告警一行，执行仍按启动时刻（既登记语义不变）；arm 时
-   * overlay 缺席/畸形则无此字段（无可比基准，不比对）。card-01-2 / card-05-3 / card-08-1。 */
+  /** overlay 数据段归一化指纹（sha256 前 16 位 hex；arm 时刻注册表依据的身份凭据）。
+   * CLI 读 overlay 后比对：不一致按帧不可执行处理（退出码 2 不写结果文件，rr-2——
+   * 帧里的凭据按 arm 时刻配置解析，与 CLI 读到的注册表不是同一版时不得照常发出）；
+   * arm 时 overlay 缺席/畸形/形状被拒则无此字段（无可比基准，不比对）。
+   * card-01-2 / card-05-3 / card-08-1。 */
   overlayFingerprint?: string
 }
 
