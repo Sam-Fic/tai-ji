@@ -176,7 +176,8 @@ export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
 /**
  * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
  * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
- * 禁字面量漂移；词表登记在 extension-protocol system-notices/registry.ts。
+ * 禁字面量漂移；不进 system-notices 登记表：core 记录投影的 customType，不经 pi
+ * sendMessage/appendEntry 通道（同表头 liveOnly 排除口径）。
  */
 export const SKILL_NOTICE_CUSTOM_TYPE = 'skill-notice'
 
