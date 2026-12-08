@@ -27,19 +27,14 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
  * overlay 数据段 → preset 表（纯函数，单测覆盖）：presets 段在场即整体替换基线
  * （与 runtime listQuotaPresets 同序语义）；元素逐条 isQuotaPreset guard——畸形元素
  * 随整段拒用（返回 null = 回退基线，与 runtime 整体拒用同语义）；段缺席 = null。
- * 入参 = 信封 data 段或裸表整体（探针 fixture 直写形态，无信封键时按裸表读）。
+ * 入参 = overlay 唯一读点返回的数据段（rr-5 单读）；信封由读点拆封，本函数不再认
+ * 信封形态（rr2-11：信封分支留在视图里时，数据段带同名的未知键 checkedAt/data 会
+ * 被误读进 data.presets——域 guard 不拒未知键，删分支后恒按数据段读顶层 presets）。
  */
 export function overlayPresetsOf(section: unknown): readonly QuotaPreset[] | null {
   if (!isPlainObject(section)) return null
-  let presets: unknown
-  if (typeof section['checkedAt'] === 'number' && 'data' in section) {
-    const data = section['data']
-    if (!isPlainObject(data) || data['version'] !== 1) return null
-    presets = data['presets']
-  } else {
-    if (section['version'] !== 1) return null
-    presets = section['presets']
-  }
+  if (section['version'] !== 1) return null
+  const presets = section['presets']
   if (presets === undefined) return null
   if (!Array.isArray(presets)) return null
   if (!presets.every(isQuotaPreset)) return null

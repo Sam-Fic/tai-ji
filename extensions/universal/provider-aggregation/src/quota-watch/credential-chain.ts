@@ -23,16 +23,17 @@ import type { ProviderQuotaConfig } from './provider-quota-config.ts'
 import type { WatchAuthKind } from './protocol.ts'
 
 /** 凭据解析结果（card-05-5：读失败与缺失分开回执，凭据内容畸形显式失败不冒充网络失败）。
- * - no-credential：无凭据（文件缺失/空，或 provider 通道无值）——入口回执「无凭据」；
+ * - no-credential：无凭据（文件缺失，或 provider 通道无值）——入口回执「无凭据」；
  * - credential-unavailable：凭据在但读不到（权限/占位/类型异常）——detail 携带 errno
  *   原文，入口回执「凭据读取失败」+ 日志一行；
- * - credential-invalid-format：凭据内容含换行/控制字符/Latin-1 之外字符——发请求头
- *   必炸且会被误归网络失败，入口显式回执「凭据格式非法」。 */
+ * - credential-invalid-format：凭据内容畸形（空凭据 / 含换行控制字符 / Latin-1 之外
+ *   字符——发请求头必炸且会被误归网络失败）——detail 携带分因正文，入口显式回执
+ *   「凭据格式非法（<分因>）」（rr2-5：两条通道对同一畸形输入同判同文案）。 */
 export type ResolvedWatchCredential =
   | { ok: true; credential: string; authKind: WatchAuthKind }
   | { ok: false; reason: 'no-credential' }
   | { ok: false; reason: 'credential-unavailable'; detail: string }
-  | { ok: false; reason: 'credential-invalid-format' }
+  | { ok: false; reason: 'credential-invalid-format'; detail: string }
 
 /** 失败半边（入口回执分支的输入形状）。 */
 export type ResolvedWatchCredentialFailure = Extract<ResolvedWatchCredential, { ok: false }>
@@ -67,6 +68,12 @@ const CREDENTIAL_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
  * 字符一并在此显式拒绝，不发请求。 */
 const CREDENTIAL_NON_LATIN1_CHARS = /[^\u0000-\u00ff]/
 
+/** 凭据格式非法的分因正文（回执括号位单源；rr2-5 三类：空凭据 / 控制字符 / 超出
+ * 请求头可编码范围）。 */
+const FORMAT_DETAIL_EMPTY = '空凭据'
+const FORMAT_DETAIL_CONTROL_CHARS = '凭据内容含换行或控制字符，不能作为请求头发送'
+const FORMAT_DETAIL_NON_LATIN1 = '凭据内容含请求头不可编码字符，不能作为请求头发送'
+
 /** secrets 单文件读取结论（card-05-5：缺失 / 读失败两态分开，不合并丢因；内容畸形
  * 的判定已收敛到通道汇合处的单一检查点——rr-10，provider 通道同样覆盖）。 */
 type SecretRead =
@@ -78,10 +85,11 @@ function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** secrets 单文件读取：缺失（ENOENT）/空 = missing；读盘异常 = unavailable（detail
- * 携带 errno 原文）。注入面只持 readSecretFile——缺失语义由 ENOENT 判别在链内收敛；
- * 非常规文件（FIFO 等）的读前守卫在生产装配面（arm readSecretFile → fs-read-guard），
- * 此处只对读抛错分因。 */
+/** secrets 单文件读取：缺失（ENOENT / 注入面 null）= missing；读盘异常 = unavailable
+ * （detail 携带 errno 原文）；在场但为空串照常返回（rr2-5：空凭据的判定在通道汇合处
+ * 的格式检查点统一分因——「凭据格式非法（空凭据）」，不再按缺失回「无凭据」与
+ * provider 通道分叉）。非常规文件（FIFO 等）的读前守卫在生产装配面（arm
+ * readSecretFile → fs-read-guard），此处只对读抛错分因。 */
 function readSecret(deps: CredentialLookupDeps, providerId: string, kind: 'apikey' | 'cookie'): SecretRead {
   const path = getQuotaSecretPath(deps.dataDir, providerId, kind)
   let value: string | null
@@ -91,7 +99,7 @@ function readSecret(deps: CredentialLookupDeps, providerId: string, kind: 'apike
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'missing' }
     return { kind: 'unavailable', detail: errText(err) }
   }
-  if (value === null || value === '') return { kind: 'missing' }
+  if (value === null) return { kind: 'missing' }
   return { kind: 'ok', value }
 }
 
@@ -101,25 +109,26 @@ function unavailable(detail: string): ResolvedWatchCredential {
 
 /**
  * 凭据格式单一检查点（rr-10：两条通道汇合处，resolveWatchCredential 的唯一成功出口）：
- * 不能作为请求头发送的凭据（换行/控制字符——card-05-5②；Latin-1 之外字符——rr2-7）
- * 在此显式拒绝不发请求，不冒充网络失败。provider 通道（modelRegistry Key）与 secrets
- * 文件通道同样覆盖。首尾空白先归一（与文件通道装配面的 trim 同语义；provider 通道
- * 此前靠 HTTP 头发送时去首尾空白才可用——检查点上移后在此统一，尾部换行的可用凭据
- * 不误拒）。
+ * 不能作为请求头发送的凭据在此显式拒绝不发请求，不冒充网络失败——换行/控制字符
+ * （card-05-5②）、Latin-1 之外字符（rr2-7）、trim 后为空的纯空白凭据（rr2-5：此前
+ * provider 通道把空串放进帧被帧自检拦下且回执误导，文件通道却按缺失回「无凭据」，
+ * 两通道同判为格式非法）。provider 通道（modelRegistry Key）与 secrets 文件通道同样
+ * 覆盖。首尾空白先归一（与文件通道装配面的 trim 同语义；provider 通道此前靠 HTTP 头
+ * 发送时去首尾空白才可用——检查点上移后在此统一，尾部换行的可用凭据不误拒）。
  */
 function checkedCredential(credential: string, authKind: WatchAuthKind): ResolvedWatchCredential {
   const normalized = credential.trim()
-  if (CREDENTIAL_CONTROL_CHARS.test(normalized) || CREDENTIAL_NON_LATIN1_CHARS.test(normalized)) {
-    return { ok: false, reason: 'credential-invalid-format' }
-  }
+  if (normalized === '') return { ok: false, reason: 'credential-invalid-format', detail: FORMAT_DETAIL_EMPTY }
+  if (CREDENTIAL_CONTROL_CHARS.test(normalized)) return { ok: false, reason: 'credential-invalid-format', detail: FORMAT_DETAIL_CONTROL_CHARS }
+  if (CREDENTIAL_NON_LATIN1_CHARS.test(normalized)) return { ok: false, reason: 'credential-invalid-format', detail: FORMAT_DETAIL_NON_LATIN1 }
   return { ok: true, credential: normalized, authKind }
 }
 
 /**
  * 凭据解析链（api.md 凭据获取路径）。任何形态都没有可用凭据 → no-credential；
  * secrets 读盘异常 → credential-unavailable（显式失败带 errno，不伪装成没有）；
- * 凭据内容畸形（两通道汇合处统一判定，rr-10）→ credential-invalid-format（不发请求，
- * 不冒充网络失败）。
+ * 凭据内容畸形（两通道汇合处统一判定，rr-10 / rr2-5 / rr2-7）→
+ * credential-invalid-format 带 detail 分因（不发请求，不冒充网络失败）。
  */
 export async function resolveWatchCredential(
   providerId: string,

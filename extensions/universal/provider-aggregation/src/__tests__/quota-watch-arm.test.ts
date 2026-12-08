@@ -55,6 +55,9 @@ import {
   FRAME_PATH_MAX_CHARS,
   FRAME_PROVIDER_ID_MAX_CHARS,
   FRAME_POLL_INTERVAL_MIN_MS,
+  FRAME_PARAMS_MAX_ENTRIES,
+  FRAME_PARAMS_KEY_MAX_CHARS,
+  FRAME_PARAMS_VALUE_MAX_CHARS,
   FRAME_SESSION_ID_MAX_CHARS,
   type FiveHourSnapshot,
   type WatchStateFile,
@@ -305,15 +308,23 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
-  it('凭据内容含换行 → 「凭据格式非法」回执零进程启动（card-05-5②，不发请求不归网络失败）', async () => {
+  it('凭据内容含换行 → 「凭据格式非法」回执零进程启动（card-05-5②，不发请求不归网络失败），且不删旧结果不建日志（rr2-5 附带：自检先于写盘）', async () => {
     seedWatchSurface()
     writeFileSync(join(dataDir, 'secrets', `${PROVIDER}-apikey.txt`), 'sk-a\nsk-b', 'utf8')
+    // 上一次守望留下的结果文件在场：帧自检失败不得先删它（自检只依赖帧字段，先于
+    // clearWatchResult / openWatchLog）
+    const stateDir = getQuotaWatchDir(dataDir, SESSION)
+    mkdirSync(stateDir, { recursive: true })
+    const previousResult = join(stateDir, 'result.json')
+    writeFileSync(previousResult, '{"version":1,"stale":true}', 'utf8')
     const { service } = makeService()
     const receipt = await service.arm(armInput())
     expect(receipt.level).toBe('error')
     expect(receipt.text).toContain('凭据格式非法')
     expect(receipt.text).not.toContain('无额度查询配置或无可用凭据')
     expect(spawnMock).not.toHaveBeenCalled()
+    expect(existsSync(previousResult)).toBe(true)
+    expect(existsSync(join(stateDir, 'watch.log'))).toBe(false)
   })
 
   it('凭据读盘异常（Key 路径是目录）→ 「凭据读取失败」分笔回执零进程启动（card-05-5①）', async () => {
@@ -1206,16 +1217,21 @@ describe('opendesign provider 起守望：命令与工具同一处理函数（W1
 // ── 凭据链（纯核；查找面全注入） ───────────────────────────────────────
 
 describe('credential-chain：来源判定与逐形态解析', () => {
-  const deps = (overrides: { apiKey?: string; apikeyFile?: string | Error; cookieFile?: string | Error }) => ({
+  // 文件缺席 = ENOENT（与生产 readSecretFile 同语义：文件不在 → 抛 ENOENT）；空串 =
+  // 文件在场但空白（rr2-5 后照常下传，由通道汇合处的格式检查点判「空凭据」）
+  const enoent = (): Error => Object.assign(new Error("ENOENT: no such file or directory"), { code: 'ENOENT' })
+  const deps = (overrides: { apiKey?: string; apikeyFile?: string | Error | null; cookieFile?: string | Error | null }) => ({
     getApiKeyForProvider: async () => overrides.apiKey,
     // 与 arm.ts 装配面同语义：readFileSync(path,'utf8').trim()（trim 是装配面职责）
     readSecretFile: (path: string) => {
       if (path.endsWith('apikey.txt')) {
         if (overrides.apikeyFile instanceof Error) throw overrides.apikeyFile
-        return (overrides.apikeyFile ?? '').trim()
+        if (overrides.apikeyFile === undefined) throw enoent()
+        return overrides.apikeyFile.trim()
       }
       if (overrides.cookieFile instanceof Error) throw overrides.cookieFile
-      return (overrides.cookieFile ?? '').trim()
+      if (overrides.cookieFile === undefined) throw enoent()
+      return overrides.cookieFile.trim()
     },
     dataDir: '/data',
   })
@@ -1230,8 +1246,11 @@ describe('credential-chain：来源判定与逐形态解析', () => {
     const quota = { enabled: true, credentialSource: 'exclusive', apiKeySet: true } as const
     const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apikeyFile: ' sk-x ' }))
     expect(ok).toEqual({ ok: true, credential: 'sk-x', authKind: 'api-key' })
-    const missing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key', apikeyFile: null }))
+    const missing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key' }))
     expect(missing).toEqual({ ok: false, reason: 'no-credential' })
+    // 在场但空白 = 空凭据（rr2-5 格式检查点分因），不按缺失、不回退 provider 通道
+    const blank = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key', apikeyFile: '   \n' }))
+    expect(blank).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '空凭据' })
     const ioError = await resolveWatchCredential('p', ['api-key'], quota, deps({ apikeyFile: new Error('EACCES') }))
     expect(ioError).toEqual({ ok: false, reason: 'credential-unavailable', detail: 'EACCES' })
   })
@@ -1251,11 +1270,11 @@ describe('credential-chain：来源判定与逐形态解析', () => {
   it('凭据内容含换行/控制字符 = credential-invalid-format（card-05-5②），不发请求不当凭据', async () => {
     const quota = { enabled: true } as const
     const newline = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=b\nc=d' }))
-    expect(newline).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(newline).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
     const nul = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=b\u0000tail' }))
-    expect(nul).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(nul).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
     const exclusiveNewline = await resolveWatchCredential('p', ['api-key'], { enabled: true, credentialSource: 'exclusive', apiKeySet: true } as const, deps({ apikeyFile: 'sk-x\nsecond-line' }))
-    expect(exclusiveNewline).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(exclusiveNewline).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
     // BOM 形态（探针 B3e 对照）：装配面 trim 吃掉 BOM，内容合法照常取用
     const bom = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: '﻿k=v' }))
     expect(bom).toEqual({ ok: true, credential: 'k=v', authKind: 'cookie' })
@@ -1264,9 +1283,9 @@ describe('credential-chain：来源判定与逐形态解析', () => {
   it('provider 通道凭据含控制字符 = credential-invalid-format（rr-10：检查点在两通道汇合处）', async () => {
     const quota = { enabled: true } as const
     const nulKey = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'sk-x\u0000tail' }))
-    expect(nulKey).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(nulKey).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
     const oauthNul = await resolveWatchCredential('p', ['oauth'], quota, deps({ apiKey: 'tok\u0001tail' }))
-    expect(oauthNul).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(oauthNul).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
     // provider 通道合法值照常取用（检查点不误伤）；尾换行先归一（与文件通道 trim 同
     // 语义——复审 rr-i2 P1 的可用凭据形态不误拒），归一后返回归一值
     const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key' }))
@@ -1275,15 +1294,30 @@ describe('credential-chain：来源判定与逐形态解析', () => {
     expect(trailing).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
   })
 
+  it('纯空白凭据两通道同判「凭据格式非法（空凭据）」（rr2-5）：provider 通道与文件通道不再分叉', async () => {
+    const quota = { enabled: true } as const
+    // provider 通道：纯空白 Key trim 后为空串——此前过格式判定进帧装配被帧自检拦下，
+    // 回执误导指向「守望运行参数」
+    const providerBlank = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: '   ' }))
+    expect(providerBlank).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '空凭据' })
+    // 文件通道：纯空白 Cookie——此前 readSecret 按 missing 回「无凭据」，与 provider
+    // 通道分叉；改为同判格式非法（空凭据）
+    const fileBlank = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: ' \n\t ' }))
+    expect(fileBlank).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '空凭据' })
+    // 真缺失（文件不在）语义不变：仍 no-credential
+    const absent = await resolveWatchCredential('p', ['cookie'], quota, deps({}))
+    expect(absent).toEqual({ ok: false, reason: 'no-credential' })
+  })
+
   it('凭据含 Latin-1（U+00FF）之外字符 = credential-invalid-format（rr2-7），不归因网络失败', async () => {
     const quota = { enabled: true } as const
     // 文件通道：粘贴混入中文的 Cookie（Node HTTP 客户端拒绝码点 >255 的头值字符，
     // 此前守望照常启动、请求发出前抛错、首查误归 network）
     const cookie = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=中' }))
-    expect(cookie).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(cookie).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含请求头不可编码字符，不能作为请求头发送' })
     // provider 通道同判（同一检查点）
     const key = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'sk-ｘ全角' }))
-    expect(key).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    expect(key).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含请求头不可编码字符，不能作为请求头发送' })
     // Latin-1 内的高位字符（0x80-0xff）是 Node 头值合法面，不误拒
     const latin1 = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=1; b=ÿ' }))
     expect(latin1).toEqual({ ok: true, credential: 'a=1; b=ÿ', authKind: 'cookie' })
@@ -2399,6 +2433,29 @@ describe('帧字段长度上界与数值 guard（card-06-2 / card-06-5）', () =
     expect(isWatchFrame({ ...base, pollIntervalMs: 3_600_000 })).toBe(true)
     expect(isWatchFrame({ ...base, pollIntervalMs: 3_600_001 })).toBe(false)
     expect(isWatchFrame({ ...base, pollIntervalMs: 1e12 })).toBe(false)
+  })
+
+  it('params 入表（rr2-12）：非普通对象 / 非字符串值 / 键数键长值长越界拒绝；缺省与合法对象通过', () => {
+    // 缺省豁免；合法对象（workspaceUrl 与 headerFroms 参数键的现实形态）通过
+    expect(isWatchFrame({ ...base })).toBe(true)
+    expect(isWatchFrame({ ...base, params: { workspaceUrl: 'http://127.0.0.1:9/opendesign', w: 'v' } })).toBe(true)
+    // 非对象形态：数组 / null / 标量拒绝（此前非字符串值被串成 '[object Object]' 发出）
+    expect(isWatchFrame({ ...base, params: { w: { nested: true } } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { w: ['a', 'b'] } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { w: 123 } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { w: true } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: null })).toBe(false)
+    expect(isWatchFrame({ ...base, params: ['a'] })).toBe(false)
+    expect(isWatchFrame({ ...base, params: 'workspaceUrl=x' })).toBe(false)
+    // 键数与键长 / 值长有界（FRAME_PARAMS_* 常量同源）
+    const many: Record<string, string> = {}
+    for (let i = 0; i < FRAME_PARAMS_MAX_ENTRIES; i += 1) many[`k${i}`] = 'v'
+    expect(isWatchFrame({ ...base, params: many })).toBe(true)
+    many.overflow = 'v'
+    expect(isWatchFrame({ ...base, params: many })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { [`${'k'.repeat(FRAME_PARAMS_KEY_MAX_CHARS)}x`]: 'v' } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { k: `${'v'.repeat(FRAME_PARAMS_VALUE_MAX_CHARS)}x` } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { k: 'v'.repeat(FRAME_PARAMS_VALUE_MAX_CHARS) } })).toBe(true)
   })
 
   it('等待计算不变量（rr-3）：非有限 deadline/reset 按不约束收敛；产出恒为有限正整数且 ≤ setTimeout 上限', () => {

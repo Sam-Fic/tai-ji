@@ -629,8 +629,10 @@ export class QuotaWatchService {
   /**
    * 凭据失败分笔回执（card-05-5）：读失败（凭据在但读不到）回「凭据读取失败」+ 日志
    * 一行含 errno（恢复动作指向权限/占位，不再与「没有凭据」混一句）；内容畸形回
-   * 「凭据格式非法」（凭据不发请求，不冒充网络失败）；缺失保持「无凭据」原文案。
-   * detail 过 safeEcho（单行化 + 脱敏 + 截断）再进回执与日志。
+   * 「凭据格式非法（<分因>）」——分因正文单源 credential-chain（空凭据 / 换行控制
+   * 字符 / 请求头不可编码字符，rr2-5 两通道同判同文案），凭据不发请求不冒充网络
+   * 失败；缺失保持「无凭据」原文案。detail 过 safeEcho（单行化 + 脱敏 + 截断）再进
+   * 回执与日志。
    */
   private credentialFailureReceipt(providerId: string, failure: ResolvedWatchCredentialFailure): QuotaWatchReceipt {
     const label = redactSecrets(displayProviderId(providerId))
@@ -640,17 +642,45 @@ export class QuotaWatchService {
       return receipt('error', `${label} 凭据读取失败（${detail}）。恢复动作：修正数据目录 secrets 下该 provider 凭据文件的读取权限或移走占位文件后重试`)
     }
     if (failure.reason === 'credential-invalid-format') {
-      return receipt('error', `${label} 凭据格式非法（凭据内容含换行、控制字符或请求头不可编码字符，不能作为请求头发送）。恢复动作：在 taiji 设置页为该 provider 重新粘贴额度查询凭据`)
+      const detail = safeEcho(failure.detail, SAFE_ECHO_MAX_CHARS)
+      return receipt('error', `${label} 凭据格式非法（${detail}）。恢复动作：在 taiji 设置页为该 provider 重新粘贴额度查询凭据`)
     }
     return receipt('error', `${label} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
 
-  /** 进程发射段：旧结果清理 → 日志句柄 → 入参帧 → detached spawn → stdin 下发帧。 */
+  /** 进程发射段：入参帧装配与自检（零写盘）→ 旧结果清理 → 日志句柄 → detached spawn
+   * → stdin 下发帧。自检先于一切写盘（rr2-5 附带）：帧校验失败只回执，不再先删掉上
+   * 一次守望的 result.json、留 0 字节 watch.log。 */
   private async launchWatchProcess(
     dataDir: string,
     sessionId: string,
     prepared: Extract<Awaited<ReturnType<QuotaWatchService['prepareArmLaunch']>>, { ok: true }>,
   ) {
+    const startedAtMs = Date.now()
+    let frame: WatchFrame
+    try {
+      frame = buildWatchFrame({
+        sessionId,
+        providerId: prepared.providerId,
+        startedAtMs,
+        untilMs: prepared.untilMs,
+        quota: prepared.quota,
+        fetcherId: prepared.fetcherId,
+        credential: prepared.credential.credential,
+        authKind: prepared.credential.authKind,
+        overlayFingerprint: prepared.overlayFingerprint,
+      }, dataDir)
+    } catch (err) {
+      return { ok: false as const, receipt: receipt('error', toErrorMessage(err)) }
+    }
+    // arm 自检（rr-4）：spawn 之前用与 CLI 同一帧 guard 验帧——不过 = 直接错误回执
+    // （带首个未过字段名）、零进程启动零写盘，不再「回守望已启动、CLI 随后死于 exit 2、
+    // 会话误收配置漂移消息」。帧字段越界不是 fetcher 配置问题也不是网络问题。
+    if (!isWatchFrame(frame)) {
+      const field = firstRejectedFrameField(frame) ?? 'unknown'
+      return { ok: false as const, receipt: receipt('error', `守望入参帧校验失败（字段 ${field}）。恢复动作：检查该 provider 的额度查询配置与守望运行参数后重试`) }
+    }
+
     // 旧结果清理（card-03-3 / 08-5 的第二道防线）：新守望不得读到上一次的 result.json
     try {
       clearWatchResult(dataDir, sessionId)
@@ -667,33 +697,6 @@ export class QuotaWatchService {
       // 原话——不再被 errno 表丢成「磁盘写入失败」。
       const detail = describeArmLaunchFsFailure(err)
       return { ok: false as const, receipt: receipt('error', `守望日志打开失败：${detail.reason}。${detail.recovery}`) }
-    }
-
-    const startedAtMs = Date.now()
-    let frame: WatchFrame
-    try {
-      frame = buildWatchFrame({
-        sessionId,
-        providerId: prepared.providerId,
-        startedAtMs,
-        untilMs: prepared.untilMs,
-        quota: prepared.quota,
-        fetcherId: prepared.fetcherId,
-        credential: prepared.credential.credential,
-        authKind: prepared.credential.authKind,
-        overlayFingerprint: prepared.overlayFingerprint,
-      }, dataDir)
-    } catch (err) {
-      closeSync(logFd)
-      return { ok: false as const, receipt: receipt('error', toErrorMessage(err)) }
-    }
-    // arm 自检（rr-4）：spawn 之前用与 CLI 同一帧 guard 验帧——不过 = 直接错误回执
-    // （带首个未过字段名）、零进程启动，不再「回守望已启动、CLI 随后死于 exit 2、
-    // 会话误收配置漂移消息」。帧字段越界不是 fetcher 配置问题也不是网络问题。
-    if (!isWatchFrame(frame)) {
-      closeSync(logFd)
-      const field = firstRejectedFrameField(frame) ?? 'unknown'
-      return { ok: false as const, receipt: receipt('error', `守望入参帧校验失败（字段 ${field}）。恢复动作：检查该 provider 的额度查询配置与守望运行参数后重试`) }
     }
 
     let child: ChildProcess

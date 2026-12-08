@@ -125,6 +125,12 @@ export const FRAME_PROVIDER_ID_MAX_CHARS = 128
 export const FRAME_SESSION_ID_MAX_CHARS = 256
 export const FRAME_PATH_MAX_CHARS = 1024
 export const FRAME_AUTH_KIND_MAX_CHARS = 16
+/** 帧 params 上界（rr2-12，取能容纳现网合法用例的最小宽松值）：键数 16（workspaceUrl
+ * 与 headerFroms 参数键的现实用量远低于此）、键名 128（与 providerId 同界）、值必须
+ * 是字符串且 ≤4096（值经 headerFroms 直进请求头，URL 形态富余量）。 */
+export const FRAME_PARAMS_MAX_ENTRIES = 16
+export const FRAME_PARAMS_KEY_MAX_CHARS = 128
+export const FRAME_PARAMS_VALUE_MAX_CHARS = 4096
 /** overlay 指纹长度（sha256 hex 前 16 位）。 */
 export const FRAME_OVERLAY_FINGERPRINT_CHARS = 16
 /** 轮询间隔地板 ms（card-06-2）：guard 拒非正整数畸形（0/负/小数/字符串不进调度
@@ -155,6 +161,23 @@ function isBoundedNonEmptyString(maxChars: number): (v: unknown) => boolean {
 function isOverlayFingerprintValue(v: unknown): boolean {
   return v === undefined
     || (typeof v === 'string' && v.length === FRAME_OVERLAY_FINGERPRINT_CHARS && /^[0-9a-f]{16}$/.test(v))
+}
+
+/**
+ * params 规格（rr2-12 入表）：缺省豁免；否则须为普通对象（数组/null/标量拒绝），
+ * 键数与键名长度有界、值全为有界字符串——值经声明式 headerFroms 直进请求头，非
+ * 字符串值此前被串成 '[object Object]'/'a,b' 发出（手改配置的漂移伪装成远端行为，
+ * opendesign 的 params.workspaceUrl=123 则伪装成「响应解析失败」）。
+ */
+function isFrameParamsValue(v: unknown): boolean {
+  if (v === undefined) return true
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const entries = Object.entries(v as Record<string, unknown>)
+  if (entries.length > FRAME_PARAMS_MAX_ENTRIES) return false
+  return entries.every(([key, value]) =>
+    key.length <= FRAME_PARAMS_KEY_MAX_CHARS
+    && typeof value === 'string'
+    && value.length <= FRAME_PARAMS_VALUE_MAX_CHARS)
 }
 
 /**
@@ -194,7 +217,8 @@ function fieldsPass(obj: Record<string, unknown>, checks: ReadonlyArray<readonly
  * 字符串/负数/Infinity）；pollIntervalMs 须正整数（拒 0/负/小数/字符串）。card-06-5：
  * 字符串字段带上界。rr-3：四个数值字段全数入表——resetBufferMs 有限数且 ≥0 ≤ 上界、
  * maxConsecutiveFailures 正整数 ≤ 上界、requestTimeoutMs 有限正数 ≤ 上界、
- * pollIntervalMs 加上界（NaN/越界值不进等待时长计算与放弃判定）。 */
+ * pollIntervalMs 加上界（NaN/越界值不进等待时长计算与放弃判定）。rr2-12：params
+ * 入表（普通对象、键数/键长有界、值全为有界字符串）。 */
 const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
   ['sessionId', isBoundedNonEmptyString(FRAME_SESSION_ID_MAX_CHARS)],
   ['providerId', isBoundedNonEmptyString(FRAME_PROVIDER_ID_MAX_CHARS)],
@@ -203,6 +227,7 @@ const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolea
   ['stateDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
   ['credential', isNonEmptyString],
   ['authKind', (v) => typeof v === 'string' && v.length <= FRAME_AUTH_KIND_MAX_CHARS],
+  ['params', isFrameParamsValue],
   ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
   ['untilMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)],
   ['pollIntervalMs', (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) > 0 && (v as number) <= FRAME_POLL_INTERVAL_MAX_MS)],
