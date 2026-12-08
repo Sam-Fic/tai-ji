@@ -355,12 +355,19 @@ async function onQuickSetupSave(body: { providerId: string; data: SetProviderDat
   const { providerId, data } = body
   // in-flight 守卫（D1-01）：保存按钮 disabled 只绑输入校验，await 窗口内仍可点击，双击会
   // 双建实例。守卫落在本 handler 层即阻断——不向 ProviderQuickSetup 传播新 prop（入口单点）。
-  if (quickSetupSubmitting.value) return
-  quickSetupSubmitting.value = true
-  const template = selectedTemplate.value
-  const instanceEligible = template !== null && !template.remoteSource
-    && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
+  // 命中不再静默丢弃（RX-06②）：await 窗口内重开另存被静默吞是「点了没反应」，提示后 return。
+  if (quickSetupSubmitting.value) {
+    toast.info(t('settings.provider.quickSetupSaveInProgress'))
+    return
+  }
   try {
+    // 置位进 try 首行（RX-06①）：置位与 try 之间原隔 instanceEligible 判定（读 data.authMethod）
+    // ——子组件 emit 载荷违约（data 缺失）同步抛在置位之后、finally 之外，守卫永久卡死
+    // （其后所有 QuickSetup 保存被静默丢弃直到页面重挂载）。置位在 try 内即被 finally 覆盖。
+    quickSetupSubmitting.value = true
+    const template = selectedTemplate.value
+    const instanceEligible = template !== null && !template.remoteSource
+      && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
     if (instanceEligible) {
       // 实例 RPC 的 name 是可选别名，缺省才走 runtime 编号派生（Anthropic-2 形态）：
       // 把模板名原样作别名会短路派生（设置页同名行即该 bug 产物）。name 转发保留给
@@ -627,7 +634,10 @@ async function onEditSaved(payload?: { wroteApiKey: boolean; quotaAutoEnabled?: 
   const savedId = expandedId.value
   onBodySaved()
   if (payload?.wroteApiKey && savedId) await afterApiKeySave(savedId, true)
-  notifyQuotaAutoEnabled(payload?.quotaAutoEnabled, savedId ? (props.providers.find(p => p.id === savedId)?.name ?? savedId) : undefined)
+  // 第四展示面同源（RX-05）：额度 toast 对象名读同一标签索引（同名行可辨；行未在索引
+  // ——broadcast 未回的新建行——回退 id，与 aria/删除确认/占用 toast 同一单点）。
+  // expandedId 是 string（手风琴守卫不持品牌类型），键查索引起 ProviderId 收窄。
+  notifyQuotaAutoEnabled(payload?.quotaAutoEnabled, savedId ? (providerLabelIndex.value.get(savedId as ProviderId) ?? savedId) : undefined)
 }
 
 // ── 删除/移除（wave4 IF3：按 ProviderInfo.kind 走 removeProviderByKind） ──

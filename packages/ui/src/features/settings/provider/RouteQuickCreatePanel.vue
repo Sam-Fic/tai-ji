@@ -301,9 +301,11 @@ const modelsByProvider = computed(() => {
   return map
 })
 
-/** 渠道头像首字符（demo 形态：名称首字符圆标；空名回落 #）。入参 = 渠道标签（与行名同源）。 */
+/** 渠道头像首字符（demo 形态：名称首字符圆标；空名回落 #）。入参 = 渠道标签（与行名同源）。
+ * String() 归一防非字符串入参（F-G2-1 同构防御：读侧把畸形 name 原样透传时，标签面已
+ * 回落 id，这里只防调用点漂移不抛）。 */
 function avatarChar(name: string): string {
-  const ch = name.trim().charAt(0)
+  const ch = String(name).trim().charAt(0)
   return ch === '' ? '#' : ch
 }
 
@@ -329,7 +331,9 @@ const visibleProviders = computed(() => {
           (m) =>
             (m.name ?? '').toLowerCase().includes(q) ||
               m.id.toLowerCase().includes(q) ||
-              provider.name.toLowerCase().includes(q) ||
+              // 非 string name（读侧畸形透传）不参与筛词（String() 归一防崩，F-G2-1 同构）：
+              // 该行仍按 id 可搜到，筛词匹配原始 name/id 的语义不变。
+              String(provider.name ?? '').toLowerCase().includes(q) ||
               provider.id.toLowerCase().includes(q),
         )
       return { provider, models: matched }

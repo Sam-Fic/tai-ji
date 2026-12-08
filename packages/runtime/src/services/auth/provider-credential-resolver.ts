@@ -127,20 +127,27 @@ function resolveCredentialValue(config: string, env?: Record<string, string>): s
  * 同步）必须据此拒绝把 token 当静态 api-key 复制到外部通道。
  */
 function readAuthCredentialKey(credential: Credential): { key: string; kind: ProviderCredentialKind } | { unsupported: UnsupportedCredentialForm } | undefined {
+  // 空白串不算凭据（trim 判定，与 apiKeySet 收窄同语义）：手改 auth.json 落出 '   ' 形态
+  // 的 key/access 与缺失同判，不进存在性判定、不下发外部请求。taiji 侧判据比 pi 的
+  // 「key 非空」严一档（pi 只拒 ''），空白串作 Bearer 同样是畸形凭据。
   if (credential.type === 'api_key') {
-    if (typeof credential.key !== 'string' || credential.key === '') return undefined
+    if (typeof credential.key !== 'string' || credential.key.trim() === '') return undefined
     return toReadKeyOutcome(resolveCredentialValue(credential.key, credential.env))
   }
   const access = credential.access
   // 非 api_key 条目（oauth；auth.json 被外部改写时也可能是未知 type）一律按 'oauth' 处置。
   // 本分支是 taiji 侧独立的 fail-closed 保守判定（非 pi 语义——pi 的 read 对未知 type
   // 条目同样原样返回、交消费方处置；taiji 不把未知形态的 access 当静态 key 下发外部通道）。
-  return typeof access === 'string' && access !== '' ? { key: access, kind: 'oauth' } : undefined
+  return typeof access === 'string' && access.trim() !== '' ? { key: access, kind: 'oauth' } : undefined
 }
 
-/** models.json apiKey 是否是可用的非空串（'' 是 schema 违规值，等同无凭据）。 */
+/**
+ * models.json / 实例 apiKey 是否是可用凭据（trim 后非空白的字符串）。'' 是 schema 违规值；
+ * 空白串（'   '，手改文件产物）与 '' 同判——空白串不算凭据（与 F-G2-3 的 apiKeySet 收窄、
+ * hasUsableInstanceApiKey 实例侧判定同一口径，三源同判据）。
+ */
 function isUsableApiKey(apiKey: unknown): apiKey is string {
-  return typeof apiKey === 'string' && apiKey !== ''
+  return typeof apiKey === 'string' && apiKey.trim() !== ''
 }
 
 /**
@@ -184,7 +191,7 @@ function createAuthJsonSource(deps: ProviderCredentialResolverDeps): CredentialS
       // oauth 条目 = 高优先源存在但不可回显：返回判别结构阻止向低优先源回落（models.json
       // 的 apiKey 可能是历史残留，回显它会让用户把非生效值当成自己的 key）。
       if (credential.type !== 'api_key') return { notRevealable: true as const }
-      return typeof credential.key === 'string' && credential.key !== '' ? { key: credential.key } : undefined
+      return isUsableApiKey(credential.key) ? { key: credential.key } : undefined
     },
   }
 }

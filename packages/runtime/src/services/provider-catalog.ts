@@ -82,10 +82,12 @@ export function isCommandCredentialValue(apiKey: unknown): boolean {
 }
 
 /**
- * 实例是否持有可用凭据：非空字符串且非 command 形态。'' 是 schema 违规值，等同无凭据。
+ * 实例是否持有可用凭据：trim 后非空白的字符串且非 command 形态。'' 是 schema 违规值；
+ * 空白串（'   '，手改文件产物）与 '' 同判不算凭据（与 resolver isUsableApiKey、
+ * F-G2-3 的 apiKeySet 收窄同一口径——凭据存在性判定三源同判据）。
  */
 export function hasUsableInstanceApiKey(apiKey: unknown): boolean {
-  return typeof apiKey === 'string' && apiKey !== '' && !isCommandCredentialValue(apiKey)
+  return typeof apiKey === 'string' && apiKey.trim() !== '' && !isCommandCredentialValue(apiKey)
 }
 
 /**

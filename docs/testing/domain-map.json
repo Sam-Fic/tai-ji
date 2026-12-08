@@ -127,7 +127,8 @@
         "packages/ui/src/features/settings/__tests__/ProviderTemplatePicker.test.ts",
         "packages/ui/src/features/settings/__tests__/model-route-page.test.ts",
         "packages/ui/src/features/settings/__tests__/provider-edit-body.test.ts",
-        "packages/ui/src/features/settings/__tests__/settings-suite.test.ts"
+        "packages/ui/src/features/settings/__tests__/settings-suite.test.ts",
+        "packages/ui/src/features/settings/__tests__/route-quick-create-panel.test.ts"
       ]
     },
     "shell": {

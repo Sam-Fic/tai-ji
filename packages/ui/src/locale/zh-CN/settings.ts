@@ -250,6 +250,9 @@ export default {
     instanceIdOccupied: '「{name}」当前以实例形态接入：这个渠道 id 已被实例占用，OAuth 登录等把凭据写进 auth.json 的保存方式会写入同名条目，遮蔽实例的 API Key（显示与实际生效不一致）。请先删除该实例，或改用 API 密钥方式为同一渠道新建实例。',
     // 实例编辑体：实例凭据只支持 API 密钥（开关表 R10：OAuth 实例一期不支持）
     instanceOAuthUnsupported: '实例凭据只支持 API 密钥：OAuth 登录暂不支持多实例。',
+    // D1-01 守卫命中提示（RX-06）：QuickSetup 保存 in-flight 期间再次触发保存 → 不再静默丢弃，
+    // toast 说明后 return（用户点了没反应不可接受）
+    quickSetupSaveInProgress: '正在保存中，请等待当前保存完成后再试',
     emptyTitle: '还没有供应商',
     emptyDesc: '先添加一个渠道并选择模型，之后才能在「模型路由」中编排会话可用模型。',
     // 下一步引导卡（provider-aggregation D10 两屏架构 + 外部 spec §6.5：先接入、再编排）

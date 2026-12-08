@@ -226,7 +226,7 @@ describe('ProviderPage', () => {
             name: 'ProviderQuickSetup',
             props: ['open', 'template', 'oauthAuthorized'],
             emits: ['save', 'cancel', 'oauthLogin'],
-            template: `<div><button data-testid="stub-quicksetup-save-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain' } })">qs-save</button><button data-testid="stub-quicksetup-save-instance-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain', authMethod: 'api_key' } })">qs-save-instance</button><button data-testid="stub-quicksetup-save-oauth-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', authMethod: 'oauth' } })">qs-save-oauth</button></div>`,
+            template: `<div><button data-testid="stub-quicksetup-save-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain' } })">qs-save</button><button data-testid="stub-quicksetup-save-instance-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain', authMethod: 'api_key' } })">qs-save-instance</button><button data-testid="stub-quicksetup-save-oauth-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', authMethod: 'oauth' } })">qs-save-oauth</button><button data-testid="stub-quicksetup-save-broken-btn" @click="$emit('save', { providerId: 'zai-coding-cn' })">qs-save-broken</button></div>`,
           },
           OAuthDialog: { template: '<div />' },
           ConfirmDialog: {
@@ -695,6 +695,8 @@ describe('ProviderPage', () => {
       await saveBtn.trigger('click') // ② in-flight 重复触发 → handler 层守卫阻断双建
       await flushPromises()
       expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
+      // RX-06②：in-flight 命中不再静默丢弃——info toast 提示保存进行中
+      expect(useToast().toasts.value.some(t => t.type === 'info' && t.message.includes('正在保存中'))).toBe(true)
 
       // ③ 失败收终（失败保留弹窗：模板保持选中）→ 守卫复位，合法重试可再次进入
       rejectFn(new Error('boom'))
@@ -702,6 +704,25 @@ describe('ProviderPage', () => {
       await saveBtn.trigger('click')
       await flushPromises()
       expect(configMock.createProviderInstance).toHaveBeenCalledTimes(2)
+    })
+
+    it('emit 载荷违约（data 缺失）→ error toast 且守卫复位，后续合法保存仍可进入（RX-06①：置位不卡死守卫）', async () => {
+      // 修复前：置位在 try 外、instanceEligible 判定读 data.authMethod 同步抛在 finally 之外
+      // → quickSetupSubmitting 恒 true，其后所有 QuickSetup 保存被静默丢弃直到页面重挂载。
+      wrapper = mountPage([])
+      await flushPromises()
+      await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+      await flushPromises()
+
+      // 违约载荷：save 不带 data → handler 读 data.authMethod 抛 TypeError（catch 接住）
+      await wrapper.find('[data-testid="stub-quicksetup-save-broken-btn"]').trigger('click')
+      await flushPromises()
+      expect(useToast().toasts.value.some(t => t.type === 'error')).toBe(true)
+
+      // 守卫已复位（finally 覆盖置位）：合法载荷保存可再次进入
+      await wrapper.find('[data-testid="stub-quicksetup-save-instance-btn"]').trigger('click')
+      await flushPromises()
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -982,6 +1003,21 @@ describe('ProviderPage', () => {
 
       const toasts = useToast().toasts.value
       expect(toasts.some(t => t.type === 'info' && t.message.includes('Coding Plan') && t.message.includes('My Custom'))).toBe(true)
+    })
+
+    it('编辑体 @saved 带 quotaAutoEnabled 且同名行在列 → toast 对象名用消歧标签（RX-05：第四展示面与行名同源）', async () => {
+      // 修复前第二参 = 原始 name（无后缀）：两行视觉同名 'My Custom'，指认不出开启额度的是哪条
+      const sameNameCustom2: ProviderInfo = { ...CUSTOM_P, id: 'my-custom-2' }
+      wrapper = mountPage([CUSTOM_P, sameNameCustom2])
+      await flushPromises()
+      await wrapper.find('[data-provider-id="my-custom-2"] [role="button"][aria-expanded="false"]').trigger('click')
+      await flushPromises()
+
+      await wrapper.find('[data-testid="stub-saved-quota-on-btn"]').trigger('click')
+      await flushPromises()
+
+      const toasts = useToast().toasts.value
+      expect(toasts.some(t => t.type === 'info' && t.message.includes('Coding Plan') && t.message.includes('My Custom (my-custom-2)'))).toBe(true)
     })
 
     it('编辑体 @saved 无 quotaAutoEnabled（编辑既有条目）→ 不 toast 额度提示', async () => {

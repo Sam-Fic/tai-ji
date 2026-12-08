@@ -20,6 +20,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { ProviderId, ProviderInstance } from '@taiji/shared'
 import { buildProviderLabelIndex } from '@taiji/shared'
 import { ProviderCredentialResolver, type ProviderCredentialResolverDeps } from '../auth/provider-credential-resolver.js'
+import type { Credential } from '../auth/auth-storage.js'
 import { ModelService } from '../model-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listProviders } from '../provider-config-helper.js'
@@ -105,10 +106,11 @@ describe('实例凭据形态判据（provider-catalog 单点）', () => {
     expect(isCommandCredentialValue(undefined)).toBe(false)
   })
 
-  it('hasUsableInstanceApiKey：非空字符串且非 command 形态', () => {
+  it('hasUsableInstanceApiKey：非空字符串且非 command 形态；空白串与空串同判不算凭据（RX-01）', () => {
     expect(hasUsableInstanceApiKey('sk-plain')).toBe(true)
     expect(hasUsableInstanceApiKey('$TEAM_KEY')).toBe(true)
     expect(hasUsableInstanceApiKey('')).toBe(false)
+    expect(hasUsableInstanceApiKey('   ')).toBe(false)
     expect(hasUsableInstanceApiKey(COMMAND_KEY)).toBe(false)
     expect(hasUsableInstanceApiKey(123)).toBe(false)
     expect(hasUsableInstanceApiKey(undefined)).toBe(false)
@@ -160,7 +162,7 @@ describe('实例凭据引用名（pi 子进程出站 env 的按名放行名单�
   })
 })
 
-describe('凭据 resolver 实例源：command 形态读侧不算凭据', () => {
+describe('凭据 resolver：command 形态与空白串读侧都不算凭据', () => {
   it('同步存在性与批量清单不含 command 形态实例；常规解析返 unsupported，回显返回原值', async () => {
     const resolver = makeResolver([
       instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: COMMAND_KEY }),
@@ -187,6 +189,39 @@ describe('凭据 resolver 实例源：command 形态读侧不算凭据', () => {
     }
     const resolver = new ProviderCredentialResolver(deps)
     await expect(resolver.resolveProviderCredential('anthropic-2')).resolves.toEqual({ unsupported: 'command' })
+  })
+
+  it('空白串实例 apiKey → 同步存在性与批量清单都不算凭据（RX-01：空白串与空串同判，三源同口径）', () => {
+    // 修复前 hasUsableInstanceApiKey 只拒 ''，'   ' 被判已配置（hasSync=true、进批量清单）
+    // → K8 未配置门控被绕过。收窄为 trim 判定后与 models.json 源同口径。
+    const resolver = makeResolver([
+      instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: '   ' }),
+      instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'sk-plain' }),
+    ])
+    expect(resolver.hasProviderCredential('anthropic-2')).toBe(false)
+    expect(resolver.hasProviderCredential('anthropic-3')).toBe(true)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set(['anthropic-3']))
+  })
+
+  it('auth.json 空白串凭据（api_key key / oauth access）→ 常规解析与回显都不算凭据（readAuthCredentialKey 空白串收窄）', async () => {
+    const deps: ProviderCredentialResolverDeps = {
+      authService: { getCredential: vi.fn(async () => ({ type: 'api_key', key: '   ' }) as Credential) },
+      authStorage: { hasCredentialSync: vi.fn(() => true), listCredentialIds: vi.fn(() => ['anthropic']) },
+      configStore: {
+        readModels: vi.fn(() => ({ providers: {} })),
+        getProviderConfig: vi.fn(() => undefined),
+      } as unknown as IConfigStore,
+    }
+    const resolver = new ProviderCredentialResolver(deps)
+    await expect(resolver.resolveProviderCredential('anthropic')).resolves.toBeUndefined()
+    await expect(resolver.resolveProviderApiKeyRaw('anthropic')).resolves.toBeUndefined()
+
+    // oauth access 同判：空白串 access 不当生效凭据（readKey undefined；回显本就不出协议）
+    const oauthResolver = new ProviderCredentialResolver({
+      ...deps,
+      authService: { getCredential: vi.fn(async () => ({ type: 'oauth', access: '  ', refresh: 'r', expires: 0 }) as Credential) },
+    })
+    await expect(oauthResolver.resolveProviderCredential('anthropic')).resolves.toBeUndefined()
   })
 })
 
@@ -577,5 +612,34 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     )
     const modelList = modelService.aggregateModelsWithScoped(all, [])
     expect(modelList.some(m => m.providerId === BASE)).toBe(false)
+  })
+
+  it('taijiExtra 条目 apiKey 为空白串（手改 models.json 产物）→ 生产 resolver 判不算凭据，门控仍生效（RX-01）', () => {
+    // F-G2-3 用例锁的是对象形态且用空集桩 resolver；本条用真实 ProviderCredentialResolver
+    // 锁生产路径：修复前 isUsableApiKey 只拒 ''，'   ' 进批量清单 → apiKeySet=true /
+    // status=connected / enabled=true，K8 未配置门控被绕过。空白串收窄为 trim 判定后
+    // 批量清单为空，门控与对象形态同结论。
+    const whitespaceStore = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: '   ' } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      configStore: {
+        readModels: () => ({ providers: { [BASE]: { apiKey: '   ' } } }),
+        getProviderConfig: () => ({ apiKey: '   ' }),
+      } as unknown as IConfigStore,
+    })
+    // 生产批量清单（apiKeySet 的数据源）：空白串不进有凭据集合
+    expect(resolver.hasProviderCredential(BASE)).toBe(false)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set())
+    const all = listProviders(whitespaceStore, undefined, undefined, resolver, { listSync: () => [] })
+    const row = all.find(r => r.id === BASE)!
+    expect(row.kind).toBe('catalog')
+    expect(row.apiKeySet).toBe(false)
+    expect(row.status).toBe('not_configured')
+    expect(row.enabled).toBe(false)
   })
 })

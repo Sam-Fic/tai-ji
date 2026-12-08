@@ -393,7 +393,7 @@ function buildCatalogProviderInfo(
   // apiKeySet 类型收窄（F-G2-3）：非字符串 apiKey（models.json 手工编辑产物）不算凭据
   // ——宽松 truthy 判定曾只影响 status 显示，K8 未配置门控（下）落地后它首次具备「放行
   // 模型可见性」实质后果，非空对象会被误判已配置从而绕过门控。空白串同理不算（与
-  // hasUsableInstanceApiKey「空串不算凭据」实例侧同一判据）。
+  // hasUsableInstanceApiKey「空白串不算凭据」实例侧同一判据）。
   const apiKeySet = credentialIdSet.has(id)
     || (typeof override?.apiKey === 'string' && override.apiKey.trim() !== '')
   const overrideModels = override?.models ?? []
@@ -447,7 +447,7 @@ function buildCatalogProviderInfo(
  * （pi 侧实例桥同样跳过注册），其余实例与 base 行照常——一条坏条目不打穿整张列表。
  * 凭据判定 = credentialIdSet（resolver 第三源接入后实例 id 自动入集，与 catalog 同型）
  * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
- * 同一判据（hasUsableInstanceApiKey：空串与 command 形态不算凭据——pi 侧实例桥对 command
+ * 同一判据（hasUsableInstanceApiKey：空白串与 command 形态不算凭据——pi 侧实例桥对 command
  * 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离）。
  * enabled 合成：实例 enabled 字段（R1 注册层过滤语义）∧ enabledModels 白名单派生（DM3）
  * ——停用实例（enabled:false）不注册进 pi，列表必须显示停用，不能只看白名单。
