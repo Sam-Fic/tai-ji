@@ -58,10 +58,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="rootEl" class="relative" data-testid="mobile-timing-root">
-    <!-- taste:allow-native-button：菜单宿主钮（aria-expanded/aria-haspopup 语义） -->
+    <!-- Wave-C：caret 位于发送位容器右端（spec「主按钮…右侧 caret」），右端角随容器、左端方角；
+         disabled（askLock/锚定）形态 = dim 图标（去旧 opacity-40 半透明——demo 非 accent 半透明口径） -->
+    <!-- taste:allow-native-button 菜单宿主钮（aria-expanded/aria-haspopup 语义，Button 基座无此形态） -->
     <button
       type="button"
-      class="flex size-11 items-center justify-center rounded-md text-neutral-fg-2 disabled:opacity-40"
+      class="flex size-11 shrink-0 items-center justify-center rounded-r-lg rounded-l-none text-neutral-fg-2 disabled:text-[var(--neutral-dim)]"
       :disabled="disabled || anchorLocked"
       data-testid="mobile-timing-caret"
       :aria-label="t('mobile.composer.timingMenu')"

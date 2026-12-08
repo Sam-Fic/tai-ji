@@ -91,10 +91,14 @@ export function useComposerSend(
     return `u-${randomUuid()}`
   }
 
-  /** 发送：segments 交 core 编排（timing 分流 G6）。在途守卫 = S2-F2（双击第二个 clientUuid 不受理）。 */
+  /** 发送：segments 交 core 编排（timing 分流 G6）。在途守卫 = S2-F2（双击第二个 clientUuid 不受理）。
+   *  askLock 统一早退（§9.2.4-2/AC-14/裁决 C12，Wave-C 疑点复核收口）：锁在 send 入口单一裁决——
+   *  UI 层 disabled 只是表象，浮层 Enter 守卫/钮 disabled 之外的一切编程路径（重试链/注入/未来入口）
+   *  在此收口，保证 ask 表单在场时零投递（queue 不增长）。 */
   const sendInFlight = ref(false)
   async function onSend(): Promise<void> {
     if (sendInFlight.value) return
+    if (askLocked.value) return
     sendInFlight.value = true
     try {
       await deliverOnce()

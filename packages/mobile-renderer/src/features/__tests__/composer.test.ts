@@ -605,3 +605,96 @@ describe('InputOverlay 紧凑态消费（P2-B 收尾）', () => {
     wrapper.unmount()
   })
 })
+
+// ── Wave-C 视觉 parity（spec §9.2.5 split 发送位重排）───────────────────────
+
+describe('split 发送位同行（Wave-C spec §9.2.5-2）', () => {
+  function mountCollapsed(sessionId = SID) {
+    return mount(Composer, { props: { sessionId }, global: { plugins: [i18n] } })
+  }
+
+  it('预览框与发送位容器同一行：同父输入行，send 左 caret 右（spec「主按钮为纸飞机……右侧 caret」），中间 1px 分隔线', () => {
+    const wrapper = mountCollapsed()
+    const row = wrapper.get('[data-testid="mobile-composer-input-row"]')
+    const preview = wrapper.get('[data-testid="mobile-composer-preview"]')
+    const group = wrapper.get('[data-testid="mobile-composer-send-group"]')
+    // 同行结构断言：预览框与发送容器同父（flex 输入行——重排前发送位在预览框下方另起一行）
+    expect(preview.element.parentElement).toBe(row.element)
+    expect(group.element.parentElement).toBe(row.element)
+    // 顺序：send → 分隔线（aria-hidden + w-px）→ caret
+    const sendEl = wrapper.get('[data-testid="mobile-composer-send"]').element
+    const caretEl = wrapper.get('[data-testid="mobile-timing-caret"]').element
+    const divider = sendEl.nextElementSibling as HTMLElement
+    expect(divider.getAttribute('aria-hidden')).toBe('true')
+    expect(divider.className).toContain('w-px')
+    expect(!!(sendEl.compareDocumentPosition(caretEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('禁用发送位形态（无内容）：容器 --surface-2 底 + 钱携带 dim 图标色与不透明覆盖类（非 accent 半透明）；有内容 → 同底色容器恢复', async () => {
+    const wrapper = mountCollapsed()
+    const group = wrapper.get('[data-testid="mobile-composer-send-group"]')
+    const sendBtn = wrapper.get('[data-testid="mobile-composer-send"]')
+    expect(group.classes()).toContain('bg-[var(--surface-2)]')
+    expect((sendBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(sendBtn.classes()).toContain('bg-[var(--surface-2)]')
+    expect(sendBtn.classes()).toContain('text-[var(--neutral-dim)]')
+    expect(sendBtn.classes()).toContain('disabled:opacity-100')
+
+    setDraft(SID, [{ type: 'text', text: '有内容' }])
+    await flushPromises()
+    expect(wrapper.get('[data-testid="mobile-composer-send-group"]').classes()).toContain('bg-bg-input')
+    expect((wrapper.get('[data-testid="mobile-composer-send"]').element as HTMLButtonElement).disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('meta 行 44px 热区（Wave-C §9.2.5-1）：模型 chip min-h-11 + radius 10；上下文 chip 纯环（无 % 文字，底环恒在）', () => {
+    const wrapper = mountCollapsed()
+    const modelChip = wrapper.get('[data-testid="mobile-composer-model-chip"]')
+    expect(modelChip.classes()).toContain('min-h-11')
+    expect(modelChip.classes()).toContain('rounded-[10px]')
+    const ctxChip = wrapper.get('[data-testid="mobile-composer-context-chip"]')
+    // 纯环形态：usage 未知只画底环（svg 在场），无百分比/未知占位文字
+    expect(ctxChip.find('svg').exists()).toBe(true)
+    expect(ctxChip.text()).not.toContain('%')
+    wrapper.unmount()
+  })
+
+  it('占位文案提示浮层可供性（Wave-C）：含快捷符 / # @ 提示（组件内双语默认值，locale 无关）', () => {
+    const wrapper = mountCollapsed()
+    expect(wrapper.get('[data-testid="mobile-composer-preview"]').text()).toContain('/ # @')
+    wrapper.unmount()
+  })
+
+  it('ask 禁发提示 --warn 黄档（Wave-C）：askLock=true 提示行携带 text-[var(--warn)]', () => {
+    const wrapper = mount(Composer, { props: { sessionId: SID, askLock: true }, global: { plugins: [i18n] } })
+    expect(wrapper.get('[data-testid="mobile-composer-ask-lock"]').classes()).toContain('text-[var(--warn)]')
+    wrapper.unmount()
+  })
+})
+
+describe('askLock send 入口统一早退（Wave-C 疑点复核：UI disabled 只是表象，锁在 send 单一裁决）', () => {
+  it('收起态：askLock=true 草稿有内容 → 程序点击禁用钮（jsdom dispatchEvent 穿透 disabled 表象）不投递、草稿保留', async () => {
+    setDraft(SID, [{ type: 'text', text: 'locked content' }])
+    const wrapper = mount(Composer, { props: { sessionId: SID, askLock: true }, global: { plugins: [i18n] } })
+    await flushPromises()
+    await wrapper.get('[data-testid="mobile-composer-send"]').trigger('click')
+    await flushPromises()
+    expect(sendMock).not.toHaveBeenCalled()
+    expect(draftOf(SID)).toEqual([{ type: 'text', text: 'locked content' }])
+    wrapper.unmount()
+  })
+
+  it('浮层态：askLock=true 输入有内容 → 点击禁用钮不投递（入口早退，钮 disabled 之外的编程路径同收口）', async () => {
+    const wrapper = mount(InputOverlay, { props: { sessionId: SID, askLock: true }, global: { plugins: [i18n] } })
+    await flushPromises()
+    writeDraft(wrapper, 'locked overlay content')
+    await flushPromises()
+    await wrapper.get('[data-testid="mobile-overlay-send"]').trigger('click')
+    await flushPromises()
+    expect(sendMock).not.toHaveBeenCalled()
+    // 草稿未被发送链清空（输入即写的草稿原地保留，可提交表单后重发）
+    expect(draftOf(SID)).toEqual([{ type: 'text', text: 'locked overlay content' }])
+    wrapper.unmount()
+  })
+})

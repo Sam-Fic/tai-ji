@@ -28,7 +28,7 @@ import TimingMenu from './TimingMenu.vue'
 
 const props = defineProps<{ sessionId: string; /** 表单型 ask 锁（ChatScreen formPending 透传，composer-send askLocked 消费） */ askLock?: boolean }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 // ── 附件（r2-s3 G6，spec §10.13）────────────────────────────────────────────
 const attachments = computed(() => attachmentsOf(props.sessionId).value)
@@ -77,6 +77,13 @@ const modelShortName = computed(() => {
 const draftText = computed(() => segmentsToText(draftOf(props.sessionId)))
 const hasDraft = computed(() => draftText.value.trim() !== '')
 
+// ── Wave-C 视觉 parity（spec §9.2.5 split 发送位重排）───────────────────────────────
+// 占位文案提示浮层可供性（快捷符 / # @ 在场提示）：locales 归 Wave-A 批次，本批以组件内
+// 双语默认值承载（locale 前缀分流，zh 系唯一 zh-CN）；Wave-A 落 locale 后可切回 t()。
+const placeholderText = computed(() =>
+  locale.value.startsWith('zh') ? '点此输入消息，支持 / # @' : 'Tap to type, supports / # @',
+)
+
 // ── 发送编排（useComposerSend 共享；输入源 = 草稿文本段）───────────────────
 const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
 
@@ -97,6 +104,9 @@ watch(sendInput, (v) => {
   sendInputRef.value = v
 })
 const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing, computed(() => props.askLock === true))
+
+/** 发送位禁用（仅 send 分支；stop 分支容器保持正常底——停止恒可点）——容器 --surface-2 底 + dim 图标联动（demo 形态） */
+const sendGroupDisabled = computed(() => !send.showStop.value && (send.askLocked.value || !send.hasInput.value))
 
 // hasInput 报告：草稿变化驱动按钮态（与 ComposerInput @input 语义同位）
 watch(draftText, (v) => send.reportHasInput(v.trim() !== ''), { immediate: true })
@@ -142,39 +152,41 @@ function onKeydown(e: KeyboardEvent): void {
     >
       {{ t('mobile.composer.sendFailed') }}
     </p>
-    <!-- meta 行（G3）：模型 chip（短名，点击开模型菜单）+ 上下文 chip（只读环形）+ 右对齐
-         附件按钮位（附件传输契约未落地，入口不渲染——spec §10.12 末条） -->
+    <!-- meta 行（G3 + Wave-C spec §9.2.5-1）：模型 chip（短名，44px 热区 radius 10）+ 上下文
+         纯环仪表（透明底环 + 绿占用弧，只读，无 % 文字）+ 右对齐 44px 附件容器钮（数量角标保留） -->
     <div class="flex items-center gap-2 px-3 pt-2 text-xs text-neutral-fg-2" data-testid="mobile-composer-meta">
       <!-- taste:allow-native-button chip 为 menuitem 形态（title + truncate span 内联结构），Button 基座无此形态 -->
       <button
         type="button"
-        class="relative flex min-h-7 items-center gap-1 rounded-full border border-[var(--border)] px-2 text-xs after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
+        class="flex min-h-11 items-center gap-1 rounded-[10px] border border-[var(--border)] px-3 text-xs"
         data-testid="mobile-composer-model-chip"
         :title="t('mobile.composer.modelChipTitle')"
         @click.stop="openSheet('model')"
       >
         <span class="max-w-40 truncate">{{ modelShortName ?? t('mobile.composer.modelUnknown') }}</span>
       </button>
+      <!-- 上下文纯环（Wave-C：原「○ 0%」pill 改纯环形态——usage 未知只画底环，有值叠加绿弧） -->
       <span
-        class="flex min-h-7 items-center gap-1 rounded-full border border-[var(--border)] px-2"
+        class="flex min-h-11 min-w-11 items-center justify-center"
         data-testid="mobile-composer-context-chip"
         :title="contextUsage !== null ? `${Math.round(contextUsage)}% context` : t('mobile.composer.contextUnknown')"
       >
-        <svg v-if="contextUsage !== null" viewBox="0 0 16 16" class="size-3" aria-hidden="true" data-testid="mobile-composer-context-arc">
+        <svg viewBox="0 0 16 16" class="size-4" aria-hidden="true">
           <circle cx="8" cy="8" r="6" fill="none" stroke="var(--border)" stroke-width="2" />
           <circle
+            v-if="contextUsage !== null"
             cx="8" cy="8" r="6" fill="none" stroke="var(--success, #22c55e)" stroke-width="2"
             stroke-dasharray="37.7" :stroke-dashoffset="37.7 * (1 - contextUsage / 100)" transform="rotate(-90 8 8)" stroke-linecap="round"
+            data-testid="mobile-composer-context-arc"
           />
         </svg>
-        <span>{{ contextUsage !== null ? `${Math.round(contextUsage)}%` : t('mobile.composer.contextUnknown') }}</span>
       </span>
       <span class="min-w-0 flex-1" />
-      <!-- 附件按钮（r2-s3 G6，spec §10.13：meta 行回形针带数量角标；隐藏 input accept=image/*） -->
+      <!-- 附件容器钮（Wave-C §9.2.5-1：44px 容器钮 radius 10；隐藏 input accept=image/*） -->
       <!-- taste:allow-native-button meta 行内嵌回形针 icon 钮（数量角标绝对定位形态） -->
       <button
         type="button"
-        class="relative flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-1.5 text-neutral-mid hover:text-neutral-fg"
+        class="relative flex min-h-11 min-w-11 items-center justify-center rounded-[10px] border border-[var(--border)] text-neutral-mid hover:text-neutral-fg"
         data-testid="mobile-composer-attach"
         :aria-label="t('mobile.attachment.attach')"
         @click.stop="openAttachPicker()"
@@ -189,18 +201,31 @@ function onKeydown(e: KeyboardEvent): void {
     </div>
     <!-- 附件 tray（折叠态；与浮层同组件同源——attachments 模块 per-session Map） -->
     <AttachmentTray v-if="attachmentCount > 0" :session-id="sessionId" />
-    <!-- 内联只读预览（G4）：点输入框（或聚焦后 Enter/空格）直接打开半屏输入浮层；无展开按钮；
-         附件 badge 行内联框内（P2-22 §10.11：图标+文件名+右侧 x，与 tray 同源，点 x 移除） -->
-    <div
-      class="m-2 min-h-11 cursor-text rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2 text-sm"
-      data-testid="mobile-composer-preview"
-      role="button"
-      tabindex="0"
-      :aria-label="t('mobile.composer.openOverlay')"
-      @click="openSheet('inputOverlay')"
-      @keydown.enter="openSheet('inputOverlay')"
-      @keydown.space.prevent="openSheet('inputOverlay')"
+    <!-- askLock 提示行（§9.2.4-2/AC-14：表单型 ask 在场 → 起草保留、发送与时机 caret 禁用；
+         Wave-C：色改 --warn 黄档，置于输入行上方） -->
+    <p
+      v-if="send.askLocked.value"
+      class="px-3 pb-1 text-xs text-[var(--warn)]"
+      role="note"
+      data-testid="mobile-composer-ask-lock"
     >
+      {{ t('mobile.composer.askLockHint') }}
+    </p>
+    <!-- 输入行（Wave-C spec §9.2.5-2 split 同行）：内联只读预览 flex-1 + 发送位容器（44px 主钮
+         + 1px 分隔线 + 44px caret，spec「主按钮为纸飞机……右侧 caret」→ send 左 caret 右；
+         同底色容器 bg-bg-input，disabled（askLock/无内容）→ --surface-2 底 + dim 图标，
+         非 accent 半透明）。点预览框开浮层；发送/停止/幂等逻辑经 useComposerSend 共享 -->
+    <div class="flex items-center gap-2 p-2" data-testid="mobile-composer-input-row" @keydown="onKeydown">
+      <div
+        class="min-h-11 min-w-0 flex-1 cursor-text rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2 text-sm"
+        data-testid="mobile-composer-preview"
+        role="button"
+        tabindex="0"
+        :aria-label="t('mobile.composer.openOverlay')"
+        @click="openSheet('inputOverlay')"
+        @keydown.enter="openSheet('inputOverlay')"
+        @keydown.space.prevent="openSheet('inputOverlay')"
+      >
       <div
         v-if="attachments.length > 0"
         class="flex gap-1 overflow-x-auto pb-1"
@@ -216,48 +241,51 @@ function onKeydown(e: KeyboardEvent): void {
         />
       </div>
       <span v-if="hasDraft" class="line-clamp-3 whitespace-pre-wrap text-neutral-fg">{{ draftText }}</span>
-      <span v-else class="text-neutral-fg-3">{{ t('mobile.composer.placeholder') }}</span>
+      <span v-else class="text-neutral-fg-3">{{ placeholderText }}</span>
       <span v-if="hasDraft" class="ml-2 rounded-sm bg-bg-active px-1 text-xs text-neutral-fg-3" data-testid="mobile-composer-draft-mark">
         {{ t('mobile.composer.draftMark') }}
       </span>
     </div>
-    <!-- askLock 提示行（§9.2.4-2/AC-14：表单型 ask 在场 → 起草保留、发送与时机 caret 禁用） -->
-    <p
-      v-if="send.askLocked.value"
-      class="px-3 pb-1 text-xs text-neutral-mid"
-      role="note"
-      data-testid="mobile-composer-ask-lock"
-    >
-      {{ t('mobile.composer.askLockHint') }}
-    </p>
-    <!-- split 发送位（收起态）：纸飞机发送草稿 / 方形停止 / 禁用占位 + caret 时机菜单 -->
-    <div class="flex items-end justify-end gap-1 p-2 pt-0" @keydown="onKeydown">
-      <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
-      <Button
-        v-if="send.showStop.value"
-        variant="default"
-        size="icon-44"
-        data-testid="mobile-composer-stop"
-        :aria-label="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
-        :title="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
-        @click="send.onStop()"
+      <!-- 发送位容器（Wave-C spec §9.2.5-2）：同底色容器 + 1px 分隔线；disabled 态 --surface-2 底
+           + dim 图标（非 accent 半透明）；端角用子元素圆角控制（不用 overflow-hidden——
+           TimingMenu 浮层弹出在容器外，overflow 会剪掉菜单） -->
+      <div
+        class="flex shrink-0 items-center rounded-lg border border-[var(--border)]"
+        :class="sendGroupDisabled ? 'border-transparent bg-[var(--surface-2)]' : 'bg-bg-input'"
+        data-testid="mobile-composer-send-group"
       >
-        <Square class="size-4" />
-      </Button>
-      <Button
-        v-else
-        variant="default"
-        size="icon-44"
-        class="relative"
-        data-testid="mobile-composer-send"
-        :disabled="send.askLocked.value || !send.hasInput.value"
-        :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
-        :title="send.askLocked.value ? t('mobile.composer.askLockHint') : send.queueBadge.value ? t('mobile.composer.queueSend') : !send.hasInput.value ? t('mobile.composer.sendHint') : t('mobile.composer.send')"
-        @click="send.onSend()"
-      >
-        <Send class="size-4" />
-        <Clock v-if="send.queueBadge.value" class="absolute right-[2px] top-[2px] size-[8px]" aria-hidden="true" />
-      </Button>
+        <Button
+          v-if="send.showStop.value"
+          variant="default"
+          size="icon-44"
+          class="rounded-l-lg rounded-r-none"
+          data-testid="mobile-composer-stop"
+          :aria-label="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
+          :title="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
+          @click="send.onStop()"
+        >
+          <Square class="size-4" />
+        </Button>
+        <Button
+          v-else
+          variant="default"
+          size="icon-44"
+          :class="[
+            'relative rounded-l-lg rounded-r-none',
+            sendGroupDisabled ? 'bg-[var(--surface-2)] text-[var(--neutral-dim)] disabled:opacity-100' : '',
+          ]"
+          data-testid="mobile-composer-send"
+          :disabled="sendGroupDisabled"
+          :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
+          :title="send.askLocked.value ? t('mobile.composer.askLockHint') : send.queueBadge.value ? t('mobile.composer.queueSend') : !send.hasInput.value ? t('mobile.composer.sendHint') : t('mobile.composer.send')"
+          @click="send.onSend()"
+        >
+          <Send class="size-4" />
+          <Clock v-if="send.queueBadge.value" class="absolute right-[2px] top-[2px] size-[8px]" aria-hidden="true" />
+        </Button>
+        <span class="h-6 w-px shrink-0 bg-[var(--border)]" aria-hidden="true" />
+        <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
+      </div>
     </div>
   </div>
 </template>

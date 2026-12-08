@@ -36,7 +36,13 @@ const props = defineProps<{ sessionId: string
   askLock?: boolean
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+
+// 占位文案提示浮层可供性（Wave-C：快捷符 / # @ 在场提示）：locales 归 Wave-A 批次，
+// 本批组件内双语默认值承载（与收起态 Composer 同一口径）；Wave-A 落 locale 后可切回 t()。
+const placeholderText = computed(() =>
+  locale.value.startsWith('zh') ? '点此输入消息，支持 / # @' : 'Tap to type, supports / # @',
+)
 
 // ── 附件（r2-s3 G6：浮层合成附件入口——与折叠态同 tray 同源，spec §10.13）────
 const attachments = computed(() => attachmentsOf(props.sessionId).value)
@@ -239,6 +245,9 @@ watch(sendInput, (v) => {
 })
 const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing, computed(() => props.askLock === true))
 
+/** 发送位禁用（仅 send 分支；stop 分支容器保持正常底——停止恒可点）——容器 --surface-2 底 + dim 图标联动（Wave-C demo 形态） */
+const sendGroupDisabled = computed(() => !send.showStop.value && (send.askLocked.value || !send.hasInput.value))
+
 // hasInput 报告（ComposerInput @input 驱动按钮态）
 function reportInput(text: string): void {
   onInputChange(text)
@@ -307,7 +316,7 @@ onBeforeUnmount(() => {
           <ComposerInput
             ref="input"
             :session-id="sessionId"
-            :placeholder="t('mobile.composer.placeholder')"
+            :placeholder="placeholderText"
             data-testid="mobile-input-overlay-editor"
             @input="reportInput"
           />
@@ -359,9 +368,11 @@ onBeforeUnmount(() => {
           @pick="pickCandidate"
         />
       </div>
-      <!-- 底部单行：/#@ 快捷符 + split 发送位（spec §9.2.5 浮层底部单行；无顶部工具栏）。
-           快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道；紧凑态间距收窄。 -->
-      <div class="flex items-center" :class="inputCompact ? 'gap-0.5 px-1 py-0.5' : 'gap-1 px-2 py-1'">
+      <!-- 底部单行：/#@ 快捷符（左侧，demo 形态）+ split 发送位（spec §9.2.5 浮层底部单行；
+           无顶部工具栏）。快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道；
+           Wave-C：间距对齐 4 的倍数（紧凑态 0.5 档升 1 档）；发送位与收起态同款容器
+           （send 左 caret 右 + 1px 分隔线，disabled --surface-2 底 + dim 图标）。 -->
+      <div class="flex items-center" :class="inputCompact ? 'gap-1 px-1 py-1' : 'gap-1 px-2 py-1'">
         <!-- taste:allow-native-button：快捷符注入键（保持 span 语义形态，原生 button 禁令例外） -->
         <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-slash" :aria-label="t('mobile.overlay.quickSlash')" @click="quickTrigger('/')">/</button>
         <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
@@ -369,30 +380,43 @@ onBeforeUnmount(() => {
         <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
         <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-at" :aria-label="t('mobile.overlay.quickAt')" @click="quickTrigger('@')">@</button>
         <span class="min-w-0 flex-1" />
-        <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
-        <Button
-          v-if="send.showStop.value"
-          variant="default"
-          size="icon-44"
-          data-testid="mobile-overlay-stop"
-          :aria-label="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
-          @click="send.onStop()"
+        <!-- 发送位容器（Wave-C，与收起态同款）：同底色 + 1px 分隔线；disabled 态 --surface-2 底
+             + dim 图标（非 accent 半透明）；端角子元素控制（不用 overflow-hidden——菜单浮层弹出容器外） -->
+        <div
+          class="flex shrink-0 items-center rounded-lg border border-[var(--border)]"
+          :class="sendGroupDisabled ? 'border-transparent bg-[var(--surface-2)]' : 'bg-bg-input'"
+          data-testid="mobile-overlay-send-group"
         >
-          <Square class="size-4" />
-        </Button>
-        <Button
-          v-else
-          variant="default"
-          size="icon-44"
-          class="relative"
-          data-testid="mobile-overlay-send"
-          :disabled="!send.hasInput.value || send.askLocked.value"
-          :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
-          @click="send.onSend()"
-        >
-          <Send class="size-4" />
-          <Clock v-if="send.queueBadge.value" class="absolute right-[2px] top-[2px] size-[8px]" aria-hidden="true" />
-        </Button>
+          <Button
+            v-if="send.showStop.value"
+            variant="default"
+            size="icon-44"
+            class="rounded-l-lg rounded-r-none"
+            data-testid="mobile-overlay-stop"
+            :aria-label="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
+            @click="send.onStop()"
+          >
+            <Square class="size-4" />
+          </Button>
+          <Button
+            v-else
+            variant="default"
+            size="icon-44"
+            :class="[
+              'relative rounded-l-lg rounded-r-none',
+              sendGroupDisabled ? 'bg-[var(--surface-2)] text-[var(--neutral-dim)] disabled:opacity-100' : '',
+            ]"
+            data-testid="mobile-overlay-send"
+            :disabled="sendGroupDisabled"
+            :aria-label="send.queueBadge.value ? t('mobile.composer.queueSend') : t('mobile.composer.send')"
+            @click="send.onSend()"
+          >
+            <Send class="size-4" />
+            <Clock v-if="send.queueBadge.value" class="absolute right-[2px] top-[2px] size-[8px]" aria-hidden="true" />
+          </Button>
+          <span class="h-6 w-px shrink-0 bg-[var(--border)]" aria-hidden="true" />
+          <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
+        </div>
       </div>
     </div>
   </div>
