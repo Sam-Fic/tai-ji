@@ -285,20 +285,36 @@ describe("provider-store-paths：路径公式（唯一权威源字节形态）",
     expect(getQuotaSecretPath("/data/taiji", "zai-coding-cn", "cookie")).toBe("/data/taiji/secrets/zai-coding-cn-cookie.txt")
   })
 
-  it("quota 专属凭据文件：providerId 非法形态直接抛（路径穿越防线的公式内闸）", () => {
-    // `..` 穿越（join 后逃逸出 secrets 分区）
-    expect(() => getQuotaSecretPath("/data/taiji", "../escape", "apikey")).toThrow(/invalid providerId/)
-    // 绝对路径
+  it("quota 专属凭据文件：providerId 路径危险形态直接抛（穿越防线的公式内闸）", () => {
+    // `..` 段（分隔符已禁，段只可能整串）
+    expect(() => getQuotaSecretPath("/data/taiji", "..", "apikey")).toThrow(/invalid providerId/)
+    // 绝对路径（POSIX）
     expect(() => getQuotaSecretPath("/data/taiji", "/etc/passwd", "apikey")).toThrow(/invalid providerId/)
-    // 空串（文法首字符必为字母数字）
+    // UNC（win32 分隔符形态）
+    expect(() => getQuotaSecretPath("/data/taiji", "\\\\host\\share", "cookie")).toThrow(/invalid providerId/)
+    // Windows 盘符前缀（驱动器相对形态）
+    expect(() => getQuotaSecretPath("/data/taiji", "C:escape", "apikey")).toThrow(/invalid providerId/)
+    // 空串
     expect(() => getQuotaSecretPath("/data/taiji", "", "cookie")).toThrow(/invalid providerId/)
     // 含路径分隔符
     expect(() => getQuotaSecretPath("/data/taiji", "a/b", "apikey")).toThrow(/invalid providerId/)
     expect(() => getQuotaSecretPath("/data/taiji", "a\\b", "cookie")).toThrow(/invalid providerId/)
-    // 含空白
-    expect(() => getQuotaSecretPath("/data/taiji", "a b", "apikey")).toThrow(/invalid providerId/)
-    // 错误信息含非法值与期望文法
-    expect(() => getQuotaSecretPath("/data/taiji", "../escape", "apikey")).toThrow((/invalid providerId .*expected/))
+    // 控制字符（含换行）
+    expect(() => getQuotaSecretPath("/data/taiji", "a\nb", "apikey")).toThrow(/invalid providerId/)
+    expect(() => getQuotaSecretPath("/data/taiji", "a\tb", "cookie")).toThrow(/invalid providerId/)
+  })
+
+  it("quota 专属凭据文件：展示文法违规放行（card-07-1——穿越安全即路径可用，runtime 基线行为）", () => {
+    // 自定义 provider id = 用户填的名称（provider-edit-form 只校验非空）：
+    // 空格 / 中文 / 下划线开头不匹配 PROVIDER_ID_PATTERN，但 join 后仍在 secrets
+    // 分区内——runtime 凭据四路径（fetch/写/清/删）按基线放行
+    expect(getQuotaSecretPath("/data/taiji", "My Zhipu GLM", "apikey")).toBe("/data/taiji/secrets/My Zhipu GLM-apikey.txt")
+    expect(getQuotaSecretPath("/data/taiji", "智谱GLM", "cookie")).toBe("/data/taiji/secrets/智谱GLM-cookie.txt")
+    expect(getQuotaSecretPath("/data/taiji", "_backup", "apikey")).toBe("/data/taiji/secrets/_backup-apikey.txt")
+    // 含空白（原守卫判抛的形态，改判放行）
+    expect(getQuotaSecretPath("/data/taiji", "a b", "apikey")).toBe("/data/taiji/secrets/a b-apikey.txt")
+    // `..` 出现在段中段（非整段）不构成穿越段
+    expect(getQuotaSecretPath("/data/taiji", "a..b", "cookie")).toBe("/data/taiji/secrets/a..b-cookie.txt")
   })
 
   it("quota 专属凭据文件：合法 provider id 文法不受影响（回归——首字符字母数字 + 点/下划线/连字符）", () => {

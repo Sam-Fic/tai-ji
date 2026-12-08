@@ -42,6 +42,7 @@
   "tests": [
     "packages/runtime/src/services/usage/**",
     "packages/runtime/src/__tests__/services/usage/**",
+    "packages/runtime/src/services/quota-providers/__tests__/**",
     "packages/runtime/src/services/session/__tests__/gen-stats-service.test.ts",
     "packages/runtime/src/services/session/__tests__/gen-stats-model-keys.test.ts",
     "packages/runtime/test/services/quota-service.test.ts",

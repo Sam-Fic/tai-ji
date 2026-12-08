@@ -11,7 +11,9 @@
  * - 其余按 fetcher.auth 数组序逐形态解析：api-key → provider 凭据通道
  *   （modelRegistry.getApiKeyForProvider）；oauth → 同通道（token 形态登记为未核实
  *   风险 I1，真机 oauth provider 首用前核实）；cookie → 额度专属 Cookie 文件。
- * - 逐形态 missing 继续下一形态；读盘异常 = 显式失败（不静默降级，RT-7#7 同语义）。
+ * - 逐形态 missing 继续下一形态；读盘异常 = 显式失败带 errno（不静默降级，RT-7#7
+ *   同语义）；凭据内容含换行/控制字符 = 凭据格式非法显式失败，不发请求（card-05-5：
+ *   不冒充网络失败）。
  */
 
 
@@ -20,10 +22,20 @@ import { getQuotaSecretPath } from '@zhushanwen/extension-protocol/provider-stor
 import type { ProviderQuotaConfig } from './provider-quota-config.ts'
 import type { WatchAuthKind } from './protocol.ts'
 
-/** 凭据解析结果（credential 缺失 = 无可用凭据，入口回执报错零进程启动）。 */
+/** 凭据解析结果（card-05-5：读失败与缺失分开回执，凭据内容畸形显式失败不冒充网络失败）。
+ * - no-credential：无凭据（文件缺失/空，或 provider 通道无值）——入口回执「无凭据」；
+ * - credential-unavailable：凭据在但读不到（权限/占位/类型异常）——detail 携带 errno
+ *   原文，入口回执「凭据读取失败」+ 日志一行；
+ * - credential-invalid-format：凭据内容含换行/控制字符——发请求头必炸且会被误归网络
+ *   失败，入口显式回执「凭据格式非法」。 */
 export type ResolvedWatchCredential =
   | { ok: true; credential: string; authKind: WatchAuthKind }
-  | { ok: false; reason: 'no-credential' | 'credential-unavailable' }
+  | { ok: false; reason: 'no-credential' }
+  | { ok: false; reason: 'credential-unavailable'; detail: string }
+  | { ok: false; reason: 'credential-invalid-format' }
+
+/** 失败半边（入口回执分支的输入形状）。 */
+export type ResolvedWatchCredentialFailure = Extract<ResolvedWatchCredential, { ok: false }>
 
 /** 凭据查找的注入面（测试替身 / 生产装配各持一套）。 */
 export interface CredentialLookupDeps { // oe-exempt:20261207:framework:凭据链注入契约，单实现为设计终态
@@ -45,22 +57,47 @@ function supportsExclusiveCredential(auth: readonly WatchAuthKind[]): boolean {
   return auth.includes('api-key')
 }
 
-/** secrets 单文件读取：缺失（ENOENT）/空 = null；其余读盘异常上抛（链捕获分流
- * unavailable）。注入面只持 readSecretFile——缺失语义由 ENOENT 判别在链内收敛。 */
-function readSecret(deps: CredentialLookupDeps, providerId: string, kind: 'apikey' | 'cookie'): string | null {
+/** 凭据内容控制字符面（C0 + DEL）：凭据经 trim 后仍含换行/NUL 等即内容畸形——
+ * 作为 HTTP 头值 fetch 必抛且会被误归 network（card-05-5②），显式拒绝。 */
+const CREDENTIAL_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+/** secrets 单文件读取结论（card-05-5：缺失 / 读失败 / 内容畸形三态分开，不合并丢因）。 */
+type SecretRead =
+  | { kind: 'ok'; value: string }
+  | { kind: 'missing' }
+  | { kind: 'unavailable'; detail: string }
+  | { kind: 'invalid-format' }
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** secrets 单文件读取：缺失（ENOENT）/空 = missing；读盘异常 = unavailable（detail
+ * 携带 errno 原文）；内容含换行/控制字符 = invalid-format。注入面只持 readSecretFile
+ * ——缺失语义由 ENOENT 判别在链内收敛；非常规文件（FIFO 等）的读前守卫在生产装配面
+ * （arm readSecretFile → fs-read-guard），此处只对读抛错分因。 */
+function readSecret(deps: CredentialLookupDeps, providerId: string, kind: 'apikey' | 'cookie'): SecretRead {
   const path = getQuotaSecretPath(deps.dataDir, providerId, kind)
+  let value: string | null
   try {
-    const value = deps.readSecretFile(path)
-    return value !== null && value !== '' ? value : null
+    value = deps.readSecretFile(path)
   } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
-    throw err
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'unavailable', detail: errText(err) }
   }
+  if (value === null || value === '') return { kind: 'missing' }
+  if (CREDENTIAL_CONTROL_CHARS.test(value)) return { kind: 'invalid-format' }
+  return { kind: 'ok', value }
+}
+
+function unavailable(detail: string): ResolvedWatchCredential {
+  return { ok: false, reason: 'credential-unavailable', detail }
 }
 
 /**
  * 凭据解析链（api.md 凭据获取路径）。任何形态都没有可用凭据 → no-credential；
- * secrets 读盘异常 → credential-unavailable（显式失败，不伪装成没有）。
+ * secrets 读盘异常 → credential-unavailable（显式失败带 errno，不伪装成没有）；
+ * 凭据内容畸形 → credential-invalid-format（不发请求，不冒充网络失败）。
  */
 export async function resolveWatchCredential(
   providerId: string,
@@ -70,12 +107,11 @@ export async function resolveWatchCredential(
 ): Promise<ResolvedWatchCredential> {
   // exclusive 收窄（runtime 同语义）：专属 Key 语义只在 auth 声明含 api-key 时成立
   if (resolveQuotaCredentialSource(quota) === 'exclusive' && supportsExclusiveCredential(auth)) {
-    try {
-      const credential = readSecret(deps, providerId, 'apikey')
-      return credential !== null ? { ok: true, credential, authKind: 'api-key' } : { ok: false, reason: 'no-credential' }
-    } catch {
-      return { ok: false, reason: 'credential-unavailable' }
-    }
+    const read = readSecret(deps, providerId, 'apikey')
+    if (read.kind === 'ok') return { ok: true, credential: read.value, authKind: 'api-key' }
+    if (read.kind === 'invalid-format') return { ok: false, reason: 'credential-invalid-format' }
+    if (read.kind === 'unavailable') return unavailable(read.detail)
+    return { ok: false, reason: 'no-credential' }
   }
   try {
     for (const kind of auth) {
@@ -85,11 +121,15 @@ export async function resolveWatchCredential(
         continue
       }
       // cookie：额度专属 Cookie 文件（quota-service.getCredential cookie 分支同源）
-      const credential = readSecret(deps, providerId, 'cookie')
-      if (credential !== null) return { ok: true, credential, authKind: 'cookie' }
+      const read = readSecret(deps, providerId, 'cookie')
+      if (read.kind === 'ok') return { ok: true, credential: read.value, authKind: 'cookie' }
+      if (read.kind === 'invalid-format') return { ok: false, reason: 'credential-invalid-format' }
+      if (read.kind === 'unavailable') return unavailable(read.detail)
+      // missing → 继续下一形态
     }
-  } catch {
-    return { ok: false, reason: 'credential-unavailable' }
+  } catch (err) {
+    // provider 通道抛错（getApiKeyForProvider）：同按不可用收口（文件读失败已在 readSecret 分流）
+    return unavailable(errText(err))
   }
   return { ok: false, reason: 'no-credential' }
 }
