@@ -46,11 +46,15 @@ export interface WatchMessageSource { // oe-exempt:20261207:framework:投递取�
   firstQuery: FiveHourSnapshot | null
   lastQuery: FiveHourSnapshot | null
   failure?: WatchFailure
-  /** 仅 reason='no-result' 的分流位：'registry' = CLI 退出码 2（帧不可执行：fetcherId
-   * 不在注册表/注册表构建失败/帧非法）——失败正文指向「fetcher 配置可能已变化，重新
-   * 执行 /quota-wait」，不再误导用户排查磁盘（card-01-2 / card-05-3 / card-08-1）。
-   * 缺席 = 进程面失败，保持原提示。 */
-  noResultCause?: 'registry'
+  /** 仅 reason='no-result' 的分流位（rr-4 机器可辨归因）：CLI 三种退出码 2 成因经
+   * watch.log 尾行 `exit2 cause=` 标记分流——'registry' = fetcher 配置面（fetcherId
+   * 不在注册表 / overlay 指纹不一致），正文指向「fetcher 配置可能已变化，重新执行
+   * /quota-wait」（重跑按新配置重新解析凭据）；'frame' = 入参帧校验失败
+   * （noResultDetail 携带首个未过字段名）；'state-dir' = 状态目录不可用（指向数据
+   * 目录权限/磁盘）。缺席 = 进程面失败，保持原提示。card-01-2 / card-05-3 / card-08-1。 */
+  noResultCause?: 'registry' | 'frame' | 'state-dir'
+  /** noResultCause='frame' 的字段名补充（CLI 标记行携带；单行化后进正文）。 */
+  noResultDetail?: string
 }
 
 /** 失败原因的一句话正文（api.md 失败消息段；hint 随 failure 段拼进正文）。
@@ -63,6 +67,7 @@ const FAILURE_SENTENCES: Record<string, string> = {
   'no-window': '该套餐没有 5 小时窗口数据',
   'no-result': '守望进程无结果结束（若数据目录只读、磁盘已满或进程被强杀，请检查后重试）',
   'no-result-registry': '守望进程无结果结束（fetcher 配置可能已变化，请重新执行 /quota-wait）',
+  'no-result-state-dir': '守望进程无结果结束（守望状态目录不可用：检查数据目录权限与磁盘后重试）',
   'terminated': '守望已取消（收到终止信号后收尾）',
 }
 
@@ -94,11 +99,15 @@ export function buildWatchMessageContent(result: WatchMessageSource): string {
   if (result.reason === 'recovered' || result.reason === 'deadline') {
     return `[quota-watch 等待结束] ${recoveredHeadline(result)}\n${DISPOSAL_NOTE}\n${AUTOMATED_NOTE}`
   }
-  // no-result 分流（card-01-2 / card-05-3 / card-08-1）：CLI 退出码 2（帧不可执行）=
-  // 注册表面失败，正文指向重新执行 /quota-wait；其余（进程面）保持原提示。
-  const sentence = FAILURE_SENTENCES[result.reason === 'no-result' && result.noResultCause === 'registry'
-    ? 'no-result-registry'
-    : result.reason] ?? '守望异常结束'
+  // no-result 分流（card-01-2 / card-05-3 / card-08-1）：CLI 退出码 2 的三种成因经
+  // watch.log 尾行标记分流（rr-4）——registry 面（含指纹不一致）指向重新执行
+  // /quota-wait；帧校验失败如实说明字段；状态目录不可用指向数据目录权限/磁盘；
+  // 无标记的退出码 2 与其余进程面失败保持原提示。
+  const sentence = result.reason === 'no-result' && result.noResultCause === 'frame'
+    ? `守望进程无结果结束（守望入参校验失败${result.noResultDetail ? `，字段 ${redactSecrets(flattenSingleLine(result.noResultDetail))}` : ''}；请检查后重新执行 /quota-wait）`
+    : FAILURE_SENTENCES[result.reason === 'no-result'
+      ? (result.noResultCause === 'registry' ? 'no-result-registry' : result.noResultCause === 'state-dir' ? 'no-result-state-dir' : 'no-result')
+      : result.reason] ?? '守望异常结束'
   // hint 来自外部进程输出：单行化 + 截断 + 脱敏后才进正文（card-04-2 / 09-2）
   const rawHint = result.failure?.hint
   const hint = typeof rawHint === 'string' && rawHint !== ''

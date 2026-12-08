@@ -50,7 +50,6 @@ import {
   pollBackoffWaitMs,
   resolveDefaultDeadlineMs,
   FRAME_AUTH_KIND_MAX_CHARS,
-  FRAME_CREDENTIAL_MAX_CHARS,
   FRAME_FETCHER_ID_MAX_CHARS,
   FRAME_OVERLAY_FINGERPRINT_CHARS,
   FRAME_PATH_MAX_CHARS,
@@ -2309,8 +2308,11 @@ describe('帧字段长度上界与数值 guard（card-06-2 / card-06-5）', () =
     expect(isWatchFrame({ ...base, sessionId: 's'.repeat(FRAME_SESSION_ID_MAX_CHARS + 1) })).toBe(false)
     expect(isWatchFrame({ ...base, dataDir: `/d/${'x'.repeat(FRAME_PATH_MAX_CHARS)}` })).toBe(false)
     expect(isWatchFrame({ ...base, stateDir: `/s/${'x'.repeat(FRAME_PATH_MAX_CHARS)}` })).toBe(false)
-    expect(isWatchFrame({ ...base, credential: 'c'.repeat(FRAME_CREDENTIAL_MAX_CHARS) })).toBe(true)
-    expect(isWatchFrame({ ...base, credential: 'c'.repeat(FRAME_CREDENTIAL_MAX_CHARS + 1) })).toBe(false)
+    // 凭据不设长度上界（rr-4：8193 字符的合法长 Cookie 不得被拒——card-06-5 只要求
+    // fetcherId 与 dataDir 上界）；空凭据仍拒绝
+    expect(isWatchFrame({ ...base, credential: 'c'.repeat(8193) })).toBe(true)
+    expect(isWatchFrame({ ...base, credential: 'c'.repeat(90_000) })).toBe(true)
+    expect(isWatchFrame({ ...base, credential: '' })).toBe(false)
     expect(isWatchFrame({ ...base, authKind: 'a'.repeat(FRAME_AUTH_KIND_MAX_CHARS + 1) })).toBe(false)
   })
 

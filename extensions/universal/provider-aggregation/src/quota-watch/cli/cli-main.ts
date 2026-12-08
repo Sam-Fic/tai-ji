@@ -24,9 +24,10 @@
  * 等待循环是守望语义本体）。恢复信号 = 相对上一轮「额度变多」（pct-drop / used-drop /
  * reset-jump，zcode 参照实现同判据）；到点退出 = 显式截止或缺省窗口重置 + 缓冲。
  *
- * 退出码（api.md）：0 正常（recovered / deadline / terminated）；2 入参帧非法或读不到
- * （含 fetcherId 不在注册表；不写结果文件）；3 首查失败；4 连续查询失败达到上限；
- * 5 无 5 小时窗口数据。
+ * 退出码（api.md）：0 正常（recovered / deadline / terminated）；2 帧不可执行——四种
+ * 成因各带机器可辨标记 `[quota-watch] exit2 cause=<cause>`（frame-rejected 带首个未过
+ * 字段名 / fetcher-not-in-registry / state-dir-unavailable / fingerprint-mismatch，
+ * 不写结果文件，rr-4）；3 首查失败；4 连续查询失败达到上限；5 无 5 小时窗口数据。
  */
 
 import { randomBytes } from 'node:crypto'
@@ -58,6 +59,7 @@ import {
   describeFsWriteFailure,
   detectRecovery,
   fiveHourSnapshotOf,
+  firstRejectedFrameField,
   isFailureFetchReason,
   isNoWindowData,
   isWatchFrame,
@@ -116,8 +118,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, wait))
 }
 
+/** 读取入参帧结论：frame = 过 guard 的帧（null = 非法）；rawLine = 原始首行
+ * （流先于帧结束/空行 = null——诊断输出区分「读不到」与「解析/guard 拒绝」，rr-4）。 */
+interface FrameReadOutcome {
+  frame: WatchFrame | null
+  rawLine: string | null
+}
+
 /** 读取入参帧（stdin 首行 JSON；流先于帧结束 / 解析失败 / guard 拒绝 = 非法帧）。 */
-async function readFrame(): Promise<WatchFrame | null> {
+async function readFrame(): Promise<FrameReadOutcome> {
   const chunks: Buffer[] = []
   let line = ''
   const frameReady = new Promise<void>((resolveLine) => {
@@ -136,13 +145,23 @@ async function readFrame(): Promise<WatchFrame | null> {
     process.stdin.on('error', () => resolveLine())
   })
   await frameReady
-  if (line.trim() === '') return null
+  if (line.trim() === '') return { frame: null, rawLine: null }
   try {
     const parsed: unknown = JSON.parse(line)
-    return isWatchFrame(parsed) ? parsed : null
+    return { frame: isWatchFrame(parsed) ? parsed : null, rawLine: line }
   } catch {
-    return null
+    return { frame: null, rawLine: line }
   }
+}
+
+/**
+ * 退出码 2 的归因标记行（rr-4）：三种成因各带机器可辨的 `cause=` 位（frame-rejected
+ * 附首个未过字段名；fingerprint-mismatch 见指纹比对段；fetcher-not-in-registry 见
+ * 注册表段；state-dir-unavailable 见状态目录段）——扩展侧收口读 watch.log 尾行按
+ * 标记分流会话消息，不再一律归因「fetcher 配置可能已变化」。
+ */
+function exit2Marker(cause: string, detail?: string): string {
+  return `[quota-watch] exit2 cause=${cause}${detail !== undefined && detail !== '' ? ` field=${detail}` : ''}`
 }
 
 /**
@@ -452,9 +471,21 @@ async function pollLoop(ctx: PollLoopContext): Promise<never> {
 }
 
 async function main(): Promise<void> {
-  const frame = await readFrame()
+  const { frame, rawLine } = await readFrame()
   if (frame === null) {
-    process.stderr.write('[quota-watch] invalid or unreadable frame (exit 2)\n')
+    // frame-rejected 归因带首个未过字段名（rr-4）：流先于帧结束/空行 = 'stream'；
+    // JSON 解析失败 = 'json'；guard 拒绝 = 规格表首个未过字段。回显经单行化防日志
+    // 行结构破坏（card-04-4）。
+    const field = rawLine === null
+      ? 'stream'
+      : (() => {
+          try {
+            return firstRejectedFrameField(JSON.parse(rawLine)) ?? 'unknown'
+          } catch {
+            return 'json'
+          }
+        })()
+    process.stderr.write(`${exit2Marker('frame-rejected', field)} invalid or unreadable frame (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
   // 注册表自建（对比二选定）：读帧里 dataDir 的 overlay（与 runtime 同一份文件、
@@ -473,12 +504,12 @@ async function main(): Promise<void> {
   // 执行 /quota-wait」（重跑按新配置重新解析凭据）。arm 时 overlay 缺席/畸形则帧无
   // 指纹字段，无可比基准，不比对。
   if (frame.overlayFingerprint !== undefined && frame.overlayFingerprint !== fingerprint) {
-    process.stderr.write('[quota-watch] exit2 cause=fingerprint-mismatch overlay changed between arm and CLI start — re-run /quota-wait (exit 2)\n')
+    process.stderr.write(`${exit2Marker('fingerprint-mismatch')} overlay changed between arm and CLI start — re-run /quota-wait (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
   const entry = registry.get(frame.fetcherId)
   if (entry === null) {
-    process.stderr.write(`[quota-watch] fetcherId not in registry: ${flattenSingleLine(frame.fetcherId, SAFE_ECHO_MAX_CHARS)} (exit 2)\n`)
+    process.stderr.write(`${exit2Marker('fetcher-not-in-registry')} fetcherId not in registry: ${flattenSingleLine(frame.fetcherId, SAFE_ECHO_MAX_CHARS)} (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
   // 启动时刻身份字段（card-07-6）：由扩展 arm 下发，结果文件与 watch.json 同值；
@@ -493,7 +524,7 @@ async function main(): Promise<void> {
     mkdirSync(frame.stateDir, { recursive: true, mode: 0o700 })
   } catch (err) {
     const detail = describeFsWriteFailure(err)
-    process.stderr.write(`[quota-watch] watch state dir unavailable (${detail.reason}): ${flattenSingleLine(frame.stateDir, SAFE_ECHO_MAX_CHARS)} — ${detail.recovery}\n`)
+    process.stderr.write(`${exit2Marker('state-dir-unavailable')} watch state dir unavailable (${detail.reason}): ${flattenSingleLine(frame.stateDir, SAFE_ECHO_MAX_CHARS)} — ${detail.recovery}\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
   const pid = process.pid

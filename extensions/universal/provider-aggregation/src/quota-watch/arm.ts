@@ -13,14 +13,14 @@
  * 节登记由 B-publish 收口）。
  */
 
-import { accessSync, closeSync, constants as fsConstants, readFileSync } from 'node:fs'
+import { accessSync, closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { dirname, isAbsolute } from 'node:path'
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { AGGREGATION_PROVIDER_ID, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
 import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
-import { getQuotaWatchDir, getQuotaWatchStatePath, getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchStatePath, getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 import { hostKindOf, resolveEngineNodeLaunch } from '@zhushanwen/subagent-engine-sdk'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
@@ -52,6 +52,8 @@ import {
   FRAME_VERSION,
   clampToRange,
   describeFsWriteFailure,
+  firstRejectedFrameField,
+  isWatchFrame,
   type FsWriteFailureDetail,
   type WatchAuthKind,
   type WatchFrame,
@@ -109,6 +111,51 @@ function describeArmLaunchFsFailure(err: unknown): FsWriteFailureDetail {
 
 /** 数据目录不可用的统一回执文案（arm / buildWatchFrame 同一句，card-05-6 / card-08-4）。 */
 const DATA_DIR_UNAVAILABLE_RECEIPT = '数据目录不可用：宿主未注入 TAIJI_AGENT_DATA_DIR 或 PI_CODING_AGENT_DIR。恢复动作：在 taiji 内重试；独立运行 pi 时先设置数据目录环境变量再启动'
+
+/** watch.log 尾读字节窗（rr-4 成因标记检索窗：标记行是 CLI 收尾时写下的最后几行，
+ * 覆盖任何合理收尾日志）。 */
+const WATCH_LOG_TAIL_BYTES = 65536
+/** CLI 退出码 2 成因标记行的解析式（rr-4；cause 词表 = cli-main exit2Marker 的实参集）。 */
+const EXIT2_CAUSE_PATTERN = /\[quota-watch\] exit2 cause=([a-z-]+)(?: field=([^\s]+))?/g
+
+/** CLI 退出码 2 成因标记（rr-4）：cause = cli-main 写下的机器可辨成因位；field =
+ * frame-rejected 归因附带的首个未过字段名。 */
+interface Exit2CauseMark { // oe-exempt:20261207:framework:跨进程标记解析面，单实现为设计终态
+  cause: string
+  field?: string
+}
+
+/**
+ * 从 watch.log 尾部取退出码 2 的成因标记（rr-4）：CLI 的三种 exit 2 各写一行
+ * `[quota-watch] exit2 cause=<cause>`，取尾窗内最后一枚。读前文件类型守卫（FIFO 不进
+ * open，fs-read-guard 同助手）；打开/读取失败或无标记 = null——调用方按退出码 2 的
+ * 历史语义归因，不发明原因。
+ */
+function readExit2CauseFromLog(dataDir: string, sessionId: string): Exit2CauseMark | null {
+  const path = getQuotaWatchLogPath(dataDir, sessionId)
+  const probe = probeReadableFile(path)
+  if (probe.kind !== 'regular') return null
+  let fd: number
+  try {
+    fd = openSync(path, 'r')
+  } catch {
+    return null
+  }
+  try {
+    const size = fstatSync(fd).size
+    const start = Math.max(0, size - WATCH_LOG_TAIL_BYTES)
+    const buf = Buffer.alloc(Math.min(size, WATCH_LOG_TAIL_BYTES))
+    const read = readSync(fd, buf, 0, buf.length, start)
+    const matches = [...buf.subarray(0, read).toString('utf8').matchAll(EXIT2_CAUSE_PATTERN)]
+    const last = matches.at(-1)
+    if (last === undefined) return null
+    return { cause: last[1], ...(last[2] !== undefined ? { field: last[2] } : {}) }
+  } catch {
+    return null
+  } finally {
+    closeSync(fd)
+  }
+}
 
 /**
  * taiji 数据根目录镜像推导（env 优先，PI_CODING_AGENT_DIR 剥一层；每调用点现读，
@@ -632,6 +679,14 @@ export class QuotaWatchService {
       closeSync(logFd)
       return { ok: false as const, receipt: receipt('error', toErrorMessage(err)) }
     }
+    // arm 自检（rr-4）：spawn 之前用与 CLI 同一帧 guard 验帧——不过 = 直接错误回执
+    // （带首个未过字段名）、零进程启动，不再「回守望已启动、CLI 随后死于 exit 2、
+    // 会话误收配置漂移消息」。帧字段越界不是 fetcher 配置问题也不是网络问题。
+    if (!isWatchFrame(frame)) {
+      closeSync(logFd)
+      const field = firstRejectedFrameField(frame) ?? 'unknown'
+      return { ok: false as const, receipt: receipt('error', `守望入参帧校验失败（字段 ${field}）。恢复动作：检查该 provider 的额度查询配置与守望运行参数后重试`) }
+    }
 
     let child: ChildProcess
     try {
@@ -885,10 +940,12 @@ export class QuotaWatchService {
    * 已由 /quota-wait stop 命令回执交付，对账补投面对 stopped + terminated 结果同口径
    * 不补投（mark-delivered 落盘收口，决策单源 reconcile.ts）；finished / failed 按
    * deliver-* 计划投递唤醒 / 失败消息（无结果文件按 no-result 语义合成，api.md 失败
-   * 消息段；noResultExitCode = CHILD_EXIT 的退出码——exit 2 帧不可执行归注册表面，
-   * 失败正文分流指向重新执行 /quota-wait，card-01-2 / card-05-3 / card-08-1；RECONCILE
-   * 路径无退出码信息传 null 保持进程面原提示）→ 终态落盘带 delivered/deliveryId
-   * （幂等键 quota-watch:<sessionId>:<startedAtMs>）。
+   * 消息段；noResultExitCode = CHILD_EXIT 的退出码——exit 2 按 watch.log 尾行成因
+   * 标记分流会话消息（rr-4）：registry 面（fetcherId 不在注册表 / 指纹不一致）指向
+   * 重新执行 /quota-wait，帧校验失败带字段，状态目录不可用指向数据目录权限/磁盘；
+   * card-01-2 / card-05-3 / card-08-1；RECONCILE 路径无退出码信息传 null 保持进程面
+   * 原提示）→ 终态落盘带 delivered/deliveryId（幂等键 quota-watch:<sessionId>:
+   * <startedAtMs>）。
    */
   private async finalizeTerminal(
     sessionId: string,
@@ -916,7 +973,7 @@ export class QuotaWatchService {
         expectedResetAt: null,
         firstQuery: null,
         lastQuery: null,
-        ...(noResultExitCode === CLI_EXIT_BAD_FRAME ? { noResultCause: 'registry' as const } : {}),
+        ...this.noResultAttribution(dataDir, sessionId, noResultExitCode),
       }
       const message = {
         customType: QUOTA_WATCH_FINISHED_CUSTOM_TYPE,
@@ -948,6 +1005,23 @@ export class QuotaWatchService {
   /** 陈旧收尾的日志出口（finalize 的单一跳过路径）。 */
   private logStaleFinalize(record: WatchStateFile): void {
     logger.warn(`quota-watch finalize skipped after delivery await — record no longer current (startedAtMs=${record.startedAtMs})`)
+  }
+
+  /**
+   * 退出码 2 无结果收尾的归因（rr-4）：从 watch.log 尾行读 CLI 写下的成因标记分流
+   * 会话消息——不再一律归因「fetcher 配置可能已变化」。frame-rejected 如实带字段；
+   * state-dir-unavailable 指向数据目录权限/磁盘；fetcher-not-in-registry 与
+   * fingerprint-mismatch 同走 registry 面（重跑 /quota-wait 重新解析凭据）。读不到
+   * 标记（旧产物 / 日志被清）保持 registry 归因（退出码 2 的历史语义，不发明原因）。
+   */
+  private noResultAttribution(dataDir: string, sessionId: string, exitCode: number | null): Pick<WatchMessageSource, 'noResultCause' | 'noResultDetail'> {
+    if (exitCode !== CLI_EXIT_BAD_FRAME) return {}
+    const cause = readExit2CauseFromLog(dataDir, sessionId)
+    if (cause?.cause === 'frame-rejected') {
+      return { noResultCause: 'frame', ...(cause.field !== undefined ? { noResultDetail: cause.field } : {}) }
+    }
+    if (cause?.cause === 'state-dir-unavailable') return { noResultCause: 'state-dir' }
+    return { noResultCause: 'registry' }
   }
 
   /** 当前 watch.json 是否仍指向这次守望（running + startedAtMs 同值）。 */

@@ -110,12 +110,13 @@ function isNonEmptyString(v: unknown): boolean {
 
 /** 帧字符串字段长度上界（card-06-5）：fetcherId / providerId 与命令文法
  * PROVIDER_ID_MAX_LENGTH（command.ts）同值 128——parity 由 arm 单测锁定；路径字段
- * 1024；凭据 8192（长 Cookie 富余）；sessionId 256；authKind 词表三值最长 8 字符。 */
+ * 1024；sessionId 256；authKind 词表三值最长 8 字符。凭据字段不设长度上界（rr-4：
+ * card-06-5 只要求 fetcherId 与 dataDir 上界；8193 字符的合法长 Cookie 被拒 = 功能
+ * 回退，凭据体积由帧经 stdin 单发管道传递本身有界）。 */
 export const FRAME_FETCHER_ID_MAX_CHARS = 128
 export const FRAME_PROVIDER_ID_MAX_CHARS = 128
 export const FRAME_SESSION_ID_MAX_CHARS = 256
 export const FRAME_PATH_MAX_CHARS = 1024
-export const FRAME_CREDENTIAL_MAX_CHARS = 8192
 export const FRAME_AUTH_KIND_MAX_CHARS = 16
 /** overlay 指纹长度（sha256 hex 前 16 位）。 */
 export const FRAME_OVERLAY_FINGERPRINT_CHARS = 16
@@ -193,7 +194,7 @@ const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolea
   ['fetcherId', isBoundedNonEmptyString(FRAME_FETCHER_ID_MAX_CHARS)],
   ['dataDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
   ['stateDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
-  ['credential', isBoundedNonEmptyString(FRAME_CREDENTIAL_MAX_CHARS)],
+  ['credential', isNonEmptyString],
   ['authKind', (v) => typeof v === 'string' && v.length <= FRAME_AUTH_KIND_MAX_CHARS],
   ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
   ['untilMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)],
@@ -210,6 +211,17 @@ export function isWatchFrame(v: unknown): v is WatchFrame {
   const f = v as Record<string, unknown>
   if (f['version'] !== FRAME_VERSION) return false
   return fieldsPass(f, FRAME_FIELD_CHECKS)
+}
+
+/** 首个未通过帧校验的字段名（rr-4 诊断输出：退出码 2 的 frame-rejected 归因带上
+ * 字段名——重跑必然同样失败，用户需要知道哪个字段越界）。整帧不可解析 / 版本不符
+ * 返回 'frame' / 'version'；guard 全过返回 null。与 isWatchFrame 共用同一规格表。 */
+export function firstRejectedFrameField(v: unknown): string | null {
+  if (typeof v !== 'object' || v === null) return 'frame'
+  const f = v as Record<string, unknown>
+  if (f['version'] !== FRAME_VERSION) return 'version'
+  const failed = FRAME_FIELD_CHECKS.find(([key, check]) => !check(f[key]))
+  return failed === undefined ? null : failed[0]
 }
 
 /** 数值入窗钳制（rr-3 帧装配侧）：env 注入值与缺省值一律钳进帧校验窗——非有限值
