@@ -53,6 +53,30 @@ export function buildPromptParams(input: {
   return params
 }
 
+/**
+ * 内部 custom_message 桥载荷（card-09-2 §3.5）：runtime 构造，base64 后经 prompt 命令
+ * 发给 host-internals 的 /__taiji_cross_session_send__ handler。
+ * details 只承载来源标注与回执凭据，不拼进 content/LLM；deliverAs 缺省 = 目标 idle 分支。
+ */
+export interface InternalCustomMessagePayload {
+  content: string
+  details: unknown
+  deliverAs?: 'steer' | 'followUp'
+}
+
+/**
+ * 内部命令的 prompt 参数：{message:'/__taiji_cross_session_send__ <base64(JSON(payload))>'}。
+ * 不设 streamingBehavior / images——扩展命令在 pi AgentSession.prompt() 里先于
+ * streaming / 模型 / 压缩检查执行（dist/core/agent-session.js:1718-1734），忙时投递
+ * 由扩展进程内 pi.sendMessage 的 deliverAs 分支决定（同文件 :1985-2023）。
+ * base64 单行保证空白/多行内容不破坏 pi 命令 args 解析；调用方需自行 getCommands()
+ * 确认内部命令已注册（缺失即 fail-closed，不把 base64 当普通用户消息发）。
+ */
+export function buildInternalCustomMessageParams(payload: InternalCustomMessagePayload): Record<string, unknown> {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64')
+  return { message: `/__taiji_cross_session_send__ ${encoded}` }
+}
+
 /** steer 命令参数（抢占当前 turn）。 */
 export function buildSteerParams(content: string): Record<string, unknown> {
   return { message: content }

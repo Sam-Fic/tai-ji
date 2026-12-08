@@ -42,6 +42,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createDelivery, createDiskDeliveryStore, DeliveryAckPersistError, DeliveryReclaimError } from '@zhushanwen/session-delivery'
 import type {
+  CustomPayload,
   DeliveryCancelResult,
   DeliveryEntriesFull,
   DeliveryEntryState,
@@ -57,6 +58,7 @@ import type {
 } from '@zhushanwen/session-delivery'
 import type { Segment } from '@taiji/shared'
 import { markerLiteral, MSG_ID_TAG_RE, SKILL_MARKER_TAG } from '@taiji/shared'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 // [chat-flow-consistency D1 采用 2] 「回合进行中」判定集合唯一函数读口（settling 纳入 steer）
 import { isActiveTurnPhase } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
@@ -375,6 +377,18 @@ function hasMarkerFor(texts: readonly string[], id: string): boolean {
 /** payload 文本（两 kind 同形；custom 通路的 content 即正文）。 */
 function payloadText(payload: DeliveryPayload): string {
   return payload.content
+}
+
+/**
+ * custom_message details 中的送达凭据（card-09-2 §3.2：deliveryId 是裸标记的替代品，
+ * 只进 details，不进 content/LLM）。非登记 customType / 畸形 details 一律返回 undefined，
+ * 防其他通知通道的同名字段串台。
+ */
+function customDeliveryIdOf(details: unknown): string | undefined {
+  if (typeof details !== 'object' || details === null) return undefined
+  const d = details as { kind?: unknown; deliveryId?: unknown }
+  if (d.kind !== 'agent-cross-session-send') return undefined
+  return typeof d.deliveryId === 'string' && d.deliveryId !== '' ? d.deliveryId : undefined
 }
 
 /** pi message content（parts 数组 / string）→ 纯文本（非 text part 忽略）。
@@ -1066,6 +1080,87 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
+   * custom 出站 + compaction 拒绝等待重提（card-09-2 §3.5/§6）：
+   * 内部命令经 prompt 执行，先于 pi 自身压缩检查（dist/core/agent-session.js:1718-1734），
+   * 所以提交侧门禁必须完全由本层承担——每次出站前复核 currentHold（含 piCompactingBlocked），
+   * 持有未解除则等 compaction_end / hold 释放边沿；pi 仍报 compacting 拒绝时按与 text 同款
+   * 事件驱动路径等待（applySessionOccupancyTransition('reject-other') + 置位 + 边沿重提），
+   * 不做时间轮询。deliverAs 由 intent 映射（idle 显式 steer 亦合法，见设计 §3.4）。
+   */
+  async function sendCustomAwaitingCompaction(
+    sessionId: string,
+    state: RuntimeState,
+    client: IPiEngine,
+    payload: CustomPayload,
+    behavior: 'steer' | 'followUp',
+  ): Promise<void> {
+    for (;;) {
+      if (currentHold(sessionId, state) !== null) {
+        await waitDeliverable(sessionId, state)
+        if (state.disposed) throw new Error('[session-delivery] disposed while waiting for custom delivery hold')
+      }
+      try {
+        await client.sendCustomMessage({
+          content: payload.content,
+          details: payload.details,
+          deliverAs: behavior === 'followUp' ? 'followUp' : 'steer',
+        })
+        return
+      } catch (e) {
+        if (classifyBusyRejection(e) !== 'compacting') throw e
+        warn('custom send rejected (compaction in progress) — holding until compaction ends, sid=', sessionId)
+        const view = viewOf(sessionId)
+        if (view) applySessionOccupancyTransition(view, deps.getMessageBus(), 'reject-other')
+        state.piCompactingBlocked = true
+        await waitDeliverable(sessionId, state)
+        if (state.disposed) throw e
+        markDispatchingIfIdle(sessionId)
+      }
+    }
+  }
+
+  /**
+   * custom_message 单条出站交接（agent 跨会话投递专用平行分支）：保留 waitDeliverable /
+   * ensureActive / markDispatchingIfIdle / 记账，刻意**不经** splitComposed（裸标记拆段）、
+   * skill 注入（来源标注与内容都不得被注入改写）与 withDeliveryMarker。送达事实不在
+   * prompt 受理处宣称：由 message_end / get_entries 的 details.deliveryId 复核（见
+   * confirmByMessageEnd / transcriptHasCustomDetailsId）。
+   */
+  async function deliverCustomOne(
+    sessionId: string,
+    state: RuntimeState,
+    handle: DeliveryHandleV2,
+    payload: CustomPayload,
+    behavior: 'steer' | 'followUp',
+    entryId?: string,
+  ): Promise<void> {
+    if (skipSuppressedOrRevoked(state, handle, entryId)) return
+    await waitDeliverable(sessionId, state)
+    if (entryId !== undefined && !stillActive(handle, entryId)) return
+    userStoppedGate.consumeForExplicitDelivery(sessionId)
+    const client = await deps.ensureActive(sessionId)
+    watchClient(sessionId, state, handle, client)
+    // fail-closed：桥未注册时绝不降级成 client.prompt(payload.content)——那会把 agent
+    // 文本伪装成用户消息，来源标注与回执凭据同时丢失。
+    if (typeof client.sendCustomMessage !== 'function') {
+      throw new Error('[session-delivery] pi client has no sendCustomMessage bridge — refusing text fallback (fail-closed)')
+    }
+    markDispatchingIfIdle(sessionId)
+    try {
+      await sendCustomAwaitingCompaction(sessionId, state, client, payload, behavior)
+    } catch (e) {
+      settleDispatching(sessionId, 'reject-other')
+      throw e
+    }
+    markSessionActive(sessionId)
+    try {
+      deps.broadcastSessionList?.()
+    } catch (e) {
+      warn('broadcastSessionList failed (non-blocking), sid=', sessionId, e)
+    }
+  }
+
+  /**
    * handled 终局通知（D1③）：一次性事件消息（非 last-value 快照），一对一告知前端该
    * clientUuid 已离开投递系统——前端消费（U2）= 复用回滚三件套静默清除乐观气泡，无错误
    * 提示。通知缺席（断连窗口丢失）由 D1⑤ 孤儿对账兜底（派生视图判据双分支）。
@@ -1111,7 +1206,12 @@ export function createSessionDeliveryRegistry(
       return
     }
     state.unsubClient = client.onEvent((event) => {
-      const e = event as { type?: unknown; message?: { role?: unknown; content?: unknown }; steering?: unknown; followUp?: unknown }
+      const e = event as {
+        type?: unknown
+        message?: { role?: unknown; content?: unknown; customType?: unknown; details?: unknown }
+        steering?: unknown
+        followUp?: unknown
+      }
       if (e.type === 'message_end') confirmByMessageEnd(state, handle, e.message)
       else if (e.type === 'compaction_end') {
         state.piCompactingBlocked = false // pi 侧压缩结束 = 持有释放条件（D6）
@@ -1142,9 +1242,24 @@ export function createSessionDeliveryRegistry(
   function confirmByMessageEnd(
     state: RuntimeState,
     handle: DeliveryHandleV2,
-    message: { role?: unknown; content?: unknown } | undefined,
+    message: { role?: unknown; content?: unknown; customType?: unknown; details?: unknown } | undefined,
   ): void {
-    if (!message || message.role !== 'user') return
+    if (!message) return
+    if (message.role === 'custom' && message.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE) {
+      // custom 通路的回执凭据 = details.deliveryId（裸标记不进 content/LLM）：
+      // submitted 表用同一 id 登记，active 兜底覆盖回执先于 port.send 受理的竞态。
+      const detailsId = customDeliveryIdOf(message.details)
+      if (detailsId === undefined) return
+      const bare = bareMarkerId(detailsId)
+      const record = findSubmittedByMarker(state, bare)
+        ?? (stillActive(handle, detailsId) ? { id: detailsId, text: '' } : undefined)
+      if (record && handle.confirmDelivered(record.id)) {
+        state.pendingRevoke.delete(record.id)
+        state.submitted.delete(bare)
+      }
+      return
+    }
+    if (message.role !== 'user') return
     const text = piContentText(message.content)
     if (text === '') return
     for (const bare of extractMarkerIds(text)) {
@@ -1351,6 +1466,32 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
+   * custom_message 判重扫描（card-09-2 §6 / §4）：JSONL 中以 type:'custom_message' 落盘的
+   * 跨会话条目，凭据是 details.deliveryId（不是 content 里的裸标记）。命中即已送达 ——
+   * outbox 重放只落终态记账、不重投；读取失败保守判未送达（必达优先，同 text 口径）。
+   */
+  async function transcriptHasCustomDetailsId(sessionId: string, rt: SessionRuntime, id: string): Promise<boolean> {
+    const client = rt.client
+    if (!client) return false
+    try {
+      const msg = (await client.getEntries()) as { data?: { entries?: unknown } }
+      const entries = msg.data?.entries
+      if (!Array.isArray(entries)) return false
+      return entries.some((entry) => {
+        const e = entry as { type?: unknown; customType?: unknown; details?: unknown }
+        return (
+          e.type === 'custom_message' &&
+          e.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
+          customDeliveryIdOf(e.details) === id
+        )
+      })
+    } catch (e) {
+      warn('custom transcript read failed (treated as not delivered), sid=', sessionId, e)
+      return false
+    }
+  }
+
+  /**
    * transcript 全文包含判定（磁盘 outbox 重放的无标记条目判重）：命令/技能条目出站不注标
    * （无裸标记可扫），已执行文本以 user entry 原文形态在 transcript——全文包含即高置信
    * 已受理。口径与 transcriptHasMarker 同构（includes 子串）：误判已送达的方向 = 不重投
@@ -1376,7 +1517,8 @@ export function createSessionDeliveryRegistry(
    *   ——rebuild 与重放共享原 id（裸标记身份），在册判定即幂等闸；
    * - ①' 收养双胞胎 skip：无标记条目已由对账收养（新 id 同文本）——不 skip 会与收养条目
    *   双投（命令重复执行）；
-   * - ② transcript 判重：带标记 = 裸标记扫描（transcriptHasMarker）；无标记 = 全文包含
+   * - ② transcript 判重：custom = JSONL custom_message 的 details.deliveryId（transcriptHasCustomDetailsId）；
+   *   带标记 text = 裸标记扫描（transcriptHasMarker）；无标记 text = 全文包含
    *   （transcriptHasExactText）。已进 transcript = 已送达：抑制真实投递只落终态记账
    *   （confirmDelivered → 内核终局 → store.ack → 磁盘终局行，单调累积闭环）；
    * - ③ 未送达：保真重报入队（原 id / lane / intent / 凭据申报 / images / meta——幂等键
@@ -1427,8 +1569,11 @@ export function createSessionDeliveryRegistry(
       return
     }
     if (full.tombstones.some((t) => t.id === id)) return
-    const delivered =
-      record.unmarked === true
+    // custom 通路：判重凭据 = JSONL custom_message entry 的 details.deliveryId，
+    // 不靠裸标记（不进 content/LLM），也不按全文包含（来源标注与正文必须原样保真）。
+    const delivered = record.payload.kind === 'custom'
+      ? await transcriptHasCustomDetailsId(sessionId, rt, customDeliveryIdOf(record.payload.details) ?? id)
+      : record.unmarked === true
         ? await transcriptHasExactText(sessionId, rt, text)
         : await transcriptHasMarker(sessionId, rt, id)
     if (delivered) rt.suppressed.add(id) // 出站检查读 suppressed，必须先于 submitToKernel 置位
@@ -1460,6 +1605,8 @@ export function createSessionDeliveryRegistry(
     receiptAnchor?: DeliveryReceiptAnchor
     images?: Array<{ data: string; mimeType: string }>
     meta?: DeliveryMeta
+    /** custom 磁盘记录重放时保真透传原 payload（含 customType/display/details）；text 缺席。 */
+    payloadOverride?: DeliveryPayload
   }
 
   /** 重放提交载荷（磁盘记录 → submitToKernel args：幂等键不丢——id/lane/intent/凭据申报/images/meta）。 */
@@ -1474,6 +1621,7 @@ export function createSessionDeliveryRegistry(
       ...(record.payload.kind === 'text' && record.payload.images !== undefined
         ? { images: record.payload.images }
         : {}),
+      ...(record.payload.kind === 'custom' ? { payloadOverride: record.payload } : {}),
       ...(record.meta !== undefined ? { meta: record.meta } : {}),
     }
   }
@@ -1527,8 +1675,9 @@ export function createSessionDeliveryRegistry(
    * 无标记条目（命令/技能）无标记，终局 = deliverOne 的 disposition 受理终局或断连事件。
    * args.unmarked：调用方对无标记文本的判定结果（adopt/重放通路）随条目下发——内核组批
    * 隔离与首败即停在内核生效；rebuild 通路（text 恒带标记）不判不传。
-   * args.images / args.meta：重放通路的保真重报通道（payload 附件与 additive meta 原样
-   * 回填——persist 记录的完整还原）；其余调用点不传，行为零变化。
+   * args.images / args.meta / args.payloadOverride：重放通路的保真重报通道（payload
+   * 附件、custom 判别与 additive meta 原样回填——persist 记录的完整还原）；其余调用点
+   * 不传，行为零变化。
    */
   async function submitToKernel(
     sessionId: string,
@@ -1537,7 +1686,7 @@ export function createSessionDeliveryRegistry(
   ): Promise<void> {
     rt.submitted.set(bareMarkerId(args.id), { id: args.id, text: args.text })
     const message: DeliveryMessage = {
-      payload: {
+      payload: args.payloadOverride ?? {
         kind: 'text',
         content: args.text,
         ...(args.images !== undefined && args.images.length > 0 ? { images: args.images } : {}),
@@ -1628,7 +1777,7 @@ export function createSessionDeliveryRegistry(
     handleRef: { handle?: DeliveryHandleV2 },
   ): Parameters<typeof createDelivery>[0] {
     return {
-      supportedPayloads: ['text'],
+      supportedPayloads: ['text', 'custom'],
       // port.isIdle：内核受理即出站不读忙闲探测，保留读 view 供内核接口契约与诊断
       // 范围；投递决策的唯一判定源 = holdReasonOf（compaction/revoking/handoff）。
       // [chat-flow-consistency D1] 派生三布尔已删：读口 = occupancy 派生（语义逐字等价
@@ -1646,9 +1795,31 @@ export function createSessionDeliveryRegistry(
       send: async (msg, intent) => {
         const handle = handleRef.handle
         if (!handle) return { accepted: false, reason: 'runtime not ready' }
+        if (msg.payload.kind === 'custom') {
+          // card-09-2：custom 是 text 的平行分支——无 splitComposed / skill 注入 / 裸标记，
+          // 回执凭据 details.deliveryId 必须是本条内核条目 id（显式 opts.id 的契约）。
+          const detailsId = customDeliveryIdOf(msg.payload.details)
+          if (detailsId === undefined) {
+            throw new Error('[session-delivery] custom payload missing details.deliveryId (fail-closed)')
+          }
+          const active = handle.entriesFull().active
+          const entryId = active.some((e) => e.id === detailsId)
+            ? detailsId
+            : active.find(
+                (e) => e.payload.kind === 'custom' && customDeliveryIdOf(e.payload.details) === detailsId,
+              )?.id
+          if (entryId !== undefined) {
+            state.submitted.set(bareMarkerId(entryId), { id: entryId, text: msg.payload.content })
+          }
+          await deliverCustomOne(sessionId, state, handle, msg.payload, toStreamingBehavior(intent), entryId)
+          // 刻意不调 confirmAccepted：它把条目从内核 inflightBatch 摘除，会让
+          // acceptance 档在 onSendOk 的 confirmDelivered 落空（P9 债权 injected 锚丢失）。
+          // 受理终局仍由内核 onSendOk 统一驱动，与无标记 text 通路同构。
+          return { accepted: true }
+        }
         if (msg.payload.kind !== 'text') {
           // 内核已按 supportedPayloads fail-fast，此为防御性双保险（不静默忽略）
-          throw new Error(`[session-delivery] unsupported payload kind: ${msg.payload.kind}`)
+          throw new Error('[session-delivery] unsupported payload kind (expected text or custom)')
         }
         const images = msg.payload.images
         // v3 受理即出站：生产提交全走 sendChecked（单条登记直投）、内核无合批窗口

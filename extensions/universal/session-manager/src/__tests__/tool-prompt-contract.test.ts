@@ -138,6 +138,32 @@ describe("结构断言段：注册全集与 delete 人身约束双锚词", () =>
 		}
 	});
 
+	it("send_to_session：跨会话投递来源文案双锚（description + promptSnippet）", () => {
+		expect(description("send_to_session"), "send description 缺来源标注锚词").toContain(
+			"clearly labeled agent message from another session",
+		);
+		expect(description("send_to_session"), "send description 缺下一条输入锚词").toContain(
+			"the target agent still reads it as its next input",
+		);
+		expect(promptSnippet("send_to_session"), "send promptSnippet 缺来源标注锚词").toContain(
+			"labeled agent message",
+		);
+		expect(promptSnippet("send_to_session"), "send promptSnippet 缺下一条输入锚词").toContain(
+			"next input",
+		);
+	});
+
+	it("8 工具 description 与 promptSnippet 零 next user message 旧词残留", () => {
+		for (const name of ALL_TOOL_NAMES) {
+			expect(description(name), `${name} description 残留 next user message`).not.toContain(
+				"next user message",
+			);
+			expect(promptSnippet(name), `${name} promptSnippet 残留 next user message`).not.toContain(
+				"next user message",
+			);
+		}
+	});
+
 	it("两新工具 exposure 为 deferred（delete_session / archive_session）", () => {
 		expect(tool("delete_session").exposure, "delete_session exposure 应为 deferred").toBe(
 			"deferred",

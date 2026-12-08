@@ -56,9 +56,18 @@ function makeHarness(overrides: {
   wireReceipt?: boolean
 } = {}) {
   const calls: CallLog = []
+  const customCalls: Array<{ content: string; details: unknown; deliverAs?: string }> = []
   const client = {
     prompt: vi.fn(async (..._args: unknown[]) => {
       calls.push('prompt')
+      return {}
+    }),
+    // card-09-2：handler.send 走 custom 分流，旧 pi client 无桥即 fail-closed——测试
+    // 替身须声明桥已注册并捕获 custom 帧，text 路径（GUI/create）仍用上方 prompt。
+    getCommands: vi.fn(async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }]),
+    sendCustomMessage: vi.fn(async (payload: { content: string; details: unknown; deliverAs?: string }) => {
+      calls.push('prompt')
+      customCalls.push(payload)
       return {}
     }),
   }
@@ -140,7 +149,7 @@ function makeHarness(overrides: {
   const emitSettled = (sid = view.id): void => {
     for (const cb of settledCbs) cb(sid)
   }
-  return { handler, registry, client, view, sendExtensionUiResponse, sessionService, calls, emitSettled, claims }
+  return { handler, registry, client, view, sendExtensionUiResponse, sessionService, calls, customCalls, emitSettled, claims }
 }
 
 /** 解析 handler 回写 pi 的 respond JSON（唯一一条） */
@@ -185,9 +194,12 @@ describe('A1-busy-queue-vitest: handleSend busy 时入队而非拒绝', () => {
     // 不再出现旧拒绝形状
     expect(respond.blocked).toBeUndefined()
     expect(respond.rejected).toBeUndefined()
-    // busy 分支也触达 port.send（内核 #8：受理即可达性确认，pi streaming 受理即回），
-    // intent 默认 interrupt-at-turn-boundary → streamingBehavior='steer'，消息入 pi 队列
-    expect(h.client.prompt).toHaveBeenCalledWith('hello', undefined, 'steer')
+    // busy 分支也触达 port.send（内核 #8：受理即可达性确认）：agent 通路走 custom 桥，
+    // intent 默认 interrupt-at-turn-boundary → deliverAs='steer'（不传 streamingBehavior）。
+    expect(h.customCalls).toHaveLength(1)
+    expect(h.customCalls[0]!.content).toBe('hello')
+    expect(h.customCalls[0]!.deliverAs).toBe('steer')
+    expect(h.client.prompt).not.toHaveBeenCalled()
     expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(0)
     // 不再走 dispatcher 的 busy 预检拒绝路径
     expect(h.sessionService.sendMessage).not.toHaveBeenCalled()

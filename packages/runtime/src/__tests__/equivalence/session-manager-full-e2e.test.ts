@@ -73,7 +73,8 @@ import {
   persistAgentBinding,
   scanPiSessions,
 } from '../../infra/pi/session-file-utils.js'
-import { SESSION_MANAGER_MARKER } from '@zhushanwen/extension-protocol'
+import { SESSION_MANAGER_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { buildInternalCustomMessageParams } from '../../../../pi-rpc/src/commands.js'
 import type { PiEvent } from '../../infra/pi/pi-protocol.js'
 import type { ISessionService } from '../../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
@@ -88,6 +89,8 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../
 // import.meta.url 仅测试可用（vitest ESM 环境）；禁止复制进 runtime src——CJS bundle 下
 // import.meta.url 失效（架构约定 #12），check_runtime_meta_url.py 只扫 src 不拦测试。
 const EXTENSION_PATH = fileURLToPath(new URL('../../../../../extensions/universal/session-manager', import.meta.url))
+/** card-09-2 目标侧内部命令桥扩展（注册 /__taiji_cross_session_send__ + custom_message 落盘） */
+const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
 /** 单步等待上限（任务护栏：真 LLM 层每步最多 60s） */
 const STEP_TIMEOUT_MS = 60_000
 /** mock 层固定父 session id（无真 pi get_state；归属校验与断言以它为权威源） */
@@ -1090,6 +1093,7 @@ interface SfiChain {
 async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
   const targetDir = mkdtempSync(join(tmpdir(), 'sfi-target-'))
   const target = await spawnPiFixture({
+    extensions: [HOST_INTERNALS_PATH],
     sessionDir: targetDir,
     fauxResponses: options.targetFauxResponses ?? [],
     commandTimeoutMs: SFI_STEP_TIMEOUT_MS,
@@ -1171,6 +1175,17 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
               SFI_STEP_TIMEOUT_MS,
             )
             expect(resp.success, `目标 pi prompt 应受理成功：${JSON.stringify(resp)}`).toBe(true)
+          },
+          // card-09-2：registry 的 custom 分流经内部命令桥落到目标 pi；getCommands 探测
+          // 声明桥已注册（真命令由 host-internals 扩展提供），帧组装复用 pi-rpc 单源。
+          getCommands: async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }],
+          sendCustomMessage: async (payload: { content: string; details: unknown; deliverAs?: 'steer' | 'followUp' }) => {
+            const resp = await target.sendCommand(
+              'prompt',
+              buildInternalCustomMessageParams(payload),
+              SFI_STEP_TIMEOUT_MS,
+            )
+            expect(resp.success, `目标 pi custom 桥命令应受理成功：${JSON.stringify(resp)}`).toBe(true)
           },
           onEvent: (_cb: unknown) => () => {},
         } as unknown as never
@@ -1369,7 +1384,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
     }
   })
 
-  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{queued:true, willNotify:true} 且目标真 pi 落盘 JSONL 出现该 prompt 的 user entry（旧归属门下此调用回 not managed 错误）', { timeout: 55_000 }, async () => {
+  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{queued:true, willNotify:true} 且目标真 pi 落盘 JSONL 出现该 prompt 的 custom_message（details 带来源 sessionId）', { timeout: 55_000 }, async () => {
     const probe = `SFI-T2-PROBE-${randomUUID().slice(0, 8)}: please acknowledge with one short sentence`
     const chain = await openSfiChain({
       initiatorTools: ['+send_to_session'],
@@ -1387,27 +1402,41 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as { queued?: boolean; willNotify?: boolean }
       expect(payload, '应回 {queued:true, willNotify:true}').toEqual({ queued: true, willNotify: true })
 
-      // 目标真 pi 侧：注入消息作为 user message 到达（message_end 同步落盘 → agent_settled 后读文件零 sleep）
+      // 目标真 pi 侧：注入消息作为 custom_message 到达（message_end 同步落盘 → agent_settled 后读文件零 sleep）
       await chain.target.waitForEvent(
-        (e) => e.type === 'message_end' && e.message?.role === 'user' && sfiContentToText(e.message?.content).includes(probe),
+        (e) =>
+          e.type === 'message_end' &&
+          e.message?.role === 'custom' &&
+          e.message?.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
+          sfiContentToText(e.message?.content).includes(probe),
         { timeoutMs: SFI_STEP_TIMEOUT_MS },
       )
       await chain.target.waitForEvent((e) => e.type === 'agent_settled', { timeoutMs: SFI_STEP_TIMEOUT_MS })
       const raw = readFileSync(chain.findTargetJsonl(), 'utf-8')
-      const userEntryFound = raw
+      const customEntry = raw
         .split('\n')
         .map((line) => {
           try {
-            return JSON.parse(line) as { type?: string; message?: { role?: string; content?: unknown } }
+            return JSON.parse(line) as {
+              type?: string
+              content?: unknown
+              customType?: string
+              details?: { sourceSessionId?: string; sourceKind?: string; deliveryId?: string }
+            }
           } catch {
             return undefined
           }
         })
-        .some(
+        .find(
           (entry) =>
-            entry?.type === 'message' && entry.message?.role === 'user' && sfiContentToText(entry.message?.content).includes(probe),
+            entry?.type === 'custom_message' &&
+            entry.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
+            sfiContentToText(entry.content).includes(probe),
         )
-      expect(userEntryFound, `目标会话 JSONL 应出现该 prompt 的 user entry：${chain.targetDir}`).toBe(true)
+      expect(customEntry, `目标会话 JSONL 应出现该 prompt 的 custom_message：${chain.targetDir}`).toBeDefined()
+      expect(customEntry?.details?.sourceSessionId).toBe(chain.initiatorSessionId)
+      expect(customEntry?.details?.sourceKind).toBe('agent')
+      expect(typeof customEntry?.details?.deliveryId).toBe('string')
       console.log('SFI-T02 RAN')
     } finally {
       await chain.cleanup()

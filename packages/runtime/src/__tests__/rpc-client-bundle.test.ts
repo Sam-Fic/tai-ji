@@ -832,3 +832,54 @@ describe('rpc-client-disposition', () => {
     })
   })
 });
+
+// ─── card-09-2：跨会话 custom_message 内部命令桥（RPC 层帧形状 + fail-closed）───
+describe('rpc-client-cross-session-custom', () => {
+  let client: RpcClient
+
+  beforeEach(async () => {
+    resetRpcClientMock()
+    const { RpcClient } = await import('../infra/pi/rpc-client.js')
+    client = new RpcClient({ cwd: '/project' })
+    await client.start()
+  })
+
+  afterEach(async () => {
+    try { await client.kill() } catch { /* noop */ }
+    clearExitHandlers()
+  })
+
+  it('命令已注册 → get_commands 探测后发 prompt 内部命令帧（base64 往返，无 streamingBehavior）', async () => {
+    const payload = {
+      content: 'line1\nline2',
+      details: { kind: 'agent-cross-session-send', deliveryId: 'd-1' },
+      deliverAs: 'steer' as const,
+    }
+    const p = client.sendCustomMessage(payload)
+    await Promise.resolve()
+    const probe = lastWrittenJson()
+    expect(probe.type).toBe('get_commands')
+    emitPiLine({
+      type: 'response', id: probe.id, command: 'get_commands', success: true,
+      data: { commands: [{ name: '__taiji_cross_session_send__', source: 'extension' }] },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const sent = lastWrittenJson()
+    expect(sent.type).toBe('prompt')
+    expect(sent.streamingBehavior).toBeUndefined()
+    expect(sent.images).toBeUndefined()
+    const encoded = String(sent.message).slice('/__taiji_cross_session_send__ '.length)
+    expect(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))).toEqual(payload)
+    emitPiLine({ type: 'response', id: sent.id, command: 'prompt', success: true, data: { disposition: 'handled' } })
+    await expect(p).resolves.toMatchObject({ disposition: 'handled' })
+  })
+
+  it('命令未注册 → fail-closed，不发任何 prompt（绝不把 base64 当普通用户文本）', async () => {
+    const p = client.sendCustomMessage({ content: 'secret', details: { deliveryId: 'd-2' } })
+    await Promise.resolve()
+    const probe = lastWrittenJson()
+    emitPiLine({ type: 'response', id: probe.id, command: 'get_commands', success: true, data: { commands: [] } })
+    await expect(p).rejects.toThrow(/fail-closed/)
+    expect(lastWrittenJson().type).toBe('get_commands')
+  })
+})

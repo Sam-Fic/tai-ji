@@ -30,6 +30,7 @@ import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { ServerMessage } from '@taiji/shared'
 import type { SkillInjectionResult, SkillInjector, SkillNotice } from '../services/session/skill-injector.js'
 import type { DeliveryStore, DeliveryStoreRecord } from '@zhushanwen/session-delivery'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 const PI_COMPACTING_MSG =
   'Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'
@@ -56,8 +57,18 @@ function makeView(overrides: Partial<IManagedSessionView> = {}): IManagedSession
 interface HarnessOptions {
   view?: Partial<IManagedSessionView>
   promptError?: Error
-  /** pi 侧 transcript（get_entries 响应 entries） */
-  transcript?: Array<{ type: string; message?: { role: string; content: unknown } }>
+  /** pi 侧 transcript（get_entries 响应 entries；custom_message entry 带 details） */
+  transcript?: Array<{
+    type: string
+    message?: { role: string; content: unknown; customType?: string; details?: unknown }
+    customType?: string
+    details?: unknown
+    content?: unknown
+  }>
+  /** 注入磁盘 outbox store（custom 重放判重用例） */
+  outboxStore?: DeliveryStore
+  /** 模拟旧 pi：不注册 custom 桥（fail-closed 用例） */
+  noCustomBridge?: boolean
   /** clear_queue 返回值（槽位滞留文本） */
   cleared?: { steering: string[]; followUp: string[] }
   /** 装配 ack 写盘故障的 outbox store（dmg-r1-4 回归：持久终局写盘失败路径）；缺省 = 无 store */
@@ -72,6 +83,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   const settledCbs: Array<(sid: string) => void> = []
   const eventListeners: Array<(e: unknown) => void> = []
   const promptCalls: Array<[string, unknown, unknown]> = []
+  const customCalls: Array<{ content: string; details: unknown; deliverAs?: string }> = []
   const notices = vi.fn()
   let cleared = opts.cleared ?? { steering: [], followUp: [] }
   // ack 故障 outbox store（dmg-r1-4）：内存记录 + ack 抛错开关（持久终局写盘失败模拟）
@@ -100,6 +112,11 @@ function makeHarness(opts: HarnessOptions = {}) {
       return {}
     }),
     getEntries: vi.fn(async () => ({ data: { entries: opts.transcript ?? [] } })),
+    getCommands: vi.fn(async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }]),
+    sendCustomMessage: vi.fn(async (payload: { content: string; details: unknown; deliverAs?: string }) => {
+      customCalls.push(payload)
+      return { data: { disposition: 'handled' } }
+    }),
     clearQueue: vi.fn(async () => {
       const out = cleared
       cleared = { steering: [], followUp: [] }
@@ -117,6 +134,9 @@ function makeHarness(opts: HarnessOptions = {}) {
     // pi 未附着形态：摘除 clearQueue（queuePrimitive 判 function 缺席 → null）
     delete (client as { clearQueue?: unknown }).clearQueue
   }
+  if (opts.noCustomBridge === true) {
+    delete (client as { sendCustomMessage?: unknown }).sendCustomMessage
+  }
   const injector = {
     inject: vi.fn(async (_client: unknown, text: string): Promise<SkillInjectionResult> => ({
       text: text,
@@ -133,7 +153,11 @@ function makeHarness(opts: HarnessOptions = {}) {
     recordWorkspace: vi.fn(),
     getMessageBus: () =>
       ({ publish: (_sid: string, msg: ServerMessage) => published.push(msg) }) as unknown as IMessageBus,
-    ...(opts.ackBroken === true ? { createDeliveryStore: () => failingStore } : {}),
+    ...(opts.outboxStore !== undefined
+      ? { createDeliveryStore: () => opts.outboxStore! }
+      : opts.ackBroken === true
+        ? { createDeliveryStore: () => failingStore }
+        : {}),
   }
   const registry = createSessionDeliveryRegistry(deps, injector)
   /** 推进一帧 pi 事件（回执注入点） */
@@ -150,7 +174,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     for (let i = 0; i < 30; i += 1) await Promise.resolve()
   }
   return {
-    registry, deps, view, client, injector, published, promptCalls, notices,
+    registry, deps, view, client, injector, published, promptCalls, customCalls, notices,
     emitPiEvent, userMessageEnd, emitSettled, flush,
     setCleared: (next: { steering: string[]; followUp: string[] }) => { cleared = next },
     setAckBroken: (next: boolean) => { ackBroken = next },
@@ -1385,5 +1409,140 @@ describe('error turn 收尾竞态：响应后 occupancy 写点退役（error-tur
 
     expect(h.promptCalls.length).toBeGreaterThanOrEqual(2) // 重试达成
     expect(h.view.occupancy?.turn).toBe('dispatching') // 响应处理完仍保持（无响应后写点）
+  })
+})
+
+// ─── card-09-2：agent 跨会话 custom_message 投递分支 ───────────────────────
+describe('card-09-2 custom payload 投递与回执', () => {
+  const detailsOf = (deliveryId: string) => ({
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId: 'parent-1',
+    sourceLabel: 'parent',
+    sourceKind: 'agent',
+    targetSessionId: 's1',
+    deliveryId,
+    sentAt: '2026-12-07T00:00:00.000Z',
+  })
+  const customPayload = (deliveryId: string, content = 'cross-session text') => ({
+    kind: 'custom' as const,
+    customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+    content,
+    display: true,
+    details: detailsOf(deliveryId),
+  })
+
+  it('custom 出站走 sendCustomMessage，不经 prompt / splitComposed / skill 注入；deliverAs 按 intent 映射', async () => {
+    const h = makeHarness()
+    const handle = h.registry.getOrCreateDelivery('s1')
+    await handle.sendChecked(
+      { payload: customPayload('c-1'), intent: 'after-run' },
+      { id: 'c-1', receiptAnchor: 'details-id' },
+    )
+    await h.flush()
+    expect(h.customCalls).toEqual([{ content: 'cross-session text', details: detailsOf('c-1'), deliverAs: 'followUp' }])
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.injector.inject).not.toHaveBeenCalled()
+    expect(h.customCalls[0]!.content).not.toContain('c-1') // 回执凭据只进 details
+  })
+
+  it('message_end(role:custom) 按 details.deliveryId 确认送达（不看裸标记）', async () => {
+    const h = makeHarness()
+    const handle = h.registry.getOrCreateDelivery('s1')
+    await handle.sendChecked({ payload: customPayload('c-2') }, { id: 'c-2', receiptAnchor: 'details-id' })
+    await h.flush()
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    h.emitPiEvent({
+      type: 'message_end',
+      message: {
+        role: 'custom',
+        customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+        content: 'cross-session text',
+        details: detailsOf('c-2'),
+      },
+    })
+    expect(h.registry.entries('s1')?.tombstones).toEqual([expect.objectContaining({ id: 'c-2', state: 'delivered' })])
+  })
+
+  it('桥缺失 fail-closed：没有 sendCustomMessage 时不降级成普通 prompt', async () => {
+    const h = makeHarness({ noCustomBridge: true })
+    const handle = h.registry.getOrCreateDelivery('s1')
+    await expect(
+      handle.sendChecked({ payload: customPayload('c-3') }, { id: 'c-3', receiptAnchor: 'details-id' }),
+    ).rejects.toThrow(/fail-closed/)
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.customCalls).toHaveLength(0)
+  })
+
+  it('compacting 持有期不投 custom；compaction_end 边沿后续投', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const handle = h.registry.getOrCreateDelivery('s1')
+    void handle.sendChecked({ payload: customPayload('c-4') }, { id: 'c-4', receiptAnchor: 'details-id' })
+    await h.flush()
+    expect(h.customCalls).toHaveLength(0)
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease('s1')
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    expect(h.customCalls).toHaveLength(1)
+  })
+
+  it('outbox 重放：JSONL 已有 details.deliveryId 的 custom_message → 只落终态不重投', async () => {
+    const ack = vi.fn()
+    const store: DeliveryStore = {
+      persist: () => {},
+      ack,
+      discard: () => {},
+      loadUndelivered: () => [{
+        id: 'c-5',
+        lane: 'direct',
+        payload: customPayload('c-5'),
+        intent: 'interrupt-at-turn-boundary',
+        recordedAt: 1,
+        receiptAnchor: 'details-id',
+      }],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+    }
+    const h = makeHarness({
+      outboxStore: store,
+      transcript: [{
+        type: 'custom_message',
+        customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+        content: 'cross-session text',
+        details: detailsOf('c-5'),
+      }],
+    })
+    h.registry.getOrCreateDelivery('s1') // 先建 runtime（reconcile 不创建性）
+    await h.registry.reconcile('s1', 'pi-restored')
+    await h.flush()
+    expect(h.customCalls).toHaveLength(0) // 已落盘：不重投
+    expect(ack).toHaveBeenCalledWith('c-5')
+    expect(h.registry.entries('s1')?.tombstones).toEqual([expect.objectContaining({ id: 'c-5', state: 'delivered' })])
+  })
+
+  it('outbox 重放：JSONL 无对应 details id → 保真重投 custom payload（含 display/details）', async () => {
+    const store: DeliveryStore = {
+      persist: () => {},
+      ack: () => {},
+      discard: () => {},
+      loadUndelivered: () => [{
+        id: 'c-6',
+        lane: 'direct',
+        payload: customPayload('c-6'),
+        intent: 'after-run',
+        recordedAt: 1,
+        receiptAnchor: 'details-id',
+      }],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+    }
+    const h = makeHarness({ outboxStore: store, transcript: [] })
+    h.registry.getOrCreateDelivery('s1') // 先建 runtime（reconcile 不创建性）
+    await h.registry.reconcile('s1', 'pi-restored')
+    await h.flush()
+    expect(h.customCalls).toEqual([{ content: 'cross-session text', details: detailsOf('c-6'), deliverAs: 'followUp' }])
+    expect(h.promptCalls).toHaveLength(0)
   })
 })

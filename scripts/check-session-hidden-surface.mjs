@@ -288,9 +288,11 @@ export const SURFACE_READ_POINTS = new Map([
   // status 双源查找对 surface==='btw' 判不存在；session-free-interconnect 修剪轮登记；
   // 640→768 / 944→1074 随 DR 定向复审修复波次漂移（handler 前段新增守卫 import、
   // KERNEL_NOT_FOUND_PATTERNS 收窄与尾行校验函数族）；768→780 / 1074→1086 随 DR2
-  // 修复波次漂移（assertArchiveRootReadable ENOENT 二分、settle 读链注释扩写与死分支删除）
-  ['packages/runtime/src/transport/session-manager-handler.ts:784', 'btw-address-gate'],
-  ['packages/runtime/src/transport/session-manager-handler.ts:1090', 'btw-address-gate'],
+  // 修复波次漂移（assertArchiveRootReadable ENOENT 二分、settle 读链注释扩写与死分支删除）；
+  // 784→798 / 1090→1135 随 card-09-2 custom_message 投递改造漂移（handleSend payload 分流与
+  // 送达回执改 details.deliveryId 复核，前段新增 import 与 custom 分支）
+  ['packages/runtime/src/transport/session-manager-handler.ts:798', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:1135', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],

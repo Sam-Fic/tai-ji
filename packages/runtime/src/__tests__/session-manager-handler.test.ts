@@ -31,6 +31,7 @@ import { createClaimLedger } from '../services/session/notify-claims.js'
 import type { ClaimLedger, SettleOutcome } from '../services/session/notify-claims.js'
 import type { ISessionService, SessionCreateOptions } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 function makeMockSessionService(overrides: Partial<ISessionService> = {}): ISessionService {
   return {
@@ -298,14 +299,36 @@ describe('SessionManagerHandler', () => {
 
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
-      // 走 sessionId 单例注册表取 handle，sendChecked 收到 text payload + D1 申报（agent
-      // 通路无标记出站，'acceptance' = 受理即落地）
+      // 走 sessionId 单例注册表取 handle，sendChecked 收到 custom payload（card-09-2）：
+      // 来源只在 details，content 原样；id = details.deliveryId；claim 锚仍 acceptance。
       expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
       const handle = (delivery.getOrCreateDelivery as ReturnType<typeof vi.fn>).mock.results[0].value as { sendChecked: ReturnType<typeof vi.fn> }
       expect(handle.sendChecked).toHaveBeenCalledWith(
-        { payload: { kind: 'text', content: 'hello' } },
-        { receiptAnchor: 'acceptance' },
+        {
+          payload: {
+            kind: 'custom',
+            customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+            content: 'hello',
+            display: true,
+            details: expect.objectContaining({
+              schemaVersion: 1,
+              kind: 'agent-cross-session-send',
+              sourceSessionId: 'sid-parent',
+              sourceLabel: 'test-label',
+              sourceKind: 'agent',
+              targetSessionId: 's1',
+              deliveryId: expect.any(String),
+              sentAt: expect.any(String),
+            }),
+          },
+        },
+        { id: expect.any(String), receiptAnchor: 'acceptance', onFailure: 'forget' },
       )
+      const [msg, submitOpts] = handle.sendChecked.mock.calls[0] as [
+        { payload: { details: { deliveryId: string } } },
+        { id: string },
+      ]
+      expect(submitOpts.id).toBe(msg.payload.details.deliveryId)
       // respond {queued: true, willNotify: false}（sd-u5 不再出现 {blocked, rejected}；notify-once：未带 notifyId 不 arm）
       expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith(
         'sid-parent',
@@ -313,6 +336,50 @@ describe('SessionManagerHandler', () => {
         JSON.stringify({ queued: true, willNotify: false }),
         'select',
       )
+    })
+
+    it('send 的 details 来源只取路由上下文：params 伪造 sourceSessionId/sourceLabel 不生效；label 压平换行且 ≤200 字', async () => {
+      const longLabel = `line1\nline2\r\n${'x'.repeat(300)}`
+      const delivery = makeMockDelivery()
+      const opts = makeMockOptions({
+        delivery,
+        sessionService: makeMockSessionService({
+          getSummary: vi.fn().mockImplementation((id: string) =>
+            makeSessionSummary({ id, label: id === 'sid-parent' ? longLabel : 'target-label' }),
+          ),
+        }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle(
+        'req-forge',
+        'sid-parent',
+        'send',
+        {
+          sessionId: 's1',
+          prompt: 'hello',
+          sourceSessionId: 'spoofed-parent',
+          sourceLabel: 'spoofed-label',
+          deliveryId: 'spoofed-id',
+        } as unknown as { sessionId: string; prompt: string },
+      )
+      const handle = (delivery.getOrCreateDelivery as ReturnType<typeof vi.fn>).mock.results[0].value as {
+        sendChecked: ReturnType<typeof vi.fn>
+      }
+      const [msg, submitOpts] = handle.sendChecked.mock.calls[0] as [
+        { payload: { content: string; details: Record<string, unknown> } },
+        { id: string },
+      ]
+      expect(msg.payload.content).toBe('hello') // 来源不拼进正文
+      expect(msg.payload.details).toMatchObject({
+        sourceSessionId: 'sid-parent',
+        sourceKind: 'agent',
+        targetSessionId: 's1',
+      })
+      expect(msg.payload.details.sourceLabel).not.toContain('spoofed-label')
+      expect(String(msg.payload.details.sourceLabel)).not.toMatch(/[\r\n]/)
+      expect(String(msg.payload.details.sourceLabel)).toHaveLength(200)
+      expect(msg.payload.details.deliveryId).toBe(submitOpts.id)
+      expect(msg.payload.details.deliveryId).not.toBe('spoofed-id')
     })
 
     it('send 失败 → respond({error, hint})，同步可见不走前端 banner', async () => {
@@ -1233,10 +1300,20 @@ describe('SessionManagerHandler', () => {
       // 两参形态（融合：notifyId 穿 envelope meta（theirs D2）+ receiptAnchor 申报制第二参（ours D1））
       expect(handle.sendChecked).toHaveBeenCalledWith(
         {
-          payload: { kind: 'text', content: 'hello' },
+          payload: {
+            kind: 'custom',
+            customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+            content: 'hello',
+            display: true,
+            details: expect.objectContaining({
+              sourceSessionId: 'sid-parent',
+              sourceKind: 'agent',
+              targetSessionId: 's1',
+            }),
+          },
           meta: { notifyId: VALID_NID, parentSid: 'sid-parent' },
         },
-        { receiptAnchor: 'acceptance' },
+        { id: expect.any(String), receiptAnchor: 'acceptance', onFailure: 'forget' },
       )
     })
 

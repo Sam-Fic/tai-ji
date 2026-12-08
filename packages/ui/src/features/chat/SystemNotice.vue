@@ -132,6 +132,10 @@ import type {
   BackgroundBashDetails,
   SmartContextNoticeDetails,
 } from '@taiji/shared'
+// [card-09-2] 跨会话 agent 文本：customType SSOT + details 防御解析（parse 走 @taiji/shared
+// 包根导出，畸形 details 返回 null → 降级兜底行，不静默消失）。
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { parseCrossSessionSendDetails, type CrossSessionSendDetails } from '@taiji/shared'
 import RespawnNoticeBar from './RespawnNoticeBar.vue'
 import { Button } from '../../primitives/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../../primitives/hover-card'
@@ -172,6 +176,18 @@ const respawn: PiRespawnNoticeVariant | null =
   props.message.customType === PI_RESPAWN_NOTICE_CUSTOM_TYPE
     ? parseRespawnNoticeVariant(props.message.details)
     : null
+
+/** [card-09-2] 跨会话 agent 消息：customType 命中且 details 可解析才走专用行。 */
+const crossSend: CrossSessionSendDetails | null =
+  props.message.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE
+    ? parseCrossSessionSendDetails(props.message.details)
+    : null
+
+/** 来源短语里的会话标识：sourceLabel 缺省/空时回退 sourceSessionId 短 id（8 字符）。 */
+const CROSS_SEND_SHORT_ID_CHARS = 8
+function crossSendSource(d: CrossSessionSendDetails): string {
+  return d.sourceLabel || d.sourceSessionId.slice(0, CROSS_SEND_SHORT_ID_CHARS)
+}
 
 // ── D3 增强规格常量（横线分隔行族：本组件行与 ActivityStrip / Turn 起点行同一规格）────
 // 规格槽位（主文案 / 语义色档）写成具名常量：D3 表逐项 → 类名的映射显式可查，
@@ -258,6 +274,21 @@ function resolveNotice(message: Message): NoticeView {
       ? parseSmartContextNoticeDetails(message.details)
       : null
   if (sc && hasStructuredFacts(message.details)) return smartContextNotice(sc)
+  // [card-09-2] 跨会话 agent 文本（send_to_session）：正文只放有界来源短语，完整原文（与
+  // 模型上下文同文的 message.content）进悬停详情——长 prompt 不参与行内 flex 宽度计算，
+  // 横线不再被挤塌。来源与原文均由模板的文本插值渲染（文本节点，不拼 HTML）；details
+  // 校验失败时 crossSend 为 null，落到本函数末尾兜底 system 行，消息不静默消失。
+  if (crossSend) {
+    return {
+      icon: ArrowRight,
+      iconClass: ICON_NEUTRAL_CLASS,
+      text: t('panel.message.crossSessionSend', { source: crossSendSource(crossSend) }),
+      detail: {
+        label: t('panel.message.crossSessionSendDetailLabel'),
+        body: normalizeContent(message.content),
+      },
+    }
+  }
   if (message.compactionSummary) {
     const tokens = message.compactionSummary.tokensBefore
     // tokens 从主文案拆出为钉右 meta（D3）：主文案只留短语，数字进等宽 meta 供扫读对齐

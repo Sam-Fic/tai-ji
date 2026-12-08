@@ -3596,6 +3596,41 @@
       ]
     },
     {
+      "id": "C-ext-34",
+      "summary": "跨会话 agent 文本必须走 pi custom_message + details 携带来源（发起会话 id/label/agent 身份/delivery id），禁止把来源写进 content（会污染 LLM 上下文、改变目标 agent 行为）；customType 必须先登记 CONTRACTS 与 SYSTEM_NOTICES（单点常量，禁裸字面量），对应 pi 语义锚必须进 docs/pi-semantics.json（PS-104/105/106）——convertToLlm 的 custom case 只取 content，目标 agent 上下文仍为原样文本，语义等价既有 user message 投递",
+      "scope": [
+        "extensions/**",
+        "packages/runtime/src/**",
+        "packages/extension-protocol/src/**",
+        "packages/shared/src/**",
+        "packages/ui/src/**",
+        "packages/core/src/**"
+      ],
+      "authority": [
+        "architecture/pi-boundary-reliability.md",
+        "pi-semantics.json"
+      ],
+      "dimensions": [
+        "extension-api",
+        "data-governance",
+        "arch-boundary"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "check-system-notice-contract.mjs"
+        },
+        {
+          "type": "machine",
+          "hook": "check_subagent_channels.py"
+        },
+        {
+          "type": "review",
+          "agent": "review-extension-api"
+        }
+      ]
+    },
+    {
       "id": "C-proc-33",
       "summary": "holder 执行层边界：holder 进程不解析 pi 协议（LF 分帧透传原字节）、不写任何 process.platform 分叉（只消费 ProcessTreeOps/IpcEndpoint 端口）、生死判定只用 stdin EOF / socket close / pi exit 事件（禁 setTimeout/setInterval/Date.now 参与判死或自动恢复）；main 专属控制（enter-ferry）只走 stdin 管道，socket 收到即 HOLDER_UNKNOWN_FRAME",
       "scope": [

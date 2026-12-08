@@ -446,8 +446,8 @@ The returned sessionId is the value all other session tools take — keep it; li
 	registerSessionTool(pi, {
 		name: "send_to_session",
 		label: "Send to Session",
-		promptSnippet: "Send a message to any unarchived session — including ones the user is actively using (queued if it is busy).",
-		description: `Send a message to an existing session. The target must be an unarchived session from list_sessions — a session you created, a sibling session, or one the user is actively using: the text you send appears there as that session's next user message and its agent will act on it. Archived sessions (visible in list_sessions only with includeArchived:true, marked archived:true) cannot be addressed by id — sending to one errors with 'target session not found'.
+		promptSnippet: "Send a labeled agent message to any unarchived session — including ones the user is actively using (queued if it is busy); the target agent reads it as its next input.",
+		description: `Send a message to an existing session. The target must be an unarchived session from list_sessions — a session you created, a sibling session, or one the user is actively using: the text you send is delivered there as a clearly labeled agent message from another session; the target agent still reads it as its next input and will act on it. Archived sessions (visible in list_sessions only with includeArchived:true, marked archived:true) cannot be addressed by id — sending to one errors with 'target session not found'.
 
 The message is queued asynchronously: if the target session is busy (generating/compacting/running bash) it is delivered at its next turn boundary and {queued: true} returns immediately. willNotify: exactly one completion notification is delivered to this session when the queued message is consumed and that run finishes; several queued messages merge into a single notification with a count. On synchronous failure the tool call errors (check get_session_status, then retry).
 

@@ -11,10 +11,11 @@
  *  `user`   给人看的状态播报。必须 **立即送达**（`{triggerTurn:false}` 无 deliverAs：
  *           pi 空闲时同帧 append + emit，消息立刻出现在对话流），文案必须 **有界短语**
  *           （主体一句话 + mono meta），细则进 HoverCard 详情。
- *           唯一例外 = `channel:'steer'` + `body:'payload'` 的**到期派发行**：定时任务必须
- *           唤醒 agent 执行，载荷就是用户自己写的 task prompt（读者要的是原文，不是状态
- *           摘要），`{deliverAs:'steer', triggerTurn:true}` 是唯一正确形态。除该形外 user 行
- *           恒为 immediate + phrase。
+ *           合法例外 = `channel:'steer'` + `body:'payload'` 的**原文派发行**：到期定时任务
+ *           （载荷 = 用户自己写的 task prompt）与跨会话 send_to_session（载荷 = 另一会话
+ *           agent 的文本），两者都必须唤醒目标 agent，读者要的是原文而非状态摘要；
+ *           `{deliverAs:'steer', triggerTurn:true}` 是唯一正确形态。除该形外 user 行恒为
+ *           immediate + phrase。
  *           禁止把会过期的判断
  *           （「到阈值了」「建议压缩」）挂进 `nextTurn` 队列——队列要等用户下一条消息才
  *           drain，届时事实已变，读者看到的是过去的判断。禁止把操作指引（给 agent 的
@@ -84,8 +85,8 @@ export type SystemNoticeChannel = 'immediate' | 'nextTurn' | 'beforeAgentStart' 
 /**
  * 主体形态：
  * - `phrase`：有界短语。user 行的标准值（机器检查拦其余形态）。
- * - `payload`：原文/长文。agent 行恒此值；user 行仅限 `channel:'steer'` 的到期派发行
- *   （载荷 = 用户自己写的 task prompt，读原文就是目的）。
+ * - `payload`：原文/长文。agent 行恒此值；user 行仅限 `channel:'steer'` 的原文派发行
+ *   （到期 task prompt / 跨会话 send_to_session 文本，读原文就是目的）。
  */
 export type SystemNoticeBody = 'phrase' | 'payload'
 
@@ -143,8 +144,9 @@ export interface SystemNoticeRegistration { // oe-exempt:20261231:framework:跨�
    * - `phrase`：用户看到一句有界短语（user 行由 content/details 组装；result 行的短语由
    *   core 从 details 折叠派生，其 content 本体可以很长——那是给模型的报告正文，
    *   `display:false` 之后用户看不到它）。
-   * - `payload`：用户会看到原文。agent 行恒此值；user 行仅 `channel:'steer'` 的到期派
-   *   行列（载荷 = 用户自己写的 task prompt，见 SYSTEM_NOTICES 的 pi-scheduler:dispatched）。
+   * - `payload`：用户会看到原文。agent 行恒此值；user 行仅 `channel:'steer'` 的原文派
+   *   发行列（到期 task prompt 见 pi-scheduler:dispatched；跨会话 agent 文本见
+   *   session-manager:cross-session-send）。
    *
    * 所以 result 类登记项填 `phrase` 是准确的：长 content 不违背它，因为可见形态不是它。
    */
@@ -248,6 +250,19 @@ export const SYSTEM_NOTICES = [
     dedupe: 'port-ledger',
     owner: '@zhushanwen/pi-scheduler',
     trigger: '定时任务到期 tick（port.deliver，幂等键 ${taskId}:${epoch}；SKILL.md 成文契约）',
+  },
+  // 跨会话 agent 文本：send_to_session 的载荷就是要被目标 agent 处理的原文，与到期派
+  // 行同属 user+payload+steer 合法形；display:true 让 pi TUI 与 taiji 两链路同显。
+  // 来源标注只进 details（不进 content/LLM），去重由 claim 的 notifyId 承担，故 dedupe:none。
+  {
+    customType: 'session-manager:cross-session-send',
+    audience: 'user',
+    channel: 'steer',
+    display: true,
+    body: 'payload',
+    dedupe: 'none',
+    owner: 'pi-session-manager',
+    trigger: 'rpc-command:__taiji_cross_session_send__',
   },
   // ── result：结果语义（用户可见 + 模型可见）──────────────────────────────
   {

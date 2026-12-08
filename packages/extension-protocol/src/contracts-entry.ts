@@ -22,11 +22,17 @@ export { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './contr
 export type { CompleteNotifyContract } from './contracts/complete-notify'
 export { DELIVERY_PORT_ACK_VERSION } from './contracts/delivery-port-ack'
 export { DELIVERY_PORT_OUTBOX_VERSION } from './contracts/delivery-port-outbox'
+export {
+  SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+  CrossSessionSendContract as SESSION_MANAGER_CROSS_SEND_CONTRACT,
+  assertCrossSessionSendDetails,
+} from './contracts/session-manager-cross-send'
 export { SubagentBgNotifyRecordSchema, SubagentBgNotifyContract as SUBAGENT_BG_NOTIFY_CONTRACT } from './contracts/subagent-bg-notify'
 export { WorkflowResultContract as WORKFLOW_RESULT_CONTRACT } from './contracts/workflow-result'
 export { ManagedSessionNotifyContract as MANAGED_SESSION_NOTIFY_CONTRACT } from './contracts/managed-session-notify'
 export { BackgroundBashContract as BACKGROUND_BASH_CONTRACT } from './contracts/background-bash'
 export { PendingUnregisterContract as PENDING_UNREGISTER_CONTRACT } from './contracts/pending__unregister'
 export type { SubagentBgNotifyProducer } from './contracts/subagent-bg-notify'
+export type { CrossSessionSendProducer } from './contracts/session-manager-cross-send'
 export type { WorkflowResultProducer } from './contracts/workflow-result'
 export type { ManagedSessionNotifyProducer } from './contracts/managed-session-notify'

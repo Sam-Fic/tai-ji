@@ -40,7 +40,9 @@ import type { ClaimLedger, DeathCause, RespondPayload, RespondTarget, SettleOutc
 import { ArchiveError } from '../services/archive/archive-service.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
 import { toErrorMessage, isEnoent } from '../utils/errors.js'
-import { SESSION_MANAGER_ACTIONS } from '@zhushanwen/extension-protocol'
+import { SESSION_MANAGER_ACTIONS, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+// 契约子出口（轻量层）：handler 侧按 §3.2 schema 生产 details，畸形即 fail-closed。
+import { assertCrossSessionSendDetails } from '@zhushanwen/extension-protocol/contracts'
 import {
   isSessionManagerCreateParams,
   isSessionManagerSendParams,
@@ -81,6 +83,18 @@ import type {
 /** send 失败时附带的恢复指引（target 不可达：先查状态再重试投递） */
 const SEND_UNREACHABLE_HINT =
   'target session unreachable; retry send_to_session after checking get_session_status'
+
+/** card-09-2 §3.2：sourceLabel 只做展示，压平换行 + ≤200 字；不拼进 content。 */
+const CROSS_SEND_SOURCE_LABEL_MAX_CHARS = 200
+
+function crossSessionSourceLabel(label: unknown): string | undefined {
+  if (typeof label !== 'string') return undefined
+  const flat = label.replace(/[\r\n\u2028\u2029]+/g, ' ').trim()
+  if (flat === '') return undefined
+  return flat.length > CROSS_SEND_SOURCE_LABEL_MAX_CHARS
+    ? flat.slice(0, CROSS_SEND_SOURCE_LABEL_MAX_CHARS)
+    : flat
+}
 
 /**
  * 按 sessionId 寻址的 action 在目标不在册时的统一文案（session-free-interconnect）：
@@ -975,6 +989,26 @@ export class SessionManagerHandler {
     params: SessionManagerSendParams,
   ): Promise<SessionManagerSendResult | SessionManagerErrorResult> {
     const { sessionId, prompt, notifyId } = params
+    // card-09-2 §3.2：来源只取路由上下文（parentSessionId），不信 params；label 从父会话
+    // summary 读（不可得即省略，UI 回退短 id），换行压平并截 200 字。deliveryId = delivery
+    // 条目 id（显式 opts.id），同时是消息回执 / outbox 判重的唯一凭据。
+    let sourceLabel: string | undefined
+    try {
+      sourceLabel = crossSessionSourceLabel(this.opts.sessionService.getSummary(parentSessionId)?.label)
+    } catch {
+      sourceLabel = undefined
+    }
+    const deliveryId = randomUUID()
+    const details = assertCrossSessionSendDetails({
+      schemaVersion: 1,
+      kind: 'agent-cross-session-send',
+      sourceSessionId: parentSessionId,
+      ...(sourceLabel !== undefined ? { sourceLabel } : {}),
+      sourceKind: 'agent',
+      targetSessionId: sessionId,
+      deliveryId,
+      sentAt: new Date().toISOString(),
+    })
     // 存在性门（session-free-interconnect）：内存在册 ‖ 磁盘在册即放行（冷会话经 delivery
     // 的 ensureActive 惰性拉起）；不在册（未知/已删/已归档）统一文案 + re-list hint。
     if (!this.sessionExists(sessionId)) {
@@ -1004,15 +1038,26 @@ export class SessionManagerHandler {
         .getOrCreateDelivery(sessionId)
         .sendChecked(
           {
-            payload: { kind: 'text', content: prompt },
+            // card-09-2：agent 通路改走 custom_message——content 原样进模型，来源/回执
+            // 凭据只在 details（不进 content/LLM）；不经 splitComposed / skill 注入 / 裸标记。
+            payload: {
+              kind: 'custom',
+              customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+              content: prompt,
+              display: true,
+              details,
+            },
             // notifyId 穿 envelope additive meta（D2）：delivery 内核 onSettled 回执读 meta
             // 完成 armed→injected 受理锚定；parentSid 同携（回执侧无须反查归属）。
             // rejected 回执 → 投递失败路径 disarm。
             ...(armed ? { meta: { notifyId: armedNotifyId, parentSid: parentSessionId } } : {}),
           },
-          // D1 申报制：agent 通路出站文本不附裸标记（无回执锚点），申报 'acceptance' = 受理
-          // 即落地（缺省 'marker' 会让该条目永挂 in-flight，死锁形态复发——接入义务见 ADR-0074）
-          { receiptAnchor: 'acceptance' },
+          // 显式条目 id = details.deliveryId（回执/重放判重同源）。receiptAnchor 保持
+          // 'acceptance'（claim 受理锚定词形与时序不动）；onFailure 显式 forget，抵消
+          // custom payload 的内核缺省 retain（失败不留守，失败即出队契约不变）。
+          // custom 送达事实另由 registry 在 message_end / get_entries 以 details.deliveryId
+          // 复核（无需裸标记）。
+          { id: deliveryId, receiptAnchor: 'acceptance', onFailure: 'forget' },
         )
       // [session-manager-send-sidecar-stale] 受理成功（含排队：queued 同样是新周期受理）
       // → 清上一回合终态 sidecar，对齐 GUI 通路 message-dispatcher.runAcceptance 受理成功

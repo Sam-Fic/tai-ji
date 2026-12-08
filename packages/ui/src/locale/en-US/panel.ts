@@ -282,6 +282,11 @@ export default {
     // [notice-family-phrase-detail] hover-detail panel titles (shared by SystemNotice rows + ActivityStrip bash row)
     bashCommandLabel: 'Command',
     noticeDetailLabel: 'Full notice',
+    // [card-09-2] Cross-session agent text (send_to_session): the phrase carries only a
+    // bounded source label; the full original text (message.content, same as the LLM
+    // context) goes into the hover detail instead of collapsing the divider lines.
+    crossSessionSend: 'Agent message from session {source}',
+    crossSessionSendDetailLabel: 'Message text',
     // [system-notice-polish 2026-11-29] smart-context user rows (structured details → ui assembly):
     // bounded phrase body, mono meta for numbers, details in the hover card. Why in ui: the
     // extension only ships facts (tokens/percent/tier/firedAt/reason) and phrases need i18n —
