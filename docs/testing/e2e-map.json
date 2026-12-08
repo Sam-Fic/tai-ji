@@ -7421,7 +7421,7 @@
       "summary": "provider-aggregation 守望（quota-watch）：staged CLI 直跑（恢复/无窗口/首查失败/连续失败/无宿主收尾/终止）+ /quota-wait 命令真机链（免模型起守望、到点退出、session 树状态文件 schema、缺省窗口重置+缓冲）+ 检测兜底真机链（提醒静默注入/边沿去重/工具起守望）+ 静态扫描（零定时器/引擎内核纯度/数据目录防线/技能路径消灭）",
       "scope": [
         "extensions/universal/provider-aggregation/**",
-        "packages/runtime/src/services/quota-providers/**"
+        "packages/quota-fetchers/src/**"
       ],
       "layer": "L2.5",
       "assets": [
