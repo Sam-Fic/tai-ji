@@ -280,7 +280,7 @@ pi 文件里有对应 entry 的内容（custom_message / compaction / model_chan
 | 已闭合块收到陈旧 delta（含序号缺口补拉场景） | 块已定稿 | 偏移门丢弃 | 自动路径 | 同会话 | 否 | F-C2, F-P2 |
 | 运行中工具块 | `tool_call_start` 已应用、`tool_call_end` 未到 | `tool_call_update` 应用；toolResult 确认到达后丢弃 | 自动路径 | 同会话 | 否 | F-C8 |
 | 已定稿 assistant 之后的工具执行窗口 | 消息级 complete、工具运行中 | `isGenerating` 族保持 true 至 `turn_complete` | 自动路径 | 同会话 | 否 | F-C8 |
-| 静默追加的 entry（system 消息 / `_recordSelection` 的 model_change / 后台压缩 compaction / label / thinking_level_change） | 无 RPC 事件或原运行零记录 | 尾读确认 → 持久层，滞后 ≤ 1 拍 | 自动路径 | 同会话 | 否 | F-R1（原登记取舍项须在对照中命中，不再显式排除） |
+| 静默追加的 entry（system 提示词等真静默行 / `_recordSelection` 的 model_change / 后台压缩 compaction / label / thinking_level_change） | 无 RPC 事件或原运行零记录 | 尾读确认 → 持久层，滞后 ≤ 1 拍。工具集变更 system 行例外：pi 1.8.0 逐条发 `message_end{system}`，尾读按角色+摘要配对走带 key 确认（[m5]） | 自动路径 | 同会话 | 否 | F-R1（原登记取舍项须在对照中命中，不再显式排除） |
 | pi 自身的 `entry_appended` 事件与尾读确认指向同一 entry | 两条通路 | 只有尾读确认进对话投影；pi 事件只作其它域失效信号 | 自动路径 | 同会话 | 否 | F-R1, F-R2 |
 | 超过字节阈值的行（含图工具结果，单行数 MB） | 单行字节数 > `TAIL_READ_INLINE_MAX_BYTES`（256 KB） | 不进 `JSON.parse`，只登记 `{ordinal, entryId, type}` 并发同形确认帧，正文经现有索引按需读；免摘要配对，只按 role + 字节数量级与待确认队列头弱匹配 | 自动路径 | 同会话 | 否 | F-N1, F-C5（阈值用例：阈值以下全文；阈值以上确认帧无 entry、不进 `JSON.parse`；弱匹配命中带 ordinal） |
 | 超阈值行弱匹配不命中 | 待确认队列头的 role 或字节数量级对不上 | 不告警、不触发整体快照；队首 `message_end` 无序号转发进待确认层，由下一次快照整体替换收口 | 自动路径 | 同会话 | 否 | F-C5（超阈值不匹配用例） |

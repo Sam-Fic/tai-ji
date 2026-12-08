@@ -623,7 +623,18 @@ export class TailReader {
   private processLine(line: TailLine, prepared?: PendingConfirm): void {
     const role = tailLineRole(line)
     if (role === 'system') {
-      // system 消息 pi 静默追加、无 live message_end（设计「静默追加」面）→ 立即确认
+      // [m5] pi 1.8.0 工具集变更 system 消息逐条发 message_start/message_end
+      // （pi-agent-core agent-loop runAgentLoop 对 declareToolChanges 产物逐条 emit——
+      // event-adapter MESSAGE_END_ALLOWED_ROLES 含 system 同依据）→ 先按角色+摘要与待确认
+      // 队列配对，命中走带 key 的确认（帧序与四 role 一致）；未命中才是真静默追加面
+      // （系统提示词等），立即确认（既有语义保留，不进未配对缓冲）。
+      const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
+      if (pendingIndex >= 0) {
+        const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
+        if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line)
+        else this.pair(pending!, line)
+        return
+      }
       this.emitConfirmation(line)
       return
     }
@@ -659,6 +670,15 @@ export class TailReader {
     for (let index = 0; index < lines.length;) {
       const line = lines[index]!
       if (line.confirmed === true) {
+        // [m5] 已确认行命中待确认项（行先落地立即确认、message_end 后到的倒序形态）→
+        // 改发带 key 的幂等确认并消费该项（core 规则 2「持久层已有该序号仍按 key 移除」
+        // 幂等收口待确认层）；行保持 confirmed，不再走配对改写。
+        const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
+        if (pendingIndex >= 0) {
+          const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
+          if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line)
+          else this.pair(pending!, line)
+        }
         index += 1
         continue
       }

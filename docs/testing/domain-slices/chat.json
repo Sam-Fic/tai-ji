@@ -185,6 +185,7 @@
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave1.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
+    "packages/runtime/src/services/session/__tests__/tail-reader-system-pairing.test.ts",
     "packages/runtime/src/services/session/__tests__/turn-index-store.test.ts",
     "packages/runtime/src/services/session/__tests__/user-key-registry.test.ts",
     "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts",
