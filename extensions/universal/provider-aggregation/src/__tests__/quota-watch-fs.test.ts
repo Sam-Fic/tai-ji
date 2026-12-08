@@ -418,7 +418,10 @@ describe('守望注册表装配（overlay 三畸形） / buildQuotaPresetView', 
 
   it('overlay 缺失 / 非常规文件 → 缺席哨兵指纹（rr2-3：帧恒带该字段，CLI 恒比对）（card-08-1）', () => {
     const absent = readOverlaySectionWithFingerprint(makeDataDir(), () => {})
-    expect(absent.fingerprint).toMatch(/^[0-9a-f]{16}$/)
+    // 哨兵值钉死 = sha256('no-overlay') 前 16 位：e2e 直跑探针（lib/harness.mjs
+    // OVERLAY_ABSENT_FINGERPRINT）按同一字面量独立计算，两侧漂移在 CLI 恒比对下
+    // 必然失配退出——此断言把源侧常量与探针镜像钉在同一值
+    expect(absent.fingerprint).toBe('a6ac0ae17ae65106')
     expect(absent.section).toBeNull()
 
     const dataDir = makeDataDir()
