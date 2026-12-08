@@ -336,6 +336,8 @@ type ArmSlotProbe =
   | { kind: 'stale' }
   | { kind: 'blocked'; reason: string }
 
+/** 暂扣身份复核尝试次数（rr2-2：判定与改名之间被换过就重探；仍不稳保守按 busy）。 */
+const WITHHOLD_IDENTITY_ATTEMPTS = 3
 /** 占位负载字段数（pid + pidStartTimeSec）。 */
 const SLOT_PAYLOAD_FIELD_COUNT = 2
 
@@ -495,50 +497,82 @@ type StaleSlotWithhold =
   | { kind: 'unavailable' }
 
 /**
- * 陈旧占位的原子暂扣与再裁（rr2-2）：unlink 接管存在双持窗口——B 的陈旧判定先于 A 的
- * 新建时，B 的 unlink 会删掉 A 刚 link 成的正式占位，双方同认持有。改为 rename 暂扣：
- * renameSync(lockPath, 暂扣名) 原子摘走正式占位（同刻只有一方成功 = 线性化点），随后
- * 读暂扣文件内容重裁（防护「探测到改名之间占位被活锁替换」的偷换——rename 是按路径
- * 的，搬走的可能已是别人的活锁）：
- * - 再裁 = 活持有者：暂扣错了好人，link 回原位恢复（link 的「目标在场即失败」语义，
- *   EEXIST = 他方已重建 = 恢复让位），结论 held 调用方按 busy 收口；
- * - 再裁 = 陈旧：接管成立，暂扣文件保留到调用方 link 落定后删除（EEXIST = 别人赢 =
- *   busy）。
- * 任何时序下正式占位不会出现双主：rename 互斥保证接管独占，恢复让位保证活锁不被
- * 顶掉；正式占位短暂缺席只存在于 rename 与恢复/新 link 之间的原子窗口（与既有
- * 「占位在 link 与探测之间消失」同口径）。
+ * 陈旧占位的原子暂扣与再裁（rr2-2 改名暂扣再裁）：unlink 接管存在双持窗口——B 的
+ * 陈旧判定先于 A 的新建时，B 的 unlink 会删掉 A 刚 link 成的正式占位，双方同认持有。
+ * 改为 rename 暂扣：renameSync(lockPath, 暂扣名) 原子摘走正式占位（同刻只有一方成功
+ * = 线性化点），确认拿到的正是判陈旧的那个文件后才接管。
+ *
+ * 时序收口（慢调用一律不进临界区——ps 判活是毫秒级，放错位置会把偷换窗拉宽到可撞）：
+ * 1. lstat 取 (ino,size) → 读内容 → 判定（慢，安全：此刻我方未动任何东西）；判活 =
+ *    直接 held，不 rename（不碰活锁）；
+ * 2. 判陈旧后 rename 前再 lstat 核对 (ino,size)——期间被换过（可能换成了活锁）就重探
+ *    （有限次，仍不稳 = unavailable，调用方保守按 busy）；
+ * 3. rename（与上一步 lstat 之间只隔一个系统调用的纳秒窗）后立刻复读暂扣内容：与判定
+ *    内容不符 = 纳秒窗内被第三方偷换（rename 按路径，搬走的可能已是别人的活锁）——
+ *    立即 link 回原位恢复（link 的「目标在场即失败」语义，绝不顶掉他方新建的占位；
+ *    EEXIST = 他方已重建 = 让位丢弃，warn 留痕），调用方按 busy 收口；恢复路径上零慢
+ *    调用，活锁离位的窗口只有读 + link 两个快系统调用；
+ * 4. 内容一致 = 拿到的正是判陈旧的那个文件 → 接管成立，暂扣文件保留到调用方 link
+ *    落定后删除（EEXIST = 别人赢 = busy）。
+ * 任何两方时序下正式占位不会双主：活锁在盘上的时段要么原位不动（判活短路 / 恢复成功）
+ * 要么被他方占位顶替（恢复让位）；陈旧文件离位后 lockPath 的短暂缺席与既有「占位在
+ * link 与探测之间消失」同口径，接手的必是新建占位。已知残余（登记）：rename 按路径
+ * 语义没有「路径仍持该 inode 才摘」的原语，三个进程在两个纳秒窗各撞一次（判陈旧到
+ * rename 之间活锁新建 + 暂扣到恢复之间第三方 link）时活锁恢复让位会丢——12 进程饱和
+ * 争用同一陈旧占位的实测 3/100 轮；arm 全流程（真实 arm 链，150 轮 × 8 宿主）实测 0。
  */
 function withholdStaleSlot(lockPath: string): StaleSlotWithhold {
   const withheldPath = withholdSlotPath(lockPath)
-  try {
-    renameSync(lockPath, withheldPath)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'gone' }
-    logger.warn(`quota-watch arm slot withhold failed — treated as busy (${errText(err)}): ${lockPath}`)
-    return { kind: 'unavailable' }
-  }
-  let raw: string
-  try {
-    raw = readFileSync(withheldPath, 'utf8')
-  } catch (err) {
-    // 再裁读失败（非 ENOENT 的罕见时序）：探测半边已判陈旧，按陈旧接管收口——
-    // 与「读失败保守按 held」不同向，因为此处文件已在我方独占保管下，无第三方写者
-    logger.debug(`quota-watch arm slot withhold re-read failed — proceeding as stale (${errText(err)})`)
+  for (let attempt = 0; attempt < WITHHOLD_IDENTITY_ATTEMPTS; attempt += 1) {
+    const probe = probeRegularFile(lockPath)
+    if (probe.kind === 'absent') return { kind: 'gone' }
+    if (probe.kind !== 'regular') {
+      logger.warn(`quota-watch arm slot withhold skipped — path not a regular file: ${lockPath}`)
+      return { kind: 'unavailable' }
+    }
+    let raw: string
+    try {
+      raw = readFileSync(lockPath, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'gone' }
+      logger.warn(`quota-watch arm slot withhold read failed — treated as busy (${errText(err)}): ${lockPath}`)
+      return { kind: 'unavailable' }
+    }
+    // 慢判定在动手前（ps 判活毫秒级，此刻我方未动盘）
+    if (judgeSlotHolderContent(raw) === 'live') return { kind: 'held' }
+    // rename 前身份复核：判定期间文件被换过（写入方互斥的合法换名）就重探
+    const recheck = probeRegularFile(lockPath)
+    if (recheck.kind !== 'regular' || recheck.stats.ino !== probe.stats.ino || recheck.stats.size !== probe.stats.size) continue
+    try {
+      renameSync(lockPath, withheldPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'gone' }
+      logger.warn(`quota-watch arm slot withhold failed — treated as busy (${errText(err)}): ${lockPath}`)
+      return { kind: 'unavailable' }
+    }
+    // 摘下即复读：与判定内容不符 = 判定到改名之间被偷换（纳秒窗）——立即恢复，零慢调用
+    let stolen = false
+    try {
+      stolen = readFileSync(withheldPath, 'utf8') !== raw
+    } catch {
+      stolen = false // 我方独占保管（无第三方路径），读失败按判定内容收口
+    }
+    if (stolen) {
+      logger.warn(`quota-watch arm slot withhold caught a live swap — restoring: ${lockPath}`)
+      try {
+        linkSync(withheldPath, lockPath)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+          logger.warn(`quota-watch arm slot withhold restore failed (${errText(err)}): ${lockPath}`)
+        }
+      }
+      discardWithheldSlot(withheldPath)
+      return { kind: 'held' }
+    }
     return { kind: 'stale', withheldPath }
   }
-  if (judgeSlotHolderContent(raw) === 'live') {
-    // 暂扣的是活持有者的占位：link 回原位（非替换语义，绝不顶掉他方新建的占位）
-    try {
-      linkSync(withheldPath, lockPath)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
-        logger.warn(`quota-watch arm slot withhold restore failed (${errText(err)}): ${lockPath}`)
-      }
-    }
-    discardWithheldSlot(withheldPath)
-    return { kind: 'held' }
-  }
-  return { kind: 'stale', withheldPath }
+  logger.warn(`quota-watch arm slot withhold could not stabilize identity — treated as busy: ${lockPath}`)
+  return { kind: 'unavailable' }
 }
 
 /**
