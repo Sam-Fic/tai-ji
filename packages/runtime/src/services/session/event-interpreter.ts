@@ -881,9 +881,11 @@ export class EventInterpreter {
         // 事件的边界；幂等写直写目标值，retry/followUp 续跑（settling 中再收 turn-start）同样
         // 落 generating。三布尔派生（isGenerating=true）在原语内原子完成。
         this.opts.onOccupancyTransition?.('generating')
-        // 替换新 Map（非原地 clear）：上一 turn 排在 diff 链上的 ready 计算闭包仍持有旧引用，
-        // 原地清空会让 untracked 行数回退拿不到 content。
-        this.writeContents = new Map()
+        // 保留累积（parity 循环修复：原「替换新 Map」在 faux 秒回/用户连发场景下会让 ready
+        // 采集拿到空 Map——untracked 行数回退失效，变更集比例条与 +/− 消失）。untracked 文件
+        // 在 git status 里持续在场（直到 commit/删除），行数回退按 path 累积覆盖是正确语义：
+        // 文件离开 changes 全集时 mergeFileChanges 自然不再消费其行数；同 path 重写由捕获侧
+        // set 覆盖。防泄漏边界 = 会话销毁时 interpreter 整体释放。
         return true
       case 'turn-end':
         this.handleTurnEnd(ev)
@@ -1055,6 +1057,7 @@ export class EventInterpreter {
       const args = input as Record<string, unknown>
       if (typeof args.path === 'string' && typeof args.content === 'string' && args.content !== '') {
         this.writeContents.set(args.path, args.content)
+      } else {
       }
     }
     // [chat-flow-consistency C1] 锚点捕获前移：在任何 await 之前同步读 currentMessageId。

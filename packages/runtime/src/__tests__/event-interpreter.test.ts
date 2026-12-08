@@ -941,6 +941,25 @@ describe('writeContents 捕获（untracked 行数回退——parity 循环 P1 �
     expect(fc?.fileChanges[0].status).toBe('added')
   })
 
+  it('write 捕获 → 下一轮 turn-start 换 Map → 采集仍带 addLines（parity 循环修复：累积语义，faux 秒回/连发场景）', async () => {
+    const mock = createDiffMock()
+    mock.setNumstat(null)
+    mock.setBehaviors([snap({ 'notes.md': 'added' })])
+    const { interp, sent } = makeFcInterpreter(mock.impl)
+
+    // 时序（真机取证 2026-12-08：captured 17.776 → accumulating 被 gen guard 丢 17.821 → ready 采集 17.853 时 Map 已空）
+    interp.interpret([TURN_START('m1'), WRITE_TOOL_START('t-w')])
+    // 下一轮 turn-start（修复前：writeContents 被换成空 Map → 本用例红）
+    interp.interpret([TURN_START('m2')])
+    interp.interpret([TURN_END()])
+    await flushMicrotasks()
+
+    const fc = sent.find((m) => m.type === 'message.file_changes')?.payload as
+      | { fileChanges: FileChange[] }
+      | undefined
+    expect(fc?.fileChanges[0].addLines).toBe(4)
+  })
+
   it('无 write toolCall-start（纯 read 轮）→ untracked 文件无 addLines（回退不误伤）', async () => {
     const mock = createDiffMock()
     mock.setNumstat(null)
