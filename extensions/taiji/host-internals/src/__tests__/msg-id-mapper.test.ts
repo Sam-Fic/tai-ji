@@ -295,3 +295,63 @@ describe('msg-id-mapper 幽灵防护（prune RV2-3/RV2-4 重做：惰性跳头 +
     expect(h.appendEntry).toHaveBeenCalledTimes(total - capWarns)
   })
 })
+
+describe('msg-id-mapper 归属证据门槛（steer/followUp 注入与排队 prompt 交错）', () => {
+  /** 排队提交的 input 事件：流式中提交（pi 只在流式时向 input 钩子传 streamingBehavior）。 */
+  const queuedInput = (text: string, streamingBehavior: 'steer' | 'followUp'): InputEvent => ({
+    type: 'input',
+    source: 'rpc',
+    text,
+    streamingBehavior,
+  })
+
+  it('steer 注入先于排队 followUp prompt 落盘：注入消息不抢队头身份，排队 prompt 落盘后各归其主', () => {
+    const h = createHarness()
+    // 流式中排队的 RPC prompt P：入队记录投递形态（streamingBehavior = followUp）
+    h.fire('input', queuedInput(`queued prompt ${marker(UUID)}`, 'followUp'))
+    // extension steer 注入 S：无 taiji 标记不进队列，先于排队 prompt drain 落盘；
+    // 摘要不命中时兜底③被归属证据门槛拦下（修复前此处把 P 的 clientUuid 无条件绑到 S）
+    h.fire('message_end', { type: 'message_end', message: userMessage('steer injection, no marker') })
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-S'))
+    expect(h.appendEntry).not.toHaveBeenCalled()
+    // 排队 prompt P 随后落盘：摘要命中队头 → 正确绑定
+    h.fire('message_end', { type: 'message_end', message: userMessage('queued prompt') })
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-P'))
+    expect(h.appendEntry).toHaveBeenCalledTimes(1)
+    expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-P' })
+  })
+
+  it('排队 steer 提交与注入消息跨多钩子交错：跳过绑定保留待下一钩子，自身落盘后照常捕获', () => {
+    const h = createHarness()
+    h.fire('input', queuedInput(`steered prompt ${marker(OTHER_UUID)}`, 'steer'))
+    // 无标记注入消息先落盘（摘要不命中）：门槛跳过绑定，turn_end / agent_end flush 均 no-op
+    h.fire('message_end', { type: 'message_end', message: userMessage('injected, no marker') })
+    h.fire('turn_end', { type: 'turn_end' })
+    h.fire('agent_end', { type: 'agent_end', messages: [] }, leafCtx('entry-S'))
+    expect(h.appendEntry).not.toHaveBeenCalled()
+    // 排队项保留在队列（未捕获、未清除）：自身落盘摘要命中 → 照常绑定
+    h.fire('message_end', { type: 'message_end', message: userMessage('steered prompt') })
+    h.fire('agent_end', { type: 'agent_end', messages: [] }, leafCtx('entry-P'))
+    expect(h.appendEntry).toHaveBeenCalledTimes(1)
+    expect(h.appendEntry).toHaveBeenCalledWith('taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'entry-P' })
+  })
+
+  it('多条排队 prompt 与注入消息交错：注入各次跳过，排队 prompt 仍按队列序各归其主', () => {
+    const h = createHarness()
+    h.fire('input', queuedInput(`p1 ${marker(UUID)}`, 'followUp'))
+    h.fire('input', queuedInput(`p2 ${marker(OTHER_UUID)}`, 'steer'))
+    // 两条注入消息先后落盘（均无标记、摘要不命中）：各次兜底③跳过，不写任何映射
+    h.fire('message_end', { type: 'message_end', message: userMessage('inject-1') })
+    h.fire('message_end', { type: 'message_end', message: userMessage('inject-2') })
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-inject'))
+    expect(h.appendEntry).not.toHaveBeenCalled()
+    // 排队 prompt 按队列序落盘：摘要各归其主（FIFO 保持）
+    h.fire('message_end', { type: 'message_end', message: userMessage('p1') })
+    h.fire('message_end', { type: 'message_end', message: userMessage('p2') })
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-p1'))
+    h.fire('message_start', { type: 'message_start' }, leafCtx('entry-p2'))
+    expect(h.appendEntry).toHaveBeenCalledTimes(2)
+    expect(h.appendEntry).toHaveBeenNthCalledWith(1, 'taiji.client-msg-id', { clientUuid: UUID, userEntryId: 'entry-p1' })
+    expect(h.appendEntry).toHaveBeenNthCalledWith(2, 'taiji.client-msg-id', { clientUuid: OTHER_UUID, userEntryId: 'entry-p2' })
+  })
+})

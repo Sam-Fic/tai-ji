@@ -17,11 +17,18 @@
  * to the wrong entry (prune B4-1/C8-1). Queue ↔ persistence alignment (prune
  * RV2-3/RV2-4 重做，基线 = pre-RV3 顺序捕获 + 惰性跳头)：
  * - 顺序捕获为主：落盘 user entry 先尝试按提交摘要匹配队头；摘要不命中时扫描更深的
- *   队列项，仍不命中则按队列顺序把队头绑定到本条落盘消息。摘要只作幽灵证据，不作
- *   捕获前提——pi 1.0.0 在 input 钩子之后还会改写持久化文本（非流式 prompt 路径的
- *   图片归一化提示追加：`_normalizePromptImages` 的 hints 尾附 user 文本，锚点与探针见
- *   docs/pi-semantics.json PS-109 / `/skill:` 展开落盘为 `<skill …>` 块 / 提示模板展开），
- *   改写后摘要恒不等，纯摘要捕获让这些合法提示永不绑定（RV2-3 复现的真实缺陷）。
+ *   队列项，仍不命中时按提交形态分流——idle 提交（InputEvent.streamingBehavior 为
+ *   undefined，pi 只在非流式提交时向 input 钩子传 undefined）按队列顺序把队头绑定到
+ *   本条落盘消息；steer/followUp 排队提交则跳过绑定：本条落盘消息可能是 extension
+ *   注入的 steer/followUp 消息（注入无 taiji 标记不进本队列，又先于排队 prompt drain
+ *   落盘），无条件绑定把队头 clientUuid 错绑到注入消息、经 flush 对象身份反查落盘且
+ *   队头真实映射永久丢失（消费面 entry-tree-builder 重载错挂 / 撤回错命中）——跳过
+ *   绑定保留待下一钩子，改写类排队提示的映射就此丢失（重载不回填，方向安全），队列
+ *   上限兜底内存。摘要只作幽灵证据，不作捕获前提——pi 1.0.0 在 input 钩子之后还会
+ *   改写持久化文本（非流式 prompt 路径的图片归一化提示追加：`_normalizePromptImages`
+ *   的 hints 尾附 user 文本，锚点与探针见 docs/pi-semantics.json PS-109 / `/skill:`
+ *   展开落盘为 `<skill …>` 块 / 提示模板展开），改写后摘要恒不等，纯摘要捕获让这些
+ *   合法提示永不绑定（RV2-3 复现的真实缺陷）。
  * - 惰性跳头清幽灵：仅当更深的队列项与落盘 entry 摘要精确匹配（队头不匹配）时，才
  *   判定队头起的前缀是永不落盘的幽灵（pi 拒绝 prompt / 撤销收回），整段清除并 warn
  *   一次后绑定匹配项。不做基于 turn 计数的定时清除——pi 的 steering 队列默认
@@ -61,10 +68,12 @@ const ENTRY_TYPE = 'taiji.client-msg-id'
  */
 const MAX_PENDING_CLIENT_UUID_QUEUE = 32
 
-/** 一条待落盘映射：clientUuid 与提交内容摘要在 input（排队时刻）入队，userMessage 由 user message_end 捕获。 */
+/** 一条待落盘映射：clientUuid、提交内容摘要与投递形态在 input（排队时刻）入队，userMessage 由 user message_end 捕获。 */
 interface PendingUserMapping { // oe-exempt:20261201:framework:模块内部队列项，单实现常态
   clientUuid: string
   digest: string
+  /** 提交时 InputEvent.streamingBehavior：非空 = 流式中排队的 steer/followUp 提交，undefined = idle 提交。 */
+  streamingBehavior?: InputEvent['streamingBehavior']
   userMessage?: object
 }
 
@@ -139,7 +148,11 @@ export function registerMsgIdMapper(pi: ExtensionAPI): void {
         })
         return { action: 'transform' as const, text: submitted }
       }
-      pendingMappings.push({ clientUuid, digest: digestOf(submitted) }) // PRUNE-B4-1-QUEUE-GUARD
+      pendingMappings.push({
+        clientUuid,
+        digest: digestOf(submitted),
+        streamingBehavior: event.streamingBehavior, // 归属证据门槛的判定依据（idle 提交为 undefined）
+      }) // PRUNE-B4-1-QUEUE-GUARD
       return { action: 'transform' as const, text: submitted }
     } catch (error) {
       logger.error('input hook error', { detail: String(error) })
@@ -173,10 +186,17 @@ export function registerMsgIdMapper(pi: ExtensionAPI): void {
         return undefined
       }
       // ③ 顺序捕获兜底：摘要不命中 = pi 在 input 钩子后改写了持久化文本（非流式 prompt
-      // 的图片归一化提示追加〔PS-109〕/ `/skill:` 展开为 `<skill …>` 块 / 提示模板展开），
-      // 按队列顺序绑定队头——
+      // 的图片归一化提示追加〔PS-109〕/ `/skill:` 展开为 `<skill …>` 块 / 提示模板展开）。
       // 摘要只作幽灵证据，不作捕获前提（RV2-3：纯摘要捕获让改写类提示永不绑定）。
-      pendingMappings[headIndex]!.userMessage = message // PRUNE5-RV2-3-ORDER-CAPTURE-GUARD
+      // 归属证据门槛：队头是 steer/followUp 排队提交时，本条落盘消息可能不是队头的——
+      // extension 注入消息无标记不进队列、又先于排队 prompt drain 落盘，无条件绑定把
+      // 队头 clientUuid 错绑到注入消息并经 flush 对象身份反查落盘（队头真实映射永久
+      // 丢失）。跳过绑定保留待下一钩子（改写类排队提示的映射就此丢失：重载不回填，
+      // 方向安全；队列上限兜底内存）。idle 提交（streamingBehavior undefined）后紧随
+      // 落盘的就是本条用户消息，保留顺序捕获。
+      if (pendingMappings[headIndex]!.streamingBehavior === undefined) {
+        pendingMappings[headIndex]!.userMessage = message // PRUNE5-RV2-3-ORDER-CAPTURE-GUARD
+      }
     } catch (error) {
       logger.error('message_end hook error', { detail: String(error) })
     }
