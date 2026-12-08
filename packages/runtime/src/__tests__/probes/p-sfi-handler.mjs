@@ -32,7 +32,7 @@
  * 运行：pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-sfi-handler.mjs SFI-E1
  * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
  */
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -155,7 +155,8 @@ function makeRespondDouble() {
   return { fn, calls, payloads }
 }
 
-/** ArchiveService 替身：listArchiveEntries 返回注入簿记（E 组布尔形态 = 空；L 组传簿记数组）+ archive 记录调用（放行侧行为证明用） */
+/** ArchiveService 替身：listArchiveEntries 返回注入簿记（E 组布尔形态 = 空；L 组传簿记数组）+ archive 记录调用（放行侧行为证明用）。
+ *  archiveRoot = 真实临时目录（card-05-4：handler includeArchived 前置校验归档根可读性，替身缺字段会被判不可读而拒列表） */
 function makeArchiveDouble(entries = []) {
   const bookkeeping = Array.isArray(entries) ? entries : []
   const calls = { archive: [] }
@@ -163,6 +164,7 @@ function makeArchiveDouble(entries = []) {
     svc: {
       listArchiveEntries: () => bookkeeping,
       archive: async (sessionId) => { calls.archive.push(sessionId) },
+      archiveRoot: mkdtempSync(join(tmpdir(), 'sfi-probe-arch-')),
     },
     calls,
   }
@@ -257,13 +259,13 @@ async function sfiE3() {
   await a.handler.handle('r1', 'sid-parent-e3', 'send', { sessionId: SID, prompt: 'x', notifyId: notifyId('e3') })
   assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found', hint: HINT }, 'send respond')
   await a.handler.handle('r2', 'sid-parent-e3', 'history', { sessionId: SID })
-  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found' }, 'history respond')
+  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found', hint: HINT }, 'history respond')
   await a.handler.handle('r3', 'sid-parent-e3', 'abort', { sessionId: SID })
-  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found' }, 'abort respond')
+  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found', hint: HINT }, 'abort respond')
   await a.handler.handle('r4', 'sid-parent-e3', 'delete', { sessionId: SID })
-  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found' }, 'delete respond')
+  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found', hint: HINT }, 'delete respond')
   await a.handler.handle('r5', 'sid-parent-e3', 'archive', { sessionId: SID })
-  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found' }, 'archive respond')
+  assertDeepEqual(lastPayload(a.respond).body, { error: 'target session not found', hint: HINT }, 'archive respond')
   assert(a.session.calls.delete.length === 0, 'delete must not be called for unregistered target')
   assert(a.archive.calls.archive.length === 0, 'archive must not be called for unregistered target')
   await a.handler.handle('r6', 'sid-parent-e3', 'status', { sessionId: SID })
@@ -621,12 +623,17 @@ async function sfiC2() {
   }
 }
 
-/** SFI-C3 settle 提取裁决：在册债权 + sessionFile 在位 → 读文件返回 error → settle respond 'failed'（不再 completed）；无在册债权 → null 且不读文件（短路） */
+/** SFI-C3 settle 提取裁决：在册债权 + sessionFile 在位（真实可读文件）→ 读文件返回 error → settle respond 'failed'（不再 completed）；无在册债权 → null 且不读文件（短路）。
+ *  sessionFile 必须是真实存在的常规文件：card-05-1/DR2-1 修复后，stat 缺失/损坏依据在探测段就 fail-visible，不进 readOutcome——
+ *  要验证「在册债权 → 读 outcome」主路径，文件需真实在盘且尾行 JSON 合法。 */
 async function sfiC3() {
   const U = 's-user-c3' // spawnSource 'user' 的目标（旧 spawnSource 判据下不读 outcome → completed 谎报；新判据按在册债权读）
   const PARENT = 'sid-parent-c3'
+  const c3dir = mkdtempSync(join(tmpdir(), 'sfi-probe-c3-'))
+  const sessionFile = join(c3dir, 'fake.jsonl')
+  writeFileSync(sessionFile, '{"type":"user","text":"seed"}\n')
   const a = await assemble({
-    session: { memory: new Map([[U, summary({ id: U, status: 'idle', spawnSource: 'user', sessionFile: '/sfi/c3/fake.jsonl' })]]) },
+    session: { memory: new Map([[U, summary({ id: U, status: 'idle', spawnSource: 'user', sessionFile })]]) },
   })
   const nid = notifyId('c3')
   assertDeepEqual(a.claims.arm({ parentSid: PARENT, notifyId: nid, kind: 'claim', sessionId: U }), { ok: true }, 'arm')
@@ -639,7 +646,7 @@ async function sfiC3() {
     return 'error'
   })
   assert(outcome === 'error', `adjudicated outcome should be 'error', got ${outcome}`)
-  assertDeepEqual(readCalls, ['/sfi/c3/fake.jsonl'], 'readOutcome called exactly once with summary.sessionFile')
+  assertDeepEqual(readCalls, [sessionFile], 'readOutcome called exactly once with summary.sessionFile')
   const batch = a.claims.settle(U, outcome)
   assert(batch.targets.length === 1, `settled target should exist, got ${batch.targets.length}`)
   a.deliverRespondTargets(a.claims, batch.targets, a.handler.watchRespond)
@@ -649,7 +656,7 @@ async function sfiC3() {
     'settle respond reason must be failed (error outcome adjudicated from claims, not completed)',
   )
   // 形态 B：无在册债权的会话 → 助手返回 null 且不读文件（短路保持；sessionFile 在位也不读）
-  const noClaim = summary({ id: 's-noclaim-c3', status: 'idle', spawnSource: 'user', sessionFile: '/sfi/c3/never.jsonl' })
+  const noClaim = summary({ id: 's-noclaim-c3', status: 'idle', spawnSource: 'user', sessionFile })
   const readCallsB = []
   const outcomeB = a.extractSettleOutcomeFor(a.claims, 's-noclaim-c3', noClaim, (p) => {
     readCallsB.push(p)
