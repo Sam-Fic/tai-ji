@@ -19,11 +19,11 @@
  *   level → `Z.ai`）。
  */
 
-import type { QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaWindow } from '@taiji/shared'
+import type { QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaWindow } from '@taiji/shared/quota-types'
 import { INFINITE_WIN, isFailReason, isRecord, isoResetRemaining, numericField } from './types.js'
 import { isHeaderFromsValid, resolveHeaderFroms, type HeaderFrom } from './header-froms.js'
 import { fetchAuxiliaryRequests, fetchPrimary } from './declarative-fetch.js'
-import { normalizeCookieHeader } from '@taiji/shared'
+import { normalizeCookieHeader } from '@taiji/shared/quota-types'
 
 /** 动态请求头来源（2026-10 泛化，替代原 precondition 单通道；实现与 guard 在 header-froms.ts）。 */
 export type DeclarativeHeaderFrom = HeaderFrom

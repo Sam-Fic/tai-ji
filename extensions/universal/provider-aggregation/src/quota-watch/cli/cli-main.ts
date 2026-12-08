@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 守望 CLI 入口（G7：并入 taiji 仓，构建期直接 import 本仓 declarative-engine 内核，
+ * 守望 CLI 入口（G7：并入 taiji 仓，构建期直接 import 能力层包的声明式引擎内核，
  * 消灭对 quota-wait 技能目录副本的依赖）。
  *
  * 进程形态：由 provider-aggregation 扩展 detached spawn 的独立 node 进程（打包态经
@@ -22,12 +22,13 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// 构建期 import 本仓引擎内核（bundle-extensions.mjs 单文件构建全量 inline；TS 源码形态
-// 仅供类型检查，运行形态恒为预构建产物）。跨树消费必须走包名 import（devDependencies
-// 声明 @taiji/runtime workspace 链接解析；依赖边登记于 extension-dependencies.json，
-// eslint 禁生产码相对路径跳出包根三道面同守），禁相对路径指源。
-import { runDeclarativeFetcher, type DeclarativeFetcherConfig } from '@taiji/runtime/src/services/quota-providers/declarative-engine.js'
-import { setQuotaEngineWarnSink } from '@taiji/runtime/src/services/quota-providers/types.js'
+// 构建期 import 能力层包引擎内核（bundle-extensions.mjs 单文件构建全量 inline；TS 源码
+// 形态仅供类型检查，运行形态恒为预构建产物）。跨树消费必须走包名 import（devDependencies
+// 声明 @taiji/quota-fetchers workspace 链接解析；eslint 禁生产码相对路径跳出包根同守），
+// 禁相对路径指源；能力层包零 runtime 依赖，pi 子树准入纯度由 C-ext-31 产物补扫 + 守望
+// 静态扫描 cli-package-import 模式同守。
+import { runDeclarativeFetcher, type DeclarativeFetcherConfig } from '@taiji/quota-fetchers'
+import { setQuotaEngineWarnSink } from '@taiji/quota-fetchers'
 
 import {
   CLI_EXIT_BAD_FRAME,

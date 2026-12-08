@@ -18,6 +18,10 @@
       "types": "./src/quota-presets.ts",
       "import": "./src/quota-presets.ts"
     },
+    "./quota-types": {
+      "types": "./src/quota-types.ts",
+      "import": "./src/quota-types.ts"
+    },
     "./paths": {
       "types": "./src/paths.ts",
       "import": "./src/paths.ts"

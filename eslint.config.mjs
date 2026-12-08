@@ -1022,7 +1022,7 @@ export default [
   // [gate static-gate 2026-10] 净代码行 519 > 500（base 上限），微超即提额先例
   // （session-service 634→650 同型）抬到 540。提额而非 off：保留软上限告警，超限即再暴露，勿再增行。
   {
-    files: ['packages/runtime/src/services/quota-providers/declarative-engine.ts'],
+    files: ['packages/quota-fetchers/src/declarative-engine.ts'],
     rules: {
       'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
     },

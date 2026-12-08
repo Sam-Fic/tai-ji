@@ -10,7 +10,7 @@
  */
 
 import type { QuotaFetchFailureReason } from './types.js'
-import { extractQuotaWorkspaceId } from '@taiji/shared'
+import { extractQuotaWorkspaceId } from '@taiji/shared/quota-types'
 import { isFailReason, isRecord } from './types.js'
 
 /** headerFroms 元素（与 declarative-engine DeclarativeHeaderFrom 同构；经 engine 类型再导出）。 */

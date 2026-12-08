@@ -12,7 +12,7 @@
 
 import type { ProviderQuotaFetcher, QuotaAuthKind, QuotaFetchOutcome, QuotaFetcherConfig } from './types.js'
 import { INFINITE_WIN, fetchQuotaJson, isRecord, numericField, withSetCookies } from './types.js'
-import { normalizeCookieHeader } from '@taiji/shared'
+import { normalizeCookieHeader } from '@taiji/shared/quota-types'
 
 const FETCH_TIMEOUT_MS = 8000
 

@@ -215,8 +215,9 @@ const QUOTA_WATCH_CLI_ENTRY = join(
 	"cli-main.ts",
 );
 const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider-aggregation", "quota-watch-cli.js");
-/** runtime fetcher 基线配置（扩展 assets 副本的漂移对拍源）。 */
-const RUNTIME_BASELINE_FETCHERS_JSON = join(REPO_ROOT, "packages", "runtime", "src", "services", "quota-providers", "baseline-fetchers.json");
+/** 能力层 fetcher 基线配置（扩展 assets 副本的漂移对拍源；quota-fetchers-layer 主干后
+ * 基线单源在 packages/quota-fetchers/src/，runtime 与扩展都经该包消费）。 */
+const RUNTIME_BASELINE_FETCHERS_JSON = join(REPO_ROOT, "packages", "quota-fetchers", "src", "baseline-fetchers.json");
 const EXTENSION_BASELINE_FETCHERS_JSON = join(REPO_ROOT, "extensions", "universal", "provider-aggregation", "assets", "quota-fetchers-baseline.json");
 
 const SUBAGENT_CORE_WORKFLOWS_DIR = join(REPO_ROOT, "packages", "subagent-core", "workflows");
@@ -463,7 +464,7 @@ async function assertBaselineNotDrifted() {
 	if (normalized(runtime) !== normalized(extension)) {
 		throw new Error(
 			`quota-fetchers baseline drifted: ${EXTENSION_BASELINE_FETCHERS_JSON} 与 ${RUNTIME_BASELINE_FETCHERS_JSON} 不等值\n` +
-				`恢复：把 packages/runtime/src/services/quota-providers/baseline-fetchers.json 同步复制到 extensions/universal/provider-aggregation/assets/quota-fetchers-baseline.json 后重试`,
+				`恢复：把 packages/quota-fetchers/src/baseline-fetchers.json 同步复制到 extensions/universal/provider-aggregation/assets/quota-fetchers-baseline.json 后重试`,
 		);
 	}
 }
@@ -472,10 +473,9 @@ async function assertBaselineNotDrifted() {
  * 守望 CLI 专项构建（G7：扩展自带 CLI——单文件 ES 产物，staged 与 index.js 同目录随
  * 应用打包；运行形态恒为本产物，TS 源码仅供类型检查）。与引擎包 build 同形态（独立
  * build + 全量 inline），另有两点差异：
- *  - alias '@taiji/shared' → shared quota-types.ts：引擎内核（declarative-engine 族）
- *    的 shared 值依赖只有 normalizeCookieHeader / extractQuotaWorkspaceId 两个纯函数，
- *    裸根 barrel 会连带 paths.ts 准入检查代码入产物（C-ext-31 禁入物）——alias 钉到
- *    纯模块。内核未来新增其它 shared 值 import 时此处缺失导出即构建红灯（fail-fast）。
+ *  - 无别名：CLI 只 import 能力层包 @taiji/quota-fetchers，该包对 shared 仅走子路径
+ *    纯模块（quota-types / quota-presets，C-ext-31 禁入物不在依赖图内）——裸根别名
+ *    特例随能力下沉退役（quota-fetchers-layer 主干）。
  *  - 产物名非 index.js：pi manifest 不引用它（loader 不加载），仅由扩展在 /quota-wait
  *    时经执行器矩阵 spawn；因此 C-ext-31 门禁对其单独补扫（下方 findPiEnvAdmissionGuardMarker）。
  */
@@ -490,7 +490,6 @@ async function bundleQuotaWatchCli() {
 		target: "node18",
 		sourcemap: true,
 		keepNames: true,
-		alias: { "@taiji/shared": join(REPO_ROOT, "packages/shared/src/quota-types.ts") },
 		outfile: QUOTA_WATCH_CLI_OUTFILE,
 		logLevel: "warning",
 	});

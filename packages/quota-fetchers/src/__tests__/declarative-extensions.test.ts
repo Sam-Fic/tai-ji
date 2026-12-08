@@ -12,15 +12,16 @@
  * - 窗口映射：fiveHour ← fiveHourUsageLeftRate；week ← weeklyUsageLeftRate；
  *   month ← subscriptionCreditLeftRate + creditBuckets[type=SUBSCRIPTION] 绝对量
  *
- * 运行：cd packages/runtime && npx vitest run src/services/quota-providers/__tests__/declarative-extensions.test.ts
+ * 运行：cd packages/quota-fetchers && npx vitest run src/__tests__/declarative-extensions.test.ts
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../infra/logger.js', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}))
+import { buildQuotaFetcherRegistry } from '../index.js'
+import type { ProviderQuotaFetcher } from '../types.js'
 
-import { getQuotaFetcher } from '../index.js'
+// 装配（G2 薄适配后）：包内测试直驱纯注册表构建（overlay undefined = 纯基线）。
+const registry = buildQuotaFetcherRegistry()
+const getQuotaFetcher = (id: string): ProviderQuotaFetcher | null => registry.get(id)
 
 const stepfunFetcher = getQuotaFetcher('stepfun')!
 const opencodeFetcher = getQuotaFetcher('opencode-go')!
