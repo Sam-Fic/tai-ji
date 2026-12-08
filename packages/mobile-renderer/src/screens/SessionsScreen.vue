@@ -21,7 +21,7 @@
 // 「加载|骨架行；不显示假数据」/AC-20，纯 CSS 无定时器）。
 import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Clock, FolderClosed, MessageSquare, Plus, Search, SlidersHorizontal, Activity } from '@lucide/vue'
+import { MessageSquare, Plus, Search, SlidersHorizontal } from '@lucide/vue'
 import { Button, EmptyState, Input } from '@taiji/ui'
 import type { MobileGroupingDeps, MobileSessionRowModel } from '../shell/sessions-runtime'
 import {
@@ -41,7 +41,7 @@ import {
   sessionStore,
 } from '../shell/app-runtime'
 import { hasRunningSubagents } from '../shell/subagent-records'
-import { groupedList, matchesQuery as matchQuery, projectGroupDisplayName, projectGroupLabel, useSessionGroupMode, type SessionGroupMode } from '../shell/grouping'
+import { groupedList, matchesQuery as matchQuery, projectGroupDisplayName, projectGroupLabel, useSessionGroupMode } from '../shell/grouping'
 import { navigateRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
 import { markSessionVisited } from '../shell/sessions-runtime'
@@ -264,13 +264,16 @@ function onRowActions(session: SessionSummary): void {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-testid="sessions-screen">
-    <!-- 屏头：设置入口（36px 低强调圆钮，spec §10.2）+ 标题 + 新建入口（44px 触控档）；
-         页头不显示版本号（版本信息只放设置页「关于」——阶段 3 分组交付） -->
+    <!-- 屏头：设置入口（36px 低强调容器钮）+ 屏级标题（§13.2 --m-text-display）+ 分组切换与
+         新建入口（44px 触控档）；页头不显示版本号（版本信息只放设置页「关于」） -->
     <div class="flex shrink-0 items-center justify-between px-3 pt-1 pb-1">
       <div class="flex min-w-0 items-center gap-2">
+        <!-- spec §9.1.2「36px 低强调圆形按钮」与原型 radius 10px 圆角方形冲突——取原型：
+             10px 圆角（§13.3 封闭刻度档）+ --surface 底 + 1px --border；图标 16px 达 ≥16px -->
         <Button
-          variant="ghost"
+          variant="secondary"
           size="icon-36"
+          class="rounded-[10px] bg-surface"
           data-testid="sessions-settings"
           :aria-label="t('mobile.settings.title')"
           :title="t('mobile.settings.title')"
@@ -278,24 +281,26 @@ function onRowActions(session: SessionSummary): void {
         >
           <SlidersHorizontal class="size-4" />
         </Button>
-        <h1 class="min-w-0 truncate text-base font-semibold text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
+        <!-- 屏级标题（spec §13.2 L979：--m-text-display 22px / 700，行高标题档 1.32） -->
+        <h1 class="min-w-0 truncate text-[length:var(--m-text-display)] font-bold leading-[var(--m-leading-tight)] text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
       </div>
       <div class="flex items-center gap-1">
-        <!-- 分组三段切换（spec §9.1.2-3：新建左侧、尺寸略小、垂直居中；互斥 aria-pressed） -->
+        <!-- 分组三段切换（spec §9.1.2-3/L303、§9.1.6 L350：文字标签「按时间 / 按项目 / 按状态」。
+             spec「尺寸略小于新建按钮」落型 = 容器热区 44px（--m-tap）+ 视觉字号 --m-text-cap 12px
+             （§13.2 11-13px 档，calc 缩放）；互斥 aria-pressed 保留（§9.1.6） -->
         <div class="flex items-center rounded-md border border-neutral-line bg-surface" data-testid="sessions-group-switch" role="group">
           <!-- taste:allow-native-button 分段控件（aria-pressed 互斥语义，@taiji/ui Button 无分段形态——DirSelectPopover 先例同通道） -->
           <button
-            v-for="seg in ([['time', Clock], ['project', FolderClosed], ['status', Activity]] as const)"
-            :key="seg[0]"
+            v-for="seg in (['time', 'project', 'status'] as const)"
+            :key="seg"
             type="button"
-            class="flex h-11 items-center gap-0.5 rounded-md px-1.5 text-xs transition-colors"
-            :class="groupModeRef === seg[0] ? 'bg-accent-soft text-accent' : 'text-neutral-mid hover:text-neutral-fg'"
-            :data-testid="`sessions-group-${seg[0]}`"
-            :aria-pressed="groupModeRef === seg[0]"
-            :aria-label="t(`mobile.sessions.groupMode_${seg[0]}`)"
-            @click="setGroupMode(seg[0] as SessionGroupMode)"
+            class="flex h-[44px] items-center rounded-md px-2 text-[length:var(--m-text-cap)] font-medium transition-colors"
+            :class="groupModeRef === seg ? 'bg-accent-soft text-accent' : 'text-neutral-mid hover:text-neutral-fg'"
+            :data-testid="`sessions-group-${seg}`"
+            :aria-pressed="groupModeRef === seg"
+            @click="setGroupMode(seg)"
           >
-            <component :is="seg[1]" class="size-3.5" />
+            {{ t(`mobile.sessions.groupMode_${seg}`) }}
           </button>
         </div>
         <Button
@@ -311,9 +316,22 @@ function onRowActions(session: SessionSummary): void {
       </div>
     </div>
 
-    <!-- 搜索框 -->
-    <div class="shrink-0 px-3 pb-2">
-      <Input v-model="query" :placeholder="t('mobile.sessions.searchPlaceholder')" data-testid="sessions-search" />
+    <!-- 搜索框（spec §9.1.2-2/§13.3：高 44px、radius 12px、页边距 16px、占位字号 --m-text-callout 15px；
+         左侧 18px --dim 放大镜，Input 原语几何经 class 覆写、绝对 px 防 rem 漂移） -->
+    <div class="shrink-0 px-4 pb-2">
+      <div class="relative">
+        <Search
+          class="pointer-events-none absolute top-1/2 left-[12px] size-[18px] -translate-y-1/2 text-neutral-dim"
+          aria-hidden="true"
+          data-testid="sessions-search-icon"
+        />
+        <Input
+          v-model="query"
+          :placeholder="t('mobile.sessions.searchPlaceholder')"
+          class="h-[44px] rounded-lg pl-[38px] pr-[12px] text-[length:var(--m-text-callout)]"
+          data-testid="sessions-search"
+        />
+      </div>
     </div>
 
     <!-- 列表体（滚动容器：卸载前记录/挂载回填 scrollTop，§6.7 滚动位置恢复；触摸下拉刷新 B9） -->

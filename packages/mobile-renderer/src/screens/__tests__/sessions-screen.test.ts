@@ -137,14 +137,35 @@ afterEach(() => {
 })
 
 describe('SessionsScreen（使用者视角 DOM 断言）', () => {
-  it('首屏冒烟：屏头/搜索/分组结构元素在场，未订阅 active 行归「进行中」组', async () => {
+  it('首屏冒烟：屏头/搜索/分组结构元素在场，未订阅 active 行归「进行中」组；Wave-B 屏头形态（标题 22px/700、文字标签分组、容器钮设置、44px 搜索框）', async () => {
     const wrapper = await mountScreen()
     expect(wrapper.find('[data-testid="sessions-screen"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-search"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-new-task"]').exists()).toBe(true)
-    // 分组三段切换默认在场（r2-s3 G1；默认 time 模式）
+    // 屏级标题形态（spec §13.2 L979：--m-text-display 22px / 700——Wave-B 形态断言）
+    const title = wrapper.find('h1')
+    expect(title.classes()).toContain('font-bold')
+    expect(title.classes().join(' ')).toContain('m-text-display')
+    // 设置入口容器钮形态（原型 10px 圆角 + --surface 底 + 1px --border；图标 16px ≥16px）
+    const settingsBtn = wrapper.find('[data-testid="sessions-settings"]')
+    expect(settingsBtn.classes().join(' ')).toContain('rounded-[10px]')
+    expect(settingsBtn.classes()).toContain('bg-surface')
+    expect(settingsBtn.classes()).toContain('border')
+    expect(settingsBtn.find('svg').classes()).toContain('size-4')
+    // 搜索框形态（高 44px / radius 12px / 左侧 --dim 18px 放大镜；占位字号 --m-text-callout）
+    const searchInput = wrapper.find('[data-testid="sessions-search"]')
+    expect(searchInput.classes().join(' ')).toContain('h-[44px]')
+    expect(searchInput.classes().join(' ')).toContain('rounded-lg')
+    expect(searchInput.classes().join(' ')).toContain('m-text-callout')
+    const searchIcon = wrapper.find('[data-testid="sessions-search-icon"]')
+    expect(searchIcon.exists()).toBe(true)
+    expect(searchIcon.classes()).toContain('text-neutral-dim')
+    // 分组三段切换默认在场（r2-s3 G1；默认 time 模式）+ 文字标签形态（spec §9.1.2-3 L303/L350）
     expect(wrapper.find('[data-testid="sessions-group-switch"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-group-time"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="sessions-group-time"]').text()).toBe('按时间')
+    expect(wrapper.find('[data-testid="sessions-group-project"]').text()).toBe('按项目')
+    expect(wrapper.find('[data-testid="sessions-group-status"]').text()).toBe('按状态')
     // 双源分组语义保持：未订阅 active 行与 done 行同落「today」组（time 模式日界桶），active 置顶
     const todayGroup = wrapper.find('[data-testid="sessions-group-today"]')
     expect(todayGroup.exists()).toBe(true)
@@ -155,13 +176,16 @@ describe('SessionsScreen（使用者视角 DOM 断言）', () => {
     wrapper.unmount()
   })
 
-  it('status 模式切换：运行行归「运行中」组、dead 行归「已结束」组；dead 行无 pill（D7 边界）', async () => {
+  it('status 模式切换：运行行归「运行中」组、dead 行归「已停止」组；组头用词与聊天页头统一；dead 行无 pill（D7 边界）', async () => {
     const wrapper = await mountScreen()
     await wrapper.find('[data-testid="sessions-group-status"]').trigger('click')
     const runningGroup = wrapper.find('[data-testid="sessions-group-running"]')
     const settledGroup = wrapper.find('[data-testid="sessions-group-settled"]')
     expect(runningGroup.exists()).toBe(true)
     expect(settledGroup.exists()).toBe(true)
+    // 组头用词（spec §9.1.2-4 L312：按状态 = 运行中 / 待回答 / 已停止——与聊天页头同词表）
+    expect(settledGroup.find('h2').text()).toBe('已停止 · 2')
+    expect(runningGroup.find('h2').text()).toBe('运行中 · 1')
     expect(runningGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
     expect(settledGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
     expect(settledGroup.find('[data-testid="session-row-s-dead"]').exists()).toBe(true)
