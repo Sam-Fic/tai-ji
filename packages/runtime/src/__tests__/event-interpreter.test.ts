@@ -843,12 +843,17 @@ function createDiffMock() {
     computeLineCounts(
       changes: FileChange[],
       numstatMapArg: Map<string, { add: number | undefined; del: number | undefined; path: string }> | null,
+      writeContentsArg?: Map<string, string>,
     ): void {
       for (const c of changes) {
         const ns = numstatMapArg?.get(c.filePath)
         if (ns) {
           if (ns.add !== undefined) c.addLines = ns.add
           if (ns.del !== undefined) c.delLines = ns.del
+        } else if (writeContentsArg) {
+          // untracked 回退（真实现 file-change-reconciler :132-137 同式）
+          const content = writeContentsArg.get(c.filePath)
+          if (typeof content === 'string' && content !== '') c.addLines = content.split('\n').length
         }
       }
     },
@@ -900,6 +905,56 @@ const TURN_END = (): PiTranslatedEvent => ({
   kind: 'turn-end',
   message: { type: 'message.complete', payload: { sessionId: 's1' } } as ServerMessage,
   stopReason: 'end',
+})
+
+describe('writeContents 捕获（untracked 行数回退——parity 循环 P1 修复）', () => {
+  const WRITE_TOOL_START = (toolCallId: string): PiTranslatedEvent => ({
+    kind: 'tool-call-start',
+    toolCallId,
+    toolName: 'write',
+    input: { path: 'notes.md', content: '# 截图用笔记\n\n变更集卡演示文件。\n' },
+    entry: {
+      type: 'toolCall',
+      toolCallId,
+      toolName: 'write',
+      arguments: { path: 'notes.md', content: '# 截图用笔记' },
+      timestamp: new Date(0).toISOString(),
+    },
+  })
+
+  it('write tool-call-start 捕获 content → untracked 文件 file_changes 帧带 addLines（numstat 不报告 untracked）', async () => {
+    const mock = createDiffMock()
+    mock.setNumstat(null) // numstat 不报告 untracked
+    mock.setBehaviors([snap({ 'notes.md': 'added' })])
+    const { interp, sent } = makeFcInterpreter(mock.impl)
+
+    interp.interpret([TURN_START('m1'), WRITE_TOOL_START('t-w'), TURN_END()])
+    await flushMicrotasks()
+
+    const fc = sent.find((m) => m.type === 'message.file_changes')?.payload as
+      | { fileChanges: FileChange[] }
+      | undefined
+    expect(fc).toBeDefined()
+    // content 尾随换行的 split('\n').length = 4 段（真实现 reconciler 原式同语义）——
+    // 比例条/逐文件 +/− 的数据源
+    expect(fc?.fileChanges[0].addLines).toBe(4)
+    expect(fc?.fileChanges[0].status).toBe('added')
+  })
+
+  it('无 write toolCall-start（纯 read 轮）→ untracked 文件无 addLines（回退不误伤）', async () => {
+    const mock = createDiffMock()
+    mock.setNumstat(null)
+    mock.setBehaviors([snap({ 'notes.md': 'added' })])
+    const { interp, sent } = makeFcInterpreter(mock.impl)
+
+    interp.interpret([TURN_START('m1'), TURN_END()])
+    await flushMicrotasks()
+
+    const fc = sent.find((m) => m.type === 'message.file_changes')?.payload as
+      | { fileChanges: FileChange[] }
+      | undefined
+    expect(fc?.fileChanges[0].addLines).toBeUndefined()
+  })
 })
 
 describe('EventInterpreter file_changes 帧序（W18 D3-3）', () => {

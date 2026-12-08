@@ -165,7 +165,9 @@ function onKeydown(e: KeyboardEvent): void {
       >
         <span class="max-w-40 truncate">{{ modelShortName ?? t('mobile.composer.modelUnknown') }}</span>
       </button>
-      <!-- 上下文纯环（Wave-C：原「○ 0%」pill 改纯环形态——usage 未知只画底环，有值叠加绿弧） -->
+      <span class="min-w-0 flex-1" />
+      <!-- 上下文纯环（Wave-C：原「○ 0%」pill 改纯环形态——usage 未知只画底环，有值叠加绿弧；
+           P2-N2 复查归位右侧簇：与回形针相邻靠右，原型 .composer-meta 形态） -->
       <span
         class="flex min-h-11 min-w-11 items-center justify-center"
         data-testid="mobile-composer-context-chip"
@@ -181,7 +183,6 @@ function onKeydown(e: KeyboardEvent): void {
           />
         </svg>
       </span>
-      <span class="min-w-0 flex-1" />
       <!-- 附件容器钮（Wave-C §9.2.5-1：44px 容器钮 radius 10；隐藏 input accept=image/*） -->
       <!-- taste:allow-native-button meta 行内嵌回形针 icon 钮（数量角标绝对定位形态） -->
       <button

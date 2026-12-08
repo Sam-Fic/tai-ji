@@ -390,7 +390,7 @@ function onRowActions(session: SessionSummary): void {
         :title="t('mobile.sessionList.empty')"
         :description="t('mobile.sessions.emptyDescription')"
       >
-        <Button data-testid="sessions-empty-new-task" @click="emit('new-task')">
+        <Button data-testid="sessions-empty-new-task" class="h-11" @click="emit('new-task')">
           {{ t('mobile.sessionList.newTask') }}
         </Button>
       </EmptyState>
