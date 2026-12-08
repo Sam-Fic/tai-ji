@@ -735,6 +735,16 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return result
   }
 
+  /**
+   * [i2] filelog 模式进入收口（三进入点共用：快照整体替换 / prepend 基线 / 记录帧门控）：
+   * 置位 fileLogMode 并清 inflight 计数——filelog 的确认路径走规则 2/3 按键收口（不派发
+   * legacy effects 的 message_end 减点），legacy 阶段残留的确认基线在本分区永无抵消点。
+   */
+  function enterFileLogMode(sessionId: string, st: SessionFoldState): void {
+    st.fileLogMode = true
+    clearInflight(sessionId)
+  }
+
   function applyFileLogPrepend(sessionId: string, st: SessionFoldState, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const incoming = snapshot.pathVersion
     if (incoming === undefined) {
@@ -765,7 +775,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // filelog F15：prepend 先于首个快照到达时也建立 pathVersion/fileLogMode 基线——不落盘会让
     // 后续 hint 帧回退 legacy 分支、且下一次同 pathVersion 全量快照被误判 pathChanged 丢掉已前插页。
     st.pathVersion = incoming
-    st.fileLogMode = true
+    enterFileLogMode(sessionId, st) // [i2] 模式进入收口（F15 prepend 基线同点）
     st.windowStartOrdinal = windowStart
     rebuildFileLogProjection(sessionId, st)
     if (window) setHistoryWindow(sessionId, window)
@@ -960,7 +970,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // pending 段整体信任（规则 1），残余靠下一次快照整体替换清除。
     st.inflight = inflight
     st.pathVersion = incoming
-    st.fileLogMode = true
+    enterFileLogMode(sessionId, st) // [i2] 模式进入收口
     st.watermark = watermark
     // [chat-flow-v2 M3] 快照权威置入模型切换行基线（确认路径出行判据的初始值）
     st.lastModel = snapshot.lastModel
@@ -1740,7 +1750,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (existing?.fileLogMode === true || existing?.pathVersion !== undefined || frame.type === 'message.entry_appended'
       || (frame.type === 'message.message_end' && typeof (frame.payload as { ordinal?: unknown }).ordinal === 'number')) {
       const st = existing ?? getFoldState(sessionId)
-      st.fileLogMode = true
+      enterFileLogMode(sessionId, st) // [i2] 模式进入收口（记录帧门控进入点）
       applyFileLogRecord(sessionId, frame)
       return
     }
@@ -1937,6 +1947,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    */
   function incrementInflight(sessionId: string, n = 1): void {
     if (n <= 0) return
+    // [i2] filelog 分区空操作：本分区确认路径走规则 2/3 按键收口（applyFileLogRecord 不把
+    // message_end 派发 legacy effects，减点不可达），计数恒只增不减——直接不记。
+    const st = foldStates.get(sessionId)
+    if (st !== undefined && (st.fileLogMode === true || st.pathVersion !== undefined)) return
     inflightCounts.value = new Map(inflightCounts.value).set(sessionId, getInflight(sessionId) + n)
   }
 

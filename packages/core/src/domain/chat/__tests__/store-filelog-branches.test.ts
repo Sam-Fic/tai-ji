@@ -720,6 +720,25 @@ describe('子代理定向气泡通道一致（m1）', () => {
   })
 })
 
+describe('filelog 分区 inflight 记账（i2）', () => {
+  it('filelog 分区多次提交 incrementInflight 空操作：getInflight 恒 0', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
+    store.incrementInflight(SID, 1)
+    store.incrementInflight(SID, 1)
+    store.appendUser(SID, [{ type: 'text', text: 'x' }], 'u-i2')
+    expect(store.getInflight(SID)).toBe(0)
+  })
+
+  it('模式进入点收口：legacy 阶段计数在首个 filelog 快照到达时清零', () => {
+    const store = createChatStore()
+    store.incrementInflight(SID, 2)
+    expect(store.getInflight(SID)).toBe(2)
+    store.applySnapshot(SID, snapshotOf({ watermark: 1, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    expect(store.getInflight(SID)).toBe(0)
+  })
+})
+
 describe('投影出口分支', () => {  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({
