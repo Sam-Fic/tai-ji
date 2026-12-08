@@ -1479,7 +1479,7 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 - **R2（id 来源）**：list 工具定名 `list_sessions`，列出全部。字段保留 `spawnSource` / `parentAgentSessionId` 供区分来源。已接受代价：调度模式预设 allowlist 与文档随改名同步；用户自定义预设里写的旧工具名失效（运行时不改写用户数据文件，按新名 `list_sessions` 改写即恢复）。
 - **R3（不可恢复删除）**：`delete_session` 开放到任意会话，保留 `USER-INITIATED ONLY` 文案约束（description 与 promptSnippet 双锚；模糊整理词归 `archive_session`）——运行时不圈定删除目标，文案即唯一约束。
 - **R4（自指寻址）**：全部放行，不特判。已接受后果：send(自己) 入队 intent=interrupt-at-turn-boundary，steer 在当前回合工具调用结束后、下一 LLM 调用前注入同一 run，成环由 LLM 自驱；同 turn `send_to_session(自己)`+watch 长挂 select 无超时，为登记在案的挂死变体；delete 自指命中既有 delete_generating 门（发起方回合生成中）错误回包、进程不死；abort 自指中止自身回合。
-- **R5（btw 旁路线）**：不算「任意 session」的操作目标——旁路线是操作主体不是操作目标，不进 `list_sessions` 与按 id 寻址语义（活跃 btw 线因内存有 summary 天然可按 id 放行，冷线回 not found，不补语义）。
+- **R5（btw 旁路线）**：不算「任意 session」的操作目标——旁路线是操作主体不是操作目标，不进 `list_sessions` 与按 id 寻址语义。**实现强制（修剪轮 card-06-1 修正）**：存在性判定与 status 双源查找对 `surface==='btw'` 一律判不存在（统一 `target session not found` 文案），六 action 全部拒绝——用户裁决「不能被操作」由代码落地，非「天然放行不补语义」（初稿表述与实现相反，finish 节点攻击 Q1 指出后修正）。
 
 **决策**：
 1. **归属门 → 存在性门**：send / history / status / abort / delete / archive 六个按 id 寻址 action 与 watch respond 前二次校验的判定谓词 = 目标在内存 summary 或 `listPersistedSessions()` 磁盘扫描面在册，与创建关系无关；发起方身份只取路由上下文 `parentSessionId`（watch params 封闭单键、params 伪造身份无效）。不存在 / 已删除 / 已归档统一报 `target session not found`（send 附 re-list hint；「不存在即拒绝」不因放开而弱化）；仅磁盘在册的冷会话 send/history/status 放行（send 经 ensureActive 惰性拉起、history 离线读、status 回扫描态），冷会话 abort 显式报 `target session is not running — nothing to abort`（不泄露内部文案）。
