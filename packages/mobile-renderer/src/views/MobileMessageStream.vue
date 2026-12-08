@@ -217,7 +217,7 @@ async function handleLoadMore(): Promise<void> {
   <div class="relative min-h-0 flex-1">
     <div
       ref="scrollEl"
-      class="h-full overflow-y-auto"
+      class="h-full overflow-y-auto px-4"
       data-testid="mobile-message-stream"
       :style="{ overflowAnchor: 'none' }"
     >
@@ -300,3 +300,34 @@ async function handleLoadMore(): Promise<void> {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Wave-A P0-2/P2 壳级覆盖（目标组件都在 ui 桌面共用，零改动——本块随
+   MobileMessageStream 子树仅移动壳生效，桌面快照字节不变；退役条件 =
+   mobile-ui-next Wave-D 在 ui 侧出移动档形态时整块删）。 */
+
+/* TurnMeta 运行呼吸弧改绝对定位退出布局流：inline 悬挂（15px 图标 + 10px gap =
+   25px）随流式起停横移轮头行并在窄屏挤占行宽。轮头行转 relative，弧锚行首垂直
+   居中；:has() 在场判定下按钮 19px 左距避让（25px 弧槽位 − 按钮自带 -mx-1.5 的
+   6px 负边距），文字落点与 inline 时代等值、settled 态不变。:has() 需 Safari
+   15.4+/Chromium 105+（壳 baseline 已要求 dvh/env 同代）。 */
+:deep([data-testid^='turn-meta-'] > div:first-child) {
+  position: relative;
+}
+:deep([data-testid^='turn-meta-'] > div:first-child > span:first-child) {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+:deep([data-testid^='turn-meta-'] > div:first-child:has(> span:first-child) > button) {
+  margin-left: 19px;
+}
+
+/* 正文行距（P2）：定义点在 ui MarkdownRenderer scoped（p/li 1.8，桌面同值不动），
+   移动正文 16px 档收敛 --m-leading-body 1.62（真机实测 1.8 → 29px 行距过疏）。 */
+:deep(.md-render p),
+:deep(.md-render li) {
+  line-height: var(--m-leading-body);
+}
+</style>

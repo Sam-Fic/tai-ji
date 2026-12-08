@@ -11,7 +11,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Square } from '@lucide/vue'
-import { Sheet } from '@taiji/ui'
+import { Button, Sheet } from '@taiji/ui'
 import { closeSheet, openSheet, type RunSettingsSheetPayload } from '../shell/sheet-manager'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
 import { turnObservationOf } from '../features/turn-observation'
@@ -144,8 +144,14 @@ async function onStop(): Promise<void> {
       </div>
     </dl>
 
-    <!-- 停止本轮（运行中可用；失败仅留痕不造假成功；已停止态不渲染——§9.2.9 一致性）。
-         destructive 变体 = 同款 bg-danger-soft 语义（原手写样式被原语收编，豁免通道退役） -->
+    <!-- 停止本轮（运行中可用；失败仅留痕不造假成功；已结束态不渲染——§9.2.9 一致性）。
+         destructive 变体 = 同款 bg-danger-soft 语义（原手写样式被原语收编，豁免通道退役）。
+         [Wave-A P0-3 修复] 此前 Button 未 import——SFC 编译期落 runtime resolveComponent
+         失败回退原生 button 元素：destructive 变体类（bg-danger-soft + danger-text 字色）与
+         原语 flex 布局全部丢失 → UA 默认黑字压面板底（1.7:1）+ 图标/文字分离。补 import
+         后恢复原语形态：danger-text 字色（--danger 78% 混 --neutral-fg 的白系档，AA）+
+         inline-flex items-center justify-center gap-2（图标与文字同行居中）；已结束态
+         去强调色逻辑（v-if=turnActive + ended 提示行）保持不变。 -->
     <Button
       v-if="turnActive"
       variant="destructive"

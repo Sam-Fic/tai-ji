@@ -62,3 +62,26 @@ export function countTurnToolCalls(messages: readonly Message[], fromIndex: numb
 export function turnStartIndexAt(messages: readonly Message[]): number {
   return Math.max(0, messages.length - 1)
 }
+
+/**
+ * 消息分区尾部是否以 assistant error 消息收尾（P2-20 重试链续轮判定因子一）：
+ * pi attempt 内自动重试的上一窗口以 error 收尾（attempt 级 finalizeSession('error')，
+ * retryStates 不清——回合仍在重试），重试续跑的重新上升沿据此与「上一轮正常收尾后
+ * 的新回合」（bg-notify 续跑等，尾部为 complete）区分。
+ */
+export function endsWithErrorAssistant(messages: readonly Message[]): boolean {
+  const last = messages[messages.length - 1]
+  return !!last && last.role === 'assistant' && last.status === 'error'
+}
+
+/**
+ * 锚点之后是否出现新 user 消息（P2-20 重试链续轮判定因子二）：新 user 轮次必然在
+ * 旧轮锚点之后追加 user 消息（含 editAndResend 截断重发的重建 user）；attempt 内
+ * 重试不产生新 user 消息。
+ */
+export function hasUserMessageAfter(messages: readonly Message[], fromIndex: number): boolean {
+  for (let i = Math.max(0, fromIndex + 1); i < messages.length; i++) {
+    if (messages[i]?.role === 'user') return true
+  }
+  return false
+}

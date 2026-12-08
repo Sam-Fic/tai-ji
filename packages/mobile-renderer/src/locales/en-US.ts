@@ -75,7 +75,7 @@ export default {
       'group_time_earlier': 'Earlier · {count}',
       'group_status_running': 'Running · {count}',
       'group_status_waiting': 'Awaiting · {count}',
-      'group_status_settled': 'Ended · {count}',
+      'group_status_settled': 'Stopped · {count}',
       groupActive: 'In progress',
       groupRecent: 'Recent',
       statusActive: 'In progress',

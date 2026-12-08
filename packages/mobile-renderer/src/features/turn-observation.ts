@@ -33,7 +33,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch,
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 import type { Message } from '@taiji/shared'
 import { chatStore } from '../shell/app-runtime'
-import { countCompletedToolCalls, countTurnToolCalls, formatObservedDuration, turnStartIndexAt } from './turn-timer'
+import { countCompletedToolCalls, countTurnToolCalls, endsWithErrorAssistant, formatObservedDuration, hasUserMessageAfter, turnStartIndexAt } from './turn-timer'
 
 /** 秒级刷新 tick 周期 ms（产品功能定时——ADR-0122 保留白名单「产品功能定时」；
  *  SettingsScreen connectedSince 60s 刷新先例，1s 粒度是计时显示的功能语义） */
@@ -43,7 +43,8 @@ const TIMER_TICK_MS = 1000
 interface TurnObservationPartition {
   /** 本端观察轮次（上升沿 +1；切会话重置——无持久源，不伪装真实总轮次） */
   observedRound: number
-  /** 观察中回合的起点消息索引锚点（上升沿捕获，turn-timer.ts 口径） */
+  /** 观察中回合的起点消息索引锚点（上升沿捕获，turn-timer.ts 口径）；重试链续轮时
+   *  保持轮锚不动（窗口累加从同一锚点计数，见上升沿续轮分支） */
   turnStartIndex: number
   /** 观察中回合起点（ms；null = 当前无观察中的回合——已结束或未开始） */
   observedStartAt: number | null
@@ -171,10 +172,28 @@ export function useTurnObservation(sessionId: Ref<string | null | undefined>): {
     const p = ensurePartition(sid)
     touchedSids.add(sid)
     if (isActive.value) {
-      p.observedStartAt = Date.now()
-      p.turnStartIndex = turnStartIndexAt(messages.value)
-      p.observedRound += 1
-      p.endedSteps = null
+      // 重试链续轮（P2-20 修复）：上一窗口已定格（endedSteps 非空）∧ 锚点后无新 user
+      // 消息 ∧ 消息尾部为 error assistant（attempt 内自动重试的确定性现场）→ 本次
+      // 上升沿是同一观察轮的延续（pi attempt 级重试：attempt 收尾触发下降沿定格，
+      // 重试新流触发重新上升沿），不是新回合：轮次不推进、轮锚不动、观察起点按定格
+      // 时长回推重建（时长从定格终值无缝续走），定格保持到下一下降沿用全窗口重写。
+      // 无此判定时重试劈出的子窗口在下降沿把定格覆盖成 0 工具 + 亚秒时长（真机
+      // 「已结束」态 00:00 / 0/0 的根因——最后窗口胜出的 last-writer-wins）。
+      // 判定全量来自消息分区与定格事实（零时间窗/零猜测，ADR-0122）；新 user 轮次
+      // （含 editAndResend 重建 user）与正常收尾后的 bg-notify 续跑均不命中，走新回合分支。
+      const prevEnded = p.endedSteps
+      const isRetryContinuation =
+        prevEnded !== null &&
+        !hasUserMessageAfter(messages.value, p.turnStartIndex) &&
+        endsWithErrorAssistant(messages.value)
+      if (isRetryContinuation && prevEnded !== null) {
+        p.observedStartAt = Date.now() - (prevEnded.durationMs ?? 0)
+      } else {
+        p.observedStartAt = Date.now()
+        p.turnStartIndex = turnStartIndexAt(messages.value)
+        p.observedRound += 1
+        p.endedSteps = null
+      }
     } else {
       const wasObserving = p.observedStartAt !== null
       const durationMs = wasObserving && p.observedStartAt !== null ? Date.now() - p.observedStartAt : null

@@ -77,7 +77,7 @@ export default {
       'group_time_earlier': '更早 · {count}',
       'group_status_running': '运行中 · {count}',
       'group_status_waiting': '待回答 · {count}',
-      'group_status_settled': '已结束 · {count}',
+      'group_status_settled': '已停止 · {count}',
       groupActive: '进行中',
       groupRecent: '最近',
       statusActive: '进行中',

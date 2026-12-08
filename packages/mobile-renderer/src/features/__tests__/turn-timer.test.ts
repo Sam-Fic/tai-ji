@@ -7,7 +7,7 @@
 //   ③ 回合起点锚点 = 分区尾部回看一条（空分区钳 0）
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@taiji/shared'
-import { countCompletedToolCalls, formatObservedDuration, turnStartIndexAt } from '../turn-timer'
+import { countCompletedToolCalls, endsWithErrorAssistant, formatObservedDuration, hasUserMessageAfter, turnStartIndexAt } from '../turn-timer'
 
 function msgWithTools(id: string, statuses: Array<'running' | 'completed'>, offsetMs = 0): Message {
   return {
@@ -71,5 +71,49 @@ describe('turnStartIndexAt（回合起点锚点）', () => {
     expect(turnStartIndexAt(one)).toBe(0)
     const three = [{ id: 'a' }, { id: 'b' }, { id: 'c' }].map((m) => ({ ...m, role: 'assistant', content: '', status: 'complete', timestamp: 1 }) as Message)
     expect(turnStartIndexAt(three)).toBe(2)
+  })
+})
+
+describe('endsWithErrorAssistant（P2-20 重试链续轮判定因子一）', () => {
+  it('尾部 assistant error → true（attempt 内重试的上一窗口收尾形态）', () => {
+    const messages = [
+      { id: 'u1', role: 'user', content: 'go', status: 'complete', timestamp: 1 } as Message,
+      { id: 'a1', role: 'assistant', content: '', status: 'error', timestamp: 2 } as Message,
+    ]
+    expect(endsWithErrorAssistant(messages)).toBe(true)
+  })
+
+  it('尾部 complete / user / 空分区 → false（正常收尾与 bg-notify 续跑不命中）', () => {
+    expect(endsWithErrorAssistant([])).toBe(false)
+    expect(
+      endsWithErrorAssistant([{ id: 'a1', role: 'assistant', content: '', status: 'complete', timestamp: 1 } as Message]),
+    ).toBe(false)
+    expect(
+      endsWithErrorAssistant([{ id: 'u1', role: 'user', content: 'go', status: 'complete', timestamp: 1 } as Message]),
+    ).toBe(false)
+  })
+})
+
+describe('hasUserMessageAfter（P2-20 重试链续轮判定因子二）', () => {
+  it('锚点后无 user → false（attempt 内重试不产生新 user 轮次）', () => {
+    const messages = [
+      { id: 'u1', role: 'user', content: 'go', status: 'complete', timestamp: 1 } as Message,
+      { id: 'a1', role: 'assistant', content: '', status: 'error', timestamp: 2 } as Message,
+    ]
+    expect(hasUserMessageAfter(messages, 0)).toBe(false)
+    expect(hasUserMessageAfter(messages, 1)).toBe(false)
+  })
+
+  it('锚点后有新 user → true（新回合，含 editAndResend 重建 user）', () => {
+    const messages = [
+      { id: 'u1', role: 'user', content: 'go', status: 'complete', timestamp: 1 } as Message,
+      { id: 'a1', role: 'assistant', content: '', status: 'error', timestamp: 2 } as Message,
+      { id: 'u2', role: 'user', content: 'retry', status: 'complete', timestamp: 3 } as Message,
+    ]
+    expect(hasUserMessageAfter(messages, 0)).toBe(true)
+  })
+
+  it('锚点越界 / 空分区 → false', () => {
+    expect(hasUserMessageAfter([], 99)).toBe(false)
   })
 })

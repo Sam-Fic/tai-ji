@@ -232,7 +232,9 @@ const streamCompactClass = computed(() =>
         <ChevronLeft class="size-5" />
       </Button>
       <div class="min-w-0 flex-1">
-        <p class="truncate text-sm font-medium text-neutral-fg" data-testid="chat-title">{{ title }}</p>
+        <!-- Wave-A P2：标题档位 text-sm（--text-sm 别名 → sub 13px）→ --m-text-title
+             17px（§13.2 聊天标题档；列表屏头归 Wave-B 不动） -->
+        <p class="truncate text-[length:var(--m-text-title)] font-medium text-neutral-fg" data-testid="chat-title">{{ title }}</p>
         <!-- 状态行（spec §9.3.2 三态：生成中/待回答/已停止；P2-10 稳定源）：运行中分段渲染
              （前缀 + 已观察 + 步数，段带 testid 供断言）；非运行态单文本；空闲不渲染
              （P3-9：空 <p> 占行高退役）。已观察措辞 = 本端观察时长非回合真实耗时 -->
