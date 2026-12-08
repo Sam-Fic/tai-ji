@@ -70,6 +70,13 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
 }
 
+/** shape guard 公共前置：v 是 plain object（非 null 且非数组）。「id→条目」映射段专用——
+ *  isRecord 对数组也放行，映射段若收数组，Object.entries 会以数组下标（"0"、"1"）为 id
+ *  把条目静默送进下游（card-04-1：fetchers 段为数组整体放行的漏口）。 */
+export function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
 const MS_PER_SEC = 1000
 
 /** ISO 时间戳 → 距今剩余秒（已过期 → 0）。kimi/opencode 的 resetsAt/resetTime 共用。 */

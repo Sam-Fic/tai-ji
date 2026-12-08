@@ -10,6 +10,23 @@ import type { DeclarativeFetcherConfig } from './declarative-engine.js'
 
 const REQUEST_TIMEOUT_MS = 8000
 
+/**
+ * fetch 目标解析守卫（card-04-3）：仅 http/https 且 host 非空。overlay 被换后凭据的去向
+ * 完全由 requests[].url 决定，file:/data: 等非网络 scheme 与空 host 目标在此拒发——请求
+ * 不出发即归 parse（配置侧归因），不走 fetch 抛错被误归 network 的路径。
+ * 单一来源：declarative-fetch（请求执行层）与 opendesign（手写 fetcher 的 workspaceUrl）
+ * 共用，引擎入口 fetchPrimary 与手写出口都在请求出发前调本函数。
+ */
+export function parseFetchableUrl(url: string): URL | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? (parsed.host !== '' ? parsed : null) : null
+}
+
 /** 单请求结果（fetchPrimary）：setCookies = 该响应捕获的原始 Set-Cookie 行（无则缺省）。 */
 export type FetchPrimaryResult =
   | { ok: true; data: unknown; setCookies?: string[] }
@@ -25,6 +42,8 @@ export async function fetchPrimary(
   headers: Record<string, string>,
   doFetch: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<FetchPrimaryResult> {
+  // URL 守卫（card-04-3）：非网络 scheme / 空 host 目标请求不出发，归 parse 配置漂移
+  if (parseFetchableUrl(def.url) === null) return { ok: false, reason: 'parse' }
   let resp: Response
   try {
     resp = await doFetch(def.url, {

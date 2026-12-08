@@ -12,6 +12,7 @@
 
 import type { ProviderQuotaFetcher, QuotaAuthKind, QuotaFetchOutcome, QuotaFetcherConfig } from './types.js'
 import { INFINITE_WIN, fetchQuotaJson, isRecord, numericField, withSetCookies } from './types.js'
+import { parseFetchableUrl } from './declarative-fetch.js'
 import { normalizeCookieHeader } from '@taiji/shared/quota-types'
 
 const FETCH_TIMEOUT_MS = 8000
@@ -84,6 +85,15 @@ export const opendesignFetcher: ProviderQuotaFetcher = {
     // 未配置 workspace 参数 = 可区分失败 not_configured，不发任何 HTTP 请求（对齐 opencode D1-3）
     const workspaceUrl = config?.quotaParams?.workspaceUrl
     if (!workspaceUrl) return { ok: false, reason: 'not_configured' }
+
+    // URL 守卫前置（card-09-2）：非法地址不进 fetch——过去「Failed to parse URL from
+    // <原文>」会把参数原文（含查询串）经 warn 出口写进 watch.log 且被骨架归 network；
+    // 拒绝语义 = 配置侧归因（parse），不发请求、整串不落日志。守卫是本出口唯一回吐
+    // 防线（单点载荷）：合法目标的真实网络异常消息（undici「fetch failed」+ cause）不内嵌
+    // URL，网络归因语义不变
+
+
+    if (parseFetchableUrl(workspaceUrl) === null) return { ok: false, reason: 'parse' }
 
     const result = await fetchQuotaJson(
       'quota:opendesign',

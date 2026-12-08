@@ -25,7 +25,7 @@ import type { QuotaPreset } from '@taiji/shared/quota-presets'
 import { isQuotaPreset } from '@taiji/shared/quota-presets'
 import type { ProviderQuotaFetcher } from '@taiji/shared/quota-types'
 import { isDeclarativeFetcherConfig, runDeclarativeFetcher, type DeclarativeFetcherConfig } from './declarative-engine.js'
-import { isRecord } from './types.js'
+import { isPlainRecord, isRecord } from './types.js'
 import { opendesignFetcher } from './opendesign.js'
 
 // ── 包导出面（api.md「能力层包的导出清单」）：引擎入口 / 配置 guard / warn sink /
@@ -52,6 +52,9 @@ export function isQuotaFetchersRemoteConfig(v: unknown): v is QuotaFetchersRemot
   if (!isRecord(v) || v['version'] !== 1) return false
   if (v['fetchers'] !== undefined) {
     if (!isRecord(v['fetchers'])) return false
+    // fetchers 段须 plain object（card-04-1）：isRecord 对数组也放行——数组会以下标
+    // "0"/"1" 为 id 把条目静默送进注册表（零告警），真实 CLI 用 fetcherId="0" 即可执行
+    if (!isPlainRecord(v['fetchers'])) return false
     if (!Object.values(v['fetchers']).every(isDeclarativeFetcherConfig)) return false
   }
   // presets 元素逐个校验形状（与 fetchers 段同强度）：畸形元素（如缺 match）若放行，
