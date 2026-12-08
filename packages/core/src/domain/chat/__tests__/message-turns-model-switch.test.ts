@@ -214,12 +214,12 @@ describe('MessageTurn.changeSetUnchanged（toRenderItems 分组层判定）', ()
     expect(t2.changeSetUnchanged).toBe(true)
   })
 
-  it('行数精化（无计数→4）/ 文件集变化 → false（增量轮正常渲染）；无快照轮不推进基线', () => {
+  it('文件被改（行数变化）→ false；无快照轮不推进基线（读盘修复后同快照形态跨轮稳定）', () => {
     const items = toRenderItems([
-      userMsg('u1'), fcAssistant('a1', [snap('a.md')]),
-      userMsg('u2'), fcAssistant('a2', [snap('a.md', 4)]),
+      userMsg('u1'), fcAssistant('a1', [snap('a.md', 4)]),
+      userMsg('u2'), fcAssistant('a2', [snap('a.md', 6)]),
       userMsg('u3'), fcAssistant('a3', undefined),
-      userMsg('u4'), fcAssistant('a4', [snap('a.md', 4)]),
+      userMsg('u4'), fcAssistant('a4', [snap('a.md', 6)]),
     ])
     const turns = items.filter((i) => i.kind === 'turn').map((i) => i.turn)
     expect(turns[1].changeSetUnchanged).toBe(false)

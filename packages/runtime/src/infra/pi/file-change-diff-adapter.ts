@@ -32,7 +32,7 @@ export class FileChangeDiffAdapter implements IFileChangeDiff {
     return diffSnapshots(current as StatusSnapshot)
   }
 
-  computeLineCounts(changes: FileChange[], numstatMap: NumstatMap, writeContents?: Map<string, string>): void {
-    computeLineCounts(changes, numstatMap, writeContents)
+  computeLineCounts(changes: FileChange[], numstatMap: NumstatMap, writeContents?: Map<string, string>, cwd?: string): void {
+    computeLineCounts(changes, numstatMap, writeContents, cwd)
   }
 }

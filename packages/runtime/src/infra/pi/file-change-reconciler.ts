@@ -13,9 +13,14 @@
  * 经 IFileChangeDiff port 的 FileChangeDiffAdapter 注入 EventInterpreter。
  * 本模块不再 spawn 任何进程（主线程零同步 git）。
  */
+import { readFileSync, statSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { FileChange, FileChangeStatus } from '@taiji/shared'
 import { xyToGitStatus } from '../git/git-status-parser.js'
 import type { NumstatEntry } from '../git/git-status-parser.js'
+
+/** untracked 读盘回退的体积上限：行数计数只对文本文件有意义，超大/二进制文件不读（保持降级）。 */
+const UNTRACKED_READ_LIMIT = 1_000_000
 
 /** git status --porcelain 的单行解析结果（XY 码 + 路径） */
 interface GitStatusEntry {
@@ -103,24 +108,32 @@ export function diffSnapshots(current: StatusSnapshot): FileChange[] {
 }
 
 /**
- * 为 FileChange[] 填充行数（addLines/delLines）——纯函数（W18 D4-5：numstat 结果注入，零子进程）。
+ * 为 FileChange[] 填充行数（addLines/delLines）。行数 = 仓库状态的纯函数（parity 循环 round-4
+ * 修复：读盘回退使任意回合对同一未跟踪文件算出同一行数——等值判据 fileChangesEqual 才能在
+ * 「写完后无增量轮」成立，降级形态〔无 +N 重复卡〕随之消失）。
  *
- * 两路行数来源（ADR-0024 重构）：
+ * 三路行数来源（优先级递减）：
  * 1. 已跟踪文件：numstat（git 真值，含 staged + unstaged）—— 由调用方经 GitStateService.numstat
  *    异步采集后注入（numstatMap）；null / 缺项 → 跳过该路
- * 2. untracked 文件（numstat 不报告）：从 writeContents 回退（write 工具的 content 分行计）
+ * 2. untracked 文件（numstat 不报告）：writeContents 回退（write 工具的 content 分行计）——
+ *    仅写入轮有值，后续轮缺失 → 落到第 3 路
+ * 3. untracked 读盘回退：cwd 存在时读文件按行计（UTF-8；读失败/二进制 → 无行数，保持降级）。
+ *    writeContents 优先的原因：写入后即刻采集时盘上内容与 content 一致，两者等价；盘读失败
+ *    （权限/竞争删除）时 writeContents 仍能兜住写入轮。
  *
- * numstat 不报告 untracked 文件是已知限制。bash 创建的 untracked 文件无行数来源——
- * 卡片显示文件名但不显示 +N（与现状一致，接受此限制）。
+ * bash 创建的 untracked 文件（无 writeContents、盘上存在）经第 3 路自然获得行数——顺带消除
+ * 「bash 建文件无 +N」的旧限制。
  *
  * @param changes 待填充行数的 FileChange[]（原地修改）
- * @param numstatMap `git diff --numstat HEAD` 的解析结果（null = 采集失败，行数靠 writeContents 回退）
- * @param writeContents 本 turn write 工具写入的 content（filePath → content），untracked 行数回退
+ * @param numstatMap `git diff --numstat HEAD` 的解析结果（null = 采集失败，行数靠回退路）
+ * @param writeContents write 工具写入的 content（filePath → content），untracked 第一回退
+ * @param cwd 会话工作目录（untracked 读盘回退的根；缺省 = 第 3 路不可用）
  */
 export function computeLineCounts(
   changes: FileChange[],
   numstatMap: Map<string, NumstatEntry> | null,
   writeContents?: Map<string, string>,
+  cwd?: string,
 ): void {
   if (changes.length === 0) return
 
@@ -129,11 +142,24 @@ export function computeLineCounts(
     if (ns) {
       if (ns.add !== undefined) change.addLines = ns.add
       if (ns.del !== undefined) change.delLines = ns.del
-    } else if (writeContents) {
-      // untracked 文件：numstat 不报告，从 write content 回退
-      const content = writeContents.get(change.filePath)
-      if (typeof content === 'string' && content !== '') {
-        change.addLines = content.split('\n').length
+      continue
+    }
+    const written = writeContents?.get(change.filePath)
+    if (typeof written === 'string' && written !== '') {
+      change.addLines = written.split('\n').length
+      continue
+    }
+    // untracked 读盘回退（仓库状态纯函数：与写入轮算出同一行数）
+    if (cwd) {
+      try {
+        const abs = resolve(cwd, change.filePath)
+        const stat = statSync(abs)
+        if (stat.isFile() && stat.size <= UNTRACKED_READ_LIMIT) {
+          const content = readFileSync(abs, 'utf-8')
+          change.addLines = content.split('\n').length
+        }
+      } catch {
+        // 读失败（竞争删除/权限/二进制非 UTF-8）：保持无行数降级（卡显示文件名不显示 +N）
       }
     }
   }

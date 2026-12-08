@@ -36,7 +36,7 @@ export interface IFileChangeDiff {
   /** 快照 → 变更清单（纯函数）。 */
   diffSnapshots(current: FileChangeSnapshot): FileChange[]
   /** 为 FileChange[] 填充行数（原地修改，纯函数）。writeContents 供 untracked 回退。 */
-  computeLineCounts(changes: FileChange[], numstatMap: NumstatMap, writeContents?: Map<string, string>): void
+  computeLineCounts(changes: FileChange[], numstatMap: NumstatMap | null, writeContents?: Map<string, string>, cwd?: string): void
 }
 
 /** 重新导出 FileChangeStatus 便于 port 消费者（避免到处从 shared 取）。 */

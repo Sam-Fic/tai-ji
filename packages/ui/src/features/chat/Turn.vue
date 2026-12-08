@@ -260,7 +260,7 @@
 
       <!-- 变更集卡（W10，ADR-0024）：mt-3 = 12px 过程行节奏档（demo --blk-gap-tight） -->
       <ChangeSetCard
-        v-if="changeSetFileChanges.length > 0 && !props.turn.changeSetUnchanged"
+        v-if="changeSetFileChanges.length > 0 && !(density === 'mobile' && props.turn.changeSetUnchanged)"
         class="mt-3"
         :file-changes="changeSetFileChanges"
         :status="changeSetStatus"

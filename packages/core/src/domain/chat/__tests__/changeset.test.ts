@@ -37,7 +37,7 @@ describe('fileChangesEqual（parity 循环 N7：无增量轮抑制判定）', ()
     ).toBe(true)
   })
 
-  it('行数精化（无计数→4）或文件集/状态变化 → false（增量轮正常渲染）', () => {
+  it('行数缺失（键退化为 0）或文件集/状态变化 → false（读盘修复后该形态仅存于读盘失败降级）', () => {
     expect(fileChangesEqual([fc('a.md', 'added')], [fc('a.md', 'added', 4)])).toBe(false)
     expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'added', 4), fc('b.ts', 'added', 1)])).toBe(false)
     expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'modified', 4)])).toBe(false)

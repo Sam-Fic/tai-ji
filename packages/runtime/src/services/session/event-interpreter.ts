@@ -1275,8 +1275,9 @@ export class EventInterpreter {
         console.debug(`[event-interpreter] file_changes accumulating dropped by turn-generation guard (post-await) sid=${this.sessionId}`)
         return
       }
-      // 行数：numstat（已跟踪）+ writeContents 回退（untracked）
-      fileChangeDiff.computeLineCounts(changes, numstatMap, writeContents)
+      // 行数：numstat（已跟踪）+ writeContents 回退 + untracked 读盘回退（仓库状态纯函数，
+      // parity 循环 round-4：任意回合算出同一行数，fileChangesEqual 等值判据才成立）
+      fileChangeDiff.computeLineCounts(changes, numstatMap, writeContents, cwd)
       this.opts.send({
         type: 'message.file_changes',
         payload: {
