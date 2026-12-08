@@ -11,6 +11,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
+import { PROVIDER_ID_PATTERN } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 
 import { receipt, type QuotaWatchReceipt, type QuotaWatchService } from './arm.ts'
@@ -19,8 +20,6 @@ import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
 import { parseUntil } from './until-parse.ts'
 
 const USAGE_LINE = '用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quota-wait stop 取消'
-/** provider id 字符集（api.md 参数文法；首字符字母数字，其余允许点/下划线/连字符）。 */
-const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 /** provider id 长度上限（card-06-1：无上界时 3000 字符也能过文法）；显式边界回执。 */
 export const PROVIDER_ID_MAX_LENGTH = 128
 
