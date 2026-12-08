@@ -6,7 +6,7 @@
  *  - 损坏拒绝回执按类别分流（arm / stop 共用 builder；M4）
  *  - 名额占位被占的 busy 回执（M3：显式 null，不给工具出口 undefined）
  */
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -314,6 +314,24 @@ describe('watch-store 存取异常分支补口', () => {
       } finally {
         chmodSync(dir, 0o700)
       }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('acquireArmSlot：死进程遗留的暂扣文件（rr2-2 withhold）随 acquire 清扫，活进程的不动', () => {
+    const dataDir = makeDataDir()
+    try {
+      const dir = getQuotaWatchDir(dataDir, SESSION)
+      mkdirSync(dir, { recursive: true })
+      // 死 pid 的暂扣残留（接管方在暂扣与删除之间崩溃的形态）与活 pid（本进程）的 tmp
+      const deadWithhold = join(dir, 'arm.lock.withhold.99998.0a1b2c')
+      writeFileSync(deadWithhold, '99998 1', 'utf8')
+      const ownTmp = join(dir, `arm.lock.${process.pid}.0a1b2c.tmp`)
+      writeFileSync(ownTmp, `${process.pid} 1`, 'utf8')
+      expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
+      expect(existsSync(deadWithhold)).toBe(false)
+      expect(existsSync(ownTmp)).toBe(true)
     } finally {
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

@@ -62,7 +62,8 @@ const MODE_GROUP_OTHER_MASK = 0o077
 const TMP_RANDOM_BYTES = 6
 /** watch.json 落盘 JSON 缩进（人读可 diff 的产物形态）。 */
 const STATE_JSON_INDENT = 2
-/** arm 占位获取尝试次数（首建 EEXIST → 陈旧占位清除后重试一次）。 */
+/** arm 占位获取尝试次数（首建 EEXIST → 探测消失「gone」场景重试 link；陈旧接管在同
+ * 一轮内完成暂扣再裁与 link，不占重试预算）。 */
 const ARM_SLOT_ACQUIRE_ATTEMPTS = 2
 
 /** 目录不存在时创建（守望目录随首写建立；删除会话整树清理由宿主承担）。 */
@@ -364,11 +365,25 @@ function legacyJsonSlotHolder(raw: string): { pid: number } | null {
 }
 
 /**
- * 占位持有者判定（rr-1 保守接管矩阵）：内容可解析且持有者活（pid 判活 + 启动时刻一致
- * 双判，启动时刻复用 watch.json 身份核验现成的 getProcessStartTimeSec）= held；
- * pid 已死 / 启动时刻不符（pid 已被复用）/ 0 字节 / 不可解析 = stale；读失败（非
- * ENOENT）保守按 held——不再视同 null 触发接管。
+ * 占位持有者内容判定（rr-1 保守接管矩阵；rr2-2 暂扣再裁共用同一判定）：内容可解析且
+ * 持有者活（pid 判活 + 启动时刻一致双判，启动时刻复用 watch.json 身份核验现成的
+ * getProcessStartTimeSec）= live；pid 已死 / 启动时刻不符（pid 已被复用）/ 0 字节 /
+ * 不可解析 = stale。探测半边（probeArmSlotState）与暂扣再裁半边（withholdStaleSlot）
+ * 判的是同一套矩阵。
  */
+function judgeSlotHolderContent(raw: string): 'live' | 'stale' {
+  const holder = parseArmSlotHolder(raw)
+  if (holder === null) return 'stale'
+  if (!isPidAlive(holder.pid)) return 'stale'
+  if (holder.startSec !== undefined) {
+    const actual = getProcessStartTimeSec(holder.pid)
+    if (actual !== undefined && actual !== holder.startSec) return 'stale'
+  }
+  return 'live'
+}
+
+/** 占位持有者判定（rr-1）：探测结论以「此刻盘上那个文件」为准；读失败（非 ENOENT）
+ * 保守按 held——不再视同 null 触发接管。 */
 function probeArmSlotState(lockPath: string): ArmSlotProbe {
   const probe = probeRegularFile(lockPath)
   if (probe.kind === 'absent') return { kind: 'free' }
@@ -386,14 +401,7 @@ function probeArmSlotState(lockPath: string): ArmSlotProbe {
     logger.warn(`quota-watch arm slot read failed — treated as held (${errText(err)}): ${lockPath}`)
     return { kind: 'held' }
   }
-  const holder = parseArmSlotHolder(raw)
-  if (holder === null) return { kind: 'stale' }
-  if (!isPidAlive(holder.pid)) return { kind: 'stale' }
-  if (holder.startSec !== undefined) {
-    const actual = getProcessStartTimeSec(holder.pid)
-    if (actual !== undefined && actual !== holder.startSec) return { kind: 'stale' }
-  }
-  return { kind: 'held' }
+  return { kind: judgeSlotHolderContent(raw) === 'live' ? 'held' : 'stale' }
 }
 
 /** 占位持有者负载（rr-1）：`<pid> <pidStartTimeSec>`——登记值与判定值同源
@@ -433,7 +441,7 @@ function linkSlotFromTmp(lockPath: string, payload: string): boolean {
 }
 
 /** 唯一名 tmp 残留清扫（rr-1 确定性通道）：文件名里编码的持有者 pid 已死才删（判活，
- * 不用时间阈值——活进程的 tmp 属于正在进行的另一次 acquire）。 */
+ * 不用时间阈值——活进程的 tmp / 暂扣文件属于正在进行的另一次 acquire 或接管）。 */
 function cleanupDeadSlotTmp(dir: string): void {
   let names: string[]
   try {
@@ -442,9 +450,11 @@ function cleanupDeadSlotTmp(dir: string): void {
     return
   }
   for (const name of names) {
-    const match = /^arm\.lock\.(\d+)\.[0-9a-f]+\.tmp$/.exec(name)
+    // 两类写者唯一化残留：rr-1 的 tmp（`arm.lock.<pid>.<rand>.tmp`）与 rr2-2 的暂扣
+    // 文件（`arm.lock.withhold.<pid>.<rand>`）——同按文件名 pid 判活清扫
+    const match = /^arm\.lock\.(?:(withhold)\.)?(\d+)\.[0-9a-f]+(\.tmp)?$/.exec(name)
     if (match === null) continue
-    const pid = Number(match[1])
+    const pid = Number(match[2])
     if (pid === process.pid || isPidAlive(pid)) continue
     try {
       unlinkSync(`${dir}/${name}`)
@@ -455,15 +465,92 @@ function cleanupDeadSlotTmp(dir: string): void {
   }
 }
 
+/** 暂扣文件名（rr2-2）：接管方唯一的 rename 目标；带写者 pid 供死进程清扫。 */
+function withholdSlotPath(lockPath: string): string {
+  return `${lockPath}.withhold.${process.pid}.${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`
+}
+
+/** 删除本方暂扣文件（best-effort；失败留给 cleanupDeadSlotTmp 按文件名 pid 判活兜底）。 */
+function discardWithheldSlot(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      logger.debug(`quota-watch arm slot withhold discard skipped: ${errText(err)}`)
+    }
+  }
+}
+
 /**
- * 原子占位（rr-1 单步创建）：持有者内容先写唯一名 tmp 再 link 换
+ * 陈旧占位暂扣结果（rr2-2 改名暂扣再裁）：stale = rename 赢得独占裁决权且再裁确认
+ * 陈旧（暂扣文件在场，调用方 link 后删除）；held = 暂扣的是活持有者（已 link 回原位
+ * 恢复，或他方已重建正式占位——两种情形调用方都按 busy 收口）；gone = rename 前
+ * 占位已消失（调用方重试 link）；unavailable = rename 失败非 ENOENT（权限等——
+ * 调用方保守按 busy / held 收口，不抛）。
+ */
+type StaleSlotWithhold =
+  | { kind: 'stale'; withheldPath: string }
+  | { kind: 'held' }
+  | { kind: 'gone' }
+  | { kind: 'unavailable' }
+
+/**
+ * 陈旧占位的原子暂扣与再裁（rr2-2）：unlink 接管存在双持窗口——B 的陈旧判定先于 A 的
+ * 新建时，B 的 unlink 会删掉 A 刚 link 成的正式占位，双方同认持有。改为 rename 暂扣：
+ * renameSync(lockPath, 暂扣名) 原子摘走正式占位（同刻只有一方成功 = 线性化点），随后
+ * 读暂扣文件内容重裁（防护「探测到改名之间占位被活锁替换」的偷换——rename 是按路径
+ * 的，搬走的可能已是别人的活锁）：
+ * - 再裁 = 活持有者：暂扣错了好人，link 回原位恢复（link 的「目标在场即失败」语义，
+ *   EEXIST = 他方已重建 = 恢复让位），结论 held 调用方按 busy 收口；
+ * - 再裁 = 陈旧：接管成立，暂扣文件保留到调用方 link 落定后删除（EEXIST = 别人赢 =
+ *   busy）。
+ * 任何时序下正式占位不会出现双主：rename 互斥保证接管独占，恢复让位保证活锁不被
+ * 顶掉；正式占位短暂缺席只存在于 rename 与恢复/新 link 之间的原子窗口（与既有
+ * 「占位在 link 与探测之间消失」同口径）。
+ */
+function withholdStaleSlot(lockPath: string): StaleSlotWithhold {
+  const withheldPath = withholdSlotPath(lockPath)
+  try {
+    renameSync(lockPath, withheldPath)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'gone' }
+    logger.warn(`quota-watch arm slot withhold failed — treated as busy (${errText(err)}): ${lockPath}`)
+    return { kind: 'unavailable' }
+  }
+  let raw: string
+  try {
+    raw = readFileSync(withheldPath, 'utf8')
+  } catch (err) {
+    // 再裁读失败（非 ENOENT 的罕见时序）：探测半边已判陈旧，按陈旧接管收口——
+    // 与「读失败保守按 held」不同向，因为此处文件已在我方独占保管下，无第三方写者
+    logger.debug(`quota-watch arm slot withhold re-read failed — proceeding as stale (${errText(err)})`)
+    return { kind: 'stale', withheldPath }
+  }
+  if (judgeSlotHolderContent(raw) === 'live') {
+    // 暂扣的是活持有者的占位：link 回原位（非替换语义，绝不顶掉他方新建的占位）
+    try {
+      linkSync(withheldPath, lockPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+        logger.warn(`quota-watch arm slot withhold restore failed (${errText(err)}): ${lockPath}`)
+      }
+    }
+    discardWithheldSlot(withheldPath)
+    return { kind: 'held' }
+  }
+  return { kind: 'stale', withheldPath }
+}
+
+/**
+ * 原子占位（rr-1 单步创建 + rr2-2 改名暂扣再裁）：持有者内容先写唯一名 tmp 再 link 换
  * `<quota-watch>/arm.lock`，目标在场即 EEXIST。既有占位判定与 stop 入口共用同一探测
  * （probeArmSlotState——rr-6）：持有者活（pid 判活 + 启动时刻一致双判）= busy；pid
- * 已死 / 启动时刻不符 / 0 字节 / 不可解析 = 陈旧接管（warn 留痕后 unlink 重 link，
- * 仍 EEXIST = busy）；占位读失败（非 ENOENT）保守按 busy；路径被非常规文件占用 =
- * blocked（card-05-7：无守望在跑，busy 文案误导）。接管窗口不再是内核 open→write
- * 间隙——link 语义下「目标在场即失败」，不存在双持窗口；陈旧接管保留是为清掉旧版
- * 两步写入与强杀留下的遗留占位（card-02-1：不清会把该会话的 arm/stop 永久卡死）。
+ * 已死 / 启动时刻不符 / 0 字节 / 不可解析 = 陈旧接管（warn 留痕后 rename 暂扣再裁，
+ * 确认陈旧才 link，仍 EEXIST = busy）；占位读失败（非 ENOENT）保守按 busy；路径被
+ * 非常规文件占用 = blocked（card-05-7：无守望在跑，busy 文案误导）。陈旧接管不再是
+ * 「探测 → unlink → 重 link」三步——unlink 会删掉他人此刻刚 link 的正式占位（rr2-2
+ * 双持窗口），rename 暂扣 + 内容再裁把它收口；陈旧接管保留是为清掉旧版两步写入与
+ * 强杀留下的遗留占位（card-02-1：不清会把该会话的 arm/stop 永久卡死）。
  */
 export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcquireResult {
   const dir = getQuotaWatchDir(dataDir, sessionId)
@@ -478,10 +565,15 @@ export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcqui
     if (probe.kind === 'held') return { kind: 'busy' }
     if (probe.kind === 'free') continue // 占位在 link 与探测之间消失：重试 link
     logger.warn(`quota-watch arm slot holder is stale (dead pid or unparseable content) — taking over stale slot: ${lockPath}`)
+    const withheld = withholdStaleSlot(lockPath)
+    if (withheld.kind === 'held') return { kind: 'busy' } // 活持有者恢复或他方已重建
+    if (withheld.kind === 'gone') continue // 占位已被他方摘走：重试 link
+    if (withheld.kind === 'unavailable') return { kind: 'busy' }
     try {
-      unlinkSync(lockPath)
-    } catch {
-      return { kind: 'busy' }
+      if (linkSlotFromTmp(lockPath, payload)) return { kind: 'acquired', slot: { lockPath } }
+      return { kind: 'busy' } // EEXIST = 他方接管方已赢
+    } finally {
+      discardWithheldSlot(withheld.withheldPath)
     }
   }
   return { kind: 'busy' }
@@ -507,19 +599,22 @@ export type ArmSlotHoldProbe =
 
 /**
  * stop 的占位探测（与 acquireArmSlot 共用 probeArmSlotState 同一结论——rr-6）：stale
- * 残留占位（card-02-1 同判 acquire 侧）warn 留痕清掉按 free；清理失败保守按 held。
+ * 残留占位（card-02-1 同判 acquire 侧）warn 留痕后走同一改名暂扣再裁（rr2-2——stop
+ * 侧 unlink 同样会删掉他人刚 link 的占位），确认陈旧才清掉按 free；清理失败保守按
+ * held。
  */
 export function probeArmSlotHold(dataDir: string, sessionId: string): ArmSlotHoldProbe {
   const lockPath = `${getQuotaWatchDir(dataDir, sessionId)}/arm.lock`
   const probe = probeArmSlotState(lockPath)
   if (probe.kind === 'stale') {
     logger.warn(`quota-watch arm slot holder is stale (dead pid or unparseable content) — clearing stale slot: ${lockPath}`)
-    try {
-      unlinkSync(lockPath)
+    const withheld = withholdStaleSlot(lockPath)
+    if (withheld.kind === 'gone') return { kind: 'free' }
+    if (withheld.kind === 'stale') {
+      discardWithheldSlot(withheld.withheldPath)
       return { kind: 'free' }
-    } catch {
-      return { kind: 'held' }
     }
+    return { kind: 'held' } // 活持有者恢复 / 他方已重建 / 摘除失败：保守按 held
   }
   if (probe.kind === 'blocked') return { kind: 'blocked', reason: probe.reason }
   return probe.kind === 'held' ? { kind: 'held' } : { kind: 'free' }
