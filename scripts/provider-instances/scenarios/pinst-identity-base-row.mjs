@@ -9,8 +9,8 @@
  * 场景（faux 全新装配，不预置任何实例文件）：
  *   段 1（常驻）：B config.getProviders 含 opendesign 行 kind=catalog、apiKeySet=false、
  *     enabled=false；model.list 无任何 opendesign/<model>（未配置门控——两条派生链
- *     都判 enabled !== false）；A 设置页引导卡不渲染（F1：enabled=false 不算已接入）；
- *     C providers.json scopedModels 基线记账。
+ *     都判 enabled !== false）；A 设置页引导卡计数只含已接入渠道（F1：定义行模板模型
+ *     不计入）；C providers.json scopedModels 基线记账。
  *   段 2（抑制）：写 provider-instances.json（首实例 id=opendesign + 后缀 -2/-3，各自
  *     哨兵 key，name 全空 = 让 K2 派生生效）→ page.reload() 重装配 → B kind=catalog 的
  *     opendesign 行消失（既有同 id 守卫，零新守卫代码），三行 kind=instance。
@@ -88,7 +88,7 @@ export const meta = {
     `段 3：${SUFFIX_2} 行仍在且 instanceOf=${BASE}、name=${TEMPLATE_NAME}-2（兄弟实例与 base 关系不变）`,
     `段 3：设置页 [data-provider-id=${SUFFIX_2}] 内 provider-instance-badge 文本含「${TEMPLATE_NAME} 实例」（模板名解析，非小写 id 兜底）`,
     `段 3：设置页 [data-provider-id=${BASE}] 行名含 ${TEMPLATE_NAME} 且无 provider-instance-badge（首实例位已空，定义行本身不是实例）`,
-    'A(段 1)：设置页引导卡不渲染（enabled=false 的模板模型集不算「已接入」，F1 实机锚）',
+    'A(段 1)：设置页引导卡计数只含已接入渠道（faux 模型数），定义行模板模型集不计入（enabled=false 不算已接入，F1 实机锚）',
     'C：providers.json scopedModels 三段全程前后相等（G6 交叉验证：定义行与实例增删都不写白名单）',
   ],
   notProvable: [
@@ -190,20 +190,29 @@ export async function run(ctx) {
   )
   const scopedBaseline = scopedOf(dataDir)
 
-  // ── A(段 1)：设置页引导卡不把定义行算「已接入」（F1 实机锚：全新数据目录在
-  //    model.list 为空的同时不得显示「N 个模型已接入」；组件单测同族判据在
-  //    ProviderPage.test 引导卡 F1 用例）──
+  // ── A(段 1)：引导卡计数不把定义行模板模型算「已接入」（F1 实机锚：faux 演员渠道是
+  //    已接入渠道，引导卡渲染且计数 = faux 模型数；定义行 enabled=false 的 14 个模板
+  //    模型不计入。组件单测同族判据在 ProviderPage.test 引导卡 F1 用例）──
+  const fauxModelCount = (await modelIdsOf(protocol, 'faux')).ids.length
   const opened1 = await openSettingsProviderPage(ctx.ui, 'testid=provider-list-header')
   ev.assert('A(段 1): 设置页 provider 页打开（引导卡断言前置）', opened1, {
     channel: 'A',
     expected: 'settings-nav-provider + provider-list-header 可见',
     actual: opened1 ? '可见' : '导航失败（3 次重试后）',
   })
-  const guideGone = !(await waitForVisible(ctx.ui, 'testid=provider-route-guide', { timeoutMs: 5_000 }))
+  const guideShown = await waitForVisible(ctx.ui, 'testid=provider-route-guide', { timeoutMs: 5_000 })
+  const pageA1 = await ctx.instance.page()
+  const guideText = guideShown
+    ? (await pageA1.locator('[data-testid="provider-route-guide"]').innerText()).replace(/\s+/g, ' ')
+    : ''
   ev.assert(
-    'A(段 1): 引导卡不渲染（定义行 enabled=false 不算已接入，F1）',
-    guideGone,
-    { channel: 'A', expected: 'provider-route-guide 不渲染', actual: guideGone ? '不渲染' : '渲染（定义行被算成已接入）' },
+    `A(段 1): 引导卡计数只含已接入渠道（faux ${fauxModelCount} 个；定义行 ${SNAPSHOT.models.length} 个模板模型不算，F1）`,
+    guideShown && guideText.includes(`${fauxModelCount} 个模型已接入`) && !guideText.includes(`${fauxModelCount + SNAPSHOT.models.length} 个模型已接入`),
+    {
+      channel: 'A',
+      expected: `contains '${fauxModelCount} 个模型已接入' and not '${fauxModelCount + SNAPSHOT.models.length} 个模型已接入'`,
+      actual: guideShown ? JSON.stringify(guideText).slice(0, 200) : '引导卡未渲染',
+    },
   )
 
   // ══ 段 2（抑制）：预置首实例 + 后缀实例 → 重装配 → 定义行消失 ══
