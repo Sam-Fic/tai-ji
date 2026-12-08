@@ -2186,6 +2186,8 @@ describe('config-service-removebykind', () => {
     return {
       listCredentialIds: vi.fn(() => []),
       hasCredentialSync: vi.fn(() => false),
+      // resolver 同步判定读条目内容（RX2-01 收口，fd0b313d5 起）：本节 auth 表恒空
+      getAllSync: vi.fn(() => ({})),
       remove: vi.fn().mockResolvedValue(undefined),
       set: vi.fn().mockResolvedValue(undefined),
       hasOAuth: vi.fn(() => false),
@@ -3186,10 +3188,11 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      expect(providers).toHaveLength(1)
-      expect(providers[0]!.id).toBe('p1')
+      // 目录自 K8 起恒含附加段渠道定义行（opendesign，catalog），按 id 取行不首行解构
+      const p1 = providers.find(p => p.id === 'p1')
+      expect(p1).toBeDefined()
       // 关键断言：api 字段必须回填，否则前端编辑 provider 时 type 下拉丢失
-      expect(providers[0]!.api).toBe('anthropic-messages')
+      expect(p1!.api).toBe('anthropic-messages')
     })
 
     it('enabled=true 的 provider 返回 enabled === true', () => {
@@ -3206,7 +3209,7 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      expect(providers[0]!.enabled).toBe(true)
+      expect(providers.find(p => p.id === 'p1')!.enabled).toBe(true)
     })
   })
 
@@ -3300,7 +3303,7 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      expect(providers[0]!.enabled).toBe(true)
+      expect(providers.find(p => p.id === 'legacy')!.enabled).toBe(true)
     })
   })
 
@@ -3321,7 +3324,7 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      const models = providers[0]!.models
+      const models = providers.find(p => p.id === 'p1')!.models
       // model 级 enabled 透传，供 aggregateModels 过滤判断
       expect(models.find(m => m.id === 'm1')?.enabled).toBe(false)
       expect(models.find(m => m.id === 'm2')?.enabled).toBe(true)
@@ -3362,7 +3365,7 @@ describe('config-service', () => {
 
       // 聚合层读 modelStates：enabled 语义保留（编辑保存不丢失）
       const providers = svc.listProviders()
-      const models = providers[0]!.models
+      const models = providers.find(p => p.id === 'p1')!.models
       expect(models.find(m => m.id === 'm1')?.enabled).toBe(false)
       expect(models.find(m => m.id === 'm2')?.enabled).toBe(true)
 
@@ -3394,7 +3397,7 @@ describe('config-service', () => {
       })
 
       const providers = configService.listProviders()
-      const m1 = providers[0]!.models.find(m => m.id === 'm1')
+      const m1 = providers.find(p => p.id === 'p1')!.models.find(m => m.id === 'm1')
       expect(m1?.api).toBe('openai-completions')
       expect(m1?.baseUrl).toBe('https://m1.example.com')
     })
@@ -3425,7 +3428,7 @@ describe('config-service', () => {
       })
 
       const providers = configService.listProviders()
-      const m1 = providers[0]!.models.find(m => m.id === 'm1')
+      const m1 = providers.find(p => p.id === 'p1')!.models.find(m => m.id === 'm1')
       expect(m1?.compat).toEqual({ supportsDeveloperRole: false, thinkingFormat: 'deepseek' })
     })
 
@@ -3448,7 +3451,7 @@ describe('config-service', () => {
         ],
       })
 
-      const m1 = configService.listProviders()[0]!.models.find(m => m.id === 'm1')
+      const m1 = configService.listProviders().find(p => p.id === 'p1')!.models.find(m => m.id === 'm1')
       expect(m1?.compat).toEqual({ supportsDeveloperRole: false })
     })
 

@@ -580,7 +580,9 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
       instances: [{ id: AGGREGATION_PROVIDER_ID, instanceOf: 'anthropic', apiKey: 'k' }],
     }))
     const { ids, warnLines } = listWithAggregationRoute()
-    expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
+    // K8 起目录恒含附加段渠道定义行（opendesign，catalog 行不随实例文件生死抖动）；
+    // 本用例判据 = 保留字实例行不出现 + 聚合行保留
+    expect(ids).toEqual(['opendesign(catalog)', `${AGGREGATION_PROVIDER_ID}(aggregation)`])
     expect(warnLines.join('\n')).toContain('is reserved for model routing')
     expect(warnLines.join('\n')).not.toContain('"apiKey"')
   })
@@ -591,7 +593,8 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
       instances: [{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123, enabled: 'false' }],
     }))
     const { ids } = listWithAggregationRoute()
-    expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
+    // K8 常驻定义行在场（同上）；本用例判据 = 损坏文件不抛错且 store 判损坏
+    expect(ids).toEqual(['opendesign(catalog)', `${AGGREGATION_PROVIDER_ID}(aggregation)`])
     expect(store.isCorruptedSync()).toBe(true)
   })
 
