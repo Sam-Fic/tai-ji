@@ -479,6 +479,56 @@ describe('ProviderPage 接入页改造（provider-aggregation U5a）', () => {
     // 渠道行仍渲染（接入职责不受引导卡条件影响）
     expect(wrapper.findAll('[data-testid="provider-card"]').length).toBe(1)
   })
+
+  it('引导卡: K8 未配置定义行（enabled=false 模板模型集）不算已接入（F1）——单独在列表时隐藏、与已接入渠道并存时计数排除', async () => {
+    const defRow: ProviderInfo = {
+      id: 'opendesign', name: 'OpenDesign', kind: 'catalog', apiKeySet: false,
+      status: 'not_configured', enabled: false, builtinDefinitionRow: true,
+      models: Array.from({ length: 14 }, (_, i) => ({ id: `m${i}`, name: `M${i}` })),
+    }
+    wrapper = mount(ProviderPage, {
+      props: { providers: [defRow] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    // 定义行在位且模型集非空，但 enabled=false（未配置门控）→ 不算接入，引导卡隐藏
+    expect(wrapper.findAll('[data-testid="provider-card"]').length).toBe(1)
+    expect(wrapper.find('[data-testid="provider-route-guide"]').exists()).toBe(false)
+
+    // 与一个已接入渠道并存：计数只含已接入渠道的模型（2），排除定义行的 14 个模板模型
+    const connected: ProviderInfo = {
+      id: 'anthropic', name: 'Anthropic', kind: 'catalog', apiKeySet: true,
+      status: 'connected', enabled: true, models: [{ id: 'a1' }, { id: 'a2' }],
+    }
+    wrapper.unmount()
+    wrapper = mount(ProviderPage, {
+      props: { providers: [defRow, connected] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    const guide = wrapper.find('[data-testid="provider-route-guide"]')
+    expect(guide.exists()).toBe(true)
+    expect(guide.text()).toContain('2 个模型已接入')
+    expect(guide.text()).not.toContain('16 个模型已接入')
+  })
+
+  it('K8 未配置定义行：启停开关与移除按钮不渲染（F2 无效动作），行仍可展开填 key（builtinDefinitionRow）', async () => {
+    const defRow: ProviderInfo = {
+      id: 'opendesign', name: 'OpenDesign', kind: 'catalog', apiKeySet: false,
+      status: 'not_configured', enabled: false, builtinDefinitionRow: true,
+      models: [{ id: 'm1' }],
+    }
+    wrapper = mount(ProviderPage, {
+      props: { providers: [defRow] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[role="switch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="provider-remove-btn"]').exists()).toBe(false)
+    // 行名仍可展开（编辑体是定义行的合法动作：填 key 后同一行转正）——行头 role=button 在位
+    expect(wrapper.findAll('[role="button"]').length).toBeGreaterThan(0)
+  })
 })
 
 // ── U5 补呈现（provider-aggregation · 外部 spec §6.3 行摘要 / §6.4 引用区与跳转）────────

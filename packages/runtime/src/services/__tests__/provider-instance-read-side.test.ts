@@ -595,7 +595,9 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     // 未配置门控：两条派生链（model-service 的 aggregateModels / 路由候选）都判
     // enabled !== false，故模型不进 model.list、渠道不进路由候选（实测断言在 T6 scenario）
     expect(row!.enabled).toBe(false)
-    // 模型集仍是模板集（行内可预览，只是不参与选择）
+    // F2 标记：常驻定义行占位（renderer 据此隐藏启停/移除两个无效动作）
+    expect(row!.builtinDefinitionRow).toBe(true)
+    // 模型集仍是模板集（行内可预览，只是不参与选择；已接入计数不认它——F1 判据走 enabled）
     expect(row!.models.length).toBe(getTaijiExtraTemplateModels(BASE).length)
   })
 
@@ -605,6 +607,8 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     expect(row!.apiKeySet).toBe(true)
     expect(row!.status).toBe('connected')
     expect(row!.enabled).toBe(true)
+    // F2：同一行无缝转正，占位标记消失
+    expect(row!.builtinDefinitionRow).toBeUndefined()
   })
 
   it('首实例（id = base id）在位：定义行被既有同 id 守卫抑制，只剩实例行（零新守卫）', () => {

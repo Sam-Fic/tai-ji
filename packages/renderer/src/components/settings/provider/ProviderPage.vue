@@ -113,7 +113,7 @@
     <!-- 下一步引导卡（外部 spec §6.5：至少一个渠道拥有模型时显示；文案收敛 taiji 形态——
          spec 的「M 个端点」是路由页数据，接入页只报已接入模型数。按钮跳「模型路由」设置分区，
          经 open-route-page 上抛 SettingsModal 直切 model-route 分区（分区已登记）。 -->
-    <GroupCard v-if="routeGuideVisible" data-testid="provider-route-guide" class="mt-[16px]">
+    <GroupCard v-if="connectedRows.length > 0" data-testid="provider-route-guide" class="mt-[16px]">
       <template #head>
         <div class="gc-head-text">
           <h3 class="gc-title">{{ t('settings.provider.routeGuide.title') }}</h3>
@@ -598,10 +598,11 @@ const deleteTargetLabel = computed(() => (deleteTarget.value ? providerLabelOf(d
 
 /** 列表里是否有实例行（有则常驻「下次会话生效」提示，K1 明示义务） */
 const hasInstanceRows = computed(() => channelProviders.value.some(p => p.kind === 'instance'))
-/** 下一步引导卡（外部 spec §6.5）：至少一个渠道拥有模型时显示；无渠道（空状态）时隐藏 */
-const routeGuideVisible = computed(() => channelProviders.value.some((p) => p.models.length > 0))
+// F1「已接入」判据：渠道行启用且模型集非空——K8 未配置定义行（enabled=false 但模板模型集非空）
+// 与用户停用行都不算，与 model.list 下发口径同构；否则全新数据目录会在 model.list 为空时仍显示「N 个模型已接入」
+const connectedRows = computed(() => channelProviders.value.filter((p) => p.enabled !== false && p.models.length > 0))
 /** 已接入模型总数（引导卡文案的 {count}；spec 的「端点数」是路由页数据，接入页不可得） */
-const connectedModelCount = computed(() => channelProviders.value.reduce((sum, p) => sum + p.models.length, 0))
+const connectedModelCount = computed(() => connectedRows.value.reduce((sum, p) => sum + p.models.length, 0))
 
 // ── 渲染列表：渠道列表（kind 过滤后）+ 新建态合成行 ──
 

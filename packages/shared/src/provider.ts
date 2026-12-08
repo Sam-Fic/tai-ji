@@ -198,6 +198,13 @@ export interface ProviderInfo {
     supportedLevels?: string[]
   }>
   enabled?: boolean
+  /**
+   * K8 常驻定义行（provider-instance-identity F2）：taijiExtra 渠道未配置时的目录占位行。
+   * 该行不是用户资产——启停开关与移除按钮不适用（renderer 据此隐藏两个无效动作：开关会被
+   * 未配置门控拉回、移除无可清凭据），已接入计数也不把它算接入（F1 判据走 enabled）。
+   * 只在未配置定义行上为 true；填入凭据后同一行无缝转正（字段消失）。
+   */
+  builtinDefinitionRow?: boolean
   /** 体系来源，聚合层（listProviders）标注。renderer 据此收窄操作（移除文案/编辑限制）。见 DM2。 */
   kind?: ProviderKind
   /** catalog provider 是否有 models.json override 条目；custom 恒 undefined。renderer 据此判断「移除」会清掉什么。见 DM2。 */

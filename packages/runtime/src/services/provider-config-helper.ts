@@ -442,6 +442,10 @@ function buildCatalogProviderInfo(
     kind: 'catalog' as const,
     hasOverride: !!override,
     quota: extras?.quota,
+    // K8 常驻定义行标记（F2）：与上方未配置门控同一判定处单点派生，renderer 据此隐藏
+    // 启停/移除两个无效动作（门控会拉回开关、移除无可清凭据）。字段不进任何派生链——
+    // 模型可见性与路由候选只认 enabled。
+    ...(isTaijiExtraProvider(id) && !apiKeySet ? { builtinDefinitionRow: true as const } : {}),
   }
 }
 

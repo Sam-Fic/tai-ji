@@ -24,10 +24,12 @@
         :class="statusDot(provider.status)"
       />
 
-      <!-- 启用开关（名称左侧）。新建态无开关。aria-label 用展示名（P-c07-3：与行名同一
-           身份——同名行时读屏听到的名字必须可辨，原始 name 无消歧后缀） -->
+      <!-- 启用开关（名称左侧）。新建态无开关；K8 未配置定义行无开关（builtinDefinitionRow：
+           门控恒拉回 enabled=false，开关是点了回弹的无效动作；填 key 后同行转正即恢复）。
+           aria-label 用展示名（P-c07-3：与行名同一身份——同名行时读屏听到的名字必须可辨，
+           原始 name 无消歧后缀） -->
       <Switch
-        v-if="!isNew"
+        v-if="!isNew && !provider.builtinDefinitionRow"
         :model-value="provider.enabled"
         class="shrink-0"
         :disabled="toggling"
@@ -116,9 +118,11 @@
       <span class="flex-1" />
 
       <!-- 删除按钮（demo .btn.icon.danger-hover：28px 方钮 / neutral-mid / hover danger；
-           wave4 TC5：title 按差异收窄——catalog=移除/custom=删除） -->
+           wave4 TC5：title 按差异收窄——catalog=移除/custom=删除）。K8 未配置定义行无删除
+           （builtinDefinitionRow：定义行是目录占位非用户资产，未配置时无可清凭据、移除后
+           行仍在——点了没反应；填 key 后同行转正即恢复） -->
       <Button
-        v-if="!isNew"
+        v-if="!isNew && !provider.builtinDefinitionRow"
         variant="ghost"
         class="h-[28px] w-[28px] shrink-0 rounded-md p-0 text-neutral-mid hover:bg-surface-hover hover:text-danger [&_svg]:size-[14px]"
         :title="provider.kind === 'catalog' ? t('settings.provider.removeTitle') : t('settings.provider.deleteTitle')"
