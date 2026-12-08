@@ -93,11 +93,59 @@ export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约
   resetBufferMs?: number
   maxConsecutiveFailures?: number
   requestTimeoutMs?: number
+  /** overlay 内容指纹（sha256 前 16 位 hex；arm 时刻注册表依据的身份凭据）。CLI 读
+   * overlay 后比对：不一致仅告警一行，执行仍按启动时刻（既登记语义不变）；arm 时
+   * overlay 缺席/畸形则无此字段（无可比基准，不比对）。card-01-2 / card-05-3 / card-08-1。 */
+  overlayFingerprint?: string
 }
 
 /** 非空字符串判定（guard 规格表共用原子）。 */
 function isNonEmptyString(v: unknown): boolean {
   return typeof v === 'string' && v !== ''
+}
+
+// ── 帧字段上界与轮询地板（card-06-5 / card-06-2 / card-06-1） ─────────────
+
+/** 帧字符串字段长度上界（card-06-5）：fetcherId / providerId 与命令文法
+ * PROVIDER_ID_MAX_LENGTH（command.ts）同值 128——parity 由 arm 单测锁定；路径字段
+ * 1024；凭据 8192（长 Cookie 富余）；sessionId 256；authKind 词表三值最长 8 字符。 */
+export const FRAME_FETCHER_ID_MAX_CHARS = 128
+export const FRAME_PROVIDER_ID_MAX_CHARS = 128
+export const FRAME_SESSION_ID_MAX_CHARS = 256
+export const FRAME_PATH_MAX_CHARS = 1024
+export const FRAME_CREDENTIAL_MAX_CHARS = 8192
+export const FRAME_AUTH_KIND_MAX_CHARS = 16
+/** overlay 指纹长度（sha256 hex 前 16 位）。 */
+export const FRAME_OVERLAY_FINGERPRINT_CHARS = 16
+/** 轮询间隔地板 ms（card-06-2）：guard 拒非正整数畸形（0/负/小数/字符串不进调度
+ * 算术）；正整数亚秒帧由 CLI 消费面按本值钳制（探针「经入参帧把轮询间隔调到百毫秒级」
+ * 注入约定的兼容口径——帧值有效，实际轮询间隔不低于地板）。 */
+export const FRAME_POLL_INTERVAL_MIN_MS = 1000
+/** 轮询退避地板 ms（card-06-1）：窗口重置点已过时 min() 唤醒窗给出非正等待 → 忙轮询
+ * 风暴（实证 1338 次/2s 带凭据请求）；每次唤醒至少睡该值。 */
+export const POLL_BACKOFF_FLOOR_MS = 1000
+
+/** 上界非空字符串判定工厂（guard 规格表共用；typeof 内联收窄——isNonEmptyString 不做类型谓词）。 */
+function isBoundedNonEmptyString(maxChars: number): (v: unknown) => boolean {
+  return (v: unknown) => typeof v === 'string' && v !== '' && v.length <= maxChars
+}
+
+/** overlay 指纹规格：16 位小写 hex（sha256 前缀；undefined 豁免——可选字段不破必填面）。 */
+function isOverlayFingerprintValue(v: unknown): boolean {
+  return v === undefined
+    || (typeof v === 'string' && v.length === FRAME_OVERLAY_FINGERPRINT_CHARS && /^[0-9a-f]{16}$/.test(v))
+}
+
+/**
+ * 下次唤醒等待毫秒（纯函数；CLI awaitNextWake 单点消费，card-06-1）：基线 =
+ * min(interval, 到 deadline 余量, 到 resetDeadline 余量)；基线非正（重置点已过）时
+ * 抬到退避地板——每圈查询间隔不低于 1s；deadline 余量不足地板时按余量睡（到点判定
+ * 不漂移）。
+ */
+export function pollBackoffWaitMs(pollIntervalMs: number, deadline: number, resetDeadline: number, now: number): number {
+  const baseline = Math.min(now + pollIntervalMs, deadline, resetDeadline) - now
+  const floor = Math.min(POLL_BACKOFF_FLOOR_MS, Math.max(0, deadline - now))
+  return Math.max(baseline, floor)
 }
 
 /** 字段规格表判定（key → check 逐项过；guard 主循环单点）。 */
@@ -107,16 +155,21 @@ function fieldsPass(obj: Record<string, unknown>, checks: ReadonlyArray<readonly
 
 /** 顶层字段规格（frame guard；optional 字段的 undefined 豁免折进 check 闭包）。
  * fetcherId / dataDir 必为非空字符串——缺任一、或仍是旧形态（fetcher 配置对象）的帧
- * 一律拒绝（退出码 2，不写结果文件；W11 锁定）。 */
+ * 一律拒绝（退出码 2，不写结果文件；W11 锁定）。card-06-2：untilMs 须正有限数（拒
+ * 字符串/负数/Infinity）；pollIntervalMs 须正整数（拒 0/负/小数/字符串）。card-06-5：
+ * 字符串字段带上界。 */
 const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
-  ['sessionId', isNonEmptyString],
-  ['providerId', isNonEmptyString],
-  ['fetcherId', isNonEmptyString],
-  ['dataDir', isNonEmptyString],
-  ['stateDir', isNonEmptyString],
-  ['credential', isNonEmptyString],
-  ['authKind', (v) => typeof v === 'string'],
+  ['sessionId', isBoundedNonEmptyString(FRAME_SESSION_ID_MAX_CHARS)],
+  ['providerId', isBoundedNonEmptyString(FRAME_PROVIDER_ID_MAX_CHARS)],
+  ['fetcherId', isBoundedNonEmptyString(FRAME_FETCHER_ID_MAX_CHARS)],
+  ['dataDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
+  ['stateDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
+  ['credential', isBoundedNonEmptyString(FRAME_CREDENTIAL_MAX_CHARS)],
+  ['authKind', (v) => typeof v === 'string' && v.length <= FRAME_AUTH_KIND_MAX_CHARS],
   ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
+  ['untilMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)],
+  ['pollIntervalMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isInteger(v) && v > 0)],
+  ['overlayFingerprint', isOverlayFingerprintValue],
 ]
 
 /** 逐字段入参帧 guard（畸形帧 = 退出码 2，不写结果文件）。 */
@@ -401,6 +454,8 @@ export function describeFsWriteFailure(err: unknown): FsWriteFailureDetail {
       case 'EISDIR':
       case 'ENOTDIR':
         return '状态文件路径被目录或非常规文件占用'
+      case 'EEXIST':
+        return '目标路径已被其他文件占用'
       case 'ENOSPC':
         return '磁盘空间不足'
       case 'EROFS':

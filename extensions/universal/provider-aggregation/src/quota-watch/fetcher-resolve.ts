@@ -14,7 +14,7 @@
  * （models.json provider 信息窄面读取）。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 import { join } from 'node:path'
 
@@ -22,6 +22,7 @@ import type { QuotaPreset } from '@taiji/shared/quota-presets'
 import { resolveQuotaFetcherId } from '@taiji/shared/quota-refresh-targets'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
+import { probeReadableFile, readableProbeFailureText } from './fs-read-guard.ts'
 import type { ProviderQuotaConfig } from './provider-quota-config.ts'
 
 const logger = getLogger('provider-aggregation')
@@ -111,24 +112,30 @@ function providerInfoOf(entry: unknown): WatchProviderInfo | undefined {
 
 /**
  * 读 models.json 全部 provider 的信息窄面（preset 匹配输入表）。文件缺失/损坏 =
- * 空表（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）。
+ * 空表（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）。读前文件类型
+ * 守卫（card-05-2，助手 fs-read-guard）：FIFO/socket/目录/设备干净失败回空表。
  */
 export function readProviderInfoTable(agentDir: string): Record<string, WatchProviderInfo> {
-	const path = modelsJsonPath(agentDir)
-	if (!existsSync(path)) return {}
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(readFileSync(path, 'utf8'))
-	} catch (err) {
-		logger.warn(`models.json read failed — provider info treated as absent (${err instanceof Error ? err.message : String(err)})`)
-		return {}
-	}
-	const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
-	if (!isPlainObject(providers)) return {}
-	const table: Record<string, WatchProviderInfo> = {}
-	for (const [id, entry] of Object.entries(providers)) {
-		const info = providerInfoOf(entry)
-		if (info !== undefined) table[id] = info
-	}
-	return table
+  const path = modelsJsonPath(agentDir)
+  const probe = probeReadableFile(path)
+  if (probe.kind === 'irregular' || probe.kind === 'failed') {
+    logger.warn(`models.json read failed — provider info treated as absent (${readableProbeFailureText(probe)})`)
+    return {}
+  }
+  if (probe.kind === 'absent') return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (err) {
+    logger.warn(`models.json read failed — provider info treated as absent (${err instanceof Error ? err.message : String(err)})`)
+    return {}
+  }
+  const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
+  if (!isPlainObject(providers)) return {}
+  const table: Record<string, WatchProviderInfo> = {}
+  for (const [id, entry] of Object.entries(providers)) {
+    const info = providerInfoOf(entry)
+    if (info !== undefined) table[id] = info
+  }
+  return table
 }

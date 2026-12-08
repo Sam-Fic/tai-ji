@@ -17,11 +17,14 @@
  *   presets 段守望侧并入域 guard 不在本次）。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 import { isQuotaPreset, QUOTA_PRESETS, type QuotaPreset } from '@taiji/shared/quota-presets'
 import { getRemoteConfigCachePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
+
+import { probeReadableFile } from './fs-read-guard.ts'
+import { overlayDegradeWarnMessage } from './watch-registry.ts'
 
 const logger = getLogger('provider-aggregation')
 
@@ -56,15 +59,28 @@ export function overlayPresetsOf(file: unknown): readonly QuotaPreset[] | null {
 /**
  * preset 匹配权威（fs 适配）：基线 QUOTA_PRESETS ⊕ 远程 presets 整体替换。
  * 与 runtime listQuotaPresets 同源同语义——匹配链不另立数据源。
+ * 读前文件类型守卫（card-05-2，助手 fs-read-guard）：本函数与 readOverlaySection 读
+ * 同一份 overlay 文件（arm 调用链第二读点），FIFO/设备同样不进 open。warn 缺省落
+ * logger；arm 调用链注入去重 sink（card-05-4：同一故障单行告警——registry 与 presets
+ * 两个读点对同一 overlay 故障不再各落一行）。
  */
-export function buildQuotaPresetView(dataDir: string): readonly QuotaPreset[] {
+export function buildQuotaPresetView(dataDir: string, warn: (message: string) => void = (m) => logger.warn(m)): readonly QuotaPreset[] {
   const overlayPath = getRemoteConfigCachePath(dataDir, 'quota-fetchers')
-  if (existsSync(overlayPath)) {
+  const probe = probeReadableFile(overlayPath)
+  if (probe.kind === 'irregular' || probe.kind === 'failed') {
+    // 分因文案单源 watch-registry.overlayDegradeWarnMessage——与 registry 读点同串，
+    // arm 调用链的去重 sink（card-05-4）对同一故障只落一行。
+    warn(probe.kind === 'irregular'
+      ? overlayDegradeWarnMessage('irregular', probe.description)
+      : overlayDegradeWarnMessage('unreadable', probe.error instanceof Error ? probe.error.message : String(probe.error)))
+    return QUOTA_PRESETS
+  }
+  if (probe.kind === 'regular') {
     try {
       const overlayPresets = overlayPresetsOf(JSON.parse(readFileSync(overlayPath, 'utf8')))
       if (overlayPresets !== null) return overlayPresets
     } catch {
-      logger.warn('quota-fetchers remote overlay is not valid JSON — baseline presets')
+      warn(overlayDegradeWarnMessage('invalid-json'))
     }
   }
   return QUOTA_PRESETS

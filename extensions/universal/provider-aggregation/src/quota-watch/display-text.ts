@@ -40,6 +40,26 @@ export function displayProviderId(value: string): string {
   return flattenSingleLine(value, PROVIDER_ID_DISPLAY_MAX_CHARS).replace(UNSAFE_PROVIDER_ID_CHARS, '_')
 }
 
+/** 清单显示位防碰撞后缀分隔符（# 不在命令文法字符集 [A-Za-z0-9._-] 内——带 # 的
+ * 显示值明确不可直抄，不会与合法 provider id 混淆）。 */
+const DISPLAY_DEDUPE_MARK = '#'
+
+/**
+ * 清单显示位防碰撞（card-04-5）：折叠格式（displayProviderId 的 `_` 替换与 redactSecrets
+ * 打码）会把不同 id 折成同一显示值（a␊b / a␠b / a/b → a_b；sk- 前缀 id → sk-***）。
+ * 折叠后重复的显示值按出现序追加 `#2`、`#3`——清单内不同条目显示可区分；首个无后缀
+ * 值若来自合法 id 则保持可照抄，后继带 # 后缀的值明确不可直抄（输入是显示值，调用方
+ * 先行完成单行化与脱敏）。
+ */
+export function dedupeDisplayLabels(labels: readonly string[]): string[] {
+  const seen = new Map<string, number>()
+  return labels.map((label) => {
+    const n = (seen.get(label) ?? 0) + 1
+    seen.set(label, n)
+    return n === 1 ? label : `${label}${DISPLAY_DEDUPE_MARK}${n}`
+  })
+}
+
 /** 敏感形态打码（只处理有明确前缀的 token 形态，不改普通文本）。 */
 export function redactSecrets(text: string): string {
   return text

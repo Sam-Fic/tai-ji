@@ -46,6 +46,11 @@ export interface WatchMessageSource { // oe-exempt:20261207:framework:投递取�
   firstQuery: FiveHourSnapshot | null
   lastQuery: FiveHourSnapshot | null
   failure?: WatchFailure
+  /** 仅 reason='no-result' 的分流位：'registry' = CLI 退出码 2（帧不可执行：fetcherId
+   * 不在注册表/注册表构建失败/帧非法）——失败正文指向「fetcher 配置可能已变化，重新
+   * 执行 /quota-wait」，不再误导用户排查磁盘（card-01-2 / card-05-3 / card-08-1）。
+   * 缺席 = 进程面失败，保持原提示。 */
+  noResultCause?: 'registry'
 }
 
 /** 失败原因的一句话正文（api.md 失败消息段；hint 随 failure 段拼进正文）。
@@ -57,6 +62,7 @@ const FAILURE_SENTENCES: Record<string, string> = {
   'poll-failed': '连续多轮额度查询失败，已放弃等待',
   'no-window': '该套餐没有 5 小时窗口数据',
   'no-result': '守望进程无结果结束（若数据目录只读、磁盘已满或进程被强杀，请检查后重试）',
+  'no-result-registry': '守望进程无结果结束（fetcher 配置可能已变化，请重新执行 /quota-wait）',
   'terminated': '守望已取消（收到终止信号后收尾）',
 }
 
@@ -88,7 +94,11 @@ export function buildWatchMessageContent(result: WatchMessageSource): string {
   if (result.reason === 'recovered' || result.reason === 'deadline') {
     return `[quota-watch 等待结束] ${recoveredHeadline(result)}\n${DISPOSAL_NOTE}\n${AUTOMATED_NOTE}`
   }
-  const sentence = FAILURE_SENTENCES[result.reason] ?? '守望异常结束'
+  // no-result 分流（card-01-2 / card-05-3 / card-08-1）：CLI 退出码 2（帧不可执行）=
+  // 注册表面失败，正文指向重新执行 /quota-wait；其余（进程面）保持原提示。
+  const sentence = FAILURE_SENTENCES[result.reason === 'no-result' && result.noResultCause === 'registry'
+    ? 'no-result-registry'
+    : result.reason] ?? '守望异常结束'
   // hint 来自外部进程输出：单行化 + 截断 + 脱敏后才进正文（card-04-2 / 09-2）
   const rawHint = result.failure?.hint
   const hint = typeof rawHint === 'string' && rawHint !== ''

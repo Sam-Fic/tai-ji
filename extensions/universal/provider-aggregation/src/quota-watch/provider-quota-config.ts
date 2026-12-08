@@ -7,10 +7,12 @@
  * 不发明额外面（quota 配置缺失与读不到对命令入口语义一致：解析不出守望对象）。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 import { getProviderExtrasPath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
+
+import { probeReadableFile, readableProbeFailureText } from './fs-read-guard.ts'
 
 const logger = getLogger('provider-aggregation')
 
@@ -30,6 +32,21 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/**
+ * quota.enabled 严格判定（card-05-6 fail-closed）：仅布尔 true 为启用；布尔 false 按
+ * 停用；缺省按启用（写侧 required、读侧对缺省宽容的既有取舍——语义 = 从未关闭过）；
+ * 其余任何值（手改 providers.json 的常见笔误：字符串 "false"、0、null 等）按停用并
+ * warn 一行——损坏 config 不得按「开」处理（违背用户关闭意图 = fail-open）。
+ */
+function strictEnabledOf(quota: Record<string, unknown>): boolean {
+  const raw = quota['enabled']
+  if (raw !== undefined && typeof raw !== 'boolean') {
+    logger.warn(`quota.enabled is not a boolean (${JSON.stringify(raw)}) — treated as disabled (fail-closed)`)
+    return false
+  }
+  return raw !== false
+}
+
 function readQuotaConfigOf(parsed: unknown, providerId: string): ProviderQuotaConfig | null {
   if (!isPlainObject(parsed) || !isPlainObject(parsed['providers'])) return null
   const entry = parsed['providers'][providerId]
@@ -37,8 +54,7 @@ function readQuotaConfigOf(parsed: unknown, providerId: string): ProviderQuotaCo
   const quota = entry['quota']
   return {
     ...(quota['fetcher'] !== undefined ? { fetcher: quota['fetcher'] as string } : {}),
-    // enabled 缺省按启用读（写侧 required；读侧对缺省宽容——语义 = 从未关闭过）
-    enabled: quota['enabled'] !== false,
+    enabled: strictEnabledOf(quota),
     ...(quota['cookieSet'] !== undefined ? { cookieSet: quota['cookieSet'] === true } : {}),
     ...(quota['apiKeySet'] !== undefined ? { apiKeySet: quota['apiKeySet'] === true } : {}),
     ...(quota['credentialSource'] === 'provider' || quota['credentialSource'] === 'exclusive'
@@ -46,6 +62,14 @@ function readQuotaConfigOf(parsed: unknown, providerId: string): ProviderQuotaCo
     ...(isPlainObject(quota['params']) ? { params: quota['params'] as Record<string, string> } : {}),
     ...(typeof quota['workspace'] === 'string' ? { workspace: quota['workspace'] } : {}),
   }
+}
+
+/** providers.json 读前守卫（card-05-2）：非常规文件 / stat 异常 = 读失败告警一行，
+ * 按无配置收口（磁盘异常不发明额外面）；返回 null = 可安全继续读。 */
+function providersJsonReadBlocked(path: string): string | null {
+  const probe = probeReadableFile(path)
+  if (probe.kind === 'absent' || probe.kind === 'regular') return null
+  return readableProbeFailureText(probe)
 }
 
 /**
@@ -56,7 +80,11 @@ function readQuotaConfigOf(parsed: unknown, providerId: string): ProviderQuotaCo
  */
 export function readProviderQuotaConfig(agentDir: string, providerId: string): ProviderQuotaConfig | null {
   const path = getProviderExtrasPath(agentDir)
-  if (!existsSync(path)) return null
+  const blocked = providersJsonReadBlocked(path)
+  if (blocked !== null) {
+    logger.warn(`providers.json read failed — quota config treated as absent (${blocked})`)
+    return null
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'))
@@ -73,7 +101,11 @@ export function readProviderQuotaConfig(agentDir: string, providerId: string): P
  */
 export function readProviderQuotaTable(agentDir: string): Record<string, ProviderQuotaConfig> {
   const path = getProviderExtrasPath(agentDir)
-  if (!existsSync(path)) return {}
+  const blocked = providersJsonReadBlocked(path)
+  if (blocked !== null) {
+    logger.warn(`providers.json read failed — quota config table treated as absent (${blocked})`)
+    return {}
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'))

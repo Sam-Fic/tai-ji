@@ -13,8 +13,10 @@
  *
  * 注册表自建（对比二选定）：启动时经 watch-registry 单源读帧里 dataDir 指向的
  * overlay 文件（与 runtime 同一份、过同一个域 guard），调能力层同一个纯函数
- * buildQuotaFetcherRegistry 构建注册表，按 fetcherId 取实现；overlay 三种畸形回退
- * 纯基线并 stderr 告警，fetcherId 不在注册表 = 帧不可执行（退出码 2，不写结果文件）。
+ * buildQuotaFetcherRegistry 构建注册表，按 fetcherId 取实现；overlay 各畸形分因告警
+ * 一行后回退纯基线；帧带 overlayFingerprint 时与本次读出的内容指纹比对（不一致仅
+ * 告警一行，执行仍按启动时刻——card-01-2 / card-05-3 / card-08-1）；fetcherId 不在
+ * 注册表 = 帧不可执行（退出码 2，不写结果文件）。
  *
  * 轮询循环在本进程内（ADR-0190 白名单外的定时器禁令只约束扩展进程；CLI 独立进程的
  * 等待循环是守望语义本体）。恢复信号 = 相对上一轮「额度变多」（pct-drop / used-drop /
@@ -45,6 +47,7 @@ import {
   CLI_MARKER_HOSTLESS,
   CLI_MARKER_RECOVERED,
   CLI_MARKER_SUMMARY,
+  FRAME_POLL_INTERVAL_MIN_MS,
   type FiveHourSnapshot,
   type WatchFailure,
   type WatchFrame,
@@ -55,6 +58,7 @@ import {
   isFailureFetchReason,
   isNoWindowData,
   isWatchFrame,
+  pollBackoffWaitMs,
   resolveDefaultDeadlineMs,
   type WatchFetchFailureReason,
 } from '../protocol.ts'
@@ -63,7 +67,9 @@ import {
   QUOTA_WATCH_POLL_INTERVAL_MS,
   QUOTA_WATCH_RESET_BUFFER_MS,
 } from '../quota-watch-constants.ts'
-import { buildWatchRegistry } from '../watch-registry.ts'
+import { SAFE_ECHO_MAX_CHARS, flattenSingleLine } from '../display-text.ts'
+import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
+import { readOverlaySectionWithFingerprint } from '../watch-registry.ts'
 
 // 引擎内核 warn 出口 → stderr（watch.log 落盘通道；runtime 进程在组合根接 logger）
 setQuotaEngineWarnSink((message, details) => {
@@ -145,8 +151,12 @@ function writeResult(stateDir: string, result: WatchResultFile): void {
     try {
       unlinkSync(tmp)
     } catch (cleanupErr) {
-      // tmp 未创建或已随 rename 消失：清理失败如实落 stderr，不掩盖原始写失败（原始 err 向上抛）
-      process.stderr.write(`[quota-watch] result tmp cleanup skipped: ${describeFsWriteFailure(cleanupErr).reason}\n`)
+      // ENOENT = tmp 未创建（writeFileSync open 失败）或已随 rename 消失——清理的常态
+      // 结果，静默（card-05-7：必然 ENOENT 不是新故障）；其余清理失败如实落 stderr，
+      // 不掩盖原始写失败（原始 err 向上抛）
+      if ((cleanupErr as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        process.stderr.write(`[quota-watch] result tmp cleanup skipped: ${describeFsWriteFailure(cleanupErr).reason}\n`)
+      }
     }
     throw err
   }
@@ -318,15 +328,17 @@ async function runFirstQuery(
   }
 }
 
-/** 轮询唤醒窗与睡眠（sleep 与 SIGTERM 边沿 race：stop 通道即刻唤醒，不盲等剩余 interval）。 */
+/** 轮询唤醒窗与睡眠（sleep 与 SIGTERM 边沿 race：stop 通道即刻唤醒，不盲等剩余 interval）。
+ * 等待时长单源 pollBackoffWaitMs（card-06-1：重置点已过的非正等待抬到退避地板，忙轮询
+ * 风暴不再复现；deadline 余量不足地板时按余量睡）。 */
 async function awaitNextWake(
   pollIntervalMs: number,
   deadline: number,
   resetDeadline: number,
   terminatedEdge: Promise<void>,
 ): Promise<void> {
-  const wakeAt = Math.min(Date.now() + pollIntervalMs, deadline, resetDeadline)
-  await Promise.race([sleep(wakeAt - Date.now()), terminatedEdge])
+  const waitMs = pollBackoffWaitMs(pollIntervalMs, deadline, resetDeadline, Date.now())
+  await Promise.race([sleep(waitMs), terminatedEdge])
 }
 
 /** 轮询循环共享的不可变装配（变量态 baseline/lastQuery/failures/rounds 留在 pollLoop 内）。 */
@@ -437,15 +449,24 @@ async function main(): Promise<void> {
     process.exit(CLI_EXIT_BAD_FRAME)
   }
   // 注册表自建（对比二选定）：读帧里 dataDir 的 overlay（与 runtime 同一份文件、
-  // 过同一个域 guard），调能力层同一个纯函数构建；overlay 畸形回退纯基线并 stderr
-  // 告警（watch-registry 读侧出口注入）。fetcherId 不在注册表 = 帧不可执行：退出码 2
-  // 且不写结果文件，stderr 写明 id（api.md 启动序列「取实现」行）。
-  const registry = buildWatchRegistry(frame.dataDir, (message) => {
+  // 过同一个域 guard），调能力层同一个纯函数构建；overlay 畸形按分因告警一行并回退
+  // 纯基线（watch-registry 读侧出口注入）。fetcherId 不在注册表 = 帧不可执行：退出码 2
+  // 且不写结果文件，stderr 写明 id（单行化——回显字段不破 watch.log 行结构，card-04-4）。
+  const registryWarn = (message: string): void => {
     process.stderr.write(`[quota-watch] ${message}\n`)
-  })
+  }
+  const { section, fingerprint } = readOverlaySectionWithFingerprint(frame.dataDir, registryWarn)
+  const registry = buildQuotaFetcherRegistry(section)
+  // arm↔CLI 两次读盘的一致性凭据（card-01-2 / card-05-3 / card-08-1）：指纹不一致 =
+  // overlay 在 arm 之后被改写（runtime 热刷新窗口），告警一行说明回执与执行的注册表
+  // 不是同一份；执行仍按启动时刻（既登记语义不变——CLI 只执行自己注册表里的 fetcher）。
+  // arm 时 overlay 缺席/畸形则帧无指纹字段，无可比基准，不比对。
+  if (frame.overlayFingerprint !== undefined && frame.overlayFingerprint !== fingerprint) {
+    process.stderr.write('[quota-watch] overlay changed between arm and CLI start (fingerprint mismatch) — executing with the registry read at CLI start\n')
+  }
   const entry = registry.get(frame.fetcherId)
   if (entry === null) {
-    process.stderr.write(`[quota-watch] fetcherId not in registry: ${frame.fetcherId} (exit 2)\n`)
+    process.stderr.write(`[quota-watch] fetcherId not in registry: ${flattenSingleLine(frame.fetcherId, SAFE_ECHO_MAX_CHARS)} (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
   // 启动时刻身份字段（card-07-6）：由扩展 arm 下发，结果文件与 watch.json 同值；
@@ -454,11 +475,21 @@ async function main(): Promise<void> {
   // stateDir 兜底建目录：扩展装配面已建（arm.ts mkdirSync recursive），此处自防直跑
   // 场景缺失目录时首个终态出口 ENOENT 崩进意外失败分支；0700 权限位（card-09-1）。
   // 已存在目录不 chmod：只读目录必须让结果写失败走可操作错误回执（card-05-2）。
-  mkdirSync(frame.stateDir, { recursive: true, mode: 0o700 })
+  // 路径被非常规文件占用 = 状态目录不可用：干净分因一行（card-05-7，不再裸栈）+ 按
+  // 帧不可执行退出（2，不写结果文件——stateDir 来自帧，帧所指目录建不了 = 不可执行）。
+  try {
+    mkdirSync(frame.stateDir, { recursive: true, mode: 0o700 })
+  } catch (err) {
+    const detail = describeFsWriteFailure(err)
+    process.stderr.write(`[quota-watch] watch state dir unavailable (${detail.reason}): ${flattenSingleLine(frame.stateDir, SAFE_ECHO_MAX_CHARS)} — ${detail.recovery}\n`)
+    process.exit(CLI_EXIT_BAD_FRAME)
+  }
   const pid = process.pid
   // 缺省值单源 quota-watch-constants（env 注入通道对直跑/无帧字段形态同样生效——
-  // acceptance 公共约定「经入参帧或环境变量把轮询间隔与重置缓冲调到百毫秒级」）
-  const pollIntervalMs = frame.pollIntervalMs ?? QUOTA_WATCH_POLL_INTERVAL_MS
+  // acceptance 公共约定「经入参帧或环境变量把轮询间隔与重置缓冲调到百毫秒级」；
+  // card-06-2：帧值/env 缺省都按 FRAME_POLL_INTERVAL_MIN_MS 地板钳制——0/亚秒小数
+  // 间隔不再进调度算术，实际轮询间隔不低于 1s）
+  const pollIntervalMs = Math.max(FRAME_POLL_INTERVAL_MIN_MS, frame.pollIntervalMs ?? QUOTA_WATCH_POLL_INTERVAL_MS)
   const resetBufferMs = frame.resetBufferMs ?? QUOTA_WATCH_RESET_BUFFER_MS
   const maxConsecutiveFailures = frame.maxConsecutiveFailures ?? QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES
 

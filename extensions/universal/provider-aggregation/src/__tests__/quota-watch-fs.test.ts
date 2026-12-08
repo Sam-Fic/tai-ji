@@ -1,27 +1,41 @@
 /**
  * 守望 fs 读侧 mkdtemp 单测（真 IO，临时目录自建自清；真进程链路走 e2e 探针族）。
  * 覆盖面（coverage-gate 增量面的 fs 适配半边——纯函数半边在 quota-watch.test.ts）：
- *  - provider-quota-config：providers.json quota 窄面读取（缺失/损坏/无条目/字段全集/表）
- *  - fetcher-resolve：models.json provider 信息窄面（缺失/损坏/条目收窄）
- *  - watch-registry：overlay 三畸形（缺失/坏 JSON/形状不合法）回退纯基线并告警 + preset 视图
+ *  - provider-quota-config：providers.json quota 窄面读取（缺失/损坏/无条目/字段全集/
+ *    表/enabled 畸形 fail-closed/非常规文件守卫）
+ *  - fetcher-resolve：models.json provider 信息窄面（缺失/损坏/条目收窄/非常规文件守卫）
+ *  - watch-registry：overlay 畸形分因（缺失/非常规文件/权限/坏 JSON/形状不合法）回退
+ *    纯基线并告警 + 内容指纹（card-05-4 / card-08-1）+ preset 视图
+ *  - fs-read-guard：读前文件类型探测四态（card-05-2 共享助手，符号链接跟随语义）
  *  - cli-path：CLI 产物路径双形态探测（bundle 同目录 / 仓库根 staged 树 / 双缺 null）
  *  - watch-store 写侧与名额占位生命周期（原子写权限位 / slot acquire-busy-回收-release /
- *    stop 占位判定 / 旧结果清理 / 日志句柄打开 / 结果文件读取守卫）
+ *    残留占位接管 card-02-1 / FIFO 占位 blocked card-05-7 / stop 占位判定 / 旧结果清理
+ *    分因 / 日志句柄打开 / 结果文件读取守卫 / tmp 清理 ENOENT 静默 card-05-7）
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts'
 
 import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
+/** logger 捕获（card-05-7 静默断言用；其余用例不断言日志内容）。 */
+const loggerWarn = vi.hoisted(() => vi.fn())
+vi.mock('@zhushanwen/pi-extension-logger', () => ({
+  getLogger: () => ({ warn: loggerWarn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
+}))
+
 import { resolveQuotaWatchCliPath } from '../quota-watch/cli-path.ts'
+import { probeReadableFile, readableProbeFailureText } from '../quota-watch/fs-read-guard.ts'
 import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
 import { readProviderInfoTable } from '../quota-watch/fetcher-resolve.ts'
 import { readProviderQuotaConfig, readProviderQuotaTable } from '../quota-watch/provider-quota-config.ts'
-import { buildWatchRegistry } from '../quota-watch/watch-registry.ts'
+import { buildWatchRegistry, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
 import {
   acquireArmSlot,
   clearWatchResult,
@@ -33,6 +47,10 @@ import {
 } from '../quota-watch/watch-store.ts'
 
 const SESSION = 'fs-unit-sess'
+
+afterEach(() => {
+  loggerWarn.mockClear()
+})
 
 function makeDataDir(): string {
   return mkdtempSync(join(tmpdir(), 'quota-watch-fs-unit-'))
@@ -107,6 +125,25 @@ describe('readProviderQuotaConfig：providers.json quota 窄面', () => {
     expect(readProviderQuotaConfig(agentDir, 'prov-a')?.enabled).toBe(false)
   })
 
+  it('enabled 畸形值按停用（card-05-6 fail-closed）：字符串 "false" / 0 / null 不按「开」处理', () => {
+    for (const malformed of ['false', 0, null, 'off']) {
+      const agentDir = makeDataDir()
+      mkdirSync(join(agentDir, 'config'), { recursive: true })
+      writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
+        version: 1,
+        providers: { 'prov-a': { quota: { enabled: malformed, fetcher: 'zai' } } },
+      }), 'utf8')
+      expect(readProviderQuotaConfig(agentDir, 'prov-a')?.enabled).toBe(false)
+    }
+  })
+
+  it('providers.json 是非常规文件（目录占位）→ null / 空表干净失败（card-05-2，不进可能挂起的 open）', () => {
+    const agentDir = makeDataDir()
+    mkdirSync(join(agentDir, 'config', 'providers.json'), { recursive: true })
+    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toBeNull()
+    expect(readProviderQuotaTable(agentDir)).toEqual({})
+  })
+
   it('readProviderQuotaTable：全表键序读取；providers 域缺失 → 空表', () => {
     const agentDir = makeDataDir()
     mkdirSync(join(agentDir, 'config'), { recursive: true })
@@ -148,6 +185,12 @@ describe('readProviderInfoTable：models.json provider 信息窄面', () => {
     expect(table['prov-b']).toBeUndefined()
     expect(table['42']).toEqual({ name: 'numeric-key' })
   })
+
+  it('models.json 是非常规文件（目录占位）→ 空表干净失败（card-05-2，不进可能挂起的 open）', () => {
+    const agentDir = makeDataDir()
+    mkdirSync(join(agentDir, 'models.json'), { recursive: true })
+    expect(readProviderInfoTable(agentDir)).toEqual({})
+  })
 })
 
 // ── watch-registry：overlay 三畸形回退纯基线并告警（fs 适配半边） ─────────
@@ -168,6 +211,17 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
     // 手写 opendesign 常驻（基线副本已随 assets 退役——注册表只来自能力层包）
     expect(registry.has('opendesign')).toBe(true)
     expect(registry.ids().length).toBeGreaterThan(1)
+  })
+
+  it('overlay 是非常规文件（目录占位）→ 回退纯基线 + 一行含原因的告警（card-05-2，干净失败不挂起）', () => {
+    const dataDir = makeDataDir()
+    mkdirSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), { recursive: true })
+    const warns: string[] = []
+    const registry = buildWatchRegistry(dataDir, (m) => warns.push(m))
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('not a regular file')
+    expect(warns[0]).toContain('directory')
+    expect(registry.has('opendesign')).toBe(true)
   })
 
   it('信封形态覆盖（生产磁盘形态）→ 新 id 并入注册表', () => {
@@ -241,6 +295,111 @@ describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () 
       data: { version: 1, presets: 'broken' },
     }), 'utf8')
     expect(buildQuotaPresetView(dataDir)).toHaveLength(baselineLen)
+  })
+
+  // ── card-05-4：读失败分因（缺失/特殊文件/权限/解析失败各自文案 + 恢复动作一行） ──
+
+  it('overlay 读权限失败 → 分因文案含 errno 与恢复动作（card-05-4；chmod 000 的 owner 读 EACCES）', () => {
+    const dataDir = makeDataDir()
+    const overlay = join(dataDir, 'remote-config', 'quota-fetchers.json')
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    writeFileSync(overlay, '{}', 'utf8')
+    chmodSync(overlay, 0o000)
+    try {
+      const warns: string[] = []
+      expect(buildWatchRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
+      expect(warns).toHaveLength(1)
+      expect(warns[0]).toContain('read failed')
+      expect(warns[0]).toContain('permissions')
+    } finally {
+      chmodSync(overlay, 0o644)
+    }
+  })
+
+  it('overlay 是 FIFO → 分因文案含 FIFO 形态与恢复动作，快速返回不挂起（card-05-1 / card-05-4）', () => {
+    const dataDir = makeDataDir()
+    const overlay = join(dataDir, 'remote-config', 'quota-fetchers.json')
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    execSync(`mkfifo ${JSON.stringify(overlay)}`)
+    const warns: string[] = []
+    expect(buildWatchRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('not a regular file (FIFO)')
+    expect(warns[0]).toContain('move it aside')
+  })
+
+  it('overlay 是指向设备文件的符号链接 → 分因拒绝不进无界读（card-05-1；/dev/zero 类形态吃满内存的入口已封）', () => {
+    const dataDir = makeDataDir()
+    const overlay = join(dataDir, 'remote-config', 'quota-fetchers.json')
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    symlinkSync('/dev/zero', overlay)
+    const warns: string[] = []
+    expect(buildWatchRegistry(dataDir, (m) => warns.push(m)).has('opendesign')).toBe(true)
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('not a regular file')
+  })
+
+  // ── card-01-2 / card-05-3 / card-08-1 基座：overlay 内容指纹（同一次读同源派生） ──
+
+  it('overlay 在场 → 指纹 = 内容 sha256 前 16 位 hex；坏 JSON 仍有指纹（可比对出变化）（card-08-1）', () => {
+    const dataDir = makeDataDir()
+    const overlay = join(dataDir, 'remote-config', 'quota-fetchers.json')
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    writeFileSync(overlay, JSON.stringify({
+      version: 1, checkedAt: Date.now(),
+      data: { version: 1, fetchers: {} },
+    }), 'utf8')
+    const warns: string[] = []
+    const outcome = readOverlaySectionWithFingerprint(dataDir, (m) => warns.push(m))
+    expect(outcome.fingerprint).toBe(createHash('sha256').update(readFileSync(overlay)).digest('hex').slice(0, 16))
+    expect(warns).toHaveLength(0)
+
+    // 内容一变指纹即变（arm↔CLI 比对的身份凭据）
+    writeFileSync(overlay, 'not json {{{', 'utf8')
+    const after = readOverlaySectionWithFingerprint(dataDir, (m) => warns.push(m))
+    expect(after.fingerprint).not.toBeNull()
+    expect(after.fingerprint).not.toBe(outcome.fingerprint)
+    expect(warns.some((m) => m.includes('not valid JSON'))).toBe(true)
+  })
+
+  it('overlay 缺失 / 非常规文件 → 无指纹（帧不带该字段，CLI 不比对）（card-08-1）', () => {
+    const absent = readOverlaySectionWithFingerprint(makeDataDir(), () => {})
+    expect(absent.fingerprint).toBeNull()
+    expect(absent.section).toBeNull()
+
+    const dataDir = makeDataDir()
+    mkdirSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), { recursive: true })
+    const outcome = readOverlaySectionWithFingerprint(dataDir, () => {})
+    expect(outcome.fingerprint).toBeNull()
+  })
+})
+
+// ── fs-read-guard：读前文件类型探测（card-05-2 共享助手） ────────────────
+
+describe('probeReadableFile：读前文件类型四态', () => {
+  it('absent / regular / irregular（目录）三态', () => {
+    const dir = makeDataDir()
+    expect(probeReadableFile(join(dir, 'missing.json')).kind).toBe('absent')
+    const file = join(dir, 'ok.json')
+    writeFileSync(file, '{}', 'utf8')
+    expect(probeReadableFile(file).kind).toBe('regular')
+    const subdir = join(dir, 'occupied.json')
+    mkdirSync(subdir, { recursive: true })
+    const probe = probeReadableFile(subdir)
+    expect(probe.kind).toBe('irregular')
+    if (probe.kind === 'irregular') {
+      expect(probe.description).toBe('directory')
+      expect(readableProbeFailureText(probe)).toBe('not a regular file (directory)')
+    }
+  })
+
+  it('符号链接到常规文件 = regular（跟随链接：open 读的是目标，基线行为保留）', () => {
+    const dir = makeDataDir()
+    const file = join(dir, 'real.json')
+    writeFileSync(file, '{}', 'utf8')
+    const link = join(dir, 'link.json')
+    symlinkSync(file, link)
+    expect(probeReadableFile(link).kind).toBe('regular')
   })
 })
 
@@ -320,10 +479,51 @@ describe('watch-store 写侧与占位生命周期', () => {
     expect(existsSync(lockPath)).toBe(false)
   })
 
-  it('arm.lock 是非常规文件（目录占位）→ busy fail-closed / held true（card-05-1）', () => {
+  it('arm.lock 是非常规文件（目录占位）→ blocked（回执指向移走路径，card-05-7）/ held true fail-closed（card-05-1）', () => {
     const dataDir = makeDataDir()
     mkdirSync(join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock'), { recursive: true })
-    expect(acquireArmSlot(dataDir, SESSION).kind).toBe('busy')
+    const acquired = acquireArmSlot(dataDir, SESSION)
+    expect(acquired.kind).toBe('blocked')
+    if (acquired.kind === 'blocked') {
+      expect(acquired.reason).toContain('directory')
+      expect(acquired.reason).toContain('arm.lock')
+    }
+    expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+  })
+
+  // ── card-02-1：0 字节 / 不可解析占位 = 写者第二步失败的残留，视同陈旧抢占 ──
+
+  it('arm.lock 0 字节残留（写者 open 成功 write 失败形态）→ warn 留痕后接管（card-02-1）', () => {
+    const dataDir = makeDataDir()
+    const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    writeFileSync(lockPath, '', 'utf8')
+    const acquired = acquireArmSlot(dataDir, SESSION)
+    expect(acquired.kind).toBe('acquired')
+    // 接管后占位内容 = 本进程持有者（不再是残留）
+    expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid)
+  })
+
+  it('arm.lock 不可解析残留（强杀形态）→ warn 留痕后接管；isArmSlotHeld 同判清除（card-02-1）', () => {
+    const dataDir = makeDataDir()
+    const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    writeFileSync(lockPath, 'not json {{{', 'utf8')
+    expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
+    // isArmSlotHeld：残留 → 清掉返回 false（不再永久回「守望正在启动」）
+    writeFileSync(lockPath, '', 'utf8')
+    expect(isArmSlotHeld(dataDir, SESSION)).toBe(false)
+    expect(existsSync(lockPath)).toBe(false)
+  })
+
+  it('arm.lock 是 FIFO → blocked（card-05-7：busy「正在启动」文案不再误导；不进可能挂起的 open）', () => {
+    const dataDir = makeDataDir()
+    const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    execSync(`mkfifo ${JSON.stringify(lockPath)}`)
+    const acquired = acquireArmSlot(dataDir, SESSION)
+    expect(acquired.kind).toBe('blocked')
+    if (acquired.kind === 'blocked') expect(acquired.reason).toContain('FIFO')
     expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
   })
 
@@ -344,13 +544,33 @@ describe('watch-store 写侧与占位生命周期', () => {
     expect(readWatchResult(dataDir, SESSION)).toBeNull()
   })
 
+  it('clearWatchResult：路径被目录占位 → 抛分因错误（含形态与路径，card-05-7——EPERM 不再误读成权限不足）', () => {
+    const dataDir = makeDataDir()
+    const resultPath = getQuotaWatchResultPath(dataDir, SESSION)
+    mkdirSync(resultPath, { recursive: true })
+    expect(() => clearWatchResult(dataDir, SESSION)).toThrow(/directory/)
+    expect(() => clearWatchResult(dataDir, SESSION)).toThrow(/result\.json/)
+    rmSync(resultPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('写失败清理的临时文件 ENOENT → 静默（card-05-7：tmp 未创建是必然结果，不是新故障）', () => {
+    const dataDir = makeDataDir()
+    const dir = getQuotaWatchDir(dataDir, SESSION)
+    mkdirSync(dir, { recursive: true })
+    chmodSync(dir, 0o500)
+    // 只读目录：writeFileSync open 失败 → tmp 未创建 → unlink ENOENT（静默）→ 原始写失败上抛
+    expect(() => writeWatchState(dataDir, SESSION, JSON.parse(validStateJson()))).toThrow()
+    expect(loggerWarn).not.toHaveBeenCalledWith(expect.stringContaining('tmp cleanup skipped'))
+    chmodSync(dir, 0o700)
+  })
+
   it('readWatchResult：损坏形态 → null（guard 拒绝），合法形态 round-trip', () => {
     const dataDir = makeDataDir()
     mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
     const resultPath = getQuotaWatchResultPath(dataDir, SESSION)
     writeFileSync(resultPath, JSON.stringify({ version: 99 }), 'utf8')
     expect(readWatchResult(dataDir, SESSION)).toBeNull()
-    rmSync(resultPath)
+    rmSync(resultPath, { force: true, maxRetries: 5, retryDelay: 20 })
   })
 
   it('openWatchLog：新建句柄可写 + 权限位 0600', () => {
@@ -380,4 +600,91 @@ describe('watch-store 写侧与占位生命周期', () => {
     writeWatchState(dataDir, SESSION, JSON.parse(validStateJson()))
     expect(existsSync(legacyTmp)).toBe(false)
   })
+})
+
+// ── 守望 CLI 不写 overlay（card-08-2：运行前后 sha256 不变 + 正对照） ────────
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)('守望 CLI overlay 写盘纯度（card-08-2）', () => {
+  const sha256Of = (p: string): string => createHash('sha256').update(readFileSync(p)).digest('hex')
+
+  /** 从源码构建 CLI 产物（与 scripts/bundle-extensions.mjs bundleQuotaWatchCli 同 esbuild 选项）。 */
+  async function buildCliBundle(outdir: string): Promise<string> {
+    const { build } = await import('esbuild')
+    const outfile = join(outdir, 'quota-watch-cli.js')
+    await build({
+      entryPoints: [join(import.meta.dirname, '..', 'quota-watch', 'cli', 'cli-main.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: 'node18',
+      keepNames: true,
+      outfile,
+      logLevel: 'silent',
+    })
+    return outfile
+  }
+
+  it('CLI 完整运行一轮：overlay sha256 前后不变；同一次运行写出的 result.json 在场（正对照）', async () => {
+    const { spawn } = await import('node:child_process')
+    const { createServer } = await import('node:http')
+    const workDir = makeDataDir()
+    const cliPath = await buildCliBundle(workDir)
+
+    // mock 额度服务：声明式 fetcher 首查应答（pct=50，600s 后重置）
+    const mock = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: { pct: 50, resetMs: 600_000 } }))
+    })
+    await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', resolve))
+    const mockPort = (mock.address() as { port: number }).port
+
+    const overlayPath = join(workDir, 'remote-config', 'quota-fetchers.json')
+    mkdirSync(join(workDir, 'remote-config'), { recursive: true })
+    writeFileSync(overlayPath, JSON.stringify({
+      version: 1, checkedAt: Date.now(),
+      data: { version: 1, fetchers: { 'purity-fetcher': {
+        label: 'Purity Probe', auth: ['api-key'], credential: 'bearer',
+        requests: [{ name: 'main', url: `http://127.0.0.1:${mockPort}/quota` }],
+        windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
+      } } },
+    }), 'utf8')
+
+    const stateDir = join(workDir, 'ext-sessions', 'purity-sess', 'quota-watch')
+    const frame = {
+      version: 1, sessionId: 'purity-sess', providerId: 'purity-prov',
+      fetcherId: 'purity-fetcher', dataDir: workDir,
+      credential: 'bearer-cred', authKind: 'api-key', stateDir,
+      startedAtMs: Date.now(),
+      untilMs: Date.now() + 1500,
+      pollIntervalMs: 200,
+      resetBufferMs: 300,
+    }
+
+    const before = sha256Of(overlayPath)
+    const child = spawn(process.execPath, [cliPath], { stdio: ['pipe', 'pipe', 'pipe'] })
+    child.stdin.write(`${JSON.stringify(frame)}\n`)
+    child.stdin.end()
+    const stderr: string[] = []
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')))
+
+    // 等 CLI 收尾（显式截止 1.5s 后到点 → reason=deadline 写 result.json 退出）
+    const resultPath = join(stateDir, 'result.json')
+    const deadline = Date.now() + 15_000
+    while (!existsSync(resultPath) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    const exitCode = await new Promise<number | null>((resolve) => {
+      if (child.exitCode !== null) return resolve(child.exitCode)
+      child.on('exit', (code) => resolve(code))
+      setTimeout(() => resolve(null), 5_000)
+    })
+    mock.close()
+
+    expect(existsSync(resultPath)).toBe(true)
+    const result = JSON.parse(readFileSync(resultPath, 'utf8')) as { reason?: string }
+    expect(result.reason).toBe('deadline')
+    expect(exitCode).toBe(0)
+    expect(sha256Of(overlayPath)).toBe(before)
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }, 30_000)
 })

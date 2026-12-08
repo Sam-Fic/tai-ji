@@ -15,6 +15,18 @@ function envPositiveNumber(name: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined
 }
 
+/** 轮询间隔地板（card-06-2；与 protocol.ts FRAME_POLL_INTERVAL_MIN_MS 同值——parity
+ * 由 arm 单测锁定）。env 注入值低于地板时抬到地板：1 / 0.0001 间隔的忙轮询风暴
+ * （实证 1586 次/2.2s）不再经 env 通道复现。 */
+const POLL_INTERVAL_FLOOR_MS = 1000
+
+/** poll interval 专用 env 解析：envPositiveNumber 之上加地板钳制——「不产 0 间隔轮询」
+ * 的语义由地板兑现（亚秒值有效但执行间隔不低于 1s，与 CLI 帧值钳制同口径）。 */
+function envPollIntervalMs(name: string): number | undefined {
+  const n = envPositiveNumber(name)
+  return n !== undefined ? Math.max(POLL_INTERVAL_FLOOR_MS, n) : undefined
+}
+
 /** 两次额度查询的最小间隔缺省（15 分钟）。 */
 const DEFAULT_POLL_INTERVAL_MS = 900_000
 /** 预计重置时刻之后的等待缓冲缺省（60 秒）。 */
@@ -26,8 +38,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 8_000
 /** 显式截止时刻相对当前的最小提前量缺省（20 秒）。 */
 const DEFAULT_MIN_LEAD_MS = 20_000
 
-/** 两次额度查询的最小间隔（缺省见 DEFAULT_POLL_INTERVAL_MS；探针经 TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS 注入百毫秒级）。 */
-export const QUOTA_WATCH_POLL_INTERVAL_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS') ?? DEFAULT_POLL_INTERVAL_MS
+/** 两次额度查询的最小间隔（缺省见 DEFAULT_POLL_INTERVAL_MS；env 注入经 ≥1000ms 地板
+ * 钳制——card-06-2）。 */
+export const QUOTA_WATCH_POLL_INTERVAL_MS = envPollIntervalMs('TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS') ?? DEFAULT_POLL_INTERVAL_MS
 /** 预计重置时刻之后再等多久（缺省截止 = 首查重置时刻 + 缓冲，G2；探针同注入）。 */
 export const QUOTA_WATCH_RESET_BUFFER_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_RESET_BUFFER_MS') ?? DEFAULT_RESET_BUFFER_MS
 /** 连续查询失败达到该次数即放弃（zcode 技能同值）。 */

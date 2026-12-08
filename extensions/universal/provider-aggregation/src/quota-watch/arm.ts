@@ -27,11 +27,13 @@ import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 
 import type { RouteQuotaSnapshot } from '../router.ts'
 import { resolveQuotaWatchCliPath } from './cli-path.ts'
-import { displayProviderId, redactSecrets, safeEcho } from './display-text.ts'
-import { resolveWatchCredential, type CredentialLookupDeps } from './credential-chain.ts'
+import { dedupeDisplayLabels, displayProviderId, redactSecrets, safeEcho, SAFE_ECHO_MAX_CHARS } from './display-text.ts'
+import { resolveWatchCredential, type CredentialLookupDeps, type ResolvedWatchCredentialFailure } from './credential-chain.ts'
+import { probeReadableFile } from './fs-read-guard.ts'
 import { buildQuotaPresetView } from './fetcher-view.ts'
 import { listWatchableProviderIds, readProviderInfoTable, resolveWatchFetcherId } from './fetcher-resolve.ts'
-import { buildWatchRegistry } from './watch-registry.ts'
+import { readOverlaySectionWithFingerprint } from './watch-registry.ts'
+import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
 import { readProviderQuotaConfig, readProviderQuotaTable, type ProviderQuotaConfig } from './provider-quota-config.ts'
 import { resolveRouteWatchEndpoint } from './route-target.ts'
 import {
@@ -41,8 +43,10 @@ import {
   QUOTA_WATCH_RESET_BUFFER_MS,
 } from './quota-watch-constants.ts'
 import {
+  CLI_EXIT_BAD_FRAME,
   FRAME_VERSION,
   describeFsWriteFailure,
+  type FsWriteFailureDetail,
   type WatchAuthKind,
   type WatchFrame,
   type WatchResultFile,
@@ -70,6 +74,30 @@ const logger = getLogger('provider-aggregation')
 /** Writable 句柄的可 unref 能力判定（Socket 有 unref，Writable 声明面没有——能力探测守卫）。 */
 function hasUnref(value: unknown): value is { unref: () => void } {
   return typeof (value as Record<string, unknown>)['unref'] === 'function'
+}
+
+/** 同一 arm 调用内的告警去重 sink（card-05-4）：registry 读两遍（启动段 + no-fetcher
+ * 清单段）与 presets 读两遍对同一 overlay 故障不再各落一行——同文案只发首次。 */
+function createWarnOnce(sink: (message: string) => void): (message: string) => void {
+  const seen = new Set<string>()
+  return (message) => {
+    if (seen.has(message)) return
+    seen.add(message)
+    sink(message)
+  }
+}
+
+/**
+ * arm 启动链写面故障的分因组装（card-05-7）：errno 形态走 describeFsWriteFailure 的
+ * errno 表；非 errno 的显式抛错（如 openWatchLog 的「watch.log 不是常规文件：<路径>」、
+ * clearWatchResult 的路径被非常规文件占用）直接透传原话——不再被 errno 表吞成无
+ * errno 的「磁盘写入失败」。
+ */
+function describeArmLaunchFsFailure(err: unknown): FsWriteFailureDetail {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  if (typeof code === 'string' && code !== '') return describeFsWriteFailure(err)
+  const reason = err instanceof Error ? err.message : String(err)
+  return { reason, recovery: '恢复动作：检查数据目录权限、磁盘空间与状态文件路径后重试' }
 }
 
 /** 数据目录不可用的统一回执文案（arm / buildWatchFrame 同一句，card-05-6 / card-08-4）。 */
@@ -260,6 +288,9 @@ export interface FrameBuildInput { // oe-exempt:20261207:framework:帧装配输�
   fetcherId: string
   credential: string
   authKind: WatchAuthKind
+  /** arm 时刻 overlay 内容指纹（sha256 前 16 hex；undefined = overlay 缺席/畸形无可比
+   * 基准，帧不带该字段——card-01-2 / card-05-3 / card-08-1）。 */
+  overlayFingerprint?: string
 }
 
 /**
@@ -281,6 +312,7 @@ export function buildWatchFrame(input: FrameBuildInput, dataDir: string | null =
     stateDir,
     startedAtMs: input.startedAtMs,
     ...(input.untilMs !== null ? { untilMs: input.untilMs } : {}),
+    ...(input.overlayFingerprint !== undefined ? { overlayFingerprint: input.overlayFingerprint } : {}),
     pollIntervalMs: QUOTA_WATCH_POLL_INTERVAL_MS,
     resetBufferMs: QUOTA_WATCH_RESET_BUFFER_MS,
     maxConsecutiveFailures: QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES,
@@ -322,7 +354,12 @@ export class QuotaWatchService {
         return typeof key === 'string' && key !== '' ? key : undefined
       },
       readSecretFile: (path) => {
+        // 读前文件类型守卫（card-05-2，共享助手 fs-read-guard）：FIFO/socket/目录/设备
+        // 不进 open——宿主事件循环不被同步读卡死；缺席放行（ENOENT 归链内缺失语义）。
         // 读盘异常上抛由链捕获分流 credential-unavailable（RT-7#7 同语义）
+        const probe = probeReadableFile(path)
+        if (probe.kind === 'failed') throw probe.error
+        if (probe.kind === 'irregular') throw new Error(`credential file is not a regular file (${probe.description}): ${path}`)
         return readFileSync(path, 'utf8').trim()
       },
       dataDir,
@@ -348,8 +385,13 @@ export class QuotaWatchService {
     try {
       acquired = acquireArmSlot(dataDir, input.sessionId)
     } catch (err) {
-      const detail = describeFsWriteFailure(err)
+      const detail = describeArmLaunchFsFailure(err)
       return receipt('error', `守望名额占位失败：${detail.reason}。${detail.recovery}`)
+    }
+    if (acquired.kind === 'blocked') {
+      // card-05-7①：占位路径被 FIFO/目录占用时没有守望在跑，「正在启动」文案误导——
+      // blocked 携带真实形态与路径，回执指向移走该路径。
+      return receipt('error', `守望名额占位失败：${acquired.reason}。恢复动作：移走该路径后重试`)
     }
     if (acquired.kind === 'busy') {
       // 占位负载只有持有者 pid 与获取时刻（watch-store.acquireArmSlot）：holder 的
@@ -374,9 +416,12 @@ export class QuotaWatchService {
     dataDir: string,
     input: { sessionId: string; explicitProviderId: string | null; untilMs: number | null; ctx: ExtensionContext },
   ): Promise<QuotaWatchReceipt> {
+    // 同一 arm 调用共用去重 sink（card-05-4）：启动段与 no-fetcher 清单段的 registry /
+    // presets 重复读点对同一 overlay 故障只落一行。
+    const warnOnce = createWarnOnce((message) => logger.warn(message))
     const blocked = this.checkArmSlot(dataDir, input.sessionId)
     if (blocked !== null) return blocked
-    const prepared = await this.prepareArmLaunch(dataDir, input)
+    const prepared = await this.prepareArmLaunch(dataDir, input, warnOnce)
     if (!prepared.ok) return prepared.receipt
     const spawned = await this.launchWatchProcess(dataDir, input.sessionId, prepared)
     if (!spawned.ok) return spawned.receipt
@@ -404,6 +449,7 @@ export class QuotaWatchService {
   private async prepareArmLaunch(
     dataDir: string,
     input: { sessionId: string; explicitProviderId: string | null; untilMs: number | null; ctx: ExtensionContext },
+    warn: (message: string) => void,
   ) {
     const { untilMs, ctx } = input
 
@@ -423,30 +469,33 @@ export class QuotaWatchService {
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? ''
     const quota = readProviderQuotaConfig(agentDir, providerId)
     if (quota === null || quota.enabled === false) {
-      return this.noFetcherStage(providerId, dataDir, agentDir)
+      return this.noFetcherStage(providerId, dataDir, agentDir, warn)
     }
-    const registry = buildWatchRegistry(dataDir, (message) => logger.warn(message))
+    // overlay 读点带指纹（card-01-2 / card-05-3 / card-08-1）：arm 时刻的注册表依据
+    // 派生指纹写进入参帧，CLI 读后比对（不一致仅告警，执行仍按启动时刻）。
+    const { section, fingerprint } = readOverlaySectionWithFingerprint(dataDir, warn)
+    const registry = buildQuotaFetcherRegistry(section)
     const fetcher = resolveWatchFetcherId({
       quota,
       providerId,
       providerInfo: readProviderInfoTable(agentDir)[providerId],
       fetcherIds: new Set(registry.ids()),
-      presets: buildQuotaPresetView(dataDir),
+      presets: buildQuotaPresetView(dataDir, warn),
     })
     if (!fetcher.ok) {
-      return this.noFetcherStage(providerId, dataDir, agentDir)
+      return this.noFetcherStage(providerId, dataDir, agentDir, warn)
     }
     const entry = registry.get(fetcher.fetcherId)
     if (entry === null) {
       // 防御分支：resolveWatchFetcherId 已保证 id 在注册表内，正常控制流不可达
-      return this.noFetcherStage(providerId, dataDir, agentDir)
+      return this.noFetcherStage(providerId, dataDir, agentDir, warn)
     }
 
     // 凭据（对比三选定：扩展取凭据经管道下发，CLI 不碰凭据；auth 声明从注册表条目取
     // ——手写与声明式同一来源，帧不再携带配置对象）
     const credential = await resolveWatchCredential(providerId, entry.auth, quota, this.credentialDeps(input.ctx, dataDir))
     if (!credential.ok) {
-      return { ok: false as const, receipt: receipt('error', `${redactSecrets(displayProviderId(providerId))} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`) }
+      return { ok: false as const, receipt: this.credentialFailureReceipt(providerId, credential) }
     }
 
     // CLI 产物 + 执行器矩阵（B23：pi 宿主打包态走注入执行器，dev 走 PATH node）。
@@ -458,15 +507,51 @@ export class QuotaWatchService {
     try {
       const launch = await resolveEngineNodeLaunch({ entryPath: cliPath, hostKind: hostKindOf('pi', process.env) })
       assertLaunchCommandAvailable(launch.command)
-      return { ok: true as const, providerId, quota, fetcherId: fetcher.fetcherId, credential, launch, target: target.target, untilMs }
+      return {
+        ok: true as const,
+        providerId,
+        quota,
+        fetcherId: fetcher.fetcherId,
+        credential,
+        launch,
+        target: target.target,
+        untilMs,
+        // arm 时刻 overlay 指纹（card-01-2 / card-05-3 / card-08-1）；缺席/畸形 = null
+        // → undefined（帧不带该字段，CLI 不比对）
+        overlayFingerprint: fingerprint ?? undefined,
+      }
     } catch (err) {
       return { ok: false as const, receipt: receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`) }
     }
   }
 
   /** 解析不出可守望 fetcher 的阶段短路（noFetcherReceipt 的阶段出口形态）。 */
-  private noFetcherStage(providerId: string, dataDir: string, agentDir: string): { ok: false; receipt: QuotaWatchReceipt } {
-    return { ok: false, receipt: this.noFetcherReceipt(providerId, dataDir, agentDir) }
+  private noFetcherStage(
+    providerId: string,
+    dataDir: string,
+    agentDir: string,
+    warn: (message: string) => void,
+  ): { ok: false; receipt: QuotaWatchReceipt } {
+    return { ok: false, receipt: this.noFetcherReceipt(providerId, dataDir, agentDir, warn) }
+  }
+
+  /**
+   * 凭据失败分笔回执（card-05-5）：读失败（凭据在但读不到）回「凭据读取失败」+ 日志
+   * 一行含 errno（恢复动作指向权限/占位，不再与「没有凭据」混一句）；内容畸形回
+   * 「凭据格式非法」（凭据不发请求，不冒充网络失败）；缺失保持「无凭据」原文案。
+   * detail 过 safeEcho（单行化 + 脱敏 + 截断）再进回执与日志。
+   */
+  private credentialFailureReceipt(providerId: string, failure: ResolvedWatchCredentialFailure): QuotaWatchReceipt {
+    const label = redactSecrets(displayProviderId(providerId))
+    if (failure.reason === 'credential-unavailable') {
+      const detail = safeEcho(failure.detail, SAFE_ECHO_MAX_CHARS)
+      logger.warn(`quota-watch credential read failed (${detail})`)
+      return receipt('error', `${label} 凭据读取失败（${detail}）。恢复动作：修正数据目录 secrets 下该 provider 凭据文件的读取权限或移走占位文件后重试`)
+    }
+    if (failure.reason === 'credential-invalid-format') {
+      return receipt('error', `${label} 凭据格式非法（凭据内容含换行或控制字符，不能作为请求头发送）。恢复动作：在 taiji 设置页为该 provider 重新粘贴额度查询凭据`)
+    }
+    return receipt('error', `${label} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
 
   /** 进程发射段：旧结果清理 → 日志句柄 → 入参帧 → detached spawn → stdin 下发帧。 */
@@ -479,7 +564,7 @@ export class QuotaWatchService {
     try {
       clearWatchResult(dataDir, sessionId)
     } catch (err) {
-      const detail = describeFsWriteFailure(err)
+      const detail = describeArmLaunchFsFailure(err)
       return { ok: false as const, receipt: receipt('error', `旧守望结果文件清理失败：${detail.reason}。${detail.recovery}`) }
     }
 
@@ -487,7 +572,9 @@ export class QuotaWatchService {
     try {
       logFd = openWatchLog(dataDir, sessionId)
     } catch (err) {
-      const detail = describeFsWriteFailure(err)
+      // card-05-7②：openWatchLog 的显式抛错（「watch.log 不是常规文件：<路径>」）透传
+      // 原话——不再被 errno 表丢成「磁盘写入失败」。
+      const detail = describeArmLaunchFsFailure(err)
       return { ok: false as const, receipt: receipt('error', `守望日志打开失败：${detail.reason}。${detail.recovery}`) }
     }
 
@@ -503,6 +590,7 @@ export class QuotaWatchService {
         fetcherId: prepared.fetcherId,
         credential: prepared.credential.credential,
         authKind: prepared.credential.authKind,
+        overlayFingerprint: prepared.overlayFingerprint,
       }, dataDir)
     } catch (err) {
       closeSync(logFd)
@@ -669,17 +757,20 @@ export class QuotaWatchService {
   /**
    * 「无额度查询配置」回执（api.md 回执表 provider 行 + design.md「主候选的定义」
    * 第 1 步「列出可守望的 provider」）：列出 providers.json 里 quota 配置可解析到
-   * 在册 fetcher 的 provider（键序）；列表为空时省略该句。
+   * 在册 fetcher 的 provider（键序）；列表为空时省略该句。清单显示位防碰撞
+   * （card-04-5：折叠/打码撞形的显示值追加 #序号——不同 id 显示可区分，带 # 的
+   * 值明确不可直抄）。warn 注入去重 sink（card-05-4）。
    */
-  private noFetcherReceipt(providerId: string, dataDir: string, agentDir: string): QuotaWatchReceipt {
+  private noFetcherReceipt(providerId: string, dataDir: string, agentDir: string, warn: (message: string) => void): QuotaWatchReceipt {
+    const { section } = readOverlaySectionWithFingerprint(dataDir, warn)
     const watchable = listWatchableProviderIds({
       quotaTable: readProviderQuotaTable(agentDir),
       providerInfoTable: readProviderInfoTable(agentDir),
-      fetcherIds: new Set(buildWatchRegistry(dataDir, (message) => logger.warn(message)).ids()),
-      presets: buildQuotaPresetView(dataDir),
+      fetcherIds: new Set(buildQuotaFetcherRegistry(section).ids()),
+      presets: buildQuotaPresetView(dataDir, warn),
     })
     const listing = watchable.length > 0
-      ? `。可守望的 provider：${watchable.map((id) => redactSecrets(displayProviderId(id))).join('、')}`
+      ? `。可守望的 provider：${dedupeDisplayLabels(watchable.map((id) => redactSecrets(displayProviderId(id)))).join('、')}`
       : ''
     return receipt('error', `${redactSecrets(displayProviderId(providerId))} 无额度查询配置或无可用凭据${listing}。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`)
   }
@@ -738,7 +829,7 @@ export class QuotaWatchService {
     }
     const nextStatus = outcome.state
     if (nextStatus === null || nextStatus === 'running') return
-    await this.finalizeTerminal(sessionId, current, nextStatus, outcome.planned.outputs, result)
+    await this.finalizeTerminal(sessionId, current, nextStatus, outcome.planned.outputs, result, exitCode)
   }
 
   /**
@@ -746,7 +837,10 @@ export class QuotaWatchService {
    * 已由 /quota-wait stop 命令回执交付，对账补投面对 stopped + terminated 结果同口径
    * 不补投（mark-delivered 落盘收口，决策单源 reconcile.ts）；finished / failed 按
    * deliver-* 计划投递唤醒 / 失败消息（无结果文件按 no-result 语义合成，api.md 失败
-   * 消息段）→ 终态落盘带 delivered/deliveryId（幂等键 quota-watch:<sessionId>:<startedAtMs>）。
+   * 消息段；noResultExitCode = CHILD_EXIT 的退出码——exit 2 帧不可执行归注册表面，
+   * 失败正文分流指向重新执行 /quota-wait，card-01-2 / card-05-3 / card-08-1；RECONCILE
+   * 路径无退出码信息传 null 保持进程面原提示）→ 终态落盘带 delivered/deliveryId
+   * （幂等键 quota-watch:<sessionId>:<startedAtMs>）。
    */
   private async finalizeTerminal(
     sessionId: string,
@@ -754,6 +848,7 @@ export class QuotaWatchService {
     nextStatus: WatchStatus,
     outputs: readonly string[],
     result: WatchResultFile | null,
+    noResultExitCode: number | null,
   ): Promise<void> {
     const dataDir = resolveTaijiDataDir()
     if (dataDir === null) return
@@ -773,6 +868,7 @@ export class QuotaWatchService {
         expectedResetAt: null,
         firstQuery: null,
         lastQuery: null,
+        ...(noResultExitCode === CLI_EXIT_BAD_FRAME ? { noResultCause: 'registry' as const } : {}),
       }
       const message = {
         customType: QUOTA_WATCH_FINISHED_CUSTOM_TYPE,
@@ -840,7 +936,7 @@ export class QuotaWatchService {
       logger.warn(`quota-watch machine rejected RECONCILE (${outcome.ok ? String(outcome.state) : outcome.reason}) — state left as-is`)
       return
     }
-    await this.finalizeTerminal(sessionId, state, outcome.state, outcome.planned.outputs, result)
+    await this.finalizeTerminal(sessionId, state, outcome.state, outcome.planned.outputs, result, null)
   }
 
   /**

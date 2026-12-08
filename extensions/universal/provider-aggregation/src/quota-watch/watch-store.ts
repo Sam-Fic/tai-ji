@@ -117,6 +117,15 @@ function probeRegularFile(path: string): FileProbe {
   return stats.isFile() ? { kind: 'regular', stats } : { kind: 'irregular', stats }
 }
 
+/** 非常规形态短语（回执/日志分因用；与 fs-read-guard 的描述词表同族）。 */
+function irregularDetail(stats: Stats): string {
+  if (stats.isDirectory()) return 'directory'
+  if (stats.isFIFO()) return 'FIFO'
+  if (stats.isSocket()) return 'socket'
+  if (stats.isCharacterDevice() || stats.isBlockDevice()) return 'device file'
+  return 'non-regular file'
+}
+
 /** watch.json 原子写（tmp+rename；唯一写方入口）。 */
 export function writeWatchState(dataDir: string, sessionId: string, state: WatchStateFile): void {
   const path = getQuotaWatchStatePath(dataDir, sessionId)
@@ -129,8 +138,12 @@ export function writeWatchState(dataDir: string, sessionId: string, state: Watch
     try {
       unlinkSync(tmp)
     } catch (cleanupErr) {
-      // tmp 未创建或已随 rename 消失：清理失败只落日志，不覆盖原始写失败（原始 err 向上抛）
-      logger.warn(`quota-watch state tmp cleanup skipped: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`)
+      // ENOENT = tmp 未创建（writeFileSync open 失败）或已随 rename 消失——清理的常态
+      // 结果，静默（card-05-7：必然 ENOENT 不是新故障，落日志是噪音）；其余清理失败
+      // 只落日志，不覆盖原始写失败（原始 err 向上抛）
+      if ((cleanupErr as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        logger.warn(`quota-watch state tmp cleanup skipped: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`)
+      }
     }
     removeLegacyTmp(path)
     throw err
@@ -281,6 +294,11 @@ export function clearWatchResult(dataDir: string, sessionId: string): void {
   const probe = probeRegularFile(path)
   if (probe.kind === 'absent') return
   if (probe.kind === 'failed') throw probe.error
+  if (probe.kind === 'irregular') {
+    // card-05-7：目录占位的 unlink 在 macOS 上报 EPERM，会被 errno 表误读成「权限不足」
+    // ——非常规形态在抛错前显式分因（挡路的是该路径本身，不是目录权限）。
+    throw new Error(`旧守望结果文件路径被非常规文件（${irregularDetail(probe.stats)}）占用，无法清理：${path}`)
+  }
   unlinkSync(path)
 }
 
@@ -291,16 +309,41 @@ export interface ArmSlot {
   lockPath: string
 }
 
-/** 占位获取结论：acquired = 本调用赢得名额；busy = 另一 arm 在途或已持有。 */
+/** 占位获取结论：acquired = 本调用赢得名额；busy = 另一 arm 在途或已持有；blocked =
+ * 占位路径被非常规文件占用（无守望在跑，接管无从谈起——回执指向移走该路径）。 */
 export type ArmSlotAcquireResult =
   | { kind: 'acquired'; slot: ArmSlot }
   | { kind: 'busy' }
+  | { kind: 'blocked'; reason: string }
+
+/** 占位持有者文件内容判定：pid = 合法 JSON 且 pid 是正整数时取值，否则 null
+ * （0 字节 / 读失败 / 不可解析 / pid 形态不合法）。 */
+function readArmSlotHolderPid(lockPath: string): number | null {
+  let raw: string
+  try {
+    raw = readFileSync(lockPath, 'utf8')
+  } catch {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    const pid = (parsed as { pid?: unknown } | null)?.pid
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) return pid
+  } catch (err) {
+    // 不可解析 → null（调用方按残留占位接管并 warn 留痕，此处 debug 记原文）
+    logger.debug(`quota-watch arm slot holder content unparseable: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  return null
+}
 
 /**
  * 原子占位：`<quota-watch>/arm.lock` 以 O_CREAT|O_EXCL 创建（writeFileSync flag 'wx'），
  * 内容写持有者 pid 与获取时刻。已存在时按持有者判活：同进程 / 活进程 = busy；
- * 合法 JSON 且 pid 已死 = 陈旧占位，删除后重试一次。内容不可解析 = busy（fail-closed，
- * 不猜「陈旧」——两个创建者互删会同时持有）。
+ * 合法 JSON 且 pid 已死 = 陈旧占位，删除后重试一次。0 字节或不可解析 = 写者第二步
+ * 失败的残留（open 成功后 write 失败如 EFBIG/ENOSPC，或进程在两步间被强杀）——视同
+ * 陈旧抢占，warn 留痕后接管（card-02-1：残留占位会把该会话的 arm/stop 永久卡死在
+ * 「正在启动」；接管窗口 = 内核 open→write 间隙，微秒级，且有 watch.json 单名额判定
+ * 兜底）。路径被非常规文件占用 = blocked（card-05-7：无守望在跑，busy 文案误导）。
  */
 export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcquireResult {
   const dir = getQuotaWatchDir(dataDir, sessionId)
@@ -315,17 +358,25 @@ export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcqui
       if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw err
     }
     const probe = probeRegularFile(lockPath)
-    if (probe.kind !== 'regular') return { kind: 'busy' }
-    let holderPid: number | null = null
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(lockPath, 'utf8'))
-      const pid = (parsed as { pid?: unknown } | null)?.pid
-      if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) holderPid = pid
-    } catch (err) {
-      // 内容不可解析：不当作陈旧（可能另一创建者刚建好尚未写完），busy 收口；落 debug 留痕
-      logger.debug(`quota-watch arm slot probe skipped (unreadable holder file): ${err instanceof Error ? err.message : String(err)}`)
+    if (probe.kind === 'irregular') {
+      return { kind: 'blocked', reason: `占位路径被非常规文件（${irregularDetail(probe.stats)}）占用：${lockPath}` }
     }
-    if (holderPid === null || holderPid === process.pid || isPidAlive(holderPid)) return { kind: 'busy' }
+    if (probe.kind === 'failed') {
+      return { kind: 'blocked', reason: `占位路径探测失败（${probe.error instanceof Error ? probe.error.message : String(probe.error)}）：${lockPath}` }
+    }
+    if (probe.kind === 'absent') continue
+    const holderPid = readArmSlotHolderPid(lockPath)
+    if (holderPid === null) {
+      // card-02-1：0 字节 / 不可解析 = 残留占位，warn 留痕后接管
+      logger.warn(`quota-watch arm slot holder file empty or unparseable — taking over stale slot: ${lockPath}`)
+      try {
+        unlinkSync(lockPath)
+      } catch {
+        return { kind: 'busy' }
+      }
+      continue
+    }
+    if (holderPid === process.pid || isPidAlive(holderPid)) return { kind: 'busy' }
     try {
       unlinkSync(lockPath)
     } catch {
@@ -345,21 +396,25 @@ export function releaseArmSlot(slot: ArmSlot): void {
   }
 }
 
-/** stop 的占位判定：存在且持有者仍活（或不可判定）→ true；合法且已死 → 清掉返回 false。 */
+/** stop 的占位判定：存在且持有者仍活 → true；合法且已死 → 清掉返回 false；
+ * 0 字节 / 不可解析 = 残留占位（card-02-1 同判 acquire 侧）→ warn 留痕清掉返回 false
+ * ——消除「守望正在启动，稍后重试 /quota-wait stop」的永久卡死。 */
 export function isArmSlotHeld(dataDir: string, sessionId: string): boolean {
   const lockPath = `${getQuotaWatchDir(dataDir, sessionId)}/arm.lock`
   const probe = probeRegularFile(lockPath)
   if (probe.kind === 'absent') return false
   if (probe.kind !== 'regular') return true
-  let holderPid: number | null = null
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(lockPath, 'utf8'))
-    const pid = (parsed as { pid?: unknown } | null)?.pid
-    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) holderPid = pid
-  } catch {
-    return true
+  const holderPid = readArmSlotHolderPid(lockPath)
+  if (holderPid === null) {
+    logger.warn(`quota-watch arm slot holder file empty or unparseable — taking over stale slot: ${lockPath}`)
+    try {
+      unlinkSync(lockPath)
+    } catch {
+      return true
+    }
+    return false
   }
-  if (holderPid === null || holderPid === process.pid || isPidAlive(holderPid)) return true
+  if (holderPid === process.pid || isPidAlive(holderPid)) return true
   try {
     unlinkSync(lockPath)
   } catch {
