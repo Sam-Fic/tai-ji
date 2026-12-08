@@ -121,6 +121,8 @@ function isTargetNotFoundForm(message: string): boolean {
  * 复用 error→failed 通知词形（SETTLED_REASON_BY_OUTCOME），通知显式报失败。
  */
 const SETTLE_BASIS_UNREADABLE: SettleOutcome = 'error'
+/** ② 提取抛错收口专用词形（同 'error'；独立常量供机器变异单点锚定，见提取链②段注释） */
+const SETTLE_EXTRACT_THREW: SettleOutcome = 'error'
 
 /** includeArchived 时归档服务缺席的可操作错误（停用象限显式报错，不静默降级成「无归档」假象） */
 const ARCHIVE_WIRING_MISSING_ERROR =
@@ -399,7 +401,9 @@ export function extractSettleOutcomeFor(
     )
     return SETTLE_BASIS_UNREADABLE
   }
-  // ② 提取链抛错 fail-visible（card-05-2）：异常在提取裁决点收口，不再穿透订阅者链
+  // ② 提取链抛错 fail-visible（card-05-2）：异常在提取裁决点收口，不再穿透订阅者链。
+  // 独立词形常量 SETTLE_EXTRACT_THREW：与①③同一通知词形（'error'），但保留独立锚点行——
+  // 机器变异按行删除，唯一行才能验证本段的承重性（共享常量行六处同文无法单点删除）。
   let outcome: SettleOutcome
   try {
     outcome = readOutcome(sessionFile)
@@ -407,7 +411,7 @@ export function extractSettleOutcomeFor(
     console.warn(
       `[session-manager] settle outcome extraction threw — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
     )
-    return SETTLE_BASIS_UNREADABLE
+    return SETTLE_EXTRACT_THREW
   }
   if (outcome !== null) return outcome
   // ③ null（无依据）与「读失败」可区分（card-05-1）：开放探测单 syscall，读权限拒绝 → 显式失败

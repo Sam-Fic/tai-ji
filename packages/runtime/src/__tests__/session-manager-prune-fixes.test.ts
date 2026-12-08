@@ -536,6 +536,10 @@ describe('btw 边界与文案映射（card-06-1 / card-01-1 / card-07-2 / card-0
     expect(respondAt(opts, 0)).toEqual({ status: 'not_found', undeliveredResults: 0 })
     await handler.handle('r-send', PARENT, 'send', { sessionId: 'btw-1', prompt: 'x' })
     expect(respondAt(opts, 1).error).toBe(TARGET_NOT_FOUND_ERROR)
+    // 内存腿必须短路拒绝（守卫行承重性锚）：扫描面本就不含 btw，若内存腿放行会跌入
+    // 磁盘回退全量扫描——断言零扫描调用，使「删除内存腿 btw 判否」在行为上可观察（变异可杀死）
+    const lps = sessionService.listPersistedSessions as ReturnType<typeof vi.fn>
+    expect(lps.mock.calls.length).toBe(0)
     await handler.handle('r-hist', PARENT, 'history', { sessionId: 'btw-1' })
     expect(respondAt(opts, 2).error).toBe(TARGET_NOT_FOUND_ERROR)
     await handler.handle('r-abort', PARENT, 'abort', { sessionId: 'btw-1' })
