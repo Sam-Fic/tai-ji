@@ -1031,7 +1031,7 @@ describe('opencode', () => {
  *
  * wire 形态实测锚点（2026-10-19 真响应）：microCents 字符串数值、month 无 startsAt。
  *
- * 运行：cd packages/runtime && npx vitest run src/services/quota-providers/__tests__/opencode.test.ts
+ * 运行：cd packages/quota-fetchers && npx vitest run src/__tests__/fetchers.test.ts（opencode 节已并入本文件）
  */
 
 // W3 迁移：被测对象换为「基线配置 ⊕ 声明式引擎」，fixture 断言不变 = 等价证明。
