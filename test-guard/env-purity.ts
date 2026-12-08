@@ -23,12 +23,22 @@
 /** 宿主链路泄漏前缀（成员 = 子代理身份贯穿族）。 */
 const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const
 
-// 统一嵌套标记（SDK nesting-guard 的 NESTED_SPAWN_ENV，引擎 spawn 链恒注入 "1"）：
-// 不属 PI_SUBAGENT_ 前缀族，故单独列键。它是 isSubagentProcess（ext-guards）的判据锚，
-// 泄漏时生产代码的「subagent 进程降级」路径（如 smart-context R6 不注册工具不提醒）
-// 会把测试进程误判为引擎子代理，装配断言整面假红——且只在子代理 shell 里跑测才红，
-// 主会话 shell 恒绿，与上方身份族同属「运行者进程身份决定红绿」的非确定性。
-const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT'] as const
+/** 宿主链路泄漏的单键（不属 PI_SUBAGENT_ 前缀族，故单独列键）：
+ * - TAIJI_AGENT_SUBAGENT：统一嵌套标记（SDK nesting-guard 的 NESTED_SPAWN_ENV，引擎
+ *   spawn 链恒注入 "1"）。它是 isSubagentProcess（ext-guards）的判据锚，泄漏时生产
+ *   代码的「subagent 进程降级」路径（如 smart-context R6 不注册工具不提醒）会把测试
+ *   进程误判为引擎子代理，装配断言整面假红。
+ * - TAIJI_PI_HOLDER_SOCKET：宿主 runtime 的 holder socket 地址（main → runtime 注入
+ *   链）。测试进程继承后 holderMode() 翻成 'holder'，测 direct 模式 spawn 契约的用例
+ *   （无 sessionId 构造 → holderSessionLogPath fail-visible 拒 spawn；有 sessionId
+ *   构造 → 走 holder 分支绕开 mock spawn 捕获）全文件假红。需要 holder 行为的用例在
+ *   用例内 stubEnv 自己的 socket 路径（净化先于用例运行，stub 不受影响），
+ *   holder-channel.test.ts 即此形态。
+ *
+ * 两键泄漏都只在 taiji 宿主 / 子代理 shell 内跑测才红，主会话 shell 恒绿——与身份族
+ * 同属「运行者进程身份决定红绿」的非确定性。
+ */
+const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET'] as const
 
 for (const prefix of HOST_IDENTITY_ENV_PREFIXES) {
   for (const key of Object.keys(process.env)) {
