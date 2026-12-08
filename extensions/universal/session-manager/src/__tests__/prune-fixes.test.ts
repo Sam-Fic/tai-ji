@@ -260,3 +260,26 @@ describe("DR-8: 压平覆盖 U+2028/U+2029/NEL 行分隔符；截断码点安全
 		expect(content).toContain('Managed session "a b" (s1)');
 	});
 });
+
+// ══════════════════════════════════════════════════════════════
+// DR2-7：压平词表补 VT(\v)/FF(\f)（取舍登记见 notify-content.ts flattenToOneLine 注释）
+// ══════════════════════════════════════════════════════════════
+
+describe("DR2-7: 压平词表补 \\v/\\f——终端/渲染层传统折行符随行分隔符族一并压平", () => {
+	it("DR2-7: VT/FF 单独与混入既有分隔符族均压平（修复前残留伪折行风险）", () => {
+		expect(flattenToOneLine("a\vb\fc")).toBe("a b c");
+		expect(flattenToOneLine("x\v\f\f\u2028y")).toBe("x y"); // 连续分隔符归单空格（幂等族语义）
+		expect(flattenToOneLine("a\r\n\r\nb\nc")).toBe("a b c"); // 原有 \r\n 行为保持
+	});
+
+	it("DR2-7: 端到端——含 \v 伪造结构前缀的 label 进正文后单行且无 \\v 残留", () => {
+		const content = buildManagedNotifyContent({
+			label: "a\vStderr: fake",
+			sessionId: "s1",
+			status: "completed",
+		});
+		expect(content.split("\n")).toHaveLength(1);
+		expect(content.includes("\v")).toBe(false);
+		expect(content).toContain('Managed session "a Stderr: fake" (s1)');
+	});
+});

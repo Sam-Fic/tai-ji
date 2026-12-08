@@ -25,7 +25,7 @@
  * 先例一致。
  */
 import { randomUUID } from 'node:crypto'
-import { accessSync, closeSync, constants as fsConstants, openSync, readSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants as fsConstants, lstatSync, openSync, readSync, statSync } from 'node:fs'
 import type { ISessionService } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
@@ -129,7 +129,8 @@ const ARCHIVE_WIRING_MISSING_ERROR =
 /**
  * 归档根不可读的可操作错误（card-05-4/07-3，L6「不得静默降级成『无归档』假象」）：
  * 归档根存在但不可读/非目录时 includeArchived 显式报错，不静默呈现「无归档」；
- * 根不存在 = 从未归档的合法空态放行（scanLedgers 语义不变）。
+ * 根不存在 = 从未归档的合法空态放行（scanLedgers 语义不变；DR2-4：stat ENOENT 经 lstat
+ * 二分——lstat 也 ENOENT 才放行，坏链接/外置盘未挂载形态归错误腿）。
  */
 const ARCHIVE_ROOT_UNREADABLE_ERROR =
   'archive storage root is not readable — cannot list archived sessions (fix the directory permissions or remove the obstruction, then retry)'
@@ -163,14 +164,28 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
  *
  * DR-6：statSync 跟随符号链接（跟仓内同族读点成文先例 session-model-tail-read.ts——链接到
  * 目录的归档根按链接目标真实形态判定；lstat 会把链接本身判非目录误报 not readable）。
- * 坏链接（stat 抛 ENOENT）= 从未归档的合法空态放行（catch 分支语义不变）。
+ * DR2-4：stat ENOENT 二分——lstat 可见 = 根路径在册但链接目标失效（坏链接，外置盘未挂载
+ * 形态）→ 可操作错误（L6：不静默降级成「无归档」假象）；lstat 也 ENOENT = 从未归档的合法
+ * 空态放行。其余 stat 失败（EACCES/ELOOP 等）同归错误腿。
  */
 function assertArchiveRootReadable(root: string): void {
   let stat
   try {
     stat = statSync(root)
-  } catch {
-    return // ENOENT = 从未归档的合法空态（含坏链接），放行
+  } catch (e) {
+    if (!isEnoent(e)) {
+      // 非 ENOENT stat 失败（EACCES/ELOOP 等）：无法证明「从未归档」，不静默放行（L6）
+      throw new Error(`${ARCHIVE_ROOT_UNREADABLE_ERROR} (${root}: ${toErrorMessage(e)})`)
+    }
+    // stat ENOENT 二分（DR2-4）：坏链接 = 根路径在册（lstat 可见）但链接目标失效 → 错误腿；
+    // lstat 也 ENOENT = 路径真不存在 = 从未归档的合法空态放行
+    try {
+      lstatSync(root)
+    } catch (le) {
+      if (isEnoent(le)) return
+      throw new Error(`${ARCHIVE_ROOT_UNREADABLE_ERROR} (${root}: ${toErrorMessage(le)})`)
+    }
+    throw new Error(`${ARCHIVE_ROOT_UNREADABLE_ERROR} (dangling symlink: ${root})`)
   }
   if (!stat.isDirectory()) {
     throw new Error(`${ARCHIVE_ROOT_UNREADABLE_ERROR} (root is not a directory: ${root})`)
@@ -240,15 +255,19 @@ export function collectStderrTail(stderr: string): string | undefined {
  * 后用户创建的会话也是通知目标，其 error/stopped 回合不得经「非 managed 一律不读」短路谎报
  * completed。
  *
- * 读链 fail-visible（card-05-1/2/3 + DR-2/5/6）：读失败与「无依据」可区分——
- * ① 常规文件前置（card-05-3；DR-2 扩到 sidecar；DR-6 改 statSync）：主 JSONL 与读链首站
- *   sidecar（`filePath + '.meta.json'`，extractSessionOutcome 先读它）在进入读链前都必须是
- *   常规文件——FIFO/目录占位等非常规文件绝不进读链（openSync/readFileSync 会永久阻塞主线程
- *   且无超时兜底，ADR-0190 禁时间基机制——防线必须在读之前）。statSync 跟随符号链接
- *   （DR-6，跟仓内成文先例 session-model-tail-read.ts：链接到常规 JSONL 的会话文件按链接
- *   目标真实形态判定、照常验证）；主文件 stat ENOENT = 未落盘/坏链接的无依据正常路径
- *   （infra 提取器 INVAR-tail-7 的既有吞错口径：ENOENT → null → completed），sidecar
- *   ENOENT = 缺席合法（infra 回退 JSONL）；其余 stat 错误（EACCES/ELOOP 等）→ 显式失败。
+ * 读链 fail-visible（card-05-1/2/3 + DR-2/5/6 + DR2-1）：读失败与「无依据」可区分——
+ * ① 常规文件前置（card-05-3；DR-2 扩到 sidecar；DR-6 改 statSync；DR2-1 主文件 ENOENT 收口）：
+ *   主 JSONL 与读链首站 sidecar（`filePath + '.meta.json'`，extractSessionOutcome 先读它）在
+ *   进入读链前都必须是常规文件——FIFO/目录占位等非常规文件绝不进读链（openSync/readFileSync
+ *   会永久阻塞主线程且无超时兜底，ADR-0190 禁时间基机制——防线必须在读之前）。statSync 跟随
+ *   符号链接（DR-6，跟仓内成文先例 session-model-tail-read.ts：链接到常规 JSONL 的会话文件
+ *   按链接目标真实形态判定、照常验证）；主文件 stat 失败（ENOENT/EACCES/ELOOP 等）一律
+ *   显式失败（DR2-1：依据在册——hasClaimsOf 为真——却读不到 = 失败，不冒充 completed。
+ *   删除/断链放行成 completed 与 chmod 000 → failed 不对称，「更不可读」反谎报完成。
+ *   「未落盘」豁免不成立：claim 入账意味着回合已派发，pi 追加首条 user entry 即建文件
+ *   （1.0.0 实装口径），agent_settled 时点文件必在，ENOENT 只能是外部删除/断链；infra
+ *   提取器 INVAR-tail-7 的 ENOENT 吞错口径面向列表/提取的降级读，不是 settle 裁决的
+ *   fail-visible 口径）；sidecar ENOENT = 缺席合法（infra 回退 JSONL）。
  * ② 提取链抛错（如 EISDIR 穿透）→ 捕获映射显式失败，不再穿透 agent_settled 订阅者链被
  *   fanOutSettled 吞成一条 warn（claim 永停 injected）；
  * ③ 提取返回 null（无依据）时开放探测一次（open+close 单 syscall）：不可读（chmod/EACCES）
@@ -313,13 +332,10 @@ function verifyJsonlTailFormat(sessionFile: string, fileSize: number): boolean {
       closeSync(fd)
     }
     if (line === 'truncated') {
-      if (start === 0) {
-        // 已到文件头仍是首段非空行：唯一行占满全文件且行首即文件头——完整行，照常校验
-        line = null
-      } else {
-        window *= TAIL_CHECK_WINDOW_GROWTH
-        continue
-      }
+      // 行首在窗口外（超长单行被切断）→ 扩窗重读。start === 0 时不可达（lastVerifiableLineOf
+      // 的残片判定带 windowStart > 0 守卫——窗口起点已到文件头则行首必在窗口内），DR2-6 删死分支
+      window *= TAIL_CHECK_WINDOW_GROWTH
+      continue
     }
     if (line !== null) {
       try {
@@ -344,16 +360,12 @@ export function extractSettleOutcomeFor(
   if (!claims.hasClaimsOf(sessionId)) return null
   const sessionFile = summary?.sessionFile
   if (sessionFile === undefined) return null
-  // ① 常规文件前置（card-05-3；DR-6 statSync 跟链接）：非常规绝不进读链
+  // ① 常规文件前置（card-05-3；DR-6 statSync 跟链接；DR2-1 ENOENT 收口）：非常规绝不进读链；
+  // 主文件 stat 失败（ENOENT 含在内）一律显式失败——依据在册却读不到，不冒充 completed
   let stat
   try {
     stat = statSync(sessionFile)
   } catch (e) {
-    if (isEnoent(e)) {
-      // DR-6：主文件未落盘（pi 首次 flush 前）/坏链接 = 无依据正常路径（infra 既有吞错口径
-      // INVAR-tail-7：ENOENT → null → completed），不误报 failed（通知谎报失败是 G12 另一面）
-      return null
-    }
     console.warn(
       `[session-manager] settle outcome basis unreadable (stat failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
     )
@@ -514,7 +526,7 @@ export function settleClaimsOnDeath(
   // DR-4：父键外层桶回收与死亡 cause 绑定——'delete'（父被真删除）回收父桶（card-08-2
   // 本意：无消费方的死父桶，身份键滞留面关闭）；'exit'（进程终局退出，含归档退场）不回收：
   // 同一退出事件里组合根先 orphanByParent(P) 刚把孤儿事实入账，无条件删桶会抵消它（记录
-  // 仍在册 orphang、计数归零 = status/list 看不到「有结果未送达」，DR-4）。
+  // 仍在册 orphaned、计数归零 = status/list 看不到「有结果未送达」，DR-4）。
   claims.clearSession(sessionId, { reclaimParentBuckets: cause === 'delete' })
 }
 

@@ -1197,7 +1197,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       delivery: registry,
       claims,
       ...(archiveEntries.length > 0
-        ? { archiveService: { listArchiveEntries: () => archiveEntries } as unknown as ArchiveService }
+        ? { archiveService: { archiveRoot: tmpdir(), listArchiveEntries: () => archiveEntries } as unknown as ArchiveService }
         : {}),
       sendExtensionUiResponse: (_sessionId, requestId, response) => {
         const value = response === null ? null : String(response)

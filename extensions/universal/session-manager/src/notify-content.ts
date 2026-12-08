@@ -37,11 +37,17 @@ export const NOTIFY_LABEL_BUDGET = 200;
  * 压平多行为单行（行分隔符族 → 单空格）。为什么在本扩展构建点做：通知正文是
  * 「一行一字段」结构，消费方（父 agent）按行读；换行随 label/stderrTail 混入即
  * 伪造结构行（prune card-04-1/04-2）。幂等——对已压平文本再压不变。
- * DR-8：行分隔符不止 \r\n——U+2028/U+2029（JS LineTerminator）与 NEL(U+0085) 同样
- * 会在消费侧成行（JSON.stringify 不转义它们），一并压平。
+ * DR-8：行分隔符不止 \r\n——U+2028/U+2029（JS LineTerminator，JSON.stringify 不转义）
+ * 与 NEL(U+0085) 同样会在消费侧成行，一并压平。
+ * DR2-7 取舍登记（为什么含这些、不含其他）：词表 = 会/可能被消费侧折行的分隔符——
+ * \r\n（普世行尾）、U+2028/U+2029（JS/JSON 消费侧成行）、NEL(U+0085)（CJK 终端/部分
+ * 文本层折行）、VT(\v)/FF(\f)（终端与打印分层传统折行符，JSON.stringify 转义后仍被
+ * 多数渲染层折行）。不含：U+001C–U+001E（ASCII 文件/记录分隔符，主流渲染层不折行，
+ * 压平反丢诊断语义）、其余 C1 控制符（不可见不折行）；词表闭合于「折行风险」这一
+ * 单一判据，新增分隔符先证明消费侧折行再加。
  */
 export function flattenToOneLine(value: string): string {
-	return value.replace(/[\r\n\u2028\u2029\u0085]+/g, " ");
+	return value.replace(/[\r\n\u2028\u2029\u0085\v\f]+/g, " ");
 }
 
 /**

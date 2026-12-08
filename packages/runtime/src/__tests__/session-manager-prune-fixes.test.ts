@@ -22,12 +22,13 @@ import { extractSettleOutcomeFor, settleClaimsOnDeath } from '../transport/sessi
 import { createClaimLedger } from '../services/session/notify-claims.js'
 import type { ClaimLedger, SettleOutcome } from '../services/session/notify-claims.js'
 import { sessionMutationGuard } from '../services/session/session-mutation-guard.js'
-import { ArchiveError } from '../services/archive/archive-service.js'
+import { ArchiveError, ArchiveService } from '../services/archive/archive-service.js'
+import { SessionService } from '../services/session/session-service.js'
+import { SessionLifecycle } from '../services/session/session-lifecycle.js'
 import { scanLedgers } from '../services/archive/archive-paths.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
-import type { ArchiveService } from '../services/archive/archive-service.js'
 import type { ISessionService } from '../interfaces.js'
-import type { SessionSummary } from '@taiji/shared'
+import type { BatchDeleteResult, SessionSummary } from '@taiji/shared'
 
 const PARENT = 'sid-parent'
 const VALID_NID = 'sm-12345678-1234-4234-8234-123456789012'
@@ -407,6 +408,53 @@ describe('归档根可读性前置（card-05-4 / card-07-3）', () => {
       restore()
     }
   })
+
+  it('DR2-4: stat ENOENT 二分——坏链接归档根（lstat 可见）→ 可操作错误不静默空；lstat 也 ENOENT（从未归档）放行；非 ENOENT stat 失败同错误腿', async () => {
+    const dir = makeTempDir('dr24')
+    // 腿1：dangling symlink（外置盘未挂载形态）——stat ENOENT 但 lstat 可见 → 错误腿（L6：
+    // 修复前静默放行成「无归档」假象）
+    const dangling = join(dir, 'dangling-root')
+    symlinkSync(join(dir, 'unmounted-target'), dangling)
+    const danglingList = vi.fn().mockReturnValue([])
+    const danglingOpts = makeMockOptions({
+      archiveService: { archiveRoot: dangling, listArchiveEntries: danglingList } as unknown as ArchiveService,
+      sessionService: makeMockSessionService({ listPersistedSessions: vi.fn().mockReturnValue([]) }),
+    })
+    const danglingHandler = new SessionManagerHandler(danglingOpts)
+    await danglingHandler.handle('r-1', PARENT, 'list', { includeArchived: true })
+    const danglingResp = respondAt(danglingOpts)
+    expect(String(danglingResp.error)).toContain('archive storage root is not readable')
+    expect(String(danglingResp.error)).toContain('dangling symlink')
+    expect(danglingList).not.toHaveBeenCalled() // 不进入静默空扫描
+    // 腿2：lstat 也 ENOENT（路径真不存在）= 从未归档的合法空态 → 放行，list 正常走扫描
+    const absent = join(dir, 'never-archived-root')
+    const absentList = vi.fn().mockReturnValue([])
+    const absentOpts = makeMockOptions({
+      archiveService: { archiveRoot: absent, listArchiveEntries: absentList } as unknown as ArchiveService,
+      sessionService: makeMockSessionService({ listPersistedSessions: vi.fn().mockReturnValue([]) }),
+    })
+    const absentHandler = new SessionManagerHandler(absentOpts)
+    await absentHandler.handle('r-2', PARENT, 'list', { includeArchived: true })
+    expect(respondAt(absentOpts).error).toBeUndefined()
+    expect(absentList).toHaveBeenCalled()
+    // 腿3：非 ENOENT stat 失败（父目录不可搜索 → stat EACCES）→ 错误腿（不静默放行）
+    const guarded = join(dir, 'guarded')
+    mkdirSync(join(guarded, 'inner-root'), { recursive: true })
+    chmodSync(guarded, 0o000)
+    try {
+      const guardedList = vi.fn().mockReturnValue([])
+      const guardedOpts = makeMockOptions({
+        archiveService: { archiveRoot: join(guarded, 'inner-root'), listArchiveEntries: guardedList } as unknown as ArchiveService,
+        sessionService: makeMockSessionService({ listPersistedSessions: vi.fn().mockReturnValue([]) }),
+      })
+      const guardedHandler = new SessionManagerHandler(guardedOpts)
+      await guardedHandler.handle('r-3', PARENT, 'list', { includeArchived: true })
+      expect(String(respondAt(guardedOpts).error)).toContain('archive storage root is not readable')
+      expect(guardedList).not.toHaveBeenCalled()
+    } finally {
+      chmodSync(guarded, 0o755) // 恢复父目录权限，mkdtemp 清理可删
+    }
+  })
 })
 
 // ─── card-07-5 / card-08-2 / card-06-2：账本短路谓词与桶回收、search 钳位 ─────────────
@@ -686,7 +734,7 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, swallowAndNull)).toBe(null)
   })
 
-  it('DR-6: symlink→常规 JSONL 照常 settle；坏链接 = 无依据正常路径；链接到目录仍拦；symlink 归档根与簿记照常可读', async () => {
+  it('DR-6: symlink→常规 JSONL 照常 settle；链接到目录仍拦；symlink 归档根与簿记照常可读（坏链接/主文件 ENOENT 腿随 DR2-1 收口移出，见 DR2-1 用例）', async () => {
     const dir = makeTempDir('dr6')
     const ledger = ledgerWithClaim()
     // 腿1：链接到常规 JSONL 的 session 文件——修复前 lstat 判非文件每回合误报 failed，现在照常 null
@@ -695,18 +743,12 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     const link = join(dir, 'linked.jsonl')
     symlinkSync(real, link)
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: link }, swallowAndNull)).toBe(null)
-    // 腿2：坏链接（stat ENOENT）= 无依据正常路径（completed），不谎报失败
-    const broken = join(dir, 'broken.jsonl')
-    symlinkSync(join(dir, 'missing-target'), broken)
-    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: broken }, swallowAndNull)).toBe(null)
     // 腿3：链接到目录（非常规目标）仍被 stat 捕获 → 显式失败（FIFO 语义不变）
     const dirTarget = join(dir, 'dir-target')
     mkdirSync(dirTarget)
     const linkToDir = join(dir, 'link-to-dir.jsonl')
     symlinkSync(dirTarget, linkToDir)
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: linkToDir }, swallowAndNull)).toBe('error')
-    // 腿5：主文件 ENOENT（pi 首次 flush 前未落盘）= 无依据正常路径 → null（不误报 failed）
-    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: join(dir, 'never-flushed.jsonl') }, swallowAndNull)).toBe(null)
     // 腿4：symlink 归档根 → 目录照常放行（修复前 lstat 判非目录误报 not readable）；
     // symlink 簿记（→ 常规文件）照常进扫描列表
     const root = join(dir, 'real-archive-root')
@@ -790,5 +832,165 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     const payload = respondAt(opts, 1)
     expect(payload.reason).toBe('stopped') // 非 exited/deleted（死亡词形不出现）
     expect(payload.deathSeq).toBeUndefined()
+  })
+})
+
+// ─── 定向复审第 2 轮 DR2 回归（DR2-1 / DR2-2 / DR2-4；DR2-6 死分支删除无行为变化不设用例）──
+
+describe('定向复审第 2 轮 DR2 回归', () => {
+  /** 与真实 extractSessionOutcome 同构的吞错替身（同 DR describe 局部助手，describe 作用域不复用） */
+  const swallowAndNull = (f: string): SettleOutcome => {
+    try {
+      readFileSync(f, 'utf-8')
+    } catch {
+      /* 读失败吞掉 */
+    }
+    return null
+  }
+
+  function ledgerWithClaim(): ClaimLedger {
+    const ledger = createClaimLedger()
+    armSent(ledger, PARENT, VALID_NID, 's1')
+    return ledger
+  }
+
+  /** DR2-2 真挂点替身：原型实例 + 实例级私有域替换（r2-probe.mjs R2-A/C 同构；禁 any → 结构化窄接口） */
+  interface FacadeStub {
+    lifecycle: { delete: (sessionId: string) => Promise<void> }
+    getSummary: (sessionId: string) => SessionSummary | undefined
+    listPersistedSessions: () => Array<{ sessions: Array<{ id: string }> }>
+    clearSessionOutcome: (sessionId: string) => void
+  }
+
+  it('DR2-1: 主文件 stat ENOENT（删除/断链）→ 显式失败不冒充 completed（与 chmod 000 同路；DR-6 只收窄「跟随链接」不豁免失败）', () => {
+    const dir = makeTempDir('dr21')
+    const ledger = ledgerWithClaim()
+    // 腿1：路径从未存在（外部删除形态）——依据在册（claim injected）却读不到 = 失败
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: join(dir, 'deleted.jsonl') }, swallowAndNull)).toBe('error')
+    // 腿2：坏链接（stat ENOENT 形态）同路失败——「更不可读」不得反谎报完成（修复前 null）
+    const broken = join(dir, 'broken.jsonl')
+    symlinkSync(join(dir, 'missing-target'), broken)
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: broken }, swallowAndNull)).toBe('error')
+  })
+
+  it('DR2-2a: 真 SessionService 门面 delete 挂点——窗口内 send 零入账/status 判不存在，finally 后恢复；reject 路径同释放（删 acquire 即红）', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((res) => {
+      release = res
+    })
+    const svc = Object.create(SessionService.prototype) as ISessionService
+    const stub = svc as unknown as FacadeStub
+    stub.lifecycle = { delete: () => gate }
+    stub.getSummary = (sid: string) => (sid === 'gx' ? makeSessionSummary({ id: 'gx' }) : undefined)
+    stub.listPersistedSessions = () => []
+    stub.clearSessionOutcome = () => {} // 窗口关闭后的恢复 send 走到受理尾部清点（mock 同款 no-op）
+    const opts = makeMockOptions({ sessionService: svc })
+    const handler = new SessionManagerHandler(opts)
+    // 真门面 delete（非 mock double）：acquire 在门面同步置位，lifecycle 桩挂起模拟 await 窗口
+    const deleting = handler.handle('req-del', PARENT, 'delete', { sessionId: 'gx' })
+    expect(sessionMutationGuard.isMutating('gx')).toBe(true)
+    await handler.handle('r-send', PARENT, 'send', { sessionId: 'gx', prompt: 'x', notifyId: VALID_NID })
+    expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
+    expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined() // 零入账（watch 永挂根因）
+    await handler.handle('r-status', PARENT, 'status', { sessionId: 'gx' })
+    expect(respondAt(opts, 1)).toEqual({ status: 'not_found', undeliveredResults: 0 })
+    release()
+    await deleting
+    expect(sessionMutationGuard.isMutating('gx')).toBe(false) // finally 配对释放
+    // 恢复可寻址：窗口关闭后 send 正常受理（index 2 = delete 完成回包，send-2 在 index 3）
+    await handler.handle('r-send-2', PARENT, 'send', { sessionId: 'gx', prompt: 'x' })
+    expect(respondAt(opts, 2)).toEqual({ sessionId: 'gx', deleted: true })
+    expect(respondAt(opts, 3)).toEqual({ queued: true, willNotify: false })
+    // reject 腿：lifecycle.delete 拒绝 → finally 仍释放（deleteByCwd 批内 catch 依赖此性质）
+    const boom = Object.create(SessionService.prototype) as ISessionService
+    ;(boom as unknown as FacadeStub).lifecycle = { delete: () => Promise.reject(new Error('Session bx not found')) }
+    await boom.delete('bx').catch(() => {})
+    expect(sessionMutationGuard.isMutating('bx')).toBe(false)
+  })
+
+  it('DR2-2b: 真 SessionLifecycle.deleteByCwd 逐项挂点——批内逐项窗口置位，成功/失败/幂等腿全配对释放（删循环内 acquire 即红）', async () => {
+    interface LifecycleRig {
+      svc: { getActiveSummaries: () => Array<{ id: string; cwd: string }>; findScannedSession: (id: string) => undefined }
+      sessionStore: { scanSessions: (opts: { force: boolean }) => Array<{ id: string; cwd: string }> }
+      delete: (id: string) => Promise<void>
+      get: () => undefined
+      deleteByCwd: (cwd: string) => Promise<BatchDeleteResult>
+    }
+    const lc = Object.create(SessionLifecycle.prototype) as unknown as LifecycleRig
+    const seen: string[] = []
+    lc.svc = {
+      getActiveSummaries: () => [
+        { id: 'da', cwd: '/w' },
+        { id: 'db', cwd: '/w' },
+        { id: 'dg', cwd: '/w' },
+      ],
+      findScannedSession: () => undefined,
+    }
+    lc.sessionStore = { scanSessions: () => [] }
+    lc.delete = async (id: string) => {
+      // 批内（逐项窗口中）必已置位——DR2-2 修复前该断言对真实链路不成立（mock double 顶替）
+      seen.push(`${id}=${sessionMutationGuard.isMutating(id)}`)
+      if (id === 'db') throw new Error('EPERM real failure') // 真实失败腿
+      if (id === 'dg') throw new Error('Session dg not found') // 批内幂等腿（alreadyGone）
+    }
+    lc.get = () => undefined
+    const res = await lc.deleteByCwd('/w')
+    expect(seen).toEqual(['da=true', 'db=true', 'dg=true']) // 逐项窗口覆盖每项（含失败/幂等腿）
+    expect(res.deleted).toEqual(['da', 'dg'])
+    expect(res.failed.map((f) => f.sessionId)).toEqual(['db'])
+    expect(sessionMutationGuard.isMutating('da')).toBe(false)
+    expect(sessionMutationGuard.isMutating('db')).toBe(false) // 失败腿 finally 释放
+    expect(sessionMutationGuard.isMutating('dg')).toBe(false) // 幂等腿 finally 释放
+  })
+
+  it('DR2-2c: 真 ArchiveService.archive 包裹挂点——窗口内 send 零入账/status 判不存在，finally（含同步 reject 腿）后恢复（删 acquire 即红）', async () => {
+    let releaseArchive!: () => void
+    const gate = new Promise<{ sessionId: string }>((res) => {
+      releaseArchive = () => res({ sessionId: 'az' })
+    })
+    interface ArchiveRig {
+      archive: (id: string) => Promise<{ sessionId: string }>
+      archiveInner: () => Promise<{ sessionId: string }>
+    }
+    const as = Object.create(ArchiveService.prototype) as unknown as ArchiveRig
+    ;(as as unknown as Record<string, unknown>).archiveInner = () => gate
+    const opts = makeMockOptions({
+      archiveService: as as unknown as ArchiveService,
+      sessionService: makeMockSessionService({
+        getSummary: vi.fn().mockImplementation((sid: string) => (sid === 'az' ? makeSessionSummary({ id: 'az' }) : undefined)),
+      }),
+    })
+    const handler = new SessionManagerHandler(opts)
+    const archiving = handler.handle('req-arch', PARENT, 'archive', { sessionId: 'az' })
+    expect(sessionMutationGuard.isMutating('az')).toBe(true) // 包裹层 acquire 在门 1 之前同步置位
+    await handler.handle('r-send', PARENT, 'send', { sessionId: 'az', prompt: 'x', notifyId: VALID_NID })
+    expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
+    expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined()
+    await handler.handle('r-status', PARENT, 'status', { sessionId: 'az' })
+    expect(respondAt(opts, 1)).toEqual({ status: 'not_found', undeliveredResults: 0 })
+    releaseArchive()
+    await archiving
+    expect(sessionMutationGuard.isMutating('az')).toBe(false)
+    // 同步 reject 腿：执行体同步抛（门 1 拒绝形态）→ finally 仍配对释放
+    const as2 = Object.create(ArchiveService.prototype) as unknown as ArchiveRig
+    ;(as2 as unknown as Record<string, unknown>).archiveInner = () => Promise.reject(new Error('archive_generating gate'))
+    await as2.archive('aw').catch(() => {})
+    expect(sessionMutationGuard.isMutating('aw')).toBe(false)
+  })
+
+  it('DR2-2d: settleClaimsOnDeath 的 cause 接线——delete 回收父键外层桶、exit 不回收（:518 接线锚；直调账本参数不覆盖本接线）', () => {
+    // delete 腿：父桶回收（修复 :518 若改成恒 true/恒 false 本腿即红）
+    const del = createClaimLedger()
+    del.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
+    del.orphanByParent(PARENT)
+    expect(del.undeliveredCountForParent(PARENT)).toBe(1)
+    settleClaimsOnDeath(del, PARENT, 'delete', () => true, () => undefined)
+    expect(del.undeliveredCountForParent(PARENT)).toBe(0)
+    // exit 腿：同事件孤儿事实不抵消（DR-4 语义保持）
+    const exit = createClaimLedger()
+    exit.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
+    exit.orphanByParent(PARENT)
+    settleClaimsOnDeath(exit, PARENT, 'exit', () => true, () => undefined)
+    expect(exit.undeliveredCountForParent(PARENT)).toBe(1)
   })
 })

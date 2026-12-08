@@ -18,6 +18,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { SessionManagerHandler } from '../transport/session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../transport/session-manager-handler.js'
@@ -741,6 +742,9 @@ describe('SessionManagerHandler', () => {
         status: 'archived',
       }
       const archiveService = {
+        // DR2-4：list includeArchived 的可读性前置会 stat/lstat archiveRoot——替身补既有可读
+        // 目录（tmpdir 真实存在），否则 statSync(undefined) 非枚举错误会被归入错误腿
+        archiveRoot: tmpdir(),
         listArchiveEntries: vi.fn().mockReturnValue([archiveLedger]),
       } as unknown as ArchiveService
       const response = await runListScenario(
